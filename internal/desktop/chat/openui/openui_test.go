@@ -1330,3 +1330,122 @@ func TestBotHostActionsSafeURLAndFormatActionMessage(t *testing.T) {
 		t.Fatalf("missing named form must not dump sibling forms, got %q", missingForm)
 	}
 }
+
+func TestOpenUIFormDefaultsResetExternalButtonValidationAndSchemaTolerance(t *testing.T) {
+	lib := DefaultNeoWarpLibrary()
+	src := strings.Join([]string{
+		`badges = Row([Badge("OpenUI 1.0", "info"), Badge("OK", "success")], "sm")`,
+		`kpis = Row([KPI("Coverage", "15+"), Stat("State", "OK")], "md")`,
+		`tbl = Table([Col("Kind", ["Form"]), Col("Status", [Badge("Pass", "success")])])`,
+		`form = Form("openui_demo", [`,
+		`  Input("note", "Note", $note = "init-note", {minLength: 2}),`,
+		`  Select("mode", [SelectItem("fast", "Fast"), SelectItem("ui", "UI")], $mode = "fast"),`,
+		`  Toggle("verbose", "Verbose Echo", $verbose = false),`,
+		`  Checkbox("confirmed", "Looks Good", $confirmed = false),`,
+		`  Buttons([Button("Submit Inside", Action([@ToAssistant("Submitted form")]), "primary"),`,
+		`    Button("Reset Form", Action([@Reset($note), @Reset($mode), @Reset($verbose), @Reset($confirmed)]), "secondary")])`,
+		`])`,
+		`extBtn = Button("Submit Outside", Action([@ToAssistant("External submit")]))`,
+		`root = Card("Demo", [badges, kpis, tbl, form, extBtn])`,
+	}, "\n")
+
+	doc := ParseBatch(lib, src)
+	if len(doc.Errors) != 0 {
+		t.Fatalf("expected 0 diagnostics for info tone & string gaps & BindAssignExpr, got %+v", doc.Errors)
+	}
+
+	rt := NewRuntime(nil)
+	var events []ActionEvent
+	pal := theme.DefaultDeriver().Derive(theme.CampbellInput())
+	tokens := kit.ResolveTokens(kit.Tokens{Palette: pal, Ruler: theme.DefaultLayoutRuler()})
+
+	tt := ui.NewTester(func() {
+		RenderDocument(RenderProps{
+			Tokens:   tokens,
+			Doc:      doc,
+			Runtime:  rt,
+			OnAction: func(ev ActionEvent) { events = append(events, ev) },
+		})
+	}, 960, 1200)
+	defer tt.Close()
+	tt.Frame()
+
+	if tt.HasText("[Badge]") || !tt.HasText("Pass") {
+		t.Fatalf("expected Table to render nested Badge component, texts=%v", tt.Texts())
+	}
+
+	if err := tt.Click("Submit Inside"); err != nil {
+		t.Fatalf("click Submit Inside (untouched defaults): %v", err)
+	}
+	tt.Frame()
+	if len(events) != 1 {
+		t.Fatalf("expected 1 event, got %d", len(events))
+	}
+	msg0 := FormatActionMessage(events[0])
+	for _, want := range []string{"- confirmed: false", "- mode: fast", "- note: init-note", "- verbose: false"} {
+		if !strings.Contains(msg0, want) {
+			t.Fatalf("untouched submit missing %q in:\n%s", want, msg0)
+		}
+	}
+
+	if err := tt.Click("UI"); err != nil {
+		t.Fatalf("click UI chip: %v", err)
+	}
+	if err := tt.Click("Verbose Echo"); err != nil {
+		t.Fatalf("click Verbose Echo toggle: %v", err)
+	}
+	if err := tt.Click("Looks Good"); err != nil {
+		t.Fatalf("click Looks Good checkbox: %v", err)
+	}
+	rt.SetState("$note", "edited-note")
+	tt.Frame()
+
+	if err := tt.Click("Submit Outside"); err != nil {
+		t.Fatalf("click Submit Outside: %v", err)
+	}
+	tt.Frame()
+	if len(events) != 2 {
+		t.Fatalf("expected 2 events after external submit, got %d", len(events))
+	}
+	msgExt := FormatActionMessage(events[1])
+	for _, want := range []string{"- confirmed: true", "- mode: ui", "- note: edited-note", "- verbose: true"} {
+		if !strings.Contains(msgExt, want) {
+			t.Fatalf("external submit dropped form field %q:\n%s", want, msgExt)
+		}
+	}
+
+	if err := tt.Click("Reset Form"); err != nil {
+		t.Fatalf("click Reset Form: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Submit Inside"); err != nil {
+		t.Fatalf("click Submit Inside after reset: %v", err)
+	}
+	tt.Frame()
+	if len(events) != 3 {
+		t.Fatalf("expected 3 events after post-reset submit, got %d", len(events))
+	}
+	msgReset := FormatActionMessage(events[2])
+	for _, stale := range []string{"edited-note", "- mode: ui", "- verbose: true", "- confirmed: true"} {
+		if strings.Contains(msgReset, stale) {
+			t.Fatalf("post-reset submit resent stale value %q:\n%s", stale, msgReset)
+		}
+	}
+	for _, restored := range []string{"- note: init-note", "- mode: fast", "- verbose: false", "- confirmed: false"} {
+		if !strings.Contains(msgReset, restored) {
+			t.Fatalf("post-reset submit missing restored default %q:\n%s", restored, msgReset)
+		}
+	}
+
+	rt.SetState("$note", "x")
+	tt.Frame()
+	if err := tt.Click("Submit Inside"); err != nil {
+		t.Fatalf("click Submit Inside with invalid short note: %v", err)
+	}
+	tt.Frame()
+	if len(events) != 3 {
+		t.Fatalf("invalid form submit must be blocked by ValidateField, got %d events", len(events))
+	}
+
+	assertOpenUIReactiveClean(t, tt)
+}

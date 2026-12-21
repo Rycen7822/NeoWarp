@@ -541,6 +541,36 @@ func RevealFindMatch(state *SessionState, actions ChatActions, m FindMatch) bool
 	return false
 }
 
+func currentVisibleAnchorRowID(state *SessionState) string {
+	if state == nil {
+		return ""
+	}
+	rows := state.Rows.Peek()
+	if len(rows) == 0 {
+		return ""
+	}
+	list := state.listRef.Load()
+	if list == nil {
+		return ""
+	}
+	first, last := list.Visible()
+	if first < 0 || last <= first {
+		return ""
+	}
+	fold := ComputeTurnFold(rows, peekSetToMap(state.SettledTurns), peekSetToMap(state.ExpandedTurns))
+	visIdx := 0
+	for _, r := range rows {
+		if r == nil || fold.FoldedRowIDs[r.ID] {
+			continue
+		}
+		if visIdx == first {
+			return r.ID
+		}
+		visIdx++
+	}
+	return ""
+}
+
 func RenderFindBar(t kit.Tokens, state *SessionState, actions ChatActions) {
 	if state == nil || state.Find == nil {
 		return
@@ -551,8 +581,8 @@ func RenderFindBar(t kit.Tokens, state *SessionState, actions ChatActions) {
 		barAttrs := append(
 			ct.popoverCardStyle(340, 0),
 			s.Position(s.Absolute),
-			s.Top(32),
-			s.Right(16),
+			s.Top(6),
+			s.Right(10),
 			s.ZIndex(15),
 			s.MaxWidth(s.Percent(92)),
 			s.Align(s.Center),
@@ -561,16 +591,8 @@ func RenderFindBar(t kit.Tokens, state *SessionState, actions ChatActions) {
 		)
 		bar := ui.Row().Role(ui.RoleRegion).Label("Find in chat bar").Style(barAttrs...)
 		bar.OnKey(func(ev ui.KeyEvent) bool {
-			switch ev.Key {
-			case ui.KeyEscape:
+			if ev.Key == ui.KeyEscape {
 				state.CloseFind()
-				return true
-			case ui.KeyEnter:
-				delta := 1
-				if ev.Mods&ui.Shift != 0 {
-					delta = -1
-				}
-				StepFindMatch(state, actions, delta)
 				return true
 			}
 			return false
@@ -591,7 +613,14 @@ func RenderFindBar(t kit.Tokens, state *SessionState, actions ChatActions) {
 				s.TextColor(ct.StrongInk),
 			)
 			in.OnChange(func() {
-				StartTwoPhaseFind(state, actions, state.Find.Query.Peek(), state.Find.AnchorRowID.Peek())
+				anchorID := state.Find.AnchorRowID.Peek()
+				if anchorID == "" {
+					anchorID = currentVisibleAnchorRowID(state)
+					if anchorID != "" {
+						state.Find.AnchorRowID.Set(anchorID)
+					}
+				}
+				StartTwoPhaseFind(state, actions, state.Find.Query.Peek(), anchorID)
 			})
 			in.OnTextKey(func(k ui.TextKey) bool {
 				switch k.Key {

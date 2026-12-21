@@ -784,8 +784,20 @@ func TestBotMultiSessionLifecycleAndForkPreservesBot(t *testing.T) {
 	}
 
 	s2 := sh.ChatSessionForTab("chat:bot-bot-ops-s-2")
-	if s2 == nil || !s2.EnableOpenUI || s2.Title.Peek() != "Ops · Session 2" {
+	if s2 == nil || !s2.EnableOpenUI || !s2.IsBotSession || s2.Title.Peek() != "Session 2" {
 		t.Fatalf("unexpected side session state: %+v", s2)
+	}
+	foundBotTab := false
+	for _, tab := range sh.titleBarTabs() {
+		if tab.ID == "chat:bot-bot-ops-s-2" {
+			foundBotTab = true
+			if tab.Subtitle != "" || tab.GroupLabel != "Ops" || tab.Title != "Session 2" {
+				t.Fatalf("unexpected bot tab chrome: %+v", tab)
+			}
+		}
+	}
+	if !foundBotTab {
+		t.Fatal("missing bot side chat tab in titleBarTabs")
 	}
 	s2.AppendRow(chatui.NewMessageRow("r-1", "t-1", chatui.RoleUser, "investigate", false))
 

@@ -663,14 +663,12 @@ func TestModelSelectorSwitchAndFailureCard(t *testing.T) {
 	state.AgentLabel.Set("Antigravity")
 
 	var refreshed []string
+	var setCalls int
 	var chosenAgent, chosenModel, chosenEffort string
 	actions := &CallbackActions{
 		OnRefreshModels: func(agentID string, _ bool) {
 			refreshed = append(refreshed, agentID)
-		},
-		OnSetModel: func(agentID, modelID, effort string, _ bool) {
-			chosenAgent, chosenModel, chosenEffort = agentID, modelID, effort
-			if agentID == "pi" && modelID == "" {
+			if agentID == "pi" {
 				state.ModelsAgent.Set("pi")
 				state.Models.Set([]ModelChoice{
 					{
@@ -683,6 +681,10 @@ func TestModelSelectorSwitchAndFailureCard(t *testing.T) {
 					},
 				})
 			}
+		},
+		OnSetModel: func(agentID, modelID, effort string, _ bool) {
+			setCalls++
+			chosenAgent, chosenModel, chosenEffort = agentID, modelID, effort
 		},
 	}
 
@@ -708,12 +710,18 @@ func TestModelSelectorSwitchAndFailureCard(t *testing.T) {
 		t.Fatalf("click Agent pi: %v", err)
 	}
 	tt.Frame()
+	if setCalls != 0 {
+		t.Fatalf("browsing agent rail tab must NOT commit live SetModel, got %d calls", setCalls)
+	}
+	if state.AgentID.Peek() != "agy" {
+		t.Fatalf("browsing Pi tab mutated active AgentID to %q", state.AgentID.Peek())
+	}
 	if err := tt.Click("Model Claude Sonnet 4"); err != nil {
 		t.Fatalf("click Model Claude Sonnet 4: %v", err)
 	}
 	tt.Frame()
-	if chosenAgent != "pi" || chosenModel != "anthropic/claude-sonnet-4" || chosenEffort != "medium" {
-		t.Fatalf("unexpected model choice: agent=%q model=%q effort=%q", chosenAgent, chosenModel, chosenEffort)
+	if setCalls != 1 || chosenAgent != "pi" || chosenModel != "anthropic/claude-sonnet-4" || chosenEffort != "medium" {
+		t.Fatalf("unexpected model choice: calls=%d agent=%q model=%q effort=%q", setCalls, chosenAgent, chosenModel, chosenEffort)
 	}
 
 	errRow := NewMessageRow("err-1", "t1", RoleSystem, "start agy adapter failed", false)
@@ -951,6 +959,7 @@ func TestChatM2ReasoningEffortSliderSendAndHoverIgnore(t *testing.T) {
 
 	r1 := NewMessageRow("reason-1", "t1", RoleReasoning, "Step 1", true)
 	r2 := NewMessageRow("reason-2", "t2", RoleReasoning, "Auto step", true)
+	state.Busy.Set(true)
 	state.AppendRow(r1)
 	state.AppendRow(r2)
 
@@ -962,13 +971,28 @@ func TestChatM2ReasoningEffortSliderSendAndHoverIgnore(t *testing.T) {
 	tt.Frame()
 	tt.Advance(300 * time.Millisecond)
 
+	if tt.HasText("Step 1") {
+		t.Fatal("expected streaming reasoning row to start collapsed by default")
+	}
+	if err := tt.Click("Thinking"); err != nil {
+		t.Fatalf("expand streaming reasoning row: %v", err)
+	}
+	tt.Frame()
+	if !tt.Animating() {
+		t.Fatal("expected reasoning row expand to animate")
+	}
+	tt.Advance(240 * time.Millisecond)
+	if tt.Animating() {
+		t.Fatal("expected reasoning row expand animation to settle")
+	}
 	if !tt.HasText("Step 1") {
-		t.Fatal("expected streaming reasoning row to start expanded")
+		t.Fatalf("expected expanded reasoning row to show Step 1, texts=%v", tt.Texts())
 	}
 	if err := tt.Click("Thinking"); err != nil {
 		t.Fatalf("collapse streaming reasoning row: %v", err)
 	}
 	tt.Frame()
+	tt.Advance(240 * time.Millisecond)
 	r1.Text.Set("Step 1\nStep 2 streamed token")
 	tt.Frame()
 	tt.Advance(240 * time.Millisecond)
@@ -976,15 +1000,21 @@ func TestChatM2ReasoningEffortSliderSendAndHoverIgnore(t *testing.T) {
 		t.Fatal("user-collapsed reasoning row reopened on new streamed token")
 	}
 
+	r1.Streaming.Set(false)
+	r1.Done.Set(true)
 	r2.Streaming.Set(false)
 	r2.Done.Set(true)
+	state.Busy.Set(false)
 	tt.Frame()
 	if !tt.Animating() {
-		t.Fatal("expected reasoning row auto-collapse at stream end to animate")
+		t.Fatal("expected Stop->Send icon swap to animate")
 	}
 	tt.Advance(240 * time.Millisecond)
 	if tt.Animating() {
-		t.Fatal("expected reasoning row auto-collapse to settle")
+		t.Fatal("expected Stop->Send icon swap to settle")
+	}
+	if tt.HasText("Thinking") || !tt.HasText("Thought") {
+		t.Fatalf("expected settled reasoning rows to show Thought (not Thinking), texts=%v", tt.Texts())
 	}
 
 	state.Busy.Set(true)
@@ -1164,4 +1194,261 @@ func TestChatM1OverlaysSheetPromptAndLightboxAnimateCleanly(t *testing.T) {
 		t.Fatal("expected Subagent sheet under ReduceMotion to settle cleanly")
 	}
 	assertReactiveClean(t, tt)
+}
+
+func TestSolidBotHeaderLightboxOrderAndNarrowNoOverlap(t *testing.T) {
+	state := NewSessionState("bot-s1", "Bot Chat")
+	state.IsBotSession = true
+	state.BotHomeName.Set("test")
+	state.AgentID.Set("antigravity")
+	state.AppendRow(NewMessageRow("u1", "t1", RoleUser, "Hello", false))
+
+	lightboxRegisteredBeforeRow := false
+	actions := &CallbackActions{
+		OnHandOff:            func() {},
+		OnContinueInTerminal: func() {},
+		OnSplitRight:         func() {},
+	}
+	tt := ui.NewTester(func() {
+		ChatView(ChatViewProps{
+			Tokens:  testChatTokens(),
+			State:   state,
+			Actions: actions,
+			OnRowMounted: func(_ string) {
+				if lookupSessionByFontScale(state.FontScale) == state {
+					lightboxRegisteredBeforeRow = true
+				}
+			},
+		})
+	}, 1280, 900)
+	defer tt.Close()
+	tt.Frame()
+
+	if !lightboxRegisteredBeforeRow {
+		t.Fatal("expected RenderImageLightbox mounted before RenderTranscript initial rows")
+	}
+	hdr, ok := tt.Find("Chat header")
+	if !ok || hdr.H != chatHeaderHeightPX {
+		t.Fatalf("Chat header rect = %+v (ok=%v), want H=%.0f", hdr, ok, chatHeaderHeightPX)
+	}
+	vp, ok := tt.Find("Chat transcript viewport")
+	if !ok || vp.Y < hdr.Y+hdr.H-0.5 {
+		t.Fatalf("transcript viewport Y=%.1f must sit below solid header bottom %.1f", vp.Y, hdr.Y+hdr.H)
+	}
+	pill, ok := tt.Find("Toggle Bot Home")
+	if !ok || pill.X > 64 {
+		t.Fatalf("expected top-left Bot Home pill, rect=%+v ok=%v", pill, ok)
+	}
+	if _, ok := tt.Find("Continue in terminal"); ok {
+		t.Fatal("Bot chat header must hide Continue in terminal")
+	}
+	if _, ok := tt.Find("Split Right"); ok {
+		t.Fatal("Bot chat header must hide duplicate Split Right toggle")
+	}
+	if _, ok := tt.Find("Hand off to agent"); !ok {
+		t.Fatal("Bot chat header must keep Hand off to agent")
+	}
+	if _, ok := tt.Find("Chat settings"); !ok {
+		t.Fatal("Bot chat header must keep Chat settings")
+	}
+
+	tt.Resize(460, 900)
+	state.ToggleFind(true)
+	tt.Frame()
+	hdrN, _ := tt.Find("Chat header")
+	findN, ok := tt.Find("Find in chat bar")
+	if !ok || findN.Y < hdrN.Y+hdrN.H-0.5 {
+		t.Fatalf("FindBar Y=%.1f overlaps header bottom %.1f at 460px", findN.Y, hdrN.Y+hdrN.H)
+	}
+	pillN, ok := tt.Find("Toggle Bot Home")
+	if !ok || pillN.X+pillN.W > 380 {
+		t.Fatalf("Bot Home pill collided with right icons at 460px: rect=%+v ok=%v", pillN, ok)
+	}
+
+	state.CloseFind()
+	tt.Frame()
+	if err := tt.Focus("Native chat view"); err != nil {
+		t.Fatalf("focus Native chat view root: %v", err)
+	}
+	tt.Key(ui.Ctrl, ui.KeyF)
+	tt.Frame()
+	if !state.Find.Open.Peek() {
+		t.Fatal("Ctrl+F on ChatView root must open FindBar")
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	assertReactiveClean(t, tt)
+}
+
+func TestMessageRailActiveTrackingMarkdownStripAndFilterKeys(t *testing.T) {
+	rawPreview := "See [internal/store/migrations/](file:///d:/dev/NeoWarp/m) and `rail.go` **bold**"
+	if got := stripMarkdownForPreview(rawPreview); strings.Contains(got, "file:///") ||
+		strings.Contains(got, "`") || strings.Contains(got, "**") || !strings.Contains(got, "internal/store/migrations/") {
+		t.Fatalf("stripMarkdownForPreview leaked raw markdown: %q", got)
+	}
+
+	state := NewSessionState("s-rail-track", "Rail Tracking")
+	for i := 1; i <= 15; i++ {
+		uID := fmt.Sprintf("u-%d", i)
+		aID := fmt.Sprintf("a-%d", i)
+		tID := fmt.Sprintf("t-%d", i)
+		state.AppendRow(NewMessageRow(uID, tID, RoleUser, fmt.Sprintf("Prompt %d line\nmore\nmore", i), false))
+		state.AppendRow(NewMessageRow(aID, tID, RoleAssistant, fmt.Sprintf("Reply [doc%d](file:///tmp/d%d) `code%d`\nline2\nline3", i, i, i), false))
+	}
+
+	tt := ui.NewTester(func() {
+		ChatView(ChatViewProps{Tokens: testChatTokens(), State: state, Actions: &CallbackActions{}})
+	}, 900, 600)
+	defer tt.Close()
+	tt.Frame()
+	tt.Frame()
+
+	if got := state.ActiveOutlineID.Peek(); got != "u-15" {
+		t.Fatalf("FollowEnd active outline = %q, want u-15 (not stuck at u-1)", got)
+	}
+
+	if err := tt.Click("Rail item u-1"); err != nil {
+		t.Fatalf("click long-mode tick u-1: %v", err)
+	}
+	tt.Frame()
+	tt.Advance(500 * time.Millisecond)
+	if got := state.ActiveOutlineID.Peek(); got != "u-1" {
+		t.Fatalf("long-mode tick click must jump to u-1, active=%q", got)
+	}
+
+	if err := tt.Focus("Message rail"); err != nil {
+		t.Fatalf("focus Message rail: %v", err)
+	}
+	tt.Key(ui.Alt, ui.KeyDown)
+	tt.Frame()
+	if err := tt.Focus("Filter rail messages"); err != nil {
+		t.Fatalf("focus rail filter input: %v", err)
+	}
+	tt.Type("Prompt 12")
+	tt.Frame()
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if got := state.ActiveOutlineID.Peek(); got != "u-12" {
+		t.Fatalf("rail filter Enter must jump to u-12, got %q", got)
+	}
+	assertReactiveClean(t, tt)
+}
+
+func TestComposerQueueSteerFitTogglePermFilterPickersAndRing(t *testing.T) {
+	if got := agentIconName("agy"); got != icons.ProviderAntigravity {
+		t.Fatalf("agentIconName(agy) = %q, want %q", got, icons.ProviderAntigravity)
+	}
+	if got := agentIconName("antigravity"); got != icons.ProviderAntigravity {
+		t.Fatalf("agentIconName(antigravity) = %q, want %q", got, icons.ProviderAntigravity)
+	}
+
+	mode, start, q, ok := DetectPickerTrigger("请检查@dock.go", len([]rune("请检查@dock.go")))
+	if !ok || mode != PickerAt || start != 3 || q != "dock.go" {
+		t.Fatalf("CJK @ trigger = (%v,%d,%q,%v), want (At,3,dock.go,true)", mode, start, q, ok)
+	}
+	if _, _, _, emailOK := DetectPickerTrigger("user@example.com", 16); emailOK {
+		t.Fatal("email address must not trigger @ picker")
+	}
+	if got := formatAtInsertText("my docs/spec v1.md"); got != `@"my docs/spec v1.md"` {
+		t.Fatalf("formatAtInsertText with spaces = %q", got)
+	}
+
+	p := NewPickerState()
+	prov := func(_ PickerMode, _ string) []PickerItem {
+		return []PickerItem{{ID: "f1", Kind: "file", Label: "dock.go", InsertText: "@dock.go"}}
+	}
+	SyncPickerFromText(p, "open @do", 8, prov)
+	if !p.Open.Peek() {
+		t.Fatal("expected @ picker open")
+	}
+	HandleComposerKey(ui.KeyEscape, 0, "open @do", 8, false, true, nil, p)
+	if p.Open.Peek() {
+		t.Fatal("expected Esc to close picker")
+	}
+	SyncPickerFromText(p, "open @doc", 9, prov)
+	if p.Open.Peek() {
+		t.Fatal("Esc-dismissed picker must NOT resurrect on next keystroke in same token")
+	}
+	SyncPickerFromText(p, "open @doc @do", 13, prov)
+	if !p.Open.Peek() {
+		t.Fatal("new @ token must open picker again")
+	}
+	SyncPickerFromText(p, "open @zzz", 9, prov)
+	if !p.Open.Peek() || len(p.Items.Peek()) != 0 {
+		t.Fatalf("non-matching query must stay open for empty state: open=%v items=%d", p.Open.Peek(), len(p.Items.Peek()))
+	}
+
+	state := NewSessionState("s-dock-2c", "Dock 2C")
+	state.Busy.Set(true)
+	state.AgentID.Set("pi")
+	state.Queue.Set([]QueuedMessage{{ID: "q-1", Text: "follow up one"}, {ID: "q-2", Text: "follow up two"}})
+	state.QueuePause.Set(QueuePauseState{Paused: true, Reason: "paused"})
+	state.ContextUsage.Set(&ContextUsage{UsedTokens: 12000, WindowTokens: 0, Percentage: 0})
+
+	var steeredID string
+	var removedIDs []string
+	actions := &CallbackActions{
+		OnSteerQueued:  func(id string) { steeredID = id },
+		OnRemoveQueued: func(id string) { removedIDs = append(removedIDs, id) },
+	}
+	tt := ui.NewTester(func() {
+		ChatView(ChatViewProps{Tokens: testChatTokens(), State: state, Actions: actions})
+	}, 900, 360)
+	defer tt.Close()
+	tt.Frame()
+
+	if tt.HasText("Paused: paused") {
+		t.Fatalf("queue pause must not duplicate 'Paused: paused', texts=%v", tt.Texts())
+	}
+	if _, ok := tt.Find("Context usage 0%"); ok {
+		t.Fatal("ContextUsageRing must hide when WindowTokens <= 0")
+	}
+
+	if err := tt.Click("Toggle queued messages"); err != nil {
+		t.Fatalf("click Toggle queued messages when fit-collapsed: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("follow up one") {
+		t.Fatalf("fit-collapsed queue tray failed to expand on manual click, texts=%v", tt.Texts())
+	}
+
+	if err := tt.Click("Steer queued q-1"); err != nil {
+		t.Fatalf("click Steer queued q-1: %v", err)
+	}
+	tt.Frame()
+	if steeredID != "q-1" || len(removedIDs) != 0 || len(state.Queue.Peek()) != 2 {
+		t.Fatalf("Steer must call OnSteerQueued without local delete: steer=%q removed=%v queueLen=%d",
+			steeredID, removedIDs, len(state.Queue.Peek()))
+	}
+
+	if err := tt.Click("Permission mode picker"); err != nil {
+		t.Fatalf("open Permission mode picker: %v", err)
+	}
+	tt.Frame()
+	if _, ok := tt.Find("Permission ask"); ok {
+		t.Fatal("Pi permission picker must filter out unsupported 'ask' mode")
+	}
+	if _, ok := tt.Find("Permission full-access"); !ok {
+		t.Fatal("Pi permission picker must show 'full-access'")
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+
+	nilState := NewSessionState("s-nil-act", "Nil Actions")
+	nilState.Draft.Set("keep my draft")
+	ttNil := ui.NewTester(func() {
+		ChatView(ChatViewProps{Tokens: testChatTokens(), State: nilState, Actions: nil})
+	}, 720, 480)
+	defer ttNil.Close()
+	ttNil.Frame()
+	if err := ttNil.Focus("Message input"); err != nil {
+		t.Fatalf("focus Message input: %v", err)
+	}
+	ttNil.Key(0, ui.KeyEnter)
+	ttNil.Frame()
+	if got := nilState.Draft.String(); got != "keep my draft" {
+		t.Fatalf("submitDraft with nil actions wiped draft: got %q", got)
+	}
+	assertReactiveClean(t, tt)
+	assertReactiveClean(t, ttNil)
 }

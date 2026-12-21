@@ -1,6 +1,7 @@
 package chat
 
 import (
+	"fmt"
 	"io/fs"
 	"path/filepath"
 	"slices"
@@ -43,6 +44,11 @@ type PickerState struct {
 	TriggerStart  *ui.Signal[int]
 	Items         *ui.Signal[[]PickerItem]
 	SelectedIndex *ui.Signal[int]
+	dismissedKey  string
+}
+
+func pickerTriggerKey(mode PickerMode, start int) string {
+	return fmt.Sprintf("%d:%d", mode, start)
 }
 
 func NewPickerState() *PickerState {
@@ -67,24 +73,39 @@ func (p *PickerState) Close() {
 	p.SelectedIndex.Set(0)
 }
 
+// Dismiss hides the picker overlay and suppresses reopening for the current trigger token.
+func (p *PickerState) Dismiss() {
+	if p == nil {
+		return
+	}
+	if mode := p.Mode.Peek(); mode != PickerNone {
+		p.dismissedKey = pickerTriggerKey(mode, p.TriggerStart.Peek())
+	}
+	p.Close()
+}
+
+// ClearDismissed resets any Escape-dismissed token suppression.
+func (p *PickerState) ClearDismissed() {
+	if p != nil {
+		p.dismissedKey = ""
+	}
+}
+
 // DetectPickerTrigger inspects text before caretRune and returns the active
 // @ or / trigger token if present.
 func DetectPickerTrigger(text string, caretRune int) (PickerMode, int, string, bool) {
 	runes := []rune(text)
 	caretRune = min(max(caretRune, 0), len(runes))
-	start := caretRune
-	for start > 0 && !unicode.IsSpace(runes[start-1]) {
-		start--
-	}
-	if start >= caretRune {
-		return PickerNone, 0, "", false
-	}
-	switch runes[start] {
-	case '@':
-		return PickerAt, start, string(runes[start+1 : caretRune]), true
-	case '/':
-		if start == 0 || runes[start-1] == '\n' {
-			return PickerSlash, start, string(runes[start+1 : caretRune]), true
+	for i := caretRune - 1; i >= 0; i-- {
+		r := runes[i]
+		if unicode.IsSpace(r) {
+			break
+		}
+		if r == '@' && (i == 0 || isMentionBoundary(runes[i-1])) {
+			return PickerAt, i, string(runes[i+1 : caretRune]), true
+		}
+		if r == '/' && (i == 0 || runes[i-1] == '\n') {
+			return PickerSlash, i, string(runes[i+1 : caretRune]), true
 		}
 	}
 	return PickerNone, 0, "", false
@@ -132,10 +153,21 @@ func SyncPickerFromText(
 	}
 	mode, start, query, ok := DetectPickerTrigger(text, caretRune)
 	if !ok {
+		picker.dismissedKey = ""
 		if picker.Open.Peek() {
 			picker.Close()
 		}
 		return
+	}
+	key := pickerTriggerKey(mode, start)
+	if picker.dismissedKey == key {
+		if picker.Open.Peek() {
+			picker.Close()
+		}
+		return
+	}
+	if picker.dismissedKey != "" {
+		picker.dismissedKey = ""
 	}
 	var items []PickerItem
 	if provider != nil {
@@ -146,7 +178,7 @@ func SyncPickerFromText(
 	picker.Query.Set(query)
 	picker.Items.Set(items)
 	picker.SelectedIndex.Set(0)
-	picker.Open.Set(len(items) > 0)
+	picker.Open.Set(provider != nil && (len(items) > 0 || strings.TrimSpace(query) != ""))
 }
 
 func handlePickerKey(
@@ -159,15 +191,16 @@ func handlePickerKey(
 	if mods != 0 {
 		return ComposerKeyResult{}, false
 	}
+	if key == ui.KeyEscape {
+		p.Dismiss()
+		return ComposerKeyResult{Action: ComposerKeyHandled}, true
+	}
 	items := p.Items.Peek()
 	if len(items) == 0 {
 		p.Close()
 		return ComposerKeyResult{}, false
 	}
 	switch key {
-	case ui.KeyEscape:
-		p.Close()
-		return ComposerKeyResult{Action: ComposerKeyHandled}, true
 	case ui.KeyUp:
 		idx := p.SelectedIndex.Peek() - 1
 		if idx < 0 {
@@ -197,6 +230,7 @@ func handlePickerKey(
 			idx = 0
 		}
 		chosen := items[idx]
+		p.ClearDismissed()
 		p.Close()
 		return ComposerKeyResult{
 			Action:       ComposerKeyPickerAccept,
@@ -242,6 +276,18 @@ func RenderPickerOverlay(
 				ui.Dynamic(func() {
 					mode := picker.Mode.Get()
 					items := picker.Items.Get()
+					if len(items) == 0 {
+						emptyMsg := t.T(i18n.KeyChatNoResults)
+						if mode == PickerAt {
+							emptyMsg = t.T(i18n.KeyChatNoMatchingFiles)
+						}
+						ui.Text(emptyMsg).Style(
+							ct.sansStyle(ct.CaptionSize, s.Regular),
+							s.TextColor(ct.MutedInk),
+							s.Padding(8, 10),
+						)
+						return
+					}
 					lastGroup := ""
 					for i, it := range items {
 						idx := i
@@ -316,7 +362,13 @@ func pickerOptionRow(
 	row := ui.Row().Role(ui.RoleOption).Label(item.Label).KeepFocus().Style(
 		pickerRowAttrs(ct, sel, idx, extra...)...,
 	)
+	ui.Watch(func() bool { return sel.Is(idx) }, func(selected, _ bool) {
+		if selected {
+			row.ScrollIntoView(ui.ScrollIntoViewOptions{NearestContainer: true})
+		}
+	})
 	row.OnClick(func() {
+		picker.ClearDismissed()
 		picker.Close()
 		if onAccept != nil {
 			onAccept(item)
@@ -383,7 +435,8 @@ func renderAtPickerRow(
 ) {
 	row := pickerOptionRow(ct, sel, idx, item, picker, onAccept, s.MinHeight(30), s.Align(s.Center), s.Gap(8), s.Padding(5, 8))
 	name, dir := splitPickerPath(item.Label)
-	if dir == "" && item.Detail != "" && item.Detail != "File" && item.Detail != "Folder" {
+	if dir == "" && item.Detail != "" && item.Detail != "File" && item.Detail != "Folder" &&
+		item.Detail != ct.Tokens.T(i18n.KeyChatFileLabel) && item.Detail != ct.Tokens.T(i18n.KeyChatFolderLabel) {
 		dir = item.Detail
 	}
 	row.Children(func() {
@@ -414,6 +467,14 @@ func splitPickerPath(raw string) (name, dir string) {
 	return clean, ""
 }
 
+func formatAtInsertText(path string) string {
+	clean := strings.TrimPrefix(strings.TrimSpace(path), "@")
+	if strings.ContainsAny(clean, " \t") {
+		return `@"` + clean + `"`
+	}
+	return "@" + clean
+}
+
 // ScanWorkspacePickerItems walks root with bounded depth and entry caps to
 // produce @ file and folder completion entries, skipping VCS metadata (.git
 // directories and worktree .git files) and vendor/build directories.
@@ -423,8 +484,8 @@ func ScanWorkspacePickerItems(root string) []PickerItem {
 		return nil
 	}
 	const (
-		maxDepth   = 3
-		maxEntries = 240
+		maxDepth   = 8
+		maxEntries = 1000
 	)
 	skipDirs := map[string]bool{
 		".git": true, ".work": true, "node_modules": true,
@@ -468,7 +529,7 @@ func ScanWorkspacePickerItems(root string) []PickerItem {
 			Kind:       kind,
 			Label:      slashRel,
 			Detail:     detail,
-			InsertText: "@" + slashRel,
+			InsertText: formatAtInsertText(slashRel),
 		})
 		if len(items) >= maxEntries {
 			return fs.SkipAll

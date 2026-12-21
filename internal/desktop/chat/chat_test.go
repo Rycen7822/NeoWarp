@@ -148,9 +148,9 @@ func TestThreeLayerFoldingAndHoldPlace(t *testing.T) {
 	if fold.FoldedRowIDs["u1"] || fold.FoldedRowIDs["sub1"] || fold.FoldedRowIDs["a1"] || fold.FoldedRowIDs["w3"] {
 		t.Fatalf("unexpected row folded: %v", fold.FoldedRowIDs)
 	}
-	anchor, ok := fold.AnchorsByRow["a1"]
+	anchor, ok := fold.AnchorsByRow["sub1"]
 	if !ok || anchor.HiddenCount != 2 {
-		t.Fatalf("expected turn anchor on a1 with 2 hidden rows, got %+v (ok=%v)", anchor, ok)
+		t.Fatalf("expected turn anchor on sub1 with 2 hidden rows, got %+v (ok=%v)", anchor, ok)
 	}
 
 	if ShouldFoldUserMessage("short message") {
@@ -1268,10 +1268,11 @@ func TestOrcaRichMessagesToolsPromptsStopAndLightbox(t *testing.T) {
 	if err := tt.Click("Tool run 1 thought \u00b7 Ran 1 command"); err != nil {
 		t.Fatalf("expand ToolRun: %v", err)
 	}
-	tt.Frame()
+	tt.Advance(220 * time.Millisecond)
 	if err := tt.Click("Thought"); err != nil {
 		t.Fatalf("expand ReasoningRow: %v", err)
 	}
+	tt.Advance(220 * time.Millisecond)
 	if err := tt.Click("Ran go test ./..."); err != nil {
 		t.Fatalf("expand ToolLine: %v", err)
 	}
@@ -1533,4 +1534,56 @@ func TestPromptCardD3ThreeScopeAndFeedbackBehavior(t *testing.T) {
 		t.Fatal("expected English a11y label 'Allow for project' preserved in zh-CN")
 	}
 	assertReactiveClean(t, ttZH)
+}
+
+func TestCrossRowWorkRunFoldingAndPromptWizardAndToolCleanLabels(t *testing.T) {
+	u1 := NewMessageRow("u1", "t1", RoleUser, "Inspect files", false)
+	r1 := NewMessageRow("r1", "t1", RoleReasoning, "First thought", false)
+	t1 := NewMessageRow("t1-1", "t1", RoleTool, "", false)
+	t1.Tools.Set([]ToolBlock{{ID: "tb1", Kind: "tool", Name: "read_file", Summary: "read_file SKILL.md", Status: ToolStatusDone}})
+	t2 := NewMessageRow("t1-2", "t1", RoleTool, "", false)
+	t2.Tools.Set([]ToolBlock{{ID: "tb2", Kind: "tool", Name: "run_command", Command: "git status", Output: "err", Status: ToolStatusFailed}})
+	a1 := NewMessageRow("a1", "t1", RoleAssistant, "Done checking.", false)
+
+	rows := []*MessageRow{u1, r1, t1, t2, a1}
+	fold := ComputeTurnFold(rows, nil, nil)
+	if !fold.WorkRuns.HiddenRowIDs["t1-1"] || !fold.WorkRuns.HiddenRowIDs["t1-2"] {
+		t.Fatalf("expected consecutive reasoning+tool rows collapsed into work run, hidden=%v", fold.WorkRuns.HiddenRowIDs)
+	}
+	grp, ok := fold.WorkRuns.RunsByAnchor["r1"]
+	if !ok || len(grp.Rows) != 3 || len(grp.Blocks) != 3 {
+		t.Fatalf("expected work run anchored on r1 with 3 rows/blocks, got %+v (ok=%v)", grp, ok)
+	}
+	if !fold.ActionHolderIDs["a1"] {
+		t.Fatalf("expected a1 to hold turn action bar, holders=%v", fold.ActionHolderIDs)
+	}
+
+	target, _ := formatToolTarget("Reading", "正在读取", ToolBlock{Name: "read_file", Summary: "read_file SKILL.md"})
+	if target != "SKILL.md" {
+		t.Fatalf("formatToolTarget duplicated raw tool name: got %q want %q", target, "SKILL.md")
+	}
+
+	qReq := &PromptRequest{
+		ID:   "q-skip",
+		Kind: "question",
+		Questions: []PromptQuestion{
+			{ID: "q1", Prompt: "Step 1", Options: []PromptOption{{ID: "o1", Label: "A"}}},
+			{ID: "q2", Prompt: "Step 2", Options: []PromptOption{{ID: "o2", Label: "B"}}},
+			{ID: "q3", Prompt: "Step 3", Options: []PromptOption{{ID: "o3", Label: "C"}}},
+		},
+	}
+	cs := NewPromptCardState(qReq)
+	cs.PickOption(0)
+	cs.Step(1)
+	if cs.hasCurrentQuestionAnswer() {
+		t.Fatal("unanswered step 2 must report hasCurrentQuestionAnswer() == false (show Skip, not Next)")
+	}
+
+	acs := NewPromptCardState(&PromptRequest{ID: "a-esc", Kind: "approval", Title: "Approve"})
+	acs.DeclineFeedback.Set("wait")
+	out := HandlePromptKey(acs, ui.KeyEvent{Key: ui.KeyEscape})
+	if !out.Handled || acs.DeclineFeedback.Peek() != "" || acs.Collapsed.Peek() {
+		t.Fatalf("Esc with decline feedback must clear feedback without collapsing: out=%+v fb=%q collapsed=%v",
+			out, acs.DeclineFeedback.Peek(), acs.Collapsed.Peek())
+	}
 }

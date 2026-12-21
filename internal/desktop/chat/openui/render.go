@@ -473,13 +473,13 @@ func (rc *renderCtx) renderNode(node *ComponentNode, formName string) {
 		if node.Type == "Row" || node.Type == "Buttons" || propString(node, "direction") == "row" {
 			dir = s.Horizontal
 		}
-		gap := propFloat32(node, "gap", pad)
+		gap := propGapFloat32(node, "gap", pad)
 		attrs := []s.Attr{s.Direction(dir), s.Gap(gap), s.Width(s.Fill)}
 		if dir == s.Horizontal {
 			attrs = append(attrs, s.Wrap(true), s.Align(s.Center))
 		}
 		ui.Box().Style(attrs...).Children(func() {
-			rc.renderChildrenProp(node, "children", formName)
+			rc.renderChildrenProp(node, "children", formName, dir == s.Horizontal)
 		})
 
 	case "Grid":
@@ -491,7 +491,7 @@ func (rc *renderCtx) renderNode(node *ComponentNode, formName string) {
 		).Children(func() {
 			rc.optionalReactiveText(node, "title", ot.sansAttrs(ot.bodySize, s.Semibold, ot.strongInk)...)
 			rc.optionalReactiveText(node, "subtitle", ot.sansAttrs(ot.captionSize, s.Regular, ot.mutedInk)...)
-			rc.renderChildrenProp(node, "children", formName)
+			rc.renderChildrenProp(node, "children", formName, false)
 		})
 
 	case "Header":
@@ -555,13 +555,13 @@ func (rc *renderCtx) renderNode(node *ComponentNode, formName string) {
 	case "Form":
 		name := propString(node, "name")
 		ui.Column().Role(ui.RoleGroup).Label("Form "+name).Style(s.Width(s.Fill), s.Gap(pad)).Children(func() {
-			rc.renderChildrenProp(node, "children", name)
+			rc.renderChildrenProp(node, "children", name, false)
 		})
 
 	case "FormControl":
 		ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
 			rc.reactiveSectionLabel(node, "label", propString(node, "label"))
-			rc.renderChildrenProp(node, "child", formName)
+			rc.renderChildrenProp(node, "child", formName, false)
 		})
 
 	case "Input", "TextArea":
@@ -674,26 +674,7 @@ func (rc *renderCtx) renderLeafStatic(node *ComponentNode, formName string) {
 		rc.renderListNode(node, formName)
 
 	case "Code":
-		lang := strings.TrimSpace(propString(node, "language"))
-		ui.Column().Style(
-			openuiCardAttrs(ot, ot.cardBG, s.Width(s.Fill), s.Overflow(s.Clip))...,
-		).Children(func() {
-			if lang != "" {
-				ui.Row().Style(
-					s.Width(s.Fill),
-					s.Align(s.Center),
-					s.Padding(6, 12, 2, 12),
-				).Children(func() {
-					ui.Text(lang).Style(ot.sansAttrs(ot.captionSize, s.Medium, ot.mutedInk, s.SingleLine(true))...)
-				})
-			}
-			ui.Text(propString(node, "code")).Style(
-				kit.ApplyTerminalFont(t.TerminalFont),
-				s.FontSize(ot.codeSize),
-				s.TextColor(ot.bodyInk),
-				s.Padding(8, 12),
-			)
-		})
+		rc.renderCodeNode(node)
 
 	case "Diff":
 		renderDiffNode(ot, node)
@@ -703,13 +684,24 @@ func (rc *renderCtx) renderLeafStatic(node *ComponentNode, formName string) {
 	}
 }
 
-func (rc *renderCtx) renderChildrenProp(node *ComponentNode, propName, formName string) {
+func isRowStretchChild(node *ComponentNode) bool {
+	if node == nil {
+		return false
+	}
+	switch node.Type {
+	case "KPI", "Stat", "Metric":
+		return true
+	}
+	return false
+}
+
+func (rc *renderCtx) renderChildrenProp(node *ComponentNode, propName, formName string, inRow bool) {
 	if rc.limitReached {
 		return
 	}
 	chExpr := rc.propExpr(node, propName)
 	if chExpr == nil {
-		rc.renderDynamicValue(node.Props[propName], formName)
+		rc.renderDynamicValue(node.Props[propName], formName, inRow)
 		return
 	}
 	unwrapped := unwrapRefToArray(rc.doc, chExpr)
@@ -724,18 +716,18 @@ func (rc *renderCtx) renderChildrenProp(node *ComponentNode, propName, formName 
 			if usePreEval {
 				cachedVal = preEval[i]
 			}
-			rc.renderChildExpr(elExpr, node.StatementID, formName, node.locals, cachedVal)
+			rc.renderChildExpr(elExpr, node.StatementID, formName, node.locals, cachedVal, inRow)
 		}
 		return
 	}
 	if isDirectComponentExpr(rc.doc, chExpr) {
-		rc.renderDynamicValue(node.Props[propName], formName)
+		rc.renderDynamicValue(node.Props[propName], formName, inRow)
 		return
 	}
 	if rc.renderReactiveExpr(chExpr, node.StatementID, formName, node.locals) {
 		return
 	}
-	rc.renderDynamicValue(node.Props[propName], formName)
+	rc.renderDynamicValue(node.Props[propName], formName, inRow)
 }
 
 func (rc *renderCtx) renderChildExpr(
@@ -743,6 +735,7 @@ func (rc *renderCtx) renderChildExpr(
 	parentStmtID, formName string,
 	locals map[string]any,
 	cachedVal any,
+	inRow bool,
 ) {
 	if rc.limitReached {
 		return
@@ -751,32 +744,58 @@ func (rc *renderCtx) renderChildExpr(
 		return
 	}
 	if cachedVal != nil {
-		rc.renderDynamicValue(cachedVal, formName)
+		rc.renderDynamicValue(cachedVal, formName, inRow)
 		return
 	}
-	rc.renderDynamicValue(rc.evalLive(elExpr, parentStmtID, locals), formName)
+	rc.renderDynamicValue(rc.evalLive(elExpr, parentStmtID, locals), formName, inRow)
 }
 
-func (rc *renderCtx) renderDynamicValue(val any, formName string) {
+func (rc *renderCtx) renderDynamicValue(val any, formName string, inRow ...bool) {
 	if rc.limitReached {
 		return
 	}
+	stretchRow := len(inRow) > 0 && inRow[0]
+	renderOne := func(cn *ComponentNode) {
+		if stretchRow && isRowStretchChild(cn) {
+			ui.Box().Style(s.Grow(1), s.MinWidth(120)).Children(func() {
+				rc.renderNodeSafe(cn, formName)
+			})
+			return
+		}
+		rc.renderNodeSafe(cn, formName)
+	}
 	switch x := val.(type) {
 	case *ComponentNode:
-		rc.renderNodeSafe(x, formName)
+		renderOne(x)
 	case []any:
 		for _, el := range x {
 			if rc.limitReached {
 				break
 			}
 			if cn, ok := el.(*ComponentNode); ok {
-				rc.renderNodeSafe(cn, formName)
+				renderOne(cn)
 			}
 		}
 	}
 }
 
+func boundVarName(raw any) string {
+	if br, ok := raw.(BindingRef); ok {
+		return br.Var
+	}
+	return ""
+}
+
 func bindPropSignal[T comparable](rt *Runtime, raw any, conv func(any) T) (*ui.Signal[T], func(T)) {
+	return bindPropSignalWithSync(rt, raw, conv, nil)
+}
+
+func bindPropSignalWithSync[T comparable](
+	rt *Runtime,
+	raw any,
+	conv func(any) T,
+	onSync func(T),
+) (*ui.Signal[T], func(T)) {
 	sig := ui.NewSignal(conv(resolveBoundVal(rt, raw)))
 	br, bound := raw.(BindingRef)
 	if bound {
@@ -786,6 +805,9 @@ func bindPropSignal[T comparable](rt *Runtime, raw any, conv func(any) T) (*ui.S
 			func(v, _ T) {
 				if sig.Peek() != v {
 					sig.Set(v)
+				}
+				if onSync != nil {
+					onSync(v)
 				}
 			},
 		)
@@ -861,7 +883,7 @@ func (rc *renderCtx) renderGridCells(count, cols int, gap float32, renderCell fu
 
 func (rc *renderCtx) renderGridNode(node *ComponentNode, formName string) {
 	cols := max(int(propFloat32(node, "columns", 2)), 1)
-	gap := propFloat32(node, "gap", float32(rc.t.Ruler.PanelRadius))
+	gap := propGapFloat32(node, "gap", float32(rc.t.Ruler.PanelRadius))
 	chExpr := unwrapRefToArray(rc.doc, rc.propExpr(node, "children"))
 	if arr, ok := chExpr.(*ArrayExpr); ok {
 		preEval, _ := node.Props["children"].([]any)
@@ -871,7 +893,7 @@ func (rc *renderCtx) renderGridNode(node *ComponentNode, formName string) {
 			if usePreEval {
 				cachedVal = preEval[idx]
 			}
-			rc.renderChildExpr(arr.Elements[idx], node.StatementID, formName, node.locals, cachedVal)
+			rc.renderChildExpr(arr.Elements[idx], node.StatementID, formName, node.locals, cachedVal, false)
 		})
 		return
 	}
@@ -939,7 +961,7 @@ func (rc *renderCtx) renderCollapsibleNode(node *ComponentNode, formName string)
 			s.BorderColor(ot.hairlineSubtle),
 			s.Gap(6),
 		).Children(func() {
-			rc.renderChildrenProp(node, "children", formName)
+			rc.renderChildrenProp(node, "children", formName, false)
 		})
 	})
 }
@@ -981,13 +1003,25 @@ func (rc *renderCtx) renderTabsNode(node *ComponentNode, formName string) {
 				cur := active.Get()
 				for _, it := range items {
 					if propString(it, "value") == cur {
-						rc.renderChildrenProp(it, "children", formName)
+						rc.renderChildrenProp(it, "children", formName, false)
 						break
 					}
 				}
 			})
 		})
 	})
+}
+
+func estimateDisplayRunes(s string) float32 {
+	var w float32
+	for _, r := range s {
+		if r > 0x7F {
+			w += 1.75
+		} else {
+			w += 1.0
+		}
+	}
+	return w
 }
 
 func (rc *renderCtx) renderTableNode(node *ComponentNode) {
@@ -998,35 +1032,60 @@ func (rc *renderCtx) renderTableNode(node *ComponentNode) {
 	}
 	rowCount := 0
 	colData := make([][]any, len(cols))
+	weights := make([]float32, len(cols))
 	for i, c := range cols {
+		w := estimateDisplayRunes(propString(c, "label"))
 		if arr, ok := c.Props["data"].([]any); ok {
 			colData[i] = arr
 			if len(arr) > rowCount {
 				rowCount = len(arr)
 			}
+			for _, cell := range arr {
+				switch cell.(type) {
+				case *ComponentNode:
+					w = max(w, 12)
+				default:
+					if cell != nil {
+						w = max(w, estimateDisplayRunes(toStringJS(cell)))
+					}
+				}
+			}
 		}
+		weights[i] = min(max(w, 8), 36)
 	}
-	ui.Box().Style(s.Width(s.Fill), s.Overflow(s.ScrollX)).Children(func() {
-		ui.Column().Role(ui.RoleTable).Label("OpenUI table").Style(
+
+	needScrollX := len(cols) > 5
+	renderGrid := func() {
+		tableAttrs := []s.Attr{
 			s.Width(s.Fill),
 			s.Radius(openuiRadiusCard),
 			s.BorderWidth(ot.borderW),
 			s.BorderColor(ot.hairlineSubtle),
 			s.Overflow(s.Clip),
-		).Children(func() {
-			ui.Row().Style(
+		}
+		if needScrollX {
+			tableAttrs = append(tableAttrs, s.MinWidth(s.Percent(100)))
+		}
+		ui.Column().Role(ui.RoleTable).Label("OpenUI table").Style(tableAttrs...).Children(func() {
+			ui.Row().Role(ui.RoleRow).Style(
 				s.Width(s.Fill),
-				s.Align(s.Center),
+				s.Align(s.Start),
 				s.Padding(7, 10),
 				s.Gap(10),
 				s.Background(ot.headerBG),
 				s.BorderWidth(0, 0, ot.borderW, 0),
 				s.BorderColor(ot.hairlineSubtle),
 			).Children(func() {
-				for _, c := range cols {
-					ui.Text(propString(c, "label")).Style(
-						ot.sansAttrs(ot.captionSize, s.Medium, ot.mutedInk, s.Grow(1), s.MinWidth(0), s.SingleLine(true))...,
-					)
+				for ci, c := range cols {
+					cellAttrs := []s.Attr{s.Grow(weights[ci]), s.MinWidth(0)}
+					if needScrollX {
+						cellAttrs = []s.Attr{s.Grow(weights[ci]), s.MinWidth(88)}
+					}
+					ui.Box().Role(ui.RoleColumnHeader).Style(cellAttrs...).Children(func() {
+						ui.Text(propString(c, "label")).Style(
+							ot.sansAttrs(ot.captionSize, s.Medium, ot.mutedInk)...,
+						)
+					})
 				}
 			})
 			for ri := 0; ri < rowCount; ri++ {
@@ -1035,7 +1094,7 @@ func (rc *renderCtx) renderTableNode(node *ComponentNode) {
 				}
 				rowAttrs := []s.Attr{
 					s.Width(s.Fill),
-					s.Align(s.Center),
+					s.Align(s.Start),
 					s.Padding(7, 10),
 					s.Gap(10),
 					s.Background(s.Transparent),
@@ -1043,25 +1102,143 @@ func (rc *renderCtx) renderTableNode(node *ComponentNode) {
 				if ri > 0 {
 					rowAttrs = append(rowAttrs, s.BorderWidth(ot.borderW, 0, 0, 0), s.BorderColor(ot.hairlineSubtle))
 				}
-				ui.Row().Style(rowAttrs...).Children(func() {
+				ui.Row().Role(ui.RoleRow).Style(rowAttrs...).Children(func() {
 					for ci := range cols {
-						cell := ""
-						if ri < len(colData[ci]) && colData[ci][ri] != nil {
-							cell = toStringJS(colData[ci][ri])
+						cellAttrs := []s.Attr{s.Grow(weights[ci]), s.MinWidth(0)}
+						if needScrollX {
+							cellAttrs = []s.Attr{s.Grow(weights[ci]), s.MinWidth(88)}
 						}
-						ui.Text(cell).Style(
-							ot.sansAttrs(
-								ot.uiSize,
-								s.Regular,
-								ot.bodyInk,
-								s.FontFeatures(kit.TabularFeature),
-								s.Grow(1),
-								s.MinWidth(0),
-							)...,
-						)
+						var raw any
+						if ri < len(colData[ci]) {
+							raw = colData[ci][ri]
+						}
+						ui.Box().Role(ui.RoleCell).Style(cellAttrs...).Children(func() {
+							if cn, ok := raw.(*ComponentNode); ok && cn != nil {
+								rc.renderNodeSafe(cn, "")
+								return
+							}
+							cell := ""
+							if raw != nil {
+								cell = toStringJS(raw)
+							}
+							ui.Text(cell).Style(
+								ot.sansAttrs(
+									ot.uiSize,
+									s.Regular,
+									ot.bodyInk,
+									s.FontFeatures(kit.TabularFeature),
+								)...,
+							)
+						})
 					}
 				})
 			}
+		})
+	}
+
+	if needScrollX {
+		ui.Box().Style(s.Width(s.Fill), s.Overflow(s.ScrollX)).Children(renderGrid)
+		return
+	}
+	renderGrid()
+}
+
+func (rc *renderCtx) renderCodeNode(node *ComponentNode) {
+	t := rc.t
+	ot := rc.ot
+	lang := strings.TrimSpace(propString(node, "language"))
+	codeText := propString(node, "code")
+	wrapped := ui.NewSignal(false)
+	copied := ui.NewSignal(false)
+	c := ui.Current()
+	var cancelCopy func()
+	ui.OnCleanup(func() {
+		if cancelCopy != nil {
+			cancelCopy()
+		}
+	})
+
+	iconBtn := func(label, tooltip string, onClick func(), content func(), extra ...s.Attr) {
+		attrs := append([]s.Attr{
+			s.Size(24),
+			s.NoShrink(true),
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			s.Radius(openuiRadiusControl),
+			s.Background(s.Transparent),
+			s.TextColor(ot.mutedInk),
+			s.Cursor(s.CursorPointer),
+			s.Hover(s.Background(ot.hoverBG), s.TextColor(ot.strongInk)),
+			s.Pressed(s.Scale(0.95)),
+			kit.ButtonPressMotion(),
+			ot.focusRingAttr(),
+		}, extra...)
+		btn := ui.Row().Role(ui.RoleButton).Label(label).Tooltip(tooltip).Focusable().Style(attrs...)
+		btn.OnClick(onClick)
+		btn.Children(content)
+	}
+
+	ui.Column().Role(ui.RoleGroup).Label("OpenUI code " + lang).Style(
+		openuiCardAttrs(ot, ot.cardBG, s.Width(s.Fill), s.Overflow(s.Clip))...,
+	).Children(func() {
+		ui.Row().Style(
+			s.Width(s.Fill),
+			s.MinHeight(28),
+			s.Align(s.Center),
+			s.Gap(6),
+			s.Padding(4, 8, 2, 12),
+			s.BorderWidth(0, 0, ot.borderW, 0),
+			s.BorderColor(ot.hairlineSubtle),
+		).Children(func() {
+			hdrText := lang
+			if hdrText == "" {
+				hdrText = t.T(i18n.KeyChatPlainText)
+			}
+			ui.Text(hdrText).Style(ot.sansAttrs(ot.captionSize, s.Medium, ot.mutedInk, s.SingleLine(true))...)
+			ui.Spacer()
+			iconBtn("Toggle code wrap", t.T(i18n.KeyChatWrapLines), func() {
+				wrapped.Set(!wrapped.Peek())
+			}, func() {
+				icons.Render(icons.WordWrap, 14)
+			}, s.When(wrapped, s.Background(ot.hoverBG), s.TextColor(ot.strongInk)))
+			iconBtn("Copy code", t.T(i18n.KeyChatCopyCode), func() {
+				if c != nil {
+					c.WriteClipboard(codeText)
+				}
+				copied.Set(true)
+				if cancelCopy != nil {
+					cancelCopy()
+				}
+				if c != nil {
+					cancelCopy = c.After(kit.CopyConfirmDuration, func() { copied.Set(false) })
+				}
+			}, func() {
+				ui.Show(copied, func() {
+					icons.Render(icons.Check, 14)
+				}, func() {
+					icons.Render(icons.Copy, 14)
+				})
+			}, s.When(copied, s.TextColor(ot.successInk)))
+		})
+
+		ui.Dynamic(func() {
+			wrap := wrapped.Get()
+			boxAttrs := []s.Attr{s.Width(s.Fill)}
+			textAttrs := []s.Attr{
+				kit.ApplyTerminalFont(t.TerminalFont),
+				s.FontSize(ot.codeSize),
+				s.TextColor(ot.bodyInk),
+				s.Padding(8, 12),
+			}
+			if !wrap {
+				boxAttrs = append(boxAttrs, s.Overflow(s.ScrollX))
+				textAttrs = append(textAttrs, s.NoWrap(true))
+			} else {
+				textAttrs = append(textAttrs, s.Width(s.Fill))
+			}
+			ui.Box().Style(boxAttrs...).Children(func() {
+				ui.Text(codeText).Style(textAttrs...)
+			})
 		})
 	})
 }
@@ -1194,12 +1371,17 @@ func (rc *renderCtx) renderChartNode(node *ComponentNode) {
 		ui.Text(title).Style(ot.sansAttrs(ot.uiSize, s.Regular, ot.mutedInk)...)
 		return
 	}
+	catLabels := make([]string, 0, len(labels))
+	for _, rawLbl := range labels {
+		catLabels = append(catLabels, toStringJS(rawLbl))
+	}
 	spec := chart.ChartSpec{
-		ID:     "openui-" + node.StatementID,
-		Title:  title,
-		XAxis:  chart.AxisSpec{Label: "X", Scale: chart.AxisLinear},
-		YAxis:  chart.AxisSpec{Label: "Y", Scale: chart.AxisLinear},
-		Series: series,
+		ID:              "openui-" + node.StatementID,
+		Title:           title,
+		XAxis:           chart.AxisSpec{Label: "X", Scale: chart.AxisLinear, Categories: catLabels},
+		YAxis:           chart.AxisSpec{Label: "Y", Scale: chart.AxisLinear},
+		Series:          series,
+		HideAxisSummary: true,
 	}
 	cs := chart.NewChartState(t)
 	errSig := ui.NewSignal("")
@@ -1228,17 +1410,33 @@ func (rc *renderCtx) renderInputNode(node *ComponentNode, formName string, multi
 	if multi {
 		compType = "textarea"
 	}
-	valSig, writeVal := bindPropSignal(rc.rt, node.Props["value"], concatStringJS)
+	bvar := boundVarName(node.Props["value"])
+	valSig, writeVal := bindPropSignalWithSync(rc.rt, node.Props["value"], concatStringJS, func(v string) {
+		rc.rt.syncFormFieldQuiet(formName, name, v, compType)
+	})
+	rc.rt.SeedFormField(formName, name, valSig.Peek(), compType, bvar)
 	errSig := ui.NewSignal("")
 	rules, _ := node.Props["rules"].(map[string]any)
 
-	onEdit := func() {
+	validate := func() bool {
 		v := valSig.Peek()
 		if ok, msg := ValidateField(rules, v); !ok {
 			errSig.Set(localizedValidationError(ot.t, msg))
-		} else {
+			return false
+		}
+		if errSig.Peek() != "" {
 			errSig.Set("")
 		}
+		return true
+	}
+	if len(rules) > 0 {
+		unreg := rc.rt.registerFormValidator(formName, name, validate)
+		ui.OnCleanup(unreg)
+	}
+
+	onEdit := func() {
+		v := valSig.Peek()
+		validate()
 		rc.rt.SetFormField(formName, name, v, compType)
 		writeVal(v)
 	}
@@ -1274,7 +1472,11 @@ func (rc *renderCtx) renderInputNode(node *ComponentNode, formName string, multi
 func (rc *renderCtx) renderSelectNode(node *ComponentNode, formName string) {
 	name := propString(node, "name")
 	items := toNodeSlice(node.Props["items"])
-	curSig, writeCur := bindPropSignal(rc.rt, node.Props["value"], concatStringJS)
+	bvar := boundVarName(node.Props["value"])
+	curSig, writeCur := bindPropSignalWithSync(rc.rt, node.Props["value"], concatStringJS, func(v string) {
+		rc.rt.syncFormFieldQuiet(formName, name, v, "select")
+	})
+	rc.rt.SeedFormField(formName, name, curSig.Peek(), "select", bvar)
 
 	ui.Row().Role(ui.RoleGroup).Label("Select "+name).Style(s.Width(s.Fill), s.Wrap(true), s.Gap(4)).Children(func() {
 		for _, it := range items {
@@ -1304,27 +1506,136 @@ func (rc *renderCtx) renderBoolControlNode(node *ComponentNode, formName string,
 	if label == "" {
 		label = name
 	}
-	checkedSig, writeChecked := bindPropSignal(rc.rt, node.Props["checked"], toBool)
-	onToggle := func() {
-		v := checkedSig.Peek()
-		comp := "checkbox"
-		if isToggle {
-			comp = "toggle"
-		}
-		rc.rt.SetFormField(formName, name, v, comp)
-		writeChecked(v)
-	}
-	ctrlStyle := s.Of(
-		kit.ApplyUIFont(ot.t.UIFont),
-		s.FontSize(ot.uiSize),
-		s.MinHeight(kit.IconButtonCompact),
-		s.TextColor(ot.bodyInk),
-	)
+	comp := "checkbox"
 	if isToggle {
-		ui.Toggle(checkedSig, label).Style(ctrlStyle).OnChange(onToggle)
-	} else {
-		ui.Checkbox(checkedSig, label).Style(ctrlStyle).OnChange(onToggle)
+		comp = "toggle"
 	}
+	bvar := boundVarName(node.Props["checked"])
+	checkedSig, writeChecked := bindPropSignalWithSync(rc.rt, node.Props["checked"], toBool, func(v bool) {
+		rc.rt.syncFormFieldQuiet(formName, name, v, comp)
+	})
+	rc.rt.SeedFormField(formName, name, checkedSig.Peek(), comp, bvar)
+	toggle := func() {
+		next := !checkedSig.Peek()
+		checkedSig.Set(next)
+		rc.rt.SetFormField(formName, name, next, comp)
+		writeChecked(next)
+	}
+	onKey := func(ev ui.KeyEvent) bool {
+		if ev.Mods == 0 && (ev.Key == ui.KeySpace || ev.Key == ui.KeyEnter) {
+			toggle()
+			return true
+		}
+		return false
+	}
+
+	if isToggle {
+		sw := ui.Row().Role(ui.RoleSwitch).Label(label).Focusable().Style(
+			s.Align(s.Center),
+			s.AlignSelf(s.Start),
+			s.MinHeight(28),
+			s.Gap(10),
+			s.Padding(2, 2),
+			s.Radius(openuiRadiusControl),
+			s.Cursor(s.CursorPointer),
+			ot.focusRingAttr(),
+		)
+		sw.OnClick(toggle)
+		sw.OnKey(onKey)
+		sw.Children(func() {
+			ui.Box().Style(
+				s.Width(36),
+				s.Height(20),
+				s.Radius(10),
+				s.NoShrink(true),
+				s.BorderWidth(ot.borderW),
+				s.Dynamic(func() s.Attr {
+					if checkedSig.Get() {
+						return s.Of(
+							s.Background(ot.primaryFill),
+							s.BorderColor(ot.primaryFill),
+						)
+					}
+					return s.Of(
+						s.Background(ot.secondaryFill),
+						s.BorderColor(ot.hairlineDefault),
+					)
+				}),
+			).Children(func() {
+				ui.Box().Style(
+					s.Position(s.Absolute),
+					s.Top(2),
+					s.Size(14),
+					s.Radius(7),
+					s.Dynamic(func() s.Attr {
+						if checkedSig.Get() {
+							return s.Of(s.Left(18), s.Background(ot.primaryOnFill))
+						}
+						return s.Of(s.Left(2), s.Background(ot.mutedInk))
+					}),
+				)
+			})
+			ui.Text(label).Style(ot.sansAttrs(ot.uiSize, s.Regular, ot.bodyInk)...)
+		})
+		return
+	}
+
+	cb := ui.Row().Role(ui.RoleCheckBox).Label(label).Focusable().Style(
+		s.Align(s.Center),
+		s.AlignSelf(s.Start),
+		s.MinHeight(28),
+		s.Gap(8),
+		s.Padding(2, 2),
+		s.Radius(openuiRadiusControl),
+		s.Cursor(s.CursorPointer),
+		ot.focusRingAttr(),
+	)
+	cb.OnClick(toggle)
+	cb.OnKey(onKey)
+	cb.Children(func() {
+		ui.Box().Style(
+			s.Size(16),
+			s.Radius(kit.RadiusXS),
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			s.NoShrink(true),
+			s.BorderWidth(1.5),
+			s.Dynamic(func() s.Attr {
+				if checkedSig.Get() {
+					return s.Of(
+						s.Background(ot.primaryFill),
+						s.BorderColor(ot.primaryFill),
+						s.TextColor(ot.primaryOnFill),
+					)
+				}
+				return s.Of(
+					s.Background(ot.inputBG),
+					s.BorderColor(ot.mutedInk.Alpha(0.55)),
+					s.TextColor(s.Transparent),
+				)
+			}),
+		).Children(func() {
+			ui.Show(checkedSig, func() {
+				icons.Render(icons.Check, 11)
+			})
+		})
+		ui.Text(label).Style(ot.sansAttrs(ot.uiSize, s.Regular, ot.bodyInk)...)
+	})
+}
+
+func planRequiresValidation(plan *ActionPlan) bool {
+	if plan == nil {
+		return false
+	}
+	for _, step := range plan.Actions {
+		switch step.Action {
+		case "Set", "Reset", "OpenUrl":
+			continue
+		default:
+			return true
+		}
+	}
+	return false
 }
 
 func (rc *renderCtx) renderButtonNode(node *ComponentNode, formName string) {
@@ -1370,11 +1681,20 @@ func (rc *renderCtx) renderButtonNode(node *ComponentNode, formName string) {
 	)
 	btn.OnClick(func() {
 		if plan, ok := node.Props["action"].(*ActionPlan); ok {
+			if planRequiresValidation(plan) && !rc.rt.ValidateForm(formName) {
+				return
+			}
 			rc.rt.DispatchAction(plan, formName, rc.onAction)
 			return
 		}
 		if plan, ok := node.Props["share"].(*ActionPlan); ok {
+			if planRequiresValidation(plan) && !rc.rt.ValidateForm(formName) {
+				return
+			}
 			rc.rt.DispatchAction(plan, formName, rc.onAction)
+			return
+		}
+		if !rc.rt.ValidateForm(formName) {
 			return
 		}
 		liveLabel := label
@@ -1451,6 +1771,11 @@ func collectReactiveDeps(doc *Document, expr Expr) reactiveDeps {
 	var pre func(e Expr, depth int) bool
 	pre = func(e Expr, depth int) bool {
 		switch x := e.(type) {
+		case *BindAssignExpr:
+			if strings.HasPrefix(x.Name, "$") {
+				varSet[x.Name] = true
+			}
+			return true
 		case *RefExpr:
 			if strings.HasPrefix(x.Name, "$") {
 				varSet[x.Name] = true
@@ -1524,6 +1849,30 @@ func propFloat32(node *ComponentNode, key string, def float32) float32 {
 	return def
 }
 
+func propGapFloat32(node *ComponentNode, key string, def float32) float32 {
+	if node == nil || node.Props == nil {
+		return def
+	}
+	if v, ok := node.Props[key].(float64); ok && v > 0 {
+		return float32(v)
+	}
+	if gs, ok := node.Props[key].(string); ok {
+		switch strings.ToLower(strings.TrimSpace(gs)) {
+		case "xs":
+			return 4
+		case "sm":
+			return 6
+		case "md":
+			return 10
+		case "lg":
+			return 14
+		case "xl":
+			return 18
+		}
+	}
+	return def
+}
+
 func toNodeSlice(raw any) []*ComponentNode {
 	arr, ok := raw.([]any)
 	if !ok {
@@ -1540,7 +1889,7 @@ func toNodeSlice(raw any) []*ComponentNode {
 
 func mapBadgeTone(tone string) kit.BadgeTone {
 	switch strings.ToLower(tone) {
-	case "accent":
+	case "accent", "info":
 		return kit.BadgeAccent
 	case "success", "green":
 		return kit.BadgeSuccess

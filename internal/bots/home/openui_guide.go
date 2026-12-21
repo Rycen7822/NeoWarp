@@ -32,7 +32,8 @@ func OpenUIGuide() string {
 			"`Metric(label, value)`, `Table(columns)` + `Col(label, data)`, `List(items)`, `Code(code, language?)`, " +
 			"`Diff(path, patch)`, `Chart(title, type, labels, series)`, `BarChart(labels, series, title?)`, " +
 			"`LineChart(labels, series, title?)`, `Series(name, values)`",
-		"- Forms & Buttons: `Button(label, action?, variant?)`, `Buttons(children)`, `Form(name, children)`, " +
+		"- Forms & Buttons: `Button(label, action?, variant?)`, `Buttons(children)`, `Form(name, children)` " +
+			"(place submit `Buttons` inside `Form` for scoped validation/submission), " +
 			"`FormControl(label, child)`, `Input(name, placeholder?, $value?, rules?)`, `TextArea(name, placeholder?, $value?, rules?)`, " +
 			"`Select(name, items, $value?)` + `SelectItem(value, label)`, `Checkbox(name, label?, $checked?)`, `Toggle(name, label?, $checked?)`",
 		"- Actions (must use `@` prefix inside `Action([...])`): `@ToAssistant(message, context?)` (sends button choice + form fields back to you), " +

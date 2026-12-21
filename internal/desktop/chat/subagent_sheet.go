@@ -174,35 +174,16 @@ func formatSubagentSubtitle(t kit.Tokens, w WorkerEntry, transcript *SessionStat
 }
 
 // RenderWorkerDockRoster mounts the floating worker/background-task pill and
-// expandable grouped popover above the dock.
+// expandable grouped popover above the dock without tearing down the popover
+// on worker status ticks.
 func RenderWorkerDockRoster(t kit.Tokens, state *SessionState, actions ChatActions) {
 	open := ui.NewSignal(false)
+	hasWorkers := ui.NewMemo(func() bool {
+		return len(state.Workers.Get()) > 0
+	})
 
-	ui.Dynamic(func() {
-		workers := state.Workers.Get()
-		if len(workers) == 0 {
-			return
-		}
-		ct := resolveChatTokens(t, state.FontScale.Get())
-		running, needsYou := 0, 0
-		for _, w := range workers {
-			if w.Status == "running" {
-				running++
-			}
-			if isWorkerNeedsAttention(w) {
-				needsYou++
-			}
-		}
-		pillLabel := t.Plural(len(workers), i18n.KeyChatWorkerCountSingular, i18n.KeyChatWorkerCountPlural)
-		dotColor := ct.SuccessInk
-		if needsYou > 0 {
-			pillLabel = t.Tf(i18n.KeyChatDNeedsYouDActive, needsYou, len(workers))
-			dotColor = ct.WarnIcon
-		} else if running > 0 {
-			pillLabel = t.Tf(i18n.KeyCommonDRunning, running)
-			dotColor = ct.LinkInk
-		}
-
+	ui.Show(hasWorkers, func() {
+		baseCT := resolveChatTokens(t, state.FontScale.Peek())
 		pill := ui.Row().Role(ui.RoleButton).Label("Worker dock roster").KeepFocus().Focusable().Style(
 			s.Attach(s.AnchorBottom, s.AnchorBottom),
 			s.Bottom(10),
@@ -212,26 +193,48 @@ func RenderWorkerDockRoster(t kit.Tokens, state *SessionState, actions ChatActio
 			s.Align(s.Center),
 			s.Gap(6),
 			s.Padding(0, 10),
-			s.Background(ct.PopoverBG),
-			s.BorderWidth(ct.BorderWidth),
-			s.BorderColor(ct.HairlineDefault),
+			s.Background(baseCT.PopoverBG),
+			s.BorderWidth(baseCT.BorderWidth),
+			s.BorderColor(baseCT.HairlineDefault),
 			s.Cursor(s.CursorPointer),
-			s.Hover(s.Background(ct.HoverBG)),
+			s.Hover(s.Background(baseCT.HoverBG)),
 			s.Pressed(s.Scale(0.97)),
-			ct.popoverShadowAttr(),
+			baseCT.popoverShadowAttr(),
 			kit.FloatMotion(6),
-			ct.focusRingAttr(),
+			baseCT.focusRingAttr(),
 		)
 		pill.OnClick(func() { open.Set(!open.Peek()) })
 		pill.Children(func() {
-			renderStatusDot(8, dotColor)
-			ui.Text(pillLabel).Style(
-				ct.tabularSansStyle(ct.CaptionSize, s.Medium),
-				s.TextColor(ct.StrongInk),
-				s.NoWrap(true),
-			)
+			ui.Dynamic(func() {
+				workers := state.Workers.Get()
+				ct := resolveChatTokens(t, state.FontScale.Get())
+				running, needsYou := 0, 0
+				for _, w := range workers {
+					if w.Status == "running" {
+						running++
+					}
+					if isWorkerNeedsAttention(w) {
+						needsYou++
+					}
+				}
+				pillLabel := t.Plural(len(workers), i18n.KeyChatWorkerCountSingular, i18n.KeyChatWorkerCountPlural)
+				dotColor := ct.SuccessInk
+				if needsYou > 0 {
+					pillLabel = t.Tf(i18n.KeyChatDNeedsYouDActive, needsYou, len(workers))
+					dotColor = ct.WarnIcon
+				} else if running > 0 {
+					pillLabel = t.Tf(i18n.KeyCommonDRunning, running)
+					dotColor = ct.LinkInk
+				}
+				renderStatusDot(8, dotColor)
+				ui.Text(pillLabel).Style(
+					ct.tabularSansStyle(ct.CaptionSize, s.Medium),
+					s.TextColor(ct.StrongInk),
+					s.NoWrap(true),
+				)
+			})
 			ui.Box().Style(
-				s.TextColor(ct.MutedInk),
+				s.TextColor(baseCT.MutedInk),
 				s.NoShrink(true),
 				kit.ChevronMotion(),
 				s.Dynamic(func() s.Attr {
@@ -246,120 +249,134 @@ func RenderWorkerDockRoster(t kit.Tokens, state *SessionState, actions ChatActio
 		})
 
 		ui.PopoverBase(pill, open, func(panel ui.Element) {
+			panelCT := resolveChatTokens(t, state.FontScale.Peek())
 			panel.KeepFocus().Style(
-				append(ct.popoverCardMotionStyle(0, 560, ui.SideTop, s.Center), s.MinWidth(320), s.Padding(6), s.Gap(2))...,
+				append(panelCT.popoverCardMotionStyle(0, 560, ui.SideTop, s.Center), s.MinWidth(320), s.Padding(6), s.Gap(2))...,
 			)
-			hasStoppable := running > 0 || needsYou > 0
-			if hasStoppable {
-				ui.Row().Style(
-					s.Width(s.Fill),
-					s.Align(s.Center),
-					s.Padding(2, 6, 4, 6),
-					s.BorderWidth(0, 0, ct.BorderWidth, 0),
-					s.BorderColor(ct.HairlineSubtle),
-				).Children(func() {
-					ui.Text(t.T(i18n.KeyChatWorkers)).Style(
-						ct.sansStyle(ct.CaptionSize, s.Medium),
-						s.TextColor(ct.MutedInk),
-					)
-					ui.Spacer()
-					stopAllBtn := ui.Row().Role(ui.RoleButton).Label("Stop all workers").Focusable().Style(
-						s.Height(24),
+			ui.Dynamic(func() {
+				workers := state.Workers.Get()
+				ct := resolveChatTokens(t, state.FontScale.Get())
+				running, needsYou := 0, 0
+				for _, w := range workers {
+					if w.Status == "running" {
+						running++
+					}
+					if isWorkerNeedsAttention(w) {
+						needsYou++
+					}
+				}
+				hasStoppable := running > 0 || needsYou > 0
+				if hasStoppable {
+					ui.Row().Style(
+						s.Width(s.Fill),
 						s.Align(s.Center),
-						s.Gap(4),
-						s.Padding(0, 8),
-						s.Radius(ChatRadiusSM),
-						s.TextColor(ct.MutedInk),
-						s.Cursor(s.CursorPointer),
-						s.Hover(s.Background(ct.HoverBG), s.TextColor(ct.StrongInk)),
-						ct.focusRingAttr(),
-					)
-					stopAllBtn.OnClick(func() {
-						open.Set(false)
-						if actions != nil {
-							actions.StopAllWorkers()
-						}
+						s.Padding(2, 6, 4, 6),
+						s.BorderWidth(0, 0, ct.BorderWidth, 0),
+						s.BorderColor(ct.HairlineSubtle),
+					).Children(func() {
+						ui.Text(t.T(i18n.KeyChatWorkers)).Style(
+							ct.sansStyle(ct.CaptionSize, s.Medium),
+							s.TextColor(ct.MutedInk),
+						)
+						ui.Spacer()
+						stopAllBtn := ui.Row().Role(ui.RoleButton).Label("Stop all workers").Focusable().Style(
+							s.Height(24),
+							s.Align(s.Center),
+							s.Gap(4),
+							s.Padding(0, 8),
+							s.Radius(ChatRadiusSM),
+							s.TextColor(ct.MutedInk),
+							s.Cursor(s.CursorPointer),
+							s.Hover(s.Background(ct.HoverBG), s.TextColor(ct.StrongInk)),
+							ct.focusRingAttr(),
+						)
+						stopAllBtn.OnClick(func() {
+							open.Set(false)
+							if actions != nil {
+								actions.StopAllWorkers()
+							}
+						})
+						stopAllBtn.Children(func() {
+							icons.Render(icons.Stop, 12)
+							ui.Text(t.T(i18n.KeyChatStopAll)).Style(ct.sansStyle(ct.CaptionSize, s.Medium), s.NoWrap(true))
+						})
 					})
-					stopAllBtn.Children(func() {
-						icons.Render(icons.Stop, 12)
-						ui.Text(t.T(i18n.KeyChatStopAll)).Style(ct.sansStyle(ct.CaptionSize, s.Medium), s.NoWrap(true))
-					})
-				})
-			}
+				}
 
-			for _, entry := range orderWorkersGrouped(workers) {
-				w := entry
-				rowHover := ui.NewSignal(false)
-				rowEl := ui.Row().Style(
-					s.Width(s.Fill),
-					s.MinHeight(30),
-					s.Align(s.Center),
-					s.Gap(8),
-					s.Padding(4, 8),
-					s.Radius(ChatRadiusSM),
-					s.Background(s.Transparent),
-					s.Hover(s.Background(ct.HoverBG)),
-				)
-				rowEl.OnHover(func(in bool) { rowHover.Set(in) })
-				rowEl.Children(func() {
-					openRow := ui.Row().Role(ui.RoleButton).Label("Open worker "+w.Name).Focusable().Style(
-						s.Grow(1),
-						s.MinWidth(0),
+				for _, entry := range orderWorkersGrouped(workers) {
+					w := entry
+					rowHover := ui.NewSignal(false)
+					rowEl := ui.Row().Style(
+						s.Width(s.Fill),
+						s.MinHeight(30),
 						s.Align(s.Center),
 						s.Gap(8),
-						s.Cursor(s.CursorPointer),
-						ct.focusRingAttr(),
+						s.Padding(4, 8),
+						s.Radius(ChatRadiusSM),
+						s.Background(s.Transparent),
+						s.Hover(s.Background(ct.HoverBG)),
 					)
-					openRow.OnClick(func() {
-						open.Set(false)
-						state.OpenSubagent(w.ID)
-					})
-					openRow.Children(func() {
-						renderStatusDot(8, workerStatusColor(ct, w))
-						ui.Text(w.Name).Style(
-							ct.sansStyle(ct.UISize, s.Medium),
-							s.TextColor(ct.StrongInk),
-							s.NoWrap(true),
+					rowEl.OnHover(func(in bool) { rowHover.Set(in) })
+					rowEl.Children(func() {
+						openRow := ui.Row().Role(ui.RoleButton).Label("Open worker "+w.Name).Focusable().Style(
+							s.Grow(1),
+							s.MinWidth(0),
+							s.Align(s.Center),
+							s.Gap(8),
+							s.Cursor(s.CursorPointer),
+							ct.focusRingAttr(),
 						)
-						if sum := strings.TrimSpace(w.Summary); sum != "" {
-							ui.Text(sum).Style(
-								ct.sansStyle(ct.CaptionSize, s.Regular),
-								s.TextColor(ct.MutedInk),
-								s.SingleLine(true),
-								s.Grow(1),
-								s.MinWidth(0),
-							)
-						} else {
-							ui.Spacer()
-						}
-						ui.Text(workerStatusLabel(t, w)).Style(
-							ct.sansStyle(ct.CaptionSize, s.Regular),
-							s.TextColor(workerStatusColor(ct, w)),
-							s.NoWrap(true),
-						)
-					})
-					if w.Status == "running" || w.NeedsAttention {
-						renderHoverIconButton(ct, hoverIconButtonSpec{
-							Icon:     icons.Stop,
-							IconSize: 12,
-							HoverBG:  ct.ActiveBG,
-							Label:    "Stop worker " + w.ID,
-							Tooltip:  t.T(i18n.KeyChatStop),
-							OnClick: func() {
-								if actions != nil {
-									actions.StopWorker(w.ID)
-								}
-							},
-							Extra: []s.Attr{s.Dynamic(func() s.Attr {
-								if rowHover.Get() {
-									return s.Opacity(1)
-								}
-								return s.Opacity(0)
-							})},
+						openRow.OnClick(func() {
+							open.Set(false)
+							state.OpenSubagent(w.ID)
 						})
-					}
-				})
-			}
+						openRow.Children(func() {
+							renderStatusDot(8, workerStatusColor(ct, w))
+							ui.Text(w.Name).Style(
+								ct.sansStyle(ct.UISize, s.Medium),
+								s.TextColor(ct.StrongInk),
+								s.NoWrap(true),
+							)
+							if sum := strings.TrimSpace(w.Summary); sum != "" {
+								ui.Text(sum).Style(
+									ct.sansStyle(ct.CaptionSize, s.Regular),
+									s.TextColor(ct.MutedInk),
+									s.SingleLine(true),
+									s.Grow(1),
+									s.MinWidth(0),
+								)
+							} else {
+								ui.Spacer()
+							}
+							ui.Text(workerStatusLabel(t, w)).Style(
+								ct.sansStyle(ct.CaptionSize, s.Regular),
+								s.TextColor(workerStatusColor(ct, w)),
+								s.NoWrap(true),
+							)
+						})
+						if w.Status == "running" || w.NeedsAttention {
+							renderHoverIconButton(ct, hoverIconButtonSpec{
+								Icon:     icons.Stop,
+								IconSize: 12,
+								HoverBG:  ct.ActiveBG,
+								Label:    "Stop worker " + w.ID,
+								Tooltip:  t.T(i18n.KeyChatStop),
+								OnClick: func() {
+									if actions != nil {
+										actions.StopWorker(w.ID)
+									}
+								},
+								Extra: []s.Attr{s.Dynamic(func() s.Attr {
+									if rowHover.Get() {
+										return s.Opacity(1)
+									}
+									return s.Opacity(0)
+								})},
+							})
+						}
+					})
+				}
+			})
 		}, ui.Placement{Side: ui.SideTop, Align: s.Center, Offset: 6})
 	})
 }
@@ -466,6 +483,10 @@ func RenderSubagentSheet(
 			}
 			return false
 		})
+		sheet.Focus()
+		if c := ui.Current(); c != nil {
+			c.Post(func() { sheet.Focus() })
+		}
 
 		sheet.Children(func() {
 			ui.Dynamic(func() {
@@ -493,7 +514,21 @@ func RenderSubagentSheet(
 						s.BorderColor(curCT.HairlineSubtle),
 						s.NoShrink(true),
 					).Children(func() {
-						renderSheetIconButton(curCT, icons.ChevronLeft, t.T(i18n.KeyChatMainAgent), "Back to main agent", func() {
+						backTip := t.T(i18n.KeyChatMainAgent)
+						backLabel := "Back to main agent"
+						parentID := ""
+						if initWorker.ParentID != "" && initWorker.ParentID != subID {
+							if pw, ok := findWorkerByID(state.Workers.Peek(), initWorker.ParentID); ok {
+								parentID = pw.ID
+								backTip = pw.Name
+								backLabel = "Back to " + pw.Name
+							}
+						}
+						renderSheetIconButton(curCT, icons.ChevronLeft, backTip, backLabel, func() {
+							if parentID != "" {
+								state.OpenSubagent(parentID)
+								return
+							}
 							state.CloseSubagent()
 						})
 
@@ -538,6 +573,40 @@ func RenderSubagentSheet(
 								)
 								ui.Dynamic(func() {
 									ct := resolveChatTokens(t, state.FontScale.Get())
+									mainOpt := ui.Row().Role(ui.RoleButton).Label("Main agent").Focusable().Style(
+										s.Width(s.Fill),
+										s.MinHeight(28),
+										s.Align(s.Center),
+										s.Gap(8),
+										s.Padding(4, 8),
+										s.Radius(ChatRadiusSM),
+										s.Cursor(s.CursorPointer),
+										s.Hover(s.Background(ct.HoverBG)),
+										ct.focusRingAttr(),
+									)
+									mainOpt.OnClick(func() {
+										switcherOpen.Set(false)
+										state.CloseSubagent()
+									})
+									mainOpt.Children(func() {
+										ui.Box().Style(s.TextColor(ct.MutedInk), s.NoShrink(true)).Children(func() {
+											icons.Render(icons.ChevronLeft, 12)
+										})
+										ui.Text(t.T(i18n.KeyChatMainAgent)).Style(
+											ct.sansStyle(ct.UISize, s.Medium),
+											s.TextColor(ct.StrongInk),
+											s.Grow(1),
+											s.MinWidth(0),
+											s.SingleLine(true),
+										)
+									})
+									ui.Box().Style(
+										s.Width(s.Fill),
+										s.Height(1),
+										s.Margin(2, 0),
+										s.Background(ct.HairlineSubtle),
+									)
+
 									tree := buildWorkerTreeRows(state.Workers.Get())
 									for _, item := range tree {
 										w := item.entry
@@ -683,6 +752,7 @@ func RenderSubagentSheet(
 
 					if mk.transcript != nil {
 						subMdOpts, subImgCache := BuildChatMarkdownOptions(t, initScale, actions, nil)
+						BindChatMarkdownLightbox(subMdOpts, state)
 						ui.Watch(state.FontScale.Get, func(scale, _ int) {
 							clamped := ClampFontScale(scale)
 							updateMarkdownScale(t, subMdOpts, clamped)
@@ -716,6 +786,7 @@ func RenderSubagentSheet(
 									State:        mk.transcript,
 									Actions:      actions,
 									MarkdownOpts: subMdOpts,
+									InSheet:      true,
 								})
 							})
 						})

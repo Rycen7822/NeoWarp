@@ -2,15 +2,19 @@ package desktop
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/Rycen7822/NeoWarp/internal/chat/catalog"
+	"github.com/Rycen7822/NeoWarp/internal/chat/journal"
 	chatui "github.com/Rycen7822/NeoWarp/internal/desktop/chat"
 	"github.com/Rycen7822/NeoWarp/internal/i18n"
 	"github.com/Rycen7822/NeoWarp/internal/ipc"
@@ -81,6 +85,15 @@ func (sh *Shell) flushPendingChatUI(sess *chatui.SessionState) {
 	}
 }
 
+func (sh *Shell) flushAllPendingChatUI() {
+	if sh.closed.Load() || sh.wb == nil || sh.wb.ade == nil {
+		return
+	}
+	sh.wb.ade.ForEachChatSession(func(sess *chatui.SessionState) {
+		sh.flushPendingChatUI(sess)
+	})
+}
+
 func (sh *Shell) scheduleFlushPendingChatUI(sess *chatui.SessionState) {
 	if sess == nil || sh.closed.Load() {
 		return
@@ -132,6 +145,114 @@ func (sh *Shell) effectiveChatWorkspaceDir() string {
 	return "."
 }
 
+type wireSessionSnapshot struct {
+	Session struct {
+		ID           string `json:"id"`
+		ProviderKind string `json:"provider_kind"`
+		WorkspaceDir string `json:"workspace_dir"`
+		Title        string `json:"title"`
+	} `json:"session"`
+	State struct {
+		PermissionMode   string `json:"permission_mode"`
+		InteractionMode  string `json:"interaction_mode"`
+		ActiveTurnItemID string `json:"active_turn_item_id"`
+		ContextUsageJSON string `json:"context_usage_json"`
+		QueuePauseJSON   string `json:"queue_pause_json"`
+		ThreadGoalJSON   string `json:"thread_goal_json"`
+	} `json:"state"`
+	Busy             bool            `json:"busy"`
+	ActiveTurnItemID string          `json:"active_turn_item_id"`
+	PermissionMode   string          `json:"permission_mode"`
+	Model            string          `json:"model"`
+	Effort           string          `json:"effort"`
+	Fast             bool            `json:"fast"`
+	PlanMode         bool            `json:"plan_mode"`
+	ContextUsage     json.RawMessage `json:"context_usage"`
+	PlanSteps        json.RawMessage `json:"plan_steps"`
+	ThreadGoal       *wireThreadGoal `json:"thread_goal"`
+	QueuePause       *wireQueuePause `json:"queue_pause"`
+}
+
+type wireThreadGoal struct {
+	Text   string `json:"text"`
+	Status string `json:"status"`
+}
+
+type wireQueuePause struct {
+	Entries []struct {
+		Reason string `json:"reason"`
+		Detail string `json:"detail"`
+	} `json:"entries"`
+	Paused     bool   `json:"paused"`
+	Reason     string `json:"reason"`
+	UsageLimit bool   `json:"usage_limit"`
+	Detail     string `json:"detail"`
+}
+
+func parseQueuePauseSnapshot(qp *wireQueuePause, rawJSON string) (chatui.QueuePauseState, bool) {
+	src := qp
+	if src == nil && strings.TrimSpace(rawJSON) != "" {
+		var parsed wireQueuePause
+		if json.Unmarshal([]byte(rawJSON), &parsed) == nil {
+			src = &parsed
+		}
+	}
+	if src == nil {
+		return chatui.QueuePauseState{}, false
+	}
+	if len(src.Entries) > 0 {
+		last := src.Entries[len(src.Entries)-1]
+		reason := strings.TrimSpace(last.Reason)
+		return chatui.QueuePauseState{
+			Paused:     true,
+			Reason:     reason,
+			UsageLimit: strings.EqualFold(reason, "usage_limit") || strings.EqualFold(reason, "usage-limit"),
+			Detail:     strings.TrimSpace(last.Detail),
+		}, true
+	}
+	if src.Paused || strings.TrimSpace(src.Reason) != "" {
+		return chatui.QueuePauseState{
+			Paused:     src.Paused || strings.TrimSpace(src.Reason) != "",
+			Reason:     strings.TrimSpace(src.Reason),
+			UsageLimit: src.UsageLimit,
+			Detail:     strings.TrimSpace(src.Detail),
+		}, true
+	}
+	return chatui.QueuePauseState{}, true
+}
+
+func parsePermissionModeValue(raw string) (chatui.PermissionMode, bool) {
+	switch chatui.PermissionMode(strings.ToLower(strings.TrimSpace(raw))) {
+	case chatui.PermissionAsk:
+		return chatui.PermissionAsk, true
+	case chatui.PermissionAcceptEdits:
+		return chatui.PermissionAcceptEdits, true
+	case chatui.PermissionAuto:
+		return chatui.PermissionAuto, true
+	case chatui.PermissionFullAccess:
+		return chatui.PermissionFullAccess, true
+	case chatui.PermissionOwn:
+		return chatui.PermissionOwn, true
+	default:
+		return "", false
+	}
+}
+
+func (sh *Shell) subscribeChatSessionAsync(sess *chatui.SessionState) {
+	if sess == nil || sh.wb == nil || sh.wb.ade == nil {
+		return
+	}
+	client := sh.wb.ade.DaemonClient()
+	if client == nil {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = client.Call(ctx, rpcv1.MethodChatSubscribe, map[string]any{"session_id": sess.SessionID}, nil)
+	}()
+}
+
 func (sh *Shell) hydrateChatHistoryAsync(sess *chatui.SessionState) {
 	if sess == nil || sh.wb == nil || sh.wb.ade == nil {
 		return
@@ -140,32 +261,335 @@ func (sh *Shell) hydrateChatHistoryAsync(sess *chatui.SessionState) {
 	if client == nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	sh.postChatUI(sess, func() {
+		sess.Hydrating.Set(true)
+	})
+	defer sh.postChatUI(sess, func() {
+		sess.Hydrating.Set(false)
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
-	var page chatHistoryPage
-	if err := client.Call(ctx, rpcv1.MethodChatHistoryPage, map[string]any{"session_id": sess.SessionID}, &page); err != nil {
-		return
-	}
-	if len(page.Items) == 0 {
-		return
-	}
-	rows := make([]*chatui.MessageRow, 0, len(page.Items))
-	for _, it := range page.Items {
-		row := chatui.NewMessageRow(
-			it.ItemID, it.TurnItemID, chatRoleFromWire(it.Kind, it.Role), extractJSONTextField(it.PayloadJSON), false,
-		)
-		if it.LifecycleState == "failed" {
-			row.ReportsFailure = true
+
+	_ = client.Call(ctx, rpcv1.MethodChatSubscribe, map[string]any{"session_id": sess.SessionID}, nil)
+
+	var botRec *rpcv1.BotRecord
+	if botID, _, isBot := sh.botForSessionID(sess.SessionID); isBot {
+		var rec rpcv1.BotRecord
+		if err := client.Call(ctx, rpcv1.MethodBotGet, rpcv1.BotIDParams{BotID: botID}, &rec); err == nil && rec.ID != "" {
+			sh.cacheBotRecord(rec)
+			botRec = &rec
+			if strings.TrimSpace(rec.Folder) != "" {
+				sh.setChatSessionBinding(sess.SessionID, tabWorkspaceBinding{WorkspaceDir: strings.TrimSpace(rec.Folder)})
+			}
 		}
-		rows = append(rows, row)
 	}
+
+	var snap wireSessionSnapshot
+	hasSnap := client.Call(ctx, rpcv1.MethodChatSessionGet, map[string]any{"session_id": sess.SessionID}, &snap) == nil
+
+	var page chatHistoryPage
+	hasPage := client.Call(ctx, rpcv1.MethodChatHistoryPage, map[string]any{
+		"session_id": sess.SessionID,
+		"limit":      defaultChatHistoryPageLimit,
+	}, &page) == nil
+
+	var batch mappedHistoryBatch
+	if hasPage && len(page.Items) > 0 {
+		batch = mapHistoryItemsToBatch(page.Items, true)
+	}
+
+	var pendingPrompt = batch.pendingPrompt
+	var promptRes struct {
+		Prompts []wirePendingPrompt `json:"prompts"`
+	}
+	if client.Call(ctx, rpcv1.MethodChatPromptList, map[string]any{"session_id": sess.SessionID}, &promptRes) == nil {
+		for _, wp := range promptRes.Prompts {
+			if strings.EqualFold(strings.TrimSpace(wp.Status), "pending") || strings.TrimSpace(wp.Status) == "" {
+				raw, _ := json.Marshal(wp)
+				if req, _ := parseWirePromptRequest(journal.WireItem{
+					ItemID:         wp.PromptID,
+					Kind:           journal.ItemKindApproval,
+					LifecycleState: "pending",
+					PayloadJSON:    string(raw),
+				}); req != nil {
+					pendingPrompt = req
+					break
+				}
+			}
+		}
+	}
+
 	cursor := ""
 	if page.BeforeSequence > 0 {
 		cursor = fmt.Sprintf("%d", page.BeforeSequence)
 	}
+
 	sh.postChatUI(sess, func() {
-		sess.PrependHistory(rows, page.HasMoreBefore, cursor)
+		if botRec != nil {
+			if perm, ok := parsePermissionModeValue(botRec.PermissionMode); ok {
+				sess.PermissionMode.Set(perm)
+			}
+			if eff := strings.TrimSpace(botRec.Effort); eff != "" && strings.TrimSpace(sess.Effort.Peek()) == "" {
+				sess.Effort.Set(eff)
+			}
+			if ag := chatui.CanonicalAgentID(botRec.Agent); ag != "" && strings.TrimSpace(sess.AgentID.Peek()) == "" {
+				sess.AgentID.Set(ag)
+				sess.AgentLabel.Set(chatui.AgentDisplayName(ag))
+			}
+		}
+		if hasSnap {
+			if ag := chatui.CanonicalAgentID(snap.Session.ProviderKind); ag != "" {
+				sess.AgentID.Set(ag)
+				sess.AgentLabel.Set(chatui.AgentDisplayName(ag))
+				if loaded := chatui.CanonicalAgentID(sess.ModelsAgent.Peek()); loaded != "" && loaded != ag {
+					sess.Models.Set(nil)
+					sess.ModelsAgent.Set("")
+				}
+			}
+			permRaw := firstNonEmptyString(snap.PermissionMode, snap.State.PermissionMode)
+			if perm, ok := parsePermissionModeValue(permRaw); ok {
+				sess.PermissionMode.Set(perm)
+			}
+			if m := strings.TrimSpace(snap.Model); m != "" {
+				sess.ModelID.Set(m)
+				lbl := m
+				for _, mc := range sess.Models.Peek() {
+					if mc.ModelID == m && strings.TrimSpace(mc.ModelLabel) != "" {
+						lbl = mc.ModelLabel
+						break
+					}
+				}
+				sess.ModelLabel.Set(lbl)
+			}
+			if eff := strings.TrimSpace(snap.Effort); eff != "" {
+				sess.Effort.Set(eff)
+			}
+			sess.FastMode.Set(snap.Fast)
+			planOn := snap.PlanMode || strings.EqualFold(strings.TrimSpace(snap.State.InteractionMode), "plan")
+			sess.PlanMode.Set(planOn)
+			sess.Busy.Set(snap.Busy || strings.TrimSpace(snap.ActiveTurnItemID) != "")
+			usageRaw := strings.TrimSpace(string(snap.ContextUsage))
+			if usageRaw == "" || usageRaw == "null" {
+				usageRaw = snap.State.ContextUsageJSON
+			}
+			if u := parseWireContextUsage(usageRaw); u != nil {
+				sess.ContextUsage.Set(u)
+			}
+			if steps, ok := parseWirePlanSteps(string(snap.PlanSteps)); ok {
+				sess.PlanSteps.Set(steps)
+			}
+			goalText := ""
+			if snap.ThreadGoal != nil {
+				goalText = strings.TrimSpace(snap.ThreadGoal.Text)
+			} else if strings.TrimSpace(snap.State.ThreadGoalJSON) != "" {
+				var g wireThreadGoal
+				if json.Unmarshal([]byte(snap.State.ThreadGoalJSON), &g) == nil {
+					goalText = strings.TrimSpace(g.Text)
+				}
+			}
+			if goalText != "" {
+				sess.ThreadGoal.Set(goalText)
+			}
+			if qp, ok := parseQueuePauseSnapshot(snap.QueuePause, snap.State.QueuePauseJSON); ok {
+				sess.QueuePause.Set(qp)
+			}
+		}
+		if hasPage {
+			for _, tid := range batch.settledTurns {
+				sess.SettledTurns.Add(tid)
+			}
+			if len(batch.rows) > 0 {
+				sess.PrependHistory(batch.rows, page.HasMoreBefore, cursor)
+			} else {
+				sess.HasOlderHistory.Set(page.HasMoreBefore)
+				sess.OlderCursor.Set(cursor)
+				sess.LoadingOlder.Set(false)
+			}
+			if sess.History != nil {
+				for _, prompt := range batch.userPrompts {
+					sess.History.Push(prompt)
+				}
+			}
+		}
+		if pendingPrompt != nil {
+			sess.ActivePrompt.Set(pendingPrompt)
+		}
 	})
+
+	sh.refreshChatQueueUI(ctx, client, sess)
+}
+
+func (sh *Shell) loadOlderChatHistoryAsync(sess *chatui.SessionState, cursor string, limit int) {
+	if sess == nil {
+		return
+	}
+	clearLoading := func() {
+		sh.postChatUI(sess, func() {
+			sess.LoadingOlder.Set(false)
+		})
+	}
+	beforeSeq, err := strconv.ParseInt(strings.TrimSpace(cursor), 10, 64)
+	if err != nil || beforeSeq <= 0 || sh.wb == nil || sh.wb.ade == nil {
+		clearLoading()
+		return
+	}
+	client := sh.wb.ade.DaemonClient()
+	if client == nil {
+		clearLoading()
+		return
+	}
+	if limit <= 0 {
+		limit = 100
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		var page chatHistoryPage
+		callErr := client.Call(ctx, rpcv1.MethodChatHistoryPage, map[string]any{
+			"session_id":      sess.SessionID,
+			"before_sequence": beforeSeq,
+			"limit":           limit,
+		}, &page)
+		if callErr != nil {
+			clearLoading()
+			return
+		}
+		batch := mapHistoryItemsToBatch(page.Items, true)
+		nextCursor := ""
+		if page.BeforeSequence > 0 {
+			nextCursor = fmt.Sprintf("%d", page.BeforeSequence)
+		}
+		sh.postChatUI(sess, func() {
+			for _, tid := range batch.settledTurns {
+				sess.SettledTurns.Add(tid)
+			}
+			sess.PrependHistory(batch.rows, page.HasMoreBefore, nextCursor)
+		})
+	}()
+}
+
+func (sh *Shell) jumpToOutlineAsync(sess *chatui.SessionState, entry chatui.OutlineEntry) {
+	if sess == nil || strings.TrimSpace(entry.MessageID) == "" {
+		return
+	}
+	if sess.Row(entry.MessageID) != nil {
+		sess.RevealRow(entry.MessageID)
+		return
+	}
+	if !sess.HasOlderHistory.Peek() || sh.wb == nil || sh.wb.ade == nil {
+		return
+	}
+	client := sh.wb.ade.DaemonClient()
+	if client == nil {
+		return
+	}
+	startCursor := strings.TrimSpace(sess.OlderCursor.Peek())
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		cursorStr := startCursor
+		for pageNum := 0; pageNum < 10; pageNum++ {
+			beforeSeq, err := strconv.ParseInt(cursorStr, 10, 64)
+			if err != nil || beforeSeq <= 0 {
+				break
+			}
+			var page chatHistoryPage
+			if err := client.Call(ctx, rpcv1.MethodChatHistoryPage, map[string]any{
+				"session_id":      sess.SessionID,
+				"before_sequence": beforeSeq,
+				"limit":           150,
+			}, &page); err != nil {
+				break
+			}
+			batch := mapHistoryItemsToBatch(page.Items, true)
+			nextCursor := ""
+			if page.BeforeSequence > 0 {
+				nextCursor = fmt.Sprintf("%d", page.BeforeSequence)
+			}
+			found := false
+			for _, r := range batch.rows {
+				if r != nil && r.ID == entry.MessageID {
+					found = true
+					break
+				}
+			}
+			doneCh := make(chan struct{})
+			sh.postChatUI(sess, func() {
+				for _, tid := range batch.settledTurns {
+					sess.SettledTurns.Add(tid)
+				}
+				sess.PrependHistory(batch.rows, page.HasMoreBefore, nextCursor)
+				if found {
+					sess.RevealRow(entry.MessageID)
+				}
+				close(doneCh)
+			})
+			select {
+			case <-doneCh:
+			case <-ctx.Done():
+				return
+			}
+			if found || !page.HasMoreBefore || nextCursor == "" || nextCursor == cursorStr {
+				break
+			}
+			cursorStr = nextCursor
+		}
+	}()
+}
+
+func (sh *Shell) searchChatHistory(sess *chatui.SessionState, query, _ string) []chatui.FindMatch {
+	q := strings.ToLower(strings.TrimSpace(query))
+	if sess == nil || q == "" || !sess.HasOlderHistory.Peek() || sh.wb == nil || sh.wb.ade == nil {
+		return nil
+	}
+	client := sh.wb.ade.DaemonClient()
+	if client == nil {
+		return nil
+	}
+	cursorStr := strings.TrimSpace(sess.OlderCursor.Peek())
+	if cursorStr == "" {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	var pages [][]chatHistoryItem
+	for pageNum := 0; pageNum < 5; pageNum++ {
+		beforeSeq, err := strconv.ParseInt(cursorStr, 10, 64)
+		if err != nil || beforeSeq <= 0 || ctx.Err() != nil {
+			break
+		}
+		var page chatHistoryPage
+		if err := client.Call(ctx, rpcv1.MethodChatHistoryPage, map[string]any{
+			"session_id":      sess.SessionID,
+			"before_sequence": beforeSeq,
+			"limit":           defaultChatHistoryPageLimit,
+		}, &page); err != nil || len(page.Items) == 0 {
+			break
+		}
+		pages = append(pages, page.Items)
+		if !page.HasMoreBefore || page.BeforeSequence <= 0 {
+			break
+		}
+		next := fmt.Sprintf("%d", page.BeforeSequence)
+		if next == cursorStr {
+			break
+		}
+		cursorStr = next
+	}
+
+	var hits []chatui.FindMatch
+	for pi := len(pages) - 1; pi >= 0; pi-- {
+		batch := mapHistoryItemsToBatch(pages[pi], false)
+		for _, row := range batch.rows {
+			if row == nil {
+				continue
+			}
+			hits = append(hits, chatui.ScanRowMatches(row, q)...)
+		}
+	}
+	return hits
 }
 
 func (sh *Shell) resetChatComposerForSend(sess *chatui.SessionState) {
@@ -181,31 +605,191 @@ func (sh *Shell) resetChatComposerForSend(sess *chatui.SessionState) {
 	sess.Notice.Set("")
 	sess.Busy.Set(true)
 	sess.ActivityLine.Set(sh.T(i18n.KeyShellSending))
+	if sess.FollowingEnd != nil {
+		sess.FollowingEnd.Set(true)
+	}
 	sess.ScrollToEnd()
 }
 
+func (sh *Shell) clearChatComposerDraftOnly(sess *chatui.SessionState) {
+	if sess == nil {
+		return
+	}
+	if sess.Draft != nil {
+		sess.Draft.Set("")
+	}
+	sess.ClearAttachments()
+	sess.ClearReplyTarget()
+	sess.ClearSelectionQuote()
+	sess.Notice.Set("")
+}
+
 func (sh *Shell) effectiveChatAgent(sess *chatui.SessionState) string {
-	return firstNonEmptyString(sess.AgentID.Peek(), sh.Settings().EffectiveChatDefaultAgent(), "codex")
+	raw := firstNonEmptyString(sess.AgentID.Peek(), sh.Settings().EffectiveChatDefaultAgent(), "codex")
+	if canon := chatui.CanonicalAgentID(raw); canon != "" {
+		return canon
+	}
+	return "codex"
+}
+
+func formatDispatchedPromptText(text string, reply *chatui.ReplyTarget, quote *chatui.SelectionQuote) string {
+	var parts []string
+	if reply != nil {
+		excerpt := strings.TrimSpace(reply.Excerpt)
+		if excerpt != "" {
+			who := strings.TrimSpace(reply.AgentLabel)
+			if who == "" {
+				if reply.Author == chatui.RoleUser {
+					who = "user"
+				} else {
+					who = "assistant"
+				}
+			}
+			lines := strings.Split(excerpt, "\n")
+			quoted := make([]string, 0, len(lines)+1)
+			quoted = append(quoted, fmt.Sprintf("> Replying to %s:", who))
+			for _, ln := range lines {
+				quoted = append(quoted, "> "+ln)
+			}
+			parts = append(parts, strings.Join(quoted, "\n"))
+		}
+	}
+	if quote != nil && strings.TrimSpace(quote.Text) != "" {
+		header := ""
+		if src := strings.TrimSpace(quote.SourcePath); src != "" {
+			if quote.LineStart > 0 && quote.LineEnd >= quote.LineStart {
+				header = fmt.Sprintf("`%s:L%d-L%d`\n", src, quote.LineStart, quote.LineEnd)
+			} else if quote.LineStart > 0 {
+				header = fmt.Sprintf("`%s:L%d`\n", src, quote.LineStart)
+			} else {
+				header = fmt.Sprintf("`%s`\n", src)
+			}
+		}
+		parts = append(parts, header+"```\n"+strings.TrimRight(quote.Text, "\n")+"\n```")
+	}
+	if trimmed := strings.TrimSpace(text); trimmed != "" {
+		parts = append(parts, trimmed)
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+func (sh *Shell) handleLocalSlashCommand(sess *chatui.SessionState, payload chatui.SendPayload) (bool, chatui.SendPayload) {
+	if sess == nil || len(payload.Attachments) > 0 {
+		return false, payload
+	}
+	trimmed := strings.TrimSpace(payload.Text)
+	if !strings.HasPrefix(trimmed, "/") {
+		return false, payload
+	}
+	fields := strings.Fields(trimmed)
+	if len(fields) == 0 {
+		return false, payload
+	}
+	cmd := strings.ToLower(fields[0])
+	rest := strings.TrimSpace(strings.TrimPrefix(trimmed, fields[0]))
+	switch cmd {
+	case "/plan":
+		if rest == "" || strings.EqualFold(rest, "on") || strings.EqualFold(rest, "off") {
+			next := !sess.PlanMode.Peek()
+			if strings.EqualFold(rest, "on") {
+				next = true
+			} else if strings.EqualFold(rest, "off") {
+				next = false
+			}
+			prev := sess.PlanMode.Peek()
+			sess.PlanMode.Set(next)
+			sh.clearChatComposerDraftOnly(sess)
+			sh.updateChatSessionOptionsAsync(sess, map[string]any{"plan_mode": next}, func() {
+				sess.PlanMode.Set(prev)
+			})
+			return true, payload
+		}
+		prev := sess.PlanMode.Peek()
+		sess.PlanMode.Set(true)
+		sh.updateChatSessionOptionsAsync(sess, map[string]any{"plan_mode": true}, func() {
+			sess.PlanMode.Set(prev)
+		})
+		payload.Text = rest
+		payload.PlanMode = true
+		return false, payload
+	case "/model":
+		if rest == "" {
+			sh.clearChatComposerDraftOnly(sess)
+			sess.ClosePopovers()
+			if sess.ModelPickerOpen != nil {
+				sess.ModelPickerOpen.Set(true)
+			}
+			if len(sess.Models.Peek()) == 0 && !sess.ModelsLoading.Peek() {
+				sh.fetchChatModelsAsync(sess, sess.AgentID.Peek(), false, true)
+			}
+			return true, payload
+		}
+		return false, payload
+	case "/new":
+		if rest == "" {
+			sh.clearChatComposerDraftOnly(sess)
+			if botID, _, isBot := sh.botForSessionID(sess.SessionID); isBot {
+				newChatID := fmt.Sprintf("s-%x", time.Now().UnixNano()&0xffffffff)
+				sh.OpenBotChatTab(botID, newChatID, "", true)
+			} else {
+				sh.OpenChatTab("")
+			}
+			return true, payload
+		}
+		return false, payload
+	case "/clear":
+		if rest == "" {
+			sh.clearChatComposerDraftOnly(sess)
+			sess.ContextUsage.Set(nil)
+			notice := chatui.NewMessageRow("", "", chatui.RoleSystem, "", false)
+			notice.NoticeKind = "cleared"
+			sess.AppendRow(notice)
+			return true, payload
+		}
+		return false, payload
+	default:
+		return false, payload
+	}
 }
 
 func (sh *Shell) sendChatPayload(sess *chatui.SessionState, payload chatui.SendPayload) {
 	if sess == nil || sh.wb == nil || sh.wb.ade == nil {
 		return
 	}
+	if handled, updated := sh.handleLocalSlashCommand(sess, payload); handled {
+		return
+	} else {
+		payload = updated
+	}
 	text := strings.TrimSpace(payload.Text)
 	if text == "" && len(payload.Attachments) == 0 {
 		return
 	}
-	displayText := text
-	if displayText == "" {
-		displayText = sh.formatAttachmentSummary(payload.Attachments)
-	}
+	dispatchedText := formatDispatchedPromptText(text, payload.Reply, payload.Quote)
 	msgID := fmt.Sprintf("u-%d", time.Now().UnixNano())
-	userRow := chatui.NewMessageRow(msgID, "", chatui.RoleUser, displayText, false)
-	sess.AppendRow(userRow)
-	sh.resetChatComposerForSend(sess)
+	optimisticAppended := false
 
-	go sh.dispatchChatPayloadAsync(sess, msgID, text, payload)
+	if payload.Mode == chatui.DeliveryQueue {
+		sh.clearChatComposerDraftOnly(sess)
+	} else {
+		displayText := text
+		if displayText == "" {
+			displayText = sh.formatAttachmentSummary(payload.Attachments)
+		}
+		userRow := chatui.NewMessageRow(msgID, "", chatui.RoleUser, displayText, false)
+		if len(payload.Attachments) > 0 {
+			userRow.Attachments = slices.Clone(payload.Attachments)
+		}
+		if payload.Reply != nil {
+			copied := *payload.Reply
+			userRow.Reply = &copied
+		}
+		sess.AppendRow(userRow)
+		optimisticAppended = true
+		sh.resetChatComposerForSend(sess)
+	}
+
+	go sh.dispatchChatPayloadAsync(sess, msgID, optimisticAppended, dispatchedText, payload)
 }
 
 func (sh *Shell) formatAttachmentSummary(atts []chatui.Attachment) string {
@@ -227,7 +811,9 @@ func (sh *Shell) formatAttachmentSummary(atts []chatui.Attachment) string {
 
 func (sh *Shell) dispatchChatPayloadAsync(
 	sess *chatui.SessionState,
-	msgID, text string,
+	msgID string,
+	optimisticAppended bool,
+	text string,
 	payload chatui.SendPayload,
 ) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -235,25 +821,25 @@ func (sh *Shell) dispatchChatPayloadAsync(
 
 	client, err := sh.wb.ade.EnsureDaemonRunning(ctx, nil)
 	if err != nil {
-		sh.failChatSendUI(sess, sh.T(i18n.KeyShellDaemonUnavailable)+err.Error())
+		sh.failChatSendWithRestore(sess, msgID, optimisticAppended, payload, sh.T(i18n.KeyShellDaemonUnavailable)+err.Error())
 		return
 	}
 
 	provider := sh.effectiveChatAgent(sess)
 	binding, _ := sh.chatSessionBinding(sess.SessionID)
-	wsRoot := firstNonEmptyString(binding.WorkspaceDir, sh.effectiveChatWorkspaceDir())
+	wsRoot := sh.chatSessionWorkspaceDir(sess)
 
 	if err := ensureRemoteChatSession(
 		ctx, client, sess.SessionID, wsRoot, binding.WorkspaceID, binding.EnvID, provider, sess.Title.Peek(),
 	); err != nil {
-		sh.failChatSendUI(sess, sh.T(i18n.KeyShellCreateChatSessionFailed)+err.Error())
+		sh.failChatSendWithRestore(sess, msgID, optimisticAppended, payload, sh.T(i18n.KeyShellCreateChatSessionFailed)+err.Error())
 		return
 	}
 	_ = client.Call(ctx, rpcv1.MethodChatSubscribe, map[string]any{"session_id": sess.SessionID}, nil)
 	if binding.WorkspaceID != "" {
 		sh.scheduleProjectsCatalogRefresh()
 	}
-	sh.maybeAutoTitleBotSession(ctx, client, sess.SessionID, text)
+	sh.maybeAutoTitleBotSession(ctx, client, sess.SessionID, strings.TrimSpace(payload.Text))
 
 	var uploaded []rpcv1.ChatAttachmentRef
 	if len(payload.Attachments) > 0 {
@@ -278,7 +864,7 @@ func (sh *Shell) dispatchChatPayloadAsync(
 					})
 					continue
 				}
-				sh.failChatSendUI(sess, sh.T(i18n.KeyShellAttachmentUploadFailed)+err.Error())
+				sh.failChatSendWithRestore(sess, msgID, optimisticAppended, payload, sh.T(i18n.KeyShellAttachmentUploadFailed)+err.Error())
 				return
 			}
 			ref := upRes.Attachment
@@ -309,6 +895,9 @@ func (sh *Shell) dispatchChatPayloadAsync(
 		"fast":            payload.FastMode,
 		"plan_mode":       payload.PlanMode,
 	}
+	if payload.Mode == chatui.DeliverySteer {
+		sendParams["child_ready"] = true
+	}
 	if len(uploaded) > 0 {
 		sendParams["attachments"] = uploaded
 	}
@@ -316,96 +905,35 @@ func (sh *Shell) dispatchChatPayloadAsync(
 		Admission struct {
 			Outcome string `json:"outcome"`
 		} `json:"admission"`
+		TurnRunning bool `json:"turn_running"`
 	}
 	if err := client.Call(ctx, method, sendParams, &sendRes); err != nil {
-		sh.failChatSendUI(sess, sh.T(i18n.KeyShellSendFailed)+err.Error())
+		sh.failChatSendWithRestore(sess, msgID, optimisticAppended, payload, sh.T(i18n.KeyShellSendFailed)+err.Error())
 		return
 	}
 	if sendRes.Admission.Outcome == "queued" {
+		turnRunning := sendRes.TurnRunning
+		sh.postChatUI(sess, func() {
+			if optimisticAppended {
+				removeTrailingRowIfID(sess, msgID)
+			}
+			sess.Busy.Set(turnRunning)
+			if !turnRunning {
+				sess.ActivityLine.Set("")
+			}
+		})
 		sh.refreshChatQueueUI(ctx, client, sess)
 	}
 }
 
-func (sh *Shell) handoffChatSessionAsync(sess *chatui.SessionState) {
-	if sess == nil || sh.wb == nil || sh.wb.ade == nil {
+func removeTrailingRowIfID(sess *chatui.SessionState, msgID string) {
+	if sess == nil || msgID == "" {
 		return
 	}
-	curAgent := sh.effectiveChatAgent(sess)
-	targetAgent, targetModel := nextHandoffTarget(sess, curAgent)
-	permMode := string(sess.PermissionMode.Peek())
-	binding, _ := sh.chatSessionBinding(sess.SessionID)
-	wsRoot := firstNonEmptyString(binding.WorkspaceDir, sh.effectiveChatWorkspaceDir())
-	title := sess.Title.Peek()
-
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		var res struct {
-			FromAgent   string `json:"from_agent"`
-			TargetAgent string `json:"target_agent"`
-		}
-		client, err := sh.wb.ade.EnsureDaemonRunning(ctx, nil)
-		if err == nil {
-			params := map[string]any{
-				"session_id":      sess.SessionID,
-				"target_agent":    targetAgent,
-				"target_model":    targetModel,
-				"permission_mode": permMode,
-			}
-			err = client.Call(ctx, rpcv1.MethodChatSessionHandoff, params, &res)
-			var rpcErr *rpcv1.Error
-			if errors.As(err, &rpcErr) && rpcErr.Code == rpcv1.CodeNotFound {
-				if ensureErr := ensureRemoteChatSession(
-					ctx, client, sess.SessionID, wsRoot, binding.WorkspaceID, binding.EnvID, curAgent, title,
-				); ensureErr == nil {
-					err = client.Call(ctx, rpcv1.MethodChatSessionHandoff, params, &res)
-				}
-			}
-		}
-		if err != nil {
-			sh.postChatUI(sess, func() {
-				sess.Notice.Set(sh.T(i18n.KeyShellHandoffFailed) + err.Error())
-			})
-			return
-		}
-		nextAgent := firstNonEmptyString(res.TargetAgent, targetAgent)
-		sh.postChatUI(sess, func() {
-			sess.AgentID.Set(nextAgent)
-			sess.AgentLabel.Set(chatui.AgentDisplayName(nextAgent))
-			if targetModel != "" {
-				sess.ModelID.Set(targetModel)
-				sess.ModelLabel.Set(targetModel)
-			} else {
-				sess.ModelID.Set("")
-				sess.ModelLabel.Set("Default")
-				sess.Effort.Set("")
-			}
-			if !strings.EqualFold(sess.ModelsAgent.Peek(), nextAgent) {
-				sess.Models.Set(nil)
-				sess.ModelsAgent.Set("")
-			}
-			sess.Notice.Set(sh.Tf(i18n.KeyShellHandedOffToS, chatui.AgentDisplayName(nextAgent)))
-		})
-		sh.fetchChatModelsAsync(sess, nextAgent, false, false)
-	}()
-}
-
-func nextHandoffTarget(sess *chatui.SessionState, curAgent string) (string, string) {
-	if sess != nil && sess.Models != nil {
-		for _, m := range sess.Models.Peek() {
-			ag := strings.TrimSpace(m.AgentID)
-			if ag != "" && !strings.EqualFold(ag, curAgent) {
-				return ag, strings.TrimSpace(m.ModelID)
-			}
-		}
+	rows := sess.Rows.Peek()
+	if len(rows) > 0 && rows[len(rows)-1] != nil && rows[len(rows)-1].ID == msgID {
+		sess.RemoveRowsAfter(msgID, true)
 	}
-	candidates := []string{"codex", "claude", "pi", "agy", "agui"}
-	for idx, c := range candidates {
-		if strings.EqualFold(c, curAgent) {
-			return candidates[(idx+1)%len(candidates)], ""
-		}
-	}
-	return "claude", ""
 }
 
 func ensureRemoteChatSession(
@@ -453,6 +981,120 @@ func (sh *Shell) failChatSendUI(sess *chatui.SessionState, msg string) {
 		sess.ActivityLine.Set("")
 		sess.Notice.Set(msg)
 	})
+}
+
+func (sh *Shell) failChatSendWithRestore(
+	sess *chatui.SessionState,
+	msgID string,
+	optimisticAppended bool,
+	payload chatui.SendPayload,
+	msg string,
+) {
+	sh.postChatUI(sess, func() {
+		if optimisticAppended {
+			removeTrailingRowIfID(sess, msgID)
+		}
+		if sess.Draft != nil && strings.TrimSpace(sess.Draft.String()) == "" && payload.Text != "" {
+			sess.Draft.Set(payload.Text)
+		}
+		if len(sess.Attachments.Peek()) == 0 && len(payload.Attachments) > 0 {
+			sess.Attachments.Set(slices.Clone(payload.Attachments))
+		}
+		if sess.ReplyTarget.Peek() == nil && payload.Reply != nil {
+			copied := *payload.Reply
+			sess.SetReplyTarget(&copied)
+		}
+		if sess.SelectionQuote.Peek() == nil && payload.Quote != nil {
+			copied := *payload.Quote
+			sess.SetSelectionQuote(&copied)
+		}
+		sess.Busy.Set(false)
+		sess.ActivityLine.Set("")
+		sess.Notice.Set(msg)
+	})
+}
+
+func (sh *Shell) updateChatSessionOptionsAsync(
+	sess *chatui.SessionState,
+	fields map[string]any,
+	rollback func(),
+) {
+	if sess == nil || len(fields) == 0 || sh.wb == nil || sh.wb.ade == nil || !sh.wb.ade.DaemonConnected() {
+		return
+	}
+	params := make(map[string]any, len(fields)+1)
+	for k, v := range fields {
+		params[k] = v
+	}
+	params["session_id"] = sess.SessionID
+	go func() {
+		client := sh.wb.ade.DaemonClient()
+		if client == nil {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		err := client.Call(ctx, rpcv1.MethodChatSessionUpdate, params, nil)
+		if err == nil {
+			return
+		}
+		var rpcErr *rpcv1.Error
+		if errors.As(err, &rpcErr) && (rpcErr.Code == rpcv1.CodeNotFound || rpcErr.Code == rpcv1.CodeMethodNotFound) {
+			return
+		}
+		sh.postChatUI(sess, func() {
+			if rollback != nil {
+				rollback()
+			}
+			sess.Notice.Set(sh.T(i18n.KeyShellSaveFailed) + err.Error())
+		})
+	}()
+}
+
+func (sh *Shell) steerQueuedChatAsync(sess *chatui.SessionState, messageID string) {
+	cleanID := strings.TrimSpace(messageID)
+	if sess == nil || cleanID == "" {
+		return
+	}
+	sh.runChatQueueRPC(sess, func(ctx context.Context, client *ipc.Client) error {
+		return client.Call(ctx, rpcv1.MethodChatQueueSteer, map[string]any{
+			"session_id":  sess.SessionID,
+			"message_id":  cleanID,
+			"child_ready": true,
+		}, nil)
+	})
+}
+
+func (sh *Shell) stopChatWorkerAsync(sess *chatui.SessionState, workerID string) {
+	cleanID := strings.TrimSpace(workerID)
+	if sess == nil || cleanID == "" {
+		return
+	}
+	workers := slices.Clone(sess.Workers.Peek())
+	for i := range workers {
+		if workers[i].ID == cleanID {
+			workers[i].Status = "stopped"
+			break
+		}
+	}
+	sess.Workers.Set(workers)
+	if sh.wb == nil || sh.wb.ade == nil || !sh.wb.ade.DaemonConnected() {
+		return
+	}
+	botID := sh.botIDForSession(sess)
+	go func() {
+		client := sh.wb.ade.DaemonClient()
+		if client == nil {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		params := map[string]any{"worker_id": cleanID}
+		if botID != "" {
+			params["bot_id"] = botID
+		}
+		_ = client.Call(ctx, rpcv1.MethodBotOrchWorkerStop, params, nil)
+	}()
 }
 
 func (sh *Shell) refreshChatQueueUI(ctx context.Context, client *ipc.Client, sess *chatui.SessionState) {
@@ -535,8 +1177,7 @@ func (sh *Shell) stopChatSessionAsync(sess *chatui.SessionState) {
 	if sess == nil || sh.wb == nil || sh.wb.ade == nil {
 		return
 	}
-	sess.Busy.Set(false)
-	sess.ActivityLine.Set("")
+	settleChatSessionStreamingRows(sess, true)
 	go func() {
 		client := sh.wb.ade.DaemonClient()
 		if client == nil {
@@ -582,9 +1223,9 @@ func (sh *Shell) fetchChatModelsAsync(sess *chatui.SessionState, agentID string,
 	if sess == nil || sh.wb == nil || sh.wb.ade == nil {
 		return
 	}
-	agent := strings.ToLower(strings.TrimSpace(agentID))
+	agent := chatui.CanonicalAgentID(agentID)
 	if agent == "" {
-		agent = strings.ToLower(strings.TrimSpace(sh.effectiveChatAgent(sess)))
+		agent = chatui.CanonicalAgentID(sh.effectiveChatAgent(sess))
 	}
 	if !ensureDaemon && !sh.wb.ade.DaemonConnected() {
 		return
@@ -718,6 +1359,8 @@ func (sh *Shell) syncChatSessionAgentAsync(
 		return
 	}
 	permMode := string(sess.PermissionMode.Peek())
+	targetAgent = chatui.CanonicalAgentID(targetAgent)
+	prevAgent = chatui.CanonicalAgentID(prevAgent)
 	go func() {
 		client := sh.wb.ade.DaemonClient()
 		if client == nil {

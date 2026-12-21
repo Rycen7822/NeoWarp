@@ -3,6 +3,7 @@ package chat
 import (
 	"image"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/chat/openui"
@@ -134,4 +135,38 @@ func TestImageLRUByteCapAndMarkdownMetaWeakCleanup(t *testing.T) {
 	if after := metaLen(); after > before+2 {
 		t.Fatalf("chatMarkdownMetas leaked entries: before=%d after=%d", before, after)
 	}
+}
+
+func TestInjectFindMarksPreservesCodeAndLinksAndTableWrapsCleanly(t *testing.T) {
+	src := "Intro migration note with `migration.go` and [migration docs](https://example.com/migration)\n" +
+		"```go\nvar migration = 1\n```\n" +
+		"| Col A | Col B | Col C | Col D |\n|---|---|---|---|\n| row1 | migration hit | c3 | long fourth column text |"
+	marked := injectFindMarks(src, "migration")
+	if !strings.Contains(marked, "Intro <mark>migration</mark> note") {
+		t.Fatalf("expected prose marked, got:\n%s", marked)
+	}
+	if !strings.Contains(marked, "`migration.go`") {
+		t.Fatalf("inline code must not be corrupted by mark tags:\n%s", marked)
+	}
+	if !strings.Contains(marked, "](https://example.com/migration)") {
+		t.Fatalf("link destination URL must not be corrupted:\n%s", marked)
+	}
+	if !strings.Contains(marked, "var migration = 1") {
+		t.Fatalf("fenced code block must not be modified:\n%s", marked)
+	}
+	if !strings.Contains(marked, "| <mark>migration</mark> hit |") {
+		t.Fatalf("expected table cell text marked, got:\n%s", marked)
+	}
+
+	state := NewSessionState("s-tbl", "Table Test")
+	state.AppendRow(NewMessageRow("a1", "t1", RoleAssistant, src, false))
+	tt := ui.NewTester(func() {
+		ChatView(ChatViewProps{Tokens: testChatTokens(), State: state})
+	}, 460, 640)
+	defer tt.Close()
+	tt.Frame()
+	if !tt.HasText("Col D") || !tt.HasText("long fourth column text") {
+		t.Fatalf("expected 4th column visible without clipping at 460px, texts=%v", tt.Texts())
+	}
+	assertReactiveClean(t, tt)
 }

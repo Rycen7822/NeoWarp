@@ -398,7 +398,6 @@ func renderNativePlot(state *ChartState, t kit.Tokens, layout ChartLayout) {
 	sep := float32(r.PanelSeparatorWidth)
 	canvasBox := ui.Box().Label(layout.Title+" Canvas").Style(
 		s.Width(s.Fill),
-		s.MaxWidth(layout.Width),
 		s.Height(layout.Height),
 		s.Background(kit.Color(layout.Colors.PlotBackground)),
 		s.BorderWidth(sep),
@@ -417,22 +416,26 @@ func renderNativePlot(state *ChartState, t kit.Tokens, layout ChartLayout) {
 		paintVectorChart(p, box, t, layout, hover)
 	})
 
-	ui.Row().Style(
-		s.Width(s.Fill),
-		s.Align(s.Center),
-		s.Wrap(true),
-		s.Gap(8),
-	).Children(func() {
-		xDesc := formatAxisCaption(layout.XAxis)
-		yDesc := formatAxisCaption(layout.YAxis)
-		axisText := fmt.Sprintf("X: %s  |  Y: %s", xDesc, yDesc)
-		kit.MicroLabel(t, t.T(i18n.KeyDeclarativeAxes))
-		kit.TabularText(
-			axisText,
-			kit.MonoMicroAttrs(t, axisText),
-			s.TextColor(kit.Color(layout.Colors.TickText)),
-		)
-	})
+	showAxisSummary := !layout.HideAxisSummary && !layout.XAxis.Categorical &&
+		!(layout.XAxis.Label == "X" && layout.YAxis.Label == "Y")
+	if showAxisSummary {
+		ui.Row().Style(
+			s.Width(s.Fill),
+			s.Align(s.Center),
+			s.Wrap(true),
+			s.Gap(8),
+		).Children(func() {
+			xDesc := formatAxisCaption(layout.XAxis)
+			yDesc := formatAxisCaption(layout.YAxis)
+			axisText := fmt.Sprintf("X: %s  |  Y: %s", xDesc, yDesc)
+			kit.MicroLabel(t, t.T(i18n.KeyDeclarativeAxes))
+			kit.TabularText(
+				axisText,
+				kit.MonoMicroAttrs(t, axisText),
+				s.TextColor(kit.Color(layout.Colors.TickText)),
+			)
+		})
+	}
 
 	ui.Dynamic(func() {
 		_ = state.hoverSig.Get()
@@ -552,7 +555,7 @@ func paintVectorChart(p *ui.Painter, box ui.Rect, t kit.Tokens, layout ChartLayo
 	plot := layout.PlotRect
 	plotW := plot.W
 	scaleX := float32(1)
-	if box.W > 0 && layout.Width > 0 && box.W < layout.Width && plot.W > 0 {
+	if box.W > 0 && layout.Width > 0 && box.W != layout.Width && plot.W > 0 {
 		plotW = max(box.W-plot.X-defaultPaddingRight, minPlotExtentDIP)
 		scaleX = plotW / plot.W
 	}
@@ -594,9 +597,15 @@ func paintVectorChart(p *ui.Painter, box ui.Rect, t kit.Tokens, layout ChartLayo
 		ty := oy + clampF32(tk.Pos-tl.Height/2, 2, layout.Height-tl.Height-2)
 		p.Text(tl, tx, ty, tickCol)
 	}
+	xTickStyle := tickStyle
+	xTickMaxW := float32(80)
+	if layout.XAxis.Categorical {
+		xTickStyle = s.Of(kit.ApplyUIFont(t.UIFont), s.FontSize(kit.MicroFontMinSize))
+		xTickMaxW = 120
+	}
 	lastRight := ox + plot.X - 4
 	for _, tk := range layout.XAxis.Ticks {
-		tl := p.ShapeText(tk.Label, tickStyle, 80)
+		tl := p.ShapeText(tk.Label, xTickStyle, xTickMaxW)
 		if tl == nil {
 			continue
 		}

@@ -448,6 +448,7 @@ func DefaultNeoWarpLibrary() *LibrarySpec {
 	reqStr := func(name string) PropSpec { return PropSpec{Name: name, Type: "string", Required: true} }
 	optStr := func(name string) PropSpec { return PropSpec{Name: name, Type: "string"} }
 	optNum := func(name string) PropSpec { return PropSpec{Name: name, Type: "number"} }
+	optGap := func(name string) PropSpec { return PropSpec{Name: name, Type: "gap"} }
 	enumProp := func(name string, vals ...string) PropSpec { return PropSpec{Name: name, Type: "string", Enum: vals} }
 	reqArr := func(name string, items *PropSpec) PropSpec {
 		return PropSpec{Name: name, Type: "array", Required: true, Items: items}
@@ -463,10 +464,10 @@ func DefaultNeoWarpLibrary() *LibrarySpec {
 	inputProps := []PropSpec{reqStr("name"), optStr("placeholder"), bindStr("value"), {Name: "rules", Type: "object"}}
 	boolCtrlProps := []PropSpec{reqStr("name"), optStr("label"), bindBool("checked")}
 
-	add("Stack", reqArr("children", anyChild), enumProp("direction", "row", "column"), optNum("gap"))
-	add("Row", reqArr("children", anyChild), optNum("gap"))
-	add("Column", reqArr("children", anyChild), optNum("gap"))
-	add("Grid", reqArr("children", anyChild), optNum("columns"), optNum("gap"))
+	add("Stack", reqArr("children", anyChild), enumProp("direction", "row", "column"), optGap("gap"))
+	add("Row", reqArr("children", anyChild), optGap("gap"))
+	add("Column", reqArr("children", anyChild), optGap("gap"))
+	add("Grid", reqArr("children", anyChild), optNum("columns"), optGap("gap"))
 	add("Card", reqStr("title"), optArr("children", anyChild), optStr("subtitle"))
 	add("Header", reqStr("title"), optStr("subtitle"))
 	add("Tabs", reqArr("items", anyChild), bindStr("value"))
@@ -477,7 +478,7 @@ func DefaultNeoWarpLibrary() *LibrarySpec {
 	add("TextContent", reqStr("text"))
 	add("Heading", reqStr("text"), optNum("level"))
 	add("Markdown", reqStr("content"))
-	add("Badge", reqStr("text"), enumProp("tone", "neutral", "muted", "accent", "success", "warning", "error", "gray", "green", "red"))
+	add("Badge", reqStr("text"), enumProp("tone", "neutral", "muted", "accent", "info", "success", "warning", "error", "gray", "green", "red"))
 	add("Tag", reqStr("text"), enumProp("color", "gray", "green", "red", "accent", "warning"))
 	add("Alert", reqStr("title"), optStr("message"), enumProp("tone", "info", "success", "warning", "error"))
 	add("Stat", statProps...)

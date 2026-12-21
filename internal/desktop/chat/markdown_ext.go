@@ -319,6 +319,7 @@ func (c *ImageLRU) Clear() {
 type chatMarkdownMeta struct {
 	scale int
 	state *SessionState
+	rowID string
 }
 
 var (
@@ -380,6 +381,39 @@ func BindChatMarkdownLightbox(opts *markdown.Options, state *SessionState) {
 	if created {
 		runtime.AddCleanup(opts, cleanupChatMarkdownMeta, wp)
 	}
+}
+
+func bindMarkdownRowID(opts *markdown.Options, rowID string) {
+	if opts == nil || rowID == "" {
+		return
+	}
+	wp := weak.Make(opts)
+	chatMarkdownMetaMu.Lock()
+	meta := chatMarkdownMetas[wp]
+	created := meta == nil
+	if created {
+		meta = &chatMarkdownMeta{scale: DefaultFontScale}
+		chatMarkdownMetas[wp] = meta
+	}
+	meta.rowID = rowID
+	chatMarkdownMetaMu.Unlock()
+	if created {
+		runtime.AddCleanup(opts, cleanupChatMarkdownMeta, wp)
+	}
+}
+
+func lookupMarkdownRowID(opts *markdown.Options) string {
+	if opts == nil {
+		return ""
+	}
+	wp := weak.Make(opts)
+	chatMarkdownMetaMu.RLock()
+	meta := chatMarkdownMetas[wp]
+	chatMarkdownMetaMu.RUnlock()
+	if meta == nil {
+		return ""
+	}
+	return meta.rowID
 }
 
 func lookupMarkdownLightboxState(opts *markdown.Options) *SessionState {
@@ -876,12 +910,12 @@ func buildChatMarkdownTheme(ct chatTokens, plain bool) *markdown.Theme {
 		TableHeader:         ct.CodeBG,
 		TableStripe:         s.Color{},
 		TableCellPadding:    [2]float32{0.6, 0.4},
-		TableMaxColumn:      24,
+		TableMaxColumn:      16,
 		CodeBlockBackground: ct.CodeBG,
 		CodeBlockBorder:     ct.HairlineSubtle,
 		CodeBlockRadius:     ChatRadiusMD,
 		CodeBlockPadding:    0.85,
-		Mark:                ct.SelectionBG,
+		Mark:                ct.FindMatchBG,
 		Checkbox:            ct.PrimaryFill,
 		Alerts: [5]markdown.Color{
 			ct.LinkInk,
@@ -1021,6 +1055,9 @@ func buildChatMarkdownOptionsWithLoader(
 		renderChatMathBlock(t, opts, tex, false)
 	}
 	opts.Block = func(d *parser.Document, i int) bool {
+		if d != nil && d.Block(i).Kind == parser.Table {
+			return renderChatMarkdownTable(t, opts, d, i)
+		}
 		return renderChatMarkdownImageBlock(t, opts, cache, loadImage, d, i)
 	}
 	opts.Preview = func(dest string) func(tip ui.Element) {
@@ -1189,6 +1226,90 @@ func renderMarkdownCopyButton(
 	}, s.When(copied, s.TextColor(ct.SuccessInk)))
 }
 
+func renderReasoningCodeBlock(t kit.Tokens, opts *markdown.Options, b *markdown.CodeBlockView) {
+	ct := resolveChatTokens(t, currentMarkdownScale(opts, DefaultFontScale))
+	ui.Box().Style(
+		s.Width(s.Fill),
+		s.Padding(2, 0, 2, 10),
+		s.BorderWidth(0, 0, 0, ct.BorderWidth),
+		s.BorderColor(ct.HairlineSubtle),
+	).Children(func() {
+		ui.Text(b.Code).Style(
+			ct.monoStyle(ct.CodeSize),
+			s.TextColor(ct.MutedInk),
+			s.Width(s.Fill),
+		)
+	})
+}
+
+func renderWrappedCodeBody(ct chatTokens, opts *markdown.Options, b *markdown.CodeBlockView) {
+	var cc *markdown.CodeColors
+	if opts != nil && opts.Theme != nil && opts.Theme.CodeColors != nil {
+		cc = opts.Theme.CodeColors
+	} else {
+		cc = buildChatCodeColorsFromTokens(ct)
+	}
+	var tok syntax.Tokenizer
+	if lang := syntax.LanguageNamed(b.Language); lang != nil && b.Language != "" {
+		tok = lang.Tokenizer
+	}
+	spans := ui.NewMemoFunc(func() []ui.Span {
+		code := strings.TrimSuffix(b.Code(), "\n")
+		if code == "" {
+			return []ui.Span{{Text: " "}}
+		}
+		if tok == nil {
+			return []ui.Span{{Text: code, Style: s.TextColor(cc.Text)}}
+		}
+		lines := strings.Split(code, "\n")
+		out := make([]ui.Span, 0, len(lines)*4)
+		var state uint64
+		for li, line := range lines {
+			if li > 0 {
+				out = append(out, ui.Span{Text: "\n"})
+			}
+			var toks []syntax.Token
+			toks, state = tok.Tokenize(line, state, nil)
+			start := 0
+			for _, tk := range toks {
+				end := min(tk.End, len(line))
+				if end > start {
+					col := cc.Tokens[tk.Kind].Color
+					if !col.IsSet() {
+						col = cc.Text
+					}
+					st := s.TextColor(col)
+					if cc.Tokens[tk.Kind].Bold {
+						st = s.Of(st, s.FontWeight(s.Semibold))
+					} else if cc.Tokens[tk.Kind].Italic {
+						st = s.Of(st, s.Italic(true))
+					}
+					out = append(out, ui.Span{Text: line[start:end], Style: st})
+				}
+				start = max(start, end)
+			}
+			if start < len(line) {
+				out = append(out, ui.Span{Text: line[start:], Style: s.TextColor(cc.Text)})
+			}
+		}
+		if len(out) == 0 {
+			out = append(out, ui.Span{Text: " "})
+		}
+		return out
+	}, nil)
+	ui.Box().Style(
+		s.Width(s.Fill),
+		s.Padding(4, 12, 12, 12),
+	).Children(func() {
+		ui.Spans(spans).Style(
+			ct.monoStyle(ct.CodeSize),
+			s.LineHeight(1.38),
+			s.TextColor(cc.Text),
+			s.Width(s.Fill),
+		)
+	})
+}
+
 func renderChatCodeBlock(
 	t kit.Tokens,
 	opts *markdown.Options,
@@ -1197,7 +1318,16 @@ func renderChatCodeBlock(
 	plain bool,
 ) {
 	ct := resolveChatTokens(t, currentMarkdownScale(opts, DefaultFontScale))
-	wrapped := ui.NewSignal(false)
+	var wrapped *ui.Signal[bool]
+	if st := lookupMarkdownLightboxState(opts); st != nil {
+		if rowID := lookupMarkdownRowID(opts); rowID != "" {
+			key := rowID + ":code:" + strconv.Itoa(b.SourceLine()) + ":" + b.Language
+			wrapped = st.CodeWrapSignal(key)
+		}
+	}
+	if wrapped == nil {
+		wrapped = ui.NewSignal(false)
+	}
 	copied := ui.NewSignal(false)
 
 	filePath, fileLine, hasFile := extractCodeBlockFileTarget(b.Info)
@@ -1275,18 +1405,12 @@ func renderChatCodeBlock(
 
 		bodyWrapAttrs := []s.Attr{s.Width(s.Fill)}
 		if !hasLang {
-			bodyWrapAttrs = append(bodyWrapAttrs, s.Padding(6, 64, 0, 0))
+			bodyWrapAttrs = append(bodyWrapAttrs, s.Padding(4, 0, 0, 0))
 		}
 		ui.Box().Style(bodyWrapAttrs...).Children(func() {
-			ui.Dynamic(func() {
-				wrap := wrapped.Get()
-				if opts != nil {
-					prev := opts.WrapCode
-					opts.WrapCode = wrap
-					b.Body()
-					opts.WrapCode = prev
-					return
-				}
+			ui.Show(wrapped, func() {
+				renderWrappedCodeBody(ct, opts, b)
+			}, func() {
 				b.Body()
 			})
 		})
@@ -1298,6 +1422,11 @@ func renderChatCodeBlock(
 				s.Right(8),
 				s.Align(s.Center),
 				s.Gap(2),
+				s.Padding(2),
+				s.Radius(ChatRadiusSM),
+				s.Background(ct.CodeBG.Alpha(0.92)),
+				s.BorderWidth(ct.BorderWidth),
+				s.BorderColor(ct.HairlineSubtle),
 				s.Opacity(0),
 				s.GroupHover(s.Opacity(1)),
 				s.GroupFocusWithin(s.Opacity(1)),
@@ -1309,6 +1438,495 @@ func renderChatCodeBlock(
 			})
 		}
 	})
+}
+
+func estimateTableCellWeight(text string) float32 {
+	var w float32
+	for _, r := range text {
+		if r > 0x7F {
+			w += 1.75
+		} else {
+			w += 1.0
+		}
+	}
+	return w
+}
+
+func buildTableCellSpans(
+	ct chatTokens,
+	opts *markdown.Options,
+	d *parser.Document,
+	cellIdx int,
+	header bool,
+) []ui.Span {
+	in := d.Inlines(cellIdx)
+	if len(in) == 0 {
+		return []ui.Span{{Text: ""}}
+	}
+	markCol := ct.FindMatchBG
+	if opts != nil && opts.Theme != nil && opts.Theme.Mark.IsSet() {
+		markCol = opts.Theme.Mark
+	}
+	var out []ui.Span
+	type spanCtx struct {
+		bold   bool
+		italic bool
+		strike bool
+		code   bool
+		mark   bool
+		inLink bool
+	}
+	add := func(text string, sc spanCtx) {
+		if text == "" {
+			return
+		}
+		attrs := make([]s.Attr, 0, 6)
+		if sc.bold || header {
+			attrs = append(attrs, s.FontWeight(s.Semibold))
+		}
+		if sc.italic {
+			attrs = append(attrs, s.Italic(true))
+		}
+		if sc.strike {
+			attrs = append(attrs, s.Strikethrough(true))
+		}
+		if sc.code {
+			attrs = append(attrs, ct.monoStyle(ct.CodeSize))
+			if !sc.mark {
+				attrs = append(attrs, s.Background(ct.InlineCodeBG), s.Radius(3))
+			}
+		}
+		if sc.inLink {
+			attrs = append(attrs, s.TextColor(ct.LinkInk))
+		} else if sc.bold || header {
+			attrs = append(attrs, s.TextColor(ct.StrongInk))
+		}
+		if sc.mark {
+			attrs = append(attrs, s.Background(markCol), s.Radius(2))
+		}
+		out = append(out, ui.Span{Text: text, Style: s.Of(attrs...)})
+	}
+	var htmlStack []string
+	applyHTML := func(sc spanCtx) spanCtx {
+		for _, tag := range htmlStack {
+			switch tag {
+			case "mark":
+				sc.mark = true
+			case "b", "strong":
+				sc.bold = true
+			case "i", "em":
+				sc.italic = true
+			case "code", "kbd", "samp":
+				sc.code = true
+			case "s", "del", "strike":
+				sc.strike = true
+			}
+		}
+		return sc
+	}
+	var walk func(from, to int, sc spanCtx)
+	walk = func(from, to int, sc spanCtx) {
+		for k := from; k < to; k = in[k].Next {
+			n := &in[k]
+			switch n.Kind {
+			case parser.Text:
+				add(n.Text, applyHTML(sc))
+			case parser.SoftBreak:
+				add(" ", applyHTML(sc))
+			case parser.LineBreak:
+				add("\n", applyHTML(sc))
+			case parser.Code:
+				cs := applyHTML(sc)
+				cs.code = true
+				add(n.Text, cs)
+			case parser.Strong:
+				cs := sc
+				cs.bold = true
+				walk(k+1, n.Next, cs)
+			case parser.Emphasis:
+				cs := sc
+				cs.italic = true
+				walk(k+1, n.Next, cs)
+			case parser.Strikethrough:
+				cs := sc
+				cs.strike = true
+				walk(k+1, n.Next, cs)
+			case parser.Link:
+				cs := sc
+				cs.inLink = true
+				walk(k+1, n.Next, cs)
+			case parser.HTML:
+				raw := strings.TrimSpace(n.Text)
+				low := strings.ToLower(strings.Trim(raw, "<>/ \t\n"))
+				if sp := strings.IndexAny(low, " \t\n"); sp >= 0 {
+					low = low[:sp]
+				}
+				if low == "br" {
+					add("\n", applyHTML(sc))
+					continue
+				}
+				switch low {
+				case "mark", "b", "strong", "i", "em", "code", "kbd", "samp", "s", "del", "strike":
+					if strings.HasPrefix(raw, "</") {
+						for idx := len(htmlStack) - 1; idx >= 0; idx-- {
+							if htmlStack[idx] == low {
+								htmlStack = append(htmlStack[:idx], htmlStack[idx+1:]...)
+								break
+							}
+						}
+					} else if !strings.HasSuffix(raw, "/>") {
+						htmlStack = append(htmlStack, low)
+					}
+				default:
+					add(n.Text, applyHTML(sc))
+				}
+			default:
+				if txt := parser.PlainText(in[k:n.Next]); txt != "" {
+					add(txt, applyHTML(sc))
+				}
+			}
+		}
+	}
+	walk(0, len(in), spanCtx{})
+	if len(out) == 0 {
+		out = append(out, ui.Span{Text: ""})
+	}
+	return out
+}
+
+func renderChatMarkdownTable(t kit.Tokens, opts *markdown.Options, d *parser.Document, i int) bool {
+	if d == nil {
+		return false
+	}
+	tb := d.Block(i)
+	if tb.Kind != parser.Table || len(tb.Align) == 0 {
+		return false
+	}
+	ct := resolveChatTokens(t, currentMarkdownScale(opts, DefaultFontScale))
+	cols := len(tb.Align)
+	type tableRowData struct {
+		header bool
+		cells  []int
+	}
+	var rows []tableRowData
+	weights := make([]float32, cols)
+	for k := i + 1; k < tb.Next; k = d.Block(k).Next {
+		rb := d.Block(k)
+		if rb.Kind != parser.TableRow {
+			continue
+		}
+		cells := make([]int, 0, cols)
+		colIdx := 0
+		for cell := k + 1; cell < rb.Next && colIdx < cols; cell = d.Block(cell).Next {
+			cells = append(cells, cell)
+			plain := strings.TrimSpace(parser.PlainText(d.Inlines(cell)))
+			w := estimateTableCellWeight(plain)
+			if w > weights[colIdx] {
+				weights[colIdx] = w
+			}
+			colIdx++
+		}
+		rows = append(rows, tableRowData{header: rb.Header, cells: cells})
+	}
+	if len(rows) == 0 {
+		return false
+	}
+	for ci := range weights {
+		weights[ci] = min(max(weights[ci], 8), 34)
+	}
+
+	needScrollX := cols > 5
+	renderGrid := func() {
+		gridAttrs := []s.Attr{
+			s.Width(s.Fill),
+			s.Radius(ChatRadiusMD),
+			s.BorderWidth(ct.BorderWidth),
+			s.BorderColor(ct.HairlineSubtle),
+			s.Overflow(s.Clip),
+		}
+		if needScrollX {
+			gridAttrs = append(gridAttrs, s.MinWidth(s.Percent(100)))
+		}
+		ui.Column().Role(ui.RoleTable).Style(gridAttrs...).Children(func() {
+			for ri, tr := range rows {
+				rowAttrs := []s.Attr{
+					s.Width(s.Fill),
+					s.Align(s.Stretch),
+				}
+				if tr.header {
+					rowAttrs = append(rowAttrs, s.Background(ct.CodeBG))
+				}
+				if ri > 0 {
+					rowAttrs = append(rowAttrs, s.BorderWidth(ct.BorderWidth, 0, 0, 0), s.BorderColor(ct.HairlineSubtle))
+				}
+				ui.Row().Role(ui.RoleRow).Style(rowAttrs...).Children(func() {
+					for ci := 0; ci < cols; ci++ {
+						role := ui.RoleCell
+						if tr.header {
+							role = ui.RoleColumnHeader
+						}
+						cellAttrs := []s.Attr{
+							s.Grow(weights[ci]),
+							s.MinWidth(0),
+							s.Padding(6, 8),
+						}
+						if needScrollX {
+							cellAttrs[1] = s.MinWidth(84)
+						}
+						if ci > 0 {
+							cellAttrs = append(cellAttrs, s.BorderWidth(0, 0, 0, ct.BorderWidth), s.BorderColor(ct.HairlineSubtle))
+						}
+						align := s.Start
+						if ci < len(tb.Align) {
+							switch tb.Align[ci] {
+							case parser.AlignCenter:
+								align = s.Center
+							case parser.AlignRight:
+								align = s.End
+							}
+						}
+						ui.Box().Role(role).Style(cellAttrs...).Children(func() {
+							var spans []ui.Span
+							if ci < len(tr.cells) {
+								spans = buildTableCellSpans(ct, opts, d, tr.cells[ci], tr.header)
+							} else {
+								spans = []ui.Span{{Text: ""}}
+							}
+							ink := ct.BodyInk
+							if tr.header {
+								ink = ct.StrongInk
+							}
+							ui.Spans(spans).Style(
+								ct.sansStyle(ct.UISize, s.Regular),
+								s.LineHeight(1.42),
+								s.TextColor(ink),
+								s.TextAlign(align),
+								s.Width(s.Fill),
+							)
+						})
+					}
+				})
+			}
+		})
+	}
+	if needScrollX {
+		ui.Box().Style(s.Width(s.Fill), s.Overflow(s.ScrollX)).Children(renderGrid)
+		return true
+	}
+	renderGrid()
+	return true
+}
+
+func activeFindQuery(state *SessionState) string {
+	if state == nil || state.Find == nil || !state.Find.Open.Get() {
+		return ""
+	}
+	return strings.TrimSpace(state.Find.Query.Get())
+}
+
+func isActiveFindRow(state *SessionState, rowID string) bool {
+	if state == nil || state.Find == nil || rowID == "" || !state.Find.Open.Get() {
+		return false
+	}
+	res := state.Find.Result.Get()
+	if res.Total == 0 || res.ActiveIndex < 0 || res.ActiveIndex >= len(res.Matches) {
+		return false
+	}
+	return res.Matches[res.ActiveIndex].MessageID == rowID
+}
+
+func injectFindMarks(src, query string) string {
+	q := strings.TrimSpace(query)
+	if src == "" || q == "" {
+		return src
+	}
+	qLow := strings.ToLower(q)
+	qASCII := isASCIIString(qLow)
+	if _, _, ok := findFirstSubstringFold(src, qLow, qASCII); !ok {
+		return src
+	}
+
+	var out strings.Builder
+	out.Grow(len(src) + 32)
+	inFence := false
+	fenceChar := byte(0)
+	fenceLen := 0
+
+	lines := strings.Split(src, "\n")
+	for li, ln := range lines {
+		if li > 0 {
+			out.WriteByte('\n')
+		}
+		trimmed := strings.TrimLeft(ln, " \t")
+		if inFence {
+			out.WriteString(ln)
+			if len(trimmed) >= fenceLen && trimmed[0] == fenceChar {
+				cnt := 0
+				for cnt < len(trimmed) && trimmed[cnt] == fenceChar {
+					cnt++
+				}
+				if cnt >= fenceLen && strings.TrimSpace(trimmed[cnt:]) == "" {
+					inFence = false
+				}
+			}
+			continue
+		}
+		if len(trimmed) >= 3 && (trimmed[0] == '`' || trimmed[0] == '~') {
+			ch := trimmed[0]
+			cnt := 0
+			for cnt < len(trimmed) && trimmed[cnt] == ch {
+				cnt++
+			}
+			if cnt >= 3 {
+				inFence = true
+				fenceChar = ch
+				fenceLen = cnt
+				out.WriteString(ln)
+				continue
+			}
+		}
+		writeFindMarkedLine(&out, ln, qLow, qASCII)
+	}
+	return out.String()
+}
+
+func writeFindMarkedLine(out *strings.Builder, line, qLow string, qASCII bool) {
+	if _, _, ok := findFirstSubstringFold(line, qLow, qASCII); !ok {
+		out.WriteString(line)
+		return
+	}
+	var segStart int
+	flushPlain := func(end int) {
+		if end <= segStart {
+			return
+		}
+		seg := line[segStart:end]
+		_, positions := findAllSubstringsFoldInto(seg, qLow, qASCII, nil)
+		if len(positions) == 0 {
+			out.WriteString(seg)
+			return
+		}
+		nLen := len(qLow)
+		cursor := 0
+		for _, pos := range positions {
+			if pos < cursor || pos+nLen > len(seg) {
+				continue
+			}
+			out.WriteString(seg[cursor:pos])
+			out.WriteString("<mark>")
+			out.WriteString(seg[pos : pos+nLen])
+			out.WriteString("</mark>")
+			cursor = pos + nLen
+		}
+		out.WriteString(seg[cursor:])
+	}
+
+	i := 0
+	for i < len(line) {
+		switch line[i] {
+		case '`':
+			flushPlain(i)
+			ticks := 0
+			for i+ticks < len(line) && line[i+ticks] == '`' {
+				ticks++
+			}
+			closePos := -1
+			j := i + ticks
+			for j < len(line) {
+				if line[j] == '`' {
+					c := 0
+					for j+c < len(line) && line[j+c] == '`' {
+						c++
+					}
+					if c == ticks {
+						closePos = j + c
+						break
+					}
+					j += c
+					continue
+				}
+				j++
+			}
+			if closePos < 0 {
+				out.WriteString(line[i : i+ticks])
+				i += ticks
+				segStart = i
+				continue
+			}
+			out.WriteString(line[i:closePos])
+			i = closePos
+			segStart = i
+		case '<':
+			if closeIdx := strings.IndexByte(line[i+1:], '>'); closeIdx >= 0 {
+				flushPlain(i)
+				end := i + 1 + closeIdx + 1
+				out.WriteString(line[i:end])
+				i = end
+				segStart = i
+				continue
+			}
+			i++
+		case ']':
+			if i+1 < len(line) && line[i+1] == '(' {
+				flushPlain(i + 2)
+				depth := 1
+				j := i + 2
+				for j < len(line) && depth > 0 {
+					if line[j] == '\\' && j+1 < len(line) {
+						j += 2
+						continue
+					}
+					if line[j] == '(' {
+						depth++
+					} else if line[j] == ')' {
+						depth--
+					}
+					j++
+				}
+				out.WriteString(line[i+2 : j])
+				i = j
+				segStart = i
+				continue
+			}
+			i++
+		default:
+			i++
+		}
+	}
+	flushPlain(len(line))
+}
+
+func renderFindHighlightedText(text, query string, baseStyle s.Attr, highlightBG s.Color) {
+	q := strings.TrimSpace(query)
+	if q == "" || text == "" {
+		ui.Text(text).Style(baseStyle)
+		return
+	}
+	qLow := strings.ToLower(q)
+	qASCII := isASCIIString(qLow)
+	_, positions := findAllSubstringsFoldInto(text, qLow, qASCII, nil)
+	if len(positions) == 0 {
+		ui.Text(text).Style(baseStyle)
+		return
+	}
+	nLen := len(qLow)
+	spans := make([]ui.Span, 0, len(positions)*2+1)
+	cursor := 0
+	hlStyle := s.Of(s.Background(highlightBG), s.Radius(2))
+	for _, pos := range positions {
+		if pos < cursor || pos+nLen > len(text) {
+			continue
+		}
+		if pos > cursor {
+			spans = append(spans, ui.Span{Text: text[cursor:pos]})
+		}
+		spans = append(spans, ui.Span{Text: text[pos : pos+nLen], Style: hlStyle})
+		cursor = pos + nLen
+	}
+	if cursor < len(text) {
+		spans = append(spans, ui.Span{Text: text[cursor:]})
+	}
+	ui.Spans(spans).Style(baseStyle)
 }
 
 func renderChatMathBlock(t kit.Tokens, opts *markdown.Options, tex string, plain bool) {
@@ -1975,7 +2593,7 @@ type streamSegmentSlot struct {
 	ouiSlot int
 }
 
-func renderStaticMarkdownOnly(t kit.Tokens, scale int, opts *markdown.Options, raw string) {
+func renderStaticMarkdownOnly(t kit.Tokens, scale int, opts *markdown.Options, raw, findQ string) {
 	if raw == "" {
 		return
 	}
@@ -1984,7 +2602,11 @@ func renderStaticMarkdownOnly(t kit.Tokens, scale int, opts *markdown.Options, r
 		if seg.Kind == declarative.SegmentPlainDowngraded {
 			renderDowngradedBlock(t, scale, seg)
 		} else {
-			markdown.View(seg.Text, opts).Style(s.Width(s.Fill))
+			txt := seg.Text
+			if findQ != "" {
+				txt = injectFindMarks(txt, findQ)
+			}
+			markdown.View(txt, opts).Style(s.Width(s.Fill))
 		}
 	}
 }
@@ -1994,7 +2616,7 @@ func renderStaticMessageSegments(
 	scale int,
 	opts *markdown.Options,
 	row *MessageRow,
-	raw string,
+	raw, findQ string,
 	onOpenUI func(openui.ActionEvent),
 	onBeforeToggle func(),
 ) {
@@ -2013,8 +2635,29 @@ func renderStaticMessageSegments(
 			renderOpenUIDoc(st, doc, row, slot, onOpenUI, onBeforeToggle)
 			continue
 		}
-		renderStaticMarkdownOnly(t, scale, opts, bseg.Text)
+		renderStaticMarkdownOnly(t, scale, opts, bseg.Text, findQ)
 	}
+}
+
+func renderOpenUIStreamingSkeleton(t kit.Tokens, scale int) {
+	ct := resolveChatTokens(t, scale)
+	ui.Row().Role(ui.RoleStatus).Label("OpenUI streaming skeleton").Style(
+		s.Width(s.Fill),
+		s.Align(s.Center),
+		s.Gap(8),
+		s.Padding(12, 14),
+		s.Radius(ChatRadiusMD),
+		s.Background(ct.CodeBG),
+		s.BorderWidth(ct.BorderWidth),
+		s.BorderColor(ct.HairlineSubtle),
+	).Children(func() {
+		renderActivitySpinner(14, ct.MutedInk, ct.HairlineSubtle)
+		ui.Text(t.T(i18n.KeyChatOpenuiStreaming)).Style(
+			ct.sansStyle(ct.UISize, s.Regular),
+			s.TextColor(ct.MutedInk),
+			s.SingleLine(true),
+		)
+	})
 }
 
 func renderScaledMarkdownStream[V ui.StringValue, D ui.BoolValue](
@@ -2156,6 +2799,13 @@ func renderStreamingOpenUISegments(
 			ui.Watch(row.Done.Get, func(done, _ bool) {
 				if done {
 					flushPending()
+					if finalDoc := sp.End(); finalDoc != nil {
+						prevDoc = finalDoc
+						rt.SyncDocument(finalDoc)
+						if finalDoc.Root != nil && !hasRoot.Peek() {
+							hasRoot.Set(true)
+						}
+					}
 				}
 			})
 
@@ -2170,6 +2820,16 @@ func renderStreamingOpenUISegments(
 						doc = initDoc
 					}
 					renderOpenUIDoc(scaledChatTokens(t, scale), doc, row, sl.ouiSlot, onOpenUI, onBeforeToggle)
+				})
+			}, func() {
+				ui.Show(row.Streaming, func() {
+					ui.Dynamic(func() {
+						scale := DefaultFontScale
+						if scaleSig != nil {
+							scale = scaleSig.Get()
+						}
+						renderOpenUIStreamingSkeleton(t, scale)
+					})
 				})
 			})
 			return
@@ -2193,7 +2853,7 @@ func RenderMessageContent(t kit.Tokens, opts *markdown.Options, actions ChatActi
 
 func renderMessageContentScaled(
 	t kit.Tokens,
-	scaleSig *ui.Signal[int],
+	state *SessionState,
 	opts *markdown.Options,
 	actions ChatActions,
 	row *MessageRow,
@@ -2202,25 +2862,47 @@ func renderMessageContentScaled(
 	if row == nil {
 		return
 	}
+	var scaleSig *ui.Signal[int]
 	var onBeforeToggle func()
-	if scaleSig != nil {
-		if st := lookupSessionByFontScale(scaleSig); st != nil {
-			if opts != nil {
-				BindChatMarkdownLightbox(opts, st)
-			}
-			onBeforeToggle = st.HoldPlace
+	if state != nil {
+		scaleSig = state.FontScale
+		onBeforeToggle = state.HoldPlace
+	}
+	rowOpts := opts
+	if opts != nil && (state != nil || row.ID != "") {
+		scale := DefaultFontScale
+		if scaleSig != nil {
+			scale = scaleSig.Peek()
+		}
+		if state != nil {
+			BindChatMarkdownLightbox(opts, state)
+		}
+		rowOpts = cloneMarkdownOptions(opts)
+		registerChatMarkdownMeta(rowOpts, scale)
+		if state != nil {
+			BindChatMarkdownLightbox(rowOpts, state)
+		} else if st := lookupMarkdownLightboxState(opts); st != nil {
+			BindChatMarkdownLightbox(rowOpts, st)
+		}
+		bindMarkdownRowID(rowOpts, row.ID)
+		rowOpts.CodeBlock = func(b *markdown.CodeBlockView) {
+			renderChatCodeBlock(t, rowOpts, b, actions, false)
+		}
+		rowOpts.Math = func(tex string) {
+			renderChatMathBlock(t, rowOpts, tex, false)
 		}
 	}
 	if !enableOpenUI {
 		ui.Show(row.Streaming, func() {
-			renderScaledMarkdownStream(t, scaleSig, opts, row.Text, row.Done)
+			renderScaledMarkdownStream(t, scaleSig, rowOpts, row.Text, row.Done)
 		}, func() {
 			ui.Dynamic(func() {
 				scale := DefaultFontScale
 				if scaleSig != nil {
 					scale = scaleSig.Get()
 				}
-				renderStaticMarkdownOnly(t, scale, opts, row.Text.Get())
+				findQ := activeFindQuery(state)
+				renderStaticMarkdownOnly(t, scale, rowOpts, row.Text.Get(), findQ)
 			})
 		})
 		return
@@ -2236,9 +2918,9 @@ func renderMessageContentScaled(
 
 	ui.Show(row.Streaming, func() {
 		ui.Show(hasStreamingOpenUI, func() {
-			renderStreamingOpenUISegments(t, scaleSig, opts, row, onOpenUI, onBeforeToggle)
+			renderStreamingOpenUISegments(t, scaleSig, rowOpts, row, onOpenUI, onBeforeToggle)
 		}, func() {
-			renderScaledMarkdownStream(t, scaleSig, opts, row.Text, row.Done)
+			renderScaledMarkdownStream(t, scaleSig, rowOpts, row.Text, row.Done)
 		})
 	}, func() {
 		ui.Dynamic(func() {
@@ -2246,7 +2928,18 @@ func renderMessageContentScaled(
 			if scaleSig != nil {
 				scale = scaleSig.Get()
 			}
-			renderStaticMessageSegments(t, scale, opts, row, row.Text.Get(), onOpenUI, onBeforeToggle)
+			updateMarkdownScale(t, opts, scale)
+			findQ := activeFindQuery(state)
+			activeOpts := rowOpts
+			if findQ != "" && activeOpts != nil && activeOpts.Theme != nil {
+				ct := resolveChatTokens(t, scale)
+				if isActiveFindRow(state, row.ID) {
+					activeOpts.Theme.Mark = ct.FindMatchBG.Alpha(0.75)
+				} else {
+					activeOpts.Theme.Mark = ct.FindMatchBG
+				}
+			}
+			renderStaticMessageSegments(t, scale, activeOpts, row, row.Text.Get(), findQ, onOpenUI, onBeforeToggle)
 		})
 	})
 

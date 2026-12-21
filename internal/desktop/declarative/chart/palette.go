@@ -37,9 +37,15 @@ func resolvePalette(p theme.DerivedPalette) theme.DerivedPalette {
 
 func ResolveChartColors(p theme.DerivedPalette) ChartColors {
 	p = resolvePalette(p)
+	cardBG := p.Surface1
+	plotBG := p.Raw.Background.Solid()
+	if !p.Raw.IsLight {
+		cardBG = p.Surface3
+		plotBG = p.Surface2
+	}
 	return ChartColors{
-		Background:     p.Surface1,
-		PlotBackground: p.Raw.Background.Solid(),
+		Background:     cardBG,
+		PlotBackground: plotBG,
 		Border:         p.Outline,
 		GridLine:       p.Outline,
 		AxisLine:       p.SplitPaneBorder,

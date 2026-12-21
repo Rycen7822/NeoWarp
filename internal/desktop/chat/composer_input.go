@@ -215,7 +215,7 @@ func HandleComposerKey(
 				return ComposerKeyResult{Action: ComposerKeyHistoryRecall, RecalledText: recalled}
 			}
 		}
-		if key == ui.KeyDown && history.Browsing() {
+		if key == ui.KeyDown && history.Browsing() && isCaretOnLastLine(text, caretRune) {
 			if recalled, ok := history.Down(); ok {
 				return ComposerKeyResult{Action: ComposerKeyHistoryRecall, RecalledText: recalled}
 			}
@@ -223,6 +223,35 @@ func HandleComposerKey(
 	}
 
 	return ComposerKeyResult{Action: ComposerKeyUnhandled}
+}
+
+func isCaretOnLastLine(text string, caretRune int) bool {
+	idx := 0
+	for _, r := range text {
+		if idx >= caretRune && r == '\n' {
+			return false
+		}
+		idx++
+	}
+	return true
+}
+
+func isMentionBoundary(r rune) bool {
+	if unicode.IsSpace(r) {
+		return true
+	}
+	if unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Hangul) {
+		return true
+	}
+	if unicode.IsPunct(r) || unicode.IsSymbol(r) {
+		switch r {
+		case '.', '_', '-', '+':
+			return false
+		default:
+			return true
+		}
+	}
+	return false
 }
 
 func isCaretOnFirstLine(text string, caretRune int) bool {
@@ -256,12 +285,26 @@ func ComputeComposerPillRanges(text string, tokens kit.Tokens) []ui.TextRange {
 		if ch != '@' && ch != '/' {
 			continue
 		}
-		if i > 0 && !unicode.IsSpace(runes[i-1]) {
+		if ch == '@' {
+			if i > 0 && !isMentionBoundary(runes[i-1]) {
+				continue
+			}
+		} else if i > 0 && !unicode.IsSpace(runes[i-1]) {
 			continue
 		}
 		j := i + 1
-		for j < len(runes) && !unicode.IsSpace(runes[j]) {
+		if ch == '@' && j < len(runes) && runes[j] == '"' {
 			j++
+			for j < len(runes) && runes[j] != '"' && runes[j] != '\n' {
+				j++
+			}
+			if j < len(runes) && runes[j] == '"' {
+				j++
+			}
+		} else {
+			for j < len(runes) && !unicode.IsSpace(runes[j]) {
+				j++
+			}
 		}
 		if j-i < 2 {
 			continue

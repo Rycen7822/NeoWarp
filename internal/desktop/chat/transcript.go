@@ -24,6 +24,7 @@ type TranscriptProps struct {
 	State        *SessionState
 	Actions      ChatActions
 	MarkdownOpts *markdown.Options
+	InSheet      bool
 	OnRowMounted func(id string)
 }
 
@@ -52,29 +53,38 @@ func RenderTranscript(props TranscriptProps) ui.Element {
 		rows := state.Rows.Get()
 		settled := setToMap(state.SettledTurns)
 		expanded := setToMap(state.ExpandedTurns)
-		return ComputeTurnFold(rows, settled, expanded)
+		return computeTurnFoldReactive(rows, settled, expanded, true)
 	}, nil)
 
 	visibleRows := ui.NewMemoFunc(func() []*MessageRow {
 		rows := state.Rows.Get()
 		fold := foldMemo.Get()
-		if len(fold.FoldedRowIDs) == 0 {
-			return rows
-		}
 		out := make([]*MessageRow, 0, len(rows))
 		for _, row := range rows {
-			if row != nil && !fold.FoldedRowIDs[row.ID] {
-				out = append(out, row)
+			if row == nil || fold.FoldedRowIDs[row.ID] || fold.WorkRuns.HiddenRowIDs[row.ID] {
+				continue
 			}
+			if row.Role == RoleReasoning && row.Streaming.Get() &&
+				strings.TrimSpace(row.Text.Get()) == "" && len(row.Tools.Get()) == 0 {
+				continue
+			}
+			out = append(out, row)
 		}
 		return out
 	}, nil)
 
-	loader := NewTopLoader(DefaultHistoryPageItems, func(cursor string, limit int) {
-		if props.Actions != nil {
-			props.Actions.LoadOlderHistory(cursor, limit)
-		}
+	canLoadOlder := chatActionAvailable(props.Actions, func(cb *CallbackActions) bool {
+		return cb.OnLoadOlderHistory != nil
 	})
+	var onLoadOlder func(cursor string, limit int)
+	if canLoadOlder {
+		onLoadOlder = func(cursor string, limit int) {
+			if props.Actions != nil {
+				props.Actions.LoadOlderHistory(cursor, limit)
+			}
+		}
+	}
+	loader := NewTopLoader(DefaultHistoryPageItems, onLoadOlder)
 
 	viewport := ui.Box().Role(ui.RoleRegion).Label("Chat transcript viewport").Style(
 		s.Width(s.Fill),
@@ -128,13 +138,16 @@ func RenderTranscript(props TranscriptProps) ui.Element {
 			loadError := ui.NewSignal("")
 			var manualTrigger func()
 
-			renderTopLoaderOverlay(t, state, showLoading, nearTopSig, manualFallback, loadError, func() {
+			renderTopLoaderOverlay(t, state, canLoadOlder, showLoading, nearTopSig, manualFallback, loadError, func() {
 				if manualTrigger != nil {
 					manualTrigger()
 				}
 			})
 
 			ui.Show(func() bool {
+				if state.Hydrating != nil && state.Hydrating.Get() {
+					return false
+				}
 				return len(visibleRows.Get()) == 0
 			}, func() {
 				renderChatEmptyState(t, state, props.Actions, viewportSize)
@@ -147,14 +160,8 @@ func RenderTranscript(props TranscriptProps) ui.Element {
 					ui.Show(func() bool { return listRow.Index() == 0 }, func() {
 						ui.Box().Style(
 							s.Width(s.Fill),
+							s.Height(8),
 							s.NoShrink(true),
-							s.Dynamic(func() s.Attr {
-								topH := float32(40)
-								if strings.TrimSpace(state.BotHomeName.Get()) != "" && viewportSize.Get().Width > 264 {
-									topH = 48
-								}
-								return s.Height(topH)
-							}),
 						)
 					})
 
@@ -175,20 +182,30 @@ func RenderTranscript(props TranscriptProps) ui.Element {
 							return s.Of()
 						}),
 					).Children(func() {
-						renderMessageRow(t, state, mdOpts, props.Actions, foldMemo, row, props.OnRowMounted)
+						renderMessageRow(
+							t,
+							state,
+							mdOpts,
+							props.Actions,
+							foldMemo,
+							visibleRows,
+							listRow.Index,
+							row,
+							props.InSheet,
+							props.OnRowMounted,
+						)
 					})
 
 					ui.Show(func() bool {
 						return listRow.Index() == len(visibleRows.Get())-1
 					}, func() {
-						renderInStreamActivityLine(t, state)
 						ui.Box().Style(
 							s.Width(s.Fill),
 							s.NoShrink(true),
 							s.Dynamic(func() s.Attr {
-								bottomH := float32(32)
+								bottomH := float32(36)
 								if len(state.Workers.Get()) > 0 {
-									bottomH = 68
+									bottomH = 72
 								}
 								return s.Height(bottomH)
 							}),
@@ -196,7 +213,6 @@ func RenderTranscript(props TranscriptProps) ui.Element {
 					})
 				})
 			}).
-				FollowEnd().
 				FollowAnimation(ui.Smooth).
 				MadeWhileShown(func(row *MessageRow) bool { return row.HasHeavyDiff() }).
 				EstimatedRowHeight(96).
@@ -208,12 +224,46 @@ func RenderTranscript(props TranscriptProps) ui.Element {
 					s.MinHeight(0),
 					s.Gap(0),
 				)
+			if state.FollowingEnd == nil || state.FollowingEnd.Peek() {
+				list.FollowEnd()
+			} else {
+				list.HoldPlace()
+			}
 			list.TrackScroll(state.Scroll)
 			state.listRef.Store(list)
 			state.listMountSeq.Add(1)
 			ui.OnCleanup(func() {
 				state.listRef.CompareAndSwap(list, nil)
 			})
+
+			if state.FollowingEnd != nil {
+				type scrollSnap struct {
+					y     float32
+					maxY  float32
+					atEnd bool
+				}
+				prevY := ui.Untrack(state.Scroll.Y)
+				ui.Watch(func() scrollSnap {
+					return scrollSnap{
+						y:     state.Scroll.Y(),
+						maxY:  state.Scroll.MaxY(),
+						atEnd: list.AtEnd(),
+					}
+				}, func(cur, _ scrollSnap) {
+					if cur.maxY <= 0 {
+						prevY = cur.y
+						return
+					}
+					next := NextFollowingEnd(state.FollowingEnd.Peek(), prevY, cur.y, cur.maxY, false)
+					if cur.atEnd {
+						next = true
+					}
+					prevY = cur.y
+					if state.FollowingEnd.Peek() != next {
+						state.FollowingEnd.Set(next)
+					}
+				})
+			}
 
 			manualTrigger = bindTopLoaderEffect(state, loader, list, topLoaderSignals{
 				nearTop:        nearTopSig,
@@ -222,12 +272,8 @@ func RenderTranscript(props TranscriptProps) ui.Element {
 				loadError:      loadError,
 			})
 
-			ui.Show(func() bool {
-				return len(visibleRows.Get()) == 0 && state.ActivityLine.Get() != ""
-			}, func() {
-				renderCenteredRow(func() {
-					renderInStreamActivityLine(t, state)
-				})
+			renderCenteredRow(func() {
+				renderInStreamActivityLine(t, state)
 			})
 
 			showJump := ui.NewMemo(func() bool {
@@ -273,6 +319,7 @@ func bindLandingRingClear(state *SessionState) {
 func renderTopLoaderOverlay(
 	t kit.Tokens,
 	state *SessionState,
+	canLoadOlder bool,
 	showLoading *ui.Signal[bool],
 	nearTopSig *ui.Signal[bool],
 	manualFallback *ui.Signal[bool],
@@ -281,7 +328,7 @@ func renderTopLoaderOverlay(
 ) {
 	ct := resolveChatTokens(t, state.FontScale.Peek())
 	visible := ui.NewMemo(func() bool {
-		if !state.HasOlderHistory.Get() {
+		if !canLoadOlder || !state.HasOlderHistory.Get() {
 			return false
 		}
 		if showLoading.Get() {
@@ -290,16 +337,16 @@ func renderTopLoaderOverlay(
 		if !nearTopSig.Get() {
 			return false
 		}
-		return loadError.Get() != "" || manualFallback.Get() || !state.LoadingOlder.Get()
+		return loadError.Get() != "" || manualFallback.Get()
 	})
 
 	ui.Show(visible, func() {
 		ui.Row().Role(ui.RoleStatus).Label("Older history sentinel").PassThrough(true).Style(
 			s.Position(s.Absolute),
-			s.Top(0),
+			s.Top(4),
 			s.Left(0),
 			s.Right(0),
-			s.Height(40),
+			s.Height(36),
 			s.ZIndex(4),
 			s.Align(s.Center),
 			s.Justify(s.Center),
@@ -341,7 +388,7 @@ func renderTopLoaderOverlay(
 					})
 					return
 				}
-				if !state.LoadingOlder.Get() && (manualFallback.Get() || nearTopSig.Get()) {
+				if !state.LoadingOlder.Get() && manualFallback.Get() {
 					manualBtn := ui.Row().Role(ui.RoleButton).Label("Load earlier messages").
 						Focusable().KeepFocus().Style(
 						s.Height(24),
@@ -402,19 +449,82 @@ var (
 	})
 )
 
+func deriveActivityLine(t kit.Tokens, state *SessionState) string {
+	if state == nil {
+		return ""
+	}
+	explicit := strings.TrimSpace(state.ActivityLine.Get())
+	if !state.Busy.Get() {
+		return explicit
+	}
+	rows := state.Rows.Get()
+	var activeTurn string
+	if len(rows) > 0 && rows[len(rows)-1] != nil {
+		activeTurn = rows[len(rows)-1].TurnID
+	}
+	hasStreamedRow := false
+	for i := len(rows) - 1; i >= 0; i-- {
+		r := rows[i]
+		if r == nil {
+			continue
+		}
+		if r.Role == RoleUser {
+			break
+		}
+		if activeTurn != "" && r.TurnID != "" && r.TurnID != activeTurn {
+			break
+		}
+		if r.Role == RoleReasoning && r.Streaming.Get() {
+			return t.T(i18n.KeyChatThinking) + "\u2026"
+		}
+		tools := r.Tools.Get()
+		for j := len(tools) - 1; j >= 0; j-- {
+			tb := tools[j]
+			if tb.Status != ToolStatusRunning && !tb.ActiveThinking {
+				continue
+			}
+			if isReasoningBlock(tb) {
+				return t.T(i18n.KeyChatThinking) + "\u2026"
+			}
+			verb := ToolVerb(tb.Name, ToolStatusRunning)
+			dispVerb := localizedToolVerb(t, tb.Name, ToolStatusRunning)
+			target, _ := formatToolTarget(verb, dispVerb, tb)
+			if target != "" {
+				return strings.TrimSpace(dispVerb+" "+target) + "\u2026"
+			}
+			return dispVerb + "\u2026"
+		}
+		if r.Streaming.Get() && strings.TrimSpace(r.Text.Get()) != "" {
+			hasStreamedRow = true
+		} else if r.Role == RoleReasoning || r.Role == RoleTool {
+			hasStreamedRow = true
+		}
+	}
+	if hasStreamedRow {
+		return t.T(i18n.KeyChatWorking)
+	}
+	if explicit != "" {
+		return explicit
+	}
+	return t.T(i18n.KeyChatWorking)
+}
+
 func renderInStreamActivityLine(t kit.Tokens, state *SessionState) {
 	ct := resolveChatTokens(t, state.FontScale.Peek())
-	ui.Show(func() bool { return state.ActivityLine.Get() != "" }, func() {
+	activityText := ui.NewMemo(func() string {
+		return deriveActivityLine(t, state)
+	})
+	ui.Show(func() bool { return activityText.Get() != "" }, func() {
 		ui.Row().Role(ui.RoleStatus).Label("Turn activity").Style(
 			s.Width(s.Fill),
 			s.Align(s.Center),
 			s.Gap(8),
-			s.Padding(10, 0, 2, 0),
+			s.Padding(6, 0, 8, 0),
 			s.NoShrink(true),
 			activityLineMotion,
 		).Children(func() {
 			renderActivitySpinner(16, ct.BodyInk, ct.HairlineDefault)
-			ui.Text(state.ActivityLine.Get).Style(
+			ui.Text(activityText.Get).Style(
 				s.Dynamic(func() s.Attr {
 					rct := resolveChatTokens(t, state.FontScale.Get())
 					return rct.sansStyle(rct.BodySize, s.Regular)
@@ -476,9 +586,9 @@ func renderJumpToLatestButton(ct chatTokens, state *SessionState, list *ui.ListE
 		s.Justify(s.Center),
 		kit.FloatMotion(8),
 		s.Dynamic(func() s.Attr {
-			bottom := float32(12)
+			bottom := float32(16)
 			if len(state.Workers.Get()) > 0 {
-				bottom = 46
+				bottom = 52
 			}
 			return s.Bottom(bottom)
 		}),
@@ -490,7 +600,7 @@ func renderJumpToLatestButton(ct chatTokens, state *SessionState, list *ui.ListE
 			s.Justify(s.Center),
 			s.Background(jumpBG),
 			s.BorderWidth(ct.BorderWidth),
-			s.BorderColor(ct.HairlineDefault),
+			s.BorderColor(ct.HairlineStrong),
 			s.TextColor(ct.MutedInk),
 			s.Cursor(s.CursorPointer),
 			s.Hover(s.Background(ct.PopoverBG), s.TextColor(ct.StrongInk)),
@@ -499,7 +609,12 @@ func renderJumpToLatestButton(ct chatTokens, state *SessionState, list *ui.ListE
 			kit.ButtonPressMotion(),
 			ct.focusRingAttr(),
 		)
-		jumpBtn.OnClick(func() { list.ScrollToEnd() })
+		jumpBtn.OnClick(func() {
+			if state.FollowingEnd != nil {
+				state.FollowingEnd.Set(true)
+			}
+			list.ScrollToEnd()
+		})
 		jumpBtn.Children(func() {
 			icons.Render(icons.ArrowDown, 16)
 		})
@@ -586,7 +701,7 @@ func renderChatEmptyState(
 					if state.ModelsLoading.Get() {
 						sub = t.Tf(i18n.KeyChatLoadingSModels, AgentDisplayName(curAgent))
 					} else if hasErr {
-						sub = t.Tf(i18n.KeyChatSCliNotFoundOn, AgentDisplayName(curAgent))
+						sub = errTxt
 						subColor = ct.ErrorInk
 					}
 					ui.Row().Style(s.Align(s.Center), s.Justify(s.Center), s.Gap(6)).Children(func() {

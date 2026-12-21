@@ -189,7 +189,7 @@ func resolveChatTokens(tokens kit.Tokens, fontScale int) chatTokens {
 		ct.BodyInk = chatRGB(0xD6, 0xD6, 0xD6)
 		ct.StrongInk = chatRGB(0xEC, 0xEC, 0xEC)
 		ct.MutedInk = chatRGB(0x96, 0x96, 0x96)
-		ct.HintInk = chatRGB(0x7A, 0x7A, 0x7A)
+		ct.HintInk = chatRGB(0x88, 0x88, 0x88)
 		ct.FgBase = fgBase
 		ct.HairlineComposer = fgBase.Alpha(0.12)
 

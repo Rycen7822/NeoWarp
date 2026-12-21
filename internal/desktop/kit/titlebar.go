@@ -611,6 +611,20 @@ func TitleTabBar(props TitleTabBarProps) ui.Element {
 	return bar
 }
 
+func tabTooltipText(it TabItem) string {
+	parts := make([]string, 0, 3)
+	if it.GroupLabel != "" && !strings.EqualFold(it.GroupLabel, it.Title) {
+		parts = append(parts, it.GroupLabel)
+	}
+	if it.Title != "" {
+		parts = append(parts, it.Title)
+	}
+	if it.Subtitle != "" {
+		parts = append(parts, it.Subtitle)
+	}
+	return strings.Join(parts, " \u00b7 ")
+}
+
 func renderTab(
 	t Tokens,
 	props TitleTabBarProps,
@@ -635,17 +649,7 @@ func renderTab(
 		Role(ui.RoleTab).
 		Label(func() string { return entryMemo.Get().item.Title }).
 		Tooltip(func() string {
-			it := entryMemo.Get().item
-			if it.GroupLabel == "" {
-				if it.Subtitle != "" {
-					return it.Title + " \u00b7 " + it.Subtitle
-				}
-				return it.Title
-			}
-			if it.Subtitle != "" {
-				return it.GroupLabel + " \u00b7 " + it.Subtitle
-			}
-			return it.GroupLabel + " \u00b7 " + it.Title
+			return tabTooltipText(entryMemo.Get().item)
 		}).
 		AccessSelected(isActive).
 		Style(s.Dynamic(func() s.Attr {
@@ -899,6 +903,7 @@ func renderTab(
 				s.TextColor(Color(fg)),
 				s.SingleLine(true),
 				s.MinWidth(0),
+				s.Shrink(1),
 			)
 		}))
 

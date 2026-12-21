@@ -122,41 +122,47 @@ type mutationResult struct {
 // Runtime holds live reactive $state signals, form scopes, and query/mutation
 // results for an active OpenUI Document.
 type Runtime struct {
-	mu           sync.RWMutex
-	doc          *Document
-	signals      map[string]*ui.Signal[any]
-	defaults     map[string]any
-	userTouched  map[string]bool
-	formFields   map[string]map[string]FormFieldValue
-	pageFields   map[string]FormFieldValue
-	queryResults map[string]any
-	queryLoaded  map[string]bool
-	queryFailed  map[string]bool
-	queryLastArg map[string]string
-	mutResults   map[string]mutationResult
-	tools        ToolHandler
-	toolCalls    []ToolCallRecord
-	rev          *ui.Signal[uint64]
-	docRev       *ui.Signal[uint64]
-	queryRev     *ui.Signal[uint64]
+	mu             sync.RWMutex
+	doc            *Document
+	signals        map[string]*ui.Signal[any]
+	defaults       map[string]any
+	userTouched    map[string]bool
+	formFields     map[string]map[string]FormFieldValue
+	pageFields     map[string]FormFieldValue
+	formBindings   map[string]map[string]string
+	pageBindings   map[string]string
+	formValidators map[string]map[string]func() bool
+	queryResults   map[string]any
+	queryLoaded    map[string]bool
+	queryFailed    map[string]bool
+	queryLastArg   map[string]string
+	mutResults     map[string]mutationResult
+	tools          ToolHandler
+	toolCalls      []ToolCallRecord
+	rev            *ui.Signal[uint64]
+	docRev         *ui.Signal[uint64]
+	queryRev       *ui.Signal[uint64]
 }
 
 func NewRuntime(tools ToolHandler) *Runtime {
 	return &Runtime{
-		signals:      make(map[string]*ui.Signal[any]),
-		defaults:     make(map[string]any),
-		userTouched:  make(map[string]bool),
-		formFields:   make(map[string]map[string]FormFieldValue),
-		pageFields:   make(map[string]FormFieldValue),
-		queryResults: make(map[string]any),
-		queryLoaded:  make(map[string]bool),
-		queryFailed:  make(map[string]bool),
-		queryLastArg: make(map[string]string),
-		mutResults:   make(map[string]mutationResult),
-		tools:        tools,
-		rev:          ui.NewSignal[uint64](1),
-		docRev:       ui.NewSignal[uint64](1),
-		queryRev:     ui.NewSignal[uint64](1),
+		signals:        make(map[string]*ui.Signal[any]),
+		defaults:       make(map[string]any),
+		userTouched:    make(map[string]bool),
+		formFields:     make(map[string]map[string]FormFieldValue),
+		pageFields:     make(map[string]FormFieldValue),
+		formBindings:   make(map[string]map[string]string),
+		pageBindings:   make(map[string]string),
+		formValidators: make(map[string]map[string]func() bool),
+		queryResults:   make(map[string]any),
+		queryLoaded:    make(map[string]bool),
+		queryFailed:    make(map[string]bool),
+		queryLastArg:   make(map[string]string),
+		mutResults:     make(map[string]mutationResult),
+		tools:          tools,
+		rev:            ui.NewSignal[uint64](1),
+		docRev:         ui.NewSignal[uint64](1),
+		queryRev:       ui.NewSignal[uint64](1),
 	}
 }
 
@@ -222,12 +228,38 @@ func (rt *Runtime) SetState(stateVar string, val any) {
 	rt.runQueriesIfNeeded()
 }
 
-// ResetState restores each named $state variable to its declared default.
+// ResetState restores each named $state variable to its declared default and
+// synchronizes or clears matching entries in formFields/pageFields so
+// post-reset submits never resend stale pre-reset values.
 func (rt *Runtime) ResetState(vars ...string) {
 	for _, name := range vars {
 		rt.mu.Lock()
 		def := rt.defaults[name]
 		rt.userTouched[name] = true
+		plainName := strings.TrimPrefix(name, "$")
+		for formName, fields := range rt.formFields {
+			bindings := rt.formBindings[formName]
+			for fieldName, fv := range fields {
+				if (bindings != nil && bindings[fieldName] == name) || fieldName == plainName {
+					if def == nil {
+						delete(fields, fieldName)
+					} else {
+						fv.Value = def
+						fields[fieldName] = fv
+					}
+				}
+			}
+		}
+		for fieldName, fv := range rt.pageFields {
+			if rt.pageBindings[fieldName] == name || fieldName == plainName {
+				if def == nil {
+					delete(rt.pageFields, fieldName)
+				} else {
+					fv.Value = def
+					rt.pageFields[fieldName] = fv
+				}
+			}
+		}
 		rt.mu.Unlock()
 		rt.Signal(name).Set(def)
 	}
@@ -244,6 +276,100 @@ func (rt *Runtime) StateSnapshot() map[string]any {
 		out[k] = sig.Peek()
 	}
 	return out
+}
+
+func (rt *Runtime) SeedFormField(formName, fieldName string, val any, componentType, boundVar string) {
+	if rt == nil || strings.TrimSpace(fieldName) == "" {
+		return
+	}
+	if componentType == "" {
+		componentType = "input"
+	}
+	rt.mu.Lock()
+	if formName == "" {
+		if boundVar != "" {
+			rt.pageBindings[fieldName] = boundVar
+		}
+		if _, exists := rt.pageFields[fieldName]; !exists || boundVar != "" {
+			rt.pageFields[fieldName] = FormFieldValue{Value: val, ComponentType: componentType}
+		}
+	} else {
+		if rt.formFields[formName] == nil {
+			rt.formFields[formName] = make(map[string]FormFieldValue)
+		}
+		if boundVar != "" {
+			if rt.formBindings[formName] == nil {
+				rt.formBindings[formName] = make(map[string]string)
+			}
+			rt.formBindings[formName][fieldName] = boundVar
+		}
+		if _, exists := rt.formFields[formName][fieldName]; !exists || boundVar != "" {
+			rt.formFields[formName][fieldName] = FormFieldValue{Value: val, ComponentType: componentType}
+		}
+	}
+	rt.mu.Unlock()
+}
+
+func (rt *Runtime) syncFormFieldQuiet(formName, fieldName string, val any, componentType string) {
+	if rt == nil || strings.TrimSpace(fieldName) == "" {
+		return
+	}
+	if componentType == "" {
+		componentType = "input"
+	}
+	rt.mu.Lock()
+	if formName == "" {
+		rt.pageFields[fieldName] = FormFieldValue{Value: val, ComponentType: componentType}
+	} else {
+		if rt.formFields[formName] == nil {
+			rt.formFields[formName] = make(map[string]FormFieldValue)
+		}
+		rt.formFields[formName][fieldName] = FormFieldValue{Value: val, ComponentType: componentType}
+	}
+	rt.mu.Unlock()
+}
+
+func (rt *Runtime) registerFormValidator(formName, fieldName string, fn func() bool) func() {
+	if rt == nil || strings.TrimSpace(fieldName) == "" || fn == nil {
+		return func() {}
+	}
+	rt.mu.Lock()
+	if rt.formValidators[formName] == nil {
+		rt.formValidators[formName] = make(map[string]func() bool)
+	}
+	rt.formValidators[formName][fieldName] = fn
+	rt.mu.Unlock()
+	return func() {
+		rt.mu.Lock()
+		if m := rt.formValidators[formName]; m != nil {
+			delete(m, fieldName)
+		}
+		rt.mu.Unlock()
+	}
+}
+
+// ValidateForm runs all registered field validators for formName and returns
+// true only when every field passes validation.
+func (rt *Runtime) ValidateForm(formName string) bool {
+	if rt == nil {
+		return true
+	}
+	rt.mu.RLock()
+	m := rt.formValidators[formName]
+	fns := make([]func() bool, 0, len(m))
+	for _, fn := range m {
+		if fn != nil {
+			fns = append(fns, fn)
+		}
+	}
+	rt.mu.RUnlock()
+	ok := true
+	for _, fn := range fns {
+		if !fn() {
+			ok = false
+		}
+	}
+	return ok
 }
 
 func (rt *Runtime) SetFormField(formName, fieldName string, val any, componentType string) {
@@ -273,11 +399,36 @@ func (rt *Runtime) FormStateSnapshot(formName string) map[string]any {
 		for k, fv := range rt.formFields[formName] {
 			fields[k] = map[string]any{"value": fv.Value, "componentType": fv.ComponentType}
 		}
+		for fieldName, boundVar := range rt.formBindings[formName] {
+			if _, exists := fields[fieldName]; exists {
+				continue
+			}
+			if sig := rt.signals[boundVar]; sig != nil {
+				if v := sig.Peek(); v != nil {
+					fields[fieldName] = map[string]any{"value": v, "componentType": "input"}
+				}
+			}
+		}
 		out[formName] = fields
 		return out
 	}
 	for k, sig := range rt.signals {
 		out[k] = sig.Peek()
+	}
+	if len(rt.formFields) > 0 {
+		formNames := make([]string, 0, len(rt.formFields))
+		for fn := range rt.formFields {
+			formNames = append(formNames, fn)
+		}
+		slices.Sort(formNames)
+		for _, fn := range formNames {
+			for k, fv := range rt.formFields[fn] {
+				if _, exists := rt.pageFields[k]; exists {
+					continue
+				}
+				out[k] = map[string]any{"value": fv.Value, "componentType": fv.ComponentType}
+			}
+		}
 	}
 	for k, fv := range rt.pageFields {
 		out[k] = map[string]any{"value": fv.Value, "componentType": fv.ComponentType}
@@ -1720,6 +1871,23 @@ func (e *evalContext) evalComponentCall(call *CallExpr, stmtID string, valuePos 
 				props[ps.Name] = BindingRef{Var: ref.Name}
 				continue
 			}
+			if ba, isBA := argExpr.(*BindAssignExpr); isBA && strings.HasPrefix(ba.Name, "$") {
+				defVal := e.evalExpr(ba.Value, stmtID, true)
+				if defVal == omitted {
+					defVal = nil
+				}
+				if !e.readOnlyDefaults {
+					if e.stateDefaults == nil {
+						e.stateDefaults = make(map[string]any)
+					}
+					if _, exists := e.stateDefaults[ba.Name]; !exists {
+						e.stateDefaults[ba.Name] = defVal
+					}
+				}
+				_ = e.readState(ba.Name)
+				props[ps.Name] = BindingRef{Var: ba.Name}
+				continue
+			}
 		}
 
 		val := e.evalExpr(argExpr, stmtID, true)
@@ -1854,6 +2022,17 @@ func valueMatchesType(val any, ps PropSpec, streaming bool) bool {
 	case "number":
 		_, ok := val.(float64)
 		return ok
+	case "gap":
+		if _, ok := val.(float64); ok {
+			return true
+		}
+		if gs, ok := val.(string); ok {
+			switch strings.ToLower(strings.TrimSpace(gs)) {
+			case "xs", "sm", "md", "lg", "xl":
+				return true
+			}
+		}
+		return false
 	case "boolean":
 		_, ok := val.(bool)
 		return ok

@@ -1,8 +1,14 @@
 package chat
 
 import (
+	"bytes"
 	"fmt"
+	"image"
+	_ "image/gif"
+	_ "image/jpeg"
+	"image/png"
 	"math"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -11,6 +17,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/internal/i18n"
 	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -34,8 +41,38 @@ type LightboxImage struct {
 	Title        string
 	Path         string
 	Source       ui.ImageSource
+	RawPNG       []byte
 	NaturalW     float32
 	NaturalH     float32
+}
+
+// EncodeLightboxPNG returns PNG bytes for an in-memory or file-backed
+// LightboxImage so copy and download work even when Path is empty.
+func EncodeLightboxPNG(img LightboxImage) ([]byte, error) {
+	raw := img.RawPNG
+	if len(raw) == 0 && strings.TrimSpace(img.Path) != "" {
+		b, err := os.ReadFile(strings.TrimSpace(img.Path))
+		if err != nil {
+			return nil, err
+		}
+		raw = b
+	}
+	if len(raw) == 0 {
+		return nil, fmt.Errorf("lightbox image bytes unavailable")
+	}
+	pngSig := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}
+	if bytes.HasPrefix(raw, pngSig) {
+		return raw, nil
+	}
+	decoded, _, err := image.Decode(bytes.NewReader(raw))
+	if err != nil {
+		return nil, err
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, decoded); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
 }
 
 // ClampLightboxZoom clamps z into [MinLightboxZoom, MaxLightboxZoom],
@@ -316,13 +353,34 @@ func RenderImageLightbox(t kit.Tokens, state *SessionState) {
 		})
 
 		overlay.OnScroll(func(ev ui.ScrollEvent) bool {
-			if ev.DY < 0 {
-				zoomIn()
-			} else if ev.DY > 0 {
-				zoomOut()
+			if ev.Mods&(ui.Ctrl|ui.Cmd) != 0 {
+				if ev.DY < 0 {
+					zoomIn()
+				} else if ev.DY > 0 {
+					zoomOut()
+				}
+				return true
+			}
+			if ClampLightboxZoom(state.LightboxZoom.Peek()) > 1.0 {
+				cx, cy := clampPan(panX.Peek()-ev.DX, panY.Peek()-ev.DY)
+				panX.Set(cx)
+				panY.Set(cy)
+				return true
+			}
+			if !ev.Precise {
+				if ev.DY < 0 {
+					zoomIn()
+				} else if ev.DY > 0 {
+					zoomOut()
+				}
 			}
 			return true
 		})
+
+		overlay.Focus()
+		if c != nil {
+			c.Post(func() { overlay.Focus() })
+		}
 
 		overlay.Children(func() {
 			stage := ui.Box().Style(
@@ -570,10 +628,13 @@ func RenderImageLightbox(t kit.Tokens, state *SessionState) {
 						return
 					}
 					ct := resolveChatTokens(t, state.FontScale.Get())
-					canCopy := state.OnCopyImage != nil || img.Path != ""
+					canCopy := state.OnCopyImage != nil || len(img.RawPNG) > 0 || img.Path != ""
 					lightboxIconButton(ct, "Copy image as PNG", t.T(i18n.KeyChatCopyAsPng), func() {
 						if state.OnCopyImage != nil {
 							state.OnCopyImage(*img)
+						} else if pngBytes, err := EncodeLightboxPNG(*img); err == nil && len(pngBytes) > 0 && c != nil {
+							item := transfer.NewItem(transfer.Bytes(transfer.PNG, pngBytes))
+							c.Clipboard().SetData(transfer.New(item))
 						} else if img.Path != "" && c != nil {
 							c.WriteClipboard(img.Path)
 						} else {
@@ -598,13 +659,14 @@ func RenderImageLightbox(t kit.Tokens, state *SessionState) {
 						})
 					}, s.When(copied, s.TextColor(ct.SuccessInk))).Disabled(!canCopy)
 
+					canDownload := state.OnDownloadImage != nil && (img.Path != "" || len(img.RawPNG) > 0 || img.Source != nil)
 					lightboxIconButton(ct, "Download image", t.T(i18n.KeyChatDownloadImage), func() {
 						if state.OnDownloadImage != nil {
 							state.OnDownloadImage(*img)
 						}
 					}, func() {
 						icons.Render(icons.Download, 15)
-					}).Disabled(state.OnDownloadImage == nil)
+					}).Disabled(!canDownload)
 
 					if img.Path != "" && state.OnOpenImageFile != nil {
 						lightboxIconButton(ct, "Open image file", t.T(i18n.KeyCommonOpenFile), func() {

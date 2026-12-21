@@ -35,6 +35,7 @@ import (
 	termshell "github.com/Rycen7822/NeoWarp/internal/terminal/shell"
 	termssh "github.com/Rycen7822/NeoWarp/internal/terminal/ssh"
 	wscontract "github.com/Rycen7822/NeoWarp/internal/workspace"
+	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/terminal"
 	s "github.com/egoist/mygo/style"
@@ -184,6 +185,9 @@ type Shell struct {
 	paneCovers        map[string]*chatui.SessionState
 	termBackMu        sync.Mutex
 	termBack          map[string]*paneTermBackController
+	botMetaMu         sync.RWMutex
+	botMeta           map[string]rpcv1.BotRecord
+	fileIndex         workspaceFileIndex
 	uiCtx             kit.ContextBinder
 	toasts            *kit.ToastHost
 	statusPills       *kit.StatusPillStore
@@ -1464,6 +1468,51 @@ func (sh *Shell) bumpChrome() {
 	sh.chromeRev.Set(sh.chromeRev.Peek() + 1)
 }
 
+func (sh *Shell) activeChatSessionForShortcuts() *chatui.SessionState {
+	if sh.SettingsActive() {
+		return nil
+	}
+	if chatTabID := sh.ActiveChatTabID(); chatTabID != "" {
+		return sh.ChatSessionForTab(chatTabID)
+	}
+	if sh.workspace != nil {
+		paneID := sh.workspace.ActivePaneID()
+		if paneID != "" && sh.workspace.HasPaneCover(paneID) {
+			sh.mu.RLock()
+			sess := sh.paneCovers[paneID]
+			sh.mu.RUnlock()
+			if sess != nil {
+				return sess
+			}
+		}
+	}
+	if !sh.hasTerminalVisible() && sh.mode != nil && sh.mode.Peek() == ModeSplit &&
+		sh.inspector != nil && sh.inspector.Peek() == PaneChat {
+		return sh.SplitChatSession()
+	}
+	return nil
+}
+
+func (sh *Shell) stepActiveFontSize(termDelta float32, chatDelta int, reset bool) {
+	if sess := sh.activeChatSessionForShortcuts(); sess != nil {
+		var next int
+		if reset {
+			next = sess.ResetFontScale()
+		} else {
+			next = sess.StepFontScale(chatDelta)
+		}
+		sh.mutateChatSettings(func(st *config.Settings) {
+			st.ChatFontScale = next
+		})
+		return
+	}
+	if reset {
+		sh.resetTerminalFontSize()
+		return
+	}
+	sh.adjustTerminalFontSize(termDelta)
+}
+
 func (sh *Shell) hasTerminalVisible() bool {
 	if sh.ActiveChatTabID() != "" || sh.ActiveBlankTabID() != "" || sh.ActivePaneHasChatCover() {
 		return false
@@ -1517,9 +1566,9 @@ var shellShortcuts = []shellShortcut{
 	}},
 	{ui.Ctrl, ui.KeyTab, func(sh *Shell) { sh.CycleTab(1) }},
 	{ui.Ctrl | ui.Shift, ui.KeyTab, func(sh *Shell) { sh.CycleTab(-1) }},
-	{ui.Cmd, ui.KeyEqual, func(sh *Shell) { sh.adjustTerminalFontSize(1) }},
-	{ui.Cmd, ui.KeyMinus, func(sh *Shell) { sh.adjustTerminalFontSize(-1) }},
-	{ui.Cmd, ui.Key0, (*Shell).resetTerminalFontSize},
+	{ui.Cmd, ui.KeyEqual, func(sh *Shell) { sh.stepActiveFontSize(1, 5, false) }},
+	{ui.Cmd, ui.KeyMinus, func(sh *Shell) { sh.stepActiveFontSize(-1, -5, false) }},
+	{ui.Cmd, ui.Key0, func(sh *Shell) { sh.stepActiveFontSize(0, 0, true) }},
 	{ui.Cmd | ui.Shift, ui.KeyJ, func(sh *Shell) { sh.ToggleTerminalChatCover() }},
 	{ui.Cmd | ui.Shift, ui.KeyN, func(sh *Shell) { sh.OpenNewWorkspaceDialog("", "") }},
 }
@@ -1816,6 +1865,7 @@ func (sh *Shell) View() {
 	if sh.workspace != nil {
 		sh.uiCtx.Post(sh.workspace.FlushPendingUI)
 	}
+	sh.uiCtx.Post(sh.flushAllPendingChatUI)
 	ui.Effect(func() {
 		c.SetZoom(sh.uiZoomSig.Get())
 	})
@@ -1851,7 +1901,17 @@ func (sh *Shell) renderShellRoot() {
 		s.Background(s.Palette.Background),
 	).Children(func() {
 		ui.Shortcut(ui.Cmd, ui.KeyF, func() {
-			if sh.hasTerminalVisible() && !sh.SettingsActive() {
+			if sh.SettingsActive() {
+				return
+			}
+			if sess := sh.activeChatSessionForShortcuts(); sess != nil {
+				if sh.newMenuOpen != nil {
+					sh.newMenuOpen.Set(false)
+				}
+				sess.ToggleFind(true)
+				return
+			}
+			if sh.hasTerminalVisible() {
 				if sh.newMenuOpen != nil {
 					sh.newMenuOpen.Set(false)
 				}
@@ -2434,14 +2494,12 @@ func (sh *Shell) titleBarTabs() []kit.TabItem {
 	}
 	for _, c := range chatEntries {
 		gid, glabel, gcolor := groupForProject(c.ProjectID)
-		sub := ""
-		if isBotChatSessionID(c.SessionID) {
-			sub = sh.T(i18n.KeyBotsTitle)
+		if isBotChatSessionID(c.SessionID) && glabel == "" {
+			glabel = sh.botNameForSessionID(c.SessionID)
 		}
 		addItem(kit.TabItem{
 			ID:         c.ID,
 			Title:      c.Title,
-			Subtitle:   sub,
 			Closable:   true,
 			GroupID:    gid,
 			GroupLabel: glabel,

@@ -79,6 +79,7 @@ type AxisSpec struct {
 	Min        *float64  `json:"min,omitempty"`
 	Max        *float64  `json:"max,omitempty"`
 	FormatHint string    `json:"format_hint,omitempty"`
+	Categories []string  `json:"categories,omitempty"`
 }
 
 func (a AxisSpec) Validate() error {
@@ -250,6 +251,7 @@ type ChartSpec struct {
 	Series           []ChartSeries     `json:"series,omitempty"`
 	BaselineMarkers  []BaselineMarker  `json:"baseline_markers,omitempty"`
 	ArtifactFallback *ArtifactFallback `json:"artifact_fallback,omitempty"`
+	HideAxisSummary  bool              `json:"hide_axis_summary,omitempty"`
 }
 
 func (c ChartSpec) EffectiveMode() ChartRenderMode {

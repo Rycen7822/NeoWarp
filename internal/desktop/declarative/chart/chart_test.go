@@ -459,3 +459,52 @@ func TestFromViewsChartSpecAndMyGoRender(t *testing.T) {
 	assertReactiveClean(t, tt)
 	st.Close()
 }
+
+func TestCategoricalBarChartLabelsAndHideDebugAxisFooter(t *testing.T) {
+	pal := theme.Campbell().Palette()
+	cats := []string{"周一", "周二", "周三", "周四", "周五"}
+	pts := make([]ChartPoint, len(cats))
+	for i, c := range cats {
+		y := float64((i + 1) * 7)
+		pts[i] = ChartPoint{X: float64(i), Y: &y, Label: c}
+	}
+	spec := ChartSpec{
+		ID:              "weekly-bar",
+		Title:           "本周活跃度",
+		XAxis:           AxisSpec{Label: "X", Scale: AxisLinear, Categories: cats},
+		YAxis:           AxisSpec{Label: "Y", Scale: AxisLinear},
+		Series:          []ChartSeries{{ID: "s1", Label: "事件数", Kind: SeriesBar, Points: pts}},
+		HideAxisSummary: true,
+	}
+	layout, err := ComputeLayout(spec, pal, LayoutOptions{})
+	if err != nil {
+		t.Fatalf("ComputeLayout: %v", err)
+	}
+	if !layout.XAxis.Categorical || len(layout.XAxis.Ticks) != len(cats) {
+		t.Fatalf("expected %d categorical X ticks, got categorical=%v ticks=%+v",
+			len(cats), layout.XAxis.Categorical, layout.XAxis.Ticks)
+	}
+	for i, want := range cats {
+		if layout.XAxis.Ticks[i].Label != want {
+			t.Fatalf("XAxis.Ticks[%d].Label = %q, want %q", i, layout.XAxis.Ticks[i].Label, want)
+		}
+	}
+
+	st := NewChartState(testTokens(true))
+	if err := st.SetSpec(spec, LayoutOptions{}); err != nil {
+		t.Fatalf("SetSpec: %v", err)
+	}
+	tt := ui.NewTester(func() {
+		View(Props{State: st, Label: "Weekly Bar"})
+	}, 760, 420)
+	defer tt.Close()
+	tt.Frame()
+
+	for _, txt := range tt.Texts() {
+		if strings.Contains(txt, "[-0.48") || strings.Contains(txt, "X: X") {
+			t.Fatalf("debug axis summary must not render for categorical chart, got text %q", txt)
+		}
+	}
+	assertReactiveClean(t, tt)
+	st.Close()
+}

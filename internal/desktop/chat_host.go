@@ -8,10 +8,12 @@ import (
 	_ "image/gif"
 	_ "image/jpeg"
 	"image/png"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Rycen7822/NeoWarp/internal/config"
@@ -455,11 +457,13 @@ func (sh *Shell) openConfiguredChatSession(sessID, title string) *chatui.Session
 	isBot := isBotChatSessionID(sessID)
 	if existing := sh.wb.ade.ChatSession(sessID); existing != nil {
 		existing.EnableOpenUI = isBot
+		existing.IsBotSession = isBot
 		sh.bindChatSessionCallbacks(existing)
 		return existing
 	}
 	sess := sh.wb.ade.OpenChatSession(sessID, title)
 	sess.EnableOpenUI = isBot
+	sess.IsBotSession = isBot
 	sh.applySettingsToChatSession(sess, sh.Settings())
 	sh.bindChatSessionCallbacks(sess)
 	if sh.wb.ade.DaemonConnected() && len(sess.Models.Peek()) == 0 && !sess.ModelsLoading.Peek() {
@@ -498,7 +502,7 @@ func (sh *Shell) applySettingsToChatSession(sess *chatui.SessionState, st config
 	sess.FontScale.Set(st.EffectiveChatFontScale())
 	sess.ContentWidth.Set(chatui.ContentWidth(st.EffectiveChatContentWidth()))
 	sess.QueueFollowUps.Set(st.ChatQueueFollowUpsEnabled())
-	if agent := st.EffectiveChatDefaultAgent(); agent != "" && sess.AgentID.Peek() == "" {
+	if agent := chatui.CanonicalAgentID(st.EffectiveChatDefaultAgent()); agent != "" && sess.AgentID.Peek() == "" {
 		sess.AgentID.Set(agent)
 		sess.AgentLabel.Set(chatui.AgentDisplayName(agent))
 	}
@@ -563,8 +567,39 @@ func (sh *Shell) chatActionsFor(sess *chatui.SessionState, coverPaneID string) c
 			_ = fn(ctx)
 		}()
 	}
-	handoff := func() {
-		sh.handoffChatSessionAsync(sess)
+	isBot := sess != nil && (sess.IsBotSession || isBotChatSessionID(sess.SessionID))
+	openAgentPicker := func() {
+		if sess == nil {
+			return
+		}
+		sess.ClosePopovers()
+		if sess.ModelPickerOpen != nil {
+			sess.ModelPickerOpen.Set(true)
+		}
+		if len(sess.Models.Peek()) == 0 && !sess.ModelsLoading.Peek() {
+			sh.fetchChatModelsAsync(sess, sess.AgentID.Peek(), false, true)
+		}
+	}
+	var onSplitRight func()
+	if !isBot {
+		onSplitRight = func() {
+			sh.OpenSplitChat("")
+		}
+	}
+	var onContinueInTerminal func()
+	if !isBot {
+		onContinueInTerminal = func() {
+			if coverPaneID != "" {
+				sh.SetTerminalChatCover(coverPaneID, false)
+				sh.postUI(sh.focusActiveTerminal)
+				return
+			}
+			if sh.ActiveChatTabID() != "" {
+				sh.leaveActiveChatTab()
+				sh.bumpTabs()
+			}
+			sh.postUI(sh.focusActiveTerminal)
+		}
 	}
 	return &chatui.CallbackActions{
 		OnSend: func(payload chatui.SendPayload) {
@@ -577,23 +612,20 @@ func (sh *Shell) chatActionsFor(sess *chatui.SessionState, coverPaneID string) c
 					return
 				}
 			}
-			prevLen := 0
-			if sess != nil {
-				prevLen = len(sess.Rows.Peek())
-			}
 			sh.sendChatPayload(sess, payload)
-			attachMetadataToLatestUserRow(sess, prevLen, payload)
 		},
 		OnStop: func() {
 			if ctrl := sh.activePaneTermBack(coverPaneID); ctrl != nil {
 				if sess != nil {
-					sess.Busy.Set(false)
-					sess.ActivityLine.Set("")
+					settleChatSessionStreamingRows(sess, true)
 				}
 				runTermBackControl(ctrl.Stop)
 				return
 			}
 			sh.stopChatSessionAsync(sess)
+		},
+		OnLoadOlderHistory: func(cursor string, limit int) {
+			sh.loadOlderChatHistoryAsync(sess, cursor, limit)
 		},
 		OnResolvePrompt: func(res chatui.PromptResolution) {
 			if ctrl := sh.activePaneTermBack(coverPaneID); ctrl != nil {
@@ -611,33 +643,8 @@ func (sh *Shell) chatActionsFor(sess *chatui.SessionState, coverPaneID string) c
 		OnRunInTerminal: func(code, _ string) {
 			sh.RunCommandInActivePane(code)
 		},
-		OnSplitRight: func() {
-			if sess != nil && isBotChatSessionID(sess.SessionID) {
-				sh.ToggleBotHomeForSession(sess.SessionID)
-				return
-			}
-			sh.OpenSplitChat("")
-		},
-		OnContinueInTerminal: func() {
-			if coverPaneID != "" {
-				sh.SetTerminalChatCover(coverPaneID, false)
-				sh.postUI(sh.focusActiveTerminal)
-				return
-			}
-			if sess != nil {
-				if botID, _, isBot := sh.botForSessionID(sess.SessionID); isBot {
-					if folder := sh.botFolderForID(botID); folder != "" {
-						_, _ = sh.OpenBotWorkerTerminal(botID, "", folder, true)
-						return
-					}
-				}
-			}
-			if sh.ActiveChatTabID() != "" {
-				sh.leaveActiveChatTab()
-				sh.bumpTabs()
-			}
-			sh.postUI(sh.focusActiveTerminal)
-		},
+		OnSplitRight:         onSplitRight,
+		OnContinueInTerminal: onContinueInTerminal,
 		OnUpdateSettings: func(fontScale int, width chatui.ContentWidth) {
 			sh.mutateChatSettings(func(st *config.Settings) {
 				st.ChatFontScale = chatui.ClampFontScale(fontScale)
@@ -645,36 +652,89 @@ func (sh *Shell) chatActionsFor(sess *chatui.SessionState, coverPaneID string) c
 			})
 		},
 		OnSetPermissionMode: func(mode chatui.PermissionMode) {
-			if sess != nil {
-				sess.PermissionMode.Set(mode)
+			if sess == nil {
+				return
 			}
+			prev := sess.PermissionMode.Peek()
+			sess.PermissionMode.Set(mode)
+			sh.updateChatSessionOptionsAsync(sess, map[string]any{
+				"permission_mode": string(mode),
+			}, func() {
+				sess.PermissionMode.Set(prev)
+			})
 		},
 		OnSetPlanMode: func(on bool) {
-			if sess != nil {
-				sess.PlanMode.Set(on)
+			if sess == nil {
+				return
 			}
+			prev := sess.PlanMode.Peek()
+			sess.PlanMode.Set(on)
+			sh.updateChatSessionOptionsAsync(sess, map[string]any{
+				"plan_mode": on,
+			}, func() {
+				sess.PlanMode.Set(prev)
+			})
+		},
+		OnClearGoal: func() {
+			if sess == nil {
+				return
+			}
+			prev := sess.ThreadGoal.Peek()
+			sess.ThreadGoal.Set("")
+			sh.updateChatSessionOptionsAsync(sess, map[string]any{
+				"thread_goal": "",
+			}, func() {
+				sess.ThreadGoal.Set(prev)
+			})
+		},
+		OnContinueInterrupted: func() {
+			if sess == nil {
+				return
+			}
+			sess.UsageLimit.Set(chatui.UsageLimitNotice{})
+			if len(sess.Queue.Peek()) > 0 {
+				sh.chatQueueActionAsync(sess, rpcv1.MethodChatQueueResume, map[string]any{"session_id": sess.SessionID})
+				return
+			}
+			sh.sendChatPayload(sess, chatui.SendPayload{
+				Text:           "Continue",
+				Mode:           chatui.DeliverySend,
+				PermissionMode: sess.PermissionMode.Peek(),
+				ModelID:        sess.ModelID.Peek(),
+				Effort:         sess.Effort.Peek(),
+				FastMode:       sess.FastMode.Peek(),
+				PlanMode:       sess.PlanMode.Peek(),
+			})
 		},
 		OnSetModel: func(agentID, modelID, effort string, fast bool) {
 			if sess == nil {
 				return
 			}
-			prevAgent := strings.ToLower(strings.TrimSpace(sess.AgentID.Peek()))
+			prevAgent := chatui.CanonicalAgentID(sess.AgentID.Peek())
 			prevModel := strings.TrimSpace(sess.ModelID.Peek())
 			prevModelLabel := strings.TrimSpace(sess.ModelLabel.Peek())
-			loadedAgent := strings.ToLower(strings.TrimSpace(sess.ModelsAgent.Peek()))
-			nextAgent := strings.ToLower(strings.TrimSpace(agentID))
-			agentChanged := nextAgent != "" && (nextAgent != prevAgent || (loadedAgent != "" && nextAgent != loadedAgent))
+			prevEffort := strings.TrimSpace(sess.Effort.Peek())
+			prevFast := sess.FastMode.Peek()
+			loadedAgent := chatui.CanonicalAgentID(sess.ModelsAgent.Peek())
+			nextAgent := chatui.CanonicalAgentID(agentID)
+			agentChanged := nextAgent != "" && nextAgent != prevAgent
 			if nextAgent != "" {
 				sess.AgentID.Set(nextAgent)
 				sess.AgentLabel.Set(chatui.AgentDisplayName(nextAgent))
 			}
 			trimmedModel := strings.TrimSpace(modelID)
+			effectiveFast := fast
 			if trimmedModel != "" {
 				sess.ModelID.Set(trimmedModel)
 				lbl := trimmedModel
 				for _, mc := range sess.Models.Peek() {
-					if mc.ModelID == trimmedModel && strings.TrimSpace(mc.ModelLabel) != "" {
-						lbl = mc.ModelLabel
+					if mc.ModelID == trimmedModel {
+						if strings.TrimSpace(mc.ModelLabel) != "" {
+							lbl = mc.ModelLabel
+						}
+						if !mc.SupportsFast {
+							effectiveFast = false
+						}
 						break
 					}
 				}
@@ -682,14 +742,32 @@ func (sh *Shell) chatActionsFor(sess *chatui.SessionState, coverPaneID string) c
 			} else {
 				sess.ModelID.Set("")
 				sess.ModelLabel.Set("Default")
+				if agentChanged {
+					effectiveFast = false
+				}
 			}
-			sess.Effort.Set(strings.TrimSpace(effort))
-			sess.FastMode.Set(fast)
+			trimmedEffort := strings.TrimSpace(effort)
+			sess.Effort.Set(trimmedEffort)
+			sess.FastMode.Set(effectiveFast)
 			if agentChanged {
 				sess.Notice.Set("")
 				sh.fetchChatModelsAsync(sess, nextAgent, false, true)
 				sh.syncChatSessionAgentAsync(sess, prevAgent, prevModel, prevModelLabel, nextAgent, trimmedModel)
+				return
 			}
+			if nextAgent != "" && loadedAgent != "" && nextAgent != loadedAgent {
+				sh.fetchChatModelsAsync(sess, nextAgent, false, false)
+			}
+			sh.updateChatSessionOptionsAsync(sess, map[string]any{
+				"model":  trimmedModel,
+				"effort": trimmedEffort,
+				"fast":   effectiveFast,
+			}, func() {
+				sess.ModelID.Set(prevModel)
+				sess.ModelLabel.Set(firstNonEmptyString(prevModelLabel, "Default"))
+				sess.Effort.Set(prevEffort)
+				sess.FastMode.Set(prevFast)
+			})
 		},
 		OnRefreshModels: func(agentID string, force bool) {
 			sh.fetchChatModelsAsync(sess, agentID, force, true)
@@ -744,14 +822,40 @@ func (sh *Shell) chatActionsFor(sess *chatui.SessionState, coverPaneID string) c
 				})
 			}
 		},
+		OnSteerQueued: func(id string) {
+			sh.steerQueuedChatAsync(sess, id)
+		},
 		OnRewindToMessage: func(messageID string) {
 			sh.rewindChatSessionWithModeAsync(sess, messageID, true)
 		},
 		OnAttachFiles: func(paths []string) {
 			attachChatFiles(sess, paths)
 		},
+		OnAttachImageBytes: func(name, mime string, raw []byte) {
+			sh.attachChatImageBytes(sess, name, mime, raw)
+		},
 		OnQueryPicker: func(mode chatui.PickerMode, query string) []chatui.PickerItem {
 			return sh.queryChatPicker(sess, mode, query)
+		},
+		OnJumpToOutline: func(entry chatui.OutlineEntry) {
+			sh.jumpToOutlineAsync(sess, entry)
+		},
+		OnStopWorker: func(workerID string) {
+			sh.stopChatWorkerAsync(sess, workerID)
+		},
+		OnStopAllWorkers: func() {
+			if sess == nil {
+				return
+			}
+			for _, w := range sess.Workers.Peek() {
+				if strings.EqualFold(strings.TrimSpace(w.Status), "running") ||
+					strings.EqualFold(strings.TrimSpace(w.Status), "needs-you") {
+					sh.stopChatWorkerAsync(sess, w.ID)
+				}
+			}
+		},
+		OnSearchHistory: func(query, anchorID string) []chatui.FindMatch {
+			return sh.searchChatHistory(sess, query, anchorID)
 		},
 		OnOpenUIAction: func(_ string, ev openui.ActionEvent) {
 			if sess == nil || !sess.EnableOpenUI {
@@ -759,8 +863,8 @@ func (sh *Shell) chatActionsFor(sess *chatui.SessionState, coverPaneID string) c
 			}
 			sh.handleBotOpenUIAction(sess, ev)
 		},
-		OnSwitchAgent: handoff,
-		OnHandOff:     handoff,
+		OnSwitchAgent: openAgentPicker,
+		OnHandOff:     openAgentPicker,
 	}
 }
 
@@ -848,44 +952,256 @@ func (sh *Shell) botIDForSession(sess *chatui.SessionState) string {
 	return bestID
 }
 
+const (
+	workspaceFileIndexTTL      = 15 * time.Second
+	workspaceFileIndexMaxFiles = 5000
+	workspaceFileIndexMaxDepth = 16
+	maxThumbDecodeBytes        = 20 << 20
+)
+
+type fileIndexEntry struct {
+	items     []chatui.PickerItem
+	updatedAt time.Time
+	scanning  bool
+	done      chan struct{}
+}
+
+type workspaceFileIndex struct {
+	mu      sync.Mutex
+	entries map[string]*fileIndexEntry
+}
+
+func scanWorkspaceFilesFullDepth(root string) []chatui.PickerItem {
+	cleanRoot := strings.TrimSpace(root)
+	if cleanRoot == "" {
+		return nil
+	}
+	skipDirs := map[string]bool{
+		".git": true, "node_modules": true, ".work": true, "vendor": true,
+		".venv": true, "__pycache__": true, "third_party": true, "dist": true, "target": true,
+	}
+	var items []chatui.PickerItem
+	_ = filepath.WalkDir(cleanRoot, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || path == cleanRoot {
+			return nil
+		}
+		name := d.Name()
+		if name == ".git" {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.IsDir() && (skipDirs[name] || (strings.HasPrefix(name, ".") && name != ".agents")) {
+			return filepath.SkipDir
+		}
+		rel, relErr := filepath.Rel(cleanRoot, path)
+		if relErr != nil || rel == "." {
+			return nil
+		}
+		slashRel := filepath.ToSlash(rel)
+		if strings.Count(slashRel, "/") >= workspaceFileIndexMaxDepth {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		kind := "file"
+		detail := "File"
+		if d.IsDir() {
+			kind = "dir"
+			detail = "Folder"
+		}
+		items = append(items, chatui.PickerItem{
+			ID:         kind + ":" + slashRel,
+			Kind:       kind,
+			Label:      slashRel,
+			Detail:     detail,
+			InsertText: "@" + slashRel,
+		})
+		if len(items) >= workspaceFileIndexMaxFiles {
+			return fs.SkipAll
+		}
+		return nil
+	})
+	slices.SortFunc(items, func(a, b chatui.PickerItem) int {
+		if a.Kind != b.Kind {
+			if a.Kind == "file" {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a.Label, b.Label)
+	})
+	return items
+}
+
+func (sh *Shell) chatSessionWorkspaceDir(sess *chatui.SessionState) string {
+	if sess != nil {
+		if binding, ok := sh.chatSessionBinding(sess.SessionID); ok && strings.TrimSpace(binding.WorkspaceDir) != "" {
+			return strings.TrimSpace(binding.WorkspaceDir)
+		}
+		if sess.IsBotSession || isBotChatSessionID(sess.SessionID) {
+			botID, _, ok := sh.botForSessionID(sess.SessionID)
+			if !ok {
+				botID = sh.botIDForSession(sess)
+			}
+			if botID != "" {
+				if folder := strings.TrimSpace(sh.botFolderForID(botID)); folder != "" {
+					return folder
+				}
+			}
+		}
+	}
+	return sh.effectiveChatWorkspaceDir()
+}
+
+func (sh *Shell) queryCachedWorkspaceFiles(sess *chatui.SessionState, wsRoot string) []chatui.PickerItem {
+	cleanRoot := strings.TrimSpace(wsRoot)
+	if cleanRoot == "" {
+		return nil
+	}
+	idx := &sh.fileIndex
+	now := time.Now()
+	idx.mu.Lock()
+	if idx.entries == nil {
+		idx.entries = make(map[string]*fileIndexEntry)
+	}
+	ent, ok := idx.entries[cleanRoot]
+	if ok && len(ent.items) > 0 && now.Sub(ent.updatedAt) < workspaceFileIndexTTL {
+		items := ent.items
+		idx.mu.Unlock()
+		return items
+	}
+	if !ok {
+		ent = &fileIndexEntry{}
+		idx.entries[cleanRoot] = ent
+	}
+	staleItems := ent.items
+	needStart := !ent.scanning
+	var waitCh chan struct{}
+	if needStart {
+		ent.scanning = true
+		ent.done = make(chan struct{})
+		waitCh = ent.done
+	} else {
+		waitCh = ent.done
+	}
+	idx.mu.Unlock()
+
+	if needStart {
+		go func(doneCh chan struct{}) {
+			scanned := scanWorkspaceFilesFullDepth(cleanRoot)
+			idx.mu.Lock()
+			ent.items = scanned
+			ent.updatedAt = time.Now()
+			ent.scanning = false
+			close(doneCh)
+			idx.mu.Unlock()
+			if sess != nil && sess.Picker != nil {
+				sh.postChatUI(sess, func() {
+					if sess.Picker.Mode.Peek() == chatui.PickerAt {
+						q := sess.Picker.Query.Peek()
+						filtered := chatui.FilterPickerItems(chatui.PickerAt, q, scanned)
+						sess.Picker.Items.Set(filtered)
+						sess.Picker.Open.Set(len(filtered) > 0)
+					}
+				})
+			}
+		}(waitCh)
+	}
+	if len(staleItems) > 0 {
+		return staleItems
+	}
+	if sess != nil && sess.HasMountedContext() {
+		return nil
+	}
+	timer := time.NewTimer(2 * time.Second)
+	defer timer.Stop()
+	select {
+	case <-waitCh:
+		idx.mu.Lock()
+		items := ent.items
+		idx.mu.Unlock()
+		return items
+	case <-timer.C:
+		return nil
+	}
+}
+
 func (sh *Shell) queryChatPicker(
 	sess *chatui.SessionState,
 	mode chatui.PickerMode,
 	_ string,
 ) []chatui.PickerItem {
-	wsRoot := sh.effectiveChatWorkspaceDir()
-	if sess != nil {
-		if binding, ok := sh.chatSessionBinding(sess.SessionID); ok && strings.TrimSpace(binding.WorkspaceDir) != "" {
-			wsRoot = binding.WorkspaceDir
-		}
-	}
+	wsRoot := sh.chatSessionWorkspaceDir(sess)
 	switch mode {
 	case chatui.PickerSlash:
 		return sh.buildSlashPickerItems(sess, wsRoot)
 	case chatui.PickerAt:
-		return chatui.ScanWorkspacePickerItems(wsRoot)
+		return sh.queryCachedWorkspaceFiles(sess, wsRoot)
 	default:
 		return nil
 	}
 }
 
+func parseSkillFrontmatterDescription(skillMDPath string) string {
+	f, err := os.Open(skillMDPath)
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = f.Close() }()
+	buf := make([]byte, 4096)
+	n, _ := f.Read(buf)
+	if n <= 0 {
+		return ""
+	}
+	content := strings.ReplaceAll(string(buf[:n]), "\r\n", "\n")
+	if !strings.HasPrefix(content, "---\n") {
+		return ""
+	}
+	rest := content[4:]
+	endIdx := strings.Index(rest, "\n---")
+	if endIdx < 0 {
+		return ""
+	}
+	header := rest[:endIdx]
+	for _, line := range strings.Split(header, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if val, ok := strings.CutPrefix(trimmed, "description:"); ok {
+			val = strings.TrimSpace(val)
+			val = strings.Trim(val, `"'`)
+			return strings.TrimSpace(val)
+		}
+	}
+	return ""
+}
+
 func (sh *Shell) buildSlashPickerItems(sess *chatui.SessionState, wsRoot string) []chatui.PickerItem {
 	agentID := ""
 	if sess != nil {
-		agentID = strings.ToLower(strings.TrimSpace(sess.AgentID.Peek()))
+		agentID = chatui.CanonicalAgentID(sess.AgentID.Peek())
 	}
 	items := []chatui.PickerItem{
+		{
+			ID: "cmd-plan", Kind: "command", Label: "/plan",
+			Detail: sh.T(i18n.KeyShellDraftAnImplementationPlan), InsertText: "/plan",
+		},
 		{
 			ID: "cmd-compact", Kind: "command", Label: "/compact",
 			Detail: sh.T(i18n.KeyShellSummarizeConversationContext), InsertText: "/compact",
 		},
 		{
-			ID: "cmd-review", Kind: "command", Label: "/review",
-			Detail: sh.T(i18n.KeyShellReviewWorkspaceChanges), InsertText: "/review",
+			ID: "cmd-new", Kind: "command", Label: "/new",
+			Detail: sh.T(i18n.KeyChatNewChat), InsertText: "/new",
 		},
 		{
-			ID: "cmd-plan", Kind: "command", Label: "/plan",
-			Detail: sh.T(i18n.KeyShellDraftAnImplementationPlan), InsertText: "/plan",
+			ID: "cmd-model", Kind: "command", Label: "/model",
+			Detail: sh.T(i18n.KeyChatSwitchCliModel), InsertText: "/model",
+		},
+		{
+			ID: "cmd-review", Kind: "command", Label: "/review",
+			Detail: sh.T(i18n.KeyShellReviewWorkspaceChanges), InsertText: "/review",
 		},
 		{
 			ID: "cmd-status", Kind: "command", Label: "/status",
@@ -898,50 +1214,183 @@ func (sh *Shell) buildSlashPickerItems(sess *chatui.SessionState, wsRoot string)
 			Detail: sh.T(i18n.KeyShellResetConversationContext), InsertText: "/clear",
 		})
 	}
-	skillsDir := filepath.Join(wsRoot, ".agents", "skills")
-	entries, err := os.ReadDir(skillsDir)
-	if err != nil {
-		return items
+	skillDirs := []string{
+		filepath.Join(wsRoot, ".agents", "skills"),
+		filepath.Join(wsRoot, "skills"),
 	}
-	for _, ent := range entries {
-		if !ent.IsDir() {
+	if homeDir, err := os.UserHomeDir(); err == nil && strings.TrimSpace(homeDir) != "" {
+		skillDirs = append(skillDirs, filepath.Join(homeDir, ".agents", "skills"))
+	}
+	seenSkills := make(map[string]bool)
+	for _, skillsDir := range skillDirs {
+		entries, err := os.ReadDir(skillsDir)
+		if err != nil {
 			continue
 		}
-		name := strings.TrimSpace(ent.Name())
-		if name == "" || strings.HasPrefix(name, ".") {
-			continue
+		for _, ent := range entries {
+			if !ent.IsDir() {
+				continue
+			}
+			name := strings.TrimSpace(ent.Name())
+			if name == "" || strings.HasPrefix(name, ".") || seenSkills[name] {
+				continue
+			}
+			skillMD := filepath.Join(skillsDir, name, "SKILL.md")
+			if _, err := os.Stat(skillMD); err != nil {
+				continue
+			}
+			seenSkills[name] = true
+			desc := parseSkillFrontmatterDescription(skillMD)
+			if desc == "" {
+				desc = sh.T(i18n.KeyShellWorkspaceSkill)
+			}
+			items = append(items, chatui.PickerItem{
+				ID:         "skill-" + name,
+				Kind:       "skill",
+				Label:      "/" + name,
+				Detail:     desc,
+				InsertText: "/" + name,
+			})
 		}
-		if _, err := os.Stat(filepath.Join(skillsDir, name, "SKILL.md")); err != nil {
-			continue
-		}
-		items = append(items, chatui.PickerItem{
-			ID:         "skill-" + name,
-			Kind:       "skill",
-			Label:      "/" + name,
-			Detail:     sh.T(i18n.KeyShellWorkspaceSkill),
-			InsertText: "/" + name,
-		})
 	}
 	return items
 }
 
-func attachChatFiles(sess *chatui.SessionState, paths []string) {
+func imageMIMETypeForPath(path string) string {
+	switch strings.ToLower(filepath.Ext(strings.TrimSpace(path))) {
+	case ".png":
+		return "image/png"
+	case ".jpg", ".jpeg":
+		return "image/jpeg"
+	case ".gif":
+		return "image/gif"
+	case ".webp":
+		return "image/webp"
+	case ".bmp":
+		return "image/bmp"
+	default:
+		return ""
+	}
+}
+
+func decodeImageBytesThumb(raw []byte) *ui.Bitmap {
+	if len(raw) == 0 {
+		return nil
+	}
+	bmp, err := ui.DecodeBitmapScaled(raw, chatui.AttachmentThumbMaxSidePX)
+	if err != nil || bmp == nil {
+		return nil
+	}
+	bmp.ReleasePixels()
+	return bmp
+}
+
+func decodeImageAttachmentThumb(path string) *ui.Bitmap {
+	info, err := os.Stat(path)
+	if err != nil || info.IsDir() || info.Size() <= 0 || info.Size() > maxThumbDecodeBytes {
+		return nil
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	return decodeImageBytesThumb(raw)
+}
+
+func buildFileAttachments(sess *chatui.SessionState, paths []string) []chatui.Attachment {
 	if sess == nil || len(paths) == 0 {
-		return
+		return nil
 	}
 	seen := make(map[string]bool, len(paths))
+	out := make([]chatui.Attachment, 0, len(paths))
 	for _, p := range paths {
 		clean := strings.TrimSpace(p)
 		if clean == "" || seen[clean] {
 			continue
 		}
 		seen[clean] = true
-		sess.AddAttachment(chatui.Attachment{
-			ID:   sess.NextAttachmentID("file"),
-			Name: baseNameOrFallback(clean, clean),
-			Path: clean,
+		mime := imageMIMETypeForPath(clean)
+		var size int64
+		if info, err := os.Stat(clean); err == nil && !info.IsDir() {
+			size = info.Size()
+		}
+		var thumb *ui.Bitmap
+		if strings.HasPrefix(mime, "image/") {
+			thumb = decodeImageAttachmentThumb(clean)
+		}
+		out = append(out, chatui.Attachment{
+			ID:        sess.NextAttachmentID("file"),
+			Name:      baseNameOrFallback(clean, clean),
+			Path:      clean,
+			MimeType:  mime,
+			SizeBytes: size,
+			Thumb:     thumb,
 		})
 	}
+	return out
+}
+
+func attachChatFiles(sess *chatui.SessionState, paths []string) {
+	for _, att := range buildFileAttachments(sess, paths) {
+		sess.AddAttachment(att)
+	}
+}
+
+func (sh *Shell) chatAttachmentsTempDir() string {
+	if d := resolveDataDir(sh.cfg.DataDir); d != "" {
+		return filepath.Join(d, "attachments-tmp")
+	}
+	return filepath.Join(os.TempDir(), "neowarp-attachments")
+}
+
+func (sh *Shell) attachChatImageBytes(sess *chatui.SessionState, name, mime string, raw []byte) {
+	if sess == nil || len(raw) == 0 {
+		return
+	}
+	cleanName := baseNameOrFallback(name, fmt.Sprintf("pasted-%d.png", time.Now().UnixNano()))
+	if filepath.Ext(cleanName) == "" {
+		cleanName += ".png"
+	}
+	cleanMime := strings.TrimSpace(mime)
+	if cleanMime == "" {
+		cleanMime = firstNonEmptyString(imageMIMETypeForPath(cleanName), "image/png")
+	}
+	dir := sh.chatAttachmentsTempDir()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		sh.setChatNotice(sess, sh.T(i18n.KeyShellAttachmentUploadFailed)+err.Error())
+		return
+	}
+	dst := uniqueDownloadPath(dir, cleanName)
+	if err := os.WriteFile(dst, raw, 0o600); err != nil {
+		sh.setChatNotice(sess, sh.T(i18n.KeyShellAttachmentUploadFailed)+err.Error())
+		return
+	}
+
+	cur := slices.Clone(sess.Attachments.Peek())
+	for i := len(cur) - 1; i >= 0; i-- {
+		if cur[i].Path == "" && (cur[i].Name == name || cur[i].Name == cleanName) {
+			cur[i].Path = dst
+			if cur[i].MimeType == "" {
+				cur[i].MimeType = cleanMime
+			}
+			if cur[i].SizeBytes == 0 {
+				cur[i].SizeBytes = int64(len(raw))
+			}
+			if cur[i].Thumb == nil {
+				cur[i].Thumb = decodeImageBytesThumb(raw)
+			}
+			sess.Attachments.Set(cur)
+			return
+		}
+	}
+	sess.AddAttachment(chatui.Attachment{
+		ID:        sess.NextAttachmentID("img"),
+		Name:      cleanName,
+		Path:      dst,
+		MimeType:  cleanMime,
+		SizeBytes: int64(len(raw)),
+		Thumb:     decodeImageBytesThumb(raw),
+	})
 }
 
 func (sh *Shell) setChatNotice(sess *chatui.SessionState, msg string) {
@@ -955,7 +1404,7 @@ func (sh *Shell) pickChatAttachmentsAsync(sess *chatui.SessionState) {
 		return
 	}
 	win := sh.win
-	defaultDir := sh.effectiveChatWorkspaceDir()
+	defaultDir := sh.chatSessionWorkspaceDir(sess)
 	title := sh.T(i18n.KeyShellAttachFiles)
 	go func() {
 		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
@@ -967,31 +1416,13 @@ func (sh *Shell) pickChatAttachmentsAsync(sess *chatui.SessionState) {
 		if err != nil || len(paths) == 0 {
 			return
 		}
+		atts := buildFileAttachments(sess, paths)
 		sh.postChatUI(sess, func() {
-			attachChatFiles(sess, paths)
+			for _, att := range atts {
+				sess.AddAttachment(att)
+			}
 		})
 	}()
-}
-
-func attachMetadataToLatestUserRow(sess *chatui.SessionState, prevLen int, payload chatui.SendPayload) {
-	if sess == nil || (len(payload.Attachments) == 0 && payload.Reply == nil) {
-		return
-	}
-	rows := sess.Rows.Peek()
-	if len(rows) <= prevLen {
-		return
-	}
-	last := rows[len(rows)-1]
-	if last == nil || last.Role != chatui.RoleUser {
-		return
-	}
-	if len(payload.Attachments) > 0 {
-		last.Attachments = slices.Clone(payload.Attachments)
-	}
-	if payload.Reply != nil {
-		copied := *payload.Reply
-		last.Reply = &copied
-	}
 }
 
 func (sh *Shell) defaultImageDownloadDir() string {
@@ -1186,7 +1617,8 @@ func (sh *Shell) forkChatFromRow(src *chatui.SessionState, rowID string) {
 			sh.chatTabs.Set(entries)
 		}
 	}
-	dst.AgentID.Set(src.AgentID.Peek())
+	dst.IsBotSession = src.IsBotSession
+	dst.AgentID.Set(chatui.CanonicalAgentID(src.AgentID.Peek()))
 	dst.AgentLabel.Set(src.AgentLabel.Peek())
 	dst.ModelID.Set(src.ModelID.Peek())
 	dst.ModelLabel.Set(src.ModelLabel.Peek())
@@ -1202,6 +1634,7 @@ func (sh *Shell) forkChatFromRow(src *chatui.SessionState, rowID string) {
 		cloned := chatui.NewMessageRow(row.ID, row.TurnID, row.Role, row.Text.Peek(), false)
 		cloned.AgentLabel = row.AgentLabel
 		cloned.CreatedAt = row.CreatedAt
+		cloned.DurationMs = row.DurationMs
 		cloned.OutlivesTurn = row.OutlivesTurn
 		cloned.ExplainsTurn = row.ExplainsTurn
 		cloned.ReportsFailure = row.ReportsFailure
@@ -1219,10 +1652,20 @@ func (sh *Shell) forkChatFromRow(src *chatui.SessionState, rowID string) {
 		cloned.NoticeKind = row.NoticeKind
 		cloned.NoticeDetail = row.NoticeDetail
 		cloned.NoticeMeta = row.NoticeMeta
-		cloned.SetTools(row.Tools.Peek())
+		clonedTools := slices.Clone(row.Tools.Peek())
+		for i := range clonedTools {
+			if clonedTools[i].Status == chatui.ToolStatusRunning {
+				clonedTools[i].Status = chatui.ToolStatusDone
+			}
+		}
+		cloned.SetTools(clonedTools)
 		cloned.Metadata.Set(row.Metadata.Peek())
 		if dst.EnableOpenUI && row.OpenUISource != nil {
 			cloned.OpenUISource.Set(row.OpenUISource.Peek())
+		}
+		cloned.MarkDone()
+		if row.TurnID != "" && src.SettledTurns.PeekHas(row.TurnID) {
+			dst.SettledTurns.Add(row.TurnID)
 		}
 		dst.AppendRow(cloned)
 		if row.ID == rowID {

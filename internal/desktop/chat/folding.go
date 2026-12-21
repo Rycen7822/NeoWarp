@@ -316,14 +316,74 @@ func localizedSummarizeToolRun(t kit.Tokens, blocks []ToolBlock) string {
 	return prefix + strings.Join(parts, " \u00b7 ")
 }
 
+func rowTextValue(r *MessageRow, reactive bool) string {
+	if r == nil || r.Text == nil {
+		return ""
+	}
+	if reactive {
+		return r.Text.Get()
+	}
+	return r.Text.Peek()
+}
+
+func rowToolsValue(r *MessageRow, reactive bool) []ToolBlock {
+	if r == nil || r.Tools == nil {
+		return nil
+	}
+	if reactive {
+		return r.Tools.Get()
+	}
+	return r.Tools.Peek()
+}
+
+func rowStreamingValue(r *MessageRow, reactive bool) bool {
+	if r == nil || r.Streaming == nil {
+		return false
+	}
+	if reactive {
+		return r.Streaming.Get()
+	}
+	return r.Streaming.Peek()
+}
+
+func rowOpenUIValue(r *MessageRow, reactive bool) string {
+	if r == nil || r.OpenUISource == nil {
+		return ""
+	}
+	if reactive {
+		return r.OpenUISource.Get()
+	}
+	return r.OpenUISource.Peek()
+}
+
+func hasVisibleAssistantBody(r *MessageRow, reactive bool) bool {
+	if r == nil {
+		return false
+	}
+	if strings.TrimSpace(rowTextValue(r, reactive)) != "" {
+		return true
+	}
+	if strings.TrimSpace(rowOpenUIValue(r, reactive)) != "" {
+		return true
+	}
+	if len(r.Attachments) > 0 {
+		return true
+	}
+	return r.DeclarativeHost != nil && r.DeclarativeViewID != ""
+}
+
 func isActivityRow(row *MessageRow) bool {
+	return isActivityRowReactive(row, false)
+}
+
+func isActivityRowReactive(row *MessageRow, reactive bool) bool {
 	if row == nil {
 		return false
 	}
 	if row.Role == RoleTool || row.Role == RoleReasoning {
 		return true
 	}
-	return row.Role == RoleAssistant && strings.TrimSpace(row.Text.Peek()) == "" && len(row.Tools.Peek()) > 0
+	return row.Role == RoleAssistant && !hasVisibleAssistantBody(row, reactive) && len(rowToolsValue(row, reactive)) > 0
 }
 
 func computeRowTopMargin(rows []*MessageRow, row *MessageRow) float32 {
@@ -337,10 +397,18 @@ func computeRowTopMargin(rows []*MessageRow, row *MessageRow) float32 {
 			break
 		}
 	}
-	if idx <= 0 {
+	return computeVisibleRowTopMargin(rows, idx, false)
+}
+
+func computeVisibleRowTopMargin(visible []*MessageRow, idx int, reactive bool) float32 {
+	if idx <= 0 || idx >= len(visible) {
 		return 0
 	}
-	prev := rows[idx-1]
+	row := visible[idx]
+	prev := visible[idx-1]
+	if row == nil {
+		return 0
+	}
 	if row.NoticeKind != "" {
 		return 10
 	}
@@ -348,13 +416,163 @@ func computeRowTopMargin(rows []*MessageRow, row *MessageRow) float32 {
 		return 14
 	}
 	sameTurn := prev != nil && row.TurnID != "" && prev.TurnID == row.TurnID
-	if sameTurn && isActivityRow(row) && isActivityRow(prev) {
+	if sameTurn && isActivityRowReactive(row, reactive) && isActivityRowReactive(prev, reactive) {
 		return 4
 	}
 	if sameTurn {
 		return 6
 	}
 	return 14
+}
+
+// WorkRunGroup aggregates >=2 consecutive foldable reasoning/tool rows in the
+// same turn into one compact collapsible Layer 1 work-run summary row.
+type WorkRunGroup struct {
+	RunKey      string
+	TurnID      string
+	AnchorRowID string
+	Rows        []*MessageRow
+	Blocks      []ToolBlock
+}
+
+// WorkRunResult maps cross-row Layer 1 work-run anchors and hidden members.
+type WorkRunResult struct {
+	HiddenRowIDs map[string]bool
+	RunsByAnchor map[string]WorkRunGroup
+	RunByRowID   map[string]string
+}
+
+func isFoldableCrossRowWork(r *MessageRow, reactive bool) bool {
+	if r == nil || r.NoticeKind != "" || r.OutlivesTurn || r.ExplainsTurn ||
+		r.ReportsFailure || r.HasReceipt || r.Receipt != nil || r.TurnSummary != nil {
+		return false
+	}
+	switch r.Role {
+	case RoleReasoning:
+		return !rowStreamingValue(r, reactive) && strings.TrimSpace(rowTextValue(r, reactive)) != ""
+	case RoleTool:
+		tools := rowToolsValue(r, reactive)
+		if len(tools) == 0 {
+			return strings.TrimSpace(rowTextValue(r, reactive)) != ""
+		}
+		for _, blk := range tools {
+			if !IsToolBlockFoldable(blk) {
+				return false
+			}
+		}
+		return true
+	case RoleAssistant:
+		if hasVisibleAssistantBody(r, reactive) {
+			return false
+		}
+		tools := rowToolsValue(r, reactive)
+		if len(tools) == 0 {
+			return false
+		}
+		for _, blk := range tools {
+			if !IsToolBlockFoldable(blk) {
+				return false
+			}
+		}
+		return true
+	default:
+		return false
+	}
+}
+
+func collectWorkRowBlocks(r *MessageRow, reactive bool) []ToolBlock {
+	if r == nil {
+		return nil
+	}
+	if r.Role == RoleReasoning {
+		st := ToolStatusDone
+		if rowStreamingValue(r, reactive) {
+			st = ToolStatusRunning
+		}
+		return []ToolBlock{{
+			ID:     r.ID + "-reasoning",
+			Kind:   "thinking",
+			Name:   "thinking",
+			Output: strings.TrimSpace(rowTextValue(r, reactive)),
+			Status: st,
+		}}
+	}
+	tools := rowToolsValue(r, reactive)
+	if len(tools) > 0 {
+		return tools
+	}
+	if txt := strings.TrimSpace(rowTextValue(r, reactive)); txt != "" {
+		return []ToolBlock{{
+			ID:      r.ID + "-tool",
+			Kind:    "tool",
+			Name:    "tool",
+			Summary: txt,
+			Status:  ToolStatusDone,
+		}}
+	}
+	return nil
+}
+
+// ComputeCrossRowWorkRuns collapses consecutive foldable RoleReasoning/RoleTool
+// rows sharing a turn into one compact work-run summary row.
+func ComputeCrossRowWorkRuns(
+	rows []*MessageRow,
+	foldedByTurn map[string]bool,
+	reactive bool,
+) WorkRunResult {
+	out := WorkRunResult{
+		HiddenRowIDs: make(map[string]bool),
+		RunsByAnchor: make(map[string]WorkRunGroup),
+		RunByRowID:   make(map[string]string),
+	}
+	if len(rows) < 2 {
+		return out
+	}
+
+	var runRows []*MessageRow
+	runTurnID := ""
+	flush := func() {
+		if len(runRows) >= 2 {
+			anchor := runRows[0]
+			runKey := "workrun:" + anchor.ID
+			blocks := make([]ToolBlock, 0, len(runRows))
+			for i, rr := range runRows {
+				out.RunByRowID[rr.ID] = runKey
+				if i > 0 {
+					out.HiddenRowIDs[rr.ID] = true
+				}
+				blocks = append(blocks, collectWorkRowBlocks(rr, reactive)...)
+			}
+			out.RunsByAnchor[anchor.ID] = WorkRunGroup{
+				RunKey:      runKey,
+				TurnID:      runTurnID,
+				AnchorRowID: anchor.ID,
+				Rows:        append([]*MessageRow(nil), runRows...),
+				Blocks:      blocks,
+			}
+		}
+		runRows = runRows[:0]
+		runTurnID = ""
+	}
+
+	for _, r := range rows {
+		if r == nil || foldedByTurn[r.ID] {
+			continue
+		}
+		if !isFoldableCrossRowWork(r, reactive) {
+			flush()
+			continue
+		}
+		if len(runRows) > 0 && r.TurnID != runTurnID {
+			flush()
+		}
+		if len(runRows) == 0 {
+			runTurnID = r.TurnID
+		}
+		runRows = append(runRows, r)
+	}
+	flush()
+	return out
 }
 
 // TurnFoldInfo describes the Layer 2 disclosure anchor for a settled turn.
@@ -366,80 +584,125 @@ type TurnFoldInfo struct {
 }
 
 type TurnFoldResult struct {
-	FoldedRowIDs map[string]bool
-	AnchorsByRow map[string]TurnFoldInfo
+	FoldedRowIDs    map[string]bool
+	AnchorsByRow    map[string]TurnFoldInfo
+	WorkRuns        WorkRunResult
+	ActionHolderIDs map[string]bool
 }
 
-// ComputeTurnFold applies Layer 2 settled-turn folding: in settled turns,
-// intermediate work rows fold behind a "Worked for X" disclosure attached to
-// the turn's answer/anchor row, while user messages, final answers, durable
-// subagent/task rows, turn explanations, and failures remain visible.
+// ComputeTurnFold applies Layer 2 settled-turn folding and Layer 1 cross-row
+// work-run folding: in settled turns, intermediate work rows fold behind a
+// "Worked for X" disclosure anchored at the start of the turn's visible work,
+// while user messages, final answers, durable subagent/task rows, turn
+// explanations, receipts, and failures remain visible.
 func ComputeTurnFold(
 	rows []*MessageRow,
 	settled map[string]bool,
 	expanded map[string]bool,
 ) TurnFoldResult {
+	return computeTurnFoldReactive(rows, settled, expanded, false)
+}
+
+func computeTurnFoldReactive(
+	rows []*MessageRow,
+	settled map[string]bool,
+	expanded map[string]bool,
+	reactive bool,
+) TurnFoldResult {
 	res := TurnFoldResult{
-		FoldedRowIDs: make(map[string]bool),
-		AnchorsByRow: make(map[string]TurnFoldInfo),
+		FoldedRowIDs:    make(map[string]bool),
+		AnchorsByRow:    make(map[string]TurnFoldInfo),
+		ActionHolderIDs: computeTurnActionHolders(rows, reactive),
 	}
-	if len(rows) == 0 || len(settled) == 0 {
+	if len(rows) == 0 {
+		res.WorkRuns = ComputeCrossRowWorkRuns(nil, nil, reactive)
 		return res
 	}
 
-	answers := turnAnswerRows(rows)
-	hiddenByTurn := make(map[string]int)
-	summaryByTurn := make(map[string]*TurnSummary)
-	anchorByTurn := make(map[string]string)
+	if len(settled) > 0 {
+		answers := turnAnswerRows(rows, reactive)
+		hiddenByTurn := make(map[string]int)
+		summaryByTurn := make(map[string]*TurnSummary)
 
-	for i, r := range rows {
-		if r == nil || r.TurnID == "" || !settled[r.TurnID] {
-			continue
-		}
-		if r.TurnSummary != nil {
-			summaryByTurn[r.TurnID] = r.TurnSummary
-		}
-		if r.Role == RoleUser || r.OutlivesTurn || r.ExplainsTurn || r.HasReceipt {
-			continue
-		}
-		if answers[i] {
-			anchorByTurn[r.TurnID] = r.ID
-			continue
-		}
-		hiddenByTurn[r.TurnID]++
-		if !expanded[r.TurnID] {
-			res.FoldedRowIDs[r.ID] = true
-		}
-	}
-
-	for turnID, count := range hiddenByTurn {
-		if count == 0 {
-			continue
-		}
-		anchorID := anchorByTurn[turnID]
-		if anchorID == "" {
-			for i := len(rows) - 1; i >= 0; i-- {
-				if rows[i] != nil && rows[i].TurnID == turnID {
-					anchorID = rows[i].ID
-					delete(res.FoldedRowIDs, anchorID)
-					break
-				}
+		for i, r := range rows {
+			if r == nil || r.TurnID == "" || !settled[r.TurnID] {
+				continue
+			}
+			if r.TurnSummary != nil {
+				summaryByTurn[r.TurnID] = r.TurnSummary
+			}
+			if r.Role == RoleUser || r.OutlivesTurn || r.ExplainsTurn || r.HasReceipt || r.ReportsFailure {
+				continue
+			}
+			if answers[i] {
+				continue
+			}
+			hiddenByTurn[r.TurnID]++
+			if !expanded[r.TurnID] {
+				res.FoldedRowIDs[r.ID] = true
 			}
 		}
-		if anchorID == "" {
-			continue
-		}
-		res.AnchorsByRow[anchorID] = TurnFoldInfo{
-			TurnID:      turnID,
-			AnchorRowID: anchorID,
-			HiddenCount: count,
-			Summary:     summaryByTurn[turnID],
+
+		for turnID, count := range hiddenByTurn {
+			if count == 0 {
+				continue
+			}
+			anchorID := ""
+			for _, r := range rows {
+				if r == nil || r.TurnID != turnID || r.Role == RoleUser || res.FoldedRowIDs[r.ID] {
+					continue
+				}
+				anchorID = r.ID
+				break
+			}
+			if anchorID == "" {
+				for i := len(rows) - 1; i >= 0; i-- {
+					if rows[i] != nil && rows[i].TurnID == turnID && rows[i].Role != RoleUser {
+						anchorID = rows[i].ID
+						delete(res.FoldedRowIDs, anchorID)
+						break
+					}
+				}
+			}
+			if anchorID == "" {
+				continue
+			}
+			res.AnchorsByRow[anchorID] = TurnFoldInfo{
+				TurnID:      turnID,
+				AnchorRowID: anchorID,
+				HiddenCount: count,
+				Summary:     summaryByTurn[turnID],
+			}
 		}
 	}
+
+	res.WorkRuns = ComputeCrossRowWorkRuns(rows, res.FoldedRowIDs, reactive)
 	return res
 }
 
-func turnAnswerRows(rows []*MessageRow) map[int]bool {
+func computeTurnActionHolders(rows []*MessageRow, reactive bool) map[string]bool {
+	holders := make(map[string]bool)
+	latestByTurn := make(map[string]string)
+	for _, r := range rows {
+		if r == nil || r.Role != RoleAssistant || r.ReportsFailure || r.NoticeKind != "" {
+			continue
+		}
+		if !hasVisibleAssistantBody(r, reactive) {
+			continue
+		}
+		if r.TurnID == "" {
+			holders[r.ID] = true
+			continue
+		}
+		latestByTurn[r.TurnID] = r.ID
+	}
+	for _, id := range latestByTurn {
+		holders[id] = true
+	}
+	return holders
+}
+
+func turnAnswerRows(rows []*MessageRow, reactive bool) map[int]bool {
 	answers := make(map[int]bool)
 	latest := make(map[string]int)
 	for i, r := range rows {
@@ -452,10 +715,10 @@ func turnAnswerRows(rows []*MessageRow) map[int]bool {
 				delete(latest, r.TurnID)
 			}
 		}
-		if r.Role == RoleAssistant && !r.OutlivesTurn && !r.ExplainsTurn && strings.TrimSpace(r.Text.Peek()) != "" {
+		if r.Role == RoleAssistant && !r.OutlivesTurn && !r.ExplainsTurn && hasVisibleAssistantBody(r, reactive) {
 			latest[r.TurnID] = i
 		}
-		if r.Role == RoleSystem && r.ReportsFailure {
+		if r.ReportsFailure {
 			latest[r.TurnID] = i
 		}
 	}
@@ -481,8 +744,8 @@ func peekSetToMap(set *ui.Set[string]) map[string]bool {
 	return keysToSet(set.PeekKeys())
 }
 
-// VisibleRowIndex returns the index of messageID inside the folded visible row
-// sequence rendered by ui.List, or -1 if absent or folded.
+// VisibleRowIndex returns the index of messageID inside the Layer-2 folded
+// visible row sequence, or -1 if absent or folded.
 func VisibleRowIndex(
 	rows []*MessageRow,
 	settled map[string]bool,
@@ -496,6 +759,37 @@ func VisibleRowIndex(
 			continue
 		}
 		if r.ID == messageID {
+			return vis
+		}
+		vis++
+	}
+	return -1
+}
+
+func visibleRowIndexWithRuns(
+	rows []*MessageRow,
+	settled map[string]bool,
+	expanded map[string]bool,
+	messageID string,
+) int {
+	fold := ComputeTurnFold(rows, settled, expanded)
+	targetID := messageID
+	if fold.WorkRuns.HiddenRowIDs[messageID] {
+		if runKey, ok := fold.WorkRuns.RunByRowID[messageID]; ok {
+			for anchorID, grp := range fold.WorkRuns.RunsByAnchor {
+				if grp.RunKey == runKey {
+					targetID = anchorID
+					break
+				}
+			}
+		}
+	}
+	vis := 0
+	for _, r := range rows {
+		if r == nil || fold.FoldedRowIDs[r.ID] || fold.WorkRuns.HiddenRowIDs[r.ID] {
+			continue
+		}
+		if r.ID == targetID {
 			return vis
 		}
 		vis++

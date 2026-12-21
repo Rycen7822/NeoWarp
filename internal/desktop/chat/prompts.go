@@ -35,6 +35,7 @@ const (
 	PromptScopeOnce    = "once"
 	PromptScopeSession = "session"
 	PromptScopeProject = "project"
+	PromptScopeBot     = "allow_bot"
 )
 
 // PromptRequest describes an interactive Approval or multi-question
@@ -58,6 +59,7 @@ type PromptRequest struct {
 // collapse state, and decline feedback for a PromptRequest.
 type PromptCardState struct {
 	Request         *PromptRequest
+	FontScale       *ui.Signal[int]
 	StepIndex       *ui.Signal[int]
 	FocusedOption   *ui.Signal[int]
 	Collapsed       *ui.Signal[bool]
@@ -114,6 +116,9 @@ func (s *PromptCardState) PickOption(optionIndex int) bool {
 		}
 	} else {
 		s.Selected[q.ID] = []string{optID}
+		if sig := s.CustomAnswers[q.ID]; sig != nil && strings.TrimSpace(sig.Peek()) != "" {
+			sig.Set("")
+		}
 	}
 	s.FocusedOption.Set(optionIndex)
 	s.SelectionRev.Set(s.SelectionRev.Peek() + 1)
@@ -141,6 +146,24 @@ func (s *PromptCardState) HasDeclineFeedback() bool {
 		return false
 	}
 	return strings.TrimSpace(s.DeclineFeedback.Get()) != ""
+}
+
+func (s *PromptCardState) hasCurrentQuestionAnswer() bool {
+	if s == nil || s.Request == nil {
+		return false
+	}
+	idx := min(max(s.StepIndex.Get(), 0), len(s.Request.Questions)-1)
+	if idx < 0 || idx >= len(s.Request.Questions) {
+		return false
+	}
+	q := s.Request.Questions[idx]
+	if len(s.Selected[q.ID]) > 0 {
+		return true
+	}
+	if sig := s.CustomAnswers[q.ID]; sig != nil && strings.TrimSpace(sig.Get()) != "" {
+		return true
+	}
+	return false
 }
 
 func (s *PromptCardState) hasAnyQuestionAnswer() bool {
@@ -203,6 +226,10 @@ func HandlePromptKey(state *PromptCardState, k ui.KeyEvent) PromptKeyOutcome {
 	}
 
 	if k.Key == ui.KeyEscape && k.Mods == 0 {
+		if strings.TrimSpace(state.DeclineFeedback.Peek()) != "" {
+			state.DeclineFeedback.Set("")
+			return PromptKeyOutcome{Handled: true}
+		}
 		state.Collapsed.Set(!state.Collapsed.Peek())
 		return PromptKeyOutcome{Handled: true}
 	}
@@ -321,7 +348,7 @@ func approvalDigitActionsFor(req *PromptRequest, hasFeedback bool) []approvalDig
 		out = append(out, approvalDigitAction{decision: "allow", scope: PromptScopeProject})
 	}
 	if req != nil && req.AllowBot {
-		out = append(out, approvalDigitAction{decision: "allow", scope: "allow_bot"})
+		out = append(out, approvalDigitAction{decision: "allow", scope: PromptScopeBot})
 	}
 	return append(out, approvalDigitAction{decision: "deny"})
 }
@@ -349,7 +376,11 @@ func RenderPromptCard(
 	maxScrollHeight func() float32,
 	onResolve func(PromptResolution),
 ) ui.Element {
-	ct := resolveChatTokens(t, DefaultFontScale)
+	scale := DefaultFontScale
+	if cardState != nil && cardState.FontScale != nil {
+		scale = cardState.FontScale.Peek()
+	}
+	ct := resolveChatTokens(t, scale)
 	req := cardState.Request
 	if req != nil && req.Kind == "approval" {
 		return renderApprovalPromptCard(ct, cardState, maxScrollHeight, onResolve)
@@ -541,6 +572,24 @@ func renderApprovalReplyFooter(
 				}
 			}
 		}
+		fb.OnTextKey(func(k ui.TextKey) bool {
+			if k.Mods != 0 {
+				return false
+			}
+			switch k.Key {
+			case ui.KeyEnter:
+				if strings.TrimSpace(cs.DeclineFeedback.Peek()) != "" {
+					resolve("deny", "")()
+					return true
+				}
+			case ui.KeyEscape:
+				if strings.TrimSpace(cs.DeclineFeedback.Peek()) != "" {
+					cs.DeclineFeedback.Set("")
+					return true
+				}
+			}
+			return false
+		})
 
 		ui.Dynamic(func() {
 			hasFeedback := cs.HasDeclineFeedback()
@@ -553,33 +602,47 @@ func renderApprovalReplyFooter(
 					return
 				}
 
-				chatPromptButton(ct, ct.Tokens.T(i18n.KeyChatDecline), "Decline prompt", buttonGhost, resolve("deny", ""))
+				digit := 1
+				allowText := ct.Tokens.T(i18n.KeyChatAllow)
+				if req != nil && req.AllowProject {
+					allowText = ct.Tokens.T(i18n.KeyShellApprovalScopeOnce)
+				}
+				chatPromptButtonWithDigit(ct, digit, allowText, "Allow once", buttonPrimary, resolve("allow", PromptScopeOnce))
+				digit++
 				if req != nil && req.AllowSession {
-					chatPromptButton(
+					chatPromptButtonWithDigit(
 						ct,
+						digit,
 						ct.Tokens.T(i18n.KeyShellApprovalScopeSession),
 						"Allow for session",
 						buttonSecondary,
 						resolve("allow", PromptScopeSession),
 					)
+					digit++
 				}
 				if req != nil && req.AllowProject {
-					chatPromptButton(
+					chatPromptButtonWithDigit(
 						ct,
+						digit,
 						ct.Tokens.T(i18n.KeyShellApprovalScopeProject),
 						"Allow for project",
 						buttonSecondary,
 						resolve("allow", PromptScopeProject),
 					)
+					digit++
 				}
 				if req != nil && req.AllowBot {
-					chatPromptButton(ct, ct.Tokens.T(i18n.KeyChatAllowForBot), "Allow for bot", buttonSecondary, resolve("allow", "allow_bot"))
+					chatPromptButtonWithDigit(
+						ct,
+						digit,
+						ct.Tokens.T(i18n.KeyChatAllowForBot),
+						"Allow for bot",
+						buttonSecondary,
+						resolve("allow", PromptScopeBot),
+					)
+					digit++
 				}
-				allowText := ct.Tokens.T(i18n.KeyChatAllow)
-				if req != nil && req.AllowProject {
-					allowText = ct.Tokens.T(i18n.KeyShellApprovalScopeOnce)
-				}
-				chatPromptButton(ct, allowText, "Allow once", buttonPrimary, resolve("allow", PromptScopeOnce))
+				chatPromptButtonWithDigit(ct, digit, ct.Tokens.T(i18n.KeyChatDecline), "Decline prompt", buttonGhost, resolve("deny", ""))
 			})
 		})
 	})
@@ -753,7 +816,11 @@ func renderQuestionWizardBody(
 			}
 
 			optRow := ui.Row().Role(ui.RoleButton).Label(fmt.Sprintf("Option %d %s", optIdx+1, opt.Label)).Focusable().Style(tileAttrs...)
-			optRow.OnClick(func() { cs.PickOption(optIdx) })
+			optRow.OnClick(func() {
+				if cs.PickOption(optIdx) && !q.MultiSelect && stepIdx+1 < len(req.Questions) {
+					cs.Step(1)
+				}
+			})
 			optRow.Children(func() {
 				badgeBg := ct.SecondaryFill
 				badgeFg := ct.MutedInk
@@ -843,6 +910,12 @@ func renderQuestionWizardBody(
 						s.Padding(2, 0),
 					)
 					in.OnFocus(func(on bool) { cs.EditingText.Set(on) })
+					in.OnChange(func() {
+						if !q.MultiSelect && strings.TrimSpace(sig.Peek()) != "" && len(cs.Selected[q.ID]) > 0 {
+							delete(cs.Selected, q.ID)
+							cs.SelectionRev.Set(cs.SelectionRev.Peek() + 1)
+						}
+					})
 				})
 			}
 		}
@@ -855,9 +928,9 @@ func renderQuestionWizardBody(
 			}
 			ui.Spacer()
 			ui.Dynamic(func() {
-				hasAns := cs.hasAnyQuestionAnswer()
 				if stepIdx+1 < len(req.Questions) {
-					if !hasAns {
+					hasCur := cs.hasCurrentQuestionAnswer()
+					if !hasCur {
 						chatPromptButton(ct, ct.Tokens.T(i18n.KeyChatSkip), "Skip question", buttonOutline, func() {
 							cs.Step(1)
 						})
@@ -868,6 +941,7 @@ func renderQuestionWizardBody(
 					}
 					return
 				}
+				hasAns := cs.hasAnyQuestionAnswer()
 				if !hasAns {
 					chatPromptButton(ct, ct.Tokens.T(i18n.KeyChatSkip), "Skip question", buttonOutline, func() {
 						if onResolve != nil {
@@ -904,6 +978,16 @@ func chatPromptButton(
 	tone buttonTone,
 	onClick func(),
 ) {
+	chatPromptButtonWithDigit(ct, 0, text, label, tone, onClick)
+}
+
+func chatPromptButtonWithDigit(
+	ct chatTokens,
+	digit int,
+	text, label string,
+	tone buttonTone,
+	onClick func(),
+) {
 	bg := ct.SecondaryFill
 	hoverBG := ct.SecondaryHoverFill
 	fg := ct.StrongInk
@@ -931,6 +1015,7 @@ func chatPromptButton(
 		s.Height(28),
 		s.Align(s.Center),
 		s.Justify(s.Center),
+		s.Gap(6),
 		s.Padding(0, 12),
 		s.Radius(ChatRadiusSM),
 		s.Background(bg),
@@ -946,6 +1031,13 @@ func chatPromptButton(
 	)
 	btn.OnClick(onClick)
 	btn.Children(func() {
+		if digit > 0 {
+			ui.Text(fmt.Sprintf("%d", digit)).Style(
+				ct.tabularSansStyle(ct.MicroSize, s.Medium),
+				s.Opacity(0.65),
+				s.NoWrap(true),
+			)
+		}
 		ui.Text(text).Style(ct.sansStyle(ct.UISize, s.Medium), s.NoWrap(true))
 	})
 }
@@ -953,10 +1045,18 @@ func chatPromptButton(
 // RenderResolutionReceipt renders the persistent answered record left in the
 // transcript after an approval or question prompt is resolved.
 func RenderResolutionReceipt(t kit.Tokens, receipt *ResolutionReceipt) {
+	renderResolutionReceiptScaled(t, nil, receipt)
+}
+
+func renderResolutionReceiptScaled(t kit.Tokens, scaleSig *ui.Signal[int], receipt *ResolutionReceipt) {
 	if receipt == nil {
 		return
 	}
-	ct := resolveChatTokens(t, DefaultFontScale)
+	scale := DefaultFontScale
+	if scaleSig != nil {
+		scale = scaleSig.Peek()
+	}
+	ct := resolveChatTokens(t, scale)
 	meta := receipt.Answer
 	if receipt.Device != "" {
 		meta += " \u00b7 " + receipt.Device

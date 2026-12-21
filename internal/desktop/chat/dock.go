@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
@@ -199,18 +200,23 @@ func RenderDock(
 	c := ui.Current()
 	ct := dockChatTokensPeek(t, state)
 
-	dockOuter := ui.Box().Role(ui.RoleRegion).Label("Chat bottom dock").Style(
+	dockOuter := ui.Box().Role(ui.RoleRegion).Label("Chat bottom dock")
+	dockSize := dockOuter.Size()
+	dockOuter.Style(
 		s.Width(s.Fill),
 		s.NoShrink(true),
 		s.Align(s.Center),
 		s.Background(ct.CanvasBG),
-		s.Padding(8, 16, 16, 16),
 		s.Dynamic(func() s.Attr {
+			padX := float32(16)
+			if w := dockSize.Get().Width; w > 0 && w < 480 {
+				padX = 12
+			}
 			fit := fitSig.Get()
 			if fit.DockScrolls && fit.DockMaxHeight > 0 {
-				return s.Of(s.MaxHeight(fit.DockMaxHeight), s.Overflow(s.Scroll))
+				return s.Of(s.Padding(8, padX, 16, padX), s.MaxHeight(fit.DockMaxHeight), s.Overflow(s.Scroll))
 			}
-			return s.Of()
+			return s.Padding(8, padX, 16, padX)
 		}),
 	)
 
@@ -473,10 +479,24 @@ func renderUnifiedComposerTray(
 ) {
 	planOpen := ui.NewSignal(false)
 	queueFolded := ui.NewSignal(false)
+	queueUserOpen := ui.NewSignal(false)
 	editingID := ui.NewSignal("")
 	editBuf := ui.NewSignal("")
 	queueFitCollapsed := ui.NewMemo(func() bool {
 		return fitSig.Get().QueueCollapsed
+	})
+
+	ui.Watch(func() bool {
+		return len(state.Queue.Get()) == 0
+	}, func(empty, _ bool) {
+		if empty {
+			if queueFolded.Peek() {
+				queueFolded.Set(false)
+			}
+			if queueUserOpen.Peek() {
+				queueUserOpen.Set(false)
+			}
+		}
 	})
 
 	ui.Watch(func() bool {
@@ -563,7 +583,7 @@ func renderUnifiedComposerTray(
 						}
 						if hasQueue {
 							addDivider()
-							renderTrayQueueSection(ct, state, actions, queueFitCollapsed, items, pause, queueFolded, editingID, editBuf)
+							renderTrayQueueSection(ct, state, actions, queueFitCollapsed, items, pause, queueFolded, queueUserOpen, editingID, editBuf)
 						}
 					})
 				})
@@ -685,6 +705,25 @@ func HasQueueTray(items []QueuedMessage, pause QueuePauseState) bool {
 	return len(items) > 0 || pause.Paused
 }
 
+func localizedQueuePauseText(t kit.Tokens, pause QueuePauseState) string {
+	reason := strings.TrimSpace(pause.Reason)
+	low := strings.ToLower(reason)
+	if reason == "" || low == "paused" {
+		return t.T(i18n.KeyChatQueuePaused)
+	}
+	switch low {
+	case "stopped":
+		reason = t.T(i18n.KeyChatPauseReasonStopped)
+	case "failed":
+		reason = t.T(i18n.KeyChatPauseReasonFailed)
+	case "cleared":
+		reason = t.T(i18n.KeyChatPauseReasonCleared)
+	case "limit", "usage-limit", "usage_limit":
+		reason = t.T(i18n.KeyChatPauseReasonLimit)
+	}
+	return t.T(i18n.KeyChatPaused) + reason
+}
+
 func renderTrayQueueSection(
 	ct chatTokens,
 	state *SessionState,
@@ -693,10 +732,11 @@ func renderTrayQueueSection(
 	items []QueuedMessage,
 	pause QueuePauseState,
 	queueFolded *ui.Signal[bool],
+	queueUserOpen *ui.Signal[bool],
 	editingID *ui.Signal[string],
 	editBuf *ui.Signal[string],
 ) {
-	collapsed := queueFitCollapsed.Get() || queueFolded.Get()
+	collapsed := queueFolded.Get() || (queueFitCollapsed.Get() && !queueUserOpen.Get())
 	ui.Column().Role(ui.RoleRegion).Label("Queued messages").Style(s.Width(s.Fill)).Children(func() {
 		headerTitle := ct.Tokens.T(i18n.KeyChatQueued)
 		if len(items) > 1 {
@@ -719,7 +759,16 @@ func renderTrayQueueSection(
 				s.Hover(s.Background(ct.HoverBG)),
 			)
 			toggle.OnClick(func() {
-				queueFolded.Set(!queueFolded.Peek())
+				wasCollapsed := queueFolded.Peek() || (queueFitCollapsed.Peek() && !queueUserOpen.Peek())
+				if wasCollapsed {
+					queueFolded.Set(false)
+					if queueFitCollapsed.Peek() {
+						queueUserOpen.Set(true)
+					}
+				} else {
+					queueFolded.Set(true)
+					queueUserOpen.Set(false)
+				}
 			})
 			toggle.Children(func() {
 				ui.Box().Style(s.TextColor(ct.MutedInk), s.NoShrink(true)).Children(func() {
@@ -736,11 +785,7 @@ func renderTrayQueueSection(
 				)
 			})
 			if pause.Paused {
-				reason := strings.TrimSpace(pause.Reason)
-				if reason == "" {
-					reason = ct.Tokens.T(i18n.KeyChatPaused2)
-				}
-				ui.Text(ct.Tokens.T(i18n.KeyChatPaused)+reason).Style(
+				ui.Text(localizedQueuePauseText(ct.Tokens, pause)).Style(
 					ct.sansStyle(ct.CaptionSize, s.Medium),
 					s.TextColor(ct.WarnInk),
 					s.SingleLine(true),
@@ -906,14 +951,8 @@ func renderQueuedMessageRow(
 			actionText = ct.Tokens.T(i18n.KeyChatSteer)
 		}
 		dockCompactButton(ct, actionText, actionA11y+" queued "+item.ID, false, func() {
-			removeQueuedItem(state, item.ID)
 			if actions != nil {
-				actions.RemoveQueued(item.ID)
-				mode := DeliverySend
-				if state.Busy.Peek() {
-					mode = DeliverySteer
-				}
-				actions.Send(newSendPayload(state, item.Text, mode))
+				actions.SteerQueued(item.ID)
 			}
 		})
 	})
@@ -999,6 +1038,9 @@ func renderComposerCard(
 		if txt == "" && len(atts) == 0 {
 			return
 		}
+		if actions == nil {
+			return
+		}
 		if mode == "" {
 			mode = resolveDeliveryMode(state.Busy.Peek(), state.QueueFollowUps.Peek(), false)
 		}
@@ -1012,10 +1054,9 @@ func renderComposerCard(
 		state.ClearAttachments()
 		state.ReplyTarget.Set(nil)
 		state.SelectionQuote.Set(nil)
+		state.Picker.ClearDismissed()
 		state.Picker.Close()
-		if actions != nil {
-			actions.Send(payload)
-		}
+		actions.Send(payload)
 	}
 
 	composerBox.Children(func() {
@@ -1046,9 +1087,21 @@ func renderComposerCard(
 					state.CloseFind()
 					return true
 				}
+				if state.ReplyTarget != nil && state.ReplyTarget.Peek() != nil {
+					state.ClearReplyTarget()
+					return true
+				}
+				if state.Busy.Peek() && actions != nil {
+					actions.Stop()
+					return true
+				}
 			}
 			a, b := ta.TextSelection()
 			lo, hi := min(a, b), max(a, b)
+			history := state.History
+			if len(state.Attachments.Peek()) > 0 && (history == nil || !history.Browsing()) {
+				history = nil
+			}
 			res := HandleComposerKey(
 				k.Key,
 				k.Mods,
@@ -1056,7 +1109,7 @@ func renderComposerCard(
 				hi,
 				state.Busy.Peek(),
 				state.QueueFollowUps.Peek(),
-				state.History,
+				history,
 				state.Picker,
 			)
 			switch res.Action {
@@ -1081,7 +1134,7 @@ func renderComposerCard(
 					state.Picker.Close()
 					return true
 				}
-				insertPickerItem(ta, res.ReplaceStart, res.ReplaceEnd, res.AcceptedItem)
+				insertPickerItem(ta, k.Text(), res.ReplaceStart, res.ReplaceEnd, res.AcceptedItem)
 				return true
 			default:
 				return false
@@ -1142,16 +1195,26 @@ func renderComposerCard(
 		if end <= start {
 			return
 		}
-		insertPickerItem(ta, start, end, item)
+		insertPickerItem(ta, state.Draft.String(), start, end, item)
 	})
 }
 
-func insertPickerItem(ta *ui.TextAreaElement, start, end int, item PickerItem) {
+func insertPickerItem(ta *ui.TextAreaElement, text string, start, end int, item PickerItem) {
 	ins := item.InsertText
 	if ins == "" {
 		ins = item.Label
 	}
-	ta.ReplaceText(start, end, ins+" ")
+	if strings.HasPrefix(ins, "@") && !strings.HasPrefix(ins, `@"`) && strings.ContainsAny(ins, " \t") {
+		ins = formatAtInsertText(ins)
+	}
+	lead := ""
+	if strings.HasPrefix(ins, "@") && start > 0 {
+		runes := []rune(text)
+		if start <= len(runes) && !unicode.IsSpace(runes[start-1]) {
+			lead = " "
+		}
+	}
+	ta.ReplaceText(start, end, lead+ins+" ")
 }
 
 func renderReplyStrip(t kit.Tokens, state *SessionState) {
@@ -1290,12 +1353,11 @@ func renderAttachmentBar(t kit.Tokens, state *SessionState) {
 			s.Gap(8),
 			s.Padding(6, 6, 4, 6),
 		).Children(func() {
-			for i, a := range atts {
+			for _, a := range atts {
 				att := a
-				num := i + 1
 				if isImageAttachment(att) {
 					idx := galleryIdx[att.ID]
-					renderImageAttachmentTile(ct, state, att, num, gallery, idx)
+					renderImageAttachmentTile(ct, state, att, idx+1, gallery, idx)
 					continue
 				}
 				renderFileAttachmentCard(ct, state, att)
@@ -1446,6 +1508,8 @@ func agentIconName(agentID string) string {
 		return icons.ProviderPi
 	case "claude":
 		return icons.ProviderClaude
+	case "agy":
+		return icons.ProviderAntigravity
 	default:
 		return icons.Agent
 	}
@@ -1460,12 +1524,20 @@ func permissionModeIcon(mode PermissionMode) string {
 	case PermissionAuto:
 		return icons.Zap
 	case PermissionFullAccess:
-		return icons.AlertTriangle
+		return icons.ShieldAlert
 	case PermissionOwn:
 		return icons.ShieldCheck
 	default:
 		return icons.ShieldQuestion
 	}
+}
+
+func effectivePermissionMode(agentID string, mode PermissionMode) PermissionMode {
+	supported := SupportedPermissionModes(agentID)
+	if len(supported) > 0 && !slices.Contains(supported, mode) {
+		return supported[0]
+	}
+	return mode
 }
 
 func permissionModeTitle(t kit.Tokens, mode PermissionMode) string {
@@ -1573,6 +1645,12 @@ func modelOptionRow(
 
 func formatChatEffortLabel(t kit.Tokens, ef string) string {
 	switch strings.ToLower(strings.TrimSpace(ef)) {
+	case "none":
+		return t.T(i18n.KeyChatEffortNone)
+	case "off":
+		return t.T(i18n.KeyChatEffortOff)
+	case "minimal":
+		return t.T(i18n.KeyChatEffortMinimal)
 	case "low":
 		return t.T(i18n.KeyCommonLow)
 	case "medium":
@@ -1583,30 +1661,20 @@ func formatChatEffortLabel(t kit.Tokens, ef string) string {
 		return t.T(i18n.KeyCommonXhigh)
 	case "max":
 		return t.T(i18n.KeyCommonMax)
+	case "ultra", "ultracode":
+		return t.T(i18n.KeyChatEffortUltra)
+	case "persistent":
+		return t.T(i18n.KeyChatEffortPersistent)
 	default:
 		return ef
 	}
 }
 
 func effectiveAgentID(raw string) string {
-	if clean := strings.ToLower(strings.TrimSpace(raw)); clean != "" {
+	if clean := CanonicalAgentID(raw); clean != "" {
 		return clean
 	}
 	return "codex"
-}
-
-func selectChatAgent(state *SessionState, actions ChatActions, agentID string) {
-	id := effectiveAgentID(agentID)
-	state.ModelID.Set("")
-	state.ModelLabel.Set("Default")
-	state.Effort.Set("")
-	if actions != nil {
-		actions.SetModel(id, "", "", state.FastMode.Peek())
-	}
-	if strings.ToLower(strings.TrimSpace(state.AgentID.Peek())) != id {
-		state.AgentID.Set(id)
-		state.AgentLabel.Set(AgentDisplayName(id))
-	}
 }
 
 func openModelPicker(state *SessionState, actions ChatActions) {
@@ -1617,8 +1685,9 @@ func openModelPicker(state *SessionState, actions ChatActions) {
 	if actions == nil || state.ModelsLoading.Peek() {
 		return
 	}
-	curAgent := strings.ToLower(strings.TrimSpace(state.AgentID.Peek()))
-	if len(state.Models.Peek()) == 0 || (curAgent != "" && state.ModelsAgent.Peek() != curAgent) {
+	curAgent := CanonicalAgentID(state.AgentID.Peek())
+	modelsAgent := CanonicalAgentID(state.ModelsAgent.Peek())
+	if len(state.Models.Peek()) == 0 || (curAgent != "" && modelsAgent != curAgent) {
 		actions.RefreshModels(curAgent, false)
 	}
 }
@@ -1707,20 +1776,16 @@ func renderComposerToolbar(
 				s.Align(s.Center),
 				s.Justify(s.Center),
 				s.Background(s.Transparent),
+				s.TextColor(ct.MutedInk),
 				s.Cursor(s.CursorPointer),
-				s.Hover(s.Background(ct.HoverBG)),
+				s.Hover(s.Background(ct.HoverBG), s.TextColor(ct.StrongInk)),
 				s.Pressed(s.Scale(0.95)),
 				kit.ButtonPressMotion(),
 				ct.focusRingAttr(),
-				s.Dynamic(func() s.Attr {
-					if state.PermissionMode.Get() == PermissionFullAccess {
-						return s.TextColor(ct.WarnIcon)
-					}
-					return s.Of(s.TextColor(ct.MutedInk), s.Hover(s.TextColor(ct.StrongInk)))
-				}),
 			)
 			permBtn.Tooltip(func() string {
-				return t.Tf(i18n.KeyChatPermissionTooltip, permissionModeTitle(t, state.PermissionMode.Get()))
+				mode := effectivePermissionMode(state.AgentID.Get(), state.PermissionMode.Get())
+				return t.Tf(i18n.KeyChatPermissionTooltip, permissionModeTitle(t, mode))
 			})
 			permBtn.OnClick(func() {
 				wasOpen := permOpen.Peek()
@@ -1729,7 +1794,8 @@ func renderComposerToolbar(
 			})
 			permBtn.Children(func() {
 				ui.Dynamic(func() {
-					icons.Render(permissionModeIcon(state.PermissionMode.Get()), 16)
+					mode := effectivePermissionMode(state.AgentID.Get(), state.PermissionMode.Get())
+					icons.Render(permissionModeIcon(mode), 16)
 				})
 			})
 			ui.PopoverBase(permBtn, permOpen, func(panel ui.Element) {
@@ -1789,7 +1855,35 @@ func renderComposerToolbar(
 		ui.Spacer()
 
 		ui.Row().Style(s.Align(s.Center), s.Gap(6), s.Shrink(1), s.MinWidth(0)).Children(func() {
-			modelBtn := ui.Row().Role(ui.RoleButton).Label("Model selector").KeepFocus().Style(
+			activeSupportsFast := func() bool {
+				activeModelID := strings.TrimSpace(state.ModelID.Get())
+				models := state.Models.Get()
+				if activeModelID == "" || len(models) == 0 {
+					return true
+				}
+				for _, mc := range models {
+					if mc.ModelID == activeModelID {
+						return mc.SupportsFast
+					}
+				}
+				return true
+			}
+			modelBtn := ui.Row().Role(ui.RoleButton).Label("Model selector").KeepFocus().
+				Tooltip(func() string {
+					curAgent := effectiveAgentID(state.AgentID.Get())
+					modelLbl := strings.TrimSpace(state.ModelLabel.Get())
+					if modelLbl == "" || strings.EqualFold(modelLbl, "Default") {
+						modelLbl = t.T(i18n.KeyCommonDefault)
+					}
+					parts := []string{AgentDisplayName(curAgent), modelLbl}
+					if eff := strings.TrimSpace(state.Effort.Get()); eff != "" {
+						parts = append(parts, formatChatEffortLabel(t, eff))
+					}
+					if state.FastMode.Get() && activeSupportsFast() {
+						parts = append(parts, t.T(i18n.KeyChatFast))
+					}
+					return strings.Join(parts, " \u00b7 ")
+				}).Style(
 				s.Align(s.Center),
 				s.Height(30),
 				s.Gap(6),
@@ -1836,12 +1930,12 @@ func renderComposerToolbar(
 						if eff := strings.TrimSpace(state.Effort.Get()); eff != "" {
 							tail = append(tail, formatChatEffortLabel(t, eff))
 						}
-						if state.FastMode.Get() {
+						if state.FastMode.Get() && activeSupportsFast() {
 							tail = append(tail, t.T(i18n.KeyChatFast))
 						}
 						if len(tail) > 0 {
 							spans = append(spans, ui.Span{
-								Text:  " " + strings.Join(tail, " "),
+								Text:  " \u00b7 " + strings.Join(tail, " \u00b7 "),
 								Style: s.Of(dynCT.sansStyle(dynCT.UISize, s.Regular), s.TextColor(dynCT.MutedInk)),
 							})
 						}
@@ -1888,6 +1982,9 @@ func renderPrimaryComposerAction(
 				return t.T(i18n.KeyChatStopAction)
 			}
 			if state.Busy.Get() && hasDraft.Get() {
+				if state.QueueFollowUps.Get() {
+					return t.T(i18n.KeyChatQueueMessageEnter)
+				}
 				return t.T(i18n.KeyChatSendOrSteer)
 			}
 			return t.T(i18n.KeyChatSendEnter)
@@ -1979,8 +2076,9 @@ func renderPermissionPopover(
 	)
 	ui.Dynamic(func() {
 		dynCT := dockChatTokensGet(t, state)
-		curMode := state.PermissionMode.Get()
-		for _, m := range AllPermissionModes() {
+		curAgent := state.AgentID.Get()
+		curMode := effectivePermissionMode(curAgent, state.PermissionMode.Get())
+		for _, m := range SupportedPermissionModes(curAgent) {
 			mode := m
 			selected := mode == curMode
 			isWarn := mode == PermissionFullAccess
@@ -2062,21 +2160,169 @@ func renderModelPickerPopover(
 	modelFilter *ui.Signal[string],
 ) {
 	ct := dockChatTokensPeek(t, state)
+	browsingAgent := ui.NewSignal(effectiveAgentID(state.AgentID.Peek()))
+	highlightedIdx := ui.NewSignal(0)
+	kbNav := ui.NewSignal(false)
+
+	ui.Watch(modelOpen.Get, func(open, _ bool) {
+		if open {
+			browsingAgent.Set(effectiveAgentID(state.AgentID.Peek()))
+			if modelFilter.Peek() != "" {
+				modelFilter.Set("")
+			}
+			highlightedIdx.Set(0)
+			kbNav.Set(false)
+		}
+	})
+	ui.Watch(state.AgentID.Get, func(ag, _ string) {
+		browsingAgent.Set(effectiveAgentID(ag))
+		if modelFilter.Peek() != "" {
+			modelFilter.Set("")
+		}
+		highlightedIdx.Set(0)
+		kbNav.Set(false)
+	})
+	ui.Watch(modelFilter.Get, func(_, _ string) {
+		if highlightedIdx.Peek() != 0 {
+			highlightedIdx.Set(0)
+		}
+		kbNav.Set(false)
+	})
+
+	type modelOptionEntry struct {
+		isDefault bool
+		choice    ModelChoice
+		label     string
+		disambig  string
+	}
+	collectVisibleOptions := func(browseAgent, query string, choices []ModelChoice) []modelOptionEntry {
+		labelCounts := make(map[string]int, len(choices))
+		for _, mc := range choices {
+			if ag := CanonicalAgentID(mc.AgentID); ag != "" && ag != browseAgent {
+				continue
+			}
+			lbl := strings.TrimSpace(mc.ModelLabel)
+			if lbl == "" {
+				lbl = mc.ModelID
+			}
+			labelCounts[lbl]++
+		}
+		var out []modelOptionEntry
+		if query == "" {
+			out = append(out, modelOptionEntry{isDefault: true, label: t.T(i18n.KeyCommonDefault)})
+		}
+		for _, mc := range choices {
+			if ag := CanonicalAgentID(mc.AgentID); ag != "" && ag != browseAgent {
+				continue
+			}
+			lbl := strings.TrimSpace(mc.ModelLabel)
+			if lbl == "" {
+				lbl = mc.ModelID
+			}
+			if query != "" &&
+				!strings.Contains(strings.ToLower(lbl), query) &&
+				!strings.Contains(strings.ToLower(mc.ModelID), query) {
+				continue
+			}
+			disambig := ""
+			if labelCounts[lbl] > 1 {
+				disambig = mc.ModelID
+			}
+			out = append(out, modelOptionEntry{choice: mc, label: lbl, disambig: disambig})
+		}
+		return out
+	}
+
+	commitOption := func(browseAgent string, opt modelOptionEntry) {
+		if opt.isDefault {
+			nextFast := state.FastMode.Peek()
+			if browseAgent != effectiveAgentID(state.AgentID.Peek()) {
+				nextFast = false
+			}
+			state.AgentID.Set(browseAgent)
+			state.AgentLabel.Set(AgentDisplayName(browseAgent))
+			state.ModelID.Set("")
+			state.ModelLabel.Set("Default")
+			state.Effort.Set("")
+			state.FastMode.Set(nextFast)
+			modelFilter.Set("")
+			modelOpen.Set(false)
+			if actions != nil {
+				actions.SetModel(browseAgent, "", "", nextFast)
+			}
+			return
+		}
+		choice := opt.choice
+		nextAgent := browseAgent
+		if clean := CanonicalAgentID(choice.AgentID); clean != "" {
+			nextAgent = clean
+		}
+		nextEff := state.Effort.Peek()
+		if len(choice.Efforts) > 0 && !slices.Contains(choice.Efforts, nextEff) {
+			nextEff = choice.DefaultEffort
+		} else if len(choice.Efforts) == 0 {
+			nextEff = ""
+		}
+		nextFast := state.FastMode.Peek() && choice.SupportsFast
+		state.AgentID.Set(nextAgent)
+		state.AgentLabel.Set(AgentDisplayName(nextAgent))
+		state.ModelID.Set(choice.ModelID)
+		state.ModelLabel.Set(opt.label)
+		state.Effort.Set(nextEff)
+		state.FastMode.Set(nextFast)
+		modelFilter.Set("")
+		modelOpen.Set(false)
+		if actions != nil {
+			actions.SetModel(nextAgent, choice.ModelID, nextEff, nextFast)
+		}
+	}
+
+	handleModelKey := func(key ui.Key, mods ui.Modifiers) bool {
+		if mods != 0 {
+			return false
+		}
+		if key == ui.KeyEscape {
+			modelOpen.Set(false)
+			return true
+		}
+		browseAgent := browsingAgent.Peek()
+		query := strings.ToLower(strings.TrimSpace(modelFilter.Peek()))
+		opts := collectVisibleOptions(browseAgent, query, state.Models.Peek())
+		switch key {
+		case ui.KeyDown:
+			if len(opts) == 0 {
+				return true
+			}
+			kbNav.Set(true)
+			highlightedIdx.Set((highlightedIdx.Peek() + 1) % len(opts))
+			return true
+		case ui.KeyUp:
+			if len(opts) == 0 {
+				return true
+			}
+			kbNav.Set(true)
+			next := highlightedIdx.Peek() - 1
+			if next < 0 {
+				next = len(opts) - 1
+			}
+			highlightedIdx.Set(next)
+			return true
+		case ui.KeyEnter:
+			if len(opts) == 0 {
+				return true
+			}
+			idx := min(max(highlightedIdx.Peek(), 0), len(opts)-1)
+			commitOption(browseAgent, opts[idx])
+			return true
+		}
+		return false
+	}
+
 	panel.KeepFocus().Style(
 		append(ct.popoverCardMotionStyle(392, 392, ui.SideTop, s.End), s.Padding(0), s.Gap(0), s.Overflow(s.Clip))...,
 	)
 	panel.OnKey(func(ev ui.KeyEvent) bool {
-		if ev.Mods == 0 && ev.Key == ui.KeyEscape {
-			modelOpen.Set(false)
-			return true
-		}
-		return false
-	})
-
-	ui.Watch(state.AgentID.Get, func(_, _ string) {
-		if modelFilter.Peek() != "" {
-			modelFilter.Set("")
-		}
+		return handleModelKey(ev.Key, ev.Mods)
 	})
 
 	ui.Row().Style(
@@ -2102,15 +2348,11 @@ func renderModelPickerPopover(
 			s.TextColor(ct.StrongInk),
 		)
 		filterIn.OnTextKey(func(k ui.TextKey) bool {
-			if k.Mods == 0 && k.Key == ui.KeyEscape {
-				modelOpen.Set(false)
-				return true
-			}
-			return false
+			return handleModelKey(k.Key, k.Mods)
 		})
 		dockIconButton(ct, icons.Refresh, 13, 24, ChatRadiusSM, "Refresh models", t.T(i18n.KeyChatRefreshModels), func() {
 			if actions != nil {
-				actions.RefreshModels(state.AgentID.Peek(), true)
+				actions.RefreshModels(browsingAgent.Peek(), true)
 			}
 		})
 	})
@@ -2127,10 +2369,10 @@ func renderModelPickerPopover(
 		).Children(func() {
 			ui.Dynamic(func() {
 				dynCT := dockChatTokensGet(t, state)
-				curAgent := effectiveAgentID(state.AgentID.Get())
+				curTab := browsingAgent.Get()
 				for _, ag := range DefaultAgentChoices() {
-					agentID := ag
-					active := agentID == curAgent
+					agentID := CanonicalAgentID(ag)
+					active := agentID == curTab
 					fg := dynCT.MutedInk
 					hoverAttr := s.Hover(s.Background(dynCT.HoverBG), s.TextColor(dynCT.StrongInk))
 					if active {
@@ -2149,7 +2391,20 @@ func renderModelPickerPopover(
 						s.Cursor(s.CursorPointer),
 						hoverAttr,
 					)
-					tab.OnClick(func() { selectChatAgent(state, actions, agentID) })
+					tab.OnClick(func() {
+						browsingAgent.Set(agentID)
+						if modelFilter.Peek() != "" {
+							modelFilter.Set("")
+						}
+						highlightedIdx.Set(0)
+						kbNav.Set(false)
+						if actions != nil {
+							modelsAgent := CanonicalAgentID(state.ModelsAgent.Peek())
+							if len(state.Models.Peek()) == 0 || modelsAgent != agentID {
+								actions.RefreshModels(agentID, false)
+							}
+						}
+					})
 					tab.Children(func() {
 						if active {
 							ui.Box().IgnoreInput(true).Style(
@@ -2176,20 +2431,23 @@ func renderModelPickerPopover(
 		).Children(func() {
 			ui.Dynamic(func() {
 				dynCT := dockChatTokensGet(t, state)
-				curAgent := effectiveAgentID(state.AgentID.Get())
+				browseAgent := browsingAgent.Get()
+				activeAgent := effectiveAgentID(state.AgentID.Get())
 				if state.ModelsLoading.Get() {
 					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.Padding(10, 8)).Children(func() {
 						ui.Box().Style(s.TextColor(dynCT.MutedInk), s.NoShrink(true)).Children(func() {
 							icons.Render(icons.Refresh, 14)
 						})
-						ui.Text(t.Tf(i18n.KeyChatLoadingSModels, AgentDisplayName(curAgent))).Style(
+						ui.Text(t.Tf(i18n.KeyChatLoadingSModels, AgentDisplayName(browseAgent))).Style(
 							dynCT.sansStyle(dynCT.UISize, s.Regular),
 							s.TextColor(dynCT.MutedInk),
 						)
 					})
 					return
 				}
-				if errMsg := strings.TrimSpace(state.ModelsError.Get()); errMsg != "" {
+				modelsAgent := CanonicalAgentID(state.ModelsAgent.Get())
+				errApplies := modelsAgent == "" || modelsAgent == browseAgent
+				if errMsg := strings.TrimSpace(state.ModelsError.Get()); errMsg != "" && errApplies {
 					ui.Column().Style(
 						s.Width(s.Fill),
 						s.Padding(10),
@@ -2203,7 +2461,7 @@ func renderModelPickerPopover(
 							ui.Box().Style(s.TextColor(dynCT.WarnIcon), s.NoShrink(true)).Children(func() {
 								icons.Render(icons.AlertTriangle, 14)
 							})
-							ui.Text(t.Tf(i18n.KeyChatSUnavailable, AgentDisplayName(curAgent))).Style(
+							ui.Text(t.Tf(i18n.KeyChatSUnavailable, AgentDisplayName(browseAgent))).Style(
 								dynCT.sansStyle(dynCT.UISize, s.Medium),
 								s.TextColor(dynCT.StrongInk),
 							)
@@ -2219,73 +2477,29 @@ func renderModelPickerPopover(
 
 				query := strings.ToLower(strings.TrimSpace(modelFilter.Get()))
 				activeID := strings.TrimSpace(state.ModelID.Get())
-				choices := state.Models.Get()
-				labelCounts := make(map[string]int, len(choices))
-				for _, mc := range choices {
-					lbl := strings.TrimSpace(mc.ModelLabel)
-					if lbl == "" {
-						lbl = mc.ModelID
-					}
-					labelCounts[lbl]++
-				}
-
-				if query == "" {
-					modelOptionRow(dynCT, "Model Default", t.T(i18n.KeyCommonDefault), "", activeID == "", func() {
-						state.ModelID.Set("")
-						state.ModelLabel.Set("Default")
-						modelOpen.Set(false)
-						if actions != nil {
-							actions.SetModel(curAgent, "", state.Effort.Peek(), state.FastMode.Peek())
-						}
-					})
-				}
-
-				shown := 0
-				for _, mc := range choices {
-					choice := mc
-					label := strings.TrimSpace(choice.ModelLabel)
-					if label == "" {
-						label = choice.ModelID
-					}
-					if query != "" &&
-						!strings.Contains(strings.ToLower(label), query) &&
-						!strings.Contains(strings.ToLower(choice.ModelID), query) {
-						continue
-					}
-					shown++
-					disambig := ""
-					if labelCounts[label] > 1 {
-						disambig = choice.ModelID
-					}
-					modelOptionRow(dynCT, "Model "+label, label, disambig, activeID == choice.ModelID, func() {
-						nextAgent := curAgent
-						if clean := strings.ToLower(strings.TrimSpace(choice.AgentID)); clean != "" {
-							nextAgent = clean
-						}
-						nextEff := state.Effort.Peek()
-						if len(choice.Efforts) > 0 && !slices.Contains(choice.Efforts, nextEff) {
-							nextEff = choice.DefaultEffort
-						} else if len(choice.Efforts) == 0 {
-							nextEff = ""
-						}
-						state.AgentID.Set(nextAgent)
-						state.AgentLabel.Set(AgentDisplayName(nextAgent))
-						state.ModelID.Set(choice.ModelID)
-						state.ModelLabel.Set(label)
-						state.Effort.Set(nextEff)
-						modelFilter.Set("")
-						modelOpen.Set(false)
-						if actions != nil {
-							actions.SetModel(nextAgent, choice.ModelID, nextEff, state.FastMode.Peek())
-						}
-					})
-				}
-				if query != "" && shown == 0 {
+				opts := collectVisibleOptions(browseAgent, query, state.Models.Get())
+				if len(opts) == 0 && query != "" {
 					ui.Text(t.T(i18n.KeyChatNoMatchingModels)).Style(
 						dynCT.sansStyle(dynCT.UISize, s.Regular),
 						s.TextColor(dynCT.MutedInk),
 						s.Padding(10, 8),
 					)
+					return
+				}
+				hiIdx := highlightedIdx.Get()
+				useKB := kbNav.Get() || query != ""
+				for i, opt := range opts {
+					entry := opt
+					isSelected := browseAgent == activeAgent &&
+						((entry.isDefault && activeID == "") || (!entry.isDefault && activeID == entry.choice.ModelID))
+					a11y := "Model " + entry.label
+					if entry.isDefault {
+						a11y = "Model Default"
+					}
+					highlighted := isSelected || (useKB && i == hiIdx)
+					modelOptionRow(dynCT, a11y, entry.label, entry.disambig, highlighted, func() {
+						commitOption(browseAgent, entry)
+					})
 				}
 			})
 		})
@@ -2302,7 +2516,10 @@ func renderModelPickerPopover(
 		if state.ModelsLoading.Get() || strings.TrimSpace(state.ModelsError.Get()) != "" {
 			return effortFooterSpec{hidden: true}
 		}
-		efforts := []string{"low", "medium", "high"}
+		if browsingAgent.Get() != effectiveAgentID(state.AgentID.Get()) {
+			return effortFooterSpec{hidden: true}
+		}
+		var efforts []string
 		defaultEffort := ""
 		showFast := false
 		activeModelID := strings.TrimSpace(state.ModelID.Get())
@@ -2635,11 +2852,15 @@ func renderContextUsageRing(t kit.Tokens, c *ui.Context, state *SessionState) {
 
 	ui.Dynamic(func() {
 		usage := state.ContextUsage.Get()
-		if usage == nil {
+		if usage == nil || usage.WindowTokens <= 0 {
 			return
 		}
 		ct := dockChatTokensGet(t, state)
-		pct := min(max(usage.Percentage, 0), 100)
+		rawPct := usage.Percentage
+		if rawPct <= 0 && usage.UsedTokens > 0 && usage.WindowTokens > 0 {
+			rawPct = float32(usage.UsedTokens) * 100 / float32(usage.WindowTokens)
+		}
+		pct := min(max(rawPct, 0), 100)
 		critical := usage.Critical || pct >= 85
 		ringColor := ct.MutedInk
 		barColor := ct.StrongInk
@@ -2671,7 +2892,7 @@ func renderContextUsageRing(t kit.Tokens, c *ui.Context, state *SessionState) {
 		})
 		ring.OnClick(func() {
 			clearTimer()
-			open.Set(!open.Peek())
+			open.Set(true)
 		})
 		ring.Draw(func(painter *ui.Painter, rect ui.Rect) {
 			cx := rect.X + rect.W/2

@@ -88,13 +88,14 @@ type TickLayout struct {
 }
 
 type AxisLayout struct {
-	Label      string
-	Unit       string
-	Scale      AxisScale
-	Min        float64
-	Max        float64
-	FormatHint string
-	Ticks      []TickLayout
+	Label       string
+	Unit        string
+	Scale       AxisScale
+	Min         float64
+	Max         float64
+	FormatHint  string
+	Categorical bool
+	Ticks       []TickLayout
 }
 
 // LineSegmentLayout is one contiguous finite polyline run for a line series.
@@ -192,25 +193,26 @@ type ArtifactFallbackModel struct {
 // ChartLayout is the deterministic geometry, palette, and hit-test model for a
 // validated ChartSpec.
 type ChartLayout struct {
-	ID             string
-	Title          string
-	Subtitle       string
-	Mode           ChartRenderMode
-	Width          float32
-	Height         float32
-	PlotRect       RectF
-	Colors         ChartColors
-	XAxis          AxisLayout
-	YAxis          AxisLayout
-	Legend         []LegendEntry
-	Lines          []LineSeriesLayout
-	Bars           []BarItemLayout
-	Scatter        []ScatterPointLayout
-	BaselineLines  []BaselineLineLayout
-	BaselineBands  []BaselineBandLayout
-	HitTargets     []HitTarget
-	NonFiniteCount int
-	Fallback       *ArtifactFallbackModel
+	ID              string
+	Title           string
+	Subtitle        string
+	Mode            ChartRenderMode
+	Width           float32
+	Height          float32
+	PlotRect        RectF
+	Colors          ChartColors
+	XAxis           AxisLayout
+	YAxis           AxisLayout
+	Legend          []LegendEntry
+	Lines           []LineSeriesLayout
+	Bars            []BarItemLayout
+	Scatter         []ScatterPointLayout
+	BaselineLines   []BaselineLineLayout
+	BaselineBands   []BaselineBandLayout
+	HitTargets      []HitTarget
+	NonFiniteCount  int
+	Fallback        *ArtifactFallbackModel
+	HideAxisSummary bool
 }
 
 // ComputeLayout validates spec and builds a complete deterministic ChartLayout
@@ -261,13 +263,14 @@ func ComputeLayout(
 	}
 
 	layout := ChartLayout{
-		ID:       spec.ID,
-		Title:    spec.Title,
-		Subtitle: spec.Subtitle,
-		Mode:     mode,
-		Width:    width,
-		Height:   height,
-		Colors:   colors,
+		ID:              spec.ID,
+		Title:           spec.Title,
+		Subtitle:        spec.Subtitle,
+		Mode:            mode,
+		Width:           width,
+		Height:          height,
+		Colors:          colors,
+		HideAxisSummary: spec.HideAxisSummary,
 	}
 
 	if spec.ArtifactFallback != nil {
@@ -326,6 +329,7 @@ func ComputeLayout(
 	yMapper := newAxisMapper(spec.YAxis.Scale, yMin, yMax)
 
 	layout.XAxis = buildAxisLayout(spec.XAxis, xMapper, tickCountX, layout.PlotRect, true)
+	applyCategoricalXTicks(&layout.XAxis, spec.XAxis.Categories, spec.Series, xMapper, layout.PlotRect)
 	layout.YAxis = buildAxisLayout(spec.YAxis, yMapper, tickCountY, layout.PlotRect, false)
 
 	var primaryBaselineY *float64
@@ -820,6 +824,62 @@ func buildAxisLayout(
 		Max:        hi,
 		FormatHint: hint,
 		Ticks:      ticks,
+	}
+}
+
+type catXEntry struct {
+	x     float64
+	label string
+}
+
+func applyCategoricalXTicks(
+	ax *AxisLayout,
+	categories []string,
+	series []ChartSeries,
+	mapper axisMapper,
+	plot RectF,
+) {
+	var entries []catXEntry
+	if len(categories) > 0 {
+		for i, cat := range categories {
+			lbl := strings.TrimSpace(cat)
+			if lbl == "" {
+				continue
+			}
+			entries = append(entries, catXEntry{x: float64(i), label: lbl})
+		}
+	} else {
+		seen := make(map[float64]bool)
+		for _, s := range series {
+			for _, pt := range s.Points {
+				lbl := strings.TrimSpace(pt.Label)
+				if lbl == "" || !isFinite64(pt.X) || seen[pt.X] {
+					continue
+				}
+				seen[pt.X] = true
+				entries = append(entries, catXEntry{x: pt.X, label: lbl})
+			}
+		}
+	}
+	if len(entries) == 0 {
+		return
+	}
+	ticks := make([]TickLayout, 0, len(entries))
+	for _, ent := range entries {
+		at := mapper.at(ent.x)
+		if at < -0.01 || at > 1.01 {
+			continue
+		}
+		ticks = append(ticks, TickLayout{
+			Value: ent.x,
+			At:    at,
+			Pos:   mapX(plot, at),
+			Label: ent.label,
+		})
+	}
+	if len(ticks) > 0 {
+		ax.Ticks = ticks
+		ax.Categorical = true
 	}
 }
 

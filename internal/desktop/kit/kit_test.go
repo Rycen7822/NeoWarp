@@ -1695,3 +1695,18 @@ func TestTokensLocaleHelpersAndCloseButtonTooltip(t *testing.T) {
 		t.Fatalf("zh closeButtonTooltip(Close pane p1) = %q", got)
 	}
 }
+
+func TestTabTooltipIncludesTitleAndDeduplicatesBotHome(t *testing.T) {
+	got := tabTooltipText(TabItem{GroupLabel: "Proj", Title: "main", Subtitle: "WSL"})
+	if got != "Proj · main · WSL" {
+		t.Fatalf("tabTooltipText with group+title+subtitle = %q, want %q", got, "Proj · main · WSL")
+	}
+	botSide := tabTooltipText(TabItem{GroupLabel: "test", Title: "Refactor chat"})
+	if botSide != "test · Refactor chat" {
+		t.Fatalf("bot side tab tooltip = %q, want %q", botSide, "test · Refactor chat")
+	}
+	botHome := tabTooltipText(TabItem{GroupLabel: "test", Title: "test"})
+	if botHome != "test" {
+		t.Fatalf("bot home tab tooltip = %q, want %q", botHome, "test")
+	}
+}

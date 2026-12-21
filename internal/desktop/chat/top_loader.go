@@ -282,7 +282,16 @@ func bindTopLoaderEffect(
 			}
 			return
 		}
+		if loader == nil || loader.onLoad == nil {
+			return
+		}
 		if sigs.loadError != nil && sigs.loadError.Peek() != "" {
+			return
+		}
+		if loader.BackfillExhausted() {
+			if sigs.manualFallback != nil {
+				sigs.manualFallback.Set(true)
+			}
 			return
 		}
 		reqRows = snap.rowCount
@@ -301,6 +310,9 @@ func bindTopLoaderEffect(
 	})
 
 	return func() {
+		if loader == nil || loader.onLoad == nil {
+			return
+		}
 		if !state.HasOlderHistory.Peek() || state.LoadingOlder.Peek() {
 			return
 		}

@@ -197,16 +197,26 @@ func TestChatAttachmentsUploadSendAndHandoffRPC(t *testing.T) {
 	mu.Unlock()
 
 	actions.HandOff()
-	if !waitUntilFrame(tt, 3*time.Second, func() bool {
-		mu.Lock()
-		called := handoffSessionID == sess.SessionID && handoffTargetAgent != ""
-		mu.Unlock()
-		return called && strings.Contains(sess.Notice.Peek(), "Handed off to ")
-	}) {
-		t.Fatalf("HandOff did not complete: notice=%q agent=%q", sess.Notice.Peek(), sess.AgentID.Peek())
+	if !sess.ModelPickerOpen.Peek() {
+		t.Fatal("expected HandOff to open ModelPickerOpen instead of blind agent cycle")
 	}
 	mu.Lock()
-	if handoffTargetAgent == "codex" || sess.AgentID.Peek() != handoffTargetAgent {
+	blindCalled := handoffSessionID != ""
+	mu.Unlock()
+	if blindCalled {
+		t.Fatal("HandOff must not blindly fire chat.session.handoff before user picks an agent")
+	}
+	actions.SetModel("claude", "", "", false)
+	if !waitUntilFrame(tt, 3*time.Second, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return handoffSessionID == sess.SessionID && handoffTargetAgent == "claude"
+	}) {
+		t.Fatalf("SetModel agent switch did not call chat.session.handoff: target=%q agent=%q",
+			handoffTargetAgent, sess.AgentID.Peek())
+	}
+	mu.Lock()
+	if handoffTargetAgent != "claude" || sess.AgentID.Peek() != "claude" {
 		t.Fatalf("unexpected handoff target: rpc=%q state=%q", handoffTargetAgent, sess.AgentID.Peek())
 	}
 	mu.Unlock()

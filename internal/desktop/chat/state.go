@@ -37,6 +37,23 @@ func AllPermissionModes() []PermissionMode {
 	}
 }
 
+func CanonicalAgentID(id string) string {
+	norm := strings.ToLower(strings.TrimSpace(id))
+	switch norm {
+	case "antigravity":
+		return "agy"
+	default:
+		return norm
+	}
+}
+
+func SupportedPermissionModes(agentID string) []PermissionMode {
+	if CanonicalAgentID(agentID) == "pi" {
+		return []PermissionMode{PermissionFullAccess}
+	}
+	return AllPermissionModes()
+}
+
 // PermissionLabel returns the compact human label for a permission tier.
 func PermissionLabel(mode PermissionMode) string {
 	switch mode {
@@ -180,6 +197,8 @@ type MessageRow struct {
 	Role                Role
 	AgentLabel          string
 	CreatedAt           time.Time
+	CompletedAt         time.Time
+	DurationMs          int64
 	OutlivesTurn        bool
 	ExplainsTurn        bool
 	ReportsFailure      bool
@@ -267,6 +286,14 @@ func (r *MessageRow) MarkDone() {
 	if r == nil {
 		return
 	}
+	if r.CompletedAt.IsZero() {
+		r.CompletedAt = time.Now()
+	}
+	if r.DurationMs <= 0 && !r.CreatedAt.IsZero() {
+		if d := r.CompletedAt.Sub(r.CreatedAt).Milliseconds(); d > 0 {
+			r.DurationMs = d
+		}
+	}
 	r.Streaming.Set(false)
 	r.Done.Set(true)
 }
@@ -323,6 +350,7 @@ type Attachment struct {
 	MimeType  string
 	SizeBytes int64
 	Thumb     *ui.Bitmap
+	RawPNG    []byte
 	Uploading bool
 	Progress  float32
 }
@@ -496,6 +524,7 @@ type ChatActions interface {
 	EditQueued(id, text string)
 	MoveQueued(id string, delta int)
 	RemoveQueued(id string)
+	SteerQueued(id string)
 	ResolvePrompt(res PromptResolution)
 	ContinueInterrupted()
 	SwitchAgent()
@@ -534,6 +563,7 @@ type CallbackActions struct {
 	OnEditQueued          func(id, text string)
 	OnMoveQueued          func(id string, delta int)
 	OnRemoveQueued        func(id string)
+	OnSteerQueued         func(id string)
 	OnResolvePrompt       func(PromptResolution)
 	OnContinueInterrupted func()
 	OnSwitchAgent         func()
@@ -671,6 +701,12 @@ func (a *CallbackActions) RemoveQueued(id string) {
 	}
 }
 
+func (a *CallbackActions) SteerQueued(id string) {
+	if a != nil && a.OnSteerQueued != nil {
+		a.OnSteerQueued(id)
+	}
+}
+
 func (a *CallbackActions) ResolvePrompt(res PromptResolution) {
 	if a != nil && a.OnResolvePrompt != nil {
 		a.OnResolvePrompt(res)
@@ -781,9 +817,12 @@ type SessionState struct {
 	BotHomeSummary *ui.Signal[string]
 	BotHomeOpen    *ui.Signal[bool]
 	EnableOpenUI   bool
+	IsBotSession   bool
 
 	Rows             *ui.Signal[[]*MessageRow]
 	Scroll           *ui.ScrollState
+	FollowingEnd     *ui.Signal[bool]
+	Hydrating        *ui.Signal[bool]
 	HasOlderHistory  *ui.Signal[bool]
 	LoadingOlder     *ui.Signal[bool]
 	OlderCursor      *ui.Signal[string]
@@ -841,6 +880,8 @@ type SessionState struct {
 	disclosureMu      sync.Mutex
 	disclosureOpen    map[string]*ui.Signal[bool]
 	disclosureTouched map[string]bool
+	codeWrapMu        sync.Mutex
+	codeWrap          map[string]*ui.Signal[bool]
 	promptMu          sync.Mutex
 	promptCard        *PromptCardState
 	promptEpoch       atomic.Uint64
@@ -876,6 +917,8 @@ func NewSessionState(sessionID, title string) *SessionState {
 		EnableOpenUI:      true,
 		Rows:              ui.NewSignalFunc[[]*MessageRow](nil, nil),
 		Scroll:            ui.NewScrollState(),
+		FollowingEnd:      ui.NewSignal(true),
+		Hydrating:         ui.NewSignal(false),
 		HasOlderHistory:   ui.NewSignal(false),
 		LoadingOlder:      ui.NewSignal(false),
 		OlderCursor:       ui.NewSignal(""),
@@ -992,9 +1035,13 @@ func (s *SessionState) PromptCardStateFor(req *PromptRequest) *PromptCardState {
 	s.promptMu.Lock()
 	defer s.promptMu.Unlock()
 	if s.promptCard != nil && s.promptCard.Request == req {
+		if s.promptCard.FontScale == nil {
+			s.promptCard.FontScale = s.FontScale
+		}
 		return s.promptCard
 	}
 	s.promptCard = NewPromptCardState(req)
+	s.promptCard.FontScale = s.FontScale
 	s.promptEpoch.Add(1)
 	return s.promptCard
 }
@@ -1096,17 +1143,69 @@ func (s *SessionState) SyncDisclosureAuto(key string, open bool) {
 	}
 }
 
+// CodeWrapSignal returns a session-persistent wrap toggle signal for a code
+// block key so line-wrap preference survives stream handoff and virtualization.
+func (s *SessionState) CodeWrapSignal(key string) *ui.Signal[bool] {
+	if s == nil || key == "" {
+		return ui.NewSignal(false)
+	}
+	s.codeWrapMu.Lock()
+	defer s.codeWrapMu.Unlock()
+	if s.codeWrap == nil {
+		s.codeWrap = make(map[string]*ui.Signal[bool], 16)
+	}
+	if sig, ok := s.codeWrap[key]; ok {
+		return sig
+	}
+	sig := ui.NewSignal(false)
+	s.codeWrap[key] = sig
+	return sig
+}
+
 func (s *SessionState) ScrollToEnd() {
 	if s == nil {
 		return
+	}
+	if s.FollowingEnd != nil && !s.FollowingEnd.Peek() {
+		s.FollowingEnd.Set(true)
 	}
 	if list := s.listRef.Load(); list != nil {
 		list.ScrollToEnd()
 	}
 }
 
+// ScrollToRowNoExpand scrolls smoothly to messageID without expanding any
+// folded settled turn or work run, returning false if not currently visible.
+func (s *SessionState) ScrollToRowNoExpand(messageID string) bool {
+	if s == nil || messageID == "" {
+		return false
+	}
+	rows := s.Rows.Peek()
+	visibleIdx := visibleRowIndexWithRuns(rows, peekSetToMap(s.SettledTurns), peekSetToMap(s.ExpandedTurns), messageID)
+	if visibleIdx < 0 {
+		return false
+	}
+	if s.FollowingEnd != nil && s.FollowingEnd.Peek() {
+		s.FollowingEnd.Set(false)
+	}
+	scroll := func() {
+		if list := s.listRef.Load(); list != nil {
+			curRows := s.Rows.Peek()
+			idx := visibleRowIndexWithRuns(curRows, peekSetToMap(s.SettledTurns), peekSetToMap(s.ExpandedTurns), messageID)
+			if idx >= 0 {
+				list.ScrollTo(idx, 0, ui.Smooth)
+			}
+		}
+	}
+	if !s.Post(scroll) {
+		scroll()
+	}
+	return true
+}
+
 // RevealRow scrolls the transcript list smoothly to the visible index of
-// messageID after expanding its settled turn if folded, returning false if absent.
+// messageID after expanding its settled turn or work run only if hidden,
+// returning false if absent.
 func (s *SessionState) RevealRow(messageID string) bool {
 	return s.RevealRowAnimated(messageID, true)
 }
@@ -1118,27 +1217,35 @@ func (s *SessionState) RevealRowAnimated(messageID string, animate bool) bool {
 		return false
 	}
 	rows := s.Rows.Peek()
-	found := false
+	var target *MessageRow
 	for _, r := range rows {
 		if r != nil && r.ID == messageID {
-			found = true
-			if r.TurnID != "" && s.SettledTurns.PeekHas(r.TurnID) {
-				s.ExpandedTurns.Add(r.TurnID)
-			}
+			target = r
 			break
 		}
 	}
-	if !found {
+	if target == nil {
 		return false
 	}
-	visibleIdx := VisibleRowIndex(rows, peekSetToMap(s.SettledTurns), peekSetToMap(s.ExpandedTurns), messageID)
+	settled := peekSetToMap(s.SettledTurns)
+	expanded := peekSetToMap(s.ExpandedTurns)
+	fold := ComputeTurnFold(rows, settled, expanded)
+	if fold.FoldedRowIDs[messageID] && target.TurnID != "" && settled[target.TurnID] {
+		s.ExpandedTurns.Add(target.TurnID)
+		expanded[target.TurnID] = true
+		fold = ComputeTurnFold(rows, settled, expanded)
+	}
+	if runKey, inRun := fold.WorkRuns.RunByRowID[messageID]; inRun && runKey != "" {
+		s.ExpandedToolRuns.Add(runKey)
+	}
+	visibleIdx := visibleRowIndexWithRuns(rows, settled, expanded, messageID)
 	if visibleIdx < 0 {
 		return false
 	}
 	scroll := func() {
 		if list := s.listRef.Load(); list != nil {
 			curRows := s.Rows.Peek()
-			idx := VisibleRowIndex(curRows, peekSetToMap(s.SettledTurns), peekSetToMap(s.ExpandedTurns), messageID)
+			idx := visibleRowIndexWithRuns(curRows, peekSetToMap(s.SettledTurns), peekSetToMap(s.ExpandedTurns), messageID)
 			if idx >= 0 {
 				if animate {
 					list.ScrollTo(idx, 0, ui.Smooth)
@@ -1200,6 +1307,15 @@ func (s *SessionState) AppendRow(row *MessageRow) *MessageRow {
 			existing.HasReceipt = row.HasReceipt
 			existing.Receipt = row.Receipt
 			existing.TurnSummary = row.TurnSummary
+			if row.DurationMs > 0 {
+				existing.DurationMs = row.DurationMs
+			}
+			if !row.CreatedAt.IsZero() && existing.CreatedAt.IsZero() {
+				existing.CreatedAt = row.CreatedAt
+			}
+			if !row.CompletedAt.IsZero() {
+				existing.CompletedAt = row.CompletedAt
+			}
 			if len(row.Attachments) > 0 {
 				existing.Attachments = slices.Clone(row.Attachments)
 			}
@@ -1390,6 +1506,17 @@ func (s *SessionState) pruneDisclosures(removedIDs map[string]bool, clearAll boo
 			delete(s.disclosureTouched, k)
 		}
 	}
+	s.codeWrapMu.Lock()
+	if clearAll {
+		clear(s.codeWrap)
+	} else {
+		for k := range s.codeWrap {
+			if rowID, _, ok := strings.Cut(k, ":code:"); ok && removedIDs[rowID] {
+				delete(s.codeWrap, k)
+			}
+		}
+	}
+	s.codeWrapMu.Unlock()
 }
 
 func (s *SessionState) pruneFindAndOutline(removedIDs map[string]bool, clearAll bool) {

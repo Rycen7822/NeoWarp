@@ -21,6 +21,8 @@ type ChatViewProps struct {
 	OnClose      func()
 }
 
+const chatHeaderHeightPX float32 = 36
+
 // ChatView mounts the complete 5-area native MyGo chat experience.
 func ChatView(props ChatViewProps) ui.Element {
 	t := kit.ResolveTokensOrDefault(props.Tokens)
@@ -50,7 +52,7 @@ func ChatView(props ChatViewProps) ui.Element {
 	dragOver := ui.NewSignal(false)
 	railJumpTrigger := ui.NewSignal[uint64](0)
 
-	root := ui.Column().Role(ui.RoleRegion).Label("Native chat view").Style(
+	root := ui.Column().Role(ui.RoleRegion).Label("Native chat view").Focusable().FocusRing(false).Style(
 		s.Width(s.Fill),
 		s.Height(s.Fill),
 		s.MinWidth(0),
@@ -95,6 +97,10 @@ func ChatView(props ChatViewProps) ui.Element {
 				state.CloseFind()
 				return true
 			}
+			if state.ReplyTarget != nil && state.ReplyTarget.Peek() != nil {
+				state.ClearReplyTarget()
+				return true
+			}
 		}
 		if ev.Mods == ui.Alt && ev.Key == ui.KeyDown {
 			railJumpTrigger.Set(railJumpTrigger.Peek() + 1)
@@ -103,6 +109,11 @@ func ChatView(props ChatViewProps) ui.Element {
 		if ev.Mods&(ui.Ctrl|ui.Cmd) != 0 && ev.Mods&ui.Alt == 0 {
 			switch {
 			case ev.Key == ui.KeyF:
+				if state.Find != nil {
+					if anchor := currentVisibleAnchorRowID(state); anchor != "" {
+						state.Find.AnchorRowID.Set(anchor)
+					}
+				}
 				state.ToggleFind(true)
 				return true
 			case ev.Key == ui.KeyEqual || ev.Code == ui.CodeNumpadAdd:
@@ -128,6 +139,12 @@ func ChatView(props ChatViewProps) ui.Element {
 		attLen := len(state.Attachments.Get())
 		hasPrompt := state.ActivePrompt.Get() != nil && state.ActiveSubagentID.Get() == ""
 		trayH := float32(0)
+		if strings.TrimSpace(state.Notice.Get()) != "" {
+			trayH += 36
+		}
+		if u := state.UsageLimit.Get(); u.Active || u.Interrupted {
+			trayH += 36
+		}
 		if strings.TrimSpace(state.ThreadGoal.Get()) != "" {
 			trayH += 34
 		}
@@ -150,7 +167,7 @@ func ChatView(props ChatViewProps) ui.Element {
 		}
 		return ComputeDockFit(DockFitInput{
 			ContainerHeight:  sz.Height,
-			HeaderHeight:     0,
+			HeaderHeight:     chatHeaderHeightPX,
 			MinTranscriptPX:  160,
 			HasQueue:         hasQueue,
 			QueueNaturalPX:   queueNatural,
@@ -166,6 +183,9 @@ func ChatView(props ChatViewProps) ui.Element {
 	})
 
 	root.Children(func() {
+		RenderImageLightbox(t, state)
+		renderChatHeader(t, state, props.Actions, props.OnClose, rootWidth)
+
 		body := ui.Box().Style(
 			s.Width(s.Fill),
 			s.Grow(1),
@@ -180,7 +200,6 @@ func ChatView(props ChatViewProps) ui.Element {
 				MarkdownOpts: mdOpts,
 				OnRowMounted: props.OnRowMounted,
 			})
-			renderChatHeader(t, state, props.Actions, props.OnClose, rootWidth)
 			RenderFindBar(t, state, props.Actions)
 			renderMessageRail(t, state, props.Actions, rootWidth, railJumpTrigger)
 			RenderWorkerDockRoster(t, state, props.Actions)
@@ -189,7 +208,6 @@ func ChatView(props ChatViewProps) ui.Element {
 
 		RenderDock(t, state, props.Actions, fitMemo)
 		RenderSubagentSheet(t, state, props.Actions, rootSize)
-		RenderImageLightbox(t, state)
 		renderFileDropScrim(t, state, dragOver)
 	})
 
@@ -248,14 +266,24 @@ func renderChatHeader(
 	if settingsOpen == nil {
 		settingsOpen = ui.NewSignal(false)
 	}
+	notBot := ui.NewMemo(func() bool {
+		return !state.IsBotSession && strings.TrimSpace(state.BotHomeName.Get()) == ""
+	})
 
-	ui.Row().Role(ui.RoleRegion).Label("Chat header").PassThrough(true).Style(
-		s.Position(s.Absolute),
-		s.Top(0),
-		s.Left(0),
-		s.Right(0),
+	ui.Row().Role(ui.RoleRegion).Label("Chat header").Style(
+		s.Width(s.Fill),
+		s.Height(chatHeaderHeightPX),
+		s.NoShrink(true),
 		s.ZIndex(10),
-		s.Padding(6, 10, 0, 10),
+		s.Background(ct.CanvasBG),
+		s.BorderWidth(0, 0, ct.BorderWidth, 0),
+		s.Dynamic(func() s.Attr {
+			if state.Scroll != nil && state.Scroll.Y() > 0 {
+				return s.BorderColor(ct.HairlineSubtle)
+			}
+			return s.BorderColor(s.Transparent)
+		}),
+		s.Padding(0, 10),
 		s.Align(s.Center),
 		s.Gap(4),
 	).Children(func() {
@@ -267,16 +295,18 @@ func renderChatHeader(
 					actions.HandOff()
 				})
 			}
-			if chatActionAvailable(actions, func(cb *CallbackActions) bool { return cb.OnContinueInTerminal != nil }) {
-				chatGhostIconButton(ct, icons.Terminal, "Continue in terminal", t.T(i18n.KeyCommonContinueInTerminal), func() {
-					actions.ContinueInTerminal()
-				})
-			}
-			if onClose == nil && chatActionAvailable(actions, func(cb *CallbackActions) bool { return cb.OnSplitRight != nil }) {
-				chatGhostIconButton(ct, icons.Split, "Split Right", t.T(i18n.KeySplitsVertical), func() {
-					actions.SplitRight()
-				})
-			}
+			ui.Show(notBot, func() {
+				if chatActionAvailable(actions, func(cb *CallbackActions) bool { return cb.OnContinueInTerminal != nil }) {
+					chatGhostIconButton(ct, icons.Terminal, "Continue in terminal", t.T(i18n.KeyCommonContinueInTerminal), func() {
+						actions.ContinueInTerminal()
+					})
+				}
+				if onClose == nil && chatActionAvailable(actions, func(cb *CallbackActions) bool { return cb.OnSplitRight != nil }) {
+					chatGhostIconButton(ct, icons.Split, "Split Right", t.T(i18n.KeySplitsVertical), func() {
+						actions.SplitRight()
+					})
+				}
+			})
 
 			gearBtn := chatGhostIconButton(ct, icons.Settings, "Chat settings", t.T(i18n.KeyChatChatSettings), func() {
 				wasOpen := settingsOpen.Peek()
@@ -323,9 +353,18 @@ func renderSettingsPopover(
 				s.TextColor(ct.MutedInk),
 			)
 			ui.Spacer()
-			chatGhostIconButton(ct, icons.Minus, "Decrease font scale", t.T(i18n.KeyChatDecreaseFontScaleCtrl), func() {
+			decBtn := chatGhostIconButton(ct, icons.Minus, "Decrease font scale", t.T(i18n.KeyChatDecreaseFontScaleCtrl), func() {
+				if state.FontScale.Peek() <= MinFontScale {
+					return
+				}
 				adjustScale(state.FontScale.Peek() - 5)
-			})
+			}, s.Dynamic(func() s.Attr {
+				if state.FontScale.Get() <= MinFontScale {
+					return s.Of(s.Opacity(0.4), s.Cursor(s.CursorDefault))
+				}
+				return s.Of()
+			}))
+			decBtn.AccessDisabled(func() bool { return state.FontScale.Get() <= MinFontScale })
 			ui.Text(func() string {
 				return fmt.Sprintf("%d%%", state.FontScale.Get())
 			}).Style(
@@ -337,9 +376,18 @@ func renderSettingsPopover(
 				s.MinWidth(38),
 				s.TextAlign(s.Center),
 			)
-			chatGhostIconButton(ct, icons.Plus, "Increase font scale", t.T(i18n.KeyChatIncreaseFontScaleCtrl), func() {
+			incBtn := chatGhostIconButton(ct, icons.Plus, "Increase font scale", t.T(i18n.KeyChatIncreaseFontScaleCtrl), func() {
+				if state.FontScale.Peek() >= MaxFontScale {
+					return
+				}
 				adjustScale(state.FontScale.Peek() + 5)
-			})
+			}, s.Dynamic(func() s.Attr {
+				if state.FontScale.Get() >= MaxFontScale {
+					return s.Of(s.Opacity(0.4), s.Cursor(s.CursorDefault))
+				}
+				return s.Of()
+			}))
+			incBtn.AccessDisabled(func() bool { return state.FontScale.Get() >= MaxFontScale })
 			resetBtn := ui.Row().Role(ui.RoleButton).Label("Reset font scale").Tooltip(t.T(i18n.KeyChatResetFontScaleCtrl0)).
 				Focusable().KeepFocus().
 				AccessDisabled(func() bool { return state.FontScale.Get() == DefaultFontScale }).
@@ -486,7 +534,7 @@ func renderBotHomePill(t kit.Tokens, state *SessionState, rootWidth ui.Reader[fl
 		if strings.TrimSpace(state.BotHomeName.Get()) == "" {
 			return false
 		}
-		if rootWidth != nil && rootWidth.Get() > 0 && rootWidth.Get() <= 240 {
+		if rootWidth != nil && rootWidth.Get() > 0 && rootWidth.Get() <= 220 {
 			return false
 		}
 		return true
@@ -554,7 +602,8 @@ func renderBotHomePill(t kit.Tokens, state *SessionState, rootWidth ui.Reader[fl
 				s.TextColor(ct.StrongInk),
 				s.SingleLine(true),
 				s.MinWidth(0),
-				s.Shrink(1),
+				s.MaxWidth(160),
+				s.NoShrink(true),
 			)
 			ui.Show(func() bool {
 				return strings.TrimSpace(state.BotHomeSummary.Get()) != "" &&
@@ -569,7 +618,8 @@ func renderBotHomePill(t kit.Tokens, state *SessionState, rootWidth ui.Reader[fl
 					}),
 					s.TextColor(ct.MutedInk),
 					s.SingleLine(true),
-					s.NoShrink(true),
+					s.MinWidth(0),
+					s.Shrink(1),
 				)
 			})
 		})
@@ -590,10 +640,10 @@ func renderRestartRecoveryBanner(t kit.Tokens, state *SessionState, actions Chat
 		ui.Column().Role(ui.RoleStatus).Label("Restart recovery banner").KeepFocus().Style(
 			s.Position(s.Absolute),
 			s.Bottom(12),
-			s.Right(16),
+			s.Left(16),
 			s.ZIndex(12),
-			s.Width(360),
-			s.MaxWidth(s.Percent(92)),
+			s.Width(340),
+			s.MaxWidth(s.Percent(90)),
 			s.Background(ct.NoticeBG),
 			s.BorderWidth(ct.BorderWidth),
 			s.BorderColor(ct.HairlineDefault),
@@ -604,13 +654,35 @@ func renderRestartRecoveryBanner(t kit.Tokens, state *SessionState, actions Chat
 			s.Gap(8),
 		).Children(func() {
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Start), s.Gap(8)).Children(func() {
-				ui.Box().Style(s.TextColor(ct.WarnIcon), s.NoShrink(true), s.Padding(2, 0, 0, 0)).Children(func() {
-					icons.Render(icons.Refresh, 14)
+				ui.Box().Style(s.NoShrink(true), s.Padding(2, 0, 0, 0)).Children(func() {
+					ui.Dynamic(func() {
+						phase := strings.ToLower(strings.TrimSpace(state.RecoveryBanner.Get().Phase))
+						switch phase {
+						case "resuming":
+							renderActivitySpinner(14, ct.MutedInk, ct.HairlineSubtle)
+						case "finished":
+							ui.Box().Style(s.TextColor(ct.SuccessInk)).Children(func() {
+								icons.Render(icons.CheckCircle, 14)
+							})
+						default:
+							ui.Box().Style(s.TextColor(ct.WarnIcon)).Children(func() {
+								icons.Render(icons.Refresh, 14)
+							})
+						}
+					})
 				})
 				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
 					ui.Text(func() string {
-						n := len(state.RecoveryBanner.Get().Sessions)
-						return t.Plural(n, i18n.KeyChatChatsInterruptedSingular, i18n.KeyChatChatsInterruptedPlural)
+						b := state.RecoveryBanner.Get()
+						switch strings.ToLower(strings.TrimSpace(b.Phase)) {
+						case "resuming":
+							return t.T(i18n.KeyChatResumingChats)
+						case "finished":
+							return t.T(i18n.KeyChatRecoveryFinished)
+						default:
+							n := len(b.Sessions)
+							return t.Plural(n, i18n.KeyChatChatsInterruptedSingular, i18n.KeyChatChatsInterruptedPlural)
+						}
 					}).Style(
 						s.Dynamic(func() s.Attr {
 							rct := resolveChatTokens(t, state.FontScale.Get())
@@ -670,6 +742,9 @@ func renderRestartRecoveryBanner(t kit.Tokens, state *SessionState, actions Chat
 
 			ui.Dynamic(func() {
 				banner := state.RecoveryBanner.Get()
+				if strings.EqualFold(strings.TrimSpace(banner.Phase), "resuming") {
+					return
+				}
 				var resumableIDs []string
 				needsYouCount := 0
 				var firstNeedsYou string
@@ -721,6 +796,8 @@ func renderRestartRecoveryBanner(t kit.Tokens, state *SessionState, actions Chat
 			ui.Show(expanded, func() {
 				ui.Column().Style(
 					s.Width(s.Fill),
+					s.MaxHeight(200),
+					s.Overflow(s.Scroll),
 					s.Gap(4),
 					s.Padding(6, 0, 0, 0),
 					s.BorderWidth(ct.BorderWidth, 0, 0, 0),
@@ -796,8 +873,8 @@ func renderToastButton(ct chatTokens, text, label string, primary bool, onClick 
 }
 
 func renderFileDropScrim(t kit.Tokens, state *SessionState, dragOver *ui.Signal[bool]) {
-	ct := resolveChatTokens(t, state.FontScale.Peek())
 	ui.Show(dragOver, func() {
+		ct := resolveChatTokens(t, state.FontScale.Peek())
 		ui.Box().PassThrough(true).Style(
 			s.Position(s.Absolute),
 			s.Insets(0),

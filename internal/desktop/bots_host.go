@@ -3,6 +3,8 @@ package desktop
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/Rycen7822/NeoWarp/internal/config"
@@ -12,6 +14,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/preview"
 	"github.com/Rycen7822/NeoWarp/internal/i18n"
+	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -266,17 +269,45 @@ func (sh *Shell) formatBotHomeSummary(bot botsui.BotSummary) string {
 	return strings.Join(parts, " · ")
 }
 
+func (sh *Shell) cacheBotRecord(rec rpcv1.BotRecord) {
+	cleanID := strings.TrimSpace(rec.ID)
+	if cleanID == "" {
+		return
+	}
+	sh.botMetaMu.Lock()
+	if sh.botMeta == nil {
+		sh.botMeta = make(map[string]rpcv1.BotRecord)
+	}
+	sh.botMeta[cleanID] = rec
+	sh.botMetaMu.Unlock()
+}
+
+func (sh *Shell) cachedBotRecord(botID string) (rpcv1.BotRecord, bool) {
+	sh.botMetaMu.RLock()
+	rec, ok := sh.botMeta[strings.TrimSpace(botID)]
+	sh.botMetaMu.RUnlock()
+	return rec, ok
+}
+
 func (sh *Shell) botFolderForID(botID string) string {
-	if sh.wb == nil || sh.wb.ade == nil {
-		return ""
+	cleanID := strings.TrimSpace(botID)
+	if rec, ok := sh.cachedBotRecord(cleanID); ok && strings.TrimSpace(rec.Folder) != "" {
+		return strings.TrimSpace(rec.Folder)
 	}
-	mod := sh.wb.ade.BotsModule()
-	if mod == nil {
-		return ""
-	}
-	if st := mod.State.Settings.Peek(); st.BotID == botID {
-		for _, b := range mod.State.Bots.Peek() {
-			if b.ID == botID {
+	if sh.wb != nil && sh.wb.ade != nil {
+		if mod := sh.wb.ade.BotsModule(); mod != nil {
+			for _, b := range mod.State.Bots.Peek() {
+				if b.ID != cleanID {
+					continue
+				}
+				if slug := strings.TrimSpace(b.Slug); slug != "" {
+					if dataDir := resolveDataDir(sh.cfg.DataDir); dataDir != "" {
+						cand := filepath.Join(dataDir, "bots", slug)
+						if info, err := os.Stat(cand); err == nil && info.IsDir() {
+							return cand
+						}
+					}
+				}
 				for _, ch := range b.Chats {
 					for _, w := range ch.Workers {
 						if strings.TrimSpace(w.WorktreePath) != "" {
@@ -288,6 +319,20 @@ func (sh *Shell) botFolderForID(botID string) string {
 		}
 	}
 	return sh.activeWorkspaceRoot()
+}
+
+func (sh *Shell) botNameForSessionID(sessID string) string {
+	botID, _, ok := sh.botForSessionID(sessID)
+	if !ok {
+		return ""
+	}
+	if bot, _ := sh.lookupBotChatNode(botID, ""); bot != nil && strings.TrimSpace(bot.Name) != "" {
+		return strings.TrimSpace(bot.Name)
+	}
+	if rec, ok := sh.cachedBotRecord(botID); ok && strings.TrimSpace(rec.Name) != "" {
+		return strings.TrimSpace(rec.Name)
+	}
+	return ""
 }
 
 // OpenBotHomePane opens the right-hand Bot Home panel for botID when Bots are enabled.
@@ -397,6 +442,7 @@ func (sh *Shell) OpenBotChatTab(botID, chatID, title string, focus bool) string 
 		return ""
 	}
 	sess.EnableOpenUI = true
+	sess.IsBotSession = true
 	if strings.TrimSpace(cleanTitle) != "" {
 		sess.Title.Set(cleanTitle)
 	}
@@ -404,9 +450,9 @@ func (sh *Shell) OpenBotChatTab(botID, chatID, title string, focus bool) string 
 		sess.BotHomeName.Set(bot.Name)
 		sess.BotHomeSummary.Set(sh.formatBotHomeSummary(*bot))
 		if isNew || strings.TrimSpace(sess.AgentID.Peek()) == "" {
-			if strings.TrimSpace(bot.Agent) != "" {
-				sess.AgentID.Set(bot.Agent)
-				sess.AgentLabel.Set(chatui.AgentDisplayName(bot.Agent))
+			if ag := chatui.CanonicalAgentID(bot.Agent); ag != "" {
+				sess.AgentID.Set(ag)
+				sess.AgentLabel.Set(chatui.AgentDisplayName(ag))
 			}
 		}
 		if isNew || strings.TrimSpace(sess.ModelID.Peek()) == "" {
@@ -416,9 +462,32 @@ func (sh *Shell) OpenBotChatTab(botID, chatID, title string, focus bool) string 
 			}
 		}
 	}
+	if isNew {
+		var permRaw, effortRaw string
+		if rec, ok := sh.cachedBotRecord(cleanBot); ok {
+			permRaw = rec.PermissionMode
+			effortRaw = rec.Effort
+			if strings.TrimSpace(rec.Folder) != "" {
+				sh.setChatSessionBinding(sessID, tabWorkspaceBinding{WorkspaceDir: strings.TrimSpace(rec.Folder)})
+			}
+		} else if mod := sh.wb.ade.BotsModule(); mod != nil {
+			if st := mod.State.Settings.Peek(); st.BotID == cleanBot {
+				permRaw = st.PermissionMode
+				effortRaw = st.Effort
+			}
+		}
+		if perm, ok := parsePermissionModeValue(permRaw); ok {
+			sess.PermissionMode.Set(perm)
+		}
+		if eff := strings.TrimSpace(effortRaw); eff != "" {
+			sess.Effort.Set(eff)
+		}
+	}
 	if sh.wb.ade.DaemonConnected() {
 		if len(sess.Rows.Peek()) == 0 {
 			go sh.hydrateChatHistoryAsync(sess)
+		} else {
+			sh.subscribeChatSessionAsync(sess)
 		}
 		if len(sess.Models.Peek()) == 0 && !sess.ModelsLoading.Peek() {
 			sh.fetchChatModelsAsync(sess, sess.AgentID.Peek(), false, false)
@@ -492,11 +561,10 @@ func (sh *Shell) formatBotChatTabTitle(
 		return chatID
 	}
 	loc := botsui.FormatBotSessionTitle(sh.Tokens(), raw)
-	if botName != "" && !strings.EqualFold(loc, botName) &&
-		!strings.HasPrefix(loc, botName+" · ") &&
-		!strings.HasPrefix(loc, botName+" (") &&
-		!strings.HasPrefix(loc, botName+"（") {
-		return botName + " · " + loc
+	if botName != "" && strings.HasPrefix(loc, botName+" · ") {
+		if trimmed := strings.TrimSpace(strings.TrimPrefix(loc, botName+" · ")); trimmed != "" {
+			return trimmed
+		}
 	}
 	return loc
 }
