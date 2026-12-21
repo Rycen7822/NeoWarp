@@ -85,7 +85,7 @@ export default test<Act, State, { uiHost: typeof uiHost }>({
         w.state.templateApplied = false;
         break;
       case "wizard_switch_mode":
-        if (sent.action.mode === "template") w.state.templateApplied = true;
+        w.state.templateApplied = sent.action.mode === "template";
         break;
       case "wizard_submit":
         if (!w.state.templateApplied) {

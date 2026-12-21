@@ -596,7 +596,9 @@ func (t *pathBCoverTarget) Act(ctx context.Context, raw json.RawMessage) (any, e
 	case "click_show_terminal":
 		if t.shell.ActivePaneHasChatCover() {
 			t.tester.Frame()
-			_ = t.tester.Click("Show underlying terminal")
+			if err := t.tester.Click("Continue in terminal"); err != nil {
+				return pathBReply{OK: false, Error: "click Continue in terminal: " + err.Error()}, nil
+			}
 			t.tester.Frame()
 		}
 		return pathBReply{OK: true, ActivePaneCovered: t.shell.ActivePaneHasChatCover()}, nil
@@ -647,7 +649,9 @@ func (t *pathBCoverTarget) Act(ctx context.Context, raw json.RawMessage) (any, e
 		t.tester.Frame()
 		_ = t.tester.Focus("Message input")
 		t.tester.Frame()
-		_ = t.tester.Click("Show underlying terminal")
+		if err := t.tester.Click("Continue in terminal"); err != nil {
+			return pathBReply{OK: false, Error: "click Continue in terminal: " + err.Error()}, nil
+		}
 		t.tester.Frame()
 		t.tester.Type("xyz")
 		t.tester.Frame()
