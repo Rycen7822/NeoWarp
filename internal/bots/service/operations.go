@@ -340,9 +340,11 @@ func (s *Service) DeleteBot(ctx context.Context, botID string, removeFiles bool)
 	delete(s.relayOwners, bot.ID)
 	s.relayMu.Unlock()
 	s.removeBotSchedules(ctx, bot.ID)
+	sessions, _ := s.ListSessions(ctx, rpcv1.BotSessionListParams{BotID: bot.ID})
 	if err := s.manager.Delete(ctx, bot.ID, removeFiles); err != nil {
 		return "", err
 	}
+	s.closeChatSessionRows(ctx, sessions)
 	return bot.ID, nil
 }
 

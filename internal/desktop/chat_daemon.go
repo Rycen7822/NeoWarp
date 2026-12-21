@@ -253,6 +253,7 @@ func (sh *Shell) dispatchChatPayloadAsync(
 	if binding.WorkspaceID != "" {
 		sh.scheduleProjectsCatalogRefresh()
 	}
+	sh.maybeAutoTitleBotSession(ctx, client, sess.SessionID, text)
 
 	var uploaded []rpcv1.ChatAttachmentRef
 	if len(payload.Attachments) > 0 {

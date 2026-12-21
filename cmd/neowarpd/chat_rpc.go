@@ -622,7 +622,7 @@ func lookupBotForSession(ctx context.Context, db *sql.DB, sessionID string) (bot
 	var linkedBotID string
 	_ = db.QueryRowContext(
 		ctx,
-		`SELECT bot_id FROM bot_chats WHERE session_id = ? LIMIT 1`,
+		`SELECT bot_id FROM bot_sessions WHERE chat_session_id = ? LIMIT 1`,
 		sessionID,
 	).Scan(&linkedBotID)
 	if strings.TrimSpace(linkedBotID) != "" {

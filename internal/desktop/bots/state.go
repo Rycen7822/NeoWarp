@@ -3,12 +3,14 @@ package bots
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/chat/openui"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
+	"github.com/Rycen7822/NeoWarp/internal/i18n"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -393,6 +395,8 @@ type CreateBotRequest struct {
 type BotActions interface {
 	OpenBotHome(botID string)
 	OpenChat(botID, chatID string)
+	CreateChat(botID string)
+	DeleteChat(botID, chatID string)
 	OpenGroup(botID, groupID string)
 	OpenWorkerTerminal(botID, workerID string)
 	OpenWorkerDiff(botID, workerID string)
@@ -427,6 +431,8 @@ type BotActions interface {
 type CallbackActions struct {
 	OnOpenBotHome          func(botID string)
 	OnOpenChat             func(botID, chatID string)
+	OnCreateChat           func(botID string)
+	OnDeleteChat           func(botID, chatID string)
 	OnOpenGroup            func(botID, groupID string)
 	OnOpenWorkerTerminal   func(botID, workerID string)
 	OnOpenWorkerDiff       func(botID, workerID string)
@@ -464,6 +470,18 @@ func (a *CallbackActions) OpenBotHome(botID string) {
 func (a *CallbackActions) OpenChat(botID, chatID string) {
 	if a != nil && a.OnOpenChat != nil {
 		a.OnOpenChat(botID, chatID)
+	}
+}
+
+func (a *CallbackActions) CreateChat(botID string) {
+	if a != nil && a.OnCreateChat != nil {
+		a.OnCreateChat(botID)
+	}
+}
+
+func (a *CallbackActions) DeleteChat(botID, chatID string) {
+	if a != nil && a.OnDeleteChat != nil {
+		a.OnDeleteChat(botID, chatID)
 	}
 }
 
@@ -634,26 +652,27 @@ type wizardDraftState struct {
 }
 
 type State struct {
-	Bots              *ui.Signal[[]BotSummary]
-	SelectedBotID     *ui.Signal[string]
-	CollapsedBots     *ui.Set[string]
-	NeedsYou          *ui.Signal[[]NeedRow]
-	NeedsExpanded     *ui.Signal[bool]
-	WorkItems         *ui.Signal[[]WorkItemView]
-	ActiveItemID      *ui.Signal[string]
-	UpNext            *ui.Signal[[]UpNextSuggestion]
-	Upcoming          *ui.Signal[[]UpcomingAutomation]
-	SettingsOpen      *ui.Signal[bool]
-	SettingsPage      *ui.Signal[string]
-	Settings          *ui.Signal[BotSettingsData]
-	WizardOpen        *ui.Signal[bool]
-	ImportPlan        *ui.Signal[*ImportPlanSummary]
-	Kickoff           *ui.Signal[KickoffState]
-	ChiefOfStaff      *ui.Signal[ChiefOfStaffDigest]
-	ChiefOfStaffOpen  *ui.Signal[bool]
-	NowTick           *ui.Signal[time.Time]
-	Notice            *ui.Signal[string]
-	ExpandedProposals *ui.Set[string]
+	Bots               *ui.Signal[[]BotSummary]
+	SelectedBotID      *ui.Signal[string]
+	CollapsedBots      *ui.Set[string]
+	NeedsYou           *ui.Signal[[]NeedRow]
+	NeedsExpanded      *ui.Signal[bool]
+	WorkItems          *ui.Signal[[]WorkItemView]
+	ActiveItemID       *ui.Signal[string]
+	UpNext             *ui.Signal[[]UpNextSuggestion]
+	Upcoming           *ui.Signal[[]UpcomingAutomation]
+	SettingsOpen       *ui.Signal[bool]
+	SettingsPage       *ui.Signal[string]
+	Settings           *ui.Signal[BotSettingsData]
+	PendingDeleteBotID *ui.Signal[string]
+	WizardOpen         *ui.Signal[bool]
+	ImportPlan         *ui.Signal[*ImportPlanSummary]
+	Kickoff            *ui.Signal[KickoffState]
+	ChiefOfStaff       *ui.Signal[ChiefOfStaffDigest]
+	ChiefOfStaffOpen   *ui.Signal[bool]
+	NowTick            *ui.Signal[time.Time]
+	Notice             *ui.Signal[string]
+	ExpandedProposals  *ui.Set[string]
 
 	wizardMu         sync.Mutex
 	wizardDraft      *wizardDraftState
@@ -770,27 +789,54 @@ func (s *State) ResetWizardDraft() {
 
 func NewState() *State {
 	return &State{
-		Bots:              ui.NewSignalFunc[[]BotSummary](nil, nil),
-		SelectedBotID:     ui.NewSignal(""),
-		CollapsedBots:     ui.NewSet[string](),
-		NeedsYou:          ui.NewSignalFunc[[]NeedRow](nil, nil),
-		NeedsExpanded:     ui.NewSignal(false),
-		WorkItems:         ui.NewSignalFunc[[]WorkItemView](nil, nil),
-		ActiveItemID:      ui.NewSignal(""),
-		UpNext:            ui.NewSignalFunc[[]UpNextSuggestion](nil, nil),
-		Upcoming:          ui.NewSignalFunc[[]UpcomingAutomation](nil, nil),
-		SettingsOpen:      ui.NewSignal(false),
-		SettingsPage:      ui.NewSignal("root"),
-		Settings:          ui.NewSignalFunc(BotSettingsData{}, nil),
-		WizardOpen:        ui.NewSignal(false),
-		ImportPlan:        ui.NewSignal[*ImportPlanSummary](nil),
-		Kickoff:           ui.NewSignal(KickoffState{}),
-		ChiefOfStaff:      ui.NewSignalFunc(ChiefOfStaffDigest{}, nil),
-		ChiefOfStaffOpen:  ui.NewSignal(false),
-		NowTick:           ui.NewSignal(time.Now()),
-		Notice:            ui.NewSignal(""),
-		ExpandedProposals: ui.NewSet[string](),
+		Bots:               ui.NewSignalFunc[[]BotSummary](nil, nil),
+		SelectedBotID:      ui.NewSignal(""),
+		CollapsedBots:      ui.NewSet[string](),
+		NeedsYou:           ui.NewSignalFunc[[]NeedRow](nil, nil),
+		NeedsExpanded:      ui.NewSignal(false),
+		WorkItems:          ui.NewSignalFunc[[]WorkItemView](nil, nil),
+		ActiveItemID:       ui.NewSignal(""),
+		UpNext:             ui.NewSignalFunc[[]UpNextSuggestion](nil, nil),
+		Upcoming:           ui.NewSignalFunc[[]UpcomingAutomation](nil, nil),
+		SettingsOpen:       ui.NewSignal(false),
+		SettingsPage:       ui.NewSignal("root"),
+		Settings:           ui.NewSignalFunc(BotSettingsData{}, nil),
+		PendingDeleteBotID: ui.NewSignal(""),
+		WizardOpen:         ui.NewSignal(false),
+		ImportPlan:         ui.NewSignal[*ImportPlanSummary](nil),
+		Kickoff:            ui.NewSignal(KickoffState{}),
+		ChiefOfStaff:       ui.NewSignalFunc(ChiefOfStaffDigest{}, nil),
+		ChiefOfStaffOpen:   ui.NewSignal(false),
+		NowTick:            ui.NewSignal(time.Now()),
+		Notice:             ui.NewSignal(""),
+		ExpandedProposals:  ui.NewSet[string](),
 	}
+}
+
+// FormatBotSessionTitle localizes default Bot session titles ("Main chat" and
+// auto-numbered "Session N") while preserving custom user or prompt titles.
+func FormatBotSessionTitle(t kit.Tokens, raw string) string {
+	clean := strings.TrimSpace(raw)
+	if clean == "" || strings.EqualFold(clean, "Main chat") {
+		return t.T(i18n.KeyBotsMainChat)
+	}
+	if n, ok := ParseAutoBotSessionNumber(clean); ok {
+		return t.Tf(i18n.KeyBotsSessionN, n)
+	}
+	return clean
+}
+
+// ParseAutoBotSessionNumber parses an auto-generated "Session N" title.
+func ParseAutoBotSessionNumber(raw string) (int, bool) {
+	clean := strings.TrimSpace(raw)
+	if len(clean) < len("Session 1") || !strings.EqualFold(clean[:len("Session ")], "Session ") {
+		return 0, false
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(clean[len("Session "):]))
+	if err != nil || n < 1 {
+		return 0, false
+	}
+	return n, true
 }
 
 // Module is the lazy-mounted Bots UI lifecycle container held by ADEHost.

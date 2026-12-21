@@ -120,38 +120,30 @@ func (sh *Shell) OpenBotChatTab(botID, chatID, title string, focus bool) string 
 	}
 	sessID := fmt.Sprintf("bot-%s-%s", cleanBot, cleanChat)
 	tabID := chatTabPrefix + sessID
-	cleanTitle := strings.TrimSpace(title)
-	var bot *botsui.BotSummary
-	if mod := sh.wb.ade.BotsModule(); mod != nil {
-		for _, b := range mod.State.Bots.Peek() {
-			if b.ID == cleanBot {
-				copyBot := b
-				bot = &copyBot
-				break
-			}
-		}
-	}
-	if cleanTitle == "" || strings.EqualFold(cleanTitle, "default") {
-		if bot != nil && strings.TrimSpace(bot.Name) != "" {
-			cleanTitle = strings.TrimSpace(bot.Name)
-		} else {
-			cleanTitle = cleanChat
-		}
-	}
+	bot, chatNode := sh.lookupBotChatNode(cleanBot, cleanChat)
+	cleanTitle := sh.formatBotChatTabTitle(bot, chatNode, cleanChat, title)
+	isNew := sh.wb.ade.ChatSession(sessID) == nil
 	sess := sh.openConfiguredChatSession(sessID, cleanTitle)
 	if sess == nil {
 		return ""
 	}
 	sess.EnableOpenUI = true
+	if strings.TrimSpace(cleanTitle) != "" {
+		sess.Title.Set(cleanTitle)
+	}
 	if bot != nil {
 		sess.BotHomeName.Set(bot.Name)
-		if strings.TrimSpace(bot.Agent) != "" {
-			sess.AgentID.Set(bot.Agent)
-			sess.AgentLabel.Set(chatui.AgentDisplayName(bot.Agent))
+		if isNew || strings.TrimSpace(sess.AgentID.Peek()) == "" {
+			if strings.TrimSpace(bot.Agent) != "" {
+				sess.AgentID.Set(bot.Agent)
+				sess.AgentLabel.Set(chatui.AgentDisplayName(bot.Agent))
+			}
 		}
-		if strings.TrimSpace(bot.Model) != "" {
-			sess.ModelID.Set(bot.Model)
-			sess.ModelLabel.Set(bot.Model)
+		if isNew || strings.TrimSpace(sess.ModelID.Peek()) == "" {
+			if strings.TrimSpace(bot.Model) != "" {
+				sess.ModelID.Set(bot.Model)
+				sess.ModelLabel.Set(bot.Model)
+			}
 		}
 	}
 	if sh.wb.ade.DaemonConnected() {
@@ -164,9 +156,15 @@ func (sh *Shell) OpenBotChatTab(botID, chatID, title string, focus bool) string 
 	}
 
 	entries := sh.chatTabs.Peek()
-	if _, _, exists := findChatTab(entries, tabID); !exists {
+	if existing, idx, exists := findChatTab(entries, tabID); !exists {
 		next := append([]chatTabEntry(nil), entries...)
 		next = append(next, chatTabEntry{ID: tabID, SessionID: sessID, Title: cleanTitle})
+		sh.chatTabs.Set(next)
+		sh.insertTabInOrder(tabID, "")
+		sh.bumpTabs()
+	} else if existing.Title != cleanTitle && cleanTitle != "" {
+		next := append([]chatTabEntry(nil), entries...)
+		next[idx].Title = cleanTitle
 		sh.chatTabs.Set(next)
 		sh.bumpTabs()
 	}
@@ -174,6 +172,144 @@ func (sh *Shell) OpenBotChatTab(botID, chatID, title string, focus bool) string 
 		sh.ActivateChatTab(tabID)
 	}
 	return tabID
+}
+
+func (sh *Shell) lookupBotChatNode(botID, chatID string) (*botsui.BotSummary, *botsui.BotChatNode) {
+	if sh.wb == nil || sh.wb.ade == nil {
+		return nil, nil
+	}
+	mod := sh.wb.ade.BotsModule()
+	if mod == nil {
+		return nil, nil
+	}
+	for _, b := range mod.State.Bots.Peek() {
+		if b.ID != botID {
+			continue
+		}
+		copyBot := b
+		for _, ch := range b.Chats {
+			if strings.TrimSpace(ch.ID) == chatID {
+				copyChat := ch
+				return &copyBot, &copyChat
+			}
+		}
+		return &copyBot, nil
+	}
+	return nil, nil
+}
+
+func (sh *Shell) formatBotChatTabTitle(
+	bot *botsui.BotSummary,
+	chatNode *botsui.BotChatNode,
+	chatID, explicitTitle string,
+) string {
+	botName := ""
+	if bot != nil {
+		botName = strings.TrimSpace(bot.Name)
+	}
+	raw := strings.TrimSpace(explicitTitle)
+	if (raw == "" || raw == chatID) && chatNode != nil {
+		raw = strings.TrimSpace(chatNode.Title)
+	}
+	if strings.EqualFold(chatID, "default") || raw == "" || strings.EqualFold(raw, "default") ||
+		strings.EqualFold(raw, "Main chat") {
+		if botName != "" {
+			return botName
+		}
+		if raw != "" {
+			return raw
+		}
+		return chatID
+	}
+	loc := botsui.FormatBotSessionTitle(sh.Tokens(), raw)
+	if botName != "" && !strings.EqualFold(loc, botName) &&
+		!strings.HasPrefix(loc, botName+" · ") &&
+		!strings.HasPrefix(loc, botName+" (") &&
+		!strings.HasPrefix(loc, botName+"（") {
+		return botName + " · " + loc
+	}
+	return loc
+}
+
+func (sh *Shell) botForSessionID(sessID string) (string, string, bool) {
+	clean := strings.TrimSpace(sessID)
+	if !strings.HasPrefix(clean, "bot-") {
+		return "", "", false
+	}
+	if sh.wb != nil && sh.wb.ade != nil {
+		if mod := sh.wb.ade.BotsModule(); mod != nil {
+			bestBot := ""
+			bestChat := ""
+			for _, b := range mod.State.Bots.Peek() {
+				prefix := "bot-" + strings.TrimSpace(b.ID) + "-"
+				if chatID, ok := strings.CutPrefix(clean, prefix); ok && len(b.ID) > len(bestBot) {
+					bestBot = b.ID
+					bestChat = strings.TrimSpace(chatID)
+				}
+			}
+			if bestBot != "" && bestChat != "" {
+				return bestBot, bestChat, true
+			}
+		}
+	}
+	return "", "", false
+}
+
+// CloseBotChatTab closes an open chat tab belonging to (botID, chatID).
+func (sh *Shell) CloseBotChatTab(botID, chatID string) bool {
+	cleanBot := strings.TrimSpace(botID)
+	cleanChat := strings.TrimSpace(chatID)
+	if cleanBot == "" || cleanChat == "" {
+		return false
+	}
+	tabID := chatTabPrefix + fmt.Sprintf("bot-%s-%s", cleanBot, cleanChat)
+	return sh.CloseChatTab(tabID)
+}
+
+// CloseBotChatTabs closes all open chat tabs belonging to botID.
+func (sh *Shell) CloseBotChatTabs(botID string) {
+	cleanBot := strings.TrimSpace(botID)
+	if cleanBot == "" || sh.chatTabs == nil {
+		return
+	}
+	prefix := "bot-" + cleanBot + "-"
+	var toClose []string
+	for _, entry := range sh.chatTabs.Peek() {
+		if strings.HasPrefix(entry.SessionID, prefix) {
+			toClose = append(toClose, entry.ID)
+		}
+	}
+	for _, tabID := range toClose {
+		sh.CloseChatTab(tabID)
+	}
+}
+
+// UpdateBotChatTabTitle updates the open tab and SessionState title for a Bot session.
+func (sh *Shell) UpdateBotChatTabTitle(botID, chatID, rawTitle string) {
+	cleanBot := strings.TrimSpace(botID)
+	cleanChat := strings.TrimSpace(chatID)
+	if cleanBot == "" || cleanChat == "" || sh.chatTabs == nil {
+		return
+	}
+	sessID := fmt.Sprintf("bot-%s-%s", cleanBot, cleanChat)
+	tabID := chatTabPrefix + sessID
+	bot, chatNode := sh.lookupBotChatNode(cleanBot, cleanChat)
+	title := sh.formatBotChatTabTitle(bot, chatNode, cleanChat, rawTitle)
+	if title == "" {
+		return
+	}
+	if sh.wb != nil && sh.wb.ade != nil {
+		if sess := sh.wb.ade.ChatSession(sessID); sess != nil {
+			sess.Title.Set(title)
+		}
+	}
+	entries := sh.chatTabs.Peek()
+	if existing, idx, ok := findChatTab(entries, tabID); ok && existing.Title != title {
+		next := append([]chatTabEntry(nil), entries...)
+		next[idx].Title = title
+		sh.chatTabs.Set(next)
+		sh.bumpTabs()
+	}
 }
 
 // OpenBotFilePreview loads path into the preview panel. When focus is false,
@@ -268,8 +404,16 @@ func (a *shellBotActions) OpenBotHome(botID string) {
 }
 
 func (a *shellBotActions) OpenChat(botID, chatID string) {
-	a.sh.OpenBotChatTab(botID, chatID, chatID, true)
+	a.sh.OpenBotChatTab(botID, chatID, "", true)
 	a.BotActions.OpenChat(botID, chatID)
+}
+
+func (a *shellBotActions) CreateChat(botID string) {
+	a.BotActions.CreateChat(botID)
+}
+
+func (a *shellBotActions) DeleteChat(botID, chatID string) {
+	a.BotActions.DeleteChat(botID, chatID)
 }
 
 func (a *shellBotActions) OpenGroup(botID, groupID string) {

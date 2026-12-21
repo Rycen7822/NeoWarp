@@ -965,3 +965,109 @@ func TestBotsSidebarAndHomeZhCNKeepsBotsTerm(t *testing.T) {
 	}
 	assertBotsReactiveClean(t, ttHome)
 }
+
+func TestBotsSidebarContextMenusAndMultiSession(t *testing.T) {
+	zhToks := testBotsTokens()
+	zhToks.Locale = config.LocaleZhCN
+
+	var createdBot, openedChat, deletedChat, pausedBot string
+	var pausedVal bool
+	mod := NewModule(&CallbackActions{
+		OnCreateChat:      func(botID string) { createdBot = botID },
+		OnOpenChat:        func(botID, chatID string) { openedChat = botID + ":" + chatID },
+		OnDeleteChat:      func(botID, chatID string) { deletedChat = botID + ":" + chatID },
+		OnToggleBotPaused: func(botID string, paused bool) { pausedBot, pausedVal = botID, paused },
+	})
+	mod.State.CollapsedBots.Set("b-1", true)
+	mod.State.Bots.Set([]BotSummary{{
+		ID:   "b-1",
+		Name: "Scout",
+		Chats: []BotChatNode{
+			{ID: "default", Title: "Main chat", IsDefault: true},
+			{ID: "s-2", Title: "Session 2"},
+		},
+	}})
+
+	tt := ui.NewTester(func() {
+		SidebarView(SidebarProps{Tokens: zhToks, Module: mod})
+	}, 320, 540)
+	defer tt.Close()
+	tt.Frame()
+
+	if err := tt.RightClick("Open bot Scout"); err != nil {
+		t.Fatalf("right-click bot row: %v", err)
+	}
+	tt.Frame()
+	for _, want := range []string{"新建会话", "打开 Bot 主页", "Bot 设置", "暂停 Bot", "删除 Bot"} {
+		if !tt.HasText(want) {
+			t.Fatalf("bot context menu missing %q; texts=%v", want, tt.Texts())
+		}
+	}
+	for _, txt := range tt.Texts() {
+		if strings.Contains(txt, "机器人") {
+			t.Fatalf("bot context menu must not contain '机器人'; got %q", txt)
+		}
+	}
+	if err := tt.Click("新建会话"); err != nil {
+		t.Fatalf("click 新建会话: %v", err)
+	}
+	tt.Frame()
+	if createdBot != "b-1" || mod.State.CollapsedBots.PeekHas("b-1") {
+		t.Fatalf("expected CreateChat(b-1) and expanded bot tree, created=%q collapsed=%v",
+			createdBot, mod.State.CollapsedBots.PeekHas("b-1"))
+	}
+	if !tt.HasText("会话 2") {
+		t.Fatalf("expected localized '会话 2' in sidebar; texts=%v", tt.Texts())
+	}
+
+	if err := tt.RightClick("Open bot Scout"); err != nil {
+		t.Fatalf("right-click bot row for pause: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("暂停 Bot"); err != nil {
+		t.Fatalf("click 暂停 Bot: %v", err)
+	}
+	if pausedBot != "b-1" || !pausedVal {
+		t.Fatalf("expected ToggleBotPaused(b-1, true), got (%q, %v)", pausedBot, pausedVal)
+	}
+
+	if err := tt.RightClick("Open bot Scout"); err != nil {
+		t.Fatalf("right-click bot row for delete: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("删除 Bot"); err != nil {
+		t.Fatalf("click 删除 Bot: %v", err)
+	}
+	if !mod.State.SettingsOpen.Peek() || mod.State.PendingDeleteBotID.Peek() != "b-1" {
+		t.Fatalf("expected Delete bot menu item to open Settings with delete confirmation armed")
+	}
+
+	if err := tt.RightClick("Chat Main chat"); err != nil {
+		t.Fatalf("right-click main chat row: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("打开会话") || tt.HasText("删除会话") {
+		t.Fatalf("Main chat menu must show 打开会话 and omit 删除会话; texts=%v", tt.Texts())
+	}
+	if err := tt.Click("打开会话"); err != nil {
+		t.Fatalf("click 打开会话: %v", err)
+	}
+	if openedChat != "b-1:default" {
+		t.Fatalf("expected OpenChat(b-1, default), got %q", openedChat)
+	}
+
+	if err := tt.RightClick("Chat Session 2"); err != nil {
+		t.Fatalf("right-click side session row: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("删除会话") {
+		t.Fatalf("side session menu missing 删除会话; texts=%v", tt.Texts())
+	}
+	if err := tt.Click("删除会话"); err != nil {
+		t.Fatalf("click 删除会话: %v", err)
+	}
+	if deletedChat != "b-1:s-2" {
+		t.Fatalf("expected DeleteChat(b-1, s-2), got %q", deletedChat)
+	}
+	assertBotsReactiveClean(t, tt)
+}

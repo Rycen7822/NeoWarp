@@ -246,6 +246,21 @@ func renderBotHomeOverview(t kit.Tokens, mod *Module, onClose func()) {
 			kit.Badge(kit.BadgeProps{Tokens: t, Text: t.T(i18n.KeyBotsPaused), Tone: kit.BadgeWarning})
 		}
 		ui.Spacer()
+		if botID != "" {
+			kit.Button(kit.ButtonProps{
+				Tokens:   t,
+				Text:     t.T(i18n.KeyBotsNewSession),
+				Label:    "New bot session",
+				Icon:     icons.Plus,
+				IconSize: 15,
+				Variant:  kit.ButtonGhost,
+				Compact:  true,
+				OnClick: func() {
+					mod.State.CollapsedBots.Set(botID, false)
+					mod.actions().CreateChat(botID)
+				},
+			})
+		}
 		kit.Button(kit.ButtonProps{
 			Tokens:   t,
 			Text:     t.T(i18n.KeyPaletteCategorySettings),

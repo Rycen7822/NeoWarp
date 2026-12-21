@@ -1143,7 +1143,20 @@ func (sh *Shell) forkChatFromRow(src *chatui.SessionState, rowID string) {
 		}
 	}
 
-	newTabID := sh.OpenChatTab(forkTitle)
+	var newTabID string
+	if botID, _, isBot := sh.botForSessionID(src.SessionID); isBot {
+		botForkTitle := forkTitle
+		if bot, _ := sh.lookupBotChatNode(botID, ""); bot != nil && strings.TrimSpace(bot.Name) != "" {
+			botForkTitle = strings.TrimPrefix(botForkTitle, strings.TrimSpace(bot.Name)+" · ")
+		}
+		newChatID := fmt.Sprintf("fork-%x-%d", time.Now().UnixNano()&0xffff, sh.chatSeq.Add(1))
+		newTabID = sh.OpenBotChatTab(botID, newChatID, botForkTitle, true)
+		if newTabID != "" && sh.wb != nil && sh.wb.ade != nil && sh.wb.ade.DaemonConnected() {
+			sh.persistForkedBotSessionAsync(botID, newChatID, botForkTitle)
+		}
+	} else {
+		newTabID = sh.OpenChatTab(forkTitle)
+	}
 	if newTabID == "" {
 		return
 	}

@@ -35,6 +35,7 @@ const (
 	KeyBotsDefaults                                 Key = "bots.defaults"
 	KeyBotsDefinesThisBotSPersona                   Key = "bots.defines_this_bot_s_persona"
 	KeyBotsDeleteBot                                Key = "bots.delete_bot"
+	KeyBotsDeleteSession                            Key = "bots.delete_session"
 	KeyBotsDigest                                   Key = "bots.digest"
 	KeyBotsDisconnected                             Key = "bots.disconnected"
 	KeyBotsDraftSkillProposalsForYour               Key = "bots.draft_skill_proposals_for_your"
@@ -69,6 +70,7 @@ const (
 	KeyBotsNeedsYou                                 Key = "bots.needs_you"
 	KeyBotsNeedsYouAcrossBots                       Key = "bots.needs_you_across_bots"
 	KeyBotsNewBot                                   Key = "bots.new_bot"
+	KeyBotsNewSession                               Key = "bots.new_session"
 	KeyBotsNightlyMemoryTidyUp                      Key = "bots.nightly_memory_tidy_up"
 	KeyBotsNoBotsYet                                Key = "bots.no_bots_yet"
 	KeyBotsNoItemsNeedYourAttention                 Key = "bots.no_items_need_your_attention"
@@ -82,6 +84,8 @@ const (
 	KeyBotsNothingWaitingOnYou                      Key = "bots.nothing_waiting_on_you"
 	KeyBotsNow                                      Key = "bots.now"
 	KeyBotsOpenDiff                                 Key = "bots.open_diff"
+	KeyBotsOpenBotHome                              Key = "bots.open_bot_home"
+	KeyBotsOpenSession                              Key = "bots.open_session"
 	KeyBotsOptionalCliHomeDirectoryOverrides        Key = "bots.optional_cli_home_directory_overrides"
 	KeyBotsOrganizeSavedNotesAutomaticallyOvernight Key = "bots.organize_saved_notes_automatically_overnight"
 	KeyBotsOwn                                      Key = "bots.own"
@@ -107,6 +111,7 @@ const (
 	KeyBotsSaveModel                                Key = "bots.save_model"
 	KeyBotsSaveOverrides                            Key = "bots.save_overrides"
 	KeyBotsSaveSoul                                 Key = "bots.save_soul"
+	KeyBotsSessionN                                 Key = "bots.session_n"
 	KeyBotsShowDiff                                 Key = "bots.show_diff"
 	KeyBotsSingleUseApprovalForStandard             Key = "bots.single_use_approval_for_standard"
 	KeyBotsSkillProposal                            Key = "bots.skill_proposal"
@@ -199,6 +204,7 @@ func init() {
 		KeyBotsDefaults:                   {en: "Defaults", zh: "默认"},
 		KeyBotsDefinesThisBotSPersona:     {en: "Defines this bot's persona, priorities, and working style.", zh: "定义该 Bot 的角色定位、优先级与工作风格。"},
 		KeyBotsDeleteBot:                  {en: "Delete bot", zh: "删除 Bot"},
+		KeyBotsDeleteSession:              {en: "Delete session", zh: "删除会话"},
 		KeyBotsDigest:                     {en: "Digest", zh: "总管简报"},
 		KeyBotsDisconnected:               {en: "Disconnected", zh: "未连接"},
 		KeyBotsDraftSkillProposalsForYour: {en: "Draft skill proposals for your review before saving.", zh: "起草技能提案供你审核后再保存。"},
@@ -236,6 +242,7 @@ func init() {
 		KeyBotsNeedsYou:                         {en: "Needs you", zh: "待你处理"},
 		KeyBotsNeedsYouAcrossBots:               {en: "Needs you across bots", zh: "跨 Bot 待处理事项"},
 		KeyBotsNewBot:                           {en: "New bot", zh: "新建 Bot"},
+		KeyBotsNewSession:                       {en: "New session", zh: "新建会话"},
 		KeyBotsNightlyMemoryTidyUp:              {en: "Nightly memory tidy-up", zh: "夜间记忆整理"},
 		KeyBotsNoBotsYet:                        {en: "No bots yet", zh: "暂无 Bot"},
 		KeyBotsNoItemsNeedYourAttention:         {en: "No items need your attention across bots right now.", zh: "当前所有 Bots 均无待你处理的事项。"},
@@ -249,6 +256,8 @@ func init() {
 		KeyBotsNothingWaitingOnYou:              {en: "Nothing waiting on you.", zh: "当前没有待你处理的事项。"},
 		KeyBotsNow:                              {en: "Now", zh: "当前"},
 		KeyBotsOpenDiff:                         {en: "Open diff", zh: "查看 Diff"},
+		KeyBotsOpenBotHome:                      {en: "Open Bot Home", zh: "打开 Bot 主页"},
+		KeyBotsOpenSession:                      {en: "Open session", zh: "打开会话"},
 		KeyBotsOptionalCliHomeDirectoryOverrides: {
 			en: "Optional CLI home directory overrides (uses current local CLI login; no account swapping).",
 			zh: "可选的 CLI 主目录覆盖（沿用当前本地 CLI 登录态，不切换账号）。",
@@ -277,6 +286,7 @@ func init() {
 		KeyBotsSaveModel:                      {en: "Save model", zh: "保存模型"},
 		KeyBotsSaveOverrides:                  {en: "Save overrides", zh: "保存覆盖"},
 		KeyBotsSaveSoul:                       {en: "Save Soul", zh: "保存 Soul"},
+		KeyBotsSessionN:                       {en: "Session %d", zh: "会话 %d"},
 		KeyBotsShowDiff:                       {en: "Show diff", zh: "查看 Diff"},
 		KeyBotsSingleUseApprovalForStandard:   {en: "Single-use approval for standard worker actions only.", zh: "仅针对常规子代理操作提供单次批准。"},
 		KeyBotsSkillProposal:                  {en: "Skill proposal", zh: "技能提案"},

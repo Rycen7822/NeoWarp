@@ -26,7 +26,11 @@ func SettingsView(props SettingsProps) ui.Element {
 	p := t.Palette
 
 	initData := mod.State.Settings.Peek()
-	confirmDelete := ui.NewSignal(false)
+	pendingDel := mod.State.PendingDeleteBotID.Peek()
+	confirmDelete := ui.NewSignal(pendingDel != "" && (pendingDel == initData.BotID || pendingDel == mod.State.SelectedBotID.Peek()))
+	if confirmDelete.Peek() {
+		mod.State.PendingDeleteBotID.Set("")
+	}
 	modelSig := ui.NewSignal(initData.Model)
 	codexSig := ui.NewSignal(initData.CodexHome)
 	piSig := ui.NewSignal(initData.PiAgentDir)
@@ -34,6 +38,13 @@ func SettingsView(props SettingsProps) ui.Element {
 	soulSig := ui.NewSignal(initData.SoulText)
 	lastSynced := initData
 	rollback := &settingsRollbackState{}
+
+	ui.Watch(mod.State.PendingDeleteBotID.Get, func(targetID, _ string) {
+		if targetID != "" && (targetID == mod.State.Settings.Peek().BotID || targetID == mod.State.SelectedBotID.Peek()) {
+			confirmDelete.Set(true)
+			mod.State.PendingDeleteBotID.Set("")
+		}
+	})
 
 	ui.WatchFunc(mod.State.Settings.Get, func(data, _ BotSettingsData) {
 		rollback.onSettingsChanged(data)
@@ -43,7 +54,11 @@ func SettingsView(props SettingsProps) ui.Element {
 			piSig.Set(data.PiAgentDir)
 			gemSig.Set(data.GeminiDir)
 			soulSig.Set(data.SoulText)
-			confirmDelete.Set(false)
+			arm := mod.State.PendingDeleteBotID.Peek() != "" && mod.State.PendingDeleteBotID.Peek() == data.BotID
+			confirmDelete.Set(arm)
+			if arm {
+				mod.State.PendingDeleteBotID.Set("")
+			}
 			lastSynced = data
 			return
 		}

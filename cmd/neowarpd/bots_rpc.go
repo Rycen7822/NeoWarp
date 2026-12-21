@@ -109,6 +109,10 @@ func (d *Daemon) registerBotsMethods() {
 	d.server.Register(rpcv1.MethodBotGet, d.handleBotGet)
 	d.registerActiveBot(rpcv1.MethodBotUpdate, rpcHandler(withBots, (*botsservice.Service).UpdateBot))
 	d.registerActiveBot(rpcv1.MethodBotDelete, d.handleBotDelete)
+	d.registerActiveBot(rpcv1.MethodBotSessionCreate, rpcHandler(withBots, (*botsservice.Service).CreateSession))
+	d.server.Register(rpcv1.MethodBotSessionList, rpcOptWrapHandler(withBots, "sessions", (*botsservice.Service).ListSessions))
+	d.registerActiveBot(rpcv1.MethodBotSessionRename, rpcHandler(withBots, (*botsservice.Service).RenameSession))
+	d.registerActiveBot(rpcv1.MethodBotSessionDelete, d.handleBotSessionDelete)
 	d.server.Register(rpcv1.MethodBotRuntimeSuspend, d.handleBotRuntimeSuspend)
 	d.server.Register(rpcv1.MethodBotRuntimeKeepAlive, d.handleBotRuntimeKeepAlive)
 
@@ -242,12 +246,46 @@ func (d *Daemon) handleBotDelete(ctx context.Context, raw json.RawMessage) (any,
 		return nil, err
 	}
 	return d.withBotsService(ctx, func(svc *botsservice.Service) (any, error) {
+		sessions, _ := svc.ListSessions(ctx, rpcv1.BotSessionListParams{BotID: params.BotID})
 		botID, err := svc.DeleteBot(ctx, params.BotID, params.RemoveFiles)
 		if err != nil {
 			return nil, err
 		}
+		for _, sess := range sessions {
+			d.closeBotSessionRuntime(ctx, sess.SessionID)
+		}
 		return map[string]any{"ok": true, "bot_id": botID}, nil
 	})
+}
+
+func (d *Daemon) handleBotSessionDelete(ctx context.Context, raw json.RawMessage) (any, error) {
+	params, err := decodeParams[rpcv1.BotSessionDeleteParams](raw)
+	if err != nil {
+		return nil, err
+	}
+	return d.withBotsService(ctx, func(svc *botsservice.Service) (any, error) {
+		sessionID, err := svc.DeleteSession(ctx, params)
+		if err != nil {
+			return nil, err
+		}
+		d.closeBotSessionRuntime(ctx, sessionID)
+		return map[string]any{"ok": true, "session_id": sessionID}, nil
+	})
+}
+
+func (d *Daemon) closeBotSessionRuntime(ctx context.Context, sessionID string) {
+	if sessionID == "" {
+		return
+	}
+	d.svcMu.Lock()
+	chatSvc := d.chatSvc
+	d.svcMu.Unlock()
+	if chatSvc != nil {
+		_ = chatSvc.CloseSession(ctx, sessionID)
+	}
+	if d.mcpSrv != nil {
+		d.mcpSrv.RevokeSession(sessionID)
+	}
 }
 
 func (d *Daemon) handleBotItemShow(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -407,6 +445,7 @@ func mapBotsError(err error) error {
 		errors.Is(err, control.ErrRunNotFound),
 		errors.Is(err, control.ErrMessageNotFound),
 		errors.Is(err, control.ErrDeliveryNotFound),
+		errors.Is(err, botsservice.ErrSessionNotFound),
 		errors.Is(err, control.ErrWorkerNotFound),
 		errors.Is(err, groups.ErrGroupNotFound),
 		errors.Is(err, maintenance.ErrProposalNotFound),

@@ -213,13 +213,20 @@ func (a *shellDaemonBotActions) runCreateBot(mod *botsui.Module, req botsui.Crea
 	if wsRoot == "" {
 		wsRoot = created.Folder
 	}
-	defaultChatID := "bot-" + created.ID + "-default"
-	_ = client.Call(ctx, rpcv1.MethodChatSessionCreate, map[string]any{
-		"id":            defaultChatID,
-		"workspace_dir": wsRoot,
-		"provider_kind": created.Agent,
-		"title":         created.Name,
-	}, nil)
+	if err := client.Call(ctx, rpcv1.MethodBotSessionCreate, rpcv1.BotSessionCreateParams{
+		BotID:        created.ID,
+		ChatID:       "default",
+		WorkspaceDir: wsRoot,
+		IsHome:       true,
+	}, nil); err != nil {
+		defaultChatID := "bot-" + created.ID + "-default"
+		_ = client.Call(ctx, rpcv1.MethodChatSessionCreate, map[string]any{
+			"id":            defaultChatID,
+			"workspace_dir": wsRoot,
+			"provider_kind": created.Agent,
+			"title":         created.Name,
+		}, nil)
+	}
 
 	summaries, _ := a.fetchBotSummaries(ctx, client)
 	settingsData := buildBotSettingsData(created)
@@ -229,7 +236,7 @@ func (a *shellDaemonBotActions) runCreateBot(mod *botsui.Module, req botsui.Crea
 			mod.State.Bots.Set(summaries)
 		} else {
 			cur := append([]botsui.BotSummary(nil), mod.State.Bots.Peek()...)
-			cur = append([]botsui.BotSummary{botSummaryFromRecord(created)}, cur...)
+			cur = append([]botsui.BotSummary{botSummaryFromRecord(created, nil)}, cur...)
 			mod.State.Bots.Set(cur)
 		}
 		mod.State.SelectedBotID.Set(created.ID)
@@ -391,6 +398,7 @@ func (a *shellDaemonBotActions) DeleteBot(botID string) {
 			nextDetails = a.fetchBotDetails(ctx, client, nextID)
 		}
 		a.postBotsUI(nil, func(mod *botsui.Module) {
+			a.sh.CloseBotChatTabs(botID)
 			mod.State.Bots.Set(summaries)
 			mod.State.SelectedBotID.Set(nextID)
 			if nextID != "" && nextDetails.hasRec {
@@ -994,14 +1002,79 @@ func (a *shellDaemonBotActions) listExistingSlugs(ctx context.Context, client *i
 	return out
 }
 
+func (a *shellDaemonBotActions) CreateChat(botID string) {
+	cleanID := strings.TrimSpace(botID)
+	if cleanID == "" {
+		return
+	}
+	wsRoot := a.sh.activeWorkspaceRoot()
+	a.runDaemonAction(a.sh.T(i18n.KeyShellCreateChatSessionFailed), func(ctx context.Context, client *ipc.Client) error {
+		var created rpcv1.BotSessionRecord
+		if err := client.Call(ctx, rpcv1.MethodBotSessionCreate, rpcv1.BotSessionCreateParams{
+			BotID:        cleanID,
+			WorkspaceDir: wsRoot,
+		}, &created); err != nil {
+			return err
+		}
+		summaries, _ := a.fetchBotSummaries(ctx, client)
+		a.postBotsUI(nil, func(mod *botsui.Module) {
+			if summaries != nil {
+				mod.State.Bots.Set(summaries)
+			} else {
+				appendBotChatSummary(mod, created)
+			}
+			mod.State.CollapsedBots.Set(created.BotID, false)
+			a.sh.OpenBotChatTab(created.BotID, created.ChatID, created.Title, true)
+			a.sh.bumpBots()
+		})
+		return nil
+	})
+}
+
+func (a *shellDaemonBotActions) DeleteChat(botID, chatID string) {
+	cleanBot := strings.TrimSpace(botID)
+	cleanChat := strings.TrimSpace(chatID)
+	if cleanBot == "" || cleanChat == "" || strings.EqualFold(cleanChat, "default") {
+		return
+	}
+	a.runDaemonAction(a.sh.T(i18n.KeyShellDeleteFailed), func(ctx context.Context, client *ipc.Client) error {
+		if err := client.Call(ctx, rpcv1.MethodBotSessionDelete, rpcv1.BotSessionDeleteParams{
+			BotID:  cleanBot,
+			ChatID: cleanChat,
+		}, nil); err != nil {
+			return err
+		}
+		summaries, _ := a.fetchBotSummaries(ctx, client)
+		a.postBotsUI(nil, func(mod *botsui.Module) {
+			a.sh.CloseBotChatTab(cleanBot, cleanChat)
+			if summaries != nil {
+				mod.State.Bots.Set(summaries)
+			}
+			a.sh.bumpBots()
+		})
+		return nil
+	})
+}
+
 func (a *shellDaemonBotActions) fetchBotSummaries(ctx context.Context, client *ipc.Client) ([]botsui.BotSummary, error) {
 	bots, err := a.listBots(ctx, client)
 	if err != nil {
 		return nil, err
 	}
+	var sessRes rpcv1.BotSessionListResult
+	sessionsByBot := make(map[string][]botsui.BotChatNode, len(bots))
+	if err := client.Call(ctx, rpcv1.MethodBotSessionList, rpcv1.BotSessionListParams{}, &sessRes); err == nil {
+		for _, rec := range sessRes.Sessions {
+			sessionsByBot[rec.BotID] = append(sessionsByBot[rec.BotID], botsui.BotChatNode{
+				ID:        rec.ChatID,
+				Title:     rec.Title,
+				IsDefault: rec.IsHome || strings.EqualFold(rec.ChatID, "default"),
+			})
+		}
+	}
 	out := make([]botsui.BotSummary, 0, len(bots))
 	for _, b := range bots {
-		out = append(out, botSummaryFromRecord(b))
+		out = append(out, botSummaryFromRecord(b, sessionsByBot[b.ID]))
 	}
 	return out, nil
 }
@@ -1012,7 +1085,35 @@ func (a *shellDaemonBotActions) setBotNotice(text string) {
 	})
 }
 
-func botSummaryFromRecord(b rpcv1.BotRecord) botsui.BotSummary {
+func appendBotChatSummary(mod *botsui.Module, rec rpcv1.BotSessionRecord) {
+	if mod == nil {
+		return
+	}
+	cur := append([]botsui.BotSummary(nil), mod.State.Bots.Peek()...)
+	for i := range cur {
+		if cur[i].ID != rec.BotID {
+			continue
+		}
+		chats := append([]botsui.BotChatNode(nil), cur[i].Chats...)
+		chats = append(chats, botsui.BotChatNode{
+			ID:        rec.ChatID,
+			Title:     rec.Title,
+			IsDefault: rec.IsHome,
+		})
+		cur[i].Chats = chats
+		mod.State.Bots.Set(cur)
+		return
+	}
+}
+
+func botSummaryFromRecord(b rpcv1.BotRecord, chats []botsui.BotChatNode) botsui.BotSummary {
+	if len(chats) == 0 {
+		chats = []botsui.BotChatNode{{
+			ID:        "default",
+			Title:     "Main chat",
+			IsDefault: true,
+		}}
+	}
 	return botsui.BotSummary{
 		ID:     b.ID,
 		Slug:   b.Slug,
@@ -1020,12 +1121,95 @@ func botSummaryFromRecord(b rpcv1.BotRecord) botsui.BotSummary {
 		Agent:  b.Agent,
 		Model:  b.Model,
 		Paused: b.Paused,
-		Chats: []botsui.BotChatNode{{
-			ID:        "default",
-			Title:     "Main chat",
-			IsDefault: true,
-		}},
+		Chats:  chats,
 	}
+}
+
+func (sh *Shell) persistForkedBotSessionAsync(botID, chatID, title string) {
+	if sh.wb == nil || sh.wb.ade == nil || strings.TrimSpace(botID) == "" || strings.TrimSpace(chatID) == "" {
+		return
+	}
+	wsRoot := sh.activeWorkspaceRoot()
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		client, err := sh.wb.ade.EnsureDaemonRunning(ctx, nil)
+		if err != nil {
+			return
+		}
+		var created rpcv1.BotSessionRecord
+		if err := client.Call(ctx, rpcv1.MethodBotSessionCreate, rpcv1.BotSessionCreateParams{
+			BotID:        botID,
+			ChatID:       chatID,
+			Title:        title,
+			WorkspaceDir: wsRoot,
+		}, &created); err != nil {
+			return
+		}
+		sh.refreshBotSummariesWithClient(ctx, client)
+	}()
+}
+
+func (sh *Shell) maybeAutoTitleBotSession(ctx context.Context, client *ipc.Client, sessID, text string) {
+	botID, chatID, ok := sh.botForSessionID(sessID)
+	if !ok || strings.EqualFold(chatID, "default") || strings.HasPrefix(chatID, "group-") {
+		return
+	}
+	_, chatNode := sh.lookupBotChatNode(botID, chatID)
+	if chatNode != nil {
+		curTitle := strings.TrimSpace(chatNode.Title)
+		if curTitle != "" {
+			if _, isAuto := botsui.ParseAutoBotSessionNumber(curTitle); !isAuto && curTitle != chatID {
+				return
+			}
+		}
+	}
+	derived := deriveBotSessionTitleFromPrompt(text)
+	if derived == "" {
+		return
+	}
+	if err := client.Call(ctx, rpcv1.MethodBotSessionRename, rpcv1.BotSessionRenameParams{
+		BotID:  botID,
+		ChatID: chatID,
+		Title:  derived,
+	}, nil); err != nil {
+		return
+	}
+	sh.postUI(func() {
+		sh.UpdateBotChatTabTitle(botID, chatID, derived)
+	})
+	sh.refreshBotSummariesWithClient(ctx, client)
+}
+
+func (sh *Shell) refreshBotSummariesWithClient(ctx context.Context, client *ipc.Client) {
+	if sh.wb == nil || sh.wb.ade == nil || client == nil {
+		return
+	}
+	mod := sh.wb.ade.BotsModule()
+	if mod == nil {
+		return
+	}
+	da := newShellDaemonBotActions(sh)
+	summaries, err := da.fetchBotSummaries(ctx, client)
+	if err != nil || summaries == nil {
+		return
+	}
+	sh.postUI(func() {
+		if m := sh.wb.ade.BotsModule(); m != nil {
+			m.State.Bots.Set(summaries)
+			sh.bumpBots()
+		}
+	})
+}
+
+func deriveBotSessionTitleFromPrompt(prompt string) string {
+	clean := strings.Join(strings.Fields(strings.TrimSpace(prompt)), " ")
+	runes := []rune(clean)
+	const maxRunes = 36
+	if len(runes) > maxRunes {
+		return strings.TrimSpace(string(runes[:maxRunes])) + "…"
+	}
+	return clean
 }
 
 func buildBotSettingsData(b rpcv1.BotRecord) botsui.BotSettingsData {

@@ -38,6 +38,8 @@ var (
 	ErrCapabilityDenied = errors.New("bots/service: capability denied")
 	// ErrOperationConflict indicates a conflicting state such as a paused bot or owned trigger.
 	ErrOperationConflict = errors.New("bots/service: operation conflict")
+	// ErrSessionNotFound indicates the requested bot chat session does not exist.
+	ErrSessionNotFound = errors.New("bots/service: session not found")
 	// ErrWaitPoolExhausted indicates too many concurrent orchestration check wait calls.
 	ErrWaitPoolExhausted = errors.New("max concurrent orchestration wait calls exceeded")
 )

@@ -164,6 +164,51 @@ func renderBotTreeSection(t kit.Tokens, mod *Module, bot BotSummary, selected bo
 		avatarBg = kit.Color(p.TextMain).Alpha(0.11)
 	}
 
+	openBotHome := func() {
+		mod.State.MarkPointerNav("bot:" + bot.ID)
+		prevID := mod.State.SelectedBotID.Peek()
+		mod.State.SelectedBotID.Set(bot.ID)
+		mod.State.ChiefOfStaffOpen.Set(false)
+		if prevID != bot.ID {
+			mod.State.SettingsOpen.Set(false)
+			mod.State.SettingsPage.Set("root")
+			mod.State.ActiveItemID.Set("")
+		}
+		mod.actions().OpenBotHome(bot.ID)
+	}
+	openBotSettings := func(armDelete bool) {
+		mod.State.SelectedBotID.Set(bot.ID)
+		mod.State.ChiefOfStaffOpen.Set(false)
+		mod.State.SettingsPage.Set("root")
+		if armDelete {
+			mod.State.PendingDeleteBotID.Set(bot.ID)
+		} else {
+			mod.State.PendingDeleteBotID.Set("")
+		}
+		mod.State.SettingsOpen.Set(true)
+		mod.actions().OpenBotHome(bot.ID)
+	}
+	createNewSession := func() {
+		mod.State.CollapsedBots.Set(bot.ID, false)
+		mod.actions().CreateChat(bot.ID)
+	}
+	buildBotMenu := func(m *ui.Menu) {
+		kit.MenuMotion(m)
+		m.Item(t.T(i18n.KeyBotsNewSession)).OnClick(createNewSession)
+		m.Item(t.T(i18n.KeyBotsOpenBotHome)).OnClick(openBotHome)
+		m.Item(t.T(i18n.KeyBotsBotSettings2)).OnClick(func() { openBotSettings(false) })
+		m.Separator()
+		pauseLabel := t.T(i18n.KeyBotsPauseBot)
+		if bot.Paused {
+			pauseLabel = t.T(i18n.KeyBotsResumeBot)
+		}
+		m.Item(pauseLabel).OnClick(func() {
+			mod.actions().ToggleBotPaused(bot.ID, !bot.Paused)
+		})
+		m.Separator()
+		m.Item(t.T(i18n.KeyBotsDeleteBot)).Danger().OnClick(func() { openBotSettings(true) })
+	}
+
 	ui.Column().Role(ui.RoleGroup).Label("Bot "+bot.Name).Style(
 		s.Width(s.Fill),
 		s.Gap(1),
@@ -184,7 +229,7 @@ func renderBotTreeSection(t kit.Tokens, mod *Module, bot BotSummary, selected bo
 		if !selected {
 			headerAttrs = append(headerAttrs, s.Hover(s.Background(botSidebarHoverWash(p))))
 		}
-		ui.Row().Group().Style(headerAttrs...).Children(func() {
+		ui.Row().Group().PopoverMenu(buildBotMenu).Style(headerAttrs...).Children(func() {
 			if selected {
 				ui.Box().IgnoreInput(true).Style(
 					s.Position(s.Absolute),
@@ -240,18 +285,7 @@ func renderBotTreeSection(t kit.Tokens, mod *Module, bot BotSummary, selected bo
 				kit.FocusRingShadow(t),
 				s.Cursor(s.CursorPointer),
 			)
-			nameBtn.OnClick(func() {
-				mod.State.MarkPointerNav("bot:" + bot.ID)
-				prevID := mod.State.SelectedBotID.Peek()
-				mod.State.SelectedBotID.Set(bot.ID)
-				mod.State.ChiefOfStaffOpen.Set(false)
-				if prevID != bot.ID {
-					mod.State.SettingsOpen.Set(false)
-					mod.State.SettingsPage.Set("root")
-					mod.State.ActiveItemID.Set("")
-				}
-				mod.actions().OpenBotHome(bot.ID)
-			})
+			nameBtn.OnClick(openBotHome)
 			nameBtn.Children(func() {
 				ui.Box().Style(
 					s.Size(24),
@@ -298,32 +332,9 @@ func renderBotTreeSection(t kit.Tokens, mod *Module, bot BotSummary, selected bo
 				})
 			}
 
-			gearBtn := ui.Row().Role(ui.RoleButton).Label("Settings "+bot.Name).Tooltip(t.T(i18n.KeyBotsBotSettings2)).Focusable().Style(
-				s.Size(26),
-				s.Align(s.Center),
-				s.Justify(s.Center),
-				s.Radius(kit.RadiusSM),
-				s.Background(s.Transparent),
-				s.BorderWidth(0),
-				s.Cursor(s.CursorPointer),
-				s.TextColor(kit.Color(p.TextSub)),
-				s.Opacity(0.75),
-				s.GroupHover(s.Opacity(1)),
-				s.GroupFocusWithin(s.Opacity(1)),
-				s.Hover(s.Background(kit.Color(p.TextMain).Alpha(0.08)), s.TextColor(kit.Color(p.TextMain)), s.Opacity(1)),
-				kit.HoverOpacityMotion(),
-				kit.FocusRingShadow(t),
-				s.NoShrink(true),
-			)
-			gearBtn.OnClick(func() {
-				mod.State.SelectedBotID.Set(bot.ID)
-				mod.State.ChiefOfStaffOpen.Set(false)
-				mod.State.SettingsPage.Set("root")
-				mod.State.SettingsOpen.Set(true)
-				mod.actions().OpenBotHome(bot.ID)
-			})
-			gearBtn.Children(func() {
-				icons.Render(icons.Settings, 15)
+			botHeaderActionBtn(t, "New session "+bot.Name, t.T(i18n.KeyBotsNewSession), icons.Plus, createNewSession)
+			botHeaderActionBtn(t, "Settings "+bot.Name, t.T(i18n.KeyBotsBotSettings2), icons.Settings, func() {
+				openBotSettings(false)
 			})
 		})
 
@@ -336,23 +347,34 @@ func renderBotTreeSection(t kit.Tokens, mod *Module, bot BotSummary, selected bo
 			).Children(func() {
 				for _, ch := range bot.Chats {
 					chatNode := ch
-					chatKey := "bot-" + bot.ID + "-" + strings.TrimSpace(chatNode.ID)
-					if strings.TrimSpace(chatNode.ID) == "" {
+					chatID := strings.TrimSpace(chatNode.ID)
+					chatKey := "bot-" + bot.ID + "-" + chatID
+					if chatID == "" {
 						chatKey = "bot-" + bot.ID + "-default"
 					}
-					chatDisplay := chatNode.Title
-					if strings.EqualFold(strings.TrimSpace(chatDisplay), "Main chat") {
-						chatDisplay = t.T(i18n.KeyBotsMainChat)
+					chatDisplay := FormatBotSessionTitle(t, chatNode.Title)
+					openChat := func() {
+						mod.State.MarkPointerNav("chat:" + chatKey)
+						mod.actions().OpenChat(bot.ID, chatNode.ID)
+					}
+					isHomeChat := chatNode.IsDefault || chatID == "" || strings.EqualFold(chatID, "default")
+					buildChatMenu := func(m *ui.Menu) {
+						kit.MenuMotion(m)
+						m.Item(t.T(i18n.KeyBotsOpenSession)).OnClick(openChat)
+						if !isHomeChat {
+							m.Separator()
+							m.Item(t.T(i18n.KeyBotsDeleteSession)).Danger().OnClick(func() {
+								mod.actions().DeleteChat(bot.ID, chatNode.ID)
+							})
+						}
 					}
 					renderBotBranchRow(
 						t, mod, bot.ID, "Chat "+chatNode.Title, "", chatDisplay,
 						activeChatKey != "" && activeChatKey == chatKey,
 						mod.State.IsPointerNav("chat:"+chatKey),
 						chatNode.NeedsYou, chatNode.Running, chatNode.Workers,
-						func() {
-							mod.State.MarkPointerNav("chat:" + chatKey)
-							mod.actions().OpenChat(bot.ID, chatNode.ID)
-						},
+						openChat,
+						buildChatMenu,
 					)
 				}
 				for _, grp := range bot.Groups {
@@ -367,10 +389,36 @@ func renderBotTreeSection(t kit.Tokens, mod *Module, bot BotSummary, selected bo
 							mod.State.MarkPointerNav("chat:" + groupKey)
 							mod.actions().OpenGroup(bot.ID, groupNode.ID)
 						},
+						nil,
 					)
 				}
 			})
 		})
+	})
+}
+
+func botHeaderActionBtn(t kit.Tokens, label, tooltip, iconName string, onClick func()) {
+	p := t.Palette
+	btn := ui.Row().Role(ui.RoleButton).Label(label).Tooltip(tooltip).Focusable().Style(
+		s.Size(26),
+		s.Align(s.Center),
+		s.Justify(s.Center),
+		s.Radius(kit.RadiusSM),
+		s.Background(s.Transparent),
+		s.BorderWidth(0),
+		s.Cursor(s.CursorPointer),
+		s.TextColor(kit.Color(p.TextSub)),
+		s.Opacity(0.75),
+		s.GroupHover(s.Opacity(1)),
+		s.GroupFocusWithin(s.Opacity(1)),
+		s.Hover(s.Background(kit.Color(p.TextMain).Alpha(0.08)), s.TextColor(kit.Color(p.TextMain)), s.Opacity(1)),
+		kit.HoverOpacityMotion(),
+		kit.FocusRingShadow(t),
+		s.NoShrink(true),
+	)
+	btn.OnClick(onClick)
+	btn.Children(func() {
+		icons.Render(iconName, 15)
 	})
 }
 
@@ -382,6 +430,7 @@ func renderBotBranchRow(
 	needsYou, running int,
 	workers []BotWorkerNode,
 	onClick func(),
+	contextMenu func(m *ui.Menu),
 ) {
 	p := t.Palette
 	ui.Column().Style(s.Width(s.Fill), s.Gap(1)).Children(func() {
@@ -414,6 +463,9 @@ func renderBotBranchRow(
 			kit.ButtonPressMotion(),
 			kit.FocusRingShadow(t),
 		)
+		if contextMenu != nil {
+			row.PopoverMenu(contextMenu)
+		}
 		row.OnClick(onClick)
 		row.Children(func() {
 			if active {

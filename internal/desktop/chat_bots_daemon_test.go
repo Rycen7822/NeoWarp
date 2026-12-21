@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -675,5 +677,136 @@ func TestChatModelCatalogAndAgentSwitchRPC(t *testing.T) {
 		t.Fatalf("expected agent switch to handoff & refresh models, handoff=%v listed=%v", handoffTargets, listedAgents)
 	}
 	mu.Unlock()
+	assertReactiveClean(t, tt)
+}
+
+func TestBotMultiSessionLifecycleAndForkPreservesBot(t *testing.T) {
+	dataDir := t.TempDir()
+	wsDir := t.TempDir()
+	srv := ipc.NewServer(ipc.ServerConfig{})
+
+	var mu sync.Mutex
+	sessions := []rpcv1.BotSessionRecord{{
+		BotID: "bot-ops", ChatID: "default", SessionID: "bot-bot-ops-default", Title: "Main chat", IsHome: true, Kind: "home",
+	}}
+	srv.Register(rpcv1.MethodBotList, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return rpcv1.BotListResult{Bots: []rpcv1.BotRecord{{
+			ID: "bot-ops", Slug: "ops", Name: "Ops", Agent: "codex", Folder: wsDir,
+		}}}, nil
+	})
+	srv.Register(rpcv1.MethodBotSessionList, func(_ context.Context, _ json.RawMessage) (any, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		return rpcv1.BotSessionListResult{Sessions: append([]rpcv1.BotSessionRecord(nil), sessions...)}, nil
+	})
+	srv.Register(rpcv1.MethodBotSessionCreate, func(_ context.Context, raw json.RawMessage) (any, error) {
+		var p rpcv1.BotSessionCreateParams
+		_ = json.Unmarshal(raw, &p)
+		mu.Lock()
+		defer mu.Unlock()
+		chatID := p.ChatID
+		if chatID == "" {
+			chatID = fmt.Sprintf("s-%d", len(sessions)+1)
+		}
+		title := p.Title
+		if title == "" {
+			title = fmt.Sprintf("Session %d", len(sessions)+1)
+		}
+		rec := rpcv1.BotSessionRecord{
+			BotID: p.BotID, ChatID: chatID, SessionID: "bot-" + p.BotID + "-" + chatID, Title: title, Kind: "chat",
+		}
+		sessions = append(sessions, rec)
+		return rec, nil
+	})
+	srv.Register(rpcv1.MethodBotSessionDelete, func(_ context.Context, raw json.RawMessage) (any, error) {
+		var p rpcv1.BotSessionDeleteParams
+		_ = json.Unmarshal(raw, &p)
+		mu.Lock()
+		defer mu.Unlock()
+		filtered := sessions[:0]
+		for _, s := range sessions {
+			if s.ChatID != p.ChatID {
+				filtered = append(filtered, s)
+			}
+		}
+		sessions = filtered
+		return map[string]any{"ok": true}, nil
+	})
+	defer srv.CloseConnections()
+
+	st := config.DefaultSettings()
+	st.BotsEnabled = true
+	sh, err := NewShell(ShellConfig{
+		DataDir:     dataDir,
+		TerminalDir: wsDir,
+		Settings:    &st,
+		ConnFactory: pipeConnFactory,
+		InitialMode: ModeTerminal,
+		DaemonDialer: func(_ context.Context, _ ipc.Endpoint, cfg ipc.ClientConfig) (*ipc.Client, error) {
+			c1, c2 := net.Pipe()
+			go func() {
+				_ = srv.ServeConn(context.Background(), c2)
+			}()
+			return ipc.NewClient(c1, cfg), nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	tt := ui.NewTester(sh.View, 1280, 800)
+	defer tt.Close()
+
+	mod := sh.ensureBotsModule()
+	if mod == nil {
+		t.Fatal("expected bots module")
+	}
+	waitUntil := func(cond func() bool) bool {
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			tt.Frame()
+			if cond() {
+				return true
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		return false
+	}
+
+	mod.Actions.CreateChat("bot-ops")
+	if !waitUntil(func() bool {
+		return sh.ActiveChatTabID() == "chat:bot-bot-ops-s-2" &&
+			len(mod.State.Bots.Peek()) == 1 && len(mod.State.Bots.Peek()[0].Chats) == 2
+	}) {
+		t.Fatalf("CreateChat did not open new bot session tab: active=%q bots=%+v",
+			sh.ActiveChatTabID(), mod.State.Bots.Peek())
+	}
+
+	s2 := sh.ChatSessionForTab("chat:bot-bot-ops-s-2")
+	if s2 == nil || !s2.EnableOpenUI || s2.Title.Peek() != "Ops · Session 2" {
+		t.Fatalf("unexpected side session state: %+v", s2)
+	}
+	s2.AppendRow(chatui.NewMessageRow("r-1", "t-1", chatui.RoleUser, "investigate", false))
+
+	sh.forkChatFromRow(s2, "r-1")
+	tt.Frame()
+	forkTab := sh.ActiveChatTabID()
+	if !strings.HasPrefix(forkTab, "chat:bot-bot-ops-fork-") {
+		t.Fatalf("forkChatFromRow detached from bot; active tab=%q", forkTab)
+	}
+	forkSess := sh.ChatSessionForTab(forkTab)
+	if forkSess == nil || !forkSess.EnableOpenUI || forkSess.BotHomeName.Peek() != "Ops" {
+		t.Fatalf("forked bot session lost bot properties: sess=%+v", forkSess)
+	}
+
+	mod.Actions.DeleteChat("bot-ops", "s-2")
+	if !waitUntil(func() bool {
+		return !slices.Contains(sh.ChatTabIDs(), "chat:bot-bot-ops-s-2") &&
+			len(mod.State.Bots.Peek()) == 1 && len(mod.State.Bots.Peek()[0].Chats) == 2
+	}) {
+		t.Fatalf("DeleteChat did not close tab and refresh sidebar: tabs=%v bots=%+v",
+			sh.ChatTabIDs(), mod.State.Bots.Peek())
+	}
 	assertReactiveClean(t, tt)
 }

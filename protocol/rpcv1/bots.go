@@ -123,6 +123,44 @@ type BotDeleteParams struct {
 	RemoveFiles bool   `json:"remove_files,omitempty"`
 }
 
+type BotSessionRecord struct {
+	BotID          string `json:"bot_id"`
+	ChatID         string `json:"chat_id"`
+	SessionID      string `json:"session_id"`
+	Title          string `json:"title"`
+	IsHome         bool   `json:"is_home,omitempty"`
+	Kind           string `json:"kind"`
+	LastActivityAt string `json:"last_activity_at,omitempty"`
+	CreatedAt      string `json:"created_at,omitempty"`
+}
+
+type BotSessionCreateParams struct {
+	BotID        string `json:"bot_id"`
+	ChatID       string `json:"chat_id,omitempty"`
+	Title        string `json:"title,omitempty"`
+	WorkspaceDir string `json:"workspace_dir,omitempty"`
+	IsHome       bool   `json:"is_home,omitempty"`
+}
+
+type BotSessionListParams struct {
+	BotID string `json:"bot_id,omitempty"`
+}
+
+type BotSessionListResult struct {
+	Sessions []BotSessionRecord `json:"sessions"`
+}
+
+type BotSessionRenameParams struct {
+	BotID  string `json:"bot_id"`
+	ChatID string `json:"chat_id"`
+	Title  string `json:"title"`
+}
+
+type BotSessionDeleteParams struct {
+	BotID  string `json:"bot_id"`
+	ChatID string `json:"chat_id"`
+}
+
 type BotItemListParams struct {
 	BotID         string   `json:"bot_id,omitempty"`
 	Statuses      []string `json:"statuses,omitempty"`

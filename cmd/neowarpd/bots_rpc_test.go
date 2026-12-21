@@ -1396,3 +1396,101 @@ func TestDaemonBotSessionReceivesPreambleAndOpenUIBootstrapRegularChatDoesNot(t 
 		t.Fatalf("regular chat must not receive bot env, got %+v", regCfg.Env)
 	}
 }
+
+func TestBotSessionCRUDLegacyPickupAndLookup(t *testing.T) {
+	ctx, d := newWiringTestDaemon(t)
+	cli := attachTestIPCClient(t, ctx, d, nil)
+
+	var bot bots.Bot
+	if err := cli.Call(ctx, rpcv1.MethodBotCreate, map[string]any{
+		"slug": "multi-sess", "name": "Ops", "agent": "codex",
+	}, &bot); err != nil {
+		t.Fatalf("bot.create: %v", err)
+	}
+
+	var initList rpcv1.BotSessionListResult
+	if err := cli.Call(ctx, rpcv1.MethodBotSessionList, rpcv1.BotSessionListParams{BotID: bot.ID}, &initList); err != nil {
+		t.Fatalf("bot.session.list initial: %v", err)
+	}
+	if len(initList.Sessions) != 1 || initList.Sessions[0].ChatID != "default" || !initList.Sessions[0].IsHome {
+		t.Fatalf("expected synthesized Main chat home session, got %+v", initList.Sessions)
+	}
+
+	var s2, s3 rpcv1.BotSessionRecord
+	if err := cli.Call(ctx, rpcv1.MethodBotSessionCreate, rpcv1.BotSessionCreateParams{BotID: bot.ID}, &s2); err != nil {
+		t.Fatalf("bot.session.create #1: %v", err)
+	}
+	if err := cli.Call(ctx, rpcv1.MethodBotSessionCreate, rpcv1.BotSessionCreateParams{BotID: bot.ID}, &s3); err != nil {
+		t.Fatalf("bot.session.create #2: %v", err)
+	}
+	if s2.ChatID == "" || s3.ChatID == "" || s2.ChatID == s3.ChatID {
+		t.Fatalf("expected distinct generated chat IDs, got s2=%+v s3=%+v", s2, s3)
+	}
+	if s2.Title != "Session 2" || s3.Title != "Session 3" {
+		t.Fatalf("expected auto-numbered titles Session 2/3, got %q / %q", s2.Title, s3.Title)
+	}
+
+	db, err := d.ensureLazyDBLocked(ctx)
+	if err != nil {
+		t.Fatalf("ensureLazyDBLocked: %v", err)
+	}
+	row, ok := lookupBotForSession(ctx, db, s2.SessionID)
+	if !ok || row.id != bot.ID {
+		t.Fatalf("lookupBotForSession(%q) = (%+v, %v), want bot %q", s2.SessionID, row, ok, bot.ID)
+	}
+
+	var renamed rpcv1.BotSessionRecord
+	if err := cli.Call(ctx, rpcv1.MethodBotSessionRename, rpcv1.BotSessionRenameParams{
+		BotID: bot.ID, ChatID: s2.ChatID, Title: "Debug login",
+	}, &renamed); err != nil {
+		t.Fatalf("bot.session.rename: %v", err)
+	}
+	if renamed.Title != "Debug login" {
+		t.Fatalf("renamed title = %q, want Debug login", renamed.Title)
+	}
+
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	for _, legacy := range []struct{ id, title string }{
+		{"bot-" + bot.ID + "-legacy", "Legacy Thread"},
+		{"bot-" + bot.ID + "-group-room1", "Ignored Group"},
+	} {
+		if _, err := db.ExecContext(ctx, `
+			INSERT INTO chat_sessions (id, workspace_dir, provider_kind, claim_status, title, created_at, updated_at)
+			VALUES (?, ?, 'codex', 'idle', ?, ?, ?)`,
+			legacy.id, bot.Folder, legacy.title, now, now,
+		); err != nil {
+			t.Fatalf("insert legacy %s: %v", legacy.id, err)
+		}
+	}
+
+	var listed rpcv1.BotSessionListResult
+	if err := cli.Call(ctx, rpcv1.MethodBotSessionList, rpcv1.BotSessionListParams{}, &listed); err != nil {
+		t.Fatalf("bot.session.list all: %v", err)
+	}
+	if len(listed.Sessions) != 4 {
+		t.Fatalf("expected 4 sessions (default + s2 + s3 + legacy, excluding group), got %+v", listed.Sessions)
+	}
+	if !listed.Sessions[0].IsHome || listed.Sessions[0].ChatID != "default" {
+		t.Fatalf("expected Main chat pinned first, got %+v", listed.Sessions[0])
+	}
+
+	err = cli.Call(ctx, rpcv1.MethodBotSessionDelete, rpcv1.BotSessionDeleteParams{
+		BotID: bot.ID, ChatID: "default",
+	}, nil)
+	assertRPCErrorCode(t, err, rpcv1.CodeInvalidParams)
+
+	if err := cli.Call(ctx, rpcv1.MethodBotSessionDelete, rpcv1.BotSessionDeleteParams{
+		BotID: bot.ID, ChatID: s3.ChatID,
+	}, nil); err != nil {
+		t.Fatalf("bot.session.delete side chat: %v", err)
+	}
+	var afterDel rpcv1.BotSessionListResult
+	if err := cli.Call(ctx, rpcv1.MethodBotSessionList, rpcv1.BotSessionListParams{BotID: bot.ID}, &afterDel); err != nil {
+		t.Fatalf("bot.session.list after delete: %v", err)
+	}
+	for _, s := range afterDel.Sessions {
+		if s.ChatID == s3.ChatID {
+			t.Fatalf("deleted session %q still returned in list: %+v", s3.ChatID, afterDel.Sessions)
+		}
+	}
+}
