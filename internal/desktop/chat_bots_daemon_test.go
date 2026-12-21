@@ -810,3 +810,133 @@ func TestBotMultiSessionLifecycleAndForkPreservesBot(t *testing.T) {
 	}
 	assertReactiveClean(t, tt)
 }
+
+func TestBotUXChatFirstPillToggleCycleTabCloseAdjacentAndDisableClosesBotTabs(t *testing.T) {
+	loadGhosttyForTest(t)
+
+	dataDir := t.TempDir()
+	wsDir := t.TempDir()
+	st := config.DefaultSettings()
+	st.BotsEnabled = true
+
+	sh, err := NewShell(ShellConfig{
+		DataDir:     dataDir,
+		TerminalDir: wsDir,
+		Settings:    &st,
+		ConnFactory: pipeConnFactory,
+		InitialMode: ModeTerminal,
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	tt := ui.NewTester(sh.View, 1280, 800)
+	defer tt.Close()
+	tt.Frame()
+
+	mod := sh.ensureBotsModule()
+	if mod == nil {
+		t.Fatal("expected bots module")
+	}
+	mod.State.Bots.Set([]botsui.BotSummary{
+		{
+			ID:            "b1",
+			Name:          "Alpha",
+			Agent:         "codex",
+			NeedsYouCount: 2,
+			Chats: []botsui.BotChatNode{
+				{ID: "default", Title: "Main chat", IsDefault: true},
+				{ID: "s2", Title: "PR triage"},
+			},
+		},
+		{
+			ID:    "b2",
+			Name:  "Beta",
+			Agent: "claude",
+			Chats: []botsui.BotChatNode{{ID: "default", Title: "Main chat", IsDefault: true}},
+		},
+	})
+	tt.Frame()
+
+	sh.SelectBotFromUI("b1")
+	tt.Frame()
+	if sh.ActiveChatTabID() != "chat:bot-b1-default" {
+		t.Fatalf("SelectBotFromUI should focus Main chat, got %q", sh.ActiveChatTabID())
+	}
+	if sh.Mode() == ModeSplit {
+		t.Fatal("SelectBotFromUI must stay chat-first and not force ModeSplit")
+	}
+
+	sess := sh.ChatSessionForTab("chat:bot-b1-default")
+	if sess == nil || sess.OnToggleBotHome == nil {
+		t.Fatal("expected OnToggleBotHome wired on Bot chat session")
+	}
+	sess.OnToggleBotHome()
+	tt.Frame()
+	if sh.Mode() != ModeSplit || sh.Inspector() != PaneBotHome || !sess.BotHomeOpen.Peek() {
+		t.Fatalf("ToggleBotHome should open PaneBotHome; mode=%q insp=%q open=%v",
+			sh.Mode(), sh.Inspector(), sess.BotHomeOpen.Peek())
+	}
+
+	sh.SelectBotFromUI("b2")
+	tt.Frame()
+	if mod.State.SelectedBotID.Peek() != "b2" {
+		t.Fatalf("switching bot while PaneBotHome open should sync SelectedBotID to b2, got %q",
+			mod.State.SelectedBotID.Peek())
+	}
+
+	sh.OpenBotChatTab("b1", "s2", "", true)
+	tt.Frame()
+	sh.setTabGroupMembership("chat:bot-b1-s2", "proj-1")
+	if entries := sh.chatTabs.Peek(); len(entries) > 0 {
+		for _, e := range entries {
+			if e.ID == "chat:bot-b1-s2" && e.ProjectID != "" {
+				t.Fatalf("Bot chat tab must refuse project group membership, got %q", e.ProjectID)
+			}
+		}
+	}
+
+	items := sh.commandItems()
+	foundBot, foundSess := false, false
+	for _, it := range items {
+		if it.ID == "jump.bot:b1" {
+			foundBot = true
+		}
+		if it.ID == "jump.bot_chat:b1:s2" {
+			foundSess = true
+		}
+	}
+	if !foundBot || !foundSess {
+		t.Fatalf("command palette missing bot entries: bot=%v sess=%v", foundBot, foundSess)
+	}
+
+	sh.CycleTab(1)
+	tt.Frame()
+	afterCycle := sh.activeTabIDPeek()
+	if afterCycle == "chat:bot-b1-s2" {
+		t.Fatal("CycleTab must cycle across Terminal and Bot Chat tabs")
+	}
+
+	if !sh.ActivateChatTab("chat:bot-b1-s2") {
+		t.Fatalf("ActivateChatTab(s2) failed; tabs=%v", sh.ChatTabIDs())
+	}
+	tt.Frame()
+	sh.CloseChatTab("chat:bot-b1-s2")
+	tt.Frame()
+	if sh.ActiveChatTabID() != "chat:bot-b2-default" {
+		t.Fatalf("closing chat tab should activate adjacent Bot chat tab, got %q (active=%q order=%v)",
+			sh.ActiveChatTabID(), sh.activeTabIDPeek(), sh.tabOrder)
+	}
+
+	if err := sh.DisableBots(context.Background()); err != nil {
+		t.Fatalf("DisableBots: %v", err)
+	}
+	tt.Frame()
+	for _, id := range sh.ChatTabIDs() {
+		if strings.HasPrefix(id, "chat:bot-") {
+			t.Fatalf("DisableBots must close all bot-* chat tabs, remaining=%v", sh.ChatTabIDs())
+		}
+	}
+	assertReactiveClean(t, tt)
+}

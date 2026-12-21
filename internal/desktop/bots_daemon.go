@@ -11,20 +11,34 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Rycen7822/NeoWarp/internal/chat/catalog"
 	botsui "github.com/Rycen7822/NeoWarp/internal/desktop/bots"
+	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/internal/i18n"
 	"github.com/Rycen7822/NeoWarp/internal/ipc"
 	"github.com/Rycen7822/NeoWarp/internal/pathguard"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
+	"github.com/egoist/mygo"
 )
 
 type daemonBotDetails struct {
-	rec          rpcv1.BotRecord
-	hasRec       bool
-	itemsView    []botsui.WorkItemView
-	needs        []botsui.NeedRow
-	upcoming     []botsui.UpcomingAutomation
-	hasSchedules bool
+	rec           rpcv1.BotRecord
+	hasRec        bool
+	itemsView     []botsui.WorkItemView
+	needs         []botsui.NeedRow
+	upcoming      []botsui.UpcomingAutomation
+	hasSchedules  bool
+	upNext        []botsui.UpNextSuggestion
+	hasUpNext     bool
+	tools         []botsui.BotToolEntry
+	hasTools      bool
+	ownSkills     []botsui.BotSkillEntry
+	linkedSkills  []botsui.BotSkillEntry
+	hasSkills     bool
+	memoryText    string
+	memoryTopics  int
+	memoryHistory []botsui.MemoryHistoryEntry
+	hasMemory     bool
 }
 
 type shellDaemonBotActions struct {
@@ -63,16 +77,53 @@ func (a *shellDaemonBotActions) runDaemonAction(errPrefix string, fn func(contex
 		return
 	}
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		client, err := a.sh.wb.ade.EnsureDaemonRunning(ctx, nil)
 		if err == nil {
 			err = fn(ctx, client)
 		}
 		if err != nil && errPrefix != "" {
-			a.setBotNotice(errPrefix + err.Error())
+			a.notifyBot(errPrefix+err.Error(), kit.ToastError)
 		}
 	}()
+}
+
+func (a *shellDaemonBotActions) SelectBot(botID string) {
+	cleanID := strings.TrimSpace(botID)
+	if !a.ready() || !a.sh.BotsEnabled() || cleanID == "" {
+		return
+	}
+	if !a.sh.isBotHomePaneOpen() {
+		return
+	}
+	a.runDaemonAction("", func(ctx context.Context, client *ipc.Client) error {
+		a.refreshBotsAndDetails(ctx, client, cleanID)
+		return nil
+	})
+}
+
+func (a *shellDaemonBotActions) OpenBotSettings(botID string) {
+	cleanID := strings.TrimSpace(botID)
+	if !a.ready() || !a.sh.BotsEnabled() || cleanID == "" {
+		return
+	}
+	a.runDaemonAction("", func(ctx context.Context, client *ipc.Client) error {
+		a.refreshBotsAndDetails(ctx, client, cleanID)
+		var rec rpcv1.BotRecord
+		if err := client.Call(ctx, rpcv1.MethodBotGet, rpcv1.BotIDParams{BotID: cleanID}, &rec); err == nil {
+			a.RequestBotModels(rec.Agent)
+		}
+		return nil
+	})
+}
+
+func (a *shellDaemonBotActions) OpenNewBotWizard() {
+	if !a.ready() || !a.sh.BotsEnabled() {
+		return
+	}
+	a.RequestBotModels("codex")
+	a.RefreshImportSources("")
 }
 
 func (a *shellDaemonBotActions) CreateBot(req botsui.CreateBotRequest) {
@@ -177,6 +228,7 @@ func (a *shellDaemonBotActions) runCreateBot(mod *botsui.Module, req botsui.Crea
 				Name:           strings.TrimSpace(req.Name),
 				Agent:          agent,
 				Model:          strings.TrimSpace(req.Model),
+				Effort:         strings.TrimSpace(req.Effort),
 				TemplateID:     templateID,
 				Soul:           strings.TrimSpace(req.Purpose),
 				SelectedSkills: append([]string(nil), req.SelectedSkills...),
@@ -198,17 +250,6 @@ func (a *shellDaemonBotActions) runCreateBot(mod *botsui.Module, req botsui.Crea
 		return
 	}
 
-	a.postBotsUI(mod, func(mod *botsui.Module) {
-		mod.State.Kickoff.Set(botsui.KickoffState{
-			Active:       true,
-			BotID:        created.ID,
-			BotName:      created.Name,
-			CreateStatus: botsui.KickoffDone,
-			StartStatus:  botsui.KickoffRunning,
-			FirstMsg:     botsui.KickoffPending,
-		})
-	})
-
 	wsRoot := a.sh.activeWorkspaceRoot()
 	if wsRoot == "" {
 		wsRoot = created.Folder
@@ -229,18 +270,20 @@ func (a *shellDaemonBotActions) runCreateBot(mod *botsui.Module, req botsui.Crea
 	}
 
 	summaries, _ := a.fetchBotSummaries(ctx, client)
-	settingsData := buildBotSettingsData(created)
+	details := a.fetchBotDetails(ctx, client, created.ID)
+	settingsData := buildBotSettingsData(created, details)
 
 	a.postBotsUI(mod, func(mod *botsui.Module) {
 		if len(summaries) > 0 {
 			mod.State.Bots.Set(summaries)
 		} else {
 			cur := append([]botsui.BotSummary(nil), mod.State.Bots.Peek()...)
-			cur = append([]botsui.BotSummary{botSummaryFromRecord(created, nil)}, cur...)
+			cur = append([]botsui.BotSummary{botSummaryFromRecord(created, nil, nil)}, cur...)
 			mod.State.Bots.Set(cur)
 		}
 		mod.State.SelectedBotID.Set(created.ID)
 		mod.State.Settings.Set(settingsData)
+		mod.State.SettingsLoading.Set(false)
 		mod.State.Kickoff.Set(botsui.KickoffState{
 			Active:       false,
 			BotID:        created.ID,
@@ -256,7 +299,11 @@ func (a *shellDaemonBotActions) runCreateBot(mod *botsui.Module, req botsui.Crea
 			noticeText = a.sh.Tf(i18n.KeyShellImportedBotS, created.Name)
 		}
 		mod.State.Notice.Set(noticeText)
-		a.sh.OpenBotHomePane(created.ID)
+		if a.sh.toasts != nil {
+			a.sh.toasts.Push(kit.ToastItem{Title: noticeText, Tone: kit.ToastSuccess})
+		}
+		a.sh.OpenBotChatTab(created.ID, "default", "", true)
+		a.sh.syncBotChatHomeSummaries()
 		a.sh.bumpBots()
 	})
 }
@@ -302,6 +349,57 @@ func (a *shellDaemonBotActions) OpenChiefOfStaff() {
 	})
 }
 
+func (a *shellDaemonBotActions) RenameBot(botID, name string) {
+	cleanID := strings.TrimSpace(botID)
+	cleanName := strings.TrimSpace(name)
+	if cleanID == "" || cleanName == "" {
+		return
+	}
+	a.runDaemonAction(a.sh.T(i18n.KeyShellSaveFailed), func(ctx context.Context, client *ipc.Client) error {
+		var updated rpcv1.BotRecord
+		if err := client.Call(ctx, rpcv1.MethodBotUpdate, rpcv1.BotUpdateParams{
+			BotID: cleanID,
+			Name:  &cleanName,
+		}, &updated); err != nil {
+			return err
+		}
+		a.refreshBotsAndDetails(ctx, client, updated.ID)
+		a.postBotsUI(nil, func(_ *botsui.Module) {
+			a.sh.UpdateBotChatTabTitle(updated.ID, "default", updated.Name)
+			a.sh.syncBotChatHomeSummaries()
+		})
+		a.notifyBot(a.sh.T(i18n.KeyShellSavedSettingsFor)+updated.Name, kit.ToastSuccess)
+		return nil
+	})
+}
+
+func (a *shellDaemonBotActions) RenameChat(botID, chatID, title string) {
+	cleanBot := strings.TrimSpace(botID)
+	cleanChat := strings.TrimSpace(chatID)
+	cleanTitle := strings.TrimSpace(title)
+	if cleanBot == "" || cleanChat == "" || cleanTitle == "" {
+		return
+	}
+	a.runDaemonAction(a.sh.T(i18n.KeyShellSaveFailed), func(ctx context.Context, client *ipc.Client) error {
+		if err := client.Call(ctx, rpcv1.MethodBotSessionRename, rpcv1.BotSessionRenameParams{
+			BotID:  cleanBot,
+			ChatID: cleanChat,
+			Title:  cleanTitle,
+		}, nil); err != nil {
+			return err
+		}
+		summaries, _ := a.fetchBotSummaries(ctx, client)
+		a.postBotsUI(nil, func(mod *botsui.Module) {
+			if summaries != nil {
+				mod.State.Bots.Set(summaries)
+			}
+			a.sh.UpdateBotChatTabTitle(cleanBot, cleanChat, cleanTitle)
+			a.sh.bumpBots()
+		})
+		return nil
+	})
+}
+
 func (a *shellDaemonBotActions) SaveBotSettings(data botsui.BotSettingsData) {
 	if strings.TrimSpace(data.BotID) == "" {
 		return
@@ -314,18 +412,23 @@ func (a *shellDaemonBotActions) SaveBotSettings(data botsui.BotSettingsData) {
 		if v := strings.TrimSpace(data.PiAgentDir); v != "" {
 			overrides["pi"] = v
 		}
+		if v := strings.TrimSpace(data.ClaudeConfigDir); v != "" {
+			overrides["claude"] = v
+		}
 		if v := strings.TrimSpace(data.GeminiDir); v != "" {
 			overrides["agy"] = v
 		}
 		name := strings.TrimSpace(data.Name)
 		agent := strings.TrimSpace(data.Agent)
 		model := strings.TrimSpace(data.Model)
+		effort := strings.TrimSpace(data.Effort)
 		perm := strings.TrimSpace(data.PermissionMode)
 		params := rpcv1.BotUpdateParams{
 			BotID:                data.BotID,
 			Name:                 &name,
 			Agent:                &agent,
 			Model:                &model,
+			Effort:               &effort,
 			PermissionMode:       &perm,
 			AllowWorkerApprovals: &data.AllowWorkerApprovals,
 			LookAroundEnabled:    &data.LookAroundEnabled,
@@ -339,11 +442,17 @@ func (a *shellDaemonBotActions) SaveBotSettings(data botsui.BotSettingsData) {
 		if err := client.Call(ctx, rpcv1.MethodBotUpdate, params, &updated); err != nil {
 			return err
 		}
-		if updated.Folder != "" && strings.TrimSpace(data.SoulText) != "" {
-			_ = pathguard.WriteFileAtomic(filepath.Join(updated.Folder, "SOUL.md"), []byte(data.SoulText), 0o600)
+		if updated.Folder != "" {
+			soulPath := filepath.Join(updated.Folder, "SOUL.md")
+			if err := pathguard.WriteFileAtomic(soulPath, []byte(data.SoulText), 0o600); err != nil {
+				return err
+			}
 		}
 		a.refreshBotsAndDetails(ctx, client, updated.ID)
-		a.setBotNotice(a.sh.T(i18n.KeyShellSavedSettingsFor) + updated.Name)
+		a.postBotsUI(nil, func(_ *botsui.Module) {
+			a.sh.UpdateBotChatTabTitle(updated.ID, "default", updated.Name)
+		})
+		a.notifyBot(a.sh.T(i18n.KeyShellSavedSettingsFor)+updated.Name, kit.ToastSuccess)
 		return nil
 	})
 }
@@ -365,13 +474,18 @@ func (a *shellDaemonBotActions) ToggleBotPaused(botID string, paused bool) {
 }
 
 func (a *shellDaemonBotActions) DeleteBot(botID string) {
-	if strings.TrimSpace(botID) == "" {
+	a.DeleteBotWithOptions(botID, false)
+}
+
+func (a *shellDaemonBotActions) DeleteBotWithOptions(botID string, removeFiles bool) {
+	cleanID := strings.TrimSpace(botID)
+	if cleanID == "" {
 		return
 	}
 	a.runDaemonAction(a.sh.T(i18n.KeyShellDeleteFailed), func(ctx context.Context, client *ipc.Client) error {
 		if err := client.Call(ctx, rpcv1.MethodBotDelete, rpcv1.BotDeleteParams{
-			BotID:       botID,
-			RemoveFiles: true,
+			BotID:       cleanID,
+			RemoveFiles: removeFiles,
 		}, nil); err != nil {
 			return err
 		}
@@ -380,7 +494,7 @@ func (a *shellDaemonBotActions) DeleteBot(botID string) {
 		if len(summaries) > 0 {
 			if mod := a.sh.wb.ade.BotsModule(); mod != nil {
 				curSelected := mod.State.SelectedBotID.Peek()
-				if curSelected != "" && curSelected != botID {
+				if curSelected != "" && curSelected != cleanID {
 					for _, s := range summaries {
 						if s.ID == curSelected {
 							nextID = curSelected
@@ -398,28 +512,29 @@ func (a *shellDaemonBotActions) DeleteBot(botID string) {
 			nextDetails = a.fetchBotDetails(ctx, client, nextID)
 		}
 		a.postBotsUI(nil, func(mod *botsui.Module) {
-			a.sh.CloseBotChatTabs(botID)
+			a.sh.CloseBotChatTabs(cleanID)
 			mod.State.Bots.Set(summaries)
 			mod.State.SelectedBotID.Set(nextID)
+			mod.State.SettingsLoading.Set(false)
 			if nextID != "" && nextDetails.hasRec {
-				mod.State.Settings.Set(buildBotSettingsData(nextDetails.rec))
-				mod.State.WorkItems.Set(nextDetails.itemsView)
-				mod.State.NeedsYou.Set(nextDetails.needs)
-				if nextDetails.hasSchedules {
-					mod.State.Upcoming.Set(nextDetails.upcoming)
-				} else {
-					mod.State.Upcoming.Set(nil)
-				}
+				a.applyBotDetailsLocked(mod, nextDetails)
 			} else {
 				mod.State.Settings.Set(botsui.BotSettingsData{})
 				mod.State.WorkItems.Set(nil)
 				mod.State.NeedsYou.Set(nil)
+				mod.State.UpNext.Set(nil)
 				mod.State.Upcoming.Set(nil)
 			}
 			mod.State.ActiveItemID.Set("")
 			mod.State.SettingsOpen.Set(false)
 			mod.State.SettingsPage.Set("root")
-			mod.State.Notice.Set(a.sh.T(i18n.KeyShellBotDeleted))
+			msg := a.sh.T(i18n.KeyShellBotDeleted)
+			mod.State.Notice.Set(msg)
+			if a.sh.toasts != nil {
+				a.sh.toasts.Push(kit.ToastItem{Title: msg, Tone: kit.ToastInfo})
+			}
+			a.sh.syncBotChatHomeSummaries()
+			a.sh.syncBotHomeOpenIndicators()
 			a.sh.bumpBots()
 		})
 		return nil
@@ -443,6 +558,7 @@ func (a *shellDaemonBotActions) decideSkillProposal(botID, proposalID, method st
 			return err
 		}
 		a.refreshBotsAndDetails(ctx, client, botID)
+		a.refreshChiefIfOpen(ctx, client)
 		return nil
 	})
 }
@@ -470,11 +586,47 @@ func (a *shellDaemonBotActions) resolveApprovalNeed(botID, approvalID, decision 
 			return err
 		}
 		a.refreshBotsAndDetails(ctx, client, botID)
-		if mod := a.sh.wb.ade.BotsModule(); mod != nil && mod.State.ChiefOfStaffOpen.Peek() {
-			a.refreshChiefOfStaffWithClient(ctx, client)
-		}
+		a.refreshChiefIfOpen(ctx, client)
 		return nil
 	})
+}
+
+func (a *shellDaemonBotActions) LoadWorkItemDetail(botID, itemID string) {
+	cleanItem := strings.TrimSpace(itemID)
+	if cleanItem == "" {
+		return
+	}
+	a.runDaemonAction("", func(ctx context.Context, client *ipc.Client) error {
+		return a.fetchAndMergeWorkItemDetail(ctx, client, botID, cleanItem)
+	})
+}
+
+func (a *shellDaemonBotActions) fetchAndMergeWorkItemDetail(
+	ctx context.Context,
+	client *ipc.Client,
+	botID, itemID string,
+) error {
+	var shown rpcv1.BotItemShowResult
+	if err := client.Call(ctx, rpcv1.MethodBotItemShow, rpcv1.BotItemShowParams{ItemUID: itemID}, &shown); err != nil {
+		return err
+	}
+	view := workItemViewFromShow(shown, botID)
+	a.postBotsUI(nil, func(mod *botsui.Module) {
+		cur := append([]botsui.WorkItemView(nil), mod.State.WorkItems.Peek()...)
+		replaced := false
+		for i := range cur {
+			if cur[i].ID == view.ID {
+				cur[i] = view
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			cur = append(cur, view)
+		}
+		mod.State.WorkItems.Set(cur)
+	})
+	return nil
 }
 
 func (a *shellDaemonBotActions) ReplyWorkItem(botID, itemID, answer string) {
@@ -490,6 +642,8 @@ func (a *shellDaemonBotActions) ReplyWorkItem(botID, itemID, answer string) {
 			return err
 		}
 		a.refreshBotsAndDetails(ctx, client, botID)
+		_ = a.fetchAndMergeWorkItemDetail(ctx, client, botID, itemID)
+		a.refreshChiefIfOpen(ctx, client)
 		return nil
 	})
 }
@@ -512,6 +666,503 @@ func (a *shellDaemonBotActions) SnoozeWorkItem(botID, itemID, duration string) {
 			return err
 		}
 		a.refreshBotsAndDetails(ctx, client, botID)
+		_ = a.fetchAndMergeWorkItemDetail(ctx, client, botID, itemID)
+		a.refreshChiefIfOpen(ctx, client)
+		return nil
+	})
+}
+
+func (a *shellDaemonBotActions) UpdateWorkItemStatus(botID, itemID, status string, unsnooze bool) {
+	cleanItem := strings.TrimSpace(itemID)
+	if cleanItem == "" {
+		return
+	}
+	a.runDaemonAction(a.sh.T(i18n.KeyShellSaveFailed), func(ctx context.Context, client *ipc.Client) error {
+		var shown rpcv1.BotItemShowResult
+		_ = client.Call(ctx, rpcv1.MethodBotItemShow, rpcv1.BotItemShowParams{ItemUID: cleanItem}, &shown)
+		actor := rpcv1.BotActor{Kind: "owner", ID: "owner"}
+		switch strings.ToLower(strings.TrimSpace(status)) {
+		case "done":
+			if err := client.Call(ctx, rpcv1.MethodBotItemDone, map[string]any{
+				"item_uid":         cleanItem,
+				"expected_version": shown.Item.Version,
+				"force":            true,
+				"actor":            actor,
+			}, nil); err != nil {
+				return err
+			}
+		case "cancelled", "canceled":
+			if err := client.Call(ctx, rpcv1.MethodBotItemCancel, map[string]any{
+				"item_uid":         cleanItem,
+				"expected_version": shown.Item.Version,
+				"reason":           "Cancelled by owner",
+				"force":            true,
+				"actor":            actor,
+			}, nil); err != nil {
+				return err
+			}
+		default:
+			payload := map[string]any{
+				"item_uid":         cleanItem,
+				"expected_version": shown.Item.Version,
+				"clear_snooze":     unsnooze,
+				"actor":            actor,
+			}
+			if strings.TrimSpace(status) != "" {
+				payload["status"] = strings.TrimSpace(status)
+			}
+			if err := client.Call(ctx, rpcv1.MethodBotItemSet, payload, nil); err != nil {
+				return err
+			}
+		}
+		a.refreshBotsAndDetails(ctx, client, botID)
+		_ = a.fetchAndMergeWorkItemDetail(ctx, client, botID, cleanItem)
+		a.refreshChiefIfOpen(ctx, client)
+		return nil
+	})
+}
+
+func (a *shellDaemonBotActions) StartUpNext(botID, suggestionID string) {
+	cleanBot := strings.TrimSpace(botID)
+	cleanSug := strings.TrimSpace(suggestionID)
+	if cleanBot == "" || cleanSug == "" {
+		return
+	}
+	a.runDaemonAction(a.sh.T(i18n.KeyShellSaveFailed), func(ctx context.Context, client *ipc.Client) error {
+		var res rpcv1.BotSuggestStartResult
+		if err := client.Call(ctx, rpcv1.MethodBotSuggestStart, rpcv1.BotSuggestIDParams{
+			BotID:        cleanBot,
+			SuggestionID: cleanSug,
+		}, &res); err != nil {
+			return err
+		}
+		a.refreshBotsAndDetails(ctx, client, cleanBot)
+		if res.Session.ChatID != "" {
+			a.postBotsUI(nil, func(_ *botsui.Module) {
+				a.sh.OpenBotChatTab(cleanBot, res.Session.ChatID, res.Session.Title, true)
+			})
+		}
+		return nil
+	})
+}
+
+func (a *shellDaemonBotActions) DismissUpNext(botID, suggestionID string) {
+	cleanBot := strings.TrimSpace(botID)
+	cleanSug := strings.TrimSpace(suggestionID)
+	if cleanBot == "" || cleanSug == "" {
+		return
+	}
+	a.runDaemonAction(a.sh.T(i18n.KeyShellSaveFailed), func(ctx context.Context, client *ipc.Client) error {
+		if err := client.Call(ctx, rpcv1.MethodBotSuggestDismiss, rpcv1.BotSuggestIDParams{
+			BotID:        cleanBot,
+			SuggestionID: cleanSug,
+		}, nil); err != nil {
+			return err
+		}
+		a.refreshBotsAndDetails(ctx, client, cleanBot)
+		return nil
+	})
+}
+
+func (a *shellDaemonBotActions) TriggerLookNow(botID string) {
+	cleanID := strings.TrimSpace(botID)
+	if cleanID == "" {
+		return
+	}
+	a.postBotsUI(nil, func(mod *botsui.Module) {
+		mod.State.LookAroundRunning.Set(true)
+	})
+	a.runDaemonAction(a.sh.T(i18n.KeyShellLookAroundFailed), func(ctx context.Context, client *ipc.Client) error {
+		defer a.postBotsUI(nil, func(mod *botsui.Module) {
+			mod.State.LookAroundRunning.Set(false)
+		})
+		var res rpcv1.BotLookAroundRunResult
+		if err := client.Call(
+			ctx, rpcv1.MethodBotLookNow, rpcv1.BotLookAroundRunParams{BotID: cleanID}, &res,
+		); err != nil {
+			return err
+		}
+		a.refreshBotsAndDetails(ctx, client, cleanID)
+		a.notifyBot(a.formatLookAroundNotice(res), kit.ToastInfo)
+		return nil
+	})
+}
+
+func (a *shellDaemonBotActions) UpsertSchedule(req botsui.ScheduleUpsertRequest) {
+	cleanBot := strings.TrimSpace(req.BotID)
+	if cleanBot == "" {
+		return
+	}
+	trigID := strings.TrimSpace(req.TriggerID)
+	if trigID == "" {
+		trigID = fmt.Sprintf("sched-%s-%d", slugifyRaw(req.Name), time.Now().Unix()%100000)
+	}
+	a.runDaemonAction(a.sh.T(i18n.KeyShellSaveFailed), func(ctx context.Context, client *ipc.Client) error {
+		if err := client.Call(ctx, rpcv1.MethodBotScheduleSet, rpcv1.BotScheduleSetParams{
+			TriggerID:      trigID,
+			BotID:          cleanBot,
+			Name:           strings.TrimSpace(req.Name),
+			Schedule:       strings.TrimSpace(req.Schedule),
+			Prompt:         strings.TrimSpace(req.Prompt),
+			Enabled:        req.Enabled,
+			OptInConfirmed: true,
+			ConfirmedBy:    "owner",
+		}, nil); err != nil {
+			return err
+		}
+		a.refreshBotsAndDetails(ctx, client, cleanBot)
+		a.notifyBot(a.sh.T(i18n.KeyBotsScheduleSaved), kit.ToastSuccess)
+		return nil
+	})
+}
+
+func (a *shellDaemonBotActions) ToggleSchedule(botID, triggerID string, enabled bool) {
+	cleanBot := strings.TrimSpace(botID)
+	cleanTrig := strings.TrimSpace(triggerID)
+	if cleanBot == "" || cleanTrig == "" {
+		return
+	}
+	a.runDaemonAction(a.sh.T(i18n.KeyShellSaveFailed), func(ctx context.Context, client *ipc.Client) error {
+		var list rpcv1.BotScheduleListResult
+		_ = client.Call(ctx, rpcv1.MethodBotScheduleList, rpcv1.BotScheduleListParams{BotID: cleanBot}, &list)
+		params := rpcv1.BotScheduleSetParams{
+			TriggerID:      cleanTrig,
+			BotID:          cleanBot,
+			Enabled:        enabled,
+			OptInConfirmed: true,
+			ConfirmedBy:    "owner",
+		}
+		for _, sc := range list.Schedules {
+			if sc.TriggerID == cleanTrig {
+				params.Name = sc.Name
+				params.Schedule = sc.Schedule
+				params.Prompt = sc.Prompt
+				break
+			}
+		}
+		if err := client.Call(ctx, rpcv1.MethodBotScheduleSet, params, nil); err != nil {
+			return err
+		}
+		a.refreshBotsAndDetails(ctx, client, cleanBot)
+		return nil
+	})
+}
+
+func (a *shellDaemonBotActions) DeleteSchedule(botID, triggerID string) {
+	cleanBot := strings.TrimSpace(botID)
+	cleanTrig := strings.TrimSpace(triggerID)
+	if cleanBot == "" || cleanTrig == "" {
+		return
+	}
+	a.runDaemonAction(a.sh.T(i18n.KeyShellDeleteFailed), func(ctx context.Context, client *ipc.Client) error {
+		if err := client.Call(ctx, rpcv1.MethodBotScheduleSet, rpcv1.BotScheduleSetParams{
+			TriggerID: cleanTrig,
+			BotID:     cleanBot,
+			Remove:    true,
+		}, nil); err != nil {
+			return err
+		}
+		a.refreshBotsAndDetails(ctx, client, cleanBot)
+		return nil
+	})
+}
+
+func (a *shellDaemonBotActions) RunAutomationNow(botID, automationID string) {
+	cleanBot := strings.TrimSpace(botID)
+	cleanTrig := strings.TrimSpace(automationID)
+	if cleanTrig == "" {
+		return
+	}
+	a.runDaemonAction(a.sh.T(i18n.KeyShellSaveFailed), func(ctx context.Context, client *ipc.Client) error {
+		var res rpcv1.BotScheduleRunResult
+		if err := client.Call(ctx, rpcv1.MethodBotScheduleRun, rpcv1.BotScheduleRunParams{
+			TriggerID: cleanTrig,
+		}, &res); err != nil {
+			return err
+		}
+		targetBot := firstNonEmptyString(res.BotID, cleanBot)
+		a.refreshBotsAndDetails(ctx, client, targetBot)
+		if res.ChatID != "" && targetBot != "" {
+			a.postBotsUI(nil, func(_ *botsui.Module) {
+				a.sh.OpenBotChatTab(targetBot, res.ChatID, "", true)
+			})
+		}
+		a.notifyBot(a.sh.T(i18n.KeyBotsScheduleRunStarted), kit.ToastSuccess)
+		return nil
+	})
+}
+
+func (a *shellDaemonBotActions) OpenScheduleRun(botID, sessionID string) {
+	cleanSess := strings.TrimSpace(sessionID)
+	if cleanSess == "" {
+		return
+	}
+	if bID, cID, ok := a.sh.botForSessionID(cleanSess); ok {
+		a.sh.OpenBotChatTab(bID, cID, "", true)
+		return
+	}
+	if cleanBot := strings.TrimSpace(botID); cleanBot != "" {
+		chatID := strings.TrimPrefix(cleanSess, "bot-"+cleanBot+"-")
+		a.sh.OpenBotChatTab(cleanBot, chatID, "", true)
+	}
+}
+
+func (a *shellDaemonBotActions) UndoMemoryEntry(botID, entryID string) {
+	cleanBot := strings.TrimSpace(botID)
+	cleanID := strings.TrimSpace(entryID)
+	if cleanBot == "" || cleanID == "" {
+		return
+	}
+	a.runDaemonAction(a.sh.T(i18n.KeyShellSaveFailed), func(ctx context.Context, client *ipc.Client) error {
+		if err := client.Call(ctx, rpcv1.MethodBotMemoryUndo, rpcv1.BotMemoryUndoParams{
+			BotID:     cleanBot,
+			HistoryID: cleanID,
+		}, nil); err != nil {
+			return err
+		}
+		a.refreshBotsAndDetails(ctx, client, cleanBot)
+		a.notifyBot(a.sh.T(i18n.KeyBotsMemoryUndone), kit.ToastSuccess)
+		return nil
+	})
+}
+
+func (a *shellDaemonBotActions) UpsertTool(req botsui.UpsertToolRequest) {
+	cleanBot := strings.TrimSpace(req.BotID)
+	if cleanBot == "" || strings.TrimSpace(req.Name) == "" {
+		return
+	}
+	a.runDaemonAction(a.sh.T(i18n.KeyShellSaveFailed), func(ctx context.Context, client *ipc.Client) error {
+		if err := client.Call(ctx, rpcv1.MethodBotToolsUpsert, rpcv1.BotToolUpsertParams{
+			BotID:      cleanBot,
+			Name:       strings.TrimSpace(req.Name),
+			Kind:       strings.TrimSpace(req.Kind),
+			URL:        strings.TrimSpace(req.URL),
+			Command:    strings.TrimSpace(req.Command),
+			Args:       append([]string(nil), req.Args...),
+			AuthMode:   strings.TrimSpace(req.AuthMode),
+			AuthHeader: strings.TrimSpace(req.AuthHeader),
+			APIKey:     strings.TrimSpace(req.APIKey),
+		}, nil); err != nil {
+			return err
+		}
+		a.refreshBotsAndDetails(ctx, client, cleanBot)
+		a.notifyBot(a.sh.T(i18n.KeyBotsToolSaved), kit.ToastSuccess)
+		return nil
+	})
+}
+
+func (a *shellDaemonBotActions) ConnectToolOAuth(botID, toolID string) {
+	cleanBot := strings.TrimSpace(botID)
+	cleanTool := strings.TrimSpace(toolID)
+	if cleanBot == "" || cleanTool == "" {
+		return
+	}
+	a.runDaemonAction(a.sh.T(i18n.KeyShellSaveFailed), func(ctx context.Context, client *ipc.Client) error {
+		var res rpcv1.BotToolOAuthStartResult
+		if err := client.Call(ctx, rpcv1.MethodBotToolsOAuthStart, rpcv1.BotToolOAuthStartParams{
+			BotID: cleanBot,
+			Name:  cleanTool,
+		}, &res); err != nil {
+			return err
+		}
+		if res.AuthURL != "" {
+			a.sh.openExternalSafeURL(res.AuthURL)
+		}
+		a.notifyBot(a.sh.T(i18n.KeyBotsOpenBrowserOAuth), kit.ToastInfo)
+		go func() {
+			for _, delay := range []time.Duration{4 * time.Second, 12 * time.Second} {
+				time.Sleep(delay)
+				rctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+				if c, err := a.sh.wb.ade.EnsureDaemonRunning(rctx, nil); err == nil {
+					a.refreshBotsAndDetails(rctx, c, cleanBot)
+				}
+				cancel()
+			}
+		}()
+		return nil
+	})
+}
+
+func (a *shellDaemonBotActions) RemoveTool(botID, toolID string) {
+	cleanBot := strings.TrimSpace(botID)
+	cleanTool := strings.TrimSpace(toolID)
+	if cleanBot == "" || cleanTool == "" {
+		return
+	}
+	a.runDaemonAction(a.sh.T(i18n.KeyShellDeleteFailed), func(ctx context.Context, client *ipc.Client) error {
+		if err := client.Call(ctx, rpcv1.MethodBotToolsDelete, rpcv1.BotToolDeleteParams{
+			BotID: cleanBot,
+			Name:  cleanTool,
+		}, nil); err != nil {
+			return err
+		}
+		a.refreshBotsAndDetails(ctx, client, cleanBot)
+		a.notifyBot(a.sh.T(i18n.KeyBotsToolRemoved), kit.ToastInfo)
+		return nil
+	})
+}
+
+func (a *shellDaemonBotActions) RequestBotModels(agent string) {
+	if !a.ready() {
+		return
+	}
+	cleanAgent := strings.ToLower(strings.TrimSpace(agent))
+	if cleanAgent == "" {
+		cleanAgent = "codex"
+	}
+	a.postBotsUI(nil, func(mod *botsui.Module) {
+		if mod.State.ModelsAgent.Peek() != cleanAgent {
+			mod.State.Models.Set(nil)
+		}
+		mod.State.ModelsAgent.Set(cleanAgent)
+		mod.State.ModelsLoading.Set(true)
+	})
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		client, err := a.sh.wb.ade.EnsureDaemonRunning(ctx, nil)
+		if err != nil {
+			a.postBotsUI(nil, func(mod *botsui.Module) {
+				if mod.State.ModelsAgent.Peek() == cleanAgent {
+					mod.State.ModelsLoading.Set(false)
+				}
+			})
+			return
+		}
+		var entry catalog.Entry
+		callErr := client.Call(ctx, rpcv1.MethodChatModelsList, map[string]any{
+			"scope_key":  cleanAgent,
+			"agent_kind": cleanAgent,
+		}, &entry)
+		a.postBotsUI(nil, func(mod *botsui.Module) {
+			if mod.State.ModelsAgent.Peek() != cleanAgent {
+				return
+			}
+			mod.State.ModelsLoading.Set(false)
+			if callErr != nil {
+				return
+			}
+			opts := make([]botsui.BotModelOption, 0, len(entry.Models))
+			for _, m := range entry.Models {
+				if strings.TrimSpace(m.ID) == "" {
+					continue
+				}
+				lbl := firstNonEmptyString(m.DisplayName, m.ID)
+				opts = append(opts, botsui.BotModelOption{
+					ID:      m.ID,
+					Label:   lbl,
+					Efforts: append([]string(nil), m.Efforts...),
+				})
+			}
+			mod.State.Models.Set(opts)
+		})
+	}()
+}
+
+func (a *shellDaemonBotActions) RefreshImportSources(customPath string) {
+	if !a.ready() {
+		return
+	}
+	cleanPath := strings.TrimSpace(customPath)
+	a.runDaemonAction("", func(ctx context.Context, client *ipc.Client) error {
+		var detectRes rpcv1.BotImportDetectResult
+		_ = client.Call(ctx, rpcv1.MethodBotImportDetect, rpcv1.BotImportDetectParams{}, &detectRes)
+		sources := make([]botsui.ImportSourceOption, 0, len(detectRes.Sources))
+		for _, src := range detectRes.Sources {
+			sources = append(sources, botsui.ImportSourceOption{
+				App:     src.App,
+				Label:   firstNonEmptyString(src.Label, src.App),
+				RootDir: src.RootDir,
+			})
+		}
+		var planParams rpcv1.BotImportPlanParams
+		if cleanPath != "" {
+			app, root := parseImportSource(cleanPath, nil)
+			planParams = rpcv1.BotImportPlanParams{App: app, RootDir: root}
+		} else if len(detectRes.Sources) > 0 {
+			src := detectRes.Sources[0]
+			planParams = rpcv1.BotImportPlanParams{App: src.App, Label: src.Label, RootDir: src.RootDir}
+		}
+		var summary *botsui.ImportPlanSummary
+		if planParams.RootDir != "" {
+			var planRes rpcv1.BotImportPlanResult
+			if err := client.Call(ctx, rpcv1.MethodBotImportPlan, planParams, &planRes); err == nil {
+				summary = &botsui.ImportPlanSummary{
+					SourceKind:     firstNonEmptyString(planRes.SourceKind, planParams.App),
+					SourcePath:     firstNonEmptyString(planRes.RootDir, planParams.RootDir),
+					ProposedName:   firstNonEmptyString(planRes.ProposedName, planParams.Label, filepath.Base(planParams.RootDir)),
+					SkillsCount:    planRes.SkillsCount,
+					SchedulesCount: planRes.SchedulesCount,
+					RefusedSecrets: append([]string(nil), planRes.RefusedSecrets...),
+				}
+			}
+		}
+		a.postBotsUI(nil, func(mod *botsui.Module) {
+			mod.State.ImportSources.Set(sources)
+			mod.State.ImportPlan.Set(summary)
+			a.sh.bumpBots()
+		})
+		return nil
+	})
+}
+
+func (a *shellDaemonBotActions) BrowseFolder(title string, onPicked func(path string)) {
+	if a.sh == nil || onPicked == nil {
+		return
+	}
+	win := a.sh.win
+	defaultDir := a.sh.activeWorkspaceRoot()
+	dlgTitle := firstNonEmptyString(title, a.sh.T(i18n.KeyShellSelectProjectFolder))
+	go func() {
+		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+			Parent:      win,
+			Title:       dlgTitle,
+			DefaultPath: defaultDir,
+			Directory:   true,
+		})
+		if err != nil || len(paths) == 0 {
+			return
+		}
+		picked := strings.TrimSpace(paths[0])
+		if picked == "" {
+			return
+		}
+		a.sh.postUI(func() {
+			onPicked(picked)
+		})
+	}()
+}
+
+func (a *shellDaemonBotActions) OpenNeed(row botsui.NeedRow) {
+	if !a.ready() {
+		return
+	}
+	if row.BotID != "" {
+		a.runDaemonAction("", func(ctx context.Context, client *ipc.Client) error {
+			a.refreshBotsAndDetails(ctx, client, row.BotID)
+			if row.ItemID != "" {
+				_ = a.fetchAndMergeWorkItemDetail(ctx, client, row.BotID, row.ItemID)
+				a.postBotsUI(nil, func(mod *botsui.Module) {
+					mod.State.ActiveItemID.Set(row.ItemID)
+				})
+			}
+			return nil
+		})
+	}
+}
+
+func (a *shellDaemonBotActions) OpenDigestEntry(entry botsui.DigestEntry) {
+	if !a.ready() || strings.TrimSpace(entry.BotID) == "" {
+		return
+	}
+	a.runDaemonAction("", func(ctx context.Context, client *ipc.Client) error {
+		a.refreshBotsAndDetails(ctx, client, entry.BotID)
+		if entry.ItemID != "" {
+			_ = a.fetchAndMergeWorkItemDetail(ctx, client, entry.BotID, entry.ItemID)
+			a.postBotsUI(nil, func(mod *botsui.Module) {
+				mod.State.ActiveItemID.Set(entry.ItemID)
+			})
+		}
 		return nil
 	})
 }
@@ -537,24 +1188,6 @@ func parseSnoozeDuration(raw string) time.Duration {
 	return time.Hour
 }
 
-func (a *shellDaemonBotActions) TriggerLookNow(botID string) {
-	cleanID := strings.TrimSpace(botID)
-	if cleanID == "" {
-		return
-	}
-	a.runDaemonAction(a.sh.T(i18n.KeyShellLookAroundFailed), func(ctx context.Context, client *ipc.Client) error {
-		var res rpcv1.BotLookAroundRunResult
-		if err := client.Call(
-			ctx, rpcv1.MethodBotLookNow, rpcv1.BotLookAroundRunParams{BotID: cleanID}, &res,
-		); err != nil {
-			return err
-		}
-		a.refreshBotsAndDetails(ctx, client, cleanID)
-		a.setBotNotice(a.formatLookAroundNotice(res))
-		return nil
-	})
-}
-
 func (a *shellDaemonBotActions) formatLookAroundNotice(res rpcv1.BotLookAroundRunResult) string {
 	status := strings.TrimSpace(res.Status)
 	detail := strings.TrimSpace(res.Summary)
@@ -564,6 +1197,8 @@ func (a *shellDaemonBotActions) formatLookAroundNotice(res rpcv1.BotLookAroundRu
 	switch {
 	case detail != "":
 		return detail
+	case res.SuggestionsAdded > 0:
+		return a.sh.Tf(i18n.KeyBotsLookAroundFoundN, res.SuggestionsAdded)
 	case strings.EqualFold(status, "ok"), res.Quiet, status == "":
 		return a.sh.T(i18n.KeyShellWorkspaceScanCompleteNothingNew)
 	default:
@@ -628,38 +1263,46 @@ func (a *shellDaemonBotActions) maybeHydrateFromDisk() {
 }
 
 func (a *shellDaemonBotActions) hydrateImportPlan(ctx context.Context, client *ipc.Client, mod *botsui.Module) {
-	if client == nil || mod == nil || mod.State == nil || mod.State.ImportPlan.Peek() != nil {
+	if client == nil || mod == nil || mod.State == nil {
 		return
 	}
 	var detectRes rpcv1.BotImportDetectResult
 	if err := client.Call(ctx, rpcv1.MethodBotImportDetect, rpcv1.BotImportDetectParams{}, &detectRes); err != nil {
 		return
 	}
-	if len(detectRes.Sources) == 0 {
-		return
+	sources := make([]botsui.ImportSourceOption, 0, len(detectRes.Sources))
+	for _, src := range detectRes.Sources {
+		sources = append(sources, botsui.ImportSourceOption{
+			App:     src.App,
+			Label:   firstNonEmptyString(src.Label, src.App),
+			RootDir: src.RootDir,
+		})
 	}
-	src := detectRes.Sources[0]
-	var planRes rpcv1.BotImportPlanResult
-	if err := client.Call(ctx, rpcv1.MethodBotImportPlan, rpcv1.BotImportPlanParams{
-		App:     src.App,
-		Label:   src.Label,
-		RootDir: src.RootDir,
-	}, &planRes); err != nil {
-		return
-	}
-	summary := &botsui.ImportPlanSummary{
-		SourceKind:     firstNonEmptyString(planRes.SourceKind, src.App),
-		SourcePath:     firstNonEmptyString(planRes.RootDir, src.RootDir),
-		ProposedName:   firstNonEmptyString(planRes.ProposedName, src.Label),
-		SkillsCount:    planRes.SkillsCount,
-		SchedulesCount: planRes.SchedulesCount,
-		RefusedSecrets: append([]string(nil), planRes.RefusedSecrets...),
+	var summary *botsui.ImportPlanSummary
+	if len(detectRes.Sources) > 0 && mod.State.ImportPlan.Peek() == nil {
+		src := detectRes.Sources[0]
+		var planRes rpcv1.BotImportPlanResult
+		if err := client.Call(ctx, rpcv1.MethodBotImportPlan, rpcv1.BotImportPlanParams{
+			App:     src.App,
+			Label:   src.Label,
+			RootDir: src.RootDir,
+		}, &planRes); err == nil {
+			summary = &botsui.ImportPlanSummary{
+				SourceKind:     firstNonEmptyString(planRes.SourceKind, src.App),
+				SourcePath:     firstNonEmptyString(planRes.RootDir, src.RootDir),
+				ProposedName:   firstNonEmptyString(planRes.ProposedName, src.Label),
+				SkillsCount:    planRes.SkillsCount,
+				SchedulesCount: planRes.SchedulesCount,
+				RefusedSecrets: append([]string(nil), planRes.RefusedSecrets...),
+			}
+		}
 	}
 	a.postBotsUI(mod, func(mod *botsui.Module) {
-		if mod.State.ImportPlan.Peek() == nil {
+		mod.State.ImportSources.Set(sources)
+		if summary != nil && mod.State.ImportPlan.Peek() == nil {
 			mod.State.ImportPlan.Set(summary)
-			a.sh.bumpBots()
 		}
+		a.sh.bumpBots()
 	})
 }
 
@@ -690,6 +1333,89 @@ func (a *shellDaemonBotActions) fetchBotDetails(ctx context.Context, client *ipc
 			out.upcoming = append(out.upcoming, upcomingAutomationFromRecord(sc))
 		}
 	}
+	var suggestRes rpcv1.BotSuggestListResult
+	if err := client.Call(
+		ctx, rpcv1.MethodBotSuggestList,
+		rpcv1.BotSuggestListParams{BotID: cleanBotID}, &suggestRes,
+	); err == nil {
+		out.hasUpNext = true
+		for _, sg := range suggestRes.Suggestions {
+			if sg.Status != "" && sg.Status != "open" {
+				continue
+			}
+			out.upNext = append(out.upNext, botsui.UpNextSuggestion{
+				ID:      sg.ID,
+				BotID:   cleanBotID,
+				Title:   sg.Title,
+				Summary: sg.Why,
+				Ask:     sg.Ask,
+				Source:  sg.Source,
+			})
+		}
+	}
+	var toolsRes rpcv1.BotToolsListResult
+	if err := client.Call(
+		ctx, rpcv1.MethodBotToolsList,
+		rpcv1.BotToolsListParams{BotID: cleanBotID}, &toolsRes,
+	); err == nil {
+		out.hasTools = true
+		for _, tl := range toolsRes.Tools {
+			out.tools = append(out.tools, botsui.BotToolEntry{
+				ID:          tl.Name,
+				Name:        tl.Name,
+				Kind:        tl.Kind,
+				URL:         tl.URL,
+				Command:     tl.Command,
+				Args:        append([]string(nil), tl.Args...),
+				AuthKind:    tl.AuthMode,
+				AuthHeader:  tl.AuthHeader,
+				Connected:   tl.Connected,
+				NeedsSignIn: tl.NeedsSignIn,
+				Problem:     tl.Problem,
+			})
+		}
+	}
+	var skillsRes rpcv1.BotSkillsListResult
+	if err := client.Call(
+		ctx, rpcv1.MethodBotSkillsList,
+		rpcv1.BotSkillsListParams{BotID: cleanBotID}, &skillsRes,
+	); err == nil {
+		out.hasSkills = true
+		for _, sk := range skillsRes.Own {
+			out.ownSkills = append(out.ownSkills, botsui.BotSkillEntry{
+				Name:        sk.Name,
+				Description: sk.Description,
+				Enabled:     sk.Enabled,
+			})
+		}
+		for _, sk := range skillsRes.Linked {
+			out.linkedSkills = append(out.linkedSkills, botsui.BotSkillEntry{
+				Name:        sk.Name,
+				Description: sk.Description,
+				Linked:      true,
+				Enabled:     sk.Enabled,
+			})
+		}
+	}
+	var memRes rpcv1.BotMemoryListResult
+	if err := client.Call(
+		ctx, rpcv1.MethodBotMemoryList,
+		rpcv1.BotMemoryListParams{BotID: cleanBotID}, &memRes,
+	); err == nil {
+		out.hasMemory = true
+		out.memoryText = memRes.MemoryText
+		out.memoryTopics = memRes.TopicsCount
+		for _, mh := range memRes.History {
+			out.memoryHistory = append(out.memoryHistory, botsui.MemoryHistoryEntry{
+				ID:         mh.ID,
+				Version:    int(mh.Version),
+				AuthorKind: mh.AuthorKind,
+				Summary:    mh.Summary,
+				CreatedAt:  mh.CreatedAt,
+				CanUndo:    mh.Undoable,
+			})
+		}
+	}
 	pendingApprovals := a.fetchPendingApprovals(ctx, client)
 
 	out.itemsView = make([]botsui.WorkItemView, 0, len(itemListRes.Items))
@@ -705,6 +1431,7 @@ func (a *shellDaemonBotActions) fetchBotDetails(ctx context.Context, client *ipc
 			ID:           it.UID,
 			BotID:        it.BotID,
 			Number:       it.Number,
+			Version:      it.Version,
 			Title:        it.Title,
 			Status:       it.Status,
 			Urgency:      it.Urgency,
@@ -729,6 +1456,19 @@ func (a *shellDaemonBotActions) fetchBotDetails(ctx context.Context, client *ipc
 		})
 	}
 	return out
+}
+
+func (a *shellDaemonBotActions) applyBotDetailsLocked(mod *botsui.Module, details daemonBotDetails) {
+	mod.State.Settings.Set(buildBotSettingsData(details.rec, details))
+	mod.State.SettingsLoading.Set(false)
+	mod.State.WorkItems.Set(details.itemsView)
+	mod.State.NeedsYou.Set(details.needs)
+	if details.hasUpNext {
+		mod.State.UpNext.Set(details.upNext)
+	}
+	if details.hasSchedules {
+		mod.State.Upcoming.Set(details.upcoming)
+	}
 }
 
 func (a *shellDaemonBotActions) fetchPendingApprovals(ctx context.Context, client *ipc.Client) []rpcv1.PendingApproval {
@@ -766,6 +1506,77 @@ func (a *shellDaemonBotActions) needRowFromApproval(p rpcv1.PendingApproval, bot
 	}
 }
 
+func workItemViewFromShow(shown rpcv1.BotItemShowResult, fallbackBotID string) botsui.WorkItemView {
+	it := shown.Item
+	botID := firstNonEmptyString(it.BotID, fallbackBotID)
+	view := botsui.WorkItemView{
+		ID:           it.UID,
+		BotID:        botID,
+		Number:       it.Number,
+		Version:      it.Version,
+		Title:        it.Title,
+		Status:       it.Status,
+		Urgency:      it.Urgency,
+		Note:         it.Description,
+		SnoozedUntil: it.SnoozedUntil,
+	}
+	for _, lk := range shown.Links {
+		view.Links = append(view.Links, botsui.ItemLinkChip{
+			Kind:   lk.Kind,
+			Label:  firstNonEmptyString(lk.Label, lk.Ref),
+			Target: lk.Ref,
+		})
+	}
+	for _, ev := range shown.Events {
+		summary := summarizeItemEvent(ev)
+		view.Events = append(view.Events, botsui.WorkItemEventView{
+			ID:        ev.ID,
+			Kind:      ev.Kind,
+			ActorKind: firstNonEmptyString(ev.Actor.Kind, ev.Actor.ID),
+			Text:      summary,
+			CreatedAt: ev.CreatedAt,
+		})
+		if strings.EqualFold(ev.Kind, "question") || strings.EqualFold(ev.Kind, "ask") {
+			if q, _ := ev.Data["question"].(string); strings.TrimSpace(q) != "" {
+				ask := botsui.WorkItemAsk{
+					ID:       fmt.Sprintf("ev-%d", ev.ID),
+					Question: strings.TrimSpace(q),
+				}
+				if rawOpts, ok := ev.Data["options"].([]any); ok {
+					for _, ro := range rawOpts {
+						switch v := ro.(type) {
+						case string:
+							if strings.TrimSpace(v) != "" {
+								ask.Options = append(ask.Options, botsui.QuickOption{Label: strings.TrimSpace(v)})
+							}
+						case map[string]any:
+							lbl, _ := v["label"].(string)
+							rec, _ := v["recommended"].(bool)
+							if strings.TrimSpace(lbl) != "" {
+								ask.Options = append(ask.Options, botsui.QuickOption{
+									Label:       strings.TrimSpace(lbl),
+									Recommended: rec,
+								})
+							}
+						}
+					}
+				}
+				view.Asks = append(view.Asks, ask)
+			}
+		}
+	}
+	return view
+}
+
+func summarizeItemEvent(ev rpcv1.BotItemEvent) string {
+	for _, k := range []string{"text", "comment", "note", "reason", "question", "status", "summary"} {
+		if s, ok := ev.Data[k].(string); ok && strings.TrimSpace(s) != "" {
+			return strings.TrimSpace(s)
+		}
+	}
+	return ev.Kind
+}
+
 func (a *shellDaemonBotActions) refreshBotsAndDetails(ctx context.Context, client *ipc.Client, botID string) {
 	summaries, _ := a.fetchBotSummaries(ctx, client)
 	details := a.fetchBotDetails(ctx, client, botID)
@@ -778,15 +1589,19 @@ func (a *shellDaemonBotActions) refreshBotsAndDetails(ctx context.Context, clien
 			if mod.State.SelectedBotID.Peek() == "" {
 				mod.State.SelectedBotID.Set(details.rec.ID)
 			}
-			mod.State.Settings.Set(buildBotSettingsData(details.rec))
-			mod.State.WorkItems.Set(details.itemsView)
-			mod.State.NeedsYou.Set(details.needs)
-			if details.hasSchedules {
-				mod.State.Upcoming.Set(details.upcoming)
-			}
+			a.applyBotDetailsLocked(mod, details)
+		} else {
+			mod.State.SettingsLoading.Set(false)
 		}
+		a.sh.syncBotChatHomeSummaries()
 		a.sh.bumpBots()
 	})
+}
+
+func (a *shellDaemonBotActions) refreshChiefIfOpen(ctx context.Context, client *ipc.Client) {
+	if mod := a.sh.wb.ade.BotsModule(); mod != nil && mod.State.ChiefOfStaffOpen.Peek() {
+		a.refreshChiefOfStaffWithClient(ctx, client)
+	}
 }
 
 func (a *shellDaemonBotActions) refreshChiefOfStaffWithClient(ctx context.Context, client *ipc.Client) {
@@ -816,9 +1631,12 @@ func (a *shellDaemonBotActions) refreshChiefOfStaffWithClient(ctx context.Contex
 		switch it.Status {
 		case "needs-you":
 			digest.Needs = append(digest.Needs, needRowFromItem(it, name))
-			digest.Now = append(digest.Now, entry)
 		case "in-progress":
-			digest.BeingHandled = append(digest.BeingHandled, entry)
+			if strings.EqualFold(it.Urgency, "urgent") || strings.EqualFold(it.Urgency, "now") {
+				digest.Now = append(digest.Now, entry)
+			} else {
+				digest.BeingHandled = append(digest.BeingHandled, entry)
+			}
 		case "waiting":
 			digest.Today = append(digest.Today, entry)
 		case "done":
@@ -830,7 +1648,11 @@ func (a *shellDaemonBotActions) refreshChiefOfStaffWithClient(ctx context.Contex
 		mergeChiefDigestResult(&digest, chiefRes, botNames)
 	}
 	a.postBotsUI(nil, func(mod *botsui.Module) {
+		if summaries != nil {
+			mod.State.Bots.Set(summaries)
+		}
 		mod.State.ChiefOfStaff.Set(digest)
+		a.sh.syncBotChatHomeSummaries()
 		a.sh.bumpBots()
 	})
 }
@@ -846,13 +1668,16 @@ func upcomingAutomationFromRecord(sc rpcv1.BotScheduleRecord) botsui.UpcomingAut
 		}
 	}
 	return botsui.UpcomingAutomation{
-		ID:          sc.TriggerID,
-		BotID:       sc.BotID,
-		Name:        name,
-		Schedule:    sc.Schedule,
-		NextRunHint: hint,
-		Paused:      !sc.Enabled || sc.AutoDisabled,
-		Kind:        "schedule",
+		ID:            sc.TriggerID,
+		BotID:         sc.BotID,
+		Name:          name,
+		Schedule:      sc.Schedule,
+		Prompt:        sc.Prompt,
+		NextRunHint:   hint,
+		LastRunAt:     sc.LastRunAt,
+		LastSessionID: sc.LastSessionID,
+		Paused:        !sc.Enabled || sc.AutoDisabled,
+		Kind:          "schedule",
 	}
 }
 
@@ -884,7 +1709,8 @@ func mergeChiefDigestResult(
 		kind := botsui.NeedItem
 		isApproval := false
 		keyPrefix := "chief:"
-		switch strings.ToLower(strings.TrimSpace(ny.Kind)) {
+		normKind := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(ny.Kind)), "_", "-")
+		switch normKind {
 		case "approval":
 			kind = botsui.NeedApproval
 			isApproval = true
@@ -922,7 +1748,10 @@ func mergeChiefDigestResult(
 		}
 	}
 
-	seenHighlights := make(map[string]bool, len(digest.Now)+len(digest.Today)+len(digest.BeingHandled)+len(digest.Done))
+	seenHighlights := make(map[string]bool, len(digest.Now)+len(digest.Today)+len(digest.BeingHandled)+len(digest.Done)+len(digest.Needs))
+	for _, n := range digest.Needs {
+		seenHighlights[n.BotID+"\x00"+strings.TrimSpace(n.Title)] = true
+	}
 	recordBucket := func(entries []botsui.DigestEntry) {
 		for _, e := range entries {
 			seenHighlights[e.BotID+"\x00"+strings.TrimSpace(e.Title)] = true
@@ -1061,6 +1890,10 @@ func (a *shellDaemonBotActions) fetchBotSummaries(ctx context.Context, client *i
 	if err != nil {
 		return nil, err
 	}
+	botNames := make(map[string]string, len(bots))
+	for _, b := range bots {
+		botNames[b.ID] = b.Name
+	}
 	var sessRes rpcv1.BotSessionListResult
 	sessionsByBot := make(map[string][]botsui.BotChatNode, len(bots))
 	if err := client.Call(ctx, rpcv1.MethodBotSessionList, rpcv1.BotSessionListParams{}, &sessRes); err == nil {
@@ -1072,16 +1905,41 @@ func (a *shellDaemonBotActions) fetchBotSummaries(ctx context.Context, client *i
 			})
 		}
 	}
+	var grpRes struct {
+		Groups []struct {
+			ID           string   `json:"id"`
+			Name         string   `json:"name"`
+			MemberBotIDs []string `json:"member_bot_ids"`
+		} `json:"groups"`
+	}
+	groupsByBot := make(map[string][]botsui.BotGroupNode)
+	if err := client.Call(ctx, rpcv1.MethodBotGroupList, struct{}{}, &grpRes); err == nil {
+		for _, g := range grpRes.Groups {
+			var members []string
+			for _, id := range g.MemberBotIDs {
+				if nm := botNames[id]; nm != "" {
+					members = append(members, nm)
+				}
+			}
+			node := botsui.BotGroupNode{ID: g.ID, Name: g.Name, MemberNames: members}
+			for _, id := range g.MemberBotIDs {
+				groupsByBot[id] = append(groupsByBot[id], node)
+			}
+		}
+	}
 	out := make([]botsui.BotSummary, 0, len(bots))
 	for _, b := range bots {
-		out = append(out, botSummaryFromRecord(b, sessionsByBot[b.ID]))
+		out = append(out, botSummaryFromRecord(b, sessionsByBot[b.ID], groupsByBot[b.ID]))
 	}
 	return out, nil
 }
 
-func (a *shellDaemonBotActions) setBotNotice(text string) {
+func (a *shellDaemonBotActions) notifyBot(text string, tone kit.ToastTone) {
 	a.postBotsUI(nil, func(mod *botsui.Module) {
 		mod.State.Notice.Set(text)
+		if a.sh.toasts != nil && strings.TrimSpace(text) != "" {
+			a.sh.toasts.Push(kit.ToastItem{Title: text, Tone: tone})
+		}
 	})
 }
 
@@ -1106,7 +1964,7 @@ func appendBotChatSummary(mod *botsui.Module, rec rpcv1.BotSessionRecord) {
 	}
 }
 
-func botSummaryFromRecord(b rpcv1.BotRecord, chats []botsui.BotChatNode) botsui.BotSummary {
+func botSummaryFromRecord(b rpcv1.BotRecord, chats []botsui.BotChatNode, groups []botsui.BotGroupNode) botsui.BotSummary {
 	if len(chats) == 0 {
 		chats = []botsui.BotChatNode{{
 			ID:        "default",
@@ -1115,13 +1973,16 @@ func botSummaryFromRecord(b rpcv1.BotRecord, chats []botsui.BotChatNode) botsui.
 		}}
 	}
 	return botsui.BotSummary{
-		ID:     b.ID,
-		Slug:   b.Slug,
-		Name:   b.Name,
-		Agent:  b.Agent,
-		Model:  b.Model,
-		Paused: b.Paused,
-		Chats:  chats,
+		ID:            b.ID,
+		Slug:          b.Slug,
+		Name:          b.Name,
+		Agent:         b.Agent,
+		Model:         b.Model,
+		Paused:        b.Paused,
+		NeedsYouCount: b.NeedsYouCount,
+		RunningCount:  b.RunningCount,
+		Chats:         chats,
+		Groups:        groups,
 	}
 }
 
@@ -1197,6 +2058,7 @@ func (sh *Shell) refreshBotSummariesWithClient(ctx context.Context, client *ipc.
 	sh.postUI(func() {
 		if m := sh.wb.ade.BotsModule(); m != nil {
 			m.State.Bots.Set(summaries)
+			sh.syncBotChatHomeSummaries()
 			sh.bumpBots()
 		}
 	})
@@ -1212,7 +2074,7 @@ func deriveBotSessionTitleFromPrompt(prompt string) string {
 	return clean
 }
 
-func buildBotSettingsData(b rpcv1.BotRecord) botsui.BotSettingsData {
+func buildBotSettingsData(b rpcv1.BotRecord, details daemonBotDetails) botsui.BotSettingsData {
 	soulText := ""
 	memText := ""
 	if b.Folder != "" {
@@ -1223,14 +2085,19 @@ func buildBotSettingsData(b rpcv1.BotRecord) botsui.BotSettingsData {
 			memText = string(raw)
 		}
 	}
-	return botsui.BotSettingsData{
+	if details.hasMemory && details.memoryText != "" {
+		memText = details.memoryText
+	}
+	out := botsui.BotSettingsData{
 		BotID:                b.ID,
 		Name:                 b.Name,
 		Agent:                b.Agent,
 		Model:                b.Model,
+		Effort:               b.Effort,
 		PermissionMode:       b.PermissionMode,
 		CodexHome:            b.CLIHomeOverrides["codex"],
 		PiAgentDir:           b.CLIHomeOverrides["pi"],
+		ClaudeConfigDir:      b.CLIHomeOverrides["claude"],
 		GeminiDir:            b.CLIHomeOverrides["agy"],
 		AllowWorkerApprovals: b.AllowWorkerApprovals,
 		LookAroundEnabled:    b.LookAroundEnabled,
@@ -1240,6 +2107,18 @@ func buildBotSettingsData(b rpcv1.BotRecord) botsui.BotSettingsData {
 		MemoryText:           memText,
 		Paused:               b.Paused,
 	}
+	if details.hasMemory {
+		out.MemoryTopicsCount = details.memoryTopics
+		out.MemoryHistory = details.memoryHistory
+	}
+	if details.hasTools {
+		out.Tools = details.tools
+	}
+	if details.hasSkills {
+		out.OwnSkills = details.ownSkills
+		out.LinkedSkills = details.linkedSkills
+	}
+	return out
 }
 
 func slugifyRaw(raw string) string {

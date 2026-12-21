@@ -1658,29 +1658,31 @@ func (v viewRenderer) renderADESection(tokens kit.Tokens) {
 	)
 
 	renderDivider(tokens)
-	renderHeading(tokens, v.tr.T(i18n.KeySettingsBotsHeading))
+	renderHeading(tokens, v.T(i18n.KeySettingsBotsHeading))
 	renderToggleRow(
 		tokens,
-		v.tr.T(i18n.KeySettingsBotsEnabled),
-		v.tr.T(i18n.KeySettingsBotsEnabledDesc),
+		v.T(i18n.KeySettingsBotsEnabled),
+		v.T(i18n.KeySettingsBotsEnabledDesc),
 		"Enable Bots plugin",
 		st.BotsEnabled,
 		v.host.ToggleBotsEnabled,
 	)
-	renderToggleRow(
+	renderToggleRowState(
 		tokens,
-		v.tr.T(i18n.KeySettingsBotsKeepDaemonAlive),
-		v.tr.T(i18n.KeySettingsBotsKeepDaemonAliveDesc),
+		v.T(i18n.KeySettingsBotsKeepDaemonAlive),
+		v.T(i18n.KeySettingsBotsKeepDaemonAliveDesc),
 		"Keep background daemon alive",
 		st.BotsKeepDaemonAlive,
+		!st.BotsEnabled,
 		v.host.ToggleBotsKeepDaemonAlive,
 	)
-	renderToggleRow(
+	renderToggleRowState(
 		tokens,
-		v.tr.T(i18n.KeySettingsBotsAutoApproveUI),
-		v.tr.T(i18n.KeySettingsBotsAutoApproveUIDesc),
+		v.T(i18n.KeySettingsBotsAutoApproveUI),
+		v.T(i18n.KeySettingsBotsAutoApproveUIDesc),
 		"Auto-approve Bot UI actions",
 		st.BotsAutoApproveUIActions,
+		!st.BotsEnabled,
 		v.host.ToggleBotsAutoApproveUIActions,
 	)
 

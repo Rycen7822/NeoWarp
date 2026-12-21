@@ -177,10 +177,9 @@ func (sh *Shell) CloseBlankTab(tabID string) bool {
 	next := make([]blankTabEntry, 0, len(entries)-1)
 	next = append(next, entries[:idx]...)
 	next = append(next, entries[idx+1:]...)
-	sh.blankTabs.Set(next)
-
 	wasActive := sh.activeBlankTab.Peek() == tabID
 	removedOrderIdx := sh.removeTabFromOrder(tabID)
+	sh.blankTabs.Set(next)
 	if wasActive {
 		sh.activeBlankTab.Set("")
 		sh.activateAdjacentAfterClose(removedOrderIdx)
@@ -813,7 +812,7 @@ func (sh *Shell) setTabGroupMembership(tabID, targetGroupID string) {
 		}
 		entries := append([]chatTabEntry(nil), sh.chatTabs.Peek()...)
 		entry, idx, ok := findChatTab(entries, tabID)
-		if !ok {
+		if !ok || isBotChatSessionID(entry.SessionID) {
 			return
 		}
 		if cleanGroup == "" {

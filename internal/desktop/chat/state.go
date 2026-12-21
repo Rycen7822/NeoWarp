@@ -779,6 +779,7 @@ type SessionState struct {
 	FontScale      *ui.Signal[int]
 	BotHomeName    *ui.Signal[string]
 	BotHomeSummary *ui.Signal[string]
+	BotHomeOpen    *ui.Signal[bool]
 	EnableOpenUI   bool
 
 	Rows             *ui.Signal[[]*MessageRow]
@@ -825,6 +826,7 @@ type SessionState struct {
 	UnreadAnchorRowID *ui.Signal[string]
 	LandedRowID       *ui.Signal[string]
 	OnForkFromRow     func(rowID string)
+	OnToggleBotHome   func()
 	OnDownloadImage   func(img LightboxImage)
 	OnCopyImage       func(img LightboxImage)
 	OnOpenImageFile   func(path string)
@@ -870,6 +872,7 @@ func NewSessionState(sessionID, title string) *SessionState {
 		FontScale:         ui.NewSignal(DefaultFontScale),
 		BotHomeName:       ui.NewSignal(""),
 		BotHomeSummary:    ui.NewSignal(""),
+		BotHomeOpen:       ui.NewSignal(false),
 		EnableOpenUI:      true,
 		Rows:              ui.NewSignalFunc[[]*MessageRow](nil, nil),
 		Scroll:            ui.NewScrollState(),

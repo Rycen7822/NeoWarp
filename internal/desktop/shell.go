@@ -1070,6 +1070,7 @@ func (sh *Shell) SetMode(mode ViewMode) {
 	if sh.workspace != nil && mode != ModeSplit && mode != ModeTerminal {
 		sh.workspace.DetachActiveTab()
 	}
+	sh.syncBotHomeOpenIndicators()
 }
 
 func (sh *Shell) Inspector() InspectorPane { return sh.inspector.Peek() }
@@ -1382,29 +1383,70 @@ func (sh *Shell) CloseActivePane() error {
 	return sh.closeTerminalPane(tab.ActivePaneID, true)
 }
 
-// CycleTab activates the next (delta > 0) or previous (delta < 0) open tab.
+// CycleTab activates the next (delta > 0) or previous (delta < 0) open tab
+// across Terminal, Chat, Bot Chat, Blank, and Settings tabs in tab-bar order.
 func (sh *Shell) CycleTab(delta int) {
-	if sh.workspace == nil {
+	sh.mu.RLock()
+	order := append([]string(nil), sh.tabOrder...)
+	sh.mu.RUnlock()
+	if sh.workspace != nil {
+		present := make(map[string]bool, len(order))
+		for _, id := range order {
+			present[id] = true
+		}
+		for _, tab := range sh.workspace.Tabs() {
+			if !present[tab.ID] {
+				order = append(order, tab.ID)
+				present[tab.ID] = true
+			}
+		}
+	}
+	if sh.settingsState.Open.Peek() {
+		order = append(order, settingsui.TabID)
+	}
+	if len(order) <= 1 {
 		return
 	}
-	tabs := sh.workspace.Tabs()
-	if len(tabs) <= 1 {
-		return
-	}
-	cur := sh.workspace.ActiveTabID()
+	cur := sh.activeTabIDPeek()
 	idx := 0
-	for i, t := range tabs {
-		if t.ID == cur {
+	for i, id := range order {
+		if id == cur {
 			idx = i
 			break
 		}
 	}
-	next := (idx + delta) % len(tabs)
+	next := (idx + delta) % len(order)
 	if next < 0 {
-		next += len(tabs)
+		next += len(order)
 	}
-	sh.settingsState.Active.Set(false)
-	_ = sh.SelectTab(tabs[next].ID)
+	target := order[next]
+	switch {
+	case target == settingsui.TabID:
+		sh.OpenSettings()
+	case strings.HasPrefix(target, chatTabPrefix):
+		sh.ActivateChatTab(target)
+	case strings.HasPrefix(target, blankTabPrefix):
+		sh.ActivateBlankTab(target)
+	default:
+		sh.settingsState.Active.Set(false)
+		_ = sh.SelectTab(target)
+	}
+}
+
+func (sh *Shell) activeTabIDPeek() string {
+	if sh.SettingsActive() {
+		return settingsui.TabID
+	}
+	if chatID := sh.ActiveChatTabID(); chatID != "" {
+		return chatID
+	}
+	if blankID := sh.ActiveBlankTabID(); blankID != "" {
+		return blankID
+	}
+	if sh.workspace != nil {
+		return sh.workspace.ActiveTabID()
+	}
+	return ""
 }
 
 func (sh *Shell) bumpTabs() {
@@ -2392,9 +2434,14 @@ func (sh *Shell) titleBarTabs() []kit.TabItem {
 	}
 	for _, c := range chatEntries {
 		gid, glabel, gcolor := groupForProject(c.ProjectID)
+		sub := ""
+		if isBotChatSessionID(c.SessionID) {
+			sub = sh.T(i18n.KeyBotsTitle)
+		}
 		addItem(kit.TabItem{
 			ID:         c.ID,
 			Title:      c.Title,
+			Subtitle:   sub,
 			Closable:   true,
 			GroupID:    gid,
 			GroupLabel: glabel,
@@ -2850,6 +2897,30 @@ func (sh *Shell) commandItems() []kit.CommandItem {
 			}
 		}
 	}
+	if sh.BotsEnabled() && sh.wb != nil && sh.wb.ade != nil {
+		if mod := sh.wb.ade.BotsModule(); mod != nil {
+			for _, b := range mod.State.Bots.Peek() {
+				items = append(items, kit.CommandItem{
+					ID:       "jump.bot:" + b.ID,
+					Title:    b.Name,
+					Subtitle: sh.T(i18n.KeyBotsTitle) + " · " + b.Agent,
+					Keywords: strings.Join([]string{"bot", b.Name, b.Slug, b.Agent, b.Model}, " "),
+				})
+				for _, ch := range b.Chats {
+					if ch.IsDefault || strings.EqualFold(ch.ID, "default") {
+						continue
+					}
+					chatLbl := botsui.FormatBotSessionTitle(sh.Tokens(), ch.Title)
+					items = append(items, kit.CommandItem{
+						ID:       "jump.bot_chat:" + b.ID + ":" + ch.ID,
+						Title:    b.Name + " · " + chatLbl,
+						Subtitle: sh.T(i18n.KeyBotsTitle),
+						Keywords: strings.Join([]string{"bot", "session", b.Name, ch.Title, chatLbl}, " "),
+					})
+				}
+			}
+		}
+	}
 	return items
 }
 
@@ -2941,6 +3012,12 @@ func (sh *Shell) executeCommand(item kit.CommandItem) {
 			parts := strings.SplitN(rest, ":", 3)
 			if len(parts) == 3 {
 				sh.activateWorkspaceChatSession(parts[0], parts[1], parts[2])
+			}
+		} else if botID, ok := strings.CutPrefix(item.ID, "jump.bot:"); ok {
+			sh.SelectBotFromUI(botID)
+		} else if rest, ok := strings.CutPrefix(item.ID, "jump.bot_chat:"); ok {
+			if botID, chatID, split := strings.Cut(rest, ":"); split {
+				sh.OpenBotChatTab(botID, chatID, "", true)
 			}
 		}
 	}

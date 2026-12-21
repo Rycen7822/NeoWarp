@@ -8,6 +8,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/config"
 	botsui "github.com/Rycen7822/NeoWarp/internal/desktop/bots"
 	chatui "github.com/Rycen7822/NeoWarp/internal/desktop/chat"
+	"github.com/Rycen7822/NeoWarp/internal/desktop/chat/openui"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/preview"
 	"github.com/Rycen7822/NeoWarp/internal/i18n"
@@ -39,12 +40,13 @@ func (sh *Shell) SetBotsEnabled(enabled bool) error {
 	return sh.DisableBots(context.Background())
 }
 
-// DisableBots suspends the Bots plugin module and daemon runtime (if connected),
-// hides the Bots section in the unified Workspace sidebar, and closes PaneBotHome.
+// DisableBots closes open Bot chat tabs, suspends the Bots plugin module and
+// daemon runtime (if connected), hides the Bots section, and closes PaneBotHome.
 func (sh *Shell) DisableBots(ctx context.Context) error {
 	if sh.botsEnabledSig != nil {
 		sh.botsEnabledSig.Set(false)
 	}
+	sh.closeAllBotChatTabs()
 	if sh.wb != nil {
 		if sh.inspector != nil && sh.inspector.Peek() == PaneBotHome {
 			sh.inspector.Set(PaneEditor)
@@ -57,9 +59,25 @@ func (sh *Shell) DisableBots(ctx context.Context) error {
 	if sh.wb != nil && sh.wb.ade != nil {
 		err = sh.wb.ade.DisableBots(ctx)
 	}
+	sh.syncBotHomeOpenIndicators()
 	sh.bumpBots()
 	sh.bumpChrome()
 	return err
+}
+
+func (sh *Shell) closeAllBotChatTabs() {
+	if sh.chatTabs == nil {
+		return
+	}
+	var toClose []string
+	for _, entry := range sh.chatTabs.Peek() {
+		if isBotChatSessionID(entry.SessionID) {
+			toClose = append(toClose, entry.ID)
+		}
+	}
+	for _, tabID := range toClose {
+		sh.CloseChatTab(tabID)
+	}
 }
 
 func (sh *Shell) bumpBots() {
@@ -78,16 +96,248 @@ func (sh *Shell) ensureBotsModule() *botsui.Module {
 	return sh.wb.ade.EnableBots(sh.buildBotActions())
 }
 
+func (sh *Shell) clearProjectSidebarSelection() {
+	if sh.wb == nil || sh.wb.projectsState == nil {
+		return
+	}
+	if sh.wb.projectsState.ActiveWorkspaceID != nil {
+		sh.wb.projectsState.ActiveWorkspaceID.Set("")
+	}
+	if sh.wb.projectsState.ActiveChatSessionID != nil {
+		sh.wb.projectsState.ActiveChatSessionID.Set("")
+	}
+}
+
+// SelectBotFromUI applies Chat-first Bot selection: focuses the Bot's last active
+// chat tab (or Main chat) without forcing split mode, and syncs PaneBotHome if open.
+func (sh *Shell) SelectBotFromUI(botID string) {
+	cleanID := strings.TrimSpace(botID)
+	if cleanID == "" {
+		return
+	}
+	mod := sh.ensureBotsModule()
+	if mod == nil {
+		return
+	}
+	chatID := sh.lastOpenChatForBot(cleanID)
+	if chatID == "" {
+		chatID = "default"
+	}
+	sh.OpenBotChatTab(cleanID, chatID, "", true)
+	if sh.isBotHomePaneOpen() {
+		mod.State.SelectedBotID.Set(cleanID)
+		mod.State.ChiefOfStaffOpen.Set(false)
+		mod.State.SettingsOpen.Set(false)
+		mod.State.SettingsPage.Set("root")
+		mod.State.ActiveItemID.Set("")
+		sh.syncBotHomeOpenIndicators()
+		sh.bumpBots()
+	}
+}
+
+func (sh *Shell) lastOpenChatForBot(botID string) string {
+	if sh.chatTabs == nil {
+		return ""
+	}
+	prefix := "bot-" + strings.TrimSpace(botID) + "-"
+	if active := strings.TrimPrefix(sh.ActiveChatTabID(), chatTabPrefix); strings.HasPrefix(active, prefix) {
+		return strings.TrimPrefix(active, prefix)
+	}
+	entries := sh.chatTabs.Peek()
+	for i := len(entries) - 1; i >= 0; i-- {
+		if strings.HasPrefix(entries[i].SessionID, prefix) {
+			return strings.TrimPrefix(entries[i].SessionID, prefix)
+		}
+	}
+	return ""
+}
+
+func (sh *Shell) isBotHomePaneOpen() bool {
+	return sh.mode != nil && sh.mode.Peek() == ModeSplit &&
+		sh.inspector != nil && sh.inspector.Peek() == PaneBotHome
+}
+
+func (sh *Shell) syncBotHomeSelectionOnChatFocus(botID string) {
+	if !sh.isBotHomePaneOpen() || sh.wb == nil || sh.wb.ade == nil {
+		return
+	}
+	mod := sh.wb.ade.BotsModule()
+	if mod == nil || mod.State.ChiefOfStaffOpen.Peek() {
+		return
+	}
+	if mod.State.SelectedBotID.Peek() == botID {
+		return
+	}
+	mod.State.SelectedBotID.Set(botID)
+	mod.State.SettingsOpen.Set(false)
+	mod.State.SettingsPage.Set("root")
+	mod.State.ActiveItemID.Set("")
+	if sa, ok := mod.Actions.(*shellBotActions); ok {
+		sa.BotActions.SelectBot(botID)
+	}
+}
+
+// ToggleBotHomeForSession opens or closes PaneBotHome for the Bot owning sessID.
+func (sh *Shell) ToggleBotHomeForSession(sessID string) {
+	botID, _, ok := sh.botForSessionID(sessID)
+	if !ok {
+		return
+	}
+	mod := sh.ensureBotsModule()
+	if mod == nil {
+		return
+	}
+	if sh.isBotHomePaneOpen() && !mod.State.ChiefOfStaffOpen.Peek() && mod.State.SelectedBotID.Peek() == botID {
+		sh.SetMode(ModeTerminal)
+		sh.syncBotHomeOpenIndicators()
+		return
+	}
+	sh.OpenBotHomePane(botID)
+	if sa, ok := mod.Actions.(*shellBotActions); ok {
+		sa.BotActions.OpenBotHome(botID)
+	}
+}
+
+func (sh *Shell) syncBotHomeOpenIndicators() {
+	if sh.wb == nil || sh.wb.ade == nil {
+		return
+	}
+	mod := sh.wb.ade.BotsModule()
+	paneOpen := sh.isBotHomePaneOpen()
+	selectedBot := ""
+	chiefOpen := false
+	if mod != nil {
+		selectedBot = mod.State.SelectedBotID.Peek()
+		chiefOpen = mod.State.ChiefOfStaffOpen.Peek()
+	}
+	sh.wb.ade.ForEachChatSession(func(sess *chatui.SessionState) {
+		if sess == nil || sess.BotHomeOpen == nil {
+			return
+		}
+		botID, _, ok := sh.botForSessionID(sess.SessionID)
+		if !ok {
+			sess.BotHomeOpen.Set(false)
+			return
+		}
+		sess.BotHomeOpen.Set(paneOpen && !chiefOpen && selectedBot == botID)
+	})
+}
+
+func (sh *Shell) syncBotChatHomeSummaries() {
+	if sh.wb == nil || sh.wb.ade == nil {
+		return
+	}
+	mod := sh.wb.ade.BotsModule()
+	if mod == nil {
+		return
+	}
+	byID := make(map[string]botsui.BotSummary)
+	for _, b := range mod.State.Bots.Peek() {
+		byID[b.ID] = b
+	}
+	sh.wb.ade.ForEachChatSession(func(sess *chatui.SessionState) {
+		if sess == nil {
+			return
+		}
+		botID, _, ok := sh.botForSessionID(sess.SessionID)
+		if !ok {
+			return
+		}
+		bot, found := byID[botID]
+		if !found {
+			return
+		}
+		sess.BotHomeName.Set(bot.Name)
+		sess.BotHomeSummary.Set(sh.formatBotHomeSummary(bot))
+	})
+}
+
+func (sh *Shell) formatBotHomeSummary(bot botsui.BotSummary) string {
+	var parts []string
+	if bot.NeedsYouCount > 0 {
+		parts = append(parts, sh.Tf(i18n.KeyBotsDNeedsYou, bot.NeedsYouCount))
+	}
+	if bot.RunningCount > 0 {
+		parts = append(parts, sh.Tf(i18n.KeyCommonDRunning, bot.RunningCount))
+	}
+	if bot.Paused {
+		parts = append(parts, sh.T(i18n.KeyBotsPaused))
+	}
+	return strings.Join(parts, " · ")
+}
+
+func (sh *Shell) botFolderForID(botID string) string {
+	if sh.wb == nil || sh.wb.ade == nil {
+		return ""
+	}
+	mod := sh.wb.ade.BotsModule()
+	if mod == nil {
+		return ""
+	}
+	if st := mod.State.Settings.Peek(); st.BotID == botID {
+		for _, b := range mod.State.Bots.Peek() {
+			if b.ID == botID {
+				for _, ch := range b.Chats {
+					for _, w := range ch.Workers {
+						if strings.TrimSpace(w.WorktreePath) != "" {
+							return strings.TrimSpace(w.WorktreePath)
+						}
+					}
+				}
+			}
+		}
+	}
+	return sh.activeWorkspaceRoot()
+}
+
 // OpenBotHomePane opens the right-hand Bot Home panel for botID when Bots are enabled.
 func (sh *Shell) OpenBotHomePane(botID string) *botsui.Module {
 	mod := sh.ensureBotsModule()
 	if mod == nil {
 		return nil
 	}
-	if clean := strings.TrimSpace(botID); clean != "" {
+	clean := strings.TrimSpace(botID)
+	if clean == "" && mod.State.SelectedBotID.Peek() == "" {
+		if bots := mod.State.Bots.Peek(); len(bots) > 0 {
+			clean = bots[0].ID
+		}
+	}
+	if clean != "" {
 		mod.State.SelectedBotID.Set(clean)
 	}
 	mod.State.ChiefOfStaffOpen.Set(false)
+	mod.State.SettingsOpen.Set(false)
+	mod.State.SettingsPage.Set("root")
+	mod.State.ActiveItemID.Set("")
+	sh.settingsState.Active.Set(false)
+	sh.clearProjectSidebarSelection()
+	sh.bumpBots()
+	sh.openInspectorPane(PaneBotHome)
+	return mod
+}
+
+// OpenBotSettingsPane opens Bot Settings inside PaneBotHome for botID.
+func (sh *Shell) OpenBotSettingsPane(botID string) *botsui.Module {
+	mod := sh.ensureBotsModule()
+	if mod == nil {
+		return nil
+	}
+	clean := strings.TrimSpace(botID)
+	if clean == "" && mod.State.SelectedBotID.Peek() == "" {
+		if bots := mod.State.Bots.Peek(); len(bots) > 0 {
+			clean = bots[0].ID
+		}
+	}
+	if clean != "" {
+		if mod.State.Settings.Peek().BotID != clean {
+			mod.State.SettingsLoading.Set(true)
+		}
+		mod.State.SelectedBotID.Set(clean)
+	}
+	mod.State.ChiefOfStaffOpen.Set(false)
+	mod.State.ActiveItemID.Set("")
+	mod.State.SettingsPage.Set("root")
+	mod.State.SettingsOpen.Set(true)
 	sh.settingsState.Active.Set(false)
 	sh.bumpBots()
 	sh.openInspectorPane(PaneBotHome)
@@ -104,6 +354,25 @@ func (sh *Shell) OpenChiefOfStaffPane() *botsui.Module {
 	sh.settingsState.Active.Set(false)
 	sh.bumpBots()
 	sh.openInspectorPane(PaneBotHome)
+	return mod
+}
+
+// ToggleChiefOfStaffPane opens Chief of Staff or closes it when already active.
+func (sh *Shell) ToggleChiefOfStaffPane() *botsui.Module {
+	mod := sh.ensureBotsModule()
+	if mod == nil {
+		return nil
+	}
+	if sh.isBotHomePaneOpen() && mod.State.ChiefOfStaffOpen.Peek() {
+		mod.State.ChiefOfStaffOpen.Set(false)
+		sh.SetMode(ModeTerminal)
+		sh.bumpBots()
+		return mod
+	}
+	sh.OpenChiefOfStaffPane()
+	if sa, ok := mod.Actions.(*shellBotActions); ok {
+		sa.BotActions.OpenChiefOfStaff()
+	}
 	return mod
 }
 
@@ -133,6 +402,7 @@ func (sh *Shell) OpenBotChatTab(botID, chatID, title string, focus bool) string 
 	}
 	if bot != nil {
 		sess.BotHomeName.Set(bot.Name)
+		sess.BotHomeSummary.Set(sh.formatBotHomeSummary(*bot))
 		if isNew || strings.TrimSpace(sess.AgentID.Peek()) == "" {
 			if strings.TrimSpace(bot.Agent) != "" {
 				sess.AgentID.Set(bot.Agent)
@@ -334,12 +604,12 @@ func (sh *Shell) OpenBotFilePreview(path string, focus bool) error {
 }
 
 // OpenBotDiffReview refreshes worktree diffs and opens PaneReview when focus is true.
-func (sh *Shell) OpenBotDiffReview(_, _ string, focus bool) {
+func (sh *Shell) OpenBotDiffReview(_, target string, focus bool) {
 	if sh.wb == nil {
 		return
 	}
 	if root := sh.activeWorkspaceRoot(); root != "" {
-		sh.refreshGitAsync(root, "")
+		sh.refreshGitAsync(root, strings.TrimSpace(target))
 	}
 	if focus {
 		sh.settingsState.Active.Set(false)
@@ -347,17 +617,44 @@ func (sh *Shell) OpenBotDiffReview(_, _ string, focus bool) {
 	}
 }
 
+func (sh *Shell) resolveWorkerWorktree(botID, workerID string) string {
+	if sh.wb == nil || sh.wb.ade == nil || strings.TrimSpace(workerID) == "" {
+		return ""
+	}
+	mod := sh.wb.ade.BotsModule()
+	if mod == nil {
+		return ""
+	}
+	for _, b := range mod.State.Bots.Peek() {
+		if botID != "" && b.ID != botID {
+			continue
+		}
+		for _, ch := range b.Chats {
+			for _, w := range ch.Workers {
+				if w.ID == workerID && strings.TrimSpace(w.WorktreePath) != "" {
+					return strings.TrimSpace(w.WorktreePath)
+				}
+			}
+		}
+	}
+	return ""
+}
+
 // OpenBotWorkerTerminal opens a terminal tab for a worker. When focus is false,
 // the newly opened tab stays in the background without disturbing active tabs.
-func (sh *Shell) OpenBotWorkerTerminal(_, _, cwd string, focus bool) (string, error) {
+func (sh *Shell) OpenBotWorkerTerminal(botID, workerID, cwd string, focus bool) (string, error) {
 	if sh.workspace == nil {
 		return "", fmt.Errorf("desktop: workspace unavailable")
+	}
+	resolvedCWD := strings.TrimSpace(cwd)
+	if resolvedCWD == "" {
+		resolvedCWD = sh.resolveWorkerWorktree(botID, workerID)
 	}
 	prevTab := sh.workspace.ActiveTabID()
 	prevChat := sh.ActiveChatTabID()
 	spec := sh.defaultLaunchSpec()
-	if clean := strings.TrimSpace(cwd); clean != "" {
-		spec.CWD = clean
+	if resolvedCWD != "" {
+		spec.CWD = resolvedCWD
 	}
 	tab, err := sh.workspace.OpenTab(context.Background(), spec)
 	if err != nil {
@@ -381,6 +678,19 @@ func (sh *Shell) OpenBotWorkerTerminal(_, _, cwd string, focus bool) (string, er
 	return tab.ID, nil
 }
 
+func (sh *Shell) openExternalSafeURL(rawURL string) bool {
+	safeURL, ok := openui.SafeOpenURL(rawURL)
+	if !ok {
+		return false
+	}
+	sh.postUI(func() {
+		if ctx := sh.uiCtx.Live(); ctx != nil {
+			ctx.OpenURL(safeURL)
+		}
+	})
+	return true
+}
+
 func (sh *Shell) activeWorkspaceRoot() string {
 	if sh.wb != nil && sh.wb.reviewState != nil {
 		if root := strings.TrimSpace(sh.wb.reviewState.RepoRoot()); root != "" {
@@ -398,22 +708,24 @@ type shellBotActions struct {
 	sh *Shell
 }
 
+func (a *shellBotActions) SelectBot(botID string) {
+	a.sh.SelectBotFromUI(botID)
+	a.BotActions.SelectBot(botID)
+}
+
 func (a *shellBotActions) OpenBotHome(botID string) {
 	a.sh.OpenBotHomePane(botID)
 	a.BotActions.OpenBotHome(botID)
 }
 
+func (a *shellBotActions) OpenBotSettings(botID string) {
+	a.sh.OpenBotSettingsPane(botID)
+	a.BotActions.OpenBotSettings(botID)
+}
+
 func (a *shellBotActions) OpenChat(botID, chatID string) {
 	a.sh.OpenBotChatTab(botID, chatID, "", true)
 	a.BotActions.OpenChat(botID, chatID)
-}
-
-func (a *shellBotActions) CreateChat(botID string) {
-	a.BotActions.CreateChat(botID)
-}
-
-func (a *shellBotActions) DeleteChat(botID, chatID string) {
-	a.BotActions.DeleteChat(botID, chatID)
 }
 
 func (a *shellBotActions) OpenGroup(botID, groupID string) {
@@ -441,12 +753,26 @@ func (a *shellBotActions) OpenChiefOfStaff() {
 	a.BotActions.OpenChiefOfStaff()
 }
 
+func (a *shellBotActions) ToggleChiefOfStaff() {
+	a.sh.ToggleChiefOfStaffPane()
+}
+
 func (a *shellBotActions) OpenLinkChip(botID string, chip botsui.ItemLinkChip) {
 	switch strings.ToLower(strings.TrimSpace(chip.Kind)) {
 	case "file":
 		_ = a.sh.OpenBotFilePreview(chip.Target, true)
 	case "diff":
 		a.sh.OpenBotDiffReview(botID, chip.Target, true)
+	case "url", "pr", "issue":
+		a.sh.openExternalSafeURL(chip.Target)
+	case "chat", "session":
+		if bID, cID, ok := a.sh.botForSessionID(chip.Target); ok {
+			a.sh.OpenBotChatTab(bID, cID, "", true)
+		} else if strings.TrimSpace(chip.Target) != "" {
+			a.sh.OpenBotChatTab(botID, chip.Target, "", true)
+		}
+	case "worker":
+		_, _ = a.sh.OpenBotWorkerTerminal(botID, chip.Target, "", true)
 	}
 	a.BotActions.OpenLinkChip(botID, chip)
 }
@@ -498,6 +824,22 @@ func (sh *Shell) renderBotsSidebarPanel(tokens kit.Tokens, onCollapse func()) {
 			}
 			return strings.TrimPrefix(sh.activeChatTab.Get(), chatTabPrefix)
 		},
+		ActiveBotID: func() string {
+			if sh.activeChatTab == nil {
+				return ""
+			}
+			sessID := strings.TrimPrefix(sh.activeChatTab.Get(), chatTabPrefix)
+			botID, _, ok := sh.botForSessionID(sessID)
+			if !ok {
+				return ""
+			}
+			return botID
+		},
+		ChiefActive: func() bool {
+			return sh.mode != nil && sh.mode.Get() == ModeSplit &&
+				sh.inspector != nil && sh.inspector.Get() == PaneBotHome &&
+				mod.State.ChiefOfStaffOpen.Get()
+		},
 	})
 }
 
@@ -542,14 +884,15 @@ func (sh *Shell) renderNewBotWizardOverlay(tokens kit.Tokens) {
 					s.ZIndex(60),
 					s.Align(s.Center),
 					s.Justify(s.Center),
-					s.Padding(24),
+					s.Padding(20),
 					s.Background(kit.DialogScrim(p)),
 					kit.ModalBackdropMotion(),
 				)
 				panel.Style(
 					s.Width(s.Fill),
 					s.MaxWidth(600),
-					s.MaxHeight(680),
+					s.Shrink(1),
+					s.MinHeight(0),
 					s.Background(s.Transparent),
 					kit.ModalPanelMotion(),
 				)
@@ -558,6 +901,7 @@ func (sh *Shell) renderNewBotWizardOverlay(tokens kit.Tokens) {
 					Module: mod,
 				})
 			})
+			botsui.ModalsOverlay(tokens, mod)
 			return struct{}{}
 		})
 	})

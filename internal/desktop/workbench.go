@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -259,6 +260,7 @@ func (sh *Shell) openInspectorPane(pane InspectorPane) {
 			sh.runGitRefresh(root, "", true)
 		}
 	}
+	sh.syncBotHomeOpenIndicators()
 }
 
 func (sh *Shell) closeWorkbench() {
@@ -855,13 +857,11 @@ func (sh *Shell) renderWorkspaceSidebarPanel(tokens kit.Tokens, botsOn bool) {
 								sh.renderProjectsPanel(tokens, true)
 							})
 						})
-					case botCount <= 3:
+					case botCount == 0:
 						ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0)).Children(func() {
 							ui.Box().Style(
 								s.Width(s.Fill),
 								s.NoShrink(true),
-								s.MaxHeight(s.Percent(38)),
-								s.Overflow(s.Scroll),
 								s.Padding(0, 0, 6, 0),
 								s.BorderWidth(0, 0, sep, 0),
 								s.BorderColor(kit.Color(p.Outline).Alpha(0.55)),
@@ -883,7 +883,7 @@ func (sh *Shell) renderWorkspaceSidebarPanel(tokens kit.Tokens, botsOn bool) {
 									sh.renderProjectsPanel(tokens, true)
 								})
 							},
-						).Reset(30).Limits(ui.SplitLimits{
+						).Reset(28).Limits(ui.SplitLimits{
 							FirstMin:  88,
 							SecondMin: 140,
 						}).Style(
@@ -901,27 +901,96 @@ func (sh *Shell) renderWorkspaceSidebarPanel(tokens kit.Tokens, botsOn bool) {
 
 func (sh *Shell) renderCollapsedBotsBar(tokens kit.Tokens) {
 	p := tokens.Palette
-	ui.ButtonBase().Label("Expand Bots").OnClick(func() {
-		sh.wb.botsCollapsed.Set(false)
-	}).Style(
+	mod := sh.ensureBotsModule()
+	ui.Row().Style(
 		s.Width(s.Fill),
 		s.Height(36),
 		s.NoShrink(true),
-		s.Padding(2, 6, 0, 14),
+		s.Padding(2, 6, 2, 8),
 		s.Align(s.Center),
-		s.Justify(s.Start),
 		s.Gap(4),
 		s.Background(kit.Color(p.Surface1)),
 		s.BorderWidth(0, 0, float32(tokens.Ruler.PanelSeparatorWidth), 0),
 		s.BorderColor(kit.Color(p.Outline).Alpha(0.55)),
-		s.Hover(s.Background(kit.Color(p.TextMain).Alpha(0.05))),
-		kit.FocusRingShadow(tokens),
-		s.Cursor(s.CursorPointer),
 	).Children(func() {
-		ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
-			icons.Render(icons.ChevronRight, kit.IconSizeMicro)
+		ui.ButtonBase().Label("Expand Bots").Expanded(false).OnClick(func() {
+			sh.wb.botsCollapsed.Set(false)
+		}).Style(
+			s.MinHeight(26),
+			s.Align(s.Center),
+			s.Gap(4),
+			s.Padding(4, 6),
+			s.Radius(kit.RadiusSM),
+			s.Background(s.Transparent),
+			s.BorderWidth(0),
+			s.Hover(s.Background(kit.Color(p.TextMain).Alpha(0.05))),
+			kit.FocusRingShadow(tokens),
+			s.Cursor(s.CursorPointer),
+		).Children(func() {
+			ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
+				icons.Render(icons.ChevronRight, kit.IconSizeMicro)
+			})
+			kit.MicroLabel(tokens, sh.tr.T(i18n.KeyBotsTitle), s.SingleLine(true)).Label("Bots")
 		})
-		kit.MicroLabel(tokens, sh.tr.T(i18n.KeyBotsTitle), s.SingleLine(true)).Label("Bots")
+		ui.Spacer()
+		if mod != nil {
+			ui.Dynamic(func() {
+				chiefOn := sh.mode != nil && sh.mode.Get() == ModeSplit &&
+					sh.inspector != nil && sh.inspector.Get() == PaneBotHome &&
+					mod.State.ChiefOfStaffOpen.Get()
+				totalNeeds := 0
+				for _, b := range mod.State.Bots.Get() {
+					totalNeeds += b.NeedsYouCount
+				}
+				bg := s.Transparent
+				fg := kit.Color(p.TextSub)
+				if chiefOn {
+					bg = kit.Color(p.TextMain).Alpha(0.10)
+					fg = kit.Color(p.TextMain)
+				}
+				btn := ui.Row().Role(ui.RoleButton).Label("Open Chief of Staff").
+					Tooltip(tokens.T(i18n.KeyBotsDigest)).Focusable().Style(
+					s.MinWidth(26),
+					s.Height(26),
+					s.Padding(0, 5),
+					s.Gap(4),
+					s.Align(s.Center),
+					s.Justify(s.Center),
+					s.Radius(kit.RadiusSM),
+					s.Background(bg),
+					s.BorderWidth(0),
+					s.TextColor(fg),
+					s.Hover(s.Background(kit.Color(p.TextMain).Alpha(0.05)), s.TextColor(kit.Color(p.TextMain))),
+					kit.FocusRingShadow(tokens),
+					s.Cursor(s.CursorPointer),
+					s.NoShrink(true),
+				)
+				btn.OnClick(func() { sh.ToggleChiefOfStaffPane() })
+				btn.Children(func() {
+					icons.Render(icons.Inbox, 15)
+					if totalNeeds > 0 {
+						kit.Badge(kit.BadgeProps{
+							Tokens:  tokens,
+							Text:    fmt.Sprintf("%d", totalNeeds),
+							Tone:    kit.BadgeWarning,
+							Tabular: true,
+						})
+					}
+				})
+			})
+			kit.IconButton(kit.IconButtonProps{
+				Tokens:   tokens,
+				Label:    "Create new bot",
+				Tooltip:  tokens.T(i18n.KeyBotsNewBot),
+				Size:     kit.IconButtonCompact,
+				Icon:     icons.Plus,
+				IconSize: 15,
+				OnClick: func() {
+					mod.State.WizardOpen.Set(true)
+					mod.Actions.OpenNewBotWizard()
+				},
+			})
+		}
 	})
 }
 

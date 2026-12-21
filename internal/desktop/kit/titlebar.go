@@ -637,12 +637,15 @@ func renderTab(
 		Tooltip(func() string {
 			it := entryMemo.Get().item
 			if it.GroupLabel == "" {
-				return ""
+				if it.Subtitle != "" {
+					return it.Title + " \u00b7 " + it.Subtitle
+				}
+				return it.Title
 			}
 			if it.Subtitle != "" {
 				return it.GroupLabel + " \u00b7 " + it.Subtitle
 			}
-			return it.GroupLabel
+			return it.GroupLabel + " \u00b7 " + it.Title
 		}).
 		AccessSelected(isActive).
 		Style(s.Dynamic(func() s.Attr {

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Rycen7822/NeoWarp/internal/config"
+	botsui "github.com/Rycen7822/NeoWarp/internal/desktop/bots"
 	chatui "github.com/Rycen7822/NeoWarp/internal/desktop/chat"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/chat/openui"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
@@ -133,7 +134,13 @@ func (sh *Shell) ActivateChatTab(tabID string) bool {
 			EnvID:        entry.EnvID,
 			WorkspaceDir: entry.WorkspaceDir,
 		}, entry.SessionID)
+	} else {
+		sh.clearProjectSidebarSelection()
 	}
+	if botID, _, isBot := sh.botForSessionID(entry.SessionID); isBot {
+		sh.syncBotHomeSelectionOnChatFocus(botID)
+	}
+	sh.syncBotHomeOpenIndicators()
 	sh.bumpTabs()
 	return true
 }
@@ -175,32 +182,13 @@ func (sh *Shell) CloseChatTab(tabID string) bool {
 	next := make([]chatTabEntry, 0, len(entries)-1)
 	next = append(next, entries[:idx]...)
 	next = append(next, entries[idx+1:]...)
+	removedOrderIdx := sh.removeTabFromOrder(tabID)
 	sh.chatTabs.Set(next)
-	sh.removeTabFromOrder(tabID)
 
 	wasActive := sh.activeChatTab.Peek() == tabID
-	hasTermTabs := sh.workspace != nil && len(sh.workspace.Tabs()) > 0
-	fallbackToTerminal := false
 	if wasActive {
-		if hasTermTabs {
-			sh.activeChatTab.Set("")
-			sh.reattachActiveTerminalTab()
-			fallbackToTerminal = true
-		} else if len(next) > 0 {
-			pick := idx
-			if pick >= len(next) {
-				pick = len(next) - 1
-			}
-			sh.ActivateChatTab(next[pick].ID)
-		} else if sh.blankTabs != nil && len(sh.blankTabs.Peek()) > 0 {
-			sh.activeChatTab.Set("")
-			sh.ActivateBlankTab(sh.blankTabs.Peek()[0].ID)
-		} else {
-			sh.activeChatTab.Set("")
-			if sh.SettingsOpen() {
-				sh.settingsState.Active.Set(true)
-			}
-		}
+		sh.activeChatTab.Set("")
+		sh.activateAdjacentAfterClose(removedOrderIdx)
 	}
 	sh.releaseChatSessionIfUnused(removed.SessionID)
 	sh.deleteChatSessionBinding(removed.SessionID)
@@ -208,10 +196,8 @@ func (sh *Shell) CloseChatTab(tabID string) bool {
 	if sh.ensureBlankTabIfEmpty() {
 		return true
 	}
+	sh.syncBotHomeOpenIndicators()
 	sh.bumpTabs()
-	if fallbackToTerminal {
-		sh.postUI(sh.focusActiveTerminal)
-	}
 	return true
 }
 
@@ -500,6 +486,9 @@ func (sh *Shell) bindChatSessionCallbacks(sess *chatui.SessionState) {
 	sess.OnForkFromRow = func(rowID string) {
 		sh.forkChatFromRow(sess, rowID)
 	}
+	sess.OnToggleBotHome = func() {
+		sh.ToggleBotHomeForSession(sess.SessionID)
+	}
 }
 
 func (sh *Shell) applySettingsToChatSession(sess *chatui.SessionState, st config.Settings) {
@@ -623,12 +612,27 @@ func (sh *Shell) chatActionsFor(sess *chatui.SessionState, coverPaneID string) c
 			sh.RunCommandInActivePane(code)
 		},
 		OnSplitRight: func() {
+			if sess != nil && isBotChatSessionID(sess.SessionID) {
+				sh.ToggleBotHomeForSession(sess.SessionID)
+				return
+			}
 			sh.OpenSplitChat("")
 		},
 		OnContinueInTerminal: func() {
 			if coverPaneID != "" {
 				sh.SetTerminalChatCover(coverPaneID, false)
-			} else if sh.ActiveChatTabID() != "" {
+				sh.postUI(sh.focusActiveTerminal)
+				return
+			}
+			if sess != nil {
+				if botID, _, isBot := sh.botForSessionID(sess.SessionID); isBot {
+					if folder := sh.botFolderForID(botID); folder != "" {
+						_, _ = sh.OpenBotWorkerTerminal(botID, "", folder, true)
+						return
+					}
+				}
+			}
+			if sh.ActiveChatTabID() != "" {
 				sh.leaveActiveChatTab()
 				sh.bumpTabs()
 			}
@@ -1144,9 +1148,11 @@ func (sh *Shell) forkChatFromRow(src *chatui.SessionState, rowID string) {
 	}
 
 	var newTabID string
-	if botID, _, isBot := sh.botForSessionID(src.SessionID); isBot {
+	if botID, srcChatID, isBot := sh.botForSessionID(src.SessionID); isBot {
 		botForkTitle := forkTitle
-		if bot, _ := sh.lookupBotChatNode(botID, ""); bot != nil && strings.TrimSpace(bot.Name) != "" {
+		if strings.EqualFold(srcChatID, "default") {
+			botForkTitle = botsui.FormatBotSessionTitle(sh.Tokens(), "Main chat") + forkSuffix
+		} else if bot, _ := sh.lookupBotChatNode(botID, ""); bot != nil && strings.TrimSpace(bot.Name) != "" {
 			botForkTitle = strings.TrimPrefix(botForkTitle, strings.TrimSpace(bot.Name)+" · ")
 		}
 		newChatID := fmt.Sprintf("fork-%x-%d", time.Now().UnixNano()&0xffff, sh.chatSeq.Add(1))

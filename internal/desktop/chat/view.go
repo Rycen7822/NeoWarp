@@ -180,8 +180,7 @@ func ChatView(props ChatViewProps) ui.Element {
 				MarkdownOpts: mdOpts,
 				OnRowMounted: props.OnRowMounted,
 			})
-			renderChatHeader(t, state, props.Actions, props.OnClose)
-			renderBotHomePill(t, state, rootWidth)
+			renderChatHeader(t, state, props.Actions, props.OnClose, rootWidth)
 			RenderFindBar(t, state, props.Actions)
 			renderMessageRail(t, state, props.Actions, rootWidth, railJumpTrigger)
 			RenderWorkerDockRoster(t, state, props.Actions)
@@ -237,7 +236,13 @@ func renderChatVerticalDivider(ct chatTokens, marginX float32) {
 	ui.Box().Style(attrs...)
 }
 
-func renderChatHeader(t kit.Tokens, state *SessionState, actions ChatActions, onClose func()) {
+func renderChatHeader(
+	t kit.Tokens,
+	state *SessionState,
+	actions ChatActions,
+	onClose func(),
+	rootWidth ui.Reader[float32],
+) {
 	ct := resolveChatTokens(t, state.FontScale.Peek())
 	settingsOpen := state.SettingsOpen
 	if settingsOpen == nil {
@@ -250,38 +255,41 @@ func renderChatHeader(t kit.Tokens, state *SessionState, actions ChatActions, on
 		s.Left(0),
 		s.Right(0),
 		s.ZIndex(10),
-		s.Padding(4, 10, 0, 10),
+		s.Padding(6, 10, 0, 10),
 		s.Align(s.Center),
-		s.Justify(s.End),
-		s.Gap(2),
+		s.Gap(4),
 	).Children(func() {
-		if chatActionAvailable(actions, func(cb *CallbackActions) bool { return cb.OnHandOff != nil }) {
-			chatGhostIconButton(ct, icons.Swap, "Hand off to agent", t.T(i18n.KeyChatHandOffToAgent), func() {
-				actions.HandOff()
-			})
-		}
-		if chatActionAvailable(actions, func(cb *CallbackActions) bool { return cb.OnContinueInTerminal != nil }) {
-			chatGhostIconButton(ct, icons.Terminal, "Continue in terminal", t.T(i18n.KeyCommonContinueInTerminal), func() {
-				actions.ContinueInTerminal()
-			})
-		}
-		if onClose == nil && chatActionAvailable(actions, func(cb *CallbackActions) bool { return cb.OnSplitRight != nil }) {
-			chatGhostIconButton(ct, icons.Split, "Split Right", t.T(i18n.KeySplitsVertical), func() {
-				actions.SplitRight()
-			})
-		}
+		renderBotHomePill(t, state, rootWidth)
+		ui.Spacer()
+		ui.Row().Style(s.Align(s.Center), s.Gap(2), s.NoShrink(true)).Children(func() {
+			if chatActionAvailable(actions, func(cb *CallbackActions) bool { return cb.OnHandOff != nil }) {
+				chatGhostIconButton(ct, icons.Swap, "Hand off to agent", t.T(i18n.KeyChatHandOffToAgent), func() {
+					actions.HandOff()
+				})
+			}
+			if chatActionAvailable(actions, func(cb *CallbackActions) bool { return cb.OnContinueInTerminal != nil }) {
+				chatGhostIconButton(ct, icons.Terminal, "Continue in terminal", t.T(i18n.KeyCommonContinueInTerminal), func() {
+					actions.ContinueInTerminal()
+				})
+			}
+			if onClose == nil && chatActionAvailable(actions, func(cb *CallbackActions) bool { return cb.OnSplitRight != nil }) {
+				chatGhostIconButton(ct, icons.Split, "Split Right", t.T(i18n.KeySplitsVertical), func() {
+					actions.SplitRight()
+				})
+			}
 
-		gearBtn := chatGhostIconButton(ct, icons.Settings, "Chat settings", t.T(i18n.KeyChatChatSettings), func() {
-			wasOpen := settingsOpen.Peek()
-			state.ClosePopovers()
-			settingsOpen.Set(!wasOpen)
+			gearBtn := chatGhostIconButton(ct, icons.Settings, "Chat settings", t.T(i18n.KeyChatChatSettings), func() {
+				wasOpen := settingsOpen.Peek()
+				state.ClosePopovers()
+				settingsOpen.Set(!wasOpen)
+			})
+
+			renderSettingsPopover(t, state, actions, gearBtn, settingsOpen)
+
+			if onClose != nil {
+				chatGhostIconButton(ct, icons.Close, "Close panel", t.T(i18n.KeyChatClosePanel), onClose)
+			}
 		})
-
-		renderSettingsPopover(t, state, actions, gearBtn, settingsOpen)
-
-		if onClose != nil {
-			chatGhostIconButton(ct, icons.Close, "Close panel", t.T(i18n.KeyChatClosePanel), onClose)
-		}
 	})
 }
 
@@ -478,59 +486,90 @@ func renderBotHomePill(t kit.Tokens, state *SessionState, rootWidth ui.Reader[fl
 		if strings.TrimSpace(state.BotHomeName.Get()) == "" {
 			return false
 		}
-		if rootWidth != nil && rootWidth.Get() <= 264 {
+		if rootWidth != nil && rootWidth.Get() > 0 && rootWidth.Get() <= 240 {
 			return false
 		}
 		return true
 	})
 
 	ui.Show(showPill, func() {
-		ui.Row().PassThrough(true).Style(
-			s.Position(s.Absolute),
-			s.Top(8),
-			s.Left(0),
-			s.Right(0),
-			s.ZIndex(9),
-			s.Justify(s.Center),
-			kit.FloatMotion(-6),
-		).Children(func() {
-			pill := ui.Row().Role(ui.RoleStatus).Label("Bot home banner").
-				Tooltip(func() string {
-					if sum := strings.TrimSpace(state.BotHomeSummary.Get()); sum != "" {
-						return sum
+		isOpen := func() bool {
+			return state.BotHomeOpen != nil && state.BotHomeOpen.Get()
+		}
+		pill := ui.Row().Role(ui.RoleButton).Label("Toggle Bot Home").Focusable().KeepFocus().
+			Tooltip(func() string {
+				name := strings.TrimSpace(state.BotHomeName.Get())
+				sum := strings.TrimSpace(state.BotHomeSummary.Get())
+				if sum != "" {
+					return name + " · " + sum
+				}
+				return name
+			}).
+			Style(
+				s.Height(28),
+				s.MinWidth(0),
+				s.Shrink(1),
+				s.MaxWidth(260),
+				s.Align(s.Center),
+				s.Gap(6),
+				s.Padding(0, 10),
+				s.Radius(ChatRadiusSM),
+				s.Overflow(s.Clip),
+				s.BorderWidth(ct.BorderWidth),
+				s.Cursor(s.CursorPointer),
+				s.Pressed(s.Scale(0.98)),
+				kit.ButtonPressMotion(),
+				ct.focusRingAttr(),
+				s.Dynamic(func() s.Attr {
+					if isOpen() {
+						return s.Of(
+							s.Background(kit.Color(t.Palette.TextMain).Alpha(0.11)),
+							s.BorderColor(ct.HairlineStrong),
+						)
 					}
-					return strings.TrimSpace(state.BotHomeName.Get())
-				}).
-				Style(
-					s.Height(32),
-					s.MaxWidth(240),
-					s.Align(s.Center),
-					s.Gap(6),
-					s.Padding(0, 12),
-					s.Radius(ChatRadiusMD),
-					s.Background(ct.PopoverBG),
-					s.BorderWidth(ct.BorderWidth),
-					s.BorderColor(ct.HairlineDefault),
-					ct.popoverShadowAttr(),
-				)
-			pill.Children(func() {
-				ui.Dynamic(func() {
-					curAgent := effectiveAgentID(state.AgentID.Get())
-					ui.Box().Style(s.TextColor(ct.MutedInk), s.NoShrink(true)).Children(func() {
-						icons.Render(agentIconName(curAgent), 14)
-					})
+					return s.Of(
+						s.Background(ct.PopoverBG),
+						s.BorderColor(ct.HairlineDefault),
+						s.Hover(s.Background(ct.HoverBG), s.BorderColor(ct.HairlineStrong)),
+					)
+				}),
+			)
+		if state.OnToggleBotHome != nil {
+			pill.OnClick(state.OnToggleBotHome)
+		}
+		pill.Children(func() {
+			ui.Dynamic(func() {
+				curAgent := effectiveAgentID(state.AgentID.Get())
+				ui.Box().Style(s.TextColor(ct.MutedInk), s.NoShrink(true)).Children(func() {
+					icons.Render(agentIconName(curAgent), 13)
 				})
+			})
+			ui.Text(func() string {
+				return strings.TrimSpace(state.BotHomeName.Get())
+			}).Style(
+				s.Dynamic(func() s.Attr {
+					rct := resolveChatTokens(t, state.FontScale.Get())
+					return rct.sansStyle(rct.CaptionSize, s.Medium)
+				}),
+				s.TextColor(ct.StrongInk),
+				s.SingleLine(true),
+				s.MinWidth(0),
+				s.Shrink(1),
+			)
+			ui.Show(func() bool {
+				return strings.TrimSpace(state.BotHomeSummary.Get()) != "" &&
+					(rootWidth == nil || rootWidth.Get() == 0 || rootWidth.Get() >= 420)
+			}, func() {
 				ui.Text(func() string {
-					return strings.TrimSpace(state.BotHomeName.Get())
+					return "· " + strings.TrimSpace(state.BotHomeSummary.Get())
 				}).Style(
 					s.Dynamic(func() s.Attr {
 						rct := resolveChatTokens(t, state.FontScale.Get())
-						return rct.sansStyle(rct.UISize, s.Medium)
+						return rct.sansStyle(rct.MicroSize, s.Regular)
 					}),
-					s.TextColor(ct.StrongInk),
+					s.TextColor(ct.MutedInk),
 					s.SingleLine(true),
-					s.MinWidth(0),
-					s.Shrink(1),
+					s.NoShrink(true),
 				)
 			})
 		})
