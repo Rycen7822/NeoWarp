@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/Rycen7822/NeoWarp/internal/chat/adapters"
 	"github.com/Rycen7822/NeoWarp/internal/chat/adapters/jsonlrpc"
@@ -103,19 +104,25 @@ func (a *Adapter) Descriptor() rpcv1.AgentDescriptor {
 }
 
 type Session struct {
-	spec        LaunchSpec
-	peer        *jsonlrpc.Peer
-	proc        *procutil.JobProcess
-	cfg         adapters.SessionConfig
-	toolFree    bool
-	tempDir     string
-	releaseInst func()
-	loss        adapters.LossGuard
-	permMu      sync.Mutex
-	mu          sync.Mutex
-	sessionID   string
-	mode        adapters.PermissionMode
-	closedOnce  sync.Once
+	spec             LaunchSpec
+	peer             *jsonlrpc.Peer
+	proc             *procutil.JobProcess
+	cfg              adapters.SessionConfig
+	toolFree         bool
+	tempDir          string
+	releaseInst      func()
+	loss             adapters.LossGuard
+	loading          atomic.Bool
+	permMu           sync.Mutex
+	mu               sync.Mutex
+	sessionID        string
+	mode             adapters.PermissionMode
+	model            string
+	effort           string
+	currentWireModel string
+	rawModels        []RawModelEntry
+	toolCalls        map[string]*acpToolCache
+	closedOnce       sync.Once
 }
 
 func BuildLaunchArgs(spec LaunchSpec, cfg adapters.SessionConfig) []string {
@@ -318,12 +325,13 @@ func OpenWithStream(
 		mode = adapters.PermissionAsk
 	}
 	s := &Session{
-		spec:     spec,
-		proc:     proc,
-		cfg:      cfg,
-		toolFree: toolFree,
-		tempDir:  tempDir,
-		mode:     mode,
+		spec:      spec,
+		proc:      proc,
+		cfg:       cfg,
+		toolFree:  toolFree,
+		tempDir:   tempDir,
+		mode:      mode,
+		toolCalls: make(map[string]*acpToolCache),
 	}
 	s.peer = jsonlrpc.NewPeerPaused(r, w, jsonlrpc.StreamCloser(r, w), jsonlrpc.Config{
 		OnNotification: s.handleNotification,
@@ -418,21 +426,43 @@ func (s *Session) openOrResumeSession(ctx context.Context, initResp map[string]a
 		}
 	}
 
-	var resp struct {
-		SessionID string `json:"sessionId"`
+	isLoad := s.cfg.SessionID != ""
+	var resp map[string]any
+	if isLoad {
+		s.loading.Store(true)
 	}
-	if err := s.peer.Call(ctx, method, params, &resp); err != nil {
-		return classifyACPError(err)
+	callErr := s.peer.Call(ctx, method, params, &resp)
+	if isLoad {
+		s.loading.Store(false)
 	}
+	if callErr != nil {
+		return classifyACPError(callErr)
+	}
+	rawModels, curWire := extractACPModels(resp)
+	if len(rawModels) == 0 && len(initResp) > 0 {
+		rawModels, curWire = extractACPModels(initResp)
+	}
+	respSessionID, _ := resp["sessionId"].(string)
 	s.mu.Lock()
-	if resp.SessionID != "" {
-		s.sessionID = resp.SessionID
+	if respSessionID != "" {
+		s.sessionID = respSessionID
 	} else {
 		s.sessionID = s.cfg.SessionID
 	}
+	s.rawModels = rawModels
+	s.currentWireModel = curWire
+	if curWire != "" {
+		s.model = curWire
+		if s.spec.Agent == "antigravity" {
+			if fam, _, lvl, ok := parseAntigravityLevelModelID(curWire); ok {
+				s.model = fam
+				s.effort = lvl
+			}
+		}
+	}
 	s.mu.Unlock()
 
-	if s.cfg.Model != "" {
+	if strings.TrimSpace(s.cfg.Model) != "" || (s.spec.Agent == "antigravity" && strings.TrimSpace(s.cfg.Effort) != "") {
 		_ = s.SetModel(ctx, s.cfg.Model, s.cfg.Effort)
 	}
 	if modeVal, ok := s.spec.PermissionValues[s.mode]; ok && modeVal != "" &&
@@ -457,6 +487,33 @@ func (s *Session) SessionID() string {
 
 // Send dispatches an ACP session/prompt (escaping injected context parts for agy).
 func (s *Session) Send(ctx context.Context, req adapters.PromptRequest) error {
+	if strings.TrimSpace(req.Model) != "" || strings.TrimSpace(req.Effort) != "" {
+		s.mu.Lock()
+		curModel := s.model
+		curEffort := s.effort
+		curWire := s.currentWireModel
+		rawModels := s.rawModels
+		s.mu.Unlock()
+
+		wantModel := strings.TrimSpace(req.Model)
+		if wantModel == "" {
+			wantModel = curModel
+		}
+		wantEffort := strings.TrimSpace(req.Effort)
+		if wantEffort == "" {
+			wantEffort = curEffort
+		}
+		wantWire := s.resolveWireModel(wantModel, wantEffort, rawModels, curWire)
+		if wantWire != "" && (wantWire != curWire || wantModel != curModel || wantEffort != curEffort) {
+			if err := s.SetModel(ctx, wantModel, wantEffort); err != nil {
+				var rpcErr *jsonlrpc.RPCError
+				if !errors.As(err, &rpcErr) || rpcErr.Code != CodeMethodNotFound {
+					return err
+				}
+			}
+		}
+	}
+
 	blocks := make([]map[string]any, 0, len(req.Parts)+1)
 	for _, p := range req.Parts {
 		if p.Type == "image" && p.Data != "" {
@@ -506,14 +563,57 @@ func (s *Session) Interrupt(_ context.Context) error {
 	return classifyACPError(s.peer.Notify("session/cancel", map[string]any{"sessionId": s.SessionID()}))
 }
 
-func (s *Session) SetModel(ctx context.Context, model, _ string) error {
-	if strings.TrimSpace(model) == "" {
+func (s *Session) resolveWireModel(model, effort string, rawModels []RawModelEntry, curWire string) string {
+	m := strings.TrimSpace(model)
+	eff := strings.TrimSpace(effort)
+	if s.spec.Agent == "antigravity" {
+		return ResolveAntigravityWireModelID(m, eff, rawModels, curWire)
+	}
+	return m
+}
+
+func (s *Session) SetModel(ctx context.Context, model, effort string) error {
+	s.mu.Lock()
+	curModel := s.model
+	curWire := s.currentWireModel
+	rawModels := s.rawModels
+	s.mu.Unlock()
+
+	targetModel := strings.TrimSpace(model)
+	targetEffort := strings.TrimSpace(effort)
+	if targetModel == "" && targetEffort != "" && s.spec.Agent == "antigravity" {
+		targetModel = curModel
+	}
+	wireModel := s.resolveWireModel(targetModel, targetEffort, rawModels, curWire)
+	if wireModel == "" {
 		return nil
 	}
-	return classifyACPError(s.peer.Call(ctx, "session/set_model", map[string]any{
+	if err := s.peer.Call(ctx, "session/set_model", map[string]any{
 		"sessionId": s.SessionID(),
-		"modelId":   model,
-	}, nil))
+		"modelId":   wireModel,
+	}, nil); err != nil {
+		return classifyACPError(err)
+	}
+	s.mu.Lock()
+	s.currentWireModel = wireModel
+	if targetModel != "" {
+		s.model = targetModel
+	} else if s.spec.Agent == "antigravity" {
+		if fam, _, _, ok := parseAntigravityLevelModelID(wireModel); ok {
+			s.model = fam
+		} else {
+			s.model = wireModel
+		}
+	}
+	if targetEffort != "" {
+		s.effort = targetEffort
+	} else if s.spec.Agent == "antigravity" {
+		if _, _, lvl, ok := parseAntigravityLevelModelID(wireModel); ok {
+			s.effort = lvl
+		}
+	}
+	s.mu.Unlock()
+	return nil
 }
 
 // SetPermissionMode updates the ACP session mode when mapped by the LaunchSpec.
@@ -572,30 +672,14 @@ func (s *Session) handleNotification(method string, params json.RawMessage) {
 	if method != "session/update" {
 		return
 	}
-	var payload struct {
-		SessionID string `json:"sessionId"`
-		Update    struct {
-			SessionUpdate string          `json:"sessionUpdate"`
-			ToolCallID    string          `json:"toolCallId"`
-			Title         string          `json:"title"`
-			Kind          string          `json:"kind"`
-			RawInput      json.RawMessage `json:"rawInput"`
-			RawOutput     json.RawMessage `json:"rawOutput"`
-			Content       struct {
-				Type string `json:"type"`
-				Text string `json:"text"`
-			} `json:"content"`
-			Usage *struct {
-				InputTokens  int64 `json:"inputTokens"`
-				OutputTokens int64 `json:"outputTokens"`
-				TotalTokens  int64 `json:"totalTokens"`
-			} `json:"usage"`
-		} `json:"update"`
-	}
+	var payload acpNotificationPayload
 	if err := json.Unmarshal(params, &payload); err != nil {
 		return
 	}
 	u := payload.Update
+	if s.loading.Load() || payload.Meta.IsReplay || u.Meta.IsReplay {
+		return
+	}
 
 	if s.toolFree && IsToolWorkUpdate(u.SessionUpdate) {
 		s.emit(adapters.SessionEvent{
@@ -611,61 +695,158 @@ func (s *Session) handleNotification(method string, params json.RawMessage) {
 	if s.cfg.OnEvent == nil {
 		return
 	}
+	parsed := parseACPContent(u.Content)
 	switch u.SessionUpdate {
 	case "agent_message_chunk":
-		if u.Content.Text != "" {
-			if s.spec.Agent == "antigravity" && IsAntigravitySessionLost(u.Content.Text, s.SessionID()) {
-				s.emitSessionLost(u.Content.Text)
+		if text := parsed.joinedText(); text != "" {
+			if s.spec.Agent == "antigravity" && IsAntigravitySessionLost(text, s.SessionID()) {
+				s.emitSessionLost(text)
 				return
 			}
-			s.cfg.OnEvent(adapters.SessionEvent{
+			s.emit(adapters.SessionEvent{
 				Kind:      adapters.EventTextDelta,
 				SessionID: s.SessionID(),
-				Delta:     u.Content.Text,
+				ItemID:    u.MessageID,
+				Delta:     text,
 			})
 		}
 	case "agent_thought_chunk":
-		if u.Content.Text != "" {
-			s.cfg.OnEvent(adapters.SessionEvent{
+		if text := parsed.joinedText(); text != "" {
+			s.emit(adapters.SessionEvent{
 				Kind:      adapters.EventThinkingDelta,
 				SessionID: s.SessionID(),
-				Delta:     u.Content.Text,
+				ItemID:    u.MessageID,
+				Delta:     text,
 			})
 		}
 	case "tool_call", "tool_call_update":
-		rawIn, rawOut := u.RawInput, u.RawOutput
-		if s.spec.Agent == "antigravity" {
-			rawIn, rawOut = NormalizeAntigravityToolUpdate(rawIn, rawOut)
-		}
-		evKind := adapters.EventToolStart
-		if u.SessionUpdate == "tool_call_update" {
-			evKind = adapters.EventToolUpdate
-		}
-		toolName := u.Title
-		if s.spec.Agent == "antigravity" && u.Kind == "execute" {
-			toolName = "execute"
-		}
-		s.cfg.OnEvent(adapters.SessionEvent{
-			Kind:      evKind,
-			SessionID: s.SessionID(),
-			ItemID:    u.ToolCallID,
-			ToolName:  toolName,
-			RawInput:  rawIn,
-			RawOutput: rawOut,
-		})
+		s.handleToolUpdate(u, parsed)
 	case "usage_update":
-		if u.Usage != nil {
-			s.cfg.OnEvent(adapters.SessionEvent{
+		if usage := buildUsageFromACP(u); usage != nil {
+			s.emit(adapters.SessionEvent{
 				Kind:      adapters.EventUsage,
 				SessionID: s.SessionID(),
-				Usage: &adapters.TokenUsage{
-					InputTokens:  u.Usage.InputTokens,
-					OutputTokens: u.Usage.OutputTokens,
-					TotalTokens:  u.Usage.TotalTokens,
-				},
+				Usage:     usage,
+			})
+		}
+	case "plan", "plan_update", "plan_removed":
+		s.emit(adapters.SessionEvent{
+			Kind:      adapters.EventPlan,
+			SessionID: s.SessionID(),
+			Plan:      buildPlanSteps(u),
+		})
+	case "compaction_update":
+		status := strings.ToLower(strings.TrimSpace(u.Status))
+		if status == "" || status == "completed" || status == "done" {
+			s.emit(adapters.SessionEvent{
+				Kind:      adapters.EventCompaction,
+				SessionID: s.SessionID(),
+				ItemID:    u.CompactionID,
+				Detail:    strings.TrimSpace(u.Summary),
 			})
 		}
 	}
+}
+
+func (s *Session) handleToolUpdate(u acpUpdatePayload, parsed acpParsedContent) {
+	rawIn, rawOut := u.RawInput, u.RawOutput
+	if s.spec.Agent == "antigravity" {
+		rawIn, rawOut = NormalizeAntigravityToolUpdate(rawIn, rawOut)
+	}
+
+	terminal, statusFailed := isTerminalToolStatus(u.Status)
+	evKind := adapters.EventToolUpdate
+	if terminal {
+		evKind = adapters.EventToolEnd
+	} else if u.SessionUpdate == "tool_call" {
+		evKind = adapters.EventToolStart
+	}
+
+	s.mu.Lock()
+	if s.toolCalls == nil {
+		s.toolCalls = make(map[string]*acpToolCache)
+	}
+	cache := s.toolCalls[u.ToolCallID]
+	var cachedName, cachedPath, prevText string
+	var cachedIn json.RawMessage
+	if cache != nil {
+		cachedName = cache.name
+		cachedPath = cache.filePath
+		cachedIn = cache.rawInput
+		prevText = cache.emittedText
+	}
+	if isEmptyJSONObject(rawIn) && len(cachedIn) > 0 {
+		rawIn = cachedIn
+	}
+	rawIn = enrichInputWithLocation(rawIn, u.Locations)
+	toolName := resolveACPToolName(u, cachedName)
+	filePath := extractToolFilePath(parsed.Diffs, u.Locations, rawIn, cachedPath)
+
+	contentText := parsed.joinedText()
+	delta := ""
+	nextText := prevText
+	if contentText != "" {
+		if prevText == "" {
+			delta = contentText
+			nextText = contentText
+		} else if strings.HasPrefix(contentText, prevText) {
+			delta = contentText[len(prevText):]
+			nextText = contentText
+		} else if contentText != prevText {
+			delta = contentText
+			nextText = contentText
+		}
+	}
+
+	if u.ToolCallID != "" {
+		if terminal {
+			delete(s.toolCalls, u.ToolCallID)
+		} else {
+			if len(s.toolCalls) >= maxToolCacheEntries && cache == nil {
+				clear(s.toolCalls)
+			}
+			s.toolCalls[u.ToolCallID] = &acpToolCache{
+				name:        toolName,
+				filePath:    filePath,
+				rawInput:    rawIn,
+				emittedText: nextText,
+			}
+		}
+	}
+	s.mu.Unlock()
+
+	if len(rawOut) == 0 && contentText != "" {
+		if b, err := json.Marshal(map[string]any{"output": contentText}); err == nil {
+			rawOut = b
+		}
+	}
+
+	diffPath, diffPatch, added, removed := buildDiffFromACPBlocks(parsed.Diffs)
+	if diffPatch == "" {
+		diffPath, diffPatch, added, removed = buildDiffFromToolInput(toolName, filePath, rawIn)
+	}
+	if filePath == "" && diffPath != "" {
+		filePath = diffPath
+	}
+
+	exitCode, outErr := extractExitCodeAndError(rawOut)
+	isErr := statusFailed || outErr
+
+	s.emit(adapters.SessionEvent{
+		Kind:      evKind,
+		SessionID: s.SessionID(),
+		ItemID:    u.ToolCallID,
+		ToolName:  toolName,
+		Delta:     delta,
+		RawInput:  rawIn,
+		RawOutput: rawOut,
+		IsError:   isErr,
+		FilePath:  filePath,
+		DiffPatch: diffPatch,
+		Added:     added,
+		Removed:   removed,
+		ExitCode:  exitCode,
+	})
 }
 
 func (s *Session) handleClientRequest(

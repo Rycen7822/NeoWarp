@@ -16,7 +16,7 @@ const (
 
 	DefaultInitialLimit    = 75
 	DefaultPageLimit       = 40
-	MaxPageLimit           = 200
+	MaxPageLimit           = 500
 	DefaultPageBudgetBytes = 1 << 20
 )
 

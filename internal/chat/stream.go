@@ -16,13 +16,32 @@ type streamItemMeta struct {
 	toolName   string
 }
 
+type wireSubscriber struct {
+	id      string
+	encoder *chatjournal.TextAppendEncoder
+	emit    func(chatjournal.WireEvent) bool
+}
+
 type sessionStream struct {
-	mu        sync.Mutex
-	sessionID string
-	epoch     string
-	meta      map[string]streamItemMeta
-	encoder   *chatjournal.TextAppendEncoder
-	coalescer *chatjournal.DeltaCoalescer
+	emitMu          sync.Mutex
+	mu              sync.Mutex
+	sessionID       string
+	epoch           string
+	meta            map[string]streamItemMeta
+	lastEmittedText map[string]string
+	encoder         *chatjournal.TextAppendEncoder
+	subscribers     map[string]*wireSubscriber
+	coalescer       *chatjournal.DeltaCoalescer
+
+	protectedMu sync.Mutex
+	protected   map[string]struct{}
+}
+
+func newDefaultTextAppendEncoder() *chatjournal.TextAppendEncoder {
+	return chatjournal.NewTextAppendEncoder(chatjournal.TextAppendCaps{
+		TextAppend:       true,
+		ToolOutputAppend: true,
+	})
 }
 
 func (s *Service) getOrCreateStream(sessionID, epoch string) *sessionStream {
@@ -37,20 +56,35 @@ func (s *Service) getOrCreateStream(sessionID, epoch string) *sessionStream {
 		return st
 	}
 	st := &sessionStream{
-		sessionID: sessionID,
-		epoch:     epoch,
-		meta:      make(map[string]streamItemMeta),
-		encoder: chatjournal.NewTextAppendEncoder(chatjournal.TextAppendCaps{
-			TextAppend:       true,
-			ToolOutputAppend: true,
-		}),
+		sessionID:       sessionID,
+		epoch:           epoch,
+		meta:            make(map[string]streamItemMeta),
+		lastEmittedText: make(map[string]string),
+		encoder:         newDefaultTextAppendEncoder(),
+		subscribers:     make(map[string]*wireSubscriber),
+		protected:       make(map[string]struct{}),
 	}
 	st.coalescer = chatjournal.NewDeltaCoalescer(chatjournal.DeltaCoalescerOptions{
 		Window: chatjournal.DefaultCoalesceWindow,
+		ProtectedPredicate: func(key string) bool {
+			st.protectedMu.Lock()
+			_, ok := st.protected[key]
+			st.protectedMu.Unlock()
+			return ok
+		},
 		Emit: func(itemID string, snap chatjournal.DeltaSnapshot) bool {
+			st.emitMu.Lock()
+			defer st.emitMu.Unlock()
 			st.mu.Lock()
 			meta := st.meta[itemID]
 			curEpoch := st.epoch
+			if prev, emittedBefore := st.lastEmittedText[itemID]; emittedBefore && prev == snap.Text {
+				st.mu.Unlock()
+				return true
+			}
+			st.lastEmittedText[itemID] = snap.Text
+			st.mu.Unlock()
+
 			wire := chatjournal.WireItem{
 				ItemID:         itemID,
 				Kind:           meta.kind,
@@ -64,19 +98,53 @@ func (s *Service) getOrCreateStream(sessionID, epoch string) *sessionStream {
 			} else {
 				wire.Text = snap.Text
 			}
-			encoded := st.encoder.Encode(chatjournal.WireEvent{
+			s.emitStreamEventLocked(st, chatjournal.WireEvent{
 				Type:        chatjournal.WireEventBatch,
 				Epoch:       curEpoch,
 				Items:       []chatjournal.WireItem{wire},
 				TurnRunning: true,
 			})
-			st.mu.Unlock()
-			s.emitWireEvent(sessionID, encoded)
 			return true
 		},
 	})
 	s.streams[sessionID] = st
 	return st
+}
+
+// SubscribeWire attaches a subscriber to sessionID with an isolated
+// TextAppendEncoder. Re-subscribing with the same subscriberID resets only
+// that subscriber's encoder. Returning false from emit auto-prunes it.
+func (s *Service) SubscribeWire(
+	sessionID, subscriberID string,
+	emit func(chatjournal.WireEvent) bool,
+) {
+	if s == nil || strings.TrimSpace(sessionID) == "" || strings.TrimSpace(subscriberID) == "" || emit == nil {
+		return
+	}
+	st := s.getOrCreateStream(sessionID, "")
+	st.emitMu.Lock()
+	st.subscribers[subscriberID] = &wireSubscriber{
+		id:      subscriberID,
+		encoder: newDefaultTextAppendEncoder(),
+		emit:    emit,
+	}
+	st.emitMu.Unlock()
+}
+
+// UnsubscribeWire removes a previously registered wire subscriber from sessionID.
+func (s *Service) UnsubscribeWire(sessionID, subscriberID string) {
+	if s == nil || strings.TrimSpace(sessionID) == "" || strings.TrimSpace(subscriberID) == "" {
+		return
+	}
+	s.streamMu.Lock()
+	st := s.streams[sessionID]
+	s.streamMu.Unlock()
+	if st == nil {
+		return
+	}
+	st.emitMu.Lock()
+	delete(st.subscribers, subscriberID)
+	st.emitMu.Unlock()
 }
 
 // PublishDelta appends streaming text for a chat item into the session's
@@ -117,6 +185,16 @@ func (s *Service) PublishDelta(
 	return nil
 }
 
+func (s *Service) protectStreamItem(sessionID, epoch, itemID string) {
+	if s == nil || strings.TrimSpace(sessionID) == "" || strings.TrimSpace(itemID) == "" {
+		return
+	}
+	st := s.getOrCreateStream(sessionID, epoch)
+	st.protectedMu.Lock()
+	st.protected[itemID] = struct{}{}
+	st.protectedMu.Unlock()
+}
+
 func (s *Service) setStreamToolName(sessionID, epoch, itemID, toolName string) {
 	if strings.TrimSpace(toolName) == "" {
 		return
@@ -146,15 +224,17 @@ func (s *Service) FlushStream(sessionID string) {
 // newly attached subscribers receive a full baseline snapshot before suffixes.
 func (s *Service) ResetStreamEncoder(sessionID string) {
 	s.streamMu.Lock()
-	if st, ok := s.streams[sessionID]; ok {
-		st.mu.Lock()
-		st.encoder = chatjournal.NewTextAppendEncoder(chatjournal.TextAppendCaps{
-			TextAppend:       true,
-			ToolOutputAppend: true,
-		})
-		st.mu.Unlock()
-	}
+	st := s.streams[sessionID]
 	s.streamMu.Unlock()
+	if st == nil {
+		return
+	}
+	st.emitMu.Lock()
+	st.encoder = newDefaultTextAppendEncoder()
+	for _, sub := range st.subscribers {
+		sub.encoder = newDefaultTextAppendEncoder()
+	}
+	st.emitMu.Unlock()
 }
 
 func (s *Service) forgetStreamItems(sessionID string, itemIDs ...string) {
@@ -172,8 +252,12 @@ func (s *Service) forgetStreamItems(sessionID string, itemIDs ...string) {
 			continue
 		}
 		st.coalescer.Forget(id)
+		st.protectedMu.Lock()
+		delete(st.protected, id)
+		st.protectedMu.Unlock()
 		st.mu.Lock()
 		delete(st.meta, id)
+		delete(st.lastEmittedText, id)
 		st.mu.Unlock()
 	}
 }
@@ -202,11 +286,27 @@ func (s *Service) closeAllStreams() {
 	}
 }
 
+func (s *Service) emitStreamEventLocked(st *sessionStream, raw chatjournal.WireEvent) {
+	if s.opts.EmitWireEvent != nil {
+		encoded := st.encoder.Encode(raw)
+		s.opts.EmitWireEvent(st.sessionID, encoded)
+	}
+	for id, sub := range st.subscribers {
+		encoded := sub.encoder.Encode(raw)
+		if !sub.emit(encoded) {
+			delete(st.subscribers, id)
+		}
+	}
+}
+
 func (s *Service) emitWireEvent(sessionID string, ev chatjournal.WireEvent) {
-	if s.opts.EmitWireEvent == nil {
+	if s == nil || strings.TrimSpace(sessionID) == "" {
 		return
 	}
-	s.opts.EmitWireEvent(sessionID, ev)
+	st := s.getOrCreateStream(sessionID, ev.Epoch)
+	st.emitMu.Lock()
+	s.emitStreamEventLocked(st, ev)
+	st.emitMu.Unlock()
 }
 
 func (s *Service) emitWireBatch(sessionID, epoch string, items []chatjournal.WireItem, running bool) {

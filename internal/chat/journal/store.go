@@ -310,9 +310,7 @@ func (s *Store) UpsertItem(ctx context.Context, item Item) error {
 				payload_json, output_blob, created_at, updated_at
 			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(session_id, epoch, item_id) DO UPDATE SET
-				ordinal = excluded.ordinal,
-				revision = excluded.revision,
-				sequence = excluded.sequence,
+				revision = chat_items.revision + 1,
 				turn_item_id = excluded.turn_item_id,
 				kind = excluded.kind,
 				role = excluded.role,
@@ -746,11 +744,11 @@ func queryPaginatedWindow(
 	if beforeSeq > 0 {
 		rows, err = tx.QueryContext(ctx, chatItemSelectCols+`
 			WHERE session_id = ? AND epoch = ? AND sequence < ?
-			ORDER BY sequence DESC, ordinal DESC`, sessionID, epoch, beforeSeq)
+			ORDER BY sequence DESC, ordinal DESC, item_id DESC`, sessionID, epoch, beforeSeq)
 	} else {
 		rows, err = tx.QueryContext(ctx, chatItemSelectCols+`
 			WHERE session_id = ? AND epoch = ?
-			ORDER BY sequence DESC, ordinal DESC`, sessionID, epoch)
+			ORDER BY sequence DESC, ordinal DESC, item_id DESC`, sessionID, epoch)
 	}
 	if err != nil {
 		return nil, 0, false, err
@@ -886,7 +884,7 @@ func querySequenceRange(
 ) ([]Item, error) {
 	rows, err := tx.QueryContext(ctx, chatItemSelectCols+`
 		WHERE session_id = ? AND epoch = ? AND sequence >= ? AND sequence < ?
-		ORDER BY sequence ASC, ordinal ASC`, sessionID, epoch, fromSeq, beforeSeq)
+		ORDER BY sequence ASC, ordinal ASC, item_id ASC`, sessionID, epoch, fromSeq, beforeSeq)
 	if err != nil {
 		return nil, err
 	}

@@ -811,3 +811,321 @@ func TestACPAuditRegressionsTurnLifecyclePermSlashMarkersFoldAndEOF(t *testing.T
 	}
 	_ = sess.Close(ctx)
 }
+
+func TestACPToolArrayContentStatusDiffPlanUsageReplayAndModelEffort(t *testing.T) {
+	ctx := context.Background()
+	spec, _ := LookupSpec("antigravity")
+
+	normEditIn, _ := NormalizeAntigravityToolUpdate(
+		json.RawMessage(`{"Path":"D:\\repo\\main.go","Target":"old\nline","Replacement":"new\nline","StartLine":10,"EndLine":12}`),
+		nil,
+	)
+	var editMap map[string]any
+	if err := json.Unmarshal(normEditIn, &editMap); err != nil {
+		t.Fatalf("unmarshal normEditIn: %v", err)
+	}
+	if editMap["file_path"] != `D:\repo\main.go` || editMap["old_string"] != "old\nline" ||
+		editMap["new_string"] != "new\nline" || editMap["start_line"] != float64(10) || editMap["end_line"] != float64(12) {
+		t.Fatalf("unexpected aliased edit input: %s", string(normEditIn))
+	}
+
+	normEditsIn, _ := NormalizeAntigravityToolUpdate(
+		json.RawMessage(`{"TargetFile":"a.go","Edits":[{"Target":"x","Replacement":"y"}],"Query":"foo","DirectoryPath":"src"}`),
+		nil,
+	)
+	var editsMap map[string]any
+	if err := json.Unmarshal(normEditsIn, &editsMap); err != nil {
+		t.Fatalf("unmarshal normEditsIn: %v", err)
+	}
+	editsArr, _ := editsMap["edits"].([]any)
+	firstEdit, _ := editsArr[0].(map[string]any)
+	if editsMap["file_path"] != "a.go" || editsMap["query"] != "foo" || editsMap["directory"] != "src" ||
+		firstEdit["old_string"] != "x" || firstEdit["new_string"] != "y" {
+		t.Fatalf("unexpected aliased multi-edit input: %s", string(normEditsIn))
+	}
+
+	askPermIn, _ := NormalizeAntigravityToolUpdate(
+		json.RawMessage(`{"Action":"exec","Target":"rm -rf","Reason":"cleanup"}`),
+		nil,
+	)
+	if !strings.Contains(string(askPermIn), `"Target":"rm -rf"`) {
+		t.Fatalf("non-edit tool must keep Target key: %s", string(askPermIn))
+	}
+
+	c2sR, c2sW := io.Pipe()
+	s2cR, s2cW := io.Pipe()
+	defer func() { _ = c2sR.Close(); _ = c2sW.Close(); _ = s2cR.Close(); _ = s2cW.Close() }()
+
+	var setModels []string
+	var setModelMu sync.Mutex
+	var srv *jsonlrpc.Peer
+	srv = jsonlrpc.NewPeer(c2sR, s2cW, pipeCloser{r: c2sR, w: s2cW}, jsonlrpc.Config{
+		OnRequest: func(_ context.Context, _ json.RawMessage, method string, params json.RawMessage) (any, *jsonlrpc.RPCError) {
+			switch method {
+			case "initialize":
+				return map[string]any{
+					"protocolVersion": 1,
+					"agentInfo":       map[string]any{"name": AntigravityServerName, "version": "1.6.0"},
+				}, nil
+			case "session/resume":
+				_ = srv.Notify("session/update", map[string]any{
+					"sessionId": "s-load",
+					"update": map[string]any{
+						"sessionUpdate": "agent_message_chunk",
+						"content":       map[string]any{"type": "text", "text": "historical replay leak"},
+					},
+				})
+				_ = srv.Notify("session/update", map[string]any{
+					"sessionId": "s-load",
+					"update": map[string]any{
+						"sessionUpdate": "tool_call",
+						"toolCallId":    "replay-tc",
+						"name":          "read_file",
+					},
+				})
+				return map[string]any{
+					"sessionId": "s-load",
+					"models": map[string]any{
+						"currentModelId": "gemini-3-pro:high",
+						"availableModels": []map[string]any{
+							{"modelId": "gemini-3-pro:low", "name": "Gemini 3 Pro (Low)"},
+							{"modelId": "gemini-3-pro:high", "name": "Gemini 3 Pro (High)"},
+							{"modelId": "claude-opus-medium", "name": "Claude Opus (Medium)"},
+							{"modelId": "claude-opus-high", "name": "Claude Opus (High)"},
+						},
+					},
+				}, nil
+			case "session/set_model":
+				var p struct {
+					ModelID string `json:"modelId"`
+				}
+				_ = json.Unmarshal(params, &p)
+				setModelMu.Lock()
+				setModels = append(setModels, p.ModelID)
+				setModelMu.Unlock()
+				return map[string]any{}, nil
+			case "session/prompt":
+				return map[string]any{"stopReason": "end_turn"}, nil
+			default:
+				return map[string]any{}, nil
+			}
+		},
+	})
+	defer func() { _ = srv.Close() }()
+
+	var evMu sync.Mutex
+	var events []adapters.SessionEvent
+	evCh := make(chan adapters.SessionEvent, 32)
+	sess, err := OpenWithStream(ctx, s2cR, c2sW, nil, spec, adapters.SessionConfig{
+		CWD:       t.TempDir(),
+		SessionID: "s-load",
+		OnEvent: func(ev adapters.SessionEvent) {
+			evMu.Lock()
+			events = append(events, ev)
+			evMu.Unlock()
+			evCh <- ev
+		},
+	}, "")
+	if err != nil {
+		t.Fatalf("OpenWithStream(resume): %v", err)
+	}
+	defer func() { _ = sess.Close(ctx) }()
+
+	evMu.Lock()
+	if len(events) != 0 {
+		t.Fatalf("session/resume replay notifications leaked into live stream: %+v", events)
+	}
+	evMu.Unlock()
+
+	if err := sess.SetModel(ctx, "gemini-3-pro", "low"); err != nil {
+		t.Fatalf("SetModel(colon): %v", err)
+	}
+	if err := sess.SetModel(ctx, "claude-opus", "high"); err != nil {
+		t.Fatalf("SetModel(hyphen): %v", err)
+	}
+	if err := sess.Send(ctx, adapters.PromptRequest{Text: "hi", Model: "gemini-3-pro", Effort: "high"}); err != nil {
+		t.Fatalf("Send(with model+effort): %v", err)
+	}
+	setModelMu.Lock()
+	gotSetModels := append([]string(nil), setModels...)
+	setModelMu.Unlock()
+	wantSetModels := []string{"gemini-3-pro:low", "claude-opus-high", "gemini-3-pro:high"}
+	if !slices.Equal(gotSetModels, wantSetModels) {
+		t.Fatalf("session/set_model wire IDs = %v, want %v", gotSetModels, wantSetModels)
+	}
+
+	drainEvents := func(want int) []adapters.SessionEvent {
+		t.Helper()
+		var out []adapters.SessionEvent
+		deadline := time.After(2 * time.Second)
+		for len(out) < want {
+			select {
+			case ev := <-evCh:
+				out = append(out, ev)
+			case <-deadline:
+				t.Fatalf("timed out waiting for %d events, got %d (%+v)", want, len(out), out)
+			}
+		}
+		return out
+	}
+	_ = drainEvents(2)
+
+	_ = srv.Notify("session/update", map[string]any{
+		"sessionId": "s-load",
+		"_meta":     map[string]any{"isReplay": true},
+		"update": map[string]any{
+			"sessionUpdate": "agent_message_chunk",
+			"content":       map[string]any{"type": "text", "text": "meta replay ignored"},
+		},
+	})
+	_ = srv.Notify("session/update", map[string]any{
+		"sessionId": "s-load",
+		"update": map[string]any{
+			"sessionUpdate": "tool_call",
+			"toolCallId":    "tc-edit",
+			"name":          "edit_file",
+			"kind":          "edit",
+			"status":        "in_progress",
+			"title":         "edit_file note.md",
+			"rawInput":      map[string]any{"Path": `D:\repo\note.md`, "Target": "a\nb", "Replacement": "a\nc\nd"},
+			"locations":     []map[string]any{{"path": `D:\repo\note.md`, "line": 4}},
+		},
+	})
+	_ = srv.Notify("session/update", map[string]any{
+		"sessionId": "s-load",
+		"update": map[string]any{
+			"sessionUpdate": "tool_call_update",
+			"toolCallId":    "tc-edit",
+			"name":          "edit_file",
+			"kind":          "edit",
+			"status":        "completed",
+			"content": []map[string]any{
+				{"type": "diff", "path": `D:\repo\note.md`, "oldText": "a\nb\n", "newText": "a\nc\nd\n"},
+				{"type": "content", "content": map[string]any{"type": "text", "text": "Edited note.md"}},
+			},
+		},
+	})
+	_ = srv.Notify("session/update", map[string]any{
+		"sessionId": "s-load",
+		"update": map[string]any{
+			"sessionUpdate": "tool_call",
+			"toolCallId":    "tc-cmd",
+			"name":          "run_command",
+			"kind":          "execute",
+			"status":        "in_progress",
+			"title":         "go test ./...",
+			"rawInput":      map[string]any{"CommandLine": "go test ./..."},
+		},
+	})
+	_ = srv.Notify("session/update", map[string]any{
+		"sessionId": "s-load",
+		"update": map[string]any{
+			"sessionUpdate": "tool_call_update",
+			"toolCallId":    "tc-cmd",
+			"name":          "run_command",
+			"kind":          "execute",
+			"status":        "failed",
+			"rawOutput":     map[string]any{"combinedOutput": "FAIL", "exitCode": 2},
+			"content":       []map[string]any{{"type": "content", "content": map[string]any{"type": "text", "text": "FAIL"}}},
+		},
+	})
+	_ = srv.Notify("session/update", map[string]any{
+		"sessionId": "s-load",
+		"update": map[string]any{
+			"sessionUpdate": "usage_update",
+			"used":          42000,
+			"size":          1048576,
+		},
+	})
+	_ = srv.Notify("session/update", map[string]any{
+		"sessionId": "s-load",
+		"update": map[string]any{
+			"sessionUpdate": "usage_update",
+			"usage":         map[string]any{"inputTokens": 100, "outputTokens": 50, "totalTokens": 150},
+		},
+	})
+	_ = srv.Notify("session/update", map[string]any{
+		"sessionId": "s-load",
+		"update": map[string]any{
+			"sessionUpdate": "plan",
+			"entries":       []map[string]any{{"content": "Fix parser", "status": "in_progress", "priority": "high"}},
+		},
+	})
+	_ = srv.Notify("session/update", map[string]any{
+		"sessionId": "s-load",
+		"update": map[string]any{
+			"sessionUpdate": "compaction_update",
+			"compactionId":  "cmp-1",
+			"status":        "completed",
+			"summary":       "Context compacted",
+		},
+	})
+
+	got := drainEvents(8)
+	if got[0].Kind != adapters.EventToolStart || got[0].ToolName != "edit_file" || got[0].FilePath != `D:\repo\note.md` {
+		t.Fatalf("unexpected edit start event: %+v", got[0])
+	}
+	if got[1].Kind != adapters.EventToolEnd || got[1].IsError || got[1].FilePath != `D:\repo\note.md` ||
+		got[1].Added != 2 || got[1].Removed != 1 || !strings.Contains(got[1].DiffPatch, "@@ -1,2 +1,3 @@") ||
+		got[1].Delta != "Edited note.md" {
+		t.Fatalf("unexpected edit end event: %+v", got[1])
+	}
+	if got[2].Kind != adapters.EventToolStart || got[2].ToolName != "run_command" {
+		t.Fatalf("run_command tool name must not be clobbered to execute: %+v", got[2])
+	}
+	if got[3].Kind != adapters.EventToolEnd || !got[3].IsError || got[3].ToolName != "run_command" ||
+		got[3].ExitCode == nil || *got[3].ExitCode != 2 {
+		t.Fatalf("failed run_command must emit EventToolEnd with IsError and ExitCode=2: %+v", got[3])
+	}
+	if got[4].Kind != adapters.EventUsage || got[4].Usage == nil ||
+		got[4].Usage.TotalTokens != 42000 || got[4].Usage.ContextWindow != 1048576 {
+		t.Fatalf("unexpected top-level {used,size} usage event: %+v", got[4])
+	}
+	if got[5].Kind != adapters.EventUsage || got[5].Usage == nil ||
+		got[5].Usage.InputTokens != 100 || got[5].Usage.OutputTokens != 50 || got[5].Usage.TotalTokens != 150 {
+		t.Fatalf("unexpected nested usage event: %+v", got[5])
+	}
+	if got[6].Kind != adapters.EventPlan || len(got[6].Plan) != 1 ||
+		got[6].Plan[0].Content != "Fix parser" || got[6].Plan[0].Status != "in_progress" {
+		t.Fatalf("unexpected plan event: %+v", got[6])
+	}
+	if got[7].Kind != adapters.EventCompaction || got[7].ItemID != "cmp-1" || got[7].Detail != "Context compacted" {
+		t.Fatalf("unexpected compaction event: %+v", got[7])
+	}
+
+	_ = srv.Notify("session/update", map[string]any{
+		"sessionId": "s-load",
+		"update": map[string]any{
+			"sessionUpdate": "tool_call",
+			"toolCallId":    "tc-modeb",
+			"name":          "edit_file",
+			"kind":          "edit",
+			"status":        "in_progress",
+			"rawInput":      map[string]any{"Path": `D:\repo\b.go`, "Edits": []map[string]any{{"Target": "foo", "Replacement": "bar"}}},
+		},
+	})
+	_ = srv.Notify("session/update", map[string]any{
+		"sessionId": "s-load",
+		"update": map[string]any{
+			"sessionUpdate": "tool_call_update",
+			"toolCallId":    "tc-modeb",
+			"status":        "cancelled",
+			"rawOutput":     map[string]any{"output": "aborted"},
+		},
+	})
+	modeB := drainEvents(2)
+	if modeB[1].Kind != adapters.EventToolEnd || modeB[1].IsError || modeB[1].ToolName != "edit_file" ||
+		modeB[1].FilePath != `D:\repo\b.go` || modeB[1].Added != 1 || modeB[1].Removed != 1 ||
+		!strings.Contains(modeB[1].DiffPatch, "-foo\n+bar") {
+		t.Fatalf("mode B rawInput diff fallback / cancelled status mismatch: %+v", modeB[1])
+	}
+
+	probeRes, err := finalizeACPProbeResult(spec, []RawModelEntry{
+		{ID: "gemini-3-pro:low", Name: "Gemini 3 Pro (Low)"},
+		{ID: "gemini-3-pro:high", Name: "Gemini 3 Pro (High)"},
+	}, "gemini-3-pro:high")
+	if err != nil || probeRes.DefaultModel != "gemini-3-pro" || len(probeRes.Models) != 1 ||
+		probeRes.Models[0].DefaultEffort != "high" {
+		t.Fatalf("finalizeACPProbeResult must set DefaultEffort=high, got %+v err=%v", probeRes, err)
+	}
+}

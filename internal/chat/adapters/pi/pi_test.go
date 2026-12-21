@@ -458,3 +458,58 @@ func TestPiAuditRegressionsAgentEndSalvageAndEOF(t *testing.T) {
 	}
 	_ = sess.Close(ctx)
 }
+
+func TestPiEmitsTurnStartedUsagePartialToolAndErrors(t *testing.T) {
+	var events []adapters.SessionEvent
+	sess := &Session{
+		sessionID: "pi-parity",
+		cfg: adapters.SessionConfig{
+			OnEvent: func(ev adapters.SessionEvent) {
+				events = append(events, ev)
+			},
+		},
+	}
+
+	lines := []string{
+		`{"type":"agent_start"}`,
+		`{"type":"turn_start"}`,
+		`{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"hello"}}`,
+		`{"type":"tool_execution_update","toolCallId":"tc-1","toolName":"bash","partialResult":{"content":[{"type":"text","text":"step 1"}]}}`,
+		`{"type":"message_end","message":{"role":"assistant","stopReason":"stop","usage":{"input":80,"output":20,"cacheRead":10,"contextWindow":200000}}}`,
+		`{"type":"agent_end"}`,
+		`{"type":"message_end","message":{"role":"assistant","stopReason":"error","errorMessage":"provider failed"}}`,
+	}
+	for _, line := range lines {
+		sess.handleRawLine([]byte(line))
+	}
+
+	var startCount int
+	var gotUsage *adapters.TokenUsage
+	var gotPartial string
+	var gotErr string
+	for _, ev := range events {
+		switch ev.Kind {
+		case adapters.EventTurnStarted:
+			startCount++
+		case adapters.EventUsage:
+			gotUsage = ev.Usage
+		case adapters.EventToolUpdate:
+			gotPartial = ev.Delta
+		case adapters.EventError:
+			gotErr = ev.Detail
+		}
+	}
+	if startCount != 1 {
+		t.Fatalf("expected 1 EventTurnStarted for agent_start+turn_start, got %d", startCount)
+	}
+	if gotUsage == nil || gotUsage.InputTokens != 80 || gotUsage.OutputTokens != 20 ||
+		gotUsage.TotalTokens != 110 || gotUsage.ContextWindow != 200000 {
+		t.Fatalf("unexpected Pi usage: %+v", gotUsage)
+	}
+	if gotPartial != "step 1" {
+		t.Fatalf("expected tool partialResult delta 'step 1', got %q", gotPartial)
+	}
+	if gotErr != "provider failed" {
+		t.Fatalf("expected message_end error, got %q", gotErr)
+	}
+}

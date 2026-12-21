@@ -6,6 +6,7 @@ package delivery
 import (
 	"errors"
 	"fmt"
+	"strings"
 )
 
 type PermissionMode string
@@ -15,7 +16,10 @@ const (
 	PermissionAcceptEdits PermissionMode = "accept-edits"
 	PermissionAuto        PermissionMode = "auto"
 	PermissionFullAccess  PermissionMode = "full-access"
-	PermissionOwn         PermissionMode = "own"
+	// PermissionOwn delegates permission policy to the underlying CLI's own
+	// native settings; it carries rank 5 so narrower sessions cannot implicitly
+	// widen into unconstrained native CLI defaults during agent switches.
+	PermissionOwn PermissionMode = "own"
 )
 
 var (
@@ -44,6 +48,25 @@ func (m PermissionMode) Breadth() int {
 	default:
 		return 0
 	}
+}
+
+// ValidateExplicitPermissionUpdate validates an explicit user-initiated
+// session permission update against the target provider's approval capability.
+func ValidateExplicitPermissionUpdate(
+	provider string,
+	requested PermissionMode,
+	supportsApproval bool,
+) (PermissionMode, error) {
+	if !requested.Valid() {
+		return "", fmt.Errorf("%w: requested=%q", ErrInvalidPermissionMode, requested)
+	}
+	if strings.EqualFold(strings.TrimSpace(provider), "pi") && requested != PermissionFullAccess {
+		return "", ErrTargetLacksApprovals
+	}
+	if !supportsApproval && (requested == PermissionAsk || requested == PermissionAcceptEdits) {
+		return "", ErrTargetLacksApprovals
+	}
+	return requested, nil
 }
 
 // ClampPermission returns requested tightened to never exceed current's breadth.

@@ -186,6 +186,23 @@ type EditQueuedCardResult struct {
 	EffectiveMode PermissionMode
 }
 
+type SteerQueuedCardRequest struct {
+	SessionID           string
+	Epoch               string
+	MessageID           string
+	CurrentAgent        string
+	SteerIntoTurnItemID string
+	ChildReady          bool
+	Stopping            bool
+}
+
+type SteerQueuedCardResult struct {
+	Card            QueueCard
+	SteerTurnItemID string
+	EffectiveMode   PermissionMode
+	QueueRevision   string
+}
+
 type Manager struct {
 	db       *sql.DB
 	nowFn    func() time.Time
@@ -488,6 +505,190 @@ func (m *Manager) PickNextQueuedWithApproval(
 		return nil
 	})
 	return picked, err
+}
+
+// ClaimNextQueuedWithApproval atomically picks and claims the head waiting card
+// (marking it dispatched and recording its pending write-ahead submission) when
+// the session is idle, unpaused, unleased, and free of pending prompts.
+func (m *Manager) ClaimNextQueuedWithApproval(
+	ctx context.Context,
+	sessionID, epoch string,
+	supportsApproval func(agent string) bool,
+) (*QueueCard, PermissionMode, error) {
+	var claimed *QueueCard
+	var effectivePerm PermissionMode
+	err := m.withTx(ctx, func(tx *sql.Tx) error {
+		now := m.nowFn()
+		if err := purgeExpiredEditLeasesTx(ctx, tx, sessionID, epoch, now); err != nil {
+			return err
+		}
+		if held, err := hasActiveEditLeaseTx(ctx, tx, sessionID, epoch, now); err != nil {
+			return err
+		} else if held {
+			return ErrQueueEditLeaseActive
+		}
+		if inFlight, err := countInFlightSubmissions(ctx, tx, sessionID, epoch); err != nil {
+			return err
+		} else if inFlight > 0 {
+			return nil
+		}
+		activeTurn, permRaw, pauseRaw, err := loadSessionDeliveryState(ctx, tx, sessionID)
+		if err != nil {
+			return err
+		}
+		if activeTurn != "" {
+			return nil
+		}
+		currentAgent, err := loadSessionProviderKindTx(ctx, tx, sessionID)
+		if err != nil {
+			return err
+		}
+		currentPerm := normalizePermissionMode(permRaw)
+		pendingPrompts, err := countPendingPrompts(ctx, tx, sessionID, epoch)
+		if err != nil {
+			return err
+		}
+		if pendingPrompts > 0 {
+			return nil
+		}
+		pause := parsePauseState(pauseRaw)
+		clearMembers, err := loadClearMembersTx(ctx, tx, sessionID, epoch)
+		if err != nil {
+			return err
+		}
+		cards, err := loadActiveQueueCardsTx(ctx, tx, sessionID, epoch)
+		if err != nil {
+			return err
+		}
+		for _, c := range cards {
+			if c.State != "waiting" || c.HoldReason != "" || cardHeldByPause(c, pause, clearMembers) {
+				return nil
+			}
+			effPerm, err := validateCardPermissionTx(
+				currentPerm, currentAgent, c.TargetAgent, c.OptionsJSON, "", pendingPrompts, supportsApproval,
+			)
+			if err != nil {
+				return err
+			}
+			if err := updatePermissionModeTx(ctx, tx, sessionID, currentPerm, effPerm); err != nil {
+				return err
+			}
+			if _, err := insertPendingSubmissionTx(
+				ctx, tx, sessionID, epoch, c.MessageID, c.MessageID, "", c.PayloadJSON, now,
+			); err != nil {
+				return err
+			}
+			if err := updateQueueCardStateTx(ctx, tx, sessionID, epoch, c.MessageID, "dispatched"); err != nil {
+				return err
+			}
+			out := c
+			out.State = "dispatched"
+			claimed = &out
+			effectivePerm = effPerm
+			return nil
+		}
+		return nil
+	})
+	return claimed, effectivePerm, err
+}
+
+// SteerQueuedCard atomically validates steer admission for a queued card,
+// records the write-ahead pending submission, and deletes the card from SQLite
+// only when admission succeeds.
+func (m *Manager) SteerQueuedCard(ctx context.Context, req SteerQueuedCardRequest) (SteerQueuedCardResult, error) {
+	if req.SessionID == "" || req.Epoch == "" || req.MessageID == "" {
+		return SteerQueuedCardResult{}, fmt.Errorf("%w: session_id, epoch, and message_id required", ErrInvalidArgument)
+	}
+	var out SteerQueuedCardResult
+	err := m.withTx(ctx, func(tx *sql.Tx) error {
+		now := m.nowFn()
+		if err := purgeExpiredEditLeasesTx(ctx, tx, req.SessionID, req.Epoch, now); err != nil {
+			return err
+		}
+		if blocked, err := hasConflictingEditLeaseTx(
+			ctx, tx, req.SessionID, req.Epoch, req.MessageID, "", "", "", journal.FormatTime(now),
+		); err != nil {
+			return err
+		} else if blocked {
+			return ErrQueueEditLeaseActive
+		}
+		card, err := loadQueueCardTx(ctx, tx, req.SessionID, req.Epoch, req.MessageID)
+		if err != nil {
+			return err
+		}
+		if card.State != "waiting" {
+			return ErrNotFound
+		}
+		if card.HoldReason != "" {
+			return fmt.Errorf("%w: card held (%s)", ErrSteerRejected, card.HoldReason)
+		}
+		activeTurn, permRaw, pauseRaw, err := loadSessionDeliveryState(ctx, tx, req.SessionID)
+		if err != nil {
+			return err
+		}
+		currentAgent, err := resolveCurrentAgentTx(ctx, tx, req.SessionID, req.CurrentAgent)
+		if err != nil {
+			return err
+		}
+		currentPerm := normalizePermissionMode(permRaw)
+		pendingPrompts, err := countPendingPrompts(ctx, tx, req.SessionID, req.Epoch)
+		if err != nil {
+			return err
+		}
+		targetTurn := strings.TrimSpace(req.SteerIntoTurnItemID)
+		if targetTurn == "" {
+			targetTurn = activeTurn
+		}
+		switchesAgent := card.TargetAgent != "" && currentAgent != "" && card.TargetAgent != currentAgent
+		isSlash := payloadStartsWithSlash(card.PayloadJSON)
+		if req.Stopping || !req.ChildReady || isSlash || switchesAgent ||
+			activeTurn == "" || targetTurn == "" || targetTurn != activeTurn {
+			return fmt.Errorf(
+				"%w: ready=%v stopping=%v slash=%v switch=%v turn=%q target=%q",
+				ErrSteerRejected, req.ChildReady, req.Stopping, isSlash, switchesAgent, activeTurn, targetTurn,
+			)
+		}
+		if pendingPrompts > 0 {
+			return fmt.Errorf("%w: pending prompt active", ErrSteerRejected)
+		}
+		effectivePerm, err := validateCardPermissionTx(
+			currentPerm, currentAgent, card.TargetAgent, card.OptionsJSON, "", pendingPrompts, nil,
+		)
+		if err != nil {
+			return err
+		}
+		if err := updatePermissionModeTx(ctx, tx, req.SessionID, currentPerm, effectivePerm); err != nil {
+			return err
+		}
+		if _, err := insertPendingSubmissionTx(
+			ctx, tx, req.SessionID, req.Epoch, card.MessageID, card.MessageID, activeTurn, card.PayloadJSON, now,
+		); err != nil {
+			return err
+		}
+		res, err := tx.ExecContext(ctx, `
+			DELETE FROM chat_queue_cards
+			WHERE session_id = ? AND epoch = ? AND message_id = ? AND state = 'waiting'`,
+			req.SessionID, req.Epoch, req.MessageID,
+		)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return ErrNotFound
+		}
+		remaining, err := loadActiveQueueCardsTx(ctx, tx, req.SessionID, req.Epoch)
+		if err != nil {
+			return err
+		}
+		out = SteerQueuedCardResult{
+			Card:            card,
+			SteerTurnItemID: activeTurn,
+			EffectiveMode:   effectivePerm,
+			QueueRevision:   ComputeQueueRevision(req.Epoch, remaining, parsePauseState(pauseRaw)),
+		}
+		return nil
+	})
+	return out, err
 }
 
 // EditQueuedCard validates edit leases, target-switch permissions, and approval capability

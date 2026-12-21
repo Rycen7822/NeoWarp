@@ -259,10 +259,11 @@ func finalizeACPProbeResult(spec LaunchSpec, raw []RawModelEntry, defaultModel s
 	}
 	if spec.Agent == "antigravity" {
 		models := FoldAntigravityModels(raw)
-		if fam, _, _, ok := parseAntigravityLevelModelID(defaultModel); ok {
-			for _, m := range models {
-				if m.ID == fam {
+		if fam, _, lvl, ok := parseAntigravityLevelModelID(defaultModel); ok {
+			for i := range models {
+				if models[i].ID == fam {
 					defaultModel = fam
+					models[i].DefaultEffort = lvl
 					break
 				}
 			}

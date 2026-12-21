@@ -1,12 +1,18 @@
 package sessions
 
 import (
+	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -255,6 +261,183 @@ func DecodeAntigravityRecord(rec map[string]any) (string, *ChatMessage) {
 		return recordID, out
 	}
 	return "", nil
+}
+
+// HasAntigravityTruncatedField reports whether rec's truncated_fields list names field.
+func HasAntigravityTruncatedField(rec map[string]any, field string) bool {
+	if rec == nil || strings.TrimSpace(field) == "" {
+		return false
+	}
+	for _, item := range asSlice(rec["truncated_fields"]) {
+		if strings.EqualFold(trimStr(item), field) {
+			return true
+		}
+	}
+	return false
+}
+
+// AntigravityFullTranscriptPath resolves the sibling untruncated transcript_full.jsonl
+// for a compact Antigravity transcript.jsonl (or chunk file), rejecting symlinks.
+func AntigravityFullTranscriptPath(transcriptPath string) (string, bool) {
+	cleaned := filepath.Clean(strings.TrimSpace(transcriptPath))
+	if cleaned == "" {
+		return "", false
+	}
+	dir := filepath.Dir(cleaned)
+	base := filepath.Base(cleaned)
+	var candidates []string
+	if strings.EqualFold(base, antigravityFileShort) {
+		candidates = append(candidates, filepath.Join(dir, antigravityFileFull))
+	} else if strings.EqualFold(filepath.Base(dir), "transcript") && isJSONLChunkName(base) {
+		parent := filepath.Dir(dir)
+		candidates = append(candidates,
+			filepath.Join(parent, "transcript_full", base),
+			filepath.Join(filepath.Dir(parent), antigravityFileFull),
+		)
+	}
+	for _, cand := range candidates {
+		info, err := os.Lstat(cand)
+		if err == nil && info.Mode().IsRegular() {
+			return cand, true
+		}
+	}
+	return "", false
+}
+
+// ResolveAntigravityFullStep reads the sibling transcript_full.jsonl for transcriptPath
+// and returns the untruncated ChatMessage matching stepIndex when present.
+func ResolveAntigravityFullStep(transcriptPath, stepIndex string) (*ChatMessage, bool) {
+	want := strings.TrimSpace(stepIndex)
+	if !isDigitsOnly(want) {
+		return nil, false
+	}
+	fullPath, ok := AntigravityFullTranscriptPath(transcriptPath)
+	if !ok {
+		return nil, false
+	}
+	idx, err := loadAntigravityFullStepIndex(fullPath, want)
+	if err != nil {
+		return nil, false
+	}
+	msg, found := idx[want]
+	return msg, found
+}
+
+// NewAntigravityLineDecoderForFile returns an Antigravity LineDecoder that
+// transparently resolves truncated_fields content entries from the sibling
+// transcript_full.jsonl when available, falling back to the compact line otherwise.
+func NewAntigravityLineDecoderForFile(transcriptPath string) LineDecoder {
+	fullPath, hasFull := AntigravityFullTranscriptPath(transcriptPath)
+	if !hasFull {
+		return DecodeAntigravityLine
+	}
+	var (
+		mu       sync.Mutex
+		cachedSz int64
+		cachedMt int64
+		byStep   map[string]*ChatMessage
+	)
+	lookup := func(step string) (*ChatMessage, bool) {
+		info, err := os.Lstat(fullPath)
+		if err != nil || !info.Mode().IsRegular() {
+			return nil, false
+		}
+		sz := info.Size()
+		mt := info.ModTime().UTC().UnixNano()
+		mu.Lock()
+		defer mu.Unlock()
+		if byStep == nil || sz != cachedSz || mt != cachedMt {
+			loaded, lerr := loadAntigravityFullStepIndex(fullPath, "")
+			if lerr != nil {
+				return nil, false
+			}
+			byStep = loaded
+			cachedSz = sz
+			cachedMt = mt
+		}
+		msg, ok := byStep[step]
+		return msg, ok
+	}
+	return func(line, _ string) *ChatMessage {
+		rec := parseJSONMap(line)
+		if rec == nil {
+			return nil
+		}
+		_, msg := DecodeAntigravityRecord(rec)
+		if !HasAntigravityTruncatedField(rec, "content") {
+			return msg
+		}
+		if msg == nil && trimStr(rec["type"]) == "SYSTEM_MESSAGE" {
+			return nil
+		}
+		step, ok := parseStepIndex(rec["step_index"])
+		if !ok {
+			return msg
+		}
+		if fullMsg, found := lookup(step); found && fullMsg != nil {
+			cp := *fullMsg
+			cp.Blocks = append([]ChatBlock(nil), fullMsg.Blocks...)
+			return &cp
+		}
+		return msg
+	}
+}
+
+func loadAntigravityFullStepIndex(fullPath, targetStep string) (map[string]*ChatMessage, error) {
+	f, err := os.Open(fullPath)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+
+	out := make(map[string]*ChatMessage)
+	reader := bufio.NewReaderSize(f, 64<<10)
+	for {
+		raw, rerr := readBoundedDecoderLine(reader, MaxTranscriptRecordBytes)
+		if len(raw) > 0 {
+			rec := parseJSONMap(string(raw))
+			if rec != nil {
+				if step, ok := parseStepIndex(rec["step_index"]); ok && (targetStep == "" || step == targetStep) {
+					if _, msg := DecodeAntigravityRecord(rec); msg != nil {
+						out[step] = msg
+						if targetStep != "" {
+							return out, nil
+						}
+					}
+				}
+			}
+		}
+		if rerr != nil {
+			if errors.Is(rerr, io.EOF) {
+				break
+			}
+			return out, rerr
+		}
+	}
+	return out, nil
+}
+
+func readBoundedDecoderLine(r *bufio.Reader, maxBytes int) ([]byte, error) {
+	var buf bytes.Buffer
+	oversized := false
+	for {
+		frag, err := r.ReadSlice('\n')
+		if !oversized {
+			if buf.Len()+len(frag) > maxBytes {
+				buf.Reset()
+				oversized = true
+			} else {
+				buf.Write(frag)
+			}
+		}
+		if errors.Is(err, bufio.ErrBufferFull) {
+			continue
+		}
+		if oversized {
+			return nil, err
+		}
+		return bytes.TrimRight(buf.Bytes(), "\r\n"), err
+	}
 }
 
 // PiActiveBranchCollector resolves a Pi JSONL tree (v1 or v2+) down to its active branch,

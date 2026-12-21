@@ -182,3 +182,70 @@ func TestUpsertItemFlushesCoalescerBeforeLifecycleAndApprovalRows(t *testing.T) 
 		t.Fatalf("status lifecycle upsert did not flush buffered delta first: %v", events)
 	}
 }
+
+func TestUpsertItemPreservesOrdinalSequenceIncrementsRevisionAndTieBreaks(t *testing.T) {
+	ctx := context.Background()
+	db := openJournalTestDB(t)
+	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	st, err := NewStore(StoreOptions{Writer: db, Now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	if err := st.CreateSession(ctx, Session{
+		ID:           "s-ord",
+		WorkspaceDir: `D:\dev\NeoWarp`,
+		ProviderKind: "codex",
+	}, "ep-1"); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	if err := st.UpsertItem(ctx, Item{
+		SessionID: "s-ord", Epoch: "ep-1", ItemID: "it-a", Ordinal: 1, Sequence: 1,
+		Kind: ItemKindApproval, Role: "system", LifecycleState: "pending", PayloadJSON: `{"status":"pending"}`,
+	}); err != nil {
+		t.Fatalf("insert it-a: %v", err)
+	}
+	now = now.Add(5 * time.Second)
+	if err := st.UpsertItem(ctx, Item{
+		SessionID: "s-ord", Epoch: "ep-1", ItemID: "it-b", Ordinal: 2, Sequence: 2,
+		Kind: ItemKindMessage, Role: "assistant", LifecycleState: "completed", PayloadJSON: `{"text":"mid"}`,
+	}); err != nil {
+		t.Fatalf("insert it-b: %v", err)
+	}
+	now = now.Add(5 * time.Second)
+	if err := st.UpsertItem(ctx, Item{
+		SessionID: "s-ord", Epoch: "ep-1", ItemID: "it-a", Ordinal: 99, Sequence: 99,
+		Kind: ItemKindApproval, Role: "system", LifecycleState: "answered", PayloadJSON: `{"status":"answered"}`,
+	}); err != nil {
+		t.Fatalf("update it-a: %v", err)
+	}
+
+	page, err := st.ReadHistoryPage(ctx, "s-ord", HistoryPageRequest{})
+	if err != nil {
+		t.Fatalf("ReadHistoryPage: %v", err)
+	}
+	if len(page.Items) != 2 || page.Items[0].ItemID != "it-a" || page.Items[1].ItemID != "it-b" {
+		t.Fatalf("updated item teleported out of order: %+v", page.Items)
+	}
+	a := page.Items[0]
+	if a.Ordinal != 1 || a.Sequence != 1 || a.Revision != 2 || a.LifecycleState != "answered" ||
+		!a.CreatedAt.Equal(time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)) || !a.UpdatedAt.Equal(now) {
+		t.Fatalf("unexpected updated item metadata: %+v", a)
+	}
+
+	for _, id := range []string{"tie-b", "tie-a"} {
+		if err := st.UpsertItem(ctx, Item{
+			SessionID: "s-ord", Epoch: "ep-1", ItemID: id, Ordinal: 5, Sequence: 5,
+			Kind: ItemKindMessage, Role: "assistant", LifecycleState: "completed", PayloadJSON: `{"text":"` + id + `"}`,
+		}); err != nil {
+			t.Fatalf("insert %s: %v", id, err)
+		}
+	}
+	tiePage, err := st.ReadHistoryPage(ctx, "s-ord", HistoryPageRequest{Limit: 2})
+	if err != nil {
+		t.Fatalf("ReadHistoryPage(tie): %v", err)
+	}
+	if len(tiePage.Items) != 2 || tiePage.Items[0].ItemID != "tie-a" || tiePage.Items[1].ItemID != "tie-b" {
+		t.Fatalf("tie-breaker mismatch: %+v", tiePage.Items)
+	}
+}

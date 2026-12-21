@@ -390,19 +390,20 @@ func (a *Adapter) Descriptor() rpcv1.AgentDescriptor {
 }
 
 type Session struct {
-	peer      *jsonlrpc.Peer
-	proc      *procutil.JobProcess
-	cfg       adapters.SessionConfig
-	goos      string
-	threadCfg map[string]any
-	loss      adapters.LossGuard
-	mu        sync.Mutex
-	permMu    sync.Mutex
-	id        string
-	turnID    string
-	mode      adapters.PermissionMode
-	model     string
-	effort    string
+	peer          *jsonlrpc.Peer
+	proc          *procutil.JobProcess
+	cfg           adapters.SessionConfig
+	goos          string
+	threadCfg     map[string]any
+	loss          adapters.LossGuard
+	mu            sync.Mutex
+	permMu        sync.Mutex
+	id            string
+	turnID        string
+	mode          adapters.PermissionMode
+	model         string
+	effort        string
+	streamedItems map[string]bool
 }
 
 // Open spawns a dedicated Codex app-server process (never pooled on Windows),
@@ -470,12 +471,13 @@ func OpenWithStream(
 		mode = adapters.PermissionAsk
 	}
 	s := &Session{
-		proc:   proc,
-		cfg:    cfg,
-		goos:   goos,
-		mode:   mode,
-		model:  cfg.Model,
-		effort: cfg.Effort,
+		proc:          proc,
+		cfg:           cfg,
+		goos:          goos,
+		mode:          mode,
+		model:         cfg.Model,
+		effort:        cfg.Effort,
+		streamedItems: make(map[string]bool),
 	}
 	s.peer = jsonlrpc.NewPeerPaused(r, w, jsonlrpc.StreamCloser(r, w), jsonlrpc.Config{
 		OmitJSONRPCVersion: true,
@@ -831,6 +833,27 @@ func (s *Session) onPeerClose(err error) {
 	s.loss.OnPeerClose(s.cfg.OnEvent, s.SessionID(), "codex stream closed unexpectedly", err)
 }
 
+func (s *Session) markItemStreamed(itemID string) {
+	if itemID == "" {
+		return
+	}
+	s.mu.Lock()
+	if s.streamedItems == nil {
+		s.streamedItems = make(map[string]bool)
+	}
+	s.streamedItems[itemID] = true
+	s.mu.Unlock()
+}
+
+func (s *Session) wasItemStreamed(itemID string) bool {
+	if itemID == "" {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.streamedItems[itemID]
+}
+
 func (s *Session) handleNotification(method string, params json.RawMessage) {
 	if s.cfg.OnEvent == nil && method != "turn/started" && method != "turn/completed" {
 		return
@@ -857,55 +880,135 @@ func (s *Session) handleNotification(method string, params json.RawMessage) {
 		if turnID != "" {
 			s.turnID = turnID
 		}
+		clear(s.streamedItems)
 		s.mu.Unlock()
 		emit(adapters.SessionEvent{Kind: adapters.EventTurnStarted, SessionID: s.SessionID(), TurnID: turnID})
 	case "turn/completed":
 		s.mu.Lock()
 		turnID := s.turnID
 		s.turnID = ""
+		clear(s.streamedItems)
 		s.mu.Unlock()
-		emit(adapters.SessionEvent{Kind: adapters.EventTurnCompleted, SessionID: s.SessionID(), TurnID: turnID})
+
+		var status, errMsg string
+		if t, ok := payload["turn"].(map[string]any); ok {
+			if id, _ := t["id"].(string); id != "" {
+				turnID = id
+			}
+			status, _ = t["status"].(string)
+			errMsg = extractCodexErrorMessage(t["error"])
+		}
+		if turnID == "" {
+			turnID = str("turnId")
+		}
+		if status == "" {
+			status = str("status")
+		}
+		if errMsg == "" {
+			errMsg = extractCodexErrorMessage(payload["error"])
+		}
+		if strings.EqualFold(status, "failed") || errMsg != "" {
+			if errMsg == "" {
+				errMsg = "codex turn failed"
+			}
+			emit(adapters.SessionEvent{
+				Kind:      adapters.EventError,
+				SessionID: s.SessionID(),
+				TurnID:    turnID,
+				IsError:   true,
+				Detail:    errMsg,
+			})
+			return
+		}
+		emit(adapters.SessionEvent{
+			Kind:       adapters.EventTurnCompleted,
+			SessionID:  s.SessionID(),
+			TurnID:     turnID,
+			StopReason: status,
+		})
+	case "turn/error", "error":
+		errMsg := extractCodexErrorMessage(payload["error"])
+		if errMsg == "" {
+			errMsg = strings.TrimSpace(str("message"))
+		}
+		if errMsg == "" {
+			if t, ok := payload["turn"].(map[string]any); ok {
+				errMsg = extractCodexErrorMessage(t["error"])
+			}
+		}
+		if errMsg == "" {
+			errMsg = "codex error"
+		}
+		s.mu.Lock()
+		turnID := s.turnID
+		s.mu.Unlock()
+		emit(adapters.SessionEvent{
+			Kind:      adapters.EventError,
+			SessionID: s.SessionID(),
+			TurnID:    turnID,
+			IsError:   true,
+			Detail:    errMsg,
+		})
 	case "item/agentMessage/delta":
+		itemID := str("itemId")
+		delta := str("delta")
+		if delta != "" {
+			s.markItemStreamed(itemID)
+		}
 		emit(adapters.SessionEvent{
 			Kind:      adapters.EventTextDelta,
 			SessionID: s.SessionID(),
-			ItemID:    str("itemId"),
-			Delta:     str("delta"),
+			ItemID:    itemID,
+			Delta:     delta,
 		})
 	case "item/reasoning/textDelta", "item/reasoning/summaryTextDelta", "item/plan/delta":
+		itemID := str("itemId")
+		delta := str("delta")
+		if delta != "" {
+			s.markItemStreamed(itemID)
+		}
 		emit(adapters.SessionEvent{
 			Kind:      adapters.EventThinkingDelta,
 			SessionID: s.SessionID(),
-			ItemID:    str("itemId"),
-			Delta:     str("delta"),
+			ItemID:    itemID,
+			Delta:     delta,
 		})
+	case "item/reasoning/summaryPartAdded":
+		itemID := str("itemId")
+		if s.wasItemStreamed(itemID) {
+			emit(adapters.SessionEvent{
+				Kind:      adapters.EventThinkingDelta,
+				SessionID: s.SessionID(),
+				ItemID:    itemID,
+				Delta:     "\n\n",
+			})
+		}
 	case "item/commandExecution/outputDelta", "item/fileChange/outputDelta":
+		itemID := str("itemId")
+		delta := str("delta")
+		if delta != "" {
+			s.markItemStreamed(itemID)
+		}
 		emit(adapters.SessionEvent{
 			Kind:      adapters.EventToolUpdate,
 			SessionID: s.SessionID(),
-			ItemID:    str("itemId"),
-			Delta:     str("delta"),
+			ItemID:    itemID,
+			Delta:     delta,
 		})
 	case "item/started":
 		if itemID, toolName, ok := parseCodexToolItem(payload); ok {
-			emit(adapters.SessionEvent{
-				Kind:      adapters.EventToolStart,
-				SessionID: s.SessionID(),
-				ItemID:    itemID,
-				ToolName:  toolName,
-				RawInput:  params,
-			})
+			ev := buildCodexToolEvent(adapters.EventToolStart, s.SessionID(), itemID, toolName, payload, params, false)
+			emit(ev)
 		}
 	case "item/completed":
 		if itemID, toolName, ok := parseCodexToolItem(payload); ok {
-			emit(adapters.SessionEvent{
-				Kind:      adapters.EventToolEnd,
-				SessionID: s.SessionID(),
-				ItemID:    itemID,
-				ToolName:  toolName,
-				RawOutput: params,
-			})
+			ev := buildCodexToolEvent(
+				adapters.EventToolEnd, s.SessionID(), itemID, toolName, payload, params, s.wasItemStreamed(itemID),
+			)
+			emit(ev)
+			return
 		}
+		s.emitCodexCompletedFallback(payload, emit)
 	case "thread/tokenUsage/updated":
 		if usage := extractCodexTokenUsage(params); usage != nil {
 			emit(adapters.SessionEvent{
@@ -915,6 +1018,276 @@ func (s *Session) handleNotification(method string, params json.RawMessage) {
 			})
 		}
 	}
+}
+
+func (s *Session) emitCodexCompletedFallback(payload map[string]any, emit func(adapters.SessionEvent)) {
+	item, ok := payload["item"].(map[string]any)
+	if !ok {
+		return
+	}
+	typ, _ := item["type"].(string)
+	itemID, _ := item["id"].(string)
+	if itemID == "" {
+		itemID, _ = payload["itemId"].(string)
+	}
+	switch typ {
+	case "agentMessage":
+		if s.wasItemStreamed(itemID) {
+			return
+		}
+		if text := extractCodexItemText(item); text != "" {
+			emit(adapters.SessionEvent{
+				Kind:      adapters.EventTextDelta,
+				SessionID: s.SessionID(),
+				ItemID:    itemID,
+				Delta:     text,
+			})
+		}
+	case "reasoning":
+		if s.wasItemStreamed(itemID) {
+			return
+		}
+		if text := extractCodexReasoningText(item); text != "" {
+			emit(adapters.SessionEvent{
+				Kind:      adapters.EventThinkingDelta,
+				SessionID: s.SessionID(),
+				ItemID:    itemID,
+				Delta:     text,
+			})
+		}
+	case "contextCompaction":
+		emit(adapters.SessionEvent{
+			Kind:      adapters.EventCompaction,
+			SessionID: s.SessionID(),
+			ItemID:    itemID,
+		})
+	}
+}
+
+func buildCodexToolEvent(
+	kind adapters.EventKind,
+	sessionID, itemID, toolName string,
+	payload map[string]any,
+	rawParams json.RawMessage,
+	alreadyStreamed bool,
+) adapters.SessionEvent {
+	ev := adapters.SessionEvent{
+		Kind:      kind,
+		SessionID: sessionID,
+		ItemID:    itemID,
+		ToolName:  toolName,
+	}
+	item, ok := payload["item"].(map[string]any)
+	if !ok {
+		if kind == adapters.EventToolStart {
+			ev.RawInput = rawParams
+		} else {
+			ev.RawOutput = rawParams
+		}
+		return ev
+	}
+	typ, _ := item["type"].(string)
+	status, _ := item["status"].(string)
+	statusLower := strings.ToLower(strings.TrimSpace(status))
+	isErr := statusLower == "failed" || statusLower == "declined" || extractCodexErrorMessage(item["error"]) != ""
+
+	switch typ {
+	case "commandExecution":
+		inMap := map[string]any{}
+		if cmd, _ := item["command"].(string); cmd != "" {
+			inMap["command"] = cmd
+		}
+		if cwd, _ := item["cwd"].(string); cwd != "" {
+			inMap["cwd"] = cwd
+		}
+		if len(inMap) > 0 {
+			ev.RawInput, _ = json.Marshal(inMap)
+		}
+		if kind == adapters.EventToolEnd {
+			outMap := map[string]any{}
+			outText := firstCodexString(item, "aggregatedOutput", "output", "stdout")
+			if outText != "" {
+				outMap["stdout"] = outText
+				if !alreadyStreamed {
+					ev.Delta = outText
+				}
+			}
+			if f, ok := item["exitCode"].(float64); ok {
+				code := int(f)
+				ev.ExitCode = &code
+				outMap["exitCode"] = code
+				if code != 0 {
+					isErr = true
+				}
+			}
+			if errMsg := extractCodexErrorMessage(item["error"]); errMsg != "" {
+				outMap["error"] = errMsg
+			}
+			if len(outMap) > 0 {
+				ev.RawOutput, _ = json.Marshal(outMap)
+			} else {
+				ev.RawOutput, _ = json.Marshal(item)
+			}
+		}
+	case "fileChange":
+		filePath, diffPatch, added, removed := extractCodexFileChanges(item)
+		ev.FilePath = filePath
+		ev.DiffPatch = diffPatch
+		ev.Added = added
+		ev.Removed = removed
+		norm := map[string]any{}
+		if filePath != "" {
+			norm["file_path"] = filePath
+		}
+		if diffPatch != "" {
+			norm["diff"] = diffPatch
+		}
+		if len(norm) == 0 {
+			norm = item
+		}
+		encoded, _ := json.Marshal(norm)
+		if kind == adapters.EventToolStart {
+			ev.RawInput = encoded
+		} else {
+			ev.RawOutput = encoded
+		}
+	default:
+		if rawInVal := firstCodexAny(item, "arguments", "input"); rawInVal != nil {
+			ev.RawInput = marshalCodexField(rawInVal)
+		} else if kind == adapters.EventToolStart {
+			ev.RawInput, _ = json.Marshal(item)
+		}
+		if kind == adapters.EventToolEnd {
+			if rawOutVal := firstCodexAny(item, "result", "output", "error"); rawOutVal != nil {
+				ev.RawOutput = marshalCodexField(rawOutVal)
+			} else {
+				ev.RawOutput, _ = json.Marshal(item)
+			}
+		}
+		ev.FilePath = firstCodexString(item, "file_path", "path")
+	}
+	ev.IsError = isErr
+	return ev
+}
+
+func extractCodexErrorMessage(raw any) string {
+	switch v := raw.(type) {
+	case string:
+		return strings.TrimSpace(v)
+	case map[string]any:
+		if msg := firstCodexString(v, "message", "detail", "error"); msg != "" {
+			return msg
+		}
+		if b, err := json.Marshal(v); err == nil && string(b) != "{}" {
+			return string(b)
+		}
+	}
+	return ""
+}
+
+func extractCodexItemText(item map[string]any) string {
+	if t, ok := item["text"].(string); ok && strings.TrimSpace(t) != "" {
+		return t
+	}
+	return joinCodexTextList(item["content"])
+}
+
+func extractCodexReasoningText(item map[string]any) string {
+	if t, ok := item["text"].(string); ok && strings.TrimSpace(t) != "" {
+		return t
+	}
+	if s := joinCodexTextList(item["summary"]); s != "" {
+		return s
+	}
+	return joinCodexTextList(item["content"])
+}
+
+func joinCodexTextList(raw any) string {
+	if s, ok := raw.(string); ok {
+		return s
+	}
+	list, ok := raw.([]any)
+	if !ok {
+		return ""
+	}
+	var parts []string
+	for _, entry := range list {
+		if s, ok := entry.(string); ok && s != "" {
+			parts = append(parts, s)
+			continue
+		}
+		if m, ok := entry.(map[string]any); ok {
+			if t := firstCodexString(m, "text", "summary_text"); t != "" {
+				parts = append(parts, t)
+			}
+		}
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+func extractCodexFileChanges(item map[string]any) (filePath, diffPatch string, added, removed int) {
+	filePath = firstCodexString(item, "file_path", "path")
+	var diffs []string
+	if changes, ok := item["changes"].([]any); ok {
+		for _, raw := range changes {
+			cm, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			if filePath == "" {
+				filePath = firstCodexString(cm, "path", "file_path")
+			}
+			if d := firstCodexString(cm, "diff", "patch"); d != "" {
+				diffs = append(diffs, d)
+			}
+		}
+	}
+	if len(diffs) == 0 {
+		if d := firstCodexString(item, "diff", "patch"); d != "" {
+			diffs = append(diffs, d)
+		}
+	}
+	diffPatch = strings.Join(diffs, "\n")
+	for _, line := range strings.Split(strings.ReplaceAll(diffPatch, "\r\n", "\n"), "\n") {
+		if strings.HasPrefix(line, "+++") || strings.HasPrefix(line, "---") {
+			continue
+		}
+		if strings.HasPrefix(line, "+") {
+			added++
+		} else if strings.HasPrefix(line, "-") {
+			removed++
+		}
+	}
+	return filePath, diffPatch, added, removed
+}
+
+func firstCodexString(m map[string]any, keys ...string) string {
+	for _, k := range keys {
+		if s, ok := m[k].(string); ok && strings.TrimSpace(s) != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+func firstCodexAny(m map[string]any, keys ...string) any {
+	for _, k := range keys {
+		if v, ok := m[k]; ok && v != nil {
+			return v
+		}
+	}
+	return nil
+}
+
+func marshalCodexField(v any) json.RawMessage {
+	if s, ok := v.(string); ok {
+		trimmed := strings.TrimSpace(s)
+		if json.Valid([]byte(trimmed)) {
+			return json.RawMessage(trimmed)
+		}
+	}
+	b, _ := json.Marshal(v)
+	return b
 }
 
 func parseCodexToolItem(payload map[string]any) (itemID, toolName string, isTool bool) {

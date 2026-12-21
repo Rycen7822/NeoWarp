@@ -313,15 +313,16 @@ func (s *Session) Send(ctx context.Context, req adapters.PromptRequest) error {
 		s.mu.Unlock()
 	}()
 
+	turnID := "run-" + randomID()
 	for round := 0; round < MaxToolRounds; round++ {
-		pending, runID, err := s.executeSingleRun(runCtx)
+		pending, err := s.executeSingleRun(runCtx, turnID, round == 0)
 		if err != nil {
 			return scrubError(err, s.authToken)
 		}
 		if len(pending) == 0 {
 			return nil
 		}
-		if err := s.resolvePendingToolCalls(runCtx, runID, pending); err != nil {
+		if err := s.resolvePendingToolCalls(runCtx, turnID, pending); err != nil {
 			return scrubError(err, s.authToken)
 		}
 	}
@@ -371,7 +372,7 @@ func (s *Session) Close(_ context.Context) error {
 	return nil
 }
 
-func (s *Session) executeSingleRun(ctx context.Context) ([]ToolCall, string, error) {
+func (s *Session) executeSingleRun(ctx context.Context, turnID string, emitTurnStart bool) ([]ToolCall, error) {
 	s.mu.Lock()
 	threadID := s.threadID
 	model := s.model
@@ -380,7 +381,10 @@ func (s *Session) executeSingleRun(ctx context.Context) ([]ToolCall, string, err
 	copy(msgs, s.messages)
 	s.mu.Unlock()
 
-	runID := "run-" + randomID()
+	runID := turnID
+	if !emitTurnStart {
+		runID = "run-" + randomID()
+	}
 	tools := s.tools
 	forwardedProps := map[string]any{}
 	if model != "" {
@@ -411,12 +415,12 @@ func (s *Session) executeSingleRun(ctx context.Context) ([]ToolCall, string, err
 	}
 	bodyBytes, err := json.Marshal(payload)
 	if err != nil {
-		return nil, runID, err
+		return nil, err
 	}
 
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, s.endpoint, bytes.NewReader(bodyBytes))
 	if err != nil {
-		return nil, runID, err
+		return nil, err
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Accept", "text/event-stream")
@@ -424,50 +428,98 @@ func (s *Session) executeSingleRun(ctx context.Context) ([]ToolCall, string, err
 
 	resp, err := s.client.Do(httpReq)
 	if err != nil {
-		return nil, runID, err
+		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
-		return nil, runID, ErrRedirectRefused
+		return nil, ErrRedirectRefused
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		errSnippet, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		detail := strings.TrimSpace(scrubString(string(errSnippet), s.authToken))
 		if detail != "" {
-			return nil, runID, fmt.Errorf("agui: HTTP %d: %s", resp.StatusCode, detail)
+			return nil, fmt.Errorf("agui: HTTP %d: %s", resp.StatusCode, detail)
 		}
-		return nil, runID, fmt.Errorf("agui: HTTP %d", resp.StatusCode)
+		return nil, fmt.Errorf("agui: HTTP %d", resp.StatusCode)
 	}
 
-	pending, err := s.consumeSSE(ctx, resp.Body, threadID, runID)
-	return pending, runID, err
+	return s.consumeSSE(ctx, resp.Body, threadID, turnID, emitTurnStart)
 }
 
 type sseRunState struct {
 	threadID          string
-	runID             string
+	turnID            string
+	emitTurnStart     bool
+	turnStarted       bool
 	authToken         string
 	emit              func(adapters.SessionEvent)
 	textBuilder       strings.Builder
 	assistantID       string
 	toolOrder         []string
 	toolByID          map[string]*ToolCall
+	toolArgsEmitted   map[string]bool
 	toolResults       map[string]bool
 	serverToolResults []Message
 	pendingIDs        []string
 	finishedSeen      bool
 }
 
+func (st *sseRunState) flushToolArgs(tcID string) {
+	if tcID == "" || st.toolArgsEmitted[tcID] {
+		return
+	}
+	tc := st.toolByID[tcID]
+	if tc == nil || strings.TrimSpace(tc.Arguments) == "" {
+		return
+	}
+	st.toolArgsEmitted[tcID] = true
+	rawIn := marshalToolArguments(tc.Arguments)
+	st.emit(adapters.SessionEvent{
+		Kind:      adapters.EventToolUpdate,
+		SessionID: st.threadID,
+		TurnID:    st.turnID,
+		ItemID:    tcID,
+		ToolName:  tc.Name,
+		RawInput:  rawIn,
+		FilePath:  extractArgFilePath(rawIn),
+	})
+}
+
+func marshalToolArguments(raw string) json.RawMessage {
+	trimmed := strings.TrimSpace(raw)
+	if json.Valid([]byte(trimmed)) {
+		return json.RawMessage(trimmed)
+	}
+	b, _ := json.Marshal(map[string]any{"raw": trimmed})
+	return b
+}
+
+func extractArgFilePath(raw json.RawMessage) string {
+	var m map[string]any
+	if len(raw) == 0 || json.Unmarshal(raw, &m) != nil {
+		return ""
+	}
+	for _, k := range []string{"file_path", "path", "filepath"} {
+		if s, ok := m[k].(string); ok && strings.TrimSpace(s) != "" {
+			return strings.TrimSpace(s)
+		}
+	}
+	return ""
+}
+
 func (st *sseRunState) applyEvent(ev map[string]any) error {
 	evType, _ := ev["type"].(string)
 	switch evType {
 	case "RUN_STARTED":
-		st.emit(adapters.SessionEvent{
-			Kind:      adapters.EventTurnStarted,
-			SessionID: st.threadID,
-			TurnID:    firstNonEmpty(strField(ev, "runId"), st.runID),
-		})
+		if st.emitTurnStart && !st.turnStarted {
+			st.turnStarted = true
+			st.emit(adapters.SessionEvent{
+				Kind:      adapters.EventTurnStarted,
+				SessionID: st.threadID,
+				TurnID:    st.turnID,
+			})
+		}
 	case "TEXT_MESSAGE_START":
 		if mid := strField(ev, "messageId"); mid != "" {
 			st.assistantID = mid
@@ -479,7 +531,7 @@ func (st *sseRunState) applyEvent(ev map[string]any) error {
 			st.emit(adapters.SessionEvent{
 				Kind:      adapters.EventTextDelta,
 				SessionID: st.threadID,
-				TurnID:    st.runID,
+				TurnID:    st.turnID,
 				ItemID:    firstNonEmpty(strField(ev, "messageId"), st.assistantID),
 				Delta:     delta,
 			})
@@ -490,7 +542,7 @@ func (st *sseRunState) applyEvent(ev map[string]any) error {
 			st.emit(adapters.SessionEvent{
 				Kind:      adapters.EventThinkingDelta,
 				SessionID: st.threadID,
-				TurnID:    st.runID,
+				TurnID:    st.turnID,
 				ItemID:    strField(ev, "messageId"),
 				Delta:     delta,
 			})
@@ -506,7 +558,7 @@ func (st *sseRunState) applyEvent(ev map[string]any) error {
 			st.emit(adapters.SessionEvent{
 				Kind:      adapters.EventToolStart,
 				SessionID: st.threadID,
-				TurnID:    st.runID,
+				TurnID:    st.turnID,
 				ItemID:    tcID,
 				ToolName:  tcName,
 			})
@@ -516,19 +568,14 @@ func (st *sseRunState) applyEvent(ev map[string]any) error {
 		delta := strField(ev, "delta")
 		if tc := st.toolByID[tcID]; tc != nil && delta != "" {
 			tc.Arguments += delta
-			st.emit(adapters.SessionEvent{
-				Kind:      adapters.EventToolUpdate,
-				SessionID: st.threadID,
-				TurnID:    st.runID,
-				ItemID:    tcID,
-				ToolName:  tc.Name,
-				Delta:     delta,
-			})
 		}
+	case "TOOL_CALL_END":
+		st.flushToolArgs(strField(ev, "toolCallId"))
 	case "TOOL_CALL_RESULT":
 		tcID := strField(ev, "toolCallId")
 		content := strField(ev, "content")
 		if tcID != "" {
+			st.flushToolArgs(tcID)
 			st.toolResults[tcID] = true
 			var rawOut json.RawMessage
 			if content != "" {
@@ -541,7 +588,7 @@ func (st *sseRunState) applyEvent(ev map[string]any) error {
 			st.emit(adapters.SessionEvent{
 				Kind:      adapters.EventToolEnd,
 				SessionID: st.threadID,
-				TurnID:    st.runID,
+				TurnID:    st.turnID,
 				ItemID:    tcID,
 				ToolName:  name,
 				RawOutput: rawOut,
@@ -558,7 +605,7 @@ func (st *sseRunState) applyEvent(ev map[string]any) error {
 		st.emit(adapters.SessionEvent{
 			Kind:      adapters.EventError,
 			SessionID: st.threadID,
-			TurnID:    st.runID,
+			TurnID:    st.turnID,
 			IsError:   true,
 			Detail:    msg,
 		})
@@ -569,7 +616,7 @@ func (st *sseRunState) applyEvent(ev map[string]any) error {
 			st.emit(adapters.SessionEvent{
 				Kind:      adapters.EventUsage,
 				SessionID: st.threadID,
-				TurnID:    st.runID,
+				TurnID:    st.turnID,
 				Usage:     usage,
 			})
 		}
@@ -584,15 +631,22 @@ func (s *Session) emit(ev adapters.SessionEvent) {
 	}
 }
 
-func (s *Session) consumeSSE(ctx context.Context, r io.Reader, threadID, runID string) ([]ToolCall, error) {
+func (s *Session) consumeSSE(
+	ctx context.Context,
+	r io.Reader,
+	threadID, turnID string,
+	emitTurnStart bool,
+) ([]ToolCall, error) {
 	reader := bufio.NewReaderSize(r, 16*1024)
 	st := &sseRunState{
-		threadID:    threadID,
-		runID:       runID,
-		authToken:   s.authToken,
-		emit:        s.emit,
-		toolByID:    make(map[string]*ToolCall),
-		toolResults: make(map[string]bool),
+		threadID:        threadID,
+		turnID:          turnID,
+		emitTurnStart:   emitTurnStart,
+		authToken:       s.authToken,
+		emit:            s.emit,
+		toolByID:        make(map[string]*ToolCall),
+		toolArgsEmitted: make(map[string]bool),
+		toolResults:     make(map[string]bool),
 	}
 
 	for {
@@ -619,6 +673,9 @@ func (s *Session) consumeSSE(ctx context.Context, r io.Reader, threadID, runID s
 	if !st.finishedSeen {
 		return nil, ErrStreamTruncated
 	}
+	for _, id := range st.toolOrder {
+		st.flushToolArgs(id)
+	}
 	s.recordAssistantTurn(st.assistantID, st.textBuilder.String(), st.toolOrder, st.toolByID)
 	for _, msg := range st.serverToolResults {
 		s.appendMessage(msg)
@@ -641,7 +698,7 @@ func (s *Session) consumeSSE(ctx context.Context, r io.Reader, threadID, runID s
 		s.emit(adapters.SessionEvent{
 			Kind:       adapters.EventTurnCompleted,
 			SessionID:  threadID,
-			TurnID:     runID,
+			TurnID:     turnID,
 			StopReason: "finished",
 		})
 	}

@@ -444,11 +444,24 @@ func TestDeltaCoalescerConcurrentFlushOrderAndPrefixContinuity(t *testing.T) {
 		TurnRunning: true,
 		Items:       []WireItem{{ItemID: "m1", Kind: ItemKindMessage, Role: "assistant", Text: pfxEmits[1].Text}},
 	})
-	if ev1.Items[0].TextAppend == nil {
-		t.Fatalf("expected prefix continuity TextAppend, got %+v", ev1.Items[0])
+	if ev1.Items[0].TextAppend != nil || ev1.Items[0].Text != "0123456789" {
+		t.Fatalf("expected zero-length append skipped with full text, got %+v", ev1.Items[0])
 	}
 	if _, err := dec.Decode(ev1); err != nil {
 		t.Fatalf("decode ev1: %v", err)
+	}
+	ev2 := enc.Encode(WireEvent{
+		Type:        WireEventBatch,
+		Epoch:       "ep-1",
+		TurnRunning: true,
+		Items:       []WireItem{{ItemID: "m1", Kind: ItemKindMessage, Role: "assistant", Text: "0123456789+"}},
+	})
+	if ev2.Items[0].TextAppend == nil || ev2.Items[0].TextAppend.From != 10 || ev2.Items[0].TextAppend.Text != "+" {
+		t.Fatalf("expected prefix continuity TextAppend on growth, got %+v", ev2.Items[0])
+	}
+	dec2, err := dec.Decode(ev2)
+	if err != nil || dec2.Items[0].Text != "0123456789+" {
+		t.Fatalf("decode ev2: (%+v, %v)", dec2, err)
 	}
 
 	c3 := NewDeltaCoalescer(DeltaCoalescerOptions{

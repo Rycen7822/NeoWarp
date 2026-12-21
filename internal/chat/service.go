@@ -79,7 +79,10 @@ type Service struct {
 	liveSessions    map[string]*liveSessionEntry
 	liveTurns       map[string]*liveTurnState
 	liveSessionLife map[string]liveSessionLife
+	sessionPlans    map[string][]adapters.PlanStep
 	closedSessions  map[string]struct{}
+	optSchemaMu     sync.Mutex
+	optSchemaReady  bool
 	liveCtx         context.Context
 	liveCancel      context.CancelFunc
 	liveWG          sync.WaitGroup
@@ -137,11 +140,15 @@ func NewService(opts ServiceOptions) (*Service, error) {
 		liveSessions:    make(map[string]*liveSessionEntry),
 		liveTurns:       make(map[string]*liveTurnState),
 		liveSessionLife: make(map[string]liveSessionLife),
+		sessionPlans:    make(map[string][]adapters.PlanStep),
 		closedSessions:  make(map[string]struct{}),
 		liveCtx:         liveCtx,
 		liveCancel:      liveCancel,
 	}
 	js.SetBeforeUpsertHook(svc.FlushStream)
+	recCtx, recCancel := context.WithTimeout(svc.liveCtx, 5*time.Second)
+	_ = svc.RecoverOnRestart(recCtx)
+	recCancel()
 	svc.liveWG.Add(1)
 	go func() {
 		defer svc.liveWG.Done()

@@ -199,3 +199,44 @@ func TestMultiAgentDecodersAndStreamingLimits(t *testing.T) {
 		t.Fatal("size rollback must trigger replacement")
 	}
 }
+
+func TestAntigravityTruncatedFieldsFallbackToFullTranscript(t *testing.T) {
+	root := t.TempDir()
+	logsDir := filepath.Join(root, "brain", "conv-trunc", ".system_generated", "logs")
+	if err := os.MkdirAll(logsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	compactLine := `{"step_index":71,"source":"MODEL","type":"PLANNER_RESPONSE","model":"gemini-3-pro",` +
+		`"created_at":"2026-12-20T01:00:05Z","content":"Short preview...","truncated_fields":["content"]}`
+	fullBody := "Full complete answer with all markdown tables and links."
+	fullLine := `{"step_index":71,"source":"MODEL","type":"PLANNER_RESPONSE","model":"gemini-3-pro",` +
+		`"created_at":"2026-12-20T01:00:05Z","content":"` + fullBody + `"}`
+
+	compactPath := filepath.Join(logsDir, "transcript.jsonl")
+	fullPath := filepath.Join(logsDir, "transcript_full.jsonl")
+	if err := os.WriteFile(compactPath, []byte(compactLine+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	fallbackDecoder := NewAntigravityLineDecoderForFile(compactPath)
+	if msg := fallbackDecoder(compactLine, "fb"); msg == nil || msg.Blocks[0].Text != "Short preview..." {
+		t.Fatalf("missing full file must gracefully fall back to compact line, got %+v", msg)
+	}
+
+	if err := os.WriteFile(fullPath, []byte(fullLine+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if resolved, ok := AntigravityFullTranscriptPath(compactPath); !ok || resolved != fullPath {
+		t.Fatalf("AntigravityFullTranscriptPath = (%q, %v), want %q", resolved, ok, fullPath)
+	}
+	if msg, ok := ResolveAntigravityFullStep(compactPath, "71"); !ok || msg == nil || msg.Blocks[0].Text != fullBody {
+		t.Fatalf("ResolveAntigravityFullStep = (%+v, %v), want full body", msg, ok)
+	}
+
+	enriched := NewAntigravityLineDecoderForFile(compactPath)
+	got := enriched(compactLine, "fb")
+	if got == nil || got.ID != "step:71" || got.Blocks[0].Text != fullBody {
+		t.Fatalf("NewAntigravityLineDecoderForFile failed to enrich truncated content: %+v", got)
+	}
+}

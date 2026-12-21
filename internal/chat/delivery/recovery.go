@@ -219,6 +219,14 @@ func (m *Manager) RecoverOnRestart(
 				report.UnverifiableTurnIDs = append(report.UnverifiableTurnIDs, t.itemID)
 			}
 		}
+		itemVerdict := TurnVerdictFromEvidence(evidence, replaced, turnFence, m.nowFn())
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE chat_items SET lifecycle_state = ?, updated_at = ?
+			WHERE session_id = ? AND epoch = ? AND kind != 'turn' AND lifecycle_state = 'running'`,
+			itemVerdict.State, nowRaw, sessionID, epoch,
+		); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE chat_state SET active_turn_item_id = ''
 			WHERE session_id = ? AND epoch = ?`, sessionID, epoch,

@@ -37,8 +37,16 @@ type WireItem struct {
 	ToolName       string          `json:"tool_name,omitempty"`
 	RawInput       json.RawMessage `json:"raw_input,omitempty"`
 	RawOutput      json.RawMessage `json:"raw_output,omitempty"`
+	FilePath       string          `json:"file_path,omitempty"`
+	DiffPatch      string          `json:"diff_patch,omitempty"`
+	Added          int             `json:"added,omitempty"`
+	Removed        int             `json:"removed,omitempty"`
+	ExitCode       *int            `json:"exit_code,omitempty"`
 	IsError        bool            `json:"is_error,omitempty"`
+	DurationMs     int64           `json:"duration_ms,omitempty"`
 	PayloadJSON    string          `json:"payload_json,omitempty"`
+	CreatedAt      string          `json:"created_at,omitempty"`
+	UpdatedAt      string          `json:"updated_at,omitempty"`
 }
 
 type WireEventType string
@@ -58,6 +66,7 @@ type WireEvent struct {
 	RemovedItemIDs   []string      `json:"removed_item_ids,omitempty"`
 	TurnRunning      bool          `json:"turn_running,omitempty"`
 	ContextUsageJSON string        `json:"context_usage_json,omitempty"`
+	PlanJSON         string        `json:"plan_json,omitempty"`
 }
 
 type baseEntry struct {
@@ -185,7 +194,7 @@ func wireItemFinished(item WireItem) bool {
 		return item.LifecycleState != "" && item.LifecycleState != "running"
 	case ItemKindMessage:
 		return item.LifecycleState == "completed" || item.LifecycleState == "failed" ||
-			item.LifecycleState == "interrupted"
+			item.LifecycleState == "interrupted" || item.LifecycleState == "cancelled"
 	default:
 		return true
 	}
@@ -231,7 +240,7 @@ func (e *TextAppendEncoder) Encode(ev WireEvent) WireEvent {
 		wire := item
 		if base, ok := e.state.baseFor(item.ItemID); ok {
 			if full, growable := growingWireText(item, e.state.caps); growable &&
-				len(full) >= len(base) && strings.HasPrefix(full, base) {
+				len(full) > len(base) && strings.HasPrefix(full, base) {
 				wire = withWireText(item, "")
 				wire.TextAppend = &TextAppend{
 					From: len(base),

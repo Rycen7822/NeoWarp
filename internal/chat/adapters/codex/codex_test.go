@@ -613,3 +613,73 @@ func TestCodexItemLifecycleFiltersNonToolItems(t *testing.T) {
 		t.Fatalf("unexpected end event: %+v", events[1])
 	}
 }
+
+func TestCodexTurnErrorNestedToolFieldsAndCompletedTextFallback(t *testing.T) {
+	var events []adapters.SessionEvent
+	sess := &Session{
+		id: "thr-parity",
+		cfg: adapters.SessionConfig{
+			OnEvent: func(ev adapters.SessionEvent) {
+				events = append(events, ev)
+			},
+		},
+	}
+	send := func(method string, payload map[string]any) {
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+		sess.handleNotification(method, raw)
+	}
+
+	send("turn/started", map[string]any{"turnId": "t-1"})
+	send("item/started", map[string]any{
+		"item": map[string]any{"type": "commandExecution", "id": "cmd-1", "command": "go test", "cwd": "/repo"},
+	})
+	send("item/completed", map[string]any{
+		"item": map[string]any{
+			"type": "commandExecution", "id": "cmd-1", "command": "go test",
+			"aggregatedOutput": "FAIL pkg", "exitCode": 1, "status": "failed",
+		},
+	})
+	send("item/completed", map[string]any{
+		"item": map[string]any{
+			"type": "fileChange", "id": "fc-1", "status": "completed",
+			"changes": []map[string]any{{"path": "a.go", "diff": "--- a/a.go\n+++ b/a.go\n@@ -1,1 +1,1 @@\n-old\n+new"}},
+		},
+	})
+	send("item/completed", map[string]any{
+		"item": map[string]any{"type": "agentMessage", "id": "msg-missed", "text": "fallback reply"},
+	})
+	send("item/agentMessage/delta", map[string]any{"itemId": "msg-streamed", "delta": "live"})
+	send("item/completed", map[string]any{
+		"item": map[string]any{"type": "agentMessage", "id": "msg-streamed", "text": "live"},
+	})
+	send("turn/completed", map[string]any{
+		"turn": map[string]any{"id": "t-1", "status": "failed", "error": map[string]any{"message": "rate limit"}},
+	})
+
+	if len(events) != 7 {
+		t.Fatalf("expected 7 events, got %d: %+v", len(events), events)
+	}
+	if events[1].Kind != adapters.EventToolStart || !strings.Contains(string(events[1].RawInput), `"command":"go test"`) {
+		t.Fatalf("commandExecution start must unpack command: %+v", events[1])
+	}
+	if events[2].Kind != adapters.EventToolEnd || !events[2].IsError || events[2].ExitCode == nil || *events[2].ExitCode != 1 ||
+		events[2].Delta != "FAIL pkg" {
+		t.Fatalf("commandExecution end mismatch: %+v", events[2])
+	}
+	if events[3].Kind != adapters.EventToolEnd || events[3].FilePath != "a.go" ||
+		events[3].Added != 1 || events[3].Removed != 1 {
+		t.Fatalf("fileChange end mismatch: %+v", events[3])
+	}
+	if events[4].Kind != adapters.EventTextDelta || events[4].ItemID != "msg-missed" || events[4].Delta != "fallback reply" {
+		t.Fatalf("missed delta fallback mismatch: %+v", events[4])
+	}
+	if events[5].Kind != adapters.EventTextDelta || events[5].ItemID != "msg-streamed" || events[5].Delta != "live" {
+		t.Fatalf("streamed delta mismatch: %+v", events[5])
+	}
+	if events[6].Kind != adapters.EventError || !events[6].IsError || events[6].Detail != "rate limit" {
+		t.Fatalf("turn.error must emit EventError: %+v", events[6])
+	}
+}

@@ -540,3 +540,72 @@ func TestClaudeAuditRegressionsPermCancelFlagsPercentAndEOF(t *testing.T) {
 	}
 	_ = sess.Close(ctx)
 }
+
+func TestClaudeStreamLifecycleToolsUsageAndErrors(t *testing.T) {
+	var events []adapters.SessionEvent
+	sess := &Session{
+		sessionID: "cl-stream",
+		cfg: adapters.SessionConfig{
+			OnEvent: func(ev adapters.SessionEvent) {
+				events = append(events, ev)
+			},
+		},
+	}
+
+	lines := []string{
+		`{"type":"stream_event","event":{"type":"message_start",` +
+			`"message":{"id":"msg-1","usage":{"input_tokens":120,"cache_read_input_tokens":30}}}}`,
+		`{"type":"stream_event","event":{"type":"content_block_start","index":0,` +
+			`"content_block":{"type":"tool_use","id":"tu-1","name":"Read","input":{}}}}`,
+		`{"type":"stream_event","event":{"type":"content_block_delta","index":0,` +
+			`"delta":{"type":"input_json_delta","partial_json":"{\"file_path\":\"main.go\"}"}}}`,
+		`{"type":"stream_event","event":{"type":"content_block_stop","index":0}}`,
+		`{"type":"user","message":{"role":"user",` +
+			`"content":[{"type":"tool_result","tool_use_id":"tu-1","content":"package main","is_error":false}]}}`,
+		`{"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"All set."}}}`,
+		`{"type":"stream_event","event":{"type":"message_delta","usage":{"output_tokens":45}}}`,
+		`{"type":"result","subtype":"success","is_error":false,"usage":{"input_tokens":120,"output_tokens":45}}`,
+		`{"type":"stream_event","event":{"type":"message_start","message":{"id":"msg-2"}}}`,
+		`{"type":"result","subtype":"error_during_execution","is_error":true,"result":"API overloaded"}`,
+	}
+	for _, line := range lines {
+		sess.handleRawLine([]byte(line))
+	}
+
+	var sawTurnStart, sawToolStart, sawToolUpdate, sawToolEnd, sawUsage, sawTurnEnd, sawErr int
+	for _, ev := range events {
+		switch ev.Kind {
+		case adapters.EventTurnStarted:
+			sawTurnStart++
+		case adapters.EventToolStart:
+			sawToolStart++
+			if ev.ItemID != "tu-1" || ev.ToolName != "Read" {
+				t.Fatalf("unexpected tool start: %+v", ev)
+			}
+		case adapters.EventToolUpdate:
+			sawToolUpdate++
+			if ev.FilePath != "main.go" || !strings.Contains(string(ev.RawInput), "main.go") {
+				t.Fatalf("unexpected tool update: %+v", ev)
+			}
+		case adapters.EventToolEnd:
+			sawToolEnd++
+			if ev.ItemID != "tu-1" || ev.ToolName != "Read" || ev.Delta != "package main" || ev.IsError {
+				t.Fatalf("unexpected tool end: %+v", ev)
+			}
+		case adapters.EventUsage:
+			sawUsage++
+		case adapters.EventTurnCompleted:
+			sawTurnEnd++
+		case adapters.EventError:
+			sawErr++
+			if !ev.IsError || ev.Detail != "API overloaded" {
+				t.Fatalf("unexpected error event: %+v", ev)
+			}
+		}
+	}
+	if sawTurnStart != 2 || sawToolStart != 1 || sawToolUpdate != 1 || sawToolEnd != 1 ||
+		sawUsage < 2 || sawTurnEnd != 1 || sawErr != 1 {
+		t.Fatalf("unexpected event counts: start=%d tStart=%d tUpd=%d tEnd=%d usage=%d done=%d err=%d events=%+v",
+			sawTurnStart, sawToolStart, sawToolUpdate, sawToolEnd, sawUsage, sawTurnEnd, sawErr, events)
+	}
+}

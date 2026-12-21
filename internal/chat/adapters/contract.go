@@ -65,10 +65,18 @@ const (
 	EventToolUpdate    EventKind = "tool_update"
 	EventToolEnd       EventKind = "tool_end"
 	EventUsage         EventKind = "usage"
+	EventPlan          EventKind = "plan"
+	EventCompaction    EventKind = "compaction"
 	EventNotice        EventKind = "notice"
 	EventError         EventKind = "error"
 	EventSessionLost   EventKind = "session_lost"
 )
+
+type PlanStep struct {
+	Content  string `json:"content"`
+	Status   string `json:"status,omitempty"`
+	Priority string `json:"priority,omitempty"`
+}
 
 type TokenUsage struct {
 	InputTokens      int64 `json:"input_tokens,omitempty"`
@@ -92,6 +100,12 @@ type SessionEvent struct {
 	IsError    bool            `json:"is_error,omitempty"`
 	StopReason string          `json:"stop_reason,omitempty"`
 	Usage      *TokenUsage     `json:"usage,omitempty"`
+	Plan       []PlanStep      `json:"plan,omitempty"`
+	FilePath   string          `json:"file_path,omitempty"`
+	DiffPatch  string          `json:"diff_patch,omitempty"`
+	Added      int             `json:"added,omitempty"`
+	Removed    int             `json:"removed,omitempty"`
+	ExitCode   *int            `json:"exit_code,omitempty"`
 	Detail     string          `json:"detail,omitempty"`
 }
 

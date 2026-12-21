@@ -510,3 +510,87 @@ func TestAGUIProbeModelsRefusesRedirect(t *testing.T) {
 		t.Fatal("ProbeModels followed 302 redirect target")
 	}
 }
+
+func TestAGUIMultiRoundPreservesTurnAndPlacesArgsInRawInput(t *testing.T) {
+	var round atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var input struct {
+			ThreadID string `json:"threadId"`
+			RunID    string `json:"runId"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&input)
+		n := round.Add(1)
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		writeSSEEvent(w, map[string]any{"type": "RUN_STARTED", "threadId": input.ThreadID, "runId": input.RunID})
+		if n == 1 {
+			writeSSEEvent(w, map[string]any{"type": "TEXT_MESSAGE_CONTENT", "messageId": "m1", "delta": "round1 "})
+			writeSSEEvent(w, map[string]any{"type": "TOOL_CALL_START", "toolCallId": "tc-1", "toolCallName": "read_file"})
+			writeSSEEvent(w, map[string]any{"type": "TOOL_CALL_ARGS", "toolCallId": "tc-1", "delta": `{"path":`})
+			writeSSEEvent(w, map[string]any{"type": "TOOL_CALL_ARGS", "toolCallId": "tc-1", "delta": `"go.mod"}`})
+			writeSSEEvent(w, map[string]any{"type": "TOOL_CALL_END", "toolCallId": "tc-1"})
+			writeSSEEvent(w, map[string]any{
+				"type":     "RUN_FINISHED",
+				"threadId": input.ThreadID,
+				"runId":    input.RunID,
+				"outcome":  map[string]any{"type": "success", "pendingToolCallIds": []string{"tc-1"}},
+			})
+			return
+		}
+		writeSSEEvent(w, map[string]any{"type": "TEXT_MESSAGE_CONTENT", "messageId": "m2", "delta": "round2"})
+		writeSSEEvent(w, map[string]any{"type": "RUN_FINISHED", "threadId": input.ThreadID, "runId": input.RunID})
+	}))
+	defer srv.Close()
+
+	adapter := &Adapter{
+		Endpoint: srv.URL,
+		Tools:    []ToolDefinition{{Name: "read_file"}},
+		ToolExecutor: func(_ context.Context, call ToolCall) (string, error) {
+			return "module test", nil
+		},
+	}
+
+	var events []adapters.SessionEvent
+	sess, err := adapter.Open(context.Background(), adapters.SessionConfig{
+		PermissionMode: adapters.PermissionFullAccess,
+		OnEvent: func(ev adapters.SessionEvent) {
+			events = append(events, ev)
+		},
+	})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	if err := sess.Send(context.Background(), adapters.PromptRequest{Text: "go"}); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+
+	var startCount int
+	var firstTurnID string
+	var gotArgsInput string
+	var gotArgsPath string
+	for _, ev := range events {
+		if ev.TurnID != "" {
+			if firstTurnID == "" {
+				firstTurnID = ev.TurnID
+			} else if ev.TurnID != firstTurnID {
+				t.Fatalf("multi-round run changed TurnID from %q to %q (%+v)", firstTurnID, ev.TurnID, ev)
+			}
+		}
+		switch ev.Kind {
+		case adapters.EventTurnStarted:
+			startCount++
+		case adapters.EventToolUpdate:
+			if ev.Delta != "" {
+				t.Fatalf("TOOL_CALL_ARGS leaked into stdout Delta: %+v", ev)
+			}
+			gotArgsInput = string(ev.RawInput)
+			gotArgsPath = ev.FilePath
+		}
+	}
+	if startCount != 1 {
+		t.Fatalf("expected exactly 1 EventTurnStarted across multi-round run, got %d", startCount)
+	}
+	if gotArgsInput != `{"path":"go.mod"}` || gotArgsPath != "go.mod" {
+		t.Fatalf("expected TOOL_CALL_ARGS in RawInput with FilePath=go.mod, got input=%q path=%q", gotArgsInput, gotArgsPath)
+	}
+}

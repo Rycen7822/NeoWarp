@@ -30,6 +30,33 @@ var (
 	}
 	reWinDrivePrefix = regexp.MustCompile(`^[A-Za-z]:[\\/]`)
 	reAgyParenLabel  = regexp.MustCompile(`\s*\(([^()]+)\)$`)
+
+	agyKeyAliases = map[string]string{
+		"Path":               "file_path",
+		"AbsolutePath":       "file_path",
+		"TargetFile":         "file_path",
+		"Content":            "content",
+		"CodeContent":        "content",
+		"Url":                "url",
+		"Query":              "query",
+		"Pattern":            "pattern",
+		"SearchDirectory":    "directory",
+		"DirectoryPath":      "directory",
+		"StartLine":          "start_line",
+		"EndLine":            "end_line",
+		"Edits":              "edits",
+		"TargetContent":      "old_string",
+		"ReplacementContent": "new_string",
+		"ReplacementChunks":  "edits",
+	}
+	agyEditEntryAliases = map[string]string{
+		"Target":             "old_string",
+		"Replacement":        "new_string",
+		"TargetContent":      "old_string",
+		"ReplacementContent": "new_string",
+		"StartLine":          "start_line",
+		"EndLine":            "end_line",
+	}
 )
 
 // AntigravityProbeTimeout returns 15s on Windows (cold agy.exe start) and 5s elsewhere.
@@ -184,8 +211,8 @@ func ExtractSecurityWarning(params json.RawMessage) string {
 	return ""
 }
 
-// NormalizeAntigravityToolUpdate normalizes agy's CommandLine/Cwd/combinedOutput/exitCode
-// field variants into canonical command/cwd and stdout/exitCode JSON objects.
+// NormalizeAntigravityToolUpdate normalizes agy's command, output, and PascalCase
+// argument keys into canonical snake_case / camelCase fields consumed by NeoWarp.
 func NormalizeAntigravityToolUpdate(rawInput, rawOutput json.RawMessage) (json.RawMessage, json.RawMessage) {
 	outIn := rawInput
 	var inMap map[string]any
@@ -198,6 +225,10 @@ func NormalizeAntigravityToolUpdate(rawInput, rawOutput json.RawMessage) (json.R
 				norm["cwd"] = cwd
 			}
 			if b, err := json.Marshal(norm); err == nil {
+				outIn = b
+			}
+		} else if aliased, changed := aliasAntigravityInputMap(inMap); changed {
+			if b, err := json.Marshal(aliased); err == nil {
 				outIn = b
 			}
 		}
@@ -216,12 +247,97 @@ func NormalizeAntigravityToolUpdate(rawInput, rawOutput json.RawMessage) (json.R
 			if hasCode {
 				norm["exitCode"] = code
 			}
+			if errVal, ok := outMap["error"]; ok && errVal != nil {
+				norm["error"] = errVal
+			}
+			if stderr := firstString(outMap, "stderr"); stderr != "" {
+				norm["stderr"] = stderr
+			}
+			if outStr := firstString(outMap, "output"); outStr != "" && stdout == "" {
+				norm["output"] = outStr
+			}
 			if b, err := json.Marshal(norm); err == nil {
 				outOut = b
 			}
 		}
 	}
 	return outIn, outOut
+}
+
+func aliasAntigravityInputMap(source map[string]any) (map[string]any, bool) {
+	_, hasReplacement := source["Replacement"]
+	return aliasMapKeys(source, hasReplacement)
+}
+
+func hasCanonicalInputKey(source map[string]any, canonical string) bool {
+	if _, ok := source[canonical]; ok {
+		return true
+	}
+	if canonical == "file_path" {
+		_, ok := source["path"]
+		return ok
+	}
+	return false
+}
+
+func aliasMapKeys(source map[string]any, includeTopEditKeys bool) (map[string]any, bool) {
+	changed := false
+	out := make(map[string]any, len(source))
+	for k, v := range source {
+		next, ok := agyKeyAliases[k]
+		if !ok && includeTopEditKeys {
+			next, ok = agyEditEntryAliases[k]
+		}
+		if !ok || hasCanonicalInputKey(source, next) {
+			if k == "edits" {
+				aliased, subChanged := aliasEditList(v)
+				out[k] = aliased
+				if subChanged {
+					changed = true
+				}
+				continue
+			}
+			out[k] = v
+			continue
+		}
+		changed = true
+		if next == "edits" {
+			aliased, _ := aliasEditList(v)
+			out[next] = aliased
+		} else {
+			out[next] = v
+		}
+	}
+	return out, changed
+}
+
+func aliasEditList(v any) (any, bool) {
+	list, ok := v.([]any)
+	if !ok {
+		return v, false
+	}
+	changed := false
+	out := make([]any, len(list))
+	for i, item := range list {
+		m, ok := item.(map[string]any)
+		if !ok {
+			out[i] = item
+			continue
+		}
+		aliased := make(map[string]any, len(m))
+		for k, val := range m {
+			if next, mapped := agyEditEntryAliases[k]; mapped {
+				if _, exists := m[next]; !exists {
+					aliased[next] = val
+					changed = true
+					continue
+				}
+			}
+			aliased[k] = val
+		}
+		out[i] = aliased
+	}
+	return out, changed
 }
 
 // IsAntigravitySessionLost reports whether an agy error or warning indicates
@@ -250,7 +366,8 @@ func FoldAntigravityModels(raw []RawModelEntry) []catalog.ModelInfo {
 		}
 	}
 
-	effortsByFamily := make(map[string]map[string]bool)
+	effortsByFamily := make(map[string]map[string]string)
+	sepByFamily := make(map[string]byte)
 	for _, m := range raw {
 		fam, sep, lvl, ok := parseAntigravityLevelModelID(m.ID)
 		if !ok {
@@ -258,9 +375,14 @@ func FoldAntigravityModels(raw []RawModelEntry) []catalog.ModelInfo {
 		}
 		if sep == ':' || !idSet[fam] {
 			if effortsByFamily[fam] == nil {
-				effortsByFamily[fam] = make(map[string]bool)
+				effortsByFamily[fam] = make(map[string]string)
 			}
-			effortsByFamily[fam][lvl] = true
+			if _, exists := effortsByFamily[fam][lvl]; !exists || sep == ':' {
+				effortsByFamily[fam][lvl] = m.ID
+				if sep == ':' || sepByFamily[fam] == 0 {
+					sepByFamily[fam] = sep
+				}
+			}
 		}
 	}
 
@@ -281,6 +403,7 @@ func FoldAntigravityModels(raw []RawModelEntry) []catalog.ModelInfo {
 				DisplayName: stripFamilyLabel(m.Name, sep, lvl),
 				Family:      fam,
 				Efforts:     orderedEfforts(effortsByFamily[fam]),
+				Metadata:    buildAntigravityWireMetadata(effortsByFamily[fam], sepByFamily[fam]),
 			})
 			continue
 		}
@@ -289,17 +412,151 @@ func FoldAntigravityModels(raw []RawModelEntry) []catalog.ModelInfo {
 		}
 		seen[m.ID] = true
 		var effs []string
+		var meta map[string]string
 		if len(effortsByFamily[m.ID]) > 1 {
 			effs = orderedEfforts(effortsByFamily[m.ID])
+			meta = buildAntigravityWireMetadata(effortsByFamily[m.ID], sepByFamily[m.ID])
 		}
 		out = append(out, catalog.ModelInfo{
 			ID:          m.ID,
 			DisplayName: m.Name,
 			Family:      m.ID,
 			Efforts:     effs,
+			Metadata:    meta,
 		})
 	}
 	return out
+}
+
+func buildAntigravityWireMetadata(wireByLevel map[string]string, sep byte) map[string]string {
+	if len(wireByLevel) == 0 {
+		return nil
+	}
+	meta := make(map[string]string, len(wireByLevel)+1)
+	if sep != 0 {
+		meta["effort_sep"] = string(sep)
+	}
+	for lvl, wireID := range wireByLevel {
+		meta["effort_wire:"+lvl] = wireID
+	}
+	return meta
+}
+
+// ResolveAntigravityWireModelID maps a folded family model ID and effort level
+// back to the exact Antigravity ACP wire modelId (preserving <family>:<level>
+// or <family>-<level> variants advertised during open/probe).
+func ResolveAntigravityWireModelID(
+	model, effort string,
+	rawModels []RawModelEntry,
+	currentWireModel string,
+) string {
+	m := strings.TrimSpace(model)
+	eff := strings.ToLower(strings.TrimSpace(effort))
+	cur := strings.TrimSpace(currentWireModel)
+
+	if m == "" {
+		if eff == "" {
+			return ""
+		}
+		if fam, sep, _, ok := parseAntigravityLevelModelID(cur); ok {
+			if found := findAntigravityWireVariant(fam, eff, rawModels); found != "" {
+				return found
+			}
+			if len(rawModels) == 0 && antigravityEffortSet[eff] {
+				return fam + string(sep) + eff
+			}
+		}
+		return ""
+	}
+
+	if fam, sep, _, ok := parseAntigravityLevelModelID(m); ok {
+		if eff == "" {
+			return m
+		}
+		if found := findAntigravityWireVariant(fam, eff, rawModels); found != "" {
+			return found
+		}
+		if len(rawModels) == 0 && antigravityEffortSet[eff] {
+			return fam + string(sep) + eff
+		}
+		if hasRawModelID(rawModels, m) {
+			return m
+		}
+		return m
+	}
+
+	if eff != "" {
+		if found := findAntigravityWireVariant(m, eff, rawModels); found != "" {
+			return found
+		}
+		if hasRawModelID(rawModels, m) {
+			return m
+		}
+		if len(rawModels) == 0 && antigravityEffortSet[eff] {
+			if curFam, curSep, _, ok := parseAntigravityLevelModelID(cur); ok && curFam == m {
+				return m + string(curSep) + eff
+			}
+			return m + ":" + eff
+		}
+		return m
+	}
+
+	if cur != "" {
+		if curFam, _, _, ok := parseAntigravityLevelModelID(cur); ok && curFam == m && hasRawModelID(rawModels, cur) {
+			return cur
+		}
+	}
+	if hasRawModelID(rawModels, m) {
+		return m
+	}
+	if fallback := firstAntigravityFamilyVariant(m, rawModels); fallback != "" {
+		return fallback
+	}
+	return m
+}
+
+func findAntigravityWireVariant(family, effort string, rawModels []RawModelEntry) string {
+	for _, sep := range []byte{':', '-'} {
+		want := family + string(sep) + effort
+		for _, rm := range rawModels {
+			if rm.ID == want {
+				return rm.ID
+			}
+		}
+	}
+	for _, rm := range rawModels {
+		fam, _, lvl, ok := parseAntigravityLevelModelID(rm.ID)
+		if ok && fam == family && lvl == effort {
+			return rm.ID
+		}
+	}
+	return ""
+}
+
+func firstAntigravityFamilyVariant(family string, rawModels []RawModelEntry) string {
+	first := ""
+	for _, rm := range rawModels {
+		fam, _, lvl, ok := parseAntigravityLevelModelID(rm.ID)
+		if !ok || fam != family {
+			continue
+		}
+		if lvl == "medium" {
+			return rm.ID
+		}
+		if first == "" {
+			first = rm.ID
+		}
+	}
+	return first
+}
+
+func hasRawModelID(rawModels []RawModelEntry, id string) bool {
+	for _, rm := range rawModels {
+		if rm.ID == id {
+			return true
+		}
+	}
+	return false
 }
 
 func parseAntigravityLevelModelID(id string) (family string, sep byte, level string, ok bool) {
@@ -330,10 +587,10 @@ func stripFamilyLabel(name string, sep byte, lvl string) string {
 	return strings.TrimSpace(stripped)
 }
 
-func orderedEfforts(present map[string]bool) []string {
+func orderedEfforts(present map[string]string) []string {
 	var out []string
 	for _, lvl := range antigravityEffortOrder {
-		if present[lvl] {
+		if _, ok := present[lvl]; ok {
 			out = append(out, lvl)
 		}
 	}

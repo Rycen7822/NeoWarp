@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -26,6 +27,10 @@ import (
 
 func chatTopic(sessionID string) string {
 	return "chat:" + strings.TrimSpace(sessionID)
+}
+
+func chatSubscriberTopic(sessionID string, conn *ipc.Conn) string {
+	return fmt.Sprintf("chatsub:%s:%p", strings.TrimSpace(sessionID), conn)
 }
 
 func (d *Daemon) ensureChatService(ctx context.Context) (*chat.Service, error) {
@@ -64,15 +69,6 @@ func (d *Daemon) ensureChatService(ctx context.Context) (*chat.Service, error) {
 			if d.mcpSrv != nil {
 				d.mcpSrv.RevokeSession(sessionID)
 			}
-		},
-		EmitWireEvent: func(sessionID string, event chatjournal.WireEvent) {
-			if d.server == nil {
-				return
-			}
-			_ = d.server.NotifyTopic(chatTopic(sessionID), rpcv1.MethodChatEvent, map[string]any{
-				"session_id": sessionID,
-				"event":      event,
-			})
 		},
 	})
 	if err != nil {
@@ -120,6 +116,7 @@ func (d *Daemon) registerChatMethods() {
 	d.server.Register(rpcv1.MethodChatSessionCreate, rpcHandler(withChat, (*chat.Service).CreateSession))
 	d.server.Register(rpcv1.MethodChatSessionList, rpcOptWrapHandler(withChat, "sessions", (*chat.Service).ListSessions))
 	d.server.Register(rpcv1.MethodChatSessionGet, d.handleChatSessionGet)
+	d.server.Register(rpcv1.MethodChatSessionUpdate, rpcHandler(withChat, (*chat.Service).UpdateSessionOptions))
 	d.server.Register(rpcv1.MethodChatSessionClose, d.handleChatSessionClose)
 	d.server.Register(rpcv1.MethodChatSessionSend, d.chatSendHandler(false))
 	d.server.Register(rpcv1.MethodChatSessionSteer, d.chatSendHandler(true))
@@ -132,6 +129,7 @@ func (d *Daemon) registerChatMethods() {
 	d.server.Register(rpcv1.MethodChatQueueEdit, rpcHandler(withChat, (*chat.Service).EditQueueCard))
 	d.server.Register(rpcv1.MethodChatQueueReorder, d.handleChatQueueReorder)
 	d.server.Register(rpcv1.MethodChatQueueRemove, d.handleChatQueueRemove)
+	d.server.Register(rpcv1.MethodChatQueueSteer, rpcHandler(withChat, (*chat.Service).SteerQueuedCard))
 	d.server.Register(rpcv1.MethodChatQueueSendAll, rpcHandler(withChat, (*chat.Service).SendAllQueue))
 	d.server.Register(rpcv1.MethodChatQueueResume, d.handleChatQueueResume)
 	d.server.Register(rpcv1.MethodChatModelsList, rpcHandler(withChat, (*chat.Service).ListModels))
@@ -284,14 +282,35 @@ func (d *Daemon) handleChatSubscribe(ctx context.Context, raw json.RawMessage) (
 		if err != nil {
 			return nil, err
 		}
+		conn, ok := ipc.ConnFromContext(ctx)
+		if !ok {
+			return nil, invalidParamsErr(ipc.ErrNoConnInContext)
+		}
 		topic := chatTopic(sessionID)
+		subTopic := chatSubscriberTopic(sessionID, conn)
 		if err := d.server.SubscribeConn(ctx, topic); err != nil {
 			if errors.Is(err, ipc.ErrNoConnInContext) {
 				return nil, invalidParamsErr(err)
 			}
 			return nil, err
 		}
-		svc.ResetStreamEncoder(sessionID)
+		if err := d.server.SubscribeConn(ctx, subTopic); err != nil {
+			_ = d.server.UnsubscribeConn(ctx, topic)
+			if errors.Is(err, ipc.ErrNoConnInContext) {
+				return nil, invalidParamsErr(err)
+			}
+			return nil, err
+		}
+		svc.SubscribeWire(sessionID, subTopic, func(event chatjournal.WireEvent) bool {
+			if d.server == nil || d.server.TopicSubscribers(subTopic) == 0 {
+				return false
+			}
+			_ = d.server.NotifyTopic(subTopic, rpcv1.MethodChatEvent, map[string]any{
+				"session_id": sessionID,
+				"event":      event,
+			})
+			return true
+		})
 		return map[string]any{
 			"ok":                 true,
 			"session_id":         sessionID,
@@ -309,12 +328,24 @@ func (d *Daemon) handleChatUnsubscribe(ctx context.Context, raw json.RawMessage)
 	if err != nil {
 		return nil, err
 	}
+	conn, ok := ipc.ConnFromContext(ctx)
+	if !ok {
+		return nil, invalidParamsErr(ipc.ErrNoConnInContext)
+	}
 	topic := chatTopic(sessionID)
+	subTopic := chatSubscriberTopic(sessionID, conn)
 	if err := d.server.UnsubscribeConn(ctx, topic); err != nil {
 		if errors.Is(err, ipc.ErrNoConnInContext) {
 			return nil, invalidParamsErr(err)
 		}
 		return nil, err
+	}
+	_ = d.server.UnsubscribeConn(ctx, subTopic)
+	d.svcMu.Lock()
+	svc := d.chatSvc
+	d.svcMu.Unlock()
+	if svc != nil {
+		svc.UnsubscribeWire(sessionID, subTopic)
 	}
 	return map[string]any{"ok": true, "session_id": sessionID, "topic": topic}, nil
 }

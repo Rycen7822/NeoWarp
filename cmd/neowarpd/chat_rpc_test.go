@@ -711,8 +711,10 @@ func TestChatLiveAdapterDispatchStreamAndLifecycle(t *testing.T) {
 	if err := cli.Call(ctx, rpcv1.MethodChatHistoryPage, map[string]any{"session_id": "live-1"}, &page); err != nil {
 		t.Fatalf("chat.history.page: %v", err)
 	}
-	if len(page.Items) != 2 || page.Items[1].Role != "assistant" || !strings.Contains(page.Items[1].PayloadJSON, "hello back") {
-		t.Fatalf("expected user + persisted assistant item, got %+v", page.Items)
+	if len(page.Items) != 3 || page.Items[0].Role != "user" ||
+		page.Items[1].Kind != chatjournal.ItemKindTurn || page.Items[1].LifecycleState != "completed" ||
+		page.Items[2].Role != "assistant" || !strings.Contains(page.Items[2].PayloadJSON, "hello back") {
+		t.Fatalf("expected user + completed turn + persisted assistant item, got %+v", page.Items)
 	}
 
 	if err := cli.Call(ctx, rpcv1.MethodChatSessionStop, map[string]any{"session_id": "live-1"}, nil); err != nil {
@@ -1927,5 +1929,331 @@ func TestChatJournalUpsertFlushesCoalescerHookBeforeApproval(t *testing.T) {
 	}
 	if !foundApproval {
 		t.Fatalf("expected appr-hook persisted in journal, got %+v", page.Items)
+	}
+}
+
+type optionsTrackingSession struct {
+	sid     string
+	onEvent func(adapters.SessionEvent)
+	mu      sync.Mutex
+	models  []string
+	efforts []string
+	perms   []adapters.PermissionMode
+	sends   []adapters.PromptRequest
+	sendFn  func(ctx context.Context, req adapters.PromptRequest, s *optionsTrackingSession) error
+}
+
+func (s *optionsTrackingSession) SessionID() string { return s.sid }
+
+func (s *optionsTrackingSession) Send(ctx context.Context, req adapters.PromptRequest) error {
+	s.mu.Lock()
+	s.sends = append(s.sends, req)
+	fn := s.sendFn
+	s.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, req, s)
+	}
+	if s.onEvent != nil {
+		s.onEvent(adapters.SessionEvent{Kind: adapters.EventTurnStarted, TurnID: "t-" + req.Text})
+		s.onEvent(adapters.SessionEvent{Kind: adapters.EventTextDelta, TurnID: "t-" + req.Text, Delta: "ack:" + req.Text})
+		s.onEvent(adapters.SessionEvent{Kind: adapters.EventTurnCompleted, TurnID: "t-" + req.Text})
+	}
+	return nil
+}
+
+func (s *optionsTrackingSession) Interrupt(context.Context) error { return nil }
+
+func (s *optionsTrackingSession) SetModel(_ context.Context, model, effort string) error {
+	s.mu.Lock()
+	s.models = append(s.models, model)
+	s.efforts = append(s.efforts, effort)
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *optionsTrackingSession) SetPermissionMode(_ context.Context, mode adapters.PermissionMode) error {
+	s.mu.Lock()
+	s.perms = append(s.perms, mode)
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *optionsTrackingSession) Close(context.Context) error { return nil }
+
+func TestChatSessionUpdateQueueSteerDrainAndRestartRecovery(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var mu sync.Mutex
+	var liveSessions []*optionsTrackingSession
+	turn1Started := make(chan struct{}, 1)
+	releaseTurn1 := make(chan struct{})
+	steeredCh := make(chan string, 2)
+
+	factory := func(providerKind string) (adapters.Adapter, error) {
+		return &scriptedLiveAdapter{
+			provider: providerKind,
+			openFn: func(_ context.Context, cfg adapters.SessionConfig) (adapters.LiveSession, error) {
+				ls := &optionsTrackingSession{sid: providerKind + "-opt-1", onEvent: cfg.OnEvent}
+				ls.sendFn = func(_ context.Context, req adapters.PromptRequest, self *optionsTrackingSession) error {
+					if req.Steer {
+						steeredCh <- req.Text
+						return nil
+					}
+					if req.Text == "hold-turn-1" {
+						self.onEvent(adapters.SessionEvent{Kind: adapters.EventTurnStarted, TurnID: "turn-hold"})
+						select {
+						case turn1Started <- struct{}{}:
+						default:
+						}
+						<-releaseTurn1
+						self.onEvent(adapters.SessionEvent{Kind: adapters.EventTextDelta, TurnID: "turn-hold", Delta: "done-1"})
+						self.onEvent(adapters.SessionEvent{Kind: adapters.EventTurnCompleted, TurnID: "turn-hold"})
+						return nil
+					}
+					self.onEvent(adapters.SessionEvent{Kind: adapters.EventTurnStarted, TurnID: "t-" + req.Text})
+					self.onEvent(adapters.SessionEvent{Kind: adapters.EventTextDelta, TurnID: "t-" + req.Text, Delta: "reply:" + req.Text})
+					self.onEvent(adapters.SessionEvent{Kind: adapters.EventTurnCompleted, TurnID: "t-" + req.Text})
+					return nil
+				}
+				mu.Lock()
+				liveSessions = append(liveSessions, ls)
+				mu.Unlock()
+				return ls, nil
+			},
+		}, nil
+	}
+
+	dataDir := t.TempDir()
+	d, err := newDaemonWithOptions(
+		ctx,
+		Config{Stdio: true, DataDir: dataDir, IdleTimeout: 0},
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+		cancel,
+		daemonOptions{EnableLiveAdapters: true, AdapterFactory: factory},
+	)
+	if err != nil {
+		t.Fatalf("newDaemonWithOptions: %v", err)
+	}
+	defer d.Close()
+
+	cli := attachTestIPCClient(t, ctx, d, nil)
+	ws := t.TempDir()
+
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionCreate, map[string]any{
+		"id": "s-opt", "workspace_dir": ws, "provider_kind": "codex",
+	}, nil); err != nil {
+		t.Fatalf("create s-opt: %v", err)
+	}
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionCreate, map[string]any{
+		"id": "s-pi", "workspace_dir": ws, "provider_kind": "pi",
+	}, nil); err != nil {
+		t.Fatalf("create s-pi: %v", err)
+	}
+
+	var rpcErr *rpcv1.Error
+	err = cli.Call(ctx, rpcv1.MethodChatSessionUpdate, map[string]any{
+		"session_id":      "s-pi",
+		"permission_mode": "ask",
+	}, nil)
+	if !errors.As(err, &rpcErr) || rpcErr.Code != rpcv1.CodeCapabilityDenied {
+		t.Fatalf("pi non-full-access update = %v, want CodeCapabilityDenied", err)
+	}
+
+	var upd chat.SessionSnapshot
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionUpdate, map[string]any{
+		"session_id":      "s-opt",
+		"permission_mode": "full-access",
+		"model":           "gemini-neon",
+		"effort":          "high",
+		"fast":            true,
+		"plan_mode":       true,
+		"thread_goal":     "Ship Wave 1",
+	}, &upd); err != nil {
+		t.Fatalf("chat.session.update: %v", err)
+	}
+	if upd.PermissionMode != "full-access" || upd.Model != "gemini-neon" || upd.Effort != "high" ||
+		!upd.Fast || !upd.PlanMode || upd.ThreadGoal == nil || upd.ThreadGoal.Text != "Ship Wave 1" {
+		t.Fatalf("unexpected updated snapshot: %+v", upd)
+	}
+
+	var send1 chat.SendResult
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionSend, map[string]any{
+		"session_id":      "s-opt",
+		"message_id":      "m-hold",
+		"text":            "hold-turn-1",
+		"permission_mode": "full-access",
+	}, &send1); err != nil {
+		t.Fatalf("send hold-turn-1: %v", err)
+	}
+	if send1.Admission.EffectiveMode != delivery.PermissionFullAccess {
+		t.Fatalf("Send clamped updated full-access to %q", send1.Admission.EffectiveMode)
+	}
+	<-turn1Started
+
+	var liveGet chat.SessionSnapshot
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionGet, map[string]any{"session_id": "s-opt"}, &liveGet); err != nil {
+		t.Fatalf("chat.session.get(live): %v", err)
+	}
+	if !liveGet.Busy || liveGet.ActiveTurnItemID != "turn-hold" || liveGet.Model != "gemini-neon" || liveGet.Effort != "high" {
+		t.Fatalf("unexpected live session.get snapshot: %+v", liveGet)
+	}
+
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionUpdate, map[string]any{
+		"session_id": "s-opt",
+		"model":      "gpt-5.4",
+		"effort":     "low",
+	}, nil); err != nil {
+		t.Fatalf("chat.session.update(live model): %v", err)
+	}
+	mu.Lock()
+	activeLS := liveSessions[0]
+	mu.Unlock()
+	activeLS.mu.Lock()
+	gotModels := append([]string(nil), activeLS.models...)
+	gotEfforts := append([]string(nil), activeLS.efforts...)
+	activeLS.mu.Unlock()
+	if len(gotModels) == 0 || gotModels[len(gotModels)-1] != "gpt-5.4" || gotEfforts[len(gotEfforts)-1] != "low" {
+		t.Fatalf("live SetModel not propagated: models=%v efforts=%v", gotModels, gotEfforts)
+	}
+
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionSteer, map[string]any{
+		"session_id": "s-opt",
+		"message_id": "m-direct-steer",
+		"text":       "steer-without-flag",
+	}, nil); err != nil {
+		t.Fatalf("chat.session.steer without explicit child_ready failed: %v", err)
+	}
+	select {
+	case got := <-steeredCh:
+		if got != "steer-without-flag" {
+			t.Fatalf("steered text = %q, want steer-without-flag", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for live steer")
+	}
+
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionSend, map[string]any{
+		"session_id": "s-opt", "message_id": "q-slash", "text": "/compact", "force_queue": true,
+	}, nil); err != nil {
+		t.Fatalf("queue slash: %v", err)
+	}
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionSend, map[string]any{
+		"session_id": "s-opt", "message_id": "q-steer", "text": "steer-card", "force_queue": true,
+	}, nil); err != nil {
+		t.Fatalf("queue steer-card: %v", err)
+	}
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionSend, map[string]any{
+		"session_id": "s-opt", "message_id": "q-drain", "text": "auto-drained", "force_queue": true,
+	}, nil); err != nil {
+		t.Fatalf("queue auto-drained: %v", err)
+	}
+
+	err = cli.Call(ctx, rpcv1.MethodChatQueueSteer, map[string]any{
+		"session_id": "s-opt", "message_id": "q-slash",
+	}, nil)
+	if !errors.As(err, &rpcErr) || rpcErr.Code != rpcv1.CodeOperationConflict {
+		t.Fatalf("queue.steer on slash card = %v, want CodeOperationConflict", err)
+	}
+	if err := cli.Call(ctx, rpcv1.MethodChatQueueRemove, map[string]any{
+		"session_id": "s-opt", "message_id": "q-slash",
+	}, nil); err != nil {
+		t.Fatalf("remove slash card: %v", err)
+	}
+
+	var qSteerRes chat.SteerQueuedCardResult
+	if err := cli.Call(ctx, rpcv1.MethodChatQueueSteer, map[string]any{
+		"session_id": "s-opt", "message_id": "q-steer",
+	}, &qSteerRes); err != nil {
+		t.Fatalf("chat.queue.steer: %v", err)
+	}
+	if !qSteerRes.OK || qSteerRes.MessageID != "q-steer" || qSteerRes.SteerTurnItemID != "turn-hold" {
+		t.Fatalf("unexpected queue steer result: %+v", qSteerRes)
+	}
+	select {
+	case got := <-steeredCh:
+		if got != "steer-card" {
+			t.Fatalf("queue steered text = %q, want steer-card", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for queued steer dispatch")
+	}
+
+	close(releaseTurn1)
+	waitUntil(t, 3*time.Second, "queued card auto-drained after completeLiveTurn", func() bool {
+		var p chatjournal.HistoryPage
+		if cli.Call(ctx, rpcv1.MethodChatHistoryPage, map[string]any{"session_id": "s-opt"}, &p) != nil {
+			return false
+		}
+		for _, it := range p.Items {
+			if it.Role == "assistant" && strings.Contains(it.PayloadJSON, "reply:auto-drained") {
+				return true
+			}
+		}
+		return false
+	})
+
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionStop, map[string]any{"session_id": "s-opt"}, nil); err != nil {
+		t.Fatalf("stop s-opt: %v", err)
+	}
+	var pausedSnap chat.SessionSnapshot
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionGet, map[string]any{"session_id": "s-opt"}, &pausedSnap); err != nil {
+		t.Fatalf("get paused snap: %v", err)
+	}
+	if pausedSnap.QueuePause == nil || !pausedSnap.QueuePause.HasReason(delivery.PauseStopped) {
+		t.Fatalf("expected PauseStopped in session.get: %+v", pausedSnap.QueuePause)
+	}
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionSend, map[string]any{
+		"session_id": "s-opt", "message_id": "q-resume", "text": "after-resume",
+	}, nil); err != nil {
+		t.Fatalf("send while paused: %v", err)
+	}
+	if err := cli.Call(ctx, rpcv1.MethodChatQueueResume, map[string]any{"session_id": "s-opt"}, nil); err != nil {
+		t.Fatalf("queue.resume: %v", err)
+	}
+	waitUntil(t, 3*time.Second, "ResumeQueue drained q-resume", func() bool {
+		var p chatjournal.HistoryPage
+		if cli.Call(ctx, rpcv1.MethodChatHistoryPage, map[string]any{"session_id": "s-opt"}, &p) != nil {
+			return false
+		}
+		for _, it := range p.Items {
+			if it.Role == "assistant" && strings.Contains(it.PayloadJSON, "reply:after-resume") {
+				return true
+			}
+		}
+		return false
+	})
+
+	if _, err := d.lazyDB.ExecContext(ctx, `
+		UPDATE chat_state SET active_turn_item_id = 'turn-crashed' WHERE session_id = 's-opt'`); err != nil {
+		t.Fatalf("seed crashed turn state: %v", err)
+	}
+	nowRaw := chatjournal.FormatTime(time.Now().UTC())
+	if _, err := d.lazyDB.ExecContext(ctx, `
+		INSERT INTO chat_items (
+			session_id, epoch, item_id, ordinal, revision, sequence, turn_item_id,
+			kind, role, lifecycle_state, payload_json, created_at, updated_at
+		) VALUES
+		('s-opt', 'epoch-1', 'turn-crashed', 900, 1, 900, 'turn-crashed', 'turn', '', 'running', '{}', ?, ?),
+		('s-opt', 'epoch-1', 'think-crashed', 901, 1, 901, 'turn-crashed', 'message', 'reasoning', 'running', '{"text":"stale"}', ?, ?)`,
+		nowRaw, nowRaw, nowRaw, nowRaw,
+	); err != nil {
+		t.Fatalf("seed crashed running items: %v", err)
+	}
+	if err := d.chatSvc.RecoverOnRestart(ctx); err != nil {
+		t.Fatalf("RecoverOnRestart: %v", err)
+	}
+	var afterRec chat.SessionSnapshot
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionGet, map[string]any{"session_id": "s-opt"}, &afterRec); err != nil {
+		t.Fatalf("get after recovery: %v", err)
+	}
+	if afterRec.Busy || afterRec.ActiveTurnItemID != "" {
+		t.Fatalf("expected active turn cleared on RecoverOnRestart, got %+v", afterRec)
+	}
+	var thinkLC string
+	if err := d.lazyDB.QueryRowContext(ctx,
+		`SELECT lifecycle_state FROM chat_items WHERE session_id = 's-opt' AND item_id = 'think-crashed'`,
+	).Scan(&thinkLC); err != nil || thinkLC != "interrupted" {
+		t.Fatalf("orphaned running reasoning item = (%q, %v), want interrupted", thinkLC, err)
 	}
 }

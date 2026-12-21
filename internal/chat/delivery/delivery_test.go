@@ -704,3 +704,84 @@ func TestListReorderRemoveQueueAndLeaseExpiry(t *testing.T) {
 		t.Fatalf("RemoveQueuedCard missing = %v, want ErrNotFound", err)
 	}
 }
+
+func TestSteerQueuedCardAtomicAndClaimNextQueued(t *testing.T) {
+	ctx := context.Background()
+	db, mgr, _ := openDeliveryTestDB(t)
+
+	for _, c := range []struct {
+		id, text string
+	}{
+		{"sq-1", "follow up"},
+		{"sq-slash", "/compact"},
+	} {
+		if _, err := mgr.AdmitSend(ctx, SendRequest{
+			SessionID:   "s-1",
+			Epoch:       "ep-1",
+			MessageID:   c.id,
+			Text:        c.text,
+			PayloadJSON: `{"text":"` + c.text + `"}`,
+			ForceQueue:  true,
+		}); err != nil {
+			t.Fatalf("queue %s: %v", c.id, err)
+		}
+	}
+
+	if _, err := mgr.SteerQueuedCard(ctx, SteerQueuedCardRequest{
+		SessionID:  "s-1",
+		Epoch:      "ep-1",
+		MessageID:  "sq-1",
+		ChildReady: false,
+	}); !errors.Is(err, ErrSteerRejected) {
+		t.Fatalf("expected ErrSteerRejected when idle/not ready, got %v", err)
+	}
+	cards, err := mgr.ListQueueCards(ctx, "s-1", "ep-1")
+	if err != nil || len(cards) != 2 || cards[0].MessageID != "sq-1" {
+		t.Fatalf("rejected steer must preserve queued card, got (%+v, %v)", cards, err)
+	}
+
+	if _, err := db.Exec(`UPDATE chat_state SET active_turn_item_id = 'turn-live' WHERE session_id = 's-1'`); err != nil {
+		t.Fatalf("set active turn: %v", err)
+	}
+	if _, err := mgr.SteerQueuedCard(ctx, SteerQueuedCardRequest{
+		SessionID:           "s-1",
+		Epoch:               "ep-1",
+		MessageID:           "sq-slash",
+		SteerIntoTurnItemID: "turn-live",
+		ChildReady:          true,
+	}); !errors.Is(err, ErrSteerRejected) {
+		t.Fatalf("expected ErrSteerRejected for slash card, got %v", err)
+	}
+
+	steered, err := mgr.SteerQueuedCard(ctx, SteerQueuedCardRequest{
+		SessionID:           "s-1",
+		Epoch:               "ep-1",
+		MessageID:           "sq-1",
+		SteerIntoTurnItemID: "turn-live",
+		ChildReady:          true,
+	})
+	if err != nil || steered.Card.MessageID != "sq-1" || steered.SteerTurnItemID != "turn-live" {
+		t.Fatalf("SteerQueuedCard = (%+v, %v)", steered, err)
+	}
+	cards, err = mgr.ListQueueCards(ctx, "s-1", "ep-1")
+	if err != nil || len(cards) != 1 || cards[0].MessageID != "sq-slash" {
+		t.Fatalf("cards after successful steer = (%+v, %v)", cards, err)
+	}
+
+	if claimed, _, err := mgr.ClaimNextQueuedWithApproval(ctx, "s-1", "ep-1", nil); err != nil || claimed != nil {
+		t.Fatalf("ClaimNextQueued during active turn/inFlight = (%+v, %v), want nil", claimed, err)
+	}
+	if _, err := db.Exec(`UPDATE chat_state SET active_turn_item_id = '' WHERE session_id = 's-1'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE chat_submissions SET dispatch_state = 'accepted' WHERE session_id = 's-1'`); err != nil {
+		t.Fatal(err)
+	}
+	claimed, _, err := mgr.ClaimNextQueuedWithApproval(ctx, "s-1", "ep-1", nil)
+	if err != nil || claimed == nil || claimed.MessageID != "sq-slash" || claimed.State != "dispatched" {
+		t.Fatalf("ClaimNextQueued idle = (%+v, %v)", claimed, err)
+	}
+	if second, _, err := mgr.ClaimNextQueuedWithApproval(ctx, "s-1", "ep-1", nil); err != nil || second != nil {
+		t.Fatalf("second ClaimNextQueued must be blocked by in-flight submission: (%+v, %v)", second, err)
+	}
+}

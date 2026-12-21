@@ -3,6 +3,7 @@ package pi
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -281,8 +282,9 @@ type Session struct {
 	pending    *jsonlrpc.PendingTable[piResponse]
 	loss       adapters.LossGuard
 
-	mu        sync.Mutex
-	sessionID string
+	mu         sync.Mutex
+	sessionID  string
+	turnActive bool
 }
 
 func (a *Adapter) Open(ctx context.Context, cfg adapters.SessionConfig) (adapters.LiveSession, error) {
@@ -510,7 +512,13 @@ func (s *Session) Send(ctx context.Context, req adapters.PromptRequest) error {
 	if len(images) > 0 {
 		fields["images"] = images
 	}
-	return s.Command(ctx, "prompt", fields, nil)
+	if err := s.Command(ctx, "prompt", fields, nil); err != nil {
+		return err
+	}
+	if !req.Steer && !req.FollowUp {
+		s.emitTurnStartedOnce()
+	}
+	return nil
 }
 
 func (s *Session) Interrupt(ctx context.Context) error {
@@ -572,6 +580,23 @@ func (s *Session) onPeerClose(err error) {
 	s.loss.OnPeerClose(s.cfg.OnEvent, s.SessionID(), "pi stream closed unexpectedly", err)
 }
 
+func (s *Session) emitTurnStartedOnce() {
+	if s.cfg.OnEvent == nil {
+		return
+	}
+	s.mu.Lock()
+	if s.turnActive {
+		s.mu.Unlock()
+		return
+	}
+	s.turnActive = true
+	s.mu.Unlock()
+	s.cfg.OnEvent(adapters.SessionEvent{
+		Kind:      adapters.EventTurnStarted,
+		SessionID: s.SessionID(),
+	})
+}
+
 func (s *Session) handleRawLine(line []byte) bool {
 	var head struct {
 		ID                    string          `json:"id"`
@@ -580,11 +605,15 @@ func (s *Session) handleRawLine(line []byte) bool {
 		Success               bool            `json:"success"`
 		Data                  json.RawMessage `json:"data"`
 		Error                 string          `json:"error"`
+		ErrorMessage          string          `json:"errorMessage"`
 		ToolCallID            string          `json:"toolCallId"`
 		ToolName              string          `json:"toolName"`
 		IsError               bool            `json:"isError"`
 		Args                  json.RawMessage `json:"args"`
 		Result                json.RawMessage `json:"result"`
+		PartialResult         json.RawMessage `json:"partialResult"`
+		Usage                 json.RawMessage `json:"usage"`
+		Message               json.RawMessage `json:"message"`
 		AssistantMessageEvent *struct {
 			Type  string `json:"type"`
 			Delta string `json:"delta"`
@@ -615,7 +644,10 @@ func (s *Session) handleRawLine(line []byte) bool {
 		return true
 	}
 	switch head.Type {
+	case "agent_start", "turn_start":
+		s.emitTurnStartedOnce()
 	case "message_update":
+		s.emitTurnStartedOnce()
 		if head.AssistantMessageEvent != nil && head.AssistantMessageEvent.Delta != "" {
 			kind := adapters.EventTextDelta
 			if strings.Contains(head.AssistantMessageEvent.Type, "thinking") {
@@ -627,7 +659,47 @@ func (s *Session) handleRawLine(line []byte) bool {
 				Delta:     head.AssistantMessageEvent.Delta,
 			})
 		}
+	case "message_end":
+		var msg struct {
+			StopReason   string          `json:"stopReason"`
+			ErrorMessage string          `json:"errorMessage"`
+			Error        string          `json:"error"`
+			Usage        json.RawMessage `json:"usage"`
+		}
+		if len(head.Message) > 0 && json.Unmarshal(head.Message, &msg) == nil {
+			if usage := parsePiUsage(msg.Usage); usage != nil {
+				s.cfg.OnEvent(adapters.SessionEvent{
+					Kind:      adapters.EventUsage,
+					SessionID: s.SessionID(),
+					Usage:     usage,
+				})
+			}
+			errText := strings.TrimSpace(msg.ErrorMessage)
+			if errText == "" {
+				errText = strings.TrimSpace(msg.Error)
+			}
+			if strings.EqualFold(msg.StopReason, "error") || errText != "" {
+				if errText == "" {
+					errText = "pi message failed"
+				}
+				s.cfg.OnEvent(adapters.SessionEvent{
+					Kind:      adapters.EventError,
+					SessionID: s.SessionID(),
+					IsError:   true,
+					Detail:    errText,
+				})
+			}
+		}
+	case "turn_end":
+		if usage := parsePiUsage(head.Usage); usage != nil {
+			s.cfg.OnEvent(adapters.SessionEvent{
+				Kind:      adapters.EventUsage,
+				SessionID: s.SessionID(),
+				Usage:     usage,
+			})
+		}
 	case "tool_execution_start":
+		s.emitTurnStartedOnce()
 		s.cfg.OnEvent(adapters.SessionEvent{
 			Kind:      adapters.EventToolStart,
 			SessionID: s.SessionID(),
@@ -641,6 +713,8 @@ func (s *Session) handleRawLine(line []byte) bool {
 			SessionID: s.SessionID(),
 			ItemID:    head.ToolCallID,
 			ToolName:  head.ToolName,
+			Delta:     extractPiPartialText(head.PartialResult),
+			RawOutput: head.PartialResult,
 		})
 	case "tool_execution_end":
 		s.cfg.OnEvent(adapters.SessionEvent{
@@ -651,13 +725,111 @@ func (s *Session) handleRawLine(line []byte) bool {
 			RawOutput: head.Result,
 			IsError:   head.IsError,
 		})
+	case "compaction_end", "auto_compaction_end":
+		s.cfg.OnEvent(adapters.SessionEvent{
+			Kind:      adapters.EventCompaction,
+			SessionID: s.SessionID(),
+		})
+	case "error":
+		detail := strings.TrimSpace(head.Error)
+		if detail == "" {
+			detail = strings.TrimSpace(head.ErrorMessage)
+		}
+		if detail == "" {
+			detail = "pi error"
+		}
+		s.cfg.OnEvent(adapters.SessionEvent{
+			Kind:      adapters.EventError,
+			SessionID: s.SessionID(),
+			IsError:   true,
+			Detail:    detail,
+		})
 	case "agent_end":
+		s.mu.Lock()
+		s.turnActive = false
+		s.mu.Unlock()
+		if usage := parsePiUsage(head.Usage); usage != nil {
+			s.cfg.OnEvent(adapters.SessionEvent{
+				Kind:      adapters.EventUsage,
+				SessionID: s.SessionID(),
+				Usage:     usage,
+			})
+		}
 		s.cfg.OnEvent(adapters.SessionEvent{
 			Kind:      adapters.EventTurnCompleted,
 			SessionID: s.SessionID(),
 		})
 	}
 	return true
+}
+
+func parsePiUsage(raw json.RawMessage) *adapters.TokenUsage {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return nil
+	}
+	var m map[string]any
+	if json.Unmarshal(raw, &m) != nil || m == nil {
+		return nil
+	}
+	num := func(keys ...string) int64 {
+		for _, k := range keys {
+			if f, ok := m[k].(float64); ok && f > 0 {
+				return int64(f)
+			}
+		}
+		return 0
+	}
+	in := num("input", "inputTokens", "input_tokens")
+	out := num("output", "outputTokens", "output_tokens")
+	cacheRead := num("cacheRead", "cacheReadTokens", "cache_read_tokens")
+	cacheWrite := num("cacheWrite", "cacheWriteTokens", "cache_write_tokens")
+	total := num("totalTokens", "total_tokens", "total")
+	win := num("contextWindow", "context_window")
+	if total == 0 {
+		total = in + out + cacheRead + cacheWrite
+	}
+	if total <= 0 && win <= 0 {
+		return nil
+	}
+	return &adapters.TokenUsage{
+		InputTokens:      in,
+		OutputTokens:     out,
+		CacheReadTokens:  cacheRead,
+		CacheWriteTokens: cacheWrite,
+		TotalTokens:      total,
+		ContextWindow:    win,
+	}
+}
+
+func extractPiPartialText(raw json.RawMessage) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return ""
+	}
+	var s string
+	if json.Unmarshal(trimmed, &s) == nil {
+		return s
+	}
+	var obj struct {
+		Text    string `json:"text"`
+		Content []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		} `json:"content"`
+	}
+	if json.Unmarshal(trimmed, &obj) == nil {
+		if obj.Text != "" {
+			return obj.Text
+		}
+		var parts []string
+		for _, c := range obj.Content {
+			if c.Text != "" {
+				parts = append(parts, c.Text)
+			}
+		}
+		return strings.Join(parts, "\n")
+	}
+	return ""
 }
 
 func (s *Session) handleOversizeLine(prefix string, _ int) {
@@ -670,6 +842,9 @@ func (s *Session) handleOversizeLine(prefix string, _ int) {
 	}
 	switch salvaged.Type {
 	case "agent_end":
+		s.mu.Lock()
+		s.turnActive = false
+		s.mu.Unlock()
 		s.cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnCompleted, SessionID: s.SessionID()})
 	case "tool_execution_end":
 		s.cfg.OnEvent(adapters.SessionEvent{
