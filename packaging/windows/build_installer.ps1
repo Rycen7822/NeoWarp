@@ -110,32 +110,6 @@ function Invoke-GoBuild {
     }
 }
 
-function Assert-StaticLinuxElf {
-    param([string]$ElfPath)
-    $bytes = [System.IO.File]::ReadAllBytes($ElfPath)
-    if ($bytes.Length -lt 64) {
-        throw "Linux runner binary too small: $ElfPath"
-    }
-    if ($bytes[0] -ne 0x7F -or $bytes[1] -ne 0x45 -or $bytes[2] -ne 0x4C -or $bytes[3] -ne 0x46) {
-        throw "Linux runner is not a valid ELF binary: $ElfPath"
-    }
-    # ELF64 little-endian: e_phoff at 32 (uint64), e_phentsize at 54 (uint16), e_phnum at 56 (uint16).
-    $phOff = [BitConverter]::ToInt64($bytes, 32)
-    $phEntSize = [BitConverter]::ToUInt16($bytes, 54)
-    $phNum = [BitConverter]::ToUInt16($bytes, 56)
-    for ($i = 0; $i -lt $phNum; $i++) {
-        $off = [int]($phOff + ($i * $phEntSize))
-        if (($off + 4) -gt $bytes.Length) {
-            break
-        }
-        $pType = [BitConverter]::ToUInt32($bytes, $off)
-        # PT_INTERP = 3, PT_DYNAMIC = 2 -> static Go binary must have neither.
-        if ($pType -eq 3 -or $pType -eq 2) {
-            throw "Linux runner must be statically linked (found ELF p_type=$pType): $ElfPath"
-        }
-    }
-}
-
 function Resolve-PinnedGhosttyDll {
     param(
         [string]$RepoRoot,
@@ -264,9 +238,6 @@ New-Item -ItemType Directory -Path $bootstrapOutDir -Force | Out-Null
 $shimExe = Join-Path $resolvedStageDir 'neowarp.exe'
 $appExe = Join-Path $verDir 'neowarp.exe'
 $daemonExe = Join-Path $verDir 'neowarpd.exe'
-$runnerExe = Join-Path $verDir 'neowarp-runner.exe'
-$ptyRunnerExe = Join-Path $verDir 'neowarp-pty-runner.exe'
-$linuxRunnerBin = Join-Path $verDir 'neowarp-runner-linux-amd64'
 
 Invoke-GoBuild -RepoRoot $repoRoot -Package './cmd/neowarp-shim' `
     -OutFile $shimExe -TargetGOOS 'windows' -TargetGOARCH $goArch -BuildTags 'mygo_nowebview' -GuiSubsystem
@@ -274,17 +245,9 @@ Invoke-GoBuild -RepoRoot $repoRoot -Package './cmd/neowarp' `
     -OutFile $appExe -TargetGOOS 'windows' -TargetGOARCH $goArch -BuildTags 'mygo_nowebview,mygo_noinspector' -GuiSubsystem
 Invoke-GoBuild -RepoRoot $repoRoot -Package './cmd/neowarpd' `
     -OutFile $daemonExe -TargetGOOS 'windows' -TargetGOARCH $goArch -BuildTags 'mygo_nowebview'
-Invoke-GoBuild -RepoRoot $repoRoot -Package './cmd/neowarp-runner' `
-    -OutFile $runnerExe -TargetGOOS 'windows' -TargetGOARCH $goArch -BuildTags 'mygo_nowebview'
-Invoke-GoBuild -RepoRoot $repoRoot -Package './cmd/neowarp-pty-runner' `
-    -OutFile $ptyRunnerExe -TargetGOOS 'windows' -TargetGOARCH $goArch -BuildTags 'mygo_nowebview'
-Invoke-GoBuild -RepoRoot $repoRoot -Package './cmd/neowarp-runner' `
-    -OutFile $linuxRunnerBin -TargetGOOS 'linux' -TargetGOARCH 'amd64' -BuildTags 'mygo_nowebview'
-
-Assert-StaticLinuxElf -ElfPath $linuxRunnerBin
 
 $noWebViewScript = Join-Path $repoRoot 'scripts\ci\check_no_webview.ps1'
-foreach ($winBin in @($shimExe, $appExe, $daemonExe, $runnerExe, $ptyRunnerExe)) {
+foreach ($winBin in @($shimExe, $appExe, $daemonExe)) {
     & $noWebViewScript -BinaryPath $winBin
     if ($LASTEXITCODE -ne 0) {
         throw "check_no_webview.ps1 failed for $winBin"

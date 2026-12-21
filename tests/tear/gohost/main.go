@@ -108,8 +108,6 @@ func (c *fakeClock) AdvanceSkewed(monoDelta, wallExtra time.Duration) {
 var (
 	uiThreadMu     sync.Mutex
 	randTmpPattern = regexp.MustCompile(`\.tmp-[0-9a-zA-Z]+`)
-	tiTmpPattern   = regexp.MustCompile(`\.textindex-[0-9a-zA-Z]+\.tmp`)
-	tiCachePattern = regexp.MustCompile(`textindex-[0-9a-f]{16}\.nwtidx`)
 )
 
 func sanitizeTrialError(dir, msg string) string {
@@ -122,8 +120,6 @@ func sanitizeTrialError(dir, msg string) string {
 		out = strings.ReplaceAll(out, filepath.ToSlash(dir), "<TRIAL_DIR>")
 	}
 	out = randTmpPattern.ReplaceAllString(out, ".tmp-<RAND>")
-	out = tiTmpPattern.ReplaceAllString(out, ".textindex-<RAND>.tmp")
-	out = tiCachePattern.ReplaceAllString(out, "textindex-<HASH>.nwtidx")
 	return out
 }
 

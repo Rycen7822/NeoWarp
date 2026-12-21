@@ -213,230 +213,7 @@ export const workspaceWarpOscTest = test<WarpAct, WarpState, { ws: typeof wsWarp
   },
 });
 
-type TIAct =
-  | { op: "write_file"; name: string; content: string }
-  | { op: "seed_five_files" }
-  | { op: "write_binary"; name: string }
-  | { op: "write_oversized"; name: string }
-  | { op: "delete_file"; name: string }
-  | { op: "write_gitignore"; dir: string; rules: string }
-  | { op: "load_or_build" }
-  | { op: "rebuild" }
-  | { op: "search"; query: string; caseSensitive: boolean; verifyFresh: boolean; maxMatches?: number }
-  | { op: "corrupt_cache" }
-  | { op: "delete_cache" }
-  | { op: "reopen_and_load" }
-  | { op: "dual_index_rebuild" }
-  | { op: "check_ignore_dir_child" };
-
-interface TIReply {
-  ok: boolean;
-  error?: string;
-  loadedFromCache?: boolean;
-  rebuilt?: boolean;
-  recoveredCorrupt?: boolean;
-  indexedFiles?: number;
-  matchCount?: number;
-  truthCount?: number;
-  matchesEqualTruth?: boolean;
-  mismatchDetail?: string;
-  exceedsLimit?: boolean;
-  ignoreDirMatchedDir?: boolean;
-  ignoreDirMatchedChild?: boolean;
-}
-
-interface TISnap {
-  diskTextFiles: number;
-  diskTextBytes: number;
-  maxIndexedFiles: number;
-  maxTotalBytes: number;
-  staleTempFiles: number;
-  files: string[];
-}
-
-interface TIState {
-  lastStep: number;
-  roundOps: string[];
-  mutatedSinceLoad: boolean;
-  loadedOnce: boolean;
-  cacheCorrupted: boolean;
-}
-
-const tiHost = createGoHost<TIAct, TIReply, TISnap>("workspace_textindex");
-const TI_FILES = ["a.txt", "b.txt", "c.txt", "sub/d.txt", "sub/e.txt", "ignored/f.txt", "keep.ign", "drop.ign"];
-const TI_CONTENTS = [
-  "alpha_token line1\nBeta_Token line2\n",
-  "gamma_token only here\nalpha_token twice alpha_token\n",
-  "Beta_Token uppercase\nSHORT\n",
-  "delta_token 中文内容 alpha_token\n",
-];
-
-export const workspaceTextIndexTest = test<TIAct, TIState, { ti: typeof tiHost }>({
-  id: "workspace-textindex-consistency",
-  description:
-    "Verify textindex freshness, corrupt cache recovery, .gitignore rules, and dual-index rebuilds",
-  maxSteps: 12,
-  concurrency: 2,
-  bug: "skip-corrupt-recovery",
-  hosts: { ti: tiHost },
-  state: () => ({
-    lastStep: -1,
-    roundOps: [],
-    mutatedSinceLoad: true,
-    loadedOnce: false,
-    cacheCorrupted: false,
-  }),
-  choices(w): Choice<TIAct>[] {
-    const out: Choice<TIAct>[] = [
-      choice<TIAct>(
-        { op: "write_file", name: TI_FILES[w.step % TI_FILES.length], content: TI_CONTENTS[w.step % TI_CONTENTS.length] },
-        3,
-      ),
-      choice<TIAct>(
-        {
-          op: "write_file",
-          name: TI_FILES[(w.step + 2) % TI_FILES.length],
-          content: TI_CONTENTS[(w.step + 1) % TI_CONTENTS.length],
-        },
-        2,
-      ),
-      choice<TIAct>({ op: "seed_five_files" }, 2),
-      choice<TIAct>({ op: "write_binary", name: "bin.dat" }, 1),
-      choice<TIAct>({ op: "write_oversized", name: "huge.txt" }, 1),
-      choice<TIAct>({ op: "write_gitignore", dir: "", rules: "ignored/\n*.ign\n!keep.ign\n" }, 2),
-      choice<TIAct>({ op: "write_gitignore", dir: "sub", rules: "e.txt\n" }, 1),
-      choice<TIAct>({ op: "load_or_build" }, 4),
-      choice<TIAct>({ op: "rebuild" }, 2),
-      choice<TIAct>({ op: "search", query: "alpha_token", caseSensitive: false, verifyFresh: true }, 3),
-      choice<TIAct>({ op: "search", query: "Beta_Token", caseSensitive: true, verifyFresh: true }, 2),
-      choice<TIAct>({ op: "search", query: "al", caseSensitive: false, verifyFresh: true, maxMatches: 2 }, 2),
-      choice<TIAct>({ op: "corrupt_cache" }, 2),
-      choice<TIAct>({ op: "delete_cache" }, 1),
-      choice<TIAct>({ op: "reopen_and_load" }, 2),
-      choice<TIAct>({ op: "dual_index_rebuild" }, 2),
-      choice<TIAct>({ op: "check_ignore_dir_child" }, 1),
-    ];
-    for (const f of w.snapshots.ti.files.slice(0, 3)) {
-      out.push(choice<TIAct>({ op: "delete_file", name: f }, 1));
-    }
-    return out;
-  },
-  act(w, a) {
-    if (w.step !== w.state.lastStep) {
-      w.state.lastStep = w.step;
-      w.state.roundOps = [];
-    }
-    w.state.roundOps.push(a.op);
-    if (
-      a.op === "write_file" ||
-      a.op === "seed_five_files" ||
-      a.op === "write_binary" ||
-      a.op === "write_oversized" ||
-      a.op === "delete_file" ||
-      a.op === "write_gitignore" ||
-      a.op === "corrupt_cache" ||
-      a.op === "delete_cache"
-    ) {
-      w.state.mutatedSinceLoad = true;
-    }
-    if (a.op === "delete_cache" || a.op === "dual_index_rebuild") {
-      w.state.cacheCorrupted = false;
-    }
-    w.hosts.ti.send(a);
-  },
-  reply(w, sent, raw) {
-    const r = raw as TIReply;
-    const isSingle = w.state.roundOps.length === 1;
-
-    if (sent.action.op === "corrupt_cache") {
-      if (isSingle && r.ok) {
-        w.state.cacheCorrupted = true;
-      } else {
-        w.state.cacheCorrupted = false;
-      }
-    }
-    if (sent.action.op === "delete_cache") {
-      w.state.cacheCorrupted = false;
-    }
-    if (sent.action.op === "dual_index_rebuild") {
-      assert(r.ok, "dual-index-rebuild-succeeds", `concurrent dual index rebuild failed: ${r.error}`);
-      w.state.cacheCorrupted = false;
-    }
-    if (sent.action.op === "check_ignore_dir_child") {
-      assert(r.ok, "check-ignore-ok", `check_ignore_dir_child error: ${r.error}`);
-      assert(
-        Boolean(r.ignoreDirMatchedDir) && Boolean(r.ignoreDirMatchedChild),
-        "ignore-dir-rule-matches-child-file",
-        `rule 'ignored/' matched dir=${r.ignoreDirMatchedDir} child=${r.ignoreDirMatchedChild}`,
-      );
-    }
-    if (sent.action.op === "reopen_and_load") {
-      assert(r.ok, "reopen-load-succeeds", `reopen_and_load failed: ${r.error}`);
-      if (isSingle && w.state.cacheCorrupted) {
-        assert(
-          Boolean(r.recoveredCorrupt),
-          "corrupt-cache-recovers",
-          `expected recoveredCorrupt=true after corrupt_cache, got ${JSON.stringify(r)}`,
-        );
-      }
-      if (r.rebuilt || r.recoveredCorrupt) w.state.cacheCorrupted = false;
-      if (isSingle) {
-        w.state.mutatedSinceLoad = false;
-        w.state.loadedOnce = true;
-      }
-    }
-    if (sent.action.op === "load_or_build") {
-      assert(r.ok, "load-or-build-succeeds", `load_or_build failed: ${r.error}`);
-      if (r.rebuilt || r.recoveredCorrupt) w.state.cacheCorrupted = false;
-      if (isSingle) {
-        if (w.state.loadedOnce && !w.state.mutatedSinceLoad) {
-          assert(
-            Boolean(r.loadedFromCache) && !r.rebuilt,
-            "unchanged-workspace-uses-cache",
-            `load_or_build rebuilt unchanged workspace: loaded=${r.loadedFromCache} rebuilt=${r.rebuilt}`,
-          );
-        }
-        w.state.loadedOnce = true;
-        w.state.mutatedSinceLoad = false;
-      }
-    }
-    if (sent.action.op === "rebuild") {
-      assert(r.ok, "rebuild-succeeds", `rebuild failed: ${r.error}`);
-      w.state.cacheCorrupted = false;
-      if (isSingle) {
-        w.state.loadedOnce = true;
-        w.state.mutatedSinceLoad = false;
-      }
-    }
-    if (sent.action.op === "search") {
-      assert(r.ok, "search-succeeds", `search failed: ${r.error}`);
-      assert(!r.exceedsLimit, "search-respects-max-matches", "search exceeded maxMatches/maxPerFile");
-      w.state.cacheCorrupted = false;
-      if (isSingle && sent.action.verifyFresh) {
-        w.state.loadedOnce = true;
-        w.state.mutatedSinceLoad = false;
-        assert(
-          Boolean(r.matchesEqualTruth),
-          "search-matches-disk-truth",
-          `search(${sent.action.query}) mismatch: ${r.mismatchDetail} (got=${r.matchCount}, truth=${r.truthCount})`,
-        );
-      }
-    }
-  },
-  check(w) {
-    assert(
-      w.snapshots.ti.staleTempFiles === 0,
-      "no-stale-temp-cache-files",
-      `found ${w.snapshots.ti.staleTempFiles} stale .tmp cache files`,
-    );
-  },
-});
-
 type SessAct =
-  | { op: "toggle_proj_pin"; projectId: string }
-  | { op: "toggle_sess_pin"; projectId: string; sessionId: string }
-  | { op: "set_show_history"; show: boolean }
-  | { op: "import_020"; variant: number; force: boolean }
   | { op: "discover_add_session"; provider: "codex" | "pi"; id: string }
   | { op: "discover_bind"; provider: "codex" | "pi"; id: string }
   | { op: "discover_check_unbound"; provider: "codex" | "pi" }
@@ -454,8 +231,6 @@ type SessAct =
 interface SessReply {
   ok: boolean;
   error?: string;
-  skipped?: boolean;
-  sourceShaUnchanged?: boolean;
   unboundOutcome?: string;
   unboundId?: string;
   tailValid?: boolean;
@@ -465,13 +240,6 @@ interface SessReply {
 }
 
 interface SessSnap {
-  storeLoadOk: boolean;
-  storeLoadErr?: string;
-  p1Pinned: boolean;
-  p2Pinned: boolean;
-  s1Pinned: boolean;
-  showHistory: boolean;
-  sourceShaUnchanged: boolean;
   transcriptHasPartial: boolean;
   readerOffset: number;
   readerPassedPartial: boolean;
@@ -482,19 +250,14 @@ interface SessSnap {
 interface SessState {
   lastStep: number;
   roundOps: string[];
-  p1Toggles: number;
-  p2Toggles: number;
-  s1Toggles: number;
-  importedOnce: boolean;
 }
 
 const sessHost = createGoHost<SessAct, SessReply, SessSnap>("workspace_sessions");
 
 export const workspaceSessionsTest = test<SessAct, SessState, { sess: typeof sessHost }>({
-  id: "workspace-sessions-store-discovery-stream",
+  id: "workspace-sessions-discovery-stream",
   description:
-    "Verify sessions Store concurrency, Import020 idempotency, DiscoverSingleUnbound ambiguity, " +
-    "and TranscriptReader/chat_stream consistency",
+    "Verify DiscoverSingleUnbound ambiguity and TranscriptReader/chat_stream consistency",
   maxSteps: 12,
   concurrency: 2,
   bug: "skip-tail-reverse",
@@ -502,19 +265,10 @@ export const workspaceSessionsTest = test<SessAct, SessState, { sess: typeof ses
   state: () => ({
     lastStep: -1,
     roundOps: [],
-    p1Toggles: 0,
-    p2Toggles: 0,
-    s1Toggles: 0,
-    importedOnce: false,
   }),
   choices(w): Choice<SessAct>[] {
     const s = w.snapshots.sess;
     const out: Choice<SessAct>[] = [
-      choice<SessAct>({ op: "toggle_proj_pin", projectId: "p1" }, 3),
-      choice<SessAct>({ op: "toggle_proj_pin", projectId: "p2" }, 3),
-      choice<SessAct>({ op: "toggle_sess_pin", projectId: "p1", sessionId: "s1" }, 2),
-      choice<SessAct>({ op: "set_show_history", show: !s.showHistory }, 2),
-      choice<SessAct>({ op: "import_020", variant: 0, force: false }, 1),
       choice<SessAct>({ op: "discover_add_session", provider: "pi", id: "pi-sess-" + (w.step % 3) }, 2),
       choice<SessAct>({ op: "discover_add_session", provider: "codex", id: "cx-sess-" + (w.step % 3) }, 2),
       choice<SessAct>({ op: "discover_bind", provider: "pi", id: "pi-sess-0" }, 1),
@@ -548,26 +302,6 @@ export const workspaceSessionsTest = test<SessAct, SessState, { sess: typeof ses
     const r = raw as SessReply;
     const isSingle = w.state.roundOps.length === 1;
 
-    if (sent.action.op === "toggle_proj_pin") {
-      assert(r.ok, "store-toggle-proj-no-error", `ToggleProjectPin failed: ${r.error}`);
-      if (sent.action.projectId === "p1") w.state.p1Toggles++;
-      if (sent.action.projectId === "p2") w.state.p2Toggles++;
-    }
-    if (sent.action.op === "toggle_sess_pin") {
-      assert(r.ok, "store-toggle-sess-no-error", `ToggleSessionPin failed: ${r.error}`);
-      if (sent.action.sessionId === "s1") w.state.s1Toggles++;
-    }
-    if (sent.action.op === "set_show_history") {
-      assert(r.ok, "store-set-show-history-no-error", `SetShowHistory failed: ${r.error}`);
-    }
-    if (sent.action.op === "import_020") {
-      assert(r.ok, "import-020-no-error", `Import020 failed: ${r.error}`);
-      assert(Boolean(r.sourceShaUnchanged), "import-020-source-immutable", "Import020 modified source");
-      if (isSingle && w.state.importedOnce && !sent.action.force) {
-        assert(Boolean(r.skipped), "import-020-idempotent-skip", "repeated Import020 should skip");
-      }
-      w.state.importedOnce = true;
-    }
     if (sent.action.op === "discover_check_unbound" && isSingle) {
       const prov = sent.action.provider;
       const expected = w.snapshots.sess.unboundCounts[prov] ?? 0;
@@ -600,15 +334,6 @@ export const workspaceSessionsTest = test<SessAct, SessState, { sess: typeof ses
   },
   check(w) {
     const s = w.snapshots.sess;
-    assert(s.storeLoadOk, "store-catalog-valid-json", `Store.Load failed: ${s.storeLoadErr}`);
-    assert(s.sourceShaUnchanged, "source-020-never-mutated", "source 0.2.0 file hash changed");
-    assert(
-      s.p1Pinned === (w.state.p1Toggles % 2 === 1) &&
-        s.p2Pinned === (w.state.p2Toggles % 2 === 1) &&
-        s.s1Pinned === (w.state.s1Toggles % 2 === 1),
-      "sessions-store-concurrent-updates-preserved",
-      `pin drift p1=${s.p1Pinned}(${w.state.p1Toggles}) p2=${s.p2Pinned}(${w.state.p2Toggles}) s1=${s.s1Pinned}(${w.state.s1Toggles})`,
-    );
     assert(
       !s.readerPassedPartial,
       "transcript-reader-never-consumes-partial-line",

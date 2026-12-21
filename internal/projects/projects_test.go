@@ -15,12 +15,8 @@ import (
 
 	_ "modernc.org/sqlite"
 
-	"github.com/Rycen7822/NeoWarp/internal/domain"
 	"github.com/Rycen7822/NeoWarp/internal/projects"
-	"github.com/Rycen7822/NeoWarp/internal/runner"
-	"github.com/Rycen7822/NeoWarp/internal/runner/wsl"
 	"github.com/Rycen7822/NeoWarp/internal/store/migrations"
-	"github.com/Rycen7822/NeoWarp/internal/workspace/sessions"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
 
@@ -297,7 +293,7 @@ func TestWSLProbeDiscoveryFilteringAndPathDomainGuards(t *testing.T) {
 		"  docker-desktop-data    Stopped         2",
 	}, "\r\n")
 	fake := &fakeWSLRunner{raw: []byte(verbose)}
-	probe := wsl.NewProbe("wsl.exe", fake)
+	probe := projects.NewWSLProbe("wsl.exe", fake)
 
 	svc, err := projects.New(ctx, projects.Options{
 		DB:       db,
@@ -326,7 +322,7 @@ func TestWSLProbeDiscoveryFilteringAndPathDomainGuards(t *testing.T) {
 	if !slices.Equal(wslIDs, wantIDs) {
 		t.Fatalf("discovered WSL envs = %v, want %v", wslIDs, wantIDs)
 	}
-	if debianState != string(runner.DistroStopped) {
+	if debianState != string(projects.DistroStopped) {
 		t.Fatalf("Debian state = %q, want stopped", debianState)
 	}
 	for _, call := range fake.calls {
@@ -432,67 +428,7 @@ func TestSSHConfigParsingValidationAndForbiddenBlocklist(t *testing.T) {
 	}
 }
 
-func TestLegacyMigrationAndStableMonogramPalette(t *testing.T) {
-	ctx := context.Background()
-	db := openProjectsTestDB(t)
-	dataDir := t.TempDir()
-	localDir := filepath.Join(t.TempDir(), "AlphaRepo")
-	initGitRepoFixture(t, localDir)
-
-	t1 := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
-	t2 := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
-	legacyStore := sessions.NewStore(dataDir)
-	if err := legacyStore.Save(sessions.CatalogFile{
-		SchemaVersion: sessions.CatalogSchemaVersion,
-		Catalog: domain.Catalog{
-			Projects: []domain.Project{
-				{ID: "legacy-2", Host: domain.Host{Distro: "Ubuntu-24.04"}, Directory: "/home/dev/beta-api", Pinned: false, LastUsed: t2},
-				{ID: "legacy-1", Host: domain.Host{}, Directory: localDir, Pinned: true, LastUsed: t1},
-			},
-		},
-	}); err != nil {
-		t.Fatalf("save legacy catalog: %v", err)
-	}
-	legacyPath := filepath.Join(dataDir, sessions.CatalogFileName)
-	beforeBytes, err := os.ReadFile(legacyPath)
-	if err != nil {
-		t.Fatalf("read legacy file before: %v", err)
-	}
-
-	svc, err := projects.New(ctx, projects.Options{DB: db, DataDir: dataDir})
-	if err != nil {
-		t.Fatalf("projects.New: %v", err)
-	}
-	cat, err := svc.Catalog(ctx, rpcv1.ProjectCatalogParams{})
-	if err != nil {
-		t.Fatalf("Catalog: %v", err)
-	}
-	if len(cat.Projects) != 2 {
-		t.Fatalf("migrated project count = %d, want 2", len(cat.Projects))
-	}
-	if cat.Projects[0].ID != "legacy-1" || cat.Projects[0].Kind != projects.ProjectKindGit ||
-		cat.Projects[0].IconValue != "AR" || cat.Projects[0].BadgeColor != projects.AutoPalette[0] {
-		t.Fatalf("oldest migrated project = %+v", cat.Projects[0])
-	}
-	if cat.Projects[1].ID != "legacy-2" || cat.Projects[1].Kind != projects.ProjectKindFolder ||
-		cat.Projects[1].IconValue != "BA" || cat.Projects[1].BadgeColor != projects.AutoPalette[1] {
-		t.Fatalf("second migrated project = %+v", cat.Projects[1])
-	}
-
-	afterBytes, err := os.ReadFile(legacyPath)
-	if err != nil || !bytes.Equal(beforeBytes, afterBytes) {
-		t.Fatalf("legacy catalog.json must remain untouched (err=%v)", err)
-	}
-
-	svc2, err := projects.New(ctx, projects.Options{DB: db, DataDir: dataDir})
-	if err != nil {
-		t.Fatalf("projects.New (second run): %v", err)
-	}
-	cat2, err := svc2.Catalog(ctx, rpcv1.ProjectCatalogParams{})
-	if err != nil || len(cat2.Projects) != 2 {
-		t.Fatalf("idempotent re-open project count = %d (err=%v), want 2", len(cat2.Projects), err)
-	}
-
+func TestStableMonogramPalette(t *testing.T) {
 	taken := map[string]struct{}{"NW": {}}
 	if got := projects.SuggestMonogram("NeoWarp", taken); got == "NW" || len(got) != 2 {
 		t.Fatalf("SuggestMonogram collision fallback = %q", got)

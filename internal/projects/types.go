@@ -1,5 +1,5 @@
 // Package projects implements NeoWarp's headless multi-environment project,
-// Git worktree, plain folder workspace, and legacy catalog migration service.
+// Git worktree, and plain folder workspace service.
 package projects
 
 import (

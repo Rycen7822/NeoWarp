@@ -15,36 +15,31 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/Rycen7822/NeoWarp/internal/runner/wsl"
 	wsgit "github.com/Rycen7822/NeoWarp/internal/workspace/git"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
 
 type Options struct {
-	DB                 *sql.DB
-	DataDir            string
-	LegacySessionsPath string
-	WSLProbe           WSLDistroLister
-	SSHConfigPath      string
-	LocalGit           *wsgit.Service
-	SSHBinary          string
-	Now                func() time.Time
+	DB            *sql.DB
+	DataDir       string
+	WSLProbe      WSLDistroLister
+	SSHConfigPath string
+	LocalGit      *wsgit.Service
+	SSHBinary     string
+	Now           func() time.Time
 }
 
 const wslDiscoveryCacheTTL = 12 * time.Second
 
 type Service struct {
-	db                 *sql.DB
-	dataDir            string
-	legacySessionsPath string
-	wslProbe           WSLDistroLister
-	sshConfigPath      string
-	localGit           *wsgit.Service
-	sshBin             string
-	nowFn              func() time.Time
-	migrateMu          sync.Mutex
-	legacyChecked      bool
-	localEnvEnsured    atomic.Bool
+	db              *sql.DB
+	dataDir         string
+	wslProbe        WSLDistroLister
+	sshConfigPath   string
+	localGit        *wsgit.Service
+	sshBin          string
+	nowFn           func() time.Time
+	localEnvEnsured atomic.Bool
 
 	wslCacheMu    sync.Mutex
 	wslCacheAt    time.Time
@@ -53,8 +48,7 @@ type Service struct {
 	wslSyncedSig  string
 }
 
-// New constructs a Service, ensures the local runtime environment row exists,
-// and executes idempotent one-shot legacy catalog migration when projects is empty.
+// New constructs a Service and ensures the local runtime environment row exists.
 func New(ctx context.Context, opts Options) (*Service, error) {
 	if opts.DB == nil {
 		return nil, fmt.Errorf("%w: nil database", ErrInvalidArgument)
@@ -69,7 +63,7 @@ func New(ctx context.Context, opts Options) (*Service, error) {
 	}
 	wslProbe := opts.WSLProbe
 	if wslProbe == nil && runtime.GOOS == "windows" {
-		wslProbe = wsl.NewProbe("", nil)
+		wslProbe = NewWSLProbe("", nil)
 	}
 	sshBin := strings.TrimSpace(opts.SSHBinary)
 	if sshBin == "" {
@@ -77,19 +71,15 @@ func New(ctx context.Context, opts Options) (*Service, error) {
 	}
 
 	s := &Service{
-		db:                 opts.DB,
-		dataDir:            strings.TrimSpace(opts.DataDir),
-		legacySessionsPath: strings.TrimSpace(opts.LegacySessionsPath),
-		wslProbe:           wslProbe,
-		sshConfigPath:      strings.TrimSpace(opts.SSHConfigPath),
-		localGit:           localGit,
-		sshBin:             sshBin,
-		nowFn:              nowFn,
+		db:            opts.DB,
+		dataDir:       strings.TrimSpace(opts.DataDir),
+		wslProbe:      wslProbe,
+		sshConfigPath: strings.TrimSpace(opts.SSHConfigPath),
+		localGit:      localGit,
+		sshBin:        sshBin,
+		nowFn:         nowFn,
 	}
 	if err := s.ensureLocalEnvironment(ctx); err != nil {
-		return nil, err
-	}
-	if err := s.migrateLegacyIfEmpty(ctx); err != nil {
 		return nil, err
 	}
 	return s, nil
@@ -244,9 +234,6 @@ func (s *Service) BrowseDir(ctx context.Context, req rpcv1.EnvBrowseDirParams) (
 }
 
 func (s *Service) Catalog(ctx context.Context, req rpcv1.ProjectCatalogParams) (CatalogSnapshot, error) {
-	if err := s.migrateLegacyIfEmpty(ctx); err != nil {
-		return CatalogSnapshot{}, err
-	}
 	envs, err := s.loadAndSyncEnvironments(ctx)
 	if err != nil {
 		return CatalogSnapshot{}, err
@@ -1783,6 +1770,10 @@ func scanWorkspace(sc rowScanner) (Workspace, error) {
 
 func (s *Service) nowISO() string {
 	return formatTimestamp(s.nowFn().UTC())
+}
+
+func formatTimestamp(t time.Time) string {
+	return t.UTC().Format("2006-01-02T15:04:05.000000000Z")
 }
 
 func localEnvLabel() string {

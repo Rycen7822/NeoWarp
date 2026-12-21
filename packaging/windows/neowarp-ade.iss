@@ -95,10 +95,6 @@ Source: "{#StageDir}\icon.ico"; DestDir: "{app}"; Flags: ignoreversion
 
 Source: "{#VerStage}\neowarp.exe"; DestDir: "{#VerDest}"; Flags: ignoreversion
 Source: "{#VerStage}\neowarpd.exe"; DestDir: "{#VerDest}"; Flags: ignoreversion
-Source: "{#VerStage}\neowarp-runner.exe"; DestDir: "{#VerDest}"; \
-  Flags: ignoreversion
-Source: "{#VerStage}\neowarp-pty-runner.exe"; DestDir: "{#VerDest}"; \
-  Flags: ignoreversion
 
 Source: "{#VerStage}\ghostty-vt.dll"; DestDir: "{#VerDest}"; \
   Flags: ignoreversion
@@ -106,8 +102,6 @@ Source: "{#VerStage}\conpty.dll"; DestDir: "{#VerDest}"; Flags: ignoreversion
 Source: "{#VerStage}\{#Arch}\OpenConsole.exe"; DestDir: "{#VerDest}\{#Arch}"; \
   Flags: ignoreversion
 
-Source: "{#VerStage}\neowarp-runner-linux-amd64"; DestDir: "{#VerDest}"; \
-  Flags: ignoreversion
 Source: "{#VerStage}\SHA256SUMS.txt"; DestDir: "{#VerDest}"; Flags: ignoreversion
 
 Source: "{#VerStage}\assets\bootstrap\*"; \

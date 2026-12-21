@@ -27,14 +27,8 @@ const (
 	// MaxControlMessageBytes bounds any single JSON-RPC 2.0 control frame.
 	MaxControlMessageBytes = 4 << 20
 
-	DefaultIdleTimeoutMs      = 30_000
 	DefaultConcurrentRequests = 4
-	DefaultQueueBytes         = 4 << 20
-
-	MaxConcurrentRequests = 64
-	MaxQueueBytes         = 32 << 20
-	MaxCapabilities       = 32
-	MaxActivationEvents   = 64
+	MaxConcurrentRequests     = 64
 )
 
 const (

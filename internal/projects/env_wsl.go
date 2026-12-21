@@ -12,7 +12,6 @@ import (
 
 	"github.com/Rycen7822/NeoWarp/internal/chat/procspawn"
 	"github.com/Rycen7822/NeoWarp/internal/procutil"
-	"github.com/Rycen7822/NeoWarp/internal/runner/wsl"
 	wsgit "github.com/Rycen7822/NeoWarp/internal/workspace/git"
 )
 
@@ -20,10 +19,10 @@ const wslFilterPathScript = `_p=""; _o=$IFS; IFS=:; for _d in $PATH; do ` +
 	`case "$_d" in /mnt/[A-Za-z]|/mnt/[A-Za-z]/*|"") ;; *) _p="${_p:+$_p:}$_d" ;; esac; ` +
 	`done; IFS=$_o; export PATH="$_p"; exec "$@"`
 
-// WSLDistroLister abstracts internal/runner/wsl.Probe for listing WSL distributions
-// without waking stopped distros.
+// WSLDistroLister abstracts WSLProbe for listing WSL distributions without
+// waking stopped distros.
 type WSLDistroLister interface {
-	ListDistros(ctx context.Context) ([]wsl.DistroInfo, error)
+	ListDistros(ctx context.Context) ([]DistroInfo, error)
 }
 
 func WSLEnvID(distro string) string {

@@ -4,14 +4,12 @@ NeoWarp ADE retains the repository's [GNU AGPL v3](LICENSE-AGPL) license and
 [MIT](LICENSE-MIT) license attribution, together with the third-party components
 and runtime boundaries documented below.
 
-## Independent-Process JSON-RPC Plugin Boundary Notice
+## Independent-Process JSON-RPC IPC Boundary Notice
 
-Optional TypeScript plugins (`packages/plugin-sdk/`, `plugins/*`) and external
-agent or MCP servers execute in independent OS processes (such as on-demand
-Node.js hosts or external CLIs) and communicate with NeoWarp binaries solely
-through versioned JSON-RPC messages over stdio, Windows Named Pipes, or Unix
-domain sockets. They are not statically or dynamically linked into NeoWarp Go
-binaries.
+External agent CLIs and MCP servers execute in independent OS processes and
+communicate with NeoWarp binaries solely through versioned JSON-RPC messages
+over stdio, Windows Named Pipes, or Unix domain sockets. They are not
+statically or dynamically linked into NeoWarp Go binaries.
 
 ## Core Third-Party Components
 

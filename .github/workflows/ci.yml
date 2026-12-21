@@ -224,16 +224,10 @@ jobs:
             -o "${out_dir}/neowarp${ext}" ./cmd/neowarp
           go build -tags mygo_nowebview \
             -o "${out_dir}/neowarpd${ext}" ./cmd/neowarpd
-          go build -tags mygo_nowebview \
-            -o "${out_dir}/neowarp-runner${ext}" ./cmd/neowarp-runner
-          go build -tags mygo_nowebview \
-            -o "${out_dir}/neowarp-pty-runner${ext}" ./cmd/neowarp-pty-runner
           "${out_dir}/neowarp${ext}" -version
           "${out_dir}/neowarpd${ext}" -version
-          "${out_dir}/neowarp-runner${ext}" -version
-          "${out_dir}/neowarp-pty-runner${ext}" -version
 
-      - name: Verify static Linux neowarp-runner (zero VT / zero glibc)
+      - name: Verify static Linux neowarp-wsl-bridge (zero VT / zero glibc)
         if: runner.os == 'Linux'
         shell: bash
         env:
@@ -242,9 +236,8 @@ jobs:
           GOARCH: amd64
         run: |
           set -euo pipefail
-          static_bin="${RUNNER_TEMP}/neowarp-bin/neowarp-runner-static"
-          go build -tags mygo_nowebview -o "$static_bin" ./cmd/neowarp-runner
-          "$static_bin" -version
+          static_bin="${RUNNER_TEMP}/neowarp-bin/neowarp-wsl-bridge-static"
+          go build -tags mygo_nowebview -o "$static_bin" ./cmd/neowarp-wsl-bridge
           bash scripts/ci/check_no_webview_unix.sh --platform linux "$static_bin"
 
       - name: Windows Zero-WebView binary gate

@@ -56,31 +56,6 @@ type platformPolicy struct {
 	FileRules         []packageFileRule
 }
 
-func headlessGUIForbidSpec() forbiddenSpec {
-	return forbiddenSpec{
-		Exact: []string{
-			mygoPrefix,
-			mygoPrefix + "/plugins/terminal",
-		},
-		Prefix: []string{
-			mygoPrefix + "/ui",
-			mygoPrefix + "/internal/windows",
-			mygoPrefix + "/internal/darwin",
-			mygoPrefix + "/internal/linux",
-			mygoPrefix + "/internal/gpu",
-			mygoPrefix + "/internal/surface",
-			mygoPrefix + "/internal/viewhost",
-			mygoPrefix + "/internal/appbackend",
-			mygoPrefix + "/internal/mobile",
-			mygoPrefix + "/internal/web",
-			mygoPrefix + "/plugins/automation",
-			mygoPrefix + "/internal/automationcli",
-			modulePrefix + "/internal/desktop",
-		},
-		Contains: []string{"webview", "webkit", "d3d11", "gtk4", "appkit", "cocoa"},
-	}
-}
-
 func architectureRules() []boundaryRule {
 	return []boundaryRule{
 		{
@@ -88,7 +63,8 @@ func architectureRules() []boundaryRule {
 			TargetPrefixes: []string{
 				modulePrefix + "/internal/domain",
 				modulePrefix + "/internal/redact",
-				modulePrefix + "/internal/scheduler",
+				modulePrefix + "/internal/scheduler/policy",
+				modulePrefix + "/internal/scheduler/triggers",
 				modulePrefix + "/internal/store",
 				modulePrefix + "/internal/workspace",
 				modulePrefix + "/internal/chat",
@@ -106,18 +82,9 @@ func architectureRules() []boundaryRule {
 			},
 		},
 		{
-			Name: "runner-no-ui-gui-terminal-or-webview",
-			TargetPrefixes: []string{
-				modulePrefix + "/internal/runner",
-			},
-			Forbid: headlessGUIForbidSpec(),
-		},
-		{
-			Name: "daemon-and-novt-runner-no-ui-terminal-vt-or-webview",
+			Name: "daemon-no-ui-terminal-vt-or-webview",
 			TargetPrefixes: []string{
 				modulePrefix + "/cmd/neowarpd",
-				modulePrefix + "/cmd/neowarp-runner",
-				modulePrefix + "/internal/runner/novt",
 			},
 			Forbid: forbiddenSpec{
 				Prefix: []string{
@@ -127,13 +94,6 @@ func architectureRules() []boundaryRule {
 				},
 				Contains: []string{"webview", "webkit", "ghostty", "libghostty"},
 			},
-		},
-		{
-			Name: "pty-runner-headless-core-only",
-			TargetPrefixes: []string{
-				modulePrefix + "/cmd/neowarp-pty-runner",
-			},
-			Forbid: headlessGUIForbidSpec(),
 		},
 		{
 			Name: "desktop-production-zero-webview-and-no-automation",
@@ -190,17 +150,6 @@ func architectureRules() []boundaryRule {
 			Forbid: forbiddenSpec{
 				Prefix: []string{
 					modulePrefix + "/internal/domain",
-				},
-			},
-		},
-		{
-			Name: "runner-no-scheduler",
-			TargetPrefixes: []string{
-				modulePrefix + "/internal/runner",
-			},
-			Forbid: forbiddenSpec{
-				Prefix: []string{
-					modulePrefix + "/internal/scheduler",
 				},
 			},
 		},
@@ -356,9 +305,15 @@ func TestEvaluateImportRulesNegativeDiscrimination(t *testing.T) {
 			wantRule: "headless-core-no-ui-terminal-or-webview",
 		},
 		{
-			name:     "scheduler imports plugins terminal",
-			pkg:      modulePrefix + "/internal/scheduler",
+			name:     "scheduler policy imports plugins terminal",
+			pkg:      modulePrefix + "/internal/scheduler/policy",
 			dep:      mygoPrefix + "/plugins/terminal",
+			wantRule: "headless-core-no-ui-terminal-or-webview",
+		},
+		{
+			name:     "scheduler triggers imports desktop",
+			pkg:      modulePrefix + "/internal/scheduler/triggers",
+			dep:      modulePrefix + "/internal/desktop",
 			wantRule: "headless-core-no-ui-terminal-or-webview",
 		},
 		{
@@ -410,112 +365,28 @@ func TestEvaluateImportRulesNegativeDiscrimination(t *testing.T) {
 			wantRule: "headless-core-no-ui-terminal-or-webview",
 		},
 		{
-			name:     "runner imports mygo ui",
-			pkg:      modulePrefix + "/internal/runner",
-			dep:      mygoPrefix + "/ui",
-			wantRule: "runner-no-ui-gui-terminal-or-webview",
-		},
-		{
-			name:     "runner imports GUI plugins terminal",
-			pkg:      modulePrefix + "/internal/runner",
-			dep:      mygoPrefix + "/plugins/terminal",
-			wantRule: "runner-no-ui-gui-terminal-or-webview",
-		},
-		{
-			name:     "runner imports D3D11 GPU backend",
-			pkg:      modulePrefix + "/internal/runner",
-			dep:      mygoPrefix + "/internal/gpu/d3d11",
-			wantRule: "runner-no-ui-gui-terminal-or-webview",
-		},
-		{
-			name:     "runner imports webview",
-			pkg:      modulePrefix + "/internal/runner",
-			dep:      "example.com/webview",
-			wantRule: "runner-no-ui-gui-terminal-or-webview",
-		},
-		{
 			name:     "neowarpd imports mygo ui",
 			pkg:      modulePrefix + "/cmd/neowarpd",
 			dep:      mygoPrefix + "/ui",
-			wantRule: "daemon-and-novt-runner-no-ui-terminal-vt-or-webview",
+			wantRule: "daemon-no-ui-terminal-vt-or-webview",
 		},
 		{
 			name:     "neowarpd imports plugins terminal",
 			pkg:      modulePrefix + "/cmd/neowarpd",
 			dep:      mygoPrefix + "/plugins/terminal",
-			wantRule: "daemon-and-novt-runner-no-ui-terminal-vt-or-webview",
+			wantRule: "daemon-no-ui-terminal-vt-or-webview",
 		},
 		{
-			name:     "neowarp-runner imports headless terminal core",
-			pkg:      modulePrefix + "/cmd/neowarp-runner",
-			dep:      mygoPrefix + "/plugins/terminal/core",
-			wantRule: "daemon-and-novt-runner-no-ui-terminal-vt-or-webview",
-		},
-		{
-			name:     "neowarp-runner imports libghostty-vt",
-			pkg:      modulePrefix + "/cmd/neowarp-runner",
+			name:     "neowarpd imports libghostty-vt",
+			pkg:      modulePrefix + "/cmd/neowarpd",
 			dep:      "example.com/libghostty-vt",
-			wantRule: "daemon-and-novt-runner-no-ui-terminal-vt-or-webview",
+			wantRule: "daemon-no-ui-terminal-vt-or-webview",
 		},
 		{
-			name:     "neowarp-runner imports webview",
-			pkg:      modulePrefix + "/cmd/neowarp-runner",
+			name:     "neowarpd imports webview",
+			pkg:      modulePrefix + "/cmd/neowarpd",
 			dep:      "example.com/webkit",
-			wantRule: "daemon-and-novt-runner-no-ui-terminal-vt-or-webview",
-		},
-		{
-			name:     "runner novt imports headless terminal core",
-			pkg:      modulePrefix + "/internal/runner/novt",
-			dep:      mygoPrefix + "/plugins/terminal/core",
-			wantRule: "daemon-and-novt-runner-no-ui-terminal-vt-or-webview",
-		},
-		{
-			name:     "runner novt imports libghostty-vt",
-			pkg:      modulePrefix + "/internal/runner/novt",
-			dep:      "example.com/libghostty-vt",
-			wantRule: "daemon-and-novt-runner-no-ui-terminal-vt-or-webview",
-		},
-		{
-			name:     "neowarp-pty-runner imports mygo ui",
-			pkg:      modulePrefix + "/cmd/neowarp-pty-runner",
-			dep:      mygoPrefix + "/ui",
-			wantRule: "pty-runner-headless-core-only",
-		},
-		{
-			name:     "neowarp-pty-runner imports GUI plugins terminal",
-			pkg:      modulePrefix + "/cmd/neowarp-pty-runner",
-			dep:      mygoPrefix + "/plugins/terminal",
-			wantRule: "pty-runner-headless-core-only",
-		},
-		{
-			name:     "neowarp-pty-runner imports Windows windowing",
-			pkg:      modulePrefix + "/cmd/neowarp-pty-runner",
-			dep:      mygoPrefix + "/internal/windows",
-			wantRule: "pty-runner-headless-core-only",
-		},
-		{
-			name:     "neowarp-pty-runner imports D3D11",
-			pkg:      modulePrefix + "/cmd/neowarp-pty-runner",
-			dep:      mygoPrefix + "/internal/gpu/d3d11",
-			wantRule: "pty-runner-headless-core-only",
-		},
-		{
-			name:     "neowarp-pty-runner imports GTK4 linux backend",
-			pkg:      modulePrefix + "/cmd/neowarp-pty-runner",
-			dep:      mygoPrefix + "/internal/linux",
-			wantRule: "pty-runner-headless-core-only",
-		},
-		{
-			name:     "neowarp-pty-runner imports AppKit darwin backend",
-			pkg:      modulePrefix + "/cmd/neowarp-pty-runner",
-			dep:      mygoPrefix + "/internal/darwin",
-			wantRule: "pty-runner-headless-core-only",
-		},
-		{
-			name:     "neowarp-pty-runner imports webview",
-			pkg:      modulePrefix + "/cmd/neowarp-pty-runner",
-			dep:      mygoPrefix + "/internal/webview2",
-			wantRule: "pty-runner-headless-core-only",
+			wantRule: "daemon-no-ui-terminal-vt-or-webview",
 		},
 		{
 			name:     "production neowarp imports internal webview2",
@@ -619,18 +490,6 @@ func TestEvaluateImportRulesNegativeDiscrimination(t *testing.T) {
 			dep:      modulePrefix + "/internal/domain",
 			wantRule: "ipc-no-domain",
 		},
-		{
-			name:     "runner imports scheduler",
-			pkg:      modulePrefix + "/internal/runner",
-			dep:      modulePrefix + "/internal/scheduler",
-			wantRule: "runner-no-scheduler",
-		},
-		{
-			name:     "runner subpackage imports scheduler broker",
-			pkg:      modulePrefix + "/internal/runner/journal",
-			dep:      modulePrefix + "/internal/scheduler/broker",
-			wantRule: "runner-no-scheduler",
-		},
 	}
 
 	for _, tc := range forbiddenCases {
@@ -649,21 +508,8 @@ func TestEvaluateImportRulesNegativeDiscrimination(t *testing.T) {
 		})
 	}
 
-	t.Run("permits headless terminal core in pty runner and runner", func(t *testing.T) {
+	t.Run("permits allowed module edges", func(t *testing.T) {
 		synthetic := []goListPackage{
-			{
-				ImportPath: modulePrefix + "/cmd/neowarp-pty-runner",
-				Deps: []string{
-					mygoPrefix + "/plugins/terminal/core",
-					mygoPrefix + "/plugins/terminal/internal/vt",
-					mygoPrefix + "/plugins/terminal/internal/pty",
-					mygoPrefix + "/plugins/terminal/internal/library",
-				},
-			},
-			{
-				ImportPath: modulePrefix + "/internal/runner",
-				Deps:       []string{mygoPrefix + "/plugins/terminal/core"},
-			},
 			{
 				ImportPath: modulePrefix + "/internal/desktop",
 				Deps: []string{
