@@ -28,7 +28,7 @@ interface Snap {
 
 interface State {
   wizardOpen: boolean;
-  templateApplied: boolean;
+  mode: "blank" | "template" | "import";
   prevSubmitted: number;
 }
 
@@ -42,7 +42,7 @@ export default test<Act, State, { uiHost: typeof uiHost }>({
   maxSteps: 14,
   bug: "corrupt_fold",
   hosts: { uiHost },
-  state: () => ({ wizardOpen: false, templateApplied: false, prevSubmitted: 0 }),
+  state: () => ({ wizardOpen: false, mode: "blank", prevSubmitted: 0 }),
   choices(w): Choice<Act>[] {
     const out: Choice<Act>[] = [
       choice<Act>({ op: "check_needs_you_fold", approvalCount: 0, itemCount: 8, expanded: false }, 2),
@@ -78,21 +78,27 @@ export default test<Act, State, { uiHost: typeof uiHost }>({
     switch (sent.action.op) {
       case "open_wizard":
         w.state.wizardOpen = true;
-        w.state.templateApplied = false;
+        w.state.mode = "blank";
         break;
       case "close_wizard":
         w.state.wizardOpen = false;
-        w.state.templateApplied = false;
+        w.state.mode = "blank";
         break;
       case "wizard_switch_mode":
-        w.state.templateApplied = sent.action.mode === "template";
+        w.state.mode = sent.action.mode;
         break;
       case "wizard_submit":
-        if (!w.state.templateApplied) {
+        if (w.state.mode === "blank") {
           assert(
             r.validationVisible && r.submittedCount === w.state.prevSubmitted,
             "blank-submit-blocked-by-validation",
             `expected validation error on empty name, got visible=${r.validationVisible} submitted=${r.submittedCount}`,
+          );
+        } else if (w.state.mode === "import") {
+          assert(
+            r.submittedCount === w.state.prevSubmitted,
+            "empty-import-submit-disabled",
+            `expected empty import submit blocked, got submitted=${r.submittedCount}`,
           );
         } else {
           assert(

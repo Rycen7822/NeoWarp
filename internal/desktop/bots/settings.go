@@ -17,54 +17,49 @@ type SettingsProps struct {
 	OnClose func()
 }
 
-// SettingsView renders the Bot Settings drill-in covering Agent/Model,
-// Permissions, CLI home overrides, allow_worker_approvals, Look-Around,
-// Memory Upkeep (Tidy-Up & Skill Learning), Soul, Memory + History/Undo,
-// Tools (MCP + OAuth), Skills (own + linked), and Pause/Delete.
+// SettingsView renders the Bot Settings drill-in covering Bot Name, Agent/Model/Effort,
+// Permissions, CLI home overrides, Autonomy & Upkeep, Soul, Memory + History/Undo,
+// Tools (MCP + OAuth), Skills, and Pause/Delete.
 func SettingsView(props SettingsProps) ui.Element {
 	t, mod := bindView(props.Tokens, props.Module)
 	p := t.Palette
 
 	initData := mod.State.Settings.Peek()
-	pendingDel := mod.State.PendingDeleteBotID.Peek()
-	confirmDelete := ui.NewSignal(pendingDel != "" && (pendingDel == initData.BotID || pendingDel == mod.State.SelectedBotID.Peek()))
-	if confirmDelete.Peek() {
-		mod.State.PendingDeleteBotID.Set("")
-	}
+	nameSig := ui.NewSignal(initData.Name)
 	modelSig := ui.NewSignal(initData.Model)
+	effortSig := ui.NewSignal(initData.Effort)
 	codexSig := ui.NewSignal(initData.CodexHome)
 	piSig := ui.NewSignal(initData.PiAgentDir)
+	claudeSig := ui.NewSignal(initData.ClaudeConfigDir)
 	gemSig := ui.NewSignal(initData.GeminiDir)
 	soulSig := ui.NewSignal(initData.SoulText)
 	lastSynced := initData
 	rollback := &settingsRollbackState{}
 
-	ui.Watch(mod.State.PendingDeleteBotID.Get, func(targetID, _ string) {
-		if targetID != "" && (targetID == mod.State.Settings.Peek().BotID || targetID == mod.State.SelectedBotID.Peek()) {
-			confirmDelete.Set(true)
-			mod.State.PendingDeleteBotID.Set("")
-		}
-	})
+	resetDrafts := func(data BotSettingsData) {
+		nameSig.Set(data.Name)
+		modelSig.Set(data.Model)
+		effortSig.Set(data.Effort)
+		codexSig.Set(data.CodexHome)
+		piSig.Set(data.PiAgentDir)
+		claudeSig.Set(data.ClaudeConfigDir)
+		gemSig.Set(data.GeminiDir)
+		soulSig.Set(data.SoulText)
+	}
 
 	ui.WatchFunc(mod.State.Settings.Get, func(data, _ BotSettingsData) {
 		rollback.onSettingsChanged(data)
 		if data.BotID != lastSynced.BotID {
-			modelSig.Set(data.Model)
-			codexSig.Set(data.CodexHome)
-			piSig.Set(data.PiAgentDir)
-			gemSig.Set(data.GeminiDir)
-			soulSig.Set(data.SoulText)
-			arm := mod.State.PendingDeleteBotID.Peek() != "" && mod.State.PendingDeleteBotID.Peek() == data.BotID
-			confirmDelete.Set(arm)
-			if arm {
-				mod.State.PendingDeleteBotID.Set("")
-			}
+			resetDrafts(data)
 			lastSynced = data
 			return
 		}
+		syncDraftField(nameSig, lastSynced.Name, data.Name)
 		syncDraftField(modelSig, lastSynced.Model, data.Model)
+		syncDraftField(effortSig, lastSynced.Effort, data.Effort)
 		syncDraftField(codexSig, lastSynced.CodexHome, data.CodexHome)
 		syncDraftField(piSig, lastSynced.PiAgentDir, data.PiAgentDir)
+		syncDraftField(claudeSig, lastSynced.ClaudeConfigDir, data.ClaudeConfigDir)
 		syncDraftField(gemSig, lastSynced.GeminiDir, data.GeminiDir)
 		syncDraftField(soulSig, lastSynced.SoulText, data.SoulText)
 		lastSynced = data
@@ -84,6 +79,9 @@ func SettingsView(props SettingsProps) ui.Element {
 	root.Children(func() {
 		ui.Dynamic(func() {
 			page := mod.State.SettingsPage.Get()
+			data := mod.State.Settings.Get()
+			selectedID := mod.State.SelectedBotID.Get()
+			loading := mod.State.SettingsLoading.Get() || (selectedID != "" && data.BotID != "" && data.BotID != selectedID)
 
 			botsPanelHeader(t, func() {
 				if page != "root" {
@@ -96,11 +94,11 @@ func SettingsView(props SettingsProps) ui.Element {
 						Variant:  kit.ButtonGhost,
 						Compact:  true,
 						OnClick: func() {
-							confirmDelete.Set(false)
+							resetDrafts(mod.State.Settings.Peek())
 							mod.State.SettingsPage.Set("root")
 						},
 					})
-				} else if props.OnClose != nil {
+				} else {
 					kit.Button(kit.ButtonProps{
 						Tokens:   t,
 						Text:     t.T(i18n.KeyCommonBack),
@@ -110,73 +108,68 @@ func SettingsView(props SettingsProps) ui.Element {
 						Variant:  kit.ButtonGhost,
 						Compact:  true,
 						OnClick: func() {
-							confirmDelete.Set(false)
-							mod.State.SettingsOpen.Set(false)
-						},
-					})
-				} else {
-					kit.Button(kit.ButtonProps{
-						Tokens:  t,
-						Text:    t.T(i18n.KeyCommonDone),
-						Label:   "Back from bot settings",
-						Variant: kit.ButtonGhost,
-						Compact: true,
-						OnClick: func() {
-							confirmDelete.Set(false)
+							resetDrafts(mod.State.Settings.Peek())
 							mod.State.SettingsOpen.Set(false)
 						},
 					})
 				}
-				ui.Text(func() string {
-					if page != "root" {
-						return settingsPageTitle(t, page)
-					}
-					if name := mod.State.Settings.Get().Name; name != "" {
-						return t.Tf(i18n.KeyBotsSSettings, name)
-					}
-					return t.T(i18n.KeyBotsBotSettings)
-				}).Style(
+				title := settingsPageTitle(t, page)
+				if page == "root" && strings.TrimSpace(data.Name) != "" && !loading {
+					title = t.Tf(i18n.KeyBotsSSettings, data.Name)
+				}
+				ui.Text(title).Style(
 					kit.ApplyUIFont(t.UIFont),
 					s.FontWeight(s.Semibold),
 					s.TextColor(kit.Color(p.TextMain)),
+					s.SingleLine(true),
 					s.Grow(1),
 					s.MinWidth(0),
-					s.SingleLine(true),
 				)
-				renderPanelCloseButton(t, props.OnClose)
+				if props.OnClose != nil {
+					renderPanelCloseButton(t, func() {
+						resetDrafts(mod.State.Settings.Peek())
+						mod.State.SettingsOpen.Set(false)
+						mod.State.SettingsPage.Set("root")
+						props.OnClose()
+					})
+				}
 			})
 
-			body := ui.Column().Style(
+			ui.Column().Style(
 				s.Width(s.Fill),
 				s.Grow(1),
 				s.MinHeight(0),
-				s.Padding(20, 22),
-				s.Gap(16),
+				s.Padding(18, 20),
+				s.Gap(14),
 				s.Overflow(s.Scroll),
-				kit.ContentFadeMotion(),
-			)
-			body.Children(func() {
-				ui.Dynamic(func() {
-					data := mod.State.Settings.Get()
-					switch page {
-					case "agent":
-						renderSettingsAgentPage(t, mod, rollback, data, modelSig)
-					case "permissions":
-						renderSettingsPermissionsPage(t, mod, rollback, data)
-					case "cli-homes":
-						renderSettingsCLIHomesPage(t, mod, rollback, codexSig, piSig, gemSig)
-					case "soul":
-						renderSettingsSoulPage(t, mod, rollback, soulSig)
-					case "memory":
-						renderSettingsMemoryPage(t, mod, data)
-					case "tools":
-						renderSettingsToolsPage(t, mod, data)
-					case "skills":
-						renderSettingsSkillsPage(t, data)
-					default:
-						renderSettingsRootPage(t, mod, rollback, data, confirmDelete)
-					}
-				})
+			).Children(func() {
+				renderBotNoticeBanner(t, mod)
+				if loading {
+					ui.Text(t.T(i18n.KeyCommonLoading)).Style(
+						kit.ApplyUIFont(t.UIFont),
+						s.FontSize(kit.CompactFontSize(t.UIFont)),
+						s.TextColor(kit.Color(p.TextSub)),
+					)
+					return
+				}
+				switch page {
+				case "agent":
+					renderSettingsAgentPage(t, mod, rollback, data, modelSig, effortSig)
+				case "permissions":
+					renderSettingsPermissionsPage(t, mod, rollback, data)
+				case "cli-homes":
+					renderSettingsCLIHomesPage(t, mod, rollback, data, codexSig, piSig, claudeSig, gemSig)
+				case "soul":
+					renderSettingsSoulPage(t, mod, rollback, data, soulSig)
+				case "memory":
+					renderSettingsMemoryPage(t, mod, data)
+				case "tools":
+					renderSettingsToolsPage(t, mod, data)
+				case "skills":
+					renderSettingsSkillsPage(t, data)
+				default:
+					renderSettingsRootPage(t, mod, rollback, data, nameSig)
+				}
 			})
 		})
 	})
@@ -184,19 +177,18 @@ func SettingsView(props SettingsProps) ui.Element {
 	return root
 }
 
-func syncDraftField(sig *ui.Signal[string], prev, cur string) {
-	if sig.Peek() == prev && cur != prev {
-		sig.Set(cur)
+func syncDraftField(sig *ui.Signal[string], prevSynced, nextSynced string) {
+	if sig.Peek() == prevSynced {
+		sig.Set(nextSynced)
 	}
 }
 
 type settingsRollbackState struct {
-	active            bool
-	expectingOwnFlush bool
-	botID             string
-	kind              string
-	prev              BotSettingsData
-	next              BotSettingsData
+	pending       bool
+	kind          string
+	prev          BotSettingsData
+	expected      BotSettingsData
+	expectedSaved bool
 }
 
 func (r *settingsRollbackState) apply(
@@ -208,78 +200,72 @@ func (r *settingsRollbackState) apply(
 	prev := mod.State.Settings.Peek()
 	next := prev
 	mutate(&next)
-	r.active = true
-	r.expectingOwnFlush = true
-	r.botID = prev.BotID
+	r.pending = true
 	r.kind = kind
 	r.prev = prev
-	r.next = next
-	if isSettingsFailureNotice(kind, mod.State.Notice.Peek()) {
-		mod.State.Notice.Set("")
-	}
+	r.expected = next
+	r.expectedSaved = true
+	mod.State.Notice.Set("")
 	mod.State.Settings.Set(next)
-	if dispatch != nil {
-		dispatch(next)
+	dispatch(next)
+	if notice := mod.State.Notice.Peek(); notice != "" {
+		r.maybeRollback(mod, notice)
 	}
-	r.maybeRollback(mod, mod.State.Notice.Peek())
 }
 
-func (r *settingsRollbackState) onSettingsChanged(data BotSettingsData) {
-	if !r.active {
+func (r *settingsRollbackState) onSettingsChanged(cur BotSettingsData) {
+	if !r.pending {
 		return
 	}
-	if r.expectingOwnFlush && sameEditableSettings(data, r.next) {
-		r.expectingOwnFlush = false
+	if r.expectedSaved {
+		r.expectedSaved = false
 		return
 	}
-	r.active = false
-	r.expectingOwnFlush = false
+	if cur.BotID != r.prev.BotID || botSettingsScalarEqual(cur, r.expected) {
+		r.pending = false
+	}
 }
 
 func (r *settingsRollbackState) maybeRollback(mod *Module, notice string) {
-	if !r.active || !isSettingsFailureNotice(r.kind, notice) {
+	if !r.pending || !isSettingsFailureNotice(r.kind, notice) {
 		return
 	}
-	cur := mod.State.Settings.Peek()
-	r.active = false
-	r.expectingOwnFlush = false
-	if cur.BotID != r.botID {
-		return
+	prev := r.prev
+	r.pending = false
+	if mod.State.Settings.Peek().BotID == prev.BotID {
+		mod.State.Settings.Set(prev)
 	}
-	mod.State.Settings.Set(r.prev)
 }
 
 func isSettingsFailureNotice(kind, notice string) bool {
-	n := strings.TrimSpace(notice)
-	var key i18n.Key
-	switch kind {
-	case "pause":
-		key = i18n.KeyShellPauseToggleFailed
-	case "save":
-		key = i18n.KeyShellSaveFailed
-	default:
+	if notice == "" {
 		return false
 	}
+	key := i18n.KeyShellSaveFailed
+	if kind == "pause" {
+		key = i18n.KeyShellPauseToggleFailed
+	}
 	for _, loc := range i18n.SupportedLocales() {
-		if pfx := strings.TrimSpace(i18n.T(loc, key)); pfx != "" && strings.HasPrefix(n, pfx) {
+		if pfx := i18n.T(loc, key); pfx != "" && strings.HasPrefix(notice, pfx) {
 			return true
 		}
 	}
 	return false
 }
 
-func sameEditableSettings(a, b BotSettingsData) bool {
+func botSettingsScalarEqual(a, b BotSettingsData) bool {
 	return a.BotID == b.BotID &&
 		a.Name == b.Name &&
 		a.Agent == b.Agent &&
 		a.Model == b.Model &&
+		a.Effort == b.Effort &&
 		a.PermissionMode == b.PermissionMode &&
 		a.CodexHome == b.CodexHome &&
 		a.PiAgentDir == b.PiAgentDir &&
+		a.ClaudeConfigDir == b.ClaudeConfigDir &&
 		a.GeminiDir == b.GeminiDir &&
 		a.AllowWorkerApprovals == b.AllowWorkerApprovals &&
 		a.LookAroundEnabled == b.LookAroundEnabled &&
-		a.LookAroundSchedule == b.LookAroundSchedule &&
 		a.TidyUpEnabled == b.TidyUpEnabled &&
 		a.SkillLearningEnabled == b.SkillLearningEnabled &&
 		a.SoulText == b.SoulText &&
@@ -292,10 +278,8 @@ func updateBotSettings(mod *Module, rollback *settingsRollbackState, mutate func
 	})
 }
 
-type (
-	botToggleTrackMatch string
-	botToggleThumbMatch string
-)
+func botToggleTrackMatch(label string) string { return "bots-toggle-track:" + label }
+func botToggleThumbMatch(label string) string { return "bots-toggle-thumb:" + label }
 
 func settingsToggleRow(
 	t kit.Tokens,
@@ -327,21 +311,23 @@ func settingsToggleRow(
 	if grouped {
 		padV, padH = 9, 10
 	}
-	rowAttrs := []s.Attr{
-		s.Width(s.Fill),
-		s.Align(s.Center),
-		s.Gap(12),
-		s.Padding(padV, padH),
-		s.Radius(kit.RadiusSM),
-		s.Background(s.Transparent),
-		s.BorderWidth(0),
-		s.Cursor(s.CursorPointer),
-		s.Hover(s.Background(kit.Color(p.TextMain).Alpha(0.05))),
-		s.Pressed(s.Scale(0.985)),
-		kit.ButtonPressMotion(),
-		kit.FocusRingShadow(t),
-	}
-	row := ui.Row().Role(ui.RoleToggleButton).Label(a11yLabel).Focusable().Style(rowAttrs...)
+	row := ui.Row().
+		Role(ui.RoleToggleButton).
+		Label(a11yLabel).
+		Checked(initial).
+		Focusable().
+		Style(
+			s.Width(s.Fill),
+			s.Align(s.Center),
+			s.Gap(12),
+			s.Padding(padV, padH),
+			s.Radius(kit.RadiusSM),
+			s.Background(s.Transparent),
+			s.BorderWidth(0),
+			s.Cursor(s.CursorPointer),
+			s.Hover(s.Background(kit.Color(p.TextMain).Alpha(0.05))),
+			kit.FocusRingShadow(t),
+		)
 	row.OnClick(func() {
 		nextVal := !initial
 		updateBotSettings(mod, rollback, func(next *BotSettingsData) {
@@ -411,7 +397,7 @@ func renderSettingsRootPage(
 	mod *Module,
 	rollback *settingsRollbackState,
 	data BotSettingsData,
-	confirmDelete *ui.Signal[bool],
+	nameSig *ui.Signal[string],
 ) {
 	p := t.Palette
 	sep := float32(t.Ruler.PanelSeparatorWidth)
@@ -427,10 +413,48 @@ func renderSettingsRootPage(
 		permSummary += t.T(i18n.KeyBotsWorkerApprovalsOn)
 	}
 
-	ui.Column().Style(s.Width(s.Fill), s.Gap(18)).Children(func() {
+	saveName := func() {
+		clean := strings.TrimSpace(nameSig.Peek())
+		if clean == "" || clean == data.Name {
+			return
+		}
+		nameSig.Set(clean)
+		updateBotSettings(mod, rollback, func(next *BotSettingsData) {
+			next.Name = clean
+		})
+	}
+
+	ui.Column().Style(s.Width(s.Fill), s.Gap(16)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
+			kit.FieldLabel(t, t.T(i18n.KeyBotsBotName))
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+				in := ui.TextInput(nameSig).OnTextKey(func(k ui.TextKey) bool {
+					if k.Key == ui.KeyEnter && k.Mods == 0 {
+						saveName()
+						return true
+					}
+					return false
+				})
+				in.Label("Bot name input").Style(append(kit.InputAttrs(t), s.Grow(1), s.MinWidth(0))...)
+				ui.Dynamic(func() {
+					dirty := strings.TrimSpace(nameSig.Get()) != "" && strings.TrimSpace(nameSig.Get()) != data.Name
+					kit.Button(kit.ButtonProps{
+						Tokens:   t,
+						Text:     t.T(i18n.KeyCommonSave),
+						Label:    "Save bot name",
+						Variant:  kit.ButtonSecondary,
+						Compact:  true,
+						Disabled: !dirty,
+						OnClick:  saveName,
+					})
+				})
+			})
+		})
+
 		settingsGroupCard(t, t.T(i18n.KeyBotsModelAccess), func() {
 			settingsRow(t, "Agent & Model", t.T(i18n.KeyBotsAgentModel), agentSummary, false, func() {
 				mod.State.SettingsPage.Set("agent")
+				mod.actions().RequestBotModels(data.Agent)
 			})
 			settingsRow(t, "Permissions & Worker Approvals", t.T(i18n.KeyBotsPermissionsWorkerApprovals), permSummary, false, func() {
 				mod.State.SettingsPage.Set("permissions")
@@ -441,13 +465,6 @@ func renderSettingsRootPage(
 		})
 
 		settingsGroupCard(t, t.T(i18n.KeyBotsAutonomyUpkeep), func() {
-			settingsToggleRow(
-				t, mod, rollback, data.AllowWorkerApprovals, true, true,
-				"Allow worker approvals (L1/L2 single-use only)",
-				t.T(i18n.KeyBotsAllowWorkerApprovals),
-				t.T(i18n.KeyBotsPermitSingleUseApprovalPrompts),
-				func(d *BotSettingsData, v bool) { d.AllowWorkerApprovals = v },
-			)
 			settingsToggleRow(
 				t, mod, rollback, data.LookAroundEnabled, true, true,
 				"Look-Around (read-only periodic scan)",
@@ -501,7 +518,7 @@ func renderSettingsRootPage(
 			s.Width(s.Fill),
 			s.Align(s.Center),
 			s.Gap(8),
-			s.Padding(16, 0, 4, 0),
+			s.Padding(14, 0, 4, 0),
 			s.BorderWidth(sep, 0, 0, 0),
 			s.BorderColor(kit.Color(p.Outline)),
 		).Children(func() {
@@ -517,17 +534,10 @@ func renderSettingsRootPage(
 				})
 			})
 			ui.Spacer()
-			ui.Show(confirmDelete, func() {
-				actionButton(t, t.T(i18n.KeyBotsConfirmDelete), "Confirm delete bot", chipDanger, func() {
-					confirmDelete.Set(false)
-					mod.actions().DeleteBot(data.BotID)
-				})
-				actionButton(t, t.T(i18n.KeyCommonCancel), "Cancel delete bot", chipNeutral, func() {
-					confirmDelete.Set(false)
-				})
-			}, func() {
-				actionButton(t, t.T(i18n.KeyBotsDeleteBot), "Delete bot", chipDanger, func() {
-					confirmDelete.Set(true)
+			actionButton(t, t.T(i18n.KeyBotsDeleteBot), "Delete bot", chipDanger, func() {
+				mod.State.DeleteBotModal.Set(&DeleteBotModalState{
+					BotID:   data.BotID,
+					BotName: data.Name,
 				})
 			})
 		})
@@ -539,9 +549,19 @@ func renderSettingsAgentPage(
 	mod *Module,
 	rollback *settingsRollbackState,
 	data BotSettingsData,
-	modelSig *ui.Signal[string],
+	modelSig, effortSig *ui.Signal[string],
 ) {
 	p := t.Palette
+	saveModel := func() {
+		nextModel := strings.TrimSpace(modelSig.Peek())
+		nextEffort := strings.TrimSpace(effortSig.Peek())
+		modelSig.Set(nextModel)
+		effortSig.Set(nextEffort)
+		updateBotSettings(mod, rollback, func(next *BotSettingsData) {
+			next.Model = nextModel
+			next.Effort = nextEffort
+		})
+	}
 
 	ui.Column().Style(s.Width(s.Fill), s.Gap(14)).Children(func() {
 		ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
@@ -561,18 +581,35 @@ func renderSettingsAgentPage(
 				Selected: data.Agent,
 				Options:  opts,
 				OnSelect: func(choice string) {
+					if choice == data.Agent {
+						return
+					}
+					modelSig.Set("")
+					effortSig.Set("")
 					updateBotSettings(mod, rollback, func(next *BotSettingsData) {
 						next.Agent = choice
+						next.Model = ""
+						next.Effort = ""
 					})
+					mod.actions().RequestBotModels(choice)
 				},
 			})
 		})
 
+		ui.Dynamic(func() {
+			renderBotModelEffortFields(t, mod, data.Agent, modelSig, effortSig)
+		})
+
 		ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
 			kit.FieldLabel(t, t.T(i18n.KeyBotsModelOverride))
-			ui.TextInput(modelSig).Placeholder(t.T(i18n.KeyBotsLeaveBlankForCliDefault)).Label("Bot model").Style(
-				kit.InputAttrs(t, s.Background(kit.Color(p.Surface1)))...,
-			)
+			in := ui.TextInput(modelSig).Placeholder(t.T(i18n.KeyBotsLeaveBlankForCliDefault)).OnTextKey(func(k ui.TextKey) bool {
+				if k.Key == ui.KeyEnter && k.Mods == 0 {
+					saveModel()
+					return true
+				}
+				return false
+			})
+			in.Label("Bot model").Style(kit.InputAttrs(t)...)
 			ui.Text(t.T(i18n.KeyBotsLeaveBlankToUseThe)).Style(
 				kit.ApplyUIFont(t.UIFont),
 				s.FontSize(max(kit.CompactFontSize(t.UIFont)-1, kit.MicroFontMinSize)),
@@ -580,11 +617,26 @@ func renderSettingsAgentPage(
 			)
 		})
 
-		ui.Row().Style(s.Width(s.Fill), s.Justify(s.End)).Children(func() {
-			actionButton(t, t.T(i18n.KeyBotsSaveModel), "Save bot model", chipPrimary, func() {
-				updateBotSettings(mod, rollback, func(next *BotSettingsData) {
-					next.Model = strings.TrimSpace(modelSig.Peek())
-					modelSig.Set(next.Model)
+		ui.Dynamic(func() {
+			dirty := strings.TrimSpace(modelSig.Get()) != data.Model || strings.TrimSpace(effortSig.Get()) != data.Effort
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+				if dirty {
+					kit.Badge(kit.BadgeProps{Tokens: t, Text: t.T(i18n.KeyBotsUnsavedChanges), Tone: kit.BadgeWarning})
+				}
+				ui.Spacer()
+				if dirty {
+					actionChip(t, t.T(i18n.KeyBotsDiscardChanges), "Discard model edits", chipNeutral, func() {
+						modelSig.Set(data.Model)
+						effortSig.Set(data.Effort)
+					})
+				}
+				kit.Button(kit.ButtonProps{
+					Tokens:   t,
+					Text:     t.T(i18n.KeyBotsSaveModel),
+					Label:    "Save bot model",
+					Variant:  kit.ButtonPrimary,
+					Disabled: !dirty,
+					OnClick:  saveModel,
 				})
 			})
 		})
@@ -593,25 +645,80 @@ func renderSettingsAgentPage(
 
 func renderSettingsPermissionsPage(t kit.Tokens, mod *Module, rollback *settingsRollbackState, data BotSettingsData) {
 	p := t.Palette
+	modes := []struct {
+		id   string
+		desc i18n.Key
+	}{
+		{"ask", i18n.KeyBotsPermAskDesc},
+		{"accept-edits", i18n.KeyBotsPermAcceptEditsDesc},
+		{"auto", i18n.KeyBotsPermAutoDesc},
+		{"full-access", i18n.KeyBotsPermFullAccessDesc},
+		{"own", i18n.KeyBotsPermOwnDesc},
+	}
 
 	ui.Column().Style(s.Width(s.Fill), s.Gap(14)).Children(func() {
-		ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
-			kit.FieldLabel(t, t.T(i18n.KeyBotsExecutionPermissionMode))
-			permOpts := make([]kit.SegmentedOption, 0, 5)
-			for _, m := range []string{"ask", "accept-edits", "auto", "full-access", "own"} {
-				permOpts = append(permOpts, kit.SegmentedOption{ID: m, Label: botPermDisplayName(t, m), A11y: "Permission " + m})
-			}
-			kit.SegmentedControl(kit.SegmentedProps{
-				Tokens:   t,
-				Label:    "Bot permission mode",
-				Selected: data.PermissionMode,
-				Options:  permOpts,
-				OnSelect: func(m string) {
+		settingsGroupCard(t, t.T(i18n.KeyBotsExecutionPermissionMode), func() {
+			for idx, m := range modes {
+				modeID := m.id
+				selected := strings.EqualFold(data.PermissionMode, modeID)
+				row := ui.Row().
+					Role(ui.RoleToggleButton).
+					Label("Permission "+modeID).
+					Checked(selected).
+					Focusable().
+					Style(
+						s.Width(s.Fill),
+						s.Align(s.Center),
+						s.Gap(10),
+						s.Padding(9, 10),
+						s.Radius(kit.RadiusSM),
+						s.Background(s.Transparent),
+						s.BorderWidth(0),
+						s.Cursor(s.CursorPointer),
+						s.Hover(s.Background(kit.Color(p.TextMain).Alpha(0.05))),
+						kit.FocusRingShadow(t),
+					)
+				row.OnClick(func() {
 					updateBotSettings(mod, rollback, func(next *BotSettingsData) {
-						next.PermissionMode = m
+						next.PermissionMode = modeID
 					})
-				},
-			})
+				})
+				row.Children(func() {
+					ringBorder := kit.Color(p.TextSub)
+					if selected {
+						ringBorder = kit.AccentFill(p)
+					}
+					ui.Box().Style(
+						s.Size(16),
+						s.Radius(8),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.BorderWidth(1.5),
+						s.BorderColor(ringBorder),
+						s.NoShrink(true),
+					).Children(func() {
+						if selected {
+							ui.Box().Style(s.Size(8), s.Radius(4), s.Background(kit.AccentFill(p)))
+						}
+					})
+					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+						ui.Text(botPermDisplayName(t, modeID)).Style(
+							kit.ApplyUIFont(t.UIFont),
+							s.FontSize(kit.CompactFontSize(t.UIFont)),
+							s.FontWeight(s.Medium),
+							s.TextColor(kit.Color(p.TextMain)),
+						)
+						ui.Text(t.T(m.desc)).Style(
+							kit.ApplyUIFont(t.UIFont),
+							s.FontSize(max(kit.CompactFontSize(t.UIFont)-1, kit.MicroFontMinSize)),
+							s.TextColor(kit.Color(p.TextSub)),
+						)
+					})
+				})
+				if idx+1 < len(modes) {
+					botsRowDivider(t)
+				}
+			}
 		})
 
 		ui.Column().Style(botsCardAttrs(t, s.Padding(2), s.Overflow(s.Clip))...).Children(func() {
@@ -658,16 +765,42 @@ func renderSettingsCLIHomesPage(
 	t kit.Tokens,
 	mod *Module,
 	rollback *settingsRollbackState,
-	codexSig, piSig, gemSig *ui.Signal[string],
+	data BotSettingsData,
+	codexSig, piSig, claudeSig, gemSig *ui.Signal[string],
 ) {
 	p := t.Palette
-
+	saveOverrides := func() {
+		updateBotSettings(mod, rollback, func(next *BotSettingsData) {
+			next.CodexHome = strings.TrimSpace(codexSig.Peek())
+			next.PiAgentDir = strings.TrimSpace(piSig.Peek())
+			next.ClaudeConfigDir = strings.TrimSpace(claudeSig.Peek())
+			next.GeminiDir = strings.TrimSpace(gemSig.Peek())
+			codexSig.Set(next.CodexHome)
+			piSig.Set(next.PiAgentDir)
+			claudeSig.Set(next.ClaudeConfigDir)
+			gemSig.Set(next.GeminiDir)
+		})
+	}
 	field := func(lbl, access, ph string, sig *ui.Signal[string]) {
 		ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
 			kit.FieldLabel(t, lbl)
-			ui.TextInput(sig).Placeholder(ph).Label(access).Style(
-				kit.InputAttrs(t, kit.ApplyTerminalFont(t.TerminalFont), s.Background(kit.Color(p.Surface1)))...,
-			)
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+				in := ui.TextInput(sig).Placeholder(ph).OnTextKey(func(k ui.TextKey) bool {
+					if k.Key == ui.KeyEnter && k.Mods == 0 {
+						saveOverrides()
+						return true
+					}
+					return false
+				})
+				in.Label(access).Style(append(kit.InputAttrs(t, kit.ApplyTerminalFont(t.TerminalFont)), s.Grow(1), s.MinWidth(0))...)
+				actionChip(t, t.T(i18n.KeyBotsBrowseFolder), "Browse "+access, chipNeutral, func() {
+					mod.actions().BrowseFolder(lbl, func(picked string) {
+						if strings.TrimSpace(picked) != "" {
+							sig.Set(strings.TrimSpace(picked))
+						}
+					})
+				})
+			})
 		})
 	}
 
@@ -679,25 +812,40 @@ func renderSettingsCLIHomesPage(
 		)
 		field("Codex (CODEX_HOME)", "Codex home override", t.T(i18n.KeyBotsDefaultCliHome), codexSig)
 		field("Pi (PI_CODING_AGENT_DIR)", "Pi agent dir override", t.T(i18n.KeyBotsDefaultPiDir), piSig)
+		field("Claude (CLAUDE_CONFIG_DIR)", "Claude config dir override", t.T(i18n.KeyBotsDefaultClaudeDir), claudeSig)
 		field("Antigravity (--gemini-dir)", "Gemini dir override", t.T(i18n.KeyBotsDefaultAntigravityDir), gemSig)
-		ui.Row().Style(s.Width(s.Fill), s.Justify(s.End)).Children(func() {
-			actionButton(t, t.T(i18n.KeyBotsSaveOverrides), "Save CLI home overrides", chipPrimary, func() {
-				updateBotSettings(mod, rollback, func(next *BotSettingsData) {
-					next.CodexHome = strings.TrimSpace(codexSig.Peek())
-					next.PiAgentDir = strings.TrimSpace(piSig.Peek())
-					next.GeminiDir = strings.TrimSpace(gemSig.Peek())
-					codexSig.Set(next.CodexHome)
-					piSig.Set(next.PiAgentDir)
-					gemSig.Set(next.GeminiDir)
+
+		ui.Dynamic(func() {
+			dirty := strings.TrimSpace(codexSig.Get()) != data.CodexHome ||
+				strings.TrimSpace(piSig.Get()) != data.PiAgentDir ||
+				strings.TrimSpace(claudeSig.Get()) != data.ClaudeConfigDir ||
+				strings.TrimSpace(gemSig.Get()) != data.GeminiDir
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+				if dirty {
+					kit.Badge(kit.BadgeProps{Tokens: t, Text: t.T(i18n.KeyBotsUnsavedChanges), Tone: kit.BadgeWarning})
+				}
+				ui.Spacer()
+				kit.Button(kit.ButtonProps{
+					Tokens:   t,
+					Text:     t.T(i18n.KeyBotsSaveOverrides),
+					Label:    "Save CLI home overrides",
+					Variant:  kit.ButtonPrimary,
+					Disabled: !dirty,
+					OnClick:  saveOverrides,
 				})
 			})
 		})
 	})
 }
 
-func renderSettingsSoulPage(t kit.Tokens, mod *Module, rollback *settingsRollbackState, soulSig *ui.Signal[string]) {
+func renderSettingsSoulPage(
+	t kit.Tokens,
+	mod *Module,
+	rollback *settingsRollbackState,
+	data BotSettingsData,
+	soulSig *ui.Signal[string],
+) {
 	p := t.Palette
-
 	ui.Column().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
 		ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
 			kit.FieldLabel(t, t.T(i18n.KeyBotsSoulMdQuickEdit))
@@ -707,13 +855,32 @@ func renderSettingsSoulPage(t kit.Tokens, mod *Module, rollback *settingsRollbac
 				s.TextColor(kit.Color(p.TextSub)),
 			)
 			ui.TextArea(soulSig).Lines(6, 14).Label("Soul editor").Style(
-				botsInputAttrs(t, kit.ApplyTerminalFont(t.TerminalFont), kit.Color(p.Surface1), 7)...,
+				kit.InputAttrs(t, kit.ApplyTerminalFont(t.TerminalFont), s.Padding(7, 10))...,
 			)
 		})
-		ui.Row().Style(s.Width(s.Fill), s.Justify(s.End)).Children(func() {
-			actionButton(t, t.T(i18n.KeyBotsSaveSoul), "Save soul text", chipPrimary, func() {
-				updateBotSettings(mod, rollback, func(next *BotSettingsData) {
-					next.SoulText = soulSig.Peek()
+		ui.Dynamic(func() {
+			dirty := soulSig.Get() != data.SoulText
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+				if dirty {
+					kit.Badge(kit.BadgeProps{Tokens: t, Text: t.T(i18n.KeyBotsUnsavedChanges), Tone: kit.BadgeWarning})
+				}
+				ui.Spacer()
+				if dirty {
+					actionChip(t, t.T(i18n.KeyBotsDiscardChanges), "Discard soul edits", chipNeutral, func() {
+						soulSig.Set(data.SoulText)
+					})
+				}
+				kit.Button(kit.ButtonProps{
+					Tokens:   t,
+					Text:     t.T(i18n.KeyBotsSaveSoul),
+					Label:    "Save soul text",
+					Variant:  kit.ButtonPrimary,
+					Disabled: !dirty,
+					OnClick: func() {
+						updateBotSettings(mod, rollback, func(next *BotSettingsData) {
+							next.SoulText = soulSig.Peek()
+						})
+					},
 				})
 			})
 		})
@@ -724,7 +891,7 @@ func renderSettingsMemoryPage(t kit.Tokens, mod *Module, data BotSettingsData) {
 	p := t.Palette
 	sep := float32(t.Ruler.PanelSeparatorWidth)
 
-	ui.Column().Style(s.Width(s.Fill), s.Gap(18)).Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.Gap(16)).Children(func() {
 		ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
 			kit.MicroLabel(t, "MEMORY.md")
 			ui.Box().Style(
@@ -814,60 +981,101 @@ func renderSettingsMemoryPage(t kit.Tokens, mod *Module, data BotSettingsData) {
 
 func renderSettingsToolsPage(t kit.Tokens, mod *Module, data BotSettingsData) {
 	p := t.Palette
-	ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+			kit.MicroLabel(t, t.T(i18n.KeyBotsConnectedTools))
+			ui.Spacer()
+			kit.Button(kit.ButtonProps{
+				Tokens:   t,
+				Text:     t.T(i18n.KeyBotsAddTool),
+				Label:    "Add MCP tool",
+				Icon:     icons.Plus,
+				IconSize: 13,
+				Variant:  kit.ButtonSecondary,
+				Compact:  true,
+				OnClick: func() {
+					mod.State.ToolModal.Set(&ToolModalState{BotID: data.BotID})
+				},
+			})
+		})
 		if len(data.Tools) == 0 {
 			kit.EmptyState(kit.EmptyStateProps{
 				Tokens:      t,
 				Icon:        icons.Settings,
 				Title:       t.T(i18n.KeyBotsNoToolsConnected),
 				Description: t.T(i18n.KeyBotsNoMcpToolsConfiguredFor),
+				ActionText:  t.T(i18n.KeyBotsAddTool),
+				ActionLabel: "Add first MCP tool",
+				ActionIcon:  icons.Plus,
 				Centered:    true,
+				OnAction: func() {
+					mod.State.ToolModal.Set(&ToolModalState{BotID: data.BotID})
+				},
 			})
 			return
 		}
-		kit.MicroLabel(t, t.T(i18n.KeyBotsConnectedTools))
 		ui.Column().Style(botsCardAttrs(t, s.Padding(2), s.Overflow(s.Clip))...).Children(func() {
 			for idx, tl := range data.Tools {
 				tool := tl
-				ui.Row().Style(
+				endpoint := tool.URL
+				if endpoint == "" && tool.Command != "" {
+					endpoint = strings.TrimSpace(tool.Command + " " + strings.Join(tool.Args, " "))
+				}
+				ui.Column().Style(
 					s.Width(s.Fill),
-					s.Align(s.Center),
-					s.Gap(8),
-					s.Padding(8, 10),
+					s.Gap(6),
+					s.Padding(9, 10),
 					s.Radius(kit.RadiusSM),
 					s.Background(s.Transparent),
 				).Children(func() {
-					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
 						ui.Text(tool.Name).Style(
 							kit.ApplyUIFont(t.UIFont),
 							s.FontSize(kit.CompactFontSize(t.UIFont)),
 							s.FontWeight(s.Medium),
 							s.TextColor(kit.Color(p.TextMain)),
-						)
-						ui.Text(tool.URL).Style(
-							kit.MonoMicroAttrs(t, tool.URL),
-							s.TextColor(kit.Color(p.TextSub)),
 							s.SingleLine(true),
+							s.Grow(1),
+							s.MinWidth(0),
 						)
-					})
-					tone := kit.BadgeMuted
-					lbl := tool.StatusLabel
-					if tool.Connected {
-						tone = kit.BadgeSuccess
-						if lbl == "" {
-							lbl = t.T(i18n.KeyBotsConnected)
+						tone := kit.BadgeMuted
+						lbl := tool.StatusLabel
+						if tool.Connected {
+							tone = kit.BadgeSuccess
+							if lbl == "" {
+								lbl = t.T(i18n.KeyBotsConnected)
+							}
+						} else if lbl == "" {
+							lbl = t.T(i18n.KeyBotsDisconnected)
 						}
-					} else if lbl == "" {
-						lbl = t.T(i18n.KeyBotsDisconnected)
-					}
-					kit.Badge(kit.BadgeProps{Tokens: t, Text: lbl, Tone: tone})
-					if strings.EqualFold(tool.AuthKind, "oauth") {
-						actionButton(t, t.T(i18n.KeyBotsConnect), "Connect OAuth "+tool.ID, chipPrimary, func() {
-							mod.actions().ConnectToolOAuth(data.BotID, tool.ID)
+						kit.Badge(kit.BadgeProps{Tokens: t, Text: lbl, Tone: tone})
+					})
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+						if endpoint != "" {
+							ui.Text(endpoint).Style(
+								kit.MonoMicroAttrs(t, endpoint),
+								s.TextColor(kit.Color(p.TextSub)),
+								s.SingleLine(true),
+								s.Grow(1),
+								s.MinWidth(0),
+							)
+						} else {
+							ui.Spacer()
+						}
+						if strings.EqualFold(tool.AuthKind, "oauth") {
+							if !tool.Connected {
+								actionChip(t, t.T(i18n.KeyBotsConnect), "Connect OAuth "+tool.ID, chipPrimary, func() {
+									mod.actions().ConnectToolOAuth(data.BotID, tool.ID)
+								})
+							} else {
+								actionChip(t, t.T(i18n.KeyBotsReconnect), "Reconnect OAuth "+tool.ID, chipNeutral, func() {
+									mod.actions().ConnectToolOAuth(data.BotID, tool.ID)
+								})
+							}
+						}
+						actionChip(t, t.T(i18n.KeyCommonRemove), "Remove tool "+tool.ID, chipDanger, func() {
+							mod.actions().RemoveTool(data.BotID, tool.ID)
 						})
-					}
-					actionButton(t, t.T(i18n.KeyCommonRemove), "Remove tool "+tool.ID, chipDanger, func() {
-						mod.actions().RemoveTool(data.BotID, tool.ID)
 					})
 				})
 				if idx+1 < len(data.Tools) {
@@ -941,7 +1149,7 @@ func renderSettingsSkillsPage(t kit.Tokens, data BotSettingsData) {
 		})
 		return
 	}
-	ui.Column().Style(s.Width(s.Fill), s.Gap(18)).Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.Gap(16)).Children(func() {
 		renderGroup(t.T(i18n.KeyBotsOwnSkills), data.OwnSkills, false)
 		renderGroup(t.T(i18n.KeyBotsLinkedSkills), data.LinkedSkills, true)
 	})
@@ -959,8 +1167,6 @@ func settingsRow(t kit.Tokens, a11yTitle, title, value string, isLast bool, onCl
 		s.BorderWidth(0),
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(kit.Color(p.TextMain).Alpha(0.05))),
-		s.Pressed(s.Scale(0.985)),
-		kit.ButtonPressMotion(),
 		kit.FocusRingShadow(t),
 	)
 	row.OnClick(onClick)
@@ -970,14 +1176,18 @@ func settingsRow(t kit.Tokens, a11yTitle, title, value string, isLast bool, onCl
 			s.FontSize(kit.CompactFontSize(t.UIFont)),
 			s.FontWeight(s.Medium),
 			s.TextColor(kit.Color(p.TextMain)),
-			s.Grow(1),
-			s.MinWidth(0),
+			s.SingleLine(true),
+			s.NoShrink(true),
 		)
+		ui.Spacer()
 		if value != "" {
 			ui.Text(value).Style(
 				monoSummaryAttrs(t, value),
 				s.TextColor(kit.Color(p.TextSub)),
-				s.NoWrap(true),
+				s.SingleLine(true),
+				s.Shrink(1),
+				s.MinWidth(0),
+				s.MaxWidth(180),
 			)
 		}
 		ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
@@ -1029,13 +1239,16 @@ func settingsPageTitle(t kit.Tokens, page string) string {
 
 func cliHomesSummary(t kit.Tokens, d BotSettingsData) string {
 	n := 0
-	if d.CodexHome != "" {
+	if strings.TrimSpace(d.CodexHome) != "" {
 		n++
 	}
-	if d.PiAgentDir != "" {
+	if strings.TrimSpace(d.PiAgentDir) != "" {
 		n++
 	}
-	if d.GeminiDir != "" {
+	if strings.TrimSpace(d.ClaudeConfigDir) != "" {
+		n++
+	}
+	if strings.TrimSpace(d.GeminiDir) != "" {
 		n++
 	}
 	if n == 0 {

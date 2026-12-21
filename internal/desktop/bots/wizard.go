@@ -17,12 +17,11 @@ type WizardProps struct {
 	Templates []BotTemplate
 }
 
-// CreationWizardView renders the New Bot dialog (Blank / Starter Template with
-// selectable skills / Import Plan card) and the 3-step first-run kickoff progress
-// bar (Create bot -> Start Agent -> First message) with retry support.
+// CreationWizardView renders the New Bot dialog content (Blank / Starter Template
+// with selectable skills / Import folder picker) with live model & effort selection
+// and honest submitting/error state.
 func CreationWizardView(props WizardProps) ui.Element {
 	t, mod := bindView(props.Tokens, props.Module)
-	p := t.Palette
 	templates := props.Templates
 	if len(templates) == 0 {
 		templates = BuiltInTemplates()
@@ -32,31 +31,93 @@ func CreationWizardView(props WizardProps) ui.Element {
 	modeSig := draft.mode
 	nameSig := draft.name
 	agentSig := draft.agent
+	modelSig := draft.model
+	effortSig := draft.effort
 	purposeSig := draft.purpose
+	importPathSig := draft.importPath
 	errSig := draft.err
 	selectedTpl := draft.selectedTpl
 	selectedSkills := draft.selectedSkills
 
+	if curAgent := strings.TrimSpace(agentSig.Peek()); curAgent != "" &&
+		mod.State.ModelsAgent.Peek() != curAgent && !mod.State.ModelsLoading.Peek() {
+		mod.actions().RequestBotModels(curAgent)
+	}
+
 	closeWizard := func() {
+		kick := mod.State.Kickoff.Peek()
+		if kick.Active && kick.ErrorText == "" {
+			return
+		}
+		mod.State.Kickoff.Set(KickoffState{})
 		mod.State.WizardOpen.Set(false)
 		mod.State.ResetWizardDraft()
 	}
-	focusedName := false
-
-	panelBg := kit.Color(p.Surface1)
-	if p.Raw.IsLight {
-		panelBg = kit.Color(p.Raw.Background)
+	submitWizard := func() {
+		curMode := modeSig.Peek()
+		botName := strings.TrimSpace(nameSig.Peek())
+		importSrc := strings.TrimSpace(importPathSig.Peek())
+		if curMode == "import" {
+			if plan := mod.State.ImportPlan.Peek(); plan != nil {
+				if importSrc == "" {
+					importSrc = strings.TrimSpace(plan.SourcePath)
+				}
+				if botName == "" {
+					botName = strings.TrimSpace(plan.ProposedName)
+				}
+			}
+			if importSrc == "" {
+				errSig.Set(t.T(i18n.KeyBotsImportNoSource))
+				return
+			}
+		}
+		if botName == "" {
+			errSig.Set(t.T(i18n.KeyBotsPleaseEnterABotName))
+			return
+		}
+		errSig.Set("")
+		var skills []string
+		templateID := ""
+		if curMode == "template" {
+			templateID = selectedTpl.Peek()
+			for _, tpl := range templates {
+				if tpl.ID == templateID {
+					for _, sk := range tpl.Skills {
+						if selectedSkills.PeekHas(sk.Name) {
+							skills = append(skills, sk.Name)
+						}
+					}
+					break
+				}
+			}
+		}
+		req := CreateBotRequest{
+			Mode:           curMode,
+			Name:           botName,
+			Agent:          agentSig.Peek(),
+			Model:          strings.TrimSpace(modelSig.Peek()),
+			Effort:         strings.TrimSpace(effortSig.Peek()),
+			TemplateID:     templateID,
+			Purpose:        strings.TrimSpace(purposeSig.Peek()),
+			SelectedSkills: skills,
+			ImportSource:   importSrc,
+		}
+		mod.actions().CreateBot(req)
 	}
-	root := ui.Column().Role(ui.RoleDialog).Label("New bot wizard").Style(
+
+	p := t.Palette
+	sep := float32(t.Ruler.PanelSeparatorWidth)
+	root := ui.Column().Style(
 		s.Width(s.Fill),
-		s.MaxWidth(600),
-		s.MaxHeight(680),
-		s.Padding(18, 20),
+		s.Grow(1),
+		s.Shrink(1),
+		s.MinHeight(0),
 		s.Gap(14),
+		s.Padding(18, 20),
 		s.Radius(kit.RadiusLG),
-		s.Background(panelBg),
-		s.BorderWidth(float32(t.Ruler.PanelSeparatorWidth)),
-		s.BorderColor(kit.PopoverBorder(p)),
+		s.Background(kit.Color(p.Surface1)),
+		s.BorderWidth(sep),
+		s.BorderColor(kit.Color(p.Outline)),
 		kit.DialogShadow(p),
 		s.Overflow(s.Clip),
 	)
@@ -71,11 +132,19 @@ func CreationWizardView(props WizardProps) ui.Element {
 	kickActive := ui.NewMemo(func() bool { return mod.State.Kickoff.Get().Active })
 	root.Children(func() {
 		ui.Show(kickActive, func() {
-			renderKickoffProgress(t, mod)
+			renderWizardSubmitting(t, mod, closeWizard)
 		}, func() {
 			kit.DialogHeader(t, icons.Agent, t.T(i18n.KeyBotsCreateNewBot), "Close new bot wizard", closeWizard)
 
-			ui.Column().Style(s.Width(s.Fill), s.Shrink(1), s.Overflow(s.Scroll), s.Gap(14)).Children(func() {
+			ui.Column().Style(
+				s.Width(s.Fill),
+				s.Grow(1),
+				s.Shrink(1),
+				s.MinHeight(0),
+				s.Overflow(s.Scroll),
+				s.Gap(12),
+				s.Padding(0, 8, 2, 0),
+			).Children(func() {
 				ui.Dynamic(func() {
 					curMode := modeSig.Get()
 					kit.SegmentedControl(kit.SegmentedProps{
@@ -89,49 +158,68 @@ func CreationWizardView(props WizardProps) ui.Element {
 						},
 						OnSelect: func(id string) {
 							prevMode := modeSig.Peek()
+							if id == prevMode {
+								return
+							}
+							errSig.Set("")
 							modeSig.Set(id)
-							if id == "template" {
-								if prevMode != "template" && strings.TrimSpace(nameSig.Peek()) == "" {
-									curID := selectedTpl.Peek()
-									for _, tpl := range templates {
-										if tpl.ID == curID {
-											applyBotTemplate(tpl, nameSig, agentSig, purposeSig, selectedSkills)
-											break
-										}
+							switch id {
+							case "template":
+								curID := selectedTpl.Peek()
+								for _, tpl := range templates {
+									if tpl.ID == curID {
+										applyBotTemplate(t, draft, tpl)
+										mod.actions().RequestBotModels(agentSig.Peek())
+										break
 									}
 								}
-							} else if prevMode == "template" {
-								clearTemplateDefaults(templates, nameSig, purposeSig)
+							case "import":
+								if prevMode == "template" {
+									clearTemplateDefaults(t, templates, draft)
+								}
+								mod.actions().RefreshImportSources(strings.TrimSpace(importPathSig.Peek()))
+							default:
+								if prevMode == "template" {
+									clearTemplateDefaults(t, templates, draft)
+								}
 							}
 						},
 					})
 
 					switch curMode {
 					case "template":
-						renderTemplatePicker(t, templates, selectedTpl, selectedSkills, nameSig, agentSig, purposeSig)
-					case "import":
-						renderImportPlanCard(t, mod.State.ImportPlan.Get(), nameSig)
-					}
-
-					ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
-						kit.FieldLabel(t, t.T(i18n.KeyBotsBotName))
-						nameIn := ui.TextInput(nameSig).Placeholder(t.T(i18n.KeyBotsEGPrReviewer))
-						nameIn.Label("Wizard bot name").Style(kit.InputAttrs(t)...)
-						nameIn.OnTextKey(func(k ui.TextKey) bool {
-							if k.Key == ui.KeyEscape && k.Mods == 0 {
-								closeWizard()
-								return true
-							}
-							return false
+						renderTemplatePicker(t, templates, draft, func(agent string) {
+							modelSig.Set("")
+							effortSig.Set("")
+							mod.actions().RequestBotModels(agent)
 						})
-						if !focusedName {
-							focusedName = true
-							nameIn.AutoFocus()
-						}
-					})
+					case "import":
+						renderImportSection(t, mod, draft)
+					}
+				})
 
-					ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
-						kit.FieldLabel(t, t.T(i18n.KeyBotsAgentCli))
+				ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
+					kit.FieldLabel(t, t.T(i18n.KeyBotsBotName))
+					nameIn := ui.TextInput(nameSig).Placeholder(t.T(i18n.KeyBotsEGPrReviewer))
+					nameIn.Label("Wizard bot name").Style(kit.InputAttrs(t)...)
+					nameIn.AutoFocus()
+					nameIn.OnTextKey(func(k ui.TextKey) bool {
+						if k.Key == ui.KeyEnter && k.Mods == 0 {
+							submitWizard()
+							return true
+						}
+						if k.Key == ui.KeyEscape && k.Mods == 0 {
+							closeWizard()
+							return true
+						}
+						draft.nameEdited = true
+						return false
+					})
+				})
+
+				ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
+					kit.FieldLabel(t, t.T(i18n.KeyBotsAgentCli))
+					ui.Dynamic(func() {
 						curAgent := agentSig.Get()
 						opts := make([]kit.SegmentedOption, 0, len(botAgentChoices))
 						for _, ag := range botAgentChoices {
@@ -147,10 +235,24 @@ func CreationWizardView(props WizardProps) ui.Element {
 							Label:    "Wizard agent CLI",
 							Selected: curAgent,
 							Options:  opts,
-							OnSelect: func(id string) { agentSig.Set(id) },
+							OnSelect: func(id string) {
+								if id == agentSig.Peek() {
+									return
+								}
+								agentSig.Set(id)
+								modelSig.Set("")
+								effortSig.Set("")
+								mod.actions().RequestBotModels(id)
+							},
 						})
 					})
+				})
 
+				ui.Dynamic(func() {
+					renderBotModelEffortFields(t, mod, agentSig.Get(), modelSig, effortSig)
+				})
+
+				ui.Show(func() bool { return modeSig.Get() != "import" }, func() {
 					ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
 						kit.FieldLabel(t, t.T(i18n.KeyBotsPurposeInstructions))
 						purposeIn := ui.TextArea(purposeSig).Lines(2, 5).Placeholder(t.T(i18n.KeyBotsWhatShouldThisBotFocus))
@@ -160,12 +262,15 @@ func CreationWizardView(props WizardProps) ui.Element {
 								closeWizard()
 								return true
 							}
+							draft.purposeEdited = true
 							return false
 						})
 					})
+				})
 
-					if errMsg := errSig.Get(); errMsg != "" {
-						renderWizardErrorBanner(t, errMsg)
+				ui.Dynamic(func() {
+					if msg := errSig.Get(); msg != "" {
+						renderWizardErrorBanner(t, msg)
 					}
 				})
 			})
@@ -178,54 +283,109 @@ func CreationWizardView(props WizardProps) ui.Element {
 					Variant: kit.ButtonGhost,
 					OnClick: closeWizard,
 				})
-				kit.Button(kit.ButtonProps{
-					Tokens:  t,
-					Text:    t.T(i18n.KeyBotsCreateBot),
-					Label:   "Submit new bot",
-					Variant: kit.ButtonPrimary,
-					OnClick: func() {
-						botName := strings.TrimSpace(nameSig.Peek())
-						if botName == "" {
-							errSig.Set(t.T(i18n.KeyBotsPleaseEnterABotName))
-							return
-						}
-						errSig.Set("")
-						var skills []string
-						templateID := ""
-						if modeSig.Peek() == "template" {
-							templateID = selectedTpl.Peek()
-							for _, tpl := range templates {
-								if tpl.ID == templateID {
-									for _, sk := range tpl.Skills {
-										if selectedSkills.PeekHas(sk.Name) {
-											skills = append(skills, sk.Name)
-										}
-									}
-									break
-								}
-							}
-						}
-						importSrc := ""
-						if plan := mod.State.ImportPlan.Peek(); plan != nil && modeSig.Peek() == "import" {
-							importSrc = plan.SourcePath
-						}
-						req := CreateBotRequest{
-							Mode:           modeSig.Peek(),
-							Name:           botName,
-							Agent:          agentSig.Peek(),
-							TemplateID:     templateID,
-							Purpose:        strings.TrimSpace(purposeSig.Peek()),
-							SelectedSkills: skills,
-							ImportSource:   importSrc,
-						}
-						mod.actions().CreateBot(req)
-					},
+				ui.Dynamic(func() {
+					curMode := modeSig.Get()
+					ctaText := t.T(i18n.KeyBotsCreateBot)
+					disabled := false
+					if curMode == "import" {
+						ctaText = t.T(i18n.KeyBotsImportBot)
+						hasPath := strings.TrimSpace(importPathSig.Get()) != "" || mod.State.ImportPlan.Get() != nil
+						disabled = !hasPath
+					}
+					kit.Button(kit.ButtonProps{
+						Tokens:   t,
+						Text:     ctaText,
+						Label:    "Submit new bot",
+						Variant:  kit.ButtonPrimary,
+						Disabled: disabled,
+						OnClick:  submitWizard,
+					})
 				})
 			})
 		})
 	})
 
 	return root
+}
+
+func renderBotModelEffortFields(
+	t kit.Tokens,
+	mod *Module,
+	agent string,
+	modelSig, effortSig *ui.Signal[string],
+) {
+	models := mod.State.Models.Get()
+	loading := mod.State.ModelsLoading.Get()
+	selectedModel := modelSig.Get()
+	defaultLabel := strings.TrimPrefix(strings.TrimSpace(t.T(i18n.KeyBotsDefault)), "· ")
+	if defaultLabel == "" {
+		defaultLabel = "Default"
+	}
+
+	opts := make([]kit.SelectOption, 0, len(models)+2)
+	opts = append(opts, kit.SelectOption{ID: "", Label: defaultLabel})
+	var matchedEfforts []string
+	foundSelected := selectedModel == ""
+	for _, m := range models {
+		lbl := strings.TrimSpace(m.Label)
+		if lbl == "" {
+			lbl = m.ID
+		}
+		opts = append(opts, kit.SelectOption{ID: m.ID, Label: lbl, Subtitle: m.Subtitle})
+		if m.ID == selectedModel {
+			foundSelected = true
+			matchedEfforts = m.Efforts
+		}
+	}
+	if !foundSelected && selectedModel != "" {
+		opts = append(opts, kit.SelectOption{ID: selectedModel, Label: selectedModel})
+	}
+	ph := defaultLabel
+	if loading && len(models) == 0 {
+		ph = defaultLabel + " ..."
+	}
+
+	ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+				kit.FieldLabel(t, t.T(i18n.KeyBotsModel))
+				ui.Spacer()
+				actionChip(t, t.T(i18n.KeyBotsRefresh), "Refresh bot models", chipNeutral, func() {
+					mod.actions().RequestBotModels(agent)
+				})
+			})
+			kit.SelectField(kit.SelectFieldProps{
+				Tokens:      t,
+				Label:       "Select bot model",
+				Placeholder: ph,
+				SelectedID:  selectedModel,
+				Options:     opts,
+				Filterable:  len(opts) > 6,
+				OnSelect: func(id string) {
+					modelSig.Set(id)
+					effortSig.Set("")
+				},
+			})
+		})
+
+		if len(matchedEfforts) > 0 {
+			ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
+				kit.FieldLabel(t, t.T(i18n.KeyBotsEffort))
+				effOpts := make([]kit.SegmentedOption, 0, len(matchedEfforts)+1)
+				effOpts = append(effOpts, kit.SegmentedOption{ID: "", Label: defaultLabel, A11y: "Effort default"})
+				for _, ef := range matchedEfforts {
+					effOpts = append(effOpts, kit.SegmentedOption{ID: ef, Label: ef, A11y: "Effort " + ef})
+				}
+				kit.SegmentedControl(kit.SegmentedProps{
+					Tokens:   t,
+					Label:    "Bot reasoning effort",
+					Selected: effortSig.Get(),
+					Options:  effOpts,
+					OnSelect: func(id string) { effortSig.Set(id) },
+				})
+			})
+		}
+	})
 }
 
 func botAgentDisplayName(id string) string {
@@ -256,33 +416,43 @@ func botAgentIconName(id string) string {
 	}
 }
 
-func clearTemplateDefaults(templates []BotTemplate, nameSig, purposeSig *ui.Signal[string]) {
-	curName := strings.TrimSpace(nameSig.Peek())
-	curPurpose := strings.TrimSpace(purposeSig.Peek())
-	for _, tpl := range templates {
-		if curName == tpl.Name {
-			nameSig.Set("")
+func clearTemplateDefaults(t kit.Tokens, templates []BotTemplate, draft *wizardDraftState) {
+	if !draft.nameEdited {
+		curName := strings.TrimSpace(draft.name.Peek())
+		for _, tpl := range templates {
+			if curName == tpl.Name || curName == localizedTemplateName(t, tpl.ID, tpl.Name) {
+				draft.name.Set("")
+				break
+			}
 		}
-		if curPurpose == tpl.SoulPrompt {
-			purposeSig.Set("")
+	}
+	if !draft.purposeEdited {
+		curPurpose := strings.TrimSpace(draft.purpose.Peek())
+		for _, tpl := range templates {
+			if curPurpose == tpl.SoulPrompt || curPurpose == localizedTemplatePrompt(t, tpl.ID, tpl.SoulPrompt) {
+				draft.purpose.Set("")
+				break
+			}
 		}
 	}
 }
 
-func applyBotTemplate(
-	tpl BotTemplate,
-	nameSig, agentSig, purposeSig *ui.Signal[string],
-	selectedSkills *ui.Set[string],
-) {
-	nameSig.Set(tpl.Name)
-	if tpl.Agent != "" {
-		agentSig.Set(tpl.Agent)
+func applyBotTemplate(t kit.Tokens, draft *wizardDraftState, tpl BotTemplate) {
+	if !draft.nameEdited {
+		draft.name.Set(localizedTemplateName(t, tpl.ID, tpl.Name))
 	}
-	purposeSig.Set(tpl.SoulPrompt)
-	selectedSkills.Clear()
+	if tpl.Agent != "" {
+		draft.agent.Set(tpl.Agent)
+		draft.model.Set("")
+		draft.effort.Set("")
+	}
+	if !draft.purposeEdited {
+		draft.purpose.Set(localizedTemplatePrompt(t, tpl.ID, tpl.SoulPrompt))
+	}
+	draft.selectedSkills.Clear()
 	for _, sk := range tpl.Skills {
 		if sk.Enabled {
-			selectedSkills.Add(sk.Name)
+			draft.selectedSkills.Add(sk.Name)
 		}
 	}
 }
@@ -290,14 +460,11 @@ func applyBotTemplate(
 func renderTemplatePicker(
 	t kit.Tokens,
 	templates []BotTemplate,
-	selectedTpl *ui.Signal[string],
-	selectedSkills *ui.Set[string],
-	nameSig *ui.Signal[string],
-	agentSig *ui.Signal[string],
-	purposeSig *ui.Signal[string],
+	draft *wizardDraftState,
+	onAgentChanged func(agent string),
 ) {
 	p := t.Palette
-	curID := selectedTpl.Get()
+	curID := draft.selectedTpl.Get()
 
 	tplOpts := make([]kit.SegmentedOption, 0, len(templates))
 	for _, tpl := range templates {
@@ -315,10 +482,14 @@ func renderTemplatePicker(
 			Selected: curID,
 			Options:  tplOpts,
 			OnSelect: func(id string) {
-				selectedTpl.Set(id)
+				draft.selectedTpl.Set(id)
 				for _, tpl := range templates {
 					if tpl.ID == id {
-						applyBotTemplate(tpl, nameSig, agentSig, purposeSig, selectedSkills)
+						prevAgent := draft.agent.Peek()
+						applyBotTemplate(t, draft, tpl)
+						if draft.agent.Peek() != prevAgent && onAgentChanged != nil {
+							onAgentChanged(draft.agent.Peek())
+						}
 						break
 					}
 				}
@@ -336,29 +507,31 @@ func renderTemplatePicker(
 			s.TextColor(kit.Color(p.TextSub)),
 		)
 		if len(tpl.Skills) > 0 {
-			ui.Column().Style(
-				s.Width(s.Fill),
-				s.Gap(4),
-			).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
 				kit.FieldLabel(t, t.T(i18n.KeyBotsIncludedSkills))
 				for _, sk := range tpl.Skills {
 					skill := sk
-					checked := selectedSkills.Has(skill.Name)
-					row := ui.Row().Role(ui.RoleToggleButton).Label(skill.Name).Focusable().Style(
-						s.Width(s.Fill),
-						s.MinHeight(32),
-						s.Align(s.Center),
-						s.Gap(8),
-						s.Padding(6, 8),
-						s.Radius(kit.RadiusSM),
-						s.Background(s.Transparent),
-						s.BorderWidth(0),
-						s.Cursor(s.CursorPointer),
-						s.Hover(s.Background(kit.Color(p.TextMain).Alpha(0.05))),
-						kit.FocusRingShadow(t),
-					)
+					checked := draft.selectedSkills.Has(skill.Name)
+					row := ui.Row().
+						Role(ui.RoleToggleButton).
+						Label(skill.Name).
+						Checked(checked).
+						Focusable().
+						Style(
+							s.Width(s.Fill),
+							s.MinHeight(34),
+							s.Align(s.Center),
+							s.Gap(8),
+							s.Padding(6, 8),
+							s.Radius(kit.RadiusSM),
+							s.Background(s.Transparent),
+							s.BorderWidth(0),
+							s.Cursor(s.CursorPointer),
+							s.Hover(s.Background(kit.Color(p.TextMain).Alpha(0.05))),
+							kit.FocusRingShadow(t),
+						)
 					row.OnClick(func() {
-						selectedSkills.Toggle(skill.Name)
+						draft.selectedSkills.Toggle(skill.Name)
 					})
 					row.Children(func() {
 						boxBg := s.Transparent
@@ -382,18 +555,18 @@ func renderTemplatePicker(
 								icons.Render(icons.Check, 13)
 							}
 						})
-						ui.Text(skill.Name).Style(
-							kit.MonoMicroAttrs(t, skill.Name),
-							s.TextColor(kit.Color(p.TextMain)),
-							s.NoWrap(true),
-						)
-						ui.Text(localizedTemplateSkillDesc(t, skill.Name, skill.Description)).Style(
-							kit.ApplyUIFont(t.UIFont),
-							s.FontSize(kit.CompactFontSize(t.UIFont)),
-							s.TextColor(kit.Color(p.TextSub)),
-							s.Grow(1),
-							s.MinWidth(0),
-						)
+						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+							ui.Text(skill.Name).Style(
+								kit.MonoMicroAttrs(t, skill.Name),
+								s.TextColor(kit.Color(p.TextMain)),
+								s.SingleLine(true),
+							)
+							ui.Text(localizedTemplateSkillDesc(t, skill.Name, skill.Description)).Style(
+								kit.ApplyUIFont(t.UIFont),
+								s.FontSize(kit.CompactFontSize(t.UIFont)),
+								s.TextColor(kit.Color(p.TextSub)),
+							)
+						})
 					})
 				}
 			})
@@ -402,40 +575,63 @@ func renderTemplatePicker(
 	}
 }
 
-func renderImportPlanCard(t kit.Tokens, plan *ImportPlanSummary, nameSig *ui.Signal[string]) {
+func renderImportSection(t kit.Tokens, mod *Module, draft *wizardDraftState) {
 	p := t.Palette
-	if plan == nil {
-		ui.Column().Style(
-			s.Width(s.Fill),
-			s.Padding(12, 14),
-			s.Gap(5),
-			s.Radius(kit.RadiusMD),
-			s.Background(kit.Color(p.TextMain).Alpha(0.045)),
-			s.BorderWidth(0),
-		).Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-				ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
-					icons.Render(icons.File, kit.IconSizeControl)
+	sources := mod.State.ImportSources.Get()
+	plan := mod.State.ImportPlan.Get()
+
+	ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+			pathIn := ui.TextInput(draft.importPath).
+				Placeholder(t.T(i18n.KeyBotsImportPathPlaceholder)).
+				OnTextKey(func(k ui.TextKey) bool {
+					if k.Key == ui.KeyEnter && k.Mods == 0 {
+						mod.actions().RefreshImportSources(strings.TrimSpace(draft.importPath.Peek()))
+						return true
+					}
+					return false
 				})
-				ui.Text(t.T(i18n.KeyBotsImportAnExistingBotConfiguration)).Style(
-					kit.ApplyUIFont(t.UIFont),
-					s.FontSize(kit.CompactFontSize(t.UIFont)),
-					s.FontWeight(s.Medium),
-					s.TextColor(kit.Color(p.TextMain)),
-					s.Grow(1),
-					s.MinWidth(0),
-				)
+			pathIn.Label("Import folder path").Style(append(kit.InputAttrs(t, kit.ApplyTerminalFont(t.TerminalFont)), s.Grow(1), s.MinWidth(0))...)
+			actionChip(t, t.T(i18n.KeyBotsBrowseFolder), "Browse import folder", chipNeutral, func() {
+				mod.actions().BrowseFolder(t.T(i18n.KeyBotsImportAnExistingBotConfiguration), func(picked string) {
+					if strings.TrimSpace(picked) != "" {
+						draft.importPath.Set(strings.TrimSpace(picked))
+						mod.actions().RefreshImportSources(strings.TrimSpace(picked))
+					}
+				})
 			})
+		})
+
+		if len(sources) > 1 {
+			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(6)).Children(func() {
+				for _, src := range sources {
+					opt := src
+					selected := plan != nil && strings.EqualFold(plan.SourcePath, opt.RootDir)
+					actionChip(t, opt.Label, "Select import source "+opt.Label, chipTone(selected), func() {
+						draft.importPath.Set(opt.RootDir)
+						mod.actions().RefreshImportSources(opt.RootDir)
+					})
+				}
+			})
+		}
+
+		renderImportPlanCard(t, plan, draft.name)
+		if plan == nil {
 			ui.Text(t.T(i18n.KeyBotsSupportsOrcaOpenbotOpenclawAnd)).Style(
 				kit.ApplyUIFont(t.UIFont),
 				s.FontSize(kit.CompactFontSize(t.UIFont)),
 				s.TextColor(kit.Color(p.TextSub)),
 			)
-		})
+		}
+	})
+}
+
+func renderImportPlanCard(t kit.Tokens, plan *ImportPlanSummary, nameSig *ui.Signal[string]) {
+	p := t.Palette
+	if plan == nil {
 		return
 	}
-	summary := t.Tf(i18n.KeyBotsDSkillsDSchedulesImported, plan.SkillsCount,
-		plan.SchedulesCount)
+	summary := t.Tf(i18n.KeyBotsDSkillsDSchedulesImported, plan.SkillsCount, plan.SchedulesCount)
 	ui.Column().Role(ui.RoleGroup).Label("Import plan preview").Style(
 		s.Width(s.Fill),
 		s.Padding(12, 14),
@@ -446,16 +642,19 @@ func renderImportPlanCard(t kit.Tokens, plan *ImportPlanSummary, nameSig *ui.Sig
 	).Children(func() {
 		ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
 			kit.Badge(kit.BadgeProps{Tokens: t, Text: plan.SourceKind, Tone: kit.BadgeAccent})
-			ui.Text(plan.ProposedName).Style(kit.ApplyUIFont(t.UIFont), s.FontWeight(s.Medium), s.TextColor(kit.Color(p.TextMain)))
-			ui.Spacer()
-			actionButton(t, t.T(i18n.KeyBotsUseName), "Use imported bot name", chipNeutral, func() {
+			ui.Text(plan.ProposedName).Style(
+				kit.ApplyUIFont(t.UIFont),
+				s.FontWeight(s.Medium),
+				s.TextColor(kit.Color(p.TextMain)),
+				s.Grow(1),
+				s.MinWidth(0),
+				s.SingleLine(true),
+			)
+			actionChip(t, t.T(i18n.KeyBotsUseName), "Use imported bot name", chipNeutral, func() {
 				nameSig.Set(plan.ProposedName)
 			})
 		})
-		ui.Text(summary).Style(
-			monoSummaryAttrs(t, summary),
-			s.TextColor(kit.Color(p.TextSub)),
-		)
+		ui.Text(summary).Style(monoSummaryAttrs(t, summary), s.TextColor(kit.Color(p.TextSub)))
 		if len(plan.RefusedSecrets) > 0 {
 			warnFg := theme.ForegroundColorWithMinimumContrast(p.StatusWarning, p.Surface1, theme.MinContrastText)
 			ui.Text(t.T(i18n.KeyBotsRefusedSecretFiles)+strings.Join(plan.RefusedSecrets, ", ")).Style(
@@ -467,80 +666,61 @@ func renderImportPlanCard(t kit.Tokens, plan *ImportPlanSummary, nameSig *ui.Sig
 	})
 }
 
-func renderKickoffProgress(t kit.Tokens, mod *Module) {
+func renderWizardSubmitting(t kit.Tokens, mod *Module, closeWizard func()) {
 	p := t.Palette
-	sep := float32(t.Ruler.PanelSeparatorWidth)
-	ui.Column().Role(ui.RoleStatus).Label("Bot kickoff progress").Style(
+	ui.Column().Role(ui.RoleStatus).Label("Bot creation status").Style(
 		s.Width(s.Fill),
-		s.Gap(10),
+		s.Gap(14),
 		kit.ContentFadeMotion(),
 	).Children(func() {
-		ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-			kit.MicroLabel(t, t.T(i18n.KeyBotsKickoffProgress))
-			ui.Text(func() string { return t.Tf(i18n.KeyBotsStartingS, mod.State.Kickoff.Get().BotName) }).Style(
-				kit.ApplyUIFont(t.UIFont),
-				s.FontWeight(s.Semibold),
-				s.TextColor(kit.Color(p.TextMain)),
-			)
-		})
-		stepDefs := []struct {
-			label  string
-			status func() KickoffStepStatus
-		}{
-			{t.T(i18n.KeyBotsN1CreateBot), func() KickoffStepStatus { return mod.State.Kickoff.Get().CreateStatus }},
-			{t.T(i18n.KeyBotsN2StartAgent), func() KickoffStepStatus { return mod.State.Kickoff.Get().StartStatus }},
-			{t.T(i18n.KeyBotsN3FirstMessage), func() KickoffStepStatus { return mod.State.Kickoff.Get().FirstMsg }},
-		}
-		for _, sd := range stepDefs {
-			step := sd
-			ui.Row().Style(
-				s.Width(s.Fill),
-				s.Align(s.Center),
-				s.Gap(8),
-				s.Padding(7, 10),
-				s.Radius(kit.RadiusSM),
-				s.Background(kit.Color(p.Surface2)),
-				s.BorderWidth(sep),
-				s.BorderColor(kit.Color(p.Outline)),
-			).Children(func() {
-				ui.Text(step.label).Style(kit.ApplyUIFont(t.UIFont), s.TextColor(kit.Color(p.TextMain)), s.Grow(1))
-				ui.Show(func() bool { return step.status() == KickoffDone }, func() {
-					ui.Box().Style(s.TextColor(kit.Color(p.StatusGreen)), s.NoShrink(true), kit.FloatMotion(4)).Children(func() {
-						icons.Render(icons.Check, kit.IconSizeMicro)
+		ui.Dynamic(func() {
+			kick := mod.State.Kickoff.Get()
+			if kick.ErrorText == "" {
+				ui.Column().Style(s.Width(s.Fill), s.Padding(20, 8), s.Align(s.Center), s.Gap(8)).Children(func() {
+					ui.Box().Style(s.TextColor(kit.AccentFill(p))).Children(func() {
+						icons.Render(icons.Agent, 24)
 					})
+					ui.Text(t.Tf(i18n.KeyBotsStartingS, kick.BotName)).Style(
+						kit.ApplyUIFont(t.UIFont),
+						s.FontWeight(s.Semibold),
+						s.TextColor(kit.Color(p.TextMain)),
+					)
+					ui.Text(t.T(i18n.KeyBotsCreatingBot)).Style(
+						kit.ApplyUIFont(t.UIFont),
+						s.FontSize(kit.CompactFontSize(t.UIFont)),
+						s.TextColor(kit.Color(p.TextSub)),
+					)
 				})
-				ui.Dynamic(func() {
-					st := step.status()
-					tone := kit.BadgeMuted
-					switch st {
-					case KickoffRunning:
-						tone = kit.BadgeAccent
-					case KickoffDone:
-						tone = kit.BadgeSuccess
-					case KickoffFailed:
-						tone = kit.BadgeError
-					}
-					kit.Badge(kit.BadgeProps{Tokens: t, Text: localizedKickoffStatus(t, st), Tone: tone})
+				return
+			}
+			kit.DialogHeader(t, icons.Warning, t.T(i18n.KeyBotsCreateNewBot), "Close failed wizard", closeWizard)
+			renderWizardErrorBanner(t, kick.ErrorText)
+			kit.DialogFooter(t, func() {
+				kit.Button(kit.ButtonProps{
+					Tokens:  t,
+					Text:    t.T(i18n.KeyBotsBackToForm),
+					Label:   "Back to wizard form",
+					Variant: kit.ButtonGhost,
+					OnClick: func() {
+						mod.State.Kickoff.Set(KickoffState{})
+					},
 				})
-			})
-		}
-		ui.Show(func() bool { return mod.State.Kickoff.Get().ErrorText != "" }, func() {
-			ui.Column().Style(s.Width(s.Fill), s.Gap(8), kit.CollapseMotion()).Children(func() {
-				ui.Dynamic(func() {
-					kick := mod.State.Kickoff.Get()
-					if kick.ErrorText == "" {
-						return
-					}
-					renderWizardErrorBanner(t, kick.ErrorText)
-					ui.Row().Style(s.Gap(8)).Children(func() {
-						actionButton(t, t.T(i18n.KeyCommonRetry), "Retry bot kickoff", chipPrimary, func() {
-							mod.actions().RetryKickoff(kick.BotID)
-						})
-						actionButton(t, t.T(i18n.KeyCommonClose), "Dismiss kickoff error", chipNeutral, func() {
-							mod.State.Kickoff.Set(KickoffState{})
-							mod.State.WizardOpen.Set(false)
-						})
-					})
+			}, func() {
+				kit.Button(kit.ButtonProps{
+					Tokens:  t,
+					Text:    t.T(i18n.KeyCommonClose),
+					Label:   "Dismiss kickoff error",
+					Variant: kit.ButtonSecondary,
+					OnClick: closeWizard,
+				})
+				kit.Button(kit.ButtonProps{
+					Tokens:  t,
+					Text:    t.T(i18n.KeyCommonRetry),
+					Label:   "Retry bot kickoff",
+					Variant: kit.ButtonPrimary,
+					OnClick: func() {
+						mod.actions().RetryKickoff(kick.BotID)
+					},
 				})
 			})
 		})
@@ -569,6 +749,7 @@ func renderWizardErrorBanner(t kit.Tokens, msg string) {
 			s.FontSize(kit.CompactFontSize(t.UIFont)),
 			s.TextColor(kit.Color(errFg)),
 			s.Grow(1),
+			s.MinWidth(0),
 		)
 	})
 }
@@ -584,18 +765,19 @@ var (
 		"repo-maintainer":    i18n.KeyBotsTemplateRepoMaintDesc,
 		"research-assistant": i18n.KeyBotsTemplateResearchDesc,
 	}
+	templatePromptKeys = map[string]i18n.Key{
+		"code-reviewer":      i18n.KeyBotsTemplateCodeReviewerAsk,
+		"repo-maintainer":    i18n.KeyBotsTemplateRepoMaintAsk,
+		"research-assistant": i18n.KeyBotsTemplateResearchAsk,
+	}
 	templateSkillDescKeys = map[string]i18n.Key{
 		"pr-review":          i18n.KeyBotsSkillPrReviewDesc,
 		"test-triage":        i18n.KeyBotsSkillTestTriageDesc,
+		"work-items":         i18n.KeyBotsSkillIssueTriageDesc,
 		"issue-triage":       i18n.KeyBotsSkillIssueTriageDesc,
 		"release-notes":      i18n.KeyBotsSkillReleaseNotesDesc,
+		"code-audit":         i18n.KeyBotsSkillArchTraceDesc,
 		"architecture-trace": i18n.KeyBotsSkillArchTraceDesc,
-	}
-	kickoffStatusKeys = map[KickoffStepStatus]i18n.Key{
-		KickoffPending: i18n.KeyBotsKickoffPending,
-		KickoffRunning: i18n.KeyBotsKickoffRunning,
-		KickoffDone:    i18n.KeyBotsKickoffDone,
-		KickoffFailed:  i18n.KeyBotsKickoffFailed,
 	}
 )
 
@@ -613,16 +795,16 @@ func localizedTemplateDesc(t kit.Tokens, id, fallback string) string {
 	return fallback
 }
 
-func localizedTemplateSkillDesc(t kit.Tokens, name, fallback string) string {
-	if key, ok := templateSkillDescKeys[name]; ok {
+func localizedTemplatePrompt(t kit.Tokens, id, fallback string) string {
+	if key, ok := templatePromptKeys[id]; ok {
 		return t.T(key)
 	}
 	return fallback
 }
 
-func localizedKickoffStatus(t kit.Tokens, st KickoffStepStatus) string {
-	if key, ok := kickoffStatusKeys[st]; ok {
+func localizedTemplateSkillDesc(t kit.Tokens, name, fallback string) string {
+	if key, ok := templateSkillDescKeys[name]; ok {
 		return t.T(key)
 	}
-	return string(st)
+	return fallback
 }

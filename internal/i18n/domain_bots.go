@@ -233,6 +233,12 @@ const (
 	KeyBotsSaved                     Key = "bots.saved"
 	KeyBotsRefresh                   Key = "bots.refresh"
 	KeyBotsOpenBrowserOAuth          Key = "bots.open_browser_oauth"
+	KeyBotsScheduleSaved             Key = "bots.schedule_saved"
+	KeyBotsScheduleRunStarted        Key = "bots.schedule_run_started"
+	KeyBotsMemoryUndone              Key = "bots.memory_undone"
+	KeyBotsToolSaved                 Key = "bots.tool_saved"
+	KeyBotsToolRemoved               Key = "bots.tool_removed"
+	KeyBotsLookAroundFoundN          Key = "bots.look_around_found_n"
 )
 
 func init() {
@@ -486,5 +492,11 @@ func init() {
 		KeyBotsSaved:                   {en: "Saved", zh: "已保存"},
 		KeyBotsRefresh:                 {en: "Refresh", zh: "刷新"},
 		KeyBotsOpenBrowserOAuth:        {en: "Complete OAuth sign-in in your browser.", zh: "请在浏览器中完成 OAuth 登录授权。"},
+		KeyBotsScheduleSaved:           {en: "Schedule saved.", zh: "定时任务已保存。"},
+		KeyBotsScheduleRunStarted:      {en: "Scheduled run started.", zh: "已开始执行定时任务。"},
+		KeyBotsMemoryUndone:            {en: "Memory change undone.", zh: "已撤销记忆修改。"},
+		KeyBotsToolSaved:               {en: "MCP tool saved.", zh: "MCP 工具已保存。"},
+		KeyBotsToolRemoved:             {en: "MCP tool removed.", zh: "已移除 MCP 工具。"},
+		KeyBotsLookAroundFoundN:        {en: "Scan complete: %d new suggestion(s).", zh: "巡检完成：新增 %d 条建议。"},
 	})
 }

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
@@ -41,6 +42,8 @@ type SidebarProps struct {
 	OnCollapse    func()
 	ActiveSurface func() bool
 	ActiveChatKey func() string
+	ActiveBotID   func() string
+	ChiefActive   func() bool
 }
 
 func botSidebarHoverWash(p theme.DerivedPalette) s.Color {
@@ -55,7 +58,7 @@ func botSidebarActiveWash(p theme.DerivedPalette) s.Color {
 }
 
 // SidebarView renders the nested Bot -> Chats / Local Groups -> Workers tree
-// with live counters, usage-limit badges, 6-state worker dots, and elapsed times.
+// with compact status badges, hover-disclosed actions, and right-click menus.
 func SidebarView(props SidebarProps) ui.Element {
 	t, mod := bindView(props.Tokens, props.Module)
 	p := t.Palette
@@ -72,14 +75,14 @@ func SidebarView(props SidebarProps) ui.Element {
 	root.Children(func() {
 		ui.Row().Style(
 			s.Width(s.Fill),
-			s.Height(34),
+			s.Height(32),
 			s.NoShrink(true),
 			s.Align(s.Center),
 			s.Padding(0, 0, 0, 2),
 			s.Gap(4),
 		).Children(func() {
 			if props.OnCollapse != nil {
-				ui.ButtonBase().Label("Collapse Bots").OnClick(props.OnCollapse).Style(
+				ui.ButtonBase().Label("Collapse Bots").Expanded(true).OnClick(props.OnCollapse).Style(
 					s.MinHeight(26),
 					s.Align(s.Center),
 					s.Gap(4),
@@ -100,9 +103,16 @@ func SidebarView(props SidebarProps) ui.Element {
 				kit.MicroLabel(t, "Bots", s.SingleLine(true)).Label("Bots")
 			}
 			ui.Spacer()
-			sidebarIconBtn(t, "Open Chief of Staff", t.T(i18n.KeyBotsDigest), icons.Inbox, func() {
-				mod.State.ChiefOfStaffOpen.Set(true)
-				mod.actions().OpenChiefOfStaff()
+			ui.Dynamic(func() {
+				chiefOn := mod.State.ChiefOfStaffOpen.Get()
+				if props.ChiefActive != nil {
+					chiefOn = props.ChiefActive()
+				}
+				totalNeeds := 0
+				for _, b := range mod.State.Bots.Get() {
+					totalNeeds += b.NeedsYouCount
+				}
+				renderChiefHeaderButton(t, mod, chiefOn, totalNeeds)
 			})
 			sidebarIconBtn(t, "Create new bot", t.T(i18n.KeyBotsNewBot), icons.Plus, func() {
 				mod.State.WizardOpen.Set(true)
@@ -116,6 +126,12 @@ func SidebarView(props SidebarProps) ui.Element {
 			activeChat := ""
 			if props.ActiveChatKey != nil {
 				activeChat = props.ActiveChatKey()
+			}
+			activeChatBot := ""
+			if props.ActiveBotID != nil {
+				activeChatBot = props.ActiveBotID()
+			} else if activeChat != "" {
+				activeChatBot = matchBotIDFromChatKey(botsList, activeChat)
 			}
 			botSurfaceActive := true
 			if props.ActiveSurface != nil {
@@ -131,13 +147,68 @@ func SidebarView(props SidebarProps) ui.Element {
 				return
 			}
 			for _, b := range botsList {
-				botActive := botSurfaceActive && b.ID == selectedID && !strings.HasPrefix(activeChat, "bot-"+b.ID+"-")
-				renderBotTreeSection(t, mod, b, botActive, activeChat)
+				renderBotTreeSection(t, mod, b, botSurfaceActive, selectedID, activeChat, activeChatBot)
 			}
 		})
 	})
 
 	return root
+}
+
+func matchBotIDFromChatKey(botsList []BotSummary, activeChatKey string) string {
+	best := ""
+	for _, b := range botsList {
+		prefix := "bot-" + strings.TrimSpace(b.ID) + "-"
+		if strings.HasPrefix(activeChatKey, prefix) && len(b.ID) > len(best) {
+			best = b.ID
+		}
+	}
+	return best
+}
+
+func renderChiefHeaderButton(t kit.Tokens, mod *Module, active bool, totalNeeds int) {
+	p := t.Palette
+	bg := s.Transparent
+	fg := kit.Color(p.TextSub)
+	if active {
+		bg = botSidebarActiveWash(p)
+		fg = kit.Color(p.TextMain)
+	}
+	btn := ui.Row().
+		Role(ui.RoleButton).
+		Label("Open Chief of Staff").
+		Tooltip(t.T(i18n.KeyBotsDigest)).
+		Focusable().
+		Style(
+			s.MinWidth(26),
+			s.Height(26),
+			s.Padding(0, 5),
+			s.Gap(4),
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			s.Radius(kit.RadiusSM),
+			s.Background(bg),
+			s.BorderWidth(0),
+			s.TextColor(fg),
+			s.Hover(s.Background(botSidebarHoverWash(p)), s.TextColor(kit.Color(p.TextMain))),
+			kit.FocusRingShadow(t),
+			s.Cursor(s.CursorPointer),
+			s.NoShrink(true),
+		)
+	btn.OnClick(func() {
+		mod.actions().ToggleChiefOfStaff()
+	})
+	btn.Children(func() {
+		icons.Render(icons.Inbox, 15)
+		if totalNeeds > 0 {
+			kit.Badge(kit.BadgeProps{
+				Tokens:  t,
+				Text:    fmt.Sprintf("%d", totalNeeds),
+				Tone:    kit.BadgeWarning,
+				Tabular: true,
+			})
+		}
+	})
 }
 
 func sidebarIconBtn(t kit.Tokens, label, tooltip, iconName string, onClick func()) {
@@ -152,51 +223,77 @@ func sidebarIconBtn(t kit.Tokens, label, tooltip, iconName string, onClick func(
 	})
 }
 
-func renderBotTreeSection(t kit.Tokens, mod *Module, bot BotSummary, selected bool, activeChatKey string) {
+func renderBotTreeSection(
+	t kit.Tokens,
+	mod *Module,
+	bot BotSummary,
+	botSurfaceActive bool,
+	selectedID, activeChatKey, activeChatBot string,
+) {
 	p := t.Palette
 	botID := bot.ID
-	rowBg := s.Transparent
+	isRowActive := func() bool {
+		if mod.State.CollapsedBots.Has(botID) {
+			return activeChatBot == botID || (botSurfaceActive && botID == selectedID && activeChatBot == "")
+		}
+		return botSurfaceActive && botID == selectedID && activeChatBot == ""
+	}
 	avatarBg := kit.Color(p.TextMain).Alpha(0.07)
-	nameWeight := s.Medium
-	if selected {
-		nameWeight = s.Semibold
-		rowBg = botSidebarActiveWash(p)
-		avatarBg = kit.Color(p.TextMain).Alpha(0.11)
+	nameFg := p.TextMain
+	if bot.Paused {
+		nameFg = p.TextSub
 	}
 
-	openBotHome := func() {
+	selectBot := func() {
 		mod.State.MarkPointerNav("bot:" + bot.ID)
-		prevID := mod.State.SelectedBotID.Peek()
-		mod.State.SelectedBotID.Set(bot.ID)
-		mod.State.ChiefOfStaffOpen.Set(false)
-		if prevID != bot.ID {
+		if mod.State.SelectedBotID.Peek() != bot.ID {
 			mod.State.SettingsOpen.Set(false)
 			mod.State.SettingsPage.Set("root")
 			mod.State.ActiveItemID.Set("")
 		}
+		mod.State.SelectedBotID.Set(bot.ID)
+		mod.State.ChiefOfStaffOpen.Set(false)
+		mod.actions().SelectBot(bot.ID)
+	}
+	openBotHome := func() {
+		mod.State.MarkPointerNav("bot:" + bot.ID)
+		mod.State.SelectedBotID.Set(bot.ID)
+		mod.State.ChiefOfStaffOpen.Set(false)
+		mod.State.SettingsOpen.Set(false)
+		mod.State.SettingsPage.Set("root")
+		mod.State.ActiveItemID.Set("")
 		mod.actions().OpenBotHome(bot.ID)
 	}
-	openBotSettings := func(armDelete bool) {
+	openBotSettings := func() {
 		mod.State.SelectedBotID.Set(bot.ID)
 		mod.State.ChiefOfStaffOpen.Set(false)
 		mod.State.SettingsPage.Set("root")
-		if armDelete {
-			mod.State.PendingDeleteBotID.Set(bot.ID)
-		} else {
-			mod.State.PendingDeleteBotID.Set("")
-		}
 		mod.State.SettingsOpen.Set(true)
-		mod.actions().OpenBotHome(bot.ID)
+		mod.actions().OpenBotSettings(bot.ID)
 	}
 	createNewSession := func() {
 		mod.State.CollapsedBots.Set(bot.ID, false)
 		mod.actions().CreateChat(bot.ID)
 	}
+	openMainChat := func() {
+		mod.State.CollapsedBots.Set(bot.ID, false)
+		mod.State.MarkPointerNav("chat:bot-" + bot.ID + "-default")
+		mod.actions().OpenChat(bot.ID, "default")
+	}
 	buildBotMenu := func(m *ui.Menu) {
 		kit.MenuMotion(m)
+		m.Item(t.T(i18n.KeyBotsOpenMainChat)).OnClick(openMainChat)
 		m.Item(t.T(i18n.KeyBotsNewSession)).OnClick(createNewSession)
+		m.Item(t.T(i18n.KeyBotsRenameBot)).OnClick(func() {
+			mod.State.RenameModal.Set(&RenameModalState{
+				Kind:        "bot",
+				BotID:       bot.ID,
+				CurrentName: bot.Name,
+			})
+		})
+		m.Separator()
 		m.Item(t.T(i18n.KeyBotsOpenBotHome)).OnClick(openBotHome)
-		m.Item(t.T(i18n.KeyBotsBotSettings2)).OnClick(func() { openBotSettings(false) })
+		m.Item(t.T(i18n.KeyBotsBotSettings2)).OnClick(openBotSettings)
 		m.Separator()
 		pauseLabel := t.T(i18n.KeyBotsPauseBot)
 		if bot.Paused {
@@ -206,7 +303,12 @@ func renderBotTreeSection(t kit.Tokens, mod *Module, bot BotSummary, selected bo
 			mod.actions().ToggleBotPaused(bot.ID, !bot.Paused)
 		})
 		m.Separator()
-		m.Item(t.T(i18n.KeyBotsDeleteBot)).Danger().OnClick(func() { openBotSettings(true) })
+		m.Item(t.T(i18n.KeyBotsDeleteBot)).Danger().OnClick(func() {
+			mod.State.DeleteBotModal.Set(&DeleteBotModalState{
+				BotID:   bot.ID,
+				BotName: bot.Name,
+			})
+		})
 	}
 
 	ui.Column().Role(ui.RoleGroup).Label("Bot "+bot.Name).Style(
@@ -219,41 +321,43 @@ func renderBotTreeSection(t kit.Tokens, mod *Module, bot BotSummary, selected bo
 			s.Height(34),
 			s.Align(s.Center),
 			s.Position(s.Relative),
-			s.Gap(5),
-			s.Padding(0, 6),
+			s.Gap(4),
+			s.Padding(0, 4, 0, 4),
 			s.Radius(kit.RadiusSM),
 			s.Background(s.Transparent),
 			s.BorderWidth(0),
+			s.Overflow(s.Clip),
 			kit.HoverColorMotion(),
-		}
-		if !selected {
-			headerAttrs = append(headerAttrs, s.Hover(s.Background(botSidebarHoverWash(p))))
+			s.Hover(s.Background(botSidebarHoverWash(p))),
 		}
 		ui.Row().Group().PopoverMenu(buildBotMenu).Style(headerAttrs...).Children(func() {
-			if selected {
+			ui.Show(isRowActive, func() {
 				ui.Box().IgnoreInput(true).Style(
 					s.Position(s.Absolute),
 					s.Insets(0),
 					s.Radius(kit.RadiusSM),
-					s.Background(rowBg),
+					s.Background(botSidebarActiveWash(p)),
 					kit.BotsActiveSlideIf(mod.State.IsPointerNav("bot:"+botID)),
 				)
-			}
-			toggleBtn := ui.Row().Role(ui.RoleButton).Label("Toggle bot "+bot.Name).Focusable().Style(
-				s.Size(26),
-				s.Align(s.Center),
-				s.Justify(s.Center),
-				s.Radius(kit.RadiusSM),
-				s.Background(s.Transparent),
-				s.BorderWidth(0),
-				s.TextColor(kit.Color(p.TextSub)),
-				s.Hover(s.Background(kit.Color(p.TextMain).Alpha(0.08)), s.TextColor(kit.Color(p.TextMain))),
-				s.Pressed(s.Scale(0.95)),
-				kit.ButtonPressMotion(),
-				kit.FocusRingShadow(t),
-				s.Cursor(s.CursorPointer),
-				s.NoShrink(true),
-			)
+			})
+			toggleBtn := ui.Row().
+				Role(ui.RoleButton).
+				Label("Toggle bot "+bot.Name).
+				Expanded(func() bool { return !mod.State.CollapsedBots.Has(botID) }).
+				Style(
+					s.Size(22),
+					s.Align(s.Center),
+					s.Justify(s.Center),
+					s.Radius(kit.RadiusSM),
+					s.Background(s.Transparent),
+					s.BorderWidth(0),
+					s.TextColor(kit.Color(p.TextSub)),
+					s.Hover(s.Background(kit.Color(p.TextMain).Alpha(0.08)), s.TextColor(kit.Color(p.TextMain))),
+					s.Pressed(s.Scale(0.95)),
+					kit.ButtonPressMotion(),
+					s.Cursor(s.CursorPointer),
+					s.NoShrink(true),
+				)
 			toggleBtn.OnClick(func() {
 				mod.State.CollapsedBots.Toggle(bot.ID)
 			})
@@ -271,136 +375,234 @@ func renderBotTreeSection(t kit.Tokens, mod *Module, bot BotSummary, selected bo
 				})
 			})
 
-			nameBtn := ui.Row().Role(ui.RoleButton).Label("Open bot "+bot.Name).Focusable().Style(
-				s.Grow(1),
-				s.MinWidth(0),
-				s.Height(s.Fill),
-				s.Align(s.Center),
-				s.Gap(7),
-				s.Radius(kit.RadiusSM),
-				s.Background(s.Transparent),
-				s.BorderWidth(0),
-				s.Pressed(s.Scale(0.985)),
-				kit.ButtonPressMotion(),
-				kit.FocusRingShadow(t),
-				s.Cursor(s.CursorPointer),
-			)
-			nameBtn.OnClick(openBotHome)
+			nameBtn := ui.Row().
+				Role(ui.RoleButton).
+				Label("Open bot "+bot.Name).
+				Tooltip(botStatusTooltip(t, bot)).
+				Focusable().
+				Style(
+					s.Grow(1),
+					s.MinWidth(48),
+					s.Height(s.Fill),
+					s.Align(s.Center),
+					s.Gap(6),
+					s.Radius(kit.RadiusSM),
+					s.Background(s.Transparent),
+					s.BorderWidth(0),
+					s.Overflow(s.Clip),
+					s.Pressed(s.Scale(0.985)),
+					kit.ButtonPressMotion(),
+					kit.FocusRingShadow(t),
+					s.Cursor(s.CursorPointer),
+				)
+			nameBtn.OnClick(selectBot)
+			nameBtn.OnKey(func(ev ui.KeyEvent) bool {
+				if ev.Key == ui.KeyLeft && ev.Mods == 0 {
+					mod.State.CollapsedBots.Set(bot.ID, true)
+					return true
+				}
+				if ev.Key == ui.KeyRight && ev.Mods == 0 {
+					mod.State.CollapsedBots.Set(bot.ID, false)
+					return true
+				}
+				return false
+			})
 			nameBtn.Children(func() {
 				ui.Box().Style(
-					s.Size(24),
+					s.Size(22),
 					s.Radius(kit.RadiusSM),
 					s.Align(s.Center),
 					s.Justify(s.Center),
 					s.Background(avatarBg),
 					s.BorderWidth(0),
-					s.TextColor(kit.Color(p.TextMain)),
+					s.TextColor(kit.Color(nameFg)),
 					s.NoShrink(true),
 				).Children(func() {
 					icons.Render(icons.Agent, kit.IconSizeMicro)
 				})
 				ui.Text(bot.Name).Style(
 					kit.ApplyUIFont(t.UIFont),
-					s.FontWeight(nameWeight),
-					s.TextColor(kit.Color(p.TextMain)),
+					s.Dynamic(func() s.Attr {
+						if isRowActive() {
+							return s.FontWeight(s.Semibold)
+						}
+						return s.FontWeight(s.Medium)
+					}),
+					s.TextColor(kit.Color(nameFg)),
 					s.SingleLine(true),
 					s.Grow(1),
 					s.MinWidth(0),
 				)
-				if bot.Paused {
-					kit.Badge(kit.BadgeProps{Tokens: t, Text: t.T(i18n.KeyBotsPaused), Tone: kit.BadgeMuted})
-				}
-				if bot.UsageLimitStopped {
-					kit.Badge(kit.BadgeProps{Tokens: t, Text: t.T(i18n.KeyBotsUsageLimit2), Tone: kit.BadgeWarning})
-				}
 			})
 
+			if bot.RunningCount > 0 {
+				ui.Box().Tooltip(t.Tf(i18n.KeyCommonDRunning, bot.RunningCount)).Style(
+					s.Size(6),
+					s.Radius(3),
+					s.Background(kit.AccentFill(p)),
+					s.NoShrink(true),
+				)
+			}
 			if bot.NeedsYouCount > 0 {
 				kit.Badge(kit.BadgeProps{
 					Tokens:  t,
-					Text:    t.Tf(i18n.KeyBotsDNeedsYou, bot.NeedsYouCount),
+					Text:    fmt.Sprintf("%d", bot.NeedsYouCount),
 					Tone:    kit.BadgeWarning,
 					Tabular: true,
 				})
-			}
-			if bot.RunningCount > 0 {
-				kit.Badge(kit.BadgeProps{
-					Tokens:  t,
-					Text:    t.Tf(i18n.KeyCommonDRunning, bot.RunningCount),
-					Tone:    kit.BadgeAccent,
-					Tabular: true,
-				})
+			} else if bot.UsageLimitStopped {
+				ui.Box().Tooltip(t.T(i18n.KeyBotsUsageLimit2)).Style(
+					s.Size(7),
+					s.Radius(4),
+					s.Background(kit.Color(p.StatusWarning)),
+					s.NoShrink(true),
+				)
+			} else if bot.Paused {
+				ui.Box().Tooltip(t.T(i18n.KeyBotsPaused)).Style(
+					s.Size(6),
+					s.Radius(3),
+					s.Background(kit.Color(p.TextHint)),
+					s.NoShrink(true),
+				)
 			}
 
-			botHeaderActionBtn(t, "New session "+bot.Name, t.T(i18n.KeyBotsNewSession), icons.Plus, createNewSession)
-			botHeaderActionBtn(t, "Settings "+bot.Name, t.T(i18n.KeyBotsBotSettings2), icons.Settings, func() {
-				openBotSettings(false)
+			ui.Row().Style(
+				s.Align(s.Center),
+				s.Gap(1),
+				s.NoShrink(true),
+				s.Opacity(0),
+				s.GroupHover(s.Opacity(1)),
+				s.GroupFocusWithin(s.Opacity(1)),
+				kit.HoverOpacityMotion(),
+			).Children(func() {
+				moreBtn := ui.Row().
+					Role(ui.RoleButton).
+					Label("Bot menu "+bot.Name).
+					Tooltip(t.T(i18n.KeyBotsBotSettings2)).
+					Style(botRowHoverIconStyle(t)...).
+					PopoverMenuButton(buildBotMenu, ui.PopoverMenuButtonOptions{Placement: ui.Placement{Align: s.End}})
+				moreBtn.Children(func() {
+					icons.Render(icons.MoreVertical, 14)
+				})
+				addBtn := ui.Row().
+					Role(ui.RoleButton).
+					Label("New session " + bot.Name).
+					Tooltip(t.T(i18n.KeyBotsNewSession)).
+					Style(botRowHoverIconStyle(t)...)
+				addBtn.OnClick(createNewSession)
+				addBtn.Children(func() {
+					icons.Render(icons.Plus, 14)
+				})
 			})
 		})
 
 		ui.Show(func() bool { return !mod.State.CollapsedBots.Has(botID) }, func() {
 			ui.Column().Style(
 				s.Width(s.Fill),
-				s.Padding(1, 2, 2, 20),
+				s.Padding(1, 2, 2, 16),
 				s.Gap(1),
 				kit.CollapseMotion(),
 			).Children(func() {
-				for _, ch := range bot.Chats {
-					chatNode := ch
-					chatID := strings.TrimSpace(chatNode.ID)
-					chatKey := "bot-" + bot.ID + "-" + chatID
-					if chatID == "" {
-						chatKey = "bot-" + bot.ID + "-default"
-					}
-					chatDisplay := FormatBotSessionTitle(t, chatNode.Title)
-					openChat := func() {
-						mod.State.MarkPointerNav("chat:" + chatKey)
-						mod.actions().OpenChat(bot.ID, chatNode.ID)
-					}
-					isHomeChat := chatNode.IsDefault || chatID == "" || strings.EqualFold(chatID, "default")
-					buildChatMenu := func(m *ui.Menu) {
-						kit.MenuMotion(m)
-						m.Item(t.T(i18n.KeyBotsOpenSession)).OnClick(openChat)
-						if !isHomeChat {
-							m.Separator()
-							m.Item(t.T(i18n.KeyBotsDeleteSession)).Danger().OnClick(func() {
-								mod.actions().DeleteChat(bot.ID, chatNode.ID)
-							})
+				ui.Column().Style(
+					s.Width(s.Fill),
+					s.Padding(0, 0, 0, 7),
+					s.Gap(1),
+					s.BorderWidth(0, 0, 0, 1),
+					s.BorderColor(kit.Color(p.Outline).Alpha(0.35)),
+				).Children(func() {
+					for _, ch := range bot.Chats {
+						chatNode := ch
+						chatID := strings.TrimSpace(chatNode.ID)
+						chatKey := "bot-" + bot.ID + "-" + chatID
+						if chatID == "" {
+							chatKey = "bot-" + bot.ID + "-default"
 						}
+						chatDisplay := FormatBotSessionTitle(t, chatNode.Title)
+						openChat := func() {
+							mod.State.MarkPointerNav("chat:" + chatKey)
+							mod.actions().OpenChat(bot.ID, chatNode.ID)
+						}
+						isHomeChat := chatNode.IsDefault || chatID == "" || strings.EqualFold(chatID, "default")
+						buildChatMenu := func(m *ui.Menu) {
+							kit.MenuMotion(m)
+							m.Item(t.T(i18n.KeyBotsOpenSession)).OnClick(openChat)
+							if !isHomeChat {
+								m.Item(t.T(i18n.KeyBotsRenameSession)).OnClick(func() {
+									mod.State.RenameModal.Set(&RenameModalState{
+										Kind:        "chat",
+										BotID:       bot.ID,
+										ChatID:      chatNode.ID,
+										CurrentName: chatNode.Title,
+									})
+								})
+								m.Separator()
+								m.Item(t.T(i18n.KeyBotsDeleteSession)).Danger().OnClick(func() {
+									mod.State.DeleteChatModal.Set(&DeleteChatModalState{
+										BotID:  bot.ID,
+										ChatID: chatNode.ID,
+										Title:  chatNode.Title,
+									})
+								})
+							}
+						}
+						renderBotBranchRow(
+							t, mod, bot.ID, "Chat "+chatNode.Title, "", chatDisplay,
+							activeChatKey != "" && activeChatKey == chatKey,
+							mod.State.IsPointerNav("chat:"+chatKey),
+							chatNode.NeedsYou, chatNode.Running, chatNode.Workers,
+							openChat,
+							buildChatMenu,
+							!isHomeChat,
+						)
 					}
-					renderBotBranchRow(
-						t, mod, bot.ID, "Chat "+chatNode.Title, "", chatDisplay,
-						activeChatKey != "" && activeChatKey == chatKey,
-						mod.State.IsPointerNav("chat:"+chatKey),
-						chatNode.NeedsYou, chatNode.Running, chatNode.Workers,
-						openChat,
-						buildChatMenu,
-					)
-				}
-				for _, grp := range bot.Groups {
-					groupNode := grp
-					groupKey := "bot-" + bot.ID + "-group-" + strings.TrimSpace(groupNode.ID)
-					renderBotBranchRow(
-						t, mod, bot.ID, "Group "+groupNode.Name, t.T(i18n.KeyBotsGroup), groupNode.Name,
-						activeChatKey != "" && activeChatKey == groupKey,
-						mod.State.IsPointerNav("chat:"+groupKey),
-						groupNode.NeedsYou, 0, groupNode.Workers,
-						func() {
+					for _, grp := range bot.Groups {
+						groupNode := grp
+						groupKey := "bot-" + bot.ID + "-group-" + strings.TrimSpace(groupNode.ID)
+						openGrp := func() {
 							mod.State.MarkPointerNav("chat:" + groupKey)
 							mod.actions().OpenGroup(bot.ID, groupNode.ID)
-						},
-						nil,
-					)
-				}
+						}
+						buildGroupMenu := func(m *ui.Menu) {
+							kit.MenuMotion(m)
+							m.Item(t.T(i18n.KeyBotsOpenSession)).OnClick(openGrp)
+						}
+						renderBotBranchRow(
+							t, mod, bot.ID, "Group "+groupNode.Name, t.T(i18n.KeyBotsGroup), groupNode.Name,
+							activeChatKey != "" && activeChatKey == groupKey,
+							mod.State.IsPointerNav("chat:"+groupKey),
+							groupNode.NeedsYou, 0, groupNode.Workers,
+							openGrp,
+							buildGroupMenu,
+							false,
+						)
+					}
+				})
 			})
 		})
 	})
 }
 
-func botHeaderActionBtn(t kit.Tokens, label, tooltip, iconName string, onClick func()) {
+func botStatusTooltip(t kit.Tokens, bot BotSummary) string {
+	parts := []string{bot.Name}
+	if bot.Paused {
+		parts = append(parts, t.T(i18n.KeyBotsPaused))
+	}
+	if bot.UsageLimitStopped {
+		parts = append(parts, t.T(i18n.KeyBotsUsageLimit2))
+	}
+	if bot.NeedsYouCount > 0 {
+		parts = append(parts, t.Tf(i18n.KeyBotsDNeedsYou, bot.NeedsYouCount))
+	}
+	if bot.RunningCount > 0 {
+		parts = append(parts, t.Tf(i18n.KeyCommonDRunning, bot.RunningCount))
+	}
+	return strings.Join(parts, " · ")
+}
+
+func botRowHoverIconStyle(t kit.Tokens) []s.Attr {
 	p := t.Palette
-	btn := ui.Row().Role(ui.RoleButton).Label(label).Tooltip(tooltip).Focusable().Style(
-		s.Size(26),
+	return []s.Attr{
+		s.Size(24),
 		s.Align(s.Center),
 		s.Justify(s.Center),
 		s.Radius(kit.RadiusSM),
@@ -408,18 +610,10 @@ func botHeaderActionBtn(t kit.Tokens, label, tooltip, iconName string, onClick f
 		s.BorderWidth(0),
 		s.Cursor(s.CursorPointer),
 		s.TextColor(kit.Color(p.TextSub)),
-		s.Opacity(0.75),
-		s.GroupHover(s.Opacity(1)),
-		s.GroupFocusWithin(s.Opacity(1)),
-		s.Hover(s.Background(kit.Color(p.TextMain).Alpha(0.08)), s.TextColor(kit.Color(p.TextMain)), s.Opacity(1)),
-		kit.HoverOpacityMotion(),
+		s.Hover(s.Background(kit.Color(p.TextMain).Alpha(0.08)), s.TextColor(kit.Color(p.TextMain))),
 		kit.FocusRingShadow(t),
 		s.NoShrink(true),
-	)
-	btn.OnClick(onClick)
-	btn.Children(func() {
-		icons.Render(iconName, 15)
-	})
+	}
 }
 
 func renderBotBranchRow(
@@ -431,6 +625,7 @@ func renderBotBranchRow(
 	workers []BotWorkerNode,
 	onClick func(),
 	contextMenu func(m *ui.Menu),
+	showHoverMenuBtn bool,
 ) {
 	p := t.Palette
 	ui.Column().Style(s.Width(s.Fill), s.Gap(1)).Children(func() {
@@ -446,13 +641,13 @@ func renderBotBranchRow(
 		} else if needsYou > 0 || running > 0 {
 			textFg = p.TextMain
 		}
-		row := ui.Row().Role(ui.RoleButton).Label(a11yLabel).Focusable().Style(
+		row := ui.Row().Group().Role(ui.RoleButton).Label(a11yLabel).Focusable().Style(
 			s.Position(s.Relative),
 			s.Width(s.Fill),
 			s.MinHeight(30),
 			s.Align(s.Center),
 			s.Gap(6),
-			s.Padding(5, 6),
+			s.Padding(4, 6),
 			s.Radius(kit.RadiusSM),
 			s.Background(s.Transparent),
 			s.BorderWidth(0),
@@ -499,6 +694,21 @@ func renderBotBranchRow(
 			if running > 0 {
 				kit.Badge(kit.BadgeProps{Tokens: t, Text: fmt.Sprintf("%d", running), Tone: kit.BadgeAccent, Tabular: true})
 			}
+			if showHoverMenuBtn && contextMenu != nil {
+				moreBtn := ui.Row().
+					Role(ui.RoleButton).
+					Label("Session menu "+title).
+					Style(append(botRowHoverIconStyle(t),
+						s.Opacity(0),
+						s.GroupHover(s.Opacity(1)),
+						s.GroupFocusWithin(s.Opacity(1)),
+						kit.HoverOpacityMotion(),
+					)...).
+					PopoverMenuButton(contextMenu, ui.PopoverMenuButtonOptions{Placement: ui.Placement{Align: s.End}})
+				moreBtn.Children(func() {
+					icons.Render(icons.MoreVertical, 14)
+				})
+			}
 		})
 
 		for _, w := range workers {
@@ -514,28 +724,29 @@ func renderWorkerRow(t kit.Tokens, mod *Module, botID string, w BotWorkerNode) {
 		s.MinHeight(28),
 		s.Align(s.Center),
 		s.Gap(6),
-		s.Padding(3, 6, 3, 16),
+		s.Padding(0, 4, 0, 14),
 		s.Radius(kit.RadiusSM),
 		s.Background(s.Transparent),
-		s.BorderWidth(0),
 		s.Hover(s.Background(botSidebarHoverWash(p))),
 	).Children(func() {
-		renderWorkerStateDot(t, w.State)
-		openTerm := ui.Row().Role(ui.RoleButton).Label("Open worker "+w.Title).Focusable().Style(
+		renderWorkerStateDot(p, w.State)
+		openBtn := ui.Row().Role(ui.RoleButton).Label("Open worker "+w.Title).Focusable().Style(
 			s.Grow(1),
 			s.MinWidth(0),
+			s.MinHeight(28),
 			s.Align(s.Center),
 			s.Gap(6),
+			s.Padding(4, 2),
 			s.Radius(kit.RadiusSM),
 			s.Background(s.Transparent),
 			s.BorderWidth(0),
-			kit.FocusRingShadow(t),
 			s.Cursor(s.CursorPointer),
+			kit.FocusRingShadow(t),
 		)
-		openTerm.OnClick(func() {
+		openBtn.OnClick(func() {
 			mod.actions().OpenWorkerTerminal(botID, w.ID)
 		})
-		openTerm.Children(func() {
+		openBtn.Children(func() {
 			ui.Text(w.Title).Style(
 				kit.ApplyUIFont(t.UIFont),
 				s.FontSize(kit.CompactFontSize(t.UIFont)),
@@ -544,26 +755,28 @@ func renderWorkerRow(t kit.Tokens, mod *Module, botID string, w BotWorkerNode) {
 				s.MinWidth(0),
 				s.SingleLine(true),
 			)
-			worker := w
-			ui.Show(func() bool { return workerMetaText(t, mod, worker) != "" }, func() {
-				ui.Text(func() string { return workerMetaText(t, mod, worker) }).Style(
-					s.Dynamic(func() s.Attr {
-						return kit.MonoMicroAttrs(t, workerMetaText(t, mod, worker))
-					}),
-					s.TextColor(workerMetaColor(t, worker.State)),
+			ui.Dynamic(func() {
+				now := mod.State.NowTick.Get()
+				statusText, tone := workerMetaLabel(t, w, now)
+				if statusText == "" {
+					return
+				}
+				fg := workerMetaColor(p, tone)
+				ui.Text(statusText).Style(
+					monoSummaryAttrs(t, statusText),
+					s.TextColor(kit.Color(fg)),
 					s.NoWrap(true),
 				)
 			})
 		})
-
 		if w.HasDiff {
 			kit.IconButton(kit.IconButtonProps{
 				Tokens:   t,
 				Label:    "Diff " + w.Title,
 				Tooltip:  t.T(i18n.KeyBotsOpenDiff),
-				Size:     26,
+				Size:     kit.IconButtonCompact,
 				Icon:     icons.GitDiff,
-				IconSize: kit.IconSizeMicro,
+				IconSize: 13,
 				OnClick: func() {
 					mod.actions().OpenWorkerDiff(botID, w.ID)
 				},
@@ -572,69 +785,75 @@ func renderWorkerRow(t kit.Tokens, mod *Module, botID string, w BotWorkerNode) {
 	})
 }
 
-func renderWorkerStateDot(t kit.Tokens, st WorkerState) {
-	p := t.Palette
-	attrs := []s.Attr{s.Size(8), s.Radius(kit.RadiusXS), s.NoShrink(true)}
-	switch st {
+func renderWorkerStateDot(p theme.DerivedPalette, state WorkerState) {
+	fill := kit.Color(p.TextHint)
+	border := s.Transparent
+	borderW := float32(0)
+	switch state {
 	case WorkerRunning:
-		attrs = append(attrs, s.Background(kit.AccentFill(p)))
+		fill = kit.AccentFill(p)
 	case WorkerNeedsYou:
-		attrs = append(attrs, s.Background(kit.Color(p.StatusWarning)))
+		fill = kit.Color(p.StatusWarning)
 	case WorkerAskingBot:
-		attrs = append(attrs, s.BorderWidth(1.5), s.BorderColor(kit.AccentFill(p)))
+		fill = s.Transparent
+		border = kit.AccentFill(p)
+		borderW = 1.5
 	case WorkerUnreachable:
-		attrs = append(attrs, s.Background(kit.Color(p.TextSub)))
+		fill = kit.Color(p.TextHint)
 	case WorkerDone:
-		attrs = append(attrs, s.Background(kit.Color(p.StatusGreen)))
+		fill = kit.Color(p.StatusGreen)
 	case WorkerFailed:
-		attrs = append(attrs, s.Background(kit.Color(p.StatusError)))
-	default:
-		attrs = append(attrs, s.Background(kit.Color(p.TextSub)))
+		fill = kit.Color(p.StatusError)
 	}
-	ui.Box().Style(attrs...)
+	ui.Box().Style(
+		s.Size(7),
+		s.Radius(kit.RadiusXS),
+		s.Background(fill),
+		s.BorderWidth(borderW),
+		s.BorderColor(border),
+		s.NoShrink(true),
+	)
 }
 
-func workerMetaText(t kit.Tokens, mod *Module, w BotWorkerNode) string {
+func workerMetaLabel(t kit.Tokens, w BotWorkerNode, now time.Time) (string, string) {
 	switch w.State {
-	case WorkerNeedsYou:
-		return t.T(i18n.KeyCommonNeedsYou)
-	case WorkerAskingBot:
-		return t.T(i18n.KeyBotsAskingBot)
-	case WorkerUnreachable:
-		return t.T(i18n.KeyBotsUnreachable)
-	case WorkerFailed:
-		if strings.TrimSpace(w.Note) != "" {
-			return w.Note
+	case WorkerRunning:
+		if !w.StartedAt.IsZero() {
+			return formatElapsed(w.StartedAt, time.Time{}, now), "accent"
 		}
-		return t.T(i18n.KeyCommonFailed)
+		return t.T(i18n.KeyTabsRunning), "accent"
+	case WorkerNeedsYou:
+		return t.T(i18n.KeyBotsNeedsYou), "warn"
+	case WorkerAskingBot:
+		return t.T(i18n.KeyBotsAskingBot), "accent"
+	case WorkerUnreachable:
+		return t.T(i18n.KeyBotsUnreachable), "muted"
 	case WorkerDone:
 		if !w.StartedAt.IsZero() && !w.SettledAt.IsZero() {
-			return FormatElapsed(w.StartedAt, w.SettledAt)
+			return formatElapsed(w.StartedAt, w.SettledAt, now), "green"
 		}
-		return t.T(i18n.KeyCommonDone)
+		return t.T(i18n.KeyCommonDone2), "green"
+	case WorkerFailed:
+		if w.Note != "" {
+			return w.Note, "error"
+		}
+		return t.T(i18n.KeyCommonFailed), "error"
 	default:
-		if w.UsageLimitStopped {
-			return t.T(i18n.KeyBotsUsageLimit)
-		}
-		if !w.StartedAt.IsZero() {
-			return FormatElapsed(w.StartedAt, mod.State.NowTick.Get())
-		}
-		return t.T(i18n.KeyTabsRunning)
+		return "", "muted"
 	}
 }
 
-func workerMetaColor(t kit.Tokens, st WorkerState) s.Color {
-	p := t.Palette
-	switch st {
-	case WorkerNeedsYou:
-		return kit.Color(theme.ForegroundColorWithMinimumContrast(p.StatusWarning, p.Surface1, theme.MinContrastText))
-	case WorkerFailed:
-		return kit.Color(theme.ForegroundColorWithMinimumContrast(p.StatusError, p.Surface1, theme.MinContrastText))
-	case WorkerDone:
-		return kit.Color(theme.ForegroundColorWithMinimumContrast(p.StatusGreen, p.Surface1, theme.MinContrastText))
-	case WorkerRunning, WorkerAskingBot:
-		return kit.Color(theme.ForegroundColorWithMinimumContrast(p.UIAccentFill(), p.Surface1, theme.MinContrastText))
+func workerMetaColor(p theme.DerivedPalette, tone string) theme.RGBA {
+	switch tone {
+	case "accent":
+		return theme.ForegroundColorWithMinimumContrast(p.UIAccentFill(), p.Surface1, theme.MinContrastText)
+	case "warn":
+		return theme.ForegroundColorWithMinimumContrast(p.StatusWarning, p.Surface1, theme.MinContrastText)
+	case "green":
+		return theme.ForegroundColorWithMinimumContrast(p.StatusGreen, p.Surface1, theme.MinContrastText)
+	case "error":
+		return theme.ForegroundColorWithMinimumContrast(p.StatusError, p.Surface1, theme.MinContrastText)
 	default:
-		return kit.Color(p.TextSub)
+		return p.TextSub
 	}
 }

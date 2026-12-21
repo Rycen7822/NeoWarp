@@ -194,11 +194,21 @@ type WorkItemAsk struct {
 	Options  []QuickOption
 }
 
+// WorkItemEventView models one activity event/comment inside a Work Item detail screen.
+type WorkItemEventView struct {
+	ID        int64
+	Kind      string
+	ActorKind string
+	Text      string
+	CreatedAt string
+}
+
 // WorkItemView describes a Bot Work Item shown in Bot Home and item detail view.
 type WorkItemView struct {
 	ID           string
 	BotID        string
 	Number       int
+	Version      int64
 	Title        string
 	Status       string
 	Urgency      string
@@ -206,6 +216,7 @@ type WorkItemView struct {
 	SnoozedUntil string
 	Links        []ItemLinkChip
 	Asks         []WorkItemAsk
+	Events       []WorkItemEventView
 }
 
 // UpNextSuggestion describes one read-only Look-Around suggestion card.
@@ -214,18 +225,22 @@ type UpNextSuggestion struct {
 	BotID   string
 	Title   string
 	Summary string
+	Ask     string
 	Source  string
 }
 
 // UpcomingAutomation describes one scheduled Cron, --once, or PR Watch automation.
 type UpcomingAutomation struct {
-	ID          string
-	BotID       string
-	Name        string
-	Schedule    string
-	NextRunHint string
-	Paused      bool
-	Kind        string
+	ID            string
+	BotID         string
+	Name          string
+	Schedule      string
+	Prompt        string
+	NextRunHint   string
+	LastRunAt     string
+	LastSessionID string
+	Paused        bool
+	Kind          string
 }
 
 // MemoryHistoryEntry describes one reversible memory edit recorded in bot_memory_history.
@@ -242,10 +257,16 @@ type MemoryHistoryEntry struct {
 type BotToolEntry struct {
 	ID          string
 	Name        string
+	Kind        string
 	URL         string
+	Command     string
+	Args        []string
 	AuthKind    string
+	AuthHeader  string
 	Connected   bool
+	NeedsSignIn bool
 	StatusLabel string
+	Problem     string
 }
 
 // BotSkillEntry describes one own or linked skill attached to a Bot.
@@ -257,15 +278,25 @@ type BotSkillEntry struct {
 	Enabled     bool
 }
 
+// BotModelOption describes one selectable model returned by the daemon catalog.
+type BotModelOption struct {
+	ID       string
+	Label    string
+	Subtitle string
+	Efforts  []string
+}
+
 // BotSettingsData holds the editable settings snapshot for one Bot drill-in view.
 type BotSettingsData struct {
 	BotID                string
 	Name                 string
 	Agent                string
 	Model                string
+	Effort               string
 	PermissionMode       string
 	CodexHome            string
 	PiAgentDir           string
+	ClaudeConfigDir      string
 	GeminiDir            string
 	AllowWorkerApprovals bool
 	LookAroundEnabled    bool
@@ -329,6 +360,13 @@ func BuiltInTemplates() []BotTemplate {
 	}
 }
 
+// ImportSourceOption describes one detected external bot directory.
+type ImportSourceOption struct {
+	App     string
+	Label   string
+	RootDir string
+}
+
 // ImportPlanSummary previews an offline import from Orca/OpenBot/OpenClaw/Hermes.
 type ImportPlanSummary struct {
 	SourceKind     string
@@ -339,7 +377,7 @@ type ImportPlanSummary struct {
 	RefusedSecrets []string
 }
 
-// KickoffStepStatus classifies each step in the 3-step first-run kickoff bar.
+// KickoffStepStatus classifies each step in the new-Bot submission state.
 type KickoffStepStatus string
 
 const (
@@ -349,8 +387,7 @@ const (
 	KickoffFailed  KickoffStepStatus = "failed"
 )
 
-// KickoffState tracks the 3-step new-Bot kickoff flow:
-// Create bot -> Start Agent -> First message.
+// KickoffState tracks in-flight new-Bot creation and retryable failures.
 type KickoffState struct {
 	Active       bool
 	BotID        string
@@ -385,84 +422,195 @@ type CreateBotRequest struct {
 	Name           string
 	Agent          string
 	Model          string
+	Effort         string
 	TemplateID     string
 	Purpose        string
 	SelectedSkills []string
 	ImportSource   string
 }
 
+type ScheduleUpsertRequest struct {
+	TriggerID string
+	BotID     string
+	Name      string
+	Schedule  string
+	Prompt    string
+	Enabled   bool
+}
+
+type UpsertToolRequest struct {
+	BotID      string
+	Name       string
+	Kind       string
+	URL        string
+	Command    string
+	Args       []string
+	AuthMode   string
+	AuthHeader string
+	APIKey     string
+}
+
+type DeleteBotModalState struct {
+	BotID   string
+	BotName string
+}
+
+type DeleteChatModalState struct {
+	BotID  string
+	ChatID string
+	Title  string
+}
+
+type RenameModalState struct {
+	Kind        string
+	BotID       string
+	ChatID      string
+	CurrentName string
+}
+
+type ScheduleModalState struct {
+	BotID     string
+	TriggerID string
+	Name      string
+	Schedule  string
+	Prompt    string
+	Enabled   bool
+}
+
+type ToolModalState struct {
+	BotID string
+}
+
 // BotActions defines the decoupled host callback contract for all Bot UI surfaces.
 type BotActions interface {
+	SelectBot(botID string)
 	OpenBotHome(botID string)
+	OpenBotSettings(botID string)
 	OpenChat(botID, chatID string)
 	CreateChat(botID string)
 	DeleteChat(botID, chatID string)
+	RenameBot(botID, name string)
+	RenameChat(botID, chatID, title string)
 	OpenGroup(botID, groupID string)
 	OpenWorkerTerminal(botID, workerID string)
 	OpenWorkerDiff(botID, workerID string)
 	OpenNewBotWizard()
 	OpenChiefOfStaff()
+	ToggleChiefOfStaff()
 
 	ApproveNeed(botID, approvalID string)
 	DenyNeed(botID, approvalID string)
 	OpenNeed(row NeedRow)
 	ApproveSkillProposal(botID, proposalID string)
 	RejectSkillProposal(botID, proposalID string)
+	LoadWorkItemDetail(botID, itemID string)
 	ReplyWorkItem(botID, itemID, answer string)
+	UpdateWorkItemStatus(botID, itemID, status string, unsnooze bool)
 	SnoozeWorkItem(botID, itemID, duration string)
 	OpenLinkChip(botID string, chip ItemLinkChip)
 	StartUpNext(botID, suggestionID string)
 	DismissUpNext(botID, suggestionID string)
 	TriggerLookNow(botID string)
 	RunAutomationNow(botID, automationID string)
+	UpsertSchedule(req ScheduleUpsertRequest)
+	ToggleSchedule(botID, triggerID string, enabled bool)
+	DeleteSchedule(botID, triggerID string)
+	OpenScheduleRun(botID, sessionID string)
 
 	SaveBotSettings(data BotSettingsData)
 	UndoMemoryEntry(botID, entryID string)
+	UpsertTool(req UpsertToolRequest)
 	ConnectToolOAuth(botID, toolID string)
 	RemoveTool(botID, toolID string)
 	ToggleBotPaused(botID string, paused bool)
 	DeleteBot(botID string)
+	DeleteBotWithOptions(botID string, removeFiles bool)
 
 	CreateBot(req CreateBotRequest)
 	RetryKickoff(botID string)
 	OpenDigestEntry(entry DigestEntry)
+	RequestBotModels(agent string)
+	RefreshImportSources(customPath string)
+	BrowseFolder(title string, onPicked func(path string))
 }
 
 type CallbackActions struct {
+	OnSelectBot            func(botID string)
 	OnOpenBotHome          func(botID string)
+	OnOpenBotSettings      func(botID string)
 	OnOpenChat             func(botID, chatID string)
 	OnCreateChat           func(botID string)
 	OnDeleteChat           func(botID, chatID string)
+	OnRenameBot            func(botID, name string)
+	OnRenameChat           func(botID, chatID, title string)
 	OnOpenGroup            func(botID, groupID string)
 	OnOpenWorkerTerminal   func(botID, workerID string)
 	OnOpenWorkerDiff       func(botID, workerID string)
 	OnOpenNewBotWizard     func()
 	OnOpenChiefOfStaff     func()
+	OnToggleChiefOfStaff   func()
 	OnApproveNeed          func(botID, approvalID string)
 	OnDenyNeed             func(botID, approvalID string)
 	OnOpenNeed             func(row NeedRow)
 	OnApproveSkillProposal func(botID, proposalID string)
 	OnRejectSkillProposal  func(botID, proposalID string)
+	OnLoadWorkItemDetail   func(botID, itemID string)
 	OnReplyWorkItem        func(botID, itemID, answer string)
+	OnUpdateWorkItemStatus func(botID, itemID, status string, unsnooze bool)
 	OnSnoozeWorkItem       func(botID, itemID, duration string)
 	OnOpenLinkChip         func(botID string, chip ItemLinkChip)
 	OnStartUpNext          func(botID, suggestionID string)
 	OnDismissUpNext        func(botID, suggestionID string)
 	OnTriggerLookNow       func(botID string)
 	OnRunAutomationNow     func(botID, automationID string)
+	OnUpsertSchedule       func(req ScheduleUpsertRequest)
+	OnToggleSchedule       func(botID, triggerID string, enabled bool)
+	OnDeleteSchedule       func(botID, triggerID string)
+	OnOpenScheduleRun      func(botID, sessionID string)
 	OnSaveBotSettings      func(data BotSettingsData)
 	OnUndoMemoryEntry      func(botID, entryID string)
+	OnUpsertTool           func(req UpsertToolRequest)
 	OnConnectToolOAuth     func(botID, toolID string)
 	OnRemoveTool           func(botID, toolID string)
 	OnToggleBotPaused      func(botID string, paused bool)
 	OnDeleteBot            func(botID string)
+	OnDeleteBotWithOptions func(botID string, removeFiles bool)
 	OnCreateBot            func(req CreateBotRequest)
 	OnRetryKickoff         func(botID string)
 	OnOpenDigestEntry      func(entry DigestEntry)
+	OnRequestBotModels     func(agent string)
+	OnRefreshImportSources func(customPath string)
+	OnBrowseFolder         func(title string, onPicked func(path string))
+}
+
+func (a *CallbackActions) SelectBot(botID string) {
+	if a == nil {
+		return
+	}
+	if a.OnSelectBot != nil {
+		a.OnSelectBot(botID)
+		return
+	}
+	if a.OnOpenBotHome != nil {
+		a.OnOpenBotHome(botID)
+	}
 }
 
 func (a *CallbackActions) OpenBotHome(botID string) {
 	if a != nil && a.OnOpenBotHome != nil {
+		a.OnOpenBotHome(botID)
+	}
+}
+
+func (a *CallbackActions) OpenBotSettings(botID string) {
+	if a == nil {
+		return
+	}
+	if a.OnOpenBotSettings != nil {
+		a.OnOpenBotSettings(botID)
+		return
+	}
+	if a.OnOpenBotHome != nil {
 		a.OnOpenBotHome(botID)
 	}
 }
@@ -482,6 +630,18 @@ func (a *CallbackActions) CreateChat(botID string) {
 func (a *CallbackActions) DeleteChat(botID, chatID string) {
 	if a != nil && a.OnDeleteChat != nil {
 		a.OnDeleteChat(botID, chatID)
+	}
+}
+
+func (a *CallbackActions) RenameBot(botID, name string) {
+	if a != nil && a.OnRenameBot != nil {
+		a.OnRenameBot(botID, name)
+	}
+}
+
+func (a *CallbackActions) RenameChat(botID, chatID, title string) {
+	if a != nil && a.OnRenameChat != nil {
+		a.OnRenameChat(botID, chatID, title)
 	}
 }
 
@@ -511,6 +671,19 @@ func (a *CallbackActions) OpenNewBotWizard() {
 
 func (a *CallbackActions) OpenChiefOfStaff() {
 	if a != nil && a.OnOpenChiefOfStaff != nil {
+		a.OnOpenChiefOfStaff()
+	}
+}
+
+func (a *CallbackActions) ToggleChiefOfStaff() {
+	if a == nil {
+		return
+	}
+	if a.OnToggleChiefOfStaff != nil {
+		a.OnToggleChiefOfStaff()
+		return
+	}
+	if a.OnOpenChiefOfStaff != nil {
 		a.OnOpenChiefOfStaff()
 	}
 }
@@ -545,9 +718,21 @@ func (a *CallbackActions) RejectSkillProposal(botID, proposalID string) {
 	}
 }
 
+func (a *CallbackActions) LoadWorkItemDetail(botID, itemID string) {
+	if a != nil && a.OnLoadWorkItemDetail != nil {
+		a.OnLoadWorkItemDetail(botID, itemID)
+	}
+}
+
 func (a *CallbackActions) ReplyWorkItem(botID, itemID, answer string) {
 	if a != nil && a.OnReplyWorkItem != nil {
 		a.OnReplyWorkItem(botID, itemID, answer)
+	}
+}
+
+func (a *CallbackActions) UpdateWorkItemStatus(botID, itemID, status string, unsnooze bool) {
+	if a != nil && a.OnUpdateWorkItemStatus != nil {
+		a.OnUpdateWorkItemStatus(botID, itemID, status, unsnooze)
 	}
 }
 
@@ -587,6 +772,30 @@ func (a *CallbackActions) RunAutomationNow(botID, automationID string) {
 	}
 }
 
+func (a *CallbackActions) UpsertSchedule(req ScheduleUpsertRequest) {
+	if a != nil && a.OnUpsertSchedule != nil {
+		a.OnUpsertSchedule(req)
+	}
+}
+
+func (a *CallbackActions) ToggleSchedule(botID, triggerID string, enabled bool) {
+	if a != nil && a.OnToggleSchedule != nil {
+		a.OnToggleSchedule(botID, triggerID, enabled)
+	}
+}
+
+func (a *CallbackActions) DeleteSchedule(botID, triggerID string) {
+	if a != nil && a.OnDeleteSchedule != nil {
+		a.OnDeleteSchedule(botID, triggerID)
+	}
+}
+
+func (a *CallbackActions) OpenScheduleRun(botID, sessionID string) {
+	if a != nil && a.OnOpenScheduleRun != nil {
+		a.OnOpenScheduleRun(botID, sessionID)
+	}
+}
+
 func (a *CallbackActions) SaveBotSettings(data BotSettingsData) {
 	if a != nil && a.OnSaveBotSettings != nil {
 		a.OnSaveBotSettings(data)
@@ -596,6 +805,12 @@ func (a *CallbackActions) SaveBotSettings(data BotSettingsData) {
 func (a *CallbackActions) UndoMemoryEntry(botID, entryID string) {
 	if a != nil && a.OnUndoMemoryEntry != nil {
 		a.OnUndoMemoryEntry(botID, entryID)
+	}
+}
+
+func (a *CallbackActions) UpsertTool(req UpsertToolRequest) {
+	if a != nil && a.OnUpsertTool != nil {
+		a.OnUpsertTool(req)
 	}
 }
 
@@ -618,7 +833,27 @@ func (a *CallbackActions) ToggleBotPaused(botID string, paused bool) {
 }
 
 func (a *CallbackActions) DeleteBot(botID string) {
-	if a != nil && a.OnDeleteBot != nil {
+	if a == nil {
+		return
+	}
+	if a.OnDeleteBotWithOptions != nil {
+		a.OnDeleteBotWithOptions(botID, false)
+		return
+	}
+	if a.OnDeleteBot != nil {
+		a.OnDeleteBot(botID)
+	}
+}
+
+func (a *CallbackActions) DeleteBotWithOptions(botID string, removeFiles bool) {
+	if a == nil {
+		return
+	}
+	if a.OnDeleteBotWithOptions != nil {
+		a.OnDeleteBotWithOptions(botID, removeFiles)
+		return
+	}
+	if a.OnDeleteBot != nil {
 		a.OnDeleteBot(botID)
 	}
 }
@@ -641,38 +876,72 @@ func (a *CallbackActions) OpenDigestEntry(entry DigestEntry) {
 	}
 }
 
+func (a *CallbackActions) RequestBotModels(agent string) {
+	if a != nil && a.OnRequestBotModels != nil {
+		a.OnRequestBotModels(agent)
+	}
+}
+
+func (a *CallbackActions) RefreshImportSources(customPath string) {
+	if a != nil && a.OnRefreshImportSources != nil {
+		a.OnRefreshImportSources(customPath)
+	}
+}
+
+func (a *CallbackActions) BrowseFolder(title string, onPicked func(path string)) {
+	if a != nil && a.OnBrowseFolder != nil {
+		a.OnBrowseFolder(title, onPicked)
+	}
+}
+
 type wizardDraftState struct {
 	mode           *ui.Signal[string]
 	name           *ui.Signal[string]
 	agent          *ui.Signal[string]
+	model          *ui.Signal[string]
+	effort         *ui.Signal[string]
 	purpose        *ui.Signal[string]
+	importPath     *ui.Signal[string]
 	err            *ui.Signal[string]
 	selectedTpl    *ui.Signal[string]
 	selectedSkills *ui.Set[string]
+	nameEdited     bool
+	purposeEdited  bool
 }
 
 type State struct {
-	Bots               *ui.Signal[[]BotSummary]
-	SelectedBotID      *ui.Signal[string]
-	CollapsedBots      *ui.Set[string]
-	NeedsYou           *ui.Signal[[]NeedRow]
-	NeedsExpanded      *ui.Signal[bool]
-	WorkItems          *ui.Signal[[]WorkItemView]
-	ActiveItemID       *ui.Signal[string]
-	UpNext             *ui.Signal[[]UpNextSuggestion]
-	Upcoming           *ui.Signal[[]UpcomingAutomation]
-	SettingsOpen       *ui.Signal[bool]
-	SettingsPage       *ui.Signal[string]
-	Settings           *ui.Signal[BotSettingsData]
-	PendingDeleteBotID *ui.Signal[string]
-	WizardOpen         *ui.Signal[bool]
-	ImportPlan         *ui.Signal[*ImportPlanSummary]
-	Kickoff            *ui.Signal[KickoffState]
-	ChiefOfStaff       *ui.Signal[ChiefOfStaffDigest]
-	ChiefOfStaffOpen   *ui.Signal[bool]
-	NowTick            *ui.Signal[time.Time]
-	Notice             *ui.Signal[string]
-	ExpandedProposals  *ui.Set[string]
+	Bots              *ui.Signal[[]BotSummary]
+	SelectedBotID     *ui.Signal[string]
+	CollapsedBots     *ui.Set[string]
+	NeedsYou          *ui.Signal[[]NeedRow]
+	NeedsExpanded     *ui.Signal[bool]
+	WorkItems         *ui.Signal[[]WorkItemView]
+	ActiveItemID      *ui.Signal[string]
+	UpNext            *ui.Signal[[]UpNextSuggestion]
+	LookAroundRunning *ui.Signal[bool]
+	Upcoming          *ui.Signal[[]UpcomingAutomation]
+	SettingsOpen      *ui.Signal[bool]
+	SettingsPage      *ui.Signal[string]
+	Settings          *ui.Signal[BotSettingsData]
+	SettingsLoading   *ui.Signal[bool]
+	Models            *ui.Signal[[]BotModelOption]
+	ModelsAgent       *ui.Signal[string]
+	ModelsLoading     *ui.Signal[bool]
+	WizardOpen        *ui.Signal[bool]
+	ImportSources     *ui.Signal[[]ImportSourceOption]
+	ImportPlan        *ui.Signal[*ImportPlanSummary]
+	Kickoff           *ui.Signal[KickoffState]
+	ChiefOfStaff      *ui.Signal[ChiefOfStaffDigest]
+	ChiefOfStaffOpen  *ui.Signal[bool]
+	NowTick           *ui.Signal[time.Time]
+	Notice            *ui.Signal[string]
+	ExpandedProposals *ui.Set[string]
+
+	DeleteBotModal  *ui.Signal[*DeleteBotModalState]
+	DeleteChatModal *ui.Signal[*DeleteChatModalState]
+	RenameModal     *ui.Signal[*RenameModalState]
+	ScheduleModal   *ui.Signal[*ScheduleModalState]
+	ToolModal       *ui.Signal[*ToolModalState]
 
 	wizardMu         sync.Mutex
 	wizardDraft      *wizardDraftState
@@ -770,7 +1039,10 @@ func (s *State) ensureWizardDraft(templates []BotTemplate) *wizardDraftState {
 		mode:           ui.NewSignal("blank"),
 		name:           ui.NewSignal(""),
 		agent:          ui.NewSignal("codex"),
+		model:          ui.NewSignal(""),
+		effort:         ui.NewSignal(""),
 		purpose:        ui.NewSignal(""),
+		importPath:     ui.NewSignal(""),
 		err:            ui.NewSignal(""),
 		selectedTpl:    ui.NewSignal(tplID),
 		selectedSkills: ui.NewSet(initSkills...),
@@ -778,6 +1050,8 @@ func (s *State) ensureWizardDraft(templates []BotTemplate) *wizardDraftState {
 	return s.wizardDraft
 }
 
+// ResetWizardDraft clears cached New Bot wizard input signals so the next dialog
+// open starts from a clean blank form.
 func (s *State) ResetWizardDraft() {
 	if s == nil {
 		return
@@ -789,27 +1063,37 @@ func (s *State) ResetWizardDraft() {
 
 func NewState() *State {
 	return &State{
-		Bots:               ui.NewSignalFunc[[]BotSummary](nil, nil),
-		SelectedBotID:      ui.NewSignal(""),
-		CollapsedBots:      ui.NewSet[string](),
-		NeedsYou:           ui.NewSignalFunc[[]NeedRow](nil, nil),
-		NeedsExpanded:      ui.NewSignal(false),
-		WorkItems:          ui.NewSignalFunc[[]WorkItemView](nil, nil),
-		ActiveItemID:       ui.NewSignal(""),
-		UpNext:             ui.NewSignalFunc[[]UpNextSuggestion](nil, nil),
-		Upcoming:           ui.NewSignalFunc[[]UpcomingAutomation](nil, nil),
-		SettingsOpen:       ui.NewSignal(false),
-		SettingsPage:       ui.NewSignal("root"),
-		Settings:           ui.NewSignalFunc(BotSettingsData{}, nil),
-		PendingDeleteBotID: ui.NewSignal(""),
-		WizardOpen:         ui.NewSignal(false),
-		ImportPlan:         ui.NewSignal[*ImportPlanSummary](nil),
-		Kickoff:            ui.NewSignal(KickoffState{}),
-		ChiefOfStaff:       ui.NewSignalFunc(ChiefOfStaffDigest{}, nil),
-		ChiefOfStaffOpen:   ui.NewSignal(false),
-		NowTick:            ui.NewSignal(time.Now()),
-		Notice:             ui.NewSignal(""),
-		ExpandedProposals:  ui.NewSet[string](),
+		Bots:              ui.NewSignalFunc[[]BotSummary](nil, nil),
+		SelectedBotID:     ui.NewSignal(""),
+		CollapsedBots:     ui.NewSet[string](),
+		NeedsYou:          ui.NewSignalFunc[[]NeedRow](nil, nil),
+		NeedsExpanded:     ui.NewSignal(false),
+		WorkItems:         ui.NewSignalFunc[[]WorkItemView](nil, nil),
+		ActiveItemID:      ui.NewSignal(""),
+		UpNext:            ui.NewSignalFunc[[]UpNextSuggestion](nil, nil),
+		LookAroundRunning: ui.NewSignal(false),
+		Upcoming:          ui.NewSignalFunc[[]UpcomingAutomation](nil, nil),
+		SettingsOpen:      ui.NewSignal(false),
+		SettingsPage:      ui.NewSignal("root"),
+		Settings:          ui.NewSignalFunc(BotSettingsData{}, nil),
+		SettingsLoading:   ui.NewSignal(false),
+		Models:            ui.NewSignalFunc[[]BotModelOption](nil, nil),
+		ModelsAgent:       ui.NewSignal(""),
+		ModelsLoading:     ui.NewSignal(false),
+		WizardOpen:        ui.NewSignal(false),
+		ImportSources:     ui.NewSignalFunc[[]ImportSourceOption](nil, nil),
+		ImportPlan:        ui.NewSignal[*ImportPlanSummary](nil),
+		Kickoff:           ui.NewSignal(KickoffState{}),
+		ChiefOfStaff:      ui.NewSignalFunc(ChiefOfStaffDigest{}, nil),
+		ChiefOfStaffOpen:  ui.NewSignal(false),
+		NowTick:           ui.NewSignal(time.Now()),
+		Notice:            ui.NewSignal(""),
+		ExpandedProposals: ui.NewSet[string](),
+		DeleteBotModal:    ui.NewSignal[*DeleteBotModalState](nil),
+		DeleteChatModal:   ui.NewSignal[*DeleteChatModalState](nil),
+		RenameModal:       ui.NewSignal[*RenameModalState](nil),
+		ScheduleModal:     ui.NewSignal[*ScheduleModalState](nil),
+		ToolModal:         ui.NewSignal[*ToolModalState](nil),
 	}
 }
 
@@ -884,20 +1168,17 @@ func (m *Module) Post(fn func()) bool {
 	return m.uiCtx.Post(fn)
 }
 
+// IsMounted reports whether at least one Bots UI view is currently mounted.
 func (m *Module) IsMounted() bool {
 	return m != nil && m.uiCtx.Mounted()
 }
 
-// Unmount tears down all registered timers/subscriptions and clears the active
-// UI context bindings so BotsEnabled=false leaves zero live resources.
+// Unmount releases all mounted UI context bindings and runs teardown hooks.
 func (m *Module) Unmount() {
 	if m == nil {
 		return
 	}
 	m.uiCtx.Clear()
-	if m.State != nil {
-		m.State.clearWorkItemOpenUIRuntimes()
-	}
 	m.mu.Lock()
 	fns := m.teardownFns
 	m.teardownFns = nil
@@ -907,85 +1188,72 @@ func (m *Module) Unmount() {
 	}
 }
 
-// Suspend pauses active UI overlays via the UI thread when mounted and tears
-// down module timers cleanly.
+// Suspend unmounts UI hooks and closes transient overlays while preserving
+// persisted bot definitions on disk.
 func (m *Module) Suspend() {
 	if m == nil {
 		return
 	}
-	closeOverlays := func() {
-		m.State.SettingsOpen.Set(false)
-		m.State.WizardOpen.Set(false)
-		m.State.ResetWizardDraft()
-		m.State.ChiefOfStaffOpen.Set(false)
+	clearUI := func() {
+		if m.State != nil {
+			m.State.SettingsOpen.Set(false)
+			m.State.WizardOpen.Set(false)
+			m.State.ChiefOfStaffOpen.Set(false)
+			m.State.DeleteBotModal.Set(nil)
+			m.State.DeleteChatModal.Set(nil)
+			m.State.RenameModal.Set(nil)
+			m.State.ScheduleModal.Set(nil)
+			m.State.ToolModal.Set(nil)
+			m.State.ResetWizardDraft()
+			m.State.clearWorkItemOpenUIRuntimes()
+		}
 	}
-	if !m.Post(closeOverlays) {
-		closeOverlays()
+	if m.Post(clearUI) {
+		m.Unmount()
+		return
 	}
 	m.Unmount()
+	clearUI()
 }
-
-// FormatElapsed renders concise worker elapsed durations (e.g. "12s", "4m 5s").
-func FormatElapsed(startedAt, endAt time.Time) string {
-	if startedAt.IsZero() {
-		return ""
-	}
-	if endAt.IsZero() {
-		endAt = time.Now()
-	}
-	d := endAt.Sub(startedAt)
-	if d < 0 {
-		d = 0
-	}
-	sec := int(d.Seconds())
-	if sec < 60 {
-		return fmt.Sprintf("%ds", sec)
-	}
-	if sec < 3600 {
-		return fmt.Sprintf("%dm %ds", sec/60, sec%60)
-	}
-	return fmt.Sprintf("%dh %dm", sec/3600, (sec%3600)/60)
-}
-
-var (
-	noopActions     BotActions = &CallbackActions{}
-	botAgentChoices            = []string{"codex", "pi", "agy", "claude"}
-)
 
 func (m *Module) actions() BotActions {
-	if m == nil || m.Actions == nil {
-		return noopActions
+	if m != nil && m.Actions != nil {
+		return m.Actions
 	}
-	return m.Actions
+	return &CallbackActions{}
 }
 
 func bindView(tokens kit.Tokens, mod *Module) (kit.Tokens, *Module) {
-	t := kit.ResolveTokensOrDefault(tokens)
+	t := kit.ResolveTokens(tokens)
 	if mod == nil {
 		mod = NewModule(nil)
 	}
-	unbind := mod.BindContext(ui.Current())
-	ui.OnCleanup(unbind)
+	if c := ui.Current(); c != nil {
+		unbind := mod.BindContext(c)
+		ui.OnCleanup(unbind)
+	}
 	return t, mod
 }
 
-type chipVariant uint8
+var botAgentChoices = []string{"codex", "pi", "agy", "claude"}
+
+type chipStyle int
 
 const (
-	chipNeutral chipVariant = iota
+	chipNeutral chipStyle = iota
 	chipPrimary
 	chipDanger
 )
 
-func chipTone(primary bool) chipVariant {
-	if primary {
+func chipTone(recommended bool) chipStyle {
+	if recommended {
 		return chipPrimary
 	}
 	return chipNeutral
 }
 
-func chipButtonVariant(variant chipVariant) kit.ButtonVariant {
-	switch variant {
+func chipVariant(st chipStyle) kit.ButtonVariant {
+	switch st {
 	case chipPrimary:
 		return kit.ButtonPrimary
 	case chipDanger:
@@ -995,23 +1263,52 @@ func chipButtonVariant(variant chipVariant) kit.ButtonVariant {
 	}
 }
 
-func actionButton(t kit.Tokens, label, accessLabel string, variant chipVariant, onClick func()) ui.Element {
-	return kit.Button(kit.ButtonProps{
+func actionChip(t kit.Tokens, text, label string, st chipStyle, onClick func()) {
+	kit.Button(kit.ButtonProps{
 		Tokens:  t,
-		Text:    label,
-		Label:   accessLabel,
-		Variant: chipButtonVariant(variant),
+		Text:    text,
+		Label:   label,
+		Variant: chipVariant(st),
+		Compact: true,
 		OnClick: onClick,
 	})
 }
 
-func actionChip(t kit.Tokens, label, accessLabel string, variant chipVariant, onClick func()) ui.Element {
-	return kit.Button(kit.ButtonProps{
+func actionButton(t kit.Tokens, text, label string, st chipStyle, onClick func()) {
+	kit.Button(kit.ButtonProps{
 		Tokens:  t,
-		Text:    label,
-		Label:   accessLabel,
-		Variant: chipButtonVariant(variant),
-		Compact: true,
+		Text:    text,
+		Label:   label,
+		Variant: chipVariant(st),
 		OnClick: onClick,
 	})
+}
+
+func formatElapsed(start, end, now time.Time) string {
+	if start.IsZero() {
+		return ""
+	}
+	ref := end
+	if ref.IsZero() {
+		ref = now
+	}
+	d := ref.Sub(start)
+	if d < 0 {
+		d = 0
+	}
+	sec := int(d.Seconds())
+	if sec < 60 {
+		return fmt.Sprintf("%ds", sec)
+	}
+	min := sec / 60
+	rem := sec % 60
+	if min < 60 {
+		if rem == 0 {
+			return fmt.Sprintf("%dm", min)
+		}
+		return fmt.Sprintf("%dm %ds", min, rem)
+	}
+	hr := min / 60
+	remMin := min % 60
+	return fmt.Sprintf("%dh %dm", hr, remMin)
 }

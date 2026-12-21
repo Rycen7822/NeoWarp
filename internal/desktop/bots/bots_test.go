@@ -108,9 +108,10 @@ func TestModuleMountUnmountCompareAndSwapAndTeardown(t *testing.T) {
 }
 
 func TestSidebarBotsTreeAndWorkerCallbacks(t *testing.T) {
-	var openedBot, openedChat, openedGroup, openedTerm, openedDiff string
+	var selectedBot, openedBotHome, openedChat, openedGroup, openedTerm, openedDiff string
 	mod := NewModule(&CallbackActions{
-		OnOpenBotHome:        func(botID string) { openedBot = botID },
+		OnSelectBot:          func(botID string) { selectedBot = botID },
+		OnOpenBotHome:        func(botID string) { openedBotHome = botID },
 		OnOpenChat:           func(botID, chatID string) { openedChat = botID + ":" + chatID },
 		OnOpenGroup:          func(botID, groupID string) { openedGroup = botID + ":" + groupID },
 		OnOpenWorkerTerminal: func(botID, workerID string) { openedTerm = botID + ":" + workerID },
@@ -152,8 +153,7 @@ func TestSidebarBotsTreeAndWorkerCallbacks(t *testing.T) {
 	tt.Frame()
 
 	wantTexts := []string{
-		"Reviewer", "2 needs you", "1 running", "Usage limit",
-		"Main Chat", "Release Room", "Fix Lint", "15s",
+		"Reviewer", "2", "Main chat", "Release Room", "Fix Lint", "15s",
 		"Needs you", "Asking bot", "Unreachable", "40s", "Failed",
 	}
 	for _, expected := range wantTexts {
@@ -164,6 +164,13 @@ func TestSidebarBotsTreeAndWorkerCallbacks(t *testing.T) {
 
 	if err := tt.Click("Open bot Reviewer"); err != nil {
 		t.Fatalf("click bot: %v", err)
+	}
+	if err := tt.RightClick("Open bot Reviewer"); err != nil {
+		t.Fatalf("right-click bot: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Open Bot Home"); err != nil {
+		t.Fatalf("click open bot home from menu: %v", err)
 	}
 	if err := tt.Click("Chat Main Chat"); err != nil {
 		t.Fatalf("click chat: %v", err)
@@ -177,10 +184,10 @@ func TestSidebarBotsTreeAndWorkerCallbacks(t *testing.T) {
 	if err := tt.Click("Diff Fix Lint"); err != nil {
 		t.Fatalf("click worker diff: %v", err)
 	}
-	if openedBot != "bot-1" || openedChat != "bot-1:c1" || openedGroup != "bot-1:g1" ||
+	if selectedBot != "bot-1" || openedBotHome != "bot-1" || openedChat != "bot-1:c1" || openedGroup != "bot-1:g1" ||
 		openedTerm != "bot-1:w1" || openedDiff != "bot-1:w1" {
-		t.Fatalf("callbacks mismatch: bot=%q chat=%q grp=%q term=%q diff=%q",
-			openedBot, openedChat, openedGroup, openedTerm, openedDiff)
+		t.Fatalf("callbacks mismatch: sel=%q home=%q chat=%q grp=%q term=%q diff=%q",
+			selectedBot, openedBotHome, openedChat, openedGroup, openedTerm, openedDiff)
 	}
 	assertBotsReactiveClean(t, tt)
 }
@@ -299,13 +306,17 @@ func TestBotHomePanelNeedsYouSkillProposalsAndItemDetail(t *testing.T) {
 func TestBotSettingsDrillInAndAllowWorkerApprovals(t *testing.T) {
 	var saved BotSettingsData
 	var undoneID, oauthTool, deletedBot string
+	var deletedFiles bool
 	mod := NewModule(&CallbackActions{
 		OnSaveBotSettings: func(d BotSettingsData) { saved = d },
 		OnUndoMemoryEntry: func(_, id string) { undoneID = id },
 		OnConnectToolOAuth: func(_, id string) {
 			oauthTool = id
 		},
-		OnDeleteBot: func(botID string) { deletedBot = botID },
+		OnDeleteBotWithOptions: func(botID string, removeFiles bool) {
+			deletedBot = botID
+			deletedFiles = removeFiles
+		},
 	})
 	mod.State.SettingsOpen.Set(true)
 	mod.State.Settings.Set(BotSettingsData{
@@ -328,19 +339,29 @@ func TestBotSettingsDrillInAndAllowWorkerApprovals(t *testing.T) {
 		LinkedSkills: []BotSkillEntry{{Name: "repo-style", Linked: true}},
 	})
 
+	toks := testBotsTokens()
 	tt := ui.NewTester(func() {
-		SettingsView(SettingsProps{Tokens: testBotsTokens(), Module: mod})
+		SettingsView(SettingsProps{Tokens: toks, Module: mod})
+		ModalsOverlay(toks, mod)
 	}, 600, 960)
 	defer tt.Close()
 	tt.Frame()
 
-	if err := tt.Click("Allow worker approvals (L1/L2 single-use only)"); err != nil {
+	if err := tt.Click("Settings Permissions & Worker Approvals"); err != nil {
+		t.Fatalf("open permissions page: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Allow bot to approve own workers (L1/L2 allow-once only)"); err != nil {
 		t.Fatalf("toggle allow_worker_approvals: %v", err)
 	}
 	tt.Frame()
 	if !saved.AllowWorkerApprovals {
 		t.Fatal("expected AllowWorkerApprovals saved true after toggle")
 	}
+	if err := tt.Click("Back from bot settings"); err != nil {
+		t.Fatalf("back from permissions: %v", err)
+	}
+	tt.Frame()
 
 	if err := tt.Click("Settings CLI Home Overrides"); err != nil {
 		t.Fatalf("open cli homes: %v", err)
@@ -392,8 +413,8 @@ func TestBotSettingsDrillInAndAllowWorkerApprovals(t *testing.T) {
 		t.Fatalf("confirm delete bot: %v", err)
 	}
 
-	if undoneID != "mh-1" || oauthTool != "t-gh" || deletedBot != "bot-1" {
-		t.Fatalf("settings callbacks mismatch: undo=%q oauth=%q delete=%q", undoneID, oauthTool, deletedBot)
+	if undoneID != "mh-1" || oauthTool != "t-gh" || deletedBot != "bot-1" || deletedFiles {
+		t.Fatalf("settings callbacks mismatch: undo=%q oauth=%q delete=%q removeFiles=%v", undoneID, oauthTool, deletedBot, deletedFiles)
 	}
 	assertBotsReactiveClean(t, tt)
 }
@@ -633,11 +654,16 @@ func TestBotsMultiViewMountSuspendRaceAndSettingsPreserveEdits(t *testing.T) {
 		SoulText: "Bot 2 soul",
 	})
 	ttEdit.Frame()
+	if err := ttEdit.Focus("Soul editor"); err != nil {
+		t.Fatalf("focus soul editor for bot-2: %v", err)
+	}
+	ttEdit.Type("!")
+	ttEdit.Frame()
 	if err := ttEdit.Click("Save soul text"); err != nil {
 		t.Fatalf("save soul for bot-2: %v", err)
 	}
 	ttEdit.Frame()
-	if savedSoul != "Bot 2 soul" {
+	if !strings.Contains(savedSoul, "Bot 2 soul") || strings.Contains(savedSoul, "Initial soul") {
 		t.Fatalf("expected soul editor to sync when switching to bot-2, got %q", savedSoul)
 	}
 	assertBotsReactiveClean(t, ttEdit)
@@ -680,8 +706,8 @@ func TestHomePanelEmptySelectionHidesDeletedBotItems(t *testing.T) {
 			t.Fatalf("empty selection leaked deleted-bot text %q, texts=%v", leaked, tt.Texts())
 		}
 	}
-	if !tt.HasText("Nothing waiting on you.") {
-		t.Fatalf("expected empty Needs you state, texts=%v", tt.Texts())
+	if !tt.HasText("Select a bot from the sidebar or create a new bot to get started.") {
+		t.Fatalf("expected empty Bot Home guard state, texts=%v", tt.Texts())
 	}
 	assertBotsReactiveClean(t, tt)
 }
@@ -737,7 +763,11 @@ func TestBotSettingsRollsBackOptimisticStateOnRPCFailure(t *testing.T) {
 			mod.State.Settings.Peek().Paused, tt.Texts())
 	}
 
-	if err := tt.Click("Allow worker approvals (L1/L2 single-use only)"); err != nil {
+	if err := tt.Click("Settings Permissions & Worker Approvals"); err != nil {
+		t.Fatalf("open permissions page: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Allow bot to approve own workers (L1/L2 allow-once only)"); err != nil {
 		t.Fatalf("toggle allow_worker_approvals: %v", err)
 	}
 	tt.Frame()
@@ -753,7 +783,7 @@ func TestBotSettingsRollsBackOptimisticStateOnRPCFailure(t *testing.T) {
 		t.Fatal("expected AllowWorkerApprovals rolled back to false after async Save failed notice")
 	}
 
-	if err := tt.Click("Allow worker approvals (L1/L2 single-use only)"); err != nil {
+	if err := tt.Click("Allow bot to approve own workers (L1/L2 allow-once only)"); err != nil {
 		t.Fatalf("re-toggle allow_worker_approvals: %v", err)
 	}
 	tt.Frame()
@@ -955,8 +985,8 @@ func TestBotsSidebarAndHomeZhCNKeepsBotsTerm(t *testing.T) {
 	defer ttHome.Close()
 	ttHome.Frame()
 
-	if !ttHome.HasText("当前没有待你处理的事项。") || !ttHome.HasText("待你处理") {
-		t.Fatalf("expected zh-CN empty Needs you copy; texts=%v", ttHome.Texts())
+	if !ttHome.HasText("打开对话即可向该 Bot 布置任务。待你审批、工作项与定时运行记录都会汇集在此。") || !ttHome.HasText("下一步建议") {
+		t.Fatalf("expected zh-CN calm empty Home copy; texts=%v", ttHome.Texts())
 	}
 	for _, txt := range ttHome.Texts() {
 		if strings.Contains(txt, "机器人") {
@@ -990,7 +1020,8 @@ func TestBotsSidebarContextMenusAndMultiSession(t *testing.T) {
 
 	tt := ui.NewTester(func() {
 		SidebarView(SidebarProps{Tokens: zhToks, Module: mod})
-	}, 320, 540)
+		ModalsOverlay(zhToks, mod)
+	}, 420, 560)
 	defer tt.Close()
 	tt.Frame()
 
@@ -1038,9 +1069,15 @@ func TestBotsSidebarContextMenusAndMultiSession(t *testing.T) {
 	if err := tt.Click("删除 Bot"); err != nil {
 		t.Fatalf("click 删除 Bot: %v", err)
 	}
-	if !mod.State.SettingsOpen.Peek() || mod.State.PendingDeleteBotID.Peek() != "b-1" {
-		t.Fatalf("expected Delete bot menu item to open Settings with delete confirmation armed")
+	delModal := mod.State.DeleteBotModal.Peek()
+	if delModal == nil || delModal.BotID != "b-1" || delModal.BotName != "Scout" {
+		t.Fatalf("expected Delete bot menu item to open centered DeleteBotModal for b-1, got %+v", delModal)
 	}
+	tt.Frame()
+	if err := tt.Click("Cancel delete bot"); err != nil {
+		t.Fatalf("cancel delete bot modal: %v", err)
+	}
+	tt.Frame()
 
 	if err := tt.RightClick("Chat Main chat"); err != nil {
 		t.Fatalf("right-click main chat row: %v", err)
@@ -1066,8 +1103,105 @@ func TestBotsSidebarContextMenusAndMultiSession(t *testing.T) {
 	if err := tt.Click("删除会话"); err != nil {
 		t.Fatalf("click 删除会话: %v", err)
 	}
+	tt.Frame()
+	if err := tt.Click("Confirm delete session"); err != nil {
+		t.Fatalf("confirm delete session: %v", err)
+	}
 	if deletedChat != "b-1:s-2" {
 		t.Fatalf("expected DeleteChat(b-1, s-2), got %q", deletedChat)
+	}
+	assertBotsReactiveClean(t, tt)
+}
+
+func TestBotsModalsDeleteRenameScheduleAndTool(t *testing.T) {
+	var deletedID string
+	var deletedFiles bool
+	var renamedBot, renamedName string
+	var schedReq ScheduleUpsertRequest
+	var toolReq UpsertToolRequest
+
+	mod := NewModule(&CallbackActions{
+		OnDeleteBotWithOptions: func(botID string, removeFiles bool) {
+			deletedID = botID
+			deletedFiles = removeFiles
+		},
+		OnRenameBot:      func(botID, name string) { renamedBot, renamedName = botID, name },
+		OnUpsertSchedule: func(req ScheduleUpsertRequest) { schedReq = req },
+		OnUpsertTool:     func(req UpsertToolRequest) { toolReq = req },
+	})
+	toks := testBotsTokens()
+	tt := ui.NewTester(func() {
+		ModalsOverlay(toks, mod)
+	}, 640, 560)
+	defer tt.Close()
+	tt.Frame()
+
+	mod.State.DeleteBotModal.Set(&DeleteBotModalState{BotID: "bot-exact", BotName: "AlphaBot"})
+	tt.Frame()
+	if !tt.HasText(`Delete bot "AlphaBot"?`) {
+		t.Fatalf("expected exact bot name in delete modal, texts=%v", tt.Texts())
+	}
+	if err := tt.Click("Delete local bot folder files"); err != nil {
+		t.Fatalf("toggle remove files: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Confirm delete bot"); err != nil {
+		t.Fatalf("confirm delete: %v", err)
+	}
+	tt.Frame()
+	if deletedID != "bot-exact" || !deletedFiles {
+		t.Fatalf("delete modal mismatch: id=%q removeFiles=%v", deletedID, deletedFiles)
+	}
+
+	mod.State.RenameModal.Set(&RenameModalState{Kind: "bot", BotID: "bot-1", CurrentName: "Old"})
+	tt.Frame()
+	if err := tt.Focus("Rename value"); err != nil {
+		t.Fatalf("focus rename input: %v", err)
+	}
+	tt.Type("New")
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if renamedBot != "bot-1" || !strings.Contains(renamedName, "New") {
+		t.Fatalf("rename modal submit mismatch: bot=%q name=%q", renamedBot, renamedName)
+	}
+
+	mod.State.ScheduleModal.Set(&ScheduleModalState{BotID: "bot-1", Schedule: "0 9 * * 1-5", Enabled: true})
+	tt.Frame()
+	_ = tt.Focus("Schedule name")
+	tt.Type("Morning Triage")
+	_ = tt.Focus("Schedule prompt")
+	tt.Type("Check open PRs")
+	if err := tt.Click("Save schedule"); err != nil {
+		t.Fatalf("save schedule: %v", err)
+	}
+	tt.Frame()
+	if schedReq.BotID != "bot-1" || schedReq.Name != "Morning Triage" || schedReq.Prompt != "Check open PRs" {
+		t.Fatalf("schedule modal mismatch: %+v", schedReq)
+	}
+
+	mod.State.ToolModal.Set(&ToolModalState{BotID: "bot-1"})
+	tt.Frame()
+	if err := tt.Focus("MCP tool name"); err != nil {
+		t.Fatalf("focus tool name: %v", err)
+	}
+	tt.Type("linear")
+	tt.Frame()
+	if err := tt.Focus("MCP endpoint URL input"); err != nil {
+		t.Fatalf("focus tool url: %v", err)
+	}
+	tt.Type("https://mcp.linear.app/sse")
+	tt.Frame()
+	if err := tt.Click("Auth OAuth"); err != nil {
+		t.Fatalf("select oauth: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Save MCP tool"); err != nil {
+		t.Fatalf("save tool: %v", err)
+	}
+	tt.Frame()
+	if toolReq.BotID != "bot-1" || toolReq.Name != "linear" || toolReq.AuthMode != "oauth" ||
+		toolReq.URL != "https://mcp.linear.app/sse" {
+		t.Fatalf("tool modal mismatch: %+v texts=%v", toolReq, tt.Texts())
 	}
 	assertBotsReactiveClean(t, tt)
 }
