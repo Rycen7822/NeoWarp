@@ -24,7 +24,9 @@ const (
 	ToolOutputMaxPreviewRunes = 4000
 	// ToolOutputMaxHeightPX caps scrollable tool output drawers at 256px.
 	ToolOutputMaxHeightPX float32 = 256
-	// ReasoningMaxHeightPX caps scrollable reasoning markdown drawers at 320px.
+	// ReasoningLiveMaxHeightPX caps auto-expanded streaming reasoning previews.
+	ReasoningLiveMaxHeightPX float32 = 148
+	// ReasoningMaxHeightPX caps manually-expanded completed reasoning drawers at 320px.
 	ReasoningMaxHeightPX float32 = 320
 )
 
@@ -490,11 +492,12 @@ func collectWorkRowBlocks(r *MessageRow, reactive bool) []ToolBlock {
 			st = ToolStatusRunning
 		}
 		return []ToolBlock{{
-			ID:     r.ID + "-reasoning",
-			Kind:   "thinking",
-			Name:   "thinking",
-			Output: strings.TrimSpace(rowTextValue(r, reactive)),
-			Status: st,
+			ID:         r.ID + "-reasoning",
+			Kind:       "thinking",
+			Name:       "thinking",
+			Output:     strings.TrimSpace(rowTextValue(r, reactive)),
+			Status:     st,
+			DurationMs: r.DurationMs,
 		}}
 	}
 	tools := rowToolsValue(r, reactive)

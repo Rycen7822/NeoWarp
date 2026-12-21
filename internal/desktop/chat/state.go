@@ -148,6 +148,7 @@ type ToolBlock struct {
 	Command          string
 	Output           string
 	Status           ToolStatus
+	DurationMs       int64
 	DiffPatch        string
 	Additions        int
 	Deletions        int
@@ -880,6 +881,9 @@ type SessionState struct {
 	disclosureMu      sync.Mutex
 	disclosureOpen    map[string]*ui.Signal[bool]
 	disclosureTouched map[string]bool
+	reasoningStart    map[string]time.Time
+	reasoningDurMs    map[string]int64
+	reasoningLive     map[string]bool
 	codeWrapMu        sync.Mutex
 	codeWrap          map[string]*ui.Signal[bool]
 	promptMu          sync.Mutex
@@ -1141,6 +1145,69 @@ func (s *SessionState) SyncDisclosureAuto(key string, open bool) {
 	if sig != nil && sig.Peek() != open {
 		sig.Set(open)
 	}
+}
+
+func (s *SessionState) reasoningTimerStart(key string, clockNow, createdAt time.Time) time.Time {
+	if s == nil || key == "" {
+		return clockNow
+	}
+	s.disclosureMu.Lock()
+	defer s.disclosureMu.Unlock()
+	if s.reasoningStart == nil {
+		s.reasoningStart = make(map[string]time.Time, 8)
+	}
+	if start, ok := s.reasoningStart[key]; ok && !start.IsZero() {
+		return start
+	}
+	start := clockNow
+	if !createdAt.IsZero() {
+		if wallElapsed := time.Since(createdAt); wallElapsed > 500*time.Millisecond && wallElapsed < 24*time.Hour {
+			start = clockNow.Add(-wallElapsed)
+		}
+	}
+	s.reasoningStart[key] = start
+	return start
+}
+
+func (s *SessionState) markReasoningLive(key string, live bool) (wasLive bool) {
+	if s == nil || key == "" {
+		return false
+	}
+	s.disclosureMu.Lock()
+	defer s.disclosureMu.Unlock()
+	if s.reasoningLive == nil {
+		s.reasoningLive = make(map[string]bool, 8)
+	}
+	wasLive = s.reasoningLive[key]
+	if live {
+		s.reasoningLive[key] = true
+	} else {
+		delete(s.reasoningLive, key)
+	}
+	return wasLive
+}
+
+func (s *SessionState) recordReasoningDurationMs(key string, ms int64) {
+	if s == nil || key == "" || ms <= 0 {
+		return
+	}
+	s.disclosureMu.Lock()
+	defer s.disclosureMu.Unlock()
+	if s.reasoningDurMs == nil {
+		s.reasoningDurMs = make(map[string]int64, 8)
+	}
+	if s.reasoningDurMs[key] <= 0 {
+		s.reasoningDurMs[key] = ms
+	}
+}
+
+func (s *SessionState) reasoningDurationMs(key string) int64 {
+	if s == nil || key == "" {
+		return 0
+	}
+	s.disclosureMu.Lock()
+	defer s.disclosureMu.Unlock()
+	return s.reasoningDurMs[key]
 }
 
 // CodeWrapSignal returns a session-persistent wrap toggle signal for a code
@@ -1492,6 +1559,9 @@ func (s *SessionState) pruneDisclosures(removedIDs map[string]bool, clearAll boo
 	if clearAll {
 		clear(s.disclosureOpen)
 		clear(s.disclosureTouched)
+		clear(s.reasoningStart)
+		clear(s.reasoningDurMs)
+		clear(s.reasoningLive)
 	} else {
 		for k := range s.disclosureOpen {
 			if removedIDs[k] || removedIDs[disclosureKeyRowID(k)] {
@@ -1501,6 +1571,21 @@ func (s *SessionState) pruneDisclosures(removedIDs map[string]bool, clearAll boo
 		for k := range s.disclosureTouched {
 			if removedIDs[k] || removedIDs[disclosureKeyRowID(k)] {
 				delete(s.disclosureTouched, k)
+			}
+		}
+		for k := range s.reasoningStart {
+			if removedIDs[k] || removedIDs[disclosureKeyRowID(k)] {
+				delete(s.reasoningStart, k)
+			}
+		}
+		for k := range s.reasoningDurMs {
+			if removedIDs[k] || removedIDs[disclosureKeyRowID(k)] {
+				delete(s.reasoningDurMs, k)
+			}
+		}
+		for k := range s.reasoningLive {
+			if removedIDs[k] || removedIDs[disclosureKeyRowID(k)] {
+				delete(s.reasoningLive, k)
 			}
 		}
 	}
@@ -1820,6 +1905,17 @@ func FormatDuration(d time.Duration) string {
 		return "<1s"
 	}
 	sec := int(d.Round(time.Second).Seconds())
+	if sec < 60 {
+		return fmt.Sprintf("%ds", sec)
+	}
+	return fmt.Sprintf("%dm %ds", sec/60, sec%60)
+}
+
+func formatLiveReasoningElapsed(d time.Duration) string {
+	if d < 0 {
+		d = 0
+	}
+	sec := int(d / time.Second)
 	if sec < 60 {
 		return fmt.Sprintf("%ds", sec)
 	}

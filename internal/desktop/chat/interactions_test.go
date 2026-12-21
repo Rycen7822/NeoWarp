@@ -971,33 +971,39 @@ func TestChatM2ReasoningEffortSliderSendAndHoverIgnore(t *testing.T) {
 	tt.Frame()
 	tt.Advance(300 * time.Millisecond)
 
-	if tt.HasText("Step 1") {
-		t.Fatal("expected streaming reasoning row to start collapsed by default")
+	if !tt.HasText("Step 1") || !tt.HasText("Auto step") {
+		t.Fatalf("expected streaming reasoning rows to start bounded-expanded by default, texts=%v", tt.Texts())
 	}
-	if err := tt.Click("Thinking"); err != nil {
-		t.Fatalf("expand streaming reasoning row: %v", err)
+	if !tt.HasText("0s") {
+		t.Fatalf("expected live reasoning timer right beside Thinking, texts=%v", tt.Texts())
 	}
+	tt.Advance(2100 * time.Millisecond)
 	tt.Frame()
-	if !tt.Animating() {
-		t.Fatal("expected reasoning row expand to animate")
-	}
-	tt.Advance(240 * time.Millisecond)
-	if tt.Animating() {
-		t.Fatal("expected reasoning row expand animation to settle")
-	}
-	if !tt.HasText("Step 1") {
-		t.Fatalf("expected expanded reasoning row to show Step 1, texts=%v", tt.Texts())
+	if !tt.HasText("2s") {
+		t.Fatalf("expected live reasoning timer to advance to 2s, texts=%v", tt.Texts())
 	}
 	if err := tt.Click("Thinking"); err != nil {
 		t.Fatalf("collapse streaming reasoning row: %v", err)
 	}
 	tt.Frame()
+	if !tt.Animating() {
+		t.Fatal("expected reasoning row collapse to animate")
+	}
 	tt.Advance(240 * time.Millisecond)
+	if tt.Animating() {
+		t.Fatal("expected reasoning row collapse animation to settle")
+	}
+	if tt.HasText("Step 1") {
+		t.Fatalf("expected manually collapsed reasoning row to hide Step 1, texts=%v", tt.Texts())
+	}
 	r1.Text.Set("Step 1\nStep 2 streamed token")
 	tt.Frame()
 	tt.Advance(240 * time.Millisecond)
 	if tt.HasText("Step 2 streamed token") {
 		t.Fatal("user-collapsed reasoning row reopened on new streamed token")
+	}
+	if !tt.HasText("Auto step") {
+		t.Fatal("untouched streaming reasoning row r2 should remain open while thinking")
 	}
 
 	r1.Streaming.Set(false)
@@ -1007,14 +1013,17 @@ func TestChatM2ReasoningEffortSliderSendAndHoverIgnore(t *testing.T) {
 	state.Busy.Set(false)
 	tt.Frame()
 	if !tt.Animating() {
-		t.Fatal("expected Stop->Send icon swap to animate")
+		t.Fatal("expected reasoning auto-collapse and Stop->Send icon swap to animate")
 	}
 	tt.Advance(240 * time.Millisecond)
 	if tt.Animating() {
-		t.Fatal("expected Stop->Send icon swap to settle")
+		t.Fatal("expected reasoning auto-collapse and Stop->Send icon swap to settle")
 	}
-	if tt.HasText("Thinking") || !tt.HasText("Thought") {
-		t.Fatalf("expected settled reasoning rows to show Thought (not Thinking), texts=%v", tt.Texts())
+	if tt.HasText("Auto step") {
+		t.Fatalf("expected untouched reasoning row r2 to auto-collapse on completion, texts=%v", tt.Texts())
+	}
+	if tt.HasText("Thinking") || !tt.HasText("Thought") || !tt.HasText("3s") {
+		t.Fatalf("expected settled reasoning rows to show Thought + frozen elapsed timer, texts=%v", tt.Texts())
 	}
 
 	state.Busy.Set(true)

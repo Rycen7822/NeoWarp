@@ -458,11 +458,14 @@ func (t *cscTarget) opAppendDisclosureRow(a cscAction) cscReply {
 	initOpen := false
 	switch kind {
 	case "reasoning_row":
+		t.state.Busy.Set(true)
 		row := chatui.NewMessageRow(rowID, turnID, chatui.RoleReasoning, "Initial reasoning token", true)
 		t.state.AppendRow(row)
 		key = rowID + "-reasoning"
 		isStreaming = true
+		initOpen = true
 	case "thinking_blk":
+		t.state.Busy.Set(true)
 		row := chatui.NewMessageRow(rowID, turnID, chatui.RoleAssistant, "Working...", true)
 		row.SetTools([]chatui.ToolBlock{{
 			ID:             "tb-think",
@@ -475,7 +478,9 @@ func (t *cscTarget) opAppendDisclosureRow(a cscAction) cscReply {
 		t.state.AppendRow(row)
 		key = rowID + ":tool:tb-think"
 		isStreaming = true
+		initOpen = true
 	case "reasoning_blk":
+		t.state.Busy.Set(true)
 		row := chatui.NewMessageRow(rowID, turnID, chatui.RoleAssistant, "Reasoning block...", true)
 		row.SetTools([]chatui.ToolBlock{{
 			ID:             "tb-reason",
@@ -488,6 +493,7 @@ func (t *cscTarget) opAppendDisclosureRow(a cscAction) cscReply {
 		t.state.AppendRow(row)
 		key = rowID + ":tool:tb-reason"
 		isStreaming = true
+		initOpen = true
 	case "diff_blk":
 		row := chatui.NewMessageRow(rowID, turnID, chatui.RoleAssistant, "Edited file", false)
 		row.SetTools([]chatui.ToolBlock{{

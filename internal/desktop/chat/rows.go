@@ -873,14 +873,138 @@ func watchToolBlockOpen(state *SessionState, row *MessageRow, blk ToolBlock, ini
 	return open, key
 }
 
-func reasoningHeading(t kit.Tokens, row *MessageRow, live bool) string {
+func reasoningHeading(t kit.Tokens, live bool) string {
 	if live {
 		return t.T(i18n.KeyChatThinking)
 	}
-	if row != nil && row.DurationMs >= 1000 {
-		return t.Tf(i18n.KeyChatThoughtForS, FormatDuration(time.Duration(row.DurationMs)*time.Millisecond))
-	}
 	return t.T(i18n.KeyChatThought)
+}
+
+func bindReasoningLiveTimer(
+	c *ui.Context,
+	state *SessionState,
+	key string,
+	createdAt time.Time,
+	canBeLive bool,
+	isLive func() bool,
+	isLivePeek func() bool,
+	getFinalMs func() int64,
+	setFinalMs func(int64),
+) func() string {
+	nowFn := func() time.Time {
+		if c != nil {
+			return c.Now()
+		}
+		return time.Now()
+	}
+	initElapsed := ""
+	if canBeLive && isLivePeek() {
+		start := state.reasoningTimerStart(key, nowFn(), createdAt)
+		initElapsed = formatLiveReasoningElapsed(nowFn().Sub(start))
+	}
+	liveElapsed := ui.NewSignal(initElapsed)
+	finalDurMs := ui.NewSignal(state.reasoningDurationMs(key))
+	if canBeLive {
+		var cancelTick func()
+		stopTick := func() {
+			if cancelTick != nil {
+				cancelTick()
+				cancelTick = nil
+			}
+		}
+		var scheduleNext func(elapsed time.Duration)
+		var tick func()
+		scheduleNext = func(elapsed time.Duration) {
+			if c == nil {
+				return
+			}
+			if elapsed < 0 {
+				elapsed = 0
+			}
+			next := time.Second - (elapsed % time.Second)
+			if next < 50*time.Millisecond {
+				next = time.Second
+			}
+			cancelTick = c.After(next, func() {
+				cancelTick = nil
+				if isLivePeek() {
+					tick()
+				}
+			})
+		}
+		tick = func() {
+			stopTick()
+			start := state.reasoningTimerStart(key, nowFn(), createdAt)
+			elapsed := nowFn().Sub(start)
+			if elapsed < 0 {
+				elapsed = 0
+			}
+			liveElapsed.Set(formatLiveReasoningElapsed(elapsed))
+			scheduleNext(elapsed)
+		}
+		ui.Watch(isLive, func(live, prev bool) {
+			if live {
+				tick()
+				return
+			}
+			stopTick()
+			if prev {
+				start := state.reasoningTimerStart(key, nowFn(), createdAt)
+				if ms := nowFn().Sub(start).Milliseconds(); ms > 0 {
+					state.recordReasoningDurationMs(key, ms)
+					finalDurMs.Set(ms)
+					if getFinalMs() <= 0 && setFinalMs != nil {
+						setFinalMs(ms)
+					}
+				}
+			}
+		})
+		if isLivePeek() {
+			start := state.reasoningTimerStart(key, nowFn(), createdAt)
+			scheduleNext(nowFn().Sub(start))
+		}
+		ui.OnCleanup(stopTick)
+	}
+
+	return func() string {
+		if canBeLive && isLive() {
+			if txt := liveElapsed.Get(); txt != "" {
+				return txt
+			}
+			return "0s"
+		}
+		ms := getFinalMs()
+		if sigMs := finalDurMs.Get(); sigMs > ms {
+			ms = sigMs
+		}
+		if stored := state.reasoningDurationMs(key); stored > ms {
+			ms = stored
+		}
+		if ms <= 0 {
+			return ""
+		}
+		return FormatDuration(time.Duration(ms) * time.Millisecond)
+	}
+}
+
+func renderReasoningTimerBadge(t kit.Tokens, state *SessionState, timerText func() string) {
+	hasTimer := ui.NewMemo(func() bool {
+		return timerText() != ""
+	})
+	ui.Show(hasTimer, func() {
+		ui.Text(timerText).Style(
+			s.Dynamic(func() s.Attr {
+				scale := DefaultFontScale
+				if state != nil {
+					scale = state.FontScale.Get()
+				}
+				rct := resolveChatTokens(t, scale)
+				return s.Of(rct.monoStyle(rct.CaptionSize), s.TextColor(rct.HintInk))
+			}),
+			s.NoWrap(true),
+			s.NoShrink(true),
+		)
+	})
 }
 
 func renderStreamingReasoningRow(
@@ -895,7 +1019,17 @@ func renderStreamingReasoningRow(
 	ui.Show(hasText, func() {
 		key := row.ID + "-reasoning"
 		blk := ToolBlock{ID: key, Kind: "thinking", Name: "thinking"}
-		open := state.DisclosureOpenSignal(key, toolBlockHasFindHit(state, row, blk))
+		isLive := func() bool {
+			return row.Streaming.Get() && (state == nil || state.Busy.Get())
+		}
+		isLivePeek := func() bool {
+			return row.Streaming.Peek() && (state == nil || state.Busy.Peek())
+		}
+		liveNow := isLivePeek()
+		open := state.DisclosureOpenSignal(key, liveNow || toolBlockHasFindHit(state, row, blk))
+		state.markReasoningLive(key, liveNow)
+
+		c := ui.Current()
 		if state != nil && state.Find != nil {
 			rowID := row.ID
 			ui.Watch(func() bool {
@@ -907,12 +1041,53 @@ func renderStreamingReasoningRow(
 			})
 		}
 
-		isLive := func() bool {
-			return row.Streaming.Get() && state != nil && state.Busy.Get()
-		}
+		ui.Watch(isLive, func(live, prev bool) {
+			wasLive := state.markReasoningLive(key, live)
+			if live {
+				if !prev {
+					state.SyncDisclosureAuto(key, true)
+				}
+				return
+			}
+			if (prev || wasLive) && !isActiveFindRow(state, row.ID) {
+				state.SyncDisclosureAuto(key, false)
+			}
+		})
+
 		heading := func() string {
-			return reasoningHeading(t, row, isLive())
+			return reasoningHeading(t, isLive())
 		}
+		timerText := bindReasoningLiveTimer(
+			c, state, key, row.CreatedAt, true, isLive, isLivePeek,
+			func() int64 { return row.DurationMs },
+			func(ms int64) {
+				if row.DurationMs <= 0 {
+					row.DurationMs = ms
+				}
+			},
+		)
+
+		previewScroll := ui.NewScrollState()
+		ui.Watch(func() string {
+			if !isLive() || !open.Get() {
+				return ""
+			}
+			return row.Text.Get()
+		}, func(txt, _ string) {
+			if txt == "" || c == nil {
+				return
+			}
+			maxY := previewScroll.MaxY()
+			if maxY <= 0 || maxY-previewScroll.Y() <= 36 {
+				c.Post(func() {
+					if isLivePeek() && open.Peek() {
+						if my := previewScroll.MaxY(); my > 0 {
+							previewScroll.ScrollTo(0, my)
+						}
+					}
+				})
+			}
+		})
 
 		ct := resolveChatTokens(t, state.FontScale.Peek())
 		ui.Column().Role(ui.RoleGroup).Label("Reasoning " + key).Style(s.Width(s.Fill)).Children(func() {
@@ -932,6 +1107,7 @@ func renderStreamingReasoningRow(
 					}),
 					s.NoWrap(true),
 				)
+				renderReasoningTimerBadge(t, state, timerText)
 				renderRotatingChevron(open, ct.HintInk)
 			})
 			co.Panel(func(panel ui.Element) {
@@ -940,10 +1116,15 @@ func renderStreamingReasoningRow(
 					s.Overflow(s.Clip),
 					kit.CollapseMotion(),
 				)
-				ui.Box().Style(
+				ui.Box().TrackScroll(previewScroll).Style(
 					s.Width(s.Fill),
 					s.Padding(4, 0, 0, 22),
-					s.MaxHeight(ReasoningMaxHeightPX),
+					s.Dynamic(func() s.Attr {
+						if isLive() {
+							return s.MaxHeight(ReasoningLiveMaxHeightPX)
+						}
+						return s.MaxHeight(ReasoningMaxHeightPX)
+					}),
 					s.Overflow(s.Scroll),
 				).Children(func() {
 					ui.Dynamic(func() {
@@ -1300,19 +1481,103 @@ func renderReasoningBlock(
 	row *MessageRow,
 	blk ToolBlock,
 ) {
-	label := t.T(i18n.KeyChatThought)
 	body := strings.TrimSpace(blk.Output)
 	sum := strings.TrimSpace(blk.Summary)
-	if blk.Status == ToolStatusRunning || blk.ActiveThinking {
-		label = t.T(i18n.KeyChatThinking)
-	}
+	customLabel := ""
 	if strings.HasPrefix(strings.ToLower(sum), "thought") || strings.HasPrefix(strings.ToLower(sum), "thinking") {
-		label = sum
+		customLabel = sum
 	} else if body == "" && sum != "" {
 		body = sum
 	}
 
-	open, openKey := watchToolBlockOpen(state, row, blk, false)
+	blkRunning := blk.Status == ToolStatusRunning || blk.ActiveThinking
+	canBeLive := blkRunning && state != nil
+	isLive := func() bool {
+		if !blkRunning {
+			return false
+		}
+		if state == nil {
+			return true
+		}
+		return state.Busy.Get()
+	}
+	isLivePeek := func() bool {
+		return blkRunning && (state == nil || state.Busy.Peek())
+	}
+	liveNow := isLivePeek()
+
+	open, openKey := watchToolBlockOpen(state, row, blk, liveNow)
+	wasLive := state.markReasoningLive(openKey, liveNow)
+	c := ui.Current()
+	var createdAt time.Time
+	if row != nil {
+		createdAt = row.CreatedAt
+	}
+	if wasLive && !liveNow {
+		now := time.Now()
+		if c != nil {
+			now = c.Now()
+		}
+		start := state.reasoningTimerStart(openKey, now, createdAt)
+		if ms := now.Sub(start).Milliseconds(); ms > 0 {
+			state.recordReasoningDurationMs(openKey, ms)
+		}
+		if !toolBlockHasFindHit(state, row, blk) {
+			if c != nil {
+				c.Post(func() {
+					if !toolBlockHasFindHit(state, row, blk) {
+						state.SyncDisclosureAuto(openKey, false)
+					}
+				})
+			} else {
+				state.SyncDisclosureAuto(openKey, false)
+			}
+		}
+	}
+
+	if canBeLive {
+		ui.Watch(isLive, func(live, prev bool) {
+			prevLive := state.markReasoningLive(openKey, live)
+			if live {
+				if !prev {
+					state.SyncDisclosureAuto(openKey, true)
+				}
+				return
+			}
+			if (prev || prevLive) && !toolBlockHasFindHit(state, row, blk) {
+				state.SyncDisclosureAuto(openKey, false)
+			}
+		})
+	}
+
+	heading := func() string {
+		if customLabel != "" {
+			return customLabel
+		}
+		return reasoningHeading(t, isLive())
+	}
+	timerText := bindReasoningLiveTimer(
+		c, state, openKey, createdAt, canBeLive, isLive, isLivePeek,
+		func() int64 {
+			if customLabel != "" {
+				return 0
+			}
+			if blk.DurationMs > 0 {
+				return blk.DurationMs
+			}
+			if row != nil && row.DurationMs > 0 {
+				return row.DurationMs
+			}
+			return 0
+		},
+		nil,
+	)
+	showTimer := func() string {
+		if customLabel != "" && !isLive() {
+			return ""
+		}
+		return timerText()
+	}
 
 	ui.Column().Role(ui.RoleGroup).Label("Reasoning " + blk.ID).Style(s.Width(s.Fill)).Children(func() {
 		if body == "" {
@@ -1324,19 +1589,21 @@ func renderReasoningBlock(
 				s.TextColor(ct.MutedInk),
 			).Children(func() {
 				icons.Render(icons.Brain, 14)
-				ui.Text(label).Style(ct.sansStyle(ct.BodySize, s.Regular), s.NoWrap(true))
+				ui.Text(heading).Style(ct.sansStyle(ct.BodySize, s.Regular), s.NoWrap(true))
+				renderReasoningTimerBadge(t, state, showTimer)
 			})
 			return
 		}
 		co := ui.CollapsibleBase(open)
-		co.Trigger.Label(label).Style(quietDisclosureTriggerAttrs(ct)...).OnClick(func() {
+		co.Trigger.Label(heading).Style(quietDisclosureTriggerAttrs(ct)...).OnClick(func() {
 			state.HoldPlace()
 			state.SetDisclosureOpenManual(openKey, !open.Peek())
 		}).Children(func() {
 			ui.Box().Style(s.NoShrink(true)).Children(func() {
 				icons.Render(icons.Brain, 14)
 			})
-			ui.Text(label).Style(ct.sansStyle(ct.BodySize, s.Regular), s.NoWrap(true))
+			ui.Text(heading).Style(ct.sansStyle(ct.BodySize, s.Regular), s.NoWrap(true))
+			renderReasoningTimerBadge(t, state, showTimer)
 			renderRotatingChevron(open, ct.HintInk)
 		})
 		co.Panel(func(panel ui.Element) {
@@ -1348,7 +1615,12 @@ func renderReasoningBlock(
 			ui.Box().Style(
 				s.Width(s.Fill),
 				s.Padding(4, 0, 0, 22),
-				s.MaxHeight(ReasoningMaxHeightPX),
+				s.Dynamic(func() s.Attr {
+					if isLive() {
+						return s.MaxHeight(ReasoningLiveMaxHeightPX)
+					}
+					return s.MaxHeight(ReasoningMaxHeightPX)
+				}),
 				s.Overflow(s.Scroll),
 			).Children(func() {
 				mdOpts := buildReasoningMarkdownOptions(t, ct, actions)
