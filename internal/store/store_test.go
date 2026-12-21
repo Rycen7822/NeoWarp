@@ -4,28 +4,19 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
-	"time"
 
-	"github.com/Rycen7822/NeoWarp/internal/domain"
 	"github.com/Rycen7822/NeoWarp/internal/store/migrations"
 )
 
-func openTestStore(t *testing.T, opts ...func(*OpenOptions)) *Store {
+func openTestStore(t *testing.T) *Store {
 	t.Helper()
-	cfg := OpenOptions{
+	st, err := Open(context.Background(), OpenOptions{
 		Path: filepath.Join(t.TempDir(), "automation.db"),
-		DiskSpaceChecker: func(string) (uint64, error) {
-			return 10 << 30, nil
-		},
-	}
-	for _, fn := range opts {
-		fn(&cfg)
-	}
-	st, err := Open(context.Background(), cfg)
+	})
 	if err != nil {
 		t.Fatalf("store.Open: %v", err)
 	}
@@ -37,7 +28,7 @@ func openTestStore(t *testing.T, opts ...func(*OpenOptions)) *Store {
 	return st
 }
 
-func TestOpenConfiguresWALPragmasAndReadOnlyPool(t *testing.T) {
+func TestOpenConfiguresWALPragmasAndPools(t *testing.T) {
 	ctx := context.Background()
 	st := openTestStore(t)
 
@@ -72,19 +63,25 @@ func TestOpenConfiguresWALPragmasAndReadOnlyPool(t *testing.T) {
 		t.Errorf("reader query_only = %d, want 1", p.ReaderROOnly)
 	}
 
-	if _, err := st.reader.ExecContext(
+	writer, err := st.WriterDB()
+	if err != nil || writer == nil {
+		t.Fatalf("WriterDB = (%v, %v)", writer, err)
+	}
+	reader, err := st.ReaderDB()
+	if err != nil || reader == nil {
+		t.Fatalf("ReaderDB = (%v, %v)", reader, err)
+	}
+
+	if _, err := reader.ExecContext(
 		ctx,
-		`INSERT INTO goals (goal_id, workspace_id, title, state, created_at, updated_at)
-		 VALUES ('ro-fail', 'ws-1', 'nope', 'active', '2026-12-12T00:00:00Z', '2026-12-12T00:00:00Z')`,
+		`INSERT INTO projects (id, display_name, kind, created_at, updated_at)
+		 VALUES ('ro-fail', 'RO', 'git', '2026-12-21T00:00:00Z', '2026-12-21T00:00:00Z')`,
 	); err == nil {
 		t.Fatal("expected read-only pool to reject INSERT, got nil error")
 	}
 
 	unicodePath := filepath.Join(t.TempDir(), "sub dir 中文", "automation.db")
-	st2, err := Open(ctx, OpenOptions{
-		Path:             unicodePath,
-		DisableDiskGuard: true,
-	})
+	st2, err := Open(ctx, OpenOptions{Path: unicodePath})
 	if err != nil {
 		t.Fatalf("Open unicode/space path: %v", err)
 	}
@@ -97,22 +94,18 @@ func TestOpenRejectsFutureSchemaVersion(t *testing.T) {
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "future.db")
 
-	st, err := Open(ctx, OpenOptions{Path: dbPath, DisableDiskGuard: true})
+	st, err := Open(ctx, OpenOptions{Path: dbPath})
 	if err != nil {
 		t.Fatalf("Open initial: %v", err)
 	}
-	if _, err := st.writer.ExecContext(
-		ctx,
-		`INSERT INTO schema_migrations (version, name, checksum, applied_at)
-		 VALUES (999, '0999_future.sql', 'deadbeef', '2026-12-12T00:00:00Z')`,
-	); err != nil {
-		t.Fatalf("insert future migration row: %v", err)
+	if _, err := st.writer.ExecContext(ctx, `PRAGMA user_version = 999;`); err != nil {
+		t.Fatalf("set future user_version: %v", err)
 	}
 	if err := st.Close(); err != nil {
 		t.Fatalf("Close initial: %v", err)
 	}
 
-	_, err = Open(ctx, OpenOptions{Path: dbPath, DisableDiskGuard: true})
+	_, err = Open(ctx, OpenOptions{Path: dbPath})
 	if !errors.Is(err, ErrUnsupportedSchemaVersion) {
 		t.Fatalf("Open future schema err = %v, want ErrUnsupportedSchemaVersion", err)
 	}
@@ -125,156 +118,111 @@ func TestOpenRejectsFutureSchemaVersion(t *testing.T) {
 		t.Fatalf("open raw db: %v", err)
 	}
 	defer rawDB.Close()
-	var maxVer int
-	if err := rawDB.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&maxVer); err != nil {
-		t.Fatalf("query max version: %v", err)
+	var userVer int
+	if err := rawDB.QueryRow(`PRAGMA user_version;`).Scan(&userVer); err != nil {
+		t.Fatalf("query user_version: %v", err)
 	}
-	if maxVer != 999 {
-		t.Fatalf("max schema version = %d, want 999", maxVer)
+	if userVer != 999 {
+		t.Fatalf("user_version = %d, want 999", userVer)
 	}
 }
 
-func TestLowDiskSpaceGuardRejectsClaimsWithoutCorruption(t *testing.T) {
+func TestOpenExistingLegacyV6DatabaseIdempotently(t *testing.T) {
 	ctx := context.Background()
-	const threshold uint64 = 100 << 20
+	dbPath := filepath.Join(t.TempDir(), "legacy_v6.db")
 
-	var mu sync.Mutex
-	freeBytes := uint64(50 << 20)
-	var received []Warning
-
-	st := openTestStore(t, func(o *OpenOptions) {
-		o.MinFreeDiskBytes = threshold
-		o.DiskSpaceChecker = func(string) (uint64, error) {
-			mu.Lock()
-			defer mu.Unlock()
-			return freeBytes, nil
-		}
-		o.OnWarning = func(w Warning) {
-			mu.Lock()
-			received = append(received, w)
-			mu.Unlock()
-		}
-	})
-
-	if err := st.CreateGoal(ctx, domain.Goal{
-		GoalID:      "g-disk",
-		WorkspaceID: "ws-1",
-		Title:       "Disk guard test",
-		State:       domain.GoalActive,
-	}); err != nil {
-		t.Fatalf("CreateGoal: %v", err)
-	}
-	if err := st.CreateTask(ctx, TaskRecord{
-		Task: domain.Task{
-			TaskID:      "t-disk",
-			GoalID:      "g-disk",
-			Kind:        "code",
-			SpecVersion: 1,
-			State:       domain.TaskQueued,
-		},
-	}); err != nil {
-		t.Fatalf("CreateTask: %v", err)
-	}
-
-	_, err := st.ClaimTaskTx(ctx, ClaimTaskRequest{
-		TaskID:     "t-disk",
-		LeaseOwner: "neowarpd",
-		LeaseTTL:   time.Minute,
-	})
-	if !errors.Is(err, ErrLowDiskSpace) {
-		t.Fatalf("ClaimTaskTx err = %v, want ErrLowDiskSpace", err)
-	}
-
-	mu.Lock()
-	cbCount := len(received)
-	mu.Unlock()
-	if cbCount != 1 {
-		t.Fatalf("OnWarning callback count = %d, want 1", cbCount)
-	}
-	warnings := st.Warnings()
-	if len(warnings) != 1 || warnings[0].Code != WarningLowDiskSpace {
-		t.Fatalf("Store.Warnings() = %+v, want 1 low_disk_space warning", warnings)
-	}
-
-	task, err := st.GetTask(ctx, "t-disk")
+	st, err := Open(ctx, OpenOptions{Path: dbPath})
 	if err != nil {
-		t.Fatalf("GetTask after rejected claim: %v", err)
+		t.Fatalf("Open seed: %v", err)
 	}
-	if task.State != domain.TaskQueued || task.FenceToken != 0 || task.Attempt != 0 {
-		t.Fatalf("task mutated after ErrLowDiskSpace: %+v", task)
+	if _, err := st.writer.ExecContext(ctx, `
+		CREATE TABLE schema_migrations (
+			version INTEGER PRIMARY KEY,
+			name TEXT NOT NULL UNIQUE,
+			checksum TEXT NOT NULL,
+			applied_at TEXT NOT NULL
+		);
+		INSERT INTO schema_migrations (version, name, checksum, applied_at)
+		VALUES (6, '0006_projects_workspaces.sql', 'legacy-checksum', '2026-12-20T00:00:00Z');
+		INSERT INTO chat_sessions (id, workspace_dir, provider_kind, created_at, updated_at, workspace_id, env_id)
+		VALUES ('legacy-s1', 'D:\dev\NeoWarp', 'codex', '2026-12-20T00:00:00Z', '2026-12-20T00:00:00Z', 'ws-1', 'local');
+		PRAGMA user_version = 0;
+	`); err != nil {
+		t.Fatalf("seed legacy v6 state: %v", err)
 	}
-	leases, err := st.ListLeases(ctx, LeaseFilter{TaskID: "t-disk"})
-	if err != nil || len(leases) != 0 {
-		t.Fatalf("expected 0 leases after ErrLowDiskSpace, got %d (err=%v)", len(leases), err)
-	}
-	outbox, err := st.ListOutbox(ctx, OutboxFilter{TaskID: "t-disk"})
-	if err != nil || len(outbox) != 0 {
-		t.Fatalf("expected 0 outbox rows after ErrLowDiskSpace, got %d (err=%v)", len(outbox), err)
+	if err := st.Close(); err != nil {
+		t.Fatalf("Close seed: %v", err)
 	}
 
-	mu.Lock()
-	freeBytes = 512 << 20
-	mu.Unlock()
-
-	res, err := st.ClaimTaskTx(ctx, ClaimTaskRequest{
-		TaskID:     "t-disk",
-		LeaseOwner: "neowarpd",
-		LeaseTTL:   time.Minute,
-	})
+	reopened, err := Open(ctx, OpenOptions{Path: dbPath})
 	if err != nil {
-		t.Fatalf("ClaimTaskTx after space recovery: %v", err)
+		t.Fatalf("reopen legacy v6 db: %v", err)
 	}
-	if res.Task.State != domain.TaskRunning || res.Task.FenceToken != 1 {
-		t.Fatalf("unexpected claimed task: %+v", res.Task)
+	defer reopened.Close()
+
+	ver, err := reopened.SchemaVersion(ctx)
+	if err != nil || ver != migrations.LatestVersion {
+		t.Fatalf("reopened SchemaVersion = (%d, %v), want %d", ver, err, migrations.LatestVersion)
+	}
+	reader, err := reopened.ReaderDB()
+	if err != nil {
+		t.Fatalf("ReaderDB: %v", err)
+	}
+	var gotWS string
+	if err := reader.QueryRowContext(ctx, `SELECT workspace_id FROM chat_sessions WHERE id = 'legacy-s1'`).Scan(&gotWS); err != nil {
+		t.Fatalf("query preserved chat_session: %v", err)
+	}
+	if gotWS != "ws-1" {
+		t.Fatalf("preserved workspace_id = %q, want ws-1", gotWS)
 	}
 }
 
-func TestDefaultFreeDiskSpaceOSProbe(t *testing.T) {
-	freeBytes, err := defaultFreeDiskSpace(t.TempDir())
-	if err != nil {
-		t.Fatalf("defaultFreeDiskSpace: %v", err)
-	}
-	if freeBytes == 0 {
-		t.Fatal("expected non-zero free disk bytes on temp dir")
-	}
-}
-
-func TestClosedStoreReturnsErrClosed(t *testing.T) {
+func TestCheckpointReleaseWriterLockAndClosedStoreErrors(t *testing.T) {
 	ctx := context.Background()
-	warningCount := 0
-	st, err := Open(ctx, OpenOptions{
-		Path:             filepath.Join(t.TempDir(), "closed.db"),
-		MinFreeDiskBytes: 100 << 20,
-		DiskSpaceChecker: func(string) (uint64, error) {
-			return 1, nil
-		},
-		OnWarning: func(Warning) {
-			warningCount++
-		},
-	})
+	dir := filepath.Join(t.TempDir(), "release-db")
+	st, err := Open(ctx, OpenOptions{Path: filepath.Join(dir, "automation.db")})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
-	if err := st.Close(); err != nil {
-		t.Fatalf("Close(1): %v", err)
+
+	w, err := st.WriterDB()
+	if err != nil {
+		t.Fatalf("WriterDB: %v", err)
+	}
+	if _, err := w.ExecContext(
+		ctx,
+		`INSERT INTO runtime_environments (id, kind, label, created_at, updated_at)
+		 VALUES ('local', 'local', 'Local', '2026-12-21T00:00:00Z', '2026-12-21T00:00:00Z')`,
+	); err != nil {
+		t.Fatalf("insert row: %v", err)
+	}
+
+	cp, err := st.CheckpointTruncate(ctx)
+	if err != nil || cp.Busy != 0 {
+		t.Fatalf("CheckpointTruncate = (%+v, %v), want busy=0", cp, err)
+	}
+	if err := st.ReleaseWriterLock(); err != nil {
+		t.Fatalf("ReleaseWriterLock(1): %v", err)
+	}
+	if err := st.ReleaseWriterLock(); err != nil {
+		t.Fatalf("ReleaseWriterLock(2) should be idempotent: %v", err)
 	}
 	if err := st.Close(); err != nil {
-		t.Fatalf("Close(2) should be idempotent: %v", err)
+		t.Fatalf("Close after ReleaseWriterLock should be idempotent: %v", err)
 	}
-	if _, err := st.GetGoal(ctx, "g-1"); !errors.Is(err, ErrClosed) {
-		t.Fatalf("GetGoal on closed store = %v, want ErrClosed", err)
+	if _, err := st.WriterDB(); !errors.Is(err, ErrClosed) {
+		t.Fatalf("WriterDB on closed store = %v, want ErrClosed", err)
+	}
+	if _, err := st.ReaderDB(); !errors.Is(err, ErrClosed) {
+		t.Fatalf("ReaderDB on closed store = %v, want ErrClosed", err)
+	}
+	if _, err := st.SchemaVersion(ctx); !errors.Is(err, ErrClosed) {
+		t.Fatalf("SchemaVersion on closed store = %v, want ErrClosed", err)
 	}
 	if _, err := st.CheckpointTruncate(ctx); !errors.Is(err, ErrClosed) {
 		t.Fatalf("CheckpointTruncate on closed store = %v, want ErrClosed", err)
 	}
-	if _, err := st.ClaimTaskTx(ctx, ClaimTaskRequest{
-		TaskID:     "t-1",
-		LeaseOwner: "neowarpd",
-	}); !errors.Is(err, ErrClosed) {
-		t.Fatalf("ClaimTaskTx on closed store = %v, want ErrClosed", err)
-	}
-	if warningCount != 0 || len(st.Warnings()) != 0 {
-		t.Fatalf("expected 0 warnings on closed store, got cb=%d stored=%d",
-			warningCount, len(st.Warnings()))
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatalf("os.RemoveAll after ReleaseWriterLock failed (leaked handles?): %v", err)
 	}
 }

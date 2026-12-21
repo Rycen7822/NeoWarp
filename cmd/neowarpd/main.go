@@ -14,7 +14,6 @@ import (
 
 	"github.com/Rycen7822/NeoWarp/internal/ipc"
 	"github.com/Rycen7822/NeoWarp/internal/redact"
-	"github.com/Rycen7822/NeoWarp/internal/scheduler"
 )
 
 func main() {
@@ -115,7 +114,7 @@ func runDaemonWithOptions(
 	if err != nil {
 		return fmt.Errorf("init log redactor: %w", err)
 	}
-	logger, logWriter, err := scheduler.NewRedactedLogger(
+	logger, logWriter, err := newRedactedLogger(
 		pipeline, nil, stderr, &slog.HandlerOptions{Level: slog.LevelInfo},
 	)
 	if err != nil {
@@ -131,19 +130,6 @@ func runDaemonWithOptions(
 		return err
 	}
 	defer d.Close()
-
-	if _, err := d.engine.ReconcileOutbox(ctx); err != nil {
-		return fmt.Errorf("startup outbox reconcile: %w", err)
-	}
-
-	engDone := make(chan error, 1)
-	go func() {
-		engDone <- d.engine.Run(ctx)
-	}()
-	defer func() {
-		cancel()
-		<-engDone
-	}()
 
 	if opts.OnReady != nil {
 		opts.OnReady(d)
@@ -169,7 +155,7 @@ func runDaemonWithOptions(
 		"transport", ep.Kind,
 		"address", ep.Address,
 		"data_dir", d.cfg.DataDir,
-		"db_path", d.runtime.DBPath,
+		"db_path", d.dbPath,
 	)
 	return d.server.Serve(ctx, ln)
 }

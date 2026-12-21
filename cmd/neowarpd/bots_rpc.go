@@ -209,9 +209,10 @@ func (d *Daemon) handleBotRuntimeKeepAlive(_ context.Context, raw json.RawMessag
 		return nil, err
 	}
 	d.keepAlive.Store(params.KeepAlive)
-	if !params.KeepAlive && d.engine != nil && d.server != nil {
-		d.engine.SetAttachedClients(d.server.AttachedClients())
+	if d.server != nil {
+		d.attachedClients.Store(int64(d.server.AttachedClients()))
 	}
+	d.refreshIdleTimer()
 	return map[string]any{"keep_alive": params.KeepAlive}, nil
 }
 

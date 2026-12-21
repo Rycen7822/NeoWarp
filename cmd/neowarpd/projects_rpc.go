@@ -201,6 +201,6 @@ func mapProjectsError(err error) error {
 	case errors.Is(err, projects.ErrForbiddenSSH):
 		return &rpcv1.Error{Code: rpcv1.CodeCapabilityDenied, Message: err.Error()}
 	default:
-		return mapSchedulerError(err)
+		return err
 	}
 }

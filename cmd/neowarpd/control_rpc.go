@@ -864,7 +864,7 @@ func (d *Daemon) dispatchApprovalOp(ctx context.Context, op controlspec.Operatio
 				prompts = list
 			}
 		}
-		return map[string]any{"approvals": d.runtime.Policy.PendingApprovals(), "prompts": prompts}, nil
+		return map[string]any{"approvals": d.policy.PendingApprovals(), "prompts": prompts}, nil
 	case "approval.resolve":
 		id := firstArgString(args, "approval_id", "request_id", "prompt_id")
 		dec := strings.ToLower(firstArgString(args, "decision"))
@@ -872,14 +872,14 @@ func (d *Daemon) dispatchApprovalOp(ctx context.Context, op controlspec.Operatio
 		if id == "" || dec == "" {
 			return nil, invalidParamsErr(errors.New("approval_id and decision are required"))
 		}
-		if _, exists := d.runtime.Policy.GetApproval(id); exists {
+		if _, exists := d.policy.GetApproval(id); exists {
 			if dec == "reject" || dec == "deny" {
-				if err := d.runtime.Policy.Deny(id, "operator", feedback); err != nil {
+				if err := d.policy.Deny(id, "operator", feedback); err != nil {
 					return nil, mapPolicyError(err)
 				}
 				return map[string]any{"status": "denied", "approval_id": id}, nil
 			}
-			grant, err := d.runtime.Policy.Approve(id, policy.ApproveOptions{ApprovedBy: "operator", SingleUse: dec == "allow_once", Note: feedback})
+			grant, err := d.policy.Approve(id, policy.ApproveOptions{ApprovedBy: "operator", SingleUse: dec == "allow_once", Note: feedback})
 			if err != nil {
 				return nil, mapPolicyError(err)
 			}

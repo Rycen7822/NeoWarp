@@ -1,3 +1,3 @@
-// Package store provides single-writer SQLite WAL persistence, migrations,
-// outbox/operation ledgers, artifact indexing, and log redaction.
+// Package store provides the single-writer SQLite WAL pool, read-only query
+// pool, and schema initialization for NeoWarp ADE's automation.db.
 package store

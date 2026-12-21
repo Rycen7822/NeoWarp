@@ -86,8 +86,8 @@ func TestLazyChatAndBotsZeroOverheadAtStartup(t *testing.T) {
 	if err := cli.Call(ctx, rpcv1.MethodDaemonStatus, nil, &status); err != nil {
 		t.Fatalf("daemon.status: %v", err)
 	}
-	if status.SchemaVersion < 3 {
-		t.Fatalf("expected schema >= 3, got %d", status.SchemaVersion)
+	if status.SchemaVersion < 1 {
+		t.Fatalf("expected schema >= 1, got %d", status.SchemaVersion)
 	}
 	if d.lazyDB != nil || d.chatSvc != nil || d.botsSvc != nil {
 		t.Fatal("chat/bots services and lazy DB must remain nil when unused")
