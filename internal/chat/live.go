@@ -405,24 +405,32 @@ func (s *Service) openOrGetLiveSession(
 		cwd, _ = os.Getwd()
 	}
 	initialPerm := mapDeliveryPermToAdapter(wantProvider, in.PermissionMode)
-	cmd, env := liveSessionEndpointConfig(wantProvider, in.Session.AccountHome)
+	accountHome := strings.TrimSpace(in.Session.AccountHome)
 	var instructions string
+	var launchEnv map[string]string
 	if s.opts.ResolveSessionLaunch != nil {
 		ov := s.opts.ResolveSessionLaunch(ctx, in.Session, wantProvider)
 		if cleanCWD := strings.TrimSpace(ov.CWD); cleanCWD != "" && wslDistro == "" {
 			cwd = cleanCWD
 		}
+		if cleanHome := strings.TrimSpace(ov.AccountHome); cleanHome != "" {
+			accountHome = cleanHome
+		}
 		if strings.TrimSpace(ov.Instructions) != "" {
 			instructions = ov.Instructions
 		}
 		if len(ov.Env) > 0 {
-			if env == nil {
-				env = make(map[string]string, len(ov.Env))
-			}
-			for k, v := range ov.Env {
-				if strings.TrimSpace(k) != "" {
-					env[k] = v
-				}
+			launchEnv = ov.Env
+		}
+	}
+	cmd, env := liveSessionEndpointConfig(wantProvider, accountHome)
+	if len(launchEnv) > 0 {
+		if env == nil {
+			env = make(map[string]string, len(launchEnv))
+		}
+		for k, v := range launchEnv {
+			if strings.TrimSpace(k) != "" {
+				env[k] = v
 			}
 		}
 	}
@@ -442,7 +450,7 @@ func (s *Service) openOrGetLiveSession(
 		Env:            env,
 		Instructions:   instructions,
 		SessionID:      strings.TrimSpace(in.Session.ProviderSessionID),
-		AccountHome:    strings.TrimSpace(in.Session.AccountHome),
+		AccountHome:    accountHome,
 		PermissionMode: initialPerm,
 		Model:          strings.TrimSpace(in.Model),
 		Effort:         strings.TrimSpace(in.Effort),

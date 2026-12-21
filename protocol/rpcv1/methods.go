@@ -125,6 +125,18 @@ const (
 	MethodBotChiefDigest          = "bot.chief_of_staff.digest"
 	MethodBotScheduleList         = "bot.schedule.list"
 	MethodBotScheduleSet          = "bot.schedule.set"
+	MethodBotScheduleRun          = "bot.schedule.run"
+	MethodBotSuggestList          = "bot.suggest.list"
+	MethodBotSuggestAdd           = "bot.suggest.add"
+	MethodBotSuggestStart         = "bot.suggest.start"
+	MethodBotSuggestDismiss       = "bot.suggest.dismiss"
+	MethodBotToolsList            = "bot.tools.list"
+	MethodBotToolsUpsert          = "bot.tools.upsert"
+	MethodBotToolsDelete          = "bot.tools.delete"
+	MethodBotToolsOAuthStart      = "bot.tools.oauth.start"
+	MethodBotSkillsList           = "bot.skills.list"
+	MethodBotMemoryList           = "bot.memory.list"
+	MethodBotMemoryUndo           = "bot.memory.undo"
 )
 
 const (

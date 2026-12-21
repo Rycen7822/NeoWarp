@@ -411,9 +411,9 @@ func (d *Daemon) resolveSessionMCPServers(
 	ctx context.Context,
 	db *sql.DB,
 	sess chatjournal.Session,
-	_ string,
+	provider string,
 ) []adapters.MCPServerSpec {
-	if d.mcpSrv == nil || strings.TrimSpace(sess.ID) == "" {
+	if strings.TrimSpace(sess.ID) == "" {
 		return nil
 	}
 	isBot := strings.HasPrefix(sess.ID, "bot-")
@@ -424,48 +424,53 @@ func (d *Daemon) resolveSessionMCPServers(
 			botID = bot.id
 		}
 	}
-	var identity mcpserver.CallerIdentity
-	if isBot {
-		if d.botsSuspended.Load() {
-			return nil
+	var specs []adapters.MCPServerSpec
+	if d.mcpSrv != nil {
+		var identity mcpserver.CallerIdentity
+		includeADE := false
+		if isBot {
+			if !d.botsSuspended.Load() {
+				includeADE = true
+				identity = mcpserver.CallerIdentity{
+					Preset:      controlspec.PresetBot,
+					Initiator:   "bot",
+					SessionID:   sess.ID,
+					BotID:       botID,
+					WorkspaceID: strings.TrimSpace(sess.WorkspaceID),
+					ProjectID:   lookupSessionProjectID(ctx, db, sess),
+				}
+			}
+		} else if pluginEnabled, _ := d.mcpSrv.Policy(); pluginEnabled {
+			includeADE = true
+			identity = mcpserver.CallerIdentity{
+				Preset:      controlspec.PresetChatAgent,
+				Initiator:   "chat",
+				SessionID:   sess.ID,
+				WorkspaceID: strings.TrimSpace(sess.WorkspaceID),
+				ProjectID:   lookupSessionProjectID(ctx, db, sess),
+			}
 		}
-		identity = mcpserver.CallerIdentity{
-			Preset:      controlspec.PresetBot,
-			Initiator:   "bot",
-			SessionID:   sess.ID,
-			BotID:       botID,
-			WorkspaceID: strings.TrimSpace(sess.WorkspaceID),
-			ProjectID:   lookupSessionProjectID(ctx, db, sess),
-		}
-	} else {
-		pluginEnabled, _ := d.mcpSrv.Policy()
-		if !pluginEnabled {
-			return nil
-		}
-		identity = mcpserver.CallerIdentity{
-			Preset:      controlspec.PresetChatAgent,
-			Initiator:   "chat",
-			SessionID:   sess.ID,
-			WorkspaceID: strings.TrimSpace(sess.WorkspaceID),
-			ProjectID:   lookupSessionProjectID(ctx, db, sess),
+		if includeADE {
+			if origin, err := d.ensureADERelayOrigin(ctx); err == nil && origin != "" {
+				d.mcpSrv.RevokeSession(sess.ID)
+				if rawTok, _, err := d.mcpSrv.MintToken(identity); err == nil {
+					specs = append(specs, adapters.MCPServerSpec{
+						Name: mcpserver.DefaultServerName,
+						URL:  strings.TrimRight(origin, "/") + "/ade/mcp",
+						Headers: map[string]string{
+							"Authorization": "Bearer " + rawTok,
+						},
+					})
+				}
+			}
 		}
 	}
-	origin, err := d.ensureADERelayOrigin(ctx)
-	if err != nil || origin == "" {
-		return nil
+	if isBot && botID != "" && !d.botsSuspended.Load() {
+		if botSvc, err := d.ensureBotsService(ctx); err == nil && botSvc != nil {
+			specs = append(specs, botSvc.ResolveBotMCPServers(ctx, botID, provider)...)
+		}
 	}
-	d.mcpSrv.RevokeSession(sess.ID)
-	rawTok, _, err := d.mcpSrv.MintToken(identity)
-	if err != nil {
-		return nil
-	}
-	return []adapters.MCPServerSpec{{
-		Name: mcpserver.DefaultServerName,
-		URL:  strings.TrimRight(origin, "/") + "/ade/mcp",
-		Headers: map[string]string{
-			"Authorization": "Bearer " + rawTok,
-		},
-	}}
+	return specs
 }
 
 func lookupSessionProjectID(ctx context.Context, db *sql.DB, sess chatjournal.Session) string {
@@ -552,6 +557,7 @@ type botLaunchRow struct {
 	folder               string
 	allowWorkerApprovals bool
 	templateID           string
+	cliHomeOverrides     map[string]string
 }
 
 func (d *Daemon) resolveBotSessionLaunch(
@@ -610,12 +616,50 @@ func (d *Daemon) resolveBotSessionLaunch(
 	})
 	return chat.SessionLaunchOverrides{
 		CWD:          folder,
+		AccountHome:  resolveBotCLIHomeOverride(bot.cliHomeOverrides, agent),
 		Instructions: instructions,
 		Env: map[string]string{
 			"NEOWARP_BOT_CLI": botCLI,
 			"NEOWARP_BOT_ID":  bot.id,
 		},
 	}
+}
+
+func resolveBotCLIHomeOverride(overrides map[string]string, agent string) string {
+	if len(overrides) == 0 {
+		return ""
+	}
+	var keys []string
+	switch strings.ToLower(strings.TrimSpace(agent)) {
+	case "codex":
+		keys = []string{"codex", "CODEX_HOME"}
+	case "pi":
+		keys = []string{"pi", "PI_CODING_AGENT_DIR"}
+	case "claude", "claude-code":
+		keys = []string{"claude", "CLAUDE_CONFIG_DIR"}
+	case "agy", "antigravity":
+		keys = []string{"agy", "antigravity", "GEMINI_DIR", "GEMINI_CLI_HOME"}
+	default:
+		keys = []string{strings.ToLower(strings.TrimSpace(agent))}
+	}
+	for _, k := range keys {
+		if v := strings.TrimSpace(overrides[k]); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func parseCLIHomeOverrides(raw string) map[string]string {
+	clean := strings.TrimSpace(raw)
+	if clean == "" || clean == "{}" {
+		return nil
+	}
+	var m map[string]string
+	if json.Unmarshal([]byte(clean), &m) != nil || len(m) == 0 {
+		return nil
+	}
+	return m
 }
 
 func lookupBotForSession(ctx context.Context, db *sql.DB, sessionID string) (botLaunchRow, bool) {
@@ -635,7 +679,7 @@ func lookupBotForSession(ctx context.Context, db *sql.DB, sessionID string) (bot
 	}
 	rows, err := db.QueryContext(
 		ctx,
-		`SELECT id, slug, name, agent, folder, allow_worker_approvals, template_id FROM bots`,
+		`SELECT id, slug, name, agent, folder, allow_worker_approvals, template_id, cli_home_overrides_json FROM bots`,
 	)
 	if err != nil {
 		return botLaunchRow{}, false
@@ -646,10 +690,12 @@ func lookupBotForSession(ctx context.Context, db *sql.DB, sessionID string) (bot
 	for rows.Next() {
 		var r botLaunchRow
 		var allowInt int
-		if err := rows.Scan(&r.id, &r.slug, &r.name, &r.agent, &r.folder, &allowInt, &r.templateID); err != nil {
+		var overridesJSON string
+		if err := rows.Scan(&r.id, &r.slug, &r.name, &r.agent, &r.folder, &allowInt, &r.templateID, &overridesJSON); err != nil {
 			continue
 		}
 		r.allowWorkerApprovals = allowInt != 0
+		r.cliHomeOverrides = parseCLIHomeOverrides(overridesJSON)
 		for _, candidate := range []string{strings.TrimSpace(r.id), strings.TrimSpace(r.slug)} {
 			if candidate == "" {
 				continue
@@ -667,14 +713,17 @@ func lookupBotForSession(ctx context.Context, db *sql.DB, sessionID string) (bot
 func loadBotLaunchRow(ctx context.Context, db *sql.DB, botID string) (botLaunchRow, bool) {
 	var r botLaunchRow
 	var allowInt int
+	var overridesJSON string
 	err := db.QueryRowContext(
 		ctx,
-		`SELECT id, slug, name, agent, folder, allow_worker_approvals, template_id FROM bots WHERE id = ? OR slug = ? LIMIT 1`,
+		`SELECT id, slug, name, agent, folder, allow_worker_approvals, template_id, cli_home_overrides_json
+		 FROM bots WHERE id = ? OR slug = ? LIMIT 1`,
 		botID, botID,
-	).Scan(&r.id, &r.slug, &r.name, &r.agent, &r.folder, &allowInt, &r.templateID)
+	).Scan(&r.id, &r.slug, &r.name, &r.agent, &r.folder, &allowInt, &r.templateID, &overridesJSON)
 	if err != nil {
 		return botLaunchRow{}, false
 	}
 	r.allowWorkerApprovals = allowInt != 0
+	r.cliHomeOverrides = parseCLIHomeOverrides(overridesJSON)
 	return r, true
 }

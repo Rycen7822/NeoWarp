@@ -166,6 +166,73 @@ const (
 	KeyBotsTemplateResearchDesc     Key = "bots.template_research_assistant_desc"
 	KeyBotsToolCountPlural          Key = "bots.tool_count_plural"
 	KeyBotsToolCountSingular        Key = "bots.tool_count_singular"
+
+	KeyBotsOpenMainChat              Key = "bots.open_main_chat"
+	KeyBotsOpenChat                  Key = "bots.open_chat"
+	KeyBotsRenameBot                 Key = "bots.rename_bot"
+	KeyBotsRenameSession             Key = "bots.rename_session"
+	KeyBotsRename                    Key = "bots.rename"
+	KeyBotsNewName                   Key = "bots.new_name"
+	KeyBotsDeleteBotConfirmTitle     Key = "bots.delete_bot_confirm_title"
+	KeyBotsDeleteBotConfirmBody      Key = "bots.delete_bot_confirm_body"
+	KeyBotsDeleteBotAlsoFiles        Key = "bots.delete_bot_also_files"
+	KeyBotsDeleteSessionConfirmTitle Key = "bots.delete_session_confirm_title"
+	KeyBotsDeleteSessionConfirmBody  Key = "bots.delete_session_confirm_body"
+	KeyBotsEmptyHomeHint             Key = "bots.empty_home_hint"
+	KeyBotsReplyPlaceholder          Key = "bots.reply_placeholder"
+	KeyBotsSendReply                 Key = "bots.send_reply"
+	KeyBotsUnsnooze                  Key = "bots.unsnooze"
+	KeyBotsMarkDone                  Key = "bots.mark_done"
+	KeyBotsMarkCanceled              Key = "bots.mark_canceled"
+	KeyBotsStatusCanceled            Key = "bots.status_canceled"
+	KeyBotsActivityHistory           Key = "bots.activity_history"
+	KeyBotsLinks                     Key = "bots.links"
+	KeyBotsNewSchedule               Key = "bots.new_schedule"
+	KeyBotsScheduleName              Key = "bots.schedule_name"
+	KeyBotsScheduleCron              Key = "bots.schedule_cron"
+	KeyBotsSchedulePrompt            Key = "bots.schedule_prompt"
+	KeyBotsScheduleEnabled           Key = "bots.schedule_enabled"
+	KeyBotsDeleteSchedule            Key = "bots.delete_schedule"
+	KeyBotsOpenLastRun               Key = "bots.open_last_run"
+	KeyBotsNoSchedulesYet            Key = "bots.no_schedules_yet"
+	KeyBotsBrowseFolder              Key = "bots.browse_folder"
+	KeyBotsImportPathPlaceholder     Key = "bots.import_path_placeholder"
+	KeyBotsImportNoSource            Key = "bots.import_no_source"
+	KeyBotsImportBot                 Key = "bots.import_bot"
+	KeyBotsCreatingBot               Key = "bots.creating_bot"
+	KeyBotsBackToForm                Key = "bots.back_to_form"
+	KeyBotsModel                     Key = "bots.model"
+	KeyBotsEffort                    Key = "bots.effort"
+	KeyBotsDefaultClaudeDir          Key = "bots.default_claude_dir"
+	KeyBotsAddTool                   Key = "bots.add_tool"
+	KeyBotsToolName                  Key = "bots.tool_name"
+	KeyBotsToolKindStdio             Key = "bots.tool_kind_stdio"
+	KeyBotsToolKindHTTP              Key = "bots.tool_kind_http"
+	KeyBotsToolURL                   Key = "bots.tool_url"
+	KeyBotsToolCommand               Key = "bots.tool_command"
+	KeyBotsToolArgs                  Key = "bots.tool_args"
+	KeyBotsToolAuthNone              Key = "bots.tool_auth_none"
+	KeyBotsToolAuthBearer            Key = "bots.tool_auth_bearer"
+	KeyBotsToolAuthOAuth             Key = "bots.tool_auth_oauth"
+	KeyBotsToolApiKey                Key = "bots.tool_api_key"
+	KeyBotsToolAuthHeader            Key = "bots.tool_auth_header"
+	KeyBotsReconnect                 Key = "bots.reconnect"
+	KeyBotsUnsavedChanges            Key = "bots.unsaved_changes"
+	KeyBotsDiscardChanges            Key = "bots.discard_changes"
+	KeyBotsPermAskDesc               Key = "bots.perm_ask_desc"
+	KeyBotsPermAcceptEditsDesc       Key = "bots.perm_accept_edits_desc"
+	KeyBotsPermAutoDesc              Key = "bots.perm_auto_desc"
+	KeyBotsPermFullAccessDesc        Key = "bots.perm_full_access_desc"
+	KeyBotsPermOwnDesc               Key = "bots.perm_own_desc"
+	KeyBotsToggleHomePanel           Key = "bots.toggle_home_panel"
+	KeyBotsSelectOrCreateBot         Key = "bots.select_or_create_bot"
+	KeyBotsTemplateCodeReviewerAsk   Key = "bots.template_code_reviewer_ask"
+	KeyBotsTemplateRepoMaintAsk      Key = "bots.template_repo_maintainer_ask"
+	KeyBotsTemplateResearchAsk       Key = "bots.template_research_assistant_ask"
+	KeyBotsSaveName                  Key = "bots.save_name"
+	KeyBotsSaved                     Key = "bots.saved"
+	KeyBotsRefresh                   Key = "bots.refresh"
+	KeyBotsOpenBrowserOAuth          Key = "bots.open_browser_oauth"
 )
 
 func init() {
@@ -219,7 +286,7 @@ func init() {
 			zh: "人工提问与 L3 高风险操作始终需要你本人明确批准。",
 		},
 		KeyBotsImportAnExistingBotConfiguration: {en: "Import an existing bot configuration", zh: "导入现有 Bot 配置"},
-		KeyBotsImportPlan:                       {en: "Import Plan", zh: "导入配置"},
+		KeyBotsImportPlan:                       {en: "Import", zh: "导入配置"},
 		KeyBotsInProgress:                       {en: "In progress", zh: "进行中"},
 		KeyBotsIncludedSkills:                   {en: "Included skills", zh: "包含技能"},
 		KeyBotsItem:                             {en: "Item", zh: "事项"},
@@ -235,7 +302,7 @@ func init() {
 		KeyBotsMemoryHistory:                    {en: "Memory & History", zh: "记忆与历史"},
 		KeyBotsMemoryHistory2:                   {en: "Memory History", zh: "记忆历史"},
 		KeyBotsModelAccess:                      {en: "Model & Access", zh: "模型与权限"},
-		KeyBotsModelOverride:                    {en: "Model override", zh: "覆盖模型"},
+		KeyBotsModelOverride:                    {en: "Model", zh: "指定模型"},
 		KeyBotsN1CreateBot:                      {en: "1. Create bot", zh: "1. 创建 Bot"},
 		KeyBotsN2StartAgent:                     {en: "2. Start Agent", zh: "2. 启动智能体"},
 		KeyBotsN3FirstMessage:                   {en: "3. First message", zh: "3. 发送首条消息"},
@@ -245,7 +312,7 @@ func init() {
 		KeyBotsNewSession:                       {en: "New session", zh: "新建会话"},
 		KeyBotsNightlyMemoryTidyUp:              {en: "Nightly memory tidy-up", zh: "夜间记忆整理"},
 		KeyBotsNoBotsYet:                        {en: "No bots yet", zh: "暂无 Bot"},
-		KeyBotsNoItemsNeedYourAttention:         {en: "No items need your attention across bots right now.", zh: "当前所有 Bots 均无待你处理的事项。"},
+		KeyBotsNoItemsNeedYourAttention:         {en: "No items need your attention across bots right now.", zh: "当前所有 Bot 均无待你处理的事项。"},
 		KeyBotsNoMcpToolsConfiguredFor:          {en: "No MCP tools configured for this bot yet.", zh: "尚未为此 Bot 配置任何 MCP 工具。"},
 		KeyBotsNoMemoryHistoryYet:               {en: "No memory history yet", zh: "暂无记忆历史"},
 		KeyBotsNoSkillsInstalled:                {en: "No skills installed", zh: "暂未安装技能"},
@@ -284,8 +351,8 @@ func init() {
 		KeyBotsRunningLookAroundScan:          {en: "Running look-around scan...", zh: "正在执行工作区巡检..."},
 		KeyBotsSSettings:                      {en: "%s Settings", zh: "%s 设置"},
 		KeyBotsSaveModel:                      {en: "Save model", zh: "保存模型"},
-		KeyBotsSaveOverrides:                  {en: "Save overrides", zh: "保存覆盖"},
-		KeyBotsSaveSoul:                       {en: "Save Soul", zh: "保存 Soul"},
+		KeyBotsSaveOverrides:                  {en: "Save overrides", zh: "保存目录配置"},
+		KeyBotsSaveSoul:                       {en: "Save Soul", zh: "保存人设"},
 		KeyBotsSessionN:                       {en: "Session %d", zh: "会话 %d"},
 		KeyBotsShowDiff:                       {en: "Show diff", zh: "查看 Diff"},
 		KeyBotsSingleUseApprovalForStandard:   {en: "Single-use approval for standard worker actions only.", zh: "仅针对常规子代理操作提供单次批准。"},
@@ -294,7 +361,7 @@ func init() {
 		KeyBotsSkillsAddedOrApprovedFor:       {en: "Skills added or approved for this bot appear here.", zh: "为此 Bot 添加或批准的技能将显示在此处。"},
 		KeyBotsSnooze:                         {en: "Snooze", zh: "延后提醒"},
 		KeyBotsSnoozed:                        {en: "Snoozed", zh: "已延后"},
-		KeyBotsSoul:                           {en: "Soul", zh: "人设 (Soul)"},
+		KeyBotsSoul:                           {en: "Soul", zh: "人设（Soul）"},
 		KeyBotsSoulMdQuickEdit:                {en: "SOUL.md quick edit", zh: "快捷编辑 SOUL.md"},
 		KeyBotsStart:                          {en: "Start", zh: "开始"},
 		KeyBotsStarterTemplate:                {en: "Starter Template", zh: "起始模板"},
@@ -339,9 +406,85 @@ func init() {
 		KeyBotsTemplateCodeReviewerDesc: {en: "Watches local PRs, reviews diffs, and surfaces actionable feedback.", zh: "关注本地 PR、审查 Diff，并提出可执行的改进建议。"},
 		KeyBotsTemplateRepoMaint:        {en: "Repo Maintainer", zh: "仓库维护者"},
 		KeyBotsTemplateRepoMaintDesc:    {en: "Keeps issues, dependencies, and nightly tidy-ups organized.", zh: "持续整理议题、依赖项与夜间记忆归档。"},
-		KeyBotsTemplateResearch:         {en: "Research Assistant", zh: "科研助手"},
+		KeyBotsTemplateResearch:         {en: "Research Assistant", zh: "调研助手"},
 		KeyBotsTemplateResearchDesc:     {en: "Investigates architectures, benchmarks, and drafts local notes.", zh: "调研代码架构与性能基准，并起草本地技术笔记。"},
 		KeyBotsToolCountPlural:          {en: "%d tools", zh: "%d 个工具"},
 		KeyBotsToolCountSingular:        {en: "1 tool", zh: "1 个工具"},
+
+		KeyBotsOpenMainChat:          {en: "Open Main chat", zh: "打开主对话"},
+		KeyBotsOpenChat:              {en: "Open chat", zh: "打开对话"},
+		KeyBotsRenameBot:             {en: "Rename bot...", zh: "重命名 Bot..."},
+		KeyBotsRenameSession:         {en: "Rename session...", zh: "重命名会话..."},
+		KeyBotsRename:                {en: "Rename", zh: "重命名"},
+		KeyBotsNewName:               {en: "New name", zh: "新名称"},
+		KeyBotsDeleteBotConfirmTitle: {en: "Delete bot \"%s\"?", zh: "删除 Bot「%s」？"},
+		KeyBotsDeleteBotConfirmBody:  {en: "This removes the bot from NeoWarp and closes its open chats.", zh: "将从 NeoWarp 移除该 Bot 并关闭其已打开的对话标签。"},
+		KeyBotsDeleteBotAlsoFiles: {
+			en: "Also permanently delete local bot folder (SOUL.md, MEMORY.md, skills)",
+			zh: "同时永久删除本地 Bot 目录文件（SOUL.md、MEMORY.md、技能）",
+		},
+		KeyBotsDeleteSessionConfirmTitle: {en: "Delete session \"%s\"?", zh: "删除会话「%s」？"},
+		KeyBotsDeleteSessionConfirmBody:  {en: "This closes the session tab and removes it from this bot's sidebar.", zh: "将关闭该会话标签并从当前 Bot 侧边栏中移除。"},
+		KeyBotsEmptyHomeHint: {
+			en: "Start a chat with this bot to assign tasks. Pending approvals, work items, and scheduled runs will show up here.",
+			zh: "打开对话即可向该 Bot 布置任务。待你审批、工作项与定时运行记录都会汇集在此。",
+		},
+		KeyBotsReplyPlaceholder: {en: "Reply or add a note...", zh: "回复或补充说明..."},
+		KeyBotsSendReply:        {en: "Send", zh: "发送"},
+		KeyBotsUnsnooze:         {en: "Unsnooze", zh: "取消延后"},
+		KeyBotsMarkDone:         {en: "Mark done", zh: "标记完成"},
+		KeyBotsMarkCanceled:     {en: "Cancel item", zh: "取消事项"},
+		KeyBotsStatusCanceled:   {en: "Canceled", zh: "已取消"},
+		KeyBotsActivityHistory:  {en: "Activity", zh: "动态记录"},
+		KeyBotsLinks:            {en: "Links", zh: "关联链接"},
+		KeyBotsNewSchedule:      {en: "New schedule", zh: "新建定时任务"},
+		KeyBotsScheduleName:     {en: "Schedule name", zh: "任务名称"},
+		KeyBotsScheduleCron:     {en: "Cron schedule (e.g. 0 9 * * 1-5)", zh: "Cron 表达式（如 0 9 * * 1-5）"},
+		KeyBotsSchedulePrompt:   {en: "Instruction to run", zh: "定时执行的指令"},
+		KeyBotsScheduleEnabled:  {en: "Enable schedule immediately", zh: "创建后立即启用"},
+		KeyBotsDeleteSchedule:   {en: "Delete schedule", zh: "删除定时任务"},
+		KeyBotsOpenLastRun:      {en: "Last run", zh: "上次运行"},
+		KeyBotsNoSchedulesYet:   {en: "No schedules configured yet.", zh: "暂未配置定时任务。"},
+		KeyBotsBrowseFolder:     {en: "Browse...", zh: "浏览目录..."},
+		KeyBotsImportPathPlaceholder: {
+			en: "Folder path to import (Orca / OpenBot / OpenClaw / Hermes)",
+			zh: "输入待导入的 Bot 目录路径（Orca / OpenBot / OpenClaw / Hermes）",
+		},
+		KeyBotsImportNoSource:          {en: "Select or enter a bot folder to inspect before importing.", zh: "请选择或输入一个 Bot 目录路径以预览导入内容。"},
+		KeyBotsImportBot:               {en: "Import Bot", zh: "导入 Bot"},
+		KeyBotsCreatingBot:             {en: "Creating...", zh: "正在创建..."},
+		KeyBotsBackToForm:              {en: "Back to form", zh: "返回修改"},
+		KeyBotsModel:                   {en: "Model", zh: "模型"},
+		KeyBotsEffort:                  {en: "Reasoning effort", zh: "推理强度"},
+		KeyBotsDefaultClaudeDir:        {en: "Default Claude config dir", zh: "默认 Claude 配置目录"},
+		KeyBotsAddTool:                 {en: "Add MCP tool", zh: "添加 MCP 工具"},
+		KeyBotsToolName:                {en: "Server name", zh: "工具名称"},
+		KeyBotsToolKindStdio:           {en: "Local stdio", zh: "本地 stdio"},
+		KeyBotsToolKindHTTP:            {en: "Remote HTTP", zh: "远程 HTTP"},
+		KeyBotsToolURL:                 {en: "MCP endpoint URL", zh: "MCP 服务地址"},
+		KeyBotsToolCommand:             {en: "Command (e.g. npx)", zh: "启动命令（如 npx）"},
+		KeyBotsToolArgs:                {en: "Arguments (space-separated)", zh: "命令参数（空格分隔）"},
+		KeyBotsToolAuthNone:            {en: "No auth", zh: "无认证"},
+		KeyBotsToolAuthBearer:          {en: "API Key / Header", zh: "API Key / 请求头"},
+		KeyBotsToolAuthOAuth:           {en: "OAuth 2.1", zh: "OAuth 2.1 登录"},
+		KeyBotsToolApiKey:              {en: "API key or token (stored encrypted)", zh: "API Key 或令牌（系统加密保存）"},
+		KeyBotsToolAuthHeader:          {en: "Header name (default: Authorization)", zh: "请求头名称（默认 Authorization）"},
+		KeyBotsReconnect:               {en: "Reconnect", zh: "重新连接"},
+		KeyBotsUnsavedChanges:          {en: "Unsaved changes", zh: "有未保存更改"},
+		KeyBotsDiscardChanges:          {en: "Discard", zh: "放弃修改"},
+		KeyBotsPermAskDesc:             {en: "Ask for approval before edits or shell commands.", zh: "编辑文件或执行命令前先询问确认。"},
+		KeyBotsPermAcceptEditsDesc:     {en: "Auto-approve file edits; ask before running commands.", zh: "自动批准文件修改，执行命令前询问。"},
+		KeyBotsPermAutoDesc:            {en: "Auto-approve routine work within policy guardrails.", zh: "在策略护栏内自动执行常规操作。"},
+		KeyBotsPermFullAccessDesc:      {en: "Allow full workspace execution without routine prompts.", zh: "允许完整工作区执行，减少常规确认。"},
+		KeyBotsPermOwnDesc:             {en: "Restrict actions strictly to this bot's own workspace.", zh: "严格限制仅在当前 Bot 自身工作区操作。"},
+		KeyBotsToggleHomePanel:         {en: "Toggle Bot Home panel", zh: "开关 Bot 主页侧栏"},
+		KeyBotsSelectOrCreateBot:       {en: "Select a bot from the sidebar or create a new bot to get started.", zh: "在左侧选择一个 Bot，或点击「新建 Bot」开始使用。"},
+		KeyBotsTemplateCodeReviewerAsk: {en: "Review diffs thoroughly, prioritize correctness and regressions.", zh: "仔细审查代码变更，优先关注正确性、边界缺陷与回归风险。"},
+		KeyBotsTemplateRepoMaintAsk:    {en: "Keep issues, PR queues, and dependencies cleanly triaged.", zh: "持续整理仓库议题、PR 队列与依赖更新，保持工作项清晰。"},
+		KeyBotsTemplateResearchAsk:     {en: "Investigate codebases, capture evidence, and draft crisp notes.", zh: "深入调研代码架构与性能数据，沉淀有源码依据的技术笔记。"},
+		KeyBotsSaveName:                {en: "Save name", zh: "保存名称"},
+		KeyBotsSaved:                   {en: "Saved", zh: "已保存"},
+		KeyBotsRefresh:                 {en: "Refresh", zh: "刷新"},
+		KeyBotsOpenBrowserOAuth:        {en: "Complete OAuth sign-in in your browser.", zh: "请在浏览器中完成 OAuth 登录授权。"},
 	})
 }

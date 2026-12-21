@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Rycen7822/NeoWarp/internal/bots"
 	"github.com/Rycen7822/NeoWarp/internal/bots/importexport"
 	"github.com/Rycen7822/NeoWarp/internal/scheduler/triggers"
 	"github.com/Rycen7822/NeoWarp/protocol/integrationsv1"
@@ -26,6 +27,7 @@ type scheduleEntry struct {
 	ConsecutiveFailures int
 	AutoDisabled        bool
 	LastRunAt           time.Time
+	LastSessionID       string
 }
 
 // ScheduleSetRequest configures, updates, or removes one persisted bot schedule.
@@ -176,18 +178,23 @@ func (s *Service) SetSchedule(ctx context.Context, params ScheduleSetRequest) (r
 	if params.OptInConfirmed && confirmedBy == "" {
 		confirmedBy = "owner"
 	}
+	prompt := strings.TrimSpace(params.Prompt)
+	if prompt == "" && existed {
+		prompt = prevCopy.Prompt
+	}
 	nextEntry := scheduleEntry{
 		TriggerID:           triggerID,
 		BotID:               bot.ID,
 		Name:                name,
 		Schedule:            scheduleExpr,
-		Prompt:              prevCopy.Prompt,
+		Prompt:              prompt,
 		Enabled:             params.Enabled,
 		OptInConfirmed:      params.OptInConfirmed,
 		ConfirmedBy:         confirmedBy,
 		ConsecutiveFailures: prevCopy.ConsecutiveFailures,
 		AutoDisabled:        prevCopy.AutoDisabled,
 		LastRunAt:           prevCopy.LastRunAt,
+		LastSessionID:       prevCopy.LastSessionID,
 	}
 	if params.Enabled {
 		nextEntry.ConsecutiveFailures = 0
@@ -220,6 +227,32 @@ func (s *Service) SetSchedule(ctx context.Context, params ScheduleSetRequest) (r
 	return nextEntry.toRecord(now), nil
 }
 
+// RunSchedule executes a configured bot schedule immediately in an automation session.
+func (s *Service) RunSchedule(ctx context.Context, triggerID string) (rpcv1.BotScheduleRunResult, error) {
+	cleanID := strings.TrimSpace(triggerID)
+	if cleanID == "" {
+		return rpcv1.BotScheduleRunResult{}, fmt.Errorf("%w: trigger_id is required", ErrInvalidArgument)
+	}
+	s.schedMu.Lock()
+	entry, ok := s.schedules[cleanID]
+	var entryCopy scheduleEntry
+	if ok {
+		entryCopy = *entry
+	}
+	s.schedMu.Unlock()
+	if !ok {
+		return rpcv1.BotScheduleRunResult{}, ErrNotFound
+	}
+	bot, err := s.manager.Get(ctx, entryCopy.BotID)
+	if err != nil {
+		return rpcv1.BotScheduleRunResult{}, err
+	}
+	if bot.Paused {
+		return rpcv1.BotScheduleRunResult{}, fmt.Errorf("%w: bot is paused", ErrOperationConflict)
+	}
+	return s.runScheduleNow(ctx, bot, entryCopy, false)
+}
+
 func (s *Service) onScheduledTrigger(ev triggers.TriggerEvent) error {
 	if s.isSuspended() {
 		return nil
@@ -227,28 +260,104 @@ func (s *Service) onScheduledTrigger(ev triggers.TriggerEvent) error {
 	s.schedMu.Lock()
 	entry, ok := s.schedules[ev.TriggerID]
 	dispCtx := s.dispCtx
+	var entryCopy scheduleEntry
+	if ok {
+		entryCopy = *entry
+	}
 	if !ok || !entry.Enabled || dispCtx == nil {
 		s.schedMu.Unlock()
 		return nil
 	}
-	botID := entry.BotID
 	s.schedMu.Unlock()
 
-	runCtx, cancel := context.WithTimeout(dispCtx, 10*time.Second)
+	runCtx, cancel := context.WithTimeout(dispCtx, 30*time.Second)
 	defer cancel()
-	bot, err := s.manager.Get(runCtx, botID)
+	bot, err := s.manager.Get(runCtx, entryCopy.BotID)
 	if err != nil {
 		s.recordScheduleOutcome(runCtx, ev.TriggerID, err)
 		return err
 	}
-	_, runErr := s.executeLookAround(runCtx, bot, rpcv1.BotLookAroundRunParams{
-		BotID:     bot.ID,
-		Scheduled: true,
-	}, ev.TriggerID)
-	if runErr != nil {
-		s.recordScheduleOutcome(runCtx, ev.TriggerID, runErr)
-	}
+	_, runErr := s.runScheduleNow(runCtx, bot, entryCopy, true)
 	return runErr
+}
+
+func (s *Service) runScheduleNow(
+	ctx context.Context,
+	bot bots.Bot,
+	entry scheduleEntry,
+	scheduled bool,
+) (rpcv1.BotScheduleRunResult, error) {
+	now := time.Now().UTC()
+	nowStr := now.Format(botScheduleTSFormat)
+	prompt := strings.TrimSpace(entry.Prompt)
+	if s.turnRunner == nil || prompt == "" {
+		res, err := s.executeLookAround(ctx, bot, rpcv1.BotLookAroundRunParams{
+			BotID:     bot.ID,
+			Scheduled: scheduled,
+		}, entry.TriggerID)
+		if err != nil {
+			if scheduled {
+				s.recordScheduleOutcome(ctx, entry.TriggerID, err)
+			}
+			return rpcv1.BotScheduleRunResult{}, err
+		}
+		return rpcv1.BotScheduleRunResult{
+			TriggerID: entry.TriggerID,
+			BotID:     bot.ID,
+			SessionID: res.SessionID,
+			Status:    res.Status,
+			RanAt:     res.RanAt,
+		}, nil
+	}
+
+	chatID := "sched-" + randomSessionHex()
+	title := strings.TrimSpace(entry.Name)
+	if title == "" {
+		title = "Scheduled run"
+	}
+	sess, err := s.CreateSession(ctx, rpcv1.BotSessionCreateParams{
+		BotID:        bot.ID,
+		ChatID:       chatID,
+		Title:        title,
+		WorkspaceDir: bot.Folder,
+	})
+	if err != nil {
+		s.recordScheduleOutcome(ctx, entry.TriggerID, err)
+		return rpcv1.BotScheduleRunResult{}, err
+	}
+	res, runErr := s.turnRunner(ctx, BotTurnRequest{
+		Bot:       bot,
+		SessionID: sess.SessionID,
+		Title:     sess.Title,
+		Prompt:    prompt,
+		Kind:      "automation",
+	})
+	s.recordScheduleOutcome(ctx, entry.TriggerID, runErr)
+	if runErr != nil {
+		return rpcv1.BotScheduleRunResult{
+			TriggerID: entry.TriggerID,
+			BotID:     bot.ID,
+			SessionID: sess.SessionID,
+			ChatID:    sess.ChatID,
+			Status:    "failed",
+			RanAt:     nowStr,
+		}, runErr
+	}
+	sessID := firstNonEmptyStr(res.SessionID, sess.SessionID)
+	s.schedMu.Lock()
+	if cur, exists := s.schedules[entry.TriggerID]; exists {
+		cur.LastSessionID = sessID
+		cur.LastRunAt = now
+	}
+	s.schedMu.Unlock()
+	return rpcv1.BotScheduleRunResult{
+		TriggerID: entry.TriggerID,
+		BotID:     bot.ID,
+		SessionID: sessID,
+		ChatID:    sess.ChatID,
+		Status:    "started",
+		RanAt:     nowStr,
+	}, nil
 }
 
 func (s *Service) hydrateSchedules(ctx context.Context) {
@@ -497,13 +606,20 @@ func (e scheduleEntry) toTriggerSpec(now time.Time, ceiling string) integrations
 }
 
 func (e scheduleEntry) toRecord(now time.Time) rpcv1.BotScheduleRecord {
+	lastRun := ""
+	if !e.LastRunAt.IsZero() {
+		lastRun = e.LastRunAt.UTC().Format(botScheduleTSFormat)
+	}
 	return rpcv1.BotScheduleRecord{
 		TriggerID:           e.TriggerID,
 		BotID:               e.BotID,
 		Name:                e.Name,
 		Schedule:            e.Schedule,
+		Prompt:              e.Prompt,
 		Enabled:             e.Enabled,
 		NextRunAt:           computeScheduleNextRunAt(e.TriggerID, e.Schedule, e.Enabled, now),
+		LastRunAt:           lastRun,
+		LastSessionID:       e.LastSessionID,
 		ConsecutiveFailures: e.ConsecutiveFailures,
 		AutoDisabled:        e.AutoDisabled,
 	}

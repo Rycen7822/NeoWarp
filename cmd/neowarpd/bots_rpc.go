@@ -17,6 +17,8 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/bots/maintenance"
 	"github.com/Rycen7822/NeoWarp/internal/bots/relay"
 	botsservice "github.com/Rycen7822/NeoWarp/internal/bots/service"
+	"github.com/Rycen7822/NeoWarp/internal/chat"
+	"github.com/Rycen7822/NeoWarp/internal/chat/delivery"
 	"github.com/Rycen7822/NeoWarp/internal/ipc"
 	"github.com/Rycen7822/NeoWarp/internal/pathguard"
 	"github.com/Rycen7822/NeoWarp/internal/scheduler/triggers"
@@ -42,6 +44,7 @@ func (d *Daemon) ensureBotsService(ctx context.Context) (*botsservice.Service, e
 		AutoApproveUI: d.effectiveAutoApproveUI(),
 		RelayConfig:   d.opts.RelayConfig,
 		IsSuspended:   d.botsSuspended.Load,
+		TurnRunner:    d.runBotBackgroundTurn,
 	})
 	if err != nil {
 		return nil, err
@@ -168,6 +171,18 @@ func (d *Daemon) registerBotsMethods() {
 
 	d.server.Register(rpcv1.MethodBotScheduleList, d.handleBotScheduleList)
 	d.registerActiveBot(rpcv1.MethodBotScheduleSet, rpcHandler(withBots, (*botsservice.Service).SetSchedule))
+	d.registerActiveBot(rpcv1.MethodBotScheduleRun, d.handleBotScheduleRun)
+	d.server.Register(rpcv1.MethodBotSuggestList, d.handleBotSuggestList)
+	d.registerActiveBot(rpcv1.MethodBotSuggestAdd, rpcHandler(withBots, (*botsservice.Service).AddSuggestion))
+	d.registerActiveBot(rpcv1.MethodBotSuggestStart, rpcHandler(withBots, (*botsservice.Service).StartSuggestion))
+	d.registerActiveBot(rpcv1.MethodBotSuggestDismiss, d.handleBotSuggestDismiss)
+	d.server.Register(rpcv1.MethodBotToolsList, d.handleBotToolsList)
+	d.registerActiveBot(rpcv1.MethodBotToolsUpsert, rpcHandler(withBots, (*botsservice.Service).UpsertTool))
+	d.registerActiveBot(rpcv1.MethodBotToolsDelete, d.handleBotToolsDelete)
+	d.registerActiveBot(rpcv1.MethodBotToolsOAuthStart, rpcHandler(withBots, (*botsservice.Service).StartToolOAuth))
+	d.server.Register(rpcv1.MethodBotSkillsList, d.handleBotSkillsList)
+	d.server.Register(rpcv1.MethodBotMemoryList, d.handleBotMemoryList)
+	d.registerActiveBot(rpcv1.MethodBotMemoryUndo, rpcHandler(withBots, (*botsservice.Service).UndoMemory))
 	d.registerActiveBot(rpcv1.MethodBotLookNow, rpcHandler(withBots, (*botsservice.Service).LookAround))
 	d.registerActiveBot(rpcv1.MethodBotTidyNow, rpcHandler(withBots, (*botsservice.Service).TidyUp))
 	d.server.Register(rpcv1.MethodBotChiefDigest, d.handleBotChiefDigest)
@@ -226,8 +241,128 @@ func (d *Daemon) handleBotList(ctx context.Context, _ json.RawMessage) (any, err
 		if err != nil {
 			return nil, err
 		}
-		return map[string]any{"bots": list, "suspended": d.botsSuspended.Load()}, nil
+		needsByBot, runningByBot := d.botLiveBadgeCounts(ctx)
+		records := make([]rpcv1.BotRecord, 0, len(list))
+		for _, b := range list {
+			records = append(records, rpcv1.BotRecord{
+				ID:                   b.ID,
+				Slug:                 b.Slug,
+				Name:                 b.Name,
+				Agent:                b.Agent,
+				Model:                b.Model,
+				Effort:               b.Effort,
+				PermissionMode:       b.PermissionMode,
+				Folder:               b.Folder,
+				AllowWorkerApprovals: b.AllowWorkerApprovals,
+				CLIHomeOverrides:     b.CLIHomeOverrides,
+				Paused:               b.Paused,
+				LookAroundEnabled:    b.LookAroundEnabled,
+				TidyUpEnabled:        b.TidyUpEnabled,
+				SkillLearningEnabled: b.SkillLearningEnabled,
+				TemplateID:           b.TemplateID,
+				NeedsYouCount:        needsByBot[b.ID],
+				RunningCount:         runningByBot[b.ID],
+			})
+		}
+		return map[string]any{"bots": records, "suspended": d.botsSuspended.Load()}, nil
 	})
+}
+
+func (d *Daemon) botLiveBadgeCounts(ctx context.Context) (map[string]int, map[string]int) {
+	needs := make(map[string]int)
+	running := make(map[string]int)
+	if pol := d.policyEngine(); pol != nil {
+		for _, appr := range pol.PendingApprovals() {
+			if appr.BotID != "" {
+				needs[appr.BotID]++
+			}
+		}
+	}
+	d.svcMu.Lock()
+	db, err := d.ensureLazyDBLocked(ctx)
+	d.svcMu.Unlock()
+	if err != nil || db == nil {
+		return needs, running
+	}
+	if rows, err := db.QueryContext(ctx, `SELECT bot_id, COUNT(*) FROM bot_items WHERE status = 'needs-you' GROUP BY bot_id`); err == nil {
+		for rows.Next() {
+			var id string
+			var cnt int
+			if rows.Scan(&id, &cnt) == nil {
+				needs[id] += cnt
+			}
+		}
+		_ = rows.Close()
+	}
+	if rows, err := db.QueryContext(ctx, `SELECT bot_id, COUNT(*) FROM bot_skill_proposals WHERE status = 'pending' GROUP BY bot_id`); err == nil {
+		for rows.Next() {
+			var id string
+			var cnt int
+			if rows.Scan(&id, &cnt) == nil {
+				needs[id] += cnt
+			}
+		}
+		_ = rows.Close()
+	}
+	if rows, err := db.QueryContext(ctx, `
+		SELECT bs.bot_id, COUNT(*)
+		FROM bot_sessions bs
+		JOIN chat_state st ON st.session_id = bs.chat_session_id
+		WHERE st.active_turn_item_id <> ''
+		GROUP BY bs.bot_id`); err == nil {
+		for rows.Next() {
+			var id string
+			var cnt int
+			if rows.Scan(&id, &cnt) == nil {
+				running[id] += cnt
+			}
+		}
+		_ = rows.Close()
+	}
+	return needs, running
+}
+
+func (d *Daemon) runBotBackgroundTurn(ctx context.Context, req botsservice.BotTurnRequest) (botsservice.BotTurnResult, error) {
+	chatSvc, err := d.ensureChatService(ctx)
+	if err != nil {
+		return botsservice.BotTurnResult{}, err
+	}
+	sessID := req.SessionID
+	if _, gerr := chatSvc.GetSession(ctx, sessID); gerr != nil {
+		wsDir := req.Bot.Folder
+		if wsDir == "" {
+			wsDir = d.cfg.DataDir
+		}
+		agent := req.Bot.Agent
+		if agent == "" {
+			agent = "codex"
+		}
+		_, cerr := chatSvc.CreateSession(ctx, chat.CreateSessionRequest{
+			ID:           sessID,
+			WorkspaceDir: wsDir,
+			ProviderKind: agent,
+			Title:        req.Title,
+		})
+		if cerr != nil {
+			return botsservice.BotTurnResult{}, cerr
+		}
+	}
+	perm := delivery.PermissionMode(req.Bot.PermissionMode)
+	if req.ReadOnly {
+		perm = delivery.PermissionAsk
+	}
+	_, err = chatSvc.Send(ctx, chat.SendRequest{
+		SessionID:           sessID,
+		Text:                req.Prompt,
+		TargetAgent:         req.Bot.Agent,
+		Model:               req.Bot.Model,
+		Effort:              req.Bot.Effort,
+		RequestedPermission: perm,
+	})
+	if err != nil {
+		return botsservice.BotTurnResult{SessionID: sessID}, err
+	}
+	return botsservice.BotTurnResult{SessionID: sessID}, nil
 }
 
 func (d *Daemon) handleBotGet(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -420,6 +555,84 @@ func (d *Daemon) handleBotScheduleList(ctx context.Context, raw json.RawMessage)
 	})
 }
 
+func (d *Daemon) handleBotScheduleRun(ctx context.Context, raw json.RawMessage) (any, error) {
+	params, err := decodeParams[rpcv1.BotScheduleRunParams](raw)
+	if err != nil {
+		return nil, err
+	}
+	return d.withBotsService(ctx, func(svc *botsservice.Service) (any, error) {
+		return svc.RunSchedule(ctx, params.TriggerID)
+	})
+}
+
+func (d *Daemon) handleBotSuggestList(ctx context.Context, raw json.RawMessage) (any, error) {
+	params, err := decodeParams[rpcv1.BotSuggestListParams](raw)
+	if err != nil {
+		return nil, err
+	}
+	return d.withBotsService(ctx, func(svc *botsservice.Service) (any, error) {
+		return svc.ListSuggestions(ctx, params.BotID)
+	})
+}
+
+func (d *Daemon) handleBotSuggestDismiss(ctx context.Context, raw json.RawMessage) (any, error) {
+	params, err := decodeParams[rpcv1.BotSuggestIDParams](raw)
+	if err != nil {
+		return nil, err
+	}
+	return d.withBotsService(ctx, func(svc *botsservice.Service) (any, error) {
+		ok, err := svc.DismissSuggestion(ctx, params)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"ok": ok}, nil
+	})
+}
+
+func (d *Daemon) handleBotToolsList(ctx context.Context, raw json.RawMessage) (any, error) {
+	params, err := decodeParams[rpcv1.BotToolsListParams](raw)
+	if err != nil {
+		return nil, err
+	}
+	return d.withBotsService(ctx, func(svc *botsservice.Service) (any, error) {
+		return svc.ListTools(ctx, params.BotID)
+	})
+}
+
+func (d *Daemon) handleBotToolsDelete(ctx context.Context, raw json.RawMessage) (any, error) {
+	params, err := decodeParams[rpcv1.BotToolDeleteParams](raw)
+	if err != nil {
+		return nil, err
+	}
+	return d.withBotsService(ctx, func(svc *botsservice.Service) (any, error) {
+		ok, err := svc.DeleteTool(ctx, params)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"ok": ok}, nil
+	})
+}
+
+func (d *Daemon) handleBotSkillsList(ctx context.Context, raw json.RawMessage) (any, error) {
+	params, err := decodeParams[rpcv1.BotSkillsListParams](raw)
+	if err != nil {
+		return nil, err
+	}
+	return d.withBotsService(ctx, func(svc *botsservice.Service) (any, error) {
+		return svc.ListSkills(ctx, params.BotID)
+	})
+}
+
+func (d *Daemon) handleBotMemoryList(ctx context.Context, raw json.RawMessage) (any, error) {
+	params, err := decodeParams[rpcv1.BotMemoryListParams](raw)
+	if err != nil {
+		return nil, err
+	}
+	return d.withBotsService(ctx, func(svc *botsservice.Service) (any, error) {
+		return svc.ListMemory(ctx, params.BotID)
+	})
+}
+
 func (d *Daemon) handleBotChiefDigest(ctx context.Context, raw json.RawMessage) (any, error) {
 	var params struct {
 		LookbackHours int `json:"lookback_hours,omitempty"`
@@ -446,6 +659,8 @@ func mapBotsError(err error) error {
 		errors.Is(err, control.ErrMessageNotFound),
 		errors.Is(err, control.ErrDeliveryNotFound),
 		errors.Is(err, botsservice.ErrSessionNotFound),
+		errors.Is(err, botsservice.ErrNotFound),
+		errors.Is(err, home.ErrHistoryNotFound),
 		errors.Is(err, control.ErrWorkerNotFound),
 		errors.Is(err, groups.ErrGroupNotFound),
 		errors.Is(err, maintenance.ErrProposalNotFound),
@@ -520,7 +735,8 @@ func mapBotsError(err error) error {
 		errors.Is(err, maintenance.ErrTidyUpMemoryChanged),
 		errors.Is(err, maintenance.ErrTidyUpAllSkipped),
 		errors.Is(err, triggers.ErrTriggerDisabled),
-		errors.Is(err, home.ErrHomeNotOwned):
+		errors.Is(err, home.ErrHomeNotOwned),
+		errors.Is(err, home.ErrHistoryNotUndoable):
 		return &rpcv1.Error{Code: rpcv1.CodeOperationConflict, Message: err.Error()}
 	case errors.Is(err, control.ErrRendererUnavailable):
 		return &rpcv1.Error{Code: rpcv1.CodePluginUnavailable, Message: err.Error()}

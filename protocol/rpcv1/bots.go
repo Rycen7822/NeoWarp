@@ -16,6 +16,8 @@ type BotRecord struct {
 	TidyUpEnabled        bool              `json:"tidy_up_enabled"`
 	SkillLearningEnabled bool              `json:"skill_learning_enabled"`
 	TemplateID           string            `json:"template_id,omitempty"`
+	NeedsYouCount        int               `json:"needs_you_count,omitempty"`
+	RunningCount         int               `json:"running_count,omitempty"`
 }
 
 type BotItem struct {
@@ -177,8 +179,28 @@ type BotItemShowParams struct {
 	ItemUID string `json:"item_uid"`
 }
 
+type BotItemEvent struct {
+	ID        int64          `json:"id"`
+	ItemUID   string         `json:"item_uid"`
+	Kind      string         `json:"kind"`
+	Actor     BotActor       `json:"actor"`
+	Data      map[string]any `json:"data,omitempty"`
+	CreatedAt string         `json:"created_at,omitempty"`
+}
+
+type BotItemLink struct {
+	ItemUID   string         `json:"item_uid"`
+	Kind      string         `json:"kind"`
+	Ref       string         `json:"ref"`
+	Label     string         `json:"label,omitempty"`
+	Metadata  map[string]any `json:"metadata,omitempty"`
+	CreatedAt string         `json:"created_at,omitempty"`
+}
+
 type BotItemShowResult struct {
-	Item BotItem `json:"item"`
+	Item   BotItem        `json:"item"`
+	Events []BotItemEvent `json:"events,omitempty"`
+	Links  []BotItemLink  `json:"links,omitempty"`
 }
 
 type BotItemCommentParams struct {
@@ -330,13 +352,15 @@ type BotLookAroundRunParams struct {
 }
 
 type BotLookAroundRunResult struct {
-	BotID   string `json:"bot_id"`
-	Allowed bool   `json:"allowed"`
-	Quiet   bool   `json:"quiet,omitempty"`
-	Status  string `json:"status"`
-	Summary string `json:"summary,omitempty"`
-	Reason  string `json:"reason,omitempty"`
-	RanAt   string `json:"ran_at"`
+	BotID            string `json:"bot_id"`
+	Allowed          bool   `json:"allowed"`
+	Quiet            bool   `json:"quiet,omitempty"`
+	Status           string `json:"status"`
+	Summary          string `json:"summary,omitempty"`
+	Reason           string `json:"reason,omitempty"`
+	RanAt            string `json:"ran_at"`
+	SessionID        string `json:"session_id,omitempty"`
+	SuggestionsAdded int    `json:"suggestions_added,omitempty"`
 }
 
 type BotTidyUpRunParams struct {
@@ -378,8 +402,11 @@ type BotScheduleRecord struct {
 	BotID               string `json:"bot_id"`
 	Name                string `json:"name"`
 	Schedule            string `json:"schedule"`
+	Prompt              string `json:"prompt,omitempty"`
 	Enabled             bool   `json:"enabled"`
 	NextRunAt           string `json:"next_run_at,omitempty"`
+	LastRunAt           string `json:"last_run_at,omitempty"`
+	LastSessionID       string `json:"last_session_id,omitempty"`
 	ConsecutiveFailures int    `json:"consecutive_failures,omitempty"`
 	AutoDisabled        bool   `json:"auto_disabled,omitempty"`
 }
@@ -398,8 +425,159 @@ type BotScheduleSetParams struct {
 	BotID          string `json:"bot_id"`
 	Name           string `json:"name,omitempty"`
 	Schedule       string `json:"schedule,omitempty"`
+	Prompt         string `json:"prompt,omitempty"`
 	Enabled        bool   `json:"enabled"`
 	OptInConfirmed bool   `json:"opt_in_confirmed,omitempty"`
 	ConfirmedBy    string `json:"confirmed_by,omitempty"`
 	Remove         bool   `json:"remove,omitempty"`
+}
+
+type BotScheduleRunParams struct {
+	TriggerID string `json:"trigger_id"`
+}
+
+type BotScheduleRunResult struct {
+	TriggerID string `json:"trigger_id"`
+	BotID     string `json:"bot_id"`
+	SessionID string `json:"session_id,omitempty"`
+	ChatID    string `json:"chat_id,omitempty"`
+	Status    string `json:"status"`
+	RanAt     string `json:"ran_at"`
+}
+
+type BotSuggestionRecord struct {
+	ID        string `json:"id"`
+	BotID     string `json:"bot_id"`
+	Title     string `json:"title"`
+	Why       string `json:"why,omitempty"`
+	Ask       string `json:"ask,omitempty"`
+	Link      string `json:"link,omitempty"`
+	Source    string `json:"source,omitempty"`
+	Status    string `json:"status"`
+	CreatedAt string `json:"created_at,omitempty"`
+}
+
+type BotSuggestListParams struct {
+	BotID string `json:"bot_id"`
+}
+
+type BotSuggestListResult struct {
+	Suggestions   []BotSuggestionRecord `json:"suggestions"`
+	LastLookedAt  string                `json:"last_looked_at,omitempty"`
+	LastSessionID string                `json:"last_session_id,omitempty"`
+	Running       bool                  `json:"running,omitempty"`
+}
+
+type BotSuggestAddParams struct {
+	BotID  string `json:"bot_id"`
+	Title  string `json:"title"`
+	Why    string `json:"why,omitempty"`
+	Ask    string `json:"ask,omitempty"`
+	Link   string `json:"link,omitempty"`
+	Source string `json:"source,omitempty"`
+}
+
+type BotSuggestIDParams struct {
+	BotID        string `json:"bot_id"`
+	SuggestionID string `json:"suggestion_id"`
+}
+
+type BotSuggestStartResult struct {
+	Suggestion BotSuggestionRecord `json:"suggestion"`
+	Session    BotSessionRecord    `json:"session"`
+}
+
+type BotToolRecord struct {
+	Name        string            `json:"name"`
+	Kind        string            `json:"kind"`
+	URL         string            `json:"url,omitempty"`
+	Command     string            `json:"command,omitempty"`
+	Args        []string          `json:"args,omitempty"`
+	AuthMode    string            `json:"auth_mode,omitempty"`
+	AuthHeader  string            `json:"auth_header,omitempty"`
+	Connected   bool              `json:"connected"`
+	NeedsSignIn bool              `json:"needs_sign_in,omitempty"`
+	Problem     string            `json:"problem,omitempty"`
+	Env         map[string]string `json:"env,omitempty"`
+}
+
+type BotToolsListParams struct {
+	BotID string `json:"bot_id"`
+}
+
+type BotToolsListResult struct {
+	Tools []BotToolRecord `json:"tools"`
+}
+
+type BotToolUpsertParams struct {
+	BotID      string            `json:"bot_id"`
+	Name       string            `json:"name"`
+	Kind       string            `json:"kind"`
+	URL        string            `json:"url,omitempty"`
+	Command    string            `json:"command,omitempty"`
+	Args       []string          `json:"args,omitempty"`
+	Env        map[string]string `json:"env,omitempty"`
+	AuthMode   string            `json:"auth_mode,omitempty"`
+	AuthHeader string            `json:"auth_header,omitempty"`
+	APIKey     string            `json:"api_key,omitempty"`
+}
+
+type BotToolDeleteParams struct {
+	BotID string `json:"bot_id"`
+	Name  string `json:"name"`
+}
+
+type BotToolOAuthStartParams struct {
+	BotID string `json:"bot_id"`
+	Name  string `json:"name"`
+}
+
+type BotToolOAuthStartResult struct {
+	BotID   string `json:"bot_id"`
+	Name    string `json:"name"`
+	AuthURL string `json:"auth_url"`
+}
+
+type BotSkillRecord struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	Source      string `json:"source"`
+	Enabled     bool   `json:"enabled"`
+}
+
+type BotSkillsListParams struct {
+	BotID string `json:"bot_id"`
+}
+
+type BotSkillsListResult struct {
+	Own    []BotSkillRecord `json:"own"`
+	Linked []BotSkillRecord `json:"linked"`
+}
+
+type BotMemoryHistoryRecord struct {
+	ID         string `json:"id"`
+	Version    int64  `json:"version"`
+	AuthorKind string `json:"author_kind"`
+	Summary    string `json:"summary"`
+	CreatedAt  string `json:"created_at"`
+	Undoable   bool   `json:"undoable"`
+}
+
+type BotMemoryListParams struct {
+	BotID string `json:"bot_id"`
+}
+
+type BotMemoryListResult struct {
+	MemoryText  string                   `json:"memory_text"`
+	TopicsCount int                      `json:"topics_count"`
+	History     []BotMemoryHistoryRecord `json:"history"`
+}
+
+type BotMemoryUndoParams struct {
+	BotID     string `json:"bot_id"`
+	HistoryID string `json:"history_id"`
+}
+
+type BotMemoryUndoResult struct {
+	Undone bool `json:"undone"`
 }

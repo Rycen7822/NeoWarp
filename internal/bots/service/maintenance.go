@@ -106,12 +106,57 @@ func (s *Service) executeLookAround(
 	quiet := false
 	status := "ok"
 	summary := ""
-	if strings.TrimSpace(params.ReplyText) != "" {
-		if maintenance.IsQuietBotResult(params.ReplyText) {
+	sessionID := ""
+	suggestionsAdded := 0
+	replyText := strings.TrimSpace(params.ReplyText)
+
+	if replyText == "" && toolName == "" && cmd == "" && s.turnRunner != nil {
+		lookChatID := "look-" + randomSessionHex()
+		lookSessionID := formatBotSessionID(bot.ID, lookChatID)
+		s.recordLookRunState(bot.Folder, lookSessionID, true, nowStr)
+		prompt := s.buildLookAroundPrompt(ctx, bot)
+		res, runErr := s.turnRunner(ctx, BotTurnRequest{
+			Bot:       bot,
+			SessionID: lookSessionID,
+			Title:     "Look around",
+			Prompt:    prompt,
+			ReadOnly:  true,
+			Kind:      "automation",
+		})
+		s.recordLookRunState(bot.Folder, firstNonEmptyStr(res.SessionID, lookSessionID), false, nowStr)
+		if runErr != nil {
+			if params.Scheduled && triggerID != "" {
+				s.recordScheduleOutcome(ctx, triggerID, runErr)
+			}
+			return rpcv1.BotLookAroundRunResult{
+				BotID:     bot.ID,
+				Allowed:   true,
+				Status:    "failed",
+				Reason:    runErr.Error(),
+				RanAt:     nowStr,
+				SessionID: firstNonEmptyStr(res.SessionID, lookSessionID),
+			}, nil
+		}
+		sessionID = firstNonEmptyStr(res.SessionID, lookSessionID)
+		replyText = strings.TrimSpace(res.ReplyText)
+		if replyText == "" {
+			status = "running"
+		}
+	}
+
+	if replyText != "" {
+		if maintenance.IsQuietBotResult(replyText) {
 			quiet = true
 			status = "quiet"
 		} else {
-			summary = strings.TrimSpace(maintenance.StripQuietBotMarker(params.ReplyText))
+			parsed := parseLookAroundSuggestions(replyText)
+			for _, sug := range parsed {
+				sug.BotID = bot.ID
+				if _, addErr := s.AddSuggestion(ctx, sug); addErr == nil {
+					suggestionsAdded++
+				}
+			}
+			summary = strings.TrimSpace(maintenance.StripQuietBotMarker(replyText))
 		}
 	}
 
@@ -119,12 +164,14 @@ func (s *Service) executeLookAround(
 		s.recordScheduleOutcome(ctx, triggerID, nil)
 	}
 	return rpcv1.BotLookAroundRunResult{
-		BotID:   bot.ID,
-		Allowed: true,
-		Quiet:   quiet,
-		Status:  status,
-		Summary: summary,
-		RanAt:   nowStr,
+		BotID:            bot.ID,
+		Allowed:          true,
+		Quiet:            quiet,
+		Status:           status,
+		Summary:          summary,
+		RanAt:            nowStr,
+		SessionID:        sessionID,
+		SuggestionsAdded: suggestionsAdded,
 	}, nil
 }
 

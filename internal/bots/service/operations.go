@@ -348,6 +348,149 @@ func (s *Service) DeleteBot(ctx context.Context, botID string, removeFiles bool)
 	return bot.ID, nil
 }
 
+func (s *Service) ListSkills(ctx context.Context, botID string) (rpcv1.BotSkillsListResult, error) {
+	if strings.TrimSpace(botID) == "" {
+		return rpcv1.BotSkillsListResult{}, fmt.Errorf("%w: bot_id is required", ErrInvalidArgument)
+	}
+	bot, err := s.manager.Get(ctx, strings.TrimSpace(botID))
+	if err != nil {
+		return rpcv1.BotSkillsListResult{}, err
+	}
+	names, err := home.BotOwnSkillFolders(bot.Folder)
+	if err != nil {
+		return rpcv1.BotSkillsListResult{}, err
+	}
+	own := make([]rpcv1.BotSkillRecord, 0, len(names))
+	for _, name := range names {
+		desc := readSkillDescription(filepath.Join(bot.Folder, "skills", name, "SKILL.md"))
+		own = append(own, rpcv1.BotSkillRecord{
+			Name:        name,
+			Description: desc,
+			Source:      "own",
+			Enabled:     true,
+		})
+	}
+	return rpcv1.BotSkillsListResult{
+		Own:    own,
+		Linked: []rpcv1.BotSkillRecord{},
+	}, nil
+}
+
+func (s *Service) ListMemory(ctx context.Context, botID string) (rpcv1.BotMemoryListResult, error) {
+	if strings.TrimSpace(botID) == "" {
+		return rpcv1.BotMemoryListResult{}, fmt.Errorf("%w: bot_id is required", ErrInvalidArgument)
+	}
+	bot, err := s.manager.Get(ctx, strings.TrimSpace(botID))
+	if err != nil {
+		return rpcv1.BotMemoryListResult{}, err
+	}
+	memText := ""
+	if raw, rerr := os.ReadFile(filepath.Join(bot.Folder, "MEMORY.md")); rerr == nil {
+		memText = string(raw)
+	}
+	topics := 0
+	if entries, rerr := os.ReadDir(filepath.Join(bot.Folder, "memory")); rerr == nil {
+		for _, ent := range entries {
+			if !ent.IsDir() && strings.HasSuffix(strings.ToLower(ent.Name()), ".md") {
+				topics++
+			}
+		}
+	}
+	histRows, err := s.manager.Memory().ListHistory(ctx, bot.ID)
+	if err != nil {
+		return rpcv1.BotMemoryListResult{}, err
+	}
+	hist := make([]rpcv1.BotMemoryHistoryRecord, 0, len(histRows))
+	for _, h := range histRows {
+		hist = append(hist, rpcv1.BotMemoryHistoryRecord{
+			ID:         h.ID,
+			Version:    h.Version,
+			AuthorKind: h.AuthorKind,
+			Summary:    summarizeMemoryChange(h.Change),
+			CreatedAt:  h.CreatedAt.UTC().Format(time.RFC3339),
+			Undoable:   h.Undoable && h.UndoneByID == "",
+		})
+	}
+	return rpcv1.BotMemoryListResult{
+		MemoryText:  memText,
+		TopicsCount: topics,
+		History:     hist,
+	}, nil
+}
+
+func (s *Service) UndoMemory(ctx context.Context, params rpcv1.BotMemoryUndoParams) (rpcv1.BotMemoryUndoResult, error) {
+	if strings.TrimSpace(params.BotID) == "" || strings.TrimSpace(params.HistoryID) == "" {
+		return rpcv1.BotMemoryUndoResult{}, fmt.Errorf("%w: bot_id and history_id are required", ErrInvalidArgument)
+	}
+	bot, err := s.manager.Get(ctx, strings.TrimSpace(params.BotID))
+	if err != nil {
+		return rpcv1.BotMemoryUndoResult{}, err
+	}
+	undone, err := s.manager.Memory().Undo(ctx, bot.ID, bot.Folder, strings.TrimSpace(params.HistoryID))
+	if err != nil {
+		return rpcv1.BotMemoryUndoResult{}, err
+	}
+	return rpcv1.BotMemoryUndoResult{Undone: undone}, nil
+}
+
+func readSkillDescription(skillMDPath string) string {
+	raw, err := os.ReadFile(skillMDPath)
+	if err != nil {
+		return ""
+	}
+	lines := strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n")
+	inFront := false
+	for i, rawLine := range lines {
+		line := strings.TrimSpace(rawLine)
+		if i == 0 && line == "---" {
+			inFront = true
+			continue
+		}
+		if inFront {
+			if line == "---" {
+				inFront = false
+				continue
+			}
+			if val, ok := strings.CutPrefix(line, "description:"); ok {
+				return strings.Trim(strings.TrimSpace(val), `"'`)
+			}
+			continue
+		}
+		if line != "" && !strings.HasPrefix(line, "#") {
+			return sanitizeBotSessionTitle(line)
+		}
+	}
+	return ""
+}
+
+func summarizeMemoryChange(ch home.MemoryChange) string {
+	added := len(ch.Added)
+	removed := len(ch.Removed)
+	switch {
+	case added > 0 && removed > 0:
+		return fmt.Sprintf("+%d / -%d facts", added, removed)
+	case added > 0:
+		return fmt.Sprintf("+%d facts", added)
+	case removed > 0:
+		return fmt.Sprintf("-%d facts", removed)
+	default:
+		return "memory updated"
+	}
+}
+
+func toItemListFilterForBot(botID string) items.ListFilter {
+	return items.ListFilter{BotID: botID, Limit: 50}
+}
+
+func firstNonEmptyStr(vals ...string) string {
+	for _, v := range vals {
+		if c := strings.TrimSpace(v); c != "" {
+			return c
+		}
+	}
+	return ""
+}
+
 func (s *Service) AddItem(ctx context.Context, req ItemAddRequest) (items.Item, error) {
 	return s.items.Add(ctx, items.AddRequest(req))
 }

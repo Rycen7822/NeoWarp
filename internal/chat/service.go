@@ -39,6 +39,7 @@ var (
 // without coupling internal/chat directly to bot packages.
 type SessionLaunchOverrides struct {
 	CWD          string
+	AccountHome  string
 	Instructions string
 	Env          map[string]string
 }

@@ -40,9 +40,31 @@ var (
 	ErrOperationConflict = errors.New("bots/service: operation conflict")
 	// ErrSessionNotFound indicates the requested bot chat session does not exist.
 	ErrSessionNotFound = errors.New("bots/service: session not found")
+	// ErrNotFound indicates a requested bot suggestion, tool, or memory entry does not exist.
+	ErrNotFound = errors.New("bots/service: not found")
 	// ErrWaitPoolExhausted indicates too many concurrent orchestration check wait calls.
 	ErrWaitPoolExhausted = errors.New("max concurrent orchestration wait calls exceeded")
 )
+
+// BotTurnRequest describes one backend-initiated Bot chat turn (schedule, look-around, or suggestion start).
+type BotTurnRequest struct {
+	Bot       bots.Bot
+	SessionID string
+	Title     string
+	Prompt    string
+	ReadOnly  bool
+	IsHome    bool
+	Kind      string
+}
+
+// BotTurnResult summarizes an initiated or completed backend Bot chat turn.
+type BotTurnResult struct {
+	SessionID string
+	ReplyText string
+}
+
+// BotTurnRunner dispatches a prompt into a Bot session through the daemon chat service.
+type BotTurnRunner func(ctx context.Context, req BotTurnRequest) (BotTurnResult, error)
 
 // Options configures a headless bots Service instance.
 type Options struct {
@@ -53,6 +75,7 @@ type Options struct {
 	AutoApproveUI func() bool
 	RelayConfig   *relay.RelayConfig
 	IsSuspended   func() bool
+	TurnRunner    BotTurnRunner
 }
 
 // Service coordinates all headless bots domain subsystems over a caller-owned SQLite DB.
@@ -60,10 +83,13 @@ type Service struct {
 	db          *sql.DB
 	dataDir     string
 	isSuspended func() bool
+	turnRunner  BotTurnRunner
 	manager     *bots.Manager
 	items       *items.Store
 	orch        *control.Orchestrator
 	uiCtrl      *control.UIActionController
+	credStore   *relay.CredentialStore
+	oauthMgr    *relay.OAuthManager
 	relay       *relay.BotToolRelay
 	groupsStore *groups.Store
 	groupsRT    *groups.Runtime
@@ -78,6 +104,10 @@ type Service struct {
 	proposalMu  sync.Mutex
 	dispOpMu    sync.Mutex
 	schedMu     sync.Mutex
+	toolsMu     sync.Mutex
+	suggestMu   sync.Mutex
+	oauthMu     sync.Mutex
+	oauthCancel map[string]context.CancelFunc
 	dispCtx     context.Context
 	dispCancel  context.CancelFunc
 	schedules   map[string]*scheduleEntry
@@ -128,6 +158,19 @@ func New(ctx context.Context, opts Options) (*Service, error) {
 	if opts.RelayConfig != nil {
 		rcfg = *opts.RelayConfig
 	}
+	credStore := rcfg.Store
+	if credStore == nil {
+		credStore = relay.NewCredentialStore(opts.DataDir, nil)
+		rcfg.Store = credStore
+	}
+	oauthMgr := rcfg.OAuth
+	if oauthMgr == nil {
+		oauthMgr = relay.NewOAuthManager(credStore, nil, nil)
+		rcfg.OAuth = oauthMgr
+	}
+	if rcfg.ToolURLResolver == nil {
+		rcfg.ToolURLResolver = relay.ToolsFileURL
+	}
 	grpStore := groups.NewStore(opts.DB, filepath.Join(opts.DataDir, "bot-groups"), nil)
 	grpRT := groups.NewRuntime(grpStore, func(ctx context.Context, botIDs []string) ([]groups.BotRef, error) {
 		out := make([]groups.BotRef, 0, len(botIDs))
@@ -148,10 +191,13 @@ func New(ctx context.Context, opts Options) (*Service, error) {
 		db:          opts.DB,
 		dataDir:     opts.DataDir,
 		isSuspended: isSuspended,
+		turnRunner:  opts.TurnRunner,
 		manager:     mgr,
 		items:       itemStore,
 		orch:        orch,
 		uiCtrl:      uiCtrl,
+		credStore:   credStore,
+		oauthMgr:    oauthMgr,
 		relay:       relay.NewBotToolRelay(rcfg),
 		groupsStore: grpStore,
 		groupsRT:    grpRT,
@@ -164,6 +210,7 @@ func New(ctx context.Context, opts Options) (*Service, error) {
 		},
 		orchWaitSem: make(chan struct{}, maxOrchCheckWaiters),
 		relayOwners: make(map[string]struct{}),
+		oauthCancel: make(map[string]context.CancelFunc),
 		schedules:   make(map[string]*scheduleEntry),
 	}
 	svc.dispatcher = triggers.NewDispatcher(triggers.WithHandler(func(_ context.Context, ev triggers.TriggerEvent) error {
@@ -179,6 +226,7 @@ func (s *Service) Close() {
 	if s == nil {
 		return
 	}
+	s.cancelAllPendingOAuth()
 	s.stopDispatcher(context.Background())
 	s.revokeRelay(context.Background(), true)
 }

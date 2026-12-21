@@ -1494,3 +1494,191 @@ func TestBotSessionCRUDLegacyPickupAndLookup(t *testing.T) {
 		}
 	}
 }
+
+func TestBotD2FullWiringToolsSchedulesUpNextSkillsMemoryAndCLIHome(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	adp := &fakeChatAdapter{}
+	d, err := newDaemonWithOptions(
+		ctx,
+		Config{Stdio: true, DataDir: t.TempDir(), IdleTimeout: 0},
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+		cancel,
+		daemonOptions{
+			EnableLiveAdapters: true,
+			AdapterFactory: func(_ string) (adapters.Adapter, error) {
+				return adp, nil
+			},
+		},
+	)
+	if err != nil {
+		t.Fatalf("newDaemonWithOptions: %v", err)
+	}
+	defer d.Close()
+
+	cli := attachTestIPCClient(t, ctx, d, nil)
+
+	customCodexHome := filepath.Join(t.TempDir(), "custom-codex")
+	var bot bots.Bot
+	if err := cli.Call(ctx, rpcv1.MethodBotCreate, rpcv1.BotCreateParams{
+		Slug:             "full-d2",
+		Name:             "FullD2",
+		Agent:            "codex",
+		TemplateID:       "code-reviewer",
+		SelectedSkills:   []string{"pr-review", "test-triage"},
+		CLIHomeOverrides: map[string]string{"codex": customCodexHome},
+	}, &bot); err != nil {
+		t.Fatalf("bot.create: %v", err)
+	}
+
+	var skillsRes rpcv1.BotSkillsListResult
+	if err := cli.Call(ctx, rpcv1.MethodBotSkillsList, rpcv1.BotSkillsListParams{BotID: bot.ID}, &skillsRes); err != nil {
+		t.Fatalf("bot.skills.list: %v", err)
+	}
+	if len(skillsRes.Own) != 2 {
+		t.Fatalf("expected 2 installed own skills, got %+v", skillsRes.Own)
+	}
+
+	if err := os.MkdirAll(filepath.Join(bot.Folder, "memory"), 0o700); err != nil {
+		t.Fatalf("mkdir memory: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(bot.Folder, "memory", "release.md"), []byte("- note\n"), 0o600); err != nil {
+		t.Fatalf("write topic: %v", err)
+	}
+	var memRes rpcv1.BotMemoryListResult
+	if err := cli.Call(ctx, rpcv1.MethodBotMemoryList, rpcv1.BotMemoryListParams{BotID: bot.ID}, &memRes); err != nil {
+		t.Fatalf("bot.memory.list: %v", err)
+	}
+	if memRes.TopicsCount != 1 {
+		t.Fatalf("expected topics_count=1, got %+v", memRes)
+	}
+
+	var stdioTool, httpTool rpcv1.BotToolRecord
+	if err := cli.Call(ctx, rpcv1.MethodBotToolsUpsert, rpcv1.BotToolUpsertParams{
+		BotID:   bot.ID,
+		Name:    "local-idx",
+		Kind:    "stdio",
+		Command: "gitnexus-mcp",
+		Args:    []string{"--repo", "."},
+	}, &stdioTool); err != nil {
+		t.Fatalf("bot.tools.upsert stdio: %v", err)
+	}
+	if err := cli.Call(ctx, rpcv1.MethodBotToolsUpsert, rpcv1.BotToolUpsertParams{
+		BotID:    bot.ID,
+		Name:     "linear",
+		Kind:     "http",
+		URL:      "https://mcp.linear.example/mcp",
+		AuthMode: "bearer",
+		APIKey:   "lin_api_secret_123456",
+	}, &httpTool); err != nil {
+		t.Fatalf("bot.tools.upsert http: %v", err)
+	}
+	rawTools, err := os.ReadFile(filepath.Join(bot.Folder, "tools.json"))
+	if err != nil {
+		t.Fatalf("read tools.json: %v", err)
+	}
+	if strings.Contains(string(rawTools), "lin_api_secret_123456") {
+		t.Fatalf("tools.json must never store plaintext secret: %s", string(rawTools))
+	}
+
+	var toolsRes rpcv1.BotToolsListResult
+	if err := cli.Call(ctx, rpcv1.MethodBotToolsList, rpcv1.BotToolsListParams{BotID: bot.ID}, &toolsRes); err != nil {
+		t.Fatalf("bot.tools.list: %v", err)
+	}
+	if len(toolsRes.Tools) != 2 || !httpTool.Connected {
+		t.Fatalf("unexpected tools list: %+v", toolsRes.Tools)
+	}
+
+	var schedRec rpcv1.BotScheduleRecord
+	if err := cli.Call(ctx, rpcv1.MethodBotScheduleSet, rpcv1.BotScheduleSetParams{
+		TriggerID:      "morning-digest",
+		BotID:          bot.ID,
+		Name:           "Morning Digest",
+		Schedule:       "0 9 * * 1-5",
+		Prompt:         "Summarize open PRs",
+		Enabled:        true,
+		OptInConfirmed: true,
+	}, &schedRec); err != nil {
+		t.Fatalf("bot.schedule.set: %v", err)
+	}
+	if schedRec.Prompt != "Summarize open PRs" {
+		t.Fatalf("schedule prompt not persisted: %+v", schedRec)
+	}
+
+	var schedRun rpcv1.BotScheduleRunResult
+	if err := cli.Call(ctx, rpcv1.MethodBotScheduleRun, rpcv1.BotScheduleRunParams{
+		TriggerID: "morning-digest",
+	}, &schedRun); err != nil {
+		t.Fatalf("bot.schedule.run: %v", err)
+	}
+	if schedRun.SessionID == "" || schedRun.Status != "started" {
+		t.Fatalf("unexpected schedule run result: %+v", schedRun)
+	}
+
+	waitUntil(t, 3*time.Second, "schedule session launched with CLI override and bot MCP tools", func() bool {
+		adp.mu.Lock()
+		defer adp.mu.Unlock()
+		return len(adp.configs) >= 1
+	})
+	adp.mu.Lock()
+	launchCfg := adp.configs[0]
+	adp.mu.Unlock()
+	if launchCfg.AccountHome != customCodexHome {
+		t.Fatalf("expected AccountHome=%q from CLIHomeOverrides, got %q", customCodexHome, launchCfg.AccountHome)
+	}
+	var sawStdio, sawRelayedHTTP bool
+	for _, srv := range launchCfg.MCPServers {
+		if srv.Name == "local-idx" && srv.Command == "gitnexus-mcp" {
+			sawStdio = true
+		}
+		if srv.Name == "linear" && strings.Contains(srv.URL, "/bot-tools/") && srv.Headers["Authorization"] != "" {
+			sawRelayedHTTP = true
+		}
+	}
+	if !sawStdio || !sawRelayedHTTP {
+		t.Fatalf("expected stdio + relayed HTTP MCP tools injected into bot session, got %+v", launchCfg.MCPServers)
+	}
+
+	var sug rpcv1.BotSuggestionRecord
+	if err := cli.Call(ctx, rpcv1.MethodBotSuggestAdd, rpcv1.BotSuggestAddParams{
+		BotID: bot.ID,
+		Title: "Review failing CI",
+		Why:   "Check failed on main",
+		Ask:   "Inspect the failing CI job and propose a fix",
+	}, &sug); err != nil {
+		t.Fatalf("bot.suggest.add: %v", err)
+	}
+	var started rpcv1.BotSuggestStartResult
+	if err := cli.Call(ctx, rpcv1.MethodBotSuggestStart, rpcv1.BotSuggestIDParams{
+		BotID: bot.ID, SuggestionID: sug.ID,
+	}, &started); err != nil {
+		t.Fatalf("bot.suggest.start: %v", err)
+	}
+	if started.Session.SessionID == "" || started.Suggestion.Status != "started" {
+		t.Fatalf("unexpected start suggestion result: %+v", started)
+	}
+
+	var lookRes rpcv1.BotLookAroundRunResult
+	if err := cli.Call(ctx, rpcv1.MethodBotLookNow, rpcv1.BotLookAroundRunParams{
+		BotID: bot.ID,
+	}, &lookRes); err != nil {
+		t.Fatalf("bot.look_around.run: %v", err)
+	}
+	if lookRes.SessionID == "" || !lookRes.Allowed {
+		t.Fatalf("expected real look-around session launched, got %+v", lookRes)
+	}
+
+	if err := cli.Call(ctx, rpcv1.MethodBotToolsDelete, rpcv1.BotToolDeleteParams{
+		BotID: bot.ID, Name: "linear",
+	}, nil); err != nil {
+		t.Fatalf("bot.tools.delete: %v", err)
+	}
+	var afterDelTools rpcv1.BotToolsListResult
+	if err := cli.Call(ctx, rpcv1.MethodBotToolsList, rpcv1.BotToolsListParams{BotID: bot.ID}, &afterDelTools); err != nil {
+		t.Fatalf("bot.tools.list after delete: %v", err)
+	}
+	if len(afterDelTools.Tools) != 1 {
+		t.Fatalf("expected 1 remaining tool after delete, got %+v", afterDelTools.Tools)
+	}
+}
