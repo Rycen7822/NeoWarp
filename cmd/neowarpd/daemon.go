@@ -33,7 +33,6 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/runner/journal"
 	"github.com/Rycen7822/NeoWarp/internal/scheduler"
 	"github.com/Rycen7822/NeoWarp/internal/scheduler/broker"
-	"github.com/Rycen7822/NeoWarp/internal/scheduler/gc"
 	"github.com/Rycen7822/NeoWarp/internal/scheduler/policy"
 	"github.com/Rycen7822/NeoWarp/internal/store"
 	"github.com/Rycen7822/NeoWarp/internal/store/migrations"
@@ -163,9 +162,6 @@ func runCheck(cfg Config, stdout io.Writer) error {
 	}
 	if _, err := broker.NewBroker(); err != nil {
 		return fmt.Errorf("broker check: %w", err)
-	}
-	if gc.NewCollector() == nil {
-		return errors.New("gc collector check failed")
 	}
 	eng := scheduler.NewEngine(scheduler.NewMemoryStore(), scheduler.EngineConfig{
 		IdleTimeout: cfg.IdleTimeout,

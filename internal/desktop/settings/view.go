@@ -88,10 +88,10 @@ var navItems = []navEntry{
 		icon:     icons.Agent,
 		label:    "ADE & Plugins",
 		labelKey: i18n.KeySettingsNavAdePlugins,
-		keywords: "ade plugins approvals research runtime deactivate " +
+		keywords: "ade plugins approvals runtime deactivate " +
 			"chat agent queue follow up width font scale bots daemon keep alive auto approve " +
 			"self control mcp external client token cli wsl " +
-			"插件 审批 研究 停用 对话 聊天 智能体 队列 宽度 缩放 守护进程 自控 外部 客户端 令牌",
+			"插件 审批 停用 对话 聊天 智能体 队列 宽度 缩放 守护进程 自控 外部 客户端 令牌",
 	},
 	{
 		id:       SectionPrivacy,
@@ -1781,17 +1781,6 @@ func (v viewRenderer) renderADESection(tokens kit.Tokens) {
 			renderChoice(tokens, v.T(i18n.KeySettingsOpenApprovals), false, func() {
 				v.host.CloseSettings()
 				v.host.OpenApprovalsPane()
-			})
-		},
-	)
-	renderRow(
-		tokens,
-		v.T(i18n.KeySettingsVibeResearchWorkbench),
-		v.T(i18n.KeySettingsOpen10kRowComparisonTable),
-		func() {
-			renderChoice(tokens, v.T(i18n.KeySettingsOpenResearch), false, func() {
-				v.host.CloseSettings()
-				v.host.OpenResearchWorkbench()
 			})
 		},
 	)

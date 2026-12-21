@@ -14,12 +14,10 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/redact"
 	"github.com/Rycen7822/NeoWarp/internal/runner/journal"
 	"github.com/Rycen7822/NeoWarp/internal/scheduler/broker"
-	"github.com/Rycen7822/NeoWarp/internal/scheduler/gc"
 	"github.com/Rycen7822/NeoWarp/internal/scheduler/gpu"
 	"github.com/Rycen7822/NeoWarp/internal/scheduler/policy"
 	"github.com/Rycen7822/NeoWarp/internal/scheduler/worktree"
 	"github.com/Rycen7822/NeoWarp/internal/store"
-	"github.com/Rycen7822/NeoWarp/internal/store/datasets"
 )
 
 const (
@@ -27,10 +25,6 @@ const (
 	DefaultDBFilename = "automation.db"
 	// DefaultJournalRelPath is the runner journal relative path inside data-dir.
 	DefaultJournalRelPath = "journal/runner.jsonl"
-	// DefaultDatasetsRelPath is the dataset index relative path inside data-dir.
-	DefaultDatasetsRelPath = "datasets/index.json"
-	// DefaultGCAuditRelPath is the checkpoint GC audit log relative path inside data-dir.
-	DefaultGCAuditRelPath = "gc/audit.jsonl"
 )
 
 // RuntimeConfig configures the wired headless ADE daemon runtime.
@@ -53,10 +47,6 @@ type RuntimeConfig struct {
 	PolicyConfig         *policy.EngineConfig
 	BrokerOptions        []broker.Option
 	GPUDiscovererOptions []gpu.Option
-	// DatasetOptions customizes datasets.OpenRegistry.
-	DatasetOptions []datasets.RegistryOption
-	// GCOptions appends extra gc.CollectorOption values (FileAuditLog is attached automatically).
-	GCOptions []gc.CollectorOption
 
 	// EngineConfig configures the durable scheduler.Engine. OnReleaseWriterLock
 	// is automatically chained with SQLiteSchedulerStore.ReleaseWriterLock().
@@ -77,9 +67,6 @@ type Runtime struct {
 	Broker        *broker.Broker
 	GPUDiscoverer *gpu.Discoverer
 	Worktrees     *worktree.Manager
-	Datasets      *datasets.Registry
-	GCAudit       *gc.FileAuditLog
-	GC            *gc.Collector
 	Journal       *journal.FileJournal
 
 	closeOnce sync.Once
@@ -88,8 +75,7 @@ type Runtime struct {
 
 // NewRuntime initializes and wires the durable SQLite WAL store, redaction
 // pipeline, L0-L3 policy engine, GPU/budget broker, optional worktree manager,
-// read-only dataset registry, bounded checkpoint GC collector, runner journal,
-// and event-driven scheduler engine.
+// runner journal, and event-driven scheduler engine.
 func NewRuntime(ctx context.Context, cfg RuntimeConfig) (*Runtime, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -171,22 +157,6 @@ func NewRuntime(ctx context.Context, cfg RuntimeConfig) (*Runtime, error) {
 		}
 	}
 
-	dsPath := filepath.Join(dataDir, filepath.FromSlash(DefaultDatasetsRelPath))
-	dsReg, err := datasets.OpenRegistry(dsPath, cfg.DatasetOptions...)
-	if err != nil {
-		return nil, fmt.Errorf("scheduler runtime: open dataset registry: %w", err)
-	}
-
-	gcAuditPath := filepath.Join(dataDir, filepath.FromSlash(DefaultGCAuditRelPath))
-	gcAudit, err := gc.OpenFileAuditLog(gcAuditPath)
-	if err != nil {
-		return nil, fmt.Errorf("scheduler runtime: open gc audit log: %w", err)
-	}
-	gcOpts := make([]gc.CollectorOption, 0, 1+len(cfg.GCOptions))
-	gcOpts = append(gcOpts, gc.WithAuditSink(gcAudit))
-	gcOpts = append(gcOpts, cfg.GCOptions...)
-	gcCol := gc.NewCollector(gcOpts...)
-
 	var fj *journal.FileJournal
 	engCfg := cfg.EngineConfig
 	if engCfg.Journal == nil {
@@ -232,9 +202,6 @@ func NewRuntime(ctx context.Context, cfg RuntimeConfig) (*Runtime, error) {
 		Broker:        brk,
 		GPUDiscoverer: gpuDisc,
 		Worktrees:     wtMgr,
-		Datasets:      dsReg,
-		GCAudit:       gcAudit,
-		GC:            gcCol,
 		Journal:       fj,
 	}, nil
 }

@@ -12,13 +12,10 @@ import (
 
 	"github.com/Rycen7822/NeoWarp/internal/redact"
 	"github.com/Rycen7822/NeoWarp/internal/scheduler/broker"
-	"github.com/Rycen7822/NeoWarp/internal/scheduler/gc"
 	"github.com/Rycen7822/NeoWarp/internal/scheduler/gpu"
 	"github.com/Rycen7822/NeoWarp/internal/scheduler/policy"
 	"github.com/Rycen7822/NeoWarp/internal/scheduler/worktree"
 	"github.com/Rycen7822/NeoWarp/internal/store"
-	"github.com/Rycen7822/NeoWarp/internal/store/datasets"
-	"github.com/Rycen7822/NeoWarp/protocol/researchv1"
 )
 
 type fakeGPUCmdRunner struct {
@@ -145,51 +142,6 @@ func TestRuntimeWiringAllSubsystemsAndDeterministicClose(t *testing.T) {
 	}
 	if err := rt.Worktrees.Remove(ctx, wt.ID, true); err != nil {
 		t.Fatalf("Worktrees.Remove: %v", err)
-	}
-
-	dsDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dsDir, "sample.txt"), []byte("dataset-bytes"), 0o644); err != nil {
-		t.Fatalf("write dataset file: %v", err)
-	}
-	if _, err := rt.Datasets.Register(ctx, datasets.RegisterRequest{
-		DatasetID: "ds-1",
-		Name:      "Sample",
-		RootPath:  dsDir,
-	}); err != nil {
-		t.Fatalf("Datasets.Register: %v", err)
-	}
-	ver, err := rt.Datasets.VerifyManifest(ctx, "ds-1")
-	if err != nil || !ver.Valid {
-		t.Fatalf("Datasets.VerifyManifest: ver=%+v err=%v", ver, err)
-	}
-
-	artRoot := t.TempDir()
-	ckptPath := filepath.Join(artRoot, "ckpt-1.bin")
-	if err := os.WriteFile(ckptPath, []byte("weights"), 0o644); err != nil {
-		t.Fatalf("write ckpt: %v", err)
-	}
-	loss := 0.25
-	gcRes, err := rt.GC.Sweep(ctx, gc.SweepRequest{
-		RunID:        "run-1",
-		ArtifactRoot: artRoot,
-		Policy:       researchv1.DefaultCheckpointGCPolicy("val_loss", false),
-		Checkpoints: []researchv1.CheckpointRecord{{
-			CheckpointID: "ckpt-1",
-			RunID:        "run-1",
-			Step:         1,
-			Path:         "ckpt-1.bin",
-			SHA256:       strings.Repeat("a", 64),
-			SizeBytes:    7,
-			MetricValue:  &loss,
-			CreatedAt:    time.Now().UTC(),
-		}},
-		DryRun: true,
-	})
-	if err != nil || len(gcRes.KeptIDs) != 1 {
-		t.Fatalf("GC.Sweep: res=%+v err=%v", gcRes, err)
-	}
-	if err := rt.GCAudit.VerifyIntegrity(); err != nil {
-		t.Fatalf("GCAudit.VerifyIntegrity: %v", err)
 	}
 
 	var logBuf bytes.Buffer

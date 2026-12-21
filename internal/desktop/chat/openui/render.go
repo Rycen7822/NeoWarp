@@ -12,7 +12,6 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
 	"github.com/Rycen7822/NeoWarp/internal/i18n"
-	"github.com/Rycen7822/NeoWarp/protocol/researchv1"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
@@ -1147,16 +1146,16 @@ func (rc *renderCtx) renderChartNode(node *ComponentNode) {
 	if title == "" {
 		title = node.Type
 	}
-	kind := researchv1.SeriesBar
+	kind := chart.SeriesBar
 	if node.Type == "LineChart" || propString(node, "type") == "line" {
-		kind = researchv1.SeriesLine
+		kind = chart.SeriesLine
 	} else if propString(node, "type") == "scatter" {
-		kind = researchv1.SeriesScatter
+		kind = chart.SeriesScatter
 	}
 	labels, _ := node.Props["labels"].([]any)
 	rawSeries, _ := node.Props["series"].([]any)
 
-	var series []researchv1.ChartSeries
+	var series []chart.ChartSeries
 	for si, rs := range rawSeries {
 		sName := t.Tf(i18n.KeyChatSeriesD, si+1)
 		var vals []any
@@ -1172,17 +1171,17 @@ func (rc *renderCtx) renderChartNode(node *ComponentNode) {
 			}
 			vals, _ = x["values"].([]any)
 		}
-		pts := make([]researchv1.ChartPoint, 0, len(vals))
+		pts := make([]chart.ChartPoint, 0, len(vals))
 		for vi, v := range vals {
 			y := toNumber(v)
 			lbl := ""
 			if vi < len(labels) {
 				lbl = toStringJS(labels[vi])
 			}
-			pts = append(pts, researchv1.ChartPoint{X: float64(vi), Y: &y, Label: lbl})
+			pts = append(pts, chart.ChartPoint{X: float64(vi), Y: &y, Label: lbl})
 		}
 		if len(pts) > 0 {
-			series = append(series, researchv1.ChartSeries{
+			series = append(series, chart.ChartSeries{
 				ID:     fmt.Sprintf("s%d", si+1),
 				Label:  sName,
 				Kind:   kind,
@@ -1195,14 +1194,12 @@ func (rc *renderCtx) renderChartNode(node *ComponentNode) {
 		ui.Text(title).Style(ot.sansAttrs(ot.uiSize, s.Regular, ot.mutedInk)...)
 		return
 	}
-	spec := researchv1.ChartSpec{
-		Version:       researchv1.Version1,
-		SchemaVersion: researchv1.SchemaVersion,
-		ID:            "openui-" + node.StatementID,
-		Title:         title,
-		XAxis:         researchv1.AxisSpec{Label: "X", Scale: researchv1.AxisLinear},
-		YAxis:         researchv1.AxisSpec{Label: "Y", Scale: researchv1.AxisLinear},
-		Series:        series,
+	spec := chart.ChartSpec{
+		ID:     "openui-" + node.StatementID,
+		Title:  title,
+		XAxis:  chart.AxisSpec{Label: "X", Scale: chart.AxisLinear},
+		YAxis:  chart.AxisSpec{Label: "Y", Scale: chart.AxisLinear},
+		Series: series,
 	}
 	cs := chart.NewChartState(t)
 	errSig := ui.NewSignal("")

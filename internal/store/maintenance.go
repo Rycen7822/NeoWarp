@@ -17,14 +17,11 @@ type CheckpointResult struct {
 	Checkpointed int `json:"checkpointed"`
 }
 
-// PruneOptions configures batched retention pruning for events and metrics plus
+// PruneOptions configures batched retention pruning for events plus
 // incremental space reclamation.
 type PruneOptions struct {
 	// EventsBefore deletes events with created_at < EventsBefore when non-zero.
 	EventsBefore time.Time
-
-	// MetricsBefore deletes metrics with recorded_at < MetricsBefore when non-zero.
-	MetricsBefore time.Time
 
 	// BatchSize bounds rows deleted per write transaction (defaults to 500).
 	BatchSize int
@@ -43,11 +40,9 @@ type PruneOptions struct {
 
 // PruneResult summarizes batched retention pruning and incremental vacuum work.
 type PruneResult struct {
-	EventsDeleted  int64 `json:"events_deleted"`
-	MetricsDeleted int64 `json:"metrics_deleted"`
-	EventBatches   int   `json:"event_batches"`
-	MetricBatches  int   `json:"metric_batches"`
-	VacuumCalls    int   `json:"vacuum_calls"`
+	EventsDeleted int64 `json:"events_deleted"`
+	EventBatches  int   `json:"event_batches"`
+	VacuumCalls   int   `json:"vacuum_calls"`
 }
 
 func (s *Store) withWriterLocked(ctx context.Context, fn func() error) error {
@@ -92,8 +87,8 @@ func (s *Store) IncrementalVacuum(ctx context.Context, pages int) error {
 	})
 }
 
-// PruneRetention deletes expired rows from events and metrics in bounded
-// per-batch transactions and optionally reclaims freelist pages via
+// PruneRetention deletes expired rows from events in bounded per-batch
+// transactions and optionally reclaims freelist pages via
 // PRAGMA incremental_vacuum(N).
 func (s *Store) PruneRetention(ctx context.Context, opts PruneOptions) (PruneResult, error) {
 	if err := ctx.Err(); err != nil {
@@ -114,14 +109,6 @@ func (s *Store) PruneRetention(ctx context.Context, opts PruneOptions) (PruneRes
 		res.EventsDeleted, res.EventBatches = deleted, batches
 		if err != nil {
 			return res, fmt.Errorf("prune events: %w", err)
-		}
-	}
-
-	if !opts.MetricsBefore.IsZero() {
-		deleted, batches, err := s.pruneExpiredRows(ctx, "metrics", "metric_id", "recorded_at", opts.MetricsBefore, batchSize, opts.MaxBatches)
-		res.MetricsDeleted, res.MetricBatches = deleted, batches
-		if err != nil {
-			return res, fmt.Errorf("prune metrics: %w", err)
 		}
 	}
 

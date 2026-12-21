@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
-	"github.com/Rycen7822/NeoWarp/protocol/researchv1"
 	"github.com/Rycen7822/NeoWarp/protocol/viewsv1"
 	mychart "github.com/egoist/mygo/ui/chart"
 )
@@ -48,7 +47,7 @@ type PointF struct {
 type BaselineBand struct {
 	ID       string
 	Label    string
-	Axis     researchv1.MarkerAxis
+	Axis     MarkerAxis
 	MinValue float64
 	MaxValue float64
 	RunID    string
@@ -56,16 +55,16 @@ type BaselineBand struct {
 
 func (b BaselineBand) Validate() error {
 	if strings.TrimSpace(b.ID) == "" {
-		return fmt.Errorf("%w: baseline band id is required", researchv1.ErrInvalidChartSpec)
+		return fmt.Errorf("%w: baseline band id is required", ErrInvalidChartSpec)
 	}
 	if !b.Axis.Valid() {
-		return fmt.Errorf("%w: baseline band %q invalid axis %q", researchv1.ErrInvalidChartSpec, b.ID, b.Axis)
+		return fmt.Errorf("%w: baseline band %q invalid axis %q", ErrInvalidChartSpec, b.ID, b.Axis)
 	}
 	if !isFinite64(b.MinValue) || !isFinite64(b.MaxValue) {
-		return fmt.Errorf("%w: baseline band %q bounds must be finite", researchv1.ErrInvalidChartSpec, b.ID)
+		return fmt.Errorf("%w: baseline band %q bounds must be finite", ErrInvalidChartSpec, b.ID)
 	}
 	if b.MinValue > b.MaxValue {
-		return fmt.Errorf("%w: baseline band %q min %v > max %v", researchv1.ErrInvalidChartSpec, b.ID, b.MinValue, b.MaxValue)
+		return fmt.Errorf("%w: baseline band %q min %v > max %v", ErrInvalidChartSpec, b.ID, b.MinValue, b.MaxValue)
 	}
 	return nil
 }
@@ -91,7 +90,7 @@ type TickLayout struct {
 type AxisLayout struct {
 	Label      string
 	Unit       string
-	Scale      researchv1.AxisScale
+	Scale      AxisScale
 	Min        float64
 	Max        float64
 	FormatHint string
@@ -136,7 +135,7 @@ type ScatterPointLayout struct {
 }
 
 type BaselineLineLayout struct {
-	researchv1.BaselineMarker
+	BaselineMarker
 	Start  PointF
 	End    PointF
 	Color  theme.RGBA
@@ -146,7 +145,7 @@ type BaselineLineLayout struct {
 type BaselineBandLayout struct {
 	ID       string
 	Label    string
-	Axis     researchv1.MarkerAxis
+	Axis     MarkerAxis
 	MinValue float64
 	MaxValue float64
 	RunID    string
@@ -157,7 +156,7 @@ type BaselineBandLayout struct {
 type LegendEntry struct {
 	SeriesID string
 	Label    string
-	Kind     researchv1.SeriesKind
+	Kind     SeriesKind
 	RunID    string
 	Color    theme.RGBA
 }
@@ -165,7 +164,7 @@ type LegendEntry struct {
 type HitTarget struct {
 	SeriesID      string
 	SeriesLabel   string
-	Kind          researchv1.SeriesKind
+	Kind          SeriesKind
 	RunID         string
 	PointIndex    int
 	X             float64
@@ -187,16 +186,16 @@ type HoverHit struct {
 }
 
 type ArtifactFallbackModel struct {
-	researchv1.ArtifactFallback
+	ArtifactFallback
 }
 
 // ChartLayout is the deterministic geometry, palette, and hit-test model for a
-// validated researchv1.ChartSpec.
+// validated ChartSpec.
 type ChartLayout struct {
 	ID             string
 	Title          string
 	Subtitle       string
-	Mode           researchv1.ChartRenderMode
+	Mode           ChartRenderMode
 	Width          float32
 	Height         float32
 	PlotRect       RectF
@@ -217,7 +216,7 @@ type ChartLayout struct {
 // ComputeLayout validates spec and builds a complete deterministic ChartLayout
 // using strictly theme.DerivedPalette colors.
 func ComputeLayout(
-	spec researchv1.ChartSpec,
+	spec ChartSpec,
 	palette theme.DerivedPalette,
 	opts LayoutOptions,
 ) (ChartLayout, error) {
@@ -258,7 +257,7 @@ func ComputeLayout(
 	colors := ResolveChartColors(palette)
 	mode := spec.EffectiveMode()
 	if opts.ForceFallback && spec.ArtifactFallback != nil {
-		mode = researchv1.RenderModeArtifactFallback
+		mode = RenderModeArtifactFallback
 	}
 
 	layout := ChartLayout{
@@ -275,7 +274,7 @@ func ComputeLayout(
 		layout.Fallback = &ArtifactFallbackModel{ArtifactFallback: *spec.ArtifactFallback}
 	}
 
-	if mode == researchv1.RenderModeArtifactFallback {
+	if mode == RenderModeArtifactFallback {
 		return layout, nil
 	}
 
@@ -292,7 +291,7 @@ func ComputeLayout(
 	barSeriesCount := 0
 	var xs, ys []float64
 	for _, s := range spec.Series {
-		if s.Kind == researchv1.SeriesBar {
+		if s.Kind == SeriesBar {
 			hasBar = true
 			barSeriesCount++
 		}
@@ -306,14 +305,14 @@ func ComputeLayout(
 		}
 	}
 	for _, m := range spec.BaselineMarkers {
-		if m.Axis == researchv1.MarkerAxisX {
+		if m.Axis == MarkerAxisX {
 			xs = append(xs, m.Value)
 		} else {
 			ys = append(ys, m.Value)
 		}
 	}
 	for _, b := range opts.BaselineBands {
-		if b.Axis == researchv1.MarkerAxisX {
+		if b.Axis == MarkerAxisX {
 			xs = append(xs, b.MinValue, b.MaxValue)
 		} else {
 			ys = append(ys, b.MinValue, b.MaxValue)
@@ -321,7 +320,7 @@ func ComputeLayout(
 	}
 
 	xMin, xMax := resolveDomain(spec.XAxis, xs, false, hasBar)
-	yMin, yMax := resolveDomain(spec.YAxis, ys, hasBar && spec.YAxis.Scale != researchv1.AxisLog, false)
+	yMin, yMax := resolveDomain(spec.YAxis, ys, hasBar && spec.YAxis.Scale != AxisLog, false)
 
 	xMapper := newAxisMapper(spec.XAxis.Scale, xMin, xMax)
 	yMapper := newAxisMapper(spec.YAxis.Scale, yMin, yMax)
@@ -331,7 +330,7 @@ func ComputeLayout(
 
 	var primaryBaselineY *float64
 	for _, m := range spec.BaselineMarkers {
-		if m.Axis == researchv1.MarkerAxisY && (m.IsPrimary || primaryBaselineY == nil) {
+		if m.Axis == MarkerAxisY && (m.IsPrimary || primaryBaselineY == nil) {
 			v := m.Value
 			primaryBaselineY = &v
 		}
@@ -347,7 +346,7 @@ func ComputeLayout(
 			RunID:    band.RunID,
 			Color:    colors.BaselineBand,
 		}
-		if band.Axis == researchv1.MarkerAxisX {
+		if band.Axis == MarkerAxisX {
 			x0 := mapX(layout.PlotRect, xMapper.at(band.MinValue))
 			x1 := mapX(layout.PlotRect, xMapper.at(band.MaxValue))
 			lo, hi := min(x0, x1), max(x0, x1)
@@ -373,7 +372,7 @@ func ComputeLayout(
 			Color:          col,
 			Dashed:         dashed,
 		}
-		if m.Axis == researchv1.MarkerAxisX {
+		if m.Axis == MarkerAxisX {
 			px := mapX(layout.PlotRect, xMapper.at(m.Value))
 			line.Start = PointF{X: px, Y: layout.PlotRect.Y}
 			line.End = PointF{X: px, Y: layout.PlotRect.Y + layout.PlotRect.H}
@@ -405,7 +404,7 @@ func ComputeLayout(
 		}
 
 		switch s.Kind {
-		case researchv1.SeriesLine:
+		case SeriesLine:
 			ls := LineSeriesLayout{
 				SeriesID: s.ID,
 				Label:    s.Label,
@@ -434,7 +433,7 @@ func ComputeLayout(
 			}
 			layout.Lines = append(layout.Lines, ls)
 
-		case researchv1.SeriesBar:
+		case SeriesBar:
 			slotW := barGroupWidth / float32(max(barSeriesCount, 1))
 			barW := max(slotW*0.82, min(8.0, slotW*0.95))
 			groupStartOffset := -barGroupWidth / 2
@@ -474,7 +473,7 @@ func ComputeLayout(
 				))
 			}
 
-		case researchv1.SeriesScatter:
+		case SeriesScatter:
 			for pi, pt := range s.Points {
 				fx, fy, ok := mapSeriesPoint(pt, xMapper, yMapper)
 				if !ok {
@@ -505,7 +504,7 @@ func ComputeLayout(
 // HitTest finds the closest rendered datum to (x, y) within radius DIPs (or
 // directly inside a bar's bounding box) and formats tooltip lines.
 func (l ChartLayout) HitTest(x, y, radius float32) (HoverHit, bool) {
-	if l.Mode != researchv1.RenderModeNative || len(l.HitTargets) == 0 {
+	if l.Mode != RenderModeNative || len(l.HitTargets) == 0 {
 		return HoverHit{}, false
 	}
 	if radius <= 0 {
@@ -553,11 +552,10 @@ func (l ChartLayout) HitTest(x, y, radius float32) (HoverHit, bool) {
 }
 
 // FromViewsChartSpec adapts a declarative protocol/viewsv1.ChartSpec into a
-// researchv1.ChartSpec so both declarative views and Vibe Research panels share
-// a single native chart engine.
-func FromViewsChartSpec(id string, v viewsv1.ChartSpec) (researchv1.ChartSpec, error) {
+// native ChartSpec.
+func FromViewsChartSpec(id string, v viewsv1.ChartSpec) (ChartSpec, error) {
 	if err := v.Validate(); err != nil {
-		return researchv1.ChartSpec{}, err
+		return ChartSpec{}, err
 	}
 	if strings.TrimSpace(id) == "" {
 		id = "view-chart"
@@ -575,48 +573,46 @@ func FromViewsChartSpec(id string, v viewsv1.ChartSpec) (researchv1.ChartSpec, e
 		yLabel = "Y"
 	}
 
-	series := make([]researchv1.ChartSeries, 0, len(v.Series))
+	series := make([]ChartSeries, 0, len(v.Series))
 	for i, s := range v.Series {
-		pts := make([]researchv1.ChartPoint, 0, len(s.Points))
+		pts := make([]ChartPoint, 0, len(s.Points))
 		for _, pt := range s.Points {
 			y := pt.Y
-			pts = append(pts, researchv1.ChartPoint{
+			pts = append(pts, ChartPoint{
 				X:     pt.X,
 				Y:     &y,
 				Label: pt.Label,
 			})
 		}
-		series = append(series, researchv1.ChartSeries{
+		series = append(series, ChartSeries{
 			ID:     fmt.Sprintf("series-%d", i+1),
 			Label:  s.Name,
-			Kind:   researchv1.SeriesKind(v.Type),
+			Kind:   SeriesKind(v.Type),
 			Unit:   v.YAxis.Unit,
 			RunID:  s.RunID,
 			Points: pts,
 		})
 	}
 
-	spec := researchv1.ChartSpec{
-		Version:       researchv1.Version1,
-		SchemaVersion: researchv1.SchemaVersion,
-		ID:            id,
-		Title:         title,
-		XAxis: researchv1.AxisSpec{
+	spec := ChartSpec{
+		ID:    id,
+		Title: title,
+		XAxis: AxisSpec{
 			Label:      xLabel,
 			Unit:       v.XAxis.Unit,
-			Scale:      researchv1.AxisLinear,
-			FormatHint: researchv1.NumberFormatTabular,
+			Scale:      AxisLinear,
+			FormatHint: NumberFormatTabular,
 		},
-		YAxis: researchv1.AxisSpec{
+		YAxis: AxisSpec{
 			Label:      yLabel,
 			Unit:       v.YAxis.Unit,
-			Scale:      researchv1.AxisLinear,
-			FormatHint: researchv1.NumberFormatTabular,
+			Scale:      AxisLinear,
+			FormatHint: NumberFormatTabular,
 		},
 		Series: series,
 	}
 	if err := spec.Validate(); err != nil {
-		return researchv1.ChartSpec{}, err
+		return ChartSpec{}, err
 	}
 	return spec, nil
 }
@@ -626,19 +622,17 @@ func FromViewsChartSpec(id string, v viewsv1.ChartSpec) (researchv1.ChartSpec, e
 // violin plot) that must render via static PNG/SVG without WebView.
 func NewArtifactFallbackSpec(
 	id, title, subtitle string,
-	fallback researchv1.ArtifactFallback,
-) (researchv1.ChartSpec, error) {
+	fallback ArtifactFallback,
+) (ChartSpec, error) {
 	fbCopy := fallback
-	spec := researchv1.ChartSpec{
-		Version:          researchv1.Version1,
-		SchemaVersion:    researchv1.SchemaVersion,
+	spec := ChartSpec{
 		ID:               id,
 		Title:            title,
 		Subtitle:         subtitle,
 		ArtifactFallback: &fbCopy,
 	}
 	if err := spec.Validate(); err != nil {
-		return researchv1.ChartSpec{}, err
+		return ChartSpec{}, err
 	}
 	return spec, nil
 }
@@ -672,36 +666,36 @@ func FormatTickValue(v float64, unit string) string {
 }
 
 type axisMapper struct {
-	scale  researchv1.AxisScale
+	scale  AxisScale
 	linear mychart.Linear
 	log    mychart.Log
 }
 
-func newAxisMapper(scale researchv1.AxisScale, lo, hi float64) axisMapper {
-	if scale == researchv1.AxisLog && lo > 0 && hi > 0 {
+func newAxisMapper(scale AxisScale, lo, hi float64) axisMapper {
+	if scale == AxisLog && lo > 0 && hi > 0 {
 		lg := mychart.NewLog(lo, hi)
-		return axisMapper{scale: researchv1.AxisLog, log: lg}
+		return axisMapper{scale: AxisLog, log: lg}
 	}
 	lin := mychart.NewLinear(lo, hi)
-	return axisMapper{scale: researchv1.AxisLinear, linear: lin}
+	return axisMapper{scale: AxisLinear, linear: lin}
 }
 
 func (m axisMapper) domain() (float64, float64) {
-	if m.scale == researchv1.AxisLog {
+	if m.scale == AxisLog {
 		return m.log.Lo, m.log.Hi
 	}
 	return m.linear.Lo, m.linear.Hi
 }
 
 func (m axisMapper) at(v float64) float32 {
-	if m.scale == researchv1.AxisLog {
+	if m.scale == AxisLog {
 		return m.log.At(v)
 	}
 	return m.linear.At(v)
 }
 
 func (m axisMapper) ticks(count int) []mychart.Tick {
-	if m.scale == researchv1.AxisLog {
+	if m.scale == AxisLog {
 		ts := m.log.Ticks(count)
 		if len(ts) > 0 {
 			return ts
@@ -711,12 +705,12 @@ func (m axisMapper) ticks(count int) []mychart.Tick {
 }
 
 func resolveDomain(
-	axis researchv1.AxisSpec,
+	axis AxisSpec,
 	values []float64,
 	includeZero bool,
 	padForBars bool,
 ) (float64, float64) {
-	if axis.Scale == researchv1.AxisLog {
+	if axis.Scale == AxisLog {
 		var pos []float64
 		for _, v := range values {
 			if isFinite64(v) && v > 0 {
@@ -786,7 +780,7 @@ func resolveDomain(
 }
 
 func buildAxisLayout(
-	spec researchv1.AxisSpec,
+	spec AxisSpec,
 	mapper axisMapper,
 	tickCount int,
 	plot RectF,
@@ -816,7 +810,7 @@ func buildAxisLayout(
 	}
 	hint := spec.FormatHint
 	if hint == "" {
-		hint = researchv1.NumberFormatTabular
+		hint = NumberFormatTabular
 	}
 	return AxisLayout{
 		Label:      spec.Label,
@@ -829,10 +823,10 @@ func buildAxisLayout(
 	}
 }
 
-func computeBarGroupWidth(series []researchv1.ChartSeries, plotW float32, xMapper axisMapper) float32 {
+func computeBarGroupWidth(series []ChartSeries, plotW float32, xMapper axisMapper) float32 {
 	var xs []float32
 	for _, s := range series {
-		if s.Kind != researchv1.SeriesBar {
+		if s.Kind != SeriesBar {
 			continue
 		}
 		for _, pt := range s.Points {
@@ -865,7 +859,7 @@ func computeBarGroupWidth(series []researchv1.ChartSeries, plotW float32, xMappe
 
 func clampBaselineZero(m axisMapper) float64 {
 	lo, hi := m.domain()
-	if m.scale == researchv1.AxisLog {
+	if m.scale == AxisLog {
 		return lo
 	}
 	if 0 >= lo && 0 <= hi {
@@ -875,9 +869,9 @@ func clampBaselineZero(m axisMapper) float64 {
 }
 
 func makeHitTarget(
-	s researchv1.ChartSeries,
+	s ChartSeries,
 	idx int,
-	pt researchv1.ChartPoint,
+	pt ChartPoint,
 	unit string,
 	screen PointF,
 	bounds *RectF,
@@ -947,7 +941,7 @@ func formatTooltipLines(t HitTarget, xLabel, yLabel string) []string {
 	return lines
 }
 
-func mapSeriesPoint(pt researchv1.ChartPoint, xMapper, yMapper axisMapper) (float32, float32, bool) {
+func mapSeriesPoint(pt ChartPoint, xMapper, yMapper axisMapper) (float32, float32, bool) {
 	if pt.NonFinite || pt.Y == nil {
 		return 0, 0, false
 	}
@@ -975,8 +969,4 @@ func clampF32(v, lo, hi float32) float32 {
 		return hi
 	}
 	return v
-}
-
-func isFinite64(v float64) bool {
-	return !math.IsNaN(v) && !math.IsInf(v, 0)
 }

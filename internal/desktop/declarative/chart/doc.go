@@ -1,5 +1,5 @@
 // Package chart implements NeoWarp's native MyGo vector chart renderer and
-// deterministic chart layout engine for protocol/researchv1.ChartSpec.
+// deterministic chart layout engine for declarative views and Bot OpenUI.
 //
 // It renders line, bar, and scatter plots directly with MyGo vector primitives
 // and derives every color strictly from internal/desktop/theme.DerivedPalette

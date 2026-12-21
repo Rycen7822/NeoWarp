@@ -14,7 +14,6 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/preview"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/projects"
-	"github.com/Rycen7822/NeoWarp/internal/desktop/research"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/review"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/toolbelt"
 	deskws "github.com/Rycen7822/NeoWarp/internal/desktop/workspace"
@@ -46,7 +45,6 @@ const (
 	PaneReview      InspectorPane = "review"
 	PaneDeclarative InspectorPane = "declarative"
 	PaneApprovals   InspectorPane = "approvals"
-	PaneResearch    InspectorPane = "research"
 	PaneChat        InspectorPane = "chat"
 	PaneBotHome     InspectorPane = "bot_home"
 )
@@ -159,24 +157,20 @@ func (sh *Shell) initWorkbench(ctx context.Context) error {
 	wb.reviewState.SetDiffLayout(mapReviewDiffLayout(stCopy.EffectiveReviewDiffLayout()))
 	wb.reviewState.SetAutoCollapseLines(stCopy.EffectiveAutoCollapseDiffLines())
 	adeHost, adeErr := NewADEHost(ADEHostConfig{
-		DataDir:                sh.cfg.DataDir,
-		WorkspaceRoot:          repoRoot,
-		Tokens:                 tokens,
-		ExtensionHostOptions:   sh.cfg.ExtensionHostOptions,
-		PluginDiscoveryRoots:   sh.cfg.PluginDiscoveryRoots,
-		DeclarativeCallbacks:   sh.wrapDeclarativeCallbacks(sh.cfg.DeclarativeCallbacks),
-		PolicyEngine:           sh.cfg.PolicyEngine,
-		ResearchArtifactLimits: sh.cfg.ResearchArtifactLimits,
-		PDFLimits:              sh.cfg.PDFLimits,
-		PDFNativeViewer:        sh.cfg.PDFNativeViewer,
-		PDFSystemLauncher:      sh.cfg.PDFSystemLauncher,
-		DaemonDialer:           sh.cfg.DaemonDialer,
-		DaemonSpawner:          sh.cfg.DaemonSpawner,
-		DaemonClientConfig:     sh.cfg.DaemonClientConfig,
-		BotsKeepDaemonAlive:    stCopy.BotsKeepDaemonAlive,
-		BotsActions:            sh.cfg.BotsActions,
-		ApprovalsPostUI:        sh.uiCtx.Post,
-		OnCopy:                 wb.onCopyText,
+		DataDir:              sh.cfg.DataDir,
+		WorkspaceRoot:        repoRoot,
+		Tokens:               tokens,
+		ExtensionHostOptions: sh.cfg.ExtensionHostOptions,
+		PluginDiscoveryRoots: sh.cfg.PluginDiscoveryRoots,
+		DeclarativeCallbacks: sh.wrapDeclarativeCallbacks(sh.cfg.DeclarativeCallbacks),
+		PolicyEngine:         sh.cfg.PolicyEngine,
+		DaemonDialer:         sh.cfg.DaemonDialer,
+		DaemonSpawner:        sh.cfg.DaemonSpawner,
+		DaemonClientConfig:   sh.cfg.DaemonClientConfig,
+		BotsKeepDaemonAlive:  stCopy.BotsKeepDaemonAlive,
+		BotsActions:          sh.cfg.BotsActions,
+		ApprovalsPostUI:      sh.uiCtx.Post,
+		OnCopy:               wb.onCopyText,
 	})
 	if adeErr != nil {
 		return adeErr
@@ -471,24 +465,13 @@ func (sh *Shell) DeactivateAllOptional(ctx context.Context) error {
 	sh.wb.projectsLoaded.Store(false)
 	err := sh.wb.ade.DeactivateAllOptional(ctx)
 	switch sh.inspector.Peek() {
-	case PaneDeclarative, PaneApprovals, PaneResearch, PaneChat, PaneBotHome:
+	case PaneDeclarative, PaneApprovals, PaneChat, PaneBotHome:
 		sh.inspector.Set(PaneEditor)
 	}
 	sh.bumpBots()
 	sh.bumpTabs()
 	sh.bumpChrome()
 	return err
-}
-
-// OpenResearchWorkbench lazily opens the Vibe Research Workbench and selects
-// the right-hand Research inspector pane.
-func (sh *Shell) OpenResearchWorkbench() *research.WorkbenchState {
-	if sh.wb == nil || sh.wb.ade == nil {
-		return nil
-	}
-	rwb := sh.wb.ade.OpenResearchWorkbench()
-	sh.openInspectorPane(PaneResearch)
-	return rwb
 }
 
 func (sh *Shell) OpenDeclarativePane() *declarative.DeclarativeHost {
@@ -1069,18 +1052,6 @@ func (sh *Shell) renderApprovalsPane(tokens kit.Tokens) {
 	}
 	sh.wb.ade.RenderApprovalsPanelWithClose(tokens, "operator", func() {
 		sh.SetMode(ModeTerminal)
-	})
-}
-
-func (sh *Shell) renderResearchPane() {
-	if sh.wb == nil || sh.wb.ade == nil {
-		return
-	}
-	rwb := sh.wb.ade.OpenResearchWorkbench()
-	research.Panel(research.PanelProps{
-		State:   rwb,
-		Label:   "Vibe Research Workbench",
-		OnClose: func() { sh.SetMode(ModeTerminal) },
 	})
 }
 

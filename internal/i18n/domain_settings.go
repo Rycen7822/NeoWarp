@@ -133,12 +133,10 @@ const (
 	KeySettingsNormal                                   Key = "settings.normal"
 	KeySettingsOff                                      Key = "settings.off"
 	KeySettingsOnDemandAdeModules                       Key = "settings.on_demand_ade_modules"
-	KeySettingsOpen10kRowComparisonTable                Key = "settings.open_10k_row_comparison_table"
 	KeySettingsOpenApprovals                            Key = "settings.open_approvals"
 	KeySettingsOpenFilesSidebarItemsWith                Key = "settings.open_files_sidebar_items_with"
 	KeySettingsOpenL2L3GovernanceWorktree               Key = "settings.open_l2_l3_governance_worktree"
 	KeySettingsOpenNewWindowsWithCustom                 Key = "settings.open_new_windows_with_custom"
-	KeySettingsOpenResearch                             Key = "settings.open_research"
 	KeySettingsOpenSettingsFile                         Key = "settings.open_settings_file"
 	KeySettingsOpenTheContextMenu                       Key = "settings.open_the_context_menu"
 	KeySettingsOptionAltKeyIsMeta                       Key = "settings.option_alt_key_is_meta"
@@ -216,7 +214,6 @@ const (
 	KeySettingsUndoHistoryDepth                         Key = "settings.undo_history_depth"
 	KeySettingsUnified                                  Key = "settings.unified"
 	KeySettingsVersion                                  Key = "settings.version"
-	KeySettingsVibeResearchWorkbench                    Key = "settings.vibe_research_workbench"
 	KeySettingsViewAllAvailableSystemFonts              Key = "settings.view_all_available_system_fonts"
 	KeySettingsViewportPaddingAroundEachTerminal        Key = "settings.viewport_padding_around_each_terminal"
 	KeySettingsVisuallyDimUnfocusedSplitPanes           Key = "settings.visually_dim_unfocused_split_panes"
@@ -438,12 +435,10 @@ func init() {
 		KeySettingsNormal:                         {en: "Normal", zh: "常规"},
 		KeySettingsOff:                            {en: "Off", zh: "隐藏"},
 		KeySettingsOnDemandAdeModules:             {en: "On-Demand ADE Modules", zh: "按需 ADE 模块"},
-		KeySettingsOpen10kRowComparisonTable:      {en: "Open 10k-row comparison table, native charts & provenance.", zh: "打开万行实验对比表、原生图表与溯源面板。"},
 		KeySettingsOpenApprovals:                  {en: "Open Approvals", zh: "打开审批"},
 		KeySettingsOpenFilesSidebarItemsWith:      {en: "Open Files sidebar items with system default app", zh: "使用系统默认程序打开侧边栏文件"},
 		KeySettingsOpenL2L3GovernanceWorktree:     {en: "Open L2/L3 governance & worktree approval queue.", zh: "打开 L2/L3 治理与工作树变更审批队列。"},
 		KeySettingsOpenNewWindowsWithCustom:       {en: "Open new windows with custom size", zh: "使用自定义尺寸打开新窗口"},
-		KeySettingsOpenResearch:                   {en: "Open Research", zh: "打开实验台"},
 		KeySettingsOpenSettingsFile:               {en: "Open settings file", zh: "打开配置文件"},
 		KeySettingsOpenTheContextMenu:             {en: "Open the context menu", zh: "打开右键菜单"},
 		KeySettingsOptionAltKeyIsMeta:             {en: "Option / Alt key is Meta", zh: "将 Option / Alt 键作为 Meta"},
@@ -542,7 +537,6 @@ func init() {
 		KeySettingsUndoHistoryDepth:                  {en: "Undo history depth", zh: "可恢复标签数量上限"},
 		KeySettingsUnified:                           {en: "Unified", zh: "统一视图"},
 		KeySettingsVersion:                           {en: "Version ", zh: "版本 "},
-		KeySettingsVibeResearchWorkbench:             {en: "Vibe Research Workbench", zh: "科研实验台"},
 		KeySettingsViewAllAvailableSystemFonts:       {en: "View all available system fonts", zh: "显示所有系统字体"},
 		KeySettingsViewportPaddingAroundEachTerminal: {en: "Viewport padding around each terminal grid.", zh: "终端画面四周的内边距（DIPs）。"},
 		KeySettingsVisuallyDimUnfocusedSplitPanes:    {en: "Visually dim unfocused split panes.", zh: "在多窗格分屏时视觉暗化非活动窗格。"},

@@ -232,7 +232,6 @@ type Host interface {
 	ADEDiagnostics() ADEDiagnosticsSummary
 	DeactivateAllOptional()
 	OpenApprovalsPane()
-	OpenResearchWorkbench()
 
 	ToggleSecretRedaction()
 	AddCustomSecretPattern(name, pattern string) error

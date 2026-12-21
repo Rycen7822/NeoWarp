@@ -2,7 +2,7 @@
 
 ## Context
 
-`neowarpd` coordinates long-running agent and research tasks backed by a single-writer SQLite database (`automation.db`), exclusive GPU/resource leases, approval policies, and pre-persistence secret redaction.
+`neowarpd` coordinates long-running agent and automation tasks backed by a single-writer SQLite database (`automation.db`), exclusive GPU/resource leases, approval policies, and pre-persistence secret redaction.
 
 ## Decisions
 

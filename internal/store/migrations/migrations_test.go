@@ -68,9 +68,6 @@ func TestMigrationsCreateAllCoreAndChatTablesIdempotently(t *testing.T) {
 		"sessions",
 		"approvals",
 		"artifacts",
-		"research_specs",
-		"research_runs",
-		"metrics",
 		"chat_sessions",
 		"chat_command_receipts",
 		"chat_state",
@@ -225,63 +222,14 @@ func TestOperationsUniquenessEventsDedupAndForeignKeys(t *testing.T) {
 	}
 
 	if _, err := db.Exec(
-		`INSERT INTO research_specs (
-			spec_id, goal_id, question_id, question_text, hypothesis_id, hypothesis_statement,
-			controlled_variable, falsification_criteria, stop_rule, snapshot_mode, snapshot_ref,
-			env_fingerprint_json, created_at
-		) VALUES ('sp-bad', 'g-1', 'q1', 'Q?', 'h1', 'H', 'lr', 'acc<0.9', '3 runs', 'dirty_patch', 'diff', '{}', ?)`,
-		now,
-	); err == nil {
-		t.Fatal("expected CHECK constraint rejecting snapshot_mode='dirty_patch'")
-	}
-
-	if _, err := db.Exec(
-		`INSERT INTO research_specs (
-			spec_id, goal_id, question_id, question_text, hypothesis_id, hypothesis_statement,
-			controlled_variable, falsification_criteria, stop_rule, snapshot_mode, snapshot_ref,
-			env_fingerprint_json, created_at
-		) VALUES ('sp-1', 'g-1', 'q1', 'Q?', 'h1', 'H', 'lr', 'acc<0.9', '3 runs', 'exp_ref', 'refs/neowarp/exp/run-1', '{}', ?)`,
-		now,
-	); err != nil {
-		t.Fatalf("insert valid research_spec: %v", err)
-	}
-	if _, err := db.Exec(
-		`INSERT INTO research_runs (
-			run_id, spec_id, task_id, status, snapshot_ref, env_fingerprint_json, started_at
-		) VALUES ('run-1', 'sp-1', 't-1', 'succeeded', 'refs/neowarp/exp/run-1', '{}', ?)`,
-		now,
-	); err != nil {
-		t.Fatalf("insert research_run: %v", err)
-	}
-	if _, err := db.Exec(
 		`INSERT INTO artifacts (
-			artifact_id, goal_id, task_id, run_id, kind, rel_path, size_bytes, sha256, created_at
-		) VALUES ('art-1', 'g-1', 't-1', 'run-1', 'summary_json', 'runs/run-1/summary.json', 128, 'deadbeef', ?)`,
+			artifact_id, goal_id, task_id, kind, rel_path, size_bytes, sha256, created_at
+		) VALUES ('art-1', 'g-1', 't-1', 'summary_json', 'runs/run-1/summary.json', 128, 'deadbeef', ?)`,
 		now,
 	); err != nil {
 		t.Fatalf("insert artifact: %v", err)
 	}
-	if _, err := db.Exec(
-		`UPDATE research_runs
-		 SET conclusion_id = 'conc-1',
-		     conclusion_artifact_id = 'art-1',
-		     experimental_observation = 'val_loss dropped from 0.45 to 0.38',
-		     model_interpretation = 'lower lr reduced late-epoch oscillation'
-		 WHERE run_id = 'run-1'`,
-	); err != nil {
-		t.Fatalf("update research_run conclusion: %v", err)
-	}
-	if _, err := db.Exec(
-		`INSERT INTO metrics (run_id, artifact_id, name, step, value, is_nan, source, recorded_at)
-		 VALUES ('run-1', 'art-1', 'val_loss', 100, 0.38, 0, 'metrics_jsonl', ?)`,
-		now,
-	); err != nil {
-		t.Fatalf("insert metric: %v", err)
-	}
 
-	if _, err := db.Exec(`DELETE FROM artifacts WHERE artifact_id = 'art-1'`); err == nil {
-		t.Fatal("expected FK RESTRICT preventing deletion of conclusion-referenced artifact")
-	}
 	if _, err := db.Exec(`DELETE FROM operations WHERE operation_id = 'op-1'`); err == nil {
 		t.Fatal("expected FK RESTRICT preventing deletion of task-referenced operation")
 	}
@@ -289,7 +237,7 @@ func TestOperationsUniquenessEventsDedupAndForeignKeys(t *testing.T) {
 	if _, err := db.Exec(`DELETE FROM goals WHERE goal_id = 'g-1'`); err != nil {
 		t.Fatalf("delete goal cascade: %v", err)
 	}
-	for _, tbl := range []string{"tasks", "leases", "events", "research_specs", "research_runs", "artifacts", "metrics"} {
+	for _, tbl := range []string{"tasks", "leases", "events", "artifacts"} {
 		var count int
 		if err := db.QueryRow("SELECT COUNT(*) FROM " + tbl).Scan(&count); err != nil {
 			t.Fatalf("count %s: %v", tbl, err)
@@ -297,6 +245,125 @@ func TestOperationsUniquenessEventsDedupAndForeignKeys(t *testing.T) {
 		if count != 0 {
 			t.Errorf("expected table %s to be empty after goal cascade delete, got %d rows", tbl, count)
 		}
+	}
+}
+
+func TestMigration0007UpgradeFromV6DropsResearchTablesCleanly(t *testing.T) {
+	db := openTestSQLite(t)
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatalf("All(): %v", err)
+	}
+	if _, err := db.Exec(`
+		CREATE TABLE schema_migrations (
+			version INTEGER PRIMARY KEY,
+			name TEXT NOT NULL UNIQUE,
+			checksum TEXT NOT NULL,
+			applied_at TEXT NOT NULL
+		);`); err != nil {
+		t.Fatalf("create schema_migrations: %v", err)
+	}
+	const now = "2026-12-21T08:00:00Z"
+	for _, m := range all {
+		if m.Version > 6 {
+			continue
+		}
+		if _, err := db.Exec(m.SQL); err != nil {
+			t.Fatalf("apply v%d (%s): %v", m.Version, m.Name, err)
+		}
+		if _, err := db.Exec(
+			`INSERT INTO schema_migrations (version, name, checksum, applied_at) VALUES (?, ?, ?, ?)`,
+			m.Version, m.Name, m.Checksum, now,
+		); err != nil {
+			t.Fatalf("record v%d: %v", m.Version, err)
+		}
+	}
+
+	if _, err := db.Exec(
+		`INSERT INTO goals (goal_id, workspace_id, title, state, created_at, updated_at)
+		 VALUES ('g-up', 'ws-1', 'Upgrade goal', 'active', ?, ?)`, now, now,
+	); err != nil {
+		t.Fatalf("seed goal: %v", err)
+	}
+	if _, err := db.Exec(
+		`INSERT INTO tasks (task_id, goal_id, kind, state, created_at, updated_at)
+		 VALUES ('t-up', 'g-up', 'code', 'queued', ?, ?)`, now, now,
+	); err != nil {
+		t.Fatalf("seed task: %v", err)
+	}
+	if _, err := db.Exec(
+		`INSERT INTO research_specs (
+			spec_id, goal_id, question_id, question_text, hypothesis_id, hypothesis_statement,
+			controlled_variable, falsification_criteria, stop_rule, snapshot_mode, snapshot_ref,
+			env_fingerprint_json, created_at
+		) VALUES ('sp-up', 'g-up', 'q1', 'Q?', 'h1', 'H', 'lr', 'acc<0.9', '3 runs', 'exp_ref', 'refs/exp/1', '{}', ?)`,
+		now,
+	); err != nil {
+		t.Fatalf("seed research_spec: %v", err)
+	}
+	if _, err := db.Exec(
+		`INSERT INTO research_runs (
+			run_id, spec_id, task_id, status, snapshot_ref, env_fingerprint_json, started_at
+		) VALUES ('run-up', 'sp-up', 't-up', 'succeeded', 'refs/exp/1', '{}', ?)`,
+		now,
+	); err != nil {
+		t.Fatalf("seed research_run: %v", err)
+	}
+	if _, err := db.Exec(
+		`INSERT INTO artifacts (
+			artifact_id, goal_id, task_id, run_id, kind, rel_path, size_bytes, sha256, created_at
+		) VALUES ('art-up', 'g-up', 't-up', 'run-up', 'summary_json', 'runs/1/summary.json', 64, 'abc', ?)`,
+		now,
+	); err != nil {
+		t.Fatalf("seed artifact: %v", err)
+	}
+	if _, err := db.Exec(
+		`UPDATE research_runs SET conclusion_id = 'c1', conclusion_artifact_id = 'art-up' WHERE run_id = 'run-up'`,
+	); err != nil {
+		t.Fatalf("seed conclusion FK: %v", err)
+	}
+	if _, err := db.Exec(
+		`INSERT INTO metrics (run_id, artifact_id, name, step, value, is_nan, source, recorded_at)
+		 VALUES ('run-up', 'art-up', 'loss', 1, 0.5, 0, 'metrics_jsonl', ?)`,
+		now,
+	); err != nil {
+		t.Fatalf("seed metric: %v", err)
+	}
+
+	ver, err := migrations.Apply(db)
+	if err != nil {
+		t.Fatalf("migrations.Apply upgrade v6->v7: %v", err)
+	}
+	if ver != migrations.LatestVersion {
+		t.Fatalf("upgraded version = %d, want %d", ver, migrations.LatestVersion)
+	}
+	for _, dropped := range []string{"research_specs", "research_runs", "metrics"} {
+		var name string
+		err := db.QueryRow(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?`, dropped).Scan(&name)
+		if err == nil {
+			t.Fatalf("expected table %q dropped after migration 0007", dropped)
+		}
+	}
+	var artCount int
+	var runIDNull int
+	if err := db.QueryRow(
+		`SELECT COUNT(*), SUM(CASE WHEN run_id IS NULL THEN 1 ELSE 0 END) FROM artifacts WHERE artifact_id = 'art-up'`,
+	).Scan(&artCount, &runIDNull); err != nil {
+		t.Fatalf("query preserved artifact: %v", err)
+	}
+	if artCount != 1 || runIDNull != 1 {
+		t.Fatalf("preserved artifact count=%d runIDNull=%d, want 1/1", artCount, runIDNull)
+	}
+	fkRows, err := db.Query(`PRAGMA foreign_key_check;`)
+	if err != nil {
+		t.Fatalf("PRAGMA foreign_key_check: %v", err)
+	}
+	defer fkRows.Close()
+	if fkRows.Next() {
+		t.Fatal("expected zero foreign_key_check violations after v6->v7 upgrade")
+	}
+	if _, err := db.Exec(`DELETE FROM artifacts WHERE artifact_id = 'art-up'`); err != nil {
+		t.Fatalf("delete preserved artifact after migration 0007: %v", err)
 	}
 }
 

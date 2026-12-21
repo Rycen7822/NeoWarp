@@ -21,9 +21,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/desktop/declarative"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
-	"github.com/Rycen7822/NeoWarp/internal/desktop/pdf"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/preview"
-	"github.com/Rycen7822/NeoWarp/internal/desktop/research"
 	settingsui "github.com/Rycen7822/NeoWarp/internal/desktop/settings"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/workspace"
@@ -120,18 +118,14 @@ type ShellConfig struct {
 	DiffNew string
 
 	// Optional on-demand ADE module configuration (zero startup overhead in basic mode).
-	ExtensionHostOptions   extensions.HostOptions
-	PluginDiscoveryRoots   []extensions.DiscoveryRoot
-	DeclarativeCallbacks   declarative.HostCallbacks
-	PolicyEngine           *policy.Engine
-	ResearchArtifactLimits research.ArtifactLimits
-	PDFLimits              pdf.Limits
-	PDFNativeViewer        pdf.NativeViewerHook
-	PDFSystemLauncher      pdf.SystemLauncherHook
-	DaemonDialer           DaemonDialFunc
-	DaemonSpawner          DaemonSpawnFunc
-	DaemonClientConfig     ipc.ClientConfig
-	BotsActions            botsui.BotActions
+	ExtensionHostOptions extensions.HostOptions
+	PluginDiscoveryRoots []extensions.DiscoveryRoot
+	DeclarativeCallbacks declarative.HostCallbacks
+	PolicyEngine         *policy.Engine
+	DaemonDialer         DaemonDialFunc
+	DaemonSpawner        DaemonSpawnFunc
+	DaemonClientConfig   ipc.ClientConfig
+	BotsActions          botsui.BotActions
 }
 
 // Shell owns the reactive UI state, multi-tab terminal workspace, design-system
@@ -2544,11 +2538,6 @@ func (sh *Shell) renderInspectorPane(tokens kit.Tokens) {
 						sh.renderApprovalsPane(tokens)
 						return struct{}{}
 					}
-				case PaneResearch:
-					if sh.wb != nil {
-						sh.renderResearchPane()
-						return struct{}{}
-					}
 				case PaneChat:
 					if sh.wb != nil {
 						sh.renderSplitChatPane(tokens)
@@ -2781,12 +2770,6 @@ func (sh *Shell) commandItems() []kit.CommandItem {
 			Keywords: "ade approvals policy l2 l3 审批",
 		},
 		{
-			ID:       "ade.research",
-			Title:    sh.T(i18n.KeyShellAdeVibeResearchWorkbench),
-			Subtitle: sh.tr.T(i18n.KeyPaletteCategoryView),
-			Keywords: "ade research experiments chart kpi 科研 实验",
-		},
-		{
 			ID:       "ade.deactivate_optional",
 			Title:    sh.T(i18n.KeyShellAdeDeactivateOptionalModules),
 			Subtitle: sh.tr.T(i18n.KeyPaletteCategorySettings),
@@ -2926,9 +2909,6 @@ func (sh *Shell) executeCommand(item kit.CommandItem) {
 	case "ade.approvals":
 		sh.settingsState.Active.Set(false)
 		sh.OpenApprovalsPane()
-	case "ade.research":
-		sh.settingsState.Active.Set(false)
-		sh.OpenResearchWorkbench()
 	case "ade.deactivate_optional":
 		_ = sh.DeactivateAllOptional(ctx)
 		sh.postUI(sh.focusActiveTerminal)

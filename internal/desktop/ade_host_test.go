@@ -1,11 +1,7 @@
 package desktop
 
 import (
-	"bytes"
-	"compress/zlib"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -29,13 +25,10 @@ import (
 	chatui "github.com/Rycen7822/NeoWarp/internal/desktop/chat"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/declarative"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
-	"github.com/Rycen7822/NeoWarp/internal/desktop/pdf"
-	"github.com/Rycen7822/NeoWarp/internal/desktop/research"
 	"github.com/Rycen7822/NeoWarp/internal/extensions"
 	"github.com/Rycen7822/NeoWarp/internal/ipc"
 	"github.com/Rycen7822/NeoWarp/internal/procutil"
 	"github.com/Rycen7822/NeoWarp/internal/scheduler/policy"
-	"github.com/Rycen7822/NeoWarp/protocol/researchv1"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 	"github.com/Rycen7822/NeoWarp/protocol/viewsv1"
 	"github.com/egoist/mygo/ui"
@@ -101,52 +94,6 @@ func writeADETestPlugin(t *testing.T, dir, pluginID string) {
 	if err := os.WriteFile(filepath.Join(dir, "plugin.mjs"), []byte(adeTestPluginJS), 0o644); err != nil {
 		t.Fatalf("write plugin.mjs: %v", err)
 	}
-}
-
-func buildTestPDF(title, author string, pageTexts []string) ([]byte, string) {
-	var buf bytes.Buffer
-	buf.WriteString("%PDF-1.7\n")
-	buf.WriteString("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
-
-	kids := make([]string, len(pageTexts))
-	for i := range pageTexts {
-		kids[i] = fmt.Sprintf("%d 0 R", 3+i*2)
-	}
-	buf.WriteString(fmt.Sprintf(
-		"2 0 obj\n<< /Type /Pages /Kids [%s] /Count %d >>\nendobj\n",
-		strings.Join(kids, " "), len(pageTexts),
-	))
-
-	objNum := 3
-	for _, txt := range pageTexts {
-		contentObj := objNum + 1
-		buf.WriteString(fmt.Sprintf(
-			"%d 0 obj\n<< /Type /Page /Parent 2 0 R /Contents %d 0 R >>\nendobj\n",
-			objNum, contentObj,
-		))
-		rawStream := []byte(fmt.Sprintf("BT /F1 12 Tf (%s) Tj ET", txt))
-		var zbuf bytes.Buffer
-		zw := zlib.NewWriter(&zbuf)
-		_, _ = zw.Write(rawStream)
-		_ = zw.Close()
-		comp := zbuf.Bytes()
-		buf.WriteString(fmt.Sprintf(
-			"%d 0 obj\n<< /Length %d /Filter /FlateDecode >>\nstream\n",
-			contentObj, len(comp),
-		))
-		buf.Write(comp)
-		buf.WriteString("\nendstream\nendobj\n")
-		objNum += 2
-	}
-
-	buf.WriteString(fmt.Sprintf(
-		"%d 0 obj\n<< /Title (%s) /Author (%s) /Creator (NeoWarpADETest) >>\nendobj\n",
-		objNum, title, author,
-	))
-	buf.WriteString("%%EOF\n")
-	raw := buf.Bytes()
-	sum := sha256.Sum256(raw)
-	return raw, hex.EncodeToString(sum[:])
 }
 
 func TestNoHardcodedRGBOrWebViewInADEHost(t *testing.T) {
@@ -238,14 +185,8 @@ func TestBasicTerminalStartupZeroOverhead(t *testing.T) {
 			diag.ActiveRuntimeRefs, diag.ActiveTimers)
 	}
 	if diag.SQLiteConnections != 0 || diag.PythonKernels != 0 ||
-		diag.BrowserWorkers != 0 || diag.ResearchGoroutines != 0 {
+		diag.BrowserWorkers != 0 {
 		t.Fatalf("expected zero heavy subsystems in basic mode, got %+v", diag)
-	}
-	if diag.ResearchActive || ade.ResearchWorkbench() != nil {
-		t.Fatal("ResearchWorkbench must remain nil/inactive in basic terminal mode")
-	}
-	if diag.PDFActive || ade.PDFService() != nil {
-		t.Fatal("PDFService must remain nil/inactive in basic terminal mode")
 	}
 	if diag.DaemonConnected || ade.DaemonClient() != nil {
 		t.Fatal("Daemon IPC client must remain nil/disconnected in basic terminal mode")
@@ -270,24 +211,6 @@ func TestADEHostLiveOnDemandActivationAndTeardown(t *testing.T) {
 	const pluginID = "thirdparty.ade.live"
 	writeADETestPlugin(t, pluginDir, pluginID)
 
-	pdfBytes, pdfDigest := buildTestPDF(
-		"NeoWarp ADE Evaluation",
-		"NeoWarp Team",
-		[]string{"Page One Introduction", "Page Two Native Vector Charts", "Page Three Teardown"},
-	)
-	pdfRel := filepath.Join("docs", "report.pdf")
-	pdfAbs := filepath.Join(wsDir, pdfRel)
-	if err := os.MkdirAll(filepath.Dir(pdfAbs), 0o755); err != nil {
-		t.Fatalf("mkdir docs: %v", err)
-	}
-	if err := os.WriteFile(pdfAbs, pdfBytes, 0o600); err != nil {
-		t.Fatalf("write pdf: %v", err)
-	}
-
-	var pdfViewerCalled bool
-	var pdfViewerTitle string
-	var pdfLaunchedSpec pdf.SystemOpenSpec
-
 	rtMgr, err := extensions.NewRuntimeManager(extensions.RuntimeManagerOptions{
 		AllowSystemNode: true,
 		SystemNodePath:  nodeBin,
@@ -303,22 +226,6 @@ func TestADEHostLiveOnDemandActivationAndTeardown(t *testing.T) {
 		InitialMode: ModeSplit,
 		ExtensionHostOptions: extensions.HostOptions{
 			Runtime: rtMgr,
-		},
-		PDFNativeViewer: func(
-			_ context.Context,
-			insp *pdf.Inspection,
-			excerpt researchv1.PDFExcerptResult,
-		) error {
-			pdfViewerCalled = true
-			pdfViewerTitle = insp.Metadata.Title
-			if excerpt.TotalPages != 3 {
-				t.Errorf("PDF viewer TotalPages = %d, want 3", excerpt.TotalPages)
-			}
-			return nil
-		},
-		PDFSystemLauncher: func(_ context.Context, spec pdf.SystemOpenSpec) error {
-			pdfLaunchedSpec = spec
-			return nil
 		},
 	})
 	if err != nil {
@@ -473,93 +380,6 @@ func TestADEHostLiveOnDemandActivationAndTeardown(t *testing.T) {
 		t.Fatalf("ApprovalsPanel ActiveGrants = %d, want 1", got)
 	}
 
-	rwb := sh.OpenResearchWorkbench()
-	if rwb == nil || !rwb.Active() {
-		t.Fatal("expected ResearchWorkbench active after OpenResearchWorkbench")
-	}
-	if err := rwb.Table.SetColumns([]researchv1.ComparisonColumn{
-		{Key: "loss", Label: "Loss", Kind: researchv1.ColumnMetric, Unit: "nats"},
-		{Key: "acc", Label: "Accuracy", Kind: researchv1.ColumnMetric, Unit: "%"},
-	}); err != nil {
-		t.Fatalf("Research Table.SetColumns: %v", err)
-	}
-	const totalRows = 10000
-	rows := make([]researchv1.ComparisonRow, totalRows)
-	for i := range totalRows {
-		rows[i] = researchv1.ComparisonRow{
-			RowIndex:   i,
-			RunID:      fmt.Sprintf("run-%05d", i),
-			Label:      fmt.Sprintf("exp-%05d", i),
-			Status:     researchv1.RunStatusSucceeded,
-			IsBaseline: i == 0,
-			Cells: map[string]researchv1.MetricCell{
-				"loss": researchv1.NewMetricCell(1.5-float64(i)*0.0001, "nats", nil, true),
-				"acc":  researchv1.NewMetricCell(80.0+float64(i)*0.001, "%", nil, true),
-			},
-		}
-	}
-	rwb.Table.SetRows(rows)
-	rwb.SetSection(research.SectionExperiments)
-	tt.Frame()
-	if got := rwb.Table.TotalRows(); got != totalRows {
-		t.Fatalf("Research Table.TotalRows() = %d, want %d", got, totalRows)
-	}
-	vis := rwb.Table.VisibleRows()
-	if len(vis) == 0 || len(vis) >= 100 {
-		t.Fatalf("expected O(visible_rows) viewport materialization (<100), got %d", len(vis))
-	}
-	if d := sh.ADEDiagnostics(); !d.ResearchActive {
-		t.Fatalf("expected ResearchActive=true, got %+v", d)
-	}
-
-	if ade.PDFService() != nil {
-		t.Fatal("PDFService must remain nil before first PDF inspection")
-	}
-	excerpt, err := ade.ExtractPDFExcerpt(ctx, researchv1.PDFReadRequest{
-		Version:       researchv1.Version1,
-		SchemaVersion: researchv1.SchemaVersion,
-		Mode:          researchv1.PDFModeOnDemandNative,
-		Path:          pdfRel,
-		SHA256:        pdfDigest,
-		PageStart:     2,
-		PageEnd:       3,
-	})
-	if err != nil {
-		t.Fatalf("ExtractPDFExcerpt: %v", err)
-	}
-	if !pdfViewerCalled || pdfViewerTitle != "NeoWarp ADE Evaluation" {
-		t.Fatalf("PDF native viewer hook not invoked cleanly: called=%v title=%q", pdfViewerCalled, pdfViewerTitle)
-	}
-	if !strings.Contains(excerpt.Text, "Page Two Native Vector Charts") {
-		t.Fatalf("unexpected PDF excerpt text: %q", excerpt.Text)
-	}
-	if err := ade.OpenPDFInSystemReader(ctx, researchv1.PDFReadRequest{
-		Version:                   researchv1.Version1,
-		SchemaVersion:             researchv1.SchemaVersion,
-		Mode:                      researchv1.PDFModeSystemReaderLaunch,
-		Path:                      pdfRel,
-		SHA256:                    pdfDigest,
-		RequireExplicitUserAction: false,
-	}); !errors.Is(err, researchv1.ErrInvalidAdapterSpec) && !errors.Is(err, pdf.ErrExplicitActionRequired) {
-		t.Fatalf("expected explicit-action error when RequireExplicitUserAction=false, got %v", err)
-	}
-	if err := ade.OpenPDFInSystemReader(ctx, researchv1.PDFReadRequest{
-		Version:                   researchv1.Version1,
-		SchemaVersion:             researchv1.SchemaVersion,
-		Mode:                      researchv1.PDFModeSystemReaderLaunch,
-		Path:                      pdfRel,
-		SHA256:                    pdfDigest,
-		RequireExplicitUserAction: true,
-	}); err != nil {
-		t.Fatalf("OpenPDFInSystemReader: %v", err)
-	}
-	if pdfLaunchedSpec.Target == "" {
-		t.Fatal("expected PDFSystemLauncher to receive validated target path")
-	}
-	if d := sh.ADEDiagnostics(); !d.PDFActive || d.PDFActiveDocuments != 1 {
-		t.Fatalf("expected PDFActive=true PDFActiveDocuments=1, got %+v", d)
-	}
-
 	if _, err := ade.RegisterPluginDir(pluginDir, extensions.OriginThirdParty); err != nil {
 		t.Fatalf("RegisterPluginDir: %v", err)
 	}
@@ -645,12 +465,6 @@ func TestADEHostLiveOnDemandActivationAndTeardown(t *testing.T) {
 	if after.OptionalProcesses != 0 || after.LiveNodeProcesses != 0 ||
 		after.ActiveRuntimeRefs != 0 || after.ActiveTimers != 0 {
 		t.Fatalf("expected zero procs/refs/timers after teardown, got %+v", after)
-	}
-	if after.ResearchActive || ade.ResearchWorkbench() != nil {
-		t.Fatalf("expected ResearchActive=false after teardown, got %+v", after)
-	}
-	if after.PDFActive || ade.PDFService() != nil || after.PDFActiveDocuments != 0 {
-		t.Fatalf("expected PDFService closed after teardown, got %+v", after)
 	}
 	if after.DaemonConnected || ade.DaemonClient() != nil {
 		t.Fatalf("expected DaemonConnected=false after teardown, got %+v", after)
@@ -970,11 +784,11 @@ func TestADEHostConcurrentDeactivateDuringInFlightConnectAndActivate(t *testing.
 	if _, err := sh.ADE().ConnectDaemon(ctx, &ep); err != nil {
 		t.Fatalf("ConnectDaemon: %v", err)
 	}
-	sh.OpenResearchWorkbench()
+	sh.OpenApprovalsPane()
 	tt := ui.NewTester(sh.View, 1280, 720)
 	tt.Frame()
-	if sh.Inspector() != PaneResearch || !sh.ADEDiagnostics().ResearchActive {
-		t.Fatalf("expected PaneResearch active, inspector=%q diag=%+v", sh.Inspector(), sh.ADEDiagnostics())
+	if sh.Inspector() != PaneApprovals || !sh.ADEDiagnostics().ApprovalsActive {
+		t.Fatalf("expected PaneApprovals active, inspector=%q diag=%+v", sh.Inspector(), sh.ADEDiagnostics())
 	}
 
 	if err := sh.DeactivateAllOptional(ctx); !errors.Is(err, closeBoom) {
@@ -984,8 +798,8 @@ func TestADEHostConcurrentDeactivateDuringInFlightConnectAndActivate(t *testing.
 		t.Fatalf("expected inspector reset to PaneEditor even on partial error, got %q", sh.Inspector())
 	}
 	tt.Frame()
-	if d := sh.ADEDiagnostics(); d.ResearchActive || sh.ADE().ResearchWorkbench() != nil || !d.BasicModeClean {
-		t.Fatalf("next frame re-opened ResearchWorkbench after partial teardown error: %+v", d)
+	if d := sh.ADEDiagnostics(); d.ApprovalsActive || !d.BasicModeClean {
+		t.Fatalf("next frame re-opened Approvals after partial teardown error: %+v", d)
 	}
 	assertReactiveClean(t, tt)
 }

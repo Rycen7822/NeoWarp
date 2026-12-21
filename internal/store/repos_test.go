@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -553,69 +552,10 @@ func TestAll13TablesFullCRUDLifecycle(t *testing.T) {
 		t.Fatalf("GetApproval: %+v err=%v", appr, err)
 	}
 
-	envFP := domain.EnvFingerprint{
-		InterpreterPath:    "/opt/venv/bin/python",
-		PackagesFreezeHash: "sha256:pkgfreeze",
-		CUDAVersion:        "12.4",
-	}
-	badSpec := store.ResearchSpecRecord{
-		SpecID:                "sp-dirty",
-		GoalID:                "g-full",
-		QuestionID:            "q-1",
-		QuestionText:          "Does lower LR improve val_loss?",
-		HypothesisID:          "h-1",
-		HypothesisStatement:   "LR 1e-4 reduces val_loss below 0.40",
-		ControlledVariable:    "learning_rate",
-		FalsificationCriteria: "val_loss >= 0.40",
-		StopRule:              "max 3 runs",
-		SnapshotMode:          domain.SnapshotDirtyPatch,
-		SnapshotRef:           "dirty.diff",
-		Env:                   envFP,
-	}
-	if err := st.CreateResearchSpec(ctx, badSpec); !errors.Is(err, domain.ErrDirtyPatchRejected) {
-		t.Fatalf("dirty_patch spec err = %v, want domain.ErrDirtyPatchRejected", err)
-	}
-
-	goodSpec := badSpec
-	goodSpec.SpecID = "sp-1"
-	goodSpec.SnapshotMode = domain.SnapshotExpRef
-	goodSpec.SnapshotRef = "refs/neowarp/exp/run-1"
-	goodSpec.Datasets = []domain.DatasetRef{{
-		DatasetID:        "ds-1",
-		Path:             "/data/bench-v1",
-		ManifestChecksum: "sha256:ds1",
-		ReadOnly:         true,
-	}}
-	if err := st.CreateResearchSpec(ctx, goodSpec); err != nil {
-		t.Fatalf("CreateResearchSpec: %v", err)
-	}
-	gotSpec, err := st.GetResearchSpec(ctx, "sp-1")
-	if err != nil || len(gotSpec.Datasets) != 1 || gotSpec.Env.CUDAVersion != "12.4" {
-		t.Fatalf("GetResearchSpec: %+v err=%v", gotSpec, err)
-	}
-
-	if err := st.CreateResearchRun(ctx, store.ResearchRunRecord{
-		RunID:            "run-1",
-		SpecID:           "sp-1",
-		TaskID:           "t-full",
-		Status:           domain.RunSucceeded,
-		IsBaseline:       true,
-		SnapshotRef:      "refs/neowarp/exp/run-1",
-		Env:              envFP,
-		ExitCode:         &exitZero,
-		AnomalyFlags:     []domain.AnomalyFlag{domain.AnomalyNaNMetric},
-		ReproduceCommand: "python train.py --lr 1e-4",
-		StartedAt:        now,
-		FinishedAt:       &finAt,
-	}); err != nil {
-		t.Fatalf("CreateResearchRun: %v", err)
-	}
-
 	if err := st.CreateArtifact(ctx, store.Artifact{
 		ArtifactID: "art-summary",
 		GoalID:     "g-full",
 		TaskID:     "t-full",
-		RunID:      "run-1",
 		Kind:       "summary_json",
 		RelPath:    "runs/run-1/summary.json",
 		MimeType:   "application/json",
@@ -624,84 +564,19 @@ func TestAll13TablesFullCRUDLifecycle(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("CreateArtifact: %v", err)
 	}
-
-	if err := st.RecordResearchConclusion(
-		ctx,
-		"run-1",
-		"conc-1",
-		"art-summary",
-		"val_loss dropped from 0.45 to 0.37 across 100 steps",
-		"Lower learning rate stabilized late-epoch gradients",
-	); err != nil {
-		t.Fatalf("RecordResearchConclusion: %v", err)
-	}
-	gotRun, err := st.GetResearchRun(ctx, "run-1")
-	if err != nil || gotRun.ConclusionArtifactID != "art-summary" ||
-		gotRun.ExperimentalObservation == "" || gotRun.ModelInterpretation == "" {
-		t.Fatalf("GetResearchRun: %+v err=%v", gotRun, err)
-	}
-	if err := st.DeleteArtifact(ctx, "art-summary"); err == nil {
-		t.Fatal("expected FK RESTRICT when deleting conclusion-referenced artifact")
-	}
 	if err := st.MarkArtifactEvicted(ctx, "art-summary"); err != nil {
 		t.Fatalf("MarkArtifactEvicted: %v", err)
 	}
-	activeArts, err := st.ListArtifacts(ctx, store.ArtifactFilter{RunID: "run-1"})
+	activeArts, err := st.ListArtifacts(ctx, store.ArtifactFilter{TaskID: "t-full"})
 	if err != nil || len(activeArts) != 0 {
 		t.Fatalf("ListArtifacts(active only) = %d (err=%v), want 0", len(activeArts), err)
 	}
-	allArts, err := st.ListArtifacts(ctx, store.ArtifactFilter{RunID: "run-1", IncludeEvicted: true})
+	allArts, err := st.ListArtifacts(ctx, store.ArtifactFilter{TaskID: "t-full", IncludeEvicted: true})
 	if err != nil || len(allArts) != 1 || !allArts[0].Evicted {
 		t.Fatalf("ListArtifacts(include evicted) = %+v (err=%v)", allArts, err)
 	}
-
-	recorded, err := st.RecordMetricsBatch(ctx, []store.MetricRecord{
-		{
-			MetricSample: domain.MetricSample{
-				RunID:      "run-1",
-				ArtifactID: "art-summary",
-				Name:       "val_loss",
-				Step:       10,
-				Value:      0.45,
-				Source:     domain.MetricSourceJSONL,
-				RecordedAt: now,
-			},
-		},
-		{
-			MetricSample: domain.MetricSample{
-				RunID:      "run-1",
-				Name:       "val_loss",
-				Step:       20,
-				Value:      math.NaN(),
-				Source:     domain.MetricSourceSummary,
-				RecordedAt: now.Add(time.Second),
-			},
-		},
-		{
-			MetricSample: domain.MetricSample{
-				RunID:      "run-1",
-				Name:       "val_loss",
-				Step:       30,
-				Value:      math.Inf(1),
-				Source:     domain.MetricSourceStdoutRegex,
-				RecordedAt: now.Add(2 * time.Second),
-			},
-		},
-	})
-	if err != nil || len(recorded) != 3 {
-		t.Fatalf("RecordMetricsBatch = %d (err=%v), want 3", len(recorded), err)
-	}
-	minStep := int64(15)
-	metrics, err := st.ListMetrics(ctx, store.MetricFilter{
-		RunID:   "run-1",
-		Name:    "val_loss",
-		MinStep: &minStep,
-	})
-	if err != nil || len(metrics) != 2 {
-		t.Fatalf("ListMetrics(step>=15) = %d (err=%v), want 2", len(metrics), err)
-	}
-	if !metrics[0].IsNaN || !metrics[1].IsNaN {
-		t.Fatalf("expected NaN/Inf metrics to have is_nan=true, got %+v", metrics)
+	if err := st.DeleteArtifact(ctx, "art-summary"); err != nil {
+		t.Fatalf("DeleteArtifact: %v", err)
 	}
 }
 

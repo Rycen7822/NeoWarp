@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "total": 53,
+  "total": 52,
   "files": {
     "assets/bootstrap/bash.sh": 4,
     "assets/bootstrap/wsl_zsh_init.sh": 2,
@@ -8,7 +8,6 @@
     "cmd/neowarp-shim/gc.go": 1,
     "internal/desktop/declarative/declarative_test.go": 1,
     "internal/desktop/declarative/stream.go": 1,
-    "internal/desktop/pdf/validate.go": 1,
     "internal/desktop/preview/links.go": 2,
     "internal/desktop/workspace/warp_input.go": 1,
     "internal/diag/minidump_windows.go": 2,

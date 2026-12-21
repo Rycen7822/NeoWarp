@@ -4,7 +4,6 @@ const (
 	KeyShellActiveTerminalSessionsInThis    Key = "shell.active_terminal_sessions_in_this"
 	KeyShellAdeApprovalsPanel               Key = "shell.ade_approvals_panel"
 	KeyShellAdeDeactivateOptionalModules    Key = "shell.ade_deactivate_optional_modules"
-	KeyShellAdeVibeResearchWorkbench        Key = "shell.ade_vibe_research_workbench"
 	KeyShellAiTabs                          Key = "shell.ai_tabs"
 	KeyShellApprovalActionFailed            Key = "shell.approval_action_failed"
 	KeyShellApprovalRequired                Key = "shell.approval_required"
@@ -112,7 +111,6 @@ func init() {
 		KeyShellActiveTerminalSessionsInThis: {en: "Active terminal sessions in this window will be closed.", zh: "当前窗口中正在运行的终端会话将被关闭。"},
 		KeyShellAdeApprovalsPanel:            {en: "ADE: Approvals Panel", zh: "ADE: 审批面板"},
 		KeyShellAdeDeactivateOptionalModules: {en: "ADE: Deactivate Optional Modules", zh: "ADE: 停用全部可选模块"},
-		KeyShellAdeVibeResearchWorkbench:     {en: "ADE: Vibe Research Workbench", zh: "ADE: 科研实验台"},
 		KeyShellAiTabs:                       {en: "AI & TABS", zh: "AI 与标签页"},
 		KeyShellApprovalActionFailed:         {en: "Approval action failed: ", zh: "审批操作失败："},
 		KeyShellApprovalRequired:             {en: "Approval required", zh: "需要审批"},

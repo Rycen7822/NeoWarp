@@ -16,12 +16,9 @@ import (
 	chatui "github.com/Rycen7822/NeoWarp/internal/desktop/chat"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/declarative"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
-	"github.com/Rycen7822/NeoWarp/internal/desktop/pdf"
-	"github.com/Rycen7822/NeoWarp/internal/desktop/research"
 	"github.com/Rycen7822/NeoWarp/internal/extensions"
 	"github.com/Rycen7822/NeoWarp/internal/ipc"
 	"github.com/Rycen7822/NeoWarp/internal/scheduler/policy"
-	"github.com/Rycen7822/NeoWarp/protocol/researchv1"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 	"github.com/egoist/mygo/ui"
 )
@@ -41,7 +38,7 @@ type DaemonSpawnFunc func(ctx context.Context, dataDir string, ep ipc.Endpoint) 
 // ADEHostConfig configures the on-demand desktop ADE module host.
 // Constructing an ADEHost spawns ZERO Node.js processes, ZERO neowarpd
 // processes, ZERO SQLite connections, ZERO Python kernels, ZERO browser
-// workers, ZERO timers, and ZERO research goroutines.
+// workers, and ZERO timers.
 type ADEHostConfig struct {
 	DataDir       string
 	WorkspaceRoot string
@@ -57,13 +54,6 @@ type ADEHostConfig struct {
 	// PolicyEngine optionally supplies an existing L0-L3 policy engine.
 	// When nil, one is lazily initialized on first approvals access.
 	PolicyEngine *policy.Engine
-
-	ResearchArtifactLimits research.ArtifactLimits
-
-	// PDF hooks and limits used only when PDFService is lazily opened.
-	PDFLimits         pdf.Limits
-	PDFNativeViewer   pdf.NativeViewerHook
-	PDFSystemLauncher pdf.SystemLauncherHook
 
 	// DaemonDialer optionally overrides ipc.Dial for on-demand neowarpd IPC.
 	DaemonDialer       DaemonDialFunc
@@ -81,20 +71,16 @@ type ADEHostConfig struct {
 // ADEDiagnostics reports the live overhead and activation state of all optional
 // ADE modules attached to the native desktop shell.
 type ADEDiagnostics struct {
-	BasicModeClean     bool
-	OptionalProcesses  int
-	ActiveRuntimeRefs  int
-	ActiveTimers       int
-	SQLiteConnections  int
-	PythonKernels      int
-	BrowserWorkers     int
-	ResearchGoroutines int
+	BasicModeClean    bool
+	OptionalProcesses int
+	ActiveRuntimeRefs int
+	ActiveTimers      int
+	SQLiteConnections int
+	PythonKernels     int
+	BrowserWorkers    int
 
 	RegisteredPlugins  int
 	LiveNodeProcesses  int
-	ResearchActive     bool
-	PDFActive          bool
-	PDFActiveDocuments int64
 	DaemonConnected    bool
 	DeclarativeActive  bool
 	DeclarativeStreams int
@@ -127,9 +113,6 @@ type ADEHost struct {
 	policyEngine    *policy.Engine
 	approvalsState  *approvals.State
 	approvalsActive bool
-
-	researchWB *research.WorkbenchState
-	pdfSvc     *pdf.Service
 
 	chatSessions        map[string]*chatui.SessionState
 	chatDecoders        map[string]*journal.TextAppendDecoder
@@ -331,100 +314,6 @@ func (h *ADEHost) RenderApprovalsPanelWithClose(tokens kit.Tokens, operator stri
 		Operator: operator,
 		OnClose:  onClose,
 	})
-}
-
-// OpenResearchWorkbench lazily constructs and activates the Vibe Research
-// Workbench on demand. Calling NewADEHost never creates it.
-func (h *ADEHost) OpenResearchWorkbench() *research.WorkbenchState {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.researchWB != nil && !h.researchWB.Closed() && h.researchWB.Active() {
-		return h.researchWB
-	}
-	if h.researchWB != nil {
-		h.researchWB.Close()
-	}
-	h.researchWB = research.NewWorkbenchState(research.WorkbenchConfig{
-		Tokens:         h.tokens,
-		ArtifactLimits: h.cfg.ResearchArtifactLimits,
-		OnCopy:         h.cfg.OnCopy,
-	})
-	return h.researchWB
-}
-
-// ResearchWorkbench returns the active ResearchWorkbench or nil if research
-// mode has not been opened.
-func (h *ADEHost) ResearchWorkbench() *research.WorkbenchState {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return h.researchWB
-}
-
-// CloseResearchWorkbench permanently tears down the lazy ResearchWorkbench and
-// frees all cached viewport, artifact, and chart buffers.
-func (h *ADEHost) CloseResearchWorkbench() research.TeardownStats {
-	h.mu.Lock()
-	wb := h.researchWB
-	h.researchWB = nil
-	h.mu.Unlock()
-	if wb == nil {
-		return research.TeardownStats{}
-	}
-	return wb.Close()
-}
-
-// OpenPDFService lazily constructs the zero-WebView PDF inspection & handoff
-// service on first demand.
-func (h *ADEHost) OpenPDFService() *pdf.Service {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.pdfSvc != nil && !h.pdfSvc.Closed() {
-		return h.pdfSvc
-	}
-	h.pdfSvc = pdf.NewService(pdf.ServiceConfig{
-		WorkspaceRoot:  h.workspaceRoot,
-		Limits:         h.cfg.PDFLimits,
-		NativeViewer:   h.cfg.PDFNativeViewer,
-		SystemLauncher: h.cfg.PDFSystemLauncher,
-	})
-	return h.pdfSvc
-}
-
-// PDFService returns the lazy PDFService or nil if no PDF has been opened.
-func (h *ADEHost) PDFService() *pdf.Service {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return h.pdfSvc
-}
-
-// ExtractPDFExcerpt lazily opens PDFService and extracts a bounded page excerpt.
-func (h *ADEHost) ExtractPDFExcerpt(
-	ctx context.Context,
-	req researchv1.PDFReadRequest,
-) (researchv1.PDFExcerptResult, error) {
-	return h.OpenPDFService().ExtractExcerpt(ctx, req)
-}
-
-// OpenPDFInSystemReader lazily opens PDFService and hands off a validated PDF
-// to the OS system PDF reader after explicit user action confirmation.
-func (h *ADEHost) OpenPDFInSystemReader(
-	ctx context.Context,
-	req researchv1.PDFReadRequest,
-) error {
-	return h.OpenPDFService().OpenInSystemReader(ctx, req)
-}
-
-// ClosePDFService cancels any in-flight PDF operations, releases cached buffers,
-// and tears down the lazy PDFService.
-func (h *ADEHost) ClosePDFService() error {
-	h.mu.Lock()
-	svc := h.pdfSvc
-	h.pdfSvc = nil
-	h.mu.Unlock()
-	if svc == nil {
-		return nil
-	}
-	return svc.Close()
 }
 
 // OpenChatSession lazily creates or returns the reactive SessionState for id.
@@ -705,32 +594,19 @@ func (h *ADEHost) SetTokens(tokens kit.Tokens) {
 	h.mu.Lock()
 	h.tokens = tokens
 	decl := h.declHost
-	rwb := h.researchWB
 	h.mu.Unlock()
 
 	if decl != nil {
 		decl.SetTokens(tokens)
 	}
-	if rwb != nil && !rwb.Closed() {
-		rwb.SetTokens(tokens)
-	}
 }
 
-// SetWorkspaceRoot updates the workspace root used for lazy PDFService
-// confinement, closing any previously opened PDFService scoped to an old root.
+// SetWorkspaceRoot updates the workspace root tracked by the ADE host.
 func (h *ADEHost) SetWorkspaceRoot(root string) {
 	clean := strings.TrimSpace(root)
 	h.mu.Lock()
-	var oldPDF *pdf.Service
-	if h.workspaceRoot != clean {
-		h.workspaceRoot = clean
-		oldPDF = h.pdfSvc
-		h.pdfSvc = nil
-	}
+	h.workspaceRoot = clean
 	h.mu.Unlock()
-	if oldPDF != nil {
-		_ = oldPDF.Close()
-	}
 }
 
 // Diagnostics returns a live, side-effect-free snapshot of optional ADE module
@@ -742,8 +618,6 @@ func (h *ADEHost) Diagnostics() ADEDiagnostics {
 	eng := h.policyEngine
 	appState := h.approvalsState
 	appActive := h.approvalsActive
-	rwb := h.researchWB
-	pdfSvc := h.pdfSvc
 	daemon := h.liveDaemonClientLocked()
 	daemonProc := h.daemonProc
 	chatCount := len(h.chatSessions)
@@ -771,11 +645,6 @@ func (h *ADEHost) Diagnostics() ADEDiagnostics {
 		spawnedCount = 1
 	}
 	diag.OptionalProcesses = diag.LiveNodeProcesses + diag.PythonKernels + diag.BrowserWorkers + spawnedCount
-	diag.ResearchActive = rwb != nil && rwb.Active()
-	if pdfSvc != nil && !pdfSvc.Closed() {
-		diag.PDFActive = true
-		diag.PDFActiveDocuments = pdfSvc.ActiveDocuments()
-	}
 	diag.DaemonConnected = daemon != nil
 	if decl != nil {
 		diag.DeclarativeActive = decl.Active()
@@ -794,10 +663,7 @@ func (h *ADEHost) Diagnostics() ADEDiagnostics {
 		diag.SQLiteConnections == 0 &&
 		diag.PythonKernels == 0 &&
 		diag.BrowserWorkers == 0 &&
-		diag.ResearchGoroutines == 0 &&
-		!diag.ResearchActive &&
 		!diag.DaemonConnected &&
-		!diag.PDFActive &&
 		!diag.ChatActive &&
 		!diag.BotsActive &&
 		!diag.BotsDaemonSpawned &&
@@ -810,8 +676,6 @@ func (h *ADEHost) Diagnostics() ADEDiagnostics {
 // the desktop host cleanly to its zero-overhead baseline:
 //   - releases all active plugin leases and reaps all Node.js host processes
 //   - suspends Bots, clears Chat sessions, and disconnects/shuts down neowarpd
-//   - closes the lazy ResearchWorkbench and releases viewport/artifact/chart memory
-//   - closes the lazy PDFService and releases retained PDF buffers
 //   - clears declarative streams and resets declarative view state
 func (h *ADEHost) DeactivateAllOptional(ctx context.Context) error {
 	return h.deactivateAll(ctx, false)
@@ -882,10 +746,6 @@ func (h *ADEHost) deactivateAll(ctx context.Context, respectKeepDaemonAlive bool
 	}
 	if client != nil {
 		h.notifyDaemonDisconnected()
-	}
-	h.CloseResearchWorkbench()
-	if err := h.ClosePDFService(); err != nil {
-		errs = append(errs, err)
 	}
 	if decl != nil {
 		decl.ClearStreams()

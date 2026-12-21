@@ -165,7 +165,6 @@ var closeTooltipKeys = map[string]i18n.Key{
 	"Close preview":              i18n.KeyKitClosePreview,
 	"Close Git Review":           i18n.KeyKitCloseGitReview,
 	"Close Approvals":            i18n.KeyKitCloseApprovals,
-	"Close Vibe Research":        i18n.KeyKitCloseVibeResearch,
 	"Close view":                 i18n.KeyKitCloseView,
 	"Clear search":               i18n.KeySettingsClearSearch,
 	"Close add project dialog":   i18n.KeyKitCloseAddProjectDlg,

@@ -9,7 +9,6 @@ import (
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/internal/i18n"
-	"github.com/Rycen7822/NeoWarp/protocol/researchv1"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -25,7 +24,7 @@ const (
 type ChartState struct {
 	mu           sync.Mutex
 	tokens       kit.Tokens
-	spec         researchv1.ChartSpec
+	spec         ChartSpec
 	hasSpec      bool
 	opts         LayoutOptions
 	layout       ChartLayout
@@ -64,7 +63,7 @@ func (cs *ChartState) SetTokens(tokens kit.Tokens) {
 	cs.bumpRevision()
 }
 
-func (cs *ChartState) SetSpec(spec researchv1.ChartSpec, opts LayoutOptions) error {
+func (cs *ChartState) SetSpec(spec ChartSpec, opts LayoutOptions) error {
 	cs.mu.Lock()
 	if cs.closed {
 		cs.mu.Unlock()
@@ -154,7 +153,7 @@ func (cs *ChartState) LoadFallbackArtifact(raw []byte) error {
 	cs.mu.Unlock()
 
 	if fb == nil {
-		return fmt.Errorf("%w: no artifact_fallback attached to chart", researchv1.ErrInvalidChartSpec)
+		return fmt.Errorf("%w: no artifact_fallback attached to chart", ErrInvalidChartSpec)
 	}
 	if err := fb.Validate(); err != nil {
 		return err
@@ -162,22 +161,22 @@ func (cs *ChartState) LoadFallbackArtifact(raw []byte) error {
 	sum := sha256.Sum256(raw)
 	gotHex := hex.EncodeToString(sum[:])
 	if gotHex != fb.SHA256 {
-		return fmt.Errorf("%w: artifact sha256 mismatch: got %s want %s", researchv1.ErrInvalidChartSpec, gotHex, fb.SHA256)
+		return fmt.Errorf("%w: artifact sha256 mismatch: got %s want %s", ErrInvalidChartSpec, gotHex, fb.SHA256)
 	}
 
 	var bmp *ui.Bitmap
 	var svgDoc *ui.SVG
 	var err error
 	switch fb.Format {
-	case researchv1.ArtifactFormatPNG:
+	case ArtifactFormatPNG:
 		bmp, err = ui.DecodeBitmap(raw)
-	case researchv1.ArtifactFormatSVG:
+	case ArtifactFormatSVG:
 		svgDoc, err = ui.ParseSVG(raw)
 	default:
-		return fmt.Errorf("%w: unsupported fallback format %q", researchv1.ErrInvalidChartSpec, fb.Format)
+		return fmt.Errorf("%w: unsupported fallback format %q", ErrInvalidChartSpec, fb.Format)
 	}
 	if err != nil {
-		return fmt.Errorf("%w: decode %s artifact: %v", researchv1.ErrInvalidChartSpec, fb.Format, err)
+		return fmt.Errorf("%w: decode %s artifact: %v", ErrInvalidChartSpec, fb.Format, err)
 	}
 
 	cs.mu.Lock()
@@ -257,7 +256,7 @@ func View(props Props) ui.Element {
 	}
 	label := props.Label
 	if label == "" {
-		label = "Research Chart"
+		label = "Native Chart"
 	}
 
 	root := ui.Column().Label(label).Style(s.Dynamic(func() s.Attr {
@@ -299,7 +298,7 @@ func View(props Props) ui.Element {
 				return
 			}
 			renderHeaderAndLegend(t, layout)
-			if layout.Mode == researchv1.RenderModeArtifactFallback {
+			if layout.Mode == RenderModeArtifactFallback {
 				renderArtifactFallbackCard(t, layout, bmp, svgDoc)
 				return
 			}
@@ -354,7 +353,7 @@ func renderHeaderAndLegend(t kit.Tokens, layout ChartLayout) {
 				Tabular: true,
 			})
 		}
-		if layout.Mode == researchv1.RenderModeArtifactFallback {
+		if layout.Mode == RenderModeArtifactFallback {
 			kit.Badge(kit.BadgeProps{
 				Tokens: t,
 				Text:   t.T(i18n.KeyDeclarativeStaticArtifactFallback),

@@ -21,7 +21,6 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/config"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
-	"github.com/Rycen7822/NeoWarp/protocol/researchv1"
 	"github.com/Rycen7822/NeoWarp/protocol/viewsv1"
 	"github.com/egoist/mygo/ui"
 )
@@ -130,31 +129,29 @@ func TestNoHardcodedRGBOrWebViewInChartSource(t *testing.T) {
 
 func TestLineChartLayoutBaselineAndNaNGaps(t *testing.T) {
 	pal := theme.Campbell().Palette()
-	spec := researchv1.ChartSpec{
-		Version:       researchv1.Version1,
-		SchemaVersion: researchv1.SchemaVersion,
-		ID:            "loss-curve",
-		Title:         "Validation Loss vs Step",
-		Subtitle:      "Experiment sweep #12",
-		XAxis: researchv1.AxisSpec{
+	spec := ChartSpec{
+		ID:       "loss-curve",
+		Title:    "Validation Loss vs Step",
+		Subtitle: "Experiment sweep #12",
+		XAxis: AxisSpec{
 			Label:      "Step",
-			Scale:      researchv1.AxisLinear,
-			FormatHint: researchv1.NumberFormatTabular,
+			Scale:      AxisLinear,
+			FormatHint: NumberFormatTabular,
 		},
-		YAxis: researchv1.AxisSpec{
+		YAxis: AxisSpec{
 			Label:      "Loss",
 			Unit:       "nats",
-			Scale:      researchv1.AxisLinear,
-			FormatHint: researchv1.NumberFormatTabular,
+			Scale:      AxisLinear,
+			FormatHint: NumberFormatTabular,
 		},
-		Series: []researchv1.ChartSeries{
+		Series: []ChartSeries{
 			{
 				ID:         "run-1",
 				Label:      "Candidate LR=1e-3",
-				Kind:       researchv1.SeriesLine,
+				Kind:       SeriesLine,
 				RunID:      "exp-001",
 				ColorToken: "accent",
-				Points: []researchv1.ChartPoint{
+				Points: []ChartPoint{
 					{X: 0, Y: f64Ptr(2.4), Step: i64Ptr(0)},
 					{X: 100, Y: f64Ptr(1.8), Step: i64Ptr(100)},
 					{X: 200, NonFinite: true, Step: i64Ptr(200)},
@@ -163,11 +160,11 @@ func TestLineChartLayoutBaselineAndNaNGaps(t *testing.T) {
 				},
 			},
 		},
-		BaselineMarkers: []researchv1.BaselineMarker{
+		BaselineMarkers: []BaselineMarker{
 			{
 				ID:        "base-loss",
 				Label:     "Baseline Best",
-				Axis:      researchv1.MarkerAxisY,
+				Axis:      MarkerAxisY,
 				Value:     1.1,
 				Unit:      "nats",
 				RunID:     "exp-base",
@@ -183,7 +180,7 @@ func TestLineChartLayoutBaselineAndNaNGaps(t *testing.T) {
 			{
 				ID:       "base-ci",
 				Label:    "Baseline 95% CI",
-				Axis:     researchv1.MarkerAxisY,
+				Axis:     MarkerAxisY,
 				MinValue: 1.05,
 				MaxValue: 1.15,
 				RunID:    "exp-base",
@@ -195,7 +192,7 @@ func TestLineChartLayoutBaselineAndNaNGaps(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ComputeLayout: %v", err)
 	}
-	if layout.Mode != researchv1.RenderModeNative {
+	if layout.Mode != RenderModeNative {
 		t.Fatalf("mode = %q, want native", layout.Mode)
 	}
 	if layout.NonFiniteCount != 1 {
@@ -242,20 +239,18 @@ func TestLineChartLayoutBaselineAndNaNGaps(t *testing.T) {
 
 func TestBarAndScatterChartsAndLogScale(t *testing.T) {
 	pal := theme.Light().Palette()
-	barSpec := researchv1.ChartSpec{
-		Version:       researchv1.Version1,
-		SchemaVersion: researchv1.SchemaVersion,
-		ID:            "ablation-bar",
-		Title:         "Ablation Accuracy",
-		XAxis:         researchv1.AxisSpec{Label: "Config", Scale: researchv1.AxisLinear},
-		YAxis:         researchv1.AxisSpec{Label: "Accuracy", Unit: "%", Scale: researchv1.AxisLinear},
-		Series: []researchv1.ChartSeries{
+	barSpec := ChartSpec{
+		ID:    "ablation-bar",
+		Title: "Ablation Accuracy",
+		XAxis: AxisSpec{Label: "Config", Scale: AxisLinear},
+		YAxis: AxisSpec{Label: "Accuracy", Unit: "%", Scale: AxisLinear},
+		Series: []ChartSeries{
 			{
 				ID:         "base",
 				Label:      "Baseline",
-				Kind:       researchv1.SeriesBar,
+				Kind:       SeriesBar,
 				ColorToken: "green",
-				Points: []researchv1.ChartPoint{
+				Points: []ChartPoint{
 					{X: 1, Y: f64Ptr(81.2), Label: "Small"},
 					{X: 2, Y: f64Ptr(84.5), Label: "Large"},
 				},
@@ -263,9 +258,9 @@ func TestBarAndScatterChartsAndLogScale(t *testing.T) {
 			{
 				ID:         "variant",
 				Label:      "Variant",
-				Kind:       researchv1.SeriesBar,
+				Kind:       SeriesBar,
 				ColorToken: "cyan",
-				Points: []researchv1.ChartPoint{
+				Points: []ChartPoint{
 					{X: 1, Y: f64Ptr(83.9), Label: "Small"},
 					{X: 2, Y: f64Ptr(87.1), Label: "Large"},
 				},
@@ -288,19 +283,17 @@ func TestBarAndScatterChartsAndLogScale(t *testing.T) {
 		t.Fatalf("bar containment HitTest = (%+v, %v), want variant", hit, ok)
 	}
 
-	scatterSpec := researchv1.ChartSpec{
-		Version:       researchv1.Version1,
-		SchemaVersion: researchv1.SchemaVersion,
-		ID:            "latency-scatter",
-		Title:         "Throughput vs Latency",
-		XAxis:         researchv1.AxisSpec{Label: "Batch", Scale: researchv1.AxisLinear},
-		YAxis:         researchv1.AxisSpec{Label: "Latency", Unit: "ms", Scale: researchv1.AxisLog},
-		Series: []researchv1.ChartSeries{
+	scatterSpec := ChartSpec{
+		ID:    "latency-scatter",
+		Title: "Throughput vs Latency",
+		XAxis: AxisSpec{Label: "Batch", Scale: AxisLinear},
+		YAxis: AxisSpec{Label: "Latency", Unit: "ms", Scale: AxisLog},
+		Series: []ChartSeries{
 			{
 				ID:    "runs",
 				Label: "Sweeps",
-				Kind:  researchv1.SeriesScatter,
-				Points: []researchv1.ChartPoint{
+				Kind:  SeriesScatter,
+				Points: []ChartPoint{
 					{X: 8, Y: f64Ptr(1.0)},
 					{X: 32, Y: f64Ptr(10.0)},
 					{X: 128, Y: f64Ptr(100.0)},
@@ -332,9 +325,9 @@ func TestArtifactFallbackPNGSVGAndRejectHTML(t *testing.T) {
 		"heatmap-1",
 		"Attention Weight Heatmap",
 		"Complex 2D matrix rendered as static PNG",
-		researchv1.ArtifactFallback{
+		ArtifactFallback{
 			ArtifactID: "art-png-1",
-			Format:     researchv1.ArtifactFormatPNG,
+			Format:     ArtifactFormatPNG,
 			Path:       "artifacts/exp-001/heatmap.png",
 			SHA256:     pngSum,
 			WidthPx:    32,
@@ -353,7 +346,7 @@ func TestArtifactFallbackPNGSVGAndRejectHTML(t *testing.T) {
 		t.Fatalf("SetSpec PNG fallback: %v", err)
 	}
 	layout, err := st.Layout()
-	if err != nil || layout.Mode != researchv1.RenderModeArtifactFallback {
+	if err != nil || layout.Mode != RenderModeArtifactFallback {
 		t.Fatalf("expected artifact_fallback mode, got %q err=%v", layout.Mode, err)
 	}
 	if err := st.LoadFallbackArtifact(pngBytes); err != nil {
@@ -367,9 +360,9 @@ func TestArtifactFallbackPNGSVGAndRejectHTML(t *testing.T) {
 		"surface-svg",
 		"Loss Landscape Contour",
 		"",
-		researchv1.ArtifactFallback{
+		ArtifactFallback{
 			ArtifactID: "art-svg-1",
-			Format:     researchv1.ArtifactFormatSVG,
+			Format:     ArtifactFormatSVG,
 			Path:       "artifacts/exp-002/contour.svg",
 			SHA256:     svgSum,
 			WidthPx:    120,
@@ -393,9 +386,9 @@ func TestArtifactFallbackPNGSVGAndRejectHTML(t *testing.T) {
 		"bad-html",
 		"Interactive Plot",
 		"",
-		researchv1.ArtifactFallback{
+		ArtifactFallback{
 			ArtifactID: "art-html",
-			Format:     researchv1.ArtifactImageFormat("html"),
+			Format:     ArtifactImageFormat("html"),
 			Path:       "artifacts/exp-003/plot.html",
 			SHA256:     svgSum,
 			WidthPx:    400,
@@ -403,7 +396,7 @@ func TestArtifactFallbackPNGSVGAndRejectHTML(t *testing.T) {
 			ByteSize:   100,
 		},
 	)
-	if !errors.Is(err, researchv1.ErrForbiddenWebViewContent) {
+	if !errors.Is(err, ErrForbiddenWebViewContent) {
 		t.Fatalf("expected ErrForbiddenWebViewContent for html fallback, got %v", err)
 	}
 

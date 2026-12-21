@@ -99,62 +99,6 @@ const (
 	KeyPreviewUnableToPreviewFile                         Key = "preview.unable_to_preview_file"
 	KeyPreviewZoomIn                                      Key = "preview.zoom_in"
 	KeyPreviewZoomOut                                     Key = "preview.zoom_out"
-	KeyResearchArtifactPreview                            Key = "research.artifact_preview"
-	KeyResearchArtifactViewerReproducibility              Key = "research.artifact_viewer_reproducibility"
-	KeyResearchArtifacts                                  Key = "research.artifacts"
-	KeyResearchBase                                       Key = "research.base"
-	KeyResearchBaseline                                   Key = "research.baseline"
-	KeyResearchBaseline2                                  Key = "research.baseline_2"
-	KeyResearchBaselineReproduction                       Key = "research.baseline_reproduction"
-	KeyResearchBidirectionalEvidenceLiterature            Key = "research.bidirectional_evidence_literature"
-	KeyResearchCharts                                     Key = "research.charts"
-	KeyResearchConclusionsBudget                          Key = "research.conclusions_budget"
-	KeyResearchCopyFailed                                 Key = "research.copy_failed"
-	KeyResearchCopyReproCommand                           Key = "research.copy_repro_command"
-	KeyResearchDFrozenCriteria                            Key = "research.d_frozen_criteria"
-	KeyResearchDMetrics                                   Key = "research.d_metrics"
-	KeyResearchDataLeak                                   Key = "research.data_leak"
-	KeyResearchDownstreamLinks                            Key = "research.downstream_links"
-	KeyResearchEmpiricalFact                              Key = "research.empirical_fact"
-	KeyResearchExperimentRunsAndParameterComparisons      Key = "research.experiment_runs_and_parameter_comparisons"
-	KeyResearchExperiments                                Key = "research.experiments"
-	KeyResearchFailed                                     Key = "research.failed"
-	KeyResearchFaultRecovery                              Key = "research.fault_recovery"
-	KeyResearchFlags                                      Key = "research.flags"
-	KeyResearchFreezeHash                                 Key = "research.freeze_hash"
-	KeyResearchFullReproducibility                        Key = "research.full_reproducibility"
-	KeyResearchHumanInterventions                         Key = "research.human_interventions"
-	KeyResearchHypothesisAncestryFrozenCriteria           Key = "research.hypothesis_ancestry_frozen_criteria"
-	KeyResearchInterpreter                                Key = "research.interpreter"
-	KeyResearchInterrupted                                Key = "research.interrupted"
-	KeyResearchMetricChartsRenderHereOnce                 Key = "research.metric_charts_render_here_once"
-	KeyResearchModelInterpretation                        Key = "research.model_interpretation"
-	KeyResearchNegative                                   Key = "research.negative"
-	KeyResearchNoArtifactsSelected                        Key = "research.no_artifacts_selected"
-	KeyResearchNoChartsYet                                Key = "research.no_charts_yet"
-	KeyResearchNoExperimentsYet                           Key = "research.no_experiments_yet"
-	KeyResearchNoKpiTelemetryRecordedYet                  Key = "research.no_kpi_telemetry_recorded_yet"
-	KeyResearchNoKpisRecorded                             Key = "research.no_kpis_recorded"
-	KeyResearchNoPngSvgArtifactSelected                   Key = "research.no_png_svg_artifact_selected"
-	KeyResearchNoProvenanceSelected                       Key = "research.no_provenance_selected"
-	KeyResearchNoRunsRecorded                             Key = "research.no_runs_recorded"
-	KeyResearchOverview                                   Key = "research.overview"
-	KeyResearchProvenanceLiteratureNavigator              Key = "research.provenance_literature_navigator"
-	KeyResearchReproduceRun                               Key = "research.reproduce_run"
-	KeyResearchResearchKpis                               Key = "research.research_kpis"
-	KeyResearchRunAnExperimentOrLoad                      Key = "research.run_an_experiment_or_load"
-	KeyResearchRuns                                       Key = "research.runs"
-	KeyResearchSDxDPxD                                    Key = "research.s_dx_d_px_d"
-	KeyResearchSelectAQuestionHypothesisRun               Key = "research.select_a_question_hypothesis_run"
-	KeyResearchSelectAResearchQuestionHypothesis          Key = "research.select_a_research_question_hypothesis"
-	KeyResearchSelectARunToInspect                        Key = "research.select_a_run_to_inspect"
-	KeyResearchSelectARunToInspect2                       Key = "research.select_a_run_to_inspect_2"
-	KeyResearchSelectedNode                               Key = "research.selected_node"
-	KeyResearchShowingDDOfD                               Key = "research.showing_d_d_of_d"
-	KeyResearchSummary                                    Key = "research.summary"
-	KeyResearchSummaryKpiMetricsAppearAfter               Key = "research.summary_kpi_metrics_appear_after"
-	KeyResearchTrace                                      Key = "research.trace"
-	KeyResearchUpstreamLineage                            Key = "research.upstream_lineage"
 	KeyReviewCapturedToolChangesPartialCoverage           Key = "review.captured_tool_changes_partial_coverage"
 	KeyReviewChanges                                      Key = "review.changes"
 	KeyReviewCompareHead                                  Key = "review.compare_head"
@@ -210,15 +154,6 @@ const (
 	KeyPreviewErrImageTooLarge       Key = "preview.err_image_too_large"
 	KeyPreviewErrReadFailed          Key = "preview.err_read_failed"
 	KeyPreviewMetaShowing            Key = "preview.meta_showing"
-	KeyResearchCopiedRepro           Key = "research.copied_repro"
-	KeyResearchInterpTitle           Key = "research.interp_title"
-	KeyResearchKpiAuditedRuns        Key = "research.kpi_audited_runs"
-	KeyResearchKpiBaselines          Key = "research.kpi_baselines"
-	KeyResearchKpiFaults             Key = "research.kpi_faults"
-	KeyResearchKpiManualOverrides    Key = "research.kpi_manual_overrides"
-	KeyResearchKpiValidSep           Key = "research.kpi_valid_sep"
-	KeyResearchObsTitle              Key = "research.obs_title"
-	KeyResearchWorkbenchTitle        Key = "research.workbench_title"
 	KeyToolbeltClean                 Key = "toolbelt.clean"
 	KeyToolbeltDetached              Key = "toolbelt.detached"
 )
@@ -323,104 +258,39 @@ func init() {
 		KeyPreviewUnableToPreviewFile:                         {en: "Unable to preview file", zh: "无法预览文件"},
 		KeyPreviewZoomIn:                                      {en: "Zoom in", zh: "放大"},
 		KeyPreviewZoomOut:                                     {en: "Zoom out", zh: "缩小"},
-		KeyResearchArtifactPreview:                            {en: "Artifact Preview", zh: "工件预览"},
-		KeyResearchArtifactViewerReproducibility:              {en: "Artifact Viewer & Reproducibility", zh: "工件预览与可复现性"},
-		KeyResearchArtifacts:                                  {en: "Artifacts", zh: "工件"},
-		KeyResearchBase:                                       {en: "base", zh: "基线"},
-		KeyResearchBaseline:                                   {en: "BASELINE", zh: "基线"},
-		KeyResearchBaseline2:                                  {en: "Baseline: ", zh: "基线："},
-		KeyResearchBaselineReproduction:                       {en: "Baseline Reproduction", zh: "基线复现率"},
-		KeyResearchBidirectionalEvidenceLiterature:            {en: "Bidirectional Evidence & Literature", zh: "双向证据与文献"},
-		KeyResearchCharts:                                     {en: "Charts", zh: "图表"},
-		KeyResearchConclusionsBudget:                          {en: "Conclusions / Budget", zh: "有效结论 / 预算"},
-		KeyResearchCopyFailed:                                 {en: "Copy failed: ", zh: "复制失败："},
-		KeyResearchCopyReproCommand:                           {en: "Copy Repro Command", zh: "复制复现命令"},
-		KeyResearchDFrozenCriteria:                            {en: "%d frozen criteria", zh: "%d 项冻结标准"},
-		KeyResearchDMetrics:                                   {en: "%d metrics", zh: "%d 项指标"},
-		KeyResearchDataLeak:                                   {en: "DATA LEAK", zh: "数据泄漏"},
-		KeyResearchDownstreamLinks:                            {en: "Downstream Links", zh: "下游关联"},
-		KeyResearchEmpiricalFact:                              {en: "EMPIRICAL FACT", zh: "实证事实"},
-		KeyResearchExperimentRunsAndParameterComparisons:      {en: "Experiment runs and parameter comparisons appear here.", zh: "实验运行记录和参数对比将显示在此处。"},
-		KeyResearchExperiments:                                {en: "Experiments", zh: "实验列表"},
-		KeyResearchFailed:                                     {en: "FAILED", zh: "失败"},
-		KeyResearchFaultRecovery:                              {en: "Fault Recovery", zh: "故障恢复率"},
-		KeyResearchFlags:                                      {en: "Flags", zh: "标记"},
-		KeyResearchFreezeHash:                                 {en: "Freeze Hash", zh: "环境锁定哈希"},
-		KeyResearchFullReproducibility:                        {en: "Full Reproducibility", zh: "完全可复现率"},
-		KeyResearchHumanInterventions:                         {en: "Human Interventions", zh: "人工干预次数"},
-		KeyResearchHypothesisAncestryFrozenCriteria:           {en: "Hypothesis Ancestry (Frozen Criteria)", zh: "假设谱系（冻结验收标准）"},
-		KeyResearchInterpreter:                                {en: "Interpreter", zh: "解释器"},
-		KeyResearchInterrupted:                                {en: "INTERRUPTED", zh: "中断"},
-		KeyResearchMetricChartsRenderHereOnce: {
-			en: "Metric charts render here once a run publishes series data.",
-			zh: "实验发布指标序列数据后，图表将渲染在此处。",
+		KeyReviewCapturedToolChangesPartialCoverage:           {en: "Captured tool changes · partial coverage", zh: "已捕获工具修改 · 部分覆盖"},
+		KeyReviewChanges:                                      {en: "Changes", zh: "变更"},
+		KeyReviewCompareHead:                                  {en: "Compare HEAD", zh: "对比 HEAD"},
+		KeyReviewCompareMergeBase:                             {en: "Compare Merge Base", zh: "对比合并基线"},
+		KeyReviewCopyRelativePath:                             {en: "Copy relative path", zh: "复制相对路径"},
+		KeyReviewExpandDUnmodifiedLines:                       {en: "Expand %d unmodified lines", zh: "展开 %d 行未修改代码"},
+		KeyReviewNoChangesAgainstS:                            {en: "No changes against %s", zh: "与 %s 相比无变更"},
+		KeyReviewNoTextualDiffToDisplay:                       {en: "No textual diff to display", zh: "无可显示的文本差异"},
+		KeyReviewNoToolDiffCapturedScript: {
+			en: "No tool diff captured; script and external edits may be absent",
+			zh: "未捕获到工具 Diff；脚本或外部修改可能未记录",
 		},
-		KeyResearchModelInterpretation:           {en: "MODEL INTERPRETATION", zh: "模型解读"},
-		KeyResearchNegative:                      {en: "NEGATIVE", zh: "负向"},
-		KeyResearchNoArtifactsSelected:           {en: "No artifacts selected", zh: "未选择工件"},
-		KeyResearchNoChartsYet:                   {en: "No charts yet", zh: "暂无图表"},
-		KeyResearchNoExperimentsYet:              {en: "No experiments yet", zh: "暂无实验"},
-		KeyResearchNoKpiTelemetryRecordedYet:     {en: "No KPI telemetry recorded yet", zh: "暂未记录 KPI 遥测数据"},
-		KeyResearchNoKpisRecorded:                {en: "No KPIs recorded", zh: "暂无 KPI 记录"},
-		KeyResearchNoPngSvgArtifactSelected:      {en: "No PNG/SVG artifact selected", zh: "未选择 PNG/SVG 工件"},
-		KeyResearchNoProvenanceSelected:          {en: "No provenance selected", zh: "未选择溯源节点"},
-		KeyResearchNoRunsRecorded:                {en: "No runs recorded", zh: "暂无实验记录"},
-		KeyResearchOverview:                      {en: "Overview", zh: "概览"},
-		KeyResearchProvenanceLiteratureNavigator: {en: "Provenance & Literature Navigator", zh: "溯源与文献导航"},
-		KeyResearchReproduceRun:                  {en: "Reproduce Run", zh: "复现运行"},
-		KeyResearchResearchKpis:                  {en: "Research KPIs", zh: "科研 KPI"},
-		KeyResearchRunAnExperimentOrLoad: {
-			en: "Run an experiment or load a dataset to inspect metrics and charts.",
-			zh: "运行实验或加载数据集以查看指标和图表。",
-		},
-		KeyResearchRuns:    {en: "Runs", zh: "实验"},
-		KeyResearchSDxDPxD: {en: "%s  |  %dx%d px  |  %d bytes", zh: "%s  |  %dx%d px  |  %d 字节"},
-		KeyResearchSelectAQuestionHypothesisRun: {
-			en: "Select a question, hypothesis, run, or conclusion to trace lineage.",
-			zh: "选择研究问题、假设、实验运行或结论以追踪谱系。",
-		},
-		KeyResearchSelectAResearchQuestionHypothesis: {en: "Select a research question, hypothesis, run, or conclusion.", zh: "选择研究问题、假设、实验运行或结论。"},
-		KeyResearchSelectARunToInspect:               {en: "Select a run to inspect plots, snapshots, and repro commands.", zh: "选择一次实验运行以查看图像、快照与复现命令。"},
-		KeyResearchSelectARunToInspect2:              {en: "Select a run to inspect snapshot ref and environment fingerprint", zh: "选择一次实验运行以查看快照引用与环境指纹"},
-		KeyResearchSelectedNode:                      {en: "Selected Node", zh: "当前节点"},
-		KeyResearchShowingDDOfD:                      {en: "Showing %d–%d of %d rows", zh: "显示第 %d–%d 行 / 共 %d 行"},
-		KeyResearchSummary:                           {en: "Summary", zh: "摘要"},
-		KeyResearchSummaryKpiMetricsAppearAfter: {
-			en: "Summary KPI metrics appear after evaluation telemetry is captured.",
-			zh: "捕获评估遥测数据后，汇总 KPI 指标将显示在此处。",
-		},
-		KeyResearchTrace:                            {en: "Trace", zh: "溯源"},
-		KeyResearchUpstreamLineage:                  {en: "Upstream Lineage", zh: "上游谱系"},
-		KeyReviewCapturedToolChangesPartialCoverage: {en: "Captured tool changes · partial coverage", zh: "已捕获工具修改 · 部分覆盖"},
-		KeyReviewChanges:                            {en: "Changes", zh: "变更"},
-		KeyReviewCompareHead:                        {en: "Compare HEAD", zh: "对比 HEAD"},
-		KeyReviewCompareMergeBase:                   {en: "Compare Merge Base", zh: "对比合并基线"},
-		KeyReviewCopyRelativePath:                   {en: "Copy relative path", zh: "复制相对路径"},
-		KeyReviewExpandDUnmodifiedLines:             {en: "Expand %d unmodified lines", zh: "展开 %d 行未修改代码"},
-		KeyReviewNoChangesAgainstS:                  {en: "No changes against %s", zh: "与 %s 相比无变更"},
-		KeyReviewNoTextualDiffToDisplay:             {en: "No textual diff to display", zh: "无可显示的文本差异"},
-		KeyReviewNoToolDiffCapturedScript:           {en: "No tool diff captured; script and external edits may be absent", zh: "未捕获到工具 Diff；脚本或外部修改可能未记录"},
-		KeyReviewNoToolEditsCaptured:                {en: "No tool edits captured", zh: "未捕获到工具修改"},
-		KeyReviewNoUncommittedChanges:               {en: "No uncommitted changes", zh: "没有未提交的变更"},
-		KeyReviewRefreshChanges:                     {en: "Refresh changes", zh: "刷新变更"},
-		KeyReviewRenamedFromSWithNo:                 {en: "Renamed from %s with no content changes", zh: "重命名自 %s，内容无变更"},
-		KeyReviewSomeToolChangesOrDiff:              {en: " · Some tool changes or diff lines were omitted", zh: " · 部分工具修改或差异行已省略"},
-		KeyReviewSomeToolChangesOrDiff2:             {en: "Some tool changes or diff lines were omitted", zh: "部分工具修改或差异行已省略"},
-		KeyReviewToggleCollapseAll:                  {en: "Toggle collapse all", zh: "全部折叠或展开"},
-		KeyReviewToggleDiff:                         {en: "Toggle diff", zh: "折叠或展开 Diff"},
-		KeyReviewToolEdits:                          {en: "Tool Edits", zh: "工具修改"},
-		KeyReviewToolEditsD:                         {en: "Tool Edits · %d", zh: "工具修改 · %d"},
-		KeyReviewUnableToLoadChanges:                {en: "Unable to load changes", zh: "无法加载变更"},
-		KeyReviewUnableToReadRepositoryChanges:      {en: "Unable to read repository changes: ", zh: "无法读取仓库变更："},
-		KeyReviewUnableToReadToolChanges:            {en: "Unable to read tool changes: ", zh: "无法读取工具修改："},
-		KeyReviewVs:                                 {en: "vs ", zh: "对比 "},
-		KeyReviewWorkingTreeClean:                   {en: "Working tree clean", zh: "工作区无变更"},
-		KeyToolbeltComposeMultilinePromptCtrlEnter:  {en: "Compose multiline prompt... (Ctrl+Enter to send)", zh: "编写多行提示词... (Ctrl+Enter 发送)"},
-		KeyToolbeltDDirty:                           {en: "%d dirty", zh: "%d 处变更"},
-		KeyToolbeltHideRichInput:                    {en: "Hide Rich Input", zh: "收起富文本输入"},
-		KeyToolbeltOpenGitReview:                    {en: "Open Git Review", zh: "打开 Git 审查"},
-		KeyToolbeltToggleMultilineRichInputCtrl:     {en: "Toggle multiline Rich Input (Ctrl+G)", zh: "切换多行富文本输入 (Ctrl+G)"},
-		KeyApprovalsCostSummary:                     {en: "Spent $%.2f  +  Est. $%.2f", zh: "已花费 $%.2f  +  预估 $%.2f"},
+		KeyReviewNoToolEditsCaptured:               {en: "No tool edits captured", zh: "未捕获到工具修改"},
+		KeyReviewNoUncommittedChanges:              {en: "No uncommitted changes", zh: "没有未提交的变更"},
+		KeyReviewRefreshChanges:                    {en: "Refresh changes", zh: "刷新变更"},
+		KeyReviewRenamedFromSWithNo:                {en: "Renamed from %s with no content changes", zh: "重命名自 %s，内容无变更"},
+		KeyReviewSomeToolChangesOrDiff:             {en: " · Some tool changes or diff lines were omitted", zh: " · 部分工具修改或差异行已省略"},
+		KeyReviewSomeToolChangesOrDiff2:            {en: "Some tool changes or diff lines were omitted", zh: "部分工具修改或差异行已省略"},
+		KeyReviewToggleCollapseAll:                 {en: "Toggle collapse all", zh: "全部折叠或展开"},
+		KeyReviewToggleDiff:                        {en: "Toggle diff", zh: "折叠或展开 Diff"},
+		KeyReviewToolEdits:                         {en: "Tool Edits", zh: "工具修改"},
+		KeyReviewToolEditsD:                        {en: "Tool Edits · %d", zh: "工具修改 · %d"},
+		KeyReviewUnableToLoadChanges:               {en: "Unable to load changes", zh: "无法加载变更"},
+		KeyReviewUnableToReadRepositoryChanges:     {en: "Unable to read repository changes: ", zh: "无法读取仓库变更："},
+		KeyReviewUnableToReadToolChanges:           {en: "Unable to read tool changes: ", zh: "无法读取工具修改："},
+		KeyReviewVs:                                {en: "vs ", zh: "对比 "},
+		KeyReviewWorkingTreeClean:                  {en: "Working tree clean", zh: "工作区无变更"},
+		KeyToolbeltComposeMultilinePromptCtrlEnter: {en: "Compose multiline prompt... (Ctrl+Enter to send)", zh: "编写多行提示词... (Ctrl+Enter 发送)"},
+		KeyToolbeltDDirty:                          {en: "%d dirty", zh: "%d 处变更"},
+		KeyToolbeltHideRichInput:                   {en: "Hide Rich Input", zh: "收起富文本输入"},
+		KeyToolbeltOpenGitReview:                   {en: "Open Git Review", zh: "打开 Git 审查"},
+		KeyToolbeltToggleMultilineRichInputCtrl:    {en: "Toggle multiline Rich Input (Ctrl+G)", zh: "切换多行富文本输入 (Ctrl+G)"},
+		KeyApprovalsCostSummary:                    {en: "Spent $%.2f  +  Est. $%.2f", zh: "已花费 $%.2f  +  预估 $%.2f"},
 		KeyApprovalsInvalidActionScope: {
 			en: "Grant invalidated: action outside approved grant scope",
 			zh: "授权已失效：操作超出了已批准的授权范围",
@@ -471,23 +341,14 @@ func init() {
 			en: "Plugin view timed out; showing last known valid snapshot",
 			zh: "插件视图已超时；正在显示最后一次已知的有效快照",
 		},
-		KeyPreviewErrBinaryFile:       {en: "Binary file cannot be previewed as text", zh: "二进制文件无法以文本预览"},
-		KeyPreviewErrCorruptImage:     {en: "Corrupt or unsupported image", zh: "图片已损坏或格式不受支持"},
-		KeyPreviewErrImageDimensions:  {en: "Image dimensions exceed preview limit", zh: "图片尺寸超出预览上限"},
-		KeyPreviewErrImageMemory:      {en: "Image decoded memory exceeds budget", zh: "图片解码内存超出预算"},
-		KeyPreviewErrImageTooLarge:    {en: "Image file exceeds size limit", zh: "图片文件超出大小上限"},
-		KeyPreviewErrReadFailed:       {en: "Failed to open preview", zh: "打开预览失败"},
-		KeyPreviewMetaShowing:         {en: "Showing %s of %s", zh: "显示 %s / 共 %s"},
-		KeyResearchCopiedRepro:        {en: "Copied reproducible command", zh: "已复制复现命令"},
-		KeyResearchInterpTitle:        {en: "Model Interpretations (Reasoning & Claims)", zh: "模型解读（推理与论断）"},
-		KeyResearchKpiAuditedRuns:     {en: " audited runs", zh: " 次审计运行"},
-		KeyResearchKpiBaselines:       {en: " baselines", zh: " 项基线"},
-		KeyResearchKpiFaults:          {en: " faults", zh: " 次故障"},
-		KeyResearchKpiManualOverrides: {en: "manual overrides", zh: "次人工接管"},
-		KeyResearchKpiValidSep:        {en: " valid | ", zh: " 条有效 | "},
-		KeyResearchObsTitle:           {en: "Experimental Observations (Empirical Facts)", zh: "实验观察（实证事实）"},
-		KeyResearchWorkbenchTitle:     {en: "Vibe Research Workbench", zh: "科研实验台"},
-		KeyToolbeltClean:              {en: "Clean", zh: "干净"},
-		KeyToolbeltDetached:           {en: "detached", zh: "游离 HEAD"},
+		KeyPreviewErrBinaryFile:      {en: "Binary file cannot be previewed as text", zh: "二进制文件无法以文本预览"},
+		KeyPreviewErrCorruptImage:    {en: "Corrupt or unsupported image", zh: "图片已损坏或格式不受支持"},
+		KeyPreviewErrImageDimensions: {en: "Image dimensions exceed preview limit", zh: "图片尺寸超出预览上限"},
+		KeyPreviewErrImageMemory:     {en: "Image decoded memory exceeds budget", zh: "图片解码内存超出预算"},
+		KeyPreviewErrImageTooLarge:   {en: "Image file exceeds size limit", zh: "图片文件超出大小上限"},
+		KeyPreviewErrReadFailed:      {en: "Failed to open preview", zh: "打开预览失败"},
+		KeyPreviewMetaShowing:        {en: "Showing %s of %s", zh: "显示 %s / 共 %s"},
+		KeyToolbeltClean:             {en: "Clean", zh: "干净"},
+		KeyToolbeltDetached:          {en: "detached", zh: "游离 HEAD"},
 	})
 }

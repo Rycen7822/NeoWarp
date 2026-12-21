@@ -87,7 +87,7 @@ func (b BudgetLimits) Exceeded(u BudgetUsage) (string, bool) {
 	return "", false
 }
 
-// Goal is a durable automation or research objective persisted in neowarpd.
+// Goal is a durable automation objective persisted in neowarpd.
 type Goal struct {
 	GoalID             string       `json:"goal_id"`
 	WorkspaceID        string       `json:"workspace_id"`

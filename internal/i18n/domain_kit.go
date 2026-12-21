@@ -7,7 +7,6 @@ const (
 	KeyKitClosePreview         Key = "kit.close_preview"
 	KeyKitCloseGitReview       Key = "kit.close_git_review"
 	KeyKitCloseApprovals       Key = "kit.close_approvals"
-	KeyKitCloseVibeResearch    Key = "kit.close_vibe_research"
 	KeyKitCloseView            Key = "kit.close_view"
 	KeyKitCloseAddProjectDlg   Key = "kit.close_add_project_dialog"
 	KeyKitCloseNewWorkspaceDlg Key = "kit.close_new_workspace_dialog"
@@ -41,7 +40,6 @@ func init() {
 		KeyKitClosePreview:         {en: "Close preview", zh: "关闭预览"},
 		KeyKitCloseGitReview:       {en: "Close Git Review", zh: "关闭 Git 审查"},
 		KeyKitCloseApprovals:       {en: "Close Approvals", zh: "关闭审批面板"},
-		KeyKitCloseVibeResearch:    {en: "Close Vibe Research", zh: "关闭科研实验台"},
 		KeyKitCloseView:            {en: "Close view", zh: "关闭视图"},
 		KeyKitCloseAddProjectDlg:   {en: "Close add project dialog", zh: "关闭添加项目弹窗"},
 		KeyKitCloseNewWorkspaceDlg: {en: "Close new workspace dialog", zh: "关闭新建工作区弹窗"},

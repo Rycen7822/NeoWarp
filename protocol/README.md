@@ -35,8 +35,3 @@ This directory holds versioned schemas and Go contract packages (mirrored in
   `OSTriggerManager`) enforcing zero default startup daemon (`WakeNone`,
   `StartupDaemonEnabled == false`), mandatory local auth, and forbidden `L3`
   automated permission ceilings.
-- `researchv1` (Go package `protocol/researchv1`): pure-stdlib headless
-  research and experimentation schemas (`ChartSpec` + `ArtifactFallback`,
-  `ComparisonTableWindow` + `ResearchKPIReport`, `DatasetManifest` +
-  `CheckpointGCPolicy`, and on-demand PDF / system reader handoff contracts)
-  with zero GUI, MyGo, terminal, or WebView dependencies.

@@ -957,8 +957,6 @@ func (h shellSettingsHost) DeactivateAllOptional() {
 	h.bumpChrome()
 }
 
-func (h shellSettingsHost) OpenResearchWorkbench() { h.Shell.OpenResearchWorkbench() }
-
 func (h shellSettingsHost) ToggleSecretRedaction() {
 	h.mutateSanitizerSettings(func(s *config.Settings) {
 		s.SecretRedactionEnabled = config.BoolPtr(!s.SecretRedactionOn())

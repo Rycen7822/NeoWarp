@@ -29,9 +29,6 @@ var expectedCoreTables = []string{
 	"sessions",
 	"approvals",
 	"artifacts",
-	"research_specs",
-	"research_runs",
-	"metrics",
 }
 
 // BackupResult summarizes a consistent stop-write database backup.

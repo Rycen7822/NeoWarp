@@ -1,4 +1,4 @@
-package researchv1
+package chart
 
 import (
 	"errors"
@@ -7,9 +7,11 @@ import (
 	"strings"
 )
 
+const NumberFormatTabular = "tnum"
+
 var (
-	ErrInvalidChartSpec        = errors.New("researchv1: invalid chart spec")
-	ErrForbiddenWebViewContent = errors.New("researchv1: webview/html/js content is forbidden")
+	ErrInvalidChartSpec        = errors.New("chart: invalid chart spec")
+	ErrForbiddenWebViewContent = errors.New("chart: webview/html/js content is forbidden")
 )
 
 type SeriesKind string
@@ -86,10 +88,10 @@ func (a AxisSpec) Validate() error {
 	if !a.Scale.Valid() {
 		return fmt.Errorf("%w: unsupported axis scale %q", ErrInvalidChartSpec, a.Scale)
 	}
-	if a.Min != nil && !isFinite(*a.Min) {
+	if a.Min != nil && !isFinite64(*a.Min) {
 		return fmt.Errorf("%w: axis min must be finite", ErrInvalidChartSpec)
 	}
-	if a.Max != nil && !isFinite(*a.Max) {
+	if a.Max != nil && !isFinite64(*a.Max) {
 		return fmt.Errorf("%w: axis max must be finite", ErrInvalidChartSpec)
 	}
 	if a.Min != nil && a.Max != nil && *a.Min >= *a.Max {
@@ -115,7 +117,7 @@ type ChartPoint struct {
 }
 
 func (p ChartPoint) Validate() error {
-	if !isFinite(p.X) {
+	if !isFinite64(p.X) {
 		return fmt.Errorf("%w: point x must be finite", ErrInvalidChartSpec)
 	}
 	if p.NonFinite {
@@ -127,7 +129,7 @@ func (p ChartPoint) Validate() error {
 	if p.Y == nil {
 		return fmt.Errorf("%w: finite point requires y value", ErrInvalidChartSpec)
 	}
-	if !isFinite(*p.Y) {
+	if !isFinite64(*p.Y) {
 		return fmt.Errorf("%w: point y must be finite (set non_finite=true instead)", ErrInvalidChartSpec)
 	}
 	return nil
@@ -182,15 +184,14 @@ func (m BaselineMarker) Validate() error {
 	if !m.Axis.Valid() {
 		return fmt.Errorf("%w: baseline marker %q invalid axis %q", ErrInvalidChartSpec, m.ID, m.Axis)
 	}
-	if !isFinite(m.Value) {
+	if !isFinite64(m.Value) {
 		return fmt.Errorf("%w: baseline marker %q value must be finite", ErrInvalidChartSpec, m.ID)
 	}
 	return nil
 }
 
 // ArtifactFallback points to a pre-rendered static PNG or SVG artifact for
-// complex plots (heatmaps, 3D surfaces, custom Matplotlib figures) without
-// introducing any WebView or HTML/JS runtime.
+// complex plots without introducing any WebView or HTML/JS runtime.
 type ArtifactFallback struct {
 	ArtifactID string              `json:"artifact_id"`
 	Format     ArtifactImageFormat `json:"format"`
@@ -237,12 +238,10 @@ func (f ArtifactFallback) Validate() error {
 	return nil
 }
 
-// ChartSpec is the versioned native chart contract rendered directly by MyGo
+// ChartSpec is the native chart specification rendered directly by MyGo
 // canvas primitives, or via a verified PNG/SVG ArtifactFallback when complex
 // plotting is required. Zero WebView rendering is permitted.
 type ChartSpec struct {
-	Version          uint8             `json:"version"`
-	SchemaVersion    string            `json:"schema_version"`
 	ID               string            `json:"id"`
 	Title            string            `json:"title"`
 	Subtitle         string            `json:"subtitle,omitempty"`
@@ -260,22 +259,9 @@ func (c ChartSpec) EffectiveMode() ChartRenderMode {
 	return RenderModeNative
 }
 
-func validateVersionHeader(version uint8, schemaVersion string, sentinel error) error {
-	if version != Version1 {
-		return fmt.Errorf("%w: unsupported version %d", sentinel, version)
-	}
-	if schemaVersion != SchemaVersion {
-		return fmt.Errorf("%w: unsupported schema_version %q", sentinel, schemaVersion)
-	}
-	return nil
-}
-
-// Validate verifies versioned ChartSpec invariants. Either at least one native
-// series or a verified PNG/SVG ArtifactFallback must be present.
+// Validate verifies ChartSpec invariants. Either at least one native series or
+// a verified PNG/SVG ArtifactFallback must be present.
 func (c ChartSpec) Validate() error {
-	if err := validateVersionHeader(c.Version, c.SchemaVersion, ErrInvalidChartSpec); err != nil {
-		return err
-	}
 	if strings.TrimSpace(c.ID) == "" {
 		return fmt.Errorf("%w: chart id is required", ErrInvalidChartSpec)
 	}
@@ -321,10 +307,6 @@ func (c ChartSpec) Validate() error {
 	return nil
 }
 
-func isFinite(v float64) bool {
-	return !math.IsNaN(v) && !math.IsInf(v, 0)
-}
-
 func isForbiddenWebFormat(s string) bool {
 	lower := strings.ToLower(strings.TrimSpace(s))
 	switch lower {
@@ -361,4 +343,8 @@ func isValidSHA256Hex(s string) bool {
 		}
 	}
 	return true
+}
+
+func isFinite64(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0)
 }

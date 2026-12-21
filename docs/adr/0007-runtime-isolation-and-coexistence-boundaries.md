@@ -4,10 +4,9 @@
 
 NeoWarp ADE runs side-by-side with legacy Rust NeoWarp v0.2.x on Windows,
 manages versioned payloads through a lightweight shim, coordinates shared
-Windows/WSL2 GPUs and in-distro runners, hosts TypeScript extensions, tracks
-external research datasets, and schedules opt-in triggers. Non-obvious
-boundaries protect legacy installs, live upgrades, host domains, and cold-
-start overhead.
+Windows/WSL2 GPUs and in-distro runners, hosts TypeScript extensions, and
+schedules opt-in triggers. Non-obvious boundaries protect legacy installs,
+live upgrades, host domains, and cold-start overhead.
 
 ## Decisions
 
@@ -85,15 +84,7 @@ start overhead.
      or `mcp`); all other plugins run in isolated processes reaped when
      `RuntimeRef` drops to zero.
 
-6. **Zero-copy read-only external dataset registry
-   (`internal/store/datasets/doc.go`, `registry.go`)**
-   - External datasets register strictly zero-copy and read-only without
-     copying dataset bytes into ADE storage. Escaping symlinks and traversal
-     segments are rejected, streaming SHA-256 verification reuses one
-     fixed-size buffer, and manifest index writes use checksummed temp-file
-     + fsync + atomic rename persistence.
-
-7. **Opt-in zero-daemon triggers and deterministic schedule stagger
+6. **Opt-in zero-daemon triggers and deterministic schedule stagger
    (`internal/scheduler/triggers/doc.go`, `dispatcher.go`, `schedule.go`,
    `protocol/integrationsv1/trigger.go`)**
    - Trigger managers keep `DaemonCount() == 0` and launch zero background

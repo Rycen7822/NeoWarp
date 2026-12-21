@@ -280,7 +280,6 @@ func (h *fakeSettingsHost) ADEDiagnostics() ADEDiagnosticsSummary {
 }
 func (h *fakeSettingsHost) DeactivateAllOptional()                      {}
 func (h *fakeSettingsHost) OpenApprovalsPane()                          {}
-func (h *fakeSettingsHost) OpenResearchWorkbench()                      {}
 func (h *fakeSettingsHost) ToggleSecretRedaction()                      {}
 func (h *fakeSettingsHost) AddCustomSecretPattern(string, string) error { return nil }
 func (h *fakeSettingsHost) RemoveCustomSecretPattern(int)               {}

@@ -329,7 +329,7 @@ func (s *Store) MarkArtifactEvicted(ctx context.Context, artifactID string) erro
 	return s.execRequireRow(ctx, `UPDATE artifacts SET evicted = 1 WHERE artifact_id = ?`, artifactID)
 }
 
-// DeleteArtifact deletes an artifact row (fails if referenced by research_runs conclusion FK).
+// DeleteArtifact deletes an artifact metadata row by ID.
 func (s *Store) DeleteArtifact(ctx context.Context, artifactID string) error {
 	return s.execRequireRow(ctx, `DELETE FROM artifacts WHERE artifact_id = ?`, artifactID)
 }
