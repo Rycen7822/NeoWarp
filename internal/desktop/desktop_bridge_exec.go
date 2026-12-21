@@ -567,10 +567,9 @@ func (b *DesktopBridge) execTerminalClose(ctx context.Context, args rawObj) (any
 		if !b.sh.workspace.HasLivePane(paneID) {
 			return nil, notFoundErr("pane %q not found", paneID)
 		}
-		if err := b.sh.workspace.ClosePane(paneID); err != nil {
+		if err := b.sh.closeTerminalPane(paneID, false); err != nil {
 			return nil, err
 		}
-		b.sh.syncActiveTabMetadata()
 		return map[string]any{"pane_id": paneID, "closed": true}, nil
 	})
 }

@@ -852,12 +852,17 @@ func validateOpenURL(raw string) (string, bool) {
 	if trimmed == "" {
 		return "", false
 	}
+	for _, r := range trimmed {
+		if unicode.IsSpace(r) || unicode.IsControl(r) {
+			return "", false
+		}
+	}
 	parsed, err := url.Parse(trimmed)
 	if err != nil {
 		return "", false
 	}
 	scheme := strings.ToLower(parsed.Scheme)
-	if (scheme != "http" && scheme != "https") || parsed.Host == "" {
+	if (scheme != "http" && scheme != "https") || strings.TrimSpace(parsed.Hostname()) == "" {
 		return "", false
 	}
 	return trimmed, true
@@ -882,22 +887,39 @@ func FormatActionMessage(ev ActionEvent) string {
 		if name := strings.TrimSpace(ev.FormName); name != "" {
 			if nested, ok := ev.FormState[name].(map[string]any); ok {
 				fields = nested
+			} else {
+				fields = nil
+			}
+		}
+		plainKeys := make(map[string]bool, len(fields))
+		for k := range fields {
+			if !strings.HasPrefix(k, "$") {
+				if clean := strings.TrimSpace(k); clean != "" {
+					plainKeys[clean] = true
+				}
 			}
 		}
 		flat := make(map[string]string, len(fields))
 		for k, rawVal := range fields {
+			isDollar := strings.HasPrefix(k, "$")
+			cleanKey := strings.TrimSpace(strings.TrimPrefix(k, "$"))
+			if cleanKey == "" || (isDollar && plainKeys[cleanKey]) {
+				continue
+			}
 			val := rawVal
 			if m, ok := rawVal.(map[string]any); ok {
 				if inner, has := m["value"]; has {
 					val = inner
 				}
 			}
+			if val == nil {
+				continue
+			}
 			txt := strings.TrimSpace(toStringJS(val))
 			if txt == "" {
 				continue
 			}
-			cleanKey := strings.TrimPrefix(k, "$")
-			if _, exists := flat[cleanKey]; !exists || !strings.HasPrefix(k, "$") {
+			if _, exists := flat[cleanKey]; !exists || !isDollar {
 				flat[cleanKey] = txt
 			}
 		}

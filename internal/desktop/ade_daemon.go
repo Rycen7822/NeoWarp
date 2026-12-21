@@ -206,7 +206,10 @@ func (h *ADEHost) connectDaemonWithGen(
 	}
 	h.clearDaemonClientStateLocked()
 	h.daemonClient = client
-	appState := h.approvalsState
+	var appState *approvals.State
+	if h.approvalsActive {
+		appState = h.approvalsState
+	}
 	wsRoot := h.workspaceRoot
 	h.mu.Unlock()
 	if appState != nil {
@@ -686,7 +689,10 @@ func boundedRPCCtx(parent context.Context, d time.Duration) (context.Context, co
 
 func (h *ADEHost) refreshApprovalsFromDaemonAsync() {
 	h.mu.Lock()
-	appState := h.approvalsState
+	var appState *approvals.State
+	if h.approvalsActive {
+		appState = h.approvalsState
+	}
 	client := h.liveDaemonClientLocked()
 	wsRoot := h.workspaceRoot
 	h.mu.Unlock()

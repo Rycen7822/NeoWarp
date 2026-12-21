@@ -428,9 +428,16 @@ func (t *tipState) showMode(id nodeID, link int, instant bool) {
 	c.pushLayer(&t.l, func(tip Element) {
 		if look != nil {
 			tip.Role(RoleTooltip)
-			look(tip)
 			if instant {
+				func() {
+					prev := e.instant
+					e.instant = true
+					defer func() { e.instant = prev }()
+					look(tip)
+				}()
 				tip.Style(style.Enter())
+			} else {
+				look(tip)
 			}
 			if e.n(tip.id).first != 0 {
 				return

@@ -114,6 +114,11 @@ func (sh *Shell) ActivateChatTab(tabID string) bool {
 		return false
 	}
 	sh.settingsState.Active.Set(false)
+	if sh.wb != nil && sh.wb.ade != nil {
+		if mod := sh.wb.ade.BotsModule(); mod != nil && mod.State != nil && mod.State.WizardOpen != nil {
+			mod.State.WizardOpen.Set(false)
+		}
+	}
 	if sh.activeBlankTab != nil {
 		sh.activeBlankTab.Set("")
 	}
@@ -328,6 +333,7 @@ func (sh *Shell) SetTerminalChatCover(paneID string, enabled bool) bool {
 
 	termLabel := sh.paneCoverLabel(cleanID)
 	if !sh.workspace.SetPaneCover(cleanID, func() ui.Element {
+		sh.scheduleFlushPendingChatUI(sess)
 		return chatui.TerminalChatOverlay(chatui.TerminalChatOverlayProps{
 			Tokens:        sh.Tokens(),
 			State:         sess,
@@ -543,6 +549,9 @@ func (sh *Shell) releaseChatSessionIfUnused(sessID string) {
 		}
 	}
 	sh.mu.RUnlock()
+	if sess := sh.wb.ade.ChatSession(sessID); sess != nil {
+		pendingChatUI.drop(sess)
+	}
 	sh.wb.ade.CloseChatSession(sessID)
 }
 
@@ -1246,6 +1255,7 @@ func (sh *Shell) resolveChatPromptAsync(sess *chatui.SessionState, res chatui.Pr
 	if prevPrompt == nil {
 		prevPrompt = sess.ActivePrompt.Peek()
 	}
+	epoch := sess.BumpPromptEpoch()
 	if sess.ActivePrompt.Peek() != nil {
 		sess.ActivePrompt.Set(nil)
 	}
@@ -1278,6 +1288,9 @@ func (sh *Shell) resolveChatPromptAsync(sess *chatui.SessionState, res chatui.Pr
 	go func() {
 		rollback := func(errText string) {
 			sh.postChatUI(sess, func() {
+				if sess.PromptEpoch() != epoch {
+					return
+				}
 				if prevPrompt != nil && sess.ActivePrompt.Peek() == nil {
 					sess.ActivePrompt.Set(prevPrompt)
 				}
@@ -1339,6 +1352,7 @@ func (sh *Shell) renderChatTabPane(tokens kit.Tokens, tabID string) {
 	if sess == nil {
 		return
 	}
+	sh.scheduleFlushPendingChatUI(sess)
 	chatui.ChatView(chatui.ChatViewProps{
 		Tokens:  tokens,
 		State:   sess,
@@ -1351,6 +1365,7 @@ func (sh *Shell) renderSplitChatPane(tokens kit.Tokens) {
 	if sess == nil {
 		return
 	}
+	sh.scheduleFlushPendingChatUI(sess)
 	chatui.ChatView(chatui.ChatViewProps{
 		Tokens:  tokens,
 		State:   sess,

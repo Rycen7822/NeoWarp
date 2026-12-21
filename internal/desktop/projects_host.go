@@ -25,6 +25,8 @@ import (
 	"github.com/egoist/mygo"
 )
 
+const persistedProjectsMarker = "projects.present"
+
 type tabWorkspaceBinding struct {
 	ProjectID    string
 	WorkspaceID  string
@@ -66,6 +68,10 @@ func (sh *Shell) OpenAddProjectDialog(envID, mode, bindProjectID string) {
 // RefreshProjectsCatalog fetches project.catalog (and env.list when initial or
 // dialog-triggered) asynchronously from neowarpd and updates ProjectsState.
 func (sh *Shell) RefreshProjectsCatalog(includeHidden bool) {
+	sh.refreshProjectsCatalog(includeHidden, true)
+}
+
+func (sh *Shell) refreshProjectsCatalog(includeHidden, activate bool) {
 	if sh.closed.Load() || sh.wb == nil || sh.wb.ade == nil || sh.wb.projectsState == nil {
 		return
 	}
@@ -76,7 +82,18 @@ func (sh *Shell) RefreshProjectsCatalog(includeHidden bool) {
 	go func() {
 		ctx, cancel := context.WithTimeout(sh.lifecycleCtx(), 15*time.Second)
 		defer cancel()
-		client, err := sh.ensureProjectsDaemon(ctx)
+		var (
+			client *ipc.Client
+			err    error
+		)
+		if activate {
+			client, err = sh.ensureProjectsDaemon(ctx)
+		} else {
+			client = sh.wb.ade.DaemonClient()
+			if client == nil {
+				return
+			}
+		}
 		if err != nil {
 			sh.postUI(func() {
 				if sh.wb != nil && sh.wb.projectsState != nil {
@@ -107,6 +124,9 @@ func (sh *Shell) RefreshProjectsCatalog(includeHidden bool) {
 		}
 		wg.Wait()
 		if catErr != nil {
+			if !activate {
+				return
+			}
 			sh.postUI(func() {
 				if sh.wb != nil && sh.wb.projectsState != nil {
 					sh.wb.projectsState.Error.Set(catErr.Error())
@@ -114,6 +134,12 @@ func (sh *Shell) RefreshProjectsCatalog(includeHidden bool) {
 			})
 			return
 		}
+		hasProjects := len(snap.Projects) > 0 || len(snap.Workspaces) > 0
+		if !activate && hasProjects {
+			sh.wb.ade.ActivateProjects()
+		}
+		sh.syncPersistedProjectsMarker(hasProjects)
+		sh.wb.projectsLoaded.Store(true)
 		sh.postUI(func() {
 			if sh.wb == nil || sh.wb.projectsState == nil {
 				return
@@ -277,11 +303,18 @@ func (sh *Shell) maybeLoadProjectsCatalogAsync(force bool) {
 		if sh.wb.projectsLoaded.Load() {
 			return
 		}
-		if !sh.wb.ade.DaemonConnected() && !sh.hasPersistedProjectsDataOnDisk() {
+		if sh.wb.ade.DaemonConnected() {
+			sh.refreshProjectsCatalog(sh.wb.projectsState.ShowHidden.Peek(), false)
+			return
+		}
+		if !sh.hasPersistedProjectsDataOnDisk() {
+			return
+		}
+		if sh.wb.ade.BotsEnabled() {
 			return
 		}
 	}
-	sh.RefreshProjectsCatalog(sh.wb.projectsState.ShowHidden.Peek())
+	sh.refreshProjectsCatalog(sh.wb.projectsState.ShowHidden.Peek(), true)
 }
 
 func (sh *Shell) hasPersistedProjectsDataOnDisk() bool {
@@ -289,12 +322,25 @@ func (sh *Shell) hasPersistedProjectsDataOnDisk() bool {
 	if dir == "" {
 		return false
 	}
-	for _, name := range []string{"automation.db", wssessions.CatalogFileName, "sessions.json"} {
+	for _, name := range []string{persistedProjectsMarker, wssessions.CatalogFileName, "sessions.json"} {
 		if info, err := os.Stat(filepath.Join(dir, name)); err == nil && !info.IsDir() {
 			return true
 		}
 	}
 	return false
+}
+
+func (sh *Shell) syncPersistedProjectsMarker(hasProjects bool) {
+	dir := strings.TrimSpace(sh.cfg.DataDir)
+	if dir == "" {
+		return
+	}
+	markerPath := filepath.Join(dir, persistedProjectsMarker)
+	if hasProjects {
+		_ = os.WriteFile(markerPath, []byte("1\n"), 0o600)
+		return
+	}
+	_ = os.Remove(markerPath)
 }
 
 func (sh *Shell) refreshProjectsCatalogCurrent() {

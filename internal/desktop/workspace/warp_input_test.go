@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
@@ -769,5 +770,134 @@ func TestWarpPromptChipEnvSwitchersCondaAndNode(t *testing.T) {
 	wantNodeCmd := buildNodeSwitchCommand(st.nodeChoices.Peek().Manager, "v26.5.1", false) + "\r"
 	if got := waitWritten(wantNodeCmd); !strings.Contains(got, wantNodeCmd) {
 		t.Fatalf("written after node click = %q, want %q", got, wantNodeCmd)
+	}
+}
+
+func TestWarpInputCompletionSwitcherHighlightRegressions(t *testing.T) {
+	condaCases := []struct {
+		name  string
+		shell terminal.ShellKind
+		isWSL bool
+		want  string
+	}{
+		{"ml", terminal.ShellZsh, false, "conda activate ml"},
+		{"my env", terminal.ShellZsh, false, `conda activate "my env"`},
+		{"bad;id", terminal.ShellZsh, false, "conda activate 'bad;id'"},
+		{"$(whoami)", terminal.ShellPwsh, false, "conda activate '$(whoami)'"},
+		{"a'b", terminal.ShellZsh, true, `conda activate 'a'\''b'`},
+		{"a'b", terminal.ShellPwsh, false, "conda activate 'a''b'"},
+		{`a\'b`, terminal.ShellFish, false, `conda activate 'a\\\'b'`},
+		{"bad&id", terminal.ShellCmd, false, ""},
+		{"bad\nid", terminal.ShellZsh, false, ""},
+		{"bad\u2019id", terminal.ShellPwsh, false, ""},
+	}
+	for _, tc := range condaCases {
+		if got := buildCondaActivateCommand(tc.name, tc.shell, tc.isWSL); got != tc.want {
+			t.Fatalf("buildCondaActivateCommand(%q, %q, %v) = %q, want %q", tc.name, tc.shell, tc.isWSL, got, tc.want)
+		}
+	}
+
+	orig := "cd 中文"
+	res := convertNativeCompletionResponse(terminal.NativeCompletionResponse{
+		RequestID:     1,
+		ReplaceStart:  4,
+		ReplaceLength: 2,
+		Candidates:    []terminal.NativeCompletionCandidate{{InsertText: "中文目录/", Kind: "dir"}},
+	}, orig, len(orig))
+	if res.TokenStart != 3 || res.TokenEnd != len(orig) {
+		t.Fatalf("mid-UTF8 native span = [%d,%d], want [3,%d]", res.TokenStart, res.TokenEnd, len(orig))
+	}
+
+	ws := New(Config{InputMode: config.InputModeWarp})
+	defer func() { _ = ws.Close() }()
+	st := ws.inputStateFor("pane-reg")
+	st.ed.Buffer.Reset(orig)
+	st.ed.Select(len(orig), len(orig))
+	st.compTokStart = 4
+	st.compTokEnd = 5
+	ws.acceptCompletionItem(st, WarpCompletionItem{InsertText: "中文目录/", IsDir: true})
+	if got := st.ed.Buffer.String(); !utf8.ValidString(got) || got != "cd 中文目录/文" {
+		t.Fatalf("defensive acceptCompletionItem = %q (valid=%v), want valid UTF-8", got, utf8.ValidString(got))
+	}
+
+	st.ed.Buffer.Reset(`cd "my f`)
+	st.ed.Select(len(`cd "my f`), len(`cd "my f`))
+	ws.applyCompletionResult(st, warpCompletionResult{
+		TokenStart: 3,
+		TokenEnd:   8,
+		Quote:      `"`,
+		Items: []WarpCompletionItem{
+			{InsertText: `"my file1"`, Label: `"my file1"`},
+			{InsertText: `"my file2"`, Label: `"my file2"`},
+		},
+	}, false, "zsh", true)
+	if got := st.ed.Buffer.String(); got != `cd "my file` {
+		t.Fatalf("quoted native LCP = %q, want %q", got, `cd "my file`)
+	}
+
+	homeDir := t.TempDir()
+	for _, d := range []string{
+		filepath.Join(homeDir, "miniconda3", "envs", "ml"),
+		filepath.Join(homeDir, ".conda"),
+		filepath.Join(homeDir, ".nvm", "versions", "node", "v22.12.0"),
+		filepath.Join(homeDir, ".fnm", "node-versions", "v24.15.0"),
+		filepath.Join(homeDir, ".volta", "tools", "image", "node", "24.15.0"),
+	} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", d, err)
+		}
+	}
+	envTxt := filepath.Join(homeDir, "miniconda3") + "\n" +
+		filepath.Join(homeDir, "miniconda3", "envs", "ml") + "\n"
+	if err := os.WriteFile(filepath.Join(homeDir, ".conda", "environments.txt"), []byte(envTxt), 0o644); err != nil {
+		t.Fatalf("write environments.txt: %v", err)
+	}
+	condaEnvs, ok := discoverCondaEnvsUncached(
+		terminal.SessionLaunchSpec{Host: terminal.HostLocal},
+		PaneEnvInfo{Home: homeDir},
+		nil,
+	)
+	if !ok {
+		t.Fatal("expected conda discovered")
+	}
+	for _, e := range condaEnvs {
+		if e == "miniconda3" {
+			t.Fatalf("conda root dir miniconda3 leaked into envs: %v", condaEnvs)
+		}
+	}
+
+	fnmCat := discoverNodeVersionsUncached(
+		terminal.SessionLaunchSpec{Host: terminal.HostLocal},
+		PaneEnvInfo{Home: homeDir},
+		map[string]string{"FNM_MULTISHELL_PATH": filepath.Join(homeDir, ".fnm", "node-versions", "v24.15.0", "installation", "bin")},
+	)
+	if fnmCat.Manager != "fnm" {
+		t.Fatalf("fnmCat.Manager = %q, want fnm", fnmCat.Manager)
+	}
+	voltaCat := discoverNodeVersionsUncached(
+		terminal.SessionLaunchSpec{Host: terminal.HostLocal},
+		PaneEnvInfo{Home: homeDir},
+		map[string]string{"VOLTA_HOME": filepath.Join(homeDir, ".volta")},
+	)
+	if voltaCat.Manager != "volta" {
+		t.Fatalf("voltaCat.Manager = %q, want volta", voltaCat.Manager)
+	}
+
+	line := `FOO="bar" BAR='a b' git status`
+	toks, endState := tokenizeWarpCommandLine(line, warpLexGround, nil)
+	if endState != warpLexGround {
+		t.Fatalf("endState = %d, want ground", endState)
+	}
+	kindAt := func(sub string) editor.TokenKind {
+		pos := strings.Index(line, sub)
+		for _, tk := range toks {
+			if pos < tk.End {
+				return tk.Kind
+			}
+		}
+		return editor.TokenText
+	}
+	if kindAt("git") != editor.TokenFunction || kindAt("status") != editor.TokenProperty {
+		t.Fatalf("quoted env assign highlight: git=%v status=%v", kindAt("git"), kindAt("status"))
 	}
 }

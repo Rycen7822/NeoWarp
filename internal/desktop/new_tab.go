@@ -656,21 +656,36 @@ func (sh *Shell) replaceTabInOrder(oldID, newID string) {
 	}
 	sh.mu.Lock()
 	defer sh.mu.Unlock()
+	gid := sh.tabGroupIDLocked(newID)
 	cleaned := make([]string, 0, len(sh.tabOrder))
-	replaced := false
+	oldIdx := -1
+	hasOtherGroupMember := false
 	for _, id := range sh.tabOrder {
 		if id == newID {
 			continue
 		}
 		if id == oldID {
+			oldIdx = len(cleaned)
 			cleaned = append(cleaned, newID)
-			replaced = true
 			continue
+		}
+		if gid != "" && sh.tabGroupIDLocked(id) == gid {
+			hasOtherGroupMember = true
 		}
 		cleaned = append(cleaned, id)
 	}
-	if !replaced {
-		cleaned = append(cleaned, newID)
+	if oldIdx < 0 {
+		sh.tabOrder = insertInOrderByGroup(cleaned, newID, gid, sh.tabGroupIDLocked)
+		return
+	}
+	if gid != "" && hasOtherGroupMember {
+		leftMatches := oldIdx > 0 && sh.tabGroupIDLocked(cleaned[oldIdx-1]) == gid
+		rightMatches := oldIdx+1 < len(cleaned) && sh.tabGroupIDLocked(cleaned[oldIdx+1]) == gid
+		if !leftMatches && !rightMatches {
+			without := append(cleaned[:oldIdx], cleaned[oldIdx+1:]...)
+			sh.tabOrder = insertInOrderByGroup(without, newID, gid, sh.tabGroupIDLocked)
+			return
+		}
 	}
 	sh.tabOrder = cleaned
 }

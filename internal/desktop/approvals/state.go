@@ -83,6 +83,11 @@ type State struct {
 	daemonClient  DaemonCaller
 	daemonProject string
 
+	postMu    sync.RWMutex
+	postUI    func(func()) bool
+	pendingMu sync.Mutex
+	pendingFn func()
+
 	unmountedMu sync.Mutex
 	uiCtx       kit.ContextBinder
 }
@@ -129,6 +134,27 @@ func (s *State) DaemonProject() string {
 	return s.daemonProject
 }
 
+// SetPostUI registers an optional persistent UI-thread poster (such as the
+// outer Shell context) so background syncs remain UI-thread-safe when unmounted.
+func (s *State) SetPostUI(fn func(func()) bool) {
+	if s == nil {
+		return
+	}
+	s.postMu.Lock()
+	s.postUI = fn
+	s.postMu.Unlock()
+}
+
+func (s *State) hasPostUI() bool {
+	if s == nil {
+		return false
+	}
+	s.postMu.RLock()
+	has := s.postUI != nil
+	s.postMu.RUnlock()
+	return has
+}
+
 // BindContext installs an independent per-mount UI context binding for c and
 // returns a cleanup callback that clears only this binding via CompareAndSwap.
 func (s *State) BindContext(c *ui.Context) func() {
@@ -138,6 +164,19 @@ func (s *State) BindContext(c *ui.Context) func() {
 	s.unmountedMu.Lock()
 	unbind := s.uiCtx.Bind(c)
 	s.unmountedMu.Unlock()
+	s.pendingMu.Lock()
+	pending := s.pendingFn
+	s.pendingFn = nil
+	s.pendingMu.Unlock()
+	if pending != nil {
+		if !s.uiCtx.Post(pending) {
+			s.pendingMu.Lock()
+			if s.pendingFn == nil {
+				s.pendingFn = pending
+			}
+			s.pendingMu.Unlock()
+		}
+	}
 	return unbind
 }
 
@@ -151,12 +190,37 @@ func (s *State) runSerialized(fn func()) {
 	fn()
 }
 
-// Post dispatches fn onto the currently mounted MyGo UI context if present.
+// Post dispatches fn onto the mounted MyGo UI context or fallback poster.
 func (s *State) Post(fn func()) bool {
-	if s == nil {
+	if s == nil || fn == nil {
 		return false
 	}
-	return s.uiCtx.Post(fn)
+	if s.uiCtx.Post(fn) {
+		return true
+	}
+	s.postMu.RLock()
+	post := s.postUI
+	s.postMu.RUnlock()
+	if post != nil {
+		return post(fn)
+	}
+	return false
+}
+
+func (s *State) postOrDefer(fn func()) {
+	if s == nil || fn == nil {
+		return
+	}
+	if s.Post(fn) {
+		return
+	}
+	if s.hasPostUI() {
+		s.pendingMu.Lock()
+		s.pendingFn = fn
+		s.pendingMu.Unlock()
+		return
+	}
+	fn()
 }
 
 func (s *State) HasMountedContext() bool {
@@ -242,10 +306,7 @@ func (s *State) Clear() {
 	if s == nil {
 		return
 	}
-	if s.Post(s.clearOnOwner) {
-		return
-	}
-	s.clearOnOwner()
+	s.postOrDefer(s.clearOnOwner)
 }
 
 func (s *State) clearOnOwner() {

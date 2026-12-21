@@ -107,7 +107,7 @@ func renderProjectsHeader(t kit.Tokens, state *State, props Props) {
 				ui.Row().
 					Focusable().
 					Role(ui.RoleButton).
-					Label("Toggle "+title).
+					Label("Toggle Projects").
 					Style(
 						s.MinHeight(26),
 						s.Align(s.Center),

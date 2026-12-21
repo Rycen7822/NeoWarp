@@ -770,19 +770,39 @@ func (sh *Shell) syncWorkspaceEnvSeal() {
 	})
 }
 
-func (sh *Shell) syncSelfControlPolicyAsync(pluginEnabled, externalEnabled bool) {
-	client := sh.selfControlDaemonClient()
-	if client == nil {
+func (sh *Shell) syncSelfControlPolicyAsync(_, _ bool) {
+	sh.enqueueSelfControlSet(false, nil)
+}
+
+func (sh *Shell) enqueueSelfControlSet(resetToken bool, onResetDone func()) {
+	if sh.selfControlDaemonClient() == nil {
 		return
 	}
 	go func() {
+		sh.selfControlSyncMu.Lock()
+		defer sh.selfControlSyncMu.Unlock()
+		if sh.closed.Load() {
+			return
+		}
+		client := sh.selfControlDaemonClient()
+		if client == nil {
+			return
+		}
+		st := sh.Settings()
+		pluginOn := st.AgentSelfControlPluginEnabled
+		extOn := st.EffectiveAgentSelfControlExternalClients()
+		doReset := resetToken && extOn
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		var out selfControlStatusResult
-		_ = client.Call(ctx, rpcv1.MethodDaemonSelfControlSet, selfControlSetParams{
-			PluginEnabled:          pluginEnabled,
-			ExternalClientsEnabled: externalEnabled,
+		err := client.Call(ctx, rpcv1.MethodDaemonSelfControlSet, selfControlSetParams{
+			PluginEnabled:          pluginOn,
+			ExternalClientsEnabled: extOn,
+			ResetExternalToken:     doReset,
 		}, &out)
+		if err == nil && doReset && onResetDone != nil {
+			onResetDone()
+		}
 	}()
 }
 
@@ -845,8 +865,7 @@ func (h shellSettingsHost) CopyAgentSelfControlConfig() {
 	if !h.Settings().EffectiveAgentSelfControlExternalClients() {
 		return
 	}
-	client := h.selfControlDaemonClient()
-	if client == nil {
+	if h.selfControlDaemonClient() == nil {
 		snippet := formatSelfControlMCPConfig(
 			"http://127.0.0.1:<port>/ade/mcp",
 			"<NEOWARP_EXTERNAL_TOKEN>",
@@ -856,15 +875,32 @@ func (h shellSettingsHost) CopyAgentSelfControlConfig() {
 		return
 	}
 	go func() {
+		h.selfControlSyncMu.Lock()
+		defer h.selfControlSyncMu.Unlock()
+		if h.closed.Load() {
+			return
+		}
+		st := h.Settings()
+		if !st.EffectiveAgentSelfControlExternalClients() {
+			return
+		}
+		client := h.selfControlDaemonClient()
+		if client == nil {
+			return
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		var status selfControlStatusResult
 		err := client.Call(ctx, rpcv1.MethodDaemonSelfControlStatus, map[string]any{}, &status)
 		if err != nil || strings.TrimSpace(status.MCPURL) == "" || strings.TrimSpace(status.ExternalToken) == "" {
+			st = h.Settings()
+			if !st.EffectiveAgentSelfControlExternalClients() {
+				return
+			}
 			status = selfControlStatusResult{}
 			err = client.Call(ctx, rpcv1.MethodDaemonSelfControlSet, selfControlSetParams{
-				PluginEnabled:          true,
-				ExternalClientsEnabled: true,
+				PluginEnabled:          st.AgentSelfControlPluginEnabled,
+				ExternalClientsEnabled: st.EffectiveAgentSelfControlExternalClients(),
 			}, &status)
 		}
 		if err != nil {
@@ -880,6 +916,9 @@ func (h shellSettingsHost) CopyAgentSelfControlConfig() {
 			return
 		}
 		h.applySelfControlUIUpdate(func() {
+			if !h.Settings().EffectiveAgentSelfControlExternalClients() {
+				return
+			}
 			h.copyToClipboard(snippet)
 			h.settingsState.SelfControlFeedback.Set(i18n.KeySettingsSelfControlConfigCopied)
 		})
@@ -890,27 +929,18 @@ func (h shellSettingsHost) ResetAgentSelfControlToken() {
 	if !h.Settings().EffectiveAgentSelfControlExternalClients() {
 		return
 	}
-	client := h.selfControlDaemonClient()
-	if client == nil {
+	if h.selfControlDaemonClient() == nil {
 		h.settingsState.SelfControlFeedback.Set(i18n.KeySettingsSelfControlTokenReset)
 		return
 	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		var out selfControlStatusResult
-		err := client.Call(ctx, rpcv1.MethodDaemonSelfControlSet, selfControlSetParams{
-			PluginEnabled:          true,
-			ExternalClientsEnabled: true,
-			ResetExternalToken:     true,
-		}, &out)
-		if err != nil {
-			return
-		}
+	h.enqueueSelfControlSet(true, func() {
 		h.applySelfControlUIUpdate(func() {
+			if !h.Settings().EffectiveAgentSelfControlExternalClients() {
+				return
+			}
 			h.settingsState.SelfControlFeedback.Set(i18n.KeySettingsSelfControlTokenReset)
 		})
-	}()
+	})
 }
 
 func (h shellSettingsHost) ADEDiagnostics() settingsui.ADEDiagnosticsSummary {

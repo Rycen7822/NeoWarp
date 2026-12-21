@@ -2,9 +2,11 @@ package bots
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 
+	chatui "github.com/Rycen7822/NeoWarp/internal/desktop/chat"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/chat/openui"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
@@ -78,17 +80,31 @@ func HomePanelView(props HomePanelProps) ui.Element {
 				case "settings":
 					SettingsView(SettingsProps{Tokens: t, Module: mod, OnClose: props.OnClose})
 				case "item":
-					ui.Dynamic(func() {
+					type activeWorkItem struct {
+						item WorkItemView
+						ok   bool
+					}
+					activeItem := ui.NewMemoFunc(func() activeWorkItem {
+						allItems := mod.State.WorkItems.Get()
+						mod.State.pruneWorkItemOpenUIRuntimes(allItems)
 						items := filterForBot(
-							mod.State.WorkItems.Get(),
+							allItems,
 							mod.State.SelectedBotID.Get(),
 							func(it WorkItemView) string { return it.BotID },
 						)
 						for _, it := range items {
 							if it.ID == rk.itemID {
-								renderWorkItemDetail(t, mod, it)
-								return
+								return activeWorkItem{item: it, ok: true}
 							}
+						}
+						return activeWorkItem{}
+					}, func(a, b activeWorkItem) bool {
+						return a.ok == b.ok && workItemEqual(a.item, b.item)
+					})
+					ui.Dynamic(func() {
+						cur := activeItem.Get()
+						if cur.ok {
+							renderWorkItemDetail(t, mod, cur.item)
 						}
 					})
 				default:
@@ -764,59 +780,26 @@ func filterForBot[T any](items []T, botID string, itemBotID func(T) string) []T 
 
 var botOpenUILib = sync.OnceValue(openui.DefaultNeoWarpLibrary)
 
-type botNoteSegment struct {
-	isOpenUI bool
-	text     string
-}
-
-func splitBotNoteOpenUI(raw string) []botNoteSegment {
-	norm := strings.ReplaceAll(raw, "\r\n", "\n")
-	if !strings.Contains(norm, "```") || !strings.Contains(strings.ToLower(norm), "openui") {
-		return []botNoteSegment{{text: norm}}
+func workItemEqual(a, b WorkItemView) bool {
+	if a.ID != b.ID || a.BotID != b.BotID || a.Number != b.Number ||
+		a.Title != b.Title || a.Status != b.Status || a.Urgency != b.Urgency ||
+		a.Note != b.Note || a.SnoozedUntil != b.SnoozedUntil ||
+		!slices.Equal(a.Links, b.Links) || len(a.Asks) != len(b.Asks) {
+		return false
 	}
-	lines := strings.Split(norm, "\n")
-	var out []botNoteSegment
-	var buf []string
-	inOpenUI := false
-	fenceTicks := 0
-	flush := func(isUI bool) {
-		joined := strings.TrimSpace(strings.Join(buf, "\n"))
-		buf = buf[:0]
-		if joined != "" {
-			out = append(out, botNoteSegment{isOpenUI: isUI, text: joined})
+	for i := range a.Asks {
+		qa, qb := a.Asks[i], b.Asks[i]
+		if qa.ID != qb.ID || qa.Question != qb.Question || qa.Multi != qb.Multi ||
+			!slices.Equal(qa.Options, qb.Options) {
+			return false
 		}
 	}
-	for _, ln := range lines {
-		trimmed := strings.TrimSpace(ln)
-		ticks := 0
-		for ticks < len(trimmed) && trimmed[ticks] == '`' {
-			ticks++
-		}
-		if inOpenUI {
-			if ticks >= fenceTicks && strings.TrimSpace(trimmed[ticks:]) == "" {
-				inOpenUI = false
-				fenceTicks = 0
-				flush(true)
-				continue
-			}
-			buf = append(buf, ln)
-			continue
-		}
-		if ticks >= 3 && strings.EqualFold(strings.TrimSpace(trimmed[ticks:]), "openui") {
-			flush(false)
-			inOpenUI = true
-			fenceTicks = ticks
-			continue
-		}
-		buf = append(buf, ln)
-	}
-	flush(inOpenUI)
-	return out
+	return true
 }
 
 func renderWorkItemNote(t kit.Tokens, mod *Module, item WorkItemView) {
 	p := t.Palette
-	segs := splitBotNoteOpenUI(item.Note)
+	segs := chatui.SplitOpenUISegments(item.Note)
 	onAction := func(ev openui.ActionEvent) {
 		switch ev.Type {
 		case "continue_conversation":
@@ -854,18 +837,22 @@ func renderWorkItemNote(t kit.Tokens, mod *Module, item WorkItemView) {
 			}
 		}
 	}
+	ouiSlot := 0
 	for _, seg := range segs {
-		if !seg.isOpenUI {
-			ui.Text(seg.text).Style(
+		if seg.Kind != chatui.BodySegmentOpenUI {
+			ui.Text(seg.Text).Style(
 				kit.ApplyUIFont(t.UIFont),
 				s.TextColor(kit.Color(p.TextSub)),
 			)
 			continue
 		}
-		doc := openui.ParseBatch(botOpenUILib(), seg.text)
+		doc := openui.ParseBatch(botOpenUILib(), seg.Text)
+		rt := mod.State.workItemOpenUIRuntime(item.ID, ouiSlot)
+		ouiSlot++
 		openui.RenderDocument(openui.RenderProps{
 			Tokens:   t,
 			Doc:      doc,
+			Runtime:  rt,
 			OnAction: onAction,
 		})
 	}

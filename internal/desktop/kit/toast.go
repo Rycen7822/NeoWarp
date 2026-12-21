@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
@@ -70,13 +71,13 @@ type ToastHost struct {
 	mu         sync.Mutex
 	maxVisible int
 	defaultTTL time.Duration
-	postUI     func(func()) bool
 	nowFn      func() time.Time
 	nextSeq    uint64
 	items      []ToastItem
 	timer      *time.Timer
 	closed     bool
 	rev        *ui.Signal[uint64]
+	revNotify  *revNotifier
 }
 
 // NewToastHost creates a zero-idle-overhead ToastHost (zero timers, zero goroutines).
@@ -91,20 +92,20 @@ func NewToastHost(cfg ...ToastHostConfig) *ToastHost {
 	if c.Now == nil {
 		c.Now = time.Now
 	}
+	rev := ui.NewSignal[uint64](0)
+	rn := newRevNotifier(rev, c.PostUI)
 	return &ToastHost{
 		maxVisible: c.MaxVisible, defaultTTL: c.DefaultTTL,
-		postUI: c.PostUI, nowFn: c.Now, rev: ui.NewSignal[uint64](0),
+		nowFn: c.Now, rev: rev, revNotify: rn,
 	}
 }
 
-// SetPostUI configures the optional UI-thread dispatch helper for async expiry sweeps.
+// SetPostUI configures the optional UI-thread dispatch helper for reactive updates.
 func (h *ToastHost) SetPostUI(fn func(func()) bool) {
 	if h == nil {
 		return
 	}
-	h.mu.Lock()
-	h.postUI = fn
-	h.mu.Unlock()
+	h.revNotify.setPostUI(fn)
 }
 
 // Push enqueues item (evicting the oldest toast if at capacity) and returns its ID.
@@ -118,9 +119,18 @@ func (h *ToastHost) Push(item ToastItem) string {
 		return ""
 	}
 	now := h.nowFn()
-	h.nextSeq++
+	h.pruneExpiredLocked(now)
 	if item.ID = strings.TrimSpace(item.ID); item.ID == "" {
-		item.ID = fmt.Sprintf("toast-%d", h.nextSeq)
+		for {
+			h.nextSeq++
+			cand := fmt.Sprintf("toast-%d", h.nextSeq)
+			if !slices.ContainsFunc(h.items, func(it ToastItem) bool { return it.ID == cand }) {
+				item.ID = cand
+				break
+			}
+		}
+	} else {
+		h.nextSeq++
 	}
 	item.Tone = NormalizeToastTone(item.Tone)
 	item.Title, item.Message = strings.TrimSpace(item.Title), strings.TrimSpace(item.Message)
@@ -146,7 +156,7 @@ func (h *ToastHost) Push(item ToastItem) string {
 	}
 	h.rearmTimerLocked(now)
 	h.mu.Unlock()
-	bumpSignal(h.rev)
+	h.revNotify.notify()
 	return item.ID
 }
 
@@ -164,7 +174,7 @@ func (h *ToastHost) Dismiss(id string) bool {
 	h.items = append(h.items[:idx], h.items[idx+1:]...)
 	h.rearmTimerLocked(h.nowFn())
 	h.mu.Unlock()
-	bumpSignal(h.rev)
+	h.revNotify.notify()
 	return true
 }
 
@@ -179,7 +189,7 @@ func (h *ToastHost) Clear() {
 	h.stopTimerLocked()
 	h.mu.Unlock()
 	if had {
-		bumpSignal(h.rev)
+		h.revNotify.notify()
 	}
 }
 
@@ -248,6 +258,17 @@ func (h *ToastHost) rearmTimerLocked(now time.Time) {
 	}
 }
 
+func (h *ToastHost) pruneExpiredLocked(now time.Time) bool {
+	before := len(h.items)
+	h.items = slices.DeleteFunc(h.items, func(it ToastItem) bool {
+		return !it.expiresAt.IsZero() && !it.expiresAt.After(now)
+	})
+	if len(h.items) == 0 {
+		h.items = nil
+	}
+	return len(h.items) != before
+}
+
 func (h *ToastHost) sweepExpired() {
 	h.mu.Lock()
 	if h.closed {
@@ -255,18 +276,12 @@ func (h *ToastHost) sweepExpired() {
 		h.mu.Unlock()
 		return
 	}
-	now, before := h.nowFn(), len(h.items)
-	h.items = slices.DeleteFunc(h.items, func(it ToastItem) bool {
-		return !it.expiresAt.IsZero() && !it.expiresAt.After(now)
-	})
-	if len(h.items) == 0 {
-		h.items = nil
-	}
+	now := h.nowFn()
+	removed := h.pruneExpiredLocked(now)
 	h.rearmTimerLocked(now)
-	post, removed := h.postUI, len(h.items) != before
 	h.mu.Unlock()
-	if removed && (post == nil || !post(func() { bumpSignal(h.rev) })) {
-		bumpSignal(h.rev)
+	if removed {
+		h.revNotify.notify()
 	}
 }
 
@@ -284,6 +299,7 @@ func ToastHostView(props ToastHostProps) ui.Element {
 	if props.Host == nil {
 		return ui.Box()
 	}
+	ui.OnCleanup(props.Host.revNotify.bind(ui.Current()))
 	t := ResolveTokens(props.Tokens)
 	label := props.Label
 	if label == "" {
@@ -398,11 +414,12 @@ func (sl *statusSlot) priority() int {
 // StatusPillStore maintains a bounded deduped map (max 512 (scope, key) keys)
 // of status pills and progress indicators with zero redraws on identical updates.
 type StatusPillStore struct {
-	mu      sync.RWMutex
-	maxKeys int
-	nextSeq uint64
-	entries map[statusSlotKey]*statusSlot
-	rev     *ui.Signal[uint64]
+	mu        sync.RWMutex
+	maxKeys   int
+	nextSeq   uint64
+	entries   map[statusSlotKey]*statusSlot
+	rev       *ui.Signal[uint64]
+	revNotify *revNotifier
 }
 
 // NewStatusPillStore creates a bounded StatusPillStore (default max 512 keys).
@@ -411,7 +428,21 @@ func NewStatusPillStore(maxKeys ...int) *StatusPillStore {
 	if len(maxKeys) > 0 && maxKeys[0] > 0 {
 		limit = maxKeys[0]
 	}
-	return &StatusPillStore{maxKeys: limit, entries: make(map[statusSlotKey]*statusSlot), rev: ui.NewSignal[uint64](0)}
+	rev := ui.NewSignal[uint64](0)
+	return &StatusPillStore{
+		maxKeys:   limit,
+		entries:   make(map[statusSlotKey]*statusSlot),
+		rev:       rev,
+		revNotify: newRevNotifier(rev, nil),
+	}
+}
+
+// SetPostUI configures the optional UI-thread dispatch helper for reactive updates.
+func (st *StatusPillStore) SetPostUI(fn func(func()) bool) {
+	if st == nil {
+		return
+	}
+	st.revNotify.setPostUI(fn)
 }
 
 func normalizeStatusKey(scope, key string) (statusSlotKey, bool) {
@@ -488,7 +519,7 @@ func setSlotField[T comparable](st *StatusPillStore, k statusSlotKey, val *T, pt
 	}
 	st.mu.Unlock()
 	if changed {
-		bumpSignal(st.rev)
+		st.revNotify.notify()
 	}
 	return changed
 }
@@ -544,7 +575,7 @@ func (st *StatusPillStore) Clear() {
 	clear(st.entries)
 	st.mu.Unlock()
 	if had {
-		bumpSignal(st.rev)
+		st.revNotify.notify()
 	}
 }
 
@@ -614,6 +645,7 @@ func StatusPillStrip(props StatusPillStripProps) ui.Element {
 	if props.Store == nil {
 		return ui.Box()
 	}
+	ui.OnCleanup(props.Store.revNotify.bind(ui.Current()))
 	t := ResolveTokens(props.Tokens)
 	p := t.Palette
 	label := props.Label
@@ -702,6 +734,73 @@ func renderStatusProgress(t Tokens, prog StatusProgress) {
 			}
 		})
 	})
+}
+
+type revNotifier struct {
+	sig     *ui.Signal[uint64]
+	uiCtx   MultiContextBinder
+	mu      sync.Mutex
+	postUI  func(func()) bool
+	pending atomic.Bool
+}
+
+func newRevNotifier(sig *ui.Signal[uint64], postUI func(func()) bool) *revNotifier {
+	return &revNotifier{sig: sig, postUI: postUI}
+}
+
+func (n *revNotifier) setPostUI(fn func(func()) bool) {
+	if n == nil {
+		return
+	}
+	n.mu.Lock()
+	n.postUI = fn
+	n.mu.Unlock()
+}
+
+func (n *revNotifier) bind(c *ui.Context) func() {
+	if n == nil {
+		return func() {}
+	}
+	n.mu.Lock()
+	unbind := n.uiCtx.Bind(c)
+	n.mu.Unlock()
+	return unbind
+}
+
+func (n *revNotifier) notify() {
+	if n == nil || n.sig == nil {
+		return
+	}
+	n.mu.Lock()
+	post := n.postUI
+	n.mu.Unlock()
+	if post != nil {
+		if n.pending.CompareAndSwap(false, true) {
+			if !post(func() {
+				n.pending.Store(false)
+				bumpSignal(n.sig)
+			}) {
+				n.pending.Store(false)
+			}
+		}
+		return
+	}
+	if n.uiCtx.Mounted() {
+		if n.pending.CompareAndSwap(false, true) {
+			if !n.uiCtx.Post(func() {
+				n.pending.Store(false)
+				bumpSignal(n.sig)
+			}) {
+				n.pending.Store(false)
+			}
+		}
+		return
+	}
+	n.mu.Lock()
+	if n.postUI == nil && !n.uiCtx.Mounted() {
+		bumpSignal(n.sig)
+	}
+	n.mu.Unlock()
 }
 
 func bumpSignal(sig *ui.Signal[uint64]) {

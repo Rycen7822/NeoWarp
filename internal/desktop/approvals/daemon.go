@@ -142,25 +142,32 @@ func (s *State) SyncFromDaemon(ctx context.Context, client DaemonCaller) error {
 	defer cancel()
 
 	var (
-		items   []RequestItem
-		rules   []PermissionRuleItem
-		errs    []error
-		anyGood bool
+		policyItems []RequestItem
+		promptItems []RequestItem
+		rules       []PermissionRuleItem
+		errs        []error
+		anyGood     bool
+		policyOK    bool
+		promptsOK   bool
+		rulesOK     bool
 	)
 
 	var rawApprovals json.RawMessage
 	if err := client.Call(callCtx, rpcv1.MethodApprovalList, struct{}{}, &rawApprovals); err != nil {
-		if !isMethodNotFound(err) {
+		if isMethodNotFound(err) {
+			policyOK = true
+		} else {
 			errs = append(errs, err)
 		}
 	} else {
 		anyGood = true
+		policyOK = true
 		for _, p := range decodeApprovalList(rawApprovals) {
 			branch := ""
 			if p.GitOp != nil {
 				branch = p.GitOp.TargetBranch
 			}
-			items = append(items, RequestItem{
+			policyItems = append(policyItems, RequestItem{
 				RequestID:           p.RequestID,
 				Source:              SourcePolicy,
 				RunID:               p.RunID,
@@ -185,11 +192,14 @@ func (s *State) SyncFromDaemon(ctx context.Context, client DaemonCaller) error {
 
 	var rawPrompts json.RawMessage
 	if err := client.Call(callCtx, rpcv1.MethodChatPromptList, map[string]any{}, &rawPrompts); err != nil {
-		if !isMethodNotFound(err) {
+		if isMethodNotFound(err) {
+			promptsOK = true
+		} else {
 			errs = append(errs, err)
 		}
 	} else {
 		anyGood = true
+		promptsOK = true
 		for _, p := range decodePromptList(rawPrompts) {
 			if strings.TrimSpace(p.PromptID) == "" {
 				continue
@@ -197,7 +207,7 @@ func (s *State) SyncFromDaemon(ctx context.Context, client DaemonCaller) error {
 			if st := strings.ToLower(strings.TrimSpace(p.Status)); st != "" && st != "pending" {
 				continue
 			}
-			items = append(items, RequestItem{
+			promptItems = append(promptItems, RequestItem{
 				RequestID:      p.PromptID,
 				Source:         SourceChatPrompt,
 				SessionID:      p.SessionID,
@@ -229,6 +239,7 @@ func (s *State) SyncFromDaemon(ctx context.Context, client DaemonCaller) error {
 		}
 	} else {
 		anyGood = true
+		rulesOK = true
 		for _, r := range decodePermissionRulesList(rawRules) {
 			if strings.TrimSpace(r.ID) == "" {
 				continue
@@ -250,13 +261,34 @@ func (s *State) SyncFromDaemon(ctx context.Context, client DaemonCaller) error {
 
 	apply := func() {
 		s.runSerialized(func() {
-			s.applyPending(items)
-			s.applyPermissionRules(rules)
+			if policyOK || promptsOK {
+				merged := make([]RequestItem, 0, len(policyItems)+len(promptItems))
+				if policyOK {
+					merged = append(merged, policyItems...)
+				} else {
+					for _, prev := range s.Pending.Peek() {
+						if prev.Source == SourcePolicy {
+							merged = append(merged, prev)
+						}
+					}
+				}
+				if promptsOK {
+					merged = append(merged, promptItems...)
+				} else {
+					for _, prev := range s.Pending.Peek() {
+						if prev.Source == SourceChatPrompt {
+							merged = append(merged, prev)
+						}
+					}
+				}
+				s.applyPending(merged)
+			}
+			if rulesOK {
+				s.applyPermissionRules(rules)
+			}
 		})
 	}
-	if !s.Post(apply) {
-		apply()
-	}
+	s.postOrDefer(apply)
 	return errors.Join(errs...)
 }
 

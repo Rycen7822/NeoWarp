@@ -193,14 +193,15 @@ type MessageRow struct {
 	NoticeMeta     string
 	OnNoticeClick  func()
 
-	Text         *ui.Signal[string]
-	Done         *ui.Signal[bool]
-	Streaming    *ui.Signal[bool]
-	Tools        *ui.Signal[[]ToolBlock]
-	UserExpanded *ui.Signal[bool]
-	DiffOpen     *ui.Signal[bool]
-	Metadata     *ui.Signal[string]
-	OpenUISource *ui.Signal[string]
+	Text           *ui.Signal[string]
+	Done           *ui.Signal[bool]
+	Streaming      *ui.Signal[bool]
+	Tools          *ui.Signal[[]ToolBlock]
+	UserExpanded   *ui.Signal[bool]
+	DiffOpen       *ui.Signal[bool]
+	Metadata       *ui.Signal[string]
+	OpenUISource   *ui.Signal[string]
+	turnSummaryRev *ui.Signal[uint64]
 
 	textMu   sync.Mutex
 	openuiMu sync.Mutex
@@ -210,19 +211,27 @@ type MessageRow struct {
 // NewMessageRow allocates a stable *MessageRow with initialized inner signals.
 func NewMessageRow(id, turnID string, role Role, text string, streaming bool) *MessageRow {
 	return &MessageRow{
-		ID:           id,
-		TurnID:       turnID,
-		Role:         role,
-		CreatedAt:    time.Now(),
-		Text:         ui.NewSignal(text),
-		Done:         ui.NewSignal(!streaming),
-		Streaming:    ui.NewSignal(streaming),
-		Tools:        ui.NewSignalFunc[[]ToolBlock](nil, nil),
-		UserExpanded: ui.NewSignal(false),
-		DiffOpen:     ui.NewSignal(false),
-		Metadata:     ui.NewSignal(""),
-		OpenUISource: ui.NewSignal(""),
+		ID:             id,
+		TurnID:         turnID,
+		Role:           role,
+		CreatedAt:      time.Now(),
+		Text:           ui.NewSignal(text),
+		Done:           ui.NewSignal(!streaming),
+		Streaming:      ui.NewSignal(streaming),
+		Tools:          ui.NewSignalFunc[[]ToolBlock](nil, nil),
+		UserExpanded:   ui.NewSignal(false),
+		DiffOpen:       ui.NewSignal(false),
+		Metadata:       ui.NewSignal(""),
+		OpenUISource:   ui.NewSignal(""),
+		turnSummaryRev: ui.NewSignal(uint64(0)),
 	}
+}
+
+func (r *MessageRow) bumpTurnSummary() {
+	if r == nil || r.turnSummaryRev == nil {
+		return
+	}
+	r.turnSummaryRev.Set(r.turnSummaryRev.Peek() + 1)
 }
 
 func (r *MessageRow) openuiRuntime(slot int) *openui.Runtime {
@@ -828,6 +837,7 @@ type SessionState struct {
 	disclosureTouched map[string]bool
 	promptMu          sync.Mutex
 	promptCard        *PromptCardState
+	promptEpoch       atomic.Uint64
 	unmountedMu       sync.Mutex
 	rowSeq            atomic.Int64
 	attachSeq         atomic.Uint64
@@ -978,7 +988,24 @@ func (s *SessionState) PromptCardStateFor(req *PromptRequest) *PromptCardState {
 		return s.promptCard
 	}
 	s.promptCard = NewPromptCardState(req)
+	s.promptEpoch.Add(1)
 	return s.promptCard
+}
+
+// PromptEpoch returns the monotonic prompt generation for stale-rollback guards.
+func (s *SessionState) PromptEpoch() uint64 {
+	if s == nil {
+		return 0
+	}
+	return s.promptEpoch.Load()
+}
+
+// BumpPromptEpoch advances and returns the monotonic prompt generation.
+func (s *SessionState) BumpPromptEpoch() uint64 {
+	if s == nil {
+		return 0
+	}
+	return s.promptEpoch.Add(1)
 }
 
 func (s *SessionState) ListMountCount() uint64 {
@@ -1158,6 +1185,7 @@ func (s *SessionState) AppendRow(row *MessageRow) *MessageRow {
 			}
 		}
 		if existing, ok := s.rowByID[row.ID]; ok {
+			prevTurnSummary := existing.TurnSummary
 			existing.OutlivesTurn = row.OutlivesTurn
 			existing.ExplainsTurn = row.ExplainsTurn
 			existing.ReportsFailure = row.ReportsFailure
@@ -1183,6 +1211,9 @@ func (s *SessionState) AppendRow(row *MessageRow) *MessageRow {
 			if row.OnNoticeClick != nil {
 				existing.OnNoticeClick = row.OnNoticeClick
 			}
+			if existing.turnSummaryRev == nil {
+				existing.turnSummaryRev = ui.NewSignal(uint64(0))
+			}
 			s.mu.Unlock()
 			existing.textMu.Lock()
 			existing.Text.Set(row.Text.Peek())
@@ -1194,8 +1225,14 @@ func (s *SessionState) AppendRow(row *MessageRow) *MessageRow {
 			if existing.OpenUISource != nil && row.OpenUISource != nil {
 				existing.OpenUISource.Set(row.OpenUISource.Peek())
 			}
+			if row.TurnSummary != nil || prevTurnSummary != nil {
+				existing.bumpTurnSummary()
+			}
 			out = existing
 			return
+		}
+		if row.turnSummaryRev == nil {
+			row.turnSummaryRev = ui.NewSignal(uint64(0))
 		}
 		s.rowByID[row.ID] = row
 		s.rows = append(s.rows, row)
@@ -1281,6 +1318,7 @@ func (s *SessionState) RemoveRowsAfter(messageID string, includeTarget bool) {
 		kept := slices.Clone(s.rows)
 		s.mu.Unlock()
 		s.Rows.Set(kept)
+		s.promptEpoch.Add(1)
 		s.pruneFindAndOutline(removedIDs, false)
 	})
 }
@@ -1300,11 +1338,46 @@ func (s *SessionState) Clear() {
 		clear(s.rowByID)
 		s.mu.Unlock()
 		s.Rows.Set(nil)
+		s.promptEpoch.Add(1)
 		s.pruneFindAndOutline(removedIDs, true)
 	})
 }
 
+func disclosureKeyRowID(key string) string {
+	if rowID, _, ok := strings.Cut(key, ":tool:"); ok {
+		return rowID
+	}
+	if rowID, _, ok := strings.Cut(key, ":diff:"); ok {
+		return rowID
+	}
+	if rowID, ok := strings.CutSuffix(key, "-reasoning"); ok {
+		return rowID
+	}
+	return key
+}
+
+func (s *SessionState) pruneDisclosures(removedIDs map[string]bool, clearAll bool) {
+	s.disclosureMu.Lock()
+	defer s.disclosureMu.Unlock()
+	if clearAll {
+		clear(s.disclosureOpen)
+		clear(s.disclosureTouched)
+		return
+	}
+	for k := range s.disclosureOpen {
+		if removedIDs[k] || removedIDs[disclosureKeyRowID(k)] {
+			delete(s.disclosureOpen, k)
+		}
+	}
+	for k := range s.disclosureTouched {
+		if removedIDs[k] || removedIDs[disclosureKeyRowID(k)] {
+			delete(s.disclosureTouched, k)
+		}
+	}
+}
+
 func (s *SessionState) pruneFindAndOutline(removedIDs map[string]bool, clearAll bool) {
+	s.pruneDisclosures(removedIDs, clearAll)
 	if s.Find != nil {
 		s.Find.invalidate()
 		pruneFindResult(s.Find, removedIDs, clearAll)

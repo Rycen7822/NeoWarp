@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/Rycen7822/NeoWarp/internal/terminal"
 )
@@ -1184,6 +1185,10 @@ func formatCompletionInsert(item WarpCompletionItem, quote string) string {
 	return text
 }
 
+func isUTF8Boundary(s string, off int) bool {
+	return off >= 0 && off <= len(s) && (off == len(s) || utf8.RuneStart(s[off]))
+}
+
 func convertNativeCompletionResponse(
 	resp terminal.NativeCompletionResponse,
 	input string,
@@ -1191,15 +1196,19 @@ func convertNativeCompletionResponse(
 ) warpCompletionResult {
 	caret = min(max(caret, 0), len(input))
 	tokStart, tokEnd, quote := findFallbackTokenSpan(input, caret)
-	if resp.ReplaceStart >= 0 && resp.ReplaceStart <= caret {
-		tokStart = resp.ReplaceStart
-		tokEnd = min(caret, resp.ReplaceStart+max(resp.ReplaceLength, 0))
-		if tokEnd < tokStart {
-			tokEnd = caret
+	if resp.ReplaceStart >= 0 && resp.ReplaceStart <= caret && resp.ReplaceLength >= 0 {
+		candStart := resp.ReplaceStart
+		candEnd := caret
+		if resp.ReplaceLength <= caret-candStart {
+			candEnd = candStart + resp.ReplaceLength
 		}
-		quote = ""
-		if tokStart < tokEnd && (input[tokStart] == '"' || input[tokStart] == '\'') {
-			quote = string(input[tokStart])
+		if isUTF8Boundary(input, candStart) && isUTF8Boundary(input, candEnd) {
+			tokStart = candStart
+			tokEnd = candEnd
+			quote = ""
+			if tokStart < tokEnd && (input[tokStart] == '"' || input[tokStart] == '\'') {
+				quote = string(input[tokStart])
+			}
 		}
 	}
 

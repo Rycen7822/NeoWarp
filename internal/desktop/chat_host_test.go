@@ -323,3 +323,72 @@ func TestShellOnResolvePromptRollbackBotOnlyOpenUIAndConversationRewind(t *testi
 		t.Fatal("expected client close to invoke notifyDaemonDisconnected")
 	}
 }
+
+func TestPostChatUIDefersUnmountedUntilMountWithoutOwnedWrites(t *testing.T) {
+	loadGhosttyForTest(t)
+
+	var listCalls atomic.Int32
+	srv := ipc.NewServer(ipc.ServerConfig{ServerName: "chat-postui-defer-test"})
+	srv.Register(rpcv1.MethodChatModelsList, func(_ context.Context, _ json.RawMessage) (any, error) {
+		listCalls.Add(1)
+		return map[string]any{
+			"scope_key":     "codex",
+			"agent_kind":    "codex",
+			"status":        "ready",
+			"default_model": "gpt-5.4",
+			"models": []map[string]any{
+				{"id": "gpt-5.4", "display_name": "GPT-5.4"},
+			},
+		}, nil
+	})
+	defer srv.CloseConnections()
+
+	sh, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		TerminalDir: t.TempDir(),
+		ConnFactory: pipeConnFactory,
+		InitialMode: ModeTerminal,
+		DaemonDialer: func(_ context.Context, _ ipc.Endpoint, cfg ipc.ClientConfig) (*ipc.Client, error) {
+			c1, c2 := net.Pipe()
+			go func() { _ = srv.ServeConn(context.Background(), c2) }()
+			return ipc.NewClient(c1, cfg), nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	ep := ipc.Endpoint{Kind: ipc.TransportUnixSocket, Address: "inproc-chat-postui-defer"}
+	if _, err := sh.ADE().ConnectDaemon(context.Background(), &ep); err != nil {
+		t.Fatalf("ConnectDaemon: %v", err)
+	}
+
+	tabID := sh.OpenChatTab("Pre-Mount Chat")
+	sess := sh.ChatSessionForTab(tabID)
+	if sess == nil {
+		t.Fatal("expected chat session")
+	}
+	sh.chatActionsFor(sess, "").RefreshModels("codex", true)
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && listCalls.Load() == 0 {
+		time.Sleep(2 * time.Millisecond)
+	}
+	if listCalls.Load() == 0 {
+		t.Fatal("expected chat.models.list RPC to complete before Shell.View mount")
+	}
+	time.Sleep(15 * time.Millisecond)
+
+	tt := ui.NewTester(sh.View, 1280, 760)
+	defer tt.Close()
+	tt.Frame()
+
+	if !waitUntilFrame(tt, 2*time.Second, func() bool {
+		return len(sess.Models.Peek()) == 1 && !sess.ModelsLoading.Peek()
+	}) {
+		t.Fatalf("expected deferred model update flushed on mount: models=%+v loading=%v",
+			sess.Models.Peek(), sess.ModelsLoading.Peek())
+	}
+	assertReactiveClean(t, tt)
+}

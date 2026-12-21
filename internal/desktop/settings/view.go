@@ -1712,37 +1712,36 @@ func (v viewRenderer) renderADESection(tokens kit.Tokens) {
 			s.Gap(8),
 			s.Wrap(true),
 		).Children(func() {
+			kit.Button(kit.ButtonProps{
+				Tokens:  tokens,
+				Text:    v.T(i18n.KeySettingsSelfControlCopyConfig),
+				Label:   "Copy Agent Self-Control config",
+				Icon:    icons.Copy,
+				Variant: kit.ButtonSecondary,
+				Compact: true,
+				OnClick: v.host.CopyAgentSelfControlConfig,
+			})
+			kit.Button(kit.ButtonProps{
+				Tokens:  tokens,
+				Text:    v.T(i18n.KeySettingsSelfControlResetToken),
+				Label:   "Reset Agent Self-Control token",
+				Icon:    icons.Refresh,
+				Variant: kit.ButtonSecondary,
+				Compact: true,
+				OnClick: v.host.ResetAgentSelfControlToken,
+			})
 			ui.Dynamic(func() {
 				fb := v.state.SelfControlFeedback.Get()
-				copyText := v.T(i18n.KeySettingsSelfControlCopyConfig)
-				copyIcon := icons.Copy
-				if fb == i18n.KeySettingsSelfControlConfigCopied {
-					copyText = v.T(i18n.KeySettingsSelfControlConfigCopied)
-					copyIcon = icons.Check
+				if fb == "" {
+					return
 				}
-				kit.Button(kit.ButtonProps{
-					Tokens:  tokens,
-					Text:    copyText,
-					Label:   "Copy Agent Self-Control config",
-					Icon:    copyIcon,
-					Variant: kit.ButtonSecondary,
-					Compact: true,
-					OnClick: v.host.CopyAgentSelfControlConfig,
-				})
-				resetText := v.T(i18n.KeySettingsSelfControlResetToken)
-				resetIcon := icons.Refresh
-				if fb == i18n.KeySettingsSelfControlTokenReset {
-					resetText = v.T(i18n.KeySettingsSelfControlTokenReset)
-					resetIcon = icons.Check
-				}
-				kit.Button(kit.ButtonProps{
-					Tokens:  tokens,
-					Text:    resetText,
-					Label:   "Reset Agent Self-Control token",
-					Icon:    resetIcon,
-					Variant: kit.ButtonSecondary,
-					Compact: true,
-					OnClick: v.host.ResetAgentSelfControlToken,
+				kit.Badge(kit.BadgeProps{
+					Tokens: tokens,
+					Text:   v.T(fb),
+					Tone:   kit.BadgeSuccess,
+					RenderIcon: func() {
+						icons.Render(icons.Check, kit.IconSizeMicro)
+					},
 				})
 			})
 		})

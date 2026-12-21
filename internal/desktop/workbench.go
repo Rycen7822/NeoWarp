@@ -175,6 +175,7 @@ func (sh *Shell) initWorkbench(ctx context.Context) error {
 		DaemonClientConfig:     sh.cfg.DaemonClientConfig,
 		BotsKeepDaemonAlive:    stCopy.BotsKeepDaemonAlive,
 		BotsActions:            sh.cfg.BotsActions,
+		ApprovalsPostUI:        sh.uiCtx.Post,
 		OnCopy:                 wb.onCopyText,
 	})
 	if adeErr != nil {
@@ -430,18 +431,34 @@ func (sh *Shell) DeactivateAllOptional(ctx context.Context) error {
 	}
 	sh.clearAllTerminalChatCovers()
 	wasChat := sh.ActiveChatTabID() != ""
+	var removedChatIDs []string
+	if sh.chatTabs != nil {
+		for _, entry := range sh.chatTabs.Peek() {
+			removedChatIDs = append(removedChatIDs, entry.ID)
+		}
+	}
 	if sh.activeChatTab != nil {
 		sh.activeChatTab.Set("")
 	}
 	if sh.chatTabs != nil {
 		sh.chatTabs.Set(nil)
 	}
+	for _, id := range removedChatIDs {
+		sh.removeTabFromOrder(id)
+	}
 	sh.mu.Lock()
 	sh.splitChatID = ""
 	sh.mu.Unlock()
 	if wasChat {
-		sh.reattachActiveTerminalTab()
+		if sh.workspace != nil && len(sh.workspace.Tabs()) > 0 {
+			sh.reattachActiveTerminalTab()
+		} else if sh.blankTabs != nil && len(sh.blankTabs.Peek()) > 0 {
+			sh.ActivateBlankTab(sh.blankTabs.Peek()[0].ID)
+		} else if sh.SettingsOpen() {
+			sh.settingsState.Active.Set(true)
+		}
 	}
+	sh.ensureBlankTabIfEmpty()
 	if sh.botsEnabledSig != nil {
 		sh.botsEnabledSig.Set(false)
 	}
@@ -626,14 +643,14 @@ func (sh *Shell) renderLeftSidebar(tokens kit.Tokens) {
 					).Children(func() {
 						sh.leftPaneSegTab(
 							tokens,
-							"Sidebar "+sh.T(i18n.KeyShellWorkspace2),
+							"Sidebar Workspace",
 							sh.T(i18n.KeyShellWorkspace2),
 							icons.Project,
 							LeftWorkspace,
 						)
 						sh.leftPaneSegTab(
 							tokens,
-							"Sidebar "+sh.tr.T(i18n.KeyFilesTitle),
+							"Sidebar Files",
 							sh.tr.T(i18n.KeyFilesTitle),
 							icons.FileCopy,
 							LeftFiles,

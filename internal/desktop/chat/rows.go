@@ -555,6 +555,40 @@ func renderAssistantMessageRow(
 			renderTurnFoldDisclosure(ct, state, info)
 		})
 
+		ui.WatchFunc(func() []ToolBlock {
+			return row.Tools.Get()
+		}, func(tools, _ []ToolBlock) {
+			for _, blk := range tools {
+				if isReasoningBlock(blk) && (blk.ActiveThinking || !toolBlockHasFindHit(state, row, blk)) {
+					state.SyncDisclosureAuto(toolBlockDisclosureKey(row, blk), blk.ActiveThinking)
+				}
+			}
+		}, nil)
+
+		if state != nil && state.Find != nil {
+			ui.WatchFunc(func() FindResult {
+				return state.Find.Result.Get()
+			}, func(res, _ FindResult) {
+				if res.Total == 0 || res.ActiveIndex < 0 || res.ActiveIndex >= len(res.Matches) {
+					return
+				}
+				if res.Matches[res.ActiveIndex].MessageID != row.ID {
+					return
+				}
+				for _, blk := range row.Tools.Peek() {
+					if findResultMatchesBlock(res, row.ID, blk) {
+						key := toolBlockDisclosureKey(row, blk)
+						open := state.DisclosureOpenSignal(key, true)
+						if !open.Peek() {
+							open.Set(true)
+						}
+					}
+				}
+			}, func(a, b FindResult) bool {
+				return a.Query == b.Query && a.ActiveIndex == b.ActiveIndex && a.Total == b.Total
+			})
+		}
+
 		ui.Dynamic(func() {
 			tools := row.Tools.Get()
 			if len(tools) == 0 {
@@ -581,9 +615,14 @@ func renderAssistantMessageRow(
 			renderMessageContentScaled(t, state.FontScale, opts, actions, row, state.EnableOpenUI)
 		}
 
-		if row.TurnSummary != nil && len(row.TurnSummary.Files) > 0 {
-			renderTurnDiffRollup(t, state, actions, row)
-		}
+		ui.Dynamic(func() {
+			if row.turnSummaryRev != nil {
+				_ = row.turnSummaryRev.Get()
+			}
+			if row.TurnSummary != nil && len(row.TurnSummary.Files) > 0 {
+				renderTurnDiffRollup(t, state, actions, row)
+			}
+		})
 
 		ui.Show(func() bool { return row.Metadata.Get() != "" }, func() {
 			ui.Dynamic(func() {
@@ -643,19 +682,6 @@ func toolBlockDisclosureKey(row *MessageRow, blk ToolBlock) string {
 func watchToolBlockOpen(state *SessionState, row *MessageRow, blk ToolBlock, initOpen bool) (*ui.Signal[bool], string) {
 	key := toolBlockDisclosureKey(row, blk)
 	open := state.DisclosureOpenSignal(key, initOpen || toolBlockHasFindHit(state, row, blk))
-	if blk.Kind == "thinking" {
-		state.SyncDisclosureAuto(key, blk.ActiveThinking)
-	}
-	if state != nil && state.Find != nil && row != nil {
-		rowID := row.ID
-		ui.Watch(func() bool {
-			return findResultMatchesBlock(state.Find.Result.Get(), rowID, blk)
-		}, func(hit, _ bool) {
-			if hit && !open.Peek() {
-				open.Set(true)
-			}
-		})
-	}
 	return open, key
 }
 

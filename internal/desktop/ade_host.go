@@ -74,7 +74,8 @@ type ADEHostConfig struct {
 	BotsKeepDaemonAlive bool
 	BotsActions         botsui.BotActions
 
-	OnCopy func(string) error
+	ApprovalsPostUI func(func()) bool
+	OnCopy          func(string) error
 }
 
 // ADEDiagnostics reports the live overhead and activation state of all optional
@@ -278,12 +279,27 @@ func (h *ADEHost) PolicyEngine() (*policy.Engine, error) {
 // Call SyncApprovals outside render to pull fresh snapshots from policy.Engine.
 func (h *ADEHost) ApprovalsState() *approvals.State {
 	h.mu.Lock()
-	defer h.mu.Unlock()
+	created := false
 	if h.approvalsState == nil {
 		h.approvalsState = approvals.NewState()
+		created = true
 	}
+	if h.cfg.ApprovalsPostUI != nil {
+		h.approvalsState.SetPostUI(h.cfg.ApprovalsPostUI)
+	}
+	wasActive := h.approvalsActive
 	h.approvalsActive = true
-	return h.approvalsState
+	st := h.approvalsState
+	client := h.liveDaemonClientLocked()
+	wsRoot := h.workspaceRoot
+	h.mu.Unlock()
+	if client != nil && (created || !wasActive || st.DaemonClient() == nil) {
+		st.SetDaemonClient(client, wsRoot)
+		go func() {
+			_ = st.SyncFromDaemon(context.Background(), client)
+		}()
+	}
+	return st
 }
 
 // SyncApprovals refreshes the reactive ApprovalsPanel state from policy.Engine.
@@ -293,7 +309,9 @@ func (h *ADEHost) SyncApprovals() error {
 		return err
 	}
 	st := h.ApprovalsState()
-	st.SyncFromEngine(eng)
+	if st.DaemonClient() == nil {
+		st.SyncFromEngine(eng)
+	}
 	return nil
 }
 
@@ -873,6 +891,7 @@ func (h *ADEHost) deactivateAll(ctx context.Context, respectKeepDaemonAlive bool
 		decl.ClearStreams()
 	}
 	if appState != nil {
+		appState.SetDaemonClient(nil, "")
 		appState.Clear()
 	}
 

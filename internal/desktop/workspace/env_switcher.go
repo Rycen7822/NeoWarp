@@ -204,9 +204,23 @@ func discoverCondaEnvsUncached(
 	}
 	if envTxtOK {
 		installed = true
+		rootPaths := make(map[string]bool, len(envDirs)+1)
+		for _, d := range envDirs {
+			normDir := strings.TrimRight(strings.ReplaceAll(strings.TrimSpace(d), `\`, "/"), "/")
+			if idx := strings.LastIndex(strings.ToLower(normDir), "/envs"); idx > 0 && idx+5 == len(normDir) {
+				rootPaths[strings.ToLower(normDir[:idx])] = true
+			}
+		}
+		if cp := strings.TrimRight(strings.ReplaceAll(strings.TrimSpace(liveEnv["CONDA_PREFIX"]), `\`, "/"), "/"); cp != "" {
+			if idx := strings.LastIndex(strings.ToLower(cp), "/envs/"); idx > 0 {
+				rootPaths[strings.ToLower(cp[:idx])] = true
+			} else {
+				rootPaths[strings.ToLower(cp)] = true
+			}
+		}
 		for _, line := range strings.Split(string(envTxtData), "\n") {
 			if clean := strings.TrimSpace(line); clean != "" {
-				addName(cleanEnvBaseName(clean))
+				addName(condaEnvNameFromPath(clean, rootPaths))
 			}
 		}
 	}
@@ -309,6 +323,14 @@ func discoverNodeVersionsUncached(
 			addWSLRoot("fnm", home+"/.fnm/node-versions")
 			addWSLRoot("volta", home+"/.volta/tools/image/node")
 		}
+		if fnmPath := strings.TrimRight(strings.TrimSpace(liveEnv["FNM_MULTISHELL_PATH"]), "/"); fnmPath != "" {
+			if idx := strings.Index(fnmPath, "/node-versions/"); idx >= 0 {
+				addWSLRoot("fnm", fnmPath[:idx+len("/node-versions")])
+			}
+		}
+		if fnmDir := strings.TrimRight(strings.TrimSpace(liveEnv["FNM_DIR"]), "/"); strings.HasPrefix(fnmDir, "/") {
+			addWSLRoot("fnm", fnmDir+"/node-versions")
+		}
 		if volta := strings.TrimRight(strings.TrimSpace(liveEnv["VOLTA_HOME"]), "/"); strings.HasPrefix(volta, "/") {
 			addWSLRoot("volta", volta+"/tools/image/node")
 		}
@@ -318,18 +340,26 @@ func discoverNodeVersionsUncached(
 			addRoot("nvm", filepath.Join(nvmDir, "versions", "node"))
 		}
 		if runtime.GOOS == "windows" {
-			for _, candidate := range []string{
-				os.Getenv("NVM_HOME"),
-				filepath.Join(os.Getenv("APPDATA"), "nvm"),
-				filepath.Join(os.Getenv("LOCALAPPDATA"), "nvm"),
-			} {
-				addRoot("nvm", candidate)
+			addRoot("nvm", os.Getenv("NVM_HOME"))
+			if appData := strings.TrimSpace(os.Getenv("APPDATA")); appData != "" {
+				addRoot("nvm", filepath.Join(appData, "nvm"))
+			}
+			if localAppData := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); localAppData != "" {
+				addRoot("nvm", filepath.Join(localAppData, "nvm"))
 			}
 		}
 		if home != "" {
 			addRoot("nvm", filepath.Join(home, ".nvm", "versions", "node"))
 		}
-		if fnmDir := strings.TrimSpace(os.Getenv("FNM_DIR")); fnmDir != "" {
+		if fnmPath := strings.TrimSpace(liveEnv["FNM_MULTISHELL_PATH"]); fnmPath != "" {
+			norm := strings.ReplaceAll(fnmPath, `\`, "/")
+			if idx := strings.Index(norm, "/node-versions/"); idx >= 0 {
+				addRoot("fnm", filepath.FromSlash(norm[:idx+len("/node-versions")]))
+			}
+		}
+		if fnmDir := strings.TrimSpace(liveEnv["FNM_DIR"]); fnmDir != "" {
+			addRoot("fnm", filepath.Join(fnmDir, "node-versions"))
+		} else if fnmDir := strings.TrimSpace(os.Getenv("FNM_DIR")); fnmDir != "" {
 			addRoot("fnm", filepath.Join(fnmDir, "node-versions"))
 		}
 		if runtime.GOOS == "windows" {
@@ -348,6 +378,22 @@ func discoverNodeVersionsUncached(
 		} else if home != "" {
 			addRoot("volta", filepath.Join(home, ".volta", "tools", "image", "node"))
 		}
+	}
+
+	preferredMgr := preferredNodeManager(liveEnv)
+	if preferredMgr != "" {
+		prioritized := make([]mgrRoot, 0, len(roots))
+		for _, r := range roots {
+			if r.manager == preferredMgr {
+				prioritized = append(prioritized, r)
+			}
+		}
+		for _, r := range roots {
+			if r.manager != preferredMgr {
+				prioritized = append(prioritized, r)
+			}
+		}
+		roots = prioritized
 	}
 
 	seenDirs := make(map[string]bool, len(roots))
@@ -389,12 +435,9 @@ func discoverNodeVersionsUncached(
 		versions = append(versions, activeVer)
 	}
 	if chosenMgr == "" {
-		switch {
-		case strings.TrimSpace(liveEnv["FNM_MULTISHELL_PATH"]) != "":
-			chosenMgr = "fnm"
-		case strings.TrimSpace(liveEnv["VOLTA_HOME"]) != "":
-			chosenMgr = "volta"
-		default:
+		if preferredMgr != "" {
+			chosenMgr = preferredMgr
+		} else {
 			chosenMgr = "nvm"
 		}
 	}
@@ -449,15 +492,103 @@ func compareSemverDesc(a, b string) bool {
 	return a > b
 }
 
-func buildCondaActivateCommand(envName string) string {
+func condaEnvNameFromPath(rawPath string, rootPaths map[string]bool) string {
+	norm := strings.TrimRight(strings.ReplaceAll(strings.TrimSpace(rawPath), `\`, "/"), "/")
+	if norm == "" {
+		return ""
+	}
+	if rootPaths[strings.ToLower(norm)] {
+		return "base"
+	}
+	base := norm
+	parentBase := ""
+	if idx := strings.LastIndexByte(norm, '/'); idx >= 0 {
+		base = norm[idx+1:]
+		parent := norm[:idx]
+		if pIdx := strings.LastIndexByte(parent, '/'); pIdx >= 0 {
+			parentBase = parent[pIdx+1:]
+		} else {
+			parentBase = parent
+		}
+	}
+	if !strings.EqualFold(parentBase, "envs") && isCondaRootDirName(base) {
+		return "base"
+	}
+	return base
+}
+
+func isCondaRootDirName(name string) bool {
+	for _, sub := range condaBaseDirs {
+		if strings.EqualFold(name, sub) {
+			return true
+		}
+	}
+	return false
+}
+
+func preferredNodeManager(liveEnv map[string]string) string {
+	switch {
+	case strings.TrimSpace(liveEnv["FNM_MULTISHELL_PATH"]) != "":
+		return "fnm"
+	case strings.TrimSpace(liveEnv["VOLTA_HOME"]) != "" && strings.TrimSpace(liveEnv["NVM_BIN"]) == "":
+		return "volta"
+	case strings.TrimSpace(liveEnv["NVM_BIN"]) != "" || strings.TrimSpace(liveEnv["NVM_DIR"]) != "":
+		return "nvm"
+	case strings.TrimSpace(liveEnv["FNM_DIR"]) != "":
+		return "fnm"
+	default:
+		return ""
+	}
+}
+
+func buildCondaActivateCommand(envName string, shellKind terminal.ShellKind, isWSL bool) string {
 	clean := strings.TrimSpace(envName)
 	if clean == "" {
 		return ""
 	}
-	if strings.ContainsAny(clean, " \t") {
+	for _, r := range clean {
+		if r < 0x20 || r == 0x7f ||
+			(r >= 0x2018 && r <= 0x201d) ||
+			r == 0x2028 || r == 0x2029 {
+			return ""
+		}
+	}
+	plainSafe := clean[0] != '-'
+	spaceSafe := clean[0] != '-'
+	for i := 0; i < len(clean); i++ {
+		c := clean[i]
+		isWord := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+			(c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.' ||
+			c == '/' || c == '@' || c == '+'
+		if isWord {
+			continue
+		}
+		plainSafe = false
+		if c != ' ' {
+			spaceSafe = false
+		}
+	}
+	if plainSafe {
+		return "conda activate " + clean
+	}
+	if spaceSafe {
 		return `conda activate "` + clean + `"`
 	}
-	return "conda activate " + clean
+	if !isWSL && shellKind == terminal.ShellCmd {
+		return ""
+	}
+	isPowerShell := !isWSL && (shellKind == terminal.ShellPwsh ||
+		shellKind == "powershell" ||
+		(shellKind == terminal.ShellUnknown && runtime.GOOS == "windows"))
+	if isPowerShell {
+		return "conda activate '" + strings.ReplaceAll(clean, "'", "''") + "'"
+	}
+	if shellKind == terminal.ShellFish {
+		esc := strings.ReplaceAll(clean, `\`, `\\`)
+		esc = strings.ReplaceAll(esc, `'`, `\'`)
+		return "conda activate '" + esc + "'"
+	}
+	return "conda activate '" + strings.ReplaceAll(clean, "'", `'\''`) + "'"
 }
 
 func buildNodeSwitchCommand(manager, version string, isWSL bool) string {

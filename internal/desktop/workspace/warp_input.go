@@ -1187,20 +1187,38 @@ func (w *Workspace) applyCompletionResult(
 	if !explicit && len(res.Items) > 1 {
 		lcp := longestCommonCompletionPrefix(res.Items)
 		cur := st.ed.Buffer.String()
-		rawSeg := ""
-		if res.TokenStart <= res.TokenEnd && res.TokenEnd <= len(cur) {
-			rawSeg = strings.TrimPrefix(cur[res.TokenStart:res.TokenEnd], res.Quote)
+		tokStart := min(max(res.TokenStart, 0), len(cur))
+		for tokStart > 0 && tokStart < len(cur) && !utf8.RuneStart(cur[tokStart]) {
+			tokStart--
 		}
-		if len(lcp) > len(rawSeg) {
-			rep := res.Quote + lcp
-			next := cur[:res.TokenStart] + rep + cur[res.TokenEnd:]
-			newCaret := res.TokenStart + len(rep)
+		tokEnd := min(max(res.TokenEnd, tokStart), len(cur))
+		for tokEnd < len(cur) && !utf8.RuneStart(cur[tokEnd]) {
+			tokEnd++
+		}
+		res.TokenStart = tokStart
+		res.TokenEnd = tokEnd
+		rawSeg := strings.TrimPrefix(cur[tokStart:tokEnd], res.Quote)
+		lcpQuote := res.Quote
+		lcpBody := lcp
+		if lcpQuote != "" {
+			lcpBody = strings.TrimPrefix(lcp, lcpQuote)
+		} else if len(lcp) > 0 && (lcp[0] == '"' || lcp[0] == '\'') {
+			lcpQuote = lcp[:1]
+			lcpBody = lcp[1:]
+		} else if strings.ContainsAny(lcp, " \t") {
+			lcpQuote = `"`
+		}
+		if len(lcpBody) > len(rawSeg) {
+			rep := lcpQuote + lcpBody
+			next := cur[:tokStart] + rep + cur[tokEnd:]
+			newCaret := tokStart + len(rep)
+			res.Quote = lcpQuote
 			st.ed.Buffer.Reset(next)
 			st.ed.Select(newCaret, newCaret)
 			st.syncLineCount()
 			if fromNative {
 				res.TokenEnd = newCaret
-				res.Items = filterCompletionItems(res.Items, lcp)
+				res.Items = filterCompletionItems(res.Items, lcpBody)
 			} else {
 				res = computeWarpCompletions(w.buildCompletionContext(st))
 			}
@@ -1301,7 +1319,13 @@ func (w *Workspace) acceptCompletionItem(st *paneInputState, item WarpCompletion
 	}
 	cur := st.ed.Buffer.String()
 	start := min(max(st.compTokStart, 0), len(cur))
+	for start > 0 && start < len(cur) && !utf8.RuneStart(cur[start]) {
+		start--
+	}
 	end := min(max(st.compTokEnd, start), len(cur))
+	for end < len(cur) && !utf8.RuneStart(cur[end]) {
+		end++
+	}
 	inserted := formatCompletionInsert(item, st.compQuote)
 	next := cur[:start] + inserted + cur[end:]
 	newCaret := start + len(inserted)
@@ -2096,13 +2120,25 @@ func (w *Workspace) renderCondaSwitcherPopover(
 			if len(items) == 0 && st.envScanBusySig != nil && st.envScanBusySig.Get() {
 				empty = scanningText
 			}
+			isWSL := false
+			shellKind := terminal.ShellUnknown
+			if sess := w.SessionForPane(paneID); sess != nil {
+				spec := sess.Spec()
+				isWSL = spec.Host == terminal.HostWSL
+				shellKind = spec.Shell
+				if live := strings.TrimSpace(w.mgr.PaneLiveEnv(paneID)["NEOWARP_SHELL"]); live != "" {
+					shellKind = terminal.ShellKind(strings.ToLower(live))
+				}
+			}
 			return warpEnvSwitcherView{
 				header:      title,
 				emptyText:   empty,
 				items:       items,
 				active:      active,
 				matchActive: func(item, cur string) bool { return item == cur },
-				commandFor:  buildCondaActivateCommand,
+				commandFor: func(envName string) string {
+					return buildCondaActivateCommand(envName, shellKind, isWSL)
+				},
 				footerLabel: footerLabel,
 				footerCmd:   "conda deactivate",
 			}

@@ -404,6 +404,9 @@ func (sh *Shell) restoreFocusState(snap shellFocusSnapshot) {
 	}
 	if snap.settings && sh.settingsState != nil {
 		sh.settingsState.Active.Set(true)
+		if sh.workspace != nil {
+			sh.workspace.DetachActiveTab()
+		}
 	}
 	sh.bumpTabs()
 }
@@ -418,8 +421,28 @@ func (sh *Shell) clearOverlaysForTerminal() {
 	}
 }
 
+func (sh *Shell) hasPrimaryTab() bool {
+	if sh.workspace != nil && len(sh.workspace.Tabs()) > 0 {
+		return true
+	}
+	if sh.chatTabs != nil && len(sh.chatTabs.Peek()) > 0 {
+		return true
+	}
+	return sh.blankTabs != nil && len(sh.blankTabs.Peek()) > 0
+}
+
 func (sh *Shell) focusInspectorPane(pane InspectorPane) {
-	sh.settingsState.Active.Set(false)
+	if sh.hasPrimaryTab() {
+		sh.settingsState.Active.Set(false)
+		if sh.ActiveChatTabID() == "" && sh.ActiveBlankTabID() == "" &&
+			(sh.workspace == nil || sh.workspace.ActiveTabID() == "") {
+			if sh.chatTabs != nil && len(sh.chatTabs.Peek()) > 0 {
+				sh.ActivateChatTab(sh.chatTabs.Peek()[0].ID)
+			} else if sh.blankTabs != nil && len(sh.blankTabs.Peek()) > 0 {
+				sh.ActivateBlankTab(sh.blankTabs.Peek()[0].ID)
+			}
+		}
+	}
 	sh.openInspectorPane(pane)
 }
 

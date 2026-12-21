@@ -79,7 +79,25 @@ func (c *ImageLRU) SetMaxBytes(limit int64) {
 	}
 	c.mu.Lock()
 	c.maxBytes = limit
+	var evicted []string
+	for c.maxBytes > 0 && c.totalBytes > c.maxBytes {
+		back := c.order.Back()
+		if back == nil {
+			break
+		}
+		ent := back.Value.(*imageLRUEntry)
+		c.order.Remove(back)
+		delete(c.entries, ent.url)
+		c.totalBytes -= ent.bytes
+		evicted = append(evicted, ent.url)
+	}
+	opts := c.opts
 	c.mu.Unlock()
+	if opts != nil {
+		for _, oldURL := range evicted {
+			opts.SetImage(oldURL, nil)
+		}
+	}
 }
 
 func imageSourceBytes(src ui.ImageSource) int64 {
@@ -200,6 +218,23 @@ func (c *ImageLRU) Put(url string, src ui.ImageSource) []string {
 	c.mu.Lock()
 	var evicted []string
 	sz := imageSourceBytes(src)
+	if c.maxBytes > 0 && sz > c.maxBytes {
+		if elem, ok := c.entries[url]; ok {
+			ent := elem.Value.(*imageLRUEntry)
+			c.order.Remove(elem)
+			delete(c.entries, ent.url)
+			c.totalBytes -= ent.bytes
+			evicted = append(evicted, ent.url)
+		}
+		opts := c.opts
+		c.mu.Unlock()
+		if opts != nil {
+			for _, oldURL := range evicted {
+				opts.SetImage(oldURL, nil)
+			}
+		}
+		return evicted
+	}
 	if elem, ok := c.entries[url]; ok {
 		ent := elem.Value.(*imageLRUEntry)
 		c.totalBytes -= ent.bytes
@@ -212,7 +247,7 @@ func (c *ImageLRU) Put(url string, src ui.ImageSource) []string {
 		c.entries[url] = elem
 		c.totalBytes += sz
 	}
-	for c.order.Len() > c.cap || (c.maxBytes > 0 && c.totalBytes > c.maxBytes && c.order.Len() > 1) {
+	for c.order.Len() > c.cap || (c.maxBytes > 0 && c.totalBytes > c.maxBytes) {
 		back := c.order.Back()
 		if back == nil {
 			break

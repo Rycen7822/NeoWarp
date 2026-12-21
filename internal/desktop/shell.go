@@ -168,35 +168,36 @@ type Shell struct {
 	uiZoomSig    *ui.Signal[float32]
 	motionSig    *ui.Signal[ui.MotionSetting]
 
-	findState        *kit.FindBarState
-	paletteState     *kit.CommandPaletteState
-	focusTerm        func()
-	newMenuOpen      *ui.Signal[bool]
-	settingsState    *settingsui.State
-	confirmCloseOpen *ui.Signal[bool]
-	gitDiffRev       *ui.Signal[uint64]
-	activeCWD        *ui.Signal[string]
-	chatTabs         *ui.Signal[[]chatTabEntry]
-	activeChatTab    *ui.Signal[string]
-	blankTabs        *ui.Signal[[]blankTabEntry]
-	activeBlankTab   *ui.Signal[string]
-	newTabScope      *ui.Signal[string]
-	splitChatID      string
-	tabWorkspace     map[string]tabWorkspaceBinding
-	chatBindings     map[string]tabWorkspaceBinding
-	tabOrder         []string
-	lastGroupCtx     newTabGroupContext
-	botsEnabledSig   *ui.Signal[bool]
-	botsRev          *ui.Signal[uint64]
-	chatSeq          atomic.Uint64
-	blankSeq         atomic.Uint64
-	paneCovers       map[string]*chatui.SessionState
-	termBackMu       sync.Mutex
-	termBack         map[string]*paneTermBackController
-	uiCtx            kit.ContextBinder
-	toasts           *kit.ToastHost
-	statusPills      *kit.StatusPillStore
-	bridge           *DesktopBridge
+	findState         *kit.FindBarState
+	paletteState      *kit.CommandPaletteState
+	focusTerm         func()
+	newMenuOpen       *ui.Signal[bool]
+	settingsState     *settingsui.State
+	confirmCloseOpen  *ui.Signal[bool]
+	gitDiffRev        *ui.Signal[uint64]
+	activeCWD         *ui.Signal[string]
+	chatTabs          *ui.Signal[[]chatTabEntry]
+	activeChatTab     *ui.Signal[string]
+	blankTabs         *ui.Signal[[]blankTabEntry]
+	activeBlankTab    *ui.Signal[string]
+	newTabScope       *ui.Signal[string]
+	splitChatID       string
+	tabWorkspace      map[string]tabWorkspaceBinding
+	chatBindings      map[string]tabWorkspaceBinding
+	tabOrder          []string
+	lastGroupCtx      newTabGroupContext
+	botsEnabledSig    *ui.Signal[bool]
+	botsRev           *ui.Signal[uint64]
+	chatSeq           atomic.Uint64
+	blankSeq          atomic.Uint64
+	paneCovers        map[string]*chatui.SessionState
+	termBackMu        sync.Mutex
+	termBack          map[string]*paneTermBackController
+	uiCtx             kit.ContextBinder
+	toasts            *kit.ToastHost
+	statusPills       *kit.StatusPillStore
+	bridge            *DesktopBridge
+	selfControlSyncMu sync.Mutex
 
 	win          *mygo.Window
 	lifeCtx      context.Context
@@ -360,6 +361,7 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 		statusPills:      kit.NewStatusPillStore(),
 	}
 	sh.toasts.SetPostUI(sh.uiCtx.Post)
+	sh.statusPills.SetPostUI(sh.uiCtx.Post)
 
 	if err := sh.initWorkbench(ctx); err != nil {
 		sh.closed.Store(true)
@@ -465,6 +467,7 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 		OnPaneCoverCleared: func(paneID string) {
 			sh.handlePaneCoverCleared(paneID)
 		},
+		PostUI:       sh.uiCtx.Post,
 		TerminalFont: kit.ToTerminalFont(tb.tokens.TerminalFont),
 		UIFont:       tb.tokens.UIFont,
 		Locale:       settings.Locale,
@@ -1209,15 +1212,15 @@ func (sh *Shell) NewTab(ctx context.Context) (termcontract.TabState, error) {
 	if sh.workspace == nil {
 		return termcontract.TabState{}, fmt.Errorf("desktop: workspace unavailable")
 	}
+	tab, err := sh.workspace.OpenTab(ctx, sh.defaultLaunchSpec())
+	if err != nil {
+		return termcontract.TabState{}, err
+	}
 	if sh.activeChatTab != nil {
 		sh.activeChatTab.Set("")
 	}
 	if sh.activeBlankTab != nil {
 		sh.activeBlankTab.Set("")
-	}
-	tab, err := sh.workspace.OpenTab(ctx, sh.defaultLaunchSpec())
-	if err != nil {
-		return termcontract.TabState{}, err
 	}
 	sh.insertTabInOrder(tab.ID, "")
 	sh.syncActiveTabMetadata()
@@ -1230,14 +1233,14 @@ func (sh *Shell) SelectTab(tabID string) error {
 	if sh.workspace == nil {
 		return fmt.Errorf("desktop: workspace unavailable")
 	}
+	if err := sh.workspace.SelectTab(tabID); err != nil {
+		return err
+	}
 	if sh.activeChatTab != nil {
 		sh.activeChatTab.Set("")
 	}
 	if sh.activeBlankTab != nil {
 		sh.activeBlankTab.Set("")
-	}
-	if err := sh.workspace.SelectTab(tabID); err != nil {
-		return err
 	}
 	if b, ok := sh.terminalTabBinding(tabID); ok {
 		sh.syncActiveWorkspaceFromBinding(b, "")
@@ -1285,15 +1288,15 @@ func (sh *Shell) UndoCloseTab(ctx context.Context) (termcontract.TabState, error
 	if sh.workspace == nil {
 		return termcontract.TabState{}, fmt.Errorf("desktop: workspace unavailable")
 	}
+	tab, err := sh.workspace.UndoCloseTab(ctx)
+	if err != nil {
+		return termcontract.TabState{}, err
+	}
 	if sh.activeChatTab != nil {
 		sh.activeChatTab.Set("")
 	}
 	if sh.activeBlankTab != nil {
 		sh.activeBlankTab.Set("")
-	}
-	tab, err := sh.workspace.UndoCloseTab(ctx)
-	if err != nil {
-		return termcontract.TabState{}, err
 	}
 	sh.insertTabInOrder(tab.ID, "")
 	sh.syncActiveTabMetadata()
@@ -1341,6 +1344,41 @@ func (sh *Shell) splitPaneByID(
 	return updated, nil
 }
 
+func paneNodeContainsAndCount(n *termcontract.PaneNode, paneID string) (bool, int) {
+	if n == nil {
+		return false, 0
+	}
+	if n.IsLeaf() {
+		return n.ID == paneID, 1
+	}
+	f1, c1 := paneNodeContainsAndCount(n.First, paneID)
+	f2, c2 := paneNodeContainsAndCount(n.Second, paneID)
+	return f1 || f2, c1 + c2
+}
+
+func (sh *Shell) closeTerminalPane(paneID string, focusTerminal bool) error {
+	if sh.workspace == nil {
+		return fmt.Errorf("desktop: workspace unavailable")
+	}
+	for _, tab := range sh.workspace.Tabs() {
+		if found, leaves := paneNodeContainsAndCount(tab.Root, paneID); found {
+			if leaves <= 1 {
+				return sh.CloseTab(tab.ID)
+			}
+			break
+		}
+	}
+	if err := sh.workspace.ClosePane(paneID); err != nil {
+		return err
+	}
+	sh.syncActiveTabMetadata()
+	sh.bumpTabs()
+	if focusTerminal {
+		sh.postUI(sh.focusActiveTerminal)
+	}
+	return nil
+}
+
 // CloseActivePane closes the active tab's focused pane (promoting its sibling).
 func (sh *Shell) CloseActivePane() error {
 	if sh.workspace == nil {
@@ -1350,12 +1388,7 @@ func (sh *Shell) CloseActivePane() error {
 	if !ok {
 		return session.ErrTabNotFound
 	}
-	if err := sh.workspace.ClosePane(tab.ActivePaneID); err != nil {
-		return err
-	}
-	sh.syncActiveTabMetadata()
-	sh.postUI(sh.focusActiveTerminal)
-	return nil
+	return sh.closeTerminalPane(tab.ActivePaneID, true)
 }
 
 // CycleTab activates the next (delta > 0) or previous (delta < 0) open tab.
@@ -1747,6 +1780,9 @@ func (sh *Shell) View() {
 	c := ui.Current()
 	c.SetTooltipStyle(kit.TooltipMotion())
 	ui.OnCleanup(sh.uiCtx.Bind(c))
+	if sh.workspace != nil {
+		sh.uiCtx.Post(sh.workspace.FlushPendingUI)
+	}
 	ui.Effect(func() {
 		c.SetZoom(sh.uiZoomSig.Get())
 	})

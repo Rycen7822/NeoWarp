@@ -12,6 +12,7 @@ import (
 
 	"github.com/Rycen7822/NeoWarp/internal/config"
 	termcontract "github.com/Rycen7822/NeoWarp/internal/terminal"
+	"github.com/Rycen7822/NeoWarp/internal/wslbridge"
 )
 
 type LocalShellProfile struct {
@@ -193,6 +194,9 @@ func ResolveInheritedEnv(
 		if key == "" || v == "" || !isAllowedInheritedLiveKey(key) {
 			continue
 		}
+		if runtime.GOOS == "windows" && isPOSIXPathEnvValue(v) {
+			continue
+		}
 		out[key] = v
 	}
 
@@ -210,6 +214,9 @@ func ResolveInheritedEnv(
 	}
 
 	condaPrefix := strings.TrimSpace(lookupEnvCI(liveEnv, "CONDA_PREFIX"))
+	if runtime.GOOS == "windows" && isPOSIXPathEnvValue(condaPrefix) {
+		condaPrefix = ""
+	}
 	condaFromDir := false
 	if condaPrefix == "" && cleanCWD != "" {
 		cand := filepath.Join(cleanCWD, ".conda")
@@ -261,6 +268,9 @@ func ResolveInheritedEnv(
 	}
 
 	venvDir := strings.TrimSpace(lookupEnvCI(liveEnv, "VIRTUAL_ENV"))
+	if runtime.GOOS == "windows" && isPOSIXPathEnvValue(venvDir) {
+		venvDir = ""
+	}
 	if venvDir == "" && cleanCWD != "" {
 		for _, sub := range []string{".venv", "venv"} {
 			cand := filepath.Join(cleanCWD, sub)
@@ -345,15 +355,28 @@ func resolveInheritedWSLEnv(out map[string]string, liveEnv map[string]string) (m
 		wslKeys = append(wslKeys, key)
 	}
 	sort.Strings(wslKeys)
-	if len(wslKeys) > 0 {
-		parts := make([]string, 0, len(wslKeys)+2)
-		if existing := strings.TrimSpace(lookupEnvCI(out, "WSLENV")); existing != "" {
-			parts = append(parts, existing)
+	var wslenvKeys []string
+	for k := range out {
+		if strings.EqualFold(k, "WSLENV") {
+			wslenvKeys = append(wslenvKeys, k)
 		}
+	}
+	if len(wslKeys) > 0 || len(wslenvKeys) > 0 {
+		sort.Strings(wslenvKeys)
+		wslenvParts := make([]string, 0, len(wslenvKeys))
+		for _, k := range wslenvKeys {
+			if trimmed := strings.TrimSpace(out[k]); trimmed != "" {
+				wslenvParts = append(wslenvParts, trimmed)
+			}
+			delete(out, k)
+		}
+		entries := make([]wslbridge.WSLENVEntry, 0, len(wslKeys))
 		for _, k := range wslKeys {
-			parts = append(parts, k+"/u")
+			entries = append(entries, wslbridge.WSLENVEntry{Name: k, Value: out[k], Flags: "u"})
 		}
-		out["WSLENV"] = strings.Join(parts, ":")
+		if merged := wslbridge.BuildWSLENV(strings.Join(wslenvParts, ":"), entries); merged != "" {
+			out["WSLENV"] = merged
+		}
 	}
 
 	badges := make([]string, 0, 5)
@@ -390,11 +413,23 @@ func resolveInheritedWSLEnv(out map[string]string, liveEnv map[string]string) (m
 	return out, badges
 }
 
+func isSensitiveInheritedKey(upper string) bool {
+	for _, tok := range []string{"TOKEN", "SECRET", "PASSWORD", "PASSWD", "AUTH", "CREDENTIAL", "API_KEY", "PRIVATE_KEY"} {
+		if strings.Contains(upper, tok) {
+			return true
+		}
+	}
+	return false
+}
+
 func isAllowedInheritedLiveKey(key string) bool {
 	if _, ok := allowedInheritedLiveEnvKeys[key]; ok {
 		return true
 	}
 	upper := strings.ToUpper(key)
+	if isSensitiveInheritedKey(upper) {
+		return false
+	}
 	return strings.HasPrefix(upper, "NPM_CONFIG_") ||
 		strings.HasPrefix(upper, "NVM_") ||
 		strings.HasPrefix(upper, "UV_")
@@ -402,14 +437,24 @@ func isAllowedInheritedLiveKey(key string) bool {
 
 func isWindowsPathEnvValue(v string) bool {
 	s := strings.TrimSpace(v)
+	if len(s) >= 2 && ((s[0] == '"' && s[len(s)-1] == '"') || (s[0] == '\'' && s[len(s)-1] == '\'')) {
+		s = strings.TrimSpace(s[1 : len(s)-1])
+	}
 	if strings.HasPrefix(s, `\\`) {
 		return true
 	}
-	if len(s) >= 3 && ((s[0] >= 'A' && s[0] <= 'Z') || (s[0] >= 'a' && s[0] <= 'z')) &&
-		s[1] == ':' && (s[2] == '\\' || s[2] == '/') {
-		return true
+	if len(s) >= 2 && ((s[0] >= 'A' && s[0] <= 'Z') || (s[0] >= 'a' && s[0] <= 'z')) && s[1] == ':' {
+		return !strings.HasPrefix(s[1:], "://")
 	}
 	return false
+}
+
+func isPOSIXPathEnvValue(v string) bool {
+	s := strings.TrimSpace(v)
+	if len(s) >= 2 && ((s[0] == '"' && s[len(s)-1] == '"') || (s[0] == '\'' && s[len(s)-1] == '\'')) {
+		s = strings.TrimSpace(s[1 : len(s)-1])
+	}
+	return strings.HasPrefix(s, "/") && !strings.HasPrefix(s, "//")
 }
 
 func prependUniquePathEntries(prepend []string, existing string) string {

@@ -276,7 +276,9 @@ func HandlePromptKey(state *PromptCardState, k ui.KeyEvent) PromptKeyOutcome {
 			}
 		}
 		q, stepIdx, ok := state.CurrentQuestion()
-		if ok && len(state.Selected[q.ID]) == 0 && len(q.Options) > 0 {
+		hasCustom := ok && q.FreeText && state.CustomAnswers[q.ID] != nil &&
+			strings.TrimSpace(state.CustomAnswers[q.ID].Peek()) != ""
+		if ok && !hasCustom && len(state.Selected[q.ID]) == 0 && len(q.Options) > 0 {
 			state.PickOption(state.FocusedOption.Peek())
 		}
 		if ok && stepIdx+1 < len(state.Request.Questions) {

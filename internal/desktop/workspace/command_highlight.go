@@ -182,6 +182,36 @@ func tokenizeWarpCommandLine(line string, state uint64, dst []editor.Token) ([]e
 				if valStart < i {
 					dst = emitWarpWordWithVars(line, valStart, i, editor.TokenString, dst)
 				}
+				for i < n {
+					c := line[i]
+					if c == '"' || c == '\'' || c == '`' {
+						qState := quoteStateForByte(c)
+						var closed bool
+						i, dst, closed = scanWarpQuoted(line, i+1, qState, dst)
+						if !closed {
+							return dst, qState
+						}
+						continue
+					}
+					if c == '$' {
+						end := scanWarpVariable(line, i)
+						dst = emitWarpToken(dst, end, editor.TokenVariable)
+						i = end
+						continue
+					}
+					if isWarpWordBreak(c) {
+						break
+					}
+					segStart := i
+					for i < n && !isWarpWordBreak(line[i]) {
+						if line[i] == '\\' && i+1 < n {
+							i += 2
+							continue
+						}
+						i++
+					}
+					dst = emitWarpWordWithVars(line, segStart, i, editor.TokenString, dst)
+				}
 				continue
 			}
 			low := strings.ToLower(word)

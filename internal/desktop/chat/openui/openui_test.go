@@ -1286,7 +1286,17 @@ func TestBotHostActionsSafeURLAndFormatActionMessage(t *testing.T) {
 	if u, ok := SafeOpenURL("https://example.com/pr/1"); !ok || u != "https://example.com/pr/1" {
 		t.Fatalf("expected https URL accepted, got (%q, %v)", u, ok)
 	}
-	for _, bad := range []string{"", "javascript:alert(1)", "file:///etc/passwd", "https://", "ftp://example.com"} {
+	for _, bad := range []string{
+		"",
+		"javascript:alert(1)",
+		"file:///etc/passwd",
+		"https://",
+		"https://:80/path",
+		"https://example.com/foo bar",
+		"https://example.com/a\u0085b",
+		"https://example.com/a\u2028b",
+		"ftp://example.com",
+	} {
 		if u, ok := SafeOpenURL(bad); ok {
 			t.Fatalf("expected %q rejected, got %q", bad, u)
 		}
@@ -1298,11 +1308,25 @@ func TestBotHostActionsSafeURLAndFormatActionMessage(t *testing.T) {
 		FormState: map[string]any{
 			"target": "prod",
 			"count":  float64(3),
+			"$unset": nil,
+			"$":      "ignored",
+			"$empty": "stale",
+			"empty":  map[string]any{"value": ""},
 		},
 		Params: map[string]any{"context": map[string]any{"env": "us"}},
 	})
 	want := "Approve rollout\n\n- count: 3\n- target: prod\n\nContext: {\"env\":\"us\"}"
 	if formatted != want {
 		t.Fatalf("FormatActionMessage mismatch:\ngot:\n%s\nwant:\n%s", formatted, want)
+	}
+
+	missingForm := FormatActionMessage(ActionEvent{
+		Type:                 "continue_conversation",
+		HumanFriendlyMessage: "Submit",
+		FormName:             "deploy",
+		FormState:            map[string]any{"otherForm": map[string]any{"secret": "s1"}},
+	})
+	if missingForm != "Submit" {
+		t.Fatalf("missing named form must not dump sibling forms, got %q", missingForm)
 	}
 }

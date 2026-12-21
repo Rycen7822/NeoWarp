@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Rycen7822/NeoWarp/internal/chat/catalog"
@@ -14,25 +15,105 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/i18n"
 	"github.com/Rycen7822/NeoWarp/internal/ipc"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
+	"github.com/egoist/mygo/ui"
 )
+
+const maxPendingChatUIUpdates = 64
+
+type pendingChatUIStore struct {
+	mu     sync.Mutex
+	bySess map[*chatui.SessionState][]func()
+}
+
+var pendingChatUI pendingChatUIStore
+
+func (p *pendingChatUIStore) enqueue(sess *chatui.SessionState, fn func()) {
+	if sess == nil || fn == nil {
+		return
+	}
+	p.mu.Lock()
+	if p.bySess == nil {
+		p.bySess = make(map[*chatui.SessionState][]func())
+	}
+	q := p.bySess[sess]
+	if len(q) >= maxPendingChatUIUpdates {
+		q = append(q[1:], fn)
+	} else {
+		q = append(q, fn)
+	}
+	p.bySess[sess] = q
+	p.mu.Unlock()
+}
+
+func (p *pendingChatUIStore) drain(sess *chatui.SessionState) []func() {
+	if sess == nil {
+		return nil
+	}
+	p.mu.Lock()
+	q := p.bySess[sess]
+	delete(p.bySess, sess)
+	p.mu.Unlock()
+	return q
+}
+
+func (p *pendingChatUIStore) drop(sess *chatui.SessionState) {
+	if sess == nil {
+		return
+	}
+	p.mu.Lock()
+	delete(p.bySess, sess)
+	p.mu.Unlock()
+}
+
+func (sh *Shell) flushPendingChatUI(sess *chatui.SessionState) {
+	if sess == nil {
+		return
+	}
+	if sh.closed.Load() {
+		pendingChatUI.drop(sess)
+		return
+	}
+	for _, fn := range pendingChatUI.drain(sess) {
+		if sh.closed.Load() {
+			return
+		}
+		fn()
+	}
+}
+
+func (sh *Shell) scheduleFlushPendingChatUI(sess *chatui.SessionState) {
+	if sess == nil || sh.closed.Load() {
+		return
+	}
+	if c := ui.Current(); c != nil {
+		c.Post(func() { sh.flushPendingChatUI(sess) })
+	}
+}
 
 func (sh *Shell) postChatUI(sess *chatui.SessionState, update func()) {
 	if update == nil || sh.closed.Load() {
 		return
 	}
-	if sess != nil && sess.Post(update) {
-		return
-	}
-	if sh.uiCtx.Post(func() {
+	wrapped := func() {
 		if !sh.closed.Load() {
 			update()
 		}
-	}) {
+	}
+	if sess != nil && sess.Post(wrapped) {
 		return
 	}
-	if sh.wb != nil && sh.wb.ade != nil {
-		sh.wb.ade.applyChatSessionUpdate(sess, update)
+	if sh.uiCtx.Post(wrapped) {
+		return
 	}
+	if sess == nil {
+		return
+	}
+	pendingChatUI.enqueue(sess, wrapped)
+	flush := func() { sh.flushPendingChatUI(sess) }
+	if sess.Post(flush) {
+		return
+	}
+	sh.uiCtx.Post(flush)
 }
 
 func (sh *Shell) effectiveChatWorkspaceDir() string {

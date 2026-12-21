@@ -145,9 +145,11 @@ type Config struct {
 	OnCommandFinished func(paneID string)
 	// OnPaneCoverCleared notifies the shell when closing a pane or tab removes an active pane cover.
 	OnPaneCoverCleared func(paneID string)
-	TerminalFont       mygoterm.Font
-	UIFont             config.FontSpec
-	Locale             config.Locale
+	// PostUI optionally supplies a persistent UI-thread poster when Workspace is unmounted.
+	PostUI       func(func()) bool
+	TerminalFont mygoterm.Font
+	UIFont       config.FontSpec
+	Locale       config.Locale
 	// NoBlink disables default cursor blinking unless requested by programs.
 	NoBlink bool
 	Prefs   *TerminalPrefs
@@ -190,6 +192,8 @@ type Workspace struct {
 	overlayBurst   atomic.Int32
 	overlayTimerMu sync.Mutex
 	overlayTimer   *time.Timer
+	pendingUIMu    sync.Mutex
+	pendingUI      []func()
 	startTime      time.Time
 	closed         atomic.Bool
 
@@ -1115,6 +1119,7 @@ func (w *Workspace) flushOverlayUI() {
 		w.overlayPosted.Store(false)
 		return
 	}
+	w.FlushPendingUI()
 	w.overlayDirty.Store(false)
 	w.syncPaneRuntimeStates()
 	w.overlayRev.Set(w.overlaySeq.Add(1))
@@ -1128,19 +1133,52 @@ func (w *Workspace) flushOverlayUI() {
 	}
 }
 
-func (w *Workspace) postUI(fn func()) {
-	if fn == nil || w.closed.Load() {
+// FlushPendingUI drains queued UI callbacks on the UI thread after mount.
+func (w *Workspace) FlushPendingUI() {
+	if w == nil || w.closed.Load() {
 		return
 	}
-	if w.uiCtx.Post(func() {
+	w.pendingUIMu.Lock()
+	queued := w.pendingUI
+	w.pendingUI = nil
+	w.pendingUIMu.Unlock()
+	for _, fn := range queued {
 		if w.closed.Load() {
 			return
 		}
 		fn()
-	}) {
+	}
+}
+
+func (w *Workspace) postUI(fn func()) {
+	if fn == nil || w.closed.Load() {
 		return
 	}
-	fn()
+	wrapped := func() {
+		if w.closed.Load() {
+			return
+		}
+		fn()
+	}
+	if w.uiCtx.Post(wrapped) {
+		return
+	}
+	if w.cfg.PostUI != nil {
+		if w.cfg.PostUI(wrapped) {
+			return
+		}
+		w.pendingUIMu.Lock()
+		if len(w.pendingUI) >= 64 {
+			w.pendingUI = append(w.pendingUI[1:], fn)
+		} else {
+			w.pendingUI = append(w.pendingUI, fn)
+		}
+		w.pendingUIMu.Unlock()
+		return
+	}
+	if !w.uiCtx.Mounted() {
+		fn()
+	}
 }
 
 func (w *Workspace) focusMountedPane(paneID string) {

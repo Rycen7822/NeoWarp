@@ -3,9 +3,11 @@ package bots
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/Rycen7822/NeoWarp/internal/desktop/chat/openui"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
 	"github.com/egoist/mygo/ui"
 )
@@ -656,6 +658,56 @@ type State struct {
 	wizardMu         sync.Mutex
 	wizardDraft      *wizardDraftState
 	pointerNavTarget string
+	openuiMu         sync.Mutex
+	openuiRT         map[string]*openui.Runtime
+}
+
+func (s *State) workItemOpenUIRuntime(itemID string, slot int) *openui.Runtime {
+	if s == nil {
+		return openui.NewRuntime(nil)
+	}
+	key := fmt.Sprintf("%s#%d", itemID, slot)
+	s.openuiMu.Lock()
+	defer s.openuiMu.Unlock()
+	if s.openuiRT == nil {
+		s.openuiRT = make(map[string]*openui.Runtime)
+	}
+	rt, ok := s.openuiRT[key]
+	if !ok {
+		rt = openui.NewRuntime(nil)
+		s.openuiRT[key] = rt
+	}
+	return rt
+}
+
+func (s *State) pruneWorkItemOpenUIRuntimes(items []WorkItemView) {
+	if s == nil {
+		return
+	}
+	s.openuiMu.Lock()
+	defer s.openuiMu.Unlock()
+	if len(s.openuiRT) == 0 {
+		return
+	}
+	live := make(map[string]bool, len(items))
+	for _, it := range items {
+		live[it.ID] = true
+	}
+	for key := range s.openuiRT {
+		itemID, _, _ := strings.Cut(key, "#")
+		if !live[itemID] {
+			delete(s.openuiRT, key)
+		}
+	}
+}
+
+func (s *State) clearWorkItemOpenUIRuntimes() {
+	if s == nil {
+		return
+	}
+	s.openuiMu.Lock()
+	clear(s.openuiRT)
+	s.openuiMu.Unlock()
 }
 
 // MarkPointerNav records the sidebar row target last activated via pointer click.
@@ -797,6 +849,9 @@ func (m *Module) Unmount() {
 		return
 	}
 	m.uiCtx.Clear()
+	if m.State != nil {
+		m.State.clearWorkItemOpenUIRuntimes()
+	}
 	m.mu.Lock()
 	fns := m.teardownFns
 	m.teardownFns = nil

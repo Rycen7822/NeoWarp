@@ -16,6 +16,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/procutil"
 	"github.com/Rycen7822/NeoWarp/internal/terminal"
 	"github.com/Rycen7822/NeoWarp/internal/terminal/session"
+	"github.com/Rycen7822/NeoWarp/internal/wslbridge"
 )
 
 type managedPTYConn struct {
@@ -278,16 +279,31 @@ func mergeTerminalEnv(extra []string) []string {
 		env = append(env, kv)
 	}
 	set := func(kv string) {
-		k, _, ok := strings.Cut(kv, "=")
+		k, v, ok := strings.Cut(kv, "=")
 		if !ok || k == "" {
 			return
 		}
+		isWSLENV := strings.EqualFold(k, "WSLENV")
 		for i, cur := range env {
-			curKey, _, _ := strings.Cut(cur, "=")
-			if curKey == k || (runtime.GOOS == "windows" && strings.EqualFold(curKey, k)) {
+			curKey, curVal, _ := strings.Cut(cur, "=")
+			if curKey == k || ((runtime.GOOS == "windows" || isWSLENV) && strings.EqualFold(curKey, k)) {
+				if isWSLENV {
+					merged := curVal
+					if strings.TrimSpace(v) != "" {
+						merged = v + ":" + curVal
+					}
+					env[i] = curKey + "=" + wslbridge.BuildWSLENV(merged, nil)
+					return
+				}
 				env[i] = kv
 				return
 			}
+		}
+		if isWSLENV {
+			if norm := wslbridge.BuildWSLENV(v, nil); norm != "" {
+				env = append(env, "WSLENV="+norm)
+			}
+			return
 		}
 		env = append(env, kv)
 	}
