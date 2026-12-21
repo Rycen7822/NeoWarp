@@ -454,13 +454,14 @@ func (t *cscTarget) opAppendDisclosureRow(a cscAction) cscReply {
 	}
 
 	var key string
-	var initOpen bool
+	var isStreaming bool
+	initOpen := false
 	switch kind {
 	case "reasoning_row":
 		row := chatui.NewMessageRow(rowID, turnID, chatui.RoleReasoning, "Initial reasoning token", true)
 		t.state.AppendRow(row)
 		key = rowID + "-reasoning"
-		initOpen = true
+		isStreaming = true
 	case "thinking_blk":
 		row := chatui.NewMessageRow(rowID, turnID, chatui.RoleAssistant, "Working...", true)
 		row.SetTools([]chatui.ToolBlock{{
@@ -473,7 +474,7 @@ func (t *cscTarget) opAppendDisclosureRow(a cscAction) cscReply {
 		}})
 		t.state.AppendRow(row)
 		key = rowID + ":tool:tb-think"
-		initOpen = true
+		isStreaming = true
 	case "reasoning_blk":
 		row := chatui.NewMessageRow(rowID, turnID, chatui.RoleAssistant, "Reasoning block...", true)
 		row.SetTools([]chatui.ToolBlock{{
@@ -486,7 +487,7 @@ func (t *cscTarget) opAppendDisclosureRow(a cscAction) cscReply {
 		}})
 		t.state.AppendRow(row)
 		key = rowID + ":tool:tb-reason"
-		initOpen = true
+		isStreaming = true
 	case "diff_blk":
 		row := chatui.NewMessageRow(rowID, turnID, chatui.RoleAssistant, "Edited file", false)
 		row.SetTools([]chatui.ToolBlock{{
@@ -502,27 +503,35 @@ func (t *cscTarget) opAppendDisclosureRow(a cscAction) cscReply {
 		}})
 		t.state.AppendRow(row)
 		key = rowID + ":tool:tb-diff"
-		initOpen = false
+		isStreaming = false
 	}
 
 	t.tester.Frame()
 	sig := t.state.DisclosureOpenSignal(key, initOpen)
 	gotOpen := sig.Peek()
-	reused := !existedBefore && initOpen && !gotOpen
+	findHit := false
+	if t.state.Find != nil {
+		res := t.state.Find.Result.Peek()
+		if res.Total > 0 && res.ActiveIndex >= 0 && res.ActiveIndex < len(res.Matches) &&
+			res.Matches[res.ActiveIndex].MessageID == rowID {
+			findHit = true
+		}
+	}
+	reused := !existedBefore && !findHit && gotOpen != initOpen
 
 	t.mu.Lock()
 	prev, hadPrev := t.trackedDiscKeys[key]
 	if existedBefore && hadPrev {
-		prev.streaming = initOpen
+		prev.streaming = isStreaming
 		t.trackedDiscKeys[key] = prev
 	} else {
 		t.trackedDiscKeys[key] = cscTrackedDisclosure{
 			rowID:           rowID,
 			key:             key,
 			kind:            kind,
-			streaming:       initOpen,
+			streaming:       isStreaming,
 			manuallyToggled: false,
-			expectedOpen:    initOpen,
+			expectedOpen:    gotOpen,
 		}
 	}
 	t.mu.Unlock()
@@ -615,9 +624,9 @@ func (t *cscTarget) opStreamTokenDelta(a cscAction) cscReply {
 		row.AppendText(" .")
 	}
 
-	if t.bugMode == "planted_chat_disclosure_bug" && td.manuallyToggled && !td.expectedOpen {
-		sig := t.state.DisclosureOpenSignal(td.key, true)
-		sig.Set(true)
+	if t.bugMode == "planted_chat_disclosure_bug" && td.manuallyToggled {
+		sig := t.state.DisclosureOpenSignal(td.key, td.expectedOpen)
+		sig.Set(!td.expectedOpen)
 	}
 
 	t.tester.Frame()

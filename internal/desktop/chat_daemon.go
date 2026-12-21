@@ -22,7 +22,7 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-const maxPendingChatUIUpdates = 64
+const maxPendingChatUIUpdates = 512
 
 type pendingChatUIStore struct {
 	mu     sync.Mutex
@@ -406,6 +406,7 @@ func (sh *Shell) hydrateChatHistoryAsync(sess *chatui.SessionState) {
 				sess.OlderCursor.Set(cursor)
 				sess.LoadingOlder.Set(false)
 			}
+			reconcileHistoryTurnSummaries(sess, batch.settledMeta)
 			if sess.History != nil {
 				for _, prompt := range batch.userPrompts {
 					sess.History.Push(prompt)
@@ -465,6 +466,7 @@ func (sh *Shell) loadOlderChatHistoryAsync(sess *chatui.SessionState, cursor str
 				sess.SettledTurns.Add(tid)
 			}
 			sess.PrependHistory(batch.rows, page.HasMoreBefore, nextCursor)
+			reconcileHistoryTurnSummaries(sess, batch.settledMeta)
 		})
 	}()
 }

@@ -1476,11 +1476,10 @@ func (s *SessionState) Clear() {
 }
 
 func disclosureKeyRowID(key string) string {
-	if rowID, _, ok := strings.Cut(key, ":tool:"); ok {
-		return rowID
-	}
-	if rowID, _, ok := strings.Cut(key, ":diff:"); ok {
-		return rowID
+	for _, sep := range []string{":tool:", ":diff:", ":diff-rollup", ":diff-all", ":full"} {
+		if rowID, _, ok := strings.Cut(key, sep); ok {
+			return rowID
+		}
 	}
 	if rowID, ok := strings.CutSuffix(key, "-reasoning"); ok {
 		return rowID
@@ -1490,22 +1489,22 @@ func disclosureKeyRowID(key string) string {
 
 func (s *SessionState) pruneDisclosures(removedIDs map[string]bool, clearAll bool) {
 	s.disclosureMu.Lock()
-	defer s.disclosureMu.Unlock()
 	if clearAll {
 		clear(s.disclosureOpen)
 		clear(s.disclosureTouched)
-		return
-	}
-	for k := range s.disclosureOpen {
-		if removedIDs[k] || removedIDs[disclosureKeyRowID(k)] {
-			delete(s.disclosureOpen, k)
+	} else {
+		for k := range s.disclosureOpen {
+			if removedIDs[k] || removedIDs[disclosureKeyRowID(k)] {
+				delete(s.disclosureOpen, k)
+			}
+		}
+		for k := range s.disclosureTouched {
+			if removedIDs[k] || removedIDs[disclosureKeyRowID(k)] {
+				delete(s.disclosureTouched, k)
+			}
 		}
 	}
-	for k := range s.disclosureTouched {
-		if removedIDs[k] || removedIDs[disclosureKeyRowID(k)] {
-			delete(s.disclosureTouched, k)
-		}
-	}
+	s.disclosureMu.Unlock()
 	s.codeWrapMu.Lock()
 	if clearAll {
 		clear(s.codeWrap)

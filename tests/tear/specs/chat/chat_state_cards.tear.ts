@@ -180,7 +180,7 @@ export const chatStateCardsOpenUITest = test<ChatAct, ChatState, { chat: typeof 
         assert(
           !r.staleDisclosureReused,
           "disclosure-no-stale-reuse",
-          `Fresh streaming row inherited stale collapsed disclosure state: ${r.detail ?? ""}`,
+          `Fresh streaming row inherited stale disclosure state: ${r.detail ?? ""}`,
         );
         break;
       case "stream_token_delta":

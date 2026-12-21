@@ -1070,7 +1070,16 @@ func buildWireToolBlock(it journal.WireItem) (chatui.ToolBlock, bool) {
 				)
 			}
 			line = firstJSONInt(inMap, "line", "start_line", "StartLine")
-			summary = firstJSONString(inMap, "description", "pattern", "Pattern", "query", "Query", "url", "Url")
+			summary = firstJSONString(
+				inMap, "description", "focus", "Focus", "toolSummary",
+				"title", "Title", "pattern", "Pattern", "query", "Query",
+				"url", "Url", "action", "Action", "prompt", "Prompt",
+			)
+			if summary == "" {
+				if steps, ok := inMap["steps"].([]any); ok && len(steps) > 0 {
+					summary = fmt.Sprintf("%d steps", len(steps))
+				}
+			}
 			if diffPatch == "" {
 				diffPatch = firstJSONString(inMap, "diff_patch", "diff", "patch")
 			}
@@ -1196,10 +1205,10 @@ func mapWireStatusPresentation(it journal.WireItem, body string) (string, string
 			if meta == "" && strings.TrimSpace(sp.HarnessSwitch.ToModel) != "" {
 				meta = strings.TrimSpace(sp.HarnessSwitch.ToModel)
 			}
-			if strings.TrimSpace(body) == "" {
-				fromLbl := chatui.AgentDisplayName(sp.HarnessSwitch.FromAgent)
-				toLbl := chatui.AgentDisplayName(sp.HarnessSwitch.ToAgent)
-				body = fmt.Sprintf("%s -> %s", fromLbl, toLbl)
+			fromLbl := chatui.AgentDisplayName(sp.HarnessSwitch.FromAgent)
+			toLbl := chatui.AgentDisplayName(sp.HarnessSwitch.ToAgent)
+			if fromLbl != "" && toLbl != "" {
+				body = fmt.Sprintf("%s → %s", fromLbl, toLbl)
 			}
 		}
 		return "switched", body, detail, meta
@@ -1579,15 +1588,16 @@ func parseWirePlanSteps(raw string) ([]chatui.PlanStep, bool) {
 		return nil, false
 	}
 	var steps []struct {
-		Title  string `json:"title"`
-		Status string `json:"status"`
+		Title   string `json:"title"`
+		Content string `json:"content"`
+		Status  string `json:"status"`
 	}
 	if json.Unmarshal([]byte(clean), &steps) != nil {
 		return nil, false
 	}
 	out := make([]chatui.PlanStep, 0, len(steps))
 	for _, st := range steps {
-		title := strings.TrimSpace(st.Title)
+		title := firstNonEmptyString(st.Title, st.Content)
 		if title == "" {
 			continue
 		}
@@ -1649,23 +1659,24 @@ func applyWireItemToChatSession(sess *chatui.SessionState, it journal.WireItem) 
 	}
 }
 
+type pendingTurnSummary struct {
+	turnID  string
+	durMs   int64
+	added   int
+	removed int
+	files   []string
+}
+
 type mappedHistoryBatch struct {
 	rows          []*chatui.MessageRow
 	settledTurns  []string
+	settledMeta   []pendingTurnSummary
 	pendingPrompt *chatui.PromptRequest
 	userPrompts   []string
 }
 
 func mapHistoryItemsToBatch(items []chatHistoryItem, decodeThumbs bool) mappedHistoryBatch {
 	var batch mappedHistoryBatch
-	type pendingTurn struct {
-		turnID  string
-		durMs   int64
-		added   int
-		removed int
-		files   []string
-	}
-	var settled []pendingTurn
 	rowIdxByID := make(map[string]int, len(items))
 
 	for _, hi := range items {
@@ -1686,7 +1697,7 @@ func mapHistoryItemsToBatch(items []chatHistoryItem, decodeThumbs bool) mappedHi
 		}
 		if wire.Kind == journal.ItemKindTurn {
 			if tid, durMs, added, removed, files, ok := parseWireTurnSettlement(wire); ok {
-				settled = append(settled, pendingTurn{
+				batch.settledMeta = append(batch.settledMeta, pendingTurnSummary{
 					turnID: tid, durMs: durMs, added: added, removed: removed, files: files,
 				})
 				batch.settledTurns = append(batch.settledTurns, tid)
@@ -1710,13 +1721,56 @@ func mapHistoryItemsToBatch(items []chatHistoryItem, decodeThumbs bool) mappedHi
 		}
 	}
 
-	for _, st := range settled {
+	for _, st := range batch.settledMeta {
 		sum := buildTurnSummaryFromRows(batch.rows, st.turnID, st.durMs, st.added, st.removed, st.files)
 		if anchor := findTurnAnchorRow(batch.rows, st.turnID); anchor != nil {
 			anchor.TurnSummary = sum
 		}
 	}
 	return batch
+}
+
+func reconcileHistoryTurnSummaries(sess *chatui.SessionState, settled []pendingTurnSummary) {
+	if sess == nil {
+		return
+	}
+	allRows := sess.Rows.Peek()
+	if len(allRows) == 0 {
+		return
+	}
+	metaByTurn := make(map[string]pendingTurnSummary, len(settled))
+	for _, st := range settled {
+		if st.turnID != "" {
+			metaByTurn[st.turnID] = st
+		}
+	}
+	for _, r := range allRows {
+		if r == nil || r.TurnSummary == nil || r.TurnID == "" {
+			continue
+		}
+		if _, exists := metaByTurn[r.TurnID]; !exists {
+			metaByTurn[r.TurnID] = pendingTurnSummary{
+				turnID:  r.TurnID,
+				durMs:   r.TurnSummary.Duration.Milliseconds(),
+				added:   r.TurnSummary.TotalAdditions,
+				removed: r.TurnSummary.TotalDeletions,
+			}
+		}
+	}
+	for tid, st := range metaByTurn {
+		anchor := findTurnAnchorRow(allRows, tid)
+		if anchor == nil {
+			continue
+		}
+		for _, r := range allRows {
+			if r != nil && r != anchor && r.TurnID == tid && r.TurnSummary != nil {
+				r.TurnSummary = nil
+				sess.AppendRow(r)
+			}
+		}
+		anchor.TurnSummary = buildTurnSummaryFromRows(allRows, tid, st.durMs, st.added, st.removed, st.files)
+		sess.AppendRow(anchor)
+	}
 }
 
 func settleChatSessionStreamingRows(sess *chatui.SessionState, interrupted bool) {
@@ -1863,16 +1917,6 @@ func (h *ADEHost) applyChatSessionUpdate(sess *chatui.SessionState, update func(
 		if sess.Post(flush) || postUI(flush) {
 			return
 		}
-		return
-	}
-	if sess.ListMountCount() > 0 {
-		pendingChatUI.enqueue(sess, update)
-		flush := func() {
-			for _, fn := range pendingChatUI.drain(sess) {
-				fn()
-			}
-		}
-		sess.Post(flush)
 		return
 	}
 	h.chatApplyMu.Lock()

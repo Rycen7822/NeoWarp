@@ -1853,7 +1853,18 @@ func writeFindMarkedLine(out *strings.Builder, line, qLow string, qASCII bool) {
 				segStart = i
 				continue
 			}
-			out.WriteString(line[i:closePos])
+			span := line[i:closePos]
+			if len(span) > 2*ticks {
+				if _, _, matched := findFirstSubstringFold(span[ticks:len(span)-ticks], qLow, qASCII); matched {
+					out.WriteString("<mark>")
+					out.WriteString(span)
+					out.WriteString("</mark>")
+				} else {
+					out.WriteString(span)
+				}
+			} else {
+				out.WriteString(span)
+			}
 			i = closePos
 			segStart = i
 		case '<':
