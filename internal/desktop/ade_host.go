@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"sort"
 	"strings"
@@ -16,7 +15,6 @@ import (
 	chatui "github.com/Rycen7822/NeoWarp/internal/desktop/chat"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/declarative"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
-	"github.com/Rycen7822/NeoWarp/internal/extensions"
 	"github.com/Rycen7822/NeoWarp/internal/ipc"
 	"github.com/Rycen7822/NeoWarp/internal/scheduler/policy"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
@@ -24,8 +22,8 @@ import (
 )
 
 // ErrDeactivated is returned when an in-flight optional activation (such as
-// ActivatePlugin or ConnectDaemon) completes after DeactivateAllOptional or
-// Close has already advanced the deactivation generation.
+// ConnectDaemon or EnsureDaemonRunning) completes after DeactivateAllOptional
+// or Close has already advanced the deactivation generation.
 var ErrDeactivated = errors.New("desktop: ade host deactivated while operation was in flight")
 
 // DaemonDialFunc connects an on-demand local JSON-RPC 2.0 client to neowarpd.
@@ -36,18 +34,12 @@ type DaemonDialFunc func(ctx context.Context, ep ipc.Endpoint, cfg ipc.ClientCon
 type DaemonSpawnFunc func(ctx context.Context, dataDir string, ep ipc.Endpoint) (io.Closer, error)
 
 // ADEHostConfig configures the on-demand desktop ADE module host.
-// Constructing an ADEHost spawns ZERO Node.js processes, ZERO neowarpd
-// processes, ZERO SQLite connections, ZERO Python kernels, ZERO browser
-// workers, and ZERO timers.
+// Constructing an ADEHost spawns ZERO neowarpd processes, ZERO SQLite
+// connections, ZERO Python kernels, ZERO browser workers, and ZERO timers.
 type ADEHostConfig struct {
 	DataDir       string
 	WorkspaceRoot string
 	Tokens        kit.Tokens
-
-	ExtensionHostOptions extensions.HostOptions
-	// PluginDiscoveryRoots optionally registers static plugin manifests at
-	// startup (data-only; zero Node.js processes spawned).
-	PluginDiscoveryRoots []extensions.DiscoveryRoot
 
 	DeclarativeCallbacks declarative.HostCallbacks
 
@@ -73,14 +65,11 @@ type ADEHostConfig struct {
 type ADEDiagnostics struct {
 	BasicModeClean    bool
 	OptionalProcesses int
-	ActiveRuntimeRefs int
 	ActiveTimers      int
 	SQLiteConnections int
 	PythonKernels     int
 	BrowserWorkers    int
 
-	RegisteredPlugins  int
-	LiveNodeProcesses  int
 	DaemonConnected    bool
 	DeclarativeActive  bool
 	DeclarativeStreams int
@@ -103,10 +92,6 @@ type ADEHost struct {
 	closed        bool
 	deactivateGen uint64
 	daemonGen     uint64
-
-	extHost      *extensions.Host
-	botEvents    *extensions.BotEventRouter
-	pluginLeases map[string][]*extensions.RuntimeLease
 
 	declHost *declarative.DeclarativeHost
 
@@ -139,96 +124,20 @@ type ADEHost struct {
 }
 
 // NewADEHost constructs the desktop ADE module host.
-// It registers static plugin manifests only (when PluginDiscoveryRoots is set)
-// and spawns ZERO Node processes, ZERO neowarpd processes, ZERO SQLite
-// connections, ZERO Python kernels, ZERO browser workers, ZERO timers, and
-// ZERO research goroutines.
+// It spawns ZERO neowarpd processes, ZERO SQLite connections, ZERO Python
+// kernels, ZERO browser workers, and ZERO timers.
 func NewADEHost(cfg ADEHostConfig) (*ADEHost, error) {
-	extHost, err := extensions.NewHost(cfg.ExtensionHostOptions)
-	if err != nil {
-		return nil, fmt.Errorf("desktop: init extension host: %w", err)
-	}
-	if len(cfg.PluginDiscoveryRoots) > 0 {
-		if _, err := extHost.Registry().Discover(cfg.PluginDiscoveryRoots...); err != nil {
-			_ = extHost.Close(context.Background())
-			return nil, fmt.Errorf("desktop: discover plugin manifests: %w", err)
-		}
-	}
-
 	h := &ADEHost{
 		cfg:               cfg,
 		dataDir:           strings.TrimSpace(cfg.DataDir),
 		workspaceRoot:     strings.TrimSpace(cfg.WorkspaceRoot),
 		tokens:            cfg.Tokens,
-		extHost:           extHost,
-		botEvents:         extensions.NewBotEventRouter(extHost),
-		pluginLeases:      make(map[string][]*extensions.RuntimeLease),
 		policyEngine:      cfg.PolicyEngine,
 		keepDaemonAlive:   cfg.BotsKeepDaemonAlive,
 		origDaemonRequest: cfg.DaemonClientConfig.OnRequest,
 	}
 	h.cfg.DaemonClientConfig.OnRequest = h.dispatchDaemonRequest
-	if err := extensions.RegisterBotsHostHandlers(extHost.Proxy(), &adeBotsBridge{host: h}); err != nil {
-		_ = extHost.Close(context.Background())
-		return nil, fmt.Errorf("desktop: register bots host handlers: %w", err)
-	}
 	return h, nil
-}
-
-// ExtensionHost returns the managed TypeScript ExtensionHost (zero Node procs
-// until a plugin is explicitly activated).
-func (h *ADEHost) ExtensionHost() *extensions.Host {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return h.extHost
-}
-
-// RegisterPluginDir registers a single plugin manifest directory without
-// spawning any Node.js process.
-func (h *ADEHost) RegisterPluginDir(
-	dir string,
-	origin extensions.PluginOrigin,
-) (extensions.RegisteredPlugin, error) {
-	return h.extHost.Registry().RegisterFromDir(dir, origin)
-}
-
-// ActivatePlugin explicitly activates pluginID on demand, tracking its
-// RuntimeLease so DeactivateAllOptional cleanly tears down every Node process.
-func (h *ADEHost) ActivatePlugin(
-	ctx context.Context,
-	pluginID string,
-) (*extensions.RuntimeLease, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	h.mu.Lock()
-	if h.closed {
-		h.mu.Unlock()
-		return nil, extensions.ErrHostClosed
-	}
-	gen := h.deactivateGen
-	ext := h.extHost
-	h.mu.Unlock()
-
-	lease, err := ext.Activate(ctx, pluginID)
-	if err != nil {
-		return nil, err
-	}
-
-	h.mu.Lock()
-	if h.closed {
-		h.mu.Unlock()
-		_ = lease.Release(context.Background())
-		return nil, extensions.ErrHostClosed
-	}
-	if h.deactivateGen != gen {
-		h.mu.Unlock()
-		_ = lease.Release(context.Background())
-		return nil, ErrDeactivated
-	}
-	h.pluginLeases[pluginID] = append(h.pluginLeases[pluginID], lease)
-	h.mu.Unlock()
-	return lease, nil
 }
 
 // DeclarativeHost lazily creates and returns the native DeclarativeHost with
@@ -613,7 +522,6 @@ func (h *ADEHost) SetWorkspaceRoot(root string) {
 // overhead and activation state. Never lazily creates any module.
 func (h *ADEHost) Diagnostics() ADEDiagnostics {
 	h.mu.Lock()
-	ext := h.extHost
 	decl := h.declHost
 	eng := h.policyEngine
 	appState := h.approvalsState
@@ -626,16 +534,6 @@ func (h *ADEHost) Diagnostics() ADEDiagnostics {
 	h.mu.Unlock()
 
 	var diag ADEDiagnostics
-	if ext != nil {
-		registered := ext.Registry().List()
-		diag.RegisteredPlugins = len(registered)
-		diag.LiveNodeProcesses = ext.LiveProcessCount()
-		for _, reg := range registered {
-			if st, err := ext.Status(reg.Manifest.ID); err == nil {
-				diag.ActiveRuntimeRefs += st.RuntimeRefs
-			}
-		}
-	}
 	diag.ChatSessions = chatCount
 	diag.ChatActive = chatCount > 0
 	diag.BotsActive = botsEnabled || botsMod != nil
@@ -644,7 +542,7 @@ func (h *ADEHost) Diagnostics() ADEDiagnostics {
 	if diag.BotsDaemonSpawned {
 		spawnedCount = 1
 	}
-	diag.OptionalProcesses = diag.LiveNodeProcesses + diag.PythonKernels + diag.BrowserWorkers + spawnedCount
+	diag.OptionalProcesses = diag.PythonKernels + diag.BrowserWorkers + spawnedCount
 	diag.DaemonConnected = daemon != nil
 	if decl != nil {
 		diag.DeclarativeActive = decl.Active()
@@ -658,7 +556,6 @@ func (h *ADEHost) Diagnostics() ADEDiagnostics {
 	diag.ApprovalsActive = appState != nil && appActive
 
 	diag.BasicModeClean = diag.OptionalProcesses == 0 &&
-		diag.ActiveRuntimeRefs == 0 &&
 		diag.ActiveTimers == 0 &&
 		diag.SQLiteConnections == 0 &&
 		diag.PythonKernels == 0 &&
@@ -674,7 +571,6 @@ func (h *ADEHost) Diagnostics() ADEDiagnostics {
 
 // DeactivateAllOptional tears down every active optional ADE module and returns
 // the desktop host cleanly to its zero-overhead baseline:
-//   - releases all active plugin leases and reaps all Node.js host processes
 //   - suspends Bots, clears Chat sessions, and disconnects/shuts down neowarpd
 //   - clears declarative streams and resets declarative view state
 func (h *ADEHost) DeactivateAllOptional(ctx context.Context) error {
@@ -690,12 +586,9 @@ func (h *ADEHost) deactivateAll(ctx context.Context, respectKeepDaemonAlive bool
 	h.deactivateGen++
 	h.botsToggleGen++
 	flightCancel := h.cancelDaemonFlightLocked()
-	allLeases := h.pluginLeases
-	h.pluginLeases = make(map[string][]*extensions.RuntimeLease)
 	decl := h.declHost
 	appState := h.approvalsState
 	h.approvalsActive = false
-	ext := h.extHost
 	wasBots := h.botsEnabled || h.botsMod != nil
 	botsMod := h.botsMod
 	h.botsMod = nil
@@ -717,29 +610,6 @@ func (h *ADEHost) deactivateAll(ctx context.Context, respectKeepDaemonAlive bool
 	if botsMod != nil {
 		botsMod.Suspend()
 	}
-	for _, leases := range allLeases {
-		for _, lease := range leases {
-			if err := lease.Release(ctx); err != nil {
-				errs = append(errs, err)
-			}
-		}
-	}
-
-	if ext != nil {
-		for _, reg := range ext.Registry().List() {
-			st, err := ext.Status(reg.Manifest.ID)
-			if err != nil {
-				continue
-			}
-			if st.RuntimeRefs > 0 || st.ProcessPID > 0 ||
-				st.State == extensions.StateActive || st.State == extensions.StateActivating {
-				if derr := ext.Disable(ctx, reg.Manifest.ID); derr != nil {
-					errs = append(errs, derr)
-				}
-				_ = ext.Enable(reg.Manifest.ID)
-			}
-		}
-	}
 
 	if err := closeDetachedDaemon(ctx, client, proc); err != nil {
 		errs = append(errs, err)
@@ -758,8 +628,8 @@ func (h *ADEHost) deactivateAll(ctx context.Context, respectKeepDaemonAlive bool
 	return errors.Join(errs...)
 }
 
-// Close deactivates all optional ADE modules and permanently closes the
-// ExtensionHost, preserving a spawned neowarpd only when BotsKeepDaemonAlive is set.
+// Close deactivates all optional ADE modules and permanently closes the host,
+// preserving a spawned neowarpd only when BotsKeepDaemonAlive is set.
 func (h *ADEHost) Close(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -771,188 +641,7 @@ func (h *ADEHost) Close(ctx context.Context) error {
 	}
 	h.closed = true
 	h.deactivateGen++
-	ext := h.extHost
 	h.mu.Unlock()
 
-	var errs []error
-	if err := h.deactivateAll(ctx, true); err != nil {
-		errs = append(errs, err)
-	}
-	if ext != nil {
-		if err := ext.Close(ctx); err != nil {
-			errs = append(errs, err)
-		}
-	}
-	return errors.Join(errs...)
-}
-
-// PublishBotEvent forwards a local bot runtime event to matching subscribed TS plugins.
-func (h *ADEHost) PublishBotEvent(topic, botID string, payload any) (int, error) {
-	if h.botEvents == nil {
-		return 0, nil
-	}
-	return h.botEvents.PublishBotEvent(topic, botID, payload)
-}
-
-type adeBotsBridge struct {
-	host *ADEHost
-}
-
-func (b *adeBotsBridge) requireActive() error {
-	b.host.mu.Lock()
-	closed := b.host.closed
-	enabled := b.host.botsEnabled
-	b.host.mu.Unlock()
-	if closed {
-		return extensions.ErrHostClosed
-	}
-	if !enabled {
-		return &rpcv1.Error{Code: rpcv1.CodePluginUnavailable, Message: "bots plugin is disabled"}
-	}
-	return nil
-}
-
-func (b *adeBotsBridge) requireClient(ctx context.Context) (*ipc.Client, error) {
-	if err := b.requireActive(); err != nil {
-		return nil, err
-	}
-	return b.host.EnsureDaemonRunning(ctx, nil)
-}
-
-func (b *adeBotsBridge) ListBots(
-	ctx context.Context,
-	_ string,
-	req extensions.BotsListRequest,
-) (extensions.BotsListResult, error) {
-	client, err := b.requireClient(ctx)
-	if err != nil {
-		return extensions.BotsListResult{}, err
-	}
-	var rpcRes rpcv1.BotListResult
-	if err := client.Call(ctx, rpcv1.MethodBotList, struct{}{}, &rpcRes); err != nil {
-		return extensions.BotsListResult{}, err
-	}
-	out := make([]extensions.BotSummary, 0, len(rpcRes.Bots))
-	for _, bot := range rpcRes.Bots {
-		if !req.IncludePaused && bot.Paused {
-			continue
-		}
-		out = append(out, extensions.BotSummary{
-			ID:             bot.ID,
-			Slug:           bot.Slug,
-			Name:           bot.Name,
-			Agent:          bot.Agent,
-			PermissionMode: bot.PermissionMode,
-			Paused:         bot.Paused,
-		})
-	}
-	return extensions.BotsListResult{Bots: out}, nil
-}
-
-func (b *adeBotsBridge) DeliverBotMessage(
-	ctx context.Context,
-	_ string,
-	req extensions.BotDeliverMessageRequest,
-) (extensions.BotDeliverMessageResult, error) {
-	client, err := b.requireClient(ctx)
-	if err != nil {
-		return extensions.BotDeliverMessageResult{}, err
-	}
-	var bot rpcv1.BotRecord
-	if err := client.Call(ctx, rpcv1.MethodBotGet, rpcv1.BotIDParams{BotID: req.BotID}, &bot); err != nil {
-		return extensions.BotDeliverMessageResult{}, err
-	}
-	sessID := strings.TrimSpace(req.SessionID)
-	if sessID == "" {
-		sessID = "bot-" + bot.ID + "-glue"
-	}
-	payloadRaw, _ := json.Marshal(map[string]any{
-		"text":     req.Text,
-		"metadata": req.Metadata,
-	})
-	sendParams := map[string]any{
-		"session_id":   sessID,
-		"message_id":   strings.TrimSpace(req.OperationID),
-		"text":         req.Text,
-		"payload_json": string(payloadRaw),
-	}
-	var sendRes struct {
-		MessageID string `json:"message_id"`
-	}
-	err = client.Call(ctx, rpcv1.MethodChatSessionSend, sendParams, &sendRes)
-	var rpcErr *rpcv1.Error
-	if errors.As(err, &rpcErr) && rpcErr.Code == rpcv1.CodeNotFound {
-		b.host.mu.Lock()
-		wsRoot := b.host.workspaceRoot
-		b.host.mu.Unlock()
-		if cerr := client.Call(ctx, rpcv1.MethodChatSessionCreate, map[string]any{
-			"id":            sessID,
-			"workspace_dir": wsRoot,
-			"provider_kind": bot.Agent,
-			"title":         bot.Name,
-		}, nil); cerr != nil {
-			return extensions.BotDeliverMessageResult{}, cerr
-		}
-		err = client.Call(ctx, rpcv1.MethodChatSessionSend, sendParams, &sendRes)
-	}
-	if err != nil {
-		return extensions.BotDeliverMessageResult{}, err
-	}
-	return extensions.BotDeliverMessageResult{
-		BotID:     bot.ID,
-		SessionID: sessID,
-		MessageID: sendRes.MessageID,
-		Accepted:  true,
-	}, nil
-}
-
-func (b *adeBotsBridge) UpdateBotItem(
-	ctx context.Context,
-	_ string,
-	req extensions.BotItemUpdateRequest,
-) (extensions.BotItemUpdateResult, error) {
-	client, err := b.requireClient(ctx)
-	if err != nil {
-		return extensions.BotItemUpdateResult{}, err
-	}
-	params := map[string]any{"item_uid": req.ItemUID}
-	if req.ExpectedVersion > 0 {
-		params["expected_version"] = req.ExpectedVersion
-	}
-	if s := strings.TrimSpace(req.Status); s != "" {
-		params["status"] = s
-	}
-	if s := strings.TrimSpace(req.Title); s != "" {
-		params["title"] = s
-	}
-	if s := strings.TrimSpace(req.Comment); s != "" {
-		params["comment"] = s
-	}
-	if s := strings.TrimSpace(req.Note); s != "" {
-		params["note"] = s
-	}
-	if s := strings.TrimSpace(req.Reason); s != "" {
-		params["reason"] = s
-	}
-	var updated rpcv1.BotItem
-	if err := client.Call(ctx, rpcv1.MethodBotItemSet, params, &updated); err != nil {
-		return extensions.BotItemUpdateResult{}, err
-	}
-	return extensions.BotItemUpdateResult{
-		ItemUID: updated.UID,
-		Version: updated.Version,
-		Status:  updated.Status,
-		Updated: true,
-	}, nil
-}
-
-func (b *adeBotsBridge) SubscribeBots(
-	_ context.Context,
-	pluginID string,
-	req extensions.BotsSubscribeRequest,
-) (extensions.BotsSubscribeResult, error) {
-	if err := b.requireActive(); err != nil {
-		return extensions.BotsSubscribeResult{}, err
-	}
-	return b.host.botEvents.Subscribe(pluginID, req)
+	return h.deactivateAll(ctx, true)
 }

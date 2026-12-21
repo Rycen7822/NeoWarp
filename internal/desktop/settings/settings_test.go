@@ -487,6 +487,14 @@ func TestSettingsAgentSelfControlPluginCardAndLocales(t *testing.T) {
 			if tt.HasText("机器人") {
 				t.Fatal("rendered ADE section must never contain forbidden translation")
 			}
+			wantOverhead := tr.Tf(
+				i18n.KeySettingsSDOptionalProcessesD,
+				tr.T(i18n.KeySettingsIdleZeroBackgroundOverhead),
+				0,
+			)
+			if !tt.HasText(wantOverhead) {
+				t.Fatalf("missing runtime overhead status %q", wantOverhead)
+			}
 			if _, ok := tt.Find("Copy Agent Self-Control config"); ok {
 				t.Fatal("copy config button must be hidden when master toggle is off")
 			}

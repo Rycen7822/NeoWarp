@@ -1761,7 +1761,7 @@ func (v viewRenderer) renderADESection(tokens kit.Tokens) {
 	renderRow(
 		tokens,
 		v.T(i18n.KeySettingsRuntimeOverheadStatus),
-		fmt.Sprintf(v.T(i18n.KeySettingsSDOptionalProcessesD), statusLabel, diag.OptionalProcesses, diag.ActiveRuntimeRefs),
+		fmt.Sprintf(v.T(i18n.KeySettingsSDOptionalProcessesD), statusLabel, diag.OptionalProcesses),
 		func() {
 			kit.Badge(kit.BadgeProps{
 				Tokens: tokens,

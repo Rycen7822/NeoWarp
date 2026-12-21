@@ -130,7 +130,6 @@ type Snapshot struct {
 type ADEDiagnosticsSummary struct {
 	BasicModeClean    bool
 	OptionalProcesses int
-	ActiveRuntimeRefs int
 }
 
 // AboutInfo describes build and runtime metadata shown in About settings.

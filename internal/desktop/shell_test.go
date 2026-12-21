@@ -645,7 +645,7 @@ func TestShellP1bThreePaneWorkbench(t *testing.T) {
 	if got := sh.LSPManager().ActiveCount(); got != 0 {
 		t.Fatalf("startup LSP ActiveCount = %d, want 0", got)
 	}
-	if sh.PathMapper() == nil || sh.GitService() == nil || sh.WSLSupervisor() == nil {
+	if sh.PathMapper() == nil || sh.GitService() == nil {
 		t.Fatal("workbench services must be wired")
 	}
 
@@ -664,33 +664,6 @@ func TestShellP1bThreePaneWorkbench(t *testing.T) {
 		t.Fatalf("expected shared width 360 on unified Workspace pane, got pane=%q w=%.0f",
 			sh.LeftPane(), sh.LeftSidebarState().CurrentWidth())
 	}
-
-	legacyDir := t.TempDir()
-	legacyPath := filepath.Join(legacyDir, "project_sessions.json")
-	legacyJSON := `{"manual_order":false,"projects":[{"id":"p1","directory":` + `"` +
-		strings.ReplaceAll(repoDir, `\`, `\\`) + `"` +
-		`,"host":"Local","pinned":true,"last_used":1760000000000,"manual_order":false,` +
-		`"sessions":[{"id":"s1","title":"Audit","provider":"Codex",` +
-		`"shell":{"program":"pwsh.exe","kind":"PowerShell"},"environment":{},` +
-		`"activation":"None","command":"codex","identity":{"id":"codex-123","transcript":null},` +
-		`"resume_command":null,"pinned":true,"last_used":1760000000000}]}]}`
-	if err := os.WriteFile(legacyPath, []byte(legacyJSON), 0o644); err != nil {
-		t.Fatalf("write legacy 0.2.0 catalog: %v", err)
-	}
-	impRes, err := sh.Import020Sessions(legacyPath)
-	if err != nil {
-		t.Fatalf("Import020Sessions: %v", err)
-	}
-	if len(impRes.Catalog.Projects) != 1 || len(impRes.Catalog.Projects[0].Sessions) != 1 ||
-		impRes.State.SourceSHA256 == "" {
-		t.Fatalf("unexpected import result: projects=%d sha=%q",
-			len(impRes.Catalog.Projects), impRes.State.SourceSHA256)
-	}
-	gotLegacy, _ := os.ReadFile(legacyPath)
-	if string(gotLegacy) != legacyJSON {
-		t.Fatal("0.2.0 source project_sessions.json was modified")
-	}
-	tt.Frame()
 
 	act, err := sh.HandleTerminalLink(ctx, "hello.go:2:1", repoDir, 0)
 	if err != nil || act != preview.ActionOpenPreview {

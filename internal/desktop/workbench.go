@@ -2,7 +2,6 @@ package desktop
 
 import (
 	"context"
-	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -18,12 +17,10 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/desktop/toolbelt"
 	deskws "github.com/Rycen7822/NeoWarp/internal/desktop/workspace"
 	"github.com/Rycen7822/NeoWarp/internal/i18n"
-	wslrunner "github.com/Rycen7822/NeoWarp/internal/runner/wsl"
 	"github.com/Rycen7822/NeoWarp/internal/workspace"
 	wsgit "github.com/Rycen7822/NeoWarp/internal/workspace/git"
 	wslsp "github.com/Rycen7822/NeoWarp/internal/workspace/lsp"
 	wspath "github.com/Rycen7822/NeoWarp/internal/workspace/path"
-	wssessions "github.com/Rycen7822/NeoWarp/internal/workspace/sessions"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -54,7 +51,6 @@ type workbench struct {
 	mapper     workspace.PathMapper
 	gitService workspace.GitService
 	lspMgr     *wslsp.Manager
-	wslSup     *wslrunner.Supervisor
 
 	ade *ADEHost
 
@@ -90,7 +86,6 @@ func (sh *Shell) initWorkbench(ctx context.Context) error {
 	}
 
 	lspMgr := wslsp.NewManager(wslsp.ManagerConfig{})
-	wslSup := wslrunner.NewSupervisor(wslrunner.SupervisorOptions{})
 
 	sh.mu.RLock()
 	tokens := sh.tokens
@@ -121,7 +116,6 @@ func (sh *Shell) initWorkbench(ctx context.Context) error {
 		mapper:           mapper,
 		gitService:       gitSvc,
 		lspMgr:           lspMgr,
-		wslSup:           wslSup,
 		leftSidebar:      kit.NewSidebarState(tokens.Ruler, leftOpen, leftWidth),
 		leftPane:         ui.NewSignal(LeftWorkspace),
 		botsCollapsed:    ui.NewSignal(false),
@@ -160,8 +154,6 @@ func (sh *Shell) initWorkbench(ctx context.Context) error {
 		DataDir:              sh.cfg.DataDir,
 		WorkspaceRoot:        repoRoot,
 		Tokens:               tokens,
-		ExtensionHostOptions: sh.cfg.ExtensionHostOptions,
-		PluginDiscoveryRoots: sh.cfg.PluginDiscoveryRoots,
 		DeclarativeCallbacks: sh.wrapDeclarativeCallbacks(sh.cfg.DeclarativeCallbacks),
 		PolicyEngine:         sh.cfg.PolicyEngine,
 		DaemonDialer:         sh.cfg.DaemonDialer,
@@ -288,9 +280,6 @@ func (sh *Shell) closeWorkbench() {
 	if sh.wb.lspMgr != nil {
 		_ = sh.wb.lspMgr.Close()
 	}
-	if sh.wb.wslSup != nil {
-		_ = sh.wb.wslSup.Close()
-	}
 	if sh.wb.ade != nil {
 		_ = sh.wb.ade.Close(context.Background())
 	}
@@ -302,9 +291,6 @@ func (sh *Shell) GitService() workspace.GitService { return sh.wb.gitService }
 
 // LSPManager returns the lazy refcounted LSP supervisor (zero startup servers).
 func (sh *Shell) LSPManager() *wslsp.Manager { return sh.wb.lspMgr }
-
-// WSLSupervisor returns the lazy per-distro WSL runner supervisor.
-func (sh *Shell) WSLSupervisor() *wslrunner.Supervisor { return sh.wb.wslSup }
 
 func (sh *Shell) LeftSidebarState() *kit.SidebarState { return sh.wb.leftSidebar }
 
@@ -409,7 +395,7 @@ func (sh *Shell) ADE() *ADEHost {
 }
 
 // ADEDiagnostics returns a live, side-effect-free snapshot of optional ADE
-// module processes, runtime refs, timers, and active surfaces.
+// module processes, timers, and active surfaces.
 func (sh *Shell) ADEDiagnostics() ADEDiagnostics {
 	if sh.wb == nil || sh.wb.ade == nil {
 		return ADEDiagnostics{BasicModeClean: true}
@@ -578,24 +564,6 @@ func (sh *Shell) RefreshGitReview(ctx context.Context) error {
 	err := sh.wb.reviewState.LoadWorktree(ctx, sh.wb.gitService)
 	sh.syncGitStatusUI("")
 	return err
-}
-
-// Import020Sessions performs a read-only one-way import of a Rust NeoWarp 0.2.0
-// project_sessions.json into NeoWarp ADE's isolated data directory and updates
-// the Projects sidebar catalog without touching the source file.
-func (sh *Shell) Import020Sessions(sourcePath string) (wssessions.ImportResult, error) {
-	dataDir := strings.TrimSpace(sh.cfg.DataDir)
-	if dataDir == "" {
-		return wssessions.ImportResult{}, fmt.Errorf("desktop: isolated data directory required for 0.2.0 import")
-	}
-	res, err := wssessions.Import020(sourcePath, dataDir, wssessions.ImportOptions{})
-	if err != nil {
-		return res, err
-	}
-	if sh.wb.ade != nil && sh.wb.ade.DaemonConnected() {
-		sh.postUI(sh.refreshProjectsCatalogCurrent)
-	}
-	return res, nil
 }
 
 func (sh *Shell) renderLeftSidebar(tokens kit.Tokens) {

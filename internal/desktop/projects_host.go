@@ -20,7 +20,6 @@ import (
 	termcontract "github.com/Rycen7822/NeoWarp/internal/terminal"
 	wscontract "github.com/Rycen7822/NeoWarp/internal/workspace"
 	wspath "github.com/Rycen7822/NeoWarp/internal/workspace/path"
-	wssessions "github.com/Rycen7822/NeoWarp/internal/workspace/sessions"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 	"github.com/egoist/mygo"
 )
@@ -322,12 +321,8 @@ func (sh *Shell) hasPersistedProjectsDataOnDisk() bool {
 	if dir == "" {
 		return false
 	}
-	for _, name := range []string{persistedProjectsMarker, wssessions.CatalogFileName, "sessions.json"} {
-		if info, err := os.Stat(filepath.Join(dir, name)); err == nil && !info.IsDir() {
-			return true
-		}
-	}
-	return false
+	info, err := os.Stat(filepath.Join(dir, persistedProjectsMarker))
+	return err == nil && !info.IsDir()
 }
 
 func (sh *Shell) syncPersistedProjectsMarker(hasProjects bool) {

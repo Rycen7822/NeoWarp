@@ -4,14 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"io"
 	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -25,76 +23,12 @@ import (
 	chatui "github.com/Rycen7822/NeoWarp/internal/desktop/chat"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/declarative"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
-	"github.com/Rycen7822/NeoWarp/internal/extensions"
 	"github.com/Rycen7822/NeoWarp/internal/ipc"
-	"github.com/Rycen7822/NeoWarp/internal/procutil"
 	"github.com/Rycen7822/NeoWarp/internal/scheduler/policy"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 	"github.com/Rycen7822/NeoWarp/protocol/viewsv1"
 	"github.com/egoist/mygo/ui"
 )
-
-const adeTestPluginJS = `const JSONRPC = "2.0";
-function writeFrame(msg) {
-  process.stdout.write(JSON.stringify(msg) + "\n");
-}
-let buf = "";
-process.stdin.setEncoding("utf8");
-process.stdin.on("data", (chunk) => {
-  buf += chunk;
-  let nl;
-  while ((nl = buf.indexOf("\n")) !== -1) {
-    const line = buf.slice(0, nl).trim();
-    buf = buf.slice(nl + 1);
-    if (!line) continue;
-    const req = JSON.parse(line);
-    const reply = (result) => writeFrame({ jsonrpc: JSONRPC, id: req.id, result });
-    if (req.method === "plugin.initialize") {
-      reply({ ok: true, pid: process.pid });
-    } else if (req.method === "plugin.activate") {
-      reply({ activated: true, pid: process.pid });
-    } else if (req.method === "plugin.deactivate") {
-      reply({ deactivated: true });
-    } else if (req.method === "plugin.command.invoke") {
-      reply({ ok: true, pid: process.pid, command: req.params?.command ?? "" });
-    } else {
-      writeFrame({ jsonrpc: JSONRPC, id: req.id, error: { code: -32601, message: "unknown" } });
-    }
-  }
-});
-process.stdin.on("end", () => process.exit(0));
-`
-
-func writeADETestPlugin(t *testing.T, dir, pluginID string) {
-	t.Helper()
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatalf("mkdir plugin dir: %v", err)
-	}
-	manifest := fmt.Sprintf(`{
-		"id": %q,
-		"version": "1.0.0",
-		"apiVersion": "1",
-		"runtime": "node",
-		"entry": "plugin.mjs",
-		"activation": ["onCommand:ade.ping"],
-		"capabilities": ["workspace.read"],
-		"lifecycle": {
-			"group": "ade-test",
-			"idleTimeoutMs": 5000,
-			"isolation": "dedicated"
-		},
-		"limits": {
-			"concurrentRequests": 4,
-			"queueBytes": 65536
-		}
-	}`, pluginID)
-	if err := os.WriteFile(filepath.Join(dir, extensions.ManifestFileName), []byte(manifest), 0o644); err != nil {
-		t.Fatalf("write manifest: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "plugin.mjs"), []byte(adeTestPluginJS), 0o644); err != nil {
-		t.Fatalf("write plugin.mjs: %v", err)
-	}
-}
 
 func TestNoHardcodedRGBOrWebViewInADEHost(t *testing.T) {
 	hexRe := regexp.MustCompile(`#[0-9A-Fa-f]{3,8}\b`)
@@ -140,17 +74,12 @@ func TestBasicTerminalStartupZeroOverhead(t *testing.T) {
 
 	dataDir := t.TempDir()
 	wsDir := t.TempDir()
-	pluginRoot := t.TempDir()
-	writeADETestPlugin(t, filepath.Join(pluginRoot, "demo-plugin"), "thirdparty.ade.zero")
 
 	sh, err := NewShell(ShellConfig{
 		DataDir:     dataDir,
 		TerminalDir: wsDir,
 		ConnFactory: pipeConnFactory,
 		InitialMode: ModeTerminal,
-		PluginDiscoveryRoots: []extensions.DiscoveryRoot{
-			{Path: pluginRoot, Origin: extensions.OriginThirdParty},
-		},
 	})
 	if err != nil {
 		t.Fatalf("NewShell: %v", err)
@@ -170,19 +99,11 @@ func TestBasicTerminalStartupZeroOverhead(t *testing.T) {
 	if !diag.BasicModeClean {
 		t.Fatalf("expected BasicModeClean=true in basic terminal mode, got %+v", diag)
 	}
-	if diag.RegisteredPlugins != 1 {
-		t.Fatalf("RegisteredPlugins = %d, want 1 (manifest discovery only)", diag.RegisteredPlugins)
+	if diag.OptionalProcesses != 0 {
+		t.Fatalf("expected 0 optional procs at startup, got optional=%d", diag.OptionalProcesses)
 	}
-	if diag.OptionalProcesses != 0 || diag.LiveNodeProcesses != 0 {
-		t.Fatalf("expected 0 optional/node procs at startup, got optional=%d node=%d",
-			diag.OptionalProcesses, diag.LiveNodeProcesses)
-	}
-	if ade.ExtensionHost().SpawnCount() != 0 {
-		t.Fatalf("ExtensionHost.SpawnCount() = %d, want 0 in basic mode", ade.ExtensionHost().SpawnCount())
-	}
-	if diag.ActiveRuntimeRefs != 0 || diag.ActiveTimers != 0 {
-		t.Fatalf("expected ActiveRuntimeRefs=0 ActiveTimers=0, got refs=%d timers=%d",
-			diag.ActiveRuntimeRefs, diag.ActiveTimers)
+	if diag.ActiveTimers != 0 {
+		t.Fatalf("expected ActiveTimers=0, got timers=%d", diag.ActiveTimers)
 	}
 	if diag.SQLiteConnections != 0 || diag.PythonKernels != 0 ||
 		diag.BrowserWorkers != 0 {
@@ -199,34 +120,15 @@ func TestBasicTerminalStartupZeroOverhead(t *testing.T) {
 func TestADEHostLiveOnDemandActivationAndTeardown(t *testing.T) {
 	loadGhosttyForTest(t)
 
-	nodeBin, err := exec.LookPath("node")
-	if err != nil {
-		t.Fatalf("local node binary required for live ADE plugin activation test: %v", err)
-	}
-
 	ctx := context.Background()
 	dataDir := t.TempDir()
 	wsDir := t.TempDir()
-	pluginDir := filepath.Join(t.TempDir(), "live-plugin")
-	const pluginID = "thirdparty.ade.live"
-	writeADETestPlugin(t, pluginDir, pluginID)
-
-	rtMgr, err := extensions.NewRuntimeManager(extensions.RuntimeManagerOptions{
-		AllowSystemNode: true,
-		SystemNodePath:  nodeBin,
-	})
-	if err != nil {
-		t.Fatalf("NewRuntimeManager: %v", err)
-	}
 
 	sh, err := NewShell(ShellConfig{
 		DataDir:     dataDir,
 		TerminalDir: wsDir,
 		ConnFactory: pipeConnFactory,
 		InitialMode: ModeSplit,
-		ExtensionHostOptions: extensions.HostOptions{
-			Runtime: rtMgr,
-		},
 	})
 	if err != nil {
 		t.Fatalf("NewShell: %v", err)
@@ -380,36 +282,6 @@ func TestADEHostLiveOnDemandActivationAndTeardown(t *testing.T) {
 		t.Fatalf("ApprovalsPanel ActiveGrants = %d, want 1", got)
 	}
 
-	if _, err := ade.RegisterPluginDir(pluginDir, extensions.OriginThirdParty); err != nil {
-		t.Fatalf("RegisterPluginDir: %v", err)
-	}
-	if got := ade.ExtensionHost().LiveProcessCount(); got != 0 {
-		t.Fatalf("registering plugin spawned %d Node procs, want 0", got)
-	}
-	actStart := time.Now()
-	if _, err := ade.ActivatePlugin(ctx, pluginID); err != nil {
-		t.Fatalf("ActivatePlugin(%s): %v", pluginID, err)
-	}
-	actLatency := time.Since(actStart)
-	t.Logf("live local Node plugin activation latency: %dms", actLatency.Milliseconds())
-	if actLatency > 1000*time.Millisecond {
-		t.Fatalf("live Node plugin activation latency %v exceeded 1000ms budget", actLatency)
-	}
-	var cmdOut struct {
-		OK      bool   `json:"ok"`
-		PID     int    `json:"pid"`
-		Command string `json:"command"`
-	}
-	if err := ade.ExtensionHost().InvokeCommand(ctx, pluginID, "ade.ping", nil, &cmdOut); err != nil {
-		t.Fatalf("InvokeCommand: %v", err)
-	}
-	if !cmdOut.OK || cmdOut.PID <= 0 || !procutil.IsProcessAlive(cmdOut.PID) {
-		t.Fatalf("unexpected live plugin response: %+v", cmdOut)
-	}
-	if d := sh.ADEDiagnostics(); d.LiveNodeProcesses != 1 || d.OptionalProcesses != 1 || d.ActiveRuntimeRefs != 1 {
-		t.Fatalf("expected 1 live Node proc and 1 runtime ref, got %+v", d)
-	}
-
 	ipcEp, err := ipc.DefaultEndpoint(dataDir)
 	if err != nil {
 		t.Fatalf("ipc.DefaultEndpoint: %v", err)
@@ -451,20 +323,12 @@ func TestADEHostLiveOnDemandActivationAndTeardown(t *testing.T) {
 	tt.Frame()
 	assertReactiveClean(t, tt)
 
-	if procutil.IsProcessAlive(cmdOut.PID) {
-		t.Fatalf("Node plugin PID %d is still alive after DeactivateAllOptional", cmdOut.PID)
-	}
-	if got := ade.ExtensionHost().LiveProcessCount(); got != 0 {
-		t.Fatalf("ExtensionHost.LiveProcessCount() = %d after DeactivateAllOptional, want 0", got)
-	}
-
 	after := sh.ADEDiagnostics()
 	if !after.BasicModeClean {
 		t.Fatalf("expected BasicModeClean=true after DeactivateAllOptional, got %+v", after)
 	}
-	if after.OptionalProcesses != 0 || after.LiveNodeProcesses != 0 ||
-		after.ActiveRuntimeRefs != 0 || after.ActiveTimers != 0 {
-		t.Fatalf("expected zero procs/refs/timers after teardown, got %+v", after)
+	if after.OptionalProcesses != 0 || after.ActiveTimers != 0 {
+		t.Fatalf("expected zero procs/timers after teardown, got %+v", after)
 	}
 	if after.DaemonConnected || ade.DaemonClient() != nil {
 		t.Fatalf("expected DaemonConnected=false after teardown, got %+v", after)
@@ -636,42 +500,8 @@ func (f *fakeIPCConn) Close() error {
 	return f.closeErr
 }
 
-const adeDelayedActivatePluginJS = `const JSONRPC = "2.0";
-function writeFrame(msg) {
-  process.stdout.write(JSON.stringify(msg) + "\n");
-}
-let buf = "";
-process.stdin.setEncoding("utf8");
-process.stdin.on("data", (chunk) => {
-  buf += chunk;
-  let nl;
-  while ((nl = buf.indexOf("\n")) !== -1) {
-    const line = buf.slice(0, nl).trim();
-    buf = buf.slice(nl + 1);
-    if (!line) continue;
-    const req = JSON.parse(line);
-    const reply = (result) => writeFrame({ jsonrpc: JSONRPC, id: req.id, result });
-    if (req.method === "plugin.initialize") {
-      reply({ ok: true, pid: process.pid });
-    } else if (req.method === "plugin.activate") {
-      setTimeout(() => reply({ activated: true, pid: process.pid }), 150);
-    } else if (req.method === "plugin.deactivate") {
-      reply({ deactivated: true });
-    } else {
-      reply({ ok: true, pid: process.pid });
-    }
-  }
-});
-process.stdin.on("end", () => process.exit(0));
-`
-
-func TestADEHostConcurrentDeactivateDuringInFlightConnectAndActivate(t *testing.T) {
+func TestADEHostConcurrentDeactivateDuringInFlightConnect(t *testing.T) {
 	loadGhosttyForTest(t)
-
-	nodeBin, err := exec.LookPath("node")
-	if err != nil {
-		t.Fatalf("local node binary required: %v", err)
-	}
 
 	ctx := context.Background()
 	dataDir := t.TempDir()
@@ -714,56 +544,6 @@ func TestADEHostConcurrentDeactivateDuringInFlightConnectAndActivate(t *testing.
 	}
 	if d := ade.Diagnostics(); d.DaemonConnected || !d.BasicModeClean {
 		t.Fatalf("expected DaemonConnected=false BasicModeClean=true after race, got %+v", d)
-	}
-
-	pluginDir := filepath.Join(t.TempDir(), "slow-plugin")
-	const slowID = "thirdparty.ade.slow"
-	writeADETestPlugin(t, pluginDir, slowID)
-	if err := os.WriteFile(filepath.Join(pluginDir, "plugin.mjs"), []byte(adeDelayedActivatePluginJS), 0o644); err != nil {
-		t.Fatalf("write delayed plugin.mjs: %v", err)
-	}
-	rtMgr, err := extensions.NewRuntimeManager(extensions.RuntimeManagerOptions{
-		AllowSystemNode: true,
-		SystemNodePath:  nodeBin,
-	})
-	if err != nil {
-		t.Fatalf("NewRuntimeManager: %v", err)
-	}
-	adeSlow, err := NewADEHost(ADEHostConfig{
-		DataDir:              dataDir,
-		ExtensionHostOptions: extensions.HostOptions{Runtime: rtMgr},
-	})
-	if err != nil {
-		t.Fatalf("NewADEHost slow: %v", err)
-	}
-	defer func() { _ = adeSlow.Close(ctx) }()
-	if _, err := adeSlow.RegisterPluginDir(pluginDir, extensions.OriginThirdParty); err != nil {
-		t.Fatalf("RegisterPluginDir slow: %v", err)
-	}
-
-	actErrCh := make(chan error, 1)
-	go func() {
-		_, aerr := adeSlow.ActivatePlugin(ctx, slowID)
-		actErrCh <- aerr
-	}()
-
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		if adeSlow.ExtensionHost().SpawnCount() > 0 {
-			break
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	if err := adeSlow.DeactivateAllOptional(ctx); err != nil {
-		t.Fatalf("DeactivateAllOptional during activate: %v", err)
-	}
-	actErr := <-actErrCh
-	if actErr != nil && !errors.Is(actErr, ErrDeactivated) && !errors.Is(actErr, extensions.ErrPluginDisabled) {
-		t.Logf("concurrent ActivatePlugin returned: %v", actErr)
-	}
-	if d := adeSlow.Diagnostics(); d.LiveNodeProcesses != 0 || d.ActiveRuntimeRefs != 0 ||
-		d.OptionalProcesses != 0 || !d.BasicModeClean {
-		t.Fatalf("expected 0 live Node procs and BasicModeClean=true after race, got %+v", d)
 	}
 
 	closeBoom := errors.New("simulated daemon disconnect close failure")
@@ -1162,11 +942,11 @@ func TestADEHostEnsureDaemonRunningRaceAndDisableBotsGen(t *testing.T) {
 	}
 }
 
-func TestADEHostDisableBotsErrKeepAliveAndBotsBridge(t *testing.T) {
+func TestADEHostDisableBotsErrAndKeepAlive(t *testing.T) {
 	ctx := context.Background()
 	dataDir := t.TempDir()
 	wsDir := t.TempDir()
-	ep := ipc.Endpoint{Kind: ipc.TransportNamedPipe, Address: `\\.\pipe\neowarp-bridge-test`}
+	ep := ipc.Endpoint{Kind: ipc.TransportNamedPipe, Address: `\\.\pipe\neowarp-keepalive-test`}
 
 	var suspendShouldFail atomic.Bool
 	var keepAliveCalls atomic.Int32
@@ -1188,22 +968,6 @@ func TestADEHostDisableBotsErrKeepAliveAndBotsBridge(t *testing.T) {
 	})
 	srv.Register(rpcv1.MethodDaemonShutdown, func(_ context.Context, _ json.RawMessage) (any, error) {
 		return map[string]any{"ok": true}, nil
-	})
-	srv.Register(rpcv1.MethodBotList, func(_ context.Context, _ json.RawMessage) (any, error) {
-		return map[string]any{
-			"bots": []map[string]any{
-				{"id": "bot-1", "slug": "ops", "name": "Ops", "agent": "codex", "permission_mode": "ask", "paused": false},
-			},
-		}, nil
-	})
-	srv.Register(rpcv1.MethodBotGet, func(_ context.Context, _ json.RawMessage) (any, error) {
-		return map[string]any{"id": "bot-1", "name": "Ops", "agent": "codex"}, nil
-	})
-	srv.Register(rpcv1.MethodChatSessionSend, func(_ context.Context, _ json.RawMessage) (any, error) {
-		return map[string]any{"message_id": "msg-glue-1"}, nil
-	})
-	srv.Register(rpcv1.MethodBotItemSet, func(_ context.Context, _ json.RawMessage) (any, error) {
-		return map[string]any{"uid": "item-1", "version": 3, "status": "done"}, nil
 	})
 	defer srv.CloseConnections()
 
@@ -1232,23 +996,7 @@ func TestADEHostDisableBotsErrKeepAliveAndBotsBridge(t *testing.T) {
 	defer func() { _ = ade.Close(ctx) }()
 
 	if d := ade.Diagnostics(); !d.BasicModeClean {
-		t.Fatalf("NewADEHost with BotsBridge must remain BasicModeClean, got %+v", d)
-	}
-
-	manifest := extensions.PluginManifest{
-		ID:           "local.glue",
-		Version:      "1.0.0",
-		APIVersion:   rpcv1.APIVersion,
-		Runtime:      rpcv1.RuntimeNode,
-		Entry:        "index.mjs",
-		Activation:   []string{"command:local.glue"},
-		Capabilities: []rpcv1.Capability{rpcv1.CapBotsRead, rpcv1.CapBotsDeliver},
-		Lifecycle:    rpcv1.LifecycleConfig{Group: "glue", IdleTimeoutMs: 5000},
-		Limits:       rpcv1.LimitsConfig{ConcurrentRequests: 4, QueueBytes: 65536},
-	}
-
-	if _, err := ade.ExtensionHost().Proxy().Dispatch(ctx, manifest, rpcv1.MethodHostBotsList, nil); err == nil {
-		t.Fatal("host.bots.list must fail while bots are disabled")
+		t.Fatalf("NewADEHost must remain BasicModeClean, got %+v", d)
 	}
 
 	_ = ade.EnableBots(nil)
@@ -1259,28 +1007,6 @@ func TestADEHostDisableBotsErrKeepAliveAndBotsBridge(t *testing.T) {
 	if keepAliveCalls.Load() != 1 || !lastKeepAlive.Load() {
 		t.Fatalf("SetBotsKeepDaemonAlive(true) mid-session did not push keep_alive RPC: calls=%d val=%v",
 			keepAliveCalls.Load(), lastKeepAlive.Load())
-	}
-
-	listOut, err := ade.ExtensionHost().Proxy().Dispatch(ctx, manifest, rpcv1.MethodHostBotsList, nil)
-	if err != nil {
-		t.Fatalf("host.bots.list via ADEHost proxy: %v", err)
-	}
-	if got := listOut.(extensions.BotsListResult); len(got.Bots) != 1 || got.Bots[0].ID != "bot-1" {
-		t.Fatalf("unexpected BotsListResult: %+v", got)
-	}
-	delOut, err := ade.ExtensionHost().Proxy().Dispatch(
-		ctx, manifest, rpcv1.MethodHostBotsDeliverMessage,
-		json.RawMessage(`{"botId":"bot-1","text":"hi"}`),
-	)
-	if err != nil || !delOut.(extensions.BotDeliverMessageResult).Accepted {
-		t.Fatalf("host.bots.deliverMessage via ADEHost proxy: out=%+v err=%v", delOut, err)
-	}
-	updOut, err := ade.ExtensionHost().Proxy().Dispatch(
-		ctx, manifest, rpcv1.MethodHostBotsItemUpdate,
-		json.RawMessage(`{"itemUid":"item-1","status":"done"}`),
-	)
-	if err != nil || !updOut.(extensions.BotItemUpdateResult).Updated {
-		t.Fatalf("host.bots.itemUpdate via ADEHost proxy: out=%+v err=%v", updOut, err)
 	}
 
 	suspendShouldFail.Store(true)

@@ -948,7 +948,6 @@ func (h shellSettingsHost) ADEDiagnostics() settingsui.ADEDiagnosticsSummary {
 	return settingsui.ADEDiagnosticsSummary{
 		BasicModeClean:    d.BasicModeClean,
 		OptionalProcesses: d.OptionalProcesses,
-		ActiveRuntimeRefs: d.ActiveRuntimeRefs,
 	}
 }
 

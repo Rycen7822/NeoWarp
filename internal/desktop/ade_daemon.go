@@ -717,47 +717,6 @@ func (h *ADEHost) handleDaemonNotification(method string, params json.RawMessage
 		h.refreshApprovalsFromDaemonAsync()
 		return
 	}
-	if h.botEvents == nil {
-		return
-	}
-	if method == rpcv1.MethodHostBotsEvent {
-		var ev struct {
-			Topic   string `json:"topic"`
-			BotID   string `json:"botId"`
-			BotIDSn string `json:"bot_id"`
-			Payload any    `json:"payload"`
-		}
-		if json.Unmarshal(params, &ev) != nil || strings.TrimSpace(ev.Topic) == "" {
-			return
-		}
-		botID := firstNonEmptyString(ev.BotID, ev.BotIDSn)
-		_, _ = h.botEvents.PublishBotEvent(ev.Topic, botID, ev.Payload)
-		return
-	}
-	var topic string
-	switch {
-	case strings.HasPrefix(method, "bot.item."):
-		topic = "items"
-	case strings.HasPrefix(method, "bot.group."):
-		topic = "groups"
-	case strings.HasPrefix(method, "bot.orchestration."):
-		topic = "workers"
-	case strings.HasPrefix(method, "bot.skill."):
-		topic = "proposals"
-	case strings.HasPrefix(method, "bot.message."):
-		topic = "messages"
-	default:
-		return
-	}
-	var rawMap map[string]any
-	if json.Unmarshal(params, &rawMap) != nil {
-		return
-	}
-	botID, _ := rawMap["bot_id"].(string)
-	if botID == "" {
-		botID, _ = rawMap["botId"].(string)
-	}
-	_, _ = h.botEvents.PublishBotEvent(topic, botID, rawMap)
 }
 
 func (h *ADEHost) handleChatEventNotification(params json.RawMessage) {

@@ -479,7 +479,7 @@ func init() {
 		KeySettingsRows:                       {en: "Rows", zh: "初始行数"},
 		KeySettingsRuleName:                   {en: "Rule name", zh: "规则名称"},
 		KeySettingsRuntimeOverheadStatus:      {en: "Runtime overhead status", zh: "运行时开销状态"},
-		KeySettingsSDOptionalProcessesD:       {en: "%s · %d optional processes · %d active runtimes", zh: "%s · %d 个可选进程 · %d 个活跃运行实例"},
+		KeySettingsSDOptionalProcessesD:       {en: "%s · %d optional processes", zh: "%s · %d 个可选进程"},
 		KeySettingsScalesDiscreteMouseWheelScrolling: {
 			en: "Scales discrete mouse-wheel scrolling speed across live terminals.",
 			zh: "实时调整终端鼠标滚轮单格滚动倍率。",

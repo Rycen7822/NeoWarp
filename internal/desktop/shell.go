@@ -27,7 +27,6 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/desktop/workspace"
 	"github.com/Rycen7822/NeoWarp/internal/diag"
 	"github.com/Rycen7822/NeoWarp/internal/domain"
-	"github.com/Rycen7822/NeoWarp/internal/extensions"
 	"github.com/Rycen7822/NeoWarp/internal/i18n"
 	"github.com/Rycen7822/NeoWarp/internal/ipc"
 	"github.com/Rycen7822/NeoWarp/internal/scheduler/policy"
@@ -118,8 +117,6 @@ type ShellConfig struct {
 	DiffNew string
 
 	// Optional on-demand ADE module configuration (zero startup overhead in basic mode).
-	ExtensionHostOptions extensions.HostOptions
-	PluginDiscoveryRoots []extensions.DiscoveryRoot
 	DeclarativeCallbacks declarative.HostCallbacks
 	PolicyEngine         *policy.Engine
 	DaemonDialer         DaemonDialFunc
