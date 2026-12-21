@@ -2775,12 +2775,6 @@ func (sh *Shell) commandItems() []kit.CommandItem {
 			Disabled: !sh.BotsEnabled(),
 		},
 		{
-			ID:       "ade.views",
-			Title:    sh.T(i18n.KeyShellAdeDeclarativeViews),
-			Subtitle: sh.tr.T(i18n.KeyPaletteCategoryView),
-			Keywords: "ade declarative views chart plugin 视图 插件",
-		},
-		{
 			ID:       "ade.approvals",
 			Title:    sh.T(i18n.KeyShellAdeApprovalsPanel),
 			Subtitle: sh.tr.T(i18n.KeyPaletteCategoryView),
@@ -2929,9 +2923,6 @@ func (sh *Shell) executeCommand(item kit.CommandItem) {
 		sh.OpenBotHomePane("")
 	case "bots.chief_of_staff":
 		sh.OpenChiefOfStaffPane()
-	case "ade.views":
-		sh.settingsState.Active.Set(false)
-		sh.OpenDeclarativePane()
 	case "ade.approvals":
 		sh.settingsState.Active.Set(false)
 		sh.OpenApprovalsPane()

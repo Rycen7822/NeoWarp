@@ -9,8 +9,11 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/desktop/declarative/chart"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/protocol/viewsv1"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
+
+const maxRetainedDeclarativeViews = 24
 
 // DeclarativeHost wraps Registry and ViewController with the native vector
 // chart renderer registered on KindChart.
@@ -21,6 +24,9 @@ type DeclarativeHost struct {
 	callbacks        HostCallbacks
 	registry         *Registry
 	controller       *ViewController
+	views            map[string]*ViewController
+	viewOrder        []string
+	charts           map[string]*chart.ChartState
 	chartState       *chart.ChartState
 	chartViewID      string
 	chartRevision    uint64
@@ -44,6 +50,8 @@ func NewDeclarativeHost(tokens kit.Tokens, callbacks HostCallbacks) *Declarative
 		callbacks:  callbacks,
 		registry:   reg,
 		controller: ctrl,
+		views:      make(map[string]*ViewController),
+		charts:     make(map[string]*chart.ChartState),
 		chartState: chart.NewChartState(resolved),
 		viewRev:    ui.NewSignal[uint64](1),
 	}
@@ -57,6 +65,97 @@ func (dh *DeclarativeHost) Controller() *ViewController {
 	dh.mu.RLock()
 	defer dh.mu.RUnlock()
 	return dh.controller
+}
+
+// ViewController returns the retained ViewController for viewID, or nil if closed.
+func (dh *DeclarativeHost) ViewController(viewID string) *ViewController {
+	dh.mu.RLock()
+	defer dh.mu.RUnlock()
+	if ctrl := dh.views[viewID]; ctrl != nil {
+		return ctrl
+	}
+	if dh.controller != nil && dh.controller.Envelope().ViewID == viewID && viewID != "" {
+		return dh.controller
+	}
+	return nil
+}
+
+// SelectInspectorView focuses an existing retained view in the wide inspector pane.
+func (dh *DeclarativeHost) SelectInspectorView(viewID string) bool {
+	dh.mu.Lock()
+	ctrl := dh.views[viewID]
+	if ctrl == nil {
+		dh.mu.Unlock()
+		return false
+	}
+	dh.controller = ctrl
+	if cs := dh.charts[viewID]; cs != nil {
+		dh.chartState = cs
+		dh.chartViewID = viewID
+		dh.chartRevision = ctrl.Envelope().Revision
+	}
+	dh.active = true
+	dh.mu.Unlock()
+	dh.viewRev.Update(func(v uint64) uint64 { return v + 1 })
+	return true
+}
+
+// CloseView closes a specific viewID and cleans up its chart state.
+func (dh *DeclarativeHost) CloseView(viewID string) bool {
+	dh.applyMu.Lock()
+	defer dh.applyMu.Unlock()
+
+	if viewID == "" {
+		dh.clearAllLocked()
+		return true
+	}
+	dh.mu.Lock()
+	ctrl, ok := dh.views[viewID]
+	if !ok {
+		if dh.controller != nil && dh.controller.Envelope().ViewID == viewID {
+			ok = true
+			ctrl = dh.controller
+		} else {
+			dh.mu.Unlock()
+			return false
+		}
+	}
+	delete(dh.views, viewID)
+	for i, id := range dh.viewOrder {
+		if id == viewID {
+			dh.viewOrder = append(dh.viewOrder[:i], dh.viewOrder[i+1:]...)
+			break
+		}
+	}
+	oldChart := dh.charts[viewID]
+	delete(dh.charts, viewID)
+	if dh.chartViewID == viewID {
+		dh.chartViewID = ""
+		dh.chartRevision = 0
+		dh.chartState = chart.NewChartState(dh.tokens)
+	}
+	if dh.controller == ctrl {
+		if n := len(dh.viewOrder); n > 0 {
+			nextID := dh.viewOrder[n-1]
+			dh.controller = dh.views[nextID]
+			if cs := dh.charts[nextID]; cs != nil {
+				dh.chartState = cs
+				dh.chartViewID = nextID
+				dh.chartRevision = dh.controller.Envelope().Revision
+			}
+			dh.active = true
+		} else {
+			dh.controller = NewViewController(dh.tokens, dh.callbacks)
+			dh.active = false
+		}
+	}
+	dh.mu.Unlock()
+
+	if oldChart != nil {
+		oldChart.Close()
+	}
+	dh.viewRev.Update(func(v uint64) uint64 { return v + 1 })
+	return ok
 }
 
 func (dh *DeclarativeHost) ChartState() *chart.ChartState {
@@ -87,18 +186,34 @@ func (dh *DeclarativeHost) HasActiveStream() bool {
 	return ctrl.StreamBuffer() != nil
 }
 
-// SetTokens propagates updated theme tokens to the declarative controller and
-// native chart state.
+// SetTokens propagates updated theme tokens to the declarative controllers and
+// native chart states.
 func (dh *DeclarativeHost) SetTokens(tokens kit.Tokens) {
 	dh.mu.Lock()
 	dh.tokens = tokens
-	ctrl := dh.controller
-	cs := dh.chartState
+	ctrls := make([]*ViewController, 0, len(dh.views)+1)
+	if dh.controller != nil {
+		ctrls = append(ctrls, dh.controller)
+	}
+	for _, c := range dh.views {
+		if c != nil && c != dh.controller {
+			ctrls = append(ctrls, c)
+		}
+	}
+	charts := make([]*chart.ChartState, 0, len(dh.charts)+1)
+	if dh.chartState != nil {
+		charts = append(charts, dh.chartState)
+	}
+	for _, cs := range dh.charts {
+		if cs != nil && cs != dh.chartState {
+			charts = append(charts, cs)
+		}
+	}
 	dh.mu.Unlock()
-	if cs != nil {
+	for _, cs := range charts {
 		cs.SetTokens(tokens)
 	}
-	if ctrl != nil {
+	for _, ctrl := range ctrls {
 		ctrl.SetTokens(tokens)
 	}
 }
@@ -111,16 +226,44 @@ func (dh *DeclarativeHost) ApplyEnvelope(env viewsv1.ViewEnvelope) error {
 		return err
 	}
 	return dh.applyWithStagedChart(
-		env.Kind, env.ViewID, env.Revision, env.Payload,
+		env.Kind, env.ViewID, env.Revision, env.Payload, true,
 		func(ctrl *ViewController) error { return ctrl.ApplyEnvelope(env) },
-		func(promoted bool) {
+		func(ctrl *ViewController, promoted bool) {
+			var evictedCharts []*chart.ChartState
 			dh.mu.Lock()
+			if dh.views[env.ViewID] == nil {
+				dh.views[env.ViewID] = ctrl
+				dh.viewOrder = append(dh.viewOrder, env.ViewID)
+			}
+			dh.controller = ctrl
 			if !promoted {
-				dh.chartViewID = ""
-				dh.chartRevision = 0
+				if old := dh.charts[env.ViewID]; old != nil {
+					evictedCharts = append(evictedCharts, old)
+					delete(dh.charts, env.ViewID)
+				}
+				if dh.chartViewID == env.ViewID {
+					dh.chartViewID = ""
+					dh.chartRevision = 0
+				}
+			}
+			for len(dh.viewOrder) > maxRetainedDeclarativeViews {
+				oldest := dh.viewOrder[0]
+				if oldest == env.ViewID {
+					break
+				}
+				dh.viewOrder = dh.viewOrder[1:]
+				delete(dh.views, oldest)
+				if old := dh.charts[oldest]; old != nil {
+					evictedCharts = append(evictedCharts, old)
+					delete(dh.charts, oldest)
+				}
 			}
 			dh.active = true
 			dh.mu.Unlock()
+			for _, old := range evictedCharts {
+				old.Close()
+			}
+			dh.viewRev.Update(func(v uint64) uint64 { return v + 1 })
 		},
 	)
 }
@@ -138,7 +281,7 @@ func (dh *DeclarativeHost) ApplyEnvelopeJSON(raw []byte) error {
 // mismatched patches never overwrite the rendered chart.
 func (dh *DeclarativeHost) ApplyPatch(patch viewsv1.ViewPatch) error {
 	return dh.applyWithStagedChart(
-		patch.Kind, patch.ViewID, patch.Revision, patch.Payload,
+		patch.Kind, patch.ViewID, patch.Revision, patch.Payload, false,
 		func(ctrl *ViewController) error { return ctrl.ApplyPatch(patch) },
 		nil,
 	)
@@ -149,8 +292,9 @@ func (dh *DeclarativeHost) applyWithStagedChart(
 	viewID string,
 	rev uint64,
 	payload []byte,
+	createIfMissing bool,
 	apply func(*ViewController) error,
-	afterCommit func(promoted bool),
+	afterCommit func(ctrl *ViewController, promoted bool),
 ) error {
 	dh.applyMu.Lock()
 	defer dh.applyMu.Unlock()
@@ -179,7 +323,14 @@ func (dh *DeclarativeHost) applyWithStagedChart(
 	}
 
 	dh.mu.RLock()
-	ctrl := dh.controller
+	ctrl := dh.views[viewID]
+	if ctrl == nil {
+		if createIfMissing && viewID != "" && len(dh.views) > 0 {
+			ctrl = NewViewController(dh.tokens, dh.callbacks)
+		} else {
+			ctrl = dh.controller
+		}
+	}
 	dh.mu.RUnlock()
 	if err := apply(ctrl); err != nil {
 		return err
@@ -191,7 +342,7 @@ func (dh *DeclarativeHost) applyWithStagedChart(
 		staged = nil
 	}
 	if afterCommit != nil {
-		afterCommit(promoted)
+		afterCommit(ctrl, promoted)
 	}
 	return nil
 }
@@ -216,19 +367,33 @@ func (dh *DeclarativeHost) AppendStreamChunk(chunk viewsv1.StreamChunk) error {
 func (dh *DeclarativeHost) ClearStreams() {
 	dh.applyMu.Lock()
 	defer dh.applyMu.Unlock()
+	dh.clearAllLocked()
+}
 
+func (dh *DeclarativeHost) clearAllLocked() {
 	dh.mu.Lock()
-	oldChart := dh.chartState
+	oldCharts := make([]*chart.ChartState, 0, len(dh.charts)+1)
+	if dh.chartState != nil {
+		oldCharts = append(oldCharts, dh.chartState)
+	}
+	for _, cs := range dh.charts {
+		if cs != nil && cs != dh.chartState {
+			oldCharts = append(oldCharts, cs)
+		}
+	}
 	toks := dh.tokens
 	cbs := dh.callbacks
 	dh.chartState = chart.NewChartState(toks)
+	dh.charts = make(map[string]*chart.ChartState)
+	dh.views = make(map[string]*ViewController)
+	dh.viewOrder = nil
 	dh.chartViewID = ""
 	dh.chartRevision = 0
 	dh.controller = NewViewController(toks, cbs)
 	dh.active = false
 	dh.mu.Unlock()
 
-	if oldChart != nil {
+	for _, oldChart := range oldCharts {
 		oldChart.Close()
 	}
 	dh.viewRev.Update(func(v uint64) uint64 { return v + 1 })
@@ -248,6 +413,30 @@ func (dh *DeclarativeHost) View(onClose func()) ui.Element {
 					Registry:   reg,
 					Label:      "ADE Declarative View",
 					OnClose:    onClose,
+				})
+				return struct{}{}
+			})
+		})
+	})
+}
+
+// InlineView renders viewID as an inline declarative card inside a Bot chat
+// message, collapsing cleanly if viewID is closed or cleared.
+func (dh *DeclarativeHost) InlineView(viewID string, onExpand func()) ui.Element {
+	return ui.Box().Label("Inline Declarative Host "+viewID).Style(s.Width(s.Fill), s.MinWidth(0)).Children(func() {
+		ui.Dynamic(func() {
+			_ = dh.viewRev.Get()
+			ctrl := dh.ViewController(viewID)
+			if ctrl == nil {
+				return
+			}
+			reg := dh.registry
+			ui.Untrack(func() struct{} {
+				InlineCardView(InlineCardViewProps{
+					Controller: ctrl,
+					Registry:   reg,
+					Label:      "Inline Declarative View " + viewID,
+					OnExpand:   onExpand,
 				})
 				return struct{}{}
 			})
@@ -288,7 +477,15 @@ func (dh *DeclarativeHost) clearStagedChartLocked() {
 
 func (dh *DeclarativeHost) promoteStagedChart(cs *chart.ChartState, viewID string, rev uint64) {
 	dh.mu.Lock()
-	old := dh.chartState
+	var old *chart.ChartState
+	if prev := dh.charts[viewID]; prev != nil && prev != cs {
+		old = prev
+	} else if dh.chartViewID == "" && dh.chartState != nil && dh.chartState != cs {
+		old = dh.chartState
+	}
+	if viewID != "" {
+		dh.charts[viewID] = cs
+	}
 	dh.chartState = cs
 	dh.chartViewID = viewID
 	dh.chartRevision = rev
@@ -312,6 +509,9 @@ func (dh *DeclarativeHost) renderNativeChart(
 		dh.stagedRevision == rc.Envelope.Revision &&
 		bytes.Equal(dh.stagedPayload, rc.Envelope.Payload) {
 		selected = dh.stagedChart
+	} else if cs := dh.charts[rc.Envelope.ViewID]; cs != nil &&
+		rc.Controller != nil && rc.Controller.Envelope().Revision == rc.Envelope.Revision {
+		selected = cs
 	} else if dh.chartState != nil &&
 		dh.chartViewID == rc.Envelope.ViewID &&
 		dh.chartRevision == rc.Envelope.Revision {

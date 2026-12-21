@@ -231,7 +231,6 @@ type Host interface {
 	ResetAgentSelfControlToken()
 	ADEDiagnostics() ADEDiagnosticsSummary
 	DeactivateAllOptional()
-	OpenDeclarativePane()
 	OpenApprovalsPane()
 	OpenResearchWorkbench()
 

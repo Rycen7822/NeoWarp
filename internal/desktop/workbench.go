@@ -500,6 +500,19 @@ func (sh *Shell) OpenDeclarativePane() *declarative.DeclarativeHost {
 	return dh
 }
 
+// ExpandDeclarativeView opens viewID in the wide side inspector only when
+// explicitly triggered by the user from an inline Bot chat card.
+func (sh *Shell) ExpandDeclarativeView(viewID string) {
+	if sh.wb == nil || sh.wb.ade == nil {
+		return
+	}
+	dh := sh.wb.ade.DeclarativeHost()
+	if strings.TrimSpace(viewID) != "" {
+		dh.SelectInspectorView(viewID)
+	}
+	sh.openInspectorPane(PaneDeclarative)
+}
+
 func (sh *Shell) OpenApprovalsPane() {
 	if sh.wb == nil || sh.wb.ade == nil {
 		return

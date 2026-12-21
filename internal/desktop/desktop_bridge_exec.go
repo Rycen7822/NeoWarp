@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Rycen7822/NeoWarp/internal/bots/control"
+	chatui "github.com/Rycen7822/NeoWarp/internal/desktop/chat"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/declarative"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/preview"
@@ -593,12 +594,21 @@ func (b *DesktopBridge) handleViewDispatch(ctx context.Context, raw json.RawMess
 		return b.execViewPatch(ctx, p)
 	case rpcv1.MethodViewClose:
 		return b.withActiveView(ctx, p, func(dh *declarative.DeclarativeHost, cur viewsv1.ViewEnvelope, targetID string) (map[string]any, error) {
-			dh.ClearStreams()
-			return map[string]any{"view_id": firstNonEmptyString(cur.ViewID, targetID), "closed": true}, nil
+			closedID := firstNonEmptyString(targetID, cur.ViewID)
+			dh.CloseView(closedID)
+			if !dh.Active() && b.sh.Mode() == ModeSplit && b.sh.inspector.Peek() == PaneDeclarative {
+				b.sh.SetMode(ModeTerminal)
+			}
+			return map[string]any{"view_id": closedID, "closed": true}, nil
 		})
 	case rpcv1.MethodViewSnapshot:
-		return b.withActiveView(ctx, p, func(dh *declarative.DeclarativeHost, cur viewsv1.ViewEnvelope, _ string) (map[string]any, error) {
+		return b.withActiveView(ctx, p, func(dh *declarative.DeclarativeHost, cur viewsv1.ViewEnvelope, targetID string) (map[string]any, error) {
 			ctrl := dh.Controller()
+			if targetID != "" {
+				if c := dh.ViewController(targetID); c != nil {
+					ctrl = c
+				}
+			}
 			return map[string]any{
 				"active": dh.Active(), "view_id": cur.ViewID, "kind": string(cur.Kind),
 				"title": cur.Title, "revision": cur.Revision, "status": string(ctrl.Status()),
@@ -635,12 +645,51 @@ func (b *DesktopBridge) withActiveView(
 	targetID := p.str("view_id", "viewId")
 	return postUIResult(b, ctx, func() (map[string]any, error) {
 		dh := b.sh.wb.ade.DeclarativeHost()
-		cur := dh.Controller().Envelope()
+		ctrl := dh.Controller()
+		if targetID != "" {
+			if c := dh.ViewController(targetID); c != nil {
+				ctrl = c
+			}
+		}
+		cur := ctrl.Envelope()
 		if targetID != "" && cur.ViewID != "" && cur.ViewID != targetID {
 			return nil, notFoundErr("view %q not active", targetID)
 		}
 		return fn(dh, cur, targetID)
 	})
+}
+
+func (b *DesktopBridge) resolveBotChatSession(p rawObj) (*chatui.SessionState, string) {
+	if b.sh == nil || b.sh.wb == nil || b.sh.wb.ade == nil {
+		return nil, ""
+	}
+	if sessID := p.str("session_id", "sessionId"); sessID != "" {
+		if !isBotChatSessionID(sessID) {
+			return nil, ""
+		}
+		if sess := b.sh.wb.ade.ChatSession(sessID); sess != nil && sess.EnableOpenUI {
+			return sess, chatTabPrefix + sessID
+		}
+		return nil, ""
+	}
+	if botID := p.str("bot_id", "botId"); botID != "" {
+		prefix := "bot-" + botID + "-"
+		for _, entry := range b.sh.chatTabs.Peek() {
+			if strings.HasPrefix(entry.SessionID, prefix) {
+				if sess := b.sh.wb.ade.ChatSession(entry.SessionID); sess != nil && sess.EnableOpenUI {
+					return sess, entry.ID
+				}
+			}
+		}
+	}
+	if activeTabID := strings.TrimSpace(b.sh.activeChatTab.Peek()); activeTabID != "" {
+		if entry, _, ok := findChatTab(b.sh.chatTabs.Peek(), activeTabID); ok && isBotChatSessionID(entry.SessionID) {
+			if sess := b.sh.wb.ade.ChatSession(entry.SessionID); sess != nil && sess.EnableOpenUI {
+				return sess, entry.ID
+			}
+		}
+	}
+	return nil, ""
 }
 
 func (b *DesktopBridge) execViewOpen(ctx context.Context, p rawObj) (any, error) {
@@ -665,13 +714,37 @@ func (b *DesktopBridge) execViewOpen(ctx context.Context, p rawObj) (any, error)
 		if err := dh.ApplyEnvelope(env); err != nil {
 			return nil, mapDeclarativeError(err)
 		}
-		if focus {
-			b.sh.focusInspectorPane(PaneDeclarative)
+		ctrl := dh.ViewController(env.ViewID)
+		if ctrl == nil {
+			ctrl = dh.Controller()
 		}
-		return map[string]any{
+		inlineAttached := false
+		focused := false
+		sessID := ""
+		if sess, tabID := b.resolveBotChatSession(p); sess != nil {
+			row := chatui.NewMessageRow("decl-"+env.ViewID, "", chatui.RoleAssistant, "", false)
+			row.DeclarativeHost = dh
+			row.DeclarativeViewID = env.ViewID
+			row.OnExpandDeclarative = func(viewID string) {
+				b.sh.ExpandDeclarativeView(viewID)
+			}
+			sess.AppendRow(row)
+			inlineAttached = true
+			sessID = sess.SessionID
+			if focus && tabID != "" {
+				b.sh.ActivateChatTab(tabID)
+				focused = true
+			}
+		}
+		res := map[string]any{
 			"view_id": env.ViewID, "kind": string(env.Kind),
-			"revision": dh.Controller().Envelope().Revision, "active": dh.Active(), "focused": focus,
-		}, nil
+			"revision": ctrl.Envelope().Revision, "active": dh.Active(),
+			"inline": inlineAttached, "focused": focused,
+		}
+		if sessID != "" {
+			res["session_id"] = sessID
+		}
+		return res, nil
 	})
 }
 
@@ -691,7 +764,11 @@ func (b *DesktopBridge) execViewPatch(ctx context.Context, p rawObj) (any, error
 	}
 	return postUIResult(b, ctx, func() (map[string]any, error) {
 		dh := b.sh.wb.ade.DeclarativeHost()
-		cur := dh.Controller().Envelope()
+		ctrl := dh.ViewController(viewID)
+		if ctrl == nil {
+			ctrl = dh.Controller()
+		}
+		cur := ctrl.Envelope()
 		if !patch.Kind.Valid() {
 			patch.Kind = cur.Kind
 		}
@@ -707,7 +784,7 @@ func (b *DesktopBridge) execViewPatch(ctx context.Context, p rawObj) (any, error
 		if err := dh.ApplyPatch(patch); err != nil {
 			return nil, mapDeclarativeError(err)
 		}
-		return map[string]any{"view_id": patch.ViewID, "revision": dh.Controller().Envelope().Revision}, nil
+		return map[string]any{"view_id": patch.ViewID, "revision": ctrl.Envelope().Revision}, nil
 	})
 }
 
@@ -718,7 +795,13 @@ func (b *DesktopBridge) execViewAction(ctx context.Context, p rawObj) (any, erro
 	}
 	viewID, rawPayload := p.str("view_id", "viewId"), p.raw("payload")
 	return postUIResult(b, ctx, func() (map[string]any, error) {
-		ctrl := b.sh.wb.ade.DeclarativeHost().Controller()
+		dh := b.sh.wb.ade.DeclarativeHost()
+		ctrl := dh.Controller()
+		if viewID != "" {
+			if c := dh.ViewController(viewID); c != nil {
+				ctrl = c
+			}
+		}
 		var parsed any
 		if len(rawPayload) > 0 {
 			_ = json.Unmarshal(rawPayload, &parsed)

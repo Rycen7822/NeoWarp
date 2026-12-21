@@ -62,7 +62,6 @@ const (
 	KeySettingsDShortcutConflictSDetected               Key = "settings.d_shortcut_conflict_s_detected"
 	KeySettingsDarkTheme                                Key = "settings.dark_theme"
 	KeySettingsDeactivateAllOptional                    Key = "settings.deactivate_all_optional"
-	KeySettingsDeclarativeViews                         Key = "settings.declarative_views"
 	KeySettingsDefault                                  Key = "settings.default"
 	KeySettingsDefaultAuto                              Key = "settings.default_auto"
 	KeySettingsDefaultAutoDetect                        Key = "settings.default_auto_detect"
@@ -138,12 +137,10 @@ const (
 	KeySettingsOpenApprovals                            Key = "settings.open_approvals"
 	KeySettingsOpenFilesSidebarItemsWith                Key = "settings.open_files_sidebar_items_with"
 	KeySettingsOpenL2L3GovernanceWorktree               Key = "settings.open_l2_l3_governance_worktree"
-	KeySettingsOpenNativeZeroWebviewPlugin              Key = "settings.open_native_zero_webview_plugin"
 	KeySettingsOpenNewWindowsWithCustom                 Key = "settings.open_new_windows_with_custom"
 	KeySettingsOpenResearch                             Key = "settings.open_research"
 	KeySettingsOpenSettingsFile                         Key = "settings.open_settings_file"
 	KeySettingsOpenTheContextMenu                       Key = "settings.open_the_context_menu"
-	KeySettingsOpenViews                                Key = "settings.open_views"
 	KeySettingsOptionAltKeyIsMeta                       Key = "settings.option_alt_key_is_meta"
 	KeySettingsOverrideSavedWindowBoundsWith            Key = "settings.override_saved_window_bounds_with"
 	KeySettingsPanes                                    Key = "settings.panes"
@@ -361,7 +358,6 @@ func init() {
 		KeySettingsDShortcutConflictSDetected:       {en: "%d shortcut conflict(s) detected.", zh: "检测到 %d 处快捷键冲突。"},
 		KeySettingsDarkTheme:                        {en: "Dark theme", zh: "深色模式主题"},
 		KeySettingsDeactivateAllOptional:            {en: "Deactivate All Optional", zh: "停用全部可选模块"},
-		KeySettingsDeclarativeViews:                 {en: "Declarative Views", zh: "声明式视图"},
 		KeySettingsDefault:                          {en: "default", zh: "默认"},
 		KeySettingsDefaultAuto:                      {en: "Default (Auto)", zh: "默认（自动）"},
 		KeySettingsDefaultAutoDetect:                {en: "Default (auto-detect)", zh: "默认（自动检测）"},
@@ -446,12 +442,10 @@ func init() {
 		KeySettingsOpenApprovals:                  {en: "Open Approvals", zh: "打开审批"},
 		KeySettingsOpenFilesSidebarItemsWith:      {en: "Open Files sidebar items with system default app", zh: "使用系统默认程序打开侧边栏文件"},
 		KeySettingsOpenL2L3GovernanceWorktree:     {en: "Open L2/L3 governance & worktree approval queue.", zh: "打开 L2/L3 治理与工作树变更审批队列。"},
-		KeySettingsOpenNativeZeroWebviewPlugin:    {en: "Open native zero-WebView plugin view surface.", zh: "打开零 WebView 原生插件视图面板。"},
 		KeySettingsOpenNewWindowsWithCustom:       {en: "Open new windows with custom size", zh: "使用自定义尺寸打开新窗口"},
 		KeySettingsOpenResearch:                   {en: "Open Research", zh: "打开实验台"},
 		KeySettingsOpenSettingsFile:               {en: "Open settings file", zh: "打开配置文件"},
 		KeySettingsOpenTheContextMenu:             {en: "Open the context menu", zh: "打开右键菜单"},
-		KeySettingsOpenViews:                      {en: "Open Views", zh: "打开视图"},
 		KeySettingsOptionAltKeyIsMeta:             {en: "Option / Alt key is Meta", zh: "将 Option / Alt 键作为 Meta"},
 		KeySettingsOverrideSavedWindowBoundsWith:  {en: "Override saved window bounds with fixed character grid dimensions.", zh: "以固定终端行列数代替上次窗口尺寸。"},
 		KeySettingsPanes:                          {en: "Panes", zh: "窗格"},

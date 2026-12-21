@@ -957,7 +957,6 @@ func (h shellSettingsHost) DeactivateAllOptional() {
 	h.bumpChrome()
 }
 
-func (h shellSettingsHost) OpenDeclarativePane()   { h.Shell.OpenDeclarativePane() }
 func (h shellSettingsHost) OpenResearchWorkbench() { h.Shell.OpenResearchWorkbench() }
 
 func (h shellSettingsHost) ToggleSecretRedaction() {

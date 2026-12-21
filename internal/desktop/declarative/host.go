@@ -19,6 +19,141 @@ type HostViewProps struct {
 	OnClose    func()
 }
 
+type InlineCardViewProps struct {
+	Controller *ViewController
+	Registry   *Registry
+	Label      string
+	OnExpand   func()
+}
+
+// InlineCardView renders a declarative view inline inside a Bot chat message
+// stream with a compact Factory Precision card frame and an optional button
+// to expand the view into the wide side inspector on user request.
+func InlineCardView(props InlineCardViewProps) ui.Element {
+	ctrl := props.Controller
+	if ctrl == nil {
+		return ui.Box()
+	}
+	reg := props.Registry
+	if reg == nil {
+		reg = DefaultRegistry()
+	}
+	label := props.Label
+	if label == "" {
+		label = "Inline Declarative View"
+	}
+
+	return ui.Column().Label(label).Style(s.Width(s.Fill), s.MinWidth(0)).Children(func() {
+		ui.Dynamic(func() {
+			_ = ctrl.renderTick.Get()
+			env := ctrl.Envelope()
+			spec := ctrl.Spec()
+			if !env.Kind.Valid() || spec == nil {
+				return
+			}
+			t := ctrl.Tokens()
+			p := t.Palette
+			status := ctrl.Status()
+			title := env.Title
+			if title == "" {
+				title = env.ViewID
+			}
+			if title == "" {
+				title = t.T(i18n.KeyDeclarativeDeclarativeView)
+			}
+
+			ui.Column().Label("Inline Declarative Card "+env.ViewID).Style(
+				s.Width(s.Fill),
+				s.MinWidth(0),
+				s.Radius(kit.RadiusMD),
+				s.Background(kit.Color(p.Surface1)),
+				s.BorderWidth(float32(t.Ruler.PanelSeparatorWidth)),
+				s.BorderColor(kit.Color(p.Outline)),
+				s.Overflow(s.Clip),
+			).Children(func() {
+				ui.Row().Style(
+					s.Width(s.Fill),
+					s.Align(s.Center),
+					s.Justify(s.SpaceBetween),
+					s.Gap(8),
+					s.Padding(6, 10),
+					s.Background(kit.Color(p.Surface2)),
+					s.BorderWidth(0, 0, float32(t.Ruler.PanelSeparatorWidth), 0),
+					s.BorderColor(kit.Color(p.Outline)),
+				).Children(func() {
+					ui.Text(title).Style(
+						kit.ApplyUIFont(t.UIFont),
+						s.FontWeight(s.Medium),
+						s.TextColor(kit.Color(p.TextMain)),
+						s.SingleLine(true),
+						s.Grow(1),
+						s.MinWidth(0),
+					)
+					ui.Row().Style(s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
+						kit.Badge(kit.BadgeProps{
+							Tokens: t,
+							Text:   string(env.Kind),
+							Tone:   kit.BadgeMuted,
+							Label:  "View kind " + string(env.Kind),
+						})
+						if env.Revision > 0 {
+							kit.Badge(kit.BadgeProps{
+								Tokens:  t,
+								Text:    fmt.Sprintf("r%d", env.Revision),
+								Tone:    kit.BadgeNeutral,
+								Tabular: true,
+								Label:   fmt.Sprintf("Revision %d", env.Revision),
+							})
+						}
+						if status != viewsv1.StatusReady {
+							tone := kit.BadgeWarning
+							if status == viewsv1.StatusCrashed {
+								tone = kit.BadgeError
+							}
+							kit.Badge(kit.BadgeProps{
+								Tokens: t,
+								Text:   statusDisplayLabel(t, status),
+								Tone:   tone,
+								Label:  "View status " + string(status),
+							})
+						}
+						if props.OnExpand != nil {
+							kit.IconButton(kit.IconButtonProps{
+								Tokens:  t,
+								Icon:    icons.ExpandAll,
+								Label:   t.T(i18n.KeyDeclarativeExpandView),
+								Tooltip: t.T(i18n.KeyDeclarativeExpandView),
+								Size:    kit.IconButtonCompact,
+								OnClick: props.OnExpand,
+							})
+						}
+					})
+				})
+
+				renderDegradedBanner(ctrl)
+				renderDraftConflictBanner(ctrl)
+
+				ui.Column().Label("Inline declarative body").Style(
+					s.Width(s.Fill),
+					s.MinWidth(0),
+					s.MaxHeight(460),
+					s.Overflow(s.Scroll),
+				).Children(func() {
+					rc := RenderContext{
+						Controller: ctrl,
+						Tokens:     t,
+						Envelope:   env,
+						Spec:       spec,
+						Status:     status,
+						Frozen:     ctrl.Frozen(),
+					}
+					reg.Render(rc)
+				})
+			})
+		})
+	})
+}
+
 // HostView renders a complete native declarative view container featuring:
 //   - Fixed-height kit.PanelHeader with view title, kind badge, tabular revision
 //     counter, and status badge.

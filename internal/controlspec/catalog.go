@@ -457,7 +457,7 @@ func buildCatalog() []Operation {
 			Group:   "view",
 			CLIPath: []string{"view", "open"},
 			MCPName: "neowarp_view_open",
-			Summary: "Open a native declarative right-pane view (Bot and plugin only).",
+			Summary: "Open a native inline declarative view inside Bot chat (Bot and plugin only).",
 			InputSchema: scopedMutationSchema(map[string]any{
 				"view_id": strProp("Stable declarative view identifier."),
 				"kind":    strProp("Declarative view kind."),

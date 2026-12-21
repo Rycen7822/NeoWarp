@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/chat/openui"
+	"github.com/Rycen7822/NeoWarp/internal/desktop/declarative"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
 	"github.com/egoist/mygo/ui"
 )
@@ -174,24 +175,27 @@ type ResolutionReceipt struct {
 // streaming fields live in inner ui.Signal values so token updates never
 // trigger sibling row rebuilds in ui.List.
 type MessageRow struct {
-	ID             string
-	TurnID         string
-	Role           Role
-	AgentLabel     string
-	CreatedAt      time.Time
-	OutlivesTurn   bool
-	ExplainsTurn   bool
-	ReportsFailure bool
-	EndsAnswer     bool
-	HasReceipt     bool
-	Receipt        *ResolutionReceipt
-	TurnSummary    *TurnSummary
-	Attachments    []Attachment
-	Reply          *ReplyTarget
-	NoticeKind     string
-	NoticeDetail   string
-	NoticeMeta     string
-	OnNoticeClick  func()
+	ID                  string
+	TurnID              string
+	Role                Role
+	AgentLabel          string
+	CreatedAt           time.Time
+	OutlivesTurn        bool
+	ExplainsTurn        bool
+	ReportsFailure      bool
+	EndsAnswer          bool
+	HasReceipt          bool
+	Receipt             *ResolutionReceipt
+	TurnSummary         *TurnSummary
+	Attachments         []Attachment
+	Reply               *ReplyTarget
+	NoticeKind          string
+	NoticeDetail        string
+	NoticeMeta          string
+	OnNoticeClick       func()
+	DeclarativeHost     *declarative.DeclarativeHost
+	DeclarativeViewID   string
+	OnExpandDeclarative func(viewID string)
 
 	Text           *ui.Signal[string]
 	Done           *ui.Signal[bool]
@@ -1210,6 +1214,15 @@ func (s *SessionState) AppendRow(row *MessageRow) *MessageRow {
 			}
 			if row.OnNoticeClick != nil {
 				existing.OnNoticeClick = row.OnNoticeClick
+			}
+			if row.DeclarativeHost != nil {
+				existing.DeclarativeHost = row.DeclarativeHost
+			}
+			if row.DeclarativeViewID != "" {
+				existing.DeclarativeViewID = row.DeclarativeViewID
+			}
+			if row.OnExpandDeclarative != nil {
+				existing.OnExpandDeclarative = row.OnExpandDeclarative
 			}
 			if existing.turnSummaryRev == nil {
 				existing.turnSummaryRev = ui.NewSignal(uint64(0))

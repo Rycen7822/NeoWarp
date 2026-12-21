@@ -615,6 +615,16 @@ func renderAssistantMessageRow(
 			renderMessageContentScaled(t, state.FontScale, opts, actions, row, state.EnableOpenUI)
 		}
 
+		if state.EnableOpenUI && row.DeclarativeHost != nil && row.DeclarativeViewID != "" {
+			viewID := row.DeclarativeViewID
+			var onExpand func()
+			if row.OnExpandDeclarative != nil {
+				cb := row.OnExpandDeclarative
+				onExpand = func() { cb(viewID) }
+			}
+			row.DeclarativeHost.InlineView(viewID, onExpand)
+		}
+
 		ui.Dynamic(func() {
 			if row.turnSummaryRev != nil {
 				_ = row.turnSummaryRev.Get()

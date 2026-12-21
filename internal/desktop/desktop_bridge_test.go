@@ -494,3 +494,153 @@ func TestDesktopBridgeEndToEndAndZeroGhostTimeout(t *testing.T) {
 		t.Fatal("expected server disconnect to clear DesktopBridge.Registered()")
 	}
 }
+
+func TestBotChatInlineDeclarativeViewExpandAndRegularChatOptOut(t *testing.T) {
+	loadGhosttyForTest(t)
+
+	srv, _, _ := setupBridgeTestServer(t)
+	dataDir := t.TempDir()
+	wsDir := t.TempDir()
+	st := config.DefaultSettings()
+	st.BotsEnabled = true
+
+	sh, err := NewShell(ShellConfig{
+		DataDir:     dataDir,
+		TerminalDir: wsDir,
+		Settings:    &st,
+		ConnFactory: pipeConnFactory,
+		InitialMode: ModeTerminal,
+		DaemonDialer: func(_ context.Context, _ ipc.Endpoint, cfg ipc.ClientConfig) (*ipc.Client, error) {
+			c1, c2 := net.Pipe()
+			go func() { _ = srv.ServeConn(context.Background(), c2) }()
+			return ipc.NewClient(c1, cfg), nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	tt := ui.NewTester(sh.View, 1440, 860)
+	defer tt.Close()
+	tt.Frame()
+
+	for _, item := range sh.commandItems() {
+		if item.ID == "ade.views" {
+			t.Fatal("command palette must not expose standalone right-hand ade.views entry")
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := ipc.SignalUIWake(dataDir); err != nil {
+		t.Fatalf("SignalUIWake: %v", err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && !srv.HasDesktop() {
+		tt.Frame()
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !srv.HasDesktop() {
+		t.Fatal("DesktopBridge did not register")
+	}
+
+	regTabID := sh.OpenChatTab("Regular Chat")
+	regSessID := strings.TrimPrefix(regTabID, chatTabPrefix)
+	regSess := sh.ADE().ChatSession(regSessID)
+	if regSess == nil || regSess.EnableOpenUI {
+		t.Fatalf("regular chat must remain opt-out of generative UI, sess=%+v", regSess)
+	}
+
+	botTabID := sh.OpenBotChatTab("atlas", "main", "Atlas", true)
+	botSessID := strings.TrimPrefix(botTabID, chatTabPrefix)
+	botSess := sh.ADE().ChatSession(botSessID)
+	if botSess == nil || !botSess.EnableOpenUI {
+		t.Fatalf("bot chat must enable generative UI, sess=%+v", botSess)
+	}
+	tt.Frame()
+
+	spec1, _ := json.Marshal(viewsv1.MarkdownSpec{Content: "## Inline Report v1\n\nBot analysis output."})
+	var openBot struct {
+		ViewID    string `json:"view_id"`
+		Revision  uint64 `json:"revision"`
+		Inline    bool   `json:"inline"`
+		Focused   bool   `json:"focused"`
+		SessionID string `json:"session_id"`
+	}
+	if err := callDesktopWithUI(t, tt, srv, ctx, rpcv1.MethodDesktopViewDispatch, map[string]any{
+		"op": rpcv1.MethodViewOpen,
+		"params": map[string]any{
+			"view_id":    "v-inline-1",
+			"session_id": botSessID,
+			"kind":       "markdown",
+			"title":      "Atlas Report",
+			"spec":       json.RawMessage(spec1),
+			"focus":      true,
+		},
+	}, &openBot); err != nil {
+		t.Fatalf("bot view.open failed: %v", err)
+	}
+	if !openBot.Inline || openBot.SessionID != botSessID || openBot.Revision != 1 || !openBot.Focused {
+		t.Fatalf("expected inline bot attachment, got %+v", openBot)
+	}
+	if sh.Mode() == ModeSplit && sh.inspector.Peek() == PaneDeclarative {
+		t.Fatal("view.open must render inline inside Bot chat, not open right-hand PaneDeclarative")
+	}
+	tt.Frame()
+	if !tt.HasText("Atlas Report") || !tt.HasText("Bot analysis output.") {
+		t.Fatal("expected inline declarative view title and body rendered inside Bot chat stream")
+	}
+
+	spec2, _ := json.Marshal(viewsv1.MarkdownSpec{Content: "## Inline Report v2\n\nUpdated inline body."})
+	if err := callDesktopWithUI(t, tt, srv, ctx, rpcv1.MethodDesktopViewDispatch, map[string]any{
+		"op": rpcv1.MethodViewPatch,
+		"params": map[string]any{
+			"view_id":       "v-inline-1",
+			"base_revision": 1,
+			"patch":         json.RawMessage(spec2),
+		},
+	}, nil); err != nil {
+		t.Fatalf("bot view.patch failed: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Updated inline body.") {
+		t.Fatal("expected patched inline declarative content to update inside Bot chat")
+	}
+
+	var openReg struct {
+		Inline bool `json:"inline"`
+	}
+	if err := callDesktopWithUI(t, tt, srv, ctx, rpcv1.MethodDesktopViewDispatch, map[string]any{
+		"op": rpcv1.MethodViewOpen,
+		"params": map[string]any{
+			"view_id":    "v-reg-blocked",
+			"session_id": regSessID,
+			"kind":       "markdown",
+			"title":      "Should Not Attach",
+			"spec":       json.RawMessage(spec1),
+		},
+	}, &openReg); err != nil {
+		t.Fatalf("regular chat view.open dispatch failed: %v", err)
+	}
+	if openReg.Inline || len(regSess.Rows.Peek()) != 0 {
+		t.Fatalf("regular chat must never receive inline declarative cards: inline=%v rows=%d", openReg.Inline, len(regSess.Rows.Peek()))
+	}
+
+	if err := tt.Click("Expand to side panel"); err != nil {
+		t.Fatalf("clicking inline Expand button failed: %v", err)
+	}
+	tt.Frame()
+	if sh.Mode() != ModeSplit || sh.inspector.Peek() != PaneDeclarative {
+		t.Fatalf("explicit Expand click must open PaneDeclarative, got mode=%q pane=%q", sh.Mode(), sh.inspector.Peek())
+	}
+
+	if err := callDesktopWithUI(t, tt, srv, ctx, rpcv1.MethodDesktopViewDispatch, map[string]any{
+		"op":     rpcv1.MethodViewClose,
+		"params": map[string]any{"view_id": "v-inline-1"},
+	}, nil); err != nil {
+		t.Fatalf("view.close v-inline-1 failed: %v", err)
+	}
+	tt.Frame()
+	assertReactiveClean(t, tt)
+}

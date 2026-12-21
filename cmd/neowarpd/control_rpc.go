@@ -550,10 +550,21 @@ func (d *Daemon) dispatchControlOpWithApproval(
 		return d.dispatchFileOp(ctx, caller, op, args)
 	case "ui", "view":
 		m := rpcv1.MethodDesktopStatusUpdate
+		params := args
 		if op.Group == "view" {
 			m = rpcv1.MethodDesktopViewDispatch
+			params = maps.Clone(args)
+			if params == nil {
+				params = map[string]any{}
+			}
+			if caller.SessionID != "" && firstArgString(params, "session_id", "sessionId") == "" {
+				params["session_id"] = caller.SessionID
+			}
+			if caller.BotID != "" && firstArgString(params, "bot_id", "botId") == "" {
+				params["bot_id"] = caller.BotID
+			}
 		}
-		return d.callDesktopRaw(ctx, m, map[string]any{"op": op.Name, "params": args})
+		return d.callDesktopRaw(ctx, m, map[string]any{"op": op.Name, "params": params})
 	case "workspace":
 		return d.dispatchWorkspaceOp(ctx, caller, op, args)
 	case "chat":

@@ -279,7 +279,6 @@ func (h *fakeSettingsHost) ADEDiagnostics() ADEDiagnosticsSummary {
 	return ADEDiagnosticsSummary{BasicModeClean: true}
 }
 func (h *fakeSettingsHost) DeactivateAllOptional()                      {}
-func (h *fakeSettingsHost) OpenDeclarativePane()                        {}
 func (h *fakeSettingsHost) OpenApprovalsPane()                          {}
 func (h *fakeSettingsHost) OpenResearchWorkbench()                      {}
 func (h *fakeSettingsHost) ToggleSecretRedaction()                      {}

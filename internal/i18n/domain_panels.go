@@ -40,6 +40,7 @@ const (
 	KeyDeclarativeDraft                                   Key = "declarative.draft"
 	KeyDeclarativeDraftProtected                          Key = "declarative.draft_protected"
 	KeyDeclarativeEmptyMarkdownDocument                   Key = "declarative.empty_markdown_document"
+	KeyDeclarativeExpandView                              Key = "declarative.expand_view"
 	KeyDeclarativeForceStop                               Key = "declarative.force_stop"
 	KeyDeclarativeInvalidArtifactViewPayload              Key = "declarative.invalid_artifact_view_payload"
 	KeyDeclarativeInvalidChartSpecificationV              Key = "declarative.invalid_chart_specification_v"
@@ -263,6 +264,7 @@ func init() {
 		KeyDeclarativeDraft:                                   {en: "Draft", zh: "草稿"},
 		KeyDeclarativeDraftProtected:                          {en: "Draft Protected", zh: "草稿已保护"},
 		KeyDeclarativeEmptyMarkdownDocument:                   {en: "Empty markdown document", zh: "空 Markdown 文档"},
+		KeyDeclarativeExpandView:                              {en: "Expand to side panel", zh: "在侧栏展开"},
 		KeyDeclarativeForceStop:                               {en: "Force Stop", zh: "强制停止"},
 		KeyDeclarativeInvalidArtifactViewPayload:              {en: "Invalid Artifact view payload", zh: "无效的产物视图载荷"},
 		KeyDeclarativeInvalidChartSpecificationV:              {en: "Invalid chart specification: %v", zh: "图表规范无效：%v"},
