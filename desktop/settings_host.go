@@ -104,7 +104,7 @@ func validOrDefault[T interface{ Valid() bool }](v, def T) T {
 	return v
 }
 
-func (sh *Shell) mutateSettings(fn func(*config.Settings)) config.Settings {
+func (sh *Shell) mutateSettingsQuiet(fn func(*config.Settings)) config.Settings {
 	sh.mu.Lock()
 	fn(&sh.settings)
 	settingsCopy := sh.settings
@@ -112,6 +112,11 @@ func (sh *Shell) mutateSettings(fn func(*config.Settings)) config.Settings {
 	if sh.store != nil {
 		_ = sh.store.Save(context.Background(), settingsCopy)
 	}
+	return settingsCopy
+}
+
+func (sh *Shell) mutateSettings(fn func(*config.Settings)) config.Settings {
+	settingsCopy := sh.mutateSettingsQuiet(fn)
 	sh.bumpChrome()
 	return settingsCopy
 }
@@ -702,7 +707,8 @@ func (h shellSettingsHost) ToggleBotsAutoApproveUIActions() {
 }
 
 func (sh *Shell) updateLiveUISetting(mutate func(*config.Settings)) {
-	_ = sh.mutateSettings(mutate)
+	st := sh.mutateSettings(mutate)
+	sh.applyLiveUISettingsUI(st)
 }
 
 func (h shellSettingsHost) SetLiveUIMinRefreshSec(sec int) {
@@ -760,17 +766,7 @@ func (sh *Shell) selfControlDaemonClient() *ipc.Client {
 }
 
 func (sh *Shell) applySelfControlUIUpdate(fn func()) {
-	if fn == nil || sh.closed.Load() {
-		return
-	}
-	wrapped := func() {
-		if !sh.closed.Load() {
-			fn()
-		}
-	}
-	if !sh.uiCtx.Post(wrapped) {
-		wrapped()
-	}
+	sh.postSurfaceUI(fn)
 }
 
 func (sh *Shell) syncWorkspaceEnvSeal() {

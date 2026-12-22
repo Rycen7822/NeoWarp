@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	botsui "github.com/Rycen7822/NeoWarp/desktop/bots"
@@ -27,6 +28,7 @@ func (sh *Shell) View() {
 		sh.uiCtx.Post(sh.workspace.FlushPendingUI)
 	}
 	sh.uiCtx.Post(sh.flushAllPendingChatUI)
+	sh.uiCtx.Post(sh.flushPendingSurfaceUI)
 	ui.Effect(func() {
 		c.SetZoom(sh.uiZoomSig.Get())
 	})
@@ -126,6 +128,7 @@ func (sh *Shell) renderShellRoot() {
 		sh.renderCommandPalette(tokens)
 		sh.renderConfirmCloseDialog(tokens)
 		sh.renderNewBotWizardOverlay(tokens)
+		sh.renderWarehouseDialogsOverlay(tokens)
 	})
 }
 
@@ -273,6 +276,9 @@ func (sh *Shell) renderWorkspaceBody(tokens kit.Tokens) {
 				})
 			})
 		})
+		if sh.wb != nil {
+			sh.renderRightBoardDock(tokens)
+		}
 	})
 }
 
@@ -426,6 +432,7 @@ func (sh *Shell) renderTitleBar(tokens kit.Tokens) {
 		Trailing: func() {
 			if sh.wb != nil {
 				sh.renderTitleGitReviewButton(tokens)
+				sh.renderTitleBoardButton(tokens)
 			}
 			sh.renderTitleIconAction(tokens, "Open Settings", func() bool {
 				return sh.settingsState.IsVisible()
@@ -503,6 +510,45 @@ func (sh *Shell) renderTitleGitReviewButton(tokens kit.Tokens) {
 			ui.Untrack(func() struct{} {
 				if added > 0 || deleted > 0 {
 					kit.DiffStatsBadge(tokens, added, deleted)
+				}
+				return struct{}{}
+			})
+		})
+	})
+}
+
+func (sh *Shell) renderTitleBoardButton(tokens kit.Tokens) {
+	r := tokens.Ruler
+	iconSz := kit.IconSizeControl
+	lbl := sh.T(i18n.KeyBoardToggle)
+	ui.ButtonBase().Label(lbl).Tooltip(lbl).OnClick(func() {
+		sh.newMenuOpen.Set(false)
+		if sh.settingsState.IsActive() && sh.rightBoardOpen != nil && sh.rightBoardOpen.Peek() {
+			sh.settingsState.Active.Set(false)
+			return
+		}
+		if sh.rightBoardOpen != nil && !sh.rightBoardOpen.Peek() {
+			sh.settingsState.Active.Set(false)
+		}
+		sh.ToggleRightBoard()
+	}).Style(s.Dynamic(func() s.Attr {
+		active := sh.rightBoardOpen != nil && sh.rightBoardOpen.Get() && !sh.settingsState.IsVisible()
+		return titleBarActionStyle(tokens, active, s.Height(float32(r.IconButtonSize)), s.Padding(0, 6), s.Gap(4))
+	})).Children(func() {
+		icons.Render(icons.Pin, iconSz)
+		ui.Dynamic(func() {
+			count := 0
+			if sh.boardsSig != nil {
+				count = len(sh.boardsSig.Get())
+			}
+			ui.Untrack(func() struct{} {
+				if count > 0 {
+					kit.Badge(kit.BadgeProps{
+						Tokens:  tokens,
+						Text:    strconv.Itoa(count),
+						Tone:    kit.BadgeAccent,
+						Tabular: true,
+					})
 				}
 				return struct{}{}
 			})

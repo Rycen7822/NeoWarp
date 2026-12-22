@@ -37,6 +37,7 @@ func (sh *Shell) SetBotsEnabled(enabled bool) error {
 		st.BotsEnabled = enabled
 	})
 	if enabled {
+		sh.livestreamSuspended.Store(false)
 		sh.botsEnabledSig.Set(true)
 		if sh.wb != nil && sh.wb.ade != nil && sh.wb.ade.DaemonConnected() {
 			_ = sh.ensureBotsModule()
@@ -451,6 +452,7 @@ func (sh *Shell) OpenBotChatTab(botID, chatID, title string, focus bool) string 
 	if sh.wb == nil || sh.wb.ade == nil {
 		return ""
 	}
+	sh.livestreamSuspended.Store(false)
 	cleanBot := strings.TrimSpace(botID)
 	cleanChat := strings.TrimSpace(chatID)
 	if cleanChat == "" {
@@ -516,6 +518,7 @@ func (sh *Shell) OpenBotChatTab(botID, chatID, title string, focus bool) string 
 		if len(sess.Models.Peek()) == 0 && !sess.ModelsLoading.Peek() {
 			sh.fetchChatModelsAsync(sess, sess.AgentID.Peek(), false, false)
 		}
+		sh.refreshBotCanvasesAsync(sess, cleanBot)
 	}
 
 	entries := sh.chatTabs.Peek()
@@ -1074,43 +1077,7 @@ func (sh *Shell) handleBotHomeWidgetAction(botID string, widget bothome.HomeWidg
 	if sh == nil {
 		return
 	}
-	cleanBotID := strings.TrimSpace(botID)
-	var sess *chatui.SessionState
-	if sh.wb != nil && sh.wb.ade != nil && cleanBotID != "" {
-		if sh.activeChatTab != nil {
-			if activeTabID := strings.TrimSpace(sh.activeChatTab.Peek()); activeTabID != "" {
-				if activeSess := sh.ChatSessionForTab(activeTabID); activeSess != nil && activeSess.EnableOpenUI {
-					if bID, _, ok := sh.botForSessionID(activeSess.SessionID); ok && bID == cleanBotID {
-						sess = activeSess
-					}
-				}
-			}
-		}
-		if sess == nil {
-			sh.wb.ade.ForEachChatSession(func(candidate *chatui.SessionState) {
-				if sess != nil || candidate == nil || !candidate.EnableOpenUI {
-					return
-				}
-				if bID, _, ok := sh.botForSessionID(candidate.SessionID); ok && bID == cleanBotID {
-					sess = candidate
-				}
-			})
-		}
-		if sess == nil && ev.Type == "continue_conversation" {
-			if tabID := sh.OpenBotChatTab(cleanBotID, "main", "", true); tabID != "" {
-				sess = sh.ChatSessionForTab(tabID)
-			}
-		}
-	}
-	if sess == nil {
-		sessID := "bot-" + cleanBotID + "-main"
-		if cleanBotID == "" {
-			sessID = "bot-widget-main"
-		}
-		sess = chatui.NewSessionState(sessID, widget.Title)
-		sess.EnableOpenUI = true
-		sess.IsBotSession = true
-	}
+	sess := sh.resolveBotActionSession(botID, "main", widget.Title, ev.Type == "continue_conversation")
 	sh.handleBotOpenUIAction(sess, ev)
 }
 
@@ -1141,6 +1108,9 @@ func (sh *Shell) renderBotHomePane(tokens kit.Tokens) {
 		OnWidgetDelete: func(botID, widgetID string) {
 			sh.deleteBotHomeWidgetAsync(mod, widgetsSig, botID, widgetID)
 		},
+		OpenUIToolHandler: sh.openUIToolHandler(),
+		OpenUIHostPaused:  sh.isBotHomePaused(),
+		OpenUILivePolicy:  sh.liveUIPolicySignal(),
 	})
 }
 

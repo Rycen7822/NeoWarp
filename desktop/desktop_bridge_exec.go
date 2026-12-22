@@ -8,10 +8,12 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/Rycen7822/NeoWarp/core/bots/control"
+	bothome "github.com/Rycen7822/NeoWarp/core/bots/home"
 	chatui "github.com/Rycen7822/NeoWarp/desktop/chat"
 	"github.com/Rycen7822/NeoWarp/desktop/declarative"
 	"github.com/Rycen7822/NeoWarp/desktop/declarative/previewcapture"
@@ -695,36 +697,7 @@ func (b *DesktopBridge) withActiveView(
 }
 
 func (b *DesktopBridge) resolveBotChatSession(p rawObj) (*chatui.SessionState, string) {
-	if b.sh == nil || b.sh.wb == nil || b.sh.wb.ade == nil {
-		return nil, ""
-	}
-	if sessID := p.str("session_id", "sessionId"); sessID != "" {
-		if !isBotChatSessionID(sessID) {
-			return nil, ""
-		}
-		if sess := b.sh.wb.ade.ChatSession(sessID); sess != nil && sess.EnableOpenUI {
-			return sess, chatTabPrefix + sessID
-		}
-		return nil, ""
-	}
-	if botID := p.str("bot_id", "botId"); botID != "" {
-		prefix := "bot-" + botID + "-"
-		for _, entry := range b.sh.chatTabs.Peek() {
-			if strings.HasPrefix(entry.SessionID, prefix) {
-				if sess := b.sh.wb.ade.ChatSession(entry.SessionID); sess != nil && sess.EnableOpenUI {
-					return sess, entry.ID
-				}
-			}
-		}
-	}
-	if activeTabID := strings.TrimSpace(b.sh.activeChatTab.Peek()); activeTabID != "" {
-		if entry, _, ok := findChatTab(b.sh.chatTabs.Peek(), activeTabID); ok && isBotChatSessionID(entry.SessionID) {
-			if sess := b.sh.wb.ade.ChatSession(entry.SessionID); sess != nil && sess.EnableOpenUI {
-				return sess, entry.ID
-			}
-		}
-	}
-	return nil, ""
+	return b.resolveBotChatSessionByIDs(p.str("bot_id", "botId"), p.str("session_id", "sessionId"))
 }
 
 func (b *DesktopBridge) execViewOpen(ctx context.Context, p rawObj) (any, error) {
@@ -968,4 +941,197 @@ func mapDeclarativeError(err error) error {
 		return invalidParams(err.Error())
 	}
 	return err
+}
+
+func (b *DesktopBridge) resolveBotChatSessionByIDs(botID, sessionID string) (*chatui.SessionState, string) {
+	if b.sh == nil || b.sh.wb == nil || b.sh.wb.ade == nil {
+		return nil, ""
+	}
+	cleanSess := strings.TrimSpace(sessionID)
+	cleanBot := strings.TrimSpace(botID)
+	if cleanSess != "" {
+		if !isBotChatSessionID(cleanSess) {
+			return nil, ""
+		}
+		if sess := b.sh.wb.ade.ChatSession(cleanSess); sess != nil && sess.EnableOpenUI {
+			return sess, chatTabPrefix + cleanSess
+		}
+		if cleanBot == "" {
+			return nil, ""
+		}
+	}
+	if cleanBot != "" {
+		if activeTabID := strings.TrimSpace(b.sh.ActiveChatTabID()); activeTabID != "" && b.sh.chatTabs != nil {
+			if entry, _, ok := findChatTab(b.sh.chatTabs.Peek(), activeTabID); ok &&
+				b.sh.sessionMatchesBotID(entry.SessionID, cleanBot) {
+				if sess := b.sh.wb.ade.ChatSession(entry.SessionID); sess != nil && sess.EnableOpenUI {
+					return sess, entry.ID
+				}
+			}
+		}
+		if b.sh.chatTabs != nil {
+			for _, entry := range b.sh.chatTabs.Peek() {
+				if b.sh.sessionMatchesBotID(entry.SessionID, cleanBot) {
+					if sess := b.sh.wb.ade.ChatSession(entry.SessionID); sess != nil && sess.EnableOpenUI {
+						return sess, entry.ID
+					}
+				}
+			}
+		}
+		var matched *chatui.SessionState
+		b.sh.wb.ade.ForEachChatSession(func(candidate *chatui.SessionState) {
+			if matched != nil || candidate == nil || !candidate.EnableOpenUI {
+				return
+			}
+			if b.sh.sessionMatchesBotID(candidate.SessionID, cleanBot) {
+				matched = candidate
+			}
+		})
+		if matched != nil {
+			return matched, chatTabPrefix + matched.SessionID
+		}
+		return nil, ""
+	}
+	if activeTabID := strings.TrimSpace(b.sh.ActiveChatTabID()); activeTabID != "" && b.sh.chatTabs != nil {
+		if entry, _, ok := findChatTab(b.sh.chatTabs.Peek(), activeTabID); ok && isBotChatSessionID(entry.SessionID) {
+			if sess := b.sh.wb.ade.ChatSession(entry.SessionID); sess != nil && sess.EnableOpenUI {
+				return sess, entry.ID
+			}
+		}
+	}
+	return nil, ""
+}
+
+func (b *DesktopBridge) clearDeletedCanvasOnSession(sess *chatui.SessionState, deletedID string) {
+	if sess == nil || deletedID == "" {
+		return
+	}
+	b.sh.removeCanvasSummary(sess, deletedID)
+	if sess.CanvasID == nil || strings.TrimSpace(sess.CanvasID.Peek()) != deletedID {
+		return
+	}
+	sess.CanvasID.Set("")
+	if sess.CanvasSurfaceID != nil {
+		sess.CanvasSurfaceID.Set("")
+	}
+	if sess.CanvasTitle != nil {
+		sess.CanvasTitle.Set("")
+	}
+	if sess.CanvasSource != nil {
+		sess.CanvasSource.Set("")
+	}
+	if sess.CanvasRevision != nil {
+		sess.CanvasRevision.Set(0)
+	}
+	if sess.CanvasBoardID != nil {
+		sess.CanvasBoardID.Set("")
+	}
+	if sess.CanvasCanUndo != nil {
+		sess.CanvasCanUndo.Set(false)
+	}
+	sess.CloseCanvas()
+}
+
+func (b *DesktopBridge) handleCanvasSync(ctx context.Context, raw json.RawMessage) (any, error) {
+	var params struct {
+		Open      bool                  `json:"open"`
+		BotID     string                `json:"bot_id,omitempty"`
+		SessionID string                `json:"session_id,omitempty"`
+		Canvas    *bothome.CanvasRecord `json:"canvas,omitempty"`
+		DeletedID string                `json:"deleted_id,omitempty"`
+	}
+	if len(raw) > 0 && string(raw) != "null" {
+		if err := json.Unmarshal(raw, &params); err != nil {
+			return nil, invalidParams("invalid desktop.canvas.sync params: " + err.Error())
+		}
+	}
+	botID := strings.TrimSpace(params.BotID)
+	sessionID := strings.TrimSpace(params.SessionID)
+	if params.Canvas != nil {
+		botID = firstNonEmptyString(botID, params.Canvas.BotID)
+		sessionID = firstNonEmptyString(sessionID, params.Canvas.SessionID)
+	}
+	return postUIResult(b, ctx, func() (map[string]any, error) {
+		deletedID := strings.TrimSpace(params.DeletedID)
+		if deletedID != "" {
+			var targets []*chatui.SessionState
+			if sessionID != "" {
+				if sess, _ := b.resolveBotChatSessionByIDs(botID, sessionID); sess != nil {
+					targets = append(targets, sess)
+				}
+			} else if botID != "" && b.sh.wb != nil && b.sh.wb.ade != nil {
+				b.sh.wb.ade.ForEachChatSession(func(candidate *chatui.SessionState) {
+					if candidate != nil && candidate.EnableOpenUI && b.sh.sessionMatchesBotID(candidate.SessionID, botID) {
+						targets = append(targets, candidate)
+					}
+				})
+			} else if sess, _ := b.resolveBotChatSessionByIDs("", ""); sess != nil {
+				targets = append(targets, sess)
+			}
+			if len(targets) == 0 {
+				return map[string]any{"ok": true, "synced": false}, nil
+			}
+			for _, target := range targets {
+				b.clearDeletedCanvasOnSession(target, deletedID)
+				b.sh.refreshBotCanvasesAsync(target, botID)
+			}
+			return map[string]any{"ok": true, "synced": true, "session_id": targets[0].SessionID}, nil
+		}
+
+		sess, _ := b.resolveBotChatSessionByIDs(botID, sessionID)
+		if sess == nil && params.Open && botID != "" && b.sh.BotsEnabled() &&
+			(sessionID == "" || isBotChatSessionID(sessionID)) {
+			extractedChat := ""
+			prefix := "bot-" + botID + "-"
+			if rest, ok := strings.CutPrefix(sessionID, prefix); ok && strings.TrimSpace(rest) != "" {
+				extractedChat = strings.TrimSpace(rest)
+			}
+			chatID := firstNonEmptyString(extractedChat, b.sh.firstKnownChatForBot(botID), "default")
+			if tabID := b.sh.OpenBotChatTab(botID, chatID, "", false); tabID != "" {
+				sess = b.sh.ChatSessionForTab(tabID)
+			}
+		}
+		if sess == nil {
+			return map[string]any{"ok": true, "synced": false}, nil
+		}
+		if params.Canvas != nil {
+			rec := *params.Canvas
+			curID := ""
+			if sess.CanvasID != nil {
+				curID = strings.TrimSpace(sess.CanvasID.Peek())
+			}
+			recID := strings.TrimSpace(rec.ID)
+			differentOpen := !params.Open && sess.CanvasOpen != nil && sess.CanvasOpen.Peek() &&
+				curID != "" && recID != "" && curID != recID
+			if !differentOpen {
+				sess.SyncCanvas(rec, params.Open)
+			}
+			b.sh.upsertCanvasSummary(sess, rec)
+		}
+		b.sh.refreshBotCanvasesAsync(sess, botID)
+		return map[string]any{"ok": true, "synced": true, "session_id": sess.SessionID}, nil
+	})
+}
+
+func (b *DesktopBridge) handleBoardSync(ctx context.Context, raw json.RawMessage) (any, error) {
+	var params struct {
+		Boards []bothome.BoardRecord `json:"boards"`
+	}
+	if len(raw) > 0 && string(raw) != "null" {
+		if err := json.Unmarshal(raw, &params); err != nil {
+			return nil, invalidParams("invalid desktop.board.sync params: " + err.Error())
+		}
+	}
+	boardsCopy := slices.Clone(params.Boards)
+	return postUIResult(b, ctx, func() (map[string]any, error) {
+		if len(boardsCopy) > 0 {
+			b.sh.livestreamSuspended.Store(false)
+		}
+		b.sh.boardsSyncSeq.Add(1)
+		if b.sh.boardsSig != nil {
+			b.sh.boardsSig.Set(boardsCopy)
+		}
+		b.sh.pruneCanvasBoardLinksUI(boardsCopy)
+		return map[string]any{"ok": true, "count": len(boardsCopy)}, nil
+	})
 }

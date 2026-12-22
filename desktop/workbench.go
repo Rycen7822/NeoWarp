@@ -3,15 +3,20 @@ package desktop
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	bothome "github.com/Rycen7822/NeoWarp/core/bots/home"
 	"github.com/Rycen7822/NeoWarp/core/workspace"
 	wsgit "github.com/Rycen7822/NeoWarp/core/workspace/git"
 	wslsp "github.com/Rycen7822/NeoWarp/core/workspace/lsp"
 	wspath "github.com/Rycen7822/NeoWarp/core/workspace/path"
+	"github.com/Rycen7822/NeoWarp/desktop/boards"
+	chatui "github.com/Rycen7822/NeoWarp/desktop/chat"
+	"github.com/Rycen7822/NeoWarp/desktop/chat/openui"
 	"github.com/Rycen7822/NeoWarp/desktop/declarative"
 	"github.com/Rycen7822/NeoWarp/desktop/files"
 	"github.com/Rycen7822/NeoWarp/desktop/icons"
@@ -21,7 +26,9 @@ import (
 	"github.com/Rycen7822/NeoWarp/desktop/review"
 	"github.com/Rycen7822/NeoWarp/desktop/toolbelt"
 	deskws "github.com/Rycen7822/NeoWarp/desktop/workspace"
+	"github.com/Rycen7822/NeoWarp/platform/config"
 	"github.com/Rycen7822/NeoWarp/platform/i18n"
+	"github.com/Rycen7822/NeoWarp/platform/ipc"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -61,6 +68,7 @@ type workbench struct {
 	botsSplitPercent       *ui.Signal[float32]
 	projectsLoaded         atomic.Bool
 	projectsRefreshPending atomic.Bool
+	boardsHydrated         atomic.Bool
 	gitRefreshMu           sync.Mutex
 	gitRefreshTimer        *time.Timer
 
@@ -441,8 +449,29 @@ func (sh *Shell) DeactivateAllOptional(ctx context.Context) error {
 	if sh.toasts != nil {
 		sh.toasts.Clear()
 	}
+	if sh.rightBoardOpen != nil {
+		sh.rightBoardOpen.Set(false)
+	}
+	if sh.warehouseDialogOpen != nil {
+		sh.warehouseDialogOpen.Set(false)
+	}
+	if sh.saveWarehouseOpen != nil {
+		sh.saveWarehouseOpen.Set(false)
+	}
+	sh.boardsSyncSeq.Add(1)
+	if sh.boardsSig != nil {
+		sh.boardsSig.Set(nil)
+	}
+	sh.warehouseSyncSeq.Add(1)
+	if sh.warehouseSig != nil {
+		sh.warehouseSig.Set(nil)
+	}
+	sh.clearPendingSurfaceUI()
+	sh.wb.boardsHydrated.Store(false)
 	sh.wb.projectsLoaded.Store(false)
+	sh.livestreamSuspended.Store(true)
 	err := sh.wb.ade.DeactivateAllOptional(ctx)
+	sh.closeLivestreamRegistry()
 	switch sh.inspector.Peek() {
 	case PaneDeclarative, PaneApprovals, PaneChat, PaneBotHome:
 		sh.inspector.Set(PaneEditor)
@@ -1090,4 +1119,794 @@ func (sh *Shell) gitDiffSummary() (branch string, filesCount, added, deleted int
 		deleted += card.Deletions
 	}
 	return branch, filesCount, added, deleted
+}
+
+func (sh *Shell) SetRightBoardOpen(open bool) {
+	if sh == nil || sh.rightBoardOpen == nil {
+		return
+	}
+	sh.rightBoardOpen.Set(open)
+	sh.mutateSettingsQuiet(func(s *config.Settings) {
+		s.Layout.RightBoardOpen = open
+	})
+	if open {
+		sh.livestreamSuspended.Store(false)
+		if sh.wb != nil {
+			sh.wb.boardsHydrated.Store(true)
+		}
+		sh.refreshBoardsAsync()
+		sh.refreshWarehouseAsync("")
+	}
+}
+
+func (sh *Shell) ToggleRightBoard() {
+	if sh == nil || sh.rightBoardOpen == nil {
+		return
+	}
+	sh.SetRightBoardOpen(!sh.rightBoardOpen.Peek())
+}
+
+func (sh *Shell) renderRightBoardDock(tokens kit.Tokens) {
+	if sh == nil || sh.rightBoardOpen == nil {
+		return
+	}
+	if sh.rightBoardOpen.Peek() && sh.wb != nil && sh.wb.boardsHydrated.CompareAndSwap(false, true) {
+		sh.refreshBoardsAsync()
+		sh.refreshWarehouseAsync("")
+	}
+	boards.RenderBoardDock(boards.BoardDockProps{
+		Tokens:       tokens,
+		Open:         sh.rightBoardOpen,
+		Width:        sh.rightBoardWidth,
+		Boards:       sh.boardsSig,
+		Warehouse:    sh.warehouseSig,
+		ToolHandler:  sh.openUIToolHandler(),
+		LivePolicy:   sh.liveUIPolicySignal(),
+		WindowPaused: sh.isWindowPaused(),
+		OnClose: func() {
+			sh.SetRightBoardOpen(false)
+		},
+		OnResizeEnd: func(width float32) {
+			clamped := boards.ClampBoardDockWidth(width)
+			if sh.rightBoardWidth != nil {
+				sh.rightBoardWidth.Set(clamped)
+			}
+			sh.mutateSettingsQuiet(func(s *config.Settings) {
+				s.Layout.RightBoardWidth = int(clamped)
+			})
+		},
+		OnToggleCollapse: func(boardID string, collapsed bool) {
+			sh.toggleBoardCollapsedAsync(boardID, collapsed)
+		},
+		OnEditInCanvas: func(board bothome.BoardRecord) {
+			sh.editBoardInCanvas(board)
+		},
+		OnUnpin: func(boardID string) {
+			sh.unpinBoardAsync(boardID)
+		},
+		OnBoardAction: func(board bothome.BoardRecord, ev openui.ActionEvent) {
+			sh.handleBoardOpenUIAction(board, ev)
+		},
+		OnBoardEdit: func(boardID, fieldKey string, value any, expectedRev int64) {
+			sh.editBoardStateAsync(boardID, fieldKey, value, expectedRev)
+		},
+		OnOpenWarehouse: func(templateID string, pinDirectly bool) {
+			sh.openWarehouseTemplate(templateID, "", "", pinDirectly)
+		},
+		OnSaveWarehouse: func(id, name, desc string, tags []string, openuiSource string) {
+			sh.saveWarehouseTemplateAsync("", "", id, name, desc, tags, openuiSource)
+		},
+		OnDeleteWarehouse: func(templateID string) {
+			sh.deleteWarehouseTemplateAsync(templateID)
+		},
+	})
+}
+
+func (sh *Shell) warehouseDialogContext() (string, string) {
+	botID, sessID := "", ""
+	if sh.warehouseDialogBotID != nil {
+		botID = sh.warehouseDialogBotID.Peek()
+	}
+	if sh.warehouseDialogSessionID != nil {
+		sessID = sh.warehouseDialogSessionID.Peek()
+	}
+	return botID, sessID
+}
+
+func (sh *Shell) renderWarehouseDialogsOverlay(tokens kit.Tokens) {
+	if sh == nil {
+		return
+	}
+	if sh.warehouseDialogOpen != nil {
+		boards.RenderWarehousePickerDialog(boards.WarehousePickerProps{
+			Tokens:    tokens,
+			Open:      sh.warehouseDialogOpen,
+			Templates: sh.warehouseSig,
+			OnOpenCanvas: func(templateID string) {
+				botID, sessID := sh.warehouseDialogContext()
+				sh.openWarehouseTemplate(templateID, botID, sessID, false)
+			},
+			OnPinBoard: func(templateID string) {
+				botID, sessID := sh.warehouseDialogContext()
+				sh.openWarehouseTemplate(templateID, botID, sessID, true)
+			},
+			OnDelete: func(templateID string) {
+				sh.deleteWarehouseTemplateAsync(templateID)
+			},
+		})
+	}
+	if sh.saveWarehouseOpen != nil {
+		boards.RenderSaveWarehouseDialog(boards.SaveWarehouseProps{
+			Tokens: tokens,
+			Open:   sh.saveWarehouseOpen,
+			Draft:  sh.saveWarehouseDraft,
+			OnSubmit: func(id, name, desc string, tags []string, openuiSource string) {
+				botID, sessID := sh.warehouseDialogContext()
+				sh.saveWarehouseTemplateAsync(botID, sessID, id, name, desc, tags, openuiSource)
+			},
+		})
+	}
+}
+
+const maxPendingSurfaceUIUpdates = 128
+
+func (sh *Shell) surfaceRPCCtx(timeout time.Duration) (context.Context, context.CancelFunc) {
+	parent := context.Background()
+	if sh != nil && sh.lifeCtx != nil {
+		parent = sh.lifeCtx
+	}
+	return context.WithTimeout(parent, timeout)
+}
+
+func (sh *Shell) hasSurfaceDaemon() bool {
+	if sh == nil || sh.closed.Load() || sh.wb == nil || sh.wb.ade == nil {
+		return false
+	}
+	return sh.wb.ade.DaemonConnected() ||
+		sh.wb.ade.cfg.DaemonDialer != nil ||
+		sh.wb.ade.cfg.DaemonSpawner != nil ||
+		(sh.usesLiveLocalWorkspace() && sh.BotsEnabled())
+}
+
+func (sh *Shell) clearPendingSurfaceUI() {
+	if sh == nil {
+		return
+	}
+	sh.pendingSurfaceMu.Lock()
+	sh.pendingBoards = nil
+	sh.hasPendingBoards = false
+	sh.pendingWarehouse = nil
+	sh.hasPendingWarehouse = false
+	sh.hasPendingLivePolicy = false
+	sh.hasPendingWindowPaused = false
+	clear(sh.pendingSurfaceFns)
+	sh.pendingSurfaceFns = nil
+	sh.pendingSurfaceMu.Unlock()
+}
+
+func (sh *Shell) flushPendingSurfaceUI() {
+	if sh == nil || sh.closed.Load() {
+		sh.clearPendingSurfaceUI()
+		return
+	}
+	sh.pendingSurfaceMu.Lock()
+	boardsList, hasBoards, boardsSeq := sh.pendingBoards, sh.hasPendingBoards, sh.pendingBoardsSeq
+	whList, hasWH, whSeq := sh.pendingWarehouse, sh.hasPendingWarehouse, sh.pendingWarehouseSeq
+	pol, hasPol, polSeq := sh.pendingLivePolicy, sh.hasPendingLivePolicy, sh.pendingLivePolicySeq
+	winPaused, hasWinPaused := sh.pendingWindowPaused, sh.hasPendingWindowPaused
+	fns := sh.pendingSurfaceFns
+	sh.pendingBoards = nil
+	sh.hasPendingBoards = false
+	sh.pendingWarehouse = nil
+	sh.hasPendingWarehouse = false
+	sh.hasPendingLivePolicy = false
+	sh.hasPendingWindowPaused = false
+	sh.pendingSurfaceFns = nil
+	sh.pendingSurfaceMu.Unlock()
+
+	if hasWinPaused && sh.windowPaused != nil && !sh.closed.Load() {
+		sh.windowPaused.Set(winPaused)
+	}
+	if hasPol && sh.liveUIPolicy != nil && !sh.closed.Load() && sh.livePolicySeq.Load() == polSeq {
+		sh.liveUIPolicy.Set(pol)
+	}
+	if hasBoards && sh.boardsSig != nil && !sh.closed.Load() && sh.boardsSyncSeq.Load() == boardsSeq {
+		sh.boardsSig.Set(boardsList)
+	}
+	if hasWH && sh.warehouseSig != nil && !sh.closed.Load() && sh.warehouseSyncSeq.Load() == whSeq {
+		sh.warehouseSig.Set(whList)
+	}
+	for _, fn := range fns {
+		if sh.closed.Load() {
+			return
+		}
+		if fn != nil {
+			fn()
+		}
+	}
+}
+
+func (sh *Shell) postSurfaceUI(fn func()) {
+	if sh == nil || fn == nil || sh.closed.Load() {
+		return
+	}
+	wrapped := func() {
+		if !sh.closed.Load() {
+			fn()
+		}
+	}
+	if sh.uiCtx.Post(wrapped) {
+		return
+	}
+	sh.pendingSurfaceMu.Lock()
+	if !sh.closed.Load() {
+		if len(sh.pendingSurfaceFns) >= maxPendingSurfaceUIUpdates {
+			copy(sh.pendingSurfaceFns, sh.pendingSurfaceFns[1:])
+			sh.pendingSurfaceFns[len(sh.pendingSurfaceFns)-1] = wrapped
+		} else {
+			sh.pendingSurfaceFns = append(sh.pendingSurfaceFns, wrapped)
+		}
+	}
+	sh.pendingSurfaceMu.Unlock()
+	sh.uiCtx.Post(sh.flushPendingSurfaceUI)
+}
+
+func (sh *Shell) postLivePolicyUI(policy openui.LivePolicy) {
+	if sh == nil || sh.closed.Load() || sh.liveUIPolicy == nil {
+		return
+	}
+	seq := sh.livePolicySeq.Add(1)
+	if sh.uiCtx.Post(func() {
+		if !sh.closed.Load() && sh.liveUIPolicy != nil && sh.livePolicySeq.Load() == seq {
+			sh.liveUIPolicy.Set(policy)
+		}
+	}) {
+		return
+	}
+	sh.pendingSurfaceMu.Lock()
+	if !sh.closed.Load() && (!sh.hasPendingLivePolicy || seq >= sh.pendingLivePolicySeq) {
+		sh.pendingLivePolicy = policy
+		sh.pendingLivePolicySeq = seq
+		sh.hasPendingLivePolicy = true
+	}
+	sh.pendingSurfaceMu.Unlock()
+	sh.uiCtx.Post(sh.flushPendingSurfaceUI)
+}
+
+func (sh *Shell) postWindowPausedUI(paused bool) {
+	if sh == nil || sh.closed.Load() || sh.windowPaused == nil {
+		return
+	}
+	if sh.uiCtx.Post(func() {
+		if !sh.closed.Load() && sh.windowPaused != nil {
+			sh.windowPaused.Set(paused)
+		}
+	}) {
+		return
+	}
+	sh.pendingSurfaceMu.Lock()
+	if !sh.closed.Load() {
+		sh.pendingWindowPaused = paused
+		sh.hasPendingWindowPaused = true
+	}
+	sh.pendingSurfaceMu.Unlock()
+	sh.uiCtx.Post(sh.flushPendingSurfaceUI)
+}
+
+func (sh *Shell) postBoardsSnapshotUI(list []bothome.BoardRecord, expectedSeq uint64) {
+	if sh == nil || sh.closed.Load() || sh.boardsSig == nil {
+		return
+	}
+	cloned := slices.Clone(list)
+	if sh.uiCtx.Post(func() {
+		if !sh.closed.Load() && sh.boardsSig != nil && sh.boardsSyncSeq.Load() == expectedSeq {
+			sh.boardsSig.Set(cloned)
+		}
+	}) {
+		return
+	}
+	sh.pendingSurfaceMu.Lock()
+	if !sh.closed.Load() && (!sh.hasPendingBoards || expectedSeq >= sh.pendingBoardsSeq) {
+		sh.pendingBoards = cloned
+		sh.pendingBoardsSeq = expectedSeq
+		sh.hasPendingBoards = true
+	}
+	sh.pendingSurfaceMu.Unlock()
+	sh.uiCtx.Post(sh.flushPendingSurfaceUI)
+}
+
+func (sh *Shell) postWarehouseSnapshotUI(list []bothome.WarehouseSummary, expectedSeq uint64) {
+	if sh == nil || sh.closed.Load() || sh.warehouseSig == nil {
+		return
+	}
+	cloned := slices.Clone(list)
+	if sh.uiCtx.Post(func() {
+		if !sh.closed.Load() && sh.warehouseSig != nil && sh.warehouseSyncSeq.Load() == expectedSeq {
+			sh.warehouseSig.Set(cloned)
+		}
+	}) {
+		return
+	}
+	sh.pendingSurfaceMu.Lock()
+	if !sh.closed.Load() && (!sh.hasPendingWarehouse || expectedSeq >= sh.pendingWarehouseSeq) {
+		sh.pendingWarehouse = cloned
+		sh.pendingWarehouseSeq = expectedSeq
+		sh.hasPendingWarehouse = true
+	}
+	sh.pendingSurfaceMu.Unlock()
+	sh.uiCtx.Post(sh.flushPendingSurfaceUI)
+}
+
+func (sh *Shell) refreshBoardsAndWarehouseOnConnect(client *ipc.Client) {
+	if sh == nil || client == nil || client.Closed() || sh.closed.Load() {
+		return
+	}
+	if sh.wb != nil {
+		sh.wb.boardsHydrated.Store(true)
+	}
+	rpcCli := NewBotUIRPCClient(client)
+	boardSeq := sh.boardsSyncSeq.Add(1)
+	whSeq := sh.warehouseSyncSeq.Add(1)
+	go func() {
+		ctx, cancel := sh.surfaceRPCCtx(8 * time.Second)
+		defer cancel()
+		if list, err := rpcCli.ListBoards(ctx); err == nil {
+			sh.postBoardsSnapshotUI(list, boardSeq)
+		}
+		if tpls, err := rpcCli.ListWarehouse(ctx, "", "", ""); err == nil {
+			sh.postWarehouseSnapshotUI(tpls, whSeq)
+		}
+	}()
+}
+
+func (sh *Shell) refreshBoardsAsync() {
+	if sh == nil || sh.closed.Load() || sh.boardsSig == nil {
+		return
+	}
+	seq := sh.boardsSyncSeq.Add(1)
+	var client *ipc.Client
+	if sh.wb != nil && sh.wb.ade != nil {
+		client = sh.wb.ade.DaemonClient()
+	}
+	dataDir := resolveDataDir(sh.cfg.DataDir)
+	go func() {
+		var list []bothome.BoardRecord
+		var err error
+		if client != nil && !client.Closed() {
+			ctx, cancel := sh.surfaceRPCCtx(8 * time.Second)
+			list, err = NewBotUIRPCClient(client).ListBoards(ctx)
+			cancel()
+		} else if dataDir != "" {
+			list, err = bothome.LoadBoards(dataDir)
+		} else {
+			return
+		}
+		if err != nil {
+			return
+		}
+		sh.postBoardsSnapshotUI(list, seq)
+	}()
+}
+
+func (sh *Shell) refreshWarehouseAsync(botID string) {
+	if sh == nil || sh.closed.Load() || sh.warehouseSig == nil {
+		return
+	}
+	seq := sh.warehouseSyncSeq.Add(1)
+	cleanBot := strings.TrimSpace(botID)
+	var client *ipc.Client
+	if sh.wb != nil && sh.wb.ade != nil {
+		client = sh.wb.ade.DaemonClient()
+	}
+	dataDir := resolveDataDir(sh.cfg.DataDir)
+	botHome := ""
+	if cleanBot != "" {
+		botHome = sh.botFolderForID(cleanBot)
+	}
+	go func() {
+		var list []bothome.WarehouseSummary
+		var err error
+		if client != nil && !client.Closed() {
+			ctx, cancel := sh.surfaceRPCCtx(8 * time.Second)
+			list, err = NewBotUIRPCClient(client).ListWarehouse(ctx, cleanBot, "", "")
+			cancel()
+		} else {
+			list, err = bothome.ListWarehouse(dataDir, botHome, "", "")
+		}
+		if err != nil {
+			return
+		}
+		sh.postWarehouseSnapshotUI(list, seq)
+	}()
+}
+
+func (sh *Shell) upsertBoardRecordUI(rec bothome.BoardRecord) {
+	if sh == nil || sh.boardsSig == nil || strings.TrimSpace(rec.ID) == "" {
+		return
+	}
+	cur := sh.boardsSig.Peek()
+	next := make([]bothome.BoardRecord, len(cur))
+	replaced := false
+	for i := range cur {
+		if cur[i].ID == rec.ID {
+			next[i] = rec
+			replaced = true
+		} else {
+			next[i] = cur[i]
+		}
+	}
+	if !replaced {
+		next = append(next, rec)
+	}
+	sh.boardsSyncSeq.Add(1)
+	sh.boardsSig.Set(next)
+}
+
+func (sh *Shell) clearCanvasBoardLinkUI(boardID string) {
+	cleanID := strings.TrimSpace(boardID)
+	if sh == nil || cleanID == "" || sh.wb == nil || sh.wb.ade == nil {
+		return
+	}
+	sh.wb.ade.ForEachChatSession(func(sess *chatui.SessionState) {
+		if sess == nil || !sess.EnableOpenUI {
+			return
+		}
+		if sess.CanvasBoardID != nil && strings.TrimSpace(sess.CanvasBoardID.Peek()) == cleanID {
+			sess.CanvasBoardID.Set("")
+		}
+		if sess.CanvasList != nil {
+			cur := slices.Clone(sess.CanvasList.Peek())
+			changed := false
+			for i := range cur {
+				if strings.TrimSpace(cur[i].BoardID) == cleanID {
+					cur[i].BoardID = ""
+					changed = true
+				}
+			}
+			if changed {
+				sess.SetCanvasList(cur)
+			}
+		}
+	})
+}
+
+func (sh *Shell) pruneCanvasBoardLinksUI(liveBoards []bothome.BoardRecord) {
+	if sh == nil || sh.wb == nil || sh.wb.ade == nil {
+		return
+	}
+	live := make(map[string]struct{}, len(liveBoards))
+	for _, b := range liveBoards {
+		if id := strings.TrimSpace(b.ID); id != "" {
+			live[id] = struct{}{}
+		}
+	}
+	sh.wb.ade.ForEachChatSession(func(sess *chatui.SessionState) {
+		if sess == nil || !sess.EnableOpenUI {
+			return
+		}
+		if sess.CanvasBoardID != nil {
+			if bid := strings.TrimSpace(sess.CanvasBoardID.Peek()); bid != "" {
+				if _, ok := live[bid]; !ok {
+					sess.CanvasBoardID.Set("")
+				}
+			}
+		}
+	})
+}
+
+func (sh *Shell) toggleBoardCollapsedAsync(boardID string, collapsed bool) {
+	cleanID := strings.TrimSpace(boardID)
+	if sh == nil || cleanID == "" || sh.boardsSig == nil {
+		return
+	}
+	cur := sh.boardsSig.Peek()
+	next := slices.Clone(cur)
+	for i := range next {
+		if next[i].ID == cleanID {
+			next[i].Collapsed = collapsed
+		}
+	}
+	sh.boardsSyncSeq.Add(1)
+	sh.boardsSig.Set(next)
+	if !sh.hasSurfaceDaemon() {
+		return
+	}
+	go func() {
+		ctx, cancel := sh.surfaceRPCCtx(10 * time.Second)
+		defer cancel()
+		c := collapsed
+		updated, err := sh.wb.ade.UpdateBoardMeta(ctx, BoardUpdateMetaRequest{ID: cleanID, Collapsed: &c})
+		if err != nil {
+			sh.refreshBoardsAsync()
+			return
+		}
+		sh.postSurfaceUI(func() {
+			sh.upsertBoardRecordUI(updated)
+		})
+	}()
+}
+
+func (sh *Shell) editBoardStateAsync(boardID, fieldKey string, value any, expectedRev int64) {
+	cleanID := strings.TrimSpace(boardID)
+	cleanField := strings.TrimSpace(fieldKey)
+	if cleanID == "" || cleanField == "" || !sh.hasSurfaceDaemon() {
+		return
+	}
+	go func() {
+		ctx, cancel := sh.surfaceRPCCtx(10 * time.Second)
+		defer cancel()
+		updated, err := sh.wb.ade.EditBoard(ctx, cleanID, cleanField, value, expectedRev)
+		if err != nil {
+			sh.refreshBoardsAsync()
+			return
+		}
+		sh.postSurfaceUI(func() {
+			sh.upsertBoardRecordUI(updated)
+		})
+	}()
+}
+
+func (sh *Shell) unpinBoardAsync(boardID string) {
+	cleanID := strings.TrimSpace(boardID)
+	if cleanID == "" || !sh.hasSurfaceDaemon() {
+		return
+	}
+	go func() {
+		ctx, cancel := sh.surfaceRPCCtx(10 * time.Second)
+		defer cancel()
+		if _, err := sh.wb.ade.UnpinBoard(ctx, cleanID); err != nil {
+			sh.refreshBoardsAsync()
+			return
+		}
+		sh.postSurfaceUI(func() {
+			if sh.boardsSig != nil {
+				cur := sh.boardsSig.Peek()
+				next := make([]bothome.BoardRecord, 0, len(cur))
+				for _, b := range cur {
+					if b.ID != cleanID {
+						next = append(next, b)
+					}
+				}
+				sh.boardsSyncSeq.Add(1)
+				sh.boardsSig.Set(next)
+			}
+			sh.clearCanvasBoardLinkUI(cleanID)
+		})
+	}()
+}
+
+func (sh *Shell) resolveBotActionSession(
+	botID, fallbackChatID, fallbackTitle string,
+	openIfMissing bool,
+) *chatui.SessionState {
+	cleanBotID := strings.TrimSpace(botID)
+	var sess *chatui.SessionState
+	if sh.wb != nil && sh.wb.ade != nil && cleanBotID != "" {
+		if activeTabID := strings.TrimSpace(sh.ActiveChatTabID()); activeTabID != "" {
+			if activeSess := sh.ChatSessionForTab(activeTabID); activeSess != nil &&
+				activeSess.EnableOpenUI && sh.sessionMatchesBotID(activeSess.SessionID, cleanBotID) {
+				sess = activeSess
+			}
+		}
+		if sess == nil {
+			sh.wb.ade.ForEachChatSession(func(candidate *chatui.SessionState) {
+				if sess != nil || candidate == nil || !candidate.EnableOpenUI {
+					return
+				}
+				if sh.sessionMatchesBotID(candidate.SessionID, cleanBotID) {
+					sess = candidate
+				}
+			})
+		}
+		if sess == nil && openIfMissing && sh.BotsEnabled() {
+			if tabID := sh.OpenBotChatTab(cleanBotID, fallbackChatID, "", true); tabID != "" {
+				sess = sh.ChatSessionForTab(tabID)
+			}
+		}
+	}
+	if sess == nil {
+		sessID := "bot-" + cleanBotID + "-" + fallbackChatID
+		if cleanBotID == "" {
+			sessID = "bot-surface-" + fallbackChatID
+		}
+		sess = chatui.NewSessionState(sessID, fallbackTitle)
+		sess.EnableOpenUI = true
+		sess.IsBotSession = true
+	}
+	return sess
+}
+
+func (sh *Shell) handleBoardOpenUIAction(board bothome.BoardRecord, ev openui.ActionEvent) {
+	if sh == nil {
+		return
+	}
+	botID := firstNonEmptyString(board.BotID, sh.firstActiveBotID())
+	sess := sh.resolveBotActionSession(botID, "default", board.Title, ev.Type == "continue_conversation")
+	sh.handleBotOpenUIAction(sess, ev)
+}
+
+func (sh *Shell) firstActiveBotID() string {
+	if sh == nil {
+		return ""
+	}
+	if activeTabID := strings.TrimSpace(sh.ActiveChatTabID()); activeTabID != "" {
+		if activeSess := sh.ChatSessionForTab(activeTabID); activeSess != nil && activeSess.EnableOpenUI {
+			if id := sh.resolveBotIDForSession(activeSess); id != "" {
+				return id
+			}
+		}
+	}
+	if sh.wb != nil && sh.wb.ade != nil {
+		mod := sh.wb.ade.BotsModule()
+		if mod == nil && sh.BotsEnabled() {
+			mod = sh.ensureBotsModule()
+		}
+		if mod != nil {
+			if list := mod.State.Bots.Peek(); len(list) > 0 {
+				return strings.TrimSpace(list[0].ID)
+			}
+		}
+	}
+	if sh.chatTabs != nil {
+		for _, entry := range sh.chatTabs.Peek() {
+			if isBotChatSessionID(entry.SessionID) {
+				if sess := sh.ChatSessionForTab(entry.ID); sess != nil {
+					if id := sh.resolveBotIDForSession(sess); id != "" {
+						return id
+					}
+				}
+			}
+		}
+	}
+	if sh.wb != nil && sh.wb.ade != nil {
+		found := ""
+		sh.wb.ade.ForEachChatSession(func(candidate *chatui.SessionState) {
+			if found != "" || candidate == nil || !candidate.EnableOpenUI {
+				return
+			}
+			found = sh.resolveBotIDForSession(candidate)
+		})
+		if found != "" {
+			return found
+		}
+	}
+	sh.botMetaMu.RLock()
+	if len(sh.botMeta) > 0 {
+		ids := make([]string, 0, len(sh.botMeta))
+		for id := range sh.botMeta {
+			if clean := strings.TrimSpace(id); clean != "" {
+				ids = append(ids, clean)
+			}
+		}
+		sh.botMetaMu.RUnlock()
+		if len(ids) > 0 {
+			slices.Sort(ids)
+			return ids[0]
+		}
+		return ""
+	}
+	sh.botMetaMu.RUnlock()
+	return ""
+}
+
+func (sh *Shell) openWarehouseTemplate(templateID, botID, sessionID string, pinDirectly bool) {
+	cleanTpl := strings.TrimSpace(templateID)
+	if cleanTpl == "" || !sh.hasSurfaceDaemon() {
+		return
+	}
+	cleanBot := strings.TrimSpace(botID)
+	cleanSess := strings.TrimSpace(sessionID)
+	if pinDirectly {
+		go func() {
+			ctx, cancel := sh.surfaceRPCCtx(10 * time.Second)
+			defer cancel()
+			pinned, err := sh.wb.ade.PinBoard(ctx, BoardPinRequest{
+				BotID:         cleanBot,
+				SessionID:     cleanSess,
+				FromWarehouse: cleanTpl,
+			})
+			if err != nil {
+				return
+			}
+			sh.postSurfaceUI(func() {
+				sh.upsertBoardRecordUI(pinned)
+				sh.SetRightBoardOpen(true)
+			})
+		}()
+		return
+	}
+
+	var sess *chatui.SessionState
+	if cleanSess != "" {
+		sess = sh.wb.ade.ChatSession(cleanSess)
+		if sess != nil && sess.EnableOpenUI {
+			sh.ActivateChatTab(chatTabPrefix + cleanSess)
+			if cleanBot == "" {
+				cleanBot = sh.resolveBotIDForSession(sess)
+			}
+		} else {
+			sess = nil
+		}
+	}
+	if sess == nil {
+		if !sh.BotsEnabled() {
+			return
+		}
+		if cleanBot == "" {
+			cleanBot = sh.firstActiveBotID()
+		}
+		if cleanBot == "" {
+			return
+		}
+		chatID := firstNonEmptyString(sh.lastOpenChatForBot(cleanBot), sh.firstKnownChatForBot(cleanBot), "default")
+		if tabID := sh.OpenBotChatTab(cleanBot, chatID, "", true); tabID != "" {
+			sess = sh.ChatSessionForTab(tabID)
+		}
+	}
+	if sess == nil || !sess.EnableOpenUI {
+		return
+	}
+	go func() {
+		ctx, cancel := sh.surfaceRPCCtx(10 * time.Second)
+		defer cancel()
+		openTrue := true
+		rec, err := sh.wb.ade.CreateCanvas(ctx, CanvasCreateRequest{
+			BotID:         cleanBot,
+			SessionID:     sess.SessionID,
+			FromWarehouse: cleanTpl,
+			Open:          &openTrue,
+		})
+		if err != nil {
+			sh.setChatNotice(sess, err.Error())
+			return
+		}
+		sh.postChatUI(sess, func() {
+			sess.SyncCanvas(rec, true)
+			sh.upsertCanvasSummary(sess, rec)
+		})
+		sh.refreshBotCanvasesAsync(sess, firstNonEmptyString(rec.BotID, cleanBot))
+	}()
+}
+
+func (sh *Shell) saveWarehouseTemplateAsync(
+	botID, sessionID, id, name, desc string,
+	tags []string,
+	openuiSource string,
+) {
+	if strings.TrimSpace(openuiSource) == "" || !sh.hasSurfaceDaemon() {
+		return
+	}
+	cleanBot := strings.TrimSpace(botID)
+	go func() {
+		ctx, cancel := sh.surfaceRPCCtx(10 * time.Second)
+		defer cancel()
+		_, err := sh.wb.ade.SaveWarehouseTemplate(ctx, WarehouseSaveRequest{
+			ID:           strings.TrimSpace(id),
+			Name:         strings.TrimSpace(name),
+			Description:  strings.TrimSpace(desc),
+			Tags:         slices.Clone(tags),
+			OpenUISource: openuiSource,
+			BotID:        cleanBot,
+			SessionID:    strings.TrimSpace(sessionID),
+		})
+		if err != nil {
+			return
+		}
+		sh.refreshWarehouseAsync(cleanBot)
+	}()
+}
+
+func (sh *Shell) deleteWarehouseTemplateAsync(templateID string) {
+	cleanID := strings.TrimSpace(templateID)
+	if cleanID == "" || !sh.hasSurfaceDaemon() {
+		return
+	}
+	go func() {
+		ctx, cancel := sh.surfaceRPCCtx(10 * time.Second)
+		defer cancel()
+		if _, err := sh.wb.ade.DeleteWarehouseTemplate(ctx, cleanID); err != nil {
+			return
+		}
+		sh.refreshWarehouseAsync("")
+	}()
 }

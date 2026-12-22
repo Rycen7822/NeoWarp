@@ -49,7 +49,8 @@ type DesktopBridge struct {
 }
 
 var bridgeCapabilities = []string{
-	"ui.execute", "terminal.op", "view.dispatch", "status.update", "tab.manage", "declarative.views",
+	"ui.execute", "terminal.op", "view.dispatch", "status.update",
+	"tab.manage", "declarative.views", "canvas.sync", "board.sync",
 }
 
 func newDesktopBridge(sh *Shell) *DesktopBridge {
@@ -149,10 +150,14 @@ func (b *DesktopBridge) onDaemonConnect(client *ipc.Client) {
 		}
 		_ = client.Call(regCtx, rpcv1.MethodEventSubscribe, map[string]any{"topic": "approval"}, nil)
 		b.mu.Lock()
-		if b.client == client && !b.closed {
+		stillActive := b.client == client && !b.closed
+		if stillActive {
 			b.registered = true
 		}
 		b.mu.Unlock()
+		if stillActive && b.sh != nil {
+			b.sh.refreshBoardsAndWarehouseOnConnect(client)
+		}
 	}()
 }
 
@@ -275,6 +280,10 @@ func (b *DesktopBridge) handleRequest(ctx context.Context, method string, params
 		return b.handleViewDispatch(ctx, params)
 	case rpcv1.MethodDesktopStatusUpdate:
 		return b.handleStatusUpdate(ctx, params)
+	case rpcv1.MethodDesktopCanvasSync:
+		return b.handleCanvasSync(ctx, params)
+	case rpcv1.MethodDesktopBoardSync:
+		return b.handleBoardSync(ctx, params)
 	case rpcv1.MethodEventNotify:
 		return b.handleEventNotify(params)
 	default:

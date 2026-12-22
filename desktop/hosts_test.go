@@ -10,16 +10,21 @@ import (
 	"image/png"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	bothome "github.com/Rycen7822/NeoWarp/core/bots/home"
 	"github.com/Rycen7822/NeoWarp/core/chat/journal"
 	"github.com/Rycen7822/NeoWarp/core/chat/termback"
+	"github.com/Rycen7822/NeoWarp/core/livestream"
 	botsui "github.com/Rycen7822/NeoWarp/desktop/bots"
 	chatui "github.com/Rycen7822/NeoWarp/desktop/chat"
 	"github.com/Rycen7822/NeoWarp/desktop/kit"
@@ -1264,4 +1269,818 @@ func TestChatHostParitySendQueueSteerOptionsAttachmentsPickerAndShortcuts(t *tes
 	}
 
 	assertReactiveClean(t, tt)
+}
+
+func TestShellOpenUIBotOnlyIsolationAndPauseReaders(t *testing.T) {
+	loadGhosttyForTest(t)
+
+	st := config.DefaultSettings()
+	st.BotsEnabled = true
+	sh, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		TerminalDir: t.TempDir(),
+		Settings:    &st,
+		ConnFactory: pipeConnFactory,
+		InitialMode: ModeTerminal,
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	regTabID := sh.OpenChatTab("Regular Chat")
+	regSess := sh.ChatSessionForTab(regTabID)
+	if regSess == nil {
+		t.Fatal("regular chat session nil")
+	}
+	if regSess.EnableOpenUI || regSess.OpenUIToolHandler != nil ||
+		regSess.OpenUIHostPaused != nil || regSess.OpenUILivePolicy != nil {
+		t.Fatalf("regular chat must remain strictly isolated from live OpenUI: enable=%v handler=%v",
+			regSess.EnableOpenUI, regSess.OpenUIToolHandler != nil)
+	}
+	if regSess.OnCanvasPersistOpen != nil || regSess.OnCanvasPinToBoard != nil || regSess.OnOpenUIPatchFence != nil {
+		t.Fatal("regular chat must not wire persisted Canvas callbacks")
+	}
+
+	botTabID := sh.OpenBotChatTab("bot-alpha", "main", "Alpha", true)
+	botSess := sh.ChatSessionForTab(botTabID)
+	if botSess == nil {
+		t.Fatal("bot chat session nil")
+	}
+	if !botSess.EnableOpenUI || botSess.OpenUIToolHandler == nil ||
+		botSess.OpenUIHostPaused == nil || botSess.OpenUILivePolicy == nil {
+		t.Fatalf("bot session missing live OpenUI wiring: enable=%v handler=%v paused=%v policy=%v",
+			botSess.EnableOpenUI, botSess.OpenUIToolHandler != nil,
+			botSess.OpenUIHostPaused != nil, botSess.OpenUILivePolicy != nil)
+	}
+	if botSess.OnCanvasPersistOpen == nil || botSess.OnCanvasUndo == nil ||
+		botSess.OnCanvasPinToBoard == nil || botSess.OnCanvasSaveWarehouse == nil ||
+		botSess.OnCanvasFromWarehouse == nil || botSess.OnCanvasSelect == nil ||
+		botSess.OnOpenUIPatchFence == nil {
+		t.Fatal("bot session missing persisted Canvas callbacks")
+	}
+	if botSess.OpenUIHostPaused.Peek() {
+		t.Fatal("active bot chat tab should not be paused")
+	}
+
+	sh.OpenSettings()
+	if !botSess.OpenUIHostPaused.Peek() {
+		t.Fatal("bot session must pause while Settings is visible")
+	}
+	sh.CloseSettings()
+	if botSess.OpenUIHostPaused.Peek() {
+		t.Fatal("bot session should resume after closing Settings")
+	}
+
+	termTabID := sh.Workspace().ActiveTabID()
+	if err := sh.SelectTab(termTabID); err != nil {
+		t.Fatalf("SelectTab: %v", err)
+	}
+	if !botSess.OpenUIHostPaused.Peek() {
+		t.Fatal("bot session must pause when Terminal tab is active")
+	}
+
+	homePaused := sh.isBotHomePaused()
+	if !homePaused.Peek() {
+		t.Fatal("bot home must start paused while ModeTerminal")
+	}
+	sh.OpenBotHomePane("bot-alpha")
+	if homePaused.Peek() {
+		t.Fatal("bot home must unpause when PaneBotHome is active")
+	}
+	sh.SetMode(ModeTerminal)
+	if !homePaused.Peek() {
+		t.Fatal("bot home must pause again after returning to ModeTerminal")
+	}
+}
+
+func TestShellLiveFileAppendRepaintSettingsPropagationAndCloseCleanup(t *testing.T) {
+	loadGhosttyForTest(t)
+
+	logPath := filepath.Join(t.TempDir(), "train.log")
+	if err := os.WriteFile(logPath, []byte("step=1 loss=1.5\n"), 0o600); err != nil {
+		t.Fatalf("write train.log: %v", err)
+	}
+
+	httpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"ok","requests":42}`))
+	}))
+	defer httpSrv.Close()
+
+	st := config.DefaultSettings()
+	st.BotsEnabled = true
+	sh, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		TerminalDir: t.TempDir(),
+		Settings:    &st,
+		ConnFactory: pipeConnFactory,
+		InitialMode: ModeTerminal,
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+
+	tt := ui.NewTester(sh.View, 1280, 760)
+	defer tt.Close()
+
+	botTabID := sh.OpenBotChatTab("bot-train", "main", "Trainer", true)
+	botSess := sh.ChatSessionForTab(botTabID)
+	src := "m = Query(\"stream.parse\", {source: \"file\", path: " + strconv.Quote(logPath) +
+		", format: \"kv\"}, {latest: {loss: \"init\"}}, 1)\n" +
+		"root = Stack([Text(\"Loss: \" + m.latest.loss)])"
+	botSess.SyncCanvas(bothome.CanvasRecord{
+		ID:           "c-train",
+		BotID:        "bot-train",
+		SessionID:    botSess.SessionID,
+		Title:        "Train Monitor",
+		OpenUISource: src,
+		Revision:     1,
+	}, true)
+
+	if !waitUntilFrame(tt, 3*time.Second, func() bool { return tt.HasText("Loss: 1.5") }) {
+		t.Fatalf("Canvas did not render initial file metric, texts=%v", tt.Texts())
+	}
+
+	f, err := os.OpenFile(logPath, os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatalf("open train.log append: %v", err)
+	}
+	_, _ = f.WriteString("step=2 loss=0.425\n")
+	_ = f.Close()
+
+	if !waitUntilFrame(tt, 3*time.Second, func() bool { return tt.HasText("Loss: 0.425") }) {
+		t.Fatalf("Canvas did not live-repaint appended file metric, texts=%v", tt.Texts())
+	}
+
+	settingsHost := shellSettingsHost{Shell: sh}
+	settingsHost.SetLiveUIMinRefreshSec(5)
+	if got := sh.liveUIPolicySignal().Peek().MinRefreshSeconds; got != 5 {
+		t.Fatalf("liveUIPolicy.MinRefreshSeconds = %d, want 5", got)
+	}
+
+	toolHandler := sh.openUIToolHandler()
+	settingsHost.SetLiveUILoopbackHTTPEnabled(false)
+	if _, err := toolHandler(context.Background(), "http.get_local", map[string]any{"url": httpSrv.URL}); err == nil {
+		t.Fatal("expected http.get_local to be blocked when LiveUILoopbackHTTPEnabled=false")
+	}
+
+	settingsHost.SetLiveUILoopbackHTTPEnabled(true)
+	res, err := toolHandler(context.Background(), "http.get_local", map[string]any{"url": httpSrv.URL})
+	if err != nil {
+		t.Fatalf("expected http.get_local allowed after toggling true, got err=%v", err)
+	}
+	if m, ok := res.(map[string]any); !ok || m["status"] != "live" {
+		t.Fatalf("unexpected http.get_local payload: %#v", res)
+	}
+
+	assertReactiveClean(t, tt)
+
+	if err := sh.Close(); err != nil {
+		t.Fatalf("Shell.Close: %v", err)
+	}
+	if _, err := toolHandler(context.Background(), "terminal.list", nil); !errors.Is(err, livestream.ErrRegistryClosed) {
+		t.Fatalf("expected ErrRegistryClosed after Shell.Close, got %v", err)
+	}
+}
+
+func TestDesktopBridgeCanvasSyncPreservesRuntimeAndBoardSyncVisibleOnTerminalTab(t *testing.T) {
+	loadGhosttyForTest(t)
+
+	srv, _, _ := setupBridgeTestServer(t)
+	var (
+		createdCanvasBoardID string
+		serverBoards         []bothome.BoardRecord
+		serverMu             sync.Mutex
+	)
+	srv.Register(rpcv1.MethodCanvasList, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"canvases": []bothome.CanvasSummary{}}, nil
+	})
+	srv.Register(rpcv1.MethodCanvasCreate, func(_ context.Context, raw json.RawMessage) (any, error) {
+		var req CanvasCreateRequest
+		_ = json.Unmarshal(raw, &req)
+		serverMu.Lock()
+		createdCanvasBoardID = req.BoardID
+		serverMu.Unlock()
+		return map[string]any{
+			"id":            "c-from-board",
+			"bot_id":        req.BotID,
+			"session_id":    req.SessionID,
+			"title":         req.Title,
+			"board_id":      req.BoardID,
+			"openui_source": req.OpenUISource,
+			"revision":      1,
+		}, nil
+	})
+	srv.Register(rpcv1.MethodBoardList, func(_ context.Context, _ json.RawMessage) (any, error) {
+		serverMu.Lock()
+		list := append([]bothome.BoardRecord(nil), serverBoards...)
+		serverMu.Unlock()
+		return map[string]any{"boards": list}, nil
+	})
+	srv.Register(rpcv1.MethodWarehouseList, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"templates": []bothome.WarehouseSummary{}}, nil
+	})
+
+	st := config.DefaultSettings()
+	st.BotsEnabled = true
+	sh, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		TerminalDir: t.TempDir(),
+		Settings:    &st,
+		ConnFactory: pipeConnFactory,
+		InitialMode: ModeTerminal,
+		DaemonDialer: func(_ context.Context, _ ipc.Endpoint, cfg ipc.ClientConfig) (*ipc.Client, error) {
+			c1, c2 := net.Pipe()
+			go func() { _ = srv.ServeConn(context.Background(), c2) }()
+			return ipc.NewClient(c1, cfg), nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	tt := ui.NewTester(sh.View, 1360, 820)
+	defer tt.Close()
+	tt.Frame()
+
+	ep := ipc.Endpoint{Kind: ipc.TransportUnixSocket, Address: "inproc-surface-sync"}
+	if _, err := sh.ADE().ConnectDaemon(context.Background(), &ep); err != nil {
+		t.Fatalf("ConnectDaemon: %v", err)
+	}
+	if !waitUntilFrame(tt, 2*time.Second, func() bool { return srv.HasDesktop() }) {
+		t.Fatal("DesktopBridge did not register")
+	}
+
+	mod := sh.ensureBotsModule()
+	mod.State.Bots.Set([]botsui.BotSummary{{ID: "bot-1", Slug: "bot-1", Name: "Ops Bot", Agent: "codex"}})
+	termTabID := sh.Workspace().ActiveTabID()
+	botTabID := sh.OpenBotChatTab("bot-1", "main", "Ops Bot", true)
+	botSess := sh.ChatSessionForTab(botTabID)
+	tt.Frame()
+
+	rev1Src := `$tag = "initial"
+root = Stack([Text("Phase One"), Text("Tag: " + $tag), Button("Mutate State", Action([@Set($tag, "kept-across-patch")]))])`
+	var syncRes map[string]any
+	err = callDesktopWithUI(t, tt, srv, context.Background(), rpcv1.MethodDesktopCanvasSync, map[string]any{
+		"open":       true,
+		"bot_id":     "bot-1",
+		"session_id": botSess.SessionID,
+		"canvas": bothome.CanvasRecord{
+			ID:           "c-live",
+			BotID:        "bot-1",
+			SessionID:    botSess.SessionID,
+			Title:        "Live Dashboard",
+			OpenUISource: rev1Src,
+			Revision:     1,
+		},
+	}, &syncRes)
+	if err != nil || syncRes["synced"] != true {
+		t.Fatalf("desktop.canvas.sync rev1 failed: res=%+v err=%v", syncRes, err)
+	}
+	if !waitUntilFrame(tt, 2*time.Second, func() bool {
+		return tt.HasText("Phase One") && tt.HasText("Tag: initial")
+	}) {
+		t.Fatalf("Canvas rev1 not rendered, texts=%v", tt.Texts())
+	}
+
+	if err := tt.Click("Mutate State"); err != nil {
+		t.Fatalf("Click(Mutate State): %v", err)
+	}
+	if !waitUntilFrame(tt, 2*time.Second, func() bool { return tt.HasText("Tag: kept-across-patch") }) {
+		t.Fatalf("expected mutated $tag in Canvas, texts=%v", tt.Texts())
+	}
+
+	rev2Src := `$tag = "initial"
+root = Stack([Text("Phase Two"), Text("Tag: " + $tag)])`
+	syncRes = nil
+	err = callDesktopWithUI(t, tt, srv, context.Background(), rpcv1.MethodDesktopCanvasSync, map[string]any{
+		"open":       true,
+		"bot_id":     "bot-1",
+		"session_id": botSess.SessionID,
+		"canvas": bothome.CanvasRecord{
+			ID:           "c-live",
+			BotID:        "bot-1",
+			SessionID:    botSess.SessionID,
+			Title:        "Live Dashboard",
+			OpenUISource: rev2Src,
+			Revision:     2,
+		},
+	}, &syncRes)
+	if err != nil || syncRes["synced"] != true {
+		t.Fatalf("desktop.canvas.sync rev2 failed: res=%+v err=%v", syncRes, err)
+	}
+	if !waitUntilFrame(tt, 2*time.Second, func() bool {
+		return tt.HasText("Phase Two") && tt.HasText("Tag: kept-across-patch")
+	}) {
+		t.Fatalf("Canvas patch did not preserve $tag runtime state: texts=%v", tt.Texts())
+	}
+
+	if err := sh.SelectTab(termTabID); err != nil {
+		t.Fatalf("SelectTab(terminal): %v", err)
+	}
+	tt.Frame()
+	if !botSess.OpenUIHostPaused.Peek() {
+		t.Fatal("Bot session must pause when Terminal tab is active")
+	}
+
+	pushedBoards := []bothome.BoardRecord{{
+		ID:           "b-gpu",
+		Title:        "GPU Monitor",
+		BotID:        "bot-1",
+		OpenUISource: `root = Stack([Text("GPU Util 98%")])`,
+		Revision:     1,
+	}}
+	serverMu.Lock()
+	serverBoards = pushedBoards
+	serverMu.Unlock()
+
+	var boardRes map[string]any
+	err = callDesktopWithUI(t, tt, srv, context.Background(), rpcv1.MethodDesktopBoardSync, map[string]any{
+		"boards": pushedBoards,
+	}, &boardRes)
+	if err != nil || boardRes["count"] != float64(1) {
+		t.Fatalf("desktop.board.sync failed: res=%+v err=%v", boardRes, err)
+	}
+	tt.Frame()
+	if !tt.HasText("1") {
+		t.Fatalf("expected TitleBar Board badge count 1, texts=%v", tt.Texts())
+	}
+
+	if err := tt.Click(sh.T(i18n.KeyBoardToggle)); err != nil {
+		t.Fatalf("Click(Board toggle): %v", err)
+	}
+	if !waitUntilFrame(tt, 2*time.Second, func() bool {
+		return tt.HasText("GPU Monitor") && tt.HasText("GPU Util 98%")
+	}) {
+		t.Fatalf("Right Board Dock not visible while Terminal tab is active, texts=%v", tt.Texts())
+	}
+	if !sh.Settings().Layout.RightBoardOpen {
+		t.Fatal("expected RightBoardOpen persisted in Settings.Layout")
+	}
+
+	if err := tt.Click(sh.T(i18n.KeyBoardEditInCanvas)); err != nil {
+		t.Fatalf("Click(Edit in Canvas): %v", err)
+	}
+	if !waitUntilFrame(tt, 2*time.Second, func() bool {
+		return sh.ActiveChatTabID() == botTabID &&
+			botSess.CanvasOpen.Peek() &&
+			botSess.CanvasBoardID.Peek() == "b-gpu" &&
+			botSess.CanvasID.Peek() == "c-from-board"
+	}) {
+		t.Fatalf("Edit in Canvas did not switch to bot tab & link board: active=%q boardID=%q canvasID=%q",
+			sh.ActiveChatTabID(), botSess.CanvasBoardID.Peek(), botSess.CanvasID.Peek())
+	}
+	serverMu.Lock()
+	gotCreatedBoardID := createdCanvasBoardID
+	serverMu.Unlock()
+	if gotCreatedBoardID != "b-gpu" {
+		t.Fatalf("CreateCanvas BoardID = %q, want b-gpu", gotCreatedBoardID)
+	}
+
+	assertReactiveClean(t, tt)
+}
+
+func TestDesktopCanvasSyncCrossBotIsolationOpenFalseAndDeletedID(t *testing.T) {
+	loadGhosttyForTest(t)
+
+	srv, _, _ := setupBridgeTestServer(t)
+	srv.Register(rpcv1.MethodCanvasList, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"canvases": []bothome.CanvasSummary{}}, nil
+	})
+	srv.Register(rpcv1.MethodBoardList, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"boards": []bothome.BoardRecord{}}, nil
+	})
+	srv.Register(rpcv1.MethodWarehouseList, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"templates": []bothome.WarehouseSummary{}}, nil
+	})
+
+	st := config.DefaultSettings()
+	st.BotsEnabled = true
+	sh, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		TerminalDir: t.TempDir(),
+		Settings:    &st,
+		ConnFactory: pipeConnFactory,
+		InitialMode: ModeTerminal,
+		DaemonDialer: func(_ context.Context, _ ipc.Endpoint, cfg ipc.ClientConfig) (*ipc.Client, error) {
+			c1, c2 := net.Pipe()
+			go func() { _ = srv.ServeConn(context.Background(), c2) }()
+			return ipc.NewClient(c1, cfg), nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	tt := ui.NewTester(sh.View, 1280, 760)
+	defer tt.Close()
+	tt.Frame()
+
+	ep := ipc.Endpoint{Kind: ipc.TransportUnixSocket, Address: "inproc-cross-bot-iso"}
+	if _, err := sh.ADE().ConnectDaemon(context.Background(), &ep); err != nil {
+		t.Fatalf("ConnectDaemon: %v", err)
+	}
+	if !waitUntilFrame(tt, 2*time.Second, func() bool { return srv.HasDesktop() }) {
+		t.Fatal("DesktopBridge did not register")
+	}
+
+	regTabID := sh.OpenChatTab("Regular")
+	regSess := sh.ChatSessionForTab(regTabID)
+	botATabID := sh.OpenBotChatTab("bot-a", "main", "Bot A", true)
+	botASess := sh.ChatSessionForTab(botATabID)
+	tt.Frame()
+
+	var syncRes map[string]any
+	err = callDesktopWithUI(t, tt, srv, context.Background(), rpcv1.MethodDesktopCanvasSync, map[string]any{
+		"open":       true,
+		"bot_id":     "bot-a",
+		"session_id": botASess.SessionID,
+		"canvas": bothome.CanvasRecord{
+			ID:           "status",
+			BotID:        "bot-a",
+			SessionID:    botASess.SessionID,
+			Title:        "Bot A Status",
+			OpenUISource: `root = Stack([Text("BOT-A-LIVE")])`,
+			Revision:     1,
+		},
+	}, &syncRes)
+	if err != nil || syncRes["synced"] != true {
+		t.Fatalf("seed Bot A canvas failed: res=%+v err=%v", syncRes, err)
+	}
+	if !waitUntilFrame(tt, 2*time.Second, func() bool { return tt.HasText("BOT-A-LIVE") }) {
+		t.Fatalf("Bot A canvas not rendered, texts=%v", tt.Texts())
+	}
+
+	syncRes = nil
+	err = callDesktopWithUI(t, tt, srv, context.Background(), rpcv1.MethodDesktopCanvasSync, map[string]any{
+		"open":       false,
+		"bot_id":     "bot-b",
+		"session_id": "bot-bot-b-main",
+		"canvas": bothome.CanvasRecord{
+			ID:           "status",
+			BotID:        "bot-b",
+			SessionID:    "bot-bot-b-main",
+			Title:        "Bot B Hijack",
+			OpenUISource: `root = Stack([Text("BOT-B-HIJACK")])`,
+			Revision:     1,
+		},
+	}, &syncRes)
+	if err != nil || syncRes["synced"] != false {
+		t.Fatalf("cross-bot sync must not hijack Bot A: res=%+v err=%v", syncRes, err)
+	}
+	syncRes = nil
+	err = callDesktopWithUI(t, tt, srv, context.Background(), rpcv1.MethodDesktopCanvasSync, map[string]any{
+		"bot_id":     "bot-b",
+		"session_id": "bot-bot-b-main",
+		"deleted_id": "status",
+	}, &syncRes)
+	if err != nil || syncRes["synced"] != false {
+		t.Fatalf("cross-bot deleted_id must not hijack Bot A: res=%+v err=%v", syncRes, err)
+	}
+	if !botASess.CanvasOpen.Peek() || botASess.CanvasID.Peek() != "status" {
+		t.Fatalf("Bot A canvas was corrupted by Bot B: open=%v id=%q", botASess.CanvasOpen.Peek(), botASess.CanvasID.Peek())
+	}
+
+	syncRes = nil
+	err = callDesktopWithUI(t, tt, srv, context.Background(), rpcv1.MethodDesktopCanvasSync, map[string]any{
+		"open":       true,
+		"session_id": regSess.SessionID,
+		"canvas": bothome.CanvasRecord{
+			ID:           "reg-blocked",
+			SessionID:    regSess.SessionID,
+			OpenUISource: `root = Stack([Text("REG-BLOCKED")])`,
+			Revision:     1,
+		},
+	}, &syncRes)
+	if err != nil || syncRes["synced"] != false || regSess.CanvasOpen.Peek() {
+		t.Fatalf("regular chat must never sync canvas: res=%+v err=%v open=%v", syncRes, err, regSess.CanvasOpen.Peek())
+	}
+
+	syncRes = nil
+	err = callDesktopWithUI(t, tt, srv, context.Background(), rpcv1.MethodDesktopCanvasSync, map[string]any{
+		"open":       false,
+		"bot_id":     "bot-a",
+		"session_id": botASess.SessionID,
+		"canvas": bothome.CanvasRecord{
+			ID:           "bg-canvas",
+			BotID:        "bot-a",
+			SessionID:    botASess.SessionID,
+			Title:        "Background",
+			OpenUISource: `root = Stack([Text("BG-ONLY")])`,
+			Revision:     1,
+		},
+	}, &syncRes)
+	if err != nil || syncRes["synced"] != true {
+		t.Fatalf("bg canvas sync failed: res=%+v err=%v", syncRes, err)
+	}
+	if botASess.CanvasID.Peek() != "status" || !botASess.CanvasOpen.Peek() {
+		t.Fatalf("open=false for different canvas must preserve open status canvas, got id=%q open=%v",
+			botASess.CanvasID.Peek(), botASess.CanvasOpen.Peek())
+	}
+
+	err = callDesktopWithUI(t, tt, srv, context.Background(), rpcv1.MethodDesktopCanvasSync, map[string]any{
+		"bot_id":     "bot-a",
+		"session_id": botASess.SessionID,
+		"deleted_id": "bg-canvas",
+	}, &syncRes)
+	if err != nil || !botASess.CanvasOpen.Peek() || botASess.CanvasID.Peek() != "status" {
+		t.Fatalf("deleting bg-canvas must preserve status canvas: err=%v open=%v id=%q",
+			err, botASess.CanvasOpen.Peek(), botASess.CanvasID.Peek())
+	}
+	err = callDesktopWithUI(t, tt, srv, context.Background(), rpcv1.MethodDesktopCanvasSync, map[string]any{
+		"bot_id":     "bot-a",
+		"session_id": botASess.SessionID,
+		"deleted_id": "status",
+	}, &syncRes)
+	if err != nil || botASess.CanvasOpen.Peek() || botASess.CanvasID.Peek() != "" || botASess.CanvasSource.Peek() != "" {
+		t.Fatalf("deleting active canvas must close and clear fields: err=%v open=%v id=%q src=%q",
+			err, botASess.CanvasOpen.Peek(), botASess.CanvasID.Peek(), botASess.CanvasSource.Peek())
+	}
+
+	assertReactiveClean(t, tt)
+}
+
+func TestEditBoardInCanvasSyncsPatchedBoardPinUpdatesAndPatchFence(t *testing.T) {
+	loadGhosttyForTest(t)
+
+	srv, _, _ := setupBridgeTestServer(t)
+	var (
+		mu             sync.Mutex
+		createdReq     CanvasCreateRequest
+		patchedReq     CanvasPatchRequest
+		pinnedReq      BoardPinRequest
+		canvasListHits atomic.Int32
+	)
+	srv.Register(rpcv1.MethodCanvasGet, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{
+			"id":            "c-src",
+			"bot_id":        "bot-ops",
+			"session_id":    "bot-bot-ops-default",
+			"title":         "Old Title",
+			"board_id":      "b-1",
+			"openui_source": `root = Stack([Text("STALE-CANVAS-V1")])`,
+			"revision":      1,
+		}, nil
+	})
+	srv.Register(rpcv1.MethodCanvasCreate, func(_ context.Context, raw json.RawMessage) (any, error) {
+		var req CanvasCreateRequest
+		_ = json.Unmarshal(raw, &req)
+		mu.Lock()
+		createdReq = req
+		mu.Unlock()
+		return map[string]any{
+			"id":            firstNonEmptyString(req.ID, "c-new"),
+			"bot_id":        req.BotID,
+			"session_id":    req.SessionID,
+			"title":         req.Title,
+			"board_id":      req.BoardID,
+			"openui_source": req.OpenUISource,
+			"revision":      2,
+			"history":       []bothome.CanvasSnapshot{{Revision: 1, OpenUISource: `root = Stack([Text("STALE-CANVAS-V1")])`}},
+		}, nil
+	})
+	srv.Register(rpcv1.MethodCanvasPatch, func(_ context.Context, raw json.RawMessage) (any, error) {
+		var req CanvasPatchRequest
+		_ = json.Unmarshal(raw, &req)
+		mu.Lock()
+		patchedReq = req
+		mu.Unlock()
+		return map[string]any{
+			"id":            req.ID,
+			"bot_id":        req.BotID,
+			"session_id":    req.SessionID,
+			"title":         "Patched Board",
+			"board_id":      "b-1",
+			"openui_source": `root = Stack([Text("FENCE-PATCHED-V3")])`,
+			"revision":      3,
+		}, nil
+	})
+	srv.Register(rpcv1.MethodCanvasList, func(_ context.Context, _ json.RawMessage) (any, error) {
+		canvasListHits.Add(1)
+		return map[string]any{"canvases": []bothome.CanvasSummary{{
+			ID:        "c-src",
+			BotID:     "bot-ops",
+			SessionID: "bot-bot-ops-default",
+			Title:     "Patched Board",
+			BoardID:   "b-1",
+			Revision:  3,
+		}}}, nil
+	})
+	srv.Register(rpcv1.MethodBoardPin, func(_ context.Context, raw json.RawMessage) (any, error) {
+		var req BoardPinRequest
+		_ = json.Unmarshal(raw, &req)
+		mu.Lock()
+		pinnedReq = req
+		mu.Unlock()
+		return map[string]any{
+			"id":               firstNonEmptyString(req.ID, "b-new"),
+			"bot_id":           req.BotID,
+			"source_canvas_id": req.CanvasID,
+			"title":            req.Title,
+			"openui_source":    req.OpenUISource,
+			"revision":         4,
+		}, nil
+	})
+	srv.Register(rpcv1.MethodBoardUnpin, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"ok": true}, nil
+	})
+	srv.Register(rpcv1.MethodBoardList, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"boards": []bothome.BoardRecord{}}, nil
+	})
+	srv.Register(rpcv1.MethodWarehouseList, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"templates": []bothome.WarehouseSummary{}}, nil
+	})
+
+	st := config.DefaultSettings()
+	st.BotsEnabled = true
+	sh, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		TerminalDir: t.TempDir(),
+		Settings:    &st,
+		ConnFactory: pipeConnFactory,
+		InitialMode: ModeTerminal,
+		DaemonDialer: func(_ context.Context, _ ipc.Endpoint, cfg ipc.ClientConfig) (*ipc.Client, error) {
+			c1, c2 := net.Pipe()
+			go func() { _ = srv.ServeConn(context.Background(), c2) }()
+			return ipc.NewClient(c1, cfg), nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	tt := ui.NewTester(sh.View, 1280, 760)
+	defer tt.Close()
+	tt.Frame()
+
+	ep := ipc.Endpoint{Kind: ipc.TransportUnixSocket, Address: "inproc-edit-board"}
+	if _, err := sh.ADE().ConnectDaemon(context.Background(), &ep); err != nil {
+		t.Fatalf("ConnectDaemon: %v", err)
+	}
+	if !waitUntilFrame(tt, 2*time.Second, func() bool { return srv.HasDesktop() }) {
+		t.Fatal("DesktopBridge did not register")
+	}
+
+	mod := sh.ensureBotsModule()
+	mod.State.Bots.Set([]botsui.BotSummary{{ID: "bot-ops", Slug: "bot-ops", Name: "Ops", Agent: "codex"}})
+
+	sh.editBoardInCanvas(bothome.BoardRecord{
+		ID:             "b-1",
+		Title:          "Patched Board",
+		SourceCanvasID: "c-src",
+		OpenUISource:   `root = Stack([Text("BOARD-PATCHED-V2")])`,
+		Revision:       2,
+	})
+	if !waitUntilFrame(tt, 2*time.Second, func() bool {
+		sess := sh.ChatSessionForTab(sh.ActiveChatTabID())
+		return sess != nil && sess.CanvasID.Peek() == "c-src" &&
+			tt.HasText("BOARD-PATCHED-V2") && !tt.HasText("STALE-CANVAS-V1")
+	}) {
+		t.Fatalf("editBoardInCanvas clobbered patched board with stale canvas, texts=%v", tt.Texts())
+	}
+
+	botSess := sh.ChatSessionForTab(sh.ActiveChatTabID())
+	if botSess == nil || botSess.CanvasID.Peek() != "c-src" || botSess.CanvasBoardID.Peek() != "b-1" {
+		t.Fatalf("unexpected bot canvas binding after editBoardInCanvas: sess=%v", botSess)
+	}
+	mu.Lock()
+	gotCreated := createdReq
+	mu.Unlock()
+	if gotCreated.ID != "c-src" || gotCreated.BoardID != "b-1" || !strings.Contains(gotCreated.OpenUISource, "BOARD-PATCHED-V2") {
+		t.Fatalf("expected CreateCanvas in-place sync of c-src with patched board source, got %+v", gotCreated)
+	}
+
+	botSess.OnOpenUIPatchFence("", `root = Stack([Text("FENCE-PATCHED-V3")])`)
+	if !waitUntilFrame(tt, 2*time.Second, func() bool { return tt.HasText("FENCE-PATCHED-V3") }) {
+		t.Fatalf("OnOpenUIPatchFence did not update active Canvas, texts=%v", tt.Texts())
+	}
+	mu.Lock()
+	gotPatched := patchedReq
+	mu.Unlock()
+	if gotPatched.ID != "c-src" {
+		t.Fatalf("PatchCanvas target ID = %q, want c-src", gotPatched.ID)
+	}
+
+	beforeListHits := canvasListHits.Load()
+	botSess.OnCanvasPinToBoard("c-src", "b-1", "Patched Board", botSess.CanvasSource.Peek())
+	if !waitUntilFrame(tt, 2*time.Second, func() bool {
+		return sh.rightBoardOpen.Peek() && canvasListHits.Load() > beforeListHits
+	}) {
+		t.Fatal("OnCanvasPinToBoard did not open Board Dock and refresh CanvasList")
+	}
+	mu.Lock()
+	gotPinned := pinnedReq
+	mu.Unlock()
+	if gotPinned.ID != "b-1" || gotPinned.CanvasID != "c-src" {
+		t.Fatalf("PinBoard req = %+v, want ID=b-1 CanvasID=c-src", gotPinned)
+	}
+
+	sh.unpinBoardAsync("b-1")
+	if !waitUntilFrame(tt, 2*time.Second, func() bool { return botSess.CanvasBoardID.Peek() == "" }) {
+		t.Fatalf("unpinBoardAsync did not clear CanvasBoardID, got %q", botSess.CanvasBoardID.Peek())
+	}
+
+	assertReactiveClean(t, tt)
+}
+
+func TestDeactivateAllOptionalClosesBoardDockAndShellCloseIdempotent(t *testing.T) {
+	loadGhosttyForTest(t)
+
+	dataDir := t.TempDir()
+	store, err := config.NewFileStore(dataDir)
+	if err != nil {
+		t.Fatalf("NewFileStore: %v", err)
+	}
+	st := config.DefaultSettings()
+	st.BotsEnabled = true
+	st.Layout.RightBoardOpen = true
+	st.Layout.RightBoardWidth = 440
+	if err := store.Save(context.Background(), st); err != nil {
+		t.Fatalf("store.Save: %v", err)
+	}
+
+	sh, err := NewShell(ShellConfig{
+		DataDir:     dataDir,
+		TerminalDir: t.TempDir(),
+		ConfigStore: store,
+		ConnFactory: pipeConnFactory,
+		InitialMode: ModeTerminal,
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+
+	tt := ui.NewTester(sh.View, 1280, 760)
+	defer tt.Close()
+
+	sh.boardsSig.Set([]bothome.BoardRecord{{
+		ID:           "b-live",
+		Title:        "Live Board",
+		OpenUISource: `root = Stack([Text("LIVE-BOARD-ACTIVE")])`,
+		Revision:     1,
+	}})
+	if !waitUntilFrame(tt, 2*time.Second, func() bool { return tt.HasText("LIVE-BOARD-ACTIVE") }) {
+		t.Fatalf("expected restored Right Board Dock visible, texts=%v", tt.Texts())
+	}
+
+	toolHandler := sh.openUIToolHandler()
+	if _, err := toolHandler(context.Background(), "terminal.list", nil); err != nil {
+		t.Fatalf("terminal.list before deactivate failed: %v", err)
+	}
+
+	if err := sh.DeactivateAllOptional(context.Background()); err != nil {
+		t.Fatalf("DeactivateAllOptional: %v", err)
+	}
+	tt.Frame()
+	if sh.rightBoardOpen.Peek() || len(sh.boardsSig.Peek()) != 0 {
+		t.Fatalf("DeactivateAllOptional must close Right Board Dock and clear boards: open=%v count=%d",
+			sh.rightBoardOpen.Peek(), len(sh.boardsSig.Peek()))
+	}
+	if _, err := toolHandler(context.Background(), "terminal.list", nil); !errors.Is(err, livestream.ErrRegistryClosed) {
+		t.Fatalf("expected ErrRegistryClosed after DeactivateAllOptional, got %v", err)
+	}
+	sh.livestreamMu.Lock()
+	regAfterDeact := sh.livestreamReg
+	sh.livestreamMu.Unlock()
+	if regAfterDeact != nil {
+		t.Fatal("livestreamReg must remain nil after DeactivateAllOptional")
+	}
+
+	sh.SetRightBoardOpen(true)
+	if _, err := toolHandler(context.Background(), "terminal.list", nil); err != nil {
+		t.Fatalf("terminal.list after re-opening board dock failed: %v", err)
+	}
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func(sec int) {
+			defer wg.Done()
+			next := sh.Settings()
+			next.LiveUIMinRefreshSec = sec + 1
+			sh.applyLiveUISettings(next)
+			_, _ = toolHandler(context.Background(), "terminal.list", nil)
+		}(i)
+	}
+	wg.Wait()
+	tt.Frame()
+	assertReactiveClean(t, tt)
+
+	if err := sh.Close(); err != nil {
+		t.Fatalf("first Shell.Close: %v", err)
+	}
+	if err := sh.Close(); err != nil {
+		t.Fatalf("second Shell.Close: %v", err)
+	}
+	loaded, err := store.Load(context.Background())
+	if err != nil {
+		t.Fatalf("store.Load after double Close: %v", err)
+	}
+	if len(loaded.Layout.Tabs) == 0 || !loaded.Layout.RightBoardOpen || loaded.Layout.RightBoardWidth != 440 {
+		t.Fatalf("double Shell.Close corrupted persisted layout: tabs=%d boardOpen=%v boardWidth=%d",
+			len(loaded.Layout.Tabs), loaded.Layout.RightBoardOpen, loaded.Layout.RightBoardWidth)
+	}
 }

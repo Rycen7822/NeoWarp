@@ -8,6 +8,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/core/bots/control"
 	"github.com/Rycen7822/NeoWarp/core/bots/home"
 	"github.com/Rycen7822/NeoWarp/platform/ipc"
+	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
 
 const (
@@ -45,6 +46,76 @@ type BotUIPromptCreateRequest struct {
 	AllowNoteOnly bool           `json:"allow_note_only,omitempty"`
 	TimeoutMs     int64          `json:"timeout_ms,omitempty"`
 	RetryOf       string         `json:"retry_of,omitempty"`
+}
+
+type WarehouseSaveRequest struct {
+	ID              string   `json:"id,omitempty"`
+	Name            string   `json:"name,omitempty"`
+	Description     string   `json:"description,omitempty"`
+	Tags            []string `json:"tags,omitempty"`
+	DataDescription string   `json:"data_description,omitempty"`
+	OpenUISource    string   `json:"openui_source,omitempty"`
+	FromCanvasID    string   `json:"from_canvas_id,omitempty"`
+	FromBoardID     string   `json:"from_board_id,omitempty"`
+	BotID           string   `json:"bot_id,omitempty"`
+	SessionID       string   `json:"session_id,omitempty"`
+}
+
+type CanvasCreateRequest struct {
+	ID            string         `json:"id,omitempty"`
+	BotID         string         `json:"bot_id,omitempty"`
+	SessionID     string         `json:"session_id,omitempty"`
+	Title         string         `json:"title,omitempty"`
+	Subtitle      string         `json:"subtitle,omitempty"`
+	FromWarehouse string         `json:"from_warehouse,omitempty"`
+	TemplateID    string         `json:"template_id,omitempty"`
+	OpenUISource  string         `json:"openui_source,omitempty"`
+	Patch         string         `json:"patch,omitempty"`
+	BoardID       string         `json:"board_id,omitempty"`
+	State         map[string]any `json:"state,omitempty"`
+	Open          *bool          `json:"open,omitempty"`
+}
+
+type CanvasPatchRequest struct {
+	ID          string `json:"id"`
+	BotID       string `json:"bot_id,omitempty"`
+	SessionID   string `json:"session_id,omitempty"`
+	Patch       string `json:"patch"`
+	Title       string `json:"title,omitempty"`
+	ExpectedRev int64  `json:"expected_rev,omitempty"`
+	Open        *bool  `json:"open,omitempty"`
+}
+
+type BoardPinRequest struct {
+	ID             string         `json:"id,omitempty"`
+	BoardID        string         `json:"board_id,omitempty"`
+	BotID          string         `json:"bot_id,omitempty"`
+	SessionID      string         `json:"session_id,omitempty"`
+	CanvasID       string         `json:"canvas_id,omitempty"`
+	SourceCanvasID string         `json:"source_canvas_id,omitempty"`
+	FromWarehouse  string         `json:"from_warehouse,omitempty"`
+	TemplateID     string         `json:"template_id,omitempty"`
+	Title          string         `json:"title,omitempty"`
+	Subtitle       string         `json:"subtitle,omitempty"`
+	OpenUISource   string         `json:"openui_source,omitempty"`
+	Patch          string         `json:"patch,omitempty"`
+	State          map[string]any `json:"state,omitempty"`
+	Collapsed      *bool          `json:"collapsed,omitempty"`
+	Order          *int           `json:"order,omitempty"`
+}
+
+type BoardPatchRequest struct {
+	ID          string `json:"id"`
+	Patch       string `json:"patch"`
+	Title       string `json:"title,omitempty"`
+	ExpectedRev int64  `json:"expected_rev,omitempty"`
+}
+
+type BoardUpdateMetaRequest struct {
+	ID        string  `json:"id"`
+	Title     *string `json:"title,omitempty"`
+	Collapsed *bool   `json:"collapsed,omitempty"`
+	Order     *int    `json:"order,omitempty"`
 }
 
 // BotUIRPCClient wraps neowarpd's Bot UI widget, template, prompt, and secret RPCs.
@@ -275,9 +346,223 @@ func (c *BotUIRPCClient) SubmitBotSecret(
 	return out, err
 }
 
+func callBotUIRPC[T any](c *BotUIRPCClient, ctx context.Context, method string, params any) (T, error) {
+	var out T
+	cli, err := c.requireClient()
+	if err != nil {
+		return out, err
+	}
+	err = cli.Call(ctx, method, params, &out)
+	return out, err
+}
+
+func callBotUIBoolOK(c *BotUIRPCClient, ctx context.Context, method string, params any) (bool, error) {
+	res, err := callBotUIRPC[struct {
+		OK bool `json:"ok"`
+	}](c, ctx, method, params)
+	return res.OK, err
+}
+
+func adeBotUICall[T any](h *ADEHost, ctx context.Context, fn func(*BotUIRPCClient) (T, error)) (T, error) {
+	var zero T
+	cli, err := h.botUIRPC(ctx)
+	if err != nil {
+		return zero, err
+	}
+	return fn(cli)
+}
+
+func (c *BotUIRPCClient) ListWarehouse(
+	ctx context.Context,
+	botID, query, tag string,
+) ([]home.WarehouseSummary, error) {
+	res, err := callBotUIRPC[struct {
+		Templates []home.WarehouseSummary `json:"templates"`
+	}](c, ctx, rpcv1.MethodWarehouseList, map[string]any{
+		"bot_id": strings.TrimSpace(botID),
+		"query":  strings.TrimSpace(query),
+		"tag":    strings.TrimSpace(tag),
+	})
+	if err != nil {
+		return nil, err
+	}
+	return res.Templates, nil
+}
+
+func (c *BotUIRPCClient) GetWarehouseTemplate(
+	ctx context.Context,
+	botID, id string,
+) (home.WarehouseTemplate, []string, error) {
+	res, err := callBotUIRPC[struct {
+		home.WarehouseTemplate
+		StatementNames []string `json:"statement_names"`
+	}](c, ctx, rpcv1.MethodWarehouseGet, map[string]any{
+		"bot_id": strings.TrimSpace(botID),
+		"id":     strings.TrimSpace(id),
+	})
+	return res.WarehouseTemplate, res.StatementNames, err
+}
+
+func (c *BotUIRPCClient) SaveWarehouseTemplate(
+	ctx context.Context,
+	req WarehouseSaveRequest,
+) (home.WarehouseTemplate, error) {
+	return callBotUIRPC[home.WarehouseTemplate](c, ctx, rpcv1.MethodWarehouseSave, req)
+}
+
+func (c *BotUIRPCClient) DeleteWarehouseTemplate(ctx context.Context, id string) (bool, error) {
+	return callBotUIBoolOK(c, ctx, rpcv1.MethodWarehouseDelete, map[string]any{"id": strings.TrimSpace(id)})
+}
+
+func (c *BotUIRPCClient) ListCanvases(
+	ctx context.Context,
+	botID, sessionID string,
+) ([]home.CanvasSummary, error) {
+	res, err := callBotUIRPC[struct {
+		Canvases []home.CanvasSummary `json:"canvases"`
+	}](c, ctx, rpcv1.MethodCanvasList, map[string]any{
+		"bot_id":     strings.TrimSpace(botID),
+		"session_id": strings.TrimSpace(sessionID),
+	})
+	if err != nil {
+		return nil, err
+	}
+	return res.Canvases, nil
+}
+
+func (c *BotUIRPCClient) GetCanvas(
+	ctx context.Context,
+	botID, sessionID, id string,
+) (home.CanvasRecord, []string, error) {
+	res, err := callBotUIRPC[struct {
+		home.CanvasRecord
+		StatementNames []string `json:"statement_names"`
+	}](c, ctx, rpcv1.MethodCanvasGet, map[string]any{
+		"bot_id":     strings.TrimSpace(botID),
+		"session_id": strings.TrimSpace(sessionID),
+		"id":         strings.TrimSpace(id),
+	})
+	return res.CanvasRecord, res.StatementNames, err
+}
+
+func (c *BotUIRPCClient) CreateCanvas(
+	ctx context.Context,
+	req CanvasCreateRequest,
+) (home.CanvasRecord, error) {
+	res, err := callBotUIRPC[struct {
+		home.CanvasRecord
+		StatementNames []string `json:"statement_names"`
+	}](c, ctx, rpcv1.MethodCanvasCreate, req)
+	return res.CanvasRecord, err
+}
+
+func (c *BotUIRPCClient) PatchCanvas(
+	ctx context.Context,
+	req CanvasPatchRequest,
+) (home.CanvasRecord, error) {
+	res, err := callBotUIRPC[struct {
+		home.CanvasRecord
+		StatementNames []string `json:"statement_names"`
+	}](c, ctx, rpcv1.MethodCanvasPatch, req)
+	return res.CanvasRecord, err
+}
+
+func (c *BotUIRPCClient) UndoCanvas(
+	ctx context.Context,
+	botID, sessionID, id string,
+	open *bool,
+) (home.CanvasRecord, error) {
+	params := map[string]any{
+		"bot_id":     strings.TrimSpace(botID),
+		"session_id": strings.TrimSpace(sessionID),
+		"id":         strings.TrimSpace(id),
+	}
+	if open != nil {
+		params["open"] = *open
+	}
+	res, err := callBotUIRPC[struct {
+		home.CanvasRecord
+		StatementNames []string `json:"statement_names"`
+	}](c, ctx, rpcv1.MethodCanvasUndo, params)
+	return res.CanvasRecord, err
+}
+
+func (c *BotUIRPCClient) DeleteCanvas(
+	ctx context.Context,
+	botID, sessionID, id string,
+) (bool, error) {
+	return callBotUIBoolOK(c, ctx, rpcv1.MethodCanvasDelete, map[string]any{
+		"bot_id":     strings.TrimSpace(botID),
+		"session_id": strings.TrimSpace(sessionID),
+		"id":         strings.TrimSpace(id),
+	})
+}
+
+func (c *BotUIRPCClient) ListBoards(ctx context.Context) ([]home.BoardRecord, error) {
+	res, err := callBotUIRPC[struct {
+		Boards []home.BoardRecord `json:"boards"`
+	}](c, ctx, rpcv1.MethodBoardList, map[string]any{})
+	if err != nil {
+		return nil, err
+	}
+	return res.Boards, nil
+}
+
+func (c *BotUIRPCClient) GetBoard(ctx context.Context, id string) (home.BoardRecord, []string, error) {
+	res, err := callBotUIRPC[struct {
+		home.BoardRecord
+		StatementNames []string `json:"statement_names"`
+	}](c, ctx, rpcv1.MethodBoardGet, map[string]any{"id": strings.TrimSpace(id)})
+	return res.BoardRecord, res.StatementNames, err
+}
+
+func (c *BotUIRPCClient) PinBoard(ctx context.Context, req BoardPinRequest) (home.BoardRecord, error) {
+	res, err := callBotUIRPC[struct {
+		home.BoardRecord
+		StatementNames []string `json:"statement_names"`
+	}](c, ctx, rpcv1.MethodBoardPin, req)
+	return res.BoardRecord, err
+}
+
+func (c *BotUIRPCClient) PatchBoard(ctx context.Context, req BoardPatchRequest) (home.BoardRecord, error) {
+	res, err := callBotUIRPC[struct {
+		home.BoardRecord
+		StatementNames []string `json:"statement_names"`
+	}](c, ctx, rpcv1.MethodBoardPatch, req)
+	return res.BoardRecord, err
+}
+
+func (c *BotUIRPCClient) EditBoard(
+	ctx context.Context,
+	boardID, fieldKey string,
+	value any,
+	expectedRev int64,
+) (home.BoardRecord, error) {
+	return callBotUIRPC[home.BoardRecord](c, ctx, rpcv1.MethodBoardEdit, map[string]any{
+		"id":           strings.TrimSpace(boardID),
+		"field_key":    fieldKey,
+		"value":        value,
+		"expected_rev": expectedRev,
+	})
+}
+
+func (c *BotUIRPCClient) UpdateBoardMeta(
+	ctx context.Context,
+	req BoardUpdateMetaRequest,
+) (home.BoardRecord, error) {
+	return callBotUIRPC[home.BoardRecord](c, ctx, rpcv1.MethodBoardUpdateMeta, req)
+}
+
+func (c *BotUIRPCClient) UnpinBoard(ctx context.Context, id string) (bool, error) {
+	return callBotUIBoolOK(c, ctx, rpcv1.MethodBoardUnpin, map[string]any{"id": strings.TrimSpace(id)})
+}
+
 func (h *ADEHost) botUIRPC(ctx context.Context) (*BotUIRPCClient, error) {
 	if h == nil {
 		return nil, errBotUIHostNil
+	}
+	if cli := h.DaemonClient(); cli != nil {
+		return NewBotUIRPCClient(cli), nil
 	}
 	cli, err := h.EnsureDaemonRunning(ctx, nil)
 	if err != nil {
@@ -421,4 +706,96 @@ func (h *ADEHost) SubmitBotSecret(
 		return control.SecretReceipt{}, err
 	}
 	return cli.SubmitBotSecret(ctx, req)
+}
+
+func (h *ADEHost) ListWarehouse(ctx context.Context, botID, query, tag string) ([]home.WarehouseSummary, error) {
+	return adeBotUICall(h, ctx, func(c *BotUIRPCClient) ([]home.WarehouseSummary, error) {
+		return c.ListWarehouse(ctx, botID, query, tag)
+	})
+}
+
+func (h *ADEHost) GetWarehouseTemplate(ctx context.Context, botID, id string) (home.WarehouseTemplate, []string, error) {
+	cli, err := h.botUIRPC(ctx)
+	if err != nil {
+		return home.WarehouseTemplate{}, nil, err
+	}
+	return cli.GetWarehouseTemplate(ctx, botID, id)
+}
+
+func (h *ADEHost) SaveWarehouseTemplate(ctx context.Context, req WarehouseSaveRequest) (home.WarehouseTemplate, error) {
+	return adeBotUICall(h, ctx, func(c *BotUIRPCClient) (home.WarehouseTemplate, error) {
+		return c.SaveWarehouseTemplate(ctx, req)
+	})
+}
+
+func (h *ADEHost) DeleteWarehouseTemplate(ctx context.Context, id string) (bool, error) {
+	return adeBotUICall(h, ctx, func(c *BotUIRPCClient) (bool, error) { return c.DeleteWarehouseTemplate(ctx, id) })
+}
+
+func (h *ADEHost) ListCanvases(ctx context.Context, botID, sessionID string) ([]home.CanvasSummary, error) {
+	return adeBotUICall(h, ctx, func(c *BotUIRPCClient) ([]home.CanvasSummary, error) {
+		return c.ListCanvases(ctx, botID, sessionID)
+	})
+}
+
+func (h *ADEHost) GetCanvas(ctx context.Context, botID, sessionID, id string) (home.CanvasRecord, []string, error) {
+	cli, err := h.botUIRPC(ctx)
+	if err != nil {
+		return home.CanvasRecord{}, nil, err
+	}
+	return cli.GetCanvas(ctx, botID, sessionID, id)
+}
+
+func (h *ADEHost) CreateCanvas(ctx context.Context, req CanvasCreateRequest) (home.CanvasRecord, error) {
+	return adeBotUICall(h, ctx, func(c *BotUIRPCClient) (home.CanvasRecord, error) { return c.CreateCanvas(ctx, req) })
+}
+
+func (h *ADEHost) PatchCanvas(ctx context.Context, req CanvasPatchRequest) (home.CanvasRecord, error) {
+	return adeBotUICall(h, ctx, func(c *BotUIRPCClient) (home.CanvasRecord, error) { return c.PatchCanvas(ctx, req) })
+}
+
+func (h *ADEHost) UndoCanvas(ctx context.Context, botID, sessionID, id string, open *bool) (home.CanvasRecord, error) {
+	return adeBotUICall(h, ctx, func(c *BotUIRPCClient) (home.CanvasRecord, error) {
+		return c.UndoCanvas(ctx, botID, sessionID, id, open)
+	})
+}
+
+func (h *ADEHost) DeleteCanvas(ctx context.Context, botID, sessionID, id string) (bool, error) {
+	return adeBotUICall(h, ctx, func(c *BotUIRPCClient) (bool, error) {
+		return c.DeleteCanvas(ctx, botID, sessionID, id)
+	})
+}
+
+func (h *ADEHost) ListBoards(ctx context.Context) ([]home.BoardRecord, error) {
+	return adeBotUICall(h, ctx, func(c *BotUIRPCClient) ([]home.BoardRecord, error) { return c.ListBoards(ctx) })
+}
+
+func (h *ADEHost) GetBoard(ctx context.Context, id string) (home.BoardRecord, []string, error) {
+	cli, err := h.botUIRPC(ctx)
+	if err != nil {
+		return home.BoardRecord{}, nil, err
+	}
+	return cli.GetBoard(ctx, id)
+}
+
+func (h *ADEHost) PinBoard(ctx context.Context, req BoardPinRequest) (home.BoardRecord, error) {
+	return adeBotUICall(h, ctx, func(c *BotUIRPCClient) (home.BoardRecord, error) { return c.PinBoard(ctx, req) })
+}
+
+func (h *ADEHost) PatchBoard(ctx context.Context, req BoardPatchRequest) (home.BoardRecord, error) {
+	return adeBotUICall(h, ctx, func(c *BotUIRPCClient) (home.BoardRecord, error) { return c.PatchBoard(ctx, req) })
+}
+
+func (h *ADEHost) EditBoard(ctx context.Context, boardID, fieldKey string, value any, expectedRev int64) (home.BoardRecord, error) {
+	return adeBotUICall(h, ctx, func(c *BotUIRPCClient) (home.BoardRecord, error) {
+		return c.EditBoard(ctx, boardID, fieldKey, value, expectedRev)
+	})
+}
+
+func (h *ADEHost) UpdateBoardMeta(ctx context.Context, req BoardUpdateMetaRequest) (home.BoardRecord, error) {
+	return adeBotUICall(h, ctx, func(c *BotUIRPCClient) (home.BoardRecord, error) { return c.UpdateBoardMeta(ctx, req) })
+}
+
+func (h *ADEHost) UnpinBoard(ctx context.Context, id string) (bool, error) {
+	return adeBotUICall(h, ctx, func(c *BotUIRPCClient) (bool, error) { return c.UnpinBoard(ctx, id) })
 }

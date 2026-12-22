@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -19,6 +20,8 @@ import (
 	"weak"
 
 	"github.com/Rycen7822/NeoWarp/core/bots/control"
+	bothome "github.com/Rycen7822/NeoWarp/core/bots/home"
+	"github.com/Rycen7822/NeoWarp/desktop/boards"
 	botsui "github.com/Rycen7822/NeoWarp/desktop/bots"
 	chatui "github.com/Rycen7822/NeoWarp/desktop/chat"
 	"github.com/Rycen7822/NeoWarp/desktop/chat/openui"
@@ -444,17 +447,32 @@ func isBotChatSessionID(sessID string) bool {
 	return strings.HasPrefix(strings.TrimSpace(sessID), "bot-")
 }
 
+func (sh *Shell) configureSessionOpenUI(sess *chatui.SessionState, isBot bool) {
+	if sess == nil {
+		return
+	}
+	sess.EnableOpenUI = isBot
+	sess.IsBotSession = isBot
+	if !isBot {
+		sess.OpenUIToolHandler = nil
+		sess.OpenUIHostPaused = nil
+		sess.OpenUILivePolicy = nil
+		return
+	}
+	sess.OpenUIToolHandler = sh.openUIToolHandler()
+	sess.OpenUIHostPaused = sh.isBotSurfacePaused(sess.SessionID)
+	sess.OpenUILivePolicy = sh.liveUIPolicySignal()
+}
+
 func (sh *Shell) openConfiguredChatSession(sessID, title string) *chatui.SessionState {
 	isBot := isBotChatSessionID(sessID)
 	if existing := sh.wb.ade.ChatSession(sessID); existing != nil {
-		existing.EnableOpenUI = isBot
-		existing.IsBotSession = isBot
+		sh.configureSessionOpenUI(existing, isBot)
 		sh.bindChatSessionCallbacks(existing)
 		return existing
 	}
 	sess := sh.wb.ade.OpenChatSession(sessID, title)
-	sess.EnableOpenUI = isBot
-	sess.IsBotSession = isBot
+	sh.configureSessionOpenUI(sess, isBot)
 	sh.applySettingsToChatSession(sess, sh.Settings())
 	sh.bindChatSessionCallbacks(sess)
 	if sh.wb.ade.DaemonConnected() && len(sess.Models.Peek()) == 0 && !sess.ModelsLoading.Peek() {
@@ -493,6 +511,445 @@ func (sh *Shell) bindChatSessionCallbacks(sess *chatui.SessionState) {
 	sess.OnFollowUp = func(prompt string) {
 		sh.handleSessionFollowUp(sess, prompt)
 	}
+	sh.bindBotCanvasCallbacks(sess)
+}
+
+func (sh *Shell) bindBotCanvasCallbacks(sess *chatui.SessionState) {
+	if sess == nil {
+		return
+	}
+	if !sess.EnableOpenUI {
+		sess.OnCanvasPersistOpen = nil
+		sess.OnCanvasUndo = nil
+		sess.OnCanvasPinToBoard = nil
+		sess.OnCanvasSaveWarehouse = nil
+		sess.OnCanvasFromWarehouse = nil
+		sess.OnCanvasSelect = nil
+		sess.OnOpenUIPatchFence = nil
+		return
+	}
+	sess.OnCanvasPersistOpen = func(_, title, openuiSource string) {
+		sh.persistOpenCanvasAsync(sess, title, openuiSource)
+	}
+	sess.OnCanvasUndo = func(canvasID string) {
+		sh.undoCanvasAsync(sess, canvasID)
+	}
+	sess.OnCanvasPinToBoard = func(canvasID, boardID, title, openuiSource string) {
+		sh.pinCanvasToBoardAsync(sess, canvasID, boardID, title, openuiSource)
+	}
+	sess.OnCanvasSaveWarehouse = func(_, title, openuiSource string) {
+		sh.openSaveWarehouseForCanvas(sess, title, openuiSource)
+	}
+	sess.OnCanvasFromWarehouse = func() {
+		sh.openWarehousePickerForCanvas(sess)
+	}
+	sess.OnCanvasSelect = func(canvasID string) {
+		sh.selectCanvasAsync(sess, canvasID)
+	}
+	sess.OnOpenUIPatchFence = func(targetID, patchSource string) {
+		sh.applyOpenUIPatchFenceAsync(sess, targetID, patchSource)
+	}
+}
+
+func (sh *Shell) resolveBotIDForSession(sess *chatui.SessionState) string {
+	if sh == nil || sess == nil {
+		return ""
+	}
+	if id := sh.botIDForSession(sess); id != "" {
+		return id
+	}
+	if id, _, ok := sh.botForSessionID(sess.SessionID); ok && id != "" {
+		return id
+	}
+	clean := strings.TrimSpace(sess.SessionID)
+	if rest, ok := strings.CutPrefix(clean, "bot-"); ok {
+		if idx := strings.LastIndex(rest, "-"); idx > 0 {
+			return strings.TrimSpace(rest[:idx])
+		}
+	}
+	return ""
+}
+
+func (sh *Shell) sessionMatchesBotID(sessID, botID string) bool {
+	cleanBot := strings.TrimSpace(botID)
+	cleanSess := strings.TrimSpace(sessID)
+	if cleanBot == "" || cleanSess == "" {
+		return false
+	}
+	if matchedBot, _, ok := sh.botForSessionID(cleanSess); ok {
+		return matchedBot == cleanBot
+	}
+	return strings.HasPrefix(cleanSess, "bot-"+cleanBot+"-")
+}
+
+func (sh *Shell) upsertCanvasSummary(sess *chatui.SessionState, rec bothome.CanvasRecord) {
+	if sess == nil || sess.CanvasList == nil || strings.TrimSpace(rec.ID) == "" {
+		return
+	}
+	sh.canvasSyncSeq.Add(1)
+	sum := bothome.CanvasSummary{
+		ID:         rec.ID,
+		BotID:      rec.BotID,
+		SessionID:  rec.SessionID,
+		Title:      rec.Title,
+		Subtitle:   rec.Subtitle,
+		TemplateID: rec.TemplateID,
+		BoardID:    rec.BoardID,
+		Revision:   rec.Revision,
+		CanUndo:    len(rec.History) > 0,
+		UpdatedAt:  rec.UpdatedAt,
+	}
+	cur := sess.CanvasList.Peek()
+	next := make([]bothome.CanvasSummary, 0, len(cur)+1)
+	next = append(next, sum)
+	for _, item := range cur {
+		if item.ID != sum.ID {
+			next = append(next, item)
+		}
+	}
+	sess.SetCanvasList(next)
+}
+
+func (sh *Shell) removeCanvasSummary(sess *chatui.SessionState, canvasID string) {
+	if sess == nil || sess.CanvasList == nil || strings.TrimSpace(canvasID) == "" {
+		return
+	}
+	sh.canvasSyncSeq.Add(1)
+	cur := sess.CanvasList.Peek()
+	next := make([]bothome.CanvasSummary, 0, len(cur))
+	for _, item := range cur {
+		if item.ID != canvasID {
+			next = append(next, item)
+		}
+	}
+	sess.SetCanvasList(next)
+}
+
+func (sh *Shell) refreshBotCanvasesAsync(sess *chatui.SessionState, botID string) {
+	if sess == nil || !sess.EnableOpenUI || !sh.hasSurfaceDaemon() {
+		return
+	}
+	cleanBot := firstNonEmptyString(botID, sh.resolveBotIDForSession(sess))
+	if cleanBot == "" && strings.TrimSpace(sess.SessionID) == "" {
+		return
+	}
+	seq := sh.canvasSyncSeq.Add(1)
+	go func() {
+		ctx, cancel := sh.surfaceRPCCtx(8 * time.Second)
+		defer cancel()
+		list, err := sh.wb.ade.ListCanvases(ctx, cleanBot, sess.SessionID)
+		if err != nil {
+			return
+		}
+		sh.postChatUI(sess, func() {
+			if sh.canvasSyncSeq.Load() == seq {
+				sess.SetCanvasList(list)
+			}
+		})
+	}()
+}
+
+func (sh *Shell) persistOpenCanvasAsync(sess *chatui.SessionState, title, openuiSource string) {
+	if sess == nil || !sess.EnableOpenUI || strings.TrimSpace(openuiSource) == "" || !sh.hasSurfaceDaemon() {
+		return
+	}
+	botID := sh.resolveBotIDForSession(sess)
+	go func() {
+		ctx, cancel := sh.surfaceRPCCtx(10 * time.Second)
+		defer cancel()
+		openTrue := true
+		rec, err := sh.wb.ade.CreateCanvas(ctx, CanvasCreateRequest{
+			BotID:        botID,
+			SessionID:    sess.SessionID,
+			Title:        strings.TrimSpace(title),
+			OpenUISource: openuiSource,
+			Open:         &openTrue,
+		})
+		if err != nil {
+			return
+		}
+		sh.postChatUI(sess, func() {
+			curID := ""
+			if sess.CanvasID != nil {
+				curID = strings.TrimSpace(sess.CanvasID.Peek())
+			}
+			if curID == "" && sess.CanvasSource != nil && sess.CanvasSource.Peek() == openuiSource {
+				sess.SyncCanvas(rec, true)
+			}
+			sh.upsertCanvasSummary(sess, rec)
+		})
+		sh.refreshBotCanvasesAsync(sess, firstNonEmptyString(rec.BotID, botID))
+	}()
+}
+
+func (sh *Shell) undoCanvasAsync(sess *chatui.SessionState, canvasID string) {
+	cleanID := strings.TrimSpace(canvasID)
+	if sess == nil || !sess.EnableOpenUI || cleanID == "" || !sh.hasSurfaceDaemon() {
+		return
+	}
+	botID := sh.resolveBotIDForSession(sess)
+	go func() {
+		ctx, cancel := sh.surfaceRPCCtx(10 * time.Second)
+		defer cancel()
+		openTrue := true
+		rec, err := sh.wb.ade.UndoCanvas(ctx, botID, sess.SessionID, cleanID, &openTrue)
+		if err != nil {
+			sh.setChatNotice(sess, err.Error())
+			return
+		}
+		sh.postChatUI(sess, func() {
+			sess.SyncCanvas(rec, true)
+			sh.upsertCanvasSummary(sess, rec)
+		})
+		sh.refreshBotCanvasesAsync(sess, firstNonEmptyString(rec.BotID, botID))
+	}()
+}
+
+func (sh *Shell) pinCanvasToBoardAsync(sess *chatui.SessionState, canvasID, boardID, title, openuiSource string) {
+	if sess == nil || !sess.EnableOpenUI || !sh.hasSurfaceDaemon() {
+		return
+	}
+	cleanCanvas := strings.TrimSpace(canvasID)
+	cleanBoard := strings.TrimSpace(boardID)
+	if cleanCanvas == "" && strings.TrimSpace(openuiSource) == "" {
+		return
+	}
+	botID := sh.resolveBotIDForSession(sess)
+	go func() {
+		ctx, cancel := sh.surfaceRPCCtx(10 * time.Second)
+		defer cancel()
+		pinned, err := sh.wb.ade.PinBoard(ctx, BoardPinRequest{
+			ID:           cleanBoard,
+			BotID:        botID,
+			SessionID:    sess.SessionID,
+			CanvasID:     cleanCanvas,
+			Title:        strings.TrimSpace(title),
+			OpenUISource: openuiSource,
+		})
+		if err != nil {
+			sh.setChatNotice(sess, err.Error())
+			return
+		}
+		sh.postSurfaceUI(func() {
+			sh.upsertBoardRecordUI(pinned)
+			sh.SetRightBoardOpen(true)
+			curCanvasID := ""
+			if sess.CanvasID != nil {
+				curCanvasID = strings.TrimSpace(sess.CanvasID.Peek())
+			}
+			sameCanvas := (cleanCanvas != "" && curCanvasID == cleanCanvas) ||
+				(cleanCanvas == "" && curCanvasID == "" &&
+					sess.CanvasSource != nil && sess.CanvasSource.Peek() == openuiSource)
+			if sess.CanvasBoardID != nil && sameCanvas {
+				sess.CanvasBoardID.Set(pinned.ID)
+			}
+			if cleanCanvas != "" && sess.CanvasList != nil {
+				cur := slices.Clone(sess.CanvasList.Peek())
+				changed := false
+				for i := range cur {
+					if cur[i].ID == cleanCanvas && cur[i].BoardID != pinned.ID {
+						cur[i].BoardID = pinned.ID
+						changed = true
+					}
+				}
+				if changed {
+					sess.SetCanvasList(cur)
+				}
+			}
+		})
+		sh.refreshBotCanvasesAsync(sess, firstNonEmptyString(pinned.BotID, botID))
+	}()
+}
+
+func (sh *Shell) openSaveWarehouseForCanvas(sess *chatui.SessionState, title, openuiSource string) {
+	if sh == nil || sess == nil || !sess.EnableOpenUI || strings.TrimSpace(openuiSource) == "" {
+		return
+	}
+	botID := sh.resolveBotIDForSession(sess)
+	if sh.warehouseDialogBotID != nil {
+		sh.warehouseDialogBotID.Set(botID)
+	}
+	if sh.warehouseDialogSessionID != nil {
+		sh.warehouseDialogSessionID.Set(sess.SessionID)
+	}
+	if sh.saveWarehouseDraft != nil {
+		sh.saveWarehouseDraft.Set(boards.SaveWarehouseDraft{
+			Name:         strings.TrimSpace(title),
+			OpenUISource: openuiSource,
+		})
+	}
+	if sh.saveWarehouseOpen != nil {
+		sh.saveWarehouseOpen.Set(true)
+	}
+}
+
+func (sh *Shell) openWarehousePickerForCanvas(sess *chatui.SessionState) {
+	if sh == nil || sess == nil || !sess.EnableOpenUI {
+		return
+	}
+	botID := sh.resolveBotIDForSession(sess)
+	if sh.warehouseDialogBotID != nil {
+		sh.warehouseDialogBotID.Set(botID)
+	}
+	if sh.warehouseDialogSessionID != nil {
+		sh.warehouseDialogSessionID.Set(sess.SessionID)
+	}
+	sh.refreshWarehouseAsync(botID)
+	if sh.warehouseDialogOpen != nil {
+		sh.warehouseDialogOpen.Set(true)
+	}
+}
+
+func (sh *Shell) selectCanvasAsync(sess *chatui.SessionState, canvasID string) {
+	cleanID := strings.TrimSpace(canvasID)
+	if sess == nil || !sess.EnableOpenUI || cleanID == "" || !sh.hasSurfaceDaemon() {
+		return
+	}
+	botID := sh.resolveBotIDForSession(sess)
+	go func() {
+		ctx, cancel := sh.surfaceRPCCtx(10 * time.Second)
+		defer cancel()
+		rec, _, err := sh.wb.ade.GetCanvas(ctx, botID, sess.SessionID, cleanID)
+		if err != nil {
+			sh.setChatNotice(sess, err.Error())
+			return
+		}
+		sh.postChatUI(sess, func() {
+			sess.SyncCanvas(rec, true)
+			sh.upsertCanvasSummary(sess, rec)
+		})
+	}()
+}
+
+func (sh *Shell) resolveActiveCanvasIDForPatch(sess *chatui.SessionState, targetID string) string {
+	if cid := strings.TrimSpace(targetID); cid != "" {
+		return cid
+	}
+	if sess == nil {
+		return ""
+	}
+	if sess.CanvasID != nil {
+		if cid := strings.TrimSpace(sess.CanvasID.Peek()); cid != "" {
+			return cid
+		}
+	}
+	if sess.CanvasList != nil {
+		for _, item := range sess.CanvasList.Peek() {
+			if strings.TrimSpace(item.ID) != "" && strings.TrimSpace(item.SessionID) == strings.TrimSpace(sess.SessionID) {
+				return strings.TrimSpace(item.ID)
+			}
+		}
+	}
+	return ""
+}
+
+func (sh *Shell) applyOpenUIPatchFenceAsync(sess *chatui.SessionState, targetID, patchSource string) {
+	if sess == nil || !sess.EnableOpenUI || strings.TrimSpace(patchSource) == "" || !sh.hasSurfaceDaemon() {
+		return
+	}
+	cid := sh.resolveActiveCanvasIDForPatch(sess, targetID)
+	if cid == "" {
+		return
+	}
+	botID := sh.resolveBotIDForSession(sess)
+	go func() {
+		ctx, cancel := sh.surfaceRPCCtx(10 * time.Second)
+		defer cancel()
+		openTrue := true
+		rec, err := sh.wb.ade.PatchCanvas(ctx, CanvasPatchRequest{
+			ID:        cid,
+			BotID:     botID,
+			SessionID: sess.SessionID,
+			Patch:     patchSource,
+			Open:      &openTrue,
+		})
+		if err != nil {
+			sh.setChatNotice(sess, err.Error())
+			return
+		}
+		sh.postChatUI(sess, func() {
+			sess.SyncCanvas(rec, true)
+			sh.upsertCanvasSummary(sess, rec)
+		})
+		sh.refreshBotCanvasesAsync(sess, firstNonEmptyString(rec.BotID, botID))
+	}()
+}
+
+func (sh *Shell) editBoardInCanvas(board bothome.BoardRecord) {
+	if sh == nil || strings.TrimSpace(board.ID) == "" || sh.wb == nil || sh.wb.ade == nil || !sh.BotsEnabled() {
+		return
+	}
+	botID := firstNonEmptyString(board.BotID, sh.firstActiveBotID())
+	if botID == "" {
+		return
+	}
+	chatID := firstNonEmptyString(sh.lastOpenChatForBot(botID), sh.firstKnownChatForBot(botID), "default")
+	tabID := sh.OpenBotChatTab(botID, chatID, "", true)
+	if tabID == "" {
+		return
+	}
+	sess := sh.ChatSessionForTab(tabID)
+	if sess == nil || !sess.EnableOpenUI {
+		return
+	}
+	sess.SyncCanvas(bothome.CanvasRecord{
+		BotID:        botID,
+		SessionID:    sess.SessionID,
+		Title:        board.Title,
+		Subtitle:     board.Subtitle,
+		TemplateID:   board.TemplateID,
+		BoardID:      board.ID,
+		OpenUISource: board.OpenUISource,
+		Revision:     board.Revision,
+		State:        board.State,
+	}, true)
+	if !sh.hasSurfaceDaemon() {
+		return
+	}
+	go func() {
+		ctx, cancel := sh.surfaceRPCCtx(10 * time.Second)
+		defer cancel()
+		var reuseID string
+		if srcID := strings.TrimSpace(board.SourceCanvasID); srcID != "" {
+			if existing, _, err := sh.wb.ade.GetCanvas(ctx, botID, sess.SessionID, srcID); err == nil &&
+				strings.TrimSpace(existing.BoardID) == strings.TrimSpace(board.ID) {
+				if existing.OpenUISource == board.OpenUISource &&
+					strings.TrimSpace(existing.Title) == strings.TrimSpace(board.Title) &&
+					strings.TrimSpace(existing.Subtitle) == strings.TrimSpace(board.Subtitle) &&
+					reflect.DeepEqual(existing.State, board.State) {
+					sh.postChatUI(sess, func() {
+						sess.SyncCanvas(existing, true)
+						sh.upsertCanvasSummary(sess, existing)
+					})
+					sh.refreshBotCanvasesAsync(sess, botID)
+					return
+				}
+				reuseID = existing.ID
+			}
+		}
+		openTrue := true
+		rec, err := sh.wb.ade.CreateCanvas(ctx, CanvasCreateRequest{
+			ID:           reuseID,
+			BotID:        botID,
+			SessionID:    sess.SessionID,
+			Title:        board.Title,
+			Subtitle:     board.Subtitle,
+			TemplateID:   board.TemplateID,
+			BoardID:      board.ID,
+			OpenUISource: board.OpenUISource,
+			State:        board.State,
+			Open:         &openTrue,
+		})
+		if err != nil {
+			sh.setChatNotice(sess, err.Error())
+			return
+		}
+		sh.postChatUI(sess, func() {
+			sess.SyncCanvas(rec, true)
+			sh.upsertCanvasSummary(sess, rec)
+		})
+		sh.refreshBotCanvasesAsync(sess, firstNonEmptyString(rec.BotID, botID))
+	}()
 }
 
 var (

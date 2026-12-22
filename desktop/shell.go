@@ -15,11 +15,15 @@ import (
 	"sync/atomic"
 	"time"
 
+	bothome "github.com/Rycen7822/NeoWarp/core/bots/home"
 	"github.com/Rycen7822/NeoWarp/core/domain"
+	"github.com/Rycen7822/NeoWarp/core/livestream"
 	"github.com/Rycen7822/NeoWarp/core/scheduler/policy"
 	wscontract "github.com/Rycen7822/NeoWarp/core/workspace"
+	"github.com/Rycen7822/NeoWarp/desktop/boards"
 	botsui "github.com/Rycen7822/NeoWarp/desktop/bots"
 	chatui "github.com/Rycen7822/NeoWarp/desktop/chat"
+	"github.com/Rycen7822/NeoWarp/desktop/chat/openui"
 	"github.com/Rycen7822/NeoWarp/desktop/declarative"
 	"github.com/Rycen7822/NeoWarp/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/desktop/preview"
@@ -162,14 +166,50 @@ type Shell struct {
 	bridge            *DesktopBridge
 	selfControlSyncMu sync.Mutex
 
+	livestreamMu        sync.Mutex
+	livestreamReg       *livestream.Registry
+	livestreamSuspended atomic.Bool
+	liveUIPolicy        *ui.Signal[openui.LivePolicy]
+	windowPaused        *ui.Signal[bool]
+
+	rightBoardOpen           *ui.Signal[bool]
+	rightBoardWidth          *ui.Signal[float32]
+	boardsSig                *ui.Signal[[]bothome.BoardRecord]
+	boardsSyncSeq            atomic.Uint64
+	canvasSyncSeq            atomic.Uint64
+	warehouseSyncSeq         atomic.Uint64
+	livePolicySeq            atomic.Uint64
+	warehouseSig             *ui.Signal[[]bothome.WarehouseSummary]
+	warehouseDialogOpen      *ui.Signal[bool]
+	warehouseDialogBotID     *ui.Signal[string]
+	warehouseDialogSessionID *ui.Signal[string]
+	saveWarehouseOpen        *ui.Signal[bool]
+	saveWarehouseDraft       *ui.Signal[boards.SaveWarehouseDraft]
+	pendingSurfaceMu         sync.Mutex
+	pendingBoards            []bothome.BoardRecord
+	pendingBoardsSeq         uint64
+	hasPendingBoards         bool
+	pendingWarehouse         []bothome.WarehouseSummary
+	pendingWarehouseSeq      uint64
+	hasPendingWarehouse      bool
+	pendingLivePolicy        openui.LivePolicy
+	pendingLivePolicySeq     uint64
+	hasPendingLivePolicy     bool
+	pendingWindowPaused      bool
+	hasPendingWindowPaused   bool
+	pendingSurfaceFns        []func()
+
 	win          *mygo.Window
 	lifeCtx      context.Context
 	lifeCancel   context.CancelFunc
 	wakeDone     chan struct{}
 	wakeConnect  atomic.Bool
 	closed       atomic.Bool
+	closeOnce    sync.Once
+	closeErr     error
 	forceClose   atomic.Bool
 	unsubOSTheme func()
+	unsubWinLife []func()
 	reclaimMu    sync.Mutex
 	reclaimTimer *time.Timer
 }
@@ -291,31 +331,42 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 			Editable: false,
 			Theme:    tb.editorTheme,
 		},
-		inspectorURI:     "desktop/shell.go",
-		mode:             ui.NewSignal(mode),
-		inspector:        ui.NewSignal(PaneEditor),
-		splitPercent:     ui.NewSignal(defaultSplitPercent),
-		tabsRev:          ui.NewSignal[uint64](0),
-		activeTabRev:     ui.NewSignal[uint64](0),
-		chromeRev:        ui.NewSignal[uint64](0),
-		uiZoomSig:        ui.NewSignal(settings.UIZoomFactor()),
-		motionSig:        ui.NewSignal(motionSettingFromConfig(settings.EffectiveMotionMode())),
-		findState:        kit.NewFindBarState(),
-		paletteState:     kit.NewCommandPaletteState(),
-		newMenuOpen:      ui.NewSignal(false),
-		settingsState:    settingsui.NewState(settings),
-		confirmCloseOpen: ui.NewSignal(false),
-		gitDiffRev:       ui.NewSignal[uint64](0),
-		activeCWD:        ui.NewSignal(initialDir),
-		chatTabs:         ui.NewSignalFunc[[]chatTabEntry](nil, nil),
-		activeChatTab:    ui.NewSignal(""),
-		blankTabs:        ui.NewSignalFunc[[]blankTabEntry](nil, nil),
-		activeBlankTab:   ui.NewSignal(""),
-		newTabScope:      ui.NewSignal(newTabScopeStandalone),
-		botsEnabledSig:   ui.NewSignal(settings.BotsEnabled),
-		botsRev:          ui.NewSignal[uint64](0),
-		toasts:           kit.NewToastHost(kit.ToastHostConfig{DefaultTTL: kit.DefaultToastTTL}),
-		statusPills:      kit.NewStatusPillStore(),
+		inspectorURI:             "desktop/shell.go",
+		mode:                     ui.NewSignal(mode),
+		inspector:                ui.NewSignal(PaneEditor),
+		splitPercent:             ui.NewSignal(defaultSplitPercent),
+		tabsRev:                  ui.NewSignal[uint64](0),
+		activeTabRev:             ui.NewSignal[uint64](0),
+		chromeRev:                ui.NewSignal[uint64](0),
+		uiZoomSig:                ui.NewSignal(settings.UIZoomFactor()),
+		motionSig:                ui.NewSignal(motionSettingFromConfig(settings.EffectiveMotionMode())),
+		findState:                kit.NewFindBarState(),
+		paletteState:             kit.NewCommandPaletteState(),
+		newMenuOpen:              ui.NewSignal(false),
+		settingsState:            settingsui.NewState(settings),
+		confirmCloseOpen:         ui.NewSignal(false),
+		gitDiffRev:               ui.NewSignal[uint64](0),
+		activeCWD:                ui.NewSignal(initialDir),
+		chatTabs:                 ui.NewSignalFunc[[]chatTabEntry](nil, nil),
+		activeChatTab:            ui.NewSignal(""),
+		blankTabs:                ui.NewSignalFunc[[]blankTabEntry](nil, nil),
+		activeBlankTab:           ui.NewSignal(""),
+		newTabScope:              ui.NewSignal(newTabScopeStandalone),
+		botsEnabledSig:           ui.NewSignal(settings.BotsEnabled),
+		botsRev:                  ui.NewSignal[uint64](0),
+		toasts:                   kit.NewToastHost(kit.ToastHostConfig{DefaultTTL: kit.DefaultToastTTL}),
+		statusPills:              kit.NewStatusPillStore(),
+		liveUIPolicy:             ui.NewSignal(livePolicyFromSettings(settings)),
+		windowPaused:             ui.NewSignal(false),
+		rightBoardOpen:           ui.NewSignal(savedLayout.RightBoardOpen),
+		rightBoardWidth:          ui.NewSignal(boards.ClampBoardDockWidth(float32(savedLayout.RightBoardWidth))),
+		boardsSig:                ui.NewSignalFunc[[]bothome.BoardRecord](nil, nil),
+		warehouseSig:             ui.NewSignalFunc[[]bothome.WarehouseSummary](nil, nil),
+		warehouseDialogOpen:      ui.NewSignal(false),
+		warehouseDialogBotID:     ui.NewSignal(""),
+		warehouseDialogSessionID: ui.NewSignal(""),
+		saveWarehouseOpen:        ui.NewSignal(false),
+		saveWarehouseDraft:       ui.NewSignalFunc(boards.SaveWarehouseDraft{}, nil),
 	}
 	sh.toasts.SetPostUI(sh.uiCtx.Post)
 	sh.statusPills.SetPostUI(sh.uiCtx.Post)
@@ -831,34 +882,48 @@ func detectDefaultLocalShell() termcontract.ShellKind {
 
 // Close persists workspace layout and releases tabs, FFI handles, Job Objects, and budgets.
 func (sh *Shell) Close() error {
+	if sh == nil {
+		return nil
+	}
 	sh.closed.Store(true)
-	sh.stopMemoryReclaim()
-	if sh.toasts != nil {
-		sh.toasts.Close()
-	}
-	if sh.bridge != nil {
-		sh.bridge.Close()
-	}
-	if sh.lifeCancel != nil {
-		sh.lifeCancel()
-	}
-	sh.waitUIWakeListener()
-	sh.mu.Lock()
-	unsub := sh.unsubOSTheme
-	sh.unsubOSTheme = nil
-	sh.mu.Unlock()
-	if unsub != nil {
-		unsub()
-	}
-	if sh.store != nil && sh.workspace != nil {
-		sh.saveLayoutSnapshot(context.Background())
-	}
-	sh.clearAllTerminalChatCovers()
-	sh.closeWorkbench()
-	if sh.workspace != nil {
-		return sh.workspace.Close()
-	}
-	return nil
+	sh.closeOnce.Do(func() {
+		sh.stopMemoryReclaim()
+		sh.closeLivestreamRegistry()
+		sh.clearPendingSurfaceUI()
+		if sh.toasts != nil {
+			sh.toasts.Close()
+		}
+		if sh.bridge != nil {
+			sh.bridge.Close()
+		}
+		if sh.lifeCancel != nil {
+			sh.lifeCancel()
+		}
+		sh.waitUIWakeListener()
+		sh.mu.Lock()
+		unsub := sh.unsubOSTheme
+		sh.unsubOSTheme = nil
+		unsubLife := sh.unsubWinLife
+		sh.unsubWinLife = nil
+		sh.mu.Unlock()
+		if unsub != nil {
+			unsub()
+		}
+		for _, off := range unsubLife {
+			if off != nil {
+				off()
+			}
+		}
+		if sh.store != nil && sh.workspace != nil {
+			sh.saveLayoutSnapshot(context.Background())
+		}
+		sh.clearAllTerminalChatCovers()
+		sh.closeWorkbench()
+		if sh.workspace != nil {
+			sh.closeErr = sh.workspace.Close()
+		}
+	})
+	return sh.closeErr
 }
 
 func (sh *Shell) ToastHost() *kit.ToastHost { return sh.toasts }
@@ -939,6 +1004,12 @@ func (sh *Shell) saveLayoutSnapshot(ctx context.Context) {
 	if sh.wb != nil && sh.wb.leftSidebar != nil {
 		layout.SidebarOpen = sh.wb.leftSidebar.IsOpen()
 		layout.SidebarWidth = int(sh.wb.leftSidebar.CurrentWidth())
+	}
+	if sh.rightBoardOpen != nil {
+		layout.RightBoardOpen = sh.rightBoardOpen.Peek()
+	}
+	if sh.rightBoardWidth != nil {
+		layout.RightBoardWidth = int(boards.ClampBoardDockWidth(sh.rightBoardWidth.Peek()))
 	}
 	sh.mu.Lock()
 	sh.settings.Layout = layout
@@ -1626,6 +1697,18 @@ func (sh *Shell) AttachWindow(win *mygo.Window) {
 			sh.confirmCloseOpen.Set(true)
 		})
 	})
+	setWinPaused := func(paused bool) {
+		sh.postWindowPausedUI(paused)
+	}
+	if win.IsMinimized() {
+		setWinPaused(true)
+	}
+	winLifeUnsubs := []func(){
+		win.OnMinimize(func() { setWinPaused(true) }),
+		win.OnHide(func() { setWinPaused(true) }),
+		win.OnRestore(func() { setWinPaused(false) }),
+		win.OnShow(func() { setWinPaused(false) }),
+	}
 	unsub := mygo.Theme.OnUpdated(func() {
 		if !sh.Settings().SyncThemeWithOS {
 			return
@@ -1633,8 +1716,19 @@ func (sh *Shell) AttachWindow(win *mygo.Window) {
 		sh.syncThemeToOSNow()
 	})
 	sh.mu.Lock()
+	prevOS := sh.unsubOSTheme
+	prevLife := sh.unsubWinLife
 	sh.unsubOSTheme = unsub
+	sh.unsubWinLife = winLifeUnsubs
 	sh.mu.Unlock()
+	if prevOS != nil {
+		prevOS()
+	}
+	for _, off := range prevLife {
+		if off != nil {
+			off()
+		}
+	}
 	if syncOS {
 		sh.syncThemeToOSNow()
 	}
