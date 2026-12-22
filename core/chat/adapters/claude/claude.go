@@ -322,6 +322,11 @@ type inboundCancel struct {
 	cancel context.CancelFunc
 }
 
+type claudeBlockKey struct {
+	parentToolUseID string
+	index           int
+}
+
 type claudeStreamBlock struct {
 	blockType string
 	id        string
@@ -346,9 +351,10 @@ type Session struct {
 	inbound          map[string]*inboundCancel
 	turnActive       bool
 	turnID           string
+	currentMsgID     string
 	streamedText     bool
 	streamedThinking bool
-	streamBlocks     map[int]*claudeStreamBlock
+	streamBlocks     map[claudeBlockKey]*claudeStreamBlock
 	emittedTools     map[string]bool
 	toolNames        map[string]string
 }
@@ -402,7 +408,7 @@ func OpenWithStream(
 		mode:          mode,
 		pending:       jsonlrpc.NewPendingTable[controlReply](),
 		inbound:       make(map[string]*inboundCancel),
-		streamBlocks:  make(map[int]*claudeStreamBlock),
+		streamBlocks:  make(map[claudeBlockKey]*claudeStreamBlock),
 		emittedTools:  make(map[string]bool),
 		toolNames:     make(map[string]string),
 	}
@@ -622,6 +628,7 @@ func (s *Session) ensureTurnStarted(turnID string) string {
 	}
 	s.turnActive = true
 	s.turnID = turnID
+	s.currentMsgID = ""
 	s.streamedText = false
 	s.streamedThinking = false
 	clear(s.streamBlocks)
@@ -645,19 +652,20 @@ func (s *Session) currentTurnID() string {
 
 func (s *Session) handleRawLine(line []byte) bool {
 	var env struct {
-		Type       string          `json:"type"`
-		SessionID  string          `json:"session_id"`
-		RequestID  string          `json:"request_id"`
-		Request    json.RawMessage `json:"request"`
-		Response   json.RawMessage `json:"response"`
-		Event      json.RawMessage `json:"event"`
-		Message    json.RawMessage `json:"message"`
-		Subtype    string          `json:"subtype"`
-		IsError    bool            `json:"is_error"`
-		Result     string          `json:"result"`
-		Errors     []string        `json:"errors"`
-		Usage      json.RawMessage `json:"usage"`
-		ModelUsage map[string]struct {
+		Type            string          `json:"type"`
+		SessionID       string          `json:"session_id"`
+		ParentToolUseID string          `json:"parent_tool_use_id"`
+		RequestID       string          `json:"request_id"`
+		Request         json.RawMessage `json:"request"`
+		Response        json.RawMessage `json:"response"`
+		Event           json.RawMessage `json:"event"`
+		Message         json.RawMessage `json:"message"`
+		Subtype         string          `json:"subtype"`
+		IsError         bool            `json:"is_error"`
+		Result          string          `json:"result"`
+		Errors          []string        `json:"errors"`
+		Usage           json.RawMessage `json:"usage"`
+		ModelUsage      map[string]struct {
 			ContextWindow int64 `json:"contextWindow"`
 		} `json:"modelUsage"`
 	}
@@ -710,12 +718,24 @@ func (s *Session) handleRawLine(line []byte) bool {
 		}
 		s.mu.Unlock()
 	case "stream_event":
-		s.handleStreamEvent(env.Event)
+		if strings.TrimSpace(env.ParentToolUseID) != "" {
+			return true
+		}
+		s.handleStreamEvent(env.Event, "")
 	case "assistant":
+		if strings.TrimSpace(env.ParentToolUseID) != "" {
+			return true
+		}
 		s.handleAssistantMessage(env.Message)
 	case "user":
+		if strings.TrimSpace(env.ParentToolUseID) != "" {
+			return true
+		}
 		s.handleUserMessage(env.Message)
 	case "result":
+		if strings.TrimSpace(env.ParentToolUseID) != "" {
+			return true
+		}
 		var ctxWin int64
 		for _, mu := range env.ModelUsage {
 			if mu.ContextWindow > ctxWin {
@@ -726,6 +746,7 @@ func (s *Session) handleRawLine(line []byte) bool {
 		turnID := s.turnID
 		s.turnActive = false
 		s.turnID = ""
+		s.currentMsgID = ""
 		s.streamedText = false
 		s.streamedThinking = false
 		clear(s.streamBlocks)
@@ -771,8 +792,8 @@ func (s *Session) handleRawLine(line []byte) bool {
 	return true
 }
 
-func (s *Session) handleStreamEvent(raw json.RawMessage) {
-	if s.cfg.OnEvent == nil {
+func (s *Session) handleStreamEvent(raw json.RawMessage, parentToolUseID string) {
+	if s.cfg.OnEvent == nil || strings.TrimSpace(parentToolUseID) != "" {
 		return
 	}
 	var ev struct {
@@ -800,9 +821,15 @@ func (s *Session) handleStreamEvent(raw json.RawMessage) {
 		return
 	}
 
+	blockKey := claudeBlockKey{parentToolUseID: parentToolUseID, index: ev.Index}
 	switch ev.Type {
 	case "message_start":
 		tid := s.ensureTurnStarted(ev.Message.ID)
+		s.mu.Lock()
+		s.currentMsgID = strings.TrimSpace(ev.Message.ID)
+		s.streamedText = false
+		s.streamedThinking = false
+		s.mu.Unlock()
 		if usage := parseClaudeUsage(ev.Message.Usage, 0); usage != nil {
 			s.emit(adapters.SessionEvent{
 				Kind:      adapters.EventUsage,
@@ -816,7 +843,7 @@ func (s *Session) handleStreamEvent(raw json.RawMessage) {
 		if ev.ContentBlock.Type == "tool_use" && ev.ContentBlock.ID != "" {
 			s.mu.Lock()
 			if s.streamBlocks == nil {
-				s.streamBlocks = make(map[int]*claudeStreamBlock)
+				s.streamBlocks = make(map[claudeBlockKey]*claudeStreamBlock)
 			}
 			if s.emittedTools == nil {
 				s.emittedTools = make(map[string]bool)
@@ -824,7 +851,7 @@ func (s *Session) handleStreamEvent(raw json.RawMessage) {
 			if s.toolNames == nil {
 				s.toolNames = make(map[string]string)
 			}
-			s.streamBlocks[ev.Index] = &claudeStreamBlock{
+			s.streamBlocks[blockKey] = &claudeStreamBlock{
 				blockType: "tool_use",
 				id:        ev.ContentBlock.ID,
 				name:      ev.ContentBlock.Name,
@@ -851,11 +878,13 @@ func (s *Session) handleStreamEvent(raw json.RawMessage) {
 			if ev.Delta.Text != "" {
 				s.mu.Lock()
 				s.streamedText = true
+				msgID := s.currentMsgID
 				s.mu.Unlock()
 				s.emit(adapters.SessionEvent{
 					Kind:      adapters.EventTextDelta,
 					SessionID: s.SessionID(),
 					TurnID:    tid,
+					ItemID:    msgID,
 					Delta:     ev.Delta.Text,
 				})
 			}
@@ -863,18 +892,20 @@ func (s *Session) handleStreamEvent(raw json.RawMessage) {
 			if ev.Delta.Thinking != "" {
 				s.mu.Lock()
 				s.streamedThinking = true
+				msgID := s.currentMsgID
 				s.mu.Unlock()
 				s.emit(adapters.SessionEvent{
 					Kind:      adapters.EventThinkingDelta,
 					SessionID: s.SessionID(),
 					TurnID:    tid,
+					ItemID:    msgID,
 					Delta:     ev.Delta.Thinking,
 				})
 			}
 		case "input_json_delta":
 			if ev.Delta.PartialJSON != "" {
 				s.mu.Lock()
-				if blk := s.streamBlocks[ev.Index]; blk != nil {
+				if blk := s.streamBlocks[blockKey]; blk != nil {
 					blk.inputJSON.WriteString(ev.Delta.PartialJSON)
 				}
 				s.mu.Unlock()
@@ -882,8 +913,8 @@ func (s *Session) handleStreamEvent(raw json.RawMessage) {
 		}
 	case "content_block_stop":
 		s.mu.Lock()
-		blk := s.streamBlocks[ev.Index]
-		delete(s.streamBlocks, ev.Index)
+		blk := s.streamBlocks[blockKey]
+		delete(s.streamBlocks, blockKey)
 		tid := s.turnID
 		s.mu.Unlock()
 		if blk != nil && blk.blockType == "tool_use" && blk.inputJSON.Len() > 0 {
@@ -926,6 +957,17 @@ func (s *Session) handleAssistantMessage(raw json.RawMessage) {
 		return
 	}
 	tid := s.ensureTurnStarted(msg.ID)
+	msgID := strings.TrimSpace(msg.ID)
+	s.mu.Lock()
+	if msgID != "" && s.currentMsgID != "" && s.currentMsgID != msgID {
+		s.streamedText = false
+		s.streamedThinking = false
+	}
+	if msgID != "" {
+		s.currentMsgID = msgID
+	}
+	effectiveMsgID := s.currentMsgID
+	s.mu.Unlock()
 	for _, rawBlk := range msg.Content {
 		var blk struct {
 			Type     string          `json:"type"`
@@ -983,6 +1025,7 @@ func (s *Session) handleAssistantMessage(raw json.RawMessage) {
 					Kind:      adapters.EventTextDelta,
 					SessionID: s.SessionID(),
 					TurnID:    tid,
+					ItemID:    effectiveMsgID,
 					Delta:     blk.Text,
 				})
 			}
@@ -995,6 +1038,7 @@ func (s *Session) handleAssistantMessage(raw json.RawMessage) {
 					Kind:      adapters.EventThinkingDelta,
 					SessionID: s.SessionID(),
 					TurnID:    tid,
+					ItemID:    effectiveMsgID,
 					Delta:     blk.Thinking,
 				})
 			}

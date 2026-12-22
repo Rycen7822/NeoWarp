@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters"
@@ -64,21 +65,24 @@ type Service struct {
 	attachments *attachments.Store
 	prompts     *PromptRegistry
 
-	streamMu        sync.Mutex
-	streams         map[string]*sessionStream
-	liveMu          sync.Mutex
-	liveOpenMu      sync.Mutex
-	liveSessions    map[string]*liveSessionEntry
-	liveTurns       map[string]*liveTurnState
-	liveSessionLife map[string]liveSessionLife
-	sessionPlans    map[string][]adapters.PlanStep
-	closedSessions  map[string]struct{}
-	optSchemaMu     sync.Mutex
-	optSchemaReady  bool
-	liveCtx         context.Context
-	liveCancel      context.CancelFunc
-	liveWG          sync.WaitGroup
-	sendMu          sync.Mutex
+	streamMu         sync.Mutex
+	streams          map[string]*sessionStream
+	liveMu           sync.Mutex
+	liveOpenMu       sync.Mutex
+	liveSessions     map[string]*liveSessionEntry
+	liveTurns        map[string]*liveTurnState
+	liveSessionLife  map[string]liveSessionLife
+	dispatchGen      map[string]uint64
+	activeDispatches map[string]map[uint64]uint64
+	nextDispatchID   atomic.Uint64
+	sessionPlans     map[string][]adapters.PlanStep
+	closedSessions   map[string]struct{}
+	optSchemaMu      sync.Mutex
+	optSchemaReady   bool
+	liveCtx          context.Context
+	liveCancel       context.CancelFunc
+	liveWG           sync.WaitGroup
+	sendMu           sync.Mutex
 }
 
 // NewService constructs a chat Service over opts.DB and launches an initial
@@ -119,23 +123,25 @@ func NewService(opts ServiceOptions) (*Service, error) {
 	}
 	liveCtx, liveCancel := context.WithCancel(context.Background())
 	svc := &Service{
-		opts:            opts,
-		db:              opts.DB,
-		journal:         js,
-		delivery:        dm,
-		catalog:         cat,
-		checkpoints:     cpSvc,
-		rewinder:        rw,
-		attachments:     attStore,
-		prompts:         NewPromptRegistry(opts.DB),
-		streams:         make(map[string]*sessionStream),
-		liveSessions:    make(map[string]*liveSessionEntry),
-		liveTurns:       make(map[string]*liveTurnState),
-		liveSessionLife: make(map[string]liveSessionLife),
-		sessionPlans:    make(map[string][]adapters.PlanStep),
-		closedSessions:  make(map[string]struct{}),
-		liveCtx:         liveCtx,
-		liveCancel:      liveCancel,
+		opts:             opts,
+		db:               opts.DB,
+		journal:          js,
+		delivery:         dm,
+		catalog:          cat,
+		checkpoints:      cpSvc,
+		rewinder:         rw,
+		attachments:      attStore,
+		prompts:          NewPromptRegistry(opts.DB),
+		streams:          make(map[string]*sessionStream),
+		liveSessions:     make(map[string]*liveSessionEntry),
+		liveTurns:        make(map[string]*liveTurnState),
+		liveSessionLife:  make(map[string]liveSessionLife),
+		dispatchGen:      make(map[string]uint64),
+		activeDispatches: make(map[string]map[uint64]uint64),
+		sessionPlans:     make(map[string][]adapters.PlanStep),
+		closedSessions:   make(map[string]struct{}),
+		liveCtx:          liveCtx,
+		liveCancel:       liveCancel,
 	}
 	js.SetBeforeUpsertHook(svc.FlushStream)
 	recCtx, recCancel := context.WithTimeout(svc.liveCtx, 5*time.Second)

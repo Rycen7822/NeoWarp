@@ -1039,7 +1039,10 @@ func TestChatLiveSessionRecoverySteerCloseHandoffAndPerms(t *testing.T) {
 			return false
 		}
 		for _, it := range p.Items {
-			if it.Role == "assistant" && strings.Contains(it.PayloadJSON, "antigravity:hi-acp") {
+			if it.Role == "assistant" &&
+				strings.Contains(it.PayloadJSON, "antigravity:") &&
+				strings.Contains(it.PayloadJSON, "codex:hello") &&
+				strings.Contains(it.PayloadJSON, "hi-acp") {
 				return true
 			}
 		}
@@ -2255,5 +2258,91 @@ func TestChatSessionUpdateQueueSteerDrainAndRestartRecovery(t *testing.T) {
 		`SELECT lifecycle_state FROM chat_items WHERE session_id = 's-opt' AND item_id = 'think-crashed'`,
 	).Scan(&thinkLC); err != nil || thinkLC != "interrupted" {
 		t.Fatalf("orphaned running reasoning item = (%q, %v), want interrupted", thinkLC, err)
+	}
+}
+
+func TestChatResubscribeResetsEncoderAndSessionClearRPC(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	d, err := newDaemonWithOptions(
+		ctx,
+		Config{Stdio: true, DataDir: t.TempDir(), IdleTimeout: 0},
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+		cancel,
+		daemonOptions{},
+	)
+	if err != nil {
+		t.Fatalf("newDaemonWithOptions: %v", err)
+	}
+	defer d.Close()
+
+	type chatNotif struct {
+		SessionID string                `json:"session_id"`
+		Event     chatjournal.WireEvent `json:"event"`
+	}
+	evCh := make(chan chatNotif, 16)
+	cli := attachTestIPCClient(t, ctx, d, func(method string, params json.RawMessage) {
+		if method != rpcv1.MethodChatEvent {
+			return
+		}
+		var n chatNotif
+		if json.Unmarshal(params, &n) == nil {
+			evCh <- n
+		}
+	})
+
+	ws := t.TempDir()
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionCreate, map[string]any{
+		"id": "s-resub", "workspace_dir": ws, "provider_kind": "codex",
+	}, nil); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if err := cli.Call(ctx, rpcv1.MethodChatSubscribe, map[string]any{"session_id": "s-resub"}, nil); err != nil {
+		t.Fatalf("subscribe 1: %v", err)
+	}
+	if err := d.PublishChatDelta(ctx, "s-resub", "", "a-1", chatjournal.ItemKindMessage, "assistant", "t-1", "Hello"); err != nil {
+		t.Fatalf("delta 1: %v", err)
+	}
+	d.FlushChatStream("s-resub")
+	select {
+	case <-evCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("missing frame 1")
+	}
+
+	if err := cli.Call(ctx, rpcv1.MethodChatSubscribe, map[string]any{"session_id": "s-resub"}, nil); err != nil {
+		t.Fatalf("resubscribe: %v", err)
+	}
+	if err := d.PublishChatDelta(ctx, "s-resub", "", "a-1", chatjournal.ItemKindMessage, "assistant", "t-1", " world"); err != nil {
+		t.Fatalf("delta 2: %v", err)
+	}
+	d.FlushChatStream("s-resub")
+	dec := chatjournal.NewTextAppendDecoder(chatjournal.TextAppendCaps{TextAppend: true, ToolOutputAppend: true})
+	select {
+	case n := <-evCh:
+		if len(n.Event.Items) != 1 || n.Event.Items[0].TextAppend != nil || n.Event.Items[0].Text != "Hello world" {
+			t.Fatalf("resubscribe must reset encoder and send full baseline, got %+v", n.Event)
+		}
+		if _, err := dec.Decode(n.Event); err != nil {
+			t.Fatalf("fresh decoder failed after resubscribe: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("missing frame 2 after resubscribe")
+	}
+
+	var clearRes chat.ClearSessionResult
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionClear, map[string]any{"session_id": "s-resub"}, &clearRes); err != nil {
+		t.Fatalf("chat.session.clear: %v", err)
+	}
+	if !clearRes.OK || clearRes.ContextBoundary <= 0 || clearRes.DividerItemID == "" {
+		t.Fatalf("unexpected clear RPC result: %+v", clearRes)
+	}
+	select {
+	case n := <-evCh:
+		if n.Event.TurnRunning || len(n.Event.Items) != 1 || n.Event.Items[0].ItemID != clearRes.DividerItemID {
+			t.Fatalf("unexpected clear wire event: %+v", n.Event)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("missing clear wire event")
 	}
 }

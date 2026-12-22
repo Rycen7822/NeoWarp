@@ -281,9 +281,10 @@ type Session struct {
 	pending    *jsonlrpc.PendingTable[piResponse]
 	loss       adapters.LossGuard
 
-	mu         sync.Mutex
-	sessionID  string
-	turnActive bool
+	mu          sync.Mutex
+	sessionID   string
+	turnActive  bool
+	toolPartial map[string]string
 }
 
 func (a *Adapter) Open(ctx context.Context, cfg adapters.SessionConfig) (adapters.LiveSession, error) {
@@ -382,12 +383,13 @@ func OpenWithStream(
 	}
 	sessCtx, sessCancel := context.WithCancel(context.Background())
 	s := &Session{
-		proc:       proc,
-		cfg:        cfg,
-		tempPrompt: tempPrompt,
-		ctx:        sessCtx,
-		cancel:     sessCancel,
-		pending:    jsonlrpc.NewPendingTable[piResponse](),
+		proc:        proc,
+		cfg:         cfg,
+		tempPrompt:  tempPrompt,
+		ctx:         sessCtx,
+		cancel:      sessCancel,
+		pending:     jsonlrpc.NewPendingTable[piResponse](),
+		toolPartial: make(map[string]string),
 	}
 	s.peer = jsonlrpc.NewPeerPaused(r, w, jsonlrpc.StreamCloser(r, w), jsonlrpc.Config{
 		OnRawLine:      s.handleRawLine,
@@ -604,6 +606,7 @@ func (s *Session) handleRawLine(line []byte) bool {
 		Data                  json.RawMessage `json:"data"`
 		Error                 string          `json:"error"`
 		ErrorMessage          string          `json:"errorMessage"`
+		WillRetry             bool            `json:"willRetry"`
 		ToolCallID            string          `json:"toolCallId"`
 		ToolName              string          `json:"toolName"`
 		IsError               bool            `json:"isError"`
@@ -667,6 +670,7 @@ func (s *Session) handleRawLine(line []byte) bool {
 			StopReason   string          `json:"stopReason"`
 			ErrorMessage string          `json:"errorMessage"`
 			Error        string          `json:"error"`
+			WillRetry    bool            `json:"willRetry"`
 			Usage        json.RawMessage `json:"usage"`
 		}
 		if len(head.Message) > 0 && json.Unmarshal(head.Message, &msg) == nil {
@@ -681,7 +685,15 @@ func (s *Session) handleRawLine(line []byte) bool {
 			if errText == "" {
 				errText = strings.TrimSpace(msg.Error)
 			}
-			if strings.EqualFold(msg.StopReason, "error") || errText != "" {
+			if head.WillRetry || msg.WillRetry {
+				if errText != "" {
+					s.cfg.OnEvent(adapters.SessionEvent{
+						Kind:      adapters.EventNotice,
+						SessionID: s.SessionID(),
+						Detail:    errText,
+					})
+				}
+			} else if strings.EqualFold(msg.StopReason, "error") || errText != "" {
 				if errText == "" {
 					errText = "pi message failed"
 				}
@@ -703,6 +715,11 @@ func (s *Session) handleRawLine(line []byte) bool {
 		}
 	case "tool_execution_start":
 		s.emitTurnStartedOnce()
+		if head.ToolCallID != "" {
+			s.mu.Lock()
+			delete(s.toolPartial, head.ToolCallID)
+			s.mu.Unlock()
+		}
 		s.cfg.OnEvent(adapters.SessionEvent{
 			Kind:      adapters.EventToolStart,
 			SessionID: s.SessionID(),
@@ -711,15 +728,21 @@ func (s *Session) handleRawLine(line []byte) bool {
 			RawInput:  head.Args,
 		})
 	case "tool_execution_update":
+		delta := s.diffToolPartial(head.ToolCallID, extractPiPartialText(head.PartialResult))
 		s.cfg.OnEvent(adapters.SessionEvent{
 			Kind:      adapters.EventToolUpdate,
 			SessionID: s.SessionID(),
 			ItemID:    head.ToolCallID,
 			ToolName:  head.ToolName,
-			Delta:     extractPiPartialText(head.PartialResult),
+			Delta:     delta,
 			RawOutput: head.PartialResult,
 		})
 	case "tool_execution_end":
+		if head.ToolCallID != "" {
+			s.mu.Lock()
+			delete(s.toolPartial, head.ToolCallID)
+			s.mu.Unlock()
+		}
 		s.cfg.OnEvent(adapters.SessionEvent{
 			Kind:      adapters.EventToolEnd,
 			SessionID: s.SessionID(),
@@ -741,6 +764,18 @@ func (s *Session) handleRawLine(line []byte) bool {
 		if detail == "" {
 			detail = "pi error"
 		}
+		if head.WillRetry {
+			s.cfg.OnEvent(adapters.SessionEvent{
+				Kind:      adapters.EventNotice,
+				SessionID: s.SessionID(),
+				Detail:    detail,
+			})
+			return true
+		}
+		s.mu.Lock()
+		s.turnActive = false
+		clear(s.toolPartial)
+		s.mu.Unlock()
 		s.cfg.OnEvent(adapters.SessionEvent{
 			Kind:      adapters.EventError,
 			SessionID: s.SessionID(),
@@ -748,8 +783,12 @@ func (s *Session) handleRawLine(line []byte) bool {
 			Detail:    detail,
 		})
 	case "agent_end":
+		if head.WillRetry {
+			return true
+		}
 		s.mu.Lock()
 		s.turnActive = false
+		clear(s.toolPartial)
 		s.mu.Unlock()
 		if usage := parsePiUsage(head.Usage); usage != nil {
 			s.cfg.OnEvent(adapters.SessionEvent{
@@ -835,6 +874,34 @@ func extractPiPartialText(raw json.RawMessage) string {
 	return ""
 }
 
+func (s *Session) diffToolPartial(toolCallID, fullText string) string {
+	if fullText == "" {
+		return ""
+	}
+	if toolCallID == "" {
+		return fullText
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.toolPartial == nil {
+		s.toolPartial = make(map[string]string)
+	}
+	prev := s.toolPartial[toolCallID]
+	if prev == "" {
+		s.toolPartial[toolCallID] = fullText
+		return fullText
+	}
+	if strings.HasPrefix(fullText, prev) {
+		s.toolPartial[toolCallID] = fullText
+		return fullText[len(prev):]
+	}
+	if fullText != prev {
+		s.toolPartial[toolCallID] = fullText
+		return fullText
+	}
+	return ""
+}
+
 func (s *Session) handleOversizeLine(prefix string, _ int) {
 	if s.cfg.OnEvent == nil {
 		return
@@ -847,9 +914,15 @@ func (s *Session) handleOversizeLine(prefix string, _ int) {
 	case "agent_end":
 		s.mu.Lock()
 		s.turnActive = false
+		clear(s.toolPartial)
 		s.mu.Unlock()
 		s.cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnCompleted, SessionID: s.SessionID()})
 	case "tool_execution_end":
+		if salvaged.ToolCallID != "" {
+			s.mu.Lock()
+			delete(s.toolPartial, salvaged.ToolCallID)
+			s.mu.Unlock()
+		}
 		s.cfg.OnEvent(adapters.SessionEvent{
 			Kind:      adapters.EventToolEnd,
 			SessionID: s.SessionID(),

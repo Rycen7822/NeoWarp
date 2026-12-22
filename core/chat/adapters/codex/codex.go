@@ -952,6 +952,12 @@ func (s *Session) handleNotification(method string, params json.RawMessage) {
 			StopReason: status,
 		})
 	case "turn/error", "error":
+		willRetry, _ := payload["willRetry"].(bool)
+		if !willRetry {
+			if errObj, ok := payload["error"].(map[string]any); ok {
+				willRetry, _ = errObj["willRetry"].(bool)
+			}
+		}
 		errMsg := extractCodexErrorMessage(payload["error"])
 		if errMsg == "" {
 			errMsg = strings.TrimSpace(str("message"))
@@ -964,8 +970,22 @@ func (s *Session) handleNotification(method string, params json.RawMessage) {
 		if errMsg == "" {
 			errMsg = "codex error"
 		}
+		if willRetry {
+			s.mu.Lock()
+			turnID := s.turnID
+			s.mu.Unlock()
+			emit(adapters.SessionEvent{
+				Kind:      adapters.EventNotice,
+				SessionID: s.SessionID(),
+				TurnID:    turnID,
+				Detail:    errMsg,
+			})
+			return
+		}
 		s.mu.Lock()
 		turnID := s.turnID
+		s.turnID = ""
+		clear(s.streamedItems)
 		s.mu.Unlock()
 		emit(adapters.SessionEvent{
 			Kind:      adapters.EventError,

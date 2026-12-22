@@ -13,6 +13,7 @@ import (
 
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters"
 	"github.com/Rycen7822/NeoWarp/core/chat/catalog"
+	"github.com/Rycen7822/NeoWarp/core/chat/delivery"
 	chatjournal "github.com/Rycen7822/NeoWarp/core/chat/journal"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
@@ -594,5 +595,367 @@ func TestLiveStaleProviderSessionAutoRecoveryAndContextCarryOver(t *testing.T) {
 	}
 	if snap.Session.ProviderSessionID != "fresh-conv-2" {
 		t.Fatalf("persisted provider_session_id = %q, want fresh-conv-2", snap.Session.ProviderSessionID)
+	}
+}
+
+func TestLiveToolCoalescerMetadataContentBlocksAndBlankSegmentSuppression(t *testing.T) {
+	ctx := context.Background()
+	db := openChatTestDB(t)
+
+	var wireMu sync.Mutex
+	var toolFrames []chatjournal.WireItem
+	var blankAssistantWire bool
+	dec := chatjournal.NewTextAppendDecoder(chatjournal.TextAppendCaps{TextAppend: true, ToolOutputAppend: true})
+	done := make(chan struct{}, 1)
+
+	svc, err := NewService(ServiceOptions{
+		DB:                 db,
+		AttachmentsDir:     filepath.Join(t.TempDir(), "att"),
+		EnableLiveAdapters: true,
+		EmitWireEvent: func(_ string, ev chatjournal.WireEvent) {
+			decoded, derr := dec.Decode(ev)
+			if derr != nil {
+				t.Errorf("decode wire: %v", derr)
+				return
+			}
+			wireMu.Lock()
+			for _, it := range decoded.Items {
+				if it.Kind == chatjournal.ItemKindToolCall {
+					toolFrames = append(toolFrames, it)
+				}
+				if it.Kind == chatjournal.ItemKindMessage && it.Role == "assistant" && strings.TrimSpace(it.Text) == "" {
+					blankAssistantWire = true
+				}
+			}
+			wireMu.Unlock()
+			if !decoded.TurnRunning {
+				select {
+				case done <- struct{}{}:
+				default:
+				}
+			}
+		},
+		AdapterFactory: func(string) (adapters.Adapter, error) {
+			return &lifecycleScriptAdapter{
+				sendFn: func(_ context.Context, cfg adapters.SessionConfig, _ adapters.PromptRequest) error {
+					cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnStarted, TurnID: "t-meta"})
+					cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTextDelta, Delta: "   \n\t  "})
+					cfg.OnEvent(adapters.SessionEvent{
+						Kind:     adapters.EventToolStart,
+						ItemID:   "cmd-1",
+						ToolName: "shell",
+						RawInput: json.RawMessage(`{"command":"go test ./..."}`),
+						FilePath: "core/chat/stream.go",
+					})
+					cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventToolUpdate, ItemID: "cmd-1", Delta: "PASS ok\n"})
+					time.Sleep(110 * time.Millisecond)
+					cfg.OnEvent(adapters.SessionEvent{
+						Kind:      adapters.EventToolEnd,
+						ItemID:    "cmd-1",
+						RawOutput: json.RawMessage(`{"content":[{"type":"text","text":"final block"}]}`),
+					})
+					cfg.OnEvent(adapters.SessionEvent{
+						Kind:     adapters.EventToolStart,
+						ItemID:   "read-1",
+						ToolName: "read",
+						RawInput: json.RawMessage(`{"path":"README.md"}`),
+						FilePath: "README.md",
+					})
+					cfg.OnEvent(adapters.SessionEvent{
+						Kind:      adapters.EventToolEnd,
+						ItemID:    "read-1",
+						RawOutput: json.RawMessage(`{"content":[{"type":"text","text":"readme text"}]}`),
+					})
+					cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnCompleted, TurnID: "t-meta"})
+					return nil
+				},
+			}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	t.Cleanup(svc.Close)
+
+	if _, err := svc.CreateSession(ctx, CreateSessionRequest{ID: "s-meta", WorkspaceDir: t.TempDir(), ProviderKind: "codex"}); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if _, err := svc.Send(ctx, SendRequest{SessionID: "s-meta", Text: "run"}); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	<-done
+
+	wireMu.Lock()
+	defer wireMu.Unlock()
+	if blankAssistantWire {
+		t.Fatal("whitespace-only assistant segment must not emit live WireItem")
+	}
+	var sawCoalescedMeta bool
+	for _, f := range toolFrames {
+		if f.ItemID == "cmd-1" && f.LifecycleState == "running" && f.OutputHead != "" {
+			if len(f.RawInput) == 0 || f.FilePath != "core/chat/stream.go" || f.PayloadJSON == "" {
+				t.Fatalf("coalesced running tool frame stripped metadata: %+v", f)
+			}
+			sawCoalescedMeta = true
+		}
+	}
+	if !sawCoalescedMeta {
+		t.Fatalf("expected coalesced running frame for cmd-1, got %+v", toolFrames)
+	}
+	page, err := svc.HistoryPage(ctx, HistoryPageRequest{SessionID: "s-meta"})
+	if err != nil {
+		t.Fatalf("HistoryPage: %v", err)
+	}
+	var readOut string
+	for _, it := range page.Items {
+		if it.ItemID == "read-1" {
+			var p struct {
+				Output string `json:"output"`
+			}
+			_ = json.Unmarshal([]byte(it.PayloadJSON), &p)
+			readOut = p.Output
+		}
+	}
+	if readOut != "readme text" {
+		t.Fatalf("extractRawOutputText content[] block = %q, want %q", readOut, "readme text")
+	}
+}
+
+func TestLiveHarnessSwitchContextPackAndModelReset(t *testing.T) {
+	ctx := context.Background()
+	db := openChatTestDB(t)
+
+	var mu sync.Mutex
+	reqsByProvider := map[string][]adapters.PromptRequest{}
+	doneCh := make(chan string, 4)
+
+	svc, err := NewService(ServiceOptions{
+		DB:                 db,
+		AttachmentsDir:     filepath.Join(t.TempDir(), "att"),
+		EnableLiveAdapters: true,
+		AdapterFactory: func(kind string) (adapters.Adapter, error) {
+			return &lifecycleScriptAdapter{
+				sendFn: func(_ context.Context, cfg adapters.SessionConfig, req adapters.PromptRequest) error {
+					mu.Lock()
+					reqsByProvider[kind] = append(reqsByProvider[kind], req)
+					mu.Unlock()
+					cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnStarted, TurnID: "t-" + kind})
+					cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTextDelta, Delta: "reply-" + kind})
+					cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnCompleted})
+					doneCh <- kind
+					return nil
+				},
+			}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	t.Cleanup(svc.Close)
+
+	if _, err := svc.CreateSession(ctx, CreateSessionRequest{ID: "s-sw", WorkspaceDir: t.TempDir(), ProviderKind: "codex"}); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	oldModel := "gpt-5.4"
+	if _, err := svc.UpdateSessionOptions(ctx, UpdateSessionOptionsRequest{SessionID: "s-sw", Model: &oldModel}); err != nil {
+		t.Fatalf("UpdateSessionOptions: %v", err)
+	}
+	if _, err := svc.Send(ctx, SendRequest{SessionID: "s-sw", MessageID: "m1", Text: "Remember SECRET-42"}); err != nil {
+		t.Fatalf("Send 1: %v", err)
+	}
+	<-doneCh
+
+	if _, err := svc.HandoffSession(ctx, HandoffRequest{SessionID: "s-sw", TargetAgent: "claude", TargetModel: ""}); err != nil {
+		t.Fatalf("HandoffSession: %v", err)
+	}
+	if _, err := svc.Send(ctx, SendRequest{SessionID: "s-sw", MessageID: "m2", Text: "Recall secret"}); err != nil {
+		t.Fatalf("Send 2: %v", err)
+	}
+	<-doneCh
+
+	mu.Lock()
+	claudeReqs := slices.Clone(reqsByProvider["claude"])
+	mu.Unlock()
+	if len(claudeReqs) != 1 {
+		t.Fatalf("expected 1 claude prompt, got %d", len(claudeReqs))
+	}
+	if !strings.Contains(claudeReqs[0].Text, "SECRET-42") {
+		t.Fatalf("claude prompt missing harness-switch context pack: %q", claudeReqs[0].Text)
+	}
+	if claudeReqs[0].Model != "" {
+		t.Fatalf("stale codex model leaked to claude: %q", claudeReqs[0].Model)
+	}
+}
+
+type coldOpenAdapter struct {
+	openFn func(ctx context.Context, cfg adapters.SessionConfig) (adapters.LiveSession, error)
+}
+
+func (a *coldOpenAdapter) Descriptor() rpcv1.AgentDescriptor {
+	return rpcv1.AgentDescriptor{AdapterID: "cold", Provider: "codex"}
+}
+func (a *coldOpenAdapter) ProbeModels(context.Context, catalog.Scope) (catalog.ProbeResult, error) {
+	return catalog.ProbeResult{}, nil
+}
+func (a *coldOpenAdapter) Open(ctx context.Context, cfg adapters.SessionConfig) (adapters.LiveSession, error) {
+	return a.openFn(ctx, cfg)
+}
+
+func TestLiveStopDuringColdOpenTurnIDRebindCancelledAndClear(t *testing.T) {
+	ctx := context.Background()
+	db := openChatTestDB(t)
+
+	openEntered := make(chan struct{})
+	openUnblock := make(chan struct{})
+	sendCalled := make(chan struct{}, 1)
+	var wireMu sync.Mutex
+	var stopFalseEmitted bool
+
+	svc, err := NewService(ServiceOptions{
+		DB:                 db,
+		AttachmentsDir:     filepath.Join(t.TempDir(), "att"),
+		EnableLiveAdapters: true,
+		EmitWireEvent: func(_ string, ev chatjournal.WireEvent) {
+			if !ev.TurnRunning {
+				wireMu.Lock()
+				stopFalseEmitted = true
+				wireMu.Unlock()
+			}
+		},
+		AdapterFactory: func(string) (adapters.Adapter, error) {
+			return &coldOpenAdapter{
+				openFn: func(openCtx context.Context, cfg adapters.SessionConfig) (adapters.LiveSession, error) {
+					close(openEntered)
+					select {
+					case <-openUnblock:
+					case <-openCtx.Done():
+						return nil, openCtx.Err()
+					}
+					return &lifecycleScriptSession{
+						cfg: cfg,
+						sendFn: func(context.Context, adapters.SessionConfig, adapters.PromptRequest) error {
+							sendCalled <- struct{}{}
+							return nil
+						},
+					}, nil
+				},
+			}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	t.Cleanup(svc.Close)
+
+	if _, err := svc.CreateSession(ctx, CreateSessionRequest{ID: "s-cold", WorkspaceDir: t.TempDir(), ProviderKind: "codex"}); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if _, err := svc.Send(ctx, SendRequest{SessionID: "s-cold", MessageID: "m-cold", Text: "slow"}); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	<-openEntered
+	if err := svc.StopSession(ctx, "s-cold"); err != nil {
+		t.Fatalf("StopSession: %v", err)
+	}
+	close(openUnblock)
+	select {
+	case <-sendCalled:
+		t.Fatal("live.Send executed after StopSession during cold Open")
+	case <-time.After(150 * time.Millisecond):
+	}
+	wireMu.Lock()
+	emitted := stopFalseEmitted
+	wireMu.Unlock()
+	if !emitted {
+		t.Fatal("StopSession during cold Open must emit TurnRunning=false")
+	}
+
+	var rebindDone = make(chan struct{}, 2)
+	svc2, err := NewService(ServiceOptions{
+		DB:                 openChatTestDB(t),
+		AttachmentsDir:     filepath.Join(t.TempDir(), "att2"),
+		EnableLiveAdapters: true,
+		EmitWireEvent: func(_ string, ev chatjournal.WireEvent) {
+			if !ev.TurnRunning {
+				select {
+				case rebindDone <- struct{}{}:
+				default:
+				}
+			}
+		},
+		AdapterFactory: func(string) (adapters.Adapter, error) {
+			return &lifecycleScriptAdapter{
+				sendFn: func(_ context.Context, cfg adapters.SessionConfig, req adapters.PromptRequest) error {
+					if req.Text == "rebind" {
+						cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTextDelta, Delta: "EARLY_"})
+						cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnStarted, TurnID: "prov-turn-77"})
+						cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTextDelta, Delta: "MAIN"})
+						cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnCompleted, TurnID: "prov-turn-77", StopReason: "interrupted"})
+						return nil
+					}
+					cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnStarted, TurnID: "t-2"})
+					cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnCompleted, TurnID: "t-2"})
+					return nil
+				},
+			}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewService 2: %v", err)
+	}
+	t.Cleanup(svc2.Close)
+
+	if _, err := svc2.CreateSession(ctx, CreateSessionRequest{ID: "s-rebind", WorkspaceDir: t.TempDir(), ProviderKind: "codex"}); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if _, err := svc2.Send(ctx, SendRequest{SessionID: "s-rebind", MessageID: "u-1", Text: "rebind"}); err != nil {
+		t.Fatalf("Send rebind: %v", err)
+	}
+	<-rebindDone
+
+	page, err := svc2.HistoryPage(ctx, HistoryPageRequest{SessionID: "s-rebind"})
+	if err != nil {
+		t.Fatalf("HistoryPage: %v", err)
+	}
+	var userTID, asstTID, turnLC string
+	var gotEarly bool
+	for _, it := range page.Items {
+		if it.ItemID == "u-1" {
+			userTID = it.TurnItemID
+		}
+		if it.Role == "assistant" {
+			asstTID = it.TurnItemID
+			gotEarly = strings.Contains(it.PayloadJSON, "EARLY_MAIN")
+		}
+		if it.Kind == chatjournal.ItemKindTurn {
+			turnLC = it.LifecycleState
+		}
+	}
+	if userTID != "prov-turn-77" || asstTID != "prov-turn-77" || !gotEarly {
+		t.Fatalf("turn rebind mismatch: userTID=%q asstTID=%q gotEarly=%v", userTID, asstTID, gotEarly)
+	}
+	if turnLC != "cancelled" {
+		t.Fatalf("interrupted stopReason lifecycle = %q, want cancelled", turnLC)
+	}
+
+	if _, err := svc2.Send(ctx, SendRequest{
+		SessionID: "s-rebind", MessageID: "q-1", Text: "queued", Mode: delivery.ModeQueue, ForceQueue: true,
+	}); err != nil {
+		t.Fatalf("Send queued: %v", err)
+	}
+	clr, err := svc2.ClearSession(ctx, "s-rebind")
+	if err != nil {
+		t.Fatalf("ClearSession: %v", err)
+	}
+	if !clr.OK || !clr.QueuePaused || clr.ContextBoundary <= 0 || clr.DividerItemID == "" {
+		t.Fatalf("unexpected ClearSession result: %+v", clr)
+	}
+	snap, err := svc2.GetSession(ctx, "s-rebind")
+	if err != nil {
+		t.Fatalf("GetSession after clear: %v", err)
+	}
+	if snap.State.ContextBoundary != clr.ContextBoundary || snap.Session.ProviderSessionID != "" ||
+		snap.QueuePause == nil || !snap.QueuePause.HasReason(delivery.PauseCleared) {
+		t.Fatalf("unexpected session state after ClearSession: %+v", snap)
 	}
 }

@@ -696,3 +696,36 @@ func TestResolveTranscriptPathStaleWSLHookFallsBackToSameDistroStore(t *testing.
 		t.Fatalf("host lookup with WSL hook must not cross boundary: got=(%q, %v)", hostGot, hostErr)
 	}
 }
+
+func TestWatcherAntigravityUsesFullTranscriptDecoder(t *testing.T) {
+	dir := t.TempDir()
+	shortPath := filepath.Join(dir, "transcript.jsonl")
+	fullPath := filepath.Join(dir, "transcript_full.jsonl")
+	shortLine := `{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","content":"TRUNC","truncated_fields":["content"]}` + "\n"
+	fullLine := `{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","content":"FULL_BODY"}` + "\n"
+	if err := os.WriteFile(shortPath, []byte(shortLine), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(fullPath, []byte(fullLine), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var got []sessions.ChatMessage
+	w, err := NewWatcher(WatchConfig{
+		Agent:    "antigravity",
+		FilePath: shortPath,
+		Callbacks: WatchCallbacks{
+			OnInitialSnapshot: func(msgs []sessions.ChatMessage, _ bool, _ int64) {
+				got = append(got, msgs...)
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.DrainNow(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || len(got[0].Blocks) != 1 || got[0].Blocks[0].Text != "FULL_BODY" {
+		t.Fatalf("expected enriched full transcript text, got %+v", got)
+	}
+}

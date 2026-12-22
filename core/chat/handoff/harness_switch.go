@@ -247,6 +247,20 @@ type HarnessContextPack struct {
 	Truncated bool
 }
 
+// NeedsHarnessSwitchContext reports whether raw provider_handoff_json still
+// requires carrying over conversation context to the target harness.
+func NeedsHarnessSwitchContext(providerHandoffJSON string) bool {
+	trimmed := strings.TrimSpace(providerHandoffJSON)
+	if trimmed == "" {
+		return false
+	}
+	var rec ProviderHandoffRecord
+	if err := json.Unmarshal([]byte(trimmed), &rec); err != nil {
+		return false
+	}
+	return rec.ContextRequired && !rec.CommittedOnTarget
+}
+
 // BuildHarnessSwitchContextPack packs up to MaxHarnessSwitchRows (256) / 128 KiB
 // after chat_state.context_boundary (/clear), omitting excludeItemID and switch dividers.
 func BuildHarnessSwitchContextPack(

@@ -204,11 +204,79 @@ func (s *Service) startLiveDispatch(in liveDispatchInput) {
 	if !s.liveAdaptersEnabled() {
 		return
 	}
+	sessID := in.Session.ID
+	dispatchID := s.nextDispatchID.Add(1)
+	s.liveMu.Lock()
+	if s.isSessionClosedLocked(sessID) {
+		s.liveMu.Unlock()
+		return
+	}
+	gen := s.dispatchGen[sessID]
+	if s.activeDispatches[sessID] == nil {
+		s.activeDispatches[sessID] = make(map[uint64]uint64)
+	}
+	s.activeDispatches[sessID][dispatchID] = gen
+	s.liveMu.Unlock()
+
 	s.liveWG.Add(1)
 	go func() {
 		defer s.liveWG.Done()
-		s.runLiveDispatch(in)
+		defer s.unregisterDispatch(sessID, dispatchID)
+		s.runLiveDispatch(in, gen)
 	}()
+}
+
+func (s *Service) unregisterDispatch(sessionID string, dispatchID uint64) {
+	s.liveMu.Lock()
+	if handles := s.activeDispatches[sessionID]; handles != nil {
+		delete(handles, dispatchID)
+		if len(handles) == 0 {
+			delete(s.activeDispatches, sessionID)
+		}
+	}
+	s.liveMu.Unlock()
+}
+
+func (s *Service) isDispatchStale(sessionID string, gen uint64) bool {
+	s.liveMu.Lock()
+	stale := s.dispatchGen[sessionID] != gen || s.isSessionClosedLocked(sessionID)
+	s.liveMu.Unlock()
+	return stale
+}
+
+func (s *Service) hasActiveDispatch(sessionID string) bool {
+	s.liveMu.Lock()
+	gen := s.dispatchGen[sessionID]
+	active := false
+	for _, hGen := range s.activeDispatches[sessionID] {
+		if hGen == gen {
+			active = true
+			break
+		}
+	}
+	s.liveMu.Unlock()
+	return active
+}
+
+func (s *Service) cancelLiveDispatches(sessionID string, cancelColdOpen bool) bool {
+	s.liveMu.Lock()
+	s.dispatchGen[sessionID]++
+	hadActive := len(s.activeDispatches[sessionID]) > 0
+	delete(s.activeDispatches, sessionID)
+	hadLive := s.liveSessions[sessionID] != nil && s.liveSessions[sessionID].session != nil
+	var coldCancel context.CancelFunc
+	if cancelColdOpen && !hadLive {
+		if life, ok := s.liveSessionLife[sessionID]; ok {
+			delete(s.liveSessionLife, sessionID)
+			coldCancel = life.cancel
+		}
+	}
+	s.liveMu.Unlock()
+
+	if coldCancel != nil {
+		coldCancel()
+	}
+	return hadActive
 }
 
 func (s *Service) isSessionClosedLocked(sessionID string) bool {
@@ -341,16 +409,19 @@ func (s *Service) syncLiveSessionModel(
 	}
 }
 
-func (s *Service) runLiveDispatch(in liveDispatchInput) {
+func (s *Service) runLiveDispatch(in liveDispatchInput, gen uint64) {
 	sessID := in.Session.ID
+	if s.isDispatchStale(sessID, gen) {
+		return
+	}
 	ctx, ok := s.getOrCreateSessionLiveCtx(sessID)
 	if !ok {
 		return
 	}
 
-	live, entry, sessionReplaced, err := s.openOrGetLiveSession(ctx, in)
+	live, entry, sessionReplaced, err := s.openOrGetLiveSession(ctx, in, gen)
 	if err != nil {
-		if ctx.Err() != nil || s.isSessionClosed(sessID) {
+		if ctx.Err() != nil || s.isDispatchStale(sessID, gen) {
 			return
 		}
 		s.setSubmissionDispatchState(ctx, sessID, in.Epoch, in.MessageID, "rejected")
@@ -360,13 +431,16 @@ func (s *Service) runLiveDispatch(in liveDispatchInput) {
 		}
 		return
 	}
-	if ctx.Err() != nil || s.isSessionClosed(sessID) {
+	if ctx.Err() != nil || s.isDispatchStale(sessID, gen) {
 		return
 	}
 
 	wantPerm := mapDeliveryPermToAdapter(in.Session.ProviderKind, in.PermissionMode)
 	s.syncLiveSessionPermission(ctx, entry, wantPerm)
 	s.syncLiveSessionModel(ctx, entry, in.Model, in.Effort)
+	if ctx.Err() != nil || s.isDispatchStale(sessID, gen) {
+		return
+	}
 
 	var turn *liveTurnState
 	if in.Steer {
@@ -375,16 +449,23 @@ func (s *Service) runLiveDispatch(in liveDispatchInput) {
 		turn = s.resetLiveTurn(sessID, in.Epoch, "turn-"+in.MessageID, in.MessageID, entry)
 	}
 
+	needsHandoffContext := handoff.NeedsHarnessSwitchContext(in.Session.ProviderHandoffJSON)
+	contextInjected := false
 	promptText := in.Text
-	if !in.Steer && sessionReplaced {
-		if pack, perr := handoff.BuildHarnessSwitchContextPack(ctx, s.db, sessID, in.MessageID); perr == nil &&
-			strings.TrimSpace(pack.Text) != "" {
-			if strings.TrimSpace(promptText) != "" {
-				promptText = pack.Text + "\n\n" + promptText
-			} else {
-				promptText = pack.Text
+	if !in.Steer && (sessionReplaced || needsHandoffContext) {
+		if pack, perr := handoff.BuildHarnessSwitchContextPack(ctx, s.db, sessID, in.MessageID); perr == nil {
+			contextInjected = true
+			if strings.TrimSpace(pack.Text) != "" {
+				if strings.TrimSpace(promptText) != "" {
+					promptText = pack.Text + "\n\n" + promptText
+				} else {
+					promptText = pack.Text
+				}
 			}
 		}
+	}
+	if ctx.Err() != nil || s.isDispatchStale(sessID, gen) {
+		return
 	}
 	promptReq := adapters.PromptRequest{
 		Text:     promptText,
@@ -396,32 +477,37 @@ func (s *Service) runLiveDispatch(in liveDispatchInput) {
 		Steer:    in.Steer,
 	}
 	err = live.Send(ctx, promptReq)
-	if errors.Is(err, adapters.ErrTransportClosed) && !in.Steer && ctx.Err() == nil && !s.isSessionClosed(sessID) {
+	if errors.Is(err, adapters.ErrTransportClosed) && !in.Steer && ctx.Err() == nil && !s.isDispatchStale(sessID, gen) {
 		s.evictLiveSessionEntry(sessID, entry, false)
-		retryLive, retryEntry, retryReplaced, rerr := s.openOrGetLiveSession(ctx, in)
+		retryLive, retryEntry, retryReplaced, rerr := s.openOrGetLiveSession(ctx, in, gen)
 		if rerr != nil {
 			err = rerr
 		} else {
 			live = retryLive
 			entry = retryEntry
-			if retryReplaced && !sessionReplaced {
-				if pack, perr := handoff.BuildHarnessSwitchContextPack(ctx, s.db, sessID, in.MessageID); perr == nil &&
-					strings.TrimSpace(pack.Text) != "" {
-					if strings.TrimSpace(promptReq.Text) != "" {
-						promptReq.Text = pack.Text + "\n\n" + promptReq.Text
-					} else {
-						promptReq.Text = pack.Text
+			if (retryReplaced || needsHandoffContext) && !contextInjected {
+				if pack, perr := handoff.BuildHarnessSwitchContextPack(ctx, s.db, sessID, in.MessageID); perr == nil {
+					contextInjected = true
+					if strings.TrimSpace(pack.Text) != "" {
+						if strings.TrimSpace(promptReq.Text) != "" {
+							promptReq.Text = pack.Text + "\n\n" + promptReq.Text
+						} else {
+							promptReq.Text = pack.Text
+						}
 					}
 				}
 			}
 			s.syncLiveSessionPermission(ctx, entry, wantPerm)
 			s.syncLiveSessionModel(ctx, entry, in.Model, in.Effort)
+			if ctx.Err() != nil || s.isDispatchStale(sessID, gen) {
+				return
+			}
 			turn = s.resetLiveTurn(sessID, in.Epoch, "turn-"+in.MessageID, in.MessageID, entry)
 			err = live.Send(ctx, promptReq)
 		}
 	}
 	if err != nil {
-		if ctx.Err() != nil || s.isSessionClosed(sessID) {
+		if ctx.Err() != nil || s.isDispatchStale(sessID, gen) {
 			return
 		}
 		s.setSubmissionDispatchState(ctx, sessID, in.Epoch, in.MessageID, "rejected")
@@ -430,7 +516,7 @@ func (s *Service) runLiveDispatch(in liveDispatchInput) {
 		}
 		return
 	}
-	if ctx.Err() != nil || s.isSessionClosed(sessID) {
+	if ctx.Err() != nil || s.isDispatchStale(sessID, gen) {
 		return
 	}
 
@@ -442,7 +528,7 @@ func (s *Service) runLiveDispatch(in liveDispatchInput) {
 	turn.mu.Unlock()
 
 	s.setSubmissionDispatchState(ctx, sessID, in.Epoch, in.MessageID, "accepted")
-	if strings.TrimSpace(in.Session.ProviderHandoffJSON) != "" {
+	if strings.TrimSpace(in.Session.ProviderHandoffJSON) != "" && (!needsHandoffContext || (!in.Steer && contextInjected)) {
 		var newProviderSessionID string
 		if live != nil {
 			newProviderSessionID = strings.TrimSpace(live.SessionID())
@@ -452,6 +538,19 @@ func (s *Service) runLiveDispatch(in liveDispatchInput) {
 	if !in.Steer && !alreadyFinished && entry.lost.Load() && !s.isSessionClosed(sessID) {
 		s.recordLiveTurnFailure(ctx, sessID, turn, "agent process exited unexpectedly")
 	}
+}
+
+func (s *Service) rejectPendingSubmissions(ctx context.Context, sessionID, epoch, reason string) {
+	if s.db == nil || strings.TrimSpace(sessionID) == "" {
+		return
+	}
+	_, _ = s.db.ExecContext(
+		ctx,
+		`UPDATE chat_submissions
+		 SET dispatch_state = 'rejected', not_answered_reason = ?, updated_at = ?
+		 WHERE session_id = ? AND (? = '' OR epoch = ?) AND current = 1 AND dispatch_state = 'pending'`,
+		reason, chatjournal.FormatTime(time.Now().UTC()), sessionID, epoch, epoch,
+	)
 }
 
 func (s *Service) setSubmissionDispatchState(ctx context.Context, sessionID, epoch, messageID, state string) {
@@ -508,10 +607,11 @@ func (s *Service) getLiveTurn(sessionID, fallbackEpoch string) *liveTurnState {
 func (s *Service) openOrGetLiveSession(
 	ctx context.Context,
 	in liveDispatchInput,
+	gen uint64,
 ) (adapters.LiveSession, *liveSessionEntry, bool, error) {
 	sessID := in.Session.ID
 	wantProvider := CanonicalProvider(in.Session.ProviderKind)
-	if ctx.Err() != nil || s.isSessionClosed(sessID) {
+	if ctx.Err() != nil || s.isDispatchStale(sessID, gen) {
 		return nil, nil, false, context.Canceled
 	}
 
@@ -525,7 +625,7 @@ func (s *Service) openOrGetLiveSession(
 	s.liveOpenMu.Lock()
 	defer s.liveOpenMu.Unlock()
 
-	if ctx.Err() != nil || s.isSessionClosed(sessID) {
+	if ctx.Err() != nil || s.isDispatchStale(sessID, gen) {
 		return nil, nil, false, context.Canceled
 	}
 
@@ -622,7 +722,7 @@ func (s *Service) openOrGetLiveSession(
 	live, err := adp.Open(ctx, openCfg)
 	sessionReplaced := false
 	if err != nil && savedPID != "" && errors.Is(err, adapters.ErrSessionRestoreFailed) &&
-		ctx.Err() == nil && !s.isSessionClosed(sessID) {
+		ctx.Err() == nil && !s.isDispatchStale(sessID, gen) {
 		openCfg.SessionID = ""
 		live, err = adp.Open(ctx, openCfg)
 		if err == nil {
@@ -637,7 +737,7 @@ func (s *Service) openOrGetLiveSession(
 	}
 
 	s.liveMu.Lock()
-	if ctx.Err() != nil || s.isSessionClosedLocked(sessID) {
+	if ctx.Err() != nil || s.dispatchGen[sessID] != gen || s.isSessionClosedLocked(sessID) {
 		s.liveMu.Unlock()
 		_ = live.Close(context.Background())
 		if len(mcpServers) > 0 && s.opts.OnSessionClosed != nil {
@@ -784,7 +884,8 @@ func (s *Service) handleLiveAdapterEvent(
 		s.handleLiveNoticeEvent(ctx, sessionID, turn, ev.Detail)
 
 	case adapters.EventTurnCompleted:
-		if strings.EqualFold(strings.TrimSpace(ev.StopReason), "cancelled") {
+		reason := strings.ToLower(strings.TrimSpace(ev.StopReason))
+		if reason == "cancelled" || reason == "canceled" || reason == "interrupted" {
 			s.finalizeLiveTurn(ctx, sessionID, turn, "cancelled", "")
 		} else {
 			s.completeLiveTurn(ctx, sessionID, turn)
@@ -820,21 +921,27 @@ func (s *Service) handleLiveTurnStarted(ctx context.Context, sessionID string, t
 	turn.toolEmitMu.Lock()
 	turn.mu.Lock()
 	newTID := strings.TrimSpace(rawTurnID)
-	turnChanged := newTID != "" && turn.turnID != "" && newTID != turn.turnID
+	oldTID := turn.turnID
+	wasFinished := turn.finished
+	wasStartedEmitted := turn.turnStartedEmitted
+	turnChanged := newTID != "" && oldTID != "" && newTID != oldTID
 	var staleIDs []string
-	if turn.finished || turnChanged {
+	var activeItemIDs []string
+	if wasFinished {
 		for _, ent := range turn.order {
 			staleIDs = append(staleIDs, ent.itemID)
 		}
-		if turn.finished {
-			turn.userMessageID = ""
-		}
+		turn.userMessageID = ""
 		turn.finished = false
 		turn.order = nil
 		turn.activeText = nil
 		clear(turn.tools)
 		turn.startedAt = now
 		turn.turnStartedEmitted = false
+	} else if turnChanged {
+		for _, ent := range turn.order {
+			activeItemIDs = append(activeItemIDs, ent.itemID)
+		}
 	}
 	if newTID != "" {
 		turn.turnID = newTID
@@ -858,6 +965,13 @@ func (s *Service) handleLiveTurnStarted(ctx context.Context, sessionID string, t
 		s.FlushStream(sessionID)
 		s.forgetStreamItems(sessionID, staleIDs...)
 	}
+	var removedTurnIDs []string
+	if !wasFinished && turnChanged {
+		s.updateStreamTurnID(sessionID, tid, activeItemIDs...)
+		if s.rebindTurnItemID(ctx, sessionID, epoch, oldTID, tid, userMsgID, wasStartedEmitted) {
+			removedTurnIDs = []string{oldTID}
+		}
+	}
 	if userMsgID != "" {
 		s.setSubmissionDispatchState(ctx, sessionID, epoch, userMsgID, "accepted")
 	}
@@ -874,16 +988,60 @@ func (s *Service) handleLiveTurnStarted(ctx context.Context, sessionID string, t
 	if shouldEmit {
 		turnPayload := encodeTurnPayload(tid, userMsgID, startedAt, time.Time{}, "running", 0, 0, 0, 0, nil)
 		s.PersistItemPayload(ctx, sessionID, epoch, tid, tid, chatjournal.ItemKindTurn, "", "running", turnPayload)
-		s.emitWireBatch(sessionID, epoch, []chatjournal.WireItem{{
-			ItemID:         tid,
-			Kind:           chatjournal.ItemKindTurn,
-			TurnItemID:     tid,
-			LifecycleState: "running",
-			PayloadJSON:    turnPayload,
-			CreatedAt:      chatjournal.FormatTime(startedAt),
-		}}, true)
+		s.emitWireEvent(sessionID, chatjournal.WireEvent{
+			Type:           chatjournal.WireEventBatch,
+			Epoch:          epoch,
+			RemovedItemIDs: removedTurnIDs,
+			Items: []chatjournal.WireItem{{
+				ItemID:         tid,
+				Kind:           chatjournal.ItemKindTurn,
+				TurnItemID:     tid,
+				LifecycleState: "running",
+				PayloadJSON:    turnPayload,
+				CreatedAt:      chatjournal.FormatTime(startedAt),
+			}},
+			TurnRunning: true,
+		})
 	}
 	turn.toolEmitMu.Unlock()
+}
+
+func (s *Service) rebindTurnItemID(
+	ctx context.Context,
+	sessionID, epoch, oldTID, newTID, userMsgID string,
+	deletePlaceholderTurn bool,
+) bool {
+	if ctx.Err() != nil || s.isSessionClosed(sessionID) || newTID == "" || oldTID == newTID {
+		return false
+	}
+	s.sendMu.Lock()
+	defer s.sendMu.Unlock()
+	if ctx.Err() != nil || s.isSessionClosed(sessionID) {
+		return false
+	}
+	nowRaw := chatjournal.FormatTime(time.Now().UTC())
+	_, _ = s.db.ExecContext(
+		ctx,
+		`UPDATE chat_items
+		 SET turn_item_id = ?, updated_at = ?
+		 WHERE session_id = ? AND epoch = ? AND kind != ?
+		   AND (turn_item_id = ? OR (? <> '' AND item_id = ?))`,
+		newTID, nowRaw, sessionID, epoch, string(chatjournal.ItemKindTurn), oldTID, userMsgID, userMsgID,
+	)
+	if deletePlaceholderTurn && oldTID != "" {
+		res, err := s.db.ExecContext(
+			ctx,
+			`DELETE FROM chat_items
+			 WHERE session_id = ? AND epoch = ? AND item_id = ? AND kind = ?`,
+			sessionID, epoch, oldTID, string(chatjournal.ItemKindTurn),
+		)
+		if err == nil {
+			if n, _ := res.RowsAffected(); n > 0 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (s *Service) sealActiveTextSegmentUnderToolEmitMu(
@@ -922,16 +1080,16 @@ func (s *Service) flushAndSealTextSegment(
 	lifecycle string,
 	turnRunning bool,
 ) {
-	s.FlushStream(sessionID)
-	s.forgetStreamItems(sessionID, itemID)
-	if text == "" {
+	if strings.TrimSpace(text) == "" {
+		s.forgetStreamItems(sessionID, itemID)
+		s.FlushStream(sessionID)
 		return
 	}
+	s.FlushStream(sessionID)
+	s.forgetStreamItems(sessionID, itemID)
 	durMs := durationMillis(startedAt, completedAt)
 	payloadJSON := encodeSegmentPayload(text, startedAt, completedAt, durMs)
-	if strings.TrimSpace(text) != "" {
-		s.PersistItemPayload(ctx, sessionID, epoch, itemID, turnID, chatjournal.ItemKindMessage, role, lifecycle, payloadJSON)
-	}
+	s.PersistItemPayload(ctx, sessionID, epoch, itemID, turnID, chatjournal.ItemKindMessage, role, lifecycle, payloadJSON)
 	s.emitWireBatch(sessionID, epoch, []chatjournal.WireItem{{
 		ItemID:         itemID,
 		Kind:           chatjournal.ItemKindMessage,
@@ -1282,24 +1440,6 @@ func (s *Service) handleLiveToolEvent(ctx context.Context, sessionID string, tur
 	epoch := turn.epoch
 	turn.mu.Unlock()
 
-	if toolName != "" {
-		s.setStreamToolName(sessionID, epoch, itemID, toolName)
-	}
-	if ev.Kind != adapters.EventToolEnd {
-		s.protectStreamItem(sessionID, epoch, itemID)
-	}
-	if ev.Delta != "" && (ev.Kind == adapters.EventToolUpdate || ev.Kind == adapters.EventToolStart) {
-		_ = s.PublishDelta(ctx, sessionID, epoch, itemID, chatjournal.ItemKindToolCall, "tool", tid, ev.Delta)
-		if ev.Kind == adapters.EventToolUpdate && !hasStructuredUpdate && !ev.IsError {
-			return
-		}
-	}
-	if ev.Kind == adapters.EventToolEnd || hasStructuredUpdate || ev.Delta != "" || ev.IsError {
-		s.FlushStream(sessionID)
-	}
-	if ev.Kind == adapters.EventToolEnd {
-		s.forgetStreamItems(sessionID, itemID)
-	}
 	durMs := durationMillis(startedAt, completedAt)
 	payloadJSON := encodeToolPayload(toolPayloadInput{
 		toolName:   toolName,
@@ -1319,11 +1459,46 @@ func (s *Service) handleLiveToolEvent(ctx context.Context, sessionID string, tur
 	if ev.Kind == adapters.EventToolEnd && wireOutput == "" {
 		wireOutput = extractRawOutputText(rawOutput)
 	}
+	if ev.Kind != adapters.EventToolEnd {
+		s.setStreamToolMeta(sessionID, epoch, itemID, streamItemMeta{
+			kind:        chatjournal.ItemKindToolCall,
+			role:        "tool",
+			turnItemID:  tid,
+			toolName:    toolName,
+			rawInput:    rawInput,
+			rawOutput:   rawOutput,
+			filePath:    filePath,
+			diffPatch:   diffPatch,
+			added:       added,
+			removed:     removed,
+			exitCode:    exitCode,
+			isError:     isErr,
+			lifecycle:   lifecycle,
+			payloadJSON: payloadJSON,
+			createdAt:   chatjournal.FormatTime(startedAt),
+			metaDirty:   hasStructuredUpdate || ev.IsError,
+		})
+		s.protectStreamItem(sessionID, epoch, itemID)
+	}
+	if ev.Delta != "" && (ev.Kind == adapters.EventToolUpdate || ev.Kind == adapters.EventToolStart) {
+		pubErr := s.PublishDelta(ctx, sessionID, epoch, itemID, chatjournal.ItemKindToolCall, "tool", tid, ev.Delta)
+		if ev.Kind == adapters.EventToolUpdate && !hasStructuredUpdate && !ev.IsError {
+			return
+		}
+		if pubErr == nil {
+			s.FlushStream(sessionID)
+			return
+		}
+	}
 	if ev.Kind == adapters.EventToolEnd {
+		s.forgetStreamItems(sessionID, itemID)
+		s.FlushStream(sessionID)
 		s.PersistItemPayload(ctx, sessionID, epoch, itemID, tid, chatjournal.ItemKindToolCall, "tool", lifecycle, payloadJSON)
 		turn.mu.Lock()
 		ts.persisted = true
 		turn.mu.Unlock()
+	} else if hasStructuredUpdate || ev.Delta != "" || ev.IsError {
+		s.FlushStream(sessionID)
 	}
 	s.emitWireBatch(sessionID, epoch, []chatjournal.WireItem{{
 		ItemID:         itemID,
@@ -1362,12 +1537,12 @@ func (s *Service) recordLiveTurnFailure(ctx context.Context, sessionID string, t
 	s.finalizeLiveTurn(ctx, sessionID, turn, "failed", reason)
 }
 
-func (s *Service) finalizeStoppedLiveTurn(ctx context.Context, sessionID string) {
+func (s *Service) finalizeStoppedLiveTurn(ctx context.Context, sessionID string) bool {
 	turn := s.currentLiveTurn(sessionID)
 	if turn == nil {
-		return
+		return false
 	}
-	s.finalizeLiveTurn(ctx, sessionID, turn, "cancelled", "")
+	return s.finalizeLiveTurn(ctx, sessionID, turn, "cancelled", "")
 }
 
 func (s *Service) finalizeLiveTurn(
@@ -1513,6 +1688,15 @@ func (s *Service) finalizeLiveTurn(
 	}
 	turn.mu.Unlock()
 
+	var blankIDs []string
+	for _, snap := range snaps {
+		if (snap.kind == liveItemReasoning || snap.kind == liveItemAssistant) && strings.TrimSpace(snap.text) == "" {
+			blankIDs = append(blankIDs, snap.itemID)
+		}
+	}
+	if len(blankIDs) > 0 {
+		s.forgetStreamItems(sessionID, blankIDs...)
+	}
 	s.FlushStream(sessionID)
 	s.forgetStreamItems(sessionID, forgetIDs...)
 	turn.toolEmitMu.Unlock()
@@ -1521,11 +1705,11 @@ func (s *Service) finalizeLiveTurn(
 	for _, snap := range snaps {
 		durMs := durationMillis(snap.startedAt, snap.completedAt)
 		if snap.kind == liveItemReasoning || snap.kind == liveItemAssistant {
-			if snap.text == "" {
+			if strings.TrimSpace(snap.text) == "" {
 				continue
 			}
 			payloadJSON := encodeSegmentPayload(snap.text, snap.startedAt, snap.completedAt, durMs)
-			if !snap.persisted && strings.TrimSpace(snap.text) != "" {
+			if !snap.persisted {
 				s.PersistItemPayload(ctx, sessionID, epoch, snap.itemID, tid, chatjournal.ItemKindMessage, snap.role, snap.lifecycle, payloadJSON)
 			}
 			if snap.wasOpen {
@@ -1774,6 +1958,11 @@ func extractRawOutputText(raw json.RawMessage) string {
 				return v
 			}
 		}
+		if arr, ok := m["content"].([]any); ok {
+			if text := extractTextBlockSlice(arr); text != "" {
+				return text
+			}
+		}
 		stdout, _ := m["stdout"].(string)
 		stderr, _ := m["stderr"].(string)
 		if strings.TrimSpace(stdout) != "" && strings.TrimSpace(stderr) != "" {
@@ -1807,6 +1996,24 @@ func extractRawOutputText(raw json.RawMessage) string {
 		return strings.Join(parts, "\n")
 	}
 	return ""
+}
+
+func extractTextBlockSlice(arr []any) string {
+	var parts []string
+	for _, elem := range arr {
+		blk, ok := elem.(map[string]any)
+		if !ok {
+			continue
+		}
+		if v, ok := blk["text"].(string); ok && strings.TrimSpace(v) != "" {
+			parts = append(parts, v)
+		} else if inner, ok := blk["content"].(map[string]any); ok {
+			if v, ok := inner["text"].(string); ok && strings.TrimSpace(v) != "" {
+				parts = append(parts, v)
+			}
+		}
+	}
+	return strings.Join(parts, "\n")
 }
 
 func encodeToolPayload(in toolPayloadInput) string {
@@ -1929,6 +2136,8 @@ func (s *Service) detachLiveSession(sessionID string, markClosed bool) adapters.
 		s.closedSessions[sessionID] = struct{}{}
 		delete(s.sessionPlans, sessionID)
 	}
+	s.dispatchGen[sessionID]++
+	delete(s.activeDispatches, sessionID)
 	if life, ok := s.liveSessionLife[sessionID]; ok {
 		delete(s.liveSessionLife, sessionID)
 		if life.cancel != nil {

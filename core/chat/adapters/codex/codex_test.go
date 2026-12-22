@@ -683,3 +683,55 @@ func TestCodexTurnErrorNestedToolFieldsAndCompletedTextFallback(t *testing.T) {
 		t.Fatalf("turn.error must emit EventError: %+v", events[6])
 	}
 }
+
+func TestCodexWillRetryAndFatalErrorTurnIDReset(t *testing.T) {
+	var events []adapters.SessionEvent
+	sess := &Session{
+		id:            "thr-retry",
+		streamedItems: make(map[string]bool),
+		cfg: adapters.SessionConfig{
+			OnEvent: func(ev adapters.SessionEvent) {
+				events = append(events, ev)
+			},
+		},
+	}
+	send := func(method string, params map[string]any) {
+		raw, err := json.Marshal(params)
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+		sess.handleNotification(method, raw)
+	}
+
+	send("turn/started", map[string]any{"turnId": "turn-1"})
+	send("error", map[string]any{
+		"turnId":    "turn-1",
+		"willRetry": true,
+		"error":     map[string]any{"message": "Reconnecting 1/5"},
+	})
+	send("item/agentMessage/delta", map[string]any{"itemId": "m-1", "delta": "ok"})
+	send("error", map[string]any{
+		"turnId":    "turn-1",
+		"willRetry": false,
+		"error":     map[string]any{"message": "fatal"},
+	})
+
+	if len(events) != 4 {
+		t.Fatalf("expected 4 events, got %d: %+v", len(events), events)
+	}
+	if events[1].Kind != adapters.EventNotice || events[1].Detail != "Reconnecting 1/5" {
+		t.Fatalf("willRetry error must emit EventNotice, got %+v", events[1])
+	}
+	if events[2].Kind != adapters.EventTextDelta || events[2].Delta != "ok" {
+		t.Fatalf("expected post-retry delta, got %+v", events[2])
+	}
+	if events[3].Kind != adapters.EventError || events[3].Detail != "fatal" {
+		t.Fatalf("expected fatal EventError, got %+v", events[3])
+	}
+	sess.mu.Lock()
+	tid := sess.turnID
+	sess.mu.Unlock()
+	if tid != "" {
+		t.Fatalf("fatal error must reset turnID, got %q", tid)
+	}
+}

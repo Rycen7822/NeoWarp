@@ -48,6 +48,7 @@ const (
 	MethodChatSessionRewind        = "chat.session.rewind"
 	MethodChatSessionFork          = "chat.session.fork"
 	MethodChatSessionHandoff       = "chat.session.handoff"
+	MethodChatSessionClear         = "chat.session.clear"
 	MethodChatHistoryPage          = "chat.history.page"
 	MethodChatQueueList            = "chat.queue.list"
 	MethodChatQueueEdit            = "chat.queue.edit"

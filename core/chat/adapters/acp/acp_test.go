@@ -1215,3 +1215,88 @@ func TestACPSessionResumeRestoreFailureClassification(t *testing.T) {
 		})
 	}
 }
+
+func TestACPMidTurnSteerWaitsForLastInFlightPrompt(t *testing.T) {
+	ctx := context.Background()
+	spec, ok := LookupSpec("antigravity")
+	if !ok {
+		t.Fatal("missing antigravity spec")
+	}
+
+	c2sR, c2sW := io.Pipe()
+	s2cR, s2cW := io.Pipe()
+	defer func() { _ = c2sR.Close(); _ = c2sW.Close(); _ = s2cR.Close(); _ = s2cW.Close() }()
+
+	prompt1Entered := make(chan struct{})
+	prompt1Release := make(chan struct{})
+	prompt2Entered := make(chan struct{})
+	prompt2Release := make(chan struct{})
+	var promptCalls atomic.Int32
+	srv := jsonlrpc.NewPeer(c2sR, s2cW, jsonlrpc.StreamCloser(c2sR, s2cW), jsonlrpc.Config{
+		OnRequest: func(_ context.Context, _ json.RawMessage, method string, _ json.RawMessage) (any, *jsonlrpc.RPCError) {
+			switch method {
+			case "initialize":
+				return map[string]any{
+					"protocolVersion": 1,
+					"agentInfo":       map[string]any{"name": AntigravityServerName, "version": "1.6.0"},
+				}, nil
+			case "session/new":
+				return map[string]any{"sessionId": "agy-steer-1"}, nil
+			case "session/prompt":
+				if promptCalls.Add(1) == 1 {
+					close(prompt1Entered)
+					<-prompt1Release
+					return map[string]any{"stopReason": "end_turn"}, nil
+				}
+				close(prompt2Entered)
+				<-prompt2Release
+				return map[string]any{"stopReason": "end_turn"}, nil
+			default:
+				return map[string]any{}, nil
+			}
+		},
+	})
+	defer func() { _ = srv.Close() }()
+
+	var startedCount, completedCount atomic.Int32
+	sess, err := OpenWithStream(ctx, s2cR, c2sW, nil, spec, adapters.SessionConfig{
+		CWD: t.TempDir(),
+		OnEvent: func(ev adapters.SessionEvent) {
+			switch ev.Kind {
+			case adapters.EventTurnStarted:
+				startedCount.Add(1)
+			case adapters.EventTurnCompleted:
+				completedCount.Add(1)
+			}
+		},
+	}, "")
+	if err != nil {
+		t.Fatalf("OpenWithStream: %v", err)
+	}
+	defer func() { _ = sess.Close(ctx) }()
+
+	err1 := make(chan error, 1)
+	go func() { err1 <- sess.Send(ctx, adapters.PromptRequest{Text: "first"}) }()
+	<-prompt1Entered
+
+	err2 := make(chan error, 1)
+	go func() { err2 <- sess.Send(ctx, adapters.PromptRequest{Text: "steer", Steer: true}) }()
+	<-prompt2Entered
+
+	close(prompt1Release)
+	if err := <-err1; err != nil {
+		t.Fatalf("prompt 1 err: %v", err)
+	}
+	if completedCount.Load() != 0 {
+		t.Fatalf("EventTurnCompleted fired prematurely while steer prompt still in flight: count=%d", completedCount.Load())
+	}
+
+	close(prompt2Release)
+	if err := <-err2; err != nil {
+		t.Fatalf("prompt 2 err: %v", err)
+	}
+	if startedCount.Load() != 1 || completedCount.Load() != 1 {
+		t.Fatalf("expected 1 start + 1 completion across steered turn, got start=%d complete=%d",
+			startedCount.Load(), completedCount.Load())
+	}
+}

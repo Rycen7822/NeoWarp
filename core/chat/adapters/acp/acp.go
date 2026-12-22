@@ -122,6 +122,7 @@ type Session struct {
 	currentWireModel string
 	rawModels        []RawModelEntry
 	toolCalls        map[string]*acpToolCache
+	inFlightPrompts  int
 	closedOnce       sync.Once
 }
 
@@ -538,10 +539,16 @@ func (s *Session) Send(ctx context.Context, req adapters.PromptRequest) error {
 		blocks = append(blocks, map[string]any{"type": "text", "text": req.Text})
 	}
 	sessID := s.SessionID()
-	s.emit(adapters.SessionEvent{
-		Kind:      adapters.EventTurnStarted,
-		SessionID: sessID,
-	})
+	s.mu.Lock()
+	s.inFlightPrompts++
+	firstPrompt := s.inFlightPrompts == 1
+	s.mu.Unlock()
+	if firstPrompt {
+		s.emit(adapters.SessionEvent{
+			Kind:      adapters.EventTurnStarted,
+			SessionID: sessID,
+		})
+	}
 	var resp struct {
 		StopReason string `json:"stopReason"`
 	}
@@ -549,17 +556,25 @@ func (s *Session) Send(ctx context.Context, req adapters.PromptRequest) error {
 		"sessionId": sessID,
 		"prompt":    blocks,
 	}, &resp)
+	s.mu.Lock()
+	if s.inFlightPrompts > 0 {
+		s.inFlightPrompts--
+	}
+	remaining := s.inFlightPrompts
+	s.mu.Unlock()
 	if err != nil {
 		if s.spec.Agent == "antigravity" && IsAntigravitySessionLost(err.Error(), sessID) {
 			s.emitSessionLost(err.Error())
 		}
 		return classifyACPError(err)
 	}
-	s.emit(adapters.SessionEvent{
-		Kind:       adapters.EventTurnCompleted,
-		SessionID:  s.SessionID(),
-		StopReason: resp.StopReason,
-	})
+	if remaining == 0 {
+		s.emit(adapters.SessionEvent{
+			Kind:       adapters.EventTurnCompleted,
+			SessionID:  s.SessionID(),
+			StopReason: resp.StopReason,
+		})
+	}
 	return nil
 }
 

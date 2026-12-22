@@ -143,6 +143,15 @@ type HandoffResult struct {
 	AutoResumed      bool                    `json:"auto_resumed"`
 }
 
+type ClearSessionResult struct {
+	OK              bool   `json:"ok"`
+	SessionID       string `json:"session_id"`
+	Epoch           string `json:"epoch"`
+	ContextBoundary int64  `json:"context_boundary"`
+	DividerItemID   string `json:"divider_item_id"`
+	QueuePaused     bool   `json:"queue_paused"`
+}
+
 type HistoryPageRequest struct {
 	SessionID      string `json:"session_id"`
 	Epoch          string `json:"epoch,omitempty"`
@@ -367,7 +376,7 @@ func (s *Service) loadSessionSnapshot(ctx context.Context, sessionID string) (Se
 	if liveRunning && liveTurnID != "" {
 		activeTurn = liveTurnID
 	}
-	busy := liveRunning || strings.TrimSpace(state.ActiveTurnItemID) != ""
+	busy := liveRunning || s.hasActiveDispatch(sessionID) || strings.TrimSpace(state.ActiveTurnItemID) != ""
 	permMode := strings.TrimSpace(state.PermissionMode)
 	if permMode == "" {
 		permMode = string(delivery.PermissionAsk)
@@ -735,16 +744,22 @@ func (s *Service) Send(ctx context.Context, req SendRequest) (SendResult, error)
 
 func (s *Service) StopSession(ctx context.Context, sessionID string) error {
 	var settled []PendingPrompt
+	var stateEpoch string
+	var wasBusy bool
 	err := s.withOpenSession(ctx, sessionID, func(_ chatjournal.Session) error {
 		state, err := s.journal.GetState(ctx, sessionID)
 		if err != nil {
 			return err
 		}
+		stateEpoch = state.Epoch
 		s.FlushStream(sessionID)
 		if s.prompts != nil {
 			settled = s.prompts.CancelSession(sessionID, "session stopped")
 		}
+		hadDispatch := s.cancelLiveDispatches(sessionID, true)
+		wasBusy = hadDispatch || s.isTurnRunning(sessionID) || strings.TrimSpace(state.ActiveTurnItemID) != ""
 		s.interruptLiveSession(ctx, sessionID)
+		s.rejectPendingSubmissions(ctx, sessionID, state.Epoch, delivery.NotAnsweredBeforeStopReason)
 		if err := s.clearActiveTurnState(ctx, sessionID); err != nil {
 			return err
 		}
@@ -757,7 +772,9 @@ func (s *Service) StopSession(ctx context.Context, sessionID string) error {
 		s.recordSettledPrompts(ctx, settled)
 	}
 	if err == nil {
-		s.finalizeStoppedLiveTurn(ctx, sessionID)
+		if !s.finalizeStoppedLiveTurn(ctx, sessionID) && wasBusy {
+			s.emitWireBatch(sessionID, stateEpoch, nil, false)
+		}
 	}
 	return err
 }
@@ -834,12 +851,16 @@ func (s *Service) HandoffSession(ctx context.Context, req HandoffRequest) (Hando
 		return HandoffResult{}, fmt.Errorf("%w: session_id and target_agent are required", ErrInvalidArgument)
 	}
 	var detachedLive adapters.LiveSession
+	var activeTurn *liveTurnState
+	var wasBusy bool
+	var stateEpoch string
 	var out HandoffResult
 	err := s.withOpenSession(ctx, req.SessionID, func(sess chatjournal.Session) error {
 		state, err := s.journal.GetState(ctx, req.SessionID)
 		if err != nil {
 			return err
 		}
+		stateEpoch = state.Epoch
 		targetAgent := strings.TrimSpace(req.TargetAgent)
 		if req.Commit && strings.TrimSpace(sess.ProviderKind) != targetAgent {
 			return handoff.ErrHandoffNotAccepted
@@ -873,6 +894,20 @@ func (s *Service) HandoffSession(ctx context.Context, req HandoffRequest) (Hando
 			sw.ContextRequired = false
 		}
 		if !strings.EqualFold(strings.TrimSpace(sw.FromProvider), strings.TrimSpace(sw.ToProvider)) {
+			opts := s.loadSessionOptions(ctx, req.SessionID)
+			opts.Model = strings.TrimSpace(req.TargetModel)
+			opts.Effort = ""
+			opts.Fast = false
+			if err := s.saveSessionOptions(ctx, req.SessionID, opts); err != nil {
+				return err
+			}
+			hadDispatch := s.cancelLiveDispatches(req.SessionID, true)
+			activeTurn = s.currentLiveTurn(req.SessionID)
+			wasBusy = hadDispatch || s.isTurnRunning(req.SessionID) || strings.TrimSpace(state.ActiveTurnItemID) != ""
+			if wasBusy {
+				s.rejectPendingSubmissions(ctx, req.SessionID, state.Epoch, delivery.NotAnsweredBeforeStopReason)
+				_ = s.clearActiveTurnState(ctx, req.SessionID)
+			}
 			detachedLive = s.detachLiveSession(req.SessionID, false)
 		}
 		out = HandoffResult{
@@ -890,7 +925,150 @@ func (s *Service) HandoffSession(ctx context.Context, req HandoffRequest) (Hando
 	if detachedLive != nil {
 		_ = detachedLive.Close(ctx)
 	}
+	if err == nil {
+		finalized := false
+		if activeTurn != nil {
+			finalized = s.finalizeLiveTurn(ctx, req.SessionID, activeTurn, "cancelled", "")
+		}
+		if !finalized && wasBusy {
+			s.emitWireBatch(req.SessionID, stateEpoch, nil, false)
+		}
+	}
 	return out, err
+}
+
+// ClearSession advances chat_state.context_boundary, resets the live provider
+// session so subsequent turns start fresh, pauses queued cards, and persists a divider.
+func (s *Service) ClearSession(ctx context.Context, sessionID string) (ClearSessionResult, error) {
+	sessID := strings.TrimSpace(sessionID)
+	if sessID == "" {
+		return ClearSessionResult{}, fmt.Errorf("%w: session_id is required", ErrInvalidArgument)
+	}
+	sess, err := s.journal.GetSession(ctx, sessID)
+	if err != nil {
+		return ClearSessionResult{}, err
+	}
+	if isSessionRecordClosed(sess) {
+		return ClearSessionResult{}, ErrSessionClosed
+	}
+
+	s.FlushStream(sessID)
+	var settled []PendingPrompt
+	if s.prompts != nil {
+		settled = s.prompts.CancelSession(sessID, "session cleared")
+	}
+	s.cancelLiveDispatches(sessID, true)
+	activeTurn := s.currentLiveTurn(sessID)
+	s.interruptLiveSession(ctx, sessID)
+	detachedLive := s.detachLiveSession(sessID, false)
+	if detachedLive != nil {
+		_ = detachedLive.Close(ctx)
+	}
+	if len(settled) > 0 {
+		s.recordSettledPrompts(ctx, settled)
+	}
+	if activeTurn != nil {
+		_ = s.finalizeLiveTurn(ctx, sessID, activeTurn, "cancelled", "")
+	}
+
+	var out ClearSessionResult
+	var dividerWire chatjournal.WireItem
+	err = s.withOpenSession(ctx, sessID, func(_ chatjournal.Session) error {
+		state, err := s.journal.GetState(ctx, sessID)
+		if err != nil {
+			return err
+		}
+		now := time.Now().UTC()
+		nowRaw := chatjournal.FormatTime(now)
+		s.rejectPendingSubmissions(ctx, sessID, state.Epoch, delivery.NotAnsweredBeforeStopReason)
+		if _, err := s.db.ExecContext(ctx, `
+			UPDATE chat_sessions
+			SET provider_session_id = '', provider_handoff_json = '', updated_at = ?
+			WHERE id = ?`, nowRaw, sessID,
+		); err != nil {
+			return err
+		}
+		s.liveMu.Lock()
+		delete(s.sessionPlans, sessID)
+		s.liveMu.Unlock()
+		_ = s.saveSessionPlanSteps(ctx, sessID, "")
+
+		nextSeq := state.LastSequence + 1
+		dividerID := fmt.Sprintf("context-clear:%d", nextSeq)
+		dividerBytes, _ := json.Marshal(map[string]any{
+			"presentation": "context-cleared",
+			"notice":       true,
+			"text":         "Context cleared",
+		})
+		dividerPayload := string(dividerBytes)
+		if err := s.journal.UpsertItem(ctx, chatjournal.Item{
+			SessionID:      sessID,
+			Epoch:          state.Epoch,
+			ItemID:         dividerID,
+			Ordinal:        nextSeq,
+			Revision:       1,
+			Sequence:       nextSeq,
+			Kind:           chatjournal.ItemKindStatus,
+			Role:           "system",
+			LifecycleState: "completed",
+			PayloadJSON:    dividerPayload,
+			CreatedAt:      now,
+			UpdatedAt:      now,
+		}); err != nil {
+			return err
+		}
+		if _, err := s.db.ExecContext(ctx, `
+			UPDATE chat_state
+			SET context_boundary = MAX(context_boundary, ?),
+			    active_turn_item_id = '',
+			    context_usage_json = '',
+			    last_activity_at = ?
+			WHERE session_id = ?`, nextSeq, nowRaw, sessID,
+		); err != nil {
+			return err
+		}
+
+		queuePaused := false
+		if cards, qerr := s.delivery.ListQueueCards(ctx, sessID, state.Epoch); qerr == nil && len(cards) > 0 {
+			var queuedIDs []string
+			for _, c := range cards {
+				if c.State == "waiting" || c.State == "editing" {
+					queuedIDs = append(queuedIDs, c.MessageID)
+				}
+			}
+			if len(queuedIDs) > 0 {
+				if perr := s.delivery.SetClearedPause(ctx, sessID, state.Epoch, nextSeq, queuedIDs); perr != nil {
+					return perr
+				}
+				queuePaused = true
+			}
+		}
+
+		dividerWire = chatjournal.WireItem{
+			ItemID:         dividerID,
+			Kind:           chatjournal.ItemKindStatus,
+			Role:           "system",
+			LifecycleState: "completed",
+			Text:           "Context cleared",
+			PayloadJSON:    dividerPayload,
+			CreatedAt:      nowRaw,
+			UpdatedAt:      nowRaw,
+		}
+		out = ClearSessionResult{
+			OK:              true,
+			SessionID:       sessID,
+			Epoch:           state.Epoch,
+			ContextBoundary: nextSeq,
+			DividerItemID:   dividerID,
+			QueuePaused:     queuePaused,
+		}
+		return nil
+	})
+	if err != nil {
+		return ClearSessionResult{}, err
+	}
+	s.emitWireBatch(sessID, out.Epoch, []chatjournal.WireItem{dividerWire}, false)
+	return out, nil
 }
 
 func (s *Service) HistoryPage(ctx context.Context, req HistoryPageRequest) (chatjournal.HistoryPage, error) {
@@ -1336,6 +1514,11 @@ func (s *Service) tryDrainNextQueued(ctx context.Context, sessionID, explicitEpo
 				RequestedPermission:    effPerm,
 				TargetSupportsApproval: AgentSupportsApproval(card.TargetAgent),
 			}); serr == nil {
+				opts := s.loadSessionOptions(ctx, sessionID)
+				opts.Model = ""
+				opts.Effort = ""
+				opts.Fast = false
+				_ = s.saveSessionOptions(ctx, sessionID, opts)
 				detachedLive = s.detachLiveSession(sessionID, false)
 				if refreshed, gerr := s.journal.GetSession(ctx, sessionID); gerr == nil {
 					sess = refreshed

@@ -124,6 +124,7 @@ func (d *Daemon) registerChatMethods() {
 	d.server.Register(rpcv1.MethodChatSessionRewind, rpcHandler(withChat, (*chat.Service).RewindSession))
 	d.server.Register(rpcv1.MethodChatSessionFork, rpcHandler(withChat, (*chat.Service).ForkSession))
 	d.server.Register(rpcv1.MethodChatSessionHandoff, rpcHandler(withChat, (*chat.Service).HandoffSession))
+	d.server.Register(rpcv1.MethodChatSessionClear, d.handleChatSessionClear)
 	d.server.Register(rpcv1.MethodChatHistoryPage, rpcHandler(withChat, (*chat.Service).HistoryPage))
 	d.server.Register(rpcv1.MethodChatQueueList, d.handleChatQueueList)
 	d.server.Register(rpcv1.MethodChatQueueEdit, rpcHandler(withChat, (*chat.Service).EditQueueCard))
@@ -217,6 +218,16 @@ func (d *Daemon) handleChatSessionStop(ctx context.Context, raw json.RawMessage)
 			return nil, err
 		}
 		return map[string]any{"ok": true, "session_id": sessionID, "paused": string(delivery.PauseStopped)}, nil
+	})
+}
+
+func (d *Daemon) handleChatSessionClear(ctx context.Context, raw json.RawMessage) (any, error) {
+	sessionID, err := decodeSessionID(raw)
+	if err != nil {
+		return nil, err
+	}
+	return d.withChatService(ctx, func(svc *chat.Service) (any, error) {
+		return svc.ClearSession(ctx, sessionID)
 	})
 }
 

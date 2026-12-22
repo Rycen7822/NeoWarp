@@ -574,3 +574,43 @@ func TestDeltaCoalescerCloseDrainsEmitAndSameKeyDoubleEvict(t *testing.T) {
 		t.Fatalf("expected merged k3 snapshot of len 2, got (%+v, %v)", snap, ok)
 	}
 }
+
+func TestReadHistoryPagePopulatesLatestTurnBeyondPageLimit(t *testing.T) {
+	ctx := context.Background()
+	db := openJournalTestDB(t)
+	st, err := NewStore(StoreOptions{Writer: db, Reader: db})
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	if err := st.CreateSession(ctx, Session{
+		ID: "s-long-turn", WorkspaceDir: t.TempDir(), ProviderKind: "codex",
+	}, "ep-1"); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	_ = st.UpsertItem(ctx, Item{
+		SessionID: "s-long-turn", Epoch: "ep-1", ItemID: "u-1", Ordinal: 1, Sequence: 1,
+		TurnItemID: "t-1", Kind: ItemKindMessage, Role: "user", LifecycleState: "completed", PayloadJSON: `{"text":"go"}`,
+	})
+	_ = st.UpsertItem(ctx, Item{
+		SessionID: "s-long-turn", Epoch: "ep-1", ItemID: "t-1", Ordinal: 2, Sequence: 2,
+		TurnItemID: "t-1", Kind: ItemKindTurn, LifecycleState: "running", PayloadJSON: `{"turnID":"t-1","outcome":"running"}`,
+	})
+	for i := 3; i <= 82; i++ {
+		_ = st.UpsertItem(ctx, Item{
+			SessionID: "s-long-turn", Epoch: "ep-1", ItemID: fmt.Sprintf("tool-%d", i), Ordinal: int64(i), Sequence: int64(i),
+			TurnItemID: "t-1", Kind: ItemKindToolCall, Role: "tool", LifecycleState: "completed", PayloadJSON: `{"tool_name":"read"}`,
+		})
+	}
+	_ = st.UpsertItem(ctx, Item{
+		SessionID: "s-long-turn", Epoch: "ep-1", ItemID: "t-1", Ordinal: 83, Sequence: 83,
+		TurnItemID: "t-1", Kind: ItemKindTurn, LifecycleState: "completed", PayloadJSON: `{"turnID":"t-1","outcome":"completed"}`,
+	})
+
+	page, err := st.ReadHistoryPage(ctx, "s-long-turn", HistoryPageRequest{Limit: 75})
+	if err != nil {
+		t.Fatalf("ReadHistoryPage: %v", err)
+	}
+	if page.LatestTurn == nil || page.LatestTurn.ItemID != "t-1" || page.LatestTurn.LifecycleState != "completed" {
+		t.Fatalf("expected settled LatestTurn beyond page limit, got %+v", page.LatestTurn)
+	}
+}

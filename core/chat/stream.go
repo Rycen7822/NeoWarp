@@ -1,7 +1,9 @@
 package chat
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"sync"
@@ -10,10 +12,22 @@ import (
 )
 
 type streamItemMeta struct {
-	kind       chatjournal.ItemKind
-	role       string
-	turnItemID string
-	toolName   string
+	kind        chatjournal.ItemKind
+	role        string
+	turnItemID  string
+	toolName    string
+	rawInput    json.RawMessage
+	rawOutput   json.RawMessage
+	filePath    string
+	diffPatch   string
+	added       int
+	removed     int
+	exitCode    *int
+	isError     bool
+	lifecycle   string
+	payloadJSON string
+	createdAt   string
+	metaDirty   bool
 }
 
 type wireSubscriber struct {
@@ -78,11 +92,19 @@ func (s *Service) getOrCreateStream(sessionID, epoch string) *sessionStream {
 			st.mu.Lock()
 			meta := st.meta[itemID]
 			curEpoch := st.epoch
-			if prev, emittedBefore := st.lastEmittedText[itemID]; emittedBefore && prev == snap.Text {
+			if meta.kind != chatjournal.ItemKindToolCall && strings.TrimSpace(snap.Text) == "" {
+				st.mu.Unlock()
+				return true
+			}
+			if prev, emittedBefore := st.lastEmittedText[itemID]; emittedBefore && prev == snap.Text && !meta.metaDirty {
 				st.mu.Unlock()
 				return true
 			}
 			st.lastEmittedText[itemID] = snap.Text
+			if meta.metaDirty {
+				meta.metaDirty = false
+				st.meta[itemID] = meta
+			}
 			st.mu.Unlock()
 
 			wire := chatjournal.WireItem{
@@ -93,8 +115,25 @@ func (s *Service) getOrCreateStream(sessionID, epoch string) *sessionStream {
 				LifecycleState: "running",
 			}
 			if wire.Kind == chatjournal.ItemKindToolCall {
+				if meta.lifecycle != "" {
+					wire.LifecycleState = meta.lifecycle
+				}
+				wire.Text = meta.toolName
 				wire.OutputHead = snap.Text
 				wire.ToolName = meta.toolName
+				wire.RawInput = bytes.Clone(meta.rawInput)
+				wire.RawOutput = bytes.Clone(meta.rawOutput)
+				wire.FilePath = meta.filePath
+				wire.DiffPatch = meta.diffPatch
+				wire.Added = meta.added
+				wire.Removed = meta.removed
+				if meta.exitCode != nil {
+					code := *meta.exitCode
+					wire.ExitCode = &code
+				}
+				wire.IsError = meta.isError
+				wire.PayloadJSON = meta.payloadJSON
+				wire.CreatedAt = meta.createdAt
 			} else {
 				wire.Text = snap.Text
 			}
@@ -170,12 +209,10 @@ func (s *Service) PublishDelta(
 	stream.mu.Lock()
 	stream.epoch = epoch
 	prev := stream.meta[itemID]
-	stream.meta[itemID] = streamItemMeta{
-		kind:       kind,
-		role:       role,
-		turnItemID: turnItemID,
-		toolName:   prev.toolName,
-	}
+	prev.kind = kind
+	prev.role = role
+	prev.turnItemID = turnItemID
+	stream.meta[itemID] = prev
 	stream.mu.Unlock()
 	if !stream.coalescer.Append(itemID, delta) {
 		return ErrStreamBackpressure
@@ -193,16 +230,82 @@ func (s *Service) protectStreamItem(sessionID, epoch, itemID string) {
 	st.protectedMu.Unlock()
 }
 
-func (s *Service) setStreamToolName(sessionID, epoch, itemID, toolName string) {
-	if strings.TrimSpace(toolName) == "" {
+func (s *Service) setStreamToolMeta(sessionID, epoch, itemID string, next streamItemMeta) {
+	if s == nil || strings.TrimSpace(sessionID) == "" || strings.TrimSpace(itemID) == "" {
 		return
 	}
 	stream := s.getOrCreateStream(sessionID, epoch)
 	stream.mu.Lock()
 	meta := stream.meta[itemID]
-	meta.toolName = toolName
+	if next.kind != "" {
+		meta.kind = next.kind
+	}
+	if next.role != "" {
+		meta.role = next.role
+	}
+	if next.turnItemID != "" {
+		meta.turnItemID = next.turnItemID
+	}
+	if next.toolName != "" {
+		meta.toolName = next.toolName
+	}
+	if len(next.rawInput) > 0 {
+		meta.rawInput = bytes.Clone(next.rawInput)
+	}
+	if len(next.rawOutput) > 0 {
+		meta.rawOutput = bytes.Clone(next.rawOutput)
+	}
+	if next.filePath != "" {
+		meta.filePath = next.filePath
+	}
+	if next.diffPatch != "" {
+		meta.diffPatch = next.diffPatch
+	}
+	if next.added > 0 {
+		meta.added = next.added
+	}
+	if next.removed > 0 {
+		meta.removed = next.removed
+	}
+	if next.exitCode != nil {
+		code := *next.exitCode
+		meta.exitCode = &code
+	}
+	meta.isError = next.isError
+	if next.lifecycle != "" {
+		meta.lifecycle = next.lifecycle
+	}
+	if next.payloadJSON != "" {
+		meta.payloadJSON = next.payloadJSON
+	}
+	if next.createdAt != "" {
+		meta.createdAt = next.createdAt
+	}
+	if next.metaDirty {
+		meta.metaDirty = true
+	}
 	stream.meta[itemID] = meta
 	stream.mu.Unlock()
+}
+
+func (s *Service) updateStreamTurnID(sessionID, turnItemID string, itemIDs ...string) {
+	if s == nil || strings.TrimSpace(sessionID) == "" || strings.TrimSpace(turnItemID) == "" || len(itemIDs) == 0 {
+		return
+	}
+	s.streamMu.Lock()
+	st := s.streams[sessionID]
+	s.streamMu.Unlock()
+	if st == nil {
+		return
+	}
+	st.mu.Lock()
+	for _, id := range itemIDs {
+		if meta, ok := st.meta[id]; ok {
+			meta.turnItemID = turnItemID
+			st.meta[id] = meta
+		}
+	}
+	st.mu.Unlock()
 }
 
 // FlushStream synchronously flushes buffered streaming deltas for sessionID.

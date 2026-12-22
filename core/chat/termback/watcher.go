@@ -70,7 +70,12 @@ func NewWatcher(cfg WatchConfig) (*Watcher, error) {
 		return nil, errors.New("termback: file path is required")
 	}
 	family := NormalizeAgent(cfg.Agent)
-	decode := sessions.ChatDecoderForAgent(family)
+	var decode sessions.LineDecoder
+	if family == "antigravity" {
+		decode = sessions.NewAntigravityLineDecoderForFile(cfg.FilePath)
+	} else {
+		decode = sessions.ChatDecoderForAgent(family)
+	}
 	if decode == nil {
 		return nil, fmt.Errorf("termback: unsupported transcript agent %q", cfg.Agent)
 	}

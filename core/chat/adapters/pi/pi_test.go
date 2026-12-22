@@ -526,3 +526,64 @@ func TestPiEmitsTurnStartedUsagePartialToolAndErrors(t *testing.T) {
 		t.Fatalf("expected message_end error, got %q", gotErr)
 	}
 }
+
+func TestPiToolPartialResultDiffAndWillRetry(t *testing.T) {
+	var events []adapters.SessionEvent
+	sess := &Session{
+		sessionID:   "pi-diff",
+		toolPartial: make(map[string]string),
+		cfg: adapters.SessionConfig{
+			OnEvent: func(ev adapters.SessionEvent) {
+				events = append(events, ev)
+			},
+		},
+	}
+
+	lines := []string{
+		`{"type":"agent_start"}`,
+		`{"type":"tool_execution_start","toolCallId":"tc-1","toolName":"bash","args":{"command":"echo hi"}}`,
+		`{"type":"tool_execution_update","toolCallId":"tc-1","toolName":"bash","partialResult":{"content":[{"type":"text","text":"part1"}]}}`,
+		`{"type":"tool_execution_update","toolCallId":"tc-1","toolName":"bash","partialResult":{"content":[{"type":"text","text":"part1-part2"}]}}`,
+		`{"type":"tool_execution_update","toolCallId":"tc-1","toolName":"bash","partialResult":{"content":[{"type":"text","text":"part1-part2"}]}}`,
+		`{"type":"tool_execution_end","toolCallId":"tc-1","toolName":"bash","result":{"content":[{"type":"text","text":"part1-part2"}]},"isError":false}`,
+		`{"type":"message_end","willRetry":true,"message":{"role":"assistant","stopReason":"error","errorMessage":"retrying 1/3"}}`,
+		`{"type":"error","willRetry":true,"error":"transient network"}`,
+		`{"type":"agent_end","willRetry":true}`,
+		`{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"recovered"}}`,
+		`{"type":"error","error":"fatal failure"}`,
+	}
+	for _, line := range lines {
+		sess.handleRawLine([]byte(line))
+	}
+
+	var toolOut strings.Builder
+	var notices, errorsCount, completions int
+	var gotText string
+	for _, ev := range events {
+		switch ev.Kind {
+		case adapters.EventToolUpdate:
+			toolOut.WriteString(ev.Delta)
+		case adapters.EventNotice:
+			notices++
+		case adapters.EventError:
+			errorsCount++
+		case adapters.EventTurnCompleted:
+			completions++
+		case adapters.EventTextDelta:
+			gotText += ev.Delta
+		}
+	}
+	if toolOut.String() != "part1-part2" {
+		t.Fatalf("cumulative partialResult diff = %q, want %q", toolOut.String(), "part1-part2")
+	}
+	if notices != 2 || errorsCount != 1 || completions != 0 || gotText != "recovered" {
+		t.Fatalf("willRetry handling mismatch: notices=%d errors=%d completions=%d text=%q", notices, errorsCount, completions, gotText)
+	}
+	sess.mu.Lock()
+	active := sess.turnActive
+	partialLen := len(sess.toolPartial)
+	sess.mu.Unlock()
+	if active || partialLen != 0 {
+		t.Fatalf("fatal error must reset turnActive and toolPartial: active=%v partialLen=%d", active, partialLen)
+	}
+}
