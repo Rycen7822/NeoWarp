@@ -24,6 +24,9 @@ func TestVerifyParityAndCatalogCoverage(t *testing.T) {
 		"chat.list", "chat.send", "chat.read",
 		"approval.list", "approval.resolve",
 		"view.open", "view.patch", "view.close", "view.snapshot",
+		"warehouse.list", "warehouse.get", "warehouse.save", "warehouse.delete",
+		"canvas.list", "canvas.get", "canvas.create", "canvas.patch", "canvas.undo", "canvas.delete",
+		"board.list", "board.get", "board.pin", "board.patch", "board.unpin",
 		"bot.orchestration.run_create", "bot.orchestration.worker_start",
 		"bot.orchestration.worker_list", "bot.orchestration.worker_read",
 		"bot.orchestration.send", "bot.orchestration.check", "bot.orchestration.inbox",
@@ -76,7 +79,10 @@ func TestVerifyParityAndCatalogCoverage(t *testing.T) {
 func TestD5AndRolePresetIsolation(t *testing.T) {
 	for _, restricted := range []Preset{PresetChatAgent, PresetTerminalCLI, PresetExternal} {
 		for _, op := range OperationsForPreset(restricted) {
-			if strings.HasPrefix(op.Name, "view.") {
+			if strings.HasPrefix(op.Name, "view.") ||
+				strings.HasPrefix(op.Name, "warehouse.") ||
+				strings.HasPrefix(op.Name, "canvas.") ||
+				strings.HasPrefix(op.Name, "board.") {
 				t.Fatalf("D5 violation: preset %q exposes %q", restricted, op.Name)
 			}
 			if strings.HasPrefix(op.Name, "bot.orchestration.") {
@@ -85,8 +91,14 @@ func TestD5AndRolePresetIsolation(t *testing.T) {
 		}
 	}
 
+	botPluginOnly := []string{
+		"view.open", "view.patch", "view.close", "view.snapshot",
+		"warehouse.list", "warehouse.get", "warehouse.save", "warehouse.delete",
+		"canvas.list", "canvas.get", "canvas.create", "canvas.patch", "canvas.undo", "canvas.delete",
+		"board.list", "board.get", "board.pin", "board.patch", "board.unpin",
+	}
 	for _, allowed := range []Preset{PresetBot, PresetPlugin} {
-		for _, name := range []string{"view.open", "view.patch", "view.close", "view.snapshot"} {
+		for _, name := range botPluginOnly {
 			op, ok := LookupByName(name)
 			if !ok || !op.AllowsPreset(allowed) {
 				t.Fatalf("expected %q to allow %q", name, allowed)
@@ -99,7 +111,10 @@ func TestD5AndRolePresetIsolation(t *testing.T) {
 	for _, op := range orchOps {
 		orchSet[op.Name] = true
 	}
-	for _, forbidden := range []string{"view.open", "view.patch", "tab.close", "terminal.close", "workspace.remove"} {
+	for _, forbidden := range []string{
+		"view.open", "view.patch", "warehouse.list", "canvas.create", "board.pin",
+		"tab.close", "terminal.close", "workspace.remove",
+	} {
 		if orchSet[forbidden] {
 			t.Fatalf("orchestrator preset must not expose %q", forbidden)
 		}

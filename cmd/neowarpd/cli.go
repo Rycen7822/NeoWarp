@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Rycen7822/NeoWarp/core/bots/control"
 	"github.com/Rycen7822/NeoWarp/core/bots/items"
@@ -73,6 +74,7 @@ func isControlPlaneSubcommand(args []string) bool {
 		}
 		switch arg {
 		case "bot", "worker", "orchestration", "file",
+			"warehouse", "canvas", "board",
 			"terminal", "tab", "view", "ui", "workspace", "chat", "approval",
 			"agent-context", "skills", "daemon":
 			return true
@@ -269,6 +271,13 @@ func reorderFlagsBeforePositionals(fs *flag.FlagSet, args []string) []string {
 			if name == "json" && !hasEq {
 				if _, consumed := parseOptionalBoolNext(args, i); consumed {
 					flags = append(flags, arg+"="+args[i+1])
+					i++
+					continue
+				}
+			}
+			if name == "open" && !hasEq && i+1 < len(args) {
+				if strings.EqualFold(args[i+1], "true") || strings.EqualFold(args[i+1], "false") {
+					flags = append(flags, arg+"="+strings.ToLower(args[i+1]))
 					i++
 					continue
 				}
@@ -510,6 +519,12 @@ func buildControlPlaneCall(
 		return buildOrchestrationCall(args[0], args[1:], target, stderr)
 	case "file":
 		return buildFileCall(args[0], args[1:], target, stderr)
+	case "warehouse":
+		return buildWarehouseCall(args[0], args[1:], target, stderr)
+	case "canvas":
+		return buildCanvasCall(args[0], args[1:], target, stderr)
+	case "board":
+		return buildBoardCall(args[0], args[1:], target, stderr)
 	case "terminal", "tab", "view", "ui", "workspace", "chat", "approval", "daemon":
 		return buildControlSpecCall(append([]string{domainCmd}, args...), target, stderr)
 	default:
@@ -1569,4 +1584,398 @@ func buildFileCall(sub string, args []string, target *cliTargetConfig, stderr io
 		ReplayOnly:       replayOnly,
 		ApprovalID:       strings.TrimSpace(approvalID),
 	}, nil
+}
+
+const maxCLIOpenUIFileBytes = 256 * 1024
+
+func resolveCLITextOrFile(inlineVal, filePath, inlineFlag, fileFlag string) (string, error) {
+	inlineSet := strings.TrimSpace(inlineVal) != ""
+	fileSet := strings.TrimSpace(filePath) != ""
+	if inlineSet && fileSet {
+		return "", fmt.Errorf("specify either --%s or --%s, not both", inlineFlag, fileFlag)
+	}
+	if !fileSet {
+		return inlineVal, nil
+	}
+	cleanPath := strings.TrimSpace(filePath)
+	linfo, err := os.Lstat(cleanPath)
+	if err != nil {
+		return "", fmt.Errorf("read --%s: %w", fileFlag, err)
+	}
+	if linfo.Mode()&os.ModeSymlink != 0 {
+		return "", fmt.Errorf("--%s must not be a symlink", fileFlag)
+	}
+	if !linfo.Mode().IsRegular() {
+		return "", fmt.Errorf("--%s must be a regular file", fileFlag)
+	}
+	if linfo.Size() > maxCLIOpenUIFileBytes {
+		return "", fmt.Errorf("--%s exceeds %d byte limit", fileFlag, maxCLIOpenUIFileBytes)
+	}
+	f, err := os.Open(cleanPath)
+	if err != nil {
+		return "", fmt.Errorf("read --%s: %w", fileFlag, err)
+	}
+	defer func() { _ = f.Close() }()
+	finfo, err := f.Stat()
+	if err != nil {
+		return "", fmt.Errorf("read --%s: %w", fileFlag, err)
+	}
+	if !finfo.Mode().IsRegular() || !os.SameFile(linfo, finfo) {
+		return "", fmt.Errorf("--%s changed or is not a regular file", fileFlag)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxCLIOpenUIFileBytes+1))
+	if err != nil {
+		return "", fmt.Errorf("read --%s: %w", fileFlag, err)
+	}
+	if len(data) > maxCLIOpenUIFileBytes {
+		return "", fmt.Errorf("--%s exceeds %d byte limit", fileFlag, maxCLIOpenUIFileBytes)
+	}
+	if !utf8.Valid(data) {
+		return "", fmt.Errorf("--%s must be valid UTF-8 text", fileFlag)
+	}
+	return string(data), nil
+}
+
+func parseCLITags(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if trimmed := strings.TrimSpace(p); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return out
+}
+
+func buildWarehouseCall(sub string, args []string, target *cliTargetConfig, stderr io.Writer) (string, any, error) {
+	defaultBot := strings.TrimSpace(os.Getenv("NEOWARP_BOT_ID"))
+	switch sub {
+	case "list":
+		var query, tag, botID string
+		if _, err := parseSubFlags("warehouse list", args, target, stderr, func(fs *flag.FlagSet) {
+			fs.StringVar(&query, "query", "", "case-insensitive search query")
+			fs.StringVar(&tag, "tag", "", "exact tag filter")
+			fs.StringVar(&botID, "bot", defaultBot, "bot id")
+		}); err != nil {
+			return "", nil, err
+		}
+		return rpcv1.MethodWarehouseList, map[string]any{
+			"query": query, "tag": tag, "bot_id": botID,
+		}, nil
+	case "get":
+		var id, botID string
+		if err := parseSubFlagsWithID(
+			"warehouse get", args, target, stderr, "id", "warehouse template id", &id,
+			func(fs *flag.FlagSet) {
+				fs.StringVar(&botID, "bot", defaultBot, "bot id")
+			},
+		); err != nil {
+			return "", nil, err
+		}
+		if strings.TrimSpace(id) == "" {
+			return "", nil, errors.New("warehouse get requires template id")
+		}
+		return rpcv1.MethodWarehouseGet, map[string]any{"id": id, "bot_id": botID}, nil
+	case "save":
+		defaultSess := strings.TrimSpace(os.Getenv("NEOWARP_SESSION_ID"))
+		var id, name, desc, tagsCSV, dataDesc, src, srcFile, fromCanvas, fromBoard, botID, sessID string
+		if _, err := parseSubFlags("warehouse save", args, target, stderr, func(fs *flag.FlagSet) {
+			fs.StringVar(&id, "id", "", "template slug")
+			fs.StringVar(&name, "name", "", "template display name")
+			fs.StringVar(&desc, "description", "", "one-line description")
+			fs.StringVar(&tagsCSV, "tags", "", "comma-separated tags")
+			fs.StringVar(&dataDesc, "data-description", "", "expected data/query bindings hint")
+			fs.StringVar(&src, "source", "", "inline OpenUI source")
+			fs.StringVar(&srcFile, "source-file", "", "path to UTF-8 OpenUI source file")
+			fs.StringVar(&fromCanvas, "from-canvas", "", "copy OpenUI source from canvas id")
+			fs.StringVar(&fromBoard, "from-board", "", "copy OpenUI source from board id")
+			fs.StringVar(&botID, "bot", defaultBot, "bot id")
+			fs.StringVar(&sessID, "session", defaultSess, "session id")
+		}); err != nil {
+			return "", nil, err
+		}
+		if strings.TrimSpace(fromCanvas) != "" && strings.TrimSpace(fromBoard) != "" {
+			return "", nil, errors.New("specify either --from-canvas or --from-board, not both")
+		}
+		resolvedSrc, err := resolveCLITextOrFile(src, srcFile, "source", "source-file")
+		if err != nil {
+			return "", nil, err
+		}
+		payload := map[string]any{
+			"id":               id,
+			"name":             name,
+			"description":      desc,
+			"data_description": dataDesc,
+			"openui_source":    resolvedSrc,
+			"from_canvas_id":   fromCanvas,
+			"from_board_id":    fromBoard,
+			"bot_id":           botID,
+			"session_id":       sessID,
+		}
+		if tags := parseCLITags(tagsCSV); len(tags) > 0 {
+			payload["tags"] = tags
+		}
+		return rpcv1.MethodWarehouseSave, payload, nil
+	case "delete":
+		var id string
+		if err := parseSubFlagsWithID("warehouse delete", args, target, stderr, "id", "warehouse template id", &id, nil); err != nil {
+			return "", nil, err
+		}
+		if strings.TrimSpace(id) == "" {
+			return "", nil, errors.New("warehouse delete requires template id")
+		}
+		return rpcv1.MethodWarehouseDelete, map[string]any{"id": id}, nil
+	default:
+		return "", nil, fmt.Errorf("unknown warehouse subcommand %q (want list|get|save|delete)", sub)
+	}
+}
+
+func buildCanvasCall(sub string, args []string, target *cliTargetConfig, stderr io.Writer) (string, any, error) {
+	defaultBot := strings.TrimSpace(os.Getenv("NEOWARP_BOT_ID"))
+	defaultSess := strings.TrimSpace(os.Getenv("NEOWARP_SESSION_ID"))
+	switch sub {
+	case "list":
+		var botID, sessID string
+		if _, err := parseSubFlags("canvas list", args, target, stderr, func(fs *flag.FlagSet) {
+			fs.StringVar(&botID, "bot", defaultBot, "bot id")
+			fs.StringVar(&sessID, "session", defaultSess, "session id")
+		}); err != nil {
+			return "", nil, err
+		}
+		return rpcv1.MethodCanvasList, map[string]any{"bot_id": botID, "session_id": sessID}, nil
+	case "get":
+		var id, botID, sessID string
+		if err := parseSubFlagsWithID(
+			"canvas get", args, target, stderr, "id", "canvas id", &id,
+			func(fs *flag.FlagSet) {
+				fs.StringVar(&botID, "bot", defaultBot, "bot id")
+				fs.StringVar(&sessID, "session", defaultSess, "session id")
+			},
+		); err != nil {
+			return "", nil, err
+		}
+		if strings.TrimSpace(id) == "" {
+			return "", nil, errors.New("canvas get requires canvas id")
+		}
+		return rpcv1.MethodCanvasGet, map[string]any{"id": id, "bot_id": botID, "session_id": sessID}, nil
+	case "create":
+		var id, title, subtitle, fromTpl, src, srcFile, patch, patchFile, boardID, botID, sessID string
+		var open bool
+		if _, err := parseSubFlags("canvas create", args, target, stderr, func(fs *flag.FlagSet) {
+			fs.StringVar(&id, "id", "", "canvas slug")
+			fs.StringVar(&title, "title", "", "canvas title")
+			fs.StringVar(&subtitle, "subtitle", "", "canvas subtitle")
+			fs.StringVar(&fromTpl, "from-warehouse", "", "warehouse template slug")
+			fs.StringVar(&src, "source", "", "inline OpenUI source")
+			fs.StringVar(&srcFile, "source-file", "", "path to UTF-8 OpenUI source file")
+			fs.StringVar(&patch, "patch", "", "inline OpenUI MergePatch")
+			fs.StringVar(&patchFile, "patch-file", "", "path to UTF-8 OpenUI MergePatch file")
+			fs.StringVar(&boardID, "board", "", "linked board id")
+			fs.BoolVar(&open, "open", true, "open canvas panel in desktop")
+			fs.StringVar(&botID, "bot", defaultBot, "bot id")
+			fs.StringVar(&sessID, "session", defaultSess, "session id")
+		}); err != nil {
+			return "", nil, err
+		}
+		resolvedSrc, err := resolveCLITextOrFile(src, srcFile, "source", "source-file")
+		if err != nil {
+			return "", nil, err
+		}
+		resolvedPatch, err := resolveCLITextOrFile(patch, patchFile, "patch", "patch-file")
+		if err != nil {
+			return "", nil, err
+		}
+		return rpcv1.MethodCanvasCreate, map[string]any{
+			"id":             id,
+			"bot_id":         botID,
+			"session_id":     sessID,
+			"title":          title,
+			"subtitle":       subtitle,
+			"from_warehouse": fromTpl,
+			"openui_source":  resolvedSrc,
+			"patch":          resolvedPatch,
+			"board_id":       boardID,
+			"open":           open,
+		}, nil
+	case "patch":
+		var id, patch, patchFile, title, botID, sessID string
+		var expectedRev int64
+		var open bool
+		if err := parseSubFlagsWithID(
+			"canvas patch", args, target, stderr, "id", "canvas id", &id,
+			func(fs *flag.FlagSet) {
+				fs.StringVar(&patch, "patch", "", "inline OpenUI MergePatch")
+				fs.StringVar(&patchFile, "patch-file", "", "path to UTF-8 OpenUI MergePatch file")
+				fs.StringVar(&title, "title", "", "updated canvas title")
+				fs.Int64Var(&expectedRev, "expected-rev", 0, "expected revision")
+				fs.BoolVar(&open, "open", true, "open canvas panel in desktop")
+				fs.StringVar(&botID, "bot", defaultBot, "bot id")
+				fs.StringVar(&sessID, "session", defaultSess, "session id")
+			},
+		); err != nil {
+			return "", nil, err
+		}
+		if strings.TrimSpace(id) == "" {
+			return "", nil, errors.New("canvas patch requires canvas id")
+		}
+		resolvedPatch, err := resolveCLITextOrFile(patch, patchFile, "patch", "patch-file")
+		if err != nil {
+			return "", nil, err
+		}
+		if strings.TrimSpace(resolvedPatch) == "" {
+			return "", nil, errors.New("canvas patch requires --patch or --patch-file")
+		}
+		return rpcv1.MethodCanvasPatch, map[string]any{
+			"id":           id,
+			"bot_id":       botID,
+			"session_id":   sessID,
+			"patch":        resolvedPatch,
+			"title":        title,
+			"expected_rev": expectedRev,
+			"open":         open,
+		}, nil
+	case "undo":
+		var id, botID, sessID string
+		var open bool
+		if err := parseSubFlagsWithID(
+			"canvas undo", args, target, stderr, "id", "canvas id", &id,
+			func(fs *flag.FlagSet) {
+				fs.BoolVar(&open, "open", true, "open canvas panel in desktop")
+				fs.StringVar(&botID, "bot", defaultBot, "bot id")
+				fs.StringVar(&sessID, "session", defaultSess, "session id")
+			},
+		); err != nil {
+			return "", nil, err
+		}
+		if strings.TrimSpace(id) == "" {
+			return "", nil, errors.New("canvas undo requires canvas id")
+		}
+		return rpcv1.MethodCanvasUndo, map[string]any{
+			"id": id, "bot_id": botID, "session_id": sessID, "open": open,
+		}, nil
+	case "delete":
+		var id, botID, sessID string
+		if err := parseSubFlagsWithID(
+			"canvas delete", args, target, stderr, "id", "canvas id", &id,
+			func(fs *flag.FlagSet) {
+				fs.StringVar(&botID, "bot", defaultBot, "bot id")
+				fs.StringVar(&sessID, "session", defaultSess, "session id")
+			},
+		); err != nil {
+			return "", nil, err
+		}
+		if strings.TrimSpace(id) == "" {
+			return "", nil, errors.New("canvas delete requires canvas id")
+		}
+		return rpcv1.MethodCanvasDelete, map[string]any{
+			"id": id, "bot_id": botID, "session_id": sessID,
+		}, nil
+	default:
+		return "", nil, fmt.Errorf("unknown canvas subcommand %q (want list|get|create|patch|undo|delete)", sub)
+	}
+}
+
+func buildBoardCall(sub string, args []string, target *cliTargetConfig, stderr io.Writer) (string, any, error) {
+	defaultBot := strings.TrimSpace(os.Getenv("NEOWARP_BOT_ID"))
+	switch sub {
+	case "list":
+		if _, err := parseSubFlags("board list", args, target, stderr, nil); err != nil {
+			return "", nil, err
+		}
+		return rpcv1.MethodBoardList, map[string]any{}, nil
+	case "get":
+		var id string
+		if err := parseSubFlagsWithID("board get", args, target, stderr, "id", "board id", &id, nil); err != nil {
+			return "", nil, err
+		}
+		if strings.TrimSpace(id) == "" {
+			return "", nil, errors.New("board get requires board id")
+		}
+		return rpcv1.MethodBoardGet, map[string]any{"id": id}, nil
+	case "pin":
+		defaultSess := strings.TrimSpace(os.Getenv("NEOWARP_SESSION_ID"))
+		var id, boardFlag, canvasID, fromTpl, src, srcFile, patch, patchFile, title, subtitle, botID, sessID string
+		if _, err := parseSubFlags("board pin", args, target, stderr, func(fs *flag.FlagSet) {
+			fs.StringVar(&id, "id", "", "board id")
+			fs.StringVar(&boardFlag, "board", "", "existing board id to update")
+			fs.StringVar(&canvasID, "canvas", "", "canvas id to pin")
+			fs.StringVar(&fromTpl, "from-warehouse", "", "warehouse template slug to pin")
+			fs.StringVar(&src, "source", "", "inline OpenUI source")
+			fs.StringVar(&srcFile, "source-file", "", "path to UTF-8 OpenUI source file")
+			fs.StringVar(&patch, "patch", "", "inline OpenUI MergePatch")
+			fs.StringVar(&patchFile, "patch-file", "", "path to UTF-8 OpenUI MergePatch file")
+			fs.StringVar(&title, "title", "", "board title")
+			fs.StringVar(&subtitle, "subtitle", "", "board subtitle")
+			fs.StringVar(&botID, "bot", defaultBot, "bot id")
+			fs.StringVar(&sessID, "session", defaultSess, "session id")
+		}); err != nil {
+			return "", nil, err
+		}
+		if strings.TrimSpace(canvasID) != "" && strings.TrimSpace(fromTpl) != "" {
+			return "", nil, errors.New("specify either --canvas or --from-warehouse, not both")
+		}
+		resolvedSrc, err := resolveCLITextOrFile(src, srcFile, "source", "source-file")
+		if err != nil {
+			return "", nil, err
+		}
+		resolvedPatch, err := resolveCLITextOrFile(patch, patchFile, "patch", "patch-file")
+		if err != nil {
+			return "", nil, err
+		}
+		return rpcv1.MethodBoardPin, map[string]any{
+			"id":             firstNonEmptyStr(id, boardFlag),
+			"bot_id":         botID,
+			"session_id":     sessID,
+			"canvas_id":      canvasID,
+			"from_warehouse": fromTpl,
+			"title":          title,
+			"subtitle":       subtitle,
+			"openui_source":  resolvedSrc,
+			"patch":          resolvedPatch,
+		}, nil
+	case "patch":
+		var id, patch, patchFile, title string
+		var expectedRev int64
+		if err := parseSubFlagsWithID(
+			"board patch", args, target, stderr, "id", "board id", &id,
+			func(fs *flag.FlagSet) {
+				fs.StringVar(&patch, "patch", "", "inline OpenUI MergePatch")
+				fs.StringVar(&patchFile, "patch-file", "", "path to UTF-8 OpenUI MergePatch file")
+				fs.StringVar(&title, "title", "", "updated board title")
+				fs.Int64Var(&expectedRev, "expected-rev", 0, "expected revision")
+			},
+		); err != nil {
+			return "", nil, err
+		}
+		if strings.TrimSpace(id) == "" {
+			return "", nil, errors.New("board patch requires board id")
+		}
+		resolvedPatch, err := resolveCLITextOrFile(patch, patchFile, "patch", "patch-file")
+		if err != nil {
+			return "", nil, err
+		}
+		if strings.TrimSpace(resolvedPatch) == "" {
+			return "", nil, errors.New("board patch requires --patch or --patch-file")
+		}
+		return rpcv1.MethodBoardPatch, map[string]any{
+			"id":           id,
+			"patch":        resolvedPatch,
+			"title":        title,
+			"expected_rev": expectedRev,
+		}, nil
+	case "unpin":
+		var id string
+		if err := parseSubFlagsWithID("board unpin", args, target, stderr, "id", "board id", &id, nil); err != nil {
+			return "", nil, err
+		}
+		if strings.TrimSpace(id) == "" {
+			return "", nil, errors.New("board unpin requires board id")
+		}
+		return rpcv1.MethodBoardUnpin, map[string]any{"id": id}, nil
+	default:
+		return "", nil, fmt.Errorf("unknown board subcommand %q (want list|get|pin|patch|unpin)", sub)
+	}
 }

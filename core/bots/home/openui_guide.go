@@ -50,10 +50,25 @@ func OpenUIGuide() string {
 			"`@OpenDiff(path?)`, `@ReplyItem(itemId, answer)`, `@OpenUrl(\"https://...\")`, " +
 			"`@CopyToClipboard(text)`, `@Set($var, value)`, `@Reset($var)`",
 		"",
-		"Reference manual: read `OPENUI_REFERENCE.md` in your home folder on demand for all 60 standard library " +
-			"`@Functions`, advanced analytical charts (`WaterfallChart`, `FunnelChart`, `Heatmap`, `Gantt`, " +
-			"`DistributionChart`, `DumbbellChart`, `IntervalsChart`, `StatusTimeline`, `Leaderboard`, `ChecksRing`, " +
-			"`SingleStackedBarChart`), `SourceNote` provenance rules, and full widget signatures.",
+		"Live Monitoring (`Query` — read-only, zero-instrumentation):",
+		"- Inspect 5-20 sample lines first, then bind " +
+			"`m = Query(\"stream.parse\", {source: \"file\"|\"terminal\", path|pane_id, " +
+			"format: \"regex\"|\"kv\"|\"jsonl\"|\"csv\", pattern?}, fallback, 1)` " +
+			"to `LineChart`/`AreaChart`/`Sparkline` (`m.labels`, `m.columns.<field>`), `KPI` (`m.latest.<field>`), " +
+			"`Progress` (`m.progress.pct`), and `Alert`/`Code` (`m.alerts`, `m.tail`).",
+		"- Companion live tools: `process.stats` (PID/name CPU% & RAM), `http.get_local` (loopback JSON/Prometheus), " +
+			"and `terminal.list` (discover NeoWarp terminal panes).",
+		"",
+		"Iterative Editing (`Canvas` / `Warehouse` / `Board`):",
+		"- For complex dashboards or iterative changes: run `$NEOWARP_BOT_CLI warehouse list` (lightweight metadata) -> " +
+			"`canvas create --from-warehouse <id> --patch \"...\"`; apply follow-up edits with `canvas patch <id> --patch \"...\"` " +
+			"(only changed statements, `name = null` to delete) instead of rewriting the whole UI.",
+		"- Pin finalized or live dashboards to the Right Sidebar via `board pin --canvas <id>` (update with `board patch <id>`).",
+		"",
+		"Reference manual: read `OPENUI_REFERENCE.md` in your home folder on demand for all 60 `@Functions`, " +
+			"advanced analytical charts (`WaterfallChart`, `FunnelChart`, `Heatmap`, `Gantt`, `DistributionChart`, " +
+			"`DumbbellChart`, `IntervalsChart`, `StatusTimeline`, `Leaderboard`, `ChecksRing`, `SingleStackedBarChart`), " +
+			"live `stream.parse` recipes, Warehouse/Canvas/Board CLI workflows, `SourceNote` provenance, and full widget signatures.",
 		"",
 		"Example:",
 		openUIGuideExample,

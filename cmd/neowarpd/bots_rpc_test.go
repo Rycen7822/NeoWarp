@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -25,6 +27,8 @@ import (
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters"
 	"github.com/Rycen7822/NeoWarp/core/chat/checkpoints"
 	chatjournal "github.com/Rycen7822/NeoWarp/core/chat/journal"
+	"github.com/Rycen7822/NeoWarp/core/controlspec"
+	"github.com/Rycen7822/NeoWarp/core/mcpserver"
 	"github.com/Rycen7822/NeoWarp/core/scheduler/policy"
 	"github.com/Rycen7822/NeoWarp/platform/ipc"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
@@ -2039,4 +2043,484 @@ func waitForRPCPendingPrompt(t *testing.T, ctx context.Context, cli interface {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatalf("timed out waiting for RPC pending prompt %q", wantID)
+}
+
+func TestWarehouseCanvasBoardRPCCliMCPAndDesktopSync(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	dir := t.TempDir()
+	ep, err := ipc.DefaultEndpoint(dir)
+	if err != nil {
+		t.Fatalf("DefaultEndpoint: %v", err)
+	}
+
+	var daemonRef *Daemon
+	ready := make(chan struct{})
+	daemonErr := make(chan error, 1)
+	go func() {
+		daemonErr <- runDaemonWithOptions(ctx, Config{DataDir: dir, IdleTimeout: 0}, bytes.NewReader(nil), io.Discard, io.Discard, daemonOptions{
+			OnReady: func(d *Daemon) {
+				daemonRef = d
+				close(ready)
+			},
+		})
+	}()
+	select {
+	case <-ready:
+	case err := <-daemonErr:
+		t.Fatalf("daemon exited early: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for daemon ready")
+	}
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-daemonErr:
+		case <-time.After(5 * time.Second):
+		}
+	})
+	time.Sleep(40 * time.Millisecond)
+
+	t.Setenv("NEOWARP_IPC_ENDPOINT", ep.Address)
+
+	runCmd := func(args ...string) string {
+		t.Helper()
+		var out, errBuf bytes.Buffer
+		code := runCLI(args, bytes.NewReader(nil), &out, &errBuf)
+		if code != 0 {
+			t.Fatalf("runCLI(%v) exited %d: stderr=%s", args, code, errBuf.String())
+		}
+		return out.String()
+	}
+
+	cli := attachTestIPCClient(t, ctx, daemonRef, nil)
+
+	var bot bots.Bot
+	if err := cli.Call(ctx, rpcv1.MethodBotCreate, map[string]any{
+		"slug": "surface-bot", "name": "Surface Bot", "agent": "codex",
+	}, &bot); err != nil {
+		t.Fatalf("bot.create: %v", err)
+	}
+	t.Setenv("NEOWARP_BOT_ID", bot.ID)
+	t.Setenv("NEOWARP_SESSION_ID", "sess-surface-1")
+
+	listRaw := runCmd("warehouse", "list")
+	if strings.Contains(listRaw, `"openui_source"`) {
+		t.Fatalf("warehouse list must return metadata only (no openui_source): %s", listRaw)
+	}
+	var whList struct {
+		Templates []home.WarehouseSummary `json:"templates"`
+	}
+	if err := json.Unmarshal([]byte(listRaw), &whList); err != nil {
+		t.Fatalf("unmarshal warehouse list: %v (%s)", err, listRaw)
+	}
+	foundTrain := false
+	for _, tpl := range whList.Templates {
+		if tpl.ID == "live-train-monitor" {
+			foundTrain = true
+			break
+		}
+	}
+	if !foundTrain {
+		t.Fatalf("warehouse list missing live-train-monitor: %+v", whList.Templates)
+	}
+
+	getRaw := runCmd("warehouse", "get", "live-train-monitor")
+	var whGet struct {
+		home.WarehouseTemplate
+		StatementNames []string `json:"statement_names"`
+	}
+	if err := json.Unmarshal([]byte(getRaw), &whGet); err != nil {
+		t.Fatalf("unmarshal warehouse get: %v (%s)", err, getRaw)
+	}
+	if whGet.ID != "live-train-monitor" || strings.TrimSpace(whGet.OpenUISource) == "" || len(whGet.StatementNames) == 0 {
+		t.Fatalf("unexpected warehouse get result: %+v", whGet)
+	}
+
+	createRaw := runCmd(
+		"canvas", "create",
+		"--id", "train-run-1",
+		"--title", "Train Run 1",
+		"--from-warehouse", "live-train-monitor",
+		"--patch", `$run_tag = "alpha"`,
+	)
+	var createdCanvas struct {
+		home.CanvasRecord
+		StatementNames []string `json:"statement_names"`
+	}
+	if err := json.Unmarshal([]byte(createRaw), &createdCanvas); err != nil {
+		t.Fatalf("unmarshal canvas create: %v (%s)", err, createRaw)
+	}
+	if createdCanvas.ID != "train-run-1" || createdCanvas.Revision != 1 ||
+		createdCanvas.TemplateID != "live-train-monitor" ||
+		createdCanvas.SessionID != "sess-surface-1" ||
+		!strings.Contains(createdCanvas.OpenUISource, `$run_tag = "alpha"`) {
+		t.Fatalf("unexpected created canvas: %+v", createdCanvas)
+	}
+
+	canvasSyncCh := make(chan map[string]any, 16)
+	boardSyncCh := make(chan map[string]any, 16)
+	desktopCli := attachTestDesktopClient(t, ctx, daemonRef, func(_ context.Context, method string, raw json.RawMessage) (any, error) {
+		var body map[string]any
+		_ = json.Unmarshal(raw, &body)
+		switch method {
+		case rpcv1.MethodDesktopCanvasSync:
+			canvasSyncCh <- body
+			return map[string]any{"ok": true}, nil
+		case rpcv1.MethodDesktopBoardSync:
+			boardSyncCh <- body
+			return map[string]any{"ok": true}, nil
+		default:
+			return map[string]any{"ok": true}, nil
+		}
+	}, nil)
+	if err := desktopCli.Call(ctx, rpcv1.MethodDesktopRegister, map[string]any{
+		"host_id": "desktop-surface-test",
+	}, nil); err != nil {
+		t.Fatalf("desktop.register: %v", err)
+	}
+
+	waitSync := func(ch <-chan map[string]any, label string) map[string]any {
+		t.Helper()
+		select {
+		case msg := <-ch:
+			return msg
+		case <-time.After(2 * time.Second):
+			t.Fatalf("timed out waiting for %s desktop bridge notification", label)
+			return nil
+		}
+	}
+
+	patchFile := filepath.Join(t.TempDir(), "patch.openui")
+	if err := os.WriteFile(patchFile, []byte("$run_tag = \"beta\"\n"), 0o600); err != nil {
+		t.Fatalf("write patch file: %v", err)
+	}
+	patchRaw := runCmd("canvas", "patch", "train-run-1", "--patch-file", patchFile, "--title", "Train Run 1b", "--expected-rev", "1")
+	var patchedCanvas home.CanvasRecord
+	if err := json.Unmarshal([]byte(patchRaw), &patchedCanvas); err != nil {
+		t.Fatalf("unmarshal canvas patch: %v (%s)", err, patchRaw)
+	}
+	if patchedCanvas.Revision != 2 || patchedCanvas.Title != "Train Run 1b" ||
+		!strings.Contains(patchedCanvas.OpenUISource, `$run_tag = "beta"`) {
+		t.Fatalf("unexpected patched canvas: %+v", patchedCanvas)
+	}
+	syncPatch := waitSync(canvasSyncCh, "canvas.patch")
+	if syncPatch["open"] != true || syncPatch["bot_id"] != bot.ID {
+		t.Fatalf("unexpected canvas.patch desktop sync payload: %+v", syncPatch)
+	}
+
+	err = cli.Call(ctx, rpcv1.MethodCanvasPatch, map[string]any{
+		"id":           "train-run-1",
+		"bot_id":       bot.ID,
+		"patch":        `$run_tag = "stale"`,
+		"expected_rev": 1,
+	}, nil)
+	assertRPCErrorCode(t, err, rpcv1.CodeStaleRevision)
+
+	for _, badPatch := range []string{"not valid ???", "root = null"} {
+		err = cli.Call(ctx, rpcv1.MethodCanvasPatch, map[string]any{
+			"id":     "train-run-1",
+			"bot_id": bot.ID,
+			"patch":  badPatch,
+		}, nil)
+		assertRPCErrorCode(t, err, rpcv1.CodeInvalidParams)
+	}
+	var afterBad home.CanvasRecord
+	if err := cli.Call(ctx, rpcv1.MethodCanvasGet, map[string]any{"id": "train-run-1", "bot_id": bot.ID}, &afterBad); err != nil {
+		t.Fatalf("canvas.get after bad patch: %v", err)
+	}
+	if afterBad.Revision != 2 || !strings.Contains(afterBad.OpenUISource, `$run_tag = "beta"`) {
+		t.Fatalf("invalid patch mutated canvas: %+v", afterBad)
+	}
+
+	undoRaw := runCmd("canvas", "undo", "train-run-1")
+	var undoneCanvas home.CanvasRecord
+	if err := json.Unmarshal([]byte(undoRaw), &undoneCanvas); err != nil {
+		t.Fatalf("unmarshal canvas undo: %v (%s)", err, undoRaw)
+	}
+	if undoneCanvas.Revision != 3 || !strings.Contains(undoneCanvas.OpenUISource, `$run_tag = "alpha"`) {
+		t.Fatalf("unexpected undone canvas: %+v", undoneCanvas)
+	}
+	_ = waitSync(canvasSyncCh, "canvas.undo")
+
+	err = cli.Call(ctx, rpcv1.MethodCanvasUndo, map[string]any{"id": "train-run-1", "bot_id": bot.ID}, nil)
+	assertRPCErrorCode(t, err, rpcv1.CodeInvalidParams)
+
+	saveRaw := runCmd(
+		"warehouse", "save",
+		"--id", "custom-train-tpl",
+		"--name", "Custom Train",
+		"--description", "Saved from canvas",
+		"--tags", "ml,custom",
+		"--from-canvas", "train-run-1",
+	)
+	var savedTpl home.WarehouseTemplate
+	if err := json.Unmarshal([]byte(saveRaw), &savedTpl); err != nil || savedTpl.ID != "custom-train-tpl" {
+		t.Fatalf("unexpected warehouse save output: %s err=%v", saveRaw, err)
+	}
+	filteredListRaw := runCmd("warehouse", "list", "--tag", "custom")
+	if strings.Contains(filteredListRaw, `"openui_source"`) || !strings.Contains(filteredListRaw, "custom-train-tpl") {
+		t.Fatalf("unexpected filtered warehouse list: %s", filteredListRaw)
+	}
+	_ = runCmd("warehouse", "delete", "custom-train-tpl")
+
+	pinRaw := runCmd("board", "pin", "--canvas", "train-run-1", "--title", "Pinned Train")
+	var pinnedBoard home.BoardRecord
+	if err := json.Unmarshal([]byte(pinRaw), &pinnedBoard); err != nil {
+		t.Fatalf("unmarshal board pin: %v (%s)", err, pinRaw)
+	}
+	if pinnedBoard.ID == "" || pinnedBoard.SourceCanvasID != "train-run-1" || pinnedBoard.Revision != 1 {
+		t.Fatalf("unexpected pinned board: %+v", pinnedBoard)
+	}
+	syncPin := waitSync(boardSyncCh, "board.pin")
+	if boardsArr, ok := syncPin["boards"].([]any); !ok || len(boardsArr) != 1 {
+		t.Fatalf("expected 1 board in board.pin sync, got %+v", syncPin)
+	}
+
+	bPatchRaw := runCmd("board", "patch", pinnedBoard.ID, "--patch", `$run_tag = "gamma"`, "--expected-rev", "1")
+	var patchedBoard home.BoardRecord
+	if err := json.Unmarshal([]byte(bPatchRaw), &patchedBoard); err != nil {
+		t.Fatalf("unmarshal board patch: %v (%s)", err, bPatchRaw)
+	}
+	if patchedBoard.Revision != 2 || !strings.Contains(patchedBoard.OpenUISource, `$run_tag = "gamma"`) {
+		t.Fatalf("unexpected patched board: %+v", patchedBoard)
+	}
+	_ = waitSync(boardSyncCh, "board.patch")
+
+	var editedBoard home.BoardRecord
+	if err := cli.Call(ctx, rpcv1.MethodBoardEdit, map[string]any{
+		"id":           pinnedBoard.ID,
+		"field_key":    "run_tag",
+		"value":        "delta",
+		"expected_rev": 2,
+	}, &editedBoard); err != nil {
+		t.Fatalf("board.edit: %v", err)
+	}
+	if editedBoard.Revision != 3 || editedBoard.State["run_tag"] != "delta" {
+		t.Fatalf("unexpected edited board: %+v", editedBoard)
+	}
+	_ = waitSync(boardSyncCh, "board.edit")
+
+	err = cli.Call(ctx, rpcv1.MethodBoardEdit, map[string]any{
+		"id":           pinnedBoard.ID,
+		"field_key":    "run_tag",
+		"value":        "stale",
+		"expected_rev": 2,
+	}, nil)
+	assertRPCErrorCode(t, err, rpcv1.CodeStaleRevision)
+
+	var metaBoard home.BoardRecord
+	if err := cli.Call(ctx, rpcv1.MethodBoardUpdateMeta, map[string]any{
+		"id":        pinnedBoard.ID,
+		"collapsed": true,
+	}, &metaBoard); err != nil {
+		t.Fatalf("board.update_meta: %v", err)
+	}
+	if !metaBoard.Collapsed {
+		t.Fatalf("expected collapsed=true after board.update_meta: %+v", metaBoard)
+	}
+	_ = waitSync(boardSyncCh, "board.update_meta")
+
+	unpinRaw := runCmd("board", "unpin", pinnedBoard.ID)
+	var unpinRes map[string]any
+	if err := json.Unmarshal([]byte(unpinRaw), &unpinRes); err != nil || unpinRes["ok"] != true {
+		t.Fatalf("unexpected board unpin output: %s err=%v", unpinRaw, err)
+	}
+	syncUnpin := waitSync(boardSyncCh, "board.unpin")
+	if boardsArr, ok := syncUnpin["boards"].([]any); !ok || len(boardsArr) != 0 {
+		t.Fatalf("expected 0 boards in board.unpin sync, got %+v", syncUnpin)
+	}
+
+	delRaw := runCmd("canvas", "delete", "train-run-1")
+	var delRes map[string]any
+	if err := json.Unmarshal([]byte(delRaw), &delRes); err != nil || delRes["ok"] != true {
+		t.Fatalf("unexpected canvas delete output: %s err=%v", delRaw, err)
+	}
+	syncDel := waitSync(canvasSyncCh, "canvas.delete")
+	if syncDel["deleted_id"] != "train-run-1" || syncDel["open"] != false {
+		t.Fatalf("unexpected canvas.delete desktop sync: %+v", syncDel)
+	}
+
+	botTok, _, err := daemonRef.mcpSrv.MintToken(mcpserver.CallerIdentity{
+		Preset:    controlspec.PresetBot,
+		BotID:     bot.ID,
+		SessionID: "sess-mcp-1",
+	})
+	if err != nil {
+		t.Fatalf("MintToken(bot): %v", err)
+	}
+	daemonRef.mcpSrv.SetPolicy(true, false)
+	chatTok, _, err := daemonRef.mcpSrv.MintToken(mcpserver.CallerIdentity{
+		Preset:    controlspec.PresetChatAgent,
+		SessionID: "sess-chat-1",
+	})
+	if err != nil {
+		t.Fatalf("MintToken(chat): %v", err)
+	}
+
+	callMCP := func(tok, toolName string, args map[string]any) (int, map[string]any) {
+		t.Helper()
+		reqBody, _ := json.Marshal(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      1,
+			"method":  "tools/call",
+			"params":  map[string]any{"name": toolName, "arguments": args},
+		})
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/ade/mcp", bytes.NewReader(reqBody))
+		req.Header.Set("Authorization", "Bearer "+tok)
+		rec := httptest.NewRecorder()
+		daemonRef.mcpSrv.ServeHTTP(rec, req)
+		var env map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &env)
+		return rec.Code, env
+	}
+
+	if code, env := callMCP(chatTok, "neowarp_warehouse_list", map[string]any{}); code != http.StatusOK || env["error"] == nil {
+		t.Fatalf("chat-agent must be denied neowarp_warehouse_list: code=%d env=%+v", code, env)
+	}
+	if code, env := callMCP(botTok, "neowarp_canvas_create", map[string]any{
+		"id":             "mcp-canvas",
+		"title":          "MCP Canvas",
+		"from_warehouse": "live-train-monitor",
+		"patch":          `$via = "mcp"`,
+	}); code != http.StatusOK || env["error"] != nil {
+		t.Fatalf("bot neowarp_canvas_create failed: code=%d env=%+v", code, env)
+	}
+	_ = waitSync(canvasSyncCh, "mcp canvas.create")
+	var mcpCanvas home.CanvasRecord
+	if err := cli.Call(ctx, rpcv1.MethodCanvasGet, map[string]any{"id": "mcp-canvas", "bot_id": bot.ID}, &mcpCanvas); err != nil {
+		t.Fatalf("canvas.get mcp-canvas: %v", err)
+	}
+	if mcpCanvas.BotID != bot.ID || mcpCanvas.SessionID != "sess-mcp-1" ||
+		!strings.Contains(mcpCanvas.OpenUISource, `$via = "mcp"`) {
+		t.Fatalf("MCP dispatch did not auto-inject caller BotID/SessionID: %+v", mcpCanvas)
+	}
+	if code, env := callMCP(botTok, "neowarp_board_pin", map[string]any{
+		"id":        "mcp-board",
+		"canvas_id": "mcp-canvas",
+	}); code != http.StatusOK || env["error"] != nil {
+		t.Fatalf("bot neowarp_board_pin failed: code=%d env=%+v", code, env)
+	}
+	_ = waitSync(boardSyncCh, "mcp board.pin")
+	if code, env := callMCP(botTok, "neowarp_board_unpin", map[string]any{
+		"id": "mcp-board",
+	}); code != http.StatusOK || env["error"] != nil {
+		t.Fatalf("bot neowarp_board_unpin failed: code=%d env=%+v", code, env)
+	}
+	_ = waitSync(boardSyncCh, "mcp board.unpin")
+
+	bigFile := filepath.Join(t.TempDir(), "too-big.openui")
+	if err := os.WriteFile(bigFile, bytes.Repeat([]byte("a"), maxCLIOpenUIFileBytes+1), 0o600); err != nil {
+		t.Fatalf("write oversized file: %v", err)
+	}
+	if _, err := resolveCLITextOrFile("", bigFile, "source", "source-file"); err == nil {
+		t.Fatal("expected resolveCLITextOrFile to reject files exceeding 256 KiB")
+	}
+	badUTF8File := filepath.Join(t.TempDir(), "bad-utf8.openui")
+	if err := os.WriteFile(badUTF8File, []byte{0xff, 0xfe, 0xfd}, 0o600); err != nil {
+		t.Fatalf("write invalid utf-8 file: %v", err)
+	}
+	if _, err := resolveCLITextOrFile("", badUTF8File, "patch", "patch-file"); err == nil {
+		t.Fatal("expected resolveCLITextOrFile to reject non-UTF-8 file")
+	}
+	if _, err := resolveCLITextOrFile("", t.TempDir(), "patch", "patch-file"); err == nil {
+		t.Fatal("expected resolveCLITextOrFile to reject directory")
+	}
+	realPatch := filepath.Join(t.TempDir(), "real.openui")
+	_ = os.WriteFile(realPatch, []byte(`root = Text("ok")`), 0o600)
+	symPatch := filepath.Join(t.TempDir(), "link.openui")
+	if os.Symlink(realPatch, symPatch) == nil {
+		if _, err := resolveCLITextOrFile("", symPatch, "patch", "patch-file"); err == nil {
+			t.Fatal("expected resolveCLITextOrFile to reject symlink")
+		}
+	}
+
+	var target cliTargetConfig
+	_, pOpenEq, err := buildCanvasCall(
+		"create", []string{"--title", "T", "--source", `root = Text("a")`, "--open=false"}, &target, io.Discard,
+	)
+	if err != nil || pOpenEq.(map[string]any)["open"] != false {
+		t.Fatalf("canvas create --open=false = (%+v, %v)", pOpenEq, err)
+	}
+	_, pOpenSp, err := buildCanvasCall(
+		"create", []string{"--title", "T", "--source", `root = Text("a")`, "--open", "false"}, &target, io.Discard,
+	)
+	if err != nil || pOpenSp.(map[string]any)["open"] != false {
+		t.Fatalf("canvas create --open false = (%+v, %v)", pOpenSp, err)
+	}
+	_, pUndo, err := buildCanvasCall("undo", []string{"--open", "false", "train-run-1"}, &target, io.Discard)
+	if err != nil || pUndo.(map[string]any)["open"] != false || pUndo.(map[string]any)["id"] != "train-run-1" {
+		t.Fatalf("canvas undo --open false id = (%+v, %v)", pUndo, err)
+	}
+	_, pDefOpen, err := buildCanvasCall(
+		"create", []string{"--title", "T", "--source", `root = Text("a")`}, &target, io.Discard,
+	)
+	if err != nil || pDefOpen.(map[string]any)["open"] != true {
+		t.Fatalf("canvas create default open = (%+v, %v)", pDefOpen, err)
+	}
+	_, pTags, err := buildWarehouseCall(
+		"save", []string{"--name", "N", "--tags", " ml , , live , ", "--source", `root = Text("a")`}, &target, io.Discard,
+	)
+	if err != nil {
+		t.Fatalf("warehouse save tags err = %v", err)
+	}
+	if tags, _ := pTags.(map[string]any)["tags"].([]string); len(tags) != 2 || tags[0] != "ml" || tags[1] != "live" {
+		t.Fatalf("warehouse save trimmed tags = %v, want [ml live]", tags)
+	}
+
+	var bot2 bots.Bot
+	if err := cli.Call(ctx, rpcv1.MethodBotCreate, map[string]any{
+		"slug": "surface-bot-2", "name": "Surface Bot 2", "agent": "codex",
+	}, &bot2); err != nil {
+		t.Fatalf("bot.create bot2: %v", err)
+	}
+	bot2Tok, _, err := daemonRef.mcpSrv.MintToken(mcpserver.CallerIdentity{
+		Preset:    controlspec.PresetBot,
+		BotID:     bot2.ID,
+		SessionID: "sess-mcp-2",
+	})
+	if err != nil {
+		t.Fatalf("MintToken(bot2): %v", err)
+	}
+	assertMCPDenied := func(toolName string, args map[string]any) {
+		t.Helper()
+		code, env := callMCP(bot2Tok, toolName, args)
+		res, _ := env["result"].(map[string]any)
+		isErr, _ := res["isError"].(bool)
+		if code != http.StatusOK || (env["error"] == nil && !isErr) {
+			t.Fatalf("bot2 must be denied %s on bot1 canvas: code=%d env=%+v", toolName, code, env)
+		}
+	}
+	assertMCPDenied("neowarp_canvas_get", map[string]any{"id": "mcp-canvas", "bot_id": bot.ID})
+	assertMCPDenied("neowarp_canvas_delete", map[string]any{"id": "mcp-canvas", "bot_id": bot.ID})
+
+	var keepBoard home.BoardRecord
+	if err := cli.Call(ctx, rpcv1.MethodBoardPin, map[string]any{
+		"id":            "keep-meta-board",
+		"title":         "Keep Meta",
+		"openui_source": `root = Text("v1")`,
+	}, &keepBoard); err != nil {
+		t.Fatalf("board.pin keep-meta: %v", err)
+	}
+	_ = waitSync(boardSyncCh, "board.pin keep-meta")
+	if err := cli.Call(ctx, rpcv1.MethodBoardUpdateMeta, map[string]any{
+		"id":        "keep-meta-board",
+		"collapsed": true,
+		"order":     5,
+	}, nil); err != nil {
+		t.Fatalf("board.update_meta keep-meta: %v", err)
+	}
+	_ = waitSync(boardSyncCh, "board.update_meta keep-meta")
+	var repinned home.BoardRecord
+	if err := cli.Call(ctx, rpcv1.MethodBoardPin, map[string]any{
+		"id":            "keep-meta-board",
+		"openui_source": `root = Text("v2")`,
+	}, &repinned); err != nil {
+		t.Fatalf("board.pin repin: %v", err)
+	}
+	if !repinned.Collapsed || repinned.Order != 5 {
+		t.Fatalf("re-pin wiped user board layout: collapsed=%v order=%d", repinned.Collapsed, repinned.Order)
+	}
+	_ = waitSync(boardSyncCh, "board.pin repin")
 }

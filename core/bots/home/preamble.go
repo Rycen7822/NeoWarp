@@ -145,6 +145,17 @@ func buildToolsSection(cli string) string {
 		fmt.Sprintf("- Coordinate worktree workers: `%s orchestration worker-start`, `%s orchestration send`, `%s orchestration check`.", cli, cli, cli),
 		fmt.Sprintf("- Inspect bot chats and open files in background: `%s bot chats`, `%s file open`, `%s file diff`.", cli, cli, cli),
 		"- Render native interactive UI (cards, KPIs, tables, charts, diffs, forms, action buttons) via fenced ` ```openui ` blocks.",
+		fmt.Sprintf(
+			"- Reuse OpenUI Warehouse templates (metadata-only list, on-demand fetch): "+
+				"`%s warehouse list`, `%s warehouse get <id>`, `%s warehouse save`.",
+			cli, cli, cli,
+		),
+		fmt.Sprintf(
+			"- Manage live Canvas & Right-Sidebar Board (incremental MergePatch, instant render): "+
+				"`%s canvas create --from-warehouse <id> --patch ...`, `%s canvas patch <id> --patch ...`, "+
+				"`%s canvas undo <id>`, `%s board pin --canvas <id>`, `%s board patch <id>`.",
+			cli, cli, cli, cli, cli,
+		),
 	}
 	return strings.Join(lines, "\n")
 }

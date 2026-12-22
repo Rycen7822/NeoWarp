@@ -130,6 +130,21 @@ func TestPreambleOrderFenceCodexEscapeAndAntigravityRule(t *testing.T) {
 	if !strings.Contains(pCodex, "(5 more lines in MEMORY.md not loaded)") || !strings.Contains(pCodex, `\u0024skill`) {
 		t.Fatalf("expected 200-line cap and Codex $ escape in preamble")
 	}
+	toolsSection := pCodex[idxTools:idxSoul]
+	for _, want := range []string{
+		"neowarpd warehouse list",
+		"neowarpd warehouse get <id>",
+		"neowarpd warehouse save",
+		"neowarpd canvas create --from-warehouse <id> --patch ...",
+		"neowarpd canvas patch <id> --patch ...",
+		"neowarpd canvas undo <id>",
+		"neowarpd board pin --canvas <id>",
+		"neowarpd board patch <id>",
+	} {
+		if !strings.Contains(toolsSection, want) {
+			t.Fatalf("preamble Tools section missing %q", want)
+		}
+	}
 
 	pAgy := BuildPreamble(PreambleInput{Name: "Helper", Agent: "antigravity", BotCLI: "neowarpd"})
 	if !strings.Contains(pAgy, "<cli_overrides>") {
@@ -769,12 +784,30 @@ func TestOpenUIGuideConciseReferenceHandbookAndWriteHome(t *testing.T) {
 		"FilterBar",
 		"SourceNote",
 		"EditableTable",
+		"Live Monitoring (`Query`",
+		"stream.parse",
+		"m.labels",
+		"m.columns.<field>",
+		"m.latest.<field>",
+		"m.progress.pct",
+		"m.alerts",
+		"m.tail",
+		"process.stats",
+		"http.get_local",
+		"terminal.list",
+		"Iterative Editing (`Canvas` / `Warehouse` / `Board`)",
+		"warehouse list",
+		"canvas create --from-warehouse <id> --patch",
+		"canvas patch <id> --patch",
+		"name = null",
+		"board pin --canvas <id>",
 		OpenUIReferenceFileName,
 	} {
 		if !strings.Contains(guide, want) {
 			t.Fatalf("OpenUIGuide() missing %q", want)
 		}
 	}
+	assertBalancedCodeFences(t, "OpenUIGuide()", guide)
 
 	ref := OpenUIReferenceDoc()
 	for _, want := range []string{
@@ -798,11 +831,39 @@ func TestOpenUIGuideConciseReferenceHandbookAndWriteHome(t *testing.T) {
 		"@Stats",
 		"@MixColor",
 		"own-knowledge",
+		"## 8. Live Monitoring Queries",
+		"stream.parse",
+		"alert_pattern",
+		"progress_current",
+		"progress_total",
+		"max_points",
+		"tail_lines",
+		"distro",
+		"pane_id",
+		"tqdm",
+		"format: \"jsonl\"",
+		"format: \"csv\"",
+		"source: \"terminal\"",
+		"process.stats",
+		"http.get_local",
+		"terminal.list",
+		"## 9. Warehouse, Canvas & Board",
+		"warehouse list",
+		"warehouse get <id>",
+		"warehouse save",
+		"canvas create",
+		"canvas patch <id>",
+		"canvas undo <id>",
+		"board pin --canvas <canvas-id>",
+		"board patch <id>",
+		"MergePatch",
+		"stmtName = null",
 	} {
 		if !strings.Contains(ref, want) {
 			t.Fatalf("OpenUIReferenceDoc() missing %q", want)
 		}
 	}
+	assertBalancedCodeFences(t, "OpenUIReferenceDoc()", ref)
 
 	folder, err := ReserveHome(t.TempDir(), "ref-bot")
 	if err != nil {
@@ -822,5 +883,18 @@ func TestOpenUIGuideConciseReferenceHandbookAndWriteHome(t *testing.T) {
 	}
 	if err := WriteHome(folder, cfg, "# Soul\n"); err != nil {
 		t.Fatalf("WriteHome idempotent refresh: %v", err)
+	}
+}
+
+func assertBalancedCodeFences(t *testing.T, name, doc string) {
+	t.Helper()
+	fences := 0
+	for _, ln := range strings.Split(doc, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(ln), "```") {
+			fences++
+		}
+	}
+	if fences == 0 || fences%2 != 0 {
+		t.Fatalf("%s has unbalanced markdown code fences: count=%d", name, fences)
 	}
 }

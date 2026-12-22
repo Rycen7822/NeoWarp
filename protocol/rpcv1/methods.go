@@ -142,6 +142,28 @@ const (
 )
 
 const (
+	MethodWarehouseList   = "warehouse.list"
+	MethodWarehouseGet    = "warehouse.get"
+	MethodWarehouseSave   = "warehouse.save"
+	MethodWarehouseDelete = "warehouse.delete"
+
+	MethodCanvasList   = "canvas.list"
+	MethodCanvasGet    = "canvas.get"
+	MethodCanvasCreate = "canvas.create"
+	MethodCanvasPatch  = "canvas.patch"
+	MethodCanvasUndo   = "canvas.undo"
+	MethodCanvasDelete = "canvas.delete"
+
+	MethodBoardList       = "board.list"
+	MethodBoardGet        = "board.get"
+	MethodBoardPin        = "board.pin"
+	MethodBoardPatch      = "board.patch"
+	MethodBoardEdit       = "board.edit"
+	MethodBoardUpdateMeta = "board.update_meta"
+	MethodBoardUnpin      = "board.unpin"
+)
+
+const (
 	MethodEnvList            = "env.list"
 	MethodEnvSSHUpsert       = "env.ssh.upsert"
 	MethodEnvSSHDelete       = "env.ssh.delete"
@@ -169,6 +191,8 @@ const (
 	MethodDesktopTerminalOp   = "desktop.terminal.op"
 	MethodDesktopViewDispatch = "desktop.view.dispatch"
 	MethodDesktopStatusUpdate = "desktop.status.update"
+	MethodDesktopCanvasSync   = "desktop.canvas.sync"
+	MethodDesktopBoardSync    = "desktop.board.sync"
 )
 
 type HelloParams struct {

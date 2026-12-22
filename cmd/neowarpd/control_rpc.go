@@ -573,6 +573,8 @@ func (d *Daemon) dispatchControlOpWithApproval(
 		return d.dispatchApprovalOp(ctx, op, args)
 	case "bot.orchestration":
 		return d.dispatchBotOrchOp(ctx, caller, op, args)
+	case "warehouse", "canvas", "board":
+		return d.dispatchSurfaceOp(ctx, caller, op, args)
 	case "daemon":
 		return d.handleDaemonStatus(ctx, nil)
 	case "discovery":
@@ -959,6 +961,73 @@ func (d *Daemon) dispatchBotOrchOp(ctx context.Context, caller mcpserver.CallerI
 		return nil, mapBotsError(cerr)
 	}
 	return out, nil
+}
+
+func (d *Daemon) dispatchSurfaceOp(
+	ctx context.Context, caller mcpserver.CallerIdentity, op controlspec.Operation, args map[string]any,
+) (any, error) {
+	if !op.ReadOnly {
+		if err := d.requireBotsActive(); err != nil {
+			return nil, err
+		}
+	}
+	params := maps.Clone(args)
+	if params == nil {
+		params = map[string]any{}
+	}
+	if caller.Preset == controlspec.PresetBot && caller.BotID != "" {
+		if explicit := firstArgString(params, "bot_id", "botId"); explicit != "" && explicit != caller.BotID {
+			resolvedID, _, err := d.resolveOwnedBotHome(ctx, explicit, false)
+			if err != nil || resolvedID != caller.BotID {
+				return nil, capDeniedErr("bot caller cannot access another bot's surfaces")
+			}
+		}
+		delete(params, "botId")
+		params["bot_id"] = caller.BotID
+	} else if caller.BotID != "" && firstArgString(params, "bot_id", "botId") == "" {
+		params["bot_id"] = caller.BotID
+	}
+	if caller.SessionID != "" && firstArgString(params, "session_id", "sessionId") == "" {
+		params["session_id"] = caller.SessionID
+	}
+	raw, err := json.Marshal(params)
+	if err != nil {
+		return nil, invalidParamsErr(err)
+	}
+	switch op.Name {
+	case "warehouse.list":
+		return d.handleWarehouseList(ctx, raw)
+	case "warehouse.get":
+		return d.handleWarehouseGet(ctx, raw)
+	case "warehouse.save":
+		return d.handleWarehouseSave(ctx, raw)
+	case "warehouse.delete":
+		return d.handleWarehouseDelete(ctx, raw)
+	case "canvas.list":
+		return d.handleCanvasList(ctx, raw)
+	case "canvas.get":
+		return d.handleCanvasGet(ctx, raw)
+	case "canvas.create":
+		return d.handleCanvasCreate(ctx, raw)
+	case "canvas.patch":
+		return d.handleCanvasPatch(ctx, raw)
+	case "canvas.undo":
+		return d.handleCanvasUndo(ctx, raw)
+	case "canvas.delete":
+		return d.handleCanvasDelete(ctx, raw)
+	case "board.list":
+		return d.handleBoardList(ctx, raw)
+	case "board.get":
+		return d.handleBoardGet(ctx, raw)
+	case "board.pin":
+		return d.handleBoardPin(ctx, raw)
+	case "board.patch":
+		return d.handleBoardPatch(ctx, raw)
+	case "board.unpin":
+		return d.handleBoardUnpin(ctx, raw)
+	default:
+		return nil, invalidParamsErr(fmt.Errorf("unsupported surface op %q", op.Name))
+	}
 }
 
 func (d *Daemon) callDesktopRaw(ctx context.Context, method string, params any) (json.RawMessage, error) {
