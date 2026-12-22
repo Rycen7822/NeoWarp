@@ -13,7 +13,7 @@ core/       Headless domain logic and agent services (zero UI, zero terminal VT)
 runtime/    Foreground/headless PTY, shell integration, OpenSSH, and WSL 2 bridge
 platform/   Cross-cutting OS, storage, IPC, config, i18n, safety, and diagnostics
 protocol/   Frozen versioned wire and view schemas (rpcv1, viewsv1, integrationsv1)
-tests/      Import/AST architecture guards (arch/), integration suites, and Tear models (tear/)
+tests/      Architecture guards (arch/), black-box integration suites (integration/), and Tear models (tear/)
 ```
 
 ### Dependency Direction Rules (`tests/arch`)
@@ -37,7 +37,7 @@ tests/      Import/AST architecture guards (arch/), integration suites, and Tear
 ## Package Responsibilities
 
 ### `desktop/` — Native MyGo GUI
-- **`desktop/`**: Root application shell, titlebar/tab manager, daemon IPC adapters (`ade_daemon.go`, `bots_daemon.go`, `bots_ui_daemon.go`), and host controllers (`chat_host.go`, `bots_host.go`, `projects_host.go`, `desktop_bridge_exec.go`).
+- **`desktop/`**: Root application shell (`shell.go`, `shell_view.go`), daemon lifecycle & chat wire mapping (`ade_daemon.go`, `chat_wire.go`, `bots_daemon.go`, `bots_ui_daemon.go`), and host controllers (`chat_host.go`, `bots_host.go`, `projects_host.go`, `desktop_bridge_exec.go`).
 - **`desktop/theme` & `desktop/kit` & `desktop/icons`**: Unified design system aligned with `fixtures/ui-reference/ui-tokens.json`. Every surface derives colors exclusively from `theme.DerivedPalette` and geometry from `theme.LayoutRuler` / `config.FontSpec` (zero hardcoded RGB/hex literals in production UI packages).
 - **`desktop/workspace`**: Active tab binary `SplitTree`, PTY/shell OSC event bridge, Warp-style prompt input, syntax highlighting, and shell-first command completion.
 - **`desktop/chat` & `desktop/chat/openui`**: Virtualized O(1) transcript, three-layer work-run folding, 6-level composer dock, inline/block LaTeX math, SVG/carousel/alert Markdown fences, right-side Canvas, masked `SecretRequestCard`, and pure-Go OpenUI Lang 1.0 parser/evaluator/native renderer (Bot sessions only).

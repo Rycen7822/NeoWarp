@@ -1,4 +1,4 @@
-package viewsv1
+package protocol_test
 
 import (
 	"encoding/json"
@@ -6,10 +6,12 @@ import (
 	"math"
 	"strings"
 	"testing"
+
+	"github.com/Rycen7822/NeoWarp/protocol/viewsv1"
 )
 
 func TestAllViewKindsAndDraftOwnership(t *testing.T) {
-	kinds := AllViewKinds()
+	kinds := viewsv1.AllViewKinds()
 	if len(kinds) != 8 {
 		t.Fatalf("len(AllViewKinds()) = %d, want 8", len(kinds))
 	}
@@ -17,21 +19,21 @@ func TestAllViewKindsAndDraftOwnership(t *testing.T) {
 		if !k.Valid() {
 			t.Fatalf("kind %q reported invalid", k)
 		}
-		wantDraft := k == KindForm || k == KindEditor
+		wantDraft := k == viewsv1.KindForm || k == viewsv1.KindEditor
 		if k.OwnsLocalDraft() != wantDraft {
 			t.Fatalf("kind %q OwnsLocalDraft() = %v, want %v", k, k.OwnsLocalDraft(), wantDraft)
 		}
 	}
-	if ViewKind("WebView").Valid() {
+	if viewsv1.ViewKind("WebView").Valid() {
 		t.Fatal("WebView must never be a valid declarative view kind")
 	}
 }
 
 func TestOptimisticLockAndDraftProtection(t *testing.T) {
-	initial := ViewEnvelope{
-		APIVersion: APIVersion,
+	initial := viewsv1.ViewEnvelope{
+		APIVersion: viewsv1.APIVersion,
 		ViewID:     "form-exp-1",
-		Kind:       KindForm,
+		Kind:       viewsv1.KindForm,
 		Title:      "Experiment",
 		Revision:   1,
 		Payload:    json.RawMessage(`{"formId":"f1","fields":[{"id":"lr","label":"LR","kind":"number"}],"submitActionId":"run"}`),
@@ -40,44 +42,44 @@ func TestOptimisticLockAndDraftProtection(t *testing.T) {
 		t.Fatalf("initial.Validate(): %v", err)
 	}
 
-	stalePatch := ViewPatch{
-		APIVersion:   APIVersion,
+	stalePatch := viewsv1.ViewPatch{
+		APIVersion:   viewsv1.APIVersion,
 		ViewID:       "form-exp-1",
-		Kind:         KindForm,
+		Kind:         viewsv1.KindForm,
 		BaseRevision: 0,
 		Revision:     1,
 		Payload:      initial.Payload,
 	}
-	if _, err := ApplyPatch(initial, stalePatch, DraftState{}); !errors.Is(err, ErrStaleRevision) {
+	if _, err := viewsv1.ApplyPatch(initial, stalePatch, viewsv1.DraftState{}); !errors.Is(err, viewsv1.ErrStaleRevision) {
 		t.Fatalf("expected ErrStaleRevision, got %v", err)
 	}
 
-	overwriteForm := ViewPatch{
-		APIVersion:   APIVersion,
+	overwriteForm := viewsv1.ViewPatch{
+		APIVersion:   viewsv1.APIVersion,
 		ViewID:       "form-exp-1",
-		Kind:         KindForm,
+		Kind:         viewsv1.KindForm,
 		BaseRevision: 1,
 		Revision:     2,
 		Payload: json.RawMessage(
 			`{"formId":"f1","fields":[{"id":"lr","label":"LR","kind":"number","defaultValue":"0.01"}],"submitActionId":"run"}`,
 		),
 	}
-	dirtyDraft := DraftState{HasActiveDraft: true, DirtyFields: map[string]bool{"lr": true}}
-	if _, err := ApplyPatch(initial, overwriteForm, dirtyDraft); !errors.Is(err, ErrDraftProtected) {
+	dirtyDraft := viewsv1.DraftState{HasActiveDraft: true, DirtyFields: map[string]bool{"lr": true}}
+	if _, err := viewsv1.ApplyPatch(initial, overwriteForm, dirtyDraft); !errors.Is(err, viewsv1.ErrDraftProtected) {
 		t.Fatalf("expected ErrDraftProtected for dirty form field, got %v", err)
 	}
 
-	metaOnlyForm := ViewPatch{
-		APIVersion:   APIVersion,
+	metaOnlyForm := viewsv1.ViewPatch{
+		APIVersion:   viewsv1.APIVersion,
 		ViewID:       "form-exp-1",
-		Kind:         KindForm,
+		Kind:         viewsv1.KindForm,
 		BaseRevision: 1,
 		Revision:     2,
 		Payload: json.RawMessage(
 			`{"formId":"f1","fields":[{"id":"lr","label":"LR","kind":"number"}],"submitActionId":"run","validationErrors":{"lr":"must be > 0"}}`,
 		),
 	}
-	next, err := ApplyPatch(initial, metaOnlyForm, dirtyDraft)
+	next, err := viewsv1.ApplyPatch(initial, metaOnlyForm, dirtyDraft)
 	if err != nil {
 		t.Fatalf("metadata-only form patch should pass: %v", err)
 	}
@@ -85,89 +87,91 @@ func TestOptimisticLockAndDraftProtection(t *testing.T) {
 		t.Fatalf("next.Revision = %d, want 2", next.Revision)
 	}
 
-	editorView := ViewEnvelope{
-		APIVersion: APIVersion,
+	editorView := viewsv1.ViewEnvelope{
+		APIVersion: viewsv1.APIVersion,
 		ViewID:     "ed-notes",
-		Kind:       KindEditor,
+		Kind:       viewsv1.KindEditor,
 		Revision:   3,
 		Payload:    json.RawMessage(`{"path":"notes.md","language":"markdown","initialContent":"# Draft"}`),
 	}
-	diagPatch := ViewPatch{
-		APIVersion:   APIVersion,
+	diagPatch := viewsv1.ViewPatch{
+		APIVersion:   viewsv1.APIVersion,
 		ViewID:       "ed-notes",
-		Kind:         KindEditor,
+		Kind:         viewsv1.KindEditor,
 		BaseRevision: 3,
 		Revision:     4,
 		Payload:      json.RawMessage(`{"path":"notes.md","diagnostics":[{"line":1,"severity":"warning","message":"check"}]}`),
 	}
-	if _, err := ApplyPatch(editorView, diagPatch, DraftState{HasActiveDraft: true}); err != nil {
+	if _, err := viewsv1.ApplyPatch(editorView, diagPatch, viewsv1.DraftState{HasActiveDraft: true}); err != nil {
 		t.Fatalf("diagnostics-only editor patch should pass: %v", err)
 	}
-	overwriteEditor := ViewPatch{
-		APIVersion:   APIVersion,
+	overwriteEditor := viewsv1.ViewPatch{
+		APIVersion:   viewsv1.APIVersion,
 		ViewID:       "ed-notes",
-		Kind:         KindEditor,
+		Kind:         viewsv1.KindEditor,
 		BaseRevision: 3,
 		Revision:     4,
 		Payload:      json.RawMessage(`{"path":"notes.md","initialContent":"clobbered"}`),
 	}
-	if _, err := ApplyPatch(editorView, overwriteEditor, DraftState{HasActiveDraft: true}); !errors.Is(err, ErrDraftProtected) {
+	if _, err := viewsv1.ApplyPatch(
+		editorView, overwriteEditor, viewsv1.DraftState{HasActiveDraft: true},
+	); !errors.Is(err, viewsv1.ErrDraftProtected) {
 		t.Fatalf("expected ErrDraftProtected for active editor draft, got %v", err)
 	}
 }
 
 func TestStreamCursorMonotonicAndBudget(t *testing.T) {
-	cur, err := NewStreamCursor("stream-md-1", StreamKindMarkdown, 32)
+	cur, err := viewsv1.NewStreamCursor("stream-md-1", viewsv1.StreamKindMarkdown, 32)
 	if err != nil {
 		t.Fatalf("NewStreamCursor: %v", err)
 	}
 
-	if err := cur.Accept(StreamChunk{
+	if err := cur.Accept(viewsv1.StreamChunk{
 		StreamID: "stream-md-1",
 		ChunkSeq: 1,
-		Kind:     StreamKindMarkdown,
+		Kind:     viewsv1.StreamKindMarkdown,
 		Data:     "out-of-order",
-	}); !errors.Is(err, ErrStreamOutOfOrder) {
+	}); !errors.Is(err, viewsv1.ErrStreamOutOfOrder) {
 		t.Fatalf("expected ErrStreamOutOfOrder for initial seq 1, got %v", err)
 	}
 	if cur.NextSeq() != 0 || cur.BytesUsed() != 0 {
 		t.Fatalf("rejected chunk mutated cursor: next=%d bytes=%d", cur.NextSeq(), cur.BytesUsed())
 	}
 
-	if err := cur.Accept(StreamChunk{
+	if err := cur.Accept(viewsv1.StreamChunk{
 		StreamID: "stream-md-1",
 		ChunkSeq: 0,
-		Kind:     StreamKindMarkdown,
+		Kind:     viewsv1.StreamKindMarkdown,
 		Data:     "hello ",
 	}); err != nil {
 		t.Fatalf("Accept seq 0: %v", err)
 	}
 
-	if err := cur.Accept(StreamChunk{
+	if err := cur.Accept(viewsv1.StreamChunk{
 		StreamID: "stream-md-1",
 		ChunkSeq: 0,
-		Kind:     StreamKindMarkdown,
+		Kind:     viewsv1.StreamKindMarkdown,
 		Data:     "dup",
-	}); !errors.Is(err, ErrStreamOutOfOrder) {
+	}); !errors.Is(err, viewsv1.ErrStreamOutOfOrder) {
 		t.Fatalf("expected ErrStreamOutOfOrder for duplicate seq 0, got %v", err)
 	}
 
-	if err := cur.Accept(StreamChunk{
+	if err := cur.Accept(viewsv1.StreamChunk{
 		StreamID: "stream-md-1",
 		ChunkSeq: 1,
-		Kind:     StreamKindMarkdown,
+		Kind:     viewsv1.StreamKindMarkdown,
 		Data:     strings.Repeat("x", 30),
-	}); !errors.Is(err, ErrStreamBudgetExceeded) {
+	}); !errors.Is(err, viewsv1.ErrStreamBudgetExceeded) {
 		t.Fatalf("expected ErrStreamBudgetExceeded, got %v", err)
 	}
 	if cur.NextSeq() != 1 || cur.BytesUsed() != 6 {
 		t.Fatalf("over-budget chunk mutated cursor: next=%d bytes=%d", cur.NextSeq(), cur.BytesUsed())
 	}
 
-	if err := cur.Accept(StreamChunk{
+	if err := cur.Accept(viewsv1.StreamChunk{
 		StreamID: "stream-md-1",
 		ChunkSeq: 1,
-		Kind:     StreamKindMarkdown,
+		Kind:     viewsv1.StreamKindMarkdown,
 		Data:     "world",
 		EOF:      true,
 	}); err != nil {
@@ -177,12 +181,12 @@ func TestStreamCursorMonotonicAndBudget(t *testing.T) {
 		t.Fatalf("unexpected final state: closed=%v next=%d bytes=%d", cur.Closed(), cur.NextSeq(), cur.BytesUsed())
 	}
 
-	if err := cur.Accept(StreamChunk{
+	if err := cur.Accept(viewsv1.StreamChunk{
 		StreamID: "stream-md-1",
 		ChunkSeq: 2,
-		Kind:     StreamKindMarkdown,
+		Kind:     viewsv1.StreamKindMarkdown,
 		Data:     "late",
-	}); !errors.Is(err, ErrStreamClosed) {
+	}); !errors.Is(err, viewsv1.ErrStreamClosed) {
 		t.Fatalf("expected ErrStreamClosed after EOF, got %v", err)
 	}
 }
@@ -201,28 +205,29 @@ func TestUnknownFieldTolerancePaginationAndChartBounds(t *testing.T) {
 			"unknownTableFeature": "ignored"
 		}
 	}`
-	var env ViewEnvelope
+	var env viewsv1.ViewEnvelope
 	if err := json.Unmarshal([]byte(rawEnvelope), &env); err != nil {
 		t.Fatalf("envelope unknown field tolerance failed: %v", err)
 	}
 	if err := env.Validate(); err != nil {
 		t.Fatalf("env.Validate(): %v", err)
 	}
-	var tbl TableSpec
+	var tbl viewsv1.TableSpec
 	if err := json.Unmarshal(env.Payload, &tbl); err != nil {
 		t.Fatalf("table unknown field tolerance failed: %v", err)
 	}
 	if err := tbl.Pagination.Validate(); err != nil {
 		t.Fatalf("valid pagination failed: %v", err)
 	}
-	if err := (PageInfo{Offset: 250, Limit: 50, Total: 200}).Validate(); !errors.Is(err, ErrInvalidPagination) {
+	if err := (viewsv1.PageInfo{Offset: 250, Limit: 50, Total: 200}).Validate(); !errors.Is(err, viewsv1.ErrInvalidPagination) {
 		t.Fatalf("expected ErrInvalidPagination when offset > total, got %v", err)
 	}
-	if err := (PageInfo{Offset: 0, Limit: MaxTablePageLimit + 1, Total: 10}).Validate(); !errors.Is(err, ErrInvalidPagination) {
+	overLimit := viewsv1.PageInfo{Offset: 0, Limit: viewsv1.MaxTablePageLimit + 1, Total: 10}
+	if err := overLimit.Validate(); !errors.Is(err, viewsv1.ErrInvalidPagination) {
 		t.Fatalf("expected ErrInvalidPagination when limit > max, got %v", err)
 	}
 
-	allTypes := AllChartTypes()
+	allTypes := viewsv1.AllChartTypes()
 	if len(allTypes) != 13 {
 		t.Fatalf("len(AllChartTypes()) = %d, want 13", len(allTypes))
 	}
@@ -230,27 +235,27 @@ func TestUnknownFieldTolerancePaginationAndChartBounds(t *testing.T) {
 		if !ct.Valid() {
 			t.Fatalf("ChartType(%q).Valid() = false, want true", ct)
 		}
-		spec := ChartSpec{
+		spec := viewsv1.ChartSpec{
 			Type:  ct,
-			XAxis: AxisSpec{Label: "step"},
-			YAxis: AxisSpec{Label: "loss"},
-			Series: []ChartSeries{{
+			XAxis: viewsv1.AxisSpec{Label: "step"},
+			YAxis: viewsv1.AxisSpec{Label: "loss"},
+			Series: []viewsv1.ChartSeries{{
 				Name:   "baseline",
-				Points: []ChartPoint{{X: 1, Y: 0.5}},
+				Points: []viewsv1.ChartPoint{{X: 1, Y: 0.5}},
 			}},
 		}
 		if err := spec.Validate(); err != nil {
 			t.Fatalf("ChartSpec(%q).Validate(): %v", ct, err)
 		}
 	}
-	if err := (ChartSpec{Type: ChartType("3d_surface")}).Validate(); !errors.Is(err, ErrInvalidChartType) {
+	if err := (viewsv1.ChartSpec{Type: viewsv1.ChartType("3d_surface")}).Validate(); !errors.Is(err, viewsv1.ErrInvalidChartType) {
 		t.Fatalf("expected ErrInvalidChartType for 3d_surface, got %v", err)
 	}
-	nanChart := ChartSpec{
-		Type:   ChartLine,
-		Series: []ChartSeries{{Name: "run", Points: []ChartPoint{{X: 0, Y: math.NaN()}}}},
+	nanChart := viewsv1.ChartSpec{
+		Type:   viewsv1.ChartLine,
+		Series: []viewsv1.ChartSeries{{Name: "run", Points: []viewsv1.ChartPoint{{X: 0, Y: math.NaN()}}}},
 	}
-	if err := nanChart.Validate(); !errors.Is(err, ErrInvalidEnvelope) {
+	if err := nanChart.Validate(); !errors.Is(err, viewsv1.ErrInvalidEnvelope) {
 		t.Fatalf("expected error for NaN chart point, got %v", err)
 	}
 }

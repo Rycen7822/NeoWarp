@@ -58,8 +58,9 @@ platform/
 protocol/                Versioned JSON-RPC, declarative view, and opt-in trigger schemas
 tests/
   arch/                  Automated Go import-graph and AST boundary enforcement
+  integration/           Black-box contract & integration tests (protocol, projects, migrations, ci, packaging)
   tear/                  Model-based testing harness (gohost + specs/{bots,chat,desktop,runtime})
-packaging/windows/       Windows Inno Setup installer, portable builder, and contract tests
+packaging/windows/       Windows Inno Setup installer and portable builder scripts
 scripts/ci/              Line-length, comment-ratchet, Ghostty manifest, and WebView gates
 docs/                    Architecture, protocols, invariants, and ADRs (docs/adr/)
 assets/                  Embedded shell bootstrap scripts, fonts, icons, and ConPTY binaries

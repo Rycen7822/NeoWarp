@@ -8,6 +8,7 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -18,13 +19,417 @@ import (
 	"time"
 
 	"github.com/Rycen7822/NeoWarp/core/chat/journal"
+	"github.com/Rycen7822/NeoWarp/core/chat/termback"
 	botsui "github.com/Rycen7822/NeoWarp/desktop/bots"
 	chatui "github.com/Rycen7822/NeoWarp/desktop/chat"
+	"github.com/Rycen7822/NeoWarp/desktop/kit"
+	"github.com/Rycen7822/NeoWarp/desktop/projects"
+	settingsui "github.com/Rycen7822/NeoWarp/desktop/settings"
 	"github.com/Rycen7822/NeoWarp/platform/config"
+	"github.com/Rycen7822/NeoWarp/platform/i18n"
 	"github.com/Rycen7822/NeoWarp/platform/ipc"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
+	termcontract "github.com/Rycen7822/NeoWarp/runtime/terminal"
 	"github.com/egoist/mygo/ui"
 )
+
+func TestProjectsHostTabColorClusteringWorkspaceLaunchAndWSLGuard(t *testing.T) {
+	ctx := context.Background()
+	var launchedSpecs []termcontract.SessionLaunchSpec
+	sh, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		TerminalDir: t.TempDir(),
+		ConnFactory: func(fctx context.Context, spec termcontract.SessionLaunchSpec) (io.ReadWriteCloser, error) {
+			launchedSpecs = append(launchedSpecs, spec)
+			return pipeConnFactory(fctx, spec)
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	if d := sh.ADEDiagnostics(); !d.BasicModeClean {
+		t.Fatalf("cold startup must keep BasicModeClean=true, got %+v", d)
+	}
+	sh.ToggleSidebar()
+	if d := sh.ADEDiagnostics(); !d.BasicModeClean {
+		t.Fatalf("ToggleSidebar on fresh DataDir must keep BasicModeClean=true, got %+v", d)
+	}
+	sh.ToggleSidebar()
+
+	projA := rpcv1.Project{
+		ID:          "proj-a",
+		DisplayName: "NeoWarp",
+		Kind:        "git",
+		IconKind:    "letters",
+		IconValue:   "NW",
+		BadgeColor:  "#8b5cf6",
+	}
+	projB := rpcv1.Project{
+		ID:          "proj-b",
+		DisplayName: "Docs",
+		Kind:        "folder",
+		IconKind:    "letters",
+		IconValue:   "DO",
+		BadgeColor:  "#22c55e",
+	}
+	wsA := rpcv1.Workspace{
+		ID:        "ws-a",
+		ProjectID: projA.ID,
+		EnvID:     "local",
+		Path:      t.TempDir(),
+		Branch:    "main",
+		IsMain:    true,
+	}
+	wsB := rpcv1.Workspace{
+		ID:        "ws-b",
+		ProjectID: projB.ID,
+		EnvID:     "wsl:Ubuntu-24.04",
+		Path:      "/home/dev/docs",
+		IsMain:    true,
+	}
+	wsSSH := rpcv1.Workspace{
+		ID:        "ws-ssh",
+		ProjectID: projA.ID,
+		EnvID:     "ssh:gpu",
+		Path:      "/srv/neowarp",
+		Branch:    "main",
+		IsMain:    true,
+	}
+	envLocal := rpcv1.Environment{ID: "local", Kind: "local", Label: "Local Windows"}
+	envWSL := rpcv1.Environment{ID: "wsl:Ubuntu-24.04", Kind: "wsl", Label: "Ubuntu-24.04", WSLDistro: "Ubuntu-24.04"}
+	envSSH := rpcv1.Environment{
+		ID:    "ssh:gpu",
+		Kind:  "ssh",
+		Label: "gpu",
+		SSHConfig: &rpcv1.SSHConfig{
+			Host: "10.0.0.8",
+			User: "dev",
+			Port: 2222,
+		},
+	}
+
+	sh.ProjectsState().SetCatalog(rpcv1.CatalogSnapshot{
+		Environments: []rpcv1.Environment{envLocal, envWSL, envSSH},
+		Projects:     []rpcv1.Project{projA, projB},
+		Workspaces:   []rpcv1.Workspace{wsA, wsB, wsSSH},
+	})
+
+	termTabA, err := sh.OpenTerminalTabForWorkspace(projA, wsA, envLocal, "")
+	if err != nil || termTabA == "" {
+		t.Fatalf("OpenTerminalTabForWorkspace(local): id=%q err=%v", termTabA, err)
+	}
+	termTabB, err := sh.OpenTerminalTabForWorkspace(projB, wsB, envWSL, "")
+	if err != nil || termTabB == "" {
+		t.Fatalf("OpenTerminalTabForWorkspace(wsl): id=%q err=%v", termTabB, err)
+	}
+	termTabSSH, err := sh.OpenTerminalTabForWorkspace(projA, wsSSH, envSSH, "")
+	if err != nil || termTabSSH == "" {
+		t.Fatalf("OpenTerminalTabForWorkspace(ssh): id=%q err=%v", termTabSSH, err)
+	}
+	chatTabA := sh.OpenChatTabForWorkspace(projA, wsA, envLocal, "codex", "gpt-5", "high", "ask")
+	if chatTabA == "" {
+		t.Fatal("OpenChatTabForWorkspace returned empty tab ID")
+	}
+	sh.OpenSettings()
+
+	tabs := sh.titleBarTabs()
+	if len(tabs) != 6 {
+		t.Fatalf("titleBarTabs count = %d, want 6 (%+v)", len(tabs), tabs)
+	}
+	if tabs[0].GroupID != "" {
+		t.Fatalf("expected initial unassigned terminal tab first, got %+v", tabs[0])
+	}
+	if tabs[1].GroupID != projA.ID || tabs[2].GroupID != projA.ID || tabs[3].GroupID != projA.ID {
+		t.Fatalf("expected all 3 proj-a tabs clustered contiguously at [1..3], got %+v", tabs)
+	}
+	if tabs[1].GroupColor != projA.BadgeColor || tabs[3].GroupLabel != projA.DisplayName {
+		t.Fatalf("expected proj-a color/label metadata on clustered tabs, got %+v", tabs[1:4])
+	}
+	if tabs[4].GroupID != projB.ID || tabs[4].GroupColor != projB.BadgeColor {
+		t.Fatalf("expected proj-b tab at index 4, got %+v", tabs[4])
+	}
+	if tabs[5].GroupID != "" || tabs[5].ID != settingsui.TabID {
+		t.Fatalf("expected settings tab last and ungrouped, got %+v", tabs[5])
+	}
+
+	if b, ok := sh.chatSessionBinding(chatTabA[len(chatTabPrefix):]); !ok || b.WorkspaceID != wsA.ID || b.EnvID != "local" {
+		t.Fatalf("chat session binding = (%+v, %v), want ws-a/local", b, ok)
+	}
+
+	if err := sh.SelectTab(termTabB); err != nil {
+		t.Fatalf("SelectTab(termTabB): %v", err)
+	}
+	if got := sh.ProjectsState().ActiveWorkspaceID.Peek(); got != wsB.ID {
+		t.Fatalf("ActiveWorkspaceID after SelectTab = %q, want %q", got, wsB.ID)
+	}
+
+	if len(launchedSpecs) < 4 {
+		t.Fatalf("expected >=4 launched terminal specs, got %d", len(launchedSpecs))
+	}
+	wslSpec := launchedSpecs[len(launchedSpecs)-2]
+	sshSpec := launchedSpecs[len(launchedSpecs)-1]
+	if wslSpec.Host != termcontract.HostWSL || wslSpec.WSLDistro != "Ubuntu-24.04" || wslSpec.CWD != "/home/dev/docs" {
+		t.Fatalf("unexpected WSL launch spec: %+v", wslSpec)
+	}
+	if sshSpec.SSH == nil || sshSpec.SSH.Host != "10.0.0.8" || sshSpec.SSH.User != "dev" ||
+		sshSpec.SSH.Port != 2222 || sshSpec.SSH.RemoteDir != "/srv/neowarp" {
+		t.Fatalf("unexpected SSH launch spec: %+v", sshSpec.SSH)
+	}
+
+	refusedPath, err := validatePickedWSLFolder("Ubuntu-24.04", `C:\Users\dev\repo`)
+	if !errors.Is(err, projects.ErrWSLWindowsDriveRefused) || refusedPath != `C:\Users\dev\repo` {
+		t.Fatalf("validatePickedWSLFolder(C:\\) = (%q, %v), want refused path + ErrWSLWindowsDriveRefused", refusedPath, err)
+	}
+	gotLinux, err := validatePickedWSLFolder("Ubuntu-24.04", `\\wsl.localhost\Ubuntu-24.04\home\dev\repo`)
+	if err != nil || gotLinux != "/home/dev/repo" {
+		t.Fatalf("validatePickedWSLFolder(UNC) = (%q, %v), want /home/dev/repo", gotLinux, err)
+	}
+
+	clustered := clusterTabsByProject([]kit.TabItem{
+		{ID: "u1"},
+		{ID: "a1", GroupID: "A"},
+		{ID: "b1", GroupID: "B"},
+		{ID: "a2", GroupID: "A"},
+	})
+	if clustered[0].ID != "u1" || clustered[1].ID != "a1" || clustered[2].ID != "a2" || clustered[3].ID != "b1" {
+		t.Fatalf("unexpected clusterTabsByProject order: %+v", clustered)
+	}
+
+	sh.CloseSettings()
+	sh.CloseChatTab(chatTabA)
+	tt := ui.NewTester(sh.View, 1360, 820)
+	defer tt.Close()
+	sh.OpenLeftPane(LeftWorkspace)
+	tt.Frame()
+	if !tt.HasText("NeoWarp") || !tt.HasText("Docs") {
+		t.Fatal("expected unified Workspace sidebar to render loaded projects")
+	}
+	if err := sh.SetBotsEnabled(true); err != nil {
+		t.Fatalf("SetBotsEnabled(true): %v", err)
+	}
+	tt.Frame()
+	botsHeaders := 0
+	for _, txt := range tt.Texts() {
+		if txt == "Bots" {
+			botsHeaders++
+		}
+	}
+	if botsHeaders != 1 {
+		t.Fatalf("expected single Bots header in unified sidebar, got %d (texts=%v)", botsHeaders, tt.Texts())
+	}
+	expandedBotsRect, ok := tt.Find("Bots")
+	if !ok {
+		t.Fatal("expected expanded Bots label rect")
+	}
+	sh.tr.SetLocale(i18n.LocaleZhCN)
+	if err := tt.Click("Collapse Bots"); err != nil {
+		t.Fatalf("Click(Collapse Bots): %v", err)
+	}
+	tt.Frame()
+	if !sh.wb.botsCollapsed.Peek() || !tt.HasText("NeoWarp") {
+		t.Fatal("expected Bots collapsed while Projects remain visible")
+	}
+	if tt.HasText("机器人") || !tt.HasText("Bots") {
+		t.Fatalf("collapsed Bots bar should stay Bots (not 机器人), texts=%v", tt.Texts())
+	}
+	collapsedBotsRect, ok := tt.Find("Bots")
+	if !ok {
+		t.Fatal("expected collapsed Bots label rect")
+	}
+	if collapsedBotsRect.X != expandedBotsRect.X {
+		t.Fatalf("collapsed Bots label X = %v, want left-aligned %v (same as expanded)", collapsedBotsRect.X, expandedBotsRect.X)
+	}
+	sh.tr.SetLocale(i18n.LocaleEN)
+	if err := tt.Click("Expand Bots"); err != nil {
+		t.Fatalf("Click(Expand Bots): %v", err)
+	}
+	tt.Frame()
+	if sh.wb.botsCollapsed.Peek() {
+		t.Fatal("expected Bots expanded after clicking Expand Bots")
+	}
+	if err := tt.Click("Toggle Projects"); err != nil {
+		t.Fatalf("Click(Toggle Projects): %v", err)
+	}
+	tt.Frame()
+	if !sh.ProjectsState().SectionCollapsed.Peek() || tt.HasText("Docs") || !tt.HasText("Open Chief of Staff") {
+		t.Fatalf("expected collapsed Projects bar with expanded Bots pane, texts=%v", tt.Texts())
+	}
+	if err := tt.Click("Toggle Projects"); err != nil {
+		t.Fatalf("Click(Toggle Projects expand): %v", err)
+	}
+	tt.Frame()
+	if sh.ProjectsState().SectionCollapsed.Peek() || !tt.HasText("Docs") {
+		t.Fatalf("expected Projects re-expanded, texts=%v", tt.Texts())
+	}
+	if err := sh.DeactivateAllOptional(ctx); err != nil {
+		t.Fatalf("DeactivateAllOptional: %v", err)
+	}
+	if d := sh.ADEDiagnostics(); !d.BasicModeClean {
+		t.Fatalf("expected BasicModeClean=true after DeactivateAllOptional, got %+v", d)
+	}
+}
+
+func waitUntilFrame(tt *ui.Tester, timeout time.Duration, pred func() bool) bool {
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		if pred() {
+			return true
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	tt.Frame()
+	return pred()
+}
+
+func (p *pipeConn) snapshotWritten() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.written.String()
+}
+
+func TestPathBTermBackLiveCoverStreamSendStopAndCleanup(t *testing.T) {
+	loadGhosttyForTest(t)
+
+	wsDir := t.TempDir()
+	var connMu sync.Mutex
+	var activeConn *pipeConn
+	connFactory := func(_ context.Context, _ termcontract.SessionLaunchSpec) (io.ReadWriteCloser, error) {
+		c := newPipeConn()
+		connMu.Lock()
+		activeConn = c
+		connMu.Unlock()
+		return c, nil
+	}
+
+	sh, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		TerminalDir: wsDir,
+		ConnFactory: connFactory,
+		InitialMode: ModeTerminal,
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	tt := ui.NewTester(sh.View, 1280, 760)
+	defer tt.Close()
+	tt.Frame()
+
+	paneID := sh.Workspace().ActivePaneID()
+	if got := sh.Workspace().PaneCWD(paneID); got != wsDir {
+		t.Fatalf("PaneCWD(%q) = %q, want %q", paneID, got, wsDir)
+	}
+	if got := sh.Workspace().PaneCWD("nonexistent-pane"); got != "" {
+		t.Fatalf("PaneCWD(nonexistent) = %q, want empty", got)
+	}
+	if err := sh.Workspace().WritePaneInput("nonexistent-pane", "x"); err == nil {
+		t.Fatal("WritePaneInput(nonexistent) expected error")
+	}
+
+	transcriptPath := filepath.Join(t.TempDir(), "codex-live.jsonl")
+	initialLines := strings.Join([]string{
+		`{"type":"event_msg","timestamp":"2026-12-18T01:00:00Z","payload":{"type":"user_message","message":"hello from pty"}}`,
+		`{"type":"event_msg","timestamp":"2026-12-18T01:00:01Z","payload":{"type":"agent_message","message":"reply from pty"}}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(transcriptPath, []byte(initialLines), 0o600); err != nil {
+		t.Fatalf("write transcript: %v", err)
+	}
+
+	if !sh.SetTerminalChatCover(paneID, true) {
+		t.Fatal("SetTerminalChatCover(true) failed")
+	}
+	tt.Frame()
+
+	wslPath := `\\wsl$\Ubuntu-24.04\home\me\.codex\sessions\stopped.jsonl`
+	if err := sh.attachPaneTermBackTranscript(paneID, "codex", wslPath); !errors.Is(err, termback.ErrWSLDistroStopped) {
+		t.Fatalf("attachPaneTermBackTranscript(WSL) err = %v, want ErrWSLDistroStopped", err)
+	}
+
+	if err := sh.attachPaneTermBackTranscript(paneID, "codex", transcriptPath); err != nil {
+		t.Fatalf("attachPaneTermBackTranscript: %v", err)
+	}
+	sess := sh.ADE().ChatSession("cover-" + paneID)
+	if sess == nil {
+		t.Fatal("cover SessionState nil")
+	}
+
+	if !waitUntilFrame(tt, 3*time.Second, func() bool { return len(sess.Rows.Peek()) == 2 }) {
+		t.Fatalf("expected 2 streamed transcript rows, got %d", len(sess.Rows.Peek()))
+	}
+	rows := sess.Rows.Peek()
+	if rows[0].Role != chatui.RoleUser || rows[0].Text.Peek() != "hello from pty" ||
+		rows[1].Role != chatui.RoleAssistant || rows[1].Text.Peek() != "reply from pty" {
+		t.Fatalf("unexpected initial rows: [0]=(%v,%q) [1]=(%v,%q)",
+			rows[0].Role, rows[0].Text.Peek(), rows[1].Role, rows[1].Text.Peek())
+	}
+
+	f, err := os.OpenFile(transcriptPath, os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatalf("open transcript append: %v", err)
+	}
+	_, _ = f.WriteString(
+		`{"type":"event_msg","timestamp":"2026-12-18T01:00:02Z","payload":{"type":"agent_message","message":"streamed follow-up"}}` + "\n",
+	)
+	_ = f.Close()
+	if ctrl := sh.paneTermBackFor(paneID); ctrl != nil && ctrl.watcher != nil {
+		ctrl.watcher.NotifyChange()
+	}
+	if !waitUntilFrame(tt, 3*time.Second, func() bool { return len(sess.Rows.Peek()) == 3 }) {
+		t.Fatalf("expected 3 rows after append, got %d", len(sess.Rows.Peek()))
+	}
+
+	connMu.Lock()
+	ptyPipe := activeConn
+	connMu.Unlock()
+	if ptyPipe == nil {
+		t.Fatal("expected captured pipeConn")
+	}
+
+	actions := sh.chatActionsFor(sess, paneID)
+	actions.Send(chatui.SendPayload{Text: "line1\nline2"})
+	wantPaste := termback.BracketedPasteStart + "line1\rline2" + termback.BracketedPasteEnd + termback.EnterKey
+	if !waitUntilFrame(tt, 3*time.Second, func() bool {
+		return strings.Contains(ptyPipe.snapshotWritten(), wantPaste)
+	}) {
+		t.Fatalf("PTY did not receive bracketed paste %q, got %q", wantPaste, ptyPipe.snapshotWritten())
+	}
+
+	beforeStopLen := len(ptyPipe.snapshotWritten())
+	actions.Stop()
+	wantStop := strings.Join(termback.StopKeySequence("codex"), "")
+	if !waitUntilFrame(tt, 2*time.Second, func() bool {
+		cur := ptyPipe.snapshotWritten()
+		return len(cur) > beforeStopLen && strings.Contains(cur[beforeStopLen:], wantStop)
+	}) {
+		t.Fatalf("PTY did not receive StopKeySequence %q, got tail %q", wantStop, ptyPipe.snapshotWritten()[beforeStopLen:])
+	}
+
+	beforeApproveLen := len(ptyPipe.snapshotWritten())
+	actions.ResolvePrompt(chatui.PromptResolution{Decision: "allow"})
+	wantApprove := termback.ApprovalAcceptKey("codex")
+	if !waitUntilFrame(tt, 2*time.Second, func() bool {
+		cur := ptyPipe.snapshotWritten()
+		return len(cur) > beforeApproveLen && strings.Contains(cur[beforeApproveLen:], wantApprove)
+	}) {
+		t.Fatalf("PTY did not receive ApprovalAcceptKey %q, got tail %q", wantApprove, ptyPipe.snapshotWritten()[beforeApproveLen:])
+	}
+
+	if sh.SetTerminalChatCover(paneID, false) {
+		t.Fatal("expected SetTerminalChatCover(false) to return false")
+	}
+	tt.Frame()
+	if sh.paneTermBackFor(paneID) != nil {
+		t.Fatal("expected paneTermBack controller removed on cover close")
+	}
+	if len(sh.ADE().ChatSessionIDs()) != 0 || !sh.ADEDiagnostics().BasicModeClean {
+		t.Fatalf("cover close leaked ADE state: ids=%v diag=%+v", sh.ADE().ChatSessionIDs(), sh.ADEDiagnostics())
+	}
+	assertReactiveClean(t, tt)
+}
 
 func TestADEWireStructuredToolsActivePromptContextUsageAndResync(t *testing.T) {
 	ctx := context.Background()
