@@ -1384,11 +1384,23 @@ func fnReplace(e *evalContext, stmtID string, args []any) (any, error) {
 	if find == "" {
 		return text, nil
 	}
-	res := strings.ReplaceAll(text, find, repl)
-	if !e.chargeString(len(res), stmtID) {
+	count := strings.Count(text, find)
+	if count == 0 {
+		if !e.chargeString(len(text), stmtID) {
+			return "", nil
+		}
+		return text, nil
+	}
+	delta := int64(len(repl)) - int64(len(find))
+	predicted := int64(len(text)) + int64(count)*delta
+	if predicted < 0 || predicted > int64(maxStringBytes) {
+		e.chargeString(maxStringBytes+1, stmtID)
 		return "", nil
 	}
-	return res, nil
+	if !e.chargeString(int(predicted), stmtID) {
+		return "", nil
+	}
+	return strings.ReplaceAll(text, find, repl), nil
 }
 
 func fnDuration(_ *evalContext, _ string, args []any) (any, error) {
@@ -2081,9 +2093,38 @@ func fnBucket(_ *evalContext, _ string, args []any) (any, error) {
 	if first {
 		return []any{}, nil
 	}
+	if maxStart < minStart {
+		return nil, fmt.Errorf("invalid period range")
+	}
+	span := maxStart - minStart
+	switch unit {
+	case "day":
+		if span < 0 || span >= int64(maxStdlibItems) {
+			return nil, fmt.Errorf("more than %d periods", maxStdlibItems)
+		}
+	case "week":
+		if span < 0 || span/7 >= int64(maxStdlibItems) {
+			return nil, fmt.Errorf("more than %d periods", maxStdlibItems)
+		}
+	case "month":
+		if span < 0 || span > int64(maxStdlibItems)*32 {
+			return nil, fmt.Errorf("more than %d periods", maxStdlibItems)
+		}
+		minD := dayNumToDate(minStart)
+		maxD := dayNumToDate(maxStart)
+		months := int64(maxD.Year()-minD.Year())*12 + int64(maxD.Month()-minD.Month()) + 1
+		if months <= 0 || months > int64(maxStdlibItems) {
+			return nil, fmt.Errorf("more than %d periods", maxStdlibItems)
+		}
+	}
 	fillZero := mode == "sum" || mode == "count"
 	var out []any
-	for cur := minStart; cur <= maxStart; cur = nextPeriodDayNum(cur, unit) {
+	steps := 0
+	for cur := minStart; cur <= maxStart; {
+		steps++
+		if steps > maxStdlibItems {
+			return nil, fmt.Errorf("more than %d periods", maxStdlibItems)
+		}
 		key := isoDayString(cur)
 		if unit == "month" {
 			key = key[:7]
@@ -2096,6 +2137,11 @@ func fnBucket(_ *evalContext, _ string, args []any) (any, error) {
 		if len(out) > maxStdlibItems {
 			return nil, fmt.Errorf("more than %d periods", maxStdlibItems)
 		}
+		next := nextPeriodDayNum(cur, unit)
+		if next <= cur {
+			return nil, fmt.Errorf("period overflow")
+		}
+		cur = next
 	}
 	return out, nil
 }

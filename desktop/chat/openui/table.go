@@ -124,67 +124,100 @@ func compareTableCells(a, b any) int {
 	return localeCompare(concatStringJS(a), concatStringJS(b))
 }
 
+type tableWidgetState struct {
+	searchSig    *ui.Signal[string]
+	sortSig      *ui.Signal[tableSortState]
+	pageSig      *ui.Signal[int]
+	chartModeSig *ui.Signal[bool]
+}
+
 func (rc *renderCtx) renderTableNode(node *ComponentNode) {
 	ot := rc.ot
 	t := rc.t
-	cols := toNodeSlice(node.Props["columns"])
-	if len(cols) == 0 {
+	initCols := toNodeSlice(node.Props["columns"])
+	if len(initCols) == 0 {
 		return
 	}
-	rowCount := 0
-	colData := make([][]any, len(cols))
-	colMax := make([]float64, len(cols))
-	weights := make([]float32, len(cols))
-	hasColTotal := false
-	for i, c := range cols {
-		w := estimateDisplayRunes(propString(c, "label"))
-		totalMode := strings.ToLower(strings.TrimSpace(propString(c, "total")))
-		if totalMode == "sum" || totalMode == "avg" {
-			hasColTotal = true
+	colNames := make([]string, len(initCols))
+	for i, c := range initCols {
+		colNames[i] = propString(c, "label")
+	}
+	disc := propString(node, "title") + "|" + strings.Join(colNames, "|")
+	wState := getOrCreateWidgetState(rc.rt, rc.widgetKey(node, disc), func() *tableWidgetState {
+		return &tableWidgetState{
+			searchSig:    ui.NewSignal(""),
+			sortSig:      ui.NewSignal(tableSortState{col: -1, dir: 0}),
+			pageSig:      ui.NewSignal(0),
+			chartModeSig: ui.NewSignal(false),
 		}
-		if arr, ok := c.Props["data"].([]any); ok {
-			if rc.doc != nil && rc.doc.Streaming {
-				arr = SettleStreamingRows(arr, true)
+	})
+	searchSig := wState.searchSig
+	sortSig := wState.sortSig
+	pageSig := wState.pageSig
+	chartModeSig := wState.chartModeSig
+
+	searchable := toBool(node.Props["searchable"])
+	var deps reactiveDeps
+	if node.rawExpr != nil {
+		deps = rc.depsFor(node.rawExpr)
+	}
+	call, stmtID, locals := node.rawExpr, node.StatementID, node.locals
+	evalTable := func() (*ComponentNode, []*ComponentNode, [][]any, []float64, []float32, int, bool, chart.ChartSpec, bool) {
+		curNode := node
+		if !deps.empty() && call != nil {
+			if fresh := rc.evalComponentLive(call, stmtID, locals); fresh != nil {
+				curNode = fresh
 			}
-			colData[i] = arr
-			if len(arr) > rowCount {
-				rowCount = len(arr)
+		}
+		cols := toNodeSlice(curNode.Props["columns"])
+		rowCount := 0
+		colData := make([][]any, len(cols))
+		colMax := make([]float64, len(cols))
+		weights := make([]float32, len(cols))
+		hasColTotal := false
+		for i, c := range cols {
+			w := estimateDisplayRunes(propString(c, "label"))
+			totalMode := strings.ToLower(strings.TrimSpace(propString(c, "total")))
+			if totalMode == "sum" || totalMode == "avg" {
+				hasColTotal = true
 			}
-			for _, cell := range arr {
-				if n, ok := stdNum(cell); ok && math.Abs(n) > colMax[i] {
-					colMax[i] = math.Abs(n)
+			if arr, ok := c.Props["data"].([]any); ok {
+				if rc.doc != nil && rc.doc.Streaming {
+					arr = SettleStreamingRows(arr, true)
 				}
-				switch cell.(type) {
-				case *ComponentNode:
-					w = max(w, 12)
-				default:
-					if cell != nil {
-						w = max(w, estimateDisplayRunes(toStringJS(cell)))
+				colData[i] = arr
+				if len(arr) > rowCount {
+					rowCount = len(arr)
+				}
+				for _, cell := range arr {
+					if n, ok := stdNum(cell); ok && math.Abs(n) > colMax[i] {
+						colMax[i] = math.Abs(n)
+					}
+					switch cell.(type) {
+					case *ComponentNode:
+						w = max(w, 12)
+					default:
+						if cell != nil {
+							w = max(w, estimateDisplayRunes(toStringJS(cell)))
+						}
 					}
 				}
 			}
+			weights[i] = min(max(w, 8), 36)
 		}
-		weights[i] = min(max(w, 8), 36)
+		showTotals := hasColTotal
+		if explicit, has := curNode.Props["showTotals"]; has && explicit != nil {
+			showTotals = toBool(explicit) && hasColTotal
+		}
+		autoSpec, canChart := inferTableChartSpec(propString(curNode, "title"), cols, colData)
+		return curNode, cols, colData, colMax, weights, rowCount, showTotals, autoSpec, canChart
 	}
 
-	searchable := toBool(node.Props["searchable"])
-	pageSize := int(propFloat32(node, "pageSize", 0))
-	showTotals := hasColTotal
-	if explicit, has := node.Props["showTotals"]; has && explicit != nil {
-		showTotals = toBool(explicit) && hasColTotal
-	}
-	tableTitle := propString(node, "title")
-	autoSpec, canChart := inferTableChartSpec(tableTitle, cols, colData)
-
-	searchSig := ui.NewSignal("")
-	sortSig := ui.NewSignal(tableSortState{col: -1, dir: 0})
-	pageSig := ui.NewSignal(0)
-	chartModeSig := ui.NewSignal(false)
-
-	needScrollX := len(cols) > 5
+	_, _, _, _, _, _, _, _, initCanChart := evalTable()
+	canChartSig := ui.NewSignal(initCanChart)
 
 	ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-		if searchable || canChart {
+		if searchable || initCanChart || !deps.empty() {
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Wrap(true), s.Gap(8)).Children(func() {
 				if searchable {
 					in := ui.TextInput(searchSig).Placeholder(t.T(i18n.KeyChatOpenuiSearchTable)).Label("Search table")
@@ -195,7 +228,7 @@ func (rc *renderCtx) renderTableNode(node *ComponentNode) {
 					in.OnChange(func() { pageSig.Set(0) })
 				}
 				ui.Spacer()
-				if canChart {
+				ui.Show(canChartSig, func() {
 					kit.Button(kit.ButtonProps{
 						Tokens:  t,
 						Text:    t.T(i18n.KeyChatOpenuiAutoChart),
@@ -204,206 +237,218 @@ func (rc *renderCtx) renderTableNode(node *ComponentNode) {
 						Compact: true,
 						OnClick: func() { chartModeSig.Set(!chartModeSig.Peek()) },
 					})
-				}
+				})
 			})
 		}
 
-		ui.Show(chartModeSig, func() {
-			rc.mountChartSpec(autoSpec.Title, autoSpec)
-		}, func() {
-			ui.Dynamic(func() {
-				rc.runPass(func() {
-					q := strings.ToLower(strings.TrimSpace(searchSig.Get()))
-					st := sortSig.Get()
-					indices := make([]int, 0, rowCount)
-					for ri := range rowCount {
-						if q != "" {
-							matched := false
-							for ci := range cols {
-								if ri < len(colData[ci]) && colData[ci][ri] != nil {
-									if strings.Contains(strings.ToLower(toStringJS(colData[ci][ri])), q) {
-										matched = true
-										break
-									}
+		ui.Dynamic(func() {
+			rc.runPass(func() {
+				if !deps.empty() {
+					rc.trackDeps(deps)
+				}
+				curNode, cols, colData, colMax, weights, rowCount, showTotals, autoSpec, canChart := evalTable()
+				if canChartSig.Peek() != canChart {
+					canChartSig.OwnedWrite().Set(canChart)
+				}
+				if len(cols) == 0 {
+					return
+				}
+				if chartModeSig.Get() && canChart {
+					rc.mountChartSpec(autoSpec.Title, autoSpec)
+					return
+				}
+				pageSize := int(propFloat32(curNode, "pageSize", 0))
+				needScrollX := len(cols) > 5
+				q := strings.ToLower(strings.TrimSpace(searchSig.Get()))
+				st := sortSig.Get()
+				indices := make([]int, 0, rowCount)
+				for ri := range rowCount {
+					if q != "" {
+						matched := false
+						for ci := range cols {
+							if ri < len(colData[ci]) && colData[ci][ri] != nil {
+								if strings.Contains(strings.ToLower(toStringJS(colData[ci][ri])), q) {
+									matched = true
+									break
 								}
 							}
-							if !matched {
-								continue
-							}
 						}
-						indices = append(indices, ri)
+						if !matched {
+							continue
+						}
 					}
-					if st.col >= 0 && st.col < len(cols) && st.dir != 0 {
-						sc := st.col
-						sd := st.dir
-						slices.SortStableFunc(indices, func(a, b int) int {
-							var va, vb any
-							if a < len(colData[sc]) {
-								va = colData[sc][a]
+					indices = append(indices, ri)
+				}
+				if st.col >= 0 && st.col < len(cols) && st.dir != 0 {
+					sc := st.col
+					sd := st.dir
+					slices.SortStableFunc(indices, func(a, b int) int {
+						var va, vb any
+						if a < len(colData[sc]) {
+							va = colData[sc][a]
+						}
+						if b < len(colData[sc]) {
+							vb = colData[sc][b]
+						}
+						return compareTableCells(va, vb) * sd
+					})
+				}
+
+				totalFiltered := len(indices)
+				pageCount := 1
+				pageIndices := indices
+				curPage := 0
+				if pageSize > 0 && totalFiltered > pageSize {
+					pageCount = (totalFiltered + pageSize - 1) / pageSize
+					curPage = min(max(pageSig.Get(), 0), pageCount-1)
+					start := curPage * pageSize
+					end := min(start+pageSize, totalFiltered)
+					pageIndices = indices[start:end]
+				}
+
+				renderGrid := func() {
+					tableAttrs := []s.Attr{
+						s.Width(s.Fill),
+						s.Radius(openuiRadiusCard),
+						s.BorderWidth(ot.borderW),
+						s.BorderColor(ot.hairlineSubtle),
+						s.Overflow(s.Clip),
+					}
+					if needScrollX {
+						tableAttrs = append(tableAttrs, s.MinWidth(s.Percent(100)))
+					}
+					ui.Column().Role(ui.RoleTable).Label("OpenUI table").Style(tableAttrs...).Children(func() {
+						ui.Row().Role(ui.RoleRow).Style(
+							s.Width(s.Fill), s.Align(s.Start), s.Padding(7, 10), s.Gap(10),
+							s.Background(ot.headerBG), s.BorderWidth(0, 0, ot.borderW, 0), s.BorderColor(ot.hairlineSubtle),
+						).Children(func() {
+							for ci, c := range cols {
+								colIdx := ci
+								cellAttrs := []s.Attr{s.Grow(weights[ci]), s.MinWidth(0), s.Overflow(s.Clip)}
+								if needScrollX {
+									cellAttrs = []s.Attr{s.Grow(weights[ci]), s.MinWidth(88), s.Overflow(s.Clip)}
+								}
+								sortable := true
+								if sv, has := c.Props["sortable"]; has && sv != nil {
+									sortable = toBool(sv)
+								}
+								lbl := propString(c, "label")
+								hdrText := lbl
+								if st.col == colIdx && st.dir == 1 {
+									hdrText += " ↑"
+								} else if st.col == colIdx && st.dir == -1 {
+									hdrText += " ↓"
+								}
+								hdr := ui.Box().Role(ui.RoleColumnHeader).Label(lbl).Style(cellAttrs...)
+								if sortable {
+									hdr.Focusable().Style(s.Cursor(s.CursorPointer))
+									hdr.OnClick(func() {
+										cur := sortSig.Peek()
+										if cur.col != colIdx {
+											sortSig.Set(tableSortState{col: colIdx, dir: 1})
+										} else if cur.dir == 1 {
+											sortSig.Set(tableSortState{col: colIdx, dir: -1})
+										} else {
+											sortSig.Set(tableSortState{col: -1, dir: 0})
+										}
+									})
+								}
+								hdr.Children(func() {
+									ui.Text(hdrText).Style(ot.sansAttrs(ot.captionSize, s.Medium, ot.mutedInk)...)
+								})
 							}
-							if b < len(colData[sc]) {
-								vb = colData[sc][b]
-							}
-							return compareTableCells(va, vb) * sd
 						})
-					}
 
-					totalFiltered := len(indices)
-					pageCount := 1
-					pageIndices := indices
-					curPage := 0
-					if pageSize > 0 && totalFiltered > pageSize {
-						pageCount = (totalFiltered + pageSize - 1) / pageSize
-						curPage = min(max(pageSig.Get(), 0), pageCount-1)
-						start := curPage * pageSize
-						end := min(start+pageSize, totalFiltered)
-						pageIndices = indices[start:end]
-					}
-
-					renderGrid := func() {
-						tableAttrs := []s.Attr{
-							s.Width(s.Fill),
-							s.Radius(openuiRadiusCard),
-							s.BorderWidth(ot.borderW),
-							s.BorderColor(ot.hairlineSubtle),
-							s.Overflow(s.Clip),
-						}
-						if needScrollX {
-							tableAttrs = append(tableAttrs, s.MinWidth(s.Percent(100)))
-						}
-						ui.Column().Role(ui.RoleTable).Label("OpenUI table").Style(tableAttrs...).Children(func() {
-							ui.Row().Role(ui.RoleRow).Style(
-								s.Width(s.Fill), s.Align(s.Start), s.Padding(7, 10), s.Gap(10),
-								s.Background(ot.headerBG), s.BorderWidth(0, 0, ot.borderW, 0), s.BorderColor(ot.hairlineSubtle),
-							).Children(func() {
+						for pos, ri := range pageIndices {
+							if !rc.claimRenderNode() {
+								break
+							}
+							rowAttrs := []s.Attr{
+								s.Width(s.Fill), s.Align(s.Center), s.Padding(7, 10), s.Gap(10), s.Background(s.Transparent),
+							}
+							if pos > 0 {
+								rowAttrs = append(rowAttrs, s.BorderWidth(ot.borderW, 0, 0, 0), s.BorderColor(ot.hairlineSubtle))
+							}
+							ui.Row().Role(ui.RoleRow).Style(rowAttrs...).Children(func() {
 								for ci, c := range cols {
-									colIdx := ci
 									cellAttrs := []s.Attr{s.Grow(weights[ci]), s.MinWidth(0), s.Overflow(s.Clip)}
 									if needScrollX {
 										cellAttrs = []s.Attr{s.Grow(weights[ci]), s.MinWidth(88), s.Overflow(s.Clip)}
 									}
-									sortable := true
-									if sv, has := c.Props["sortable"]; has && sv != nil {
-										sortable = toBool(sv)
+									var raw any
+									if ri < len(colData[ci]) {
+										raw = colData[ci][ri]
 									}
-									lbl := propString(c, "label")
-									hdrText := lbl
-									if st.col == colIdx && st.dir == 1 {
-										hdrText += " ↑"
-									} else if st.col == colIdx && st.dir == -1 {
-										hdrText += " ↓"
-									}
-									hdr := ui.Box().Role(ui.RoleColumnHeader).Label(lbl).Style(cellAttrs...)
-									if sortable {
-										hdr.Focusable().Style(s.Cursor(s.CursorPointer))
-										hdr.OnClick(func() {
-											cur := sortSig.Peek()
-											if cur.col != colIdx {
-												sortSig.Set(tableSortState{col: colIdx, dir: 1})
-											} else if cur.dir == 1 {
-												sortSig.Set(tableSortState{col: colIdx, dir: -1})
-											} else {
-												sortSig.Set(tableSortState{col: -1, dir: 0})
-											}
-										})
-									}
-									hdr.Children(func() {
-										ui.Text(hdrText).Style(ot.sansAttrs(ot.captionSize, s.Medium, ot.mutedInk)...)
+									ui.Box().Role(ui.RoleCell).Style(cellAttrs...).Children(func() {
+										rc.renderTypedTableCell(c, raw, colMax[ci])
 									})
 								}
 							})
+						}
 
-							for pos, ri := range pageIndices {
-								if !rc.claimRenderNode() {
-									break
-								}
-								rowAttrs := []s.Attr{
-									s.Width(s.Fill), s.Align(s.Center), s.Padding(7, 10), s.Gap(10), s.Background(s.Transparent),
-								}
-								if pos > 0 {
-									rowAttrs = append(rowAttrs, s.BorderWidth(ot.borderW, 0, 0, 0), s.BorderColor(ot.hairlineSubtle))
-								}
-								ui.Row().Role(ui.RoleRow).Style(rowAttrs...).Children(func() {
-									for ci, c := range cols {
-										cellAttrs := []s.Attr{s.Grow(weights[ci]), s.MinWidth(0), s.Overflow(s.Clip)}
-										if needScrollX {
-											cellAttrs = []s.Attr{s.Grow(weights[ci]), s.MinWidth(88), s.Overflow(s.Clip)}
-										}
-										var raw any
-										if ri < len(colData[ci]) {
-											raw = colData[ci][ri]
-										}
-										ui.Box().Role(ui.RoleCell).Style(cellAttrs...).Children(func() {
-											rc.renderTypedTableCell(c, raw, colMax[ci])
-										})
+						if showTotals && len(indices) > 0 {
+							ui.Row().Role(ui.RoleRow).Style(
+								s.Width(s.Fill), s.Align(s.Center), s.Padding(7, 10), s.Gap(10),
+								s.Background(ot.headerBG), s.BorderWidth(ot.borderW, 0, 0, 0), s.BorderColor(ot.hairlineSubtle),
+							).Children(func() {
+								for ci, c := range cols {
+									cellAttrs := []s.Attr{s.Grow(weights[ci]), s.MinWidth(0), s.Overflow(s.Clip)}
+									if needScrollX {
+										cellAttrs = []s.Attr{s.Grow(weights[ci]), s.MinWidth(88), s.Overflow(s.Clip)}
 									}
-								})
-							}
-
-							if showTotals && len(indices) > 0 {
-								ui.Row().Role(ui.RoleRow).Style(
-									s.Width(s.Fill), s.Align(s.Center), s.Padding(7, 10), s.Gap(10),
-									s.Background(ot.headerBG), s.BorderWidth(ot.borderW, 0, 0, 0), s.BorderColor(ot.hairlineSubtle),
-								).Children(func() {
-									for ci, c := range cols {
-										cellAttrs := []s.Attr{s.Grow(weights[ci]), s.MinWidth(0), s.Overflow(s.Clip)}
-										if needScrollX {
-											cellAttrs = []s.Attr{s.Grow(weights[ci]), s.MinWidth(88), s.Overflow(s.Clip)}
-										}
-										totalTxt := computeColumnTotalText(t, c, colData[ci], indices, ci == 0)
-										ui.Box().Role(ui.RoleCell).Style(cellAttrs...).Children(func() {
-											kit.TabularText(totalTxt, ot.sansAttrs(
-												ot.uiSize, s.Semibold, ot.strongInk, s.SingleLine(true), s.Ellipsis("\u2026"),
-											)...)
-										})
-									}
-								})
-							}
-						})
-					}
-
-					if needScrollX {
-						ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-							ui.Box().Style(s.Width(s.Fill), s.Overflow(s.ScrollX)).Children(renderGrid)
-							ui.Text(t.T(i18n.KeyChatOpenuiScrollMoreCols)).Style(
-								ot.sansAttrs(ot.microSize, s.Regular, ot.hintInk, s.TextAlign(s.End), s.Width(s.Fill))...,
-							)
-						})
-					} else {
-						renderGrid()
-					}
-
-					if pageCount > 1 {
-						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Padding(4, 0)).Children(func() {
-							kit.Button(kit.ButtonProps{
-								Tokens:  t,
-								Text:    t.T(i18n.KeyDeclarativePrev),
-								Variant: kit.ButtonGhost,
-								Compact: true,
-								OnClick: func() {
-									if p := pageSig.Peek(); p > 0 {
-										pageSig.Set(p - 1)
-									}
-								},
+									totalTxt := computeColumnTotalText(t, c, colData[ci], indices, ci == 0)
+									ui.Box().Role(ui.RoleCell).Style(cellAttrs...).Children(func() {
+										kit.TabularText(totalTxt, ot.sansAttrs(
+											ot.uiSize, s.Semibold, ot.strongInk, s.SingleLine(true), s.Ellipsis("\u2026"),
+										)...)
+									})
+								}
 							})
-							kit.TabularText(
-								t.Tf(i18n.KeyDeclarativePageDD, curPage+1, pageCount),
-								ot.sansAttrs(ot.captionSize, s.Medium, ot.mutedInk)...,
-							)
-							kit.Button(kit.ButtonProps{
-								Tokens:  t,
-								Text:    t.T(i18n.KeyDeclarativeNext),
-								Variant: kit.ButtonGhost,
-								Compact: true,
-								OnClick: func() {
-									if p := pageSig.Peek(); p+1 < pageCount {
-										pageSig.Set(p + 1)
-									}
-								},
-							})
+						}
+					})
+				}
+
+				if needScrollX {
+					ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+						ui.Box().Style(s.Width(s.Fill), s.Overflow(s.ScrollX)).Children(renderGrid)
+						ui.Text(t.T(i18n.KeyChatOpenuiScrollMoreCols)).Style(
+							ot.sansAttrs(ot.microSize, s.Regular, ot.hintInk, s.TextAlign(s.End), s.Width(s.Fill))...,
+						)
+					})
+				} else {
+					renderGrid()
+				}
+
+				if pageCount > 1 {
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Padding(4, 0)).Children(func() {
+						kit.Button(kit.ButtonProps{
+							Tokens:  t,
+							Text:    t.T(i18n.KeyDeclarativePrev),
+							Variant: kit.ButtonGhost,
+							Compact: true,
+							OnClick: func() {
+								if p := pageSig.Peek(); p > 0 {
+									pageSig.Set(p - 1)
+								}
+							},
 						})
-					}
-				})
+						kit.TabularText(
+							t.Tf(i18n.KeyDeclarativePageDD, curPage+1, pageCount),
+							ot.sansAttrs(ot.captionSize, s.Medium, ot.mutedInk)...,
+						)
+						kit.Button(kit.ButtonProps{
+							Tokens:  t,
+							Text:    t.T(i18n.KeyDeclarativeNext),
+							Variant: kit.ButtonGhost,
+							Compact: true,
+							OnClick: func() {
+								if p := pageSig.Peek(); p+1 < pageCount {
+									pageSig.Set(p + 1)
+								}
+							},
+						})
+					})
+				}
 			})
 		})
 	})
@@ -549,11 +594,47 @@ func (rc *renderCtx) renderTypedTableCell(col *ComponentNode, raw any, colMax fl
 }
 
 func (rc *renderCtx) renderEditableTableNode(node *ComponentNode, formName string) {
+	rowsExpr := rc.propExpr(node, "rows")
+	colsExpr := rc.propExpr(node, "columns")
+	var deps reactiveDeps
+	if rowsExpr != nil {
+		deps = rc.depsFor(rowsExpr)
+	}
+	if colsExpr != nil {
+		cd := rc.depsFor(colsExpr)
+		deps.hasQueryOrMut = deps.hasQueryOrMut || cd.hasQueryOrMut
+		for _, v := range cd.vars {
+			if !slices.Contains(deps.vars, v) {
+				deps.vars = append(deps.vars, v)
+			}
+		}
+	}
+	if !deps.empty() {
+		stmtID, locals := node.StatementID, node.locals
+		rc.renderDynamicDeps(deps, func() {
+			colNames := extractStringList(asAnySlice(node.Props["columns"]))
+			if colsExpr != nil {
+				colNames = extractStringList(asAnySlice(rc.evalLive(colsExpr, stmtID, locals)))
+			}
+			rawRows := asAnySlice(node.Props["rows"])
+			if rowsExpr != nil {
+				rawRows = asAnySlice(rc.evalLive(rowsExpr, stmtID, locals))
+			}
+			rc.renderEditableTableStatic(propString(node, "name"), colNames, rawRows, formName)
+		})
+		return
+	}
+	rc.renderEditableTableStatic(
+		propString(node, "name"),
+		extractStringList(asAnySlice(node.Props["columns"])),
+		asAnySlice(node.Props["rows"]),
+		formName,
+	)
+}
+
+func (rc *renderCtx) renderEditableTableStatic(name string, colNames []string, rawRows []any, formName string) {
 	ot := rc.ot
 	t := rc.t
-	name := propString(node, "name")
-	colNames := extractStringList(asAnySlice(node.Props["columns"]))
-	rawRows := asAnySlice(node.Props["rows"])
 	if len(colNames) == 0 {
 		return
 	}

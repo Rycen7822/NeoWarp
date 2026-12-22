@@ -316,14 +316,16 @@ func writeSVGPrimitive(
 func (rc *renderCtx) svgViewLabels() svgview.Labels {
 	t := rc.t
 	return svgview.Labels{
-		Title:     "SVG",
-		Preview:   t.T(i18n.KeyDeclarativePreview),
-		Source:    t.T(i18n.KeyDeclarativeSource),
-		Copy:      t.T(i18n.KeyDeclarativeCopySource),
-		Lightbox:  t.T(i18n.KeyDeclarativeZoomLightbox),
-		ResetZoom: t.T(i18n.KeyPreviewResetZoomTo100),
-		Warning:   t.T(i18n.KeyDeclarativeSvgUnsupported),
-		Streaming: t.T(i18n.KeyChatOpenuiStreaming),
+		Title:      t.T(i18n.KeyDeclarativeSvgTitle),
+		Preview:    t.T(i18n.KeyDeclarativePreview),
+		Source:     t.T(i18n.KeyDeclarativeSource),
+		Copy:       t.T(i18n.KeyDeclarativeCopySource),
+		Copied:     t.T(i18n.KeyCommonCopied),
+		Lightbox:   t.T(i18n.KeyDeclarativeZoomLightbox),
+		ResetZoom:  t.T(i18n.KeyPreviewResetZoomTo100),
+		Streaming:  t.T(i18n.KeyDeclarativeSvgStreaming),
+		ParseError: t.T(i18n.KeyDeclarativeSvgParseError),
+		Warning:    t.T(i18n.KeyDeclarativeSvgUnsupported),
 	}
 }
 

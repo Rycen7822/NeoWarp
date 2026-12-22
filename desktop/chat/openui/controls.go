@@ -420,6 +420,8 @@ func (rc *renderCtx) renderDateRangePickerNode(node *ComponentNode, formName str
 				if changed {
 					rangeSig.Set(cur)
 				}
+				rc.rt.syncFormFieldQuiet(formName, name+"_start", cur.Start.Format("2006-01-02"), "date_range")
+				rc.rt.syncFormFieldQuiet(formName, name+"_end", cur.End.Format("2006-01-02"), "date_range")
 			},
 		)
 	}
@@ -546,57 +548,69 @@ func (rc *renderCtx) renderColorPickerNode(node *ComponentNode, formName string)
 func (rc *renderCtx) renderComboboxNode(node *ComponentNode, formName string) {
 	ot := rc.ot
 	name := propString(node, "name")
-	opts := extractSelectOptions(node.Props["items"])
-	labelToVal := make(map[string]string, len(opts))
-	valToLabel := make(map[string]string, len(opts))
-	labels := make([]string, len(opts))
-	for i, o := range opts {
-		labels[i] = o.Label
-		labelToVal[o.Label] = o.Value
-		valToLabel[o.Value] = o.Label
-	}
 	bvar := boundVarName(node.Props["value"])
-	toDisplay := func(raw any) string {
-		v := concatStringJS(raw)
-		if lbl, ok := valToLabel[v]; ok {
-			return lbl
-		}
-		return v
-	}
-	selSig, _ := bindPropSignalWithSync(rc.rt, node.Props["value"], toDisplay, func(lbl string) {
-		val := lbl
-		if mapped, ok := labelToVal[lbl]; ok {
-			val = mapped
-		}
-		rc.rt.syncFormFieldQuiet(formName, name, val, "combobox")
-	})
-	initVal := selSig.Peek()
-	if mapped, ok := labelToVal[initVal]; ok {
-		initVal = mapped
-	}
-	rc.rt.SeedFormField(formName, name, initVal, "combobox", bvar)
 
-	ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-		if lbl := propString(node, "label"); lbl != "" {
-			ui.Text(lbl).Style(ot.sansAttrs(ot.captionSize, s.Medium, ot.mutedInk)...)
+	renderWithOpts := func(opts []selectOption) {
+		labelToVal := make(map[string]string, len(opts))
+		valToLabel := make(map[string]string, len(opts))
+		labels := make([]string, len(opts))
+		for i, o := range opts {
+			labels[i] = o.Label
+			labelToVal[o.Label] = o.Value
+			valToLabel[o.Value] = o.Label
 		}
-		cb := ui.Combobox(selSig, labels)
-		cb.Label(name)
-		if ph := propString(node, "placeholder"); ph != "" {
-			cb.Placeholder(ph)
+		toDisplay := func(raw any) string {
+			v := concatStringJS(raw)
+			if lbl, ok := valToLabel[v]; ok {
+				return lbl
+			}
+			return v
 		}
-		cb.OnChange(func() {
-			chosen := selSig.Peek()
-			val := chosen
-			if mapped, ok := labelToVal[chosen]; ok {
+		selSig, _ := bindPropSignalWithSync(rc.rt, node.Props["value"], toDisplay, func(lbl string) {
+			val := lbl
+			if mapped, ok := labelToVal[lbl]; ok {
 				val = mapped
 			}
-			rc.rt.SetFormField(formName, name, val, "combobox")
-			if bvar != "" {
-				rc.rt.SetState(bvar, val)
-			}
+			rc.rt.syncFormFieldQuiet(formName, name, val, "combobox")
 		})
-	})
+		initVal := selSig.Peek()
+		if mapped, ok := labelToVal[initVal]; ok {
+			initVal = mapped
+		}
+		rc.rt.SeedFormField(formName, name, initVal, "combobox", bvar)
+
+		ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+			if lbl := propString(node, "label"); lbl != "" {
+				ui.Text(lbl).Style(ot.sansAttrs(ot.captionSize, s.Medium, ot.mutedInk)...)
+			}
+			cb := ui.Combobox(selSig, labels)
+			cb.Label(name)
+			if ph := propString(node, "placeholder"); ph != "" {
+				cb.Placeholder(ph)
+			}
+			cb.OnChange(func() {
+				chosen := selSig.Peek()
+				val := chosen
+				if mapped, ok := labelToVal[chosen]; ok {
+					val = mapped
+				}
+				rc.rt.SetFormField(formName, name, val, "combobox")
+				if bvar != "" {
+					rc.rt.SetState(bvar, val)
+				}
+			})
+		})
+	}
+	if itemsExpr := rc.propExpr(node, "items"); itemsExpr != nil {
+		if deps := rc.depsFor(itemsExpr); !deps.empty() {
+			stmtID, locals := node.StatementID, node.locals
+			rc.renderDynamicDeps(deps, func() {
+				renderWithOpts(extractSelectOptions(rc.evalLive(itemsExpr, stmtID, locals)))
+			})
+			return
+		}
+	}
+	renderWithOpts(extractSelectOptions(node.Props["items"]))
 }
 
 func (rc *renderCtx) renderSegmentedControlNode(node *ComponentNode, formName string) {
@@ -623,10 +637,8 @@ func (rc *renderCtx) renderSegmentedControlNode(node *ComponentNode, formName st
 	if name != "" {
 		rc.rt.SeedFormField(formName, name, curSig.Peek(), "segmented_control", bvar)
 	}
-	ui.Row().Role(ui.RoleGroup).Label("Segmented " + name).Style(
-		openuiSurfaceAttrs(ot, ot.subtleFill, ot.hairlineSubtle, openuiRadiusControl, s.Padding(2), s.Gap(2), s.Wrap(true))...,
-	).Children(func() {
-		for _, opt := range opts {
+	renderSegs := func(list []selectOption) {
+		for _, opt := range list {
 			if !rc.claimRenderNode() {
 				break
 			}
@@ -639,6 +651,20 @@ func (rc *renderCtx) renderSegmentedControlNode(node *ComponentNode, formName st
 				writeCur(val)
 			})
 		}
+	}
+	ui.Row().Role(ui.RoleGroup).Label("Segmented " + name).Style(
+		openuiSurfaceAttrs(ot, ot.subtleFill, ot.hairlineSubtle, openuiRadiusControl, s.Padding(2), s.Gap(2), s.Wrap(true))...,
+	).Children(func() {
+		if itemsExpr := rc.propExpr(node, "items"); itemsExpr != nil {
+			if deps := rc.depsFor(itemsExpr); !deps.empty() {
+				stmtID, locals := node.StatementID, node.locals
+				rc.renderDynamicDeps(deps, func() {
+					renderSegs(extractSelectOptions(rc.evalLive(itemsExpr, stmtID, locals)))
+				})
+				return
+			}
+		}
+		renderSegs(opts)
 	})
 }
 
@@ -653,10 +679,7 @@ func (rc *renderCtx) renderRadioGroupNode(node *ComponentNode, formName string) 
 	})
 	rc.rt.SeedFormField(formName, name, curSig.Peek(), "radio_group", bvar)
 
-	ui.Column().Role(ui.RoleGroup).Label("RadioGroup "+name).Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-		if lbl := propString(node, "label"); lbl != "" {
-			ui.Text(lbl).Style(ot.sansAttrs(ot.captionSize, s.Medium, ot.mutedInk)...)
-		}
+	renderOptions := func(opts []selectOption) {
 		for _, opt := range opts {
 			if !rc.claimRenderNode() {
 				break
@@ -709,6 +732,22 @@ func (rc *renderCtx) renderRadioGroupNode(node *ComponentNode, formName string) 
 				})
 			})
 		}
+	}
+
+	ui.Column().Role(ui.RoleGroup).Label("RadioGroup "+name).Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+		if lbl := propString(node, "label"); lbl != "" {
+			ui.Text(lbl).Style(ot.sansAttrs(ot.captionSize, s.Medium, ot.mutedInk)...)
+		}
+		if itemsExpr := rc.propExpr(node, "items"); itemsExpr != nil {
+			if deps := rc.depsFor(itemsExpr); !deps.empty() {
+				stmtID, locals := node.StatementID, node.locals
+				rc.renderDynamicDeps(deps, func() {
+					renderOptions(extractSelectOptions(rc.evalLive(itemsExpr, stmtID, locals)))
+				})
+				return
+			}
+		}
+		renderOptions(opts)
 	})
 }
 
@@ -724,16 +763,86 @@ func (rc *renderCtx) renderChoiceNode(node *ComponentNode, formName string) {
 		rc.rt.syncFormFieldQuiet(formName, name, v, "choice")
 	})
 	rc.rt.SeedFormField(formName, name, curSig.Peek(), "choice", bvar)
-	collapsedSig := ui.NewSignal(false)
-	noteSig := ui.NewSignal("")
+	type choiceWidgetState struct {
+		collapsedSig *ui.Signal[bool]
+		noteSig      *ui.Signal[string]
+	}
+	chState := getOrCreateWidgetState(rc.rt, rc.widgetKey(node, name), func() *choiceWidgetState {
+		return &choiceWidgetState{
+			collapsedSig: ui.NewSignal(false),
+			noteSig:      ui.NewSignal(""),
+		}
+	})
+	collapsedSig := chState.collapsedSig
+	noteSig := chState.noteSig
+	itemsExpr := rc.propExpr(node, "items")
+	itemsDeps := rc.depsFor(itemsExpr)
+	stmtID, locals := node.StatementID, node.locals
+	currentOpts := func() []selectOption {
+		if itemsExpr != nil && !itemsDeps.empty() {
+			rc.trackDeps(itemsDeps)
+			return extractSelectOptions(rc.evalLive(itemsExpr, stmtID, locals))
+		}
+		return opts
+	}
 
 	labelFor := func(v string) string {
-		for _, o := range opts {
+		for _, o := range currentOpts() {
 			if o.Value == v {
 				return o.Label
 			}
 		}
 		return v
+	}
+
+	renderChoiceItems := func(list []selectOption) {
+		for _, opt := range list {
+			if !rc.claimRenderNode() {
+				break
+			}
+			val, lbl, desc := opt.Value, opt.Label, opt.Description
+			card := ui.Row().Role(ui.RoleButton).Label(lbl).Focusable().Style(
+				s.Width(s.Fill),
+				s.Align(s.Start),
+				s.Padding(8, 10),
+				s.Gap(8),
+				s.Radius(openuiRadiusControl),
+				s.BorderWidth(ot.borderW),
+				s.Cursor(s.CursorPointer),
+				ot.focusRingAttr(),
+				s.Dynamic(func() s.Attr {
+					if curSig.Get() == val {
+						return s.Of(s.Background(ot.primaryFill), s.BorderColor(ot.primaryFill), s.TextColor(ot.primaryOnFill))
+					}
+					return s.Of(
+						s.Background(ot.secondaryFill),
+						s.BorderColor(ot.hairlineSubtle),
+						s.TextColor(ot.bodyInk),
+						s.Hover(s.Background(ot.secondaryHover)),
+					)
+				}),
+			)
+			card.OnClick(func() {
+				next := val
+				if allowDeselect && curSig.Peek() == val {
+					next = ""
+				}
+				curSig.Set(next)
+				rc.rt.SetFormField(formName, name, next, "choice")
+				writeCur(next)
+				if next != "" && !showNote {
+					collapsedSig.Set(true)
+				}
+			})
+			card.Children(func() {
+				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+					ui.Text(lbl).Style(s.FontSize(ot.uiSize), s.FontWeight(s.Medium))
+					if desc != "" {
+						ui.Text(desc).Style(s.FontSize(ot.captionSize), s.Opacity(0.8))
+					}
+				})
+			})
+		}
 	}
 
 	ui.Column().Role(ui.RoleGroup).Label("Choice " + name).Style(
@@ -762,53 +871,13 @@ func (rc *renderCtx) renderChoiceNode(node *ComponentNode, formName string) {
 			})
 		}, func() {
 			ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-				for _, opt := range opts {
-					if !rc.claimRenderNode() {
-						break
-					}
-					val, lbl, desc := opt.Value, opt.Label, opt.Description
-					card := ui.Row().Role(ui.RoleButton).Label(lbl).Focusable().Style(
-						s.Width(s.Fill),
-						s.Align(s.Start),
-						s.Padding(8, 10),
-						s.Gap(8),
-						s.Radius(openuiRadiusControl),
-						s.BorderWidth(ot.borderW),
-						s.Cursor(s.CursorPointer),
-						ot.focusRingAttr(),
-						s.Dynamic(func() s.Attr {
-							if curSig.Get() == val {
-								return s.Of(s.Background(ot.primaryFill), s.BorderColor(ot.primaryFill), s.TextColor(ot.primaryOnFill))
-							}
-							return s.Of(
-								s.Background(ot.secondaryFill),
-								s.BorderColor(ot.hairlineSubtle),
-								s.TextColor(ot.bodyInk),
-								s.Hover(s.Background(ot.secondaryHover)),
-							)
-						}),
-					)
-					card.OnClick(func() {
-						next := val
-						if allowDeselect && curSig.Peek() == val {
-							next = ""
-						}
-						curSig.Set(next)
-						rc.rt.SetFormField(formName, name, next, "choice")
-						writeCur(next)
-						if next != "" && !showNote {
-							collapsedSig.Set(true)
-						}
+				if itemsExpr != nil && !itemsDeps.empty() {
+					rc.renderDynamicDeps(itemsDeps, func() {
+						renderChoiceItems(extractSelectOptions(rc.evalLive(itemsExpr, stmtID, locals)))
 					})
-					card.Children(func() {
-						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-							ui.Text(lbl).Style(s.FontSize(ot.uiSize), s.FontWeight(s.Medium))
-							if desc != "" {
-								ui.Text(desc).Style(s.FontSize(ot.captionSize), s.Opacity(0.8))
-							}
-						})
-					})
+					return
 				}
+				renderChoiceItems(opts)
 			})
 		})
 		if showNote {
@@ -858,36 +927,47 @@ func (rc *renderCtx) renderChipsNode(node *ComponentNode, formName string) {
 	multi := toBool(node.Props["multi"])
 	bvar := boundVarName(node.Props["value"])
 
+	itemsExpr := rc.propExpr(node, "items")
+	itemsDeps := rc.depsFor(itemsExpr)
+	stmtID, locals := node.StatementID, node.locals
+	renderChipsList := func(renderOne func(opt selectOption)) {
+		if itemsExpr != nil && !itemsDeps.empty() {
+			rc.renderDynamicDeps(itemsDeps, func() {
+				for _, opt := range extractSelectOptions(rc.evalLive(itemsExpr, stmtID, locals)) {
+					renderOne(opt)
+				}
+			})
+			return
+		}
+		for _, opt := range opts {
+			renderOne(opt)
+		}
+	}
+
 	if !multi {
 		curSig, writeCur := bindPropSignalWithSync(rc.rt, node.Props["value"], concatStringJS, func(v string) {
 			rc.rt.syncFormFieldQuiet(formName, name, v, "chips")
 		})
 		rc.rt.SeedFormField(formName, name, curSig.Peek(), "chips", bvar)
+		renderSingle := func(opt selectOption) {
+			val, optLbl := opt.Value, opt.Label
+			rc.renderChoiceChip(optLbl, optLbl, func() bool { return curSig.Get() == val }, func() {
+				curSig.Set(val)
+				rc.rt.SetFormField(formName, name, val, "chips")
+				writeCur(val)
+			})
+		}
 		lbl := propString(node, "label")
 		if lbl == "" {
 			ui.Row().Style(s.Wrap(true), s.Gap(4)).Children(func() {
-				for _, opt := range opts {
-					val, optLbl := opt.Value, opt.Label
-					rc.renderChoiceChip(optLbl, optLbl, func() bool { return curSig.Get() == val }, func() {
-						curSig.Set(val)
-						rc.rt.SetFormField(formName, name, val, "chips")
-						writeCur(val)
-					})
-				}
+				renderChipsList(renderSingle)
 			})
 			return
 		}
 		ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
 			ui.Text(lbl).Style(ot.sansAttrs(ot.captionSize, s.Medium, ot.mutedInk)...)
 			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(4)).Children(func() {
-				for _, opt := range opts {
-					val, optLbl := opt.Value, opt.Label
-					rc.renderChoiceChip(optLbl, optLbl, func() bool { return curSig.Get() == val }, func() {
-						curSig.Set(val)
-						rc.rt.SetFormField(formName, name, val, "chips")
-						writeCur(val)
-					})
-				}
+				renderChipsList(renderSingle)
 			})
 		})
 		return
@@ -915,7 +995,7 @@ func (rc *renderCtx) renderChipsNode(node *ComponentNode, formName string) {
 			rowAttrs = append(rowAttrs, s.Width(s.Fill))
 		}
 		ui.Row().Style(rowAttrs...).Children(func() {
-			for _, opt := range opts {
+			renderChipsList(func(opt selectOption) {
 				val, optLbl := opt.Value, opt.Label
 				rc.renderChoiceChip(optLbl, optLbl, func() bool { return slices.Contains(selectedSig.Get(), val) }, func() {
 					cur := slices.Clone(selectedSig.Peek())
@@ -931,7 +1011,7 @@ func (rc *renderCtx) renderChipsNode(node *ComponentNode, formName string) {
 						rc.rt.SetState(bvar, anyVals)
 					}
 				})
-			}
+			})
 		})
 	}
 	if lbl := propString(node, "label"); lbl == "" {
@@ -961,6 +1041,15 @@ func (rc *renderCtx) renderOptionCardsNode(node *ComponentNode, formName string)
 				if !slices.Equal(selectedSig.Peek(), v) {
 					selectedSig.Set(v)
 				}
+				if multi {
+					rc.rt.syncFormFieldQuiet(formName, name, stringsToAnySlice(v), "option_cards")
+				} else {
+					first := ""
+					if len(v) > 0 {
+						first = v[0]
+					}
+					rc.rt.syncFormFieldQuiet(formName, name, first, "option_cards")
+				}
 			},
 			slices.Equal,
 		)
@@ -975,12 +1064,9 @@ func (rc *renderCtx) renderOptionCardsNode(node *ComponentNode, formName string)
 		rc.rt.SeedFormField(formName, name, first, "option_cards", bvar)
 	}
 
-	ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-		if lbl := propString(node, "label"); lbl != "" {
-			ui.Text(lbl).Style(ot.sansAttrs(ot.captionSize, s.Medium, ot.mutedInk)...)
-		}
+	renderCards := func(list []selectOption) {
 		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(8)).Children(func() {
-			for _, opt := range opts {
+			for _, opt := range list {
 				if !rc.claimRenderNode() {
 					break
 				}
@@ -1037,6 +1123,22 @@ func (rc *renderCtx) renderOptionCardsNode(node *ComponentNode, formName string)
 				})
 			}
 		})
+	}
+
+	ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+		if lbl := propString(node, "label"); lbl != "" {
+			ui.Text(lbl).Style(ot.sansAttrs(ot.captionSize, s.Medium, ot.mutedInk)...)
+		}
+		if itemsExpr := rc.propExpr(node, "items"); itemsExpr != nil {
+			if deps := rc.depsFor(itemsExpr); !deps.empty() {
+				stmtID, locals := node.StatementID, node.locals
+				rc.renderDynamicDeps(deps, func() {
+					renderCards(extractSelectOptions(rc.evalLive(itemsExpr, stmtID, locals)))
+				})
+				return
+			}
+		}
+		renderCards(opts)
 	})
 }
 
@@ -1065,11 +1167,8 @@ func (rc *renderCtx) renderMultiToggleGroupNode(node *ComponentNode, formName st
 	}
 	rc.rt.SeedFormField(formName, name, stringsToAnySlice(selectedSig.Peek()), compType, bvar)
 
-	ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-		if lbl := propString(node, "label"); lbl != "" {
-			ui.Text(lbl).Style(ot.sansAttrs(ot.captionSize, s.Medium, ot.mutedInk)...)
-		}
-		for _, opt := range opts {
+	renderItems := func(list []selectOption) {
+		for _, opt := range list {
 			if !rc.claimRenderNode() {
 				break
 			}
@@ -1142,33 +1241,62 @@ func (rc *renderCtx) renderMultiToggleGroupNode(node *ComponentNode, formName st
 				ui.Text(lbl).Style(ot.sansAttrs(ot.uiSize, s.Regular, ot.bodyInk)...)
 			})
 		}
+	}
+
+	ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+		if lbl := propString(node, "label"); lbl != "" {
+			ui.Text(lbl).Style(ot.sansAttrs(ot.captionSize, s.Medium, ot.mutedInk)...)
+		}
+		if itemsExpr := rc.propExpr(node, "items"); itemsExpr != nil {
+			if deps := rc.depsFor(itemsExpr); !deps.empty() {
+				stmtID, locals := node.StatementID, node.locals
+				rc.renderDynamicDeps(deps, func() {
+					renderItems(extractSelectOptions(rc.evalLive(itemsExpr, stmtID, locals)))
+				})
+				return
+			}
+		}
+		renderItems(opts)
 	})
 }
 
 func (rc *renderCtx) renderPressableNode(node *ComponentNode, formName string) {
 	ot := rc.ot
-	selected := toBool(node.Props["selected"])
+	staticSel := toBool(resolveBoundVal(rc.rt, node.Props["selected"]))
+	selBvar := boundVarName(node.Props["selected"])
+	selExpr := rc.propExpr(node, "selected")
+	selDeps := rc.depsFor(selExpr)
+	stmtID, locals := node.StatementID, node.locals
+	isSelected := func() bool {
+		if selBvar != "" {
+			return toBool(rc.rt.Signal(selBvar).Get())
+		}
+		if selExpr != nil && !selDeps.empty() {
+			rc.trackDeps(selDeps)
+			return toBool(rc.evalLive(selExpr, stmtID, locals))
+		}
+		return staticSel
+	}
 	label := propString(node, "label")
 	if label == "" {
 		label = "Pressable"
 	}
-	bg := ot.cardBG
-	border := ot.hairlineSubtle
-	if selected {
-		bg = ot.subtleFill
-		border = ot.primaryFill
-	}
 	el := ui.Box().Role(ui.RoleButton).Label(label).Focusable().Style(
-		openuiSurfaceAttrs(
-			ot, bg, border, openuiRadiusCard,
-			s.Width(s.Fill),
-			s.Padding(8, 10),
-			s.Cursor(s.CursorPointer),
-			s.Hover(s.Background(ot.hoverBG)),
-			s.Pressed(s.Scale(0.99)),
-			kit.ButtonPressMotion(),
-			ot.focusRingAttr(),
-		)...,
+		s.Radius(openuiRadiusCard),
+		s.BorderWidth(ot.borderW),
+		s.Width(s.Fill),
+		s.Padding(8, 10),
+		s.Cursor(s.CursorPointer),
+		s.Hover(s.Background(ot.hoverBG)),
+		s.Pressed(s.Scale(0.99)),
+		kit.ButtonPressMotion(),
+		ot.focusRingAttr(),
+		s.Dynamic(func() s.Attr {
+			if isSelected() {
+				return s.Of(s.Background(ot.subtleFill), s.BorderColor(ot.primaryFill))
+			}
+			return s.Of(s.Background(ot.cardBG), s.BorderColor(ot.hairlineSubtle))
+		}),
 	)
 	el.OnClick(func() {
 		if plan, ok := node.Props["action"].(*ActionPlan); ok && plan != nil {

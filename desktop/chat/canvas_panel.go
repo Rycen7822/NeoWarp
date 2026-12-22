@@ -66,9 +66,12 @@ func RenderCanvasPanel(t kit.Tokens, state *SessionState, actions ChatActions) u
 		s.Dynamic(func() s.Attr {
 			return s.Width(ClampCanvasWidth(widthSig.Get()))
 		}),
+		s.MaxWidth(s.Percent(60)),
+		s.MinWidth(0),
+		s.Shrink(1),
 		s.Height(s.Fill),
 		s.MinHeight(0),
-		s.NoShrink(true),
+		s.Overflow(s.Clip),
 		s.Background(ct.CanvasBG),
 	)
 
@@ -142,7 +145,9 @@ func RenderCanvasPanel(t kit.Tokens, state *SessionState, actions ChatActions) u
 					}
 					st := scaledChatTokens(t, scale)
 					doc := openui.ParseBatch(chatOpenUILib(), src)
+					surfaceID := "canvas:" + runtimeKey
 					if doc != nil && doc.Root != nil {
+						state.clearOpenUINotDrawn(surfaceID)
 						var livePolicy ui.Reader[openui.LivePolicy]
 						if state.EnableOpenUI {
 							livePolicy = state.OpenUILivePolicy
@@ -156,13 +161,24 @@ func RenderCanvasPanel(t kit.Tokens, state *SessionState, actions ChatActions) u
 							OnAction:          canvasOpenUIAction(actions, runtimeKey),
 							OnPreviewLightbox: openUILightboxHandler(state),
 							OnQuoteAnnotate:   canvasQuoteAnnotateHandler(state),
-							OnReportNotDrawn:  openUINotDrawnHandler(state, "canvas:"+runtimeKey, src),
+							OnReportNotDrawn:  openUINotDrawnHandler(state, surfaceID, src),
 							SourceText:        src,
 							SurfaceID:         runtimeKey,
 						})
 						return
 					}
-					opts, _ := BuildChatMarkdownOptions(t, scale, actions, nil)
+					var diags []openui.Diagnostic
+					if doc != nil {
+						diags = doc.Errors
+					}
+					state.reportOpenUINotDrawn(surfaceID, src, diags)
+					if doc != nil && (len(doc.Statements) > 0 || len(doc.Queries) > 0 ||
+						len(doc.Mutations) > 0 || len(doc.StateDefaults) > 0) {
+						renderCanvasOpenUIError(t, scale, diags)
+						return
+					}
+					cache, loadImg := lookupSessionImageLoader(state)
+					opts, _ := buildChatMarkdownOptionsWithLoader(t, scale, actions, cache, loadImg)
 					BindChatMarkdownLightbox(opts, state)
 					markdown.View(src, opts).Style(s.Width(s.Fill))
 				})
@@ -173,7 +189,41 @@ func RenderCanvasPanel(t kit.Tokens, state *SessionState, actions ChatActions) u
 	return panel
 }
 
+func renderCanvasOpenUIError(t kit.Tokens, scale int, diags []openui.Diagnostic) {
+	ct := resolveChatTokens(t, scale)
+	msg := t.T(i18n.KeyDeclarativeInvalidArtifactViewPayload)
+	if len(diags) > 0 && strings.TrimSpace(diags[0].Message) != "" {
+		msg = diags[0].Message
+	}
+	ui.Row().Role(ui.RoleStatus).Label("Canvas OpenUI error").Style(
+		s.Width(s.Fill),
+		s.Align(s.Start),
+		s.Gap(8),
+		s.Padding(10, 12),
+		s.Radius(ChatRadiusMD),
+		s.Background(ct.CodeBG),
+		s.BorderWidth(ct.BorderWidth),
+		s.BorderColor(ct.HairlineSubtle),
+	).Children(func() {
+		ui.Box().Style(s.TextColor(ct.WarnInk), s.NoShrink(true)).Children(func() {
+			icons.Render(icons.AlertTriangle, 15)
+		})
+		ui.Text(msg).Style(
+			ct.sansStyle(ct.UISize, s.Regular),
+			s.TextColor(ct.MutedInk),
+			s.Grow(1),
+			s.MinWidth(0),
+		)
+	})
+}
+
 func renderCanvasHeader(t kit.Tokens, ct chatTokens, state *SessionState) {
+	curScale := func() int {
+		if state != nil && state.FontScale != nil {
+			return state.FontScale.Get()
+		}
+		return DefaultFontScale
+	}
 	ui.Row().Role(ui.RoleBanner).Label("Canvas header").Style(
 		s.Width(s.Fill),
 		s.Height(chatHeaderHeightPX),
@@ -195,7 +245,10 @@ func renderCanvasHeader(t kit.Tokens, ct chatTokens, state *SessionState) {
 			}
 			return t.T(i18n.KeyChatCanvasTitle)
 		}).Style(
-			ct.sansStyle(ct.UISize, s.Semibold),
+			s.Dynamic(func() s.Attr {
+				sct := resolveChatTokens(t, curScale())
+				return sct.sansStyle(sct.UISize, s.Semibold)
+			}),
 			s.TextColor(ct.StrongInk),
 			s.SingleLine(true),
 			s.Grow(1),
@@ -215,7 +268,10 @@ func renderCanvasHeader(t kit.Tokens, ct chatTokens, state *SessionState) {
 				).Children(func() {
 					kit.TabularText(func() string {
 						return fmt.Sprintf("v%d", state.CanvasRevision.Get())
-					}, ct.sansStyle(ct.MicroSize, s.Medium), s.TextColor(ct.MutedInk), s.NoWrap(true))
+					}, s.Dynamic(func() s.Attr {
+						sct := resolveChatTokens(t, curScale())
+						return sct.sansStyle(sct.MicroSize, s.Medium)
+					}), s.TextColor(ct.MutedInk), s.NoWrap(true))
 				})
 			})
 		}

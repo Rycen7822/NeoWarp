@@ -48,13 +48,18 @@ type Runtime struct {
 	globalEpoch      uint64
 	activeMount      uint64
 	mounted          bool
+	mountPostUI      func(func())
 	queryCancel      map[string]context.CancelFunc
+	mutCancel        map[uint64]context.CancelFunc
+	nextMutSeq       uint64
 	queryStatus      map[string]string
 	queryUpdatedAt   map[string]string
 	queryUpdatedTime map[string]time.Time
 	queryErrCount    map[string]int
 	queryIdleSince   map[string]time.Time
 	mutResults       map[string]mutationResult
+	widgetStates     map[string]any
+	sourceText       string
 	tools            ToolHandlerCtx
 	policy           LivePolicy
 	toolCalls        []ToolCallRecord
@@ -98,12 +103,14 @@ func NewRuntimeCtx(tools ToolHandlerCtx) *Runtime {
 		needsRefetch:     make(map[string]bool),
 		queryEpoch:       make(map[string]uint64),
 		queryCancel:      make(map[string]context.CancelFunc),
+		mutCancel:        make(map[uint64]context.CancelFunc),
 		queryStatus:      make(map[string]string),
 		queryUpdatedAt:   make(map[string]string),
 		queryUpdatedTime: make(map[string]time.Time),
 		queryErrCount:    make(map[string]int),
 		queryIdleSince:   make(map[string]time.Time),
 		mutResults:       make(map[string]mutationResult),
+		widgetStates:     make(map[string]any),
 		tools:            tools,
 		policy:           DefaultLivePolicy(),
 		rev:              ui.NewSignal[uint64](1),
@@ -165,13 +172,19 @@ func (rt *Runtime) CancelInFlight() {
 	for id := range rt.queryEpoch {
 		rt.queryEpoch[id]++
 	}
-	cancels := make([]context.CancelFunc, 0, len(rt.queryCancel))
+	cancels := make([]context.CancelFunc, 0, len(rt.queryCancel)+len(rt.mutCancel))
 	for _, fn := range rt.queryCancel {
 		if fn != nil {
 			cancels = append(cancels, fn)
 		}
 	}
+	for _, fn := range rt.mutCancel {
+		if fn != nil {
+			cancels = append(cancels, fn)
+		}
+	}
 	clear(rt.queryCancel)
+	clear(rt.mutCancel)
 	clear(rt.inFlight)
 	clear(rt.inFlightSig)
 	clear(rt.needsRefetch)
@@ -182,13 +195,14 @@ func (rt *Runtime) CancelInFlight() {
 	}
 }
 
-func (rt *Runtime) attachMount() uint64 {
+func (rt *Runtime) attachMount(postUI func(func())) uint64 {
 	if rt == nil {
 		return 0
 	}
 	rt.mu.Lock()
 	rt.activeMount++
 	rt.mounted = true
+	rt.mountPostUI = postUI
 	id := rt.activeMount
 	rt.mu.Unlock()
 	return id
@@ -202,11 +216,73 @@ func (rt *Runtime) detachMount(mountID uint64) {
 	owned := rt.activeMount == mountID
 	if owned {
 		rt.mounted = false
+		rt.mountPostUI = nil
 	}
 	rt.mu.Unlock()
 	if owned {
 		rt.CancelInFlight()
 	}
+}
+
+func (rt *Runtime) mountAsyncState() (bool, func(func())) {
+	if rt == nil {
+		return false, nil
+	}
+	rt.mu.RLock()
+	m := rt.mounted
+	post := rt.mountPostUI
+	rt.mu.RUnlock()
+	return m, post
+}
+
+func (rt *Runtime) SetSourceText(src string) {
+	if rt == nil {
+		return
+	}
+	rt.mu.Lock()
+	rt.sourceText = src
+	rt.mu.Unlock()
+}
+
+func (rt *Runtime) SourceText() string {
+	if rt == nil {
+		return ""
+	}
+	rt.mu.RLock()
+	s := rt.sourceText
+	rt.mu.RUnlock()
+	return s
+}
+
+func getOrCreateWidgetState[T any](rt *Runtime, key string, init func() T) T {
+	if rt == nil || key == "" {
+		return init()
+	}
+	rt.mu.Lock()
+	if rt.widgetStates == nil {
+		rt.widgetStates = make(map[string]any)
+	}
+	if existing, ok := rt.widgetStates[key]; ok {
+		if typed, ok := existing.(T); ok {
+			rt.mu.Unlock()
+			return typed
+		}
+	}
+	rt.mu.Unlock()
+	val := init()
+	rt.mu.Lock()
+	if rt.widgetStates == nil {
+		rt.widgetStates = make(map[string]any)
+	}
+	if existing, ok := rt.widgetStates[key]; ok {
+		if typed, ok := existing.(T); ok {
+			rt.mu.Unlock()
+			return typed
+		}
+	}
+	rt.widgetStates[key] = val
+	rt.mu.Unlock()
+	return val
 }
 
 func (rt *Runtime) hasMountedView() bool {
@@ -268,6 +344,14 @@ func (rt *Runtime) SetState(stateVar string, val any) {
 	rt.mu.Unlock()
 	sig.Set(val)
 	rt.bumpRevision()
+	rt.runQueriesForInteraction()
+}
+
+func (rt *Runtime) runQueriesForInteraction() {
+	if mounted, postUI := rt.mountAsyncState(); mounted {
+		rt.runQueriesIfNeededAsync(postUI)
+		return
+	}
 	rt.runQueriesIfNeeded()
 }
 
@@ -305,7 +389,7 @@ func (rt *Runtime) ResetState(vars ...string) {
 		rt.Signal(name).Set(def)
 	}
 	rt.bumpRevision()
-	rt.runQueriesIfNeeded()
+	rt.runQueriesForInteraction()
 }
 
 func (rt *Runtime) StateSnapshot() map[string]any {
@@ -1535,6 +1619,10 @@ func (rt *Runtime) DispatchAction(plan *ActionPlan, formName string, onEvent fun
 	if rt == nil || plan == nil {
 		return
 	}
+	rt.dispatchActionSteps(plan.Actions, formName, onEvent)
+}
+
+func (rt *Runtime) dispatchActionSteps(steps []ActionStep, formName string, onEvent func(ActionEvent)) {
 	emit := func(typ, msg string, params map[string]any) {
 		if onEvent != nil {
 			onEvent(ActionEvent{
@@ -1546,7 +1634,7 @@ func (rt *Runtime) DispatchAction(plan *ActionPlan, formName string, onEvent fun
 			})
 		}
 	}
-	for _, step := range plan.Actions {
+	for idx, step := range steps {
 		switch step.Action {
 		case "Set":
 			if len(step.Args) >= 2 {
@@ -1578,6 +1666,15 @@ func (rt *Runtime) DispatchAction(plan *ActionPlan, formName string, onEvent fun
 				continue
 			}
 			target, _ := step.Args[0].(string)
+			if mounted, postUI := rt.mountAsyncState(); mounted {
+				rest := steps[idx+1:]
+				rt.runStatementTargetAsync(target, postUI, func(ok bool) {
+					if ok && len(rest) > 0 {
+						rt.dispatchActionSteps(rest, formName, onEvent)
+					}
+				})
+				return
+			}
 			if !rt.runStatementTarget(target) {
 				return
 			}
@@ -1672,6 +1769,108 @@ func (rt *Runtime) evalActionStepArgs(step ActionStep) []any {
 		out[i] = ev.evalValue(ex, "")
 	}
 	return out
+}
+
+func (rt *Runtime) runStatementTargetAsync(target string, postUI func(func()), done func(bool)) {
+	rt.mu.RLock()
+	doc := rt.doc
+	tools := rt.tools
+	gEpoch := rt.globalEpoch
+	rt.mu.RUnlock()
+	if doc == nil || target == "" {
+		if done != nil {
+			done(true)
+		}
+		return
+	}
+	if qd, isQ := doc.Queries[target]; isQ {
+		if tools == nil {
+			if done != nil {
+				done(true)
+			}
+			return
+		}
+		rt.launchQueryAsync(doc, tools, target, qd, true, func(fn func()) {
+			run := func() {
+				fn()
+				if done != nil {
+					done(true)
+				}
+			}
+			if postUI != nil {
+				postUI(run)
+			} else {
+				rt.headlessPostMu.Lock()
+				run()
+				rt.headlessPostMu.Unlock()
+			}
+		})
+		return
+	}
+	md, isM := doc.Mutations[target]
+	if !isM {
+		if done != nil {
+			done(true)
+		}
+		return
+	}
+	if tools == nil {
+		rt.mu.Lock()
+		rt.mutResults[target] = mutationResult{status: "error", errMsg: "tool not found"}
+		rt.mu.Unlock()
+		rt.bumpQueryRevision()
+		if done != nil {
+			done(false)
+		}
+		return
+	}
+	toolName, argsMap := evalToolTarget(doc, rt, target, md.ToolExpr, md.ArgsExpr)
+	clonedArgs := cloneToolArgs(argsMap)
+	ctx, cancel := context.WithTimeout(context.Background(), queryExecTimeout)
+	rt.mu.Lock()
+	rt.nextMutSeq++
+	seq := rt.nextMutSeq
+	if rt.mutCancel == nil {
+		rt.mutCancel = make(map[uint64]context.CancelFunc)
+	}
+	rt.mutCancel[seq] = cancel
+	rt.recordToolCallLocked(toolName, argsMap)
+	rt.mu.Unlock()
+
+	go func() {
+		defer cancel()
+		res, err := tools(ctx, toolName, clonedArgs)
+		uiCommit := func() {
+			rt.mu.Lock()
+			delete(rt.mutCancel, seq)
+			if rt.globalEpoch != gEpoch {
+				rt.mu.Unlock()
+				return
+			}
+			if err != nil {
+				rt.mutResults[target] = mutationResult{status: "error", errMsg: err.Error()}
+				rt.mu.Unlock()
+				rt.bumpQueryRevision()
+				if done != nil {
+					done(false)
+				}
+				return
+			}
+			rt.mutResults[target] = mutationResult{status: "success", data: res}
+			rt.mu.Unlock()
+			rt.bumpQueryRevision()
+			if done != nil {
+				done(true)
+			}
+		}
+		if postUI != nil {
+			postUI(uiCommit)
+		} else {
+			rt.headlessPostMu.Lock()
+			uiCommit()
+			rt.headlessPostMu.Unlock()
+		}
+	}()
 }
 
 func (rt *Runtime) runStatementTarget(target string) bool {
@@ -1917,7 +2116,7 @@ func (rt *Runtime) ApplyOpenUIContext(rawOrJSON string) bool {
 		rt.mu.Unlock()
 	}
 	rt.bumpRevision()
-	rt.runQueriesIfNeeded()
+	rt.runQueriesForInteraction()
 	return true
 }
 

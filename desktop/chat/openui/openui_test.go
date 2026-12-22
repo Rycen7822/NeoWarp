@@ -802,16 +802,24 @@ func TestOpenUIEachButtonActionsAndFailedQueryNoSpam(t *testing.T) {
 	if len(queryDoc.Errors) != 0 {
 		t.Fatalf("unexpected query parse errors: %+v", queryDoc.Errors)
 	}
+	var queryMu sync.Mutex
 	var callCount int
 	var lastFilter string
+	getQueryStats := func() (int, string) {
+		queryMu.Lock()
+		defer queryMu.Unlock()
+		return callCount, lastFilter
+	}
 	rtQuery := NewRuntime(func(tool string, args map[string]any) (any, error) {
+		queryMu.Lock()
 		callCount++
 		lastFilter, _ = args["filter"].(string)
+		queryMu.Unlock()
 		return nil, errors.New("upstream unavailable")
 	})
 	rtQuery.SyncDocument(queryDoc)
-	if callCount != 1 {
-		t.Fatalf("expected 1 initial failing query call, got %d", callCount)
+	if calls, _ := getQueryStats(); calls != 1 {
+		t.Fatalf("expected 1 initial failing query call, got %d", calls)
 	}
 
 	ttQuery := ui.NewTester(func() {
@@ -823,29 +831,40 @@ func TestOpenUIEachButtonActionsAndFailedQueryNoSpam(t *testing.T) {
 	}, 640, 400)
 	defer ttQuery.Close()
 	ttQuery.Frame()
-	if callCount != 1 {
-		t.Fatalf("failed query re-ran on mount: got %d calls, want 1", callCount)
+	if calls, _ := getQueryStats(); calls != 1 {
+		t.Fatalf("failed query re-ran on mount: got %d calls, want 1", calls)
 	}
 
 	rtQuery.SetState("$other", "b")
 	rtQuery.SetState("$other", "c")
 	ttQuery.Frame()
-	if callCount != 1 {
-		t.Fatalf("failed query spammed on unrelated $state updates: got %d calls, want 1", callCount)
+	if calls, _ := getQueryStats(); calls != 1 {
+		t.Fatalf("failed query spammed on unrelated $state updates: got %d calls, want 1", calls)
+	}
+
+	waitCalls := func(want int) (int, string) {
+		deadline := time.Now().Add(time.Second)
+		for time.Now().Before(deadline) {
+			ttQuery.Frame()
+			c, f := getQueryStats()
+			if c >= want {
+				return c, f
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		return getQueryStats()
 	}
 
 	rtQuery.SetState("$filter", "closed")
-	ttQuery.Frame()
-	if callCount != 2 || lastFilter != "closed" {
-		t.Fatalf("expected failed query to re-run once on arg change: calls=%d filter=%q", callCount, lastFilter)
+	if calls, filt := waitCalls(2); calls != 2 || filt != "closed" {
+		t.Fatalf("expected failed query to re-run once on arg change: calls=%d filter=%q", calls, filt)
 	}
 
 	if err := ttQuery.Click("Retry"); err != nil {
 		t.Fatalf("click Retry: %v", err)
 	}
-	ttQuery.Frame()
-	if callCount != 3 {
-		t.Fatalf("expected explicit @Run(q) to retry failed query once: got %d calls, want 3", callCount)
+	if calls, _ := waitCalls(3); calls != 3 {
+		t.Fatalf("expected explicit @Run(q) to retry failed query once: got %d calls, want 3", calls)
 	}
 	assertOpenUIReactiveClean(t, ttQuery)
 }
@@ -2675,6 +2694,128 @@ func TestOpenUIReferenceDocCoversEveryCatalogComponentAndFunction(t *testing.T) 
 		sigPrefix := "`@" + fnName + "("
 		if !strings.Contains(ref, sigPrefix) {
 			t.Fatalf("skills/declarative-generative-ui/references/functions.md missing explicit @Function signature %q", sigPrefix)
+		}
+	}
+}
+
+func TestOpenUIAsyncInteractionsAndReactiveWidgetsAndContrast(t *testing.T) {
+	lib := DefaultNeoWarpLibrary()
+	tokens := kit.ResolveTokensOrDefault(kit.Tokens{})
+
+	asyncSrc := strings.Join([]string{
+		`$q = "init"`,
+		`data = Query("search", {q: $q}, [])`,
+		`mut = Mutation("save", {q: $q})`,
+		`root = Stack([Input("q", "query", $q), Button("Save", Action([@Run(mut)]))])`,
+	}, "\n")
+	asyncDoc := ParseBatch(lib, asyncSrc)
+	var calls atomic.Int32
+	rtAsync := NewRuntimeCtx(func(_ context.Context, _ string, _ map[string]any) (any, error) {
+		calls.Add(1)
+		time.Sleep(80 * time.Millisecond)
+		return []any{"ok"}, nil
+	})
+	rtAsync.SyncDocument(asyncDoc)
+	ttAsync := ui.NewTester(func() {
+		RenderDocument(RenderProps{Tokens: tokens, Doc: asyncDoc, Runtime: rtAsync})
+	}, 720, 480)
+	defer ttAsync.Close()
+	ttAsync.Frame()
+	if err := ttAsync.Focus("q"); err != nil {
+		t.Fatalf("focus q: %v", err)
+	}
+	t0 := time.Now()
+	ttAsync.Type("x")
+	if dur := time.Since(t0); dur > 40*time.Millisecond {
+		t.Fatalf("SetState via typing blocked UI thread for %v", dur)
+	}
+	t1 := time.Now()
+	if err := ttAsync.Click("Save"); err != nil {
+		t.Fatalf("click Save: %v", err)
+	}
+	if dur := time.Since(t1); dur > 40*time.Millisecond {
+		t.Fatalf("@Run(mut) blocked UI thread for %v", dur)
+	}
+	assertOpenUIReactiveClean(t, ttAsync)
+
+	widgetSrc := strings.Join([]string{
+		`$val = 100`,
+		`$sel = "a"`,
+		`$sec = 30`,
+		`$share = 20`,
+		`$tick = 1`,
+		`$opts = [{value: "a", label: "OptA"}, {value: "b", label: "OptB"}]`,
+		`root = Stack([`,
+		`  KPI("Revenue", $val, "", 50, "up", "currency"),`,
+		`  Goal("Target", $val, 200),`,
+		`  Timer($sec, "Countdown", false),`,
+		`  Breakdown([{label: "A", value: $share}, {label: "B", value: 80}], "%", 100, "Split"),`,
+		`  OptionCards("opt", $opts, $sel),`,
+		`  Table([Col("Name", ["Alpha", "Beta", "Gamma"]), Col("Tick", [$tick, $tick+1, $tick+2])], true, 2),`,
+		`  Button("UpdateAll", Action([@Set($val, 250), @Set($sel, "b"), @Set($sec, 90), @Set($share, 80), @Set($tick, 2)]))`,
+		`])`,
+	}, "\n")
+	widgetDoc := ParseBatch(lib, widgetSrc)
+	rtW := NewRuntime(nil)
+	rtW.SyncDocument(widgetDoc)
+	ttW := ui.NewTester(func() {
+		RenderDocument(RenderProps{Tokens: tokens, Doc: widgetDoc, Runtime: rtW})
+	}, 800, 720)
+	defer ttW.Close()
+	ttW.Frame()
+
+	if err := ttW.Focus("Search table"); err != nil {
+		t.Fatalf("focus Search table: %v", err)
+	}
+	ttW.Type("Gamma")
+	ttW.Frame()
+	if err := ttW.Click("UpdateAll"); err != nil {
+		t.Fatalf("click UpdateAll: %v", err)
+	}
+	ttW.Frame()
+	if !ttW.HasText("$250.00") || !ttW.HasText("250 / 200") || !ttW.HasText("1:30") || !ttW.HasText("80% (50.0%)") {
+		t.Fatalf("reactive KPI/Goal/Timer/Breakdown failed to update: texts=%v", ttW.Texts())
+	}
+	if !ttW.HasText("Gamma") || ttW.HasText("Alpha") {
+		t.Fatalf("reactive Table update wiped search filter: texts=%v", ttW.Texts())
+	}
+	snap := rtW.FormStateSnapshot("")
+	if optEntry, ok := snap["opt"].(map[string]any); !ok || optEntry["value"] != "b" {
+		t.Fatalf("OptionCards form field stale after $sel update: %+v", snap["opt"])
+	}
+	assertOpenUIReactiveClean(t, ttW)
+
+	hostPaused := ui.NewSignal(false)
+	timerDoc := ParseBatch(lib, `root = Timer(10, "Tick", true)`)
+	rtT := NewRuntime(nil)
+	rtT.SyncDocument(timerDoc)
+	ttT := ui.NewTester(func() {
+		RenderDocument(RenderProps{Tokens: tokens, Doc: timerDoc, Runtime: rtT, HostPaused: hostPaused})
+	}, 400, 200)
+	ttT.Frame()
+	hostPaused.Set(true)
+	ttT.Frame()
+	if ttT.Timers() != 0 {
+		t.Fatalf("Timer kept ticking while HostPaused=true: timers=%d", ttT.Timers())
+	}
+	ttT.Close()
+
+	for _, id := range []string{theme.LightThemeID, theme.DarkThemeID} {
+		th := theme.ResolveBuiltin(id)
+		ot := resolveOpenUITokens(kit.Tokens{Palette: th.Palette()})
+		card := theme.RGBA{R: ot.cardBG.R, G: ot.cardBG.G, B: ot.cardBG.B, A: 255}
+		for name, col := range map[string]theme.RGBA{
+			"bodyInk":    {R: ot.bodyInk.R, G: ot.bodyInk.G, B: ot.bodyInk.B, A: 255},
+			"mutedInk":   {R: ot.mutedInk.R, G: ot.mutedInk.G, B: ot.mutedInk.B, A: 255},
+			"hintInk":    {R: ot.hintInk.R, G: ot.hintInk.G, B: ot.hintInk.B, A: 255},
+			"warnInk":    {R: ot.warnInk.R, G: ot.warnInk.G, B: ot.warnInk.B, A: 255},
+			"errorInk":   {R: ot.errorInk.R, G: ot.errorInk.G, B: ot.errorInk.B, A: 255},
+			"successInk": {R: ot.successInk.R, G: ot.successInk.G, B: ot.successInk.B, A: 255},
+			"infoInk":    {R: ot.infoInk.R, G: ot.infoInk.G, B: ot.infoInk.B, A: 255},
+		} {
+			if ratio := theme.ContrastRatio(col, card); ratio < theme.MinContrastText {
+				t.Fatalf("theme=%s %s contrast %.2f < %.1f", id, name, ratio, theme.MinContrastText)
+			}
 		}
 	}
 }

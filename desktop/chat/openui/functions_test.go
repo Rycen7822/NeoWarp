@@ -4,6 +4,7 @@ import (
 	"errors"
 	"math"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -690,5 +691,40 @@ func TestTraceDataSourcesProvenance(t *testing.T) {
 	}
 	if got := TraceDataSources(nil); len(got) != 0 {
 		t.Fatalf("expected empty map for nil doc")
+	}
+}
+
+func TestBucketPeriodLimitAllModesAndReplaceBudgetUpfront(t *testing.T) {
+	lib := DefaultNeoWarpLibrary()
+	for _, mode := range []string{"sum", "count", "avg", "min", "max"} {
+		src := `root = Text("" + @Count(@Bucket([{d: 0, v: 1}, {d: 86400000000000, v: 2}], "d", "day", "v", "` + mode + `")))`
+		t0 := time.Now()
+		doc := ParseBatch(lib, src)
+		if len(doc.Errors) == 0 {
+			t.Fatalf("@Bucket mode=%s bypassed maxStdlibItems period limit", mode)
+		}
+		if dur := time.Since(t0); dur > 50*time.Millisecond {
+			t.Fatalf("@Bucket mode=%s took %v, expected immediate upfront rejection", mode, dur)
+		}
+	}
+
+	replSrc := strings.Join([]string{
+		`s1 = @Pad("a", 1000, "a")`,
+		`s2 = @Pad("b", 1000, "b")`,
+		`s3 = s2 + s2 + s2 + s2 + s2 + s2 + s2 + s2 + s2 + s2`,
+		`s4 = s3 + s3 + s3 + s3 + s3 + s3 + s3 + s3 + s3 + s3`,
+		`boom = @Replace(s1, "a", s4)`,
+		`root = Text(boom)`,
+	}, "\n")
+	var mBefore, mAfter runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&mBefore)
+	doc := ParseBatch(lib, replSrc)
+	runtime.ReadMemStats(&mAfter)
+	if len(doc.Errors) == 0 || doc.Errors[0].Code != "string-budget-exceeded" {
+		t.Fatalf("expected string-budget-exceeded from @Replace, got %+v", doc.Errors)
+	}
+	if allocMB := float64(mAfter.TotalAlloc-mBefore.TotalAlloc) / (1024 * 1024); allocMB > 10 {
+		t.Fatalf("@Replace allocated %.1f MB before budget rejection", allocMB)
 	}
 }

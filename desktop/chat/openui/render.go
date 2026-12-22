@@ -1,6 +1,7 @@
 package openui
 
 import (
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -75,45 +76,67 @@ func resolveOpenUITokens(tokens kit.Tokens) openuiTokens {
 	captionSize := max(base-2, 11.5)
 	microSize := max(base-3, 11)
 	codeSize := max(base*0.9, 12)
-	if p.Raw.IsLight {
-		fg := kit.Color(theme.RGBA{R: 0x0A, G: 0x0A, B: 0x0A, A: 255})
-		errInk := kit.Color(theme.RGBA{R: 0xE4, G: 0x00, B: 0x14, A: 255})
-		return openuiTokens{
-			t:               t,
-			borderW:         bw,
-			bodySize:        bodySize,
-			uiSize:          uiSize,
-			captionSize:     captionSize,
-			microSize:       microSize,
-			codeSize:        codeSize,
-			cardBG:          kit.Color(theme.RGBA{R: 0xFA, G: 0xFA, B: 0xFA, A: 255}),
-			headerBG:        fg.Alpha(0.03),
-			inputBG:         kit.Color(theme.RGBA{R: 0xFF, G: 0xFF, B: 0xFF, A: 255}),
-			subtleFill:      fg.Alpha(0.04),
-			hoverBG:         fg.Alpha(0.05),
-			secondaryFill:   kit.Color(theme.RGBA{R: 0xF2, G: 0xF2, B: 0xF2, A: 255}),
-			secondaryHover:  kit.Color(theme.RGBA{R: 0xE6, G: 0xE6, B: 0xE6, A: 255}),
-			primaryFill:     kit.Color(theme.RGBA{R: 0x17, G: 0x17, B: 0x17, A: 255}),
-			primaryHover:    kit.Color(theme.RGBA{R: 0x2A, G: 0x2A, B: 0x2A, A: 255}),
-			primaryOnFill:   kit.Color(theme.RGBA{R: 0xFA, G: 0xFA, B: 0xFA, A: 255}),
-			bodyInk:         kit.Color(theme.RGBA{R: 0x27, G: 0x27, B: 0x27, A: 255}),
-			strongInk:       kit.Color(theme.RGBA{R: 0x0F, G: 0x0F, B: 0x0F, A: 255}),
-			mutedInk:        kit.Color(theme.RGBA{R: 0x69, G: 0x69, B: 0x69, A: 255}),
-			hintInk:         kit.Color(theme.RGBA{R: 0x76, G: 0x76, B: 0x76, A: 255}),
-			hairlineSubtle:  fg.Alpha(0.08),
-			hairlineDefault: fg.Alpha(0.10),
-			focusRing:       fg.Alpha(0.45),
-			errorInk:        errInk,
-			warnInk:         kit.Color(theme.RGBA{R: 0xCA, G: 0x8A, B: 0x04, A: 255}),
-			successInk:      kit.Color(theme.RGBA{R: 0x14, G: 0x76, B: 0x38, A: 255}),
-			infoInk:         kit.Color(theme.RGBA{R: 0x09, G: 0x4D, B: 0x9C, A: 255}),
-			errorTint:       errInk.Alpha(0.08),
-			diffAddSolid:    kit.Color(theme.RGBA{R: 0x58, G: 0x7C, B: 0x0C, A: 255}),
-			diffDelSolid:    kit.Color(theme.RGBA{R: 0xAD, G: 0x07, B: 0x07, A: 255}),
+
+	pickRGBA := func(c, fallback theme.RGBA) theme.RGBA {
+		if c.A > 0 {
+			return c.Solid()
 		}
+		return fallback.Solid()
 	}
-	fg := kit.Color(theme.RGBA{R: 0xF0, G: 0xF0, B: 0xF0, A: 255})
-	errInk := kit.Color(theme.RGBA{R: 0xFF, G: 0x65, B: 0x68, A: 255})
+	bg := pickRGBA(p.Raw.Background, theme.RGBA{R: 0x1C, G: 0x1C, B: 0x1C, A: 255})
+	if p.Raw.IsLight && p.Raw.Background.A == 0 {
+		bg = theme.RGBA{R: 0xFF, G: 0xFF, B: 0xFF, A: 255}
+	}
+	defaultFg := theme.RGBA{R: 0xF0, G: 0xF0, B: 0xF0, A: 255}
+	if p.Raw.IsLight {
+		defaultFg = theme.RGBA{R: 0x0A, G: 0x0A, B: 0x0A, A: 255}
+	}
+	fgRGBA := pickRGBA(p.TextMain, pickRGBA(p.Raw.Foreground, defaultFg))
+	fg := kit.Color(fgRGBA)
+
+	var cardRGBA, inputRGBA, secondaryRGBA, secondaryHoverRGBA, primaryHoverRGBA theme.RGBA
+	var headerAlpha, subtleAlpha, hoverAlpha, errTintAlpha float32
+	if p.Raw.IsLight {
+		cardRGBA = pickRGBA(p.Surface1, theme.Blend(bg, theme.WithOpacity(fgRGBA, 2)))
+		inputRGBA = bg
+		secondaryRGBA = pickRGBA(p.Surface2, theme.Blend(cardRGBA, theme.WithOpacity(fgRGBA, 4)))
+		secondaryHoverRGBA = pickRGBA(p.ButtonHover, theme.Blend(secondaryRGBA, theme.WithOpacity(fgRGBA, 6)))
+		primaryHoverRGBA = theme.Blend(fgRGBA, theme.WithOpacity(bg, 14))
+		headerAlpha, subtleAlpha, hoverAlpha, errTintAlpha = 0.03, 0.04, 0.05, 0.08
+	} else {
+		cardRGBA = pickRGBA(p.Surface2, pickRGBA(p.Surface1, theme.Blend(bg, theme.WithOpacity(fgRGBA, 4))))
+		inputRGBA = pickRGBA(p.Surface1, bg)
+		secondaryRGBA = pickRGBA(p.Surface3, theme.Blend(cardRGBA, theme.WithOpacity(fgRGBA, 6)))
+		secondaryHoverRGBA = pickRGBA(p.ButtonHover, theme.Blend(secondaryRGBA, theme.WithOpacity(fgRGBA, 8)))
+		primaryHoverRGBA = theme.Blend(fgRGBA, theme.WithOpacity(theme.RGBA{R: 0xFF, G: 0xFF, B: 0xFF, A: 255}, 18))
+		headerAlpha, subtleAlpha, hoverAlpha, errTintAlpha = 0.04, 0.05, 0.07, 0.10
+	}
+	primaryOnFillRGBA := theme.PickBestForegroundColor(fgRGBA, bg, fgRGBA, theme.MinContrastText)
+	legible := func(c theme.RGBA) s.Color {
+		return kit.Color(theme.ForegroundColorWithMinimumContrast(c, cardRGBA, theme.MinContrastText))
+	}
+
+	rawMuted := pickRGBA(p.TextSub, theme.Blend(fgRGBA, theme.WithOpacity(cardRGBA, 38)))
+	rawHint := pickRGBA(p.TextHint, theme.Blend(fgRGBA, theme.WithOpacity(cardRGBA, 48)))
+	rawErr := pickRGBA(p.StatusError, p.Raw.ANSI.Normal.Red)
+	rawWarn := pickRGBA(p.StatusWarning, p.Raw.ANSI.Normal.Yellow)
+	rawSuccess := pickRGBA(p.StatusGreen, p.Raw.ANSI.Normal.Green)
+	rawInfo := pickRGBA(p.AccentText, p.Raw.ANSI.Normal.Blue)
+	rawDiffAdd := pickRGBA(p.Raw.ANSI.Normal.Green, rawSuccess)
+	rawDiffDel := pickRGBA(p.Raw.ANSI.Normal.Red, rawErr)
+
+	hairlineDefault := fg.Alpha(0.10)
+	hairlineSubtle := fg.Alpha(0.08)
+	if p.Outline.A > 0 {
+		ol := kit.Color(p.Outline)
+		hairlineDefault = ol
+		hairlineSubtle = ol.Alpha(0.65)
+	}
+	focusCol := fg.Alpha(0.45)
+	if acc := p.UIAccentFill(); acc.A > 0 {
+		focusCol = kit.Color(acc).Alpha(0.55)
+	}
+	errInk := legible(rawErr)
 	return openuiTokens{
 		t:               t,
 		borderW:         bw,
@@ -122,30 +145,30 @@ func resolveOpenUITokens(tokens kit.Tokens) openuiTokens {
 		captionSize:     captionSize,
 		microSize:       microSize,
 		codeSize:        codeSize,
-		cardBG:          kit.Color(theme.RGBA{R: 0x23, G: 0x23, B: 0x23, A: 255}),
-		headerBG:        fg.Alpha(0.04),
-		inputBG:         kit.Color(theme.RGBA{R: 0x1C, G: 0x1C, B: 0x1C, A: 255}),
-		subtleFill:      fg.Alpha(0.05),
-		hoverBG:         fg.Alpha(0.07),
-		secondaryFill:   kit.Color(theme.RGBA{R: 0x2E, G: 0x2E, B: 0x2E, A: 255}),
-		secondaryHover:  kit.Color(theme.RGBA{R: 0x38, G: 0x38, B: 0x38, A: 255}),
-		primaryFill:     kit.Color(theme.RGBA{R: 0xEC, G: 0xEC, B: 0xEC, A: 255}),
-		primaryHover:    kit.Color(theme.RGBA{R: 0xFF, G: 0xFF, B: 0xFF, A: 255}),
-		primaryOnFill:   kit.Color(theme.RGBA{R: 0x14, G: 0x14, B: 0x14, A: 255}),
-		bodyInk:         kit.Color(theme.RGBA{R: 0xD6, G: 0xD6, B: 0xD6, A: 255}),
-		strongInk:       kit.Color(theme.RGBA{R: 0xEC, G: 0xEC, B: 0xEC, A: 255}),
-		mutedInk:        kit.Color(theme.RGBA{R: 0x96, G: 0x96, B: 0x96, A: 255}),
-		hintInk:         kit.Color(theme.RGBA{R: 0x7A, G: 0x7A, B: 0x7A, A: 255}),
-		hairlineSubtle:  fg.Alpha(0.08),
-		hairlineDefault: fg.Alpha(0.10),
-		focusRing:       fg.Alpha(0.45),
+		cardBG:          kit.Color(cardRGBA),
+		headerBG:        fg.Alpha(headerAlpha),
+		inputBG:         kit.Color(inputRGBA),
+		subtleFill:      fg.Alpha(subtleAlpha),
+		hoverBG:         fg.Alpha(hoverAlpha),
+		secondaryFill:   kit.Color(secondaryRGBA),
+		secondaryHover:  kit.Color(secondaryHoverRGBA),
+		primaryFill:     fg,
+		primaryHover:    kit.Color(primaryHoverRGBA),
+		primaryOnFill:   kit.Color(primaryOnFillRGBA),
+		bodyInk:         legible(theme.Blend(fgRGBA, theme.WithOpacity(cardRGBA, 10))),
+		strongInk:       legible(fgRGBA),
+		mutedInk:        legible(rawMuted),
+		hintInk:         legible(rawHint),
+		hairlineSubtle:  hairlineSubtle,
+		hairlineDefault: hairlineDefault,
+		focusRing:       focusCol,
 		errorInk:        errInk,
-		warnInk:         kit.Color(theme.RGBA{R: 0xEA, G: 0xB3, B: 0x08, A: 255}),
-		successInk:      kit.Color(theme.RGBA{R: 0x86, G: 0xEF, B: 0xAC, A: 255}),
-		infoInk:         kit.Color(theme.RGBA{R: 0x78, G: 0xB0, B: 0xF6, A: 255}),
-		errorTint:       errInk.Alpha(0.10),
-		diffAddSolid:    kit.Color(theme.RGBA{R: 0x81, G: 0xB8, B: 0x8B, A: 255}),
-		diffDelSolid:    kit.Color(theme.RGBA{R: 0xC7, G: 0x4E, B: 0x39, A: 255}),
+		warnInk:         legible(rawWarn),
+		successInk:      legible(rawSuccess),
+		infoInk:         legible(rawInfo),
+		errorTint:       errInk.Alpha(errTintAlpha),
+		diffAddSolid:    legible(rawDiffAdd),
+		diffDelSolid:    legible(rawDiffDel),
 	}
 }
 
@@ -209,9 +232,35 @@ type renderCtx struct {
 	sourceText        string
 	surfaceID         string
 	depsCache         map[Expr]reactiveDeps
+	widgetOcc         map[string]int
 	renderedNodes     int
 	limitReached      bool
 	active            bool
+}
+
+func (rc *renderCtx) currentSourceText() string {
+	if rc.rt != nil {
+		if live := rc.rt.SourceText(); live != "" {
+			return live
+		}
+	}
+	return rc.sourceText
+}
+
+func (rc *renderCtx) widgetKey(node *ComponentNode, discriminator string) string {
+	if node == nil {
+		return ""
+	}
+	base := node.StatementID + ":" + node.Type
+	if discriminator != "" {
+		base += ":" + discriminator
+	}
+	if rc.widgetOcc == nil {
+		rc.widgetOcc = make(map[string]int, 8)
+	}
+	idx := rc.widgetOcc[base]
+	rc.widgetOcc[base] = idx + 1
+	return fmt.Sprintf("%s#%d", base, idx)
 }
 
 func (rc *renderCtx) markdownOptions() *markdown.Options {
@@ -258,11 +307,14 @@ func (rc *renderCtx) markdownOptions() *markdown.Options {
 		},
 		Code: map[string]func(b *markdown.CodeBlockView){
 			"svg": func(b *markdown.CodeBlockView) {
-				ui.Dynamic(func() {
+				isOpen := ui.NewMemo(func() bool { return b.Open() })
+				ui.Show(isOpen, func() {
+					renderStreamingSVGFenceCard(t, ot, b, svgLabels)
+				}, func() {
 					svgview.View(svgview.Props{
 						Tokens:         t,
-						Source:         b.Code(),
-						Streaming:      b.Open(),
+						Source:         ui.Untrack(b.Code),
+						Streaming:      false,
 						Labels:         svgLabels,
 						OnOpenLightbox: onLB,
 					})
@@ -271,6 +323,56 @@ func (rc *renderCtx) markdownOptions() *markdown.Options {
 		},
 	}
 	return rc.mdOpts
+}
+
+func renderStreamingSVGFenceCard(t kit.Tokens, ot openuiTokens, b *markdown.CodeBlockView, labels svgview.Labels) {
+	copied := ui.NewSignal(false)
+	c := ui.Current()
+	var cancelCopy func()
+	ui.OnCleanup(func() {
+		if cancelCopy != nil {
+			cancelCopy()
+		}
+	})
+	ui.Column().Label(labels.Title).Style(
+		openuiCardAttrs(ot, ot.cardBG, s.Width(s.Fill), s.Gap(8), s.Padding(12))...,
+	).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Wrap(true), s.Gap(6)).Children(func() {
+			ui.Text(labels.Title).Style(ot.sansAttrs(ot.uiSize, s.Semibold, ot.strongInk, s.NoWrap(true))...)
+			kit.Badge(kit.BadgeProps{Tokens: t, Text: labels.Title, Tone: kit.BadgeNeutral, Tabular: true})
+			kit.Badge(kit.BadgeProps{Tokens: t, Text: labels.Streaming, Tone: kit.BadgeAccent})
+			ui.Box().Style(s.Grow(1), s.MinWidth(0))
+			ui.Dynamic(func() {
+				btnText, btnIcon := labels.Copy, icons.Copy
+				if copied.Get() {
+					btnText, btnIcon = labels.Copied, icons.Check
+				}
+				kit.Button(kit.ButtonProps{
+					Tokens: t, Text: btnText, Label: labels.Copy, Tooltip: labels.Copy,
+					Icon: btnIcon, Variant: kit.ButtonGhost, Compact: true,
+					OnClick: func() {
+						if c != nil {
+							c.WriteClipboard(ui.Untrack(b.Code))
+						}
+						copied.Set(true)
+						if cancelCopy != nil {
+							cancelCopy()
+						}
+						if c != nil {
+							cancelCopy = c.After(kit.CopyConfirmDuration, func() { copied.Set(false) })
+						}
+					},
+				})
+			})
+		})
+		ui.Box().Label("SVG Source").Style(
+			openuiCardAttrs(ot, ot.inputBG, s.Width(s.Fill), s.MaxHeight(360), s.Overflow(s.Scroll), s.Padding(10))...,
+		).Children(func() {
+			ui.Box().Style(s.Width(s.Fill), s.Overflow(s.ScrollX)).Children(func() {
+				ui.Text(b.Code).Style(kit.ApplyTerminalFont(t.TerminalFont), s.TextColor(ot.bodyInk))
+			})
+		})
+	})
 }
 
 func (rc *renderCtx) depsFor(expr Expr) reactiveDeps {
@@ -332,8 +434,19 @@ func RenderDocument(props RenderProps) ui.Element {
 	var cachedMDOpts *markdown.Options
 	var lastNotDrawnDoc *Document
 	c := ui.Current()
-	mountID := rt.attachMount()
 	var disposed atomic.Bool
+	postUI := func(fn func()) {
+		if disposed.Load() || c == nil || fn == nil {
+			return
+		}
+		c.Post(func() {
+			if disposed.Load() {
+				return
+			}
+			fn()
+		})
+	}
+	mountID := rt.attachMount(postUI)
 	type armedTimer struct {
 		dur    time.Duration
 		epoch  uint64
@@ -358,18 +471,6 @@ func RenderDocument(props RenderProps) ui.Element {
 		stopTimers()
 		rt.detachMount(mountID)
 	})
-
-	postUI := func(fn func()) {
-		if disposed.Load() || c == nil || fn == nil {
-			return
-		}
-		c.Post(func() {
-			if disposed.Load() {
-				return
-			}
-			fn()
-		})
-	}
 
 	syncTimers := func(policy LivePolicy) {
 		if disposed.Load() || c == nil || lastPaused || !rt.hasToolHandler() {
@@ -789,6 +890,9 @@ func (rc *renderCtx) renderNode(node *ComponentNode, formName string) {
 	case "Button":
 		rc.renderButtonNode(node, formName)
 
+	case "Table":
+		rc.renderTableNode(node)
+
 	case "EditableTable":
 		rc.renderEditableTableNode(node, formName)
 
@@ -1185,9 +1289,21 @@ func (rc *renderCtx) renderGridNode(node *ComponentNode, formName string) {
 
 func (rc *renderCtx) renderCollapsibleNode(node *ComponentNode, formName string) {
 	ot := rc.ot
-	openSig, writeOpen := bindPropSignal(rc.rt, node.Props["open"], toBool)
+	title := propString(node, "title")
+	key := rc.widgetKey(node, title)
+	var openSig *ui.Signal[bool]
+	var writeOpen func(bool)
+	if boundVarName(node.Props["open"]) != "" {
+		openSig, writeOpen = bindPropSignal(rc.rt, node.Props["open"], toBool)
+	} else {
+		openSig = getOrCreateWidgetState(rc.rt, key, func() *ui.Signal[bool] {
+			return ui.NewSignal(toBool(resolveBoundVal(rc.rt, node.Props["open"])))
+		})
+		writeOpen = func(bool) {}
+	}
+	skipInitialEnter := openSig.Peek()
 	co := ui.CollapsibleBase(openSig)
-	co.Trigger.Label(propString(node, "title")).Style(
+	co.Trigger.Label(title).Style(
 		s.Width(s.Fill),
 		s.MinHeight(26),
 		s.Align(s.Center),
@@ -1201,6 +1317,7 @@ func (rc *renderCtx) renderCollapsibleNode(node *ComponentNode, formName string)
 		s.Hover(s.Background(ot.hoverBG), s.TextColor(ot.strongInk)),
 		ot.focusRingAttr(),
 	).OnClick(func() {
+		skipInitialEnter = false
 		if rc.onBeforeToggle != nil {
 			rc.onBeforeToggle()
 		}
@@ -1224,16 +1341,21 @@ func (rc *renderCtx) renderCollapsibleNode(node *ComponentNode, formName string)
 		rc.reactiveText(
 			node,
 			"title",
-			propString(node, "title"),
+			title,
 			ot.sansAttrs(ot.uiSize, s.Medium, ot.strongInk)...,
 		)
 	})
 	co.Panel(func(panel ui.Element) {
-		panel.Style(
+		panelAttrs := []s.Attr{
 			s.Width(s.Fill),
 			s.Padding(2, 0, 0, 7),
-			kit.CollapseMotion(),
-		)
+		}
+		if skipInitialEnter {
+			skipInitialEnter = false
+		} else {
+			panelAttrs = append(panelAttrs, kit.CollapseMotion())
+		}
+		panel.Style(panelAttrs...)
 		ui.Column().Style(
 			s.Width(s.Fill),
 			s.Padding(2, 0, 2, 13),
@@ -1253,12 +1375,25 @@ func (rc *renderCtx) renderTabsNode(node *ComponentNode, formName string) {
 		return
 	}
 	firstVal := propString(items[0], "value")
-	active, writeActive := bindPropSignal(rc.rt, node.Props["value"], func(raw any) string {
-		if v := concatStringJS(raw); v != "" {
-			return v
-		}
-		return firstVal
-	})
+	key := rc.widgetKey(node, firstVal)
+	var active *ui.Signal[string]
+	var writeActive func(string)
+	if boundVarName(node.Props["value"]) != "" {
+		active, writeActive = bindPropSignal(rc.rt, node.Props["value"], func(raw any) string {
+			if v := concatStringJS(raw); v != "" {
+				return v
+			}
+			return firstVal
+		})
+	} else {
+		active = getOrCreateWidgetState(rc.rt, key, func() *ui.Signal[string] {
+			if v := concatStringJS(resolveBoundVal(rc.rt, node.Props["value"])); v != "" {
+				return ui.NewSignal(v)
+			}
+			return ui.NewSignal(firstVal)
+		})
+		writeActive = func(string) {}
+	}
 	ui.Column().Style(s.Width(s.Fill), s.Gap(float32(r.PanelRadius))).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
 			for _, it := range items {
@@ -1324,7 +1459,9 @@ func (rc *renderCtx) renderCodeNode(node *ComponentNode) {
 	ot := rc.ot
 	lang := strings.TrimSpace(propString(node, "language"))
 	codeText := propString(node, "code")
-	wrapped := ui.NewSignal(false)
+	wrapped := getOrCreateWidgetState(rc.rt, rc.widgetKey(node, lang), func() *ui.Signal[bool] {
+		return ui.NewSignal(false)
+	})
 	copied := ui.NewSignal(false)
 	c := ui.Current()
 	var cancelCopy func()
@@ -1589,32 +1726,42 @@ func (rc *renderCtx) renderInputNode(node *ComponentNode, formName string, multi
 
 func (rc *renderCtx) renderSelectNode(node *ComponentNode, formName string) {
 	name := propString(node, "name")
-	items := toNodeSlice(node.Props["items"])
 	bvar := boundVarName(node.Props["value"])
 	curSig, writeCur := bindPropSignalWithSync(rc.rt, node.Props["value"], concatStringJS, func(v string) {
 		rc.rt.syncFormFieldQuiet(formName, name, v, "select")
 	})
 	rc.rt.SeedFormField(formName, name, curSig.Peek(), "select", bvar)
 
-	ui.Row().Role(ui.RoleGroup).Label("Select "+name).Style(s.Wrap(true), s.Gap(4)).Children(func() {
-		for _, it := range items {
-			if !rc.claimRenderNode() {
-				break
+	renderOpts := func(opts []selectOption) {
+		ui.Row().Role(ui.RoleGroup).Label("Select "+name).Style(s.Wrap(true), s.Gap(4)).Children(func() {
+			for _, opt := range opts {
+				if !rc.claimRenderNode() {
+					break
+				}
+				val, lbl := opt.Value, opt.Label
+				rc.renderChoiceChip(
+					lbl,
+					lbl,
+					func() bool { return curSig.Get() == val },
+					func() {
+						curSig.Set(val)
+						rc.rt.SetFormField(formName, name, val, "select")
+						writeCur(val)
+					},
+				)
 			}
-			val := propString(it, "value")
-			lbl := propString(it, "label")
-			rc.renderChoiceChip(
-				lbl,
-				lbl,
-				func() bool { return curSig.Get() == val },
-				func() {
-					curSig.Set(val)
-					rc.rt.SetFormField(formName, name, val, "select")
-					writeCur(val)
-				},
-			)
+		})
+	}
+	if itemsExpr := rc.propExpr(node, "items"); itemsExpr != nil {
+		if deps := rc.depsFor(itemsExpr); !deps.empty() {
+			stmtID, locals := node.StatementID, node.locals
+			rc.renderDynamicDeps(deps, func() {
+				renderOpts(extractSelectOptions(rc.evalLive(itemsExpr, stmtID, locals)))
+			})
+			return
 		}
-	})
+	}
+	renderOpts(extractSelectOptions(node.Props["items"]))
 }
 
 func (rc *renderCtx) renderBoolControlNode(node *ComponentNode, formName string, isToggle bool) {

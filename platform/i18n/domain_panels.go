@@ -161,6 +161,9 @@ const (
 	KeyDeclarativeSource            Key = "declarative.source"
 	KeyDeclarativeZoomLightbox      Key = "declarative.zoom_lightbox"
 	KeyDeclarativeCopySource        Key = "declarative.copy_source"
+	KeyDeclarativeSvgTitle          Key = "declarative.svg_title"
+	KeyDeclarativeSvgStreaming      Key = "declarative.svg_streaming"
+	KeyDeclarativeSvgParseError     Key = "declarative.svg_parse_error"
 	KeyDeclarativeSvgUnsupported    Key = "declarative.svg_unsupported"
 	KeyDeclarativeDirectionTB       Key = "declarative.direction_tb"
 	KeyDeclarativeDirectionLR       Key = "declarative.direction_lr"
@@ -389,6 +392,9 @@ func init() {
 		KeyDeclarativeSource:            {en: "Source", zh: "源码"},
 		KeyDeclarativeZoomLightbox:      {en: "Zoom view", zh: "放大查看"},
 		KeyDeclarativeCopySource:        {en: "Copy source", zh: "复制源码"},
+		KeyDeclarativeSvgTitle:          {en: "SVG", zh: "SVG"},
+		KeyDeclarativeSvgStreaming:      {en: "Streaming SVG", zh: "正在流式生成 SVG"},
+		KeyDeclarativeSvgParseError:     {en: "Invalid SVG", zh: "无效的 SVG"},
 		KeyDeclarativeSvgUnsupported:    {en: "Some SVG features were stripped or unsupported", zh: "部分 SVG 特性已过滤或暂不支持"},
 		KeyDeclarativeDirectionTB:       {en: "Top-Down", zh: "从上到下"},
 		KeyDeclarativeDirectionLR:       {en: "Left-Right", zh: "从左到右"},

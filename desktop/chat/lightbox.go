@@ -278,7 +278,7 @@ func RenderImageLightbox(t kit.Tokens, state *SessionState) {
 		)
 		overlaySize := overlay.Size()
 
-		clampPan := func(x, y float32) (float32, float32) {
+		panLimits := func() (float32, float32) {
 			sz := overlaySize.Peek()
 			z := ClampLightboxZoom(state.LightboxZoom.Peek())
 			if z <= 1.0 || sz.Width <= 0 || sz.Height <= 0 {
@@ -288,6 +288,14 @@ func RenderImageLightbox(t kit.Tokens, state *SessionState) {
 			fitW, fitH := computeLightboxFitSize(natW, natH, sz.Width, sz.Height)
 			maxX := max((fitW*z-sz.Width)/2+48, 0)
 			maxY := max((fitH*z-sz.Height)/2+48, 0)
+			return maxX, maxY
+		}
+
+		clampPan := func(x, y float32) (float32, float32) {
+			maxX, maxY := panLimits()
+			if maxX == 0 && maxY == 0 {
+				return 0, 0
+			}
 			return min(max(x, -maxX), maxX), min(max(y, -maxY), maxY)
 		}
 
@@ -371,14 +379,22 @@ func RenderImageLightbox(t kit.Tokens, state *SessionState) {
 				}
 				return true
 			}
-			if ClampLightboxZoom(state.LightboxZoom.Peek()) > 1.0 {
+			if !ev.Precise {
+				if ev.DY != 0 {
+					zoomAt(kit.ZoomWheelFactor(ev.DY, false), ev.X, ev.Y)
+				}
+				return true
+			}
+			z := ClampLightboxZoom(state.LightboxZoom.Peek())
+			maxX, maxY := panLimits()
+			if z > 1.0 && (maxX > 0 || maxY > 0) {
 				cx, cy := clampPan(panX.Peek()-ev.DX, panY.Peek()-ev.DY)
 				panX.Set(cx)
 				panY.Set(cy)
 				return true
 			}
-			if !ev.Precise && ev.DY != 0 {
-				zoomAt(kit.ZoomWheelFactor(ev.DY, false), ev.X, ev.Y)
+			if ev.DY != 0 && (maxX == 0 && maxY == 0) {
+				zoomAt(kit.ZoomWheelFactor(ev.DY, true), ev.X, ev.Y)
 			}
 			return true
 		})

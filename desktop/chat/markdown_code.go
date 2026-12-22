@@ -487,50 +487,102 @@ func renderWrappedCodeBody(ct chatTokens, opts *markdown.Options, b *markdown.Co
 	if lang := syntax.LanguageNamed(b.Language); lang != nil && b.Language != "" {
 		tok = lang.Tokenizer
 	}
+	type cachedCodeLine struct {
+		text     string
+		inState  uint64
+		outState uint64
+		spans    []ui.Span
+	}
+	var (
+		cachedCode  string
+		cachedLines []cachedCodeLine
+		cachedOut   []ui.Span
+	)
+	tokenizeLine := func(line string, inState uint64) (cachedCodeLine, uint64) {
+		toks, outState := tok.Tokenize(line, inState, nil)
+		lineSpans := make([]ui.Span, 0, len(toks)+1)
+		start := 0
+		for _, tk := range toks {
+			end := min(tk.End, len(line))
+			if end > start {
+				col := cc.Tokens[tk.Kind].Color
+				if !col.IsSet() {
+					col = cc.Text
+				}
+				st := s.TextColor(col)
+				if cc.Tokens[tk.Kind].Bold {
+					st = s.Of(st, s.FontWeight(s.Semibold))
+				} else if cc.Tokens[tk.Kind].Italic {
+					st = s.Of(st, s.Italic(true))
+				}
+				lineSpans = append(lineSpans, ui.Span{Text: line[start:end], Style: st})
+			}
+			start = max(start, end)
+		}
+		if start < len(line) {
+			lineSpans = append(lineSpans, ui.Span{Text: line[start:], Style: s.TextColor(cc.Text)})
+		}
+		return cachedCodeLine{
+			text:     line,
+			inState:  inState,
+			outState: outState,
+			spans:    lineSpans,
+		}, outState
+	}
+	sameSpanSlice := func(a, b []ui.Span) bool {
+		if len(a) != len(b) {
+			return false
+		}
+		if len(a) == 0 {
+			return true
+		}
+		return &a[0] == &b[0]
+	}
 	spans := ui.NewMemoFunc(func() []ui.Span {
 		code := strings.TrimSuffix(b.Code(), "\n")
+		if cachedOut != nil && code == cachedCode {
+			return cachedOut
+		}
+		cachedCode = code
 		if code == "" {
-			return []ui.Span{{Text: " "}}
+			cachedLines = nil
+			cachedOut = []ui.Span{{Text: " "}}
+			return cachedOut
 		}
 		if tok == nil {
-			return []ui.Span{{Text: code, Style: s.TextColor(cc.Text)}}
+			cachedLines = nil
+			cachedOut = []ui.Span{{Text: code, Style: s.TextColor(cc.Text)}}
+			return cachedOut
 		}
 		lines := strings.Split(code, "\n")
-		out := make([]ui.Span, 0, len(lines)*4)
+		nextLines := make([]cachedCodeLine, len(lines))
 		var state uint64
+		totalSpans := 0
 		for li, line := range lines {
+			if li < len(cachedLines) && cachedLines[li].text == line && cachedLines[li].inState == state {
+				nextLines[li] = cachedLines[li]
+				state = cachedLines[li].outState
+			} else {
+				var entry cachedCodeLine
+				entry, state = tokenizeLine(line, state)
+				nextLines[li] = entry
+			}
+			totalSpans += len(nextLines[li].spans) + 1
+		}
+		cachedLines = nextLines
+		out := make([]ui.Span, 0, max(totalSpans, 1))
+		for li, entry := range cachedLines {
 			if li > 0 {
 				out = append(out, ui.Span{Text: "\n"})
 			}
-			var toks []syntax.Token
-			toks, state = tok.Tokenize(line, state, nil)
-			start := 0
-			for _, tk := range toks {
-				end := min(tk.End, len(line))
-				if end > start {
-					col := cc.Tokens[tk.Kind].Color
-					if !col.IsSet() {
-						col = cc.Text
-					}
-					st := s.TextColor(col)
-					if cc.Tokens[tk.Kind].Bold {
-						st = s.Of(st, s.FontWeight(s.Semibold))
-					} else if cc.Tokens[tk.Kind].Italic {
-						st = s.Of(st, s.Italic(true))
-					}
-					out = append(out, ui.Span{Text: line[start:end], Style: st})
-				}
-				start = max(start, end)
-			}
-			if start < len(line) {
-				out = append(out, ui.Span{Text: line[start:], Style: s.TextColor(cc.Text)})
-			}
+			out = append(out, entry.spans...)
 		}
 		if len(out) == 0 {
 			out = append(out, ui.Span{Text: " "})
 		}
-		return out
-	}, nil)
+		cachedOut = out
+		return cachedOut
+	}, sameSpanSlice)
 	ui.Box().Style(
 		s.Width(s.Fill),
 		s.Padding(4, 12, 12, 12),

@@ -5,6 +5,7 @@ import (
 	"math"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/Rycen7822/NeoWarp/desktop/declarative/chart"
@@ -34,8 +35,6 @@ func (rc *renderCtx) renderWidgetContainerNode(node *ComponentNode, formName str
 		rc.renderFilterBarNode(node, formName)
 	case "Wireframe", "Screen", "Phone":
 		rc.renderWireframeNode(node, formName)
-	case "Goal":
-		rc.renderGoalNode(node)
 	case "Breakdown":
 		rc.renderBreakdownNode(node, formName)
 	case "Timer":
@@ -56,6 +55,8 @@ func (rc *renderCtx) renderWidgetContainerNode(node *ComponentNode, formName str
 
 func (rc *renderCtx) renderWidgetLeafNode(node *ComponentNode, formName string) bool {
 	switch node.Type {
+	case "Goal":
+		rc.renderGoalNode(node)
 	case "Math":
 		rc.renderMathNode(node)
 	case "Spacer":
@@ -424,10 +425,7 @@ func (rc *renderCtx) renderQuoteNode(node *ComponentNode) {
 
 func (rc *renderCtx) renderTreeNode(node *ComponentNode) {
 	ot := rc.ot
-	rawNodes := asAnySlice(node.Props["nodes"])
-	if len(rawNodes) == 0 {
-		return
-	}
+	treeKey := rc.widgetKey(node, "")
 	selSig, writeSel := bindPropSignal(rc.rt, node.Props["selected"], concatStringJS)
 	var renderLevel func(items []any, depth int)
 	renderLevel = func(items []any, depth int) {
@@ -448,7 +446,9 @@ func (rc *renderCtx) renderTreeNode(node *ComponentNode) {
 				id = lbl
 			}
 			kids := asAnySlice(m["children"])
-			openSig := ui.NewSignal(true)
+			openSig := getOrCreateWidgetState(rc.rt, treeKey+":node:"+id, func() *ui.Signal[bool] {
+				return ui.NewSignal(true)
+			})
 			indent := float32(depth * 14)
 			row := ui.Row().Role(ui.RoleButton).Label(lbl).Focusable().Style(
 				s.Width(s.Fill), s.Align(s.Center), s.Gap(6), s.Padding(4, 8, 4, 8+indent),
@@ -489,7 +489,19 @@ func (rc *renderCtx) renderTreeNode(node *ComponentNode) {
 		}
 	}
 	ui.Column().Role(ui.RoleTree).Label("Tree").Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
-		renderLevel(rawNodes, 0)
+		if nodesExpr := rc.propExpr(node, "nodes"); nodesExpr != nil {
+			if deps := rc.depsFor(nodesExpr); !deps.empty() {
+				stmtID, locals := node.StatementID, node.locals
+				rc.renderDynamicDeps(deps, func() {
+					renderLevel(asAnySlice(rc.evalLive(nodesExpr, stmtID, locals)), 0)
+				})
+				return
+			}
+		}
+		rawNodes := asAnySlice(node.Props["nodes"])
+		if len(rawNodes) > 0 {
+			renderLevel(rawNodes, 0)
+		}
 	})
 }
 
@@ -618,7 +630,9 @@ func (rc *renderCtx) renderImageNode(node *ComponentNode) {
 		alt = src
 	}
 	if host, external := isExternalImageURL(src); external {
-		allowedSig := ui.NewSignal(false)
+		allowedSig := getOrCreateWidgetState(rc.rt, rc.widgetKey(node, src), func() *ui.Signal[bool] {
+			return ui.NewSignal(false)
+		})
 		ui.Show(allowedSig, func() {
 			ui.Row().Style(
 				openuiCardAttrs(ot, ot.subtleFill, s.Width(s.Fill), s.Padding(10, 12), s.Align(s.Center), s.Gap(8))...,
@@ -681,7 +695,9 @@ func (rc *renderCtx) renderCarouselNode(node *ComponentNode, formName string) {
 	if len(items) == 0 {
 		return
 	}
-	idxSig := ui.NewSignal(0)
+	idxSig := getOrCreateWidgetState(rc.rt, rc.widgetKey(node, ""), func() *ui.Signal[int] {
+		return ui.NewSignal(0)
+	})
 	n := len(items)
 	ui.Column().Role(ui.RoleGroup).Label("Carousel").Style(
 		openuiCardAttrs(ot, ot.cardBG, s.Width(s.Fill), s.Padding(10), s.Gap(8))...,
@@ -786,7 +802,16 @@ func (rc *renderCtx) renderPopoverNode(node *ComponentNode, formName string) {
 func (rc *renderCtx) renderDetailsNode(node *ComponentNode, formName string) {
 	ot := rc.ot
 	summary := propString(node, "summary")
-	openSig, writeOpen := bindPropSignal(rc.rt, node.Props["open"], toBool)
+	var openSig *ui.Signal[bool]
+	var writeOpen func(bool)
+	if boundVarName(node.Props["open"]) != "" {
+		openSig, writeOpen = bindPropSignal(rc.rt, node.Props["open"], toBool)
+	} else {
+		openSig = getOrCreateWidgetState(rc.rt, rc.widgetKey(node, summary), func() *ui.Signal[bool] {
+			return ui.NewSignal(toBool(resolveBoundVal(rc.rt, node.Props["open"])))
+		})
+		writeOpen = func(bool) {}
+	}
 
 	ui.Column().Role(ui.RoleGroup).Label("Details " + summary).Style(
 		openuiCardAttrs(ot, ot.cardBG, s.Width(s.Fill), s.Padding(8, 10), s.Gap(4))...,
@@ -868,14 +893,54 @@ func (rc *renderCtx) renderFollowUpBlockNode(node *ComponentNode, formName strin
 	})
 }
 
+type timerWidgetState struct {
+	secSig     *ui.Signal[int]
+	runningSig *ui.Signal[bool]
+}
+
 func (rc *renderCtx) renderTimerNode(node *ComponentNode) {
 	ot := rc.ot
 	label := propString(node, "label")
 	initSec := max(int(math.Round(toNumber(resolveBoundVal(rc.rt, node.Props["seconds"])))), 0)
 	bvar := boundVarName(node.Props["seconds"])
-	secSig := ui.NewSignal(initSec)
-	runningSig := ui.NewSignal(toBool(node.Props["autoStart"]))
+	st := getOrCreateWidgetState(rc.rt, rc.widgetKey(node, label), func() *timerWidgetState {
+		return &timerWidgetState{
+			secSig:     ui.NewSignal(initSec),
+			runningSig: ui.NewSignal(toBool(node.Props["autoStart"])),
+		}
+	})
+	secSig := st.secSig
+	runningSig := st.runningSig
+
+	if bvar != "" {
+		stateSig := rc.rt.Signal(bvar)
+		ui.Watch(
+			func() int { return max(int(math.Round(toNumber(stateSig.Get()))), 0) },
+			func(v, _ int) {
+				if secSig.Peek() != v {
+					secSig.Set(v)
+				}
+			},
+		)
+	} else if secExpr := rc.propExpr(node, "seconds"); secExpr != nil {
+		if deps := rc.depsFor(secExpr); !deps.empty() {
+			stmtID, locals := node.StatementID, node.locals
+			ui.Watch(
+				func() int {
+					rc.trackDeps(deps)
+					return max(int(math.Round(toNumber(rc.evalLive(secExpr, stmtID, locals)))), 0)
+				},
+				func(v, _ int) {
+					if secSig.Peek() != v {
+						secSig.Set(v)
+					}
+				},
+			)
+		}
+	}
+
 	c := ui.Current()
+	var disposed atomic.Bool
 	var cancel func()
 	stop := func() {
 		if cancel != nil {
@@ -883,14 +948,23 @@ func (rc *renderCtx) renderTimerNode(node *ComponentNode) {
 			cancel = nil
 		}
 	}
+	isPaused := func() bool {
+		if rc.rt != nil && rc.rt.LivePaused() != nil && rc.rt.LivePaused().Peek() {
+			return true
+		}
+		if rc.hostPaused != nil && rc.hostPaused.Peek() {
+			return true
+		}
+		return false
+	}
 	var scheduleTick func()
 	scheduleTick = func() {
 		stop()
-		if c == nil || !runningSig.Peek() {
+		if disposed.Load() || c == nil || !runningSig.Peek() || isPaused() {
 			return
 		}
 		cancel = c.After(time.Second, func() {
-			if !runningSig.Peek() {
+			if disposed.Load() || !runningSig.Peek() || isPaused() {
 				return
 			}
 			cur := secSig.Peek()
@@ -910,8 +984,28 @@ func (rc *renderCtx) renderTimerNode(node *ComponentNode) {
 			}
 		})
 	}
-	ui.OnCleanup(stop)
-	if runningSig.Peek() && secSig.Peek() > 0 && c != nil {
+	ui.Watch(
+		func() bool {
+			liveP := rc.rt != nil && rc.rt.LivePaused() != nil && rc.rt.LivePaused().Get()
+			hostP := rc.hostPaused != nil && rc.hostPaused.Get()
+			return liveP || hostP
+		},
+		func(paused, _ bool) {
+			if disposed.Load() {
+				return
+			}
+			if paused {
+				stop()
+			} else if runningSig.Peek() && secSig.Peek() > 0 {
+				scheduleTick()
+			}
+		},
+	)
+	ui.OnCleanup(func() {
+		disposed.Store(true)
+		stop()
+	})
+	if runningSig.Peek() && secSig.Peek() > 0 && c != nil && !isPaused() {
 		scheduleTick()
 	}
 
@@ -938,13 +1032,24 @@ func (rc *renderCtx) renderTimerNode(node *ComponentNode) {
 	})
 }
 
+type flashcardWidgetState struct {
+	flipped  *ui.Signal[bool]
+	showHint *ui.Signal[bool]
+}
+
 func (rc *renderCtx) renderFlashcardNode(node *ComponentNode) {
 	ot := rc.ot
 	front := propString(node, "front")
 	back := propString(node, "back")
 	hint := propString(node, "hint")
-	flipped := ui.NewSignal(false)
-	showHint := ui.NewSignal(false)
+	fcState := getOrCreateWidgetState(rc.rt, rc.widgetKey(node, front), func() *flashcardWidgetState {
+		return &flashcardWidgetState{
+			flipped:  ui.NewSignal(false),
+			showHint: ui.NewSignal(false),
+		}
+	})
+	flipped := fcState.flipped
+	showHint := fcState.showHint
 
 	card := ui.Column().Role(ui.RoleButton).Label("Flashcard").Focusable().Style(
 		openuiCardAttrs(ot, ot.cardBG, s.Width(s.Fill), s.Padding(14), s.Gap(6), s.Cursor(s.CursorPointer), ot.focusRingAttr())...,
@@ -1017,6 +1122,21 @@ func (rc *renderCtx) renderSourceNoteNode(node *ComponentNode, formName string) 
 }
 
 func (rc *renderCtx) renderSmartKPINode(node *ComponentNode) {
+	if node.rawExpr != nil {
+		if deps := rc.depsFor(node.rawExpr); !deps.empty() {
+			call, stmtID, locals := node.rawExpr, node.StatementID, node.locals
+			rc.renderDynamicDeps(deps, func() {
+				if fresh := rc.evalComponentLive(call, stmtID, locals); fresh != nil {
+					rc.renderSmartKPIStatic(fresh)
+				}
+			})
+			return
+		}
+	}
+	rc.renderSmartKPIStatic(node)
+}
+
+func (rc *renderCtx) renderSmartKPIStatic(node *ComponentNode) {
 	ot := rc.ot
 	rawVal := node.Props["value"]
 	if rc.doc != nil && rc.doc.Streaming {
@@ -1174,6 +1294,25 @@ func (rc *renderCtx) renderGoalNode(node *ComponentNode) {
 }
 
 func (rc *renderCtx) renderBreakdownNode(node *ComponentNode, formName string) {
+	if itemsExpr := rc.propExpr(node, "items"); itemsExpr != nil {
+		if deps := rc.depsFor(itemsExpr); !deps.empty() {
+			call, stmtID, locals := node.rawExpr, node.StatementID, node.locals
+			rc.renderDynamicDeps(deps, func() {
+				cur := node
+				if call != nil {
+					if fresh := rc.evalComponentLive(call, stmtID, locals); fresh != nil {
+						cur = fresh
+					}
+				}
+				rc.renderBreakdownStatic(cur, formName)
+			})
+			return
+		}
+	}
+	rc.renderBreakdownStatic(node, formName)
+}
+
+func (rc *renderCtx) renderBreakdownStatic(node *ComponentNode, formName string) {
 	ot := rc.ot
 	rawItems := asAnySlice(node.Props["items"])
 	if len(rawItems) == 0 {
@@ -1210,10 +1349,23 @@ func (rc *renderCtx) renderBreakdownNode(node *ComponentNode, formName string) {
 		}
 		v := max(toNumber(resolveBoundVal(rc.rt, rawVal)), 0)
 		initSum += v
+		bvar := boundVarName(rawVal)
+		sig := ui.NewSignal(v)
+		if bvar != "" {
+			stateSig := rc.rt.Signal(bvar)
+			ui.Watch(
+				func() float64 { return max(toNumber(stateSig.Get()), 0) },
+				func(nv, _ float64) {
+					if sig.Peek() != nv {
+						sig.Set(nv)
+					}
+				},
+			)
+		}
 		items = append(items, bdItem{
 			label: lbl,
-			sig:   ui.NewSignal(v),
-			bvar:  boundVarName(rawVal),
+			sig:   sig,
+			bvar:  bvar,
 		})
 	}
 	if maxVal <= 0 {
@@ -1433,7 +1585,7 @@ func (rc *renderCtx) renderDocumentToolbar(doc *Document) {
 	rootProv := prov[doc.EntryName]
 	hasLive := len(rc.rt.RefreshScheduleSeconds()) > 0
 	hasSources := len(rootProv.Queries) > 0 || len(rootProv.StateVars) > 0 || len(rootProv.Formulas) > 0
-	hasCanvas := rc.onOpenCanvas != nil && strings.TrimSpace(rc.sourceText) != ""
+	hasCanvas := rc.onOpenCanvas != nil && strings.TrimSpace(rc.currentSourceText()) != ""
 	hasAnnotate := rc.onQuoteAnnotate != nil
 	hasRight := hasSources || hasCanvas || hasAnnotate
 	if !hasLive && !hasRight {
@@ -1526,7 +1678,7 @@ func (rc *renderCtx) renderDocumentToolbar(doc *Document) {
 							if sid == "" {
 								sid = "openui-canvas"
 							}
-							rc.onOpenCanvas(sid, t.T(i18n.KeyChatCanvasTitle), rc.sourceText)
+							rc.onOpenCanvas(sid, t.T(i18n.KeyChatCanvasTitle), rc.currentSourceText())
 						},
 					})
 				}

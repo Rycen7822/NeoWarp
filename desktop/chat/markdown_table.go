@@ -22,31 +22,38 @@ func estimateTableCellWeight(text string) float32 {
 	return w
 }
 
-func buildTableCellSpans(
+type tableCellPiece struct {
+	spans    []ui.Span
+	linkDest string
+	mathObj  *markdown.InlineObject
+}
+
+func buildTableCellPieces(
 	ct chatTokens,
 	opts *markdown.Options,
 	d *parser.Document,
 	cellIdx int,
 	header bool,
-) []ui.Span {
+) ([]tableCellPiece, bool) {
 	in := d.Inlines(cellIdx)
 	if len(in) == 0 {
-		return []ui.Span{{Text: ""}}
+		return []tableCellPiece{{spans: []ui.Span{{Text: ""}}}}, false
 	}
 	markCol := ct.FindMatchBG
 	if opts != nil && opts.Theme != nil && opts.Theme.Mark.IsSet() {
 		markCol = opts.Theme.Mark
 	}
-	var out []ui.Span
+	var pieces []tableCellPiece
+	hasRich := false
 	type spanCtx struct {
-		bold   bool
-		italic bool
-		strike bool
-		code   bool
-		mark   bool
-		inLink bool
+		bold     bool
+		italic   bool
+		strike   bool
+		code     bool
+		mark     bool
+		linkDest string
 	}
-	add := func(text string, sc spanCtx) {
+	addSpan := func(text string, sc spanCtx) {
 		if text == "" {
 			return
 		}
@@ -66,7 +73,7 @@ func buildTableCellSpans(
 				attrs = append(attrs, s.Background(ct.InlineCodeBG), s.Radius(3))
 			}
 		}
-		if sc.inLink {
+		if sc.linkDest != "" {
 			attrs = append(attrs, s.TextColor(ct.LinkInk))
 		} else if sc.bold || header {
 			attrs = append(attrs, s.TextColor(ct.StrongInk))
@@ -74,7 +81,15 @@ func buildTableCellSpans(
 		if sc.mark {
 			attrs = append(attrs, s.Background(markCol), s.Radius(2))
 		}
-		out = append(out, ui.Span{Text: text, Style: s.Of(attrs...)})
+		sp := ui.Span{Text: text, Style: s.Of(attrs...)}
+		if sc.linkDest != "" {
+			hasRich = true
+		}
+		if n := len(pieces); n > 0 && pieces[n-1].mathObj == nil && pieces[n-1].linkDest == sc.linkDest {
+			pieces[n-1].spans = append(pieces[n-1].spans, sp)
+			return
+		}
+		pieces = append(pieces, tableCellPiece{spans: []ui.Span{sp}, linkDest: sc.linkDest})
 	}
 	var htmlStack []string
 	applyHTML := func(sc spanCtx) spanCtx {
@@ -100,15 +115,15 @@ func buildTableCellSpans(
 			n := &in[k]
 			switch n.Kind {
 			case parser.Text:
-				add(n.Text, applyHTML(sc))
+				addSpan(n.Text, applyHTML(sc))
 			case parser.SoftBreak:
-				add(" ", applyHTML(sc))
+				addSpan(" ", applyHTML(sc))
 			case parser.LineBreak:
-				add("\n", applyHTML(sc))
+				addSpan("\n", applyHTML(sc))
 			case parser.Code:
 				cs := applyHTML(sc)
 				cs.code = true
-				add(n.Text, cs)
+				addSpan(n.Text, cs)
 			case parser.Strong:
 				cs := sc
 				cs.bold = true
@@ -123,8 +138,23 @@ func buildTableCellSpans(
 				walk(k+1, n.Next, cs)
 			case parser.Link:
 				cs := sc
-				cs.inLink = true
+				cs.linkDest = n.Dest
+				if cs.linkDest == "" {
+					cs.linkDest = "#"
+				}
 				walk(k+1, n.Next, cs)
+			case parser.Math:
+				if opts != nil && opts.InlineMath != nil {
+					if obj, ok := opts.InlineMath(n.Text, ct.UISize); ok && obj.Width > 0 {
+						hasRich = true
+						cp := obj
+						pieces = append(pieces, tableCellPiece{mathObj: &cp, linkDest: sc.linkDest})
+						continue
+					}
+				}
+				cs := applyHTML(sc)
+				cs.code = true
+				addSpan(n.Text, cs)
 			case parser.HTML:
 				raw := strings.TrimSpace(n.Text)
 				low := strings.ToLower(strings.Trim(raw, "<>/ \t\n"))
@@ -132,7 +162,7 @@ func buildTableCellSpans(
 					low = low[:sp]
 				}
 				if low == "br" {
-					add("\n", applyHTML(sc))
+					addSpan("\n", applyHTML(sc))
 					continue
 				}
 				switch low {
@@ -148,32 +178,56 @@ func buildTableCellSpans(
 						htmlStack = append(htmlStack, low)
 					}
 				default:
-					add(n.Text, applyHTML(sc))
+					addSpan(n.Text, applyHTML(sc))
 				}
 			default:
 				if txt := parser.PlainText(in[k:n.Next]); txt != "" {
-					add(txt, applyHTML(sc))
+					addSpan(txt, applyHTML(sc))
 				}
 			}
 		}
 	}
 	walk(0, len(in), spanCtx{})
+	if len(pieces) == 0 {
+		pieces = append(pieces, tableCellPiece{spans: []ui.Span{{Text: ""}}})
+	}
+	return pieces, hasRich
+}
+
+func buildTableCellSpans(
+	ct chatTokens,
+	opts *markdown.Options,
+	d *parser.Document,
+	cellIdx int,
+	header bool,
+) []ui.Span {
+	pieces, _ := buildTableCellPieces(ct, opts, d, cellIdx, header)
+	var out []ui.Span
+	for _, pc := range pieces {
+		out = append(out, pc.spans...)
+	}
 	if len(out) == 0 {
 		out = append(out, ui.Span{Text: ""})
 	}
 	return out
 }
 
-func cellHasInlineMath(d *parser.Document, cellIdx int) bool {
-	for _, n := range d.Inlines(cellIdx) {
-		if n.Kind == parser.Math {
-			return true
+func followTableCellLink(opts *markdown.Options, dest string) {
+	if dest == "" || dest == "#" {
+		return
+	}
+	if opts != nil && opts.OnLink != nil {
+		opts.OnLink(dest)
+		return
+	}
+	if ui.SafeToOpen(dest) {
+		if c := ui.Current(); c != nil {
+			c.OpenURL(dest)
 		}
 	}
-	return false
 }
 
-func renderTableCellWithMath(
+func renderTableCellRich(
 	ct chatTokens,
 	opts *markdown.Options,
 	d *parser.Document,
@@ -181,72 +235,62 @@ func renderTableCellWithMath(
 	header bool,
 	align s.Alignment,
 ) {
-	in := d.Inlines(cellIdx)
 	ink := ct.BodyInk
 	if header {
 		ink = ct.StrongInk
 	}
-	justify := s.Justify(s.Start)
-	switch align {
-	case s.Center:
-		justify = s.Justify(s.Center)
-	case s.End:
-		justify = s.Justify(s.End)
+	pieces, hasRich := buildTableCellPieces(ct, opts, d, cellIdx, header)
+	textStyle := []s.Attr{
+		ct.sansStyle(ct.UISize, s.Regular),
+		s.LineHeight(1.42),
+		s.TextColor(ink),
+		s.TextAlign(align),
 	}
-	ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), justify, s.Gap(3)).Children(func() {
-		var walk func(from, to int, bold, italic, code bool)
-		walk = func(from, to int, bold, italic, code bool) {
-			for k := from; k < to; k = in[k].Next {
-				n := &in[k]
-				switch n.Kind {
-				case parser.Math:
-					if opts != nil && opts.InlineMath != nil {
-						if obj, ok := opts.InlineMath(n.Text, ct.UISize); ok && obj.Width > 0 {
-							h := max(obj.Height+obj.Depth, ct.UISize)
-							drawFn := obj.Draw
-							ui.Box().Style(s.Width(obj.Width), s.Height(h), s.NoShrink(true)).Draw(func(p *ui.Painter, r ui.Rect) {
-								if drawFn != nil {
-									drawFn(p, r)
-								}
-							})
-							continue
-						}
-					}
-					ui.Text(n.Text).Style(ct.monoStyle(ct.CodeSize), s.TextColor(ct.MutedInk))
-				case parser.Strong:
-					walk(k+1, n.Next, true, italic, code)
-				case parser.Emphasis:
-					walk(k+1, n.Next, bold, true, code)
-				case parser.Code:
-					ui.Text(n.Text).Style(
-						ct.monoStyle(ct.CodeSize),
-						s.TextColor(ink),
-						s.Background(ct.InlineCodeBG),
-						s.Radius(3),
-					)
-				default:
-					txt := n.Text
-					if txt == "" && n.Next > k+1 {
-						walk(k+1, n.Next, bold, italic, code)
-						continue
-					}
-					if strings.TrimSpace(txt) == "" {
-						continue
-					}
-					w := s.Regular
-					if bold || header {
-						w = s.Semibold
-					}
-					attrs := []s.Attr{ct.sansStyle(ct.UISize, w), s.LineHeight(1.42), s.TextColor(ink)}
-					if italic {
-						attrs = append(attrs, s.Italic(true))
-					}
-					ui.Text(strings.TrimSpace(txt)).Style(attrs...)
+	if !hasRich {
+		var spans []ui.Span
+		if len(pieces) > 0 {
+			spans = pieces[0].spans
+		} else {
+			spans = []ui.Span{{Text: ""}}
+		}
+		ui.Spans(spans).Style(append(textStyle, s.Width(s.Fill))...)
+		return
+	}
+	richStyle := append(textStyle, s.MaxWidth(s.Percent(100)), s.AlignSelf(align))
+	if align != s.Start {
+		richStyle = append(richStyle, s.Width(s.Fill))
+	}
+	ui.RichText(func() {
+		for _, pc := range pieces {
+			if pc.mathObj != nil {
+				obj := *pc.mathObj
+				h := max(obj.Height+obj.Depth, ct.UISize)
+				boxAttrs := []s.Attr{s.Width(obj.Width), s.Height(h), s.NoShrink(true)}
+				if obj.Depth > 0 {
+					boxAttrs = append(boxAttrs, s.BaselineShift(-obj.Depth))
 				}
+				if pc.linkDest != "" {
+					boxAttrs = append(boxAttrs, s.Cursor(s.CursorPointer))
+				}
+				el := ui.Box().Style(boxAttrs...).Draw(func(p *ui.Painter, r ui.Rect) {
+					if obj.Draw != nil {
+						obj.Draw(p, r)
+					}
+				})
+				if pc.linkDest != "" {
+					dest := pc.linkDest
+					el.OnClick(func() { followTableCellLink(opts, dest) })
+				}
+				continue
+			}
+			el := ui.Spans(pc.spans)
+			if pc.linkDest != "" {
+				dest := pc.linkDest
+				el.Style(s.Cursor(s.CursorPointer), s.Hover(s.Underline(true)))
+				el.OnClick(func() { followTableCellLink(opts, dest) })
 			}
 		}
-		walk(0, len(in), false, false, false)
-	})
+	}).Style(richStyle...)
 }
 
 func renderChatMarkdownTable(t kit.Tokens, opts *markdown.Options, d *parser.Document, i int) bool {
@@ -341,21 +385,15 @@ func renderChatMarkdownTable(t kit.Tokens, opts *markdown.Options, d *parser.Doc
 							}
 						}
 						ui.Box().Role(role).Style(cellAttrs...).Children(func() {
-							if ci < len(tr.cells) && opts != nil && opts.InlineMath != nil && cellHasInlineMath(d, tr.cells[ci]) {
-								renderTableCellWithMath(ct, opts, d, tr.cells[ci], tr.header, align)
-								return
-							}
-							var spans []ui.Span
 							if ci < len(tr.cells) {
-								spans = buildTableCellSpans(ct, opts, d, tr.cells[ci], tr.header)
-							} else {
-								spans = []ui.Span{{Text: ""}}
+								renderTableCellRich(ct, opts, d, tr.cells[ci], tr.header, align)
+								return
 							}
 							ink := ct.BodyInk
 							if tr.header {
 								ink = ct.StrongInk
 							}
-							ui.Spans(spans).Style(
+							ui.Spans([]ui.Span{{Text: ""}}).Style(
 								ct.sansStyle(ct.UISize, s.Regular),
 								s.LineHeight(1.42),
 								s.TextColor(ink),

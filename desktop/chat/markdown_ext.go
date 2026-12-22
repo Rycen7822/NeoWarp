@@ -6,6 +6,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/Rycen7822/NeoWarp/desktop/chat/openui"
 	"github.com/Rycen7822/NeoWarp/desktop/declarative"
@@ -40,6 +42,169 @@ func isActiveFindRow(state *SessionState, rowID string) bool {
 		return false
 	}
 	return res.Matches[res.ActiveIndex].MessageID == rowID
+}
+
+func isMarkdownTableDelimiterLine(trimmed string) bool {
+	if trimmed == "" || !strings.ContainsRune(trimmed, '-') {
+		return false
+	}
+	s := strings.TrimSpace(trimmed)
+	if strings.HasPrefix(s, "|") {
+		s = s[1:]
+	}
+	if strings.HasSuffix(s, "|") {
+		s = s[:len(s)-1]
+	}
+	parts := strings.Split(s, "|")
+	if len(parts) == 0 {
+		return false
+	}
+	hasDashCell := false
+	for _, p := range parts {
+		cell := strings.TrimSpace(p)
+		if cell == "" {
+			return false
+		}
+		if strings.HasPrefix(cell, ":") {
+			cell = cell[1:]
+		}
+		if strings.HasSuffix(cell, ":") {
+			cell = cell[:len(cell)-1]
+		}
+		if cell == "" {
+			return false
+		}
+		for i := 0; i < len(cell); i++ {
+			if cell[i] != '-' {
+				return false
+			}
+		}
+		hasDashCell = true
+	}
+	return hasDashCell
+}
+
+func isMarkdownThematicBreakLine(trimmed string) bool {
+	if len(trimmed) < 3 {
+		return false
+	}
+	ch := trimmed[0]
+	if ch != '-' && ch != '*' && ch != '_' {
+		return false
+	}
+	cnt := 0
+	for i := 0; i < len(trimmed); i++ {
+		if trimmed[i] == ch {
+			cnt++
+		} else if trimmed[i] != ' ' && trimmed[i] != '\t' {
+			return false
+		}
+	}
+	return cnt >= 3
+}
+
+func markdownLinePrefixEnd(line string) int {
+	i := 0
+	for i < len(line) && (line[i] == ' ' || line[i] == '\t') {
+		i++
+	}
+	for i < len(line) && line[i] == '>' {
+		i++
+		if i < len(line) && (line[i] == ' ' || line[i] == '\t') {
+			i++
+		}
+	}
+	if i < len(line) && line[i] == '#' {
+		j := i
+		for j < len(line) && line[j] == '#' && j-i < 6 {
+			j++
+		}
+		if j < len(line) && (line[j] == ' ' || line[j] == '\t') {
+			return j + 1
+		}
+	}
+	if i+1 < len(line) && (line[i] == '-' || line[i] == '*' || line[i] == '+') && (line[i+1] == ' ' || line[i+1] == '\t') {
+		i += 2
+		if i+3 <= len(line) && (line[i:i+3] == "[ ]" || line[i:i+3] == "[x]" || line[i:i+3] == "[X]") {
+			i += 3
+			if i < len(line) && (line[i] == ' ' || line[i] == '\t') {
+				i++
+			}
+		}
+		return i
+	}
+	j := i
+	for j < len(line) && line[j] >= '0' && line[j] <= '9' {
+		j++
+	}
+	if j > i && j+1 < len(line) && (line[j] == '.' || line[j] == ')') && (line[j+1] == ' ' || line[j+1] == '\t') {
+		return j + 2
+	}
+	return i
+}
+
+type byteRange struct {
+	start int
+	end   int
+}
+
+func findSubstringFoldRanges(haystack, needleLower string, needleASCII bool) []byteRange {
+	if haystack == "" || needleLower == "" {
+		return nil
+	}
+	if needleASCII && isASCIIString(haystack) {
+		nLen := len(needleLower)
+		var out []byteRange
+		start := 0
+		for start <= len(haystack)-nLen {
+			idx := indexFoldASCII(haystack[start:], needleLower)
+			if idx < 0 {
+				break
+			}
+			pos := start + idx
+			out = append(out, byteRange{start: pos, end: pos + nLen})
+			start = pos + nLen
+		}
+		return out
+	}
+	var lowBuf strings.Builder
+	lowBuf.Grow(len(haystack) + 8)
+	lowToOrigStart := make([]int, 0, len(haystack)+8)
+	lowToOrigEnd := make([]int, 0, len(haystack)+8)
+	for bytePos := 0; bytePos < len(haystack); {
+		r, sz := utf8.DecodeRuneInString(haystack[bytePos:])
+		folded := strings.ToLower(haystack[bytePos : bytePos+sz])
+		if r == utf8.RuneError && sz == 1 {
+			folded = haystack[bytePos : bytePos+1]
+		}
+		lowBuf.WriteString(folded)
+		for k := 0; k < len(folded); k++ {
+			lowToOrigStart = append(lowToOrigStart, bytePos)
+			lowToOrigEnd = append(lowToOrigEnd, bytePos+sz)
+		}
+		bytePos += sz
+	}
+	low := lowBuf.String()
+	nLen := len(needleLower)
+	var out []byteRange
+	start := 0
+	for start <= len(low)-nLen {
+		idx := strings.Index(low[start:], needleLower)
+		if idx < 0 {
+			break
+		}
+		pos := start + idx
+		endPos := pos + nLen - 1
+		if pos < len(lowToOrigStart) && endPos < len(lowToOrigEnd) {
+			origStart := lowToOrigStart[pos]
+			origEnd := lowToOrigEnd[endPos]
+			if origStart < origEnd && (len(out) == 0 || origStart >= out[len(out)-1].end) {
+				out = append(out, byteRange{start: origStart, end: origEnd})
+			}
+		}
+		start = pos + nLen
+	}
+	return out
 }
 
 func injectFindMarks(src, query string) string {
@@ -120,45 +285,64 @@ func injectFindMarks(src, query string) string {
 				continue
 			}
 		}
-		writeFindMarkedLine(&out, ln, qLow, qASCII)
+		if isMarkdownTableDelimiterLine(trimmed) || isMarkdownThematicBreakLine(trimmed) {
+			out.WriteString(ln)
+			continue
+		}
+		isTableRow := strings.ContainsRune(ln, '|') && (strings.HasPrefix(trimmed, "|") ||
+			(li+1 < len(lines) && isMarkdownTableDelimiterLine(strings.TrimLeft(lines[li+1], " \t"))) ||
+			(li > 0 && isMarkdownTableDelimiterLine(strings.TrimLeft(lines[li-1], " \t"))))
+		writeFindMarkedLine(&out, ln, qLow, qASCII, isTableRow)
 	}
 	return out.String()
 }
 
-func writeFindMarkedLine(out *strings.Builder, line, qLow string, qASCII bool) {
+func writeFindMarkedLine(out *strings.Builder, line, qLow string, qASCII, isTableRow bool) {
 	if _, _, ok := findFirstSubstringFold(line, qLow, qASCII); !ok {
 		out.WriteString(line)
 		return
 	}
-	var segStart int
+	prefixEnd := markdownLinePrefixEnd(line)
+	if prefixEnd > 0 {
+		out.WriteString(line[:prefixEnd])
+	}
+	segStart := prefixEnd
 	flushPlain := func(end int) {
 		if end <= segStart {
 			return
 		}
 		seg := line[segStart:end]
-		_, positions := findAllSubstringsFoldInto(seg, qLow, qASCII, nil)
-		if len(positions) == 0 {
+		ranges := findSubstringFoldRanges(seg, qLow, qASCII)
+		if len(ranges) == 0 {
 			out.WriteString(seg)
 			return
 		}
-		nLen := len(qLow)
 		cursor := 0
-		for _, pos := range positions {
-			if pos < cursor || pos+nLen > len(seg) {
+		for _, rg := range ranges {
+			if rg.start < cursor || rg.end > len(seg) {
 				continue
 			}
-			out.WriteString(seg[cursor:pos])
+			out.WriteString(seg[cursor:rg.start])
 			out.WriteString("<mark>")
-			out.WriteString(seg[pos : pos+nLen])
+			out.WriteString(seg[rg.start:rg.end])
 			out.WriteString("</mark>")
-			cursor = pos + nLen
+			cursor = rg.end
 		}
 		out.WriteString(seg[cursor:])
 	}
 
-	i := 0
+	i := prefixEnd
 	for i < len(line) {
 		switch line[i] {
+		case '|':
+			if isTableRow {
+				flushPlain(i)
+				out.WriteByte('|')
+				i++
+				segStart = i
+				continue
+			}
+			i++
 		case '`':
 			flushPlain(i)
 			ticks := 0
@@ -239,7 +423,7 @@ func writeFindMarkedLine(out *strings.Builder, line, qLow string, qASCII bool) {
 			i++
 		case ']':
 			if i+1 < len(line) && line[i+1] == '(' {
-				flushPlain(i + 2)
+				flushPlain(i)
 				depth := 1
 				j := i + 2
 				for j < len(line) && depth > 0 {
@@ -254,10 +438,15 @@ func writeFindMarkedLine(out *strings.Builder, line, qLow string, qASCII bool) {
 					}
 					j++
 				}
-				out.WriteString(line[i+2 : j])
+				out.WriteString(line[i:j])
 				i = j
 				segStart = i
 				continue
+			}
+			if i+1 < len(line) && line[i+1] == ':' && prefixEnd == 0 && strings.HasPrefix(strings.TrimLeft(line, " \t"), "[") {
+				flushPlain(i)
+				out.WriteString(line[i:])
+				return
 			}
 			i++
 		default:
@@ -275,24 +464,23 @@ func renderFindHighlightedText(text, query string, baseStyle s.Attr, highlightBG
 	}
 	qLow := strings.ToLower(q)
 	qASCII := isASCIIString(qLow)
-	_, positions := findAllSubstringsFoldInto(text, qLow, qASCII, nil)
-	if len(positions) == 0 {
+	ranges := findSubstringFoldRanges(text, qLow, qASCII)
+	if len(ranges) == 0 {
 		ui.Text(text).Style(baseStyle)
 		return
 	}
-	nLen := len(qLow)
-	spans := make([]ui.Span, 0, len(positions)*2+1)
+	spans := make([]ui.Span, 0, len(ranges)*2+1)
 	cursor := 0
 	hlStyle := s.Of(s.Background(highlightBG), s.Radius(2))
-	for _, pos := range positions {
-		if pos < cursor || pos+nLen > len(text) {
+	for _, rg := range ranges {
+		if rg.start < cursor || rg.end > len(text) {
 			continue
 		}
-		if pos > cursor {
-			spans = append(spans, ui.Span{Text: text[cursor:pos]})
+		if rg.start > cursor {
+			spans = append(spans, ui.Span{Text: text[cursor:rg.start]})
 		}
-		spans = append(spans, ui.Span{Text: text[pos : pos+nLen], Style: hlStyle})
-		cursor = pos + nLen
+		spans = append(spans, ui.Span{Text: text[rg.start:rg.end], Style: hlStyle})
+		cursor = rg.end
 	}
 	if cursor < len(text) {
 		spans = append(spans, ui.Span{Text: text[cursor:]})
@@ -471,23 +659,51 @@ func ToggleMarkdownTaskLine(src string, line int, checked bool) string {
 
 func buildChatTaskHandler(opts *markdown.Options, actions ChatActions) func(line int, checked bool) {
 	return func(line int, checked bool) {
+		baseLine := lookupMarkdownBaseLine(opts)
+		fullLine := baseLine - 1 + line
 		st := lookupMarkdownLightboxState(opts)
 		rowID := lookupMarkdownRowID(opts)
 		if st != nil && rowID != "" {
 			if row := st.Row(rowID); row != nil && row.Text != nil {
 				cur := row.Text.Peek()
-				if next := ToggleMarkdownTaskLine(cur, line, checked); next != cur {
+				if next := ToggleMarkdownTaskLine(cur, fullLine, checked); next != cur {
 					row.Text.Set(next)
 				}
 			}
 		}
 		if tt, ok := actions.(taskToggleAction); ok {
-			tt.ToggleTask(rowID, line, checked)
+			tt.ToggleTask(rowID, fullLine, checked)
 		}
 		if st != nil && st.OnTaskToggle != nil {
-			st.OnTaskToggle(rowID, line, checked)
+			st.OnTaskToggle(rowID, fullLine, checked)
 		}
 	}
+}
+
+func cloneMarkdownOptionsForSlice(
+	t kit.Tokens,
+	base *markdown.Options,
+	actions ChatActions,
+	scale int,
+	baseLine int,
+) *markdown.Options {
+	if base == nil {
+		return nil
+	}
+	out := cloneMarkdownOptions(base)
+	registerChatMarkdownMeta(out, scale)
+	bindMarkdownBaseLine(out, baseLine)
+	if st := lookupMarkdownLightboxState(base); st != nil {
+		BindChatMarkdownLightbox(out, st)
+	}
+	if rid := lookupMarkdownRowID(base); rid != "" {
+		bindMarkdownRowID(out, rid)
+	}
+	cache, loader := lookupMarkdownImageLoader(base)
+	bindMarkdownImageLoader(out, cache, loader)
+	out.OnTask = buildChatTaskHandler(out, actions)
+	out.Block = buildChatBlockHandler(t, out, actions, cache, loader)
+	return out
 }
 
 func buildChatBlockHandler(
@@ -542,16 +758,18 @@ func alertStyleForKind(ct chatTokens, a parser.Alert) (s.Color, string) {
 	}
 }
 
-func extractAlertBodyMarkdown(d *parser.Document, i int) string {
+func extractAlertBodyMarkdown(d *parser.Document, i int) (string, int) {
 	b := d.Block(i)
 	src := d.Source()
 	if b.Start < 0 || b.End > len(src) || b.Start >= b.End {
-		return ""
+		return "", 1
 	}
+	blockStartLine := 1 + strings.Count(src[:b.Start], "\n")
 	raw := src[b.Start:b.End]
 	lines := strings.Split(raw, "\n")
 	out := make([]string, 0, len(lines))
 	skippedMarker := false
+	skippedLines := 0
 	for _, ln := range lines {
 		ln = strings.TrimSuffix(ln, "\r")
 		trimmed := strings.TrimLeft(ln, " \t")
@@ -565,12 +783,17 @@ func extractAlertBodyMarkdown(d *parser.Document, i int) string {
 			cand := strings.TrimSpace(trimmed)
 			if strings.HasPrefix(cand, "[!") && strings.HasSuffix(cand, "]") {
 				skippedMarker = true
+				skippedLines++
 				continue
 			}
 		}
+		if len(out) == 0 && strings.TrimSpace(trimmed) == "" {
+			skippedLines++
+			continue
+		}
 		out = append(out, trimmed)
 	}
-	return strings.TrimSpace(strings.Join(out, "\n"))
+	return strings.TrimRightFunc(strings.Join(out, "\n"), unicode.IsSpace), blockStartLine + skippedLines
 }
 
 func renderChatAlertBlock(
@@ -586,16 +809,14 @@ func renderChatAlertBlock(
 	if b.Alert == parser.NoAlert {
 		return false
 	}
-	ct := resolveChatTokens(t, currentMarkdownScale(opts, DefaultFontScale))
+	scale := currentMarkdownScale(opts, DefaultFontScale)
+	ct := resolveChatTokens(t, scale)
 	accent, iconName := alertStyleForKind(ct, b.Alert)
-	bodyMD := extractAlertBodyMarkdown(d, i)
+	bodyMD, relStartLine := extractAlertBodyMarkdown(d, i)
+	innerBaseLine := lookupMarkdownBaseLine(opts) - 1 + relStartLine
 
-	innerOpts := cloneMarkdownOptions(opts)
-	if innerOpts != nil {
-		registerChatMarkdownMeta(innerOpts, currentMarkdownScale(opts, DefaultFontScale))
-		if st := lookupMarkdownLightboxState(opts); st != nil {
-			BindChatMarkdownLightbox(innerOpts, st)
-		}
+	innerOpts := cloneMarkdownOptionsForSlice(t, opts, actions, scale, innerBaseLine)
+	if innerOpts != nil && (cache != nil || loadImage != nil) {
 		bindMarkdownImageLoader(innerOpts, cache, loadImage)
 		innerOpts.Block = buildChatBlockHandler(t, innerOpts, actions, cache, loadImage)
 	}
@@ -761,10 +982,11 @@ const (
 )
 
 type BodySegment struct {
-	Kind     BodySegmentKind
-	Text     string
-	TargetID string
-	Closed   bool
+	Kind      BodySegmentKind
+	Text      string
+	TargetID  string
+	Closed    bool
+	StartLine int
 }
 
 func parseOpenUIPatchTarget(info string) string {
@@ -856,18 +1078,20 @@ func SplitOpenUISegments(raw string) []BodySegment {
 		if raw == "" {
 			return nil
 		}
-		return []BodySegment{{Kind: BodySegmentMarkdown, Text: raw}}
+		return []BodySegment{{Kind: BodySegmentMarkdown, Text: raw, StartLine: 1}}
 	}
 	norm := raw
 	if strings.Contains(norm, "\r\n") {
 		norm = strings.ReplaceAll(norm, "\r\n", "\n")
 	}
 	if !containsOpenUIFence(norm) {
-		trimmed := strings.TrimSpace(norm)
+		trimmedLeft := strings.TrimLeftFunc(norm, unicode.IsSpace)
+		leadingLines := strings.Count(norm[:len(norm)-len(trimmedLeft)], "\n")
+		trimmed := strings.TrimRightFunc(trimmedLeft, unicode.IsSpace)
 		if trimmed == "" {
 			return nil
 		}
-		return []BodySegment{{Kind: BodySegmentMarkdown, Text: trimmed}}
+		return []BodySegment{{Kind: BodySegmentMarkdown, Text: trimmed, StartLine: 1 + leadingLines}}
 	}
 
 	var segs []BodySegment
@@ -881,36 +1105,58 @@ func SplitOpenUISegments(raw string) []BodySegment {
 
 	segStart := -1
 	segEnd := 0
+	segStartLine := 1
 	var ouiBuf strings.Builder
 	useOUIBuf := false
+	ouiBufStartLine := 1
 
 	flushRange := func(kind BodySegmentKind, targetID string, closed bool) {
 		if kind == BodySegmentOpenUI && useOUIBuf {
-			joined := strings.TrimSpace(ouiBuf.String())
+			rawStr := ouiBuf.String()
 			ouiBuf.Reset()
 			useOUIBuf = false
+			trimmedLeft := strings.TrimLeftFunc(rawStr, unicode.IsSpace)
+			leadingLines := strings.Count(rawStr[:len(rawStr)-len(trimmedLeft)], "\n")
+			joined := strings.TrimRightFunc(trimmedLeft, unicode.IsSpace)
 			if joined != "" {
-				segs = append(segs, BodySegment{Kind: kind, Text: joined, Closed: closed})
+				segs = append(segs, BodySegment{
+					Kind:      kind,
+					Text:      joined,
+					Closed:    closed,
+					StartLine: ouiBufStartLine + leadingLines,
+				})
 			}
 			return
 		}
 		if segStart < 0 {
 			return
 		}
-		joined := strings.TrimSpace(norm[segStart:segEnd])
+		rawSlice := norm[segStart:segEnd]
+		trimmedLeft := strings.TrimLeftFunc(rawSlice, unicode.IsSpace)
+		leadingLines := strings.Count(rawSlice[:len(rawSlice)-len(trimmedLeft)], "\n")
+		joined := strings.TrimRightFunc(trimmedLeft, unicode.IsSpace)
+		startLn := segStartLine + leadingLines
 		segStart = -1
 		if joined != "" {
-			segs = append(segs, BodySegment{Kind: kind, Text: joined, TargetID: targetID, Closed: closed})
+			segs = append(segs, BodySegment{
+				Kind:      kind,
+				Text:      joined,
+				TargetID:  targetID,
+				Closed:    closed,
+				StartLine: startLn,
+			})
 		}
 	}
 
-	addRange := func(start, end int) {
+	addRange := func(start, end, lineNum int) {
 		if segStart < 0 {
 			segStart = start
+			segStartLine = lineNum
 		}
 		segEnd = end
 	}
 
+	lineNum := 1
 	for pos := 0; pos <= len(norm); {
 		nl := strings.IndexByte(norm[pos:], '\n')
 		var lineEnd int
@@ -937,11 +1183,11 @@ func SplitOpenUISegments(raw string) []BodySegment {
 				}
 				ouiBuf.WriteString(ln)
 			} else {
-				addRange(pos, lineEnd)
+				addRange(pos, lineEnd, lineNum)
 			}
 			quote = advanceOpenUIQuote(ln, quote)
 		} else if inOtherFence {
-			addRange(pos, lineEnd)
+			addRange(pos, lineEnd, lineNum)
 			if ticks, rest, ok := parseBacktickFence(ln); ok && ticks >= otherTicks && strings.TrimSpace(rest) == "" {
 				inOtherFence = false
 				otherTicks = 0
@@ -963,6 +1209,7 @@ func SplitOpenUISegments(raw string) []BodySegment {
 				quote = 0
 				if tail != "" {
 					useOUIBuf = true
+					ouiBufStartLine = lineNum
 					ouiBuf.Reset()
 					ouiBuf.WriteString(tail)
 					quote = advanceOpenUIQuote(tail, 0)
@@ -977,10 +1224,10 @@ func SplitOpenUISegments(raw string) []BodySegment {
 			} else {
 				inOtherFence = true
 				otherTicks = ticks
-				addRange(pos, lineEnd)
+				addRange(pos, lineEnd, lineNum)
 			}
 		} else {
-			addRange(pos, lineEnd)
+			addRange(pos, lineEnd, lineNum)
 		}
 
 	nextLine:
@@ -988,6 +1235,7 @@ func SplitOpenUISegments(raw string) []BodySegment {
 			break
 		}
 		pos = lineEnd + 1
+		lineNum++
 	}
 	if inOpenUI {
 		flushRange(openKind, openTarget, false)
@@ -1282,11 +1530,22 @@ type streamSegmentSlot struct {
 	targetID string
 }
 
-func renderStaticMarkdownOnly(t kit.Tokens, scale int, opts *markdown.Options, raw, findQ string) {
+func renderStaticMarkdownOnly(
+	t kit.Tokens,
+	scale int,
+	opts *markdown.Options,
+	actions ChatActions,
+	raw, findQ string,
+	baseLine int,
+) {
 	if raw == "" {
 		return
 	}
+	if baseLine < 1 {
+		baseLine = 1
+	}
 	updateMarkdownScale(t, opts, scale)
+	curLine := baseLine
 	for _, seg := range declarative.DowngradeOversizeMarkdown(raw, DefaultOversizeParagraphBytes) {
 		if seg.Kind == declarative.SegmentPlainDowngraded {
 			renderDowngradedBlock(t, scale, seg)
@@ -1295,8 +1554,13 @@ func renderStaticMarkdownOnly(t kit.Tokens, scale int, opts *markdown.Options, r
 			if findQ != "" {
 				txt = injectFindMarks(txt, findQ)
 			}
-			markdown.View(txt, opts).Style(s.Width(s.Fill))
+			segOpts := opts
+			if segOpts != nil && lookupMarkdownBaseLine(segOpts) != curLine {
+				segOpts = cloneMarkdownOptionsForSlice(t, segOpts, actions, scale, curLine)
+			}
+			markdown.View(txt, segOpts).Style(s.Width(s.Fill))
 		}
+		curLine += strings.Count(seg.Text, "\n")
 	}
 }
 
@@ -1305,8 +1569,9 @@ func renderStaticMessageSegments(
 	state *SessionState,
 	scale int,
 	opts *markdown.Options,
+	actions ChatActions,
 	row *MessageRow,
-	raw, findQ string,
+	raw string,
 	onOpenUI func(openui.ActionEvent),
 	onBeforeToggle func(),
 ) {
@@ -1329,7 +1594,26 @@ func renderStaticMessageSegments(
 			renderOpenUIPatchBlock(t, state, scale, bseg.TargetID, bseg.Text, false, bseg.Closed)
 			continue
 		}
-		renderStaticMarkdownOnly(t, scale, opts, bseg.Text, findQ)
+		segText := bseg.Text
+		segBaseLine := max(bseg.StartLine, 1)
+		ui.Dynamic(func() {
+			findQ := activeFindQuery(state)
+			activeOpts := opts
+			if activeOpts != nil && activeOpts.Theme != nil {
+				ct := resolveChatTokens(t, scale)
+				if findQ != "" {
+					activeOpts = cloneMarkdownOptionsForSlice(t, opts, actions, scale, segBaseLine)
+					if isActiveFindRow(state, row.ID) {
+						activeOpts.Theme.Mark = ct.FindMatchBG.Alpha(0.75)
+					} else {
+						activeOpts.Theme.Mark = ct.FindMatchBG
+					}
+				} else if segBaseLine > 1 {
+					activeOpts = cloneMarkdownOptionsForSlice(t, opts, actions, scale, segBaseLine)
+				}
+			}
+			renderStaticMarkdownOnly(t, scale, activeOpts, actions, segText, findQ, segBaseLine)
+		})
 	}
 }
 
@@ -1377,6 +1661,7 @@ func renderStreamingOpenUISegments(
 	state *SessionState,
 	scaleSig *ui.Signal[int],
 	opts *markdown.Options,
+	actions ChatActions,
 	row *MessageRow,
 	onOpenUI func(openui.ActionEvent),
 	onBeforeToggle func(),
@@ -1408,13 +1693,17 @@ func renderStreamingOpenUISegments(
 			}
 			return ""
 		})
+		segClosed := ui.NewMemo(func() bool {
+			segs := parsedSegs.Get()
+			return sl.index < len(segs) && segs[sl.index].Closed
+		})
 		if sl.kind == BodySegmentOpenUIPatch {
 			ui.Dynamic(func() {
 				scale := DefaultFontScale
 				if scaleSig != nil {
 					scale = scaleSig.Get()
 				}
-				renderOpenUIPatchBlock(t, state, scale, sl.targetID, segText.Get(), true, false)
+				renderOpenUIPatchBlock(t, state, scale, sl.targetID, segText.Get(), !segClosed.Get(), segClosed.Get())
 			})
 			return
 		}
@@ -1422,10 +1711,13 @@ func renderStreamingOpenUISegments(
 			rt := row.openuiRuntime(sl.ouiSlot, state.activeOpenUIToolHandler())
 			sp := openui.NewStreamParser(chatOpenUILib())
 			var prevTxt string
+			ended := false
 
 			feed := func(txt string) *openui.Document {
+				rt.SetSourceText(txt)
 				if txt == "" {
 					prevTxt = ""
+					ended = false
 					return nil
 				}
 				var doc *openui.Document
@@ -1437,13 +1729,21 @@ func renderStreamingOpenUISegments(
 					doc = sp.WriteChunk(delta)
 				} else {
 					sp = openui.NewStreamParser(chatOpenUILib())
+					ended = false
 					doc = sp.WriteChunk(txt)
 				}
 				prevTxt = txt
 				return doc
 			}
 
-			initDoc := feed(segText.Peek())
+			initTxt := segText.Peek()
+			initDoc := feed(initTxt)
+			if segClosed.Peek() || row.Done.Peek() {
+				if finalDoc := sp.End(); finalDoc != nil {
+					initDoc = finalDoc
+				}
+				ended = true
+			}
 			prevDoc := initDoc
 			hasRoot := ui.NewSignal(initDoc != nil && initDoc.Root != nil)
 			c := ui.Current()
@@ -1453,6 +1753,7 @@ func renderStreamingOpenUISegments(
 				cancelFlush func()
 			)
 			applyText := func(txt string) {
+				rt.SetSourceText(txt)
 				if txt == prevTxt {
 					return
 				}
@@ -1478,6 +1779,20 @@ func renderStreamingOpenUISegments(
 				hasPending = false
 				applyText(txt)
 			}
+			finalizeStream := func() {
+				flushPending()
+				if ended {
+					return
+				}
+				ended = true
+				if finalDoc := sp.End(); finalDoc != nil {
+					prevDoc = finalDoc
+					rt.SyncDocument(finalDoc)
+					if finalDoc.Root != nil && !hasRoot.Peek() {
+						hasRoot.Set(true)
+					}
+				}
+			}
 			ui.OnCleanup(func() {
 				if cancelFlush != nil {
 					cancelFlush()
@@ -1486,13 +1801,18 @@ func renderStreamingOpenUISegments(
 			})
 
 			ui.Watch(segText.Get, func(txt, _ string) {
+				rt.SetSourceText(txt)
 				if txt == prevTxt {
 					return
 				}
-				if c == nil || row.Done.Peek() || strings.HasSuffix(txt, "\n") || !hasRoot.Peek() {
+				newLineAdded := prevTxt != "" && strings.HasPrefix(txt, prevTxt) && strings.ContainsRune(txt[len(prevTxt):], '\n')
+				if c == nil || row.Done.Peek() || segClosed.Peek() || newLineAdded || !hasRoot.Peek() {
 					pendingTxt = txt
 					hasPending = true
 					flushPending()
+					if segClosed.Peek() || row.Done.Peek() {
+						finalizeStream()
+					}
 					return
 				}
 				pendingTxt = txt
@@ -1501,18 +1821,18 @@ func renderStreamingOpenUISegments(
 					cancelFlush = c.After(openuiStreamCoalesceWindow, flushPending)
 				}
 			})
-			ui.Watch(row.Done.Get, func(done, _ bool) {
-				if done {
-					flushPending()
-					if finalDoc := sp.End(); finalDoc != nil {
-						prevDoc = finalDoc
-						rt.SyncDocument(finalDoc)
-						if finalDoc.Root != nil && !hasRoot.Peek() {
-							hasRoot.Set(true)
+			ui.Watch(
+				func() bool { return segClosed.Get() || row.Done.Get() },
+				func(done, _ bool) {
+					if done {
+						if txt := segText.Peek(); txt != prevTxt {
+							pendingTxt = txt
+							hasPending = true
 						}
+						finalizeStream()
 					}
-				}
-			})
+				},
+			)
 
 			ui.Show(hasRoot, func() {
 				ui.Dynamic(func() {
@@ -1530,13 +1850,13 @@ func renderStreamingOpenUISegments(
 						doc,
 						row,
 						sl.ouiSlot,
-						segText.Peek(),
+						rt.SourceText(),
 						onOpenUI,
 						onBeforeToggle,
 					)
 				})
 			}, func() {
-				ui.Show(row.Streaming, func() {
+				ui.Show(func() bool { return row.Streaming.Get() && !segClosed.Get() }, func() {
 					ui.Dynamic(func() {
 						scale := DefaultFontScale
 						if scaleSig != nil {
@@ -1555,7 +1875,28 @@ func renderStreamingOpenUISegments(
 			segs := parsedSegs.Get()
 			return sl.index < len(segs)-1
 		})
-		renderScaledMarkdownStream(t, scaleSig, opts, segText, segDone)
+		segOpts := opts
+		if segOpts != nil {
+			initBase := 1
+			if segs := parsedSegs.Peek(); sl.index < len(segs) && segs[sl.index].StartLine > 1 {
+				initBase = segs[sl.index].StartLine
+			}
+			scale := DefaultFontScale
+			if scaleSig != nil {
+				scale = scaleSig.Peek()
+			}
+			segOpts = cloneMarkdownOptionsForSlice(t, opts, actions, scale, initBase)
+			ui.Watch(func() int {
+				segs := parsedSegs.Get()
+				if sl.index < len(segs) && segs[sl.index].StartLine > 0 {
+					return segs[sl.index].StartLine
+				}
+				return 1
+			}, func(bl, _ int) {
+				bindMarkdownBaseLine(segOpts, bl)
+			})
+		}
+		renderScaledMarkdownStream(t, scaleSig, segOpts, segText, segDone)
 	})
 }
 
@@ -1622,7 +1963,17 @@ func renderMessageContentScaled(
 					scale = scaleSig.Get()
 				}
 				findQ := activeFindQuery(state)
-				renderStaticMarkdownOnly(t, scale, rowOpts, row.Text.Get(), findQ)
+				activeOpts := rowOpts
+				if findQ != "" && activeOpts != nil && activeOpts.Theme != nil {
+					ct := resolveChatTokens(t, scale)
+					activeOpts = cloneMarkdownOptionsForSlice(t, rowOpts, actions, scale, 1)
+					if isActiveFindRow(state, row.ID) {
+						activeOpts.Theme.Mark = ct.FindMatchBG.Alpha(0.75)
+					} else {
+						activeOpts.Theme.Mark = ct.FindMatchBG
+					}
+				}
+				renderStaticMarkdownOnly(t, scale, activeOpts, actions, row.Text.Get(), findQ, 1)
 			})
 		})
 		return
@@ -1674,7 +2025,7 @@ func renderMessageContentScaled(
 
 	ui.Show(row.Streaming, func() {
 		ui.Show(hasStreamingOpenUI, func() {
-			renderStreamingOpenUISegments(t, state, scaleSig, rowOpts, row, onOpenUI, onBeforeToggle)
+			renderStreamingOpenUISegments(t, state, scaleSig, rowOpts, actions, row, onOpenUI, onBeforeToggle)
 		}, func() {
 			renderScaledMarkdownStream(t, scaleSig, rowOpts, row.Text, row.Done)
 		})
@@ -1685,17 +2036,7 @@ func renderMessageContentScaled(
 				scale = scaleSig.Get()
 			}
 			updateMarkdownScale(t, opts, scale)
-			findQ := activeFindQuery(state)
-			activeOpts := rowOpts
-			if findQ != "" && activeOpts != nil && activeOpts.Theme != nil {
-				ct := resolveChatTokens(t, scale)
-				if isActiveFindRow(state, row.ID) {
-					activeOpts.Theme.Mark = ct.FindMatchBG.Alpha(0.75)
-				} else {
-					activeOpts.Theme.Mark = ct.FindMatchBG
-				}
-			}
-			renderStaticMessageSegments(t, state, scale, activeOpts, row, row.Text.Get(), findQ, onOpenUI, onBeforeToggle)
+			renderStaticMessageSegments(t, state, scale, rowOpts, actions, row, row.Text.Get(), onOpenUI, onBeforeToggle)
 		})
 	})
 

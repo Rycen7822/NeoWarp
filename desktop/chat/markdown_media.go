@@ -139,24 +139,37 @@ func (c *ImageLRU) Get(url string) ui.ImageSource {
 	return nil
 }
 
-func (c *ImageLRU) subscribe(url string, fn func(ui.ImageSource)) func() {
-	if c == nil || url == "" || fn == nil {
-		return func() {}
+func (c *ImageLRU) subscribeOrGet(url string, fn func(ui.ImageSource)) (ui.ImageSource, func()) {
+	if c == nil || url == "" {
+		return nil, func() {}
 	}
 	c.mu.Lock()
-	if c.subs == nil {
-		c.subs = make(map[string]map[int]func(ui.ImageSource))
+	var existing ui.ImageSource
+	if elem, ok := c.entries[url]; ok {
+		c.order.MoveToFront(elem)
+		existing = elem.Value.(*imageLRUEntry).src
 	}
-	byURL := c.subs[url]
-	if byURL == nil {
-		byURL = make(map[int]func(ui.ImageSource))
-		c.subs[url] = byURL
+	var id int
+	registered := false
+	if fn != nil {
+		if c.subs == nil {
+			c.subs = make(map[string]map[int]func(ui.ImageSource))
+		}
+		byURL := c.subs[url]
+		if byURL == nil {
+			byURL = make(map[int]func(ui.ImageSource))
+			c.subs[url] = byURL
+		}
+		id = c.nextSub
+		c.nextSub++
+		byURL[id] = fn
+		registered = true
 	}
-	id := c.nextSub
-	c.nextSub++
-	byURL[id] = fn
 	c.mu.Unlock()
-	return func() {
+	if !registered {
+		return existing, func() {}
+	}
+	return existing, func() {
 		c.mu.Lock()
 		if m := c.subs[url]; m != nil {
 			delete(m, id)
@@ -166,6 +179,11 @@ func (c *ImageLRU) subscribe(url string, fn func(ui.ImageSource)) func() {
 		}
 		c.mu.Unlock()
 	}
+}
+
+func (c *ImageLRU) subscribe(url string, fn func(ui.ImageSource)) func() {
+	_, unsub := c.subscribeOrGet(url, fn)
+	return unsub
 }
 
 func (c *ImageLRU) beginLoad(url string) bool {
@@ -210,11 +228,24 @@ func (c *ImageLRU) Put(url string, src ui.ImageSource) []string {
 			evicted = append(evicted, ent.url)
 		}
 		opts := c.opts
+		var notify []func(ui.ImageSource)
+		if m := c.subs[url]; len(m) > 0 {
+			notify = make([]func(ui.ImageSource), 0, len(m))
+			for _, fn := range m {
+				notify = append(notify, fn)
+			}
+		}
 		c.mu.Unlock()
 		if opts != nil {
 			for _, oldURL := range evicted {
-				opts.SetImage(oldURL, nil)
+				if oldURL != url {
+					opts.SetImage(oldURL, nil)
+				}
 			}
+			opts.SetImage(url, src)
+		}
+		for _, fn := range notify {
+			fn(src)
 		}
 		return evicted
 	}
@@ -299,16 +330,59 @@ func (c *ImageLRU) Clear() {
 
 type chatMarkdownMeta struct {
 	scale     int
+	baseLine  int
 	state     *SessionState
 	rowID     string
 	cache     weak.Pointer[ImageLRU]
 	loadImage func(url string) (ui.ImageSource, error)
 }
 
+type sessionImageLoaderEntry struct {
+	cache     weak.Pointer[ImageLRU]
+	loadImage func(url string) (ui.ImageSource, error)
+}
+
 var (
-	chatMarkdownMetaMu sync.RWMutex
-	chatMarkdownMetas  = make(map[weak.Pointer[markdown.Options]]*chatMarkdownMeta)
+	chatMarkdownMetaMu   sync.RWMutex
+	chatMarkdownMetas    = make(map[weak.Pointer[markdown.Options]]*chatMarkdownMeta)
+	sessionImageLoaderMu sync.RWMutex
+	sessionImageLoaders  = make(map[weak.Pointer[SessionState]]sessionImageLoaderEntry)
 )
+
+func cleanupSessionImageLoader(wp weak.Pointer[SessionState]) {
+	sessionImageLoaderMu.Lock()
+	delete(sessionImageLoaders, wp)
+	sessionImageLoaderMu.Unlock()
+}
+
+func registerSessionImageLoader(state *SessionState, cache *ImageLRU, loadImage func(url string) (ui.ImageSource, error)) {
+	if state == nil || (cache == nil && loadImage == nil) {
+		return
+	}
+	wp := weak.Make(state)
+	var cwp weak.Pointer[ImageLRU]
+	if cache != nil {
+		cwp = weak.Make(cache)
+	}
+	sessionImageLoaderMu.Lock()
+	_, exists := sessionImageLoaders[wp]
+	sessionImageLoaders[wp] = sessionImageLoaderEntry{cache: cwp, loadImage: loadImage}
+	sessionImageLoaderMu.Unlock()
+	if !exists {
+		runtime.AddCleanup(state, cleanupSessionImageLoader, wp)
+	}
+}
+
+func lookupSessionImageLoader(state *SessionState) (*ImageLRU, func(url string) (ui.ImageSource, error)) {
+	if state == nil {
+		return nil, nil
+	}
+	wp := weak.Make(state)
+	sessionImageLoaderMu.RLock()
+	ent := sessionImageLoaders[wp]
+	sessionImageLoaderMu.RUnlock()
+	return ent.cache.Value(), ent.loadImage
+}
 
 func cleanupChatMarkdownMeta(wp weak.Pointer[markdown.Options]) {
 	chatMarkdownMetaMu.Lock()
@@ -325,7 +399,7 @@ func updateChatMarkdownMeta(opts *markdown.Options, update func(*chatMarkdownMet
 	meta := chatMarkdownMetas[wp]
 	created := meta == nil
 	if created {
-		meta = &chatMarkdownMeta{scale: DefaultFontScale}
+		meta = &chatMarkdownMeta{scale: DefaultFontScale, baseLine: 1}
 		chatMarkdownMetas[wp] = meta
 	}
 	update(meta)
@@ -333,6 +407,32 @@ func updateChatMarkdownMeta(opts *markdown.Options, update func(*chatMarkdownMet
 	if created {
 		runtime.AddCleanup(opts, cleanupChatMarkdownMeta, wp)
 	}
+}
+
+func bindMarkdownBaseLine(opts *markdown.Options, baseLine int) {
+	if opts == nil {
+		return
+	}
+	if baseLine < 1 {
+		baseLine = 1
+	}
+	updateChatMarkdownMeta(opts, func(meta *chatMarkdownMeta) {
+		meta.baseLine = baseLine
+	})
+}
+
+func lookupMarkdownBaseLine(opts *markdown.Options) int {
+	if opts == nil {
+		return 1
+	}
+	wp := weak.Make(opts)
+	chatMarkdownMetaMu.RLock()
+	meta := chatMarkdownMetas[wp]
+	chatMarkdownMetaMu.RUnlock()
+	if meta == nil || meta.baseLine < 1 {
+		return 1
+	}
+	return meta.baseLine
 }
 
 func registerChatMarkdownMeta(opts *markdown.Options, scale int) {
@@ -356,9 +456,16 @@ func BindChatMarkdownLightbox(opts *markdown.Options, state *SessionState) {
 	if opts == nil || state == nil {
 		return
 	}
+	var cache *ImageLRU
+	var loader func(url string) (ui.ImageSource, error)
 	updateChatMarkdownMeta(opts, func(meta *chatMarkdownMeta) {
 		meta.state = state
+		cache = meta.cache.Value()
+		loader = meta.loadImage
 	})
+	if cache != nil || loader != nil {
+		registerSessionImageLoader(state, cache, loader)
+	}
 }
 
 func bindMarkdownRowID(opts *markdown.Options, rowID string) {
@@ -402,6 +509,7 @@ func bindMarkdownImageLoader(opts *markdown.Options, cache *ImageLRU, loadImage 
 	if opts == nil || (cache == nil && loadImage == nil) {
 		return
 	}
+	var state *SessionState
 	updateChatMarkdownMeta(opts, func(meta *chatMarkdownMeta) {
 		if cache != nil {
 			meta.cache = weak.Make(cache)
@@ -409,7 +517,11 @@ func bindMarkdownImageLoader(opts *markdown.Options, cache *ImageLRU, loadImage 
 			meta.cache = weak.Pointer[ImageLRU]{}
 		}
 		meta.loadImage = loadImage
+		state = meta.state
 	})
+	if state != nil {
+		registerSessionImageLoader(state, cache, loadImage)
+	}
 }
 
 func lookupMarkdownLightboxState(opts *markdown.Options) *SessionState {
@@ -457,23 +569,97 @@ func updateMarkdownScale(t kit.Tokens, opts *markdown.Options, scale int) {
 	}
 }
 
+func chatSVGViewLabels(t kit.Tokens) svgview.Labels {
+	return svgview.Labels{
+		Title:      t.T(i18n.KeyDeclarativeSvgTitle),
+		Preview:    t.T(i18n.KeyDeclarativePreview),
+		Source:     t.T(i18n.KeyDeclarativeSource),
+		Copy:       t.T(i18n.KeyDeclarativeCopySource),
+		Copied:     t.T(i18n.KeyCommonCopied),
+		Lightbox:   t.T(i18n.KeyDeclarativeZoomLightbox),
+		ResetZoom:  t.T(i18n.KeyPreviewResetZoomTo100),
+		Streaming:  t.T(i18n.KeyDeclarativeSvgStreaming),
+		ParseError: t.T(i18n.KeyDeclarativeSvgParseError),
+		Warning:    t.T(i18n.KeyDeclarativeSvgUnsupported),
+	}
+}
+
 func renderChatSVGFence(t kit.Tokens, opts *markdown.Options, b *markdown.CodeBlockView) {
-	ui.Dynamic(func() {
-		src := b.Code()
-		streaming := b.Open()
+	labels := chatSVGViewLabels(t)
+	isOpen := ui.NewMemo(func() bool { return b.Open() })
+	ui.Show(isOpen, func() {
+		ct := resolveChatTokens(t, currentMarkdownScale(opts, DefaultFontScale))
+		copied := ui.NewSignal(false)
+		c := ui.Current()
+		var cancelCopy func()
+		ui.OnCleanup(func() {
+			if cancelCopy != nil {
+				cancelCopy()
+			}
+		})
+		ui.Column().Label(labels.Title).Style(
+			s.Width(s.Fill),
+			s.Gap(8),
+			s.Padding(12),
+			s.Radius(ChatRadiusMD),
+			s.Background(ct.CodeBG),
+			s.BorderWidth(ct.BorderWidth),
+			s.BorderColor(ct.HairlineSubtle),
+		).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Wrap(true), s.Gap(6)).Children(func() {
+				ui.Text(labels.Title).Style(
+					ct.sansStyle(ct.UISize, s.Semibold),
+					s.TextColor(ct.StrongInk),
+					s.NoWrap(true),
+				)
+				kit.Badge(kit.BadgeProps{Tokens: ct.Tokens, Text: labels.Title, Tone: kit.BadgeNeutral, Tabular: true})
+				kit.Badge(kit.BadgeProps{Tokens: ct.Tokens, Text: labels.Streaming, Tone: kit.BadgeAccent})
+				ui.Box().Style(s.Grow(1), s.MinWidth(0))
+				ui.Dynamic(func() {
+					btnText, btnIcon := labels.Copy, icons.Copy
+					if copied.Get() {
+						btnText, btnIcon = labels.Copied, icons.Check
+					}
+					kit.Button(kit.ButtonProps{
+						Tokens: ct.Tokens, Text: btnText, Label: labels.Copy, Tooltip: labels.Copy,
+						Icon: btnIcon, Variant: kit.ButtonGhost, Compact: true,
+						OnClick: func() {
+							if c != nil {
+								c.WriteClipboard(ui.Untrack(b.Code))
+							}
+							copied.Set(true)
+							if cancelCopy != nil {
+								cancelCopy()
+							}
+							if c != nil {
+								cancelCopy = c.After(kit.CopyConfirmDuration, func() { copied.Set(false) })
+							}
+						},
+					})
+				})
+			})
+			ui.Box().Label("SVG Source").Style(
+				s.Width(s.Fill),
+				s.MaxHeight(360),
+				s.Overflow(s.Scroll),
+				s.Padding(10),
+				s.Radius(ChatRadiusMD),
+				s.Background(ct.CanvasBG),
+				s.BorderWidth(ct.BorderWidth),
+				s.BorderColor(ct.HairlineSubtle),
+			).Children(func() {
+				ui.Box().Style(s.Width(s.Fill), s.Overflow(s.ScrollX)).Children(func() {
+					ui.Text(b.Code).Style(ct.monoStyle(ct.CodeSize), s.TextColor(ct.BodyInk))
+				})
+			})
+		})
+	}, func() {
 		ct := resolveChatTokens(t, currentMarkdownScale(opts, DefaultFontScale))
 		svgview.View(svgview.Props{
 			Tokens:    ct.Tokens,
-			Source:    src,
-			Streaming: streaming,
-			Labels: svgview.Labels{
-				Preview:   t.T(i18n.KeyDeclarativePreview),
-				Source:    t.T(i18n.KeyDeclarativeSource),
-				Copy:      t.T(i18n.KeyDeclarativeCopySource),
-				Lightbox:  t.T(i18n.KeyDeclarativeZoomLightbox),
-				ResetZoom: t.T(i18n.KeyPreviewResetZoomTo100),
-				Warning:   t.T(i18n.KeyDeclarativeSvgUnsupported),
-			},
+			Source:    ui.Untrack(b.Code),
+			Streaming: false,
+			Labels:    labels,
 			OnOpenLightbox: func(title string, doc *ui.SVG, rawPNG []byte, w, h float32) {
 				if st := lookupMarkdownLightboxState(opts); st != nil {
 					st.OpenLightbox(&LightboxImage{
@@ -489,6 +675,47 @@ func renderChatSVGFence(t kit.Tokens, opts *markdown.Options, b *markdown.CodeBl
 	})
 }
 
+type carouselSlide struct {
+	text      string
+	startLine int
+}
+
+func splitCarouselSlidesWithLines(src string) []carouselSlide {
+	if strings.TrimSpace(src) == "" {
+		return nil
+	}
+	var slides []carouselSlide
+	var cur strings.Builder
+	curStartLine := 0
+	flush := func() {
+		if trimmed := strings.TrimSpace(cur.String()); trimmed != "" {
+			slides = append(slides, carouselSlide{text: trimmed, startLine: curStartLine})
+		}
+		cur.Reset()
+		curStartLine = 0
+	}
+	for idx, rawLine := range strings.Split(src, "\n") {
+		lineNum := idx + 1
+		line := strings.TrimSuffix(rawLine, "\r")
+		if strings.EqualFold(strings.TrimSpace(line), "<!-- slide -->") {
+			flush()
+			continue
+		}
+		if curStartLine == 0 && strings.TrimSpace(line) == "" {
+			continue
+		}
+		if curStartLine == 0 {
+			curStartLine = lineNum
+		}
+		if cur.Len() > 0 {
+			cur.WriteByte('\n')
+		}
+		cur.WriteString(line)
+	}
+	flush()
+	return slides
+}
+
 func renderChatCarouselFence(
 	t kit.Tokens,
 	opts *markdown.Options,
@@ -496,10 +723,11 @@ func renderChatCarouselFence(
 	b *markdown.CodeBlockView,
 ) {
 	activeIdx := ui.NewSignal(0)
-	slidesMemo := ui.NewMemoFunc(func() []string {
-		return SplitCarouselSlides(b.Code())
+	slidesMemo := ui.NewMemoFunc(func() []carouselSlide {
+		return splitCarouselSlidesWithLines(b.Code())
 	}, slices.Equal)
-	ct := resolveChatTokens(t, currentMarkdownScale(opts, DefaultFontScale))
+	scale := currentMarkdownScale(opts, DefaultFontScale)
+	ct := resolveChatTokens(t, scale)
 
 	step := func(delta int) {
 		slides := slidesMemo.Peek()
@@ -516,25 +744,17 @@ func renderChatCarouselFence(
 		activeIdx.Set(next)
 	}
 
-	slideOpts := cloneMarkdownOptions(opts)
-	if slideOpts != nil {
-		if slideOpts.Code != nil {
-			cp := make(map[string]func(*markdown.CodeBlockView), len(slideOpts.Code))
-			for k, fn := range slideOpts.Code {
-				if k != "carousel" {
-					cp[k] = fn
-				}
+	parentBaseLine := lookupMarkdownBaseLine(opts)
+	codeStartLine := parentBaseLine - 1 + b.SourceLine() + 1
+	slideOpts := cloneMarkdownOptionsForSlice(t, opts, actions, scale, codeStartLine)
+	if slideOpts != nil && slideOpts.Code != nil {
+		cp := make(map[string]func(*markdown.CodeBlockView), len(slideOpts.Code))
+		for k, fn := range slideOpts.Code {
+			if k != "carousel" {
+				cp[k] = fn
 			}
-			slideOpts.Code = cp
 		}
-		registerChatMarkdownMeta(slideOpts, currentMarkdownScale(opts, DefaultFontScale))
-		if st := lookupMarkdownLightboxState(opts); st != nil {
-			BindChatMarkdownLightbox(slideOpts, st)
-		}
-		if cache, loader := lookupMarkdownImageLoader(opts); cache != nil || loader != nil {
-			bindMarkdownImageLoader(slideOpts, cache, loader)
-			slideOpts.Block = buildChatBlockHandler(t, slideOpts, actions, cache, loader)
-		}
+		slideOpts.Code = cp
 	}
 
 	card := ui.Column().Role(ui.RoleRegion).Label("Carousel").Focusable().Style(
@@ -609,19 +829,57 @@ func renderChatCarouselFence(
 			s.Width(s.Fill),
 			s.Padding(12, 14),
 		).Children(func() {
-			ui.Dynamic(func() {
+			slideIdx := ui.NewMemo(func() int {
 				slides := slidesMemo.Get()
 				if len(slides) == 0 {
-					return
+					return -1
 				}
 				cur := activeIdx.Get()
 				if cur >= len(slides) {
-					cur = len(slides) - 1
+					return len(slides) - 1
 				}
 				if cur < 0 {
-					cur = 0
+					return 0
 				}
-				markdown.View(slides[cur], slideOpts).Style(s.Width(s.Fill))
+				return cur
+			})
+			ui.Dynamic(func() {
+				cur := slideIdx.Get()
+				if cur < 0 {
+					return
+				}
+				curSlideOpts := slideOpts
+				if slideOpts != nil {
+					initLine := codeStartLine
+					if slides := slidesMemo.Peek(); cur < len(slides) && slides[cur].startLine > 0 {
+						initLine = codeStartLine - 1 + slides[cur].startLine
+					}
+					curSlideOpts = cloneMarkdownOptionsForSlice(t, slideOpts, actions, scale, initLine)
+					ui.Watch(func() int {
+						slides := slidesMemo.Get()
+						if cur < len(slides) && slides[cur].startLine > 0 {
+							return codeStartLine - 1 + slides[cur].startLine
+						}
+						return codeStartLine
+					}, func(bl, _ int) {
+						bindMarkdownBaseLine(curSlideOpts, bl)
+					})
+				}
+				curText := ui.NewMemo(func() string {
+					slides := slidesMemo.Get()
+					if cur < len(slides) {
+						return slides[cur].text
+					}
+					return ""
+				})
+				curDone := ui.NewMemo(func() bool {
+					if !b.Open() {
+						return true
+					}
+					slides := slidesMemo.Get()
+					return cur < len(slides)-1
+				})
+				markdown.Stream(curText, curDone, curSlideOpts).Style(s.Width(s.Fill))
 			})
 		})
 	})
@@ -737,11 +995,23 @@ func renderChatMarkdownImageBlock(
 	c := ui.Current()
 	docRefs, blockOffset := collectDocumentImageRefsWithOffset(d, i)
 
+	var galleryUnsubs []func()
+	clearGalleryUnsubs := func() {
+		for _, fn := range galleryUnsubs {
+			if fn != nil {
+				fn()
+			}
+		}
+		galleryUnsubs = nil
+	}
+	ui.OnCleanup(clearGalleryUnsubs)
+
 	openImage := func(localIdx int, clicked chatMarkdownImageRef, clickedSrc ui.ImageSource) {
 		st := lookupMarkdownLightboxState(opts)
 		if st == nil {
 			return
 		}
+		clearGalleryUnsubs()
 		if len(docRefs) <= 1 {
 			lb := buildLightboxImageFromRef(clicked, clickedSrc)
 			st.OpenLightbox(&lb)
@@ -752,6 +1022,7 @@ func renderChatMarkdownImageBlock(
 			activeIdx = 0
 		}
 		gallery := make([]LightboxImage, 0, len(docRefs))
+		missing := make([]int, 0)
 		for idx, ref := range docRefs {
 			var src ui.ImageSource
 			if idx == activeIdx && clickedSrc != nil {
@@ -759,24 +1030,69 @@ func renderChatMarkdownImageBlock(
 			} else if cache != nil {
 				src = cache.Get(ref.dest)
 			}
+			if src == nil && ref.dest != "" && !ref.pending {
+				missing = append(missing, idx)
+			}
 			gallery = append(gallery, buildLightboxImageFromRef(ref, src))
 		}
 		st.OpenLightboxGallery(gallery, activeIdx)
+		if cache == nil || len(missing) == 0 {
+			return
+		}
+		wantLen := len(gallery)
+		for _, mIdx := range missing {
+			gi := mIdx
+			ref := docRefs[gi]
+			applyLoaded := func(src ui.ImageSource) {
+				if src == nil || st.Lightbox.Peek() == nil || st.Gallery == nil {
+					return
+				}
+				curGal := st.Gallery.Peek()
+				if len(curGal) != wantLen {
+					return
+				}
+				updated := slices.Clone(curGal)
+				updated[gi] = buildLightboxImageFromRef(ref, src)
+				st.Gallery.Set(updated)
+				if st.LightboxIndex != nil && st.LightboxIndex.Peek() == gi {
+					chosen := updated[gi]
+					st.Lightbox.Set(&chosen)
+				}
+			}
+			existing, unsub := cache.subscribeOrGet(ref.dest, func(src ui.ImageSource) {
+				if c != nil {
+					c.Post(func() { applyLoaded(src) })
+				}
+			})
+			galleryUnsubs = append(galleryUnsubs, unsub)
+			if existing != nil {
+				applyLoaded(existing)
+				continue
+			}
+			if loadImage != nil && cache.beginLoad(ref.dest) {
+				dest := ref.dest
+				go func() {
+					src, err := loadImage(dest)
+					cache.endLoad(dest)
+					if err != nil || src == nil {
+						return
+					}
+					cache.Put(dest, src)
+				}()
+			}
+		}
 	}
 
 	ui.Column().Style(s.Gap(8), s.Align(s.Start), s.Width(s.Fill)).Children(func() {
 		for localIdx, ref := range refs {
 			idx := localIdx
 			item := ref
-			var initial ui.ImageSource
-			if cache != nil && !item.pending {
-				initial = cache.Get(item.dest)
-			}
-			imgSig := ui.NewSignal(initial)
+			imgSig := ui.NewSignal[ui.ImageSource](nil)
 			alive := true
+			var initial ui.ImageSource
 			var unsub func()
 			if cache != nil && item.dest != "" && !item.pending {
-				unsub = cache.subscribe(item.dest, func(src ui.ImageSource) {
+				initial, unsub = cache.subscribeOrGet(item.dest, func(src ui.ImageSource) {
 					if c != nil {
 						c.Post(func() {
 							if alive {
@@ -785,6 +1101,9 @@ func renderChatMarkdownImageBlock(
 						})
 					}
 				})
+				if initial != nil {
+					imgSig.OwnedWrite().Set(initial)
+				}
 			}
 			ui.OnCleanup(func() {
 				alive = false

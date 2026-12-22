@@ -1034,3 +1034,217 @@ func TestSplitOpenUIPatchFenceAndSingleFireDeduplication(t *testing.T) {
 	}
 	assertReactiveClean(t, ttReload)
 }
+
+func TestMarkdownAuditRegressions(t *testing.T) {
+	tok := testChatTokens()
+
+	t.Run("streaming-openui-source-close-and-persisted-state", func(t *testing.T) {
+		state := NewSessionState("s-stream-oui", "Stream OUI")
+		part1 := strings.Join([]string{
+			"```openui",
+			`c1 = Collapsible("Details", [Text("item 1")], false)`,
+			`t1 = Tabs([TabItem("a", "Tab A", [Text("Body A")]), TabItem("b", "Tab B", [Text("Body B")])])`,
+			`root = Stack([c1, t1])`,
+		}, "\n")
+		row := NewMessageRow("m1", "t1", RoleAssistant, part1, true)
+		state.AppendRow(row)
+
+		tt := ui.NewTester(func() {
+			ChatView(ChatViewProps{Tokens: tok, State: state})
+		}, 960, 720)
+		defer tt.Close()
+		tt.Frame()
+
+		if err := tt.Click("Details"); err != nil {
+			t.Fatalf("click Details: %v", err)
+		}
+		if err := tt.Click("Tab Tab B"); err != nil {
+			t.Fatalf("click Tab B: %v", err)
+		}
+		tt.Frame()
+
+		row.AppendText("\ns = Svg([Rect(0, 0, 100, 50)], \"0 0 100 50\", \"MyDiagram\")\nroot = Stack([c1, t1, s])\n```\nTrailing prose...")
+		tt.Frame()
+		tt.Advance(60 * time.Millisecond)
+		tt.Frame()
+
+		if !tt.HasText("item 1") || !tt.HasText("Body B") || tt.HasText("Body A") {
+			t.Fatalf("streaming chunk reset Collapsible/Tabs state: texts=%v", tt.Texts())
+		}
+		if !tt.HasText("MyDiagram") || tt.HasText(tok.T(i18n.KeyChatOpenuiStreaming)) {
+			t.Fatalf("closed OpenUI fence remained locked in streaming mode: texts=%v", tt.Texts())
+		}
+		openLabel := tok.T(i18n.KeyChatCanvasOpen)
+		rBtn, ok := tt.Find(openLabel)
+		if !ok {
+			t.Fatalf("expected Open Canvas button %q", openLabel)
+		}
+		tt.ClickAt(ui.Point{X: rBtn.X + rBtn.W/2, Y: rBtn.Y + rBtn.H/2})
+		tt.Frame()
+		if !strings.Contains(state.CanvasSource.Peek(), "MyDiagram") {
+			t.Fatalf("CanvasSource frozen at stale chunk: %q", state.CanvasSource.Peek())
+		}
+		assertReactiveClean(t, tt)
+	})
+
+	t.Run("find-decoupled-from-openui-and-preserves-tables-math-links-utf8", func(t *testing.T) {
+		state := NewSessionState("s-find-oui", "Find OUI")
+		src := strings.Join([]string{
+			"K中foo bar",
+			"| Formula | Note | Link |",
+			"| --- | --- | --- |",
+			"| $x^2$ energy | plain energy | [Open](https://example.com) |",
+			"```openui",
+			`root = Table([Col("Name", ["Alpha", "Beta", "Gamma"])], true)`,
+			"```",
+		}, "\n")
+		state.AppendRow(NewMessageRow("m1", "t1", RoleAssistant, src, false))
+
+		tt := ui.NewTester(func() {
+			ChatView(ChatViewProps{Tokens: tok, State: state})
+		}, 960, 720)
+		defer tt.Close()
+		tt.Frame()
+
+		if err := tt.Focus("Search table"); err != nil {
+			t.Fatalf("focus Search table: %v", err)
+		}
+		tt.Type("Gamma")
+		tt.Frame()
+
+		state.Find.Open.Set(true)
+		state.Find.Query.Set("energy")
+		tt.Frame()
+		if tt.HasText("Beta") {
+			t.Fatalf("Ctrl+F wiped OpenUI Table search filter")
+		}
+		for _, txt := range tt.Texts() {
+			if strings.Contains(txt, "<mark>") || strings.Contains(txt, "</mark>") {
+				t.Fatalf("leaked literal <mark> tag in table math cell: %q", txt)
+			}
+		}
+
+		state.Find.Query.Set("-")
+		tt.Frame()
+		for _, txt := range tt.Texts() {
+			if strings.Contains(txt, "| Formula |") {
+				t.Fatalf("searching '-' destroyed Markdown table: %q", txt)
+			}
+		}
+
+		state.Find.Query.Set("foo")
+		tt.Frame()
+		if !tt.HasText("K中foo bar") {
+			t.Fatalf("UTF-8 case-folding corrupted text: %v", tt.Texts())
+		}
+		assertReactiveClean(t, tt)
+	})
+
+	t.Run("table-links-clickable-and-task-line-offsets", func(t *testing.T) {
+		var opened string
+		opts, _ := BuildChatMarkdownOptions(tok, DefaultFontScale, nil, nil)
+		opts.OnLink = func(dest string) { opened = dest }
+		ttLink := ui.NewTester(func() {
+			markdown.View("| Col | Link |\n| --- | --- |\n| $x^2$ | [Docs](https://example.com) |", opts)
+		}, 600, 260)
+		ttLink.Frame()
+		rLink, ok := ttLink.Find("Docs")
+		if !ok {
+			t.Fatalf("expected Docs link in table cell")
+		}
+		ttLink.ClickAt(ui.Point{X: rLink.X + rLink.W/2, Y: rLink.Y + rLink.H/2})
+		ttLink.Frame()
+		ttLink.Close()
+		if opened != "https://example.com" {
+			t.Fatalf("table link click got %q, want https://example.com", opened)
+		}
+
+		state := NewSessionState("s-task-off", "Task Offsets")
+		src := strings.Join([]string{
+			"- [ ] First",
+			"```openui",
+			`root = Text("card")`,
+			"```",
+			"- [ ] Second",
+			"> [!NOTE]",
+			"> - [ ] InAlert",
+		}, "\n")
+		row := NewMessageRow("m1", "t1", RoleAssistant, src, false)
+		state.AppendRow(row)
+		var toggled []int
+		actions := &CallbackActions{
+			OnTaskToggle: func(_ string, line int, _ bool) { toggled = append(toggled, line) },
+		}
+		tt := ui.NewTester(func() {
+			ChatView(ChatViewProps{Tokens: tok, State: state, Actions: actions})
+		}, 960, 720)
+		defer tt.Close()
+		tt.Frame()
+
+		if r, ok := tt.Find("Second"); ok {
+			tt.ClickAt(ui.Point{X: r.X + 6, Y: r.Y + r.H/2})
+			tt.Frame()
+		}
+		if r, ok := tt.Find("InAlert"); ok {
+			tt.ClickAt(ui.Point{X: r.X + 6, Y: r.Y + r.H/2})
+			tt.Frame()
+		}
+		if len(toggled) != 2 || toggled[0] != 5 || toggled[1] != 7 {
+			t.Fatalf("expected task lines [5, 7], got %v\ntext:\n%s", toggled, row.Text.Peek())
+		}
+		assertReactiveClean(t, tt)
+	})
+
+	t.Run("lightbox-wheel-zoom-and-oversized-image-delivery-and-canvas-narrow-error", func(t *testing.T) {
+		state := NewSessionState("s-lb-wheel", "Lightbox")
+		bmp := ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 300, 200)))
+		state.OpenLightbox(&LightboxImage{Title: "small.png", Source: bmp, NaturalW: 300, NaturalH: 200})
+		ttLB := ui.NewTester(func() {
+			RenderImageLightbox(tok, state)
+		}, 960, 720)
+		ttLB.Frame()
+		pt := ui.Point{X: 480, Y: 360}
+		ttLB.Wheel(pt, 0, -120, false, 0)
+		ttLB.Frame()
+		z1 := state.LightboxZoom.Peek()
+		ttLB.Wheel(pt, 0, -120, false, 0)
+		ttLB.Frame()
+		z2 := state.LightboxZoom.Peek()
+		ttLB.Wheel(pt, 0, 120, false, 0)
+		ttLB.Frame()
+		z3 := state.LightboxZoom.Peek()
+		ttLB.Close()
+		if !(z1 > 1.0 && z2 > z1 && z3 < z2) {
+			t.Fatalf("lightbox mouse wheel zoom trapped: z1=%.2f z2=%.2f z3=%.2f", z1, z2, z3)
+		}
+
+		_, lru := BuildChatMarkdownOptions(tok, DefaultFontScale, nil, nil)
+		lru.SetMaxBytes(1024)
+		var delivered ui.ImageSource
+		_, unsub := lru.subscribeOrGet("mem://big.png", func(src ui.ImageSource) { delivered = src })
+		defer unsub()
+		big := ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 64, 64)))
+		lru.Put("mem://big.png", big)
+		if delivered != big {
+			t.Fatalf("oversized image was not delivered to subscriber")
+		}
+
+		cState := NewSessionState("s-narrow", "Narrow")
+		var reported string
+		cState.OnReportNotDrawn = func(surfaceID string, _ []openui.Diagnostic) { reported = surfaceID }
+		cState.OpenCanvas("c1", "Broken", "x = UnknownComp(123)")
+		cState.CanvasWidth.Set(700)
+		ttC := ui.NewTester(func() {
+			ChatView(ChatViewProps{Tokens: tok, State: cState})
+		}, 500, 600)
+		ttC.Frame()
+		if reported != "canvas:c1" || ttC.HasText("x = UnknownComp(123)") {
+			t.Fatalf("Canvas invalid OpenUI failed OnReportNotDrawn=%q or leaked source: texts=%v", reported, ttC.Texts())
+		}
+		rClose, ok := ttC.Find(tok.T(i18n.KeyChatCanvasClose))
+		if !ok || rClose.X+rClose.W > 500 {
+			t.Fatalf("narrow Canvas clipped Close button: ok=%v rect=%+v", ok, rClose)
+		}
+		ttC.Close()
+	})
+}
