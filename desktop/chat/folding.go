@@ -2,6 +2,7 @@ package chat
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -772,4 +773,45 @@ func visibleRowIndexWithRuns(
 		vis++
 	}
 	return -1
+}
+
+func turnFoldInfoEqual(a, b *TurnFoldInfo) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	if a.TurnID != b.TurnID || a.AnchorRowID != b.AnchorRowID || a.HiddenCount != b.HiddenCount {
+		return false
+	}
+	if a.Summary == nil || b.Summary == nil {
+		return a.Summary == b.Summary
+	}
+	return a.Summary.Duration == b.Summary.Duration
+}
+
+func workRunGroupEqual(a, b *WorkRunGroup) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.RunKey == b.RunKey &&
+		a.TurnID == b.TurnID &&
+		a.AnchorRowID == b.AnchorRowID &&
+		slices.Equal(a.Rows, b.Rows) &&
+		slices.Equal(a.Blocks, b.Blocks)
+}
+
+func toolSegmentEqual(a, b *ToolSegment) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.RunKey == b.RunKey &&
+		a.Summary == b.Summary &&
+		a.Grouped == b.Grouped &&
+		slices.Equal(a.Blocks, b.Blocks)
+}
+
+func toolBlockPtrEqual(a, b *ToolBlock) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
 }

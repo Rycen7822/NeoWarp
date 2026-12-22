@@ -1571,7 +1571,7 @@ func TestLiveReasoningBlockAutoScrollsAndRespectsUserScroll(t *testing.T) {
 
 	tt := ui.NewTester(func() {
 		ChatView(ChatViewProps{Tokens: testChatTokens(), State: state})
-	}, 760, 560)
+	}, 760, 760)
 	defer tt.Close()
 	tt.Frame()
 
@@ -1622,6 +1622,138 @@ func TestLiveReasoningBlockAutoScrollsAndRespectsUserScroll(t *testing.T) {
 	tt.Frame()
 	if math.Abs(float64(blkEnt.scroll.Y()-blkEnt.scroll.MaxY())) > 2 {
 		t.Fatalf("auto-scroll did not resume after returning to bottom: Y=%v MaxY=%v", blkEnt.scroll.Y(), blkEnt.scroll.MaxY())
+	}
+	assertReactiveClean(t, tt)
+}
+
+func TestExpandedWorkRunAndLiveToolDoNotCollapseOrFlickerDuringStreaming(t *testing.T) {
+	state := NewSessionState("s-workrun-stable", "WorkRun Stability")
+	state.Busy.Set(true)
+
+	for i := 0; i < 4; i++ {
+		id := fmt.Sprintf("m-pad-%d", i)
+		pad := NewMessageRow(id, fmt.Sprintf("t-pad-%d", i), RoleAssistant, strings.Repeat("Padding line.\n", 4), false)
+		pad.Done.Set(true)
+		state.AppendRow(pad)
+	}
+
+	rReason := NewMessageRow("r-reason", "t-prev", RoleReasoning, "Inspecting git refs before fetching tag.", false)
+	rReason.Done.Set(true)
+	rReason.DurationMs = 6000
+	state.AppendRow(rReason)
+
+	rCmd := NewMessageRow("r-cmd", "t-prev", RoleTool, "", false)
+	rCmd.Done.Set(true)
+	rCmd.Tools.Set([]ToolBlock{{
+		ID:      "tb-done-1",
+		Kind:    "tool",
+		Name:    "bash",
+		Summary: "Fetch v1.11.0 tag",
+		Command: "git fetch origin tag v1.11.0",
+		Output:  "From github.com/example/pi\n * [new tag] v1.11.0",
+		Status:  ToolStatusDone,
+	}})
+	state.AppendRow(rCmd)
+
+	rLive := NewMessageRow("r-live", "t-live", RoleTool, "", true)
+	rLive.Tools.Set([]ToolBlock{{
+		ID:      "tb-live-1",
+		Kind:    "tool",
+		Name:    "bash",
+		Summary: "Inspect history truncation",
+		Command: "git log --oneline -5",
+		Output:  "step 0\n",
+		Status:  ToolStatusRunning,
+	}})
+	state.AppendRow(rLive)
+
+	tt := ui.NewTester(func() {
+		ChatView(ChatViewProps{Tokens: testChatTokens(), State: state})
+	}, 760, 760)
+	defer tt.Close()
+	tt.Frame()
+	tt.Advance(250 * time.Millisecond)
+	tt.Frame()
+
+	if err := tt.Click("Work run 1 thought · Ran 1 command"); err != nil {
+		t.Fatalf("click cross-row WorkRun trigger: %v", err)
+	}
+	tt.Advance(300 * time.Millisecond)
+	tt.Frame()
+
+	workRect, ok := tt.Find("Message r-reason")
+	if !ok {
+		t.Fatal("expected expanded WorkRun anchor row")
+	}
+	workRunH := workRect.H
+	if workRunH < 50 {
+		t.Fatalf("expected expanded WorkRun row height >= 50px, got %v", workRunH)
+	}
+
+	state.ScrollToEnd()
+	tt.Frame()
+	if err := tt.Click("Running Inspect history truncation"); err != nil {
+		t.Fatalf("click live running tool trigger: %v", err)
+	}
+	tt.Advance(300 * time.Millisecond)
+	tt.Frame()
+
+	liveRect, ok := tt.Find("Message r-live")
+	if !ok {
+		t.Fatal("expected expanded live tool row")
+	}
+	liveRowH := liveRect.H
+	if liveRowH < 60 {
+		t.Fatalf("expected expanded live tool row height >= 60px, got %v", liveRowH)
+	}
+
+	var outBuf strings.Builder
+	outBuf.WriteString("step 0\n")
+	for step := 1; step <= 10; step++ {
+		fmt.Fprintf(&outBuf, "step %d streaming output chunk\n", step)
+		rLive.Tools.Set([]ToolBlock{{
+			ID:      "tb-live-1",
+			Kind:    "tool",
+			Name:    "bash",
+			Summary: "Inspect history truncation",
+			Command: "git log --oneline -5",
+			Output:  outBuf.String(),
+			Status:  ToolStatusRunning,
+		}})
+		tt.Advance(20 * time.Millisecond)
+		tt.Frame()
+
+		curWork, ok := tt.Find("Message r-reason")
+		if !ok || curWork.H < workRunH-1 {
+			t.Fatalf("step %d: expanded WorkRun collapsed/flickered during streaming (ok=%v H=%v, want >= %v)", step, ok, curWork.H, workRunH-1)
+		}
+		curLive, ok := tt.Find("Message r-live")
+		if !ok || curLive.H < liveRowH-1 {
+			t.Fatalf("step %d: expanded live tool drawer collapsed/flickered during streaming (ok=%v H=%v, want >= %v)", step, ok, curLive.H, liveRowH-1)
+		}
+	}
+
+	rJoined := NewMessageRow("r-cmd-2", "t-prev", RoleTool, "", false)
+	rJoined.Done.Set(true)
+	rJoined.Tools.Set([]ToolBlock{{
+		ID:      "tb-done-2",
+		Kind:    "tool",
+		Name:    "bash",
+		Summary: "Verify shallow history",
+		Command: "git rev-list --count HEAD",
+		Output:  "1\n",
+		Status:  ToolStatusDone,
+	}})
+	rows := append([]*MessageRow(nil), state.Rows.Peek()...)
+	rows = append(rows[:len(rows)-1], rJoined, rows[len(rows)-1])
+	state.Rows.Set(rows)
+	for frame := 0; frame < 5; frame++ {
+		tt.Advance(20 * time.Millisecond)
+		tt.Frame()
+		curWork, ok := tt.Find("Message r-reason")
+		if !ok || curWork.H < workRunH-1 {
+			t.Fatalf("frame %d after 3rd member joined WorkRun: panel collapsed/flickered (ok=%v H=%v, want >= %v)", frame, ok, curWork.H, workRunH-1)
+		}
 	}
 	assertReactiveClean(t, tt)
 }

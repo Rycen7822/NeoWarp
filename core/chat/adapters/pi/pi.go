@@ -647,15 +647,20 @@ func (s *Session) handleRawLine(line []byte) bool {
 	case "message_update":
 		s.emitTurnStartedOnce()
 		if head.AssistantMessageEvent != nil && head.AssistantMessageEvent.Delta != "" {
-			kind := adapters.EventTextDelta
-			if strings.Contains(head.AssistantMessageEvent.Type, "thinking") {
-				kind = adapters.EventThinkingDelta
+			switch head.AssistantMessageEvent.Type {
+			case "text_delta":
+				s.cfg.OnEvent(adapters.SessionEvent{
+					Kind:      adapters.EventTextDelta,
+					SessionID: s.SessionID(),
+					Delta:     head.AssistantMessageEvent.Delta,
+				})
+			case "thinking_delta":
+				s.cfg.OnEvent(adapters.SessionEvent{
+					Kind:      adapters.EventThinkingDelta,
+					SessionID: s.SessionID(),
+					Delta:     head.AssistantMessageEvent.Delta,
+				})
 			}
-			s.cfg.OnEvent(adapters.SessionEvent{
-				Kind:      kind,
-				SessionID: s.SessionID(),
-				Delta:     head.AssistantMessageEvent.Delta,
-			})
 		}
 	case "message_end":
 		var msg struct {

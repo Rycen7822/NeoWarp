@@ -5,6 +5,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -671,39 +672,41 @@ func renderAssistantMessageRow(
 	)
 	root.OnHover(func(in bool) { hovered.Set(in) })
 	root.Children(func() {
-		ui.Dynamic(func() {
+		turnFoldMemo := ui.NewMemoFunc(func() *TurnFoldInfo {
 			if foldInfo == nil {
-				return
+				return nil
 			}
-			res := foldInfo.Get()
-			info, ok := res.AnchorsByRow[row.ID]
+			info, ok := foldInfo.Get().AnchorsByRow[row.ID]
 			if !ok {
+				return nil
+			}
+			return &info
+		}, turnFoldInfoEqual)
+		ui.Dynamic(func() {
+			info := turnFoldMemo.Get()
+			if info == nil {
 				return
 			}
 			ct := resolveChatTokens(t, state.FontScale.Get())
-			renderTurnFoldDisclosure(ct, state, info)
+			renderTurnFoldDisclosure(ct, state, *info)
 		})
 
-		isWorkRunAnchor := ui.NewMemo(func() bool {
+		workRunMemo := ui.NewMemoFunc(func() *WorkRunGroup {
 			if foldInfo == nil {
-				return false
+				return nil
 			}
-			_, ok := foldInfo.Get().WorkRuns.RunsByAnchor[row.ID]
-			return ok
+			run, ok := foldInfo.Get().WorkRuns.RunsByAnchor[row.ID]
+			if !ok {
+				return nil
+			}
+			return &run
+		}, workRunGroupEqual)
+		isWorkRunAnchor := ui.NewMemo(func() bool {
+			return workRunMemo.Get() != nil
 		})
 
 		ui.Show(isWorkRunAnchor, func() {
-			ui.Dynamic(func() {
-				if foldInfo == nil {
-					return
-				}
-				run, ok := foldInfo.Get().WorkRuns.RunsByAnchor[row.ID]
-				if !ok {
-					return
-				}
-				ct := resolveChatTokens(t, state.FontScale.Get())
-				renderCrossRowWorkRun(t, ct, state, actions, run)
-			})
+			renderCrossRowWorkRun(t, state, actions, row.ID, workRunMemo)
 		}, func() {
 			if state != nil && state.Find != nil {
 				ui.WatchFunc(func() FindResult {
@@ -739,36 +742,34 @@ func renderAssistantMessageRow(
 					keys[i] = seg.RunKey
 				}
 				return keys
-			}, func(a, b []string) bool {
-				if len(a) != len(b) {
-					return false
-				}
-				for i := range a {
-					if a[i] != b[i] {
-						return false
-					}
-				}
-				return true
-			})
+			}, slices.Equal)
 			ui.For(segKeys, func(k string) string { return k }, func(segKey string) {
-				ui.Dynamic(func() {
+				segData := ui.NewMemoFunc(func() *ToolSegment {
 					segs := segMemo.Get()
-					var found *ToolSegment
 					for i := range segs {
 						if segs[i].RunKey == segKey {
-							found = &segs[i]
-							break
+							seg := segs[i]
+							return &seg
 						}
 					}
-					if found == nil {
-						return
-					}
-					ct := resolveChatTokens(t, state.FontScale.Get())
-					if found.Grouped {
-						renderGroupedToolRun(t, ct, state, actions, row, *found)
-					} else if len(found.Blocks) > 0 {
-						renderToolBlock(t, ct, state, actions, row, found.Blocks[0])
-					}
+					return nil
+				}, toolSegmentEqual)
+				isGrouped := ui.NewMemo(func() bool {
+					seg := segData.Get()
+					return seg != nil && seg.Grouped
+				})
+				ui.Show(isGrouped, func() {
+					renderGroupedToolRun(t, state, actions, row, segKey, segData)
+				}, func() {
+					soloBlk := ui.NewMemoFunc(func() *ToolBlock {
+						seg := segData.Get()
+						if seg == nil || len(seg.Blocks) == 0 {
+							return nil
+						}
+						blk := seg.Blocks[0]
+						return &blk
+					}, toolBlockPtrEqual)
+					renderReactiveToolBlock(t, state, actions, row, soloBlk)
 				})
 			})
 
@@ -1255,55 +1256,72 @@ func renderTurnFoldDisclosure(ct chatTokens, state *SessionState, info TurnFoldI
 
 func renderCrossRowWorkRun(
 	t kit.Tokens,
-	ct chatTokens,
 	state *SessionState,
 	actions ChatActions,
-	run WorkRunGroup,
+	anchorRowID string,
+	runMemo *ui.Memo[*WorkRunGroup],
 ) {
-	failed, interrupted, live, primaryIcon := toolRunStats(run.Blocks)
-	open := syncedSetOpenSignal(state.ExpandedToolRuns, run.RunKey)
-	summary := localizedSummarizeToolRun(t, run.Blocks)
-	enSummary := SummarizeToolRun(run.Blocks)
-	stepTip := t.Plural(len(run.Blocks), i18n.KeyChatStepCountSingular, i18n.KeyChatStepCountPlural)
+	runKey := "workrun:" + anchorRowID
+	open := syncedSetOpenSignal(state.ExpandedToolRuns, runKey)
+	baseCT := resolveChatTokens(t, state.FontScale.Peek())
 
 	co := ui.CollapsibleBase(open)
-	co.Trigger.Label("Work run " + enSummary).Tooltip(stepTip).Style(
-		quietDisclosureTriggerAttrs(ct)...,
+	co.Trigger.Label(func() string {
+		if r := runMemo.Get(); r != nil {
+			return "Work run " + SummarizeToolRun(r.Blocks)
+		}
+		return "Work run"
+	}).Tooltip(func() string {
+		if r := runMemo.Get(); r != nil {
+			return t.Plural(len(r.Blocks), i18n.KeyChatStepCountSingular, i18n.KeyChatStepCountPlural)
+		}
+		return ""
+	}).Style(
+		quietDisclosureTriggerAttrs(baseCT)...,
 	).OnClick(func() {
 		state.HoldPlace()
 		next := !open.Peek()
 		open.Set(next)
-		state.ExpandedToolRuns.Set(run.RunKey, next)
+		state.ExpandedToolRuns.Set(runKey, next)
 	}).Children(func() {
-		ui.Box().Style(s.NoShrink(true)).Children(func() {
-			icons.Render(primaryIcon, 14)
-		})
-		ui.Text(summary).Style(ct.sansStyle(ct.BodySize, s.Regular), s.SingleLine(true))
-		if failed > 0 {
-			ui.Box().Style(
-				s.Radius(ChatRadiusXS),
-				s.Background(ct.ErrorTint),
-				s.Padding(1, 6),
-				s.NoShrink(true),
-			).Children(func() {
-				ui.Text(t.Tf(i18n.KeyChatDFailed, failed)).Style(
-					ct.tabularSansStyle(ct.CaptionSize, s.Medium),
-					s.TextColor(ct.ErrorInk),
+		ui.Dynamic(func() {
+			r := runMemo.Get()
+			if r == nil {
+				return
+			}
+			ct := resolveChatTokens(t, state.FontScale.Get())
+			failed, interrupted, live, primaryIcon := toolRunStats(r.Blocks)
+			summary := localizedSummarizeToolRun(t, r.Blocks)
+			ui.Box().Style(s.NoShrink(true)).Children(func() {
+				icons.Render(primaryIcon, 14)
+			})
+			ui.Text(summary).Style(ct.sansStyle(ct.BodySize, s.Regular), s.SingleLine(true))
+			if failed > 0 {
+				ui.Box().Style(
+					s.Radius(ChatRadiusXS),
+					s.Background(ct.ErrorTint),
+					s.Padding(1, 6),
+					s.NoShrink(true),
+				).Children(func() {
+					ui.Text(t.Tf(i18n.KeyChatDFailed, failed)).Style(
+						ct.tabularSansStyle(ct.CaptionSize, s.Medium),
+						s.TextColor(ct.ErrorInk),
+						s.NoWrap(true),
+					)
+				})
+			} else if interrupted > 0 {
+				ui.Text(t.Tf(i18n.KeyChatDInterrupted, interrupted)).Style(
+					ct.tabularSansStyle(ct.CaptionSize, s.Regular),
+					s.TextColor(ct.WarnInk),
 					s.NoWrap(true),
 				)
-			})
-		} else if interrupted > 0 {
-			ui.Text(t.Tf(i18n.KeyChatDInterrupted, interrupted)).Style(
-				ct.tabularSansStyle(ct.CaptionSize, s.Regular),
-				s.TextColor(ct.WarnInk),
-				s.NoWrap(true),
-			)
-		} else if !live {
-			ui.Box().Style(s.TextColor(ct.HintInk), s.NoShrink(true)).Children(func() {
-				icons.Render(icons.Check, 12)
-			})
-		}
-		renderRotatingChevron(open, ct.HintInk)
+			} else if !live {
+				ui.Box().Style(s.TextColor(ct.HintInk), s.NoShrink(true)).Children(func() {
+					icons.Render(icons.Check, 12)
+				})
+			}
+		})
+		renderRotatingChevron(open, baseCT.HintInk)
 	})
 	co.Panel(func(panel ui.Element) {
 		panel.Style(
@@ -1314,83 +1332,143 @@ func renderCrossRowWorkRun(
 		ui.Column().Style(
 			s.Width(s.Fill),
 			s.Padding(2, 0, 2, 13),
-			s.BorderWidth(0, 0, 0, ct.BorderWidth),
-			s.BorderColor(ct.HairlineSubtle),
+			s.BorderWidth(0, 0, 0, baseCT.BorderWidth),
+			s.BorderColor(baseCT.HairlineSubtle),
 			s.Gap(4),
 		).Children(func() {
-			for _, member := range run.Rows {
+			memberRows := ui.NewMemoFunc(func() []*MessageRow {
+				if r := runMemo.Get(); r != nil {
+					return r.Rows
+				}
+				return nil
+			}, slices.Equal)
+			ui.For(memberRows, func(m *MessageRow) string {
+				if m == nil {
+					return ""
+				}
+				return m.ID
+			}, func(member *MessageRow) {
 				if member == nil {
-					continue
+					return
 				}
 				if member.Role == RoleReasoning {
 					renderStreamingReasoningRow(t, state, actions, member)
-					continue
+					return
 				}
-				tools := member.Tools.Get()
-				if len(tools) > 0 {
-					for _, blk := range tools {
-						renderToolBlock(t, ct, state, actions, member, blk)
-					}
-					continue
+				renderMemberToolBlocks(t, state, actions, member)
+			})
+		})
+	})
+}
+
+func renderMemberToolBlocks(
+	t kit.Tokens,
+	state *SessionState,
+	actions ChatActions,
+	member *MessageRow,
+) {
+	blkIDs := ui.NewMemoFunc(func() []string {
+		tools := member.Tools.Get()
+		if len(tools) > 0 {
+			ids := make([]string, len(tools))
+			for i, blk := range tools {
+				ids[i] = blk.ID
+			}
+			return ids
+		}
+		if strings.TrimSpace(member.Text.Get()) != "" {
+			return []string{member.ID + "-tool"}
+		}
+		return nil
+	}, slices.Equal)
+	ui.For(blkIDs, func(id string) string { return id }, func(blkID string) {
+		blkMemo := ui.NewMemoFunc(func() *ToolBlock {
+			tools := member.Tools.Get()
+			for i := range tools {
+				if tools[i].ID == blkID {
+					b := tools[i]
+					return &b
 				}
+			}
+			if len(tools) == 0 && blkID == member.ID+"-tool" {
 				if txt := strings.TrimSpace(member.Text.Get()); txt != "" {
-					renderToolBlock(t, ct, state, actions, member, ToolBlock{
-						ID:      member.ID + "-tool",
+					b := ToolBlock{
+						ID:      blkID,
 						Kind:    "tool",
 						Name:    "tool",
 						Summary: txt,
 						Status:  ToolStatusDone,
-					})
+					}
+					return &b
 				}
 			}
-		})
+			return nil
+		}, toolBlockPtrEqual)
+		renderReactiveToolBlock(t, state, actions, member, blkMemo)
 	})
 }
 
 func renderGroupedToolRun(
 	t kit.Tokens,
-	ct chatTokens,
 	state *SessionState,
 	actions ChatActions,
 	row *MessageRow,
-	seg ToolSegment,
+	runKey string,
+	segMemo *ui.Memo[*ToolSegment],
 ) {
-	failed, interrupted, live, primaryIcon := toolRunStats(seg.Blocks)
-	open := syncedSetOpenSignal(state.ExpandedToolRuns, seg.RunKey)
-	summary := localizedSummarizeToolRun(t, seg.Blocks)
-	stepTip := t.Plural(len(seg.Blocks), i18n.KeyChatStepCountSingular, i18n.KeyChatStepCountPlural)
+	open := syncedSetOpenSignal(state.ExpandedToolRuns, runKey)
+	baseCT := resolveChatTokens(t, state.FontScale.Peek())
 
 	co := ui.CollapsibleBase(open)
-	co.Trigger.Label("Tool run " + seg.Summary).Tooltip(stepTip).Style(
-		quietDisclosureTriggerAttrs(ct)...,
+	co.Trigger.Label(func() string {
+		if seg := segMemo.Get(); seg != nil {
+			return "Tool run " + seg.Summary
+		}
+		return "Tool run"
+	}).Tooltip(func() string {
+		if seg := segMemo.Get(); seg != nil {
+			return t.Plural(len(seg.Blocks), i18n.KeyChatStepCountSingular, i18n.KeyChatStepCountPlural)
+		}
+		return ""
+	}).Style(
+		quietDisclosureTriggerAttrs(baseCT)...,
 	).OnClick(func() {
 		state.HoldPlace()
 		next := !open.Peek()
 		open.Set(next)
-		state.ExpandedToolRuns.Set(seg.RunKey, next)
+		state.ExpandedToolRuns.Set(runKey, next)
 	}).Children(func() {
-		ui.Box().Style(s.NoShrink(true)).Children(func() {
-			icons.Render(primaryIcon, 14)
-		})
-		ui.Text(summary).Style(ct.sansStyle(ct.BodySize, s.Regular), s.SingleLine(true))
-		if failed > 0 {
-			ui.Text(t.Tf(i18n.KeyChatDFailed, failed)).Style(
-				ct.tabularSansStyle(ct.CaptionSize, s.Regular),
-				s.TextColor(ct.ErrorInk),
-				s.NoWrap(true),
-			)
-		} else if interrupted > 0 {
-			ui.Text(t.Tf(i18n.KeyChatDInterrupted, interrupted)).Style(
-				ct.tabularSansStyle(ct.CaptionSize, s.Regular),
-				s.TextColor(ct.WarnInk),
-				s.NoWrap(true),
-			)
-		} else if !live {
-			ui.Box().Style(s.TextColor(ct.HintInk), s.NoShrink(true)).Children(func() {
-				icons.Render(icons.Check, 12)
+		ui.Dynamic(func() {
+			seg := segMemo.Get()
+			if seg == nil {
+				return
+			}
+			ct := resolveChatTokens(t, state.FontScale.Get())
+			failed, interrupted, live, primaryIcon := toolRunStats(seg.Blocks)
+			summary := localizedSummarizeToolRun(t, seg.Blocks)
+			ui.Box().Style(s.NoShrink(true)).Children(func() {
+				icons.Render(primaryIcon, 14)
 			})
-		}
-		renderRotatingChevron(open, ct.HintInk)
+			ui.Text(summary).Style(ct.sansStyle(ct.BodySize, s.Regular), s.SingleLine(true))
+			if failed > 0 {
+				ui.Text(t.Tf(i18n.KeyChatDFailed, failed)).Style(
+					ct.tabularSansStyle(ct.CaptionSize, s.Regular),
+					s.TextColor(ct.ErrorInk),
+					s.NoWrap(true),
+				)
+			} else if interrupted > 0 {
+				ui.Text(t.Tf(i18n.KeyChatDInterrupted, interrupted)).Style(
+					ct.tabularSansStyle(ct.CaptionSize, s.Regular),
+					s.TextColor(ct.WarnInk),
+					s.NoWrap(true),
+				)
+			} else if !live {
+				ui.Box().Style(s.TextColor(ct.HintInk), s.NoShrink(true)).Children(func() {
+					icons.Render(icons.Check, 12)
+				})
+			}
+		})
+		renderRotatingChevron(open, baseCT.HintInk)
 	})
 	co.Panel(func(panel ui.Element) {
 		panel.Style(
@@ -1401,34 +1479,78 @@ func renderGroupedToolRun(
 		ui.Column().Style(
 			s.Width(s.Fill),
 			s.Padding(2, 0, 2, 13),
-			s.BorderWidth(0, 0, 0, ct.BorderWidth),
-			s.BorderColor(ct.HairlineSubtle),
+			s.BorderWidth(0, 0, 0, baseCT.BorderWidth),
+			s.BorderColor(baseCT.HairlineSubtle),
 			s.Gap(4),
 		).Children(func() {
-			for _, blk := range seg.Blocks {
-				renderToolBlock(t, ct, state, actions, row, blk)
-			}
+			blkIDs := ui.NewMemoFunc(func() []string {
+				seg := segMemo.Get()
+				if seg == nil {
+					return nil
+				}
+				ids := make([]string, len(seg.Blocks))
+				for i, blk := range seg.Blocks {
+					ids[i] = blk.ID
+				}
+				return ids
+			}, slices.Equal)
+			ui.For(blkIDs, func(id string) string { return id }, func(blkID string) {
+				blkMemo := ui.NewMemoFunc(func() *ToolBlock {
+					seg := segMemo.Get()
+					if seg == nil {
+						return nil
+					}
+					for i := range seg.Blocks {
+						if seg.Blocks[i].ID == blkID {
+							b := seg.Blocks[i]
+							return &b
+						}
+					}
+					return nil
+				}, toolBlockPtrEqual)
+				renderReactiveToolBlock(t, state, actions, row, blkMemo)
+			})
 		})
 	})
 }
 
-func renderToolBlock(
+func renderReactiveToolBlock(
 	t kit.Tokens,
-	ct chatTokens,
 	state *SessionState,
 	actions ChatActions,
 	row *MessageRow,
-	blk ToolBlock,
+	blkMemo *ui.Memo[*ToolBlock],
 ) {
-	if isSubagentBlock(blk) {
-		renderSubagentRunRow(ct, state, blk)
-		return
-	}
-	if isReasoningBlock(blk) {
-		renderReasoningBlock(t, ct, state, actions, row, blk)
-		return
-	}
-	renderSingleToolBlock(t, ct, state, actions, row, blk)
+	kindMemo := ui.NewMemo(func() string {
+		blk := blkMemo.Get()
+		if blk == nil {
+			return ""
+		}
+		if isSubagentBlock(*blk) {
+			return "subagent"
+		}
+		if isReasoningBlock(*blk) {
+			return "reasoning"
+		}
+		return "tool"
+	})
+	ui.Dynamic(func() {
+		switch kindMemo.Get() {
+		case "subagent":
+			ui.Dynamic(func() {
+				blk := blkMemo.Get()
+				if blk == nil {
+					return
+				}
+				ct := resolveChatTokens(t, state.FontScale.Get())
+				renderSubagentRunRow(ct, state, *blk)
+			})
+		case "reasoning":
+			renderReasoningBlock(t, state, actions, row, blkMemo)
+		case "tool":
+			renderSingleToolBlock(t, state, actions, row, blkMemo)
+		}
+	})
 }
 
 func toolBlockHasFindHit(state *SessionState, row *MessageRow, blk ToolBlock) bool {
@@ -1454,40 +1576,55 @@ func findResultMatchesBlock(res FindResult, rowID string, blk ToolBlock) bool {
 	return strings.Contains(hay, q)
 }
 
-func renderReasoningBlock(
-	t kit.Tokens,
-	ct chatTokens,
-	state *SessionState,
-	actions ChatActions,
-	row *MessageRow,
-	blk ToolBlock,
-) {
-	body := strings.TrimSpace(blk.Output)
+func reasoningBlockParts(blk *ToolBlock) (body, customLabel string) {
+	if blk == nil {
+		return "", ""
+	}
+	body = strings.TrimSpace(blk.Output)
 	sum := strings.TrimSpace(blk.Summary)
-	customLabel := ""
 	if strings.HasPrefix(strings.ToLower(sum), "thought") || strings.HasPrefix(strings.ToLower(sum), "thinking") {
 		customLabel = sum
 	} else if body == "" && sum != "" {
 		body = sum
 	}
+	return body, customLabel
+}
 
-	blkRunning := blk.Status == ToolStatusRunning || blk.ActiveThinking
-	canBeLive := blkRunning && state != nil
+func renderReasoningBlock(
+	t kit.Tokens,
+	state *SessionState,
+	actions ChatActions,
+	row *MessageRow,
+	blkMemo *ui.Memo[*ToolBlock],
+) {
+	initBlk := blkMemo.Peek()
+	if initBlk == nil {
+		return
+	}
+	blkID := initBlk.ID
+	baseCT := resolveChatTokens(t, state.FontScale.Peek())
 	isLive := func() bool {
-		if !blkRunning {
+		blk := blkMemo.Get()
+		if blk == nil {
 			return false
 		}
-		if state == nil {
-			return true
+		if blk.Status != ToolStatusRunning && !blk.ActiveThinking {
+			return false
 		}
-		return state.Busy.Get()
+		return state == nil || state.Busy.Get()
 	}
 	isLivePeek := func() bool {
-		return blkRunning && (state == nil || state.Busy.Peek())
+		blk := blkMemo.Peek()
+		if blk == nil {
+			return false
+		}
+		if blk.Status != ToolStatusRunning && !blk.ActiveThinking {
+			return false
+		}
+		return state == nil || state.Busy.Peek()
 	}
 	liveNow := isLivePeek()
-
-	open, openKey := watchToolBlockOpen(state, row, blk, liveNow)
+	open, openKey := watchToolBlockOpen(state, row, *initBlk, liveNow)
 	wasLive := state.markReasoningLive(openKey, liveNow)
 	c := ui.Current()
 	var createdAt time.Time
@@ -1503,10 +1640,10 @@ func renderReasoningBlock(
 		if ms := now.Sub(start).Milliseconds(); ms > 0 {
 			state.recordReasoningDurationMs(openKey, ms)
 		}
-		if !toolBlockHasFindHit(state, row, blk) {
+		if !toolBlockHasFindHit(state, row, *initBlk) {
 			if c != nil {
 				c.Post(func() {
-					if !toolBlockHasFindHit(state, row, blk) {
+					if cur := blkMemo.Peek(); cur != nil && !toolBlockHasFindHit(state, row, *cur) {
 						state.SyncDisclosureAuto(openKey, false)
 					}
 				})
@@ -1516,31 +1653,35 @@ func renderReasoningBlock(
 		}
 	}
 
-	if canBeLive {
-		ui.Watch(isLive, func(live, prev bool) {
-			prevLive := state.markReasoningLive(openKey, live)
-			if live {
-				if !prev {
-					state.SyncDisclosureAuto(openKey, true)
-				}
-				return
+	ui.Watch(isLive, func(live, prev bool) {
+		prevLive := state.markReasoningLive(openKey, live)
+		if live {
+			if !prev {
+				state.SyncDisclosureAuto(openKey, true)
 			}
-			if (prev || prevLive) && !toolBlockHasFindHit(state, row, blk) {
-				state.SyncDisclosureAuto(openKey, false)
-			}
-		})
-	}
+			return
+		}
+		cur := blkMemo.Peek()
+		hasHit := cur != nil && toolBlockHasFindHit(state, row, *cur)
+		if (prev || prevLive) && !hasHit {
+			state.SyncDisclosureAuto(openKey, false)
+		}
+	})
 
 	heading := func() string {
-		if customLabel != "" {
+		if _, customLabel := reasoningBlockParts(blkMemo.Get()); customLabel != "" {
 			return customLabel
 		}
 		return reasoningHeading(t, isLive())
 	}
 	timerText := bindReasoningLiveTimer(
-		c, state, openKey, createdAt, canBeLive, isLive, isLivePeek,
+		c, state, openKey, createdAt, true, isLive, isLivePeek,
 		func() int64 {
-			if customLabel != "" {
+			blk := blkMemo.Get()
+			if blk == nil {
+				return 0
+			}
+			if _, customLabel := reasoningBlockParts(blk); customLabel != "" {
 				return 0
 			}
 			if blk.DurationMs > 0 {
@@ -1554,59 +1695,81 @@ func renderReasoningBlock(
 		nil,
 	)
 	showTimer := func() string {
-		if customLabel != "" && !isLive() {
+		if _, customLabel := reasoningBlockParts(blkMemo.Get()); customLabel != "" && !isLive() {
 			return ""
 		}
 		return timerText()
 	}
+	bodySig := ui.NewMemo(func() string {
+		body, _ := reasoningBlockParts(blkMemo.Get())
+		return body
+	})
+	hasBody := ui.NewMemo(func() bool {
+		return bodySig.Get() != ""
+	})
 
-	ui.Column().Role(ui.RoleGroup).Label("Reasoning " + blk.ID).Style(s.Width(s.Fill)).Children(func() {
-		if body == "" {
+	ui.Column().Role(ui.RoleGroup).Label("Reasoning " + blkID).Style(s.Width(s.Fill)).Children(func() {
+		ui.Show(hasBody, func() {
+			co := ui.CollapsibleBase(open)
+			co.Trigger.Label(heading).Style(quietDisclosureTriggerAttrs(baseCT)...).OnClick(func() {
+				state.HoldPlace()
+				state.SetDisclosureOpenManual(openKey, !open.Peek())
+			}).Children(func() {
+				ui.Box().Style(s.NoShrink(true)).Children(func() {
+					icons.Render(icons.Brain, 14)
+				})
+				ui.Text(heading).Style(
+					s.Dynamic(func() s.Attr {
+						ct := resolveChatTokens(t, state.FontScale.Get())
+						return ct.sansStyle(ct.BodySize, s.Regular)
+					}),
+					s.NoWrap(true),
+				)
+				renderReasoningTimerBadge(t, state, showTimer)
+				renderRotatingChevron(open, baseCT.HintInk)
+			})
+			co.Panel(func(panel ui.Element) {
+				panel.Style(
+					s.Width(s.Fill),
+					s.Overflow(s.Clip),
+					kit.CollapseMotion(),
+				)
+				previewScroll := bindReasoningAutoScroll(state, openKey, open, isLive, isLivePeek, bodySig.Get)
+				ui.Box().TrackScroll(previewScroll).Style(
+					s.Width(s.Fill),
+					s.Padding(4, 0, 0, 22),
+					s.Dynamic(func() s.Attr {
+						if isLive() {
+							return s.MaxHeight(ReasoningLiveMaxHeightPX)
+						}
+						return s.MaxHeight(ReasoningMaxHeightPX)
+					}),
+					s.Overflow(s.Scroll),
+				).Children(func() {
+					ui.Dynamic(func() {
+						ct := resolveChatTokens(t, state.FontScale.Get())
+						mdOpts := buildReasoningMarkdownOptions(t, ct, actions)
+						markdown.View(bodySig.Get(), mdOpts).Style(s.Width(s.Fill))
+					})
+				})
+			})
+		}, func() {
 			ui.Row().Style(
 				s.MinHeight(24),
 				s.Align(s.Center),
 				s.Gap(6),
 				s.Padding(2, 0),
-				s.TextColor(ct.MutedInk),
+				s.TextColor(baseCT.MutedInk),
 			).Children(func() {
 				icons.Render(icons.Brain, 14)
-				ui.Text(heading).Style(ct.sansStyle(ct.BodySize, s.Regular), s.NoWrap(true))
+				ui.Text(heading).Style(
+					s.Dynamic(func() s.Attr {
+						ct := resolveChatTokens(t, state.FontScale.Get())
+						return ct.sansStyle(ct.BodySize, s.Regular)
+					}),
+					s.NoWrap(true),
+				)
 				renderReasoningTimerBadge(t, state, showTimer)
-			})
-			return
-		}
-		co := ui.CollapsibleBase(open)
-		co.Trigger.Label(heading).Style(quietDisclosureTriggerAttrs(ct)...).OnClick(func() {
-			state.HoldPlace()
-			state.SetDisclosureOpenManual(openKey, !open.Peek())
-		}).Children(func() {
-			ui.Box().Style(s.NoShrink(true)).Children(func() {
-				icons.Render(icons.Brain, 14)
-			})
-			ui.Text(heading).Style(ct.sansStyle(ct.BodySize, s.Regular), s.NoWrap(true))
-			renderReasoningTimerBadge(t, state, showTimer)
-			renderRotatingChevron(open, ct.HintInk)
-		})
-		co.Panel(func(panel ui.Element) {
-			panel.Style(
-				s.Width(s.Fill),
-				s.Overflow(s.Clip),
-				kit.CollapseMotion(),
-			)
-			previewScroll := bindReasoningAutoScroll(state, openKey, open, isLive, isLivePeek, nil)
-			ui.Box().TrackScroll(previewScroll).Style(
-				s.Width(s.Fill),
-				s.Padding(4, 0, 0, 22),
-				s.Dynamic(func() s.Attr {
-					if isLive() {
-						return s.MaxHeight(ReasoningLiveMaxHeightPX)
-					}
-					return s.MaxHeight(ReasoningMaxHeightPX)
-				}),
-				s.Overflow(s.Scroll),
-			).Children(func() {
-				mdOpts := buildReasoningMarkdownOptions(t, ct, actions)
-				markdown.View(body, mdOpts).Style(s.Width(s.Fill))
 			})
 		})
 	})
@@ -1860,14 +2023,17 @@ func truncateRunes(text string, maxRunes int) (string, bool) {
 	return text, false
 }
 
-func renderSingleToolBlock(
-	t kit.Tokens,
-	ct chatTokens,
-	state *SessionState,
-	actions ChatActions,
-	row *MessageRow,
-	blk ToolBlock,
-) {
+type toolBlockPresentation struct {
+	verb        string
+	displayVerb string
+	target      string
+	useFileLink bool
+	linkPath    string
+	linkLine    int
+	iconName    string
+}
+
+func resolveToolBlockPresentation(t kit.Tokens, blk ToolBlock) toolBlockPresentation {
 	verb := ToolVerb(blk.Name, blk.Status)
 	displayVerb := localizedToolVerb(t, blk.Name, blk.Status)
 	target, useFileLink := formatToolTarget(verb, displayVerb, blk)
@@ -1883,22 +2049,47 @@ func renderSingleToolBlock(
 			linkPath = target
 		}
 	}
-	hasDrawer := blk.Output != "" || blk.DiffPatch != "" || blk.Command != ""
-	iconName := toolBlockIcon(blk)
-	iconColor := ct.MutedInk
-	if blk.Status == ToolStatusFailed {
-		iconColor = ct.ErrorInk
-	} else if blk.Status == ToolStatusInterrupted {
-		iconColor = ct.WarnIcon
+	return toolBlockPresentation{
+		verb:        verb,
+		displayVerb: displayVerb,
+		target:      target,
+		useFileLink: useFileLink,
+		linkPath:    linkPath,
+		linkLine:    linkLine,
+		iconName:    toolBlockIcon(blk),
 	}
+}
 
-	open, openKey := watchToolBlockOpen(state, row, blk, false)
+func toolBlockIconColor(ct chatTokens, status ToolStatus) s.Color {
+	if status == ToolStatusFailed {
+		return ct.ErrorInk
+	}
+	if status == ToolStatusInterrupted {
+		return ct.WarnIcon
+	}
+	return ct.MutedInk
+}
+
+func renderSingleToolBlock(
+	t kit.Tokens,
+	state *SessionState,
+	actions ChatActions,
+	row *MessageRow,
+	blkMemo *ui.Memo[*ToolBlock],
+) {
+	initBlk := blkMemo.Peek()
+	if initBlk == nil {
+		return
+	}
+	blkID := initBlk.ID
+	baseCT := resolveChatTokens(t, state.FontScale.Peek())
+	open, openKey := watchToolBlockOpen(state, row, *initBlk, false)
 	toggleOpen := func() {
 		state.HoldPlace()
 		state.SetDisclosureOpenManual(openKey, !open.Peek())
 	}
 
-	renderMetaAndChevron := func(withChevron bool) {
+	renderMeta := func(ct chatTokens, blk ToolBlock) {
 		if meta, isErr := toolMetaBadge(t, blk); meta != "" {
 			if isErr {
 				ui.Box().Style(
@@ -1921,12 +2112,9 @@ func renderSingleToolBlock(
 				)
 			}
 		}
-		if withChevron {
-			renderRotatingChevron(open, ct.HintInk)
-		}
 	}
 
-	renderFileButton := func() {
+	renderFileButton := func(ct chatTokens, linkPath string, linkLine int) {
 		displayPath := baseName(linkPath)
 		if linkLine > 0 {
 			displayPath = fmt.Sprintf("%s:%d", displayPath, linkLine)
@@ -1961,9 +2149,107 @@ func renderSingleToolBlock(
 		)
 	}
 
-	ui.Column().Role(ui.RoleGroup).Label("Tool block " + blk.ID).Style(s.Width(s.Fill)).Children(func() {
-		if hasDrawer {
-			if useFileLink && actions != nil && linkPath != "" {
+	triggerLabel := func() string {
+		blk := blkMemo.Get()
+		if blk == nil {
+			return ""
+		}
+		pres := resolveToolBlockPresentation(t, *blk)
+		return strings.TrimSpace(pres.verb + " " + pres.target)
+	}
+
+	renderDrawerBody := func() {
+		ui.Dynamic(func() {
+			blk := blkMemo.Get()
+			if blk == nil {
+				return
+			}
+			ct := resolveChatTokens(t, state.FontScale.Get())
+			pres := resolveToolBlockPresentation(t, *blk)
+			if blk.Command != "" || blk.Output != "" {
+				renderToolOutputDrawer(ct, state, openKey, blk.Command, blk.Output, blk.Status == ToolStatusFailed)
+			}
+			if blk.DiffPatch != "" {
+				renderInlineDiffCard(t, ct, pres.linkPath, blk.DiffPatch)
+			}
+		})
+	}
+
+	layoutMode := ui.NewMemo(func() int {
+		blk := blkMemo.Get()
+		if blk == nil {
+			return 0
+		}
+		hasDrawer := blk.Output != "" || blk.DiffPatch != "" || blk.Command != ""
+		if !hasDrawer {
+			return 1
+		}
+		pres := resolveToolBlockPresentation(t, *blk)
+		if pres.useFileLink && actions != nil && pres.linkPath != "" {
+			return 2
+		}
+		return 3
+	})
+
+	viewedImage := ui.NewMemo(func() string {
+		if blk := blkMemo.Get(); blk != nil {
+			return strings.TrimSpace(blk.ViewedImage)
+		}
+		return ""
+	})
+
+	renderIconAndVerb := func(ct chatTokens, blk ToolBlock, pres toolBlockPresentation) {
+		ui.Box().Style(s.TextColor(toolBlockIconColor(ct, blk.Status)), s.NoShrink(true)).Children(func() {
+			icons.Render(pres.iconName, 14)
+		})
+		ui.Text(pres.displayVerb).Style(
+			ct.sansStyle(ct.BodySize, s.Regular),
+			s.TextColor(ct.MutedInk),
+			s.NoWrap(true),
+		)
+	}
+
+	renderLeadWithTarget := func() {
+		ui.Dynamic(func() {
+			blk := blkMemo.Get()
+			if blk == nil {
+				return
+			}
+			ct := resolveChatTokens(t, state.FontScale.Get())
+			pres := resolveToolBlockPresentation(t, *blk)
+			renderIconAndVerb(ct, *blk, pres)
+			if pres.useFileLink {
+				renderFileButton(ct, pres.linkPath, pres.linkLine)
+			} else if pres.target != "" {
+				ui.Text(pres.target).Style(
+					ct.sansStyle(ct.BodySize, s.Regular),
+					s.TextColor(ct.BodyInk),
+					s.SingleLine(true),
+					s.MinWidth(0),
+					s.Shrink(1),
+				)
+			}
+			if blk.Additions > 0 || blk.Deletions > 0 {
+				renderChatDiffCounts(ct, blk.Additions, blk.Deletions)
+			}
+		})
+	}
+
+	renderMetaSlot := func() {
+		ui.Dynamic(func() {
+			blk := blkMemo.Get()
+			if blk == nil {
+				return
+			}
+			ct := resolveChatTokens(t, state.FontScale.Get())
+			renderMeta(ct, *blk)
+		})
+	}
+
+	ui.Column().Role(ui.RoleGroup).Label("Tool block " + blkID).Style(s.Width(s.Fill)).Children(func() {
+		ui.Dynamic(func() {
+			switch layoutMode.Get() {
+			case 2:
 				var co *ui.CollapsibleParts
 				ui.Row().Style(
 					s.Width(s.Fill),
@@ -1973,26 +2259,34 @@ func renderSingleToolBlock(
 					s.Padding(2, 0),
 				).Children(func() {
 					co = ui.CollapsibleBase(open)
-					co.Trigger.Label(strings.TrimSpace(verb+" "+target)).Style(
+					co.Trigger.Label(triggerLabel).Style(
 						s.MinHeight(24),
 						s.Align(s.Center),
 						s.Gap(6),
 						s.Radius(ChatRadiusSM),
 						s.Background(s.Transparent),
 						s.Cursor(s.CursorPointer),
-						s.Hover(s.TextColor(ct.StrongInk)),
-						ct.focusRingAttr(),
+						s.Hover(s.TextColor(baseCT.StrongInk)),
+						baseCT.focusRingAttr(),
 					).OnClick(toggleOpen).Children(func() {
-						ui.Box().Style(s.TextColor(iconColor), s.NoShrink(true)).Children(func() {
-							icons.Render(iconName, 14)
+						ui.Dynamic(func() {
+							blk := blkMemo.Get()
+							if blk == nil {
+								return
+							}
+							ct := resolveChatTokens(t, state.FontScale.Get())
+							renderIconAndVerb(ct, *blk, resolveToolBlockPresentation(t, *blk))
 						})
-						ui.Text(displayVerb).Style(
-							ct.sansStyle(ct.BodySize, s.Regular),
-							s.TextColor(ct.MutedInk),
-							s.NoWrap(true),
-						)
 					})
-					renderFileButton()
+					ui.Dynamic(func() {
+						blk := blkMemo.Get()
+						if blk == nil {
+							return
+						}
+						ct := resolveChatTokens(t, state.FontScale.Get())
+						pres := resolveToolBlockPresentation(t, *blk)
+						renderFileButton(ct, pres.linkPath, pres.linkLine)
+					})
 					tail := ui.Row().Style(
 						s.Grow(1),
 						s.MinWidth(0),
@@ -2003,25 +2297,28 @@ func renderSingleToolBlock(
 					)
 					tail.OnClick(toggleOpen)
 					tail.Children(func() {
-						if blk.Additions > 0 || blk.Deletions > 0 {
-							renderChatDiffCounts(ct, blk.Additions, blk.Deletions)
-						}
+						ui.Dynamic(func() {
+							blk := blkMemo.Get()
+							if blk == nil {
+								return
+							}
+							ct := resolveChatTokens(t, state.FontScale.Get())
+							if blk.Additions > 0 || blk.Deletions > 0 {
+								renderChatDiffCounts(ct, blk.Additions, blk.Deletions)
+							}
+						})
 						ui.Spacer()
-						renderMetaAndChevron(true)
+						renderMetaSlot()
+						renderRotatingChevron(open, baseCT.HintInk)
 					})
 				})
 				co.Panel(func(panel ui.Element) {
 					panel.Style(s.Width(s.Fill), s.Padding(4, 0, 4, 20), s.Gap(6), kit.CollapseMotion())
-					if blk.Command != "" || blk.Output != "" {
-						renderToolOutputDrawer(ct, state, openKey, blk.Command, blk.Output, blk.Status == ToolStatusFailed)
-					}
-					if blk.DiffPatch != "" {
-						renderInlineDiffCard(t, ct, linkPath, blk.DiffPatch)
-					}
+					renderDrawerBody()
 				})
-			} else {
+			case 3:
 				co := ui.CollapsibleBase(open)
-				co.Trigger.Label(strings.TrimSpace(verb+" "+target)).Style(
+				co.Trigger.Label(triggerLabel).Style(
 					s.Width(s.Fill),
 					s.MinHeight(26),
 					s.Align(s.Center),
@@ -2030,82 +2327,41 @@ func renderSingleToolBlock(
 					s.Radius(ChatRadiusSM),
 					s.Background(s.Transparent),
 					s.Cursor(s.CursorPointer),
-					s.Hover(s.TextColor(ct.StrongInk)),
-					ct.focusRingAttr(),
+					s.Hover(s.TextColor(baseCT.StrongInk)),
+					baseCT.focusRingAttr(),
 				).OnClick(toggleOpen).Children(func() {
-					ui.Box().Style(s.TextColor(iconColor), s.NoShrink(true)).Children(func() {
-						icons.Render(iconName, 14)
-					})
-					ui.Text(displayVerb).Style(
-						ct.sansStyle(ct.BodySize, s.Regular),
-						s.TextColor(ct.MutedInk),
-						s.NoWrap(true),
-					)
-					if useFileLink {
-						renderFileButton()
-					} else if target != "" {
-						ui.Text(target).Style(
-							ct.sansStyle(ct.BodySize, s.Regular),
-							s.TextColor(ct.BodyInk),
-							s.SingleLine(true),
-							s.MinWidth(0),
-							s.Shrink(1),
-						)
-					}
-					if blk.Additions > 0 || blk.Deletions > 0 {
-						renderChatDiffCounts(ct, blk.Additions, blk.Deletions)
-					}
+					renderLeadWithTarget()
 					ui.Spacer()
-					renderMetaAndChevron(true)
+					renderMetaSlot()
+					renderRotatingChevron(open, baseCT.HintInk)
 				})
 				co.Panel(func(panel ui.Element) {
 					panel.Style(s.Width(s.Fill), s.Padding(4, 0, 4, 20), s.Gap(6), kit.CollapseMotion())
-					if blk.Command != "" || blk.Output != "" {
-						renderToolOutputDrawer(ct, state, openKey, blk.Command, blk.Output, blk.Status == ToolStatusFailed)
-					}
-					if blk.DiffPatch != "" {
-						renderInlineDiffCard(t, ct, linkPath, blk.DiffPatch)
-					}
+					renderDrawerBody()
+				})
+			case 1:
+				ui.Row().Style(
+					s.Width(s.Fill),
+					s.MinHeight(26),
+					s.Align(s.Center),
+					s.Gap(6),
+					s.Padding(2, 0),
+				).Children(func() {
+					renderLeadWithTarget()
+					ui.Spacer()
+					renderMetaSlot()
 				})
 			}
-		} else {
-			ui.Row().Style(
-				s.Width(s.Fill),
-				s.MinHeight(26),
-				s.Align(s.Center),
-				s.Gap(6),
-				s.Padding(2, 0),
-			).Children(func() {
-				ui.Box().Style(s.TextColor(iconColor), s.NoShrink(true)).Children(func() {
-					icons.Render(iconName, 14)
-				})
-				ui.Text(displayVerb).Style(
-					ct.sansStyle(ct.BodySize, s.Regular),
-					s.TextColor(ct.MutedInk),
-					s.NoWrap(true),
-				)
-				if useFileLink {
-					renderFileButton()
-				} else if target != "" {
-					ui.Text(target).Style(
-						ct.sansStyle(ct.BodySize, s.Regular),
-						s.TextColor(ct.BodyInk),
-						s.SingleLine(true),
-						s.MinWidth(0),
-						s.Shrink(1),
-					)
-				}
-				if blk.Additions > 0 || blk.Deletions > 0 {
-					renderChatDiffCounts(ct, blk.Additions, blk.Deletions)
-				}
-				ui.Spacer()
-				renderMetaAndChevron(false)
-			})
-		}
+		})
 
-		if imgPath := strings.TrimSpace(blk.ViewedImage); imgPath != "" {
+		ui.Dynamic(func() {
+			imgPath := viewedImage.Get()
+			if imgPath == "" {
+				return
+			}
+			ct := resolveChatTokens(t, state.FontScale.Get())
 			renderViewedImageThumb(ct, state, imgPath)
-		}
+		})
 	})
 }
 

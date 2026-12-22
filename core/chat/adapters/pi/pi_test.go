@@ -473,6 +473,8 @@ func TestPiEmitsTurnStartedUsagePartialToolAndErrors(t *testing.T) {
 	lines := []string{
 		`{"type":"agent_start"}`,
 		`{"type":"turn_start"}`,
+		`{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","delta":"plan"}}`,
+		`{"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"{\"command\":\"git status\"}"}}`,
 		`{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"hello"}}`,
 		`{"type":"tool_execution_update","toolCallId":"tc-1","toolName":"bash","partialResult":{"content":[{"type":"text","text":"step 1"}]}}`,
 		`{"type":"message_end","message":{"role":"assistant","stopReason":"stop","usage":{"input":80,"output":20,"cacheRead":10,"contextWindow":200000}}}`,
@@ -484,6 +486,7 @@ func TestPiEmitsTurnStartedUsagePartialToolAndErrors(t *testing.T) {
 	}
 
 	var startCount int
+	var gotText, gotThinking string
 	var gotUsage *adapters.TokenUsage
 	var gotPartial string
 	var gotErr string
@@ -491,6 +494,10 @@ func TestPiEmitsTurnStartedUsagePartialToolAndErrors(t *testing.T) {
 		switch ev.Kind {
 		case adapters.EventTurnStarted:
 			startCount++
+		case adapters.EventTextDelta:
+			gotText += ev.Delta
+		case adapters.EventThinkingDelta:
+			gotThinking += ev.Delta
 		case adapters.EventUsage:
 			gotUsage = ev.Usage
 		case adapters.EventToolUpdate:
@@ -501,6 +508,12 @@ func TestPiEmitsTurnStartedUsagePartialToolAndErrors(t *testing.T) {
 	}
 	if startCount != 1 {
 		t.Fatalf("expected 1 EventTurnStarted for agent_start+turn_start, got %d", startCount)
+	}
+	if gotText != "hello" {
+		t.Fatalf("expected EventTextDelta 'hello' without toolcall_delta leakage, got %q", gotText)
+	}
+	if gotThinking != "plan" {
+		t.Fatalf("expected EventThinkingDelta 'plan', got %q", gotThinking)
 	}
 	if gotUsage == nil || gotUsage.InputTokens != 80 || gotUsage.OutputTokens != 20 ||
 		gotUsage.TotalTokens != 110 || gotUsage.ContextWindow != 200000 {

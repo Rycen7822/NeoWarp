@@ -2,6 +2,7 @@ package chat
 
 import (
 	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -68,7 +69,7 @@ func RenderTranscript(props TranscriptProps) ui.Element {
 			out = append(out, row)
 		}
 		return out
-	}, nil)
+	}, slices.Equal)
 
 	canLoadOlder := chatActionAvailable(props.Actions, func(cb *CallbackActions) bool {
 		return cb.OnLoadOlderHistory != nil
