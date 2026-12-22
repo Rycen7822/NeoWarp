@@ -39,6 +39,15 @@ const (
 	DefaultChatFontScale                   = 100
 	MinChatFontScale                       = 85
 	MaxChatFontScale                       = 130
+	DefaultLiveUIMinRefreshSec             = 1
+	MinLiveUIMinRefreshSec                 = 1
+	MaxLiveUIMinRefreshSec                 = 60
+	DefaultLiveUIMaxPoints                 = 240
+	MinLiveUIMaxPoints                     = 30
+	MaxLiveUIMaxPoints                     = 1000
+	DefaultLiveUIIdleSlowdownSec           = 30
+	MinLiveUIIdleSlowdownSec               = 0
+	MaxLiveUIIdleSlowdownSec               = 600
 )
 
 // InputMode selects between Warp's bottom prompt+editor dock and classic inline Shell (PS1).
@@ -241,15 +250,17 @@ type TabLayout struct {
 }
 
 type WindowLayout struct {
-	X            int         `json:"x,omitempty"`
-	Y            int         `json:"y,omitempty"`
-	Width        int         `json:"width"`
-	Height       int         `json:"height"`
-	Maximized    bool        `json:"maximized,omitempty"`
-	SidebarOpen  bool        `json:"sidebar_open,omitempty"`
-	SidebarWidth int         `json:"sidebar_width"`
-	ActiveTab    int         `json:"active_tab,omitempty"`
-	Tabs         []TabLayout `json:"tabs,omitempty"`
+	X               int         `json:"x,omitempty"`
+	Y               int         `json:"y,omitempty"`
+	Width           int         `json:"width"`
+	Height          int         `json:"height"`
+	Maximized       bool        `json:"maximized,omitempty"`
+	SidebarOpen     bool        `json:"sidebar_open,omitempty"`
+	SidebarWidth    int         `json:"sidebar_width"`
+	RightBoardOpen  bool        `json:"right_board_open,omitempty"`
+	RightBoardWidth int         `json:"right_board_width,omitempty"`
+	ActiveTab       int         `json:"active_tab,omitempty"`
+	Tabs            []TabLayout `json:"tabs,omitempty"`
 }
 
 // Settings is the root versioned local JSON config document; UIFont and TerminalFont are strictly independent.
@@ -314,6 +325,11 @@ type Settings struct {
 	BotsEnabled                     bool              `json:"bots_enabled,omitempty"`
 	BotsKeepDaemonAlive             bool              `json:"bots_keep_daemon_alive,omitempty"`
 	BotsAutoApproveUIActions        bool              `json:"bots_auto_approve_ui_actions,omitempty"`
+	LiveUIMinRefreshSec             int               `json:"live_ui_min_refresh_sec,omitempty"`
+	LiveUIMaxPoints                 int               `json:"live_ui_max_points,omitempty"`
+	LiveUIIdleSlowdownSec           *int              `json:"live_ui_idle_slowdown_sec,omitempty"`
+	LiveUIAutoPauseInactive         *bool             `json:"live_ui_auto_pause_inactive,omitempty"`
+	LiveUILoopbackHTTPEnabled       *bool             `json:"live_ui_loopback_http_enabled,omitempty"`
 	AgentSelfControlPluginEnabled   bool              `json:"agent_self_control_plugin_enabled,omitempty"`
 	AgentSelfControlExternalClients bool              `json:"agent_self_control_external_clients,omitempty"`
 	Keybindings                     []Keybinding      `json:"keybindings,omitempty"`
@@ -564,6 +580,37 @@ func (s Settings) EffectiveChatFontScale() int {
 
 func (s Settings) EffectiveAgentSelfControlExternalClients() bool {
 	return s.AgentSelfControlPluginEnabled && s.AgentSelfControlExternalClients
+}
+
+func (s Settings) EffectiveLiveUIMinRefreshSec() int {
+	if s.LiveUIMinRefreshSec <= 0 {
+		return DefaultLiveUIMinRefreshSec
+	}
+	return min(max(s.LiveUIMinRefreshSec, MinLiveUIMinRefreshSec), MaxLiveUIMinRefreshSec)
+}
+
+func (s Settings) EffectiveLiveUIMaxPoints() int {
+	if s.LiveUIMaxPoints <= 0 {
+		return DefaultLiveUIMaxPoints
+	}
+	return min(max(s.LiveUIMaxPoints, MinLiveUIMaxPoints), MaxLiveUIMaxPoints)
+}
+
+func (s Settings) EffectiveLiveUIIdleSlowdownSec() int {
+	return clampIntPtr(
+		s.LiveUIIdleSlowdownSec,
+		MinLiveUIIdleSlowdownSec,
+		MaxLiveUIIdleSlowdownSec,
+		DefaultLiveUIIdleSlowdownSec,
+	)
+}
+
+func (s Settings) EffectiveLiveUIAutoPauseInactive() bool {
+	return boolOrDefault(s.LiveUIAutoPauseInactive, true)
+}
+
+func (s Settings) EffectiveLiveUILoopbackHTTPEnabled() bool {
+	return boolOrDefault(s.LiveUILoopbackHTTPEnabled, true)
 }
 
 func DefaultSettings() Settings {

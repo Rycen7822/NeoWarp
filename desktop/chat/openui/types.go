@@ -1,6 +1,7 @@
 package openui
 
 import (
+	"context"
 	"maps"
 	"slices"
 )
@@ -91,6 +92,50 @@ type ToolCallRecord struct {
 }
 
 type ToolHandler func(tool string, args map[string]any) (any, error)
+
+type ToolHandlerCtx func(ctx context.Context, tool string, args map[string]any) (any, error)
+
+type LivePolicy struct {
+	MinRefreshSeconds   int
+	IdleSlowdownSeconds int
+	AutoPauseInactive   bool
+	MaxPollingQueries   int
+}
+
+func DefaultLivePolicy() LivePolicy {
+	return LivePolicy{
+		MinRefreshSeconds:   1,
+		IdleSlowdownSeconds: 30,
+		AutoPauseInactive:   true,
+		MaxPollingQueries:   8,
+	}
+}
+
+func (p LivePolicy) Normalize() LivePolicy {
+	if p.MinRefreshSeconds < 1 {
+		p.MinRefreshSeconds = 1
+	} else if p.MinRefreshSeconds > 3600 {
+		p.MinRefreshSeconds = 3600
+	}
+	if p.IdleSlowdownSeconds < 0 {
+		p.IdleSlowdownSeconds = 0
+	}
+	if p.MaxPollingQueries <= 0 {
+		p.MaxPollingQueries = 8
+	} else if p.MaxPollingQueries > 16 {
+		p.MaxPollingQueries = 16
+	}
+	return p
+}
+
+type LiveQuerySummary struct {
+	Status      string
+	IntervalSec int
+	LastUpdated string
+	ErrorCount  int
+	ActiveCount int
+	Paused      bool
+}
 
 type mutationResult struct {
 	status string

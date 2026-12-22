@@ -745,3 +745,124 @@ func TestFileStoreNormalizesNonFiniteFloatsOnSave(t *testing.T) {
 		})
 	}
 }
+
+func TestLiveUIAndRightBoardSettingsRoundTripAndClamping(t *testing.T) {
+	ctx := context.Background()
+	store, err := NewFileStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewFileStore: %v", err)
+	}
+
+	def := DefaultSettings()
+	if def.EffectiveLiveUIMinRefreshSec() != DefaultLiveUIMinRefreshSec ||
+		def.EffectiveLiveUIMaxPoints() != DefaultLiveUIMaxPoints ||
+		def.EffectiveLiveUIIdleSlowdownSec() != DefaultLiveUIIdleSlowdownSec ||
+		!def.EffectiveLiveUIAutoPauseInactive() ||
+		!def.EffectiveLiveUILoopbackHTTPEnabled() ||
+		def.Layout.RightBoardOpen || def.Layout.RightBoardWidth != 0 {
+		t.Fatalf("unexpected LiveUI/RightBoard defaults: %+v", def)
+	}
+
+	rawDef, err := json.Marshal(def)
+	if err != nil {
+		t.Fatalf("marshal defaults: %v", err)
+	}
+	for _, key := range []string{
+		"live_ui_min_refresh_sec",
+		"live_ui_max_points",
+		"live_ui_idle_slowdown_sec",
+		"live_ui_auto_pause_inactive",
+		"live_ui_loopback_http_enabled",
+		"right_board_open",
+		"right_board_width",
+	} {
+		if strings.Contains(string(rawDef), key) {
+			t.Fatalf("default JSON should omit %q via omitempty, got %s", key, string(rawDef))
+		}
+	}
+
+	want := DefaultSettings()
+	want.LiveUIMinRefreshSec = 5
+	want.LiveUIMaxPoints = 500
+	want.LiveUIIdleSlowdownSec = IntPtr(0)
+	want.LiveUIAutoPauseInactive = BoolPtr(false)
+	want.LiveUILoopbackHTTPEnabled = BoolPtr(false)
+	want.Layout.RightBoardOpen = true
+	want.Layout.RightBoardWidth = 420
+
+	if err := store.Save(ctx, want); err != nil {
+		t.Fatalf("Save live UI settings: %v", err)
+	}
+	got, err := store.Load(ctx)
+	if err != nil {
+		t.Fatalf("Load live UI settings: %v", err)
+	}
+	if got.EffectiveLiveUIMinRefreshSec() != 5 ||
+		got.EffectiveLiveUIMaxPoints() != 500 ||
+		got.EffectiveLiveUIIdleSlowdownSec() != 0 ||
+		got.EffectiveLiveUIAutoPauseInactive() ||
+		got.EffectiveLiveUILoopbackHTTPEnabled() ||
+		!got.Layout.RightBoardOpen || got.Layout.RightBoardWidth != 420 {
+		t.Fatalf("live UI / right board round-trip mismatch: %+v", got)
+	}
+
+	cases := []struct {
+		name         string
+		minRefresh   int
+		maxPoints    int
+		idleSlowdown *int
+		wantRefresh  int
+		wantPoints   int
+		wantIdle     int
+	}{
+		{
+			name:         "zero and nil use defaults",
+			minRefresh:   0,
+			maxPoints:    0,
+			idleSlowdown: nil,
+			wantRefresh:  1,
+			wantPoints:   240,
+			wantIdle:     30,
+		},
+		{
+			name:         "negative values fallback or clamp",
+			minRefresh:   -3,
+			maxPoints:    -10,
+			idleSlowdown: IntPtr(-5),
+			wantRefresh:  1,
+			wantPoints:   240,
+			wantIdle:     0,
+		},
+		{
+			name:         "below min clamps to lower bound",
+			minRefresh:   1,
+			maxPoints:    10,
+			idleSlowdown: IntPtr(0),
+			wantRefresh:  1,
+			wantPoints:   30,
+			wantIdle:     0,
+		},
+		{
+			name:         "above max clamps to upper bound",
+			minRefresh:   120,
+			maxPoints:    5000,
+			idleSlowdown: IntPtr(999),
+			wantRefresh:  60,
+			wantPoints:   1000,
+			wantIdle:     600,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			st := DefaultSettings()
+			st.LiveUIMinRefreshSec = tc.minRefresh
+			st.LiveUIMaxPoints = tc.maxPoints
+			st.LiveUIIdleSlowdownSec = tc.idleSlowdown
+			if gotR, gotP, gotI := st.EffectiveLiveUIMinRefreshSec(), st.EffectiveLiveUIMaxPoints(),
+				st.EffectiveLiveUIIdleSlowdownSec(); gotR != tc.wantRefresh || gotP != tc.wantPoints || gotI != tc.wantIdle {
+				t.Fatalf("got (%d, %d, %d), want (%d, %d, %d)",
+					gotR, gotP, gotI, tc.wantRefresh, tc.wantPoints, tc.wantIdle)
+			}
+		})
+	}
+}

@@ -260,6 +260,18 @@ const (
 	KeySettingsSelfControlResetToken          Key = "settings.self_control.reset_token"
 	KeySettingsSelfControlTokenReset          Key = "settings.self_control.token_reset"
 	KeySettingsSelfControlDisabledNotice      Key = "settings.self_control.disabled_notice"
+	KeySettingsBotsLiveMonitoring             Key = "settings.bots.live_monitoring"
+	KeySettingsBotsLiveMinRefresh             Key = "settings.bots.live_min_refresh"
+	KeySettingsBotsLiveMinRefreshDesc         Key = "settings.bots.live_min_refresh_desc"
+	KeySettingsBotsLiveMaxPoints              Key = "settings.bots.live_max_points"
+	KeySettingsBotsLiveMaxPointsDesc          Key = "settings.bots.live_max_points_desc"
+	KeySettingsBotsLiveIdleSlowdown           Key = "settings.bots.live_idle_slowdown"
+	KeySettingsBotsLiveIdleSlowdownDesc       Key = "settings.bots.live_idle_slowdown_desc"
+	KeySettingsBotsLiveIdleOff                Key = "settings.bots.live_idle_off"
+	KeySettingsBotsLiveAutoPause              Key = "settings.bots.live_auto_pause"
+	KeySettingsBotsLiveAutoPauseDesc          Key = "settings.bots.live_auto_pause_desc"
+	KeySettingsBotsLiveLoopbackHTTP           Key = "settings.bots.live_loopback_http"
+	KeySettingsBotsLiveLoopbackHTTPDesc       Key = "settings.bots.live_loopback_http_desc"
 )
 
 func init() {
@@ -605,6 +617,33 @@ func init() {
 		KeySettingsSelfControlDisabledNotice: {
 			en: "Agent Self-Control plugin is disabled. Enable it in Settings → ADE & Plugins.",
 			zh: "Agent 自控插件未启用，请在设置 → ADE 与插件中开启。",
+		},
+		KeySettingsBotsLiveMonitoring: {en: "Live Monitoring", zh: "实时监控"},
+		KeySettingsBotsLiveMinRefresh: {en: "Minimum refresh interval", zh: "最小刷新间隔"},
+		KeySettingsBotsLiveMinRefreshDesc: {
+			en: "Floor interval for live OpenUI Query polling across Chat, Canvas, and Board.",
+			zh: "实时 OpenUI Query 轮询的最小间隔下限（作用于聊天、画布和展板）。",
+		},
+		KeySettingsBotsLiveMaxPoints: {en: "Default history points", zh: "默认曲线保留点数"},
+		KeySettingsBotsLiveMaxPointsDesc: {
+			en: "Maximum data points retained per live chart series before downsampling.",
+			zh: "单条实时曲线降采样前保留的最大数据点数。",
+		},
+		KeySettingsBotsLiveIdleSlowdown: {en: "Idle slowdown threshold", zh: "空闲降频阈值"},
+		KeySettingsBotsLiveIdleSlowdownDesc: {
+			en: "Stretch polling interval when a log or terminal stream has no new output.",
+			zh: "日志或终端无新输出超过该时长后自动拉长轮询间隔。",
+		},
+		KeySettingsBotsLiveIdleOff:   {en: "Off", zh: "关闭"},
+		KeySettingsBotsLiveAutoPause: {en: "Auto-pause inactive surfaces", zh: "非活跃时自动暂停"},
+		KeySettingsBotsLiveAutoPauseDesc: {
+			en: "Pause polling when a tab is hidden, a board is collapsed, or a command finishes.",
+			zh: "切换标签页、折叠展板或命令结束后自动暂停轮询以实现零空闲唤醒。",
+		},
+		KeySettingsBotsLiveLoopbackHTTP: {en: "Allow local loopback HTTP probes", zh: "允许本机回环 HTTP 探测"},
+		KeySettingsBotsLiveLoopbackHTTPDesc: {
+			en: "Permit read-only http.get_local queries to 127.0.0.1 / ::1 / localhost endpoints.",
+			zh: "允许只读探测本机 127.0.0.1 / ::1 / localhost 的 JSON 或 /metrics 接口。",
 		},
 	})
 }

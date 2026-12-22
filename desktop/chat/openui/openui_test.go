@@ -1,6 +1,7 @@
 package openui
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,9 +12,12 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/Rycen7822/NeoWarp/core/openuilang"
 	"github.com/Rycen7822/NeoWarp/desktop/declarative/diagram"
 	"github.com/Rycen7822/NeoWarp/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/desktop/theme"
@@ -918,7 +922,7 @@ func TestOpenUISecurityAndParserEvalHardening(t *testing.T) {
 	for range 200 {
 		deepExpr = &UnaryExpr{Op: "!", Operand: deepExpr}
 	}
-	_ = collectExprRefs(deepExpr)
+	_ = openuilang.CollectExprRefs(deepExpr)
 	_ = collectReactiveDeps(&Document{}, deepExpr)
 
 	deepMap := map[string]any{"v": "leaf"}
@@ -1885,4 +1889,545 @@ func TestOpenUIWave4And5InteractiveTableEditableTableAndResilience(t *testing.T)
 		t.Fatalf("expected empty Total row skipped when no column specifies sum/avg, texts=%v", ttNoTotal.Texts())
 	}
 	assertOpenUIReactiveClean(t, ttNoTotal)
+}
+
+func waitForCondition(t *testing.T, timeout time.Duration, step func(), cond func() bool, desc string) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if step != nil {
+			step()
+		}
+		if cond() {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s", desc)
+}
+
+func TestOpenUIAsyncLiveRefreshNonBlockingAndCascade(t *testing.T) {
+	lib := DefaultNeoWarpLibrary()
+	tokens := testOpenUITokens()
+	src := strings.Join([]string{
+		`metrics = Query("stream.parse", {src: "train.log"}, {loss: "init"}, 1)`,
+		`detail = Query("stream.detail", {loss: metrics.loss}, "pending")`,
+		`root = Stack([Text("Loss: " + metrics.loss), Text("Detail: " + detail)])`,
+	}, "\n")
+	doc := ParseBatch(lib, src)
+	if len(doc.Errors) != 0 {
+		t.Fatalf("unexpected parse errors: %+v", doc.Errors)
+	}
+
+	started := make(chan struct{}, 4)
+	release := make(chan struct{})
+	var stepCount atomic.Int32
+	var detailCalls atomic.Int32
+
+	rt := NewRuntimeCtx(func(ctx context.Context, tool string, args map[string]any) (any, error) {
+		if tool == "stream.parse" {
+			n := stepCount.Add(1)
+			if n == 1 {
+				started <- struct{}{}
+				select {
+				case <-release:
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			}
+			return map[string]any{
+				"status":     "live",
+				"updated_at": fmt.Sprintf("12:00:0%d", n),
+				"loss":       fmt.Sprintf("0.%d", n),
+			}, nil
+		}
+		if tool == "stream.detail" {
+			detailCalls.Add(1)
+			return fmt.Sprintf("d-%v", args["loss"]), nil
+		}
+		return nil, nil
+	})
+
+	tt := ui.NewTester(func() {
+		RenderDocument(RenderProps{
+			Tokens:  tokens,
+			Doc:     doc,
+			Runtime: rt,
+		})
+	}, 720, 360)
+	defer tt.Close()
+
+	frameDone := make(chan struct{})
+	go func() {
+		tt.Frame()
+		close(frameDone)
+	}()
+	select {
+	case <-frameDone:
+	case <-time.After(time.Second):
+		t.Fatal("initial RenderDocument frame blocked on slow Query tool")
+	}
+
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("expected initial async query goroutine to start")
+	}
+	if !tt.HasText("Loss: init") {
+		t.Fatalf("expected fallback rendered while query in flight, texts=%v", tt.Texts())
+	}
+
+	close(release)
+	waitForCondition(t, 2*time.Second, tt.Frame, func() bool {
+		return tt.HasText("Loss: 0.1") && tt.HasText("Detail: d-0.1") && tt.HasText("Live · 1s · 12:00:01")
+	}, "async query result, dependent cascade, and live toolbar update")
+
+	if got := detailCalls.Load(); got != 1 {
+		t.Fatalf("expected dependent query cascaded once, got %d", got)
+	}
+	assertOpenUIReactiveClean(t, tt)
+}
+
+func TestOpenUIAsyncSingleflightAndNeedsRefetch(t *testing.T) {
+	lib := DefaultNeoWarpLibrary()
+	src := `q = Query("stream.parse", {v: 1}, "init", 1)` + "\n" + `root = Text(q)`
+	doc := ParseBatch(lib, src)
+
+	firstStarted := make(chan struct{}, 1)
+	releaseFirst := make(chan struct{})
+	var active atomic.Int32
+	var maxConcurrent atomic.Int32
+	var calls atomic.Int32
+
+	rt := NewRuntimeCtx(func(ctx context.Context, _ string, _ map[string]any) (any, error) {
+		cur := active.Add(1)
+		for {
+			prev := maxConcurrent.Load()
+			if cur <= prev || maxConcurrent.CompareAndSwap(prev, cur) {
+				break
+			}
+		}
+		defer active.Add(-1)
+		n := calls.Add(1)
+		if n == 1 {
+			firstStarted <- struct{}{}
+			select {
+			case <-releaseFirst:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		return map[string]any{"status": "live", "updated_at": fmt.Sprintf("10:00:0%d", n), "n": n}, nil
+	})
+	rt.bindDocumentQuiet(doc)
+
+	rt.RefreshQueryAsync("q", nil)
+	select {
+	case <-firstStarted:
+	case <-time.After(time.Second):
+		t.Fatal("first async query did not start")
+	}
+
+	rt.RefreshQueryAsync("q", nil)
+	rt.RefreshQueryAsync("q", nil)
+	rt.RefreshQueryAsync("q", nil)
+
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("expected singleflight to hold concurrent refreshes at 1 call, got %d", got)
+	}
+
+	close(releaseFirst)
+	waitForCondition(t, 2*time.Second, nil, func() bool {
+		return calls.Load() == 2 && !rt.isQueryInFlight("q")
+	}, "coalesced needsRefetch execution")
+
+	if maxC := maxConcurrent.Load(); maxC != 1 {
+		t.Fatalf("expected max concurrency 1 per query, got %d", maxC)
+	}
+	if sum := rt.LiveSummary(DefaultLivePolicy()); sum.LastUpdated != "10:00:02" {
+		t.Fatalf("expected latest refetch timestamp 10:00:02, got %+v", sum)
+	}
+}
+
+func TestOpenUIHostPausedAndDynamicPolicyRescheduling(t *testing.T) {
+	lib := DefaultNeoWarpLibrary()
+	tokens := testOpenUITokens()
+	src := strings.Join([]string{
+		`q = Query("stream.parse", {}, {v: 0}, 1)`,
+		`root = Text("V: " + q.v)`,
+	}, "\n")
+	doc := ParseBatch(lib, src)
+
+	var calls atomic.Int32
+	rt := NewRuntimeCtx(func(_ context.Context, _ string, _ map[string]any) (any, error) {
+		n := calls.Add(1)
+		return map[string]any{"status": "live", "updated_at": fmt.Sprintf("11:00:0%d", n), "v": n}, nil
+	})
+	hostPaused := ui.NewSignal(false)
+	policySig := ui.NewSignal(LivePolicy{
+		MinRefreshSeconds:   1,
+		IdleSlowdownSeconds: 30,
+		AutoPauseInactive:   true,
+		MaxPollingQueries:   8,
+	})
+
+	tt := ui.NewTester(func() {
+		RenderDocument(RenderProps{
+			Tokens:     tokens,
+			Doc:        doc,
+			Runtime:    rt,
+			HostPaused: hostPaused,
+			Policy:     policySig,
+		})
+	}, 720, 320)
+	defer tt.Close()
+
+	waitForCondition(t, 2*time.Second, tt.Frame, func() bool {
+		return calls.Load() >= 1 && tt.Timers() == 1
+	}, "initial live query and 1s timer")
+
+	if next, ok := tt.NextTimer(); !ok || next < 900*time.Millisecond || next > 1100*time.Millisecond {
+		t.Fatalf("expected ~1s timer initially, got (%v, %v)", next, ok)
+	}
+
+	policySig.Set(LivePolicy{
+		MinRefreshSeconds:   5,
+		IdleSlowdownSeconds: 30,
+		AutoPauseInactive:   true,
+		MaxPollingQueries:   8,
+	})
+	tt.Frame()
+	if next, ok := tt.NextTimer(); !ok || next < 4900*time.Millisecond || next > 5100*time.Millisecond {
+		t.Fatalf("expected rescheduled ~5s timer after policy update, got (%v, %v)", next, ok)
+	}
+	if !tt.HasText("Live · 5s") {
+		t.Fatalf("expected live status strip updated to 5s interval, texts=%v", tt.Texts())
+	}
+
+	hostPaused.Set(true)
+	tt.Frame()
+	if got := tt.Timers(); got != 0 {
+		t.Fatalf("expected 0 timers when HostPaused=true, got %d", got)
+	}
+	if !tt.HasText("Paused") {
+		t.Fatalf("expected Paused status when HostPaused=true, texts=%v", tt.Texts())
+	}
+	callsWhilePaused := calls.Load()
+	tt.Advance(10 * time.Second)
+	if calls.Load() != callsWhilePaused {
+		t.Fatalf("expected 0 polls while HostPaused=true, before=%d after=%d", callsWhilePaused, calls.Load())
+	}
+
+	hostPaused.Set(false)
+	waitForCondition(t, 2*time.Second, tt.Frame, func() bool {
+		return calls.Load() > callsWhilePaused && tt.Timers() == 1
+	}, "immediate catch-up tick and resumed timer on unpause")
+
+	assertOpenUIReactiveClean(t, tt)
+}
+
+func TestOpenUIFinishedAutoStopErrorBackoffIdleAndPolicyCap(t *testing.T) {
+	lib := DefaultNeoWarpLibrary()
+	tokens := testOpenUITokens()
+
+	pNorm := (LivePolicy{MinRefreshSeconds: 0, IdleSlowdownSeconds: -5, MaxPollingQueries: 0}).Normalize()
+	if pNorm.MinRefreshSeconds != 1 || pNorm.IdleSlowdownSeconds != 0 || pNorm.MaxPollingQueries != 8 {
+		t.Fatalf("unexpected Normalize defaults: %+v", pNorm)
+	}
+	pClamp := (LivePolicy{MinRefreshSeconds: 9999, IdleSlowdownSeconds: 10, MaxPollingQueries: 50}).Normalize()
+	if pClamp.MinRefreshSeconds != 3600 || pClamp.IdleSlowdownSeconds != 10 || pClamp.MaxPollingQueries != 16 {
+		t.Fatalf("unexpected Normalize upper clamps: %+v", pClamp)
+	}
+
+	var capLines []string
+	var refs []string
+	for i := 1; i <= 10; i++ {
+		name := fmt.Sprintf("q%d", i)
+		capLines = append(capLines, fmt.Sprintf(`%s = Query("t", {}, 0, 1)`, name))
+		refs = append(refs, fmt.Sprintf(`Text(%s)`, name))
+	}
+	capLines = append(capLines, "root = Stack(["+strings.Join(refs, ", ")+"])")
+	capDoc := ParseBatch(lib, strings.Join(capLines, "\n"))
+	rtCap := NewRuntime(nil)
+	rtCap.bindDocumentQuiet(capDoc)
+	if sec, ok := rtCap.EffectiveRefreshSeconds("q8", DefaultLivePolicy()); !ok || sec != 1 {
+		t.Fatalf("expected q8 within cap 8, got (%d, %v)", sec, ok)
+	}
+	if sec, ok := rtCap.EffectiveRefreshSeconds("q9", DefaultLivePolicy()); ok || sec != 0 {
+		t.Fatalf("expected q9 rejected by cap 8, got (%d, %v)", sec, ok)
+	}
+	if diag, exists := rtCap.QueryErrors()["q9"]; !exists || diag.Code != "polling-limit-exceeded" {
+		t.Fatalf("expected polling-limit-exceeded diagnostic for q9, got %+v", rtCap.QueryErrors())
+	}
+
+	origNow := nowFunc
+	var mu sync.Mutex
+	fakeNow := time.Date(2026, 12, 22, 18, 0, 0, 0, time.UTC)
+	nowFunc = func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return fakeNow
+	}
+	t.Cleanup(func() { nowFunc = origNow })
+
+	src := `q = Query("stream.parse", {}, {v: 0}, 1)` + "\n" + `root = Text("Val: " + q.v)`
+	doc := ParseBatch(lib, src)
+	mode := "error"
+	var calls atomic.Int32
+	rt := NewRuntimeCtx(func(_ context.Context, _ string, _ map[string]any) (any, error) {
+		calls.Add(1)
+		mu.Lock()
+		m := mode
+		mu.Unlock()
+		switch m {
+		case "error":
+			return nil, errors.New("temporary read error")
+		case "idle":
+			return map[string]any{"status": "idle", "updated_at": "18:00:05", "v": 1}, nil
+		case "finished":
+			return map[string]any{"status": "finished", "updated_at": "18:00:10", "v": 2}, nil
+		default:
+			return map[string]any{"status": "live", "updated_at": "18:00:08", "v": 3}, nil
+		}
+	})
+
+	tt := ui.NewTester(func() {
+		RenderDocument(RenderProps{Tokens: tokens, Doc: doc, Runtime: rt})
+	}, 720, 320)
+	defer tt.Close()
+
+	waitForCondition(t, 2*time.Second, tt.Frame, func() bool {
+		return calls.Load() >= 1 && tt.HasText("Refresh error · 2s")
+	}, "first error with 2s exponential backoff")
+	if sec, ok := rt.EffectiveRefreshSeconds("q", DefaultLivePolicy()); !ok || sec != 2 {
+		t.Fatalf("expected 2s backoff after 1 error, got (%d, %v)", sec, ok)
+	}
+
+	tt.Advance(2 * time.Second)
+	waitForCondition(t, 2*time.Second, tt.Frame, func() bool {
+		return calls.Load() >= 2 && tt.HasText("Refresh error · 4s")
+	}, "second error with 4s exponential backoff")
+	if sec, ok := rt.EffectiveRefreshSeconds("q", DefaultLivePolicy()); !ok || sec != 4 {
+		t.Fatalf("expected 4s backoff after 2 errors, got (%d, %v)", sec, ok)
+	}
+
+	mu.Lock()
+	mode = "live"
+	mu.Unlock()
+	tt.Advance(4 * time.Second)
+	waitForCondition(t, 2*time.Second, tt.Frame, func() bool {
+		return calls.Load() >= 3 && tt.HasText("Live · 1s · 18:00:08")
+	}, "backoff reset to 1s on recovery")
+
+	mu.Lock()
+	mode = "idle"
+	mu.Unlock()
+	tt.Advance(time.Second)
+	waitForCondition(t, 2*time.Second, tt.Frame, func() bool {
+		return calls.Load() >= 4 && tt.HasText("Live · 5s · 18:00:05")
+	}, "idle tier-1 slowdown to 5s")
+	mu.Lock()
+	fakeNow = fakeNow.Add(35 * time.Second)
+	mu.Unlock()
+	if sec, ok := rt.EffectiveRefreshSeconds("q", DefaultLivePolicy()); !ok || sec != 15 {
+		t.Fatalf("expected idle tier-2 slowdown to 15s after 35s, got (%d, %v)", sec, ok)
+	}
+	noSlowPol := LivePolicy{MinRefreshSeconds: 1, IdleSlowdownSeconds: 0, AutoPauseInactive: true, MaxPollingQueries: 8}
+	if sec, ok := rt.EffectiveRefreshSeconds("q", noSlowPol); !ok || sec != 1 {
+		t.Fatalf("expected idle slowdown disabled when IdleSlowdownSeconds=0, got (%d, %v)", sec, ok)
+	}
+
+	mu.Lock()
+	mode = "finished"
+	mu.Unlock()
+	if err := tt.Click("Refresh"); err != nil {
+		t.Fatalf("click Refresh for finished status: %v", err)
+	}
+	waitForCondition(t, 2*time.Second, tt.Frame, func() bool {
+		return tt.HasText("Finished · 18:00:10") && tt.Timers() == 0
+	}, "auto-stop with 0 timers on status==finished")
+
+	finishedCalls := calls.Load()
+	tt.Advance(10 * time.Second)
+	if calls.Load() != finishedCalls {
+		t.Fatalf("expected 0 polls after status==finished, before=%d after=%d", finishedCalls, calls.Load())
+	}
+	assertOpenUIReactiveClean(t, tt)
+}
+
+func TestOpenUILiveToolbarPauseResumeRefreshAndCleanupCancel(t *testing.T) {
+	lib := DefaultNeoWarpLibrary()
+	tokens := testOpenUITokens()
+	src := `q = Query("stream.parse", {}, {v: 0}, 2)` + "\n" + `root = Text("Tick: " + q.v)`
+	doc := ParseBatch(lib, src)
+
+	var calls atomic.Int32
+	var canceled atomic.Bool
+	blockNext := make(chan struct{}, 1)
+	hold := make(chan struct{})
+	var shouldBlock atomic.Bool
+
+	rt := NewRuntimeCtx(func(ctx context.Context, _ string, _ map[string]any) (any, error) {
+		n := calls.Add(1)
+		if shouldBlock.Load() {
+			select {
+			case blockNext <- struct{}{}:
+			default:
+			}
+			select {
+			case <-ctx.Done():
+				canceled.Store(true)
+				return nil, ctx.Err()
+			case <-hold:
+			}
+		}
+		return map[string]any{"status": "live", "updated_at": fmt.Sprintf("19:00:0%d", n), "v": n}, nil
+	})
+
+	tt := ui.NewTester(func() {
+		RenderDocument(RenderProps{Tokens: tokens, Doc: doc, Runtime: rt})
+	}, 720, 320)
+
+	waitForCondition(t, 2*time.Second, tt.Frame, func() bool {
+		return calls.Load() >= 1 && tt.HasText("Live · 2s · 19:00:01")
+	}, "initial live toolbar render")
+
+	if err := tt.Click("Pause"); err != nil {
+		t.Fatalf("click Pause button: %v", err)
+	}
+	tt.Frame()
+	if !rt.LivePaused().Peek() || tt.Timers() != 0 || !tt.HasText("Paused") || !tt.HasText("Resume") {
+		t.Fatalf("expected paused state and Resume button, paused=%v timers=%d texts=%v",
+			rt.LivePaused().Peek(), tt.Timers(), tt.Texts())
+	}
+	beforeManual := calls.Load()
+
+	if err := tt.Click("Refresh"); err != nil {
+		t.Fatalf("click Refresh button: %v", err)
+	}
+	waitForCondition(t, 2*time.Second, tt.Frame, func() bool {
+		return calls.Load() > beforeManual && tt.HasText("Tick: 2")
+	}, "manual Refresh click while paused")
+
+	beforeResume := calls.Load()
+	if err := tt.Click("Resume"); err != nil {
+		t.Fatalf("click Resume button: %v", err)
+	}
+	waitForCondition(t, 2*time.Second, tt.Frame, func() bool {
+		return calls.Load() > beforeResume && !rt.LivePaused().Peek() && tt.HasText("Live · 2s") && tt.Timers() == 1
+	}, "Resume click catch-up tick and live cadence")
+
+	assertOpenUIReactiveClean(t, tt)
+
+	shouldBlock.Store(true)
+	if err := tt.Click("Refresh"); err != nil {
+		t.Fatalf("click Refresh before cleanup: %v", err)
+	}
+	select {
+	case <-blockNext:
+	case <-time.After(time.Second):
+		t.Fatal("expected blocked query before cleanup")
+	}
+	tt.Close()
+	waitForCondition(t, 2*time.Second, nil, func() bool {
+		return canceled.Load()
+	}, "OnCleanup canceling in-flight query context")
+	close(hold)
+}
+
+func TestOpenUIInFlightRemovalMixedSummaryAndChurnResilience(t *testing.T) {
+	lib := DefaultNeoWarpLibrary()
+	tokens := testOpenUITokens()
+
+	var nilRT *Runtime
+	if s := nilRT.LiveSummary(DefaultLivePolicy()); s.Status != "idle" || s.ActiveCount != 0 {
+		t.Fatalf("nil runtime LiveSummary = %+v, want idle", s)
+	}
+	emptyRT := NewRuntime(nil)
+	if s := emptyRT.LiveSummary(DefaultLivePolicy()); s.Status != "idle" || s.ActiveCount != 0 {
+		t.Fatalf("empty runtime LiveSummary = %+v, want idle", s)
+	}
+
+	mixedSrc := strings.Join([]string{
+		`q1 = Query("t1", {}, 0, 1)`,
+		`q2 = Query("t2", {}, 0, 2)`,
+		`root = Stack([Text(q1), Text(q2)])`,
+	}, "\n")
+	mixedDoc := ParseBatch(lib, mixedSrc)
+	mixedRT := NewRuntime(func(tool string, _ map[string]any) (any, error) {
+		if tool == "t1" {
+			return map[string]any{"status": "finished", "updated_at": "12:00:01"}, nil
+		}
+		return map[string]any{"status": "idle", "updated_at": "12:00:02"}, nil
+	})
+	mixedRT.SyncDocument(mixedDoc)
+	sum := mixedRT.LiveSummary(DefaultLivePolicy())
+	if sum.Status != "idle" || sum.ActiveCount != 1 || sum.LastUpdated != "12:00:02" {
+		t.Fatalf("finished+idle LiveSummary = %+v, want status=idle active=1 updated=12:00:02", sum)
+	}
+
+	started := make(chan struct{}, 2)
+	release := make(chan struct{})
+	var calls atomic.Int32
+	docWithQ := ParseBatch(lib, `q = Query("stream.parse", {}, {v: 0}, 1)`+"\n"+`root = Text("V: " + q.v)`)
+	docWithoutQ := ParseBatch(lib, `root = Text("No query")`)
+
+	rt := NewRuntimeCtx(func(ctx context.Context, _ string, _ map[string]any) (any, error) {
+		n := calls.Add(1)
+		if n == 1 {
+			started <- struct{}{}
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		return map[string]any{"status": "finished", "updated_at": fmt.Sprintf("20:00:0%d", n), "v": n}, nil
+	})
+	hostPaused := ui.NewSignal(false)
+	policySig := ui.NewSignal(DefaultLivePolicy())
+
+	tt := ui.NewTester(func() {
+		RenderDocument(RenderProps{
+			Tokens:     tokens,
+			Doc:        docWithQ,
+			Runtime:    rt,
+			HostPaused: hostPaused,
+			Policy:     policySig,
+		})
+	}, 720, 320)
+	defer tt.Close()
+	tt.Frame()
+
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("expected initial in-flight query")
+	}
+
+	rt.SyncDocument(docWithoutQ)
+	tt.Frame()
+	if tt.Timers() != 0 || rt.isQueryInFlight("q") {
+		t.Fatalf("expected 0 timers and cleared inFlight after removing q, timers=%d inFlight=%v", tt.Timers(), rt.isQueryInFlight("q"))
+	}
+	close(release)
+
+	rt.SyncDocument(docWithQ)
+	waitForCondition(t, 2*time.Second, tt.Frame, func() bool {
+		return calls.Load() >= 2 && tt.HasText("Finished · 20:00:02") && tt.Timers() == 0
+	}, "re-added query finishes cleanly without inFlight leak")
+
+	finishedCalls := calls.Load()
+	for _, p := range []int{2, 5, 1} {
+		hostPaused.Set(true)
+		tt.Frame()
+		policySig.Set(LivePolicy{MinRefreshSeconds: p, IdleSlowdownSeconds: 30, AutoPauseInactive: true, MaxPollingQueries: 8})
+		hostPaused.Set(false)
+		tt.Frame()
+	}
+	if calls.Load() != finishedCalls || tt.Timers() != 0 {
+		t.Fatalf("expected finished query to stay 0-poll across HostPaused/Policy churn: calls=%d->%d timers=%d",
+			finishedCalls, calls.Load(), tt.Timers())
+	}
+	assertOpenUIReactiveClean(t, tt)
 }

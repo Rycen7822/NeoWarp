@@ -1301,6 +1301,93 @@ func (rc *renderCtx) renderWireframeNode(node *ComponentNode, formName string) {
 	})
 }
 
+func (rc *renderCtx) renderLiveStatusStrip() {
+	t := rc.t
+	ot := rc.ot
+	ui.Dynamic(func() {
+		_ = rc.rt.QueryRevision().Get()
+		userPaused := rc.rt.LivePaused().Get()
+		curPolicy := rc.rt.Policy()
+		if rc.policy != nil {
+			curPolicy = rc.policy.Get().Normalize()
+		}
+		hostPaused := false
+		if rc.hostPaused != nil {
+			hostPaused = rc.hostPaused.Get()
+		}
+		summary := rc.rt.LiveSummary(curPolicy)
+		if userPaused || (curPolicy.AutoPauseInactive && hostPaused) {
+			summary.Status = "paused"
+			summary.Paused = true
+		}
+
+		dotCol := ot.successInk
+		textCol := ot.mutedInk
+		statusLabel := t.T(i18n.KeyChatOpenuiLive)
+		switch summary.Status {
+		case "paused":
+			dotCol = ot.mutedInk
+			statusLabel = t.T(i18n.KeyChatOpenuiPaused)
+		case "finished":
+			dotCol = ot.infoInk
+			statusLabel = t.T(i18n.KeyChatOpenuiFinished)
+		case "error":
+			dotCol = ot.errorInk
+			textCol = ot.errorInk
+			statusLabel = t.T(i18n.KeyChatOpenuiError)
+		case "idle":
+			dotCol = ot.mutedInk
+			statusLabel = t.T(i18n.KeyChatOpenuiLive)
+		}
+
+		parts := []string{statusLabel}
+		if summary.IntervalSec > 0 && summary.Status != "paused" && summary.Status != "finished" {
+			parts = append(parts, fmt.Sprintf("%ds", summary.IntervalSec))
+		}
+		if summary.LastUpdated != "" {
+			parts = append(parts, summary.LastUpdated)
+		}
+		statusText := strings.Join(parts, " · ")
+
+		pauseText := t.T(i18n.KeyChatOpenuiPause)
+		pauseIcon := icons.Stop
+		if userPaused {
+			pauseText = t.T(i18n.KeyChatOpenuiResume)
+			pauseIcon = icons.Play
+		}
+
+		ui.Row().Role(ui.RoleStatus).Label(statusText).Style(
+			s.Align(s.Center), s.Wrap(true), s.Gap(6),
+		).Children(func() {
+			ui.Row().Style(
+				openuiSurfaceAttrs(
+					ot, ot.subtleFill, ot.hairlineSubtle, openuiRadiusControl,
+					s.Align(s.Center), s.Padding(2, 7), s.Gap(6),
+				)...,
+			).Children(func() {
+				ui.Box().Style(s.Size(6), s.Radius(3), s.NoShrink(true), s.Background(dotCol))
+				kit.TabularText(statusText, ot.sansAttrs(ot.microSize, s.Medium, textCol, s.NoWrap(true))...)
+			})
+			kit.Button(kit.ButtonProps{
+				Tokens:  t,
+				Text:    pauseText,
+				Icon:    pauseIcon,
+				Variant: kit.ButtonGhost,
+				Compact: true,
+				OnClick: func() { rc.rt.SetLivePaused(!rc.rt.LivePaused().Peek()) },
+			})
+			kit.Button(kit.ButtonProps{
+				Tokens:  t,
+				Text:    t.T(i18n.KeyChatOpenuiRefreshNow),
+				Icon:    icons.Refresh,
+				Variant: kit.ButtonGhost,
+				Compact: true,
+				OnClick: func() { rc.rt.RefreshAllNowAsync(rc.postUI) },
+			})
+		})
+	})
+}
+
 func (rc *renderCtx) renderDocumentToolbar(doc *Document) {
 	if doc == nil {
 		return
@@ -1309,10 +1396,12 @@ func (rc *renderCtx) renderDocumentToolbar(doc *Document) {
 	ot := rc.ot
 	prov := TraceDataSources(doc)
 	rootProv := prov[doc.EntryName]
+	hasLive := len(rc.rt.RefreshScheduleSeconds()) > 0
 	hasSources := len(rootProv.Queries) > 0 || len(rootProv.StateVars) > 0 || len(rootProv.Formulas) > 0
 	hasCanvas := rc.onOpenCanvas != nil && strings.TrimSpace(rc.sourceText) != ""
 	hasAnnotate := rc.onQuoteAnnotate != nil
-	if !hasSources && !hasCanvas && !hasAnnotate {
+	hasRight := hasSources || hasCanvas || hasAnnotate
+	if !hasLive && !hasRight {
 		return
 	}
 
@@ -1320,81 +1409,92 @@ func (rc *renderCtx) renderDocumentToolbar(doc *Document) {
 	annotateOpen := ui.NewSignal(false)
 	noteSig := ui.NewSignal("")
 
-	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.End), s.Wrap(true), s.Gap(6)).Children(func() {
-		if hasSources {
-			anchor := kit.Button(kit.ButtonProps{
-				Tokens:  t,
-				Text:    t.T(i18n.KeyChatOpenuiInspectSources),
-				Icon:    icons.Info,
-				Variant: kit.ButtonGhost,
-				Compact: true,
-				OnClick: func() { sourcesOpen.Set(!sourcesOpen.Peek()) },
-			})
-			ui.Popover(anchor, sourcesOpen, func(panel ui.Element) {
-				panel.Style(openuiCardAttrs(ot, ot.cardBG, s.Padding(10), s.Gap(6), s.MinWidth(240), s.MaxWidth(380))...)
-				ui.Text(t.T(i18n.KeyChatOpenuiInspectSources)).Style(ot.sansAttrs(ot.uiSize, s.Semibold, ot.strongInk)...)
-				if len(rootProv.Queries) > 0 {
-					ui.Text("Queries: " + strings.Join(rootProv.Queries, ", ")).Style(ot.sansAttrs(ot.captionSize, s.Regular, ot.bodyInk)...)
-				}
-				if len(rootProv.StateVars) > 0 {
-					ui.Text("State: " + strings.Join(rootProv.StateVars, ", ")).Style(ot.sansAttrs(ot.captionSize, s.Regular, ot.bodyInk)...)
-				}
-				if len(rootProv.Formulas) > 0 {
-					ui.Text("Formulas: " + strings.Join(rootProv.Formulas, ", ")).Style(ot.sansAttrs(ot.captionSize, s.Regular, ot.mutedInk)...)
-				}
-			})
+	justify := s.End
+	if hasLive {
+		justify = s.SpaceBetween
+	}
+	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(justify), s.Wrap(true), s.Gap(6)).Children(func() {
+		if hasLive {
+			rc.renderLiveStatusStrip()
 		}
-		if hasAnnotate {
-			anchor := kit.Button(kit.ButtonProps{
-				Tokens:  t,
-				Text:    t.T(i18n.KeyChatOpenuiQuoteAnnotate),
-				Icon:    icons.Reply,
-				Variant: kit.ButtonGhost,
-				Compact: true,
-				OnClick: func() { annotateOpen.Set(!annotateOpen.Peek()) },
-			})
-			ui.Popover(anchor, annotateOpen, func(panel ui.Element) {
-				panel.Style(openuiCardAttrs(ot, ot.cardBG, s.Padding(10), s.Gap(6), s.MinWidth(260))...)
-				in := ui.TextInput(noteSig).Placeholder(t.T(i18n.KeyChatOpenuiAddNote)).Label("Annotate note")
-				in.Style(openuiSurfaceAttrs(
-					ot, ot.inputBG, ot.hairlineDefault, openuiRadiusInput,
-					kit.ApplyUIFont(t.UIFont), s.FontSize(ot.captionSize), s.Width(s.Fill), s.Padding(5, 8), s.TextColor(ot.bodyInk),
-				)...)
-				kit.Button(kit.ButtonProps{
-					Tokens:  t,
-					Text:    t.T(i18n.KeyChatOpenuiQuoteAnnotate),
-					Variant: kit.ButtonPrimary,
-					Compact: true,
-					OnClick: func() {
-						anchorID := rc.surfaceID
-						if anchorID == "" {
-							anchorID = doc.EntryName
+		if hasRight {
+			ui.Row().Style(s.Align(s.Center), s.Wrap(true), s.Gap(6)).Children(func() {
+				if hasSources {
+					anchor := kit.Button(kit.ButtonProps{
+						Tokens:  t,
+						Text:    t.T(i18n.KeyChatOpenuiInspectSources),
+						Icon:    icons.Info,
+						Variant: kit.ButtonGhost,
+						Compact: true,
+						OnClick: func() { sourcesOpen.Set(!sourcesOpen.Peek()) },
+					})
+					ui.Popover(anchor, sourcesOpen, func(panel ui.Element) {
+						panel.Style(openuiCardAttrs(ot, ot.cardBG, s.Padding(10), s.Gap(6), s.MinWidth(240), s.MaxWidth(380))...)
+						ui.Text(t.T(i18n.KeyChatOpenuiInspectSources)).Style(ot.sansAttrs(ot.uiSize, s.Semibold, ot.strongInk)...)
+						if len(rootProv.Queries) > 0 {
+							ui.Text("Queries: " + strings.Join(rootProv.Queries, ", ")).Style(ot.sansAttrs(ot.captionSize, s.Regular, ot.bodyInk)...)
 						}
-						snippet := doc.EntryName
-						if doc.Root != nil {
-							snippet = doc.Root.Type
+						if len(rootProv.StateVars) > 0 {
+							ui.Text("State: " + strings.Join(rootProv.StateVars, ", ")).Style(ot.sansAttrs(ot.captionSize, s.Regular, ot.bodyInk)...)
 						}
-						rc.onQuoteAnnotate(anchorID, snippet, strings.TrimSpace(noteSig.Peek()))
-						noteSig.Set("")
-						annotateOpen.Set(false)
-					},
-				})
-			})
-		}
-		if hasCanvas {
-			kit.Button(kit.ButtonProps{
-				Tokens:  t,
-				Text:    t.T(i18n.KeyChatCanvasOpen),
-				Icon:    icons.ExpandAll,
-				Variant: kit.ButtonGhost,
-				Compact: true,
-				OnClick: func() {
-					sid := rc.surfaceID
-					if sid == "" {
-						sid = "openui-canvas"
-					}
-					rc.onOpenCanvas(sid, t.T(i18n.KeyChatCanvasTitle), rc.sourceText)
-				},
+						if len(rootProv.Formulas) > 0 {
+							ui.Text("Formulas: " + strings.Join(rootProv.Formulas, ", ")).Style(ot.sansAttrs(ot.captionSize, s.Regular, ot.mutedInk)...)
+						}
+					})
+				}
+				if hasAnnotate {
+					anchor := kit.Button(kit.ButtonProps{
+						Tokens:  t,
+						Text:    t.T(i18n.KeyChatOpenuiQuoteAnnotate),
+						Icon:    icons.Reply,
+						Variant: kit.ButtonGhost,
+						Compact: true,
+						OnClick: func() { annotateOpen.Set(!annotateOpen.Peek()) },
+					})
+					ui.Popover(anchor, annotateOpen, func(panel ui.Element) {
+						panel.Style(openuiCardAttrs(ot, ot.cardBG, s.Padding(10), s.Gap(6), s.MinWidth(260))...)
+						in := ui.TextInput(noteSig).Placeholder(t.T(i18n.KeyChatOpenuiAddNote)).Label("Annotate note")
+						in.Style(openuiSurfaceAttrs(
+							ot, ot.inputBG, ot.hairlineDefault, openuiRadiusInput,
+							kit.ApplyUIFont(t.UIFont), s.FontSize(ot.captionSize), s.Width(s.Fill), s.Padding(5, 8), s.TextColor(ot.bodyInk),
+						)...)
+						kit.Button(kit.ButtonProps{
+							Tokens:  t,
+							Text:    t.T(i18n.KeyChatOpenuiQuoteAnnotate),
+							Variant: kit.ButtonPrimary,
+							Compact: true,
+							OnClick: func() {
+								anchorID := rc.surfaceID
+								if anchorID == "" {
+									anchorID = doc.EntryName
+								}
+								snippet := doc.EntryName
+								if doc.Root != nil {
+									snippet = doc.Root.Type
+								}
+								rc.onQuoteAnnotate(anchorID, snippet, strings.TrimSpace(noteSig.Peek()))
+								noteSig.Set("")
+								annotateOpen.Set(false)
+							},
+						})
+					})
+				}
+				if hasCanvas {
+					kit.Button(kit.ButtonProps{
+						Tokens:  t,
+						Text:    t.T(i18n.KeyChatCanvasOpen),
+						Icon:    icons.ExpandAll,
+						Variant: kit.ButtonGhost,
+						Compact: true,
+						OnClick: func() {
+							sid := rc.surfaceID
+							if sid == "" {
+								sid = "openui-canvas"
+							}
+							rc.onOpenCanvas(sid, t.T(i18n.KeyChatCanvasTitle), rc.sourceText)
+						},
+					})
+				}
 			})
 		}
 	})

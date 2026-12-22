@@ -252,9 +252,23 @@ const (
 	KeyChatOpenuiChangeChoice         Key = "chat.openui_change_choice"
 	KeyChatOpenuiExport               Key = "chat.openui_export"
 	KeyChatOpenuiSaveTemplate         Key = "chat.openui_save_template"
+	KeyChatOpenuiLive                 Key = "chat.openui_live"
+	KeyChatOpenuiPaused               Key = "chat.openui_paused"
+	KeyChatOpenuiFinished             Key = "chat.openui_finished"
+	KeyChatOpenuiError                Key = "chat.openui_error"
+	KeyChatOpenuiPause                Key = "chat.openui_pause"
+	KeyChatOpenuiResume               Key = "chat.openui_resume"
+	KeyChatOpenuiRefreshNow           Key = "chat.openui_refresh_now"
+	KeyChatOpenuiUpdatedAt            Key = "chat.openui_updated_at"
 	KeyChatCanvasTitle                Key = "chat.canvas_title"
 	KeyChatCanvasOpen                 Key = "chat.canvas_open"
 	KeyChatCanvasClose                Key = "chat.canvas_close"
+	KeyChatCanvasUndo                 Key = "chat.canvas_undo"
+	KeyChatCanvasPinToBoard           Key = "chat.canvas_pin_to_board"
+	KeyChatCanvasUpdateBoard          Key = "chat.canvas_update_board"
+	KeyChatCanvasSaveWarehouse        Key = "chat.canvas_save_warehouse"
+	KeyChatCanvasFromWarehouse        Key = "chat.canvas_from_warehouse"
+	KeyChatCanvasSwitch               Key = "chat.canvas_switch"
 	KeyChatSecretSubmit               Key = "chat.secret_submit"
 	KeyChatSecretScopeOnce            Key = "chat.secret_scope_once"
 	KeyChatSecretScopeSession         Key = "chat.secret_scope_session"
@@ -518,9 +532,23 @@ func init() {
 		KeyChatOpenuiChangeChoice:         {en: "Change", zh: "修改"},
 		KeyChatOpenuiExport:               {en: "Export", zh: "导出"},
 		KeyChatOpenuiSaveTemplate:         {en: "Save template", zh: "保存为模板"},
+		KeyChatOpenuiLive:                 {en: "Live", zh: "实时"},
+		KeyChatOpenuiPaused:               {en: "Paused", zh: "已暂停"},
+		KeyChatOpenuiFinished:             {en: "Finished", zh: "已完成"},
+		KeyChatOpenuiError:                {en: "Refresh error", zh: "刷新异常"},
+		KeyChatOpenuiPause:                {en: "Pause", zh: "暂停"},
+		KeyChatOpenuiResume:               {en: "Resume", zh: "继续"},
+		KeyChatOpenuiRefreshNow:           {en: "Refresh", zh: "立即刷新"},
+		KeyChatOpenuiUpdatedAt:            {en: "Updated", zh: "更新于"},
 		KeyChatCanvasTitle:                {en: "Canvas", zh: "画布"},
 		KeyChatCanvasOpen:                 {en: "Open Canvas", zh: "打开画布"},
 		KeyChatCanvasClose:                {en: "Close Canvas", zh: "关闭画布"},
+		KeyChatCanvasUndo:                 {en: "Undo", zh: "撤销"},
+		KeyChatCanvasPinToBoard:           {en: "Pin to Board", zh: "固定到展板"},
+		KeyChatCanvasUpdateBoard:          {en: "Update Board", zh: "更新展板"},
+		KeyChatCanvasSaveWarehouse:        {en: "Save to Warehouse", zh: "存入仓库"},
+		KeyChatCanvasFromWarehouse:        {en: "From Warehouse", zh: "从仓库新建"},
+		KeyChatCanvasSwitch:               {en: "Switch Canvas", zh: "切换画布"},
 		KeyChatSecretSubmit:               {en: "Submit securely", zh: "安全提交"},
 		KeyChatSecretScopeOnce:            {en: "Once", zh: "仅此一次"},
 		KeyChatSecretScopeSession:         {en: "This session", zh: "本次会话"},

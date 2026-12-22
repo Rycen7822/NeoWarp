@@ -4,6 +4,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/Rycen7822/NeoWarp/desktop/declarative"
@@ -168,6 +169,8 @@ type RenderProps struct {
 	Tokens            kit.Tokens
 	Doc               *Document
 	Runtime           *Runtime
+	HostPaused        ui.Reader[bool]
+	Policy            ui.Reader[LivePolicy]
 	OnAction          func(ActionEvent)
 	OnBeforeToggle    func()
 	OnPreviewLightbox func(title string, doc *ui.SVG, rawPNG []byte, w, h float32)
@@ -195,6 +198,9 @@ type renderCtx struct {
 	mdOpts            *markdown.Options
 	rt                *Runtime
 	doc               *Document
+	hostPaused        ui.Reader[bool]
+	policy            ui.Reader[LivePolicy]
+	postUI            func(func())
 	onAction          func(ActionEvent)
 	onBeforeToggle    func()
 	onPreviewLightbox func(title string, doc *ui.SVG, rawPNG []byte, w, h float32)
@@ -326,65 +332,103 @@ func RenderDocument(props RenderProps) ui.Element {
 	var cachedMDOpts *markdown.Options
 	var lastNotDrawnDoc *Document
 	c := ui.Current()
-	type refreshTimerEpoch struct {
-		stopped bool
-		cancels map[string]func()
+	mountID := rt.attachMount()
+	var disposed atomic.Bool
+	type armedTimer struct {
+		dur    time.Duration
+		epoch  uint64
+		cancel func()
 	}
-	var activeTimers *refreshTimerEpoch
+	timers := make(map[string]*armedTimer)
+	lastPolicy := rt.Policy()
+	lastPaused := false
+	wasPaused := false
+	initialized := false
+
 	stopTimers := func() {
-		if activeTimers == nil {
-			return
-		}
-		activeTimers.stopped = true
-		for _, fn := range activeTimers.cancels {
-			if fn != nil {
-				fn()
+		for _, tm := range timers {
+			if tm != nil && tm.cancel != nil {
+				tm.cancel()
 			}
 		}
-		clear(activeTimers.cancels)
-		activeTimers = nil
+		clear(timers)
 	}
-	ui.OnCleanup(stopTimers)
-
-	scheduleQueryRefreshes := func() {
+	ui.OnCleanup(func() {
+		disposed.Store(true)
 		stopTimers()
-		if c == nil {
+		rt.detachMount(mountID)
+	})
+
+	postUI := func(fn func()) {
+		if disposed.Load() || c == nil || fn == nil {
+			return
+		}
+		c.Post(func() {
+			if disposed.Load() {
+				return
+			}
+			fn()
+		})
+	}
+
+	syncTimers := func(policy LivePolicy) {
+		if disposed.Load() || c == nil || lastPaused || !rt.hasToolHandler() {
+			stopTimers()
 			return
 		}
 		sched := rt.RefreshScheduleSeconds()
 		if len(sched) == 0 {
+			stopTimers()
 			return
 		}
-		epoch := &refreshTimerEpoch{cancels: make(map[string]func(), len(sched))}
-		activeTimers = epoch
-		for _, qid := range slices.Sorted(maps.Keys(sched)) {
-			secs := sched[qid]
-			if secs <= 0 {
+		desired := make(map[string]time.Duration, len(sched))
+		for _, id := range slices.Sorted(maps.Keys(sched)) {
+			secs, ok := rt.EffectiveRefreshSeconds(id, policy)
+			if !ok || secs <= 0 {
+				continue
+			}
+			desired[id] = time.Duration(secs) * time.Second
+		}
+		for id, tm := range timers {
+			dur, keep := desired[id]
+			if !keep || tm == nil || tm.dur != dur || tm.epoch != rt.queryEpochOf(id) || rt.isQueryInFlight(id) {
+				if tm != nil && tm.cancel != nil {
+					tm.cancel()
+				}
+				delete(timers, id)
+			}
+		}
+		for _, qid := range slices.Sorted(maps.Keys(desired)) {
+			if rt.isQueryInFlight(qid) {
+				continue
+			}
+			if _, exists := timers[qid]; exists {
 				continue
 			}
 			id := qid
-			dur := time.Duration(secs * float64(time.Second))
-			if dur < 100*time.Millisecond {
-				dur = 100 * time.Millisecond
-			}
-			var arm func()
-			arm = func() {
-				if epoch.stopped {
+			dur := desired[qid]
+			entry := &armedTimer{dur: dur, epoch: rt.queryEpochOf(id)}
+			entry.cancel = c.After(dur, func() {
+				if timers[id] == entry {
+					delete(timers, id)
+				}
+				if disposed.Load() || lastPaused {
 					return
 				}
-				epoch.cancels[id] = c.After(dur, func() {
-					if epoch.stopped {
-						return
-					}
-					rt.RefreshQuery(id)
-					if epoch.stopped {
-						return
-					}
-					arm()
-				})
-			}
-			arm()
+				if _, ok := rt.EffectiveRefreshSeconds(id, lastPolicy); !ok {
+					return
+				}
+				rt.RefreshQueryAsync(id, postUI)
+			})
+			timers[id] = entry
 		}
+	}
+
+	type liveScheduleState struct {
+		docRev     uint64
+		userPaused bool
+		hostPaused bool
+		policy     LivePolicy
 	}
 
 	root := ui.Column().Role(ui.RoleRegion).Label("OpenUI native view").Style(
@@ -395,16 +439,59 @@ func RenderDocument(props RenderProps) ui.Element {
 
 	root.Children(func() {
 		ui.Watch(
-			func() uint64 { return rt.DocRevision().Get() },
-			func(_, _ uint64) {
-				rt.runQueriesIfNeeded()
-				scheduleQueryRefreshes()
+			func() liveScheduleState {
+				st := liveScheduleState{
+					docRev:     rt.DocRevision().Get(),
+					userPaused: rt.LivePaused().Get(),
+					policy:     rt.Policy(),
+				}
+				if props.HostPaused != nil {
+					st.hostPaused = props.HostPaused.Get()
+				}
+				if props.Policy != nil {
+					st.policy = props.Policy.Get().Normalize()
+				}
+				return st
+			},
+			func(cur, prev liveScheduleState) {
+				if disposed.Load() {
+					return
+				}
+				lastPolicy = cur.policy
+				rt.SetPolicy(cur.policy)
+				effPaused := cur.userPaused || (cur.policy.AutoPauseInactive && cur.hostPaused)
+				lastPaused = effPaused
+				if effPaused {
+					stopTimers()
+					rt.CancelInFlight()
+					wasPaused = true
+				} else if wasPaused {
+					wasPaused = false
+					rt.refreshActivePollingAsync(postUI)
+					rt.runQueriesIfNeededAsync(postUI)
+					syncTimers(cur.policy)
+				} else {
+					if !initialized || cur.docRev != prev.docRev {
+						rt.runQueriesIfNeededAsync(postUI)
+					}
+					syncTimers(cur.policy)
+				}
+				initialized = true
 				if props.OnReportNotDrawn != nil {
 					if curDoc := rt.CurrentDocument(); curDoc != nil && !curDoc.Streaming && curDoc.Root == nil && curDoc != lastNotDrawnDoc {
 						lastNotDrawnDoc = curDoc
 						props.OnReportNotDrawn(slices.Clone(curDoc.Errors))
 					}
 				}
+			},
+		)
+		ui.Watch(
+			func() uint64 { return rt.QueryRevision().Get() },
+			func(_, _ uint64) {
+				if disposed.Load() || lastPaused {
+					return
+				}
+				syncTimers(lastPolicy)
 			},
 		)
 		ui.Dynamic(func() {
@@ -419,6 +506,9 @@ func RenderDocument(props RenderProps) ui.Element {
 				mdOpts:            cachedMDOpts,
 				rt:                rt,
 				doc:               doc,
+				hostPaused:        props.HostPaused,
+				policy:            props.Policy,
+				postUI:            postUI,
 				onAction:          props.OnAction,
 				onBeforeToggle:    props.OnBeforeToggle,
 				onPreviewLightbox: props.OnPreviewLightbox,

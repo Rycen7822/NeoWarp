@@ -91,7 +91,9 @@ var navItems = []navEntry{
 		keywords: "ade plugins approvals runtime deactivate " +
 			"chat agent queue follow up width font scale bots daemon keep alive auto approve " +
 			"self control mcp external client token cli wsl " +
-			"插件 审批 停用 对话 聊天 智能体 队列 宽度 缩放 守护进程 自控 外部 客户端 令牌",
+			"live monitoring refresh polling loopback " +
+			"插件 审批 停用 对话 聊天 智能体 队列 宽度 缩放 守护进程 自控 外部 客户端 令牌 " +
+			"实时 监控 轮询 回环 降频 展板 画布",
 	},
 	{
 		id:       SectionPrivacy,
@@ -1684,6 +1686,8 @@ func (v viewRenderer) renderADESection(tokens kit.Tokens) {
 		v.host.ToggleBotsAutoApproveUIActions,
 	)
 
+	v.renderLiveMonitoringSettings(tokens, st)
+
 	renderDivider(tokens)
 	renderHeading(tokens, v.T(i18n.KeySettingsSelfControlHeading))
 	renderToggleRow(
@@ -1783,6 +1787,92 @@ func (v viewRenderer) renderADESection(tokens kit.Tokens) {
 				v.host.OpenApprovalsPane()
 			})
 		},
+	)
+}
+
+func (v viewRenderer) renderLiveMonitoringSettings(tokens kit.Tokens, st config.Settings) {
+	disabled := !st.BotsEnabled
+	headingCol := kit.Color(tokens.Palette.TextSub)
+	if disabled {
+		headingCol = kit.Color(tokens.Palette.TextHint).Alpha(0.75)
+	}
+	ui.Text(v.T(i18n.KeySettingsBotsLiveMonitoring)).Style(
+		kit.ApplyUIFont(tokens.UIFont),
+		s.FontSize(kit.CompactFontSize(tokens.UIFont)),
+		s.FontWeight(s.Semibold),
+		s.TextColor(headingCol),
+		s.Margin(12, 0, 2, 0),
+		s.NoWrap(true),
+	)
+	renderSelectRowState(
+		tokens,
+		v.T(i18n.KeySettingsBotsLiveMinRefresh),
+		v.T(i18n.KeySettingsBotsLiveMinRefreshDesc),
+		"Live monitoring minimum refresh selector",
+		240,
+		strconv.Itoa(st.EffectiveLiveUIMinRefreshSec()),
+		[]selectOption{
+			{value: "1", label: "1s"},
+			{value: "2", label: "2s"},
+			{value: "3", label: "3s"},
+			{value: "5", label: "5s"},
+			{value: "10", label: "10s"},
+		},
+		disabled,
+		intSelectHandler(v.host.SetLiveUIMinRefreshSec),
+	)
+	renderSelectRowState(
+		tokens,
+		v.T(i18n.KeySettingsBotsLiveMaxPoints),
+		v.T(i18n.KeySettingsBotsLiveMaxPointsDesc),
+		"Live monitoring default history points selector",
+		240,
+		strconv.Itoa(st.EffectiveLiveUIMaxPoints()),
+		[]selectOption{
+			{value: "120", label: "120"},
+			{value: "240", label: "240"},
+			{value: "500", label: "500"},
+			{value: "1000", label: "1000"},
+		},
+		disabled,
+		intSelectHandler(v.host.SetLiveUIMaxPoints),
+	)
+	renderSelectRowState(
+		tokens,
+		v.T(i18n.KeySettingsBotsLiveIdleSlowdown),
+		v.T(i18n.KeySettingsBotsLiveIdleSlowdownDesc),
+		"Live monitoring idle slowdown selector",
+		240,
+		strconv.Itoa(st.EffectiveLiveUIIdleSlowdownSec()),
+		[]selectOption{
+			{value: "0", label: v.T(i18n.KeySettingsBotsLiveIdleOff)},
+			{value: "15", label: "15s"},
+			{value: "30", label: "30s"},
+			{value: "60", label: "60s"},
+			{value: "120", label: "120s"},
+		},
+		disabled,
+		intSelectHandler(v.host.SetLiveUIIdleSlowdownSec),
+	)
+	autoPause := st.EffectiveLiveUIAutoPauseInactive()
+	renderToggleRowState(
+		tokens,
+		v.T(i18n.KeySettingsBotsLiveAutoPause),
+		v.T(i18n.KeySettingsBotsLiveAutoPauseDesc),
+		"Auto-pause inactive surfaces",
+		autoPause,
+		disabled,
+		func() { v.host.SetLiveUIAutoPauseInactive(!autoPause) },
+	)
+	loopbackHTTP := st.EffectiveLiveUILoopbackHTTPEnabled()
+	renderToggleRowState(
+		tokens,
+		v.T(i18n.KeySettingsBotsLiveLoopbackHTTP),
+		v.T(i18n.KeySettingsBotsLiveLoopbackHTTPDesc),
+		"Allow local loopback HTTP probes",
+		loopbackHTTP,
+		disabled,
+		func() { v.host.SetLiveUILoopbackHTTPEnabled(!loopbackHTTP) },
 	)
 }
 
@@ -2303,8 +2393,71 @@ func renderSelectRow(
 	options []selectOption,
 	onChange func(string),
 ) {
-	renderRow(tokens, title, subtitle, func() {
+	renderSelectRowState(tokens, title, subtitle, selectLabel, width, currentVal, options, false, onChange)
+}
+
+func renderSelectRowState(
+	tokens kit.Tokens,
+	title, subtitle, selectLabel string,
+	width float32,
+	currentVal string,
+	options []selectOption,
+	disabled bool,
+	onChange func(string),
+) {
+	renderRowState(tokens, title, subtitle, disabled, func() {
+		if disabled {
+			renderDisabledSelect(tokens, selectLabel, width, currentVal, options)
+			return
+		}
 		renderSelect(tokens, selectLabel, width, currentVal, options, onChange)
+	})
+}
+
+func renderDisabledSelect(
+	tokens kit.Tokens,
+	label string,
+	width float32,
+	currentVal string,
+	options []selectOption,
+) {
+	p := tokens.Palette
+	sep := float32(tokens.Ruler.PanelSeparatorWidth)
+	bg, _ := controlSurfaceColors(p)
+
+	display := currentVal
+	for _, opt := range options {
+		if opt.value == currentVal {
+			display = opt.label
+			break
+		}
+	}
+
+	ui.ButtonBase().Label(label).Disabled(true).Style(
+		s.Width(width),
+		s.Height(controlHeight),
+		s.Padding(0, 10, 0, 12),
+		s.Align(s.Center),
+		s.Justify(s.SpaceBetween),
+		s.Gap(8),
+		s.Radius(kit.RadiusMD),
+		s.Background(bg),
+		s.BorderWidth(sep),
+		s.BorderColor(kit.Color(p.Outline)),
+		s.Opacity(0.45),
+		s.NoShrink(true),
+	).Children(func() {
+		ui.Text(display).Style(
+			kit.ApplyUIFont(tokens.UIFont),
+			s.FontSize(kit.CompactFontSize(tokens.UIFont)),
+			s.TextColor(kit.Color(p.TextMain)),
+			s.SingleLine(true),
+			s.Grow(1),
+			s.MinWidth(0),
+		)
+		ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
+			icons.Render(icons.ChevronDown, 15)
+		})
 	})
 }
 

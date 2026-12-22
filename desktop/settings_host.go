@@ -701,6 +701,43 @@ func (h shellSettingsHost) ToggleBotsAutoApproveUIActions() {
 	})
 }
 
+func (sh *Shell) updateLiveUISetting(mutate func(*config.Settings)) {
+	_ = sh.mutateSettings(mutate)
+}
+
+func (h shellSettingsHost) SetLiveUIMinRefreshSec(sec int) {
+	h.updateLiveUISetting(func(s *config.Settings) {
+		s.LiveUIMinRefreshSec = sec
+		s.LiveUIMinRefreshSec = s.EffectiveLiveUIMinRefreshSec()
+	})
+}
+
+func (h shellSettingsHost) SetLiveUIMaxPoints(maxPoints int) {
+	h.updateLiveUISetting(func(s *config.Settings) {
+		s.LiveUIMaxPoints = maxPoints
+		s.LiveUIMaxPoints = s.EffectiveLiveUIMaxPoints()
+	})
+}
+
+func (h shellSettingsHost) SetLiveUIIdleSlowdownSec(sec int) {
+	h.updateLiveUISetting(func(s *config.Settings) {
+		s.LiveUIIdleSlowdownSec = config.IntPtr(sec)
+		s.LiveUIIdleSlowdownSec = config.IntPtr(s.EffectiveLiveUIIdleSlowdownSec())
+	})
+}
+
+func (h shellSettingsHost) SetLiveUIAutoPauseInactive(enabled bool) {
+	h.updateLiveUISetting(func(s *config.Settings) {
+		s.LiveUIAutoPauseInactive = config.BoolPtr(enabled)
+	})
+}
+
+func (h shellSettingsHost) SetLiveUILoopbackHTTPEnabled(enabled bool) {
+	h.updateLiveUISetting(func(s *config.Settings) {
+		s.LiveUILoopbackHTTPEnabled = config.BoolPtr(enabled)
+	})
+}
+
 type selfControlSetParams struct {
 	PluginEnabled          bool `json:"plugin_enabled"`
 	ExternalClientsEnabled bool `json:"external_clients_enabled"`

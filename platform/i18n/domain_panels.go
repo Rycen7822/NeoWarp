@@ -168,6 +168,29 @@ const (
 	KeyDeclarativeToggleSeries      Key = "declarative.toggle_series"
 	KeyBotsHomeWidgetsTitle         Key = "bots.home_widgets_title"
 	KeyBotsHomeWidgetEmpty          Key = "bots.home_widget_empty"
+	KeyBoardTitle                   Key = "board.title"
+	KeyBoardToggle                  Key = "board.toggle"
+	KeyBoardEmptyTitle              Key = "board.empty_title"
+	KeyBoardEmptyDesc               Key = "board.empty_desc"
+	KeyBoardEditInCanvas            Key = "board.edit_in_canvas"
+	KeyBoardUnpin                   Key = "board.unpin"
+	KeyBoardViewStacked             Key = "board.view_stacked"
+	KeyBoardViewFocused             Key = "board.view_focused"
+	KeyBoardCollapse                Key = "board.collapse"
+	KeyBoardExpand                  Key = "board.expand"
+	KeyWarehouseTitle               Key = "warehouse.title"
+	KeyWarehouseSearch              Key = "warehouse.search"
+	KeyWarehouseOpenCanvas          Key = "warehouse.open_canvas"
+	KeyWarehousePinBoard            Key = "warehouse.pin_board"
+	KeyWarehouseSaveTitle           Key = "warehouse.save_title"
+	KeyWarehouseFieldID             Key = "warehouse.field_id"
+	KeyWarehouseFieldName           Key = "warehouse.field_name"
+	KeyWarehouseFieldDesc           Key = "warehouse.field_desc"
+	KeyWarehouseFieldTags           Key = "warehouse.field_tags"
+	KeyWarehouseBuiltin             Key = "warehouse.builtin"
+	KeyWarehouseCustom              Key = "warehouse.custom"
+	KeyWarehouseDelete              Key = "warehouse.delete"
+	KeyWarehouseEmpty               Key = "warehouse.empty"
 )
 
 func init() {
@@ -373,5 +396,31 @@ func init() {
 		KeyDeclarativeToggleSeries:      {en: "Toggle series", zh: "显隐序列"},
 		KeyBotsHomeWidgetsTitle:         {en: "Widgets", zh: "小组件"},
 		KeyBotsHomeWidgetEmpty:          {en: "No pinned widgets yet.", zh: "暂无置顶小组件。"},
+		KeyBoardTitle:                   {en: "Board", zh: "展板"},
+		KeyBoardToggle:                  {en: "Toggle Board", zh: "切换展板栏"},
+		KeyBoardEmptyTitle:              {en: "No pinned boards", zh: "暂无固定展板"},
+		KeyBoardEmptyDesc: {
+			en: "Pin a live Canvas or pick a Warehouse template to monitor across all tabs.",
+			zh: "将画布固定到这里，或从仓库创建模板，跨标签页长期实时查看。",
+		},
+		KeyBoardEditInCanvas:   {en: "Edit in Canvas", zh: "在画布中编辑"},
+		KeyBoardUnpin:          {en: "Unpin", zh: "取消固定"},
+		KeyBoardViewStacked:    {en: "Stacked", zh: "堆叠"},
+		KeyBoardViewFocused:    {en: "Focused", zh: "单卡"},
+		KeyBoardCollapse:       {en: "Collapse", zh: "折叠"},
+		KeyBoardExpand:         {en: "Expand", zh: "展开"},
+		KeyWarehouseTitle:      {en: "Warehouse", zh: "模板仓库"},
+		KeyWarehouseSearch:     {en: "Search templates...", zh: "搜索模板..."},
+		KeyWarehouseOpenCanvas: {en: "Open in Canvas", zh: "打开到画布"},
+		KeyWarehousePinBoard:   {en: "Pin to Board", zh: "固定到展板"},
+		KeyWarehouseSaveTitle:  {en: "Save to Warehouse", zh: "保存到模板仓库"},
+		KeyWarehouseFieldID:    {en: "Template ID", zh: "模板 ID"},
+		KeyWarehouseFieldName:  {en: "Name", zh: "名称"},
+		KeyWarehouseFieldDesc:  {en: "Description", zh: "简短描述"},
+		KeyWarehouseFieldTags:  {en: "Tags (comma-separated)", zh: "标签（逗号分隔）"},
+		KeyWarehouseBuiltin:    {en: "Built-in", zh: "内置"},
+		KeyWarehouseCustom:     {en: "Custom", zh: "自定义"},
+		KeyWarehouseDelete:     {en: "Delete", zh: "删除"},
+		KeyWarehouseEmpty:      {en: "No matching templates", zh: "未找到匹配模板"},
 	})
 }

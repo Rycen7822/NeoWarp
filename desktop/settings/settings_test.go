@@ -140,17 +140,22 @@ func TestSplitShortcutChord(t *testing.T) {
 }
 
 type fakeSettingsHost struct {
-	tr                 *i18n.Translator
-	st                 config.Settings
-	km                 *config.Keymap
-	state              *State
-	lastAction         string
-	lastChord          string
-	opacity            int
-	selfControlToggles int
-	externalToggles    int
-	copyConfigCalls    int
-	resetTokenCalls    int
+	tr                    *i18n.Translator
+	st                    config.Settings
+	km                    *config.Keymap
+	state                 *State
+	lastAction            string
+	lastChord             string
+	opacity               int
+	selfControlToggles    int
+	externalToggles       int
+	copyConfigCalls       int
+	resetTokenCalls       int
+	liveMinRefreshCalls   []int
+	liveMaxPointsCalls    []int
+	liveIdleSlowdownCalls []int
+	liveAutoPauseCalls    []bool
+	liveLoopbackCalls     []bool
 }
 
 func (h *fakeSettingsHost) Translator() *i18n.Translator { return h.tr }
@@ -246,6 +251,26 @@ func (h *fakeSettingsHost) AdjustChatFontScale(int)         {}
 func (h *fakeSettingsHost) ToggleBotsEnabled()              {}
 func (h *fakeSettingsHost) ToggleBotsKeepDaemonAlive()      {}
 func (h *fakeSettingsHost) ToggleBotsAutoApproveUIActions() {}
+func (h *fakeSettingsHost) SetLiveUIMinRefreshSec(sec int) {
+	h.liveMinRefreshCalls = append(h.liveMinRefreshCalls, sec)
+	h.st.LiveUIMinRefreshSec = sec
+}
+func (h *fakeSettingsHost) SetLiveUIMaxPoints(maxPoints int) {
+	h.liveMaxPointsCalls = append(h.liveMaxPointsCalls, maxPoints)
+	h.st.LiveUIMaxPoints = maxPoints
+}
+func (h *fakeSettingsHost) SetLiveUIIdleSlowdownSec(sec int) {
+	h.liveIdleSlowdownCalls = append(h.liveIdleSlowdownCalls, sec)
+	h.st.LiveUIIdleSlowdownSec = config.IntPtr(sec)
+}
+func (h *fakeSettingsHost) SetLiveUIAutoPauseInactive(enabled bool) {
+	h.liveAutoPauseCalls = append(h.liveAutoPauseCalls, enabled)
+	h.st.LiveUIAutoPauseInactive = config.BoolPtr(enabled)
+}
+func (h *fakeSettingsHost) SetLiveUILoopbackHTTPEnabled(enabled bool) {
+	h.liveLoopbackCalls = append(h.liveLoopbackCalls, enabled)
+	h.st.LiveUILoopbackHTTPEnabled = config.BoolPtr(enabled)
+}
 func (h *fakeSettingsHost) ToggleAgentSelfControlPlugin() {
 	h.selfControlToggles++
 	h.st.AgentSelfControlPluginEnabled = !h.st.AgentSelfControlPluginEnabled
@@ -551,6 +576,149 @@ func TestSettingsAgentSelfControlPluginCardAndLocales(t *testing.T) {
 			}
 			if _, ok := tt.Find("Copy Agent Self-Control config"); ok {
 				t.Fatal("copy config button must hide when external clients toggle is off")
+			}
+		})
+	}
+}
+
+func TestSettingsLiveMonitoringControlsAndSearch(t *testing.T) {
+	for _, tc := range []struct {
+		loc         config.Locale
+		searchQuery string
+	}{
+		{loc: config.LocaleEN, searchQuery: "loopback"},
+		{loc: config.LocaleZhCN, searchQuery: "回环"},
+	} {
+		t.Run(string(tc.loc), func(t *testing.T) {
+			cfg := config.DefaultSettings()
+			cfg.Locale = tc.loc
+			cfg.BotsEnabled = false
+			km, err := config.NewKeymap(nil)
+			if err != nil {
+				t.Fatalf("NewKeymap: %v", err)
+			}
+			tr := i18n.NewTranslator(tc.loc)
+			st := NewState(cfg)
+			st.Open.Set(true)
+			st.Active.Set(true)
+			st.Section.Set(SectionADE)
+
+			host := &fakeSettingsHost{tr: tr, st: cfg, km: km, state: st}
+			rev := ui.NewSignal(0)
+			tok := kit.TokensFromTheme(theme.Campbell(), cfg.UIFont, cfg.TerminalFont)
+			tok.Locale = tc.loc
+			tt := ui.NewTester(func() {
+				ui.Dynamic(func() {
+					_ = rev.Get()
+					Render(ViewProps{Tokens: tok, State: st, Host: host})
+				})
+			}, 1280, 1800)
+			defer tt.Close()
+			tt.Frame()
+
+			st.Search.Set(tc.searchQuery)
+			tt.Frame()
+			if !tt.HasText(tr.T(i18n.KeySettingsNavAdePlugins)) {
+				t.Fatalf("search %q did not match ADE & Plugins section", tc.searchQuery)
+			}
+			st.Search.Set("")
+			tt.Frame()
+
+			if !tt.HasText(tr.T(i18n.KeySettingsBotsLiveMonitoring)) {
+				t.Fatalf("missing Live Monitoring sub-group heading %q", tr.T(i18n.KeySettingsBotsLiveMonitoring))
+			}
+			_ = tt.Click("Live monitoring minimum refresh selector")
+			_ = tt.Click("Auto-pause inactive surfaces")
+			_ = tt.Click("Allow local loopback HTTP probes")
+			tt.Frame()
+			if len(host.liveMinRefreshCalls) != 0 || len(host.liveAutoPauseCalls) != 0 || len(host.liveLoopbackCalls) != 0 {
+				t.Fatalf("disabled Live Monitoring controls invoked callbacks when BotsEnabled=false")
+			}
+
+			host.st.BotsEnabled = true
+			rev.Set(rev.Peek() + 1)
+			tt.Frame()
+
+			for _, key := range []i18n.Key{
+				i18n.KeySettingsBotsLiveMinRefresh,
+				i18n.KeySettingsBotsLiveMaxPoints,
+				i18n.KeySettingsBotsLiveIdleSlowdown,
+				i18n.KeySettingsBotsLiveAutoPause,
+				i18n.KeySettingsBotsLiveLoopbackHTTP,
+			} {
+				if !tt.HasText(tr.T(key)) {
+					t.Fatalf("missing Live Monitoring label %q", tr.T(key))
+				}
+			}
+
+			if err := tt.Click("Live monitoring minimum refresh selector"); err != nil {
+				t.Fatalf("open min refresh selector: %v", err)
+			}
+			tt.Frame()
+			if err := tt.Click("5s"); err != nil {
+				t.Fatalf("select 5s: %v", err)
+			}
+			rev.Set(rev.Peek() + 1)
+			tt.Frame()
+			if len(host.liveMinRefreshCalls) != 1 || host.liveMinRefreshCalls[0] != 5 {
+				t.Fatalf("SetLiveUIMinRefreshSec calls = %v, want [5]", host.liveMinRefreshCalls)
+			}
+
+			if err := tt.Click("Live monitoring default history points selector"); err != nil {
+				t.Fatalf("open max points selector: %v", err)
+			}
+			tt.Frame()
+			if err := tt.Click("500"); err != nil {
+				t.Fatalf("select 500: %v", err)
+			}
+			rev.Set(rev.Peek() + 1)
+			tt.Frame()
+			if len(host.liveMaxPointsCalls) != 1 || host.liveMaxPointsCalls[0] != 500 {
+				t.Fatalf("SetLiveUIMaxPoints calls = %v, want [500]", host.liveMaxPointsCalls)
+			}
+
+			if err := tt.Click("Live monitoring idle slowdown selector"); err != nil {
+				t.Fatalf("open idle slowdown selector: %v", err)
+			}
+			tt.Frame()
+			if err := tt.Click(tr.T(i18n.KeySettingsBotsLiveIdleOff)); err != nil {
+				t.Fatalf("select Off: %v", err)
+			}
+			rev.Set(rev.Peek() + 1)
+			tt.Frame()
+			if len(host.liveIdleSlowdownCalls) != 1 || host.liveIdleSlowdownCalls[0] != 0 {
+				t.Fatalf("SetLiveUIIdleSlowdownSec calls = %v, want [0]", host.liveIdleSlowdownCalls)
+			}
+
+			if err := tt.Click("Live monitoring idle slowdown selector"); err != nil {
+				t.Fatalf("re-open idle slowdown selector: %v", err)
+			}
+			tt.Frame()
+			if err := tt.Click("60s"); err != nil {
+				t.Fatalf("select 60s: %v", err)
+			}
+			rev.Set(rev.Peek() + 1)
+			tt.Frame()
+			if len(host.liveIdleSlowdownCalls) != 2 || host.liveIdleSlowdownCalls[1] != 60 {
+				t.Fatalf("SetLiveUIIdleSlowdownSec calls = %v, want [0 60]", host.liveIdleSlowdownCalls)
+			}
+
+			if err := tt.Click("Auto-pause inactive surfaces"); err != nil {
+				t.Fatalf("click auto-pause toggle: %v", err)
+			}
+			rev.Set(rev.Peek() + 1)
+			tt.Frame()
+			if len(host.liveAutoPauseCalls) != 1 || host.liveAutoPauseCalls[0] != false {
+				t.Fatalf("SetLiveUIAutoPauseInactive calls = %v, want [false]", host.liveAutoPauseCalls)
+			}
+
+			if err := tt.Click("Allow local loopback HTTP probes"); err != nil {
+				t.Fatalf("click loopback HTTP toggle: %v", err)
+			}
+			rev.Set(rev.Peek() + 1)
+			tt.Frame()
+			if len(host.liveLoopbackCalls) != 1 || host.liveLoopbackCalls[0] != false {
+				t.Fatalf("SetLiveUILoopbackHTTPEnabled calls = %v, want [false]", host.liveLoopbackCalls)
 			}
 		})
 	}
