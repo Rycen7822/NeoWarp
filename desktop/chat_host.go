@@ -1592,29 +1592,43 @@ func (sh *Shell) chatActionsFor(sess *chatui.SessionState, coverPaneID string) c
 			sh.sendAllQueuedChatAsync(sess)
 		},
 		OnResumeQueue: func() {
-			if sess != nil {
-				sh.chatQueueActionAsync(sess, rpcv1.MethodChatQueueResume, map[string]any{"session_id": sess.SessionID})
-			}
-		},
-		OnEditQueued: func(id, text string) {
-			if sess != nil {
-				sh.chatQueueActionAsync(sess, rpcv1.MethodChatQueueEdit, map[string]any{
-					"session_id": sess.SessionID,
-					"message_id": id,
-					"text":       text,
-				})
-			}
-		},
-		OnMoveQueued: func(_ string, _ int) {
 			if sess == nil {
 				return
 			}
-			cur := sess.Queue.Peek()
-			if len(cur) == 0 {
+			rb := chatQueueRollback{pause: sess.QueuePause.Peek(), hasPause: true}
+			sh.chatQueueActionWithRollbackAsync(sess, rpcv1.MethodChatQueueResume, map[string]any{"session_id": sess.SessionID}, rb)
+		},
+		OnEditQueued: func(id, text string) {
+			if sess == nil {
 				return
 			}
-			ids := make([]string, 0, len(cur))
-			for _, item := range cur {
+			rb := chatQueueRollback{queue: slices.Clone(sess.Queue.Peek()), hasQueue: true}
+			sh.chatQueueActionWithRollbackAsync(sess, rpcv1.MethodChatQueueEdit, map[string]any{
+				"session_id": sess.SessionID,
+				"message_id": id,
+				"text":       text,
+			}, rb)
+		},
+		OnMoveQueued: func(id string, delta int) {
+			if sess == nil {
+				return
+			}
+			prev := slices.Clone(sess.Queue.Peek())
+			if len(prev) == 0 {
+				return
+			}
+			reordered := slices.Clone(prev)
+			for i := range reordered {
+				if reordered[i].ID == id {
+					j := i + delta
+					if j >= 0 && j < len(reordered) {
+						reordered[i], reordered[j] = reordered[j], reordered[i]
+					}
+					break
+				}
+			}
+			ids := make([]string, 0, len(reordered))
+			for _, item := range reordered {
 				if item.ID != "" {
 					ids = append(ids, item.ID)
 				}
@@ -1622,18 +1636,21 @@ func (sh *Shell) chatActionsFor(sess *chatui.SessionState, coverPaneID string) c
 			if len(ids) == 0 {
 				return
 			}
-			sh.chatQueueActionAsync(sess, rpcv1.MethodChatQueueReorder, map[string]any{
+			rb := chatQueueRollback{queue: prev, hasQueue: true}
+			sh.chatQueueActionWithRollbackAsync(sess, rpcv1.MethodChatQueueReorder, map[string]any{
 				"session_id":  sess.SessionID,
 				"message_ids": ids,
-			})
+			}, rb)
 		},
 		OnRemoveQueued: func(id string) {
-			if sess != nil {
-				sh.chatQueueActionAsync(sess, rpcv1.MethodChatQueueRemove, map[string]any{
-					"session_id": sess.SessionID,
-					"message_id": id,
-				})
+			if sess == nil {
+				return
 			}
+			rb := chatQueueRollback{queue: slices.Clone(sess.Queue.Peek()), hasQueue: true}
+			sh.chatQueueActionWithRollbackAsync(sess, rpcv1.MethodChatQueueRemove, map[string]any{
+				"session_id": sess.SessionID,
+				"message_id": id,
+			}, rb)
 		},
 		OnSteerQueued: func(id string) {
 			sh.steerQueuedChatAsync(sess, id)

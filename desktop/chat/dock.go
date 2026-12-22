@@ -825,10 +825,10 @@ func renderTrayQueueSection(
 				dynCT := dockChatTokensGet(t, state)
 				if pause.Paused {
 					dockGhostAction(dynCT, dynCT.Tokens.T(i18n.KeyChatResume2), "Resume queue", func() {
-						state.QueuePause.Set(QueuePauseState{})
 						if actions != nil {
 							actions.ResumeQueue()
 						}
+						state.QueuePause.Set(QueuePauseState{})
 					})
 				}
 				if len(items) > 1 {
@@ -841,12 +841,12 @@ func renderTrayQueueSection(
 				if len(items) > 0 {
 					dockGhostAction(dynCT, dynCT.Tokens.T(i18n.KeyChatClearAll), "Clear all queued", func() {
 						prev := slices.Clone(state.Queue.Peek())
-						state.Queue.Set(nil)
 						if actions != nil {
 							for _, it := range prev {
 								actions.RemoveQueued(it.ID)
 							}
 						}
+						state.Queue.Set(nil)
 					})
 				}
 			})
@@ -886,10 +886,10 @@ func renderTrayQueueSection(
 								dockCompactButton(ct, ct.Tokens.T(i18n.KeyCommonSave), "Save queued edit", true, func() {
 									txt := editBuf.Peek()
 									editingID.Set("")
-									updateQueuedItem(state, itemID, txt)
 									if actions != nil {
 										actions.EditQueued(itemID, txt)
 									}
+									updateQueuedItem(state, itemID, txt)
 								})
 							})
 						})
@@ -966,18 +966,18 @@ func renderQueuedMessageRow(
 		).Children(func() {
 			ui.Show(canMoveUp, func() {
 				dockIconButton(ct, icons.ChevronUp, 13, 24, ChatRadiusSM, "Move queued up "+itemID, ct.Tokens.T(i18n.KeyChatMoveUp), func() {
-					moveQueuedItem(state, itemID, -1)
 					if actions != nil {
 						actions.MoveQueued(itemID, -1)
 					}
+					moveQueuedItem(state, itemID, -1)
 				})
 			})
 			ui.Show(canMoveDown, func() {
 				dockIconButton(ct, icons.ChevronDown, 13, 24, ChatRadiusSM, "Move queued down "+itemID, ct.Tokens.T(i18n.KeyChatMoveDown), func() {
-					moveQueuedItem(state, itemID, 1)
 					if actions != nil {
 						actions.MoveQueued(itemID, 1)
 					}
+					moveQueuedItem(state, itemID, 1)
 				})
 			})
 			dockIconButton(ct, icons.Pencil, 13, 24, ChatRadiusSM, "Edit queued "+itemID, ct.Tokens.T(i18n.KeyCommonEdit), func() {
@@ -985,10 +985,10 @@ func renderQueuedMessageRow(
 				editingID.Set(itemID)
 			})
 			dockIconButton(ct, icons.Trash, 13, 24, ChatRadiusSM, "Remove queued "+itemID, ct.Tokens.T(i18n.KeyCommonDelete), func() {
-				removeQueuedItem(state, itemID)
 				if actions != nil {
 					actions.RemoveQueued(itemID)
 				}
+				removeQueuedItem(state, itemID)
 			})
 		})
 		ui.Dynamic(func() {

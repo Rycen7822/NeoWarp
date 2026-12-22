@@ -986,3 +986,52 @@ func TestPreviewC3_AsyncImageDecodePostsToUIThreadAndDropsStale(t *testing.T) {
 	}
 	assertReactiveClean(t, tt)
 }
+
+func TestPreviewC4_SetErrorCancelsInFlightImageDecode(t *testing.T) {
+	host := workspace.Host{Kind: workspace.HostLocal, ID: "local"}
+	started := make(chan struct{})
+	release := make(chan struct{})
+	rawPNG := makePNGBytes(t, 4, 4)
+
+	ps := NewPanelState(PanelConfig{
+		Tokens: testTokens(),
+		Host:   host,
+		ImageDecoder: func(ctx context.Context, data []byte, limits ImageLimits) (*DecodedImage, error) {
+			close(started)
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-release:
+				return DecodeBoundedImage(ctx, data, limits)
+			}
+		},
+	})
+	defer ps.ClosePreview()
+
+	dir := t.TempDir()
+	imgLink, err := ResolveLink(filepath.Join(dir, "slow.png"), dir, host, nil)
+	if err != nil {
+		t.Fatalf("ResolveLink: %v", err)
+	}
+	done := ps.OpenImageBytesAsync(context.Background(), imgLink, rawPNG)
+	<-started
+
+	missing := filepath.Join(dir, "missing.ipynb")
+	_ = ps.OpenNotebookFile(context.Background(), ResolvedLink{
+		HostPath:   missing,
+		NativePath: missing,
+		Kind:       TargetNotebook,
+	})
+	if ps.Mode() != ModeError {
+		t.Fatalf("expected ModeError after failed OpenNotebookFile, got %v", ps.Mode())
+	}
+
+	close(release)
+	decErr := <-done
+	if !errors.Is(decErr, context.Canceled) {
+		t.Fatalf("expected context.Canceled from aborted image decode, got %v", decErr)
+	}
+	if ps.Mode() != ModeError {
+		t.Fatalf("stale image decode overwrote ModeError: mode=%v", ps.Mode())
+	}
+}

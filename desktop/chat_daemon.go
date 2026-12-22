@@ -151,10 +151,18 @@ type chatOptGens struct {
 
 type chatSessionSyncMeta struct {
 	liveGen        uint64
+	queueSeq       uint64
 	opts           chatOptGens
 	hasOlderCached bool
 	hasOlder       bool
 	olderCursor    string
+}
+
+type chatQueueRollback struct {
+	queue    []chatui.QueuedMessage
+	hasQueue bool
+	pause    chatui.QueuePauseState
+	hasPause bool
 }
 
 var (
@@ -284,6 +292,45 @@ func (sh *Shell) chatSyncADE() *ADEHost {
 		return nil
 	}
 	return sh.wb.ade
+}
+
+func (h *ADEHost) bumpChatQueueSeq(sess *chatui.SessionState) uint64 {
+	if h == nil || sess == nil {
+		return 0
+	}
+	h.chatSyncMu.Lock()
+	m := h.getChatSyncMetaLocked(sess)
+	m.queueSeq++
+	seq := m.queueSeq
+	h.chatSyncMu.Unlock()
+	return seq
+}
+
+func (h *ADEHost) chatQueueSeq(sess *chatui.SessionState) uint64 {
+	if h == nil || sess == nil {
+		return 0
+	}
+	h.chatSyncMu.Lock()
+	var seq uint64
+	if m := h.chatSync[sess]; m != nil {
+		seq = m.queueSeq
+	}
+	h.chatSyncMu.Unlock()
+	return seq
+}
+
+func (sh *Shell) bumpChatQueueSeq(sess *chatui.SessionState) uint64 {
+	if ade := sh.chatSyncADE(); ade != nil {
+		return ade.bumpChatQueueSeq(sess)
+	}
+	return 0
+}
+
+func (sh *Shell) chatQueueSeq(sess *chatui.SessionState) uint64 {
+	if ade := sh.chatSyncADE(); ade != nil {
+		return ade.chatQueueSeq(sess)
+	}
+	return 0
 }
 
 func (sh *Shell) bumpChatLocalOptGen(sess *chatui.SessionState, fields ...string) {
@@ -1202,8 +1249,7 @@ func (sh *Shell) clearChatSessionAsync(sess *chatui.SessionState) {
 		sh.postChatUI(sess, func() {
 			applyClearedLocal(dividerID)
 		})
-		sh.syncChatQueuePauseUI(ctx, client, sess)
-		sh.refreshChatQueueUI(ctx, client, sess)
+		sh.syncChatQueueAndPauseUI(ctx, client, sess, chatQueueRollback{}, "")
 	}()
 }
 
@@ -1556,19 +1602,47 @@ func (sh *Shell) fetchQueueRevisionForRPC(ctx context.Context, client *ipc.Clien
 	return strings.TrimSpace(qRes.QueueRevision), nil
 }
 
-func (sh *Shell) syncChatQueuePauseUI(ctx context.Context, client *ipc.Client, sess *chatui.SessionState) {
-	if sess == nil || client == nil || client.Closed() {
-		return
+func fetchChatQueuePause(ctx context.Context, client *ipc.Client, sessID string) (chatui.QueuePauseState, bool) {
+	if client == nil || client.Closed() {
+		return chatui.QueuePauseState{}, false
 	}
 	var snap wireSessionSnapshot
-	if err := client.Call(ctx, rpcv1.MethodChatSessionGet, map[string]any{"session_id": sess.SessionID}, &snap); err != nil {
-		return
+	if err := client.Call(ctx, rpcv1.MethodChatSessionGet, map[string]any{"session_id": sessID}, &snap); err != nil {
+		return chatui.QueuePauseState{}, false
 	}
-	if qp, ok := parseQueuePauseSnapshot(snap.QueuePause, snap.State.QueuePauseJSON); ok {
-		sh.postChatUI(sess, func() {
-			sess.QueuePause.Set(qp)
+	return parseQueuePauseSnapshot(snap.QueuePause, snap.State.QueuePauseJSON)
+}
+
+func fetchChatQueueList(ctx context.Context, client *ipc.Client, sessID string) ([]chatui.QueuedMessage, string, bool) {
+	if client == nil || client.Closed() {
+		return nil, "", false
+	}
+	var qRes struct {
+		QueueRevision string `json:"queue_revision"`
+		Cards         []struct {
+			MessageID    string `json:"message_id"`
+			State        string `json:"state"`
+			DeliveryMode string `json:"delivery_mode"`
+			HoldReason   string `json:"hold_reason"`
+			TargetAgent  string `json:"target_agent"`
+			PayloadJSON  string `json:"payload_json"`
+		} `json:"cards"`
+	}
+	if err := client.Call(ctx, rpcv1.MethodChatQueueList, map[string]any{"session_id": sessID}, &qRes); err != nil {
+		return nil, "", false
+	}
+	items := make([]chatui.QueuedMessage, 0, len(qRes.Cards))
+	for _, c := range qRes.Cards {
+		items = append(items, chatui.QueuedMessage{
+			ID:           c.MessageID,
+			Text:         extractJSONTextField(c.PayloadJSON),
+			TargetAgent:  c.TargetAgent,
+			DeliveryMode: chatui.DeliveryMode(c.DeliveryMode),
+			State:        c.State,
+			HoldReason:   c.HoldReason,
 		})
 	}
+	return items, strings.TrimSpace(qRes.QueueRevision), true
 }
 
 func (sh *Shell) steerQueuedChatAsync(sess *chatui.SessionState, messageID string) {
@@ -1657,33 +1731,18 @@ func (sh *Shell) stopChatWorkerAsync(sess *chatui.SessionState, workerID string)
 }
 
 func (sh *Shell) refreshChatQueueUI(ctx context.Context, client *ipc.Client, sess *chatui.SessionState) {
-	var qRes struct {
-		QueueRevision string `json:"queue_revision"`
-		Cards         []struct {
-			MessageID    string `json:"message_id"`
-			State        string `json:"state"`
-			DeliveryMode string `json:"delivery_mode"`
-			HoldReason   string `json:"hold_reason"`
-			TargetAgent  string `json:"target_agent"`
-			PayloadJSON  string `json:"payload_json"`
-		} `json:"cards"`
-	}
-	if err := client.Call(ctx, rpcv1.MethodChatQueueList, map[string]any{"session_id": sess.SessionID}, &qRes); err != nil {
+	if sess == nil || client == nil || client.Closed() {
 		return
 	}
-	items := make([]chatui.QueuedMessage, 0, len(qRes.Cards))
-	for _, c := range qRes.Cards {
-		items = append(items, chatui.QueuedMessage{
-			ID:           c.MessageID,
-			Text:         extractJSONTextField(c.PayloadJSON),
-			TargetAgent:  c.TargetAgent,
-			DeliveryMode: chatui.DeliveryMode(c.DeliveryMode),
-			State:        c.State,
-			HoldReason:   c.HoldReason,
-		})
+	seq := sh.bumpChatQueueSeq(sess)
+	items, rev, ok := fetchChatQueueList(ctx, client, sess.SessionID)
+	if !ok {
+		return
 	}
-	rev := strings.TrimSpace(qRes.QueueRevision)
 	sh.postChatUI(sess, func() {
+		if sh.chatQueueSeq(sess) != seq {
+			return
+		}
 		sess.Queue.Set(items)
 		if sess.QueueRevision != nil {
 			sess.QueueRevision.Set(rev)
@@ -1691,10 +1750,54 @@ func (sh *Shell) refreshChatQueueUI(ctx context.Context, client *ipc.Client, ses
 	})
 }
 
+func (sh *Shell) syncChatQueueAndPauseUI(
+	ctx context.Context,
+	client *ipc.Client,
+	sess *chatui.SessionState,
+	rb chatQueueRollback,
+	notice string,
+) {
+	if sess == nil || client == nil || client.Closed() {
+		return
+	}
+	seq := sh.bumpChatQueueSeq(sess)
+	items, rev, hasQueue := fetchChatQueueList(ctx, client, sess.SessionID)
+	qp, hasPause := fetchChatQueuePause(ctx, client, sess.SessionID)
+	sh.postChatUI(sess, func() {
+		if sh.chatQueueSeq(sess) == seq {
+			if hasQueue {
+				sess.Queue.Set(items)
+				if sess.QueueRevision != nil {
+					sess.QueueRevision.Set(rev)
+				}
+			} else if notice != "" && rb.hasQueue {
+				sess.Queue.Set(slices.Clone(rb.queue))
+			}
+			if hasPause {
+				sess.QueuePause.Set(qp)
+			} else if notice != "" && rb.hasPause {
+				sess.QueuePause.Set(rb.pause)
+			}
+		}
+		if notice != "" {
+			sess.Notice.Set(notice)
+		}
+	})
+}
+
 func (sh *Shell) runChatQueueRPC(sess *chatui.SessionState, fn func(context.Context, *ipc.Client) error) {
+	sh.runChatQueueRPCWithRollback(sess, chatQueueRollback{}, fn)
+}
+
+func (sh *Shell) runChatQueueRPCWithRollback(
+	sess *chatui.SessionState,
+	rb chatQueueRollback,
+	fn func(context.Context, *ipc.Client) error,
+) {
 	if sess == nil || sh.wb == nil || sh.wb.ade == nil {
 		return
 	}
+	startSeq := sh.bumpChatQueueSeq(sess)
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -1702,12 +1805,27 @@ func (sh *Shell) runChatQueueRPC(sess *chatui.SessionState, fn func(context.Cont
 		if err == nil {
 			err = fn(ctx, client)
 		}
+		notice := ""
 		if err != nil {
-			sh.setChatNotice(sess, sh.T(i18n.KeyShellQueueActionFailed)+err.Error())
+			notice = sh.T(i18n.KeyShellQueueActionFailed) + err.Error()
+		}
+		if client == nil || client.Closed() {
+			sh.postChatUI(sess, func() {
+				if sh.chatQueueSeq(sess) == startSeq {
+					if rb.hasQueue {
+						sess.Queue.Set(slices.Clone(rb.queue))
+					}
+					if rb.hasPause {
+						sess.QueuePause.Set(rb.pause)
+					}
+				}
+				if notice != "" {
+					sess.Notice.Set(notice)
+				}
+			})
 			return
 		}
-		sh.refreshChatQueueUI(ctx, client, sess)
-		sh.syncChatQueuePauseUI(ctx, client, sess)
+		sh.syncChatQueueAndPauseUI(ctx, client, sess, rb, notice)
 	}()
 }
 
@@ -1766,13 +1884,21 @@ func (sh *Shell) stopChatSessionAsync(sess *chatui.SessionState) {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = client.Call(ctx, rpcv1.MethodChatSessionStop, map[string]any{"session_id": sess.SessionID}, nil)
-		sh.syncChatQueuePauseUI(ctx, client, sess)
-		sh.refreshChatQueueUI(ctx, client, sess)
+		sh.syncChatQueueAndPauseUI(ctx, client, sess, chatQueueRollback{}, "")
 	}()
 }
 
 func (sh *Shell) chatQueueActionAsync(sess *chatui.SessionState, method string, params map[string]any) {
-	sh.runChatQueueRPC(sess, func(ctx context.Context, client *ipc.Client) error {
+	sh.chatQueueActionWithRollbackAsync(sess, method, params, chatQueueRollback{})
+}
+
+func (sh *Shell) chatQueueActionWithRollbackAsync(
+	sess *chatui.SessionState,
+	method string,
+	params map[string]any,
+	rb chatQueueRollback,
+) {
+	sh.runChatQueueRPCWithRollback(sess, rb, func(ctx context.Context, client *ipc.Client) error {
 		return client.Call(ctx, method, params, nil)
 	})
 }
@@ -1924,6 +2050,7 @@ func (sh *Shell) syncChatSessionAgentAsync(
 	if sess == nil || sh.wb == nil || sh.wb.ade == nil || !sh.wb.ade.DaemonConnected() {
 		return
 	}
+	_, startOpts := sh.snapshotChatSyncMeta(sess)
 	permMode := string(sess.PermissionMode.Peek())
 	targetAgent = chatui.CanonicalAgentID(targetAgent)
 	prevAgent = chatui.CanonicalAgentID(prevAgent)
@@ -1953,6 +2080,10 @@ func (sh *Shell) syncChatSessionAgentAsync(
 				msg = sh.Tf(i18n.KeyShellCannotSwitchAnAskMode, agName, agName)
 			}
 			sh.postChatUI(sess, func() {
+				_, curOpts := sh.snapshotChatSyncMeta(sess)
+				if curOpts.agent != startOpts.agent {
+					return
+				}
 				if prevAgent != "" && strings.EqualFold(strings.TrimSpace(sess.AgentID.Peek()), targetAgent) {
 					sess.AgentID.Set(prevAgent)
 					sess.AgentLabel.Set(chatui.AgentDisplayName(prevAgent))
@@ -1966,11 +2097,22 @@ func (sh *Shell) syncChatSessionAgentAsync(
 			})
 			return
 		}
-		_ = client.Call(ctx, rpcv1.MethodChatSessionUpdate, map[string]any{
-			"session_id": sess.SessionID,
-			"model":      targetModel,
-			"effort":     targetEffort,
-			"fast":       targetFast,
-		}, nil)
+		_, curOpts := sh.snapshotChatSyncMeta(sess)
+		if curOpts.agent != startOpts.agent {
+			return
+		}
+		updateParams := map[string]any{"session_id": sess.SessionID}
+		if curOpts.model == startOpts.model {
+			updateParams["model"] = targetModel
+		}
+		if curOpts.effort == startOpts.effort {
+			updateParams["effort"] = targetEffort
+		}
+		if curOpts.fast == startOpts.fast {
+			updateParams["fast"] = targetFast
+		}
+		if len(updateParams) > 1 {
+			_ = client.Call(ctx, rpcv1.MethodChatSessionUpdate, updateParams, nil)
+		}
 	}()
 }

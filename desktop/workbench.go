@@ -1944,6 +1944,7 @@ func (sh *Shell) openWarehouseTemplate(templateID, botID, sessionID string, pinD
 	if sess == nil || !sess.EnableOpenUI {
 		return
 	}
+	activeSeq := sh.nextCanvasActiveSeq(sess.SessionID)
 	go func() {
 		ctx, cancel := sh.surfaceRPCCtx(10 * time.Second)
 		defer cancel()
@@ -1959,7 +1960,9 @@ func (sh *Shell) openWarehouseTemplate(templateID, botID, sessionID string, pinD
 			return
 		}
 		sh.postChatUI(sess, func() {
-			sess.SyncCanvas(rec, true)
+			if sh.canvasActiveSeq(sess.SessionID) == activeSeq {
+				sess.SyncCanvas(rec, true)
+			}
 			sh.upsertCanvasSummary(sess, rec)
 		})
 		sh.fetchBotCanvasesAsync(sess, firstNonEmptyString(rec.BotID, cleanBot))

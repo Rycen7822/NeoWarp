@@ -622,7 +622,7 @@ func (ps *PanelState) publishFullSignals(
 
 func (ps *PanelState) setError(link ResolvedLink, pErr *PreviewError) {
 	ps.mu.Lock()
-	ps.releaseActiveImageLocked()
+	ps.cancelDecodeAndReleaseImageLocked()
 	ps.clearStructuredDataLocked()
 	ps.mode = ModeError
 	ps.currentLink = link

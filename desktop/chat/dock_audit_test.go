@@ -542,3 +542,104 @@ func TestAuditC3_DockOptionCallbacksDoNotPreMutateState(t *testing.T) {
 		t.Fatalf("OnClearGoal saw pre-mutated ThreadGoal %q, want Ship v1", seenGoalInCB)
 	}
 }
+
+func TestAuditC4_QueueActionsInvokeCallbacksBeforeOptimisticMutation(t *testing.T) {
+	state := NewSessionState("s-c4-queue", "Queue")
+	state.Queue.Set([]QueuedMessage{
+		{ID: "q1", Text: "first"},
+		{ID: "q2", Text: "second"},
+	})
+	state.QueuePause.Set(QueuePauseState{Paused: true, Reason: "stopped"})
+
+	var (
+		sawPausedOnResume bool
+		sawOrderOnMove    []string
+		sawTextOnEdit     string
+		sawLenOnRemove    []int
+	)
+	actions := &CallbackActions{
+		OnResumeQueue: func() {
+			sawPausedOnResume = state.QueuePause.Peek().Paused
+		},
+		OnMoveQueued: func(id string, delta int) {
+			for _, it := range state.Queue.Peek() {
+				sawOrderOnMove = append(sawOrderOnMove, it.ID)
+			}
+		},
+		OnEditQueued: func(id, _ string) {
+			for _, it := range state.Queue.Peek() {
+				if it.ID == id {
+					sawTextOnEdit = it.Text
+				}
+			}
+		},
+		OnRemoveQueued: func(_ string) {
+			sawLenOnRemove = append(sawLenOnRemove, len(state.Queue.Peek()))
+		},
+	}
+
+	tt := ui.NewTester(func() {
+		ChatView(ChatViewProps{Tokens: auditDockTokens(), State: state, Actions: actions})
+	}, 960, 720)
+	defer tt.Close()
+	tt.Frame()
+
+	if err := tt.Click("Resume queue"); err != nil {
+		t.Fatalf("click Resume queue: %v", err)
+	}
+	tt.Frame()
+	if !sawPausedOnResume || state.QueuePause.Peek().Paused {
+		t.Fatalf("Resume queue pre-mutated or did not clear: sawPaused=%v paused=%v",
+			sawPausedOnResume, state.QueuePause.Peek().Paused)
+	}
+
+	if err := tt.Hover("second"); err != nil {
+		t.Fatalf("hover second row: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Move queued up q2"); err != nil {
+		t.Fatalf("click Move queued up q2: %v", err)
+	}
+	tt.Frame()
+	if len(sawOrderOnMove) != 2 || sawOrderOnMove[0] != "q1" || sawOrderOnMove[1] != "q2" {
+		t.Fatalf("OnMoveQueued saw %v, want [q1 q2]", sawOrderOnMove)
+	}
+	if got := state.Queue.Peek(); len(got) != 2 || got[0].ID != "q2" || got[1].ID != "q1" {
+		t.Fatalf("optimistic move failed: %+v", got)
+	}
+
+	if err := tt.Hover("second"); err != nil {
+		t.Fatalf("hover second row for edit: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Edit queued q2"); err != nil {
+		t.Fatalf("click Edit queued q2: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Focus("Edit queued message"); err != nil {
+		t.Fatalf("focus Edit queued message: %v", err)
+	}
+	tt.Type("!")
+	tt.Frame()
+	if err := tt.Click("Save queued edit"); err != nil {
+		t.Fatalf("click Save queued edit: %v", err)
+	}
+	tt.Frame()
+	if sawTextOnEdit != "second" {
+		t.Fatalf("OnEditQueued saw %q, want second", sawTextOnEdit)
+	}
+	if got := state.Queue.Peek()[0].Text; got != "second!" {
+		t.Fatalf("optimistic edit text = %q, want second!", got)
+	}
+
+	if err := tt.Click("Clear all queued"); err != nil {
+		t.Fatalf("click Clear all queued: %v", err)
+	}
+	tt.Frame()
+	if len(sawLenOnRemove) != 2 || sawLenOnRemove[0] != 2 || sawLenOnRemove[1] != 2 {
+		t.Fatalf("OnRemoveQueued during Clear all saw queue lens %v, want [2 2]", sawLenOnRemove)
+	}
+	if len(state.Queue.Peek()) != 0 {
+		t.Fatalf("optimistic Clear all did not clear queue: %+v", state.Queue.Peek())
+	}
+}

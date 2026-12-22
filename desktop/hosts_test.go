@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Rycen7822/NeoWarp/core/bots/control"
 	bothome "github.com/Rycen7822/NeoWarp/core/bots/home"
 	"github.com/Rycen7822/NeoWarp/core/chat/journal"
 	"github.com/Rycen7822/NeoWarp/core/chat/termback"
@@ -3465,4 +3466,406 @@ func TestChatWiringC3_OffUIThreadRefreshCanvasAndGitTimerRace(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	tt.Frame()
+}
+
+func TestDesktopBridgeC4_FileActionsResolveWorkspaceRootOnUIThread(t *testing.T) {
+	loadGhosttyForTest(t)
+
+	srv := ipc.NewServer(ipc.ServerConfig{ServerName: "c4-bridge-root"})
+	defer srv.CloseConnections()
+	registered := make(chan struct{})
+	srv.Register(rpcv1.MethodDesktopRegister, func(ctx context.Context, raw json.RawMessage) (any, error) {
+		var p struct {
+			HostID       string   `json:"host_id"`
+			Capabilities []string `json:"capabilities"`
+		}
+		_ = json.Unmarshal(raw, &p)
+		if _, err := srv.RegisterDesktop(ctx, p.HostID, p.Capabilities); err != nil {
+			return nil, err
+		}
+		select {
+		case <-registered:
+		default:
+			close(registered)
+		}
+		return map[string]any{"ok": true, "host_id": p.HostID, "capabilities": p.Capabilities}, nil
+	})
+	srv.Register(rpcv1.MethodEventSubscribe, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"ok": true}, nil
+	})
+	srv.Register(rpcv1.MethodBoardList, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"boards": []any{}}, nil
+	})
+	srv.Register(rpcv1.MethodWarehouseList, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"templates": []any{}}, nil
+	})
+
+	dirA := t.TempDir()
+	dirB := t.TempDir()
+	_ = os.WriteFile(filepath.Join(dirA, "a.txt"), []byte("hello"), 0o600)
+	_ = os.WriteFile(filepath.Join(dirB, "a.txt"), []byte("world"), 0o600)
+
+	st := config.DefaultSettings()
+	sh, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		TerminalDir: dirA,
+		Settings:    &st,
+		ConnFactory: pipeConnFactory,
+		DaemonDialer: func(_ context.Context, _ ipc.Endpoint, cfg ipc.ClientConfig) (*ipc.Client, error) {
+			c1, c2 := net.Pipe()
+			go func() { _ = srv.ServeConn(context.Background(), c2) }()
+			return ipc.NewClient(c1, cfg), nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+	sh.ReviewState().SetRepoRoot("")
+
+	tt := ui.NewTester(sh.View, 900, 640)
+	defer tt.Close()
+	tt.Frame()
+
+	if _, err := sh.ADE().ConnectDaemon(context.Background(), nil); err != nil {
+		t.Fatalf("ConnectDaemon: %v", err)
+	}
+	select {
+	case <-registered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("desktop bridge did not register")
+	}
+
+	tab1 := sh.Workspace().ActiveTabID()
+	tab2, err := sh.OpenBotWorkerTerminal("", "", dirB, true)
+	if err != nil {
+		t.Fatalf("open second tab: %v", err)
+	}
+	sh.ReviewState().SetRepoRoot("")
+	tt.Frame()
+
+	done := make(chan struct{})
+	var firstErr atomic.Value
+	var wg sync.WaitGroup
+	reqs := []control.UIActionRequest{
+		{Kind: control.UIActionFileOpen, Path: "a.txt"},
+		{Kind: control.UIActionFileDiff, Path: "a.txt"},
+		{Kind: control.UIActionFileOpenChanged},
+	}
+	for w := 0; w < 2; w++ {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			for i := 0; i < 30; i++ {
+				var out any
+				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				err := srv.CallDesktop(ctx, rpcv1.MethodDesktopUIExecute, reqs[(i+worker)%len(reqs)], &out)
+				cancel()
+				if err != nil {
+					firstErr.CompareAndSwap(nil, err.Error())
+				}
+			}
+		}(w)
+	}
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+
+	for i := 0; ; i++ {
+		select {
+		case <-done:
+			if errVal := firstErr.Load(); errVal != nil {
+				t.Fatalf("DesktopBridge file action failed: %v", errVal)
+			}
+			return
+		default:
+			if i%2 == 0 {
+				_ = sh.SelectTab(tab1)
+			} else {
+				_ = sh.SelectTab(tab2)
+			}
+			if i%3 == 0 {
+				sh.ReviewState().SetRepoRoot(dirA)
+			} else {
+				sh.ReviewState().SetRepoRoot("")
+			}
+			tt.Frame()
+		}
+	}
+}
+
+func TestChatWiringC4_QueueRollbackClearAllHandoffOptGenAndWarehouseSeq(t *testing.T) {
+	loadGhosttyForTest(t)
+
+	srv := ipc.NewServer(ipc.ServerConfig{ServerName: "c4-chat-wiring"})
+	defer srv.CloseConnections()
+
+	var (
+		mu             sync.Mutex
+		queueItems     = []string{"m1", "m2"}
+		m1ListStarted  = make(chan struct{})
+		m2ListDone     = make(chan struct{})
+		failResume     atomic.Bool
+		handoffN       atomic.Int32
+		handoff1Start  = make(chan struct{})
+		releaseH1      = make(chan struct{})
+		handoff4Start  = make(chan struct{})
+		releaseH4      = make(chan struct{})
+		sessionUpdates []map[string]any
+		tplStarted     = make(chan struct{})
+		releaseTpl     = make(chan struct{})
+	)
+	srv.Register(rpcv1.MethodDesktopRegister, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"ok": true}, nil
+	})
+	srv.Register(rpcv1.MethodEventSubscribe, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"ok": true}, nil
+	})
+	srv.Register(rpcv1.MethodBoardList, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"boards": []any{}}, nil
+	})
+	srv.Register(rpcv1.MethodWarehouseList, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"templates": []any{}}, nil
+	})
+	srv.Register(rpcv1.MethodChatSubscribe, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"ok": true}, nil
+	})
+	srv.Register(rpcv1.MethodChatSessionGet, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{
+			"queue_pause": map[string]any{"paused": true, "reason": "stopped"},
+		}, nil
+	})
+	srv.Register(rpcv1.MethodChatQueueResume, func(_ context.Context, _ json.RawMessage) (any, error) {
+		if failResume.Load() {
+			return nil, &rpcv1.Error{Code: rpcv1.CodeInternalError, Message: "resume rejected"}
+		}
+		return map[string]any{"ok": true}, nil
+	})
+	srv.Register(rpcv1.MethodChatQueueRemove, func(_ context.Context, raw json.RawMessage) (any, error) {
+		var p struct {
+			MessageID string `json:"message_id"`
+		}
+		_ = json.Unmarshal(raw, &p)
+		if p.MessageID == "m2" {
+			<-m1ListStarted
+		}
+		mu.Lock()
+		var next []string
+		for _, id := range queueItems {
+			if id != p.MessageID {
+				next = append(next, id)
+			}
+		}
+		queueItems = next
+		mu.Unlock()
+		return map[string]any{"ok": true}, nil
+	})
+	srv.Register(rpcv1.MethodChatQueueList, func(_ context.Context, _ json.RawMessage) (any, error) {
+		mu.Lock()
+		snap := append([]string(nil), queueItems...)
+		mu.Unlock()
+		if len(snap) == 1 {
+			select {
+			case <-m1ListStarted:
+			default:
+				close(m1ListStarted)
+			}
+			<-m2ListDone
+			time.Sleep(35 * time.Millisecond)
+		}
+		cards := make([]map[string]any, 0, len(snap))
+		for _, id := range snap {
+			cards = append(cards, map[string]any{
+				"message_id":   id,
+				"payload_json": `{"text":"msg ` + id + `"}`,
+			})
+		}
+		if len(snap) == 0 {
+			select {
+			case <-m2ListDone:
+			default:
+				close(m2ListDone)
+			}
+		}
+		return map[string]any{"queue_revision": "r1", "cards": cards}, nil
+	})
+	srv.Register(rpcv1.MethodChatModelsList, func(_ context.Context, raw json.RawMessage) (any, error) {
+		var p struct {
+			AgentKind string `json:"agent_kind"`
+		}
+		_ = json.Unmarshal(raw, &p)
+		return map[string]any{
+			"models": []map[string]any{{
+				"id":             p.AgentKind + "-m1",
+				"display_name":   p.AgentKind + " M1",
+				"efforts":        []string{"low", "medium", "high"},
+				"default_effort": "medium",
+				"supports_fast":  true,
+			}},
+		}, nil
+	})
+	srv.Register(rpcv1.MethodChatSessionHandoff, func(_ context.Context, _ json.RawMessage) (any, error) {
+		switch handoffN.Add(1) {
+		case 1:
+			close(handoff1Start)
+			<-releaseH1
+			return nil, &rpcv1.Error{Code: rpcv1.CodeInternalError, Message: "slow handoff 1 failed"}
+		case 4:
+			close(handoff4Start)
+			<-releaseH4
+			return map[string]any{"ok": true}, nil
+		default:
+			return map[string]any{"ok": true}, nil
+		}
+	})
+	srv.Register(rpcv1.MethodChatSessionUpdate, func(_ context.Context, raw json.RawMessage) (any, error) {
+		var p map[string]any
+		_ = json.Unmarshal(raw, &p)
+		mu.Lock()
+		sessionUpdates = append(sessionUpdates, p)
+		mu.Unlock()
+		return map[string]any{"ok": true}, nil
+	})
+	srv.Register(rpcv1.MethodCanvasCreate, func(_ context.Context, _ json.RawMessage) (any, error) {
+		close(tplStarted)
+		<-releaseTpl
+		return map[string]any{
+			"id": "c-old", "bot_id": "bot-1", "session_id": "bot-bot-1-default",
+			"title": "Old Template", "openui_source": `root = Text("old")`,
+		}, nil
+	})
+	srv.Register(rpcv1.MethodCanvasGet, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{
+			"id": "c-new", "bot_id": "bot-1", "session_id": "bot-bot-1-default",
+			"title": "New Canvas", "openui_source": `root = Text("new")`,
+		}, nil
+	})
+	srv.Register(rpcv1.MethodCanvasList, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"canvases": []bothome.CanvasSummary{}}, nil
+	})
+
+	st := config.DefaultSettings()
+	st.BotsEnabled = true
+	sh, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		TerminalDir: t.TempDir(),
+		Settings:    &st,
+		ConnFactory: pipeConnFactory,
+		DaemonDialer: func(_ context.Context, _ ipc.Endpoint, cfg ipc.ClientConfig) (*ipc.Client, error) {
+			c1, c2 := net.Pipe()
+			go func() { _ = srv.ServeConn(context.Background(), c2) }()
+			return ipc.NewClient(c1, cfg), nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+	sh.ADE().EnableBots(nil)
+	if _, err := sh.ADE().ConnectDaemon(context.Background(), nil); err != nil {
+		t.Fatalf("ConnectDaemon: %v", err)
+	}
+
+	tabID := sh.OpenBotChatTab("bot-1", "default", "Bot 1", true)
+	sess := sh.ChatSessionForTab(tabID)
+	sess.AgentID.Set("codex")
+	sess.AgentLabel.Set("Codex")
+	sess.ModelID.Set("codex-m1")
+	sess.ModelLabel.Set("codex M1")
+	sess.Queue.Set([]chatui.QueuedMessage{
+		{ID: "m1", Text: "msg m1"},
+		{ID: "m2", Text: "msg m2"},
+	})
+	sess.QueuePause.Set(chatui.QueuePauseState{Paused: true, Reason: "stopped"})
+
+	tt := ui.NewTester(sh.View, 1000, 720)
+	defer tt.Close()
+	tt.Frame()
+
+	failResume.Store(true)
+	if err := tt.Click("Resume queue"); err != nil {
+		t.Fatalf("click Resume queue: %v", err)
+	}
+	waitUntil(t, func() bool {
+		tt.Frame()
+		return sess.Notice.Peek() != ""
+	})
+	if !sess.QueuePause.Peek().Paused {
+		t.Fatalf("failed chat.queue.resume did not resync QueuePause.Paused=true")
+	}
+
+	sess.Notice.Set("")
+	if err := tt.Click("Clear all queued"); err != nil {
+		t.Fatalf("click Clear all queued: %v", err)
+	}
+	for i := 0; i < 12; i++ {
+		time.Sleep(15 * time.Millisecond)
+		tt.Frame()
+	}
+	if got := len(sess.Queue.Peek()); got != 0 {
+		t.Fatalf("Clear all resurrected %d queued items: %+v", got, sess.Queue.Peek())
+	}
+
+	actions := sh.chatActionsFor(sess, "")
+	actions.SetModel("claude", "", "medium", false)
+	<-handoff1Start
+	actions.SetModel("codex", "", "medium", false)
+	actions.SetModel("claude", "", "medium", false)
+	waitUntil(t, func() bool {
+		tt.Frame()
+		return handoffN.Load() >= 3
+	})
+	close(releaseH1)
+	for i := 0; i < 8; i++ {
+		time.Sleep(15 * time.Millisecond)
+		tt.Frame()
+	}
+	if sess.AgentID.Peek() != "claude" || sess.Notice.Peek() != "" {
+		t.Fatalf("stale handoff #1 rolled back newer agent or set notice: agent=%q notice=%q",
+			sess.AgentID.Peek(), sess.Notice.Peek())
+	}
+
+	mu.Lock()
+	sessionUpdates = nil
+	mu.Unlock()
+	actions.SetModel("codex", "codex-m1", "low", false)
+	<-handoff4Start
+	actions.SetModel("codex", "codex-m1", "high", false)
+	waitUntil(t, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(sessionUpdates) >= 1
+	})
+	close(releaseH4)
+	time.Sleep(40 * time.Millisecond)
+	tt.Frame()
+	mu.Lock()
+	for _, upd := range sessionUpdates {
+		if eff, ok := upd["effort"]; ok && eff == "low" {
+			t.Fatalf("stale handoff follow-up chat.session.update clobbered newer effort: %+v", sessionUpdates)
+		}
+	}
+	mu.Unlock()
+
+	sh.openWarehouseTemplate("tpl-slow", "bot-1", sess.SessionID, false)
+	<-tplStarted
+	sh.selectCanvasAsync(sess, "c-new")
+	waitUntil(t, func() bool {
+		tt.Frame()
+		return sess.CanvasID.Peek() == "c-new"
+	})
+	close(releaseTpl)
+	waitUntil(t, func() bool {
+		tt.Frame()
+		for _, c := range sess.CanvasList.Peek() {
+			if c.ID == "c-old" {
+				return true
+			}
+		}
+		return false
+	})
+	if got := sess.CanvasID.Peek(); got != "c-new" {
+		t.Fatalf("stale openWarehouseTemplate clobbered active canvas: got %q, want c-new", got)
+	}
 }

@@ -75,11 +75,12 @@ func (b *DesktopBridge) execFileOpen(ctx context.Context, req control.UIActionRe
 	if b.sh.wb == nil || b.sh.wb.previewState == nil {
 		return control.UIActionReceipt{}, unavailableErr("preview panel unavailable")
 	}
-	link, err := preview.ResolveLink(path, firstNonEmptyString(req.WorktreeRoot, b.sh.activeWorkspaceRoot()), b.sh.wb.host, b.sh.wb.mapper)
-	if err != nil {
-		return control.UIActionReceipt{}, invalidParams(err.Error())
-	}
 	return postUIResult(b, ctx, func() (control.UIActionReceipt, error) {
+		root := firstNonEmptyString(req.WorktreeRoot, b.sh.activeWorkspaceRoot())
+		link, err := preview.ResolveLink(path, root, b.sh.wb.host, b.sh.wb.mapper)
+		if err != nil {
+			return control.UIActionReceipt{}, invalidParams(err.Error())
+		}
 		if err := b.sh.wb.previewState.OpenLink(ctx, link); err != nil {
 			return control.UIActionReceipt{}, err
 		}
@@ -104,12 +105,12 @@ func (b *DesktopBridge) execFileDiff(ctx context.Context, req control.UIActionRe
 	if b.sh.wb == nil || b.sh.wb.reviewState == nil {
 		return control.UIActionReceipt{}, unavailableErr("review panel unavailable")
 	}
-	root := firstNonEmptyString(req.WorktreeRoot, b.sh.activeWorkspaceRoot())
-	resolved := path
-	if root != "" && !filepath.IsAbs(path) {
-		resolved = filepath.Join(root, path)
-	}
 	return postUIResult(b, ctx, func() (control.UIActionReceipt, error) {
+		root := firstNonEmptyString(req.WorktreeRoot, b.sh.activeWorkspaceRoot())
+		resolved := path
+		if root != "" && !filepath.IsAbs(path) {
+			resolved = filepath.Join(root, path)
+		}
 		if root != "" {
 			if strings.TrimSpace(b.sh.wb.reviewState.RepoRoot()) == "" {
 				b.sh.wb.reviewState.SetRepoRoot(root)
@@ -133,8 +134,8 @@ func (b *DesktopBridge) execFileOpenChanged(ctx context.Context, req control.UIA
 	if b.sh.wb == nil || b.sh.wb.reviewState == nil {
 		return control.UIActionReceipt{}, unavailableErr("review panel unavailable")
 	}
-	root := firstNonEmptyString(req.WorktreeRoot, b.sh.activeWorkspaceRoot())
 	return postUIResult(b, ctx, func() (control.UIActionReceipt, error) {
+		root := firstNonEmptyString(req.WorktreeRoot, b.sh.activeWorkspaceRoot())
 		if root != "" {
 			b.sh.refreshGitAsync(root, "")
 		}
