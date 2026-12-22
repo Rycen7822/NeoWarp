@@ -763,7 +763,10 @@ func (s *Service) RevokePermissionRule(ctx context.Context, ruleID string) error
 }
 
 func (s *Service) handleLiveInboundRequest(
-	reqCtx context.Context, sessionID, fallbackEpoch, providerKind, projectKey string, req adapters.InboundRequest,
+	reqCtx context.Context,
+	sessionID, fallbackEpoch, providerKind, projectKey string,
+	liveEntry *liveSessionEntry,
+	req adapters.InboundRequest,
 ) (adapters.InboundDecision, error) {
 	if reqCtx == nil {
 		reqCtx = context.Background()
@@ -771,21 +774,29 @@ func (s *Service) handleLiveInboundRequest(
 	if reqCtx.Err() != nil || s.isSessionClosed(sessionID) {
 		return adapters.InboundDecision{Cancel: true, Reason: "session closed"}, reqCtx.Err()
 	}
+	sessCtx, turn, ok := s.acquireLiveEventTarget(sessionID, fallbackEpoch, liveEntry)
+	if !ok {
+		return adapters.InboundDecision{Cancel: true, Reason: "session detached"}, context.Canceled
+	}
+	waitCtx, waitCancel := context.WithCancel(reqCtx)
+	defer waitCancel()
+	stop := context.AfterFunc(sessCtx, waitCancel)
+	defer stop()
+
 	startGen := s.prompts.sessionGeneration(sessionID)
-	turn := s.getLiveTurn(sessionID, fallbackEpoch)
 	turn.mu.Lock()
 	tid, epoch := turn.turnID, turn.epoch
 	turn.mu.Unlock()
 
 	prompt := buildPromptFromInboundRequest(sessionID, epoch, tid, projectKey, req)
 	if prompt.CanAutoApprove() {
-		curPerm := s.currentLivePermissionMode(reqCtx, sessionID, providerKind)
+		curPerm := s.currentLivePermissionMode(waitCtx, sessionID, providerKind)
 		if curPerm == adapters.PermissionFullAccess || curPerm == adapters.PermissionOwn {
 			return adapters.InboundDecision{
 				Allow: true, OptionID: defaultAllowOptionID(req.Payload, false), Reason: "governed by session permission mode",
 			}, nil
 		}
-		if rule, matched, err := s.prompts.MatchRule(reqCtx, sessionID, projectKey, prompt); err == nil && matched {
+		if rule, matched, err := s.prompts.MatchRule(waitCtx, sessionID, projectKey, prompt); err == nil && matched {
 			return adapters.InboundDecision{
 				Allow: true, AllowForSession: true,
 				OptionID: defaultAllowOptionID(req.Payload, true), Reason: "allowed by saved permission rule " + rule.ID,
@@ -797,15 +808,20 @@ func (s *Service) handleLiveInboundRequest(
 	if err != nil {
 		return adapters.InboundDecision{Cancel: true, Reason: err.Error()}, err
 	}
-	if reqCtx.Err() != nil || s.isSessionClosed(sessionID) || s.prompts.sessionGeneration(sessionID) != startGen {
+	if waitCtx.Err() != nil || s.isSessionClosed(sessionID) ||
+		s.prompts.sessionGeneration(sessionID) != startGen || s.getSessionLiveCtx(sessionID, liveEntry) == nil {
 		return adapters.InboundDecision{Cancel: true, Reason: "session stopped"}, context.Canceled
 	}
-	s.persistAndEmitPrompt(reqCtx, prepared, true)
-	if reqCtx.Err() != nil || s.isSessionClosed(sessionID) {
+	s.persistAndEmitPrompt(waitCtx, prepared, true)
+	if waitCtx.Err() != nil || s.isSessionClosed(sessionID) || s.getSessionLiveCtx(sessionID, liveEntry) == nil {
 		if !s.isSessionClosed(sessionID) {
 			s.cancelPersistedPrompt(prepared, "session stopped")
 		}
-		return adapters.InboundDecision{Cancel: true, Reason: "session closed"}, reqCtx.Err()
+		err := waitCtx.Err()
+		if err == nil {
+			err = context.Canceled
+		}
+		return adapters.InboundDecision{Cancel: true, Reason: "session closed"}, err
 	}
 
 	_, entry, err := s.prompts.registerAtGen(prepared, startGen)
@@ -815,12 +831,8 @@ func (s *Service) handleLiveInboundRequest(
 		}
 		return adapters.InboundDecision{Cancel: true, Reason: err.Error()}, err
 	}
-
-	waitCtx, waitCancel := context.WithCancel(reqCtx)
-	defer waitCancel()
-	if sessCtx := s.getSessionLiveCtx(sessionID); sessCtx != nil {
-		stop := context.AfterFunc(sessCtx, waitCancel)
-		defer stop()
+	if s.getSessionLiveCtx(sessionID, liveEntry) == nil {
+		waitCancel()
 	}
 	dec, settled, settledByCtx, waitErr := s.prompts.Wait(waitCtx, entry)
 	if settledByCtx {

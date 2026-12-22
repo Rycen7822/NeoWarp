@@ -194,6 +194,9 @@ func (s *Service) PublishDelta(
 	kind chatjournal.ItemKind,
 	role, turnItemID, delta string,
 ) error {
+	if ctx != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
 	if strings.TrimSpace(sessionID) == "" || strings.TrimSpace(itemID) == "" {
 		return fmt.Errorf("%w: session_id and item_id are required", ErrInvalidArgument)
 	}
@@ -230,6 +233,9 @@ func (s *Service) PublishReplace(
 	kind chatjournal.ItemKind,
 	role, turnItemID, text string,
 ) error {
+	if ctx != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
 	if strings.TrimSpace(sessionID) == "" || strings.TrimSpace(itemID) == "" {
 		return fmt.Errorf("%w: session_id and item_id are required", ErrInvalidArgument)
 	}

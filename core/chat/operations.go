@@ -479,7 +479,8 @@ func (s *Service) UpdateSessionOptions(
 		nextOpts.Fast = *req.Fast
 	}
 
-	if live, entry := s.currentLiveSession(sessID); live != nil {
+	if live, entry := s.currentLiveSession(sessID); live != nil &&
+		entry != nil && entry.providerKind == CanonicalProvider(sess.ProviderKind) {
 		if validatedPerm != "" {
 			wantPerm := mapDeliveryPermToAdapter(sess.ProviderKind, validatedPerm)
 			if serr := live.SetPermissionMode(ctx, wantPerm); serr != nil {
@@ -495,7 +496,7 @@ func (s *Service) UpdateSessionOptions(
 				s.liveMu.Unlock()
 			}
 		}
-		if live != nil && (req.Model != nil || req.Effort != nil) {
+		if live != nil && s.getSessionLiveCtx(sessID, entry) != nil && (req.Model != nil || req.Effort != nil) {
 			if serr := live.SetModel(ctx, nextOpts.Model, nextOpts.Effort); serr != nil {
 				if errors.Is(serr, adapters.ErrTransportClosed) {
 					s.evictLiveSessionEntry(sessID, entry, false)
@@ -512,12 +513,23 @@ func (s *Service) UpdateSessionOptions(
 	}
 
 	var snap SessionSnapshot
-	err = s.withOpenSession(ctx, sessID, func(_ chatjournal.Session) error {
+	err = s.withOpenSession(ctx, sessID, func(curSess chatjournal.Session) error {
+		providerChanged := !strings.EqualFold(strings.TrimSpace(curSess.ProviderKind), strings.TrimSpace(sess.ProviderKind))
+		if providerChanged && (req.PermissionMode != "" || req.Model != nil || req.Effort != nil || req.Fast != nil) {
+			return fmt.Errorf("%w: session provider changed from %s to %s",
+				handoff.ErrHandoffNotAccepted, sess.ProviderKind, curSess.ProviderKind)
+		}
 		now := chatjournal.FormatTime(time.Now().UTC())
-		if validatedPerm != "" {
+		if req.PermissionMode != "" {
+			revalidatedPerm, verr := delivery.ValidateExplicitPermissionUpdate(
+				curSess.ProviderKind, req.PermissionMode, AgentSupportsApproval(curSess.ProviderKind),
+			)
+			if verr != nil {
+				return verr
+			}
 			if _, err := s.db.ExecContext(ctx,
 				`UPDATE chat_state SET permission_mode = ?, last_activity_at = ? WHERE session_id = ?`,
-				string(validatedPerm), now, sessID,
+				string(revalidatedPerm), now, sessID,
 			); err != nil {
 				return err
 			}
@@ -560,7 +572,17 @@ func (s *Service) UpdateSessionOptions(
 			}
 		}
 		if req.Model != nil || req.Effort != nil || req.Fast != nil {
-			if err := s.saveSessionOptions(ctx, sessID, nextOpts); err != nil {
+			mergedOpts := s.loadSessionOptions(ctx, sessID)
+			if req.Model != nil {
+				mergedOpts.Model = strings.TrimSpace(*req.Model)
+			}
+			if req.Effort != nil {
+				mergedOpts.Effort = strings.TrimSpace(*req.Effort)
+			}
+			if req.Fast != nil {
+				mergedOpts.Fast = *req.Fast
+			}
+			if err := s.saveSessionOptions(ctx, sessID, mergedOpts); err != nil {
 				return err
 			}
 		}
@@ -793,6 +815,7 @@ func (s *Service) StopSession(ctx context.Context, sessionID string) error {
 	var stateEpoch string
 	var wasBusy bool
 	var liveToInterrupt adapters.LiveSession
+	var turnToStop *liveTurnState
 	err := s.withOpenSession(ctx, sessionID, func(_ chatjournal.Session) error {
 		state, err := s.journal.GetState(ctx, sessionID)
 		if err != nil {
@@ -804,6 +827,7 @@ func (s *Service) StopSession(ctx context.Context, sessionID string) error {
 			settled = s.prompts.CancelSession(sessionID, "session stopped")
 		}
 		hadDispatch := s.cancelLiveDispatches(sessionID, true)
+		turnToStop = s.currentLiveTurn(sessionID)
 		wasBusy = hadDispatch || s.isTurnRunning(sessionID) || strings.TrimSpace(state.ActiveTurnItemID) != ""
 		liveToInterrupt, _ = s.currentLiveSession(sessionID)
 		s.rejectPendingSubmissions(ctx, sessionID, state.Epoch, delivery.NotAnsweredBeforeStopReason)
@@ -815,16 +839,18 @@ func (s *Service) StopSession(ctx context.Context, sessionID string) error {
 			Sequence: state.LastSequence,
 		})
 	})
+	finalized := false
+	if err == nil && turnToStop != nil {
+		finalized = s.finalizeLiveTurn(ctx, sessionID, turnToStop, "cancelled", "")
+	}
 	if len(settled) > 0 {
 		s.recordSettledPrompts(ctx, settled)
 	}
+	if err == nil && !finalized && wasBusy && !s.isTurnRunning(sessionID) {
+		s.emitWireBatch(sessionID, stateEpoch, nil, false)
+	}
 	if err == nil && liveToInterrupt != nil {
 		_ = liveToInterrupt.Interrupt(ctx)
-	}
-	if err == nil {
-		if !s.finalizeStoppedLiveTurn(ctx, sessionID) && wasBusy {
-			s.emitWireBatch(sessionID, stateEpoch, nil, false)
-		}
 	}
 	return err
 }
@@ -1026,15 +1052,15 @@ func (s *Service) ClearSession(ctx context.Context, sessionID string) (ClearSess
 	var out ClearSessionResult
 	var dividerWire chatjournal.WireItem
 	var detachedLive adapters.LiveSession
+	var activeTurn *liveTurnState
 	var settled []PendingPrompt
-	var forgetIDs []string
 	err := s.withOpenSession(ctx, sessID, func(_ chatjournal.Session) error {
 		s.FlushStream(sessID)
 		if s.prompts != nil {
 			settled = s.prompts.CancelSession(sessID, "session cleared")
 		}
 		s.cancelLiveDispatches(sessID, true)
-		activeTurn := s.currentLiveTurn(sessID)
+		activeTurn = s.currentLiveTurn(sessID)
 		detachedLive = s.detachLiveSession(sessID, false)
 		if activeTurn != nil {
 			activeTurn.mu.Lock()
@@ -1042,10 +1068,6 @@ func (s *Service) ClearSession(ctx context.Context, sessionID string) (ClearSess
 			activeTurn.active = false
 			activeTurn.stopped = true
 			activeTurn.activeText = nil
-			forgetIDs = make([]string, 0, len(activeTurn.order))
-			for _, ent := range activeTurn.order {
-				forgetIDs = append(forgetIDs, ent.itemID)
-			}
 			activeTurn.mu.Unlock()
 		}
 
@@ -1144,8 +1166,19 @@ func (s *Service) ClearSession(ctx context.Context, sessionID string) (ClearSess
 		}
 		return nil
 	})
-	if len(forgetIDs) > 0 {
-		s.forgetStreamItems(sessID, forgetIDs...)
+	if activeTurn != nil {
+		activeTurn.toolEmitMu.Lock()
+		activeTurn.mu.Lock()
+		forgetIDs := make([]string, 0, len(activeTurn.order))
+		for _, ent := range activeTurn.order {
+			forgetIDs = append(forgetIDs, ent.itemID)
+		}
+		activeTurn.mu.Unlock()
+		if len(forgetIDs) > 0 {
+			s.forgetStreamItems(sessID, forgetIDs...)
+		}
+		s.FlushStream(sessID)
+		activeTurn.toolEmitMu.Unlock()
 	}
 	if detachedLive != nil {
 		_ = detachedLive.Interrupt(ctx)
