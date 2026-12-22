@@ -2538,3 +2538,86 @@ func TestOpenUISyncExecPreemptsAsyncAndDependentPollingRespectsDeps(t *testing.T
 	keyMu.Unlock()
 	assertOpenUIReactiveClean(t, tt)
 }
+
+func TestOpenUIObjectPropsForSVGAndReactiveState(t *testing.T) {
+	lib := DefaultNeoWarpLibrary()
+	tokens := testOpenUITokens()
+	src := strings.Join([]string{
+		`$svgTone = "accent"`,
+		`g1 = G([` +
+			`Rect({x: 14, y: 12, width: 120, height: 48, rx: 6, fill: $svgTone, stroke: "border", "stroke-width": 1.5}), ` +
+			`Circle({cx: 190, cy: 36, r: 20, fill: "info"}), ` +
+			`Ellipse({cx: 260, cy: 36, rx: 22, ry: 12, fill: "success"}), ` +
+			`Line({x1: 134, y1: 36, x2: 168, y2: 36, stroke: "accent", strokeWidth: 2, markerEnd: "arrow"})` +
+			`], {transform: "translate(0, 4)"})`,
+		`g2 = G({children: [` +
+			`Path({d: "M 20 110 Q 90 80 160 110", stroke: "warning", strokeWidth: 2, markerEnd: "arrow"}), ` +
+			`Polyline({points: "180,110 210,92 240,110", stroke: "info", strokeWidth: 2}), ` +
+			`Polygon({points: "270,94 292,114 252,114", fill: "error"}), ` +
+			`SvgText({x: 74, y: 40, text: "Node", fontSize: 12, fill: "fg", "text-anchor": "middle", fontWeight: "600"})` +
+			`]})`,
+		`vec = Svg({children: [g1, g2], viewBox: "0 0 450 174", title: "Object Props SVG", height: 180})`,
+		`btn = Button({label: "Switch Warning", action: Action([@Set($svgTone, "warning")])})`,
+		`root = Stack([btn, vec])`,
+	}, "\n")
+
+	doc := ParseBatch(lib, src)
+	if len(doc.Errors) != 0 {
+		t.Fatalf("unexpected parse errors for object-props SVG: %+v", doc.Errors)
+	}
+	stackChildren := toNodeSlice(doc.Root.Props["children"])
+	if len(stackChildren) != 2 || stackChildren[1].Type != "Svg" {
+		t.Fatalf("unexpected root children: %+v", stackChildren)
+	}
+	svgInitial := SerializeDeclarativeSVG(stackChildren[1], tokens.Palette)
+	for _, want := range []string{
+		`viewBox="0 0 450 174"`,
+		`transform="translate(0, 4)"`,
+		`<rect x="14" y="12" width="120" height="48" rx="6"`,
+		`stroke-width="1.5"`,
+		`<circle cx="190" cy="36" r="20"`,
+		`<ellipse cx="260" cy="36" rx="22" ry="12"`,
+		`<line x1="134" y1="36" x2="168" y2="36"`,
+		`marker-end="url(#arrow-`,
+		`<path d="M 20 110 Q 90 80 160 110"`,
+		`<polyline points="180,110 210,92 240,110"`,
+		`<polygon points="270,94 292,114 252,114"`,
+		`<text x="74" y="40" font-size="12"`,
+		`text-anchor="middle"`,
+		`>Node</text>`,
+	} {
+		if !strings.Contains(svgInitial, want) {
+			t.Fatalf("serialized SVG missing %q\ngot: %s", want, svgInitial)
+		}
+	}
+
+	rt := NewRuntime(nil)
+	tt := ui.NewTester(func() {
+		RenderDocument(RenderProps{Tokens: tokens, Doc: doc, Runtime: rt})
+	}, 720, 460)
+	defer tt.Close()
+	tt.Frame()
+	if !tt.HasText("Object Props SVG") {
+		t.Fatalf("expected rendered SVG title, texts=%v", tt.Texts())
+	}
+	if err := tt.Click("Switch Warning"); err != nil {
+		t.Fatalf("click Switch Warning: %v", err)
+	}
+	tt.Frame()
+	if got := rt.StateSnapshot()["$svgTone"]; got != "warning" {
+		t.Fatalf("$svgTone after click = %v, want warning", got)
+	}
+	assertOpenUIReactiveClean(t, tt)
+
+	badDoc := ParseBatch(lib, `root = Svg([Rect({width: 100, height: 40})])`)
+	hasMissing := false
+	for _, d := range badDoc.Errors {
+		if d.Code == "missing-required" && d.Component == "Rect" {
+			hasMissing = true
+			break
+		}
+	}
+	if !hasMissing {
+		t.Fatalf("expected missing-required diagnostic for Rect without x/y, got %+v", badDoc.Errors)
+	}
+}

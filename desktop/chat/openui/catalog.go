@@ -583,7 +583,7 @@ func DefaultNeoWarpLibrary() *LibrarySpec {
 	add("Diagram", diagramProps...)
 	add("FlowGraph", diagramProps...)
 	add("DiagramNode", reqStr("id"), reqStr("label"), optStr("subtitle"), optStr("group"),
-		optStr("tone"), optStr("shape"), actionSlot("action"))
+		optStr("tone"), optStr("shape"), actionSlot("action"), optStr("badge"))
 	add("DiagramEdge", reqStr("from"), reqStr("to"), optStr("label"), optStr("style"))
 	add("DiagramGroup", reqStr("id"), reqStr("label"), optStr("tone"))
 

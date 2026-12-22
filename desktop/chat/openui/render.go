@@ -600,10 +600,11 @@ func (rc *renderCtx) propExpr(node *ComponentNode, propName string) Expr {
 	if !ok {
 		return nil
 	}
+	argExprs, _ := resolveComponentArgExprs(node.rawExpr, spec)
 	for i, ps := range spec.Props {
 		if ps.Name == propName {
-			if i < len(node.rawExpr.Args) {
-				return node.rawExpr.Args[i]
+			if i < len(argExprs) {
+				return argExprs[i]
 			}
 			return nil
 		}

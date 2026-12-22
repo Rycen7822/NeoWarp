@@ -783,6 +783,84 @@ func (e *evalContext) evalCustomFunction(spec *FunctionSpec, call *CallExpr, stm
 	return res
 }
 
+func normalizePropKey(key string) string {
+	if !strings.Contains(key, "-") && !strings.Contains(key, "_") {
+		return key
+	}
+	var b strings.Builder
+	b.Grow(len(key))
+	upperNext := false
+	for i := 0; i < len(key); i++ {
+		ch := key[i]
+		if ch == '-' || ch == '_' {
+			upperNext = true
+			continue
+		}
+		if upperNext && ch >= 'a' && ch <= 'z' {
+			ch -= 'a' - 'A'
+		}
+		upperNext = false
+		b.WriteByte(ch)
+	}
+	return b.String()
+}
+
+func matchObjectProps(obj *ObjectExpr, props []PropSpec) ([]Expr, bool) {
+	if obj == nil || len(obj.Entries) == 0 || len(props) == 0 {
+		return nil, false
+	}
+	idxByName := make(map[string]int, len(props))
+	idxByLower := make(map[string]int, len(props))
+	for i, ps := range props {
+		idxByName[ps.Name] = i
+		idxByLower[strings.ToLower(ps.Name)] = i
+	}
+	out := make([]Expr, len(props))
+	matched := 0
+	for _, ent := range obj.Entries {
+		idx, ok := idxByName[ent.Key]
+		if !ok {
+			norm := normalizePropKey(ent.Key)
+			idx, ok = idxByName[norm]
+			if !ok {
+				idx, ok = idxByLower[strings.ToLower(norm)]
+			}
+		}
+		if ok {
+			out[idx] = ent.Value
+			matched++
+		}
+	}
+	if matched == 0 {
+		return nil, false
+	}
+	return out, true
+}
+
+func resolveComponentArgExprs(call *CallExpr, spec *ComponentSpec) ([]Expr, bool) {
+	if call == nil || spec == nil || len(spec.Props) == 0 {
+		return nil, false
+	}
+	if len(call.Args) == 1 {
+		if obj, isObj := call.Args[0].(*ObjectExpr); isObj && spec.Props[0].Type != "object" {
+			if mapped, ok := matchObjectProps(obj, spec.Props); ok {
+				return mapped, true
+			}
+		}
+	}
+	if len(call.Args) == 2 && len(spec.Props) >= 2 && spec.Props[1].Type != "object" {
+		if obj, isObj := call.Args[1].(*ObjectExpr); isObj {
+			if tail, ok := matchObjectProps(obj, spec.Props[1:]); ok {
+				out := make([]Expr, len(spec.Props))
+				out[0] = call.Args[0]
+				copy(out[1:], tail)
+				return out, true
+			}
+		}
+	}
+	return call.Args, false
+}
+
 func (e *evalContext) evalComponentCall(call *CallExpr, stmtID string, valuePos bool) any {
 	spec, ok := e.lib.LookupComponent(call.Name)
 	if !ok {
@@ -800,13 +878,14 @@ func (e *evalContext) evalComponentCall(call *CallExpr, stmtID string, valuePos 
 		return &ComponentNode{Type: call.Name, StatementID: stmtID, Props: map[string]any{}}
 	}
 
-	if len(call.Args) > len(spec.Props) {
+	argExprs, namedObj := resolveComponentArgExprs(call, spec)
+	if !namedObj && len(call.Args) > len(spec.Props) {
 		e.addDiag("parser", "excess-args", stmtID, spec.Name, "", fmt.Sprintf("Too many arguments for %s", spec.Name))
 	}
 
 	props := make(map[string]any, len(spec.Props))
 	for i, ps := range spec.Props {
-		if i >= len(call.Args) {
+		if i >= len(argExprs) || argExprs[i] == nil {
 			if applyPropFallback(props, ps, func() {
 				if !e.streaming {
 					e.addDiag("parser", "missing-required", stmtID, spec.Name, "/"+ps.Name,
@@ -818,7 +897,7 @@ func (e *evalContext) evalComponentCall(call *CallExpr, stmtID string, valuePos 
 			continue
 		}
 
-		argExpr := call.Args[i]
+		argExpr := argExprs[i]
 		if ps.Bindable {
 			if ref, isRef := argExpr.(*RefExpr); isRef && strings.HasPrefix(ref.Name, "$") {
 				_ = e.readState(ref.Name)

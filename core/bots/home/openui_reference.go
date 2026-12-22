@@ -17,6 +17,9 @@ func OpenUIReferenceDoc() string {
 		"",
 		"## 1. Grammar, State & Actions",
 		"- Assign `name = Component(arg1, arg2, ...)` with final `root = ...`.",
+		"- Every component also accepts a named props object `Component({prop: value, ...})` " +
+			"(and containers accept `Component(children, {prop: value, ...})`), " +
+			"so optional props never need positional placeholders.",
 		"- Reactive state: `$var = initialValue`; mutate via `Action([@Set($var, expr)])` or `@Reset($var)`.",
 		"- Built-in actions: `@ToAssistant(message, context?)`, `@OpenFile(path, line?)`, `@OpenDiff(path?)`, " +
 			"`@ReplyItem(itemId, answer)`, `@OpenUrl(\"https://...\")`, `@CopyToClipboard(text)`, `@Set($var, value)`, `@Reset($var)`.",
@@ -53,7 +56,7 @@ func OpenUIReferenceDoc() string {
 		"## 3. Interactive Architecture Diagrams (Preferred for Topology & Flows)",
 		"- `Diagram(title, nodes, edges?, direction?, groups?)` (alias `FlowGraph`)",
 		"  - `direction`: `\"TB\"` (top-down) or `\"LR\"` (left-right); interactive toggle + 8x Lightbox zoom.",
-		"- `DiagramNode(id, label, subtitle?, group?, tone?, shape?, action?)`",
+		"- `DiagramNode(id, label, subtitle?, group?, tone?, shape?, action?, badge?)`",
 		"  - `shape`: `box` | `rounded` | `pill` | `database` | `diamond`",
 		"  - `tone`: `neutral` | `accent` | `info` | `success` | `warning` | `error`",
 		"  - `action`: `Action([@Set($selected, \"id\")])`, `@OpenFile`, or `@ToAssistant`.",
@@ -61,8 +64,17 @@ func OpenUIReferenceDoc() string {
 		"- `DiagramGroup(id, label, tone?)` clusters related nodes into bordered containers.",
 		"",
 		"## 4. Custom Vector SVG & Safety Rules",
-		"- Declarative primitives (max 256 per `Svg`): `Svg(children, viewBox?, title?, height?)`, " +
-			"`G`, `Rect`, `Circle`, `Ellipse`, `Line`, `Path`, `Polyline`, `Polygon`, `SvgText`.",
+		"- Declarative primitives (max 256 per `Svg`; accept positional args OR `{prop: value}` objects):",
+		"  - `Svg(children, viewBox?, title?, height?)`",
+		"  - `G(children, transform?, fill?, stroke?, opacity?)`",
+		"  - `Rect(x, y, width, height, rx?, fill?, stroke?, strokeWidth?, opacity?)`",
+		"  - `Circle(cx, cy, r, fill?, stroke?, strokeWidth?, opacity?)`",
+		"  - `Ellipse(cx, cy, rx, ry, fill?, stroke?, strokeWidth?, opacity?)`",
+		"  - `Line(x1, y1, x2, y2, stroke?, strokeWidth?, strokeDasharray?, markerEnd?, opacity?)`",
+		"  - `Path(d, fill?, stroke?, strokeWidth?, strokeDasharray?, markerEnd?, opacity?)`",
+		"  - `Polyline(points, fill?, stroke?, strokeWidth?, markerEnd?, opacity?)`",
+		"  - `Polygon(points, fill?, stroke?, strokeWidth?, opacity?)`",
+		"  - `SvgText(x, y, text, fontSize?, fill?, textAnchor?, fontWeight?)`",
 		"- Use `markerEnd=\"arrow\"` for built-in theme-matched arrowheads and semantic tone/ramp tokens.",
 		"- Raw ` ```svg ` fenced blocks are sanitized natively: NEVER emit `<script>`, `<iframe>`, " +
 			"`<object>`, `<embed>`, `<foreignObject>`, `<image>`, `<animate*>`, `on*` attributes, or external URLs.",
