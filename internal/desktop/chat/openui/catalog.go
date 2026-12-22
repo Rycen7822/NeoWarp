@@ -447,7 +447,10 @@ func DefaultNeoWarpLibrary() *LibrarySpec {
 	}
 	reqStr := func(name string) PropSpec { return PropSpec{Name: name, Type: "string", Required: true} }
 	optStr := func(name string) PropSpec { return PropSpec{Name: name, Type: "string"} }
+	reqNum := func(name string) PropSpec { return PropSpec{Name: name, Type: "number", Required: true} }
 	optNum := func(name string) PropSpec { return PropSpec{Name: name, Type: "number"} }
+	optBool := func(name string) PropSpec { return PropSpec{Name: name, Type: "boolean"} }
+	reqAny := func(name string) PropSpec { return PropSpec{Name: name, Type: "any", Required: true} }
 	optGap := func(name string) PropSpec { return PropSpec{Name: name, Type: "gap"} }
 	enumProp := func(name string, vals ...string) PropSpec { return PropSpec{Name: name, Type: "string", Enum: vals} }
 	reqArr := func(name string, items *PropSpec) PropSpec {
@@ -456,11 +459,18 @@ func DefaultNeoWarpLibrary() *LibrarySpec {
 	optArr := func(name string, items *PropSpec) PropSpec { return PropSpec{Name: name, Type: "array", Items: items} }
 	bindStr := func(name string) PropSpec { return PropSpec{Name: name, Type: "string", Bindable: true} }
 	bindBool := func(name string) PropSpec { return PropSpec{Name: name, Type: "boolean", Bindable: true} }
+	bindNum := func(name string) PropSpec { return PropSpec{Name: name, Type: "number", Bindable: true} }
+	bindAny := func(name string) PropSpec { return PropSpec{Name: name, Type: "any", Bindable: true} }
 	actionSlot := func(name string) PropSpec { return PropSpec{Name: name, Type: "any", IsActionSlot: true} }
 	compArr := func(name string, allowed ...string) PropSpec {
 		return reqArr(name, &PropSpec{Type: "any", ComponentSlot: true, AllowedComponents: allowed})
 	}
-	statProps := []PropSpec{reqStr("label"), {Name: "value", Type: "any", Required: true}, optStr("delta")}
+	statProps := []PropSpec{
+		reqStr("label"), reqAny("value"), optStr("delta"),
+		optNum("previous"), enumProp("goodWhen", "up", "down", "neutral"),
+		enumProp("format", "number", "currency", "percent", "compact"),
+		optArr("history", nil), optStr("unit"),
+	}
 	inputProps := []PropSpec{reqStr("name"), optStr("placeholder"), bindStr("value"), {Name: "rules", Type: "object"}}
 	boolCtrlProps := []PropSpec{reqStr("name"), optStr("label"), bindBool("checked")}
 
@@ -468,31 +478,126 @@ func DefaultNeoWarpLibrary() *LibrarySpec {
 	add("Row", reqArr("children", anyChild), optGap("gap"))
 	add("Column", reqArr("children", anyChild), optGap("gap"))
 	add("Grid", reqArr("children", anyChild), optNum("columns"), optGap("gap"))
+	add("Box", optArr("children", anyChild), optNum("padding"), optStr("bg"), optBool("border"), optNum("radius"),
+		enumProp("direction", "row", "column"), optGap("gap"))
+	add("Spacer", optNum("size"))
 	add("Card", reqStr("title"), optArr("children", anyChild), optStr("subtitle"))
 	add("Header", reqStr("title"), optStr("subtitle"))
 	add("Tabs", reqArr("items", anyChild), bindStr("value"))
 	add("TabItem", reqStr("value"), reqStr("label"), optArr("children", anyChild))
 	add("Divider", optStr("label"))
 	add("Collapsible", reqStr("title"), optArr("children", anyChild), bindBool("open"))
+	add("Details", reqStr("summary"), optArr("children", anyChild), bindBool("open"))
+	add("Accordion", compArr("items", "AccordionItem", "Collapsible"))
+	add("AccordionItem", reqStr("title"), optArr("children", anyChild), bindBool("open"))
+	add("Modal", reqStr("title"), optArr("children", anyChild), bindBool("open"), optStr("size"))
+	add("Popover", reqAny("trigger"), optArr("children", anyChild), bindBool("open"))
+	add("Carousel", reqArr("items", anyChild), optNum("itemWidth"))
 	add("Text", reqStr("text"), enumProp("variant", "body", "heading", "muted", "code"))
 	add("TextContent", reqStr("text"))
 	add("Heading", reqStr("text"), optNum("level"))
 	add("Markdown", reqStr("content"))
+	add("Math", reqStr("tex"), optBool("inline"))
 	add("Badge", reqStr("text"), enumProp("tone", "neutral", "muted", "accent", "info", "success", "warning", "error", "gray", "green", "red"))
 	add("Tag", reqStr("text"), enumProp("color", "gray", "green", "red", "accent", "warning"))
 	add("Alert", reqStr("title"), optStr("message"), enumProp("tone", "info", "success", "warning", "error"))
+	add("Callout", reqStr("title"), optStr("message"), enumProp("tone", "neutral", "info", "success", "warning", "error"), bindBool("visible"))
 	add("Stat", statProps...)
 	add("KPI", statProps...)
+	add("Goal", reqStr("label"), reqNum("value"), reqNum("target"), optStr("unit"), optStr("tone"), optArr("history", nil))
 	add("Metric", reqStr("label"), PropSpec{Name: "value", Type: "number", Required: true})
-	add("Table", compArr("columns", "Col"))
-	add("Col", reqStr("label"), optArr("data", nil))
+	add("Breakdown", reqArr("items", nil), optStr("unit"), optNum("max"), optStr("title"))
+	add("FilterBar", reqArr("filters", anyChild))
+	add("SourceNote", reqStr("source"), optStr("dateRange"), optStr("asOf"), optStr("basis"), optStr("url"), optArr("filters", nil))
+	add("Steps", compArr("items", "StepItem"), optStr("direction"))
+	add("StepItem", reqStr("title"), optStr("status"), optStr("duration"), optStr("detail"))
+	add("Timeline", compArr("items", "TimelineItem"))
+	add("TimelineItem", reqStr("title"), optStr("timestamp"), optStr("detail"), optStr("tone"))
+	add("KeyValue", reqArr("items", nil))
+	add("Progress", reqNum("value"), optNum("max"), optStr("label"), optStr("tone"))
+	add("Quote", reqStr("text"), optStr("cite"))
+	add("Tree", reqArr("nodes", nil), bindStr("selected"))
+	add("Avatar", reqStr("name"), optStr("src"), optNum("size"))
+	add("RelativeTime", reqAny("timestamp"))
+	add("EmptyState", reqStr("title"), optStr("message"), PropSpec{Name: "action", Type: "any", ComponentSlot: true})
+	add("Skeleton", optStr("variant"), optNum("lines"))
+	add("Spinner", optStr("label"))
+	add("Image", reqStr("src"), optStr("alt"), optStr("aspectRatio"), optStr("fit"))
+	add("FollowUpBlock", reqArr("items", nil))
+	add("Timer", bindNum("seconds"), optStr("label"), optBool("autoStart"))
+	add("Flashcard", reqStr("front"), reqStr("back"), optStr("hint"))
+	add("Wireframe", reqStr("title"), optArr("children", anyChild), optStr("variant"))
+	add("Screen", reqStr("title"), optArr("children", anyChild), optStr("url"))
+	add("Phone", reqStr("title"), optArr("children", anyChild))
+
+	add("Table", compArr("columns", "Col"), optBool("searchable"), optNum("pageSize"),
+		optStr("groupBy"), optBool("showTotals"), optBool("freezeFirst"), optStr("title"))
+	add("Col", reqStr("label"), optArr("data", nil),
+		enumProp("kind", "text", "number", "bar", "delta", "sparkline", "progress", "badge", "link"),
+		optBool("sortable"), enumProp("total", "sum", "avg"), optStr("format"), optStr("unit"))
+	add("EditableTable", reqStr("name"), reqArr("columns", nil), reqArr("rows", nil))
 	add("List", reqArr("items", nil))
 	add("Code", reqStr("code"), optStr("language"))
 	add("Diff", reqStr("path"), reqStr("patch"))
-	add("Chart", reqStr("title"), enumProp("type", "bar", "line", "scatter"), optArr("labels", nil), optArr("series", nil))
+
+	add("Chart", reqStr("title"),
+		enumProp("type", "bar", "line", "area", "pie", "donut", "horizontal_bar", "scatter",
+			"radar", "radial", "funnel", "waterfall", "heatmap", "gantt"),
+		optArr("labels", nil), optArr("series", nil))
 	add("BarChart", reqArr("labels", nil), reqArr("series", nil), optStr("title"))
 	add("LineChart", reqArr("labels", nil), reqArr("series", nil), optStr("title"))
-	add("Series", reqStr("name"), reqArr("values", nil))
+	add("AreaChart", reqArr("labels", nil), reqArr("series", nil), optStr("title"), optStr("stacked"), optNum("forecastFrom"))
+	add("HorizontalBarChart", reqArr("labels", nil), reqArr("series", nil), optStr("title"))
+	add("RadarChart", reqArr("labels", nil), reqArr("series", nil), optStr("title"))
+	add("PieChart", reqArr("labels", nil), optArr("values", nil), optStr("title"), enumProp("variant", "pie", "donut"))
+	add("RadialChart", reqArr("labels", nil), optArr("values", nil), optStr("title"))
+	add("Gauge", reqStr("label"), reqNum("value"), optNum("max"), optStr("unit"), optStr("tone"), optNum("min"))
+	add("Sparkline", reqArr("values", nil), optStr("tone"), optNum("height"), optNum("width"))
+	add("SingleStackedBarChart", reqArr("items", nil), optStr("title"), optArr("values", nil))
+	add("WaterfallChart", reqArr("labels", nil), reqArr("values", nil), optStr("title"), optArr("totals", nil))
+	add("FunnelChart", reqArr("labels", nil), reqArr("values", nil), optStr("title"))
+	add("Heatmap", reqArr("rowLabels", nil), reqArr("colLabels", nil), reqArr("cells", nil), optStr("title"))
+	add("Gantt", reqArr("items", nil), optStr("title"))
+	add("DistributionChart", reqArr("items", nil), optStr("title"))
+	add("DumbbellChart", reqArr("items", nil), optStr("title"))
+	add("IntervalsChart", reqArr("items", nil), optStr("title"))
+	add("StatusTimeline", reqArr("rows", nil), optStr("title"))
+	add("Leaderboard", reqArr("items", nil), optStr("title"), optStr("unit"))
+	add("ChecksRing", reqArr("items", nil), optNum("size"), optStr("label"))
+	add("Series", reqStr("name"), reqArr("values", nil), optArr("lows", nil), optArr("highs", nil), optStr("colorToken"))
+	add("Slice", reqStr("label"), reqNum("value"), optStr("colorToken"))
+
+	svgPrims := &PropSpec{
+		Type: "any", ComponentSlot: true,
+		AllowedComponents: []string{"G", "Rect", "Circle", "Ellipse", "Line", "Path", "Polyline", "Polygon", "SvgText"},
+	}
+	add("Svg", reqArr("children", svgPrims), optStr("viewBox"), optStr("title"), optNum("height"))
+	add("G", reqArr("children", svgPrims), optStr("transform"), optStr("fill"), optStr("stroke"), optNum("opacity"))
+	add("Rect", reqNum("x"), reqNum("y"), reqNum("width"), reqNum("height"),
+		optNum("rx"), optStr("fill"), optStr("stroke"), optNum("strokeWidth"), optNum("opacity"))
+	add("Circle", reqNum("cx"), reqNum("cy"), reqNum("r"),
+		optStr("fill"), optStr("stroke"), optNum("strokeWidth"), optNum("opacity"))
+	add("Ellipse", reqNum("cx"), reqNum("cy"), reqNum("rx"), reqNum("ry"),
+		optStr("fill"), optStr("stroke"), optNum("strokeWidth"), optNum("opacity"))
+	add("Line", reqNum("x1"), reqNum("y1"), reqNum("x2"), reqNum("y2"),
+		optStr("stroke"), optNum("strokeWidth"), optStr("strokeDasharray"), optStr("markerEnd"), optNum("opacity"))
+	add("Path", reqStr("d"), optStr("fill"), optStr("stroke"), optNum("strokeWidth"),
+		optStr("strokeDasharray"), optStr("markerEnd"), optNum("opacity"))
+	add("Polyline", reqStr("points"), optStr("fill"), optStr("stroke"), optNum("strokeWidth"), optStr("markerEnd"), optNum("opacity"))
+	add("Polygon", reqStr("points"), optStr("fill"), optStr("stroke"), optNum("strokeWidth"), optNum("opacity"))
+	add("SvgText", reqNum("x"), reqNum("y"), reqStr("text"), optNum("fontSize"), optStr("fill"), optStr("textAnchor"), optStr("fontWeight"))
+
+	diagramProps := []PropSpec{
+		reqStr("title"), reqArr("nodes", nil), optArr("edges", nil),
+		enumProp("direction", "TB", "LR"), optArr("groups", nil),
+	}
+	add("Diagram", diagramProps...)
+	add("FlowGraph", diagramProps...)
+	add("DiagramNode", reqStr("id"), reqStr("label"), optStr("subtitle"), optStr("group"),
+		optStr("tone"), optStr("shape"), actionSlot("action"))
+	add("DiagramEdge", reqStr("from"), reqStr("to"), optStr("label"), optStr("style"))
+	add("DiagramGroup", reqStr("id"), reqStr("label"), optStr("tone"))
+
 	add("Button", reqStr("label"), actionSlot("action"), enumProp("variant", "primary", "secondary", "danger"), actionSlot("share"))
 	add("Buttons", reqArr("children", anyChild))
 	add("Form", reqStr("name"), reqArr("children", anyChild))
@@ -500,9 +605,28 @@ func DefaultNeoWarpLibrary() *LibrarySpec {
 	add("Input", inputProps...)
 	add("TextArea", inputProps...)
 	add("Select", reqStr("name"), compArr("items", "SelectItem"), bindStr("value"))
-	add("SelectItem", reqStr("value"), reqStr("label"))
+	add("SelectItem", reqStr("value"), reqStr("label"), optStr("description"))
 	add("Checkbox", boolCtrlProps...)
 	add("Toggle", boolCtrlProps...)
+	add("Slider", reqStr("name"), reqNum("min"), reqNum("max"), optNum("step"), bindNum("value"), optStr("unit"), optStr("label"))
+	add("RangeSlider", reqStr("name"), reqNum("min"), reqNum("max"), optNum("step"), bindNum("low"), bindNum("high"), optStr("unit"), optStr("label"))
+	add("NumberInput", reqStr("name"), optNum("min"), optNum("max"), optNum("step"), bindNum("value"), optStr("placeholder"), optStr("label"))
+	add("Stepper", reqStr("name"), optNum("min"), optNum("max"), optNum("step"), bindNum("value"), optStr("label"))
+	add("DatePicker", reqStr("name"), bindStr("value"), optStr("min"), optStr("max"), optStr("label"))
+	add("DateRangePicker", reqStr("name"), bindStr("start"), bindStr("end"), optStr("label"))
+	add("Rating", reqStr("name"), optNum("max"), bindNum("value"), optStr("label"))
+	add("ColorPicker", reqStr("name"), bindStr("value"), optStr("label"))
+	add("Combobox", reqStr("name"), reqArr("items", nil), bindStr("value"), optStr("placeholder"), optStr("label"))
+	add("SegmentedControl", reqArr("items", nil), bindStr("value"), optStr("name"))
+	add("RadioGroup", reqStr("name"), reqArr("items", nil), bindStr("value"), optBool("allowDeselect"), optStr("label"))
+	add("Choice", reqStr("name"), reqArr("items", nil), bindStr("value"), optBool("allowDeselect"), optBool("note"), optStr("label"))
+	add("Chips", reqStr("name"), reqArr("items", nil), bindAny("value"), optBool("multi"), optStr("label"))
+	add("OptionCards", reqStr("name"), reqArr("items", nil), bindAny("value"), optBool("multi"), optStr("label"))
+	add("CheckBoxGroup", reqStr("name"), reqArr("items", nil), bindAny("value"), optStr("label"))
+	add("SwitchGroup", reqStr("name"), reqArr("items", nil), bindAny("value"), optStr("label"))
+	add("Pressable", reqArr("children", anyChild), actionSlot("action"), optBool("selected"), optStr("label"))
+	add("Icon", reqStr("name"), optNum("size"), optStr("tone"))
+	add("IconButton", reqStr("icon"), reqStr("label"), actionSlot("action"), optStr("variant"))
 
 	addAction := func(name, desc string, params ...PropSpec) {
 		lib.Actions[name] = &ActionSpec{Name: name, Description: desc, Params: params}

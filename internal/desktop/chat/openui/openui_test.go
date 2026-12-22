@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Rycen7822/NeoWarp/internal/desktop/declarative/diagram"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
 	"github.com/egoist/mygo/ui"
@@ -1448,4 +1449,444 @@ func TestOpenUIFormDefaultsResetExternalButtonValidationAndSchemaTolerance(t *te
 	}
 
 	assertOpenUIReactiveClean(t, tt)
+}
+
+func testOpenUITokens() kit.Tokens {
+	pal := theme.DefaultDeriver().Derive(theme.CampbellInput())
+	return kit.ResolveTokens(kit.Tokens{Palette: pal, Ruler: theme.DefaultLayoutRuler()})
+}
+
+func TestOpenUIWave1ChartsPieDonutReactiveSwitchAndErrorBadge(t *testing.T) {
+	lib := DefaultNeoWarpLibrary()
+	tokens := testOpenUITokens()
+	src := strings.Join([]string{
+		`$chartType = "pie"`,
+		`dynChart = Chart("Module Share", $chartType, ["Core", "UI", "CLI"], [Series("Usage", [45, 35, 20])])`,
+		`pieA = PieChart(["Go", "Rust"], [70, 30], "Langs", "donut")`,
+		`pieB = PieChart([Slice("Pass", 18), Slice("Fail", 2)], null, "Checks", "pie")`,
+		`area = AreaChart(["W1", "W2", "W3"], [Series("CPU", [20, 45, 38])], "Load", "stacked", 1)`,
+		`hbar = HorizontalBarChart(["API", "DB"], [Series("ms", [12, 5])], "Latency")`,
+		`radar = RadarChart(["Speed", "UX", "Safety"], [Series("v2", [90, 85, 95])], "Score")`,
+		`radial = RadialChart(["Disk", "RAM"], [68, 52], "Resources")`,
+		`gauge = Gauge("SLA", 99.4, 100, "%", "success")`,
+		`spark = Sparkline([10, 14, 12, 18, 25], "accent", 24, 96)`,
+		`ssb = SingleStackedBarChart([Slice("Code", 60), Slice("Test", 40)], "Split")`,
+		`wf = WaterfallChart(["Start", "Gain", "Loss", "End"], [100, 35, -15, 120], "Cash", [3])`,
+		`wfMask = WaterfallChart(["Start", "Gain", "End"], [100, 20, 120], "CashMask", [false, false, true])`,
+		`fnl = FunnelChart(["Visit", "Trial", "Paid"], [1000, 260, 80], "Funnel")`,
+		`hm = Heatmap(["Mon", "Tue"], ["AM", "PM"], [[10, 25], [18, null]], "Traffic")`,
+		`gnt = Gantt([{label: "Design", start: 0, end: 4, progress: 1}, {label: "Build", start: 3, end: 9, progress: 0.5}], "Plan")`,
+		`dist = DistributionChart([{label: "API", min: 5, q1: 10, median: 15, q3: 22, max: 35}], "Latency Dist")`,
+		`dumb = DumbbellChart([{label: "P95", start: 42, end: 19}], "Before/After")`,
+		`iv = IntervalsChart([{label: "Exp A", value: 12, low: 9, high: 15}], "CI")`,
+		`stl = StatusTimeline([{label: "Gateway", cells: [{label: "D1", state: "ok"}, {label: "D2", state: "degraded"}]}], "Uptime")`,
+		`lb = Leaderboard([{label: "Alpha", value: 92, delta: 4.5}, {label: "Beta", value: 78, delta: -1.2}], "Top", "pts")`,
+		`ring = ChecksRing([{state: "pass", count: 12}, {state: "fail", count: 1}], 22, "CI")`,
+		`root = Stack([dynChart, pieA, pieB, area, hbar, radar, radial, gauge, spark, ssb, wf, wfMask, fnl, hm, gnt, dist, dumb, iv, stl, lb, ring])`,
+	}, "\n")
+
+	doc := ParseBatch(lib, src)
+	if len(doc.Errors) != 0 {
+		t.Fatalf("unexpected wave 1 chart parse errors: %+v", doc.Errors)
+	}
+	rt := NewRuntime(nil)
+	tt := ui.NewTester(func() {
+		RenderDocument(RenderProps{Tokens: tokens, Doc: doc, Runtime: rt})
+	}, 1024, 2400)
+	defer tt.Close()
+	tt.Frame()
+	if !tt.HasText("Module Share") || !tt.HasText("Langs") || !tt.HasText("Funnel") {
+		t.Fatalf("expected rendered chart titles, texts=%v", tt.Texts())
+	}
+
+	rt.SetState("$chartType", "donut")
+	tt.Frame()
+	rt.SetState("$chartType", "3d_surface")
+	tt.Frame()
+	if !tt.HasText(`Unsupported chart type "3d_surface"`) {
+		t.Fatalf("expected explicit error badge for unknown chart type, texts=%v", tt.Texts())
+	}
+	assertOpenUIReactiveClean(t, tt)
+}
+
+func TestOpenUIWave2And3MathSVGAndDiagramInteractive(t *testing.T) {
+	lib := DefaultNeoWarpLibrary()
+	tokens := testOpenUITokens()
+	src := strings.Join([]string{
+		`$r = 24`,
+		`$picked = "none"`,
+		`mBlock = Math("\\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}")`,
+		`mInline = Math("E = mc^2", true)`,
+		`md = Markdown("Inline $x_i^2$ and:\n\n$$\\sum_{i=1}^n i$$\n\n` + "```svg" +
+			`\n<svg viewBox=\"0 0 40 40\"><circle cx=\"20\" cy=\"20\" r=\"12\"/></svg>\n` + "```" + `")`,
+		`vec = Svg([G([Rect(10, 10, 80, 40, 6, "accent", "border", 1), Circle(140, 30, $r, "success"), ` +
+			`Ellipse(200, 30, 18, 10, "ramp-3"), Line(90, 30, 116, 30, "muted", 2, "4 2", "arrow"), ` +
+			`Path("M 10 70 L 90 70", "none", "warning", 2), Polyline("10,90 40,80 70,90", "none", "info", 2), ` +
+			`Polygon("100,80 120,95 95,95", "error"), SvgText(50, 34, "Core", 12, "fg", "middle", "600")])], "0 0 240 120", "Topology", 180)`,
+		`diag = Diagram("System Flow", [` +
+			`DiagramNode("web", "Web UI", "MyGo", "edge", "accent", "rounded", Action([@Set($picked, "web")])), ` +
+			`DiagramNode("api", "API", "Go", "core", "success", "box", Action([@Set($picked, "api")])), ` +
+			`DiagramNode("db", "SQLite", "WAL", "core", "info", "database")` +
+			`], [DiagramEdge("web", "api", "RPC", "solid"), DiagramEdge("api", "db", "SQL", "dashed")], "LR", ` +
+			`[DiagramGroup("edge", "Client", "accent"), DiagramGroup("core", "Backend", "info")])`,
+		`status = Text("Selected: " + $picked)`,
+		`root = Stack([mBlock, mInline, md, vec, diag, status])`,
+	}, "\n")
+
+	doc := ParseBatch(lib, src)
+	if len(doc.Errors) != 0 {
+		t.Fatalf("unexpected wave 2/3 parse errors: %+v", doc.Errors)
+	}
+
+	var lightboxTitles []string
+	rt := NewRuntime(nil)
+	tt := ui.NewTester(func() {
+		RenderDocument(RenderProps{
+			Tokens:  tokens,
+			Doc:     doc,
+			Runtime: rt,
+			OnPreviewLightbox: func(title string, svgDoc *ui.SVG, rawPNG []byte, w, h float32) {
+				if svgDoc != nil && len(rawPNG) > 0 && w > 0 && h > 0 {
+					lightboxTitles = append(lightboxTitles, title)
+				}
+			},
+		})
+	}, 1024, 1600)
+	defer tt.Close()
+	tt.Frame()
+
+	if !tt.HasText("Topology") || !tt.HasText("System Flow") || !tt.HasText("Selected: none") {
+		t.Fatalf("expected SVG, Diagram, and status rendered, texts=%v", tt.Texts())
+	}
+
+	if err := tt.Click("Zoom view"); err != nil {
+		t.Fatalf("click Zoom view lightbox trigger: %v", err)
+	}
+	tt.Frame()
+	if len(lightboxTitles) == 0 {
+		t.Fatalf("expected OnPreviewLightbox callback fired with valid SVG & PNG")
+	}
+
+	canvasRect, ok := tt.Find("System Flow Canvas")
+	if !ok {
+		t.Fatalf("expected diagram canvas element labeled 'System Flow Canvas'")
+	}
+	diagLay, err := diagram.ComputeLayout(diagram.DiagramSpec{
+		ID:        "openui-diagram-diag",
+		Title:     "System Flow",
+		Direction: diagram.DirectionLR,
+		Nodes: []diagram.NodeSpec{
+			{ID: "web", Label: "Web UI", Subtitle: "MyGo", Group: "edge", Tone: diagram.ToneAccent, Shape: diagram.ShapeRounded},
+			{ID: "api", Label: "API", Subtitle: "Go", Group: "core", Tone: diagram.ToneSuccess, Shape: diagram.ShapeBox},
+			{ID: "db", Label: "SQLite", Subtitle: "WAL", Group: "core", Tone: diagram.ToneInfo, Shape: diagram.ShapeDatabase},
+		},
+		Edges: []diagram.EdgeSpec{
+			{From: "web", To: "api", Label: "RPC", Style: diagram.EdgeSolid},
+			{From: "api", To: "db", Label: "SQL", Style: diagram.EdgeDashed},
+		},
+		Groups: []diagram.GroupSpec{
+			{ID: "edge", Label: "Client", Tone: diagram.ToneAccent},
+			{ID: "core", Label: "Backend", Tone: diagram.ToneInfo},
+		},
+	}, tokens.Palette)
+	if err != nil {
+		t.Fatalf("ComputeLayout for diagram hit test: %v", err)
+	}
+	webNode, foundWeb := diagLay.NodeByID("web")
+	if !foundWeb {
+		t.Fatal("missing web node in diagram layout")
+	}
+	webPt := ui.Point{
+		X: canvasRect.X + webNode.Rect.X + webNode.Rect.W/2,
+		Y: canvasRect.Y + webNode.Rect.Y + webNode.Rect.H/2,
+	}
+	tt.MoveTo(webPt)
+	tt.ClickAt(webPt)
+	tt.Frame()
+	if got := rt.GetState("$picked"); got != "web" {
+		t.Fatalf("expected clicking DiagramNode 'web' to set $picked=web, got %#v", got)
+	}
+	if !tt.HasText("Selected: web") {
+		t.Fatalf("expected reactive status updated to 'Selected: web', texts=%v", tt.Texts())
+	}
+
+	rt.SetState("$r", 32.0)
+	tt.Frame()
+
+	evalDoc := rt.EvaluateCurrent()
+	vecComp := evalDoc.Root.Props["children"].([]any)[3].(*ComponentNode)
+	rawSVG := SerializeDeclarativeSVG(vecComp, tokens.Palette)
+	if !strings.Contains(rawSVG, `r="32"`) || !strings.Contains(rawSVG, `marker-end="url(#arrow)"`) {
+		t.Fatalf("expected reactive radius and arrow marker in serialized SVG: %s", rawSVG)
+	}
+	assertOpenUIReactiveClean(t, tt)
+}
+
+func TestOpenUIWave4ControlsWidgetsAndPrivacyGate(t *testing.T) {
+	lib := DefaultNeoWarpLibrary()
+	tokens := testOpenUITokens()
+	src := strings.Join([]string{
+		`$vol = 50`,
+		`$lo = 10`,
+		`$hi = 80`,
+		`$qty = 3`,
+		`$step = 2`,
+		`$day = "2026-10-09"`,
+		`$dStart = "2026-10-01"`,
+		`$dEnd = "2026-10-09"`,
+		`$stars = 4`,
+		`$hex = "#0285ff"`,
+		`$combo = "go"`,
+		`$seg = "day"`,
+		`$rad = "a"`,
+		`$choice = ""`,
+		`$tags = ["fast"]`,
+		`$cards = "pro"`,
+		`$cbg = ["x"]`,
+		`$swg = ["s1"]`,
+		`$detOpen = false`,
+		`$hiddenVal = "kept-while-closed"`,
+		`$treeSel = "n1"`,
+		`$sec = 90`,
+		`frm = Form("ctrl_form", [` +
+			`Slider("vol", 0, 100, 5, $vol, "%", "Volume"), ` +
+			`RangeSlider("band", 0, 100, 5, $lo, $hi, "ms", "Band"), ` +
+			`NumberInput("qty", 1, 99, 1, $qty, "Qty", "Quantity"), ` +
+			`Stepper("step", 0, 10, 1, $step, "Step"), ` +
+			`DatePicker("day", $day, null, null, "Date"), ` +
+			`DateRangePicker("span", $dStart, $dEnd, "Window"), ` +
+			`Rating("stars", 5, $stars, "Score"), ` +
+			`ColorPicker("tint", $hex, "Tint"), ` +
+			`Combobox("lang", [SelectItem("go", "Go"), SelectItem("ts", "TypeScript")], $combo, "Pick", "Language"), ` +
+			`SegmentedControl([SelectItem("day", "Day"), SelectItem("week", "Week")], $seg, "period"), ` +
+			`RadioGroup("rad", [SelectItem("a", "Option A", "First"), SelectItem("b", "Option B")], $rad, true, "Radio"), ` +
+			`Choice("plan", [SelectItem("std", "Standard", "Default"), SelectItem("ent", "Enterprise", "SLA")], $choice, true, false, "Plan"), ` +
+			`Chips("tags", [SelectItem("fast", "Fast"), SelectItem("safe", "Safe")], $tags, true, "Tags"), ` +
+			`OptionCards("tier", [SelectItem("free", "Free", "$0"), SelectItem("pro", "Pro", "$20")], $cards, false, "Tier"), ` +
+			`CheckBoxGroup("cbg", [SelectItem("x", "Check X"), SelectItem("y", "Check Y")], $cbg, "Checks"), ` +
+			`SwitchGroup("swg", [SelectItem("s1", "Switch 1")], $swg, "Switches"), ` +
+			`Details("Advanced", [Input("secret_field", "Hidden", $hiddenVal)], $detOpen), ` +
+			`Button("Submit Controls", Action([@ToAssistant("Done")]), "primary")` +
+			`])`,
+		`widgets = Stack([` +
+			`Box([Text("Inside Box"), Spacer(6)], 8, "subtle", true, 6, "row", 6), ` +
+			`Callout("Heads up", "Check quota", "warning"), ` +
+			`Steps([StepItem("Plan", "done", "2s", "OK"), StepItem("Ship", "active", "", "Running")], "row"), ` +
+			`Timeline([TimelineItem("Deploy", "10:00", "Green", "success")]), ` +
+			`KeyValue([{key: "Host", value: "local"}, {key: "Port", value: 8080}]), ` +
+			`Progress(10, 10, "Build Steps", "accent"), ` +
+			`Quote("Simplicity is prerequisite for reliability.", "Dijkstra"), ` +
+			`Tree([{id: "n1", label: "Root", children: [{id: "n2", label: "Leaf"}]}], $treeSel), ` +
+			`Avatar("Ada Lovelace", null, 28), ` +
+			`RelativeTime("2026-10-09T20:00:00Z"), ` +
+			`EmptyState("Nothing here", "Try another query"), ` +
+			`Skeleton("text", 2), ` +
+			`Spinner("Loading"), ` +
+			`Image("https://tracker.example.com/pixel.png", "Remote preview"), ` +
+			`Carousel([Card("Slide 1", [Text("First")]), Card("Slide 2", [Text("Second")])]), ` +
+			`Accordion([AccordionItem("FAQ", [Text("Answer")], true)]), ` +
+			`FollowUpBlock(["Tell me more", {label: "Deep dive", prompt: "Explain details"}]), ` +
+			`Timer($sec, "Countdown", false), ` +
+			`Flashcard("What is 2+2?", "4", "Even number"), ` +
+			`SourceNote("Internal metrics", "Last 30d", "Oct 9", "own-knowledge", "https://example.com"), ` +
+			`KPI("Latency", 18, null, 24, "down", "number", [28, 25, 22, 18], "ms"), ` +
+			`Goal("Coverage", 82, 100, "%", "accent", [60, 72, 82]), ` +
+			`Breakdown([Slice("Eng", 1), Slice("Ops", 1), Slice("QA", 1)], "k", 10, "Budget"), ` +
+			`FilterBar([Badge("US", "accent")]), ` +
+			`Pressable([Icon("check", 14, "success"), ` +
+			`IconButton("copy", "Copy", Action([@CopyToClipboard("ok")]), "secondary")], ` +
+			`Action([@Set($qty, 5)]), true, "Press"), ` +
+			`Wireframe("Mockup", [Phone("Mobile", [Screen("Home", [Text("App")], "https://app.local")])])` +
+			`])`,
+		`root = Stack([frm, widgets])`,
+	}, "\n")
+
+	doc := ParseBatch(lib, src)
+	if len(doc.Errors) != 0 {
+		t.Fatalf("unexpected wave 4 parse errors: %+v", doc.Errors)
+	}
+	rt := NewRuntime(nil)
+	var events []ActionEvent
+	tt := ui.NewTester(func() {
+		RenderDocument(RenderProps{
+			Tokens:   tokens,
+			Doc:      doc,
+			Runtime:  rt,
+			OnAction: func(ev ActionEvent) { events = append(events, ev) },
+		})
+	}, 1024, 3200)
+	defer tt.Close()
+	tt.Frame()
+
+	if !tt.HasText("External image blocked for privacy") {
+		t.Fatalf("expected external image held behind privacy gate, texts=%v", tt.Texts())
+	}
+	if err := tt.Click("Show all"); err != nil {
+		t.Fatalf("click ChatFold Show all: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Show less") {
+		t.Fatalf("expected ChatFold toggled to Show less")
+	}
+	if err := tt.Click("Load image"); err != nil {
+		t.Fatalf("click Load image: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("https://tracker.example.com/pixel.png") {
+		t.Fatalf("expected external image URL revealed after explicit consent")
+	}
+
+	if !tt.HasText("own-knowledge") {
+		t.Fatalf("expected SourceNote own-knowledge warning badge")
+	}
+	if !tt.HasText("-25.0%") {
+		t.Fatalf("expected KPI client-computed delta -25.0%%, texts=%v", tt.Texts())
+	}
+	if !tt.HasText("1k (33.4%)") || !tt.HasText("1k (33.3%)") {
+		t.Fatalf("expected Breakdown largest-remainder 100%% shares (33.4/33.3/33.3), texts=%v", tt.Texts())
+	}
+
+	if err := tt.Click("Submit Controls"); err != nil {
+		t.Fatalf("click Submit Controls: %v", err)
+	}
+	tt.Frame()
+	if len(events) == 0 {
+		t.Fatalf("expected form submit event")
+	}
+	msg := FormatActionMessage(events[len(events)-1])
+	if !strings.Contains(msg, "secret_field: kept-while-closed") {
+		t.Fatalf("collapsed Details dropped nested form field value:\n%s", msg)
+	}
+	if got := rt.GetState("$qty"); got != float64(3) {
+		t.Fatalf("NumberInput state must stay numeric float64, got %T (%#v)", got, got)
+	}
+	assertOpenUIReactiveClean(t, tt)
+}
+
+func TestOpenUIWave4And5InteractiveTableEditableTableAndResilience(t *testing.T) {
+	lib := DefaultNeoWarpLibrary()
+	tokens := testOpenUITokens()
+	src := strings.Join([]string{
+		`$region = "US"`,
+		`sales = Query("get_sales", {region: $region}, [])`,
+		`tbl = Table([` +
+			`Col("Item", ["Beta", "Alpha", "Gamma"], "text", true), ` +
+			`Col("Rev", [200, 100, 300], "bar", true, "sum"), ` +
+			`Col("Delta", [12, -5, 8], "delta", true), ` +
+			`Col("Trend", [[1, 2, 3], [3, 2, 1], [2, 3, 4]], "sparkline", false), ` +
+			`Col("Done", [80, 40, 100], "progress", true), ` +
+			`Col("State", ["success", "warning", "info"], "badge", false), ` +
+			`Col("Doc", ["https://example.com/1", "https://example.com/2", "https://example.com/3"], "link", false)` +
+			`], true, 2, null, true, false, "Sales Table")`,
+		`ed = Form("edit_form", [` +
+			`Tabs([TabItem("s1", "Step 1", [EditableTable("grid", ["Name", "Count"], [{Name: "CPU", Count: "4"}])]), ` +
+			`TabItem("s2", "Step 2", [Button("Finish", Action([@ToAssistant("Finished")]), "primary")])], $step = "s1")` +
+			`])`,
+		`root = Stack([tbl, ed, Text(@Count(sales) + "")])`,
+	}, "\n")
+
+	doc := ParseBatch(lib, src)
+	if len(doc.Errors) != 0 {
+		t.Fatalf("unexpected wave 4/5 table parse errors: %+v", doc.Errors)
+	}
+	rt := NewRuntime(func(tool string, _ map[string]any) (any, error) {
+		return []any{map[string]any{"ok": true}}, nil
+	})
+	var canvasCalls int
+	var annotateCalls int
+	tt := ui.NewTester(func() {
+		RenderDocument(RenderProps{
+			Tokens:          tokens,
+			Doc:             doc,
+			Runtime:         rt,
+			SourceText:      src,
+			SurfaceID:       "surf-1",
+			OnOpenCanvas:    func(_, _, _ string) { canvasCalls++ },
+			OnQuoteAnnotate: func(_, _, _ string) { annotateCalls++ },
+		})
+	}, 1024, 1600)
+	defer tt.Close()
+	tt.Frame()
+
+	if !tt.HasText("Page 1/2") || !tt.HasText("600") {
+		t.Fatalf("expected paginated table with totals row 600, texts=%v", tt.Texts())
+	}
+	if err := tt.Click("Item"); err != nil {
+		t.Fatalf("click Item column header to sort: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Item ↑") {
+		t.Fatalf("expected ascending sort indicator on Item header, texts=%v", tt.Texts())
+	}
+	if err := tt.Click("Auto chart"); err != nil {
+		t.Fatalf("click Auto chart toggle: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Auto chart"); err != nil {
+		t.Fatalf("click Auto chart toggle back to table: %v", err)
+	}
+	tt.Frame()
+
+	if err := tt.Click("Save changes"); err != nil {
+		t.Fatalf("click EditableTable Save changes: %v", err)
+	}
+	if err := tt.Click("Reset changes"); err != nil {
+		t.Fatalf("click EditableTable Reset changes: %v", err)
+	}
+	tt.Frame()
+
+	if err := tt.Click("Next step"); err != nil {
+		t.Fatalf("click wizard tab Next step: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Finish") {
+		t.Fatalf("expected wizard tab advanced to Step 2 with Finish button, texts=%v", tt.Texts())
+	}
+
+	if err := tt.Click("Open Canvas"); err != nil {
+		t.Fatalf("click Open Canvas: %v", err)
+	}
+	tt.Frame()
+	if canvasCalls != 1 {
+		t.Fatalf("expected OnOpenCanvas called once, got %d", canvasCalls)
+	}
+	if err := tt.Click("Inspect sources"); err != nil {
+		t.Fatalf("click Inspect sources: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Queries: sales") || !tt.HasText("State: $region") {
+		t.Fatalf("expected provenance popover showing Queries: sales and State: $region, texts=%v", tt.Texts())
+	}
+	assertOpenUIReactiveClean(t, tt)
+	_ = annotateCalls
+
+	brokenDoc := ParseBatch(lib, `x = UnknownRootWidget("bad")`)
+	var notDrawnDiags []Diagnostic
+	rtBroken := NewRuntime(nil)
+	ttBroken := ui.NewTester(func() {
+		RenderDocument(RenderProps{
+			Tokens:           tokens,
+			Doc:              brokenDoc,
+			Runtime:          rtBroken,
+			OnReportNotDrawn: func(diags []Diagnostic) { notDrawnDiags = append(notDrawnDiags, diags...) },
+		})
+	}, 640, 320)
+	defer ttBroken.Close()
+	ttBroken.Frame()
+	if len(notDrawnDiags) == 0 {
+		t.Fatalf("expected OnReportNotDrawn invoked for unrenderable document")
+	}
+	assertOpenUIReactiveClean(t, ttBroken)
+
+	noTotalDoc := ParseBatch(lib, `root = Table([Col("Name", ["A", "B"]), Col("Val", [1, 2])], false, 0, null, true)`)
+	rtNoTotal := NewRuntime(nil)
+	ttNoTotal := ui.NewTester(func() {
+		RenderDocument(RenderProps{Tokens: tokens, Doc: noTotalDoc, Runtime: rtNoTotal})
+	}, 640, 320)
+	defer ttNoTotal.Close()
+	ttNoTotal.Frame()
+	if ttNoTotal.HasText("Total") {
+		t.Fatalf("expected empty Total row skipped when no column specifies sum/avg, texts=%v", ttNoTotal.Texts())
+	}
+	assertOpenUIReactiveClean(t, ttNoTotal)
 }

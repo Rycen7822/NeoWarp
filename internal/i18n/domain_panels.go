@@ -156,6 +156,18 @@ const (
 	KeyPreviewMetaShowing            Key = "preview.meta_showing"
 	KeyToolbeltClean                 Key = "toolbelt.clean"
 	KeyToolbeltDetached              Key = "toolbelt.detached"
+
+	KeyDeclarativePreview           Key = "declarative.preview"
+	KeyDeclarativeSource            Key = "declarative.source"
+	KeyDeclarativeZoomLightbox      Key = "declarative.zoom_lightbox"
+	KeyDeclarativeCopySource        Key = "declarative.copy_source"
+	KeyDeclarativeSvgUnsupported    Key = "declarative.svg_unsupported"
+	KeyDeclarativeDirectionTB       Key = "declarative.direction_tb"
+	KeyDeclarativeDirectionLR       Key = "declarative.direction_lr"
+	KeyDeclarativeDiagramNodesEdges Key = "declarative.diagram_nodes_edges"
+	KeyDeclarativeToggleSeries      Key = "declarative.toggle_series"
+	KeyBotsHomeWidgetsTitle         Key = "bots.home_widgets_title"
+	KeyBotsHomeWidgetEmpty          Key = "bots.home_widget_empty"
 )
 
 func init() {
@@ -341,14 +353,25 @@ func init() {
 			en: "Plugin view timed out; showing last known valid snapshot",
 			zh: "插件视图已超时；正在显示最后一次已知的有效快照",
 		},
-		KeyPreviewErrBinaryFile:      {en: "Binary file cannot be previewed as text", zh: "二进制文件无法以文本预览"},
-		KeyPreviewErrCorruptImage:    {en: "Corrupt or unsupported image", zh: "图片已损坏或格式不受支持"},
-		KeyPreviewErrImageDimensions: {en: "Image dimensions exceed preview limit", zh: "图片尺寸超出预览上限"},
-		KeyPreviewErrImageMemory:     {en: "Image decoded memory exceeds budget", zh: "图片解码内存超出预算"},
-		KeyPreviewErrImageTooLarge:   {en: "Image file exceeds size limit", zh: "图片文件超出大小上限"},
-		KeyPreviewErrReadFailed:      {en: "Failed to open preview", zh: "打开预览失败"},
-		KeyPreviewMetaShowing:        {en: "Showing %s of %s", zh: "显示 %s / 共 %s"},
-		KeyToolbeltClean:             {en: "Clean", zh: "干净"},
-		KeyToolbeltDetached:          {en: "detached", zh: "游离 HEAD"},
+		KeyPreviewErrBinaryFile:         {en: "Binary file cannot be previewed as text", zh: "二进制文件无法以文本预览"},
+		KeyPreviewErrCorruptImage:       {en: "Corrupt or unsupported image", zh: "图片已损坏或格式不受支持"},
+		KeyPreviewErrImageDimensions:    {en: "Image dimensions exceed preview limit", zh: "图片尺寸超出预览上限"},
+		KeyPreviewErrImageMemory:        {en: "Image decoded memory exceeds budget", zh: "图片解码内存超出预算"},
+		KeyPreviewErrImageTooLarge:      {en: "Image file exceeds size limit", zh: "图片文件超出大小上限"},
+		KeyPreviewErrReadFailed:         {en: "Failed to open preview", zh: "打开预览失败"},
+		KeyPreviewMetaShowing:           {en: "Showing %s of %s", zh: "显示 %s / 共 %s"},
+		KeyToolbeltClean:                {en: "Clean", zh: "干净"},
+		KeyToolbeltDetached:             {en: "detached", zh: "游离 HEAD"},
+		KeyDeclarativePreview:           {en: "Preview", zh: "预览"},
+		KeyDeclarativeSource:            {en: "Source", zh: "源码"},
+		KeyDeclarativeZoomLightbox:      {en: "Zoom view", zh: "放大查看"},
+		KeyDeclarativeCopySource:        {en: "Copy source", zh: "复制源码"},
+		KeyDeclarativeSvgUnsupported:    {en: "Some SVG features were stripped or unsupported", zh: "部分 SVG 特性已过滤或暂不支持"},
+		KeyDeclarativeDirectionTB:       {en: "Top-Down", zh: "从上到下"},
+		KeyDeclarativeDirectionLR:       {en: "Left-Right", zh: "从左到右"},
+		KeyDeclarativeDiagramNodesEdges: {en: "%d nodes · %d edges", zh: "%d 节点 · %d 连线"},
+		KeyDeclarativeToggleSeries:      {en: "Toggle series", zh: "显隐序列"},
+		KeyBotsHomeWidgetsTitle:         {en: "Widgets", zh: "小组件"},
+		KeyBotsHomeWidgetEmpty:          {en: "No pinned widgets yet.", zh: "暂无置顶小组件。"},
 	})
 }

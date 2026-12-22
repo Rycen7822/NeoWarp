@@ -81,6 +81,7 @@ type Document struct {
 	Queries       map[string]*QueryDef
 	Mutations     map[string]*MutationDef
 	StateDefaults map[string]any
+	ContextJSON   string
 	Errors        []Diagnostic
 	Unresolved    []string
 	Orphans       []string
@@ -135,6 +136,8 @@ type Runtime struct {
 	queryResults   map[string]any
 	queryLoaded    map[string]bool
 	queryFailed    map[string]bool
+	queryLoading   map[string]bool
+	queryErrors    map[string]Diagnostic
 	queryLastArg   map[string]string
 	mutResults     map[string]mutationResult
 	tools          ToolHandler
@@ -157,6 +160,8 @@ func NewRuntime(tools ToolHandler) *Runtime {
 		queryResults:   make(map[string]any),
 		queryLoaded:    make(map[string]bool),
 		queryFailed:    make(map[string]bool),
+		queryLoading:   make(map[string]bool),
+		queryErrors:    make(map[string]Diagnostic),
 		queryLastArg:   make(map[string]string),
 		mutResults:     make(map[string]mutationResult),
 		tools:          tools,
@@ -471,6 +476,21 @@ func (rt *Runtime) applyDocumentDefaults(doc *Document, skipIfSame bool) ([]pend
 			updates = append(updates, pendingDefault{sig: sig, val: def})
 		}
 	}
+	if strings.TrimSpace(doc.ContextJSON) != "" {
+		for k, val := range extractContextStateMap(doc.ContextJSON) {
+			if rt.userTouched[k] {
+				continue
+			}
+			sig, exists := rt.signals[k]
+			if !exists {
+				rt.signals[k] = ui.NewSignalFunc[any](val, nil)
+				continue
+			}
+			if !reflect.DeepEqual(sig.Peek(), val) {
+				updates = append(updates, pendingDefault{sig: sig, val: val})
+			}
+		}
+	}
 	rt.mu.Unlock()
 	return updates, true
 }
@@ -542,7 +562,7 @@ func (rt *Runtime) evaluateForRender() *Document {
 	if rt.docMatchesLiveState(doc) {
 		return doc
 	}
-	return evaluateParsedStatements(
+	res := evaluateParsedStatements(
 		doc.Library,
 		doc.Statements,
 		doc.Order,
@@ -550,6 +570,8 @@ func (rt *Runtime) evaluateForRender() *Document {
 		doc.Streaming,
 		rt,
 	)
+	res.ContextJSON = doc.ContextJSON
+	return res
 }
 
 func (rt *Runtime) EvaluateCurrent() *Document {
@@ -559,7 +581,7 @@ func (rt *Runtime) EvaluateCurrent() *Document {
 	if doc == nil {
 		return nil
 	}
-	return evaluateParsedStatements(
+	res := evaluateParsedStatements(
 		doc.Library,
 		doc.Statements,
 		doc.Order,
@@ -567,6 +589,8 @@ func (rt *Runtime) EvaluateCurrent() *Document {
 		doc.Streaming,
 		rt,
 	)
+	res.ContextJSON = doc.ContextJSON
+	return res
 }
 
 func (rt *Runtime) bumpRevision() {
@@ -609,20 +633,186 @@ func (rt *Runtime) execQuery(doc *Document, tools ToolHandler, name string, qd *
 			return false, false
 		}
 	}
+	rt.mu.Lock()
+	rt.queryLoading[name] = true
+	rt.mu.Unlock()
 	rt.recordToolCall(toolName, argsMap)
 	res, err := tools(toolName, argsMap)
 	rt.mu.Lock()
+	delete(rt.queryLoading, name)
 	rt.queryLastArg[name] = sig
 	if err != nil {
 		rt.queryFailed[name] = true
+		rt.queryErrors[name] = Diagnostic{
+			Source:      "query",
+			Code:        "tool-error",
+			StatementID: name,
+			Component:   "Query",
+			ToolName:    toolName,
+			Message:     err.Error(),
+		}
 	} else {
 		rt.queryResults[name] = res
 		rt.queryLoaded[name] = true
 		rt.queryFailed[name] = false
+		delete(rt.queryErrors, name)
 		succeeded = true
 	}
 	rt.mu.Unlock()
 	return true, succeeded
+}
+
+// QueryLoading returns a sorted snapshot of query statement IDs currently in
+// flight. Safe to call concurrently or from reactive views subscribed to
+// QueryRevision.
+func (rt *Runtime) QueryLoading() []string {
+	if rt == nil {
+		return nil
+	}
+	rt.mu.RLock()
+	defer rt.mu.RUnlock()
+	if len(rt.queryLoading) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(rt.queryLoading))
+	for id, active := range rt.queryLoading {
+		if active {
+			out = append(out, id)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// QueryErrors returns a shallow copy of per-query error diagnostics for queries
+// whose most recent execution failed.
+func (rt *Runtime) QueryErrors() map[string]Diagnostic {
+	if rt == nil {
+		return map[string]Diagnostic{}
+	}
+	rt.mu.RLock()
+	defer rt.mu.RUnlock()
+	out := make(map[string]Diagnostic, len(rt.queryErrors))
+	for id, diag := range rt.queryErrors {
+		out[id] = diag
+	}
+	return out
+}
+
+// QueryErrorList returns all current query error diagnostics ordered by
+// StatementID.
+func (rt *Runtime) QueryErrorList() []Diagnostic {
+	if rt == nil {
+		return nil
+	}
+	rt.mu.RLock()
+	defer rt.mu.RUnlock()
+	if len(rt.queryErrors) == 0 {
+		return nil
+	}
+	ids := slices.Sorted(maps.Keys(rt.queryErrors))
+	out := make([]Diagnostic, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, rt.queryErrors[id])
+	}
+	return out
+}
+
+// RefreshScheduleSeconds returns positive RefreshSeconds intervals declared on
+// the active Document's queries so renderers can schedule periodic refreshes via
+// MyGo ui.Context.After timers without background goroutine leaks.
+func (rt *Runtime) RefreshScheduleSeconds() map[string]float64 {
+	if rt == nil {
+		return map[string]float64{}
+	}
+	rt.mu.RLock()
+	doc := rt.doc
+	rt.mu.RUnlock()
+	out := make(map[string]float64)
+	if doc == nil || len(doc.Queries) == 0 {
+		return out
+	}
+	for id, qd := range doc.Queries {
+		if qd == nil || math.IsNaN(qd.RefreshSeconds) || math.IsInf(qd.RefreshSeconds, 0) || qd.RefreshSeconds <= 0 {
+			continue
+		}
+		out[id] = qd.RefreshSeconds
+	}
+	return out
+}
+
+// RefreshQuery forces an immediate re-execution of query statement id and bumps
+// QueryRevision when it runs. Returns true if the query executed and succeeded.
+func (rt *Runtime) RefreshQuery(id string) bool {
+	if rt == nil || id == "" {
+		return false
+	}
+	rt.mu.RLock()
+	doc := rt.doc
+	tools := rt.tools
+	rt.mu.RUnlock()
+	if doc == nil || doc.Streaming || tools == nil {
+		return false
+	}
+	qd, ok := doc.Queries[id]
+	if !ok || qd == nil {
+		return false
+	}
+	ran, succeeded := rt.execQuery(doc, tools, id, qd, true)
+	if ran {
+		rt.bumpQueryRevision()
+	}
+	return succeeded
+}
+
+// RefreshDueQueries refreshes the specified query IDs (or every query with a
+// positive RefreshSeconds interval when ids is empty) in topological order and
+// bumps QueryRevision once if any query ran.
+func (rt *Runtime) RefreshDueQueries(ids ...string) bool {
+	if rt == nil {
+		return false
+	}
+	rt.mu.RLock()
+	doc := rt.doc
+	tools := rt.tools
+	rt.mu.RUnlock()
+	if doc == nil || doc.Streaming || tools == nil || len(doc.Queries) == 0 {
+		return false
+	}
+	target := make(map[string]bool)
+	if len(ids) == 0 {
+		for id, qd := range doc.Queries {
+			if qd != nil && qd.RefreshSeconds > 0 && !math.IsNaN(qd.RefreshSeconds) && !math.IsInf(qd.RefreshSeconds, 0) {
+				target[id] = true
+			}
+		}
+	} else {
+		for _, id := range ids {
+			if _, ok := doc.Queries[id]; ok {
+				target[id] = true
+			}
+		}
+	}
+	if len(target) == 0 {
+		return false
+	}
+	order, _ := topoOrderQueries(doc)
+	anyRan := false
+	for _, id := range order {
+		if !target[id] {
+			continue
+		}
+		if qd := doc.Queries[id]; qd != nil {
+			ran, _ := rt.execQuery(doc, tools, id, qd, true)
+			if ran {
+				anyRan = true
+			}
+		}
+	}
+	if anyRan {
+		rt.bumpQueryRevision()
+	}
+	return anyRan
 }
 
 func (rt *Runtime) runQueriesIfNeeded() {
@@ -829,6 +1019,25 @@ func (rt *Runtime) DispatchAction(plan *ActionPlan, formName string, onEvent fun
 				emit("open_url", "", map[string]any{"url": safeURL})
 			}
 
+		case "CopyToClipboard":
+			rt.mu.RLock()
+			doc := rt.doc
+			rt.mu.RUnlock()
+			if doc != nil && doc.Library != nil {
+				if spec, ok := doc.Library.LookupAction(step.Action); ok {
+					if params, valid := buildCustomActionParams(spec, rt.evalActionStepArgs(step)); valid {
+						emit(spec.Name, "", params)
+					}
+					continue
+				}
+			}
+			args := rt.evalActionStepArgs(step)
+			text := ""
+			if len(args) >= 1 && args[0] != nil {
+				text = toStringJS(args[0])
+			}
+			emit("copy_to_clipboard", "", map[string]any{"text": text})
+
 		default:
 			rt.mu.RLock()
 			doc := rt.doc
@@ -1022,6 +1231,170 @@ func validateOpenURL(raw string) (string, bool) {
 // SafeOpenURL validates an http/https URL before a desktop host opens it externally.
 func SafeOpenURL(raw string) (string, bool) {
 	return validateOpenURL(raw)
+}
+
+// ExtractOpenUIContext returns the raw payload of the winning ]]>openui:context
+// section from raw (the last context block following the last content marker),
+// preserving host/form state instead of discarding it.
+func ExtractOpenUIContext(raw string) (string, bool) {
+	if !strings.Contains(raw, "]]>openui:") {
+		return "", false
+	}
+	norm := strings.ReplaceAll(raw, "\r\n", "\n")
+	lines := strings.Split(norm, "\n")
+	type sec struct {
+		kind  string
+		lines []string
+	}
+	sections := []sec{{kind: ""}}
+	for _, ln := range lines {
+		if strings.HasPrefix(ln, "]]>openui:") {
+			tag := strings.TrimPrefix(ln, "]]>openui:")
+			kind, _, _ := strings.Cut(tag, "?")
+			kind = strings.TrimSpace(kind)
+			if kind == "end" {
+				sections = append(sections, sec{kind: "end"})
+				continue
+			}
+			sections = append(sections, sec{kind: kind})
+			continue
+		}
+		sections[len(sections)-1].lines = append(sections[len(sections)-1].lines, ln)
+	}
+	winContent := 0
+	for i, s := range sections {
+		if s.kind == "content" {
+			winContent = i
+		}
+	}
+	winContext := -1
+	for i, s := range sections {
+		if s.kind == "context" {
+			winContext = i
+		}
+	}
+	if winContext < 0 || (winContent > 0 && winContext < winContent) {
+		return "", false
+	}
+	return strings.TrimSpace(strings.Join(sections[winContext].lines, "\n")), true
+}
+
+// ParseOpenUIContext extracts and decodes the ]]>openui:context JSON payload
+// from raw. When a context section is present, it returns the decoded JSON
+// value (or nil if not valid JSON), the raw section text, and ok=true.
+func ParseOpenUIContext(raw string) (any, string, bool) {
+	rawCtx, found := ExtractOpenUIContext(raw)
+	if !found {
+		return nil, "", false
+	}
+	if rawCtx == "" {
+		return nil, "", true
+	}
+	var parsed any
+	if err := json.Unmarshal([]byte(rawCtx), &parsed); err != nil {
+		return nil, rawCtx, true
+	}
+	return parsed, rawCtx, true
+}
+
+// FormatOpenUIContext wraps OpenUI source content with an optional
+// ]]>openui:context JSON payload and optional ]]>openui:end terminator.
+func FormatOpenUIContext(content string, ctx any, includeEnd bool) (string, error) {
+	var b strings.Builder
+	b.WriteString("]]>openui:content\n")
+	b.WriteString(content)
+	if ctx != nil {
+		var payload string
+		if s, ok := ctx.(string); ok {
+			payload = strings.TrimSpace(s)
+		} else {
+			raw, err := json.Marshal(ctx)
+			if err != nil {
+				return "", err
+			}
+			payload = string(raw)
+		}
+		if payload != "" {
+			b.WriteString("\n]]>openui:context\n")
+			b.WriteString(payload)
+		}
+	}
+	if includeEnd {
+		b.WriteString("\n]]>openui:end")
+	}
+	return b.String(), nil
+}
+
+// ParseBatchWithContext parses OpenUI source via ParseBatch and preserves any
+// embedded ]]>openui:context JSON payload on Document.ContextJSON.
+func ParseBatchWithContext(lib *LibrarySpec, source string) *Document {
+	doc := ParseBatch(lib, source)
+	if doc != nil {
+		if ctxJSON, ok := ExtractOpenUIContext(source); ok {
+			doc.ContextJSON = ctxJSON
+		}
+	}
+	return doc
+}
+
+func extractContextStateMap(rawOrJSON string) map[string]any {
+	payload := strings.TrimSpace(rawOrJSON)
+	if extracted, ok := ExtractOpenUIContext(payload); ok {
+		payload = extracted
+	}
+	if payload == "" {
+		return nil
+	}
+	var decoded any
+	if err := json.Unmarshal([]byte(payload), &decoded); err != nil {
+		return nil
+	}
+	out := make(map[string]any)
+	collectStateObj := func(m map[string]any) {
+		for k, v := range m {
+			if !strings.HasPrefix(k, "$") || len(k) < 2 {
+				continue
+			}
+			if wrapped, ok := v.(map[string]any); ok {
+				if inner, has := wrapped["value"]; has {
+					v = inner
+				}
+			}
+			out[k] = v
+		}
+	}
+	switch x := decoded.(type) {
+	case map[string]any:
+		collectStateObj(x)
+	case []any:
+		for _, item := range x {
+			if m, ok := item.(map[string]any); ok {
+				collectStateObj(m)
+			}
+		}
+	}
+	return out
+}
+
+// ApplyOpenUIContext hydrates $state signals in rt from a ]]>openui:context
+// envelope or raw JSON context payload and runs any newly affected queries.
+func (rt *Runtime) ApplyOpenUIContext(rawOrJSON string) bool {
+	if rt == nil {
+		return false
+	}
+	stateMap := extractContextStateMap(rawOrJSON)
+	if len(stateMap) == 0 {
+		return false
+	}
+	for _, k := range slices.Sorted(maps.Keys(stateMap)) {
+		rt.Signal(k).Set(stateMap[k])
+		rt.mu.Lock()
+		rt.userTouched[k] = true
+		rt.mu.Unlock()
+	}
+	rt.bumpRevision()
+	rt.runQueriesIfNeeded()
+	return true
 }
 
 // FormatActionMessage formats a continue_conversation ActionEvent together with
@@ -1224,7 +1597,9 @@ func (e *evalContext) evalValue(expr Expr, stmtID string) any {
 func (e *evalContext) evalStateDefault(expr Expr, stmtID string) any {
 	if call, ok := expr.(*CallExpr); ok && call.IsFunc {
 		if !isBuiltinFunc(call.Name) {
-			return nil
+			if _, custom := e.lib.LookupFunction(call.Name); custom || !isStdlibFunc(call.Name) {
+				return nil
+			}
 		}
 	}
 	return e.evalExpr(expr, stmtID, false)
@@ -1690,6 +2065,12 @@ func (e *evalContext) evalCall(call *CallExpr, stmtID string, valuePos bool) any
 	}
 	if actSpec, ok := e.lib.LookupAction(call.Name); ok {
 		return e.evalCustomAction(actSpec, call, stmtID)
+	}
+	if isStdlibFunc(call.Name) {
+		return e.evalStdlibFunc(call, stmtID)
+	}
+	if call.Name == "CopyToClipboard" {
+		return e.evalBuiltinAction(call, stmtID)
 	}
 	e.addDiag("parser", "unknown-function", stmtID, "", "", "Unknown function @"+call.Name)
 	return nil

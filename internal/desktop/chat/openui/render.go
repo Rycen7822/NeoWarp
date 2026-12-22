@@ -1,13 +1,14 @@
 package openui
 
 import (
-	"fmt"
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/declarative"
-	"github.com/Rycen7822/NeoWarp/internal/desktop/declarative/chart"
+	"github.com/Rycen7822/NeoWarp/internal/desktop/declarative/mathview"
+	"github.com/Rycen7822/NeoWarp/internal/desktop/declarative/svgview"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
@@ -16,6 +17,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 	"github.com/egoist/mygo/ui/markdown"
+	mdparser "github.com/egoist/mygo/ui/markdown/parser"
 )
 
 const (
@@ -163,11 +165,17 @@ func (ot openuiTokens) sansAttrs(size float32, weight s.Weight, color s.Color, e
 }
 
 type RenderProps struct {
-	Tokens         kit.Tokens
-	Doc            *Document
-	Runtime        *Runtime
-	OnAction       func(ActionEvent)
-	OnBeforeToggle func()
+	Tokens            kit.Tokens
+	Doc               *Document
+	Runtime           *Runtime
+	OnAction          func(ActionEvent)
+	OnBeforeToggle    func()
+	OnPreviewLightbox func(title string, doc *ui.SVG, rawPNG []byte, w, h float32)
+	OnQuoteAnnotate   func(anchor, snippet, note string)
+	OnOpenCanvas      func(surfaceID, title, openuiSource string)
+	OnReportNotDrawn  func(diagnostics []Diagnostic)
+	SourceText        string
+	SurfaceID         string
 }
 
 type reactiveDeps struct {
@@ -182,17 +190,22 @@ func (d reactiveDeps) empty() bool {
 const maxRenderNodes = 2000
 
 type renderCtx struct {
-	t              kit.Tokens
-	ot             openuiTokens
-	mdOpts         *markdown.Options
-	rt             *Runtime
-	doc            *Document
-	onAction       func(ActionEvent)
-	onBeforeToggle func()
-	depsCache      map[Expr]reactiveDeps
-	renderedNodes  int
-	limitReached   bool
-	active         bool
+	t                 kit.Tokens
+	ot                openuiTokens
+	mdOpts            *markdown.Options
+	rt                *Runtime
+	doc               *Document
+	onAction          func(ActionEvent)
+	onBeforeToggle    func()
+	onPreviewLightbox func(title string, doc *ui.SVG, rawPNG []byte, w, h float32)
+	onQuoteAnnotate   func(anchor, snippet, note string)
+	onOpenCanvas      func(surfaceID, title, openuiSource string)
+	sourceText        string
+	surfaceID         string
+	depsCache         map[Expr]reactiveDeps
+	renderedNodes     int
+	limitReached      bool
+	active            bool
 }
 
 func (rc *renderCtx) markdownOptions() *markdown.Options {
@@ -212,9 +225,44 @@ func (rc *renderCtx) markdownOptions() *markdown.Options {
 	mt.TableHeader = rc.ot.headerBG
 	mt.TableStripe = s.Color{}
 	mt.QuoteBarWidth = 2
+	t := rc.t
+	ot := rc.ot
+	onLB := rc.onPreviewLightbox
+	svgLabels := rc.svgViewLabels()
 	rc.mdOpts = &markdown.Options{
 		Theme:              mt,
+		Extensions:         mdparser.Default | mdparser.ExtDollarMath,
 		PreserveLineBreaks: true,
+		InlineMath: func(tex string, size float32) (markdown.InlineObject, bool) {
+			return mathview.InlineObject(tex, size, ot.strongInk, t)
+		},
+		Math: func(tex string) {
+			mathview.BlockView(mathview.BlockProps{
+				Tokens:        t,
+				TeX:           tex,
+				FontSize:      ot.bodySize + 1,
+				Ink:           ot.strongInk,
+				CopyLabel:     t.T(i18n.KeyChatCopyTex),
+				SourceLabel:   t.T(i18n.KeyChatMathSource),
+				RenderLabel:   t.T(i18n.KeyChatMathRender),
+				CopyTooltip:   t.T(i18n.KeyChatCopyTex),
+				SourceTooltip: t.T(i18n.KeyChatMathSource),
+				RenderTooltip: t.T(i18n.KeyChatMathRender),
+			})
+		},
+		Code: map[string]func(b *markdown.CodeBlockView){
+			"svg": func(b *markdown.CodeBlockView) {
+				ui.Dynamic(func() {
+					svgview.View(svgview.Props{
+						Tokens:         t,
+						Source:         b.Code(),
+						Streaming:      b.Open(),
+						Labels:         svgLabels,
+						OnOpenLightbox: onLB,
+					})
+				})
+			},
+		},
 	}
 	return rc.mdOpts
 }
@@ -278,6 +326,68 @@ func RenderDocument(props RenderProps) ui.Element {
 	}
 
 	var cachedMDOpts *markdown.Options
+	var lastNotDrawnDoc *Document
+	c := ui.Current()
+	type refreshTimerEpoch struct {
+		stopped bool
+		cancels map[string]func()
+	}
+	var activeTimers *refreshTimerEpoch
+	stopTimers := func() {
+		if activeTimers == nil {
+			return
+		}
+		activeTimers.stopped = true
+		for _, fn := range activeTimers.cancels {
+			if fn != nil {
+				fn()
+			}
+		}
+		clear(activeTimers.cancels)
+		activeTimers = nil
+	}
+	ui.OnCleanup(stopTimers)
+
+	scheduleQueryRefreshes := func() {
+		stopTimers()
+		if c == nil {
+			return
+		}
+		sched := rt.RefreshScheduleSeconds()
+		if len(sched) == 0 {
+			return
+		}
+		epoch := &refreshTimerEpoch{cancels: make(map[string]func(), len(sched))}
+		activeTimers = epoch
+		for _, qid := range slices.Sorted(maps.Keys(sched)) {
+			secs := sched[qid]
+			if secs <= 0 {
+				continue
+			}
+			id := qid
+			dur := time.Duration(secs * float64(time.Second))
+			if dur < 100*time.Millisecond {
+				dur = 100 * time.Millisecond
+			}
+			var arm func()
+			arm = func() {
+				if epoch.stopped {
+					return
+				}
+				epoch.cancels[id] = c.After(dur, func() {
+					if epoch.stopped {
+						return
+					}
+					rt.RefreshQuery(id)
+					if epoch.stopped {
+						return
+					}
+					arm()
+				})
+			}
+			arm()
+		}
+	}
 
 	root := ui.Column().Role(ui.RoleRegion).Label("OpenUI native view").Style(
 		s.Width(s.Fill),
@@ -288,7 +398,16 @@ func RenderDocument(props RenderProps) ui.Element {
 	root.Children(func() {
 		ui.Watch(
 			func() uint64 { return rt.DocRevision().Get() },
-			func(_, _ uint64) { rt.runQueriesIfNeeded() },
+			func(_, _ uint64) {
+				rt.runQueriesIfNeeded()
+				scheduleQueryRefreshes()
+				if props.OnReportNotDrawn != nil {
+					if curDoc := rt.CurrentDocument(); curDoc != nil && !curDoc.Streaming && curDoc.Root == nil && curDoc != lastNotDrawnDoc {
+						lastNotDrawnDoc = curDoc
+						props.OnReportNotDrawn(slices.Clone(curDoc.Errors))
+					}
+				}
+			},
 		)
 		ui.Dynamic(func() {
 			_ = rt.DocRevision().Get()
@@ -297,13 +416,18 @@ func RenderDocument(props RenderProps) ui.Element {
 				return
 			}
 			rc := &renderCtx{
-				t:              t,
-				ot:             ot,
-				mdOpts:         cachedMDOpts,
-				rt:             rt,
-				doc:            doc,
-				onAction:       props.OnAction,
-				onBeforeToggle: props.OnBeforeToggle,
+				t:                 t,
+				ot:                ot,
+				mdOpts:            cachedMDOpts,
+				rt:                rt,
+				doc:               doc,
+				onAction:          props.OnAction,
+				onBeforeToggle:    props.OnBeforeToggle,
+				onPreviewLightbox: props.OnPreviewLightbox,
+				onQuoteAnnotate:   props.OnQuoteAnnotate,
+				onOpenCanvas:      props.OnOpenCanvas,
+				sourceText:        props.SourceText,
+				surfaceID:         props.SurfaceID,
 			}
 			rc.renderRoot()
 			if rc.mdOpts != nil {
@@ -320,14 +444,17 @@ func (rc *renderCtx) renderRoot() {
 		return
 	}
 	rc.runPass(func() {
-		if st, ok := rc.doc.Statements[rc.doc.EntryName]; ok && st != nil && st.Expr != nil {
-			if !isDirectComponentExpr(rc.doc, st.Expr) && rc.renderReactiveExpr(st.Expr, rc.doc.EntryName, "", nil) {
-				return
+		rc.renderDocumentToolbar(rc.doc)
+		rc.renderWithChatFold(rc.doc, func() {
+			if st, ok := rc.doc.Statements[rc.doc.EntryName]; ok && st != nil && st.Expr != nil {
+				if !isDirectComponentExpr(rc.doc, st.Expr) && rc.renderReactiveExpr(st.Expr, rc.doc.EntryName, "", nil) {
+					return
+				}
 			}
-		}
-		if rc.doc.Root != nil {
-			rc.renderNodeSafe(rc.doc.Root, "")
-		}
+			if rc.doc.Root != nil {
+				rc.renderNodeSafe(rc.doc.Root, "")
+			}
+		})
 	})
 }
 
@@ -534,7 +661,10 @@ func (rc *renderCtx) renderNode(node *ComponentNode, formName string) {
 			ot.sansAttrs(sz, s.Semibold, ot.strongInk)...,
 		)
 
-	case "Stat", "KPI", "Metric":
+	case "Stat", "KPI":
+		rc.renderSmartKPINode(node)
+
+	case "Metric":
 		ui.Column().Role(ui.RoleGroup).Style(
 			openuiCardAttrs(ot, ot.cardBG, s.Padding(10, 12), s.Gap(4))...,
 		).Children(func() {
@@ -544,11 +674,6 @@ func (rc *renderCtx) renderNode(node *ComponentNode, formName string) {
 				"value",
 				toStringJS(node.Props["value"]),
 				ot.sansAttrs(ot.bodySize+4, s.Semibold, ot.strongInk)...,
-			)
-			rc.optionalReactiveText(
-				node,
-				"delta",
-				ot.sansAttrs(ot.captionSize, s.Medium, ot.successInk, s.FontFeatures(kit.TabularFeature))...,
 			)
 		})
 
@@ -576,7 +701,16 @@ func (rc *renderCtx) renderNode(node *ComponentNode, formName string) {
 	case "Button":
 		rc.renderButtonNode(node, formName)
 
+	case "EditableTable":
+		rc.renderEditableTableNode(node, formName)
+
 	default:
+		if rc.renderControlNode(node, formName) {
+			return
+		}
+		if rc.renderWidgetContainerNode(node, formName) {
+			return
+		}
 		rc.renderReactiveLeaf(node, formName)
 	}
 }
@@ -679,8 +813,28 @@ func (rc *renderCtx) renderLeafStatic(node *ComponentNode, formName string) {
 	case "Diff":
 		renderDiffNode(ot, node)
 
-	case "Chart", "BarChart", "LineChart":
+	case "Svg":
+		rc.renderSVGNode(node)
+
+	case "Diagram", "FlowGraph":
+		rc.renderDiagramNode(node, formName)
+
+	case "Chart", "BarChart", "LineChart", "AreaChart", "HorizontalBarChart",
+		"RadarChart", "PieChart", "RadialChart", "Gauge", "Sparkline",
+		"SingleStackedBarChart", "WaterfallChart", "FunnelChart", "Heatmap",
+		"Gantt", "DistributionChart", "DumbbellChart", "IntervalsChart",
+		"StatusTimeline", "Leaderboard", "ChecksRing":
 		rc.renderChartNode(node)
+
+	default:
+		if rc.renderWidgetLeafNode(node, formName) {
+			return
+		}
+		if formName == "" && rc.doc != nil && rc.doc.Library != nil {
+			if _, known := rc.doc.Library.LookupComponent(node.Type); !known {
+				renderErrorBadge(t, "Unknown component: "+node.Type)
+			}
+		}
 	}
 }
 
@@ -1001,9 +1155,24 @@ func (rc *renderCtx) renderTabsNode(node *ComponentNode, formName string) {
 		ui.Dynamic(func() {
 			rc.runPass(func() {
 				cur := active.Get()
-				for _, it := range items {
+				for i, it := range items {
 					if propString(it, "value") == cur {
 						rc.renderChildrenProp(it, "children", formName, false)
+						if formName != "" && i+1 < len(items) {
+							nextVal := propString(items[i+1], "value")
+							ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Padding(6, 0, 0, 0)).Children(func() {
+								kit.Button(kit.ButtonProps{
+									Tokens:  rc.t,
+									Text:    rc.t.T(i18n.KeyChatOpenuiStepNext),
+									Variant: kit.ButtonSecondary,
+									Compact: true,
+									OnClick: func() {
+										active.Set(nextVal)
+										writeActive(nextVal)
+									},
+								})
+							})
+						}
 						break
 					}
 				}
@@ -1022,125 +1191,6 @@ func estimateDisplayRunes(s string) float32 {
 		}
 	}
 	return w
-}
-
-func (rc *renderCtx) renderTableNode(node *ComponentNode) {
-	ot := rc.ot
-	cols := toNodeSlice(node.Props["columns"])
-	if len(cols) == 0 {
-		return
-	}
-	rowCount := 0
-	colData := make([][]any, len(cols))
-	weights := make([]float32, len(cols))
-	for i, c := range cols {
-		w := estimateDisplayRunes(propString(c, "label"))
-		if arr, ok := c.Props["data"].([]any); ok {
-			colData[i] = arr
-			if len(arr) > rowCount {
-				rowCount = len(arr)
-			}
-			for _, cell := range arr {
-				switch cell.(type) {
-				case *ComponentNode:
-					w = max(w, 12)
-				default:
-					if cell != nil {
-						w = max(w, estimateDisplayRunes(toStringJS(cell)))
-					}
-				}
-			}
-		}
-		weights[i] = min(max(w, 8), 36)
-	}
-
-	needScrollX := len(cols) > 5
-	renderGrid := func() {
-		tableAttrs := []s.Attr{
-			s.Width(s.Fill),
-			s.Radius(openuiRadiusCard),
-			s.BorderWidth(ot.borderW),
-			s.BorderColor(ot.hairlineSubtle),
-			s.Overflow(s.Clip),
-		}
-		if needScrollX {
-			tableAttrs = append(tableAttrs, s.MinWidth(s.Percent(100)))
-		}
-		ui.Column().Role(ui.RoleTable).Label("OpenUI table").Style(tableAttrs...).Children(func() {
-			ui.Row().Role(ui.RoleRow).Style(
-				s.Width(s.Fill),
-				s.Align(s.Start),
-				s.Padding(7, 10),
-				s.Gap(10),
-				s.Background(ot.headerBG),
-				s.BorderWidth(0, 0, ot.borderW, 0),
-				s.BorderColor(ot.hairlineSubtle),
-			).Children(func() {
-				for ci, c := range cols {
-					cellAttrs := []s.Attr{s.Grow(weights[ci]), s.MinWidth(0)}
-					if needScrollX {
-						cellAttrs = []s.Attr{s.Grow(weights[ci]), s.MinWidth(88)}
-					}
-					ui.Box().Role(ui.RoleColumnHeader).Style(cellAttrs...).Children(func() {
-						ui.Text(propString(c, "label")).Style(
-							ot.sansAttrs(ot.captionSize, s.Medium, ot.mutedInk)...,
-						)
-					})
-				}
-			})
-			for ri := 0; ri < rowCount; ri++ {
-				if !rc.claimRenderNode() {
-					break
-				}
-				rowAttrs := []s.Attr{
-					s.Width(s.Fill),
-					s.Align(s.Start),
-					s.Padding(7, 10),
-					s.Gap(10),
-					s.Background(s.Transparent),
-				}
-				if ri > 0 {
-					rowAttrs = append(rowAttrs, s.BorderWidth(ot.borderW, 0, 0, 0), s.BorderColor(ot.hairlineSubtle))
-				}
-				ui.Row().Role(ui.RoleRow).Style(rowAttrs...).Children(func() {
-					for ci := range cols {
-						cellAttrs := []s.Attr{s.Grow(weights[ci]), s.MinWidth(0)}
-						if needScrollX {
-							cellAttrs = []s.Attr{s.Grow(weights[ci]), s.MinWidth(88)}
-						}
-						var raw any
-						if ri < len(colData[ci]) {
-							raw = colData[ci][ri]
-						}
-						ui.Box().Role(ui.RoleCell).Style(cellAttrs...).Children(func() {
-							if cn, ok := raw.(*ComponentNode); ok && cn != nil {
-								rc.renderNodeSafe(cn, "")
-								return
-							}
-							cell := ""
-							if raw != nil {
-								cell = toStringJS(raw)
-							}
-							ui.Text(cell).Style(
-								ot.sansAttrs(
-									ot.uiSize,
-									s.Regular,
-									ot.bodyInk,
-									s.FontFeatures(kit.TabularFeature),
-								)...,
-							)
-						})
-					}
-				})
-			}
-		})
-	}
-
-	if needScrollX {
-		ui.Box().Style(s.Width(s.Fill), s.Overflow(s.ScrollX)).Children(renderGrid)
-		return
-	}
-	renderGrid()
 }
 
 func (rc *renderCtx) renderCodeNode(node *ComponentNode) {
@@ -1314,92 +1364,6 @@ func renderDiffNode(ot openuiTokens, node *ComponentNode) {
 			ui.Text(patch).Style(kit.ApplyTerminalFont(t.TerminalFont), s.FontSize(ot.codeSize), s.TextColor(ot.bodyInk), s.Padding(8, 10))
 		})
 	})
-}
-
-func (rc *renderCtx) renderChartNode(node *ComponentNode) {
-	t := rc.t
-	ot := rc.ot
-	title := propString(node, "title")
-	if title == "" {
-		title = node.Type
-	}
-	kind := chart.SeriesBar
-	if node.Type == "LineChart" || propString(node, "type") == "line" {
-		kind = chart.SeriesLine
-	} else if propString(node, "type") == "scatter" {
-		kind = chart.SeriesScatter
-	}
-	labels, _ := node.Props["labels"].([]any)
-	rawSeries, _ := node.Props["series"].([]any)
-
-	var series []chart.ChartSeries
-	for si, rs := range rawSeries {
-		sName := t.Tf(i18n.KeyChatSeriesD, si+1)
-		var vals []any
-		switch x := rs.(type) {
-		case *ComponentNode:
-			if n := propString(x, "name"); n != "" {
-				sName = n
-			}
-			vals, _ = x.Props["values"].([]any)
-		case map[string]any:
-			if n, ok := x["name"].(string); ok && n != "" {
-				sName = n
-			}
-			vals, _ = x["values"].([]any)
-		}
-		pts := make([]chart.ChartPoint, 0, len(vals))
-		for vi, v := range vals {
-			y := toNumber(v)
-			lbl := ""
-			if vi < len(labels) {
-				lbl = toStringJS(labels[vi])
-			}
-			pts = append(pts, chart.ChartPoint{X: float64(vi), Y: &y, Label: lbl})
-		}
-		if len(pts) > 0 {
-			series = append(series, chart.ChartSeries{
-				ID:     fmt.Sprintf("s%d", si+1),
-				Label:  sName,
-				Kind:   kind,
-				Points: pts,
-			})
-		}
-	}
-
-	if len(series) == 0 {
-		ui.Text(title).Style(ot.sansAttrs(ot.uiSize, s.Regular, ot.mutedInk)...)
-		return
-	}
-	catLabels := make([]string, 0, len(labels))
-	for _, rawLbl := range labels {
-		catLabels = append(catLabels, toStringJS(rawLbl))
-	}
-	spec := chart.ChartSpec{
-		ID:              "openui-" + node.StatementID,
-		Title:           title,
-		XAxis:           chart.AxisSpec{Label: "X", Scale: chart.AxisLinear, Categories: catLabels},
-		YAxis:           chart.AxisSpec{Label: "Y", Scale: chart.AxisLinear},
-		Series:          series,
-		HideAxisSummary: true,
-	}
-	cs := chart.NewChartState(t)
-	errSig := ui.NewSignal("")
-	ui.Watch(
-		func() uint64 { return rc.rt.DocRevision().Get() },
-		func(_, _ uint64) {
-			if err := cs.SetSpec(spec, chart.LayoutOptions{}); err != nil {
-				errSig.Set(err.Error())
-			} else if errSig.Peek() != "" {
-				errSig.Set("")
-			}
-		},
-	)
-	ui.Show(
-		func() bool { return errSig.Get() != "" },
-		func() { renderErrorBadge(t, errSig.Peek()) },
-		func() { chart.View(chart.Props{State: cs, Label: "OpenUI chart " + title}) },
-	)
 }
 
 func (rc *renderCtx) renderInputNode(node *ComponentNode, formName string, multi bool) {
@@ -1801,7 +1765,7 @@ func collectReactiveDeps(doc *Document, expr Expr) reactiveDeps {
 				return false
 			}
 			if x.IsFunc {
-				if isBuiltinAction(x.Name) {
+				if isBuiltinAction(x.Name) || x.Name == "CopyToClipboard" {
 					return false
 				}
 				if doc != nil && doc.Library != nil {
