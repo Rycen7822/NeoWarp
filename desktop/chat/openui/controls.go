@@ -619,8 +619,13 @@ func (rc *renderCtx) renderSegmentedControlNode(node *ComponentNode, formName st
 	if name == "" {
 		name = node.StatementID
 	}
+	itemsExpr := rc.propExpr(node, "items")
+	var itemsDeps reactiveDeps
+	if itemsExpr != nil {
+		itemsDeps = rc.depsFor(itemsExpr)
+	}
 	opts := extractSelectOptions(node.Props["items"])
-	if len(opts) == 0 {
+	if len(opts) == 0 && itemsDeps.empty() {
 		return
 	}
 	bvar := boundVarName(node.Props["value"])
@@ -628,7 +633,10 @@ func (rc *renderCtx) renderSegmentedControlNode(node *ComponentNode, formName st
 		if v := concatStringJS(raw); v != "" {
 			return v
 		}
-		return opts[0].Value
+		if len(opts) > 0 {
+			return opts[0].Value
+		}
+		return ""
 	}, func(v string) {
 		if name != "" {
 			rc.rt.syncFormFieldQuiet(formName, name, v, "segmented_control")
@@ -638,34 +646,41 @@ func (rc *renderCtx) renderSegmentedControlNode(node *ComponentNode, formName st
 		rc.rt.SeedFormField(formName, name, curSig.Peek(), "segmented_control", bvar)
 	}
 	renderSegs := func(list []selectOption) {
-		for _, opt := range list {
-			if !rc.claimRenderNode() {
-				break
+		if len(list) == 0 {
+			return
+		}
+		if curSig.Peek() == "" {
+			curSig.OwnedWrite().Set(list[0].Value)
+			if name != "" {
+				rc.rt.syncFormFieldQuiet(formName, name, list[0].Value, "segmented_control")
 			}
-			val, lbl := opt.Value, opt.Label
-			rc.renderChoiceChip(lbl, lbl, func() bool { return curSig.Get() == val }, func() {
-				curSig.Set(val)
-				if name != "" {
-					rc.rt.SetFormField(formName, name, val, "segmented_control")
+		}
+		ui.Row().Role(ui.RoleGroup).Label("Segmented " + name).Style(
+			openuiSurfaceAttrs(ot, ot.subtleFill, ot.hairlineSubtle, openuiRadiusControl, s.Padding(2), s.Gap(2), s.Wrap(true))...,
+		).Children(func() {
+			for _, opt := range list {
+				if !rc.claimRenderNode() {
+					break
 				}
-				writeCur(val)
-			})
-		}
-	}
-	ui.Row().Role(ui.RoleGroup).Label("Segmented " + name).Style(
-		openuiSurfaceAttrs(ot, ot.subtleFill, ot.hairlineSubtle, openuiRadiusControl, s.Padding(2), s.Gap(2), s.Wrap(true))...,
-	).Children(func() {
-		if itemsExpr := rc.propExpr(node, "items"); itemsExpr != nil {
-			if deps := rc.depsFor(itemsExpr); !deps.empty() {
-				stmtID, locals := node.StatementID, node.locals
-				rc.renderDynamicDeps(deps, func() {
-					renderSegs(extractSelectOptions(rc.evalLive(itemsExpr, stmtID, locals)))
+				val, lbl := opt.Value, opt.Label
+				rc.renderChoiceChip(lbl, lbl, func() bool { return curSig.Get() == val }, func() {
+					curSig.Set(val)
+					if name != "" {
+						rc.rt.SetFormField(formName, name, val, "segmented_control")
+					}
+					writeCur(val)
 				})
-				return
 			}
-		}
-		renderSegs(opts)
-	})
+		})
+	}
+	if !itemsDeps.empty() {
+		stmtID, locals := node.StatementID, node.locals
+		rc.renderDynamicDeps(itemsDeps, func() {
+			renderSegs(extractSelectOptions(rc.evalLive(itemsExpr, stmtID, locals)))
+		})
+		return
+	}
+	renderSegs(opts)
 }
 
 func (rc *renderCtx) renderRadioGroupNode(node *ComponentNode, formName string) {

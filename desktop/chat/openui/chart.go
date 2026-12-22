@@ -63,16 +63,12 @@ func (rc *renderCtx) mountChartSpec(title string, spec chart.ChartSpec) {
 	t := rc.t
 	cs := chart.NewChartState(t)
 	errSig := ui.NewSignal("")
-	ui.Watch(
-		func() uint64 { return rc.rt.DocRevision().Get() },
-		func(_, _ uint64) {
-			if err := cs.SetSpec(spec, chart.LayoutOptions{}); err != nil {
-				errSig.Set(err.Error())
-			} else if errSig.Peek() != "" {
-				errSig.Set("")
-			}
-		},
-	)
+	specSig := ui.NewSignal(&spec)
+	ui.Watch(specSig.Get, func(cur, _ *chart.ChartSpec) {
+		if err := cs.SetSpec(*cur, chart.LayoutOptions{}); err != nil {
+			errSig.Set(err.Error())
+		}
+	})
 	ui.Show(
 		func() bool { return errSig.Get() != "" },
 		func() { renderErrorBadge(t, errSig.Peek()) },

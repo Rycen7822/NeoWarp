@@ -7,7 +7,6 @@ import (
 	"sync"
 	"time"
 	"unicode"
-	"unicode/utf8"
 
 	"github.com/Rycen7822/NeoWarp/desktop/chat/openui"
 	"github.com/Rycen7822/NeoWarp/desktop/declarative"
@@ -143,68 +142,89 @@ func markdownLinePrefixEnd(line string) int {
 	return i
 }
 
-type byteRange struct {
-	start int
-	end   int
+func isMarkdownEscapable(b byte) bool {
+	return (b >= '!' && b <= '/') || (b >= ':' && b <= '@') || (b >= '[' && b <= '`') || (b >= '{' && b <= '~')
 }
 
-func findSubstringFoldRanges(haystack, needleLower string, needleASCII bool) []byteRange {
-	if haystack == "" || needleLower == "" {
-		return nil
+func isASCIILetter(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+func isASCIIDigit(b byte) bool {
+	return b >= '0' && b <= '9'
+}
+
+func findHTMLOrAutolinkEnd(line string, start int) (int, bool) {
+	if start >= len(line) || line[start] != '<' || start+2 >= len(line) {
+		return 0, false
 	}
-	if needleASCII && isASCIIString(haystack) {
-		nLen := len(needleLower)
-		var out []byteRange
-		start := 0
-		for start <= len(haystack)-nLen {
-			idx := indexFoldASCII(haystack[start:], needleLower)
-			if idx < 0 {
-				break
+	next := line[start+1]
+	if strings.HasPrefix(line[start:], "<!--") {
+		if rel := strings.Index(line[start+4:], "-->"); rel >= 0 {
+			return start + 4 + rel + 3, true
+		}
+		return 0, false
+	}
+	closeRel := strings.IndexByte(line[start+1:], '>')
+	if closeRel < 0 {
+		return 0, false
+	}
+	end := start + 1 + closeRel + 1
+	inner := line[start+1 : end-1]
+	if len(inner) == 0 {
+		return 0, false
+	}
+	if next == '!' || next == '?' {
+		return end, true
+	}
+	if next == '/' {
+		if len(inner) < 2 || !isASCIILetter(inner[1]) {
+			return 0, false
+		}
+		j := 2
+		for j < len(inner) && (isASCIILetter(inner[j]) || isASCIIDigit(inner[j]) || inner[j] == '-') {
+			j++
+		}
+		for j < len(inner) && (inner[j] == ' ' || inner[j] == '\t') {
+			j++
+		}
+		return end, j == len(inner)
+	}
+	if !isASCIILetter(next) {
+		return 0, false
+	}
+	if !strings.ContainsAny(inner, " \t<") {
+		if colon := strings.IndexByte(inner, ':'); colon >= 2 && colon <= 32 {
+			validScheme := true
+			for k := 1; k < colon; k++ {
+				ch := inner[k]
+				if !isASCIILetter(ch) && !isASCIIDigit(ch) && ch != '+' && ch != '.' && ch != '-' {
+					validScheme = false
+					break
+				}
 			}
-			pos := start + idx
-			out = append(out, byteRange{start: pos, end: pos + nLen})
-			start = pos + nLen
-		}
-		return out
-	}
-	var lowBuf strings.Builder
-	lowBuf.Grow(len(haystack) + 8)
-	lowToOrigStart := make([]int, 0, len(haystack)+8)
-	lowToOrigEnd := make([]int, 0, len(haystack)+8)
-	for bytePos := 0; bytePos < len(haystack); {
-		r, sz := utf8.DecodeRuneInString(haystack[bytePos:])
-		folded := strings.ToLower(haystack[bytePos : bytePos+sz])
-		if r == utf8.RuneError && sz == 1 {
-			folded = haystack[bytePos : bytePos+1]
-		}
-		lowBuf.WriteString(folded)
-		for k := 0; k < len(folded); k++ {
-			lowToOrigStart = append(lowToOrigStart, bytePos)
-			lowToOrigEnd = append(lowToOrigEnd, bytePos+sz)
-		}
-		bytePos += sz
-	}
-	low := lowBuf.String()
-	nLen := len(needleLower)
-	var out []byteRange
-	start := 0
-	for start <= len(low)-nLen {
-		idx := strings.Index(low[start:], needleLower)
-		if idx < 0 {
-			break
-		}
-		pos := start + idx
-		endPos := pos + nLen - 1
-		if pos < len(lowToOrigStart) && endPos < len(lowToOrigEnd) {
-			origStart := lowToOrigStart[pos]
-			origEnd := lowToOrigEnd[endPos]
-			if origStart < origEnd && (len(out) == 0 || origStart >= out[len(out)-1].end) {
-				out = append(out, byteRange{start: origStart, end: origEnd})
+			if validScheme {
+				return end, true
 			}
 		}
-		start = pos + nLen
+		if at := strings.IndexByte(inner, '@'); at > 0 && at < len(inner)-1 {
+			return end, true
+		}
 	}
-	return out
+	j := 1
+	for j < len(inner) && (isASCIILetter(inner[j]) || isASCIIDigit(inner[j]) || inner[j] == '-') {
+		j++
+	}
+	if j == len(inner) || (inner[j] == '/' && j+1 == len(inner)) {
+		return end, true
+	}
+	if inner[j] != ' ' && inner[j] != '\t' {
+		return 0, false
+	}
+	if strings.ContainsRune(inner[j:], '<') {
+		return 0, false
+	}
+	return end, true
 }
 
 func injectFindMarks(src, query string) string {
@@ -312,21 +332,21 @@ func writeFindMarkedLine(out *strings.Builder, line, qLow string, qASCII, isTabl
 			return
 		}
 		seg := line[segStart:end]
-		ranges := findSubstringFoldRanges(seg, qLow, qASCII)
+		_, ranges := findAllSubstringRangesFoldInto(seg, qLow, qASCII, nil)
 		if len(ranges) == 0 {
 			out.WriteString(seg)
 			return
 		}
 		cursor := 0
 		for _, rg := range ranges {
-			if rg.start < cursor || rg.end > len(seg) {
+			if rg[0] < cursor || rg[1] > len(seg) {
 				continue
 			}
-			out.WriteString(seg[cursor:rg.start])
+			out.WriteString(seg[cursor:rg[0]])
 			out.WriteString("<mark>")
-			out.WriteString(seg[rg.start:rg.end])
+			out.WriteString(seg[rg[0]:rg[1]])
 			out.WriteString("</mark>")
-			cursor = rg.end
+			cursor = rg[1]
 		}
 		out.WriteString(seg[cursor:])
 	}
@@ -410,11 +430,17 @@ func writeFindMarkedLine(out *strings.Builder, line, qLow string, qASCII, isTabl
 					continue
 				}
 			}
+			if i+1 < len(line) && isMarkdownEscapable(line[i+1]) {
+				flushPlain(i)
+				out.WriteString(line[i : i+2])
+				i += 2
+				segStart = i
+				continue
+			}
 			i++
 		case '<':
-			if closeIdx := strings.IndexByte(line[i+1:], '>'); closeIdx >= 0 {
+			if end, ok := findHTMLOrAutolinkEnd(line, i); ok {
 				flushPlain(i)
-				end := i + 1 + closeIdx + 1
 				out.WriteString(line[i:end])
 				i = end
 				segStart = i
@@ -464,7 +490,7 @@ func renderFindHighlightedText(text, query string, baseStyle s.Attr, highlightBG
 	}
 	qLow := strings.ToLower(q)
 	qASCII := isASCIIString(qLow)
-	ranges := findSubstringFoldRanges(text, qLow, qASCII)
+	_, ranges := findAllSubstringRangesFoldInto(text, qLow, qASCII, nil)
 	if len(ranges) == 0 {
 		ui.Text(text).Style(baseStyle)
 		return
@@ -473,14 +499,14 @@ func renderFindHighlightedText(text, query string, baseStyle s.Attr, highlightBG
 	cursor := 0
 	hlStyle := s.Of(s.Background(highlightBG), s.Radius(2))
 	for _, rg := range ranges {
-		if rg.start < cursor || rg.end > len(text) {
+		if rg[0] < cursor || rg[1] > len(text) {
 			continue
 		}
-		if rg.start > cursor {
-			spans = append(spans, ui.Span{Text: text[cursor:rg.start]})
+		if rg[0] > cursor {
+			spans = append(spans, ui.Span{Text: text[cursor:rg[0]]})
 		}
-		spans = append(spans, ui.Span{Text: text[rg.start:rg.end], Style: hlStyle})
-		cursor = rg.end
+		spans = append(spans, ui.Span{Text: text[rg[0]:rg[1]], Style: hlStyle})
+		cursor = rg[1]
 	}
 	if cursor < len(text) {
 		spans = append(spans, ui.Span{Text: text[cursor:]})
@@ -703,6 +729,23 @@ func cloneMarkdownOptionsForSlice(
 	bindMarkdownImageLoader(out, cache, loader)
 	out.OnTask = buildChatTaskHandler(out, actions)
 	out.Block = buildChatBlockHandler(t, out, actions, cache, loader)
+	if out.CodeBlock != nil {
+		out.CodeBlock = func(b *markdown.CodeBlockView) {
+			renderChatCodeBlock(t, out, b, actions, false)
+		}
+	}
+	if len(base.Code) > 0 {
+		rebound := buildChatCodeFenceHandlers(t, out, actions)
+		filtered := make(map[string]func(*markdown.CodeBlockView), len(base.Code))
+		for k, orig := range base.Code {
+			if fn, ok := rebound[k]; ok {
+				filtered[k] = fn
+			} else {
+				filtered[k] = orig
+			}
+		}
+		out.Code = filtered
+	}
 	return out
 }
 

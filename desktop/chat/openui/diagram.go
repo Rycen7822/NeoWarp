@@ -121,16 +121,12 @@ func (rc *renderCtx) renderDiagramNode(node *ComponentNode, formName string) {
 
 	ds := diagram.NewDiagramState(t)
 	errSig := ui.NewSignal("")
-	ui.Watch(
-		func() uint64 { return rc.rt.DocRevision().Get() },
-		func(_, _ uint64) {
-			if err := ds.SetSpec(spec); err != nil {
-				errSig.Set(err.Error())
-			} else if errSig.Peek() != "" {
-				errSig.Set("")
-			}
-		},
-	)
+	specSig := ui.NewSignal(&spec)
+	ui.Watch(specSig.Get, func(cur, _ *diagram.DiagramSpec) {
+		if err := ds.SetSpec(*cur); err != nil {
+			errSig.Set(err.Error())
+		}
+	})
 
 	var onLightbox func(lbTitle string, doc *ui.SVG, rawPNG []byte, w, h float32)
 	if rc.onPreviewLightbox != nil {

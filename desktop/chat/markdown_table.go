@@ -194,24 +194,6 @@ func buildTableCellPieces(
 	return pieces, hasRich
 }
 
-func buildTableCellSpans(
-	ct chatTokens,
-	opts *markdown.Options,
-	d *parser.Document,
-	cellIdx int,
-	header bool,
-) []ui.Span {
-	pieces, _ := buildTableCellPieces(ct, opts, d, cellIdx, header)
-	var out []ui.Span
-	for _, pc := range pieces {
-		out = append(out, pc.spans...)
-	}
-	if len(out) == 0 {
-		out = append(out, ui.Span{Text: ""})
-	}
-	return out
-}
-
 func followTableCellLink(opts *markdown.Options, dest string) {
 	if dest == "" || dest == "#" {
 		return

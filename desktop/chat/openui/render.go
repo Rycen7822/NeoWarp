@@ -136,7 +136,16 @@ func resolveOpenUITokens(tokens kit.Tokens) openuiTokens {
 	if acc := p.UIAccentFill(); acc.A > 0 {
 		focusCol = kit.Color(acc).Alpha(0.55)
 	}
-	errInk := legible(rawErr)
+	errTintAlphaU8 := uint8(errTintAlpha*255 + 0.5)
+	errInkRGBA := theme.ForegroundColorWithMinimumContrast(rawErr, cardRGBA, theme.MinContrastText)
+	for range 4 {
+		blended := theme.Blend(cardRGBA, theme.RGBA{R: errInkRGBA.R, G: errInkRGBA.G, B: errInkRGBA.B, A: errTintAlphaU8})
+		if theme.ContrastRatio(errInkRGBA, blended) >= theme.MinContrastText {
+			break
+		}
+		errInkRGBA = theme.ForegroundColorWithMinimumContrast(errInkRGBA, blended, theme.MinContrastText)
+	}
+	errInk := kit.Color(errInkRGBA)
 	return openuiTokens{
 		t:               t,
 		borderW:         bw,
@@ -232,6 +241,8 @@ type renderCtx struct {
 	sourceText        string
 	surfaceID         string
 	depsCache         map[Expr]reactiveDeps
+	scopePath         string
+	scopeOcc          map[string]int
 	widgetOcc         map[string]int
 	renderedNodes     int
 	limitReached      bool
@@ -247,20 +258,37 @@ func (rc *renderCtx) currentSourceText() string {
 	return rc.sourceText
 }
 
+func (rc *renderCtx) nextScope(label string) string {
+	if rc.scopeOcc == nil {
+		rc.scopeOcc = make(map[string]int, 4)
+	}
+	idx := rc.scopeOcc[label]
+	rc.scopeOcc[label] = idx + 1
+	seg := fmt.Sprintf("%s#%d", label, idx)
+	if rc.scopePath != "" {
+		return rc.scopePath + "/" + seg
+	}
+	return seg
+}
+
 func (rc *renderCtx) widgetKey(node *ComponentNode, discriminator string) string {
 	if node == nil {
 		return ""
 	}
 	base := node.StatementID + ":" + node.Type
 	if discriminator != "" {
-		base += ":" + discriminator
+		base += ":" + strings.ReplaceAll(discriminator, "\x1f", " ")
 	}
 	if rc.widgetOcc == nil {
 		rc.widgetOcc = make(map[string]int, 8)
 	}
 	idx := rc.widgetOcc[base]
 	rc.widgetOcc[base] = idx + 1
-	return fmt.Sprintf("%s#%d", base, idx)
+	key := fmt.Sprintf("%s#%d", base, idx)
+	if rc.scopePath != "" {
+		return rc.scopePath + "\x1f" + key
+	}
+	return key
 }
 
 func (rc *renderCtx) markdownOptions() *markdown.Options {
@@ -325,7 +353,21 @@ func (rc *renderCtx) markdownOptions() *markdown.Options {
 	return rc.mdOpts
 }
 
-func renderStreamingSVGFenceCard(t kit.Tokens, ot openuiTokens, b *markdown.CodeBlockView, labels svgview.Labels) {
+// StreamingSVGCardStyle configures appearance for an in-progress streaming SVG fence card.
+type StreamingSVGCardStyle struct {
+	Tokens      kit.Tokens
+	Labels      svgview.Labels
+	CardBG      s.Color
+	SourceBG    s.Color
+	BorderColor s.Color
+	BorderWidth float32
+	Radius      float32
+	TitleStyle  []s.Attr
+	CodeStyle   []s.Attr
+}
+
+// RenderStreamingSVGCard renders a shared streaming SVG source card with copy action.
+func RenderStreamingSVGCard(b *markdown.CodeBlockView, st StreamingSVGCardStyle) {
 	copied := ui.NewSignal(false)
 	c := ui.Current()
 	var cancelCopy func()
@@ -334,21 +376,27 @@ func renderStreamingSVGFenceCard(t kit.Tokens, ot openuiTokens, b *markdown.Code
 			cancelCopy()
 		}
 	})
-	ui.Column().Label(labels.Title).Style(
-		openuiCardAttrs(ot, ot.cardBG, s.Width(s.Fill), s.Gap(8), s.Padding(12))...,
+	ui.Column().Label(st.Labels.Title).Style(
+		s.Width(s.Fill),
+		s.Gap(8),
+		s.Padding(12),
+		s.Radius(st.Radius),
+		s.Background(st.CardBG),
+		s.BorderWidth(st.BorderWidth),
+		s.BorderColor(st.BorderColor),
 	).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Wrap(true), s.Gap(6)).Children(func() {
-			ui.Text(labels.Title).Style(ot.sansAttrs(ot.uiSize, s.Semibold, ot.strongInk, s.NoWrap(true))...)
-			kit.Badge(kit.BadgeProps{Tokens: t, Text: labels.Title, Tone: kit.BadgeNeutral, Tabular: true})
-			kit.Badge(kit.BadgeProps{Tokens: t, Text: labels.Streaming, Tone: kit.BadgeAccent})
+			ui.Text(st.Labels.Title).Style(st.TitleStyle...)
+			kit.Badge(kit.BadgeProps{Tokens: st.Tokens, Text: st.Labels.Title, Tone: kit.BadgeNeutral, Tabular: true})
+			kit.Badge(kit.BadgeProps{Tokens: st.Tokens, Text: st.Labels.Streaming, Tone: kit.BadgeAccent})
 			ui.Box().Style(s.Grow(1), s.MinWidth(0))
 			ui.Dynamic(func() {
-				btnText, btnIcon := labels.Copy, icons.Copy
+				btnText, btnIcon := st.Labels.Copy, icons.Copy
 				if copied.Get() {
-					btnText, btnIcon = labels.Copied, icons.Check
+					btnText, btnIcon = st.Labels.Copied, icons.Check
 				}
 				kit.Button(kit.ButtonProps{
-					Tokens: t, Text: btnText, Label: labels.Copy, Tooltip: labels.Copy,
+					Tokens: st.Tokens, Text: btnText, Label: st.Labels.Copy, Tooltip: st.Labels.Copy,
 					Icon: btnIcon, Variant: kit.ButtonGhost, Compact: true,
 					OnClick: func() {
 						if c != nil {
@@ -366,12 +414,33 @@ func renderStreamingSVGFenceCard(t kit.Tokens, ot openuiTokens, b *markdown.Code
 			})
 		})
 		ui.Box().Label("SVG Source").Style(
-			openuiCardAttrs(ot, ot.inputBG, s.Width(s.Fill), s.MaxHeight(360), s.Overflow(s.Scroll), s.Padding(10))...,
+			s.Width(s.Fill),
+			s.MaxHeight(360),
+			s.Overflow(s.Scroll),
+			s.Padding(10),
+			s.Radius(st.Radius),
+			s.Background(st.SourceBG),
+			s.BorderWidth(st.BorderWidth),
+			s.BorderColor(st.BorderColor),
 		).Children(func() {
 			ui.Box().Style(s.Width(s.Fill), s.Overflow(s.ScrollX)).Children(func() {
-				ui.Text(b.Code).Style(kit.ApplyTerminalFont(t.TerminalFont), s.TextColor(ot.bodyInk))
+				ui.Text(b.Code).Style(st.CodeStyle...)
 			})
 		})
+	})
+}
+
+func renderStreamingSVGFenceCard(t kit.Tokens, ot openuiTokens, b *markdown.CodeBlockView, labels svgview.Labels) {
+	RenderStreamingSVGCard(b, StreamingSVGCardStyle{
+		Tokens:      t,
+		Labels:      labels,
+		CardBG:      ot.cardBG,
+		SourceBG:    ot.inputBG,
+		BorderColor: ot.hairlineSubtle,
+		BorderWidth: ot.borderW,
+		Radius:      openuiRadiusCard,
+		TitleStyle:  ot.sansAttrs(ot.uiSize, s.Semibold, ot.strongInk, s.NoWrap(true)),
+		CodeStyle:   []s.Attr{kit.ApplyTerminalFont(t.TerminalFont), s.TextColor(ot.bodyInk)},
 	})
 }
 
@@ -393,14 +462,34 @@ func (rc *renderCtx) depsFor(expr Expr) reactiveDeps {
 }
 
 func (rc *renderCtx) runPass(fn func()) {
+	rc.runScopedPass(rc.scopePath, fn)
+}
+
+func (rc *renderCtx) runScopedPass(scope string, fn func()) {
+	prevScope := rc.scopePath
+	prevWidgetOcc := rc.widgetOcc
+	prevScopeOcc := rc.scopeOcc
+	rc.scopePath = scope
+	rc.widgetOcc = nil
+	rc.scopeOcc = nil
 	if rc.active {
+		defer func() {
+			rc.scopePath = prevScope
+			rc.widgetOcc = prevWidgetOcc
+			rc.scopeOcc = prevScopeOcc
+		}()
 		fn()
 		return
 	}
 	rc.renderedNodes = 0
 	rc.limitReached = false
 	rc.active = true
-	defer func() { rc.active = false }()
+	defer func() {
+		rc.active = false
+		rc.scopePath = prevScope
+		rc.widgetOcc = prevWidgetOcc
+		rc.scopeOcc = prevScopeOcc
+	}()
 	fn()
 }
 
@@ -656,8 +745,9 @@ func (rc *renderCtx) trackDeps(deps reactiveDeps) {
 }
 
 func (rc *renderCtx) renderDynamicDeps(deps reactiveDeps, fn func()) {
+	scope := rc.nextScope("dyn")
 	ui.Dynamic(func() {
-		rc.runPass(func() {
+		rc.runScopedPass(scope, func() {
 			rc.trackDeps(deps)
 			fn()
 		})
@@ -993,9 +1083,6 @@ func (rc *renderCtx) renderLeafStatic(node *ComponentNode, formName string) {
 			})
 		})
 
-	case "Table":
-		rc.renderTableNode(node)
-
 	case "List":
 		rc.renderListNode(node, formName)
 
@@ -1225,6 +1312,9 @@ func (rc *renderCtx) renderChoiceChip(a11yLabel, text string, active func() bool
 }
 
 func (rc *renderCtx) renderGridCells(count, cols int, gap float32, renderCell func(idx int)) {
+	if count == 0 {
+		return
+	}
 	if cols <= 1 {
 		ui.Column().Style(s.Width(s.Fill), s.Gap(gap)).Children(func() {
 			for idx := range count {
@@ -1268,7 +1358,8 @@ func (rc *renderCtx) renderGridCells(count, cols int, gap float32, renderCell fu
 func (rc *renderCtx) renderGridNode(node *ComponentNode, formName string) {
 	cols := max(int(propFloat32(node, "columns", 2)), 1)
 	gap := propGapFloat32(node, "gap", float32(rc.t.Ruler.PanelRadius))
-	chExpr := unwrapRefToArray(rc.doc, rc.propExpr(node, "children"))
+	rawChExpr := rc.propExpr(node, "children")
+	chExpr := unwrapRefToArray(rc.doc, rawChExpr)
 	if arr, ok := chExpr.(*ArrayExpr); ok {
 		preEval, _ := node.Props["children"].([]any)
 		usePreEval := len(preEval) == len(arr.Elements)
@@ -1280,6 +1371,18 @@ func (rc *renderCtx) renderGridNode(node *ComponentNode, formName string) {
 			rc.renderChildExpr(arr.Elements[idx], node.StatementID, formName, node.locals, cachedVal, false)
 		})
 		return
+	}
+	if rawChExpr != nil {
+		if deps := rc.depsFor(rawChExpr); !deps.empty() {
+			stmtID, locals := node.StatementID, node.locals
+			rc.renderDynamicDeps(deps, func() {
+				children := toNodeSlice(rc.evalLive(rawChExpr, stmtID, locals))
+				rc.renderGridCells(len(children), cols, gap, func(idx int) {
+					rc.renderNodeSafe(children[idx], formName)
+				})
+			})
+			return
+		}
 	}
 	children := toNodeSlice(node.Props["children"])
 	rc.renderGridCells(len(children), cols, gap, func(idx int) {
@@ -1414,8 +1517,8 @@ func (rc *renderCtx) renderTabsNode(node *ComponentNode, formName string) {
 			}
 		})
 		ui.Dynamic(func() {
-			rc.runPass(func() {
-				cur := active.Get()
+			cur := active.Get()
+			rc.runScopedPass(key+"/tab:"+cur, func() {
 				for i, it := range items {
 					if propString(it, "value") == cur {
 						rc.renderChildrenProp(it, "children", formName, false)

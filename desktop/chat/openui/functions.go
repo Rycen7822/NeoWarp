@@ -712,11 +712,22 @@ func fnChunk(_ *evalContext, _ string, args []any) (any, error) {
 	if !ok {
 		return nil, errors.New("size must be a number")
 	}
-	size := int(math.Trunc(sizeF))
-	if size < 1 {
+	if math.IsNaN(sizeF) || math.IsInf(sizeF, 0) || sizeF < 1 {
 		return nil, errors.New("size must be 1 or more")
 	}
-	out := make([]any, 0, (len(arr)+size-1)/size)
+	if len(arr) == 0 {
+		return []any{}, nil
+	}
+	var size int
+	if sizeF >= float64(len(arr)) {
+		size = len(arr)
+	} else {
+		size = int(math.Trunc(sizeF))
+		if size < 1 {
+			return nil, errors.New("size must be 1 or more")
+		}
+	}
+	out := make([]any, 0, (len(arr)-1)/size+1)
 	for i := 0; i < len(arr); i += size {
 		end := min(i+size, len(arr))
 		out = append(out, slices.Clone(arr[i:end]))
@@ -1900,11 +1911,15 @@ func fnPivot(_ *evalContext, _ string, args []any) (any, error) {
 	}
 	mode := resolveAggMode(field, stdArg(args, 4))
 	colGroups := groupRows(rows, colKey)
+	rowGroups := groupRows(rows, rowKey)
+	if len(rowGroups) > maxStdlibItems || len(colGroups) > maxStdlibItems ||
+		(len(rowGroups) > 0 && len(colGroups) > maxStdlibItems/len(rowGroups)) {
+		return nil, fmt.Errorf("pivot cell count (%d x %d) exceeds limit %d", len(rowGroups), len(colGroups), maxStdlibItems)
+	}
 	colNames := make([]string, len(colGroups))
 	for i, cg := range colGroups {
 		colNames[i] = toStringJS(cg.key)
 	}
-	rowGroups := groupRows(rows, rowKey)
 	out := make([]any, len(rowGroups))
 	for i, rg := range rowGroups {
 		rec := make(map[string]any, len(colNames)+1)

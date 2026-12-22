@@ -39,6 +39,8 @@ type LightboxImage struct {
 	RawPNG       []byte
 	NaturalW     float32
 	NaturalH     float32
+	galleryGen   uint64
+	sourceURL    string
 }
 
 // EncodeLightboxPNG returns PNG bytes for img from RawPNG or Path (transcoding non-PNG sources).
@@ -233,6 +235,7 @@ func RenderImageLightbox(t kit.Tokens, state *SessionState) {
 			if cancelCopy != nil {
 				cancelCopy()
 			}
+			resetSessionLightboxGallery(state)
 		})
 
 		resetTransient := func() {

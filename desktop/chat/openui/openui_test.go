@@ -2817,5 +2817,342 @@ func TestOpenUIAsyncInteractionsAndReactiveWidgetsAndContrast(t *testing.T) {
 				t.Fatalf("theme=%s %s contrast %.2f < %.1f", id, name, ratio, theme.MinContrastText)
 			}
 		}
+		errInk := theme.RGBA{R: ot.errorInk.R, G: ot.errorInk.G, B: ot.errorInk.B, A: 255}
+		dangerBG := theme.Blend(card, theme.RGBA{R: ot.errorTint.R, G: ot.errorTint.G, B: ot.errorTint.B, A: ot.errorTint.A})
+		if ratio := theme.ContrastRatio(errInk, dangerBG); ratio < theme.MinContrastText {
+			t.Fatalf("theme=%s danger button contrast %.2f < %.1f", id, ratio, theme.MinContrastText)
+		}
 	}
+}
+
+func TestOpenUICycle2AsyncQueriesWidgetScopeAndReactiveEmptyComponents(t *testing.T) {
+	lib := DefaultNeoWarpLibrary()
+	tokens := testOpenUITokens()
+
+	t.Run("launchQueryAsync-cancels-stale-inflight-on-reverted-args", func(t *testing.T) {
+		src := strings.Join([]string{
+			`$filter = "a"`,
+			`q = Query("search", {f: $filter}, "loading")`,
+			`root = Stack([`,
+			`  Text(q),`,
+			`  Button("ToB", Action([@Set($filter, "b")])),`,
+			`  Button("ToA", Action([@Set($filter, "a")]))`,
+			`])`,
+		}, "\n")
+		doc := ParseBatch(lib, src)
+		gateB := make(chan struct{})
+		bStarted := make(chan struct{}, 1)
+		rt := NewRuntimeCtx(func(ctx context.Context, _ string, args map[string]any) (any, error) {
+			if args["f"] == "b" {
+				select {
+				case bStarted <- struct{}{}:
+				default:
+				}
+				select {
+				case <-gateB:
+					return "RESULT_B", nil
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			}
+			return "RESULT_A", nil
+		})
+		rt.SyncDocument(doc)
+		tt := ui.NewTester(func() {
+			RenderDocument(RenderProps{Tokens: tokens, Doc: doc, Runtime: rt})
+		}, 600, 300)
+		defer tt.Close()
+		waitForCondition(t, 2*time.Second, tt.Frame, func() bool {
+			return tt.HasText("RESULT_A")
+		}, "initial RESULT_A")
+
+		if err := tt.Click("ToB"); err != nil {
+			t.Fatalf("click ToB: %v", err)
+		}
+		tt.Frame()
+		select {
+		case <-bStarted:
+		case <-time.After(time.Second):
+			t.Fatal("query b never started")
+		}
+		if err := tt.Click("ToA"); err != nil {
+			t.Fatalf("click ToA: %v", err)
+		}
+		tt.Frame()
+		close(gateB)
+		time.Sleep(40 * time.Millisecond)
+		tt.Frame()
+		if !tt.HasText("RESULT_A") || tt.HasText("RESULT_B") {
+			t.Fatalf("stale query B overwrote reverted filter A: texts=%v", tt.Texts())
+		}
+		assertOpenUIReactiveClean(t, tt)
+	})
+
+	t.Run("run-query-action-plan-inflight-dependents-and-cancel", func(t *testing.T) {
+		srcA := strings.Join([]string{
+			`$done = "no"`,
+			`q = Query("fetch", {}, "init")`,
+			`root = Stack([Text($done), Button("Go", Action([@Run(q), @Set($done, "yes")]))])`,
+		}, "\n")
+		docA := ParseBatch(lib, srcA)
+		gate := make(chan struct{})
+		started := make(chan struct{}, 2)
+		var callNum atomic.Int32
+		rtA := NewRuntimeCtx(func(ctx context.Context, _ string, _ map[string]any) (any, error) {
+			n := callNum.Add(1)
+			if n == 1 {
+				started <- struct{}{}
+				select {
+				case <-gate:
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			}
+			return fmt.Sprintf("v%d", n), nil
+		})
+		ttA := ui.NewTester(func() {
+			RenderDocument(RenderProps{Tokens: tokens, Doc: docA, Runtime: rtA})
+		}, 600, 300)
+		defer ttA.Close()
+		ttA.Frame()
+		select {
+		case <-started:
+		case <-time.After(time.Second):
+			t.Fatal("initial query never started")
+		}
+		if err := ttA.Click("Go"); err != nil {
+			t.Fatalf("click Go: %v", err)
+		}
+		ttA.Frame()
+		close(gate)
+		waitForCondition(t, 2*time.Second, ttA.Frame, func() bool {
+			return rtA.GetState("$done") == "yes" && callNum.Load() >= 2
+		}, "in-flight @Run(q) continuation after refetch")
+
+		srcB := strings.Join([]string{
+			`parent = Query("p", {}, "p0")`,
+			`child1 = Query("c1", {p: parent}, "c10")`,
+			`child2 = Query("c2", {p: parent}, "c20")`,
+			`root = Stack([Text(child1), Text(child2), Button("Send", Action([@Run(parent), @ToAssistant("sent")]))])`,
+		}, "\n")
+		docB := ParseBatch(lib, srcB)
+		rtB := NewRuntimeCtx(func(_ context.Context, tool string, _ map[string]any) (any, error) {
+			return tool + "_ok", nil
+		})
+		rtB.SyncDocument(docB)
+		var eventsB atomic.Int32
+		ttB := ui.NewTester(func() {
+			RenderDocument(RenderProps{
+				Tokens:  tokens,
+				Doc:     docB,
+				Runtime: rtB,
+				OnAction: func(ev ActionEvent) {
+					if ev.Type == "continue_conversation" {
+						eventsB.Add(1)
+					}
+				},
+			})
+		}, 600, 300)
+		defer ttB.Close()
+		waitForCondition(t, 2*time.Second, ttB.Frame, func() bool {
+			return ttB.HasText("c1_ok") && ttB.HasText("c2_ok")
+		}, "dependent queries initial load")
+		if err := ttB.Click("Send"); err != nil {
+			t.Fatalf("click Send: %v", err)
+		}
+		waitForCondition(t, 2*time.Second, ttB.Frame, func() bool {
+			return eventsB.Load() == 1
+		}, "@ToAssistant fired once")
+		for range 8 {
+			time.Sleep(15 * time.Millisecond)
+			ttB.Frame()
+		}
+		if got := eventsB.Load(); got != 1 {
+			t.Fatalf("@Run(parent) with dependents fired @ToAssistant %d times, want 1", got)
+		}
+
+		srcC := strings.Join([]string{
+			`q = Query("fetch", {}, "init")`,
+			`root = Stack([Text(q), Button("Go", Action([@Run(q), @ToAssistant("after-cancel")]))])`,
+		}, "\n")
+		docC := ParseBatch(lib, srcC)
+		var callsC atomic.Int32
+		gateC := make(chan struct{})
+		secondStarted := make(chan struct{}, 1)
+		rtC := NewRuntimeCtx(func(ctx context.Context, _ string, _ map[string]any) (any, error) {
+			if callsC.Add(1) >= 2 {
+				select {
+				case secondStarted <- struct{}{}:
+				default:
+				}
+				select {
+				case <-gateC:
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			}
+			return "ok", nil
+		})
+		var eventsC atomic.Int32
+		ttC := ui.NewTester(func() {
+			RenderDocument(RenderProps{
+				Tokens:  tokens,
+				Doc:     docC,
+				Runtime: rtC,
+				OnAction: func(ev ActionEvent) {
+					if ev.Type == "continue_conversation" {
+						eventsC.Add(1)
+					}
+				},
+			})
+		}, 600, 300)
+		defer ttC.Close()
+		waitForCondition(t, 2*time.Second, ttC.Frame, func() bool {
+			return ttC.HasText("ok")
+		}, "initial ok")
+		if err := ttC.Click("Go"); err != nil {
+			t.Fatalf("click Go: %v", err)
+		}
+		ttC.Frame()
+		select {
+		case <-secondStarted:
+		case <-time.After(time.Second):
+			t.Fatal("second query never started")
+		}
+		rtC.CancelInFlight()
+		close(gateC)
+		for range 8 {
+			time.Sleep(15 * time.Millisecond)
+			ttC.Frame()
+		}
+		if got := eventsC.Load(); got != 0 {
+			t.Fatalf("cancelled @Run(q) fired @ToAssistant %d times, want 0", got)
+		}
+	})
+
+	t.Run("scoped-widget-keys-preserve-state-and-prune-on-sync", func(t *testing.T) {
+		src := strings.Join([]string{
+			`side = Collapsible("Details", [Text("Outer Details")], false)`,
+			`tabs = Tabs([`,
+			`  TabItem("a", "Tab A", [Collapsible("Details", [Text("Inner A")], false)]),`,
+			`  TabItem("b", "Tab B", [Collapsible("Details", [Text("Inner B")], false)])`,
+			`], "a")`,
+			`root = Stack([tabs, side])`,
+		}, "\n")
+		doc := ParseBatch(lib, src)
+		rt := NewRuntime(nil)
+		rt.SyncDocument(doc)
+		tt := ui.NewTester(func() {
+			RenderDocument(RenderProps{Tokens: tokens, Doc: doc, Runtime: rt})
+		}, 600, 400)
+		defer tt.Close()
+		tt.Frame()
+
+		if err := tt.Click("Details"); err != nil {
+			t.Fatalf("click Details: %v", err)
+		}
+		tt.Frame()
+		if !tt.HasText("Inner A") || tt.HasText("Outer Details") {
+			t.Fatalf("expected only Inner A expanded: texts=%v", tt.Texts())
+		}
+		rt.mu.RLock()
+		countBefore := len(rt.widgetStates)
+		rt.mu.RUnlock()
+
+		for range 3 {
+			if err := tt.Click("Tab Tab B"); err != nil {
+				t.Fatalf("click Tab B: %v", err)
+			}
+			tt.Frame()
+			if err := tt.Click("Tab Tab A"); err != nil {
+				t.Fatalf("click Tab A: %v", err)
+			}
+			tt.Frame()
+		}
+		if !tt.HasText("Inner A") {
+			t.Fatalf("Tab switch wiped Collapsible state: texts=%v", tt.Texts())
+		}
+		rt.mu.RLock()
+		countAfter := len(rt.widgetStates)
+		rt.mu.RUnlock()
+		if countAfter > countBefore+1 {
+			t.Fatalf("widgetStates leaked across tab switches: before=%d after=%d", countBefore, countAfter)
+		}
+
+		trimmedDoc := ParseBatch(lib, `root = Text("Replaced")`)
+		rt.SyncDocument(trimmedDoc)
+		tt.Frame()
+		rt.mu.RLock()
+		remaining := len(rt.widgetStates)
+		rt.mu.RUnlock()
+		if remaining != 0 {
+			t.Fatalf("SyncDocument failed to prune removed statement widgetStates: remaining=%d", remaining)
+		}
+		assertOpenUIReactiveClean(t, tt)
+	})
+
+	t.Run("reactive-empty-table-segmented-grid-and-editable-table", func(t *testing.T) {
+		src := strings.Join([]string{
+			`$ready = false`,
+			`$items = []`,
+			`$rows = []`,
+			`$ping = 0`,
+			`cols = $ready ? [Col("Name", ["Alice", "Bob"])] : []`,
+			`cards = @Each($items, "it", Text("Card:" + it))`,
+			`root = Form("f1", [`,
+			`  Table(cols),`,
+			`  SegmentedControl($items, "s1", "seg"),`,
+			`  Grid(cards, 2),`,
+			`  EditableTable("tbl", ["Name"], $rows),`,
+			`  Button("Load", Action([@Set($ready, true), @Set($items, ["One", "Two"]), @Set($rows, [{Name: "Alice"}])])),`,
+			`  Button("Ping", Action([@Set($ping, 1), @Set($rows, [{Name: "ServerOverwrite"}])]))`,
+			`])`,
+		}, "\n")
+		doc := ParseBatch(lib, src)
+		rt := NewRuntime(nil)
+		rt.SyncDocument(doc)
+		tt := ui.NewTester(func() {
+			RenderDocument(RenderProps{Tokens: tokens, Doc: doc, Runtime: rt})
+		}, 700, 600)
+		defer tt.Close()
+		tt.Frame()
+
+		if err := tt.Click("Load"); err != nil {
+			t.Fatalf("click Load: %v", err)
+		}
+		tt.Frame()
+		if !tt.HasText("Alice") || !tt.HasText("One") || !tt.HasText("Card:One") || !tt.HasText("Card:Two") {
+			t.Fatalf("reactive initially-empty components stayed blank: texts=%v", tt.Texts())
+		}
+		snap := rt.FormStateSnapshot("f1")
+		f1 := snap["f1"].(map[string]any)
+		tbl := f1["tbl"].(map[string]any)
+		rows := tbl["value"].([]any)
+		if len(rows) != 1 || rows[0].(map[string]any)["Name"] != "Alice" {
+			t.Fatalf("EditableTable form snapshot stale after load: %+v", tbl)
+		}
+
+		cellRect, ok := tt.Find("tbl[0].Name")
+		if !ok {
+			t.Fatalf("missing EditableTable input cell")
+		}
+		tt.ClickAt(ui.Point{X: cellRect.X + 8, Y: cellRect.Y + cellRect.H/2})
+		tt.Type("Edited")
+		tt.Frame()
+		if err := tt.Click("Ping"); err != nil {
+			t.Fatalf("click Ping: %v", err)
+		}
+		tt.Frame()
+		if err := tt.Click("Save changes"); err != nil {
+			t.Fatalf("click Save changes: %v", err)
+		}
+		tt.Frame()
+		snap2 := rt.FormStateSnapshot("f1")
+		rows2 := snap2["f1"].(map[string]any)["tbl"].(map[string]any)["value"].([]any)
+		gotName, _ := rows2[0].(map[string]any)["Name"].(string)
+		if !strings.Contains(gotName, "Edited") {
+			t.Fatalf("EditableTable unsaved edit lost on reactive update: got %q", gotName)
+		}
+		assertOpenUIReactiveClean(t, tt)
+	})
 }

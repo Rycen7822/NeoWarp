@@ -394,6 +394,7 @@ func TestChatCanvasPanelAndSecretRequestCard(t *testing.T) {
 	var gotKey, gotVal, gotScope string
 	state.OnSubmitSecret = func(key, value, scope string) {
 		gotKey, gotVal, gotScope = key, value, scope
+		state.ClearActiveSecret()
 	}
 
 	tt := ui.NewTester(func() {
@@ -1246,5 +1247,255 @@ func TestMarkdownAuditRegressions(t *testing.T) {
 			t.Fatalf("narrow Canvas clipped Close button: ok=%v rect=%+v", ok, rClose)
 		}
 		ttC.Close()
+	})
+}
+
+func TestCycle2MarkdownImageLRULightboxFindCodeWrapAndCanvasHeader(t *testing.T) {
+	tok := testChatTokens()
+
+	t.Run("canvas-markdown-keeps-shared-lru-bound-to-chat-opts", func(t *testing.T) {
+		state := NewSessionState("s-canvas-lru", "Canvas LRU")
+		opts, lru := BuildChatMarkdownOptions(tok, DefaultFontScale, nil, nil)
+		BindChatMarkdownLightbox(opts, state)
+
+		bmp1 := ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 16, 16)))
+		bmp2 := ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 16, 16)))
+		lru.SetMaxBytes(1024)
+		lru.Put("img1.png", bmp1)
+
+		state.OpenCanvas("c1", "Doc", "# Plain Markdown Heading\n\nJust markdown.")
+		ttC := ui.NewTester(func() {
+			RenderCanvasPanel(tok, state, nil)
+		}, 500, 400)
+		ttC.Frame()
+		ttC.Close()
+
+		evicted := lru.Put("img2.png", bmp2)
+		if len(evicted) != 1 || evicted[0] != "img1.png" {
+			t.Fatalf("expected img1.png evicted, got %v", evicted)
+		}
+		called := make(chan string, 1)
+		opts.Block = nil
+		opts.LoadImage = func(u string) (ui.ImageSource, error) {
+			select {
+			case called <- u:
+			default:
+			}
+			return bmp1, nil
+		}
+		tt := ui.NewTester(func() {
+			markdown.View("![one](img1.png)", opts)
+		}, 400, 300)
+		tt.Frame()
+		select {
+		case <-called:
+		case <-time.After(time.Second):
+			tt.Close()
+			t.Fatalf("evicted img1.png leaked in main chat opts after Canvas Markdown opened")
+		}
+		tt.Close()
+	})
+
+	t.Run("oversized-image-cached-bounded-and-cleared", func(t *testing.T) {
+		opts, lru := BuildChatMarkdownOptions(tok, DefaultFontScale, nil, nil)
+		lru.SetMaxBytes(1024)
+		big1 := ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 64, 64)))
+		big2 := ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 64, 64)))
+		big3 := ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 64, 64)))
+		lru.Put("mem://huge1.png", big1)
+		if lru.Get("mem://huge1.png") != big1 {
+			t.Fatalf("oversized image must be retrievable via Get without re-decoding")
+		}
+		lru.Put("mem://huge2.png", big2)
+		evicted := lru.Put("mem://huge3.png", big3)
+		if len(evicted) != 1 || evicted[0] != "mem://huge1.png" {
+			t.Fatalf("expected oldest oversized image evicted, got %v", evicted)
+		}
+		lru.Clear()
+		if lru.Get("mem://huge3.png") != nil || lru.Len() != 0 {
+			t.Fatalf("oversized image remained after Clear: len=%d", lru.Len())
+		}
+		called := make(chan string, 1)
+		opts.Block = nil
+		opts.LoadImage = func(u string) (ui.ImageSource, error) {
+			select {
+			case called <- u:
+			default:
+			}
+			return big3, nil
+		}
+		tt := ui.NewTester(func() {
+			markdown.View("![huge](mem://huge3.png)", opts)
+		}, 400, 300)
+		tt.Frame()
+		select {
+		case <-called:
+		case <-time.After(time.Second):
+			tt.Close()
+			t.Fatalf("oversized image leaked in markdown.Options after Clear()")
+		}
+		tt.Close()
+	})
+
+	t.Run("lightbox-gallery-preload-guards-against-stale-gallery", func(t *testing.T) {
+		state := NewSessionState("s-gal", "Gallery")
+		gateA2 := make(chan struct{})
+		bmpA1 := ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 20, 20)))
+		bmpA2 := ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 22, 22)))
+		bmpB1 := ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 30, 30)))
+		bmpB2 := ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 32, 32)))
+		loader := func(u string) (ui.ImageSource, error) {
+			switch u {
+			case "a1.png":
+				return bmpA1, nil
+			case "a2.png":
+				<-gateA2
+				return bmpA2, nil
+			case "b1.png":
+				return bmpB1, nil
+			case "b2.png":
+				return bmpB2, nil
+			}
+			return nil, context.Canceled
+		}
+		state.AppendRow(NewMessageRow("mA", "t1", RoleAssistant, "![A1](a1.png)\n![A2](a2.png)", false))
+		state.AppendRow(NewMessageRow("mB", "t2", RoleAssistant, "![B1](b1.png)\n![B2](b2.png)", false))
+		tt := ui.NewTester(func() {
+			ChatView(ChatViewProps{Tokens: tok, State: state, LoadImage: loader})
+		}, 900, 700)
+		defer tt.Close()
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			tt.Frame()
+			if _, ok := tt.Find("View image: A1"); ok {
+				if _, ok2 := tt.Find("View image: B1"); ok2 {
+					break
+				}
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if err := tt.Click("View image: A1"); err != nil {
+			t.Fatalf("click A1: %v", err)
+		}
+		tt.Frame()
+		state.CloseLightbox()
+		tt.Frame()
+		if err := tt.Click("View image: B1"); err != nil {
+			t.Fatalf("click B1: %v", err)
+		}
+		tt.Frame()
+		state.StepLightboxGallery(1)
+		tt.Frame()
+		close(gateA2)
+		for range 8 {
+			time.Sleep(15 * time.Millisecond)
+			tt.Frame()
+		}
+		if got := state.Lightbox.Peek(); got == nil || got.Title != "B2" {
+			t.Fatalf("stale A2 preload overwrote active Lightbox: got %+v, want B2", got)
+		}
+		if gal := state.Gallery.Peek(); len(gal) != 2 || gal[1].Title != "B2" {
+			t.Fatalf("stale A2 preload overwrote active Gallery[1]: got %+v", gal)
+		}
+	})
+
+	t.Run("find-marks-preserves-backslash-escapes-and-prose-angle-brackets", func(t *testing.T) {
+		src := strings.Join([]string{
+			"Compare: if a < b and c > d then ok",
+			"| Expr | Val |",
+			"| --- | --- |",
+			`| a \| b | 1 |`,
+			`Tag: <span class="x">and</span> <https://example.com/and>`,
+		}, "\n")
+		markedAnd := injectFindMarks(src, "and")
+		if !strings.Contains(markedAnd, "a < b <mark>and</mark> c > d") {
+			t.Fatalf("plain prose between < and > was skipped: %s", markedAnd)
+		}
+		if !strings.Contains(markedAnd, `<span class="x"><mark>and</mark></span>`) {
+			t.Fatalf("HTML tag attributes or body mishandled: %s", markedAnd)
+		}
+		if !strings.Contains(markedAnd, `<https://example.com/and>`) {
+			t.Fatalf("autolink was corrupted: %s", markedAnd)
+		}
+		markedSlash := injectFindMarks(src, `\`)
+		if !strings.Contains(markedSlash, `| a \| b | 1 |`) {
+			t.Fatalf("escaped pipe table cell was corrupted by backslash search: %s", markedSlash)
+		}
+		escMath := injectFindMarks(`Cost \$100 and foo`, "foo")
+		if !strings.Contains(escMath, `\$100 and <mark>foo</mark>`) {
+			t.Fatalf("escaped dollar triggered fake math skipping: %s", escMath)
+		}
+	})
+
+	t.Run("code-wrap-key-uses-markdown-base-line-after-openui", func(t *testing.T) {
+		state := NewSessionState("s-code-wrap", "Code Wrap")
+		src := strings.Join([]string{
+			"```go",
+			"fmt.Println(1)",
+			"```",
+			"```openui",
+			`root = Text("card")`,
+			"```",
+			"```go file=second.go",
+			"fmt.Println(2)",
+			"```",
+		}, "\n")
+		state.AppendRow(NewMessageRow("m1", "t1", RoleAssistant, src, false))
+		tt := ui.NewTester(func() {
+			ChatView(ChatViewProps{Tokens: tok, State: state})
+		}, 800, 600)
+		defer tt.Close()
+		tt.Frame()
+		rWrap1, ok := tt.Find("Toggle line wrap")
+		if !ok {
+			t.Fatal("missing Toggle line wrap button")
+		}
+		rSecond, ok2 := tt.Find("second.go")
+		if !ok2 {
+			t.Fatal("missing second.go code block header")
+		}
+		tt.ClickAt(ui.Point{X: rWrap1.X + rWrap1.W/2, Y: rWrap1.Y + rWrap1.H/2})
+		tt.Frame()
+		sig1 := state.CodeWrapSignal("m1:code:1:go")
+		sig7 := state.CodeWrapSignal("m1:code:7:go")
+		if !sig1.Peek() || sig7.Peek() {
+			t.Fatalf("after clicking block 1: sig1=%v sig7=%v, want true/false", sig1.Peek(), sig7.Peek())
+		}
+		tt.ClickAt(ui.Point{X: rWrap1.X + rWrap1.W/2, Y: rSecond.Y + rSecond.H/2})
+		tt.Frame()
+		if !sig1.Peek() || !sig7.Peek() {
+			t.Fatalf("after clicking block 2: sig1=%v sig7=%v, want true/true", sig1.Peek(), sig7.Peek())
+		}
+	})
+
+	t.Run("narrow-420px-multi-button-canvas-header-keeps-close-visible", func(t *testing.T) {
+		state := NewSessionState("s-canvas-narrow", "Canvas Narrow")
+		state.CanvasWidth.Set(420)
+		state.OpenCanvas("c1", "Very Long Dashboard Title That Should Truncate", "# Report")
+		state.CanvasID.Set("c1")
+		state.CanvasRevision.Set(12)
+		state.CanvasCanUndo.Set(true)
+		state.SetCanvasList([]bothome.CanvasSummary{
+			{ID: "c1", Title: "Report", Revision: 12},
+			{ID: "c2", Title: "Other", Revision: 1},
+		})
+		state.OnCanvasUndo = func(string) {}
+		state.OnCanvasPinToBoard = func(string, string, string, string) {}
+		state.OnCanvasSaveWarehouse = func(string, string, string) {}
+		state.OnCanvasFromWarehouse = func() {}
+		tt := ui.NewTester(func() {
+			ChatView(ChatViewProps{Tokens: tok, State: state})
+		}, 420, 600)
+		defer tt.Close()
+		tt.Frame()
+		closeRect, ok := tt.Find(tok.T(i18n.KeyChatCanvasClose))
+		if !ok || closeRect.X+closeRect.W > 420 {
+			t.Fatalf("420px multi-button Canvas clipped Close button: ok=%v rect=%+v", ok, closeRect)
+		}
+		tt.ClickAt(ui.Point{X: closeRect.X + closeRect.W/2, Y: closeRect.Y + closeRect.H/2})
+		tt.Frame()
+		if state.CanvasOpen.Peek() {
+			t.Fatalf("clicking Close Canvas at 420px did not close Canvas")
+		}
 	})
 }

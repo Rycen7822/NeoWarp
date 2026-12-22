@@ -10,6 +10,7 @@ import (
 	"sync"
 	"weak"
 
+	"github.com/Rycen7822/NeoWarp/desktop/chat/openui"
 	"github.com/Rycen7822/NeoWarp/desktop/declarative/svgview"
 	"github.com/Rycen7822/NeoWarp/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/desktop/kit"
@@ -23,6 +24,7 @@ import (
 const (
 	DefaultImageLRUCapacity          = 64
 	DefaultImageLRUBytes     int64   = 64 << 20
+	maxOversizedImageEntries         = 2
 	markdownImageMaxHeightPX float32 = 384
 )
 
@@ -34,29 +36,74 @@ type imageLRUEntry struct {
 
 // ImageLRU bounds markdown.Options' internal sync.Map image cache via Options.SetImage(url, nil).
 type ImageLRU struct {
-	mu         sync.Mutex
-	cap        int
-	maxBytes   int64
-	totalBytes int64
-	opts       *markdown.Options
-	order      *list.List
-	entries    map[string]*list.Element
-	subs       map[string]map[int]func(ui.ImageSource)
-	nextSub    int
-	loading    map[string]bool
+	mu             sync.Mutex
+	cap            int
+	maxBytes       int64
+	totalBytes     int64
+	opts           []weak.Pointer[markdown.Options]
+	order          *list.List
+	entries        map[string]*list.Element
+	oversized      *list.List
+	oversizedByURL map[string]*list.Element
+	subs           map[string]map[int]func(ui.ImageSource)
+	nextSub        int
+	loading        map[string]bool
 }
 
 func NewImageLRU(opts *markdown.Options, capacity int) *ImageLRU {
 	if capacity <= 0 {
 		capacity = DefaultImageLRUCapacity
 	}
-	return &ImageLRU{
-		cap:      capacity,
-		maxBytes: DefaultImageLRUBytes,
-		opts:     opts,
-		order:    list.New(),
-		entries:  make(map[string]*list.Element, capacity),
+	lru := &ImageLRU{
+		cap:            capacity,
+		maxBytes:       DefaultImageLRUBytes,
+		order:          list.New(),
+		entries:        make(map[string]*list.Element, capacity),
+		oversized:      list.New(),
+		oversizedByURL: make(map[string]*list.Element, maxOversizedImageEntries),
 	}
+	lru.bindOptionsLocked(opts)
+	return lru
+}
+
+func (c *ImageLRU) bindOptionsLocked(opts *markdown.Options) {
+	if opts == nil {
+		return
+	}
+	kept := c.opts[:0]
+	found := false
+	for _, wp := range c.opts {
+		v := wp.Value()
+		if v == nil {
+			continue
+		}
+		if v == opts {
+			found = true
+		}
+		kept = append(kept, wp)
+	}
+	if !found {
+		kept = append(kept, weak.Make(opts))
+	}
+	c.opts = kept
+}
+
+func (c *ImageLRU) liveOptionsLocked() []*markdown.Options {
+	if len(c.opts) == 0 {
+		return nil
+	}
+	kept := c.opts[:0]
+	live := make([]*markdown.Options, 0, len(c.opts))
+	for _, wp := range c.opts {
+		v := wp.Value()
+		if v == nil {
+			continue
+		}
+		kept = append(kept, wp)
+		live = append(live, v)
+	}
+	c.opts = kept
+	return live
 }
 
 // SetMaxBytes sets the decoded RGBA byte ceiling (<= 0 disables the byte cap).
@@ -78,11 +125,11 @@ func (c *ImageLRU) SetMaxBytes(limit int64) {
 		c.totalBytes -= ent.bytes
 		evicted = append(evicted, ent.url)
 	}
-	opts := c.opts
+	liveOpts := c.liveOptionsLocked()
 	c.mu.Unlock()
-	if opts != nil {
+	for _, o := range liveOpts {
 		for _, oldURL := range evicted {
-			opts.SetImage(oldURL, nil)
+			o.SetImage(oldURL, nil)
 		}
 	}
 }
@@ -101,11 +148,11 @@ func imageSourceBytes(src ui.ImageSource) int64 {
 }
 
 func (c *ImageLRU) BindOptions(opts *markdown.Options) {
-	if c == nil {
+	if c == nil || opts == nil {
 		return
 	}
 	c.mu.Lock()
-	c.opts = opts
+	c.bindOptionsLocked(opts)
 	c.mu.Unlock()
 }
 
@@ -136,6 +183,10 @@ func (c *ImageLRU) Get(url string) ui.ImageSource {
 		c.order.MoveToFront(elem)
 		return elem.Value.(*imageLRUEntry).src
 	}
+	if elem, ok := c.oversizedByURL[url]; ok {
+		c.oversized.MoveToFront(elem)
+		return elem.Value.(*imageLRUEntry).src
+	}
 	return nil
 }
 
@@ -147,6 +198,9 @@ func (c *ImageLRU) subscribeOrGet(url string, fn func(ui.ImageSource)) (ui.Image
 	var existing ui.ImageSource
 	if elem, ok := c.entries[url]; ok {
 		c.order.MoveToFront(elem)
+		existing = elem.Value.(*imageLRUEntry).src
+	} else if elem, ok := c.oversizedByURL[url]; ok {
+		c.oversized.MoveToFront(elem)
 		existing = elem.Value.(*imageLRUEntry).src
 	}
 	var id int
@@ -179,11 +233,6 @@ func (c *ImageLRU) subscribeOrGet(url string, fn func(ui.ImageSource)) (ui.Image
 		}
 		c.mu.Unlock()
 	}
-}
-
-func (c *ImageLRU) subscribe(url string, fn func(ui.ImageSource)) func() {
-	_, unsub := c.subscribeOrGet(url, fn)
-	return unsub
 }
 
 func (c *ImageLRU) beginLoad(url string) bool {
@@ -225,9 +274,31 @@ func (c *ImageLRU) Put(url string, src ui.ImageSource) []string {
 			c.order.Remove(elem)
 			delete(c.entries, ent.url)
 			c.totalBytes -= ent.bytes
+		}
+		if c.oversized == nil {
+			c.oversized = list.New()
+			c.oversizedByURL = make(map[string]*list.Element, maxOversizedImageEntries)
+		}
+		if elem, ok := c.oversizedByURL[url]; ok {
+			ent := elem.Value.(*imageLRUEntry)
+			ent.src = src
+			ent.bytes = sz
+			c.oversized.MoveToFront(elem)
+		} else {
+			elem := c.oversized.PushFront(&imageLRUEntry{url: url, src: src, bytes: sz})
+			c.oversizedByURL[url] = elem
+		}
+		for c.oversized.Len() > maxOversizedImageEntries {
+			back := c.oversized.Back()
+			if back == nil {
+				break
+			}
+			ent := back.Value.(*imageLRUEntry)
+			c.oversized.Remove(back)
+			delete(c.oversizedByURL, ent.url)
 			evicted = append(evicted, ent.url)
 		}
-		opts := c.opts
+		liveOpts := c.liveOptionsLocked()
 		var notify []func(ui.ImageSource)
 		if m := c.subs[url]; len(m) > 0 {
 			notify = make([]func(ui.ImageSource), 0, len(m))
@@ -236,18 +307,22 @@ func (c *ImageLRU) Put(url string, src ui.ImageSource) []string {
 			}
 		}
 		c.mu.Unlock()
-		if opts != nil {
+		for _, o := range liveOpts {
+			o.SetImage(url, src)
 			for _, oldURL := range evicted {
 				if oldURL != url {
-					opts.SetImage(oldURL, nil)
+					o.SetImage(oldURL, nil)
 				}
 			}
-			opts.SetImage(url, src)
 		}
 		for _, fn := range notify {
 			fn(src)
 		}
 		return evicted
+	}
+	if elem, ok := c.oversizedByURL[url]; ok {
+		c.oversized.Remove(elem)
+		delete(c.oversizedByURL, url)
 	}
 	if elem, ok := c.entries[url]; ok {
 		ent := elem.Value.(*imageLRUEntry)
@@ -272,7 +347,7 @@ func (c *ImageLRU) Put(url string, src ui.ImageSource) []string {
 		c.totalBytes -= ent.bytes
 		evicted = append(evicted, ent.url)
 	}
-	opts := c.opts
+	liveOpts := c.liveOptionsLocked()
 	var notify []func(ui.ImageSource)
 	if m := c.subs[url]; len(m) > 0 {
 		notify = make([]func(ui.ImageSource), 0, len(m))
@@ -282,10 +357,10 @@ func (c *ImageLRU) Put(url string, src ui.ImageSource) []string {
 	}
 	c.mu.Unlock()
 
-	if opts != nil {
-		opts.SetImage(url, src)
+	for _, o := range liveOpts {
+		o.SetImage(url, src)
 		for _, oldURL := range evicted {
-			opts.SetImage(oldURL, nil)
+			o.SetImage(oldURL, nil)
 		}
 	}
 	for _, fn := range notify {
@@ -300,7 +375,7 @@ func (c *ImageLRU) Len() int {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.order.Len()
+	return c.order.Len() + len(c.oversizedByURL)
 }
 
 func (c *ImageLRU) Clear() {
@@ -308,23 +383,30 @@ func (c *ImageLRU) Clear() {
 		return
 	}
 	c.mu.Lock()
-	urls := make([]string, 0, len(c.entries))
+	urls := make([]string, 0, len(c.entries)+len(c.oversizedByURL))
 	for u := range c.entries {
+		urls = append(urls, u)
+	}
+	for u := range c.oversizedByURL {
 		urls = append(urls, u)
 	}
 	c.order.Init()
 	clear(c.entries)
+	if c.oversized != nil {
+		c.oversized.Init()
+	}
+	clear(c.oversizedByURL)
 	clear(c.loading)
 	clear(c.subs)
 	c.totalBytes = 0
-	opts := c.opts
+	liveOpts := c.liveOptionsLocked()
 	c.mu.Unlock()
 
-	if opts != nil {
+	for _, o := range liveOpts {
 		for _, u := range urls {
-			opts.SetImage(u, nil)
+			o.SetImage(u, nil)
 		}
-		unregisterChatMarkdownMeta(opts)
+		unregisterChatMarkdownMeta(o)
 	}
 }
 
@@ -589,69 +671,16 @@ func renderChatSVGFence(t kit.Tokens, opts *markdown.Options, b *markdown.CodeBl
 	isOpen := ui.NewMemo(func() bool { return b.Open() })
 	ui.Show(isOpen, func() {
 		ct := resolveChatTokens(t, currentMarkdownScale(opts, DefaultFontScale))
-		copied := ui.NewSignal(false)
-		c := ui.Current()
-		var cancelCopy func()
-		ui.OnCleanup(func() {
-			if cancelCopy != nil {
-				cancelCopy()
-			}
-		})
-		ui.Column().Label(labels.Title).Style(
-			s.Width(s.Fill),
-			s.Gap(8),
-			s.Padding(12),
-			s.Radius(ChatRadiusMD),
-			s.Background(ct.CodeBG),
-			s.BorderWidth(ct.BorderWidth),
-			s.BorderColor(ct.HairlineSubtle),
-		).Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Wrap(true), s.Gap(6)).Children(func() {
-				ui.Text(labels.Title).Style(
-					ct.sansStyle(ct.UISize, s.Semibold),
-					s.TextColor(ct.StrongInk),
-					s.NoWrap(true),
-				)
-				kit.Badge(kit.BadgeProps{Tokens: ct.Tokens, Text: labels.Title, Tone: kit.BadgeNeutral, Tabular: true})
-				kit.Badge(kit.BadgeProps{Tokens: ct.Tokens, Text: labels.Streaming, Tone: kit.BadgeAccent})
-				ui.Box().Style(s.Grow(1), s.MinWidth(0))
-				ui.Dynamic(func() {
-					btnText, btnIcon := labels.Copy, icons.Copy
-					if copied.Get() {
-						btnText, btnIcon = labels.Copied, icons.Check
-					}
-					kit.Button(kit.ButtonProps{
-						Tokens: ct.Tokens, Text: btnText, Label: labels.Copy, Tooltip: labels.Copy,
-						Icon: btnIcon, Variant: kit.ButtonGhost, Compact: true,
-						OnClick: func() {
-							if c != nil {
-								c.WriteClipboard(ui.Untrack(b.Code))
-							}
-							copied.Set(true)
-							if cancelCopy != nil {
-								cancelCopy()
-							}
-							if c != nil {
-								cancelCopy = c.After(kit.CopyConfirmDuration, func() { copied.Set(false) })
-							}
-						},
-					})
-				})
-			})
-			ui.Box().Label("SVG Source").Style(
-				s.Width(s.Fill),
-				s.MaxHeight(360),
-				s.Overflow(s.Scroll),
-				s.Padding(10),
-				s.Radius(ChatRadiusMD),
-				s.Background(ct.CanvasBG),
-				s.BorderWidth(ct.BorderWidth),
-				s.BorderColor(ct.HairlineSubtle),
-			).Children(func() {
-				ui.Box().Style(s.Width(s.Fill), s.Overflow(s.ScrollX)).Children(func() {
-					ui.Text(b.Code).Style(ct.monoStyle(ct.CodeSize), s.TextColor(ct.BodyInk))
-				})
-			})
+		openui.RenderStreamingSVGCard(b, openui.StreamingSVGCardStyle{
+			Tokens:      ct.Tokens,
+			Labels:      labels,
+			CardBG:      ct.CodeBG,
+			SourceBG:    ct.CanvasBG,
+			BorderColor: ct.HairlineSubtle,
+			BorderWidth: ct.BorderWidth,
+			Radius:      ChatRadiusMD,
+			TitleStyle:  []s.Attr{ct.sansStyle(ct.UISize, s.Semibold), s.TextColor(ct.StrongInk), s.NoWrap(true)},
+			CodeStyle:   []s.Attr{ct.monoStyle(ct.CodeSize), s.TextColor(ct.BodyInk)},
 		})
 	}, func() {
 		ct := resolveChatTokens(t, currentMarkdownScale(opts, DefaultFontScale))
@@ -968,12 +997,136 @@ func buildLightboxImageFromRef(ref chatMarkdownImageRef, src ui.ImageSource) Lig
 	}
 	w, h := markdownImageDimensions(src)
 	return LightboxImage{
-		Title:    title,
-		Path:     path,
-		Source:   src,
-		NaturalW: w,
-		NaturalH: h,
+		Title:     title,
+		Path:      path,
+		Source:    src,
+		NaturalW:  w,
+		NaturalH:  h,
+		sourceURL: ref.dest,
 	}
+}
+
+type lightboxGalleryTracker struct {
+	mu     sync.Mutex
+	gen    uint64
+	unsubs []func()
+}
+
+var (
+	sessionLightboxGalleryMu sync.Mutex
+	sessionLightboxGalleries = make(map[weak.Pointer[SessionState]]*lightboxGalleryTracker)
+)
+
+func cleanupSessionLightboxGallery(wp weak.Pointer[SessionState]) {
+	sessionLightboxGalleryMu.Lock()
+	delete(sessionLightboxGalleries, wp)
+	sessionLightboxGalleryMu.Unlock()
+}
+
+func getSessionLightboxGalleryTracker(st *SessionState, create bool) *lightboxGalleryTracker {
+	if st == nil {
+		return nil
+	}
+	wp := weak.Make(st)
+	sessionLightboxGalleryMu.Lock()
+	tr := sessionLightboxGalleries[wp]
+	created := false
+	if tr == nil && create {
+		tr = &lightboxGalleryTracker{}
+		sessionLightboxGalleries[wp] = tr
+		created = true
+	}
+	sessionLightboxGalleryMu.Unlock()
+	if created {
+		runtime.AddCleanup(st, cleanupSessionLightboxGallery, wp)
+	}
+	return tr
+}
+
+func beginSessionLightboxGallery(st *SessionState) (uint64, func(func())) {
+	tr := getSessionLightboxGalleryTracker(st, true)
+	if tr == nil {
+		return 0, func(func()) {}
+	}
+	tr.mu.Lock()
+	tr.gen++
+	gen := tr.gen
+	old := tr.unsubs
+	tr.unsubs = nil
+	tr.mu.Unlock()
+	for _, fn := range old {
+		if fn != nil {
+			fn()
+		}
+	}
+	return gen, func(unsub func()) {
+		if unsub == nil {
+			return
+		}
+		tr.mu.Lock()
+		if tr.gen == gen {
+			tr.unsubs = append(tr.unsubs, unsub)
+			tr.mu.Unlock()
+			return
+		}
+		tr.mu.Unlock()
+		unsub()
+	}
+}
+
+func resetSessionLightboxGallery(st *SessionState) {
+	tr := getSessionLightboxGalleryTracker(st, false)
+	if tr == nil {
+		return
+	}
+	tr.mu.Lock()
+	tr.gen++
+	old := tr.unsubs
+	tr.unsubs = nil
+	tr.mu.Unlock()
+	for _, fn := range old {
+		if fn != nil {
+			fn()
+		}
+	}
+}
+
+func resetSessionLightboxGalleryIfGen(st *SessionState, gen uint64) {
+	if gen == 0 {
+		return
+	}
+	tr := getSessionLightboxGalleryTracker(st, false)
+	if tr == nil {
+		return
+	}
+	tr.mu.Lock()
+	if tr.gen != gen {
+		tr.mu.Unlock()
+		return
+	}
+	tr.gen++
+	old := tr.unsubs
+	tr.unsubs = nil
+	tr.mu.Unlock()
+	for _, fn := range old {
+		if fn != nil {
+			fn()
+		}
+	}
+}
+
+func isSessionLightboxGalleryGen(st *SessionState, gen uint64) bool {
+	if gen == 0 {
+		return false
+	}
+	tr := getSessionLightboxGalleryTracker(st, false)
+	if tr == nil {
+		return false
+	}
+	tr.mu.Lock()
+	ok := tr.gen == gen
+	tr.mu.Unlock()
+	return ok
 }
 
 func renderChatMarkdownImageBlock(
@@ -995,28 +1148,28 @@ func renderChatMarkdownImageBlock(
 	c := ui.Current()
 	docRefs, blockOffset := collectDocumentImageRefsWithOffset(d, i)
 
-	var galleryUnsubs []func()
-	clearGalleryUnsubs := func() {
-		for _, fn := range galleryUnsubs {
-			if fn != nil {
-				fn()
-			}
-		}
-		galleryUnsubs = nil
-	}
-	ui.OnCleanup(clearGalleryUnsubs)
+	var ownedState *SessionState
+	var ownedGen uint64
+	ui.OnCleanup(func() {
+		resetSessionLightboxGalleryIfGen(ownedState, ownedGen)
+	})
 
 	openImage := func(localIdx int, clicked chatMarkdownImageRef, clickedSrc ui.ImageSource) {
 		st := lookupMarkdownLightboxState(opts)
 		if st == nil {
 			return
 		}
-		clearGalleryUnsubs()
 		if len(docRefs) <= 1 {
+			resetSessionLightboxGallery(st)
+			ownedState = nil
+			ownedGen = 0
 			lb := buildLightboxImageFromRef(clicked, clickedSrc)
 			st.OpenLightbox(&lb)
 			return
 		}
+		gen, addUnsub := beginSessionLightboxGallery(st)
+		ownedState = st
+		ownedGen = gen
 		activeIdx := blockOffset + localIdx
 		if activeIdx < 0 || activeIdx >= len(docRefs) {
 			activeIdx = 0
@@ -1033,7 +1186,9 @@ func renderChatMarkdownImageBlock(
 			if src == nil && ref.dest != "" && !ref.pending {
 				missing = append(missing, idx)
 			}
-			gallery = append(gallery, buildLightboxImageFromRef(ref, src))
+			item := buildLightboxImageFromRef(ref, src)
+			item.galleryGen = gen
+			gallery = append(gallery, item)
 		}
 		st.OpenLightboxGallery(gallery, activeIdx)
 		if cache == nil || len(missing) == 0 {
@@ -1044,15 +1199,21 @@ func renderChatMarkdownImageBlock(
 			gi := mIdx
 			ref := docRefs[gi]
 			applyLoaded := func(src ui.ImageSource) {
-				if src == nil || st.Lightbox.Peek() == nil || st.Gallery == nil {
+				if src == nil || !isSessionLightboxGalleryGen(st, gen) || st.Lightbox == nil || st.Gallery == nil {
+					return
+				}
+				curLB := st.Lightbox.Peek()
+				if curLB == nil || curLB.galleryGen != gen {
 					return
 				}
 				curGal := st.Gallery.Peek()
-				if len(curGal) != wantLen {
+				if len(curGal) != wantLen || curGal[gi].galleryGen != gen || curGal[gi].sourceURL != ref.dest {
 					return
 				}
 				updated := slices.Clone(curGal)
-				updated[gi] = buildLightboxImageFromRef(ref, src)
+				item := buildLightboxImageFromRef(ref, src)
+				item.galleryGen = gen
+				updated[gi] = item
 				st.Gallery.Set(updated)
 				if st.LightboxIndex != nil && st.LightboxIndex.Peek() == gi {
 					chosen := updated[gi]
@@ -1064,7 +1225,7 @@ func renderChatMarkdownImageBlock(
 					c.Post(func() { applyLoaded(src) })
 				}
 			})
-			galleryUnsubs = append(galleryUnsubs, unsub)
+			addUnsub(unsub)
 			if existing != nil {
 				applyLoaded(existing)
 				continue

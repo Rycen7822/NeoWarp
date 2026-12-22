@@ -44,6 +44,8 @@ type Runtime struct {
 	inFlight         map[string]bool
 	inFlightSig      map[string]string
 	needsRefetch     map[string]bool
+	queryDone        map[string][]func(bool)
+	queryRefetchDone map[string][]func(bool)
 	queryEpoch       map[string]uint64
 	globalEpoch      uint64
 	activeMount      uint64
@@ -101,6 +103,8 @@ func NewRuntimeCtx(tools ToolHandlerCtx) *Runtime {
 		inFlight:         make(map[string]bool),
 		inFlightSig:      make(map[string]string),
 		needsRefetch:     make(map[string]bool),
+		queryDone:        make(map[string][]func(bool)),
+		queryRefetchDone: make(map[string][]func(bool)),
 		queryEpoch:       make(map[string]uint64),
 		queryCancel:      make(map[string]context.CancelFunc),
 		mutCancel:        make(map[uint64]context.CancelFunc),
@@ -183,16 +187,44 @@ func (rt *Runtime) CancelInFlight() {
 			cancels = append(cancels, fn)
 		}
 	}
+	var cancelledDone []func(bool)
+	for _, cbs := range rt.queryDone {
+		cancelledDone = append(cancelledDone, cbs...)
+	}
+	for _, cbs := range rt.queryRefetchDone {
+		cancelledDone = append(cancelledDone, cbs...)
+	}
 	clear(rt.queryCancel)
 	clear(rt.mutCancel)
 	clear(rt.inFlight)
 	clear(rt.inFlightSig)
 	clear(rt.needsRefetch)
+	clear(rt.queryDone)
+	clear(rt.queryRefetchDone)
 	clear(rt.queryLoading)
 	rt.mu.Unlock()
 	for _, fn := range cancels {
 		fn()
 	}
+	fireDoneCallbacks(cancelledDone, false)
+}
+
+func fireDoneCallbacks(cbs []func(bool), ok bool) {
+	for _, cb := range cbs {
+		if cb != nil {
+			cb(ok)
+		}
+	}
+}
+
+func widgetKeyStatementID(key string) string {
+	if idx := strings.LastIndexByte(key, '\x1f'); idx >= 0 {
+		key = key[idx+1:]
+	}
+	if idx := strings.IndexByte(key, ':'); idx >= 0 {
+		return key[:idx]
+	}
+	return ""
 }
 
 func (rt *Runtime) attachMount(postUI func(func())) uint64 {
@@ -575,6 +607,7 @@ type pendingDefault struct {
 func (rt *Runtime) applyDocumentDefaults(doc *Document, skipIfSame bool) ([]pendingDefault, bool) {
 	var updates []pendingDefault
 	var staleCancels []context.CancelFunc
+	var staleDone []func(bool)
 	rt.mu.Lock()
 	if skipIfSame && rt.doc == doc {
 		rt.mu.Unlock()
@@ -590,6 +623,10 @@ func (rt *Runtime) applyDocumentDefaults(doc *Document, skipIfSame bool) ([]pend
 				delete(rt.inFlightSig, id)
 				delete(rt.needsRefetch, id)
 				delete(rt.queryLoading, id)
+				staleDone = append(staleDone, rt.queryDone[id]...)
+				staleDone = append(staleDone, rt.queryRefetchDone[id]...)
+				delete(rt.queryDone, id)
+				delete(rt.queryRefetchDone, id)
 				if cancel != nil {
 					staleCancels = append(staleCancels, cancel)
 				}
@@ -598,6 +635,11 @@ func (rt *Runtime) applyDocumentDefaults(doc *Document, skipIfSame bool) ([]pend
 		for id := range rt.queryErrors {
 			if doc.Queries[id] == nil {
 				delete(rt.queryErrors, id)
+			}
+		}
+		for k := range rt.widgetStates {
+			if stmtID := widgetKeyStatementID(k); stmtID != "" && doc.Statements[stmtID] == nil {
+				delete(rt.widgetStates, k)
 			}
 		}
 	}
@@ -631,6 +673,7 @@ func (rt *Runtime) applyDocumentDefaults(doc *Document, skipIfSame bool) ([]pend
 	for _, fn := range staleCancels {
 		fn()
 	}
+	fireDoneCallbacks(staleDone, false)
 	return updates, true
 }
 
@@ -1137,21 +1180,64 @@ func (rt *Runtime) launchQueryAsync(
 	force bool,
 	postUI func(func()),
 ) bool {
+	return rt.launchQueryAsyncWithDone(doc, tools, id, qd, force, postUI)
+}
+
+func (rt *Runtime) launchQueryAsyncWithDone(
+	doc *Document,
+	tools ToolHandlerCtx,
+	id string,
+	qd *QueryDef,
+	force bool,
+	postUI func(func()),
+	onDone ...func(bool),
+) bool {
 	toolName, argsMap := evalToolTarget(doc, rt, id, qd.ToolExpr, qd.ArgsExpr)
 	sig := toolName + ":" + fmt.Sprintf("%v", argsMap)
 	clonedArgs := cloneToolArgs(argsMap)
+
+	var nonNilDone []func(bool)
+	for _, cb := range onDone {
+		if cb != nil {
+			nonNilDone = append(nonNilDone, cb)
+		}
+	}
 
 	rt.mu.Lock()
 	if !force {
 		prevSig := rt.queryLastArg[id]
 		if (rt.queryLoaded[id] || rt.queryFailed[id]) && prevSig == sig {
+			var staleCancel context.CancelFunc
+			var staleDone []func(bool)
+			if rt.inFlight[id] {
+				rt.queryEpoch[id]++
+				staleCancel = rt.queryCancel[id]
+				delete(rt.queryCancel, id)
+				delete(rt.inFlight, id)
+				delete(rt.inFlightSig, id)
+				delete(rt.needsRefetch, id)
+				delete(rt.queryLoading, id)
+				staleDone = append(staleDone, rt.queryDone[id]...)
+				staleDone = append(staleDone, rt.queryRefetchDone[id]...)
+				delete(rt.queryDone, id)
+				delete(rt.queryRefetchDone, id)
+			}
 			rt.mu.Unlock()
+			if staleCancel != nil {
+				staleCancel()
+			}
+			fireDoneCallbacks(staleDone, false)
 			return false
 		}
 	}
 	if rt.inFlight[id] {
 		if force || rt.inFlightSig[id] != sig {
 			rt.needsRefetch[id] = true
+			if len(nonNilDone) > 0 {
+				rt.queryRefetchDone[id] = append(rt.queryRefetchDone[id], nonNilDone...)
+			}
+		} else if len(nonNilDone) > 0 {
+			rt.queryDone[id] = append(rt.queryDone[id], nonNilDone...)
 		}
 		rt.mu.Unlock()
 		return true
@@ -1160,6 +1246,9 @@ func (rt *Runtime) launchQueryAsync(
 	rt.inFlightSig[id] = sig
 	rt.queryLoading[id] = true
 	delete(rt.needsRefetch, id)
+	if len(nonNilDone) > 0 {
+		rt.queryDone[id] = append(rt.queryDone[id], nonNilDone...)
+	}
 	rt.queryEpoch[id]++
 	epoch := rt.queryEpoch[id]
 	gEpoch := rt.globalEpoch
@@ -1172,21 +1261,25 @@ func (rt *Runtime) launchQueryAsync(
 		defer cancel()
 		res, err := tools(ctx, toolName, clonedArgs)
 
-		uiCommit := func() {
+		uiCommit := func() ([]func(bool), bool) {
 			rt.mu.Lock()
 			if rt.globalEpoch != gEpoch || rt.queryEpoch[id] != epoch {
 				rt.mu.Unlock()
-				return
+				return nil, false
 			}
 			delete(rt.inFlight, id)
 			delete(rt.inFlightSig, id)
 			delete(rt.queryLoading, id)
 			delete(rt.queryCancel, id)
+			doneCallbacks := rt.queryDone[id]
+			delete(rt.queryDone, id)
 			refetch := rt.needsRefetch[id]
 			delete(rt.needsRefetch, id)
+			refetchDone := rt.queryRefetchDone[id]
+			delete(rt.queryRefetchDone, id)
 			if rt.doc == nil || rt.doc.Queries[id] == nil {
 				rt.mu.Unlock()
-				return
+				return append(doneCallbacks, refetchDone...), false
 			}
 			succeeded := rt.applyQueryOutcomeLocked(id, toolName, sig, res, err)
 			rt.mu.Unlock()
@@ -1195,16 +1288,23 @@ func (rt *Runtime) launchQueryAsync(
 				rt.triggerDependentsAsync(id, postUI)
 			}
 			if refetch {
-				rt.RefreshQueryAsync(id, postUI)
+				if !rt.refreshQueryAsyncWithDone(id, postUI, refetchDone...) {
+					fireDoneCallbacks(refetchDone, false)
+				}
 			}
 			rt.bumpQueryRevision()
+			return doneCallbacks, true
 		}
 		if postUI != nil {
-			postUI(uiCommit)
+			postUI(func() {
+				cbs, ok := uiCommit()
+				fireDoneCallbacks(cbs, ok)
+			})
 		} else {
 			rt.headlessPostMu.Lock()
-			uiCommit()
+			cbs, ok := uiCommit()
 			rt.headlessPostMu.Unlock()
+			fireDoneCallbacks(cbs, ok)
 		}
 	}()
 	return true
@@ -1238,24 +1338,28 @@ func (rt *Runtime) triggerDependentsAsync(parentID string, postUI func(func())) 
 
 // RefreshQueryAsync executes query id off the UI thread with singleflight and epoch protection.
 func (rt *Runtime) RefreshQueryAsync(id string, postUI func(func())) {
+	rt.refreshQueryAsyncWithDone(id, postUI)
+}
+
+func (rt *Runtime) refreshQueryAsyncWithDone(id string, postUI func(func()), onDone ...func(bool)) bool {
 	if rt == nil || id == "" {
-		return
+		return false
 	}
 	rt.mu.RLock()
 	doc := rt.doc
 	tools := rt.tools
 	rt.mu.RUnlock()
 	if doc == nil || doc.Streaming || tools == nil {
-		return
+		return false
 	}
 	qd, ok := doc.Queries[id]
 	if !ok || qd == nil {
-		return
+		return false
 	}
 	if rt.queryBlockedByDep(id, collectQueryDeps(doc, qd), nil) {
-		return
+		return false
 	}
-	rt.launchQueryAsync(doc, tools, id, qd, true, postUI)
+	return rt.launchQueryAsyncWithDone(doc, tools, id, qd, true, postUI, onDone...)
 }
 
 // RefreshAllNowAsync resets error backoff and refreshes polling queries off the UI thread.
@@ -1790,21 +1894,9 @@ func (rt *Runtime) runStatementTargetAsync(target string, postUI func(func()), d
 			}
 			return
 		}
-		rt.launchQueryAsync(doc, tools, target, qd, true, func(fn func()) {
-			run := func() {
-				fn()
-				if done != nil {
-					done(true)
-				}
-			}
-			if postUI != nil {
-				postUI(run)
-			} else {
-				rt.headlessPostMu.Lock()
-				run()
-				rt.headlessPostMu.Unlock()
-			}
-		})
+		if !rt.launchQueryAsyncWithDone(doc, tools, target, qd, true, postUI, done) && done != nil {
+			done(false)
+		}
 		return
 	}
 	md, isM := doc.Mutations[target]

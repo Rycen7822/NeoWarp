@@ -607,7 +607,8 @@ func renderChatCodeBlock(
 	var wrapped *ui.Signal[bool]
 	if st := lookupMarkdownLightboxState(opts); st != nil {
 		if rowID := lookupMarkdownRowID(opts); rowID != "" {
-			key := rowID + ":code:" + strconv.Itoa(b.SourceLine()) + ":" + b.Language
+			absLine := lookupMarkdownBaseLine(opts) - 1 + b.SourceLine()
+			key := rowID + ":code:" + strconv.Itoa(absLine) + ":" + b.Language
 			wrapped = st.CodeWrapSignal(key)
 		}
 	}

@@ -728,3 +728,49 @@ func TestBucketPeriodLimitAllModesAndReplaceBudgetUpfront(t *testing.T) {
 		t.Fatalf("@Replace allocated %.1f MB before budget rejection", allocMB)
 	}
 }
+
+func TestPivotCellBudgetAndChunkOverflowSafety(t *testing.T) {
+	lib := DefaultNeoWarpLibrary()
+
+	pivotSrc := strings.Join([]string{
+		`xs = @Range(0, 2000)`,
+		`p = @Pivot(xs, "", "", "")`,
+		`root = Text("" + @Count(p))`,
+	}, "\n")
+	var mBefore, mAfter runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&mBefore)
+	doc := ParseBatch(lib, pivotSrc)
+	runtime.ReadMemStats(&mAfter)
+	if len(doc.Errors) == 0 || !strings.Contains(doc.Errors[0].Message, "pivot cell count") {
+		t.Fatalf("expected upfront pivot cell-count error, got %+v", doc.Errors)
+	}
+	if allocMB := float64(mAfter.TotalAlloc-mBefore.TotalAlloc) / (1024 * 1024); allocMB > 15 {
+		t.Fatalf("@Pivot allocated %.1f MB before budget rejection", allocMB)
+	}
+
+	smallPivot, smallDoc := evalOpenUIValue(t, lib, `@Pivot([{r: "a", c: "x", v: 2}, {r: "a", c: "y", v: 3}], "r", "c", "v", "sum")`)
+	if len(smallDoc.Errors) != 0 {
+		t.Fatalf("small @Pivot failed unexpectedly: %+v", smallDoc.Errors)
+	}
+	if rows, ok := smallPivot.([]any); !ok || len(rows) != 1 {
+		t.Fatalf("small @Pivot unexpected result: %#v", smallPivot)
+	}
+
+	chunkSrc := strings.Join([]string{
+		`xs = @Range(0, 2000)`,
+		`c = @Chunk(xs, 9223372036854774784)`,
+		`root = Text("" + @Count(c))`,
+	}, "\n")
+	chunkDoc := ParseBatch(lib, chunkSrc)
+	if len(chunkDoc.Errors) != 0 || chunkDoc.Root == nil || chunkDoc.Root.Props["text"] != "1" {
+		t.Fatalf("large @Chunk failed: root=%+v errs=%+v", chunkDoc.Root, chunkDoc.Errors)
+	}
+	emptyChunk, emptyDoc := evalOpenUIValue(t, lib, `@Chunk([], 9223372036854774784)`)
+	if len(emptyDoc.Errors) != 0 {
+		t.Fatalf("empty @Chunk failed: %+v", emptyDoc.Errors)
+	}
+	if arr, ok := emptyChunk.([]any); !ok || len(arr) != 0 {
+		t.Fatalf("empty @Chunk got %#v, want []", emptyChunk)
+	}
+}

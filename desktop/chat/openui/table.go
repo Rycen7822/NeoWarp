@@ -134,16 +134,24 @@ type tableWidgetState struct {
 func (rc *renderCtx) renderTableNode(node *ComponentNode) {
 	ot := rc.ot
 	t := rc.t
+	var deps reactiveDeps
+	if node.rawExpr != nil {
+		deps = rc.depsFor(node.rawExpr)
+	}
 	initCols := toNodeSlice(node.Props["columns"])
-	if len(initCols) == 0 {
+	if len(initCols) == 0 && deps.empty() {
 		return
 	}
-	colNames := make([]string, len(initCols))
-	for i, c := range initCols {
-		colNames[i] = propString(c, "label")
+	disc := propString(node, "title")
+	if deps.empty() {
+		colNames := make([]string, len(initCols))
+		for i, c := range initCols {
+			colNames[i] = propString(c, "label")
+		}
+		disc += "|" + strings.Join(colNames, "|")
 	}
-	disc := propString(node, "title") + "|" + strings.Join(colNames, "|")
-	wState := getOrCreateWidgetState(rc.rt, rc.widgetKey(node, disc), func() *tableWidgetState {
+	tableKey := rc.widgetKey(node, disc)
+	wState := getOrCreateWidgetState(rc.rt, tableKey, func() *tableWidgetState {
 		return &tableWidgetState{
 			searchSig:    ui.NewSignal(""),
 			sortSig:      ui.NewSignal(tableSortState{col: -1, dir: 0}),
@@ -157,10 +165,6 @@ func (rc *renderCtx) renderTableNode(node *ComponentNode) {
 	chartModeSig := wState.chartModeSig
 
 	searchable := toBool(node.Props["searchable"])
-	var deps reactiveDeps
-	if node.rawExpr != nil {
-		deps = rc.depsFor(node.rawExpr)
-	}
 	call, stmtID, locals := node.rawExpr, node.StatementID, node.locals
 	evalTable := func() (*ComponentNode, []*ComponentNode, [][]any, []float64, []float32, int, bool, chart.ChartSpec, bool) {
 		curNode := node
@@ -213,40 +217,46 @@ func (rc *renderCtx) renderTableNode(node *ComponentNode) {
 		return curNode, cols, colData, colMax, weights, rowCount, showTotals, autoSpec, canChart
 	}
 
-	_, _, _, _, _, _, _, _, initCanChart := evalTable()
+	_, initEvalCols, _, _, _, _, _, _, initCanChart := evalTable()
 	canChartSig := ui.NewSignal(initCanChart)
+	hasColsSig := ui.NewSignal(len(initEvalCols) > 0)
 
 	ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
 		if searchable || initCanChart || !deps.empty() {
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Wrap(true), s.Gap(8)).Children(func() {
-				if searchable {
-					in := ui.TextInput(searchSig).Placeholder(t.T(i18n.KeyChatOpenuiSearchTable)).Label("Search table")
-					in.Style(openuiSurfaceAttrs(
-						ot, ot.inputBG, ot.hairlineDefault, openuiRadiusInput,
-						kit.ApplyUIFont(t.UIFont), s.FontSize(ot.captionSize), s.Width(200), s.Padding(4, 8), s.TextColor(ot.bodyInk),
-					)...)
-					in.OnChange(func() { pageSig.Set(0) })
-				}
-				ui.Spacer()
-				ui.Show(canChartSig, func() {
-					kit.Button(kit.ButtonProps{
-						Tokens:  t,
-						Text:    t.T(i18n.KeyChatOpenuiAutoChart),
-						Icon:    icons.Swap,
-						Variant: kit.ButtonSecondary,
-						Compact: true,
-						OnClick: func() { chartModeSig.Set(!chartModeSig.Peek()) },
+			ui.Show(func() bool { return (searchable && hasColsSig.Get()) || canChartSig.Get() }, func() {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Wrap(true), s.Gap(8)).Children(func() {
+					if searchable {
+						in := ui.TextInput(searchSig).Placeholder(t.T(i18n.KeyChatOpenuiSearchTable)).Label("Search table")
+						in.Style(openuiSurfaceAttrs(
+							ot, ot.inputBG, ot.hairlineDefault, openuiRadiusInput,
+							kit.ApplyUIFont(t.UIFont), s.FontSize(ot.captionSize), s.Width(200), s.Padding(4, 8), s.TextColor(ot.bodyInk),
+						)...)
+						in.OnChange(func() { pageSig.Set(0) })
+					}
+					ui.Spacer()
+					ui.Show(canChartSig, func() {
+						kit.Button(kit.ButtonProps{
+							Tokens:  t,
+							Text:    t.T(i18n.KeyChatOpenuiAutoChart),
+							Icon:    icons.Swap,
+							Variant: kit.ButtonSecondary,
+							Compact: true,
+							OnClick: func() { chartModeSig.Set(!chartModeSig.Peek()) },
+						})
 					})
 				})
 			})
 		}
 
 		ui.Dynamic(func() {
-			rc.runPass(func() {
+			rc.runScopedPass(tableKey+"/body", func() {
 				if !deps.empty() {
 					rc.trackDeps(deps)
 				}
 				curNode, cols, colData, colMax, weights, rowCount, showTotals, autoSpec, canChart := evalTable()
+				if hasCols := len(cols) > 0; hasColsSig.Peek() != hasCols {
+					hasColsSig.OwnedWrite().Set(hasCols)
+				}
 				if canChartSig.Peek() != canChart {
 					canChartSig.OwnedWrite().Set(canChart)
 				}
@@ -593,7 +603,17 @@ func (rc *renderCtx) renderTypedTableCell(col *ComponentNode, raw any, colMax fl
 	}
 }
 
+type editableTableWidgetState struct {
+	dirty       bool
+	draft       []map[string]string
+	lastSeedSig string
+}
+
 func (rc *renderCtx) renderEditableTableNode(node *ComponentNode, formName string) {
+	name := propString(node, "name")
+	wState := getOrCreateWidgetState(rc.rt, rc.widgetKey(node, name), func() *editableTableWidgetState {
+		return &editableTableWidgetState{}
+	})
 	rowsExpr := rc.propExpr(node, "rows")
 	colsExpr := rc.propExpr(node, "columns")
 	var deps reactiveDeps
@@ -620,29 +640,36 @@ func (rc *renderCtx) renderEditableTableNode(node *ComponentNode, formName strin
 			if rowsExpr != nil {
 				rawRows = asAnySlice(rc.evalLive(rowsExpr, stmtID, locals))
 			}
-			rc.renderEditableTableStatic(propString(node, "name"), colNames, rawRows, formName)
+			rc.renderEditableTableStatic(wState, name, colNames, rawRows, formName)
 		})
 		return
 	}
 	rc.renderEditableTableStatic(
-		propString(node, "name"),
+		wState,
+		name,
 		extractStringList(asAnySlice(node.Props["columns"])),
 		asAnySlice(node.Props["rows"]),
 		formName,
 	)
 }
 
-func (rc *renderCtx) renderEditableTableStatic(name string, colNames []string, rawRows []any, formName string) {
+func (rc *renderCtx) renderEditableTableStatic(
+	wState *editableTableWidgetState,
+	name string,
+	colNames []string,
+	rawRows []any,
+	formName string,
+) {
 	ot := rc.ot
 	t := rc.t
 	if len(colNames) == 0 {
 		return
 	}
 
-	cloneRows := func(src []any) []map[string]any {
-		out := make([]map[string]any, 0, len(src))
+	cloneRows := func(src []any) []map[string]string {
+		out := make([]map[string]string, 0, len(src))
 		for _, el := range src {
-			m := make(map[string]any, len(colNames))
+			m := make(map[string]string, len(colNames))
 			if rm, ok := el.(map[string]any); ok {
 				for _, cn := range colNames {
 					m[cn] = concatStringJS(rm[cn])
@@ -662,7 +689,7 @@ func (rc *renderCtx) renderEditableTableStatic(name string, colNames []string, r
 	}
 
 	initial := cloneRows(rawRows)
-	toAnyRows := func(rows []map[string]any) []any {
+	toAnyRows := func(rows []map[string]string) []any {
 		out := make([]any, len(rows))
 		for i, r := range rows {
 			cp := make(map[string]any, len(r))
@@ -673,20 +700,38 @@ func (rc *renderCtx) renderEditableTableStatic(name string, colNames []string, r
 		}
 		return out
 	}
+	cloneDraft := func(rows []map[string]string) []map[string]string {
+		out := make([]map[string]string, len(rows))
+		for i, r := range rows {
+			cp := make(map[string]string, len(colNames))
+			for _, cn := range colNames {
+				cp[cn] = r[cn]
+			}
+			out[i] = cp
+		}
+		return out
+	}
 
-	cellSigs := make([][]*ui.Signal[string], len(initial))
-	for ri, row := range initial {
+	seedSig := fmt.Sprintf("%v|%v", colNames, initial)
+	if wState.lastSeedSig == "" || (!wState.dirty && wState.lastSeedSig != seedSig) {
+		wState.draft = cloneDraft(initial)
+		wState.lastSeedSig = seedSig
+		rc.rt.syncFormFieldQuiet(formName, name, toAnyRows(initial), "editable_table")
+	}
+	activeRows := wState.draft
+
+	cellSigs := make([][]*ui.Signal[string], len(activeRows))
+	for ri, row := range activeRows {
 		cellSigs[ri] = make([]*ui.Signal[string], len(colNames))
 		for ci, cn := range colNames {
-			cellSigs[ri][ci] = ui.NewSignal(concatStringJS(row[cn]))
+			cellSigs[ri][ci] = ui.NewSignal(row[cn])
 		}
 	}
-	rc.rt.SeedFormField(formName, name, toAnyRows(initial), "editable_table", "")
 
-	snapshotDraft := func() []any {
-		out := make([]any, len(cellSigs))
+	snapshotDraftStrings := func() []map[string]string {
+		out := make([]map[string]string, len(cellSigs))
 		for ri := range cellSigs {
-			m := make(map[string]any, len(colNames))
+			m := make(map[string]string, len(colNames))
 			for ci, cn := range colNames {
 				m[cn] = cellSigs[ri][ci].Peek()
 			}
@@ -714,13 +759,20 @@ func (rc *renderCtx) renderEditableTableStatic(name string, colNames []string, r
 			rowIdx := ri
 			ui.Row().Role(ui.RoleRow).Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
 				for ci, cn := range colNames {
+					colName := cn
 					sig := cellSigs[rowIdx][ci]
 					ui.Box().Role(ui.RoleCell).Style(s.Grow(1), s.MinWidth(60)).Children(func() {
-						in := ui.TextInput(sig).Label(fmt.Sprintf("%s[%d].%s", name, rowIdx, cn))
+						in := ui.TextInput(sig).Label(fmt.Sprintf("%s[%d].%s", name, rowIdx, colName))
 						in.Style(openuiSurfaceAttrs(
 							ot, ot.inputBG, ot.hairlineDefault, openuiRadiusInput,
 							kit.ApplyUIFont(t.UIFont), s.FontSize(ot.captionSize), s.Width(s.Fill), s.Padding(4, 6), s.TextColor(ot.bodyInk),
 						)...)
+						in.OnChange(func() {
+							wState.dirty = true
+							if rowIdx < len(wState.draft) {
+								wState.draft[rowIdx][colName] = sig.Peek()
+							}
+						})
 					})
 				}
 			})
@@ -732,9 +784,15 @@ func (rc *renderCtx) renderEditableTableStatic(name string, colNames []string, r
 				Variant: kit.ButtonSecondary,
 				Compact: true,
 				OnClick: func() {
+					wState.dirty = false
+					wState.draft = cloneDraft(initial)
+					wState.lastSeedSig = seedSig
 					for ri, row := range initial {
+						if ri >= len(cellSigs) {
+							break
+						}
 						for ci, cn := range colNames {
-							cellSigs[ri][ci].Set(concatStringJS(row[cn]))
+							cellSigs[ri][ci].Set(row[cn])
 						}
 					}
 					rc.rt.SetFormField(formName, name, toAnyRows(initial), "editable_table")
@@ -746,7 +804,10 @@ func (rc *renderCtx) renderEditableTableStatic(name string, colNames []string, r
 				Variant: kit.ButtonPrimary,
 				Compact: true,
 				OnClick: func() {
-					rc.rt.SetFormField(formName, name, snapshotDraft(), "editable_table")
+					draft := snapshotDraftStrings()
+					wState.dirty = false
+					wState.draft = draft
+					rc.rt.SetFormField(formName, name, toAnyRows(draft), "editable_table")
 				},
 			})
 		})

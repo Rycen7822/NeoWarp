@@ -695,7 +695,8 @@ func (rc *renderCtx) renderCarouselNode(node *ComponentNode, formName string) {
 	if len(items) == 0 {
 		return
 	}
-	idxSig := getOrCreateWidgetState(rc.rt, rc.widgetKey(node, ""), func() *ui.Signal[int] {
+	carouselKey := rc.widgetKey(node, "")
+	idxSig := getOrCreateWidgetState(rc.rt, carouselKey, func() *ui.Signal[int] {
 		return ui.NewSignal(0)
 	})
 	n := len(items)
@@ -703,8 +704,8 @@ func (rc *renderCtx) renderCarouselNode(node *ComponentNode, formName string) {
 		openuiCardAttrs(ot, ot.cardBG, s.Width(s.Fill), s.Padding(10), s.Gap(8))...,
 	).Children(func() {
 		ui.Dynamic(func() {
-			rc.runPass(func() {
-				cur := min(max(idxSig.Get(), 0), n-1)
+			cur := min(max(idxSig.Get(), 0), n-1)
+			rc.runScopedPass(fmt.Sprintf("%s/slide:%d", carouselKey, cur), func() {
 				rc.renderNodeSafe(items[cur], formName)
 			})
 		})
@@ -1210,19 +1211,19 @@ func (rc *renderCtx) renderSmartKPIStatic(node *ComponentNode) {
 	ui.Column().Role(ui.RoleGroup).Style(
 		openuiCardAttrs(ot, ot.cardBG, s.Width(s.Fill), s.MinWidth(0), s.Overflow(s.Clip), s.Padding(10, 12), s.Gap(4))...,
 	).Children(func() {
-		rc.reactiveSectionLabel(node, "label", propString(node, "label"), s.SingleLine(true), s.Ellipsis("\u2026"))
+		ui.Text(propString(node, "label")).Style(
+			ot.sansAttrs(ot.captionSize, s.Medium, ot.mutedInk, s.SingleLine(true), s.Ellipsis("\u2026"))...,
+		)
 		ui.Row().Style(s.Width(s.Fill), s.MinWidth(0), s.Wrap(true), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
 			valMinW := float32(72)
 			if len(historyVals) >= 2 {
 				valMinW = 128
 			}
 			ui.Box().Style(s.Grow(1), s.MinWidth(valMinW), s.Overflow(s.Clip)).Children(func() {
-				valAttrs := ot.sansAttrs(ot.bodySize+4, s.Semibold, ot.strongInk, s.SingleLine(true), s.Ellipsis("\u2026"))
-				if fmtKind == "" && unit == "" {
-					rc.reactiveTabularText(node, "value", valText, valAttrs...)
-				} else {
-					kit.TabularText(valText, valAttrs...)
-				}
+				kit.TabularText(
+					valText,
+					ot.sansAttrs(ot.bodySize+4, s.Semibold, ot.strongInk, s.SingleLine(true), s.Ellipsis("\u2026"))...,
+				)
 			})
 			if len(historyVals) >= 2 {
 				chart.RenderSparkline(chart.SparklineProps{
@@ -1237,12 +1238,6 @@ func (rc *renderCtx) renderSmartKPIStatic(node *ComponentNode) {
 		})
 		if deltaText != "" {
 			ui.Text(deltaText).Style(
-				ot.sansAttrs(ot.captionSize, s.Medium, deltaCol, s.FontFeatures(kit.TabularFeature))...,
-			)
-		} else {
-			rc.optionalReactiveText(
-				node,
-				"delta",
 				ot.sansAttrs(ot.captionSize, s.Medium, deltaCol, s.FontFeatures(kit.TabularFeature))...,
 			)
 		}

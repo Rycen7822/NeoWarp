@@ -226,107 +226,131 @@ func renderCanvasHeader(t kit.Tokens, ct chatTokens, state *SessionState) {
 	}
 	ui.Row().Role(ui.RoleBanner).Label("Canvas header").Style(
 		s.Width(s.Fill),
-		s.Height(chatHeaderHeightPX),
+		s.MinHeight(chatHeaderHeightPX),
 		s.NoShrink(true),
-		s.Align(s.Center),
-		s.Gap(6),
-		s.Padding(0, 8, 0, 10),
+		s.Align(s.Start),
+		s.Gap(4),
+		s.Padding(4, 8, 4, 10),
 		s.BorderWidth(0, 0, ct.BorderWidth, 0),
 		s.BorderColor(ct.HairlineSubtle),
 	).Children(func() {
-		ui.Box().Style(s.TextColor(ct.MutedInk), s.NoShrink(true)).Children(func() {
-			icons.Render(icons.Sidebar, 14)
-		})
-		ui.Text(func() string {
-			if state.CanvasTitle != nil {
-				if title := strings.TrimSpace(state.CanvasTitle.Get()); title != "" {
-					return title
-				}
-			}
-			return t.T(i18n.KeyChatCanvasTitle)
-		}).Style(
-			s.Dynamic(func() s.Attr {
-				sct := resolveChatTokens(t, curScale())
-				return sct.sansStyle(sct.UISize, s.Semibold)
-			}),
-			s.TextColor(ct.StrongInk),
-			s.SingleLine(true),
+		ui.Row().Style(
 			s.Grow(1),
 			s.MinWidth(0),
-		)
-		if state.CanvasRevision != nil {
-			hasRev := ui.NewMemo(func() bool { return state.CanvasRevision.Get() > 0 })
-			ui.Show(hasRev, func() {
-				ui.Row().Style(
-					s.Align(s.Center),
-					s.Padding(2, 6),
-					s.Radius(ChatRadiusSM),
-					s.Background(ct.SubtleFill),
-					s.BorderWidth(ct.BorderWidth),
-					s.BorderColor(ct.HairlineSubtle),
-					s.NoShrink(true),
-				).Children(func() {
-					kit.TabularText(func() string {
-						return fmt.Sprintf("v%d", state.CanvasRevision.Get())
-					}, s.Dynamic(func() s.Attr {
+			s.Shrink(1),
+			s.Wrap(true),
+			s.Align(s.Center),
+			s.Justify(s.SpaceBetween),
+			s.Gap(4),
+		).Children(func() {
+			ui.Row().Style(
+				s.Grow(1),
+				s.MinWidth(72),
+				s.Shrink(1),
+				s.MinHeight(28),
+				s.Align(s.Center),
+				s.Gap(6),
+				s.Overflow(s.Clip),
+			).Children(func() {
+				ui.Box().Style(s.TextColor(ct.MutedInk), s.NoShrink(true)).Children(func() {
+					icons.Render(icons.Sidebar, 14)
+				})
+				ui.Text(func() string {
+					if state.CanvasTitle != nil {
+						if title := strings.TrimSpace(state.CanvasTitle.Get()); title != "" {
+							return title
+						}
+					}
+					return t.T(i18n.KeyChatCanvasTitle)
+				}).Style(
+					s.Dynamic(func() s.Attr {
 						sct := resolveChatTokens(t, curScale())
-						return sct.sansStyle(sct.MicroSize, s.Medium)
-					}), s.TextColor(ct.MutedInk), s.NoWrap(true))
-				})
-			})
-		}
-		ui.Row().Style(s.Align(s.Center), s.Gap(2), s.NoShrink(true)).Children(func() {
-			if state.CanvasList != nil {
-				hasMulti := ui.NewMemo(func() bool { return len(state.CanvasList.Get()) > 1 })
-				ui.Show(hasMulti, func() {
-					switchOpen := ui.NewSignal(false)
-					lbl := t.T(i18n.KeyChatCanvasSwitch)
-					anchor := chatGhostIconButton(ct, icons.Swap, lbl, lbl, func() {
-						switchOpen.Set(!switchOpen.Peek())
+						return sct.sansStyle(sct.UISize, s.Semibold)
+					}),
+					s.TextColor(ct.StrongInk),
+					s.SingleLine(true),
+					s.Ellipsis("\u2026"),
+					s.Grow(1),
+					s.MinWidth(0),
+					s.Shrink(1),
+				)
+				if state.CanvasRevision != nil {
+					hasRev := ui.NewMemo(func() bool { return state.CanvasRevision.Get() > 0 })
+					ui.Show(hasRev, func() {
+						ui.Row().Style(
+							s.Align(s.Center),
+							s.Padding(2, 6),
+							s.Radius(ChatRadiusSM),
+							s.Background(ct.SubtleFill),
+							s.BorderWidth(ct.BorderWidth),
+							s.BorderColor(ct.HairlineSubtle),
+							s.NoShrink(true),
+						).Children(func() {
+							kit.TabularText(func() string {
+								return fmt.Sprintf("v%d", state.CanvasRevision.Get())
+							}, s.Dynamic(func() s.Attr {
+								sct := resolveChatTokens(t, curScale())
+								return sct.sansStyle(sct.MicroSize, s.Medium)
+							}), s.TextColor(ct.MutedInk), s.NoWrap(true))
+						})
 					})
-					renderCanvasSwitchPopover(ct, state, anchor, switchOpen)
-				})
-			}
-			if state.CanvasCanUndo != nil && state.OnCanvasUndo != nil {
-				ui.Show(state.CanvasCanUndo, func() {
-					lbl := t.T(i18n.KeyChatCanvasUndo)
-					chatGhostIconButton(ct, icons.History, lbl, lbl, func() {
-						if state.OnCanvasUndo != nil {
-							state.OnCanvasUndo(canvasPersistedIDPeek(state))
+				}
+			})
+			ui.Row().Style(s.Align(s.Center), s.Gap(2), s.Wrap(true), s.MinWidth(0), s.Shrink(1)).Children(func() {
+				if state.CanvasList != nil {
+					hasMulti := ui.NewMemo(func() bool { return len(state.CanvasList.Get()) > 1 })
+					ui.Show(hasMulti, func() {
+						switchOpen := ui.NewSignal(false)
+						lbl := t.T(i18n.KeyChatCanvasSwitch)
+						anchor := chatGhostIconButton(ct, icons.Swap, lbl, lbl, func() {
+							switchOpen.Set(!switchOpen.Peek())
+						})
+						renderCanvasSwitchPopover(ct, state, anchor, switchOpen)
+					})
+				}
+				if state.CanvasCanUndo != nil && state.OnCanvasUndo != nil {
+					ui.Show(state.CanvasCanUndo, func() {
+						lbl := t.T(i18n.KeyChatCanvasUndo)
+						chatGhostIconButton(ct, icons.History, lbl, lbl, func() {
+							if state.OnCanvasUndo != nil {
+								state.OnCanvasUndo(canvasPersistedIDPeek(state))
+							}
+						})
+					})
+				}
+				if state.OnCanvasPinToBoard != nil {
+					hasBoard := ui.NewMemo(func() bool {
+						return state.CanvasBoardID != nil && strings.TrimSpace(state.CanvasBoardID.Get()) != ""
+					})
+					ui.Show(hasBoard, func() {
+						lbl := t.T(i18n.KeyChatCanvasUpdateBoard)
+						chatGhostIconButton(ct, icons.Pin, lbl, lbl, func() {
+							fireCanvasPinToBoard(state)
+						}, s.TextColor(ct.LinkInk))
+					}, func() {
+						lbl := t.T(i18n.KeyChatCanvasPinToBoard)
+						chatGhostIconButton(ct, icons.Pin, lbl, lbl, func() {
+							fireCanvasPinToBoard(state)
+						})
+					})
+				}
+				if state.OnCanvasSaveWarehouse != nil {
+					lbl := t.T(i18n.KeyChatCanvasSaveWarehouse)
+					chatGhostIconButton(ct, icons.Inbox, lbl, lbl, func() {
+						fireCanvasSaveWarehouse(state)
+					})
+				}
+				if state.OnCanvasFromWarehouse != nil {
+					lbl := t.T(i18n.KeyChatCanvasFromWarehouse)
+					chatGhostIconButton(ct, icons.FolderOpen, lbl, lbl, func() {
+						if state.OnCanvasFromWarehouse != nil {
+							state.OnCanvasFromWarehouse()
 						}
 					})
-				})
-			}
-			if state.OnCanvasPinToBoard != nil {
-				hasBoard := ui.NewMemo(func() bool {
-					return state.CanvasBoardID != nil && strings.TrimSpace(state.CanvasBoardID.Get()) != ""
-				})
-				ui.Show(hasBoard, func() {
-					lbl := t.T(i18n.KeyChatCanvasUpdateBoard)
-					chatGhostIconButton(ct, icons.Pin, lbl, lbl, func() {
-						fireCanvasPinToBoard(state)
-					}, s.TextColor(ct.LinkInk))
-				}, func() {
-					lbl := t.T(i18n.KeyChatCanvasPinToBoard)
-					chatGhostIconButton(ct, icons.Pin, lbl, lbl, func() {
-						fireCanvasPinToBoard(state)
-					})
-				})
-			}
-			if state.OnCanvasSaveWarehouse != nil {
-				lbl := t.T(i18n.KeyChatCanvasSaveWarehouse)
-				chatGhostIconButton(ct, icons.Inbox, lbl, lbl, func() {
-					fireCanvasSaveWarehouse(state)
-				})
-			}
-			if state.OnCanvasFromWarehouse != nil {
-				lbl := t.T(i18n.KeyChatCanvasFromWarehouse)
-				chatGhostIconButton(ct, icons.FolderOpen, lbl, lbl, func() {
-					if state.OnCanvasFromWarehouse != nil {
-						state.OnCanvasFromWarehouse()
-					}
-				})
-			}
+				}
+			})
+		})
+		ui.Box().Style(s.NoShrink(true)).Children(func() {
 			chatGhostIconButton(
 				ct,
 				icons.Close,
