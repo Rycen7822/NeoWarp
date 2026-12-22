@@ -358,6 +358,36 @@ func UndoCanvas(homeDir, id string) (CanvasRecord, error) {
 	return cloneCanvasRecord(cur), nil
 }
 
+// SetCanvasBoardID atomically updates BoardID on an existing canvas in <homeDir>/canvases.json
+// without modifying OpenUISource, Revision, History, or State.
+func SetCanvasBoardID(homeDir, canvasID, boardID string) error {
+	if err := requireDir(homeDir, "home directory"); err != nil {
+		return err
+	}
+	targetID := strings.TrimSpace(canvasID)
+	if targetID == "" {
+		return ErrCanvasNotFound
+	}
+	path := filepath.Join(homeDir, CanvasesFileName)
+	unlock := pathguard.LockPath(path)
+	defer unlock()
+
+	records, err := loadCanvasesUnlocked(path)
+	if err != nil {
+		return err
+	}
+	idx := slices.IndexFunc(records, func(r CanvasRecord) bool { return r.ID == targetID })
+	if idx < 0 {
+		return fmt.Errorf("%w: %s", ErrCanvasNotFound, targetID)
+	}
+	cleanBoardID := strings.TrimSpace(boardID)
+	if records[idx].BoardID == cleanBoardID {
+		return nil
+	}
+	records[idx].BoardID = cleanBoardID
+	return saveCanvasesUnlocked(homeDir, path, records)
+}
+
 // DeleteCanvas atomically removes a canvas by ID from <homeDir>/canvases.json.
 func DeleteCanvas(homeDir, id string) (bool, error) {
 	if err := requireDir(homeDir, "home directory"); err != nil {

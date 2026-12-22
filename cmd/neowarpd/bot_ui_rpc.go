@@ -1192,6 +1192,7 @@ func (d *Daemon) handleBoardPin(ctx context.Context, raw json.RawMessage) (any, 
 	subtitle := strings.TrimSpace(params.Subtitle)
 	tplID := strings.TrimSpace(params.TemplateID)
 	state := params.State
+	canvasFolder := ""
 
 	if canvasID != "" {
 		resolvedBot, folder, err := d.resolveCanvasBotHome(ctx, botID, params.SessionID, true)
@@ -1199,6 +1200,7 @@ func (d *Daemon) handleBoardPin(ctx context.Context, raw json.RawMessage) (any, 
 			return nil, err
 		}
 		botID = resolvedBot
+		canvasFolder = folder
 		rec, _, err := home.GetCanvas(folder, canvasID)
 		if err != nil {
 			return nil, mapBotUIError(err)
@@ -1280,6 +1282,9 @@ func (d *Daemon) handleBoardPin(ctx context.Context, raw json.RawMessage) (any, 
 	})
 	if err != nil {
 		return nil, mapBotUIError(err)
+	}
+	if canvasID != "" && canvasFolder != "" {
+		_ = home.SetCanvasBoardID(canvasFolder, canvasID, saved.ID)
 	}
 	d.pushDesktopBoardSync()
 	return boardGetResult{
@@ -1372,7 +1377,7 @@ func (d *Daemon) handleBoardUpdateMeta(_ context.Context, raw json.RawMessage) (
 	return updated, nil
 }
 
-func (d *Daemon) handleBoardUnpin(_ context.Context, raw json.RawMessage) (any, error) {
+func (d *Daemon) handleBoardUnpin(ctx context.Context, raw json.RawMessage) (any, error) {
 	var params struct {
 		ID      string `json:"id,omitempty"`
 		BoardID string `json:"board_id,omitempty"`
@@ -1388,11 +1393,24 @@ func (d *Daemon) handleBoardUnpin(_ context.Context, raw json.RawMessage) (any, 
 	if err != nil {
 		return nil, mapBotUIError(err)
 	}
+	prevBoard, _, prevErr := home.GetBoard(dataDir, id)
 	ok, err := home.UnpinBoard(dataDir, id)
 	if err != nil {
 		return nil, mapBotUIError(err)
 	}
 	if ok {
+		if prevErr == nil {
+			srcCanvas := strings.TrimSpace(prevBoard.SourceCanvasID)
+			botID := strings.TrimSpace(prevBoard.BotID)
+			if srcCanvas != "" && botID != "" {
+				if _, folder, rerr := d.resolveOwnedBotHome(ctx, botID, true); rerr == nil && folder != "" {
+					if cur, _, cerr := home.GetCanvas(folder, srcCanvas); cerr == nil &&
+						strings.TrimSpace(cur.BoardID) == id {
+						_ = home.SetCanvasBoardID(folder, srcCanvas, "")
+					}
+				}
+			}
+		}
 		d.pushDesktopBoardSync()
 	}
 	return map[string]any{"ok": ok, "id": id}, nil

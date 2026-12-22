@@ -2277,6 +2277,18 @@ func TestWarehouseCanvasBoardRPCCliMCPAndDesktopSync(t *testing.T) {
 	if boardsArr, ok := syncPin["boards"].([]any); !ok || len(boardsArr) != 1 {
 		t.Fatalf("expected 1 board in board.pin sync, got %+v", syncPin)
 	}
+	var linkedCanvas home.CanvasRecord
+	if err := json.Unmarshal([]byte(runCmd("canvas", "get", "train-run-1")), &linkedCanvas); err != nil {
+		t.Fatalf("unmarshal canvas get after board.pin: %v", err)
+	}
+	if linkedCanvas.BoardID != pinnedBoard.ID || linkedCanvas.Revision != undoneCanvas.Revision ||
+		linkedCanvas.OpenUISource != undoneCanvas.OpenUISource {
+		t.Fatalf("canvas board_id not persisted cleanly after board.pin: %+v (want board_id=%q rev=%d)",
+			linkedCanvas, pinnedBoard.ID, undoneCanvas.Revision)
+	}
+	if err := home.SetCanvasBoardID(bot.Folder, "missing-canvas", pinnedBoard.ID); !errors.Is(err, home.ErrCanvasNotFound) {
+		t.Fatalf("SetCanvasBoardID(missing) = %v, want ErrCanvasNotFound", err)
+	}
 
 	bPatchRaw := runCmd("board", "patch", pinnedBoard.ID, "--patch", `$run_tag = "gamma"`, "--expected-rev", "1")
 	var patchedBoard home.BoardRecord
@@ -2330,6 +2342,14 @@ func TestWarehouseCanvasBoardRPCCliMCPAndDesktopSync(t *testing.T) {
 	syncUnpin := waitSync(boardSyncCh, "board.unpin")
 	if boardsArr, ok := syncUnpin["boards"].([]any); !ok || len(boardsArr) != 0 {
 		t.Fatalf("expected 0 boards in board.unpin sync, got %+v", syncUnpin)
+	}
+	var unpinnedCanvas home.CanvasRecord
+	if err := json.Unmarshal([]byte(runCmd("canvas", "get", "train-run-1")), &unpinnedCanvas); err != nil {
+		t.Fatalf("unmarshal canvas get after board.unpin: %v", err)
+	}
+	if unpinnedCanvas.BoardID != "" || unpinnedCanvas.Revision != undoneCanvas.Revision ||
+		unpinnedCanvas.OpenUISource != undoneCanvas.OpenUISource {
+		t.Fatalf("canvas board_id not cleared cleanly after board.unpin: %+v", unpinnedCanvas)
 	}
 
 	delRaw := runCmd("canvas", "delete", "train-run-1")
@@ -2403,12 +2423,26 @@ func TestWarehouseCanvasBoardRPCCliMCPAndDesktopSync(t *testing.T) {
 		t.Fatalf("bot neowarp_board_pin failed: code=%d env=%+v", code, env)
 	}
 	_ = waitSync(boardSyncCh, "mcp board.pin")
+	var mcpPinnedCanvas home.CanvasRecord
+	if err := cli.Call(ctx, rpcv1.MethodCanvasGet, map[string]any{"id": "mcp-canvas", "bot_id": bot.ID}, &mcpPinnedCanvas); err != nil {
+		t.Fatalf("canvas.get mcp-canvas after board.pin: %v", err)
+	}
+	if mcpPinnedCanvas.BoardID != "mcp-board" {
+		t.Fatalf("mcp-canvas board_id after neowarp_board_pin = %q, want mcp-board", mcpPinnedCanvas.BoardID)
+	}
 	if code, env := callMCP(botTok, "neowarp_board_unpin", map[string]any{
 		"id": "mcp-board",
 	}); code != http.StatusOK || env["error"] != nil {
 		t.Fatalf("bot neowarp_board_unpin failed: code=%d env=%+v", code, env)
 	}
 	_ = waitSync(boardSyncCh, "mcp board.unpin")
+	var mcpUnpinnedCanvas home.CanvasRecord
+	if err := cli.Call(ctx, rpcv1.MethodCanvasGet, map[string]any{"id": "mcp-canvas", "bot_id": bot.ID}, &mcpUnpinnedCanvas); err != nil {
+		t.Fatalf("canvas.get mcp-canvas after board.unpin: %v", err)
+	}
+	if mcpUnpinnedCanvas.BoardID != "" {
+		t.Fatalf("mcp-canvas board_id after neowarp_board_unpin = %q, want empty", mcpUnpinnedCanvas.BoardID)
+	}
 
 	bigFile := filepath.Join(t.TempDir(), "too-big.openui")
 	if err := os.WriteFile(bigFile, bytes.Repeat([]byte("a"), maxCLIOpenUIFileBytes+1), 0o600); err != nil {
