@@ -52,18 +52,14 @@ func RenderTranscript(props TranscriptProps) ui.Element {
 		settled := setToMap(state.SettledTurns)
 		expanded := setToMap(state.ExpandedTurns)
 		return computeTurnFoldReactive(rows, settled, expanded, true)
-	}, nil)
+	}, turnFoldResultEqual)
 
 	visibleRows := ui.NewMemoFunc(func() []*MessageRow {
 		rows := state.Rows.Get()
 		fold := foldMemo.Get()
 		out := make([]*MessageRow, 0, len(rows))
 		for _, row := range rows {
-			if row == nil || fold.FoldedRowIDs[row.ID] || fold.WorkRuns.HiddenRowIDs[row.ID] {
-				continue
-			}
-			if row.Role == RoleReasoning && row.Streaming.Get() &&
-				strings.TrimSpace(row.Text.Get()) == "" && len(row.Tools.Get()) == 0 {
+			if isTranscriptRowHidden(row, fold, true) {
 				continue
 			}
 			out = append(out, row)
@@ -136,149 +132,163 @@ func RenderTranscript(props TranscriptProps) ui.Element {
 			loadError := ui.NewSignal("")
 			var manualTrigger func()
 
+			activityText := ui.NewMemo(func() string {
+				return deriveActivityLine(t, state)
+			})
+			hasActivity := ui.NewMemo(func() bool {
+				return activityText.Get() != ""
+			})
+
 			renderTopLoaderOverlay(t, state, canLoadOlder, showLoading, nearTopSig, manualFallback, loadError, func() {
 				if manualTrigger != nil {
 					manualTrigger()
 				}
 			})
 
-			ui.Show(func() bool {
-				if state.Hydrating != nil && state.Hydrating.Get() {
-					return false
-				}
-				return len(visibleRows.Get()) == 0
-			}, func() {
-				renderChatEmptyState(t, state, props.Actions, viewportSize)
-			})
+			var list *ui.ListElement[*MessageRow, string]
+			ui.Box().Style(
+				s.Width(s.Fill),
+				s.Grow(1),
+				s.MinHeight(0),
+				s.Overflow(s.Clip),
+			).Children(func() {
+				ui.Show(func() bool {
+					if state.Hydrating != nil && state.Hydrating.Get() {
+						return false
+					}
+					return len(visibleRows.Get()) == 0
+				}, func() {
+					renderChatEmptyState(t, state, props.Actions, viewportSize)
+				})
 
-			list := ui.List(visibleRows, func(row *MessageRow) string {
-				return row.ID
-			}, func(row *MessageRow, listRow ui.ListRow) {
-				renderCenteredRow(func() {
-					ui.Show(func() bool { return listRow.Index() == 0 }, func() {
-						ui.Box().Style(
+				list = ui.List(visibleRows, func(row *MessageRow) string {
+					return row.ID
+				}, func(row *MessageRow, listRow ui.ListRow) {
+					renderCenteredRow(func() {
+						ui.Show(func() bool { return listRow.Index() == 0 }, func() {
+							ui.Box().Style(
+								s.Width(s.Fill),
+								s.Height(8),
+								s.NoShrink(true),
+							)
+						})
+
+						ui.Show(func() bool {
+							return state.UnreadAnchorRowID != nil && state.UnreadAnchorRowID.Get() == row.ID
+						}, func() {
+							renderUnreadMarker(t, state)
+						})
+
+						ui.Column().Style(
 							s.Width(s.Fill),
-							s.Height(8),
-							s.NoShrink(true),
-						)
-					})
-
-					ui.Show(func() bool {
-						return state.UnreadAnchorRowID != nil && state.UnreadAnchorRowID.Get() == row.ID
-					}, func() {
-						renderUnreadMarker(t, state)
-					})
-
-					ui.Column().Style(
-						s.Width(s.Fill),
-						s.Radius(ChatRadiusMD),
-						landedRingMotion,
-						s.Dynamic(func() s.Attr {
-							if state.LandedRowID != nil && state.LandedRowID.Get() == row.ID {
-								return s.Shadow(s.BoxShadow{Spread: 2, Color: ct.FocusRing})
-							}
-							return s.Of()
-						}),
-					).Children(func() {
-						renderMessageRow(
-							t,
-							state,
-							mdOpts,
-							props.Actions,
-							foldMemo,
-							visibleRows,
-							listRow.Index,
-							row,
-							props.InSheet,
-							props.OnRowMounted,
-						)
-					})
-
-					ui.Show(func() bool {
-						return listRow.Index() == len(visibleRows.Get())-1
-					}, func() {
-						ui.Box().Style(
-							s.Width(s.Fill),
-							s.NoShrink(true),
+							s.Radius(ChatRadiusMD),
+							landedRingMotion,
 							s.Dynamic(func() s.Attr {
-								bottomH := float32(36)
-								if len(state.Workers.Get()) > 0 {
-									bottomH = 72
+								if state.LandedRowID != nil && state.LandedRowID.Get() == row.ID {
+									return s.Shadow(s.BoxShadow{Spread: 2, Color: ct.FocusRing})
 								}
-								return s.Height(bottomH)
+								return s.Of()
 							}),
-						)
+						).Children(func() {
+							renderMessageRow(
+								t,
+								state,
+								mdOpts,
+								props.Actions,
+								foldMemo,
+								visibleRows,
+								listRow.Index,
+								row,
+								props.InSheet,
+								props.OnRowMounted,
+							)
+						})
+
+						ui.Show(func() bool {
+							return listRow.Index() == len(visibleRows.Get())-1
+						}, func() {
+							ui.Box().Style(
+								s.Width(s.Fill),
+								s.NoShrink(true),
+								s.Dynamic(func() s.Attr {
+									bottomH := float32(36)
+									if len(state.Workers.Get()) > 0 {
+										bottomH = 72
+									}
+									return s.Height(bottomH)
+								}),
+							)
+						})
 					})
-				})
-			}).
-				FollowAnimation(ui.Smooth).
-				MadeWhileShown(func(row *MessageRow) bool { return row.HasHeavyDiff() }).
-				EstimatedRowHeight(96).
-				Overscan(4).
-				Label("Chat messages").
-				Style(
-					s.Width(s.Fill),
-					s.Grow(1),
-					s.MinHeight(0),
-					s.Gap(0),
-				)
-			if state.FollowingEnd == nil || state.FollowingEnd.Peek() {
+				}).
+					FollowAnimation(ui.Smooth).
+					MadeWhileShown(func(row *MessageRow) bool { return row.HasHeavyDiff() }).
+					EstimatedRowHeight(96).
+					Overscan(4).
+					Label("Chat messages").
+					Style(
+						s.Width(s.Fill),
+						s.Height(s.Fill),
+						s.MinHeight(0),
+						s.Gap(0),
+					)
 				list.FollowEnd()
-			} else {
-				list.HoldPlace()
-			}
-			list.TrackScroll(state.Scroll)
-			state.listRef.Store(list)
-			state.listMountSeq.Add(1)
-			ui.OnCleanup(func() {
-				state.listRef.CompareAndSwap(list, nil)
-			})
-
-			if state.FollowingEnd != nil {
-				type scrollSnap struct {
-					y     float32
-					maxY  float32
-					atEnd bool
+				if state.FollowingEnd != nil && !state.FollowingEnd.Peek() {
+					list.HoldPlace()
 				}
-				prevY := ui.Untrack(state.Scroll.Y)
-				ui.Watch(func() scrollSnap {
-					return scrollSnap{
-						y:     state.Scroll.Y(),
-						maxY:  state.Scroll.MaxY(),
-						atEnd: list.AtEnd(),
-					}
-				}, func(cur, _ scrollSnap) {
-					if cur.maxY <= 0 {
-						prevY = cur.y
-						return
-					}
-					next := NextFollowingEnd(state.FollowingEnd.Peek(), prevY, cur.y, cur.maxY, false)
-					if cur.atEnd {
-						next = true
-					}
-					prevY = cur.y
-					if state.FollowingEnd.Peek() != next {
-						state.FollowingEnd.Set(next)
-					}
+				list.TrackScroll(state.Scroll)
+				state.listRef.Store(list)
+				state.listMountSeq.Add(1)
+				ui.OnCleanup(func() {
+					state.listRef.CompareAndSwap(list, nil)
 				})
-			}
 
-			manualTrigger = bindTopLoaderEffect(state, loader, list, topLoaderSignals{
-				nearTop:        nearTopSig,
-				showLoading:    showLoading,
-				manualFallback: manualFallback,
-				loadError:      loadError,
+				if state.FollowingEnd != nil {
+					type scrollSnap struct {
+						y     float32
+						maxY  float32
+						atEnd bool
+					}
+					prevY := ui.Untrack(state.Scroll.Y)
+					ui.Watch(func() scrollSnap {
+						return scrollSnap{
+							y:     state.Scroll.Y(),
+							maxY:  state.Scroll.MaxY(),
+							atEnd: list.AtEnd(),
+						}
+					}, func(cur, _ scrollSnap) {
+						if cur.maxY <= 0 {
+							prevY = cur.y
+							return
+						}
+						next := NextFollowingEnd(state.FollowingEnd.Peek(), prevY, cur.y, cur.maxY, false)
+						if cur.atEnd {
+							next = true
+						}
+						prevY = cur.y
+						if state.FollowingEnd.Peek() != next {
+							state.FollowingEnd.Set(next)
+						}
+					})
+				}
+
+				manualTrigger = bindTopLoaderEffect(state, loader, list, topLoaderSignals{
+					nearTop:        nearTopSig,
+					showLoading:    showLoading,
+					manualFallback: manualFallback,
+					loadError:      loadError,
+				})
+
+				showJump := ui.NewMemo(func() bool {
+					return ShouldShowJumpToLatest(list.AtEnd(), state.Scroll.Y(), state.Scroll.MaxY())
+				})
+				ui.Show(showJump, func() {
+					renderJumpToLatestButton(ct, state, list, hasActivity)
+				})
 			})
 
 			renderCenteredRow(func() {
-				renderInStreamActivityLine(t, state)
-			})
-
-			showJump := ui.NewMemo(func() bool {
-				return ShouldShowJumpToLatest(list.AtEnd(), state.Scroll.Y(), state.Scroll.MaxY())
-			})
-			ui.Show(showJump, func() {
-				renderJumpToLatestButton(ct, state, list)
+				renderInStreamActivityLine(t, state, activityText)
 			})
 		})
 	})
@@ -339,72 +349,82 @@ func renderTopLoaderOverlay(
 	})
 
 	ui.Show(visible, func() {
-		ui.Row().Role(ui.RoleStatus).Label("Older history sentinel").PassThrough(true).Style(
-			s.Position(s.Absolute),
-			s.Top(4),
-			s.Left(0),
-			s.Right(0),
+		ui.Row().Role(ui.RoleStatus).Label("Older history sentinel").Style(
+			s.Width(s.Fill),
 			s.Height(36),
-			s.ZIndex(4),
+			s.NoShrink(true),
 			s.Align(s.Center),
 			s.Justify(s.Center),
-			s.Gap(8),
+			s.Padding(4, 12),
+			s.Background(ct.CanvasBG),
 		).Children(func() {
-			ui.Dynamic(func() {
-				rct := resolveChatTokens(t, state.FontScale.Get())
-				if showLoading.Get() {
-					renderActivitySpinner(14, ct.MutedInk, ct.HairlineSubtle)
-					ui.Text(t.T(i18n.KeyChatLoadingEarlierMessages)).Style(
-						rct.sansStyle(rct.CaptionSize, s.Regular),
-						s.TextColor(ct.MutedInk),
-					)
-					return
-				}
-				if errMsg := loadError.Get(); errMsg != "" {
-					ui.Text(localizedTopLoadError(t, errMsg)).Style(
-						rct.sansStyle(rct.CaptionSize, s.Regular),
-						s.TextColor(ct.ErrorInk),
-					)
-					retryBtn := ui.Row().Role(ui.RoleButton).Label("Retry loading earlier messages").
-						Focusable().KeepFocus().Style(
-						s.Height(24),
-						s.Padding(0, 10),
-						s.Align(s.Center),
-						s.Justify(s.Center),
-						s.Radius(ChatRadiusSM),
-						s.Background(s.Transparent),
-						s.BorderWidth(ct.BorderWidth),
-						s.BorderColor(ct.HairlineDefault),
-						s.TextColor(ct.StrongInk),
-						s.Cursor(s.CursorPointer),
-						s.Hover(s.Background(ct.HoverBG)),
-						ct.focusRingAttr(),
-					)
-					retryBtn.OnClick(onManualLoad)
-					retryBtn.Children(func() {
-						ui.Text(t.T(i18n.KeyCommonRetry)).Style(rct.sansStyle(rct.CaptionSize, s.Medium), s.NoWrap(true))
-					})
-					return
-				}
-				if !state.LoadingOlder.Get() && manualFallback.Get() {
-					manualBtn := ui.Row().Role(ui.RoleButton).Label("Load earlier messages").
-						Focusable().KeepFocus().Style(
-						s.Height(24),
-						s.Padding(0, 10),
-						s.Align(s.Center),
-						s.Justify(s.Center),
-						s.Radius(ChatRadiusSM),
-						s.Background(s.Transparent),
-						s.TextColor(ct.MutedInk),
-						s.Cursor(s.CursorPointer),
-						s.Hover(s.Background(ct.HoverBG), s.TextColor(ct.StrongInk)),
-						ct.focusRingAttr(),
-					)
-					manualBtn.OnClick(onManualLoad)
-					manualBtn.Children(func() {
-						ui.Text(t.T(i18n.KeyChatLoadEarlierMessages)).Style(rct.sansStyle(rct.CaptionSize, s.Regular), s.NoWrap(true))
-					})
-				}
+			ui.Row().Style(
+				s.Height(28),
+				s.Padding(0, 12),
+				s.Align(s.Center),
+				s.Justify(s.Center),
+				s.Gap(8),
+				s.Radius(ChatRadiusMD),
+				s.Background(ct.PopoverBG),
+				s.BorderWidth(ct.BorderWidth),
+				s.BorderColor(ct.HairlineSubtle),
+			).Children(func() {
+				ui.Dynamic(func() {
+					rct := resolveChatTokens(t, state.FontScale.Get())
+					if showLoading.Get() {
+						renderActivitySpinner(14, ct.MutedInk, ct.HairlineSubtle)
+						ui.Text(t.T(i18n.KeyChatLoadingEarlierMessages)).Style(
+							rct.sansStyle(rct.CaptionSize, s.Regular),
+							s.TextColor(ct.MutedInk),
+						)
+						return
+					}
+					if errMsg := loadError.Get(); errMsg != "" {
+						ui.Text(localizedTopLoadError(t, errMsg)).Style(
+							rct.sansStyle(rct.CaptionSize, s.Regular),
+							s.TextColor(ct.ErrorInk),
+						)
+						retryBtn := ui.Row().Role(ui.RoleButton).Label("Retry loading earlier messages").
+							Focusable().KeepFocus().Style(
+							s.Height(22),
+							s.Padding(0, 8),
+							s.Align(s.Center),
+							s.Justify(s.Center),
+							s.Radius(ChatRadiusSM),
+							s.Background(s.Transparent),
+							s.BorderWidth(ct.BorderWidth),
+							s.BorderColor(ct.HairlineDefault),
+							s.TextColor(ct.StrongInk),
+							s.Cursor(s.CursorPointer),
+							s.Hover(s.Background(ct.HoverBG)),
+							ct.focusRingAttr(),
+						)
+						retryBtn.OnClick(onManualLoad)
+						retryBtn.Children(func() {
+							ui.Text(t.T(i18n.KeyCommonRetry)).Style(rct.sansStyle(rct.CaptionSize, s.Medium), s.NoWrap(true))
+						})
+						return
+					}
+					if !state.LoadingOlder.Get() && manualFallback.Get() {
+						manualBtn := ui.Row().Role(ui.RoleButton).Label("Load earlier messages").
+							Focusable().KeepFocus().Style(
+							s.Height(22),
+							s.Padding(0, 8),
+							s.Align(s.Center),
+							s.Justify(s.Center),
+							s.Radius(ChatRadiusSM),
+							s.Background(s.Transparent),
+							s.TextColor(ct.MutedInk),
+							s.Cursor(s.CursorPointer),
+							s.Hover(s.Background(ct.HoverBG), s.TextColor(ct.StrongInk)),
+							ct.focusRingAttr(),
+						)
+						manualBtn.OnClick(onManualLoad)
+						manualBtn.Children(func() {
+							ui.Text(t.T(i18n.KeyChatLoadEarlierMessages)).Style(rct.sansStyle(rct.CaptionSize, s.Regular), s.NoWrap(true))
+						})
+					}
+				})
 			})
 		})
 	})
@@ -507,11 +527,13 @@ func deriveActivityLine(t kit.Tokens, state *SessionState) string {
 	return t.T(i18n.KeyChatWorking)
 }
 
-func renderInStreamActivityLine(t kit.Tokens, state *SessionState) {
+func renderInStreamActivityLine(t kit.Tokens, state *SessionState, activityText ui.Reader[string]) {
 	ct := resolveChatTokens(t, state.FontScale.Peek())
-	activityText := ui.NewMemo(func() string {
-		return deriveActivityLine(t, state)
-	})
+	if activityText == nil {
+		activityText = ui.NewMemo(func() string {
+			return deriveActivityLine(t, state)
+		})
+	}
 	ui.Show(func() bool { return activityText.Get() != "" }, func() {
 		ui.Row().Role(ui.RoleStatus).Label("Turn activity").Style(
 			s.Width(s.Fill),
@@ -571,7 +593,12 @@ func renderActivitySpinner(size float32, color, trackColor s.Color) {
 	})
 }
 
-func renderJumpToLatestButton(ct chatTokens, state *SessionState, list *ui.ListElement[*MessageRow, string]) {
+func renderJumpToLatestButton(
+	ct chatTokens,
+	state *SessionState,
+	list *ui.ListElement[*MessageRow, string],
+	hasActivity ui.Reader[bool],
+) {
 	jumpBG := ct.PopoverBG.Alpha(0.92)
 	if ct.IsLight {
 		jumpBG = ct.PopoverBG.Alpha(0.88)
@@ -584,8 +611,15 @@ func renderJumpToLatestButton(ct chatTokens, state *SessionState, list *ui.ListE
 		s.Justify(s.Center),
 		kit.FloatMotion(8),
 		s.Dynamic(func() s.Attr {
+			hasWorkers := len(state.Workers.Get()) > 0
+			act := hasActivity != nil && hasActivity.Get()
 			bottom := float32(16)
-			if len(state.Workers.Get()) > 0 {
+			if act {
+				bottom = 12
+				if hasWorkers {
+					bottom = 24
+				}
+			} else if hasWorkers {
 				bottom = 52
 			}
 			return s.Bottom(bottom)

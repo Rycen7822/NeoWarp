@@ -858,6 +858,7 @@ type SessionState struct {
 	HasOlderHistory  *ui.Signal[bool]
 	LoadingOlder     *ui.Signal[bool]
 	OlderCursor      *ui.Signal[string]
+	prependSeq       *ui.Signal[uint64]
 	ExpandedToolRuns *ui.Set[string]
 	ExpandedTurns    *ui.Set[string]
 	SettledTurns     *ui.Set[string]
@@ -945,6 +946,8 @@ type SessionState struct {
 	disclosureMu      sync.Mutex
 	disclosureOpen    map[string]*ui.Signal[bool]
 	disclosureTouched map[string]bool
+	toolRunTouched    map[string]bool
+	toolScroll        map[string]*ui.ScrollState
 	reasoningStart    map[string]time.Time
 	reasoningDurMs    map[string]int64
 	reasoningLive     map[string]bool
@@ -991,6 +994,7 @@ func NewSessionState(sessionID, title string) *SessionState {
 		HasOlderHistory:   ui.NewSignal(false),
 		LoadingOlder:      ui.NewSignal(false),
 		OlderCursor:       ui.NewSignal(""),
+		prependSeq:        ui.NewSignal(uint64(0)),
 		ExpandedToolRuns:  ui.NewSet[string](),
 		ExpandedTurns:     ui.NewSet[string](),
 		SettledTurns:      ui.NewSet[string](),
@@ -1274,6 +1278,86 @@ func (s *SessionState) reasoningScrollState(key string) *reasoningScrollEntry {
 	return ent
 }
 
+func (s *SessionState) toolScrollState(key string) *ui.ScrollState {
+	if s == nil || key == "" {
+		return ui.NewScrollState()
+	}
+	s.disclosureMu.Lock()
+	defer s.disclosureMu.Unlock()
+	if s.toolScroll == nil {
+		s.toolScroll = make(map[string]*ui.ScrollState, 16)
+	}
+	if sc, ok := s.toolScroll[key]; ok && sc != nil {
+		return sc
+	}
+	sc := ui.NewScrollState()
+	s.toolScroll[key] = sc
+	return sc
+}
+
+func (s *SessionState) isDisclosureManuallyOpen(key string) bool {
+	if s == nil || key == "" {
+		return false
+	}
+	s.disclosureMu.Lock()
+	touched := s.disclosureTouched[key]
+	sig := s.disclosureOpen[key]
+	s.disclosureMu.Unlock()
+	return touched && sig != nil && sig.Peek()
+}
+
+func (s *SessionState) hasManuallyExpandedToolBlock(row *MessageRow, blocks []ToolBlock) bool {
+	if s == nil || len(blocks) == 0 {
+		return false
+	}
+	for _, blk := range blocks {
+		if s.isDisclosureManuallyOpen(toolBlockDisclosureKey(row, blk)) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *SessionState) hasManuallyExpandedWorkRun(rows []*MessageRow) bool {
+	if s == nil || len(rows) == 0 {
+		return false
+	}
+	for _, r := range rows {
+		if r == nil {
+			continue
+		}
+		if r.Role == RoleReasoning && s.isDisclosureManuallyOpen(r.ID+"-reasoning") {
+			return true
+		}
+		if s.hasManuallyExpandedToolBlock(r, r.Tools.Peek()) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *SessionState) markToolRunManual(runKey string) {
+	if s == nil || runKey == "" {
+		return
+	}
+	s.disclosureMu.Lock()
+	if s.toolRunTouched == nil {
+		s.toolRunTouched = make(map[string]bool, 8)
+	}
+	s.toolRunTouched[runKey] = true
+	s.disclosureMu.Unlock()
+}
+
+func (s *SessionState) isToolRunManuallySet(runKey string) bool {
+	if s == nil || runKey == "" {
+		return false
+	}
+	s.disclosureMu.Lock()
+	touched := s.toolRunTouched[runKey]
+	s.disclosureMu.Unlock()
+	return touched
+}
+
 func (s *SessionState) recordReasoningDurationMs(key string, ms int64) {
 	if s == nil || key == "" || ms <= 0 {
 		return
@@ -1340,11 +1424,13 @@ func (s *SessionState) ScrollToRowNoExpand(messageID string) bool {
 	if s.FollowingEnd != nil && s.FollowingEnd.Peek() {
 		s.FollowingEnd.Set(false)
 	}
+	s.HoldPlace()
 	scroll := func() {
 		if list := s.listRef.Load(); list != nil {
 			curRows := s.Rows.Peek()
 			idx := visibleRowIndexWithRuns(curRows, peekSetToMap(s.SettledTurns), peekSetToMap(s.ExpandedTurns), messageID)
 			if idx >= 0 {
+				list.HoldPlace()
 				list.ScrollTo(idx, 0, ui.Smooth)
 			}
 		}
@@ -1387,15 +1473,33 @@ func (s *SessionState) RevealRowAnimated(messageID string, animate bool) bool {
 	if runKey, inRun := fold.WorkRuns.RunByRowID[messageID]; inRun && runKey != "" {
 		s.ExpandedToolRuns.Add(runKey)
 	}
-	visibleIdx := visibleRowIndexWithRuns(rows, settled, expanded, messageID)
+	visibleIdx, visibleCount := visibleRowIndexAndCountWithRuns(rows, settled, expanded, messageID)
 	if visibleIdx < 0 {
 		return false
+	}
+	isNonEnd := visibleCount <= 0 || visibleIdx < visibleCount-1
+	if isNonEnd {
+		s.HoldPlace()
+		if s.FollowingEnd != nil && s.FollowingEnd.Peek() {
+			s.FollowingEnd.Set(false)
+		}
 	}
 	scroll := func() {
 		if list := s.listRef.Load(); list != nil {
 			curRows := s.Rows.Peek()
-			idx := visibleRowIndexWithRuns(curRows, peekSetToMap(s.SettledTurns), peekSetToMap(s.ExpandedTurns), messageID)
+			idx, count := visibleRowIndexAndCountWithRuns(
+				curRows,
+				peekSetToMap(s.SettledTurns),
+				peekSetToMap(s.ExpandedTurns),
+				messageID,
+			)
 			if idx >= 0 {
+				if count <= 0 || idx < count-1 {
+					list.HoldPlace()
+					if s.FollowingEnd != nil && s.FollowingEnd.Peek() {
+						s.FollowingEnd.Set(false)
+					}
+				}
 				if animate {
 					list.ScrollTo(idx, 0, ui.Smooth)
 				} else {
@@ -1565,10 +1669,16 @@ func (s *SessionState) PrependHistory(older []*MessageRow, hasMore bool, nextCur
 
 		if addedCount > 0 {
 			s.Rows.Set(next)
+			if s.prependSeq != nil {
+				s.prependSeq.Set(s.prependSeq.Peek() + 1)
+			}
 		}
 		s.HasOlderHistory.Set(hasMore)
 		s.OlderCursor.Set(nextCursor)
 		s.LoadingOlder.Set(false)
+		if addedCount > 0 {
+			s.consumePendingFindReveal()
+		}
 	})
 	return addedCount
 }
@@ -1648,11 +1758,23 @@ func disclosureKeyRowID(key string) string {
 	return key
 }
 
+func toolRunKeyRowID(key string) string {
+	if rowID, ok := strings.CutPrefix(key, "workrun:"); ok {
+		return rowID
+	}
+	if rowID, _, ok := strings.Cut(key, ":run:"); ok {
+		return rowID
+	}
+	return key
+}
+
 func (s *SessionState) pruneDisclosures(removedIDs map[string]bool, clearAll bool) {
 	s.disclosureMu.Lock()
 	if clearAll {
 		clear(s.disclosureOpen)
 		clear(s.disclosureTouched)
+		clear(s.toolRunTouched)
+		clear(s.toolScroll)
 		clear(s.reasoningStart)
 		clear(s.reasoningDurMs)
 		clear(s.reasoningLive)
@@ -1666,6 +1788,16 @@ func (s *SessionState) pruneDisclosures(removedIDs map[string]bool, clearAll boo
 		for k := range s.disclosureTouched {
 			if removedIDs[k] || removedIDs[disclosureKeyRowID(k)] {
 				delete(s.disclosureTouched, k)
+			}
+		}
+		for k := range s.toolRunTouched {
+			if removedIDs[k] || removedIDs[toolRunKeyRowID(k)] {
+				delete(s.toolRunTouched, k)
+			}
+		}
+		for k := range s.toolScroll {
+			if removedIDs[k] || removedIDs[disclosureKeyRowID(k)] {
+				delete(s.toolScroll, k)
 			}
 		}
 		for k := range s.reasoningStart {

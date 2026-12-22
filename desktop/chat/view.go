@@ -21,7 +21,11 @@ type ChatViewProps struct {
 	OnClose      func()
 }
 
-const chatHeaderHeightPX float32 = 36
+const (
+	chatHeaderHeightPX       float32 = 36
+	minChatColumnWithCanvas  float32 = 240
+	minChatColumnWidthFactor float32 = 0.45
+)
 
 func ChatView(props ChatViewProps) ui.Element {
 	t := kit.ResolveTokensOrDefault(props.Tokens)
@@ -193,7 +197,14 @@ func ChatView(props ChatViewProps) ui.Element {
 		).Children(func() {
 			ui.Column().Style(
 				s.Grow(1),
-				s.MinWidth(0),
+				s.Dynamic(func() s.Attr {
+					if state.CanvasOpen != nil && state.CanvasOpen.Get() {
+						if w := rootWidth.Get(); w > 0 {
+							return s.MinWidth(min(minChatColumnWithCanvas, w*minChatColumnWidthFactor))
+						}
+					}
+					return s.MinWidth(0)
+				}),
 				s.Height(s.Fill),
 				s.MinHeight(0),
 				s.Overflow(s.Clip),

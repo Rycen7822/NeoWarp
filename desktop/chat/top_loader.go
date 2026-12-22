@@ -144,13 +144,14 @@ func (l *TopLoader) ResetBackfill() {
 }
 
 type topLoaderSnapshot struct {
-	hasOlder bool
-	loading  bool
-	cursor   string
-	y        float32
-	maxY     float32
-	atEnd    bool
-	rowCount int
+	hasOlder   bool
+	loading    bool
+	cursor     string
+	y          float32
+	maxY       float32
+	atEnd      bool
+	rowCount   int
+	prependSeq uint64
 }
 
 type topLoaderSignals struct {
@@ -203,13 +204,34 @@ func bindTopLoaderEffect(
 	awaitingResult := false
 	reqRows := 0
 	reqCursor := ""
+	var lastPrependSeq uint64
+	if state.prependSeq != nil {
+		lastPrependSeq = state.prependSeq.Peek()
+	}
+	awaitingPrependLayout := false
+	var gateY, gateMaxY, gateContentH float32
+	gateFirst := 0
 
-	finishSyncCheck := func() {
+	armPrependGate := func(seq uint64, y, maxY float32, first int) {
+		lastPrependSeq = seq
+		awaitingPrependLayout = true
+		gateY = y
+		gateMaxY = maxY
+		gateContentH = list.ContentHeight()
+		gateFirst = first
+	}
+
+	finishSyncCheck := func(y, maxY float32, first int) {
 		if !state.LoadingOlder.Peek() {
 			loader.Finish()
 			awaitingResult = false
 			curRows := len(state.Rows.Peek())
 			curCursor := state.OlderCursor.Peek()
+			if state.prependSeq != nil {
+				if seq := state.prependSeq.Peek(); seq != lastPrependSeq {
+					armPrependGate(seq, y, maxY, first)
+				}
+			}
 			if state.HasOlderHistory.Peek() && curRows == reqRows && curCursor == reqCursor {
 				if sigs.loadError != nil {
 					sigs.loadError.Set("Couldn't load earlier messages.")
@@ -219,14 +241,19 @@ func bindTopLoaderEffect(
 	}
 
 	ui.Watch(func() topLoaderSnapshot {
+		var pSeq uint64
+		if state.prependSeq != nil {
+			pSeq = state.prependSeq.Get()
+		}
 		return topLoaderSnapshot{
-			hasOlder: state.HasOlderHistory.Get(),
-			loading:  state.LoadingOlder.Get(),
-			cursor:   state.OlderCursor.Get(),
-			y:        state.Scroll.Y(),
-			maxY:     state.Scroll.MaxY(),
-			atEnd:    list.AtEnd(),
-			rowCount: len(state.Rows.Get()),
+			hasOlder:   state.HasOlderHistory.Get(),
+			loading:    state.LoadingOlder.Get(),
+			cursor:     state.OlderCursor.Get(),
+			y:          state.Scroll.Y(),
+			maxY:       state.Scroll.MaxY(),
+			atEnd:      list.AtEnd(),
+			rowCount:   len(state.Rows.Get()),
+			prependSeq: pSeq,
 		}
 	}, func(snap, _ topLoaderSnapshot) {
 		if !snap.loading {
@@ -243,6 +270,20 @@ func bindTopLoaderEffect(
 			}
 		}
 		first, last := list.Visible()
+		if snap.prependSeq != lastPrependSeq {
+			armPrependGate(snap.prependSeq, snap.y, snap.maxY, first)
+			return
+		}
+		if awaitingPrependLayout {
+			if !snap.hasOlder {
+				awaitingPrependLayout = false
+			} else if snap.y == gateY && snap.maxY == gateMaxY &&
+				list.ContentHeight() == gateContentH && first == gateFirst {
+				return
+			} else {
+				awaitingPrependLayout = false
+			}
+		}
 		laidOut := last > first || list.ContentHeight() > 0 || snap.atEnd || snap.maxY > 0 || snap.y > 0
 		if !laidOut {
 			return
@@ -291,7 +332,7 @@ func bindTopLoaderEffect(
 			}
 			return
 		}
-		finishSyncCheck()
+		finishSyncCheck(snap.y, snap.maxY, first)
 	})
 
 	return func() {
@@ -301,6 +342,7 @@ func bindTopLoaderEffect(
 		if !state.HasOlderHistory.Peek() || state.LoadingOlder.Peek() {
 			return
 		}
+		awaitingPrependLayout = false
 		if sigs.loadError != nil {
 			sigs.loadError.Set("")
 		}
@@ -316,6 +358,7 @@ func bindTopLoaderEffect(
 			state.LoadingOlder.Set(false)
 			return
 		}
-		finishSyncCheck()
+		first, _ := list.Visible()
+		finishSyncCheck(ui.Untrack(state.Scroll.Y), ui.Untrack(state.Scroll.MaxY), first)
 	}
 }

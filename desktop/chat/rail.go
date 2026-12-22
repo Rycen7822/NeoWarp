@@ -241,7 +241,7 @@ func renderMessageRail(
 
 	outline := ui.NewMemoFunc(func() []OutlineEntry {
 		return EffectiveOutline(state)
-	}, nil)
+	}, slices.Equal)
 
 	showRail := ui.NewMemo(func() bool {
 		if containerWidth != nil && containerWidth.Get() < MessageRailMinWidthPX {
@@ -884,7 +884,7 @@ func resolveActiveOutlineIndex(
 			fold := ComputeTurnFold(rows, peekSetToMap(state.SettledTurns), peekSetToMap(state.ExpandedTurns))
 			visIdx := 0
 			for i, r := range rows {
-				if r == nil || fold.FoldedRowIDs[r.ID] {
+				if isTranscriptRowHidden(r, fold, false) {
 					continue
 				}
 				if visIdx == first {
@@ -1002,8 +1002,8 @@ func stripInlineMarkdownLinks(line string) string {
 
 func highlightFilterSpans(text, queryLower string, ct chatTokens, baseInk s.Color) []ui.Span {
 	normal := s.Of(ct.sansStyle(ct.CaptionSize, s.Regular), s.TextColor(baseInk))
-	_, positions := findAllSubstringsFold(text, queryLower)
-	if len(positions) == 0 {
+	ranges := findAllSubstringRangesFold(text, queryLower)
+	if len(ranges) == 0 {
 		return []ui.Span{{Text: text, Style: normal}}
 	}
 	matched := s.Of(
@@ -1012,18 +1012,17 @@ func highlightFilterSpans(text, queryLower string, ct chatTokens, baseInk s.Colo
 		s.Background(ct.FindMatchBG),
 		s.Radius(2),
 	)
-	qLen := len(queryLower)
 	var spans []ui.Span
 	cursor := 0
-	for _, pos := range positions {
-		if pos > len(text) || pos < cursor {
+	for _, rg := range ranges {
+		start, end := rg[0], rg[1]
+		if start < cursor || end <= start || end > len(text) {
 			continue
 		}
-		if pos > cursor {
-			spans = append(spans, ui.Span{Text: text[cursor:pos], Style: normal})
+		if start > cursor {
+			spans = append(spans, ui.Span{Text: text[cursor:start], Style: normal})
 		}
-		end := min(pos+qLen, len(text))
-		spans = append(spans, ui.Span{Text: text[pos:end], Style: matched})
+		spans = append(spans, ui.Span{Text: text[start:end], Style: matched})
 		cursor = end
 	}
 	if cursor < len(text) {

@@ -10,6 +10,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Rycen7822/NeoWarp/desktop/chat/openui"
 	"github.com/Rycen7822/NeoWarp/desktop/icons"
@@ -1756,4 +1757,549 @@ func TestExpandedWorkRunAndLiveToolDoNotCollapseOrFlickerDuringStreaming(t *test
 		}
 	}
 	assertReactiveClean(t, tt)
+}
+
+func TestFollowEndRemountAndRevealRowDuringGlide(t *testing.T) {
+	state := NewSessionState("s-follow-remount", "FollowEnd Remount")
+	for i := 1; i <= 30; i++ {
+		role := RoleUser
+		if i%2 == 0 {
+			role = RoleAssistant
+		}
+		state.AppendRow(NewMessageRow(
+			fmt.Sprintf("m-%d", i),
+			fmt.Sprintf("t-%d", (i+1)/2),
+			role,
+			fmt.Sprintf("Message %d line 1\nLine 2\nLine 3", i),
+			false,
+		))
+	}
+
+	tt1 := ui.NewTester(func() {
+		ChatView(ChatViewProps{Tokens: testChatTokens(), State: state})
+	}, 800, 400)
+	tt1.Frame()
+	listRect, ok := tt1.Find("Chat messages")
+	if !ok {
+		t.Fatal("Chat messages list not found")
+	}
+	cx, cy := listRect.X+listRect.W/2, listRect.Y+listRect.H/2
+	for range 8 {
+		tt1.Wheel(ui.Point{X: cx, Y: cy}, 0, -240, true, 0)
+		tt1.Frame()
+	}
+	tt1.Advance(250 * time.Millisecond)
+	if state.FollowingEnd.Peek() {
+		t.Fatalf("expected FollowingEnd=false after scrolling up")
+	}
+	assertReactiveClean(t, tt1)
+	tt1.Close()
+
+	tt2 := ui.NewTester(func() {
+		ChatView(ChatViewProps{Tokens: testChatTokens(), State: state})
+	}, 800, 400)
+	defer tt2.Close()
+	tt2.Frame()
+	tt2.Advance(200 * time.Millisecond)
+
+	if err := tt2.Click("Jump to latest"); err != nil {
+		t.Fatalf("click Jump to latest: %v", err)
+	}
+	tt2.Frame()
+	tt2.Advance(250 * time.Millisecond)
+
+	for i := 31; i <= 38; i++ {
+		state.AppendRow(NewMessageRow(
+			fmt.Sprintf("m-%d", i),
+			fmt.Sprintf("t-%d", (i+1)/2),
+			RoleAssistant,
+			fmt.Sprintf("Streamed %d\nLine 2\nLine 3", i),
+			false,
+		))
+		tt2.Frame()
+	}
+	tt2.Advance(600 * time.Millisecond)
+	if dist := state.Scroll.MaxY() - state.Scroll.Y(); dist > 4 {
+		t.Fatalf("FollowEnd stayed disabled after remount: dist=%.1f y=%.1f maxY=%.1f",
+			dist, state.Scroll.Y(), state.Scroll.MaxY())
+	}
+
+	last := NewMessageRow("m-live", "t-live", RoleAssistant, "Streaming...", true)
+	state.AppendRow(last)
+	state.Busy.Set(true)
+	tt2.Frame()
+	last.AppendText(strings.Repeat("\nMore streamed content line.", 12))
+	tt2.Frame()
+	tt2.Advance(16 * time.Millisecond)
+
+	state.RevealRowAnimated("m-1", false)
+	tt2.Frame()
+	tt2.Advance(300 * time.Millisecond)
+	if state.Scroll.Y() > 200 {
+		t.Fatalf("RevealRowAnimated(m-1, false) during FollowAnimation glide was yanked back: y=%.1f", state.Scroll.Y())
+	}
+	assertReactiveClean(t, tt2)
+}
+
+func TestToolDrawerScrollStabilityLayoutTransitionAndSoloUpgrade(t *testing.T) {
+	state := NewSessionState("s-tool-stable", "Tool Stability")
+	state.Busy.Set(true)
+	row := NewMessageRow("m1", "t1", RoleAssistant, "", true)
+	var out strings.Builder
+	for i := 1; i <= 40; i++ {
+		fmt.Fprintf(&out, "LINE_%03d: output body text\n", i)
+	}
+	row.SetTools([]ToolBlock{{
+		ID:      "tb1",
+		Kind:    "tool",
+		Name:    "edit_file",
+		Command: "apply patch",
+		Summary: "editing...",
+		Output:  out.String(),
+		Status:  ToolStatusRunning,
+	}})
+	state.AppendRow(row)
+
+	actions := &CallbackActions{OnOpenFile: func(string, int) {}}
+	tt := ui.NewTester(func() {
+		ChatView(ChatViewProps{Tokens: testChatTokens(), State: state, Actions: actions})
+	}, 900, 700)
+	defer tt.Close()
+	tt.Frame()
+
+	if err := tt.Click("Editing editing..."); err != nil {
+		t.Fatalf("click tool trigger: %v", err)
+	}
+	tt.Advance(300 * time.Millisecond)
+
+	rBefore, ok := tt.Find("$ apply patch")
+	if !ok {
+		t.Fatal("expected command inside open drawer")
+	}
+	for range 10 {
+		tt.Wheel(ui.Point{X: rBefore.X + 20, Y: rBefore.Y + 20}, 0, 120, true, 0)
+		tt.Frame()
+	}
+	tt.Advance(200 * time.Millisecond)
+	rScrolled, _ := tt.Find("$ apply patch")
+	if rScrolled.Y >= rBefore.Y-5 {
+		t.Fatalf("drawer did not scroll down: beforeY=%.1f afterY=%.1f", rBefore.Y, rScrolled.Y)
+	}
+
+	out.WriteString("LINE_041: streamed chunk\n")
+	row.SetTools([]ToolBlock{{
+		ID:      "tb1",
+		Kind:    "tool",
+		Name:    "edit_file",
+		Command: "apply patch",
+		Path:    "desktop/chat/rows.go",
+		Output:  out.String(),
+		Status:  ToolStatusRunning,
+	}})
+	tt.Frame()
+	if tt.Animating() {
+		t.Fatal("Path arrival on open tool block replayed CollapseMotion")
+	}
+	rAfter, _ := tt.Find("$ apply patch")
+	if rAfter.Y > rScrolled.Y+5 {
+		t.Fatalf("tool output drawer scroll reset on chunk: scrolledY=%.1f afterY=%.1f", rScrolled.Y, rAfter.Y)
+	}
+
+	row.SetTools([]ToolBlock{
+		{
+			ID: "tb1", Kind: "tool", Name: "edit_file", Command: "apply patch",
+			Path: "desktop/chat/rows.go", Output: out.String(), Status: ToolStatusDone,
+		},
+		{ID: "tb2", Kind: "tool", Name: "read_file", Path: "main.go", Status: ToolStatusRunning},
+	})
+	tt.Frame()
+	tt.Advance(250 * time.Millisecond)
+	if !tt.HasText("$ apply patch") {
+		t.Fatal("manually expanded solo tool vanished after upgrading into ToolRun group")
+	}
+	assertReactiveClean(t, tt)
+}
+
+func TestReasoningStreamIncrementalAndSmallUpwardScrollHold(t *testing.T) {
+	state := NewSessionState("s-reason-inc", "Reasoning Incremental")
+	state.Busy.Set(true)
+	row := NewMessageRow("m1", "t1", RoleAssistant, "", true)
+	var b strings.Builder
+	for i := 1; i <= 25; i++ {
+		fmt.Fprintf(&b, "Step %02d: reasoning paragraph.\n\n", i)
+	}
+	row.SetTools([]ToolBlock{{
+		ID:             "r1",
+		Kind:           "thinking",
+		Name:           "thinking",
+		Output:         b.String(),
+		Status:         ToolStatusRunning,
+		ActiveThinking: true,
+	}})
+	state.AppendRow(row)
+
+	tt := ui.NewTester(func() {
+		ChatView(ChatViewProps{Tokens: testChatTokens(), State: state})
+	}, 900, 700)
+	defer tt.Close()
+	tt.Frame()
+	tt.Advance(250 * time.Millisecond)
+
+	rBottom, ok := tt.Find("Step 24: reasoning paragraph.")
+	if !ok {
+		t.Fatal("expected Step 24 visible in live reasoning block")
+	}
+	tt.Wheel(ui.Point{X: rBottom.X + 20, Y: rBottom.Y}, 0, -20, true, 0)
+	tt.Frame()
+	rUp, ok := tt.Find("Step 24: reasoning paragraph.")
+	if !ok || rUp.Y <= rBottom.Y+5 {
+		t.Fatalf("expected small upward scroll to move Step 24 down: bottomY=%.1f upY=%.1f", rBottom.Y, rUp.Y)
+	}
+
+	madeBefore := tt.Stats().Made
+	b.WriteString("Trailing token")
+	row.SetTools([]ToolBlock{{
+		ID:             "r1",
+		Kind:           "thinking",
+		Name:           "thinking",
+		Output:         b.String(),
+		Status:         ToolStatusRunning,
+		ActiveThinking: true,
+	}})
+	tt.Frame()
+	tt.Frame()
+	if delta := tt.Stats().Made - madeBefore; delta >= 25 {
+		t.Fatalf("reasoning block rebuilt full markdown.View on 1 token (MadeDelta=%d)", delta)
+	}
+	rAfter, ok := tt.Find("Step 24: reasoning paragraph.")
+	if !ok || rAfter.Y < rUp.Y-5 {
+		t.Fatalf("small upward scroll was yanked back on token: upY=%.1f afterY=%.1f", rUp.Y, rAfter.Y)
+	}
+	assertReactiveClean(t, tt)
+}
+
+func TestTopLoaderPrependLayoutGateAndOverlayClearance(t *testing.T) {
+	state := NewSessionState("s-top-gate", "TopLoader Gate")
+	for i := 101; i <= 140; i++ {
+		state.AppendRow(NewMessageRow(
+			fmt.Sprintf("m-%d", i),
+			fmt.Sprintf("t-%d", i),
+			RoleAssistant,
+			fmt.Sprintf("Loaded %d\nLine 2\nLine 3", i),
+			false,
+		))
+	}
+	state.HasOlderHistory.Set(true)
+	state.OlderCursor.Set("p1")
+
+	calls := 0
+	actions := &CallbackActions{
+		OnLoadOlderHistory: func(cursor string, limit int) {
+			calls++
+			older := make([]*MessageRow, 0, limit)
+			for i := 1; i <= limit; i++ {
+				older = append(older, NewMessageRow(
+					fmt.Sprintf("old-%d-%d", calls, i),
+					fmt.Sprintf("ot-%d-%d", calls, i),
+					RoleAssistant,
+					fmt.Sprintf("Older %d-%d\nLine 2\nLine 3", calls, i),
+					false,
+				))
+			}
+			state.PrependHistory(older, true, fmt.Sprintf("p%d", calls+1))
+		},
+	}
+
+	tt := ui.NewTester(func() {
+		ChatView(ChatViewProps{Tokens: testChatTokens(), State: state, Actions: actions})
+	}, 800, 400)
+	defer tt.Close()
+	tt.Frame()
+
+	state.Scroll.ScrollTo(0, 0)
+	tt.Frame()
+	tt.Frame()
+	if calls != 1 {
+		t.Fatalf("expected 1 page fetch on scroll-to-top before layout, got %d", calls)
+	}
+	assertReactiveClean(t, tt)
+
+	state2 := NewSessionState("s-overlay-clear", "Overlay Clearance")
+	for i := 1; i <= 25; i++ {
+		state2.AppendRow(NewMessageRow(
+			fmt.Sprintf("m-%d", i),
+			fmt.Sprintf("t-%d", i),
+			RoleAssistant,
+			fmt.Sprintf("Message %d\nLine 2\nLine 3", i),
+			false,
+		))
+	}
+	state2.HasOlderHistory.Set(true)
+	state2.OlderCursor.Set("c1")
+	state2.Busy.Set(true)
+	state2.ActivityLine.Set("Running build command...")
+	actions2 := &CallbackActions{OnLoadOlderHistory: func(string, int) {}}
+
+	tt2 := ui.NewTester(func() {
+		ChatView(ChatViewProps{Tokens: testChatTokens(), State: state2, Actions: actions2})
+	}, 640, 420)
+	defer tt2.Close()
+	tt2.Frame()
+
+	state2.Scroll.ScrollTo(0, 0)
+	tt2.Frame()
+	tt2.Advance(300 * time.Millisecond)
+
+	loaderRect, okL := tt2.Find("Older history sentinel")
+	firstRowRect, okR := tt2.Find("Message m-1")
+	if !okL || !okR {
+		t.Fatalf("expected sentinel and first row visible: okL=%v okR=%v", okL, okR)
+	}
+	if loaderRect.Y+loaderRect.H > firstRowRect.Y {
+		t.Fatalf("TopLoader (%+v) overlaps first row (%+v)", loaderRect, firstRowRect)
+	}
+
+	jumpRect, okJ := tt2.Find("Jump to latest")
+	actRect, okA := tt2.Find("Turn activity")
+	if !okJ || !okA {
+		t.Fatalf("expected Jump to latest and Turn activity visible: okJ=%v okA=%v", okJ, okA)
+	}
+	if jumpRect.Y+jumpRect.H > actRect.Y {
+		t.Fatalf("Jump to latest (%+v) overlaps Turn activity (%+v)", jumpRect, actRect)
+	}
+	assertReactiveClean(t, tt2)
+}
+
+func TestRailWorkRunAlignmentOutlineMemoAndTurnDiffStability(t *testing.T) {
+	state := NewSessionState("s-rail-workrun", "Rail WorkRun")
+	for turn := 1; turn <= 4; turn++ {
+		tid := fmt.Sprintf("turn-%d", turn)
+		state.AppendRow(NewMessageRow(
+			fmt.Sprintf("u-%d", turn), tid, RoleUser,
+			fmt.Sprintf("User prompt %d\nLine A\nLine B\nLine C", turn), false,
+		))
+		for j := 1; j <= 4; j++ {
+			tr := NewMessageRow(fmt.Sprintf("tool-%d-%d", turn, j), tid, RoleTool, "", false)
+			tr.SetTools([]ToolBlock{{
+				ID:     fmt.Sprintf("tb-%d-%d", turn, j),
+				Kind:   "tool",
+				Name:   "read_file",
+				Path:   fmt.Sprintf("file_%d_%d.go", turn, j),
+				Status: ToolStatusDone,
+			}})
+			state.AppendRow(tr)
+		}
+		state.AppendRow(NewMessageRow(
+			fmt.Sprintf("a-%d", turn), tid, RoleAssistant,
+			fmt.Sprintf("Answer %d\nPara 1\nPara 2\nPara 3", turn), false,
+		))
+	}
+
+	tt := ui.NewTester(func() {
+		ChatView(ChatViewProps{Tokens: testChatTokens(), State: state})
+	}, 900, 320)
+	defer tt.Close()
+	tt.Frame()
+
+	state.RevealRowAnimated("u-3", false)
+	tt.Frame()
+	tt.Advance(600 * time.Millisecond)
+	listRect, _ := tt.Find("Chat messages")
+	tt.Wheel(ui.Point{X: listRect.X + 40, Y: listRect.Y + 40}, 0, 4, true, 0)
+	tt.Frame()
+	tt.Advance(200 * time.Millisecond)
+
+	if got := state.ActiveOutlineID.Peek(); got != "u-3" {
+		t.Fatalf("ActiveOutlineID = %q, want u-3", got)
+	}
+	tt.Focus("Native chat view")
+	tt.Key(ui.Ctrl, ui.KeyF)
+	tt.Frame()
+	if got := state.Find.AnchorRowID.Peek(); !strings.HasSuffix(got, "-3") {
+		t.Fatalf("Find AnchorRowID = %q, want turn-3 row", got)
+	}
+	state.CloseFind()
+	tt.Frame()
+
+	for i := 5; i <= 16; i++ {
+		state.AppendRow(NewMessageRow(fmt.Sprintf("u-%d", i), fmt.Sprintf("t-%d", i), RoleUser, fmt.Sprintf("Prompt %d", i), false))
+	}
+	tt.Frame()
+	tt.Focus("Native chat view")
+	tt.Key(ui.Alt, ui.KeyDown)
+	tt.Frame()
+	tt.Advance(200 * time.Millisecond)
+	jumpU1, ok := tt.Find("Jump u-1")
+	if !ok {
+		t.Fatal("expected Jump u-1 in jump list")
+	}
+	for range 6 {
+		tt.Wheel(ui.Point{X: jumpU1.X + 20, Y: jumpU1.Y + 20}, 0, 120, true, 0)
+		tt.Frame()
+	}
+	beforeScroll, _ := tt.Find("Jump u-1")
+	madeBefore := tt.Stats().Made
+	state.AppendRow(NewMessageRow("tool-extra", "t-16", RoleTool, "extra", false))
+	tt.Frame()
+	afterScroll, _ := tt.Find("Jump u-1")
+	if tt.Stats().Made-madeBefore > 80 || afterScroll.Y != beforeScroll.Y {
+		t.Fatalf("non-user row append rebuilt rail/jump list: MadeDelta=%d Y %.1f->%.1f",
+			tt.Stats().Made-madeBefore, beforeScroll.Y, afterScroll.Y)
+	}
+	assertReactiveClean(t, tt)
+
+	sDiff := NewSessionState("s-diff-rollup", "Diff Rollup")
+	dRow := NewMessageRow("m1", "t1", RoleAssistant, "Done.", false)
+	files := make([]DiffFileSummary, 0, 7)
+	for i := 1; i <= 7; i++ {
+		files = append(files, DiffFileSummary{
+			Path:      fmt.Sprintf("pkg/f%d.go", i),
+			Additions: 1,
+			Patch:     fmt.Sprintf("--- a/pkg/f%d.go\n+++ b/pkg/f%d.go\n@@ -1 +1,2 @@\n package pkg\n+var x%d = 1\n", i, i, i),
+		})
+	}
+	dRow.TurnSummary = &TurnSummary{TurnID: "t1", Files: files, TotalAdditions: 7}
+	sDiff.AppendRow(dRow)
+
+	ttDiff := ui.NewTester(func() {
+		ChatView(ChatViewProps{Tokens: testChatTokens(), State: sDiff})
+	}, 900, 700)
+	defer ttDiff.Close()
+	ttDiff.Frame()
+
+	if err := ttDiff.Click("Diff pkg/f1.go"); err != nil {
+		t.Fatalf("open diff f1: %v", err)
+	}
+	ttDiff.Advance(300 * time.Millisecond)
+	if err := ttDiff.Click("Show 2 more"); err != nil {
+		t.Fatalf("click Show 2 more: %v", err)
+	}
+	ttDiff.Frame()
+	if ttDiff.Animating() {
+		t.Fatal("clicking Show 2 more replayed CollapseMotion on open diff")
+	}
+	upd := NewMessageRow("m1", "t1", RoleAssistant, "Done.", false)
+	upd.TurnSummary = &TurnSummary{
+		TurnID: "t1",
+		Files: append(files, DiffFileSummary{
+			Path: "pkg/f8.go", Additions: 1, Patch: "--- a/pkg/f8.go\n+++ b/pkg/f8.go\n@@ -1 +1,2 @@\n package pkg\n+var x8 = 1\n",
+		}),
+		TotalAdditions: 8,
+	}
+	sDiff.AppendRow(upd)
+	ttDiff.Frame()
+	if ttDiff.Animating() {
+		t.Fatal("updating TurnSummary replayed CollapseMotion on open diff")
+	}
+	assertReactiveClean(t, ttDiff)
+
+	foldA := ComputeTurnFold(state.Rows.Peek(), nil, nil)
+	foldB := ComputeTurnFold(state.Rows.Peek(), nil, nil)
+	if !turnFoldResultEqual(foldA, foldB) {
+		t.Fatal("expected identical TurnFoldResult snapshots to compare equal")
+	}
+}
+
+func TestFindUTF8RangesPendingHistoryRevealAndNarrowCanvasMinWidth(t *testing.T) {
+	cases := []struct {
+		text  string
+		query string
+		want  string
+	}{
+		{"K中foo bar", "foo", "foo"},
+		{"İstanbul foo", "foo", "foo"},
+		{"Ⱥ中foo", "foo", "foo"},
+		{"Kelvin", "k", "K"},
+	}
+	for _, tc := range cases {
+		ranges := findAllSubstringRangesFold(tc.text, tc.query)
+		if len(ranges) != 1 {
+			t.Fatalf("findAllSubstringRangesFold(%q, %q) = %v, want 1 match", tc.text, tc.query, ranges)
+		}
+		got := tc.text[ranges[0][0]:ranges[0][1]]
+		if !utf8.ValidString(got) || got != tc.want {
+			t.Fatalf("slice for (%q, %q) = %q (valid=%v), want %q", tc.text, tc.query, got, utf8.ValidString(got), tc.want)
+		}
+		_, starts := findAllSubstringsFoldInto(tc.text, tc.query, isASCIIString(tc.query), nil)
+		if len(starts) != 1 || starts[0] != ranges[0][0] {
+			t.Fatalf("findAllSubstringsFoldInto(%q, %q) = %v, want [%d]", tc.text, tc.query, starts, ranges[0][0])
+		}
+	}
+
+	state := NewSessionState("s-find-hist", "Find History Reveal")
+	state.AppendRow(NewMessageRow("cur-1", "t-cur", RoleAssistant, "latest", false))
+	longOld := strings.Repeat("history line\n", 12) + "needle-in-history"
+	oldUser := NewMessageRow("old-u1", "t-old", RoleUser, longOld, false)
+	oldTool := NewMessageRow("old-w1", "t-old", RoleTool, "", false)
+	oldTool.SetTools([]ToolBlock{
+		{ID: "b1", Kind: "tool", Name: "read_file", Path: "a.go", Status: ToolStatusDone},
+		{ID: "b2", Kind: "tool", Name: "grep", Output: "needle-tool-hist", Status: ToolStatusDone},
+	})
+	actions := &CallbackActions{
+		OnJumpToOutline: func(ent OutlineEntry) {
+			state.PrependHistory([]*MessageRow{oldUser, oldTool}, false, "")
+		},
+	}
+	state.Find.Query.Set("needle")
+	state.Find.Result.Set(FindResult{
+		Query:       "needle",
+		Phase:       "complete",
+		Total:       2,
+		ActiveIndex: 0,
+		Matches: []FindMatch{
+			{MessageID: "old-u1", Sequence: 1, Occurrence: 0},
+			{MessageID: "old-w1", Sequence: 2, Occurrence: 0},
+		},
+	})
+	if !RevealFindMatch(state, actions, FindMatch{MessageID: "old-u1", Sequence: 1, Occurrence: 0}) {
+		t.Fatal("expected RevealFindMatch to trigger history load for old-u1")
+	}
+	if !oldUser.UserExpanded.Peek() {
+		t.Fatal("expected UserExpanded=true after unloaded history match loaded")
+	}
+	if state.LandedRowID.Peek() != "old-u1" {
+		t.Fatalf("LandedRowID = %q, want old-u1", state.LandedRowID.Peek())
+	}
+
+	state2 := NewSessionState("s-find-hist-tool", "Find History Tool Reveal")
+	state2.AppendRow(NewMessageRow("cur-1", "t-cur", RoleAssistant, "latest", false))
+	oldTool2 := NewMessageRow("old-w2", "t-old", RoleTool, "", false)
+	oldTool2.SetTools([]ToolBlock{
+		{ID: "b1", Kind: "tool", Name: "read_file", Path: "a.go", Status: ToolStatusDone},
+		{ID: "b2", Kind: "tool", Name: "grep", Output: "needle-tool-hist", Status: ToolStatusDone},
+	})
+	actions2 := &CallbackActions{
+		OnJumpToOutline: func(OutlineEntry) {
+			state2.PrependHistory([]*MessageRow{oldTool2}, false, "")
+		},
+	}
+	state2.Find.Query.Set("needle-tool-hist")
+	state2.Find.Result.Set(FindResult{
+		Query:       "needle-tool-hist",
+		Phase:       "complete",
+		Total:       1,
+		ActiveIndex: 0,
+		Matches:     []FindMatch{{MessageID: "old-w2", Sequence: 1, Occurrence: 0}},
+	})
+	RevealFindMatch(state2, actions2, FindMatch{MessageID: "old-w2", Sequence: 1, Occurrence: 0})
+	if !state2.ExpandedToolRuns.PeekHas("old-w2:run:b1") {
+		t.Fatal("expected ExpandedToolRuns to expand old-w2:run:b1 after history load")
+	}
+	if state2.LandedRowID.Peek() != "old-w2" {
+		t.Fatalf("LandedRowID = %q, want old-w2", state2.LandedRowID.Peek())
+	}
+
+	sCanvas := NewSessionState("s-canvas-narrow", "Canvas Narrow")
+	sCanvas.CanvasWidth.Set(700)
+	sCanvas.OpenCanvas("c1", "Report", "# Hello")
+	ttC := ui.NewTester(func() {
+		ChatView(ChatViewProps{Tokens: testChatTokens(), State: sCanvas})
+	}, 500, 600)
+	defer ttC.Close()
+	ttC.Frame()
+	vpRect, ok := ttC.Find("Chat transcript viewport")
+	if !ok || vpRect.W < 200 {
+		t.Fatalf("narrow window with Canvas collapsed transcript width: rect=%+v ok=%v", vpRect, ok)
+	}
+	assertReactiveClean(t, ttC)
 }

@@ -6,6 +6,8 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/Rycen7822/NeoWarp/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/desktop/kit"
@@ -34,13 +36,14 @@ type FindResult struct {
 }
 
 type FindState struct {
-	Open        *ui.Signal[bool]
-	Query       *ui.Signal[string]
-	AnchorRowID *ui.Signal[string]
-	Result      *ui.Signal[FindResult]
-	gen         atomic.Uint64
-	mu          sync.Mutex
-	cancel      context.CancelFunc
+	Open          *ui.Signal[bool]
+	Query         *ui.Signal[string]
+	AnchorRowID   *ui.Signal[string]
+	Result        *ui.Signal[FindResult]
+	gen           atomic.Uint64
+	mu            sync.Mutex
+	cancel        context.CancelFunc
+	pendingReveal *FindMatch
 }
 
 func (f *FindState) cancelPending() {
@@ -50,10 +53,55 @@ func (f *FindState) cancelPending() {
 	f.mu.Lock()
 	cancel := f.cancel
 	f.cancel = nil
+	f.pendingReveal = nil
 	f.mu.Unlock()
 	if cancel != nil {
 		cancel()
 	}
+}
+
+func (f *FindState) setPendingReveal(m FindMatch) {
+	if f == nil {
+		return
+	}
+	cp := m
+	f.mu.Lock()
+	f.pendingReveal = &cp
+	f.mu.Unlock()
+}
+
+func (f *FindState) clearPendingReveal() {
+	if f == nil {
+		return
+	}
+	f.mu.Lock()
+	f.pendingReveal = nil
+	f.mu.Unlock()
+}
+
+func (f *FindState) takePendingRevealIfLoaded(state *SessionState) (FindMatch, *MessageRow, bool) {
+	if f == nil || state == nil {
+		return FindMatch{}, nil, false
+	}
+	f.mu.Lock()
+	pending := f.pendingReveal
+	f.mu.Unlock()
+	if pending == nil || pending.MessageID == "" {
+		return FindMatch{}, nil, false
+	}
+	row := state.Row(pending.MessageID)
+	if row == nil {
+		return FindMatch{}, nil, false
+	}
+	f.mu.Lock()
+	if f.pendingReveal == nil || f.pendingReveal.MessageID != pending.MessageID {
+		f.mu.Unlock()
+		return FindMatch{}, nil, false
+	}
+	matched := *f.pendingReveal
+	f.pendingReveal = nil
+	f.mu.Unlock()
+	return matched, row, true
 }
 
 func (f *FindState) invalidate() uint64 {
@@ -500,6 +548,71 @@ func StepFindMatch(state *SessionState, actions ChatActions, delta int) (FindMat
 	return m, true
 }
 
+func applyLoadedFindMatchState(state *SessionState, row *MessageRow, m FindMatch) {
+	if state == nil || row == nil {
+		return
+	}
+	if m.InUserFold || (row.Role == RoleUser && ShouldFoldUserMessage(row.Text.Peek())) {
+		row.UserExpanded.Set(true)
+	}
+	if row.TurnID != "" && state.SettledTurns.PeekHas(row.TurnID) {
+		state.ExpandedTurns.Add(row.TurnID)
+	}
+	runKey := m.ToolRunKey
+	if runKey == "" && state.Find != nil {
+		q := strings.TrimSpace(state.Find.Result.Peek().Query)
+		if q == "" {
+			q = strings.TrimSpace(state.Find.Query.Peek())
+		}
+		if q != "" {
+			hits := ScanRowMatches(row, q)
+			for _, h := range hits {
+				if h.Occurrence == m.Occurrence && h.ToolRunKey != "" {
+					runKey = h.ToolRunKey
+					break
+				}
+			}
+			if runKey == "" {
+				for _, h := range hits {
+					if h.ToolRunKey != "" {
+						runKey = h.ToolRunKey
+						break
+					}
+				}
+			}
+		}
+	}
+	if runKey != "" {
+		state.ExpandedToolRuns.Add(runKey)
+	}
+	if state.Find != nil {
+		res := state.Find.Result.Peek()
+		for _, blk := range row.Tools.Peek() {
+			if findResultMatchesBlock(res, row.ID, blk) {
+				open := state.DisclosureOpenSignal(toolBlockDisclosureKey(row, blk), true)
+				if !open.Peek() {
+					open.Set(true)
+				}
+			}
+		}
+	}
+	if state.LandedRowID != nil {
+		state.LandedRowID.Set(m.MessageID)
+	}
+}
+
+func (s *SessionState) consumePendingFindReveal() {
+	if s == nil || s.Find == nil {
+		return
+	}
+	m, row, ok := s.Find.takePendingRevealIfLoaded(s)
+	if !ok {
+		return
+	}
+	applyLoadedFindMatchState(s, row, m)
+	s.RevealRowAnimated(m.MessageID, false)
+}
+
 // RevealFindMatch expands folded turn, tool-run, and user containers before scrolling to m.
 func RevealFindMatch(state *SessionState, actions ChatActions, m FindMatch) bool {
 	if state == nil || m.MessageID == "" {
@@ -513,19 +626,18 @@ func RevealFindMatch(state *SessionState, actions ChatActions, m FindMatch) bool
 		state.ExpandedToolRuns.Add(m.ToolRunKey)
 	}
 	if row := state.Row(m.MessageID); row != nil {
-		if m.InUserFold || (row.Role == RoleUser && ShouldFoldUserMessage(row.Text.Peek())) {
-			row.UserExpanded.Set(true)
+		if state.Find != nil {
+			state.Find.clearPendingReveal()
 		}
-		if row.TurnID != "" && state.SettledTurns.PeekHas(row.TurnID) {
-			state.ExpandedTurns.Add(row.TurnID)
-		}
-		if state.LandedRowID != nil {
-			state.LandedRowID.Set(m.MessageID)
-		}
+		applyLoadedFindMatchState(state, row, m)
 		return state.RevealRowAnimated(m.MessageID, false)
 	}
 	if actions != nil {
+		if state.Find != nil {
+			state.Find.setPendingReveal(m)
+		}
 		actions.JumpToOutline(OutlineEntry{MessageID: m.MessageID, Sequence: m.Sequence})
+		state.consumePendingFindReveal()
 		return true
 	}
 	return false
@@ -550,7 +662,7 @@ func currentVisibleAnchorRowID(state *SessionState) string {
 	fold := ComputeTurnFold(rows, peekSetToMap(state.SettledTurns), peekSetToMap(state.ExpandedTurns))
 	visIdx := 0
 	for _, r := range rows {
-		if r == nil || fold.FoldedRowIDs[r.ID] {
+		if isTranscriptRowHidden(r, fold, false) {
 			continue
 		}
 		if visIdx == first {
@@ -796,6 +908,74 @@ func findFirstSubstringFold(haystack, needleLower string, needleASCII bool) (str
 	return low, idx, true
 }
 
+func findAllSubstringRangesFoldInto(haystack, needleLower string, needleASCII bool, dst [][2]int) (string, [][2]int) {
+	if haystack == "" || needleLower == "" {
+		return "", dst[:0]
+	}
+	ranges := dst[:0]
+	nLen := len(needleLower)
+	if needleASCII && isASCIIString(haystack) {
+		start := 0
+		for start <= len(haystack)-nLen {
+			idx := indexFoldASCII(haystack[start:], needleLower)
+			if idx < 0 {
+				break
+			}
+			pos := start + idx
+			ranges = append(ranges, [2]int{pos, pos + nLen})
+			start = pos + nLen
+		}
+		return "", ranges
+	}
+	low := strings.ToLower(haystack)
+	first := strings.Index(low, needleLower)
+	if first < 0 {
+		return low, ranges
+	}
+	origOff := 0
+	lowOff := 0
+	lowPos := first
+	for {
+		matchStartLow := lowPos
+		matchEndLow := lowPos + nLen
+		for origOff < len(haystack) {
+			r, origW := utf8.DecodeRuneInString(haystack[origOff:])
+			lowW := utf8.RuneLen(unicode.ToLower(r))
+			if lowOff+lowW > matchStartLow {
+				break
+			}
+			origOff += origW
+			lowOff += lowW
+		}
+		origStart := origOff
+		for origOff < len(haystack) && lowOff < matchEndLow {
+			r, origW := utf8.DecodeRuneInString(haystack[origOff:])
+			lowW := utf8.RuneLen(unicode.ToLower(r))
+			origOff += origW
+			lowOff += lowW
+		}
+		origEnd := origOff
+		if origEnd > origStart {
+			ranges = append(ranges, [2]int{origStart, origEnd})
+		}
+		nextStart := matchEndLow
+		if nextStart > len(low)-nLen {
+			break
+		}
+		rel := strings.Index(low[nextStart:], needleLower)
+		if rel < 0 {
+			break
+		}
+		lowPos = nextStart + rel
+	}
+	return low, ranges
+}
+
+func findAllSubstringRangesFold(haystack, needleLower string) [][2]int {
+	_, ranges := findAllSubstringRangesFoldInto(haystack, needleLower, isASCIIString(needleLower), nil)
+	return ranges
+}
+
 func findAllSubstringsFoldInto(haystack, needleLower string, needleASCII bool, dst []int) (string, []int) {
 	if haystack == "" || needleLower == "" {
 		return "", dst[:0]
@@ -815,16 +995,9 @@ func findAllSubstringsFoldInto(haystack, needleLower string, needleASCII bool, d
 		}
 		return "", positions
 	}
-	low := strings.ToLower(haystack)
-	start := 0
-	for start <= len(low)-nLen {
-		idx := strings.Index(low[start:], needleLower)
-		if idx < 0 {
-			break
-		}
-		pos := start + idx
-		positions = append(positions, pos)
-		start = pos + nLen
+	low, ranges := findAllSubstringRangesFoldInto(haystack, needleLower, needleASCII, nil)
+	for _, rg := range ranges {
+		positions = append(positions, rg[0])
 	}
 	return low, positions
 }

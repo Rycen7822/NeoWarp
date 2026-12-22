@@ -2,6 +2,7 @@ package chat
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -744,12 +745,33 @@ func VisibleRowIndex(
 	return -1
 }
 
+func isTranscriptRowHidden(row *MessageRow, fold TurnFoldResult, reactive bool) bool {
+	if row == nil || fold.FoldedRowIDs[row.ID] || fold.WorkRuns.HiddenRowIDs[row.ID] {
+		return true
+	}
+	if row.Role == RoleReasoning && rowStreamingValue(row, reactive) &&
+		strings.TrimSpace(rowTextValue(row, reactive)) == "" && len(rowToolsValue(row, reactive)) == 0 {
+		return true
+	}
+	return false
+}
+
 func visibleRowIndexWithRuns(
 	rows []*MessageRow,
 	settled map[string]bool,
 	expanded map[string]bool,
 	messageID string,
 ) int {
+	idx, _ := visibleRowIndexAndCountWithRuns(rows, settled, expanded, messageID)
+	return idx
+}
+
+func visibleRowIndexAndCountWithRuns(
+	rows []*MessageRow,
+	settled map[string]bool,
+	expanded map[string]bool,
+	messageID string,
+) (int, int) {
 	fold := ComputeTurnFold(rows, settled, expanded)
 	targetID := messageID
 	if fold.WorkRuns.HiddenRowIDs[messageID] {
@@ -762,17 +784,18 @@ func visibleRowIndexWithRuns(
 			}
 		}
 	}
+	foundIdx := -1
 	vis := 0
 	for _, r := range rows {
-		if r == nil || fold.FoldedRowIDs[r.ID] || fold.WorkRuns.HiddenRowIDs[r.ID] {
+		if isTranscriptRowHidden(r, fold, false) {
 			continue
 		}
-		if r.ID == targetID {
-			return vis
+		if r.ID == targetID && foundIdx < 0 {
+			foundIdx = vis
 		}
 		vis++
 	}
-	return -1
+	return foundIdx, vis
 }
 
 func turnFoldInfoEqual(a, b *TurnFoldInfo) bool {
@@ -799,6 +822,27 @@ func workRunGroupEqual(a, b *WorkRunGroup) bool {
 		slices.Equal(a.Blocks, b.Blocks)
 }
 
+func workRunResultEqual(a, b WorkRunResult) bool {
+	if !maps.Equal(a.HiddenRowIDs, b.HiddenRowIDs) || !maps.Equal(a.RunByRowID, b.RunByRowID) {
+		return false
+	}
+	return maps.EqualFunc(a.RunsByAnchor, b.RunsByAnchor, func(x, y WorkRunGroup) bool {
+		return workRunGroupEqual(&x, &y)
+	})
+}
+
+func turnFoldResultEqual(a, b TurnFoldResult) bool {
+	if !maps.Equal(a.FoldedRowIDs, b.FoldedRowIDs) || !maps.Equal(a.ActionHolderIDs, b.ActionHolderIDs) {
+		return false
+	}
+	if !maps.EqualFunc(a.AnchorsByRow, b.AnchorsByRow, func(x, y TurnFoldInfo) bool {
+		return turnFoldInfoEqual(&x, &y)
+	}) {
+		return false
+	}
+	return workRunResultEqual(a.WorkRuns, b.WorkRuns)
+}
+
 func toolSegmentEqual(a, b *ToolSegment) bool {
 	if a == nil || b == nil {
 		return a == b
@@ -809,7 +853,26 @@ func toolSegmentEqual(a, b *ToolSegment) bool {
 		slices.Equal(a.Blocks, b.Blocks)
 }
 
+func toolSegmentsEqual(a, b []ToolSegment) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if !toolSegmentEqual(&a[i], &b[i]) {
+			return false
+		}
+	}
+	return true
+}
+
 func toolBlockPtrEqual(a, b *ToolBlock) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+func diffFileSummaryPtrEqual(a, b *DiffFileSummary) bool {
 	if a == nil || b == nil {
 		return a == b
 	}

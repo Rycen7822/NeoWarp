@@ -242,6 +242,7 @@ func buildReasoningMarkdownOptions(t kit.Tokens, ct chatTokens, actions ChatActi
 		PreserveLineBreaks: true,
 		CodeLink:           chatMarkdownCodeLink,
 		OnLink:             chatMarkdownOnLink(actions),
+		Reveal:             &markdown.Reveal{Unit: markdown.AtOnce, Fade: -1},
 	}
 	registerChatMarkdownMeta(opts, ct.FontScale)
 	opts.CodeBlock = func(b *markdown.CodeBlockView) {
@@ -734,7 +735,7 @@ func renderAssistantMessageRow(
 
 			segMemo := ui.NewMemoFunc(func() []ToolSegment {
 				return GroupToolBlocks(row.ID, row.Tools.Get())
-			}, nil)
+			}, toolSegmentsEqual)
 			segKeys := ui.NewMemoFunc(func() []string {
 				segs := segMemo.Get()
 				keys := make([]string, len(segs))
@@ -793,13 +794,14 @@ func renderAssistantMessageRow(
 				row.DeclarativeHost.InlineView(viewID, onExpand)
 			}
 
-			ui.Dynamic(func() {
+			hasTurnDiffs := ui.NewMemo(func() bool {
 				if row.turnSummaryRev != nil {
 					_ = row.turnSummaryRev.Get()
 				}
-				if row.TurnSummary != nil && len(row.TurnSummary.Files) > 0 {
-					renderTurnDiffRollup(t, state, actions, row)
-				}
+				return row.TurnSummary != nil && len(row.TurnSummary.Files) > 0
+			})
+			ui.Show(hasTurnDiffs, func() {
+				renderTurnDiffRollup(t, state, actions, row)
 			})
 
 			ui.Show(func() bool { return row.Metadata.Get() != "" }, func() {
@@ -853,8 +855,15 @@ func renderRotatingChevron(open *ui.Signal[bool], color s.Color) {
 }
 
 func syncedSetOpenSignal(set *ui.Set[string], key string) *ui.Signal[bool] {
-	open := ui.NewSignal(set.PeekHas(key))
-	ui.Watch(func() bool { return set.Has(key) }, func(v, _ bool) {
+	return syncedSetOpenSignalWithInit(set, key, set.PeekHas(key))
+}
+
+func syncedSetOpenSignalWithInit(set *ui.Set[string], key string, initOpen bool) *ui.Signal[bool] {
+	open := ui.NewSignal(initOpen)
+	ui.Watch(func() bool { return set.Has(key) }, func(v, prev bool) {
+		if v == prev {
+			return
+		}
 		if open.Peek() != v {
 			open.Set(v)
 		}
@@ -1262,7 +1271,20 @@ func renderCrossRowWorkRun(
 	runMemo *ui.Memo[*WorkRunGroup],
 ) {
 	runKey := "workrun:" + anchorRowID
-	open := syncedSetOpenSignal(state.ExpandedToolRuns, runKey)
+	initOpen := state.ExpandedToolRuns.PeekHas(runKey)
+	if !initOpen && !state.isToolRunManuallySet(runKey) {
+		if grp := runMemo.Peek(); grp != nil && state.hasManuallyExpandedWorkRun(grp.Rows) {
+			initOpen = true
+			if c := ui.Current(); c != nil {
+				c.Post(func() {
+					if !state.isToolRunManuallySet(runKey) && !state.ExpandedToolRuns.PeekHas(runKey) {
+						state.ExpandedToolRuns.Add(runKey)
+					}
+				})
+			}
+		}
+	}
+	open := syncedSetOpenSignalWithInit(state.ExpandedToolRuns, runKey, initOpen)
 	baseCT := resolveChatTokens(t, state.FontScale.Peek())
 
 	co := ui.CollapsibleBase(open)
@@ -1281,6 +1303,7 @@ func renderCrossRowWorkRun(
 	).OnClick(func() {
 		state.HoldPlace()
 		next := !open.Peek()
+		state.markToolRunManual(runKey)
 		open.Set(next)
 		state.ExpandedToolRuns.Set(runKey, next)
 	}).Children(func() {
@@ -1416,7 +1439,20 @@ func renderGroupedToolRun(
 	runKey string,
 	segMemo *ui.Memo[*ToolSegment],
 ) {
-	open := syncedSetOpenSignal(state.ExpandedToolRuns, runKey)
+	initOpen := state.ExpandedToolRuns.PeekHas(runKey)
+	if !initOpen && !state.isToolRunManuallySet(runKey) {
+		if seg := segMemo.Peek(); seg != nil && state.hasManuallyExpandedToolBlock(row, seg.Blocks) {
+			initOpen = true
+			if c := ui.Current(); c != nil {
+				c.Post(func() {
+					if !state.isToolRunManuallySet(runKey) && !state.ExpandedToolRuns.PeekHas(runKey) {
+						state.ExpandedToolRuns.Add(runKey)
+					}
+				})
+			}
+		}
+	}
+	open := syncedSetOpenSignalWithInit(state.ExpandedToolRuns, runKey, initOpen)
 	baseCT := resolveChatTokens(t, state.FontScale.Peek())
 
 	co := ui.CollapsibleBase(open)
@@ -1435,6 +1471,7 @@ func renderGroupedToolRun(
 	).OnClick(func() {
 		state.HoldPlace()
 		next := !open.Peek()
+		state.markToolRunManual(runKey)
 		open.Set(next)
 		state.ExpandedToolRuns.Set(runKey, next)
 	}).Children(func() {
@@ -1746,10 +1783,23 @@ func renderReasoningBlock(
 					}),
 					s.Overflow(s.Scroll),
 				).Children(func() {
+					isDone := func() bool { return !isLive() }
 					ui.Dynamic(func() {
 						ct := resolveChatTokens(t, state.FontScale.Get())
 						mdOpts := buildReasoningMarkdownOptions(t, ct, actions)
-						markdown.View(bodySig.Get(), mdOpts).Style(s.Width(s.Fill))
+						findQ := activeFindQuery(state)
+						if findQ != "" {
+							mdText := func() string {
+								return injectFindMarks(bodySig.Get(), findQ)
+							}
+							markdown.View(mdText, mdOpts).Style(s.Width(s.Fill))
+							return
+						}
+						if isLivePeek() {
+							markdown.Stream(bodySig, isDone, mdOpts).Style(s.Width(s.Fill))
+							return
+						}
+						markdown.View(bodySig, mdOpts).Style(s.Width(s.Fill))
 					})
 				})
 			})
@@ -1786,20 +1836,31 @@ func bindReasoningAutoScroll(
 	ent := state.reasoningScrollState(key)
 	scroll := ent.scroll
 
+	prevY := ui.Untrack(scroll.Y)
+	prevMaxY := ui.Untrack(scroll.MaxY)
 	ui.Watch(func() [2]float32 {
 		return [2]float32{scroll.Y(), scroll.MaxY()}
-	}, func(cur, prev [2]float32) {
+	}, func(cur, _ [2]float32) {
 		y, maxY := cur[0], cur[1]
-		prevY, prevMaxY := prev[0], prev[1]
 		if maxY <= 0 {
 			ent.autoFollow = true
+			prevY, prevMaxY = y, maxY
+			return
+		}
+		if y < prevY-1 && maxY-y > 1 {
+			ent.autoFollow = false
+			prevY, prevMaxY = y, maxY
 			return
 		}
 		if maxY > prevMaxY && y >= prevY-1 && ent.autoFollow && isLivePeek() && open.Peek() {
 			scroll.ScrollTo(0, math.MaxFloat32)
+			prevY, prevMaxY = y, maxY
 			return
 		}
-		ent.autoFollow = maxY-y <= 36
+		if !ent.autoFollow && ((y > prevY+1 && maxY-y <= 16) || maxY-y <= 1) {
+			ent.autoFollow = true
+		}
+		prevY, prevMaxY = y, maxY
 	})
 
 	if isLivePeek() && open.Peek() && ent.autoFollow {
@@ -2158,38 +2219,110 @@ func renderSingleToolBlock(
 		return strings.TrimSpace(pres.verb + " " + pres.target)
 	}
 
-	renderDrawerBody := func() {
-		ui.Dynamic(func() {
-			blk := blkMemo.Get()
-			if blk == nil {
-				return
-			}
-			ct := resolveChatTokens(t, state.FontScale.Get())
-			pres := resolveToolBlockPresentation(t, *blk)
-			if blk.Command != "" || blk.Output != "" {
-				renderToolOutputDrawer(ct, state, openKey, blk.Command, blk.Output, blk.Status == ToolStatusFailed)
-			}
-			if blk.DiffPatch != "" {
-				renderInlineDiffCard(t, ct, pres.linkPath, blk.DiffPatch)
-			}
-		})
+	type toolHeaderSpec struct {
+		iconName    string
+		displayVerb string
+		status      ToolStatus
+		target      string
+		hasFileLink bool
+		linkPath    string
+		linkLine    int
 	}
-
-	layoutMode := ui.NewMemo(func() int {
+	headerMemo := ui.NewMemo(func() toolHeaderSpec {
 		blk := blkMemo.Get()
 		if blk == nil {
-			return 0
-		}
-		hasDrawer := blk.Output != "" || blk.DiffPatch != "" || blk.Command != ""
-		if !hasDrawer {
-			return 1
+			return toolHeaderSpec{}
 		}
 		pres := resolveToolBlockPresentation(t, *blk)
-		if pres.useFileLink && actions != nil && pres.linkPath != "" {
-			return 2
+		return toolHeaderSpec{
+			iconName:    pres.iconName,
+			displayVerb: pres.displayVerb,
+			status:      blk.Status,
+			target:      pres.target,
+			hasFileLink: pres.useFileLink && actions != nil && pres.linkPath != "",
+			linkPath:    pres.linkPath,
+			linkLine:    pres.linkLine,
 		}
-		return 3
 	})
+	type toolLeadSpec struct {
+		iconName    string
+		displayVerb string
+		status      ToolStatus
+		target      string
+		hasFileLink bool
+	}
+	leadMemo := ui.NewMemo(func() toolLeadSpec {
+		h := headerMemo.Get()
+		return toolLeadSpec{
+			iconName:    h.iconName,
+			displayVerb: h.displayVerb,
+			status:      h.status,
+			target:      h.target,
+			hasFileLink: h.hasFileLink,
+		}
+	})
+	hasFileLink := ui.NewMemo(func() bool {
+		return headerMemo.Get().hasFileLink
+	})
+	type toolFileLinkSpec struct {
+		path string
+		line int
+	}
+	fileLinkMemo := ui.NewMemo(func() toolFileLinkSpec {
+		h := headerMemo.Get()
+		return toolFileLinkSpec{path: h.linkPath, line: h.linkLine}
+	})
+	diffCountsMemo := ui.NewMemo(func() [2]int {
+		blk := blkMemo.Get()
+		if blk == nil {
+			return [2]int{}
+		}
+		return [2]int{blk.Additions, blk.Deletions}
+	})
+	metaStatusMemo := ui.NewMemo(func() ToolStatus {
+		blk := blkMemo.Get()
+		if blk == nil {
+			return ""
+		}
+		return blk.Status
+	})
+	hasBlock := ui.NewMemo(func() bool {
+		return blkMemo.Get() != nil
+	})
+	hasDrawer := ui.NewMemo(func() bool {
+		blk := blkMemo.Get()
+		return blk != nil && (blk.Output != "" || blk.DiffPatch != "" || blk.Command != "")
+	})
+	hasOutputDrawer := ui.NewMemo(func() bool {
+		blk := blkMemo.Get()
+		return blk != nil && (blk.Command != "" || blk.Output != "")
+	})
+	diffSpec := ui.NewMemo(func() [2]string {
+		blk := blkMemo.Get()
+		if blk == nil || blk.DiffPatch == "" {
+			return [2]string{}
+		}
+		pres := resolveToolBlockPresentation(t, *blk)
+		return [2]string{pres.linkPath, blk.DiffPatch}
+	})
+	hasDiffDrawer := ui.NewMemo(func() bool {
+		return diffSpec.Get()[1] != ""
+	})
+
+	renderDrawerBody := func() {
+		ui.Show(hasOutputDrawer, func() {
+			renderReactiveToolOutputDrawer(t, state, openKey, blkMemo)
+		})
+		ui.Show(hasDiffDrawer, func() {
+			renderReactiveInlineDiffCard(
+				t,
+				state,
+				openKey+":diff",
+				func() string { return diffSpec.Get()[0] },
+				func() string { return diffSpec.Get()[1] },
+			)
+		})
+	}
 
 	viewedImage := ui.NewMemo(func() string {
 		if blk := blkMemo.Get(); blk != nil {
@@ -2198,30 +2331,23 @@ func renderSingleToolBlock(
 		return ""
 	})
 
-	renderIconAndVerb := func(ct chatTokens, blk ToolBlock, pres toolBlockPresentation) {
-		ui.Box().Style(s.TextColor(toolBlockIconColor(ct, blk.Status)), s.NoShrink(true)).Children(func() {
-			icons.Render(pres.iconName, 14)
-		})
-		ui.Text(pres.displayVerb).Style(
-			ct.sansStyle(ct.BodySize, s.Regular),
-			s.TextColor(ct.MutedInk),
-			s.NoWrap(true),
-		)
-	}
-
-	renderLeadWithTarget := func() {
+	renderLeadContent := func(includeTarget bool) {
 		ui.Dynamic(func() {
-			blk := blkMemo.Get()
-			if blk == nil {
+			h := leadMemo.Get()
+			if h.displayVerb == "" && h.iconName == "" {
 				return
 			}
 			ct := resolveChatTokens(t, state.FontScale.Get())
-			pres := resolveToolBlockPresentation(t, *blk)
-			renderIconAndVerb(ct, *blk, pres)
-			if pres.useFileLink {
-				renderFileButton(ct, pres.linkPath, pres.linkLine)
-			} else if pres.target != "" {
-				ui.Text(pres.target).Style(
+			ui.Box().Style(s.TextColor(toolBlockIconColor(ct, h.status)), s.NoShrink(true)).Children(func() {
+				icons.Render(h.iconName, 14)
+			})
+			ui.Text(h.displayVerb).Style(
+				ct.sansStyle(ct.BodySize, s.Regular),
+				s.TextColor(ct.MutedInk),
+				s.NoWrap(true),
+			)
+			if includeTarget && !h.hasFileLink && h.target != "" {
+				ui.Text(h.target).Style(
 					ct.sansStyle(ct.BodySize, s.Regular),
 					s.TextColor(ct.BodyInk),
 					s.SingleLine(true),
@@ -2229,117 +2355,85 @@ func renderSingleToolBlock(
 					s.Shrink(1),
 				)
 			}
-			if blk.Additions > 0 || blk.Deletions > 0 {
-				renderChatDiffCounts(ct, blk.Additions, blk.Deletions)
+		})
+	}
+
+	renderFileLinkSlot := func() {
+		ui.Show(hasFileLink, func() {
+			ui.Dynamic(func() {
+				fl := fileLinkMemo.Get()
+				ct := resolveChatTokens(t, state.FontScale.Get())
+				renderFileButton(ct, fl.path, fl.line)
+			})
+		})
+	}
+
+	renderDiffCountsSlot := func() {
+		ui.Dynamic(func() {
+			dc := diffCountsMemo.Get()
+			if dc[0] > 0 || dc[1] > 0 {
+				ct := resolveChatTokens(t, state.FontScale.Get())
+				renderChatDiffCounts(ct, dc[0], dc[1])
 			}
 		})
 	}
 
 	renderMetaSlot := func() {
 		ui.Dynamic(func() {
-			blk := blkMemo.Get()
-			if blk == nil {
-				return
-			}
+			st := metaStatusMemo.Get()
 			ct := resolveChatTokens(t, state.FontScale.Get())
-			renderMeta(ct, *blk)
+			renderMeta(ct, ToolBlock{Status: st})
 		})
 	}
 
 	ui.Column().Role(ui.RoleGroup).Label("Tool block " + blkID).Style(s.Width(s.Fill)).Children(func() {
-		ui.Dynamic(func() {
-			switch layoutMode.Get() {
-			case 2:
-				var co *ui.CollapsibleParts
-				ui.Row().Style(
-					s.Width(s.Fill),
-					s.MinHeight(26),
-					s.Align(s.Center),
-					s.Gap(6),
-					s.Padding(2, 0),
-				).Children(func() {
-					co = ui.CollapsibleBase(open)
-					co.Trigger.Label(triggerLabel).Style(
-						s.MinHeight(24),
-						s.Align(s.Center),
-						s.Gap(6),
-						s.Radius(ChatRadiusSM),
-						s.Background(s.Transparent),
-						s.Cursor(s.CursorPointer),
-						s.Hover(s.TextColor(baseCT.StrongInk)),
-						baseCT.focusRingAttr(),
-					).OnClick(toggleOpen).Children(func() {
-						ui.Dynamic(func() {
-							blk := blkMemo.Get()
-							if blk == nil {
-								return
-							}
-							ct := resolveChatTokens(t, state.FontScale.Get())
-							renderIconAndVerb(ct, *blk, resolveToolBlockPresentation(t, *blk))
-						})
-					})
-					ui.Dynamic(func() {
-						blk := blkMemo.Get()
-						if blk == nil {
-							return
-						}
-						ct := resolveChatTokens(t, state.FontScale.Get())
-						pres := resolveToolBlockPresentation(t, *blk)
-						renderFileButton(ct, pres.linkPath, pres.linkLine)
-					})
-					tail := ui.Row().Style(
-						s.Grow(1),
-						s.MinWidth(0),
-						s.MinHeight(24),
-						s.Align(s.Center),
-						s.Gap(6),
-						s.Cursor(s.CursorPointer),
-					)
-					tail.OnClick(toggleOpen)
-					tail.Children(func() {
-						ui.Dynamic(func() {
-							blk := blkMemo.Get()
-							if blk == nil {
-								return
-							}
-							ct := resolveChatTokens(t, state.FontScale.Get())
-							if blk.Additions > 0 || blk.Deletions > 0 {
-								renderChatDiffCounts(ct, blk.Additions, blk.Deletions)
-							}
-						})
-						ui.Spacer()
-						renderMetaSlot()
-						renderRotatingChevron(open, baseCT.HintInk)
-					})
-				})
-				co.Panel(func(panel ui.Element) {
-					panel.Style(s.Width(s.Fill), s.Padding(4, 0, 4, 20), s.Gap(6), kit.CollapseMotion())
-					renderDrawerBody()
-				})
-			case 3:
-				co := ui.CollapsibleBase(open)
+		ui.Show(hasDrawer, func() {
+			var co *ui.CollapsibleParts
+			ui.Row().Style(
+				s.Width(s.Fill),
+				s.MinHeight(26),
+				s.Align(s.Center),
+				s.Gap(6),
+				s.Padding(2, 0),
+			).Children(func() {
+				co = ui.CollapsibleBase(open)
 				co.Trigger.Label(triggerLabel).Style(
-					s.Width(s.Fill),
-					s.MinHeight(26),
+					s.MinHeight(24),
 					s.Align(s.Center),
 					s.Gap(6),
-					s.Padding(2, 0),
 					s.Radius(ChatRadiusSM),
 					s.Background(s.Transparent),
 					s.Cursor(s.CursorPointer),
 					s.Hover(s.TextColor(baseCT.StrongInk)),
 					baseCT.focusRingAttr(),
+					s.MinWidth(0),
+					s.Shrink(1),
 				).OnClick(toggleOpen).Children(func() {
-					renderLeadWithTarget()
+					renderLeadContent(true)
+				})
+				renderFileLinkSlot()
+				tail := ui.Row().Style(
+					s.Grow(1),
+					s.MinWidth(0),
+					s.MinHeight(24),
+					s.Align(s.Center),
+					s.Gap(6),
+					s.Cursor(s.CursorPointer),
+				)
+				tail.OnClick(toggleOpen)
+				tail.Children(func() {
+					renderDiffCountsSlot()
 					ui.Spacer()
 					renderMetaSlot()
 					renderRotatingChevron(open, baseCT.HintInk)
 				})
-				co.Panel(func(panel ui.Element) {
-					panel.Style(s.Width(s.Fill), s.Padding(4, 0, 4, 20), s.Gap(6), kit.CollapseMotion())
-					renderDrawerBody()
-				})
-			case 1:
+			})
+			co.Panel(func(panel ui.Element) {
+				panel.Style(s.Width(s.Fill), s.Padding(4, 0, 4, 20), s.Gap(6), kit.CollapseMotion())
+				renderDrawerBody()
+			})
+		}, func() {
+			ui.Show(hasBlock, func() {
 				ui.Row().Style(
 					s.Width(s.Fill),
 					s.MinHeight(26),
@@ -2347,11 +2441,13 @@ func renderSingleToolBlock(
 					s.Gap(6),
 					s.Padding(2, 0),
 				).Children(func() {
-					renderLeadWithTarget()
+					renderLeadContent(true)
+					renderFileLinkSlot()
+					renderDiffCountsSlot()
 					ui.Spacer()
 					renderMetaSlot()
 				})
-			}
+			})
 		})
 
 		ui.Dynamic(func() {
@@ -2444,39 +2540,77 @@ func renderViewedImageThumb(ct chatTokens, state *SessionState, imgPath string) 
 	})
 }
 
-func renderToolOutputDrawer(ct chatTokens, state *SessionState, openKey, command, output string, isError bool) {
+func renderReactiveToolOutputDrawer(
+	t kit.Tokens,
+	state *SessionState,
+	openKey string,
+	blkMemo *ui.Memo[*ToolBlock],
+) {
+	baseCT := resolveChatTokens(t, state.FontScale.Peek())
 	showFull := state.DisclosureOpenSignal(openKey+":full", false)
-	preview, truncated := truncateRunes(output, ToolOutputMaxPreviewRunes)
-	borderCol := ct.HairlineSubtle
-	outInk := ct.MutedInk
-	if isError {
-		borderCol = ct.ErrorInk.Alpha(0.32)
-		outInk = ct.ErrorInk
-	}
+	drawerScroll := state.toolScrollState(openKey)
 
-	ui.Column().Style(
+	cmdMemo := ui.NewMemo(func() string {
+		blk := blkMemo.Get()
+		if blk == nil {
+			return ""
+		}
+		return blk.Command
+	})
+	hasCmd := ui.NewMemo(func() bool {
+		return strings.TrimSpace(cmdMemo.Get()) != ""
+	})
+	outMemo := ui.NewMemo(func() string {
+		blk := blkMemo.Get()
+		if blk == nil {
+			return ""
+		}
+		return blk.Output
+	})
+	hasOut := ui.NewMemo(func() bool {
+		return outMemo.Get() != ""
+	})
+	isErrorMemo := ui.NewMemo(func() bool {
+		blk := blkMemo.Get()
+		return blk != nil && blk.Status == ToolStatusFailed
+	})
+
+	ui.Column().TrackScroll(drawerScroll).Style(
 		s.Width(s.Fill),
 		s.MaxHeight(ToolOutputMaxHeightPX),
 		s.Overflow(s.Scroll),
 		s.Radius(ChatRadiusMD),
-		s.Background(ct.CodeBG),
-		s.BorderWidth(ct.BorderWidth),
-		s.BorderColor(borderCol),
+		s.Background(baseCT.CodeBG),
+		s.BorderWidth(baseCT.BorderWidth),
+		s.Dynamic(func() s.Attr {
+			if isErrorMemo.Get() {
+				return s.BorderColor(baseCT.ErrorInk.Alpha(0.32))
+			}
+			return s.BorderColor(baseCT.HairlineSubtle)
+		}),
 		s.Padding(8, 10),
 		s.Gap(6),
 	).Children(func() {
-		if strings.TrimSpace(command) != "" {
+		ui.Show(hasCmd, func() {
 			ui.Dynamic(func() {
+				ct := resolveChatTokens(t, state.FontScale.Get())
 				findQ := activeFindQuery(state)
 				cmdStyle := s.Of(ct.monoStyle(ct.CodeSize), s.TextColor(ct.StrongInk), s.Width(s.Fill))
-				renderFindHighlightedText("$ "+command, findQ, cmdStyle, ct.FindMatchBG)
+				renderFindHighlightedText("$ "+cmdMemo.Get(), findQ, cmdStyle, ct.FindMatchBG)
 			})
-		}
-		if output != "" {
+		})
+		ui.Show(hasOut, func() {
 			ui.Dynamic(func() {
+				ct := resolveChatTokens(t, state.FontScale.Get())
+				output := outMemo.Get()
+				preview, truncated := truncateRunes(output, ToolOutputMaxPreviewRunes)
 				shown := preview
 				if !truncated || showFull.Get() {
 					shown = output
+				}
+				outInk := ct.MutedInk
+				if isErrorMemo.Get() {
+					outInk = ct.ErrorInk
 				}
 				findQ := activeFindQuery(state)
 				outStyle := s.Of(ct.monoStyle(ct.CodeSize), s.TextColor(outInk), s.Width(s.Fill))
@@ -2487,7 +2621,7 @@ func renderToolOutputDrawer(ct chatTokens, state *SessionState, openKey, command
 					}, s.AlignSelf(s.Start))
 				}
 			})
-		}
+		})
 	})
 }
 
@@ -2538,87 +2672,144 @@ func renderTurnDiffRollup(
 	actions ChatActions,
 	row *MessageRow,
 ) {
-	sum := row.TurnSummary
-	if sum == nil || len(sum.Files) == 0 {
-		return
-	}
+	baseCT := resolveChatTokens(t, state.FontScale.Peek())
 	rollupOpen := state.DisclosureOpenSignal(row.ID+":diff-rollup", true)
 	showAllFiles := state.DisclosureOpenSignal(row.ID+":diff-all", false)
-	singleFile := len(sum.Files) == 1
 
-	ui.Dynamic(func() {
-		ct := resolveChatTokens(t, state.FontScale.Get())
-		frame := ui.Column().Role(ui.RoleGroup).Label("Turn diff rollup").Style(
-			s.Width(s.Fill),
-			s.Radius(ChatRadiusMD),
-			s.Background(s.Transparent),
-			s.BorderWidth(ct.BorderWidth),
-			s.BorderColor(ct.HairlineSubtle),
-			s.Overflow(s.Clip),
-		)
-		frame.Children(func() {
-			if !singleFile {
-				countLabel := t.Plural(len(sum.Files), i18n.KeyChatFilesChangedSingular, i18n.KeyChatFilesChangedPlural)
-				hdr := ui.Row().Role(ui.RoleButton).Label("Toggle changed files").Focusable().Style(
-					s.Width(s.Fill),
-					s.MinHeight(30),
-					s.Align(s.Center),
-					s.Gap(8),
-					s.Padding(4, 10),
-					s.Background(s.Transparent),
-					s.Cursor(s.CursorPointer),
-					s.Hover(s.Background(ct.HoverBG)),
-					ct.focusRingAttr(),
-					s.Dynamic(func() s.Attr {
-						if rollupOpen.Get() {
-							return s.Of(s.BorderWidth(0, 0, ct.BorderWidth, 0), s.BorderColor(ct.HairlineSubtle))
-						}
-						return s.Of()
-					}),
-				)
-				hdr.OnClick(func() {
-					state.HoldPlace()
-					next := !rollupOpen.Peek()
-					rollupOpen.Set(next)
-					row.DiffOpen.Set(next)
-				})
-				hdr.Children(func() {
-					ui.Box().Style(s.TextColor(ct.MutedInk), s.NoShrink(true)).Children(func() {
-						icons.Render(icons.GitDiff, 14)
-					})
-					ui.Text(countLabel).Style(
-						ct.sansStyle(ct.UISize, s.Medium),
-						s.TextColor(ct.BodyInk),
-						s.NoWrap(true),
-					)
-					ui.Spacer()
-					renderChatDiffCounts(ct, sum.TotalAdditions, sum.TotalDeletions)
-					renderRotatingChevron(rollupOpen, ct.HintInk)
-				})
+	filesMemo := ui.NewMemoFunc(func() []DiffFileSummary {
+		if row.turnSummaryRev != nil {
+			_ = row.turnSummaryRev.Get()
+		}
+		if row.TurnSummary == nil {
+			return nil
+		}
+		return row.TurnSummary.Files
+	}, slices.Equal)
+	singleFile := ui.NewMemo(func() bool {
+		return len(filesMemo.Get()) == 1
+	})
+	totalsMemo := ui.NewMemo(func() [3]int {
+		if row.turnSummaryRev != nil {
+			_ = row.turnSummaryRev.Get()
+		}
+		if row.TurnSummary == nil {
+			return [3]int{}
+		}
+		return [3]int{len(row.TurnSummary.Files), row.TurnSummary.TotalAdditions, row.TurnSummary.TotalDeletions}
+	})
+	visiblePaths := ui.NewMemoFunc(func() []string {
+		files := filesMemo.Get()
+		limit := len(files)
+		if limit > turnDiffRollupVisibleCap && !showAllFiles.Get() {
+			limit = turnDiffRollupVisibleCap
+		}
+		paths := make([]string, 0, limit)
+		seen := make(map[string]bool, limit)
+		for i := range limit {
+			p := files[i].Path
+			if seen[p] {
+				continue
 			}
+			seen[p] = true
+			paths = append(paths, p)
+		}
+		return paths
+	}, slices.Equal)
+	moreCount := ui.NewMemo(func() int {
+		files := filesMemo.Get()
+		if showAllFiles.Get() || len(files) <= turnDiffRollupVisibleCap {
+			return 0
+		}
+		return len(files) - turnDiffRollupVisibleCap
+	})
 
-			ui.Show(func() bool { return singleFile || rollupOpen.Get() }, func() {
-				ui.Dynamic(func() {
-					files := sum.Files
-					capped := len(files) > turnDiffRollupVisibleCap && !showAllFiles.Get()
-					visible := files
-					if capped {
-						visible = files[:turnDiffRollupVisibleCap]
+	frame := ui.Column().Role(ui.RoleGroup).Label("Turn diff rollup").Style(
+		s.Width(s.Fill),
+		s.Radius(ChatRadiusMD),
+		s.Background(s.Transparent),
+		s.BorderWidth(baseCT.BorderWidth),
+		s.BorderColor(baseCT.HairlineSubtle),
+		s.Overflow(s.Clip),
+	)
+	frame.Children(func() {
+		ui.Show(func() bool { return !singleFile.Get() }, func() {
+			hdr := ui.Row().Role(ui.RoleButton).Label("Toggle changed files").Focusable().Style(
+				s.Width(s.Fill),
+				s.MinHeight(30),
+				s.Align(s.Center),
+				s.Gap(8),
+				s.Padding(4, 10),
+				s.Background(s.Transparent),
+				s.Cursor(s.CursorPointer),
+				s.Hover(s.Background(baseCT.HoverBG)),
+				baseCT.focusRingAttr(),
+				s.Dynamic(func() s.Attr {
+					if rollupOpen.Get() {
+						return s.Of(s.BorderWidth(0, 0, baseCT.BorderWidth, 0), s.BorderColor(baseCT.HairlineSubtle))
 					}
-					ui.Column().Style(s.Width(s.Fill), s.Padding(2, 0)).Children(func() {
-						for _, f := range visible {
-							renderTurnDiffFileRow(t, ct, state, actions, row, f, singleFile)
+					return s.Of()
+				}),
+			)
+			hdr.OnClick(func() {
+				state.HoldPlace()
+				next := !rollupOpen.Peek()
+				rollupOpen.Set(next)
+				row.DiffOpen.Set(next)
+			})
+			hdr.Children(func() {
+				ui.Box().Style(s.TextColor(baseCT.MutedInk), s.NoShrink(true)).Children(func() {
+					icons.Render(icons.GitDiff, 14)
+				})
+				ui.Text(func() string {
+					cnt := totalsMemo.Get()[0]
+					return t.Plural(cnt, i18n.KeyChatFilesChangedSingular, i18n.KeyChatFilesChangedPlural)
+				}).Style(
+					s.Dynamic(func() s.Attr {
+						ct := resolveChatTokens(t, state.FontScale.Get())
+						return ct.sansStyle(ct.UISize, s.Medium)
+					}),
+					s.TextColor(baseCT.BodyInk),
+					s.NoWrap(true),
+				)
+				ui.Spacer()
+				ui.Dynamic(func() {
+					tot := totalsMemo.Get()
+					ct := resolveChatTokens(t, state.FontScale.Get())
+					renderChatDiffCounts(ct, tot[1], tot[2])
+				})
+				renderRotatingChevron(rollupOpen, baseCT.HintInk)
+			})
+		})
+
+		ui.Show(func() bool { return singleFile.Get() || rollupOpen.Get() }, func() {
+			ui.Column().Style(s.Width(s.Fill), s.Padding(2, 0)).Children(func() {
+				ui.For(visiblePaths, func(p string) string { return p }, func(path string) {
+					fileMemo := ui.NewMemoFunc(func() *DiffFileSummary {
+						files := filesMemo.Get()
+						for i := range files {
+							if files[i].Path == path {
+								f := files[i]
+								return &f
+							}
 						}
-						if capped {
-							more := len(files) - turnDiffRollupVisibleCap
-							moreLabel := t.Tf(i18n.KeyCommonShowDMore, more)
-							ui.Row().Style(s.Width(s.Fill), s.Padding(2, 6)).Children(func() {
-								renderGhostTextButton(ct, moreLabel, fmt.Sprintf("Show %d more", more), func() {
-									state.HoldPlace()
-									showAllFiles.Set(true)
-								}, s.AlignSelf(s.Start))
-							})
+						return nil
+					}, diffFileSummaryPtrEqual)
+					renderTurnDiffFileRow(t, state, actions, row, path, fileMemo, singleFile)
+				})
+				ui.Show(func() bool { return moreCount.Get() > 0 }, func() {
+					ui.Dynamic(func() {
+						more := moreCount.Get()
+						if more <= 0 {
+							return
 						}
+						ct := resolveChatTokens(t, state.FontScale.Get())
+						moreLabel := t.Tf(i18n.KeyCommonShowDMore, more)
+						ui.Row().Style(s.Width(s.Fill), s.Padding(2, 6)).Children(func() {
+							renderGhostTextButton(ct, moreLabel, fmt.Sprintf("Show %d more", more), func() {
+								state.HoldPlace()
+								showAllFiles.Set(true)
+							}, s.AlignSelf(s.Start))
+						})
 					})
 				})
 			})
@@ -2628,42 +2819,67 @@ func renderTurnDiffRollup(
 
 func renderTurnDiffFileRow(
 	t kit.Tokens,
-	ct chatTokens,
 	state *SessionState,
 	actions ChatActions,
 	row *MessageRow,
-	file DiffFileSummary,
-	syncRowDiff bool,
+	path string,
+	fileMemo *ui.Memo[*DiffFileSummary],
+	singleFile *ui.Memo[bool],
 ) {
-	dir, name := splitDirAndBase(file.Path)
+	baseCT := resolveChatTokens(t, state.FontScale.Peek())
+	dir, name := splitDirAndBase(path)
 	if name == "" {
-		name = file.Path
+		name = path
 	}
-	diffKey := file.Path
+	diffKey := path
 	if row != nil && row.ID != "" {
-		diffKey = row.ID + ":diff:" + file.Path
+		diffKey = row.ID + ":diff:" + path
 	}
 	initDiffOpen := false
-	if syncRowDiff && row != nil && row.DiffOpen != nil {
+	if singleFile != nil && singleFile.Peek() && row != nil && row.DiffOpen != nil {
 		initDiffOpen = row.DiffOpen.Peek()
 	}
 	fileOpen := state.DisclosureOpenSignal(diffKey, initDiffOpen)
 	rowHover := ui.NewSignal(false)
 	copiedDiff, triggerCopyDiff := newCopyConfirm(ui.Current())
 
+	patchMemo := ui.NewMemo(func() string {
+		f := fileMemo.Get()
+		if f == nil {
+			return ""
+		}
+		return f.Patch
+	})
+	hasPatch := ui.NewMemo(func() bool {
+		return patchMemo.Get() != ""
+	})
+	countsMemo := ui.NewMemo(func() [2]int {
+		f := fileMemo.Get()
+		if f == nil {
+			return [2]int{}
+		}
+		return [2]int{f.Additions, f.Deletions}
+	})
+
 	renderFileLead := func() {
-		ui.Box().Style(s.TextColor(ct.MutedInk), s.NoShrink(true)).Children(func() {
+		ui.Box().Style(s.TextColor(baseCT.MutedInk), s.NoShrink(true)).Children(func() {
 			icons.Render(icons.FileCode, 14)
 		})
 		ui.Text(name).Style(
-			ct.sansStyle(ct.UISize, s.Regular),
-			s.TextColor(ct.BodyInk),
+			s.Dynamic(func() s.Attr {
+				ct := resolveChatTokens(t, state.FontScale.Get())
+				return ct.sansStyle(ct.UISize, s.Regular)
+			}),
+			s.TextColor(baseCT.BodyInk),
 			s.NoWrap(true),
 		)
 		if dir != "" {
 			ui.Text(dir).Style(
-				ct.sansStyle(ct.UISize, s.Regular),
-				s.TextColor(ct.MutedInk),
+				s.Dynamic(func() s.Attr {
+					ct := resolveChatTokens(t, state.FontScale.Get())
+					return ct.sansStyle(ct.UISize, s.Regular)
+				}),
+				s.TextColor(baseCT.MutedInk),
 				s.Margin(0, 0, 0, 2),
 				s.SingleLine(true),
 				s.MinWidth(0),
@@ -2675,127 +2891,146 @@ func renderTurnDiffFileRow(
 	renderFileHoverActions := func() {
 		ui.Show(func() bool { return rowHover.Get() || copiedDiff.Get() }, func() {
 			ui.Row().Style(s.Align(s.Center), s.Gap(2), s.NoShrink(true)).Children(func() {
-				if actions != nil && file.Path != "" {
-					renderHoverIconButton(ct, hoverIconButtonSpec{
+				if actions != nil && path != "" {
+					renderHoverIconButton(baseCT, hoverIconButtonSpec{
 						Icon: icons.ExternalLink, IconSize: 12, BoxSize: 22, Radius: ChatRadiusSM,
-						HoverBG: ct.ActiveBG, Label: "Open " + file.Path, Tooltip: t.T(i18n.KeyCommonOpenFile),
-						OnClick: func() { actions.OpenFile(file.Path, 1) },
+						HoverBG: baseCT.ActiveBG, Label: "Open " + path, Tooltip: t.T(i18n.KeyCommonOpenFile),
+						OnClick: func() { actions.OpenFile(path, 1) },
 					})
 				}
-				if file.Patch != "" {
-					renderCopyIconButton(ct, "Copy diff "+file.Path, t.T(i18n.KeyChatCopyDiff), copiedDiff, func() {
-						triggerCopyDiff(file.Patch)
+				ui.Show(hasPatch, func() {
+					renderCopyIconButton(baseCT, "Copy diff "+path, t.T(i18n.KeyChatCopyDiff), copiedDiff, func() {
+						triggerCopyDiff(patchMemo.Peek())
 					}, nil)
-					renderHoverIconButton(ct, hoverIconButtonSpec{
+					renderHoverIconButton(baseCT, hoverIconButtonSpec{
 						Icon: icons.Reply, IconSize: 12, BoxSize: 22, Radius: ChatRadiusSM,
-						HoverBG: ct.ActiveBG, Label: "Quote diff " + file.Path, Tooltip: t.T(i18n.KeyChatQuoteDiff),
+						HoverBG: baseCT.ActiveBG, Label: "Quote diff " + path, Tooltip: t.T(i18n.KeyChatQuoteDiff),
 						OnClick: func() {
 							state.SetSelectionQuote(&SelectionQuote{
-								ID:         "quote-" + file.Path,
-								SourcePath: file.Path,
+								ID:         "quote-" + path,
+								SourcePath: path,
 								LineStart:  1,
-								Text:       firstSnippetLines(file.Patch, 6),
+								Text:       firstSnippetLines(patchMemo.Peek(), 6),
 							})
 						},
 					})
-				}
+				})
 			})
 		})
 	}
 
-	renderFileTail := func() {
+	renderFileTail := func(showChevron bool) {
 		ui.Row().Style(s.Align(s.Center), s.Gap(8), s.NoShrink(true)).Children(func() {
-			renderChatDiffCounts(ct, file.Additions, file.Deletions)
-			if file.Patch != "" {
-				renderRotatingChevron(fileOpen, ct.HintInk)
+			ui.Dynamic(func() {
+				dc := countsMemo.Get()
+				ct := resolveChatTokens(t, state.FontScale.Get())
+				renderChatDiffCounts(ct, dc[0], dc[1])
+			})
+			if showChevron {
+				renderRotatingChevron(fileOpen, baseCT.HintInk)
 			}
 		})
-	}
-
-	if file.Patch == "" {
-		r := ui.Row().Style(
-			s.Width(s.Fill),
-			s.MinHeight(24),
-			s.Align(s.Center),
-			s.Gap(6),
-			s.Padding(3, 10),
-			s.Hover(s.Background(ct.HoverBG)),
-		)
-		r.OnHover(func(in bool) { rowHover.Set(in) })
-		r.Children(func() {
-			renderFileLead()
-			ui.Spacer()
-			renderFileHoverActions()
-			renderFileTail()
-		})
-		return
 	}
 
 	toggleFile := func() {
 		state.HoldPlace()
 		next := !fileOpen.Peek()
 		state.SetDisclosureOpenManual(diffKey, next)
-		if syncRowDiff {
+		if singleFile != nil && singleFile.Peek() && row != nil && row.DiffOpen != nil {
 			row.DiffOpen.Set(next)
 		}
 	}
-	var co *ui.CollapsibleParts
-	hdr := ui.Row().Style(
-		s.Width(s.Fill),
-		s.MinHeight(24),
-		s.Align(s.Center),
-		s.Gap(6),
-		s.Padding(3, 10),
-		s.Hover(s.Background(ct.HoverBG)),
-	)
-	hdr.OnHover(func(in bool) { rowHover.Set(in) })
-	hdr.Children(func() {
-		co = ui.CollapsibleBase(fileOpen)
-		co.Trigger.Label("Diff "+file.Path).Style(
-			s.Grow(1),
-			s.MinWidth(0),
-			s.MinHeight(22),
+
+	ui.Show(hasPatch, func() {
+		var co *ui.CollapsibleParts
+		hdr := ui.Row().Style(
+			s.Width(s.Fill),
+			s.MinHeight(24),
 			s.Align(s.Center),
 			s.Gap(6),
-			s.Background(s.Transparent),
-			s.Cursor(s.CursorPointer),
-			ct.focusRingAttr(),
-		).OnClick(toggleFile).Children(func() {
+			s.Padding(3, 10),
+			s.Hover(s.Background(baseCT.HoverBG)),
+		)
+		hdr.OnHover(func(in bool) { rowHover.Set(in) })
+		hdr.Children(func() {
+			co = ui.CollapsibleBase(fileOpen)
+			co.Trigger.Label("Diff "+path).Style(
+				s.Grow(1),
+				s.MinWidth(0),
+				s.MinHeight(22),
+				s.Align(s.Center),
+				s.Gap(6),
+				s.Background(s.Transparent),
+				s.Cursor(s.CursorPointer),
+				baseCT.focusRingAttr(),
+			).OnClick(toggleFile).Children(func() {
+				renderFileLead()
+				ui.Spacer()
+			})
+			renderFileHoverActions()
+			tailBox := ui.Row().Style(s.Align(s.Center), s.Cursor(s.CursorPointer), s.NoShrink(true))
+			tailBox.OnClick(toggleFile)
+			tailBox.Children(func() { renderFileTail(true) })
+		})
+		co.Panel(func(panel ui.Element) {
+			panel.Style(s.Width(s.Fill), s.Padding(4, 10, 8, 10), kit.CollapseMotion())
+			renderReactiveInlineDiffCard(t, state, diffKey, func() string { return path }, patchMemo.Get)
+		})
+	}, func() {
+		r := ui.Row().Style(
+			s.Width(s.Fill),
+			s.MinHeight(24),
+			s.Align(s.Center),
+			s.Gap(6),
+			s.Padding(3, 10),
+			s.Hover(s.Background(baseCT.HoverBG)),
+		)
+		r.OnHover(func(in bool) { rowHover.Set(in) })
+		r.Children(func() {
 			renderFileLead()
 			ui.Spacer()
+			renderFileHoverActions()
+			renderFileTail(false)
 		})
-		renderFileHoverActions()
-		tailBox := ui.Row().Style(s.Align(s.Center), s.Cursor(s.CursorPointer), s.NoShrink(true))
-		tailBox.OnClick(toggleFile)
-		tailBox.Children(renderFileTail)
-	})
-	co.Panel(func(panel ui.Element) {
-		panel.Style(s.Width(s.Fill), s.Padding(4, 10, 8, 10), kit.CollapseMotion())
-		renderInlineDiffCard(t, ct, file.Path, file.Patch)
 	})
 }
 
-func renderInlineDiffCard(t kit.Tokens, ct chatTokens, path, patch string) {
-	ds := buildInlineDiffState(t, ct, path, patch)
-	box := ui.Box().Label("Inline diff "+path).Style(
+func renderReactiveInlineDiffCard(
+	t kit.Tokens,
+	state *SessionState,
+	scrollKey string,
+	pathFn func() string,
+	patchFn func() string,
+) {
+	baseCT := resolveChatTokens(t, state.FontScale.Peek())
+	diffScroll := state.toolScrollState(scrollKey)
+	box := ui.Box().TrackScroll(diffScroll).Label(func() string {
+		return "Inline diff " + pathFn()
+	}).Style(
 		s.Width(s.Fill),
 		s.MaxHeight(InlineDiffMaxHeightPX),
 		s.Overflow(s.Scroll),
 		s.Radius(ChatRadiusMD),
-		s.Background(ct.CodeBG),
-		s.BorderWidth(ct.BorderWidth),
-		s.BorderColor(ct.HairlineSubtle),
+		s.Background(baseCT.CodeBG),
+		s.BorderWidth(baseCT.BorderWidth),
+		s.BorderColor(baseCT.HairlineSubtle),
 	)
 	box.Children(func() {
-		if ds != nil {
-			editor.DiffView(ds).Style(s.Width(s.Fill), s.MinWidth(0))
-			return
-		}
-		ui.Text(patch).Style(
-			ct.monoStyle(ct.CodeSize),
-			s.TextColor(ct.BodyInk),
-			s.Padding(8, 10),
-		)
+		ui.Dynamic(func() {
+			patch := patchFn()
+			path := pathFn()
+			ct := resolveChatTokens(t, state.FontScale.Get())
+			ds := buildInlineDiffState(t, ct, path, patch)
+			if ds != nil {
+				editor.DiffView(ds).Style(s.Width(s.Fill), s.MinWidth(0))
+				return
+			}
+			ui.Text(patch).Style(
+				ct.monoStyle(ct.CodeSize),
+				s.TextColor(ct.BodyInk),
+				s.Padding(8, 10),
+			)
+		})
 	})
 }
 
