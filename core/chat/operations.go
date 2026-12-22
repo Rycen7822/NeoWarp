@@ -598,6 +598,9 @@ func (s *Service) GetState(ctx context.Context, sessionID string) (chatjournal.S
 }
 
 func (s *Service) CloseSession(ctx context.Context, sessionID string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	s.FlushStream(sessionID)
 	var preSettled []PendingPrompt
 	if s.prompts != nil && !s.isSessionClosed(sessionID) &&
@@ -611,10 +614,16 @@ func (s *Service) CloseSession(ctx context.Context, sessionID string) error {
 	WHERE id = ?`, now, now, sessionID)
 	if err != nil {
 		s.sendMu.Unlock()
+		if len(preSettled) > 0 {
+			s.recordSettledPrompts(nil, preSettled)
+		}
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		s.sendMu.Unlock()
+		if len(preSettled) > 0 {
+			s.recordSettledPrompts(nil, preSettled)
+		}
 		return chatjournal.ErrNotFound
 	}
 	detachedLive := s.detachLiveSession(sessionID, true)
@@ -818,11 +827,13 @@ func (s *Service) Send(ctx context.Context, req SendRequest) (SendResult, error)
 }
 
 func (s *Service) StopSession(ctx context.Context, sessionID string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	var settled []PendingPrompt
-	var preSettled []PendingPrompt
 	if s.prompts != nil && !s.isSessionClosed(sessionID) &&
 		(s.hasActiveLiveSession(sessionID) || s.prompts.HasActiveForSession(sessionID)) {
-		preSettled = s.prompts.CancelSession(sessionID, "session stopped")
+		settled = s.prompts.CancelSession(sessionID, "session stopped")
 	}
 	var stateEpoch string
 	var wasBusy bool
@@ -837,7 +848,6 @@ func (s *Service) StopSession(ctx context.Context, sessionID string) error {
 		stateEpoch = state.Epoch
 		stopClearGen = s.sessionClearGen(sessionID)
 		s.FlushStream(sessionID)
-		settled = preSettled
 		if s.prompts != nil {
 			settled = append(settled, s.prompts.CancelSession(sessionID, "session stopped")...)
 		}
@@ -859,7 +869,11 @@ func (s *Service) StopSession(ctx context.Context, sessionID string) error {
 		finalized = s.finalizeLiveTurn(ctx, sessionID, turnToStop, "cancelled", "")
 	}
 	if len(settled) > 0 {
-		s.recordSettledPromptsAtClearGen(ctx, settled, stopClearGen)
+		recordCtx := ctx
+		if err != nil {
+			recordCtx = nil
+		}
+		s.recordSettledPrompts(recordCtx, settled)
 	}
 	if err == nil && !finalized && wasBusy && !s.isTurnRunning(sessionID) {
 		s.emitWireBatchAtClearGen(sessionID, stateEpoch, stopClearGen, nil, false)
@@ -1066,21 +1080,24 @@ func (s *Service) ClearSession(ctx context.Context, sessionID string) (ClearSess
 	if sessID == "" {
 		return ClearSessionResult{}, fmt.Errorf("%w: session_id is required", ErrInvalidArgument)
 	}
+	if err := ctx.Err(); err != nil {
+		return ClearSessionResult{}, err
+	}
 
 	var out ClearSessionResult
 	var dividerWire chatjournal.WireItem
 	var detachedLive adapters.LiveSession
 	var activeTurn *liveTurnState
 	var settled []PendingPrompt
-	var preSettled []PendingPrompt
 	if s.prompts != nil && !s.isSessionClosed(sessID) &&
 		(s.hasActiveLiveSession(sessID) || s.prompts.HasActiveForSession(sessID)) {
-		preSettled = s.prompts.CancelSession(sessID, "session cleared")
+		settled = s.prompts.CancelSession(sessID, "session cleared")
 	}
 	var clearGen uint64
+	var clearGenBumped bool
+	var itemsCancelledInDB bool
 	err := s.withOpenSession(ctx, sessID, func(_ chatjournal.Session) error {
 		s.FlushStream(sessID)
-		settled = preSettled
 		if s.prompts != nil {
 			settled = append(settled, s.prompts.CancelSession(sessID, "session cleared")...)
 		}
@@ -1088,6 +1105,7 @@ func (s *Service) ClearSession(ctx context.Context, sessionID string) (ClearSess
 		activeTurn = s.currentLiveTurn(sessID)
 		detachedLive = s.detachLiveSession(sessID, false)
 		clearGen = s.bumpClearGen(sessID)
+		clearGenBumped = true
 		if activeTurn != nil {
 			activeTurn.mu.Lock()
 			activeTurn.finished = true
@@ -1103,11 +1121,13 @@ func (s *Service) ClearSession(ctx context.Context, sessionID string) (ClearSess
 		}
 		now := time.Now().UTC()
 		nowRaw := chatjournal.FormatTime(now)
-		_, _ = s.db.ExecContext(ctx, `
+		if _, uerr := s.db.ExecContext(ctx, `
 			UPDATE chat_items SET lifecycle_state = 'cancelled', updated_at = ?
 			WHERE session_id = ? AND epoch = ? AND lifecycle_state IN ('running', 'pending')`,
 			nowRaw, sessID, state.Epoch,
-		)
+		); uerr == nil {
+			itemsCancelledInDB = true
+		}
 		s.rejectPendingSubmissions(ctx, sessID, state.Epoch, delivery.NotAnsweredBeforeStopReason)
 		if _, err := s.db.ExecContext(ctx, `
 			UPDATE chat_sessions
@@ -1208,9 +1228,31 @@ func (s *Service) ClearSession(ctx context.Context, sessionID string) (ClearSess
 	}
 	if err == nil {
 		if len(settled) > 0 {
-			s.emitSettledPromptWiresAtClearGen(settled, clearGen)
+			var matching []PendingPrompt
+			for _, p := range settled {
+				if p.clearGen+1 == clearGen {
+					matching = append(matching, p)
+				}
+			}
+			if len(matching) > 0 {
+				s.emitSettledPromptWiresAtClearGen(matching, clearGen)
+			}
 		}
 		s.emitWireBatchAtClearGen(sessID, out.Epoch, clearGen, []chatjournal.WireItem{dividerWire}, s.isTurnRunning(sessID))
+	} else if len(settled) > 0 && !itemsCancelledInDB {
+		if !clearGenBumped {
+			s.recordSettledPrompts(nil, settled)
+		} else {
+			var matching []PendingPrompt
+			for _, p := range settled {
+				if p.clearGen+1 == clearGen {
+					matching = append(matching, p)
+				}
+			}
+			if len(matching) > 0 {
+				s.recordSettledPromptsTimeoutAtClearGen(clearGen, matching...)
+			}
+		}
 	}
 	if detachedLive != nil {
 		_ = detachedLive.Interrupt(ctx)

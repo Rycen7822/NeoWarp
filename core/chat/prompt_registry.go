@@ -367,15 +367,18 @@ func (r *PromptRegistry) Resolve(ctx context.Context, req PromptResolveRequest) 
 			r.inFlight[promptID] = entry
 			r.mu.Unlock()
 
-			rule, rerr := r.addProjectRule(ctx, projectKey, toolKey, actionPattern)
+			rule, inserted, rerr := r.addProjectRule(ctx, projectKey, toolKey, actionPattern)
 
 			now = r.nowFn()
 			r.mu.Lock()
-			defer r.mu.Unlock()
 			delete(r.inFlight, promptID)
 			r.pruneTerminalLocked(now)
 			if r.closed {
 				r.cancelEntryLocked(entry, "registry closed", false, now)
+				r.mu.Unlock()
+				if inserted {
+					r.deleteProjectRuleBackground(rule.ID)
+				}
 				if rerr != nil {
 					return PromptResolution{}, nil, rerr
 				}
@@ -383,6 +386,10 @@ func (r *PromptRegistry) Resolve(ctx context.Context, req PromptResolveRequest) 
 			}
 			if _, sessClosed := r.closedSessions[sid]; sessClosed {
 				r.cancelEntryLocked(entry, "session closed", false, now)
+				r.mu.Unlock()
+				if inserted {
+					r.deleteProjectRuleBackground(rule.ID)
+				}
 				if rerr != nil {
 					return PromptResolution{}, nil, rerr
 				}
@@ -390,6 +397,10 @@ func (r *PromptRegistry) Resolve(ctx context.Context, req PromptResolveRequest) 
 			}
 			if r.sessionGen[sid] != startGen {
 				cancelled := r.cancelEntryLocked(entry, "session cancelled", false, now)
+				r.mu.Unlock()
+				if inserted {
+					r.deleteProjectRuleBackground(rule.ID)
+				}
 				if rerr != nil {
 					return PromptResolution{}, []PendingPrompt{cancelled}, rerr
 				}
@@ -397,15 +408,16 @@ func (r *PromptRegistry) Resolve(ctx context.Context, req PromptResolveRequest) 
 			}
 			if rerr != nil {
 				r.pending[promptID] = entry
+				r.mu.Unlock()
+				if inserted {
+					r.deleteProjectRuleBackground(rule.ID)
+				}
 				return PromptResolution{}, nil, rerr
 			}
 			savedRule, hasSavedRule = rule, true
-		} else {
-			defer r.mu.Unlock()
 		}
-	} else {
-		defer r.mu.Unlock()
 	}
+	defer r.mu.Unlock()
 
 	if decision == "approve" && scope == PromptScopeSession && entry.prompt.CanAutoApprove() {
 		if toolKey := normalizeToolKey(entry.prompt.ToolName); toolKey != "" {
@@ -767,8 +779,8 @@ func (s *Service) ResolvePrompt(ctx context.Context, req PromptResolveRequest) (
 		return PromptResolution{}, ErrPromptNotFound
 	}
 	res, settled, err := s.prompts.Resolve(ctx, req)
-	for _, p := range settled {
-		s.persistAndEmitPromptAtClearGen(ctx, p, s.isTurnRunning(p.SessionID), p.clearGen)
+	if len(settled) > 0 {
+		s.recordSettledPrompts(ctx, settled)
 	}
 	if err != nil {
 		return PromptResolution{}, err
@@ -780,11 +792,14 @@ func (s *Service) CancelPrompt(ctx context.Context, sessionID, promptID, reason 
 	if s == nil || s.prompts == nil {
 		return PendingPrompt{}, ErrPromptNotFound
 	}
+	if err := ctx.Err(); err != nil {
+		return PendingPrompt{}, err
+	}
 	settled, err := s.prompts.Cancel(sessionID, promptID, reason)
 	if err != nil {
 		return PendingPrompt{}, err
 	}
-	s.recordSettledPromptsAtClearGen(ctx, []PendingPrompt{settled}, settled.clearGen)
+	s.recordSettledPrompts(ctx, []PendingPrompt{settled})
 	return settled, nil
 }
 
@@ -917,6 +932,28 @@ func (s *Service) cancelPersistedPrompt(p PendingPrompt, reason string, expected
 		return
 	}
 	s.emitWireBatchAtClearGen(p.SessionID, p.Epoch, expectedClearGen, []chatjournal.WireItem{item}, s.isTurnRunning(p.SessionID))
+}
+
+func (s *Service) recordSettledPrompts(ctx context.Context, settled []PendingPrompt) {
+	if len(settled) == 0 {
+		return
+	}
+	recordCtx := ctx
+	var cancel context.CancelFunc
+	if recordCtx == nil || recordCtx.Err() != nil {
+		recordCtx, cancel = context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+	}
+	for _, p := range settled {
+		if recordCtx.Err() != nil {
+			if cancel != nil {
+				cancel()
+			}
+			recordCtx, cancel = context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+		}
+		s.persistAndEmitPromptAtClearGen(recordCtx, p, s.isTurnRunning(p.SessionID), p.clearGen)
+	}
 }
 
 func (s *Service) recordSettledPromptsTimeoutAtClearGen(expectedClearGen uint64, settled ...PendingPrompt) {

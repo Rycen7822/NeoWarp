@@ -19,6 +19,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters/acp"
 	"github.com/Rycen7822/NeoWarp/core/chat/catalog"
 	"github.com/Rycen7822/NeoWarp/core/chat/checkpoints"
+	"github.com/Rycen7822/NeoWarp/core/chat/delivery"
 	chatjournal "github.com/Rycen7822/NeoWarp/core/chat/journal"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
@@ -1782,4 +1783,455 @@ func TestResolveProjectCascadeRespectsSiblingClearGen(t *testing.T) {
 	if leaks != 0 || p2State != "cancelled" {
 		t.Fatalf("sibling prompt leaked past ClearSession: leaks=%d dbState=%q, want 0 and cancelled", leaks, p2State)
 	}
+}
+
+func TestCancelledCtxStopClearCloseAndResolveDoNotWedgePrompts(t *testing.T) {
+	ctx := context.Background()
+
+	setupSessionWithPrompt := func(t *testing.T, sid string) (
+		*Service, func(adapters.SessionEvent), chan adapters.InboundDecision, string,
+	) {
+		t.Helper()
+		db := openChatTestDB(t)
+		var onInbound func(context.Context, adapters.InboundRequest) (adapters.InboundDecision, error)
+		var onEvent func(adapters.SessionEvent)
+		ready := make(chan struct{}, 1)
+		svc, err := NewService(ServiceOptions{
+			DB:                 db,
+			AttachmentsDir:     filepath.Join(t.TempDir(), "att"),
+			EnableLiveAdapters: true,
+			AdapterFactory: func(string) (adapters.Adapter, error) {
+				return &interactiveTestAdapter{
+					onSend: func(_ context.Context, cfg adapters.SessionConfig, _ adapters.PromptRequest) error {
+						onInbound = cfg.OnInboundRequest
+						onEvent = cfg.OnEvent
+						cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnStarted, TurnID: "t-1"})
+						select {
+						case ready <- struct{}{}:
+						default:
+						}
+						return nil
+					},
+				}, nil
+			},
+		})
+		if err != nil {
+			t.Fatalf("NewService: %v", err)
+		}
+		t.Cleanup(svc.Close)
+
+		if _, err := svc.CreateSession(ctx, CreateSessionRequest{
+			ID: sid, WorkspaceDir: t.TempDir(), ProviderKind: "codex",
+		}); err != nil {
+			t.Fatalf("CreateSession: %v", err)
+		}
+		if _, err := svc.Send(ctx, SendRequest{SessionID: sid, Text: "go"}); err != nil {
+			t.Fatalf("Send: %v", err)
+		}
+		<-ready
+
+		decCh := make(chan adapters.InboundDecision, 1)
+		go func() {
+			dec, _ := onInbound(ctx, adapters.InboundRequest{
+				RequestID: "req-1",
+				Kind:      "permission",
+				ToolName:  "bash",
+				Payload:   json.RawMessage(`{"toolName":"bash","command":"echo hi"}`),
+			})
+			decCh <- dec
+		}()
+
+		ps := waitForPendingPrompts(t, svc, sid, 1)
+		return svc, onEvent, decCh, ps[0].PromptID
+	}
+
+	t.Run("already_cancelled_ctx_preserves_pending_prompt", func(t *testing.T) {
+		svc, _, _, promptID := setupSessionWithPrompt(t, "s-precancel-noop")
+		canceledCtx, cancel := context.WithCancel(ctx)
+		cancel()
+
+		if err := svc.StopSession(canceledCtx, "s-precancel-noop"); !errors.Is(err, context.Canceled) {
+			t.Fatalf("StopSession(canceledCtx) = %v, want context.Canceled", err)
+		}
+		if _, err := svc.ClearSession(canceledCtx, "s-precancel-noop"); !errors.Is(err, context.Canceled) {
+			t.Fatalf("ClearSession(canceledCtx) = %v, want context.Canceled", err)
+		}
+		if err := svc.CloseSession(canceledCtx, "s-precancel-noop"); !errors.Is(err, context.Canceled) {
+			t.Fatalf("CloseSession(canceledCtx) = %v, want context.Canceled", err)
+		}
+
+		ps, err := svc.ListPrompts(ctx, "s-precancel-noop")
+		if err != nil || len(ps) != 1 || ps[0].PromptID != promptID {
+			t.Fatalf("ListPrompts after cancelled calls = (%+v, %v), want pending %q", ps, err, promptID)
+		}
+	})
+
+	t.Run("ctx_cancels_after_pre_cancel_persists_cancelled", func(t *testing.T) {
+		for _, op := range []string{"stop", "clear", "close"} {
+			t.Run(op, func(t *testing.T) {
+				sid := "s-postprecancel-" + op
+				svc, onEvent, decCh, promptID := setupSessionWithPrompt(t, sid)
+
+				opCtx, cancelOp := context.WithCancel(ctx)
+				done := make(chan error, 1)
+				svc.sendMu.Lock()
+				go func() {
+					switch op {
+					case "stop":
+						done <- svc.StopSession(opCtx, sid)
+					case "clear":
+						_, cerr := svc.ClearSession(opCtx, sid)
+						done <- cerr
+					case "close":
+						done <- svc.CloseSession(opCtx, sid)
+					}
+				}()
+
+				deadline := time.Now().Add(2 * time.Second)
+				for time.Now().Before(deadline) {
+					ps, _ := svc.ListPrompts(ctx, sid)
+					if len(ps) == 0 {
+						break
+					}
+					time.Sleep(5 * time.Millisecond)
+				}
+				cancelOp()
+				svc.sendMu.Unlock()
+
+				if err := <-done; !errors.Is(err, context.Canceled) {
+					t.Fatalf("%s err = %v, want context.Canceled", op, err)
+				}
+				dec := <-decCh
+				if !dec.Cancel {
+					t.Fatalf("%s dec.Cancel = false, want true", op)
+				}
+				var dbState string
+				if err := svc.db.QueryRowContext(
+					ctx, `SELECT lifecycle_state FROM chat_items WHERE session_id = ? AND item_id = ?`, sid, promptID,
+				).Scan(&dbState); err != nil {
+					t.Fatalf("query chat_items: %v", err)
+				}
+				if dbState != "cancelled" {
+					t.Fatalf("%s dbState = %q, want cancelled", op, dbState)
+				}
+
+				onEvent(adapters.SessionEvent{Kind: adapters.EventTurnCompleted, TurnID: "t-1"})
+				sendRes, err := svc.Send(ctx, SendRequest{SessionID: sid, Text: "after"})
+				if err != nil {
+					t.Fatalf("Send after %s: %v", op, err)
+				}
+				if sendRes.Admission.Outcome != delivery.AdmissionImmediate {
+					t.Fatalf("Send after %s outcome = %s, want immediate", op, sendRes.Admission.Outcome)
+				}
+			})
+		}
+	})
+
+	t.Run("resolve_project_cancelled_ctx_vs_stop_persists_cancelled", func(t *testing.T) {
+		svc, _, decCh, promptID := setupSessionWithPrompt(t, "s-resolve-cancel-wedge")
+		tx, err := svc.db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatalf("BeginTx: %v", err)
+		}
+		resolveCtx, cancelResolve := context.WithCancel(ctx)
+		resolveDone := make(chan error, 1)
+		go func() {
+			_, rerr := svc.ResolvePrompt(resolveCtx, PromptResolveRequest{
+				SessionID: "s-resolve-cancel-wedge",
+				PromptID:  promptID,
+				Decision:  "approve",
+				Scope:     PromptScopeProject,
+			})
+			resolveDone <- rerr
+		}()
+
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			ps, _ := svc.ListPrompts(ctx, "s-resolve-cancel-wedge")
+			if len(ps) == 0 {
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+
+		stopDone := make(chan error, 1)
+		go func() {
+			stopDone <- svc.StopSession(ctx, "s-resolve-cancel-wedge")
+		}()
+		time.Sleep(30 * time.Millisecond)
+		cancelResolve()
+		_ = tx.Rollback()
+
+		if err := <-stopDone; err != nil {
+			t.Fatalf("StopSession: %v", err)
+		}
+		<-resolveDone
+		if dec := <-decCh; !dec.Cancel {
+			t.Fatalf("dec.Cancel = false, want true")
+		}
+		var dbState string
+		if err := svc.db.QueryRowContext(
+			ctx, `SELECT lifecycle_state FROM chat_items WHERE session_id = 's-resolve-cancel-wedge' AND item_id = ?`, promptID,
+		).Scan(&dbState); err != nil {
+			t.Fatalf("query chat_items: %v", err)
+		}
+		if dbState != "cancelled" {
+			t.Fatalf("dbState = %q, want cancelled", dbState)
+		}
+		_, _ = svc.ResumeQueue(ctx, "s-resolve-cancel-wedge", "")
+		sendRes, err := svc.Send(ctx, SendRequest{SessionID: "s-resolve-cancel-wedge", Text: "after"})
+		if err != nil {
+			t.Fatalf("Send after resolve cancel: %v", err)
+		}
+		if sendRes.Admission.Outcome != delivery.AdmissionImmediate {
+			t.Fatalf("Send outcome = %s, want immediate", sendRes.Admission.Outcome)
+		}
+	})
+}
+
+func TestStopAndClearRespectPromptClearGenFence(t *testing.T) {
+	ctx := context.Background()
+
+	for _, op := range []string{"stop", "clear"} {
+		t.Run(op, func(t *testing.T) {
+			db := openChatTestDB(t)
+			var mu sync.Mutex
+			afterClear := false
+			ghostApprovals := 0
+			var onInbound func(context.Context, adapters.InboundRequest) (adapters.InboundDecision, error)
+			ready := make(chan struct{}, 1)
+
+			svc, err := NewService(ServiceOptions{
+				DB:                 db,
+				AttachmentsDir:     filepath.Join(t.TempDir(), "att"),
+				EnableLiveAdapters: true,
+				EmitWireEvent: func(_ string, ev chatjournal.WireEvent) {
+					mu.Lock()
+					defer mu.Unlock()
+					if !afterClear {
+						return
+					}
+					for _, it := range ev.Items {
+						if it.Kind == chatjournal.ItemKindApproval {
+							ghostApprovals++
+						}
+					}
+				},
+				AdapterFactory: func(string) (adapters.Adapter, error) {
+					return &interactiveTestAdapter{
+						onSend: func(_ context.Context, cfg adapters.SessionConfig, _ adapters.PromptRequest) error {
+							onInbound = cfg.OnInboundRequest
+							cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnStarted, TurnID: "t-1"})
+							select {
+							case ready <- struct{}{}:
+							default:
+							}
+							return nil
+						},
+					}, nil
+				},
+			})
+			if err != nil {
+				t.Fatalf("NewService: %v", err)
+			}
+			t.Cleanup(svc.Close)
+
+			sid := "s-fence-" + op
+			if _, err := svc.CreateSession(ctx, CreateSessionRequest{
+				ID: sid, WorkspaceDir: t.TempDir(), ProviderKind: "codex",
+			}); err != nil {
+				t.Fatalf("CreateSession: %v", err)
+			}
+			if _, err := svc.Send(ctx, SendRequest{SessionID: sid, Text: "go"}); err != nil {
+				t.Fatalf("Send: %v", err)
+			}
+			<-ready
+
+			go func() {
+				_, _ = onInbound(ctx, adapters.InboundRequest{
+					RequestID: "req-fence",
+					Kind:      "permission",
+					ToolName:  "bash",
+					Payload:   json.RawMessage(`{"toolName":"bash","command":"ls"}`),
+				})
+			}()
+			waitForPendingPrompts(t, svc, sid, 1)
+
+			done := make(chan error, 1)
+			svc.sendMu.Lock()
+			go func() {
+				if op == "stop" {
+					done <- svc.StopSession(ctx, sid)
+				} else {
+					_, cerr := svc.ClearSession(ctx, sid)
+					done <- cerr
+				}
+			}()
+
+			deadline := time.Now().Add(2 * time.Second)
+			for time.Now().Before(deadline) {
+				ps, _ := svc.ListPrompts(ctx, sid)
+				if len(ps) == 0 {
+					break
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+			svc.bumpClearGen(sid)
+			mu.Lock()
+			afterClear = true
+			mu.Unlock()
+			svc.sendMu.Unlock()
+
+			if err := <-done; err != nil {
+				t.Fatalf("%s err = %v", op, err)
+			}
+			mu.Lock()
+			leaks := ghostApprovals
+			mu.Unlock()
+			if leaks != 0 {
+				t.Fatalf("%s leaked %d ghost approval wire item(s) past bumped clearGen", op, leaks)
+			}
+		})
+	}
+}
+
+func TestResolveProjectDeletesOrphanedRuleOnConcurrentStopAndPreservesExisting(t *testing.T) {
+	ctx := context.Background()
+
+	runRace := func(t *testing.T, preExisting bool) {
+		db := openChatTestDB(t)
+		var onInbound func(context.Context, adapters.InboundRequest) (adapters.InboundDecision, error)
+		ready := make(chan struct{}, 1)
+		svc, err := NewService(ServiceOptions{
+			DB:                 db,
+			AttachmentsDir:     filepath.Join(t.TempDir(), "att"),
+			EnableLiveAdapters: true,
+			AdapterFactory: func(string) (adapters.Adapter, error) {
+				return &interactiveTestAdapter{
+					onSend: func(_ context.Context, cfg adapters.SessionConfig, _ adapters.PromptRequest) error {
+						onInbound = cfg.OnInboundRequest
+						cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnStarted, TurnID: "t-1"})
+						select {
+						case ready <- struct{}{}:
+						default:
+						}
+						return nil
+					},
+				}, nil
+			},
+		})
+		if err != nil {
+			t.Fatalf("NewService: %v", err)
+		}
+		t.Cleanup(svc.Close)
+
+		ws := t.TempDir()
+		if preExisting {
+			if _, inserted, err := svc.prompts.addProjectRule(ctx, ws, "bash", "*"); err != nil || !inserted {
+				t.Fatalf("addProjectRule pre-existing = (%v, %v), want (true, nil)", inserted, err)
+			}
+		}
+
+		sid := "s-orphan-rule"
+		if _, err := svc.CreateSession(ctx, CreateSessionRequest{
+			ID: sid, WorkspaceDir: ws, ProviderKind: "codex",
+		}); err != nil {
+			t.Fatalf("CreateSession: %v", err)
+		}
+		if _, err := svc.Send(ctx, SendRequest{SessionID: sid, Text: "go"}); err != nil {
+			t.Fatalf("Send: %v", err)
+		}
+		<-ready
+
+		var promptID string
+		var decCh chan adapters.InboundDecision
+		if preExisting {
+			p, entry, err := svc.prompts.Register(PendingPrompt{
+				PromptID:      "p-existing-rule",
+				SessionID:     sid,
+				Epoch:         "epoch-1",
+				Kind:          PromptKindApproval,
+				ProjectKey:    ws,
+				ToolName:      "bash",
+				ActionPattern: "*",
+			})
+			if err != nil {
+				t.Fatalf("Register: %v", err)
+			}
+			promptID = p.PromptID
+			decCh = make(chan adapters.InboundDecision, 1)
+			go func() {
+				dec, _, _, _ := svc.prompts.Wait(ctx, entry)
+				decCh <- dec
+			}()
+		} else {
+			decCh = make(chan adapters.InboundDecision, 1)
+			go func() {
+				dec, _ := onInbound(ctx, adapters.InboundRequest{
+					RequestID: "req-1",
+					Kind:      "permission",
+					ToolName:  "bash",
+					Payload:   json.RawMessage(`{"toolName":"bash","command":"rm -rf /tmp/x"}`),
+				})
+				decCh <- dec
+			}()
+			promptID = waitForPendingPrompts(t, svc, sid, 1)[0].PromptID
+		}
+
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatalf("BeginTx: %v", err)
+		}
+		resolveDone := make(chan error, 1)
+		go func() {
+			_, rerr := svc.ResolvePrompt(ctx, PromptResolveRequest{
+				SessionID: sid,
+				PromptID:  promptID,
+				Decision:  "approve",
+				Scope:     PromptScopeProject,
+			})
+			resolveDone <- rerr
+		}()
+
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			ps, _ := svc.ListPrompts(ctx, sid)
+			if len(ps) == 0 {
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+
+		stopDone := make(chan error, 1)
+		go func() {
+			stopDone <- svc.StopSession(ctx, sid)
+		}()
+		time.Sleep(30 * time.Millisecond)
+		_ = tx.Rollback()
+
+		if err := <-stopDone; err != nil {
+			t.Fatalf("StopSession: %v", err)
+		}
+		if resErr := <-resolveDone; !errors.Is(resErr, ErrPromptSettled) {
+			t.Fatalf("ResolvePrompt err = %v, want ErrPromptSettled", resErr)
+		}
+		if dec := <-decCh; dec.Allow || !dec.Cancel {
+			t.Fatalf("dec = %+v, want Allow=false Cancel=true", dec)
+		}
+
+		rules, err := svc.ListPermissionRules(ctx, ws)
+		if err != nil {
+			t.Fatalf("ListPermissionRules: %v", err)
+		}
+		wantRules := 0
+		if preExisting {
+			wantRules = 1
+		}
+		if len(rules) != wantRules {
+			t.Fatalf("persisted rules = %d (%+v), want %d", len(rules), rules, wantRules)
+		}
+	}
+
+	t.Run("deletes_newly_inserted_rule", func(t *testing.T) { runRace(t, false) })
+	t.Run("preserves_preexisting_rule", func(t *testing.T) { runRace(t, true) })
 }

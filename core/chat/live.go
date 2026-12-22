@@ -1048,7 +1048,9 @@ func (s *Service) handleLiveTurnStarted(ctx context.Context, sessionID string, t
 		}
 		turn.userMessageID = ""
 		turn.finished = false
+		s.liveMu.Lock()
 		turn.completed = false
+		s.liveMu.Unlock()
 		turn.order = nil
 		turn.activeText = nil
 		clear(turn.tools)
@@ -1773,9 +1775,6 @@ func (s *Service) completeLiveTurn(ctx context.Context, sessionID string, turn *
 	epoch := turn.epoch
 	turn.mu.Unlock()
 	if s.finalizeLiveTurn(ctx, sessionID, turn, "completed", "") {
-		s.liveMu.Lock()
-		turn.completed = true
-		s.liveMu.Unlock()
 		s.tryDrainNextQueued(ctx, sessionID, epoch)
 	}
 }
@@ -2097,6 +2096,15 @@ func (s *Service) finalizeLiveTurn(
 		return false
 	}
 	s.emitWireBatchAtClearGen(sessionID, epoch, turnClearGen, terminalWire, s.isTurnRunning(sessionID))
+	if outcome == "completed" {
+		turn.mu.Lock()
+		if turn.finished && !turn.active && !turn.stopped && turn.turnID == tid {
+			s.liveMu.Lock()
+			turn.completed = true
+			s.liveMu.Unlock()
+		}
+		turn.mu.Unlock()
+	}
 	return true
 }
 

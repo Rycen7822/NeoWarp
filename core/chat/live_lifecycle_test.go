@@ -2946,3 +2946,73 @@ func TestNewProviderTurnResetsToolStateWithoutCrossTurnLeak(t *testing.T) {
 		}
 	}
 }
+
+func TestTurnCompletedResetSynchronizedWithDispatchDrain(t *testing.T) {
+	ctx := context.Background()
+	db := openChatTestDB(t)
+
+	var onEvent func(adapters.SessionEvent)
+	ready := make(chan struct{}, 1)
+	svc, err := NewService(ServiceOptions{
+		DB:                 db,
+		AttachmentsDir:     filepath.Join(t.TempDir(), "att"),
+		EnableLiveAdapters: true,
+		AdapterFactory: func(string) (adapters.Adapter, error) {
+			return &lifecycleScriptAdapter{
+				sendFn: func(_ context.Context, cfg adapters.SessionConfig, _ adapters.PromptRequest) error {
+					onEvent = cfg.OnEvent
+					select {
+					case ready <- struct{}{}:
+					default:
+					}
+					return nil
+				},
+			}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	t.Cleanup(svc.Close)
+
+	if _, err := svc.CreateSession(ctx, CreateSessionRequest{
+		ID: "s-turn-comp-race", WorkspaceDir: t.TempDir(), ProviderKind: "codex",
+	}); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if _, err := svc.Send(ctx, SendRequest{SessionID: "s-turn-comp-race", Text: "go"}); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	<-ready
+
+	turn := svc.currentLiveTurn("s-turn-comp-race")
+	if turn == nil {
+		t.Fatal("expected active liveTurnState")
+	}
+	for i := 0; i < 20; i++ {
+		tid1 := fmt.Sprintf("turn-a-%d", i)
+		tid2 := fmt.Sprintf("turn-b-%d", i)
+		onEvent(adapters.SessionEvent{Kind: adapters.EventTurnStarted, TurnID: tid1})
+
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			onEvent(adapters.SessionEvent{Kind: adapters.EventTurnCompleted, TurnID: tid1})
+			onEvent(adapters.SessionEvent{Kind: adapters.EventTurnStarted, TurnID: tid2})
+		}()
+		go func() {
+			defer wg.Done()
+			svc.finishDispatchAndDrain("s-turn-comp-race", 0, turn.dispatchGen, turn, ctx, turn.epoch)
+		}()
+		wg.Wait()
+
+		svc.liveMu.Lock()
+		completed := turn.completed
+		svc.liveMu.Unlock()
+		if completed {
+			t.Fatalf("iter %d: turn.completed = true while %s is running", i, tid2)
+		}
+		onEvent(adapters.SessionEvent{Kind: adapters.EventTurnCompleted, TurnID: tid2})
+	}
+}

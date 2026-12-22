@@ -275,23 +275,47 @@ func (r *PromptRegistry) ensurePermissionRulesTable(ctx context.Context) error {
 	return nil
 }
 
-func (r *PromptRegistry) addProjectRule(ctx context.Context, projectKey, toolName, actionPattern string) (PermissionRule, error) {
+func (r *PromptRegistry) addProjectRule(
+	ctx context.Context, projectKey, toolName, actionPattern string,
+) (PermissionRule, bool, error) {
 	if err := r.ensurePermissionRulesTable(ctx); err != nil {
-		return PermissionRule{}, err
+		return PermissionRule{}, false, err
 	}
-	normProject, normTool, normPattern := NormalizeProjectKey(projectKey), normalizeToolKey(toolName), normalizeActionPattern(actionPattern)
-	if _, err := r.db.ExecContext(ctx, `
+	normProject := NormalizeProjectKey(projectKey)
+	normTool := normalizeToolKey(toolName)
+	normPattern := normalizeActionPattern(actionPattern)
+	ruleID := newChatID("prule")
+	res, err := r.db.ExecContext(ctx, `
 		INSERT INTO chat_permission_rules (id, project_key, tool_name, action_pattern, created_at)
 		VALUES (?, ?, ?, ?, ?) ON CONFLICT(project_key, tool_name, action_pattern) DO NOTHING`,
-		newChatID("prule"), normProject, normTool, normPattern, chatjournal.FormatTime(r.nowFn()),
-	); err != nil {
-		return PermissionRule{}, err
+		ruleID, normProject, normTool, normPattern, chatjournal.FormatTime(r.nowFn()),
+	)
+	if err != nil {
+		return PermissionRule{}, false, err
 	}
-	return scanProjectRule(r.db.QueryRowContext(ctx, `
+	n, _ := res.RowsAffected()
+	inserted := n > 0
+	rule, err := scanProjectRule(r.db.QueryRowContext(ctx, `
 		SELECT id, project_key, tool_name, action_pattern, created_at FROM chat_permission_rules
 		WHERE project_key = ? AND tool_name = ? AND action_pattern = ?`,
 		normProject, normTool, normPattern,
 	).Scan)
+	if err != nil {
+		if inserted {
+			return PermissionRule{ID: ruleID}, true, err
+		}
+		return PermissionRule{}, false, err
+	}
+	return rule, inserted, nil
+}
+
+func (r *PromptRegistry) deleteProjectRuleBackground(ruleID string) {
+	if r == nil || r.db == nil || strings.TrimSpace(ruleID) == "" {
+		return
+	}
+	bgCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_, _ = r.db.ExecContext(bgCtx, `DELETE FROM chat_permission_rules WHERE id = ?`, ruleID)
 }
 
 func scanProjectRule(scan func(...any) error) (PermissionRule, error) {
