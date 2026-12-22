@@ -4377,3 +4377,137 @@ func TestChatWiringC5_CanvasSyncAndDeleteAdvanceActiveSeq(t *testing.T) {
 		t.Fatalf("stale undoCanvasAsync resurrected deleted canvas: id=%q open=%v", got, sess.CanvasOpen.Peek())
 	}
 }
+
+func TestChatWiringC6_StaleModelsAgentRefreshesOnSlashModelAndSwitchAgent(t *testing.T) {
+	loadGhosttyForTest(t)
+
+	var (
+		mu             sync.Mutex
+		requestedAgent []string
+	)
+	srv := ipc.NewServer(ipc.ServerConfig{ServerName: "c6-model-picker"})
+	defer srv.CloseConnections()
+
+	srv.Register(rpcv1.MethodDesktopRegister, func(ctx context.Context, raw json.RawMessage) (any, error) {
+		var p struct {
+			HostID       string   `json:"host_id"`
+			Capabilities []string `json:"capabilities"`
+		}
+		_ = json.Unmarshal(raw, &p)
+		_, _ = srv.RegisterDesktop(ctx, p.HostID, p.Capabilities)
+		return map[string]any{"ok": true}, nil
+	})
+	srv.Register(rpcv1.MethodEventSubscribe, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"ok": true}, nil
+	})
+	srv.Register(rpcv1.MethodChatSubscribe, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"ok": true}, nil
+	})
+	srv.Register(rpcv1.MethodChatModelsList, func(_ context.Context, raw json.RawMessage) (any, error) {
+		var p struct {
+			AgentKind string `json:"agent_kind"`
+		}
+		_ = json.Unmarshal(raw, &p)
+		mu.Lock()
+		requestedAgent = append(requestedAgent, p.AgentKind)
+		mu.Unlock()
+		if p.AgentKind == "codex" {
+			return map[string]any{
+				"models": []map[string]any{
+					{"id": "gpt-5.4", "display_name": "GPT-5.4", "efforts": []string{"low", "medium", "high"}},
+				},
+			}, nil
+		}
+		return map[string]any{
+			"models": []map[string]any{
+				{"id": "claude-sonnet", "display_name": "Claude Sonnet"},
+			},
+		}, nil
+	})
+
+	sh, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		TerminalDir: t.TempDir(),
+		ConnFactory: pipeConnFactory,
+		DaemonDialer: func(_ context.Context, _ ipc.Endpoint, cfg ipc.ClientConfig) (*ipc.Client, error) {
+			c1, c2 := net.Pipe()
+			go func() { _ = srv.ServeConn(context.Background(), c2) }()
+			return ipc.NewClient(c1, cfg), nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	tt := ui.NewTester(sh.View, 1000, 720)
+	defer tt.Close()
+	tt.Frame()
+
+	if _, err := sh.ADE().ConnectDaemon(context.Background(), nil); err != nil {
+		t.Fatalf("ConnectDaemon: %v", err)
+	}
+	tabID := sh.OpenChatTab("")
+	sess := sh.ChatSessionForTab(tabID)
+	tt.Frame()
+
+	sess.AgentID.Set("codex")
+	actions := sh.chatActionsFor(sess, "")
+
+	countCodexRequests := func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		n := 0
+		for _, a := range requestedAgent {
+			if a == "codex" {
+				n++
+			}
+		}
+		return n
+	}
+
+	before := countCodexRequests()
+	sess.ModelsAgent.Set("claude")
+	sess.ModelsLoading.Set(false)
+	sess.Models.Set([]chatui.ModelChoice{{AgentID: "claude", ModelID: "claude-sonnet", ModelLabel: "Claude Sonnet"}})
+	sess.ModelPickerOpen.Set(false)
+
+	actions.Send(chatui.SendPayload{Text: "/model"})
+	if !waitUntilFrame(tt, 2*time.Second, func() bool {
+		return countCodexRequests() > before && sess.ModelsAgent.Peek() == "codex" &&
+			!sess.ModelsLoading.Peek() && len(sess.Models.Peek()) == 1 && sess.Models.Peek()[0].ModelID == "gpt-5.4"
+	}) {
+		t.Fatalf("/model did not refresh stale ModelsAgent: open=%v agent=%q loading=%v models=%+v",
+			sess.ModelPickerOpen.Peek(), sess.ModelsAgent.Peek(), sess.ModelsLoading.Peek(), sess.Models.Peek())
+	}
+
+	before = countCodexRequests()
+	sess.ModelsAgent.Set("claude")
+	sess.ModelsLoading.Set(false)
+	sess.Models.Set([]chatui.ModelChoice{{AgentID: "claude", ModelID: "claude-sonnet", ModelLabel: "Claude Sonnet"}})
+	sess.ModelPickerOpen.Set(false)
+
+	actions.SwitchAgent()
+	if !waitUntilFrame(tt, 2*time.Second, func() bool {
+		return countCodexRequests() > before && sess.ModelsAgent.Peek() == "codex" &&
+			!sess.ModelsLoading.Peek() && len(sess.Models.Peek()) == 1 && sess.Models.Peek()[0].ModelID == "gpt-5.4"
+	}) {
+		t.Fatalf("SwitchAgent did not refresh stale ModelsAgent: open=%v agent=%q loading=%v models=%+v",
+			sess.ModelPickerOpen.Peek(), sess.ModelsAgent.Peek(), sess.ModelsLoading.Peek(), sess.Models.Peek())
+	}
+
+	before = countCodexRequests()
+	sess.ModelsAgent.Set("claude")
+	sess.ModelsLoading.Set(true)
+	sess.Models.Set(nil)
+	sess.ModelPickerOpen.Set(false)
+
+	actions.HandOff()
+	if !waitUntilFrame(tt, 2*time.Second, func() bool {
+		return countCodexRequests() > before && sess.ModelsAgent.Peek() == "codex" &&
+			!sess.ModelsLoading.Peek() && len(sess.Models.Peek()) == 1 && sess.Models.Peek()[0].ModelID == "gpt-5.4"
+	}) {
+		t.Fatalf("HandOff during cross-agent load did not refresh codex: open=%v agent=%q loading=%v models=%+v",
+			sess.ModelPickerOpen.Peek(), sess.ModelsAgent.Peek(), sess.ModelsLoading.Peek(), sess.Models.Peek())
+	}
+}

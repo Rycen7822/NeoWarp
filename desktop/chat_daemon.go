@@ -1182,13 +1182,7 @@ func (sh *Shell) handleLocalSlashCommand(sess *chatui.SessionState, payload chat
 	case "/model":
 		if rest == "" {
 			sh.clearChatComposerDraftOnly(sess)
-			sess.ClosePopovers()
-			if sess.ModelPickerOpen != nil {
-				sess.ModelPickerOpen.Set(true)
-			}
-			if len(sess.Models.Peek()) == 0 && !sess.ModelsLoading.Peek() {
-				sh.fetchChatModelsAsync(sess, sess.AgentID.Peek(), false, true)
-			}
+			sh.openChatModelPicker(sess)
 			return true, payload
 		}
 		return false, payload

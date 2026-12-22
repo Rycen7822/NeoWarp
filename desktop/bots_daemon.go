@@ -73,10 +73,24 @@ func (a *shellDaemonBotActions) postBotsUI(expected *botsui.Module, fn func(*bot
 }
 
 func (a *shellDaemonBotActions) runDaemonAction(errPrefix string, fn func(context.Context, *ipc.Client) error) {
+	a.runDaemonActionWithFinally(errPrefix, fn, nil)
+}
+
+func (a *shellDaemonBotActions) runDaemonActionWithFinally(
+	errPrefix string,
+	fn func(context.Context, *ipc.Client) error,
+	onFinally func(),
+) {
 	if !a.ready() {
+		if onFinally != nil {
+			onFinally()
+		}
 		return
 	}
 	go func() {
+		if onFinally != nil {
+			defer onFinally()
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		client, err := a.sh.wb.ade.EnsureDaemonRunning(ctx, nil)
@@ -106,15 +120,26 @@ func (a *shellDaemonBotActions) SelectBot(botID string) {
 func (a *shellDaemonBotActions) OpenBotSettings(botID string) {
 	cleanID := strings.TrimSpace(botID)
 	if !a.ready() || !a.sh.BotsEnabled() || cleanID == "" {
+		a.postBotsUI(nil, func(mod *botsui.Module) {
+			if cleanID == "" || mod.State.SelectedBotID.Peek() == "" || mod.State.SelectedBotID.Peek() == cleanID {
+				mod.State.SettingsLoading.Set(false)
+			}
+		})
 		return
 	}
-	a.runDaemonAction("", func(ctx context.Context, client *ipc.Client) error {
+	a.runDaemonActionWithFinally("", func(ctx context.Context, client *ipc.Client) error {
 		a.refreshBotsAndDetails(ctx, client, cleanID)
 		var rec rpcv1.BotRecord
 		if err := client.Call(ctx, rpcv1.MethodBotGet, rpcv1.BotIDParams{BotID: cleanID}, &rec); err == nil {
 			a.RequestBotModels(rec.Agent)
 		}
 		return nil
+	}, func() {
+		a.postBotsUI(nil, func(mod *botsui.Module) {
+			if mod.State.SelectedBotID.Peek() == "" || mod.State.SelectedBotID.Peek() == cleanID {
+				mod.State.SettingsLoading.Set(false)
+			}
+		})
 	})
 }
 
@@ -780,16 +805,13 @@ func (a *shellDaemonBotActions) DismissUpNext(botID, suggestionID string) {
 
 func (a *shellDaemonBotActions) TriggerLookNow(botID string) {
 	cleanID := strings.TrimSpace(botID)
-	if cleanID == "" {
+	if !a.ready() || cleanID == "" {
 		return
 	}
 	a.postBotsUI(nil, func(mod *botsui.Module) {
 		mod.State.LookAroundRunning.Set(true)
 	})
-	a.runDaemonAction(a.sh.T(i18n.KeyShellLookAroundFailed), func(ctx context.Context, client *ipc.Client) error {
-		defer a.postBotsUI(nil, func(mod *botsui.Module) {
-			mod.State.LookAroundRunning.Set(false)
-		})
+	a.runDaemonActionWithFinally(a.sh.T(i18n.KeyShellLookAroundFailed), func(ctx context.Context, client *ipc.Client) error {
 		var res rpcv1.BotLookAroundRunResult
 		if err := client.Call(
 			ctx, rpcv1.MethodBotLookNow, rpcv1.BotLookAroundRunParams{BotID: cleanID}, &res,
@@ -799,6 +821,10 @@ func (a *shellDaemonBotActions) TriggerLookNow(botID string) {
 		a.refreshBotsAndDetails(ctx, client, cleanID)
 		a.notifyBot(a.formatLookAroundNotice(res), kit.ToastInfo)
 		return nil
+	}, func() {
+		a.postBotsUI(nil, func(mod *botsui.Module) {
+			mod.State.LookAroundRunning.Set(false)
+		})
 	})
 }
 

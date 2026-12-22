@@ -143,14 +143,14 @@ func SyncPickerFromText(
 	mode, start, query, ok := DetectPickerTrigger(text, caretRune)
 	if !ok {
 		picker.dismissedKey = ""
-		if picker.Open.Peek() {
+		if picker.Open.Peek() || picker.Mode.Peek() != PickerNone {
 			picker.Close()
 		}
 		return
 	}
 	key := pickerTriggerKey(mode, start)
 	if picker.dismissedKey == key {
-		if picker.Open.Peek() {
+		if picker.Open.Peek() || picker.Mode.Peek() != PickerNone {
 			picker.Close()
 		}
 		return

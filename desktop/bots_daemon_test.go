@@ -2637,3 +2637,74 @@ func TestBotsC3_CreateBotSnapshotsWorkspaceRootOnUIThread(t *testing.T) {
 		t.Fatalf("BotSessionCreate workspace_dir = %q, want snapshotted %q", got, expectedRoot)
 	}
 }
+
+func TestBotsC6_LookNowAndOpenSettingsClearLoadingOnDaemonFailure(t *testing.T) {
+	loadGhosttyForTest(t)
+
+	var spawnAttempts atomic.Int32
+	st := config.DefaultSettings()
+	st.BotsEnabled = true
+	sh, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		TerminalDir: t.TempDir(),
+		Settings:    &st,
+		ConnFactory: pipeConnFactory,
+		InitialMode: ModeTerminal,
+		DaemonDialer: func(_ context.Context, _ ipc.Endpoint, _ ipc.ClientConfig) (*ipc.Client, error) {
+			return nil, errors.New("dial refused")
+		},
+		DaemonSpawner: func(_ context.Context, _ string, _ ipc.Endpoint) (io.Closer, error) {
+			spawnAttempts.Add(1)
+			return nil, errors.New("spawn refused")
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	tt := ui.NewTester(sh.View, 960, 720)
+	defer tt.Close()
+	tt.Frame()
+
+	mod := sh.ensureBotsModule()
+	if mod == nil {
+		t.Fatal("ensureBotsModule returned nil")
+	}
+	mod.State.Bots.Set([]botsui.BotSummary{{ID: "bot-1", Name: "Alpha"}})
+
+	mod.Actions.TriggerLookNow("bot-1")
+	if !waitUntilFrame(tt, 2*time.Second, func() bool {
+		return spawnAttempts.Load() >= 1 && !mod.State.LookAroundRunning.Peek()
+	}) {
+		t.Fatalf("LookAroundRunning stayed stuck after EnsureDaemonRunning failure: running=%v spawns=%d",
+			mod.State.LookAroundRunning.Peek(), spawnAttempts.Load())
+	}
+
+	beforeSpawns := spawnAttempts.Load()
+	mod.Actions.OpenBotSettings("bot-1")
+	if !mod.State.SettingsOpen.Peek() || !mod.State.SettingsLoading.Peek() {
+		t.Fatalf("OpenBotSettings did not enter loading state: open=%v loading=%v",
+			mod.State.SettingsOpen.Peek(), mod.State.SettingsLoading.Peek())
+	}
+	if !waitUntilFrame(tt, 2*time.Second, func() bool {
+		return spawnAttempts.Load() > beforeSpawns && !mod.State.SettingsLoading.Peek()
+	}) {
+		t.Fatalf("SettingsLoading stayed stuck after EnsureDaemonRunning failure: loading=%v spawns=%d",
+			mod.State.SettingsLoading.Peek(), spawnAttempts.Load())
+	}
+
+	mod.State.SelectedBotID.Set("")
+	mod.State.Settings.Set(botsui.BotSettingsData{})
+	beforeSpawns = spawnAttempts.Load()
+	mod.Actions.OpenBotSettings("")
+	if !mod.State.SettingsLoading.Peek() {
+		t.Fatal("OpenBotSettings with fallback bot did not enter loading state")
+	}
+	if !waitUntilFrame(tt, 2*time.Second, func() bool {
+		return spawnAttempts.Load() > beforeSpawns && !mod.State.SettingsLoading.Peek()
+	}) {
+		t.Fatalf("OpenBotSettings with fallback bot stayed loading: selected=%q loading=%v spawns=%d",
+			mod.State.SelectedBotID.Peek(), mod.State.SettingsLoading.Peek(), spawnAttempts.Load())
+	}
+}

@@ -1364,6 +1364,24 @@ func (sh *Shell) activePaneTermBack(paneID string) *paneTermBackController {
 	return ctrl
 }
 
+func (sh *Shell) openChatModelPicker(sess *chatui.SessionState) {
+	if sess == nil {
+		return
+	}
+	sess.ClosePopovers()
+	if sess.ModelPickerOpen != nil {
+		sess.ModelPickerOpen.Set(true)
+	}
+	curAgent := chatui.CanonicalAgentID(sess.AgentID.Peek())
+	if curAgent == "" {
+		curAgent = chatui.CanonicalAgentID(sh.effectiveChatAgent(sess))
+	}
+	modelsAgent := chatui.CanonicalAgentID(sess.ModelsAgent.Peek())
+	if (curAgent != "" && modelsAgent != curAgent) || (len(sess.Models.Peek()) == 0 && !sess.ModelsLoading.Peek()) {
+		sh.fetchChatModelsAsync(sess, curAgent, false, true)
+	}
+}
+
 func (sh *Shell) chatActionsFor(sess *chatui.SessionState, coverPaneID string) chatui.ChatActions {
 	runTermBackControl := func(fn func(context.Context) bool) {
 		go func() {
@@ -1374,16 +1392,7 @@ func (sh *Shell) chatActionsFor(sess *chatui.SessionState, coverPaneID string) c
 	}
 	isBot := sess != nil && (sess.IsBotSession || isBotChatSessionID(sess.SessionID))
 	openAgentPicker := func() {
-		if sess == nil {
-			return
-		}
-		sess.ClosePopovers()
-		if sess.ModelPickerOpen != nil {
-			sess.ModelPickerOpen.Set(true)
-		}
-		if len(sess.Models.Peek()) == 0 && !sess.ModelsLoading.Peek() {
-			sh.fetchChatModelsAsync(sess, sess.AgentID.Peek(), false, true)
-		}
+		sh.openChatModelPicker(sess)
 	}
 	var onSplitRight func()
 	if !isBot {

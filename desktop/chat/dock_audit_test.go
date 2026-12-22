@@ -643,3 +643,103 @@ func TestAuditC4_QueueActionsInvokeCallbacksBeforeOptimisticMutation(t *testing.
 		t.Fatalf("optimistic Clear all did not clear queue: %+v", state.Queue.Peek())
 	}
 }
+
+func TestAuditC6_ModelPickerCrossAgentRefreshAndColdAtPickerClear(t *testing.T) {
+	state := NewSessionState("s-c6-mp", "C6 Model Picker")
+	state.AgentID.Set("codex")
+	state.ModelsAgent.Set("claude")
+	state.ModelsLoading.Set(true)
+
+	var refreshed []string
+	var sent []string
+	actions := &CallbackActions{
+		OnRefreshModels: func(agentID string, _ bool) {
+			refreshed = append(refreshed, agentID)
+		},
+		OnQueryPicker: func(_ PickerMode, _ string) []PickerItem {
+			return nil
+		},
+		OnSend: func(p SendPayload) {
+			sent = append(sent, p.Text)
+		},
+	}
+
+	tt := ui.NewTester(func() {
+		ChatView(ChatViewProps{Tokens: auditDockTokens(), State: state, Actions: actions})
+	}, 960, 720)
+	defer tt.Close()
+	tt.Frame()
+
+	if err := tt.Click("Model selector"); err != nil {
+		t.Fatalf("click Model selector during cross-agent load: %v", err)
+	}
+	tt.Frame()
+	if len(refreshed) != 1 || refreshed[0] != "codex" {
+		t.Fatalf("cross-agent load skipped refresh: refreshed=%v, want [codex]", refreshed)
+	}
+
+	state.ModelPickerOpen.Set(false)
+	state.ModelsAgent.Set("codex")
+	state.ModelsLoading.Set(true)
+	tt.Frame()
+	if err := tt.Click("Model selector"); err != nil {
+		t.Fatalf("click Model selector during same-agent load: %v", err)
+	}
+	tt.Frame()
+	if len(refreshed) != 1 {
+		t.Fatalf("same-agent load triggered duplicate refresh: refreshed=%v", refreshed)
+	}
+
+	state.ModelPickerOpen.Set(false)
+	state.ModelsLoading.Set(false)
+	state.ModelsAgent.Set("claude")
+	state.Models.Set([]ModelChoice{{AgentID: "claude", ModelID: "claude-sonnet", ModelLabel: "Claude Sonnet"}})
+	tt.Frame()
+	if err := tt.Click("Model selector"); err != nil {
+		t.Fatalf("click Model selector with stale agent models: %v", err)
+	}
+	tt.Frame()
+	if len(refreshed) != 2 || refreshed[1] != "codex" {
+		t.Fatalf("stale models agent skipped refresh: refreshed=%v, want [codex codex]", refreshed)
+	}
+	state.ModelPickerOpen.Set(false)
+	tt.Frame()
+
+	if err := tt.Focus("Message input"); err != nil {
+		t.Fatalf("focus Message input: %v", err)
+	}
+	tt.Frame()
+	tt.Type("@")
+	tt.Frame()
+	if state.Picker.Mode.Peek() != PickerAt || state.Picker.Open.Peek() {
+		t.Fatalf("cold @ scan precondition mismatch: mode=%v open=%v", state.Picker.Mode.Peek(), state.Picker.Open.Peek())
+	}
+	tt.Key(0, ui.KeyBackspace)
+	tt.Frame()
+	if state.Picker.Mode.Peek() != PickerNone || state.Picker.Open.Peek() {
+		t.Fatalf("deleting @ during cold scan left picker mode=%v open=%v",
+			state.Picker.Mode.Peek(), state.Picker.Open.Peek())
+	}
+
+	if state.Picker.Mode.Peek() == PickerAt {
+		state.Picker.Items.Set([]PickerItem{{ID: "f1", Kind: "file", Label: "main.go", InsertText: "@main.go"}})
+		state.Picker.Open.Set(true)
+	}
+	tt.Type("hello")
+	tt.Frame()
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if len(sent) != 1 || sent[0] != "hello" {
+		t.Fatalf("cold @ scan ghost-swallowed Enter: sent=%v open=%v", sent, state.Picker.Open.Peek())
+	}
+
+	p := NewPickerState()
+	p.Mode.Set(PickerAt)
+	p.TriggerStart.Set(0)
+	p.Dismiss()
+	p.Mode.Set(PickerAt)
+	SyncPickerFromText(p, "@", 1, nil)
+	if p.Mode.Peek() != PickerNone || p.Open.Peek() {
+		t.Fatalf("dismissed trigger failed to clear picker mode: mode=%v open=%v", p.Mode.Peek(), p.Open.Peek())
+	}
+}

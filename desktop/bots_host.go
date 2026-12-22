@@ -830,8 +830,12 @@ func (a *shellBotActions) OpenBotHome(botID string) {
 }
 
 func (a *shellBotActions) OpenBotSettings(botID string) {
-	a.sh.OpenBotSettingsPane(botID)
-	a.BotActions.OpenBotSettings(botID)
+	mod := a.sh.OpenBotSettingsPane(botID)
+	targetID := strings.TrimSpace(botID)
+	if targetID == "" && mod != nil {
+		targetID = strings.TrimSpace(mod.State.SelectedBotID.Peek())
+	}
+	a.BotActions.OpenBotSettings(targetID)
 }
 
 func (a *shellBotActions) OpenChat(botID, chatID string) {
