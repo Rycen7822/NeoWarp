@@ -7,11 +7,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"weak"
 
 	"github.com/Rycen7822/NeoWarp/core/chat/catalog"
 	"github.com/Rycen7822/NeoWarp/core/chat/journal"
@@ -27,15 +29,53 @@ const maxPendingChatUIUpdates = 512
 type pendingChatUIStore struct {
 	mu     sync.Mutex
 	bySess map[*chatui.SessionState][]func()
+	closed map[weak.Pointer[chatui.SessionState]]struct{}
 }
 
 var pendingChatUI pendingChatUIStore
+
+func (p *pendingChatUIStore) isClosed(sess *chatui.SessionState) bool {
+	if sess == nil {
+		return false
+	}
+	wp := weak.Make(sess)
+	p.mu.Lock()
+	_, closed := p.closed[wp]
+	p.mu.Unlock()
+	return closed
+}
+
+func (p *pendingChatUIStore) close(sess *chatui.SessionState) {
+	if sess == nil {
+		return
+	}
+	wp := weak.Make(sess)
+	p.mu.Lock()
+	delete(p.bySess, sess)
+	if p.closed == nil {
+		p.closed = make(map[weak.Pointer[chatui.SessionState]]struct{})
+	}
+	if _, exists := p.closed[wp]; !exists {
+		p.closed[wp] = struct{}{}
+		runtime.AddCleanup(sess, func(key weak.Pointer[chatui.SessionState]) {
+			p.mu.Lock()
+			delete(p.closed, key)
+			p.mu.Unlock()
+		}, wp)
+	}
+	p.mu.Unlock()
+}
 
 func (p *pendingChatUIStore) enqueue(sess *chatui.SessionState, fn func()) {
 	if sess == nil || fn == nil {
 		return
 	}
+	wp := weak.Make(sess)
 	p.mu.Lock()
+	if _, closed := p.closed[wp]; closed {
+		p.mu.Unlock()
+		return
+	}
 	if p.bySess == nil {
 		p.bySess = make(map[*chatui.SessionState][]func())
 	}
@@ -67,6 +107,160 @@ func (p *pendingChatUIStore) drop(sess *chatui.SessionState) {
 	p.mu.Lock()
 	delete(p.bySess, sess)
 	p.mu.Unlock()
+}
+
+type chatOptGens struct {
+	agent    uint64
+	perm     uint64
+	model    uint64
+	effort   uint64
+	fast     uint64
+	planMode uint64
+	goal     uint64
+}
+
+type chatSessionSyncMeta struct {
+	liveGen        uint64
+	opts           chatOptGens
+	hasOlderCached bool
+	hasOlder       bool
+	olderCursor    string
+}
+
+var (
+	chatSyncMu   sync.Mutex
+	chatSyncMap  = make(map[weak.Pointer[chatui.SessionState]]*chatSessionSyncMeta)
+	chatForkMu   sync.Mutex
+	chatForkWait = make(map[string]chan struct{})
+)
+
+func getChatSyncMetaLocked(sess *chatui.SessionState) *chatSessionSyncMeta {
+	wp := weak.Make(sess)
+	if m := chatSyncMap[wp]; m != nil {
+		return m
+	}
+	m := &chatSessionSyncMeta{}
+	chatSyncMap[wp] = m
+	runtime.AddCleanup(sess, func(key weak.Pointer[chatui.SessionState]) {
+		chatSyncMu.Lock()
+		delete(chatSyncMap, key)
+		chatSyncMu.Unlock()
+	}, wp)
+	return m
+}
+
+func bumpChatLiveEventGen(sess *chatui.SessionState) {
+	if sess == nil {
+		return
+	}
+	chatSyncMu.Lock()
+	getChatSyncMetaLocked(sess).liveGen++
+	chatSyncMu.Unlock()
+}
+
+func bumpChatLocalOptGen(sess *chatui.SessionState, fields ...string) {
+	if sess == nil {
+		return
+	}
+	chatSyncMu.Lock()
+	m := getChatSyncMetaLocked(sess)
+	for _, f := range fields {
+		switch f {
+		case "agent":
+			m.opts.agent++
+		case "perm":
+			m.opts.perm++
+		case "model":
+			m.opts.model++
+		case "effort":
+			m.opts.effort++
+		case "fast":
+			m.opts.fast++
+		case "plan_mode":
+			m.opts.planMode++
+		case "goal":
+			m.opts.goal++
+		}
+	}
+	chatSyncMu.Unlock()
+}
+
+func snapshotChatSyncMeta(sess *chatui.SessionState) (uint64, chatOptGens) {
+	if sess == nil {
+		return 0, chatOptGens{}
+	}
+	chatSyncMu.Lock()
+	m := getChatSyncMetaLocked(sess)
+	liveGen, opts := m.liveGen, m.opts
+	chatSyncMu.Unlock()
+	return liveGen, opts
+}
+
+func cacheChatHistoryCursor(sess *chatui.SessionState, hasOlder bool, cursor string) {
+	if sess == nil {
+		return
+	}
+	chatSyncMu.Lock()
+	m := getChatSyncMetaLocked(sess)
+	m.hasOlderCached = true
+	m.hasOlder = hasOlder
+	m.olderCursor = strings.TrimSpace(cursor)
+	chatSyncMu.Unlock()
+}
+
+func getChatHistoryCursorCache(sess *chatui.SessionState) (bool, string, bool) {
+	if sess == nil {
+		return false, "", false
+	}
+	chatSyncMu.Lock()
+	wp := weak.Make(sess)
+	m := chatSyncMap[wp]
+	if m == nil || !m.hasOlderCached {
+		chatSyncMu.Unlock()
+		return false, "", false
+	}
+	hasOlder, cursor := m.hasOlder, m.olderCursor
+	chatSyncMu.Unlock()
+	return hasOlder, cursor, true
+}
+
+func beginChatForkSync(sessionID string) func() {
+	clean := strings.TrimSpace(sessionID)
+	if clean == "" {
+		return func() {}
+	}
+	ch := make(chan struct{})
+	chatForkMu.Lock()
+	chatForkWait[clean] = ch
+	chatForkMu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			chatForkMu.Lock()
+			if chatForkWait[clean] == ch {
+				delete(chatForkWait, clean)
+			}
+			chatForkMu.Unlock()
+			close(ch)
+		})
+	}
+}
+
+func waitChatForkSync(ctx context.Context, sessionID string) {
+	clean := strings.TrimSpace(sessionID)
+	if clean == "" {
+		return
+	}
+	chatForkMu.Lock()
+	ch := chatForkWait[clean]
+	chatForkMu.Unlock()
+	if ch == nil {
+		return
+	}
+	select {
+	case <-ch:
+	case <-ctx.Done():
+	}
 }
 
 func (sh *Shell) flushPendingChatUI(sess *chatui.SessionState) {
@@ -107,8 +301,11 @@ func (sh *Shell) postChatUI(sess *chatui.SessionState, update func()) {
 	if update == nil || sh.closed.Load() {
 		return
 	}
+	if sess != nil && pendingChatUI.isClosed(sess) {
+		return
+	}
 	wrapped := func() {
-		if !sh.closed.Load() {
+		if !sh.closed.Load() && (sess == nil || !pendingChatUI.isClosed(sess)) {
 			update()
 		}
 	}
@@ -178,15 +375,19 @@ type wireThreadGoal struct {
 	Status string `json:"status"`
 }
 
-type wireQueuePause struct {
-	Entries []struct {
-		Reason string `json:"reason"`
-		Detail string `json:"detail"`
-	} `json:"entries"`
-	Paused     bool   `json:"paused"`
+type wireQueuePauseEntry struct {
 	Reason     string `json:"reason"`
-	UsageLimit bool   `json:"usage_limit"`
 	Detail     string `json:"detail"`
+	UsageLimit bool   `json:"usage_limit"`
+}
+
+type wireQueuePause struct {
+	Pauses     []wireQueuePauseEntry `json:"pauses"`
+	Entries    []wireQueuePauseEntry `json:"entries"`
+	Paused     bool                  `json:"paused"`
+	Reason     string                `json:"reason"`
+	UsageLimit bool                  `json:"usage_limit"`
+	Detail     string                `json:"detail"`
 }
 
 func parseQueuePauseSnapshot(qp *wireQueuePause, rawJSON string) (chatui.QueuePauseState, bool) {
@@ -200,21 +401,37 @@ func parseQueuePauseSnapshot(qp *wireQueuePause, rawJSON string) (chatui.QueuePa
 	if src == nil {
 		return chatui.QueuePauseState{}, false
 	}
-	if len(src.Entries) > 0 {
-		last := src.Entries[len(src.Entries)-1]
+	entries := src.Pauses
+	if len(entries) == 0 {
+		entries = src.Entries
+	}
+	if len(entries) > 0 {
+		last := entries[len(entries)-1]
 		reason := strings.TrimSpace(last.Reason)
+		usageLimit := last.UsageLimit ||
+			strings.EqualFold(reason, "usage_limit") ||
+			strings.EqualFold(reason, "usage-limit")
+		for _, e := range entries {
+			if e.UsageLimit ||
+				strings.EqualFold(strings.TrimSpace(e.Reason), "usage_limit") ||
+				strings.EqualFold(strings.TrimSpace(e.Reason), "usage-limit") {
+				usageLimit = true
+				break
+			}
+		}
 		return chatui.QueuePauseState{
 			Paused:     true,
 			Reason:     reason,
-			UsageLimit: strings.EqualFold(reason, "usage_limit") || strings.EqualFold(reason, "usage-limit"),
+			UsageLimit: usageLimit,
 			Detail:     strings.TrimSpace(last.Detail),
 		}, true
 	}
 	if src.Paused || strings.TrimSpace(src.Reason) != "" {
+		reason := strings.TrimSpace(src.Reason)
 		return chatui.QueuePauseState{
-			Paused:     src.Paused || strings.TrimSpace(src.Reason) != "",
-			Reason:     strings.TrimSpace(src.Reason),
-			UsageLimit: src.UsageLimit,
+			Paused:     src.Paused || reason != "",
+			Reason:     reason,
+			UsageLimit: src.UsageLimit || strings.EqualFold(reason, "usage_limit") || strings.EqualFold(reason, "usage-limit"),
 			Detail:     strings.TrimSpace(src.Detail),
 		}, true
 	}
@@ -271,6 +488,7 @@ func (sh *Shell) hydrateChatHistoryAsync(sess *chatui.SessionState) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 
+	startLiveGen, startOpts := snapshotChatSyncMeta(sess)
 	_ = client.Call(ctx, rpcv1.MethodChatSubscribe, map[string]any{"session_id": sess.SessionID}, nil)
 
 	var botRec *rpcv1.BotRecord
@@ -295,8 +513,8 @@ func (sh *Shell) hydrateChatHistoryAsync(sess *chatui.SessionState) {
 	}, &page) == nil
 
 	var batch mappedHistoryBatch
-	if hasPage && len(page.Items) > 0 {
-		batch = mapHistoryItemsToBatch(page.Items, true)
+	if hasPage && (len(page.Items) > 0 || page.LatestTurn != nil) {
+		batch = mapHistoryPageToBatch(page, true)
 	}
 
 	var pendingPrompt = batch.pendingPrompt
@@ -324,75 +542,104 @@ func (sh *Shell) hydrateChatHistoryAsync(sess *chatui.SessionState) {
 	if page.BeforeSequence > 0 {
 		cursor = fmt.Sprintf("%d", page.BeforeSequence)
 	}
+	if hasPage {
+		cacheChatHistoryCursor(sess, page.HasMoreBefore, cursor)
+	}
 
 	sh.postChatUI(sess, func() {
+		curLiveGen, curOpts := snapshotChatSyncMeta(sess)
+		liveAdvanced := curLiveGen > startLiveGen
 		if botRec != nil {
-			if perm, ok := parsePermissionModeValue(botRec.PermissionMode); ok {
-				sess.PermissionMode.Set(perm)
+			if curOpts.perm == startOpts.perm {
+				if perm, ok := parsePermissionModeValue(botRec.PermissionMode); ok {
+					sess.PermissionMode.Set(perm)
+				}
 			}
-			if eff := strings.TrimSpace(botRec.Effort); eff != "" && strings.TrimSpace(sess.Effort.Peek()) == "" {
-				sess.Effort.Set(eff)
+			if curOpts.effort == startOpts.effort {
+				if eff := strings.TrimSpace(botRec.Effort); eff != "" && strings.TrimSpace(sess.Effort.Peek()) == "" {
+					sess.Effort.Set(eff)
+				}
 			}
-			if ag := chatui.CanonicalAgentID(botRec.Agent); ag != "" && strings.TrimSpace(sess.AgentID.Peek()) == "" {
-				sess.AgentID.Set(ag)
-				sess.AgentLabel.Set(chatui.AgentDisplayName(ag))
+			if curOpts.agent == startOpts.agent {
+				if ag := chatui.CanonicalAgentID(botRec.Agent); ag != "" && strings.TrimSpace(sess.AgentID.Peek()) == "" {
+					sess.AgentID.Set(ag)
+					sess.AgentLabel.Set(chatui.AgentDisplayName(ag))
+				}
 			}
 		}
 		if hasSnap {
-			if ag := chatui.CanonicalAgentID(snap.Session.ProviderKind); ag != "" {
-				sess.AgentID.Set(ag)
-				sess.AgentLabel.Set(chatui.AgentDisplayName(ag))
-				if loaded := chatui.CanonicalAgentID(sess.ModelsAgent.Peek()); loaded != "" && loaded != ag {
-					sess.Models.Set(nil)
-					sess.ModelsAgent.Set("")
-				}
-			}
-			permRaw := firstNonEmptyString(snap.PermissionMode, snap.State.PermissionMode)
-			if perm, ok := parsePermissionModeValue(permRaw); ok {
-				sess.PermissionMode.Set(perm)
-			}
-			if m := strings.TrimSpace(snap.Model); m != "" {
-				sess.ModelID.Set(m)
-				lbl := m
-				for _, mc := range sess.Models.Peek() {
-					if mc.ModelID == m && strings.TrimSpace(mc.ModelLabel) != "" {
-						lbl = mc.ModelLabel
-						break
+			if curOpts.agent == startOpts.agent {
+				if ag := chatui.CanonicalAgentID(snap.Session.ProviderKind); ag != "" {
+					sess.AgentID.Set(ag)
+					sess.AgentLabel.Set(chatui.AgentDisplayName(ag))
+					if loaded := chatui.CanonicalAgentID(sess.ModelsAgent.Peek()); loaded != "" && loaded != ag {
+						sess.Models.Set(nil)
+						sess.ModelsAgent.Set("")
 					}
 				}
-				sess.ModelLabel.Set(lbl)
 			}
-			if eff := strings.TrimSpace(snap.Effort); eff != "" {
-				sess.Effort.Set(eff)
-			}
-			sess.FastMode.Set(snap.Fast)
-			planOn := snap.PlanMode || strings.EqualFold(strings.TrimSpace(snap.State.InteractionMode), "plan")
-			sess.PlanMode.Set(planOn)
-			sess.Busy.Set(snap.Busy || strings.TrimSpace(snap.ActiveTurnItemID) != "")
-			usageRaw := strings.TrimSpace(string(snap.ContextUsage))
-			if usageRaw == "" || usageRaw == "null" {
-				usageRaw = snap.State.ContextUsageJSON
-			}
-			if u := parseWireContextUsage(usageRaw); u != nil {
-				sess.ContextUsage.Set(u)
-			}
-			if steps, ok := parseWirePlanSteps(string(snap.PlanSteps)); ok {
-				sess.PlanSteps.Set(steps)
-			}
-			goalText := ""
-			if snap.ThreadGoal != nil {
-				goalText = strings.TrimSpace(snap.ThreadGoal.Text)
-			} else if strings.TrimSpace(snap.State.ThreadGoalJSON) != "" {
-				var g wireThreadGoal
-				if json.Unmarshal([]byte(snap.State.ThreadGoalJSON), &g) == nil {
-					goalText = strings.TrimSpace(g.Text)
+			if curOpts.perm == startOpts.perm {
+				permRaw := firstNonEmptyString(snap.PermissionMode, snap.State.PermissionMode)
+				if perm, ok := parsePermissionModeValue(permRaw); ok {
+					sess.PermissionMode.Set(perm)
 				}
 			}
-			if goalText != "" {
-				sess.ThreadGoal.Set(goalText)
+			if curOpts.model == startOpts.model {
+				if m := strings.TrimSpace(snap.Model); m != "" {
+					sess.ModelID.Set(m)
+					lbl := m
+					for _, mc := range sess.Models.Peek() {
+						if mc.ModelID == m && strings.TrimSpace(mc.ModelLabel) != "" {
+							lbl = mc.ModelLabel
+							break
+						}
+					}
+					sess.ModelLabel.Set(lbl)
+				}
 			}
-			if qp, ok := parseQueuePauseSnapshot(snap.QueuePause, snap.State.QueuePauseJSON); ok {
-				sess.QueuePause.Set(qp)
+			if curOpts.effort == startOpts.effort {
+				if eff := strings.TrimSpace(snap.Effort); eff != "" {
+					sess.Effort.Set(eff)
+				}
+			}
+			if curOpts.fast == startOpts.fast {
+				sess.FastMode.Set(snap.Fast)
+			}
+			if curOpts.planMode == startOpts.planMode {
+				planOn := snap.PlanMode || strings.EqualFold(strings.TrimSpace(snap.State.InteractionMode), "plan")
+				sess.PlanMode.Set(planOn)
+			}
+			if !liveAdvanced {
+				sess.Busy.Set(snap.Busy || strings.TrimSpace(snap.ActiveTurnItemID) != "")
+				usageRaw := strings.TrimSpace(string(snap.ContextUsage))
+				if usageRaw == "" || usageRaw == "null" {
+					usageRaw = snap.State.ContextUsageJSON
+				}
+				if u := parseWireContextUsage(usageRaw); u != nil {
+					sess.ContextUsage.Set(u)
+				}
+				if steps, ok := parseWirePlanSteps(string(snap.PlanSteps)); ok {
+					sess.PlanSteps.Set(steps)
+				}
+			}
+			if curOpts.goal == startOpts.goal {
+				goalText := ""
+				if snap.ThreadGoal != nil {
+					goalText = strings.TrimSpace(snap.ThreadGoal.Text)
+				} else if strings.TrimSpace(snap.State.ThreadGoalJSON) != "" {
+					var g wireThreadGoal
+					if json.Unmarshal([]byte(snap.State.ThreadGoalJSON), &g) == nil {
+						goalText = strings.TrimSpace(g.Text)
+					}
+				}
+				if goalText != "" {
+					sess.ThreadGoal.Set(goalText)
+				}
+			}
+			if !liveAdvanced || !sess.QueuePause.Peek().Paused {
+				if qp, ok := parseQueuePauseSnapshot(snap.QueuePause, snap.State.QueuePauseJSON); ok {
+					sess.QueuePause.Set(qp)
+				}
 			}
 		}
 		if hasPage {
@@ -413,7 +660,7 @@ func (sh *Shell) hydrateChatHistoryAsync(sess *chatui.SessionState) {
 				}
 			}
 		}
-		if pendingPrompt != nil {
+		if pendingPrompt != nil && (!liveAdvanced || sess.ActivePrompt.Peek() == nil) {
 			sess.ActivePrompt.Set(pendingPrompt)
 		}
 	})
@@ -456,11 +703,12 @@ func (sh *Shell) loadOlderChatHistoryAsync(sess *chatui.SessionState, cursor str
 			clearLoading()
 			return
 		}
-		batch := mapHistoryItemsToBatch(page.Items, true)
+		batch := mapHistoryPageToBatch(page, true)
 		nextCursor := ""
 		if page.BeforeSequence > 0 {
 			nextCursor = fmt.Sprintf("%d", page.BeforeSequence)
 		}
+		cacheChatHistoryCursor(sess, page.HasMoreBefore, nextCursor)
 		sh.postChatUI(sess, func() {
 			for _, tid := range batch.settledTurns {
 				sess.SettledTurns.Add(tid)
@@ -504,11 +752,12 @@ func (sh *Shell) jumpToOutlineAsync(sess *chatui.SessionState, entry chatui.Outl
 			}, &page); err != nil {
 				break
 			}
-			batch := mapHistoryItemsToBatch(page.Items, true)
+			batch := mapHistoryPageToBatch(page, true)
 			nextCursor := ""
 			if page.BeforeSequence > 0 {
 				nextCursor = fmt.Sprintf("%d", page.BeforeSequence)
 			}
+			cacheChatHistoryCursor(sess, page.HasMoreBefore, nextCursor)
 			found := false
 			for _, r := range batch.rows {
 				if r != nil && r.ID == entry.MessageID {
@@ -540,17 +789,55 @@ func (sh *Shell) jumpToOutlineAsync(sess *chatui.SessionState, entry chatui.Outl
 	}()
 }
 
+func (sh *Shell) snapshotHistoryCursorSafe(sess *chatui.SessionState) (bool, string) {
+	if sess == nil {
+		return false, ""
+	}
+	if ui.Current() != nil {
+		hasOlder := sess.HasOlderHistory.Peek()
+		cursor := strings.TrimSpace(sess.OlderCursor.Peek())
+		cacheChatHistoryCursor(sess, hasOlder, cursor)
+		return hasOlder, cursor
+	}
+	if hasOlder, cursor, ok := getChatHistoryCursorCache(sess); ok {
+		return hasOlder, cursor
+	}
+	if !sess.HasMountedContext() && sh.uiCtx.Live() == nil {
+		return false, ""
+	}
+	type snap struct {
+		hasOlder bool
+		cursor   string
+	}
+	ch := make(chan snap, 1)
+	sh.postChatUI(sess, func() {
+		hasOlder := sess.HasOlderHistory.Peek()
+		cursor := strings.TrimSpace(sess.OlderCursor.Peek())
+		cacheChatHistoryCursor(sess, hasOlder, cursor)
+		ch <- snap{hasOlder: hasOlder, cursor: cursor}
+	})
+	timer := time.NewTimer(150 * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case res := <-ch:
+		return res.hasOlder, res.cursor
+	case <-timer.C:
+		hasOlder, cursor, _ := getChatHistoryCursorCache(sess)
+		return hasOlder, cursor
+	}
+}
+
 func (sh *Shell) searchChatHistory(sess *chatui.SessionState, query, _ string) []chatui.FindMatch {
 	q := strings.ToLower(strings.TrimSpace(query))
-	if sess == nil || q == "" || !sess.HasOlderHistory.Peek() || sh.wb == nil || sh.wb.ade == nil {
+	if sess == nil || q == "" || sh.wb == nil || sh.wb.ade == nil {
+		return nil
+	}
+	hasOlder, cursorStr := sh.snapshotHistoryCursorSafe(sess)
+	if !hasOlder || cursorStr == "" {
 		return nil
 	}
 	client := sh.wb.ade.DaemonClient()
 	if client == nil {
-		return nil
-	}
-	cursorStr := strings.TrimSpace(sess.OlderCursor.Peek())
-	if cursorStr == "" {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -699,6 +986,7 @@ func (sh *Shell) handleLocalSlashCommand(sess *chatui.SessionState, payload chat
 				next = false
 			}
 			prev := sess.PlanMode.Peek()
+			bumpChatLocalOptGen(sess, "plan_mode")
 			sess.PlanMode.Set(next)
 			sh.clearChatComposerDraftOnly(sess)
 			sh.updateChatSessionOptionsAsync(sess, map[string]any{"plan_mode": next}, func() {
@@ -707,6 +995,7 @@ func (sh *Shell) handleLocalSlashCommand(sess *chatui.SessionState, payload chat
 			return true, payload
 		}
 		prev := sess.PlanMode.Peek()
+		bumpChatLocalOptGen(sess, "plan_mode")
 		sess.PlanMode.Set(true)
 		sh.updateChatSessionOptionsAsync(sess, map[string]any{"plan_mode": true}, func() {
 			sess.PlanMode.Set(prev)
@@ -742,16 +1031,63 @@ func (sh *Shell) handleLocalSlashCommand(sess *chatui.SessionState, payload chat
 	case "/clear":
 		if rest == "" {
 			sh.clearChatComposerDraftOnly(sess)
-			sess.ContextUsage.Set(nil)
-			notice := chatui.NewMessageRow("", "", chatui.RoleSystem, "", false)
-			notice.NoticeKind = "cleared"
-			sess.AppendRow(notice)
+			sh.clearChatSessionAsync(sess)
 			return true, payload
 		}
 		return false, payload
 	default:
 		return false, payload
 	}
+}
+
+func (sh *Shell) clearChatSessionAsync(sess *chatui.SessionState) {
+	if sess == nil {
+		return
+	}
+	sess.ContextUsage.Set(nil)
+	sess.PlanSteps.Set(nil)
+	settleChatSessionStreamingRows(sess, false)
+	appendClearedNotice := func(dividerID string) {
+		if dividerID != "" && sess.Row(dividerID) != nil {
+			return
+		}
+		notice := chatui.NewMessageRow(dividerID, "", chatui.RoleSystem, "", false)
+		notice.NoticeKind = "cleared"
+		sess.AppendRow(notice)
+	}
+	if sh.wb == nil || sh.wb.ade == nil || !sh.wb.ade.DaemonConnected() {
+		appendClearedNotice("")
+		return
+	}
+	go func() {
+		client := sh.wb.ade.DaemonClient()
+		if client == nil {
+			sh.postChatUI(sess, func() { appendClearedNotice("") })
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		var res struct {
+			DividerItemID string `json:"divider_item_id"`
+			ItemID        string `json:"item_id"`
+		}
+		err := client.Call(ctx, rpcv1.MethodChatSessionClear, map[string]any{"session_id": sess.SessionID}, &res)
+		if err != nil {
+			var rpcErr *rpcv1.Error
+			if errors.As(err, &rpcErr) && (rpcErr.Code == rpcv1.CodeNotFound || rpcErr.Code == rpcv1.CodeMethodNotFound) {
+				sh.postChatUI(sess, func() { appendClearedNotice("") })
+				return
+			}
+			sh.failChatSendUI(sess, sh.T(i18n.KeyShellSaveFailed)+err.Error())
+			return
+		}
+		dividerID := firstNonEmptyString(res.DividerItemID, res.ItemID)
+		sh.postChatUI(sess, func() {
+			appendClearedNotice(dividerID)
+		})
+		sh.syncChatQueuePauseUI(ctx, client, sess)
+		sh.refreshChatQueueUI(ctx, client, sess)
+	}()
 }
 
 func (sh *Shell) sendChatPayload(sess *chatui.SessionState, payload chatui.SendPayload) {
@@ -770,6 +1106,9 @@ func (sh *Shell) sendChatPayload(sess *chatui.SessionState, payload chatui.SendP
 	dispatchedText := formatDispatchedPromptText(text, payload.Reply, payload.Quote)
 	msgID := fmt.Sprintf("u-%d", time.Now().UnixNano())
 	optimisticAppended := false
+	provider := sh.effectiveChatAgent(sess)
+	title := sess.Title.Peek()
+	wsRoot := sh.chatSessionWorkspaceDir(sess)
 
 	if payload.Mode == chatui.DeliveryQueue {
 		sh.clearChatComposerDraftOnly(sess)
@@ -791,7 +1130,7 @@ func (sh *Shell) sendChatPayload(sess *chatui.SessionState, payload chatui.SendP
 		sh.resetChatComposerForSend(sess)
 	}
 
-	go sh.dispatchChatPayloadAsync(sess, msgID, optimisticAppended, dispatchedText, payload)
+	go sh.dispatchChatPayloadAsync(sess, msgID, optimisticAppended, dispatchedText, payload, provider, title, wsRoot)
 }
 
 func (sh *Shell) formatAttachmentSummary(atts []chatui.Attachment) string {
@@ -817,6 +1156,9 @@ func (sh *Shell) dispatchChatPayloadAsync(
 	optimisticAppended bool,
 	text string,
 	payload chatui.SendPayload,
+	provider string,
+	title string,
+	wsRoot string,
 ) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
@@ -827,12 +1169,11 @@ func (sh *Shell) dispatchChatPayloadAsync(
 		return
 	}
 
-	provider := sh.effectiveChatAgent(sess)
+	waitChatForkSync(ctx, sess.SessionID)
 	binding, _ := sh.chatSessionBinding(sess.SessionID)
-	wsRoot := sh.chatSessionWorkspaceDir(sess)
 
 	if err := ensureRemoteChatSession(
-		ctx, client, sess.SessionID, wsRoot, binding.WorkspaceID, binding.EnvID, provider, sess.Title.Peek(),
+		ctx, client, sess.SessionID, wsRoot, binding.WorkspaceID, binding.EnvID, provider, title,
 	); err != nil {
 		sh.failChatSendWithRestore(sess, msgID, optimisticAppended, payload, sh.T(i18n.KeyShellCreateChatSessionFailed)+err.Error())
 		return
@@ -1053,17 +1394,83 @@ func (sh *Shell) updateChatSessionOptionsAsync(
 	}()
 }
 
+func (sh *Shell) fetchQueueRevisionForRPC(ctx context.Context, client *ipc.Client, sessID, cachedRev string) (string, error) {
+	if clean := strings.TrimSpace(cachedRev); clean != "" {
+		return clean, nil
+	}
+	var qRes struct {
+		QueueRevision string `json:"queue_revision"`
+	}
+	if err := client.Call(ctx, rpcv1.MethodChatQueueList, map[string]any{"session_id": sessID}, &qRes); err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(qRes.QueueRevision), nil
+}
+
+func (sh *Shell) syncChatQueuePauseUI(ctx context.Context, client *ipc.Client, sess *chatui.SessionState) {
+	if sess == nil || client == nil || client.Closed() {
+		return
+	}
+	var snap wireSessionSnapshot
+	if err := client.Call(ctx, rpcv1.MethodChatSessionGet, map[string]any{"session_id": sess.SessionID}, &snap); err != nil {
+		return
+	}
+	if qp, ok := parseQueuePauseSnapshot(snap.QueuePause, snap.State.QueuePauseJSON); ok {
+		sh.postChatUI(sess, func() {
+			sess.QueuePause.Set(qp)
+		})
+	}
+}
+
 func (sh *Shell) steerQueuedChatAsync(sess *chatui.SessionState, messageID string) {
 	cleanID := strings.TrimSpace(messageID)
 	if sess == nil || cleanID == "" {
 		return
 	}
+	busy := sess.Busy.Peek()
+	cachedRev := ""
+	if sess.QueueRevision != nil {
+		cachedRev = strings.TrimSpace(sess.QueueRevision.Peek())
+	}
 	sh.runChatQueueRPC(sess, func(ctx context.Context, client *ipc.Client) error {
-		return client.Call(ctx, rpcv1.MethodChatQueueSteer, map[string]any{
-			"session_id":  sess.SessionID,
-			"message_id":  cleanID,
-			"child_ready": true,
+		var snap wireSessionSnapshot
+		hasSnap := client.Call(ctx, rpcv1.MethodChatSessionGet, map[string]any{"session_id": sess.SessionID}, &snap) == nil
+		activeTurn := ""
+		if hasSnap {
+			activeTurn = strings.TrimSpace(firstNonEmptyString(snap.ActiveTurnItemID, snap.State.ActiveTurnItemID))
+		}
+		if activeTurn != "" || (busy && (!hasSnap || snap.Busy)) {
+			params := map[string]any{
+				"session_id":  sess.SessionID,
+				"message_id":  cleanID,
+				"child_ready": true,
+			}
+			if activeTurn != "" {
+				params["live_turn_item_id"] = activeTurn
+			}
+			return client.Call(ctx, rpcv1.MethodChatQueueSteer, params, nil)
+		}
+		rev, err := sh.fetchQueueRevisionForRPC(ctx, client, sess.SessionID, "")
+		if err != nil {
+			rev = cachedRev
+		}
+		err = client.Call(ctx, rpcv1.MethodChatQueueSendAll, map[string]any{
+			"session_id":        sess.SessionID,
+			"expected_revision": rev,
+			"message_ids":       []string{cleanID},
 		}, nil)
+		if err != nil {
+			var rpcErr *rpcv1.Error
+			if errors.As(err, &rpcErr) && rpcErr.Code == rpcv1.CodeMethodNotFound {
+				return client.Call(ctx, rpcv1.MethodChatQueueSteer, map[string]any{
+					"session_id":  sess.SessionID,
+					"message_id":  cleanID,
+					"child_ready": true,
+				}, nil)
+			}
+			return err
+		}
+		return nil
 	})
 }
 
@@ -1150,28 +1557,40 @@ func (sh *Shell) runChatQueueRPC(sess *chatui.SessionState, fn func(context.Cont
 			return
 		}
 		sh.refreshChatQueueUI(ctx, client, sess)
+		sh.syncChatQueuePauseUI(ctx, client, sess)
 	}()
 }
 
 func (sh *Shell) sendAllQueuedChatAsync(sess *chatui.SessionState) {
+	if sess == nil {
+		return
+	}
+	cachedRev := ""
+	if sess.QueueRevision != nil {
+		cachedRev = strings.TrimSpace(sess.QueueRevision.Peek())
+	}
+	busy := sess.Busy.Peek()
 	sh.runChatQueueRPC(sess, func(ctx context.Context, client *ipc.Client) error {
-		rev := ""
-		if sess.QueueRevision != nil {
-			rev = strings.TrimSpace(sess.QueueRevision.Peek())
+		rev, err := sh.fetchQueueRevisionForRPC(ctx, client, sess.SessionID, cachedRev)
+		if err != nil {
+			return err
 		}
-		if rev == "" {
-			var qRes struct {
-				QueueRevision string `json:"queue_revision"`
-			}
-			if err := client.Call(ctx, rpcv1.MethodChatQueueList, map[string]any{"session_id": sess.SessionID}, &qRes); err != nil {
-				return err
-			}
-			rev = strings.TrimSpace(qRes.QueueRevision)
-		}
-		return client.Call(ctx, rpcv1.MethodChatQueueSendAll, map[string]any{
+		params := map[string]any{
 			"session_id":        sess.SessionID,
 			"expected_revision": rev,
-		}, nil)
+		}
+		var snap wireSessionSnapshot
+		if client.Call(ctx, rpcv1.MethodChatSessionGet, map[string]any{"session_id": sess.SessionID}, &snap) == nil {
+			if activeTurn := strings.TrimSpace(firstNonEmptyString(snap.ActiveTurnItemID, snap.State.ActiveTurnItemID)); activeTurn != "" {
+				params["live_turn_item_id"] = activeTurn
+				params["child_ready"] = true
+			} else if busy && snap.Busy {
+				params["child_ready"] = true
+			}
+		} else if busy {
+			params["child_ready"] = true
+		}
+		return client.Call(ctx, rpcv1.MethodChatQueueSendAll, params, nil)
 	})
 }
 
@@ -1180,6 +1599,12 @@ func (sh *Shell) stopChatSessionAsync(sess *chatui.SessionState) {
 		return
 	}
 	settleChatSessionStreamingRows(sess, true)
+	if len(sess.Queue.Peek()) > 0 {
+		sess.QueuePause.Set(chatui.QueuePauseState{
+			Paused: true,
+			Reason: "stopped",
+		})
+	}
 	go func() {
 		client := sh.wb.ade.DaemonClient()
 		if client == nil {
@@ -1188,6 +1613,8 @@ func (sh *Shell) stopChatSessionAsync(sess *chatui.SessionState) {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = client.Call(ctx, rpcv1.MethodChatSessionStop, map[string]any{"session_id": sess.SessionID}, nil)
+		sh.syncChatQueuePauseUI(ctx, client, sess)
+		sh.refreshChatQueueUI(ctx, client, sess)
 	}()
 }
 
@@ -1325,8 +1752,13 @@ func (sh *Shell) fetchChatModelsAsync(sess *chatui.SessionState, agentID string,
 				return
 			}
 			sess.ModelsError.Set("")
-			matched := findModelChoice(choices, sess.ModelID.Peek())
-			if matched == nil {
+			if chatui.CanonicalAgentID(sh.effectiveChatAgent(sess)) != agent {
+				return
+			}
+			_, curOpts := snapshotChatSyncMeta(sess)
+			curModelID := strings.TrimSpace(sess.ModelID.Peek())
+			matched := findModelChoice(choices, curModelID)
+			if matched == nil && !(curModelID == "" && curOpts.model > 0) {
 				matched = findModelChoice(choices, entry.DefaultModel)
 			}
 			if matched != nil {
@@ -1355,7 +1787,10 @@ func findModelChoice(choices []chatui.ModelChoice, id string) *chatui.ModelChoic
 
 func (sh *Shell) syncChatSessionAgentAsync(
 	sess *chatui.SessionState,
-	prevAgent, prevModel, prevModelLabel, targetAgent, targetModel string,
+	prevAgent, prevModel, prevModelLabel, prevEffort string,
+	prevFast bool,
+	targetAgent, targetModel, targetEffort string,
+	targetFast bool,
 ) {
 	if sess == nil || sh.wb == nil || sh.wb.ade == nil || !sh.wb.ade.DaemonConnected() {
 		return
@@ -1394,10 +1829,19 @@ func (sh *Shell) syncChatSessionAgentAsync(
 					sess.AgentLabel.Set(chatui.AgentDisplayName(prevAgent))
 					sess.ModelID.Set(prevModel)
 					sess.ModelLabel.Set(firstNonEmptyString(prevModelLabel, "Default"))
+					sess.Effort.Set(prevEffort)
+					sess.FastMode.Set(prevFast)
 					sh.fetchChatModelsAsync(sess, prevAgent, false, false)
 				}
 				sess.Notice.Set(msg)
 			})
+			return
 		}
+		_ = client.Call(ctx, rpcv1.MethodChatSessionUpdate, map[string]any{
+			"session_id": sess.SessionID,
+			"model":      targetModel,
+			"effort":     targetEffort,
+			"fast":       targetFast,
+		}, nil)
 	}()
 }

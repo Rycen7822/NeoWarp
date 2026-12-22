@@ -3,6 +3,7 @@ package desktop
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"image"
 	_ "image/gif"
@@ -28,6 +29,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/platform/config"
 	"github.com/Rycen7822/NeoWarp/platform/i18n"
+	"github.com/Rycen7822/NeoWarp/platform/ipc"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/transfer"
@@ -505,6 +507,9 @@ func (sh *Shell) bindChatSessionCallbacks(sess *chatui.SessionState) {
 	sess.OnSubmitSecret = func(key, value, scope string) {
 		sh.handleSessionSubmitSecret(sess, key, value, scope)
 	}
+	sess.OnCancelSecret = func(key string) {
+		sh.handleSessionCancelSecret(sess, key)
+	}
 	sess.OnReportNotDrawn = func(surfaceID string, diagnostics []openui.Diagnostic) {
 		sh.handleSessionReportNotDrawn(sess, surfaceID, diagnostics)
 	}
@@ -582,11 +587,109 @@ func (sh *Shell) sessionMatchesBotID(sessID, botID string) bool {
 	return strings.HasPrefix(cleanSess, "bot-"+cleanBot+"-")
 }
 
+type sessionCanvasGens struct {
+	listSeq   uint64
+	activeSeq uint64
+}
+
+var (
+	sessionCanvasMu  sync.Mutex
+	sessionCanvasMap = make(map[weak.Pointer[Shell]]map[string]*sessionCanvasGens)
+)
+
+func (sh *Shell) canvasGensLocked(sessID string, create bool) *sessionCanvasGens {
+	if sh == nil {
+		return nil
+	}
+	clean := strings.TrimSpace(sessID)
+	if clean == "" {
+		return nil
+	}
+	wp := weak.Make(sh)
+	m := sessionCanvasMap[wp]
+	if m == nil {
+		if !create {
+			return nil
+		}
+		m = make(map[string]*sessionCanvasGens)
+		sessionCanvasMap[wp] = m
+		runtime.AddCleanup(sh, func(key weak.Pointer[Shell]) {
+			sessionCanvasMu.Lock()
+			delete(sessionCanvasMap, key)
+			sessionCanvasMu.Unlock()
+		}, wp)
+	}
+	g := m[clean]
+	if g == nil && create {
+		g = &sessionCanvasGens{}
+		m[clean] = g
+	}
+	return g
+}
+
+func (sh *Shell) nextCanvasListSeq(sessID string) uint64 {
+	sessionCanvasMu.Lock()
+	defer sessionCanvasMu.Unlock()
+	g := sh.canvasGensLocked(sessID, true)
+	if g == nil {
+		return 0
+	}
+	g.listSeq++
+	return g.listSeq
+}
+
+func (sh *Shell) canvasListSeq(sessID string) uint64 {
+	sessionCanvasMu.Lock()
+	defer sessionCanvasMu.Unlock()
+	g := sh.canvasGensLocked(sessID, false)
+	if g == nil {
+		return 0
+	}
+	return g.listSeq
+}
+
+func (sh *Shell) nextCanvasActiveSeq(sessID string) uint64 {
+	sessionCanvasMu.Lock()
+	defer sessionCanvasMu.Unlock()
+	g := sh.canvasGensLocked(sessID, true)
+	if g == nil {
+		return 0
+	}
+	g.activeSeq++
+	return g.activeSeq
+}
+
+func (sh *Shell) canvasActiveSeq(sessID string) uint64 {
+	sessionCanvasMu.Lock()
+	defer sessionCanvasMu.Unlock()
+	g := sh.canvasGensLocked(sessID, false)
+	if g == nil {
+		return 0
+	}
+	return g.activeSeq
+}
+
+func (sh *Shell) deleteCanvasGens(sessID string) {
+	if sh == nil {
+		return
+	}
+	clean := strings.TrimSpace(sessID)
+	if clean == "" {
+		return
+	}
+	wp := weak.Make(sh)
+	sessionCanvasMu.Lock()
+	if m := sessionCanvasMap[wp]; m != nil {
+		delete(m, clean)
+	}
+	sessionCanvasMu.Unlock()
+}
+
 func (sh *Shell) upsertCanvasSummary(sess *chatui.SessionState, rec bothome.CanvasRecord) {
 	if sess == nil || sess.CanvasList == nil || strings.TrimSpace(rec.ID) == "" {
 		return
 	}
-	sh.canvasSyncSeq.Add(1)
+	sh.nextCanvasListSeq(sess.SessionID)
 	sum := bothome.CanvasSummary{
 		ID:         rec.ID,
 		BotID:      rec.BotID,
@@ -614,7 +717,7 @@ func (sh *Shell) removeCanvasSummary(sess *chatui.SessionState, canvasID string)
 	if sess == nil || sess.CanvasList == nil || strings.TrimSpace(canvasID) == "" {
 		return
 	}
-	sh.canvasSyncSeq.Add(1)
+	sh.nextCanvasListSeq(sess.SessionID)
 	cur := sess.CanvasList.Peek()
 	next := make([]bothome.CanvasSummary, 0, len(cur))
 	for _, item := range cur {
@@ -633,7 +736,7 @@ func (sh *Shell) refreshBotCanvasesAsync(sess *chatui.SessionState, botID string
 	if cleanBot == "" && strings.TrimSpace(sess.SessionID) == "" {
 		return
 	}
-	seq := sh.canvasSyncSeq.Add(1)
+	seq := sh.nextCanvasListSeq(sess.SessionID)
 	go func() {
 		ctx, cancel := sh.surfaceRPCCtx(8 * time.Second)
 		defer cancel()
@@ -642,7 +745,7 @@ func (sh *Shell) refreshBotCanvasesAsync(sess *chatui.SessionState, botID string
 			return
 		}
 		sh.postChatUI(sess, func() {
-			if sh.canvasSyncSeq.Load() == seq {
+			if sh.canvasListSeq(sess.SessionID) == seq {
 				sess.SetCanvasList(list)
 			}
 		})
@@ -654,6 +757,7 @@ func (sh *Shell) persistOpenCanvasAsync(sess *chatui.SessionState, title, openui
 		return
 	}
 	botID := sh.resolveBotIDForSession(sess)
+	activeSeq := sh.nextCanvasActiveSeq(sess.SessionID)
 	go func() {
 		ctx, cancel := sh.surfaceRPCCtx(10 * time.Second)
 		defer cancel()
@@ -669,12 +773,14 @@ func (sh *Shell) persistOpenCanvasAsync(sess *chatui.SessionState, title, openui
 			return
 		}
 		sh.postChatUI(sess, func() {
-			curID := ""
-			if sess.CanvasID != nil {
-				curID = strings.TrimSpace(sess.CanvasID.Peek())
-			}
-			if curID == "" && sess.CanvasSource != nil && sess.CanvasSource.Peek() == openuiSource {
-				sess.SyncCanvas(rec, true)
+			if sh.canvasActiveSeq(sess.SessionID) == activeSeq {
+				curID := ""
+				if sess.CanvasID != nil {
+					curID = strings.TrimSpace(sess.CanvasID.Peek())
+				}
+				if curID == "" && sess.CanvasSource != nil && sess.CanvasSource.Peek() == openuiSource {
+					sess.SyncCanvas(rec, true)
+				}
 			}
 			sh.upsertCanvasSummary(sess, rec)
 		})
@@ -688,6 +794,7 @@ func (sh *Shell) undoCanvasAsync(sess *chatui.SessionState, canvasID string) {
 		return
 	}
 	botID := sh.resolveBotIDForSession(sess)
+	activeSeq := sh.nextCanvasActiveSeq(sess.SessionID)
 	go func() {
 		ctx, cancel := sh.surfaceRPCCtx(10 * time.Second)
 		defer cancel()
@@ -698,7 +805,9 @@ func (sh *Shell) undoCanvasAsync(sess *chatui.SessionState, canvasID string) {
 			return
 		}
 		sh.postChatUI(sess, func() {
-			sess.SyncCanvas(rec, true)
+			if sh.canvasActiveSeq(sess.SessionID) == activeSeq {
+				sess.SyncCanvas(rec, true)
+			}
 			sh.upsertCanvasSummary(sess, rec)
 		})
 		sh.refreshBotCanvasesAsync(sess, firstNonEmptyString(rec.BotID, botID))
@@ -809,6 +918,7 @@ func (sh *Shell) selectCanvasAsync(sess *chatui.SessionState, canvasID string) {
 		return
 	}
 	botID := sh.resolveBotIDForSession(sess)
+	activeSeq := sh.nextCanvasActiveSeq(sess.SessionID)
 	go func() {
 		ctx, cancel := sh.surfaceRPCCtx(10 * time.Second)
 		defer cancel()
@@ -818,7 +928,9 @@ func (sh *Shell) selectCanvasAsync(sess *chatui.SessionState, canvasID string) {
 			return
 		}
 		sh.postChatUI(sess, func() {
-			sess.SyncCanvas(rec, true)
+			if sh.canvasActiveSeq(sess.SessionID) == activeSeq {
+				sess.SyncCanvas(rec, true)
+			}
 			sh.upsertCanvasSummary(sess, rec)
 		})
 	}()
@@ -855,6 +967,7 @@ func (sh *Shell) applyOpenUIPatchFenceAsync(sess *chatui.SessionState, targetID,
 		return
 	}
 	botID := sh.resolveBotIDForSession(sess)
+	activeSeq := sh.nextCanvasActiveSeq(sess.SessionID)
 	go func() {
 		ctx, cancel := sh.surfaceRPCCtx(10 * time.Second)
 		defer cancel()
@@ -871,7 +984,9 @@ func (sh *Shell) applyOpenUIPatchFenceAsync(sess *chatui.SessionState, targetID,
 			return
 		}
 		sh.postChatUI(sess, func() {
-			sess.SyncCanvas(rec, true)
+			if sh.canvasActiveSeq(sess.SessionID) == activeSeq {
+				sess.SyncCanvas(rec, true)
+			}
 			sh.upsertCanvasSummary(sess, rec)
 		})
 		sh.refreshBotCanvasesAsync(sess, firstNonEmptyString(rec.BotID, botID))
@@ -895,6 +1010,7 @@ func (sh *Shell) editBoardInCanvas(board bothome.BoardRecord) {
 	if sess == nil || !sess.EnableOpenUI {
 		return
 	}
+	activeSeq := sh.nextCanvasActiveSeq(sess.SessionID)
 	sess.SyncCanvas(bothome.CanvasRecord{
 		BotID:        botID,
 		SessionID:    sess.SessionID,
@@ -921,7 +1037,9 @@ func (sh *Shell) editBoardInCanvas(board bothome.BoardRecord) {
 					strings.TrimSpace(existing.Subtitle) == strings.TrimSpace(board.Subtitle) &&
 					reflect.DeepEqual(existing.State, board.State) {
 					sh.postChatUI(sess, func() {
-						sess.SyncCanvas(existing, true)
+						if sh.canvasActiveSeq(sess.SessionID) == activeSeq {
+							sess.SyncCanvas(existing, true)
+						}
 						sh.upsertCanvasSummary(sess, existing)
 					})
 					sh.refreshBotCanvasesAsync(sess, botID)
@@ -948,7 +1066,9 @@ func (sh *Shell) editBoardInCanvas(board bothome.BoardRecord) {
 			return
 		}
 		sh.postChatUI(sess, func() {
-			sess.SyncCanvas(rec, true)
+			if sh.canvasActiveSeq(sess.SessionID) == activeSeq {
+				sess.SyncCanvas(rec, true)
+			}
 			sh.upsertCanvasSummary(sess, rec)
 		})
 		sh.refreshBotCanvasesAsync(sess, firstNonEmptyString(rec.BotID, botID))
@@ -1014,22 +1134,24 @@ func (sh *Shell) handleSessionSubmitSecret(sess *chatui.SessionState, key, value
 	if sess == nil {
 		return
 	}
-	sess.ClearActiveSecret()
 	if sh == nil || (!sess.IsBotSession && !isBotChatSessionID(sess.SessionID)) {
+		sess.ClearActiveSecret()
 		return
 	}
 	cleanKey := strings.TrimSpace(key)
 	if cleanKey == "" || value == "" || sh.wb == nil || sh.wb.ade == nil {
 		return
 	}
-	botID := sh.botIDForSession(sess)
-	if botID == "" {
-		if bID, _, ok := sh.botForSessionID(sess.SessionID); ok {
-			botID = bID
-		}
-	}
+	botID := sh.resolveBotIDForSession(sess)
 	if botID == "" {
 		return
+	}
+	prevReq := sess.ActiveSecret.Peek()
+	if prevReq == nil {
+		prevReq = &chatui.SecretRequest{
+			Key:          cleanKey,
+			DefaultScope: chatui.SecretScope(strings.TrimSpace(scope)),
+		}
 	}
 	req := control.SecretStoreRequest{
 		BotID:     botID,
@@ -1041,7 +1163,51 @@ func (sh *Shell) handleSessionSubmitSecret(sess *chatui.SessionState, key, value
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		_, _ = sh.wb.ade.SubmitBotSecret(ctx, req)
+		if _, err := sh.wb.ade.SubmitBotSecret(ctx, req); err != nil {
+			sh.postChatUI(sess, func() {
+				sess.SetActiveSecret(prevReq)
+				sess.Notice.Set(sh.T(i18n.KeyShellSaveFailed) + err.Error())
+			})
+			return
+		}
+		sh.postChatUI(sess, func() {
+			sess.ClearActiveSecret()
+		})
+	}()
+}
+
+func (sh *Shell) handleSessionCancelSecret(sess *chatui.SessionState, key string) {
+	if sess == nil {
+		return
+	}
+	sess.ClearActiveSecret()
+	if sh == nil || sh.wb == nil || sh.wb.ade == nil {
+		return
+	}
+	cleanKey := strings.TrimSpace(key)
+	note := "secret declined"
+	if cleanKey != "" {
+		note = "secret declined: " + cleanKey
+	}
+	promptID := sh.ActiveUIPromptIDForSession(sess.SessionID)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if promptID != "" {
+			if _, err := sh.wb.ade.DeclineBotUIPrompt(ctx, promptID, note); err == nil {
+				sh.SetSessionActiveUIPromptID(sess.SessionID, "")
+			}
+			return
+		}
+		client := sh.wb.ade.DaemonClient()
+		if client == nil || cleanKey == "" {
+			return
+		}
+		_ = client.Call(ctx, rpcv1.MethodChatPromptCancel, map[string]any{
+			"session_id": sess.SessionID,
+			"prompt_id":  cleanKey,
+			"reason":     note,
+		}, nil)
 	}()
 }
 
@@ -1162,7 +1328,15 @@ func (sh *Shell) releaseChatSessionIfUnused(sessID string) {
 	}
 	sh.mu.RUnlock()
 	if sess := sh.wb.ade.ChatSession(sessID); sess != nil {
-		pendingChatUI.drop(sess)
+		pendingChatUI.close(sess)
+	}
+	sh.deleteCanvasGens(sessID)
+	if client := sh.wb.ade.DaemonClient(); client != nil && !client.Closed() {
+		go func(id string, cli *ipc.Client) {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			_ = cli.Call(ctx, rpcv1.MethodChatUnsubscribe, map[string]any{"session_id": id}, nil)
+		}(sessID, client)
 	}
 	sh.wb.ade.CloseChatSession(sessID)
 }
@@ -1275,6 +1449,7 @@ func (sh *Shell) chatActionsFor(sess *chatui.SessionState, coverPaneID string) c
 				return
 			}
 			prev := sess.PermissionMode.Peek()
+			bumpChatLocalOptGen(sess, "perm")
 			sess.PermissionMode.Set(mode)
 			sh.updateChatSessionOptionsAsync(sess, map[string]any{
 				"permission_mode": string(mode),
@@ -1287,6 +1462,7 @@ func (sh *Shell) chatActionsFor(sess *chatui.SessionState, coverPaneID string) c
 				return
 			}
 			prev := sess.PlanMode.Peek()
+			bumpChatLocalOptGen(sess, "plan_mode")
 			sess.PlanMode.Set(on)
 			sh.updateChatSessionOptionsAsync(sess, map[string]any{
 				"plan_mode": on,
@@ -1299,6 +1475,7 @@ func (sh *Shell) chatActionsFor(sess *chatui.SessionState, coverPaneID string) c
 				return
 			}
 			prev := sess.ThreadGoal.Peek()
+			bumpChatLocalOptGen(sess, "goal")
 			sess.ThreadGoal.Set("")
 			sh.updateChatSessionOptionsAsync(sess, map[string]any{
 				"thread_goal": "",
@@ -1366,12 +1543,16 @@ func (sh *Shell) chatActionsFor(sess *chatui.SessionState, coverPaneID string) c
 				}
 			}
 			trimmedEffort := strings.TrimSpace(effort)
+			bumpChatLocalOptGen(sess, "agent", "model", "effort", "fast")
 			sess.Effort.Set(trimmedEffort)
 			sess.FastMode.Set(effectiveFast)
 			if agentChanged {
 				sess.Notice.Set("")
 				sh.fetchChatModelsAsync(sess, nextAgent, false, true)
-				sh.syncChatSessionAgentAsync(sess, prevAgent, prevModel, prevModelLabel, nextAgent, trimmedModel)
+				sh.syncChatSessionAgentAsync(
+					sess, prevAgent, prevModel, prevModelLabel, prevEffort, prevFast,
+					nextAgent, trimmedModel, trimmedEffort, effectiveFast,
+				)
 				return
 			}
 			if nextAgent != "" && loadedAgent != "" && nextAgent != loadedAgent {
@@ -1588,6 +1769,7 @@ type fileIndexEntry struct {
 	updatedAt time.Time
 	scanning  bool
 	done      chan struct{}
+	waiters   []*chatui.SessionState
 }
 
 type workspaceFileIndex struct {
@@ -1711,6 +1893,9 @@ func (sh *Shell) queryCachedWorkspaceFiles(sess *chatui.SessionState, wsRoot str
 	} else {
 		waitCh = ent.done
 	}
+	if sess != nil && sess.Picker != nil && !slices.Contains(ent.waiters, sess) {
+		ent.waiters = append(ent.waiters, sess)
+	}
 	idx.mu.Unlock()
 
 	if needStart {
@@ -1720,15 +1905,21 @@ func (sh *Shell) queryCachedWorkspaceFiles(sess *chatui.SessionState, wsRoot str
 			ent.items = scanned
 			ent.updatedAt = time.Now()
 			ent.scanning = false
+			waiters := ent.waiters
+			ent.waiters = nil
 			close(doneCh)
 			idx.mu.Unlock()
-			if sess != nil && sess.Picker != nil {
-				sh.postChatUI(sess, func() {
-					if sess.Picker.Mode.Peek() == chatui.PickerAt {
-						q := sess.Picker.Query.Peek()
+			for _, w := range waiters {
+				if w == nil || w.Picker == nil {
+					continue
+				}
+				target := w
+				sh.postChatUI(target, func() {
+					if target.Picker.Mode.Peek() == chatui.PickerAt {
+						q := target.Picker.Query.Peek()
 						filtered := chatui.FilterPickerItems(chatui.PickerAt, q, scanned)
-						sess.Picker.Items.Set(filtered)
-						sess.Picker.Open.Set(len(filtered) > 0)
+						target.Picker.Items.Set(filtered)
+						target.Picker.Open.Set(len(filtered) > 0 || strings.TrimSpace(q) != "")
 					}
 				})
 			}
@@ -1801,11 +1992,7 @@ func parseSkillFrontmatterDescription(skillMDPath string) string {
 	return ""
 }
 
-func (sh *Shell) buildSlashPickerItems(sess *chatui.SessionState, wsRoot string) []chatui.PickerItem {
-	agentID := ""
-	if sess != nil {
-		agentID = chatui.CanonicalAgentID(sess.AgentID.Peek())
-	}
+func (sh *Shell) buildSlashPickerItems(_ *chatui.SessionState, wsRoot string) []chatui.PickerItem {
 	items := []chatui.PickerItem{
 		{
 			ID: "cmd-plan", Kind: "command", Label: "/plan",
@@ -1831,12 +2018,10 @@ func (sh *Shell) buildSlashPickerItems(sess *chatui.SessionState, wsRoot string)
 			ID: "cmd-status", Kind: "command", Label: "/status",
 			Detail: sh.T(i18n.KeyShellShowSessionStatus), InsertText: "/status",
 		},
-	}
-	if agentID != "claude" {
-		items = append(items, chatui.PickerItem{
+		{
 			ID: "cmd-clear", Kind: "command", Label: "/clear",
 			Detail: sh.T(i18n.KeyShellResetConversationContext), InsertText: "/clear",
-		})
+		},
 	}
 	skillDirs := []string{
 		filepath.Join(wsRoot, ".agents", "skills"),
@@ -2305,6 +2490,67 @@ func (sh *Shell) forkChatFromRow(src *chatui.SessionState, rowID string) {
 		}
 	}
 	dst.AppendRow(notice)
+
+	sh.forkChatSessionDaemonAsync(
+		src.SessionID,
+		dst,
+		strings.TrimSpace(rowID),
+		strings.TrimSpace(dst.Title.Peek()),
+		strings.TrimSpace(dst.ModelID.Peek()),
+		strings.TrimSpace(dst.Effort.Peek()),
+		dst.FastMode.Peek(),
+		string(dst.PermissionMode.Peek()),
+		dst.PlanMode.Peek(),
+	)
+}
+
+func (sh *Shell) forkChatSessionDaemonAsync(
+	srcSessionID string,
+	dst *chatui.SessionState,
+	throughItemID, title, model, effort string,
+	fast bool,
+	permMode string,
+	planMode bool,
+) {
+	if dst == nil || sh.wb == nil || sh.wb.ade == nil || !sh.wb.ade.DaemonConnected() {
+		return
+	}
+	done := beginChatForkSync(dst.SessionID)
+	go func() {
+		defer done()
+		client := sh.wb.ade.DaemonClient()
+		if client == nil {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		err := client.Call(ctx, rpcv1.MethodChatSessionFork, map[string]any{
+			"source_session_id": srcSessionID,
+			"new_session_id":    dst.SessionID,
+			"through_item_id":   throughItemID,
+		}, nil)
+		if err != nil {
+			var rpcErr *rpcv1.Error
+			if errors.As(err, &rpcErr) && (rpcErr.Code == rpcv1.CodeNotFound || rpcErr.Code == rpcv1.CodeMethodNotFound) {
+				return
+			}
+			sh.setChatNotice(dst, sh.T(i18n.KeyShellCreateChatSessionFailed)+err.Error())
+			return
+		}
+		_ = client.Call(ctx, rpcv1.MethodChatSubscribe, map[string]any{"session_id": dst.SessionID}, nil)
+		updateParams := map[string]any{
+			"session_id":      dst.SessionID,
+			"model":           model,
+			"effort":          effort,
+			"fast":            fast,
+			"permission_mode": permMode,
+			"plan_mode":       planMode,
+		}
+		if title != "" {
+			updateParams["title"] = title
+		}
+		_ = client.Call(ctx, rpcv1.MethodChatSessionUpdate, updateParams, nil)
+	}()
 }
 
 func normalizeWirePromptDecision(raw string) string {

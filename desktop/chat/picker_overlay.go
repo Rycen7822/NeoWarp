@@ -356,10 +356,10 @@ func pickerOptionRow(
 	})
 	row.OnClick(func() {
 		picker.ClearDismissed()
-		picker.Close()
 		if onAccept != nil {
 			onAccept(item)
 		}
+		picker.Close()
 	})
 	return row
 }

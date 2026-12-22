@@ -224,6 +224,11 @@ func RenderDock(
 			ui.Dynamic(func() {
 				req := state.ActivePrompt.Get()
 				subID := state.ActiveSubagentID.Get()
+				if subID != "" {
+					if _, ok := findWorkerByID(state.Workers.Get(), subID); !ok {
+						subID = ""
+					}
+				}
 				if req == nil || subID != "" {
 					return
 				}
@@ -510,74 +515,73 @@ func renderUnifiedComposerTray(
 		}
 	})
 
+	hasGoal := ui.NewMemo(func() bool {
+		return strings.TrimSpace(state.ThreadGoal.Get()) != ""
+	})
+	hasPlan := ui.NewMemo(func() bool {
+		return len(state.PlanSteps.Get()) > 0
+	})
+	hasQueue := ui.NewMemo(func() bool {
+		return HasQueueTray(state.Queue.Get(), state.QueuePause.Get())
+	})
 	hasTray := ui.NewMemo(func() bool {
-		return strings.TrimSpace(state.ThreadGoal.Get()) != "" ||
-			len(state.PlanSteps.Get()) > 0 ||
-			HasQueueTray(state.Queue.Get(), state.QueuePause.Get())
+		return hasGoal.Get() || hasPlan.Get() || hasQueue.Get()
+	})
+	planDivider := ui.NewMemo(func() bool {
+		return hasGoal.Get() && hasPlan.Get()
+	})
+	queueDivider := ui.NewMemo(func() bool {
+		return (hasGoal.Get() || hasPlan.Get()) && hasQueue.Get()
 	})
 
 	ui.Show(hasTray, func() {
+		ct := dockChatTokensPeek(t, state)
 		ui.Box().Style(
 			s.Width(s.Fill),
 			s.Position(s.Relative),
 			s.ZIndex(1),
 			kit.TrayFadeMotion(),
 		).Children(func() {
-			ui.Dynamic(func() {
-				goal := strings.TrimSpace(state.ThreadGoal.Get())
-				steps := state.PlanSteps.Get()
-				items := state.Queue.Get()
-				pause := state.QueuePause.Get()
-				hasGoal := goal != ""
-				hasPlan := len(steps) > 0
-				hasQueue := HasQueueTray(items, pause)
-				if !hasGoal && !hasPlan && !hasQueue {
-					return
-				}
-				ct := dockChatTokensGet(t, state)
-				u := state.UsageLimit.Get()
-				hasUsage := u.Active || u.Interrupted
-				marginBottom := float32(-4)
-				padBottom := float32(4)
-				if hasUsage {
-					marginBottom = 0
-					padBottom = 0
-				}
-
-				ui.Box().Style(
+			ui.Box().Style(
+				s.Width(s.Fill),
+				s.Padding(0, 8, 0, 8),
+				s.Dynamic(func() s.Attr {
+					u := state.UsageLimit.Get()
+					if u.Active || u.Interrupted {
+						return s.Margin(0)
+					}
+					return s.Margin(0, 0, -4, 0)
+				}),
+			).Children(func() {
+				ui.Column().Role(ui.RoleRegion).Label("Composer tray").Style(
 					s.Width(s.Fill),
-					s.Padding(0, 8, 0, 8),
-					s.Margin(0, 0, marginBottom, 0),
+					s.Radius(ComposerRadius, ComposerRadius, 0, 0),
+					s.BorderWidth(ct.BorderWidth, ct.BorderWidth, 0, ct.BorderWidth),
+					s.BorderColor(ct.HairlineComposer),
+					s.Background(ct.TrayBG),
+					s.Overflow(s.Clip),
+					s.Dynamic(func() s.Attr {
+						u := state.UsageLimit.Get()
+						if u.Active || u.Interrupted {
+							return s.Padding(0)
+						}
+						return s.Padding(0, 0, 4, 0)
+					}),
 				).Children(func() {
-					ui.Column().Role(ui.RoleRegion).Label("Composer tray").Style(
-						s.Width(s.Fill),
-						s.Padding(0, 0, padBottom, 0),
-						s.Radius(ComposerRadius, ComposerRadius, 0, 0),
-						s.BorderWidth(ct.BorderWidth, ct.BorderWidth, 0, ct.BorderWidth),
-						s.BorderColor(ct.HairlineComposer),
-						s.Background(ct.TrayBG),
-						s.Overflow(s.Clip),
-					).Children(func() {
-						rendered := false
-						addDivider := func() {
-							if rendered {
-								ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(ct.HairlineSubtle))
-							}
-							rendered = true
-						}
-
-						if hasGoal {
-							addDivider()
-							renderTrayGoalSection(ct, state, actions, goal)
-						}
-						if hasPlan {
-							addDivider()
-							renderTrayPlanSection(ct, planOpen, steps)
-						}
-						if hasQueue {
-							addDivider()
-							renderTrayQueueSection(ct, state, actions, queueFitCollapsed, items, pause, queueFolded, queueUserOpen, editingID, editBuf)
-						}
+					ui.Show(hasGoal, func() {
+						renderTrayGoalSection(t, state, actions)
+					})
+					ui.Show(planDivider, func() {
+						ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(ct.HairlineSubtle))
+					})
+					ui.Show(hasPlan, func() {
+						renderTrayPlanSection(t, state, planOpen)
+					})
+					ui.Show(queueDivider, func() {
+						ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(ct.HairlineSubtle))
+					})
+					ui.Show(hasQueue, func() {
+						renderTrayQueueSection(t, state, actions, queueFitCollapsed, queueFolded, queueUserOpen, editingID, editBuf)
 					})
 				})
 			})
@@ -592,7 +596,8 @@ func clearThreadGoal(state *SessionState, actions ChatActions) {
 	}
 }
 
-func renderTrayGoalSection(ct chatTokens, state *SessionState, actions ChatActions, goal string) {
+func renderTrayGoalSection(t kit.Tokens, state *SessionState, actions ChatActions) {
+	ct := dockChatTokensPeek(t, state)
 	ui.Row().Role(ui.RoleStatus).Label("Thread goal banner").Style(
 		s.Width(s.Fill),
 		s.MinHeight(32),
@@ -604,7 +609,7 @@ func renderTrayGoalSection(ct chatTokens, state *SessionState, actions ChatActio
 			icons.Render(icons.Info, 13)
 		})
 		ui.Text(ct.Tokens.T(i18n.KeyChatGoal)).Style(ct.sansStyle(ct.CaptionSize, s.Semibold), s.TextColor(ct.MutedInk), s.NoWrap(true))
-		ui.Text(goal).Style(
+		ui.Text(func() string { return strings.TrimSpace(state.ThreadGoal.Get()) }).Style(
 			ct.sansStyle(ct.UISize, s.Regular),
 			s.TextColor(ct.BodyInk),
 			s.Grow(1),
@@ -617,13 +622,8 @@ func renderTrayGoalSection(ct chatTokens, state *SessionState, actions ChatActio
 	})
 }
 
-func renderTrayPlanSection(ct chatTokens, planOpen *ui.Signal[bool], steps []PlanStep) {
-	doneCount := 0
-	for _, st := range steps {
-		if st.Status == "done" {
-			doneCount++
-		}
-	}
+func renderTrayPlanSection(t kit.Tokens, state *SessionState, planOpen *ui.Signal[bool]) {
+	ct := dockChatTokensPeek(t, state)
 	co := ui.CollapsibleBase(planOpen)
 	co.Trigger.Label("Plan progress").KeepFocus().Style(
 		s.Width(s.Fill),
@@ -639,7 +639,16 @@ func renderTrayPlanSection(ct chatTokens, planOpen *ui.Signal[bool], steps []Pla
 		})
 		ui.Text(ct.Tokens.T(i18n.KeyChatTasks)).Style(ct.sansStyle(ct.UISize, s.Medium), s.TextColor(ct.StrongInk), s.NoWrap(true))
 		ui.Spacer()
-		ui.Text(fmt.Sprintf("%d/%d", doneCount, len(steps))).Style(
+		ui.Text(func() string {
+			steps := state.PlanSteps.Get()
+			doneCount := 0
+			for _, st := range steps {
+				if st.Status == "done" {
+					doneCount++
+				}
+			}
+			return fmt.Sprintf("%d/%d", doneCount, len(steps))
+		}).Style(
 			ct.tabularSansStyle(ct.CaptionSize, s.Regular),
 			s.TextColor(ct.MutedInk),
 			s.NoWrap(true),
@@ -667,28 +676,32 @@ func renderTrayPlanSection(ct chatTokens, planOpen *ui.Signal[bool], steps []Pla
 			s.Gap(3),
 			kit.CollapseMotion(),
 		)
-		for _, st := range steps {
-			status := strings.ToLower(strings.TrimSpace(st.Status))
-			iconName := icons.Circle
-			iconColor := ct.HintInk
-			textStyle := s.Of(ct.sansStyle(ct.UISize, s.Regular), s.TextColor(ct.BodyInk))
-			switch status {
-			case "done":
-				iconName = icons.CheckCircle
-				iconColor = ct.SuccessInk
-				textStyle = s.Of(ct.sansStyle(ct.UISize, s.Regular), s.TextColor(ct.MutedInk), s.Strikethrough(true))
-			case "in_progress", "in-progress":
-				iconName = icons.Circle
-				iconColor = ct.StrongInk
-				textStyle = s.Of(ct.sansStyle(ct.UISize, s.Semibold), s.TextColor(ct.StrongInk))
-			}
-			ui.Row().Style(s.Width(s.Fill), s.MinHeight(22), s.Align(s.Center), s.Gap(7)).Children(func() {
-				ui.Box().Style(s.TextColor(iconColor), s.NoShrink(true)).Children(func() {
-					icons.Render(iconName, 13)
+		ui.Dynamic(func() {
+			steps := state.PlanSteps.Get()
+			dynCT := dockChatTokensGet(t, state)
+			for _, st := range steps {
+				status := strings.ToLower(strings.TrimSpace(st.Status))
+				iconName := icons.Circle
+				iconColor := dynCT.HintInk
+				textStyle := s.Of(dynCT.sansStyle(dynCT.UISize, s.Regular), s.TextColor(dynCT.BodyInk))
+				switch status {
+				case "done":
+					iconName = icons.CheckCircle
+					iconColor = dynCT.SuccessInk
+					textStyle = s.Of(dynCT.sansStyle(dynCT.UISize, s.Regular), s.TextColor(dynCT.MutedInk), s.Strikethrough(true))
+				case "in_progress", "in-progress":
+					iconName = icons.Circle
+					iconColor = dynCT.StrongInk
+					textStyle = s.Of(dynCT.sansStyle(dynCT.UISize, s.Semibold), s.TextColor(dynCT.StrongInk))
+				}
+				ui.Row().Style(s.Width(s.Fill), s.MinHeight(22), s.Align(s.Center), s.Gap(7)).Children(func() {
+					ui.Box().Style(s.TextColor(iconColor), s.NoShrink(true)).Children(func() {
+						icons.Render(iconName, 13)
+					})
+					ui.Text(st.Title).Style(textStyle, s.Grow(1), s.MinWidth(0), s.SingleLine(true))
 				})
-				ui.Text(st.Title).Style(textStyle, s.Grow(1), s.MinWidth(0), s.SingleLine(true))
-			})
-		}
+			}
+		})
 	})
 }
 
@@ -716,23 +729,32 @@ func localizedQueuePauseText(t kit.Tokens, pause QueuePauseState) string {
 }
 
 func renderTrayQueueSection(
-	ct chatTokens,
+	t kit.Tokens,
 	state *SessionState,
 	actions ChatActions,
 	queueFitCollapsed ui.Reader[bool],
-	items []QueuedMessage,
-	pause QueuePauseState,
 	queueFolded *ui.Signal[bool],
 	queueUserOpen *ui.Signal[bool],
 	editingID *ui.Signal[string],
 	editBuf *ui.Signal[string],
 ) {
-	collapsed := queueFolded.Get() || (queueFitCollapsed.Get() && !queueUserOpen.Get())
-	ui.Column().Role(ui.RoleRegion).Label("Queued messages").Style(s.Width(s.Fill)).Children(func() {
-		headerTitle := ct.Tokens.T(i18n.KeyChatQueued)
-		if len(items) > 1 {
-			headerTitle = ct.Tokens.Tf(i18n.KeyChatDQueued, len(items))
+	ct := dockChatTokensPeek(t, state)
+	collapsedMemo := ui.NewMemo(func() bool {
+		return queueFolded.Get() || (queueFitCollapsed.Get() && !queueUserOpen.Get())
+	})
+	showList := ui.NewMemo(func() bool {
+		return !collapsedMemo.Get() && len(state.Queue.Get()) > 0
+	})
+	queueIDs := ui.NewMemoFunc(func() []string {
+		items := state.Queue.Get()
+		ids := make([]string, 0, len(items))
+		for _, it := range items {
+			ids = append(ids, it.ID)
 		}
+		return ids
+	}, slices.Equal)
+
+	ui.Column().Role(ui.RoleRegion).Label("Queued messages").Style(s.Width(s.Fill)).Children(func() {
 		ui.Row().Style(
 			s.Width(s.Fill),
 			s.MinHeight(32),
@@ -763,119 +785,152 @@ func renderTrayQueueSection(
 			})
 			toggle.Children(func() {
 				ui.Box().Style(s.TextColor(ct.MutedInk), s.NoShrink(true)).Children(func() {
-					if collapsed {
+					ui.Show(collapsedMemo, func() {
 						icons.Render(icons.ChevronRight, 12)
-					} else {
+					}, func() {
 						icons.Render(icons.ChevronDown, 12)
-					}
+					})
 				})
-				ui.Text(headerTitle).Style(
+				ui.Text(func() string {
+					items := state.Queue.Get()
+					if len(items) > 1 {
+						return ct.Tokens.Tf(i18n.KeyChatDQueued, len(items))
+					}
+					return ct.Tokens.T(i18n.KeyChatQueued)
+				}).Style(
 					ct.tabularSansStyle(ct.UISize, s.Medium),
 					s.TextColor(ct.StrongInk),
 					s.NoWrap(true),
 				)
 			})
-			if pause.Paused {
-				ui.Text(localizedQueuePauseText(ct.Tokens, pause)).Style(
-					ct.sansStyle(ct.CaptionSize, s.Medium),
-					s.TextColor(ct.WarnInk),
+			ui.Dynamic(func() {
+				pause := state.QueuePause.Get()
+				if !pause.Paused {
+					return
+				}
+				dynCT := dockChatTokensGet(t, state)
+				ui.Text(localizedQueuePauseText(dynCT.Tokens, pause)).Style(
+					dynCT.sansStyle(dynCT.CaptionSize, s.Medium),
+					s.TextColor(dynCT.WarnInk),
 					s.SingleLine(true),
 					s.MinWidth(0),
 					s.Shrink(1),
 				)
-			}
+			})
 			ui.Spacer()
-			if pause.Paused {
-				dockGhostAction(ct, ct.Tokens.T(i18n.KeyChatResume2), "Resume queue", func() {
-					state.QueuePause.Set(QueuePauseState{})
-					if actions != nil {
-						actions.ResumeQueue()
-					}
-				})
-			}
-			if len(items) > 1 {
-				dockGhostAction(ct, ct.Tokens.T(i18n.KeyChatSendAll), "Send all queued messages", func() {
-					if actions != nil {
-						actions.SendAllQueued()
-					}
-				})
-			}
-			if len(items) > 0 {
-				dockGhostAction(ct, ct.Tokens.T(i18n.KeyChatClearAll), "Clear all queued", func() {
-					prev := slices.Clone(state.Queue.Peek())
-					state.Queue.Set(nil)
-					if actions != nil {
-						for _, it := range prev {
-							actions.RemoveQueued(it.ID)
+			ui.Dynamic(func() {
+				items := state.Queue.Get()
+				pause := state.QueuePause.Get()
+				dynCT := dockChatTokensGet(t, state)
+				if pause.Paused {
+					dockGhostAction(dynCT, dynCT.Tokens.T(i18n.KeyChatResume2), "Resume queue", func() {
+						state.QueuePause.Set(QueuePauseState{})
+						if actions != nil {
+							actions.ResumeQueue()
 						}
-					}
-				})
-			}
+					})
+				}
+				if len(items) > 1 {
+					dockGhostAction(dynCT, dynCT.Tokens.T(i18n.KeyChatSendAll), "Send all queued messages", func() {
+						if actions != nil {
+							actions.SendAllQueued()
+						}
+					})
+				}
+				if len(items) > 0 {
+					dockGhostAction(dynCT, dynCT.Tokens.T(i18n.KeyChatClearAll), "Clear all queued", func() {
+						prev := slices.Clone(state.Queue.Peek())
+						state.Queue.Set(nil)
+						if actions != nil {
+							for _, it := range prev {
+								actions.RemoveQueued(it.ID)
+							}
+						}
+					})
+				}
+			})
 		})
 
-		if collapsed || len(items) == 0 {
-			return
-		}
-		curEdit := editingID.Get()
-		busy := state.Busy.Get()
-		ui.Column().Style(
-			s.Width(s.Fill),
-			s.MaxHeight(160),
-			s.Overflow(s.Scroll),
-			s.Padding(0, 6, 4, 6),
-			s.Gap(1),
-		).Children(func() {
-			for i, qm := range items {
-				idx := i
-				item := qm
-				if curEdit == item.ID {
-					ui.Column().Style(s.Width(s.Fill), s.Padding(4), s.Gap(4)).Children(func() {
-						ta := ui.TextArea(editBuf).Lines(1, 4)
-						ta.Label("Edit queued message").FocusRing(false).Style(
-							ct.sansStyle(ct.UISize, s.Regular),
-							s.Width(s.Fill),
-							s.MinHeight(0),
-							s.Padding(4, 6),
-							s.Background(ct.ComposerBG),
-							s.TextColor(ct.StrongInk),
-							s.BorderWidth(ct.BorderWidth),
-							s.BorderColor(ct.HairlineDefault),
-							s.Radius(ComposerInnerRadius),
-						)
-						ui.Row().Style(s.Align(s.Center), s.Justify(s.End), s.Gap(4)).Children(func() {
-							dockCompactButton(ct, ct.Tokens.T(i18n.KeyCommonCancel), "Cancel queued edit", false, func() {
-								editingID.Set("")
-								editBuf.Set("")
-							})
-							dockCompactButton(ct, ct.Tokens.T(i18n.KeyCommonSave), "Save queued edit", true, func() {
-								txt := editBuf.Peek()
-								editingID.Set("")
-								updateQueuedItem(state, item.ID, txt)
-								if actions != nil {
-									actions.EditQueued(item.ID, txt)
-								}
+		ui.Show(showList, func() {
+			ui.Column().Style(
+				s.Width(s.Fill),
+				s.MaxHeight(160),
+				s.Overflow(s.Scroll),
+				s.Padding(0, 6, 4, 6),
+				s.Gap(1),
+			).Children(func() {
+				ui.For(queueIDs, func(id string) string { return id }, func(itemID string) {
+					isEditing := ui.NewMemo(func() bool {
+						return editingID.Get() == itemID
+					})
+					ui.Show(isEditing, func() {
+						ui.Column().Style(s.Width(s.Fill), s.Padding(4), s.Gap(4)).Children(func() {
+							ta := ui.TextArea(editBuf).Lines(1, 4)
+							ta.Label("Edit queued message").FocusRing(false).Style(
+								ct.sansStyle(ct.UISize, s.Regular),
+								s.Width(s.Fill),
+								s.MinHeight(0),
+								s.Padding(4, 6),
+								s.Background(ct.ComposerBG),
+								s.TextColor(ct.StrongInk),
+								s.BorderWidth(ct.BorderWidth),
+								s.BorderColor(ct.HairlineDefault),
+								s.Radius(ComposerInnerRadius),
+							)
+							ui.Row().Style(s.Align(s.Center), s.Justify(s.End), s.Gap(4)).Children(func() {
+								dockCompactButton(ct, ct.Tokens.T(i18n.KeyCommonCancel), "Cancel queued edit", false, func() {
+									editingID.Set("")
+									editBuf.Set("")
+								})
+								dockCompactButton(ct, ct.Tokens.T(i18n.KeyCommonSave), "Save queued edit", true, func() {
+									txt := editBuf.Peek()
+									editingID.Set("")
+									updateQueuedItem(state, itemID, txt)
+									if actions != nil {
+										actions.EditQueued(itemID, txt)
+									}
+								})
 							})
 						})
+					}, func() {
+						renderQueuedMessageRow(t, state, actions, itemID, editingID, editBuf)
 					})
-					continue
-				}
-				renderQueuedMessageRow(ct, state, actions, item, idx, len(items), busy, editingID, editBuf)
-			}
+				})
+			})
 		})
 	})
 }
 
 func renderQueuedMessageRow(
-	ct chatTokens,
+	t kit.Tokens,
 	state *SessionState,
 	actions ChatActions,
-	item QueuedMessage,
-	idx, total int,
-	busy bool,
+	itemID string,
 	editingID *ui.Signal[string],
 	editBuf *ui.Signal[string],
 ) {
+	ct := dockChatTokensPeek(t, state)
 	hovered := ui.NewSignal(false)
+	type queueRowPos struct {
+		text  string
+		idx   int
+		total int
+	}
+	posMemo := ui.NewMemo(func() queueRowPos {
+		items := state.Queue.Get()
+		for i, it := range items {
+			if it.ID == itemID {
+				return queueRowPos{text: it.Text, idx: i, total: len(items)}
+			}
+		}
+		return queueRowPos{idx: -1, total: len(items)}
+	})
+	canMoveUp := ui.NewMemo(func() bool { return posMemo.Get().idx > 0 })
+	canMoveDown := ui.NewMemo(func() bool {
+		p := posMemo.Get()
+		return p.idx >= 0 && p.idx+1 < p.total
+	})
+
 	row := ui.Row().Style(
 		s.Width(s.Fill),
 		s.MinHeight(30),
@@ -888,7 +943,7 @@ func renderQueuedMessageRow(
 	)
 	row.OnHover(func(in bool) { hovered.Set(in) })
 	row.Children(func() {
-		ui.Text(item.Text).Style(
+		ui.Text(func() string { return posMemo.Get().text }).Style(
 			ct.sansStyle(ct.UISize, s.Regular),
 			s.TextColor(ct.BodyInk),
 			s.Grow(1),
@@ -908,43 +963,47 @@ func renderQueuedMessageRow(
 			hoverOpacity,
 			kit.HoverOpacityMotion(),
 		).Children(func() {
-			if idx > 0 {
-				dockIconButton(ct, icons.ChevronUp, 13, 24, ChatRadiusSM, "Move queued up "+item.ID, ct.Tokens.T(i18n.KeyChatMoveUp), func() {
-					moveQueuedItem(state, item.ID, -1)
+			ui.Show(canMoveUp, func() {
+				dockIconButton(ct, icons.ChevronUp, 13, 24, ChatRadiusSM, "Move queued up "+itemID, ct.Tokens.T(i18n.KeyChatMoveUp), func() {
+					moveQueuedItem(state, itemID, -1)
 					if actions != nil {
-						actions.MoveQueued(item.ID, -1)
+						actions.MoveQueued(itemID, -1)
 					}
 				})
-			}
-			if idx+1 < total {
-				dockIconButton(ct, icons.ChevronDown, 13, 24, ChatRadiusSM, "Move queued down "+item.ID, ct.Tokens.T(i18n.KeyChatMoveDown), func() {
-					moveQueuedItem(state, item.ID, 1)
-					if actions != nil {
-						actions.MoveQueued(item.ID, 1)
-					}
-				})
-			}
-			dockIconButton(ct, icons.Pencil, 13, 24, ChatRadiusSM, "Edit queued "+item.ID, ct.Tokens.T(i18n.KeyCommonEdit), func() {
-				editBuf.Set(item.Text)
-				editingID.Set(item.ID)
 			})
-			dockIconButton(ct, icons.Trash, 13, 24, ChatRadiusSM, "Remove queued "+item.ID, ct.Tokens.T(i18n.KeyCommonDelete), func() {
-				removeQueuedItem(state, item.ID)
+			ui.Show(canMoveDown, func() {
+				dockIconButton(ct, icons.ChevronDown, 13, 24, ChatRadiusSM, "Move queued down "+itemID, ct.Tokens.T(i18n.KeyChatMoveDown), func() {
+					moveQueuedItem(state, itemID, 1)
+					if actions != nil {
+						actions.MoveQueued(itemID, 1)
+					}
+				})
+			})
+			dockIconButton(ct, icons.Pencil, 13, 24, ChatRadiusSM, "Edit queued "+itemID, ct.Tokens.T(i18n.KeyCommonEdit), func() {
+				editBuf.Set(posMemo.Peek().text)
+				editingID.Set(itemID)
+			})
+			dockIconButton(ct, icons.Trash, 13, 24, ChatRadiusSM, "Remove queued "+itemID, ct.Tokens.T(i18n.KeyCommonDelete), func() {
+				removeQueuedItem(state, itemID)
 				if actions != nil {
-					actions.RemoveQueued(item.ID)
+					actions.RemoveQueued(itemID)
 				}
 			})
 		})
-		actionA11y := "Send"
-		actionText := ct.Tokens.T(i18n.KeyToolbeltSend)
-		if busy {
-			actionA11y = "Steer"
-			actionText = ct.Tokens.T(i18n.KeyChatSteer)
-		}
-		dockCompactButton(ct, actionText, actionA11y+" queued "+item.ID, false, func() {
-			if actions != nil {
-				actions.SteerQueued(item.ID)
+		ui.Dynamic(func() {
+			dynCT := dockChatTokensGet(t, state)
+			busy := state.Busy.Get()
+			actionA11y := "Send"
+			actionText := dynCT.Tokens.T(i18n.KeyToolbeltSend)
+			if busy {
+				actionA11y = "Steer"
+				actionText = dynCT.Tokens.T(i18n.KeyChatSteer)
 			}
+			dockCompactButton(dynCT, actionText, actionA11y+" queued "+itemID, false, func() {
+				if actions != nil {
+					actions.SteerQueued(itemID)
+				}
+			})
 		})
 	})
 }
@@ -1023,6 +1082,7 @@ func renderComposerCard(
 	)
 
 	var ta *ui.TextAreaElement
+	var modelPickerKeyFn func(ui.Key, ui.Modifiers) bool
 	submitDraft := func(mode DeliveryMode) {
 		txt := strings.TrimSpace(state.Draft.String())
 		atts := slices.Clone(state.Attachments.Peek())
@@ -1069,7 +1129,42 @@ func renderComposerCard(
 		recallingHistory := false
 		var recalledVersion uint64
 		watchMounted := false
+		syncPickerNow := func() {
+			if ta == nil {
+				return
+			}
+			txt := state.Draft.String()
+			a, b := ta.TextSelection()
+			caret := max(a, b)
+			var provider func(PickerMode, string) []PickerItem
+			if actions != nil {
+				provider = actions.QueryPicker
+			}
+			SyncPickerFromText(state.Picker, txt, caret, provider)
+		}
+		isCaretNavKey := func(key ui.Key) bool {
+			switch key {
+			case ui.KeyLeft, ui.KeyRight, ui.KeyHome, ui.KeyEnd, ui.KeyUp, ui.KeyDown, ui.KeyPageUp, ui.KeyPageDown:
+				return true
+			default:
+				return false
+			}
+		}
 		ta.OnTextKey(func(k ui.TextKey) bool {
+			if state.ModelPickerOpen != nil && state.ModelPickerOpen.Peek() {
+				if modelPickerKeyFn != nil && modelPickerKeyFn(k.Key, k.Mods) {
+					return true
+				}
+				if k.Mods == 0 {
+					switch k.Key {
+					case ui.KeyEscape:
+						state.ModelPickerOpen.Set(false)
+						return true
+					case ui.KeyEnter, ui.KeyUp, ui.KeyDown:
+						return true
+					}
+				}
+			}
 			if k.Mods == 0 && k.Key == ui.KeyEscape && (state.Picker == nil || !state.Picker.Open.Peek()) {
 				if state.ClosePopovers() {
 					return true
@@ -1128,6 +1223,13 @@ func renderComposerCard(
 				insertPickerItem(ta, k.Text(), res.ReplaceStart, res.ReplaceEnd, res.AcceptedItem)
 				return true
 			default:
+				if state.Picker != nil && state.Picker.Open.Peek() && isCaretNavKey(k.Key) {
+					if c != nil {
+						c.Post(syncPickerNow)
+					} else if cur := ui.Current(); cur != nil {
+						cur.Post(syncPickerNow)
+					}
+				}
 				return false
 			}
 		})
@@ -1163,30 +1265,26 @@ func renderComposerCard(
 			} else if !recallingHistory && cur != recalledVersion && state.History != nil {
 				state.History.ResetCursor()
 			}
-			txt := state.Draft.String()
-			a, b := ta.TextSelection()
-			caret := max(a, b)
-			var provider func(PickerMode, string) []PickerItem
-			if actions != nil {
-				provider = actions.QueryPicker
-			}
-			SyncPickerFromText(state.Picker, txt, caret, provider)
+			syncPickerNow()
 		})
 
-		renderComposerToolbar(t, c, state, actions, submitDraft)
+		renderComposerToolbar(t, c, state, actions, submitDraft, &modelPickerKeyFn)
 	})
 
 	RenderPickerOverlay(t, composerBox, state.Picker, func(item PickerItem) {
 		if ta == nil {
 			return
 		}
-		start := state.Picker.TriggerStart.Peek()
+		txt := state.Draft.String()
+		expectedMode := state.Picker.Mode.Peek()
+		expectedStart := state.Picker.TriggerStart.Peek()
 		a, b := ta.TextSelection()
 		end := max(a, b)
-		if end <= start {
+		mode, trigStart, _, ok := DetectPickerTrigger(txt, end)
+		if !ok || (expectedMode != PickerNone && mode != expectedMode) || trigStart != expectedStart || end <= trigStart {
 			return
 		}
-		insertPickerItem(ta, state.Draft.String(), start, end, item)
+		insertPickerItem(ta, txt, trigStart, end, item)
 	})
 }
 
@@ -1591,6 +1689,7 @@ func modelOptionRow(
 	ct chatTokens,
 	a11yLabel, title, disambig string,
 	selected bool,
+	highlighted bool,
 	onClick func(),
 ) {
 	bg := s.Transparent
@@ -1598,8 +1697,10 @@ func modelOptionRow(
 	if selected {
 		bg = ct.ActiveBG
 		weight = s.Medium
+	} else if highlighted {
+		bg = ct.HoverBG
 	}
-	row := ui.Row().Role(ui.RoleButton).Label(a11yLabel).KeepFocus().Style(
+	attrs := []s.Attr{
 		s.Width(s.Fill),
 		s.Height(34),
 		s.NoShrink(true),
@@ -1610,7 +1711,11 @@ func modelOptionRow(
 		s.Background(bg),
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(ct.HoverBG)),
-	)
+	}
+	if highlighted {
+		attrs = append(attrs, s.BorderWidth(1), s.BorderColor(ct.FocusRing))
+	}
+	row := ui.Row().Role(ui.RoleButton).Label(a11yLabel).KeepFocus().Style(attrs...)
 	row.OnClick(onClick)
 	row.Children(func() {
 		spans := []ui.Span{
@@ -1726,6 +1831,7 @@ func renderComposerToolbar(
 	state *SessionState,
 	actions ChatActions,
 	submitDraft func(DeliveryMode),
+	modelPickerKeyFn *func(ui.Key, ui.Modifiers) bool,
 ) {
 	ct := dockChatTokensPeek(t, state)
 	permOpen := state.PermPickerOpen
@@ -1938,7 +2044,7 @@ func renderComposerToolbar(
 				})
 			})
 			ui.PopoverBase(modelBtn, modelOpen, func(panel ui.Element) {
-				renderModelPickerPopover(t, panel, state, actions, modelOpen, modelFilter)
+				renderModelPickerPopover(t, panel, state, actions, modelOpen, modelFilter, modelPickerKeyFn)
 			}, ui.Placement{Side: ui.SideTop, Align: s.End, Offset: 6})
 
 			renderContextUsageRing(t, c, state)
@@ -2149,6 +2255,7 @@ func renderModelPickerPopover(
 	actions ChatActions,
 	modelOpen *ui.Signal[bool],
 	modelFilter *ui.Signal[string],
+	modelPickerKeyFn *func(ui.Key, ui.Modifiers) bool,
 ) {
 	ct := dockChatTokensPeek(t, state)
 	browsingAgent := ui.NewSignal(effectiveAgentID(state.AgentID.Peek()))
@@ -2315,6 +2422,12 @@ func renderModelPickerPopover(
 	panel.OnKey(func(ev ui.KeyEvent) bool {
 		return handleModelKey(ev.Key, ev.Mods)
 	})
+	if modelPickerKeyFn != nil {
+		*modelPickerKeyFn = handleModelKey
+		ui.OnCleanup(func() {
+			*modelPickerKeyFn = nil
+		})
+	}
 
 	ui.Row().Style(
 		s.Width(s.Fill),
@@ -2341,6 +2454,14 @@ func renderModelPickerPopover(
 		filterIn.OnTextKey(func(k ui.TextKey) bool {
 			return handleModelKey(k.Key, k.Mods)
 		})
+		filterIn.Focus()
+		if cur := ui.Current(); cur != nil {
+			cur.Post(func() {
+				if modelOpen.Peek() {
+					filterIn.Focus()
+				}
+			})
+		}
 		dockIconButton(ct, icons.Refresh, 13, 24, ChatRadiusSM, "Refresh models", t.T(i18n.KeyChatRefreshModels), func() {
 			if actions != nil {
 				actions.RefreshModels(browsingAgent.Peek(), true)
@@ -2487,8 +2608,8 @@ func renderModelPickerPopover(
 					if entry.isDefault {
 						a11y = "Model Default"
 					}
-					highlighted := isSelected || (useKB && i == hiIdx)
-					modelOptionRow(dynCT, a11y, entry.label, entry.disambig, highlighted, func() {
+					kbHighlighted := useKB && i == hiIdx
+					modelOptionRow(dynCT, a11y, entry.label, entry.disambig, isSelected, kbHighlighted, func() {
 						commitOption(browseAgent, entry)
 					})
 				}
@@ -2585,7 +2706,14 @@ func renderModelPickerPopover(
 				if len(efforts) == 0 {
 					ui.Spacer()
 				}
-				fastBtn := ui.Row().Role(ui.RoleButton).Label("Toggle Fast mode").KeepFocus().Style(
+				toggleFast := func() {
+					next := !state.FastMode.Peek()
+					state.FastMode.Set(next)
+					if actions != nil {
+						actions.SetModel(state.AgentID.Peek(), state.ModelID.Peek(), state.Effort.Peek(), next)
+					}
+				}
+				fastBtn := ui.Row().Role(ui.RoleButton).Label("Toggle Fast mode").Focusable().Style(
 					s.Height(24),
 					s.Padding(0, 9),
 					s.Gap(4),
@@ -2611,12 +2739,13 @@ func renderModelPickerPopover(
 						)
 					}),
 				)
-				fastBtn.OnClick(func() {
-					next := !state.FastMode.Peek()
-					state.FastMode.Set(next)
-					if actions != nil {
-						actions.SetModel(state.AgentID.Peek(), state.ModelID.Peek(), state.Effort.Peek(), next)
+				fastBtn.OnClick(toggleFast)
+				fastBtn.OnKey(func(ev ui.KeyEvent) bool {
+					if ev.Mods == 0 && (ev.Key == ui.KeyEnter || ev.Key == ui.KeySpace) {
+						toggleFast()
+						return true
 					}
+					return false
 				})
 				fastBtn.Children(func() {
 					icons.Render(icons.Zap, 12)
@@ -2676,11 +2805,13 @@ func renderEffortSlider(
 		}
 	})
 
-	slider := ui.Box().Role(ui.RoleSlider).Label("Reasoning effort").KeepFocus().Style(
+	slider := ui.Box().Role(ui.RoleSlider).Label("Reasoning effort").Focusable().Style(
 		s.Grow(1),
 		s.Height(22),
 		s.MinWidth(96),
+		s.Radius(ChatRadiusSM),
 		s.Cursor(s.CursorPointer),
+		ct.focusRingAttr(),
 	)
 	ui.Watch(thumbFrac.Get, func(_, _ float32) {
 		slider.Repaint()
@@ -2708,6 +2839,7 @@ func renderEffortSlider(
 		switch ev.Kind {
 		case ui.PointerPress:
 			if ev.Button == 0 {
+				slider.Focus()
 				dragging = true
 				pickAtX(ev.X)
 			}
@@ -2720,7 +2852,7 @@ func renderEffortSlider(
 		}
 	})
 	slider.OnKey(func(ev ui.KeyEvent) bool {
-		if len(efforts) <= 1 || onSelect == nil {
+		if len(efforts) <= 1 || onSelect == nil || ev.Mods != 0 {
 			return false
 		}
 		activeIdx := indexFor(effortSig.Peek())
@@ -2735,6 +2867,12 @@ func renderEffortSlider(
 				onSelect(efforts[activeIdx+1])
 				return true
 			}
+		case ui.KeyHome:
+			onSelect(efforts[0])
+			return true
+		case ui.KeyEnd:
+			onSelect(efforts[len(efforts)-1])
+			return true
 		}
 		return false
 	})

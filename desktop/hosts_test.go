@@ -2109,3 +2109,428 @@ func TestDeactivateAllOptionalClosesBoardDockAndShellCloseIdempotent(t *testing.
 			len(loaded.Layout.Tabs), loaded.Layout.RightBoardOpen, loaded.Layout.RightBoardWidth)
 	}
 }
+
+func TestAuditWireToolOutputMetadataResyncAndLatestTurn(t *testing.T) {
+	rawArr := json.RawMessage(`{"content":[{"type":"text","text":"line-1"},{"type":"text","text":"line-2"}]}`)
+	if got := formatRawToolOutput(rawArr); got != "line-1\nline-2" {
+		t.Fatalf("formatRawToolOutput array content = %q, want line-1\\nline-2", got)
+	}
+
+	sess := chatui.NewSessionState("s-wire-audit", "Wire")
+	applyWireItemToChatSession(sess, journal.WireItem{
+		ItemID:         "tool-1",
+		TurnItemID:     "turn-1",
+		Kind:           journal.ItemKindToolCall,
+		Role:           "tool",
+		LifecycleState: "running",
+		ToolName:       "edit_file",
+		FilePath:       "main.go",
+		DiffPatch:      "@@ -1 +1 @@\n-old\n+new\n",
+		Added:          1,
+		Removed:        1,
+		RawInput:       json.RawMessage(`{"command":"go test ./...","description":"Run tests"}`),
+	})
+	applyWireItemToChatSession(sess, journal.WireItem{
+		ItemID:         "tool-1",
+		TurnItemID:     "turn-1",
+		Kind:           journal.ItemKindToolCall,
+		Role:           "tool",
+		LifecycleState: "running",
+		ToolName:       "edit_file",
+		OutputHead:     "ok package",
+	})
+	row := sess.Row("tool-1")
+	if row == nil || len(row.Tools.Peek()) != 1 {
+		t.Fatalf("expected tool-1 row with 1 block, got %+v", row)
+	}
+	blk := row.Tools.Peek()[0]
+	if blk.Command != "go test ./..." || blk.Path != "main.go" || blk.DiffPatch == "" ||
+		blk.Additions != 1 || blk.Deletions != 1 || blk.Summary != "Run tests" || blk.Output != "ok package" {
+		t.Fatalf("streaming tool update clobbered metadata: %+v", blk)
+	}
+
+	page := chatHistoryPage{
+		HasMoreBefore:  true,
+		BeforeSequence: 5,
+		Items: []chatHistoryItem{
+			{
+				ItemID: "u-big", TurnItemID: "turn-big", Kind: journal.ItemKindMessage,
+				Role: "user", LifecycleState: "completed", PayloadJSON: `{"text":"big turn"}`,
+			},
+			{
+				ItemID: "a-big", TurnItemID: "turn-big", Kind: journal.ItemKindMessage,
+				Role: "assistant", LifecycleState: "completed", PayloadJSON: `{"text":"done"}`,
+			},
+		},
+		LatestTurn: &chatHistoryItem{
+			ItemID: "turn-big", TurnItemID: "turn-big", Kind: journal.ItemKindTurn,
+			LifecycleState: "completed",
+			PayloadJSON:    `{"turnID":"turn-big","durationMs":1200,"outcome":"completed","added":3,"removed":1}`,
+		},
+	}
+	batch := mapHistoryPageToBatch(page, false)
+	if len(batch.settledTurns) != 1 || batch.settledTurns[0] != "turn-big" {
+		t.Fatalf("LatestTurn did not settle turn-big: %+v", batch.settledTurns)
+	}
+	if len(batch.rows) < 2 || batch.rows[1].TurnSummary == nil || batch.rows[1].TurnSummary.TotalAdditions != 3 {
+		t.Fatalf("LatestTurn did not attach TurnSummary: %+v", batch.rows)
+	}
+
+	ctx := context.Background()
+	srv := ipc.NewServer(ipc.ServerConfig{ServerName: "wire-resync-test"})
+	var subCount atomic.Int32
+	srv.Register(rpcv1.MethodChatSubscribe, func(rctx context.Context, _ json.RawMessage) (any, error) {
+		subCount.Add(1)
+		_ = srv.SubscribeConn(rctx, "chat:s-early")
+		return map[string]any{"ok": true}, nil
+	})
+	srv.Register(rpcv1.MethodChatHistoryPage, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"has_more_before": false, "items": []any{}}, nil
+	})
+	defer srv.CloseConnections()
+
+	ade, err := NewADEHost(ADEHostConfig{
+		DataDir: t.TempDir(),
+		DaemonDialer: func(_ context.Context, _ ipc.Endpoint, cfg ipc.ClientConfig) (*ipc.Client, error) {
+			c1, c2 := net.Pipe()
+			go func() { _ = srv.ServeConn(context.Background(), c2) }()
+			return ipc.NewClient(c1, cfg), nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewADEHost: %v", err)
+	}
+	defer func() { _ = ade.Close(ctx) }()
+	ep := ipc.Endpoint{Kind: ipc.TransportUnixSocket, Address: "inproc-early-resync"}
+	cli, err := ade.ConnectDaemon(ctx, &ep)
+	if err != nil {
+		t.Fatalf("ConnectDaemon: %v", err)
+	}
+	_ = cli.Call(ctx, rpcv1.MethodChatSubscribe, map[string]any{"session_id": "s-early"}, nil)
+
+	frame0, _ := json.Marshal(map[string]any{
+		"session_id": "s-early",
+		"event": journal.WireEvent{
+			Type:        journal.WireEventBatch,
+			Epoch:       "ep-1",
+			TurnRunning: true,
+			Items: []journal.WireItem{{
+				ItemID: "m-early", Kind: journal.ItemKindMessage, Role: "assistant",
+				LifecycleState: "running", Text: "Hello",
+			}},
+		},
+	})
+	ade.handleChatEventNotification(frame0)
+	earlySess := ade.OpenChatSession("s-early", "Early")
+	frame1, _ := json.Marshal(map[string]any{
+		"session_id": "s-early",
+		"event": journal.WireEvent{
+			Type:        journal.WireEventBatch,
+			Epoch:       "ep-1",
+			TurnRunning: true,
+			Items: []journal.WireItem{{
+				ItemID: "m-early", Kind: journal.ItemKindMessage, Role: "assistant",
+				LifecycleState: "running",
+				TextAppend:     &journal.TextAppend{From: len("Hello"), Text: " world"},
+			}},
+		},
+	})
+	ade.handleChatEventNotification(frame1)
+	if r := earlySess.Row("m-early"); r == nil || r.Text.Peek() != "Hello world" {
+		t.Fatalf("early Frame 0 race dropped base: row=%+v", r)
+	}
+
+	beforeSub := subCount.Load()
+	badFrame, _ := json.Marshal(map[string]any{
+		"session_id": "s-early",
+		"event": journal.WireEvent{
+			Type:        journal.WireEventBatch,
+			Epoch:       "ep-1",
+			TurnRunning: true,
+			Items: []journal.WireItem{{
+				ItemID: "m-early", Kind: journal.ItemKindMessage, Role: "assistant",
+				LifecycleState: "running",
+				TextAppend:     &journal.TextAppend{From: 999, Text: "bad"},
+			}},
+		},
+	})
+	ade.handleChatEventNotification(badFrame)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && subCount.Load() <= beforeSub {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if subCount.Load() <= beforeSub {
+		t.Fatal("expected ErrTextAppendMismatch resync to call chat.subscribe to reset daemon encoder")
+	}
+}
+
+func TestAuditDaemonWiringQueueClearForkUnsubscribeAndWSL(t *testing.T) {
+	ctx := context.Background()
+	wsDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(wsDir, "alpha.go"), []byte("package main\n"), 0o600)
+
+	var mu sync.Mutex
+	var (
+		sendAllCalls    []map[string]any
+		clearCalls      int
+		forkCalls       []map[string]any
+		unsubCalls      []string
+		handoffFail     atomic.Bool
+		activeTurnID    atomic.Value
+		hydratePause    atomic.Bool
+		updateModelVals []string
+	)
+	activeTurnID.Store("")
+	hydratePause.Store(true)
+
+	srv := ipc.NewServer(ipc.ServerConfig{ServerName: "audit-wiring-test"})
+	srv.Register(rpcv1.MethodChatSubscribe, func(context.Context, json.RawMessage) (any, error) {
+		return map[string]any{"ok": true}, nil
+	})
+	srv.Register(rpcv1.MethodChatUnsubscribe, func(_ context.Context, raw json.RawMessage) (any, error) {
+		var p struct {
+			SessionID string `json:"session_id"`
+		}
+		_ = json.Unmarshal(raw, &p)
+		mu.Lock()
+		unsubCalls = append(unsubCalls, p.SessionID)
+		mu.Unlock()
+		return map[string]any{"ok": true}, nil
+	})
+	srv.Register(rpcv1.MethodChatSessionGet, func(_ context.Context, raw json.RawMessage) (any, error) {
+		var p struct {
+			SessionID string `json:"session_id"`
+		}
+		_ = json.Unmarshal(raw, &p)
+		turnID, _ := activeTurnID.Load().(string)
+		qp := map[string]any{"pauses": []any{}}
+		if hydratePause.Load() {
+			qp = map[string]any{"pauses": []map[string]any{{"reason": "stopped", "sequence": 1}}}
+		}
+		return map[string]any{
+			"session":             map[string]any{"id": p.SessionID, "provider_kind": "codex"},
+			"busy":                turnID != "",
+			"active_turn_item_id": turnID,
+			"permission_mode":     "ask",
+			"plan_mode":           false,
+			"queue_pause":         qp,
+		}, nil
+	})
+	srv.Register(rpcv1.MethodChatHistoryPage, func(context.Context, json.RawMessage) (any, error) {
+		return map[string]any{"has_more_before": false, "items": []any{}}, nil
+	})
+	srv.Register(rpcv1.MethodChatPromptList, func(context.Context, json.RawMessage) (any, error) {
+		return map[string]any{"prompts": []any{}}, nil
+	})
+	srv.Register(rpcv1.MethodChatQueueList, func(context.Context, json.RawMessage) (any, error) {
+		return map[string]any{"queue_revision": "rev-7", "cards": []any{}}, nil
+	})
+	srv.Register(rpcv1.MethodChatQueueSendAll, func(_ context.Context, raw json.RawMessage) (any, error) {
+		var p map[string]any
+		_ = json.Unmarshal(raw, &p)
+		mu.Lock()
+		sendAllCalls = append(sendAllCalls, p)
+		mu.Unlock()
+		return map[string]any{"ok": true}, nil
+	})
+	srv.Register(rpcv1.MethodChatSessionClear, func(context.Context, json.RawMessage) (any, error) {
+		mu.Lock()
+		clearCalls++
+		mu.Unlock()
+		return map[string]any{"ok": true, "divider_item_id": "clr-1"}, nil
+	})
+	srv.Register(rpcv1.MethodChatSessionFork, func(_ context.Context, raw json.RawMessage) (any, error) {
+		var p map[string]any
+		_ = json.Unmarshal(raw, &p)
+		mu.Lock()
+		forkCalls = append(forkCalls, p)
+		mu.Unlock()
+		return map[string]any{"ok": true}, nil
+	})
+	srv.Register(rpcv1.MethodChatSessionHandoff, func(context.Context, json.RawMessage) (any, error) {
+		if handoffFail.Load() {
+			return nil, errors.New("handoff rejected")
+		}
+		return map[string]any{"ok": true}, nil
+	})
+	srv.Register(rpcv1.MethodChatSessionUpdate, func(_ context.Context, raw json.RawMessage) (any, error) {
+		var p map[string]any
+		_ = json.Unmarshal(raw, &p)
+		if m, ok := p["model"].(string); ok {
+			mu.Lock()
+			updateModelVals = append(updateModelVals, m)
+			mu.Unlock()
+		}
+		return map[string]any{"ok": true}, nil
+	})
+	srv.Register(rpcv1.MethodChatModelsList, func(context.Context, json.RawMessage) (any, error) {
+		return map[string]any{"scope_key": "claude", "agent_kind": "claude", "models": []any{}}, nil
+	})
+	defer srv.CloseConnections()
+
+	st := config.DefaultSettings()
+	sh, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		TerminalDir: wsDir,
+		Settings:    &st,
+		ConnFactory: pipeConnFactory,
+		InitialMode: ModeTerminal,
+		DaemonDialer: func(_ context.Context, _ ipc.Endpoint, cfg ipc.ClientConfig) (*ipc.Client, error) {
+			c1, c2 := net.Pipe()
+			go func() { _ = srv.ServeConn(context.Background(), c2) }()
+			return ipc.NewClient(c1, cfg), nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+	ep := ipc.Endpoint{Kind: ipc.TransportUnixSocket, Address: "inproc-audit-wiring"}
+	if _, err := sh.ADE().ConnectDaemon(ctx, &ep); err != nil {
+		t.Fatalf("ConnectDaemon: %v", err)
+	}
+
+	tt := ui.NewTester(sh.View, 1200, 760)
+	defer tt.Close()
+	tt.Frame()
+
+	tabID := sh.OpenChatTab("Audit Wiring")
+	sess := sh.ChatSessionForTab(tabID)
+	sess.Queue.Set([]chatui.QueuedMessage{{ID: "q-idle", Text: "wait"}})
+	actions := sh.chatActionsFor(sess, "")
+
+	actions.SteerQueued("q-idle")
+	if !waitUntilFrame(tt, 2*time.Second, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(sendAllCalls) == 1
+	}) {
+		t.Fatal("idle Send on queued row did not dispatch via chat.queue.sendAll")
+	}
+
+	activeTurnID.Store("turn-live-42")
+	sess.Busy.Set(true)
+	actions.SendAllQueued()
+	if !waitUntilFrame(tt, 2*time.Second, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(sendAllCalls) == 2
+	}) {
+		t.Fatal("busy SendAllQueued did not call chat.queue.sendAll")
+	}
+	mu.Lock()
+	busyReq := sendAllCalls[1]
+	mu.Unlock()
+	if busyReq["live_turn_item_id"] != "turn-live-42" || busyReq["child_ready"] != true {
+		t.Fatalf("busy SendAllQueued missing live_turn_item_id/child_ready: %+v", busyReq)
+	}
+	activeTurnID.Store("")
+	sess.Busy.Set(false)
+
+	actions.Send(chatui.SendPayload{Text: "/clear", Mode: chatui.DeliverySend})
+	if !waitUntilFrame(tt, 2*time.Second, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return clearCalls == 1 && sess.Row("clr-1") != nil
+	}) {
+		t.Fatal("/clear did not invoke chat.session.clear RPC and append divider")
+	}
+
+	sess.AgentID.Set("codex")
+	sess.ModelID.Set("gpt-5.4")
+	sess.Effort.Set("high")
+	sess.FastMode.Set(true)
+	handoffFail.Store(true)
+	actions.SetModel("claude", "", "low", false)
+	if !waitUntilFrame(tt, 2*time.Second, func() bool {
+		return sess.AgentID.Peek() == "codex" && sess.Effort.Peek() == "high" && sess.FastMode.Peek()
+	}) {
+		t.Fatalf("failed handoff did not rollback Effort/FastMode: agent=%q effort=%q fast=%v",
+			sess.AgentID.Peek(), sess.Effort.Peek(), sess.FastMode.Peek())
+	}
+
+	handoffFail.Store(false)
+	actions.SetModel("claude", "", "medium", false)
+	if !waitUntilFrame(tt, 2*time.Second, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(updateModelVals) > 0 && updateModelVals[len(updateModelVals)-1] == ""
+	}) {
+		t.Fatal("agent switch to Default did not persist empty model option")
+	}
+
+	sess.AppendRow(chatui.NewMessageRow("u-fork-src", "t-1", chatui.RoleUser, "fork me", false))
+	sh.forkChatFromRow(sess, "u-fork-src")
+	if !waitUntilFrame(tt, 2*time.Second, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(forkCalls) == 1
+	}) {
+		t.Fatal("forkChatFromRow did not invoke chat.session.fork RPC")
+	}
+	mu.Lock()
+	if forkCalls[0]["source_session_id"] != sess.SessionID || forkCalls[0]["through_item_id"] != "u-fork-src" {
+		t.Fatalf("unexpected fork RPC params: %+v", forkCalls[0])
+	}
+	mu.Unlock()
+
+	closedSessID := sess.SessionID
+	sh.CloseChatTab(tabID)
+	if !waitUntilFrame(tt, 2*time.Second, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		for _, id := range unsubCalls {
+			if id == closedSessID {
+				return true
+			}
+		}
+		return false
+	}) {
+		t.Fatalf("CloseChatTab did not send chat.unsubscribe for %q, got %v", closedSessID, unsubCalls)
+	}
+	sh.postChatUI(sess, func() { t.Error("late postChatUI ran on closed session") })
+	if len(pendingChatUI.drain(sess)) != 0 {
+		t.Fatal("late postChatUI re-inserted closed session into pendingChatUI")
+	}
+
+	origFactory := termBackWSLCheckerFactory
+	defer func() { termBackWSLCheckerFactory = origFactory }()
+	var checkedDistro string
+	termBackWSLCheckerFactory = func() termback.WSLRunningChecker {
+		return termback.WSLRunningCheckerFunc(func(_ context.Context, distro string) (bool, error) {
+			checkedDistro = distro
+			return false, nil
+		})
+	}
+	ctrl := newPaneTermBackController(sh, chatui.NewSessionState("tb-1", "TB"), "p-1", "codex")
+	defer ctrl.Close()
+	_ = ctrl.AttachTranscript(ctx, `\\wsl.localhost\Ubuntu\home\u\t.jsonl`, "codex")
+	if checkedDistro != "Ubuntu" {
+		t.Fatalf("AttachTranscript did not invoke WSLRunningChecker, checkedDistro=%q", checkedDistro)
+	}
+
+	scanDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(scanDir, "alpha.go"), []byte("package main\n"), 0o600)
+	for i := 0; i < 60; i++ {
+		_ = os.WriteFile(filepath.Join(scanDir, "f-"+strconv.Itoa(i)+".txt"), []byte("x"), 0o600)
+	}
+	sA := chatui.NewSessionState("scan-a", "A")
+	sB := chatui.NewSessionState("scan-b", "B")
+	if uiCtx := sh.uiCtx.Live(); uiCtx != nil {
+		sA.BindContext(uiCtx)
+		sB.BindContext(uiCtx)
+	}
+	sA.Picker.Mode.Set(chatui.PickerAt)
+	sA.Picker.Query.Set("does-not-exist")
+	sB.Picker.Mode.Set(chatui.PickerAt)
+	sB.Picker.Query.Set("alpha")
+	_ = sh.queryCachedWorkspaceFiles(sA, scanDir)
+	resB := sh.queryCachedWorkspaceFiles(sB, scanDir)
+	if !waitUntilFrame(tt, 2*time.Second, func() bool {
+		bOK := (sB.Picker.Open.Peek() && len(sB.Picker.Items.Peek()) == 1) || len(resB) > 0
+		return sA.Picker.Open.Peek() && len(sA.Picker.Items.Peek()) == 0 && bOK
+	}) {
+		t.Fatalf("concurrent @ file scan failed waiters/empty-query open: A=(open=%v,n=%d) B=(open=%v,n=%d,sync=%d)",
+			sA.Picker.Open.Peek(), len(sA.Picker.Items.Peek()), sB.Picker.Open.Peek(), len(sB.Picker.Items.Peek()), len(resB))
+	}
+}

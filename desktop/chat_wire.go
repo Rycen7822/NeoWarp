@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -29,6 +30,7 @@ type chatHistoryPage struct {
 	HasMoreBefore  bool              `json:"has_more_before"`
 	BeforeSequence int64             `json:"before_sequence"`
 	Items          []chatHistoryItem `json:"items"`
+	LatestTurn     *chatHistoryItem  `json:"latest_turn,omitempty"`
 }
 
 const defaultChatHistoryPageLimit = 250
@@ -170,6 +172,42 @@ func firstJSONIntPtr(m map[string]any, keys ...string) *int {
 	return nil
 }
 
+func extractContentBlocksText(v any) string {
+	switch tv := v.(type) {
+	case string:
+		return tv
+	case map[string]any:
+		if text := firstJSONString(tv, "text", "output", "content"); text != "" {
+			return text
+		}
+		if inner, ok := tv["content"]; ok {
+			return extractContentBlocksText(inner)
+		}
+		return ""
+	case []any:
+		var parts []string
+		for _, elem := range tv {
+			blk, ok := elem.(map[string]any)
+			if !ok {
+				if s, ok := elem.(string); ok && strings.TrimSpace(s) != "" {
+					parts = append(parts, s)
+				}
+				continue
+			}
+			if text, ok := blk["text"].(string); ok && strings.TrimSpace(text) != "" {
+				parts = append(parts, text)
+			} else if inner, ok := blk["content"]; ok {
+				if nested := extractContentBlocksText(inner); strings.TrimSpace(nested) != "" {
+					parts = append(parts, nested)
+				}
+			}
+		}
+		return strings.Join(parts, "\n")
+	default:
+		return ""
+	}
+}
+
 func formatRawToolOutput(raw json.RawMessage) string {
 	trimmed := strings.TrimSpace(string(raw))
 	if trimmed == "" || trimmed == "null" {
@@ -183,6 +221,11 @@ func formatRawToolOutput(raw json.RawMessage) string {
 	if json.Unmarshal(raw, &m) == nil {
 		if text := firstJSONString(m, "combinedOutput", "output", "text", "content"); text != "" {
 			return text
+		}
+		if contentRaw, ok := m["content"]; ok {
+			if text := extractContentBlocksText(contentRaw); strings.TrimSpace(text) != "" {
+				return text
+			}
 		}
 		stdout := firstJSONString(m, "stdout")
 		stderr := firstJSONString(m, "stderr")
@@ -200,22 +243,9 @@ func formatRawToolOutput(raw json.RawMessage) string {
 		}
 		return ""
 	}
-	var blocks []map[string]any
+	var blocks []any
 	if json.Unmarshal(raw, &blocks) == nil {
-		var parts []string
-		for _, blk := range blocks {
-			if v, ok := blk["text"].(string); ok && strings.TrimSpace(v) != "" {
-				parts = append(parts, v)
-			} else if inner, ok := blk["content"].(map[string]any); ok {
-				if v, ok := inner["text"].(string); ok && strings.TrimSpace(v) != "" {
-					parts = append(parts, v)
-				}
-			}
-		}
-		if len(parts) > 0 {
-			return strings.Join(parts, "\n")
-		}
-		return ""
+		return extractContentBlocksText(blocks)
 	}
 	return trimmed
 }
@@ -852,6 +882,58 @@ func parseWirePlanSteps(raw string) ([]chatui.PlanStep, bool) {
 	return out, true
 }
 
+func mergeExistingToolBlocks(existing, incoming []chatui.ToolBlock) []chatui.ToolBlock {
+	if len(existing) == 0 || len(incoming) == 0 {
+		return incoming
+	}
+	byID := make(map[string]chatui.ToolBlock, len(existing))
+	for _, blk := range existing {
+		if blk.ID != "" {
+			byID[blk.ID] = blk
+		}
+	}
+	merged := slices.Clone(incoming)
+	for i := range merged {
+		inc := &merged[i]
+		prev, ok := byID[inc.ID]
+		if !ok && len(existing) == 1 && len(merged) == 1 {
+			prev = existing[0]
+			ok = true
+		}
+		if !ok {
+			continue
+		}
+		if (inc.Name == "" || strings.EqualFold(inc.Name, "tool")) && prev.Name != "" {
+			inc.Name = prev.Name
+		}
+		if inc.Command == "" && prev.Command != "" {
+			inc.Command = prev.Command
+		}
+		if inc.Path == "" && prev.Path != "" {
+			inc.Path = prev.Path
+		}
+		if inc.Line == 0 && prev.Line > 0 {
+			inc.Line = prev.Line
+		}
+		if inc.DiffPatch == "" && prev.DiffPatch != "" {
+			inc.DiffPatch = prev.DiffPatch
+		}
+		if inc.Additions == 0 && prev.Additions > 0 {
+			inc.Additions = prev.Additions
+		}
+		if inc.Deletions == 0 && prev.Deletions > 0 {
+			inc.Deletions = prev.Deletions
+		}
+		if (inc.Summary == "" || isRedundantToolSummary(inc.Summary, inc.Name)) &&
+			prev.Summary != "" && !isRedundantToolSummary(prev.Summary, prev.Name) {
+			inc.Summary = prev.Summary
+		} else if inc.Summary == "" && prev.Summary != "" {
+			inc.Summary = prev.Summary
+		}
+	}
+	return merged
+}
+
 func applyWireItemToChatSession(sess *chatui.SessionState, it journal.WireItem) {
 	if sess == nil {
 		return
@@ -895,6 +977,11 @@ func applyWireItemToChatSession(sess *chatui.SessionState, it journal.WireItem) 
 		if created := parseWireTimestamp(it.CreatedAt); !created.IsZero() {
 			existing.CreatedAt = created
 		}
+		if incTools := row.Tools.Peek(); len(incTools) > 0 {
+			if prevTools := existing.Tools.Peek(); len(prevTools) > 0 {
+				row.SetTools(mergeExistingToolBlocks(prevTools, incTools))
+			}
+		}
 	}
 	applied := sess.AppendRow(row)
 	if applied != nil && !row.Streaming.Peek() {
@@ -916,6 +1003,23 @@ type mappedHistoryBatch struct {
 	settledMeta   []pendingTurnSummary
 	pendingPrompt *chatui.PromptRequest
 	userPrompts   []string
+}
+
+func mapHistoryPageToBatch(page chatHistoryPage, decodeThumbs bool) mappedHistoryBatch {
+	items := page.Items
+	if page.LatestTurn != nil && strings.TrimSpace(page.LatestTurn.ItemID) != "" {
+		found := false
+		for _, it := range items {
+			if it.ItemID == page.LatestTurn.ItemID {
+				found = true
+				break
+			}
+		}
+		if !found {
+			items = append(slices.Clone(items), *page.LatestTurn)
+		}
+	}
+	return mapHistoryItemsToBatch(items, decodeThumbs)
 }
 
 func mapHistoryItemsToBatch(items []chatHistoryItem, decodeThumbs bool) mappedHistoryBatch {
@@ -1089,6 +1193,12 @@ func (h *ADEHost) resyncChatSessionFromHistory(sessID string, sess *chatui.Sessi
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+
+	h.mu.Lock()
+	delete(h.chatDecoders, sessID)
+	h.mu.Unlock()
+	_ = client.Call(ctx, rpcv1.MethodChatSubscribe, map[string]any{"session_id": sessID}, nil)
+
 	var page chatHistoryPage
 	if err := client.Call(ctx, rpcv1.MethodChatHistoryPage, map[string]any{
 		"session_id": sessID,
@@ -1096,10 +1206,10 @@ func (h *ADEHost) resyncChatSessionFromHistory(sessID string, sess *chatui.Sessi
 	}, &page); err != nil {
 		return
 	}
-	if len(page.Items) == 0 {
+	if len(page.Items) == 0 && page.LatestTurn == nil {
 		return
 	}
-	batch := mapHistoryItemsToBatch(page.Items, true)
+	batch := mapHistoryPageToBatch(page, true)
 	update := func() {
 		for _, tid := range batch.settledTurns {
 			sess.SettledTurns.Add(tid)
@@ -1112,12 +1222,18 @@ func (h *ADEHost) resyncChatSessionFromHistory(sessID string, sess *chatui.Sessi
 				if !row.CreatedAt.IsZero() {
 					existing.CreatedAt = row.CreatedAt
 				}
+				if incTools := row.Tools.Peek(); len(incTools) > 0 {
+					if prevTools := existing.Tools.Peek(); len(prevTools) > 0 {
+						row.SetTools(mergeExistingToolBlocks(prevTools, incTools))
+					}
+				}
 			}
 			applied := sess.AppendRow(row)
 			if applied != nil && !row.Streaming.Peek() {
 				applied.MarkDone()
 			}
 		}
+		reconcileHistoryTurnSummaries(sess, batch.settledMeta)
 		if batch.pendingPrompt != nil {
 			sess.ActivePrompt.Set(batch.pendingPrompt)
 		}
@@ -1194,15 +1310,119 @@ func (h *ADEHost) wireActivityLabel(ev journal.WireEvent) string {
 	return ""
 }
 
+func parseWireTurnPauseReason(it journal.WireItem) (string, bool) {
+	if it.Kind != journal.ItemKindTurn {
+		if strings.EqualFold(strings.TrimSpace(it.LifecycleState), "failed") {
+			return "failed", false
+		}
+		return "", false
+	}
+	var tp wireTurnPayload
+	if raw := strings.TrimSpace(it.PayloadJSON); raw != "" {
+		_ = json.Unmarshal([]byte(raw), &tp)
+	}
+	outcome := strings.ToLower(strings.TrimSpace(firstNonEmptyString(tp.Outcome, it.LifecycleState)))
+	switch outcome {
+	case "failed", "error":
+		return "failed", false
+	case "interrupted", "cancelled", "canceled":
+		return "stopped", false
+	case "usage_limit", "usage-limit":
+		return "usage_limit", true
+	default:
+		return "", false
+	}
+}
+
+func (h *ADEHost) syncChatQueueAndPauseAsync(sess *chatui.SessionState) {
+	if sess == nil {
+		return
+	}
+	client := h.DaemonClient()
+	if client == nil || client.Closed() {
+		return
+	}
+	if !markADEQueueSyncStart(h, sess.SessionID) {
+		return
+	}
+	go func() {
+		defer markADEQueueSyncDone(h, sess.SessionID)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		var snap wireSessionSnapshot
+		hasSnap := client.Call(ctx, rpcv1.MethodChatSessionGet, map[string]any{"session_id": sess.SessionID}, &snap) == nil
+
+		var qRes struct {
+			QueueRevision string `json:"queue_revision"`
+			Cards         []struct {
+				MessageID    string `json:"message_id"`
+				State        string `json:"state"`
+				DeliveryMode string `json:"delivery_mode"`
+				HoldReason   string `json:"hold_reason"`
+				TargetAgent  string `json:"target_agent"`
+				PayloadJSON  string `json:"payload_json"`
+			} `json:"cards"`
+		}
+		hasQueue := client.Call(ctx, rpcv1.MethodChatQueueList, map[string]any{"session_id": sess.SessionID}, &qRes) == nil
+		if !hasSnap && !hasQueue {
+			return
+		}
+		var items []chatui.QueuedMessage
+		if hasQueue {
+			items = make([]chatui.QueuedMessage, 0, len(qRes.Cards))
+			for _, c := range qRes.Cards {
+				items = append(items, chatui.QueuedMessage{
+					ID:           c.MessageID,
+					Text:         extractJSONTextField(c.PayloadJSON),
+					TargetAgent:  c.TargetAgent,
+					DeliveryMode: chatui.DeliveryMode(c.DeliveryMode),
+					State:        c.State,
+					HoldReason:   c.HoldReason,
+				})
+			}
+		}
+		rev := strings.TrimSpace(qRes.QueueRevision)
+		qp, hasPause := parseQueuePauseSnapshot(snap.QueuePause, snap.State.QueuePauseJSON)
+		h.applyChatSessionUpdate(sess, func() {
+			if hasQueue {
+				sess.Queue.Set(items)
+				if sess.QueueRevision != nil {
+					sess.QueueRevision.Set(rev)
+				}
+			}
+			if hasSnap && hasPause {
+				sess.QueuePause.Set(qp)
+			}
+		})
+	}()
+}
+
 func (h *ADEHost) applyWireEventToChatSession(sess *chatui.SessionState, ev journal.WireEvent) {
+	if sess != nil && pendingChatUI.isClosed(sess) {
+		return
+	}
+	bumpChatLiveEventGen(sess)
 	lifecycleChanged := !ev.TurnRunning
 	promptEvent := false
+	turnEvent := false
+	var drainedUserIDs []string
+	pauseReason := ""
+	pauseUsageLimit := false
 	for _, it := range ev.Items {
 		if it.Kind == journal.ItemKindApproval || it.Kind == journal.ItemKindQuestion {
 			lifecycleChanged = true
 			promptEvent = true
 		} else if it.Kind == journal.ItemKindTurn {
 			lifecycleChanged = true
+			turnEvent = true
+		}
+		if it.Kind == journal.ItemKindMessage && it.Role == "user" && strings.TrimSpace(it.ItemID) != "" {
+			drainedUserIDs = append(drainedUserIDs, strings.TrimSpace(it.ItemID))
+		}
+		if reason, usageLimit := parseWireTurnPauseReason(it); reason != "" {
+			pauseReason = reason
+			pauseUsageLimit = usageLimit
 		}
 	}
 	usage := parseWireContextUsage(ev.ContextUsageJSON)
@@ -1212,19 +1432,41 @@ func (h *ADEHost) applyWireEventToChatSession(sess *chatui.SessionState, ev jour
 		for _, it := range ev.Items {
 			applyWireItemToChatSession(sess, it)
 		}
+		if len(drainedUserIDs) > 0 {
+			curQ := sess.Queue.Peek()
+			if len(curQ) > 0 {
+				nextQ := slices.DeleteFunc(slices.Clone(curQ), func(q chatui.QueuedMessage) bool {
+					return slices.Contains(drainedUserIDs, q.ID)
+				})
+				if len(nextQ) != len(curQ) {
+					sess.Queue.Set(nextQ)
+				}
+			}
+		}
 		if usage != nil {
 			sess.ContextUsage.Set(usage)
 		}
 		if hasPlan {
 			sess.PlanSteps.Set(planSteps)
 		}
+		if pauseReason != "" {
+			sess.QueuePause.Set(chatui.QueuePauseState{
+				Paused:     true,
+				Reason:     pauseReason,
+				UsageLimit: pauseUsageLimit,
+			})
+		}
 		if !ev.TurnRunning {
-			settleChatSessionStreamingRows(sess, false)
+			settleChatSessionStreamingRows(sess, pauseReason == "stopped")
 		} else {
 			sess.Busy.Set(true)
 			if activity != "" {
 				sess.ActivityLine.Set(activity)
 			}
+		}
+		if (lifecycleChanged || turnEvent || len(drainedUserIDs) > 0 || pauseReason != "") &&
+			(len(sess.Queue.Peek()) > 0 || sess.QueuePause.Peek().Paused || pauseReason != "") {
+			h.syncChatQueueAndPauseAsync(sess)
 		}
 	}
 	h.applyChatSessionUpdate(sess, update)

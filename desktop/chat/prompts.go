@@ -144,6 +144,7 @@ func (s *PromptCardState) hasCurrentQuestionAnswer() bool {
 	if s == nil || s.Request == nil {
 		return false
 	}
+	_ = s.SelectionRev.Get()
 	idx := min(max(s.StepIndex.Get(), 0), len(s.Request.Questions)-1)
 	if idx < 0 || idx >= len(s.Request.Questions) {
 		return false
@@ -162,6 +163,7 @@ func (s *PromptCardState) hasAnyQuestionAnswer() bool {
 	if s == nil || s.Request == nil {
 		return false
 	}
+	_ = s.SelectionRev.Get()
 	for _, q := range s.Request.Questions {
 		if len(s.Selected[q.ID]) > 0 {
 			return true
@@ -763,75 +765,78 @@ func renderQuestionWizardBody(
 
 	ui.Dynamic(func() {
 		stepIdx := cs.StepIndex.Get()
-		_ = cs.SelectionRev.Get()
-		focused := cs.FocusedOption.Get()
 		if stepIdx < 0 || stepIdx >= len(req.Questions) {
 			return
 		}
 		q := req.Questions[stepIdx]
 
-		selList := cs.Selected[q.ID]
 		for i, opt := range q.Options {
 			optIdx := i
 			optID := opt.ID
 			if optID == "" {
 				optID = opt.Label
 			}
-			chosen := slices.Contains(selList, optID)
-			isFocused := focused == optIdx
+			chosenMemo := ui.NewMemo(func() bool {
+				_ = cs.SelectionRev.Get()
+				return slices.Contains(cs.Selected[q.ID], optID)
+			})
 
-			tileBg := ct.SubtleFill
-			borderCol := s.Transparent
-			if chosen {
-				tileBg = ct.ActiveBG
-				borderCol = ct.HairlineStrong
-			}
-			tileAttrs := []s.Attr{
+			optRow := ui.Row().Role(ui.RoleButton).Label(fmt.Sprintf("Option %d %s", optIdx+1, opt.Label)).Focusable().Style(
 				s.Width(s.Fill),
 				s.Align(s.Center),
 				s.Gap(10),
 				s.Padding(8, 10),
 				s.Radius(ChatRadiusMD),
-				s.Background(tileBg),
 				s.BorderWidth(1.5),
-				s.BorderColor(borderCol),
 				s.Cursor(s.CursorPointer),
 				s.Hover(s.Background(ct.HoverBG)),
 				ct.focusRingAttr(),
-			}
-			if isFocused {
-				tileAttrs = append(tileAttrs, s.Shadow(s.BoxShadow{Spread: 1.5, Color: ct.FocusRing}))
-			}
-
-			optRow := ui.Row().Role(ui.RoleButton).Label(fmt.Sprintf("Option %d %s", optIdx+1, opt.Label)).Focusable().Style(tileAttrs...)
+				s.Dynamic(func() s.Attr {
+					tileBg := ct.SubtleFill
+					borderCol := s.Transparent
+					if chosenMemo.Get() {
+						tileBg = ct.ActiveBG
+						borderCol = ct.HairlineStrong
+					}
+					if cs.FocusedOption.Get() == optIdx {
+						return s.Of(
+							s.Background(tileBg),
+							s.BorderColor(borderCol),
+							s.Shadow(s.BoxShadow{Spread: 1.5, Color: ct.FocusRing}),
+						)
+					}
+					return s.Of(
+						s.Background(tileBg),
+						s.BorderColor(borderCol),
+					)
+				}),
+			)
 			optRow.OnClick(func() {
 				if cs.PickOption(optIdx) && !q.MultiSelect && stepIdx+1 < len(req.Questions) {
 					cs.Step(1)
 				}
 			})
 			optRow.Children(func() {
-				badgeBg := ct.SecondaryFill
-				badgeFg := ct.MutedInk
-				if chosen {
-					badgeBg = ct.PrimaryFill
-					badgeFg = ct.PrimaryOnFill
-				}
 				ui.Box().Style(
 					s.Size(22),
 					s.Radius(ChatRadiusXS),
-					s.Background(badgeBg),
-					s.TextColor(badgeFg),
 					s.Align(s.Center),
 					s.Justify(s.Center),
 					s.NoShrink(true),
+					s.Dynamic(func() s.Attr {
+						if chosenMemo.Get() {
+							return s.Of(s.Background(ct.PrimaryFill), s.TextColor(ct.PrimaryOnFill))
+						}
+						return s.Of(s.Background(ct.SecondaryFill), s.TextColor(ct.MutedInk))
+					}),
 				).Children(func() {
-					if chosen {
+					ui.Show(chosenMemo, func() {
 						icons.Render(icons.Check, 13)
-						return
-					}
-					ui.Text(fmt.Sprintf("%d", optIdx+1)).Style(
-						ct.tabularSansStyle(ct.CaptionSize, s.Medium),
-					)
+					}, func() {
+						ui.Text(fmt.Sprintf("%d", optIdx+1)).Style(
+							ct.tabularSansStyle(ct.CaptionSize, s.Medium),
+						)
+					})
 				})
 
 				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {

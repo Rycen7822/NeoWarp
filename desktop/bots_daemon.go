@@ -161,7 +161,8 @@ func (a *shellDaemonBotActions) CreateBot(req botsui.CreateBotRequest) {
 	})
 	a.sh.bumpBots()
 
-	go a.runCreateBot(mod, reqCopy)
+	importPlan := mod.State.ImportPlan.Peek()
+	go a.runCreateBot(mod, reqCopy, importPlan)
 }
 
 func (a *shellDaemonBotActions) RetryKickoff(_ string) {
@@ -174,7 +175,7 @@ func (a *shellDaemonBotActions) RetryKickoff(_ string) {
 	a.CreateBot(*req)
 }
 
-func (a *shellDaemonBotActions) runCreateBot(mod *botsui.Module, req botsui.CreateBotRequest) {
+func (a *shellDaemonBotActions) runCreateBot(mod *botsui.Module, req botsui.CreateBotRequest, importPlan *botsui.ImportPlanSummary) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
@@ -196,7 +197,7 @@ func (a *shellDaemonBotActions) runCreateBot(mod *botsui.Module, req botsui.Crea
 	isImport := req.Mode == "import" && strings.TrimSpace(req.ImportSource) != ""
 	var importApp, importRoot string
 	if isImport {
-		importApp, importRoot = parseImportSource(req.ImportSource, mod.State.ImportPlan.Peek())
+		importApp, importRoot = parseImportSource(req.ImportSource, importPlan)
 	}
 
 	baseSlug := slugifyBotName(req.Name, templateID)
@@ -482,6 +483,12 @@ func (a *shellDaemonBotActions) DeleteBotWithOptions(botID string, removeFiles b
 	if cleanID == "" {
 		return
 	}
+	curSelected := ""
+	if a.ready() {
+		if mod := a.sh.wb.ade.BotsModule(); mod != nil && mod.State != nil {
+			curSelected = mod.State.SelectedBotID.Peek()
+		}
+	}
 	a.runDaemonAction(a.sh.T(i18n.KeyShellDeleteFailed), func(ctx context.Context, client *ipc.Client) error {
 		if err := client.Call(ctx, rpcv1.MethodBotDelete, rpcv1.BotDeleteParams{
 			BotID:       cleanID,
@@ -492,14 +499,11 @@ func (a *shellDaemonBotActions) DeleteBotWithOptions(botID string, removeFiles b
 		summaries, _ := a.fetchBotSummaries(ctx, client)
 		nextID := ""
 		if len(summaries) > 0 {
-			if mod := a.sh.wb.ade.BotsModule(); mod != nil {
-				curSelected := mod.State.SelectedBotID.Peek()
-				if curSelected != "" && curSelected != cleanID {
-					for _, s := range summaries {
-						if s.ID == curSelected {
-							nextID = curSelected
-							break
-						}
+			if curSelected != "" && curSelected != cleanID {
+				for _, s := range summaries {
+					if s.ID == curSelected {
+						nextID = curSelected
+						break
 					}
 				}
 			}
@@ -553,12 +557,13 @@ func (a *shellDaemonBotActions) decideSkillProposal(botID, proposalID, method st
 	if strings.TrimSpace(proposalID) == "" {
 		return
 	}
+	chiefOpen := a.snapshotChiefOpen()
 	a.runDaemonAction(a.sh.T(i18n.KeyShellProposalActionFailed), func(ctx context.Context, client *ipc.Client) error {
 		if err := client.Call(ctx, method, rpcv1.BotSkillProposalIDParams{ProposalID: proposalID}, nil); err != nil {
 			return err
 		}
 		a.refreshBotsAndDetails(ctx, client, botID)
-		a.refreshChiefIfOpen(ctx, client)
+		a.refreshChiefIfOpen(ctx, client, chiefOpen)
 		return nil
 	})
 }
@@ -575,6 +580,7 @@ func (a *shellDaemonBotActions) resolveApprovalNeed(botID, approvalID, decision 
 	if strings.TrimSpace(approvalID) == "" {
 		return
 	}
+	chiefOpen := a.snapshotChiefOpen()
 	a.runDaemonAction(a.sh.T(i18n.KeyShellApprovalActionFailed), func(ctx context.Context, client *ipc.Client) error {
 		params := rpcv1.ApprovalResolveParams{
 			RequestID: approvalID,
@@ -586,7 +592,7 @@ func (a *shellDaemonBotActions) resolveApprovalNeed(botID, approvalID, decision 
 			return err
 		}
 		a.refreshBotsAndDetails(ctx, client, botID)
-		a.refreshChiefIfOpen(ctx, client)
+		a.refreshChiefIfOpen(ctx, client, chiefOpen)
 		return nil
 	})
 }
@@ -633,6 +639,7 @@ func (a *shellDaemonBotActions) ReplyWorkItem(botID, itemID, answer string) {
 	if strings.TrimSpace(itemID) == "" {
 		return
 	}
+	chiefOpen := a.snapshotChiefOpen()
 	a.runDaemonAction(a.sh.T(i18n.KeyShellReplyFailed), func(ctx context.Context, client *ipc.Client) error {
 		if err := client.Call(ctx, rpcv1.MethodBotItemComment, rpcv1.BotItemCommentParams{
 			ItemUID: itemID,
@@ -643,7 +650,7 @@ func (a *shellDaemonBotActions) ReplyWorkItem(botID, itemID, answer string) {
 		}
 		a.refreshBotsAndDetails(ctx, client, botID)
 		_ = a.fetchAndMergeWorkItemDetail(ctx, client, botID, itemID)
-		a.refreshChiefIfOpen(ctx, client)
+		a.refreshChiefIfOpen(ctx, client, chiefOpen)
 		return nil
 	})
 }
@@ -652,6 +659,7 @@ func (a *shellDaemonBotActions) SnoozeWorkItem(botID, itemID, duration string) {
 	if strings.TrimSpace(itemID) == "" {
 		return
 	}
+	chiefOpen := a.snapshotChiefOpen()
 	a.runDaemonAction(a.sh.T(i18n.KeyShellSnoozeFailed), func(ctx context.Context, client *ipc.Client) error {
 		var shown rpcv1.BotItemShowResult
 		_ = client.Call(ctx, rpcv1.MethodBotItemShow, rpcv1.BotItemShowParams{ItemUID: itemID}, &shown)
@@ -667,7 +675,7 @@ func (a *shellDaemonBotActions) SnoozeWorkItem(botID, itemID, duration string) {
 		}
 		a.refreshBotsAndDetails(ctx, client, botID)
 		_ = a.fetchAndMergeWorkItemDetail(ctx, client, botID, itemID)
-		a.refreshChiefIfOpen(ctx, client)
+		a.refreshChiefIfOpen(ctx, client, chiefOpen)
 		return nil
 	})
 }
@@ -677,6 +685,7 @@ func (a *shellDaemonBotActions) UpdateWorkItemStatus(botID, itemID, status strin
 	if cleanItem == "" {
 		return
 	}
+	chiefOpen := a.snapshotChiefOpen()
 	a.runDaemonAction(a.sh.T(i18n.KeyShellSaveFailed), func(ctx context.Context, client *ipc.Client) error {
 		var shown rpcv1.BotItemShowResult
 		_ = client.Call(ctx, rpcv1.MethodBotItemShow, rpcv1.BotItemShowParams{ItemUID: cleanItem}, &shown)
@@ -717,7 +726,7 @@ func (a *shellDaemonBotActions) UpdateWorkItemStatus(botID, itemID, status strin
 		}
 		a.refreshBotsAndDetails(ctx, client, botID)
 		_ = a.fetchAndMergeWorkItemDetail(ctx, client, botID, cleanItem)
-		a.refreshChiefIfOpen(ctx, client)
+		a.refreshChiefIfOpen(ctx, client, chiefOpen)
 		return nil
 	})
 }
@@ -1221,6 +1230,13 @@ func (a *shellDaemonBotActions) maybeHydrateFromDisk() {
 	a.hydrating = true
 	a.mu.Unlock()
 
+	selectedBotID := ""
+	hasImportPlan := false
+	if mod := a.sh.wb.ade.BotsModule(); mod != nil && mod.State != nil {
+		selectedBotID = mod.State.SelectedBotID.Peek()
+		hasImportPlan = mod.State.ImportPlan.Peek() != nil
+	}
+
 	go func() {
 		ok := false
 		defer func() {
@@ -1243,12 +1259,9 @@ func (a *shellDaemonBotActions) maybeHydrateFromDisk() {
 		}
 		ok = true
 		mod := a.sh.wb.ade.BotsModule()
-		a.hydrateImportPlan(ctx, client, mod)
+		a.hydrateImportPlan(ctx, client, mod, hasImportPlan)
 		if len(summaries) > 0 {
-			targetID := ""
-			if mod != nil {
-				targetID = mod.State.SelectedBotID.Peek()
-			}
+			targetID := selectedBotID
 			if targetID == "" {
 				targetID = summaries[0].ID
 			}
@@ -1262,7 +1275,12 @@ func (a *shellDaemonBotActions) maybeHydrateFromDisk() {
 	}()
 }
 
-func (a *shellDaemonBotActions) hydrateImportPlan(ctx context.Context, client *ipc.Client, mod *botsui.Module) {
+func (a *shellDaemonBotActions) hydrateImportPlan(
+	ctx context.Context,
+	client *ipc.Client,
+	mod *botsui.Module,
+	hasImportPlan bool,
+) {
 	if client == nil || mod == nil || mod.State == nil {
 		return
 	}
@@ -1279,7 +1297,7 @@ func (a *shellDaemonBotActions) hydrateImportPlan(ctx context.Context, client *i
 		})
 	}
 	var summary *botsui.ImportPlanSummary
-	if len(detectRes.Sources) > 0 && mod.State.ImportPlan.Peek() == nil {
+	if len(detectRes.Sources) > 0 && !hasImportPlan {
 		src := detectRes.Sources[0]
 		var planRes rpcv1.BotImportPlanResult
 		if err := client.Call(ctx, rpcv1.MethodBotImportPlan, rpcv1.BotImportPlanParams{
@@ -1598,8 +1616,18 @@ func (a *shellDaemonBotActions) refreshBotsAndDetails(ctx context.Context, clien
 	})
 }
 
-func (a *shellDaemonBotActions) refreshChiefIfOpen(ctx context.Context, client *ipc.Client) {
-	if mod := a.sh.wb.ade.BotsModule(); mod != nil && mod.State.ChiefOfStaffOpen.Peek() {
+func (a *shellDaemonBotActions) snapshotChiefOpen() bool {
+	if !a.ready() {
+		return false
+	}
+	if mod := a.sh.wb.ade.BotsModule(); mod != nil && mod.State != nil {
+		return mod.State.ChiefOfStaffOpen.Peek()
+	}
+	return false
+}
+
+func (a *shellDaemonBotActions) refreshChiefIfOpen(ctx context.Context, client *ipc.Client, chiefOpen bool) {
+	if chiefOpen {
 		a.refreshChiefOfStaffWithClient(ctx, client)
 	}
 }

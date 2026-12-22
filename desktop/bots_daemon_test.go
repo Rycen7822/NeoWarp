@@ -647,16 +647,15 @@ func TestDesktopShellGlueWidgetsSecretNotDrawnFollowUpAndPreviewCapture(t *testi
 	botSess := sh.openConfiguredChatSession("bot-bot-1-main", "Bot One")
 	botSess.SetActiveSecret(&chatui.SecretRequest{Key: "API_KEY", Title: "Enter API key"})
 	botSess.OnSubmitSecret("API_KEY", "sk-glue-secret-999", "session")
-	if botSess.ActiveSecret.Peek() != nil {
-		t.Fatal("OnSubmitSecret must clear ActiveSecret immediately")
-	}
 	if len(botSess.Rows.Peek()) != 0 || botSess.Draft.String() != "" {
 		t.Fatalf("OnSubmitSecret must never touch transcript or draft: rows=%d draft=%q", len(botSess.Rows.Peek()), botSess.Draft.String())
 	}
 	waitUntil(t, func() bool {
+		tt.Frame()
 		mu.Lock()
-		defer mu.Unlock()
-		return secretSubmitted
+		done := secretSubmitted
+		mu.Unlock()
+		return done && botSess.ActiveSecret.Peek() == nil
 	})
 	gotSecret, gotScope, err := vault.Consume("bot-1", "bot-bot-1-main", "API_KEY")
 	if err != nil || gotSecret != "sk-glue-secret-999" || gotScope != control.SecretScopeSession {
@@ -2269,4 +2268,131 @@ func TestBotChatOpenUIActionsAndRegularChatOptOut(t *testing.T) {
 		t.Fatalf("ReplyItem RPC did not complete: item=%q ans=%q", repliedItem, repliedAns)
 	}
 	assertReactiveClean(t, tt)
+}
+
+func TestAuditBotCanvasPerSessionSeqAndSecretCancelAndError(t *testing.T) {
+	ctx := context.Background()
+	botAEntered := make(chan struct{}, 1)
+	releaseBotA := make(chan struct{})
+	botBDone := make(chan struct{}, 1)
+
+	var mu sync.Mutex
+	var declinedPromptID string
+	var declinedNote string
+	secretErr := errors.New("vault locked")
+
+	srv := ipc.NewServer(ipc.ServerConfig{ServerName: "audit-bot-canvas-secret"})
+	srv.Register(rpcv1.MethodChatSubscribe, func(context.Context, json.RawMessage) (any, error) { return map[string]any{"ok": true}, nil })
+	srv.Register(rpcv1.MethodChatSessionGet, func(context.Context, json.RawMessage) (any, error) { return map[string]any{}, nil })
+	srv.Register(rpcv1.MethodChatHistoryPage, func(context.Context, json.RawMessage) (any, error) {
+		return map[string]any{"has_more_before": false, "items": []any{}}, nil
+	})
+	srv.Register(rpcv1.MethodChatPromptList, func(context.Context, json.RawMessage) (any, error) { return map[string]any{"prompts": []any{}}, nil })
+	srv.Register(rpcv1.MethodChatQueueList, func(context.Context, json.RawMessage) (any, error) { return map[string]any{"cards": []any{}}, nil })
+	srv.Register(rpcv1.MethodChatModelsList, func(context.Context, json.RawMessage) (any, error) { return map[string]any{"models": []any{}}, nil })
+	srv.Register(rpcv1.MethodBotGet, func(context.Context, json.RawMessage) (any, error) { return rpcv1.BotRecord{}, nil })
+	srv.Register(rpcv1.MethodCanvasList, func(_ context.Context, raw json.RawMessage) (any, error) {
+		var p struct {
+			BotID string `json:"bot_id"`
+		}
+		_ = json.Unmarshal(raw, &p)
+		if p.BotID == "botA" {
+			select {
+			case botAEntered <- struct{}{}:
+			default:
+			}
+			<-releaseBotA
+			return map[string]any{
+				"canvases": []map[string]any{{"id": "c-a1", "bot_id": "botA", "title": "Bot A Canvas"}},
+			}, nil
+		}
+		defer func() {
+			select {
+			case botBDone <- struct{}{}:
+			default:
+			}
+		}()
+		return map[string]any{
+			"canvases": []map[string]any{{"id": "c-b1", "bot_id": "botB", "title": "Bot B Canvas"}},
+		}, nil
+	})
+	srv.Register(MethodBotSecretSubmit, func(context.Context, json.RawMessage) (any, error) {
+		return nil, secretErr
+	})
+	srv.Register(MethodBotUIPromptDecline, func(_ context.Context, raw json.RawMessage) (any, error) {
+		var p struct {
+			ID   string `json:"id"`
+			Note string `json:"note"`
+		}
+		_ = json.Unmarshal(raw, &p)
+		mu.Lock()
+		declinedPromptID = p.ID
+		declinedNote = p.Note
+		mu.Unlock()
+		return map[string]any{"ok": true}, nil
+	})
+	defer srv.CloseConnections()
+
+	st := config.DefaultSettings()
+	st.BotsEnabled = true
+	sh, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		TerminalDir: t.TempDir(),
+		Settings:    &st,
+		InitialMode: ModeTerminal,
+		DaemonDialer: func(_ context.Context, _ ipc.Endpoint, cfg ipc.ClientConfig) (*ipc.Client, error) {
+			c1, c2 := net.Pipe()
+			go func() { _ = srv.ServeConn(context.Background(), c2) }()
+			return ipc.NewClient(c1, cfg), nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+	ep := ipc.Endpoint{Kind: ipc.TransportUnixSocket, Address: "inproc-bot-canvas-secret"}
+	if _, err := sh.ADE().ConnectDaemon(ctx, &ep); err != nil {
+		t.Fatalf("ConnectDaemon: %v", err)
+	}
+
+	tt := ui.NewTester(sh.View, 1024, 720)
+	defer tt.Close()
+	tt.Frame()
+
+	tabA := sh.OpenBotChatTab("botA", "default", "Bot A", true)
+	sessA := sh.ChatSessionForTab(tabA)
+	<-botAEntered
+
+	tabB := sh.OpenBotChatTab("botB", "default", "Bot B", true)
+	sessB := sh.ChatSessionForTab(tabB)
+	<-botBDone
+	close(releaseBotA)
+
+	if !waitUntilFrame(tt, 2*time.Second, func() bool {
+		return len(sessA.CanvasList.Peek()) == 1 && len(sessB.CanvasList.Peek()) == 1
+	}) {
+		t.Fatalf("per-session canvas sync dropped Bot A or Bot B: A=%d B=%d",
+			len(sessA.CanvasList.Peek()), len(sessB.CanvasList.Peek()))
+	}
+
+	sessA.SetActiveSecret(&chatui.SecretRequest{Key: "TOKEN", Title: "API Token"})
+	sessA.OnSubmitSecret("TOKEN", "secret-val", "session")
+	if !waitUntilFrame(tt, 2*time.Second, func() bool {
+		return strings.Contains(sessA.Notice.Peek(), "vault locked")
+	}) {
+		t.Fatalf("SubmitBotSecret error was not surfaced in Notice: %q", sessA.Notice.Peek())
+	}
+	if sessA.ActiveSecret.Peek() == nil || sessA.ActiveSecret.Peek().Key != "TOKEN" {
+		t.Fatalf("failed SubmitBotSecret cleared ActiveSecret: %+v", sessA.ActiveSecret.Peek())
+	}
+
+	sh.SetSessionActiveUIPromptID(sessA.SessionID, "uip-sec-7")
+	sessA.OnCancelSecret("TOKEN")
+	if !waitUntilFrame(tt, 2*time.Second, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return declinedPromptID == "uip-sec-7" && strings.Contains(declinedNote, "TOKEN")
+	}) {
+		t.Fatalf("OnCancelSecret did not notify daemon: id=%q note=%q", declinedPromptID, declinedNote)
+	}
 }

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Rycen7822/NeoWarp/core/chat/termback"
+	"github.com/Rycen7822/NeoWarp/core/projects"
 	"github.com/Rycen7822/NeoWarp/core/workspace/sessions"
 	chatui "github.com/Rycen7822/NeoWarp/desktop/chat"
 	"github.com/Rycen7822/NeoWarp/platform/i18n"
@@ -79,6 +80,19 @@ func resolveTermBackAgent(sh *Shell, sess *chatui.SessionState, agent string) st
 	return "codex"
 }
 
+var termBackWSLCheckerFactory = defaultTermBackWSLChecker
+
+func defaultTermBackWSLChecker() termback.WSLRunningChecker {
+	probe := projects.NewWSLProbe("", nil)
+	return termback.WSLRunningCheckerFunc(func(ctx context.Context, distro string) (bool, error) {
+		state, err := probe.DistroState(ctx, distro)
+		if err != nil {
+			return false, err
+		}
+		return state == projects.DistroRunning, nil
+	})
+}
+
 func (c *paneTermBackController) Active() bool {
 	return c != nil && c.active.Load()
 }
@@ -94,7 +108,8 @@ func (c *paneTermBackController) AttachTranscript(ctx context.Context, transcrip
 	if ctx == nil {
 		ctx = c.ctx
 	}
-	if err := termback.GuardWSLPath(ctx, cleanPath, nil); err != nil {
+	wslChecker := termBackWSLCheckerFactory()
+	if err := termback.GuardWSLPath(ctx, cleanPath, wslChecker); err != nil {
 		return err
 	}
 
@@ -108,8 +123,9 @@ func (c *paneTermBackController) AttachTranscript(ctx context.Context, transcrip
 	c.mu.Unlock()
 
 	watcher, err := termback.NewWatcher(termback.WatchConfig{
-		Agent:    resolvedAgent,
-		FilePath: cleanPath,
+		Agent:      resolvedAgent,
+		FilePath:   cleanPath,
+		WSLChecker: wslChecker,
 		Callbacks: termback.WatchCallbacks{
 			OnInitialSnapshot: func(msgs []sessions.ChatMessage, hasMore bool, _ int64) {
 				c.applyTranscriptSnapshot(msgs, hasMore)
@@ -213,10 +229,11 @@ func (c *paneTermBackController) StartDiscovery(ctx context.Context, cwd, agent 
 func (c *paneTermBackController) buildResolveOptions(cwd, agent string) termback.ResolveOptions {
 	home, _ := os.UserHomeDir()
 	opts := termback.ResolveOptions{
-		Agent:    agent,
-		CWD:      strings.TrimSpace(cwd),
-		Home:     home,
-		HostOnly: true,
+		Agent:      agent,
+		CWD:        strings.TrimSpace(cwd),
+		Home:       home,
+		HostOnly:   true,
+		WSLChecker: termBackWSLCheckerFactory(),
 	}
 	if c.sh == nil || c.sh.workspace == nil {
 		return opts
