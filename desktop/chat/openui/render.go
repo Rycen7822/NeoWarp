@@ -753,14 +753,14 @@ func (rc *renderCtx) renderNode(node *ComponentNode, formName string) {
 
 	case "Metric":
 		ui.Column().Role(ui.RoleGroup).Style(
-			openuiCardAttrs(ot, ot.cardBG, s.Padding(10, 12), s.Gap(4))...,
+			openuiCardAttrs(ot, ot.cardBG, s.Width(s.Fill), s.MinWidth(0), s.Overflow(s.Clip), s.Padding(10, 12), s.Gap(4))...,
 		).Children(func() {
-			rc.reactiveSectionLabel(node, "label", propString(node, "label"), s.NoWrap(true))
+			rc.reactiveSectionLabel(node, "label", propString(node, "label"), s.SingleLine(true), s.Ellipsis("\u2026"))
 			rc.reactiveTabularText(
 				node,
 				"value",
 				toStringJS(node.Props["value"]),
-				ot.sansAttrs(ot.bodySize+4, s.Semibold, ot.strongInk)...,
+				ot.sansAttrs(ot.bodySize+4, s.Semibold, ot.strongInk, s.SingleLine(true), s.Ellipsis("\u2026"))...,
 			)
 		})
 
@@ -856,7 +856,7 @@ func (rc *renderCtx) renderLeafStatic(node *ComponentNode, formName string) {
 			Tokens: t,
 			Text:   propString(node, "text"),
 			Tone:   mapBadgeTone(toneStr),
-		})
+		}).Style(s.AlignSelf(s.Start))
 
 	case "Alert":
 		iconName := icons.Info
@@ -930,10 +930,22 @@ func isRowStretchChild(node *ComponentNode) bool {
 		return false
 	}
 	switch node.Type {
-	case "KPI", "Stat", "Metric":
+	case "KPI", "Stat", "Metric", "Goal", "Column", "Stack", "Card", "Gauge", "PieChart", "RadialChart", "RadarChart":
 		return true
 	}
 	return false
+}
+
+func rowStretchMinWidth(node *ComponentNode) float32 {
+	if node == nil {
+		return 120
+	}
+	switch node.Type {
+	case "Gauge", "PieChart", "RadialChart", "RadarChart", "Card":
+		return 180
+	default:
+		return 120
+	}
 }
 
 func (rc *renderCtx) renderChildrenProp(node *ComponentNode, propName, formName string, inRow bool) {
@@ -998,7 +1010,7 @@ func (rc *renderCtx) renderDynamicValue(val any, formName string, inRow ...bool)
 	stretchRow := len(inRow) > 0 && inRow[0]
 	renderOne := func(cn *ComponentNode) {
 		if stretchRow && isRowStretchChild(cn) {
-			ui.Box().Style(s.Grow(1), s.MinWidth(120)).Children(func() {
+			ui.Box().Style(s.Grow(1), s.MinWidth(rowStretchMinWidth(cn)), s.Overflow(s.Clip)).Children(func() {
 				rc.renderNodeSafe(cn, formName)
 			})
 			return
@@ -1101,22 +1113,41 @@ func (rc *renderCtx) renderChoiceChip(a11yLabel, text string, active func() bool
 }
 
 func (rc *renderCtx) renderGridCells(count, cols int, gap float32, renderCell func(idx int)) {
-	ui.Column().Style(s.Width(s.Fill), s.Gap(gap)).Children(func() {
-		for i := 0; i < count; i += cols {
+	if cols <= 1 {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(gap)).Children(func() {
+			for idx := range count {
+				if rc.limitReached {
+					break
+				}
+				cellIdx := idx
+				ui.Box().Style(s.Width(s.Fill), s.MinWidth(0), s.Overflow(s.Clip)).Children(func() {
+					renderCell(cellIdx)
+				})
+			}
+		})
+		return
+	}
+	minColW := float32(200)
+	if cols == 3 {
+		minColW = 165
+	} else if cols >= 4 {
+		minColW = 140
+	}
+	basisPct := max(100.0/float32(cols)-2.0, 18.0)
+	ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Start), s.Gap(gap)).Children(func() {
+		for idx := range count {
 			if rc.limitReached {
 				break
 			}
-			end := min(i+cols, count)
-			ui.Row().Style(s.Width(s.Fill), s.Gap(gap)).Children(func() {
-				for idx := i; idx < end; idx++ {
-					if rc.limitReached {
-						break
-					}
-					cellIdx := idx
-					ui.Box().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
-						renderCell(cellIdx)
-					})
-				}
+			cellIdx := idx
+			ui.Box().Style(
+				s.Grow(1),
+				s.Basis(s.Percent(basisPct)),
+				s.MinWidth(minColW),
+				s.MaxWidth(s.Percent(100)),
+				s.Overflow(s.Clip),
+			).Children(func() {
+				renderCell(cellIdx)
 			})
 		}
 	})
@@ -1426,7 +1457,8 @@ func renderDiffNode(ot openuiTokens, node *ComponentNode) {
 			})
 		}
 		ui.Box().Style(s.Width(s.Fill), s.MaxHeight(openuiDiffMaxH), s.Overflow(s.Scroll)).Children(func() {
-			if files, err := editor.ParsePatch(patch); err == nil && len(files) > 0 {
+			normPatch := normalizeDiffPatch(path, patch)
+			if files, err := editor.ParsePatch(normPatch); err == nil && len(files) > 0 {
 				et := declarative.BuildDiffEditorTheme(t)
 				et.Background = ot.cardBG
 				et.Text = ot.bodyInk
@@ -1448,8 +1480,35 @@ func renderDiffNode(ot openuiTokens, node *ComponentNode) {
 				editor.DiffView(ds).Style(s.Width(s.Fill))
 				return
 			}
-			ui.Text(patch).Style(kit.ApplyTerminalFont(t.TerminalFont), s.FontSize(ot.codeSize), s.TextColor(ot.bodyInk), s.Padding(8, 10))
+			renderFallbackColoredDiff(ot, patch)
 		})
+	})
+}
+
+func renderFallbackColoredDiff(ot openuiTokens, patch string) {
+	t := ot.t
+	lines := strings.Split(strings.ReplaceAll(patch, "\r\n", "\n"), "\n")
+	ui.Column().Style(s.Width(s.Fill), s.Padding(6, 0)).Children(func() {
+		for _, ln := range lines {
+			fg := ot.bodyInk
+			bg := s.Transparent
+			switch {
+			case strings.HasPrefix(ln, "@@"):
+				fg = ot.infoInk
+				bg = ot.infoInk.Alpha(0.08)
+			case strings.HasPrefix(ln, "+") && !strings.HasPrefix(ln, "+++"):
+				fg = ot.diffAddSolid
+				bg = ot.diffAddSolid.Alpha(0.12)
+			case strings.HasPrefix(ln, "-") && !strings.HasPrefix(ln, "---"):
+				fg = ot.diffDelSolid
+				bg = ot.diffDelSolid.Alpha(0.12)
+			case strings.HasPrefix(ln, "+++") || strings.HasPrefix(ln, "---"):
+				fg = ot.mutedInk
+			}
+			ui.Box().Style(s.Width(s.Fill), s.Background(bg), s.Padding(1, 10)).Children(func() {
+				ui.Text(ln).Style(kit.ApplyTerminalFont(t.TerminalFont), s.FontSize(ot.codeSize), s.TextColor(fg))
+			})
+		}
 	})
 }
 
@@ -1938,15 +1997,34 @@ func toNodeSlice(raw any) []*ComponentNode {
 	return out
 }
 
+func normalizeDiffPatch(path, patch string) string {
+	trimmed := strings.TrimSpace(patch)
+	if trimmed == "" {
+		return patch
+	}
+	if strings.Contains(trimmed, "\n--- ") || strings.HasPrefix(trimmed, "--- ") ||
+		strings.Contains(trimmed, "\ndiff --git ") || strings.HasPrefix(trimmed, "diff --git ") {
+		return patch
+	}
+	if strings.HasPrefix(trimmed, "@@") || strings.Contains(trimmed, "\n@@") {
+		p := strings.TrimSpace(path)
+		if p == "" {
+			p = "file"
+		}
+		return "--- a/" + p + "\n+++ b/" + p + "\n" + patch
+	}
+	return patch
+}
+
 func mapBadgeTone(tone string) kit.BadgeTone {
-	switch strings.ToLower(tone) {
+	switch strings.ToLower(strings.TrimSpace(tone)) {
 	case "accent", "info":
 		return kit.BadgeAccent
-	case "success", "green":
+	case "success", "green", "healthy", "ok", "pass", "passed", "done", "active", "live":
 		return kit.BadgeSuccess
-	case "warning":
+	case "warning", "warn", "degraded", "pending", "stale":
 		return kit.BadgeWarning
-	case "error", "red":
+	case "error", "red", "fail", "failed", "critical", "down", "blocked":
 		return kit.BadgeError
 	case "muted", "gray":
 		return kit.BadgeMuted

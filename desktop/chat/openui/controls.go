@@ -257,11 +257,12 @@ func (rc *renderCtx) renderNumberInputNode(node *ComponentNode, formName string)
 	})
 	rc.rt.SeedFormField(formName, name, valSig.Peek(), "number_input", bvar)
 
-	ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+	ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(6)).Children(func() {
 		if lbl := propString(node, "label"); lbl != "" {
 			ui.Text(lbl).Style(ot.sansAttrs(ot.captionSize, s.Medium, ot.mutedInk)...)
 		}
 		ni := ui.NumberInput(valSig, minV, maxV, step).Label(label)
+		ni.Style(s.MaxWidth(s.Percent(100)))
 		ni.OnChange(func() {
 			v := valSig.Peek()
 			rc.rt.SetFormField(formName, name, v, "number_input")
@@ -304,7 +305,7 @@ func (rc *renderCtx) renderStepperNode(node *ComponentNode, formName string) {
 	})
 	rc.rt.SeedFormField(formName, name, valSig.Peek(), "stepper", bvar)
 
-	ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+	ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(6)).Children(func() {
 		if lbl := propString(node, "label"); lbl != "" {
 			ui.Text(lbl).Style(ot.sansAttrs(ot.captionSize, s.Medium, ot.mutedInk)...)
 		}
@@ -354,11 +355,12 @@ func (rc *renderCtx) renderDatePickerNode(node *ComponentNode, formName string) 
 	}
 	rc.rt.SeedFormField(formName, name, dateSig.Peek().Format("2006-01-02"), "date_picker", bvar)
 
-	ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+	ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(6)).Children(func() {
 		if lbl := propString(node, "label"); lbl != "" {
 			ui.Text(lbl).Style(ot.sansAttrs(ot.captionSize, s.Medium, ot.mutedInk)...)
 		}
 		di := ui.DateInput(dateSig).Label(label)
+		di.Style(s.MaxWidth(s.Percent(100)))
 		di.OnChange(func() {
 			iso := dateSig.Peek().Format("2006-01-02")
 			rc.rt.SetFormField(formName, name, iso, "date_picker")
@@ -424,11 +426,12 @@ func (rc *renderCtx) renderDateRangePickerNode(node *ComponentNode, formName str
 	rc.rt.SeedFormField(formName, name+"_start", initStart.Format("2006-01-02"), "date_range", startVar)
 	rc.rt.SeedFormField(formName, name+"_end", initEnd.Format("2006-01-02"), "date_range", endVar)
 
-	ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+	ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(6)).Children(func() {
 		if lbl := propString(node, "label"); lbl != "" {
 			ui.Text(lbl).Style(ot.sansAttrs(ot.captionSize, s.Medium, ot.mutedInk)...)
 		}
 		dr := ui.DateRangeInput(rangeSig).Label(label)
+		dr.Style(s.MaxWidth(s.Percent(100)))
 		dr.OnChange(func() {
 			cur := rangeSig.Peek()
 			st := cur.Start.Format("2006-01-02")
@@ -523,17 +526,19 @@ func (rc *renderCtx) renderColorPickerNode(node *ComponentNode, formName string)
 	}
 	rc.rt.SeedFormField(formName, name, colorToHexToken(initColor), "color_picker", bvar)
 
-	ui.Column().Style(s.Gap(6)).Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Gap(6)).Children(func() {
 		if lbl := propString(node, "label"); lbl != "" {
 			ui.Text(lbl).Style(ot.sansAttrs(ot.captionSize, s.Medium, ot.mutedInk)...)
 		}
-		cp := ui.ColorPicker(colSig).Label(label)
-		cp.OnChange(func() {
-			hexStr := colorToHexToken(colSig.Peek())
-			rc.rt.SetFormField(formName, name, hexStr, "color_picker")
-			if bvar != "" {
-				rc.rt.SetState(bvar, hexStr)
-			}
+		ui.Box().Style(s.Width(s.Fill), s.Overflow(s.ScrollX)).Children(func() {
+			cp := ui.ColorPicker(colSig).Label(label)
+			cp.OnChange(func() {
+				hexStr := colorToHexToken(colSig.Peek())
+				rc.rt.SetFormField(formName, name, hexStr, "color_picker")
+				if bvar != "" {
+					rc.rt.SetState(bvar, hexStr)
+				}
+			})
 		})
 	})
 }

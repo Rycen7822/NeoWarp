@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"math"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -485,25 +486,41 @@ func RenderChecksRing(props ChecksRingProps) ui.Element {
 	}
 	trackCol := ResolveChartColors(t.Palette).TrackFill
 
-	box := ui.Box().Label(label).Style(
-		s.Width(size),
-		s.Height(size),
-		s.NoShrink(true),
-	)
-	box.Draw(func(p *ui.Painter, r ui.Rect) {
-		cx, cy := r.X+r.W/2, r.Y+r.H/2
-		outerR := max(min(r.W, r.H)/2-1, 2)
-		innerR := outerR * defaultChecksInnerRatio
-		if layout.Polar == nil || len(layout.Polar.Slices) == 0 {
-			full := mychart.Sector(cx, cy, innerR, outerR, mychart.Slice{Start: 0, End: 2 * math.Pi})
-			p.FillPath(full, kit.Color(trackCol))
-			return
-		}
-		for _, sl := range layout.Polar.Slices {
-			p.FillPath(mychart.Sector(cx, cy, innerR, outerR, sl.Slice), kit.Color(sl.Color))
-		}
+	drawRing := func() ui.Element {
+		box := ui.Box().Label(label).Style(
+			s.Width(size),
+			s.Height(size),
+			s.NoShrink(true),
+		)
+		box.Draw(func(p *ui.Painter, r ui.Rect) {
+			cx, cy := r.X+r.W/2, r.Y+r.H/2
+			outerR := max(min(r.W, r.H)/2-1, 2)
+			innerR := outerR * defaultChecksInnerRatio
+			if layout.Polar == nil || len(layout.Polar.Slices) == 0 {
+				full := mychart.Sector(cx, cy, innerR, outerR, mychart.Slice{Start: 0, End: 2 * math.Pi})
+				p.FillPath(full, kit.Color(trackCol))
+				return
+			}
+			for _, sl := range layout.Polar.Slices {
+				p.FillPath(mychart.Sector(cx, cy, innerR, outerR, sl.Slice), kit.Color(sl.Color))
+			}
+		})
+		return box
+	}
+	if strings.TrimSpace(props.Label) == "" {
+		return drawRing()
+	}
+	row := ui.Row().Label(label).Style(s.Align(s.Center), s.Gap(6), s.NoShrink(true))
+	row.Children(func() {
+		drawRing()
+		ui.Text(props.Label).Style(
+			kit.ApplyUIFont(t.UIFont),
+			s.FontSize(kit.CompactFontSize(t.UIFont)),
+			s.TextColor(kit.Color(t.Palette.TextMain)),
+			s.NoWrap(true),
+		)
 	})
-	return box
+	return row
 }
 
 func paintCompactSparkline(
@@ -634,7 +651,8 @@ func renderHeaderAndLegend(state *ChartState, t kit.Tokens, layout ChartLayout) 
 				legendRow := ui.Row().Label(entry.Label).Style(
 					s.Align(s.Center),
 					s.Gap(float32(r.ControlRadius)),
-					s.NoShrink(true),
+					s.MinWidth(0),
+					s.MaxWidth(s.Percent(100)),
 					s.Cursor(s.CursorPointer),
 				)
 				legendRow.OnClick(func() {
@@ -645,12 +663,15 @@ func renderHeaderAndLegend(state *ChartState, t kit.Tokens, layout ChartLayout) 
 						s.Width(legendSwatchDIP),
 						s.Height(legendSwatchDIP),
 						s.Radius(kit.RadiusXS),
+						s.NoShrink(true),
 						swatchAttr,
 					)
 					ui.Text(entry.Label).Style(
 						kit.MonoMicroAttrs(t, entry.Label),
 						s.TextColor(kit.Color(textCol)),
-						s.NoWrap(true),
+						s.MinWidth(0),
+						s.SingleLine(true),
+						s.Ellipsis("\u2026"),
 					)
 				})
 			}
@@ -663,7 +684,13 @@ func mapPointerToLayout(px, py, liveW float32, layout ChartLayout) (float32, flo
 		return px, py
 	}
 	if layout.IsPolar() {
-		return px - (liveW-layout.Width)/2, py
+		scale := polarScaleForBox(liveW, layout.Height, layout)
+		cx := liveW / 2
+		origCX, origCY := polarCenter(layout)
+		if scale <= 0 {
+			scale = 1
+		}
+		return origCX + (px-cx)/scale, origCY + (py-origCY)/scale
 	}
 	plot := layout.PlotRect
 	if plot.W <= 0 {
@@ -691,6 +718,7 @@ func renderNativePlot(state *ChartState, t kit.Tokens, layout ChartLayout) {
 		s.BorderWidth(sep),
 		s.BorderColor(kit.Color(layout.Colors.Border)),
 		s.Radius(kit.RadiusMD),
+		s.Overflow(s.Clip),
 	)
 
 	canvasBox.Draw(func(p *ui.Painter, box ui.Rect) {
@@ -899,31 +927,72 @@ func paintVectorChart(p *ui.Painter, box ui.Rect, t kit.Tokens, layout ChartLayo
 	}
 }
 
-func paintPolarVectorChart(p *ui.Painter, box ui.Rect, t kit.Tokens, layout ChartLayout, hover *HoverHit) {
-	dxCenter := float32(0)
-	if box.W > 0 && layout.Width > 0 {
-		dxCenter = (box.W - layout.Width) / 2
+func polarCenter(layout ChartLayout) (float32, float32) {
+	if layout.Polar != nil {
+		return layout.Polar.Center.X, layout.Polar.Center.Y
 	}
-	ox, oy := box.X+dxCenter, box.Y
+	if layout.Radar != nil {
+		return layout.Radar.Center.X, layout.Radar.Center.Y
+	}
+	if layout.Radial != nil {
+		return layout.Radial.Center.X, layout.Radial.Center.Y
+	}
+	return layout.Width / 2, layout.Height / 2
+}
+
+func polarScaleForBox(boxW, boxH float32, layout ChartLayout) float32 {
+	if boxW <= 0 || boxH <= 0 {
+		return 1
+	}
+	if layout.Polar != nil && layout.Polar.OuterRadius > 0 {
+		availR := max(min(boxW*0.44, boxH*0.44)-2, 16)
+		return min(float32(1), availR/layout.Polar.OuterRadius)
+	}
+	if layout.Radar != nil && layout.Radar.Radius > 0 {
+		labelMargin := clampF32(boxW*0.30, 44, 96)
+		availR := max(min(boxW/2-labelMargin, boxH*0.33), 18)
+		return min(float32(1), availR/layout.Radar.Radius)
+	}
+	if layout.Radial != nil && layout.Radial.OuterRadius > 0 {
+		availR := max(min(boxW*0.44, boxH*0.44)-2, 16)
+		if layout.Radial.Kind == SeriesGauge {
+			availR = max(min(boxW*0.44, boxH*0.72)-2, 18)
+		}
+		return min(float32(1), availR/layout.Radial.OuterRadius)
+	}
+	return 1
+}
+
+func paintPolarVectorChart(p *ui.Painter, box ui.Rect, t kit.Tokens, layout ChartLayout, hover *HoverHit) {
+	scale := polarScaleForBox(box.W, box.H, layout)
+	cx := box.X + box.W/2
 
 	if layout.Polar != nil {
-		paintPieDonutSlices(p, ox, oy, t, layout, hover)
+		paintPieDonutSlices(p, box, cx, box.Y+layout.Polar.Center.Y, scale, t, layout, hover)
 		return
 	}
 	if layout.Radar != nil {
-		paintRadarChart(p, ox, oy, t, layout, hover)
+		paintRadarChart(p, box, cx, box.Y+layout.Radar.Center.Y, scale, t, layout, hover)
 		return
 	}
 	if layout.Radial != nil {
-		paintRadialGaugeChart(p, ox, oy, t, layout)
+		paintRadialGaugeChart(p, cx, box.Y+layout.Radial.Center.Y, scale, t, layout)
 	}
 }
 
-func paintPieDonutSlices(p *ui.Painter, ox, oy float32, t kit.Tokens, layout ChartLayout, hover *HoverHit) {
+func paintPieDonutSlices(
+	p *ui.Painter,
+	_ ui.Rect,
+	cx, cy, scale float32,
+	t kit.Tokens,
+	layout ChartLayout,
+	hover *HoverHit,
+) {
 	polar := layout.Polar
-	cx, cy := ox+polar.Center.X, oy+polar.Center.Y
+	outerR := polar.OuterRadius * scale
+	innerR := polar.InnerRadius * scale
 	if len(polar.Slices) == 0 {
-		full := mychart.Sector(cx, cy, polar.InnerRadius, polar.OuterRadius, mychart.Slice{Start: 0, End: 2 * math.Pi})
+		full := mychart.Sector(cx, cy, innerR, outerR, mychart.Slice{Start: 0, End: 2 * math.Pi})
 		p.FillPath(full, kit.Color(layout.Colors.TrackFill))
 	}
 	var hoveredSlice *PolarSliceLayout
@@ -932,30 +1001,32 @@ func paintPieDonutSlices(p *ui.Painter, ox, oy float32, t kit.Tokens, layout Cha
 		sl := polar.Slices[i]
 		var offX, offY float32
 		if hover != nil && hover.Target.SeriesID == sl.SeriesID && hover.Target.PointIndex == sl.SliceIndex {
-			offX, offY = mychart.Polar(0, 0, defaultPolarHoverOffset, sl.Slice.Mid())
+			offX, offY = mychart.Polar(0, 0, defaultPolarHoverOffset*scale, sl.Slice.Mid())
 			hoveredSlice = &polar.Slices[i]
 		}
-		secPath := mychart.Sector(cx+offX, cy+offY, polar.InnerRadius, polar.OuterRadius, sl.Slice)
+		secPath := mychart.Sector(cx+offX, cy+offY, innerR, outerR, sl.Slice)
 		p.FillPath(secPath, kit.Color(sl.Color))
-		if sl.ShowLabel {
+		if sl.ShowLabel && outerR >= 44 {
 			lbl := fmt.Sprintf("%.0f%%", sl.Percent)
 			tl := p.ShapeText(lbl, pctStyle, 56)
 			if tl != nil {
-				lx := ox + sl.LabelPos.X + offX - tl.Width/2
-				ly := oy + sl.LabelPos.Y + offY - tl.Height/2
+				dx := (sl.LabelPos.X - polar.Center.X) * scale
+				dy := (sl.LabelPos.Y - polar.Center.Y) * scale
+				lx := cx + dx + offX - tl.Width/2
+				ly := cy + dy + offY - tl.Height/2
 				p.Text(tl, lx, ly, kit.Color(ContrastingLabelColor(t.Palette, sl.Color)))
 			}
 		}
 	}
 
-	if polar.InnerRadius >= 22 {
+	if innerR >= 22 {
 		valText := polar.CenterValue
 		subText := polar.CenterTitle
 		if hoveredSlice != nil {
 			valText = fmt.Sprintf("%.1f%%", hoveredSlice.Percent)
 			subText = hoveredSlice.Label
 		}
-		paintCenterSummary(p, cx, cy, polar.InnerRadius*1.72, valText, subText, t, layout.Colors)
+		paintCenterSummary(p, cx, cy, innerR*1.64, valText, subText, t, layout.Colors)
 	}
 }
 
@@ -967,8 +1038,14 @@ func paintCenterSummary(
 	colors ChartColors,
 ) {
 	maxW = max(maxW, 44)
-	valStyle := s.Of(kit.ApplyUIFont(t.UIFont), s.FontWeight(s.Semibold))
-	subStyle := s.Of(kit.ApplyUIFont(t.UIFont), s.FontSize(kit.MicroFontMinSize))
+	valStyle := s.Of(kit.ApplyUIFont(t.UIFont), s.FontWeight(s.Semibold), s.TextAlign(s.Center))
+	subStyle := s.Of(
+		kit.ApplyUIFont(t.UIFont),
+		s.FontSize(kit.MicroFontMinSize),
+		s.TextAlign(s.Center),
+		s.SingleLine(true),
+		s.Ellipsis("\u2026"),
+	)
 	vl := p.ShapeText(valText, valStyle, maxW)
 	sl := p.ShapeText(subText, subStyle, maxW)
 	totalH := float32(0)
@@ -988,9 +1065,16 @@ func paintCenterSummary(
 	}
 }
 
-func paintRadarChart(p *ui.Painter, ox, oy float32, t kit.Tokens, layout ChartLayout, hover *HoverHit) {
+func paintRadarChart(
+	p *ui.Painter,
+	box ui.Rect,
+	cx, cy, scale float32,
+	t kit.Tokens,
+	layout ChartLayout,
+	hover *HoverHit,
+) {
 	radar := layout.Radar
-	cx, cy := ox+radar.Center.X, oy+radar.Center.Y
+	radius := radar.Radius * scale
 	gridCol := kit.Color(layout.Colors.GridLine)
 	axisCol := kit.Color(layout.Colors.AxisLine)
 	n := len(radar.Axes)
@@ -999,7 +1083,7 @@ func paintRadarChart(p *ui.Painter, ox, oy float32, t kit.Tokens, layout ChartLa
 	}
 
 	for ring := 1; ring <= radar.Rings; ring++ {
-		r := radar.Radius * float32(ring) / float32(radar.Rings)
+		r := radius * float32(ring) / float32(radar.Rings)
 		var ringPath ui.Path
 		for i, ax := range radar.Axes {
 			px, py := mychart.Polar(cx, cy, r, ax.Angle)
@@ -1013,14 +1097,59 @@ func paintRadarChart(p *ui.Painter, ox, oy float32, t kit.Tokens, layout ChartLa
 		p.StrokePath(&ringPath, 1, gridCol)
 	}
 
-	lblStyle := s.Of(kit.ApplyUIFont(t.UIFont), s.FontSize(kit.MicroFontMinSize))
 	lblCol := kit.Color(layout.Colors.TickText)
+	lblPad := float32(8)
 	for _, ax := range radar.Axes {
-		p.Line(cx, cy, ox+ax.End.X, oy+ax.End.Y, 1, axisCol)
-		tl := p.ShapeText(ax.Label, lblStyle, 90)
-		if tl != nil {
-			p.Text(tl, ox+ax.LabelPos.X-tl.Width/2, oy+ax.LabelPos.Y-tl.Height/2, lblCol)
+		ex, ey := mychart.Polar(cx, cy, radius, ax.Angle)
+		p.Line(cx, cy, ex, ey, 1, axisCol)
+		ux := (ex - cx) / max(radius, 1)
+		uy := (ey - cy) / max(radius, 1)
+		axX := ex + ux*lblPad
+		axY := ey + uy*lblPad
+
+		var align s.Alignment = s.Center
+		maxW := max(box.W-16, 40)
+		switch {
+		case ux > 0.25:
+			align = s.Start
+			maxW = max(box.X+box.W-axX-6, 36)
+		case ux < -0.25:
+			align = s.End
+			maxW = max(axX-box.X-6, 36)
+		default:
+			maxW = min(max(box.W*0.75, 64), 140)
 		}
+		lblAttrs := []s.Attr{
+			kit.ApplyUIFont(t.UIFont),
+			s.FontSize(kit.MicroFontMinSize),
+			s.TextAlign(align),
+		}
+		if box.W < 200 {
+			lblAttrs = append(lblAttrs, s.SingleLine(true), s.Ellipsis("\u2026"))
+		}
+		lblStyle := s.Of(lblAttrs...)
+		tl := p.ShapeText(ax.Label, lblStyle, maxW)
+		if tl == nil {
+			continue
+		}
+		var tx, ty float32
+		switch {
+		case ux > 0.25:
+			tx = axX
+			ty = axY - tl.Height/2
+		case ux < -0.25:
+			tx = axX - tl.Width
+			ty = axY - tl.Height/2
+		case uy < -0.5:
+			tx = axX - tl.Width/2
+			ty = axY - tl.Height
+		default:
+			tx = axX - tl.Width/2
+			ty = axY
+		}
+		tx = clampF32(tx, box.X+4, max(box.X+4, box.X+box.W-tl.Width-4))
+		ty = clampF32(ty, box.Y+2, max(box.Y+2, box.Y+box.H-tl.Height-2))
+		p.Text(tl, tx, ty, lblCol)
 	}
 
 	for _, poly := range radar.Polygons {
@@ -1029,7 +1158,8 @@ func paintRadarChart(p *ui.Painter, ox, oy float32, t kit.Tokens, layout ChartLa
 		}
 		var pp ui.Path
 		for i, pt := range poly.Points {
-			px, py := ox+pt.X, oy+pt.Y
+			px := cx + (pt.X-radar.Center.X)*scale
+			py := cy + (pt.Y-radar.Center.Y)*scale
 			if i == 0 {
 				pp.MoveTo(px, py)
 			} else {
@@ -1040,34 +1170,40 @@ func paintRadarChart(p *ui.Painter, ox, oy float32, t kit.Tokens, layout ChartLa
 		p.FillPath(&pp, kit.Color(poly.FillColor))
 		p.StrokePath(&pp, 2, kit.Color(poly.Color))
 		for _, pt := range poly.Points {
-			fillCircle(p, ox+pt.X, oy+pt.Y, 3, kit.Color(poly.Color))
+			px := cx + (pt.X-radar.Center.X)*scale
+			py := cy + (pt.Y-radar.Center.Y)*scale
+			fillCircle(p, px, py, 3, kit.Color(poly.Color))
 		}
 	}
 
 	if hover != nil {
-		fillCircle(p, ox+hover.Target.Screen.X, oy+hover.Target.Screen.Y, 5.5, kit.Color(hover.Target.Color))
+		hx := cx + (hover.Target.Screen.X-radar.Center.X)*scale
+		hy := cy + (hover.Target.Screen.Y-radar.Center.Y)*scale
+		fillCircle(p, hx, hy, 5.5, kit.Color(hover.Target.Color))
 	}
 }
 
-func paintRadialGaugeChart(p *ui.Painter, ox, oy float32, t kit.Tokens, layout ChartLayout) {
+func paintRadialGaugeChart(p *ui.Painter, cx, cy, scale float32, t kit.Tokens, layout ChartLayout) {
 	rad := layout.Radial
-	cx, cy := ox+rad.Center.X, oy+rad.Center.Y
 	for _, ring := range rad.Rings {
-		track := mychart.Sector(cx, cy, ring.InnerRadius, ring.OuterRadius,
+		rIn := ring.InnerRadius * scale
+		rOut := ring.OuterRadius * scale
+		track := mychart.Sector(cx, cy, rIn, rOut,
 			mychart.Slice{Start: ring.StartAngle, End: ring.TrackEnd})
 		p.FillPath(track, kit.Color(ring.TrackColor))
 		if ring.EndAngle > ring.StartAngle {
-			arc := mychart.Sector(cx, cy, ring.InnerRadius, ring.OuterRadius,
+			arc := mychart.Sector(cx, cy, rIn, rOut,
 				mychart.Slice{Start: ring.StartAngle, End: ring.EndAngle})
 			p.FillPath(arc, kit.Color(ring.Color))
 		}
 	}
 	if rad.CenterValue != "" || rad.CenterTitle != "" {
 		sumY := cy
+		innerR := rad.InnerRadius * scale
 		if rad.Kind == SeriesGauge {
-			sumY = cy - rad.InnerRadius*0.32
+			sumY = cy - innerR*0.32
 		}
-		paintCenterSummary(p, cx, sumY, rad.InnerRadius*1.8, rad.CenterValue, rad.CenterTitle, t, layout.Colors)
+		paintCenterSummary(p, cx, sumY, innerR*1.76, rad.CenterValue, rad.CenterTitle, t, layout.Colors)
 	}
 }
 
@@ -1277,32 +1413,85 @@ func paintAdvancedCharts(
 		}
 	}
 
+	uiMicroSingle := s.Of(
+		kit.ApplyUIFont(t.UIFont),
+		s.FontSize(kit.MicroFontMinSize),
+		s.SingleLine(true),
+		s.Ellipsis("\u2026"),
+	)
 	for _, st := range layout.Funnel {
+		tlX, trX := mapPaintX(st.TopLeft.X), mapPaintX(st.TopRight.X)
+		blX, brX := mapPaintX(st.BottomLeft.X), mapPaintX(st.BottomRight.X)
 		var trap ui.Path
-		trap.MoveTo(mapPaintX(st.TopLeft.X), oy+st.TopLeft.Y)
-		trap.LineTo(mapPaintX(st.TopRight.X), oy+st.TopRight.Y)
-		trap.LineTo(mapPaintX(st.BottomRight.X), oy+st.BottomRight.Y)
-		trap.LineTo(mapPaintX(st.BottomLeft.X), oy+st.BottomLeft.Y)
+		trap.MoveTo(tlX, oy+st.TopLeft.Y)
+		trap.LineTo(trX, oy+st.TopRight.Y)
+		trap.LineTo(brX, oy+st.BottomRight.Y)
+		trap.LineTo(blX, oy+st.BottomLeft.Y)
 		trap.Close()
 		p.FillPath(&trap, kit.Color(st.Color))
-		lbl := fmt.Sprintf("%s \u00b7 %s (%.0f%%)", st.Label, FormatTickValue(st.Value, st.Unit), st.TotalPct)
-		stageW := max((mapPaintX(st.TopRight.X)-mapPaintX(st.TopLeft.X))*0.92, 60)
-		if tl := p.ShapeText(lbl, uiMicro, stageW); tl != nil {
-			cx := (mapPaintX(st.TopLeft.X) + mapPaintX(st.TopRight.X)) / 2
-			cy := oy + (st.TopLeft.Y+st.BottomLeft.Y)/2
-			p.Text(tl, cx-tl.Width/2, cy-tl.Height/2, kit.Color(st.TextColor))
+
+		fullLbl := fmt.Sprintf("%s \u00b7 %s (%.0f%%)", st.Label, FormatTickValue(st.Value, st.Unit), st.TotalPct)
+		shortPct := fmt.Sprintf("%.0f%%", st.TotalPct)
+		midLeftX := (tlX + blX) / 2
+		midRightX := (trX + brX) / 2
+		innerW := max(min(trX-tlX, brX-blX)-12, 0)
+		midW := max(midRightX-midLeftX-12, 0)
+		cx := (midLeftX + midRightX) / 2
+		cy := oy + (st.TopLeft.Y+st.BottomLeft.Y)/2
+
+		measuredFull := p.ShapeText(fullLbl, uiMicroSingle, max(plotW, 120))
+		if measuredFull != nil && measuredFull.Width <= innerW {
+			p.Text(measuredFull, cx-measuredFull.Width/2, cy-measuredFull.Height/2, kit.Color(st.TextColor))
+			continue
+		}
+
+		rightEdge := ox + plot.X + plotW - 4
+		rightAvail := rightEdge - midRightX - 16
+		if rightAvail >= 68 {
+			if midW >= 32 {
+				if pl := p.ShapeText(shortPct, microStyle, midW); pl != nil && pl.Width <= midW {
+					p.Text(pl, cx-pl.Width/2, cy-pl.Height/2, kit.Color(st.TextColor))
+				}
+			}
+			leaderEnd := midRightX + 10
+			p.Line(midRightX+2, cy, leaderEnd, cy, 1, kit.Color(layout.Colors.AxisLine))
+			if cl := p.ShapeText(fullLbl, uiMicroSingle, rightAvail); cl != nil {
+				p.Text(cl, leaderEnd+4, cy-cl.Height/2, kit.Color(layout.Colors.TitleText))
+			}
+			continue
+		}
+
+		pillMaxW := max(plotW-16, 48)
+		if cl := p.ShapeText(fullLbl, uiMicroSingle, pillMaxW); cl != nil {
+			px := cx - cl.Width/2
+			py := cy - cl.Height/2
+			pill := ui.Rect{X: px - 6, Y: py - 2, W: cl.Width + 12, H: cl.Height + 4}
+			p.Fill(pill, kit.Color(theme.WithOpacity(layout.Colors.PlotBackground, 86)), 4)
+			p.Text(cl, px, py, kit.Color(layout.Colors.TitleText))
 		}
 	}
 
 	if hm := layout.Heatmap; hm != nil {
 		tickCol := kit.Color(layout.Colors.TickText)
-		for _, cl := range hm.ColLabels {
-			if tl := p.ShapeText(cl.Label, uiMicro, 96); tl != nil {
-				p.Text(tl, mapPaintX(cl.Pos)-tl.Width/2, oy+6, tickCol)
+		colW := plotW / float32(max(len(hm.ColLabels), 1))
+		colStride := 1
+		if colW < 34 && len(hm.ColLabels) > 2 {
+			colStride = max(int(math.Ceil(float64(34/max(colW, 1)))), 1)
+		}
+		lastDrawnCol := -1000
+		for i, cl := range hm.ColLabels {
+			if colStride > 1 && i-lastDrawnCol < colStride {
+				continue
+			}
+			lastDrawnCol = i
+			lblMaxW := max(colW*float32(colStride)-4, 24)
+			if tl := p.ShapeText(cl.Label, uiMicroSingle, lblMaxW); tl != nil {
+				tx := clampF32(mapPaintX(cl.Pos)-tl.Width/2, ox+plot.X, max(ox+plot.X, ox+plot.X+plotW-tl.Width))
+				p.Text(tl, tx, oy+6, tickCol)
 			}
 		}
 		for _, rl := range hm.RowLabels {
-			if tl := p.ShapeText(rl.Label, uiMicro, max(plot.X-8, 24)); tl != nil {
+			if tl := p.ShapeText(rl.Label, uiMicroSingle, max(plot.X-8, 24)); tl != nil {
 				p.Text(tl, ox+max(plot.X-8-tl.Width, 2), oy+rl.Pos-tl.Height/2, tickCol)
 			}
 		}
@@ -1311,8 +1500,8 @@ func paintAdvancedCharts(
 			cw := max(cell.Rect.W*scaleX, 2)
 			r := ui.Rect{X: cx, Y: oy + cell.Rect.Y, W: cw, H: cell.Rect.H}
 			p.Fill(r, kit.Color(cell.Color), 3)
-			if cw >= 28 && r.H >= 16 {
-				if tl := p.ShapeText(cell.Text, microStyle, cw-4); tl != nil {
+			if cw >= 22 && r.H >= 16 {
+				if tl := p.ShapeText(cell.Text, microStyle, cw-2); tl != nil && tl.Width <= cw-1 {
 					p.Text(tl, r.X+(r.W-tl.Width)/2, r.Y+(r.H-tl.Height)/2, kit.Color(cell.TextColor))
 				}
 			}
@@ -1380,6 +1569,12 @@ func paintAdvancedCharts(
 		}
 	}
 
+	microSingle := s.Of(
+		kit.MonoMicroAttrs(t, "0"),
+		s.FontSize(kit.MicroFontMinSize),
+		s.SingleLine(true),
+		s.Ellipsis("\u2026"),
+	)
 	for _, row := range layout.Leaderboard {
 		cy := oy + row.TrackRect.Y + row.TrackRect.H/2
 		leftTxt := fmt.Sprintf("#%d %s", row.Rank, row.Label)
@@ -1392,12 +1587,12 @@ func paintAdvancedCharts(
 		p.Fill(ui.Rect{X: tx, Y: oy + row.TrackRect.Y, W: tw, H: row.TrackRect.H}, kit.Color(layout.Colors.TrackFill), 4)
 		p.Fill(ui.Rect{X: tx, Y: oy + row.FillRect.Y, W: fw, H: row.FillRect.H}, kit.Color(row.Color), 4)
 		valX := ox + plot.X + plotW + 8
-		if tl := p.ShapeText(row.ValueText, microStyle, 56); tl != nil {
+		if tl := p.ShapeText(row.ValueText, microSingle, 112); tl != nil {
 			p.Text(tl, valX, cy-tl.Height/2, kit.Color(layout.Colors.TitleText))
 			valX += tl.Width + 6
 		}
 		if row.DeltaText != "" {
-			if tl := p.ShapeText(row.DeltaText, microStyle, 44); tl != nil {
+			if tl := p.ShapeText(row.DeltaText, microSingle, 56); tl != nil {
 				p.Text(tl, valX, cy-tl.Height/2, kit.Color(row.DeltaColor))
 			}
 		}

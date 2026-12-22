@@ -829,7 +829,7 @@ func computeWaterfallLayout(
 			layout.Connectors = append(layout.Connectors, ConnectorLineLayout{
 				Start:  PointF{X: rect.X + rect.W, Y: yEnd},
 				End:    PointF{X: nextCx - barW/2, Y: yEnd},
-				Color:  layout.Colors.AxisLine,
+				Color:  theme.WithOpacity(layout.Colors.SubText, 55),
 				Dashed: true,
 			})
 		}
@@ -1943,7 +1943,20 @@ func computeLeaderboardLayout(
 		labels[i] = fmt.Sprintf("#%d %s", i+1, e.label)
 	}
 	padLeft := estimateLeftLabelPadding(labels, 76, 152)
-	padRight := float32(96)
+	valLabels := make([]string, 0, len(entries))
+	deltaLabels := make([]string, 0, len(entries))
+	for _, e := range entries {
+		valLabels = append(valLabels, FormatTickValue(e.val, unit))
+		if e.delta != nil {
+			deltaLabels = append(deltaLabels, formatSigned(*e.delta, ""))
+		}
+	}
+	valW := estimateLeftLabelPadding(valLabels, 52, 112)
+	deltaW := float32(0)
+	if len(deltaLabels) > 0 {
+		deltaW = estimateLeftLabelPadding(deltaLabels, 40, 64)
+	}
+	padRight := clampF32(valW+deltaW+16, 96, 176)
 	plotW := max(layout.Width-padLeft-padRight, minPlotExtentDIP)
 	plotH := max(layout.Height-2*defaultPaddingTop, minPlotExtentDIP)
 	layout.PlotRect = RectF{X: padLeft, Y: defaultPaddingTop, W: plotW, H: plotH}

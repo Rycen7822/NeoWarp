@@ -248,6 +248,17 @@ const (
 	KeyChatOpenuiExternalImageBlocked Key = "chat.openui_external_image_blocked"
 	KeyChatOpenuiLoadExternalImage    Key = "chat.openui_load_external_image"
 	KeyChatOpenuiCopyClipboard        Key = "chat.openui_copy_clipboard"
+	KeyChatOpenuiTotal                Key = "chat.openui_total"
+	KeyChatOpenuiHint                 Key = "chat.openui_hint"
+	KeyChatOpenuiStartPause           Key = "chat.openui_start_pause"
+	KeyChatOpenuiRelJustNow           Key = "chat.openui_rel_just_now"
+	KeyChatOpenuiRelAgoM              Key = "chat.openui_rel_ago_m"
+	KeyChatOpenuiRelAgoH              Key = "chat.openui_rel_ago_h"
+	KeyChatOpenuiRelAgoD              Key = "chat.openui_rel_ago_d"
+	KeyChatOpenuiRelInM               Key = "chat.openui_rel_in_m"
+	KeyChatOpenuiRelInH               Key = "chat.openui_rel_in_h"
+	KeyChatOpenuiRelInD               Key = "chat.openui_rel_in_d"
+	KeyChatOpenuiScrollMoreCols       Key = "chat.openui_scroll_more_cols"
 	KeyChatOpenuiStepNext             Key = "chat.openui_step_next"
 	KeyChatOpenuiChangeChoice         Key = "chat.openui_change_choice"
 	KeyChatOpenuiExport               Key = "chat.openui_export"
@@ -528,6 +539,17 @@ func init() {
 		KeyChatOpenuiExternalImageBlocked: {en: "External image blocked for privacy", zh: "出于隐私保护，已拦截外部图片"},
 		KeyChatOpenuiLoadExternalImage:    {en: "Load image", zh: "加载图片"},
 		KeyChatOpenuiCopyClipboard:        {en: "Copy to clipboard", zh: "复制到剪贴板"},
+		KeyChatOpenuiTotal:                {en: "Total", zh: "合计"},
+		KeyChatOpenuiHint:                 {en: "Show hint", zh: "查看提示"},
+		KeyChatOpenuiStartPause:           {en: "Start / Pause", zh: "开始 / 暂停"},
+		KeyChatOpenuiRelJustNow:           {en: "just now", zh: "刚刚"},
+		KeyChatOpenuiRelAgoM:              {en: "%dm ago", zh: "%d 分钟前"},
+		KeyChatOpenuiRelAgoH:              {en: "%dh ago", zh: "%d 小时前"},
+		KeyChatOpenuiRelAgoD:              {en: "%dd ago", zh: "%d 天前"},
+		KeyChatOpenuiRelInM:               {en: "in %dm", zh: "%d 分钟后"},
+		KeyChatOpenuiRelInH:               {en: "in %dh", zh: "%d 小时后"},
+		KeyChatOpenuiRelInD:               {en: "in %dd", zh: "%d 天后"},
+		KeyChatOpenuiScrollMoreCols:       {en: "Scroll horizontally for more columns →", zh: "可横向滚动查看更多列 →"},
 		KeyChatOpenuiStepNext:             {en: "Next step", zh: "下一步"},
 		KeyChatOpenuiChangeChoice:         {en: "Change", zh: "修改"},
 		KeyChatOpenuiExport:               {en: "Export", zh: "导出"},

@@ -781,9 +781,10 @@ func layoutSqrt(sq *SqrtNode, ctx layoutCtx) box {
 	body := layoutNode(sq.Body, ctx)
 	sz := ctx.fontSize()
 	rule := ctx.ruleThickness()
-	clearance := max(sz*0.16, 2.0)
+	clearance := max(sz*0.24, 3.2)
+	bodyTop := max(body.height, body.inkTop)
 
-	topY := -body.height - clearance - rule*0.5
+	topY := -bodyTop - clearance - rule*0.5
 	botY := body.depth + sz*0.06
 	radH := max(botY-topY, sz*0.95)
 	radW := clampF32(sz*0.55+radH*0.08, sz*0.52, sz*0.95)
@@ -1192,7 +1193,7 @@ func layoutAccent(a *AccentNode, ctx layoutCtx) box {
 			thickness: max(rule, 1.05),
 			colorName: ctx.colorName,
 		})
-		h := max(body.height, -accTop+sz*0.04)
+		h := max(body.height, -accTop+max(sz*0.08, 1.2))
 		return box{
 			width:     totalW,
 			height:    h,
@@ -1302,7 +1303,7 @@ func layoutEnv(env *EnvNode, ctx layoutCtx) box {
 			case env.Name == "cases" || env.Name == "dcases":
 				gap = sz * 1.0
 			case altRL && c%2 == 0:
-				gap = sz * 0.10
+				gap = sz * 0.24
 			case altRL && c%2 == 1:
 				gap = sz * 1.45
 			}

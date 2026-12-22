@@ -3,6 +3,7 @@ package openui
 import (
 	"encoding/xml"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/Rycen7822/NeoWarp/desktop/declarative/svgview"
@@ -99,7 +100,15 @@ func writeSVGColorAttr(b *strings.Builder, name string, raw any, pal theme.Deriv
 	}
 }
 
-func normalizeSVGMarkerRef(raw any) string {
+func svgArrowMarkerID(col string) string {
+	clean := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(col)), "#")
+	if len(clean) == 0 {
+		return "arrow"
+	}
+	return "arrow-" + clean
+}
+
+func resolveSVGMarkerRef(raw any, strokeRaw any, pal theme.DerivedPalette, markers map[string]string) string {
 	if raw == nil {
 		return ""
 	}
@@ -107,10 +116,19 @@ func normalizeSVGMarkerRef(raw any) string {
 	if v == "" {
 		return ""
 	}
-	if v == "arrow" || v == "#arrow" || v == "url(#arrow)" {
-		return "url(#arrow)"
+	if v != "arrow" && v != "#arrow" && v != "url(#arrow)" {
+		return ""
 	}
-	return ""
+	if strokeRaw != nil {
+		if col := resolveSVGColorToken(toStringJS(strokeRaw), pal); strings.HasPrefix(col, "#") {
+			if !strings.EqualFold(col, formatThemeRGB(pal.TextSub)) {
+				id := svgArrowMarkerID(col)
+				markers[id] = col
+				return "url(#" + id + ")"
+			}
+		}
+	}
+	return "url(#arrow)"
 }
 
 // SerializeDeclarativeSVG serializes an OpenUI Svg node into sanitized SVG capped at 256 primitives.
@@ -122,29 +140,54 @@ func SerializeDeclarativeSVG(node *ComponentNode, pal theme.DerivedPalette) stri
 	if viewBox == "" {
 		viewBox = "0 0 400 240"
 	}
+	extraMarkers := make(map[string]string)
+	var body strings.Builder
+	count := 0
+	for _, child := range toNodeSlice(node.Props["children"]) {
+		writeSVGPrimitive(&body, child, pal, &count, extraMarkers)
+		if count >= maxOpenUISVGPrimitives {
+			break
+		}
+	}
+
 	var b strings.Builder
 	b.WriteString(`<svg xmlns="http://www.w3.org/2000/svg"`)
 	writeSVGAttr(&b, "viewBox", viewBox)
 	b.WriteByte('>')
 	arrowColor := formatThemeRGB(pal.TextSub)
-	b.WriteString(`<defs><marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" `)
-	b.WriteString(`markerWidth="6" markerHeight="6" orient="auto-start-reverse">`)
-	b.WriteString(`<path d="M 0 1 L 10 5 L 0 9 z" fill="`)
-	b.WriteString(escapeXMLAttr(arrowColor))
-	b.WriteString(`"/></marker></defs>`)
-
-	count := 0
-	for _, child := range toNodeSlice(node.Props["children"]) {
-		writeSVGPrimitive(&b, child, pal, &count)
-		if count >= maxOpenUISVGPrimitives {
-			break
-		}
+	b.WriteString(`<defs>`)
+	writeArrowMarkerDef(&b, "arrow", arrowColor)
+	markerIDs := make([]string, 0, len(extraMarkers))
+	for id := range extraMarkers {
+		markerIDs = append(markerIDs, id)
 	}
+	slices.Sort(markerIDs)
+	for _, id := range markerIDs {
+		writeArrowMarkerDef(&b, id, extraMarkers[id])
+	}
+	b.WriteString(`</defs>`)
+	b.WriteString(body.String())
 	b.WriteString(`</svg>`)
 	return b.String()
 }
 
-func writeSVGPrimitive(b *strings.Builder, node *ComponentNode, pal theme.DerivedPalette, count *int) {
+func writeArrowMarkerDef(b *strings.Builder, id, fillColor string) {
+	b.WriteString(`<marker id="`)
+	b.WriteString(escapeXMLAttr(id))
+	b.WriteString(`" viewBox="0 0 10 10" refX="8" refY="5" `)
+	b.WriteString(`markerWidth="6" markerHeight="6" orient="auto-start-reverse">`)
+	b.WriteString(`<path d="M 0 1 L 10 5 L 0 9 z" fill="`)
+	b.WriteString(escapeXMLAttr(fillColor))
+	b.WriteString(`"/></marker>`)
+}
+
+func writeSVGPrimitive(
+	b *strings.Builder,
+	node *ComponentNode,
+	pal theme.DerivedPalette,
+	count *int,
+	markers map[string]string,
+) {
 	if node == nil || *count >= maxOpenUISVGPrimitives {
 		return
 	}
@@ -158,7 +201,7 @@ func writeSVGPrimitive(b *strings.Builder, node *ComponentNode, pal theme.Derive
 		writeSVGNumAttr(b, "opacity", node.Props["opacity"])
 		b.WriteByte('>')
 		for _, ch := range toNodeSlice(node.Props["children"]) {
-			writeSVGPrimitive(b, ch, pal, count)
+			writeSVGPrimitive(b, ch, pal, count, markers)
 			if *count >= maxOpenUISVGPrimitives {
 				break
 			}
@@ -210,7 +253,7 @@ func writeSVGPrimitive(b *strings.Builder, node *ComponentNode, pal theme.Derive
 		writeSVGColorAttr(b, "stroke", node.Props["stroke"], pal)
 		writeSVGNumAttr(b, "stroke-width", node.Props["strokeWidth"])
 		writeSVGAttr(b, "stroke-dasharray", propString(node, "strokeDasharray"))
-		writeSVGAttr(b, "marker-end", normalizeSVGMarkerRef(node.Props["markerEnd"]))
+		writeSVGAttr(b, "marker-end", resolveSVGMarkerRef(node.Props["markerEnd"], node.Props["stroke"], pal, markers))
 		writeSVGNumAttr(b, "opacity", node.Props["opacity"])
 		b.WriteString(`/>`)
 
@@ -225,7 +268,7 @@ func writeSVGPrimitive(b *strings.Builder, node *ComponentNode, pal theme.Derive
 		writeSVGColorAttr(b, "stroke", node.Props["stroke"], pal)
 		writeSVGNumAttr(b, "stroke-width", node.Props["strokeWidth"])
 		writeSVGAttr(b, "stroke-dasharray", propString(node, "strokeDasharray"))
-		writeSVGAttr(b, "marker-end", normalizeSVGMarkerRef(node.Props["markerEnd"]))
+		writeSVGAttr(b, "marker-end", resolveSVGMarkerRef(node.Props["markerEnd"], node.Props["stroke"], pal, markers))
 		writeSVGNumAttr(b, "opacity", node.Props["opacity"])
 		b.WriteString(`/>`)
 
@@ -239,7 +282,7 @@ func writeSVGPrimitive(b *strings.Builder, node *ComponentNode, pal theme.Derive
 		}
 		writeSVGColorAttr(b, "stroke", node.Props["stroke"], pal)
 		writeSVGNumAttr(b, "stroke-width", node.Props["strokeWidth"])
-		writeSVGAttr(b, "marker-end", normalizeSVGMarkerRef(node.Props["markerEnd"]))
+		writeSVGAttr(b, "marker-end", resolveSVGMarkerRef(node.Props["markerEnd"], node.Props["stroke"], pal, markers))
 		writeSVGNumAttr(b, "opacity", node.Props["opacity"])
 		b.WriteString(`/>`)
 

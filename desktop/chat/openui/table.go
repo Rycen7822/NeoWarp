@@ -278,9 +278,9 @@ func (rc *renderCtx) renderTableNode(node *ComponentNode) {
 							).Children(func() {
 								for ci, c := range cols {
 									colIdx := ci
-									cellAttrs := []s.Attr{s.Grow(weights[ci]), s.MinWidth(0)}
+									cellAttrs := []s.Attr{s.Grow(weights[ci]), s.MinWidth(0), s.Overflow(s.Clip)}
 									if needScrollX {
-										cellAttrs = []s.Attr{s.Grow(weights[ci]), s.MinWidth(88)}
+										cellAttrs = []s.Attr{s.Grow(weights[ci]), s.MinWidth(88), s.Overflow(s.Clip)}
 									}
 									sortable := true
 									if sv, has := c.Props["sortable"]; has && sv != nil {
@@ -325,9 +325,9 @@ func (rc *renderCtx) renderTableNode(node *ComponentNode) {
 								}
 								ui.Row().Role(ui.RoleRow).Style(rowAttrs...).Children(func() {
 									for ci, c := range cols {
-										cellAttrs := []s.Attr{s.Grow(weights[ci]), s.MinWidth(0)}
+										cellAttrs := []s.Attr{s.Grow(weights[ci]), s.MinWidth(0), s.Overflow(s.Clip)}
 										if needScrollX {
-											cellAttrs = []s.Attr{s.Grow(weights[ci]), s.MinWidth(88)}
+											cellAttrs = []s.Attr{s.Grow(weights[ci]), s.MinWidth(88), s.Overflow(s.Clip)}
 										}
 										var raw any
 										if ri < len(colData[ci]) {
@@ -346,13 +346,15 @@ func (rc *renderCtx) renderTableNode(node *ComponentNode) {
 									s.Background(ot.headerBG), s.BorderWidth(ot.borderW, 0, 0, 0), s.BorderColor(ot.hairlineSubtle),
 								).Children(func() {
 									for ci, c := range cols {
-										cellAttrs := []s.Attr{s.Grow(weights[ci]), s.MinWidth(0)}
+										cellAttrs := []s.Attr{s.Grow(weights[ci]), s.MinWidth(0), s.Overflow(s.Clip)}
 										if needScrollX {
-											cellAttrs = []s.Attr{s.Grow(weights[ci]), s.MinWidth(88)}
+											cellAttrs = []s.Attr{s.Grow(weights[ci]), s.MinWidth(88), s.Overflow(s.Clip)}
 										}
-										totalTxt := computeColumnTotalText(c, colData[ci], indices, ci == 0)
+										totalTxt := computeColumnTotalText(t, c, colData[ci], indices, ci == 0)
 										ui.Box().Role(ui.RoleCell).Style(cellAttrs...).Children(func() {
-											kit.TabularText(totalTxt, ot.sansAttrs(ot.uiSize, s.Semibold, ot.strongInk)...)
+											kit.TabularText(totalTxt, ot.sansAttrs(
+												ot.uiSize, s.Semibold, ot.strongInk, s.SingleLine(true), s.Ellipsis("\u2026"),
+											)...)
 										})
 									}
 								})
@@ -361,7 +363,12 @@ func (rc *renderCtx) renderTableNode(node *ComponentNode) {
 					}
 
 					if needScrollX {
-						ui.Box().Style(s.Width(s.Fill), s.Overflow(s.ScrollX)).Children(renderGrid)
+						ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+							ui.Box().Style(s.Width(s.Fill), s.Overflow(s.ScrollX)).Children(renderGrid)
+							ui.Text(t.T(i18n.KeyChatOpenuiScrollMoreCols)).Style(
+								ot.sansAttrs(ot.microSize, s.Regular, ot.hintInk, s.TextAlign(s.End), s.Width(s.Fill))...,
+							)
+						})
 					} else {
 						renderGrid()
 					}
@@ -402,11 +409,11 @@ func (rc *renderCtx) renderTableNode(node *ComponentNode) {
 	})
 }
 
-func computeColumnTotalText(col *ComponentNode, data []any, indices []int, isFirst bool) string {
+func computeColumnTotalText(t kit.Tokens, col *ComponentNode, data []any, indices []int, isFirst bool) string {
 	mode := strings.ToLower(strings.TrimSpace(propString(col, "total")))
 	if mode != "sum" && mode != "avg" {
 		if isFirst {
-			return "Total"
+			return t.T(i18n.KeyChatOpenuiTotal)
 		}
 		return ""
 	}
@@ -427,7 +434,14 @@ func computeColumnTotalText(col *ComponentNode, data []any, indices []int, isFir
 	if mode == "avg" {
 		val = sum / float64(count)
 	}
-	return formatGroupedNumber(val, 0, 2)
+	out := formatGroupedNumber(val, 0, 2)
+	if u := strings.TrimSpace(propString(col, "unit")); u != "" {
+		return out + u
+	}
+	if strings.EqualFold(strings.TrimSpace(propString(col, "kind")), "progress") {
+		return out + "%"
+	}
+	return out
 }
 
 func (rc *renderCtx) renderTypedTableCell(col *ComponentNode, raw any, colMax float64) {
@@ -448,7 +462,7 @@ func (rc *renderCtx) renderTypedTableCell(col *ComponentNode, raw any, colMax fl
 		} else if raw != nil {
 			txt = toStringJS(raw)
 		}
-		kit.TabularText(txt, ot.sansAttrs(ot.uiSize, s.Regular, ot.bodyInk)...)
+		kit.TabularText(txt, ot.sansAttrs(ot.uiSize, s.Regular, ot.bodyInk, s.SingleLine(true), s.Ellipsis("\u2026"))...)
 
 	case "bar":
 		n := toNumber(raw)
@@ -479,7 +493,7 @@ func (rc *renderCtx) renderTypedTableCell(col *ComponentNode, raw any, colMax fl
 		} else if strings.HasPrefix(strings.TrimSpace(txt), "-") {
 			tone = kit.BadgeError
 		}
-		kit.Badge(kit.BadgeProps{Tokens: rc.t, Text: txt, Tone: tone, Tabular: true})
+		kit.Badge(kit.BadgeProps{Tokens: rc.t, Text: txt, Tone: tone, Tabular: true}).Style(s.AlignSelf(s.Start))
 
 	case "sparkline":
 		var vals []float64
@@ -505,7 +519,7 @@ func (rc *renderCtx) renderTypedTableCell(col *ComponentNode, raw any, colMax fl
 
 	case "badge":
 		txt := concatStringJS(raw)
-		kit.Badge(kit.BadgeProps{Tokens: rc.t, Text: txt, Tone: mapBadgeTone(txt)})
+		kit.Badge(kit.BadgeProps{Tokens: rc.t, Text: txt, Tone: mapBadgeTone(txt)}).Style(s.AlignSelf(s.Start))
 
 	case "link":
 		txt := concatStringJS(raw)

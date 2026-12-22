@@ -415,6 +415,7 @@ func computeCartesianLayout(
 	setCartesianPlotRect(layout, defaultPaddingLeft)
 
 	hasBar := false
+	hasScatter := false
 	barSeriesCount := 0
 	var activeSeries []ChartSeries
 	var activeIndices []int
@@ -438,6 +439,8 @@ func computeCartesianLayout(
 		if s.Kind == SeriesBar {
 			hasBar = true
 			barSeriesCount++
+		} else if s.Kind == SeriesScatter {
+			hasScatter = true
 		}
 		for _, pt := range s.Points {
 			if pt.NonFinite || pt.Y == nil {
@@ -463,7 +466,7 @@ func computeCartesianLayout(
 		}
 	}
 
-	xMin, xMax := resolveDomain(spec.XAxis, xs, false, hasBar)
+	xMin, xMax := resolveDomain(spec.XAxis, xs, false, hasBar || hasScatter)
 	yMin, yMax := resolveDomain(spec.YAxis, ys, hasBar && spec.YAxis.Scale != AxisLog, false)
 
 	xMapper := newAxisMapper(spec.XAxis.Scale, xMin, xMax)

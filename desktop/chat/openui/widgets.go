@@ -318,7 +318,7 @@ func (rc *renderCtx) renderKeyValueNode(node *ComponentNode) {
 	if len(items) == 0 {
 		return
 	}
-	ui.Column().Style(openuiCardAttrs(ot, ot.cardBG, s.Width(s.Fill), s.Padding(8, 12), s.Gap(6))...).Children(func() {
+	ui.Column().Style(openuiCardAttrs(ot, ot.cardBG, s.Width(s.Fill), s.Overflow(s.Clip), s.Padding(8, 12), s.Gap(6))...).Children(func() {
 		for i, el := range items {
 			if !rc.claimRenderNode() {
 				break
@@ -332,13 +332,23 @@ func (rc *renderCtx) renderKeyValueNode(node *ComponentNode) {
 				k = concatStringJS(m["label"])
 			}
 			v := concatStringJS(m["value"])
-			rowAttrs := []s.Attr{s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(12)}
+			rowAttrs := []s.Attr{s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Start), s.Gap(12)}
 			if i > 0 {
 				rowAttrs = append(rowAttrs, s.Padding(6, 0, 0, 0), s.BorderWidth(ot.borderW, 0, 0, 0), s.BorderColor(ot.hairlineSubtle))
 			}
 			ui.Row().Style(rowAttrs...).Children(func() {
-				ui.Text(k).Style(ot.sansAttrs(ot.captionSize, s.Medium, ot.mutedInk)...)
-				kit.TabularText(v, ot.sansAttrs(ot.uiSize, s.Medium, ot.strongInk, s.NoWrap(true))...)
+				ui.Box().Style(s.MinWidth(72), s.MaxWidth(s.Percent(44)), s.NoShrink(true)).Children(func() {
+					ui.Text(k).Style(ot.sansAttrs(ot.captionSize, s.Medium, ot.mutedInk)...)
+				})
+				ui.Box().Style(s.Grow(1), s.MinWidth(0), s.Overflow(s.Clip)).Children(func() {
+					ui.Text(v).Style(ot.sansAttrs(
+						ot.uiSize,
+						s.Medium,
+						ot.strongInk,
+						s.FontFeatures(kit.TabularFeature),
+						s.TextAlign(s.End),
+					)...)
+				})
 			})
 		}
 	})
@@ -489,37 +499,52 @@ func (rc *renderCtx) renderAvatarNode(node *ComponentNode) {
 	ui.Avatar(name, nil).Style(s.Size(sz))
 }
 
-func formatRelativeTimeText(raw any) string {
+func formatRelativeTimeText(t kit.Tokens, raw any, now time.Time) string {
 	pd, err := parseDateInput(raw)
 	if err != nil {
 		return concatStringJS(raw)
 	}
-	diff := nowFunc().Sub(pd.instant)
+	if now.IsZero() {
+		now = nowFunc()
+	}
+	diff := now.Sub(pd.instant)
 	future := diff < 0
 	if future {
 		diff = -diff
 	}
-	var unit string
 	switch {
 	case diff < time.Minute:
-		unit = "just now"
-		return unit
+		return t.T(i18n.KeyChatOpenuiRelJustNow)
 	case diff < time.Hour:
-		unit = fmt.Sprintf("%dm", int(diff.Minutes()))
+		mins := int(diff.Minutes())
+		if future {
+			return t.Tf(i18n.KeyChatOpenuiRelInM, mins)
+		}
+		return t.Tf(i18n.KeyChatOpenuiRelAgoM, mins)
 	case diff < 24*time.Hour:
-		unit = fmt.Sprintf("%dh", int(diff.Hours()))
+		hrs := int(diff.Hours())
+		if future {
+			return t.Tf(i18n.KeyChatOpenuiRelInH, hrs)
+		}
+		return t.Tf(i18n.KeyChatOpenuiRelAgoH, hrs)
 	default:
-		unit = fmt.Sprintf("%dd", int(diff.Hours()/24))
+		days := int(diff.Hours() / 24)
+		if future {
+			return t.Tf(i18n.KeyChatOpenuiRelInD, days)
+		}
+		return t.Tf(i18n.KeyChatOpenuiRelAgoD, days)
 	}
-	if future {
-		return "in " + unit
-	}
-	return unit + " ago"
 }
 
 func (rc *renderCtx) renderRelativeTimeNode(node *ComponentNode) {
 	ot := rc.ot
-	txt := formatRelativeTimeText(node.Props["timestamp"])
+	now := nowFunc()
+	if cur := ui.Current(); cur != nil {
+		if ctxNow := cur.Now(); !ctxNow.IsZero() {
+			now = ctxNow
+		}
+	}
+	txt := formatRelativeTimeText(rc.t, node.Props["timestamp"], now)
 	kit.TabularText(txt, ot.sansAttrs(ot.captionSize, s.Regular, ot.mutedInk)...)
 }
 
@@ -899,7 +924,7 @@ func (rc *renderCtx) renderTimerNode(node *ComponentNode) {
 			return fmt.Sprintf("%d:%02d", v/60, v%60)
 		}, ot.sansAttrs(ot.bodySize+2, s.Semibold, ot.strongInk)...)
 		ui.Spacer()
-		rc.renderChoiceChip("Toggle timer", "Start / Pause", runningSig.Get, func() {
+		rc.renderChoiceChip(rc.t.T(i18n.KeyChatOpenuiStartPause), rc.t.T(i18n.KeyChatOpenuiStartPause), runningSig.Get, func() {
 			next := !runningSig.Peek()
 			runningSig.Set(next)
 			if next {
@@ -932,10 +957,11 @@ func (rc *renderCtx) renderFlashcardNode(node *ComponentNode) {
 				ui.Show(showHint, func() {
 					ui.Text(hint).Style(ot.sansAttrs(ot.captionSize, s.Regular, ot.mutedInk)...)
 				}, func() {
-					hb := ui.Box().Role(ui.RoleButton).Label("Hint").Focusable().Style(s.Cursor(s.CursorPointer))
+					hintLabel := rc.t.T(i18n.KeyChatOpenuiHint)
+					hb := ui.Box().Role(ui.RoleButton).Label(hintLabel).Focusable().Style(s.Cursor(s.CursorPointer))
 					hb.OnClick(func() { showHint.Set(true) })
 					hb.Children(func() {
-						ui.Text("Hint").Style(ot.sansAttrs(ot.captionSize, s.Medium, ot.infoInk)...)
+						ui.Text(hintLabel).Style(ot.sansAttrs(ot.captionSize, s.Medium, ot.infoInk)...)
 					})
 				})
 			}
@@ -998,13 +1024,18 @@ func (rc *renderCtx) renderSmartKPINode(node *ComponentNode) {
 	}
 	valText := toStringJS(rawVal)
 	fmtKind := strings.ToLower(strings.TrimSpace(propString(node, "format")))
-	unit := propString(node, "unit")
+	unit := strings.TrimSpace(propString(node, "unit"))
 	if num, ok := stdNum(rawVal); ok && fmtKind != "" {
 		if formatted, err := fnFormat(nil, "", []any{num, fmtKind}); err == nil {
 			valText = toStringJS(formatted)
 		}
-	} else if unit != "" {
-		valText += unit
+	}
+	if unit != "" && !strings.HasSuffix(valText, unit) {
+		if strings.HasPrefix(unit, "%") || strings.HasPrefix(unit, "\u00b0") {
+			valText += unit
+		} else {
+			valText += " " + unit
+		}
 	}
 
 	deltaText := propString(node, "delta")
@@ -1055,20 +1086,18 @@ func (rc *renderCtx) renderSmartKPINode(node *ComponentNode) {
 	}
 
 	ui.Column().Role(ui.RoleGroup).Style(
-		openuiCardAttrs(ot, ot.cardBG, s.Padding(10, 12), s.Gap(4))...,
+		openuiCardAttrs(ot, ot.cardBG, s.Width(s.Fill), s.MinWidth(0), s.Overflow(s.Clip), s.Padding(10, 12), s.Gap(4))...,
 	).Children(func() {
-		rc.reactiveSectionLabel(node, "label", propString(node, "label"), s.NoWrap(true))
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
-			if fmtKind == "" && unit == "" {
-				rc.reactiveTabularText(
-					node,
-					"value",
-					valText,
-					ot.sansAttrs(ot.bodySize+4, s.Semibold, ot.strongInk)...,
-				)
-			} else {
-				kit.TabularText(valText, ot.sansAttrs(ot.bodySize+4, s.Semibold, ot.strongInk)...)
-			}
+		rc.reactiveSectionLabel(node, "label", propString(node, "label"), s.SingleLine(true), s.Ellipsis("\u2026"))
+		ui.Row().Style(s.Width(s.Fill), s.MinWidth(0), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+			ui.Box().Style(s.Grow(1), s.MinWidth(0), s.Overflow(s.Clip)).Children(func() {
+				valAttrs := ot.sansAttrs(ot.bodySize+4, s.Semibold, ot.strongInk, s.SingleLine(true), s.Ellipsis("\u2026"))
+				if fmtKind == "" && unit == "" {
+					rc.reactiveTabularText(node, "value", valText, valAttrs...)
+				} else {
+					kit.TabularText(valText, valAttrs...)
+				}
+			})
 			if len(historyVals) >= 2 {
 				chart.RenderSparkline(chart.SparklineProps{
 					Tokens:   rc.t,

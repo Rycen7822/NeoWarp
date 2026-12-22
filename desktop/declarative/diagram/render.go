@@ -3,8 +3,10 @@ package diagram
 import (
 	"fmt"
 	"image/color"
+	"math"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/Rycen7822/NeoWarp/desktop/declarative/svgview"
 	"github.com/Rycen7822/NeoWarp/desktop/icons"
@@ -13,7 +15,10 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-const bezierKappa float32 = 0.5522847498
+const (
+	bezierKappa             float32 = 0.5522847498
+	minReadableDiagramScale float32 = 0.65
+)
 
 type Labels struct {
 	Title       string
@@ -472,20 +477,40 @@ func renderCanvas(
 	onNodeClick func(nodeID string),
 ) {
 	sep := float32(t.Ruler.PanelSeparatorWidth)
-	viewport := ui.Box().Style(
+	viewport := ui.Column().Style(
 		s.Width(s.Fill),
-		s.Overflow(s.ScrollX),
+		s.Align(s.Center),
+		s.Overflow(s.Clip),
 		s.Radius(kit.RadiusMD),
 		s.Background(kit.Color(layout.Colors.CanvasBg)),
 		s.BorderWidth(sep),
 		s.BorderColor(kit.Color(layout.Colors.Border)),
 	)
 
+	var scaleBits atomic.Uint32
+	var offXBits atomic.Uint32
+	var offYBits atomic.Uint32
+	scaleBits.Store(math.Float32bits(1))
+
+	toLayoutCoords := func(px, py float32) (float32, float32) {
+		sc := math.Float32frombits(scaleBits.Load())
+		if sc <= 0 {
+			sc = 1
+		}
+		ox := math.Float32frombits(offXBits.Load())
+		oy := math.Float32frombits(offYBits.Load())
+		return (px - ox) / sc, (py - oy) / sc
+	}
+
+	aspect := layout.Width / max(layout.Height, 1)
+	minH := min(layout.Height, max(layout.Height*minReadableDiagramScale, 140))
 	viewport.Children(func() {
 		attrs := []s.Attr{
-			s.Width(layout.Width),
-			s.Height(layout.Height),
-			s.NoShrink(true),
+			s.Width(s.Fill),
+			s.MaxWidth(layout.Width),
+			s.AspectRatio(aspect),
+			s.MaxHeight(layout.Height),
+			s.MinHeight(minH),
 		}
 		if onNodeClick != nil {
 			attrs = append(attrs, s.Cursor(s.CursorPointer))
@@ -493,7 +518,8 @@ func renderCanvas(
 		canvasBox := ui.Box().Label(title + " Canvas").Style(attrs...)
 
 		canvasBox.OnPointerMove(func(x, y float32) {
-			state.SetHoverAt(x, y)
+			lx, ly := toLayoutCoords(x, y)
+			state.SetHoverAt(lx, ly)
 		})
 		canvasBox.OnHover(func(in bool) {
 			if !in {
@@ -502,7 +528,8 @@ func renderCanvas(
 		})
 		canvasBox.OnPointer(func(ev ui.PointerEvent) {
 			if ev.Kind == ui.PointerPress || ev.Kind == ui.PointerMove {
-				state.recordPointer(ev.X, ev.Y)
+				lx, ly := toLayoutCoords(ev.X, ev.Y)
+				state.recordPointer(lx, ly)
 			}
 		})
 		canvasBox.OnClick(func() {
@@ -516,6 +543,33 @@ func renderCanvas(
 			hoveredID := state.hoveredNodeID
 			selectedID := state.selectedNodeID
 			state.mu.Unlock()
+			sc := float32(1)
+			if layout.Width > 0 && layout.Height > 0 {
+				sc = min(float32(1), min(box.W/layout.Width, box.H/layout.Height))
+			}
+			if sc < minReadableDiagramScale && layout.Width > box.W {
+				sc = minReadableDiagramScale
+			}
+			if sc <= 0 {
+				sc = 1
+			}
+			drawW := layout.Width * sc
+			drawH := layout.Height * sc
+			offX := float32(0)
+			if box.W > drawW {
+				offX = (box.W - drawW) / 2
+			}
+			offY := max((box.H-drawH)/2, 0)
+			scaleBits.Store(math.Float32bits(sc))
+			offXBits.Store(math.Float32bits(offX))
+			offYBits.Store(math.Float32bits(offY))
+			if sc < 0.999 || offX > 0.5 || offY > 0.5 {
+				m := ui.Matrix{A: sc, D: sc, X: box.X + offX, Y: box.Y + offY}
+				p.Transform(m, func() {
+					paintDiagram(p, ui.Rect{X: 0, Y: 0, W: layout.Width, H: layout.Height}, t, layout, hoveredID, selectedID)
+				})
+				return
+			}
 			paintDiagram(p, box, t, layout, hoveredID, selectedID)
 		})
 
@@ -663,7 +717,12 @@ func paintEdgeLabelPill(
 	addRoundedRectPath(&pill, lr, lr.H/2)
 	p.StrokePath(&pill, 1, borderCol)
 
-	st := s.Of(kit.ApplyUIFont(t.UIFont), s.FontSize(layoutEdgeFontSize))
+	st := s.Of(
+		kit.ApplyUIFont(t.UIFont),
+		s.FontSize(layoutEdgeFontSize),
+		s.SingleLine(true),
+		s.Ellipsis("\u2026"),
+	)
 	tl := p.ShapeText(e.Label, st, max(lr.W-8, 20))
 	if tl != nil {
 		tx := lr.X + (lr.W-tl.Width)/2
@@ -770,6 +829,9 @@ func paintNodeTextAndBadge(p *ui.Painter, r ui.Rect, t kit.Tokens, n NodeLayout,
 		contentH = max(r.H-capOffset-4, 20)
 	}
 	maxTextW := max(r.W-20, 48)
+	if n.Shape == ShapeDiamond {
+		maxTextW = max(r.W*0.54, 48)
+	}
 	titleCol := kit.Color(n.Colors.Text)
 	subCol := kit.Color(n.Colors.SubText)
 	if !isConnected {

@@ -16,10 +16,10 @@ const (
 	layoutLayerGapTB     float32 = 72
 	layoutLayerGapLR     float32 = 88
 	layoutGroupPadX      float32 = 16
-	layoutGroupPadTop    float32 = 30
+	layoutGroupPadTop    float32 = 34
 	layoutGroupPadBottom float32 = 14
-	layoutBypassBase     float32 = 30
-	layoutBypassStep     float32 = 22
+	layoutBypassBase     float32 = 34
+	layoutBypassStep     float32 = 36
 	layoutArrowLen       float32 = 9
 	layoutArrowHalfW     float32 = 4.2
 	layoutLabelFontSize  float32 = 13
@@ -235,7 +235,7 @@ func ComputeLayout(spec DiagramSpec, pal theme.DerivedPalette) (DiagramLayout, e
 		}
 	}
 
-	groups := assignCoordinatesAndGroups(dir, layers, nodes, spec.Groups, groupSpecByID, pal)
+	groups := assignCoordinatesAndGroups(dir, layers, nodes, activeEdges, spec.Groups, groupSpecByID, pal)
 	edgeLayouts := routeEdges(dir, nodes, groups, activeEdges, colors, pal)
 
 	width, height := normalizeLayoutBounds(nodes, groups, edgeLayouts)
@@ -503,6 +503,7 @@ func assignCoordinatesAndGroups(
 	dir Direction,
 	layers [][]int,
 	nodes []NodeLayout,
+	edges []activeEdge,
 	groupSpecs []GroupSpec,
 	groupSpecByID map[string]GroupSpec,
 	pal theme.DerivedPalette,
@@ -539,7 +540,7 @@ func assignCoordinatesAndGroups(
 	if dir == DirectionTB {
 		layoutLayersTB(layers, nodes, layerStartsGroup, layerEndsGroup)
 	} else {
-		layoutLayersLR(layers, nodes, layerStartsGroup, layerEndsGroup)
+		layoutLayersLR(layers, nodes, edges, layerStartsGroup, layerEndsGroup)
 	}
 
 	groups := make([]GroupLayout, 0, len(groupSpecs))
@@ -638,7 +639,7 @@ func layoutLayersTB(layers [][]int, nodes []NodeLayout, startsGroup, endsGroup [
 	}
 }
 
-func layoutLayersLR(layers [][]int, nodes []NodeLayout, startsGroup, endsGroup []bool) {
+func layoutLayersLR(layers [][]int, nodes []NodeLayout, edges []activeEdge, startsGroup, endsGroup []bool) {
 	colWidths := make([]float32, len(layers))
 	colHeights := make([]float32, len(layers))
 	var maxColH float32
@@ -657,6 +658,22 @@ func layoutLayersLR(layers [][]int, nodes []NodeLayout, startsGroup, endsGroup [
 		colHeights[r] = h
 		if h > maxColH {
 			maxColH = h
+		}
+	}
+
+	gapAfter := make([]float32, max(len(layers)-1, 0))
+	for i := range gapAfter {
+		gapAfter[i] = layoutLayerGapLR
+	}
+	for _, ae := range edges {
+		if !isDirectAdjacent(ae, nodes) || ae.spec.Label == "" {
+			continue
+		}
+		r := nodes[ae.fromIdx].Layer
+		if r >= 0 && r < len(gapAfter) {
+			disp := truncateTextLine(ae.spec.Label, 116, layoutEdgeFontSize)
+			pillW := clampF32(estimateTextWidth(disp, layoutEdgeFontSize)+18, 28, 136)
+			gapAfter[r] = max(gapAfter[r], pillW+28)
 		}
 	}
 
@@ -679,7 +696,7 @@ func layoutLayersLR(layers [][]int, nodes []NodeLayout, startsGroup, endsGroup [
 			x += layoutGroupPadX
 		}
 		if r < len(layers)-1 {
-			x += layoutLayerGapLR
+			x += gapAfter[r]
 		}
 	}
 }
@@ -766,9 +783,11 @@ func routeEdges(
 		}
 
 		arrow := computeArrowhead(segs[len(segs)-1])
+		dispLabel := ""
 		var labelRect Rect
 		if ae.spec.Label != "" {
-			pw := clampF32(estimateTextWidth(ae.spec.Label, layoutEdgeFontSize)+16, 28, 152)
+			dispLabel = truncateTextLine(ae.spec.Label, 116, layoutEdgeFontSize)
+			pw := clampF32(estimateTextWidth(dispLabel, layoutEdgeFontSize)+18, 28, 136)
 			ph := float32(20)
 			labelRect = Rect{
 				X: labelPos.X - pw/2,
@@ -782,7 +801,7 @@ func routeEdges(
 			Index:      ae.origIdx,
 			From:       ae.spec.From,
 			To:         ae.spec.To,
-			Label:      ae.spec.Label,
+			Label:      dispLabel,
 			Style:      style,
 			Tone:       ae.spec.Tone,
 			IsBackEdge: ae.isBack,
@@ -845,7 +864,7 @@ func routeAdjacentEdge(
 	if dir == DirectionTB {
 		p0 := nodePortTB(u, false, outIdx, outTotal)
 		p3 := nodePortTB(v, true, inIdx, inTotal)
-		dy := max((p3.Y-p0.Y)*0.48, 22)
+		dy := max((p3.Y-p0.Y)*0.38, 18)
 		seg := CubicSegment{
 			P0: p0,
 			C1: Point{X: p0.X, Y: p0.Y + dy},
@@ -1075,10 +1094,27 @@ func normalizeLayoutBounds(
 }
 
 func measureNodeBox(label, subtitle string, shape NodeShape) (float32, float32, []string, string) {
-	padH := float32(26)
 	if shape == ShapeDiamond {
-		padH = 44
-	} else if shape == ShapePill {
+		maxInner := MaxNodeWidth * 0.54
+		labelW := estimateTextWidth(label, layoutLabelFontSize)
+		subW := estimateTextWidth(subtitle, layoutSubFontSize)
+		w := clampF32(max(labelW, subW)/0.54+18, MinNodeWidth+24, MaxNodeWidth)
+		innerW := clampF32(w*0.54, 64, maxInner)
+		lines := wrapTextLines(label, innerW, layoutLabelFontSize, 2)
+		subLine := ""
+		if subtitle != "" {
+			subLine = truncateTextLine(subtitle, innerW*0.92, layoutSubFontSize)
+		}
+		h := float32(28) + float32(len(lines))*16
+		if subLine != "" {
+			h += 14
+		}
+		h = clampF32(h, MinNodeHeight+14, MaxNodeHeight)
+		return w, h, lines, subLine
+	}
+
+	padH := float32(26)
+	if shape == ShapePill {
 		padH = 32
 	}
 	labelW := estimateTextWidth(label, layoutLabelFontSize)
@@ -1098,8 +1134,6 @@ func measureNodeBox(label, subtitle string, shape NodeShape) (float32, float32, 
 	}
 	if shape == ShapeDatabase {
 		h += 12
-	} else if shape == ShapeDiamond {
-		h += 14
 	}
 	h = clampF32(h, MinNodeHeight, MaxNodeHeight)
 	return w, h, lines, subLine
