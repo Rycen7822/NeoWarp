@@ -106,6 +106,9 @@ Source: "{#VerStage}\SHA256SUMS.txt"; DestDir: "{#VerDest}"; Flags: ignoreversio
 Source: "{#VerStage}\assets\bootstrap\*"; \
   DestDir: "{#VerDest}\assets\bootstrap"; \
   Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#VerStage}\assets\skills\*"; \
+  DestDir: "{#VerDest}\assets\skills"; \
+  Flags: ignoreversion recursesubdirs createallsubdirs
 
 Source: "{#VerStage}\LICENSE-AGPL"; DestDir: "{#VerDest}"; Flags: ignoreversion
 Source: "{#VerStage}\LICENSE-MIT"; DestDir: "{#VerDest}"; Flags: ignoreversion

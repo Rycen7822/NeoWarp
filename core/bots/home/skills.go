@@ -20,8 +20,9 @@ import (
 const skillCopyManifestFile = ".neowarp-skill-copies.json"
 
 type SkillSyncOptions struct {
-	Agent    string
-	Platform string
+	Agent           string
+	Platform        string
+	SystemSkillsDir string
 }
 
 type SkillSyncResult struct {
@@ -45,11 +46,30 @@ type skillCopyEntry struct {
 // BotOwnSkillFolders returns sorted real paths to <home>/skills/<name> folders
 // containing a regular SKILL.md, used for passing explicit --skill flags to Pi.
 func BotOwnSkillFolders(homeDir string) ([]string, error) {
-	realHome, err := filepath.EvalSymlinks(homeDir)
+	return scanSkillSubfolders(homeDir, "skills")
+}
+
+// SystemSkillFolders returns sorted real paths to <rootDir>/skills/.system/<name>
+// folders containing a regular SKILL.md.
+func SystemSkillFolders(rootDir string) ([]string, error) {
+	return scanSkillSubfolders(rootDir, filepath.Join("skills", SystemSkillsDirName))
+}
+
+func scanSkillSubfolders(rootDir, relSub string) ([]string, error) {
+	if strings.TrimSpace(rootDir) == "" {
+		return nil, nil
+	}
+	realRoot, err := filepath.EvalSymlinks(rootDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}
-	skillsRoot := filepath.Join(realHome, "skills")
+	return scanSkillDirEntries(filepath.Join(realRoot, relSub))
+}
+
+func scanSkillDirEntries(skillsRoot string) ([]string, error) {
 	info, err := os.Lstat(skillsRoot)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
@@ -80,8 +100,31 @@ func BotOwnSkillFolders(homeDir string) ([]string, error) {
 	return folders, nil
 }
 
-// SyncOwnSkills exposes skills/<name>/SKILL.md to .claude/skills and .agents/skills,
-// using manifest-tracked real copies on Windows antigravity (agy skips junctions) or fallback.
+func mergeScopedSkillFolders(systemFolders, ownFolders []string) []string {
+	if len(systemFolders) == 0 {
+		return ownFolders
+	}
+	byName := make(map[string]string, len(systemFolders)+len(ownFolders))
+	for _, dir := range systemFolders {
+		byName[filepath.Base(dir)] = dir
+	}
+	for _, dir := range ownFolders {
+		byName[filepath.Base(dir)] = dir
+	}
+	names := make([]string, 0, len(byName))
+	for name := range byName {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	out := make([]string, 0, len(names))
+	for _, name := range names {
+		out = append(out, byName[name])
+	}
+	return out
+}
+
+// SyncOwnSkills exposes skills/<name>/SKILL.md (and system skills from skills/.system/)
+// to .claude/skills and .agents/skills, with own skills overriding system skills.
 func SyncOwnSkills(homeDir string, opts SkillSyncOptions) (SkillSyncResult, error) {
 	unlock := pathguard.LockPath(homeDir)
 	defer unlock()
@@ -90,10 +133,20 @@ func SyncOwnSkills(homeDir string, opts SkillSyncOptions) (SkillSyncResult, erro
 	if platform == "" {
 		platform = runtime.GOOS
 	}
-	skills, err := BotOwnSkillFolders(homeDir)
+	ownSkills, err := BotOwnSkillFolders(homeDir)
 	if err != nil {
 		return SkillSyncResult{}, err
 	}
+	var sysSkills []string
+	if sysDir := strings.TrimSpace(opts.SystemSkillsDir); sysDir != "" {
+		if realSys, rerr := filepath.EvalSymlinks(sysDir); rerr == nil {
+			sysSkills, _ = scanSkillDirEntries(realSys)
+		}
+	} else {
+		sysSkills, _ = SystemSkillFolders(homeDir)
+	}
+	skills := mergeScopedSkillFolders(sysSkills, ownSkills)
+
 	res := SkillSyncResult{PiSkillDirs: skills}
 	useCopyMode := platform == "windows" &&
 		(strings.EqualFold(opts.Agent, "antigravity") || strings.EqualFold(opts.Agent, "agy"))
@@ -110,14 +163,14 @@ func SyncOwnSkills(homeDir string, opts SkillSyncOptions) (SkillSyncResult, erro
 		}
 		res.CopiedSkills = copied
 		res.PrunedSkills = pruned
-		if err := ensureDirLinkOrCopy(skillsSrc, claudeTarget, skills); err == nil {
+		if err := ensureDirLinkOrCopy(skillsSrc, claudeTarget, skills, len(sysSkills) > 0); err == nil {
 			res.LinkedDirs = append(res.LinkedDirs, claudeTarget)
 		}
 		return res, nil
 	}
 
 	for _, target := range []string{claudeTarget, agentsTarget} {
-		if err := ensureDirLinkOrCopy(skillsSrc, target, skills); err != nil {
+		if err := ensureDirLinkOrCopy(skillsSrc, target, skills, len(sysSkills) > 0); err != nil {
 			return res, err
 		}
 		res.LinkedDirs = append(res.LinkedDirs, target)
@@ -125,8 +178,12 @@ func SyncOwnSkills(homeDir string, opts SkillSyncOptions) (SkillSyncResult, erro
 	return res, nil
 }
 
-func ensureDirLinkOrCopy(skillsSrc, target string, skillFolders []string) error {
+func ensureDirLinkOrCopy(skillsSrc, target string, skillFolders []string, forceManagedDir bool) error {
 	if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+		return err
+	}
+	if forceManagedDir {
+		_, _, err := syncManagedCopies(skillsSrc, target, skillFolders)
 		return err
 	}
 	if info, err := os.Lstat(target); err == nil {

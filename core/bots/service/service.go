@@ -16,6 +16,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/core/bots"
 	"github.com/Rycen7822/NeoWarp/core/bots/control"
 	"github.com/Rycen7822/NeoWarp/core/bots/groups"
+	"github.com/Rycen7822/NeoWarp/core/bots/home"
 	"github.com/Rycen7822/NeoWarp/core/bots/items"
 	"github.com/Rycen7822/NeoWarp/core/bots/maintenance"
 	"github.com/Rycen7822/NeoWarp/core/bots/relay"
@@ -126,6 +127,7 @@ func New(ctx context.Context, opts Options) (*Service, error) {
 	if strings.TrimSpace(opts.DataDir) == "" {
 		return nil, fmt.Errorf("%w: data directory is required", ErrInvalidArgument)
 	}
+	_, _ = home.InstallSystemSkills(opts.DataDir)
 	isSuspended := opts.IsSuspended
 	if isSuspended == nil {
 		isSuspended = func() bool { return false }

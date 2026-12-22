@@ -1,11 +1,12 @@
 package home
 
 import (
+	"crypto/sha256"
 	"embed"
+	"encoding/hex"
 	"io/fs"
 	"maps"
 	"os"
-	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -14,8 +15,10 @@ import (
 )
 
 const (
-	// OpenUISkillName is the managed built-in OpenUI skill directory under <botHome>/skills/.
+	// OpenUISkillName is the managed built-in OpenUI skill slug inside skills/.system/.
 	OpenUISkillName               = "neowarp-openui"
+	SystemSkillsDirName           = ".system"
+	SystemSkillsMarkerFile        = ".neowarp-system-skills.marker"
 	legacyOpenUIReferenceFileName = "OPENUI_REFERENCE.md"
 )
 
@@ -30,7 +33,7 @@ func normalizeLF(text string) string {
 }
 
 // OpenUIGuide returns the compact OpenUI Lang 1.0 summary injected only into Bot
-// sessions (never regular Chat); full references live under skills/neowarp-openui/.
+// sessions (never regular Chat); full references live under skills/.system/neowarp-openui/.
 func OpenUIGuide() string {
 	return strings.TrimRight(normalizeLF(embeddedOpenUIGuide), "\n")
 }
@@ -50,7 +53,7 @@ func OpenUIGuideExample() string {
 	return rest[:len("```openui\n")+end+len("\n```")]
 }
 
-// OpenUISkillFiles returns every managed file inside skills/neowarp-openui/ keyed by slash path.
+// OpenUISkillFiles returns every managed file inside skills/.system/neowarp-openui/ keyed by slash path.
 func OpenUISkillFiles() map[string]string {
 	out := make(map[string]string, 8)
 	const root = "skills/" + OpenUISkillName
@@ -69,33 +72,92 @@ func OpenUISkillFiles() map[string]string {
 	return out
 }
 
-func writeManagedOpenUISkill(folder string) error {
-	skillRoot := filepath.Join(folder, "skills", OpenUISkillName)
+// SystemSkillsFingerprint returns the deterministic SHA-256 fingerprint of all embedded system skills.
+func SystemSkillsFingerprint() string {
 	files := OpenUISkillFiles()
-	expectedRefs := make(map[string]bool, len(files))
+	h := sha256.New()
 	for _, rel := range slices.Sorted(maps.Keys(files)) {
-		if strings.HasPrefix(rel, "references/") {
-			expectedRefs[path.Base(rel)] = true
-		}
-		dst := filepath.Join(skillRoot, filepath.FromSlash(rel))
-		if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
-			return err
-		}
-		body := files[rel]
-		if cur, err := os.ReadFile(dst); err == nil && string(cur) == body {
-			continue
-		}
-		if err := pathguard.WriteFileAtomic(dst, []byte(body), 0o600); err != nil {
-			return err
+		h.Write([]byte(OpenUISkillName))
+		h.Write([]byte{'/'})
+		h.Write([]byte(rel))
+		h.Write([]byte{0})
+		h.Write([]byte(files[rel]))
+		h.Write([]byte{0})
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// InstallSystemSkills materializes embedded system skills into <rootDir>/skills/.system/
+// using a fingerprint marker skip and atomic directory swap (matching Codex's .system model).
+func InstallSystemSkills(rootDir string) (string, error) {
+	rootDir = strings.TrimSpace(rootDir)
+	if rootDir == "" {
+		return "", nil
+	}
+	unlock := pathguard.LockPath(rootDir)
+	defer unlock()
+
+	skillsDir := filepath.Join(rootDir, "skills")
+	systemDir := filepath.Join(skillsDir, SystemSkillsDirName)
+	markerPath := filepath.Join(systemDir, SystemSkillsMarkerFile)
+	wantFP := SystemSkillsFingerprint()
+
+	if cur, err := os.ReadFile(markerPath); err == nil && strings.TrimSpace(string(cur)) == wantFP {
+		skillMD := filepath.Join(systemDir, OpenUISkillName, "SKILL.md")
+		if fi, serr := os.Stat(skillMD); serr == nil && fi.Mode().IsRegular() {
+			return systemDir, nil
 		}
 	}
-	refsDir := filepath.Join(skillRoot, "references")
-	if entries, err := os.ReadDir(refsDir); err == nil {
-		for _, e := range entries {
-			if !e.IsDir() && strings.HasSuffix(e.Name(), ".md") && !expectedRefs[e.Name()] {
-				_ = os.Remove(filepath.Join(refsDir, e.Name()))
-			}
+
+	if err := os.MkdirAll(skillsDir, 0o700); err != nil {
+		return "", err
+	}
+	stageDir := filepath.Join(skillsDir, ".system-stage-"+newShortID(wantFP))
+	backupDir := filepath.Join(skillsDir, ".system-bak-"+newShortID(wantFP))
+	_ = os.RemoveAll(stageDir)
+
+	files := OpenUISkillFiles()
+	for _, rel := range slices.Sorted(maps.Keys(files)) {
+		dst := filepath.Join(stageDir, OpenUISkillName, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+			_ = os.RemoveAll(stageDir)
+			return "", err
 		}
+		if err := pathguard.WriteFileAtomic(dst, []byte(files[rel]), 0o600); err != nil {
+			_ = os.RemoveAll(stageDir)
+			return "", err
+		}
+	}
+	if err := pathguard.WriteFileAtomic(filepath.Join(stageDir, SystemSkillsMarkerFile), []byte(wantFP+"\n"), 0o600); err != nil {
+		_ = os.RemoveAll(stageDir)
+		return "", err
+	}
+
+	hadExisting := false
+	if _, err := os.Lstat(systemDir); err == nil {
+		hadExisting = true
+		_ = os.RemoveAll(backupDir)
+		if err := os.Rename(systemDir, backupDir); err != nil {
+			_ = os.RemoveAll(stageDir)
+			return "", err
+		}
+	}
+	if err := os.Rename(stageDir, systemDir); err != nil {
+		_ = os.RemoveAll(stageDir)
+		if hadExisting {
+			_ = os.Rename(backupDir, systemDir)
+		}
+		return "", err
+	}
+	if hadExisting {
+		_ = os.RemoveAll(backupDir)
+	}
+	return systemDir, nil
+}
+
+func writeManagedOpenUISkill(folder string) error {
+	if _, err := InstallSystemSkills(folder); err != nil {
+		return err
 	}
 	_ = os.Remove(filepath.Join(folder, legacyOpenUIReferenceFileName))
 	return nil

@@ -788,12 +788,12 @@ func TestOpenUIGuideConciseReferenceHandbookAndWriteHome(t *testing.T) {
 		"canvas patch <id> --patch",
 		"name = null",
 		"board pin --canvas <id>",
-		"skills/neowarp-openui/SKILL.md",
-		"skills/neowarp-openui/references/charts.md",
-		"skills/neowarp-openui/references/diagrams_svg_math.md",
-		"skills/neowarp-openui/references/widgets_forms_tables.md",
-		"skills/neowarp-openui/references/functions.md",
-		"skills/neowarp-openui/references/live_and_surfaces.md",
+		"skills/.system/neowarp-openui/SKILL.md",
+		"skills/.system/neowarp-openui/references/charts.md",
+		"skills/.system/neowarp-openui/references/diagrams_svg_math.md",
+		"skills/.system/neowarp-openui/references/widgets_forms_tables.md",
+		"skills/.system/neowarp-openui/references/functions.md",
+		"skills/.system/neowarp-openui/references/live_and_surfaces.md",
 	} {
 		if !strings.Contains(guide, want) {
 			t.Fatalf("OpenUIGuide() missing %q", want)
@@ -894,17 +894,60 @@ func TestOpenUIGuideConciseReferenceHandbookAndWriteHome(t *testing.T) {
 		t.Fatalf("expected WriteHome to prune legacy %s", legacyOpenUIReferenceFileName)
 	}
 	for rel, wantBody := range files {
-		p := filepath.Join(folder, "skills", OpenUISkillName, filepath.FromSlash(rel))
+		p := filepath.Join(folder, "skills", SystemSkillsDirName, OpenUISkillName, filepath.FromSlash(rel))
 		raw, rerr := os.ReadFile(p)
 		if rerr != nil {
-			t.Fatalf("expected managed skill file %s created by WriteHome: %v", rel, rerr)
+			t.Fatalf("expected managed system skill file %s created by WriteHome: %v", rel, rerr)
 		}
 		if string(raw) != wantBody {
-			t.Fatalf("managed skill file %s content mismatch", rel)
+			t.Fatalf("managed system skill file %s content mismatch", rel)
 		}
 	}
+	markerRaw, err := os.ReadFile(filepath.Join(folder, "skills", SystemSkillsDirName, SystemSkillsMarkerFile))
+	if err != nil || strings.TrimSpace(string(markerRaw)) != SystemSkillsFingerprint() {
+		t.Fatalf("expected valid %s marker, got (%q, %v)", SystemSkillsMarkerFile, string(markerRaw), err)
+	}
+	ownFolders, err := BotOwnSkillFolders(folder)
+	if err != nil || len(ownFolders) != 0 {
+		t.Fatalf("BotOwnSkillFolders must isolate .system skills from user own skills: got (%v, %v)", ownFolders, err)
+	}
+	sysFolders, err := SystemSkillFolders(folder)
+	if err != nil || len(sysFolders) != 1 || filepath.Base(sysFolders[0]) != OpenUISkillName {
+		t.Fatalf("SystemSkillFolders = (%v, %v), want [%s]", sysFolders, err, OpenUISkillName)
+	}
+
+	syncRes, err := SyncOwnSkills(folder, SkillSyncOptions{Agent: "antigravity", Platform: "windows"})
+	if err != nil || len(syncRes.CopiedSkills) != 1 || syncRes.CopiedSkills[0] != OpenUISkillName {
+		t.Fatalf("SyncOwnSkills must expose system skill to .agents/skills: (%+v, %v)", syncRes, err)
+	}
+	if _, err := os.Stat(filepath.Join(folder, ".agents", "skills", OpenUISkillName, "references", "charts.md")); err != nil {
+		t.Fatalf("expected synced references/charts.md under .agents/skills: %v", err)
+	}
+
+	overrideDir := filepath.Join(folder, "skills", OpenUISkillName)
+	if err := os.MkdirAll(overrideDir, 0o700); err != nil {
+		t.Fatalf("mkdir overrideDir: %v", err)
+	}
+	overrideBody := "---\nname: neowarp-openui\ndescription: \"Custom override\"\n---\n# Custom\n"
+	if err := os.WriteFile(filepath.Join(overrideDir, "SKILL.md"), []byte(overrideBody), 0o600); err != nil {
+		t.Fatalf("write override SKILL.md: %v", err)
+	}
+	if _, err := SyncOwnSkills(folder, SkillSyncOptions{Agent: "antigravity", Platform: "windows"}); err != nil {
+		t.Fatalf("SyncOwnSkills with user override: %v", err)
+	}
+	syncedOverride, err := os.ReadFile(filepath.Join(folder, ".agents", "skills", OpenUISkillName, "SKILL.md"))
+	if err != nil || string(syncedOverride) != overrideBody {
+		t.Fatalf("bot own skill must override .system skill, got (%q, %v)", string(syncedOverride), err)
+	}
+
+	if err := os.Remove(filepath.Join(folder, "skills", SystemSkillsDirName, OpenUISkillName, "SKILL.md")); err != nil {
+		t.Fatalf("remove system SKILL.md for self-heal check: %v", err)
+	}
 	if err := WriteHome(folder, cfg, "# Soul\n"); err != nil {
-		t.Fatalf("WriteHome idempotent refresh: %v", err)
+		t.Fatalf("WriteHome self-heal refresh: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(folder, "skills", SystemSkillsDirName, OpenUISkillName, "SKILL.md")); err != nil {
+		t.Fatalf("expected WriteHome to self-heal deleted system SKILL.md: %v", err)
 	}
 }
 

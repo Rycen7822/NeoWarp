@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -334,9 +335,16 @@ func (m *Manager) SyncSkills(ctx context.Context, botID, platform string) (home.
 		return home.SkillSyncResult{}, err
 	}
 	defer unlock()
+	sysDir, _ := home.InstallSystemSkills(bot.Folder)
+	if dataRoot := filepath.Dir(m.botsRoot); dataRoot != "" && dataRoot != "." {
+		if globalSys, gerr := home.InstallSystemSkills(dataRoot); gerr == nil && globalSys != "" {
+			sysDir = globalSys
+		}
+	}
 	return home.SyncOwnSkills(bot.Folder, home.SkillSyncOptions{
-		Agent:    bot.Agent,
-		Platform: platform,
+		Agent:           bot.Agent,
+		Platform:        platform,
+		SystemSkillsDir: sysDir,
 	})
 }
 

@@ -28,6 +28,10 @@ param(
 
     [string]$OutputName = 'NeoWarp-ADE-Setup',
 
+    [string]$PortableDir = '',
+
+    [switch]$PortableZip,
+
     [switch]$SkipCompile
 )
 
@@ -231,9 +235,11 @@ $resolvedStageDir = (Resolve-Path -LiteralPath $StageDir).ProviderPath
 $verDir = Join-Path $resolvedStageDir (Join-Path 'versions' $Version)
 $archSubDir = Join-Path $verDir $Arch
 $bootstrapOutDir = Join-Path $verDir 'assets\bootstrap'
+$systemSkillsOutDir = Join-Path $verDir 'assets\skills\.system'
 New-Item -ItemType Directory -Path $verDir -Force | Out-Null
 New-Item -ItemType Directory -Path $archSubDir -Force | Out-Null
 New-Item -ItemType Directory -Path $bootstrapOutDir -Force | Out-Null
+New-Item -ItemType Directory -Path $systemSkillsOutDir -Force | Out-Null
 
 $shimExe = Join-Path $resolvedStageDir 'neowarp.exe'
 $appExe = Join-Path $verDir 'neowarp.exe'
@@ -280,6 +286,40 @@ if (@($bootstrapFiles).Count -eq 0) {
 foreach ($bf in $bootstrapFiles) {
     Copy-Item -LiteralPath $bf.FullName -Destination (Join-Path $bootstrapOutDir $bf.Name) -Force
 }
+
+$builtinSkillsSrcDir = Join-Path $repoRoot 'core\bots\home\skills'
+$openUISkillSrc = Join-Path $builtinSkillsSrcDir 'neowarp-openui'
+if (-not (Test-Path -LiteralPath (Join-Path $openUISkillSrc 'SKILL.md') -PathType Leaf)) {
+    throw "Missing built-in system skill at $openUISkillSrc"
+}
+$skillSrcPrefix = $builtinSkillsSrcDir.TrimEnd('\') + '\'
+$skillFiles = Get-ChildItem -LiteralPath $openUISkillSrc -Recurse -File | Sort-Object {
+    $_.FullName.Substring($skillSrcPrefix.Length).Replace('\', '/')
+}
+$sha256 = [System.Security.Cryptography.SHA256]::Create()
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+$nulByte = [byte[]]@(0)
+try {
+    foreach ($sf in $skillFiles) {
+        $rel = $sf.FullName.Substring($skillSrcPrefix.Length).Replace('\', '/')
+        $dst = Join-Path $systemSkillsOutDir ($rel.Replace('/', '\'))
+        New-Item -ItemType Directory -Path (Split-Path -Parent $dst) -Force | Out-Null
+        $normBody = ([System.IO.File]::ReadAllText($sf.FullName) -replace "`r`n", "`n")
+        [System.IO.File]::WriteAllText($dst, $normBody, $utf8NoBom)
+        $relBytes = $utf8NoBom.GetBytes($rel)
+        $bodyBytes = $utf8NoBom.GetBytes($normBody)
+        [void]$sha256.TransformBlock($relBytes, 0, $relBytes.Length, $relBytes, 0)
+        [void]$sha256.TransformBlock($nulByte, 0, 1, $nulByte, 0)
+        [void]$sha256.TransformBlock($bodyBytes, 0, $bodyBytes.Length, $bodyBytes, 0)
+        [void]$sha256.TransformBlock($nulByte, 0, 1, $nulByte, 0)
+    }
+    [void]$sha256.TransformFinalBlock([byte[]]@(), 0, 0)
+    $sysSkillsMarker = ([System.BitConverter]::ToString($sha256.Hash) -replace '-', '').ToLowerInvariant()
+} finally {
+    $sha256.Dispose()
+}
+Write-Utf8NoBomLF -FilePath (Join-Path $systemSkillsOutDir '.neowarp-system-skills.marker') -Text ($sysSkillsMarker + "`n")
+Write-Host ("Staged built-in system skills: neowarp-openui (files={0}, marker={1})" -f @($skillFiles).Count, $sysSkillsMarker)
 
 $licenseMap = @(
     @{ Src = (Join-Path $repoRoot 'LICENSE-AGPL'); Dst = (Join-Path $verDir 'LICENSE-AGPL') },
@@ -347,6 +387,120 @@ if ($Arch -eq 'x64') {
         throw "Staged shim -check pass-through failed: $shimCheck"
     }
     Write-Host "Shim pass-through (-check): $shimCheck"
+}
+
+function Remove-TreeSafe {
+    param([string]$Root)
+    if (-not (Test-Path -LiteralPath $Root)) { return }
+    Get-ChildItem -LiteralPath $Root -File -Recurse -Force | ForEach-Object {
+        Remove-Item -LiteralPath $_.FullName -Force
+    }
+    Get-ChildItem -LiteralPath $Root -Directory -Recurse -Force |
+        Sort-Object { $_.FullName.Length } -Descending |
+        ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force }
+    Remove-Item -LiteralPath $Root -Force
+}
+
+function Write-PortableLauncherCmd {
+    param([string]$TargetDir)
+    $cmdPath = Join-Path $TargetDir 'neowarp-portable.cmd'
+    if (Test-Path -LiteralPath $cmdPath -PathType Leaf) {
+        return
+    }
+    $cmdLines = @(
+        '@echo off',
+        'setlocal',
+        'set "PORTABLE_ROOT=%~dp0"',
+        'if "%PORTABLE_ROOT:~-1%"=="\" set "PORTABLE_ROOT=%PORTABLE_ROOT:~0,-1%"',
+        'set "NEOWARP_ADE_DATA_DIR=%PORTABLE_ROOT%\data"',
+        'if "%~1"=="" (',
+        '    start "" "%PORTABLE_ROOT%\neowarp.exe" --shim-detach -data-dir "%PORTABLE_ROOT%\data"',
+        ') else (',
+        '    "%PORTABLE_ROOT%\neowarp.exe" -data-dir "%PORTABLE_ROOT%\data" %*',
+        ')'
+    )
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllText($cmdPath, (($cmdLines -join "`r`n") + "`r`n"), $utf8NoBom)
+}
+
+function Sync-PortableTarget {
+    param(
+        [string]$TargetDir,
+        [string]$StageRoot,
+        [string]$Ver,
+        [string]$SystemSkillsSrc
+    )
+    New-Item -ItemType Directory -Path $TargetDir -Force | Out-Null
+    $resolvedTarget = (Resolve-Path -LiteralPath $TargetDir).ProviderPath
+    $versionsRoot = Join-Path $resolvedTarget 'versions'
+    $dstVerDir = Join-Path $versionsRoot $Ver
+    New-Item -ItemType Directory -Path $dstVerDir -Force | Out-Null
+
+    Copy-Item -LiteralPath (Join-Path $StageRoot 'neowarp.exe') -Destination (Join-Path $resolvedTarget 'neowarp.exe') -Force
+    Copy-Item -LiteralPath (Join-Path $StageRoot 'icon.ico') -Destination (Join-Path $resolvedTarget 'icon.ico') -Force
+    Copy-Item -Path (Join-Path $StageRoot "versions\$Ver\*") -Destination $dstVerDir -Recurse -Force
+    Copy-Item -LiteralPath (Join-Path $StageRoot 'current.json') -Destination (Join-Path $resolvedTarget 'current.json') -Force
+    Write-PortableLauncherCmd -TargetDir $resolvedTarget
+
+    $dataDir = Join-Path $resolvedTarget 'data'
+    $portableSysDir = Join-Path $dataDir 'skills\.system'
+    Remove-TreeSafe -Root $portableSysDir
+    New-Item -ItemType Directory -Path $portableSysDir -Force | Out-Null
+    Copy-Item -Path (Join-Path $SystemSkillsSrc '*') -Destination $portableSysDir -Recurse -Force
+
+    if (Test-Path -LiteralPath $versionsRoot -PathType Container) {
+        Get-ChildItem -LiteralPath $versionsRoot -Directory | Where-Object { $_.Name -ne $Ver } | ForEach-Object {
+            Remove-TreeSafe -Root $_.FullName
+        }
+    }
+    return $resolvedTarget
+}
+
+if (-not [string]::IsNullOrWhiteSpace($PortableDir)) {
+    $deployedPortable = Sync-PortableTarget -TargetDir $PortableDir -StageRoot $resolvedStageDir `
+        -Ver $Version -SystemSkillsSrc $systemSkillsOutDir
+    if ($Arch -eq 'x64') {
+        $prevDataDir = $env:NEOWARP_ADE_DATA_DIR
+        try {
+            $env:NEOWARP_ADE_DATA_DIR = Join-Path $deployedPortable 'data'
+            $pShim = (& (Join-Path $deployedPortable 'neowarp.exe') --shim-info --app-root $deployedPortable | Out-String).Trim()
+            if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($pShim)) {
+                throw "Portable --shim-info failed: $pShim"
+            }
+            $pVer = (& (Join-Path $deployedPortable 'neowarp.exe') -version | Out-String).Trim()
+            if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($pVer)) {
+                throw "Portable -version failed: $pVer"
+            }
+            $pChk = (& (Join-Path $deployedPortable 'neowarp.exe') -check | Out-String).Trim()
+            if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($pChk)) {
+                throw "Portable -check failed: $pChk"
+            }
+            $pDaemon = (& (Join-Path $deployedPortable "versions\$Version\neowarpd.exe") -check | Out-String).Trim()
+            if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($pDaemon)) {
+                throw "Portable neowarpd -check failed: $pDaemon"
+            }
+            Write-Host "Portable verified ($deployedPortable): $pVer"
+            Write-Host "Portable neowarpd -check: $pDaemon"
+        } finally {
+            $env:NEOWARP_ADE_DATA_DIR = $prevDataDir
+        }
+    }
+}
+
+if ($PortableZip) {
+    $zipStage = Join-Path $resolvedOutputDir ("portable-zip-stage-" + $Version + "-" + $Arch)
+    Remove-TreeSafe -Root $zipStage
+    [void](Sync-PortableTarget -TargetDir $zipStage -StageRoot $resolvedStageDir `
+        -Ver $Version -SystemSkillsSrc $systemSkillsOutDir)
+    $zipName = "NeoWarp-ADE-$Version-$Channel-windows-$Arch-portable.zip"
+    $zipPath = Join-Path $resolvedOutputDir $zipName
+    if (Test-Path -LiteralPath $zipPath) {
+        Remove-Item -LiteralPath $zipPath -Force
+    }
+    Compress-Archive -Path (Join-Path $zipStage '*') -DestinationPath $zipPath -CompressionLevel Optimal
+    Remove-TreeSafe -Root $zipStage
+    $zipHash = Get-LowerSha256 -FilePath $zipPath
+    Write-Host ("Portable zip built successfully: {0} (sha256={1})" -f $zipPath, $zipHash)
 }
 
 if ($SkipCompile) {

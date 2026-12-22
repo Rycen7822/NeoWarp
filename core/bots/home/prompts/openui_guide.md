@@ -11,13 +11,13 @@ Quick highlights:
 - Live Monitoring (`Query`, read-only): bind `stream.parse` (files, WSL 2, terminal panes), `process.stats`, `http.get_local`, and `terminal.list` directly to charts/KPIs/progress/alerts.
 - Iterative Editing (`Canvas` / `Warehouse` / `Board`): use `$NEOWARP_BOT_CLI warehouse list` -> `canvas create --from-warehouse <id> --patch "..."` -> `canvas patch <id> --patch "..."` (`name = null` to delete) -> `board pin --canvas <id>`.
 
-Built-in skill (progressive disclosure — read ONLY the reference file you need):
-- Entry skill: `skills/neowarp-openui/SKILL.md`
-- Charts: `skills/neowarp-openui/references/charts.md`
-- Diagrams, SVG & LaTeX: `skills/neowarp-openui/references/diagrams_svg_math.md`
-- Layout, Controls, Widgets & Tables: `skills/neowarp-openui/references/widgets_forms_tables.md`
-- 60 `@Functions`: `skills/neowarp-openui/references/functions.md`
-- Live `Query` & Warehouse/Canvas/Board CLI: `skills/neowarp-openui/references/live_and_surfaces.md`
+Built-in system skill (progressive disclosure — read ONLY the reference file you need):
+- Entry skill: `skills/.system/neowarp-openui/SKILL.md`
+- Charts: `skills/.system/neowarp-openui/references/charts.md`
+- Diagrams, SVG & LaTeX: `skills/.system/neowarp-openui/references/diagrams_svg_math.md`
+- Layout, Controls, Widgets & Tables: `skills/.system/neowarp-openui/references/widgets_forms_tables.md`
+- 60 `@Functions`: `skills/.system/neowarp-openui/references/functions.md`
+- Live `Query` & Warehouse/Canvas/Board CLI: `skills/.system/neowarp-openui/references/live_and_surfaces.md`
 
 Example:
 ```openui

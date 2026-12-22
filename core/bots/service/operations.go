@@ -356,23 +356,42 @@ func (s *Service) ListSkills(ctx context.Context, botID string) (rpcv1.BotSkills
 	if err != nil {
 		return rpcv1.BotSkillsListResult{}, err
 	}
-	names, err := home.BotOwnSkillFolders(bot.Folder)
+	ownDirs, err := home.BotOwnSkillFolders(bot.Folder)
 	if err != nil {
 		return rpcv1.BotSkillsListResult{}, err
 	}
-	own := make([]rpcv1.BotSkillRecord, 0, len(names))
-	for _, name := range names {
-		desc := readSkillDescription(filepath.Join(bot.Folder, "skills", name, "SKILL.md"))
+	seen := make(map[string]bool, len(ownDirs)+2)
+	own := make([]rpcv1.BotSkillRecord, 0, len(ownDirs)+1)
+	for _, dir := range ownDirs {
+		name := filepath.Base(dir)
+		seen[name] = true
 		own = append(own, rpcv1.BotSkillRecord{
 			Name:        name,
-			Description: desc,
+			Description: readSkillDescription(filepath.Join(dir, "SKILL.md")),
 			Source:      "own",
+			Enabled:     true,
+		})
+	}
+	sysDirs, _ := home.SystemSkillFolders(s.dataDir)
+	if len(sysDirs) == 0 {
+		sysDirs, _ = home.SystemSkillFolders(bot.Folder)
+	}
+	linked := make([]rpcv1.BotSkillRecord, 0, len(sysDirs))
+	for _, dir := range sysDirs {
+		name := filepath.Base(dir)
+		if seen[name] {
+			continue
+		}
+		linked = append(linked, rpcv1.BotSkillRecord{
+			Name:        name,
+			Description: readSkillDescription(filepath.Join(dir, "SKILL.md")),
+			Source:      "system",
 			Enabled:     true,
 		})
 	}
 	return rpcv1.BotSkillsListResult{
 		Own:    own,
-		Linked: []rpcv1.BotSkillRecord{},
+		Linked: linked,
 	}, nil
 }
 
