@@ -42,10 +42,13 @@ func (l DiagramLayout) ExportSVG() string {
 	)
 
 	for _, g := range l.Groups {
-		writeSVGGroup(&b, g)
+		writeSVGGroupFrame(&b, g)
 	}
 	for _, e := range l.Edges {
 		writeSVGEdge(&b, e, l.Colors)
+	}
+	for _, g := range l.Groups {
+		writeSVGGroupTitle(&b, g)
 	}
 	for _, n := range l.Nodes {
 		writeSVGNode(&b, n)
@@ -55,7 +58,7 @@ func (l DiagramLayout) ExportSVG() string {
 	return b.String()
 }
 
-func writeSVGGroup(b *strings.Builder, g GroupLayout) {
+func writeSVGGroupFrame(b *strings.Builder, g GroupLayout) {
 	fmt.Fprintf(
 		b,
 		`<rect x="%s" y="%s" width="%s" height="%s" rx="6" fill="%s"%s stroke="%s"%s stroke-width="1" stroke-dasharray="4 3"/>`,
@@ -63,15 +66,26 @@ func writeSVGGroup(b *strings.Builder, g GroupLayout) {
 		svgColorHex(g.Colors.GroupBg), svgFillOpacityAttr(g.Colors.GroupBg),
 		svgColorHex(g.Colors.GroupBorder), svgStrokeOpacityAttr(g.Colors.GroupBorder),
 	)
-	if g.Label != "" {
-		fmt.Fprintf(
-			b,
-			`<text x="%s" y="%s" font-family="sans-serif" font-size="11" font-weight="600" dominant-baseline="central" fill="%s"%s>%s</text>`,
-			fmtCoord(g.HeaderRect.X), fmtCoord(g.HeaderRect.Y+g.HeaderRect.H/2),
-			svgColorHex(g.Colors.GroupTitle), svgFillOpacityAttr(g.Colors.GroupTitle),
-			escapeXMLText(g.Label),
-		)
+}
+
+func writeSVGGroupTitle(b *strings.Builder, g GroupLayout) {
+	if g.Label == "" {
+		return
 	}
+	tw := min(estimateTextWidth(g.Label, 11)+8, max(g.HeaderRect.W, 40))
+	fmt.Fprintf(
+		b,
+		`<rect x="%s" y="%s" width="%s" height="%s" rx="3" fill="%s"%s/>`,
+		fmtCoord(g.HeaderRect.X-4), fmtCoord(g.HeaderRect.Y), fmtCoord(tw), fmtCoord(g.HeaderRect.H),
+		svgColorHex(g.Colors.GroupBg), svgFillOpacityAttr(g.Colors.GroupBg),
+	)
+	fmt.Fprintf(
+		b,
+		`<text x="%s" y="%s" font-family="sans-serif" font-size="11" font-weight="600" dominant-baseline="central" fill="%s"%s>%s</text>`,
+		fmtCoord(g.HeaderRect.X), fmtCoord(g.HeaderRect.Y+g.HeaderRect.H/2),
+		svgColorHex(g.Colors.GroupTitle), svgFillOpacityAttr(g.Colors.GroupTitle),
+		escapeXMLText(g.Label),
+	)
 }
 
 func writeSVGEdge(b *strings.Builder, e EdgeLayout, colors DiagramColors) {

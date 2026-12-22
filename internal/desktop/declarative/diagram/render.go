@@ -558,7 +558,7 @@ func paintDiagram(
 	ox, oy := box.X, box.Y
 
 	for _, g := range layout.Groups {
-		paintGroup(p, ox, oy, t, g)
+		paintGroupFrame(p, ox, oy, g)
 	}
 
 	connected := make(map[string]bool)
@@ -586,6 +586,9 @@ func paintDiagram(
 			}
 		}
 	}
+	for _, g := range layout.Groups {
+		paintGroupTitle(p, ox, oy, t, g)
+	}
 	for _, e := range layout.Edges {
 		if e.Label != "" && e.LabelRect.W > 0 {
 			hi := hoveredID != "" && (e.From == hoveredID || e.To == hoveredID)
@@ -600,21 +603,35 @@ func paintDiagram(
 	}
 }
 
-func paintGroup(p *ui.Painter, ox, oy float32, t kit.Tokens, g GroupLayout) {
+func paintGroupFrame(p *ui.Painter, ox, oy float32, g GroupLayout) {
 	rect := ui.Rect{X: ox + g.Rect.X, Y: oy + g.Rect.Y, W: g.Rect.W, H: g.Rect.H}
 	p.Fill(rect, kit.Color(g.Colors.GroupBg), 6)
 	p.StrokeDashed(rect, kit.Color(g.Colors.GroupBorder), 6, 1)
-	if g.Label != "" {
-		st := s.Of(
-			kit.ApplyUIFont(t.UIFont),
-			s.FontSize(kit.MicroFontMinSize),
-			s.FontWeight(s.Semibold),
-		)
-		tl := p.ShapeText(g.Label, st, max(g.HeaderRect.W, 40))
-		if tl != nil {
-			p.Text(tl, ox+g.HeaderRect.X, oy+g.HeaderRect.Y+(g.HeaderRect.H-tl.Height)/2, kit.Color(g.Colors.GroupTitle))
-		}
+}
+
+func paintGroupTitle(p *ui.Painter, ox, oy float32, t kit.Tokens, g GroupLayout) {
+	if g.Label == "" {
+		return
 	}
+	st := s.Of(
+		kit.ApplyUIFont(t.UIFont),
+		s.FontSize(kit.MicroFontMinSize),
+		s.FontWeight(s.Semibold),
+	)
+	tl := p.ShapeText(g.Label, st, max(g.HeaderRect.W, 40))
+	if tl == nil {
+		return
+	}
+	tx := ox + g.HeaderRect.X
+	ty := oy + g.HeaderRect.Y + (g.HeaderRect.H-tl.Height)/2
+	backdrop := ui.Rect{
+		X: tx - 4,
+		Y: ty - 2,
+		W: tl.Width + 8,
+		H: tl.Height + 4,
+	}
+	p.Fill(backdrop, kit.Color(g.Colors.GroupBg), 3)
+	p.Text(tl, tx, ty, kit.Color(g.Colors.GroupTitle))
 }
 
 func paintEdgeCurveAndArrow(
