@@ -24,7 +24,7 @@ type ChatViewProps struct {
 const (
 	chatHeaderHeightPX       float32 = 36
 	minChatColumnWithCanvas  float32 = 240
-	minChatColumnWidthFactor float32 = 0.45
+	minChatColumnWidthFactor float32 = 0.40
 )
 
 func ChatView(props ChatViewProps) ui.Element {
@@ -265,10 +265,11 @@ func renderActiveSecretSlot(t kit.Tokens, state *SessionState) {
 				Tokens:  t,
 				Request: req,
 				OnSubmit: func(key, value, scope string) {
-					state.ClearActiveSecret()
 					if state.OnSubmitSecret != nil {
 						state.OnSubmitSecret(key, value, scope)
+						return
 					}
+					state.ClearActiveSecret()
 				},
 				OnCancel: func(key string) {
 					state.ClearActiveSecret()

@@ -264,6 +264,8 @@ func RenderTranscript(props TranscriptProps) ui.Element {
 						next := NextFollowingEnd(state.FollowingEnd.Peek(), prevY, cur.y, cur.maxY, false)
 						if cur.atEnd {
 							next = true
+						} else if cur.maxY-cur.y > FollowRearmPX {
+							next = false
 						}
 						prevY = cur.y
 						if state.FollowingEnd.Peek() != next {

@@ -11,11 +11,12 @@ const (
 	TopPrefetchThresholdPX  float32 = 600
 	DefaultHistoryPageItems         = 40
 	// MaxHistoryPageItems honors MyGo virtual.go's near=1000 anchor ceiling.
-	MaxHistoryPageItems          = 200
-	MaxAutoBackfillPages         = 4
-	BottomThresholdPX    float32 = 48
-	FollowRearmPX        float32 = 4
-	TopLoaderDelay               = 200 * time.Millisecond
+	MaxHistoryPageItems           = 200
+	MaxAutoBackfillPages          = 4
+	BottomThresholdPX     float32 = 48
+	FollowRearmPX         float32 = 4
+	TopLoaderDelay                = 200 * time.Millisecond
+	prependGateReleaseDur         = 24 * time.Millisecond
 )
 
 func ClampHistoryPageLimit(limit int) int {
@@ -152,6 +153,7 @@ type topLoaderSnapshot struct {
 	atEnd      bool
 	rowCount   int
 	prependSeq uint64
+	releaseSeq uint64
 }
 
 type topLoaderSignals struct {
@@ -211,14 +213,37 @@ func bindTopLoaderEffect(
 	awaitingPrependLayout := false
 	var gateY, gateMaxY, gateContentH float32
 	gateFirst := 0
+	ctx := ui.Current()
+	prependReleaseSeq := ui.NewSignal[uint64](0)
+	var cancelPrependRelease func()
+	stopPrependRelease := func() {
+		if cancelPrependRelease != nil {
+			cancelPrependRelease()
+			cancelPrependRelease = nil
+		}
+	}
+	ui.OnCleanup(stopPrependRelease)
 
 	armPrependGate := func(seq uint64, y, maxY float32, first int) {
 		lastPrependSeq = seq
+		stopPrependRelease()
+		if ctx == nil {
+			awaitingPrependLayout = false
+			return
+		}
 		awaitingPrependLayout = true
 		gateY = y
 		gateMaxY = maxY
 		gateContentH = list.ContentHeight()
 		gateFirst = first
+		cancelPrependRelease = ctx.After(prependGateReleaseDur, func() {
+			cancelPrependRelease = nil
+			if !awaitingPrependLayout || lastPrependSeq != seq {
+				return
+			}
+			awaitingPrependLayout = false
+			prependReleaseSeq.Set(prependReleaseSeq.Peek() + 1)
+		})
 	}
 
 	finishSyncCheck := func(y, maxY float32, first int) {
@@ -254,6 +279,7 @@ func bindTopLoaderEffect(
 			atEnd:      list.AtEnd(),
 			rowCount:   len(state.Rows.Get()),
 			prependSeq: pSeq,
+			releaseSeq: prependReleaseSeq.Get(),
 		}
 	}, func(snap, _ topLoaderSnapshot) {
 		if !snap.loading {
@@ -277,11 +303,13 @@ func bindTopLoaderEffect(
 		if awaitingPrependLayout {
 			if !snap.hasOlder {
 				awaitingPrependLayout = false
+				stopPrependRelease()
 			} else if snap.y == gateY && snap.maxY == gateMaxY &&
 				list.ContentHeight() == gateContentH && first == gateFirst {
 				return
 			} else {
 				awaitingPrependLayout = false
+				stopPrependRelease()
 			}
 		}
 		laidOut := last > first || list.ContentHeight() > 0 || snap.atEnd || snap.maxY > 0 || snap.y > 0
@@ -343,6 +371,7 @@ func bindTopLoaderEffect(
 			return
 		}
 		awaitingPrependLayout = false
+		stopPrependRelease()
 		if sigs.loadError != nil {
 			sigs.loadError.Set("")
 		}

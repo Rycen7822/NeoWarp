@@ -1613,7 +1613,7 @@ func (s *SessionState) AppendRow(row *MessageRow) *MessageRow {
 			if existing.OpenUISource != nil && row.OpenUISource != nil {
 				existing.OpenUISource.Set(row.OpenUISource.Peek())
 			}
-			if row.TurnSummary != nil || prevTurnSummary != nil {
+			if row == existing || row.TurnSummary != nil || prevTurnSummary != nil {
 				existing.bumpTurnSummary()
 			}
 			out = existing
@@ -1652,6 +1652,9 @@ func (s *SessionState) PrependHistory(older []*MessageRow, hasMore bool, nextCur
 			}
 			if _, exists := s.rowByID[r.ID]; exists {
 				continue
+			}
+			if r.turnSummaryRev == nil {
+				r.turnSummaryRev = ui.NewSignal(uint64(0))
 			}
 			s.rowByID[r.ID] = r
 			added = append(added, r)

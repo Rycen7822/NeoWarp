@@ -15,6 +15,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/desktop/chat/openui"
 	"github.com/Rycen7822/NeoWarp/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/desktop/theme"
+	"github.com/Rycen7822/NeoWarp/platform/i18n"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
@@ -2302,4 +2303,440 @@ func TestFindUTF8RangesPendingHistoryRevealAndNarrowCanvasMinWidth(t *testing.T)
 		t.Fatalf("narrow window with Canvas collapsed transcript width: rect=%+v ok=%v", vpRect, ok)
 	}
 	assertReactiveClean(t, ttC)
+}
+
+func TestTopLoaderShortAndFoldedViewportNoDeadlock(t *testing.T) {
+	t.Run("short-viewport-backfill-and-cap-fallback", func(t *testing.T) {
+		state := NewSessionState("s-top-short", "Short Viewport")
+		state.AppendRow(NewMessageRow("m-1", "t-1", RoleAssistant, "Msg 1", false))
+		state.HasOlderHistory.Set(true)
+		state.OlderCursor.Set("c1")
+
+		calls := 0
+		actions := &CallbackActions{
+			OnLoadOlderHistory: func(cursor string, limit int) {
+				calls++
+				older := []*MessageRow{
+					NewMessageRow(
+						fmt.Sprintf("old-%d", calls),
+						fmt.Sprintf("ot-%d", calls),
+						RoleAssistant,
+						fmt.Sprintf("Old %d", calls),
+						false,
+					),
+				}
+				state.PrependHistory(older, true, fmt.Sprintf("c%d", calls+1))
+			},
+		}
+
+		tt := ui.NewTester(func() {
+			ChatView(ChatViewProps{Tokens: testChatTokens(), State: state, Actions: actions})
+		}, 800, 700)
+		defer tt.Close()
+
+		for range 12 {
+			tt.Frame()
+			tt.Advance(50 * time.Millisecond)
+		}
+		if calls != MaxAutoBackfillPages {
+			t.Fatalf("calls = %d, want %d", calls, MaxAutoBackfillPages)
+		}
+		if !tt.HasText("Load earlier messages") {
+			t.Fatal("expected manual fallback button once short-viewport backfill hits cap")
+		}
+		assertReactiveClean(t, tt)
+	})
+
+	t.Run("folded-turn-page-continues", func(t *testing.T) {
+		state := NewSessionState("s-top-folded", "Folded Page")
+		state.AppendRow(NewMessageRow("a-1", "t-1", RoleAssistant, "Final answer", false))
+		state.SettledTurns.Add("t-1")
+		state.HasOlderHistory.Set(true)
+		state.OlderCursor.Set("c1")
+
+		calls := 0
+		actions := &CallbackActions{
+			OnLoadOlderHistory: func(cursor string, limit int) {
+				calls++
+				if calls == 1 {
+					older := make([]*MessageRow, 0, 4)
+					for i := 1; i <= 4; i++ {
+						tr := NewMessageRow(fmt.Sprintf("w-%d", i), "t-1", RoleTool, "", false)
+						tr.SetTools([]ToolBlock{{
+							ID:     fmt.Sprintf("tb-%d", i),
+							Kind:   "tool",
+							Name:   "read_file",
+							Path:   "a.go",
+							Status: ToolStatusDone,
+						}})
+						older = append(older, tr)
+					}
+					state.PrependHistory(older, true, "c2")
+					return
+				}
+				state.PrependHistory([]*MessageRow{
+					NewMessageRow("u-0", "t-0", RoleUser, "Earlier turn prompt", false),
+				}, false, "")
+			},
+		}
+
+		tt := ui.NewTester(func() {
+			ChatView(ChatViewProps{Tokens: testChatTokens(), State: state, Actions: actions})
+		}, 800, 600)
+		defer tt.Close()
+
+		for range 8 {
+			tt.Frame()
+			tt.Advance(50 * time.Millisecond)
+		}
+		if calls != 2 || state.HasOlderHistory.Peek() {
+			t.Fatalf("folded page wedged TopLoader: calls=%d hasOlder=%v", calls, state.HasOlderHistory.Peek())
+		}
+		assertReactiveClean(t, tt)
+	})
+}
+
+func TestSingleToolBlockLongTargetPreservesTail(t *testing.T) {
+	state := NewSessionState("s-tool-tail", "Tool Tail")
+	state.Busy.Set(true)
+	row := NewMessageRow("m1", "t1", RoleAssistant, "", true)
+	longCmd := "go test -v -count=1 ./desktop/chat/... " + strings.Repeat("--very-long-flag ", 8)
+	row.SetTools([]ToolBlock{
+		{
+			ID:      "tb1",
+			Kind:    "tool",
+			Name:    "bash",
+			Command: longCmd,
+			Summary: longCmd,
+			Output:  "running...",
+			Status:  ToolStatusRunning,
+		},
+		{
+			ID:        "tb2",
+			Kind:      "tool",
+			Name:      "edit_file",
+			Path:      "desktop/chat/very_long_subdir/super_long_component_filename_implementation.go",
+			Additions: 123,
+			Deletions: 45,
+			DiffPatch: "--- a/x.go\n+++ b/x.go\n@@ -1 +1,2 @@\n a\n+b\n",
+			Status:    ToolStatusFailed,
+		},
+	})
+	state.AppendRow(row)
+	state.ExpandedToolRuns.Add("m1:run:tb1")
+	actions := &CallbackActions{OnOpenFile: func(string, int) {}}
+
+	for _, winW := range []float32{900, 460} {
+		tt := ui.NewTester(func() {
+			ChatView(ChatViewProps{Tokens: testChatTokens(), State: state, Actions: actions})
+		}, winW, 600)
+		tt.Frame()
+		tt.Advance(250 * time.Millisecond)
+
+		tb1, ok1 := tt.Find("Tool block tb1")
+		runRect, okRun := tt.Find("running")
+		if !ok1 || !okRun || runRect.X+runRect.W > tb1.X+tb1.W+1 || runRect.W < 20 {
+			t.Fatalf("W=%.0f tb1=%+v running=%+v(ok=%v)", winW, tb1, runRect, okRun)
+		}
+		tb2, ok2 := tt.Find("Tool block tb2")
+		failRect, okFail := tt.Find("failed")
+		addRect, okAdd := tt.Find("+123")
+		if !ok2 || !okFail || failRect.X+failRect.W > tb2.X+tb2.W+1 || failRect.W < 20 {
+			t.Fatalf("W=%.0f tb2=%+v failed=%+v(ok=%v)", winW, tb2, failRect, okFail)
+		}
+		if !okAdd || addRect.X+addRect.W > tb2.X+tb2.W+1 {
+			t.Fatalf("W=%.0f tb2=%+v +123=%+v(ok=%v)", winW, tb2, addRect, okAdd)
+		}
+		assertReactiveClean(t, tt)
+		tt.Close()
+	}
+}
+
+func TestTurnSummaryReactivityAndInPlaceClear(t *testing.T) {
+	state := NewSessionState("s-fold-sum", "Fold Summary")
+	state.AppendRow(NewMessageRow("u1", "t1", RoleUser, "Fix bug", false))
+	tr := NewMessageRow("w1", "t1", RoleTool, "", false)
+	tr.SetTools([]ToolBlock{{ID: "b1", Kind: "tool", Name: "read_file", Path: "a.go", Status: ToolStatusDone}})
+	state.AppendRow(tr)
+	ans := NewMessageRow("a1", "t1", RoleAssistant, "Fixed it.", false)
+	state.AppendRow(ans)
+	state.SettledTurns.Add("t1")
+
+	tt := ui.NewTester(func() {
+		ChatView(ChatViewProps{Tokens: testChatTokens(), State: state})
+	}, 800, 600)
+	defer tt.Close()
+	tt.Frame()
+	if !tt.HasText("Worked") {
+		t.Fatal("expected initial Worked disclosure")
+	}
+
+	upd := NewMessageRow("a1", "t1", RoleAssistant, "Fixed it.", false)
+	upd.TurnSummary = &TurnSummary{
+		TurnID:         "t1",
+		Duration:       12 * time.Second,
+		Settled:        true,
+		TotalAdditions: 5,
+		Files: []DiffFileSummary{{
+			Path:      "foo.go",
+			Additions: 5,
+			Patch:     "--- a/foo.go\n+++ b/foo.go\n@@ -1 +1,2 @@\n a\n+b\n",
+		}},
+	}
+	state.AppendRow(upd)
+	tt.Frame()
+	if !tt.HasText("Worked for 12s") || !tt.HasText("foo.go") {
+		t.Fatalf("expected updated duration and diff rollup, texts=%v", tt.Texts())
+	}
+
+	ans.TurnSummary = nil
+	state.AppendRow(ans)
+	tt.Frame()
+	if tt.HasText("foo.go") {
+		t.Fatal("expected cleared TurnSummary on same pointer to unmount diff rollup")
+	}
+	assertReactiveClean(t, tt)
+}
+
+func TestReasoningStableRunKeyAndFindSummaryExpand(t *testing.T) {
+	state := NewSessionState("s-reason-key", "Reasoning Stability")
+	state.Busy.Set(true)
+	row := NewMessageRow("m1", "t1", RoleAssistant, "", true)
+	row.SetTools([]ToolBlock{{
+		ID:             "r1",
+		Kind:           "thinking",
+		Name:           "thinking",
+		Output:         "Analyzing invariants.",
+		Status:         ToolStatusRunning,
+		ActiveThinking: true,
+	}})
+	state.AppendRow(row)
+
+	liveSegs := GroupToolBlocks("m1", row.Tools.Peek())
+	tt := ui.NewTester(func() {
+		ChatView(ChatViewProps{Tokens: testChatTokens(), State: state})
+	}, 800, 600)
+	defer tt.Close()
+	tt.Frame()
+	tt.Advance(250 * time.Millisecond)
+
+	state.SetDisclosureOpenManual("m1:tool:r1", true)
+	tt.Frame()
+	tt.Advance(250 * time.Millisecond)
+
+	row.SetTools([]ToolBlock{{
+		ID:             "r1",
+		Kind:           "thinking",
+		Name:           "thinking",
+		Output:         "Analyzing invariants.",
+		Status:         ToolStatusDone,
+		ActiveThinking: false,
+	}})
+	doneSegs := GroupToolBlocks("m1", row.Tools.Peek())
+	tt.Frame()
+	if liveSegs[0].RunKey != doneSegs[0].RunKey {
+		t.Fatalf("solo reasoning RunKey changed %q -> %q", liveSegs[0].RunKey, doneSegs[0].RunKey)
+	}
+	if tt.Animating() {
+		t.Fatal("finishing manually-open solo reasoning block must not remount or animate")
+	}
+	assertReactiveClean(t, tt)
+
+	state2 := NewSessionState("s-find-sum", "Find Summary")
+	r2 := NewMessageRow("m2", "t2", RoleAssistant, "Answer", false)
+	r2.SetTools([]ToolBlock{{
+		ID:      "r2",
+		Kind:    "thinking",
+		Name:    "thinking",
+		Summary: "hidden reasoning needle phrase",
+		Status:  ToolStatusDone,
+	}})
+	state2.AppendRow(r2)
+	tt2 := ui.NewTester(func() {
+		ChatView(ChatViewProps{Tokens: testChatTokens(), State: state2})
+	}, 800, 600)
+	defer tt2.Close()
+	tt2.Frame()
+	if tt2.HasText("hidden reasoning needle phrase") {
+		t.Fatal("expected reasoning block to start collapsed")
+	}
+
+	state2.ToggleFind(true)
+	state2.Find.Query.Set("needle")
+	res := RunTwoPhaseFind(state2, nil, "needle", "")
+	tt2.Frame()
+	tt2.Advance(250 * time.Millisecond)
+	if res.Total == 0 || !tt2.HasText("hidden reasoning needle phrase") {
+		t.Fatalf("expected Find match on reasoning Summary to expand block (total=%d)", res.Total)
+	}
+	assertReactiveClean(t, tt2)
+}
+
+func TestToolUpgradeSkipsInitialCollapseMotionAndStableOutputText(t *testing.T) {
+	t.Run("solo-tool-to-toolrun", func(t *testing.T) {
+		state := NewSessionState("s-solo-run", "Solo Run")
+		state.Busy.Set(true)
+		row := NewMessageRow("m1", "t1", RoleAssistant, "", true)
+		row.SetTools([]ToolBlock{{
+			ID: "tb1", Kind: "tool", Name: "bash", Command: "echo hi", Output: "hi\n", Status: ToolStatusDone,
+		}})
+		state.AppendRow(row)
+
+		tt := ui.NewTester(func() {
+			ChatView(ChatViewProps{Tokens: testChatTokens(), State: state})
+		}, 800, 600)
+		defer tt.Close()
+		tt.Frame()
+		if err := tt.Click("Ran echo hi"); err != nil {
+			t.Fatalf("click tb1: %v", err)
+		}
+		tt.Advance(300 * time.Millisecond)
+
+		row.SetTools([]ToolBlock{
+			{ID: "tb1", Kind: "tool", Name: "bash", Command: "echo hi", Output: "hi\n", Status: ToolStatusDone},
+			{ID: "tb2", Kind: "tool", Name: "read_file", Path: "a.go", Status: ToolStatusRunning},
+		})
+		tt.Frame()
+		if tt.Animating() {
+			t.Fatal("upgrading already-open solo tool to ToolRun must not replay CollapseMotion")
+		}
+
+		madeBefore := tt.Stats().Made
+		row.SetTools([]ToolBlock{
+			{ID: "tb1", Kind: "tool", Name: "bash", Command: "echo hi", Output: "hi\nmore\n", Status: ToolStatusDone},
+			{ID: "tb2", Kind: "tool", Name: "read_file", Path: "a.go", Status: ToolStatusRunning},
+		})
+		tt.Frame()
+		if delta := tt.Stats().Made - madeBefore; delta > 0 {
+			t.Fatalf("streaming tool output without active Find rebuilt %d nodes, want 0", delta)
+		}
+		assertReactiveClean(t, tt)
+	})
+
+	t.Run("solo-row-to-workrun-and-user-no-churn", func(t *testing.T) {
+		state := NewSessionState("s-work-run", "WorkRun")
+		state.Busy.Set(true)
+		state.AppendRow(NewMessageRow("u1", "t1", RoleUser, "Hi 1", false))
+		state.AppendRow(NewMessageRow("u2", "t1", RoleUser, "Hi 2", false))
+		r1 := NewMessageRow("w1", "t1", RoleTool, "", false)
+		r1.SetTools([]ToolBlock{{
+			ID: "tb1", Kind: "tool", Name: "bash", Command: "echo hi", Output: "hi\n", Status: ToolStatusDone,
+		}})
+		state.AppendRow(r1)
+
+		tt := ui.NewTester(func() {
+			ChatView(ChatViewProps{Tokens: testChatTokens(), State: state})
+		}, 800, 600)
+		defer tt.Close()
+		tt.Frame()
+		made1 := tt.Stats().Made
+		tt.Frame()
+		if delta := tt.Stats().Made - made1; delta > 10 {
+			t.Fatalf("short user rows rebuilt %d nodes on Frame 2", delta)
+		}
+
+		if err := tt.Click("Ran echo hi"); err != nil {
+			t.Fatalf("click w1: %v", err)
+		}
+		tt.Advance(300 * time.Millisecond)
+
+		r2 := NewMessageRow("w2", "t1", RoleTool, "", false)
+		r2.SetTools([]ToolBlock{{
+			ID: "tb2", Kind: "tool", Name: "read_file", Path: "a.go", Status: ToolStatusDone,
+		}})
+		state.AppendRow(r2)
+		tt.Frame()
+		if tt.Animating() {
+			t.Fatal("upgrading already-open solo tool row to WorkRun must not replay CollapseMotion")
+		}
+		assertReactiveClean(t, tt)
+	})
+}
+
+func TestHoldPlaceFollowingEndAndSecretSubmitOwnership(t *testing.T) {
+	state := NewSessionState("s-holdplace", "HoldPlace FollowingEnd")
+	for i := 1; i <= 15; i++ {
+		state.AppendRow(NewMessageRow(
+			fmt.Sprintf("m-%d", i),
+			fmt.Sprintf("t-%d", i),
+			RoleAssistant,
+			fmt.Sprintf("Msg %d\nLine 2\nLine 3", i),
+			false,
+		))
+	}
+	var out strings.Builder
+	for i := 1; i <= 30; i++ {
+		fmt.Fprintf(&out, "out line %d\n", i)
+	}
+	last := NewMessageRow("m-last", "t-last", RoleTool, "", false)
+	last.SetTools([]ToolBlock{{
+		ID: "tb-last", Kind: "tool", Name: "bash", Command: "run-big", Output: out.String(), Status: ToolStatusDone,
+	}})
+	state.AppendRow(last)
+
+	tt1 := ui.NewTester(func() {
+		ChatView(ChatViewProps{Tokens: testChatTokens(), State: state})
+	}, 800, 400)
+	tt1.Frame()
+	tt1.Advance(200 * time.Millisecond)
+	if err := tt1.Click("Ran run-big"); err != nil {
+		t.Fatalf("click Ran run-big: %v", err)
+	}
+	tt1.Frame()
+	tt1.Advance(300 * time.Millisecond)
+	y1, maxY1 := state.Scroll.Y(), state.Scroll.MaxY()
+	if maxY1-y1 <= FollowRearmPX {
+		t.Fatalf("expected HoldPlace expand to detach from bottom: y=%.1f maxY=%.1f", y1, maxY1)
+	}
+	if state.FollowingEnd.Peek() {
+		t.Fatalf("expected FollowingEnd=false after HoldPlace detached at dist=%.1f", maxY1-y1)
+	}
+	tt1.Close()
+
+	tt2 := ui.NewTester(func() {
+		ChatView(ChatViewProps{Tokens: testChatTokens(), State: state})
+	}, 800, 400)
+	defer tt2.Close()
+	tt2.Frame()
+	tt2.Advance(200 * time.Millisecond)
+	if state.Scroll.MaxY()-state.Scroll.Y() < 10 {
+		t.Fatalf("remount jumped back to bottom: y=%.1f maxY=%.1f", state.Scroll.Y(), state.Scroll.MaxY())
+	}
+
+	tok := testChatTokens()
+	sSec := NewSessionState("s-sec-owner", "Secret Ownership")
+	req := &SecretRequest{
+		ID:          "sec-1",
+		Key:         "API_TOKEN",
+		Title:       "Enter Token",
+		Description: "Needed for remote call",
+	}
+	sSec.SetActiveSecret(req)
+	var seenReq *SecretRequest
+	sSec.OnSubmitSecret = func(key, value, scope string) {
+		seenReq = sSec.ActiveSecret.Peek()
+	}
+	ttS := ui.NewTester(func() {
+		ChatView(ChatViewProps{Tokens: tok, State: sSec})
+	}, 720, 480)
+	defer ttS.Close()
+	ttS.Frame()
+	rIn, ok := ttS.Find("Secret value API_TOKEN")
+	if !ok {
+		t.Fatal("expected secret input")
+	}
+	ttS.ClickAt(ui.Point{X: rIn.X + 8, Y: rIn.Y + rIn.H/2})
+	ttS.Type("secret-123")
+	ttS.Frame()
+	rSub, ok := ttS.Find(tok.T(i18n.KeyChatSecretSubmit))
+	if !ok {
+		t.Fatal("expected secret submit button")
+	}
+	ttS.ClickAt(ui.Point{X: rSub.X + rSub.W/2, Y: rSub.Y + rSub.H/2})
+	ttS.Frame()
+	if seenReq == nil || seenReq.Title != "Enter Token" || sSec.ActiveSecret.Peek() == nil {
+		t.Fatalf("expected ActiveSecret preserved for wired OnSubmitSecret, seen=%+v cur=%+v",
+			seenReq, sSec.ActiveSecret.Peek())
+	}
+	assertReactiveClean(t, ttS)
 }

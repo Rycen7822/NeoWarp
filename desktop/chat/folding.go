@@ -177,7 +177,7 @@ func GroupToolBlocks(rowID string, blocks []ToolBlock) []ToolSegment {
 		}
 		flush()
 		out = append(out, ToolSegment{
-			RunKey:  rowID + ":solo:" + b.ID,
+			RunKey:  rowID + ":blk:" + b.ID,
 			Grouped: false,
 			Blocks:  []ToolBlock{b},
 		})
@@ -608,8 +608,12 @@ func computeTurnFoldReactive(
 			if r == nil || r.TurnID == "" || !settled[r.TurnID] {
 				continue
 			}
+			if reactive && r.turnSummaryRev != nil {
+				_ = r.turnSummaryRev.Get()
+			}
 			if r.TurnSummary != nil {
-				summaryByTurn[r.TurnID] = r.TurnSummary
+				cp := *r.TurnSummary
+				summaryByTurn[r.TurnID] = &cp
 			}
 			if r.Role == RoleUser || r.OutlivesTurn || r.ExplainsTurn || r.HasReceipt || r.ReportsFailure {
 				continue
