@@ -25,6 +25,8 @@ const (
 	UIActionFileOpenChanged UIActionKind = "file.open_changed"
 	UIActionBotChatsOpen    UIActionKind = "bot.chats.open"
 	UIActionOfferProposal   UIActionKind = "offer.proposal"
+	UIActionRenderPrompt    UIActionKind = "ui.render_prompt"
+	UIActionPreviewCapture  UIActionKind = "ui.preview_capture"
 )
 
 type UIActionStatus string
@@ -61,6 +63,17 @@ type UIActionRequest struct {
 	OfferTitle       string               `json:"offer_title,omitempty"`
 	OfferSummary     string               `json:"offer_summary,omitempty"`
 	OfferPayload     map[string]any       `json:"offer_payload,omitempty"`
+	PromptID         string               `json:"prompt_id,omitempty"`
+	PromptTitle      string               `json:"prompt_title,omitempty"`
+	OpenUISource     string               `json:"openui_source,omitempty"`
+	PromptSchema     map[string]any       `json:"prompt_schema,omitempty"`
+	AllowNoteOnly    bool                 `json:"allow_note_only,omitempty"`
+	TimeoutMs        int64                `json:"timeout_ms,omitempty"`
+	CaptureKind      string               `json:"capture_kind,omitempty"`
+	CaptureSource    string               `json:"capture_source,omitempty"`
+	CaptureWidth     int                  `json:"capture_width,omitempty"`
+	CaptureHeight    int                  `json:"capture_height,omitempty"`
+	CaptureDark      bool                 `json:"capture_dark,omitempty"`
 	PolicyAction     policy.ActionKind    `json:"policy_action,omitempty"`
 	RiskLevel        policy.Level         `json:"risk_level,omitempty"`
 }
@@ -76,9 +89,14 @@ type ConfirmationCard struct {
 }
 
 type UIActionReceipt struct {
-	TabID   string   `json:"tab_id,omitempty"`
-	Focused bool     `json:"focused"`
-	Opened  []string `json:"opened,omitempty"`
+	TabID               string   `json:"tab_id,omitempty"`
+	Focused             bool     `json:"focused"`
+	Opened              []string `json:"opened,omitempty"`
+	CapturePNGBase64    string   `json:"capture_png_base64,omitempty"`
+	CaptureWidth        int      `json:"capture_width,omitempty"`
+	CaptureHeight       int      `json:"capture_height,omitempty"`
+	CaptureDiagnostics  []string `json:"capture_diagnostics,omitempty"`
+	CaptureOverflowHint bool     `json:"capture_overflow_hint,omitempty"`
 }
 
 type UIActionOutcome struct {
@@ -185,7 +203,8 @@ func (c *UIActionController) Dispatch(ctx context.Context, req UIActionRequest) 
 		return UIActionOutcome{Status: UIStatusDenied, Reason: "memory_tidy forbids all tool actions"}, ErrUIActionDenied
 	}
 	if initiator == policy.InitiatorLookAround &&
-		(norm.Focus || norm.Kind == UIActionOfferProposal || norm.Kind == UIActionBotChatsOpen) {
+		(norm.Focus || norm.Kind == UIActionOfferProposal ||
+			norm.Kind == UIActionBotChatsOpen || norm.Kind == UIActionRenderPrompt) {
 		c.recordAudit(ctx, norm, initiator, string(policy.LevelL0), "deny", "look_around_read_only_only")
 		return UIActionOutcome{Status: UIStatusDenied, Reason: "look_around permits only background file views"}, ErrUIActionDenied
 	}
@@ -316,12 +335,15 @@ func (c *UIActionController) recordAudit(
 	riskLevel, decision, reason string,
 ) {
 	detail := map[string]any{
-		"kind":       req.Kind,
-		"path":       req.Path,
-		"chat_id":    req.ChatID,
-		"focus":      req.Focus,
-		"offer_kind": req.OfferKind,
-		"reason":     reason,
+		"kind":         req.Kind,
+		"path":         req.Path,
+		"chat_id":      req.ChatID,
+		"focus":        req.Focus,
+		"offer_kind":   req.OfferKind,
+		"prompt_id":    req.PromptID,
+		"mode":         req.Mode,
+		"capture_kind": req.CaptureKind,
+		"reason":       reason,
 	}
 	insertAuditEvent(ctx, c.db, c.nowFn, req.BotID, req.SessionID, initiator, string(req.Kind), riskLevel, decision, detail)
 }
@@ -380,6 +402,46 @@ func normalizeAndValidateUIAction(req UIActionRequest) (UIActionRequest, error) 
 	case UIActionOfferProposal:
 		if out.OfferKind == "" || out.OfferTitle == "" {
 			return out, fmt.Errorf("%w: offer.proposal requires offer_kind and offer_title", ErrInvalidArgument)
+		}
+	case UIActionRenderPrompt:
+		out.PromptID = strings.TrimSpace(out.PromptID)
+		out.PromptTitle = strings.TrimSpace(out.PromptTitle)
+		out.OpenUISource = strings.TrimSpace(out.OpenUISource)
+		if out.Mode == "" {
+			out.Mode = UIPromptModeAwaitAnswer
+		}
+		if out.Mode != UIPromptModeAwaitAnswer && out.Mode != UIPromptModeAnswerLater {
+			return out, fmt.Errorf("%w: invalid ui.render_prompt mode %q", ErrInvalidArgument, out.Mode)
+		}
+		if out.OpenUISource == "" && len(out.PromptSchema) > 0 {
+			built, err := BuildOpenUIFromJSONSchema(out.PromptTitle, out.PromptSchema)
+			if err != nil {
+				return out, err
+			}
+			out.OpenUISource = built
+		}
+		if out.OpenUISource == "" {
+			return out, fmt.Errorf("%w: ui.render_prompt requires openui_source or prompt_schema", ErrInvalidArgument)
+		}
+		if out.TimeoutMs < 0 {
+			return out, fmt.Errorf("%w: timeout_ms must be >= 0", ErrInvalidArgument)
+		}
+	case UIActionPreviewCapture:
+		out.Focus = false
+		out.CaptureKind = strings.ToLower(strings.TrimSpace(out.CaptureKind))
+		if out.CaptureKind == "" {
+			out.CaptureKind = "openui"
+		}
+		switch out.CaptureKind {
+		case "openui", "svg", "diagram", "math":
+		default:
+			return out, fmt.Errorf("%w: unsupported capture_kind %q", ErrInvalidArgument, req.CaptureKind)
+		}
+		if strings.TrimSpace(out.CaptureSource) == "" {
+			return out, fmt.Errorf("%w: ui.preview_capture requires capture_source", ErrInvalidArgument)
+		}
+		if out.CaptureWidth < 0 || out.CaptureHeight < 0 {
+			return out, fmt.Errorf("%w: capture dimensions must be >= 0", ErrInvalidArgument)
 		}
 	default:
 		return out, fmt.Errorf("%w: unknown UI action kind %q", ErrInvalidArgument, out.Kind)
@@ -501,6 +563,14 @@ func buildConfirmationCard(req UIActionRequest) ConfirmationCard {
 			summary = fmt.Sprintf("Open changed files in %s mode (focus=%v)", req.Mode, req.Focus)
 		case UIActionBotChatsOpen:
 			summary = fmt.Sprintf("Open chat %s (focus=%v)", req.ChatID, req.Focus)
+		case UIActionRenderPrompt:
+			label := req.PromptTitle
+			if label == "" {
+				label = req.PromptID
+			}
+			summary = fmt.Sprintf("Render UI prompt %q (%s, focus=%v)", label, req.Mode, req.Focus)
+		case UIActionPreviewCapture:
+			summary = fmt.Sprintf("Capture offscreen %s preview (%dx%d)", req.CaptureKind, req.CaptureWidth, req.CaptureHeight)
 		default:
 			summary = fmt.Sprintf("Approve %s", req.OfferKind)
 		}

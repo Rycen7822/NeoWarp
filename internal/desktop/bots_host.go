@@ -5,8 +5,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
+	"time"
+	"weak"
 
+	bothome "github.com/Rycen7822/NeoWarp/internal/bots/home"
 	"github.com/Rycen7822/NeoWarp/internal/config"
 	botsui "github.com/Rycen7822/NeoWarp/internal/desktop/bots"
 	chatui "github.com/Rycen7822/NeoWarp/internal/desktop/chat"
@@ -938,15 +943,219 @@ func (sh *Shell) renderBotsSidebarPanel(tokens kit.Tokens, onCollapse func()) {
 	})
 }
 
+var (
+	botHomeWidgetsMu sync.Mutex
+	botHomeWidgets   = make(map[weak.Pointer[Shell]]*ui.Signal[[]bothome.HomeWidgetRecord])
+)
+
+func (sh *Shell) botHomeWidgetsSignal() *ui.Signal[[]bothome.HomeWidgetRecord] {
+	if sh == nil {
+		return nil
+	}
+	wp := weak.Make(sh)
+	botHomeWidgetsMu.Lock()
+	defer botHomeWidgetsMu.Unlock()
+	if sig, ok := botHomeWidgets[wp]; ok {
+		return sig
+	}
+	sig := ui.NewSignalFunc[[]bothome.HomeWidgetRecord](nil, nil)
+	botHomeWidgets[wp] = sig
+	runtime.AddCleanup(sh, func(key weak.Pointer[Shell]) {
+		botHomeWidgetsMu.Lock()
+		delete(botHomeWidgets, key)
+		botHomeWidgetsMu.Unlock()
+	}, wp)
+	return sig
+}
+
+func (sh *Shell) refreshBotHomeWidgetsAsync(
+	mod *botsui.Module,
+	widgetsSig *ui.Signal[[]bothome.HomeWidgetRecord],
+	botID string,
+) {
+	if sh == nil || mod == nil || widgetsSig == nil || sh.wb == nil || sh.wb.ade == nil {
+		return
+	}
+	cleanBotID := strings.TrimSpace(botID)
+	if cleanBotID == "" {
+		sh.postUI(func() {
+			widgetsSig.Set(nil)
+		})
+		return
+	}
+	if !sh.wb.ade.DaemonConnected() && sh.wb.ade.cfg.DaemonDialer == nil {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		list, err := sh.wb.ade.ListBotWidgets(ctx, cleanBotID)
+		if err != nil {
+			return
+		}
+		sh.postUI(func() {
+			if strings.TrimSpace(mod.State.SelectedBotID.Peek()) != cleanBotID {
+				return
+			}
+			widgetsSig.Set(list)
+		})
+	}()
+}
+
+func (sh *Shell) editBotHomeWidgetAsync(
+	mod *botsui.Module,
+	widgetsSig *ui.Signal[[]bothome.HomeWidgetRecord],
+	botID, widgetID, fieldKey string,
+	value any,
+	expectedRev int64,
+) {
+	if sh == nil || mod == nil || widgetsSig == nil || sh.wb == nil || sh.wb.ade == nil {
+		return
+	}
+	cleanBotID := strings.TrimSpace(botID)
+	cleanWidgetID := strings.TrimSpace(widgetID)
+	cleanField := strings.TrimSpace(fieldKey)
+	if cleanBotID == "" || cleanWidgetID == "" || cleanField == "" {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		updated, err := sh.wb.ade.EditBotWidget(ctx, cleanBotID, cleanWidgetID, cleanField, value, expectedRev)
+		if err != nil {
+			sh.refreshBotHomeWidgetsAsync(mod, widgetsSig, cleanBotID)
+			return
+		}
+		sh.postUI(func() {
+			if strings.TrimSpace(mod.State.SelectedBotID.Peek()) != cleanBotID {
+				return
+			}
+			cur := widgetsSig.Peek()
+			next := make([]bothome.HomeWidgetRecord, len(cur))
+			replaced := false
+			for i := range cur {
+				if cur[i].ID == updated.ID {
+					next[i] = updated
+					replaced = true
+				} else {
+					next[i] = cur[i]
+				}
+			}
+			if !replaced {
+				next = append(next, updated)
+			}
+			widgetsSig.Set(next)
+		})
+	}()
+}
+
+func (sh *Shell) deleteBotHomeWidgetAsync(
+	mod *botsui.Module,
+	widgetsSig *ui.Signal[[]bothome.HomeWidgetRecord],
+	botID, widgetID string,
+) {
+	if sh == nil || mod == nil || widgetsSig == nil || sh.wb == nil || sh.wb.ade == nil {
+		return
+	}
+	cleanBotID := strings.TrimSpace(botID)
+	cleanWidgetID := strings.TrimSpace(widgetID)
+	if cleanBotID == "" || cleanWidgetID == "" {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if _, err := sh.wb.ade.DeleteBotWidget(ctx, cleanBotID, cleanWidgetID); err != nil {
+			return
+		}
+		sh.postUI(func() {
+			if strings.TrimSpace(mod.State.SelectedBotID.Peek()) != cleanBotID {
+				return
+			}
+			cur := widgetsSig.Peek()
+			next := make([]bothome.HomeWidgetRecord, 0, len(cur))
+			for _, w := range cur {
+				if w.ID != cleanWidgetID {
+					next = append(next, w)
+				}
+			}
+			widgetsSig.Set(next)
+		})
+		sh.refreshBotHomeWidgetsAsync(mod, widgetsSig, cleanBotID)
+	}()
+}
+
+func (sh *Shell) handleBotHomeWidgetAction(botID string, widget bothome.HomeWidgetRecord, ev openui.ActionEvent) {
+	if sh == nil {
+		return
+	}
+	cleanBotID := strings.TrimSpace(botID)
+	var sess *chatui.SessionState
+	if sh.wb != nil && sh.wb.ade != nil && cleanBotID != "" {
+		if sh.activeChatTab != nil {
+			if activeTabID := strings.TrimSpace(sh.activeChatTab.Peek()); activeTabID != "" {
+				if activeSess := sh.ChatSessionForTab(activeTabID); activeSess != nil && activeSess.EnableOpenUI {
+					if bID, _, ok := sh.botForSessionID(activeSess.SessionID); ok && bID == cleanBotID {
+						sess = activeSess
+					}
+				}
+			}
+		}
+		if sess == nil {
+			sh.wb.ade.ForEachChatSession(func(candidate *chatui.SessionState) {
+				if sess != nil || candidate == nil || !candidate.EnableOpenUI {
+					return
+				}
+				if bID, _, ok := sh.botForSessionID(candidate.SessionID); ok && bID == cleanBotID {
+					sess = candidate
+				}
+			})
+		}
+		if sess == nil && ev.Type == "continue_conversation" {
+			if tabID := sh.OpenBotChatTab(cleanBotID, "main", "", true); tabID != "" {
+				sess = sh.ChatSessionForTab(tabID)
+			}
+		}
+	}
+	if sess == nil {
+		sessID := "bot-" + cleanBotID + "-main"
+		if cleanBotID == "" {
+			sessID = "bot-widget-main"
+		}
+		sess = chatui.NewSessionState(sessID, widget.Title)
+		sess.EnableOpenUI = true
+		sess.IsBotSession = true
+	}
+	sh.handleBotOpenUIAction(sess, ev)
+}
+
 func (sh *Shell) renderBotHomePane(tokens kit.Tokens) {
 	mod := sh.ensureBotsModule()
 	if mod == nil {
 		return
 	}
+	widgetsSig := sh.botHomeWidgetsSignal()
+	ui.Untrack(func() struct{} {
+		ui.Watch(mod.State.SelectedBotID.Get, func(botID, _ string) {
+			sh.refreshBotHomeWidgetsAsync(mod, widgetsSig, botID)
+		})
+		return struct{}{}
+	})
+	if curBotID := strings.TrimSpace(mod.State.SelectedBotID.Peek()); curBotID != "" {
+		sh.refreshBotHomeWidgetsAsync(mod, widgetsSig, curBotID)
+	}
 	botsui.HomePanelView(botsui.HomePanelProps{
-		Tokens:  tokens,
-		Module:  mod,
-		OnClose: func() { sh.SetMode(ModeTerminal) },
+		Tokens:         tokens,
+		Module:         mod,
+		OnClose:        func() { sh.SetMode(ModeTerminal) },
+		WidgetsSignal:  widgetsSig,
+		OnWidgetAction: sh.handleBotHomeWidgetAction,
+		OnWidgetEdit: func(botID, widgetID, fieldKey string, value any, expectedRev int64) {
+			sh.editBotHomeWidgetAsync(mod, widgetsSig, botID, widgetID, fieldKey, value, expectedRev)
+		},
+		OnWidgetDelete: func(botID, widgetID string) {
+			sh.deleteBotHomeWidgetAsync(mod, widgetsSig, botID, widgetID)
+		},
 	})
 }
 

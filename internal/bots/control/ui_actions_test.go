@@ -289,3 +289,106 @@ func TestDesktopBridgeUIExecutor(t *testing.T) {
 		t.Fatalf("ErrNoDesktopRegistered race must map to ErrRendererUnavailable, got %v", err)
 	}
 }
+
+func TestUIActionPreviewCaptureAndRenderPromptPolicy(t *testing.T) {
+	ctx := context.Background()
+	engCfg := policy.DefaultEngineConfig()
+	engCfg.Policy.DenyUnattendedL3 = true
+	eng, err := policy.NewEngine(engCfg)
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+
+	var lastReq UIActionRequest
+	exec := UIActionExecutorFunc(func(_ context.Context, req UIActionRequest) (UIActionReceipt, error) {
+		lastReq = req
+		if req.Kind == UIActionPreviewCapture {
+			return UIActionReceipt{
+				Focused:             false,
+				CapturePNGBase64:    "iVBORw0KGgo=",
+				CaptureWidth:        640,
+				CaptureHeight:       360,
+				CaptureDiagnostics:  []string{"ok"},
+				CaptureOverflowHint: true,
+			}, nil
+		}
+		return UIActionReceipt{TabID: "prompt-1", Focused: req.Focus}, nil
+	})
+	ctrl := NewUIActionController(UIActionConfig{
+		AutoApproveUIActions: func() bool { return false },
+		PolicyEngine:         eng,
+		Executor:             exec,
+	})
+
+	capOut, err := ctrl.Dispatch(ctx, UIActionRequest{
+		Kind:          UIActionPreviewCapture,
+		BotID:         "bot-1",
+		Initiator:     policy.InitiatorPerson,
+		CaptureSource: `root = Card("Health")`,
+		CaptureWidth:  640,
+		CaptureHeight: 360,
+		CaptureDark:   true,
+		Focus:         true,
+	})
+	if err != nil || capOut.Status != UIStatusExecuted || capOut.Receipt == nil {
+		t.Fatalf("Dispatch(preview_capture) = (%+v, %v)", capOut, err)
+	}
+	if lastReq.CaptureKind != "openui" || lastReq.Focus {
+		t.Fatalf("preview_capture must default kind=openui and force Focus=false: %+v", lastReq)
+	}
+	if capOut.Receipt.CapturePNGBase64 != "iVBORw0KGgo=" ||
+		capOut.Receipt.CaptureWidth != 640 ||
+		capOut.Receipt.CaptureHeight != 360 ||
+		!capOut.Receipt.CaptureOverflowHint {
+		t.Fatalf("unexpected preview_capture receipt: %+v", capOut.Receipt)
+	}
+
+	for _, bad := range []UIActionRequest{
+		{Kind: UIActionPreviewCapture, CaptureKind: "html", CaptureSource: "<div/>"},
+		{Kind: UIActionPreviewCapture, CaptureKind: "svg", CaptureSource: "   "},
+		{Kind: UIActionPreviewCapture, CaptureKind: "svg", CaptureSource: "<svg/>", CaptureWidth: -1},
+	} {
+		if _, err := ctrl.Dispatch(ctx, bad); !errors.Is(err, ErrInvalidArgument) {
+			t.Fatalf("invalid preview_capture %+v err = %v, want ErrInvalidArgument", bad, err)
+		}
+	}
+
+	if _, err := ctrl.Dispatch(ctx, UIActionRequest{
+		Kind:          UIActionPreviewCapture,
+		BotID:         "bot-1",
+		Initiator:     policy.InitiatorMemoryTidy,
+		CaptureKind:   "svg",
+		CaptureSource: "<svg/>",
+	}); !errors.Is(err, ErrUIActionDenied) {
+		t.Fatalf("memory_tidy preview_capture err = %v, want ErrUIActionDenied", err)
+	}
+
+	if _, err := ctrl.Dispatch(ctx, UIActionRequest{
+		Kind:          UIActionPreviewCapture,
+		BotID:         "bot-1",
+		Initiator:     policy.InitiatorSchedule,
+		CaptureKind:   "svg",
+		CaptureSource: "<svg/>",
+		PolicyAction:  policy.ActionMergePR,
+	}); !errors.Is(err, ErrUnattendedL3Blocked) {
+		t.Fatalf("unattended L3 preview_capture err = %v, want ErrUnattendedL3Blocked", err)
+	}
+
+	bridge := &fakeDesktopBridge{
+		attached: true,
+		receipt: UIActionReceipt{
+			CapturePNGBase64:    "AAAA",
+			CaptureWidth:        800,
+			CaptureHeight:       400,
+			CaptureOverflowHint: false,
+		},
+	}
+	rec, err := NewDesktopBridgeUIExecutor(bridge).ExecuteUIAction(ctx, UIActionRequest{
+		Kind:          UIActionPreviewCapture,
+		CaptureKind:   "math",
+		CaptureSource: `x^2 + y^2 = z^2`,
+	})
+	if err != nil || rec.CapturePNGBase64 != "AAAA" || rec.CaptureWidth != 800 {
+		t.Fatalf("DesktopBridgeUIExecutor preview_capture round-trip = (%+v, %v)", rec, err)
+	}
+}

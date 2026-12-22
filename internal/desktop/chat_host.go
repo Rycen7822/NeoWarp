@@ -11,11 +11,14 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
 	"time"
+	"weak"
 
+	"github.com/Rycen7822/NeoWarp/internal/bots/control"
 	"github.com/Rycen7822/NeoWarp/internal/config"
 	botsui "github.com/Rycen7822/NeoWarp/internal/desktop/bots"
 	chatui "github.com/Rycen7822/NeoWarp/internal/desktop/chat"
@@ -493,6 +496,176 @@ func (sh *Shell) bindChatSessionCallbacks(sess *chatui.SessionState) {
 	sess.OnToggleBotHome = func() {
 		sh.ToggleBotHomeForSession(sess.SessionID)
 	}
+	sess.OnSubmitSecret = func(key, value, scope string) {
+		sh.handleSessionSubmitSecret(sess, key, value, scope)
+	}
+	sess.OnReportNotDrawn = func(surfaceID string, diagnostics []openui.Diagnostic) {
+		sh.handleSessionReportNotDrawn(sess, surfaceID, diagnostics)
+	}
+	sess.OnFollowUp = func(prompt string) {
+		sh.handleSessionFollowUp(sess, prompt)
+	}
+}
+
+var (
+	sessionPromptsMu sync.Mutex
+	sessionPrompts   = make(map[weak.Pointer[Shell]]map[string]string)
+)
+
+// SetSessionActiveUIPromptID binds or clears the active blocking/deferred UI prompt ID
+// associated with sessionID so OpenUI not_drawn callbacks can report diagnostics to neowarpd.
+func (sh *Shell) SetSessionActiveUIPromptID(sessionID, promptID string) {
+	if sh == nil {
+		return
+	}
+	cleanSess := strings.TrimSpace(sessionID)
+	if cleanSess == "" {
+		return
+	}
+	wp := weak.Make(sh)
+	sessionPromptsMu.Lock()
+	defer sessionPromptsMu.Unlock()
+	m := sessionPrompts[wp]
+	if m == nil {
+		if strings.TrimSpace(promptID) == "" {
+			return
+		}
+		m = make(map[string]string)
+		sessionPrompts[wp] = m
+		runtime.AddCleanup(sh, func(key weak.Pointer[Shell]) {
+			sessionPromptsMu.Lock()
+			delete(sessionPrompts, key)
+			sessionPromptsMu.Unlock()
+		}, wp)
+	}
+	cleanPrompt := strings.TrimSpace(promptID)
+	if cleanPrompt == "" {
+		delete(m, cleanSess)
+		return
+	}
+	m[cleanSess] = cleanPrompt
+}
+
+// ActiveUIPromptIDForSession returns the active UI prompt ID bound to sessionID, if any.
+func (sh *Shell) ActiveUIPromptIDForSession(sessionID string) string {
+	if sh == nil {
+		return ""
+	}
+	cleanSess := strings.TrimSpace(sessionID)
+	if cleanSess == "" {
+		return ""
+	}
+	wp := weak.Make(sh)
+	sessionPromptsMu.Lock()
+	defer sessionPromptsMu.Unlock()
+	if m := sessionPrompts[wp]; m != nil {
+		return m[cleanSess]
+	}
+	return ""
+}
+
+func (sh *Shell) handleSessionSubmitSecret(sess *chatui.SessionState, key, value, scope string) {
+	if sess == nil {
+		return
+	}
+	sess.ClearActiveSecret()
+	if sh == nil || (!sess.IsBotSession && !isBotChatSessionID(sess.SessionID)) {
+		return
+	}
+	cleanKey := strings.TrimSpace(key)
+	if cleanKey == "" || value == "" || sh.wb == nil || sh.wb.ade == nil {
+		return
+	}
+	botID := sh.botIDForSession(sess)
+	if botID == "" {
+		if bID, _, ok := sh.botForSessionID(sess.SessionID); ok {
+			botID = bID
+		}
+	}
+	if botID == "" {
+		return
+	}
+	req := control.SecretStoreRequest{
+		BotID:     botID,
+		SessionID: sess.SessionID,
+		Key:       cleanKey,
+		Value:     value,
+		Scope:     control.SecretScope(strings.TrimSpace(scope)),
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_, _ = sh.wb.ade.SubmitBotSecret(ctx, req)
+	}()
+}
+
+func (sh *Shell) handleSessionReportNotDrawn(sess *chatui.SessionState, surfaceID string, diagnostics []openui.Diagnostic) {
+	if sh == nil || sess == nil || (!sess.EnableOpenUI && !sess.IsBotSession && !isBotChatSessionID(sess.SessionID)) {
+		return
+	}
+	if sh.wb == nil || sh.wb.ade == nil {
+		return
+	}
+	promptID := sh.ActiveUIPromptIDForSession(sess.SessionID)
+	if promptID == "" {
+		if trimmed, ok := strings.CutPrefix(strings.TrimSpace(surfaceID), "prompt:"); ok {
+			promptID = strings.TrimSpace(trimmed)
+		}
+	}
+	if promptID == "" {
+		return
+	}
+	msgs := make([]string, 0, len(diagnostics))
+	for _, d := range diagnostics {
+		msg := strings.TrimSpace(d.Message)
+		if msg == "" {
+			msg = strings.TrimSpace(d.Code)
+		}
+		if msg != "" {
+			msgs = append(msgs, msg)
+		}
+	}
+	if len(msgs) == 0 {
+		msgs = []string{"openui root not drawn"}
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_, _ = sh.wb.ade.ReportBotUIPromptNotDrawn(ctx, promptID, msgs)
+	}()
+}
+
+func (sh *Shell) handleSessionFollowUp(sess *chatui.SessionState, prompt string) {
+	if sh == nil || sess == nil {
+		return
+	}
+	clean := strings.TrimSpace(prompt)
+	if clean == "" {
+		return
+	}
+	if sh.wb == nil || sh.wb.ade == nil {
+		if sess.Draft != nil {
+			sess.Draft.Set(clean)
+		}
+		return
+	}
+	mode := chatui.DeliverySend
+	if sess.Busy.Peek() {
+		if sess.QueueFollowUps.Peek() {
+			mode = chatui.DeliveryQueue
+		} else {
+			mode = chatui.DeliverySteer
+		}
+	}
+	sh.sendChatPayload(sess, chatui.SendPayload{
+		Text:           clean,
+		Mode:           mode,
+		PermissionMode: sess.PermissionMode.Peek(),
+		ModelID:        sess.ModelID.Peek(),
+		Effort:         sess.Effort.Peek(),
+		FastMode:       sess.FastMode.Peek(),
+		PlanMode:       sess.PlanMode.Peek(),
+	})
 }
 
 func (sh *Shell) applySettingsToChatSession(sess *chatui.SessionState, st config.Settings) {
@@ -869,10 +1042,15 @@ func (sh *Shell) chatActionsFor(sess *chatui.SessionState, coverPaneID string) c
 }
 
 func (sh *Shell) handleBotOpenUIAction(sess *chatui.SessionState, ev openui.ActionEvent) {
-	if sess == nil || !sess.EnableOpenUI {
+	if sh == nil || sess == nil || !sess.EnableOpenUI {
 		return
 	}
 	switch ev.Type {
+	case "copy_to_clipboard":
+		text, _ := ev.Params["text"].(string)
+		if text != "" {
+			sh.copyToClipboard(text)
+		}
 	case "continue_conversation":
 		text := openui.FormatActionMessage(ev)
 		if text == "" {

@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/internal/bots/control"
 	chatui "github.com/Rycen7822/NeoWarp/internal/desktop/chat"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/declarative"
+	"github.com/Rycen7822/NeoWarp/internal/desktop/declarative/previewcapture"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/preview"
 	termcontract "github.com/Rycen7822/NeoWarp/internal/terminal"
@@ -45,6 +47,8 @@ func (b *DesktopBridge) handleUIExecute(ctx context.Context, raw json.RawMessage
 		return b.execBotChatsOpen(ctx, req)
 	case string(control.UIActionOfferProposal):
 		return b.execOfferProposal(ctx, req)
+	case string(control.UIActionPreviewCapture):
+		return b.execPreviewCapture(ctx, req)
 	case "tab.list":
 		return b.execTabList(ctx)
 	case "tab.create":
@@ -168,6 +172,37 @@ func (b *DesktopBridge) execOfferProposal(ctx context.Context, req control.UIAct
 		}
 		return control.UIActionReceipt{TabID: b.sh.currentActiveTabID()}, nil
 	})
+}
+
+func (b *DesktopBridge) execPreviewCapture(ctx context.Context, req control.UIActionRequest) (control.UIActionReceipt, error) {
+	kind := strings.ToLower(strings.TrimSpace(req.CaptureKind))
+	if kind == "" {
+		kind = "openui"
+	}
+	if strings.TrimSpace(req.CaptureSource) == "" {
+		return control.UIActionReceipt{}, invalidParams("ui.preview_capture requires capture_source")
+	}
+	res, err := previewcapture.Capture(ctx, previewcapture.CaptureRequest{
+		Kind:   kind,
+		Source: req.CaptureSource,
+		Width:  req.CaptureWidth,
+		Height: req.CaptureHeight,
+		Dark:   req.CaptureDark,
+	})
+	if err != nil {
+		if errors.Is(err, previewcapture.ErrEmptySource) || errors.Is(err, previewcapture.ErrUnsupportedKind) {
+			return control.UIActionReceipt{}, invalidParams(err.Error())
+		}
+		return control.UIActionReceipt{}, err
+	}
+	return control.UIActionReceipt{
+		Focused:             false,
+		CapturePNGBase64:    base64.StdEncoding.EncodeToString(res.PNG),
+		CaptureWidth:        res.Width,
+		CaptureHeight:       res.Height,
+		CaptureDiagnostics:  res.Diagnostics,
+		CaptureOverflowHint: res.OverflowHint,
+	}, nil
 }
 
 type desktopTabInfo struct {
