@@ -637,6 +637,7 @@ func (sh *Shell) hydrateChatHistoryForBotAsync(sess *chatui.SessionState, botID 
 
 	waitChatForkSync(ctx, sess.SessionID)
 	startLiveGen, startOpts := sh.snapshotChatSyncMeta(sess)
+	startQueueSeq := sh.chatQueueSeq(sess)
 	_ = client.Call(ctx, rpcv1.MethodChatSubscribe, map[string]any{"session_id": sess.SessionID}, nil)
 
 	var botRec *rpcv1.BotRecord
@@ -698,6 +699,13 @@ func (sh *Shell) hydrateChatHistoryForBotAsync(sess *chatui.SessionState, botID 
 		sh.cacheChatHistoryCursor(sess, page.HasMoreBefore, cursor)
 	}
 	sh.wb.ade.discardEarlyChatBuffer(sess.SessionID)
+
+	var queueItems []chatui.QueuedMessage
+	var queueRev string
+	hasQueue := false
+	if sh.chatQueueSeq(sess) == startQueueSeq {
+		queueItems, queueRev, hasQueue = fetchChatQueueList(ctx, client, sess.SessionID)
+	}
 
 	sh.postChatUI(sess, func() {
 		curLiveGen, curOpts := sh.snapshotChatSyncMeta(sess)
@@ -789,7 +797,7 @@ func (sh *Shell) hydrateChatHistoryForBotAsync(sess *chatui.SessionState, botID 
 					sess.ThreadGoal.Set(goalText)
 				}
 			}
-			if !liveAdvanced {
+			if !liveAdvanced && sh.chatQueueSeq(sess) == startQueueSeq {
 				if qp, ok := parseQueuePauseSnapshot(snap.QueuePause, snap.State.QueuePauseJSON); ok {
 					sess.QueuePause.Set(qp)
 				}
@@ -816,9 +824,13 @@ func (sh *Shell) hydrateChatHistoryForBotAsync(sess *chatui.SessionState, botID 
 		if pendingPrompt != nil && !liveAdvanced {
 			sess.ActivePrompt.Set(pendingPrompt)
 		}
+		if hasQueue && sh.chatQueueSeq(sess) == startQueueSeq {
+			sess.Queue.Set(queueItems)
+			if sess.QueueRevision != nil {
+				sess.QueueRevision.Set(queueRev)
+			}
+		}
 	})
-
-	sh.refreshChatQueueUI(ctx, client, sess)
 }
 
 func (sh *Shell) loadOlderChatHistoryAsync(sess *chatui.SessionState, cursor string, limit int) {
@@ -2085,6 +2097,7 @@ func (sh *Shell) syncChatSessionAgentAsync(
 					return
 				}
 				if prevAgent != "" && strings.EqualFold(strings.TrimSpace(sess.AgentID.Peek()), targetAgent) {
+					sh.bumpChatLocalOptGen(sess, "agent", "model", "effort", "fast")
 					sess.AgentID.Set(prevAgent)
 					sess.AgentLabel.Set(chatui.AgentDisplayName(prevAgent))
 					sess.ModelID.Set(prevModel)

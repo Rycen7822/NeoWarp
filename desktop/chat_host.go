@@ -1556,7 +1556,26 @@ func (sh *Shell) chatActionsFor(sess *chatui.SessionState, coverPaneID string) c
 				}
 			}
 			trimmedEffort := strings.TrimSpace(effort)
-			sh.bumpChatLocalOptGen(sess, "agent", "model", "effort", "fast")
+			if agentChanged {
+				sh.bumpChatLocalOptGen(sess, "agent", "model", "effort", "fast")
+			} else {
+				var changed []string
+				if trimmedModel != prevModel {
+					changed = append(changed, "model")
+				}
+				if trimmedEffort != prevEffort {
+					changed = append(changed, "effort")
+				}
+				if effectiveFast != prevFast {
+					changed = append(changed, "fast")
+				}
+				if len(changed) == 0 && trimmedModel == "" {
+					changed = append(changed, "model")
+				}
+				if len(changed) > 0 {
+					sh.bumpChatLocalOptGen(sess, changed...)
+				}
+			}
 			sess.Effort.Set(trimmedEffort)
 			sess.FastMode.Set(effectiveFast)
 			if agentChanged {

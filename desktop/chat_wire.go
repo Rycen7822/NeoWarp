@@ -1367,6 +1367,7 @@ func (h *ADEHost) syncChatQueueAndPauseAsync(sess *chatui.SessionState) {
 		return
 	}
 	startGen := h.chatLiveEventGen(sess)
+	startQueueSeq := h.bumpChatQueueSeq(sess)
 	go func() {
 		staleReruns := 0
 		for {
@@ -1375,7 +1376,7 @@ func (h *ADEHost) syncChatQueueAndPauseAsync(sess *chatui.SessionState) {
 				h.clearADEQueueSync(sessID)
 				return
 			}
-			stale := h.runChatQueueSyncOnce(nextClient, sess, startGen)
+			stale := h.runChatQueueSyncOnce(nextClient, sess, startGen, startQueueSeq)
 			wantRerun := stale && staleReruns < maxStaleQueueSyncReruns
 			rerun, fromDirty := h.finishOrContinueADEQueueSync(sessID, sess, wantRerun)
 			if !rerun {
@@ -1387,6 +1388,7 @@ func (h *ADEHost) syncChatQueueAndPauseAsync(sess *chatui.SessionState) {
 				staleReruns++
 			}
 			startGen = h.chatLiveEventGen(sess)
+			startQueueSeq = h.bumpChatQueueSeq(sess)
 		}
 	}()
 }
@@ -1395,6 +1397,7 @@ func (h *ADEHost) runChatQueueSyncOnce(
 	client *ipc.Client,
 	sess *chatui.SessionState,
 	startGen uint64,
+	startQueueSeq uint64,
 ) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -1417,7 +1420,7 @@ func (h *ADEHost) runChatQueueSyncOnce(
 	if !hasSnap && !hasQueue {
 		return false
 	}
-	if pendingChatUI.isClosed(sess) {
+	if pendingChatUI.isClosed(sess) || h.chatQueueSeq(sess) != startQueueSeq {
 		return false
 	}
 	if h.chatLiveEventGen(sess) > startGen {
@@ -1440,7 +1443,7 @@ func (h *ADEHost) runChatQueueSyncOnce(
 	rev := strings.TrimSpace(qRes.QueueRevision)
 	qp, hasPause := parseQueuePauseSnapshot(snap.QueuePause, snap.State.QueuePauseJSON)
 	h.applyChatSessionUpdate(sess, func() {
-		if pendingChatUI.isClosed(sess) {
+		if pendingChatUI.isClosed(sess) || h.chatQueueSeq(sess) != startQueueSeq {
 			return
 		}
 		if h.chatLiveEventGen(sess) > startGen {

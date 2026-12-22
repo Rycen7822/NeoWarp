@@ -1011,6 +1011,7 @@ func (b *DesktopBridge) clearDeletedCanvasOnSession(sess *chatui.SessionState, d
 	if sess.CanvasID == nil || strings.TrimSpace(sess.CanvasID.Peek()) != deletedID {
 		return
 	}
+	b.sh.nextCanvasActiveSeq(sess.SessionID)
 	sess.CanvasID.Set("")
 	if sess.CanvasSurfaceID != nil {
 		sess.CanvasSurfaceID.Set("")
@@ -1105,6 +1106,7 @@ func (b *DesktopBridge) handleCanvasSync(ctx context.Context, raw json.RawMessag
 			differentOpen := !params.Open && sess.CanvasOpen != nil && sess.CanvasOpen.Peek() &&
 				curID != "" && recID != "" && curID != recID
 			if !differentOpen {
+				b.sh.nextCanvasActiveSeq(sess.SessionID)
 				sess.SyncCanvas(rec, params.Open)
 			}
 			b.sh.upsertCanvasSummary(sess, rec)
