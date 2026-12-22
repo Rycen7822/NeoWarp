@@ -104,26 +104,28 @@ func (a *Adapter) Descriptor() rpcv1.AgentDescriptor {
 }
 
 type Session struct {
-	spec             LaunchSpec
-	peer             *jsonlrpc.Peer
-	proc             *procutil.JobProcess
-	cfg              adapters.SessionConfig
-	toolFree         bool
-	tempDir          string
-	releaseInst      func()
-	loss             adapters.LossGuard
-	loading          atomic.Bool
-	permMu           sync.Mutex
-	mu               sync.Mutex
-	sessionID        string
-	mode             adapters.PermissionMode
-	model            string
-	effort           string
-	currentWireModel string
-	rawModels        []RawModelEntry
-	toolCalls        map[string]*acpToolCache
-	inFlightPrompts  int
-	closedOnce       sync.Once
+	spec              LaunchSpec
+	peer              *jsonlrpc.Peer
+	proc              *procutil.JobProcess
+	cfg               adapters.SessionConfig
+	toolFree          bool
+	tempDir           string
+	releaseInst       func()
+	loss              adapters.LossGuard
+	loading           atomic.Bool
+	permMu            sync.Mutex
+	mu                sync.Mutex
+	sessionID         string
+	mode              adapters.PermissionMode
+	model             string
+	effort            string
+	currentWireModel  string
+	rawModels         []RawModelEntry
+	toolCalls         map[string]*acpToolCache
+	inFlightPrompts   int
+	turnHadSuccess    bool
+	turnSuccessReason string
+	closedOnce        sync.Once
 }
 
 func BuildLaunchArgs(spec LaunchSpec, cfg adapters.SessionConfig) []string {
@@ -542,6 +544,10 @@ func (s *Session) Send(ctx context.Context, req adapters.PromptRequest) error {
 	s.mu.Lock()
 	s.inFlightPrompts++
 	firstPrompt := s.inFlightPrompts == 1
+	if firstPrompt {
+		s.turnHadSuccess = false
+		s.turnSuccessReason = ""
+	}
 	s.mu.Unlock()
 	if firstPrompt {
 		s.emit(adapters.SessionEvent{
@@ -561,21 +567,66 @@ func (s *Session) Send(ctx context.Context, req adapters.PromptRequest) error {
 		s.inFlightPrompts--
 	}
 	remaining := s.inFlightPrompts
+	if err == nil && !isCancelledStopReason(resp.StopReason) {
+		s.turnHadSuccess = true
+		if reason := strings.TrimSpace(resp.StopReason); reason != "" {
+			s.turnSuccessReason = reason
+		}
+	}
+	hadSuccess := s.turnHadSuccess
+	successReason := s.turnSuccessReason
+	if remaining == 0 {
+		s.turnHadSuccess = false
+		s.turnSuccessReason = ""
+	}
 	s.mu.Unlock()
 	if err != nil {
 		if s.spec.Agent == "antigravity" && IsAntigravitySessionLost(err.Error(), sessID) {
 			s.emitSessionLost(err.Error())
 		}
-		return classifyACPError(err)
+		classified := classifyACPError(err)
+		if remaining == 0 && (req.Steer || hadSuccess) {
+			if hadSuccess {
+				reason := successReason
+				if reason == "" {
+					reason = "end_turn"
+				}
+				s.emit(adapters.SessionEvent{
+					Kind:       adapters.EventTurnCompleted,
+					SessionID:  s.SessionID(),
+					StopReason: reason,
+				})
+			} else {
+				s.emit(adapters.SessionEvent{
+					Kind:      adapters.EventError,
+					SessionID: s.SessionID(),
+					IsError:   true,
+					Detail:    classified.Error(),
+				})
+			}
+		}
+		return classified
 	}
 	if remaining == 0 {
+		stopReason := resp.StopReason
+		if hadSuccess && isCancelledStopReason(stopReason) {
+			stopReason = successReason
+			if stopReason == "" {
+				stopReason = "end_turn"
+			}
+		}
 		s.emit(adapters.SessionEvent{
 			Kind:       adapters.EventTurnCompleted,
 			SessionID:  s.SessionID(),
-			StopReason: resp.StopReason,
+			StopReason: stopReason,
 		})
 	}
 	return nil
+}
+
+func isCancelledStopReason(reason string) bool {
+	r := strings.ToLower(strings.TrimSpace(reason))
+	return r == "cancelled" || r == "canceled" || r == "interrupted"
 }
 
 func (s *Session) Interrupt(_ context.Context) error {
@@ -803,6 +854,7 @@ func (s *Session) handleToolUpdate(u acpUpdatePayload, parsed acpParsedContent) 
 
 	contentText := parsed.joinedText()
 	delta := ""
+	replaceOutput := false
 	nextText := prevText
 	if contentText != "" {
 		if prevText == "" {
@@ -813,6 +865,7 @@ func (s *Session) handleToolUpdate(u acpUpdatePayload, parsed acpParsedContent) 
 			nextText = contentText
 		} else if contentText != prevText {
 			delta = contentText
+			replaceOutput = true
 			nextText = contentText
 		}
 	}
@@ -852,19 +905,20 @@ func (s *Session) handleToolUpdate(u acpUpdatePayload, parsed acpParsedContent) 
 	isErr := statusFailed || outErr
 
 	s.emit(adapters.SessionEvent{
-		Kind:      evKind,
-		SessionID: s.SessionID(),
-		ItemID:    u.ToolCallID,
-		ToolName:  toolName,
-		Delta:     delta,
-		RawInput:  rawIn,
-		RawOutput: rawOut,
-		IsError:   isErr,
-		FilePath:  filePath,
-		DiffPatch: diffPatch,
-		Added:     added,
-		Removed:   removed,
-		ExitCode:  exitCode,
+		Kind:          evKind,
+		SessionID:     s.SessionID(),
+		ItemID:        u.ToolCallID,
+		ToolName:      toolName,
+		Delta:         delta,
+		ReplaceOutput: replaceOutput,
+		RawInput:      rawIn,
+		RawOutput:     rawOut,
+		IsError:       isErr,
+		FilePath:      filePath,
+		DiffPatch:     diffPatch,
+		Added:         added,
+		Removed:       removed,
+		ExitCode:      exitCode,
 	})
 }
 

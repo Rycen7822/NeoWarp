@@ -40,12 +40,32 @@ type HarnessSwitchRequest struct {
 }
 
 type HarnessSwitchResult struct {
-	FromProvider     string
-	ToProvider       string
-	EffectiveMode    delivery.PermissionMode
-	RestoredOriginal bool
-	DividerItemID    string
-	ContextRequired  bool
+	FromProvider       string
+	ToProvider         string
+	EffectiveMode      delivery.PermissionMode
+	RestoredOriginal   bool
+	DividerItemID      string
+	DividerPayloadJSON string
+	DividerCreatedAt   string
+	ContextRequired    bool
+}
+
+// EncodeContextCarryoverHandoff builds a provider_handoff_json payload that
+// requests context-pack injection on the next Send without an original-provider revert target.
+func EncodeContextCarryoverHandoff(targetProvider string, fence, switchedAtSubRowID int64) (string, error) {
+	rec := harnessHandoffRecord{
+		ProviderHandoffRecord: ProviderHandoffRecord{
+			ToProvider:      strings.TrimSpace(targetProvider),
+			SwitchedAtFence: fence,
+			ContextRequired: true,
+		},
+		SwitchedAtSubmissionRowID: switchedAtSubRowID,
+	}
+	b, err := json.Marshal(rec)
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
 }
 
 // PrepareHarnessSwitch validates idle state and non-widening permissions, supports
@@ -232,11 +252,13 @@ func PrepareHarnessSwitch(
 		return HarnessSwitchResult{}, err
 	}
 	return HarnessSwitchResult{
-		FromProvider:    curProvider,
-		ToProvider:      req.TargetProvider,
-		EffectiveMode:   effectivePerm,
-		DividerItemID:   dividerID,
-		ContextRequired: true,
+		FromProvider:       curProvider,
+		ToProvider:         req.TargetProvider,
+		EffectiveMode:      effectivePerm,
+		DividerItemID:      dividerID,
+		DividerPayloadJSON: string(dividerPayload),
+		DividerCreatedAt:   nowRaw,
+		ContextRequired:    true,
 	}, nil
 }
 

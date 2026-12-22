@@ -488,6 +488,7 @@ func (s *Session) Send(ctx context.Context, req adapters.PromptRequest) error {
 	enforceLegacyImageCap := s.cfg.CLIVersion == "" ||
 		adapters.CompareVersions(s.cfg.CLIVersion, MinImageAutoShrinkVersion) < 0
 	var images []map[string]any
+	var textParts []string
 	for _, part := range req.Parts {
 		if part.Type == "image" && part.Data != "" {
 			if enforceLegacyImageCap && base64.StdEncoding.DecodedLen(len(part.Data)) > MaxLegacyImageBytes {
@@ -498,12 +499,25 @@ func (s *Session) Send(ctx context.Context, req adapters.PromptRequest) error {
 				"mimeType": part.MIMEType,
 				"data":     part.Data,
 			})
+			continue
+		}
+		if txt := strings.TrimSpace(part.Text); txt != "" {
+			textParts = append(textParts, txt)
 		}
 	}
 	if err := s.waitCompactionSettled(ctx); err != nil {
 		return err
 	}
-	fields := map[string]any{"message": req.Text}
+	msgText := req.Text
+	if len(textParts) > 0 {
+		prefix := strings.Join(textParts, "\n")
+		if strings.TrimSpace(msgText) != "" {
+			msgText = prefix + "\n\n" + msgText
+		} else {
+			msgText = prefix
+		}
+	}
+	fields := map[string]any{"message": msgText}
 	if req.Steer {
 		fields["streamingBehavior"] = "steer"
 	} else if req.FollowUp {
@@ -697,6 +711,10 @@ func (s *Session) handleRawLine(line []byte) bool {
 				if errText == "" {
 					errText = "pi message failed"
 				}
+				s.mu.Lock()
+				s.turnActive = false
+				clear(s.toolPartial)
+				s.mu.Unlock()
 				s.cfg.OnEvent(adapters.SessionEvent{
 					Kind:      adapters.EventError,
 					SessionID: s.SessionID(),
@@ -728,14 +746,15 @@ func (s *Session) handleRawLine(line []byte) bool {
 			RawInput:  head.Args,
 		})
 	case "tool_execution_update":
-		delta := s.diffToolPartial(head.ToolCallID, extractPiPartialText(head.PartialResult))
+		delta, replace := s.diffToolPartial(head.ToolCallID, extractPiPartialText(head.PartialResult))
 		s.cfg.OnEvent(adapters.SessionEvent{
-			Kind:      adapters.EventToolUpdate,
-			SessionID: s.SessionID(),
-			ItemID:    head.ToolCallID,
-			ToolName:  head.ToolName,
-			Delta:     delta,
-			RawOutput: head.PartialResult,
+			Kind:          adapters.EventToolUpdate,
+			SessionID:     s.SessionID(),
+			ItemID:        head.ToolCallID,
+			ToolName:      head.ToolName,
+			Delta:         delta,
+			ReplaceOutput: replace,
+			RawOutput:     head.PartialResult,
 		})
 	case "tool_execution_end":
 		if head.ToolCallID != "" {
@@ -874,12 +893,12 @@ func extractPiPartialText(raw json.RawMessage) string {
 	return ""
 }
 
-func (s *Session) diffToolPartial(toolCallID, fullText string) string {
+func (s *Session) diffToolPartial(toolCallID, fullText string) (string, bool) {
 	if fullText == "" {
-		return ""
+		return "", false
 	}
 	if toolCallID == "" {
-		return fullText
+		return fullText, false
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -889,17 +908,17 @@ func (s *Session) diffToolPartial(toolCallID, fullText string) string {
 	prev := s.toolPartial[toolCallID]
 	if prev == "" {
 		s.toolPartial[toolCallID] = fullText
-		return fullText
+		return fullText, false
 	}
 	if strings.HasPrefix(fullText, prev) {
 		s.toolPartial[toolCallID] = fullText
-		return fullText[len(prev):]
+		return fullText[len(prev):], false
 	}
 	if fullText != prev {
 		s.toolPartial[toolCallID] = fullText
-		return fullText
+		return fullText, true
 	}
-	return ""
+	return "", false
 }
 
 func (s *Session) handleOversizeLine(prefix string, _ int) {

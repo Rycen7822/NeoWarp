@@ -322,11 +322,6 @@ type inboundCancel struct {
 	cancel context.CancelFunc
 }
 
-type claudeBlockKey struct {
-	parentToolUseID string
-	index           int
-}
-
 type claudeStreamBlock struct {
 	blockType string
 	id        string
@@ -354,7 +349,7 @@ type Session struct {
 	currentMsgID     string
 	streamedText     bool
 	streamedThinking bool
-	streamBlocks     map[claudeBlockKey]*claudeStreamBlock
+	streamBlocks     map[int]*claudeStreamBlock
 	emittedTools     map[string]bool
 	toolNames        map[string]string
 }
@@ -408,7 +403,7 @@ func OpenWithStream(
 		mode:          mode,
 		pending:       jsonlrpc.NewPendingTable[controlReply](),
 		inbound:       make(map[string]*inboundCancel),
-		streamBlocks:  make(map[claudeBlockKey]*claudeStreamBlock),
+		streamBlocks:  make(map[int]*claudeStreamBlock),
 		emittedTools:  make(map[string]bool),
 		toolNames:     make(map[string]string),
 	}
@@ -721,7 +716,7 @@ func (s *Session) handleRawLine(line []byte) bool {
 		if strings.TrimSpace(env.ParentToolUseID) != "" {
 			return true
 		}
-		s.handleStreamEvent(env.Event, "")
+		s.handleStreamEvent(env.Event)
 	case "assistant":
 		if strings.TrimSpace(env.ParentToolUseID) != "" {
 			return true
@@ -792,8 +787,8 @@ func (s *Session) handleRawLine(line []byte) bool {
 	return true
 }
 
-func (s *Session) handleStreamEvent(raw json.RawMessage, parentToolUseID string) {
-	if s.cfg.OnEvent == nil || strings.TrimSpace(parentToolUseID) != "" {
+func (s *Session) handleStreamEvent(raw json.RawMessage) {
+	if s.cfg.OnEvent == nil {
 		return
 	}
 	var ev struct {
@@ -821,7 +816,6 @@ func (s *Session) handleStreamEvent(raw json.RawMessage, parentToolUseID string)
 		return
 	}
 
-	blockKey := claudeBlockKey{parentToolUseID: parentToolUseID, index: ev.Index}
 	switch ev.Type {
 	case "message_start":
 		tid := s.ensureTurnStarted(ev.Message.ID)
@@ -843,7 +837,7 @@ func (s *Session) handleStreamEvent(raw json.RawMessage, parentToolUseID string)
 		if ev.ContentBlock.Type == "tool_use" && ev.ContentBlock.ID != "" {
 			s.mu.Lock()
 			if s.streamBlocks == nil {
-				s.streamBlocks = make(map[claudeBlockKey]*claudeStreamBlock)
+				s.streamBlocks = make(map[int]*claudeStreamBlock)
 			}
 			if s.emittedTools == nil {
 				s.emittedTools = make(map[string]bool)
@@ -851,7 +845,7 @@ func (s *Session) handleStreamEvent(raw json.RawMessage, parentToolUseID string)
 			if s.toolNames == nil {
 				s.toolNames = make(map[string]string)
 			}
-			s.streamBlocks[blockKey] = &claudeStreamBlock{
+			s.streamBlocks[ev.Index] = &claudeStreamBlock{
 				blockType: "tool_use",
 				id:        ev.ContentBlock.ID,
 				name:      ev.ContentBlock.Name,
@@ -905,7 +899,7 @@ func (s *Session) handleStreamEvent(raw json.RawMessage, parentToolUseID string)
 		case "input_json_delta":
 			if ev.Delta.PartialJSON != "" {
 				s.mu.Lock()
-				if blk := s.streamBlocks[blockKey]; blk != nil {
+				if blk := s.streamBlocks[ev.Index]; blk != nil {
 					blk.inputJSON.WriteString(ev.Delta.PartialJSON)
 				}
 				s.mu.Unlock()
@@ -913,8 +907,8 @@ func (s *Session) handleStreamEvent(raw json.RawMessage, parentToolUseID string)
 		}
 	case "content_block_stop":
 		s.mu.Lock()
-		blk := s.streamBlocks[blockKey]
-		delete(s.streamBlocks, blockKey)
+		blk := s.streamBlocks[ev.Index]
+		delete(s.streamBlocks, ev.Index)
 		tid := s.turnID
 		s.mu.Unlock()
 		if blk != nil && blk.blockType == "tool_use" && blk.inputJSON.Len() > 0 {

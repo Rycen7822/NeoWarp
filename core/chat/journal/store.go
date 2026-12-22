@@ -902,104 +902,11 @@ func querySequenceRange(
 	return out, nil
 }
 
-func queryEpochItems(ctx context.Context, tx *sql.Tx, sessionID, epoch string) ([]Item, error) {
-	rows, err := tx.QueryContext(ctx, chatItemSelectCols+`
-		WHERE session_id = ? AND epoch = ?
-		ORDER BY sequence ASC, ordinal ASC, item_id ASC`, sessionID, epoch)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []Item
-	for rows.Next() {
-		it, err := scanChatItem(rows)
-		if err != nil {
-			return nil, err
-		}
-		items = append(items, it)
-	}
-	return items, rows.Err()
-}
-
-func selectHistoryWindow(items []Item, limit, budgetBytes int) []Item {
-	if len(items) == 0 {
-		return nil
-	}
-	groups := groupBySequence(items)
-	keptGroups := make([][]Item, 0, len(groups))
-	count := 0
-	totalBytes := 0
-	for i := len(groups) - 1; i >= 0; i-- {
-		g := groups[i]
-		gb := groupBytes(g)
-		if len(keptGroups) > 0 && (count+len(g) > limit || totalBytes+gb > budgetBytes) {
-			break
-		}
-		keptGroups = append(keptGroups, g)
-		count += len(g)
-		totalBytes += gb
-	}
-	startIdx := len(groups) - len(keptGroups)
-	startIdx = expandWholeSubagentGroups(groups, startIdx, budgetBytes, totalBytes)
-	var out []Item
-	for i := startIdx; i < len(groups); i++ {
-		out = append(out, groups[i]...)
-	}
-	return out
-}
-
-func expandWholeSubagentGroups(groups [][]Item, startIdx, budgetBytes, currentBytes int) int {
-	firstGroupForKey := make(map[string]int)
-	for i, g := range groups {
-		for _, it := range g {
-			if key := subagentGroupKey(it); key != "" {
-				if _, exists := firstGroupForKey[key]; !exists {
-					firstGroupForKey[key] = i
-				}
-			}
-		}
-	}
-	target := startIdx
-	for i := len(groups) - 1; i >= target; i-- {
-		for _, it := range groups[i] {
-			if key := subagentGroupKey(it); key != "" {
-				if first := firstGroupForKey[key]; first < target {
-					target = first
-				}
-			}
-		}
-	}
-	if target == startIdx {
-		return startIdx
-	}
-	extraBytes := 0
-	for i := target; i < startIdx; i++ {
-		extraBytes += groupBytes(groups[i])
-	}
-	if currentBytes+extraBytes > budgetBytes {
-		return startIdx
-	}
-	return target
-}
-
 func subagentGroupKey(it Item) string {
 	if it.ProducerParentRef != "" {
 		return it.ProducerParentRef
 	}
 	return it.ProducerAgentID
-}
-
-func groupBySequence(items []Item) [][]Item {
-	var groups [][]Item
-	for i := 0; i < len(items); {
-		j := i + 1
-		for j < len(items) && items[j].Sequence == items[i].Sequence {
-			j++
-		}
-		groups = append(groups, items[i:j])
-		i = j
-	}
-	return groups
 }
 
 func groupBytes(items []Item) int {

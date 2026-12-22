@@ -806,8 +806,14 @@ func (s *Service) RewindSession(ctx context.Context, req RewindRequest) (checkpo
 		}, checkpoints.RewindHooks{
 			RevertProvider: s.revertProvider,
 		})
-		if rerr == nil && res.Phase == checkpoints.PhaseCompleted && s.prompts != nil {
-			settled = s.prompts.CancelSession(req.SessionID, "session rewound")
+		if rerr == nil && res.Phase == checkpoints.PhaseCompleted {
+			s.cancelLiveDispatches(req.SessionID, false)
+			s.liveMu.Lock()
+			delete(s.liveTurns, req.SessionID)
+			s.liveMu.Unlock()
+			if s.prompts != nil {
+				settled = s.prompts.CancelSession(req.SessionID, "session rewound")
+			}
 		}
 		return rerr
 	})
@@ -846,6 +852,22 @@ func (s *Service) ForkSession(ctx context.Context, req ForkRequest) (handoff.For
 	return res, err
 }
 
+func buildHarnessSwitchDividerWire(sw handoff.HarnessSwitchResult) *chatjournal.WireItem {
+	if strings.TrimSpace(sw.DividerItemID) == "" {
+		return nil
+	}
+	return &chatjournal.WireItem{
+		ItemID:         sw.DividerItemID,
+		Kind:           chatjournal.ItemKindStatus,
+		Role:           "system",
+		LifecycleState: "completed",
+		Text:           fmt.Sprintf("Switched from %s to %s", sw.FromProvider, sw.ToProvider),
+		PayloadJSON:    sw.DividerPayloadJSON,
+		CreatedAt:      sw.DividerCreatedAt,
+		UpdatedAt:      sw.DividerCreatedAt,
+	}
+}
+
 func (s *Service) HandoffSession(ctx context.Context, req HandoffRequest) (HandoffResult, error) {
 	if strings.TrimSpace(req.SessionID) == "" || strings.TrimSpace(req.TargetAgent) == "" {
 		return HandoffResult{}, fmt.Errorf("%w: session_id and target_agent are required", ErrInvalidArgument)
@@ -854,6 +876,7 @@ func (s *Service) HandoffSession(ctx context.Context, req HandoffRequest) (Hando
 	var activeTurn *liveTurnState
 	var wasBusy bool
 	var stateEpoch string
+	var dividerWire *chatjournal.WireItem
 	var out HandoffResult
 	err := s.withOpenSession(ctx, req.SessionID, func(sess chatjournal.Session) error {
 		state, err := s.journal.GetState(ctx, req.SessionID)
@@ -879,6 +902,7 @@ func (s *Service) HandoffSession(ctx context.Context, req HandoffRequest) (Hando
 		if err != nil {
 			return err
 		}
+		dividerWire = buildHarnessSwitchDividerWire(sw)
 		autoResumed, err := s.delivery.AutoResumeUsageLimitOnAgentSwitch(
 			ctx, req.SessionID, sw.FromProvider, sw.ToProvider, state.LastSequence,
 		)
@@ -930,7 +954,9 @@ func (s *Service) HandoffSession(ctx context.Context, req HandoffRequest) (Hando
 		if activeTurn != nil {
 			finalized = s.finalizeLiveTurn(ctx, req.SessionID, activeTurn, "cancelled", "")
 		}
-		if !finalized && wasBusy {
+		if dividerWire != nil {
+			s.emitWireBatch(req.SessionID, stateEpoch, []chatjournal.WireItem{*dividerWire}, false)
+		} else if !finalized && wasBusy {
 			s.emitWireBatch(req.SessionID, stateEpoch, nil, false)
 		}
 	}
@@ -944,42 +970,49 @@ func (s *Service) ClearSession(ctx context.Context, sessionID string) (ClearSess
 	if sessID == "" {
 		return ClearSessionResult{}, fmt.Errorf("%w: session_id is required", ErrInvalidArgument)
 	}
-	sess, err := s.journal.GetSession(ctx, sessID)
-	if err != nil {
-		return ClearSessionResult{}, err
-	}
-	if isSessionRecordClosed(sess) {
-		return ClearSessionResult{}, ErrSessionClosed
-	}
-
-	s.FlushStream(sessID)
-	var settled []PendingPrompt
-	if s.prompts != nil {
-		settled = s.prompts.CancelSession(sessID, "session cleared")
-	}
-	s.cancelLiveDispatches(sessID, true)
-	activeTurn := s.currentLiveTurn(sessID)
-	s.interruptLiveSession(ctx, sessID)
-	detachedLive := s.detachLiveSession(sessID, false)
-	if detachedLive != nil {
-		_ = detachedLive.Close(ctx)
-	}
-	if len(settled) > 0 {
-		s.recordSettledPrompts(ctx, settled)
-	}
-	if activeTurn != nil {
-		_ = s.finalizeLiveTurn(ctx, sessID, activeTurn, "cancelled", "")
-	}
 
 	var out ClearSessionResult
 	var dividerWire chatjournal.WireItem
-	err = s.withOpenSession(ctx, sessID, func(_ chatjournal.Session) error {
+	var detachedLive adapters.LiveSession
+	var settled []PendingPrompt
+	err := s.withOpenSession(ctx, sessID, func(_ chatjournal.Session) error {
+		s.FlushStream(sessID)
+		if s.prompts != nil {
+			settled = s.prompts.CancelSession(sessID, "session cleared")
+		}
+		s.cancelLiveDispatches(sessID, true)
+		activeTurn := s.currentLiveTurn(sessID)
+		s.interruptLiveSession(ctx, sessID)
+		detachedLive = s.detachLiveSession(sessID, false)
+		if activeTurn != nil {
+			activeTurn.toolEmitMu.Lock()
+			activeTurn.mu.Lock()
+			activeTurn.finished = true
+			activeTurn.active = false
+			activeTurn.stopped = true
+			activeTurn.activeText = nil
+			forgetIDs := make([]string, 0, len(activeTurn.order))
+			for _, ent := range activeTurn.order {
+				forgetIDs = append(forgetIDs, ent.itemID)
+			}
+			activeTurn.mu.Unlock()
+			if len(forgetIDs) > 0 {
+				s.forgetStreamItems(sessID, forgetIDs...)
+			}
+			activeTurn.toolEmitMu.Unlock()
+		}
+
 		state, err := s.journal.GetState(ctx, sessID)
 		if err != nil {
 			return err
 		}
 		now := time.Now().UTC()
 		nowRaw := chatjournal.FormatTime(now)
+		_, _ = s.db.ExecContext(ctx, `
+			UPDATE chat_items SET lifecycle_state = 'cancelled', updated_at = ?
+			WHERE session_id = ? AND epoch = ? AND lifecycle_state = 'running'`,
+			nowRaw, sessID, state.Epoch,
+		)
 		s.rejectPendingSubmissions(ctx, sessID, state.Epoch, delivery.NotAnsweredBeforeStopReason)
 		if _, err := s.db.ExecContext(ctx, `
 			UPDATE chat_sessions
@@ -996,7 +1029,7 @@ func (s *Service) ClearSession(ctx context.Context, sessionID string) (ClearSess
 		nextSeq := state.LastSequence + 1
 		dividerID := fmt.Sprintf("context-clear:%d", nextSeq)
 		dividerBytes, _ := json.Marshal(map[string]any{
-			"presentation": "context-cleared",
+			"presentation": "cleared",
 			"notice":       true,
 			"text":         "Context cleared",
 		})
@@ -1064,8 +1097,14 @@ func (s *Service) ClearSession(ctx context.Context, sessionID string) (ClearSess
 		}
 		return nil
 	})
+	if detachedLive != nil {
+		_ = detachedLive.Close(ctx)
+	}
 	if err != nil {
 		return ClearSessionResult{}, err
+	}
+	if len(settled) > 0 {
+		s.emitSettledPromptWires(settled)
 	}
 	s.emitWireBatch(sessID, out.Epoch, []chatjournal.WireItem{dividerWire}, false)
 	return out, nil
@@ -1287,6 +1326,8 @@ func (s *Service) SendAllQueue(ctx context.Context, req SendAllQueueRequest) (de
 	var res delivery.SendAllResult
 	var dispatch *liveDispatchInput
 	var userWire *chatjournal.WireItem
+	var dividerWire *chatjournal.WireItem
+	var detachedLive adapters.LiveSession
 	var resolvedEpoch string
 	err := s.withOpenSession(ctx, req.SessionID, func(sess chatjournal.Session) error {
 		state, err := s.journal.GetState(ctx, req.SessionID)
@@ -1328,13 +1369,39 @@ func (s *Service) SendAllQueue(ctx context.Context, req SendAllQueueRequest) (de
 		text, atts := extractQueuePayload(mergedRaw)
 		cardPayload := encodeMessagePayload(text, atts)
 		updatedState, _ := s.journal.GetState(ctx, sess.ID)
-		var cardOpts string
+		effPerm := delivery.PermissionMode(strings.TrimSpace(updatedState.PermissionMode))
+		if !effPerm.Valid() {
+			effPerm = delivery.PermissionAsk
+		}
+		var cardOpts, cardTargetAgent string
 		if len(res.DispatchedIDs) > 0 {
 			_ = s.db.QueryRowContext(ctx, `
-				SELECT options_json FROM chat_queue_cards
+				SELECT options_json, target_agent FROM chat_queue_cards
 				WHERE session_id = ? AND epoch = ? AND message_id = ?`,
 				sess.ID, epoch, res.DispatchedIDs[0],
-			).Scan(&cardOpts)
+			).Scan(&cardOpts, &cardTargetAgent)
+		}
+		targetAgent := strings.TrimSpace(cardTargetAgent)
+		if res.SteeredTurnItemID == "" && targetAgent != "" &&
+			!strings.EqualFold(targetAgent, strings.TrimSpace(sess.ProviderKind)) {
+			if sw, serr := handoff.PrepareHarnessSwitch(ctx, s.db, nil, handoff.HarnessSwitchRequest{
+				SessionID:              sess.ID,
+				TargetProvider:         targetAgent,
+				RequestedPermission:    effPerm,
+				TargetSupportsApproval: AgentSupportsApproval(targetAgent),
+			}); serr == nil {
+				dividerWire = buildHarnessSwitchDividerWire(sw)
+				opts := s.loadSessionOptions(ctx, sess.ID)
+				opts.Model = ""
+				opts.Effort = ""
+				opts.Fast = false
+				_ = s.saveSessionOptions(ctx, sess.ID, opts)
+				detachedLive = s.detachLiveSession(sess.ID, false)
+				if refreshed, gerr := s.journal.GetSession(ctx, sess.ID); gerr == nil {
+					sess = refreshed
+				}
+				updatedState, _ = s.journal.GetState(ctx, sess.ID)
+			}
 		}
 		model, effort, fast, planMode := s.resolveDispatchOptions(ctx, sess.ID, updatedState.InteractionMode, cardOpts)
 		turnID := res.SteeredTurnItemID
@@ -1365,10 +1432,6 @@ func (s *Service) SendAllQueue(ctx context.Context, req SendAllQueueRequest) (de
 			PayloadJSON:    cardPayload,
 			CreatedAt:      chatjournal.FormatTime(time.Now().UTC()),
 		}
-		effPerm := delivery.PermissionMode(strings.TrimSpace(updatedState.PermissionMode))
-		if !effPerm.Valid() {
-			effPerm = delivery.PermissionAsk
-		}
 		dispatch = &liveDispatchInput{
 			Session:        sess,
 			Epoch:          epoch,
@@ -1384,11 +1447,21 @@ func (s *Service) SendAllQueue(ctx context.Context, req SendAllQueueRequest) (de
 		}
 		return nil
 	})
+	if detachedLive != nil {
+		_ = detachedLive.Close(ctx)
+	}
 	if err != nil {
 		return delivery.SendAllResult{}, err
 	}
-	if userWire != nil {
-		s.emitWireBatch(req.SessionID, resolvedEpoch, []chatjournal.WireItem{*userWire}, true)
+	if dividerWire != nil || userWire != nil {
+		wires := make([]chatjournal.WireItem, 0, 2)
+		if dividerWire != nil {
+			wires = append(wires, *dividerWire)
+		}
+		if userWire != nil {
+			wires = append(wires, *userWire)
+		}
+		s.emitWireBatch(req.SessionID, resolvedEpoch, wires, true)
 	}
 	if dispatch != nil {
 		s.startLiveDispatch(*dispatch)
@@ -1490,6 +1563,7 @@ func (s *Service) tryDrainNextQueued(ctx context.Context, sessionID, explicitEpo
 	}
 	var dispatch *liveDispatchInput
 	var userWire *chatjournal.WireItem
+	var dividerWire *chatjournal.WireItem
 	var detachedLive adapters.LiveSession
 	var resolvedEpoch string
 
@@ -1508,12 +1582,13 @@ func (s *Service) tryDrainNextQueued(ctx context.Context, sessionID, explicitEpo
 			return nil
 		}
 		if card.TargetAgent != "" && !strings.EqualFold(strings.TrimSpace(card.TargetAgent), strings.TrimSpace(sess.ProviderKind)) {
-			if _, serr := handoff.PrepareHarnessSwitch(ctx, s.db, nil, handoff.HarnessSwitchRequest{
+			if sw, serr := handoff.PrepareHarnessSwitch(ctx, s.db, nil, handoff.HarnessSwitchRequest{
 				SessionID:              sessionID,
 				TargetProvider:         card.TargetAgent,
 				RequestedPermission:    effPerm,
 				TargetSupportsApproval: AgentSupportsApproval(card.TargetAgent),
 			}); serr == nil {
+				dividerWire = buildHarnessSwitchDividerWire(sw)
 				opts := s.loadSessionOptions(ctx, sessionID)
 				opts.Model = ""
 				opts.Effort = ""
@@ -1575,8 +1650,15 @@ func (s *Service) tryDrainNextQueued(ctx context.Context, sessionID, explicitEpo
 	if detachedLive != nil {
 		_ = detachedLive.Close(ctx)
 	}
-	if userWire != nil {
-		s.emitWireBatch(sessionID, resolvedEpoch, []chatjournal.WireItem{*userWire}, true)
+	if dividerWire != nil || userWire != nil {
+		wires := make([]chatjournal.WireItem, 0, 2)
+		if dividerWire != nil {
+			wires = append(wires, *dividerWire)
+		}
+		if userWire != nil {
+			wires = append(wires, *userWire)
+		}
+		s.emitWireBatch(sessionID, resolvedEpoch, wires, true)
 	}
 	if dispatch != nil {
 		s.startLiveDispatch(*dispatch)

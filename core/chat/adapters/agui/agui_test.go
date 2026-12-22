@@ -594,3 +594,35 @@ func TestAGUIMultiRoundPreservesTurnAndPlacesArgsInRawInput(t *testing.T) {
 		t.Fatalf("expected TOOL_CALL_ARGS in RawInput with FilePath=go.mod, got input=%q path=%q", gotArgsInput, gotArgsPath)
 	}
 }
+
+func TestAGUISetModelDefaultClearsPreviousModel(t *testing.T) {
+	var gotModel string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			ForwardedProps map[string]any `json:"forwardedProps"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		gotModel, _ = body.ForwardedProps["model"].(string)
+		w.Header().Set("Content-Type", "text/event-stream")
+		writeSSEEvent(w, map[string]any{"type": "RUN_STARTED"})
+		writeSSEEvent(w, map[string]any{"type": "RUN_FINISHED"})
+	}))
+	defer srv.Close()
+
+	adp := &Adapter{Endpoint: srv.URL}
+	sess, err := adp.Open(context.Background(), adapters.SessionConfig{Model: "gpt-4.1", Effort: "high"})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = sess.Close(context.Background()) }()
+
+	if err := sess.SetModel(context.Background(), "", ""); err != nil {
+		t.Fatalf("SetModel default: %v", err)
+	}
+	if err := sess.Send(context.Background(), adapters.PromptRequest{Text: "hi"}); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	if gotModel != "" {
+		t.Fatalf("forwardedProps.model after SetModel(\"\", \"\") = %q, want empty", gotModel)
+	}
+}

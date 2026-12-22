@@ -587,3 +587,98 @@ func TestPiToolPartialResultDiffAndWillRetry(t *testing.T) {
 		t.Fatalf("fatal error must reset turnActive and toolPartial: active=%v partialLen=%d", active, partialLen)
 	}
 }
+
+func TestPiFileAttachmentsReplaceToolOutputAndMessageEndError(t *testing.T) {
+	ctx := context.Background()
+	c2sR, c2sW := io.Pipe()
+	s2cR, s2cW := io.Pipe()
+	gotPrompts := make(chan string, 2)
+
+	var srv *jsonlrpc.Peer
+	srv = jsonlrpc.NewPeer(c2sR, s2cW, pipeCloser{r: c2sR, w: s2cW}, jsonlrpc.Config{
+		OnRawLine: func(line []byte) bool {
+			var cmd map[string]any
+			if json.Unmarshal(line, &cmd) != nil {
+				return true
+			}
+			id, _ := cmd["id"].(string)
+			switch cmd["type"] {
+			case "get_state":
+				_ = srv.SendRaw(map[string]any{
+					"type": "response", "id": id, "command": "get_state", "success": true,
+					"data": map[string]any{"sessionId": "pi-reg", "isCompacting": false},
+				})
+			case "prompt":
+				msg, _ := cmd["message"].(string)
+				gotPrompts <- msg
+				_ = srv.SendRaw(map[string]any{
+					"type": "response", "id": id, "command": "prompt", "success": true,
+				})
+			}
+			return true
+		},
+	})
+	defer func() { _ = srv.Close() }()
+
+	var evMu sync.Mutex
+	var events []adapters.SessionEvent
+	sess, err := OpenWithStream(ctx, s2cR, c2sW, nil, adapters.SessionConfig{
+		PermissionMode: adapters.PermissionFullAccess,
+		OnEvent: func(ev adapters.SessionEvent) {
+			evMu.Lock()
+			events = append(events, ev)
+			evMu.Unlock()
+		},
+	}, "")
+	if err != nil {
+		t.Fatalf("OpenWithStream: %v", err)
+	}
+	defer func() { _ = sess.Close(ctx) }()
+
+	if err := sess.Send(ctx, adapters.PromptRequest{
+		Text: "summarize this",
+		Parts: []adapters.ContentPart{{
+			Type:     "file",
+			Text:     "[attachment: notes.txt] /tmp/notes.txt",
+			MIMEType: "text/plain",
+			FilePath: "/tmp/notes.txt",
+		}},
+	}); err != nil {
+		t.Fatalf("Send 1: %v", err)
+	}
+	msg1 := <-gotPrompts
+	if !strings.Contains(msg1, "[attachment: notes.txt] /tmp/notes.txt") || !strings.Contains(msg1, "summarize this") {
+		t.Fatalf("Pi Send dropped file attachment ref: %q", msg1)
+	}
+
+	sess.handleRawLine([]byte(`{"type":"tool_execution_start","toolCallId":"tc-r","toolName":"bash"}`))
+	sess.handleRawLine([]byte(`{"type":"tool_execution_update","toolCallId":"tc-r","toolName":"bash",` +
+		`"partialResult":{"content":[{"type":"text","text":"line1\nline2\n"}]}}`))
+	sess.handleRawLine([]byte(`{"type":"tool_execution_update","toolCallId":"tc-r","toolName":"bash",` +
+		`"partialResult":{"content":[{"type":"text","text":"line2\nline3\n"}]}}`))
+	sess.handleRawLine([]byte(`{"type":"message_end","message":{"stopReason":"error","errorMessage":"quota exceeded"}}`))
+
+	if err := sess.Send(ctx, adapters.PromptRequest{Text: "retry"}); err != nil {
+		t.Fatalf("Send 2: %v", err)
+	}
+	<-gotPrompts
+
+	evMu.Lock()
+	defer evMu.Unlock()
+	turnStarts := 0
+	sawReplace := false
+	for _, ev := range events {
+		if ev.Kind == adapters.EventTurnStarted {
+			turnStarts++
+		}
+		if ev.Kind == adapters.EventToolUpdate && ev.ItemID == "tc-r" && ev.ReplaceOutput && ev.Delta == "line2\nline3\n" {
+			sawReplace = true
+		}
+	}
+	if !sawReplace {
+		t.Fatalf("expected ReplaceOutput=true for rolling-tail partialResult, events=%+v", events)
+	}
+	if turnStarts != 2 {
+		t.Fatalf("expected 2 EventTurnStarted after message_end error reset, got %d (%+v)", turnStarts, events)
+	}
+}

@@ -735,3 +735,50 @@ func TestCodexWillRetryAndFatalErrorTurnIDReset(t *testing.T) {
 		t.Fatalf("fatal error must reset turnID, got %q", tid)
 	}
 }
+
+func TestCodexSetModelDefaultClearsPreviousModel(t *testing.T) {
+	ctx := context.Background()
+	c2sR, c2sW := io.Pipe()
+	s2cR, s2cW := io.Pipe()
+	sentModels := make(chan string, 2)
+
+	srv := jsonlrpc.NewPeer(c2sR, s2cW, pipeCloser{r: c2sR, w: s2cW}, jsonlrpc.Config{
+		OnRequest: func(_ context.Context, _ json.RawMessage, method string, params json.RawMessage) (any, *jsonlrpc.RPCError) {
+			switch method {
+			case "initialize":
+				return map[string]any{}, nil
+			case "thread/start":
+				return map[string]any{"thread": map[string]any{"id": "th-default"}}, nil
+			case "turn/start":
+				var p map[string]any
+				_ = json.Unmarshal(params, &p)
+				m, _ := p["model"].(string)
+				sentModels <- m
+				return map[string]any{"turn": map[string]any{"id": "turn-default"}}, nil
+			default:
+				return map[string]any{}, nil
+			}
+		},
+	})
+	defer func() { _ = srv.Close() }()
+
+	sess, err := OpenWithStream(ctx, s2cR, c2sW, nil, adapters.SessionConfig{
+		CWD:    t.TempDir(),
+		Model:  "o3",
+		Effort: "high",
+	}, "linux")
+	if err != nil {
+		t.Fatalf("OpenWithStream: %v", err)
+	}
+	defer func() { _ = sess.Close(ctx) }()
+
+	if err := sess.SetModel(ctx, "", ""); err != nil {
+		t.Fatalf("SetModel default: %v", err)
+	}
+	if err := sess.Send(ctx, adapters.PromptRequest{Text: "hi"}); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	if got := <-sentModels; got != "" {
+		t.Fatalf("turn/start model after SetModel(\"\", \"\") = %q, want empty", got)
+	}
+}

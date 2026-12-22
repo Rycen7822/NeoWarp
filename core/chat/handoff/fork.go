@@ -399,23 +399,6 @@ func persistForkedSession(
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	envID := strings.TrimSpace(src.EnvID)
-	if envID == "" {
-		envID = "local"
-	}
-	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO chat_sessions (
-			id, workspace_id, env_id, workspace_dir, provider_kind, provider_session_id,
-			adopted_native_id, account_home, runtime_fence, claim_status, owner_pid,
-			owner_started_at, lease_expires_at, forked_from_session_id, forked_through_item_id,
-			provider_handoff_json, title, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, '', ?, 0, 'idle', 0, 0, '', ?, ?, '', ?, ?, ?)`,
-		newSessionID, strings.TrimSpace(src.WorkspaceID), envID, src.WorkspaceDir, src.ProviderKind,
-		providerSessionID, src.AccountHome, forkedFromID, forkedThroughID, src.Title, nowRaw, nowRaw,
-	); err != nil {
-		return err
-	}
-
 	var maxSeq int64
 	for _, it := range retained {
 		if it.Sequence > maxSeq {
@@ -429,6 +412,41 @@ func persistForkedSession(
 	if contextBoundary < 0 {
 		contextBoundary = 0
 	}
+	var handoffJSON string
+	if strings.TrimSpace(providerSessionID) == "" {
+		hasRetainedHistory := false
+		for _, it := range retained {
+			if it.Sequence > contextBoundary && it.Kind != journal.ItemKindTurn {
+				hasRetainedHistory = true
+				break
+			}
+		}
+		if hasRetainedHistory {
+			var herr error
+			handoffJSON, herr = EncodeContextCarryoverHandoff(src.ProviderKind, 0, 0)
+			if herr != nil {
+				return herr
+			}
+		}
+	}
+
+	envID := strings.TrimSpace(src.EnvID)
+	if envID == "" {
+		envID = "local"
+	}
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO chat_sessions (
+			id, workspace_id, env_id, workspace_dir, provider_kind, provider_session_id,
+			adopted_native_id, account_home, runtime_fence, claim_status, owner_pid,
+			owner_started_at, lease_expires_at, forked_from_session_id, forked_through_item_id,
+			provider_handoff_json, title, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, '', ?, 0, 'idle', 0, 0, '', ?, ?, ?, ?, ?, ?)`,
+		newSessionID, strings.TrimSpace(src.WorkspaceID), envID, src.WorkspaceDir, src.ProviderKind,
+		providerSessionID, src.AccountHome, forkedFromID, forkedThroughID, handoffJSON, src.Title, nowRaw, nowRaw,
+	); err != nil {
+		return err
+	}
+
 	newEpoch := "ep-fork-1"
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO chat_state (

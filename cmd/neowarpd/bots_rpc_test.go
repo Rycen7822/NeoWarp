@@ -1374,9 +1374,21 @@ func TestDaemonBotSessionReceivesPreambleAndOpenUIBootstrapRegularChatDoesNot(t 
 	})
 
 	adp.mu.Lock()
-	botCfg := adp.configs[0]
-	regCfg := adp.configs[1]
+	var botCfg, regCfg adapters.SessionConfig
+	var hasBotCfg, hasRegCfg bool
+	for _, cfg := range adp.configs {
+		if cfg.Env["NEOWARP_BOT_ID"] != "" {
+			botCfg = cfg
+			hasBotCfg = true
+		} else {
+			regCfg = cfg
+			hasRegCfg = true
+		}
+	}
 	adp.mu.Unlock()
+	if !hasBotCfg || !hasRegCfg {
+		t.Fatalf("expected one bot config and one regular config, got bot=%v reg=%v", hasBotCfg, hasRegCfg)
+	}
 
 	if botCfg.CWD != bot.Folder {
 		t.Fatalf("bot session CWD = %q, want %q", botCfg.CWD, bot.Folder)

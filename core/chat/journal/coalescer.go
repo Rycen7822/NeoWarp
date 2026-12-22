@@ -160,6 +160,56 @@ func (c *DeltaCoalescer) Append(key, delta string) bool {
 	return true
 }
 
+// Replace resets buffered text for key to text (used when a tool updates output in place).
+func (c *DeltaCoalescer) Replace(key, text string) bool {
+	c.mu.Lock()
+	if c.disposed {
+		c.mu.Unlock()
+		return false
+	}
+	st, ok := c.streams[key]
+	if !ok {
+		if !c.evictIfFullLocked(key) {
+			c.mu.Unlock()
+			return false
+		}
+		st, ok = c.streams[key]
+		if !ok {
+			st = &coalescedStream{}
+			c.streams[key] = st
+			c.order = append(c.order, key)
+		}
+	}
+	c.totalBytes -= st.buf.Len()
+	if c.totalBytes < 0 {
+		c.totalBytes = 0
+	}
+	st.buf.Reset()
+	st.truncated = false
+	availTotal := c.maxTotal - c.totalBytes
+	if availTotal < 0 {
+		availTotal = 0
+	}
+	limit := c.maxBytes
+	if availTotal < limit {
+		limit = availTotal
+	}
+	appendWithinUTF8Limit(&st.buf, text, limit, &st.truncated)
+	c.totalBytes += st.buf.Len()
+	step := len(text)
+	if step < 1 {
+		step = 1
+	}
+	if st.emittedBytes > st.observedBytes {
+		st.observedBytes = st.emittedBytes
+	}
+	st.observedBytes += step
+	st.dirty = true
+	c.scheduleLocked()
+	c.mu.Unlock()
+	return true
+}
+
 func (c *DeltaCoalescer) Flush(key string) bool {
 	c.emitMu.Lock()
 	defer c.emitMu.Unlock()

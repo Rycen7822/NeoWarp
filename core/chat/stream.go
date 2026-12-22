@@ -17,7 +17,6 @@ type streamItemMeta struct {
 	turnItemID  string
 	toolName    string
 	rawInput    json.RawMessage
-	rawOutput   json.RawMessage
 	filePath    string
 	diffPatch   string
 	added       int
@@ -122,7 +121,6 @@ func (s *Service) getOrCreateStream(sessionID, epoch string) *sessionStream {
 				wire.OutputHead = snap.Text
 				wire.ToolName = meta.toolName
 				wire.RawInput = bytes.Clone(meta.rawInput)
-				wire.RawOutput = bytes.Clone(meta.rawOutput)
 				wire.FilePath = meta.filePath
 				wire.DiffPatch = meta.diffPatch
 				wire.Added = meta.added
@@ -220,6 +218,42 @@ func (s *Service) PublishDelta(
 	return nil
 }
 
+// PublishReplace replaces buffered streaming text for a chat item (e.g. rolling-tail
+// or progress-rewrite tool output) and schedules a coalesced wire emit.
+func (s *Service) PublishReplace(
+	ctx context.Context,
+	sessionID, epoch, itemID string,
+	kind chatjournal.ItemKind,
+	role, turnItemID, text string,
+) error {
+	if strings.TrimSpace(sessionID) == "" || strings.TrimSpace(itemID) == "" {
+		return fmt.Errorf("%w: session_id and item_id are required", ErrInvalidArgument)
+	}
+	var err error
+	if epoch, err = s.resolveEpoch(ctx, sessionID, epoch); err != nil {
+		return err
+	}
+	if kind == "" {
+		kind = chatjournal.ItemKindMessage
+	}
+	if kind == chatjournal.ItemKindMessage && role == "" {
+		role = "assistant"
+	}
+	stream := s.getOrCreateStream(sessionID, epoch)
+	stream.mu.Lock()
+	stream.epoch = epoch
+	prev := stream.meta[itemID]
+	prev.kind = kind
+	prev.role = role
+	prev.turnItemID = turnItemID
+	stream.meta[itemID] = prev
+	stream.mu.Unlock()
+	if !stream.coalescer.Replace(itemID, text) {
+		return ErrStreamBackpressure
+	}
+	return nil
+}
+
 func (s *Service) protectStreamItem(sessionID, epoch, itemID string) {
 	if s == nil || strings.TrimSpace(sessionID) == "" || strings.TrimSpace(itemID) == "" {
 		return
@@ -251,9 +285,6 @@ func (s *Service) setStreamToolMeta(sessionID, epoch, itemID string, next stream
 	}
 	if len(next.rawInput) > 0 {
 		meta.rawInput = bytes.Clone(next.rawInput)
-	}
-	if len(next.rawOutput) > 0 {
-		meta.rawOutput = bytes.Clone(next.rawOutput)
 	}
 	if next.filePath != "" {
 		meta.filePath = next.filePath

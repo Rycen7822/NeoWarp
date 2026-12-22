@@ -792,10 +792,8 @@ func mapCodexTransportErr(err error) error {
 // SetModel updates the model and reasoning effort used for subsequent turns.
 func (s *Session) SetModel(_ context.Context, model, effort string) error {
 	s.mu.Lock()
-	if model != "" {
-		s.model = model
-	}
-	s.effort = effort
+	s.model = strings.TrimSpace(model)
+	s.effort = strings.TrimSpace(effort)
 	s.mu.Unlock()
 	return nil
 }

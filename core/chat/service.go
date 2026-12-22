@@ -68,7 +68,7 @@ type Service struct {
 	streamMu         sync.Mutex
 	streams          map[string]*sessionStream
 	liveMu           sync.Mutex
-	liveOpenMu       sync.Mutex
+	liveOpenLocks    map[string]*sync.Mutex
 	liveSessions     map[string]*liveSessionEntry
 	liveTurns        map[string]*liveTurnState
 	liveSessionLife  map[string]liveSessionLife
@@ -133,6 +133,7 @@ func NewService(opts ServiceOptions) (*Service, error) {
 		attachments:      attStore,
 		prompts:          NewPromptRegistry(opts.DB),
 		streams:          make(map[string]*sessionStream),
+		liveOpenLocks:    make(map[string]*sync.Mutex),
 		liveSessions:     make(map[string]*liveSessionEntry),
 		liveTurns:        make(map[string]*liveTurnState),
 		liveSessionLife:  make(map[string]liveSessionLife),

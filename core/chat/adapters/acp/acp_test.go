@@ -1300,3 +1300,169 @@ func TestACPMidTurnSteerWaitsForLastInFlightPrompt(t *testing.T) {
 			startedCount.Load(), completedCount.Load())
 	}
 }
+
+func TestACPSteerErrorCancelOverrideAndToolReplaceOutput(t *testing.T) {
+	ctx := context.Background()
+	spec, ok := LookupSpec("gemini")
+	if !ok {
+		t.Fatal("gemini spec missing")
+	}
+
+	t.Run("steer_error_after_primary_completes_emits_turn_completed", func(t *testing.T) {
+		c2sR, c2sW := io.Pipe()
+		s2cR, s2cW := io.Pipe()
+		var promptNum atomic.Int32
+		p1Entered := make(chan struct{})
+		p1Release := make(chan struct{})
+		p2Entered := make(chan struct{})
+		p2Release := make(chan struct{})
+
+		srv := jsonlrpc.NewPeer(c2sR, s2cW, jsonlrpc.StreamCloser(c2sR, s2cW), jsonlrpc.Config{
+			OnRequest: func(_ context.Context, _ json.RawMessage, method string, _ json.RawMessage) (any, *jsonlrpc.RPCError) {
+				switch method {
+				case "initialize":
+					return map[string]any{"protocolVersion": 1}, nil
+				case "session/new":
+					return map[string]any{"sessionId": "s-steer-err"}, nil
+				case "session/prompt":
+					if promptNum.Add(1) == 1 {
+						close(p1Entered)
+						<-p1Release
+						return map[string]any{"stopReason": "end_turn"}, nil
+					}
+					close(p2Entered)
+					<-p2Release
+					return nil, &jsonlrpc.RPCError{Code: -32001, Message: "steer rejected"}
+				default:
+					return map[string]any{}, nil
+				}
+			},
+		})
+		defer func() { _ = srv.Close() }()
+
+		var evMu sync.Mutex
+		var completed []string
+		sess, err := OpenWithStream(ctx, s2cR, c2sW, nil, spec, adapters.SessionConfig{
+			CWD: t.TempDir(),
+			OnEvent: func(ev adapters.SessionEvent) {
+				if ev.Kind == adapters.EventTurnCompleted {
+					evMu.Lock()
+					completed = append(completed, ev.StopReason)
+					evMu.Unlock()
+				}
+			},
+		}, "")
+		if err != nil {
+			t.Fatalf("OpenWithStream: %v", err)
+		}
+		defer func() { _ = sess.Close(ctx) }()
+
+		done1 := make(chan error, 1)
+		go func() { done1 <- sess.Send(ctx, adapters.PromptRequest{Text: "first"}) }()
+		<-p1Entered
+		done2 := make(chan error, 1)
+		go func() { done2 <- sess.Send(ctx, adapters.PromptRequest{Text: "steer", Steer: true}) }()
+		<-p2Entered
+		close(p1Release)
+		if err := <-done1; err != nil {
+			t.Fatalf("primary Send err: %v", err)
+		}
+		close(p2Release)
+		if err := <-done2; err == nil {
+			t.Fatal("expected steer RPC error")
+		}
+		evMu.Lock()
+		defer evMu.Unlock()
+		if !slices.Equal(completed, []string{"end_turn"}) {
+			t.Fatalf("completed StopReasons = %v, want [end_turn]", completed)
+		}
+	})
+
+	t.Run("primary_cancelled_does_not_override_steer_success_and_tool_replace", func(t *testing.T) {
+		c2sR, c2sW := io.Pipe()
+		s2cR, s2cW := io.Pipe()
+		var promptNum atomic.Int32
+		p1Entered := make(chan struct{})
+		p1Release := make(chan struct{})
+		p2Done := make(chan struct{})
+
+		srv := jsonlrpc.NewPeer(c2sR, s2cW, jsonlrpc.StreamCloser(c2sR, s2cW), jsonlrpc.Config{
+			OnRequest: func(_ context.Context, _ json.RawMessage, method string, _ json.RawMessage) (any, *jsonlrpc.RPCError) {
+				switch method {
+				case "initialize":
+					return map[string]any{"protocolVersion": 1}, nil
+				case "session/new":
+					return map[string]any{"sessionId": "s-steer-ok"}, nil
+				case "session/prompt":
+					if promptNum.Add(1) == 1 {
+						close(p1Entered)
+						<-p1Release
+						return map[string]any{"stopReason": "cancelled"}, nil
+					}
+					close(p2Done)
+					return map[string]any{"stopReason": "end_turn"}, nil
+				default:
+					return map[string]any{}, nil
+				}
+			},
+		})
+		defer func() { _ = srv.Close() }()
+
+		var evMu sync.Mutex
+		var completed []string
+		var toolEvents []adapters.SessionEvent
+		sess, err := OpenWithStream(ctx, s2cR, c2sW, nil, spec, adapters.SessionConfig{
+			CWD: t.TempDir(),
+			OnEvent: func(ev adapters.SessionEvent) {
+				evMu.Lock()
+				if ev.Kind == adapters.EventTurnCompleted {
+					completed = append(completed, ev.StopReason)
+				}
+				if ev.ItemID == "tc-rep" {
+					toolEvents = append(toolEvents, ev)
+				}
+				evMu.Unlock()
+			},
+		}, "")
+		if err != nil {
+			t.Fatalf("OpenWithStream: %v", err)
+		}
+		defer func() { _ = sess.Close(ctx) }()
+
+		_ = srv.Notify("session/update", map[string]any{
+			"sessionId": "s-steer-ok",
+			"update": map[string]any{
+				"sessionUpdate": "tool_call", "toolCallId": "tc-rep", "name": "bash", "status": "in_progress",
+				"content": []map[string]any{{"type": "text", "text": "Progress 10%"}},
+			},
+		})
+		_ = srv.Notify("session/update", map[string]any{
+			"sessionId": "s-steer-ok",
+			"update": map[string]any{
+				"sessionUpdate": "tool_call_update", "toolCallId": "tc-rep", "status": "in_progress",
+				"content": []map[string]any{{"type": "text", "text": "Progress 20%"}},
+			},
+		})
+
+		done1 := make(chan error, 1)
+		go func() { done1 <- sess.Send(ctx, adapters.PromptRequest{Text: "first"}) }()
+		<-p1Entered
+		if err := sess.Send(ctx, adapters.PromptRequest{Text: "steer", Steer: true}); err != nil {
+			t.Fatalf("steer Send: %v", err)
+		}
+		<-p2Done
+		close(p1Release)
+		if err := <-done1; err != nil {
+			t.Fatalf("primary Send: %v", err)
+		}
+
+		evMu.Lock()
+		defer evMu.Unlock()
+		if !slices.Equal(completed, []string{"end_turn"}) {
+			t.Fatalf("completed StopReasons = %v, want [end_turn]", completed)
+		}
+		if len(toolEvents) < 2 || !toolEvents[1].ReplaceOutput || toolEvents[1].Delta != "Progress 20%" {
+			t.Fatalf("expected ReplaceOutput=true on non-prefix ACP tool update, got %+v", toolEvents)
+		}
+	})
+}
