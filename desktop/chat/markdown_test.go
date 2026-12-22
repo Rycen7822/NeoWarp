@@ -1,11 +1,15 @@
 package chat
 
 import (
+	"context"
 	"image"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	bothome "github.com/Rycen7822/NeoWarp/core/bots/home"
 	"github.com/Rycen7822/NeoWarp/desktop/chat/openui"
 	"github.com/Rycen7822/NeoWarp/desktop/declarative"
 	"github.com/Rycen7822/NeoWarp/platform/i18n"
@@ -583,4 +587,450 @@ func TestOpenUIChatBridgeLightboxCanvasAnnotateAndNotDrawn(t *testing.T) {
 		t.Fatalf("custom OnQuoteAnnotate = (%q, %q, %q)", gotAnchor, gotSnippet, gotNote)
 	}
 	assertReactiveClean(t, tt)
+}
+
+func TestSyncCanvasPreservesRuntimeAndResetsOnDifferentID(t *testing.T) {
+	tok := testChatTokens()
+	state := NewSessionState("s-sync", "Sync Canvas")
+	state.EnableOpenUI = true
+	var toolCalls atomic.Int32
+	state.OpenUIToolHandler = func(_ context.Context, _ string, _ map[string]any) (any, error) {
+		n := toolCalls.Add(1)
+		return map[string]any{"status": "live", "updated_at": "12:00:00", "val": n}, nil
+	}
+	hostPaused := ui.NewSignal(false)
+	policySig := ui.NewSignal(openui.DefaultLivePolicy())
+	state.OpenUIHostPaused = hostPaused
+	state.OpenUILivePolicy = policySig
+
+	srcV1 := strings.Join([]string{
+		`$tab = "overview"`,
+		`q = Query("stream.parse", {id: "run-1"}, {val: 0}, 2)`,
+		`btn = Button("Switch Logs", @Set($tab, "logs"))`,
+		`root = Card("Monitor", [Text("Rev 1"), Text("Tab: " + $tab), Text("Live: " + q.val), btn])`,
+	}, "\n")
+	srcV2 := strings.Join([]string{
+		`$tab = "overview"`,
+		`q = Query("stream.parse", {id: "run-1"}, {val: 0}, 2)`,
+		`btn = Button("Switch Logs", @Set($tab, "logs"))`,
+		`root = Card("Monitor", [Text("Rev 2"), Text("Tab: " + $tab), Text("Live: " + q.val), btn])`,
+	}, "\n")
+	srcOther := strings.Join([]string{
+		`$tab = "overview"`,
+		`root = Card("Other", [Text("Other Canvas"), Text("Tab: " + $tab)])`,
+	}, "\n")
+
+	state.SyncCanvas(bothome.CanvasRecord{
+		ID:           "canvas-1",
+		Title:        "Train Monitor",
+		Revision:     1,
+		OpenUISource: srcV1,
+	}, true)
+
+	tt := ui.NewTester(func() {
+		ChatView(ChatViewProps{Tokens: tok, State: state})
+	}, 960, 620)
+	defer tt.Close()
+	tt.Frame()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if toolCalls.Load() >= 1 && tt.HasText("Live: 1") {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+		tt.Frame()
+	}
+	if !tt.HasText("Rev 1") || !tt.HasText("Tab: overview") || !tt.HasText("v1") || !tt.HasText("Live: 1") {
+		t.Fatalf("expected Canvas v1 with live query rendered, texts=%q", tt.Texts())
+	}
+
+	rt1 := state.canvasRuntime("canvas-1")
+	if err := tt.Click("Switch Logs"); err != nil {
+		t.Fatalf("click Switch Logs: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Tab: logs") {
+		t.Fatalf("expected $tab updated to logs, texts=%q", tt.Texts())
+	}
+
+	state.SyncCanvas(bothome.CanvasRecord{
+		ID:           "canvas-1",
+		Title:        "Train Monitor",
+		Revision:     2,
+		OpenUISource: srcV2,
+		History:      []bothome.CanvasSnapshot{{Revision: 1, OpenUISource: srcV1}},
+	}, true)
+	tt.Frame()
+
+	if gotRT := state.canvasRuntime("canvas-1"); gotRT != rt1 {
+		t.Fatal("SyncCanvas on same CanvasID must reuse the exact same *openui.Runtime")
+	}
+	if !tt.HasText("Rev 2") || !tt.HasText("Tab: logs") || !tt.HasText("v2") {
+		t.Fatalf("expected patched v2 preserving $tab=logs, texts=%q", tt.Texts())
+	}
+	if !state.CanvasCanUndo.Peek() {
+		t.Fatal("expected CanvasCanUndo true when History is non-empty")
+	}
+
+	hostPaused.Set(true)
+	tt.Frame()
+	if tt.Timers() != 0 {
+		t.Fatalf("expected 0 live timers when OpenUIHostPaused=true, got %d", tt.Timers())
+	}
+	hostPaused.Set(false)
+	tt.Frame()
+
+	state.SyncCanvas(bothome.CanvasRecord{
+		ID:           "canvas-2",
+		Title:        "Other Board",
+		Revision:     1,
+		OpenUISource: srcOther,
+	}, true)
+	tt.Frame()
+
+	rt2 := state.canvasRuntime("canvas-2")
+	if rt2 == rt1 {
+		t.Fatal("SyncCanvas with a different CanvasID must create a fresh *openui.Runtime")
+	}
+	if !tt.HasText("Other Canvas") || !tt.HasText("Tab: overview") {
+		t.Fatalf("expected fresh Canvas state after switching CanvasID, texts=%q", tt.Texts())
+	}
+	if state.CanvasCanUndo.Peek() {
+		t.Fatal("expected CanvasCanUndo false for canvas-2 with empty History")
+	}
+
+	regState := NewSessionState("s-reg", "Regular")
+	regState.EnableOpenUI = false
+	regState.OpenUIToolHandler = state.OpenUIToolHandler
+	if regState.activeOpenUIToolHandler() != nil {
+		t.Fatal("regular Chat (EnableOpenUI=false) must never expose OpenUIToolHandler")
+	}
+	assertReactiveClean(t, tt)
+}
+
+func TestCanvasHeaderActionsSwitcherAndQuoteAnnotateFormat(t *testing.T) {
+	tok := testChatTokens()
+	state := NewSessionState("s-hdr", "Canvas Header")
+	state.EnableOpenUI = true
+
+	var (
+		persistSurface, persistTitle, persistSrc string
+		undoID                                   string
+		pinCanvasID, pinBoardID, pinTitle        string
+		pinSource                                string
+		saveCanvasID, saveTitle, saveSource      string
+		fromWarehouseCalls                       int
+		selectedCanvasID                         string
+	)
+	state.OnCanvasPersistOpen = func(surfaceID, title, src string) {
+		persistSurface, persistTitle, persistSrc = surfaceID, title, src
+	}
+	state.OnCanvasUndo = func(canvasID string) {
+		undoID = canvasID
+	}
+	state.OnCanvasPinToBoard = func(canvasID, boardID, title, src string) {
+		pinCanvasID, pinBoardID, pinTitle, pinSource = canvasID, boardID, title, src
+	}
+	state.OnCanvasSaveWarehouse = func(canvasID, title, src string) {
+		saveCanvasID, saveTitle, saveSource = canvasID, title, src
+	}
+	state.OnCanvasFromWarehouse = func() {
+		fromWarehouseCalls++
+	}
+	state.OnCanvasSelect = func(canvasID string) {
+		selectedCanvasID = canvasID
+	}
+
+	inlineMsg := "```openui\nroot = Card(\"Inline\", [Text(\"Hello Inline\")])\n```"
+	state.AppendRow(NewMessageRow("m-inline", "t1", RoleAssistant, inlineMsg, false))
+
+	tt := ui.NewTester(func() {
+		ChatView(ChatViewProps{Tokens: tok, State: state})
+	}, 960, 620)
+	defer tt.Close()
+	tt.Frame()
+
+	rOpen, ok := tt.Find(tok.T(i18n.KeyChatCanvasOpen))
+	if !ok {
+		t.Fatalf("expected inline Open Canvas button, texts=%q", tt.Texts())
+	}
+	tt.ClickAt(ui.Point{X: rOpen.X + rOpen.W/2, Y: rOpen.Y + rOpen.H/2})
+	tt.Frame()
+	if !state.CanvasOpen.Peek() || persistSurface != "m-inline:openui:0" || persistTitle == "" || !strings.Contains(persistSrc, "Inline") {
+		t.Fatalf("OnCanvasPersistOpen mismatch: open=%v surf=%q title=%q src=%q",
+			state.CanvasOpen.Peek(), persistSurface, persistTitle, persistSrc)
+	}
+
+	canvasSrc := `root = Card("Monitor", [Text("Loss 0.25")])`
+	state.SyncCanvas(bothome.CanvasRecord{
+		ID:           "canvas-42",
+		Title:        "Train Monitor",
+		Revision:     3,
+		OpenUISource: canvasSrc,
+		History:      []bothome.CanvasSnapshot{{Revision: 2, OpenUISource: canvasSrc}},
+	}, true)
+	state.SetCanvasList([]bothome.CanvasSummary{
+		{ID: "canvas-42", Title: "Train Monitor", Revision: 3, CanUndo: true},
+		{ID: "canvas-99", Title: "Log Watch", Revision: 1},
+	})
+	tt.Frame()
+
+	if !tt.HasText("v3") {
+		t.Fatalf("expected revision badge v3, texts=%q", tt.Texts())
+	}
+
+	clickBtn := func(label string) {
+		t.Helper()
+		r, found := tt.Find(label)
+		if !found {
+			t.Fatalf("button %q not found, texts=%q", label, tt.Texts())
+		}
+		tt.ClickAt(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
+		tt.Frame()
+	}
+
+	clickBtn(tok.T(i18n.KeyChatCanvasUndo))
+	if undoID != "canvas-42" {
+		t.Fatalf("OnCanvasUndo got %q, want canvas-42", undoID)
+	}
+
+	clickBtn(tok.T(i18n.KeyChatCanvasPinToBoard))
+	if pinCanvasID != "canvas-42" || pinBoardID != "" || pinTitle != "Train Monitor" || pinSource != canvasSrc {
+		t.Fatalf("PinToBoard mismatch: (%q, %q, %q, %q)", pinCanvasID, pinBoardID, pinTitle, pinSource)
+	}
+
+	state.SyncCanvas(bothome.CanvasRecord{
+		ID:           "canvas-42",
+		Title:        "Train Monitor",
+		Revision:     4,
+		BoardID:      "board-7",
+		OpenUISource: canvasSrc,
+		History:      []bothome.CanvasSnapshot{{Revision: 3, OpenUISource: canvasSrc}},
+	}, true)
+	tt.Frame()
+
+	if _, stillPin := tt.Find(tok.T(i18n.KeyChatCanvasPinToBoard)); stillPin {
+		t.Fatal("expected Pin to Board replaced by Update Board when CanvasBoardID is set")
+	}
+	clickBtn(tok.T(i18n.KeyChatCanvasUpdateBoard))
+	if pinCanvasID != "canvas-42" || pinBoardID != "board-7" {
+		t.Fatalf("UpdateBoard mismatch: (%q, %q)", pinCanvasID, pinBoardID)
+	}
+
+	clickBtn(tok.T(i18n.KeyChatCanvasSaveWarehouse))
+	if saveCanvasID != "canvas-42" || saveTitle != "Train Monitor" || saveSource != canvasSrc {
+		t.Fatalf("SaveWarehouse mismatch: (%q, %q, %q)", saveCanvasID, saveTitle, saveSource)
+	}
+
+	clickBtn(tok.T(i18n.KeyChatCanvasFromWarehouse))
+	if fromWarehouseCalls != 1 {
+		t.Fatalf("FromWarehouse calls = %d, want 1", fromWarehouseCalls)
+	}
+
+	clickBtn(tok.T(i18n.KeyChatCanvasSwitch))
+	clickBtn("Log Watch")
+	if selectedCanvasID != "canvas-99" {
+		t.Fatalf("OnCanvasSelect got %q, want canvas-99", selectedCanvasID)
+	}
+
+	state.Draft.Set("")
+	state.Clear()
+	tt.Frame()
+
+	clickBtn(tok.T(i18n.KeyChatOpenuiQuoteAnnotate))
+	rNote, ok := tt.Find("Annotate note")
+	if !ok {
+		t.Fatalf("expected Annotate note input inside Canvas popover, texts=%q", tt.Texts())
+	}
+	tt.ClickAt(ui.Point{X: rNote.X + 10, Y: rNote.Y + rNote.H/2})
+	tt.Type("Add learning rate curve")
+	tt.Frame()
+	tt.ClickAt(ui.Point{X: rNote.X + 40, Y: rNote.Y + rNote.H + 14})
+	tt.Frame()
+
+	gotDraft := state.Draft.String()
+	if !strings.Contains(gotDraft, "[canvas:canvas-42 rev=4]") || !strings.Contains(gotDraft, "Add learning rate curve") {
+		t.Fatalf("expected Canvas quote annotate format [canvas:canvas-42 rev=4], got %q", gotDraft)
+	}
+	assertReactiveClean(t, tt)
+}
+
+func TestSplitOpenUIPatchFenceAndSingleFireDeduplication(t *testing.T) {
+	cases := []struct {
+		name       string
+		raw        string
+		wantKinds  []BodySegmentKind
+		wantTarget string
+		wantText   string
+		wantClosed bool
+	}{
+		{
+			name:       "patch-with-target",
+			raw:        "Applying update:\n```openui-patch target=canvas-1\nroot = Text(\"v2\")\n```\nDone.",
+			wantKinds:  []BodySegmentKind{BodySegmentMarkdown, BodySegmentOpenUIPatch, BodySegmentMarkdown},
+			wantTarget: "canvas-1",
+			wantText:   `root = Text("v2")`,
+			wantClosed: true,
+		},
+		{
+			name:       "patch-without-target",
+			raw:        "```openui-patch\nchart = Text(\"next\")\n```",
+			wantKinds:  []BodySegmentKind{BodySegmentOpenUIPatch},
+			wantTarget: "",
+			wantText:   `chart = Text("next")`,
+			wantClosed: true,
+		},
+		{
+			name:       "patch-quoted-target-nested-fence",
+			raw:        "```openui-patch target=\"canvas-2\"\nroot = Markdown(\"```go\nfmt.Println(1)\n```\")\n```",
+			wantKinds:  []BodySegmentKind{BodySegmentOpenUIPatch},
+			wantTarget: "canvas-2",
+			wantText:   "root = Markdown(\"```go\nfmt.Println(1)\n```\")",
+			wantClosed: true,
+		},
+		{
+			name:       "unclosed-aborted-patch-eof",
+			raw:        "```openui-patch target=canvas-1\ntitle = Text(\"halfway\")\n",
+			wantKinds:  []BodySegmentKind{BodySegmentOpenUIPatch},
+			wantTarget: "canvas-1",
+			wantText:   `title = Text("halfway")`,
+			wantClosed: false,
+		},
+		{
+			name:       "unclosed-four-backtick-patch-with-three-backticks",
+			raw:        "````openui-patch target=canvas-1\nroot = Text(\"v2\")\n```",
+			wantKinds:  []BodySegmentKind{BodySegmentOpenUIPatch},
+			wantTarget: "canvas-1",
+			wantText:   "root = Text(\"v2\")\n```",
+			wantClosed: false,
+		},
+		{
+			name:      "four-backtick-markdown-hides-patch-example",
+			raw:       "````markdown\n```openui-patch target=canvas-1\nroot = Text(\"doc\")\n```\n````",
+			wantKinds: []BodySegmentKind{BodySegmentMarkdown},
+		},
+		{
+			name:      "openui-js-remains-markdown",
+			raw:       "```openui-js\nconst a = 1\n```",
+			wantKinds: []BodySegmentKind{BodySegmentMarkdown},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			segs := SplitOpenUISegments(tc.raw)
+			if len(segs) != len(tc.wantKinds) {
+				t.Fatalf("segment count got %d want %d: %+v", len(segs), len(tc.wantKinds), segs)
+			}
+			for i, wantKind := range tc.wantKinds {
+				if segs[i].Kind != wantKind {
+					t.Fatalf("seg[%d].Kind got %v want %v", i, segs[i].Kind, wantKind)
+				}
+				if wantKind == BodySegmentOpenUIPatch {
+					if segs[i].TargetID != tc.wantTarget {
+						t.Fatalf("seg[%d].TargetID got %q want %q", i, segs[i].TargetID, tc.wantTarget)
+					}
+					if segs[i].Text != tc.wantText {
+						t.Fatalf("seg[%d].Text got %q want %q", i, segs[i].Text, tc.wantText)
+					}
+					if segs[i].Closed != tc.wantClosed {
+						t.Fatalf("seg[%d].Closed got %v want %v", i, segs[i].Closed, tc.wantClosed)
+					}
+				}
+			}
+		})
+	}
+
+	tok := testChatTokens()
+	state := NewSessionState("s-patch", "Patch Fence")
+	state.EnableOpenUI = true
+	state.SyncCanvas(bothome.CanvasRecord{
+		ID:           "canvas-1",
+		Title:        "Persisted Canvas",
+		Revision:     5,
+		OpenUISource: `root = Text("Persisted v5")`,
+	}, true)
+
+	var (
+		patchCalls int
+		lastTarget string
+		lastPatch  string
+	)
+	state.OnOpenUIPatchFence = func(targetID, patchSource string) {
+		patchCalls++
+		lastTarget = targetID
+		lastPatch = patchSource
+		state.SyncCanvas(bothome.CanvasRecord{
+			ID:           targetID,
+			Title:        "Patched Canvas",
+			Revision:     int64(5 + patchCalls),
+			OpenUISource: patchSource,
+		}, true)
+	}
+
+	histPatch := "```openui-patch target=canvas-1\nroot = Text(\"Historical stale patch\")\n```"
+	state.AppendRow(NewMessageRow("m-patch-hist", "t0", RoleAssistant, histPatch, false))
+
+	tt := ui.NewTester(func() {
+		ChatView(ChatViewProps{Tokens: tok, State: state})
+	}, 960, 620)
+	defer tt.Close()
+	tt.Frame()
+
+	if patchCalls != 0 {
+		t.Fatalf("historical completed row must NEVER auto-fire OnOpenUIPatchFence on mount, got %d calls", patchCalls)
+	}
+	if !tt.HasText("Persisted v5") || !tt.HasText("Historical stale patch") {
+		t.Fatalf("expected persisted Canvas intact and historical patch card rendered, texts=%q", tt.Texts())
+	}
+
+	abortedPatch := "```openui-patch target=canvas-1\ntitle = Text(\"halfway\")\n"
+	abortedRow := NewMessageRow("m-patch-abort", "t1", RoleAssistant, abortedPatch, true)
+	state.AppendRow(abortedRow)
+	tt.Frame()
+	abortedRow.MarkDone()
+	tt.Frame()
+	if patchCalls != 0 {
+		t.Fatalf("unclosed/aborted openui-patch fence must NEVER fire OnOpenUIPatchFence, got %d calls", patchCalls)
+	}
+	if !tt.HasText("Persisted v5") {
+		t.Fatalf("aborted patch must not clobber Canvas, texts=%q", tt.Texts())
+	}
+
+	streamPatch := "```openui-patch target=canvas-2\nroot = Text(\"Patched stream\")\n```"
+	streamRow := NewMessageRow("m-patch-live", "t2", RoleAssistant, streamPatch, true)
+	state.AppendRow(streamRow)
+	tt.Frame()
+	if patchCalls != 0 {
+		t.Fatalf("expected streaming openui-patch fence not fired before completion, got %d", patchCalls)
+	}
+
+	streamRow.MarkDone()
+	tt.Frame()
+	if patchCalls != 1 || lastTarget != "canvas-2" || lastPatch != `root = Text("Patched stream")` {
+		t.Fatalf("live stream completion patch fire = (calls=%d target=%q patch=%q)", patchCalls, lastTarget, lastPatch)
+	}
+	if !tt.HasText("Patched stream") {
+		t.Fatalf("expected synced canvas rendered, texts=%q", tt.Texts())
+	}
+
+	state.StepFontScale(5)
+	tt.Frame()
+	state.ResetFontScale()
+	tt.Frame()
+	if patchCalls != 1 {
+		t.Fatalf("expected live patch fence deduplicated across re-renders, got %d", patchCalls)
+	}
+	assertReactiveClean(t, tt)
+
+	ttReload := ui.NewTester(func() {
+		ChatView(ChatViewProps{Tokens: tok, State: state})
+	}, 960, 620)
+	defer ttReload.Close()
+	ttReload.Frame()
+	if patchCalls != 1 {
+		t.Fatalf("remounting ChatView must NEVER re-fire previously applied or historical patches, got %d", patchCalls)
+	}
+	assertReactiveClean(t, ttReload)
 }

@@ -3,7 +3,9 @@ package bots
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"reflect"
+	"slices"
 	"strings"
 
 	bothome "github.com/Rycen7822/NeoWarp/core/bots/home"
@@ -16,15 +18,18 @@ import (
 )
 
 type WidgetsStripProps struct {
-	Tokens         kit.Tokens
-	Module         *Module
-	BotID          string
-	Widgets        []bothome.HomeWidgetRecord
-	WidgetsSignal  *ui.Signal[[]bothome.HomeWidgetRecord]
-	ShowEmpty      bool
-	OnWidgetAction func(botID string, widget bothome.HomeWidgetRecord, ev openui.ActionEvent)
-	OnWidgetEdit   func(botID, widgetID, fieldKey string, value any, expectedRev int64)
-	OnWidgetDelete func(botID, widgetID string)
+	Tokens            kit.Tokens
+	Module            *Module
+	BotID             string
+	Widgets           []bothome.HomeWidgetRecord
+	WidgetsSignal     *ui.Signal[[]bothome.HomeWidgetRecord]
+	ShowEmpty         bool
+	OnWidgetAction    func(botID string, widget bothome.HomeWidgetRecord, ev openui.ActionEvent)
+	OnWidgetEdit      func(botID, widgetID, fieldKey string, value any, expectedRev int64)
+	OnWidgetDelete    func(botID, widgetID string)
+	OpenUIToolHandler openui.ToolHandlerCtx
+	OpenUIHostPaused  ui.Reader[bool]
+	OpenUILivePolicy  ui.Reader[openui.LivePolicy]
 }
 
 type widgetRuntimeEntry struct {
@@ -39,6 +44,11 @@ func WidgetsStripView(props WidgetsStripProps) ui.Element {
 	t := kit.ResolveTokens(props.Tokens)
 	runtimes := make(map[string]*widgetRuntimeEntry)
 	ui.OnCleanup(func() {
+		for _, entry := range runtimes {
+			if entry != nil && entry.rt != nil {
+				entry.rt.CancelInFlight()
+			}
+		}
 		clear(runtimes)
 	})
 
@@ -82,7 +92,7 @@ func renderWidgetsStripContent(
 	}
 	renderWidgetsStripHeader(t, len(pinned))
 	for _, rec := range pinned {
-		entry := ensureWidgetRuntime(runtimes, rec)
+		entry := ensureWidgetRuntime(runtimes, rec, props.OpenUIToolHandler)
 		renderPinnedWidgetCard(t, props, rec, entry)
 	}
 }
@@ -115,8 +125,11 @@ func pruneWidgetRuntimes(runtimes map[string]*widgetRuntimeEntry, active []botho
 	for _, w := range active {
 		keep[w.ID] = true
 	}
-	for id := range runtimes {
+	for id, entry := range runtimes {
 		if !keep[id] {
+			if entry != nil && entry.rt != nil {
+				entry.rt.CancelInFlight()
+			}
 			delete(runtimes, id)
 		}
 	}
@@ -125,16 +138,22 @@ func pruneWidgetRuntimes(runtimes map[string]*widgetRuntimeEntry, active []botho
 func ensureWidgetRuntime(
 	runtimes map[string]*widgetRuntimeEntry,
 	rec bothome.HomeWidgetRecord,
+	toolHandler openui.ToolHandlerCtx,
 ) *widgetRuntimeEntry {
 	entry, ok := runtimes[rec.ID]
 	if !ok || entry.lastRev != rec.Revision || entry.lastSource != rec.OpenUISource {
+		if ok && entry != nil && entry.rt != nil {
+			entry.rt.CancelInFlight()
+		}
 		entry = &widgetRuntimeEntry{
-			rt:         openui.NewRuntime(nil),
+			rt:         openui.NewRuntimeCtx(toolHandler),
 			lastRev:    rec.Revision,
 			lastSource: rec.OpenUISource,
 		}
 		runtimes[rec.ID] = entry
+		return entry
 	}
+	entry.rt.SetToolHandlerCtx(toolHandler)
 	return entry
 }
 
@@ -238,10 +257,12 @@ func renderPinnedWidgetCard(
 		}
 
 		openui.RenderDocument(openui.RenderProps{
-			Tokens:   t,
-			Doc:      doc,
-			Runtime:  entry.rt,
-			OnAction: onAction,
+			Tokens:     t,
+			Doc:        doc,
+			Runtime:    entry.rt,
+			HostPaused: props.OpenUIHostPaused,
+			Policy:     props.OpenUILivePolicy,
+			OnAction:   onAction,
 		})
 
 		if props.OnWidgetEdit != nil {
@@ -253,7 +274,8 @@ func renderPinnedWidgetCard(
 						entry.lastState = snap
 						return
 					}
-					for k, val := range snap {
+					for _, k := range slices.Sorted(maps.Keys(snap)) {
+						val := snap[k]
 						if prevVal, existed := entry.lastState[k]; existed && reflect.DeepEqual(prevVal, val) {
 							continue
 						}

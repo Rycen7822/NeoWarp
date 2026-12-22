@@ -920,9 +920,9 @@ type State struct {
 	openuiRT         map[string]*openui.Runtime
 }
 
-func (s *State) workItemOpenUIRuntime(itemID string, slot int) *openui.Runtime {
+func (s *State) workItemOpenUIRuntime(itemID string, slot int, toolHandler openui.ToolHandlerCtx) *openui.Runtime {
 	if s == nil {
-		return openui.NewRuntime(nil)
+		return openui.NewRuntimeCtx(toolHandler)
 	}
 	key := fmt.Sprintf("%s#%d", itemID, slot)
 	s.openuiMu.Lock()
@@ -932,9 +932,11 @@ func (s *State) workItemOpenUIRuntime(itemID string, slot int) *openui.Runtime {
 	}
 	rt, ok := s.openuiRT[key]
 	if !ok {
-		rt = openui.NewRuntime(nil)
+		rt = openui.NewRuntimeCtx(toolHandler)
 		s.openuiRT[key] = rt
+		return rt
 	}
+	rt.SetToolHandlerCtx(toolHandler)
 	return rt
 }
 
@@ -942,20 +944,24 @@ func (s *State) pruneWorkItemOpenUIRuntimes(items []WorkItemView) {
 	if s == nil {
 		return
 	}
+	var evicted []*openui.Runtime
 	s.openuiMu.Lock()
-	defer s.openuiMu.Unlock()
-	if len(s.openuiRT) == 0 {
-		return
-	}
-	live := make(map[string]bool, len(items))
-	for _, it := range items {
-		live[it.ID] = true
-	}
-	for key := range s.openuiRT {
-		itemID, _, _ := strings.Cut(key, "#")
-		if !live[itemID] {
-			delete(s.openuiRT, key)
+	if len(s.openuiRT) > 0 {
+		live := make(map[string]bool, len(items))
+		for _, it := range items {
+			live[it.ID] = true
 		}
+		for key, rt := range s.openuiRT {
+			itemID, _, _ := strings.Cut(key, "#")
+			if !live[itemID] {
+				evicted = append(evicted, rt)
+				delete(s.openuiRT, key)
+			}
+		}
+	}
+	s.openuiMu.Unlock()
+	for _, rt := range evicted {
+		rt.CancelInFlight()
 	}
 }
 
@@ -963,9 +969,16 @@ func (s *State) clearWorkItemOpenUIRuntimes() {
 	if s == nil {
 		return
 	}
+	var evicted []*openui.Runtime
 	s.openuiMu.Lock()
+	for _, rt := range s.openuiRT {
+		evicted = append(evicted, rt)
+	}
 	clear(s.openuiRT)
 	s.openuiMu.Unlock()
+	for _, rt := range evicted {
+		rt.CancelInFlight()
+	}
 }
 
 func (s *State) MarkPointerNav(target string) {

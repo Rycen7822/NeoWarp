@@ -3,11 +3,13 @@ package chat
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	bothome "github.com/Rycen7822/NeoWarp/core/bots/home"
 	"github.com/Rycen7822/NeoWarp/desktop/chat/openui"
 	"github.com/Rycen7822/NeoWarp/desktop/declarative"
 	"github.com/Rycen7822/NeoWarp/desktop/kit"
@@ -241,7 +243,10 @@ func (r *MessageRow) bumpTurnSummary() {
 	r.turnSummaryRev.Set(r.turnSummaryRev.Peek() + 1)
 }
 
-func (r *MessageRow) openuiRuntime(slot int) *openui.Runtime {
+func (r *MessageRow) openuiRuntime(slot int, toolHandler openui.ToolHandlerCtx) *openui.Runtime {
+	if r == nil {
+		return openui.NewRuntimeCtx(toolHandler)
+	}
 	r.openuiMu.Lock()
 	defer r.openuiMu.Unlock()
 	if r.openuiRT == nil {
@@ -249,10 +254,30 @@ func (r *MessageRow) openuiRuntime(slot int) *openui.Runtime {
 	}
 	rt, ok := r.openuiRT[slot]
 	if !ok {
-		rt = openui.NewRuntime(nil)
+		rt = openui.NewRuntimeCtx(toolHandler)
 		r.openuiRT[slot] = rt
+		return rt
 	}
+	rt.SetToolHandlerCtx(toolHandler)
 	return rt
+}
+
+func (r *MessageRow) cancelOpenUIRuntimes() {
+	if r == nil {
+		return
+	}
+	var rts []*openui.Runtime
+	r.openuiMu.Lock()
+	for _, rt := range r.openuiRT {
+		if rt != nil {
+			rts = append(rts, rt)
+		}
+	}
+	clear(r.openuiRT)
+	r.openuiMu.Unlock()
+	for _, rt := range rts {
+		rt.CancelInFlight()
+	}
 }
 
 func (r *MessageRow) AppendText(delta string) {
@@ -801,22 +826,25 @@ type SecretRequest struct {
 type SessionState struct {
 	SessionID string
 
-	Title          *ui.Signal[string]
-	AgentID        *ui.Signal[string]
-	AgentLabel     *ui.Signal[string]
-	ModelID        *ui.Signal[string]
-	ModelLabel     *ui.Signal[string]
-	Effort         *ui.Signal[string]
-	FastMode       *ui.Signal[bool]
-	PermissionMode *ui.Signal[PermissionMode]
-	PlanMode       *ui.Signal[bool]
-	ContentWidth   *ui.Signal[ContentWidth]
-	FontScale      *ui.Signal[int]
-	BotHomeName    *ui.Signal[string]
-	BotHomeSummary *ui.Signal[string]
-	BotHomeOpen    *ui.Signal[bool]
-	EnableOpenUI   bool
-	IsBotSession   bool
+	Title             *ui.Signal[string]
+	AgentID           *ui.Signal[string]
+	AgentLabel        *ui.Signal[string]
+	ModelID           *ui.Signal[string]
+	ModelLabel        *ui.Signal[string]
+	Effort            *ui.Signal[string]
+	FastMode          *ui.Signal[bool]
+	PermissionMode    *ui.Signal[PermissionMode]
+	PlanMode          *ui.Signal[bool]
+	ContentWidth      *ui.Signal[ContentWidth]
+	FontScale         *ui.Signal[int]
+	BotHomeName       *ui.Signal[string]
+	BotHomeSummary    *ui.Signal[string]
+	BotHomeOpen       *ui.Signal[bool]
+	EnableOpenUI      bool
+	IsBotSession      bool
+	OpenUIToolHandler openui.ToolHandlerCtx
+	OpenUIHostPaused  ui.Reader[bool]
+	OpenUILivePolicy  ui.Reader[openui.LivePolicy]
 
 	Rows             *ui.Signal[[]*MessageRow]
 	Scroll           *ui.ScrollState
@@ -829,56 +857,68 @@ type SessionState struct {
 	ExpandedTurns    *ui.Set[string]
 	SettledTurns     *ui.Set[string]
 
-	Draft             *ui.TextBuffer
-	Attachments       *ui.Signal[[]Attachment]
-	ReplyTarget       *ui.Signal[*ReplyTarget]
-	SelectionQuote    *ui.Signal[*SelectionQuote]
-	Queue             *ui.Signal[[]QueuedMessage]
-	QueuePause        *ui.Signal[QueuePauseState]
-	QueueRevision     *ui.Signal[string]
-	PlanSteps         *ui.Signal[[]PlanStep]
-	ThreadGoal        *ui.Signal[string]
-	ActivePrompt      *ui.Signal[*PromptRequest]
-	ContextUsage      *ui.Signal[*ContextUsage]
-	UsageLimit        *ui.Signal[UsageLimitNotice]
-	RecoveryBanner    *ui.Signal[RecoveryBannerState]
-	Workers           *ui.Signal[[]WorkerEntry]
-	ActiveSubagentID  *ui.Signal[string]
-	ActivityLine      *ui.Signal[string]
-	Busy              *ui.Signal[bool]
-	QueueFollowUps    *ui.Signal[bool]
-	Models            *ui.Signal[[]ModelChoice]
-	ModelsAgent       *ui.Signal[string]
-	ModelsLoading     *ui.Signal[bool]
-	ModelsError       *ui.Signal[string]
-	ModelPickerOpen   *ui.Signal[bool]
-	PermPickerOpen    *ui.Signal[bool]
-	SettingsOpen      *ui.Signal[bool]
-	Notice            *ui.Signal[string]
-	Outline           *ui.Signal[[]OutlineEntry]
-	ActiveOutlineID   *ui.Signal[string]
-	Lightbox          *ui.Signal[*LightboxImage]
-	LightboxZoom      *ui.Signal[float32]
-	Gallery           *ui.Signal[[]LightboxImage]
-	LightboxIndex     *ui.Signal[int]
-	UnreadAnchorRowID *ui.Signal[string]
-	LandedRowID       *ui.Signal[string]
-	OnForkFromRow     func(rowID string)
-	OnToggleBotHome   func()
-	OnDownloadImage   func(img LightboxImage)
-	OnCopyImage       func(img LightboxImage)
-	OnOpenImageFile   func(path string)
-	OnFollowUp        func(prompt string)
-	OnTaskToggle      func(rowID string, line int, checked bool)
-	OnSubmitSecret    func(key, value, scope string)
-	OnCancelSecret    func(key string)
-	OnQuoteAnnotate   func(anchor, snippet, note string)
-	OnReportNotDrawn  func(surfaceID string, diagnostics []openui.Diagnostic)
+	Draft                 *ui.TextBuffer
+	Attachments           *ui.Signal[[]Attachment]
+	ReplyTarget           *ui.Signal[*ReplyTarget]
+	SelectionQuote        *ui.Signal[*SelectionQuote]
+	Queue                 *ui.Signal[[]QueuedMessage]
+	QueuePause            *ui.Signal[QueuePauseState]
+	QueueRevision         *ui.Signal[string]
+	PlanSteps             *ui.Signal[[]PlanStep]
+	ThreadGoal            *ui.Signal[string]
+	ActivePrompt          *ui.Signal[*PromptRequest]
+	ContextUsage          *ui.Signal[*ContextUsage]
+	UsageLimit            *ui.Signal[UsageLimitNotice]
+	RecoveryBanner        *ui.Signal[RecoveryBannerState]
+	Workers               *ui.Signal[[]WorkerEntry]
+	ActiveSubagentID      *ui.Signal[string]
+	ActivityLine          *ui.Signal[string]
+	Busy                  *ui.Signal[bool]
+	QueueFollowUps        *ui.Signal[bool]
+	Models                *ui.Signal[[]ModelChoice]
+	ModelsAgent           *ui.Signal[string]
+	ModelsLoading         *ui.Signal[bool]
+	ModelsError           *ui.Signal[string]
+	ModelPickerOpen       *ui.Signal[bool]
+	PermPickerOpen        *ui.Signal[bool]
+	SettingsOpen          *ui.Signal[bool]
+	Notice                *ui.Signal[string]
+	Outline               *ui.Signal[[]OutlineEntry]
+	ActiveOutlineID       *ui.Signal[string]
+	Lightbox              *ui.Signal[*LightboxImage]
+	LightboxZoom          *ui.Signal[float32]
+	Gallery               *ui.Signal[[]LightboxImage]
+	LightboxIndex         *ui.Signal[int]
+	UnreadAnchorRowID     *ui.Signal[string]
+	LandedRowID           *ui.Signal[string]
+	OnForkFromRow         func(rowID string)
+	OnToggleBotHome       func()
+	OnDownloadImage       func(img LightboxImage)
+	OnCopyImage           func(img LightboxImage)
+	OnOpenImageFile       func(path string)
+	OnFollowUp            func(prompt string)
+	OnTaskToggle          func(rowID string, line int, checked bool)
+	OnSubmitSecret        func(key, value, scope string)
+	OnCancelSecret        func(key string)
+	OnQuoteAnnotate       func(anchor, snippet, note string)
+	OnReportNotDrawn      func(surfaceID string, diagnostics []openui.Diagnostic)
+	OnCanvasPersistOpen   func(surfaceID, title, openuiSource string)
+	OnCanvasUndo          func(canvasID string)
+	OnCanvasPinToBoard    func(canvasID, boardID, title, openuiSource string)
+	OnCanvasSaveWarehouse func(canvasID, title, openuiSource string)
+	OnCanvasFromWarehouse func()
+	OnCanvasSelect        func(canvasID string)
+	OnOpenUIPatchFence    func(targetID, patchSource string)
 
 	CanvasOpen      *ui.Signal[bool]
+	CanvasID        *ui.Signal[string]
 	CanvasSurfaceID *ui.Signal[string]
 	CanvasTitle     *ui.Signal[string]
 	CanvasSource    *ui.Signal[string]
+	CanvasRevision  *ui.Signal[int64]
+	CanvasBoardID   *ui.Signal[string]
+	CanvasCanUndo   *ui.Signal[bool]
+	CanvasList      *ui.Signal[[]bothome.CanvasSummary]
 	CanvasWidth     *ui.Signal[float32]
 	ActiveSecret    *ui.Signal[*SecretRequest]
 
@@ -894,6 +934,9 @@ type SessionState struct {
 	canvasRTID        string
 	notDrawnMu        sync.Mutex
 	notDrawnReported  map[string]string
+	patchFenceMu      sync.Mutex
+	patchFenceApplied map[string]bool
+	patchFenceLive    map[string]bool
 	disclosureMu      sync.Mutex
 	disclosureOpen    map[string]*ui.Signal[bool]
 	disclosureTouched map[string]bool
@@ -980,9 +1023,14 @@ func NewSessionState(sessionID, title string) *SessionState {
 		UnreadAnchorRowID: ui.NewSignal(""),
 		LandedRowID:       ui.NewSignal(""),
 		CanvasOpen:        ui.NewSignal(false),
+		CanvasID:          ui.NewSignal(""),
 		CanvasSurfaceID:   ui.NewSignal(""),
 		CanvasTitle:       ui.NewSignal(""),
 		CanvasSource:      ui.NewSignal(""),
+		CanvasRevision:    ui.NewSignal[int64](0),
+		CanvasBoardID:     ui.NewSignal(""),
+		CanvasCanUndo:     ui.NewSignal(false),
+		CanvasList:        ui.NewSignalFunc[[]bothome.CanvasSummary](nil, nil),
 		CanvasWidth:       ui.NewSignal[float32](DefaultCanvasWidthPX),
 		ActiveSecret:      ui.NewSignal[*SecretRequest](nil),
 		History:           NewHistoryRing(DefaultMaxHistoryItems, DefaultMaxHistoryBytes),
@@ -1419,12 +1467,17 @@ func (s *SessionState) AppendRow(row *MessageRow) *MessageRow {
 			if existing.turnSummaryRev == nil {
 				existing.turnSummaryRev = ui.NewSignal(uint64(0))
 			}
+			rowID := existing.ID
+			isStreaming := row.Streaming.Peek()
 			s.mu.Unlock()
+			if s.EnableOpenUI && isStreaming {
+				s.markPatchFenceLive(rowID, true)
+			}
 			existing.textMu.Lock()
 			existing.Text.Set(row.Text.Peek())
 			existing.textMu.Unlock()
 			existing.Done.Set(row.Done.Peek())
-			existing.Streaming.Set(row.Streaming.Peek())
+			existing.Streaming.Set(isStreaming)
 			existing.Tools.Set(row.Tools.Peek())
 			existing.Metadata.Set(row.Metadata.Peek())
 			if existing.OpenUISource != nil && row.OpenUISource != nil {
@@ -1439,10 +1492,15 @@ func (s *SessionState) AppendRow(row *MessageRow) *MessageRow {
 		if row.turnSummaryRev == nil {
 			row.turnSummaryRev = ui.NewSignal(uint64(0))
 		}
+		rowID := row.ID
+		isStreaming := row.Streaming.Peek()
 		s.rowByID[row.ID] = row
 		s.rows = append(s.rows, row)
 		next := slices.Clone(s.rows)
 		s.mu.Unlock()
+		if s.EnableOpenUI && isStreaming {
+			s.markPatchFenceLive(rowID, true)
+		}
 		s.Rows.Set(next)
 		out = row
 	})
@@ -1511,14 +1569,18 @@ func (s *SessionState) RemoveRowsAfter(messageID string, includeTarget bool) {
 			s.mu.Unlock()
 			return
 		}
-		removedIDs := make(map[string]bool, len(s.rows)-cut)
-		for _, removed := range s.rows[cut:] {
+		removedRows := slices.Clone(s.rows[cut:])
+		removedIDs := make(map[string]bool, len(removedRows))
+		for _, removed := range removedRows {
 			delete(s.rowByID, removed.ID)
 			removedIDs[removed.ID] = true
 		}
 		s.rows = slices.Clone(s.rows[:cut])
 		kept := slices.Clone(s.rows)
 		s.mu.Unlock()
+		for _, removed := range removedRows {
+			removed.cancelOpenUIRuntimes()
+		}
 		s.Rows.Set(kept)
 		s.promptEpoch.Add(1)
 		s.pruneFindAndOutline(removedIDs, false)
@@ -1531,13 +1593,17 @@ func (s *SessionState) Clear() {
 	}
 	s.runSerialized(func() {
 		s.mu.Lock()
-		removedIDs := make(map[string]bool, len(s.rows))
-		for _, r := range s.rows {
+		removedRows := s.rows
+		removedIDs := make(map[string]bool, len(removedRows))
+		for _, r := range removedRows {
 			removedIDs[r.ID] = true
 		}
 		s.rows = nil
 		clear(s.rowByID)
 		s.mu.Unlock()
+		for _, r := range removedRows {
+			r.cancelOpenUIRuntimes()
+		}
 		s.Rows.Set(nil)
 		s.promptEpoch.Add(1)
 		s.pruneFindAndOutline(removedIDs, true)
@@ -1603,6 +1669,23 @@ func (s *SessionState) pruneDisclosures(removedIDs map[string]bool, clearAll boo
 		}
 	}
 	s.codeWrapMu.Unlock()
+	s.patchFenceMu.Lock()
+	if clearAll {
+		clear(s.patchFenceApplied)
+		clear(s.patchFenceLive)
+	} else {
+		for k := range s.patchFenceApplied {
+			if rowID, _, ok := strings.Cut(k, ":patch:"); ok && removedIDs[rowID] {
+				delete(s.patchFenceApplied, k)
+			}
+		}
+		for rowID := range s.patchFenceLive {
+			if removedIDs[rowID] {
+				delete(s.patchFenceLive, rowID)
+			}
+		}
+	}
+	s.patchFenceMu.Unlock()
 }
 
 func (s *SessionState) pruneFindAndOutline(removedIDs map[string]bool, clearAll bool) {
@@ -1894,12 +1977,35 @@ func (s *SessionState) OpenCanvas(surfaceID, title, src string) {
 	if sid == "" {
 		sid = "default"
 	}
+	var oldRT *openui.Runtime
+	switched := false
 	s.canvasMu.Lock()
 	if s.canvasRTID != sid {
+		oldRT = s.canvasRT
 		s.canvasRT = nil
 		s.canvasRTID = sid
+		switched = true
 	}
 	s.canvasMu.Unlock()
+	if oldRT != nil {
+		oldRT.CancelInFlight()
+	}
+	if switched {
+		if s.CanvasID != nil && s.CanvasID.Peek() != sid {
+			s.CanvasID.Set("")
+		}
+		if s.CanvasID == nil || s.CanvasID.Peek() == "" {
+			if s.CanvasRevision != nil {
+				s.CanvasRevision.Set(0)
+			}
+			if s.CanvasBoardID != nil {
+				s.CanvasBoardID.Set("")
+			}
+			if s.CanvasCanUndo != nil {
+				s.CanvasCanUndo.Set(false)
+			}
+		}
+	}
 	if s.CanvasSurfaceID != nil {
 		s.CanvasSurfaceID.Set(sid)
 	}
@@ -1912,6 +2018,61 @@ func (s *SessionState) OpenCanvas(surfaceID, title, src string) {
 	if s.CanvasOpen != nil {
 		s.CanvasOpen.Set(true)
 	}
+}
+
+// SyncCanvas updates persisted Canvas metadata and source while preserving runtime state for matching IDs.
+func (s *SessionState) SyncCanvas(rec bothome.CanvasRecord, open bool) {
+	if s == nil {
+		return
+	}
+	id := strings.TrimSpace(rec.ID)
+	sid := id
+	if sid == "" {
+		sid = "default"
+	}
+	var oldRT *openui.Runtime
+	s.canvasMu.Lock()
+	if s.canvasRTID != sid {
+		oldRT = s.canvasRT
+		s.canvasRT = nil
+		s.canvasRTID = sid
+	}
+	s.canvasMu.Unlock()
+	if oldRT != nil {
+		oldRT.CancelInFlight()
+	}
+	if s.CanvasID != nil {
+		s.CanvasID.Set(id)
+	}
+	if s.CanvasSurfaceID != nil {
+		s.CanvasSurfaceID.Set(sid)
+	}
+	if s.CanvasTitle != nil {
+		s.CanvasTitle.Set(strings.TrimSpace(rec.Title))
+	}
+	if s.CanvasSource != nil {
+		s.CanvasSource.Set(rec.OpenUISource)
+	}
+	if s.CanvasRevision != nil {
+		s.CanvasRevision.Set(rec.Revision)
+	}
+	if s.CanvasBoardID != nil {
+		s.CanvasBoardID.Set(strings.TrimSpace(rec.BoardID))
+	}
+	if s.CanvasCanUndo != nil {
+		s.CanvasCanUndo.Set(len(rec.History) > 0)
+	}
+	if open && s.CanvasOpen != nil {
+		s.CanvasOpen.Set(true)
+	}
+}
+
+// SetCanvasList updates the available persisted canvases for the Canvas header switcher.
+func (s *SessionState) SetCanvasList(list []bothome.CanvasSummary) {
+	if s == nil || s.CanvasList == nil {
+		return
+	}
+	s.CanvasList.Set(slices.Clone(list))
 }
 
 // UpdateCanvas refreshes the Canvas source in place when surfaceID is empty or matches active.
@@ -1942,17 +2103,81 @@ func (s *SessionState) CloseCanvas() {
 	s.CanvasOpen.Set(false)
 }
 
-func (s *SessionState) canvasRuntime(surfaceID string) *openui.Runtime {
+func (s *SessionState) activeOpenUIToolHandler() openui.ToolHandlerCtx {
+	if s == nil || !s.EnableOpenUI {
+		return nil
+	}
+	return s.OpenUIToolHandler
+}
+
+func (s *SessionState) canvasRuntime(canvasOrSurfaceID string) *openui.Runtime {
 	if s == nil {
 		return openui.NewRuntime(nil)
 	}
+	key := strings.TrimSpace(canvasOrSurfaceID)
+	handler := s.activeOpenUIToolHandler()
+	var oldRT *openui.Runtime
 	s.canvasMu.Lock()
-	defer s.canvasMu.Unlock()
-	if s.canvasRT == nil || (surfaceID != "" && s.canvasRTID != surfaceID) {
-		s.canvasRT = openui.NewRuntime(nil)
-		s.canvasRTID = surfaceID
+	if s.canvasRT == nil || (key != "" && s.canvasRTID != key) {
+		oldRT = s.canvasRT
+		s.canvasRT = openui.NewRuntimeCtx(handler)
+		s.canvasRTID = key
+	} else {
+		s.canvasRT.SetToolHandlerCtx(handler)
 	}
-	return s.canvasRT
+	rt := s.canvasRT
+	s.canvasMu.Unlock()
+	if oldRT != nil {
+		oldRT.CancelInFlight()
+	}
+	return rt
+}
+
+func (s *SessionState) markPatchFenceLive(rowID string, live bool) (wasLive bool) {
+	if s == nil || rowID == "" {
+		return false
+	}
+	s.patchFenceMu.Lock()
+	defer s.patchFenceMu.Unlock()
+	if s.patchFenceLive == nil {
+		if !live {
+			return false
+		}
+		s.patchFenceLive = make(map[string]bool)
+	}
+	wasLive = s.patchFenceLive[rowID]
+	if live {
+		s.patchFenceLive[rowID] = true
+	} else {
+		delete(s.patchFenceLive, rowID)
+	}
+	return wasLive
+}
+
+func openUIPatchFenceKey(rowID string, slot int) string {
+	if rowID != "" {
+		return rowID + ":patch:" + strconv.Itoa(slot)
+	}
+	return "patch:" + strconv.Itoa(slot)
+}
+
+func (s *SessionState) applyOpenUIPatchFence(rowID string, slot int, targetID, patchSource string) bool {
+	if s == nil || !s.EnableOpenUI || s.OnOpenUIPatchFence == nil || strings.TrimSpace(patchSource) == "" {
+		return false
+	}
+	key := openUIPatchFenceKey(rowID, slot)
+	s.patchFenceMu.Lock()
+	if s.patchFenceApplied == nil {
+		s.patchFenceApplied = make(map[string]bool)
+	}
+	if s.patchFenceApplied[key] {
+		s.patchFenceMu.Unlock()
+		return true
+	}
+	s.patchFenceApplied[key] = true
+	s.patchFenceMu.Unlock()
+	s.OnOpenUIPatchFence(targetID, patchSource)
+	return true
 }
 
 func (s *SessionState) SetActiveSecret(req *SecretRequest) {

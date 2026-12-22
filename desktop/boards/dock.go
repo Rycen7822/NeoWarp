@@ -1,0 +1,987 @@
+package boards
+
+import (
+	"encoding/json"
+	"maps"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+
+	bothome "github.com/Rycen7822/NeoWarp/core/bots/home"
+	"github.com/Rycen7822/NeoWarp/desktop/chat/openui"
+	"github.com/Rycen7822/NeoWarp/desktop/icons"
+	"github.com/Rycen7822/NeoWarp/desktop/kit"
+	"github.com/Rycen7822/NeoWarp/platform/i18n"
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
+
+const (
+	// MinBoardDockWidthPX is the minimum resizable width for the right Board dock.
+	MinBoardDockWidthPX float32 = 280
+	// DefaultBoardDockWidthPX is the default width for the right Board dock.
+	DefaultBoardDockWidthPX float32 = 380
+	// MaxBoardDockWidthPX is the maximum resizable width for the right Board dock.
+	MaxBoardDockWidthPX float32 = 680
+
+	boardViewStacked = "stacked"
+	boardViewFocused = "focused"
+)
+
+var boardOpenUILib = sync.OnceValue(openui.DefaultNeoWarpLibrary)
+
+// ClampBoardDockWidth clamps w to [MinBoardDockWidthPX, MaxBoardDockWidthPX], defaulting when <= 0.
+func ClampBoardDockWidth(w float32) float32 {
+	if w <= 0 {
+		return DefaultBoardDockWidthPX
+	}
+	if w < MinBoardDockWidthPX {
+		return MinBoardDockWidthPX
+	}
+	if w > MaxBoardDockWidthPX {
+		return MaxBoardDockWidthPX
+	}
+	return w
+}
+
+// BoardDockProps configures the global collapsible right-sidebar Board dock and warehouse modals.
+type BoardDockProps struct {
+	Tokens            kit.Tokens
+	Open              *ui.Signal[bool]
+	Width             *ui.Signal[float32]
+	Boards            *ui.Signal[[]bothome.BoardRecord]
+	Warehouse         *ui.Signal[[]bothome.WarehouseSummary]
+	ToolHandler       openui.ToolHandlerCtx
+	LivePolicy        ui.Reader[openui.LivePolicy]
+	WindowPaused      ui.Reader[bool]
+	OnClose           func()
+	OnResizeEnd       func(width float32)
+	OnToggleCollapse  func(boardID string, collapsed bool)
+	OnEditInCanvas    func(board bothome.BoardRecord)
+	OnUnpin           func(boardID string)
+	OnBoardAction     func(board bothome.BoardRecord, ev openui.ActionEvent)
+	OnBoardEdit       func(boardID, fieldKey string, value any, expectedRev int64)
+	OnOpenWarehouse   func(templateID string, pinDirectly bool)
+	OnSaveWarehouse   func(id, name, desc string, tags []string, openuiSource string)
+	OnDeleteWarehouse func(templateID string)
+}
+
+type boardRuntimeEntry struct {
+	rt         *openui.Runtime
+	lastRev    int64
+	lastSource string
+	lastState  map[string]any
+	doc        *openui.Document
+}
+
+type boardBodyKey struct {
+	missing   bool
+	collapsed bool
+	source    string
+}
+
+type boardHeaderView struct {
+	missing   bool
+	id        string
+	title     string
+	subtitle  string
+	collapsed bool
+}
+
+// RenderBoardDock mounts the collapsible, drag-resizable global right Board sidebar and its dialogs.
+func RenderBoardDock(props BoardDockProps) ui.Element {
+	t := kit.ResolveTokensOrDefault(props.Tokens)
+	p := t.Palette
+	sep := float32(t.Ruler.PanelSeparatorWidth)
+	if sep <= 0 {
+		sep = 1
+	}
+
+	openSig := props.Open
+	if openSig == nil {
+		openSig = ui.NewSignal(true)
+	}
+	widthSig := props.Width
+	if widthSig == nil {
+		widthSig = ui.NewSignal(DefaultBoardDockWidthPX)
+	}
+	boardsSig := props.Boards
+	if boardsSig == nil {
+		boardsSig = ui.NewSignalFunc[[]bothome.BoardRecord](nil, nil)
+	}
+	warehouseSig := props.Warehouse
+	if warehouseSig == nil {
+		warehouseSig = ui.NewSignalFunc[[]bothome.WarehouseSummary](nil, nil)
+	}
+
+	viewModeSig := ui.NewSignal(boardViewStacked)
+	activeBoardIDSig := ui.NewSignal("")
+	pickerOpenSig := ui.NewSignal(false)
+	saveOpenSig := ui.NewSignal(false)
+	saveDraftSig := ui.NewSignalFunc(SaveWarehouseDraft{}, nil)
+
+	runtimes := make(map[string]*boardRuntimeEntry)
+	ui.Effect(func() {
+		boards := boardsSig.Get()
+		pruneBoardRuntimes(runtimes, boards)
+		for _, rec := range boards {
+			if _, exists := runtimes[rec.ID]; exists {
+				ensureBoardRuntime(runtimes, props.ToolHandler, rec)
+			}
+		}
+	})
+	ui.OnCleanup(func() {
+		for _, entry := range runtimes {
+			if entry != nil && entry.rt != nil {
+				entry.rt.CancelInFlight()
+			}
+		}
+		clear(runtimes)
+	})
+
+	visibleIDs := ui.NewMemoFunc(func() []string {
+		boards := boardsSig.Get()
+		if len(boards) == 0 {
+			return nil
+		}
+		if viewModeSig.Get() == boardViewFocused && len(boards) > 1 {
+			return []string{effectiveActiveBoardID(boards, activeBoardIDSig.Get())}
+		}
+		ids := make([]string, len(boards))
+		for i, b := range boards {
+			ids[i] = b.ID
+		}
+		return ids
+	}, slices.Equal)
+
+	openPicker := func() {
+		pickerOpenSig.Set(true)
+	}
+	openSaveDialog := func(board bothome.BoardRecord) {
+		saveDraftSig.Set(SaveWarehouseDraft{
+			Name:         strings.TrimSpace(board.Title),
+			Description:  strings.TrimSpace(board.Subtitle),
+			OpenUISource: board.OpenUISource,
+		})
+		saveOpenSig.Set(true)
+	}
+	closeDock := func() {
+		if props.OnClose != nil {
+			props.OnClose()
+			return
+		}
+		openSig.Set(false)
+	}
+
+	host := ui.Box().Style(
+		s.Height(s.Fill),
+		s.MinHeight(0),
+		s.NoShrink(true),
+	)
+	host.Children(func() {
+		ui.Show(openSig, func() {
+			var dragging bool
+			var startScreenX float32
+			var startWidth float32
+
+			panel := ui.Row().Role(ui.RoleRegion).Label(t.T(i18n.KeyBoardTitle)).Style(
+				s.Dynamic(func() s.Attr {
+					return s.Width(ClampBoardDockWidth(widthSig.Get()))
+				}),
+				s.Height(s.Fill),
+				s.MinHeight(0),
+				s.NoShrink(true),
+				s.Background(kit.Color(p.Raw.Background)),
+				s.Overflow(s.Clip),
+			)
+			panel.Children(func() {
+				divider := ui.Box().Role(ui.RoleSplitter).Label("Resize board dock").Style(
+					s.Width(5),
+					s.Height(s.Fill),
+					s.NoShrink(true),
+					s.Cursor(s.CursorResizeEW),
+					s.BorderWidth(0, 0, 0, sep),
+					s.BorderColor(kit.Color(p.Outline)),
+					s.Hover(s.BorderColor(kit.AccentFill(p))),
+				)
+				divider.OnPointer(func(ev ui.PointerEvent) {
+					switch ev.Kind {
+					case ui.PointerPress:
+						if ev.Button != 0 {
+							return
+						}
+						if ev.Clicks == 2 {
+							widthSig.Set(DefaultBoardDockWidthPX)
+							if props.OnResizeEnd != nil {
+								props.OnResizeEnd(DefaultBoardDockWidthPX)
+							}
+							return
+						}
+						dragging = true
+						startScreenX = ev.Window.X
+						startWidth = ClampBoardDockWidth(widthSig.Peek())
+					case ui.PointerMove:
+						if dragging {
+							delta := startScreenX - ev.Window.X
+							widthSig.Set(ClampBoardDockWidth(startWidth + delta))
+						}
+					case ui.PointerRelease, ui.PointerCancel:
+						if dragging {
+							dragging = false
+							if props.OnResizeEnd != nil {
+								props.OnResizeEnd(ClampBoardDockWidth(widthSig.Peek()))
+							}
+						}
+					}
+				})
+
+				ui.Column().Style(
+					s.Grow(1),
+					s.MinWidth(0),
+					s.Height(s.Fill),
+					s.MinHeight(0),
+					s.Overflow(s.Clip),
+				).Children(func() {
+					renderBoardDockHeader(t, sep, boardsSig, viewModeSig, openPicker, closeDock)
+
+					ui.Column().Label("Board dock body").Style(
+						s.Width(s.Fill),
+						s.Grow(1),
+						s.MinHeight(0),
+						s.Overflow(s.Scroll),
+						s.Padding(10),
+						s.Gap(10),
+					).Children(func() {
+						ui.Dynamic(func() {
+							boards := boardsSig.Get()
+							if len(boards) <= 1 || viewModeSig.Get() != boardViewFocused {
+								return
+							}
+							activeID := effectiveActiveBoardID(boards, activeBoardIDSig.Get())
+							renderFocusedTabStrip(t, sep, boards, activeID, func(id string) {
+								activeBoardIDSig.Set(id)
+							})
+						})
+
+						hasVisibleBoards := ui.NewMemo(func() bool {
+							return len(visibleIDs.Get()) > 0
+						})
+						ui.Show(hasVisibleBoards, func() {
+							ui.For(visibleIDs, func(id string) string { return id }, func(boardID string) {
+								renderBoardCardSlot(
+									t, sep, props, runtimes, openSig, boardsSig,
+									viewModeSig, activeBoardIDSig, boardID, openSaveDialog,
+								)
+							})
+						}, func() {
+							renderBoardEmptyState(t, openPicker)
+						})
+					})
+				})
+			})
+		})
+
+		RenderWarehousePickerDialog(WarehousePickerProps{
+			Tokens:    t,
+			Open:      pickerOpenSig,
+			Templates: warehouseSig,
+			OnOpenCanvas: func(templateID string) {
+				if props.OnOpenWarehouse != nil {
+					props.OnOpenWarehouse(templateID, false)
+				}
+			},
+			OnPinBoard: func(templateID string) {
+				if props.OnOpenWarehouse != nil {
+					props.OnOpenWarehouse(templateID, true)
+				}
+			},
+			OnDelete: props.OnDeleteWarehouse,
+		})
+
+		RenderSaveWarehouseDialog(SaveWarehouseProps{
+			Tokens:   t,
+			Open:     saveOpenSig,
+			Draft:    saveDraftSig,
+			OnSubmit: props.OnSaveWarehouse,
+		})
+	})
+
+	return host
+}
+
+func renderBoardDockHeader(
+	t kit.Tokens,
+	sep float32,
+	boardsSig *ui.Signal[[]bothome.BoardRecord],
+	viewModeSig *ui.Signal[string],
+	onOpenWarehouse func(),
+	onClose func(),
+) {
+	p := t.Palette
+	ui.Row().Role(ui.RoleBanner).Label(t.T(i18n.KeyBoardTitle)).Style(
+		s.Width(s.Fill),
+		s.Height(kit.HeaderHeight(t.Ruler)),
+		s.NoShrink(true),
+		s.Align(s.Center),
+		s.Gap(6),
+		s.Padding(0, 8, 0, 10),
+		s.Background(kit.Color(p.Surface1)),
+		s.BorderWidth(0, 0, sep, 0),
+		s.BorderColor(kit.Color(p.Outline)),
+		s.Overflow(s.Clip),
+	).Children(func() {
+		ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
+			icons.Render(icons.Sidebar, kit.IconSizeMicro)
+		})
+		ui.Text(t.T(i18n.KeyBoardTitle)).Style(
+			kit.ApplyUIFont(t.UIFont),
+			s.FontSize(kit.CompactFontSize(t.UIFont)),
+			s.FontWeight(s.Semibold),
+			s.TextColor(kit.Color(p.TextMain)),
+			s.SingleLine(true),
+			s.NoShrink(true),
+		)
+		ui.Dynamic(func() {
+			count := len(boardsSig.Get())
+			tone := kit.BadgeMuted
+			if count > 0 {
+				tone = kit.BadgeAccent
+			}
+			kit.Badge(kit.BadgeProps{
+				Tokens:  t,
+				Text:    strconv.Itoa(count),
+				Tone:    tone,
+				Tabular: true,
+				Label:   "Pinned board count",
+			})
+		})
+
+		ui.Spacer()
+
+		ui.Dynamic(func() {
+			if len(boardsSig.Get()) <= 1 {
+				return
+			}
+			renderBoardViewModeToggle(t, sep, viewModeSig)
+		})
+
+		renderCompactHeaderGhostButton(
+			t,
+			icons.Inbox,
+			t.T(i18n.KeyWarehouseTitle),
+			t.T(i18n.KeyWarehouseTitle),
+			onOpenWarehouse,
+		)
+
+		kit.IconButton(kit.IconButtonProps{
+			Tokens:   t,
+			Label:    t.T(i18n.KeyCommonClose),
+			Tooltip:  t.T(i18n.KeyCommonClose),
+			Size:     kit.IconButtonCompact,
+			Icon:     icons.Close,
+			IconSize: kit.IconSizeMicro,
+			OnClick:  onClose,
+		})
+	})
+}
+
+func renderBoardViewModeToggle(t kit.Tokens, sep float32, viewModeSig *ui.Signal[string]) {
+	p := t.Palette
+	curMode := viewModeSig.Get()
+	track := ui.Row().Role(ui.RoleTabList).Label("Board view mode").Style(
+		s.Align(s.Center),
+		s.Gap(2),
+		s.Padding(2),
+		s.Radius(kit.RadiusMD),
+		s.Background(kit.Color(p.TextMain).Alpha(0.06)),
+		s.BorderWidth(sep),
+		s.BorderColor(kit.Color(p.Outline).Alpha(0.65)),
+		s.NoShrink(true),
+	)
+	track.Children(func() {
+		options := []struct {
+			id    string
+			label string
+		}{
+			{id: boardViewStacked, label: t.T(i18n.KeyBoardViewStacked)},
+			{id: boardViewFocused, label: t.T(i18n.KeyBoardViewFocused)},
+		}
+		for _, opt := range options {
+			item := opt
+			active := curMode == item.id
+			bg := s.Transparent
+			fg := kit.Color(p.TextSub)
+			weight := s.Regular
+			if active {
+				if p.Raw.IsLight {
+					bg = kit.ControlThumb(p)
+				} else {
+					bg = kit.Color(p.Surface3)
+				}
+				fg = kit.Color(p.TextMain)
+				weight = s.Medium
+			}
+			attrs := []s.Attr{
+				s.MinHeight(22),
+				s.Align(s.Center),
+				s.Justify(s.Center),
+				s.Padding(2, 6),
+				s.Radius(kit.RadiusXS),
+				s.Background(bg),
+				s.TextColor(fg),
+				s.NoShrink(true),
+				s.Cursor(s.CursorPointer),
+				kit.HoverColorMotion(),
+				kit.FocusRingShadow(t),
+			}
+			if !active {
+				attrs = append(attrs, s.Hover(
+					s.Background(kit.Color(p.Surface2)),
+					s.TextColor(kit.Color(p.TextMain)),
+				))
+			}
+			tab := ui.Row().Role(ui.RoleTab).Label(item.label).AccessSelected(active).Focusable().Style(attrs...)
+			tab.OnClick(func() {
+				viewModeSig.Set(item.id)
+			})
+			tab.Children(func() {
+				ui.Text(item.label).Style(
+					kit.ApplyUIFont(t.UIFont),
+					s.FontSize(max(kit.CompactFontSize(t.UIFont)-1, kit.MicroFontMinSize)),
+					s.FontWeight(weight),
+					s.TextColor(fg),
+					s.NoWrap(true),
+				)
+			})
+		}
+	})
+}
+
+func renderCompactHeaderGhostButton(t kit.Tokens, iconName, text, tooltip string, onClick func()) {
+	p := t.Palette
+	btn := ui.Row().Role(ui.RoleButton).Label(text).Tooltip(tooltip).Focusable().Style(
+		s.MinHeight(kit.IconButtonCompact),
+		s.Align(s.Center),
+		s.Justify(s.Center),
+		s.Gap(4),
+		s.Padding(3, 7),
+		s.Radius(kit.RadiusSM),
+		s.Background(s.Transparent),
+		s.TextColor(kit.Color(p.TextSub)),
+		s.Cursor(s.CursorPointer),
+		s.NoShrink(true),
+		s.Hover(
+			s.Background(kit.Color(p.Surface2)),
+			s.TextColor(kit.Color(p.TextMain)),
+		),
+		s.Pressed(s.Background(kit.Color(p.Surface3)), s.Scale(0.97)),
+		kit.ButtonPressMotion(),
+		kit.FocusRing(t),
+	)
+	if onClick != nil {
+		btn.OnClick(onClick)
+	}
+	btn.Children(func() {
+		if iconName != "" {
+			icons.Render(iconName, kit.IconSizeMicro)
+		}
+		ui.Text(text).Style(
+			kit.ApplyUIFont(t.UIFont),
+			s.FontSize(max(kit.CompactFontSize(t.UIFont)-1, kit.MicroFontMinSize)),
+			s.FontWeight(s.Medium),
+			s.NoWrap(true),
+		)
+	})
+}
+
+func renderBoardEmptyState(t kit.Tokens, onOpenWarehouse func()) {
+	ui.Column().Style(
+		s.Width(s.Fill),
+		s.Grow(1),
+		s.Align(s.Center),
+		s.Justify(s.Center),
+		s.Gap(10),
+		s.Padding(12, 8),
+	).Children(func() {
+		kit.EmptyState(kit.EmptyStateProps{
+			Tokens:      t,
+			Icon:        icons.Sidebar,
+			Title:       t.T(i18n.KeyBoardEmptyTitle),
+			Description: t.T(i18n.KeyBoardEmptyDesc),
+			Centered:    true,
+		})
+		kit.Button(kit.ButtonProps{
+			Tokens:  t,
+			Text:    t.T(i18n.KeyWarehouseTitle),
+			Label:   t.T(i18n.KeyWarehouseTitle),
+			Icon:    icons.Inbox,
+			Variant: kit.ButtonPrimary,
+			Compact: true,
+			OnClick: onOpenWarehouse,
+		})
+	})
+}
+
+func renderFocusedTabStrip(
+	t kit.Tokens,
+	sep float32,
+	boards []bothome.BoardRecord,
+	activeID string,
+	onSelect func(id string),
+) {
+	p := t.Palette
+	strip := ui.Row().Role(ui.RoleTabList).Label("Pinned boards").Style(
+		s.Width(s.Fill),
+		s.Wrap(true),
+		s.Align(s.Center),
+		s.Gap(4),
+		s.Padding(0, 0, 8, 0),
+		s.BorderWidth(0, 0, sep, 0),
+		s.BorderColor(kit.Color(p.Outline)),
+		s.NoShrink(true),
+	)
+	strip.Children(func() {
+		for _, rec := range boards {
+			b := rec
+			active := b.ID == activeID
+			title := boardDisplayTitle(t, b)
+			bg := s.Transparent
+			border := kit.Color(p.Outline).Alpha(0.55)
+			fg := kit.Color(p.TextSub)
+			weight := s.Regular
+			if active {
+				bg = kit.Color(p.Surface2)
+				border = kit.Color(p.Outline)
+				fg = kit.Color(p.TextMain)
+				weight = s.Medium
+			}
+			attrs := []s.Attr{
+				s.MinHeight(26),
+				s.MaxWidth(180),
+				s.Align(s.Center),
+				s.Padding(3, 8),
+				s.Radius(kit.RadiusSM),
+				s.Background(bg),
+				s.BorderWidth(sep),
+				s.BorderColor(border),
+				s.TextColor(fg),
+				s.Cursor(s.CursorPointer),
+				s.NoShrink(true),
+				kit.HoverColorMotion(),
+				kit.FocusRing(t),
+			}
+			if !active {
+				attrs = append(attrs, s.Hover(
+					s.Background(kit.Color(p.Surface1)),
+					s.TextColor(kit.Color(p.TextMain)),
+				))
+			}
+			tab := ui.Row().Role(ui.RoleTab).Label(title).AccessSelected(active).Focusable().Style(attrs...)
+			tab.OnClick(func() {
+				if onSelect != nil {
+					onSelect(b.ID)
+				}
+			})
+			tab.Children(func() {
+				ui.Text(title).Style(
+					kit.ApplyUIFont(t.UIFont),
+					s.FontSize(max(kit.CompactFontSize(t.UIFont)-1, kit.MicroFontMinSize)),
+					s.FontWeight(weight),
+					s.TextColor(fg),
+					s.SingleLine(true),
+				)
+			})
+		}
+	})
+}
+
+func renderBoardCardSlot(
+	t kit.Tokens,
+	sep float32,
+	props BoardDockProps,
+	runtimes map[string]*boardRuntimeEntry,
+	openSig *ui.Signal[bool],
+	boardsSig *ui.Signal[[]bothome.BoardRecord],
+	viewModeSig *ui.Signal[string],
+	activeBoardIDSig *ui.Signal[string],
+	boardID string,
+	onSave func(bothome.BoardRecord),
+) {
+	p := t.Palette
+	lookupBoard := func(list []bothome.BoardRecord) (bothome.BoardRecord, bool) {
+		for _, b := range list {
+			if b.ID == boardID {
+				return b, true
+			}
+		}
+		return bothome.BoardRecord{}, false
+	}
+
+	headerMemo := ui.NewMemo(func() boardHeaderView {
+		rec, ok := lookupBoard(boardsSig.Get())
+		if !ok {
+			return boardHeaderView{missing: true}
+		}
+		return boardHeaderView{
+			id:        rec.ID,
+			title:     boardDisplayTitle(t, rec),
+			subtitle:  strings.TrimSpace(rec.Subtitle),
+			collapsed: rec.Collapsed,
+		}
+	})
+
+	bodyKeyMemo := ui.NewMemo(func() boardBodyKey {
+		rec, ok := lookupBoard(boardsSig.Get())
+		if !ok {
+			return boardBodyKey{missing: true, collapsed: true}
+		}
+		if rec.Collapsed {
+			return boardBodyKey{collapsed: true}
+		}
+		return boardBodyKey{collapsed: false, source: rec.OpenUISource}
+	})
+
+	hostPaused := ui.NewMemo(func() bool {
+		if !openSig.Get() {
+			return true
+		}
+		if props.WindowPaused != nil && props.WindowPaused.Get() {
+			return true
+		}
+		curBoards := boardsSig.Get()
+		if viewModeSig.Get() == boardViewFocused && len(curBoards) > 1 {
+			if effectiveActiveBoardID(curBoards, activeBoardIDSig.Get()) != boardID {
+				return true
+			}
+		}
+		rec, ok := lookupBoard(curBoards)
+		if !ok {
+			return true
+		}
+		return rec.Collapsed
+	})
+
+	card := ui.Column().Role(ui.RoleGroup).Label("Board "+boardID).Style(
+		s.Width(s.Fill),
+		s.Radius(kit.RadiusMD),
+		s.Background(kit.Color(p.Surface1)),
+		s.BorderWidth(sep),
+		s.BorderColor(kit.Color(p.Outline)),
+		s.Overflow(s.Clip),
+		s.NoShrink(true),
+	)
+	card.Children(func() {
+		ui.Dynamic(func() {
+			hv := headerMemo.Get()
+			if hv.missing {
+				return
+			}
+			headerBorderBottom := sep
+			if hv.collapsed {
+				headerBorderBottom = 0
+			}
+			ui.Row().Style(
+				s.Width(s.Fill),
+				s.Align(s.Center),
+				s.Gap(4),
+				s.Padding(6, 6, 6, 6),
+				s.Background(kit.Color(p.Surface1)),
+				s.BorderWidth(0, 0, headerBorderBottom, 0),
+				s.BorderColor(kit.Color(p.Outline)),
+				s.NoShrink(true),
+			).Children(func() {
+				toggleIcon := icons.ChevronDown
+				toggleLabel := t.T(i18n.KeyBoardCollapse)
+				if hv.collapsed {
+					toggleIcon = icons.ChevronRight
+					toggleLabel = t.T(i18n.KeyBoardExpand)
+				}
+				kit.IconButton(kit.IconButtonProps{
+					Tokens:   t,
+					Label:    toggleLabel,
+					Tooltip:  toggleLabel,
+					Size:     kit.IconButtonCompact,
+					Icon:     toggleIcon,
+					IconSize: kit.IconSizeMicro,
+					OnClick: func() {
+						if props.OnToggleCollapse != nil {
+							props.OnToggleCollapse(boardID, !hv.collapsed)
+						}
+					},
+				})
+
+				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
+					ui.Text(hv.title).Style(
+						kit.ApplyUIFont(t.UIFont),
+						s.FontSize(kit.CompactFontSize(t.UIFont)),
+						s.FontWeight(s.Semibold),
+						s.TextColor(kit.Color(p.TextMain)),
+						s.SingleLine(true),
+					)
+					if hv.subtitle != "" {
+						ui.Text(hv.subtitle).Style(
+							kit.ApplyUIFont(t.UIFont),
+							s.FontSize(max(kit.CompactFontSize(t.UIFont)-1, kit.MicroFontMinSize)),
+							s.TextColor(kit.Color(p.TextSub)),
+							s.SingleLine(true),
+						)
+					}
+				})
+
+				ui.Row().Style(s.Align(s.Center), s.Gap(2), s.NoShrink(true)).Children(func() {
+					kit.IconButton(kit.IconButtonProps{
+						Tokens:   t,
+						Label:    t.T(i18n.KeyBoardEditInCanvas),
+						Tooltip:  t.T(i18n.KeyBoardEditInCanvas),
+						Size:     kit.IconButtonCompact,
+						Icon:     icons.FileEdit,
+						IconSize: 13,
+						OnClick: func() {
+							if props.OnEditInCanvas != nil {
+								if rec, ok := lookupBoard(boardsSig.Peek()); ok {
+									props.OnEditInCanvas(rec)
+								}
+							}
+						},
+					})
+					kit.IconButton(kit.IconButtonProps{
+						Tokens:   t,
+						Label:    t.T(i18n.KeyChatCanvasSaveWarehouse),
+						Tooltip:  t.T(i18n.KeyChatCanvasSaveWarehouse),
+						Size:     kit.IconButtonCompact,
+						Icon:     icons.Download,
+						IconSize: 13,
+						OnClick: func() {
+							if onSave != nil {
+								if rec, ok := lookupBoard(boardsSig.Peek()); ok {
+									onSave(rec)
+								}
+							}
+						},
+					})
+					kit.IconButton(kit.IconButtonProps{
+						Tokens:   t,
+						Label:    t.T(i18n.KeyBoardUnpin),
+						Tooltip:  t.T(i18n.KeyBoardUnpin),
+						Size:     kit.IconButtonCompact,
+						Icon:     icons.Close,
+						IconSize: 13,
+						OnClick: func() {
+							if props.OnUnpin != nil {
+								props.OnUnpin(boardID)
+							}
+						},
+					})
+				})
+			})
+		})
+
+		ui.Dynamic(func() {
+			bk := bodyKeyMemo.Get()
+			if bk.missing || bk.collapsed {
+				return
+			}
+			rec, ok := lookupBoard(boardsSig.Peek())
+			if !ok {
+				return
+			}
+			entry := ensureBoardRuntime(runtimes, props.ToolHandler, rec)
+
+			ui.Box().Style(
+				s.Width(s.Fill),
+				s.Padding(10),
+				s.Background(kit.Color(p.Raw.Background)),
+			).Children(func() {
+				openui.RenderDocument(openui.RenderProps{
+					Tokens:     t,
+					Doc:        entry.doc,
+					Runtime:    entry.rt,
+					HostPaused: hostPaused,
+					Policy:     props.LivePolicy,
+					OnAction: func(ev openui.ActionEvent) {
+						if props.OnBoardAction != nil {
+							cur, ok := lookupBoard(boardsSig.Peek())
+							if !ok {
+								cur = rec
+							}
+							props.OnBoardAction(cur, ev)
+						}
+					},
+					SourceText: rec.OpenUISource,
+					SurfaceID:  "board:" + boardID,
+				})
+
+				if props.OnBoardEdit != nil {
+					ui.Watch(
+						func() uint64 { return entry.rt.Revision().Get() },
+						func(_, prev uint64) {
+							snap := entry.rt.StateSnapshot()
+							if prev == 0 || entry.lastState == nil {
+								entry.lastState = snap
+								return
+							}
+							cur, ok := lookupBoard(boardsSig.Peek())
+							if !ok {
+								cur = rec
+							}
+							for _, k := range slices.Sorted(maps.Keys(snap)) {
+								val := snap[k]
+								if prevVal, existed := entry.lastState[k]; existed && reflect.DeepEqual(prevVal, val) {
+									continue
+								}
+								entry.lastState[k] = val
+								fieldKey := strings.TrimPrefix(k, "$")
+								if _, hadDollar := cur.State[k]; hadDollar {
+									fieldKey = k
+								}
+								props.OnBoardEdit(boardID, fieldKey, val, cur.Revision)
+							}
+						},
+					)
+				}
+			})
+		})
+	})
+}
+
+func boardDisplayTitle(t kit.Tokens, board bothome.BoardRecord) string {
+	if title := strings.TrimSpace(board.Title); title != "" {
+		return title
+	}
+	if id := strings.TrimSpace(board.ID); id != "" {
+		return id
+	}
+	return t.T(i18n.KeyBoardTitle)
+}
+
+func effectiveActiveBoardID(boards []bothome.BoardRecord, activeID string) string {
+	if len(boards) == 0 {
+		return ""
+	}
+	if activeID != "" {
+		for _, b := range boards {
+			if b.ID == activeID {
+				return activeID
+			}
+		}
+	}
+	return boards[0].ID
+}
+
+func pruneBoardRuntimes(runtimes map[string]*boardRuntimeEntry, active []bothome.BoardRecord) {
+	if len(runtimes) == 0 {
+		return
+	}
+	keep := make(map[string]bool, len(active))
+	for _, b := range active {
+		keep[b.ID] = true
+	}
+	for id, entry := range runtimes {
+		if !keep[id] {
+			if entry != nil && entry.rt != nil {
+				entry.rt.CancelInFlight()
+			}
+			delete(runtimes, id)
+		}
+	}
+}
+
+func ensureBoardRuntime(
+	runtimes map[string]*boardRuntimeEntry,
+	toolHandler openui.ToolHandlerCtx,
+	rec bothome.BoardRecord,
+) *boardRuntimeEntry {
+	entry, ok := runtimes[rec.ID]
+	if !ok {
+		doc := parseBoardDocument(rec)
+		entry = &boardRuntimeEntry{
+			rt:         openui.NewRuntimeCtx(toolHandler),
+			lastRev:    rec.Revision,
+			lastSource: rec.OpenUISource,
+			doc:        doc,
+		}
+		runtimes[rec.ID] = entry
+		return entry
+	}
+	entry.rt.SetToolHandlerCtx(toolHandler)
+	sourceChanged := rec.OpenUISource != entry.lastSource || entry.doc == nil
+	revChanged := rec.Revision != entry.lastRev
+	if sourceChanged {
+		entry.rt.CancelInFlight()
+		entry.doc = parseBoardDocument(rec)
+		entry.lastSource = rec.OpenUISource
+	}
+	if revChanged {
+		entry.lastRev = rec.Revision
+		hydrateBoardState(entry, rec.State)
+		if entry.doc != nil {
+			entry.doc.ContextJSON = formatBoardContextJSON(rec.State)
+		}
+	}
+	return entry
+}
+
+func parseBoardDocument(rec bothome.BoardRecord) *openui.Document {
+	doc := openui.ParseBatch(boardOpenUILib(), rec.OpenUISource)
+	if doc != nil {
+		if ctxJSON := formatBoardContextJSON(rec.State); ctxJSON != "" {
+			doc.ContextJSON = ctxJSON
+		}
+	}
+	return doc
+}
+
+func hydrateBoardState(entry *boardRuntimeEntry, state map[string]any) {
+	if entry == nil || entry.rt == nil || len(state) == 0 {
+		return
+	}
+	if entry.lastState == nil {
+		entry.lastState = entry.rt.StateSnapshot()
+	}
+	for _, rawKey := range slices.Sorted(maps.Keys(state)) {
+		normKey := normalizeBoardStateKey(rawKey)
+		if normKey == "" {
+			continue
+		}
+		val := state[rawKey]
+		if !reflect.DeepEqual(entry.rt.GetState(normKey), val) {
+			entry.rt.Signal(normKey).OwnedWrite().Set(val)
+		}
+		entry.lastState[normKey] = val
+	}
+}
+
+func normalizeBoardStateKey(key string) string {
+	clean := strings.TrimSpace(key)
+	if clean == "" {
+		return ""
+	}
+	if !strings.HasPrefix(clean, "$") {
+		return "$" + clean
+	}
+	return clean
+}
+
+func formatBoardContextJSON(state map[string]any) string {
+	if len(state) == 0 {
+		return ""
+	}
+	normalized := make(map[string]any, len(state))
+	for k, v := range state {
+		clean := normalizeBoardStateKey(k)
+		if clean == "" {
+			continue
+		}
+		normalized[clean] = v
+	}
+	if len(normalized) == 0 {
+		return ""
+	}
+	raw, err := json.Marshal(normalized)
+	if err != nil {
+		return ""
+	}
+	return string(raw)
+}

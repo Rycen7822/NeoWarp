@@ -757,11 +757,31 @@ type BodySegmentKind uint8
 const (
 	BodySegmentMarkdown BodySegmentKind = iota
 	BodySegmentOpenUI
+	BodySegmentOpenUIPatch
 )
 
 type BodySegment struct {
-	Kind BodySegmentKind
-	Text string
+	Kind     BodySegmentKind
+	Text     string
+	TargetID string
+	Closed   bool
+}
+
+func parseOpenUIPatchTarget(info string) string {
+	for _, tok := range strings.Fields(info) {
+		if len(tok) <= len("target=") || !strings.EqualFold(tok[:len("target=")], "target=") {
+			continue
+		}
+		val := strings.TrimSpace(tok[len("target="):])
+		if len(val) >= 2 &&
+			((val[0] == '"' && val[len(val)-1] == '"') || (val[0] == '\'' && val[len(val)-1] == '\'')) {
+			val = strings.TrimSpace(val[1 : len(val)-1])
+		}
+		if val != "" {
+			return val
+		}
+	}
+	return ""
 }
 
 func parseBacktickFence(line string) (ticks int, rest string, ok bool) {
@@ -830,7 +850,7 @@ func containsOpenUILowerASCII(s string) bool {
 	return false
 }
 
-// SplitOpenUISegments splits raw around fenced ```openui blocks (ignoring ```openui-js).
+// SplitOpenUISegments splits raw around fenced ```openui and ```openui-patch blocks (ignoring ```openui-js).
 func SplitOpenUISegments(raw string) []BodySegment {
 	if !strings.Contains(raw, "```") {
 		if raw == "" {
@@ -852,6 +872,8 @@ func SplitOpenUISegments(raw string) []BodySegment {
 
 	var segs []BodySegment
 	inOpenUI := false
+	openKind := BodySegmentOpenUI
+	openTarget := ""
 	inOtherFence := false
 	openTicks := 0
 	otherTicks := 0
@@ -862,13 +884,13 @@ func SplitOpenUISegments(raw string) []BodySegment {
 	var ouiBuf strings.Builder
 	useOUIBuf := false
 
-	flushRange := func(kind BodySegmentKind) {
+	flushRange := func(kind BodySegmentKind, targetID string, closed bool) {
 		if kind == BodySegmentOpenUI && useOUIBuf {
 			joined := strings.TrimSpace(ouiBuf.String())
 			ouiBuf.Reset()
 			useOUIBuf = false
 			if joined != "" {
-				segs = append(segs, BodySegment{Kind: kind, Text: joined})
+				segs = append(segs, BodySegment{Kind: kind, Text: joined, Closed: closed})
 			}
 			return
 		}
@@ -878,7 +900,7 @@ func SplitOpenUISegments(raw string) []BodySegment {
 		joined := strings.TrimSpace(norm[segStart:segEnd])
 		segStart = -1
 		if joined != "" {
-			segs = append(segs, BodySegment{Kind: kind, Text: joined})
+			segs = append(segs, BodySegment{Kind: kind, Text: joined, TargetID: targetID, Closed: closed})
 		}
 	}
 
@@ -904,7 +926,8 @@ func SplitOpenUISegments(raw string) []BodySegment {
 				if ticks, rest, ok := parseBacktickFence(ln); ok && ticks >= openTicks && strings.TrimSpace(rest) == "" {
 					inOpenUI = false
 					openTicks = 0
-					flushRange(BodySegmentOpenUI)
+					flushRange(openKind, openTarget, true)
+					openTarget = ""
 					goto nextLine
 				}
 			}
@@ -926,22 +949,31 @@ func SplitOpenUISegments(raw string) []BodySegment {
 		} else if ticks, rest, ok := parseBacktickFence(ln); ok {
 			restTrim := strings.TrimSpace(rest)
 			tag := restTrim
-			inlineCode := ""
+			tail := ""
 			if sp := strings.IndexAny(restTrim, " \t"); sp >= 0 {
 				tag = restTrim[:sp]
-				inlineCode = strings.TrimSpace(restTrim[sp+1:])
+				tail = strings.TrimSpace(restTrim[sp+1:])
 			}
 			if strings.EqualFold(tag, "openui") {
-				flushRange(BodySegmentMarkdown)
+				flushRange(BodySegmentMarkdown, "", false)
 				inOpenUI = true
+				openKind = BodySegmentOpenUI
+				openTarget = ""
 				openTicks = ticks
 				quote = 0
-				if inlineCode != "" {
+				if tail != "" {
 					useOUIBuf = true
 					ouiBuf.Reset()
-					ouiBuf.WriteString(inlineCode)
-					quote = advanceOpenUIQuote(inlineCode, 0)
+					ouiBuf.WriteString(tail)
+					quote = advanceOpenUIQuote(tail, 0)
 				}
+			} else if strings.EqualFold(tag, "openui-patch") {
+				flushRange(BodySegmentMarkdown, "", false)
+				inOpenUI = true
+				openKind = BodySegmentOpenUIPatch
+				openTarget = parseOpenUIPatchTarget(tail)
+				openTicks = ticks
+				quote = 0
 			} else {
 				inOtherFence = true
 				otherTicks = ticks
@@ -958,9 +990,9 @@ func SplitOpenUISegments(raw string) []BodySegment {
 		pos = lineEnd + 1
 	}
 	if inOpenUI {
-		flushRange(BodySegmentOpenUI)
+		flushRange(openKind, openTarget, false)
 	} else {
-		flushRange(BodySegmentMarkdown)
+		flushRange(BodySegmentMarkdown, "", false)
 	}
 	return segs
 }
@@ -1007,15 +1039,19 @@ func containsOpenUIFence(raw string) bool {
 		} else if ticks, rest, ok := parseBacktickFence(ln); ok {
 			restTrim := strings.TrimSpace(rest)
 			tag := restTrim
-			inlineCode := ""
+			tail := ""
 			if sp := strings.IndexAny(restTrim, " \t"); sp >= 0 {
 				tag = restTrim[:sp]
-				inlineCode = strings.TrimSpace(restTrim[sp+1:])
+				tail = strings.TrimSpace(restTrim[sp+1:])
 			}
 			if strings.EqualFold(tag, "openui") {
-				if inlineCode != "" {
+				if tail != "" {
 					return true
 				}
+				inOpenUI = true
+				openTicks = ticks
+				quote = 0
+			} else if strings.EqualFold(tag, "openui-patch") {
 				inOpenUI = true
 				openTicks = ticks
 				quote = 0
@@ -1107,6 +1143,9 @@ func openUIOpenCanvasHandler(state *SessionState) func(surfaceID, title, openuiS
 	}
 	return func(surfaceID, title, openuiSource string) {
 		state.OpenCanvas(surfaceID, title, openuiSource)
+		if state.OnCanvasPersistOpen != nil {
+			state.OnCanvasPersistOpen(surfaceID, title, openuiSource)
+		}
 	}
 }
 
@@ -1150,10 +1189,20 @@ func renderOpenUIDoc(
 	if state != nil {
 		state.clearOpenUINotDrawn(surfaceID)
 	}
+	var hostPaused ui.Reader[bool]
+	var livePolicy ui.Reader[openui.LivePolicy]
+	var toolHandler openui.ToolHandlerCtx
+	if state != nil && state.EnableOpenUI {
+		hostPaused = state.OpenUIHostPaused
+		livePolicy = state.OpenUILivePolicy
+		toolHandler = state.OpenUIToolHandler
+	}
 	openui.RenderDocument(openui.RenderProps{
 		Tokens:            t,
 		Doc:               doc,
-		Runtime:           row.openuiRuntime(slot),
+		Runtime:           row.openuiRuntime(slot, toolHandler),
+		HostPaused:        hostPaused,
+		Policy:            livePolicy,
 		OnAction:          onAction,
 		OnBeforeToggle:    onBeforeToggle,
 		OnPreviewLightbox: openUILightboxHandler(state),
@@ -1165,12 +1214,72 @@ func renderOpenUIDoc(
 	})
 }
 
+func renderOpenUIPatchBlock(
+	t kit.Tokens,
+	state *SessionState,
+	scale int,
+	targetID, patchText string,
+	streaming, closed bool,
+) {
+	ct := resolveChatTokens(t, scale)
+	applied := !streaming && closed && state != nil && state.EnableOpenUI && state.OnOpenUIPatchFence != nil
+	label := "OpenUI patch"
+	if targetID != "" {
+		label = "OpenUI patch " + targetID
+	}
+	heading := t.T(i18n.KeyChatCanvasTitle)
+	if !applied && !streaming {
+		heading = "openui-patch"
+	}
+	if targetID != "" {
+		heading += " · " + targetID
+	}
+	ui.Column().Role(ui.RoleGroup).Label(label).Style(
+		s.Width(s.Fill),
+		s.Background(ct.CodeBG),
+		s.BorderWidth(ct.BorderWidth),
+		s.BorderColor(ct.HairlineSubtle),
+		s.Radius(ChatRadiusMD),
+		s.Padding(8, 10),
+		s.Gap(6),
+	).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+			if streaming {
+				renderActivitySpinner(13, ct.MutedInk, ct.HairlineSubtle)
+			} else if applied {
+				ui.Box().Style(s.TextColor(ct.SuccessInk), s.NoShrink(true)).Children(func() {
+					icons.Render(icons.CheckCircle, 13)
+				})
+			} else {
+				ui.Box().Style(s.TextColor(ct.MutedInk), s.NoShrink(true)).Children(func() {
+					icons.Render(icons.CodeFile, 13)
+				})
+			}
+			ui.Text(heading).Style(
+				ct.sansStyle(ct.CaptionSize, s.Medium),
+				s.TextColor(ct.StrongInk),
+				s.SingleLine(true),
+				s.Grow(1),
+				s.MinWidth(0),
+			)
+		})
+		if strings.TrimSpace(patchText) != "" {
+			ui.Text(patchText).Style(
+				ct.monoStyle(ct.CodeSize),
+				s.TextColor(ct.BodyInk),
+				s.Width(s.Fill),
+			)
+		}
+	})
+}
+
 var chatOpenUILib = sync.OnceValue(openui.DefaultNeoWarpLibrary)
 
 type streamSegmentSlot struct {
-	index   int
-	kind    BodySegmentKind
-	ouiSlot int
+	index    int
+	kind     BodySegmentKind
+	ouiSlot  int
+	targetID string
 }
 
 func renderStaticMarkdownOnly(t kit.Tokens, scale int, opts *markdown.Options, raw, findQ string) {
@@ -1214,6 +1323,10 @@ func renderStaticMessageSegments(
 			ouiIdx++
 			doc := openui.ParseBatch(lib, bseg.Text)
 			renderOpenUIDoc(st, state, doc, row, slot, bseg.Text, onOpenUI, onBeforeToggle)
+			continue
+		}
+		if bseg.Kind == BodySegmentOpenUIPatch {
+			renderOpenUIPatchBlock(t, state, scale, bseg.TargetID, bseg.Text, false, bseg.Closed)
 			continue
 		}
 		renderStaticMarkdownOnly(t, scale, opts, bseg.Text, findQ)
@@ -1282,7 +1395,7 @@ func renderStreamingOpenUISegments(
 				slot = ouiIdx
 				ouiIdx++
 			}
-			out = append(out, streamSegmentSlot{index: i, kind: seg.Kind, ouiSlot: slot})
+			out = append(out, streamSegmentSlot{index: i, kind: seg.Kind, ouiSlot: slot, targetID: seg.TargetID})
 		}
 		return out
 	}, slices.Equal)
@@ -1295,8 +1408,18 @@ func renderStreamingOpenUISegments(
 			}
 			return ""
 		})
+		if sl.kind == BodySegmentOpenUIPatch {
+			ui.Dynamic(func() {
+				scale := DefaultFontScale
+				if scaleSig != nil {
+					scale = scaleSig.Get()
+				}
+				renderOpenUIPatchBlock(t, state, scale, sl.targetID, segText.Get(), true, false)
+			})
+			return
+		}
 		if sl.kind == BodySegmentOpenUI {
-			rt := row.openuiRuntime(sl.ouiSlot)
+			rt := row.openuiRuntime(sl.ouiSlot, state.activeOpenUIToolHandler())
 			sp := openui.NewStreamParser(chatOpenUILib())
 			var prevTxt string
 
@@ -1508,6 +1631,42 @@ func renderMessageContentScaled(
 		if actions != nil {
 			actions.OpenUIAction(row.ID, ev)
 		}
+	}
+	if state != nil {
+		type patchFenceWatchState struct {
+			streaming bool
+			text      string
+		}
+		ui.Watch(
+			func() patchFenceWatchState {
+				if row.Streaming.Get() {
+					return patchFenceWatchState{streaming: true}
+				}
+				return patchFenceWatchState{text: row.Text.Get()}
+			},
+			func(cur, prev patchFenceWatchState) {
+				if cur.streaming {
+					state.markPatchFenceLive(row.ID, true)
+					return
+				}
+				wasLive := state.markPatchFenceLive(row.ID, false) || prev.streaming
+				if !wasLive || cur.text == "" || !containsOpenUIFence(cur.text) {
+					return
+				}
+				patchSlot := 0
+				for _, bseg := range SplitOpenUISegments(cur.text) {
+					if bseg.Kind != BodySegmentOpenUIPatch {
+						continue
+					}
+					slot := patchSlot
+					patchSlot++
+					if !bseg.Closed {
+						continue
+					}
+					state.applyOpenUIPatchFence(row.ID, slot, bseg.TargetID, bseg.Text)
+				}
+			},
+		)
 	}
 	hasStreamingOpenUI := ui.NewMemo(func() bool {
 		return row.Streaming.Get() && containsOpenUIFence(row.Text.Get())

@@ -1,6 +1,8 @@
 package chat
 
 import (
+	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/Rycen7822/NeoWarp/desktop/chat/openui"
@@ -36,12 +38,25 @@ func RenderCanvasPanel(t kit.Tokens, state *SessionState, actions ChatActions) u
 		return ui.Box()
 	}
 	t = kit.ResolveTokensOrDefault(t)
-	ct := resolveChatTokens(t, state.FontScale.Peek())
+	initScale := DefaultFontScale
+	if state.FontScale != nil {
+		initScale = state.FontScale.Peek()
+	}
+	ct := resolveChatTokens(t, initScale)
 
 	widthSig := state.CanvasWidth
 	if widthSig == nil {
 		widthSig = ui.NewSignal[float32](DefaultCanvasWidthPX)
 	}
+	canvasPaused := ui.NewMemo(func() bool {
+		if state.CanvasOpen != nil && !state.CanvasOpen.Get() {
+			return true
+		}
+		if state.EnableOpenUI && state.OpenUIHostPaused != nil && state.OpenUIHostPaused.Get() {
+			return true
+		}
+		return false
+	})
 
 	var dragging bool
 	var startScreenX float32
@@ -92,41 +107,7 @@ func RenderCanvasPanel(t kit.Tokens, state *SessionState, actions ChatActions) u
 			s.MinHeight(0),
 			s.Overflow(s.Clip),
 		).Children(func() {
-			ui.Row().Role(ui.RoleBanner).Label("Canvas header").Style(
-				s.Width(s.Fill),
-				s.Height(chatHeaderHeightPX),
-				s.NoShrink(true),
-				s.Align(s.Center),
-				s.Gap(8),
-				s.Padding(0, 10, 0, 12),
-				s.BorderWidth(0, 0, ct.BorderWidth, 0),
-				s.BorderColor(ct.HairlineSubtle),
-			).Children(func() {
-				icons.Render(icons.Sidebar, 14)
-				ui.Text(func() string {
-					if state.CanvasTitle != nil {
-						if title := strings.TrimSpace(state.CanvasTitle.Get()); title != "" {
-							return title
-						}
-					}
-					return t.T(i18n.KeyChatCanvasTitle)
-				}).Style(
-					ct.sansStyle(ct.UISize, s.Semibold),
-					s.TextColor(ct.StrongInk),
-					s.SingleLine(true),
-					s.Grow(1),
-					s.MinWidth(0),
-				)
-				chatGhostIconButton(
-					ct,
-					icons.Close,
-					t.T(i18n.KeyChatCanvasClose),
-					t.T(i18n.KeyChatCanvasClose),
-					func() {
-						state.CloseCanvas()
-					},
-				)
-			})
+			renderCanvasHeader(t, ct, state)
 
 			ui.Box().Label("Canvas body").Style(
 				s.Width(s.Fill),
@@ -144,9 +125,17 @@ func RenderCanvasPanel(t kit.Tokens, state *SessionState, actions ChatActions) u
 					if state.CanvasSource != nil {
 						src = strings.TrimSpace(state.CanvasSource.Get())
 					}
+					canvasID := ""
+					if state.CanvasID != nil {
+						canvasID = strings.TrimSpace(state.CanvasID.Get())
+					}
 					sid := ""
 					if state.CanvasSurfaceID != nil {
-						sid = state.CanvasSurfaceID.Get()
+						sid = strings.TrimSpace(state.CanvasSurfaceID.Get())
+					}
+					runtimeKey := canvasID
+					if runtimeKey == "" {
+						runtimeKey = sid
 					}
 					if src == "" {
 						return
@@ -154,16 +143,22 @@ func RenderCanvasPanel(t kit.Tokens, state *SessionState, actions ChatActions) u
 					st := scaledChatTokens(t, scale)
 					doc := openui.ParseBatch(chatOpenUILib(), src)
 					if doc != nil && doc.Root != nil {
+						var livePolicy ui.Reader[openui.LivePolicy]
+						if state.EnableOpenUI {
+							livePolicy = state.OpenUILivePolicy
+						}
 						openui.RenderDocument(openui.RenderProps{
 							Tokens:            st,
 							Doc:               doc,
-							Runtime:           state.canvasRuntime(sid),
-							OnAction:          canvasOpenUIAction(actions, sid),
+							Runtime:           state.canvasRuntime(runtimeKey),
+							HostPaused:        canvasPaused,
+							Policy:            livePolicy,
+							OnAction:          canvasOpenUIAction(actions, runtimeKey),
 							OnPreviewLightbox: openUILightboxHandler(state),
-							OnQuoteAnnotate:   openUIQuoteAnnotateHandler(state),
-							OnReportNotDrawn:  openUINotDrawnHandler(state, "canvas:"+sid, src),
+							OnQuoteAnnotate:   canvasQuoteAnnotateHandler(state),
+							OnReportNotDrawn:  openUINotDrawnHandler(state, "canvas:"+runtimeKey, src),
 							SourceText:        src,
-							SurfaceID:         sid,
+							SurfaceID:         runtimeKey,
 						})
 						return
 					}
@@ -176,6 +171,246 @@ func RenderCanvasPanel(t kit.Tokens, state *SessionState, actions ChatActions) u
 	})
 
 	return panel
+}
+
+func renderCanvasHeader(t kit.Tokens, ct chatTokens, state *SessionState) {
+	ui.Row().Role(ui.RoleBanner).Label("Canvas header").Style(
+		s.Width(s.Fill),
+		s.Height(chatHeaderHeightPX),
+		s.NoShrink(true),
+		s.Align(s.Center),
+		s.Gap(6),
+		s.Padding(0, 8, 0, 10),
+		s.BorderWidth(0, 0, ct.BorderWidth, 0),
+		s.BorderColor(ct.HairlineSubtle),
+	).Children(func() {
+		ui.Box().Style(s.TextColor(ct.MutedInk), s.NoShrink(true)).Children(func() {
+			icons.Render(icons.Sidebar, 14)
+		})
+		ui.Text(func() string {
+			if state.CanvasTitle != nil {
+				if title := strings.TrimSpace(state.CanvasTitle.Get()); title != "" {
+					return title
+				}
+			}
+			return t.T(i18n.KeyChatCanvasTitle)
+		}).Style(
+			ct.sansStyle(ct.UISize, s.Semibold),
+			s.TextColor(ct.StrongInk),
+			s.SingleLine(true),
+			s.Grow(1),
+			s.MinWidth(0),
+		)
+		if state.CanvasRevision != nil {
+			hasRev := ui.NewMemo(func() bool { return state.CanvasRevision.Get() > 0 })
+			ui.Show(hasRev, func() {
+				ui.Row().Style(
+					s.Align(s.Center),
+					s.Padding(2, 6),
+					s.Radius(ChatRadiusSM),
+					s.Background(ct.SubtleFill),
+					s.BorderWidth(ct.BorderWidth),
+					s.BorderColor(ct.HairlineSubtle),
+					s.NoShrink(true),
+				).Children(func() {
+					kit.TabularText(func() string {
+						return fmt.Sprintf("v%d", state.CanvasRevision.Get())
+					}, ct.sansStyle(ct.MicroSize, s.Medium), s.TextColor(ct.MutedInk), s.NoWrap(true))
+				})
+			})
+		}
+		ui.Row().Style(s.Align(s.Center), s.Gap(2), s.NoShrink(true)).Children(func() {
+			if state.CanvasList != nil {
+				hasMulti := ui.NewMemo(func() bool { return len(state.CanvasList.Get()) > 1 })
+				ui.Show(hasMulti, func() {
+					switchOpen := ui.NewSignal(false)
+					lbl := t.T(i18n.KeyChatCanvasSwitch)
+					anchor := chatGhostIconButton(ct, icons.Swap, lbl, lbl, func() {
+						switchOpen.Set(!switchOpen.Peek())
+					})
+					renderCanvasSwitchPopover(ct, state, anchor, switchOpen)
+				})
+			}
+			if state.CanvasCanUndo != nil && state.OnCanvasUndo != nil {
+				ui.Show(state.CanvasCanUndo, func() {
+					lbl := t.T(i18n.KeyChatCanvasUndo)
+					chatGhostIconButton(ct, icons.History, lbl, lbl, func() {
+						if state.OnCanvasUndo != nil {
+							state.OnCanvasUndo(canvasPersistedIDPeek(state))
+						}
+					})
+				})
+			}
+			if state.OnCanvasPinToBoard != nil {
+				hasBoard := ui.NewMemo(func() bool {
+					return state.CanvasBoardID != nil && strings.TrimSpace(state.CanvasBoardID.Get()) != ""
+				})
+				ui.Show(hasBoard, func() {
+					lbl := t.T(i18n.KeyChatCanvasUpdateBoard)
+					chatGhostIconButton(ct, icons.Pin, lbl, lbl, func() {
+						fireCanvasPinToBoard(state)
+					}, s.TextColor(ct.LinkInk))
+				}, func() {
+					lbl := t.T(i18n.KeyChatCanvasPinToBoard)
+					chatGhostIconButton(ct, icons.Pin, lbl, lbl, func() {
+						fireCanvasPinToBoard(state)
+					})
+				})
+			}
+			if state.OnCanvasSaveWarehouse != nil {
+				lbl := t.T(i18n.KeyChatCanvasSaveWarehouse)
+				chatGhostIconButton(ct, icons.Inbox, lbl, lbl, func() {
+					fireCanvasSaveWarehouse(state)
+				})
+			}
+			if state.OnCanvasFromWarehouse != nil {
+				lbl := t.T(i18n.KeyChatCanvasFromWarehouse)
+				chatGhostIconButton(ct, icons.FolderOpen, lbl, lbl, func() {
+					if state.OnCanvasFromWarehouse != nil {
+						state.OnCanvasFromWarehouse()
+					}
+				})
+			}
+			chatGhostIconButton(
+				ct,
+				icons.Close,
+				t.T(i18n.KeyChatCanvasClose),
+				t.T(i18n.KeyChatCanvasClose),
+				func() {
+					state.CloseCanvas()
+				},
+			)
+		})
+	})
+}
+
+func renderCanvasSwitchPopover(
+	ct chatTokens,
+	state *SessionState,
+	anchor ui.Element,
+	open *ui.Signal[bool],
+) {
+	ui.PopoverBase(anchor, open, func(panel ui.Element) {
+		panelAttrs := ct.popoverCardMotionStyle(224, 280, ui.SideBottom, s.End)
+		panelAttrs = append(panelAttrs, s.Padding(4), s.Gap(2), s.MaxHeight(260), s.Overflow(s.Scroll))
+		panel.KeepFocus().Style(panelAttrs...)
+
+		ui.Dynamic(func() {
+			if state.CanvasList == nil {
+				return
+			}
+			curID := ""
+			if state.CanvasID != nil {
+				curID = strings.TrimSpace(state.CanvasID.Get())
+			}
+			for _, item := range state.CanvasList.Get() {
+				entry := item
+				title := strings.TrimSpace(entry.Title)
+				if title == "" {
+					title = entry.ID
+				}
+				active := entry.ID != "" && entry.ID == curID
+				bg := s.Transparent
+				ink := ct.BodyInk
+				if active {
+					bg = ct.ActiveBG
+					ink = ct.StrongInk
+				}
+				row := ui.Row().Role(ui.RoleButton).Label(title).Focusable().KeepFocus().Style(
+					s.Width(s.Fill),
+					s.Align(s.Center),
+					s.Gap(6),
+					s.Padding(6, 8),
+					s.Radius(ChatRadiusSM),
+					s.Background(bg),
+					s.Cursor(s.CursorPointer),
+					s.Hover(s.Background(ct.HoverBG)),
+					ct.focusRingAttr(),
+				)
+				row.OnClick(func() {
+					open.Set(false)
+					if state.OnCanvasSelect != nil {
+						state.OnCanvasSelect(entry.ID)
+					}
+				})
+				row.Children(func() {
+					ui.Text(title).Style(
+						ct.sansStyle(ct.CaptionSize, s.Medium),
+						s.TextColor(ink),
+						s.SingleLine(true),
+						s.Grow(1),
+						s.MinWidth(0),
+					)
+					if entry.Revision > 0 {
+						kit.TabularText(
+							fmt.Sprintf("v%d", entry.Revision),
+							ct.sansStyle(ct.MicroSize, s.Regular),
+							s.TextColor(ct.MutedInk),
+							s.NoWrap(true),
+						)
+					}
+				})
+			}
+		})
+	}, ui.Placement{Side: ui.SideBottom, Align: s.End, Offset: 4})
+}
+
+func canvasPersistedIDPeek(state *SessionState) string {
+	if state == nil || state.CanvasID == nil {
+		return ""
+	}
+	return strings.TrimSpace(state.CanvasID.Peek())
+}
+
+func fireCanvasPinToBoard(state *SessionState) {
+	if state == nil || state.OnCanvasPinToBoard == nil {
+		return
+	}
+	boardID := ""
+	if state.CanvasBoardID != nil {
+		boardID = strings.TrimSpace(state.CanvasBoardID.Peek())
+	}
+	title := ""
+	if state.CanvasTitle != nil {
+		title = strings.TrimSpace(state.CanvasTitle.Peek())
+	}
+	src := ""
+	if state.CanvasSource != nil {
+		src = state.CanvasSource.Peek()
+	}
+	state.OnCanvasPinToBoard(canvasPersistedIDPeek(state), boardID, title, src)
+}
+
+func fireCanvasSaveWarehouse(state *SessionState) {
+	if state == nil || state.OnCanvasSaveWarehouse == nil {
+		return
+	}
+	title := ""
+	if state.CanvasTitle != nil {
+		title = strings.TrimSpace(state.CanvasTitle.Peek())
+	}
+	src := ""
+	if state.CanvasSource != nil {
+		src = state.CanvasSource.Peek()
+	}
+	state.OnCanvasSaveWarehouse(canvasPersistedIDPeek(state), title, src)
+}
+
+func canvasQuoteAnnotateHandler(state *SessionState) func(anchor, snippet, note string) {
+	base := openUIQuoteAnnotateHandler(state)
+	if base == nil {
+		return nil
+	}
+	return func(anchor, snippet, note string) {
+		if cid := canvasPersistedIDPeek(state); cid != "" {
+			rev := int64(0)
+			if state.CanvasRevision != nil {
+				rev = state.CanvasRevision.Peek()
+			}
+			anchor = "canvas:" + cid + " rev=" + strconv.FormatInt(rev, 10)
+		}
+		base(anchor, snippet, note)
+	}
 }
 
 func canvasOpenUIAction(actions ChatActions, sid string) func(openui.ActionEvent) {

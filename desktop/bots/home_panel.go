@@ -18,15 +18,18 @@ import (
 )
 
 type HomePanelProps struct {
-	Tokens         kit.Tokens
-	Module         *Module
-	OnClose        func()
-	Widgets        []bothome.HomeWidgetRecord
-	WidgetsSignal  *ui.Signal[[]bothome.HomeWidgetRecord]
-	ShowEmptyStrip bool
-	OnWidgetAction func(botID string, widget bothome.HomeWidgetRecord, ev openui.ActionEvent)
-	OnWidgetEdit   func(botID, widgetID, fieldKey string, value any, expectedRev int64)
-	OnWidgetDelete func(botID, widgetID string)
+	Tokens            kit.Tokens
+	Module            *Module
+	OnClose           func()
+	Widgets           []bothome.HomeWidgetRecord
+	WidgetsSignal     *ui.Signal[[]bothome.HomeWidgetRecord]
+	ShowEmptyStrip    bool
+	OnWidgetAction    func(botID string, widget bothome.HomeWidgetRecord, ev openui.ActionEvent)
+	OnWidgetEdit      func(botID, widgetID, fieldKey string, value any, expectedRev int64)
+	OnWidgetDelete    func(botID, widgetID string)
+	OpenUIToolHandler openui.ToolHandlerCtx
+	OpenUIHostPaused  ui.Reader[bool]
+	OpenUILivePolicy  ui.Reader[openui.LivePolicy]
 }
 
 func HomePanelView(props HomePanelProps) ui.Element {
@@ -106,7 +109,7 @@ func HomePanelView(props HomePanelProps) ui.Element {
 					ui.Dynamic(func() {
 						cur := activeItem.Get()
 						if cur.ok {
-							renderWorkItemDetail(t, mod, cur.item, props.OnClose)
+							renderWorkItemDetail(t, mod, cur.item, props)
 						}
 					})
 				default:
@@ -341,14 +344,17 @@ func renderBotHomeOverview(t kit.Tokens, mod *Module, props HomePanelProps) {
 		pinnedWidgets := resolvePinnedWidgets(props.Widgets, props.WidgetsSignal)
 		if len(pinnedWidgets) > 0 || props.ShowEmptyStrip {
 			WidgetsStripView(WidgetsStripProps{
-				Tokens:         t,
-				Module:         mod,
-				BotID:          botID,
-				Widgets:        pinnedWidgets,
-				ShowEmpty:      props.ShowEmptyStrip,
-				OnWidgetAction: props.OnWidgetAction,
-				OnWidgetEdit:   props.OnWidgetEdit,
-				OnWidgetDelete: props.OnWidgetDelete,
+				Tokens:            t,
+				Module:            mod,
+				BotID:             botID,
+				Widgets:           pinnedWidgets,
+				ShowEmpty:         props.ShowEmptyStrip,
+				OnWidgetAction:    props.OnWidgetAction,
+				OnWidgetEdit:      props.OnWidgetEdit,
+				OnWidgetDelete:    props.OnWidgetDelete,
+				OpenUIToolHandler: props.OpenUIToolHandler,
+				OpenUIHostPaused:  props.OpenUIHostPaused,
+				OpenUILivePolicy:  props.OpenUILivePolicy,
 			})
 		}
 		needs := filterForBot(mod.State.NeedsYou.Get(), botID, func(r NeedRow) string { return r.BotID })
@@ -667,7 +673,8 @@ func renderWorkItemsSection(t kit.Tokens, mod *Module, botID string) {
 	}
 }
 
-func renderWorkItemDetail(t kit.Tokens, mod *Module, item WorkItemView, onClose func()) {
+func renderWorkItemDetail(t kit.Tokens, mod *Module, item WorkItemView, props HomePanelProps) {
+	onClose := props.OnClose
 	p := t.Palette
 	sep := float32(t.Ruler.PanelSeparatorWidth)
 	replySig := ui.NewSignal("")
@@ -729,7 +736,7 @@ func renderWorkItemDetail(t kit.Tokens, mod *Module, item WorkItemView, onClose 
 			s.Overflow(s.Scroll),
 		).Children(func() {
 			if item.Note != "" {
-				renderWorkItemNote(t, mod, item)
+				renderWorkItemNote(t, mod, item, props)
 			}
 
 			if len(item.Links) > 0 {
@@ -1091,7 +1098,7 @@ func workItemEqual(a, b WorkItemView) bool {
 	return true
 }
 
-func renderWorkItemNote(t kit.Tokens, mod *Module, item WorkItemView) {
+func renderWorkItemNote(t kit.Tokens, mod *Module, item WorkItemView, props HomePanelProps) {
 	p := t.Palette
 	segs := chatui.SplitOpenUISegments(item.Note)
 	onAction := func(ev openui.ActionEvent) {
@@ -1141,13 +1148,15 @@ func renderWorkItemNote(t kit.Tokens, mod *Module, item WorkItemView) {
 			continue
 		}
 		doc := openui.ParseBatch(botOpenUILib(), seg.Text)
-		rt := mod.State.workItemOpenUIRuntime(item.ID, ouiSlot)
+		rt := mod.State.workItemOpenUIRuntime(item.ID, ouiSlot, props.OpenUIToolHandler)
 		ouiSlot++
 		openui.RenderDocument(openui.RenderProps{
-			Tokens:   t,
-			Doc:      doc,
-			Runtime:  rt,
-			OnAction: onAction,
+			Tokens:     t,
+			Doc:        doc,
+			Runtime:    rt,
+			HostPaused: props.OpenUIHostPaused,
+			Policy:     props.OpenUILivePolicy,
+			OnAction:   onAction,
 		})
 	}
 }
