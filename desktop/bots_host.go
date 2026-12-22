@@ -449,6 +449,10 @@ func (sh *Shell) ToggleChiefOfStaffPane() *botsui.Module {
 
 // OpenBotChatTab opens or reuses a Bot chat tab; focus=false keeps it in the background.
 func (sh *Shell) OpenBotChatTab(botID, chatID, title string, focus bool) string {
+	return sh.openBotChatTab(botID, chatID, title, focus, true)
+}
+
+func (sh *Shell) openBotChatTab(botID, chatID, title string, focus, hydrate bool) string {
 	if sh.wb == nil || sh.wb.ade == nil {
 		return ""
 	}
@@ -510,10 +514,12 @@ func (sh *Shell) OpenBotChatTab(botID, chatID, title string, focus bool) string 
 		}
 	}
 	if sh.wb.ade.DaemonConnected() {
-		if len(sess.Rows.Peek()) == 0 {
-			go sh.hydrateChatHistoryAsync(sess)
-		} else {
-			sh.subscribeChatSessionAsync(sess)
+		if hydrate {
+			if len(sess.Rows.Peek()) == 0 {
+				go sh.hydrateChatHistoryForBotAsync(sess, cleanBot)
+			} else {
+				sh.subscribeChatSessionAsync(sess)
+			}
 		}
 		if len(sess.Models.Peek()) == 0 && !sess.ModelsLoading.Peek() {
 			sh.fetchChatModelsAsync(sess, sess.AgentID.Peek(), false, false)
@@ -593,6 +599,23 @@ func (sh *Shell) formatBotChatTabTitle(
 		}
 	}
 	return loc
+}
+
+func (sh *Shell) cachedBotIDForSession(sessID string) string {
+	clean := strings.TrimSpace(sessID)
+	if !strings.HasPrefix(clean, "bot-") {
+		return ""
+	}
+	sh.botMetaMu.RLock()
+	bestBot := ""
+	for id := range sh.botMeta {
+		prefix := "bot-" + strings.TrimSpace(id) + "-"
+		if chatID, ok := strings.CutPrefix(clean, prefix); ok && strings.TrimSpace(chatID) != "" && len(id) > len(bestBot) {
+			bestBot = id
+		}
+	}
+	sh.botMetaMu.RUnlock()
+	return bestBot
 }
 
 func (sh *Shell) botForSessionID(sessID string) (string, string, bool) {

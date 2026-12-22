@@ -592,11 +592,6 @@ type sessionCanvasGens struct {
 	activeSeq uint64
 }
 
-var (
-	sessionCanvasMu  sync.Mutex
-	sessionCanvasMap = make(map[weak.Pointer[Shell]]map[string]*sessionCanvasGens)
-)
-
 func (sh *Shell) canvasGensLocked(sessID string, create bool) *sessionCanvasGens {
 	if sh == nil {
 		return nil
@@ -605,31 +600,26 @@ func (sh *Shell) canvasGensLocked(sessID string, create bool) *sessionCanvasGens
 	if clean == "" {
 		return nil
 	}
-	wp := weak.Make(sh)
-	m := sessionCanvasMap[wp]
-	if m == nil {
+	if sh.sessionCanvas == nil {
 		if !create {
 			return nil
 		}
-		m = make(map[string]*sessionCanvasGens)
-		sessionCanvasMap[wp] = m
-		runtime.AddCleanup(sh, func(key weak.Pointer[Shell]) {
-			sessionCanvasMu.Lock()
-			delete(sessionCanvasMap, key)
-			sessionCanvasMu.Unlock()
-		}, wp)
+		sh.sessionCanvas = make(map[string]*sessionCanvasGens)
 	}
-	g := m[clean]
+	g := sh.sessionCanvas[clean]
 	if g == nil && create {
 		g = &sessionCanvasGens{}
-		m[clean] = g
+		sh.sessionCanvas[clean] = g
 	}
 	return g
 }
 
 func (sh *Shell) nextCanvasListSeq(sessID string) uint64 {
-	sessionCanvasMu.Lock()
-	defer sessionCanvasMu.Unlock()
+	if sh == nil {
+		return 0
+	}
+	sh.sessionCanvasMu.Lock()
+	defer sh.sessionCanvasMu.Unlock()
 	g := sh.canvasGensLocked(sessID, true)
 	if g == nil {
 		return 0
@@ -639,8 +629,11 @@ func (sh *Shell) nextCanvasListSeq(sessID string) uint64 {
 }
 
 func (sh *Shell) canvasListSeq(sessID string) uint64 {
-	sessionCanvasMu.Lock()
-	defer sessionCanvasMu.Unlock()
+	if sh == nil {
+		return 0
+	}
+	sh.sessionCanvasMu.Lock()
+	defer sh.sessionCanvasMu.Unlock()
 	g := sh.canvasGensLocked(sessID, false)
 	if g == nil {
 		return 0
@@ -649,8 +642,11 @@ func (sh *Shell) canvasListSeq(sessID string) uint64 {
 }
 
 func (sh *Shell) nextCanvasActiveSeq(sessID string) uint64 {
-	sessionCanvasMu.Lock()
-	defer sessionCanvasMu.Unlock()
+	if sh == nil {
+		return 0
+	}
+	sh.sessionCanvasMu.Lock()
+	defer sh.sessionCanvasMu.Unlock()
 	g := sh.canvasGensLocked(sessID, true)
 	if g == nil {
 		return 0
@@ -660,8 +656,11 @@ func (sh *Shell) nextCanvasActiveSeq(sessID string) uint64 {
 }
 
 func (sh *Shell) canvasActiveSeq(sessID string) uint64 {
-	sessionCanvasMu.Lock()
-	defer sessionCanvasMu.Unlock()
+	if sh == nil {
+		return 0
+	}
+	sh.sessionCanvasMu.Lock()
+	defer sh.sessionCanvasMu.Unlock()
 	g := sh.canvasGensLocked(sessID, false)
 	if g == nil {
 		return 0
@@ -677,12 +676,9 @@ func (sh *Shell) deleteCanvasGens(sessID string) {
 	if clean == "" {
 		return
 	}
-	wp := weak.Make(sh)
-	sessionCanvasMu.Lock()
-	if m := sessionCanvasMap[wp]; m != nil {
-		delete(m, clean)
-	}
-	sessionCanvasMu.Unlock()
+	sh.sessionCanvasMu.Lock()
+	delete(sh.sessionCanvas, clean)
+	sh.sessionCanvasMu.Unlock()
 }
 
 func (sh *Shell) upsertCanvasSummary(sess *chatui.SessionState, rec bothome.CanvasRecord) {
@@ -1142,16 +1138,21 @@ func (sh *Shell) handleSessionSubmitSecret(sess *chatui.SessionState, key, value
 	if cleanKey == "" || value == "" || sh.wb == nil || sh.wb.ade == nil {
 		return
 	}
-	botID := sh.resolveBotIDForSession(sess)
-	if botID == "" {
-		return
-	}
-	prevReq := sess.ActiveSecret.Peek()
-	if prevReq == nil {
+	var prevReq *chatui.SecretRequest
+	if cur := sess.ActiveSecret.Peek(); cur != nil {
+		copied := *cur
+		prevReq = &copied
+	} else {
 		prevReq = &chatui.SecretRequest{
 			Key:          cleanKey,
 			DefaultScope: chatui.SecretScope(strings.TrimSpace(scope)),
 		}
+	}
+	botID := sh.resolveBotIDForSession(sess)
+	if botID == "" {
+		sess.SetActiveSecret(prevReq)
+		sess.Notice.Set(sh.T(i18n.KeyShellSaveFailed) + "bot session unresolved")
+		return
 	}
 	req := control.SecretStoreRequest{
 		BotID:     botID,
@@ -1449,7 +1450,7 @@ func (sh *Shell) chatActionsFor(sess *chatui.SessionState, coverPaneID string) c
 				return
 			}
 			prev := sess.PermissionMode.Peek()
-			bumpChatLocalOptGen(sess, "perm")
+			sh.bumpChatLocalOptGen(sess, "perm")
 			sess.PermissionMode.Set(mode)
 			sh.updateChatSessionOptionsAsync(sess, map[string]any{
 				"permission_mode": string(mode),
@@ -1462,7 +1463,7 @@ func (sh *Shell) chatActionsFor(sess *chatui.SessionState, coverPaneID string) c
 				return
 			}
 			prev := sess.PlanMode.Peek()
-			bumpChatLocalOptGen(sess, "plan_mode")
+			sh.bumpChatLocalOptGen(sess, "plan_mode")
 			sess.PlanMode.Set(on)
 			sh.updateChatSessionOptionsAsync(sess, map[string]any{
 				"plan_mode": on,
@@ -1475,7 +1476,7 @@ func (sh *Shell) chatActionsFor(sess *chatui.SessionState, coverPaneID string) c
 				return
 			}
 			prev := sess.ThreadGoal.Peek()
-			bumpChatLocalOptGen(sess, "goal")
+			sh.bumpChatLocalOptGen(sess, "goal")
 			sess.ThreadGoal.Set("")
 			sh.updateChatSessionOptionsAsync(sess, map[string]any{
 				"thread_goal": "",
@@ -1543,7 +1544,7 @@ func (sh *Shell) chatActionsFor(sess *chatui.SessionState, coverPaneID string) c
 				}
 			}
 			trimmedEffort := strings.TrimSpace(effort)
-			bumpChatLocalOptGen(sess, "agent", "model", "effort", "fast")
+			sh.bumpChatLocalOptGen(sess, "agent", "model", "effort", "fast")
 			sess.Effort.Set(trimmedEffort)
 			sess.FastMode.Set(effectiveFast)
 			if agentChanged {
@@ -2388,6 +2389,7 @@ func (sh *Shell) forkChatFromRow(src *chatui.SessionState, rowID string) {
 	}
 
 	var newTabID string
+	var botFork *botForkTarget
 	if botID, srcChatID, isBot := sh.botForSessionID(src.SessionID); isBot {
 		botForkTitle := forkTitle
 		if strings.EqualFold(srcChatID, "default") {
@@ -2396,9 +2398,14 @@ func (sh *Shell) forkChatFromRow(src *chatui.SessionState, rowID string) {
 			botForkTitle = strings.TrimPrefix(botForkTitle, strings.TrimSpace(bot.Name)+" · ")
 		}
 		newChatID := fmt.Sprintf("fork-%x-%d", time.Now().UnixNano()&0xffff, sh.chatSeq.Add(1))
-		newTabID = sh.OpenBotChatTab(botID, newChatID, botForkTitle, true)
-		if newTabID != "" && sh.wb != nil && sh.wb.ade != nil && sh.wb.ade.DaemonConnected() {
-			sh.persistForkedBotSessionAsync(botID, newChatID, botForkTitle)
+		newTabID = sh.openBotChatTab(botID, newChatID, botForkTitle, true, false)
+		if newTabID != "" {
+			botFork = &botForkTarget{
+				botID:        botID,
+				chatID:       newChatID,
+				title:        botForkTitle,
+				workspaceDir: sh.activeWorkspaceRoot(),
+			}
 		}
 	} else {
 		newTabID = sh.OpenChatTab(forkTitle)
@@ -2435,6 +2442,7 @@ func (sh *Shell) forkChatFromRow(src *chatui.SessionState, rowID string) {
 	dst.FastMode.Set(src.FastMode.Peek())
 	dst.PermissionMode.Set(src.PermissionMode.Peek())
 	dst.PlanMode.Set(src.PlanMode.Peek())
+	sh.bumpChatLocalOptGen(dst, "agent", "model", "effort", "fast", "perm", "plan_mode")
 
 	for _, row := range src.Rows.Peek() {
 		if row == nil {
@@ -2501,7 +2509,15 @@ func (sh *Shell) forkChatFromRow(src *chatui.SessionState, rowID string) {
 		dst.FastMode.Peek(),
 		string(dst.PermissionMode.Peek()),
 		dst.PlanMode.Peek(),
+		botFork,
 	)
+}
+
+type botForkTarget struct {
+	botID        string
+	chatID       string
+	title        string
+	workspaceDir string
 }
 
 func (sh *Shell) forkChatSessionDaemonAsync(
@@ -2511,6 +2527,7 @@ func (sh *Shell) forkChatSessionDaemonAsync(
 	fast bool,
 	permMode string,
 	planMode bool,
+	botFork *botForkTarget,
 ) {
 	if dst == nil || sh.wb == nil || sh.wb.ade == nil || !sh.wb.ade.DaemonConnected() {
 		return
@@ -2529,12 +2546,18 @@ func (sh *Shell) forkChatSessionDaemonAsync(
 			"new_session_id":    dst.SessionID,
 			"through_item_id":   throughItemID,
 		}, nil)
+		forkCreated := err == nil
 		if err != nil {
 			var rpcErr *rpcv1.Error
-			if errors.As(err, &rpcErr) && (rpcErr.Code == rpcv1.CodeNotFound || rpcErr.Code == rpcv1.CodeMethodNotFound) {
+			if !errors.As(err, &rpcErr) || (rpcErr.Code != rpcv1.CodeNotFound && rpcErr.Code != rpcv1.CodeMethodNotFound) {
+				sh.setChatNotice(dst, sh.T(i18n.KeyShellCreateChatSessionFailed)+err.Error())
 				return
 			}
-			sh.setChatNotice(dst, sh.T(i18n.KeyShellCreateChatSessionFailed)+err.Error())
+		}
+		if botFork != nil {
+			sh.registerForkedBotSession(ctx, client, botFork.botID, botFork.chatID, botFork.title, botFork.workspaceDir)
+		}
+		if !forkCreated {
 			return
 		}
 		_ = client.Call(ctx, rpcv1.MethodChatSubscribe, map[string]any{"session_id": dst.SessionID}, nil)
@@ -2670,7 +2693,7 @@ func (sh *Shell) rewindChatSessionWithModeAsync(
 			"files":         restoreFiles,
 			"restore_files": restoreFiles,
 		}, nil); err != nil {
-			sh.failChatSendUI(sess, sh.T(i18n.KeyShellRewindFailed)+err.Error())
+			sh.setChatNotice(sess, sh.T(i18n.KeyShellRewindFailed)+err.Error())
 			return
 		}
 		sh.postChatUI(sess, func() {

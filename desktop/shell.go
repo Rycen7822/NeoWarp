@@ -159,6 +159,8 @@ type Shell struct {
 	termBack          map[string]*paneTermBackController
 	botMetaMu         sync.RWMutex
 	botMeta           map[string]rpcv1.BotRecord
+	sessionCanvasMu   sync.Mutex
+	sessionCanvas     map[string]*sessionCanvasGens
 	fileIndex         workspaceFileIndex
 	uiCtx             kit.ContextBinder
 	toasts            *kit.ToastHost
@@ -921,6 +923,9 @@ func (sh *Shell) Close() error {
 			sh.saveLayoutSnapshot(context.Background())
 		}
 		sh.clearAllTerminalChatCovers()
+		sh.sessionCanvasMu.Lock()
+		clear(sh.sessionCanvas)
+		sh.sessionCanvasMu.Unlock()
 		sh.closeWorkbench()
 		if sh.workspace != nil {
 			sh.closeErr = sh.workspace.Close()

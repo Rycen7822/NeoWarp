@@ -2409,6 +2409,10 @@ func renderModelPickerPopover(
 			if len(opts) == 0 {
 				return true
 			}
+			if !kbNav.Peek() && query == "" {
+				modelOpen.Set(false)
+				return true
+			}
 			idx := min(max(highlightedIdx.Peek(), 0), len(opts)-1)
 			commitOption(browseAgent, opts[idx])
 			return true
@@ -2416,10 +2420,17 @@ func renderModelPickerPopover(
 		return false
 	}
 
+	var filterIn *ui.TextInputElement
 	panel.KeepFocus().Style(
 		append(ct.popoverCardMotionStyle(392, 392, ui.SideTop, s.End), s.Padding(0), s.Gap(0), s.Overflow(s.Clip))...,
 	)
 	panel.OnKey(func(ev ui.KeyEvent) bool {
+		if filterIn != nil && filterIn.Composing() {
+			switch ev.Key {
+			case ui.KeyEnter, ui.KeyEscape, ui.KeyUp, ui.KeyDown:
+				return true
+			}
+		}
 		return handleModelKey(ev.Key, ev.Mods)
 	})
 	if modelPickerKeyFn != nil {
@@ -2441,7 +2452,7 @@ func renderModelPickerPopover(
 		ui.Box().Style(s.TextColor(ct.MutedInk), s.NoShrink(true)).Children(func() {
 			icons.Render(icons.Search, 14)
 		})
-		filterIn := ui.TextInput(modelFilter).Placeholder(t.T(i18n.KeyChatSearchModels))
+		filterIn = ui.TextInput(modelFilter).Placeholder(t.T(i18n.KeyChatSearchModels))
 		filterIn.Label("Filter models").FocusRing(false).Style(
 			ct.sansStyle(ct.UISize, s.Regular),
 			s.Grow(1),

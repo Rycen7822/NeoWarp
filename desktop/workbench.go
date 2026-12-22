@@ -1551,10 +1551,15 @@ func (sh *Shell) refreshWarehouseAsync(botID string) {
 	if sh.livestreamSuspended.Load() {
 		return
 	}
-	sh.refreshWarehouseForGenAsync(botID, deactGen)
+	cleanBot := strings.TrimSpace(botID)
+	botHome := ""
+	if cleanBot != "" {
+		botHome = sh.botFolderForID(cleanBot)
+	}
+	sh.refreshWarehouseForGenAsync(cleanBot, botHome, deactGen)
 }
 
-func (sh *Shell) refreshWarehouseForGenAsync(botID string, deactGen uint64) {
+func (sh *Shell) refreshWarehouseForGenAsync(botID, botHome string, deactGen uint64) {
 	if sh == nil || sh.closed.Load() || sh.warehouseSig == nil ||
 		sh.livestreamSuspended.Load() || sh.surfaceDeactGen.Load() != deactGen {
 		return
@@ -1566,10 +1571,6 @@ func (sh *Shell) refreshWarehouseForGenAsync(botID string, deactGen uint64) {
 		client = sh.wb.ade.DaemonClient()
 	}
 	dataDir := resolveDataDir(sh.cfg.DataDir)
-	botHome := ""
-	if cleanBot != "" {
-		botHome = sh.botFolderForID(cleanBot)
-	}
 	go func() {
 		if sh.closed.Load() || sh.livestreamSuspended.Load() || sh.surfaceDeactGen.Load() != deactGen {
 			return
@@ -1959,6 +1960,10 @@ func (sh *Shell) saveWarehouseTemplateAsync(
 		return
 	}
 	cleanBot := strings.TrimSpace(botID)
+	botHome := ""
+	if cleanBot != "" {
+		botHome = sh.botFolderForID(cleanBot)
+	}
 	deactGen := sh.surfaceDeactGen.Load()
 	go func() {
 		ctx, cancel := sh.surfaceRPCCtx(10 * time.Second)
@@ -1975,7 +1980,7 @@ func (sh *Shell) saveWarehouseTemplateAsync(
 		if err != nil {
 			return
 		}
-		sh.refreshWarehouseForGenAsync(cleanBot, deactGen)
+		sh.refreshWarehouseForGenAsync(cleanBot, botHome, deactGen)
 	}()
 }
 
@@ -1991,6 +1996,6 @@ func (sh *Shell) deleteWarehouseTemplateAsync(templateID string) {
 		if _, err := sh.wb.ade.DeleteWarehouseTemplate(ctx, cleanID); err != nil {
 			return
 		}
-		sh.refreshWarehouseForGenAsync("", deactGen)
+		sh.refreshWarehouseForGenAsync("", "", deactGen)
 	}()
 }

@@ -2396,3 +2396,160 @@ func TestAuditBotCanvasPerSessionSeqAndSecretCancelAndError(t *testing.T) {
 		t.Fatalf("OnCancelSecret did not notify daemon: id=%q note=%q", declinedPromptID, declinedNote)
 	}
 }
+
+func TestBotChatForkOrderOptionPreservationAndBackgroundSnapshots(t *testing.T) {
+	srv := ipc.NewServer(ipc.ServerConfig{ServerName: "c2-bot-fork"})
+	defer srv.CloseConnections()
+
+	var mu sync.Mutex
+	var callOrder []string
+	var forkNewSessionID string
+	var createdChatID string
+	var renameCalled atomic.Int32
+	var warehouseListed atomic.Int32
+
+	srv.Register(rpcv1.MethodChatSubscribe, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"ok": true}, nil
+	})
+	srv.Register(rpcv1.MethodBotGet, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return rpcv1.BotRecord{
+			ID: "b1", Slug: "helper", Name: "Helper", Agent: "codex",
+			PermissionMode: "ask", Effort: "low",
+		}, nil
+	})
+	srv.Register(rpcv1.MethodBotList, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return []rpcv1.BotRecord{{ID: "b1", Slug: "helper", Name: "Helper", Agent: "codex"}}, nil
+	})
+	srv.Register(rpcv1.MethodBotSessionList, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return []rpcv1.BotSessionRecord{}, nil
+	})
+	srv.Register(rpcv1.MethodChatSessionFork, func(_ context.Context, raw json.RawMessage) (any, error) {
+		var p struct {
+			NewSessionID string `json:"new_session_id"`
+		}
+		_ = json.Unmarshal(raw, &p)
+		mu.Lock()
+		callOrder = append(callOrder, rpcv1.MethodChatSessionFork)
+		forkNewSessionID = p.NewSessionID
+		mu.Unlock()
+		return map[string]any{"ok": true}, nil
+	})
+	srv.Register(rpcv1.MethodBotSessionCreate, func(_ context.Context, raw json.RawMessage) (any, error) {
+		var p rpcv1.BotSessionCreateParams
+		_ = json.Unmarshal(raw, &p)
+		mu.Lock()
+		callOrder = append(callOrder, rpcv1.MethodBotSessionCreate)
+		createdChatID = p.ChatID
+		mu.Unlock()
+		return rpcv1.BotSessionRecord{
+			BotID: p.BotID, ChatID: p.ChatID, SessionID: "bot-" + p.BotID + "-" + p.ChatID, Title: p.Title,
+		}, nil
+	})
+	srv.Register(rpcv1.MethodChatSessionUpdate, func(_ context.Context, _ json.RawMessage) (any, error) {
+		mu.Lock()
+		callOrder = append(callOrder, rpcv1.MethodChatSessionUpdate)
+		mu.Unlock()
+		return map[string]any{"ok": true}, nil
+	})
+	srv.Register(rpcv1.MethodChatSessionGet, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{
+			"session": map[string]any{"id": "bot-b1-s2", "provider_kind": "codex"},
+		}, nil
+	})
+	srv.Register(rpcv1.MethodChatSessionSend, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"turn_running": false}, nil
+	})
+	srv.Register(rpcv1.MethodBotSessionRename, func(_ context.Context, _ json.RawMessage) (any, error) {
+		renameCalled.Add(1)
+		return map[string]any{"ok": true}, nil
+	})
+	srv.Register(rpcv1.MethodWarehouseSave, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return home.WarehouseTemplate{ID: "tpl-1", Name: "T1"}, nil
+	})
+	srv.Register(rpcv1.MethodWarehouseList, func(_ context.Context, _ json.RawMessage) (any, error) {
+		warehouseListed.Add(1)
+		return map[string]any{"templates": []home.WarehouseSummary{{ID: "tpl-1", Name: "T1"}}}, nil
+	})
+
+	st := config.DefaultSettings()
+	st.BotsEnabled = true
+	sh, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		TerminalDir: t.TempDir(),
+		Settings:    &st,
+		ConnFactory: pipeConnFactory,
+		DaemonDialer: func(_ context.Context, _ ipc.Endpoint, cfg ipc.ClientConfig) (*ipc.Client, error) {
+			c1, c2 := net.Pipe()
+			go func() { _ = srv.ServeConn(context.Background(), c2) }()
+			return ipc.NewClient(c1, cfg), nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	ep := ipc.Endpoint{Kind: ipc.TransportUnixSocket, Address: "inproc-c2-bot-fork"}
+	if _, err := sh.ADE().ConnectDaemon(context.Background(), &ep); err != nil {
+		t.Fatalf("ConnectDaemon: %v", err)
+	}
+	mod := sh.ADE().EnableBots(nil)
+	mod.State.Bots.Set([]botsui.BotSummary{{
+		ID: "b1", Slug: "helper", Name: "Helper", Agent: "codex",
+		Chats: []botsui.BotChatNode{{ID: "default", Title: "Main chat"}, {ID: "s2", Title: "s2"}},
+	}})
+
+	tt := ui.NewTester(sh.View, 960, 720)
+	defer tt.Close()
+	tt.Frame()
+
+	srcTabID := sh.OpenBotChatTab("b1", "default", "Helper", true)
+	src := sh.ChatSessionForTab(srcTabID)
+	src.ModelID.Set("gpt-5.4")
+	src.ModelLabel.Set("GPT-5.4")
+	src.PermissionMode.Set(chatui.PermissionAuto)
+	src.AppendRow(chatui.NewMessageRow("u-src-1", "t-1", chatui.RoleUser, "hello", false))
+
+	sh.forkChatFromRow(src, "u-src-1")
+	if !waitUntilFrame(tt, 2*time.Second, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(callOrder) >= 3
+	}) {
+		mu.Lock()
+		got := slices.Clone(callOrder)
+		mu.Unlock()
+		t.Fatalf("expected fork -> bot.session.create -> session.update, got %v", got)
+	}
+	mu.Lock()
+	orderCopy := slices.Clone(callOrder)
+	gotForkID := forkNewSessionID
+	gotChatID := createdChatID
+	mu.Unlock()
+	if orderCopy[0] != rpcv1.MethodChatSessionFork || orderCopy[1] != rpcv1.MethodBotSessionCreate {
+		t.Fatalf("bot fork raced BotSessionCreate before ChatSessionFork: order=%v", orderCopy)
+	}
+	if gotForkID != "bot-b1-"+gotChatID {
+		t.Fatalf("fork session id %q != bot-b1-%s", gotForkID, gotChatID)
+	}
+	dst := sh.ChatSessionForTab(sh.ActiveChatTabID())
+	if dst == nil || dst.ModelID.Peek() != "gpt-5.4" || dst.PermissionMode.Peek() != chatui.PermissionAuto {
+		t.Fatalf("forked bot session lost options: dst=%v", dst)
+	}
+	_, dstOpts := sh.snapshotChatSyncMeta(dst)
+	if dstOpts.model == 0 || dstOpts.perm == 0 || dstOpts.agent == 0 {
+		t.Fatalf("forkChatFromRow did not bump local optGens: %+v", dstOpts)
+	}
+
+	s2TabID := sh.OpenBotChatTab("b1", "s2", "s2", true)
+	s2 := sh.ChatSessionForTab(s2TabID)
+	sh.sendChatPayload(s2, chatui.SendPayload{Text: "Summarize deployment checklist", Mode: chatui.DeliverySend})
+	sh.saveWarehouseTemplateAsync("b1", s2.SessionID, "tpl-1", "T1", "desc", []string{"ops"}, `Card("hi")`)
+	mod.State.Bots.Set([]botsui.BotSummary{{ID: "b1", Slug: "helper", Name: "Helper", Agent: "codex", RunningCount: 2}})
+	if !waitUntilFrame(tt, 2*time.Second, func() bool {
+		return renameCalled.Load() > 0 && warehouseListed.Load() > 0
+	}) {
+		t.Fatalf("background auto-title or warehouse refresh did not finish: rename=%d warehouse=%d",
+			renameCalled.Load(), warehouseListed.Load())
+	}
+}

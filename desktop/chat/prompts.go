@@ -62,6 +62,7 @@ type PromptCardState struct {
 	CustomAnswers   map[string]*ui.Signal[string]
 	Selected        map[string][]string
 	SelectionRev    *ui.Signal[int]
+	activeInput     *ui.TextInputElement
 }
 
 func NewPromptCardState(req *PromptRequest) *PromptCardState {
@@ -119,6 +120,39 @@ func (s *PromptCardState) PickOption(optionIndex int) bool {
 	return true
 }
 
+func (s *PromptCardState) setEditingInput(in *ui.TextInputElement, on bool) {
+	if s == nil {
+		return
+	}
+	if on {
+		s.activeInput = in
+		if s.EditingText != nil {
+			s.EditingText.Set(true)
+		}
+		return
+	}
+	if s.activeInput == in || s.activeInput == nil {
+		s.activeInput = nil
+		if s.EditingText != nil {
+			s.EditingText.Set(false)
+		}
+	}
+}
+
+func (s *PromptCardState) clearEditingInput() {
+	if s == nil {
+		return
+	}
+	s.activeInput = nil
+	if s.EditingText != nil {
+		s.EditingText.Set(false)
+	}
+}
+
+func (s *PromptCardState) isInputComposing() bool {
+	return s != nil && s.activeInput != nil && s.activeInput.Composing()
+}
+
 func (s *PromptCardState) Step(delta int) bool {
 	if s == nil || s.Request == nil || len(s.Request.Questions) <= 1 {
 		return false
@@ -127,6 +161,7 @@ func (s *PromptCardState) Step(delta int) bool {
 	if next < 0 || next >= len(s.Request.Questions) {
 		return false
 	}
+	s.clearEditingInput()
 	s.StepIndex.Set(next)
 	s.FocusedOption.Set(0)
 	return true
@@ -222,7 +257,11 @@ func HandlePromptKey(state *PromptCardState, k ui.KeyEvent) PromptKeyOutcome {
 			state.DeclineFeedback.Set("")
 			return PromptKeyOutcome{Handled: true}
 		}
-		state.Collapsed.Set(!state.Collapsed.Peek())
+		nextCollapsed := !state.Collapsed.Peek()
+		if nextCollapsed {
+			state.clearEditingInput()
+		}
+		state.Collapsed.Set(nextCollapsed)
 		return PromptKeyOutcome{Handled: true}
 	}
 
@@ -255,6 +294,9 @@ func HandlePromptKey(state *PromptCardState, k ui.KeyEvent) PromptKeyOutcome {
 
 	switch k.Key {
 	case ui.KeyUp, ui.KeyDown:
+		if editingText {
+			return PromptKeyOutcome{Handled: true}
+		}
 		q, _, ok := state.CurrentQuestion()
 		if !ok || len(q.Options) == 0 {
 			return PromptKeyOutcome{}
@@ -288,6 +330,9 @@ func HandlePromptKey(state *PromptCardState, k ui.KeyEvent) PromptKeyOutcome {
 			}
 		}
 		if state.Request.Kind == "approval" {
+			if editingText {
+				return PromptKeyOutcome{Handled: true}
+			}
 			return PromptKeyOutcome{
 				Handled:    true,
 				Resolved:   true,
@@ -378,11 +423,18 @@ func RenderPromptCard(
 	return renderQuestionPromptCard(ct, cardState, maxScrollHeight, onResolve)
 }
 
-func renderPromptCollapseButton(ct chatTokens, collapsed *ui.Signal[bool]) {
+func renderPromptCollapseButton(ct chatTokens, cs *PromptCardState) {
+	collapsed := cs.Collapsed
 	renderHoverIconButton(ct, hoverIconButtonSpec{
 		Label:   "Toggle prompt card",
 		Tooltip: ct.Tokens.T(i18n.KeyChatCollapseEsc),
-		OnClick: func() { collapsed.Set(!collapsed.Peek()) },
+		OnClick: func() {
+			nextCollapsed := !collapsed.Peek()
+			if nextCollapsed {
+				cs.clearEditingInput()
+			}
+			collapsed.Set(nextCollapsed)
+		},
 		Content: func() {
 			ui.Box().Style(
 				kit.ChevronMotion(),
@@ -416,9 +468,18 @@ func newPromptCardFrame(
 		s.Overflow(s.Clip),
 	)
 	card.OnKey(func(k ui.KeyEvent) bool {
+		if cs.isInputComposing() {
+			switch k.Key {
+			case ui.KeyEnter, ui.KeyEscape, ui.KeyUp, ui.KeyDown:
+				return true
+			}
+		}
 		out := HandlePromptKey(cs, k)
-		if out.Resolved && onResolve != nil {
-			onResolve(out.Resolution)
+		if out.Resolved {
+			cs.clearEditingInput()
+			if onResolve != nil {
+				onResolve(out.Resolution)
+			}
 		}
 		return out.Handled
 	})
@@ -468,7 +529,7 @@ func renderApprovalPromptCard(
 					s.MinWidth(0),
 					s.SingleLine(true),
 				)
-				renderPromptCollapseButton(ct, cardState.Collapsed)
+				renderPromptCollapseButton(ct, cardState)
 			})
 
 			ui.Show(func() bool { return !cardState.Collapsed.Get() }, func() {
@@ -553,10 +614,12 @@ func renderApprovalReplyFooter(
 			s.MinWidth(120),
 			s.Padding(4, 2),
 		)
-		fb.OnFocus(func(on bool) { cs.EditingText.Set(on) })
+		fb.OnFocus(func(on bool) { cs.setEditingInput(fb, on) })
+		ui.OnCleanup(func() { cs.setEditingInput(fb, false) })
 
 		resolve := func(decision, scope string) func() {
 			return func() {
+				cs.clearEditingInput()
 				if onResolve != nil {
 					onResolve(cs.BuildResolution(decision, scope))
 				}
@@ -570,13 +633,15 @@ func renderApprovalReplyFooter(
 			case ui.KeyEnter:
 				if strings.TrimSpace(cs.DeclineFeedback.Peek()) != "" {
 					resolve("deny", "")()
-					return true
 				}
+				return true
 			case ui.KeyEscape:
 				if strings.TrimSpace(cs.DeclineFeedback.Peek()) != "" {
 					cs.DeclineFeedback.Set("")
 					return true
 				}
+			case ui.KeyUp, ui.KeyDown:
+				return true
 			}
 			return false
 		})
@@ -701,7 +766,7 @@ func renderQuestionPromptCard(
 				})
 			}
 
-			renderPromptCollapseButton(ct, cs.Collapsed)
+			renderPromptCollapseButton(ct, cs)
 		})
 
 		ui.Show(func() bool { return !cs.Collapsed.Get() }, func() {
@@ -902,7 +967,14 @@ func renderQuestionWizardBody(
 						s.MinWidth(0),
 						s.Padding(2, 0),
 					)
-					in.OnFocus(func(on bool) { cs.EditingText.Set(on) })
+					in.OnFocus(func(on bool) { cs.setEditingInput(in, on) })
+					ui.OnCleanup(func() { cs.setEditingInput(in, false) })
+					in.OnTextKey(func(k ui.TextKey) bool {
+						if k.Mods == 0 && (k.Key == ui.KeyUp || k.Key == ui.KeyDown) {
+							return true
+						}
+						return false
+					})
 					in.OnChange(func() {
 						if !q.MultiSelect && strings.TrimSpace(sig.Peek()) != "" && len(cs.Selected[q.ID]) > 0 {
 							delete(cs.Selected, q.ID)
@@ -937,6 +1009,7 @@ func renderQuestionWizardBody(
 				hasAns := cs.hasAnyQuestionAnswer()
 				if !hasAns {
 					chatPromptButton(ct, ct.Tokens.T(i18n.KeyChatSkip), "Skip question", buttonOutline, func() {
+						cs.clearEditingInput()
 						if onResolve != nil {
 							onResolve(cs.BuildResolution("skip", ""))
 						}
@@ -944,6 +1017,7 @@ func renderQuestionWizardBody(
 					return
 				}
 				chatPromptButton(ct, ct.Tokens.T(i18n.KeyChatSubmit), "Submit answer", buttonPrimary, func() {
+					cs.clearEditingInput()
 					if onResolve != nil {
 						onResolve(cs.BuildResolution("answer", ""))
 					}

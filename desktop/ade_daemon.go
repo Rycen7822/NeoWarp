@@ -13,7 +13,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"weak"
 
 	"github.com/Rycen7822/NeoWarp/core/chat/journal"
 	"github.com/Rycen7822/NeoWarp/desktop/approvals"
@@ -47,7 +46,7 @@ func (h *ADEHost) clearDaemonClientStateLocked() {
 	h.botsDaemonSuspended = false
 	h.botsSuspendSynced = false
 	h.botsSuspendedGen = 0
-	clearADEWireAux(h)
+	h.clearADEWireAuxLocked()
 }
 
 func (h *ADEHost) liveDaemonClientLocked() *ipc.Client {
@@ -742,77 +741,35 @@ type chatResyncState struct {
 	failures    int
 }
 
-type adeWireAux struct {
-	early     map[string]*earlyChatBuffer
-	resync    map[string]*chatResyncState
-	queueSync map[string]bool
+func (h *ADEHost) clearADEWireAuxLocked() {
+	clear(h.chatEarly)
+	clear(h.chatResync)
+	clear(h.chatQueueSync)
 }
 
-var (
-	adeWireAuxMu  sync.Mutex
-	adeWireAuxMap = make(map[weak.Pointer[ADEHost]]*adeWireAux)
-)
-
-func getADEWireAux(h *ADEHost) *adeWireAux {
-	if h == nil {
-		return nil
-	}
-	wp := weak.Make(h)
-	adeWireAuxMu.Lock()
-	defer adeWireAuxMu.Unlock()
-	if aux := adeWireAuxMap[wp]; aux != nil {
-		return aux
-	}
-	aux := &adeWireAux{
-		early:     make(map[string]*earlyChatBuffer),
-		resync:    make(map[string]*chatResyncState),
-		queueSync: make(map[string]bool),
-	}
-	adeWireAuxMap[wp] = aux
-	runtime.AddCleanup(h, func(key weak.Pointer[ADEHost]) {
-		adeWireAuxMu.Lock()
-		delete(adeWireAuxMap, key)
-		adeWireAuxMu.Unlock()
-	}, wp)
-	return aux
-}
-
-func clearADEWireAux(h *ADEHost) {
-	if h == nil {
-		return
-	}
-	wp := weak.Make(h)
-	adeWireAuxMu.Lock()
-	if aux := adeWireAuxMap[wp]; aux != nil {
-		clear(aux.early)
-		clear(aux.resync)
-		clear(aux.queueSync)
-	}
-	adeWireAuxMu.Unlock()
-}
-
-func markADEQueueSyncStart(h *ADEHost, sessID string) bool {
-	aux := getADEWireAux(h)
-	if aux == nil || sessID == "" {
+func (h *ADEHost) markADEQueueSyncStart(sessID string) bool {
+	if h == nil || sessID == "" {
 		return false
 	}
-	adeWireAuxMu.Lock()
-	defer adeWireAuxMu.Unlock()
-	if aux.queueSync[sessID] {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.chatQueueSync == nil {
+		h.chatQueueSync = make(map[string]bool)
+	}
+	if h.chatQueueSync[sessID] {
 		return false
 	}
-	aux.queueSync[sessID] = true
+	h.chatQueueSync[sessID] = true
 	return true
 }
 
-func markADEQueueSyncDone(h *ADEHost, sessID string) {
-	aux := getADEWireAux(h)
-	if aux == nil || sessID == "" {
+func (h *ADEHost) markADEQueueSyncDone(sessID string) {
+	if h == nil || sessID == "" {
 		return
 	}
-	adeWireAuxMu.Lock()
-	delete(aux.queueSync, sessID)
-	adeWireAuxMu.Unlock()
+	h.mu.Lock()
+	delete(h.chatQueueSync, sessID)
+	h.mu.Unlock()
 }
 
 func newChatAppendDecoder() *journal.TextAppendDecoder {
@@ -822,40 +779,40 @@ func newChatAppendDecoder() *journal.TextAppendDecoder {
 	})
 }
 
-func (h *ADEHost) bufferEarlyChatEvent(sessID string, ev journal.WireEvent) {
-	aux := getADEWireAux(h)
-	if aux == nil {
+func (h *ADEHost) bufferEarlyChatEventLocked(sessID string, ev journal.WireEvent) {
+	if h == nil {
 		return
 	}
 	now := time.Now()
-	adeWireAuxMu.Lock()
-	defer adeWireAuxMu.Unlock()
-	for id, buf := range aux.early {
+	if h.chatEarly == nil {
+		h.chatEarly = make(map[string]*earlyChatBuffer)
+	}
+	for id, buf := range h.chatEarly {
 		if now.Sub(buf.updated) > earlyChatBufferTTL {
-			delete(aux.early, id)
+			delete(h.chatEarly, id)
 		}
 	}
-	buf := aux.early[sessID]
+	buf := h.chatEarly[sessID]
 	if buf == nil {
-		if len(aux.early) >= maxEarlyChatSessions {
+		if len(h.chatEarly) >= maxEarlyChatSessions {
 			var oldestID string
 			var oldestAt time.Time
-			for id, b := range aux.early {
+			for id, b := range h.chatEarly {
 				if oldestID == "" || b.updated.Before(oldestAt) {
 					oldestID = id
 					oldestAt = b.updated
 				}
 			}
 			if oldestID != "" {
-				delete(aux.early, oldestID)
+				delete(h.chatEarly, oldestID)
 			}
 		}
 		buf = &earlyChatBuffer{dec: newChatAppendDecoder()}
-		aux.early[sessID] = buf
+		h.chatEarly[sessID] = buf
 	}
 	decoded, err := buf.dec.Decode(ev)
 	if err != nil {
-		delete(aux.early, sessID)
+		delete(h.chatEarly, sessID)
 		return
 	}
 	buf.updated = now
@@ -866,45 +823,50 @@ func (h *ADEHost) bufferEarlyChatEvent(sessID string, ev journal.WireEvent) {
 	}
 }
 
-func (h *ADEHost) takeEarlyChatBuffer(sessID string) (*journal.TextAppendDecoder, []journal.WireEvent) {
-	aux := getADEWireAux(h)
-	if aux == nil {
+func (h *ADEHost) takeEarlyChatBufferLocked(sessID string) (*journal.TextAppendDecoder, []journal.WireEvent) {
+	if h == nil || h.chatEarly == nil {
 		return nil, nil
 	}
-	adeWireAuxMu.Lock()
-	defer adeWireAuxMu.Unlock()
-	buf := aux.early[sessID]
+	buf := h.chatEarly[sessID]
 	if buf == nil {
 		return nil, nil
 	}
-	delete(aux.early, sessID)
+	delete(h.chatEarly, sessID)
 	if time.Since(buf.updated) > earlyChatBufferTTL {
 		return nil, nil
 	}
 	return buf.dec, buf.events
 }
 
-func (h *ADEHost) resetChatResyncThrottle(sessID string) {
-	aux := getADEWireAux(h)
-	if aux == nil {
+func (h *ADEHost) discardEarlyChatBuffer(sessID string) {
+	if h == nil || strings.TrimSpace(sessID) == "" {
 		return
 	}
-	adeWireAuxMu.Lock()
-	delete(aux.resync, sessID)
-	adeWireAuxMu.Unlock()
+	h.mu.Lock()
+	delete(h.chatEarly, strings.TrimSpace(sessID))
+	h.mu.Unlock()
 }
 
-func (h *ADEHost) allowChatResyncAttempt(sessID string) bool {
-	aux := getADEWireAux(h)
-	if aux == nil {
+func (h *ADEHost) resetChatResyncThrottle(sessID string) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	delete(h.chatResync, sessID)
+	h.mu.Unlock()
+}
+
+func (h *ADEHost) allowChatResyncAttemptLocked(sessID string) bool {
+	if h == nil {
 		return true
 	}
 	now := time.Now()
-	adeWireAuxMu.Lock()
-	defer adeWireAuxMu.Unlock()
-	st := aux.resync[sessID]
+	if h.chatResync == nil {
+		h.chatResync = make(map[string]*chatResyncState)
+	}
+	st := h.chatResync[sessID]
 	if st == nil {
-		aux.resync[sessID] = &chatResyncState{lastAttempt: now, failures: 1}
+		h.chatResync[sessID] = &chatResyncState{lastAttempt: now, failures: 1}
 		return true
 	}
 	backoff := baseChatResyncBackoff << min(st.failures-1, 4)
@@ -931,8 +893,8 @@ func (h *ADEHost) handleChatEventNotification(params json.RawMessage) {
 	h.mu.Lock()
 	sess := h.chatSessions[sessID]
 	if sess == nil {
+		h.bufferEarlyChatEventLocked(sessID, msg.Event)
 		h.mu.Unlock()
-		h.bufferEarlyChatEvent(sessID, msg.Event)
 		return
 	}
 	if h.chatDecoders == nil {
@@ -941,7 +903,7 @@ func (h *ADEHost) handleChatEventNotification(params json.RawMessage) {
 	var pendingEarly []journal.WireEvent
 	dec := h.chatDecoders[sessID]
 	if dec == nil {
-		if earlyDec, earlyEvents := h.takeEarlyChatBuffer(sessID); earlyDec != nil {
+		if earlyDec, earlyEvents := h.takeEarlyChatBufferLocked(sessID); earlyDec != nil {
 			dec = earlyDec
 			pendingEarly = earlyEvents
 		} else {
@@ -953,7 +915,7 @@ func (h *ADEHost) handleChatEventNotification(params json.RawMessage) {
 	if err != nil {
 		delete(h.chatDecoders, sessID)
 		client := h.liveDaemonClientLocked()
-		shouldResync := client != nil && !h.chatResyncInFlight[sessID] && h.allowChatResyncAttempt(sessID)
+		shouldResync := client != nil && !h.chatResyncInFlight[sessID] && h.allowChatResyncAttemptLocked(sessID)
 		if shouldResync {
 			if h.chatResyncInFlight == nil {
 				h.chatResyncInFlight = make(map[string]bool)
@@ -965,7 +927,8 @@ func (h *ADEHost) handleChatEventNotification(params json.RawMessage) {
 			h.applyWireEventToChatSession(sess, earlyEv)
 		}
 		if shouldResync {
-			go h.resyncChatSessionFromHistory(sessID, sess, client)
+			startLiveGen := h.chatLiveEventGen(sess)
+			go h.resyncChatSessionFromHistoryAtGen(sessID, sess, client, startLiveGen)
 		}
 		return
 	}

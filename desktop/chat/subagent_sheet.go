@@ -28,6 +28,10 @@ func isWorkerNeedsAttention(w WorkerEntry) bool {
 	return w.NeedsAttention || w.Status == "needs-you"
 }
 
+func isWorkerStoppable(w WorkerEntry) bool {
+	return w.Status == "running" || isWorkerNeedsAttention(w)
+}
+
 func FindCrossAgentAttention(workers []WorkerEntry, activeID string) (WorkerEntry, bool) {
 	for _, w := range workers {
 		if w.ID != activeID && isWorkerNeedsAttention(w) {
@@ -249,7 +253,7 @@ func RenderWorkerDockRoster(t kit.Tokens, state *SessionState, actions ChatActio
 			)
 			hasStoppable := ui.NewMemo(func() bool {
 				for _, w := range state.Workers.Get() {
-					if w.Status == "running" || isWorkerNeedsAttention(w) {
+					if isWorkerStoppable(w) {
 						return true
 					}
 				}
@@ -308,8 +312,7 @@ func RenderWorkerDockRoster(t kit.Tokens, state *SessionState, actions ChatActio
 					return w
 				}, sameWorkerRowDisplay)
 				stoppableMemo := ui.NewMemo(func() bool {
-					w := workerMemo.Get()
-					return w.Status == "running" || w.NeedsAttention
+					return isWorkerStoppable(workerMemo.Get())
 				})
 
 				rowEl := ui.Row().Style(
@@ -725,7 +728,7 @@ func RenderSubagentSheet(
 
 						ui.Dynamic(func() {
 							ct := resolveChatTokens(t, state.FontScale.Get())
-							if cur, ok := findWorkerByID(state.Workers.Get(), subID); ok && cur.Status == "running" {
+							if cur, ok := findWorkerByID(state.Workers.Get(), subID); ok && isWorkerStoppable(cur) {
 								renderSheetIconButton(ct, icons.Stop, t.T(i18n.KeyChatStop), "Stop subagent "+subID, func() {
 									if actions != nil {
 										actions.StopWorker(subID)

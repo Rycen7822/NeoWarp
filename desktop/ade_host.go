@@ -92,6 +92,11 @@ type ADEHost struct {
 	chatSessions        map[string]*chatui.SessionState
 	chatDecoders        map[string]*journal.TextAppendDecoder
 	chatResyncInFlight  map[string]bool
+	chatEarly           map[string]*earlyChatBuffer
+	chatResync          map[string]*chatResyncState
+	chatQueueSync       map[string]bool
+	chatSyncMu          sync.Mutex
+	chatSync            map[*chatui.SessionState]*chatSessionSyncMeta
 	chatApplyMu         sync.Mutex
 	onChatLifecycle     func(sessionID string)
 	projectsActive      bool
@@ -213,18 +218,30 @@ func (h *ADEHost) OpenChatSession(id, title string) *chatui.SessionState {
 		cleanID = "chat-default"
 	}
 	h.mu.Lock()
-	defer h.mu.Unlock()
 	if h.closed {
+		h.mu.Unlock()
 		return nil
 	}
 	if h.chatSessions == nil {
 		h.chatSessions = make(map[string]*chatui.SessionState)
 	}
 	if existing, ok := h.chatSessions[cleanID]; ok && existing != nil {
+		h.mu.Unlock()
 		return existing
 	}
 	st := chatui.NewSessionState(cleanID, title)
 	h.chatSessions[cleanID] = st
+	earlyDec, earlyEvents := h.takeEarlyChatBufferLocked(cleanID)
+	if earlyDec != nil {
+		if h.chatDecoders == nil {
+			h.chatDecoders = make(map[string]*journal.TextAppendDecoder)
+		}
+		h.chatDecoders[cleanID] = earlyDec
+	}
+	h.mu.Unlock()
+	for _, earlyEv := range earlyEvents {
+		h.applyWireEventToChatSession(st, earlyEv)
+	}
 	return st
 }
 
@@ -273,18 +290,25 @@ func (h *ADEHost) clearChatMapsLocked() {
 	h.chatSessions = nil
 	h.chatDecoders = nil
 	h.chatResyncInFlight = nil
+	h.clearADEWireAuxLocked()
+	h.clearChatSyncMeta()
 }
 
 // CloseChatSession removes id and stops an idle on-demand neowarpd if nothing remains active.
 func (h *ADEHost) CloseChatSession(id string) {
 	h.mu.Lock()
 	removedLast := false
+	var closedSess *chatui.SessionState
 	if h.chatSessions != nil {
 		cleanID := strings.TrimSpace(id)
-		if _, exists := h.chatSessions[cleanID]; exists {
+		if existing, exists := h.chatSessions[cleanID]; exists {
+			closedSess = existing
 			delete(h.chatSessions, cleanID)
 			delete(h.chatDecoders, cleanID)
 			delete(h.chatResyncInFlight, cleanID)
+			delete(h.chatEarly, cleanID)
+			delete(h.chatResync, cleanID)
+			delete(h.chatQueueSync, cleanID)
 			if len(h.chatSessions) == 0 {
 				h.clearChatMapsLocked()
 				removedLast = true
@@ -293,6 +317,9 @@ func (h *ADEHost) CloseChatSession(id string) {
 	}
 	stopDaemon := h.stopIdleDaemonLocked(removedLast)
 	h.mu.Unlock()
+	if closedSess != nil {
+		h.deleteChatSyncMeta(closedSess)
+	}
 
 	if stopDaemon != nil {
 		stopDaemon()

@@ -492,7 +492,7 @@ func mapWireStatusPresentation(it journal.WireItem, body string) (string, string
 		return "compaction", body, detail, meta
 	case "forked":
 		return "forked", body, detail, meta
-	case "cleared":
+	case "cleared", "context-cleared":
 		if strings.EqualFold(strings.TrimSpace(body), "Context cleared") {
 			body = ""
 		}
@@ -918,6 +918,9 @@ func mergeExistingToolBlocks(existing, incoming []chatui.ToolBlock) []chatui.Too
 		if inc.DiffPatch == "" && prev.DiffPatch != "" {
 			inc.DiffPatch = prev.DiffPatch
 		}
+		if inc.Output == "" && prev.Output != "" {
+			inc.Output = prev.Output
+		}
 		if inc.Additions == 0 && prev.Additions > 0 {
 			inc.Additions = prev.Additions
 		}
@@ -1183,12 +1186,21 @@ func (h *ADEHost) resubscribeOpenChatSessionsAsync(client *ipc.Client) {
 }
 
 func (h *ADEHost) resyncChatSessionFromHistory(sessID string, sess *chatui.SessionState, client *ipc.Client) {
+	h.resyncChatSessionFromHistoryAtGen(sessID, sess, client, h.chatLiveEventGen(sess))
+}
+
+func (h *ADEHost) resyncChatSessionFromHistoryAtGen(
+	sessID string,
+	sess *chatui.SessionState,
+	client *ipc.Client,
+	startLiveGen uint64,
+) {
 	defer func() {
 		h.mu.Lock()
 		delete(h.chatResyncInFlight, sessID)
 		h.mu.Unlock()
 	}()
-	if sess == nil || client == nil || client.Closed() {
+	if sess == nil || client == nil || client.Closed() || pendingChatUI.isClosed(sess) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -1209,8 +1221,14 @@ func (h *ADEHost) resyncChatSessionFromHistory(sessID string, sess *chatui.Sessi
 	if len(page.Items) == 0 && page.LatestTurn == nil {
 		return
 	}
+	if pendingChatUI.isClosed(sess) || h.ChatSession(sessID) != sess || h.chatLiveEventGen(sess) > startLiveGen {
+		return
+	}
 	batch := mapHistoryPageToBatch(page, true)
 	update := func() {
+		if pendingChatUI.isClosed(sess) || h.ChatSession(sessID) != sess || h.chatLiveEventGen(sess) > startLiveGen {
+			return
+		}
 		for _, tid := range batch.settledTurns {
 			sess.SettledTurns.Add(tid)
 		}
@@ -1312,9 +1330,6 @@ func (h *ADEHost) wireActivityLabel(ev journal.WireEvent) string {
 
 func parseWireTurnPauseReason(it journal.WireItem) (string, bool) {
 	if it.Kind != journal.ItemKindTurn {
-		if strings.EqualFold(strings.TrimSpace(it.LifecycleState), "failed") {
-			return "failed", false
-		}
 		return "", false
 	}
 	var tp wireTurnPayload
@@ -1342,11 +1357,11 @@ func (h *ADEHost) syncChatQueueAndPauseAsync(sess *chatui.SessionState) {
 	if client == nil || client.Closed() {
 		return
 	}
-	if !markADEQueueSyncStart(h, sess.SessionID) {
+	if !h.markADEQueueSyncStart(sess.SessionID) {
 		return
 	}
 	go func() {
-		defer markADEQueueSyncDone(h, sess.SessionID)
+		defer h.markADEQueueSyncDone(sess.SessionID)
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 
@@ -1402,7 +1417,7 @@ func (h *ADEHost) applyWireEventToChatSession(sess *chatui.SessionState, ev jour
 	if sess != nil && pendingChatUI.isClosed(sess) {
 		return
 	}
-	bumpChatLiveEventGen(sess)
+	h.bumpChatLiveEventGen(sess)
 	lifecycleChanged := !ev.TurnRunning
 	promptEvent := false
 	turnEvent := false
@@ -1449,7 +1464,7 @@ func (h *ADEHost) applyWireEventToChatSession(sess *chatui.SessionState, ev jour
 		if hasPlan {
 			sess.PlanSteps.Set(planSteps)
 		}
-		if pauseReason != "" {
+		if pauseReason != "" && len(sess.Queue.Peek()) > 0 {
 			sess.QueuePause.Set(chatui.QueuePauseState{
 				Paused:     true,
 				Reason:     pauseReason,

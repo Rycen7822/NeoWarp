@@ -301,3 +301,149 @@ func TestAudit44_ComposerTrayPreservesPlanCollapseAndQueueInlineEdit(t *testing.
 		t.Fatalf("inline edit caret lost across tray updates: got %q, want iniXYtial", got)
 	}
 }
+
+func TestAuditC2_ApprovalEmptyDeclineEnterIMEAndQuestionStepReset(t *testing.T) {
+	state := NewSessionState("s-c2-appr", "Approval")
+	state.ActivePrompt.Set(&PromptRequest{
+		ID:             "p-safe",
+		Kind:           "approval",
+		Title:          "Run command",
+		CommandPreview: "rm -rf /tmp/demo",
+	})
+	resolved := false
+	var got PromptResolution
+	actions := &CallbackActions{
+		OnResolvePrompt: func(res PromptResolution) {
+			resolved = true
+			got = res
+		},
+	}
+
+	tt := ui.NewTester(func() {
+		ChatView(ChatViewProps{Tokens: auditDockTokens(), State: state, Actions: actions})
+	}, 960, 720)
+	defer tt.Close()
+	tt.Frame()
+
+	if err := tt.Focus("Decline feedback"); err != nil {
+		t.Fatalf("focus Decline feedback: %v", err)
+	}
+	tt.Frame()
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if resolved {
+		t.Fatalf("Enter in empty Decline feedback box must not resolve prompt, got %+v", got)
+	}
+	tt.Compose("ね", 1)
+	tt.Key(0, ui.KeyEscape)
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if resolved || state.PromptCardStateFor(state.ActivePrompt.Peek()).Collapsed.Peek() {
+		t.Fatalf("IME composing keys bubbled out of Decline feedback box: resolved=%v collapsed=%v",
+			resolved, state.PromptCardStateFor(state.ActivePrompt.Peek()).Collapsed.Peek())
+	}
+
+	qReq := &PromptRequest{
+		ID:   "q-c2",
+		Kind: "question",
+		Questions: []PromptQuestion{
+			{ID: "q1", Prompt: "Step 1", FreeText: true, Options: []PromptOption{{ID: "a1", Label: "A1"}}},
+			{ID: "q2", Prompt: "Step 2", Options: []PromptOption{{ID: "b1", Label: "B1"}, {ID: "b2", Label: "B2"}}},
+		},
+	}
+	state.ActivePrompt.Set(qReq)
+	tt.Frame()
+
+	if err := tt.Focus("Custom answer"); err != nil {
+		t.Fatalf("focus Custom answer: %v", err)
+	}
+	tt.Frame()
+	tt.Compose("か", 1)
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	cs := state.PromptCardStateFor(qReq)
+	if cs.StepIndex.Peek() != 0 {
+		t.Fatalf("IME Enter in FreeText prematurely stepped to %d", cs.StepIndex.Peek())
+	}
+	tt.Type("custom")
+	tt.Frame()
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if cs.StepIndex.Peek() != 1 || cs.EditingText.Peek() {
+		t.Fatalf("stepping out of FreeText left bad state: step=%d editing=%v", cs.StepIndex.Peek(), cs.EditingText.Peek())
+	}
+	_ = tt.Focus("Prompt card q-c2")
+	tt.Frame()
+	tt.Key(0, ui.Key1)
+	tt.Frame()
+	if len(cs.Selected["q2"]) != 1 || cs.Selected["q2"][0] != "b1" {
+		t.Fatalf("digit shortcut broken on Step 2 after FreeText: selected=%v", cs.Selected["q2"])
+	}
+	tt.Key(0, ui.KeyLeft)
+	tt.Frame()
+	if cs.StepIndex.Peek() != 0 {
+		t.Fatalf("Left shortcut broken on Step 2: step=%d", cs.StepIndex.Peek())
+	}
+}
+
+func TestAuditC2_SubagentNeedsYouStopButtonsAndModelPickerImmediateEnter(t *testing.T) {
+	state := NewSessionState("s-c2-sub", "Sub")
+	state.AgentID.Set("codex")
+	state.ModelsAgent.Set("codex")
+	state.ModelID.Set("gpt-5.4")
+	state.ModelLabel.Set("GPT-5.4")
+	state.Models.Set([]ModelChoice{
+		{AgentID: "codex", ModelID: "gpt-5.4", ModelLabel: "GPT-5.4"},
+		{AgentID: "codex", ModelID: "gpt-5.4-mini", ModelLabel: "GPT-5.4 Mini"},
+	})
+	state.Workers.Set([]WorkerEntry{
+		{ID: "w-need", Name: "Reviewer", Status: "needs-you", NeedsAttention: false, Summary: "waiting"},
+	})
+	setCalled := false
+	stopped := ""
+	actions := &CallbackActions{
+		OnSetModel:   func(_, _, _ string, _ bool) { setCalled = true },
+		OnStopWorker: func(id string) { stopped = id },
+	}
+
+	tt := ui.NewTester(func() {
+		ChatView(ChatViewProps{Tokens: auditDockTokens(), State: state, Actions: actions})
+	}, 960, 720)
+	defer tt.Close()
+	tt.Frame()
+
+	if err := tt.Click("Model selector"); err != nil {
+		t.Fatalf("click Model selector: %v", err)
+	}
+	tt.Frame()
+	tt.Compose("み", 1)
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if !state.ModelPickerOpen.Peek() {
+		t.Fatal("IME Escape closed Model Picker while composing")
+	}
+	tt.Type("")
+	tt.Frame()
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if setCalled || state.ModelID.Peek() != "gpt-5.4" || state.ModelPickerOpen.Peek() {
+		t.Fatalf("immediate Enter reset model: setCalled=%v model=%q open=%v",
+			setCalled, state.ModelID.Peek(), state.ModelPickerOpen.Peek())
+	}
+
+	if err := tt.Click("Worker dock roster"); err != nil {
+		t.Fatalf("open worker roster: %v", err)
+	}
+	tt.Frame()
+	if _, ok := tt.Find("Stop worker w-need"); !ok {
+		t.Fatal("needs-you worker missing per-row Stop button in popover")
+	}
+	state.OpenSubagent("w-need")
+	tt.Frame()
+	if err := tt.Click("Stop subagent w-need"); err != nil {
+		t.Fatalf("needs-you worker missing Stop button in SubagentSheet header: %v", err)
+	}
+	if stopped != "w-need" {
+		t.Fatalf("stopped = %q, want w-need", stopped)
+	}
+}

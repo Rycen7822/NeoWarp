@@ -2021,58 +2021,65 @@ func botSummaryFromRecord(
 	}
 }
 
-func (sh *Shell) persistForkedBotSessionAsync(botID, chatID, title string) {
-	if sh.wb == nil || sh.wb.ade == nil || strings.TrimSpace(botID) == "" || strings.TrimSpace(chatID) == "" {
-		return
-	}
-	wsRoot := sh.activeWorkspaceRoot()
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		client, err := sh.wb.ade.EnsureDaemonRunning(ctx, nil)
-		if err != nil {
-			return
-		}
-		var created rpcv1.BotSessionRecord
-		if err := client.Call(ctx, rpcv1.MethodBotSessionCreate, rpcv1.BotSessionCreateParams{
-			BotID:        botID,
-			ChatID:       chatID,
-			Title:        title,
-			WorkspaceDir: wsRoot,
-		}, &created); err != nil {
-			return
-		}
-		sh.refreshBotSummariesWithClient(ctx, client)
-	}()
+type botAutoTitleTarget struct {
+	botID  string
+	chatID string
 }
 
-func (sh *Shell) maybeAutoTitleBotSession(ctx context.Context, client *ipc.Client, sessID, text string) {
+func (sh *Shell) snapshotBotAutoTitleTarget(sessID string) botAutoTitleTarget {
 	botID, chatID, ok := sh.botForSessionID(sessID)
 	if !ok || strings.EqualFold(chatID, "default") || strings.HasPrefix(chatID, "group-") {
-		return
+		return botAutoTitleTarget{}
 	}
 	_, chatNode := sh.lookupBotChatNode(botID, chatID)
 	if chatNode != nil {
 		curTitle := strings.TrimSpace(chatNode.Title)
 		if curTitle != "" {
 			if _, isAuto := botsui.ParseAutoBotSessionNumber(curTitle); !isAuto && curTitle != chatID {
-				return
+				return botAutoTitleTarget{}
 			}
 		}
+	}
+	return botAutoTitleTarget{botID: botID, chatID: chatID}
+}
+
+func (sh *Shell) registerForkedBotSession(
+	ctx context.Context,
+	client *ipc.Client,
+	botID, chatID, title, wsRoot string,
+) {
+	if sh.wb == nil || sh.wb.ade == nil || client == nil || strings.TrimSpace(botID) == "" || strings.TrimSpace(chatID) == "" {
+		return
+	}
+	var created rpcv1.BotSessionRecord
+	if err := client.Call(ctx, rpcv1.MethodBotSessionCreate, rpcv1.BotSessionCreateParams{
+		BotID:        botID,
+		ChatID:       chatID,
+		Title:        title,
+		WorkspaceDir: wsRoot,
+	}, &created); err != nil {
+		return
+	}
+	sh.refreshBotSummariesWithClient(ctx, client)
+}
+
+func (sh *Shell) maybeAutoTitleBotSession(ctx context.Context, client *ipc.Client, target botAutoTitleTarget, text string) {
+	if target.botID == "" || target.chatID == "" {
+		return
 	}
 	derived := deriveBotSessionTitleFromPrompt(text)
 	if derived == "" {
 		return
 	}
 	if err := client.Call(ctx, rpcv1.MethodBotSessionRename, rpcv1.BotSessionRenameParams{
-		BotID:  botID,
-		ChatID: chatID,
+		BotID:  target.botID,
+		ChatID: target.chatID,
 		Title:  derived,
 	}, nil); err != nil {
 		return
 	}
 	sh.postUI(func() {
-		sh.UpdateBotChatTabTitle(botID, chatID, derived)
+		sh.UpdateBotChatTabTitle(target.botID, target.chatID, derived)
 	})
 	sh.refreshBotSummariesWithClient(ctx, client)
 }
