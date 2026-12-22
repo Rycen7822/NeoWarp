@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/Rycen7822/NeoWarp/internal/desktop/declarative/dataview"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
@@ -41,6 +42,9 @@ const (
 	ModeText
 	ModeImage
 	ModeError
+	ModeNotebook
+	ModeTabular
+	ModeSQLite
 )
 
 // PreviewError describes a structured in-panel error card without crashing UI.
@@ -93,19 +97,24 @@ type PanelState struct {
 	baseFontFam  string
 	editorState  *editor.State
 
-	mu           sync.Mutex
-	mode         PreviewMode
-	currentLink  ResolvedLink
-	truncated    bool
-	readOnly     bool
-	totalBytes   int64
-	displayBytes int64
-	previewErr   *PreviewError
-	activeImage  *DecodedImage
-	lspConn      workspace.LSPConn
-	lspRelease   func()
-	zoomScale    float32
-	wordWrap     bool
+	mu            sync.Mutex
+	mode          PreviewMode
+	currentLink   ResolvedLink
+	truncated     bool
+	readOnly      bool
+	totalBytes    int64
+	displayBytes  int64
+	previewErr    *PreviewError
+	activeImage   *DecodedImage
+	notebook      *dataview.Notebook
+	tabular       *dataview.TabularData
+	sqliteSnap    *dataview.SQLiteSnapshot
+	rawDataSource string
+	rawDataLang   *editor.Language
+	lspConn       workspace.LSPConn
+	lspRelease    func()
+	zoomScale     float32
+	wordWrap      bool
 
 	decodeGen    uint64
 	decodeCancel context.CancelFunc
@@ -113,14 +122,16 @@ type PanelState struct {
 	activeDecodedBytes atomic.Int64
 	releasedImageCount atomic.Int64
 
-	modeSig     *ui.Signal[PreviewMode]
-	pathSig     *ui.Signal[string]
-	wrapSig     *ui.Signal[bool]
-	zoomSig     *ui.Signal[float32]
-	metaSig     *ui.Signal[string]
-	truncSig    *ui.Signal[bool]
-	errSig      *ui.Signal[*PreviewError]
-	imageSrcSig *ui.Signal[ui.ImageSource]
+	modeSig        *ui.Signal[PreviewMode]
+	pathSig        *ui.Signal[string]
+	wrapSig        *ui.Signal[bool]
+	zoomSig        *ui.Signal[float32]
+	metaSig        *ui.Signal[string]
+	truncSig       *ui.Signal[bool]
+	errSig         *ui.Signal[*PreviewError]
+	imageSrcSig    *ui.Signal[ui.ImageSource]
+	dataRevSig     *ui.Signal[uint64]
+	dataShowRawSig *ui.Signal[bool]
 }
 
 func NewPanelState(cfg PanelConfig) *PanelState {
@@ -164,30 +175,32 @@ func NewPanelState(cfg PanelConfig) *PanelState {
 		mapper = wspath.DefaultPathMapper(host)
 	}
 	return &PanelState{
-		workspace:    cfg.Workspace,
-		mapper:       mapper,
-		lspManager:   cfg.LSP,
-		maxTextBytes: maxText,
-		imageLimits:  imgLim,
-		imageDecoder: imgDec,
-		imageFileDec: imgFileDec,
-		onCopy:       cfg.OnCopy,
-		onExternal:   cfg.OnOpenExternal,
-		onClose:      cfg.OnClose,
-		baseFontSize: baseFontSize,
-		baseFontFam:  t.TerminalFont.Family,
-		editorState:  edState,
-		mode:         ModeEmpty,
-		readOnly:     true,
-		zoomScale:    ZoomDefault,
-		modeSig:      ui.NewSignal(ModeEmpty),
-		pathSig:      ui.NewSignal(""),
-		wrapSig:      ui.NewSignal(false),
-		zoomSig:      ui.NewSignal(ZoomDefault),
-		metaSig:      ui.NewSignal(""),
-		truncSig:     ui.NewSignal(false),
-		errSig:       ui.NewSignal[*PreviewError](nil),
-		imageSrcSig:  ui.NewSignal[ui.ImageSource](nil),
+		workspace:      cfg.Workspace,
+		mapper:         mapper,
+		lspManager:     cfg.LSP,
+		maxTextBytes:   maxText,
+		imageLimits:    imgLim,
+		imageDecoder:   imgDec,
+		imageFileDec:   imgFileDec,
+		onCopy:         cfg.OnCopy,
+		onExternal:     cfg.OnOpenExternal,
+		onClose:        cfg.OnClose,
+		baseFontSize:   baseFontSize,
+		baseFontFam:    t.TerminalFont.Family,
+		editorState:    edState,
+		mode:           ModeEmpty,
+		readOnly:       true,
+		zoomScale:      ZoomDefault,
+		modeSig:        ui.NewSignal(ModeEmpty),
+		pathSig:        ui.NewSignal(""),
+		wrapSig:        ui.NewSignal(false),
+		zoomSig:        ui.NewSignal(ZoomDefault),
+		metaSig:        ui.NewSignal(""),
+		truncSig:       ui.NewSignal(false),
+		errSig:         ui.NewSignal[*PreviewError](nil),
+		imageSrcSig:    ui.NewSignal[ui.ImageSource](nil),
+		dataRevSig:     ui.NewSignal[uint64](0),
+		dataShowRawSig: ui.NewSignal(false),
 	}
 }
 
@@ -230,17 +243,29 @@ func (ps *PanelState) SetTokens(tokens kit.Tokens) {
 	}
 }
 
-// OpenLink opens link in either bounded text preview or async bounded image preview.
+// OpenLink opens link in bounded text, async image, or native dataview preview.
 func (ps *PanelState) OpenLink(ctx context.Context, link ResolvedLink) error {
 	if err := ValidateLinkTarget(link); err != nil {
 		ps.setError(link, classifyPreviewError(link.HostPath, err))
 		return err
 	}
-	if link.Kind == TargetImage {
+	kind := link.Kind
+	if kind == TargetOther {
+		kind = ClassifyTargetKind(resolveTargetPath(link))
+	}
+	switch kind {
+	case TargetImage:
 		done := ps.OpenImageAsync(ctx, link)
 		return <-done
+	case TargetNotebook:
+		return ps.OpenNotebookFile(ctx, link)
+	case TargetTabular:
+		return ps.OpenTabularFile(ctx, link)
+	case TargetSQLite:
+		return ps.OpenSQLiteFile(ctx, link, "")
+	default:
+		return ps.OpenTextFile(ctx, link)
 	}
-	return ps.OpenTextFile(ctx, link)
 }
 
 // OpenTextFile loads a bounded read-only text/code preview from disk, degrading
@@ -277,6 +302,7 @@ func (ps *PanelState) applyTextResult(link ResolvedLink, res TextLoadResult) {
 	ps.releaseLSP()
 
 	ps.mu.Lock()
+	ps.clearStructuredDataLocked()
 	ps.mode = ModeText
 	ps.currentLink = link
 	ps.truncated = res.Truncated
@@ -410,6 +436,7 @@ func (ps *PanelState) startImageDecode(
 
 	ps.mu.Lock()
 	ps.cancelDecodeAndReleaseImageLocked()
+	ps.clearStructuredDataLocked()
 	gen := ps.decodeGen
 	runCtx, cancel := context.WithCancel(ctx)
 	ps.decodeCancel = cancel
@@ -487,6 +514,7 @@ func (ps *PanelState) ClosePreview() {
 	ps.releaseLSP()
 	ps.mu.Lock()
 	ps.cancelDecodeAndReleaseImageLocked()
+	ps.clearStructuredDataLocked()
 	ps.mode = ModeEmpty
 	ps.currentLink = ResolvedLink{}
 	ps.truncated = false
@@ -497,6 +525,7 @@ func (ps *PanelState) ClosePreview() {
 
 	ps.editorState.Buffer.SetLanguage(nil)
 	ps.editorState.Buffer.Reset("")
+	ps.dataShowRawSig.Set(false)
 	ps.publishFullSignals(ModeEmpty, "", "", false, nil)
 
 	if ps.onClose != nil {
@@ -552,6 +581,7 @@ func (ps *PanelState) publishFullSignals(
 func (ps *PanelState) setError(link ResolvedLink, pErr *PreviewError) {
 	ps.mu.Lock()
 	ps.releaseActiveImageLocked()
+	ps.clearStructuredDataLocked()
 	ps.mode = ModeError
 	ps.currentLink = link
 	ps.previewErr = pErr
@@ -787,6 +817,10 @@ func Panel(props PanelProps) ui.Element {
 							iconName = icons.File
 						case ModeError:
 							iconName = icons.Warning
+						case ModeTabular:
+							iconName = icons.ListChecks
+						case ModeSQLite:
+							iconName = icons.Inbox
 						}
 						pathRow := ui.Row().Style(
 							s.Grow(1),
@@ -920,6 +954,47 @@ func Panel(props PanelProps) ui.Element {
 					})
 				})
 
+				ui.Show(func() bool { return isStructuredMode(st.modeSig.Get()) }, func() {
+					kit.Badge(kit.BadgeProps{
+						Tokens:   t,
+						TextFunc: func() string { return localizedPreviewMeta(t, st.metaSig.Get()) },
+						Tone:     kit.BadgeMuted,
+						Tabular:  true,
+						Label:    "Data preview metadata",
+					})
+					ui.Show(func() bool {
+						m := st.modeSig.Get()
+						return m == ModeNotebook || m == ModeTabular
+					}, func() {
+						ui.Dynamic(func() {
+							showingRaw := st.dataShowRawSig.Get()
+							ui.Untrack(func() struct{} {
+								btnText := t.T(i18n.KeyDeclarativeSource)
+								if showingRaw {
+									btnText = t.T(i18n.KeyDeclarativePreview)
+								}
+								kit.Button(kit.ButtonProps{
+									Tokens:  t,
+									Text:    btnText,
+									Label:   "Toggle preview source",
+									Variant: kit.ButtonGhost,
+									Compact: true,
+									OnClick: func() { st.SetShowRawSource(!st.ShowRawSource()) },
+								})
+								return struct{}{}
+							})
+						})
+					})
+					renderIconAction(t, kit.IconSizeControl, "Open externally", t.T(i18n.KeyPreviewOpenExternally), icons.ExternalLink, false, func() {
+						st.mu.Lock()
+						link := st.currentLink
+						st.mu.Unlock()
+						if st.onExternal != nil {
+							_ = st.onExternal(link)
+						}
+					})
+				})
+
 				renderIconAction(t, kit.IconSizeControl, "Copy path", t.T(i18n.KeyFilesCopyPath2), icons.Copy, false, func() {
 					_, _ = st.CopyPath()
 				})
@@ -940,7 +1015,7 @@ func Panel(props PanelProps) ui.Element {
 			s.Overflow(s.Clip),
 		).Children(func() {
 			ui.Dynamic(func() {
-				switch st.modeSig.Get() {
+				switch mode := st.modeSig.Get(); mode {
 				case ModeText:
 					ui.Show(func() bool { return st.truncSig.Get() }, func() {
 						ui.Row().Label("Large file notice").Style(
@@ -988,6 +1063,9 @@ func Panel(props PanelProps) ui.Element {
 							s.Height(s.Fill),
 						)
 					})
+
+				case ModeNotebook, ModeTabular, ModeSQLite:
+					renderStructuredPreviewBody(t, st, mode)
 
 				case ModeLoading:
 					ui.Show(showLoading, func() {

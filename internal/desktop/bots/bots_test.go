@@ -10,7 +10,9 @@ import (
 	"testing"
 	"time"
 
+	bothome "github.com/Rycen7822/NeoWarp/internal/bots/home"
 	"github.com/Rycen7822/NeoWarp/internal/config"
+	"github.com/Rycen7822/NeoWarp/internal/desktop/chat/openui"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
 	"github.com/egoist/mygo/ui"
@@ -1219,4 +1221,136 @@ func TestBotsModalsDeleteRenameScheduleAndTool(t *testing.T) {
 		t.Fatalf("tool modal mismatch: %+v texts=%v", toolReq, tt.Texts())
 	}
 	assertBotsReactiveClean(t, tt)
+}
+
+func TestBotHomeWidgetsStripRenderingEditsActionsDeleteAndZhLocale(t *testing.T) {
+	var actionBot, actionWidgetID, actionType string
+	var editBot, editWidgetID, editField string
+	var editVal any
+	var editRev int64
+	var deletedBot, deletedWidgetID string
+
+	mod := NewModule(nil)
+	mod.State.SelectedBotID.Set("bot-1")
+	mod.State.Bots.Set([]BotSummary{{ID: "bot-1", Name: "OpsBot"}})
+
+	widgetSrc := strings.Join([]string{
+		"$count = 1",
+		`root = Column([`,
+		`  Text("Count: " + $count),`,
+		`  Row([`,
+		`    Button("Increment", Action([@Set($count, $count + 1)]), "secondary"),`,
+		`    Button("Sync now", Action([@ToAssistant("Sync ops")]), "primary")`,
+		`  ])`,
+		`])`,
+	}, "\n")
+
+	widgetsSig := ui.NewSignalFunc([]bothome.HomeWidgetRecord{
+		{
+			ID:           "w-pinned",
+			Title:        "Release Counter",
+			Subtitle:     "Pinned dashboard",
+			OpenUISource: widgetSrc,
+			Revision:     4,
+			State:        map[string]any{"count": 3},
+			Pinned:       true,
+		},
+		{
+			ID:           "w-hidden",
+			Title:        "Unpinned Draft",
+			OpenUISource: `root = Text("Hidden widget")`,
+			Revision:     1,
+			Pinned:       false,
+		},
+	}, nil)
+
+	tt := ui.NewTester(func() {
+		HomePanelView(HomePanelProps{
+			Tokens:        testBotsTokens(),
+			Module:        mod,
+			WidgetsSignal: widgetsSig,
+			OnWidgetAction: func(botID string, w bothome.HomeWidgetRecord, ev openui.ActionEvent) {
+				actionBot, actionWidgetID, actionType = botID, w.ID, ev.Type
+			},
+			OnWidgetEdit: func(botID, widgetID, fieldKey string, value any, expectedRev int64) {
+				editBot, editWidgetID, editField, editVal, editRev = botID, widgetID, fieldKey, value, expectedRev
+			},
+			OnWidgetDelete: func(botID, widgetID string) {
+				deletedBot, deletedWidgetID = botID, widgetID
+			},
+		})
+	}, 620, 960)
+	defer tt.Close()
+	tt.Frame()
+
+	if !tt.HasText("WIDGETS") || !tt.HasText("Release Counter") || !tt.HasText("Count: 3") {
+		t.Fatalf("expected pinned widget hydrated with state count=3, texts=%v", tt.Texts())
+	}
+	if tt.HasText("Unpinned Draft") || tt.HasText("Hidden widget") {
+		t.Fatalf("unpinned widget must not render in pinned strip, texts=%v", tt.Texts())
+	}
+
+	if err := tt.Click("Increment"); err != nil {
+		t.Fatalf("click Increment: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Count: 4") {
+		t.Fatalf("expected Count: 4 after Increment, texts=%v", tt.Texts())
+	}
+	if editBot != "bot-1" || editWidgetID != "w-pinned" || editField != "count" || editVal != float64(4) || editRev != 4 {
+		t.Fatalf("OnWidgetEdit mismatch: bot=%q id=%q field=%q val=%#v rev=%d",
+			editBot, editWidgetID, editField, editVal, editRev)
+	}
+
+	if err := tt.Click("Sync now"); err != nil {
+		t.Fatalf("click Sync now: %v", err)
+	}
+	tt.Frame()
+	if actionBot != "bot-1" || actionWidgetID != "w-pinned" || actionType != "continue_conversation" {
+		t.Fatalf("OnWidgetAction mismatch: bot=%q id=%q type=%q", actionBot, actionWidgetID, actionType)
+	}
+
+	if err := tt.Click("Delete widget w-pinned"); err != nil {
+		t.Fatalf("click Delete widget: %v", err)
+	}
+	tt.Frame()
+	if deletedBot != "bot-1" || deletedWidgetID != "w-pinned" {
+		t.Fatalf("OnWidgetDelete mismatch: bot=%q id=%q", deletedBot, deletedWidgetID)
+	}
+	widgetsSig.Set([]bothome.HomeWidgetRecord{
+		{
+			ID:           "w-updated",
+			Title:        "Deploy Health",
+			OpenUISource: `root = Text("All green")`,
+			Revision:     1,
+			Pinned:       true,
+		},
+	})
+	tt.Frame()
+	if !tt.HasText("Deploy Health") || !tt.HasText("All green") {
+		t.Fatalf("expected reactive WidgetsSignal update to render Deploy Health, texts=%v", tt.Texts())
+	}
+	assertBotsReactiveClean(t, tt)
+
+	zhToks := testBotsTokens()
+	zhToks.Locale = config.LocaleZhCN
+	ttEmpty := ui.NewTester(func() {
+		WidgetsStripView(WidgetsStripProps{
+			Tokens:    zhToks,
+			Module:    mod,
+			BotID:     "bot-1",
+			ShowEmpty: true,
+		})
+	}, 420, 320)
+	defer ttEmpty.Close()
+	ttEmpty.Frame()
+	if !ttEmpty.HasText("小组件") || !ttEmpty.HasText("暂无置顶小组件。") {
+		t.Fatalf("expected localized zh-CN widgets strip empty state, texts=%v", ttEmpty.Texts())
+	}
+	for _, txt := range ttEmpty.Texts() {
+		if strings.Contains(txt, "机器人") {
+			t.Fatalf("widgets strip must never contain 机器人, got %q", txt)
+		}
+	}
+	assertBotsReactiveClean(t, ttEmpty)
 }

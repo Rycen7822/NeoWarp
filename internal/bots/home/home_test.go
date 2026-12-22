@@ -747,3 +747,80 @@ func TestHomeSecuritySlugMemoryAndConcurrencyRegressions(t *testing.T) {
 		t.Fatalf("subsequent SyncOwnSkills must update incrementally tracked skill: (%+v, %v)", resUpdate, err)
 	}
 }
+
+func TestOpenUIGuideConciseReferenceHandbookAndWriteHome(t *testing.T) {
+	guide := OpenUIGuide()
+	if len(guide) > 5000 {
+		t.Fatalf("OpenUIGuide() too long (%d bytes), must remain concise", len(guide))
+	}
+	for _, want := range []string{
+		"bar|line|area|pie|donut|horizontal_bar|scatter|radar|radial|funnel|waterfall|heatmap|gantt",
+		"PieChart",
+		"Diagram(",
+		"DiagramNode(",
+		"DiagramEdge(",
+		"DiagramGroup(",
+		"Svg(",
+		"markerEnd=\"arrow\"",
+		"<foreignObject>",
+		"Math(tex, inline?)",
+		"@CopyToClipboard",
+		"Breakdown",
+		"FilterBar",
+		"SourceNote",
+		"EditableTable",
+		OpenUIReferenceFileName,
+	} {
+		if !strings.Contains(guide, want) {
+			t.Fatalf("OpenUIGuide() missing %q", want)
+		}
+	}
+
+	ref := OpenUIReferenceDoc()
+	for _, want := range []string{
+		"RadialChart(labels, values?, title?)",
+		"SingleStackedBarChart(items, title?, values?)",
+		"ChecksRing(items, size?, label?)",
+		"WaterfallChart(labels, values?, title?, totals?)",
+		"FunnelChart(labels, values?, title?)",
+		"Heatmap(rowLabels, colLabels, cells, title?)",
+		"Gantt(items, title?)",
+		"DistributionChart(items, title?)",
+		"DumbbellChart(items, title?)",
+		"IntervalsChart(items, title?)",
+		"StatusTimeline(rows, title?)",
+		"Leaderboard(items, title?, unit?)",
+		"@Allocate",
+		"@Payment",
+		"@DateRange",
+		"@GroupBy",
+		"@Pivot",
+		"@Stats",
+		"@MixColor",
+		"own-knowledge",
+	} {
+		if !strings.Contains(ref, want) {
+			t.Fatalf("OpenUIReferenceDoc() missing %q", want)
+		}
+	}
+
+	folder, err := ReserveHome(t.TempDir(), "ref-bot")
+	if err != nil {
+		t.Fatalf("ReserveHome: %v", err)
+	}
+	cfg := BotConfig{ID: "bot-ref", Slug: "ref-bot", Name: "RefBot", Agent: "codex"}
+	if err := WriteHome(folder, cfg, "# Soul\n"); err != nil {
+		t.Fatalf("WriteHome: %v", err)
+	}
+	refPath := filepath.Join(folder, OpenUIReferenceFileName)
+	raw, err := os.ReadFile(refPath)
+	if err != nil {
+		t.Fatalf("expected managed %s created by WriteHome: %v", OpenUIReferenceFileName, err)
+	}
+	if string(raw) != ref {
+		t.Fatalf("managed %s content mismatch", OpenUIReferenceFileName)
+	}
+	if err := WriteHome(folder, cfg, "# Soul\n"); err != nil {
+		t.Fatalf("WriteHome idempotent refresh: %v", err)
+	}
+}

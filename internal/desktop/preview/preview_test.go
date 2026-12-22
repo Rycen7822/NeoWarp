@@ -3,7 +3,9 @@ package preview
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"image"
 	"image/color"
@@ -749,4 +751,190 @@ func TestPreviewEditableModeAcquiresAndReleasesOnDemandLSP(t *testing.T) {
 	if starts.Load() != 1 || lspMgr.ActiveCount() != 0 {
 		t.Fatalf("truncated file unexpectedly started LSP: starts=%d active=%d", starts.Load(), lspMgr.ActiveCount())
 	}
+}
+
+func TestStructuredNativePreviewsNotebookCSVSQLiteAndFallback(t *testing.T) {
+	tmp := t.TempDir()
+	localHost := workspace.Host{Kind: workspace.HostLocal, ID: "local"}
+
+	nbPath := filepath.Join(tmp, "analysis.ipynb")
+	nbPayload, err := json.Marshal(map[string]any{
+		"nbformat":       4,
+		"nbformat_minor": 5,
+		"metadata": map[string]any{
+			"kernelspec": map[string]any{"display_name": "Python 3", "name": "python3"},
+		},
+		"cells": []any{
+			map[string]any{"cell_type": "markdown", "source": []string{"# Notebook\n", "Energy $E=mc^2$"}},
+			map[string]any{
+				"cell_type":       "code",
+				"execution_count": 1,
+				"source":          []string{"print(42)"},
+				"outputs": []any{
+					map[string]any{"output_type": "stream", "name": "stdout", "text": []string{"42\n"}},
+				},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("marshal nb: %v", err)
+	}
+	if err := os.WriteFile(nbPath, nbPayload, 0o600); err != nil {
+		t.Fatalf("write nb: %v", err)
+	}
+
+	badNBPath := filepath.Join(tmp, "broken.ipynb")
+	if err := os.WriteFile(badNBPath, []byte("{not valid notebook json"), 0o600); err != nil {
+		t.Fatalf("write bad nb: %v", err)
+	}
+
+	csvPath := filepath.Join(tmp, "metrics.csv")
+	if err := os.WriteFile(csvPath, []byte("day,score\n2026-01-01,88\n2026-01-02,94\n"), 0o600); err != nil {
+		t.Fatalf("write csv: %v", err)
+	}
+
+	tsvPath := filepath.Join(tmp, "items.tsv")
+	if err := os.WriteFile(tsvPath, []byte("name\tcount\nalpha\t5\nbeta\t9\n"), 0o600); err != nil {
+		t.Fatalf("write tsv: %v", err)
+	}
+
+	dbPath := filepath.Join(tmp, "metrics.sqlite3")
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("sql.Open: %v", err)
+	}
+	for _, stmt := range []string{
+		`CREATE TABLE events (id INTEGER PRIMARY KEY, day TEXT, total REAL);`,
+		`INSERT INTO events (day, total) VALUES ('2026-03-01', 10.5), ('2026-03-02', 14.2);`,
+		`CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT);`,
+		`INSERT INTO notes (body) VALUES ('read-only check');`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			_ = db.Close()
+			t.Fatalf("exec %q: %v", stmt, err)
+		}
+	}
+	_ = db.Close()
+	beforeDBStat, err := os.Stat(dbPath)
+	if err != nil {
+		t.Fatalf("stat db: %v", err)
+	}
+
+	nbLink, err := ResolveLink(nbPath, tmp, localHost, nil)
+	if err != nil || nbLink.Kind != TargetNotebook || ClassifyClick(nbLink, 0, "windows") != ActionOpenPreview {
+		t.Fatalf("nb link routing failed: link=%+v err=%v", nbLink, err)
+	}
+	csvLink, err := ResolveLink(csvPath, tmp, localHost, nil)
+	if err != nil || csvLink.Kind != TargetTabular || ClassifyClick(csvLink, 0, "windows") != ActionOpenPreview {
+		t.Fatalf("csv link routing failed: link=%+v err=%v", csvLink, err)
+	}
+	tsvLink, err := ResolveLink(tsvPath, tmp, localHost, nil)
+	if err != nil || tsvLink.Kind != TargetTabular {
+		t.Fatalf("tsv link routing failed: link=%+v err=%v", tsvLink, err)
+	}
+	dbLink, err := ResolveLink(dbPath, tmp, localHost, nil)
+	if err != nil || dbLink.Kind != TargetSQLite || ClassifyClick(dbLink, 0, "windows") != ActionOpenPreview {
+		t.Fatalf("db link routing failed: link=%+v err=%v", dbLink, err)
+	}
+	if ClassifyClick(dbLink, ui.Ctrl, "windows") != ActionOpenExternal {
+		t.Fatal("Ctrl+Click on sqlite link should still route to ActionOpenExternal")
+	}
+
+	tokens := testTokens()
+	ps := NewPanelState(PanelConfig{
+		Tokens: tokens,
+		Host:   localHost,
+	})
+	defer ps.ClosePreview()
+
+	uiTheme := theme.ToUIThemeWithRuler(tokens.Palette, tokens.Ruler)
+	tt := ui.NewTester(func() {
+		ui.Themed(uiTheme).Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			Panel(PanelProps{Tokens: tokens, State: ps})
+		})
+	}, 720, 620)
+	defer tt.Close()
+
+	if err := ps.OpenLink(context.Background(), nbLink); err != nil {
+		t.Fatalf("OpenLink ipynb: %v", err)
+	}
+	tt.Frame()
+	if ps.Mode() != ModeNotebook || ps.Notebook() == nil {
+		t.Fatalf("expected ModeNotebook, got %v", ps.Mode())
+	}
+	if !tt.HasText("Python 3") || !tt.HasText("In [1]:") {
+		t.Fatalf("expected notebook preview content, texts=%v", tt.Texts())
+	}
+	if err := tt.Click("Toggle preview source"); err != nil {
+		t.Fatalf("click Toggle preview source: %v", err)
+	}
+	if !ps.ShowRawSource() {
+		t.Fatal("expected ShowRawSource=true after toggle")
+	}
+	if err := tt.Click("Toggle preview source"); err != nil {
+		t.Fatalf("click Toggle preview source back: %v", err)
+	}
+	if ps.ShowRawSource() {
+		t.Fatal("expected ShowRawSource=false after toggling back")
+	}
+
+	badNBLink, _ := ResolveLink(badNBPath, tmp, localHost, nil)
+	if err := ps.OpenLink(context.Background(), badNBLink); err != nil {
+		t.Fatalf("OpenLink broken ipynb fallback: %v", err)
+	}
+	tt.Frame()
+	if ps.Mode() != ModeText || ps.Notebook() != nil {
+		t.Fatalf("expected graceful fallback to ModeText on broken ipynb, got mode=%v", ps.Mode())
+	}
+
+	if err := ps.OpenLink(context.Background(), csvLink); err != nil {
+		t.Fatalf("OpenLink csv: %v", err)
+	}
+	tt.Frame()
+	if ps.Mode() != ModeTabular || ps.Tabular() == nil {
+		t.Fatalf("expected ModeTabular, got %v", ps.Mode())
+	}
+	if err := tt.Click("Auto chart"); err != nil {
+		t.Fatalf("click Auto chart on CSV preview: %v", err)
+	}
+
+	if err := ps.OpenLink(context.Background(), tsvLink); err != nil {
+		t.Fatalf("OpenLink tsv: %v", err)
+	}
+	tt.Frame()
+	if ps.Mode() != ModeTabular || ps.Tabular() == nil || ps.Tabular().Delimiter != '\t' {
+		t.Fatalf("expected TSV tabular preview, got mode=%v tab=%+v", ps.Mode(), ps.Tabular())
+	}
+
+	if err := ps.OpenLink(context.Background(), dbLink); err != nil {
+		t.Fatalf("OpenLink sqlite: %v", err)
+	}
+	tt.Frame()
+	if ps.Mode() != ModeSQLite || ps.SQLiteSnapshot() == nil || ps.SQLiteSnapshot().ActiveTable != "events" {
+		t.Fatalf("expected ModeSQLite on events table, got mode=%v snap=%+v", ps.Mode(), ps.SQLiteSnapshot())
+	}
+	if err := tt.Click("Table notes"); err != nil {
+		t.Fatalf("click Table notes in SQLite preview: %v", err)
+	}
+	if ps.SQLiteSnapshot().ActiveTable != "notes" {
+		t.Fatalf("ActiveTable = %q, want notes", ps.SQLiteSnapshot().ActiveTable)
+	}
+	if !tt.HasText("read-only check") {
+		t.Fatalf("expected notes table row text after switch, texts=%v", tt.Texts())
+	}
+
+	afterDBStat, err := os.Stat(dbPath)
+	if err != nil {
+		t.Fatalf("stat db after: %v", err)
+	}
+	if afterDBStat.Size() != beforeDBStat.Size() || !afterDBStat.ModTime().Equal(beforeDBStat.ModTime()) {
+		t.Fatal("SQLite preview must never modify database file")
+	}
+
+	ps.ClosePreview()
+	tt.Frame()
+	if ps.Mode() != ModeEmpty || ps.Notebook() != nil || ps.Tabular() != nil || ps.SQLiteSnapshot() != nil {
+		t.Fatalf("ClosePreview did not release structured preview state: mode=%v", ps.Mode())
+	}
+	assertReactiveClean(t, tt)
 }

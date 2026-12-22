@@ -11,5 +11,8 @@
 //   - Image preview supports PNG, JPEG, GIF, and WebP with pre-decode dimension
 //     and decoded-byte caps, async cancelable decoding, immediate pixel-buffer
 //     release on switch/close, and graceful in-panel error cards.
+//   - Structured native previews cover read-only .ipynb notebooks, CSV/TSV
+//     tables with Auto-Chart, and read-only (mode=ro) SQLite inspection backed
+//     by internal/desktop/declarative/dataview with raw source fallback.
 //   - Zero hardcoded RGB/hex color literals; all styling derives from kit.Tokens.
 package preview

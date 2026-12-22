@@ -186,6 +186,7 @@ func (d *Daemon) registerBotsMethods() {
 	d.registerActiveBot(rpcv1.MethodBotLookNow, rpcHandler(withBots, (*botsservice.Service).LookAround))
 	d.registerActiveBot(rpcv1.MethodBotTidyNow, rpcHandler(withBots, (*botsservice.Service).TidyUp))
 	d.server.Register(rpcv1.MethodBotChiefDigest, d.handleBotChiefDigest)
+	d.registerBotUIMethods()
 }
 
 func (d *Daemon) handleBotRuntimeSuspend(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -389,6 +390,7 @@ func (d *Daemon) handleBotDelete(ctx context.Context, raw json.RawMessage) (any,
 		for _, sess := range sessions {
 			d.closeBotSessionRuntime(ctx, sess.SessionID)
 		}
+		d.clearBotSecrets(botID)
 		return map[string]any{"ok": true, "bot_id": botID}, nil
 	})
 }
@@ -448,6 +450,7 @@ func (d *Daemon) closeBotSessionRuntime(ctx context.Context, sessionID string) {
 	if d.mcpSrv != nil {
 		d.mcpSrv.RevokeSession(sessionID)
 	}
+	d.clearBotSessionSecrets(sessionID)
 }
 
 func (d *Daemon) handleBotItemShow(ctx context.Context, raw json.RawMessage) (any, error) {

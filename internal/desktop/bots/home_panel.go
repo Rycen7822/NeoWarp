@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 
+	bothome "github.com/Rycen7822/NeoWarp/internal/bots/home"
 	chatui "github.com/Rycen7822/NeoWarp/internal/desktop/chat"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/chat/openui"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
@@ -19,9 +20,15 @@ import (
 // HomePanelProps configures the right-side Bot Home panel (switching cleanly
 // to Work Item detail or Bot Settings drill-in when active).
 type HomePanelProps struct {
-	Tokens  kit.Tokens
-	Module  *Module
-	OnClose func()
+	Tokens         kit.Tokens
+	Module         *Module
+	OnClose        func()
+	Widgets        []bothome.HomeWidgetRecord
+	WidgetsSignal  *ui.Signal[[]bothome.HomeWidgetRecord]
+	ShowEmptyStrip bool
+	OnWidgetAction func(botID string, widget bothome.HomeWidgetRecord, ev openui.ActionEvent)
+	OnWidgetEdit   func(botID, widgetID, fieldKey string, value any, expectedRev int64)
+	OnWidgetDelete func(botID, widgetID string)
 }
 
 // HomePanelView renders the active Bot's Needs you, Work Items + detail view,
@@ -107,7 +114,7 @@ func HomePanelView(props HomePanelProps) ui.Element {
 						}
 					})
 				default:
-					renderBotHomeOverview(t, mod, props.OnClose)
+					renderBotHomeOverview(t, mod, props)
 				}
 			})
 		})
@@ -246,7 +253,8 @@ func renderShowMoreToggle(t kit.Tokens, text, label string, onClick func()) {
 	})
 }
 
-func renderBotHomeOverview(t kit.Tokens, mod *Module, onClose func()) {
+func renderBotHomeOverview(t kit.Tokens, mod *Module, props HomePanelProps) {
+	onClose := props.OnClose
 	p := t.Palette
 	botID := mod.State.SelectedBotID.Get()
 	botName := t.T(i18n.KeyBotsBotHome)
@@ -334,12 +342,25 @@ func renderBotHomeOverview(t kit.Tokens, mod *Module, onClose func()) {
 	)
 	scroll.Children(func() {
 		renderBotNoticeBanner(t, mod)
+		pinnedWidgets := resolvePinnedWidgets(props.Widgets, props.WidgetsSignal)
+		if len(pinnedWidgets) > 0 || props.ShowEmptyStrip {
+			WidgetsStripView(WidgetsStripProps{
+				Tokens:         t,
+				Module:         mod,
+				BotID:          botID,
+				Widgets:        pinnedWidgets,
+				ShowEmpty:      props.ShowEmptyStrip,
+				OnWidgetAction: props.OnWidgetAction,
+				OnWidgetEdit:   props.OnWidgetEdit,
+				OnWidgetDelete: props.OnWidgetDelete,
+			})
+		}
 		needs := filterForBot(mod.State.NeedsYou.Get(), botID, func(r NeedRow) string { return r.BotID })
 		items := filterForBot(mod.State.WorkItems.Get(), botID, func(it WorkItemView) string { return it.BotID })
 		upNext := filterForBot(mod.State.UpNext.Get(), botID, func(sg UpNextSuggestion) string { return sg.BotID })
 		upcoming := filterForBot(mod.State.Upcoming.Get(), botID, func(a UpcomingAutomation) string { return a.BotID })
 
-		if len(needs) == 0 && len(items) == 0 && len(upNext) == 0 && len(upcoming) == 0 {
+		if len(pinnedWidgets) == 0 && len(needs) == 0 && len(items) == 0 && len(upNext) == 0 && len(upcoming) == 0 {
 			kit.EmptyState(kit.EmptyStateProps{
 				Tokens:      t,
 				Icon:        icons.Agent,

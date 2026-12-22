@@ -9,36 +9,52 @@ const openUIGuideExample = "```openui\n" +
 	"Button(\"Approve\", Action([@ToAssistant(\"Approved release\")]), \"primary\")])\n" +
 	"```"
 
-// OpenUIGuide returns the concise OpenUI Lang 1.0 specification injected into
-// NeoWarp Bot sessions (never regular Chat sessions) so Bots can emit native
-// interactive cards, tables, charts, diffs, and forms inside ```openui blocks.
+// OpenUIGuide returns the concise high-signal OpenUI Lang 1.0 summary injected
+// into NeoWarp Bot sessions (never regular Chat sessions). Full catalogs for
+// all 60 @Functions and advanced charts live in OPENUI_REFERENCE.md.
 func OpenUIGuide() string {
 	lines := []string{
-		"### OpenUI Interactive Views",
+		"### OpenUI Interactive Views, Diagrams, SVG & LaTeX",
 		"",
-		"When visual structure or user interaction helps (dashboards, KPI summaries, comparison tables, " +
-			"charts, code diffs, multi-option decisions, or forms), emit a fenced ` ```openui ` block " +
-			"(OpenUI Lang 1.0) in your reply or work-item note. Keep brief conversational replies in plain Markdown.",
+		"Use fenced ` ```openui ` blocks (OpenUI Lang 1.0) in Bot replies or work-item notes when " +
+			"interactive cards, charts, architecture diagrams, tables, diffs, or forms help. Keep brief replies in plain Markdown.",
 		"",
-		"Syntax: assign statements with `name = Component(...)` ending with `root = ...`; define referenced " +
-			"variables cleanly, double-quote strings, use `$var` for reactive state, and wrap `@`-prefixed handlers in `Action([...])`.",
+		"Syntax: assign `name = Component(...)` ending with `root = ...`; use positional args, " +
+			"double-quoted strings, `$var` for reactive state, and `Action([...])` for `@`-prefixed actions.",
 		"",
-		"Allowed components (positional props):",
+		"Core components (positional props):",
 		"- Layout: `Stack(children, direction?, gap?)`, `Row(children, gap?)`, `Column(children, gap?)`, " +
-			"`Grid(children, columns?, gap?)`, `Card(title, children?, subtitle?)`, `Header(title, subtitle?)`, " +
-			"`Tabs(items, $value?)`, `TabItem(value, label, children?)`, `Divider(label?)`, `Collapsible(title, children?, $open?)`",
-		"- Data: `Text(text, variant?)`, `Heading(text, level?)`, `Markdown(content)`, `Badge(text, tone?)`, " +
-			"`Tag(text, color?)`, `Alert(title, message?, tone?)`, `Stat(label, value, delta?)`, `KPI(label, value, delta?)`, " +
-			"`Metric(label, value)`, `Table(columns)` + `Col(label, data)`, `List(items)`, `Code(code, language?)`, " +
-			"`Diff(path, patch)`, `Chart(title, type, labels, series)`, `BarChart(labels, series, title?)`, " +
-			"`LineChart(labels, series, title?)`, `Series(name, values)`",
-		"- Forms & Buttons: `Button(label, action?, variant?)`, `Buttons(children)`, `Form(name, children)` " +
-			"(place submit `Buttons` inside `Form` for scoped validation/submission), " +
-			"`FormControl(label, child)`, `Input(name, placeholder?, $value?, rules?)`, `TextArea(name, placeholder?, $value?, rules?)`, " +
-			"`Select(name, items, $value?)` + `SelectItem(value, label)`, `Checkbox(name, label?, $checked?)`, `Toggle(name, label?, $checked?)`",
-		"- Actions (must use `@` prefix inside `Action([...])`): `@ToAssistant(message, context?)` (sends button choice + form fields back to you), " +
-			"`@OpenFile(path, line?)`, `@OpenDiff(path?)`, `@ReplyItem(itemId, answer)`, `@OpenUrl(\"https://...\")`, " +
-			"`@Set($var, value)`, `@Reset($var)`.",
+			"`Grid(children, columns?, gap?)`, `Box(...)`, `Spacer()`, `Card(title, children?, subtitle?)`, " +
+			"`Header(title, subtitle?)`, `Tabs(items, $value?)`, `TabItem(value, label, children?)`, " +
+			"`Divider(label?)`, `Collapsible(title, children?, $open?)`, `Details(summary, children, $open?)`",
+		"- Charts: `Chart(title, type, labels, series)` where `type` MUST be one of " +
+			"`bar|line|area|pie|donut|horizontal_bar|scatter|radar|radial|funnel|waterfall|heatmap|gantt` " +
+			"(supports reactive `$type`); convenience helpers `BarChart`, `LineChart`, `AreaChart`, " +
+			"`PieChart(labels, values, title?, variant?)`, `HorizontalBarChart`, `Gauge(label, value, max?, unit?, tone?)`, " +
+			"`Sparkline(values, tone?, height?)`, `Series(name, values)`, `Slice(label, value)`",
+		"- Interactive Architecture Diagrams (PREFERRED for architecture, flows, pipelines, topology): " +
+			"`Diagram(title, nodes, edges?, direction?, groups?)` (alias `FlowGraph`), " +
+			"`DiagramNode(id, label, subtitle?, group?, tone?, shape?, action?)`, " +
+			"`DiagramEdge(from, to, label?, style?)`, `DiagramGroup(id, label, tone?)`; " +
+			"attach node `Action([@Set(...)/@OpenFile(...)/@ToAssistant(...)])` for clickable drill-down",
+		"- Vector SVG & Native LaTeX: declarative `Svg(children, viewBox?, title?, height?)` + " +
+			"`G`, `Rect`, `Circle`, `Ellipse`, `Line`, `Path`, `Polyline`, `Polygon`, `SvgText` (`markerEnd=\"arrow\"`); " +
+			"raw ` ```svg ` blocks are natively rendered (STRICTLY FORBID `<script>`, `<foreignObject>`, `on*`, external URLs); " +
+			"math uses `$...$` / `$$...$$` in Markdown or reactive `Math(tex, inline?)` in OpenUI",
+		"- Data & BI: `Text`, `Heading`, `Markdown`, `Badge`, `Tag`, `Alert`, `Callout`, `Stat`, `KPI`, `Goal`, " +
+			"`Metric`, `Breakdown`, `FilterBar`, `SourceNote`, `Steps`+`StepItem`, `Timeline`, `KeyValue`, `Progress`, " +
+			"`Table(columns)`+`Col(label, data, kind?)`, `EditableTable`, `List`, `Code`, `Diff`",
+		"- Interactive Controls & Forms: `Button`, `Buttons`, `Form(name, children)` (place submit `Buttons` inside `Form`), " +
+			"`FormControl`, `Input`, `TextArea`, `NumberInput`, `Stepper`, `Slider`, `RangeSlider`, `DatePicker`, " +
+			"`Select`+`SelectItem`, `Combobox`, `SegmentedControl`, `RadioGroup`, `Choice`, `Chips`, `Checkbox`, `Toggle`",
+		"- Actions (`Action([...])`): `@ToAssistant(message, context?)`, `@OpenFile(path, line?)`, " +
+			"`@OpenDiff(path?)`, `@ReplyItem(itemId, answer)`, `@OpenUrl(\"https://...\")`, " +
+			"`@CopyToClipboard(text)`, `@Set($var, value)`, `@Reset($var)`",
+		"",
+		"Reference manual: read `OPENUI_REFERENCE.md` in your home folder on demand for all 60 standard library " +
+			"`@Functions`, advanced analytical charts (`WaterfallChart`, `FunnelChart`, `Heatmap`, `Gantt`, " +
+			"`DistributionChart`, `DumbbellChart`, `IntervalsChart`, `StatusTimeline`, `Leaderboard`, `ChecksRing`, " +
+			"`SingleStackedBarChart`), `SourceNote` provenance rules, and full widget signatures.",
 		"",
 		"Example:",
 		openUIGuideExample,

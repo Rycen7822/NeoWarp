@@ -30,6 +30,9 @@ const (
 	TargetText
 	TargetMarkdown
 	TargetImage
+	TargetNotebook
+	TargetTabular
+	TargetSQLite
 )
 
 func (k TargetKind) String() string {
@@ -40,6 +43,12 @@ func (k TargetKind) String() string {
 		return "markdown"
 	case TargetImage:
 		return "image"
+	case TargetNotebook:
+		return "notebook"
+	case TargetTabular:
+		return "tabular"
+	case TargetSQLite:
+		return "sqlite"
 	default:
 		return "other"
 	}
@@ -178,7 +187,7 @@ func ClassifyClick(link ResolvedLink, modifiers ui.Modifiers, goos string) Click
 		return ActionOpenExternal
 	}
 	switch link.Kind {
-	case TargetText, TargetMarkdown:
+	case TargetText, TargetMarkdown, TargetNotebook, TargetTabular, TargetSQLite:
 		return ActionOpenPreview
 	case TargetImage:
 		return ActionOpenImagePreview
@@ -290,13 +299,19 @@ func ClassifyTargetKind(p string) TargetKind {
 		return TargetMarkdown
 	case ".png", ".jpg", ".jpeg", ".gif", ".webp":
 		return TargetImage
+	case ".ipynb":
+		return TargetNotebook
+	case ".csv", ".tsv":
+		return TargetTabular
+	case ".sqlite", ".sqlite3", ".db":
+		return TargetSQLite
 	case ".go", ".rs", ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs",
 		".py", ".pyi", ".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp",
 		".java", ".kt", ".kts", ".cs", ".rb", ".php", ".swift", ".scala",
 		".lua", ".zig", ".dart", ".html", ".htm", ".css", ".scss", ".less",
 		".vue", ".svelte", ".sql", ".proto", ".graphql", ".gql",
 		".json", ".jsonc", ".yaml", ".yml", ".toml", ".ini", ".cfg", ".conf",
-		".xml", ".txt", ".rst", ".tex", ".csv", ".tsv", ".log", ".jsonl", ".ndjson",
+		".xml", ".txt", ".rst", ".tex", ".log", ".jsonl", ".ndjson",
 		".sh", ".bash", ".zsh", ".fish", ".ps1", ".psm1", ".bat", ".cmd",
 		".diff", ".patch", ".env", ".iss", ".svg":
 		return TargetText
