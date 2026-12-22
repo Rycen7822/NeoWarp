@@ -443,16 +443,14 @@ func (rc *renderCtx) renderRoot() {
 	}
 	rc.runPass(func() {
 		rc.renderDocumentToolbar(rc.doc)
-		rc.renderWithChatFold(rc.doc, func() {
-			if st, ok := rc.doc.Statements[rc.doc.EntryName]; ok && st != nil && st.Expr != nil {
-				if !isDirectComponentExpr(rc.doc, st.Expr) && rc.renderReactiveExpr(st.Expr, rc.doc.EntryName, "", nil) {
-					return
-				}
+		if st, ok := rc.doc.Statements[rc.doc.EntryName]; ok && st != nil && st.Expr != nil {
+			if !isDirectComponentExpr(rc.doc, st.Expr) && rc.renderReactiveExpr(st.Expr, rc.doc.EntryName, "", nil) {
+				return
 			}
-			if rc.doc.Root != nil {
-				rc.renderNodeSafe(rc.doc.Root, "")
-			}
-		})
+		}
+		if rc.doc.Root != nil {
+			rc.renderNodeSafe(rc.doc.Root, "")
+		}
 	})
 }
 

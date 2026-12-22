@@ -1721,12 +1721,8 @@ func TestOpenUIWave4ControlsWidgetsAndPrivacyGate(t *testing.T) {
 	if !tt.HasText("External image blocked for privacy") {
 		t.Fatalf("expected external image held behind privacy gate, texts=%v", tt.Texts())
 	}
-	if err := tt.Click("Show all"); err != nil {
-		t.Fatalf("click ChatFold Show all: %v", err)
-	}
-	tt.Frame()
-	if !tt.HasText("Show less") {
-		t.Fatalf("expected ChatFold toggled to Show less")
+	if tt.HasText("Show all") || tt.HasText("Show less") {
+		t.Fatalf("large OpenUI documents must render unclipped without auto-fold controls, texts=%v", tt.Texts())
 	}
 	if err := tt.Click("Load image"); err != nil {
 		t.Fatalf("click Load image: %v", err)

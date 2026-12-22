@@ -241,8 +241,6 @@ const (
 	KeyChatOpenuiAutoChart            Key = "chat.openui_auto_chart"
 	KeyChatOpenuiSaveChanges          Key = "chat.openui_save_changes"
 	KeyChatOpenuiResetChanges         Key = "chat.openui_reset_changes"
-	KeyChatOpenuiShowAll              Key = "chat.openui_show_all"
-	KeyChatOpenuiShowLess             Key = "chat.openui_show_less"
 	KeyChatOpenuiInspectSources       Key = "chat.openui_inspect_sources"
 	KeyChatOpenuiAddNote              Key = "chat.openui_add_note"
 	KeyChatOpenuiSendNoteOnly         Key = "chat.openui_send_note_only"
@@ -509,8 +507,6 @@ func init() {
 		KeyChatOpenuiAutoChart:            {en: "Auto chart", zh: "一键出图"},
 		KeyChatOpenuiSaveChanges:          {en: "Save changes", zh: "保存更改"},
 		KeyChatOpenuiResetChanges:         {en: "Reset changes", zh: "重置更改"},
-		KeyChatOpenuiShowAll:              {en: "Show all", zh: "展开全部"},
-		KeyChatOpenuiShowLess:             {en: "Show less", zh: "收起"},
 		KeyChatOpenuiInspectSources:       {en: "Inspect sources", zh: "查看来源"},
 		KeyChatOpenuiAddNote:              {en: "Add note", zh: "添加附注"},
 		KeyChatOpenuiSendNoteOnly:         {en: "Send note only", zh: "仅用附注回复"},
