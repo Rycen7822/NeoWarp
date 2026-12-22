@@ -206,6 +206,13 @@ func (s *State) postOrDefer(fn func()) {
 		s.pendingMu.Unlock()
 		return
 	}
+	s.unmountedMu.Lock()
+	if ctx := s.uiCtx.Live(); ctx != nil {
+		s.unmountedMu.Unlock()
+		ctx.Post(fn)
+		return
+	}
+	defer s.unmountedMu.Unlock()
 	fn()
 }
 
@@ -290,11 +297,7 @@ func (s *State) Clear() {
 	if s == nil {
 		return
 	}
-	s.postOrDefer(s.clearOnOwner)
-}
-
-func (s *State) clearOnOwner() {
-	s.runSerialized(s.applyClear)
+	s.postOrDefer(s.applyClear)
 }
 
 func (s *State) applyClear() {

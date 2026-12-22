@@ -700,9 +700,11 @@ func (h *ADEHost) refreshApprovalsFromDaemonAsync() {
 		return
 	}
 	appState.SetDaemonClient(client, wsRoot)
-	go func() {
-		_ = appState.SyncFromDaemon(context.Background(), client)
-	}()
+	if h.cfg.ApprovalsPostUI != nil || appState.HasMountedContext() {
+		go func() {
+			_ = appState.SyncFromDaemon(context.Background(), client)
+		}()
+	}
 }
 
 func (h *ADEHost) handleDaemonNotification(method string, params json.RawMessage) {

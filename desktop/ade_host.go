@@ -170,9 +170,11 @@ func (h *ADEHost) ApprovalsState() *approvals.State {
 	h.mu.Unlock()
 	if client != nil && (created || !wasActive || st.DaemonClient() == nil) {
 		st.SetDaemonClient(client, wsRoot)
-		go func() {
-			_ = st.SyncFromDaemon(context.Background(), client)
-		}()
+		if h.cfg.ApprovalsPostUI != nil || st.HasMountedContext() {
+			go func() {
+				_ = st.SyncFromDaemon(context.Background(), client)
+			}()
+		}
 	}
 	return st
 }

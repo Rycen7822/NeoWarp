@@ -258,33 +258,31 @@ func (s *State) SyncFromDaemon(ctx context.Context, client DaemonCaller) error {
 	}
 
 	apply := func() {
-		s.runSerialized(func() {
-			if policyOK || promptsOK {
-				merged := make([]RequestItem, 0, len(policyItems)+len(promptItems))
-				if policyOK {
-					merged = append(merged, policyItems...)
-				} else {
-					for _, prev := range s.Pending.Peek() {
-						if prev.Source == SourcePolicy {
-							merged = append(merged, prev)
-						}
+		if policyOK || promptsOK {
+			merged := make([]RequestItem, 0, len(policyItems)+len(promptItems))
+			if policyOK {
+				merged = append(merged, policyItems...)
+			} else {
+				for _, prev := range s.Pending.Peek() {
+					if prev.Source == SourcePolicy {
+						merged = append(merged, prev)
 					}
 				}
-				if promptsOK {
-					merged = append(merged, promptItems...)
-				} else {
-					for _, prev := range s.Pending.Peek() {
-						if prev.Source == SourceChatPrompt {
-							merged = append(merged, prev)
-						}
+			}
+			if promptsOK {
+				merged = append(merged, promptItems...)
+			} else {
+				for _, prev := range s.Pending.Peek() {
+					if prev.Source == SourceChatPrompt {
+						merged = append(merged, prev)
 					}
 				}
-				s.applyPending(merged)
 			}
-			if rulesOK {
-				s.applyPermissionRules(rules)
-			}
-		})
+			s.applyPending(merged)
+		}
+		if rulesOK {
+			s.applyPermissionRules(rules)
+		}
 	}
 	s.postOrDefer(apply)
 	return errors.Join(errs...)
