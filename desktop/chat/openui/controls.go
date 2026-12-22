@@ -616,9 +616,6 @@ func (rc *renderCtx) renderComboboxNode(node *ComponentNode, formName string) {
 func (rc *renderCtx) renderSegmentedControlNode(node *ComponentNode, formName string) {
 	ot := rc.ot
 	name := propString(node, "name")
-	if name == "" {
-		name = node.StatementID
-	}
 	itemsExpr := rc.propExpr(node, "items")
 	var itemsDeps reactiveDeps
 	if itemsExpr != nil {
@@ -628,8 +625,7 @@ func (rc *renderCtx) renderSegmentedControlNode(node *ComponentNode, formName st
 	if len(opts) == 0 && itemsDeps.empty() {
 		return
 	}
-	bvar := boundVarName(node.Props["value"])
-	curSig, writeCur := bindFormPropSignal(rc.rt, formName, name, node.Props["value"], func(raw any) string {
+	conv := func(raw any) string {
 		if v := concatStringJS(raw); v != "" {
 			return v
 		}
@@ -637,13 +633,26 @@ func (rc *renderCtx) renderSegmentedControlNode(node *ComponentNode, formName st
 			return opts[0].Value
 		}
 		return ""
-	}, func(v string) {
-		if name != "" {
-			rc.rt.syncFormFieldQuiet(formName, name, v, "segmented_control")
-		}
-	})
+	}
+	bvar := boundVarName(node.Props["value"])
+	var curSig *ui.Signal[string]
+	var writeCur func(string)
 	if name != "" {
+		curSig, writeCur = bindFormPropSignal(rc.rt, formName, name, node.Props["value"], conv, func(v string) {
+			rc.rt.syncFormFieldQuiet(formName, name, v, "segmented_control")
+		})
 		rc.rt.SeedFormField(formName, name, curSig.Peek(), "segmented_control", bvar)
+	} else if bvar != "" {
+		curSig, writeCur = bindPropSignal(rc.rt, node.Props["value"], conv)
+	} else {
+		curSig = getOrCreateWidgetState(rc.rt, rc.widgetKey(node, "seg"), func() *ui.Signal[string] {
+			return ui.NewSignal(conv(resolveBoundVal(rc.rt, node.Props["value"])))
+		})
+		writeCur = func(string) {}
+	}
+	groupLabel := "Segmented"
+	if name != "" {
+		groupLabel = "Segmented " + name
 	}
 	renderSegs := func(list []selectOption) {
 		if len(list) == 0 {
@@ -655,7 +664,7 @@ func (rc *renderCtx) renderSegmentedControlNode(node *ComponentNode, formName st
 				rc.rt.syncFormFieldQuiet(formName, name, list[0].Value, "segmented_control")
 			}
 		}
-		ui.Row().Role(ui.RoleGroup).Label("Segmented " + name).Style(
+		ui.Row().Role(ui.RoleGroup).Label(groupLabel).Style(
 			openuiSurfaceAttrs(ot, ot.subtleFill, ot.hairlineSubtle, openuiRadiusControl, s.Padding(2), s.Gap(2), s.Wrap(true))...,
 		).Children(func() {
 			for _, opt := range list {

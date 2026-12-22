@@ -98,6 +98,114 @@ func isMarkdownAlertMarkerLine(trimmed string) bool {
 	return false
 }
 
+func isMarkdownLinkTitle(s string) bool {
+	if len(s) < 2 {
+		return false
+	}
+	open := s[0]
+	var closeCh byte
+	switch open {
+	case '"', '\'':
+		closeCh = open
+	case '(':
+		closeCh = ')'
+	default:
+		return false
+	}
+	if s[len(s)-1] != closeCh {
+		return false
+	}
+	for i := 1; i < len(s)-1; i++ {
+		if s[i] == '\\' && i+1 < len(s)-1 {
+			i++
+			continue
+		}
+		if s[i] == closeCh || (open == '(' && s[i] == '(') {
+			return false
+		}
+	}
+	return true
+}
+
+func isMarkdownLinkRefDefLine(trimmed string) bool {
+	s := trimmed
+	for strings.HasPrefix(s, ">") {
+		s = strings.TrimLeft(s[1:], " \t")
+	}
+	if len(s) < 4 || s[0] != '[' {
+		return false
+	}
+	j := 1
+	hasNonSpace := false
+	for j < len(s) {
+		if s[j] == '\\' && j+1 < len(s) {
+			hasNonSpace = true
+			j += 2
+			continue
+		}
+		if s[j] == '[' {
+			return false
+		}
+		if s[j] == ']' {
+			break
+		}
+		if s[j] != ' ' && s[j] != '\t' {
+			hasNonSpace = true
+		}
+		j++
+	}
+	if !hasNonSpace || j+1 >= len(s) || s[j] != ']' || s[j+1] != ':' {
+		return false
+	}
+	rest := strings.TrimSpace(s[j+2:])
+	if rest == "" {
+		return true
+	}
+	if rest[0] == '<' {
+		closeIdx := -1
+		for k := 1; k < len(rest); k++ {
+			if rest[k] == '\\' && k+1 < len(rest) {
+				k++
+				continue
+			}
+			if rest[k] == '<' {
+				return false
+			}
+			if rest[k] == '>' {
+				closeIdx = k
+				break
+			}
+		}
+		if closeIdx < 0 {
+			return false
+		}
+		after := strings.TrimSpace(rest[closeIdx+1:])
+		return after == "" || isMarkdownLinkTitle(after)
+	}
+	k := 0
+	pDepth := 0
+	for k < len(rest) && rest[k] != ' ' && rest[k] != '\t' {
+		if rest[k] == '\\' && k+1 < len(rest) {
+			k += 2
+			continue
+		}
+		if rest[k] == '(' {
+			pDepth++
+		} else if rest[k] == ')' {
+			if pDepth == 0 {
+				return false
+			}
+			pDepth--
+		}
+		k++
+	}
+	if k == 0 || pDepth != 0 {
+		return false
+	}
+	after := strings.TrimSpace(rest[k:])
+	return after == "" || isMarkdownLinkTitle(after)
+}
+
 func isMarkdownThematicBreakLine(trimmed string) bool {
 	if len(trimmed) < 3 {
 		return false
@@ -320,7 +428,8 @@ func injectFindMarks(src, query string) string {
 				continue
 			}
 		}
-		if isMarkdownTableDelimiterLine(trimmed) || isMarkdownThematicBreakLine(trimmed) || isMarkdownAlertMarkerLine(trimmed) {
+		if isMarkdownTableDelimiterLine(trimmed) || isMarkdownThematicBreakLine(trimmed) ||
+			isMarkdownAlertMarkerLine(trimmed) || isMarkdownLinkRefDefLine(trimmed) {
 			out.WriteString(ln)
 			continue
 		}
@@ -480,6 +589,26 @@ func writeFindMarkedLine(out *strings.Builder, line, qLow string, qASCII, isTabl
 				continue
 			}
 			i++
+		case '[':
+			j := i + 1
+			for j < len(line) {
+				if line[j] == '\\' && j+1 < len(line) {
+					j += 2
+					continue
+				}
+				if line[j] == '[' || line[j] == ']' {
+					break
+				}
+				j++
+			}
+			if j > i+1 && j+2 < len(line) && line[j] == ']' && line[j+1] == '[' && line[j+2] == ']' {
+				flushPlain(i)
+				out.WriteString(line[i : j+3])
+				i = j + 3
+				segStart = i
+				continue
+			}
+			i++
 		case ']':
 			if i+1 < len(line) && line[i+1] == '(' {
 				flushPlain(i)
@@ -502,10 +631,31 @@ func writeFindMarkedLine(out *strings.Builder, line, qLow string, qASCII, isTabl
 				segStart = i
 				continue
 			}
-			if i+1 < len(line) && line[i+1] == ':' && prefixEnd == 0 && strings.HasPrefix(strings.TrimLeft(line, " \t"), "[") {
-				flushPlain(i)
-				out.WriteString(line[i:])
-				return
+			if i+1 < len(line) && line[i+1] == '[' {
+				j := i + 2
+				closed := false
+				for j < len(line) {
+					if line[j] == '\\' && j+1 < len(line) {
+						j += 2
+						continue
+					}
+					if line[j] == '[' {
+						break
+					}
+					if line[j] == ']' {
+						j++
+						closed = true
+						break
+					}
+					j++
+				}
+				if closed {
+					flushPlain(i)
+					out.WriteString(line[i:j])
+					i = j
+					segStart = i
+					continue
+				}
 			}
 			i++
 		default:

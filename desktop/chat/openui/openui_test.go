@@ -4023,3 +4023,159 @@ func TestCycle5UnboundFormHydrationAndIconButtonValidation(t *testing.T) {
 		assertOpenUIReactiveClean(t, tt)
 	})
 }
+
+func TestCycle6UnnamedSegmentedAndBreakdownHydration(t *testing.T) {
+	lib := DefaultNeoWarpLibrary()
+	tokens := testOpenUITokens()
+
+	t.Run("unnamed-sibling-segmented-controls-independent", func(t *testing.T) {
+		src := strings.Join([]string{
+			`root = Form("prefs", [`,
+			`  Tabs([`,
+			`    TabItem("t1", "General", [`,
+			`      SegmentedControl(["Day", "Week"]),`,
+			`      SegmentedControl(["USD", "EUR"], "EUR")`,
+			`    ]),`,
+			`    TabItem("t2", "Other", [TextContent("Second tab")])`,
+			`  ])`,
+			`])`,
+		}, "\n")
+		doc := ParseBatch(lib, src)
+		rt := NewRuntime(nil)
+		rt.SyncDocument(doc)
+		scaleSig := ui.NewSignal(100)
+
+		tt := ui.NewTester(func() {
+			ui.Dynamic(func() {
+				_ = scaleSig.Get()
+				RenderDocument(RenderProps{Tokens: tokens, Doc: doc, Runtime: rt})
+			})
+		}, 640, 400)
+		defer tt.Close()
+		tt.Frame()
+
+		sampleChipBG := func(label string) [4]uint8 {
+			r, ok := tt.Find(label)
+			if !ok {
+				t.Fatalf("missing segmented chip %q in texts=%v", label, tt.Texts())
+			}
+			px := tt.Image().RGBAAt(int(r.X+4), int(r.Y+4))
+			return [4]uint8{px.R, px.G, px.B, px.A}
+		}
+
+		dayBG, weekBG := sampleChipBG("Day"), sampleChipBG("Week")
+		usdBG, eurBG := sampleChipBG("USD"), sampleChipBG("EUR")
+		if dayBG == weekBG {
+			t.Fatalf("expected Day active and Week inactive on Frame 1, both=%v", dayBG)
+		}
+		if eurBG != dayBG || usdBG != weekBG {
+			t.Fatalf("unnamed sibling SegmentedControl clobbered EUR initial value: Day=%v Week=%v USD=%v EUR=%v",
+				dayBG, weekBG, usdBG, eurBG)
+		}
+		if snap, _ := rt.FormStateSnapshot("prefs")["prefs"].(map[string]any); len(snap) != 0 {
+			t.Fatalf("unnamed SegmentedControls should not pollute formFields: %+v", snap)
+		}
+
+		if err := tt.Click("Week"); err != nil {
+			t.Fatalf("click Week: %v", err)
+		}
+		tt.Frame()
+		if err := tt.Click("USD"); err != nil {
+			t.Fatalf("click USD: %v", err)
+		}
+		tt.Frame()
+
+		scaleSig.Set(110)
+		tt.Frame()
+		if err := tt.Click("Other"); err != nil {
+			t.Fatalf("click Other tab: %v", err)
+		}
+		tt.Frame()
+		if err := tt.Click("General"); err != nil {
+			t.Fatalf("click General tab: %v", err)
+		}
+		tt.Frame()
+
+		if got := sampleChipBG("Week"); got != dayBG {
+			t.Fatalf("Week lost active state after rebuild/tab switch: got=%v want=%v", got, dayBG)
+		}
+		if got := sampleChipBG("Day"); got != weekBG {
+			t.Fatalf("Day unexpectedly active after rebuild/tab switch: got=%v want=%v", got, weekBG)
+		}
+		if got := sampleChipBG("USD"); got != dayBG {
+			t.Fatalf("USD lost active state after rebuild/tab switch: got=%v want=%v", got, dayBG)
+		}
+		if got := sampleChipBG("EUR"); got != weekBG {
+			t.Fatalf("EUR unexpectedly active after rebuild/tab switch: got=%v want=%v", got, weekBG)
+		}
+		assertOpenUIReactiveClean(t, tt)
+	})
+
+	t.Run("unbound-breakdown-survives-tabs-and-rebuilds", func(t *testing.T) {
+		src := strings.Join([]string{
+			`root = Form("budget", [`,
+			`  Tabs([`,
+			`    TabItem("t1", "Alloc", [`,
+			`      Breakdown([Slice("Rent", 40), Slice("Food", 30), Slice("Fun", 30)], "%", 100, "Budget")`,
+			`    ]),`,
+			`    TabItem("t2", "Notes", [TextContent("Notes tab")])`,
+			`  ])`,
+			`])`,
+		}, "\n")
+		doc := ParseBatch(lib, src)
+		rt := NewRuntime(nil)
+		rt.SyncDocument(doc)
+		scaleSig := ui.NewSignal(100)
+
+		tt := ui.NewTester(func() {
+			ui.Dynamic(func() {
+				_ = scaleSig.Get()
+				RenderDocument(RenderProps{Tokens: tokens, Doc: doc, Runtime: rt})
+			})
+		}, 680, 480)
+		defer tt.Close()
+		tt.Frame()
+
+		if !tt.HasText("40% (40.0%)") {
+			t.Fatalf("missing initial Breakdown Rent text: texts=%v", tt.Texts())
+		}
+		slider, ok := tt.AccessByRole(ui.RoleSlider, "Rent")
+		if !ok {
+			t.Fatalf("missing Breakdown Rent slider in accessibility tree")
+		}
+		tt.ClickAt(ui.Point{X: slider.Bounds.X + slider.Bounds.W*0.60, Y: slider.Bounds.Y + slider.Bounds.H/2})
+		tt.Frame()
+		sliderAfter, ok := tt.AccessByRole(ui.RoleSlider, "Rent")
+		if !ok || sliderAfter.Now <= 40 {
+			t.Fatalf("Rent slider did not move past 40: ok=%v now=%v texts=%v", ok, sliderAfter.Now, tt.Texts())
+		}
+		wantVal := sliderAfter.Now
+		wantPrefix := fmt.Sprintf("%.0f%% (", wantVal)
+		if !tt.HasText(wantPrefix) {
+			t.Fatalf("Rent text missing updated value %q: texts=%v", wantPrefix, tt.Texts())
+		}
+
+		scaleSig.Set(110)
+		tt.Frame()
+		if err := tt.Click("Notes"); err != nil {
+			t.Fatalf("click Notes tab: %v", err)
+		}
+		tt.Frame()
+		if err := tt.Click("Alloc"); err != nil {
+			t.Fatalf("click Alloc tab: %v", err)
+		}
+		tt.Frame()
+
+		if !tt.HasText(wantPrefix) {
+			t.Fatalf("unbound Breakdown reverted visually across rebuild/tab switch (want %q): texts=%v", wantPrefix, tt.Texts())
+		}
+		if rebuilt, ok := tt.AccessByRole(ui.RoleSlider, "Rent"); !ok || rebuilt.Now != wantVal {
+			t.Fatalf("unbound Breakdown slider reverted across rebuild/tab switch: ok=%v got=%v want=%v", ok, rebuilt.Now, wantVal)
+		}
+		formSnap, _ := rt.FormStateSnapshot("budget")["budget"].(map[string]any)
+		if entry, ok := formSnap["Rent"].(map[string]any); !ok || entry["value"] != wantVal {
+			t.Fatalf("Breakdown form field Rent got %+v want %v", formSnap["Rent"], wantVal)
+		}
+		assertOpenUIReactiveClean(t, tt)
+	})
+}

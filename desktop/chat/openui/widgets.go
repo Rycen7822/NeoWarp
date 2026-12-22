@@ -1300,6 +1300,9 @@ func (rc *renderCtx) renderGoalNode(node *ComponentNode) {
 func (rc *renderCtx) renderBreakdownNode(node *ComponentNode, formName string) {
 	if itemsExpr := rc.propExpr(node, "items"); itemsExpr != nil {
 		if deps := rc.depsFor(itemsExpr); !deps.empty() {
+			lastRaw := getOrCreateWidgetState(rc.rt, rc.widgetKey(node, "bd"), func() map[string]float64 {
+				return make(map[string]float64)
+			})
 			call, stmtID, locals := node.rawExpr, node.StatementID, node.locals
 			rc.renderDynamicDeps(deps, func() {
 				cur := node
@@ -1308,15 +1311,15 @@ func (rc *renderCtx) renderBreakdownNode(node *ComponentNode, formName string) {
 						cur = fresh
 					}
 				}
-				rc.renderBreakdownStatic(cur, formName)
+				rc.renderBreakdownStatic(cur, formName, lastRaw)
 			})
 			return
 		}
 	}
-	rc.renderBreakdownStatic(node, formName)
+	rc.renderBreakdownStatic(node, formName, nil)
 }
 
-func (rc *renderCtx) renderBreakdownStatic(node *ComponentNode, formName string) {
+func (rc *renderCtx) renderBreakdownStatic(node *ComponentNode, formName string, lastRaw map[string]float64) {
 	ot := rc.ot
 	rawItems := asAnySlice(node.Props["items"])
 	if len(rawItems) == 0 {
@@ -1330,12 +1333,12 @@ func (rc *renderCtx) renderBreakdownStatic(node *ComponentNode, formName string)
 	title := propString(node, "title")
 
 	type bdItem struct {
-		label string
-		sig   *ui.Signal[float64]
-		bvar  string
+		label    string
+		sig      *ui.Signal[float64]
+		writeVal func(float64)
 	}
 	items := make([]bdItem, 0, len(rawItems))
-	var initSum float64
+	var rawSum, maxHydrated float64
 	for i, el := range rawItems {
 		lbl := fmt.Sprintf("Item %d", i+1)
 		var rawVal any
@@ -1351,29 +1354,41 @@ func (rc *renderCtx) renderBreakdownStatic(node *ComponentNode, formName string)
 			}
 			rawVal = x["value"]
 		}
-		v := max(toNumber(resolveBoundVal(rc.rt, rawVal)), 0)
-		initSum += v
+		rawNum := max(toNumber(resolveBoundVal(rc.rt, rawVal)), 0)
+		rawSum += rawNum
 		bvar := boundVarName(rawVal)
-		sig := ui.NewSignal(v)
-		if bvar != "" {
-			stateSig := rc.rt.Signal(bvar)
-			ui.Watch(
-				func() float64 { return max(toNumber(stateSig.Get()), 0) },
-				func(nv, _ float64) {
-					if sig.Peek() != nv {
-						sig.Set(nv)
-					}
-				},
-			)
+		var sig *ui.Signal[float64]
+		var writeVal func(float64)
+		reactiveChanged := false
+		if lastRaw != nil && bvar == "" {
+			if prev, ok := lastRaw[lbl]; ok && prev != rawNum {
+				reactiveChanged = true
+			}
+			lastRaw[lbl] = rawNum
+		}
+		if reactiveChanged {
+			sig = ui.NewSignal(rawNum)
+			writeVal = func(float64) {}
+			rc.rt.syncFormFieldQuiet(formName, lbl, rawNum, "breakdown")
+		} else {
+			sig, writeVal = bindFormPropSignal(rc.rt, formName, lbl, rawVal, func(raw any) float64 {
+				return max(toNumber(raw), 0)
+			}, func(nv float64) {
+				rc.rt.syncFormFieldQuiet(formName, lbl, nv, "breakdown")
+			})
+			rc.rt.SeedFormField(formName, lbl, sig.Peek(), "breakdown", bvar)
+		}
+		if cur := sig.Peek(); cur > maxHydrated {
+			maxHydrated = cur
 		}
 		items = append(items, bdItem{
-			label: lbl,
-			sig:   sig,
-			bvar:  bvar,
+			label:    lbl,
+			sig:      sig,
+			writeVal: writeVal,
 		})
 	}
 	if maxVal <= 0 {
-		maxVal = max(initSum, 100)
+		maxVal = max(rawSum, maxHydrated, 100)
 	}
 
 	computeShares := func() []float64 {
@@ -1440,9 +1455,7 @@ func (rc *renderCtx) renderBreakdownStatic(node *ComponentNode, formName string)
 					sl.Style(s.Width(s.Fill))
 					sl.OnChange(func() {
 						v := it.sig.Peek()
-						if it.bvar != "" {
-							rc.rt.SetState(it.bvar, v)
-						}
+						it.writeVal(v)
 						rc.rt.SetFormField(formName, it.label, v, "breakdown")
 					})
 				})

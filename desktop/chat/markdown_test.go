@@ -1724,3 +1724,107 @@ func TestCycle5FindMarksSkipFollowUpAndGitHubAlerts(t *testing.T) {
 		}
 	})
 }
+
+func TestCycle6FindMarksPreserveReferenceDefinitionsAndLinks(t *testing.T) {
+	tok := testChatTokens()
+
+	t.Run("reference-image-definition-survives-find", func(t *testing.T) {
+		src := strings.Join([]string{
+			"Discuss arch details:",
+			"",
+			"![architecture diagram][arch]",
+			"",
+			`[arch]: https://example.com/arch.png "Architecture"`,
+		}, "\n")
+		marked := injectFindMarks(src, "arch")
+		if !strings.Contains(marked, "Discuss <mark>arch</mark> details:") {
+			t.Fatalf("expected prose match marked, got:\n%s", marked)
+		}
+		if !strings.Contains(marked, "![architecture diagram][arch]") {
+			t.Fatalf("reference image span corrupted:\n%s", marked)
+		}
+		if !strings.Contains(marked, `[arch]: https://example.com/arch.png "Architecture"`) {
+			t.Fatalf("reference definition line corrupted:\n%s", marked)
+		}
+
+		state := NewSessionState("s-find-ref-img", "FindRefImg")
+		bmp := ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 24, 24)))
+		loader := func(u string) (ui.ImageSource, error) { return bmp, nil }
+		state.AppendRow(NewMessageRow("m1", "t1", RoleAssistant, src, false))
+		state.Find.Open.Set(true)
+		state.Find.Query.Set("arch")
+
+		tt := ui.NewTester(func() {
+			ChatView(ChatViewProps{Tokens: tok, State: state, LoadImage: loader})
+		}, 800, 600)
+		defer tt.Close()
+
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			tt.Frame()
+			if _, ok := tt.Find("View image: Architecture"); ok {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if _, ok := tt.Find("View image: Architecture"); !ok {
+			t.Fatalf("Find broke reference image rendering: texts=%v", tt.Texts())
+		}
+		if !tt.HasText("architecture diagram") {
+			t.Fatalf("missing rendered reference image alt caption: texts=%v", tt.Texts())
+		}
+		if tt.HasText("![architecture diagram][arch]") {
+			t.Fatalf("raw reference image syntax leaked into UI under Find: texts=%v", tt.Texts())
+		}
+	})
+
+	t.Run("reference-links-and-prose-colons-under-find", func(t *testing.T) {
+		src := strings.Join([]string{
+			"Read [the docs][my ref] and [my ref][] now.",
+			"[Note]: remember to check my ref later.",
+			"",
+			"[my  ref]: https://example.com/docs",
+		}, "\n")
+		markedRef := injectFindMarks(src, "my ref")
+		if !strings.Contains(markedRef, "Read [the docs][my ref] and [my ref][] now.") {
+			t.Fatalf("reference link suffixes corrupted:\n%s", markedRef)
+		}
+		if !strings.Contains(markedRef, "[Note]: remember to check <mark>my ref</mark> later.") {
+			t.Fatalf("prose line with bracketed colon should still highlight:\n%s", markedRef)
+		}
+		if !strings.Contains(markedRef, "[my  ref]: https://example.com/docs") {
+			t.Fatalf("normalized reference definition corrupted:\n%s", markedRef)
+		}
+		markedDocs := injectFindMarks(src, "docs")
+		if !strings.Contains(markedDocs, "Read [the <mark>docs</mark>][my ref]") {
+			t.Fatalf("visible reference link text should highlight:\n%s", markedDocs)
+		}
+		if !strings.Contains(markedDocs, "[my  ref]: https://example.com/docs") {
+			t.Fatalf("reference definition URL corrupted on docs query:\n%s", markedDocs)
+		}
+
+		state := NewSessionState("s-find-ref-link", "FindRefLink")
+		state.AppendRow(NewMessageRow("m1", "t1", RoleAssistant, "[the docs][my ref]\n\n[my  ref]: https://example.com/docs", false))
+		state.Find.Open.Set(true)
+		state.Find.Query.Set("my ref")
+
+		tt := ui.NewTester(func() {
+			ChatView(ChatViewProps{Tokens: tok, State: state})
+		}, 800, 600)
+		defer tt.Close()
+		tt.Frame()
+
+		if tt.HasText("[the docs][my ref]") {
+			t.Fatalf("Find broke reference link into raw syntax: texts=%v", tt.Texts())
+		}
+		r, ok := tt.Find("the docs")
+		if !ok {
+			t.Fatalf("missing rendered reference link text: texts=%v", tt.Texts())
+		}
+		tt.ClickAt(ui.Point{X: r.X + min(r.W/2, 12), Y: r.Y + r.H/2})
+		tt.Frame()
+		if opened := tt.OpenedURLs(); len(opened) != 1 || opened[0] != "https://example.com/docs" {
+			t.Fatalf("reference link click under Find opened %q, want [https://example.com/docs]", opened)
+		}
+	})
+}
