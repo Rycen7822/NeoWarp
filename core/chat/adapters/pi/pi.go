@@ -333,6 +333,9 @@ func (a *Adapter) Open(ctx context.Context, cfg adapters.SessionConfig) (adapter
 		} else {
 			flag, err := ResolveSessionFileMode(cfg.SessionID, cfg.CWD, runtime.GOOS)
 			if err != nil {
+				if errors.Is(err, os.ErrNotExist) {
+					return nil, fmt.Errorf("%w: %w", adapters.ErrSessionRestoreFailed, err)
+				}
 				return nil, err
 			}
 			sessionFlag, sessionTarget = flag, cfg.SessionID

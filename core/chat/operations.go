@@ -677,6 +677,8 @@ func (s *Service) Send(ctx context.Context, req SendRequest) (SendResult, error)
 		if req.TargetSupportsApproval != nil {
 			targetSupportsApproval = *req.TargetSupportsApproval
 		}
+		forceQueue := req.ForceQueue ||
+			(mode != delivery.ModeSteer && (s.isTurnRunning(sess.ID) || s.hasActiveDispatch(sess.ID)))
 		res, err := s.delivery.AdmitSend(ctx, delivery.SendRequest{
 			SessionID:              sess.ID,
 			Epoch:                  state.Epoch,
@@ -692,12 +694,12 @@ func (s *Service) Send(ctx context.Context, req SendRequest) (SendResult, error)
 			ChildReady:             childReady,
 			Stopping:               req.Stopping,
 			SteerIntoTurnItemID:    steerTurn,
-			ForceQueue:             req.ForceQueue,
+			ForceQueue:             forceQueue,
 		})
 		if err != nil {
 			return err
 		}
-		turnRunning := s.isTurnRunning(sess.ID) || strings.TrimSpace(state.ActiveTurnItemID) != ""
+		turnRunning := s.isTurnRunning(sess.ID) || s.hasActiveDispatch(sess.ID) || strings.TrimSpace(state.ActiveTurnItemID) != ""
 		if res.Outcome == delivery.AdmissionImmediate {
 			if res.SteerTurnItemID == "" && targetAgent != "" &&
 				!strings.EqualFold(targetAgent, strings.TrimSpace(sess.ProviderKind)) {
@@ -816,12 +818,14 @@ func (s *Service) StopSession(ctx context.Context, sessionID string) error {
 	var wasBusy bool
 	var liveToInterrupt adapters.LiveSession
 	var turnToStop *liveTurnState
+	var stopClearGen uint64
 	err := s.withOpenSession(ctx, sessionID, func(_ chatjournal.Session) error {
 		state, err := s.journal.GetState(ctx, sessionID)
 		if err != nil {
 			return err
 		}
 		stateEpoch = state.Epoch
+		stopClearGen = s.sessionClearGen(sessionID)
 		s.FlushStream(sessionID)
 		if s.prompts != nil {
 			settled = s.prompts.CancelSession(sessionID, "session stopped")
@@ -844,10 +848,10 @@ func (s *Service) StopSession(ctx context.Context, sessionID string) error {
 		finalized = s.finalizeLiveTurn(ctx, sessionID, turnToStop, "cancelled", "")
 	}
 	if len(settled) > 0 {
-		s.recordSettledPrompts(ctx, settled)
+		s.recordSettledPromptsAtClearGen(ctx, settled, stopClearGen)
 	}
 	if err == nil && !finalized && wasBusy && !s.isTurnRunning(sessionID) {
-		s.emitWireBatch(sessionID, stateEpoch, nil, false)
+		s.emitWireBatchAtClearGen(sessionID, stateEpoch, stopClearGen, nil, false)
 	}
 	if err == nil && liveToInterrupt != nil {
 		_ = liveToInterrupt.Interrupt(ctx)
@@ -955,6 +959,7 @@ func (s *Service) HandoffSession(ctx context.Context, req HandoffRequest) (Hando
 	var wasBusy bool
 	var stateEpoch string
 	var dividerWire *chatjournal.WireItem
+	var handoffClearGen uint64
 	var out HandoffResult
 	err := s.withOpenSession(ctx, req.SessionID, func(sess chatjournal.Session) error {
 		state, err := s.journal.GetState(ctx, req.SessionID)
@@ -962,6 +967,7 @@ func (s *Service) HandoffSession(ctx context.Context, req HandoffRequest) (Hando
 			return err
 		}
 		stateEpoch = state.Epoch
+		handoffClearGen = s.sessionClearGen(req.SessionID)
 		targetAgent := strings.TrimSpace(req.TargetAgent)
 		if req.Commit && strings.TrimSpace(sess.ProviderKind) != targetAgent {
 			return handoff.ErrHandoffNotAccepted
@@ -1024,19 +1030,20 @@ func (s *Service) HandoffSession(ctx context.Context, req HandoffRequest) (Hando
 		}
 		return nil
 	})
-	if detachedLive != nil {
-		_ = detachedLive.Close(ctx)
-	}
 	if err == nil {
 		finalized := false
 		if activeTurn != nil {
 			finalized = s.finalizeLiveTurn(ctx, req.SessionID, activeTurn, "cancelled", "")
 		}
+		running := s.isTurnRunning(req.SessionID)
 		if dividerWire != nil {
-			s.emitWireBatch(req.SessionID, stateEpoch, []chatjournal.WireItem{*dividerWire}, false)
-		} else if !finalized && wasBusy {
-			s.emitWireBatch(req.SessionID, stateEpoch, nil, false)
+			s.emitWireBatchAtClearGen(req.SessionID, stateEpoch, handoffClearGen, []chatjournal.WireItem{*dividerWire}, running)
+		} else if !finalized && wasBusy && !running {
+			s.emitWireBatchAtClearGen(req.SessionID, stateEpoch, handoffClearGen, nil, false)
 		}
+	}
+	if detachedLive != nil {
+		_ = detachedLive.Close(ctx)
 	}
 	return out, err
 }
@@ -1054,6 +1061,7 @@ func (s *Service) ClearSession(ctx context.Context, sessionID string) (ClearSess
 	var detachedLive adapters.LiveSession
 	var activeTurn *liveTurnState
 	var settled []PendingPrompt
+	var clearGen uint64
 	err := s.withOpenSession(ctx, sessID, func(_ chatjournal.Session) error {
 		s.FlushStream(sessID)
 		if s.prompts != nil {
@@ -1062,6 +1070,7 @@ func (s *Service) ClearSession(ctx context.Context, sessionID string) (ClearSess
 		s.cancelLiveDispatches(sessID, true)
 		activeTurn = s.currentLiveTurn(sessID)
 		detachedLive = s.detachLiveSession(sessID, false)
+		clearGen = s.bumpClearGen(sessID)
 		if activeTurn != nil {
 			activeTurn.mu.Lock()
 			activeTurn.finished = true
@@ -1180,6 +1189,12 @@ func (s *Service) ClearSession(ctx context.Context, sessionID string) (ClearSess
 		s.FlushStream(sessID)
 		activeTurn.toolEmitMu.Unlock()
 	}
+	if err == nil {
+		if len(settled) > 0 {
+			s.emitSettledPromptWiresAtClearGen(settled, clearGen)
+		}
+		s.emitWireBatchAtClearGen(sessID, out.Epoch, clearGen, []chatjournal.WireItem{dividerWire}, s.isTurnRunning(sessID))
+	}
 	if detachedLive != nil {
 		_ = detachedLive.Interrupt(ctx)
 		_ = detachedLive.Close(ctx)
@@ -1187,10 +1202,6 @@ func (s *Service) ClearSession(ctx context.Context, sessionID string) (ClearSess
 	if err != nil {
 		return ClearSessionResult{}, err
 	}
-	if len(settled) > 0 {
-		s.emitSettledPromptWires(settled)
-	}
-	s.emitWireBatch(sessID, out.Epoch, []chatjournal.WireItem{dividerWire}, false)
 	return out, nil
 }
 
@@ -1643,6 +1654,15 @@ func (s *Service) RecoverOnRestart(ctx context.Context) error {
 }
 
 func (s *Service) tryDrainNextQueued(ctx context.Context, sessionID, explicitEpoch string) {
+	s.tryDrainNextQueuedWithUnregister(ctx, sessionID, explicitEpoch, 0)
+}
+
+func (s *Service) tryDrainNextQueuedWithUnregister(
+	ctx context.Context, sessionID, explicitEpoch string, unregisterDispatchID uint64,
+) {
+	if unregisterDispatchID != 0 {
+		defer s.unregisterDispatch(sessionID, unregisterDispatchID)
+	}
 	if s == nil || !s.liveAdaptersEnabled() || ctx.Err() != nil || s.isSessionClosed(sessionID) {
 		return
 	}
@@ -1653,6 +1673,12 @@ func (s *Service) tryDrainNextQueued(ctx context.Context, sessionID, explicitEpo
 	var resolvedEpoch string
 
 	_ = s.withOpenSession(ctx, sessionID, func(sess chatjournal.Session) error {
+		if unregisterDispatchID != 0 {
+			s.unregisterDispatch(sessionID, unregisterDispatchID)
+		}
+		if s.isTurnRunning(sessionID) || s.hasActiveDispatch(sessionID) {
+			return nil
+		}
 		state, err := s.journal.GetState(ctx, sessionID)
 		if err != nil {
 			return err

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1352,4 +1353,212 @@ func TestInboundPromptStopRaceCancelsPersistedPendingPrompt(t *testing.T) {
 		time.Sleep(15 * time.Millisecond)
 	}
 	t.Fatal("orphaned pending prompt remained in chat_items after StopSession race")
+}
+
+func TestInboundPromptClearAndCloseNoGhostWireOrStreamLeak(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("clear_race", func(t *testing.T) {
+		db := openChatTestDB(t)
+		var wireMu sync.Mutex
+		wireBySess := map[string][]chatjournal.WireEvent{}
+		var onInbound func(context.Context, adapters.InboundRequest) (adapters.InboundDecision, error)
+		ready := make(chan struct{}, 1)
+
+		svc, err := NewService(ServiceOptions{
+			DB:                 db,
+			AttachmentsDir:     filepath.Join(t.TempDir(), "att"),
+			EnableLiveAdapters: true,
+			EmitWireEvent: func(sessionID string, ev chatjournal.WireEvent) {
+				wireMu.Lock()
+				wireBySess[sessionID] = append(wireBySess[sessionID], ev)
+				wireMu.Unlock()
+			},
+			AdapterFactory: func(string) (adapters.Adapter, error) {
+				return &interactiveTestAdapter{
+					onSend: func(_ context.Context, cfg adapters.SessionConfig, _ adapters.PromptRequest) error {
+						onInbound = cfg.OnInboundRequest
+						cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnStarted, TurnID: "t-prm-clr"})
+						select {
+						case ready <- struct{}{}:
+						default:
+						}
+						return nil
+					},
+				}, nil
+			},
+		})
+		if err != nil {
+			t.Fatalf("NewService: %v", err)
+		}
+		t.Cleanup(svc.Close)
+
+		ws := t.TempDir()
+		for i := 0; i < 50; i++ {
+			sid := fmt.Sprintf("s-prm-clr-%d", i)
+			if _, err := svc.CreateSession(ctx, CreateSessionRequest{
+				ID: sid, WorkspaceDir: ws, ProviderKind: "codex",
+			}); err != nil {
+				t.Fatalf("CreateSession(%s): %v", sid, err)
+			}
+			if _, err := svc.Send(ctx, SendRequest{SessionID: sid, Text: "go"}); err != nil {
+				t.Fatalf("Send(%s): %v", sid, err)
+			}
+			select {
+			case <-ready:
+			case <-time.After(2 * time.Second):
+				t.Fatalf("iter %d: timed out waiting for send", i)
+			}
+
+			fn := onInbound
+			start := make(chan struct{})
+			var wg sync.WaitGroup
+			var clrRes ClearSessionResult
+			var clrErr error
+			wg.Add(2)
+			go func() {
+				defer wg.Done()
+				<-start
+				_, _ = fn(ctx, adapters.InboundRequest{
+					RequestID: fmt.Sprintf("req-clr-%d", i),
+					Kind:      "permission",
+					ToolName:  "bash",
+					Payload:   json.RawMessage(`{"toolName":"bash","command":"echo 1"}`),
+				})
+			}()
+			go func() {
+				defer wg.Done()
+				<-start
+				clrRes, clrErr = svc.ClearSession(ctx, sid)
+			}()
+			close(start)
+			wg.Wait()
+			if clrErr != nil {
+				t.Fatalf("iter %d: ClearSession: %v", i, clrErr)
+			}
+
+			page, err := svc.HistoryPage(ctx, HistoryPageRequest{SessionID: sid})
+			if err != nil {
+				t.Fatalf("iter %d: HistoryPage: %v", i, err)
+			}
+			for _, it := range page.Items {
+				if it.Sequence > clrRes.ContextBoundary {
+					t.Fatalf("iter %d: approval persisted past boundary=%d: %+v", i, clrRes.ContextBoundary, it)
+				}
+			}
+
+			wireMu.Lock()
+			evs := slices.Clone(wireBySess[sid])
+			wireMu.Unlock()
+			sawClear := false
+			for _, ev := range evs {
+				for _, it := range ev.Items {
+					if strings.HasPrefix(it.ItemID, "context-clear:") {
+						sawClear = true
+						continue
+					}
+					if sawClear && (it.Kind == chatjournal.ItemKindApproval || it.Kind == chatjournal.ItemKindQuestion) {
+						t.Fatalf("iter %d: ghost prompt wire emitted after context-clear: %+v (turnRunning=%v)",
+							i, it, ev.TurnRunning)
+					}
+				}
+			}
+			if !sawClear {
+				t.Fatalf("iter %d: missing context-clear wire", i)
+			}
+		}
+	})
+
+	t.Run("close_race", func(t *testing.T) {
+		db := openChatTestDB(t)
+		var closedFlags sync.Map
+		var ghostAfterClose atomic.Int32
+		var onInbound func(context.Context, adapters.InboundRequest) (adapters.InboundDecision, error)
+		ready := make(chan struct{}, 1)
+
+		svc, err := NewService(ServiceOptions{
+			DB:                 db,
+			AttachmentsDir:     filepath.Join(t.TempDir(), "att"),
+			EnableLiveAdapters: true,
+			EmitWireEvent: func(sessionID string, ev chatjournal.WireEvent) {
+				if _, ok := closedFlags.Load(sessionID); ok {
+					for _, it := range ev.Items {
+						if it.Kind == chatjournal.ItemKindApproval || it.Kind == chatjournal.ItemKindQuestion {
+							ghostAfterClose.Add(1)
+						}
+					}
+				}
+			},
+			AdapterFactory: func(string) (adapters.Adapter, error) {
+				return &interactiveTestAdapter{
+					onSend: func(_ context.Context, cfg adapters.SessionConfig, _ adapters.PromptRequest) error {
+						onInbound = cfg.OnInboundRequest
+						cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnStarted, TurnID: "t-prm-cls"})
+						select {
+						case ready <- struct{}{}:
+						default:
+						}
+						return nil
+					},
+				}, nil
+			},
+		})
+		if err != nil {
+			t.Fatalf("NewService: %v", err)
+		}
+		t.Cleanup(svc.Close)
+
+		ws := t.TempDir()
+		for i := 0; i < 50; i++ {
+			sid := fmt.Sprintf("s-prm-cls-%d", i)
+			if _, err := svc.CreateSession(ctx, CreateSessionRequest{
+				ID: sid, WorkspaceDir: ws, ProviderKind: "codex",
+			}); err != nil {
+				t.Fatalf("CreateSession(%s): %v", sid, err)
+			}
+			if _, err := svc.Send(ctx, SendRequest{SessionID: sid, Text: "go"}); err != nil {
+				t.Fatalf("Send(%s): %v", sid, err)
+			}
+			select {
+			case <-ready:
+			case <-time.After(2 * time.Second):
+				t.Fatalf("iter %d: timed out waiting for send", i)
+			}
+
+			fn := onInbound
+			start := make(chan struct{})
+			var wg sync.WaitGroup
+			wg.Add(2)
+			go func() {
+				defer wg.Done()
+				<-start
+				_, _ = fn(ctx, adapters.InboundRequest{
+					RequestID: fmt.Sprintf("req-cls-%d", i),
+					Kind:      "permission",
+					ToolName:  "bash",
+					Payload:   json.RawMessage(`{"toolName":"bash","command":"echo 1"}`),
+				})
+			}()
+			go func() {
+				defer wg.Done()
+				<-start
+				if err := svc.CloseSession(ctx, sid); err != nil {
+					t.Errorf("iter %d: CloseSession: %v", i, err)
+				}
+				closedFlags.Store(sid, true)
+			}()
+			close(start)
+			wg.Wait()
+
+			svc.streamMu.Lock()
+			_, leaked := svc.streams[sid]
+			svc.streamMu.Unlock()
+			if leaked {
+				t.Fatalf("iter %d: leaked sessionStream entry remained after CloseSession for %s", i, sid)
+			}
+		}
+		if n := ghostAfterClose.Load(); n != 0 {
+			t.Fatalf("emitted %d ghost prompt wires after CloseSession completed", n)
+		}
+	})
 }

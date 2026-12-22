@@ -728,11 +728,22 @@ func (s *Service) ResolvePrompt(ctx context.Context, req PromptResolveRequest) (
 	if s == nil || s.prompts == nil {
 		return PromptResolution{}, ErrPromptNotFound
 	}
+	reqSID := strings.TrimSpace(req.SessionID)
+	var reqClearGen uint64
+	if reqSID != "" {
+		reqClearGen = s.sessionClearGen(reqSID)
+	}
 	res, settled, err := s.prompts.Resolve(ctx, req)
 	if err != nil {
 		return PromptResolution{}, err
 	}
-	s.recordSettledPrompts(ctx, settled)
+	for _, p := range settled {
+		if reqSID != "" && p.SessionID == reqSID {
+			s.persistAndEmitPromptAtClearGen(ctx, p, s.isTurnRunning(p.SessionID), reqClearGen)
+			continue
+		}
+		s.persistAndEmitPrompt(ctx, p, s.isTurnRunning(p.SessionID))
+	}
 	return res, nil
 }
 
@@ -740,11 +751,20 @@ func (s *Service) CancelPrompt(ctx context.Context, sessionID, promptID, reason 
 	if s == nil || s.prompts == nil {
 		return PendingPrompt{}, ErrPromptNotFound
 	}
+	sid := strings.TrimSpace(sessionID)
+	var startClearGen uint64
+	if sid != "" {
+		startClearGen = s.sessionClearGen(sid)
+	}
 	settled, err := s.prompts.Cancel(sessionID, promptID, reason)
 	if err != nil {
 		return PendingPrompt{}, err
 	}
-	s.recordSettledPrompts(ctx, []PendingPrompt{settled})
+	if sid != "" && settled.SessionID == sid {
+		s.recordSettledPromptsAtClearGen(ctx, []PendingPrompt{settled}, startClearGen)
+	} else {
+		s.recordSettledPrompts(ctx, []PendingPrompt{settled})
+	}
 	return settled, nil
 }
 
@@ -785,7 +805,7 @@ func (s *Service) handleLiveInboundRequest(
 
 	startGen := s.prompts.sessionGeneration(sessionID)
 	turn.mu.Lock()
-	tid, epoch := turn.turnID, turn.epoch
+	tid, epoch, startClearGen := turn.turnID, turn.epoch, turn.clearGen
 	turn.mu.Unlock()
 
 	prompt := buildPromptFromInboundRequest(sessionID, epoch, tid, projectKey, req)
@@ -809,13 +829,15 @@ func (s *Service) handleLiveInboundRequest(
 		return adapters.InboundDecision{Cancel: true, Reason: err.Error()}, err
 	}
 	if waitCtx.Err() != nil || s.isSessionClosed(sessionID) ||
+		s.sessionClearGen(sessionID) != startClearGen ||
 		s.prompts.sessionGeneration(sessionID) != startGen || s.getSessionLiveCtx(sessionID, liveEntry) == nil {
 		return adapters.InboundDecision{Cancel: true, Reason: "session stopped"}, context.Canceled
 	}
-	s.persistAndEmitPrompt(waitCtx, prepared, true)
-	if waitCtx.Err() != nil || s.isSessionClosed(sessionID) || s.getSessionLiveCtx(sessionID, liveEntry) == nil {
+	s.persistAndEmitPromptAtClearGen(waitCtx, prepared, true, startClearGen)
+	if waitCtx.Err() != nil || s.isSessionClosed(sessionID) ||
+		s.sessionClearGen(sessionID) != startClearGen || s.getSessionLiveCtx(sessionID, liveEntry) == nil {
 		if !s.isSessionClosed(sessionID) {
-			s.cancelPersistedPrompt(prepared, "session stopped")
+			s.cancelPersistedPrompt(prepared, "session stopped", startClearGen)
 		}
 		err := waitCtx.Err()
 		if err == nil {
@@ -827,7 +849,7 @@ func (s *Service) handleLiveInboundRequest(
 	_, entry, err := s.prompts.registerAtGen(prepared, startGen)
 	if err != nil {
 		if !errors.Is(err, ErrSessionClosed) && !s.isSessionClosed(sessionID) {
-			s.cancelPersistedPrompt(prepared, err.Error())
+			s.cancelPersistedPrompt(prepared, err.Error(), startClearGen)
 		}
 		return adapters.InboundDecision{Cancel: true, Reason: err.Error()}, err
 	}
@@ -836,12 +858,12 @@ func (s *Service) handleLiveInboundRequest(
 	}
 	dec, settled, settledByCtx, waitErr := s.prompts.Wait(waitCtx, entry)
 	if settledByCtx {
-		s.recordSettledPromptsTimeout(settled)
+		s.recordSettledPromptsTimeoutAtClearGen(startClearGen, settled)
 	}
 	return dec, waitErr
 }
 
-func (s *Service) cancelPersistedPrompt(p PendingPrompt, reason string) {
+func (s *Service) cancelPersistedPrompt(p PendingPrompt, reason string, expectedClearGen uint64) {
 	if s == nil || s.db == nil || strings.TrimSpace(p.PromptID) == "" {
 		return
 	}
@@ -858,25 +880,39 @@ func (s *Service) cancelPersistedPrompt(p PendingPrompt, reason string) {
 	bgCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	s.sendMu.Lock()
-	_, _ = s.db.ExecContext(bgCtx, `
-		UPDATE chat_items
-		SET lifecycle_state = 'cancelled', payload_json = ?, updated_at = ?
-		WHERE session_id = ? AND epoch = ? AND item_id = ? AND lifecycle_state = 'pending'`,
-		item.PayloadJSON, chatjournal.FormatTime(now), p.SessionID, p.Epoch, p.PromptID,
-	)
+	var updated int64
+	if !s.isSessionClosed(p.SessionID) {
+		if res, err := s.db.ExecContext(bgCtx, `
+			UPDATE chat_items
+			SET lifecycle_state = 'cancelled', payload_json = ?, updated_at = ?
+			WHERE session_id = ? AND epoch = ? AND item_id = ? AND lifecycle_state = 'pending'`,
+			item.PayloadJSON, chatjournal.FormatTime(now), p.SessionID, p.Epoch, p.PromptID,
+		); err == nil {
+			updated, _ = res.RowsAffected()
+		}
+	}
 	s.sendMu.Unlock()
-	s.emitSettledPromptWires([]PendingPrompt{p})
+	if updated == 0 || s.isSessionClosed(p.SessionID) || s.sessionClearGen(p.SessionID) != expectedClearGen {
+		return
+	}
+	s.emitWireBatchAtClearGen(p.SessionID, p.Epoch, expectedClearGen, []chatjournal.WireItem{item}, s.isTurnRunning(p.SessionID))
 }
 
-func (s *Service) recordSettledPromptsTimeout(settled ...PendingPrompt) {
+func (s *Service) recordSettledPromptsTimeoutAtClearGen(expectedClearGen uint64, settled ...PendingPrompt) {
 	bgCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	s.recordSettledPrompts(bgCtx, settled)
+	s.recordSettledPromptsAtClearGen(bgCtx, settled, expectedClearGen)
 }
 
 func (s *Service) recordSettledPrompts(ctx context.Context, settled []PendingPrompt) {
 	for _, p := range settled {
 		s.persistAndEmitPrompt(ctx, p, s.isTurnRunning(p.SessionID))
+	}
+}
+
+func (s *Service) recordSettledPromptsAtClearGen(ctx context.Context, settled []PendingPrompt, expectedClearGen uint64) {
+	for _, p := range settled {
+		s.persistAndEmitPromptAtClearGen(ctx, p, s.isTurnRunning(p.SessionID), expectedClearGen)
 	}
 }
 
@@ -886,10 +922,36 @@ func (s *Service) emitSettledPromptWires(settled []PendingPrompt) {
 	}
 }
 
+func (s *Service) emitSettledPromptWiresAtClearGen(settled []PendingPrompt, expectedClearGen uint64) {
+	for _, p := range settled {
+		s.emitWireBatchAtClearGen(
+			p.SessionID, p.Epoch, expectedClearGen,
+			[]chatjournal.WireItem{promptWireItem(p)}, s.isTurnRunning(p.SessionID),
+		)
+	}
+}
+
 func (s *Service) persistAndEmitPrompt(ctx context.Context, p PendingPrompt, turnRunning bool) {
+	s.persistAndEmitPromptAtClearGen(ctx, p, turnRunning, s.sessionClearGen(p.SessionID))
+}
+
+func (s *Service) persistAndEmitPromptAtClearGen(
+	ctx context.Context, p PendingPrompt, turnRunning bool, expectedClearGen uint64,
+) {
+	if ctx.Err() != nil || s.isSessionClosed(p.SessionID) || s.sessionClearGen(p.SessionID) != expectedClearGen {
+		return
+	}
 	item := promptWireItem(p)
-	s.PersistItemPayload(ctx, p.SessionID, p.Epoch, p.PromptID, p.TurnItemID, item.Kind, "system", string(p.Status), item.PayloadJSON)
-	s.emitWireBatch(p.SessionID, p.Epoch, []chatjournal.WireItem{item}, turnRunning)
+	if !s.persistItemPayloadAtClearGen(
+		ctx, p.SessionID, p.Epoch, p.PromptID, p.TurnItemID,
+		item.Kind, "system", string(p.Status), item.PayloadJSON, expectedClearGen,
+	) {
+		return
+	}
+	if ctx.Err() != nil || s.isSessionClosed(p.SessionID) || s.sessionClearGen(p.SessionID) != expectedClearGen {
+		return
+	}
+	s.emitWireBatchAtClearGen(p.SessionID, p.Epoch, expectedClearGen, []chatjournal.WireItem{item}, turnRunning)
 }
 
 func (s *Service) isTurnRunning(sessionID string) bool {

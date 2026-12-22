@@ -58,8 +58,20 @@ func newDefaultTextAppendEncoder() *chatjournal.TextAppendEncoder {
 }
 
 func (s *Service) getOrCreateStream(sessionID, epoch string) *sessionStream {
+	return s.getOrCreateStreamChecked(sessionID, epoch, false, false, 0)
+}
+
+func (s *Service) getOrCreateStreamChecked(
+	sessionID, epoch string, checkOpen, checkClearGen bool, expectedClearGen uint64,
+) *sessionStream {
 	s.streamMu.Lock()
 	defer s.streamMu.Unlock()
+	if checkOpen && s.isSessionClosed(sessionID) {
+		return nil
+	}
+	if checkClearGen && s.sessionClearGen(sessionID) != expectedClearGen {
+		return nil
+	}
 	if st, ok := s.streams[sessionID]; ok {
 		if epoch != "" {
 			st.mu.Lock()
@@ -455,6 +467,34 @@ func (s *Service) emitWireEvent(sessionID string, ev chatjournal.WireEvent) {
 
 func (s *Service) emitWireBatch(sessionID, epoch string, items []chatjournal.WireItem, running bool) {
 	s.emitWireEvent(sessionID, chatjournal.WireEvent{
+		Type:        chatjournal.WireEventBatch,
+		Epoch:       epoch,
+		Items:       items,
+		TurnRunning: running,
+	})
+}
+
+func (s *Service) emitWireEventAtClearGen(
+	sessionID string, expectedClearGen uint64, ev chatjournal.WireEvent,
+) {
+	if s == nil || strings.TrimSpace(sessionID) == "" {
+		return
+	}
+	st := s.getOrCreateStreamChecked(sessionID, ev.Epoch, true, true, expectedClearGen)
+	if st == nil {
+		return
+	}
+	st.emitMu.Lock()
+	if !s.isSessionClosed(sessionID) && s.sessionClearGen(sessionID) == expectedClearGen {
+		s.emitStreamEventLocked(st, ev)
+	}
+	st.emitMu.Unlock()
+}
+
+func (s *Service) emitWireBatchAtClearGen(
+	sessionID, epoch string, expectedClearGen uint64, items []chatjournal.WireItem, running bool,
+) {
+	s.emitWireEventAtClearGen(sessionID, expectedClearGen, chatjournal.WireEvent{
 		Type:        chatjournal.WireEventBatch,
 		Epoch:       epoch,
 		Items:       items,

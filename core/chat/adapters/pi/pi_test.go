@@ -682,3 +682,26 @@ func TestPiFileAttachmentsReplaceToolOutputAndMessageEndError(t *testing.T) {
 		t.Fatalf("expected 2 EventTurnStarted after message_end error reset, got %d (%+v)", turnStarts, events)
 	}
 }
+
+func TestPiOpenMissingSessionFileWrapsErrSessionRestoreFailed(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	missing := filepath.Join(dir, "does-not-exist.jsonl")
+
+	adp := &Adapter{}
+	_, err := adp.Open(ctx, adapters.SessionConfig{
+		CWD:            dir,
+		SessionID:      missing,
+		PermissionMode: adapters.PermissionFullAccess,
+		CLIVersion:     "1.6.0",
+	})
+	if err == nil {
+		t.Fatal("expected error when saved Pi session file is missing")
+	}
+	if !errors.Is(err, adapters.ErrSessionRestoreFailed) {
+		t.Fatalf("expected ErrSessionRestoreFailed wrapper, got %v", err)
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected underlying os.ErrNotExist preserved, got %v", err)
+	}
+}

@@ -73,6 +73,7 @@ type Service struct {
 	liveTurns        map[string]*liveTurnState
 	liveSessionLife  map[string]liveSessionLife
 	dispatchGen      map[string]uint64
+	clearGen         map[string]uint64
 	activeDispatches map[string]map[uint64]uint64
 	nextDispatchID   atomic.Uint64
 	sessionPlans     map[string][]adapters.PlanStep
@@ -138,6 +139,7 @@ func NewService(opts ServiceOptions) (*Service, error) {
 		liveTurns:        make(map[string]*liveTurnState),
 		liveSessionLife:  make(map[string]liveSessionLife),
 		dispatchGen:      make(map[string]uint64),
+		clearGen:         make(map[string]uint64),
 		activeDispatches: make(map[string]map[uint64]uint64),
 		sessionPlans:     make(map[string][]adapters.PlanStep),
 		closedSessions:   make(map[string]struct{}),

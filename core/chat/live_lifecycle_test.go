@@ -2281,3 +2281,474 @@ func TestUpdateSessionOptionsPreservesConcurrentUpdatesAndRejectsCrossProviderRa
 			finalSnap2.Session.ProviderKind, rawPerm, finalSnap2.Model)
 	}
 }
+
+func TestStopAndHandoffVsClearSessionNoLeakPastBoundary(t *testing.T) {
+	ctx := context.Background()
+
+	runCase := func(t *testing.T, useHandoff bool) {
+		t.Helper()
+		db := openChatTestDB(t)
+		var wireMu sync.Mutex
+		wireBySess := map[string][]chatjournal.WireEvent{}
+		ready := make(chan struct{}, 1)
+
+		svc, err := NewService(ServiceOptions{
+			DB:                 db,
+			AttachmentsDir:     filepath.Join(t.TempDir(), "att"),
+			EnableLiveAdapters: true,
+			EmitWireEvent: func(sessionID string, ev chatjournal.WireEvent) {
+				wireMu.Lock()
+				wireBySess[sessionID] = append(wireBySess[sessionID], ev)
+				wireMu.Unlock()
+			},
+			AdapterFactory: func(provider string) (adapters.Adapter, error) {
+				return &coldOpenAdapter{
+					openFn: func(_ context.Context, cfg adapters.SessionConfig) (adapters.LiveSession, error) {
+						return &syncInterruptRevertSession{
+							id: provider + "-race",
+							onSend: func(_ context.Context, _ adapters.PromptRequest) error {
+								cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnStarted, TurnID: "t-pre"})
+								cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTextDelta, TurnID: "t-pre", Delta: "partial text"})
+								cfg.OnEvent(adapters.SessionEvent{
+									Kind: adapters.EventToolStart, TurnID: "t-pre", ItemID: "tool-a1", ToolName: "bash",
+								})
+								select {
+								case ready <- struct{}{}:
+								default:
+								}
+								return nil
+							},
+						}, nil
+					},
+				}, nil
+			},
+		})
+		if err != nil {
+			t.Fatalf("NewService: %v", err)
+		}
+		t.Cleanup(svc.Close)
+
+		ws := t.TempDir()
+		for i := 0; i < 40; i++ {
+			sid := fmt.Sprintf("s-clr-race-%v-%d", useHandoff, i)
+			if _, err := svc.CreateSession(ctx, CreateSessionRequest{
+				ID: sid, WorkspaceDir: ws, ProviderKind: "codex",
+			}); err != nil {
+				t.Fatalf("CreateSession(%s): %v", sid, err)
+			}
+			if _, err := svc.Send(ctx, SendRequest{SessionID: sid, MessageID: fmt.Sprintf("m-%d", i), Text: "run"}); err != nil {
+				t.Fatalf("Send(%s): %v", sid, err)
+			}
+			select {
+			case <-ready:
+			case <-time.After(2 * time.Second):
+				t.Fatalf("iter %d: timed out waiting for turn start", i)
+			}
+
+			start := make(chan struct{})
+			var wg sync.WaitGroup
+			var clrRes ClearSessionResult
+			var clrErr error
+			wg.Add(2)
+			go func() {
+				defer wg.Done()
+				<-start
+				if useHandoff {
+					_, _ = svc.HandoffSession(ctx, HandoffRequest{SessionID: sid, TargetAgent: "claude"})
+				} else {
+					_ = svc.StopSession(ctx, sid)
+				}
+			}()
+			go func() {
+				defer wg.Done()
+				<-start
+				clrRes, clrErr = svc.ClearSession(ctx, sid)
+			}()
+			close(start)
+			wg.Wait()
+			if clrErr != nil {
+				t.Fatalf("iter %d: ClearSession: %v", i, clrErr)
+			}
+
+			page, err := svc.HistoryPage(ctx, HistoryPageRequest{SessionID: sid})
+			if err != nil {
+				t.Fatalf("iter %d: HistoryPage: %v", i, err)
+			}
+			for _, it := range page.Items {
+				if it.Sequence > clrRes.ContextBoundary {
+					if useHandoff && it.Kind == chatjournal.ItemKindStatus && strings.HasPrefix(it.ItemID, "harness-switch:") {
+						continue
+					}
+					t.Fatalf("iter %d: pre-clear item leaked past boundary=%d: %+v", i, clrRes.ContextBoundary, it)
+				}
+			}
+
+			wireMu.Lock()
+			evs := slices.Clone(wireBySess[sid])
+			wireMu.Unlock()
+			sawClear := false
+			for _, ev := range evs {
+				for _, it := range ev.Items {
+					if strings.HasPrefix(it.ItemID, "context-clear:") {
+						sawClear = true
+						continue
+					}
+					if sawClear {
+						if useHandoff && it.Kind == chatjournal.ItemKindStatus && strings.HasPrefix(it.ItemID, "harness-switch:") {
+							continue
+						}
+						t.Fatalf("iter %d: ghost wire emitted after context-clear: %+v", i, it)
+					}
+				}
+			}
+			if !sawClear {
+				t.Fatalf("iter %d: missing context-clear wire", i)
+			}
+		}
+	}
+
+	t.Run("stop_vs_clear_race", func(t *testing.T) { runCase(t, false) })
+	t.Run("handoff_vs_clear_race", func(t *testing.T) { runCase(t, true) })
+}
+
+func TestHandoffAndClearEmitDividerBeforeBlockingClose(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("handoff_divider_before_close", func(t *testing.T) {
+		db := openChatTestDB(t)
+		aDone := make(chan struct{})
+		bStarted := make(chan struct{})
+		inCloseA := make(chan struct{})
+		releaseCloseA := make(chan struct{})
+		var wireMu sync.Mutex
+		var wireEvents []chatjournal.WireEvent
+
+		svc, err := NewService(ServiceOptions{
+			DB:                 db,
+			AttachmentsDir:     filepath.Join(t.TempDir(), "att"),
+			EnableLiveAdapters: true,
+			EmitWireEvent: func(_ string, ev chatjournal.WireEvent) {
+				wireMu.Lock()
+				wireEvents = append(wireEvents, ev)
+				wireMu.Unlock()
+			},
+			AdapterFactory: func(provider string) (adapters.Adapter, error) {
+				return &coldOpenAdapter{
+					openFn: func(_ context.Context, cfg adapters.SessionConfig) (adapters.LiveSession, error) {
+						if provider == "codex" {
+							return &syncInterruptRevertSession{
+								id: "codex-a",
+								onSend: func(_ context.Context, _ adapters.PromptRequest) error {
+									cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnStarted, TurnID: "t-a"})
+									cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnCompleted, TurnID: "t-a"})
+									close(aDone)
+									return nil
+								},
+								onClose: func(_ context.Context) error {
+									close(inCloseA)
+									<-releaseCloseA
+									return nil
+								},
+							}, nil
+						}
+						return &syncInterruptRevertSession{
+							id: "claude-b",
+							onSend: func(_ context.Context, _ adapters.PromptRequest) error {
+								cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnStarted, TurnID: "t-b"})
+								close(bStarted)
+								return nil
+							},
+						}, nil
+					},
+				}, nil
+			},
+		})
+		if err != nil {
+			t.Fatalf("NewService: %v", err)
+		}
+		t.Cleanup(func() {
+			select {
+			case <-releaseCloseA:
+			default:
+				close(releaseCloseA)
+			}
+			svc.Close()
+		})
+
+		if _, err := svc.CreateSession(ctx, CreateSessionRequest{
+			ID: "s-ho-div", WorkspaceDir: t.TempDir(), ProviderKind: "codex",
+		}); err != nil {
+			t.Fatalf("CreateSession: %v", err)
+		}
+		if _, err := svc.Send(ctx, SendRequest{SessionID: "s-ho-div", MessageID: "m-a", Text: "a"}); err != nil {
+			t.Fatalf("Send A: %v", err)
+		}
+		<-aDone
+		for i := 0; i < 100; i++ {
+			if sn, _ := svc.GetSession(ctx, "s-ho-div"); !sn.Busy {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+
+		hoDone := make(chan error, 1)
+		go func() {
+			_, herr := svc.HandoffSession(ctx, HandoffRequest{SessionID: "s-ho-div", TargetAgent: "claude"})
+			hoDone <- herr
+		}()
+		<-inCloseA
+
+		wireMu.Lock()
+		sawDivBeforeClose := false
+		for _, ev := range wireEvents {
+			for _, it := range ev.Items {
+				if it.Kind == chatjournal.ItemKindStatus && strings.Contains(it.Text, "Switched from") {
+					sawDivBeforeClose = true
+				}
+			}
+		}
+		wireMu.Unlock()
+		if !sawDivBeforeClose {
+			t.Fatal("HandoffSession must emit switch divider before blocking on detachedLive.Close")
+		}
+
+		if _, err := svc.Send(ctx, SendRequest{SessionID: "s-ho-div", MessageID: "m-b", Text: "b"}); err != nil {
+			t.Fatalf("Send B: %v", err)
+		}
+		<-bStarted
+		close(releaseCloseA)
+		if err := <-hoDone; err != nil {
+			t.Fatalf("HandoffSession: %v", err)
+		}
+
+		wireMu.Lock()
+		defer wireMu.Unlock()
+		sawTB := false
+		for _, ev := range wireEvents {
+			for _, it := range ev.Items {
+				if it.ItemID == "t-b" {
+					sawTB = true
+				}
+			}
+			if sawTB && !ev.TurnRunning {
+				t.Fatalf("TurnRunning=false emitted after Agent B started: %+v", ev)
+			}
+		}
+		if !sawTB {
+			t.Fatal("expected t-b turn wire event")
+		}
+	})
+
+	t.Run("clear_divider_before_close", func(t *testing.T) {
+		db := openChatTestDB(t)
+		firstStarted := make(chan struct{})
+		secondStarted := make(chan struct{})
+		inCloseOld := make(chan struct{})
+		releaseCloseOld := make(chan struct{})
+		var opens atomic.Int32
+		var wireMu sync.Mutex
+		var wireEvents []chatjournal.WireEvent
+
+		svc, err := NewService(ServiceOptions{
+			DB:                 db,
+			AttachmentsDir:     filepath.Join(t.TempDir(), "att"),
+			EnableLiveAdapters: true,
+			EmitWireEvent: func(_ string, ev chatjournal.WireEvent) {
+				wireMu.Lock()
+				wireEvents = append(wireEvents, ev)
+				wireMu.Unlock()
+			},
+			AdapterFactory: func(string) (adapters.Adapter, error) {
+				return &coldOpenAdapter{
+					openFn: func(_ context.Context, cfg adapters.SessionConfig) (adapters.LiveSession, error) {
+						if opens.Add(1) == 1 {
+							return &syncInterruptRevertSession{
+								id: "old-clr",
+								onSend: func(_ context.Context, _ adapters.PromptRequest) error {
+									cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnStarted, TurnID: "t-old"})
+									close(firstStarted)
+									return nil
+								},
+								onClose: func(_ context.Context) error {
+									close(inCloseOld)
+									<-releaseCloseOld
+									return nil
+								},
+							}, nil
+						}
+						return &syncInterruptRevertSession{
+							id: "new-clr",
+							onSend: func(_ context.Context, _ adapters.PromptRequest) error {
+								cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnStarted, TurnID: "t-new"})
+								close(secondStarted)
+								return nil
+							},
+						}, nil
+					},
+				}, nil
+			},
+		})
+		if err != nil {
+			t.Fatalf("NewService: %v", err)
+		}
+		t.Cleanup(func() {
+			select {
+			case <-releaseCloseOld:
+			default:
+				close(releaseCloseOld)
+			}
+			svc.Close()
+		})
+
+		if _, err := svc.CreateSession(ctx, CreateSessionRequest{
+			ID: "s-clr-div", WorkspaceDir: t.TempDir(), ProviderKind: "codex",
+		}); err != nil {
+			t.Fatalf("CreateSession: %v", err)
+		}
+		if _, err := svc.Send(ctx, SendRequest{SessionID: "s-clr-div", MessageID: "m-old", Text: "old"}); err != nil {
+			t.Fatalf("Send old: %v", err)
+		}
+		<-firstStarted
+
+		clrDone := make(chan error, 1)
+		go func() {
+			_, cerr := svc.ClearSession(ctx, "s-clr-div")
+			clrDone <- cerr
+		}()
+		<-inCloseOld
+
+		wireMu.Lock()
+		sawClrBeforeClose := false
+		for _, ev := range wireEvents {
+			for _, it := range ev.Items {
+				if strings.HasPrefix(it.ItemID, "context-clear:") {
+					sawClrBeforeClose = true
+				}
+			}
+		}
+		wireMu.Unlock()
+		if !sawClrBeforeClose {
+			t.Fatal("ClearSession must emit context-clear divider before blocking on detachedLive.Close")
+		}
+
+		if _, err := svc.Send(ctx, SendRequest{SessionID: "s-clr-div", MessageID: "m-new", Text: "new"}); err != nil {
+			t.Fatalf("Send new: %v", err)
+		}
+		<-secondStarted
+		close(releaseCloseOld)
+		if err := <-clrDone; err != nil {
+			t.Fatalf("ClearSession: %v", err)
+		}
+
+		wireMu.Lock()
+		defer wireMu.Unlock()
+		sawNew := false
+		for _, ev := range wireEvents {
+			for _, it := range ev.Items {
+				if it.ItemID == "t-new" {
+					sawNew = true
+				}
+			}
+			if sawNew && !ev.TurnRunning {
+				t.Fatalf("TurnRunning=false emitted after post-clear turn started: %+v", ev)
+			}
+		}
+		if !sawNew {
+			t.Fatal("expected t-new turn wire event")
+		}
+	})
+}
+
+func TestSendAndDrainRespectInMemoryTurnRunningBeforeTurnStarted(t *testing.T) {
+	ctx := context.Background()
+	db := openChatTestDB(t)
+
+	var onEvent func(adapters.SessionEvent)
+	var sendCalls atomic.Int32
+	sent1 := make(chan struct{}, 1)
+	sent2 := make(chan struct{}, 1)
+
+	svc, err := NewService(ServiceOptions{
+		DB:                 db,
+		AttachmentsDir:     filepath.Join(t.TempDir(), "att"),
+		EnableLiveAdapters: true,
+		AdapterFactory: func(string) (adapters.Adapter, error) {
+			return &coldOpenAdapter{
+				openFn: func(_ context.Context, cfg adapters.SessionConfig) (adapters.LiveSession, error) {
+					onEvent = cfg.OnEvent
+					return &syncInterruptRevertSession{
+						id: "async-turn-start",
+						onSend: func(_ context.Context, _ adapters.PromptRequest) error {
+							n := sendCalls.Add(1)
+							if n == 1 {
+								sent1 <- struct{}{}
+							} else if n == 2 {
+								cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnStarted, TurnID: "t-2"})
+								cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnCompleted, TurnID: "t-2"})
+								sent2 <- struct{}{}
+							}
+							return nil
+						},
+					}, nil
+				},
+			}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	t.Cleanup(svc.Close)
+
+	if _, err := svc.CreateSession(ctx, CreateSessionRequest{
+		ID: "s-mem-busy", WorkspaceDir: t.TempDir(), ProviderKind: "codex",
+	}); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	res1, err := svc.Send(ctx, SendRequest{SessionID: "s-mem-busy", MessageID: "m-1", Text: "first"})
+	if err != nil || res1.Admission.Outcome != delivery.AdmissionImmediate {
+		t.Fatalf("Send 1 = (%+v, %v), want immediate", res1, err)
+	}
+	<-sent1
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		var dispState string
+		_ = db.QueryRowContext(ctx, `SELECT dispatch_state FROM chat_submissions WHERE message_id = 'm-1'`).Scan(&dispState)
+		if dispState == "accepted" && !svc.hasActiveDispatch("s-mem-busy") {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	snap, err := svc.GetSession(ctx, "s-mem-busy")
+	if err != nil || !snap.Busy || snap.State.ActiveTurnItemID != "" {
+		t.Fatalf("expected in-memory busy before EventTurnStarted: busy=%v activeDB=%q err=%v",
+			snap.Busy, snap.State.ActiveTurnItemID, err)
+	}
+
+	res2, err := svc.Send(ctx, SendRequest{SessionID: "s-mem-busy", MessageID: "m-2", Text: "second"})
+	if err != nil {
+		t.Fatalf("Send 2: %v", err)
+	}
+	if res2.Admission.Outcome != delivery.AdmissionQueued {
+		t.Fatalf("Send 2 outcome = %q, want queued while Turn 1 is active in memory", res2.Admission.Outcome)
+	}
+	if sendCalls.Load() != 1 {
+		t.Fatalf("sendCalls = %d, want 1 before Turn 1 completes", sendCalls.Load())
+	}
+
+	svc.tryDrainNextQueued(ctx, "s-mem-busy", "epoch-1")
+	time.Sleep(30 * time.Millisecond)
+	if sendCalls.Load() != 1 {
+		t.Fatalf("tryDrainNextQueued prematurely drained while Turn 1 active in memory: sendCalls=%d", sendCalls.Load())
+	}
+
+	onEvent(adapters.SessionEvent{Kind: adapters.EventTurnCompleted})
+	select {
+	case <-sent2:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for queued m-2 to drain after Turn 1 completed")
+	}
+	if sendCalls.Load() != 2 {
+		t.Fatalf("sendCalls = %d, want 2 after Turn 1 completed", sendCalls.Load())
+	}
+}
