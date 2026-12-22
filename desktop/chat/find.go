@@ -778,7 +778,10 @@ func renderFindBar(
 		)
 		bar := ui.Row().Role(ui.RoleRegion).Label("Find in chat bar").Style(barAttrs...)
 		bar.OnKey(func(ev ui.KeyEvent) bool {
-			if ev.Key == ui.KeyEscape {
+			if ev.Key == ui.KeyEscape && ev.Mods == 0 {
+				if state.ClosePopovers() {
+					return true
+				}
 				state.CloseFind()
 				return true
 			}
@@ -816,6 +819,9 @@ func renderFindBar(
 				switch k.Key {
 				case ui.KeyEscape:
 					if k.Mods == 0 {
+						if state.ClosePopovers() {
+							return true
+						}
 						state.CloseFind()
 						return true
 					}

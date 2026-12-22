@@ -180,7 +180,10 @@ func workerDockBottomAboveActivity(ct chatTokens) float32 {
 
 // RenderWorkerDockRoster mounts the worker pill and popover without remounting on status ticks.
 func RenderWorkerDockRoster(t kit.Tokens, state *SessionState, actions ChatActions) {
-	open := ui.NewSignal(false)
+	open := state.WorkerRosterOpen
+	if open == nil {
+		open = ui.NewSignal(false)
+	}
 	hasWorkers := ui.NewMemo(func() bool {
 		return len(state.Workers.Get()) > 0
 	})
@@ -192,6 +195,9 @@ func RenderWorkerDockRoster(t kit.Tokens, state *SessionState, actions ChatActio
 			open.Set(false)
 		}
 	})
+	if !hasWorkers.Peek() && open.Peek() {
+		open.Set(false)
+	}
 
 	ui.Show(hasWorkers, func() {
 		baseCT := resolveChatTokens(t, state.FontScale.Peek())
@@ -222,7 +228,11 @@ func RenderWorkerDockRoster(t kit.Tokens, state *SessionState, actions ChatActio
 			kit.FloatMotion(6),
 			baseCT.focusRingAttr(),
 		)
-		pill.OnClick(func() { open.Set(!open.Peek()) })
+		pill.OnClick(func() {
+			wasOpen := open.Peek()
+			state.ClosePopovers()
+			open.Set(!wasOpen)
+		})
 		pill.Children(func() {
 			ui.Dynamic(func() {
 				workers := state.Workers.Get()
@@ -296,7 +306,7 @@ func RenderWorkerDockRoster(t kit.Tokens, state *SessionState, actions ChatActio
 						s.TextColor(panelCT.MutedInk),
 					)
 					ui.Spacer()
-					stopAllBtn := ui.Row().Role(ui.RoleButton).Label("Stop all workers").Focusable().Style(
+					stopAllBtn := ui.Row().Role(ui.RoleButton).Label("Stop all workers").Focusable().KeepFocus().Style(
 						s.Height(24),
 						s.Align(s.Center),
 						s.Gap(4),
@@ -456,7 +466,7 @@ func renderSheetIconButton(ct chatTokens, iconName, tooltip, label string, onCli
 		Tooltip: tooltip,
 		Color:   ct.MutedInk,
 		OnClick: onClick,
-	})
+	}).KeepFocus()
 }
 
 // RenderSubagentSheet mounts the subagent overlay while preserving ScrollState across status/prompt ticks.
@@ -498,6 +508,15 @@ func RenderSubagentSheet(
 	ui.Show(isOpen, func() {
 		initScale := state.FontScale.Peek()
 		initCT := resolveChatTokens(t, initScale)
+		switcherOpen := state.SubagentSwitcherOpen
+		if switcherOpen == nil {
+			switcherOpen = ui.NewSignal(false)
+		}
+		ui.OnCleanup(func() {
+			if switcherOpen.Peek() {
+				switcherOpen.Set(false)
+			}
+		})
 
 		scrim := ui.Box().Style(
 			s.Position(s.Absolute),
@@ -543,6 +562,10 @@ func RenderSubagentSheet(
 		)
 		sheet.OnKey(func(k ui.KeyEvent) bool {
 			if k.Key == ui.KeyEscape && k.Mods == 0 {
+				if switcherOpen.Peek() {
+					switcherOpen.Set(false)
+					return true
+				}
 				state.CloseSubagent()
 				return true
 			}
@@ -559,6 +582,29 @@ func RenderSubagentSheet(
 				}
 			})
 		}
+		ui.Watch(mountKey.Get, func(cur, prev subagentMountKey) {
+			if cur == prev {
+				return
+			}
+			if switcherOpen.Peek() {
+				switcherOpen.Set(false)
+			}
+			if cur.id != "" && (state.Lightbox == nil || state.Lightbox.Peek() == nil) {
+				sheet.Focus()
+			}
+		})
+		if state.ActivePrompt != nil {
+			ui.Watch(func() bool {
+				req := state.ActivePrompt.Get()
+				subID := mountKey.Get().id
+				return req != nil && subID != "" && req.SubagentID == subID
+			}, func(hasPrompt, prev bool) {
+				if prev && !hasPrompt && mountKey.Peek().id != "" &&
+					(state.Lightbox == nil || state.Lightbox.Peek() == nil) {
+					sheet.Focus()
+				}
+			})
+		}
 
 		sheet.Children(func() {
 			ui.Dynamic(func() {
@@ -570,7 +616,6 @@ func RenderSubagentSheet(
 				initWorker, _ := findWorkerByID(state.Workers.Peek(), subID)
 				curScale := state.FontScale.Peek()
 				curCT := resolveChatTokens(t, curScale)
-				switcherOpen := ui.NewSignal(false)
 
 				ui.Column().Label("Subagent sheet panel").Style(
 					s.Width(s.Fill),
@@ -726,6 +771,9 @@ func RenderSubagentSheet(
 										opt.OnClick(func() {
 											switcherOpen.Set(false)
 											state.OpenSubagent(wid)
+											if wid == subID {
+												sheet.Focus()
+											}
 										})
 										opt.Children(func() {
 											ui.Dynamic(func() {

@@ -3655,3 +3655,278 @@ func TestWorkerRosterAndSubagentSwitcherPopoversScrollBounded(t *testing.T) {
 		assertReactiveClean(t, tt)
 	})
 }
+
+func TestOverlayEscapeLayeringAndFocusPreservation(t *testing.T) {
+	t.Run("subagent-switcher-escape-closes-popover-before-sheet", func(t *testing.T) {
+		state := NewSessionState("s-switcher-esc", "Switcher Esc")
+		state.Workers.Set([]WorkerEntry{
+			{ID: "w1", Name: "Worker 1", Status: "running", Summary: "Task 1"},
+			{ID: "w2", Name: "Worker 2", Status: "running", Summary: "Task 2"},
+		})
+		state.OpenSubagent("w1")
+
+		tt := ui.NewTester(func() {
+			ChatView(ChatViewProps{Tokens: testChatTokens(), State: state})
+		}, 760, 560)
+		defer tt.Close()
+		tt.Frame()
+
+		if err := tt.Click("Switch subagent"); err != nil {
+			t.Fatalf("click Switch subagent: %v", err)
+		}
+		tt.Frame()
+		if !state.SubagentSwitcherOpen.Peek() {
+			t.Fatal("expected SubagentSwitcherOpen true after clicking trigger")
+		}
+
+		tt.Key(0, ui.KeyEscape)
+		tt.Frame()
+		if state.SubagentSwitcherOpen.Peek() {
+			t.Fatal("expected first Escape to close switcher popover")
+		}
+		if got := state.ActiveSubagentID.Peek(); got != "w1" {
+			t.Fatalf("expected SubagentSheet to remain open after closing switcher, got %q", got)
+		}
+
+		tt.Key(0, ui.KeyEscape)
+		tt.Frame()
+		if got := state.ActiveSubagentID.Peek(); got != "" {
+			t.Fatalf("expected second Escape to close SubagentSheet, got %q", got)
+		}
+
+		state.OpenSubagent("w1")
+		tt.Frame()
+		if err := tt.Click("Switch subagent"); err != nil {
+			t.Fatalf("reopen Switch subagent: %v", err)
+		}
+		tt.Frame()
+		if err := tt.Focus("Native chat view"); err != nil {
+			t.Fatalf("focus root: %v", err)
+		}
+		tt.Key(0, ui.KeyEscape)
+		tt.Frame()
+		if state.SubagentSwitcherOpen.Peek() || state.ActiveSubagentID.Peek() != "w1" {
+			t.Fatalf("expected root Escape to close switcher only, open=%v sub=%q",
+				state.SubagentSwitcherOpen.Peek(), state.ActiveSubagentID.Peek())
+		}
+		assertReactiveClean(t, tt)
+	})
+
+	t.Run("worker-dock-roster-escape-closes-before-stop-and-find", func(t *testing.T) {
+		state := NewSessionState("s-roster-esc", "Roster Esc")
+		state.Busy.Set(true)
+		state.Workers.Set([]WorkerEntry{
+			{ID: "w1", Name: "Worker 1", Status: "running", Summary: "Working"},
+		})
+		stopCalls := 0
+		actions := &CallbackActions{
+			OnStop: func() { stopCalls++ },
+		}
+
+		tt := ui.NewTester(func() {
+			ChatView(ChatViewProps{Tokens: testChatTokens(), State: state, Actions: actions})
+		}, 760, 560)
+		defer tt.Close()
+		tt.Frame()
+
+		if err := tt.Focus("Message input"); err != nil {
+			t.Fatalf("focus composer: %v", err)
+		}
+		if err := tt.Click("Worker dock roster"); err != nil {
+			t.Fatalf("click Worker dock roster: %v", err)
+		}
+		tt.Frame()
+		if !state.WorkerRosterOpen.Peek() {
+			t.Fatal("expected WorkerRosterOpen true")
+		}
+
+		tt.Key(0, ui.KeyEscape)
+		tt.Frame()
+		if state.WorkerRosterOpen.Peek() {
+			t.Fatal("expected Escape from composer to close WorkerRosterOpen")
+		}
+		if stopCalls != 0 {
+			t.Fatalf("expected Escape closing roster not to abort running turn, stopCalls=%d", stopCalls)
+		}
+
+		tt.Key(0, ui.KeyEscape)
+		tt.Frame()
+		if stopCalls != 1 {
+			t.Fatalf("expected second Escape from composer to stop turn, stopCalls=%d", stopCalls)
+		}
+
+		state.Busy.Set(false)
+		state.ToggleFind(true)
+		tt.Frame()
+		if err := tt.Click("Worker dock roster"); err != nil {
+			t.Fatalf("click Worker dock roster over Find: %v", err)
+		}
+		tt.Frame()
+		tt.Key(0, ui.KeyEscape)
+		tt.Frame()
+		if state.WorkerRosterOpen.Peek() {
+			t.Fatal("expected Escape with Find focused to close WorkerRosterOpen first")
+		}
+		if !state.Find.Open.Peek() {
+			t.Fatal("expected Find bar to remain open when Escape closes WorkerRosterOpen")
+		}
+
+		if err := tt.Focus("Native chat view"); err != nil {
+			t.Fatalf("focus root with Find open: %v", err)
+		}
+		if err := tt.Click("Worker dock roster"); err != nil {
+			t.Fatalf("click Worker dock roster from root over Find: %v", err)
+		}
+		tt.Frame()
+		tt.Key(0, ui.KeyEscape)
+		tt.Frame()
+		if state.WorkerRosterOpen.Peek() || !state.Find.Open.Peek() {
+			t.Fatalf("expected root Escape to close roster before Find, roster=%v find=%v",
+				state.WorkerRosterOpen.Peek(), state.Find.Open.Peek())
+		}
+		assertReactiveClean(t, tt)
+	})
+
+	t.Run("subagent-banner-switch-and-prompt-clear-preserve-escape", func(t *testing.T) {
+		state := NewSessionState("s-sub-focus", "Subagent Focus")
+		state.Workers.Set([]WorkerEntry{
+			{ID: "w1", Name: "Worker 1", Status: "running", Summary: "Task 1"},
+			{ID: "w2", Name: "Worker 2", Status: "needs-you", NeedsAttention: true, Summary: "Needs input"},
+		})
+		state.OpenSubagent("w1")
+
+		tt := ui.NewTester(func() {
+			ChatView(ChatViewProps{Tokens: testChatTokens(), State: state})
+		}, 760, 560)
+		defer tt.Close()
+		tt.Frame()
+
+		if err := tt.Click("Show Worker 2"); err != nil {
+			t.Fatalf("click Show Worker 2: %v", err)
+		}
+		tt.Frame()
+		if got := state.ActiveSubagentID.Peek(); got != "w2" {
+			t.Fatalf("expected switched to w2, got %q", got)
+		}
+		tt.Key(0, ui.KeyEscape)
+		tt.Frame()
+		if got := state.ActiveSubagentID.Peek(); got != "" {
+			t.Fatalf("expected Escape to close SubagentSheet after banner switch, got %q", got)
+		}
+
+		state.ActivePrompt.Set(&PromptRequest{
+			ID:         "p-sub-1",
+			Kind:       "approval",
+			SubagentID: "w2",
+			Title:      "Run command",
+			Summary:    "echo hi",
+		})
+		state.OpenSubagent("w2")
+		tt.Frame()
+		tt.Advance(250 * time.Millisecond)
+
+		if err := tt.Click("Allow once"); err != nil {
+			t.Fatalf("click Allow once on subagent prompt: %v", err)
+		}
+		tt.Frame()
+		if state.ActivePrompt.Peek() != nil {
+			t.Fatal("expected subagent ActivePrompt cleared")
+		}
+		tt.Key(0, ui.KeyEscape)
+		tt.Frame()
+		if got := state.ActiveSubagentID.Peek(); got != "" {
+			t.Fatalf("expected Escape to close SubagentSheet after prompt resolution, got %q", got)
+		}
+		assertReactiveClean(t, tt)
+	})
+
+	t.Run("find-escape-restores-root-hotkeys", func(t *testing.T) {
+		state := NewSessionState("s-find-focus", "Find Focus")
+		state.AppendRow(NewMessageRow("m1", "t1", RoleUser, "hello world", false))
+
+		tt := ui.NewTester(func() {
+			ChatView(ChatViewProps{Tokens: testChatTokens(), State: state})
+		}, 760, 560)
+		defer tt.Close()
+		tt.Frame()
+
+		if err := tt.Focus("Native chat view"); err != nil {
+			t.Fatalf("focus root: %v", err)
+		}
+		tt.Key(ui.Ctrl, ui.KeyF)
+		tt.Frame()
+		if !state.Find.Open.Peek() {
+			t.Fatal("expected Ctrl+F to open Find")
+		}
+
+		tt.Key(0, ui.KeyEscape)
+		tt.Frame()
+		if state.Find.Open.Peek() {
+			t.Fatal("expected Escape to close Find")
+		}
+
+		tt.Key(ui.Ctrl, ui.KeyF)
+		tt.Frame()
+		if !state.Find.Open.Peek() {
+			t.Fatal("expected second Ctrl+F to reopen Find without clicking pane")
+		}
+
+		tt.Key(0, ui.KeyEscape)
+		tt.Frame()
+		tt.Key(ui.Ctrl, ui.KeyEqual)
+		tt.Frame()
+		if got := state.FontScale.Peek(); got != DefaultFontScale+5 {
+			t.Fatalf("expected Ctrl+= to work after Find closes, got FontScale=%d", got)
+		}
+		assertReactiveClean(t, tt)
+	})
+
+	t.Run("lightbox-next-image-on-last-slide-preserves-escape", func(t *testing.T) {
+		state := NewSessionState("s-lb-focus", "Lightbox Focus")
+		tt := ui.NewTester(func() {
+			ChatView(ChatViewProps{Tokens: testChatTokens(), State: state})
+		}, 760, 560)
+		defer tt.Close()
+		tt.Frame()
+
+		state.OpenLightboxGallery([]LightboxImage{
+			{Title: "first.png", Path: "D:\\dev\\first.png"},
+			{Title: "second.png", Path: "D:\\dev\\second.png"},
+		}, 0)
+		tt.Frame()
+
+		if err := tt.Click("Next image"); err != nil {
+			t.Fatalf("click Next image: %v", err)
+		}
+		tt.Frame()
+		if got := state.LightboxIndex.Peek(); got != 1 {
+			t.Fatalf("expected LightboxIndex=1 after clicking Next image, got %d", got)
+		}
+
+		tt.Key(0, ui.KeyEscape)
+		tt.Frame()
+		if state.Lightbox.Peek() != nil {
+			t.Fatal("expected Escape to close Lightbox after Next image becomes disabled")
+		}
+
+		state.OpenLightboxGallery([]LightboxImage{
+			{Title: "first.png", Path: "D:\\dev\\first.png"},
+			{Title: "second.png", Path: "D:\\dev\\second.png"},
+		}, 0)
+		tt.Frame()
+		if err := tt.Focus("Next image"); err != nil {
+			t.Fatalf("focus Next image: %v", err)
+		}
+		tt.Key(0, ui.KeyEnter)
+		tt.Frame()
+		if got := state.LightboxIndex.Peek(); got != 1 {
+			t.Fatalf("expected Enter on focused Next image to advance to 1, got %d", got)
+		}
+		tt.Key(0, ui.KeyEscape)
+		tt.Frame()
+		if state.Lightbox.Peek() != nil {
+			t.Fatal("expected Escape to close Lightbox after keyboard Next image disables button")
+		}
+		assertReactiveClean(t, tt)
+	})
+}

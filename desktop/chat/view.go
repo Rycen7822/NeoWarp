@@ -114,6 +114,10 @@ func ChatView(props ChatViewProps) ui.Element {
 				return true
 			}
 			if subagentOpen {
+				if state.SubagentSwitcherOpen != nil && state.SubagentSwitcherOpen.Peek() {
+					state.SubagentSwitcherOpen.Set(false)
+					return true
+				}
 				state.CloseSubagent()
 				return true
 			}
@@ -195,6 +199,13 @@ func ChatView(props ChatViewProps) ui.Element {
 			return ok
 		}, func(open, prev bool) {
 			if prev && !open && (state.Lightbox == nil || state.Lightbox.Peek() == nil) {
+				root.Focus()
+			}
+		})
+	}
+	if state.Find != nil && state.Find.Open != nil {
+		ui.Watch(state.Find.Open.Get, func(open, prev bool) {
+			if prev && !open && !hasActiveSubagent() && (state.Lightbox == nil || state.Lightbox.Peek() == nil) {
 				root.Focus()
 			}
 		})

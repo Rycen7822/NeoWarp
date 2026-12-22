@@ -193,7 +193,7 @@ func lightboxIconButton(
 		ChatRadiusSM,
 		s.Disabled(s.Opacity(0.36), s.Background(s.Transparent), s.Cursor(s.CursorDefault)),
 	)
-	btn := ui.Row().Role(ui.RoleButton).Label(label).Tooltip(tooltip).Focusable().
+	btn := ui.Row().Role(ui.RoleButton).Label(label).Tooltip(tooltip).Focusable().KeepFocus().
 		Style(append(attrs, extra...)...)
 	btn.OnClick(onClick)
 	btn.Children(content)
@@ -252,10 +252,6 @@ func RenderImageLightbox(t kit.Tokens, state *SessionState) {
 				copied.Set(false)
 			}
 		}
-
-		ui.Watch(state.Lightbox.Get, func(_, _ *LightboxImage) {
-			resetTransient()
-		})
 
 		scrim := ui.Box().Style(
 			s.Position(s.Absolute),
@@ -411,6 +407,19 @@ func RenderImageLightbox(t kit.Tokens, state *SessionState) {
 		overlay.Focus()
 		if c != nil {
 			c.Post(func() { overlay.Focus() })
+		}
+		ui.Watch(state.Lightbox.Get, func(cur, prev *LightboxImage) {
+			resetTransient()
+			if cur != nil && cur != prev {
+				overlay.Focus()
+			}
+		})
+		if state.LightboxIndex != nil {
+			ui.Watch(state.LightboxIndex.Get, func(cur, prev int) {
+				if cur != prev && cur >= 0 && state.Lightbox.Peek() != nil {
+					overlay.Focus()
+				}
+			})
 		}
 
 		overlay.Children(func() {
