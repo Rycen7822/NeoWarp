@@ -13,12 +13,10 @@ import (
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
 
-// ErrTransportClosed indicates the underlying adapter transport or peer closed unexpectedly.
 var ErrTransportClosed = errors.New("adapters: transport closed")
 
-// ErrSessionRestoreFailed indicates the provider rejected resuming or loading a
-// persisted session ID (for example, deleted or unreadable on disk), so callers
-// may recover by opening a fresh native session and carrying over prior context.
+// ErrSessionRestoreFailed indicates the provider rejected resuming a saved ID;
+// callers may recover by opening a fresh native session with carried-over context.
 var ErrSessionRestoreFailed = errors.New("adapters: saved provider session could not be restored")
 
 type PermissionMode string
@@ -189,7 +187,6 @@ type Adapter interface {
 	ProbeModels(ctx context.Context, scope catalog.Scope) (catalog.ProbeResult, error)
 }
 
-// ResolveCommand returns the first non-blank trimmed value from candidates.
 func ResolveCommand(candidates ...string) string {
 	for _, c := range candidates {
 		if trimmed := strings.TrimSpace(c); trimmed != "" {

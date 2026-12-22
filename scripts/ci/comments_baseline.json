@@ -1,31 +1,8 @@
 {
   "schema_version": 1,
-  "total": 36,
+  "total": 4,
   "files": {
-    "assets/bootstrap/bash.sh": 4,
-    "assets/bootstrap/wsl_zsh_init.sh": 2,
-    "assets/bootstrap/zsh.sh": 1,
-    "cmd/neowarp-shim/gc.go": 1,
-    "desktop/declarative/declarative_test.go": 1,
-    "desktop/declarative/stream.go": 1,
-    "desktop/preview/links.go": 2,
-    "desktop/workspace/warp_input.go": 1,
-    "platform/diag/minidump_windows.go": 2,
-    "platform/ipc/endpoint.go": 1,
-    "platform/ipc/ipc_windows.go": 1,
-    "platform/ipc/ipc_windows_test.go": 2,
-    "platform/procutil/job_reaper.go": 2,
-    "core/scheduler/policy/contract.go": 2,
-    "runtime/terminal/shell/osc_parser_test.go": 1,
-    "runtime/terminal/shell/scripts.go": 1,
-    "runtime/terminal/shell/wsl_bootstrap.go": 1,
-    "runtime/terminal/ssh/command.go": 1,
-    "core/workspace/git/parse.go": 2,
-    "core/workspace/git/service.go": 1,
-    "core/workspace/sessions/command.go": 1,
-    "core/workspace/sessions/tool_changes.go": 1,
-    "packaging/windows/neowarp-ade.iss": 1,
-    "scripts/ci/check_no_webview.ps1": 2,
-    "scripts/ci/check_no_webview_unix.sh": 1
+    "assets/bootstrap/bash.sh": 3,
+    "assets/bootstrap/wsl_zsh_init.sh": 1
   }
 }

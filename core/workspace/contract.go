@@ -32,10 +32,8 @@ func (k HostKind) Valid() bool {
 // distribution name for WSL, and the configured runner ID for remote hosts.
 type HostID string
 
-// WorkspaceID is a stable, opaque workspace identifier.
 type WorkspaceID string
 
-// Host identifies where a workspace executes.
 type Host struct {
 	Kind HostKind `json:"kind"`
 	ID   HostID   `json:"id"`
@@ -59,7 +57,6 @@ func (h Host) Validate() error {
 	return nil
 }
 
-// Workspace is the persisted, host-scoped workspace identity.
 type Workspace struct {
 	ID   WorkspaceID `json:"workspace_id"`
 	Host Host        `json:"host"`
@@ -107,9 +104,8 @@ func isASCIILetter(b byte) bool { return (b|0x20) >= 'a' && (b|0x20) <= 'z' }
 // e.g. a \\wsl$ path of another distro or a drive path inside a remote workspace.
 var ErrForeignPath = errors.New("workspace: path does not belong to this host")
 
-// PathMapper converts paths between the GUI process and one workspace host.
-// Implementations are pure string transforms (no file system access) and
-// never splice paths into shell command lines.
+// PathMapper converts paths between the GUI process and one workspace host
+// using pure string transforms without file system access or shell splicing.
 type PathMapper interface {
 	// ToNative returns a path the GUI process can open: unchanged for local
 	// hosts, \\wsl.localhost\<distro>\... for Linux paths of a WSL host.
@@ -117,10 +113,8 @@ type PathMapper interface {
 	// ToLinux returns the absolute Linux path inside the host, accepting Linux
 	// paths and UNC/extended UNC forms of the same distro. Local hosts return ErrForeignPath.
 	ToLinux(path string) (string, error)
-	// ClipboardForm returns the text placed on the clipboard by "Copy Path".
-	// For a WSL host every absolute path (Linux, UNC, extended UNC) becomes the
-	// Linux absolute path. File URIs and repository-relative paths (PathOther)
-	// are returned untouched. Local hosts return path unchanged.
+	// ClipboardForm formats "Copy Path" text: WSL converts distro absolute paths to
+	// Linux form, leaves PathOther (URIs/relative) untouched; local returns path unchanged.
 	ClipboardForm(path string) string
 }
 
@@ -217,7 +211,6 @@ type StatusEntry struct {
 	Worktree byte
 }
 
-// RepoStatus is the repository state shown by the Git status bar and review panel.
 type RepoStatus struct {
 	Branch   string
 	Upstream string
@@ -249,16 +242,13 @@ type GitService interface {
 	ShowBlob(ctx context.Context, root, spec string) ([]byte, error)
 }
 
-// LSPConn is a JSON-RPC connection to one language server.
 type LSPConn interface {
 	Call(ctx context.Context, method string, params, result any) error
 	Notify(ctx context.Context, method string, params any) error
 }
 
-// LSPManager starts language servers lazily per (language, workspace). Each
-// Acquire returns a release func; servers are reference counted and the last
-// release stops the server. Release is idempotent. No server starts merely
-// because a language is detected.
+// LSPManager lazily starts ref-counted language servers per (language, workspace);
+// release is idempotent, the last release stops the server, and detection never starts one.
 type LSPManager interface {
 	Acquire(ctx context.Context, lang string, ws Workspace) (conn LSPConn, release func(), err error)
 }

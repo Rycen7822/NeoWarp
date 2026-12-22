@@ -9,9 +9,8 @@ const openUIGuideExample = "```openui\n" +
 	"Button(\"Approve\", Action([@ToAssistant(\"Approved release\")]), \"primary\")])\n" +
 	"```"
 
-// OpenUIGuide returns the concise high-signal OpenUI Lang 1.0 summary injected
-// into NeoWarp Bot sessions (never regular Chat sessions). Full catalogs for
-// all 60 @Functions and advanced charts live in OPENUI_REFERENCE.md.
+// OpenUIGuide returns the compact OpenUI Lang 1.0 summary injected only into Bot
+// sessions (never regular Chat); full catalogs live in OPENUI_REFERENCE.md.
 func OpenUIGuide() string {
 	lines := []string{
 		"### OpenUI Interactive Views, Diagrams, SVG & LaTeX",
@@ -62,7 +61,6 @@ func OpenUIGuide() string {
 	return strings.Join(lines, "\n")
 }
 
-// OpenUIGuideExample returns the canonical fenced example embedded in OpenUIGuide.
 func OpenUIGuideExample() string {
 	return openUIGuideExample
 }

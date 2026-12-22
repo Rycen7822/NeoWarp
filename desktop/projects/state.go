@@ -43,7 +43,7 @@ const (
 	RowStatusHeader
 )
 
-// Row is a comparable, flattened virtualized list entry rendered by ui.List.
+// Row is a comparable flattened list entry for ui.List and slices.Equal.
 type Row struct {
 	Kind           RowKind
 	Key            string
@@ -181,7 +181,7 @@ func (st *State) now() time.Time {
 	return time.Now().UTC()
 }
 
-// SetCatalog replaces the cached project catalog snapshot with a defensive copy.
+// SetCatalog replaces the catalog snapshot with a defensive copy.
 func (st *State) SetCatalog(snap rpcv1.CatalogSnapshot) {
 	if st == nil || st.Catalog == nil {
 		return
@@ -215,8 +215,7 @@ func (st *State) SetActiveChatSession(sessionID string) {
 	st.ActiveChatSessionID.Set(sessionID)
 }
 
-// SelectByPointer updates the active workspace/chat target from a sidebar
-// pointer click so the active highlight glides smoothly.
+// SelectByPointer activates a workspace/chat from a pointer click so the active highlight glides.
 func (st *State) SelectByPointer(workspaceID, sessionID string) {
 	if st == nil {
 		return
@@ -230,8 +229,7 @@ func (st *State) SelectByPointer(workspaceID, sessionID string) {
 	st.SetActiveChatSession(sessionID)
 }
 
-// SyncActiveBinding updates active selection from tab switching or keyboard
-// navigation, snapping without glide whenever the target actually changed.
+// SyncActiveBinding updates active selection from tabs/keyboard, disabling glide when changed.
 func (st *State) SyncActiveBinding(workspaceID, sessionID string) {
 	if st == nil {
 		return
@@ -515,8 +513,7 @@ func (st *State) VisibleRows() []Row {
 	return rows
 }
 
-// ActivityRows returns reactive L3 attention rows across all visible workspaces
-// for the in-place Activity view (running, needs_approval, failed, or unread).
+// ActivityRows reactively returns attention-requiring L3 agent rows across visible workspaces.
 func (st *State) ActivityRows() []Row {
 	if st == nil || st.Catalog == nil {
 		return nil

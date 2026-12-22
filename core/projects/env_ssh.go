@@ -41,7 +41,7 @@ var forbiddenSSHOptions = map[string]struct{}{
 }
 
 // ValidateSSHConfig validates host, credentials, paths, ProxyJump, and -o
-// directives using the same forbidden-directive blocklist as internal/terminal/ssh.
+// directives using the same forbidden-directive blocklist as runtime/terminal/ssh.
 func ValidateSSHConfig(cfg SSHConfig) error {
 	if err := validateSSHHost(cfg.Host); err != nil {
 		return err
@@ -134,9 +134,8 @@ func BuildSSHExecArgs(cfg SSHConfig, remoteDir string, remoteArgv []string) ([]s
 	return args, nil
 }
 
-// ParseSSHConfigFile safely parses an OpenSSH client config file (such as
-// ~/.ssh/config) into validated concrete host candidates, skipping wildcards,
-// Match blocks, and entries containing disallowed directives.
+// ParseSSHConfigFile parses an OpenSSH config file (default ~/.ssh/config) into
+// validated host candidates, skipping wildcards, Match blocks, and unsafe directives.
 func ParseSSHConfigFile(configPath string) ([]SSHConfigCandidate, error) {
 	resolved := strings.TrimSpace(configPath)
 	if resolved == "" {

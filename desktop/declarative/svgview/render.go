@@ -20,9 +20,6 @@ const (
 	maxShownWarningItems            = 6
 )
 
-// Labels configures user-facing strings for View. Empty fields fall back to
-// concise English defaults so callers can supply localized i18n strings without
-// coupling svgview to specific catalog keys.
 type Labels struct {
 	Title      string
 	Preview    string
@@ -35,7 +32,6 @@ type Labels struct {
 	Warning    string
 }
 
-// Props configures a native SVG preview/source card rendered by View.
 type Props struct {
 	Tokens            kit.Tokens
 	Source            string
@@ -88,9 +84,6 @@ func surfaceColors(p theme.DerivedPalette) (cardBg, canvasBg theme.RGBA) {
 	return p.Surface3, p.Surface2
 }
 
-// View renders a native SVG preview card with header badges, Preview/Source
-// toggle, Copy button, optional 2x Lightbox callback, streaming holdback, and
-// graceful source fallback on parse errors.
 func View(props Props) ui.Element {
 	t := kit.ResolveTokensOrDefault(props.Tokens)
 	p := t.Palette

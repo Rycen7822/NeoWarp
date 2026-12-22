@@ -17,7 +17,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// ComponentNode is an evaluated, schema-validated OpenUI component instance.
 type ComponentNode struct {
 	Type        string
 	StatementID string
@@ -26,12 +25,10 @@ type ComponentNode struct {
 	locals      map[string]any
 }
 
-// BindingRef represents a two-way $state binding on a bindable component prop.
 type BindingRef struct {
 	Var string
 }
 
-// ActionStep is one atomic action step inside an ActionPlan.
 type ActionStep struct {
 	Action   string
 	Args     []any
@@ -39,12 +36,10 @@ type ActionStep struct {
 	locals   map[string]any
 }
 
-// ActionPlan is an ordered sequence of actions triggered by an interactive control.
 type ActionPlan struct {
 	Actions []ActionStep
 }
 
-// Diagnostic reports a non-crashing parser, validation, or runtime error.
 type Diagnostic struct {
 	Source      string `json:"source"`
 	Code        string `json:"code"`
@@ -71,7 +66,6 @@ type MutationDef struct {
 	ArgsExpr Expr
 }
 
-// Document is the immutable result of parsing and evaluating an OpenUI program.
 type Document struct {
 	Library       *LibrarySpec
 	Root          *ComponentNode
@@ -89,14 +83,12 @@ type Document struct {
 	Streaming     bool
 }
 
-// FormFieldValue stores one form input's value and component type.
 type FormFieldValue struct {
 	Value         any    `json:"value"`
 	ComponentType string `json:"componentType"`
 }
 
-// ActionEvent is the typed, host-handled event emitted by OpenUI actions.
-// Renderers NEVER execute shell/network/URL side effects directly.
+// ActionEvent is a typed host-handled event; renderers never perform shell/network/URL side effects directly.
 type ActionEvent struct {
 	Type                 string         `json:"type"`
 	HumanFriendlyMessage string         `json:"humanFriendlyMessage"`
@@ -105,13 +97,11 @@ type ActionEvent struct {
 	FormState            map[string]any `json:"formState,omitempty"`
 }
 
-// ToolCallRecord logs a host tool invocation performed by a Query or Mutation.
 type ToolCallRecord struct {
 	Tool string         `json:"tool"`
 	Args map[string]any `json:"args"`
 }
 
-// ToolHandler executes a host-provided tool for Query or Mutation statements.
 type ToolHandler func(tool string, args map[string]any) (any, error)
 
 type mutationResult struct {
@@ -120,8 +110,6 @@ type mutationResult struct {
 	errMsg any
 }
 
-// Runtime holds live reactive $state signals, form scopes, and query/mutation
-// results for an active OpenUI Document.
 type Runtime struct {
 	mu             sync.RWMutex
 	doc            *Document
@@ -177,17 +165,14 @@ func (rt *Runtime) SetToolHandler(fn ToolHandler) {
 	rt.mu.Unlock()
 }
 
-// Revision returns a reactive signal bumped whenever state or query data changes.
 func (rt *Runtime) Revision() ui.Reader[uint64] {
 	return rt.rev
 }
 
-// DocRevision returns a reactive signal bumped only when SyncDocument binds a new document.
 func (rt *Runtime) DocRevision() ui.Reader[uint64] {
 	return rt.docRev
 }
 
-// QueryRevision returns a reactive signal bumped when query or mutation results update.
 func (rt *Runtime) QueryRevision() ui.Reader[uint64] {
 	return rt.queryRev
 }
@@ -198,8 +183,7 @@ func (rt *Runtime) CurrentDocument() *Document {
 	return rt.doc
 }
 
-// Signal returns the reactive *ui.Signal[any] backing stateVar (creating it on
-// demand so bindings subscribe directly to individual $state keys).
+// Signal returns the per-key reactive *ui.Signal[any] for stateVar, creating it on demand.
 func (rt *Runtime) Signal(stateVar string) *ui.Signal[any] {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
@@ -211,7 +195,7 @@ func (rt *Runtime) Signal(stateVar string) *ui.Signal[any] {
 	return sig
 }
 
-// GetState reads stateVar without subscribing.
+// GetState reads stateVar without creating a reactive subscription.
 func (rt *Runtime) GetState(stateVar string) any {
 	rt.mu.RLock()
 	sig := rt.signals[stateVar]
@@ -222,7 +206,7 @@ func (rt *Runtime) GetState(stateVar string) any {
 	return sig.Peek()
 }
 
-// SetState updates stateVar as a user/action write and re-runs dependent queries.
+// SetState records a user/action write to stateVar and re-runs dependent queries.
 func (rt *Runtime) SetState(stateVar string, val any) {
 	sig := rt.Signal(stateVar)
 	rt.mu.Lock()
@@ -233,9 +217,7 @@ func (rt *Runtime) SetState(stateVar string, val any) {
 	rt.runQueriesIfNeeded()
 }
 
-// ResetState restores each named $state variable to its declared default and
-// synchronizes or clears matching entries in formFields/pageFields so
-// post-reset submits never resend stale pre-reset values.
+// ResetState restores vars to their declared defaults and syncs or clears bound form/page fields.
 func (rt *Runtime) ResetState(vars ...string) {
 	for _, name := range vars {
 		rt.mu.Lock()
@@ -272,7 +254,6 @@ func (rt *Runtime) ResetState(vars ...string) {
 	rt.runQueriesIfNeeded()
 }
 
-// StateSnapshot returns a shallow copy of all live $state values.
 func (rt *Runtime) StateSnapshot() map[string]any {
 	rt.mu.RLock()
 	defer rt.mu.RUnlock()
@@ -353,8 +334,6 @@ func (rt *Runtime) registerFormValidator(formName, fieldName string, fn func() b
 	}
 }
 
-// ValidateForm runs all registered field validators for formName and returns
-// true only when every field passes validation.
 func (rt *Runtime) ValidateForm(formName string) bool {
 	if rt == nil {
 		return true
@@ -394,7 +373,6 @@ func (rt *Runtime) SetFormField(formName, fieldName string, val any, componentTy
 	rt.bumpRevision()
 }
 
-// FormStateSnapshot builds the formState map attached to emitted ActionEvents.
 func (rt *Runtime) FormStateSnapshot(formName string) map[string]any {
 	rt.mu.RLock()
 	defer rt.mu.RUnlock()
@@ -441,8 +419,7 @@ func (rt *Runtime) FormStateSnapshot(formName string) map[string]any {
 	return out
 }
 
-// ToolCalls returns recorded host tool calls in invocation order (deduplicating
-// consecutive identical calls per OpenUI 1.0 conformance rules).
+// ToolCalls returns recorded host tool calls, deduplicating consecutive identical calls per OpenUI 1.0.
 func (rt *Runtime) ToolCalls() []ToolCallRecord {
 	rt.mu.RLock()
 	defer rt.mu.RUnlock()
@@ -508,8 +485,7 @@ func (rt *Runtime) bindDocumentQuiet(doc *Document) {
 	}
 }
 
-// SyncDocument binds doc to the runtime, initializing unseen $state defaults
-// without overwriting user-edited state, and runs queries once stream ends.
+// SyncDocument binds doc without overwriting user-edited $state and runs queries once streaming ends.
 func (rt *Runtime) SyncDocument(doc *Document) {
 	if rt == nil || doc == nil {
 		return
@@ -662,9 +638,7 @@ func (rt *Runtime) execQuery(doc *Document, tools ToolHandler, name string, qd *
 	return true, succeeded
 }
 
-// QueryLoading returns a sorted snapshot of query statement IDs currently in
-// flight. Safe to call concurrently or from reactive views subscribed to
-// QueryRevision.
+// QueryLoading returns a sorted snapshot of in-flight query IDs (safe concurrently).
 func (rt *Runtime) QueryLoading() []string {
 	if rt == nil {
 		return nil
@@ -684,8 +658,6 @@ func (rt *Runtime) QueryLoading() []string {
 	return out
 }
 
-// QueryErrors returns a shallow copy of per-query error diagnostics for queries
-// whose most recent execution failed.
 func (rt *Runtime) QueryErrors() map[string]Diagnostic {
 	if rt == nil {
 		return map[string]Diagnostic{}
@@ -699,8 +671,6 @@ func (rt *Runtime) QueryErrors() map[string]Diagnostic {
 	return out
 }
 
-// QueryErrorList returns all current query error diagnostics ordered by
-// StatementID.
 func (rt *Runtime) QueryErrorList() []Diagnostic {
 	if rt == nil {
 		return nil
@@ -718,9 +688,7 @@ func (rt *Runtime) QueryErrorList() []Diagnostic {
 	return out
 }
 
-// RefreshScheduleSeconds returns positive RefreshSeconds intervals declared on
-// the active Document's queries so renderers can schedule periodic refreshes via
-// MyGo ui.Context.After timers without background goroutine leaks.
+// RefreshScheduleSeconds returns positive per-query RefreshSeconds intervals for UI-timer scheduling.
 func (rt *Runtime) RefreshScheduleSeconds() map[string]float64 {
 	if rt == nil {
 		return map[string]float64{}
@@ -741,8 +709,7 @@ func (rt *Runtime) RefreshScheduleSeconds() map[string]float64 {
 	return out
 }
 
-// RefreshQuery forces an immediate re-execution of query statement id and bumps
-// QueryRevision when it runs. Returns true if the query executed and succeeded.
+// RefreshQuery forces immediate re-execution of query id, returning true if it ran and succeeded.
 func (rt *Runtime) RefreshQuery(id string) bool {
 	if rt == nil || id == "" {
 		return false
@@ -765,9 +732,7 @@ func (rt *Runtime) RefreshQuery(id string) bool {
 	return succeeded
 }
 
-// RefreshDueQueries refreshes the specified query IDs (or every query with a
-// positive RefreshSeconds interval when ids is empty) in topological order and
-// bumps QueryRevision once if any query ran.
+// RefreshDueQueries refreshes ids (or all queries with positive RefreshSeconds if empty) in topological order.
 func (rt *Runtime) RefreshDueQueries(ids ...string) bool {
 	if rt == nil {
 		return false
@@ -943,9 +908,7 @@ func (rt *Runtime) queryBlockedByDep(queryID string, deps []string, blocked map[
 	return false
 }
 
-// DispatchAction executes an ActionPlan sequentially, updating reactive $state,
-// awaiting @Run mutations (halting subsequent steps on failure), and emitting
-// typed ActionEvents to onEvent without executing direct OS/network side effects.
+// DispatchAction runs plan sequentially (halting after failed @Run mutations) and emits ActionEvents.
 func (rt *Runtime) DispatchAction(plan *ActionPlan, formName string, onEvent func(ActionEvent)) {
 	if rt == nil || plan == nil {
 		return
@@ -1228,14 +1191,11 @@ func validateOpenURL(raw string) (string, bool) {
 	return trimmed, true
 }
 
-// SafeOpenURL validates an http/https URL before a desktop host opens it externally.
 func SafeOpenURL(raw string) (string, bool) {
 	return validateOpenURL(raw)
 }
 
-// ExtractOpenUIContext returns the raw payload of the winning ]]>openui:context
-// section from raw (the last context block following the last content marker),
-// preserving host/form state instead of discarding it.
+// ExtractOpenUIContext returns the last ]]>openui:context section following the last content marker.
 func ExtractOpenUIContext(raw string) (string, bool) {
 	if !strings.Contains(raw, "]]>openui:") {
 		return "", false
@@ -1279,9 +1239,7 @@ func ExtractOpenUIContext(raw string) (string, bool) {
 	return strings.TrimSpace(strings.Join(sections[winContext].lines, "\n")), true
 }
 
-// ParseOpenUIContext extracts and decodes the ]]>openui:context JSON payload
-// from raw. When a context section is present, it returns the decoded JSON
-// value (or nil if not valid JSON), the raw section text, and ok=true.
+// ParseOpenUIContext extracts and decodes ]]>openui:context, returning (decodedOrNil, raw, found).
 func ParseOpenUIContext(raw string) (any, string, bool) {
 	rawCtx, found := ExtractOpenUIContext(raw)
 	if !found {
@@ -1297,8 +1255,6 @@ func ParseOpenUIContext(raw string) (any, string, bool) {
 	return parsed, rawCtx, true
 }
 
-// FormatOpenUIContext wraps OpenUI source content with an optional
-// ]]>openui:context JSON payload and optional ]]>openui:end terminator.
 func FormatOpenUIContext(content string, ctx any, includeEnd bool) (string, error) {
 	var b strings.Builder
 	b.WriteString("]]>openui:content\n")
@@ -1325,8 +1281,6 @@ func FormatOpenUIContext(content string, ctx any, includeEnd bool) (string, erro
 	return b.String(), nil
 }
 
-// ParseBatchWithContext parses OpenUI source via ParseBatch and preserves any
-// embedded ]]>openui:context JSON payload on Document.ContextJSON.
 func ParseBatchWithContext(lib *LibrarySpec, source string) *Document {
 	doc := ParseBatch(lib, source)
 	if doc != nil {
@@ -1376,8 +1330,7 @@ func extractContextStateMap(rawOrJSON string) map[string]any {
 	return out
 }
 
-// ApplyOpenUIContext hydrates $state signals in rt from a ]]>openui:context
-// envelope or raw JSON context payload and runs any newly affected queries.
+// ApplyOpenUIContext hydrates $state signals from a context envelope/JSON and runs affected queries.
 func (rt *Runtime) ApplyOpenUIContext(rawOrJSON string) bool {
 	if rt == nil {
 		return false
@@ -1397,9 +1350,7 @@ func (rt *Runtime) ApplyOpenUIContext(rawOrJSON string) bool {
 	return true
 }
 
-// FormatActionMessage formats a continue_conversation ActionEvent together with
-// any captured form fields and action context into a deterministic message for
-// the active Bot or WorkItem reply channel.
+// FormatActionMessage formats ev and its captured form fields into a deterministic reply message.
 func FormatActionMessage(ev ActionEvent) string {
 	var b strings.Builder
 	msg := strings.TrimSpace(ev.HumanFriendlyMessage)
@@ -2991,8 +2942,7 @@ func toMapAny(v any) map[string]any {
 	return map[string]any{}
 }
 
-// Summarize produces the canonical OpenUI 1.0 JSON summary matching Appendix B
-// conformance expectations.
+// Summarize produces the canonical OpenUI 1.0 Appendix B conformance summary.
 func (d *Document) Summarize() map[string]any {
 	if d == nil {
 		return map[string]any{

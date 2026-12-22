@@ -5,8 +5,7 @@ import (
 	"math"
 )
 
-// Win32 WM_NCHITTEST hit-test result constants shared across platforms so
-// hit-test evaluation and tests remain portable.
+// Win32 WM_NCHITTEST constants shared across platforms for portable evaluation and tests.
 const (
 	HTClient    uintptr = 1
 	HTMinButton uintptr = 8
@@ -14,15 +13,11 @@ const (
 	HTClose     uintptr = 20
 )
 
-// ErrSnapSubclassUnsupported is returned by AttachMaximizeSnapSubclass on
-// non-Windows platforms where Win32 Snap Layouts subclassing is unnecessary.
 var ErrSnapSubclassUnsupported = errors.New("kit: win32 maximize snap subclass is only supported on windows")
 
-// ErrInvalidHWND is returned when AttachMaximizeSnapSubclass receives HWND 0.
 var ErrInvalidHWND = errors.New("kit: invalid window handle 0")
 
-// RectPx defines an axis-aligned rectangle in physical client pixels
-// ([Left, Right) x [Top, Bottom)), matching Win32 RECT semantics.
+// RectPx is a half-open [Left, Right) x [Top, Bottom) physical client-pixel rect matching Win32 RECT.
 type RectPx struct {
 	Left   int32
 	Top    int32
@@ -30,12 +25,10 @@ type RectPx struct {
 	Bottom int32
 }
 
-// Empty reports whether r has non-positive width or height.
 func (r RectPx) Empty() bool {
 	return r.Right <= r.Left || r.Bottom <= r.Top
 }
 
-// Contains reports whether client pixel coordinate (x, y) lies inside r.
 func (r RectPx) Contains(x, y int32) bool {
 	if r.Empty() {
 		return false
@@ -43,8 +36,6 @@ func (r RectPx) Contains(x, y int32) bool {
 	return x >= r.Left && x < r.Right && y >= r.Top && y < r.Bottom
 }
 
-// RectPxFromDIPs converts a logical DIP rectangle and display scale factor
-// (e.g. 1.0, 1.25, 1.5, 2.0) into physical client pixel bounds.
 func RectPxFromDIPs(x, y, w, h, scale float32) RectPx {
 	if scale <= 0 {
 		scale = 1
@@ -59,10 +50,7 @@ func RectPxFromDIPs(x, y, w, h, scale float32) RectPx {
 	return RectPx{Left: left, Top: top, Right: right, Bottom: bottom}
 }
 
-// EvaluateMaximizeHitTest applies the Win11 Snap Layouts hit-test override:
-// when the default handler returns HTClient and (clientX, clientY) falls inside
-// bounds, it promotes the result to HTMaxButton so Windows 11 displays Snap
-// Layouts on hover. All other hit-test results are preserved unchanged.
+// EvaluateMaximizeHitTest promotes HTClient hits inside bounds to HTMaxButton for Win11 Snap Layouts.
 func EvaluateMaximizeHitTest(baseHit uintptr, clientX, clientY int32, bounds RectPx) uintptr {
 	if baseHit == HTClient && bounds.Contains(clientX, clientY) {
 		return HTMaxButton

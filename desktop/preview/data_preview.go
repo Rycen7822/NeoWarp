@@ -16,8 +16,7 @@ import (
 	"github.com/egoist/mygo/ui/editor"
 )
 
-// OpenNotebookFile reads and parses a local/WSL .ipynb file into a read-only
-// native NotebookView preview, falling back to raw text view on parse failure.
+// OpenNotebookFile parses a .ipynb file into ModeNotebook, falling back to bounded text preview.
 func (ps *PanelState) OpenNotebookFile(ctx context.Context, link ResolvedLink) error {
 	if err := ValidateLinkTarget(link); err != nil {
 		ps.setError(link, classifyPreviewError(link.HostPath, err))
@@ -34,8 +33,6 @@ func (ps *PanelState) OpenNotebookFile(ctx context.Context, link ResolvedLink) e
 	return ps.OpenNotebookBytes(ctx, link, raw)
 }
 
-// OpenNotebookBytes parses raw .ipynb bytes into ModeNotebook, falling back to
-// bounded read-only text preview when JSON/nbformat parsing fails.
 func (ps *PanelState) OpenNotebookBytes(ctx context.Context, link ResolvedLink, raw []byte) error {
 	if err := ValidateLinkTarget(link); err != nil {
 		ps.setError(link, classifyPreviewError(link.HostPath, err))
@@ -73,8 +70,7 @@ func (ps *PanelState) OpenNotebookBytes(ctx context.Context, link ResolvedLink, 
 	return nil
 }
 
-// OpenTabularFile reads and parses a CSV or TSV file into ModeTabular with
-// built-in search, sort, and Auto-Chart controls, falling back to raw text on failure.
+// OpenTabularFile parses a CSV/TSV file into ModeTabular, falling back to bounded text preview.
 func (ps *PanelState) OpenTabularFile(ctx context.Context, link ResolvedLink) error {
 	if err := ValidateLinkTarget(link); err != nil {
 		ps.setError(link, classifyPreviewError(link.HostPath, err))
@@ -91,8 +87,6 @@ func (ps *PanelState) OpenTabularFile(ctx context.Context, link ResolvedLink) er
 	return ps.OpenTabularBytes(ctx, link, raw)
 }
 
-// OpenTabularBytes parses raw CSV/TSV bytes into ModeTabular, gracefully
-// falling back to bounded read-only text preview when delimited parsing fails.
 func (ps *PanelState) OpenTabularBytes(ctx context.Context, link ResolvedLink, raw []byte) error {
 	if err := ValidateLinkTarget(link); err != nil {
 		ps.setError(link, classifyPreviewError(link.HostPath, err))
@@ -130,8 +124,7 @@ func (ps *PanelState) OpenTabularBytes(ctx context.Context, link ResolvedLink, r
 	return nil
 }
 
-// OpenSQLiteFile opens a SQLite database strictly read-only (mode=ro) via
-// dataview.InspectSQLite and renders its tables, schema, and bounded rows.
+// OpenSQLiteFile opens a SQLite DB strictly read-only (mode=ro) into ModeSQLite.
 func (ps *PanelState) OpenSQLiteFile(ctx context.Context, link ResolvedLink, table string) error {
 	if err := ValidateLinkTarget(link); err != nil {
 		ps.setError(link, classifyPreviewError(link.HostPath, err))
@@ -174,7 +167,6 @@ func (ps *PanelState) OpenSQLiteFile(ctx context.Context, link ResolvedLink, tab
 	return nil
 }
 
-// SelectSQLiteTable switches the active table in an open read-only SQLite preview.
 func (ps *PanelState) SelectSQLiteTable(table string) error {
 	ps.mu.Lock()
 	if ps.mode != ModeSQLite {
@@ -186,8 +178,6 @@ func (ps *PanelState) SelectSQLiteTable(table string) error {
 	return ps.OpenSQLiteFile(context.Background(), link, table)
 }
 
-// SetShowRawSource toggles between native structured preview and bounded raw
-// source view for ModeNotebook and ModeTabular previews.
 func (ps *PanelState) SetShowRawSource(showRaw bool) {
 	ps.mu.Lock()
 	mode := ps.mode
@@ -215,26 +205,22 @@ func (ps *PanelState) SetShowRawSource(showRaw bool) {
 	ps.dataShowRawSig.Set(showRaw)
 }
 
-// ShowRawSource reports whether the active structured preview is showing raw source.
 func (ps *PanelState) ShowRawSource() bool {
 	return ps.dataShowRawSig.Peek()
 }
 
-// Notebook returns the currently loaded Notebook snapshot when in ModeNotebook.
 func (ps *PanelState) Notebook() *dataview.Notebook {
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
 	return ps.notebook
 }
 
-// Tabular returns the currently loaded TabularData snapshot when in ModeTabular.
 func (ps *PanelState) Tabular() *dataview.TabularData {
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
 	return ps.tabular
 }
 
-// SQLiteSnapshot returns the currently loaded read-only SQLite snapshot when in ModeSQLite.
 func (ps *PanelState) SQLiteSnapshot() *dataview.SQLiteSnapshot {
 	ps.mu.Lock()
 	defer ps.mu.Unlock()

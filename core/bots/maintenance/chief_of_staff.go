@@ -11,7 +11,6 @@ import (
 	"github.com/Rycen7822/NeoWarp/core/scheduler/policy"
 )
 
-// NeedsYouKind classifies a cross-bot action waiting on the owner.
 type NeedsYouKind string
 
 const (
@@ -21,7 +20,6 @@ const (
 	NeedsYouSkillProposal NeedsYouKind = "skill_proposal"
 )
 
-// NeedsYouEntry represents one actionable item surfaced in the cross-bot Needs-you queue.
 type NeedsYouEntry struct {
 	Kind      NeedsYouKind `json:"kind"`
 	ID        string       `json:"id"`
@@ -33,7 +31,6 @@ type NeedsYouEntry struct {
 	CreatedAt time.Time    `json:"created_at"`
 }
 
-// DigestSection identifies one bucket in the Chief of Staff digest.
 type DigestSection string
 
 const (
@@ -43,7 +40,6 @@ const (
 	DigestDone         DigestSection = "done"
 )
 
-// DigestEntry summarizes one item inside a Chief of Staff digest section.
 type DigestEntry struct {
 	Section   DigestSection `json:"section"`
 	Kind      string        `json:"kind"`
@@ -74,7 +70,6 @@ type ChiefOfStaff struct {
 	nowFn  func() time.Time
 }
 
-// NewChiefOfStaff constructs a cross-bot ChiefOfStaff backed by db and optional policyEngine.
 func NewChiefOfStaff(db *sql.DB, policyEngine *policy.Engine, nowFn func() time.Time) *ChiefOfStaff {
 	if nowFn == nil {
 		nowFn = func() time.Time { return time.Now().UTC() }
@@ -86,9 +81,8 @@ func NewChiefOfStaff(db *sql.DB, policyEngine *policy.Engine, nowFn func() time.
 	}
 }
 
-// AggregateNeedsYou collects all pending approvals, unread orchestrator
-// escalations/questions, active non-snoozed needs-you items, and pending
-// skill proposals across every non-paused bot.
+// AggregateNeedsYou collects pending approvals, unread orchestrator escalations,
+// active non-snoozed needs-you items, and pending skill proposals across active bots.
 func (c *ChiefOfStaff) AggregateNeedsYou(ctx context.Context) ([]NeedsYouEntry, error) {
 	now := c.nowFn().UTC()
 	activeBots, err := c.activeBotNames(ctx)

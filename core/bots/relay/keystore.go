@@ -1,6 +1,5 @@
-// Package relay implements NeoWarp's loopback BotToolRelay, OS-sealed v2 tool
-// credential store, OAuth 2.1 singleflight token refresh, Antigravity MCP
-// tools/list schema normalization, and zero-leak 4-adapter MCP injection.
+// Package relay implements BotToolRelay, OS-sealed v2 tool credentials, OAuth 2.1
+// singleflight refresh, Antigravity schema normalization, and 4-adapter MCP injection.
 package relay
 
 import (
@@ -51,7 +50,6 @@ const (
 	CredentialKindOAuth   CredentialKind = "oauth"
 )
 
-// OAuthTokens holds an OAuth 2.1 access/refresh token pair.
 type OAuthTokens struct {
 	AccessToken  string `json:"access_token"`
 	TokenType    string `json:"token_type,omitempty"`
@@ -60,13 +58,11 @@ type OAuthTokens struct {
 	Scope        string `json:"scope,omitempty"`
 }
 
-// OAuthClient holds dynamic or static OAuth client registration credentials.
 type OAuthClient struct {
 	ClientID     string `json:"client_id"`
 	ClientSecret string `json:"client_secret,omitempty"`
 }
 
-// OAuthRecord stores all sealed OAuth 2.1 sign-in state for one bot tool.
 type OAuthRecord struct {
 	Resource      string       `json:"resource"`
 	Issuer        string       `json:"issuer,omitempty"`
@@ -79,7 +75,6 @@ type OAuthRecord struct {
 	Problem       string       `json:"problem,omitempty"`
 }
 
-// CredentialEntry is the decrypted payload of one sealed credential slot.
 type CredentialEntry struct {
 	Kind     CredentialKind    `json:"kind"`
 	URL      string            `json:"url"`
@@ -96,7 +91,6 @@ type SealedEnvelope struct {
 	Entry        CredentialEntry `json:"entry"`
 }
 
-// OAuthEntry is an opened OAuth credential slot returned by CredentialStore.
 type OAuthEntry struct {
 	URL      string
 	Grant    int
@@ -104,7 +98,6 @@ type OAuthEntry struct {
 	Record   OAuthRecord
 }
 
-// HeadersEntry is an opened static-header credential slot returned by CredentialStore.
 type HeadersEntry struct {
 	URL     string
 	Headers map[string]string
@@ -153,7 +146,6 @@ func (s *CredentialStore) CredentialsPath(botDir string) (string, error) {
 	return filepath.Join(s.rootDir, name), nil
 }
 
-// NewCredentialID generates a URL-safe random credential identifier.
 func NewCredentialID() (string, error) {
 	var raw [12]byte
 	if _, err := rand.Read(raw[:]); err != nil {
@@ -178,9 +170,8 @@ func (s *CredentialStore) PutHeaders(botDir, id, toolURL string, headers map[str
 	return s.PutHeadersWithOptions(botDir, id, toolURL, headers, CredentialWriteOptions{})
 }
 
-// PutHeadersWithOptions seals and atomically stores static HTTP headers bound to
-// (botDir, id, toolURL). When opts.ReplaceUnreadable is true, it replaces only an
-// existing unreadable slot under id (returning ErrCredentialRaced otherwise).
+// PutHeadersWithOptions seals static HTTP headers bound to (botDir, id, toolURL);
+// ReplaceUnreadable replaces only an existing unreadable slot (else ErrCredentialRaced).
 func (s *CredentialStore) PutHeadersWithOptions(
 	botDir, id, toolURL string,
 	headers map[string]string,
@@ -235,9 +226,8 @@ func (s *CredentialStore) PutHeadersWithOptions(
 	})
 }
 
-// CommitOAuth atomically updates or deletes an OAuth credential slot under the
-// bot's credential lock. Returning next == nil deletes the slot; returning
-// unchanged == true skips writing.
+// CommitOAuth atomically updates or deletes an OAuth slot under the bot lock;
+// next == nil deletes the slot and unchanged == true skips writing.
 func (s *CredentialStore) CommitOAuth(
 	botDir, id string,
 	statusOnly bool,
@@ -246,9 +236,8 @@ func (s *CredentialStore) CommitOAuth(
 	return s.CommitOAuthWithOptions(botDir, id, CommitOAuthOptions{StatusOnly: statusOnly}, change)
 }
 
-// CommitOAuthWithOptions atomically updates or deletes an OAuth credential slot.
-// When opts.ReplaceUnreadable is true, it commits only over an unreadable slot
-// (passing current == nil to change, returning ErrCredentialRaced otherwise).
+// CommitOAuthWithOptions atomically updates/deletes an OAuth slot; ReplaceUnreadable
+// commits only over an unreadable slot with current == nil (else ErrCredentialRaced).
 func (s *CredentialStore) CommitOAuthWithOptions(
 	botDir, id string,
 	opts CommitOAuthOptions,

@@ -17,17 +17,14 @@ import (
 )
 
 const (
-	// EnvDataDir overrides the default NeoWarp ADE local data directory.
 	EnvDataDir = "NEOWARP_ADE_DATA_DIR"
 
 	// DefaultDataDirName isolates ADE diagnostics from legacy Rust 0.2.x data.
 	DefaultDataDirName = "neowarp-ade"
 
-	// CrashesSubdirName is the isolated directory under dataDir storing reports.
 	CrashesSubdirName = "crashes"
 )
 
-// ErrInvalidCrashKind is returned when WriteReport receives an unknown CrashKind.
 var ErrInvalidCrashKind = errors.New("diag: invalid crash kind")
 
 type ReporterOption func(*FileReporter)
@@ -38,7 +35,6 @@ func WithAppVersion(version string) ReporterOption {
 	}
 }
 
-// WithEnvProvider overrides os.Environ for collecting environment diagnostics.
 func WithEnvProvider(fn func() []string) ReporterOption {
 	return func(r *FileReporter) {
 		if fn != nil {
@@ -47,7 +43,6 @@ func WithEnvProvider(fn func() []string) ReporterOption {
 	}
 }
 
-// WithClock overrides time.Now for deterministic timestamps in tests.
 func WithClock(fn func() time.Time) ReporterOption {
 	return func(r *FileReporter) {
 		if fn != nil {
@@ -56,16 +51,14 @@ func WithClock(fn func() time.Time) ReporterOption {
 	}
 }
 
-// WithTerminateOnNativeCrash controls whether the Windows native VEH handler
-// terminates the process immediately after writing the minidump and JSON report.
+// WithTerminateOnNativeCrash makes the Windows VEH handler terminate after writing minidump and JSON.
 func WithTerminateOnNativeCrash(terminate bool) ReporterOption {
 	return func(r *FileReporter) {
 		r.terminateOnNativeCrash = terminate
 	}
 }
 
-// DefaultCrashDir resolves the isolated crash directory (<dataDir>/crashes),
-// honoring NEOWARP_ADE_DATA_DIR or defaulting to <UserConfigDir>/neowarp-ade/crashes.
+// DefaultCrashDir resolves <dataDir>/crashes via NEOWARP_ADE_DATA_DIR or <UserConfigDir>/neowarp-ade/crashes.
 func DefaultCrashDir() (string, error) {
 	if override := strings.TrimSpace(os.Getenv(EnvDataDir)); override != "" {
 		return filepath.Join(filepath.Clean(override), CrashesSubdirName), nil
@@ -77,8 +70,7 @@ func DefaultCrashDir() (string, error) {
 	return filepath.Join(base, DefaultDataDirName, CrashesSubdirName), nil
 }
 
-// FileReporter implements Reporter by writing sanitized JSON crash reports and
-// platform native minidumps into an isolated <dataDir>/crashes/ directory.
+// FileReporter writes sanitized JSON crash reports and native minidumps under <dataDir>/crashes/.
 type FileReporter struct {
 	crashDir               string
 	sanitizer              Sanitizer
@@ -91,8 +83,7 @@ type FileReporter struct {
 
 var _ Reporter = (*FileReporter)(nil)
 
-// NewFileReporter creates a FileReporter storing diagnostics under
-// <dataDir>/crashes/ (or DefaultCrashDir if dataDir is empty).
+// NewFileReporter stores diagnostics under <dataDir>/crashes/ (or DefaultCrashDir when empty).
 func NewFileReporter(dataDir string, opts ...ReporterOption) (*FileReporter, error) {
 	r := &FileReporter{
 		sanitizer:   NewSecretSanitizer(),
@@ -131,14 +122,11 @@ func (r *FileReporter) Sanitizer() Sanitizer {
 	return r.sanitizer
 }
 
-// InstallNativeHandler registers the platform native unhandled-exception / VEH
-// handler for FFI crash capture (Windows) or returns a no-op cleanup on other OSes.
+// InstallNativeHandler installs the Windows VEH handler, or returns a no-op cleanup on other OSes.
 func (r *FileReporter) InstallNativeHandler() (func(), error) {
 	return installNativeHandler(r)
 }
 
-// RecordPanic captures a recovered Go panic value, stack trace, metadata, and
-// sanitized environment into a structured JSON report under CrashDir.
 func (r *FileReporter) RecordPanic(
 	ctx context.Context,
 	recovered any,
@@ -172,8 +160,6 @@ func (r *FileReporter) RecordPanic(
 	return sanitized, nil
 }
 
-// WriteReport sanitizes report and atomically writes it as JSON under CrashDir,
-// returning the resulting file path.
 func (r *FileReporter) WriteReport(ctx context.Context, report CrashReport) (string, error) {
 	if ctx != nil && ctx.Err() != nil {
 		return "", ctx.Err()

@@ -11,11 +11,6 @@ import (
 
 const defaultFileRowMaxRunes = 48
 
-// FileRowProps configures one collapsible diff card header row aligned with
-// fixtures/ui-reference/ui-tokens.json (diff_file_row) and
-// 03-git-review-diff-150dpi.png:
-//
-//	[ chevron ] [ start-elided file path ] [ +N −M badge ] [ copy ] [ open ]
 type FileRowProps struct {
 	Tokens       kit.Tokens
 	Path         string
@@ -30,9 +25,6 @@ type FileRowProps struct {
 	OnOpenFile   func(relPath string)
 }
 
-// FileRow renders the diff card header row with exact left-to-right element
-// ordering: expand/collapse chevron -> start-elided path -> right-pinned
-// tabular diff stats badge -> copy relative path button -> open/preview button.
 func FileRow(props FileRowProps) ui.Element {
 	t := kit.ResolveTokens(props.Tokens)
 	p := t.Palette

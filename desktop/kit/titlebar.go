@@ -11,8 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// TabItem describes one tab rendered inside TitleTabBar. It is a pure
-// comparable value type so MyGo's ui.For diffs tabs cleanly without re-mounts.
+// TabItem is a comparable value type so ui.For diffs tabs cleanly without remounts.
 type TabItem struct {
 	ID         string
 	Title      string
@@ -33,8 +32,6 @@ type tabEntry struct {
 	hasColor   bool
 }
 
-// TabDropRect describes a rendered tab's horizontal bounds and group metadata
-// used to resolve drag-and-drop insertion targets.
 type TabDropRect struct {
 	ID         string
 	GroupID    string
@@ -44,8 +41,6 @@ type TabDropRect struct {
 	W          float32
 }
 
-// TabDropResult describes the resolved insertion index, target group, and
-// indicator coordinate for a tab drag gesture.
 type TabDropResult struct {
 	TargetIndex   int
 	TargetGroupID string
@@ -55,8 +50,6 @@ type TabDropResult struct {
 	Valid         bool
 }
 
-// ComputeTabDropTarget computes browser-style tab group drop semantics for
-// dragging draggedID to pointerX across rects.
 func ComputeTabDropTarget(rects []TabDropRect, draggedID string, pointerX float32) TabDropResult {
 	if draggedID == "" || len(rects) <= 1 {
 		return TabDropResult{}
@@ -184,8 +177,6 @@ var tabDragSettleMotion = ui.Animate(&ui.Transition{
 	Animation: ui.Animation{Spring: ui.SpringOptions{Duration: 220 * time.Millisecond}},
 })
 
-// ParseHexColor parses a 6-digit sRGB hex string (#RRGGBB or RRGGBB) into an
-// opaque MyGo style.Color.
 func ParseHexColor(raw string) (s.Color, bool) {
 	hex := strings.TrimPrefix(strings.TrimSpace(raw), "#")
 	if len(hex) != 6 {
@@ -215,10 +206,8 @@ func hexNibble(ch byte) (uint8, bool) {
 	}
 }
 
-// CustomWindowControls configures custom-drawn caption controls when the host
-// window sets mygo.WindowOptions{TitleBarStyle: TitleBarHidden,
-// HideWindowButtons: true}. The maximize button automatically calls
-// Element.MaximizeButton() so Windows 11 Snap Layouts trigger natively.
+// CustomWindowControls configures custom caption buttons when TitleBarHidden hides native buttons;
+// the maximize button calls Element.MaximizeButton() for Win11 Snap Layouts.
 type CustomWindowControls struct {
 	Enabled        bool
 	Maximized      func() bool
@@ -231,13 +220,9 @@ type CustomWindowControls struct {
 }
 
 type TitleTabBarProps struct {
-	Tokens Tokens
-	// Tabs returns the current ordered tab items (may read a ui.Signal).
-	Tabs func() []TabItem
-	// ActiveID returns the currently selected tab ID (may read a ui.Signal).
-	ActiveID func() string
-	// WindowFocused reports whether the host window is active; when false the
-	// bar renders DerivedPalette.UnfocusedHeaderDim over its surface.
+	Tokens        Tokens
+	Tabs          func() []TabItem
+	ActiveID      func() string
 	WindowFocused func() bool
 
 	Leading        func()
@@ -247,7 +232,6 @@ type TitleTabBarProps struct {
 	RenderNewTab   func()
 	RenderCloseTab func()
 
-	// Accessibility labels (filled with sensible defaults when empty).
 	Label       string
 	NewTabLabel string
 
@@ -257,12 +241,9 @@ type TitleTabBarProps struct {
 	OnDoubleClick func()
 	OnMoveTab     func(tabID string, targetIndex int, targetGroupID string)
 
-	// CustomControls renders Minimize / Maximize (.MaximizeButton()) / Close
-	// caption buttons on the right when Enabled is true.
 	CustomControls *CustomWindowControls
 
-	// IgnoreTitleBarInsets disables padding for ui.Context.TitleBar() system
-	// caption cutouts (useful when embedding the bar inside an inner container).
+	// IgnoreTitleBarInsets skips ui.Context.TitleBar() system caption cutout padding.
 	IgnoreTitleBarInsets bool
 
 	CloseButtonOnLeft bool
@@ -270,9 +251,6 @@ type TitleTabBarProps struct {
 	HideTabIndicators bool
 }
 
-// TitleTabBar renders a LayoutRuler-sized top chrome bar containing an optional
-// leading slot, reactive tab strip, '+' new tab button, window drag region,
-// optional trailing actions, and Win11 caption/MaximizeButton integration.
 func TitleTabBar(props TitleTabBarProps) ui.Element {
 	t := ResolveTokens(props.Tokens)
 	r := t.Ruler

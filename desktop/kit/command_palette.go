@@ -14,8 +14,7 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// CommandItem represents one action shown inside CommandPalette. It is a pure
-// comparable value struct so virtualized lists diff items cleanly.
+// CommandItem is a comparable value struct so virtualized lists diff palette rows cleanly.
 type CommandItem struct {
 	ID       string
 	Title    string
@@ -47,7 +46,6 @@ func (st *CommandPaletteState) IsOpen() bool {
 	return st != nil && st.Open != nil && st.Open.Peek()
 }
 
-// OpenPalette resets the query and opens the command palette.
 func (st *CommandPaletteState) OpenPalette() {
 	if st == nil {
 		return
@@ -60,7 +58,6 @@ func (st *CommandPaletteState) OpenPalette() {
 	}
 }
 
-// ClosePalette closes the command palette and clears its filter query.
 func (st *CommandPaletteState) ClosePalette() {
 	if st == nil {
 		return
@@ -73,10 +70,7 @@ func (st *CommandPaletteState) ClosePalette() {
 	}
 }
 
-// FuzzyScore computes a case-insensitive subsequence match score for query
-// against target. Whitespace separates multiple required terms. Exact matches,
-// prefix matches, word-boundary starts (including camelCase humps), and
-// contiguous runs score higher than scattered interior matches.
+// FuzzyScore computes a multi-term case-insensitive subsequence score favoring prefixes, word starts, and runs.
 func FuzzyScore(target, query string) (int, bool) {
 	terms := strings.Fields(query)
 	if len(terms) == 0 {
@@ -93,9 +87,7 @@ func FuzzyScore(target, query string) (int, bool) {
 	return total, true
 }
 
-// FilterCommands filters and ranks items against query using FuzzyScore across
-// Title (highest weight), Keywords, and Subtitle. Disabled items remain
-// visible in filtered results so users can discover unavailable commands.
+// FilterCommands ranks items by Title, Keywords, and Subtitle while keeping disabled items visible.
 func FilterCommands(items []CommandItem, query string) []ScoredCommand {
 	terms := strings.Fields(query)
 	if len(terms) == 0 {
@@ -129,8 +121,6 @@ func FilterCommands(items []CommandItem, query string) []ScoredCommand {
 	return out
 }
 
-// FirstEnabledIndex returns the index of the first non-disabled entry in
-// filtered, or -1 if none exists.
 func FirstEnabledIndex(filtered []ScoredCommand) int {
 	for i, sc := range filtered {
 		if !sc.Item.Disabled {
@@ -140,9 +130,7 @@ func FirstEnabledIndex(filtered []ScoredCommand) int {
 	return -1
 }
 
-// MoveSelection advances current by delta enabled items (skipping disabled
-// rows and clamping at list bounds without wrapping). Returns -1 if no enabled
-// items exist.
+// MoveSelection advances current by delta enabled items (clamped without wrap; -1 if none enabled).
 func MoveSelection(filtered []ScoredCommand, current, delta int) int {
 	if len(filtered) == 0 {
 		return -1
@@ -420,8 +408,6 @@ func foldRuneEqual(a, b rune) bool {
 	return false
 }
 
-// CommandPaletteProps configures a modal filterable command palette with
-// fuzzy ranking, keyboard navigation (Up/Down/Enter/Esc), and shortcut badges.
 type CommandPaletteProps struct {
 	Tokens      Tokens
 	State       *CommandPaletteState
@@ -433,8 +419,6 @@ type CommandPaletteProps struct {
 	OnClose     func()
 }
 
-// CommandPalette renders a modal command palette backed by ui.DialogBase and a
-// virtualized ui.List styled strictly from DerivedPalette and LayoutRuler.
 func CommandPalette(props CommandPaletteProps) {
 	t := ResolveTokens(props.Tokens)
 	r := t.Ruler

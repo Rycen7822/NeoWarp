@@ -12,12 +12,8 @@ import (
 	"strings"
 )
 
-// ErrInvalidTheme is returned when a NeoWarp 0.2.0 custom theme file is
-// missing, malformed, or lacks required solid theme colors.
 var ErrInvalidTheme = errors.New("theme: invalid custom theme")
 
-// ImportResult holds a parsed and derived NeoWarp 0.2.0 custom solid theme
-// along with any non-fatal warnings (such as ignored background images or blur).
 type ImportResult struct {
 	Input    ThemeInput
 	Palette  DerivedPalette
@@ -42,8 +38,7 @@ var unsupportedVisualKeys = map[string]string{
 	"frosted":                  "frosted glass effects are not supported in solid-theme mode",
 }
 
-// ParseHex parses a leading-'#' sRGB color in #RGB, #RGBA, #RRGGBB, or
-// #RRGGBBAA format.
+// ParseHex parses a leading-'#' sRGB color (#RGB, #RGBA, #RRGGBB, or #RRGGBBAA).
 func ParseHex(raw string) (RGBA, error) {
 	s := strings.TrimSpace(raw)
 	if !strings.HasPrefix(s, "#") {
@@ -91,8 +86,6 @@ func hexNibble(ch byte) (uint8, bool) {
 	}
 }
 
-// ImportThemeFile reads and imports a NeoWarp 0.2.0 custom solid theme from
-// disk (JSON or simple YAML key/value format).
 func ImportThemeFile(path string) (ImportResult, error) {
 	if strings.TrimSpace(path) == "" {
 		return ImportResult{}, fmt.Errorf("%w: empty theme path", ErrInvalidTheme)
@@ -104,9 +97,8 @@ func ImportThemeFile(path string) (ImportResult, error) {
 	return ImportTheme(data, filepath.Base(path))
 }
 
-// ImportTheme parses NeoWarp 0.2.0 custom theme bytes in either JSON or simple
-// YAML key/value format without external dependencies. Unsupported background
-// image and blur keys are ignored with graceful warnings.
+// ImportTheme parses JSON or simple YAML custom solid themes without external dependencies.
+// Unsupported background image, blur, or transparency keys are ignored with warnings.
 func ImportTheme(data []byte, sourceName string) (ImportResult, error) {
 	trimmed := bytes.TrimPrefix(data, []byte{0xEF, 0xBB, 0xBF})
 	trimmed = bytes.TrimSpace(trimmed)

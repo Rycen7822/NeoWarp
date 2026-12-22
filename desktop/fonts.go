@@ -16,10 +16,7 @@ var (
 	bundledFontsErr  error
 )
 
-// RegisterBundledFonts registers NeoWarp's bundled MIT/Bitstream Vera Hack
-// monospace faces (Regular, Bold, Italic, BoldItalic) with MyGo's text system
-// so terminals and code views render crisp monospace glyphs on hosts where
-// Hack is not installed system-wide.
+// RegisterBundledFonts registers the bundled Hack monospace faces with MyGo once.
 func RegisterBundledFonts() error {
 	bundledFontsOnce.Do(func() {
 		for _, face := range fonts.HackFaces() {
@@ -32,9 +29,7 @@ func RegisterBundledFonts() error {
 	return bundledFontsErr
 }
 
-// AvailableFontFamilies returns sorted unique font family names from MyGo's
-// registered and OS-installed fonts. When monospacedOnly is true, only
-// monospaced families (plus bundled Hack) are returned.
+// AvailableFontFamilies returns sorted unique font families, always including bundled Hack when monospacedOnly.
 func AvailableFontFamilies(monospacedOnly bool) []string {
 	_ = RegisterBundledFonts()
 	families := ui.FontFamilies()

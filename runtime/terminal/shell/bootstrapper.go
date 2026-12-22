@@ -11,9 +11,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/runtime/terminal"
 )
 
-// Bootstrapper prepares SessionLaunchSpec commands and environment variables
-// for local shells and WSL2 distributions while preserving user prompts and
-// shell configuration.
+// Bootstrapper augments local and WSL2 SessionLaunchSpecs with shell integration while preserving user config.
 type Bootstrapper struct {
 	WSL       *WSLBootstrapBuilder
 	StagedDir string
@@ -30,8 +28,6 @@ func NewBootstrapper(stagedDir string) *Bootstrapper {
 	}
 }
 
-// PrepareLaunch returns a copy of spec augmented with shell integration and WSL
-// fast-startup settings when enabled.
 func (b *Bootstrapper) PrepareLaunch(
 	ctx context.Context,
 	spec terminal.SessionLaunchSpec,

@@ -80,12 +80,8 @@ func BotOwnSkillFolders(homeDir string) ([]string, error) {
 	return folders, nil
 }
 
-// SyncOwnSkills exposes a bot's skills/<name>/SKILL.md to CLI agent directories.
-// On Windows with antigravity (agy skips junctions/symlinks), .agents/skills/<name>
-// is synchronized via tracked real directory copies with a manifest and backup
-// crash recovery. On other platforms/agents, .claude/skills and .agents/skills
-// link directly to skills/ (falling back to managed copies when symlinks lack
-// OS privilege).
+// SyncOwnSkills exposes skills/<name>/SKILL.md to .claude/skills and .agents/skills,
+// using manifest-tracked real copies on Windows antigravity (agy skips junctions) or fallback.
 func SyncOwnSkills(homeDir string, opts SkillSyncOptions) (SkillSyncResult, error) {
 	unlock := pathguard.LockPath(homeDir)
 	defer unlock()

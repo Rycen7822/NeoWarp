@@ -16,29 +16,20 @@ import (
 )
 
 const (
-	// EnvDataDir overrides the default NeoWarp ADE local data directory.
 	EnvDataDir = "NEOWARP_ADE_DATA_DIR"
 
-	// DefaultDataDirName isolates Go ADE data from legacy Rust 0.2.x
-	// (%APPDATA%/neowarp/NeoWarp) so both builds coexist safely.
+	// DefaultDataDirName isolates Go ADE data from legacy Rust 0.2.x builds.
 	DefaultDataDirName = "neowarp-ade"
 
-	// SettingsFileName is the local JSON file storing non-layout user settings.
 	SettingsFileName = "settings.json"
-
-	// LayoutFileName is the local JSON file storing window and tab layout state.
-	LayoutFileName = "layout.json"
+	LayoutFileName   = "layout.json"
 )
 
-// ErrCorruptFile indicates that a local JSON file was malformed and preserved
-// as a timestamped .corrupt.<ts> backup instead of being silently overwritten.
+// ErrCorruptFile indicates a malformed JSON file was preserved as a .corrupt.<ts> backup.
 var ErrCorruptFile = errors.New("config: corrupt JSON file preserved as backup")
 
-// ErrInvalidSettings indicates that a Settings value failed semantic validation.
 var ErrInvalidSettings = errors.New("config: invalid settings")
 
-// CorruptFileError records the original corrupt file path, the preserved
-// backup path, and the underlying JSON decode error.
 type CorruptFileError struct {
 	Path       string
 	BackupPath string
@@ -53,9 +44,7 @@ func (e *CorruptFileError) Unwrap() error {
 	return ErrCorruptFile
 }
 
-// ResolveDataDir returns the isolated NeoWarp ADE data directory.
-// It honors NEOWARP_ADE_DATA_DIR when set and otherwise defaults to
-// <UserConfigDir>/neowarp-ade (%APPDATA%/neowarp-ade on Windows).
+// ResolveDataDir honors NEOWARP_ADE_DATA_DIR or defaults to <UserConfigDir>/neowarp-ade.
 func ResolveDataDir() (string, error) {
 	if override := strings.TrimSpace(os.Getenv(EnvDataDir)); override != "" {
 		return filepath.Clean(override), nil
@@ -67,8 +56,7 @@ func ResolveDataDir() (string, error) {
 	return filepath.Join(base, DefaultDataDirName), nil
 }
 
-// FileStore implements ConfigStore using atomic local JSON files
-// (settings.json and layout.json) with zero SQLite or daemon dependencies.
+// FileStore implements ConfigStore via atomic settings.json and layout.json files without SQLite or daemon deps.
 type FileStore struct {
 	mu  sync.Mutex
 	dir string
@@ -77,8 +65,7 @@ type FileStore struct {
 
 var _ ConfigStore = (*FileStore)(nil)
 
-// NewFileStore creates a FileStore rooted at dataDir.
-// If dataDir is empty, ResolveDataDir is used.
+// NewFileStore creates a FileStore rooted at dataDir, or ResolveDataDir when empty.
 func NewFileStore(dataDir string) (*FileStore, error) {
 	dir := strings.TrimSpace(dataDir)
 	if dir == "" {
@@ -94,7 +81,6 @@ func NewFileStore(dataDir string) (*FileStore, error) {
 	}, nil
 }
 
-// NewDefaultFileStore creates a FileStore using ResolveDataDir.
 func NewDefaultFileStore() (*FileStore, error) {
 	return NewFileStore("")
 }
@@ -103,12 +89,10 @@ func (s *FileStore) DataDir() string {
 	return s.dir
 }
 
-// Path returns the full path to settings.json.
 func (s *FileStore) Path() string {
 	return filepath.Join(s.dir, SettingsFileName)
 }
 
-// LayoutPath returns the full path to layout.json.
 func (s *FileStore) LayoutPath() string {
 	return filepath.Join(s.dir, LayoutFileName)
 }
@@ -127,11 +111,8 @@ type layoutFileDoc struct {
 	WindowLayout
 }
 
-// Load reads settings.json and layout.json and merges them over DefaultSettings.
-// Missing files yield defaults without error. An unsupported future or invalid
-// schema_version returns ErrUnsupportedSchemaVersion without modifying disk.
-// A corrupt JSON file is preserved as <file>.corrupt.<ts> and returned with
-// default settings and a *CorruptFileError wrapping ErrCorruptFile.
+// Load merges settings.json and layout.json over defaults; missing files succeed, bad schema_version fails without modifying disk.
+// Corrupt JSON is backed up to <file>.corrupt.<ts> and returned with defaults plus a *CorruptFileError wrapping ErrCorruptFile.
 func (s *FileStore) Load(ctx context.Context) (Settings, error) {
 	if err := checkContext(ctx); err != nil {
 		return Settings{}, err
@@ -190,8 +171,7 @@ func (s *FileStore) Load(ctx context.Context) (Settings, error) {
 	return result, corruptErr
 }
 
-// Save validates settings and atomically persists settings.json and layout.json
-// as separate files in DataDir.
+// Save validates and atomically writes settings.json and layout.json separately in DataDir.
 func (s *FileStore) Save(ctx context.Context, settings Settings) error {
 	if err := checkContext(ctx); err != nil {
 		return err
@@ -231,7 +211,6 @@ func (s *FileStore) Save(ctx context.Context, settings Settings) error {
 	return nil
 }
 
-// LoadLayout loads only layout.json, returning default WindowLayout if absent.
 func (s *FileStore) LoadLayout(ctx context.Context) (WindowLayout, error) {
 	if err := checkContext(ctx); err != nil {
 		return WindowLayout{}, err

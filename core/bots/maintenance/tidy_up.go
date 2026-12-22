@@ -95,7 +95,6 @@ var (
 	}
 )
 
-// ChatJournalItem represents one persisted chat turn message evaluated by OwnerChatLines.
 type ChatJournalItem struct {
 	ItemID           string
 	Role             string
@@ -106,23 +105,19 @@ type ChatJournalItem struct {
 	ObservedAt       time.Time
 }
 
-// ChatLine is a sanitized owner or bot line allowed into Nightly Tidy-Up input.
 type ChatLine struct {
 	By   string
 	Text string
 }
 
-// TidyUpChat groups filtered owner-only lines from a single conversation.
 type TidyUpChat struct {
 	ConversationID string
 	Title          string
 	Lines          []ChatLine
 }
 
-// OwnerChatLines enforces the owner-only input barrier: it returns ONLY the
-// owner's own untagged messages since `since` and the bot's replies in turns
-// that contained exclusively owner input (never external mail, connector,
-// automation, or tool-injected turns).
+// OwnerChatLines enforces the owner-only barrier: returns only owner messages since
+// `since` and bot replies from purely owner turns (no mail/connector/automation/tool turns).
 func OwnerChatLines(items []ChatJournalItem, since time.Time) []ChatLine {
 	turnHasOwner := make(map[string]bool)
 	turnTainted := make(map[string]bool)
@@ -273,9 +268,8 @@ type TidyUpPlan struct {
 	Groups  map[string][]string
 }
 
-// ParseTidyUpOps extracts the single top-level JSON array of operations from a
-// model reply (preferring fenced blocks when present). Returns false when zero
-// or multiple JSON arrays exist.
+// ParseTidyUpOps extracts the single top-level JSON array from a model reply
+// (preferring fenced blocks), returning false when zero or multiple arrays exist.
 func ParseTidyUpOps(reply string) ([]json.RawMessage, bool) {
 	var candidates []string
 	if matches := reFencedBlock.FindAllStringSubmatch(reply, -1); len(matches) > 0 {
@@ -298,9 +292,8 @@ func ParseTidyUpOps(reply string) ([]json.RawMessage, bool) {
 	return arrays[0], true
 }
 
-// CheckTidyUpOps validates each JSON operation against memory's L<n>#<4hex> snapshot.
-// Invalid, hash-mismatched, protected, undated, owner-decision, secret-bearing, or
-// over-budget operations are skipped individually without aborting valid ops.
+// CheckTidyUpOps validates ops against memory's L<n>#<4hex> snapshot, skipping
+// invalid, hash-mismatched, protected, undated, secret, or over-budget ops individually.
 func CheckTidyUpOps(memory string, rawOps []json.RawMessage, exempt func(string) bool) (TidyUpPlan, []string) {
 	c := newTidyUpChecker(memory, exempt)
 	var skipped []string
@@ -606,10 +599,8 @@ type TidyUpApplyResult struct {
 	Skipped        []string
 }
 
-// ApplyTidyUpOps parses and validates reply ops against req.Memory, writes
-// memory/<topic>.md and memory/archive.md first so no fact is ever lost,
-// atomically updates MEMORY.md, and appends a reversible tidy-up row to
-// bot_memory_history compatible with home.MemoryRecord.Undo.
+// ApplyTidyUpOps validates reply ops, writes topic and archive files before updating
+// MEMORY.md atomically, and appends an Undo-compatible bot_memory_history row.
 func ApplyTidyUpOps(
 	ctx context.Context,
 	db *sql.DB,
@@ -786,10 +777,8 @@ type SalvageJournalLine struct {
 	Date string
 }
 
-// NewSalvageDetector returns a zero-LLM predicate that matches lines reading as
-// owner decisions (naming "owner" or any of ownerNames with decision verbs,
-// attribution phrases like "approved by <owner>" / "per <owner>", quoted owner
-// directives, "<owner>'s call/decision", or "owner rule:").
+// NewSalvageDetector returns a zero-LLM predicate matching lines phrased as owner
+// decisions ("owner" or ownerNames with decision verbs, "per/approved by", or directives).
 func NewSalvageDetector(ownerNames []string) func(string) bool {
 	whoTerms := []string{"owner"}
 	for _, n := range ownerNames {
@@ -826,9 +815,8 @@ func NewSalvageDetector(ownerNames []string) func(string) bool {
 	}
 }
 
-// SalvageSupersededBy finds the latest journal entry dated after candidate.Date
-// that reverses the same PR/item/dispatch ref or shares at least SalvageOverlap
-// of its keywords. Returns empty string when no later entry supersedes it.
+// SalvageSupersededBy finds the latest journal entry after candidate.Date reversing
+// the same ref or sharing >= SalvageOverlap keywords, or "" if none supersedes it.
 func SalvageSupersededBy(candidate SalvageJournalLine, journal []SalvageJournalLine) string {
 	if candidate.Date == "" {
 		return ""
@@ -858,10 +846,8 @@ func SalvageSupersededBy(candidate SalvageJournalLine, journal []SalvageJournalL
 	return ""
 }
 
-// ParseSalvageAnswer strictly parses an owner's exact reply choosing which of
-// count (1..count) candidates to restore: "all"/"keep all", "none"/"keep none",
-// or 1-based numbers separated by commas, spaces, or "and". Any other text
-// (e.g. "keep all except 3") or out-of-range number returns (nil, false).
+// ParseSalvageAnswer strictly parses "all"/"keep all", "none"/"keep none", or 1..count
+// indices separated by commas/spaces/"and"; any other text returns (nil, false).
 func ParseSalvageAnswer(text string, count int) ([]int, bool) {
 	if count < 0 {
 		return nil, false

@@ -12,8 +12,7 @@ import (
 // ErrInvalidOpenTarget reports an empty, control-byte, or flag-like open target.
 var ErrInvalidOpenTarget = errors.New("procutil: invalid open target")
 
-// OpenSpec describes a shell-free OS invocation used to open a validated
-// target with the system default handler.
+// OpenSpec describes a shell-free OS invocation for the system default handler.
 type OpenSpec struct {
 	Method  string
 	Command string
@@ -37,8 +36,7 @@ func validateOpenTarget(target string) error {
 	return nil
 }
 
-// BuildOpenSpec validates targetPath and builds a shell-free OpenSpec for goos
-// (never invoking cmd /c, powershell, sh -c, or bash -c).
+// BuildOpenSpec validates targetPath and builds a shell-free OpenSpec for goos.
 func BuildOpenSpec(goos, targetPath string) (OpenSpec, error) {
 	if err := validateOpenTarget(targetPath); err != nil {
 		return OpenSpec{}, err
@@ -69,8 +67,7 @@ func BuildOpenSpec(goos, targetPath string) (OpenSpec, error) {
 	}
 }
 
-// ExecuteOpen validates spec.Target and launches spec using Win32 ShellExecuteW
-// on Windows or direct argv exec on macOS/Linux.
+// ExecuteOpen validates spec.Target and launches via ShellExecuteW (Windows) or direct argv exec.
 func ExecuteOpen(ctx context.Context, spec OpenSpec) error {
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {

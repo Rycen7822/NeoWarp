@@ -1,23 +1,7 @@
 //go:build ignore
 
-// Command check_comments enforces a baseline-ratcheted comment policy across
-// tracked first-party source and script files (.go, .ts, .mjs, .ps1, .sh,
-// .fish, .iss) outside third_party/.
-//
-// Protected comments are always permitted: legal/license headers, compiler or
-// tooling directives (//go:build, //go:embed, // prettier-ignore, #requires,
-// # shellcheck shell=...), shebangs (#!), public API or CLI contract docs (Go
-// package/exported docs, non-test exported TS/MJS JSDoc, PS1 .SYNOPSIS help
-// blocks, and script headers immediately following a shebang), and comments
-// referencing an external URL, RFC, ADR, or explicit issue/PR reference.
-//
-// Decorative banners, lint/typechecker suppressions, and stale section markers
-// are always forbidden. Only the four audited pedantic ShellCheck codes
-// (SC1090, SC2034, SC2064, SC2178) in .sh/.fish are ratcheted via baseline
-// rather than hard-rejected; all other suppressions fail unconditionally.
-// Remaining non-exempt comments are ratcheted against
-// scripts/ci/comments_baseline.json, which is validated for stale paths,
-// non-positive counts, and total sum integrity.
+// Command check_comments enforces the repository comment policy across tracked first-party
+// source and script files outside third_party/, ratcheted via scripts/ci/comments_baseline.json.
 package main
 
 import (
@@ -76,11 +60,12 @@ var (
 	rePS1Requires         = regexp.MustCompile(`(?i)^#requires\b`)
 	ratchetedShellCheckSC = map[string]bool{
 		"SC1090": true,
-		"SC2034": true,
 		"SC2064": true,
 		"SC2178": true,
 	}
 )
+
+const maxGoCommentBlockLines = 2
 
 func main() {
 	rootFlag := flag.String("root", "", "repository root (defaults to auto-detect)")
@@ -346,9 +331,11 @@ func scanGo(src []byte, relPath string) (fileScan, error) {
 	for _, cg := range f.Comments {
 		var parts []string
 		allDir := true
+		nonDirLines := 0
 		for _, c := range cg.List {
 			if !isGoDirective(c.Text) {
 				allDir = false
+				nonDirLines += strings.Count(c.Text, "\n") + 1
 			}
 			parts = append(parts, c.Text)
 		}
@@ -360,6 +347,15 @@ func scanGo(src []byte, relPath string) (fileScan, error) {
 		if reason := checkAlwaysForbidden(joined); reason != "" {
 			sc.Forbidden = append(sc.Forbidden, violation{
 				Path: relPath, Line: line, Reason: reason, Sample: sampleText(joined),
+			})
+			continue
+		}
+		if nonDirLines > maxGoCommentBlockLines && !reLicense.MatchString(joined) {
+			sc.Forbidden = append(sc.Forbidden, violation{
+				Path:   relPath,
+				Line:   line,
+				Reason: "Go comment block exceeds 2 lines; move prose to docs/",
+				Sample: sampleText(joined),
 			})
 			continue
 		}

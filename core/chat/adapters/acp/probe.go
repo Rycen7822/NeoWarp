@@ -23,9 +23,8 @@ var (
 	reHeaderRuleLine    = regexp.MustCompile(`^-+$`)
 )
 
-// ProbeModels launches a short-lived ACP server in a private temp directory,
-// discovers available models via session/new (cleaning up via session/delete),
-// and folds Antigravity effort variants when probing agy.
+// ProbeModels launches a short-lived ACP server in a temp dir, discovers models
+// via session/new (cleaning up via session/delete), and folds Antigravity variants.
 func (a *Adapter) ProbeModels(ctx context.Context, scope catalog.Scope) (catalog.ProbeResult, error) {
 	spec, err := a.Spec()
 	if err != nil {

@@ -65,9 +65,8 @@ func isInsidePasteFolderForOS(folder, target string, caseInsensitive bool) bool 
 	return true
 }
 
-// RestorePastes validates up to MaxRestoredPastes (256) stored file paths,
-// requiring both lexical and EvalSymlinks realpath containment inside pasteRoot
-// and refusing symlink/junction escapes or non-regular files.
+// RestorePastes validates up to MaxRestoredPastes (256) paths via lexical and
+// EvalSymlinks realpath containment inside pasteRoot, rejecting symlinks and non-regular files.
 func RestorePastes(pasteRoot string, paths []string) []RestoredPaste {
 	if len(paths) == 0 {
 		return nil

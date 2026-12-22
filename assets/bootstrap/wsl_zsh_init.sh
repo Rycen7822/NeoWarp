@@ -1,6 +1,4 @@
 # shellcheck shell=bash
-# NeoWarp WSL Zsh fast-startup init (leading spaces keep commands out of history).
-# Designed to be flattened onto one canonical tty line (< 1024B macOS, < 4096B WSL).
  unsetopt ZLE 2>/dev/null || true
  _nw_host="${HOST:-$(command -p hostname 2>/dev/null || command -p uname -n 2>/dev/null || printf 'localhost')}"
  _nw_pwd="${PWD:-/}"

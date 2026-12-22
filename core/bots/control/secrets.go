@@ -20,13 +20,10 @@ const (
 )
 
 var (
-	// ErrInvalidSecretScope indicates an unrecognized SecretScope value.
 	ErrInvalidSecretScope = errors.New("bots/control: invalid secret scope")
-	// ErrSecretNotFound indicates no secret is stored for the requested scope and key.
-	ErrSecretNotFound = errors.New("bots/control: secret not found")
+	ErrSecretNotFound     = errors.New("bots/control: secret not found")
 )
 
-// SecretStoreRequest identifies a secret value to store under a retention scope.
 type SecretStoreRequest struct {
 	BotID     string      `json:"bot_id"`
 	SessionID string      `json:"session_id,omitempty"`
@@ -57,7 +54,6 @@ type SecretVault struct {
 	entries map[secretEntryKey][]byte
 }
 
-// NewSecretVault constructs an empty in-memory SecretVault.
 func NewSecretVault() *SecretVault {
 	return &SecretVault{
 		entries: make(map[secretEntryKey][]byte),
@@ -135,9 +131,8 @@ func (v *SecretVault) Store(req SecretStoreRequest) (SecretReceipt, error) {
 	}, nil
 }
 
-// Consume retrieves the secret for (botID, sessionID, key) in precedence order
-// once -> session -> bot without logging it. A once-scoped secret is immediately
-// zero-wiped and deleted on first read.
+// Consume retrieves (botID, sessionID, key) in precedence order once -> session -> bot
+// without logging; once-scoped secrets are zero-wiped and deleted on first read.
 func (v *SecretVault) Consume(botID, sessionID, key string) (string, SecretScope, error) {
 	if v == nil {
 		return "", "", ErrSecretNotFound

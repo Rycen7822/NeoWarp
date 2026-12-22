@@ -1,5 +1,4 @@
-// Package icons provides NeoWarp's clean-room 1.5px-stroke, 16x16-viewBox
-// minimal linear SVG icon registry and MyGo ui.Icon rendering helpers.
+// Package icons provides NeoWarp's 1.5px-stroke 16x16 linear SVG icon registry and ui.Icon helpers.
 package icons
 
 import (
@@ -39,7 +38,6 @@ func resolveName(name string) string {
 	return key
 }
 
-// Names returns all canonical icon names in sorted order.
 func Names() []string {
 	out := make([]string, 0, len(canonicalSVGs))
 	for k := range canonicalSVGs {
@@ -54,9 +52,7 @@ func RawSVG(name string) (string, bool) {
 	return raw, ok
 }
 
-// Lookup returns the cached parsed MyGo *ui.SVG for name (case-insensitive,
-// accepting canonical names and aliases such as "logo", "git-branch",
-// "split-horizontal", and "chevron").
+// Lookup returns the cached *ui.SVG for name (case-insensitive, supporting canonical names and aliases).
 func Lookup(name string) (*ui.SVG, bool) {
 	initParsed()
 	svg, ok := parsedSVG[resolveName(name)]
@@ -68,10 +64,7 @@ func Logo() *ui.SVG {
 	return svg
 }
 
-// Render returns a MyGo ui.Icon element for name that inherits active text
-// color from the surrounding UI tree. When size > 0, it pins the rendered
-// element to size x size logical DIPs; when size <= 0, it inherits the active
-// font size. Unknown icon names produce a safe empty ui.Icon without panicking.
+// Render returns a ui.Icon inheriting text color (size <= 0 inherits font size; unknown names render empty).
 func Render(name string, size float32) ui.Element {
 	svg, _ := Lookup(name)
 	el := ui.Icon(svg)

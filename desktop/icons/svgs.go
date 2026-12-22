@@ -2,7 +2,6 @@ package icons
 
 import "fmt"
 
-// Canonical icon names for the NeoWarp linear SVG registry (1.5px stroke, 16x16 grid).
 const (
 	NeoWarp             = "neowarp"
 	Terminal            = "terminal"

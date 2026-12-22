@@ -13,10 +13,8 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// TabID is the synthetic titlebar tab identifier used for the Settings view.
 const TabID = "__settings__"
 
-// Section identifies a top-level navigation category in the Settings view.
 type Section string
 
 const (
@@ -29,7 +27,6 @@ const (
 	SectionAbout       Section = "about"
 )
 
-// RecommendedSecretPatterns lists built-in regex templates offered in Privacy settings.
 var RecommendedSecretPatterns = []config.SecretPattern{
 	{Name: "AWS Access Key", Pattern: `AKIA[0-9A-Z]{16}`},
 	{Name: "GitHub Token", Pattern: `gh[pousr]_[A-Za-z0-9_]{36,}`},
@@ -37,7 +34,6 @@ var RecommendedSecretPatterns = []config.SecretPattern{
 	{Name: "Private Key PEM", Pattern: `-----BEGIN [A-Z ]*PRIVATE KEY-----`},
 }
 
-// State holds the reactive UI signals and scroll state for the Settings page.
 type State struct {
 	Open                *ui.Signal[bool]
 	Active              *ui.Signal[bool]
@@ -62,7 +58,6 @@ type State struct {
 	Scroll              *ui.ScrollState
 }
 
-// NewState initializes a fresh Settings UI state seeded from initial settings.
 func NewState(initial config.Settings) *State {
 	return &State{
 		Open:                ui.NewSignal(false),
@@ -89,22 +84,21 @@ func NewState(initial config.Settings) *State {
 	}
 }
 
-// IsOpen reports whether the Settings tab is currently open (non-reactive).
+// IsOpen reports whether Settings is open without tracking.
 func (st *State) IsOpen() bool {
 	return st != nil && st.Open.Peek()
 }
 
-// IsActive reports whether the Settings tab is open and active (non-reactive).
+// IsActive reports whether Settings is open and active without tracking.
 func (st *State) IsActive() bool {
 	return st != nil && st.Open.Peek() && st.Active.Peek()
 }
 
-// IsVisible reports whether the Settings tab is open and active (reactive).
+// IsVisible reactively reports whether Settings is open and active.
 func (st *State) IsVisible() bool {
 	return st != nil && st.Open.Get() && st.Active.Get()
 }
 
-// SelectSection switches the active Settings section and resets scroll position.
 func (st *State) SelectSection(sec Section) {
 	if st == nil || st.Section.Peek() == sec {
 		return
@@ -115,8 +109,6 @@ func (st *State) SelectSection(sec Section) {
 	st.Section.Set(sec)
 }
 
-// Snapshot carries a consistent read-only snapshot of live settings and resolved
-// theme/font/keymap state for rendering the Settings view.
 type Snapshot struct {
 	Settings     config.Settings
 	ThemeID      string
@@ -126,21 +118,17 @@ type Snapshot struct {
 	Keymap       *config.Keymap
 }
 
-// ADEDiagnosticsSummary summarizes live ADE overhead shown in ADE & Plugins settings.
 type ADEDiagnosticsSummary struct {
 	BasicModeClean    bool
 	OptionalProcesses int
 }
 
-// AboutInfo describes build and runtime metadata shown in About settings.
 type AboutInfo struct {
 	AppVersion     string
 	MyGoVersion    string
 	AutomationMode string
 }
 
-// Host bridges the Settings view to the desktop shell's persisted configuration,
-// theme/font tokens, keymap, workspace preferences, and optional ADE modules.
 type Host interface {
 	Translator() *i18n.Translator
 	Snapshot() Snapshot
@@ -241,13 +229,11 @@ type Host interface {
 	CopyVersion()
 }
 
-// ClampWindowOpacity bounds a window opacity percentage to [50, 100].
 func ClampWindowOpacity(v int) int {
 	return min(max(v, 50), 100)
 }
 
-// BuildExternalURLOpenSpec validates rawURL as a control-free HTTPS URL and
-// returns a safe OS launcher spec.
+// BuildExternalURLOpenSpec validates rawURL as a control-free HTTPS URL and builds an OS open spec.
 func BuildExternalURLOpenSpec(goos, rawURL string) (procutil.OpenSpec, error) {
 	for _, r := range rawURL {
 		if r < 0x20 || r == 0x7f || unicode.IsControl(r) {
@@ -265,7 +251,6 @@ func BuildExternalURLOpenSpec(goos, rawURL string) (procutil.OpenSpec, error) {
 	return procutil.BuildOpenSpec(goos, parsed.String())
 }
 
-// OpenExternalURL opens a validated HTTPS URL in the host OS default browser.
 func OpenExternalURL(rawURL string) {
 	spec, err := BuildExternalURLOpenSpec("", rawURL)
 	if err != nil {

@@ -13,8 +13,7 @@ import (
 
 var ErrContainsNUL = errors.New("shell: value contains NUL byte")
 
-// EscapeSingleQuotedPOSIX escapes s for inclusion inside POSIX/Bash/Zsh single
-// quotes ('...'). It rejects NUL bytes because POSIX shells cannot pass NUL.
+// EscapeSingleQuotedPOSIX escapes s for POSIX single quotes, rejecting NUL bytes.
 func EscapeSingleQuotedPOSIX(s string) (string, error) {
 	if strings.IndexByte(s, 0) >= 0 {
 		return "", ErrContainsNUL
@@ -22,8 +21,6 @@ func EscapeSingleQuotedPOSIX(s string) (string, error) {
 	return strings.ReplaceAll(s, "'", `'\''`), nil
 }
 
-// QuotePOSIX returns s wrapped in single quotes with internal single quotes
-// safely escaped for sh, bash, and zsh.
 func QuotePOSIX(s string) (string, error) {
 	escaped, err := EscapeSingleQuotedPOSIX(s)
 	if err != nil {
@@ -32,8 +29,7 @@ func QuotePOSIX(s string) (string, error) {
 	return "'" + escaped + "'", nil
 }
 
-// EscapeSingleQuotedFish escapes s for inclusion inside Fish single quotes.
-// Unlike POSIX sh, Fish interprets \' and \\ inside single-quoted literals.
+// EscapeSingleQuotedFish escapes s for Fish single quotes (which interpret \' and \\).
 func EscapeSingleQuotedFish(s string) (string, error) {
 	if strings.IndexByte(s, 0) >= 0 {
 		return "", ErrContainsNUL
@@ -51,8 +47,6 @@ func QuoteFish(s string) (string, error) {
 	return "'" + escaped + "'", nil
 }
 
-// EscapeSingleQuotedPowerShell escapes s for inclusion inside PowerShell single
-// quotes by doubling each single quote.
 func EscapeSingleQuotedPowerShell(s string) (string, error) {
 	if strings.IndexByte(s, 0) >= 0 {
 		return "", ErrContainsNUL
@@ -60,7 +54,6 @@ func EscapeSingleQuotedPowerShell(s string) (string, error) {
 	return strings.ReplaceAll(s, "'", "''"), nil
 }
 
-// QuotePowerShell returns s safely single-quoted for PowerShell 5.1 and pwsh.
 func QuotePowerShell(s string) (string, error) {
 	escaped, err := EscapeSingleQuotedPowerShell(s)
 	if err != nil {
@@ -69,9 +62,7 @@ func QuotePowerShell(s string) (string, error) {
 	return "'" + escaped + "'", nil
 }
 
-// ConvertWindowsPathToWSL converts a Windows path (drive, extended-length, or
-// WSL UNC path) into its WSL Linux path representation. Already-POSIX paths are
-// returned unchanged.
+// ConvertWindowsPathToWSL converts Windows drive, extended-length, or WSL UNC paths to WSL Linux paths; POSIX paths pass through.
 func ConvertWindowsPathToWSL(input string) string {
 	if input == "" {
 		return ""
@@ -109,7 +100,7 @@ func unwrapWSLUNCPath(p string) (string, bool) {
 	return unc.LinuxPath, true
 }
 
-// EncodeOSC7URI builds a standard RFC 3986 file:// URI for OSC 7 emission.
+// EncodeOSC7URI builds an RFC 3986 file:// URI for OSC 7 emission.
 func EncodeOSC7URI(host, dir string) string {
 	if host == "" {
 		host = "localhost"
@@ -147,8 +138,7 @@ func isASCIILetter(c byte) bool {
 	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
 }
 
-// NormalizeOSC7Path parses an OSC 7 file:// URI, percent-decodes host and path,
-// and normalizes Windows drive/UNC paths vs WSL/POSIX Linux paths.
+// NormalizeOSC7Path parses and percent-decodes an OSC 7 file:// URI for local Windows or WSL/POSIX paths.
 func NormalizeOSC7Path(rawURI string, hostTarget terminal.HostTarget) (host, cleanPath string, ok bool) {
 	if len(rawURI) < len("file:") {
 		return "", "", false

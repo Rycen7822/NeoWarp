@@ -19,7 +19,6 @@ const (
 	PRWatchInactivityCutoff = 72 * time.Hour
 )
 
-// PRWatchEventKind enumerates pull request events evaluated by PR Watch policy.
 type PRWatchEventKind string
 
 const (
@@ -35,7 +34,6 @@ const (
 	PREventComment       PRWatchEventKind = "comment"
 )
 
-// PRWatchPauseReason classifies why a PR watch stopped automatically waking.
 type PRWatchPauseReason string
 
 const (
@@ -48,7 +46,6 @@ const (
 	PRPauseClosed        PRWatchPauseReason = "closed"
 )
 
-// PRWatchRecord holds persistent and runtime policy state for one watched PR.
 type PRWatchRecord struct {
 	ID            string
 	BotID         string
@@ -81,7 +78,6 @@ func (w PRWatchRecord) IsTerminal() bool {
 	return w.Status == "completed" || w.PausedReason == PRPauseMerged || w.PausedReason == PRPauseClosed
 }
 
-// PRWatchEvent describes one incoming PR event observed via local `gh` polling.
 type PRWatchEvent struct {
 	Event      PRWatchEventKind
 	Actor      string
@@ -89,12 +85,10 @@ type PRWatchEvent struct {
 	OccurredAt time.Time
 }
 
-// PRWatchSettings configures bot author classification overrides.
 type PRWatchSettings struct {
 	BotAuthorOverrides []string
 }
 
-// PRWatchDecision is the pure policy result of evaluating one PR watch event.
 type PRWatchDecision struct {
 	Kind           string
 	Reason         string
@@ -141,9 +135,8 @@ func IsBotReviewAuthor(actor string, overrides []string) bool {
 	return known
 }
 
-// PreDraftRejection runs cheap admission checks BEFORE invoking `gh api`, so
-// review-bot comments, stale/paused watches, duplicate pushes, and pr_ready
-// arming never make unnecessary GitHub CLI calls.
+// PreDraftRejection runs cheap admission checks before `gh api` so bot comments,
+// stale/paused watches, duplicate pushes, and pr_ready arming avoid CLI calls.
 func PreDraftRejection(
 	watch PRWatchRecord,
 	ev PRWatchEvent,
@@ -415,9 +408,8 @@ func (s *PRWatchStore) Resume(ctx context.Context, watchID string) (PRWatchRecor
 	return s.getLocked(ctx, watchID)
 }
 
-// ProcessEvent runs PreDraftRejection first (avoiding `gh api` on rejected events),
-// fetches authoritative draft state via fetcher only when needed, applies
-// EvaluatePRWatchEvent, and persists state changes to bot_pr_watches.
+// ProcessEvent runs PreDraftRejection first, fetches draft state via fetcher only
+// when needed, applies EvaluatePRWatchEvent, and persists changes to bot_pr_watches.
 func (s *PRWatchStore) ProcessEvent(
 	ctx context.Context,
 	watchID string,

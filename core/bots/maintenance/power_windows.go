@@ -24,9 +24,8 @@ var (
 	winSetExecStateForTestFn func(flags uintptr) uintptr
 )
 
-// HoldIdleSleep prevents Windows idle system sleep using kernel32
-// SetThreadExecutionState on a dedicated OS thread until the returned release
-// callback is invoked. Zero CGO, safe for concurrent callers.
+// HoldIdleSleep prevents Windows idle sleep via SetThreadExecutionState on a
+// dedicated OS thread until the returned release callback runs (zero CGO, thread-safe).
 func HoldIdleSleep() func() {
 	winHoldMu.Lock()
 	winHoldCount++

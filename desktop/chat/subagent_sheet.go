@@ -12,13 +12,10 @@ import (
 )
 
 const (
-	// SubagentSheetFullHeightThresholdPX expands the sheet to 100% below 400px.
 	SubagentSheetFullHeightThresholdPX float32 = 400
-	// SubagentSheetMinHeightPX enforces a minimum sheet height when container allows.
-	SubagentSheetMinHeightPX float32 = 320
+	SubagentSheetMinHeightPX           float32 = 320
 )
 
-// SubagentSheetHeightPercent returns 100 when containerHeight < 400px, else 80.
 func SubagentSheetHeightPercent(containerHeight float32) float32 {
 	if containerHeight > 0 && containerHeight < SubagentSheetFullHeightThresholdPX {
 		return 100
@@ -30,8 +27,6 @@ func isWorkerNeedsAttention(w WorkerEntry) bool {
 	return w.NeedsAttention || w.Status == "needs-you"
 }
 
-// FindCrossAgentAttention returns another worker (not equal to activeID) that
-// currently requires user attention, if any.
 func FindCrossAgentAttention(workers []WorkerEntry, activeID string) (WorkerEntry, bool) {
 	for _, w := range workers {
 		if w.ID != activeID && isWorkerNeedsAttention(w) {
@@ -173,9 +168,7 @@ func formatSubagentSubtitle(t kit.Tokens, w WorkerEntry, transcript *SessionStat
 	return strings.Join(parts, " \u00b7 ")
 }
 
-// RenderWorkerDockRoster mounts the floating worker/background-task pill and
-// expandable grouped popover above the dock without tearing down the popover
-// on worker status ticks.
+// RenderWorkerDockRoster mounts the worker pill and popover without remounting on status ticks.
 func RenderWorkerDockRoster(t kit.Tokens, state *SessionState, actions ChatActions) {
 	open := ui.NewSignal(false)
 	hasWorkers := ui.NewMemo(func() bool {
@@ -405,9 +398,7 @@ func renderSheetIconButton(ct chatTokens, iconName, tooltip, label string, onCli
 	})
 }
 
-// RenderSubagentSheet mounts the 80%-height (100% if <400px) subagent overlay
-// while keeping both main and subagent ui.List transcripts mounted with
-// preserved ScrollState across worker status ticks and prompt updates.
+// RenderSubagentSheet mounts the subagent overlay while preserving ScrollState across status/prompt ticks.
 func RenderSubagentSheet(
 	t kit.Tokens,
 	state *SessionState,
@@ -856,7 +847,6 @@ func wrapTerminalCoverActions(actions ChatActions, onShowTerminal func()) ChatAc
 	return &terminalCoverActions{ChatActions: actions, onShowTerminal: onShowTerminal}
 }
 
-// TerminalChatOverlayProps configures the Path B live PTY cover wrapper view.
 type TerminalChatOverlayProps struct {
 	Tokens         kit.Tokens
 	State          *SessionState
@@ -865,9 +855,7 @@ type TerminalChatOverlayProps struct {
 	OnShowTerminal func()
 }
 
-// TerminalChatOverlay wraps ChatView as a Path B live PTY cover without adding
-// a duplicate top header bar; the unified chromeless header owns returning to
-// the underlying terminal.
+// TerminalChatOverlay wraps ChatView as a live PTY cover without adding a duplicate top header.
 func TerminalChatOverlay(props TerminalChatOverlayProps) ui.Element {
 	t := kit.ResolveTokensOrDefault(props.Tokens)
 	scale := DefaultFontScale

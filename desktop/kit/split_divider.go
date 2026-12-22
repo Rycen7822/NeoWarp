@@ -8,17 +8,11 @@ import (
 type SplitOrientation uint8
 
 const (
-	// SplitVertical draws a 1px vertical bar separating left/right panes,
-	// dragged horizontally with CursorResizeEW.
 	SplitVertical SplitOrientation = iota
-	// SplitHorizontal draws a 1px horizontal bar separating top/bottom panes,
-	// dragged vertically with CursorResizeNS.
 	SplitHorizontal
 )
 
-// ComputeSplitRatio computes a clamped split ratio in (0, 1) after dragging a
-// SplitDivider by deltaPx DIPs within totalPx available pixels, honoring
-// minimum pane sizes on both sides.
+// ComputeSplitRatio returns the clamped (0, 1) split ratio after dragging by deltaPx within totalPx.
 func ComputeSplitRatio(startRatio, deltaPx, totalPx, minFirstPx, minSecondPx float32) float32 {
 	if totalPx <= 0 {
 		return clampFloat32(startRatio, 0, 1)
@@ -39,22 +33,18 @@ func ComputeSplitRatio(startRatio, deltaPx, totalPx, minFirstPx, minSecondPx flo
 	return clampFloat32(next, minRatio, maxRatio)
 }
 
-// SplitDividerProps configures a 1px low-contrast pane divider with an expanded
-// drag hit area and hover/active accent highlight.
 type SplitDividerProps struct {
 	Tokens      Tokens
 	Orientation SplitOrientation
 	Label       string
 	OnDragStart func()
-	// OnDragDelta receives the cumulative drag offset in DIPs since PointerPress.
+	// OnDragDelta receives cumulative DIP offset since PointerPress.
 	OnDragDelta func(delta float32)
 	OnDragEnd   func()
-	// OnReset runs when the user double-clicks the divider.
+	// OnReset runs on double-click.
 	OnReset func()
 }
 
-// SplitDivider renders a 1px divider using DerivedPalette.SplitPaneBorder with
-// a centered interactive drag handle expanded by SplitDividerHitPadding.
 func SplitDivider(props SplitDividerProps) ui.Element {
 	t := ResolveTokens(props.Tokens)
 	r := t.Ruler

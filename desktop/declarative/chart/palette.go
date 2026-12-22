@@ -7,8 +7,6 @@ import (
 	"github.com/Rycen7822/NeoWarp/desktop/theme"
 )
 
-// ChartColors holds all semantic chrome and geometry colors resolved strictly
-// from theme.DerivedPalette with zero hardcoded RGB literals.
 type ChartColors struct {
 	Background     theme.RGBA
 	PlotBackground theme.RGBA
@@ -65,8 +63,6 @@ func ResolveChartColors(p theme.DerivedPalette) ChartColors {
 	}
 }
 
-// SeriesPalette returns the ordered cyclic series palette derived strictly from
-// theme.DerivedPalette (accent, semantic status, and ANSI palette banks).
 func SeriesPalette(p theme.DerivedPalette) []theme.RGBA {
 	p = resolvePalette(p)
 	return []theme.RGBA{
@@ -81,8 +77,6 @@ func SeriesPalette(p theme.DerivedPalette) []theme.RGBA {
 	}
 }
 
-// ResolveSeriesColor maps an optional protocol ColorToken (or cyclic series
-// index) strictly to a theme.DerivedPalette color.
 func ResolveSeriesColor(p theme.DerivedPalette, token string, seriesIdx int) theme.RGBA {
 	p = resolvePalette(p)
 	key := strings.ToLower(strings.TrimSpace(token))
@@ -126,8 +120,6 @@ func ResolveSeriesColor(p theme.DerivedPalette, token string, seriesIdx int) the
 	return cycle[seriesIdx%len(cycle)]
 }
 
-// ResolveStatusColor maps a discrete operational/check status name to a
-// semantic theme color.
 func ResolveStatusColor(p theme.DerivedPalette, state string) theme.RGBA {
 	p = resolvePalette(p)
 	switch strings.ToLower(strings.TrimSpace(state)) {
@@ -144,8 +136,6 @@ func ResolveStatusColor(p theme.DerivedPalette, state string) theme.RGBA {
 	}
 }
 
-// ResolveDeltaColor maps a numeric delta to a semantic positive/negative color
-// respecting goodWhen polarity.
 func ResolveDeltaColor(p theme.DerivedPalette, delta float64, goodWhen GoodWhen) theme.RGBA {
 	p = resolvePalette(p)
 	if delta == 0 || goodWhen == "neutral" {
@@ -161,8 +151,7 @@ func ResolveDeltaColor(p theme.DerivedPalette, delta float64, goodWhen GoodWhen)
 	return p.StatusError.Solid()
 }
 
-// ResolveHeatmapColor maps a normalized value t in [0, 1] onto a theme-derived
-// sequential color scale without hardcoded RGB literals.
+// ResolveHeatmapColor maps t in [0, 1] onto a sequential scale derived from p.
 func ResolveHeatmapColor(p theme.DerivedPalette, t float64) theme.RGBA {
 	p = resolvePalette(p)
 	if t < 0 {
@@ -179,18 +168,15 @@ func ResolveHeatmapColor(p theme.DerivedPalette, t float64) theme.RGBA {
 	return theme.Blend(base.Solid(), theme.WithOpacity(p.Raw.Accent.Solid(), pct))
 }
 
-// ResolveHeatmapEmptyColor returns the theme-derived fill for null heatmap cells.
 func ResolveHeatmapEmptyColor(p theme.DerivedPalette) theme.RGBA {
 	p = resolvePalette(p)
 	return theme.WithOpacity(p.Outline, 35)
 }
 
-// AreaFillColor returns a translucent area/polygon fill derived from color c.
 func AreaFillColor(c theme.RGBA, opacityPct uint8) theme.RGBA {
 	return theme.WithOpacity(c.Solid(), opacityPct)
 }
 
-// ContrastingLabelColor picks a high-contrast theme foreground over bg.
 func ContrastingLabelColor(p theme.DerivedPalette, bg theme.RGBA) theme.RGBA {
 	p = resolvePalette(p)
 	return theme.PickBestForegroundColor(bg, p.Raw.Background.Solid(), p.TextMain, 4.5)

@@ -13,7 +13,6 @@ import (
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
 
-// ClientConfig configures a local JSON-RPC 2.0 client or bidirectional peer.
 type ClientConfig struct {
 	MaxMessageBytes int
 	OnNotification  func(method string, params json.RawMessage)
@@ -66,7 +65,6 @@ type Client struct {
 	readErr    error
 }
 
-// NewClient wraps an open local IPC stream as a JSON-RPC 2.0 client.
 func NewClient(rw io.ReadWriteCloser, cfg ClientConfig) *Client {
 	reqCtx, reqCancel := context.WithCancel(context.Background())
 	c := &Client{
@@ -84,7 +82,6 @@ func NewClient(rw io.ReadWriteCloser, cfg ClientConfig) *Client {
 	return c
 }
 
-// Hello performs the rpc.hello version handshake.
 func (c *Client) Hello(ctx context.Context, clientName, version string) (rpcv1.HelloResult, error) {
 	var out rpcv1.HelloResult
 	err := c.Call(ctx, rpcv1.MethodHello, rpcv1.HelloParams{
@@ -95,7 +92,6 @@ func (c *Client) Hello(ctx context.Context, clientName, version string) (rpcv1.H
 	return out, err
 }
 
-// Call invokes a JSON-RPC 2.0 method and decodes its result into out if non-nil.
 func (c *Client) Call(ctx context.Context, method string, params any, out any) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -164,7 +160,6 @@ func decodeCallResponse(method string, resp rpcv1.Response, out any) error {
 	return nil
 }
 
-// Notify sends a JSON-RPC 2.0 notification (no response expected).
 func (c *Client) Notify(ctx context.Context, method string, params any) error {
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
@@ -181,8 +176,7 @@ func (c *Client) Notify(ctx context.Context, method string, params any) error {
 	return c.writeMsg(note)
 }
 
-// Done returns a channel that is closed when the client's read loop exits or
-// Close is called.
+// Done returns a channel closed when the read loop exits or Close is called.
 func (c *Client) Done() <-chan struct{} {
 	if c == nil || c.done == nil {
 		return closedClientDone
@@ -190,8 +184,6 @@ func (c *Client) Done() <-chan struct{} {
 	return c.done
 }
 
-// Closed reports whether the client has been closed or its underlying
-// connection has exited.
 func (c *Client) Closed() bool {
 	if c == nil {
 		return true
@@ -201,8 +193,7 @@ func (c *Client) Closed() bool {
 	return c.closed
 }
 
-// CloseWrite half-closes the underlying transport's write side if supported
-// (for example, closing child stdin while continuing to drain stdout).
+// CloseWrite half-closes the transport's write side if supported.
 func (c *Client) CloseWrite() error {
 	if c == nil || c.rw == nil {
 		return nil
@@ -216,13 +207,11 @@ func (c *Client) CloseWrite() error {
 	return cw.CloseWrite()
 }
 
-// Close closes the underlying transport and wakes all pending callers.
 func (c *Client) Close() error {
 	return c.CloseWithError(nil)
 }
 
-// CloseWithError closes the transport and records reason as the error returned
-// to pending and subsequent calls when non-nil.
+// CloseWithError closes the transport and records non-nil reason for pending and subsequent calls.
 func (c *Client) CloseWithError(reason error) error {
 	if c == nil {
 		return nil
@@ -246,7 +235,7 @@ func (c *Client) CloseWithError(reason error) error {
 	return err
 }
 
-// Wait blocks until the read loop and any in-flight OnRequest handlers exit.
+// Wait blocks until the read loop and in-flight OnRequest handlers exit.
 func (c *Client) Wait() {
 	if c == nil {
 		return

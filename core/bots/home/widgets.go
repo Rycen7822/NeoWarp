@@ -24,15 +24,11 @@ const (
 )
 
 var (
-	// ErrWidgetNotFound indicates no widget with the requested ID exists in widgets.json.
-	ErrWidgetNotFound = errors.New("bots/home: widget not found")
-	// ErrWidgetRevisionConflict indicates a stale revision targeted a field modified concurrently.
+	ErrWidgetNotFound         = errors.New("bots/home: widget not found")
 	ErrWidgetRevisionConflict = errors.New("bots/home: widget revision conflict")
-	// ErrInvalidWidgetField indicates an empty or missing widget field key.
-	ErrInvalidWidgetField = errors.New("bots/home: widget field key is required")
+	ErrInvalidWidgetField     = errors.New("bots/home: widget field key is required")
 )
 
-// HomeWidgetRecord represents a persistent interactive widget stored in <bot-home>/widgets.json.
 type HomeWidgetRecord struct {
 	ID           string         `json:"id"`
 	Title        string         `json:"title"`
@@ -146,7 +142,6 @@ func UpsertWidget(homeDir string, rec HomeWidgetRecord) (HomeWidgetRecord, error
 	return cloneWidgetRecord(rec), nil
 }
 
-// DeleteWidget atomically removes the widget with id from <homeDir>/widgets.json.
 func DeleteWidget(homeDir, id string) (bool, error) {
 	if strings.TrimSpace(homeDir) == "" {
 		return false, errors.New("bots/home: home directory is required")
@@ -180,9 +175,8 @@ func DeleteWidget(homeDir, id string) (bool, error) {
 	return true, nil
 }
 
-// ApplyWidgetEdit updates a single state field on widgetID with optimistic concurrency control.
-// When expectedRev trails the current revision, edits to fields untouched since expectedRev
-// cleanly merge; edits to fields modified after expectedRev fail with ErrWidgetRevisionConflict.
+// ApplyWidgetEdit updates one state field with optimistic concurrency: stale revisions
+// merge untouched fields and fail with ErrWidgetRevisionConflict on modified fields.
 func ApplyWidgetEdit(
 	homeDir, widgetID, fieldKey string,
 	value any,

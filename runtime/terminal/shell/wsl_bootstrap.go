@@ -10,18 +10,15 @@ import (
 )
 
 const (
-	// CanonicalTTYLimitLinux is the canonical TTY line buffer size on Linux/WSL
-	// including the trailing carriage return (\r).
+	// CanonicalTTYLimitLinux is the Linux/WSL canonical TTY buffer limit including '\r'.
 	CanonicalTTYLimitLinux = 4096
-	// CanonicalTTYLimitDarwin is the canonical TTY line buffer size on macOS
-	// including the trailing carriage return (\r).
+	// CanonicalTTYLimitDarwin is the macOS canonical TTY buffer limit including '\r'.
 	CanonicalTTYLimitDarwin = 1024
 
 	DefaultWSLBinary = "wsl.exe"
 )
 
-// FallbackReason explains why direct local-file WSL zsh sourcing fell back to
-// the short unset/streamed init path.
+// FallbackReason explains why direct local-file WSL zsh sourcing fell back to streamed init.
 type FallbackReason string
 
 const (
@@ -30,15 +27,13 @@ const (
 	FallbackLineLimitExceeded FallbackReason = "line_limit_exceeded"
 )
 
-// WSLENVEntry describes one host-to-WSL environment forwarding entry.
 type WSLENVEntry struct {
 	Name  string
 	Flags string // Combined single-slash flag letters from {p, l, u, w}, e.g. "pu" or "u".
 }
 
-// BuildWSLENV constructs a WSLENV string using single-slash combined flags
-// (e.g. "NEOWARP_INITIAL_CWD/pu"), omits entries whose host variables are unset
-// in hostEnv when hostEnv != nil, and preserves any inherited WSLENV entries.
+// BuildWSLENV formats single-slash WSLENV flags (e.g. "VAR/pu"), omitting entries
+// unset in hostEnv (when non-nil) and preserving inherited entries.
 func BuildWSLENV(entries []WSLENVEntry, hostEnv map[string]string, inherited string) (string, error) {
 	seen := make(map[string]struct{}, len(entries))
 	parts := make([]string, 0, len(entries)+4)
@@ -143,58 +138,41 @@ func normalizeWSLENVFlags(raw string) (string, error) {
 	return out.String(), nil
 }
 
-// ZshInitPayload holds the single-line canonical TTY init input prepared for
-// WSL/local zsh fast startup.
+// ZshInitPayload holds the canonical-TTY-bounded single-line zsh init input.
 type ZshInitPayload struct {
-	// Command is the escaped single-line command without the trailing CR.
 	Command string
 	// WireBytes is the exact byte slice written to the PTY including trailing '\r'.
-	WireBytes []byte
-	// EscapedBytesWithCR is len(WireBytes) == len(Command)+1.
+	WireBytes          []byte
 	EscapedBytesWithCR int
 	// LineLimit is the active canonical TTY byte limit (4096 WSL/Linux, 1024 macOS).
-	LineLimit int
-	// BootstrapPathWSL is the converted Linux path to the staged script when direct source is used.
+	LineLimit        int
 	BootstrapPathWSL string
-	// UsedFallback is true when direct local-file sourcing could not be used.
-	UsedFallback   bool
-	FallbackReason FallbackReason
+	UsedFallback     bool
+	FallbackReason   FallbackReason
 }
 
-// WSLCommandPlan is the complete launch plan produced by WSLBootstrapBuilder.
 type WSLCommandPlan struct {
-	// Argv is the single wsl.exe invocation merging --distribution, --cd, and
-	// default shell detection (or explicit shell execution).
-	Argv []string
-	// Env contains the merged environment variables including formatted WSLENV.
+	Argv   []string
 	Env    []string
 	WSLENV string
-	// EarlyPromptState is the initial OSC 7 + OSC 133;A sequence for immediate
-	// directory and startup-state visibility.
+	// EarlyPromptState is the initial OSC 7 + OSC 133;A sequence for immediate CWD visibility.
 	EarlyPromptState string
-	// ZshInit holds the canonical-TTY-bounded zsh init payload when shell
-	// integration is enabled for zsh or auto-detected WSL shells.
+	// ZshInit holds the canonical-TTY-bounded zsh init payload when shell integration is active.
 	ZshInit *ZshInitPayload
 }
 
-// WSLBootstrapBuilder builds single-command WSL launches and fast-startup zsh
-// init payloads.
+// WSLBootstrapBuilder builds single-command WSL launches and fast-startup zsh init payloads.
 type WSLBootstrapBuilder struct {
-	// WSLBinary overrides the wsl executable path (defaults to "wsl.exe").
 	WSLBinary string
-	// StagedDir is the host directory containing pre-staged bootstrap scripts.
 	StagedDir string
 	// TargetOS selects the canonical TTY limit ("darwin" -> 1024, otherwise -> 4096).
 	TargetOS string
 	// CanonicalTTYLimit overrides the platform limit when > 0.
-	CanonicalTTYLimit int
-	// StatFunc checks staged script existence (defaults to os.Stat).
-	StatFunc func(string) (os.FileInfo, error)
-	// InitScriptOverride optionally overrides the embedded wsl_zsh_init.sh source (for testing).
+	CanonicalTTYLimit  int
+	StatFunc           func(string) (os.FileInfo, error)
 	InitScriptOverride string
 }
 
-// NewWSLBootstrapBuilder creates a builder targeting WSL/Linux defaults.
 func NewWSLBootstrapBuilder(stagedDir string) *WSLBootstrapBuilder {
 	return &WSLBootstrapBuilder{
 		WSLBinary: DefaultWSLBinary,
@@ -204,7 +182,7 @@ func NewWSLBootstrapBuilder(stagedDir string) *WSLBootstrapBuilder {
 	}
 }
 
-// CanonicalLineLimit returns the effective canonical TTY byte limit (including CR).
+// CanonicalLineLimit returns the active canonical TTY byte limit including '\r'.
 func (b *WSLBootstrapBuilder) CanonicalLineLimit() int {
 	if b.CanonicalTTYLimit > 0 {
 		return b.CanonicalTTYLimit
@@ -219,8 +197,7 @@ func (b *WSLBootstrapBuilder) CanonicalLineLimit() int {
 	return CanonicalTTYLimitLinux
 }
 
-// EarlyPromptState returns an OSC 7 + OSC 133;A initial prompt state sequence
-// so the terminal can show the initial working directory during shell startup.
+// EarlyPromptState emits an initial OSC 7 + OSC 133;A sequence for immediate CWD visibility.
 func (b *WSLBootstrapBuilder) EarlyPromptState(host, cwd string) string {
 	dir := cwd
 	if dir == "" {
@@ -231,11 +208,8 @@ func (b *WSLBootstrapBuilder) EarlyPromptState(host, cwd string) string {
 	return "\x1b]7;" + EncodeOSC7URI(host, dir) + "\x07\x1b]133;A;neowarp_init=1\x07"
 }
 
-// BuildZshInitInput constructs the canonical-TTY-bounded single-line init
-// command for WSL zsh fast-startup. It checks whether the staged script file
-// exists and whether escaped bytes + trailing CR (\r) fit within the platform
-// canonical TTY limit (4096 WSL/Linux, 1024 macOS), falling back cleanly to
-// ` unset _neowarp_bootstrap_path;<init>` otherwise.
+// BuildZshInitInput builds the canonical-TTY-bounded single-line zsh init input,
+// falling back to unset/streamed init if the staged script is missing or exceeds LineLimit.
 func (b *WSLBootstrapBuilder) BuildZshInitInput(stagedScriptPath string) (ZshInitPayload, error) {
 	rawInit := b.InitScriptOverride
 	if rawInit == "" {
@@ -290,9 +264,7 @@ func (b *WSLBootstrapBuilder) BuildZshInitInput(stagedScriptPath string) (ZshIni
 	return buildPayload(prefix+initCmd, wslPath, FallbackNone), nil
 }
 
-// BuildCommand builds a single wsl.exe launch command combining distribution
-// selection, --cd <dir> (or --cd ~), default shell detection, early-directory
-// OSC 7/133 emission, safe single-quote escaping, and proper single-slash WSLENV.
+// BuildCommand builds a single wsl.exe invocation with --distribution, --cd, early OSC 7/133, and single-slash WSLENV.
 func (b *WSLBootstrapBuilder) BuildCommand(spec terminal.SessionLaunchSpec) (WSLCommandPlan, error) {
 	if strings.IndexByte(spec.WSLDistro, 0) >= 0 || strings.IndexByte(spec.CWD, 0) >= 0 {
 		return WSLCommandPlan{}, ErrContainsNUL
@@ -528,7 +500,6 @@ func buildWSLEnvSlice(spec terminal.SessionLaunchSpec) ([]string, string, error)
 		entries = append(entries, WSLENVEntry{Name: "NEOWARP_INPUT_MODE", Flags: "u"})
 	}
 	if strings.TrimSpace(spec.CWD) != "" {
-		// Windows paths need path translation (/p) + Win32->WSL direction (/u): single-slash /pu.
 		if isWindowsHostPath(spec.CWD) {
 			entries = append(entries, WSLENVEntry{Name: "NEOWARP_INITIAL_CWD", Flags: "pu"})
 		} else {

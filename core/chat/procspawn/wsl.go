@@ -47,9 +47,8 @@ type PreparedWSL struct {
 	Spilled bool
 }
 
-// PrepareWSLCommand builds a hygienic wsl.exe launch with WSL_UTF8=1,
-// WSLENV stripped of PATH/HOME/TMP/TEMP, host Dir pinned to SystemRoot,
-// guest cd via sh -c, and 30,000-char stdin spillover for long scripts.
+// PrepareWSLCommand builds a wsl.exe launch with WSL_UTF8=1, stripped WSLENV,
+// host Dir=SystemRoot, guest cd via sh -c, and 30,000-char stdin spillover.
 func PrepareWSLCommand(spec WSLSpec, hostEnv []string) (PreparedWSL, error) {
 	if spec.GuestCWD != "" && !strings.HasPrefix(spec.GuestCWD, "/") {
 		return PreparedWSL{}, ErrInvalidWSLCWD

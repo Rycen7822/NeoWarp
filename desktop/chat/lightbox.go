@@ -22,11 +22,8 @@ import (
 )
 
 const (
-	// MinLightboxZoom bounds zoom-out scale in the native image lightbox.
-	MinLightboxZoom float32 = 0.25
-	// MaxLightboxZoom bounds zoom-in scale in the native image lightbox.
-	MaxLightboxZoom float32 = 8.0
-	// StepLightboxZoom is the per-click additive zoom increment fallback.
+	MinLightboxZoom  float32 = 0.25
+	MaxLightboxZoom  float32 = 8.0
 	StepLightboxZoom float32 = 0.25
 
 	lightboxZoomFactor     float32 = 1.25
@@ -34,8 +31,6 @@ const (
 	lightboxToolbarBtnSize float32 = 32
 )
 
-// LightboxImage describes an attachment or inline image opened in the native
-// modal preview lightbox.
 type LightboxImage struct {
 	AttachmentID string
 	Title        string
@@ -46,8 +41,7 @@ type LightboxImage struct {
 	NaturalH     float32
 }
 
-// EncodeLightboxPNG returns PNG bytes for an in-memory or file-backed
-// LightboxImage so copy and download work even when Path is empty.
+// EncodeLightboxPNG returns PNG bytes for img from RawPNG or Path (transcoding non-PNG sources).
 func EncodeLightboxPNG(img LightboxImage) ([]byte, error) {
 	raw := img.RawPNG
 	if len(raw) == 0 && strings.TrimSpace(img.Path) != "" {
@@ -75,8 +69,7 @@ func EncodeLightboxPNG(img LightboxImage) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// ClampLightboxZoom clamps z into [MinLightboxZoom, MaxLightboxZoom],
-// falling back to 1.0 when z is NaN or infinite.
+// ClampLightboxZoom clamps z into [MinLightboxZoom, MaxLightboxZoom], defaulting NaN/Inf to 1.0.
 func ClampLightboxZoom(z float32) float32 {
 	if math.IsNaN(float64(z)) || math.IsInf(float64(z), 0) {
 		return 1.0
@@ -217,9 +210,6 @@ func lightboxSurfaceAttrs(ct chatTokens, radius float32, extra ...s.Attr) []s.At
 	return append(attrs, extra...)
 }
 
-// RenderImageLightbox mounts the frameless native image preview scrim with
-// viewport auto-fit, multiplicative zoom, drag-to-pan, gallery navigation,
-// copy PNG, download, open file, and Esc / backdrop close.
 func RenderImageLightbox(t kit.Tokens, state *SessionState) {
 	if state == nil {
 		return

@@ -20,7 +20,6 @@ const (
 	OAuthRefreshTimeout = 15 * time.Second
 )
 
-// OAuthGrantResult carries a usable access token and its sign-in grant generation.
 type OAuthGrantResult struct {
 	Token string
 	Grant int
@@ -52,7 +51,6 @@ type OAuthManager struct {
 	inflight map[string]*refreshFlight
 }
 
-// NewOAuthManager creates an OAuthManager using store and optional refresher/clock.
 func NewOAuthManager(store *CredentialStore, refresher OAuthRefresher, nowFn func() time.Time) *OAuthManager {
 	if refresher == nil {
 		refresher = DefaultOAuthRefresher
@@ -91,9 +89,8 @@ func (m *OAuthManager) AccessToken(ctx context.Context, botDir, credID, expected
 	return m.usableGrant(entry), nil
 }
 
-// RefreshAfter401 performs one singleflight refresh after upstream rejected
-// rejectedBearer with HTTP 401. Concurrent callers refused with the same token
-// share one refresh; callers arriving after completion reuse the rotated token.
+// RefreshAfter401 runs one singleflight refresh after a 401 on rejectedBearer;
+// concurrent callers share the refresh and late callers reuse the rotated token.
 func (m *OAuthManager) RefreshAfter401(
 	ctx context.Context,
 	botDir, credID, expectedURL, rejectedBearer string,

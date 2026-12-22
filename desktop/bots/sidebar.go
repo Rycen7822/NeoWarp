@@ -57,8 +57,6 @@ func botSidebarActiveWash(p theme.DerivedPalette) s.Color {
 	return kit.Color(p.TextMain).Alpha(0.10)
 }
 
-// SidebarView renders the nested Bot -> Chats / Local Groups -> Workers tree
-// with compact status badges, hover-disclosed actions, and right-click menus.
 func SidebarView(props SidebarProps) ui.Element {
 	t, mod := bindView(props.Tokens, props.Module)
 	p := t.Palette

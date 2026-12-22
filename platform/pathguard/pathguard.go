@@ -11,14 +11,11 @@ import (
 )
 
 var (
-	// ErrInvalidRoot indicates a missing, relative, non-directory, or unreadable root.
 	ErrInvalidRoot = errors.New("pathguard: invalid root directory")
-	// ErrTraversal indicates a path containing NUL/CR/LF or ".." traversal segments.
-	ErrTraversal = errors.New("pathguard: path traversal rejected")
+	ErrTraversal   = errors.New("pathguard: path traversal rejected")
 )
 
-// ResolveRootDir validates, resolves symlinks, and verifies that rootPath is an
-// existing absolute directory without control characters or traversal segments.
+// ResolveRootDir resolves symlinks and verifies rootPath is an existing absolute dir without traversal or control chars.
 func ResolveRootDir(rootPath, label string) (string, error) {
 	trimmed := strings.TrimSpace(rootPath)
 	if trimmed == "" {
@@ -54,8 +51,7 @@ func ResolveRootDir(rootPath, label string) (string, error) {
 	return filepath.Clean(resolved), nil
 }
 
-// IsSymlinkOrReparsePoint reports whether info represents a POSIX symlink or a
-// Windows reparse point / junction.
+// IsSymlinkOrReparsePoint reports POSIX symlinks or Windows reparse points/junctions.
 func IsSymlinkOrReparsePoint(info os.FileInfo) bool {
 	if info.Mode()&os.ModeSymlink != 0 {
 		return true
@@ -63,9 +59,8 @@ func IsSymlinkOrReparsePoint(info os.FileInfo) bool {
 	return runtime.GOOS == "windows" && info.Mode()&os.ModeIrregular != 0
 }
 
-// IsStrictlyWithinRoot reports whether candidate lies strictly inside
-// canonicalRoot (rejecting equal root, "..", control characters, Windows
-// trailing spaces/dots, or cross-volume Windows paths).
+// IsStrictlyWithinRoot reports whether candidate is strictly inside canonicalRoot,
+// rejecting equal root, "..", control chars, Windows trailing spaces/dots, and cross-volume paths.
 func IsStrictlyWithinRoot(canonicalRoot, candidate string) bool {
 	if canonicalRoot == "" || candidate == "" {
 		return false
@@ -106,9 +101,7 @@ func IsStrictlyWithinRoot(canonicalRoot, candidate string) bool {
 	return true
 }
 
-// IsWindowsReservedName reports whether name matches a Windows reserved device
-// name (CON, PRN, AUX, NUL, COM1..9, LPT1..9), ignoring case, trailing spaces
-// before the first dot, and any file extension.
+// IsWindowsReservedName matches Windows device names (CON, PRN, AUX, NUL, COM1..9, LPT1..9), ignoring case, trailing spaces, and extension.
 func IsWindowsReservedName(name string) bool {
 	base := name
 	if dot := strings.IndexByte(base, '.'); dot >= 0 {
@@ -124,16 +117,13 @@ func IsWindowsReservedName(name string) bool {
 	}
 }
 
-// HasWinExtendedPrefix reports whether p starts with a Windows extended-length
-// or device namespace prefix (\\?\, \\.\, //?/, //./, or mixed slash forms).
+// HasWinExtendedPrefix reports Windows extended-length or device namespace prefixes (\\?\, \\.\, //?/, //./).
 func HasWinExtendedPrefix(p string) bool {
 	return len(p) >= 4 && isWinSlash(p[0]) && isWinSlash(p[1]) && (p[2] == '?' || p[2] == '.') && isWinSlash(p[3])
 }
 
-// StripWinExtendedPrefix strips a Windows extended-length or device namespace
-// prefix (\\?\, \\.\, //?/, //./, mixed slashes) for UNC paths, WSL UNC hosts
-// (wsl.localhost and wsl$, preserving the leading \\), and drive paths. Other
-// paths, including non-drive device namespaces, are returned unchanged.
+// StripWinExtendedPrefix strips Windows extended/device prefixes for UNC, WSL UNC
+// (wsl.localhost, wsl$, preserving leading \\), and drive paths; other paths pass through unchanged.
 func StripWinExtendedPrefix(p string) string {
 	if !HasWinExtendedPrefix(p) {
 		return p
@@ -174,9 +164,8 @@ var (
 	pathLocks   = make(map[string]*pathLockEntry)
 )
 
-// LockPath acquires an in-process exclusive lock keyed by the canonicalized
-// form of path (Abs + EvalSymlinks fallback + Clean, case-folded on Windows)
-// and returns a one-shot unlock function.
+// LockPath acquires an in-process exclusive lock keyed by canonicalized path
+// (case-folded on Windows) and returns a one-shot unlock function.
 func LockPath(path string) func() {
 	key := canonicalLockKey(path)
 	pathLocksMu.Lock()

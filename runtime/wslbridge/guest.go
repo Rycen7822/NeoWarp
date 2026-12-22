@@ -22,7 +22,6 @@ const (
 	defaultMCPListenAddr = "127.0.0.1:0"
 )
 
-// GuestConfig configures the Linux guest side of the WSL2 bridge.
 type GuestConfig struct {
 	SocketPath    string
 	MCPListenAddr string
@@ -32,8 +31,7 @@ type GuestConfig struct {
 	MaxFrameSize  int
 }
 
-// GuestBridge runs inside WSL2, bridging a 0600 Unix domain socket (NDJSON
-// JSON-RPC) and a 127.0.0.1 loopback /ade/mcp HTTP endpoint over a stdio Mux.
+// GuestBridge bridges a 0600 Unix NDJSON RPC socket and 127.0.0.1 /ade/mcp endpoint over a stdio Mux.
 type GuestBridge struct {
 	mux *Mux
 	cfg GuestConfig
@@ -44,7 +42,6 @@ type GuestBridge struct {
 	once    sync.Once
 }
 
-// NewGuestBridge creates a GuestBridge connected to the host over r and w.
 func NewGuestBridge(r io.Reader, w io.Writer, cfg GuestConfig) *GuestBridge {
 	return &GuestBridge{
 		mux:     NewMuxWithLimit(r, w, cfg.MaxFrameSize),
@@ -53,8 +50,7 @@ func NewGuestBridge(r io.Reader, w io.Writer, cfg GuestConfig) *GuestBridge {
 	}
 }
 
-// DefaultGuestSocketPath returns $XDG_RUNTIME_DIR/neowarp/bridge.sock when set
-// and within sockaddr_un length limits, or /tmp/nw-wsl-<uid>/bridge.sock.
+// DefaultGuestSocketPath uses $XDG_RUNTIME_DIR/neowarp/bridge.sock if within sun_path limits, else /tmp/nw-wsl-<uid>/bridge.sock.
 func DefaultGuestSocketPath() string {
 	if xdg := strings.TrimSpace(os.Getenv("XDG_RUNTIME_DIR")); xdg != "" {
 		candidate := filepath.Join(xdg, "neowarp", "bridge.sock")
@@ -69,26 +65,22 @@ func DefaultGuestSocketPath() string {
 	return fmt.Sprintf("/tmp/nw-wsl-%d/bridge.sock", uid)
 }
 
-// Ready returns the bound endpoints once Serve has initialized its listeners.
 func (g *GuestBridge) Ready() ReadyInfo {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.ready
 }
 
-// ReadyCh is closed immediately after both listeners are active and the ready
-// JSON line has been written.
+// ReadyCh closes once both listeners are active and the ready JSON line has been written.
 func (g *GuestBridge) ReadyCh() <-chan struct{} {
 	return g.readyCh
 }
 
-// Close terminates the underlying stdio mux.
 func (g *GuestBridge) Close() error {
 	return g.mux.Close()
 }
 
-// Serve binds the Unix RPC socket and loopback MCP HTTP server, emits one ready
-// JSON line containing {unix_socket, mcp_url}, and runs until ctx or host EOF.
+// Serve binds the Unix RPC socket and loopback MCP server, emits the ready JSON line, and runs until ctx/EOF.
 func (g *GuestBridge) Serve(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -420,8 +412,7 @@ func writeJSONError(w http.ResponseWriter, status int, msg string) {
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg})
 }
 
-// CallUnixRPC dials a guest Unix domain socket, sends one NDJSON JSON-RPC line,
-// and returns the single NDJSON response line.
+// CallUnixRPC dials a guest Unix socket and exchanges one NDJSON JSON-RPC request/response line.
 func CallUnixRPC(ctx context.Context, socketPath string, reqPayload []byte) ([]byte, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -442,8 +433,7 @@ func CallUnixRPC(ctx context.Context, socketPath string, reqPayload []byte) ([]b
 	return CallRPCConn(ctx, conn, reqPayload)
 }
 
-// CallRPCConn sends one NDJSON JSON-RPC line over an open net.Conn and returns
-// the single trimmed response line.
+// CallRPCConn exchanges one NDJSON JSON-RPC line over conn.
 func CallRPCConn(ctx context.Context, conn net.Conn, reqPayload []byte) ([]byte, error) {
 	trimmed := bytes.TrimSpace(reqPayload)
 	if len(trimmed) == 0 {

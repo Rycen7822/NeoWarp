@@ -16,8 +16,7 @@ var (
 	procGetDllDirectory = kernel32DLL.NewProc("GetDllDirectoryW")
 )
 
-// HardenProcessDLLSearch removes the current working directory from the
-// Windows DLL search order by calling SetDllDirectoryW("").
+// HardenProcessDLLSearch removes CWD from the Windows DLL search order via SetDllDirectoryW("").
 func HardenProcessDLLSearch() error {
 	empty, err := syscall.UTF16PtrFromString("")
 	if err != nil {
@@ -30,8 +29,7 @@ func HardenProcessDLLSearch() error {
 	return nil
 }
 
-// SetSafeDLLDirectory restricts the Windows DLL search directory strictly to
-// versionDir (an existing absolute path) and excludes the current working directory.
+// SetSafeDLLDirectory restricts the Windows DLL search directory to versionDir and excludes CWD.
 func SetSafeDLLDirectory(versionDir string) error {
 	if !filepath.IsAbs(versionDir) {
 		return fmt.Errorf("SetSafeDLLDirectory requires absolute path, got %q", versionDir)
@@ -55,7 +53,6 @@ func SetSafeDLLDirectory(versionDir string) error {
 	return nil
 }
 
-// GetSafeDLLDirectory queries the active Win32 DLL directory via GetDllDirectoryW.
 func GetSafeDLLDirectory() (string, error) {
 	needed, _, callErr := procGetDllDirectory.Call(0, 0)
 	if needed == 0 {

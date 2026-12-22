@@ -111,7 +111,6 @@ var navItems = []navEntry{
 	},
 }
 
-// ViewProps configures the native Settings view renderer.
 type ViewProps struct {
 	Tokens kit.Tokens
 	State  *State
@@ -138,7 +137,6 @@ func (v viewRenderer) Tf(key i18n.Key, args ...any) string {
 	return i18n.Tf(i18n.LocaleEN, key, args...)
 }
 
-// Render mounts the full native Settings page using tokens, state, and host callbacks.
 func Render(props ViewProps) {
 	if props.State == nil || props.Host == nil {
 		return

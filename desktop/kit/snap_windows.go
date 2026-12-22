@@ -50,10 +50,8 @@ type trackMouseEventStruct struct {
 	HoverTime uint32
 }
 
-// MaximizeSnapSubclass attaches a pure-Go comctl32 window subclass to a Win32
-// HWND so a custom-drawn maximize button returns HTMAXBUTTON on WM_NCHITTEST
-// (triggering Windows 11 Snap Layouts) while forwarding non-client hover/click
-// messages back to the client area.
+// MaximizeSnapSubclass installs a Win32 comctl32 subclass so custom maximize buttons return
+// HTMAXBUTTON on WM_NCHITTEST (enabling Win11 Snap Layouts) while forwarding non-client clicks.
 type MaximizeSnapSubclass struct {
 	id         uintptr
 	hwnd       uintptr
@@ -76,8 +74,6 @@ func init() {
 	snapCallback = syscall.NewCallback(maximizeSnapSubclassProc)
 }
 
-// AttachMaximizeSnapSubclass installs the Win32 subclass on hwnd for the given
-// custom maximize button bounds in physical client pixels.
 func AttachMaximizeSnapSubclass(hwnd uintptr, bounds RectPx) (*MaximizeSnapSubclass, error) {
 	if hwnd == 0 {
 		return nil, ErrInvalidHWND
@@ -98,7 +94,6 @@ func AttachMaximizeSnapSubclass(hwnd uintptr, bounds RectPx) (*MaximizeSnapSubcl
 	return st, nil
 }
 
-// SetBounds updates the maximize button hit-test rectangle in client pixels.
 func (m *MaximizeSnapSubclass) SetBounds(r RectPx) {
 	if m == nil {
 		return
@@ -130,7 +125,7 @@ func (m *MaximizeSnapSubclass) Stats() SnapSubclassStats {
 	}
 }
 
-// Detach removes the window subclass cleanly. It is safe to call repeatedly.
+// Detach removes the Win32 subclass idempotently.
 func (m *MaximizeSnapSubclass) Detach() error {
 	if m == nil || m.detached.Swap(true) {
 		return nil

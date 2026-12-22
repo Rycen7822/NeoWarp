@@ -20,9 +20,6 @@ import (
 
 const diffMaxBodyHeightPX float32 = 1000
 
-// BuildMarkdownTheme derives a MyGo *markdown.Theme strictly from NeoWarp
-// semantic palette tokens and independent UI/terminal fonts (zero hardcoded
-// RGB/hex color literals).
 func BuildMarkdownTheme(tokens kit.Tokens) *markdown.Theme {
 	t := kit.ResolveTokens(tokens)
 	p := t.Palette
@@ -233,8 +230,6 @@ func renderDowngradedPlainSegment(t kit.Tokens, seg MarkdownSegment, idx int) {
 	})
 }
 
-// BuildDiffEditorTheme builds an *editor.Theme for declarative Diff views
-// strictly from NeoWarp semantic palette tokens and Codex CLI DiffPalette.
 func BuildDiffEditorTheme(tokens kit.Tokens) *editor.Theme {
 	t := kit.ResolveTokens(tokens)
 	dp := kit.ResolveDiffPalette(t)

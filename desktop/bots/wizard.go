@@ -17,9 +17,6 @@ type WizardProps struct {
 	Templates []BotTemplate
 }
 
-// CreationWizardView renders the New Bot dialog content (Blank / Starter Template
-// with selectable skills / Import folder picker) with live model & effort selection
-// and honest submitting/error state.
 func CreationWizardView(props WizardProps) ui.Element {
 	t, mod := bindView(props.Tokens, props.Module)
 	templates := props.Templates

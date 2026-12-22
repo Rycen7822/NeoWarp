@@ -1,6 +1,5 @@
-// Package journal implements NeoWarp's single-writer SQLite canonical chat
-// journal, single-transaction history pagination, streaming delta coalescer,
-// and wire textAppend/toolOutputAppend compressor.
+// Package journal implements single-writer SQLite chat persistence, single-tx
+// history pagination, delta coalescing, and wire textAppend compression.
 package journal
 
 import (

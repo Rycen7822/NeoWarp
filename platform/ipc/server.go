@@ -41,15 +41,13 @@ type wireFrame struct {
 	Error   *rpcv1.Error    `json:"error,omitempty"`
 }
 
-// DesktopRegistration describes the currently attached desktop UI host bridge.
 type DesktopRegistration struct {
 	HostID       string
 	Capabilities []string
 	RegisteredAt time.Time
 }
 
-// EventEnvelope is the sequenced JSON-RPC 2.0 notification payload emitted by
-// Server.PublishEvent over rpcv1.MethodEventNotify.
+// EventEnvelope is the sequenced notification payload emitted over rpcv1.MethodEventNotify.
 type EventEnvelope struct {
 	Seq       uint64          `json:"seq"`
 	Topic     string          `json:"topic"`
@@ -58,8 +56,7 @@ type EventEnvelope struct {
 	Payload   json.RawMessage `json:"payload,omitempty"`
 }
 
-// HandlerFunc handles one JSON-RPC 2.0 request and returns a JSON-marshalable
-// result or an error (including *rpcv1.Error for explicit error codes).
+// HandlerFunc handles one JSON-RPC 2.0 request; returning *rpcv1.Error sets an explicit error code.
 type HandlerFunc func(ctx context.Context, params json.RawMessage) (any, error)
 
 const (
@@ -67,7 +64,6 @@ const (
 	defaultWriteTimeout    = 5 * time.Second
 )
 
-// ServerConfig configures bounded JSON-RPC 2.0 control-plane serving.
 type ServerConfig struct {
 	ServerName         string
 	MaxMessageBytes    int
@@ -78,8 +74,7 @@ type ServerConfig struct {
 	Logger             *slog.Logger
 	OnClientChange     func(attached int)
 	OnDisconnect       func(conn *Conn)
-	// ErrorMapper optionally maps application/domain errors to explicit JSON-RPC
-	// errors before mapRPCError falls back to CodeInternalError.
+	// ErrorMapper maps domain errors to *rpcv1.Error before falling back to CodeInternalError.
 	ErrorMapper func(error) *rpcv1.Error
 }
 
@@ -111,8 +106,7 @@ func (c ServerConfig) withDefaults() ServerConfig {
 	return c
 }
 
-// Server serves versioned JSON-RPC 2.0 requests over local IPC transports
-// (Named Pipe, Unix socket, or stdio). It never starts an HTTP server.
+// Server serves JSON-RPC 2.0 over local IPC (Named Pipe, Unix socket, or stdio); never HTTP.
 type Server struct {
 	cfg      ServerConfig
 	mu       sync.RWMutex
@@ -137,7 +131,6 @@ type desktopBinding struct {
 	info DesktopRegistration
 }
 
-// Conn represents a live full-duplex client connection served by Server.
 type Conn struct {
 	rw          io.ReadWriteCloser
 	writeMu     sync.Mutex
@@ -158,12 +151,11 @@ type Conn struct {
 	closeOnce  sync.Once
 }
 
-// Done returns a channel closed when the connection terminates.
 func (sc *Conn) Done() <-chan struct{} {
 	return sc.done
 }
 
-// Close terminates the connection and fails any pending server-initiated calls.
+// Close terminates the connection and fails pending server-initiated calls.
 func (sc *Conn) Close() error {
 	var err error
 	sc.closeOnce.Do(func() {
@@ -219,8 +211,7 @@ func (sc *Conn) failPendingCalls() {
 	sc.pendingMu.Unlock()
 }
 
-// NewServer constructs a bounded JSON-RPC 2.0 Server with built-in handshake,
-// ping, and request cancellation methods registered.
+// NewServer constructs a bounded Server with built-in hello, ping, and cancel handlers.
 func NewServer(cfg ServerConfig) *Server {
 	c := cfg.withDefaults()
 	s := &Server{
@@ -235,7 +226,7 @@ func NewServer(cfg ServerConfig) *Server {
 	return s
 }
 
-// Register binds method to handler. Registering an existing method replaces it.
+// Register binds method to handler, replacing any existing registration.
 func (s *Server) Register(method string, handler HandlerFunc) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -246,7 +237,6 @@ func (s *Server) AttachedClients() int {
 	return int(s.attached.Load())
 }
 
-// Serve accepts connections from ln until ctx is cancelled or ln is closed.
 func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	done := make(chan struct{})
 	watchDone := make(chan struct{})
@@ -281,7 +271,6 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	}
 }
 
-// ServeConn serves one JSON-RPC 2.0 stream until EOF, error, or ctx cancel.
 func (s *Server) ServeConn(ctx context.Context, rw io.ReadWriteCloser) error {
 	sc := &Conn{
 		rw:           rw,
@@ -441,7 +430,6 @@ func (s *Server) ServeConn(ctx context.Context, rw io.ReadWriteCloser) error {
 	}
 }
 
-// ConnFromContext extracts the active IPC connection bound to a handler ctx.
 func ConnFromContext(ctx context.Context) (*Conn, bool) {
 	if ctx == nil {
 		return nil, false
@@ -450,8 +438,6 @@ func ConnFromContext(ctx context.Context) (*Conn, bool) {
 	return sc, ok && sc != nil
 }
 
-// CallConn invokes a JSON-RPC 2.0 request from Server to a connected client
-// and decodes its result into out when non-nil.
 func (s *Server) CallConn(ctx context.Context, conn *Conn, method string, params any, out any) error {
 	if conn == nil {
 		return ErrNoConnInContext
@@ -539,9 +525,8 @@ func (s *Server) handleConnResponse(sc *Conn, frame wireFrame) {
 	}
 }
 
-// RegisterDesktop binds the connection in ctx as the active desktop UI bridge.
-// The binding is automatically cleared when that connection disconnects or when
-// the returned release callback is invoked.
+// RegisterDesktop binds the ctx connection as the active desktop UI bridge.
+// Cleared automatically on disconnect or when the returned release func is called.
 func (s *Server) RegisterDesktop(ctx context.Context, hostID string, caps []string) (func(), error) {
 	sc, ok := ConnFromContext(ctx)
 	if !ok {
@@ -591,8 +576,7 @@ func (s *Server) RegisterDesktop(ctx context.Context, hostID string, caps []stri
 	return release, nil
 }
 
-// UnregisterDesktop removes the active desktop registration if it belongs to
-// the connection in ctx.
+// UnregisterDesktop clears the active desktop registration only if owned by ctx's connection.
 func (s *Server) UnregisterDesktop(ctx context.Context) bool {
 	sc, ok := ConnFromContext(ctx)
 	if !ok {
@@ -611,14 +595,12 @@ func (s *Server) unregisterDesktopConn(sc *Conn) bool {
 	return false
 }
 
-// HasDesktop reports whether a live desktop UI bridge is currently registered.
 func (s *Server) HasDesktop() bool {
 	s.connsMu.Lock()
 	defer s.connsMu.Unlock()
 	return s.desktop != nil && !s.desktop.conn.isClosed()
 }
 
-// DesktopInfo returns a snapshot of the active desktop registration, if any.
 func (s *Server) DesktopInfo() (DesktopRegistration, bool) {
 	s.connsMu.Lock()
 	defer s.connsMu.Unlock()
@@ -632,8 +614,7 @@ func (s *Server) DesktopInfo() (DesktopRegistration, bool) {
 	return info, true
 }
 
-// CallDesktop invokes a reverse JSON-RPC 2.0 request on the currently
-// registered desktop UI bridge connection.
+// CallDesktop invokes a reverse JSON-RPC 2.0 request on the registered desktop bridge.
 func (s *Server) CallDesktop(ctx context.Context, method string, params any, out any) error {
 	s.connsMu.Lock()
 	var sc *Conn
@@ -647,15 +628,12 @@ func (s *Server) CallDesktop(ctx context.Context, method string, params any, out
 	return s.CallConn(ctx, sc, method, params, out)
 }
 
-// EventSeq returns the latest monotonic sequence number issued by PublishEvent.
 func (s *Server) EventSeq() uint64 {
 	return s.eventSeq.Load()
 }
 
-// PublishEvent emits a monotonically sequenced EventEnvelope to every
-// connection subscribed to topic or EventTopicAll ("*"). Delivery preserves
-// sequence order per subscriber; slow subscribers whose bounded queue overflows
-// are closed fail-fast without skipping mid-stream frames.
+// PublishEvent sends a monotonically sequenced EventEnvelope to topic and EventTopicAll subscribers.
+// Order is preserved per subscriber; overflowing bounded queues fail-fast by closing the slow connection.
 func (s *Server) PublishEvent(topic, eventType string, payload any) (uint64, error) {
 	topic = strings.TrimSpace(topic)
 	if topic == "" {
@@ -709,8 +687,7 @@ func (s *Server) PublishEvent(topic, eventType string, payload any) (uint64, err
 	return seq, nil
 }
 
-// SubscribeConn subscribes the connection bound to ctx to topic notifications.
-// Subscriptions are automatically cleaned up when the connection closes.
+// SubscribeConn subscribes ctx's connection to topic; cleaned up automatically on close.
 func (s *Server) SubscribeConn(ctx context.Context, topic string) error {
 	sc, ok := ConnFromContext(ctx)
 	if !ok {
@@ -797,8 +774,6 @@ func (s *Server) snapshotTopicSubscribers(topic string, includeWildcard bool) []
 	return targets
 }
 
-// NotifyTopic sends a JSON-RPC 2.0 notification only to connections subscribed
-// to topic.
 func (s *Server) NotifyTopic(topic, method string, params any) error {
 	topic = strings.TrimSpace(topic)
 	if topic == "" {
@@ -834,8 +809,6 @@ func (s *Server) snapshotConns() []*Conn {
 	return targets
 }
 
-// BroadcastNotification sends a JSON-RPC 2.0 notification to every attached
-// client connection.
 func (s *Server) BroadcastNotification(method string, params any) error {
 	frame, err := s.encodeNotification(method, params)
 	if err != nil {

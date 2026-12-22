@@ -40,17 +40,12 @@ const (
 )
 
 var (
-	// ErrUIPromptNotFound indicates no pending UI prompt exists for the requested ID.
-	ErrUIPromptNotFound = errors.New("bots/control: UI prompt not found")
-	// ErrUIPromptAlreadyResolved indicates the prompt was already submitted or declined.
-	ErrUIPromptAlreadyResolved = errors.New("bots/control: UI prompt already resolved")
-	// ErrNotDrawnRetry signals the client could not render the OpenUI prompt and the caller may redraw.
-	ErrNotDrawnRetry = errors.New("bots/control: UI prompt not drawn; retry redraw")
-	// ErrNotDrawnRetriesExhausted signals the prompt exceeded MaxNotDrawnRetries redraw attempts.
+	ErrUIPromptNotFound         = errors.New("bots/control: UI prompt not found")
+	ErrUIPromptAlreadyResolved  = errors.New("bots/control: UI prompt already resolved")
+	ErrNotDrawnRetry            = errors.New("bots/control: UI prompt not drawn; retry redraw")
 	ErrNotDrawnRetriesExhausted = errors.New("bots/control: UI prompt not_drawn retry limit exhausted")
 )
 
-// UIPromptRequest describes an interactive OpenUI prompt created by a Bot or tool call.
 type UIPromptRequest struct {
 	ID            string        `json:"id,omitempty"`
 	BotID         string        `json:"bot_id"`
@@ -65,7 +60,6 @@ type UIPromptRequest struct {
 	RetryOf       string        `json:"retry_of,omitempty"`
 }
 
-// UIPromptAnswer captures a user's structured submission or decline on a UI prompt.
 type UIPromptAnswer struct {
 	Summary  string         `json:"summary,omitempty"`
 	Data     map[string]any `json:"data,omitempty"`
@@ -73,7 +67,6 @@ type UIPromptAnswer struct {
 	Declined bool           `json:"declined,omitempty"`
 }
 
-// UIPromptRecord is the persisted/listed view of a pending or settled interactive UI prompt.
 type UIPromptRecord struct {
 	ID            string   `json:"id"`
 	BotID         string   `json:"bot_id"`
@@ -89,14 +82,12 @@ type UIPromptRecord struct {
 	UpdatedAt     string   `json:"updated_at"`
 }
 
-// UIPromptOutcome is returned by UIPromptBroker.Create.
 type UIPromptOutcome struct {
 	Prompt   UIPromptRecord  `json:"prompt"`
 	Answer   *UIPromptAnswer `json:"answer,omitempty"`
 	CanRetry bool            `json:"can_retry,omitempty"`
 }
 
-// NotDrawnResult reports the updated retry state after ReportNotDrawn.
 type NotDrawnResult struct {
 	Prompt        UIPromptRecord `json:"prompt"`
 	CanRetry      bool           `json:"can_retry"`
@@ -104,7 +95,6 @@ type NotDrawnResult struct {
 	MaxRetries    int            `json:"max_retries"`
 }
 
-// UIPromptBrokerOptions configures home directory resolution and clock injection.
 type UIPromptBrokerOptions struct {
 	ResolveHomeDir func(botID string) string
 	ListHomeDirs   func() map[string]string
@@ -146,7 +136,6 @@ type UIPromptBroker struct {
 	nowFn          func() time.Time
 }
 
-// NewUIPromptBroker constructs a UIPromptBroker with optional home resolvers.
 func NewUIPromptBroker(opts UIPromptBrokerOptions) *UIPromptBroker {
 	nowFn := opts.Now
 	if nowFn == nil {
@@ -163,9 +152,8 @@ func NewUIPromptBroker(opts UIPromptBrokerOptions) *UIPromptBroker {
 	}
 }
 
-// Create registers a pending UI prompt. In await_answer mode it blocks until the
-// user submits/declines, ctx cancels/times out, or the client reports not_drawn.
-// In answer_later mode it persists the prompt atomically and returns immediately.
+// Create registers a pending prompt: await_answer blocks until resolved, cancelled,
+// or not_drawn; answer_later persists atomically and returns immediately.
 func (b *UIPromptBroker) Create(ctx context.Context, req UIPromptRequest) (UIPromptOutcome, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -760,8 +748,7 @@ type schemaOption struct {
 }
 
 // BuildOpenUIFromJSONSchema converts an ACP/MCP JSON Schema elicitation object
-// into valid OpenUI Lang 1.0 Form(...) source using NeoWarp standard components
-// (Input, NumberInput, Select/SelectItem, Checkbox, FormControl, Buttons).
+// into OpenUI Lang 1.0 Form(...) source using standard NeoWarp components.
 func BuildOpenUIFromJSONSchema(title string, schema map[string]any) (string, error) {
 	if len(schema) == 0 {
 		return "", fmt.Errorf("%w: schema is required", ErrInvalidArgument)

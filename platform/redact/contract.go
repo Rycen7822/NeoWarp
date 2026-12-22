@@ -1,5 +1,4 @@
-// Package redact freezes the NeoWarp pre-persistence secret redaction pipeline
-// contract for stdout, stderr, experiment logs, crash dumps, and persisted events.
+// Package redact defines the pre-persistence secret redaction pipeline for logs, dumps, and events.
 package redact
 
 import (
@@ -25,7 +24,6 @@ var (
 	ErrInvalidPatternRule = errors.New("redact: invalid custom pattern rule")
 )
 
-// SourceKind identifies which persistence stream is being redacted.
 type SourceKind string
 
 const (
@@ -44,7 +42,6 @@ func (s SourceKind) Valid() bool {
 	return false
 }
 
-// PatternCategory classifies what kind of secret matched.
 type PatternCategory string
 
 const (
@@ -58,9 +55,8 @@ const (
 	CategoryCustom        PatternCategory = "custom"
 )
 
-// PatternRule defines one regex-based secret detection rule.
-// SecretGroup optionally names the 1-based capture group holding only the
-// secret value (0 checks the full match) to avoid double-redacting placeholders.
+// PatternRule defines one regex secret rule; SecretGroup is the 1-based capture
+// group holding only the secret value (0 checks the full match).
 type PatternRule struct {
 	Name        string
 	Category    PatternCategory
@@ -69,8 +65,7 @@ type PatternRule struct {
 	SecretGroup int
 }
 
-// AuditStats records non-sensitive redaction telemetry for audit trails.
-// It MUST NEVER store raw secret values or substrings.
+// AuditStats records non-sensitive redaction counters and must never hold raw secrets.
 type AuditStats struct {
 	Source          SourceKind     `json:"source"`
 	TotalMatches    int            `json:"total_matches"`
@@ -82,20 +77,17 @@ type AuditStats struct {
 	UTF8Sanitized   bool           `json:"utf8_sanitized,omitempty"`
 }
 
-// BytesResult is the UTF-8-safe redacted byte output paired with audit stats.
 type BytesResult struct {
 	Data  []byte
 	Stats AuditStats
 }
 
-// StringResult is the UTF-8-safe redacted string output paired with audit stats.
 type StringResult struct {
 	Text  string
 	Stats AuditStats
 }
 
-// Redactor is the mandatory pre-persistence redaction interface used before
-// writing stdout/stderr, experiment logs, crash dumps, or SQLite events.
+// Redactor is the pre-persistence secret redaction interface.
 type Redactor interface {
 	RedactBytes(ctx context.Context, source SourceKind, input []byte) (BytesResult, error)
 	RedactString(ctx context.Context, source SourceKind, input string) (StringResult, error)
@@ -103,23 +95,19 @@ type Redactor interface {
 }
 
 type Config struct {
-	// InjectedEnv maps environment variable names to values injected into a job.
-	// Sensitive keys (TOKEN, KEY, SECRET, PASS, AUTH, etc.) are matched automatically.
+	// InjectedEnv maps job env vars; sensitive keys (TOKEN, KEY, SECRET, PASS, AUTH, etc.) match automatically.
 	InjectedEnv map[string]string
-	// RedactAllInjectedEnv also matches non-sensitive env keys meeting MinGenericEnvLen.
+	// RedactAllInjectedEnv also matches non-sensitive env keys >= MinGenericEnvLen.
 	RedactAllInjectedEnv bool
-	// ExplicitSecrets lists exact secret values to always redact verbatim.
-	ExplicitSecrets []string
-	// MinSensitiveEnvLen is the minimum byte length for sensitive env values (default 4).
+	ExplicitSecrets      []string
+	// MinSensitiveEnvLen sets the min byte length for sensitive env values (default 4).
 	MinSensitiveEnvLen int
-	// MinGenericEnvLen is the minimum byte length for non-sensitive env values (default 8).
+	// MinGenericEnvLen sets the min byte length for non-sensitive env values (default 8).
 	MinGenericEnvLen int
-	// Placeholder overrides DefaultPlaceholder when non-empty.
-	Placeholder string
-	// DisableDefaultPatterns disables built-in patterns only when explicitly testing custom rules.
+	Placeholder      string
+	// DisableDefaultPatterns disables built-in rules (for testing custom rules).
 	DisableDefaultPatterns bool
-	// CustomRules appends extra caller-supplied regex rules.
-	CustomRules []PatternRule
+	CustomRules            []PatternRule
 }
 
 type envSecretEntry struct {
@@ -127,7 +115,7 @@ type envSecretEntry struct {
 	value    []byte
 }
 
-// Pipeline is the stdlib UTF-8-safe secret redaction pipeline implementing Redactor.
+// Pipeline is a UTF-8-safe stdlib secret redaction pipeline implementing Redactor.
 type Pipeline struct {
 	placeholder []byte
 	envSecrets  []envSecretEntry
@@ -302,13 +290,11 @@ var defaultPatternRules = []PatternRule{
 	},
 }
 
-// DefaultPatternRules returns a copy of the canonical built-in secret
-// detection rules shared across the redaction pipeline and crash diagnostics.
+// DefaultPatternRules returns a copy of the built-in secret detection rules.
 func DefaultPatternRules() []PatternRule {
 	return append([]PatternRule(nil), defaultPatternRules...)
 }
 
-// NewPipeline constructs a validated UTF-8-safe redaction Pipeline.
 func NewPipeline(cfg Config) (*Pipeline, error) {
 	if cfg.MinSensitiveEnvLen < 0 || cfg.MinGenericEnvLen < 0 {
 		return nil, ErrInvalidConfig
@@ -407,8 +393,6 @@ var sensitiveEnvKeyTokens = map[string]struct{}{
 	"JWT":     {},
 }
 
-// IsSensitiveEnvKey reports whether an environment variable name is likely to
-// hold credentials, tokens, keys, or passwords.
 func IsSensitiveEnvKey(key string) bool {
 	trimmed := strings.TrimSpace(key)
 	if trimmed == "" {
@@ -460,9 +444,7 @@ func splitEnvKeyTokens(s string) []string {
 	return out
 }
 
-// RedactBytes sanitizes invalid UTF-8 sequences and redacts all injected env
-// values and secret patterns before persistence, returning UTF-8-valid bytes
-// and audit stats without recording raw secret material.
+// RedactBytes sanitizes invalid UTF-8 and redacts env secrets and pattern matches, returning valid UTF-8 and audit stats.
 func (p *Pipeline) RedactBytes(ctx context.Context, source SourceKind, input []byte) (BytesResult, error) {
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
@@ -549,7 +531,6 @@ func (p *Pipeline) RedactBytes(ctx context.Context, source SourceKind, input []b
 	return BytesResult{Data: work, Stats: stats}, nil
 }
 
-// RedactString redacts a string for source before persistence.
 func (p *Pipeline) RedactString(ctx context.Context, source SourceKind, input string) (StringResult, error) {
 	res, err := p.RedactBytes(ctx, source, []byte(input))
 	if err != nil {
@@ -558,8 +539,7 @@ func (p *Pipeline) RedactString(ctx context.Context, source SourceKind, input st
 	return StringResult{Text: string(res.Data), Stats: res.Stats}, nil
 }
 
-// RedactEventFields redacts every field value of a structured event map before
-// persistence into the SQLite events table, aggregating audit stats.
+// RedactEventFields redacts structured event field values before SQLite persistence.
 func (p *Pipeline) RedactEventFields(
 	ctx context.Context, fields map[string]string,
 ) (map[string]string, AuditStats, error) {

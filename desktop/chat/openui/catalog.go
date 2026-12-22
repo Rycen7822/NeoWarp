@@ -13,7 +13,6 @@ import (
 	"unicode/utf8"
 )
 
-// PropSpec describes a single positional property or parameter in a LibrarySpec.
 type PropSpec struct {
 	Name              string
 	Type              string
@@ -28,14 +27,12 @@ type PropSpec struct {
 	Items             *PropSpec
 }
 
-// ComponentSpec defines one allowlisted component and its positional prop order.
 type ComponentSpec struct {
 	Name        string
 	Description string
 	Props       []PropSpec
 }
 
-// FunctionSpec defines a synchronous custom @Function in a LibrarySpec.
 type FunctionSpec struct {
 	Name        string
 	Description string
@@ -44,15 +41,12 @@ type FunctionSpec struct {
 	Fn          func(args map[string]any) (any, error)
 }
 
-// ActionSpec defines a custom @Action in a LibrarySpec.
 type ActionSpec struct {
 	Name        string
 	Description string
 	Params      []PropSpec
 }
 
-// LibrarySpec describes the components, custom functions, and custom actions
-// accepted by the parser, evaluator, and renderer.
 type LibrarySpec struct {
 	ID         string
 	Version    string
@@ -86,7 +80,6 @@ func (l *LibrarySpec) LookupAction(name string) (*ActionSpec, bool) {
 	return spec, ok
 }
 
-// RegisterFunction attaches a pure synchronous implementation to a library.
 func (l *LibrarySpec) RegisterFunction(spec *FunctionSpec) {
 	if l == nil || spec == nil || spec.Name == "" {
 		return
@@ -101,7 +94,6 @@ func (l *LibrarySpec) RegisterFunction(spec *FunctionSpec) {
 	l.Functions[spec.Name] = spec
 }
 
-// AvailableComponentNames returns sorted allowlisted component names for hints.
 func (l *LibrarySpec) AvailableComponentNames() []string {
 	if l == nil {
 		return nil
@@ -147,8 +139,7 @@ func parseOrderedObject(raw json.RawMessage) ([]orderedKV, error) {
 	return out, nil
 }
 
-// ParseLibrarySpecJSON loads an OpenUI 1.0 library.json specification while
-// preserving the exact JSON property key order for positional arguments.
+// ParseLibrarySpecJSON parses OpenUI 1.0 library.json while preserving JSON key order for positional args.
 func ParseLibrarySpecJSON(data []byte) (*LibrarySpec, error) {
 	var raw struct {
 		ID         string `json:"id"`
@@ -430,8 +421,6 @@ func parsePropSchema(name string, raw json.RawMessage, required bool, compNames 
 	return ps
 }
 
-// DefaultNeoWarpLibrary returns NeoWarp's allowlisted native component catalog
-// mapped to kit, declarative, markdown, diff, chart, and MyGo widgets.
 func DefaultNeoWarpLibrary() *LibrarySpec {
 	anyChild := &PropSpec{Type: "any", ComponentSlot: true}
 	lib := &LibrarySpec{
@@ -647,8 +636,6 @@ func ruleBool(rules map[string]any, key string) bool {
 	return b
 }
 
-// ValidateField validates value against OpenUI Lang 1.0 form validation rules
-// (required, email, url, numeric, minLength, maxLength, min, max, pattern).
 func ValidateField(rules map[string]any, value any) (bool, string) {
 	if len(rules) == 0 {
 		return true, ""

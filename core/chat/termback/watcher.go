@@ -44,9 +44,8 @@ type WatchConfig struct {
 	Callbacks              WatchCallbacks
 }
 
-// Watcher tails a live CLI transcript file with 40ms/250ms debouncing, 1000ms local-only
-// reconciliation (disabled on WSL), FileID + size rollback + 64B boundary replacement
-// detection, 2 MiB line cap, 40-message append batching, and Pi active-branch projection.
+// Watcher tails a live CLI transcript (40ms/250ms debounce, 1s local-only reconcile,
+// FileID/rollback/64B replacement check, 2 MiB line cap, 40-msg batches, Pi active branch).
 type Watcher struct {
 	cfg         WatchConfig
 	family      string
@@ -136,7 +135,6 @@ func (w *Watcher) NotifyChange() {
 	}
 }
 
-// Close stops the watcher goroutine and waits for cleanup.
 func (w *Watcher) Close() {
 	w.closeOnce.Do(func() {
 		close(w.stopCh)

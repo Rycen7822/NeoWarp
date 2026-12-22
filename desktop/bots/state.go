@@ -19,8 +19,6 @@ const (
 	NeedsYouCap = 5
 )
 
-// WorkerState enumerates the 6 native worker indicator states shown in the
-// sidebar Bots tree.
 type WorkerState string
 
 const (
@@ -32,7 +30,6 @@ const (
 	WorkerFailed      WorkerState = "failed"
 )
 
-// BotWorkerNode represents one worker row nested under a Bot chat or group.
 type BotWorkerNode struct {
 	ID                string
 	DispatchID        string
@@ -47,7 +44,6 @@ type BotWorkerNode struct {
 	Note              string
 }
 
-// BotChatNode represents a direct chat thread under a Bot in the sidebar tree.
 type BotChatNode struct {
 	ID        string
 	Title     string
@@ -57,7 +53,6 @@ type BotChatNode struct {
 	Workers   []BotWorkerNode
 }
 
-// BotGroupNode represents a pure-local multi-bot group row in the sidebar tree.
 type BotGroupNode struct {
 	ID          string
 	Name        string
@@ -67,7 +62,6 @@ type BotGroupNode struct {
 	Workers     []BotWorkerNode
 }
 
-// BotSummary describes one Bot entry rendered in the sidebar tree and headers.
 type BotSummary struct {
 	ID                string
 	Slug              string
@@ -82,7 +76,6 @@ type BotSummary struct {
 	Groups            []BotGroupNode
 }
 
-// NeedKind classifies rows displayed in the unified Needs you section.
 type NeedKind string
 
 const (
@@ -92,15 +85,12 @@ const (
 	NeedSkillProposal NeedKind = "skill-proposal"
 )
 
-// QuickOption represents a structured one-click answer button on a Needs you
-// question or Work Item detail screen.
 type QuickOption struct {
 	Label       string
 	Detail      string
 	Recommended bool
 }
 
-// NeedRow is one unified action row inside a Bot's or Chief of Staff's Needs you list.
 type NeedRow struct {
 	Key              string
 	BotID            string
@@ -123,7 +113,6 @@ type NeedRow struct {
 	QuickOptions     []QuickOption
 }
 
-// NeedsYouFoldResult is the deterministic visibility plan for Needs you rows.
 type NeedsYouFoldResult struct {
 	Ordered []NeedRow
 	Visible []NeedRow
@@ -178,7 +167,6 @@ func ComputeNeedsYouFold(
 	}
 }
 
-// ItemLinkChip represents a linked PR, worker, or file chip on a Work Item.
 type ItemLinkChip struct {
 	Kind   string
 	Label  string
@@ -186,7 +174,6 @@ type ItemLinkChip struct {
 	Status string
 }
 
-// WorkItemAsk models one structured question inside a Work Item detail screen.
 type WorkItemAsk struct {
 	ID       string
 	Question string
@@ -194,7 +181,6 @@ type WorkItemAsk struct {
 	Options  []QuickOption
 }
 
-// WorkItemEventView models one activity event/comment inside a Work Item detail screen.
 type WorkItemEventView struct {
 	ID        int64
 	Kind      string
@@ -203,7 +189,6 @@ type WorkItemEventView struct {
 	CreatedAt string
 }
 
-// WorkItemView describes a Bot Work Item shown in Bot Home and item detail view.
 type WorkItemView struct {
 	ID           string
 	BotID        string
@@ -219,7 +204,6 @@ type WorkItemView struct {
 	Events       []WorkItemEventView
 }
 
-// UpNextSuggestion describes one read-only Look-Around suggestion card.
 type UpNextSuggestion struct {
 	ID      string
 	BotID   string
@@ -229,7 +213,6 @@ type UpNextSuggestion struct {
 	Source  string
 }
 
-// UpcomingAutomation describes one scheduled Cron, --once, or PR Watch automation.
 type UpcomingAutomation struct {
 	ID            string
 	BotID         string
@@ -243,7 +226,6 @@ type UpcomingAutomation struct {
 	Kind          string
 }
 
-// MemoryHistoryEntry describes one reversible memory edit recorded in bot_memory_history.
 type MemoryHistoryEntry struct {
 	ID         string
 	Version    int
@@ -253,7 +235,6 @@ type MemoryHistoryEntry struct {
 	CanUndo    bool
 }
 
-// BotToolEntry describes one MCP tool configured on a Bot.
 type BotToolEntry struct {
 	ID          string
 	Name        string
@@ -269,7 +250,6 @@ type BotToolEntry struct {
 	Problem     string
 }
 
-// BotSkillEntry describes one own or linked skill attached to a Bot.
 type BotSkillEntry struct {
 	Name        string
 	Description string
@@ -278,7 +258,6 @@ type BotSkillEntry struct {
 	Enabled     bool
 }
 
-// BotModelOption describes one selectable model returned by the daemon catalog.
 type BotModelOption struct {
 	ID       string
 	Label    string
@@ -286,7 +265,6 @@ type BotModelOption struct {
 	Efforts  []string
 }
 
-// BotSettingsData holds the editable settings snapshot for one Bot drill-in view.
 type BotSettingsData struct {
 	BotID                string
 	Name                 string
@@ -313,7 +291,6 @@ type BotSettingsData struct {
 	Paused               bool
 }
 
-// BotTemplate describes a built-in starter Bot template with selectable skills.
 type BotTemplate struct {
 	ID          string
 	Name        string
@@ -360,14 +337,12 @@ func BuiltInTemplates() []BotTemplate {
 	}
 }
 
-// ImportSourceOption describes one detected external bot directory.
 type ImportSourceOption struct {
 	App     string
 	Label   string
 	RootDir string
 }
 
-// ImportPlanSummary previews an offline import from Orca/OpenBot/OpenClaw/Hermes.
 type ImportPlanSummary struct {
 	SourceKind     string
 	SourcePath     string
@@ -377,7 +352,6 @@ type ImportPlanSummary struct {
 	RefusedSecrets []string
 }
 
-// KickoffStepStatus classifies each step in the new-Bot submission state.
 type KickoffStepStatus string
 
 const (
@@ -387,7 +361,6 @@ const (
 	KickoffFailed  KickoffStepStatus = "failed"
 )
 
-// KickoffState tracks in-flight new-Bot creation and retryable failures.
 type KickoffState struct {
 	Active       bool
 	BotID        string
@@ -398,7 +371,6 @@ type KickoffState struct {
 	ErrorText    string
 }
 
-// DigestEntry is one categorized item in the Chief of Staff digest.
 type DigestEntry struct {
 	ID      string
 	BotID   string
@@ -408,7 +380,6 @@ type DigestEntry struct {
 	ItemID  string
 }
 
-// ChiefOfStaffDigest groups cross-bot Needs you items and the 4 status buckets.
 type ChiefOfStaffDigest struct {
 	Needs        []NeedRow
 	Now          []DigestEntry
@@ -481,7 +452,6 @@ type ToolModalState struct {
 	BotID string
 }
 
-// BotActions defines the decoupled host callback contract for all Bot UI surfaces.
 type BotActions interface {
 	SelectBot(botID string)
 	OpenBotHome(botID string)
@@ -998,7 +968,6 @@ func (s *State) clearWorkItemOpenUIRuntimes() {
 	s.openuiMu.Unlock()
 }
 
-// MarkPointerNav records the sidebar row target last activated via pointer click.
 func (s *State) MarkPointerNav(target string) {
 	if s == nil {
 		return
@@ -1008,7 +977,6 @@ func (s *State) MarkPointerNav(target string) {
 	s.wizardMu.Unlock()
 }
 
-// IsPointerNav reports whether target matches the most recent pointer sidebar click.
 func (s *State) IsPointerNav(target string) bool {
 	if s == nil || target == "" {
 		return false
@@ -1050,8 +1018,6 @@ func (s *State) ensureWizardDraft(templates []BotTemplate) *wizardDraftState {
 	return s.wizardDraft
 }
 
-// ResetWizardDraft clears cached New Bot wizard input signals so the next dialog
-// open starts from a clean blank form.
 func (s *State) ResetWizardDraft() {
 	if s == nil {
 		return
@@ -1097,8 +1063,7 @@ func NewState() *State {
 	}
 }
 
-// FormatBotSessionTitle localizes default Bot session titles ("Main chat" and
-// auto-numbered "Session N") while preserving custom user or prompt titles.
+// FormatBotSessionTitle localizes default Bot session titles while preserving custom ones.
 func FormatBotSessionTitle(t kit.Tokens, raw string) string {
 	clean := strings.TrimSpace(raw)
 	if clean == "" || strings.EqualFold(clean, "Main chat") {
@@ -1110,7 +1075,6 @@ func FormatBotSessionTitle(t kit.Tokens, raw string) string {
 	return clean
 }
 
-// ParseAutoBotSessionNumber parses an auto-generated "Session N" title.
 func ParseAutoBotSessionNumber(raw string) (int, bool) {
 	clean := strings.TrimSpace(raw)
 	if len(clean) < len("Session 1") || !strings.EqualFold(clean[:len("Session ")], "Session ") {
@@ -1123,8 +1087,7 @@ func ParseAutoBotSessionNumber(raw string) (int, bool) {
 	return n, true
 }
 
-// Module is the lazy-mounted Bots UI lifecycle container held by ADEHost.
-// Calling Unmount or Suspend clears all mounted UI context bindings and timers.
+// Module holds lazy-mounted Bots UI state; Unmount/Suspend release UI bindings and teardowns.
 type Module struct {
 	State   *State
 	Actions BotActions
@@ -1141,8 +1104,6 @@ func NewModule(actions BotActions) *Module {
 	}
 }
 
-// BindContext installs an independent mount-binding pointer for c and returns
-// a cleanup callback that removes only this binding.
 func (m *Module) BindContext(c *ui.Context) func() {
 	if m == nil {
 		return func() {}
@@ -1150,7 +1111,6 @@ func (m *Module) BindContext(c *ui.Context) func() {
 	return m.uiCtx.Bind(c)
 }
 
-// RegisterTeardown registers a resource cleanup callback invoked on Unmount/Suspend.
 func (m *Module) RegisterTeardown(fn func()) {
 	if m == nil || fn == nil {
 		return
@@ -1160,7 +1120,6 @@ func (m *Module) RegisterTeardown(fn func()) {
 	m.mu.Unlock()
 }
 
-// Post dispatches fn onto a live mounted MyGo UI context when mounted.
 func (m *Module) Post(fn func()) bool {
 	if m == nil {
 		return false
@@ -1168,12 +1127,10 @@ func (m *Module) Post(fn func()) bool {
 	return m.uiCtx.Post(fn)
 }
 
-// IsMounted reports whether at least one Bots UI view is currently mounted.
 func (m *Module) IsMounted() bool {
 	return m != nil && m.uiCtx.Mounted()
 }
 
-// Unmount releases all mounted UI context bindings and runs teardown hooks.
 func (m *Module) Unmount() {
 	if m == nil {
 		return
@@ -1188,8 +1145,7 @@ func (m *Module) Unmount() {
 	}
 }
 
-// Suspend unmounts UI hooks and closes transient overlays while preserving
-// persisted bot definitions on disk.
+// Suspend unmounts UI hooks and closes overlays while preserving on-disk bot definitions.
 func (m *Module) Suspend() {
 	if m == nil {
 		return

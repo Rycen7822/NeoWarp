@@ -25,38 +25,27 @@ import (
 )
 
 const (
-	// MinCaptureWidth is the minimum allowed offscreen capture width in pixels.
-	MinCaptureWidth = 240
-	// MaxCaptureWidth is the maximum allowed offscreen capture width in pixels.
-	MaxCaptureWidth = 1440
-	// DefaultCaptureWidth is used when CaptureRequest.Width is <= 0.
+	MinCaptureWidth     = 240
+	MaxCaptureWidth     = 1440
 	DefaultCaptureWidth = 800
 
-	// MinCaptureHeight is the minimum allowed offscreen capture height in pixels.
-	MinCaptureHeight = 120
-	// MaxCaptureHeight is the maximum allowed offscreen capture height in pixels.
-	MaxCaptureHeight = 2400
-	// DefaultCaptureHeight is used when CaptureRequest.Height is <= 0.
+	MinCaptureHeight     = 120
+	MaxCaptureHeight     = 2400
 	DefaultCaptureHeight = 600
 
-	// DefaultCaptureTimeout caps the total duration of any single offscreen capture.
 	DefaultCaptureTimeout = time.Second
 
 	captureContentPad float32 = 12
 )
 
 var (
-	// ErrUnsupportedKind reports an unknown CaptureRequest.Kind value.
 	ErrUnsupportedKind = errors.New("previewcapture: unsupported capture kind")
-	// ErrEmptySource reports an empty or whitespace-only CaptureRequest.Source.
-	ErrEmptySource = errors.New("previewcapture: empty source")
-	// ErrCaptureFailed reports an internal rasterization or encoding failure.
-	ErrCaptureFailed = errors.New("previewcapture: offscreen rasterization failed")
+	ErrEmptySource     = errors.New("previewcapture: empty source")
+	ErrCaptureFailed   = errors.New("previewcapture: offscreen rasterization failed")
 )
 
 var offscreenMu sync.Mutex
 
-// CaptureRequest specifies a single zero-WebView offscreen visual capture.
 type CaptureRequest struct {
 	Kind   string
 	Source string
@@ -65,8 +54,6 @@ type CaptureRequest struct {
 	Dark   bool
 }
 
-// CaptureResult holds the encoded PNG image, actual pixel dimensions,
-// parse/layout diagnostics, and whether content exceeded the requested viewport.
 type CaptureResult struct {
 	PNG          []byte
 	Width        int
@@ -75,8 +62,7 @@ type CaptureResult struct {
 	OverflowHint bool
 }
 
-// Capture renders req offscreen using NeoWarp's native MyGo vector pipeline
-// under a bounded 1-second deadline and clamped viewport dimensions.
+// Capture renders req offscreen via MyGo under DefaultCaptureTimeout and clamped viewport bounds.
 func Capture(ctx context.Context, req CaptureRequest) (CaptureResult, error) {
 	if ctx == nil {
 		ctx = context.Background()

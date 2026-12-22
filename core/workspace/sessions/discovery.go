@@ -29,7 +29,7 @@ const (
 	MaxHeaderLines = 64
 	// MaxDiscoveryEntries caps total directory entries visited per discovery query.
 	MaxDiscoveryEntries = 4096
-	// ClockSkewTolerance matches 0.2.0's 2-second grace window on mtime/creation timestamps.
+	// ClockSkewTolerance is the 2-second grace window on mtime/creation timestamps.
 	ClockSkewTolerance = 2 * time.Second
 )
 
@@ -65,12 +65,8 @@ func (q Query) SameStore(other Query) bool {
 		q.Host.SamePath(q.StoreRoot(), other.StoreRoot())
 }
 
-// StoreRoot resolves the exact provider session store root in the host's path domain:
-//   - Codex:  ${CODEX_HOME:-~/.codex}/sessions
-//   - Claude: ${CLAUDE_CONFIG_DIR:-~/.claude}/projects
-//   - Pi:     ${PI_CODING_AGENT_DIR:-~/.pi/agent}/sessions (or base itself if ending in "sessions")
-//   - Hermes: ${HERMES_HOME:-<AppData/Local/hermes or ~/.hermes>}/terminal-sessions
-//   - Custom: ""
+// StoreRoot resolves the provider session store root in the host's path domain
+// (Codex/Claude/Pi/Hermes env overrides or defaults; empty for Custom).
 func (q Query) StoreRoot() string {
 	var envVar, defRel string
 	switch q.Provider {
@@ -149,9 +145,8 @@ func (q Query) nativePath(hostPath string) (string, error) {
 	return defaultNativePath(q.Host, hostPath)
 }
 
-// DiscoverCandidates performs a strictly bounded scan of the provider's store root,
-// reading at most MaxHeaderBytes (128 KiB) and MaxHeaderLines (64 lines) per file
-// and visiting at most MaxDiscoveryEntries (4096) entries.
+// DiscoverCandidates scans the provider store root within MaxHeaderBytes (128 KiB),
+// MaxHeaderLines (64), and MaxDiscoveryEntries (4096).
 func DiscoverCandidates(q Query) ([]domain.Identity, error) {
 	if q.Provider == domain.ProviderCustom || !q.Provider.Valid() {
 		return nil, nil
@@ -264,10 +259,8 @@ func DiscoverCandidates(q Query) ([]domain.Identity, error) {
 	return result, nil
 }
 
-// ResolveDiscoveredIdentity runs bounded discovery and resolves want through
-// domain.ResolveIdentity. Missing or ambiguous identities ALWAYS return an
-// explicit error (domain.ErrIdentityMissing or domain.ErrAmbiguousIdentity) and
-// NEVER fall back to the latest session.
+// ResolveDiscoveredIdentity runs bounded discovery and resolves want via
+// domain.ResolveIdentity, failing with ErrIdentityMissing/ErrAmbiguousIdentity (never latest).
 func ResolveDiscoveredIdentity(want domain.Identity, q Query) (domain.Identity, error) {
 	candidates, err := DiscoverCandidates(q)
 	if err != nil {
@@ -276,11 +269,8 @@ func ResolveDiscoveredIdentity(want domain.Identity, q Query) (domain.Identity, 
 	return domain.ResolveIdentity(want, candidates, q.Provider, q.Host)
 }
 
-// DiscoverSingleUnbound discovers candidates for a freshly launched or resumed
-// session whose ID is not yet known, excluding identities already bound to other
-// live sessions. Exactly one distinct unbound candidate wins; zero returns
-// domain.ErrIdentityMissing and multiple distinct candidates return
-// domain.ErrAmbiguousIdentity (NEVER selecting the latest).
+// DiscoverSingleUnbound finds the unique unbound candidate excluding bound sessions;
+// zero returns ErrIdentityMissing and >1 returns ErrAmbiguousIdentity (never latest).
 func DiscoverSingleUnbound(q Query, bound []domain.Identity) (domain.Identity, error) {
 	candidates, err := DiscoverCandidates(q)
 	if err != nil {
@@ -313,13 +303,8 @@ func DiscoverSingleUnbound(q Query, bound []domain.Identity) (domain.Identity, e
 	}
 }
 
-// LocateTranscript resolves the host-domain transcript path for an already-bound
-// session identity (Codex, Claude, Pi). If identity.Transcript is already set, it
-// is normalized and returned directly. Otherwise it performs a bounded discovery
-// lookup using domain.ResolveIdentity first; for legacy Pi records with a short
-// session ID, an unambiguous prefix match is accepted while any ambiguity returns
-// domain.ErrAmbiguousIdentity and no match returns domain.ErrIdentityMissing
-// (never latest).
+// LocateTranscript resolves the host-domain transcript path for Codex/Claude/Pi,
+// normalizing existing paths or discovering uniquely (legacy short Pi ID prefix allowed).
 func LocateTranscript(q Query, identity domain.Identity) (string, error) {
 	if q.Provider != domain.ProviderCodex &&
 		q.Provider != domain.ProviderClaude &&

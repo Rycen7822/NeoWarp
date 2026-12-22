@@ -10,14 +10,12 @@ import (
 	mychart "github.com/egoist/mygo/ui/chart"
 )
 
-// AreaSegmentLayout describes one contiguous historical or forecast area band.
 type AreaSegmentLayout struct {
 	Top        []PointF
 	Bottom     []PointF
 	IsForecast bool
 }
 
-// AreaSeriesLayout describes one area series with optional confidence bands.
 type AreaSeriesLayout struct {
 	SeriesID  string
 	Label     string
@@ -30,7 +28,6 @@ type AreaSeriesLayout struct {
 	Bands     []AreaSegmentLayout
 }
 
-// ConnectorLineLayout draws a dashed horizontal or vertical connector (e.g. Waterfall).
 type ConnectorLineLayout struct {
 	Start  PointF
 	End    PointF
@@ -38,7 +35,6 @@ type ConnectorLineLayout struct {
 	Dashed bool
 }
 
-// SegmentedBarSegment describes one proportional segment of a SingleStackedBar.
 type SegmentedBarSegment struct {
 	SeriesID string
 	Index    int
@@ -51,7 +47,6 @@ type SegmentedBarSegment struct {
 	Unit     string
 }
 
-// FunnelStageLayout describes one centered trapezoid stage of a Funnel chart.
 type FunnelStageLayout struct {
 	Index       int
 	Label       string
@@ -68,7 +63,6 @@ type FunnelStageLayout struct {
 	Unit        string
 }
 
-// HeatmapCellLayout describes one cell of a 2D Heatmap matrix.
 type HeatmapCellLayout struct {
 	Row       int
 	Col       int
@@ -82,7 +76,6 @@ type HeatmapCellLayout struct {
 	Text      string
 }
 
-// HeatmapLayout holds complete grid geometry and axis labels for a Heatmap.
 type HeatmapLayout struct {
 	Rows      int
 	Cols      int
@@ -93,7 +86,6 @@ type HeatmapLayout struct {
 	Cells     []HeatmapCellLayout
 }
 
-// GanttItemLayout describes one horizontal task span and optional progress overlay.
 type GanttItemLayout struct {
 	SeriesID     string
 	Index        int
@@ -108,7 +100,6 @@ type GanttItemLayout struct {
 	Unit         string
 }
 
-// BoxWhiskerLayout describes one five-number distribution box and whiskers.
 type BoxWhiskerLayout struct {
 	SeriesID string
 	Index    int
@@ -126,7 +117,6 @@ type BoxWhiskerLayout struct {
 	Unit     string
 }
 
-// DumbbellItemLayout describes one before/after comparison dumbbell row.
 type DumbbellItemLayout struct {
 	SeriesID   string
 	Index      int
@@ -142,7 +132,6 @@ type DumbbellItemLayout struct {
 	Unit       string
 }
 
-// IntervalItemLayout describes one confidence interval row in a forest plot.
 type IntervalItemLayout struct {
 	SeriesID string
 	Index    int
@@ -158,7 +147,6 @@ type IntervalItemLayout struct {
 	Unit     string
 }
 
-// StatusCellLayout describes one colored status slot in a StatusTimeline row.
 type StatusCellLayout struct {
 	Index int
 	Label string
@@ -168,7 +156,6 @@ type StatusCellLayout struct {
 	Color theme.RGBA
 }
 
-// StatusTimelineRow describes one service/target strip and its availability percent.
 type StatusTimelineRow struct {
 	SeriesID        string
 	Label           string
@@ -178,7 +165,6 @@ type StatusTimelineRow struct {
 	LabelY          float32
 }
 
-// LeaderboardRowLayout describes one ranked horizontal bar row with optional delta.
 type LeaderboardRowLayout struct {
 	Rank       int
 	Label      string
@@ -193,7 +179,6 @@ type LeaderboardRowLayout struct {
 	Unit       string
 }
 
-// SparklineLayout describes a compact axis-free trend polyline and optional area.
 type SparklineLayout struct {
 	Points    []PointF
 	Area      []PointF

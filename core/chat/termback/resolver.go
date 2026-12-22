@@ -53,9 +53,8 @@ type ResolveOptions struct {
 	RunningWSLDistros  func(ctx context.Context) ([]string, error)
 }
 
-// ResolveTranscriptPath resolves the readable transcript path for a live terminal CLI session.
-// Priority: Hook path -> provider local store (via internal/workspace/sessions) -> running WSL stores.
-// It NEVER crosses the WSL/host boundary on fallback and NEVER stats stopped WSL distros.
+// ResolveTranscriptPath resolves a live CLI transcript (Hook -> local core/workspace/sessions
+// -> running WSL stores), never crossing the WSL/host boundary or statting stopped distros.
 func ResolveTranscriptPath(ctx context.Context, opts ResolveOptions) (string, error) {
 	if ctx.Err() != nil {
 		return "", ctx.Err()

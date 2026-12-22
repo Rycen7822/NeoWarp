@@ -9,9 +9,7 @@ import (
 
 const ellipsisPrefix = "\u2026"
 
-// ElidePathStart shortens path from the start so the result fits within
-// maxRunes while preserving the trailing filename and as many parent directory
-// segments as fit (supporting both '/' and '\\' separators).
+// ElidePathStart shortens path from the start to <= maxRunes, preserving the filename and trailing segments.
 func ElidePathStart(path string, maxRunes int) string {
 	if maxRunes <= 0 {
 		return ""
@@ -38,8 +36,7 @@ func ElidePathStart(path string, maxRunes int) string {
 	return ellipsisPrefix + string(runes[total-keep:])
 }
 
-// ElidePathStartWidth shortens path from the start so measure(result) <= maxW.
-// When measure is nil, rune count is used as the width metric.
+// ElidePathStartWidth shortens path from the start so measure(result) <= maxW (defaults to rune count).
 func ElidePathStartWidth(path string, maxW float32, measure func(string) float32) string {
 	if maxW <= 0 {
 		return ""
@@ -96,33 +93,24 @@ func hasNonSepAfter(runes []rune, idx int) bool {
 	return false
 }
 
-// PanelHeaderProps configures a fixed-height panel header with a start-elided
-// title/path slot and a right-pinned actions/stats slot.
 type PanelHeaderProps struct {
 	Tokens Tokens
 
-	// Title and Path populate the primary header slot. Functional variants
-	// take precedence over static strings when provided.
-	Title     string
-	TitleFunc func() string
-	Path      string
-	PathFunc  func() string
-	// PathMaxRunes optionally applies ElidePathStart before rendering in
-	// addition to native MyGo TruncateStart pixel elision.
+	// TitleFunc and PathFunc take precedence over static Title and Path when set.
+	Title        string
+	TitleFunc    func() string
+	Path         string
+	PathFunc     func() string
 	PathMaxRunes int
 
 	Leading func()
 	Actions func()
 
-	// Elevated selects Surface2 (e.g. diff card headers) instead of Surface1.
 	Elevated         bool
 	HideBottomBorder bool
 	Label            string
 }
 
-// PanelHeader renders a fixed-height header aligned with theme.LayoutRuler
-// containing a shrinking/start-elided title or file path on the left and a
-// non-shrinking right-pinned actions/stats slot.
 func PanelHeader(props PanelHeaderProps) ui.Element {
 	t := ResolveTokens(props.Tokens)
 	r := t.Ruler

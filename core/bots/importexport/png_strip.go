@@ -23,9 +23,8 @@ var (
 	}
 )
 
-// StripPNGMetadata validates a PNG byte stream (signature, chunk bounds, CRC32,
-// IHDR first, IEND last) and strips all ancillary metadata chunks (tEXt, iTXt,
-// zTXt, eXIf, tIME, etc.), retaining only critical and safe rendering chunks.
+// StripPNGMetadata validates a PNG stream (signature, bounds, CRC32, IHDR/IEND)
+// and strips ancillary metadata chunks (tEXt, iTXt, zTXt, eXIf, tIME, etc.).
 func StripPNGMetadata(raw []byte) ([]byte, error) {
 	if len(raw) < len(pngSignature) || !bytes.Equal(raw[:8], pngSignature) {
 		return nil, ErrInvalidPNG

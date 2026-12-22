@@ -84,26 +84,22 @@ func (l Level) RequiresExplicitApproval() bool {
 type ActionKind string
 
 const (
-	// L0 read-only actions.
 	ActionReadFile       ActionKind = "read_file"
 	ActionGitInspect     ActionKind = "git_inspect"
 	ActionSearchRepo     ActionKind = "search_repo"
 	ActionInspectMetrics ActionKind = "inspect_metrics"
 
-	// L1 isolated worktree edit & local test actions.
 	ActionEditWorktreeFile ActionKind = "edit_worktree_file"
 	ActionRunLocalTest     ActionKind = "run_local_test"
 	ActionGitLocalCommit   ActionKind = "git_local_commit"
 	ActionGitCreateBranch  ActionKind = "git_create_branch"
 
-	// L2 network pull, non-protected branch push, and draft PR actions.
 	ActionNetworkPull             ActionKind = "network_pull"
 	ActionGitPushAutomationBranch ActionKind = "git_push_automation_branch"
 	ActionCreateDraftPR           ActionKind = "create_draft_pr"
 	ActionUpdateDraftPR           ActionKind = "update_draft_pr"
 	ActionPostComment             ActionKind = "post_comment"
 
-	// L3 high-risk destructive / default-branch / paid external actions.
 	ActionMergePR             ActionKind = "merge_pr"
 	ActionPushDefaultBranch   ActionKind = "push_default_branch"
 	ActionPushProtectedBranch ActionKind = "push_protected_branch"
@@ -132,7 +128,6 @@ func RequiredLevel(action ActionKind) (Level, error) {
 	}
 }
 
-// DecisionOutcome is the result of evaluating a policy request.
 type DecisionOutcome string
 
 const (
@@ -206,18 +201,12 @@ func (s ApprovalScope) GrantsAllow() bool {
 	return false
 }
 
-// InvalidationReason explains why an existing ApprovalGrant cannot be reused.
 type InvalidationReason string
 
 const (
-	// Mandatory approval reuse-invalidation condition #1: plan adds a higher-risk step.
-	InvalidatePlanEscalation InvalidationReason = "plan_change_higher_risk_step"
-	// Mandatory approval reuse-invalidation condition #2: path escapes worktree root.
-	InvalidatePathEscapesWorktree InvalidationReason = "path_escapes_worktree_root"
-	// Mandatory approval reuse-invalidation condition #3: budget threshold exceeded.
-	InvalidateBudgetExceeded InvalidationReason = "budget_threshold_exceeded"
-
-	// Grant lifecycle invalidation reasons.
+	InvalidatePlanEscalation          InvalidationReason = "plan_change_higher_risk_step"
+	InvalidatePathEscapesWorktree     InvalidationReason = "path_escapes_worktree_root"
+	InvalidateBudgetExceeded          InvalidationReason = "budget_threshold_exceeded"
 	InvalidateGrantRevoked            InvalidationReason = "grant_revoked"
 	InvalidateGrantExpired            InvalidationReason = "grant_expired"
 	InvalidateGrantRunMismatch        InvalidationReason = "grant_run_mismatch"
@@ -284,7 +273,6 @@ func (g ApprovalGrant) Validate() error {
 	return nil
 }
 
-// GitOpKind classifies a Git operation evaluated by the worktree guard.
 type GitOpKind string
 
 const (
@@ -299,7 +287,6 @@ const (
 	GitOpMerge        GitOpKind = "merge"
 )
 
-// GitOpSpec describes a Git operation for guard validation.
 type GitOpSpec struct {
 	Kind            GitOpKind `json:"kind"`
 	WorktreeRoot    string    `json:"worktree_root"`
@@ -313,7 +300,6 @@ type GitOpSpec struct {
 	RawArgs         []string  `json:"raw_args,omitempty"`
 }
 
-// GitWorktreeGuardConfig configures mandatory Git worktree protection rules.
 type GitWorktreeGuardConfig struct {
 	DefaultBranch              string   `json:"default_branch"`
 	ProtectedBranches          []string `json:"protected_branches"`
@@ -324,7 +310,6 @@ type GitWorktreeGuardConfig struct {
 	BlockGitConfigEdit         bool     `json:"block_git_config_edit"`
 }
 
-// DefaultGitWorktreeGuardConfig returns the hardened default Git guard settings.
 func DefaultGitWorktreeGuardConfig() GitWorktreeGuardConfig {
 	return GitWorktreeGuardConfig{
 		DefaultBranch:              "main",
@@ -351,7 +336,6 @@ func (c GitWorktreeGuardConfig) Validate() error {
 	return nil
 }
 
-// ActionRequest represents one governed action submitted to the policy evaluator.
 type ActionRequest struct {
 	RequestID             string        `json:"request_id"`
 	RunID                 string        `json:"run_id"`
@@ -372,7 +356,6 @@ type ActionRequest struct {
 	RequestedAt           time.Time     `json:"requested_at"`
 }
 
-// PolicyDecision is the auditable outcome of policy evaluation.
 type PolicyDecision struct {
 	Outcome             DecisionOutcome      `json:"outcome"`
 	RequiredLevel       Level                `json:"required_level"`
@@ -383,7 +366,6 @@ type PolicyDecision struct {
 	DecidedAt           time.Time            `json:"decided_at"`
 }
 
-// PolicyConfig configures the headless scheduler policy evaluator.
 type PolicyConfig struct {
 	// AutoAllowCeiling is the highest level permitted without an explicit grant
 	// when all guards pass and budget is not exceeded. Must be L0 or L1 (never L2/L3).
@@ -394,7 +376,6 @@ type PolicyConfig struct {
 	DenyUnattendedL3 bool `json:"deny_unattended_l3,omitempty"`
 }
 
-// DefaultPolicyConfig returns the safe default policy configuration.
 func DefaultPolicyConfig() PolicyConfig {
 	return PolicyConfig{
 		AutoAllowCeiling: LevelL1,
@@ -415,11 +396,8 @@ type Evaluator interface {
 	Evaluate(ctx context.Context, req ActionRequest, grant *ApprovalGrant) (PolicyDecision, error)
 }
 
-// CheckGrantReuse checks whether an existing ApprovalGrant remains valid for req
-// at timestamp now. It enforces all 3 mandatory reuse-invalidation conditions:
-//  1. Plan change adding a higher-risk step (InvalidatePlanEscalation)
-//  2. Any path escaping the approved worktree root (InvalidatePathEscapesWorktree)
-//  3. Budget threshold exceeded (InvalidateBudgetExceeded)
+// CheckGrantReuse validates grant for req at now, enforcing plan-escalation,
+// worktree-containment, and budget-threshold reuse invalidation rules.
 func CheckGrantReuse(grant ApprovalGrant, req ActionRequest, now time.Time) (bool, []InvalidationReason) {
 	var reasons []InvalidationReason
 	addReason := func(r InvalidationReason) {
@@ -481,7 +459,6 @@ func CheckGrantReuse(grant ApprovalGrant, req ActionRequest, now time.Time) (boo
 	return len(reasons) == 0, reasons
 }
 
-// EvaluateAction runs the canonical headless policy evaluation for req.
 func EvaluateAction(cfg PolicyConfig, req ActionRequest, grant *ApprovalGrant, now time.Time) (PolicyDecision, error) {
 	if err := cfg.Validate(); err != nil {
 		return PolicyDecision{}, err
@@ -605,18 +582,15 @@ func EvaluateAction(cfg PolicyConfig, req ActionRequest, grant *ApprovalGrant, n
 	return decide(DecisionRequireApproval, reqLevel, "approval_required", "action requires explicit approval grant", nil)
 }
 
-// ValidateWorktreePath ensures targetPath stays strictly inside worktreeRoot
-// using cross-platform lexical containment checks (preventing .., UNC, drive,
-// and prefix-collision escapes). Runtime callers must also pass symlink-resolved
-// paths through this check.
+// ValidateWorktreePath lexically checks that targetPath stays inside worktreeRoot
+// (blocking .., UNC, drive, and prefix escapes); callers must also check resolved symlinks.
 func ValidateWorktreePath(worktreeRoot, targetPath string) error {
 	_, err := resolveRelativeWithinWorktree(worktreeRoot, targetPath)
 	return err
 }
 
-// ValidateProtectedGitPath enforces worktree containment AND blocks mutations to
-// .git/hooks, .git/config, and internal .git metadata (including case-variant and
-// Windows trailing dot/space obfuscation).
+// ValidateProtectedGitPath enforces worktree containment and blocks mutations to
+// .git/hooks, .git/config, and .git metadata (including case and Windows dot/space tricks).
 func ValidateProtectedGitPath(worktreeRoot, targetPath string) error {
 	relSegs, err := resolveRelativeWithinWorktree(worktreeRoot, targetPath)
 	if err != nil {
@@ -625,13 +599,8 @@ func ValidateProtectedGitPath(worktreeRoot, targetPath string) error {
 	return checkGitMetadataSegments(relSegs)
 }
 
-// ValidateGitOp enforces the Git worktree guard contract:
-//   - Blocks edits to .git/hooks, .git/config, and .git metadata
-//   - Blocks paths escaping the worktree root
-//   - Blocks force push (--force, -f, --force-with-lease, +refspec)
-//   - Blocks dangerous git -c / --config overrides (core.hooksPath, fsmonitor, sshCommand)
-//   - Blocks direct push or delete to default or protected branches
-//   - Enforces controlled automation branch prefix on automated push / create_branch
+// ValidateGitOp enforces worktree containment, blocks .git/hooks/config/metadata edits,
+// force pushes, dangerous -c overrides, protected-branch mutations, and requires branch prefix.
 func ValidateGitOp(cfg GitWorktreeGuardConfig, op GitOpSpec) error {
 	if err := cfg.Validate(); err != nil {
 		return err
@@ -797,7 +766,6 @@ func parseCrossPlatformPath(raw string) (volume string, segs []string, isAbs boo
 		isAbs = true
 		segs = parts[2:]
 	case len(slash) >= 2 && isASCIIAlpha(slash[0]) && slash[1] == ':':
-		// Reject drive-relative paths like "C:foo" which depend on hidden process cwd.
 		if len(slash) == 2 || slash[2] != '/' {
 			return "", nil, false, ErrPathEscapesWorktree
 		}
@@ -813,7 +781,6 @@ func parseCrossPlatformPath(raw string) (volume string, segs []string, isAbs boo
 	}
 
 	for _, s := range segs {
-		// Reject Windows alternate data streams (file:stream) and stray colons in segments.
 		if strings.ContainsRune(s, ':') {
 			return "", nil, false, ErrPathEscapesWorktree
 		}

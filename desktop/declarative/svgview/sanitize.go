@@ -16,10 +16,7 @@ import (
 )
 
 const (
-	// MaxSVGBytes caps the accepted raw SVG payload size to guard memory and parse latency.
-	MaxSVGBytes = 256 * 1024
-
-	// MaxLightboxSidePX caps either pixel dimension of a 2x rasterized Lightbox PNG.
+	MaxSVGBytes       = 256 * 1024
 	MaxLightboxSidePX = 2048
 
 	svgNamespace   = "http://www.w3.org/2000/svg"
@@ -28,25 +25,17 @@ const (
 )
 
 var (
-	// ErrEmptySVG reports an empty or whitespace-only SVG document.
-	ErrEmptySVG = errors.New("svgview: empty svg")
-	// ErrOversizeSVG reports an SVG document exceeding MaxSVGBytes.
-	ErrOversizeSVG = errors.New("svgview: svg exceeds max byte budget")
-	// ErrInvalidSVGRoot reports XML content whose root element is not <svg>.
+	ErrEmptySVG       = errors.New("svgview: empty svg")
+	ErrOversizeSVG    = errors.New("svgview: svg exceeds max byte budget")
 	ErrInvalidSVGRoot = errors.New("svgview: root element must be <svg>")
-	// ErrMalformedSVG reports truncated or syntactically invalid XML input.
-	ErrMalformedSVG = errors.New("svgview: malformed svg xml")
+	ErrMalformedSVG   = errors.New("svgview: malformed svg xml")
 )
 
-// SanitizeResult holds the cleaned SVG XML string and a deduplicated list of
-// stripped dangerous elements, attributes, or CSS rules.
 type SanitizeResult struct {
 	Sanitized string
 	Stripped  []string
 }
 
-// PreparedSVG holds the sanitized XML, parsed MyGo *ui.SVG document, natural
-// dimensions, merged diagnostics, and any parse/sanitization error.
 type PreparedSVG struct {
 	Raw         string
 	Sanitized   string
@@ -98,9 +87,8 @@ type cleanAttr struct {
 	value string
 }
 
-// SanitizeSVG parses raw as XML, enforces MaxSVGBytes and an <svg> root, strips
-// active/external elements, on* attributes, and non-fragment external URLs while
-// preserving internal #id references, and auto-adds the SVG xmlns declaration.
+// SanitizeSVG validates MaxSVGBytes and <svg> root, strips active/external elements, on* attrs,
+// and non-fragment URLs while preserving internal #id refs, and injects xmlns if missing.
 func SanitizeSVG(raw string) (SanitizeResult, error) {
 	trimmed := strings.TrimSpace(strings.TrimPrefix(raw, "\uFEFF"))
 	if trimmed == "" {
@@ -255,8 +243,6 @@ func SanitizeSVG(raw string) (SanitizeResult, error) {
 	}, nil
 }
 
-// ParseAndPrepare sanitizes raw SVG markup, parses it with MyGo's native
-// ui.ParseSVG, and merges stripped and unsupported diagnostics into Warnings.
 func ParseAndPrepare(raw string) PreparedSVG {
 	prep := PreparedSVG{Raw: raw}
 	res, err := SanitizeSVG(raw)
@@ -283,9 +269,7 @@ func ParseAndPrepare(raw string) PreparedSVG {
 	return prep
 }
 
-// RenderPNGForLightbox rasterizes doc at 2x natural size, clamped so neither
-// pixel side exceeds MaxLightboxSidePX (2048px), returning PNG bytes and the
-// rasterized pixel width and height.
+// RenderPNGForLightbox rasterizes doc at 2x natural size clamped to MaxLightboxSidePX per side.
 func RenderPNGForLightbox(doc *ui.SVG, fg color.Color) ([]byte, float32, float32) {
 	if doc == nil {
 		return nil, 0, 0

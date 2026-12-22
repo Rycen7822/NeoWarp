@@ -11,34 +11,21 @@ import (
 )
 
 const (
-	// MethodBotWidgetList lists persistent HomeWidgets for a bot.
-	MethodBotWidgetList = "bot.widget.list"
-	// MethodBotWidgetUpsert creates or updates a persistent HomeWidget.
+	MethodBotWidgetList   = "bot.widget.list"
 	MethodBotWidgetUpsert = "bot.widget.upsert"
-	// MethodBotWidgetEdit applies a conflict-safe field edit on a HomeWidget.
-	MethodBotWidgetEdit = "bot.widget.edit"
-	// MethodBotWidgetDelete removes a persistent HomeWidget by ID.
+	MethodBotWidgetEdit   = "bot.widget.edit"
 	MethodBotWidgetDelete = "bot.widget.delete"
 
-	// MethodBotTemplateList lists reusable OpenUI templates for a bot.
-	MethodBotTemplateList = "bot.template.list"
-	// MethodBotTemplateSave creates or updates a reusable OpenUI template.
-	MethodBotTemplateSave = "bot.template.save"
-	// MethodBotTemplateDelete removes a reusable OpenUI template by ID.
+	MethodBotTemplateList   = "bot.template.list"
+	MethodBotTemplateSave   = "bot.template.save"
 	MethodBotTemplateDelete = "bot.template.delete"
 
-	// MethodBotUIPromptCreate creates a blocking or deferred interactive UI prompt.
-	MethodBotUIPromptCreate = "bot.ui_prompt.create"
-	// MethodBotUIPromptSubmit submits a structured answer for a pending UI prompt.
-	MethodBotUIPromptSubmit = "bot.ui_prompt.submit"
-	// MethodBotUIPromptDecline declines a pending UI prompt with an optional note.
-	MethodBotUIPromptDecline = "bot.ui_prompt.decline"
-	// MethodBotUIPromptNotDrawn reports client render diagnostics on a UI prompt.
+	MethodBotUIPromptCreate   = "bot.ui_prompt.create"
+	MethodBotUIPromptSubmit   = "bot.ui_prompt.submit"
+	MethodBotUIPromptDecline  = "bot.ui_prompt.decline"
 	MethodBotUIPromptNotDrawn = "bot.ui_prompt.not_drawn"
-	// MethodBotUIPromptList lists active pending UI prompts.
-	MethodBotUIPromptList = "bot.ui_prompt.list"
+	MethodBotUIPromptList     = "bot.ui_prompt.list"
 
-	// MethodBotSecretSubmit stores a scoped secret in the daemon vault without echoing it.
 	MethodBotSecretSubmit = "bot.secret.submit"
 )
 
@@ -47,7 +34,6 @@ var (
 	errBotUIHostNil   = errors.New("desktop: ADEHost is nil")
 )
 
-// BotUIPromptCreateRequest carries parameters for bot.ui_prompt.create.
 type BotUIPromptCreateRequest struct {
 	ID            string         `json:"id,omitempty"`
 	BotID         string         `json:"bot_id"`
@@ -61,13 +47,11 @@ type BotUIPromptCreateRequest struct {
 	RetryOf       string         `json:"retry_of,omitempty"`
 }
 
-// BotUIRPCClient provides typed desktop RPC wrappers for neowarpd's Bot UI,
-// persistent widget, template, prompt, and secret endpoints.
+// BotUIRPCClient wraps neowarpd's Bot UI widget, template, prompt, and secret RPCs.
 type BotUIRPCClient struct {
 	client *ipc.Client
 }
 
-// NewBotUIRPCClient wraps an active neowarpd IPC client.
 func NewBotUIRPCClient(client *ipc.Client) *BotUIRPCClient {
 	return &BotUIRPCClient{client: client}
 }
@@ -79,7 +63,6 @@ func (c *BotUIRPCClient) requireClient() (*ipc.Client, error) {
 	return c.client, nil
 }
 
-// ListBotWidgets fetches all persistent HomeWidgets for botID.
 func (c *BotUIRPCClient) ListBotWidgets(ctx context.Context, botID string) ([]home.HomeWidgetRecord, error) {
 	cli, err := c.requireClient()
 	if err != nil {
@@ -94,7 +77,6 @@ func (c *BotUIRPCClient) ListBotWidgets(ctx context.Context, botID string) ([]ho
 	return res.Widgets, nil
 }
 
-// UpsertBotWidget creates or updates a persistent HomeWidget for botID.
 func (c *BotUIRPCClient) UpsertBotWidget(
 	ctx context.Context,
 	botID string,
@@ -112,7 +94,7 @@ func (c *BotUIRPCClient) UpsertBotWidget(
 	return out, err
 }
 
-// EditBotWidget applies an optimistic-concurrency field edit on widgetID.
+// EditBotWidget applies an optimistic-concurrency field edit checked against expectedRev.
 func (c *BotUIRPCClient) EditBotWidget(
 	ctx context.Context,
 	botID, widgetID, fieldKey string,
@@ -134,7 +116,6 @@ func (c *BotUIRPCClient) EditBotWidget(
 	return out, err
 }
 
-// DeleteBotWidget deletes widgetID from botID's persistent widgets store.
 func (c *BotUIRPCClient) DeleteBotWidget(ctx context.Context, botID, widgetID string) (bool, error) {
 	cli, err := c.requireClient()
 	if err != nil {
@@ -150,7 +131,6 @@ func (c *BotUIRPCClient) DeleteBotWidget(ctx context.Context, botID, widgetID st
 	return res.OK, err
 }
 
-// ListBotTemplates fetches all saved OpenUI templates for botID.
 func (c *BotUIRPCClient) ListBotTemplates(ctx context.Context, botID string) ([]home.SavedTemplate, error) {
 	cli, err := c.requireClient()
 	if err != nil {
@@ -165,7 +145,6 @@ func (c *BotUIRPCClient) ListBotTemplates(ctx context.Context, botID string) ([]
 	return res.Templates, nil
 }
 
-// SaveBotTemplate creates or updates a reusable OpenUI template for botID.
 func (c *BotUIRPCClient) SaveBotTemplate(
 	ctx context.Context,
 	botID string,
@@ -183,7 +162,6 @@ func (c *BotUIRPCClient) SaveBotTemplate(
 	return out, err
 }
 
-// DeleteBotTemplate deletes templateID from botID's saved templates store.
 func (c *BotUIRPCClient) DeleteBotTemplate(ctx context.Context, botID, templateID string) (bool, error) {
 	cli, err := c.requireClient()
 	if err != nil {
@@ -199,7 +177,6 @@ func (c *BotUIRPCClient) DeleteBotTemplate(ctx context.Context, botID, templateI
 	return res.OK, err
 }
 
-// CreateBotUIPrompt creates a blocking (await_answer) or deferred (answer_later) UI prompt.
 func (c *BotUIRPCClient) CreateBotUIPrompt(
 	ctx context.Context,
 	req BotUIPromptCreateRequest,
@@ -213,7 +190,6 @@ func (c *BotUIRPCClient) CreateBotUIPrompt(
 	return out, err
 }
 
-// SubmitBotUIPrompt resolves a pending UI prompt with a structured user answer.
 func (c *BotUIRPCClient) SubmitBotUIPrompt(
 	ctx context.Context,
 	id string,
@@ -231,7 +207,6 @@ func (c *BotUIRPCClient) SubmitBotUIPrompt(
 	return out, err
 }
 
-// DeclineBotUIPrompt declines a pending UI prompt with an optional note.
 func (c *BotUIRPCClient) DeclineBotUIPrompt(
 	ctx context.Context,
 	id, note string,
@@ -248,7 +223,6 @@ func (c *BotUIRPCClient) DeclineBotUIPrompt(
 	return out, err
 }
 
-// ReportBotUIPromptNotDrawn reports client rendering diagnostics on a pending UI prompt.
 func (c *BotUIRPCClient) ReportBotUIPromptNotDrawn(
 	ctx context.Context,
 	id string,
@@ -266,7 +240,6 @@ func (c *BotUIRPCClient) ReportBotUIPromptNotDrawn(
 	return out, err
 }
 
-// ListBotUIPrompts lists pending UI prompts filtered by optional botID and sessionID.
 func (c *BotUIRPCClient) ListBotUIPrompts(
 	ctx context.Context,
 	botID, sessionID string,
@@ -288,8 +261,7 @@ func (c *BotUIRPCClient) ListBotUIPrompts(
 	return res.Prompts, nil
 }
 
-// SubmitBotSecret sends a scoped secret directly to the daemon SecretVault and
-// returns a redacted receipt without echoing the secret value.
+// SubmitBotSecret stores a scoped secret in the daemon vault and returns a redacted receipt.
 func (c *BotUIRPCClient) SubmitBotSecret(
 	ctx context.Context,
 	req control.SecretStoreRequest,
@@ -314,7 +286,6 @@ func (h *ADEHost) botUIRPC(ctx context.Context) (*BotUIRPCClient, error) {
 	return NewBotUIRPCClient(cli), nil
 }
 
-// ListBotWidgets fetches all persistent HomeWidgets for botID via neowarpd.
 func (h *ADEHost) ListBotWidgets(ctx context.Context, botID string) ([]home.HomeWidgetRecord, error) {
 	cli, err := h.botUIRPC(ctx)
 	if err != nil {
@@ -323,7 +294,6 @@ func (h *ADEHost) ListBotWidgets(ctx context.Context, botID string) ([]home.Home
 	return cli.ListBotWidgets(ctx, botID)
 }
 
-// UpsertBotWidget creates or updates a persistent HomeWidget for botID via neowarpd.
 func (h *ADEHost) UpsertBotWidget(
 	ctx context.Context,
 	botID string,
@@ -336,7 +306,6 @@ func (h *ADEHost) UpsertBotWidget(
 	return cli.UpsertBotWidget(ctx, botID, rec)
 }
 
-// EditBotWidget applies a conflict-safe field edit on widgetID via neowarpd.
 func (h *ADEHost) EditBotWidget(
 	ctx context.Context,
 	botID, widgetID, fieldKey string,
@@ -350,7 +319,6 @@ func (h *ADEHost) EditBotWidget(
 	return cli.EditBotWidget(ctx, botID, widgetID, fieldKey, value, expectedRev)
 }
 
-// DeleteBotWidget removes widgetID for botID via neowarpd.
 func (h *ADEHost) DeleteBotWidget(ctx context.Context, botID, widgetID string) (bool, error) {
 	cli, err := h.botUIRPC(ctx)
 	if err != nil {
@@ -359,7 +327,6 @@ func (h *ADEHost) DeleteBotWidget(ctx context.Context, botID, widgetID string) (
 	return cli.DeleteBotWidget(ctx, botID, widgetID)
 }
 
-// ListBotTemplates fetches all saved OpenUI templates for botID via neowarpd.
 func (h *ADEHost) ListBotTemplates(ctx context.Context, botID string) ([]home.SavedTemplate, error) {
 	cli, err := h.botUIRPC(ctx)
 	if err != nil {
@@ -368,7 +335,6 @@ func (h *ADEHost) ListBotTemplates(ctx context.Context, botID string) ([]home.Sa
 	return cli.ListBotTemplates(ctx, botID)
 }
 
-// SaveBotTemplate creates or updates a reusable OpenUI template for botID via neowarpd.
 func (h *ADEHost) SaveBotTemplate(
 	ctx context.Context,
 	botID string,
@@ -381,7 +347,6 @@ func (h *ADEHost) SaveBotTemplate(
 	return cli.SaveBotTemplate(ctx, botID, tpl)
 }
 
-// DeleteBotTemplate removes templateID for botID via neowarpd.
 func (h *ADEHost) DeleteBotTemplate(ctx context.Context, botID, templateID string) (bool, error) {
 	cli, err := h.botUIRPC(ctx)
 	if err != nil {
@@ -390,7 +355,6 @@ func (h *ADEHost) DeleteBotTemplate(ctx context.Context, botID, templateID strin
 	return cli.DeleteBotTemplate(ctx, botID, templateID)
 }
 
-// CreateBotUIPrompt creates a blocking or deferred UI prompt via neowarpd.
 func (h *ADEHost) CreateBotUIPrompt(
 	ctx context.Context,
 	req BotUIPromptCreateRequest,
@@ -402,7 +366,6 @@ func (h *ADEHost) CreateBotUIPrompt(
 	return cli.CreateBotUIPrompt(ctx, req)
 }
 
-// SubmitBotUIPrompt resolves a pending UI prompt via neowarpd.
 func (h *ADEHost) SubmitBotUIPrompt(
 	ctx context.Context,
 	id string,
@@ -415,7 +378,6 @@ func (h *ADEHost) SubmitBotUIPrompt(
 	return cli.SubmitBotUIPrompt(ctx, id, answer)
 }
 
-// DeclineBotUIPrompt declines a pending UI prompt via neowarpd.
 func (h *ADEHost) DeclineBotUIPrompt(
 	ctx context.Context,
 	id, note string,
@@ -427,7 +389,6 @@ func (h *ADEHost) DeclineBotUIPrompt(
 	return cli.DeclineBotUIPrompt(ctx, id, note)
 }
 
-// ReportBotUIPromptNotDrawn reports client render failure diagnostics via neowarpd.
 func (h *ADEHost) ReportBotUIPromptNotDrawn(
 	ctx context.Context,
 	id string,
@@ -440,7 +401,6 @@ func (h *ADEHost) ReportBotUIPromptNotDrawn(
 	return cli.ReportBotUIPromptNotDrawn(ctx, id, diagnostics)
 }
 
-// ListBotUIPrompts lists active pending UI prompts via neowarpd.
 func (h *ADEHost) ListBotUIPrompts(
 	ctx context.Context,
 	botID, sessionID string,
@@ -452,7 +412,6 @@ func (h *ADEHost) ListBotUIPrompts(
 	return cli.ListBotUIPrompts(ctx, botID, sessionID)
 }
 
-// SubmitBotSecret submits a scoped secret to neowarpd's in-memory SecretVault.
 func (h *ADEHost) SubmitBotSecret(
 	ctx context.Context,
 	req control.SecretStoreRequest,

@@ -14,7 +14,6 @@ import (
 	"github.com/Rycen7822/NeoWarp/platform/procutil"
 )
 
-// WSLENVEntry describes one host-to-WSL environment forwarding entry.
 type WSLENVEntry struct {
 	Name  string
 	Value string
@@ -50,9 +49,8 @@ func clearedWSLENVKeys(vars []WSLENVEntry) map[string]struct{} {
 	return cleared
 }
 
-// BuildWSLENV merges vars into an existing WSLENV string using single-slash
-// flags (such as /u, /p, /pu) without duplicating keys, clobbering existing
-// entries, or forwarding variables with empty host values.
+// BuildWSLENV merges vars into existing WSLENV using single-slash flags (/u, /p, /pu)
+// without duplicating keys, clobbering existing entries, or forwarding empty values.
 func BuildWSLENV(existing string, vars []WSLENVEntry) string {
 	cleared := clearedWSLENVKeys(vars)
 	seen := make(map[string]struct{}, len(vars)+4)
@@ -141,8 +139,7 @@ func normalizeWSLENVFlags(raw string) string {
 	return out.String()
 }
 
-// ApplyWSLENV merges non-empty vars and the computed WSLENV value into baseEnv
-// without mutating the caller's slice.
+// ApplyWSLENV merges non-empty vars and the computed WSLENV into a copy of baseEnv.
 func ApplyWSLENV(baseEnv []string, vars []WSLENVEntry) []string {
 	cleared := clearedWSLENVKeys(vars)
 	out := make([]string, 0, len(baseEnv)+len(vars)+1)
@@ -195,40 +192,30 @@ func ApplyWSLENV(baseEnv []string, vars []WSLENVEntry) []string {
 	return out
 }
 
-// DistroState describes the observed runtime state of a WSL distribution.
 type DistroState string
 
 const (
-	// DistroStateRunning indicates the distribution is currently running.
 	DistroStateRunning DistroState = "running"
-	// DistroStateStopped indicates the distribution is stopped or not running.
 	DistroStateStopped DistroState = "stopped"
-	// DistroStateUnknown indicates the distribution state could not be determined.
 	DistroStateUnknown DistroState = "unknown"
 )
 
-// DistroStateProbe inspects WSL distribution state without starting stopped
-// distributions.
+// DistroStateProbe inspects WSL distro state without booting stopped distributions.
 type DistroStateProbe interface {
 	DistroState(ctx context.Context, distro string) (DistroState, error)
 }
 
-// DistroStateProbeFunc adapts a function to DistroStateProbe.
 type DistroStateProbeFunc func(ctx context.Context, distro string) (DistroState, error)
 
-// DistroState invokes f.
 func (f DistroStateProbeFunc) DistroState(ctx context.Context, distro string) (DistroState, error) {
 	return f(ctx, distro)
 }
 
-// ExecDistroStateProbe queries `wsl.exe --list --running --quiet` with
-// HideWindow enabled so stopped distributions are never woken.
+// ExecDistroStateProbe runs hidden "wsl.exe --list --running --quiet" without waking stopped distros.
 type ExecDistroStateProbe struct {
 	WSLExe string
 }
 
-// DistroState returns DistroStateRunning if distro appears in the running list,
-// or DistroStateStopped otherwise.
 func (p ExecDistroStateProbe) DistroState(ctx context.Context, distro string) (DistroState, error) {
 	if strings.TrimSpace(distro) == "" {
 		return DistroStateUnknown, errors.New("wslbridge: empty distro name")
@@ -261,9 +248,7 @@ func (p ExecDistroStateProbe) DistroState(ctx context.Context, distro string) (D
 	return DistroStateStopped, nil
 }
 
-// IsDistroRunning reports whether distro is currently running using probe
-// (defaulting to ExecDistroStateProbe when nil) without ever booting a stopped
-// distribution.
+// IsDistroRunning checks whether distro is running via probe (default ExecDistroStateProbe) without booting it.
 func IsDistroRunning(ctx context.Context, probe DistroStateProbe, distro string) (bool, error) {
 	if strings.TrimSpace(distro) == "" {
 		return false, errors.New("wslbridge: empty distro name")
@@ -278,8 +263,7 @@ func IsDistroRunning(ctx context.Context, probe DistroStateProbe, distro string)
 	return state == DistroStateRunning, nil
 }
 
-// ShouldSpawnBridge enforces gateSpawns for background health checks: when
-// gateSpawns is true, it only permits spawning if distro is already running.
+// ShouldSpawnBridge permits spawning only when !gateSpawns or distro is already running.
 func ShouldSpawnBridge(ctx context.Context, probe DistroStateProbe, distro string, gateSpawns bool) (bool, error) {
 	if !gateSpawns {
 		return true, nil

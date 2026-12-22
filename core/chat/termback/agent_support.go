@@ -1,6 +1,5 @@
-// Package termback implements NeoWarp's Path B live terminal-backed chat engine:
-// transcript discovery with WSL stopped-distro guards, bounded 64B-fingerprint
-// file watching, transcript>hook>scrape assembly, and per-PTY serialized reverse writes.
+// Package termback implements Path B terminal-backed chat: WSL-guarded discovery,
+// 64B-fingerprint watching, transcript>hook>scrape assembly, and serialized PTY writes.
 package termback
 
 import (

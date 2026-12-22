@@ -15,9 +15,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// Panel renders the Orca-aligned Projects sidebar section (collapsible header,
-// in-place Activity view, virtualized 3-level L1 Project / L2 Worktree Card /
-// L3 Agent Row list) and mounts its native dialogs.
 func Panel(props Props) {
 	t := kit.ResolveTokens(props.Tokens)
 	p := t.Palette

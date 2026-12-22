@@ -8,7 +8,6 @@ import (
 	"syscall"
 )
 
-// PrepareProcessGroup configures cmd to start in its own Unix process group.
 func PrepareProcessGroup(cmd *exec.Cmd) {
 	if cmd == nil {
 		return
@@ -19,8 +18,7 @@ func PrepareProcessGroup(cmd *exec.Cmd) {
 	cmd.SysProcAttr.Setpgid = true
 }
 
-// PrepareDetached places cmd in a new Unix session (Setsid) so a persistent
-// child survives parent exit and terminal hangup.
+// PrepareDetached starts cmd in a new Unix session (Setsid) so it survives parent exit and HUP.
 func PrepareDetached(cmd *exec.Cmd) {
 	if cmd == nil {
 		return

@@ -75,8 +75,7 @@ var (
 	activeNativeHandler atomic.Pointer[nativeHandlerEntry]
 )
 
-// NativeHandlerSupported reports whether this OS supports native FFI crash
-// minidump capture via InstallNativeHandler.
+// NativeHandlerSupported reports whether this OS supports native FFI minidump capture.
 func NativeHandlerSupported() bool {
 	return true
 }
@@ -99,11 +98,6 @@ func installNativeHandler(r *FileReporter) (func(), error) {
 	if vehCallbackPtr == 0 {
 		vehCallbackPtr = syscall.NewCallback(nativeVEHCallback)
 	}
-	// First=0 installs at the tail of the VEH chain after Go's own exceptiontramp
-	// so Go nil-pointer panics are handled natively by Go runtime (avoiding
-	// cgocallback exitsyscall crashes), while non-Go native FFI exceptions (e.g.
-	// libghostty-vt or D3D11) pass through Go's VEH and reach our handler before
-	// SEH and Go's lastcontinuehandler abort the process.
 	handle, _, callErr := procAddVectoredExceptionHandler.Call(0, vehCallbackPtr)
 	if handle == 0 {
 		vehMu.Unlock()
@@ -301,7 +295,6 @@ func writeMinidump(path string, pid, tid uint32, excPtrs uintptr) (int64, error)
 	var mei64 [16]byte
 	var mei32 [12]byte
 	if excPtrs != 0 {
-		// MINIDUMP_EXCEPTION_INFORMATION uses 4-byte packing (#include <pshpack4.h>).
 		if unsafe.Sizeof(uintptr(0)) == 8 {
 			binary.LittleEndian.PutUint32(mei64[0:4], tid)
 			binary.LittleEndian.PutUint64(mei64[4:12], uint64(excPtrs))

@@ -106,10 +106,8 @@ type numStatRecord struct {
 	Binary    bool
 }
 
-// ParseNumStatZ parses output from: git diff -M --numstat -z <base>
-//
-// Standard record: "<add>\t<del>\t<path>\0"
-// Rename record:   "<add>\t<del>\t\0<origPath>\0<newPath>\0"
+// ParseNumStatZ parses `git diff -M --numstat -z <base>` output
+// ("<add>\t<del>\t<path>\0" and rename "<add>\t<del>\t\0<orig>\0<new>\0").
 func ParseNumStatZ(raw []byte) []numStatRecord {
 	if len(raw) == 0 {
 		return nil
@@ -148,9 +146,8 @@ func ParseNumStatZ(raw []byte) []numStatRecord {
 	return out
 }
 
-// ParseUnifiedDiff parses a multi-file git unified diff into per-file
-// workspace.FileDiff records with accurate hunk-aware +/- line counts, rename
-// detection, binary detection, and per-file size limit enforcement.
+// ParseUnifiedDiff parses a multi-file git unified diff into bounded FileDiff
+// records with hunk-aware +/- counts, rename detection, and binary detection.
 func ParseUnifiedDiff(raw string, limits SizeLimits) []workspace.FileDiff {
 	lim := limits.Normalize()
 	if strings.TrimSpace(raw) == "" {
@@ -214,7 +211,6 @@ func parseSingleFileDiff(section string, lim SizeLimits) workspace.FileDiff {
 
 		if inHunk && (oldLeft > 0 || newLeft > 0) {
 			if len(line) == 0 {
-				// Empty line inside hunk counts as context line.
 				if oldLeft > 0 {
 					oldLeft--
 				}
@@ -237,7 +233,6 @@ func parseSingleFileDiff(section string, lim SizeLimits) workspace.FileDiff {
 				newLeft--
 				continue
 			case '\\':
-				// "\ No newline at end of file" does not consume line counters.
 				continue
 			default:
 				inHunk = false
@@ -385,9 +380,8 @@ func isBinaryContent(data []byte) bool {
 	return bytes.IndexByte(data, 0) >= 0
 }
 
-// BuildUntrackedPatch builds a bounded synthetic unified diff for a newly
-// created untracked file. Binary or oversized files return empty Patch with
-// Binary or Truncated set appropriately.
+// BuildUntrackedPatch builds a bounded synthetic unified diff for an untracked file,
+// leaving Patch empty with Binary or Truncated set for binary or oversized inputs.
 func BuildUntrackedPatch(relPath string, data []byte, truncated bool, limits SizeLimits) workspace.FileDiff {
 	lim := limits.Normalize()
 	fd := workspace.FileDiff{Path: relPath}

@@ -22,7 +22,6 @@ var (
 	ErrNoSessionFactory = errors.New("session: session factory not configured")
 )
 
-// PromptPhase tracks the semantic OSC 133 lifecycle phase of a terminal pane.
 type PromptPhase string
 
 const (
@@ -33,8 +32,6 @@ const (
 	PromptPhaseFinished PromptPhase = "finished" // OSC 133;D
 )
 
-// PanePromptState is a snapshot of a single pane's OSC 133 prompt boundary,
-// last command exit code, working directory, title, and dormancy status.
 type PanePromptState struct {
 	PaneID       string              `json:"pane_id"`
 	SessionID    string              `json:"session_id"`
@@ -50,7 +47,6 @@ type PanePromptState struct {
 	Dormant      bool                `json:"dormant"`
 }
 
-// ChangeKind categorizes TabManager state mutations for UI observers.
 type ChangeKind int
 
 const (
@@ -60,8 +56,7 @@ const (
 	ChangeResize                      // split ratio changed
 )
 
-// SessionFactory constructs a concrete SessionHandle for a normalized launch
-// spec. TabManager never invokes SessionFactory while holding its internal lock.
+// SessionFactory creates a SessionHandle; TabManager never invokes it while holding internal locks.
 type SessionFactory func(ctx context.Context, spec terminal.SessionLaunchSpec) (terminal.SessionHandle, error)
 
 type ManagerOption func(*TabManager)
@@ -74,7 +69,6 @@ func WithBudget(b terminal.BudgetTracker) ManagerOption {
 	}
 }
 
-// WithMaxUndo configures the UndoCloseStack capacity (defaults to DefaultMaxUndo = 20).
 func WithMaxUndo(maxUndo int) ManagerOption {
 	return func(m *TabManager) {
 		m.undo = NewUndoCloseStack(maxUndo)
@@ -95,8 +89,6 @@ func WithChangeListener(fn func(ChangeKind)) ManagerOption {
 	}
 }
 
-// WithEnvSealProvider configures a dynamic SealEnvOptions resolver invoked on
-// every terminal session materialization.
 func WithEnvSealProvider(fn EnvSealProvider) ManagerOption {
 	return func(m *TabManager) {
 		m.envSealProvider = fn
@@ -125,9 +117,8 @@ type tabRecord struct {
 	visible   bool
 }
 
-// TabManager implements terminal.TabController with lazy/dormant session
-// materialization, global scrollback budget accounting, bounded UndoCloseStack,
-// binary SplitTree management, and per-pane OSC 133 prompt state tracking.
+// TabManager implements terminal.TabController with dormant lazy materialization,
+// scrollback budgeting, bounded undo-close history, split trees, and OSC 133 tracking.
 type TabManager struct {
 	viewMu       sync.Mutex
 	visMu        sync.RWMutex
@@ -211,8 +202,6 @@ func (m *TabManager) SetChangeListener(fn func(ChangeKind)) {
 	m.mu.Unlock()
 }
 
-// SetEnvSealProvider updates the dynamic SealEnvOptions resolver used for
-// subsequent terminal session launches.
 func (m *TabManager) SetEnvSealProvider(fn EnvSealProvider) {
 	m.mu.Lock()
 	m.envSealProvider = fn
@@ -276,8 +265,7 @@ func (m *TabManager) ActiveTabID() string {
 	return m.activeID
 }
 
-// IsTabDormant reports whether tabID exists and none of its panes have
-// materialized a live SessionHandle yet.
+// IsTabDormant reports whether tabID exists with no materialized SessionHandles yet.
 func (m *TabManager) IsTabDormant(tabID string) bool {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -305,7 +293,7 @@ func (m *TabManager) SessionHandleBySessionID(sessionID string) (terminal.Sessio
 	return nil, false
 }
 
-// PaneIDForSession resolves a pane or session ID to its owning leaf pane ID in O(1).
+// PaneIDForSession resolves a pane or session ID to its leaf pane ID in O(1).
 func (m *TabManager) PaneIDForSession(id string) (string, bool) {
 	if id == "" {
 		return "", false
@@ -318,7 +306,6 @@ func (m *TabManager) PaneIDForSession(id string) (string, bool) {
 	return "", false
 }
 
-// IsSessionVisible reports whether sessionID belongs to the currently visible tab.
 func (m *TabManager) IsSessionVisible(sessionID string) bool {
 	if sessionID == "" {
 		return false
@@ -338,8 +325,7 @@ func (m *TabManager) PanePrompt(paneID string) (PanePromptState, bool) {
 	return PanePromptState{}, false
 }
 
-// PaneLiveEnv returns a cloned snapshot of allowlisted live shell environment
-// variables reported via OSC 1337 for paneID, or nil if none are captured.
+// PaneLiveEnv returns a cloned snapshot of allowlisted OSC 1337 env vars, or nil if unset.
 func (m *TabManager) PaneLiveEnv(paneID string) map[string]string {
 	if paneID == "" {
 		return nil
@@ -352,8 +338,7 @@ func (m *TabManager) PaneLiveEnv(paneID string) map[string]string {
 	return nil
 }
 
-// PaneLaunchSpec returns a cloned launch specification for paneID with its
-// latest tracked working directory applied.
+// PaneLaunchSpec returns a cloned launch spec for paneID with its latest tracked CWD applied.
 func (m *TabManager) PaneLaunchSpec(paneID string) (terminal.SessionLaunchSpec, bool) {
 	if paneID == "" {
 		return terminal.SessionLaunchSpec{}, false
@@ -370,13 +355,11 @@ func (m *TabManager) PaneLaunchSpec(paneID string) (terminal.SessionLaunchSpec, 
 	return terminal.SessionLaunchSpec{}, false
 }
 
-// OpenTab creates a new foreground tab, activates it, hides any previously
-// active tab's sessions, reserves scrollback budget, and materializes its session.
+// OpenTab creates and activates a tab, hiding prior sessions, reserving budget, and materializing.
 func (m *TabManager) OpenTab(ctx context.Context, spec terminal.SessionLaunchSpec) (terminal.TabState, error) {
 	return m.OpenTabWithTitle(ctx, spec, "")
 }
 
-// OpenTabWithTitle opens and activates a new tab with an explicit display title.
 func (m *TabManager) OpenTabWithTitle(
 	ctx context.Context,
 	spec terminal.SessionLaunchSpec,
@@ -431,8 +414,7 @@ func (m *TabManager) OpenTabWithTitle(
 	return snap, nil
 }
 
-// OpenBackgroundTab adds a dormant background tab without reserving scrollback
-// budget or calling SessionFactory. Its session is created lazily on first SelectTab.
+// OpenBackgroundTab adds a dormant tab without budget or SessionFactory until first SelectTab.
 func (m *TabManager) OpenBackgroundTab(spec terminal.SessionLaunchSpec, title string) (terminal.TabState, error) {
 	norm := m.normalizeSpec(spec)
 	tabID := m.nextID("tab")
@@ -451,9 +433,8 @@ func (m *TabManager) OpenBackgroundTab(spec terminal.SessionLaunchSpec, title st
 	return snap, nil
 }
 
-// RestoreTabs registers persisted config.TabLayout tabs in dormant state without
-// calling SessionFactory or reserving scrollback budget. Call SelectTab or
-// RestoreAndActivate to materialize only the active tab.
+// RestoreTabs registers persisted tabs in dormant state without budget or SessionFactory.
+// Call SelectTab or RestoreAndActivate to materialize only the active tab.
 func (m *TabManager) RestoreTabs(layouts []config.TabLayout) ([]terminal.TabState, error) {
 	if len(layouts) == 0 {
 		return nil, nil
@@ -485,8 +466,7 @@ func (m *TabManager) RestoreTabs(layouts []config.TabLayout) ([]terminal.TabStat
 	return out, nil
 }
 
-// RestoreAndActivate restores layouts as dormant tabs and activates ONLY the
-// tab at activeIdx (clamped to valid range), keeping all background tabs dormant.
+// RestoreAndActivate restores dormant tabs and materializes only activeIdx (clamped).
 func (m *TabManager) RestoreAndActivate(
 	ctx context.Context,
 	layouts []config.TabLayout,
@@ -505,8 +485,7 @@ func (m *TabManager) RestoreAndActivate(
 	return m.Tabs(), nil
 }
 
-// ExportLayout serializes all open tabs (including dormant background tabs) into
-// config.TabLayout slices suitable for local JSON layout persistence.
+// ExportLayout serializes all open tabs (including dormant ones) for JSON layout persistence.
 func (m *TabManager) ExportLayout() []config.TabLayout {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -537,8 +516,7 @@ func (m *TabManager) ExportLayout() []config.TabLayout {
 	return out
 }
 
-// SelectTab switches focus to tabID using context.Background(), detaching the
-// previously active tab's sessions and lazily materializing tabID if dormant.
+// SelectTab switches to tabID, detaching prior sessions and lazily materializing if dormant.
 func (m *TabManager) SelectTab(tabID string) error {
 	return m.SelectTabContext(context.Background(), tabID)
 }
@@ -709,9 +687,8 @@ func (m *TabManager) SelectTabContext(ctx context.Context, tabID string) error {
 	}
 }
 
-// CloseTab closes tabID, pushes its restoration record onto UndoCloseStack,
-// closes all materialized sessions, releases scrollback budget, and selects an
-// adjacent tab if the closed tab was active.
+// CloseTab records undo-close state, closes materialized sessions, releases scrollback budget,
+// and selects an adjacent tab when closing the active tab.
 func (m *TabManager) CloseTab(tabID string) error {
 	var toClose []paneHandlePair
 	var nextActiveID string
@@ -802,9 +779,8 @@ func (m *TabManager) CloseTab(tabID string) error {
 	return closeErr
 }
 
-// UndoCloseTab pops the most recently closed tab from UndoCloseStack and
-// reopens it in its prior host and working directory. If reopening fails (e.g.
-// budget exceeded), the record is restored to the stack.
+// UndoCloseTab pops and reopens the most recently closed tab in its prior host and CWD.
+// If reopening fails (e.g. budget exceeded), the record is restored to the stack.
 func (m *TabManager) UndoCloseTab(ctx context.Context) (terminal.TabState, error) {
 	m.mu.RLock()
 	enabled := m.undoEnabled
@@ -826,9 +802,8 @@ func (m *TabManager) UndoCloseTab(ctx context.Context) (terminal.TabState, error
 	return tab, nil
 }
 
-// SplitPane splits leaf paneID along dir, inheriting target pane host/distro/
-// shell/CWD defaults when unset in spec. Active tabs materialize the new pane
-// immediately; dormant tabs split lazily without calling SessionFactory.
+// SplitPane splits leaf paneID along dir, inheriting unset host/distro/shell/CWD defaults.
+// Active tabs materialize immediately; dormant tabs split lazily without SessionFactory.
 func (m *TabManager) SplitPane(
 	ctx context.Context,
 	paneID string,
@@ -939,7 +914,7 @@ func (m *TabManager) SplitPane(
 	}
 }
 
-// FocusPane moves focus to leaf paneID (selecting its owning tab if inactive).
+// FocusPane focuses leaf paneID, selecting its owning tab if inactive.
 func (m *TabManager) FocusPane(paneID string) error {
 	m.mu.RLock()
 	tab, target := m.findPaneLocked(paneID)
@@ -1015,7 +990,7 @@ func (m *TabManager) FocusDirection(dir FocusDirection) (string, error) {
 	return nextPaneID, nil
 }
 
-// ResizeSplit updates internal split node nodeID's ratio, clamped to [0.1, 0.9].
+// ResizeSplit updates internal split nodeID's ratio, clamped to [0.1, 0.9].
 func (m *TabManager) ResizeSplit(nodeID string, ratio float32) error {
 	m.mu.Lock()
 	found := false
@@ -1039,8 +1014,7 @@ func (m *TabManager) ResizeSplit(nodeID string, ratio float32) error {
 	return nil
 }
 
-// ClosePane closes leaf paneID and promotes its sibling. If paneID is the last
-// pane in its tab, ClosePane delegates to CloseTab.
+// ClosePane closes leaf paneID and promotes its sibling, delegating to CloseTab if last.
 func (m *TabManager) ClosePane(paneID string) error {
 	m.visMu.Lock()
 	m.mu.Lock()
@@ -1091,9 +1065,8 @@ func (m *TabManager) ClosePane(paneID string) error {
 	return closeErr
 }
 
-// HandleOSC133 updates semantic prompt-boundary and last-exit-code state for
-// the pane matching paneOrSessionID. Returns true if a matching pane was updated
-// or buffered while the session is still materializing.
+// HandleOSC133 updates prompt-boundary and exit-code state for paneOrSessionID.
+// Returns true if updated or buffered while the session is still materializing.
 func (m *TabManager) HandleOSC133(paneOrSessionID string, ev terminal.OSC133Event) bool {
 	if paneOrSessionID == "" {
 		paneOrSessionID = ev.SessionID
@@ -1104,8 +1077,7 @@ func (m *TabManager) HandleOSC133(paneOrSessionID string, ev terminal.OSC133Even
 	})
 }
 
-// HandleOSC7 updates the tracked working directory for paneOrSessionID so split
-// panes and undo-close inherit the latest directory.
+// HandleOSC7 updates tracked CWD so splits and undo-close inherit the latest directory.
 func (m *TabManager) HandleOSC7(paneOrSessionID string, ev terminal.OSC7Event) bool {
 	if paneOrSessionID == "" {
 		paneOrSessionID = ev.SessionID
@@ -1119,8 +1091,7 @@ func (m *TabManager) HandleOSC7(paneOrSessionID string, ev terminal.OSC7Event) b
 	})
 }
 
-// HandleTitle updates a pane's reported OSC 0/2 title (and the owning tab's
-// title when the pane is active and no explicit override locks it).
+// HandleTitle updates a pane's OSC 0/2 title and the owning tab title unless explicitly locked.
 func (m *TabManager) HandleTitle(paneOrSessionID, title string) bool {
 	return m.dispatchTabEvent(paneOrSessionID, pendingSessionEvent{
 		kind:  pendingEventTitle,
@@ -1128,8 +1099,7 @@ func (m *TabManager) HandleTitle(paneOrSessionID, title string) bool {
 	})
 }
 
-// HandleEnv updates the captured allowlisted live shell environment for
-// paneOrSessionID. An empty or nil map clears previously captured values.
+// HandleEnv updates captured allowlisted OSC 1337 env vars; nil/empty clears them.
 func (m *TabManager) HandleEnv(paneOrSessionID string, env map[string]string) bool {
 	return m.dispatchTabEvent(paneOrSessionID, pendingSessionEvent{
 		kind: pendingEventEnv,
@@ -1367,8 +1337,7 @@ func cloneOSC133Event(ev terminal.OSC133Event) terminal.OSC133Event {
 	return ev
 }
 
-// DetachActiveTab marks the active tab's materialized sessions invisible and
-// unfocused (triggering DetachView in the desktop layer) without closing them.
+// DetachActiveTab marks active sessions invisible and unfocused without closing them.
 func (m *TabManager) DetachActiveTab() {
 	m.visMu.Lock()
 	m.mu.Lock()
@@ -1382,8 +1351,6 @@ func (m *TabManager) DetachActiveTab() {
 	m.syncViewState()
 }
 
-// CloseAll closes all materialized sessions across every tab, releases all
-// scrollback budget reservations, and clears the tab list.
 func (m *TabManager) CloseAll() error {
 	m.visMu.Lock()
 	m.mu.Lock()

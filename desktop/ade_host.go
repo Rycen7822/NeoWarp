@@ -21,21 +21,16 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// ErrDeactivated is returned when an in-flight optional activation (such as
-// ConnectDaemon or EnsureDaemonRunning) completes after DeactivateAllOptional
-// or Close has already advanced the deactivation generation.
+// ErrDeactivated is returned when an in-flight optional activation completes
+// after DeactivateAllOptional or Close has advanced the deactivation generation.
 var ErrDeactivated = errors.New("desktop: ade host deactivated while operation was in flight")
 
-// DaemonDialFunc connects an on-demand local JSON-RPC 2.0 client to neowarpd.
 type DaemonDialFunc func(ctx context.Context, ep ipc.Endpoint, cfg ipc.ClientConfig) (*ipc.Client, error)
 
-// DaemonSpawnFunc launches an on-demand local neowarpd process without stealing
-// focus and returns an io.Closer handle that stops the spawned process.
+// DaemonSpawnFunc launches an on-demand neowarpd without stealing focus; its closer stops it.
 type DaemonSpawnFunc func(ctx context.Context, dataDir string, ep ipc.Endpoint) (io.Closer, error)
 
-// ADEHostConfig configures the on-demand desktop ADE module host.
-// Constructing an ADEHost spawns ZERO neowarpd processes, ZERO SQLite
-// connections, ZERO Python kernels, ZERO browser workers, and ZERO timers.
+// ADEHostConfig configures ADEHost; construction spawns no daemons, DBs, kernels, or timers.
 type ADEHostConfig struct {
 	DataDir       string
 	WorkspaceRoot string
@@ -43,11 +38,9 @@ type ADEHostConfig struct {
 
 	DeclarativeCallbacks declarative.HostCallbacks
 
-	// PolicyEngine optionally supplies an existing L0-L3 policy engine.
-	// When nil, one is lazily initialized on first approvals access.
+	// PolicyEngine defaults to a lazily created L0-L3 engine when nil.
 	PolicyEngine *policy.Engine
 
-	// DaemonDialer optionally overrides ipc.Dial for on-demand neowarpd IPC.
 	DaemonDialer       DaemonDialFunc
 	DaemonSpawner      DaemonSpawnFunc
 	DaemonClientConfig ipc.ClientConfig
@@ -60,8 +53,6 @@ type ADEHostConfig struct {
 	OnCopy          func(string) error
 }
 
-// ADEDiagnostics reports the live overhead and activation state of all optional
-// ADE modules attached to the native desktop shell.
 type ADEDiagnostics struct {
 	BasicModeClean    bool
 	OptionalProcesses int
@@ -81,8 +72,7 @@ type ADEDiagnostics struct {
 	BotsDaemonSpawned  bool
 }
 
-// ADEHost manages all optional NeoWarp ADE modules strictly on-demand while
-// preserving the zero-overhead basic terminal startup invariant.
+// ADEHost manages optional ADE modules lazily with zero basic-mode startup overhead.
 type ADEHost struct {
 	mu            sync.Mutex
 	cfg           ADEHostConfig
@@ -123,9 +113,6 @@ type ADEHost struct {
 	origDaemonRequest  func(ctx context.Context, method string, params json.RawMessage) (any, error)
 }
 
-// NewADEHost constructs the desktop ADE module host.
-// It spawns ZERO neowarpd processes, ZERO SQLite connections, ZERO Python
-// kernels, ZERO browser workers, and ZERO timers.
 func NewADEHost(cfg ADEHostConfig) (*ADEHost, error) {
 	h := &ADEHost{
 		cfg:               cfg,
@@ -140,8 +127,6 @@ func NewADEHost(cfg ADEHostConfig) (*ADEHost, error) {
 	return h, nil
 }
 
-// DeclarativeHost lazily creates and returns the native DeclarativeHost with
-// the real P4 vector chart renderer registered on KindChart.
 func (h *ADEHost) DeclarativeHost() *declarative.DeclarativeHost {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -151,7 +136,6 @@ func (h *ADEHost) DeclarativeHost() *declarative.DeclarativeHost {
 	return h.declHost
 }
 
-// PolicyEngine lazily creates and returns the stateful L0-L3 policy.Engine.
 func (h *ADEHost) PolicyEngine() (*policy.Engine, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -166,9 +150,8 @@ func (h *ADEHost) PolicyEngine() (*policy.Engine, error) {
 	return eng, nil
 }
 
-// ApprovalsState lazily creates and returns the reactive approvals.State bound
-// to the host's policy.Engine without writing signals during UI rendering.
-// Call SyncApprovals outside render to pull fresh snapshots from policy.Engine.
+// ApprovalsState lazily creates approvals.State without writing signals during render;
+// call SyncApprovals outside render to pull fresh snapshots from policy.Engine.
 func (h *ADEHost) ApprovalsState() *approvals.State {
 	h.mu.Lock()
 	created := false
@@ -194,7 +177,6 @@ func (h *ADEHost) ApprovalsState() *approvals.State {
 	return st
 }
 
-// SyncApprovals refreshes the reactive ApprovalsPanel state from policy.Engine.
 func (h *ADEHost) SyncApprovals() error {
 	eng, err := h.PolicyEngine()
 	if err != nil {
@@ -207,8 +189,6 @@ func (h *ADEHost) SyncApprovals() error {
 	return nil
 }
 
-// RenderApprovalsPanel renders the native MyGo L2/L3 Approvals Panel bound to
-// the host's policy.Engine.
 func (h *ADEHost) RenderApprovalsPanel(tokens kit.Tokens, operator string) ui.Element {
 	return h.RenderApprovalsPanelWithClose(tokens, operator, nil)
 }
@@ -225,7 +205,6 @@ func (h *ADEHost) RenderApprovalsPanelWithClose(tokens kit.Tokens, operator stri
 	})
 }
 
-// OpenChatSession lazily creates or returns the reactive SessionState for id.
 func (h *ADEHost) OpenChatSession(id, title string) *chatui.SessionState {
 	cleanID := strings.TrimSpace(id)
 	if cleanID == "" {
@@ -257,7 +236,6 @@ func (h *ADEHost) ChatSession(id string) *chatui.SessionState {
 	return h.chatSessions[strings.TrimSpace(id)]
 }
 
-// ChatSessionIDs returns sorted IDs of currently materialized chat sessions.
 func (h *ADEHost) ChatSessionIDs() []string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -295,8 +273,7 @@ func (h *ADEHost) clearChatMapsLocked() {
 	h.chatResyncInFlight = nil
 }
 
-// CloseChatSession removes id from the active chat session map and shuts down
-// an idle on-demand neowarpd daemon if no chat sessions or bots remain active.
+// CloseChatSession removes id and stops an idle on-demand neowarpd if nothing remains active.
 func (h *ADEHost) CloseChatSession(id string) {
 	h.mu.Lock()
 	removedLast := false
@@ -320,9 +297,8 @@ func (h *ADEHost) CloseChatSession(id string) {
 	}
 }
 
-// EnableBots lazily materializes the Bots UI Module with actions (or defaults)
-// without spawning neowarpd until an action explicitly requests it. If a live
-// neowarpd client is already connected, it immediately unsuspends bots runtime.
+// EnableBots lazily creates the Bots module without spawning neowarpd until needed,
+// and immediately unsuspends bots runtime if neowarpd is already connected.
 func (h *ADEHost) EnableBots(actions botsui.BotActions) *botsui.Module {
 	h.mu.Lock()
 	if h.closed {
@@ -364,8 +340,7 @@ func (h *ADEHost) BotsEnabled() bool {
 	return h.botsEnabled
 }
 
-// ActivateProjects marks the headless projects RPC surface as active so
-// on-demand EnsureDaemonRunning stays enabled until DeactivateAllOptional.
+// ActivateProjects keeps on-demand daemon startup enabled until DeactivateAllOptional.
 func (h *ADEHost) ActivateProjects() {
 	h.mu.Lock()
 	if !h.closed {
@@ -374,16 +349,13 @@ func (h *ADEHost) ActivateProjects() {
 	h.mu.Unlock()
 }
 
-// SetChatLifecycleHook registers a callback invoked when a streamed chat event
-// signals a turn, approval, or failure lifecycle transition.
 func (h *ADEHost) SetChatLifecycleHook(fn func(sessionID string)) {
 	h.mu.Lock()
 	h.onChatLifecycle = fn
 	h.mu.Unlock()
 }
 
-// SetDaemonLifecycleHooks registers callbacks invoked outside h.mu whenever
-// the on-demand neowarpd IPC client attaches or disconnects.
+// SetDaemonLifecycleHooks registers callbacks invoked outside h.mu on daemon attach/disconnect.
 func (h *ADEHost) SetDaemonLifecycleHooks(onConnect func(*ipc.Client), onDisconnect func()) {
 	h.mu.Lock()
 	h.onDaemonConnect = onConnect
@@ -391,8 +363,6 @@ func (h *ADEHost) SetDaemonLifecycleHooks(onConnect func(*ipc.Client), onDisconn
 	h.mu.Unlock()
 }
 
-// SetDaemonRequestHandler installs the reverse JSON-RPC request handler for
-// server-initiated calls from neowarpd (such as DesktopBridge commands).
 func (h *ADEHost) SetDaemonRequestHandler(
 	fn func(ctx context.Context, method string, params json.RawMessage) (any, error),
 ) {
@@ -443,9 +413,8 @@ func (h *ADEHost) notifyDaemonDisconnected() {
 	}
 }
 
-// DisableBots suspends the remote bot runtime via IPC (if connected), unmounts
-// the Bots UI module, shuts down and disconnects the daemon when no chat
-// sessions remain, and preserves all disk data.
+// DisableBots suspends bots runtime, unmounts the Bots module, and stops neowarpd when idle,
+// while preserving all on-disk data.
 func (h *ADEHost) DisableBots(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -497,8 +466,7 @@ func (h *ADEHost) DisableBots(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// SetTokens propagates theme token updates to any currently materialized
-// optional ADE surfaces without instantiating lazy modules.
+// SetTokens propagates token updates to materialized ADE surfaces without creating lazy modules.
 func (h *ADEHost) SetTokens(tokens kit.Tokens) {
 	h.mu.Lock()
 	h.tokens = tokens
@@ -510,7 +478,6 @@ func (h *ADEHost) SetTokens(tokens kit.Tokens) {
 	}
 }
 
-// SetWorkspaceRoot updates the workspace root tracked by the ADE host.
 func (h *ADEHost) SetWorkspaceRoot(root string) {
 	clean := strings.TrimSpace(root)
 	h.mu.Lock()
@@ -518,8 +485,7 @@ func (h *ADEHost) SetWorkspaceRoot(root string) {
 	h.mu.Unlock()
 }
 
-// Diagnostics returns a live, side-effect-free snapshot of optional ADE module
-// overhead and activation state. Never lazily creates any module.
+// Diagnostics returns a side-effect-free overhead snapshot without instantiating lazy modules.
 func (h *ADEHost) Diagnostics() ADEDiagnostics {
 	h.mu.Lock()
 	decl := h.declHost
@@ -569,10 +535,7 @@ func (h *ADEHost) Diagnostics() ADEDiagnostics {
 	return diag
 }
 
-// DeactivateAllOptional tears down every active optional ADE module and returns
-// the desktop host cleanly to its zero-overhead baseline:
-//   - suspends Bots, clears Chat sessions, and disconnects/shuts down neowarpd
-//   - clears declarative streams and resets declarative view state
+// DeactivateAllOptional tears down all optional ADE modules and returns to zero-overhead baseline.
 func (h *ADEHost) DeactivateAllOptional(ctx context.Context) error {
 	return h.deactivateAll(ctx, false)
 }
@@ -628,8 +591,7 @@ func (h *ADEHost) deactivateAll(ctx context.Context, respectKeepDaemonAlive bool
 	return errors.Join(errs...)
 }
 
-// Close deactivates all optional ADE modules and permanently closes the host,
-// preserving a spawned neowarpd only when BotsKeepDaemonAlive is set.
+// Close permanently shuts down ADEHost, keeping a spawned neowarpd only if BotsKeepDaemonAlive is set.
 func (h *ADEHost) Close(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()

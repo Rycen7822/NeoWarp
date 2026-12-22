@@ -15,7 +15,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// PickerMode distinguishes @ file/dir mention pickers from / command/skill pickers.
 type PickerMode uint8
 
 const (
@@ -27,7 +26,6 @@ const (
 	MaxSlashPickerResults = 50
 )
 
-// PickerItem is one selectable completion entry in the @ or / overlay.
 type PickerItem struct {
 	ID         string
 	Kind       string
@@ -36,7 +34,6 @@ type PickerItem struct {
 	InsertText string
 }
 
-// PickerState owns reactive state for the non-focus-stealing @ / overlay.
 type PickerState struct {
 	Open          *ui.Signal[bool]
 	Mode          *ui.Signal[PickerMode]
@@ -62,7 +59,6 @@ func NewPickerState() *PickerState {
 	}
 }
 
-// Close hides the picker overlay and resets its selection index.
 func (p *PickerState) Close() {
 	if p == nil {
 		return
@@ -73,7 +69,7 @@ func (p *PickerState) Close() {
 	p.SelectedIndex.Set(0)
 }
 
-// Dismiss hides the picker overlay and suppresses reopening for the current trigger token.
+// Dismiss closes the picker and suppresses reopening for the current trigger token.
 func (p *PickerState) Dismiss() {
 	if p == nil {
 		return
@@ -84,15 +80,12 @@ func (p *PickerState) Dismiss() {
 	p.Close()
 }
 
-// ClearDismissed resets any Escape-dismissed token suppression.
 func (p *PickerState) ClearDismissed() {
 	if p != nil {
 		p.dismissedKey = ""
 	}
 }
 
-// DetectPickerTrigger inspects text before caretRune and returns the active
-// @ or / trigger token if present.
 func DetectPickerTrigger(text string, caretRune int) (PickerMode, int, string, bool) {
 	runes := []rune(text)
 	caretRune = min(max(caretRune, 0), len(runes))
@@ -111,8 +104,6 @@ func DetectPickerTrigger(text string, caretRune int) (PickerMode, int, string, b
 	return PickerNone, 0, "", false
 }
 
-// FilterPickerItems performs case-insensitive prefix/substring matching and
-// caps results to 20 (@) or 50 (/).
 func FilterPickerItems(mode PickerMode, query string, candidates []PickerItem) []PickerItem {
 	limit := MaxAtPickerResults
 	if mode == PickerSlash {
@@ -140,8 +131,6 @@ func FilterPickerItems(mode PickerMode, query string, candidates []PickerItem) [
 	return out
 }
 
-// SyncPickerFromText updates picker state based on draft text, caret position,
-// and an optional candidate provider.
 func SyncPickerFromText(
 	picker *PickerState,
 	text string,
@@ -243,8 +232,6 @@ func handlePickerKey(
 	}
 }
 
-// RenderPickerOverlay attaches a non-focus-stealing @ / completion overlay
-// directly above composerBox using ui.AttachTo and ui.NewSelector.
 func RenderPickerOverlay(
 	t kit.Tokens,
 	composerBox ui.Element,
@@ -475,9 +462,7 @@ func formatAtInsertText(path string) string {
 	return "@" + clean
 }
 
-// ScanWorkspacePickerItems walks root with bounded depth and entry caps to
-// produce @ file and folder completion entries, skipping VCS metadata (.git
-// directories and worktree .git files) and vendor/build directories.
+// ScanWorkspacePickerItems walks root with bounded depth/entry caps, skipping .git and vendor/build dirs.
 func ScanWorkspacePickerItems(root string) []PickerItem {
 	cleanRoot := strings.TrimSpace(root)
 	if cleanRoot == "" {

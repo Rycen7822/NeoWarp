@@ -65,7 +65,6 @@ type CheckReport struct {
 	SchemaVersion int    `json:"schema_version"`
 }
 
-// DrainReport summarizes a smooth-upgrade drain and SQLite writer-lock handoff.
 type DrainReport struct {
 	DrainedCleanly     bool `json:"drained_cleanly"`
 	ParkedTasks        int  `json:"parked_tasks"`

@@ -39,9 +39,8 @@ type probeFlight struct {
 	superseded     atomic.Bool
 }
 
-// Service manages dynamic model catalog discovery, in-memory + SQLite caching
-// (6h TTL, 256 LRU), volatile 15m clock expiry, exponential failure backoff,
-// offlineFallback protection, and live session model merging.
+// Service manages dynamic model discovery, memory + SQLite caching (6h TTL, 256 LRU),
+// 15m volatile clock expiry, failure backoff, offlineFallback guards, and live merging.
 type Service struct {
 	db             *sql.DB
 	admission      *Admission
@@ -106,9 +105,8 @@ type storedModelsDoc struct {
 	ErrorDetail       string      `json:"error_detail,omitempty"`
 }
 
-// GetOrProbe returns a fresh cached entry when InputStamp and TTL/clock checks
-// pass; otherwise acquires admission, invokes probe, applies offlineFallback
-// and richer-listing guards, and persists to SQLite with 256-entry LRU eviction.
+// GetOrProbe returns a fresh cached entry when InputStamp and TTL checks pass;
+// otherwise probes under admission with offlineFallback/richer-listing guards and 256-LRU SQLite.
 func (s *Service) GetOrProbe(ctx context.Context, scope Scope, probe Probe) (Entry, error) {
 	scope.WSLDistro = strings.TrimSpace(scope.WSLDistro)
 	scope.ScopeKey = CanonicalScopeKey(scope.ScopeKey, scope.WSLDistro)

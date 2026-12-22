@@ -17,9 +17,6 @@ type SettingsProps struct {
 	OnClose func()
 }
 
-// SettingsView renders the Bot Settings drill-in covering Bot Name, Agent/Model/Effort,
-// Permissions, CLI home overrides, Autonomy & Upkeep, Soul, Memory + History/Undo,
-// Tools (MCP + OAuth), Skills, and Pause/Delete.
 func SettingsView(props SettingsProps) ui.Element {
 	t, mod := bindView(props.Tokens, props.Module)
 	p := t.Palette

@@ -14,29 +14,21 @@ import (
 	"github.com/egoist/mygo/ui/editor"
 )
 
-// ViewMode selects which strictly independent source the Git Review panel displays.
-// WorktreeTruth and ToolClaimedEdits are never merged or overwritten.
+// ViewMode selects the displayed review source; worktree truth and tool edits stay strictly separate.
 type ViewMode string
 
 const (
-	// ViewWorktreeTruth displays real Git repository status and diffs.
-	ViewWorktreeTruth ViewMode = "worktree_truth"
-	// ViewToolClaimedEdits displays captured agent tool-call edit records in
-	// original sequential operation order.
+	ViewWorktreeTruth    ViewMode = "worktree_truth"
 	ViewToolClaimedEdits ViewMode = "tool_claimed_edits"
 )
 
-// ComparisonMode selects the Git comparison baseline for ViewWorktreeTruth.
 type ComparisonMode string
 
 const (
-	// CompareHead compares HEAD against the working tree (staged + unstaged + untracked).
-	CompareHead ComparisonMode = "head"
-	// CompareMergeBase compares merge-base(HEAD, BaseRef) against the working tree.
+	CompareHead      ComparisonMode = "head"
 	CompareMergeBase ComparisonMode = "merge_base"
 )
 
-// CardItem is an immutable snapshot of one review file/operation card.
 type CardItem struct {
 	ID            string
 	Path          string
@@ -101,9 +93,7 @@ type toolStore struct {
 	errMsg       string
 }
 
-// PanelState owns the reactive state for the Dual-View Git Review panel.
-// Git worktree truth and tool-claimed edits are stored in completely separate
-// buckets so updates to one never affect the other.
+// PanelState holds reactive state for both strictly isolated Git Review stores.
 type PanelState struct {
 	repoRoot    string
 	tokens      kit.Tokens
@@ -121,8 +111,6 @@ type PanelState struct {
 	revision   *ui.Signal[uint64]
 }
 
-// NewPanelState creates a Dual-View Git Review PanelState defaulting to
-// ViewWorktreeTruth (CompareHead) and unified diff layout.
 func NewPanelState(repoRoot string, tokens kit.Tokens, limits git.SizeLimits) *PanelState {
 	return &PanelState{
 		repoRoot: repoRoot,
@@ -146,8 +134,7 @@ func (st *PanelState) bump() {
 
 func (st *PanelState) RepoRoot() string { return st.repoRoot }
 
-// SetRepoRoot updates the tracked repository root in place (clearing stale
-// worktree cards without disturbing ToolClaimedEdits or remounting the shell).
+// SetRepoRoot updates the tracked repo root and clears worktree cards without affecting tool edits.
 func (st *PanelState) SetRepoRoot(root string) {
 	clean := strings.TrimSpace(root)
 	if clean == st.repoRoot {
@@ -160,8 +147,7 @@ func (st *PanelState) SetRepoRoot(root string) {
 	st.bump()
 }
 
-// WorktreeSnapshot holds an immutable off-UI-thread Git fetch result ready to
-// be applied on the MyGo UI thread via ApplyWorktreeSnapshot.
+// WorktreeSnapshot carries an off-UI-thread Git fetch result for ApplyWorktreeSnapshot.
 type WorktreeSnapshot struct {
 	RepoRoot   string
 	Status     workspace.RepoStatus
@@ -170,8 +156,6 @@ type WorktreeSnapshot struct {
 	Err        error
 }
 
-// FetchWorktreeStatusOnly queries svc for status without computing full diffs,
-// avoiding extra git subprocesses while the Git Review drawer is closed.
 func FetchWorktreeStatusOnly(
 	ctx context.Context,
 	repoRoot string,
@@ -195,8 +179,7 @@ func FetchWorktreeStatusOnly(
 	return snap
 }
 
-// FetchWorktreeSnapshot queries svc for status and diffs for repoRoot without
-// mutating any UI signals, making it safe to execute in a background goroutine.
+// FetchWorktreeSnapshot queries status and diffs without mutating UI signals (goroutine-safe).
 func FetchWorktreeSnapshot(
 	ctx context.Context,
 	repoRoot string,
@@ -248,8 +231,7 @@ func fetchWorktreeDiffs(
 	return svc.DiffWorktree(ctx, repoRoot)
 }
 
-// ApplyWorktreeSnapshot applies a previously fetched WorktreeSnapshot on the UI
-// thread, ignoring stale snapshots whose RepoRoot no longer matches st.repoRoot.
+// ApplyWorktreeSnapshot applies snap on the UI thread, returning false if RepoRoot is stale.
 func (st *PanelState) ApplyWorktreeSnapshot(snap WorktreeSnapshot) bool {
 	if strings.TrimSpace(snap.RepoRoot) != strings.TrimSpace(st.repoRoot) {
 		return false
@@ -284,8 +266,6 @@ func (st *PanelState) forEachDiffState(fn func(*editor.DiffState)) {
 	}
 }
 
-// SetTokens updates the theme/font tokens and re-themes every mounted DiffState
-// across both views.
 func (st *PanelState) SetTokens(tokens kit.Tokens) {
 	st.tokens = kit.ResolveTokens(tokens)
 	st.forEachDiffState(func(ds *editor.DiffState) {
@@ -294,11 +274,8 @@ func (st *PanelState) SetTokens(tokens kit.Tokens) {
 	st.bump()
 }
 
-// ViewMode returns the active view mode without creating a reactive dependency.
 func (st *PanelState) ViewMode() ViewMode { return st.viewMode.Peek() }
 
-// SetViewMode switches between ViewWorktreeTruth and ViewToolClaimedEdits
-// without modifying or erasing either backing store.
 func (st *PanelState) SetViewMode(mode ViewMode) {
 	if mode != ViewWorktreeTruth && mode != ViewToolClaimedEdits {
 		return
@@ -324,14 +301,12 @@ func (st *PanelState) SetComparisonMode(mode ComparisonMode, baseRef string) {
 
 func (st *PanelState) RepoStatus() workspace.RepoStatus { return st.worktree.status }
 
-// SetRepoStatus updates the Git worktree status metadata (never touches toolEdits).
 func (st *PanelState) SetRepoStatus(status workspace.RepoStatus) {
 	st.worktree.status = status
 	st.bump()
 }
 
-// SetWorktreeDiffs replaces ONLY the Git worktree truth cards, evaluating
-// git.EvaluateDiffSize auto-collapse rules and preserving user toggle choices.
+// SetWorktreeDiffs replaces worktree cards, applying auto-collapse while preserving user toggles.
 func (st *PanelState) SetWorktreeDiffs(diffs []workspace.FileDiff) {
 	prev := make(map[string]*reviewCard, len(st.worktree.cards))
 	for _, c := range st.worktree.cards {
@@ -395,7 +370,6 @@ func (st *PanelState) SetWorktreeDiffs(diffs []workspace.FileDiff) {
 	st.bump()
 }
 
-// SetWorktreeError records a Git worktree read failure without touching toolEdits.
 func (st *PanelState) SetWorktreeError(err error) {
 	if err == nil {
 		st.worktree.errMsg = ""
@@ -405,8 +379,6 @@ func (st *PanelState) SetWorktreeError(err error) {
 	st.bump()
 }
 
-// LoadWorktree queries svc for Status and either DiffWorktree or DiffMergeBase
-// and populates strictly the ViewWorktreeTruth store.
 func (st *PanelState) LoadWorktree(ctx context.Context, svc workspace.GitService) error {
 	if svc == nil {
 		return fmt.Errorf("review: nil GitService")
@@ -427,8 +399,7 @@ func (st *PanelState) LoadWorktree(ctx context.Context, svc workspace.GitService
 	return nil
 }
 
-// SetToolChanges replaces ONLY the ToolClaimedEdits cards, strictly preserving
-// the original sequential order of independent tool operations.
+// SetToolChanges replaces ToolClaimedEdits cards in original sequential operation order.
 func (st *PanelState) SetToolChanges(changes []domain.ToolChange) {
 	st.toolEdits.cards = nil
 	st.toolEdits.nextSeq = 0
@@ -439,8 +410,6 @@ func (st *PanelState) SetToolChanges(changes []domain.ToolChange) {
 	st.bump()
 }
 
-// AppendToolChange appends one independent tool operation to ToolClaimedEdits
-// in original arrival order without mutating WorktreeTruth or prior operations.
 func (st *PanelState) AppendToolChange(change domain.ToolChange) {
 	st.toolEdits.errMsg = ""
 	st.appendToolCardLocked(change)
@@ -489,7 +458,6 @@ func (st *PanelState) appendToolCardLocked(ch domain.ToolChange) {
 	})
 }
 
-// SetToolSessionInfo sets the capture disclaimer banner for ToolClaimedEdits.
 func (st *PanelState) SetToolSessionInfo(label string, limited bool) {
 	st.toolEdits.sessionLabel = label
 	st.toolEdits.limited = limited
@@ -516,7 +484,6 @@ func (st *PanelState) ToolSessionLabel() string {
 	return label
 }
 
-// SetToolError records an error reading tool logs without touching WorktreeTruth.
 func (st *PanelState) SetToolError(err error) {
 	if err == nil {
 		st.toolEdits.errMsg = ""
@@ -526,13 +493,10 @@ func (st *PanelState) SetToolError(err error) {
 	st.bump()
 }
 
-// WorktreeCards returns a snapshot of cards in the Git worktree truth view.
 func (st *PanelState) WorktreeCards() []CardItem {
 	return snapshotCards(st.worktree.cards)
 }
 
-// ToolCards returns a snapshot of cards in the ToolClaimedEdits view in
-// original sequential operation order.
 func (st *PanelState) ToolCards() []CardItem {
 	return snapshotCards(st.toolEdits.cards)
 }
@@ -544,8 +508,6 @@ func (st *PanelState) ActiveCards() []CardItem {
 	return st.WorktreeCards()
 }
 
-// ActiveTotals returns (cardCount, totalAdditions, totalDeletions) for the
-// active view without conflating the two views.
 func (st *PanelState) ActiveTotals() (count, additions, deletions int) {
 	return totalsForCards(st.cardsForMode(st.viewMode.Peek()))
 }
@@ -616,8 +578,7 @@ func (st *PanelState) SetCardExpanded(id string, expanded bool) {
 	c.expanded.Set(expanded)
 }
 
-// ToggleAllActive collapses all cards in the active view if any is expanded,
-// otherwise expands all cards in the active view. The inactive view is untouched.
+// ToggleAllActive collapses all cards in the active view if any is expanded, else expands all.
 func (st *PanelState) ToggleAllActive() bool {
 	cards := st.cardsForMode(st.viewMode.Peek())
 	anyExpanded := false
@@ -664,7 +625,7 @@ func (st *PanelState) SetDiffLayout(layout editor.DiffLayout) {
 	st.bump()
 }
 
-// AutoCollapseLines returns the configured diff line threshold (0 = collapse all).
+// AutoCollapseLines returns the diff auto-collapse line threshold (0 means collapse all).
 func (st *PanelState) AutoCollapseLines() int {
 	if st.collapseAll {
 		return 0
@@ -672,7 +633,7 @@ func (st *PanelState) AutoCollapseLines() int {
 	return st.limits.AutoCollapseLines
 }
 
-// SetAutoCollapseLines updates the auto-collapse diff line threshold (0..10000).
+// SetAutoCollapseLines clamps the auto-collapse threshold to [0, git.AutoCollapseLinesMax] (0 = collapse all).
 func (st *PanelState) SetAutoCollapseLines(lines int) {
 	if lines < 0 {
 		lines = 0

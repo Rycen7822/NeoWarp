@@ -35,8 +35,7 @@ const (
 	hopCancelled
 )
 
-// DesktopBridge wires reverse JSON-RPC 2.0 control calls from neowarpd into
-// the live MyGo Shell using bounded UI-thread hops and non-focusing executors.
+// DesktopBridge routes reverse JSON-RPC calls from neowarpd onto Shell via bounded UI-thread hops.
 type DesktopBridge struct {
 	sh         *Shell
 	hostID     string
@@ -66,7 +65,6 @@ func newDesktopBridge(sh *Shell) *DesktopBridge {
 	return b
 }
 
-// HostID returns the desktop bridge registration identifier.
 func (b *DesktopBridge) HostID() string {
 	if b == nil {
 		return ""
@@ -74,7 +72,6 @@ func (b *DesktopBridge) HostID() string {
 	return b.hostID
 }
 
-// Registered reports whether desktop.register has succeeded on the active client.
 func (b *DesktopBridge) Registered() bool {
 	if b == nil {
 		return false
@@ -84,7 +81,6 @@ func (b *DesktopBridge) Registered() bool {
 	return b.registered && b.client != nil && !b.client.Closed()
 }
 
-// SetUITimeout overrides the bounded UI hop timeout (primarily for tests).
 func (b *DesktopBridge) SetUITimeout(d time.Duration) {
 	if b == nil {
 		return
@@ -172,7 +168,6 @@ func (b *DesktopBridge) onDaemonDisconnect() {
 	}
 }
 
-// Close unregisters the active bridge (best-effort, bounded) and clears state.
 func (b *DesktopBridge) Close() {
 	if b == nil {
 		return

@@ -32,9 +32,8 @@ type daemonStartFlight struct {
 	err      error
 }
 
-// ConnectDaemon connects on demand to a running local neowarpd IPC endpoint
-// (Named Pipe on Windows, 0700 Unix socket on Linux/macOS). Basic terminal mode
-// NEVER invokes ConnectDaemon automatically.
+// ConnectDaemon connects on demand to a running local neowarpd IPC endpoint;
+// basic terminal mode never invokes it automatically.
 func (h *ADEHost) ConnectDaemon(ctx context.Context, ep *ipc.Endpoint) (*ipc.Client, error) {
 	return h.connectDaemonWithGen(ctx, ep, false, 0, 0)
 }
@@ -238,8 +237,7 @@ func (h *ADEHost) DaemonConnected() bool {
 	return h.liveDaemonClientLocked() != nil
 }
 
-// SetBotsKeepDaemonAlive configures whether an on-demand spawned neowarpd
-// survives ADEHost.Close and DisableBots.
+// SetBotsKeepDaemonAlive controls whether a spawned neowarpd survives Close and DisableBots.
 func (h *ADEHost) SetBotsKeepDaemonAlive(keep bool) {
 	h.mu.Lock()
 	h.keepDaemonAlive = keep
@@ -254,8 +252,7 @@ func (h *ADEHost) BotsKeepDaemonAlive() bool {
 	return h.keepDaemonAlive
 }
 
-// EnsureDaemonRunning connects to an existing local neowarpd or spawns one on
-// demand via procutil.HideWindow (never called automatically in basic mode).
+// EnsureDaemonRunning connects to or spawns neowarpd on demand via HideWindow (never in basic mode).
 func (h *ADEHost) EnsureDaemonRunning(ctx context.Context, ep *ipc.Endpoint) (*ipc.Client, error) {
 	if ctx == nil {
 		ctx = context.Background()

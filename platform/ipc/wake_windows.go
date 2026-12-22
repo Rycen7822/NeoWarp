@@ -113,9 +113,7 @@ func (w *uiWakeListener) close() error {
 	return err
 }
 
-// SignalUIWake triggers the per-dataDir owner-only Windows Named Event so an
-// attached desktop UI wakes immediately without polling. When no waiter has
-// created the event yet, SignalUIWake returns nil.
+// SignalUIWake sets the owner-only Windows Named Event for dataDir; returns nil if no waiter exists.
 func SignalUIWake(dataDir string) error {
 	eventName, err := DefaultUIWakeEventName(dataDir)
 	if err != nil {
@@ -139,8 +137,7 @@ func SignalUIWake(dataDir string) error {
 	return nil
 }
 
-// WaitUIWake waits without polling on an owner-only auto-reset Windows Named
-// Event for dataDir, invoking onWake on each signal until ctx is cancelled.
+// WaitUIWake waits without polling on dataDir's owner-only auto-reset Named Event until ctx cancels.
 func WaitUIWake(ctx context.Context, dataDir string, onWake func()) error {
 	if ctx == nil {
 		ctx = context.Background()

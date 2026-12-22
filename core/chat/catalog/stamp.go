@@ -41,9 +41,8 @@ type InputStampSpec struct {
 	ExtraParts     []string
 }
 
-// ComputeInputStamp computes a deterministic SHA-256 fingerprint over the
-// resolved executable, wrapper/stub targets, owning package.json, whitelisted
-// auth environment variables, and bounded config file contents.
+// ComputeInputStamp computes a deterministic SHA-256 over the resolved binary,
+// wrapper targets, owning package.json, whitelisted auth env, and bounded configs.
 func ComputeInputStamp(spec InputStampSpec) (string, error) {
 	parts := make([]string, 0, 8+len(spec.ConfigPaths)+len(spec.ExtraParts))
 	if exe := strings.TrimSpace(spec.ExecutablePath); exe != "" {

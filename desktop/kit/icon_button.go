@@ -53,8 +53,6 @@ func IconButtonStyle(t Tokens, bg s.Color, fg theme.RGBA, hoverAttrs ...s.Attr) 
 	)
 }
 
-// IconButton renders a focusable square icon button sized to LayoutRuler.IconButtonSize
-// (or Props.Size when > 0, clamped to >= 26px) with semantic hover and pressed feedback.
 func IconButton(props IconButtonProps) ui.Element {
 	t := ResolveTokens(props.Tokens)
 	r := t.Ruler
@@ -127,8 +125,6 @@ func IconButton(props IconButtonProps) ui.Element {
 	return btn
 }
 
-// CloseButton renders a square IconButton at size (defaulting to
-// IconButtonStandard when <= 0) with a 16px Close icon.
 func CloseButton(t Tokens, label string, size float32, onClick func()) ui.Element {
 	if label == "" {
 		label = "Close"

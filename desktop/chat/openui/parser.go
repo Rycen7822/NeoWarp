@@ -11,7 +11,6 @@ import (
 	"unicode/utf8"
 )
 
-// StmtKind classifies a parsed OpenUI statement per spec section 2.1.
 type StmtKind uint8
 
 const (
@@ -21,26 +20,22 @@ const (
 	StmtMutation
 )
 
-// Expr is a parsed OpenUI Lang 1.0 AST expression node.
 type Expr interface {
 	exprNode()
 }
 
-// LiteralExpr represents a string, number, boolean, or null literal.
 type LiteralExpr struct {
 	Value any
 }
 
 func (*LiteralExpr) exprNode() {}
 
-// RefExpr represents an identifier or $state variable reference.
 type RefExpr struct {
 	Name string
 }
 
 func (*RefExpr) exprNode() {}
 
-// ArrayExpr represents an array literal [a, b, ...].
 type ArrayExpr struct {
 	Elements []Expr
 }
@@ -52,14 +47,12 @@ type ObjectEntry struct {
 	Value Expr
 }
 
-// ObjectExpr represents an object literal { k: v, ... }.
 type ObjectExpr struct {
 	Entries []ObjectEntry
 }
 
 func (*ObjectExpr) exprNode() {}
 
-// CallExpr represents a component call or @function/@action call.
 type CallExpr struct {
 	Name   string
 	IsFunc bool
@@ -68,7 +61,6 @@ type CallExpr struct {
 
 func (*CallExpr) exprNode() {}
 
-// UnaryExpr represents !expr or -expr.
 type UnaryExpr struct {
 	Op      string
 	Operand Expr
@@ -84,7 +76,6 @@ type BinaryExpr struct {
 
 func (*BinaryExpr) exprNode() {}
 
-// TernaryExpr represents cond ? thenExpr : elseExpr.
 type TernaryExpr struct {
 	Cond Expr
 	Then Expr
@@ -93,7 +84,6 @@ type TernaryExpr struct {
 
 func (*TernaryExpr) exprNode() {}
 
-// MemberExpr represents target.field.
 type MemberExpr struct {
 	Target Expr
 	Field  string
@@ -101,7 +91,6 @@ type MemberExpr struct {
 
 func (*MemberExpr) exprNode() {}
 
-// IndexExpr represents target[index].
 type IndexExpr struct {
 	Target Expr
 	Index  Expr
@@ -109,7 +98,6 @@ type IndexExpr struct {
 
 func (*IndexExpr) exprNode() {}
 
-// BindAssignExpr represents an inline $name = expr binding assignment.
 type BindAssignExpr struct {
 	Name  string
 	Value Expr
@@ -124,8 +112,7 @@ type Statement struct {
 	Raw  string
 }
 
-// PrepareSource strips ]]>openui: protocol markers, extracts fenced code blocks
-// per spec section 1.2, removes // and # comments outside strings, and trims.
+// PrepareSource strips ]]>openui: markers, extracts fences, strips non-string comments, and trims.
 func PrepareSource(raw string) string {
 	text := stripProtocolLines(raw)
 	extracted := extractFences(text)
@@ -364,8 +351,7 @@ func stripComments(src string) string {
 	return b.String()
 }
 
-// SplitStatements splits prepared OpenUI source into complete top-level
-// statement chunks plus an optional trailing pending chunk per spec section 1.4.
+// SplitStatements splits prepared OpenUI source into complete top-level statements and a pending tail.
 func SplitStatements(prepared string, eof bool) (completed []string, pending string) {
 	completed, pending, _ = splitStatementsFrom(prepared, 0, eof)
 	return completed, pending
@@ -557,8 +543,7 @@ func matchingClose(open byte) byte {
 	}
 }
 
-// ImplicitClose closes unterminated strings and open brackets in reverse order
-// per spec section 4.2, returning the closed text and whether closing was needed.
+// ImplicitClose closes unterminated strings and open brackets in reverse order (OpenUI spec 4.2).
 func ImplicitClose(src string) (string, bool) {
 	var quote byte
 	esc := false
@@ -922,7 +907,6 @@ func (p *exprParser) matchPunct(ch string) bool {
 	return false
 }
 
-// ParseStatement parses one complete (or implicitly closed) statement string.
 func ParseStatement(raw string) (*Statement, bool) {
 	toks := lexStatement(raw)
 	if len(toks) < 3 {
@@ -1196,9 +1180,8 @@ func (p *exprParser) parseObject() *ObjectExpr {
 	return obj
 }
 
-// MergePatch merges an incremental OpenUI patch program into baseSource per
-// spec section 7, deleting name = null targets and garbage-collecting statements
-// unreachable from root when a root statement exists.
+// MergePatch merges patchSource into baseSource, deleting `name = null` targets
+// and GC'ing statements unreachable from root when root exists.
 func MergePatch(baseSource, patchSource string) (string, []string) {
 	basePrep := PrepareSource(baseSource)
 	patchPrep := PrepareSource(patchSource)
@@ -1346,8 +1329,7 @@ type treeSerializer struct {
 	exceeded bool
 }
 
-// SerializeTree serializes an evaluated component tree back into OpenUI Lang
-// source text per spec section 9.2 for round-trip conformance.
+// SerializeTree serializes an evaluated component tree back to OpenUI Lang source (spec 9.2).
 func SerializeTree(root *ComponentNode, lib *LibrarySpec, stateDefaults map[string]any) string {
 	if root == nil {
 		return ""

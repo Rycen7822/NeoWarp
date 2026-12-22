@@ -291,7 +291,6 @@ func (sh *Shell) PathMapper() workspace.PathMapper { return sh.wb.mapper }
 
 func (sh *Shell) GitService() workspace.GitService { return sh.wb.gitService }
 
-// LSPManager returns the lazy refcounted LSP supervisor (zero startup servers).
 func (sh *Shell) LSPManager() *wslsp.Manager { return sh.wb.lspMgr }
 
 func (sh *Shell) LeftSidebarState() *kit.SidebarState { return sh.wb.leftSidebar }
@@ -326,14 +325,12 @@ func (sh *Shell) selectLeftPane(pane LeftPane) bool {
 	}
 }
 
-// OpenLeftPane expands the shared left sidebar and selects pane without altering width.
 func (sh *Shell) OpenLeftPane(pane LeftPane) {
 	if sh.selectLeftPane(pane) {
 		sh.wb.leftSidebar.SetOpen(true)
 	}
 }
 
-// ToggleLeftPane switches to pane (opening if closed) or collapses when already showing pane.
 func (sh *Shell) ToggleLeftPane(pane LeftPane) {
 	if pane == LeftBots && !sh.BotsEnabled() {
 		return
@@ -349,7 +346,6 @@ func (sh *Shell) ToggleLeftPane(pane LeftPane) {
 	sh.OpenLeftPane(pane)
 }
 
-// ToggleSidebar collapses or expands the left sidebar preserving the active pane.
 func (sh *Shell) ToggleSidebar() {
 	if sh.wb == nil || sh.wb.leftSidebar == nil {
 		return
@@ -365,8 +361,7 @@ func (sh *Shell) ToggleSidebar() {
 	sh.postUI(sh.focusActiveTerminal)
 }
 
-// ToggleGitReview opens the right Git Review drawer (refreshing live diffs
-// asynchronously off the UI thread) or closes it back to full-width terminal.
+// ToggleGitReview toggles the right Git Review drawer, refreshing diffs off the UI thread.
 func (sh *Shell) ToggleGitReview() {
 	if sh.wb == nil {
 		return
@@ -388,7 +383,6 @@ func (sh *Shell) PreviewState() *preview.PanelState { return sh.wb.previewState 
 
 func (sh *Shell) ReviewState() *review.PanelState { return sh.wb.reviewState }
 
-// ADE returns the on-demand desktop ADE module host (zero startup overhead).
 func (sh *Shell) ADE() *ADEHost {
 	if sh.wb == nil {
 		return nil
@@ -396,8 +390,6 @@ func (sh *Shell) ADE() *ADEHost {
 	return sh.wb.ade
 }
 
-// ADEDiagnostics returns a live, side-effect-free snapshot of optional ADE
-// module processes, timers, and active surfaces.
 func (sh *Shell) ADEDiagnostics() ADEDiagnostics {
 	if sh.wb == nil || sh.wb.ade == nil {
 		return ADEDiagnostics{BasicModeClean: true}
@@ -405,8 +397,7 @@ func (sh *Shell) ADEDiagnostics() ADEDiagnostics {
 	return sh.wb.ade.Diagnostics()
 }
 
-// DeactivateAllOptional tears down all active optional ADE modules and returns
-// the desktop shell cleanly to its zero-overhead basic terminal baseline.
+// DeactivateAllOptional tears down all optional ADE modules back to zero-overhead basic mode.
 func (sh *Shell) DeactivateAllOptional(ctx context.Context) error {
 	if sh.wb == nil || sh.wb.ade == nil {
 		return nil
@@ -471,8 +462,6 @@ func (sh *Shell) OpenDeclarativePane() *declarative.DeclarativeHost {
 	return dh
 }
 
-// ExpandDeclarativeView opens viewID in the wide side inspector only when
-// explicitly triggered by the user from an inline Bot chat card.
 func (sh *Shell) ExpandDeclarativeView(viewID string) {
 	if sh.wb == nil || sh.wb.ade == nil {
 		return
@@ -492,8 +481,7 @@ func (sh *Shell) OpenApprovalsPane() {
 	sh.openInspectorPane(PaneApprovals)
 }
 
-// SetWorkspaceRoot updates the workspace root for Files tree, Git Review, and
-// LSP capability annotation without remounting the desktop shell chrome.
+// SetWorkspaceRoot updates Files, Git Review, and LSP roots without remounting shell chrome.
 func (sh *Shell) SetWorkspaceRoot(ctx context.Context, rootDir string) error {
 	clean := strings.TrimSpace(rootDir)
 	if clean == "" {
@@ -517,8 +505,6 @@ func (sh *Shell) SetWorkspaceRoot(ctx context.Context, rootDir string) error {
 	return sh.wb.filesModel.SetRoot(ctx, clean)
 }
 
-// OpenPreviewPath resolves path relative to baseDir and opens it in the right
-// Preview pane (switching to ModeSplit + PanePreview).
 func (sh *Shell) OpenPreviewPath(ctx context.Context, rawPath, baseDir string) error {
 	link, err := preview.ResolveLink(rawPath, baseDir, sh.wb.host, sh.wb.mapper)
 	if err != nil {
@@ -531,9 +517,7 @@ func (sh *Shell) OpenPreviewPath(ctx context.Context, rawPath, baseDir string) e
 	return nil
 }
 
-// HandleTerminalLink resolves and dispatches a clicked terminal file link:
-// plain left-click opens right Preview (text/Markdown/image), while Ctrl/Cmd+Click
-// opens via the OS default app safely without shell interpolation.
+// HandleTerminalLink routes plain click to right Preview and Ctrl/Cmd+Click to the shell-free OS opener.
 func (sh *Shell) HandleTerminalLink(
 	ctx context.Context,
 	rawLink, cwd string,
@@ -560,8 +544,6 @@ func (sh *Shell) HandleTerminalLink(
 	return preview.HandleClick(link, mods, opts...)
 }
 
-// RefreshGitReview loads WorktreeTruth status and diffs via GitService and
-// synchronizes the compact Git status badge on the titlebar and Warp prompt chips.
 func (sh *Shell) RefreshGitReview(ctx context.Context) error {
 	err := sh.wb.reviewState.LoadWorktree(ctx, sh.wb.gitService)
 	sh.syncGitStatusUI("")

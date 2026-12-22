@@ -1,7 +1,5 @@
-// Package controlspec defines the single source of truth for NeoWarp's
-// CLI and stateless loopback HTTP MCP control-plane operations, role presets,
-// risk classifications, capability-gated discovery rendering, and idempotency
-// receipt tracking.
+// Package controlspec defines NeoWarp's CLI/MCP control-plane operations, role
+// presets, risk levels, capability-gated discovery rendering, and receipts.
 package controlspec
 
 import (
@@ -30,7 +28,6 @@ const (
 	PresetExternal Preset = "external"
 )
 
-// Valid reports whether p is a recognized control-plane preset.
 func (p Preset) Valid() bool {
 	switch p {
 	case PresetBot, PresetPlugin, PresetOrchestrator,
@@ -64,7 +61,6 @@ const (
 	RiskL3 RiskLevel = "L3"
 )
 
-// Valid reports whether r is a recognized risk level.
 func (r RiskLevel) Valid() bool {
 	switch r {
 	case RiskL0, RiskL1, RiskL2, RiskL3:
@@ -89,7 +85,6 @@ func (r RiskLevel) Rank() int {
 	}
 }
 
-// Operation describes a single control-plane action shared by CLI and MCP.
 type Operation struct {
 	Name              string         `json:"name"`
 	Group             string         `json:"group"`
@@ -107,7 +102,6 @@ type Operation struct {
 	CrossProjectGuard bool           `json:"cross_project_guard"`
 }
 
-// AllowsPreset reports whether op is exposed to preset.
 func (op Operation) AllowsPreset(preset Preset) bool {
 	return slices.Contains(op.Presets, preset)
 }
@@ -174,7 +168,6 @@ func Catalog() []Operation {
 	return out
 }
 
-// LookupByName finds an operation by its canonical dot-separated name.
 func LookupByName(name string) (Operation, bool) {
 	idx, ok := nameIndex[strings.TrimSpace(name)]
 	if !ok {
@@ -183,7 +176,6 @@ func LookupByName(name string) (Operation, bool) {
 	return cloneOperation(catalogEntries[idx]), true
 }
 
-// LookupByMCP finds a non-CLI-only operation by its MCP tool name.
 func LookupByMCP(mcpName string) (Operation, bool) {
 	idx, ok := mcpIndex[strings.TrimSpace(mcpName)]
 	if !ok {
@@ -192,7 +184,6 @@ func LookupByMCP(mcpName string) (Operation, bool) {
 	return cloneOperation(catalogEntries[idx]), true
 }
 
-// LookupByCLI finds an operation by its exact CLI command path segments.
 func LookupByCLI(path []string) (Operation, bool) {
 	key := cliPathKey(path)
 	if key == "" {
@@ -205,7 +196,6 @@ func LookupByCLI(path []string) (Operation, bool) {
 	return cloneOperation(catalogEntries[idx]), true
 }
 
-// OperationsForPreset returns all catalog operations exposed to preset.
 func OperationsForPreset(preset Preset) []Operation {
 	if !preset.Valid() {
 		return nil

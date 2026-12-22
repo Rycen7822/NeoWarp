@@ -63,7 +63,6 @@ type ResolvedTarget struct {
 	Pointer       CurrentPointer
 }
 
-// SwitchOptions configures an atomic current.json version switch.
 type SwitchOptions struct {
 	TargetExe       string
 	GhosttyVTDLL    string
@@ -74,7 +73,6 @@ type SwitchOptions struct {
 	Now             func() time.Time
 }
 
-// ValidateVersion checks that v is a safe single-segment version directory name.
 func ValidateVersion(v string) error {
 	if v == "" || len(v) > maxVersionLength {
 		return fmt.Errorf("invalid version %q: must be 1..%d chars", v, maxVersionLength)
@@ -108,7 +106,6 @@ func ValidateVersion(v string) error {
 	return nil
 }
 
-// ValidateSafeFilename checks that name is a single safe file name with no directory components.
 func ValidateSafeFilename(name string) error {
 	if name == "" || len(name) > maxFilenameLength {
 		return fmt.Errorf("invalid filename %q: must be 1..%d chars", name, maxFilenameLength)
@@ -158,7 +155,7 @@ func ValidateSHA256Hex(digest string) (string, error) {
 	return trimmed, nil
 }
 
-// Validate validates all fields of CurrentPointer and fills safe defaults.
+// Validate checks CurrentPointer fields and fills missing default filenames.
 func (p *CurrentPointer) Validate() error {
 	if p.SchemaVersion != pointerSchemaVersion {
 		return fmt.Errorf(
@@ -216,7 +213,6 @@ func (p *CurrentPointer) Validate() error {
 	return nil
 }
 
-// ReadCurrentPointer reads and validates {appRoot}/current.json.
 func ReadCurrentPointer(appRoot string) (CurrentPointer, error) {
 	absRoot, err := filepath.Abs(appRoot)
 	if err != nil {
@@ -237,8 +233,7 @@ func ReadCurrentPointer(appRoot string) (CurrentPointer, error) {
 	return ptr, nil
 }
 
-// ResolveAndVerify resolves all target paths inside versions/<ver>/, checks strict
-// directory containment (blocking symlinks/traversal), and verifies SHA-256 digests.
+// ResolveAndVerify enforces symlink-free versions/<ver>/ containment and verifies payload SHA-256 digests.
 func ResolveAndVerify(appRoot string, ptr CurrentPointer) (ResolvedTarget, error) {
 	if err := ptr.Validate(); err != nil {
 		return ResolvedTarget{}, err
@@ -339,10 +334,8 @@ type verifiedLaunchStamp struct {
 	ConPTYDLLMtime  int64  `json:"conpty_dll_mtime_ns,omitempty"`
 }
 
-// ResolveFastOrVerify accelerates repeated interactive launches when every
-// payload file's exact size, mtime, and expected SHA-256 match the stamp
-// recorded after a prior full SHA-256 verification. Any mismatch falls back to
-// full ResolveAndVerify so tampering is still rejected.
+// ResolveFastOrVerify skips rehashing when payload size, mtime, and expected SHA-256 match
+// the cached verification stamp, falling back to full ResolveAndVerify on any mismatch.
 func ResolveFastOrVerify(appRoot string, ptr CurrentPointer) (ResolvedTarget, error) {
 	if resolved, ok := tryResolveFast(appRoot, ptr); ok {
 		return resolved, nil
@@ -586,7 +579,6 @@ func isSubpathStrict(parent, child string) bool {
 	return true
 }
 
-// HashFileSHA256 computes the lowercase hex SHA-256 digest of a file.
 func HashFileSHA256(path string) (string, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -600,7 +592,6 @@ func HashFileSHA256(path string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// VerifySHA256File hashes path and compares against wantHex (case-insensitive).
 func VerifySHA256File(path, wantHex string) error {
 	want, err := ValidateSHA256Hex(wantHex)
 	if err != nil {
@@ -616,7 +607,6 @@ func VerifySHA256File(path, wantHex string) error {
 	return nil
 }
 
-// WriteCurrentPointerAtomic writes {appRoot}/current.json via temp file + sync + atomic rename.
 func WriteCurrentPointerAtomic(appRoot string, ptr CurrentPointer) error {
 	if err := ptr.Validate(); err != nil {
 		return err
@@ -681,9 +671,8 @@ func renameWithRetry(src, dst string) error {
 	return lastErr
 }
 
-// SwitchVersion validates versions/<newVer>, verifies checksums against SHA256SUMS.txt
-// (when present) and explicit SwitchOptions digests, preserves previous_version, and
-// atomically updates {appRoot}/current.json.
+// SwitchVersion verifies versions/<newVer> against optional SHA256SUMS.txt and SwitchOptions,
+// preserves previous_version, and atomically updates current.json.
 func SwitchVersion(appRoot, newVer string, opts SwitchOptions) (CurrentPointer, error) {
 	if err := ValidateVersion(newVer); err != nil {
 		return CurrentPointer{}, err
@@ -783,7 +772,6 @@ func SwitchVersion(appRoot, newVer string, opts SwitchOptions) (CurrentPointer, 
 	return ptr, nil
 }
 
-// RollbackVersion atomically reverts current.json to previous_version.
 func RollbackVersion(appRoot string, nowFn func() time.Time) (CurrentPointer, error) {
 	cur, err := ReadCurrentPointer(appRoot)
 	if err != nil {

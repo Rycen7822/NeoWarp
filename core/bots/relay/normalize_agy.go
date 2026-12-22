@@ -97,7 +97,6 @@ type HostNormalizeBudget struct {
 	waiters    []*budgetWaiter
 }
 
-// NewHostNormalizeBudget creates a HostNormalizeBudget capped at maxBytes (default 16 MiB).
 func NewHostNormalizeBudget(maxBytes int) *HostNormalizeBudget {
 	if maxBytes <= 0 {
 		maxBytes = MaxHostNormalizeBytes
@@ -108,7 +107,6 @@ func NewHostNormalizeBudget(maxBytes int) *HostNormalizeBudget {
 	}
 }
 
-// SetIODeadline overrides the per-step wait/read/write deadline while holding budget.
 func (b *HostNormalizeBudget) SetIODeadline(d time.Duration) {
 	if d <= 0 {
 		return
@@ -664,9 +662,8 @@ func mayNeedSchemaNormalization(raw []byte) bool {
 	return false
 }
 
-// StreamNormalizedResponse streams upstream to w, rewriting Antigravity
-// tools/list JSON and SSE responses within budget when normalizeForAgy is true.
-// It returns whether HTTP response headers were already written to w.
+// StreamNormalizedResponse streams upstream to w, rewriting Antigravity tools/list
+// JSON/SSE within budget when normalizeForAgy is true; reports whether headers were sent.
 func StreamNormalizedResponse(
 	ctx context.Context,
 	budget *HostNormalizeBudget,

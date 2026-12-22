@@ -48,9 +48,8 @@ type HarnessSwitchResult struct {
 	ContextRequired  bool
 }
 
-// PrepareHarnessSwitch switches a chat pane to TargetProvider after verifying no active turn,
-// enforcing non-widening permissions via delivery.ValidateTargetSwitchPermission, supporting
-// A->B->A revert prior to new-CLI acceptance, and appending an idempotent harnessSwitch divider.
+// PrepareHarnessSwitch validates idle state and non-widening permissions, supports
+// A->B->A revert prior to new-CLI acceptance, and appends an idempotent switch divider.
 func PrepareHarnessSwitch(
 	ctx context.Context,
 	db *sql.DB,
@@ -248,9 +247,8 @@ type HarnessContextPack struct {
 	Truncated bool
 }
 
-// BuildHarnessSwitchContextPack packs up to MaxHarnessSwitchRows (256) rows and
-// MaxHarnessSwitchBytes (128 KiB) strictly after chat_state.context_boundary (/clear),
-// omitting excludeItemID and harnessSwitch divider rows.
+// BuildHarnessSwitchContextPack packs up to MaxHarnessSwitchRows (256) / 128 KiB
+// after chat_state.context_boundary (/clear), omitting excludeItemID and switch dividers.
 func BuildHarnessSwitchContextPack(
 	ctx context.Context,
 	db *sql.DB,

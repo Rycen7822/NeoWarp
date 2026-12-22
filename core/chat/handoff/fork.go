@@ -55,9 +55,8 @@ type ForkResult struct {
 	UsedAncestorChain bool
 }
 
-// ExecuteFork resolves the 3-tier fallback (checkpoint -> tip -> portable) with ancestor
-// chaining for inherited items, validates finished-turn invariants, and writes the forked
-// session and items atomically into SQLite.
+// ExecuteFork runs 3-tier /fork fallback (checkpoint -> tip -> portable) with
+// ancestor chaining, validates finished-turn invariants, and writes atomically to SQLite.
 func ExecuteFork(ctx context.Context, db *sql.DB, nowFn func() time.Time, req ForkRequest) (ForkResult, error) {
 	if db == nil || req.SourceSessionID == "" || req.NewSessionID == "" || req.ThroughItemID == "" {
 		return ForkResult{}, ErrInvalidArgument

@@ -28,13 +28,11 @@ const (
 	barycenterPasses             = 3
 )
 
-// Point is a 2D coordinate in diagram-local DIPs.
 type Point struct {
 	X float32
 	Y float32
 }
 
-// Rect is an axis-aligned rectangle in diagram-local DIPs.
 type Rect struct {
 	X float32
 	Y float32
@@ -42,7 +40,6 @@ type Rect struct {
 	H float32
 }
 
-// CubicSegment represents one cubic Bezier curve segment from P0 to P3.
 type CubicSegment struct {
 	P0 Point
 	C1 Point
@@ -50,8 +47,6 @@ type CubicSegment struct {
 	P3 Point
 }
 
-// NodeLayout holds the computed coordinates, wrapped text lines, and theme
-// colors of a single diagram node.
 type NodeLayout struct {
 	ID           string
 	Label        string
@@ -68,7 +63,6 @@ type NodeLayout struct {
 	SubtitleLine string
 }
 
-// GroupLayout holds the bounding frame and header band for a diagram group.
 type GroupLayout struct {
 	ID         string
 	Label      string
@@ -78,8 +72,6 @@ type GroupLayout struct {
 	Colors     ToneColors
 }
 
-// EdgeLayout holds the routed Bezier segments, arrowhead triangle vertices,
-// centered label pill, and semantic styling of one directed edge.
 type EdgeLayout struct {
 	Index      int
 	From       string
@@ -96,7 +88,6 @@ type EdgeLayout struct {
 	Color      theme.RGBA
 }
 
-// DiagramLayout is the deterministic geometric output of ComputeLayout.
 type DiagramLayout struct {
 	ID           string
 	Title        string
@@ -112,7 +103,6 @@ type DiagramLayout struct {
 	nodeIndex    map[string]int
 }
 
-// HitTestNode returns the topmost node containing diagram-local point (x, y).
 func (l DiagramLayout) HitTestNode(x, y float32) (NodeLayout, bool) {
 	for i := len(l.Nodes) - 1; i >= 0; i-- {
 		n := l.Nodes[i]
@@ -123,7 +113,6 @@ func (l DiagramLayout) HitTestNode(x, y float32) (NodeLayout, bool) {
 	return NodeLayout{}, false
 }
 
-// NodeByID looks up a laid-out node by its identifier.
 func (l DiagramLayout) NodeByID(id string) (NodeLayout, bool) {
 	if l.nodeIndex != nil {
 		if idx, ok := l.nodeIndex[id]; ok && idx >= 0 && idx < len(l.Nodes) {
@@ -147,10 +136,7 @@ type activeEdge struct {
 	isSelfLoop bool
 }
 
-// ComputeLayout runs a deterministic Sugiyama layered layout on spec using
-// theme palette pal: DFS cycle breaking, topological longest-path ranking,
-// group-contiguous 3-pass barycenter crossing reduction, CJK-aware sizing,
-// cubic Bezier routing with outer bypass channels, arrowheads, and label pills.
+// ComputeLayout runs deterministic Sugiyama layered layout on spec using theme palette pal.
 func ComputeLayout(spec DiagramSpec, pal theme.DerivedPalette) (DiagramLayout, error) {
 	if err := spec.Validate(); err != nil {
 		return DiagramLayout{}, err

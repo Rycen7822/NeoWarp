@@ -122,9 +122,8 @@ func SalvageSkippedEvent(prefix string) (SkippedEventResult, bool) {
 	return SkippedEventResult{}, false
 }
 
-// ResolveSessionFileMode reads the first JSONL line (<= 64 KiB) of sessionFile,
-// compares its normalized cwd against cwd (case-insensitive on Windows), and
-// returns "--session" when equal or "--fork" otherwise.
+// ResolveSessionFileMode reads up to 64 KiB from sessionFile's first JSONL line,
+// returning "--session" if its normalized cwd matches cwd or "--fork" otherwise.
 func ResolveSessionFileMode(sessionFile, cwd, goos string) (string, error) {
 	f, err := os.Open(sessionFile)
 	if err != nil {
@@ -413,7 +412,6 @@ func OpenWithStream(
 	return s, nil
 }
 
-// SessionID returns the Pi session file path or session ID.
 func (s *Session) SessionID() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()

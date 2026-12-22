@@ -16,9 +16,8 @@ import (
 
 const rewindReceiptMethod = "agentSession.rewind"
 
-// RewindOrchestrator executes the crash-safe 5-stage rewind state machine
-// (preflight -> prepared -> provider-succeeded -> live-only file restore -> atomic epoch cut)
-// and enforces that deferred crash recovery never touches disk files.
+// RewindOrchestrator executes the crash-safe 5-stage rewind state machine and
+// enforces that deferred crash recovery never touches workspace files on disk.
 type RewindOrchestrator struct {
 	db          *sql.DB
 	checkpoints *Service
@@ -160,9 +159,8 @@ func (o *RewindOrchestrator) ExecuteRewind(
 	return o.commitAtomicEpochCut(ctx, rec, targetOrdinal)
 }
 
-// RecoverRewind settles an interrupted rewind left in phase="prepared" or
-// phase="provider-succeeded". CRITICAL INVARIANT: deferred crash recovery NEVER
-// touches disk files and explicitly marks FilesRestored=false when RestoreFiles was requested.
+// RecoverRewind settles a rewind interrupted in "prepared" or "provider-succeeded".
+// Deferred crash recovery never touches disk and marks FilesRestored=false if requested.
 func (o *RewindOrchestrator) RecoverRewind(
 	ctx context.Context,
 	sessionID string,

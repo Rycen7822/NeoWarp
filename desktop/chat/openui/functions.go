@@ -90,15 +90,11 @@ var stdlibFuncs = map[string]stdlibFn{
 	"MixColor":      fnMixColor,
 }
 
-// HasStdlibFunction reports whether name is registered in OpenUI's 60-function
-// standard library.
 func HasStdlibFunction(name string) bool {
 	_, ok := stdlibFuncs[name]
 	return ok
 }
 
-// StdlibFunctionNames returns all registered standard library @Function names
-// in deterministic sorted order.
 func StdlibFunctionNames() []string {
 	return slices.Sorted(maps.Keys(stdlibFuncs))
 }

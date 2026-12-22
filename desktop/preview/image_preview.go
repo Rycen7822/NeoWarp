@@ -21,20 +21,16 @@ import (
 )
 
 const (
-	// DefaultMaxImageFileBytes caps raw compressed image bytes read from disk.
-	DefaultMaxImageFileBytes int64 = 32 << 20
-	// DefaultMaxImageDimension caps width and height in pixels before decoding.
-	DefaultMaxImageDimension = 8192
-	// DefaultMaxImageDecodedBytes caps decoded RGBA memory (4 bytes * W * H).
+	DefaultMaxImageFileBytes    int64 = 32 << 20
+	DefaultMaxImageDimension          = 8192
 	DefaultMaxImageDecodedBytes int64 = 64 << 20
 )
 
 var (
-	ErrImageFileTooLarge   = errors.New("preview: image file exceeds maximum size")
-	ErrImageDimensionLimit = errors.New("preview: image dimensions exceed limit")
-	ErrImageMemoryLimit    = errors.New("preview: decoded image exceeds memory budget")
-	ErrCorruptImage        = errors.New("preview: corrupt or invalid image")
-	// ErrUnsupportedImageFormat reports an image format outside PNG/JPEG/GIF/WebP.
+	ErrImageFileTooLarge      = errors.New("preview: image file exceeds maximum size")
+	ErrImageDimensionLimit    = errors.New("preview: image dimensions exceed limit")
+	ErrImageMemoryLimit       = errors.New("preview: decoded image exceeds memory budget")
+	ErrCorruptImage           = errors.New("preview: corrupt or invalid image")
 	ErrUnsupportedImageFormat = errors.New("preview: unsupported image format")
 )
 
@@ -71,8 +67,7 @@ func resolveImageLimits(l ImageLimits) ImageLimits {
 	return l
 }
 
-// DecodedImage owns a bounded RGBA pixel buffer and its MyGo ui.Bitmap.
-// Calling Release drops both CPU pixel slices immediately and idempotently.
+// DecodedImage owns a bounded RGBA ui.Bitmap; Release frees CPU pixel slices idempotently.
 type DecodedImage struct {
 	Format       string
 	Width        int
@@ -84,7 +79,6 @@ type DecodedImage struct {
 	released atomic.Bool
 }
 
-// Bitmap returns the live *ui.Bitmap or nil if Release has been called.
 func (d *DecodedImage) Bitmap() *ui.Bitmap {
 	if d == nil {
 		return nil
@@ -103,8 +97,7 @@ func (d *DecodedImage) HasLivePixels() bool {
 	return d.bitmap != nil
 }
 
-// Release immediately frees the CPU pixel buffers held by DecodedImage and its
-// MyGo Bitmap. It is idempotent and returns the decoded bytes released.
+// Release frees CPU pixel buffers idempotently and returns the decoded bytes released.
 func (d *DecodedImage) Release() int64 {
 	if d == nil || !d.released.CompareAndSwap(false, true) {
 		return 0
@@ -120,8 +113,7 @@ func (d *DecodedImage) Release() int64 {
 	return d.DecodedBytes
 }
 
-// DecodeBoundedImage validates PNG, JPEG, GIF, or WebP headers and caps before
-// allocating pixel buffers, honoring ctx cancellation throughout.
+// DecodeBoundedImage checks PNG/JPEG/GIF/WebP headers and limits before allocating pixels.
 func DecodeBoundedImage(ctx context.Context, data []byte, limits ImageLimits) (*DecodedImage, error) {
 	if err := checkContext(ctx); err != nil {
 		return nil, err
@@ -208,8 +200,6 @@ func validateImageBounds(w, h int, lim ImageLimits, decoded bool) (int64, error)
 	return decodedBytes, nil
 }
 
-// DecodeBoundedImageFile reads nativePath up to limits.MaxFileBytes+1 and
-// decodes it under limits.
 func DecodeBoundedImageFile(
 	ctx context.Context,
 	nativePath string,

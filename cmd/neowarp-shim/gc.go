@@ -23,10 +23,8 @@ type GCResult struct {
 	Skipped []GCSkip `json:"skipped"`
 }
 
-// CleanupOldVersions removes unreferenced directories inside {appRoot}/versions/.
-// Active and rollback versions are preserved. Locked or in-use directories are
-// probed via atomic rename first so partial deletion never corrupts a running old
-// version; locked directories are skipped cleanly without returning an error.
+// CleanupOldVersions removes unreferenced versions/ directories while preserving keepVersions.
+// Directories are probed via atomic rename first so locked/in-use versions are skipped safely.
 func CleanupOldVersions(appRoot string, keepVersions ...string) (GCResult, error) {
 	var res GCResult
 	absRoot, err := filepath.Abs(appRoot)
@@ -94,9 +92,6 @@ func CleanupOldVersions(appRoot string, keepVersions ...string) (GCResult, error
 			continue
 		}
 
-		// Probe with atomic rename before deletion. On Windows, renaming a directory
-		// containing any open handle or running executable fails immediately without
-		// deleting any files inside the live version directory.
 		stagedPath := filepath.Join(
 			versionsDir,
 			fmt.Sprintf("%s%s-%d-%d", gcStagingPrefix, name, pid, idx),

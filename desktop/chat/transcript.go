@@ -28,9 +28,6 @@ type TranscriptProps struct {
 	OnRowMounted func(id string)
 }
 
-// RenderTranscript mounts the virtualized ui.List with FollowEnd, Smooth
-// FollowAnimation, HoldPlace support, MadeWhileShown diff deferral, top
-// history prefetching, and the floating Jump to latest button.
 func RenderTranscript(props TranscriptProps) ui.Element {
 	t := kit.ResolveTokensOrDefault(props.Tokens)
 	state := props.State

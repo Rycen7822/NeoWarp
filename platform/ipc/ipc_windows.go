@@ -32,7 +32,6 @@ var (
 	procWaitNamedPip = kernel32DLL.NewProc("WaitNamedPipeW")
 )
 
-// CurrentUserSID returns the string SID of the current process user token.
 func CurrentUserSID() (string, error) {
 	token, err := windows.OpenCurrentProcessToken()
 	if err != nil {
@@ -50,14 +49,12 @@ func CurrentUserSID() (string, error) {
 	return tu.User.Sid.String(), nil
 }
 
-// BuildOwnerOnlySDDL returns a protected DACL granting Generic All strictly to
-// LocalSystem (SY) and userSID.
+// BuildOwnerOnlySDDL returns a protected DACL granting Generic All only to SYSTEM (SY) and userSID.
 func BuildOwnerOnlySDDL(userSID string) string {
 	return fmt.Sprintf("D:P(A;;GA;;;SY)(A;;GA;;;%s)", userSID)
 }
 
-// CheckSecurityDescriptor verifies that the owner-only SDDL can be constructed
-// and parsed into a valid Windows security descriptor for the current user.
+// CheckSecurityDescriptor validates that the owner-only SDDL parses for the current user.
 func CheckSecurityDescriptor() (string, error) {
 	sid, err := CurrentUserSID()
 	if err != nil {
@@ -88,8 +85,7 @@ func ownerOnlySecurityDescriptor() (*windows.SecurityAttributes, *windows.SECURI
 	return sa, sd, sddl, nil
 }
 
-// InspectHandleSDDL queries the live kernel object's DACL and returns its SDDL
-// representation and control flags via GetSecurityInfo.
+// InspectHandleSDDL queries a kernel handle's live DACL SDDL and control flags via GetSecurityInfo.
 func InspectHandleSDDL(h windows.Handle) (string, windows.SECURITY_DESCRIPTOR_CONTROL, error) {
 	sd, err := windows.GetSecurityInfo(h, windows.SE_KERNEL_OBJECT, windows.DACL_SECURITY_INFORMATION)
 	if err != nil {
@@ -108,8 +104,7 @@ type winInstanceLock struct {
 	name   string
 }
 
-// AcquireInstanceLock creates an owner-only per-user Windows Named Mutex
-// (`Local\NeoWarpADE_Daemon_<hash>`) to prevent split-brain daemons.
+// AcquireInstanceLock acquires an owner-only per-user Windows Named Mutex for dataDir.
 func AcquireInstanceLock(dataDir string) (InstanceLock, error) {
 	name, err := DefaultMutexName(dataDir)
 	if err != nil {
@@ -118,9 +113,7 @@ func AcquireInstanceLock(dataDir string) (InstanceLock, error) {
 	return AcquireNamedMutex(name)
 }
 
-// AcquireNamedMutex acquires a Windows named mutex with an explicit owner-only
-// security descriptor and fails with ErrInstanceAlreadyRunning if it already
-// exists.
+// AcquireNamedMutex creates an owner-only named mutex, returning ErrInstanceAlreadyRunning if it exists.
 func AcquireNamedMutex(mutexName string) (InstanceLock, error) {
 	if strings.TrimSpace(mutexName) == "" {
 		return nil, fmt.Errorf("%w: empty mutex name", ErrInvalidEndpoint)
@@ -161,9 +154,8 @@ func (l *winInstanceLock) Release() error {
 	return windows.CloseHandle(h)
 }
 
-// NamedPipeListener listens on a local Windows Named Pipe hardened with
-// FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_REJECT_REMOTE_CLIENTS, and an explicit
-// owner-only SDDL security descriptor.
+// NamedPipeListener serves a local Windows Named Pipe with FILE_FLAG_FIRST_PIPE_INSTANCE,
+// PIPE_REJECT_REMOTE_CLIENTS, and an explicit owner-only SDDL DACL.
 type NamedPipeListener struct {
 	pipeName   string
 	sddl       string
@@ -186,8 +178,7 @@ func Listen(ep Endpoint) (Listener, error) {
 	return ListenNamedPipe(ep.Address)
 }
 
-// ListenNamedPipe creates the first instance of pipeName with
-// FILE_FLAG_FIRST_PIPE_INSTANCE and an explicit owner-only SDDL DACL.
+// ListenNamedPipe creates the first pipeName instance with FIRST_PIPE_INSTANCE and owner-only SDDL.
 func ListenNamedPipe(pipeName string) (*NamedPipeListener, error) {
 	if !strings.HasPrefix(strings.ToLower(pipeName), `\\.\pipe\`) {
 		return nil, fmt.Errorf("%w: pipe name must start with \\\\.\\pipe\\ (got %q)", ErrInvalidEndpoint, pipeName)
@@ -257,11 +248,8 @@ func (l *NamedPipeListener) Addr() net.Addr {
 	return localAddr{network: string(TransportNamedPipe), address: l.pipeName}
 }
 
-// ConfiguredSDDL returns the explicit SDDL applied to every pipe instance.
 func (l *NamedPipeListener) ConfiguredSDDL() string { return l.sddl }
 
-// SecurityDescriptorSDDL queries the live kernel DACL of the active named pipe
-// handle via GetSecurityInfo.
 func (l *NamedPipeListener) SecurityDescriptorSDDL() (string, windows.SECURITY_DESCRIPTOR_CONTROL, error) {
 	l.mu.Lock()
 	h := l.inspectHandle
@@ -346,7 +334,6 @@ func (l *NamedPipeListener) Accept() (net.Conn, error) {
 		return nil, fmt.Errorf("ipc: ConnectNamedPipe: %w", err)
 	}
 
-	// Pre-create the next pipe instance immediately to avoid client gaps.
 	if !l.closed.Load() {
 		if nextH, _, cerr := createPipeInstance(l.pipeName, false); cerr == nil {
 			l.mu.Lock()
@@ -393,7 +380,6 @@ func (l *NamedPipeListener) takeNextHandle() (windows.Handle, error) {
 	return h, nil
 }
 
-// Close stops accepting new pipe connections and releases idle pipe handles.
 func (l *NamedPipeListener) Close() error {
 	if !l.closed.CompareAndSwap(false, true) {
 		return nil
@@ -425,7 +411,7 @@ func Dial(ctx context.Context, ep Endpoint, cfg ClientConfig) (*Client, error) {
 	return NewClient(conn, cfg), nil
 }
 
-// DialNamedPipe opens a client connection to pipeName using overlapped I/O.
+// DialNamedPipe connects to pipeName using overlapped I/O.
 func DialNamedPipe(ctx context.Context, pipeName string) (net.Conn, error) {
 	namePtr, err := windows.UTF16PtrFromString(pipeName)
 	if err != nil {

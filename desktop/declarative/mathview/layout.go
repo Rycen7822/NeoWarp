@@ -13,7 +13,6 @@ import (
 )
 
 const (
-	// DefaultCacheCapacity bounds the shared LRU math layout cache to 512 entries.
 	DefaultCacheCapacity = 512
 
 	minMathFontSizeDIP float32 = 8.0
@@ -25,9 +24,7 @@ const (
 	displayFracScaleFactor  float32 = 0.88
 )
 
-// LayoutBox holds the immutable Box-and-Glue geometry and flat draw list for a
-// laid-out TeX expression. Width is the horizontal advance, Height is the
-// ascent above the baseline, and Depth is the descent below the baseline.
+// LayoutBox holds immutable TeX box geometry (Width advance, Height ascent, Depth descent).
 type LayoutBox struct {
 	Width  float32
 	Height float32
@@ -35,7 +32,6 @@ type LayoutBox struct {
 	ops    []drawOp
 }
 
-// TotalHeight returns Height + Depth in DIPs.
 func (b *LayoutBox) TotalHeight() float32 {
 	if b == nil {
 		return 0
@@ -43,7 +39,6 @@ func (b *LayoutBox) TotalHeight() float32 {
 	return b.Height + b.Depth
 }
 
-// OpCount returns the number of flat drawing primitives in the laid-out box.
 func (b *LayoutBox) OpCount() int {
 	if b == nil {
 		return 0
@@ -255,19 +250,15 @@ func (c *layoutLRU) clear() {
 
 var defaultLayoutCache = newLayoutLRU(DefaultCacheCapacity)
 
-// CacheLen returns the current number of entries held in the shared LRU cache.
 func CacheLen() int {
 	return defaultLayoutCache.len()
 }
 
-// ClearCache removes all entries from the shared LRU math layout cache.
 func ClearCache() {
 	defaultLayoutCache.clear()
 }
 
-// Layout parses and lays out tex at fontSize in display or inline mode, using
-// the bounded 512-entry LRU cache keyed by (tex, fontSize, display) and active
-// font families.
+// Layout parses and lays out tex using a bounded 512-entry LRU keyed by (tex, fontSize, display, fonts).
 func Layout(tex string, fontSize float32, display bool, tokens kit.Tokens) (*LayoutBox, error) {
 	resolved := kit.ResolveTokensOrDefault(tokens)
 	if fontSize <= 0 {

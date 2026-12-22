@@ -1,5 +1,4 @@
-// Package migrations embeds and transactionally applies the consolidated
-// SQLite schema for NeoWarp ADE's automation.db.
+// Package migrations embeds and transactionally applies the automation.db SQLite schema.
 package migrations
 
 import (
@@ -18,11 +17,9 @@ const LatestVersion = 1
 //go:embed schema.sql
 var schemaSQL string
 
-// ErrUnknownSchemaVersion is returned when a database user_version exceeds LatestVersion.
 var ErrUnknownSchemaVersion = errors.New("migrations: database schema version exceeds supported binary")
 
-// Apply idempotently ensures the consolidated SQLite schema inside an immediate
-// transaction and sets PRAGMA user_version = LatestVersion.
+// Apply idempotently ensures the embedded schema in an IMMEDIATE tx and sets user_version.
 func Apply(db *sql.DB) (int, error) {
 	if db == nil {
 		return 0, errors.New("migrations: nil db")

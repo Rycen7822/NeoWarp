@@ -13,14 +13,11 @@ import (
 )
 
 const (
-	// DefaultMaxTextPreviewBytes caps text loaded into the preview editor at
-	// 4 MiB so oversized logs/dumps degrade to read-only truncated mode without OOMing UI.
 	DefaultMaxTextPreviewBytes int64 = 4 << 20
 
 	binaryProbeBytes = 8 << 10
 )
 
-// ErrBinaryFile indicates a non-text file containing NUL bytes in its header probe.
 var ErrBinaryFile = errors.New("preview: binary file cannot be shown in text editor")
 
 type TextLoadResult struct {
@@ -32,9 +29,7 @@ type TextLoadResult struct {
 	Language       *editor.Language
 }
 
-// LoadBoundedText reads at most maxBytes from r (never reading an entire large
-// stream into memory), rejects binary files with NUL bytes, and degrades files
-// larger than maxBytes into read-only truncated UTF-8 previews.
+// LoadBoundedText reads at most maxBytes, rejects NUL-containing binaries, and degrades oversize inputs to read-only.
 func LoadBoundedText(
 	ctx context.Context,
 	r io.Reader,

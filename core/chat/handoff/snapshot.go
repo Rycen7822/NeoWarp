@@ -64,9 +64,8 @@ func SnapshotRoot(stateDir string) string {
 	return filepath.Join(filepath.Clean(stateDir), "handoff-snapshots")
 }
 
-// WriteContinuationSnapshot exports an immutable cross-agent handoff snapshot file,
-// streaming oversized outputs and patches through serialized .spill files under
-// <snapshotRoot>/spills/, applying WSL path conversion, and sweeping 7d / 1 GiB caps.
+// WriteContinuationSnapshot writes an immutable cross-agent handoff snapshot,
+// spilling large outputs to <snapshotRoot>/spills/, mapping WSL paths, and sweeping 7d/1 GiB.
 func WriteContinuationSnapshot(ctx context.Context, req SnapshotRequest) (SnapshotResult, error) {
 	if strings.TrimSpace(req.StateDir) == "" || strings.TrimSpace(req.SessionID) == "" {
 		return SnapshotResult{}, ErrInvalidArgument

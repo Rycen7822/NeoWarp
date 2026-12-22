@@ -8,22 +8,16 @@ import (
 )
 
 const (
-	// TopPrefetchThresholdPX starts prefetching older history within 600px of top.
 	TopPrefetchThresholdPX  float32 = 600
 	DefaultHistoryPageItems         = 40
 	// MaxHistoryPageItems honors MyGo virtual.go's near=1000 anchor ceiling.
-	MaxHistoryPageItems = 200
-	// MaxAutoBackfillPages caps consecutive automatic backfills against loops.
-	MaxAutoBackfillPages = 4
-	// BottomThresholdPX is the detachment distance before showing Jump to latest.
-	BottomThresholdPX float32 = 48
-	// FollowRearmPX is the tolerance for rearming follow-end near bottom.
-	FollowRearmPX float32 = 4
-	// TopLoaderDelay gates the loading indicator to prevent flashes on fast fetches.
-	TopLoaderDelay = 200 * time.Millisecond
+	MaxHistoryPageItems          = 200
+	MaxAutoBackfillPages         = 4
+	BottomThresholdPX    float32 = 48
+	FollowRearmPX        float32 = 4
+	TopLoaderDelay               = 200 * time.Millisecond
 )
 
-// ClampHistoryPageLimit enforces 1 <= limit <= MaxHistoryPageItems (200).
 func ClampHistoryPageLimit(limit int) int {
 	if limit <= 0 {
 		return DefaultHistoryPageItems
@@ -31,7 +25,6 @@ func ClampHistoryPageLimit(limit int) int {
 	return min(limit, MaxHistoryPageItems)
 }
 
-// ShouldShowJumpToLatest implements the 48px detachment threshold semantics.
 func ShouldShowJumpToLatest(atEnd bool, scrollY, maxY float32) bool {
 	if atEnd || maxY <= 0 {
 		return false
@@ -40,8 +33,7 @@ func ShouldShowJumpToLatest(atEnd bool, scrollY, maxY float32) bool {
 	return dist > BottomThresholdPX
 }
 
-// NextFollowingEnd implements Orca's 4px follow-end rearm and upward-scroll
-// detachment logic.
+// NextFollowingEnd updates follow-end state using FollowRearmPX and upward-scroll detachment.
 func NextFollowingEnd(following bool, prevY, curY, maxY float32, programmatic bool) bool {
 	if programmatic {
 		return following
@@ -62,7 +54,7 @@ func NextFollowingEnd(following bool, prevY, curY, maxY float32, programmatic bo
 	return dist <= FollowRearmPX
 }
 
-// TopLoader coordinates bounded upward history prefetching for ui.List.
+// TopLoader coordinates bounded, deduplicated upward history prefetching for ui.List.
 type TopLoader struct {
 	mu           sync.Mutex
 	inFlight     bool
@@ -71,7 +63,6 @@ type TopLoader struct {
 	onLoad       func(cursor string, limit int)
 }
 
-// NewTopLoader creates a top prefetch trigger capped at <=200 items per page.
 func NewTopLoader(pageLimit int, onLoad func(cursor string, limit int)) *TopLoader {
 	return &TopLoader{
 		pageLimit: ClampHistoryPageLimit(pageLimit),
@@ -79,8 +70,6 @@ func NewTopLoader(pageLimit int, onLoad func(cursor string, limit int)) *TopLoad
 	}
 }
 
-// MaybeTrigger checks scroll Y, visible first index, and sentinel visibility
-// and triggers one deduplicated backward page fetch when near the top.
 func (l *TopLoader) MaybeTrigger(
 	hasOlder bool,
 	cursor string,
@@ -109,8 +98,7 @@ func (l *TopLoader) MaybeTrigger(
 	return true
 }
 
-// TriggerManual resets the automatic backfill budget and fires one explicit
-// backward history page request.
+// TriggerManual resets the auto-backfill cap and requests one history page if idle.
 func (l *TopLoader) TriggerManual(hasOlder bool, cursor string) bool {
 	if l == nil || !hasOlder || l.onLoad == nil {
 		return false
@@ -128,7 +116,6 @@ func (l *TopLoader) TriggerManual(hasOlder bool, cursor string) bool {
 	return true
 }
 
-// BackfillExhausted reports whether automatic backfill reached its page cap.
 func (l *TopLoader) BackfillExhausted() bool {
 	if l == nil {
 		return false
@@ -138,7 +125,6 @@ func (l *TopLoader) BackfillExhausted() bool {
 	return l.backfillRuns >= MaxAutoBackfillPages
 }
 
-// Finish clears the in-flight guard after a history page lands or fails.
 func (l *TopLoader) Finish() {
 	if l == nil {
 		return
@@ -148,7 +134,6 @@ func (l *TopLoader) Finish() {
 	l.mu.Unlock()
 }
 
-// ResetBackfill clears the automatic backfill counter after reader movement.
 func (l *TopLoader) ResetBackfill() {
 	if l == nil {
 		return

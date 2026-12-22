@@ -11,19 +11,13 @@ import (
 type SidebarSide uint8
 
 const (
-	// SidebarLeft docks the sidebar on the left with its drag handle on the right.
 	SidebarLeft SidebarSide = iota
-	// SidebarRight docks the sidebar on the right with its drag handle on the left.
 	SidebarRight
 )
 
-// SidebarCompactMinWidth is the narrowest supported initial/drag width in DIPs
-// when a caller opts into a compact sidebar below LayoutRuler.SidebarMinWidth.
 const SidebarCompactMinWidth float32 = 240
 
-// SidebarState holds the reactive open/collapsed state and preserved width of a
-// shared ResizableSidebar. Collapsing sets Open=false without mutating Width so
-// reopening restores the exact previous width.
+// SidebarState tracks sidebar open/width state; collapsing preserves Width for reopening.
 type SidebarState struct {
 	Open     *ui.Signal[bool]
 	Width    *ui.Signal[float32]
@@ -31,8 +25,7 @@ type SidebarState struct {
 	minWidth float32
 }
 
-// NewSidebarState initializes a SidebarState clamped against ruler defaults
-// (400px default when initialWidth<=0; explicit widths down to 240px preserved).
+// NewSidebarState initializes SidebarState using ruler defaults (preserving explicit compact widths >= 240px).
 func NewSidebarState(ruler theme.LayoutRuler, open bool, initialWidth float32) *SidebarState {
 	r := ResolveRuler(ruler)
 	var minW float32
@@ -55,7 +48,6 @@ func (st *SidebarState) IsOpen() bool {
 	return st.Open.Peek()
 }
 
-// SetOpen expands or collapses the sidebar while preserving Width unchanged.
 func (st *SidebarState) SetOpen(open bool) {
 	if st == nil || st.Open == nil {
 		return
@@ -63,7 +55,6 @@ func (st *SidebarState) SetOpen(open bool) {
 	st.Open.Set(open)
 }
 
-// Toggle flips the sidebar open/collapsed state while preserving Width.
 func (st *SidebarState) Toggle() bool {
 	if st == nil || st.Open == nil {
 		return false
@@ -73,7 +64,6 @@ func (st *SidebarState) Toggle() bool {
 	return next
 }
 
-// CurrentWidth returns the preserved sidebar width in DIPs.
 func (st *SidebarState) CurrentWidth() float32 {
 	if st == nil || st.Width == nil {
 		return float32(theme.DefaultLayoutRuler().SidebarDefaultWidth)
@@ -81,9 +71,7 @@ func (st *SidebarState) CurrentWidth() float32 {
 	return st.Width.Peek()
 }
 
-// ClampSidebarWidth clamps width to [minWidth, effectiveMax], applying
-// theme.LayoutRuler defaults (400px default, 300px min) and reserving
-// minMainWidth when containerWidth > 0.
+// ClampSidebarWidth clamps width using ruler defaults and reserves minMainWidth when containerWidth > 0.
 func ClampSidebarWidth(
 	width float32,
 	ruler theme.LayoutRuler,
@@ -123,8 +111,6 @@ func ClampSidebarWidth(
 	return clampFloat32(width, minWidth, effectiveMax)
 }
 
-// SidebarDragWidth computes the next clamped sidebar width after dragging the
-// resize handle by deltaX DIPs from startWidth.
 func SidebarDragWidth(
 	startWidth float32,
 	deltaX float32,
@@ -154,7 +140,6 @@ type ResizableSidebarProps struct {
 	State  *SidebarState
 	Side   SidebarSide
 
-	// Optional clamping overrides (zero uses theme.LayoutRuler defaults).
 	MinWidth       float32
 	MaxWidth       float32
 	ContainerWidth func() float32
@@ -166,8 +151,6 @@ type ResizableSidebarProps struct {
 	Content       func()
 }
 
-// ResizableSidebar renders a collapsible, edge-draggable left or right sidebar
-// container backed by SidebarState and LayoutRuler metrics.
 func ResizableSidebar(props ResizableSidebarProps) {
 	t := ResolveTokens(props.Tokens)
 	r := t.Ruler

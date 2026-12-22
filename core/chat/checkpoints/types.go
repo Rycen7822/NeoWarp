@@ -1,6 +1,5 @@
-// Package checkpoints implements NeoWarp's non-intrusive private-index Git
-// checkpoint capture, RawWorkspaceBackup-protected restore, SQLite budget/cap
-// tracking on chat_rewind_checkpoints, and crash-safe rewind orchestration.
+// Package checkpoints implements private-index Git checkpoint capture, backed-up
+// restore, SQLite cap tracking (chat_rewind_checkpoints), and crash-safe rewind.
 package checkpoints
 
 import (

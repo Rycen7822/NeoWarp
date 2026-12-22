@@ -8,15 +8,13 @@ import (
 
 const DefaultMaxUndo = 20
 
-// UndoCloseStack stores a bounded LIFO history of closed tabs so users can
-// reopen recently closed tabs in their prior host and working directory.
+// UndoCloseStack stores a bounded LIFO history of closed tabs.
 type UndoCloseStack struct {
 	mu      sync.Mutex
 	maxSize int
 	items   []terminal.ClosedTabRecord
 }
 
-// NewUndoCloseStack returns a bounded UndoCloseStack (defaults to DefaultMaxUndo = 20).
 func NewUndoCloseStack(maxSize int) *UndoCloseStack {
 	if maxSize <= 0 {
 		maxSize = DefaultMaxUndo
@@ -27,8 +25,7 @@ func NewUndoCloseStack(maxSize int) *UndoCloseStack {
 	}
 }
 
-// Push records a closed tab on top of the stack. When capacity is reached, the
-// oldest entry is dropped so memory stays strictly bounded.
+// Push adds rec on top, dropping the oldest entry when at capacity.
 func (s *UndoCloseStack) Push(rec terminal.ClosedTabRecord) {
 	cloned := cloneClosedTabRecord(rec)
 	s.mu.Lock()
@@ -75,7 +72,7 @@ func (s *UndoCloseStack) Cap() int {
 	return s.maxSize
 }
 
-// SetMaxSize updates the bounded stack capacity, dropping oldest excess entries.
+// SetMaxSize updates capacity, dropping oldest excess entries.
 func (s *UndoCloseStack) SetMaxSize(maxSize int) {
 	if maxSize <= 0 {
 		maxSize = DefaultMaxUndo
@@ -98,7 +95,7 @@ func (s *UndoCloseStack) Clear() {
 	s.mu.Unlock()
 }
 
-// Records returns a snapshot of all records ordered oldest to newest.
+// Records returns a cloned snapshot ordered oldest to newest.
 func (s *UndoCloseStack) Records() []terminal.ClosedTabRecord {
 	s.mu.Lock()
 	defer s.mu.Unlock()

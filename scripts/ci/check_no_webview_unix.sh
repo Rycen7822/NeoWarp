@@ -135,8 +135,6 @@ case "$platform" in
       echo "$ldd_out" >&2
       exit 1
     fi
-    # Match actual Linux WebKitGTK library/package names without false-matching
-    # MyGo's benign unreferenced Go symtab symbol internal/linux.libWebKit.
     scan_binary_strings 'libwebkit2?gtk|webkit2gtk|libjavascriptcoregtk|libwebkit[0-9a-z._-]*\.so' 'Linux WebKitGTK'
     ;;
 

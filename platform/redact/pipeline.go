@@ -13,10 +13,8 @@ import (
 )
 
 const (
-	// DefaultStreamMaxBufferBytes bounds single-line buffering in StreamWriter.
 	DefaultStreamMaxBufferBytes = 64 * 1024
-	// DefaultStreamOverlapBytes is the minimum tail overlap retained when a
-	// newline-free stream exceeds DefaultStreamMaxBufferBytes.
+	// DefaultStreamOverlapBytes is the minimum tail overlap kept on newline-free flushes.
 	DefaultStreamOverlapBytes = 256
 )
 
@@ -26,22 +24,19 @@ var (
 	ErrWriterClosed = errors.New("redact: stream writer is closed")
 )
 
-// AuditAggregator accumulates non-sensitive redaction telemetry across one or
-// more streams and structured payload calls. It never retains raw secrets.
+// AuditAggregator is a thread-safe accumulator of non-sensitive redaction counters.
 type AuditAggregator struct {
 	mu       sync.RWMutex
 	total    AuditStats
 	bySource map[SourceKind]AuditStats
 }
 
-// NewAuditAggregator creates a thread-safe AuditAggregator.
 func NewAuditAggregator() *AuditAggregator {
 	return &AuditAggregator{
 		bySource: make(map[SourceKind]AuditStats),
 	}
 }
 
-// Record merges stats into the overall and per-source counters.
 func (a *AuditAggregator) Record(stats AuditStats) {
 	if a == nil {
 		return
@@ -57,7 +52,6 @@ func (a *AuditAggregator) Record(stats AuditStats) {
 	}
 }
 
-// Total returns a deep copy of cumulative redaction counters across all sources.
 func (a *AuditAggregator) Total() AuditStats {
 	if a == nil {
 		return AuditStats{}
@@ -67,7 +61,6 @@ func (a *AuditAggregator) Total() AuditStats {
 	return cloneAuditStats(a.total)
 }
 
-// BySource returns a deep copy of cumulative counters keyed by SourceKind.
 func (a *AuditAggregator) BySource() map[SourceKind]AuditStats {
 	if a == nil {
 		return nil
@@ -81,20 +74,16 @@ func (a *AuditAggregator) BySource() map[SourceKind]AuditStats {
 	return out
 }
 
-// StreamWriterOptions configures a streaming secret-redacting io.WriteCloser.
 type StreamWriterOptions struct {
-	// MaxBufferBytes caps buffered bytes for newline-free streams (default 64 KiB).
+	// MaxBufferBytes caps newline-free buffering (default 64 KiB).
 	MaxBufferBytes int
 	// OverlapBytes sets the tail retention window for newline-free flushes.
 	OverlapBytes int
-	// Aggregator optionally receives incremental audit stats on each flush.
-	Aggregator *AuditAggregator
+	Aggregator   *AuditAggregator
 }
 
-// StreamWriter wraps an io.Writer to redact secrets on the fly before bytes
-// reach disk, logs, or persistence sinks. It buffers line-by-line (and holds
-// multi-line PEM private key blocks intact) so secrets split across arbitrary
-// Write chunk boundaries never leak partial suffixes or break UTF-8 runes.
+// StreamWriter redacts streaming bytes before persistence, buffering by line and
+// holding PEM blocks intact so chunk boundaries never leak partial secrets or split UTF-8.
 type StreamWriter struct {
 	pipeline       *Pipeline
 	dst            io.Writer
@@ -113,7 +102,6 @@ type StreamWriter struct {
 
 var _ io.WriteCloser = (*StreamWriter)(nil)
 
-// NewStreamWriter constructs a validated streaming redacting writer for source.
 func (p *Pipeline) NewStreamWriter(
 	dst io.Writer, source SourceKind, opts StreamWriterOptions,
 ) (*StreamWriter, error) {
@@ -153,17 +141,14 @@ func (p *Pipeline) NewStreamWriter(
 	}, nil
 }
 
-// NewStdoutWriter creates a streaming redactor tagged as SourceStdout.
 func (p *Pipeline) NewStdoutWriter(dst io.Writer, agg *AuditAggregator) (*StreamWriter, error) {
 	return p.NewStreamWriter(dst, SourceStdout, StreamWriterOptions{Aggregator: agg})
 }
 
-// NewStderrWriter creates a streaming redactor tagged as SourceStderr.
 func (p *Pipeline) NewStderrWriter(dst io.Writer, agg *AuditAggregator) (*StreamWriter, error) {
 	return p.NewStreamWriter(dst, SourceStderr, StreamWriterOptions{Aggregator: agg})
 }
 
-// Write buffers chunk and flushes complete safe segments after redaction.
 func (w *StreamWriter) Write(chunk []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -180,15 +165,13 @@ func (w *StreamWriter) Write(chunk []byte) (int, error) {
 	return len(chunk), nil
 }
 
-// Flush redacts and writes all buffered bytes to the underlying io.Writer.
 func (w *StreamWriter) Flush() error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.drainLocked(true)
 }
 
-// Close flushes any remaining buffered bytes and marks the writer closed.
-// It does not close the underlying destination writer.
+// Close flushes remaining bytes and marks the writer closed without closing dst.
 func (w *StreamWriter) Close() error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -200,7 +183,6 @@ func (w *StreamWriter) Close() error {
 	return err
 }
 
-// Stats returns a deep copy of cumulative redaction audit stats for this stream.
 func (w *StreamWriter) Stats() AuditStats {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -431,8 +413,6 @@ func (w *StreamWriter) emitRedactedLocked(raw []byte) error {
 	return err
 }
 
-// EventRedactionResult holds a redacted event's fields, JSON payload, and
-// combined audit counters ready for persistence into SQLite.
 type EventRedactionResult struct {
 	EventType   string            `json:"event_type"`
 	Fields      map[string]string `json:"fields,omitempty"`
@@ -440,10 +420,8 @@ type EventRedactionResult struct {
 	Stats       AuditStats        `json:"stats"`
 }
 
-// RedactJSON recursively redacts a JSON document (objects, nested objects,
-// arrays, sensitive key values, and embedded secret patterns) while preserving
-// JSON validity and large numbers. If rawJSON is not valid JSON, it falls back
-// to RedactBytes so malformed crash/event payloads never fail open.
+// RedactJSON recursively redacts JSON values and sensitive keys while preserving
+// valid JSON and large numbers; invalid JSON falls back to RedactBytes (fail-closed).
 func (p *Pipeline) RedactJSON(
 	ctx context.Context, source SourceKind, rawJSON []byte,
 ) ([]byte, AuditStats, error) {
@@ -503,8 +481,6 @@ func (p *Pipeline) RedactJSON(
 	return out, stats, nil
 }
 
-// RedactEventPayload redacts both structured string fields and JSON payload for
-// an event before persistence into the SQLite events table.
 func (p *Pipeline) RedactEventPayload(
 	ctx context.Context, eventType string, fields map[string]string, payloadJSON []byte,
 ) (EventRedactionResult, error) {
@@ -573,8 +549,6 @@ func (p *Pipeline) RedactEventPayload(
 	}, nil
 }
 
-// RedactExperimentLog redacts all lines of an experiment log batch before
-// persistence, preserving line order and aggregating audit counters.
 func (p *Pipeline) RedactExperimentLog(
 	ctx context.Context, lines []string,
 ) ([]string, AuditStats, error) {
@@ -597,8 +571,6 @@ func (p *Pipeline) RedactExperimentLog(
 	return out, total, nil
 }
 
-// RedactCrashDump redacts a raw crash dump (sanitizing invalid UTF-8 bytes)
-// before persistence.
 func (p *Pipeline) RedactCrashDump(ctx context.Context, dump []byte) (BytesResult, error) {
 	if p == nil {
 		return BytesResult{}, ErrNilPipeline

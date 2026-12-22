@@ -249,9 +249,8 @@ func (m *Manager) withTx(ctx context.Context, fn func(*sql.Tx) error) error {
 	return tx.Commit()
 }
 
-// ComputeQueueRevision computes the exact SHA-256 queue batch revision for SendAll.
-// Ephemeral edit-lease state ("editing" vs "waiting") is intentionally excluded so
-// lease acquisition/renewal/expiry does not spuriously invalidate the queue revision.
+// ComputeQueueRevision computes the SHA-256 queue revision for SendAll, excluding
+// ephemeral edit-lease state ("editing"/"waiting") so lease churn doesn't invalidate it.
 func ComputeQueueRevision(epoch string, cards []QueueCard, pause PauseState) string {
 	type cardDigest struct {
 		ID         string  `json:"id"`
@@ -507,9 +506,8 @@ func (m *Manager) PickNextQueuedWithApproval(
 	return picked, err
 }
 
-// ClaimNextQueuedWithApproval atomically picks and claims the head waiting card
-// (marking it dispatched and recording its pending write-ahead submission) when
-// the session is idle, unpaused, unleased, and free of pending prompts.
+// ClaimNextQueuedWithApproval atomically claims the head waiting card (recording
+// its write-ahead submission) when idle, unpaused, unleased, and prompt-free.
 func (m *Manager) ClaimNextQueuedWithApproval(
 	ctx context.Context,
 	sessionID, epoch string,
@@ -592,9 +590,8 @@ func (m *Manager) ClaimNextQueuedWithApproval(
 	return claimed, effectivePerm, err
 }
 
-// SteerQueuedCard atomically validates steer admission for a queued card,
-// records the write-ahead pending submission, and deletes the card from SQLite
-// only when admission succeeds.
+// SteerQueuedCard atomically validates steer admission, writes the write-ahead
+// pending submission, and deletes the card from SQLite only on admission success.
 func (m *Manager) SteerQueuedCard(ctx context.Context, req SteerQueuedCardRequest) (SteerQueuedCardResult, error) {
 	if req.SessionID == "" || req.Epoch == "" || req.MessageID == "" {
 		return SteerQueuedCardResult{}, fmt.Errorf("%w: session_id, epoch, and message_id required", ErrInvalidArgument)
@@ -1120,10 +1117,8 @@ func (m *Manager) QueueRevision(ctx context.Context, sessionID, epoch string) (s
 	return ComputeQueueRevision(epoch, cards, parsePauseState(pauseRaw)), nil
 }
 
-// SendAll atomically merges waiting cards after checking exact queue_revision,
-// edit-lease absence, and pending-prompt absence. Supports both idle merged
-// dispatch (splitting mixed-agent runs into synthetic :split:N cards) and
-// mid-turn live steer for a single homogeneous run.
+// SendAll atomically merges waiting cards after verifying queue_revision, no edit
+// leases, and no pending prompts (splitting mixed-agent runs or steering a single run).
 func (m *Manager) SendAll(ctx context.Context, req SendAllRequest) (SendAllResult, error) {
 	if req.SessionID == "" || req.Epoch == "" || req.ClientOpID == "" || req.ExpectedRevision == "" {
 		return SendAllResult{}, fmt.Errorf("%w: session_id, epoch, client_op_id, and expected_revision required", ErrInvalidArgument)

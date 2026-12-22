@@ -13,16 +13,13 @@ import (
 )
 
 const (
-	DefaultMaxHistoryItems = kit.InputHistoryMaxItems
-	DefaultMaxHistoryBytes = kit.InputHistoryMaxBytes
-	// MaxHistoryEntryBytes caps any single recalled prompt entry at 64 KiB.
-	MaxHistoryEntryBytes = kit.InputHistoryMaxEntryBytes
-	// AttachmentThumbMaxSidePX bounds decoded pasted image thumbnails to 128px.
+	DefaultMaxHistoryItems   = kit.InputHistoryMaxItems
+	DefaultMaxHistoryBytes   = kit.InputHistoryMaxBytes
+	MaxHistoryEntryBytes     = kit.InputHistoryMaxEntryBytes
 	AttachmentThumbMaxSidePX = 128
 )
 
-// HistoryRing stores recently sent chat prompts in a bounded FIFO ring capped
-// by both entry count (500) and cumulative UTF-8 bytes (4 MiB).
+// HistoryRing stores sent prompts in a FIFO ring bounded by item count and UTF-8 bytes.
 type HistoryRing struct {
 	mu         sync.Mutex
 	maxItems   int
@@ -47,7 +44,6 @@ func NewHistoryRing(maxItems, maxBytes int) *HistoryRing {
 	}
 }
 
-// Push records a non-empty prompt and resets the recall cursor.
 func (h *HistoryRing) Push(entry string) {
 	if h == nil {
 		return
@@ -73,8 +69,7 @@ func (h *HistoryRing) Push(entry string) {
 	h.savedDraft = ""
 }
 
-// Up recalls the next older prompt, saving currentDraft when first entering
-// history browsing.
+// Up recalls the next older prompt, saving currentDraft on first entry.
 func (h *HistoryRing) Up(currentDraft string) (string, bool) {
 	if h == nil {
 		return "", false
@@ -93,7 +88,7 @@ func (h *HistoryRing) Up(currentDraft string) (string, bool) {
 	return h.entries[h.cursor], true
 }
 
-// Down recalls the next newer prompt, restoring the saved draft past newest.
+// Down recalls the next newer prompt, restoring the saved draft past the newest entry.
 func (h *HistoryRing) Down() (string, bool) {
 	if h == nil {
 		return "", false
@@ -170,10 +165,8 @@ type ComposerKeyResult struct {
 	ReplaceEnd   int
 }
 
-// HandleComposerKey implements Helper #2 keyboard routing for TextArea:
-// open picker navigation first, Enter -> send/queue, Shift+Enter -> newline,
-// Ctrl/Cmd+Enter -> invert queue/steer, and empty-draft first-line Up/Down
-// bounded history recall.
+// HandleComposerKey routes picker keys first, then Enter/Shift+Enter/Ctrl|Cmd+Enter
+// submit modes and first/last-line Up/Down history recall.
 func HandleComposerKey(
 	key ui.Key,
 	mods ui.Modifiers,
@@ -271,8 +264,6 @@ func isCaretOnFirstLine(text string, caretRune int) bool {
 	return true
 }
 
-// ComputeComposerPillRanges finds @file and /command tokens in draft text and
-// returns MyGo ui.TextRange spans styled as neutral rounded pills.
 func ComputeComposerPillRanges(text string, tokens kit.Tokens) []ui.TextRange {
 	if text == "" {
 		return nil
@@ -325,9 +316,8 @@ func ComputeComposerPillRanges(text string, tokens kit.Tokens) []ui.TextRange {
 	return out
 }
 
-// HandleComposerPaste intercepts clipboard PNG images and local file lists
-// inside TextArea.OnPaste, decoding scaled 128px thumbnails and calling
-// ReleasePixels before invoking backend attachment callbacks.
+// HandleComposerPaste intercepts clipboard PNGs and file lists, releasing scaled
+// thumbnail pixel buffers before invoking attachment callbacks.
 func HandleComposerPaste(
 	c *ui.Context,
 	state *SessionState,
@@ -376,8 +366,7 @@ func baseName(path string) string {
 	return path
 }
 
-// CopyMessageMarkdown copies a message's raw Markdown source onto the window
-// clipboard with both text/markdown and text/plain representations.
+// CopyMessageMarkdown writes markdownText to the clipboard as both text/markdown and text/plain.
 func CopyMessageMarkdown(c *ui.Context, markdownText string) {
 	if c == nil || markdownText == "" {
 		return

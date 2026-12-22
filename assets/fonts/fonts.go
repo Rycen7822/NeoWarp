@@ -15,13 +15,11 @@ var (
 	HackBoldItalic []byte
 )
 
-// Face pairs a font family name with its embedded TrueType bytes.
 type Face struct {
 	Family string
 	Data   []byte
 }
 
-// HackFaces returns all four bundled Hack monospace faces in registration order.
 func HackFaces() []Face {
 	return []Face{
 		{Family: "Hack", Data: HackRegular},

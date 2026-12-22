@@ -1,5 +1,4 @@
-// Package i18n provides localized English (en) and Simplified Chinese (zh-CN)
-// UI chrome catalogs for NeoWarp ADE with automatic fallback to English.
+// Package i18n provides en and zh-CN UI catalogs with automatic fallback to English.
 package i18n
 
 import (
@@ -11,16 +10,13 @@ import (
 	"github.com/Rycen7822/NeoWarp/platform/config"
 )
 
-// Locale identifies a supported UI display language.
 type Locale = config.Locale
 
 const (
-	// LocaleEN is the canonical fallback English locale.
 	LocaleEN   Locale = config.LocaleEN
 	LocaleZhCN Locale = config.LocaleZhCN
 )
 
-// Key identifies a localized UI string in the NeoWarp catalog.
 type Key string
 
 const (
@@ -264,13 +260,11 @@ func registerDomain(entries map[Key]msg) {
 	}
 }
 
-// SupportedLocales returns all registered UI locales in deterministic order.
 func SupportedLocales() []Locale {
 	return []Locale{LocaleEN, LocaleZhCN}
 }
 
-// NormalizeLocale canonicalizes locale strings (such as "zh", "zh_CN", "zh-Hans",
-// "en-US") into a supported Locale, falling back to LocaleEN.
+// NormalizeLocale canonicalizes locale tags (e.g. "zh_CN", "zh-Hans", "en-US"), defaulting to LocaleEN.
 func NormalizeLocale(raw string) Locale {
 	norm := strings.ToLower(strings.TrimSpace(strings.ReplaceAll(raw, "_", "-")))
 	switch {
@@ -283,13 +277,11 @@ func NormalizeLocale(raw string) Locale {
 	}
 }
 
-// T resolves key for locale, falling back to English (en) if missing in the
-// requested locale, and finally returning string(key) if completely unknown.
+// T resolves key for locale, falling back to LocaleEN and finally string(key).
 func T(locale Locale, key Key) string {
 	return lookupCatalog(catalogs, locale, key)
 }
 
-// Tf resolves key for locale and formats it with args when args is non-empty.
 func Tf(locale Locale, key Key, args ...any) string {
 	tmpl := T(locale, key)
 	if len(args) == 0 {
@@ -308,7 +300,7 @@ func Has(locale Locale, key Key) bool {
 	return exists && v != ""
 }
 
-// Catalog returns a defensive copy of the catalog for locale (or en if unsupported).
+// Catalog returns a defensive copy for locale, falling back to LocaleEN.
 func Catalog(locale Locale) map[Key]string {
 	norm := NormalizeLocale(string(locale))
 	src := catalogs[norm]
@@ -322,7 +314,7 @@ func Catalog(locale Locale) map[Key]string {
 	return dst
 }
 
-// Keys returns all canonical keys in the English baseline catalog in sorted order.
+// Keys returns all canonical English catalog keys in sorted order.
 func Keys() []Key {
 	keys := make([]Key, 0, len(catalogEN))
 	for k := range catalogEN {
@@ -354,8 +346,6 @@ type Translator struct {
 	catalogs map[Locale]map[Key]string
 }
 
-// NewTranslator constructs a Translator initialized to locale (normalized with
-// fallback to LocaleEN).
 func NewTranslator(locale Locale) *Translator {
 	return &Translator{
 		locale:   NormalizeLocale(string(locale)),
@@ -369,14 +359,12 @@ func (t *Translator) Locale() Locale {
 	return t.locale
 }
 
-// SetLocale switches the active display locale (unsupported locales fall back to en).
 func (t *Translator) SetLocale(locale Locale) {
 	t.mu.Lock()
 	t.locale = NormalizeLocale(string(locale))
 	t.mu.Unlock()
 }
 
-// T resolves key in the Translator's active locale with fallback to en.
 func (t *Translator) T(key Key) string {
 	t.mu.RLock()
 	loc := t.locale
@@ -385,7 +373,6 @@ func (t *Translator) T(key Key) string {
 	return lookupCatalog(table, loc, key)
 }
 
-// Tf resolves key in the Translator's active locale and formats it with args.
 func (t *Translator) Tf(key Key, args ...any) string {
 	tmpl := t.T(key)
 	if len(args) == 0 {

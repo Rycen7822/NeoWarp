@@ -111,9 +111,8 @@ func (s *Service) getOrCreateStream(sessionID, epoch string) *sessionStream {
 	return st
 }
 
-// SubscribeWire attaches a subscriber to sessionID with an isolated
-// TextAppendEncoder. Re-subscribing with the same subscriberID resets only
-// that subscriber's encoder. Returning false from emit auto-prunes it.
+// SubscribeWire attaches a subscriber with an isolated TextAppendEncoder (re-subscribing
+// resets only that subscriber's encoder; returning false from emit auto-prunes it).
 func (s *Service) SubscribeWire(
 	sessionID, subscriberID string,
 	emit func(chatjournal.WireEvent) bool,
@@ -131,7 +130,6 @@ func (s *Service) SubscribeWire(
 	st.emitMu.Unlock()
 }
 
-// UnsubscribeWire removes a previously registered wire subscriber from sessionID.
 func (s *Service) UnsubscribeWire(sessionID, subscriberID string) {
 	if s == nil || strings.TrimSpace(sessionID) == "" || strings.TrimSpace(subscriberID) == "" {
 		return

@@ -38,9 +38,7 @@ const (
 )
 
 var (
-	// ErrRendererUnavailable indicates no desktop renderer is attached to open tabs.
 	ErrRendererUnavailable = errors.New("bots/control: desktop renderer unavailable")
-	// ErrUIActionDenied indicates policy.InitiatorKind or path guard denied the UI action.
 	ErrUIActionDenied      = errors.New("bots/control: UI action denied by policy")
 	ErrUnattendedL3Blocked = errors.New("bots/control: unattended L3 action blocked even with auto-approve")
 )
@@ -185,9 +183,8 @@ func NewUIActionController(cfg UIActionConfig) *UIActionController {
 	}
 }
 
-// Dispatch validates req, applies policy.InitiatorKind hard fuses, checks
-// bots_auto_approve_ui_actions, and either emits a ConfirmationCard or invokes
-// the configured UIActionExecutor.
+// Dispatch validates req, enforces InitiatorKind fuses and bots_auto_approve_ui_actions,
+// and either emits a ConfirmationCard or invokes UIActionExecutor.
 func (c *UIActionController) Dispatch(ctx context.Context, req UIActionRequest) (UIActionOutcome, error) {
 	norm, err := normalizeAndValidateUIAction(req)
 	if err != nil {

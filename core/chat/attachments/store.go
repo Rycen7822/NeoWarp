@@ -1,6 +1,5 @@
-// Package attachments implements NeoWarp's chat attachment upload store
-// (UUID dirs, .part atomic commits, content-hash deduplication, bounded
-// concurrency, crash-safe 7d/1h sweep GC) and realpath-contained paste recovery.
+// Package attachments implements NeoWarp's chat attachment upload store (UUID dirs,
+// .part commits, content-hash dedup, 7d/1h sweep GC) and contained paste recovery.
 package attachments
 
 import (
@@ -30,15 +29,13 @@ const (
 )
 
 var (
-	ErrInvalidArgument = errors.New("attachments: invalid argument")
-	ErrTooManyUploads  = errors.New("attachments: too many concurrent uploads")
-	// ErrUploadNotFound indicates an unknown or unowned upload session.
+	ErrInvalidArgument      = errors.New("attachments: invalid argument")
+	ErrTooManyUploads       = errors.New("attachments: too many concurrent uploads")
 	ErrUploadNotFound       = errors.New("attachments: upload not found")
 	ErrUploadOffsetMismatch = errors.New("attachments: chunk offset mismatch")
 	ErrUploadSizeExceeded   = errors.New("attachments: upload exceeded declared size")
 	ErrUploadIncomplete     = errors.New("attachments: upload is incomplete")
-	// ErrAttachmentExpired indicates a referenced attachment is missing or currently being swept.
-	ErrAttachmentExpired = errors.New("attachments: referenced attachment expired or unavailable")
+	ErrAttachmentExpired    = errors.New("attachments: referenced attachment expired or unavailable")
 )
 
 type CommitResult struct {
@@ -336,9 +333,8 @@ func (s *Store) ClaimTx(ctx context.Context, tx *sql.Tx, sessionID string, uploa
 	return nil
 }
 
-// Sweep executes crash-safe garbage collection: resumes interrupted sweep rows,
-// removes unclaimed committed uploads older than 7d, and removes abandoned
-// .upload.part directories older than 1h.
+// Sweep resumes interrupted sweeps, removes unclaimed committed uploads older
+// than 7d, and removes abandoned .upload.part directories older than 1h.
 func (s *Store) Sweep(ctx context.Context) (SweepResult, error) {
 	s.sweepMu.Lock()
 	defer s.sweepMu.Unlock()

@@ -7,7 +7,6 @@ import (
 	"github.com/egoist/mygo/plugins/terminal"
 )
 
-// OpenFind opens the native terminal FindBar and focuses its search field.
 func (sh *Shell) OpenFind() {
 	if !sh.hasTerminalVisible() {
 		sh.mode.Set(ModeSplit)
@@ -15,8 +14,6 @@ func (sh *Shell) OpenFind() {
 	sh.findState.SetOpen(true)
 }
 
-// CloseFind closes the native terminal FindBar, ends active terminal search
-// highlights, and returns focus to the active terminal view when mounted.
 func (sh *Shell) CloseFind() {
 	if term := sh.Terminal(); term != nil {
 		term.EndSearch()
@@ -34,13 +31,11 @@ func (sh *Shell) ToggleFind() {
 	sh.OpenFind()
 }
 
-// SetFindQuery updates the FindBar query text and triggers terminal.Search.
 func (sh *Shell) SetFindQuery(query string) {
 	sh.findState.SetQuery(query)
 	sh.applyFindQuery(query)
 }
 
-// FindNext selects the next (older) match in the active terminal scrollback.
 func (sh *Shell) FindNext() {
 	term := sh.Terminal()
 	if term == nil || !sh.findState.IsOpen() || sh.findState.Query.Peek() == "" {
@@ -50,7 +45,6 @@ func (sh *Shell) FindNext() {
 	sh.syncSearchStatus(term.SearchStatus())
 }
 
-// FindPrevious selects the previous (newer) match in the active terminal scrollback.
 func (sh *Shell) FindPrevious() {
 	term := sh.Terminal()
 	if term == nil || !sh.findState.IsOpen() || sh.findState.Query.Peek() == "" {

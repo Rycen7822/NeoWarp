@@ -1,7 +1,5 @@
-// Package mcpserver implements NeoWarp's stateless loopback Streamable HTTP
-// MCP endpoint (/ade/mcp) with per-session 256-bit Bearer authentication,
-// D7 live plugin policy revocation, D4 scope and anti-recursion enforcement,
-// and idempotency receipt replay backed by internal/controlspec.
+// Package mcpserver implements NeoWarp's stateless loopback MCP endpoint (/ade/mcp)
+// with 256-bit Bearer auth, D7 live revocation, D4 scope guards, and receipt replay.
 package mcpserver
 
 import (
@@ -20,15 +18,10 @@ import (
 )
 
 var (
-	// ErrInvalidPreset indicates an unrecognized controlspec.Preset.
-	ErrInvalidPreset = errors.New("mcpserver: invalid caller preset")
-	// ErrPluginDisabled indicates standard-agent self-control is disabled in settings.
-	ErrPluginDisabled = errors.New("mcpserver: agent self-control plugin is disabled in Settings -> ADE & Plugins")
-	// ErrExternalDisabled indicates local external client access is disabled in settings.
-	ErrExternalDisabled = errors.New("mcpserver: external local MCP clients are disabled in Settings -> ADE & Plugins")
-	// ErrUnauthorized indicates missing, malformed, unknown, or revoked Bearer credentials.
-	ErrUnauthorized = errors.New("mcpserver: invalid or revoked bearer token")
-	// ErrDispatcherUnavailable indicates no control-plane Dispatcher was configured.
+	ErrInvalidPreset         = errors.New("mcpserver: invalid caller preset")
+	ErrPluginDisabled        = errors.New("mcpserver: agent self-control plugin is disabled in Settings -> ADE & Plugins")
+	ErrExternalDisabled      = errors.New("mcpserver: external local MCP clients are disabled in Settings -> ADE & Plugins")
+	ErrUnauthorized          = errors.New("mcpserver: invalid or revoked bearer token")
 	ErrDispatcherUnavailable = errors.New("mcpserver: control-plane dispatcher unavailable")
 )
 

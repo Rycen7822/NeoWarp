@@ -25,7 +25,6 @@ const (
 	defaultChecksRingSizeDIP float32 = 20.0
 )
 
-// PolarSliceLayout describes one rendered pie, donut, or checks-ring slice.
 type PolarSliceLayout struct {
 	SeriesID   string
 	SliceIndex int
@@ -40,7 +39,6 @@ type PolarSliceLayout struct {
 	Unit       string
 }
 
-// PolarLayout holds deterministic polar geometry for Pie, Donut, and ChecksRing charts.
 type PolarLayout struct {
 	Kind        SeriesKind
 	Center      PointF
@@ -53,7 +51,6 @@ type PolarLayout struct {
 	CenterValue string
 }
 
-// RadarAxisLayout describes one radial spoke and its label anchor on a Radar chart.
 type RadarAxisLayout struct {
 	Index    int
 	Label    string
@@ -62,7 +59,6 @@ type RadarAxisLayout struct {
 	LabelPos PointF
 }
 
-// RadarPolygonLayout describes one closed series polygon on a Radar chart.
 type RadarPolygonLayout struct {
 	SeriesID  string
 	Label     string
@@ -73,7 +69,6 @@ type RadarPolygonLayout struct {
 	Values    []float64
 }
 
-// RadarLayout holds concentric polygon grid geometry and series polygons.
 type RadarLayout struct {
 	Center   PointF
 	Radius   float32
@@ -83,7 +78,6 @@ type RadarLayout struct {
 	Polygons []RadarPolygonLayout
 }
 
-// RadialRingLayout describes one concentric arc bar or gauge arc.
 type RadialRingLayout struct {
 	SeriesID    string
 	Index       int
@@ -102,7 +96,6 @@ type RadialRingLayout struct {
 	Unit        string
 }
 
-// RadialLayout holds geometry for Radial concentric arcs and Gauge dials.
 type RadialLayout struct {
 	Kind        SeriesKind
 	Center      PointF

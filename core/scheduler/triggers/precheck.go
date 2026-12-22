@@ -15,13 +15,11 @@ import (
 )
 
 const (
-	DefaultPrecheckTimeout = 60 * time.Second
-	MaxPrecheckTimeout     = 600 * time.Second
-	// DefaultMaxPrecheckOutputBytes caps captured stdout/stderr tail per stream.
+	DefaultPrecheckTimeout        = 60 * time.Second
+	MaxPrecheckTimeout            = 600 * time.Second
 	DefaultMaxPrecheckOutputBytes = 16000
 )
 
-// PrecheckConfig configures a bounded local --precheck command execution.
 type PrecheckConfig struct {
 	Command        string
 	Dir            string
@@ -30,8 +28,6 @@ type PrecheckConfig struct {
 	MaxOutputBytes int
 }
 
-// PrecheckResult reports the bounded exit status, timing, and tail output of a
-// --precheck command probe.
 type PrecheckResult struct {
 	Command         string        `json:"command"`
 	ExitCode        int           `json:"exit_code"`
@@ -47,9 +43,8 @@ type PrecheckResult struct {
 	CompletedAt     time.Time     `json:"completed_at"`
 }
 
-// RunPrecheck executes a local --precheck command inside a process-tree Job
-// with Windows HideWindow, bounded tail output capture, and strict timeout
-// termination.
+// RunPrecheck runs a local --precheck command in a process-tree Job with
+// HideWindow, bounded tail capture, and strict timeout termination.
 func RunPrecheck(ctx context.Context, cfg PrecheckConfig) PrecheckResult {
 	startedAt := time.Now().UTC()
 	command := strings.TrimSpace(cfg.Command)

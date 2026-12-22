@@ -14,7 +14,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// ExportTabularCSV serializes data into an RFC 4180 CSV string.
 func ExportTabularCSV(data *TabularData) string {
 	if data == nil || len(data.Headers) == 0 {
 		return ""
@@ -31,8 +30,6 @@ func ExportTabularCSV(data *TabularData) string {
 	return buf.String()
 }
 
-// ExportTabularMarkdown serializes data into a GitHub Flavored Markdown table,
-// right-aligning columns whose values are predominantly numeric.
 func ExportTabularMarkdown(data *TabularData) string {
 	if data == nil || len(data.Headers) == 0 {
 		return ""
@@ -97,8 +94,6 @@ func escapeMDCell(s string) string {
 	return strings.TrimSpace(s)
 }
 
-// ExportChartCSV exports a chart.ChartSpec into RFC 4180 CSV across standard
-// series, heatmap, range/gantt, box-whisker distribution, and status timelines.
 func ExportChartCSV(spec chart.ChartSpec) string {
 	var buf bytes.Buffer
 	w := csv.NewWriter(&buf)
@@ -219,8 +214,6 @@ func ExportChartCSV(spec chart.ChartSpec) string {
 	return buf.String()
 }
 
-// ExportSVGBytes sanitizes raw SVG XML and verifies MyGo parseability before
-// returning canonical UTF-8 SVG bytes.
 func ExportSVGBytes(raw string) ([]byte, error) {
 	res, err := svgview.SanitizeSVG(raw)
 	if err != nil {
@@ -233,8 +226,7 @@ func ExportSVGBytes(raw string) ([]byte, error) {
 	return data, nil
 }
 
-// ExportSVGPNG sanitizes, parses, and rasterizes raw SVG markup into bounded 2x
-// PNG bytes using fg for currentColor.
+// ExportSVGPNG sanitizes, parses, and rasterizes raw SVG into 2x PNG using fg for currentColor.
 func ExportSVGPNG(raw string, fg color.Color) ([]byte, error) {
 	prep := svgview.ParseAndPrepare(raw)
 	if prep.ParseErr != nil {

@@ -27,21 +27,14 @@ import (
 const (
 	BotPackageSchemaVersion = 1
 	// TransportManifestPath is always the first entry in a Bot package archive.
-	TransportManifestPath = "bot-package-manifest.json"
-	// BotPackageManifestPath is the sanitized bot metadata entry inside the archive.
+	TransportManifestPath  = "bot-package-manifest.json"
 	BotPackageManifestPath = "bot.json"
-	// BotPackageSoulPath is the bot persona document inside the archive.
-	BotPackageSoulPath = "SOUL.md"
-	// BotPackageAvatarPath is the metadata-stripped PNG avatar entry inside the archive.
-	BotPackageAvatarPath = "avatar.png"
+	BotPackageSoulPath     = "SOUL.md"
+	BotPackageAvatarPath   = "avatar.png"
 
-	// MaxArchiveFiles caps the number of file entries in one .tar.gz bot package.
-	MaxArchiveFiles = 256
-	// MaxArchiveSingleFileBytes caps any single extracted file at 2 MiB.
+	MaxArchiveFiles           = 256
 	MaxArchiveSingleFileBytes = 2 * 1024 * 1024
-	// MaxArchiveTotalBytes caps total uncompressed bytes extracted from one archive at 16 MiB.
-	MaxArchiveTotalBytes = 16 * 1024 * 1024
-	// MaxArchiveCompressedBytes caps compressed archive input size at 16 MiB.
+	MaxArchiveTotalBytes      = 16 * 1024 * 1024
 	MaxArchiveCompressedBytes = 16 * 1024 * 1024
 )
 
@@ -102,7 +95,6 @@ type BotPackageV1 struct {
 	Memory        []PackageMemoryRef `json:"memory,omitempty"`
 }
 
-// TransportFileEntry describes one verified file inside a Bot package archive.
 type TransportFileEntry struct {
 	Path   string `json:"path"`
 	Size   int64  `json:"size"`
@@ -135,7 +127,6 @@ type ExportOptions struct {
 	IncludeAvatar       bool
 }
 
-// ExportResult describes a verified, atomically published .tar.gz Bot package.
 type ExportResult struct {
 	ArchivePath     string            `json:"archive_path"`
 	ArchiveSHA256   string            `json:"archive_sha256"`
@@ -182,9 +173,8 @@ func IsSafeSkillDocument(relPath string) bool {
 	return reSkillDocExt.MatchString(base)
 }
 
-// SanitizeSkillMD rebuilds a SKILL.md document keeping ONLY frontmatter name
-// (matching expectedName) and optional plain-string description, dropping all
-// privilege/tool/hook keys and rejecting YAML aliases, anchors, or duplicate keys.
+// SanitizeSkillMD keeps only frontmatter name (matching expectedName) and optional
+// description, dropping privilege/tool/hook keys and rejecting YAML anchors/aliases/dups.
 func SanitizeSkillMD(text, expectedName string) (string, []string, bool) {
 	if home.ValidateSlug(expectedName) != nil {
 		return "", nil, false
@@ -280,9 +270,8 @@ func SanitizeSkillMD(text, expectedName string) (string, []string, bool) {
 	return fm.String(), dropped, true
 }
 
-// ExportBotPackage builds a sanitized offline .tar.gz Bot package from opts.BotDir,
-// hard-blocking if any secret is detected, verifies by roundtrip extraction, and
-// atomically renames the archive into opts.ArchivePath.
+// ExportBotPackage builds a sanitized offline .tar.gz package from opts.BotDir,
+// blocking on any secret, roundtrip-verifying extraction, and atomically renaming.
 func ExportBotPackage(opts ExportOptions) (*ExportResult, error) {
 	canonicalRoot, err := pathguard.ResolveRootDir(opts.BotDir, "bot directory")
 	if err != nil {
@@ -491,10 +480,8 @@ func ExportBotPackage(opts ExportOptions) (*ExportResult, error) {
 	}, nil
 }
 
-// ImportBotPackageArchive verifies and extracts a .tar.gz Bot package into
-// destDir (which must not already exist), enforcing path allowlists, symlink
-// rejection, zip-bomb caps, SHA-256 & BotDigest verification, PNG validation,
-// SKILL.md name matching, and Disabled=true schedules.
+// ImportBotPackageArchive verifies and extracts a .tar.gz package into a new destDir,
+// enforcing allowlists, symlink/zip-bomb checks, digests, PNG/SKILL checks, and Disabled=true.
 func ImportBotPackageArchive(archivePath, destDir string, expected *ImportArchiveExpect) (*ImportedPackage, error) {
 	st, err := os.Stat(archivePath)
 	if err != nil {

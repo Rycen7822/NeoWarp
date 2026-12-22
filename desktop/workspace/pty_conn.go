@@ -241,8 +241,7 @@ var (
 	internalEnvKeys = map[string]struct{}{}
 )
 
-// MarkInternalEnv records an environment key injected by NeoWarp for its own
-// process runtime so child PTY shells do not inherit or leak it.
+// MarkInternalEnv marks an internal NeoWarp env key so child PTY shells do not inherit it.
 func MarkInternalEnv(key string) {
 	if key == "" {
 		return

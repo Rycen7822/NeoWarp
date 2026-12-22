@@ -10,15 +10,12 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// FindMatchState captures the live search match status displayed by FindBar.
 type FindMatchState struct {
-	// Current is the 1-based active match index (0 when no match is selected).
-	Current int
-	Total   int
-	// Searching indicates an asynchronous search scan is still running.
+	// Current is the 1-based active match index (0 when none selected).
+	Current   int
+	Total     int
 	Searching bool
-	// Invalid indicates the current query failed validation (e.g. bad regex).
-	Invalid bool
+	Invalid   bool
 }
 
 type FindBarState struct {
@@ -88,15 +85,11 @@ func (st *FindBarState) SetMatch(m FindMatchState) {
 	}
 }
 
-// IsFindShortcut reports whether (mods, key) is the platform find shortcut
-// (Ctrl+F on Windows/Linux, Cmd+F on macOS via MyGo's ui.Cmd modifier).
 func IsFindShortcut(mods ui.Modifiers, key ui.Key) bool {
 	return key == ui.KeyF && mods == ui.Cmd
 }
 
-// FormatFindMatchCounter formats the tabular "current/total" indicator for
-// FindBar. Returns "" when query is empty, "Invalid" on invalid regex, "..."
-// while searching with zero hits yet, and "current/total" otherwise.
+// FormatFindMatchCounter formats "" (empty), "Invalid", "..." (searching with 0 hits), or "current/total".
 func FormatFindMatchCounter(query string, m FindMatchState) string {
 	if query == "" {
 		return ""
@@ -118,7 +111,6 @@ type FindBarProps struct {
 	Tokens Tokens
 	State  *FindBarState
 
-	// Optional localized labels (defaults to English when empty).
 	Label       string
 	Placeholder string
 	CaseLabel   string
@@ -136,8 +128,6 @@ type FindBarProps struct {
 	OnPrev        func()
 	OnClose       func()
 
-	// BindShortcut registers Ctrl+F / Cmd+F in the current view scope to open
-	// and focus the FindBar.
 	BindShortcut bool
 }
 
@@ -147,9 +137,6 @@ type findQuerySpec struct {
 	useRegex      bool
 }
 
-// FindBar renders a native ruler-sized search bar with query input, case-sensitive
-// and regex toggles, OpenType "tnum" current/total match counter, and
-// prev/next/close actions.
 func FindBar(props FindBarProps) {
 	t := ResolveTokens(props.Tokens)
 	r := t.Ruler

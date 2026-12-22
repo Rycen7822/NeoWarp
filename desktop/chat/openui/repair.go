@@ -6,10 +6,8 @@ import (
 	"strings"
 )
 
-// RepairOpenUISource repairs common LLM syntax errors in OpenUI Lang source
-// text by normalizing curly delimiter quotes, closing stray/unterminated
-// quotes, closing trailing unclosed parens/brackets/braces, and collecting
-// diagnostic hints for unsupported named-argument syntax (e.g. title="...").
+// RepairOpenUISource normalizes curly quotes, closes unterminated quotes/delimiters,
+// and returns diagnostic hints for unsupported named-argument syntax.
 func RepairOpenUISource(src string) (string, []string) {
 	if strings.TrimSpace(src) == "" {
 		return src, nil
@@ -414,9 +412,7 @@ func formatNamedArgHint(callName, argName string, lib *LibrarySpec) string {
 	return hint
 }
 
-// SettleStreamingValue withholds potentially incomplete trailing numeric or
-// array values while streaming to prevent visual flicker and number jitter.
-// When streaming is false, v is returned unchanged.
+// SettleStreamingValue withholds incomplete trailing numbers/arrays while streaming (no-op when false).
 func SettleStreamingValue(v any, streaming bool) any {
 	if !streaming || v == nil {
 		return v
@@ -501,9 +497,7 @@ func isRowSlice(arr []any) bool {
 	return false
 }
 
-// SettleStreamingRows withholds the trailing potentially incomplete row while
-// streaming so tables and charts only render settled rows without jitter.
-// When streaming is false, rows is returned unchanged.
+// SettleStreamingRows withholds the trailing incomplete row while streaming (no-op when false).
 func SettleStreamingRows(rows []any, streaming bool) []any {
 	if !streaming {
 		return rows

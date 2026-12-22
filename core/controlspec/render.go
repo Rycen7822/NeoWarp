@@ -8,21 +8,15 @@ import (
 )
 
 const (
-	// DefaultSkillTopic is the canonical full ADE control-plane skill topic.
-	DefaultSkillTopic = "neowarp-ade"
-	// PluginDisabledNotice explains how to enable standard-agent self-control.
+	DefaultSkillTopic    = "neowarp-ade"
 	PluginDisabledNotice = "Agent Self-Control plugin is disabled. Enable it in Settings -> ADE & Plugins to grant access."
 )
 
 var (
-	// ErrInvalidPreset indicates an unrecognized preset value.
-	ErrInvalidPreset = errors.New("controlspec: invalid preset")
-	// ErrUnknownSkillTopic indicates a requested skill guide topic is unavailable.
+	ErrInvalidPreset     = errors.New("controlspec: invalid preset")
 	ErrUnknownSkillTopic = errors.New("controlspec: unknown or disabled skill topic")
 )
 
-// AgentContextDocument is the machine-readable schema payload returned by
-// RenderAgentContext.
 type AgentContextDocument struct {
 	SchemaVersion        string       `json:"schema_version"`
 	Version              string       `json:"version,omitempty"`
@@ -89,9 +83,8 @@ func AvailableSkillTopics(caps Capabilities) []string {
 	return topics
 }
 
-// RenderSkillGuide renders a capability-gated Markdown guide for topic.
-// Disabled features (such as browser automation or self-control when off) are
-// omitted so agents never see unavailable tools.
+// RenderSkillGuide renders a capability-gated Markdown guide for topic,
+// omitting disabled features so agents never see unavailable tools.
 func RenderSkillGuide(topic string, caps Capabilities) (string, error) {
 	preset := caps.EffectivePreset()
 	if !preset.Valid() {

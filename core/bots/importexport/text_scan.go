@@ -1,6 +1,5 @@
-// Package importexport implements safe read-only Bot importing from Orca,
-// OpenClaw, Hermes, and OpenBot plus sanitized offline .tar.gz Bot package
-// export and verified extraction.
+// Package importexport implements read-only Bot import (Orca, OpenClaw, Hermes,
+// OpenBot) plus sanitized offline .tar.gz Bot package export and extraction.
 package importexport
 
 import (
@@ -14,7 +13,6 @@ import (
 // LeftOutSecretLine replaces any imported line that looks like it carries a secret.
 const LeftOutSecretLine = "[line left out: it looked like it held a secret]"
 
-// TextFlagKind classifies a safety finding in exported or scanned bot text.
 type TextFlagKind string
 
 const (
@@ -25,7 +23,6 @@ const (
 	FlagHiddenUnicode TextFlagKind = "hidden-unicode"
 )
 
-// TextFlag identifies one line-numbered risk finding in bot text.
 type TextFlag struct {
 	Where string       `json:"where,omitempty"`
 	Line  int          `json:"line"`

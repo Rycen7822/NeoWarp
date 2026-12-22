@@ -77,9 +77,8 @@ func FormatUsageLimitWaitNote(liveSessionIDs []string, stops map[string]UsageLim
 	return fmt.Sprintf("%s usage resets %s", agent, when)
 }
 
-// ReconcileUsageLimits moves in-progress items to waiting when all live linked
-// workers are stopped on usage limits, and moves usage-limit-waiting items back
-// to in-progress once any worker resumes or its reset+grace window expires.
+// ReconcileUsageLimits transitions items to waiting when all live workers hit usage
+// limits, and back to in-progress once any worker resumes or its reset+grace expires.
 func ReconcileUsageLimits(
 	ctx context.Context,
 	db *sql.DB,

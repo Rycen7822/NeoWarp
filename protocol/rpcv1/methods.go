@@ -160,7 +160,6 @@ const (
 	MethodWorkspaceRemove   = "workspace.remove"
 )
 
-// Control-plane execution and desktop reverse bridge RPC methods.
 const (
 	MethodControlExecute      = "control.execute"
 	MethodControlCatalog      = "control.catalog"

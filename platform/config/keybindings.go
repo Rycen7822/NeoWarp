@@ -8,7 +8,6 @@ import (
 	"strings"
 )
 
-// Canonical desktop command action identifiers used in Keymap bindings.
 const (
 	ActionNewTab         = "tab.new"
 	ActionCloseTab       = "tab.close"
@@ -29,29 +28,22 @@ var ErrInvalidChord = errors.New("config: invalid keybinding chord")
 // ErrInvalidKeybinding is returned when a keybinding override has an empty action.
 var ErrInvalidKeybinding = errors.New("config: invalid keybinding")
 
-// KeybindingConflict describes multiple distinct actions bound to the same
-// normalized chord within the same scope ("when" expression).
 type KeybindingConflict struct {
 	Chord   string
 	When    string
 	Actions []string
 }
 
-// Keymap stores effective normalized desktop keybindings after merging user
-// overrides on top of cross-platform defaults.
 type Keymap struct {
 	goos     string
 	bindings []Keybinding
 }
 
-// DefaultKeybindings returns the built-in cross-platform keybindings for the
-// current runtime.GOOS.
 func DefaultKeybindings() []Keybinding {
 	return DefaultKeybindingsForOS(runtime.GOOS)
 }
 
-// DefaultKeybindingsForOS returns the built-in keybindings for targetOS
-// ("darwin" uses Cmd for primary platform shortcuts; Windows/Linux use Ctrl).
+// DefaultKeybindingsForOS returns built-in keybindings ("darwin" uses Cmd; Windows/Linux use Ctrl).
 func DefaultKeybindingsForOS(targetOS string) []Keybinding {
 	if strings.EqualFold(targetOS, "darwin") {
 		return []Keybinding{
@@ -85,15 +77,12 @@ func DefaultKeybindingsForOS(targetOS string) []Keybinding {
 	}
 }
 
-// NewKeymap builds a Keymap for runtime.GOOS by merging user overrides over
-// DefaultKeybindings.
 func NewKeymap(overrides []Keybinding) (*Keymap, error) {
 	return NewKeymapForOS(runtime.GOOS, overrides)
 }
 
-// NewKeymapForOS builds a Keymap for targetOS by normalizing and merging user
-// overrides over DefaultKeybindingsForOS(targetOS).
-// An override with an empty Chord (or "-" / "unbound") unbinds the action.
+// NewKeymapForOS merges normalized overrides onto targetOS defaults.
+// An empty Chord, "-", or "unbound" unbinds the matching action.
 func NewKeymapForOS(targetOS string, overrides []Keybinding) (*Keymap, error) {
 	defaults := DefaultKeybindingsForOS(targetOS)
 	merged := make([]Keybinding, 0, len(defaults)+len(overrides))
@@ -149,7 +138,6 @@ func NewKeymapForOS(targetOS string, overrides []Keybinding) (*Keymap, error) {
 	}, nil
 }
 
-// Bindings returns a copy of all effective keybindings in deterministic order.
 func (km *Keymap) Bindings() []Keybinding {
 	if km == nil {
 		return nil
@@ -159,7 +147,6 @@ func (km *Keymap) Bindings() []Keybinding {
 	return out
 }
 
-// BindingFor returns the first effective binding registered for action.
 func (km *Keymap) BindingFor(action string) (Keybinding, bool) {
 	if km == nil {
 		return Keybinding{}, false
@@ -172,8 +159,7 @@ func (km *Keymap) BindingFor(action string) (Keybinding, bool) {
 	return Keybinding{}, false
 }
 
-// Lookup resolves a raw key chord within the given active scope ("when").
-// Scoped bindings matching when take precedence over global (when == "") ones.
+// Lookup resolves chord within scope ("when"); scoped matches take precedence over global ("").
 func (km *Keymap) Lookup(chord string, when string) (Keybinding, bool) {
 	if km == nil {
 		return Keybinding{}, false
@@ -198,8 +184,7 @@ func (km *Keymap) Lookup(chord string, when string) (Keybinding, bool) {
 	return Keybinding{}, false
 }
 
-// Conflicts returns all (Chord, When) slots bound to more than one distinct
-// action, sorted deterministically by Chord and When.
+// Conflicts returns multi-action (Chord, When) slots sorted by Chord then When.
 func (km *Keymap) Conflicts() []KeybindingConflict {
 	if km == nil {
 		return nil
@@ -234,14 +219,12 @@ func (km *Keymap) Conflicts() []KeybindingConflict {
 	return conflicts
 }
 
-// NormalizeChord parses and canonicalizes a keybinding chord for runtime.GOOS.
 func NormalizeChord(raw string) (string, error) {
 	return NormalizeChordForOS(raw, runtime.GOOS)
 }
 
-// NormalizeChordForOS parses and canonicalizes a keybinding chord for targetOS.
-// Modifiers are ordered canonically as Ctrl+Cmd+Alt+Shift+<Key>, and portable
-// "Mod"/"Primary"/"Accel" maps to Cmd on darwin and Ctrl elsewhere.
+// NormalizeChordForOS canonicalizes chords as Ctrl+Cmd+Alt+Shift+<Key>.
+// Portable Mod/Primary/Accel maps to Cmd on darwin and Ctrl elsewhere.
 func NormalizeChordForOS(raw string, targetOS string) (string, error) {
 	tokens, err := splitChordTokens(raw)
 	if err != nil {

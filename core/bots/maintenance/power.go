@@ -22,12 +22,9 @@ var (
 	// ErrInterruptedBySleep indicates host sleep interrupted a run and callers
 	// must retry without incrementing the 10-failure auto-pause counter.
 	ErrInterruptedBySleep = errors.New("bots/maintenance: background run interrupted by host sleep")
-	// ErrRunDeferred indicates a scheduled run was deferred by wake-settle, dark-wake, or pause state.
-	ErrRunDeferred = errors.New("bots/maintenance: background run deferred")
-	// ErrRunOver indicates a run exceeded its awake limit or was already finished.
-	ErrRunOver = errors.New("bots/maintenance: background run over")
-	// ErrRunWithheld indicates delivery was withheld at the synchronous pre-delivery gate.
-	ErrRunWithheld = errors.New("bots/maintenance: background run withheld")
+	ErrRunDeferred        = errors.New("bots/maintenance: background run deferred")
+	ErrRunOver            = errors.New("bots/maintenance: background run over")
+	ErrRunWithheld        = errors.New("bots/maintenance: background run withheld")
 )
 
 // MacOSWakeReading classifies the output of `pmset -g systemstate`.

@@ -125,7 +125,6 @@ function Get-PeImportedDlls {
     )
     $secArr = $sections.ToArray()
 
-    # DataDirectory[1]: standard import table (20-byte IMAGE_IMPORT_DESCRIPTOR).
     if ($numDataDirs -gt 1 -and ($ddBase + 16) -le $Bytes.Length) {
         $impRva = [BitConverter]::ToUInt32($Bytes, $ddBase + 8)
         $impSize = [BitConverter]::ToUInt32($Bytes, $ddBase + 12)
@@ -149,7 +148,6 @@ function Get-PeImportedDlls {
         }
     }
 
-    # DataDirectory[13]: delay-load import table (32-byte IMAGE_DELAYLOAD_DESCRIPTOR).
     if ($numDataDirs -gt 13 -and ($ddBase + 112) -le $Bytes.Length) {
         $delayRva = [BitConverter]::ToUInt32($Bytes, $ddBase + 104)
         $delaySize = [BitConverter]::ToUInt32($Bytes, $ddBase + 108)

@@ -4,8 +4,7 @@ package desktop
 
 import _ "github.com/egoist/mygo/plugins/automation"
 
-// AutomationEnabled reports whether the MyGo test automation socket plugin was
-// compiled into this binary. Only explicit -tags dev_automation builds enable it.
+// AutomationEnabled reports whether the -tags dev_automation test socket plugin is compiled in.
 const AutomationEnabled = true
 
 func AutomationMode() string {

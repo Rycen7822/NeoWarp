@@ -2,8 +2,7 @@
 
 package desktop
 
-// AutomationEnabled reports whether the MyGo test automation socket plugin was
-// compiled into this binary. Production builds always keep it disabled.
+// AutomationEnabled reports whether the -tags dev_automation test socket plugin is compiled in.
 const AutomationEnabled = false
 
 func AutomationMode() string {

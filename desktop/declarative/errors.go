@@ -9,32 +9,16 @@ import (
 )
 
 var (
-	// ErrRevisionConflict indicates an incoming ViewPatch had a baseRevision
-	// that did not match the controller's current snapshot revision.
 	ErrRevisionConflict = errors.New("declarative: baseRevision conflict")
-
-	// ErrDraftConflict indicates an incoming ViewPatch attempted to overwrite
-	// Go-owned uncommitted user input on a Form or Editor view.
-	ErrDraftConflict = errors.New("declarative: local draft conflict")
-
-	// ErrDuplicateChunk indicates a stream chunk had chunkSeq < nextSeq.
-	ErrDuplicateChunk = errors.New("declarative: duplicate stream chunk")
-
-	// ErrOutOfOrderChunk indicates a stream chunk had chunkSeq > nextSeq.
-	ErrOutOfOrderChunk = errors.New("declarative: out-of-order stream chunk")
-
+	ErrDraftConflict    = errors.New("declarative: local draft conflict")
+	ErrDuplicateChunk   = errors.New("declarative: duplicate stream chunk")
+	ErrOutOfOrderChunk  = errors.New("declarative: out-of-order stream chunk")
 	ErrRendererNotFound = errors.New("declarative: renderer not registered")
-
-	// ErrViewFrozen indicates the view is frozen after a plugin timeout or crash
-	// and cannot accept incremental patches or stream chunks until recovered.
-	ErrViewFrozen = errors.New("declarative: view frozen in degraded snapshot")
-
-	ErrUnsupportedSpec = errors.New("declarative: unsupported or invalid view payload")
+	ErrViewFrozen       = errors.New("declarative: view frozen in degraded snapshot")
+	ErrUnsupportedSpec  = errors.New("declarative: unsupported or invalid view payload")
 )
 
-// RevisionConflictError is the structured optimistic-concurrency conflict error
-// returned when patch.BaseRevision != currentRevision. It unwraps to both
-// ErrRevisionConflict and viewsv1.ErrStaleRevision.
+// RevisionConflictError reports a baseRevision mismatch; unwraps to ErrRevisionConflict and viewsv1.ErrStaleRevision.
 type RevisionConflictError struct {
 	ViewID          string
 	BaseRevision    uint64
@@ -53,9 +37,7 @@ func (e *RevisionConflictError) Unwrap() []error {
 	return []error{ErrRevisionConflict, viewsv1.ErrStaleRevision}
 }
 
-// DraftConflictError is returned when an incoming plugin patch attempts to
-// overwrite Go-owned dirty Form fields or an active Editor draft. The local
-// draft remains untouched and the remote update is staged as pending.
+// DraftConflictError reports a remote patch blocked by dirty local drafts; unwraps to ErrDraftConflict and viewsv1.ErrDraftProtected.
 type DraftConflictError struct {
 	ViewID        string
 	Kind          viewsv1.ViewKind
@@ -76,8 +58,6 @@ func (e *DraftConflictError) Error() string {
 	)
 }
 
-// Unwrap allows errors.Is matching against both ErrDraftConflict and
-// viewsv1.ErrDraftProtected.
 func (e *DraftConflictError) Unwrap() []error {
 	return []error{ErrDraftConflict, viewsv1.ErrDraftProtected}
 }
@@ -102,8 +82,6 @@ func (e *StreamOrderError) Error() string {
 	)
 }
 
-// Unwrap allows errors.Is matching against ErrDuplicateChunk / ErrOutOfOrderChunk
-// as well as viewsv1.ErrStreamOutOfOrder.
 func (e *StreamOrderError) Unwrap() []error {
 	if e.Duplicate {
 		return []error{ErrDuplicateChunk, viewsv1.ErrStreamOutOfOrder}

@@ -48,7 +48,6 @@ func (sh *Shell) OpenSettings() {
 	sh.bumpTabs()
 }
 
-// CloseSettings closes the Settings tab and returns focus to the active terminal tab.
 func (sh *Shell) CloseSettings() {
 	sh.settingsState.Open.Set(false)
 	sh.settingsState.Active.Set(false)
@@ -1026,8 +1025,7 @@ func (h shellSettingsHost) CopyVersion() {
 	h.settingsState.AboutCopied.Set(true)
 }
 
-// UpdateKeybinding saves a normalized user keybinding override for action
-// (or unbinds it when chord is empty / "-"), updating the live Keymap immediately.
+// UpdateKeybinding saves a normalized chord override for action (empty or "-" unbinds it).
 func (sh *Shell) UpdateKeybinding(action, rawChord string) error {
 	action = strings.TrimSpace(action)
 	if action == "" {
@@ -1060,7 +1058,6 @@ func (sh *Shell) UpdateKeybinding(action, rawChord string) error {
 	})
 }
 
-// ResetKeybinding removes any user override for action, restoring its OS default.
 func (sh *Shell) ResetKeybinding(action string) {
 	action = strings.TrimSpace(action)
 	_ = sh.replaceKeybindings(func(cur []config.Keybinding) []config.Keybinding {
@@ -1075,7 +1072,6 @@ func (sh *Shell) ResetKeybinding(action string) {
 	})
 }
 
-// ResetAllKeybindings clears all user keybinding overrides back to OS defaults.
 func (sh *Shell) ResetAllKeybindings() {
 	_ = sh.replaceKeybindings(func([]config.Keybinding) []config.Keybinding {
 		return nil

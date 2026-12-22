@@ -51,8 +51,7 @@ func ParseBatch(lib *LibrarySpec, source string) *Document {
 	return doc
 }
 
-// StreamParser incrementally parses chunked OpenUI Lang 1.0 streams while
-// guaranteeing that WriteChunk(...) + End() equals ParseBatch byte for byte.
+// StreamParser parses chunked OpenUI streams so WriteChunk(...) + End() matches ParseBatch.
 type StreamParser struct {
 	mu                  sync.Mutex
 	lib                 *LibrarySpec
@@ -99,8 +98,6 @@ func (sp *StreamParser) WriteChunk(delta string) *Document {
 	return sp.snapshot
 }
 
-// End signals stream completion, finalizing any pending tail and running
-// end-of-stream validations.
 func (sp *StreamParser) End() *Document {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()

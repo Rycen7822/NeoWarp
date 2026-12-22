@@ -6,25 +6,19 @@ import (
 )
 
 var (
-	// ErrInvalidPID is returned when a non-positive PID or zero process handle
-	// is supplied to Job.AssignProcess or Job.AssignHandle.
+	// ErrInvalidPID is returned for a non-positive PID or zero process handle.
 	ErrInvalidPID = errors.New("procutil: invalid process id")
 	ErrJobClosed  = errors.New("procutil: job is closed")
 	ErrNilCmd     = errors.New("procutil: nil exec.Cmd")
 )
 
-// JobStartOptions configures cross-platform process-tree launch via StartInJob.
 type JobStartOptions struct {
-	// Job optionally reuses an existing Job instead of creating a private one.
-	// When non-nil, JobProcess.Close leaves the caller-owned Job open.
+	// Job reuses a caller-owned Job; when non-nil, JobProcess.Close leaves it open.
 	Job *Job
-	// BreakawayFromParentJob requests CREATE_BREAKAWAY_FROM_JOB on Windows when
-	// the caller's current Job Object permits breakaway.
+	// BreakawayFromParentJob sets CREATE_BREAKAWAY_FROM_JOB on Windows when permitted.
 	BreakawayFromParentJob bool
 }
 
-// JobProcess pairs a started *exec.Cmd with its owning Job for deterministic
-// process-tree termination and cleanup.
 type JobProcess struct {
 	Cmd               *exec.Cmd
 	Job               *Job
@@ -32,7 +26,6 @@ type JobProcess struct {
 	ownsJob           bool
 }
 
-// PID returns the OS process ID of the started command, or 0 if unavailable.
 func (p *JobProcess) PID() int {
 	if p == nil || p.Cmd == nil || p.Cmd.Process == nil {
 		return 0

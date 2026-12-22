@@ -82,8 +82,7 @@ func resolveAgentInvocation(argv []string) (int, domain.Provider, bool) {
 }
 
 // ParseCommand recognizes a literal external CLI agent launch without evaluating
-// arbitrary shell expressions. Help/version probes and Pi package management
-// subcommands are intentionally ignored.
+// shell expressions, ignoring help/version probes and Pi package subcommands.
 func ParseCommand(command string, shell domain.ShellKind) (*ParsedCommand, bool) {
 	argv, env, ok := SplitCommandWords(command, shell)
 	if !ok {
@@ -249,10 +248,8 @@ func AgentIndex(argv []string) (int, bool) {
 	return 0, false
 }
 
-// BuildResumeCommand builds the exact resume command for session.
-// Explicit session.ResumeCommand always wins. Otherwise an exact bound Identity
-// is required; missing identity returns ErrUnconfirmedIdentity and NEVER falls
-// back to --continue/--last/latest.
+// BuildResumeCommand builds the exact resume command for session (explicit
+// ResumeCommand wins); unbound sessions fail with ErrUnconfirmedIdentity (never --last).
 func BuildResumeCommand(session domain.Session) (string, error) {
 	if trimmed := strings.TrimSpace(session.ResumeCommand); trimmed != "" {
 		return session.ResumeCommand, nil
@@ -316,7 +313,6 @@ func BuildResumeCommand(session domain.Session) (string, error) {
 			continue
 		}
 		if !strings.HasPrefix(arg, "-") {
-			// Initial positional prompt is never replayed on resume.
 			continue
 		}
 		flag, _, hasEq := strings.Cut(arg, "=")
@@ -346,9 +342,8 @@ func BuildResumeCommand(session domain.Session) (string, error) {
 	return cmd, nil
 }
 
-// BuildLaunchScript builds the shell command sequence to enter project.Directory,
-// apply session environment & Python activation (Venv/Conda), and run either the
-// new startup command or exact resume command.
+// BuildLaunchScript builds the shell commands to enter project.Directory, apply
+// session env and Python activation (Venv/Conda), and run startup or exact resume.
 func BuildLaunchScript(project domain.Project, session domain.Session, intent LaunchIntent) (string, error) {
 	kind := session.Shell.Kind
 	quote := func(v string) string { return quoteShellArg(v, kind) }

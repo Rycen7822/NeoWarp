@@ -1,6 +1,5 @@
-// Package acp implements NeoWarp's pure-Go Agent Client Protocol (ACP)
-// JSON-RPC 2.0 adapter, declarative 22-CLI launch registry, per-CLI standing
-// instruction delivery, and full Antigravity (agy) dialect.
+// Package acp implements NeoWarp's pure-Go ACP JSON-RPC 2.0 adapter, 22-CLI
+// launch registry, standing instruction delivery, and Antigravity (agy) dialect.
 package acp
 
 import (

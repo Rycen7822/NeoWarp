@@ -109,9 +109,8 @@ func IsWindowsWSLUncPath(p, goos string) bool {
 	return strings.HasPrefix(lower, `\\wsl$\`) || strings.HasPrefix(lower, `\\wsl.localhost\`)
 }
 
-// ResolveAntigravityProcessCwd keeps agy.exe's OS working directory on a local
-// Windows drive when workspace cwd is a WSL UNC path so Windows Credential
-// Manager stays enabled while ACP session/new still receives the UNC path.
+// ResolveAntigravityProcessCwd keeps agy.exe's OS cwd on a local Windows drive
+// for WSL UNC workspaces so Windows Credential Manager works while session/new gets UNC.
 func ResolveAntigravityProcessCwd(cwd string, env []string, goos string) string {
 	if !IsWindowsWSLUncPath(cwd, goos) {
 		return cwd
@@ -442,9 +441,8 @@ func buildAntigravityWireMetadata(wireByLevel map[string]string, sep byte) map[s
 	return meta
 }
 
-// ResolveAntigravityWireModelID maps a folded family model ID and effort level
-// back to the exact Antigravity ACP wire modelId (preserving <family>:<level>
-// or <family>-<level> variants advertised during open/probe).
+// ResolveAntigravityWireModelID maps a folded family ID and effort back to the
+// exact advertised Antigravity ACP wire modelId (<family>:<level> or <family>-<level>).
 func ResolveAntigravityWireModelID(
 	model, effort string,
 	rawModels []RawModelEntry,

@@ -12,26 +12,16 @@ import (
 )
 
 const (
-	// UserMessageMaxUnfoldedRunes matches Orca's 600-character fold threshold.
-	UserMessageMaxUnfoldedRunes = 600
-	// UserMessageMaxUnfoldedLines matches Orca's 8-line fold threshold.
-	UserMessageMaxUnfoldedLines = 8
-	// UserMessageFoldedHeightPX matches Orca's 176px (max-h-44) folded height.
-	UserMessageFoldedHeightPX float32 = 176
-	// InlineDiffMaxHeightPX caps embedded editor.DiffView cards at 288px.
-	InlineDiffMaxHeightPX float32 = 288
-	// ToolOutputMaxPreviewRunes caps collapsed tool output before "Show full output".
-	ToolOutputMaxPreviewRunes = 4000
-	// ToolOutputMaxHeightPX caps scrollable tool output drawers at 256px.
-	ToolOutputMaxHeightPX float32 = 256
-	// ReasoningLiveMaxHeightPX caps auto-expanded streaming reasoning previews.
-	ReasoningLiveMaxHeightPX float32 = 148
-	// ReasoningMaxHeightPX caps manually-expanded completed reasoning drawers at 320px.
-	ReasoningMaxHeightPX float32 = 320
+	UserMessageMaxUnfoldedRunes         = 600
+	UserMessageMaxUnfoldedLines         = 8
+	UserMessageFoldedHeightPX   float32 = 176
+	InlineDiffMaxHeightPX       float32 = 288
+	ToolOutputMaxPreviewRunes           = 4000
+	ToolOutputMaxHeightPX       float32 = 256
+	ReasoningLiveMaxHeightPX    float32 = 148
+	ReasoningMaxHeightPX        float32 = 320
 )
 
-// ShouldFoldUserMessage reports whether a user message exceeds 600 characters
-// or 8 lines and should initially fold to 176px.
 func ShouldFoldUserMessage(text string) bool {
 	if utf8.RuneCountInString(text) > UserMessageMaxUnfoldedRunes {
 		return true
@@ -39,8 +29,6 @@ func ShouldFoldUserMessage(text string) bool {
 	return strings.Count(text, "\n")+1 > UserMessageMaxUnfoldedLines
 }
 
-// ToolSegment is either a single ungrouped tool/thinking block or a collapsed
-// run of >=2 adjacent collapsible thinking/tool blocks.
 type ToolSegment struct {
 	RunKey  string
 	Summary string
@@ -48,9 +36,8 @@ type ToolSegment struct {
 	Blocks  []ToolBlock
 }
 
-// IsToolBlockFoldable reports whether a tool/thinking block may participate in
-// Layer 1 ToolRun grouping. Active thinking, questions, subagents, background
-// tasks, viewed images, and answered receipts are never folded.
+// IsToolBlockFoldable reports whether b may join a Layer 1 ToolRun group.
+// Active thinking, questions, subagents, background tasks, viewed images, and receipts never fold.
 func IsToolBlockFoldable(b ToolBlock) bool {
 	if b.ActiveThinking || b.IsQuestion || b.IsSubagent || b.IsBackgroundTask || b.IsReceipt {
 		return false
@@ -149,9 +136,7 @@ func toolRunStats(blocks []ToolBlock) (failed, interrupted int, live bool, prima
 	return failed, interrupted, live, bestIcon
 }
 
-// GroupToolBlocks applies Layer 1 folding: adjacent runs of >=2 foldable
-// thinking/tool blocks collapse into one ToolRun segment while preserving
-// standalone non-foldable blocks in exact order.
+// GroupToolBlocks collapses adjacent runs of >=2 foldable blocks into ToolRun segments in order.
 func GroupToolBlocks(rowID string, blocks []ToolBlock) []ToolSegment {
 	if len(blocks) == 0 {
 		return nil
@@ -206,7 +191,6 @@ func pickVerb(live bool, prog, past string) string {
 	return past
 }
 
-// ToolVerb returns a humanized progressive or past verb for a tool name.
 func ToolVerb(name string, status ToolStatus) string {
 	lower := strings.ToLower(strings.TrimSpace(name))
 	live := status == ToolStatusRunning
@@ -229,7 +213,6 @@ func ToolVerb(name string, status ToolStatus) string {
 	}
 }
 
-// SummarizeToolRun formats a concise one-line summary for a grouped ToolRun.
 func SummarizeToolRun(blocks []ToolBlock) string {
 	return localizedSummarizeToolRun(kit.Tokens{}, blocks)
 }
@@ -427,8 +410,6 @@ func computeVisibleRowTopMargin(visible []*MessageRow, idx int, reactive bool) f
 	return 14
 }
 
-// WorkRunGroup aggregates >=2 consecutive foldable reasoning/tool rows in the
-// same turn into one compact collapsible Layer 1 work-run summary row.
 type WorkRunGroup struct {
 	RunKey      string
 	TurnID      string
@@ -437,7 +418,6 @@ type WorkRunGroup struct {
 	Blocks      []ToolBlock
 }
 
-// WorkRunResult maps cross-row Layer 1 work-run anchors and hidden members.
 type WorkRunResult struct {
 	HiddenRowIDs map[string]bool
 	RunsByAnchor map[string]WorkRunGroup
@@ -516,8 +496,7 @@ func collectWorkRowBlocks(r *MessageRow, reactive bool) []ToolBlock {
 	return nil
 }
 
-// ComputeCrossRowWorkRuns collapses consecutive foldable RoleReasoning/RoleTool
-// rows sharing a turn into one compact work-run summary row.
+// ComputeCrossRowWorkRuns collapses consecutive foldable reasoning/tool rows in a turn.
 func ComputeCrossRowWorkRuns(
 	rows []*MessageRow,
 	foldedByTurn map[string]bool,
@@ -578,7 +557,6 @@ func ComputeCrossRowWorkRuns(
 	return out
 }
 
-// TurnFoldInfo describes the Layer 2 disclosure anchor for a settled turn.
 type TurnFoldInfo struct {
 	TurnID      string
 	AnchorRowID string
@@ -593,11 +571,8 @@ type TurnFoldResult struct {
 	ActionHolderIDs map[string]bool
 }
 
-// ComputeTurnFold applies Layer 2 settled-turn folding and Layer 1 cross-row
-// work-run folding: in settled turns, intermediate work rows fold behind a
-// "Worked for X" disclosure anchored at the start of the turn's visible work,
-// while user messages, final answers, durable subagent/task rows, turn
-// explanations, receipts, and failures remain visible.
+// ComputeTurnFold folds intermediate settled-turn work behind a turn disclosure while keeping
+// user messages, final answers, durable subagent/task rows, explanations, receipts, and failures visible.
 func ComputeTurnFold(
 	rows []*MessageRow,
 	settled map[string]bool,
@@ -747,8 +722,7 @@ func peekSetToMap(set *ui.Set[string]) map[string]bool {
 	return keysToSet(set.PeekKeys())
 }
 
-// VisibleRowIndex returns the index of messageID inside the Layer-2 folded
-// visible row sequence, or -1 if absent or folded.
+// VisibleRowIndex returns messageID's index in the Layer-2 folded sequence, or -1 if absent/folded.
 func VisibleRowIndex(
 	rows []*MessageRow,
 	settled map[string]bool,

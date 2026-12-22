@@ -1,6 +1,5 @@
-// Package diag defines contracts for structured Go panic logging, native FFI
-// crash/minidump reporting (e.g. libghostty-vt / D3D11 access violations), and
-// secret sanitization prior to writing crash diagnostics to disk.
+// Package diag defines contracts for sanitized Go panic logging and native FFI
+// crash/minidump reporting prior to disk persistence.
 package diag
 
 import (
@@ -8,7 +7,6 @@ import (
 	"time"
 )
 
-// CrashKind classifies the origin of a captured crash report.
 type CrashKind string
 
 const (
@@ -20,8 +18,6 @@ func (k CrashKind) Valid() bool {
 	return k == CrashKindGoPanic || k == CrashKindNativeAV
 }
 
-// CrashReport is a structured crash or panic diagnostic record persisted to an
-// isolated crash directory after secret redaction.
 type CrashReport struct {
 	ID            string            `json:"id"`
 	Kind          CrashKind         `json:"kind"`
@@ -38,24 +34,18 @@ type CrashReport struct {
 	Sanitized     bool              `json:"sanitized"`
 }
 
-// Sanitizer redacts secrets (such as injected credentials, API tokens, and
-// sensitive environment values) from text and crash reports before persistence.
+// Sanitizer redacts secrets from text and crash reports prior to persistence.
 type Sanitizer interface {
 	SanitizeText(input string) string
 	SanitizeReport(report CrashReport) CrashReport
 }
 
-// Reporter persists sanitized crash diagnostics and manages OS-level native
-// unhandled exception callbacks for FFI minidump capture.
+// Reporter persists sanitized crash diagnostics and manages native FFI exception callbacks.
 type Reporter interface {
 	CrashDir() string
-	// InstallNativeHandler registers the platform unhandled exception callback
-	// for native FFI access violations and returns a cleanup function.
+	// InstallNativeHandler registers the native FFI exception callback and returns a cleanup func.
 	InstallNativeHandler() (cleanup func(), err error)
-	// RecordPanic captures a recovered Go panic value and stack trace into a
-	// sanitized CrashReport written under CrashDir.
 	RecordPanic(ctx context.Context, recovered any, stack []byte) (CrashReport, error)
-	// WriteReport sanitizes and atomically writes report under CrashDir,
-	// returning the resulting file path.
+	// WriteReport sanitizes and atomically writes report under CrashDir, returning the path.
 	WriteReport(ctx context.Context, report CrashReport) (string, error)
 }

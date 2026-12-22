@@ -15,14 +15,10 @@ import (
 )
 
 const (
-	// ProtocolVersion is the Streamable HTTP MCP protocol version advertised on initialize.
-	ProtocolVersion = "2025-03-26"
-	// DefaultServerName identifies NeoWarp's in-process ADE MCP endpoint.
-	DefaultServerName = "neowarp-ade"
-	// DefaultServerVersion is the default serverInfo version advertised on initialize.
-	DefaultServerVersion = "1.0.0"
-	// DefaultMaxBodyBytes caps inbound JSON-RPC HTTP request bodies at 2 MiB.
-	DefaultMaxBodyBytes int64 = 2 << 20
+	ProtocolVersion            = "2025-03-26"
+	DefaultServerName          = "neowarp-ade"
+	DefaultServerVersion       = "1.0.0"
+	DefaultMaxBodyBytes  int64 = 2 << 20
 
 	rpcCodeParseError       = -32700
 	rpcCodeInvalidRequest   = -32600
@@ -37,10 +33,8 @@ type Dispatcher interface {
 	Dispatch(ctx context.Context, caller CallerIdentity, op controlspec.Operation, args map[string]any) (any, error)
 }
 
-// DispatchFunc adapts a plain function to Dispatcher.
 type DispatchFunc func(ctx context.Context, caller CallerIdentity, op controlspec.Operation, args map[string]any) (any, error)
 
-// Dispatch invokes f.
 func (f DispatchFunc) Dispatch(
 	ctx context.Context,
 	caller CallerIdentity,
@@ -50,7 +44,6 @@ func (f DispatchFunc) Dispatch(
 	return f(ctx, caller, op, args)
 }
 
-// Config configures a stateless loopback MCP Server.
 type Config struct {
 	Dispatcher             Dispatcher
 	CrossProjectAuthorizer CrossProjectAuthorizer
@@ -63,9 +56,8 @@ type Config struct {
 	Now                    func() time.Time
 }
 
-// Server serves NeoWarp's stateless loopback Streamable HTTP MCP endpoint
-// (/ade/mcp) and manages per-session 256-bit Bearer tokens with D7 live policy
-// enforcement.
+// Server serves NeoWarp's stateless loopback Streamable HTTP MCP endpoint (/ade/mcp)
+// and manages per-session 256-bit Bearer tokens with D7 live policy enforcement.
 type Server struct {
 	dispatcher       Dispatcher
 	crossProjectAuth CrossProjectAuthorizer
@@ -116,7 +108,6 @@ func (s *Server) RevokeSession(sessionID string) int {
 	return s.tokens.revokeSession(sessionID)
 }
 
-// RevokeToken revokes one token by its tokenID.
 func (s *Server) RevokeToken(tokenID string) bool {
 	return s.tokens.revokeToken(tokenID)
 }
@@ -139,12 +130,10 @@ func (s *Server) SetPolicy(pluginEnabled, externalEnabled bool) {
 	s.tokens.setPolicy(pluginEnabled, externalEnabled)
 }
 
-// Policy reports the current D7 pluginEnabled and externalEnabled flags.
 func (s *Server) Policy() (pluginEnabled, externalEnabled bool) {
 	return s.tokens.policy()
 }
 
-// ActiveTokenCount returns the number of currently active minted tokens.
 func (s *Server) ActiveTokenCount() int {
 	return s.tokens.count()
 }

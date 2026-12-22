@@ -8,8 +8,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// BadgeTone selects semantic surface, border, and foreground colors from
-// theme.DerivedPalette for a Badge.
 type BadgeTone uint8
 
 const (
@@ -72,8 +70,6 @@ func badgeColors(p theme.DerivedPalette, tone BadgeTone) (bg, fg theme.RGBA) {
 	}
 }
 
-// Badge renders a compact token-styled pill with optional leading icon and
-// optional OpenType "tnum" tabular numerals.
 func Badge(props BadgeProps) ui.Element {
 	t := ResolveTokens(props.Tokens)
 	r := t.Ruler
@@ -122,8 +118,6 @@ func Badge(props BadgeProps) ui.Element {
 	return el
 }
 
-// ShortcutBadge renders a keyboard shortcut chord (e.g. "Ctrl+Shift+P") inside
-// a subtle token-styled badge with tabular numerals.
 func ShortcutBadge(tokens Tokens, chord string) ui.Element {
 	return Badge(BadgeProps{
 		Tokens:  tokens,
@@ -134,7 +128,6 @@ func ShortcutBadge(tokens Tokens, chord string) ui.Element {
 	})
 }
 
-// FormatDiffAddition formats an addition count per ui-tokens.json ("+N").
 func FormatDiffAddition(count int) string {
 	if count < 0 {
 		count = 0
@@ -142,8 +135,7 @@ func FormatDiffAddition(count int) string {
 	return "+" + strconv.Itoa(count)
 }
 
-// FormatDiffDeletion formats a deletion count using Unicode minus U+2212 per
-// ui-tokens.json ("−N").
+// FormatDiffDeletion formats count with Unicode minus U+2212 ("−N").
 func FormatDiffDeletion(count int) string {
 	if count < 0 {
 		count = 0
@@ -151,8 +143,6 @@ func FormatDiffDeletion(count int) string {
 	return "\u2212" + strconv.Itoa(count)
 }
 
-// DiffStatsBadge renders right-pinned "+N −M" diff addition/deletion counters
-// with OpenType "tnum" tabular numerals and borderless soft semantic tints.
 func DiffStatsBadge(tokens Tokens, added, removed int) ui.Element {
 	t := ResolveTokens(tokens)
 	p := t.Palette

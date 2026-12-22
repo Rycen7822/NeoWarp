@@ -34,7 +34,6 @@ var (
 	ErrUnknownTemplate       = errors.New("bots: unknown template")
 )
 
-// Bot mirrors a registered local bot stored in the SQLite bots table.
 type Bot struct {
 	ID                   string            `json:"id"`
 	Slug                 string            `json:"slug"`
@@ -115,9 +114,8 @@ func (m *Manager) Memory() *home.MemoryRecord {
 	return m.memory
 }
 
-// Create validates input, exclusively reserves <botsRoot>/<slug>, writes the
-// bot home scaffold, and persists the bot record. Any DB failure cleans up the
-// newly reserved folder without affecting pre-existing directories.
+// Create reserves <botsRoot>/<slug>, writes the home scaffold, and persists the bot;
+// DB failures clean up only the newly reserved folder.
 func (m *Manager) Create(ctx context.Context, req CreateRequest) (Bot, error) {
 	slug := strings.TrimSpace(req.Slug)
 	if err := home.ValidateSlug(slug); err != nil {
@@ -232,7 +230,6 @@ func (m *Manager) Get(ctx context.Context, idOrSlug string) (Bot, error) {
 	return bot, err
 }
 
-// List returns all registered bots ordered by updated_at DESC, id ASC.
 func (m *Manager) List(ctx context.Context) ([]Bot, error) {
 	rows, err := m.db.QueryContext(ctx, botSelectPrefix+` ORDER BY updated_at DESC, id ASC`)
 	if err != nil {
@@ -250,9 +247,8 @@ func (m *Manager) List(ctx context.Context) ([]Bot, error) {
 	return out, rows.Err()
 }
 
-// Update mutates a bot's configuration under its per-bot lock, verifies home
-// ownership, updates SQLite, and refreshes managed AGENTS.md/CLAUDE.md/bot.json
-// without overwriting user-owned SOUL.md or MEMORY.md.
+// Update mutates bot config under its lock, verifies home ownership, updates SQLite,
+// and refreshes managed files without overwriting user-owned SOUL.md or MEMORY.md.
 func (m *Manager) Update(ctx context.Context, botID string, req UpdateRequest) (Bot, error) {
 	bot, unlock, err := m.lockOwnedBot(ctx, botID)
 	if err != nil {
@@ -344,9 +340,8 @@ func (m *Manager) SyncSkills(ctx context.Context, botID, platform string) (home.
 	})
 }
 
-// Delete enforces safe teardown order: it verifies bot home ownership BEFORE
-// removing the SQLite record (cascading child tables) and optionally removes
-// the bot's local folder on disk.
+// Delete verifies home ownership before deleting the SQLite record (cascading child
+// tables) and optionally removing the local bot folder.
 func (m *Manager) Delete(ctx context.Context, botID string, removeFiles bool) error {
 	bot, unlock, err := m.lockOwnedBot(ctx, botID)
 	if err != nil {
@@ -501,12 +496,10 @@ func newBotID() string {
 	return "bot-" + hex.EncodeToString(b[:])
 }
 
-// AuditExecer executes SQL statements against *sql.DB or *sql.Tx.
 type AuditExecer interface {
 	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
 }
 
-// AuditEvent describes one initiator-attributed row in bot_audit_events.
 type AuditEvent struct {
 	BotID         string
 	SessionID     string

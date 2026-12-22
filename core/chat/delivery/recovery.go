@@ -87,10 +87,8 @@ type RecoveryReport struct {
 	UnverifiableTurnIDs  []string
 }
 
-// RecoverOnRestart enforces write-before-dispatch crash invariants:
-// unhanded queued submissions return to paused queue cards, dispatched pending
-// submissions transition to "unknown" (never auto-resent or marked failed), and
-// running turns become "interrupted" or "unverifiable" strictly per proof.
+// RecoverOnRestart restores unhanded queued submissions to paused cards, marks
+// dispatched pending ones "unknown", and sets running turns interrupted/unverifiable by proof.
 func (m *Manager) RecoverOnRestart(
 	ctx context.Context,
 	sessionID, epoch string,

@@ -9,15 +9,11 @@ import (
 	"github.com/Rycen7822/NeoWarp/desktop/theme"
 )
 
-// ExportSVG serializes layout into a standalone standard SVG 1.1 document
-// parseable by ui.ParseSVG with zero errors using exact layout coordinates,
-// arrowheads, and resolved theme colors.
+// ExportSVG serializes layout into a standalone SVG 1.1 document parseable by ui.ParseSVG.
 func ExportSVG(layout DiagramLayout) string {
 	return layout.ExportSVG()
 }
 
-// ExportSVG serializes the laid-out diagram into a standalone standard SVG
-// document suitable for 8x Lightbox zoom and PNG rasterization.
 func (l DiagramLayout) ExportSVG() string {
 	w := l.Width
 	h := l.Height

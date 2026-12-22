@@ -11,8 +11,7 @@ import (
 )
 
 const (
-	// DefaultMaxOSCPayloadBytes caps buffered bytes for a single OSC sequence so
-	// malformed or unterminated sequences cannot allocate unbounded memory.
+	// DefaultMaxOSCPayloadBytes caps buffered bytes for a single OSC sequence.
 	DefaultMaxOSCPayloadBytes  = (64 << 10) + 64
 	osc1337EnvPrefix           = "NeoWarpEnv="
 	osc1337CompPrefix          = "NeoWarpComp="
@@ -73,7 +72,6 @@ func WithSessionID(sessionID string) OSCParserOption {
 	}
 }
 
-// WithHostTarget selects how OSC 7 paths are normalized (local vs WSL).
 func WithHostTarget(host terminal.HostTarget) OSCParserOption {
 	return func(p *OSCParser) {
 		p.hostTarget = host
@@ -96,10 +94,8 @@ func WithMaxPayloadBytes(limit int) OSCParserOption {
 	}
 }
 
-// OSCParser is a streaming VT OSC parser implementing terminal.OSCStreamParser.
-// It parses OSC 7 (working directory), OSC 133 (semantic prompt/command marks),
-// and OSC 0/2 (window title) across arbitrary chunk boundaries using either
-// BEL (\x07) or ST (\x1b\\) terminators.
+// OSCParser streams PTY output across chunk boundaries, parsing OSC 7, OSC 133,
+// OSC 0/2, and OSC 1337 terminated by BEL (\x07) or ST (\x1b\\).
 type OSCParser struct {
 	sessionID  string
 	hostTarget terminal.HostTarget
@@ -127,7 +123,6 @@ func NewOSCParser(opts ...OSCParserOption) *OSCParser {
 	return p
 }
 
-// Reset clears any partially buffered OSC sequence state.
 func (p *OSCParser) Reset() {
 	p.state = oscStateGround
 	p.buf = p.buf[:0]

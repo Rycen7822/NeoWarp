@@ -6,9 +6,6 @@ import (
 	"strings"
 )
 
-// StatementProvenance records the statically traced upstream data lineage for
-// one OpenUI statement or component: upstream Query statement IDs, referenced
-// $state variables, intermediate formula statement IDs, and child components.
 type StatementProvenance struct {
 	StatementID string            `json:"statementId"`
 	Component   string            `json:"component,omitempty"`
@@ -19,10 +16,8 @@ type StatementProvenance struct {
 	Children    []string          `json:"children,omitempty"`
 }
 
-// TraceDataSources statically walks doc.Statements to map each statement and
-// component to its upstream Query IDs, $state variables, and intermediate
-// formula statement IDs. Mutations and Action expressions are excluded as data
-// sources. Cycles and deep ASTs terminate deterministically.
+// TraceDataSources statically maps statements to upstream Query IDs, $state vars, and formulas,
+// excluding Mutation/Action nodes and terminating deterministically on cycles.
 func TraceDataSources(doc *Document) map[string]StatementProvenance {
 	out := make(map[string]StatementProvenance)
 	if doc == nil || len(doc.Statements) == 0 {

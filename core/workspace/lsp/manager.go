@@ -18,13 +18,11 @@ var (
 	ErrManagerClosed    = errors.New("lsp: manager closed")
 )
 
-// ServerKey uniquely scopes a language server instance to (Language, WorkspaceID).
 type ServerKey struct {
 	Language    string
 	WorkspaceID workspace.WorkspaceID
 }
 
-// ServerSnapshot reports the live supervisor status for one active server key.
 type ServerSnapshot struct {
 	Key      ServerKey
 	Host     workspace.Host
@@ -52,8 +50,7 @@ type managedServer struct {
 }
 
 // Manager implements workspace.LSPManager with lazy per-(language, workspaceID)
-// startup, reference counting, and capability annotations that never auto-start
-// any server.
+// ref-counted startup and capability annotations that never auto-start servers.
 type Manager struct {
 	launcher        Launcher
 	shutdownTimeout time.Duration
@@ -84,11 +81,8 @@ func NewManager(cfg ManagerConfig) *Manager {
 	}
 }
 
-// AnnotateWorkspace inspects static root marker files (such as pyproject.toml,
-// go.mod, package.json) and records capability availability for ws.ID.
-//
-// Annotation ONLY records availability metadata
-// and NEVER auto-starts Python or any language server.
+// AnnotateWorkspace records static root-marker capabilities for wsID without
+// auto-starting Python or any language server.
 func (m *Manager) AnnotateWorkspace(wsID workspace.WorkspaceID, rootDir string) []LanguageCapability {
 	caps := DetectCapabilities(rootDir)
 	return m.storeCapabilities(wsID, caps)
@@ -144,10 +138,8 @@ func cloneCapabilities(in []LanguageCapability) []LanguageCapability {
 	return out
 }
 
-// Acquire returns a shared JSON-RPC connection to the language server for
-// (lang, ws.ID), starting it lazily if not already running. The returned
-// release function is idempotent; releasing the final reference terminates the
-// language server cleanly.
+// Acquire returns a shared ref-counted JSON-RPC connection for (lang, ws.ID), starting
+// the server lazily; release is idempotent and the final release terminates the server.
 func (m *Manager) Acquire(
 	ctx context.Context,
 	lang string,
@@ -314,7 +306,6 @@ func (m *Manager) shutdownInstance(inst ServerInstance) {
 	_ = inst.Shutdown(ctx)
 }
 
-// ActiveCount returns the number of currently active or starting language servers.
 func (m *Manager) ActiveCount() int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -331,7 +322,6 @@ func (m *Manager) RefCount(lang string, wsID workspace.WorkspaceID) int {
 	return entry.refs
 }
 
-// ActiveServers returns a deterministic snapshot of all currently managed servers.
 func (m *Manager) ActiveServers() []ServerSnapshot {
 	m.mu.Lock()
 	defer m.mu.Unlock()

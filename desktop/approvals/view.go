@@ -17,11 +17,9 @@ import (
 type Props struct {
 	Tokens kit.Tokens
 	State  *State
-	// Engine optionally wires Approve/Deny/Revoke actions directly to a
-	// stateful policy.Engine before invoking caller callbacks (offline fallback).
+	// Engine optionally handles Approve/Deny/Revoke offline before caller callbacks.
 	Engine *policy.Engine
-	// DaemonClient optionally overrides State.DaemonClient() for live
-	// neowarpd-backed approval/prompt resolution and permission rule revocation.
+	// DaemonClient optionally overrides State.DaemonClient() for live daemon resolution.
 	DaemonClient DaemonCaller
 	Operator     string
 
@@ -38,8 +36,6 @@ type Props struct {
 	OnClose      func()
 }
 
-// Panel renders the native MyGo L2/L3 Approval Panel using strictly
-// internal/desktop/theme and internal/desktop/kit tokens and primitives.
 func Panel(props Props) ui.Element {
 	t := kit.ResolveTokens(props.Tokens)
 	r := t.Ruler

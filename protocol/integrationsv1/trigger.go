@@ -7,7 +7,10 @@ import (
 	"time"
 )
 
-const MinOSWakeFrequency = time.Minute
+const (
+	Version            = "integrations.v1"
+	MinOSWakeFrequency = time.Minute
+)
 
 var (
 	ErrInvalidTriggerSpec      = errors.New("integrationsv1: invalid trigger specification")
@@ -35,7 +38,6 @@ func (k TriggerKind) Valid() bool {
 	return false
 }
 
-// WakeMechanism identifies the host OS wake mechanism (default is WakeNone).
 type WakeMechanism string
 
 const (
@@ -53,8 +55,7 @@ func (m WakeMechanism) Valid() bool {
 	return false
 }
 
-// OSWakePolicy configures strictly opt-in OS wake/trigger behavior.
-// Default policy guarantees 0 startup daemons and WakeNone.
+// OSWakePolicy enforces opt-in OS wake triggers, defaulting to WakeNone and zero startup daemons.
 type OSWakePolicy struct {
 	OptInConfirmed        bool          `json:"opt_in_confirmed"`
 	ConfirmedBy           string        `json:"confirmed_by,omitempty"`
@@ -141,8 +142,7 @@ func (s TriggerSpec) Validate() error {
 	return nil
 }
 
-// OSTriggerManager manages opt-in OS wake/trigger registrations.
-// Implementations must keep DaemonCount() == 0 until the user opts in.
+// OSTriggerManager manages opt-in OS triggers and must keep DaemonCount() == 0 until opt-in.
 type OSTriggerManager interface {
 	Register(ctx context.Context, spec TriggerSpec) error
 	Unregister(ctx context.Context, triggerID string) error

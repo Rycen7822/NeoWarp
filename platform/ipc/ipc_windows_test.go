@@ -16,11 +16,6 @@ import (
 
 var acePattern = regexp.MustCompile(`\([^)]+\)`)
 
-// validatePipeDACLTrustees verifies that liveSDDL is a protected DACL with
-// exactly two full-access Allow ACEs granted strictly to systemSID and
-// currentUserSID. Each trustee is resolved via windows.StringToSid so canonical
-// SDDL aliases (such as "LA" when the current user is the built-in Local
-// Administrator on CI runners) are compared by exact SID equality.
 func validatePipeDACLTrustees(liveSDDL string, currentUserSID, systemSID *windows.SID) error {
 	if currentUserSID == nil || systemSID == nil {
 		return errors.New("currentUserSID and systemSID must be non-nil")
@@ -44,7 +39,6 @@ func validatePipeDACLTrustees(liveSDDL string, currentUserSID, systemSID *window
 		if aceType != "A" {
 			return fmt.Errorf("unexpected ACE type %q in %q", aceType, ace)
 		}
-		// Generic All (GA) on named pipe kernel objects resolves to FA (0x1f01ff) or GA.
 		if rights != "GA" && rights != "FA" && rights != "0x1f01ff" {
 			return fmt.Errorf("unexpected ACE rights %q in %q", rights, ace)
 		}

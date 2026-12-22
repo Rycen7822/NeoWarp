@@ -11,8 +11,6 @@ import (
 	"github.com/egoist/mygo/ui/editor"
 )
 
-// DiffPaletteColors holds the resolved Codex CLI diff surface colors converted
-// from theme.DerivedPalette.Diff into MyGo style.Color tokens.
 type DiffPaletteColors struct {
 	AddedLine     s.Color
 	AddedInline   s.Color
@@ -73,8 +71,6 @@ func renderCompactDiffStats(t kit.Tokens, bg theme.RGBA, added, removed int) {
 	})
 }
 
-// BuildDiffEditorTheme constructs an *editor.Theme for MyGo editor.DiffView
-// derived exclusively from tokens.Palette and tokens.Palette.Diff.
 func BuildDiffEditorTheme(tokens kit.Tokens) *editor.Theme {
 	t := kit.ResolveTokens(tokens)
 	uiTheme := theme.ToUIThemeWithRuler(t.Palette, t.Ruler)

@@ -16,10 +16,8 @@ import (
 )
 
 const (
-	// DefaultKeepaliveInterval is the 15s keepalive interval for blocking Check --wait calls.
 	DefaultKeepaliveInterval = 15 * time.Second
-	// DefaultInboxLimit bounds default Inbox/All message reads.
-	DefaultInboxLimit = 50
+	DefaultInboxLimit        = 50
 )
 
 // DeliveryMode controls whether Send queues behind busy workers or refuses immediately.
@@ -31,18 +29,15 @@ const (
 )
 
 var (
-	ErrRunNotFound = errors.New("bots/control: orchestration run not found")
-	// ErrMessageNotFound indicates the referenced message or decision gate does not exist.
+	ErrRunNotFound         = errors.New("bots/control: orchestration run not found")
 	ErrMessageNotFound     = errors.New("bots/control: message not found")
 	ErrDeliveryNotFound    = errors.New("bots/control: delivery not found")
 	ErrDeliveryFenced      = errors.New("bots/control: delivery fenced by newer generation")
 	ErrGateAlreadyResolved = errors.New("bots/control: decision gate already resolved")
-	// ErrWorkerNotImmediate indicates --delivery immediate refused a busy or non-ready worker.
-	ErrWorkerNotImmediate = errors.New("bots/control: worker cannot accept immediate delivery")
-	ErrInvalidArgument    = errors.New("bots/control: invalid argument")
+	ErrWorkerNotImmediate  = errors.New("bots/control: worker cannot accept immediate delivery")
+	ErrInvalidArgument     = errors.New("bots/control: invalid argument")
 )
 
-// Run mirrors a bot_orchestration_runs row.
 type Run struct {
 	ID                   string    `json:"id"`
 	BotID                string    `json:"bot_id"`
@@ -54,7 +49,6 @@ type Run struct {
 	UpdatedAt            time.Time `json:"updated_at"`
 }
 
-// Message mirrors a bot_orchestration_messages row.
 type Message struct {
 	Sequence    int64          `json:"sequence"`
 	ID          string         `json:"id"`
@@ -390,9 +384,8 @@ func (o *Orchestrator) Send(ctx context.Context, req SendRequest) (Message, erro
 	return msg, nil
 }
 
-// Check reads or consumes FIFO mailbox messages. With Wait=true, it blocks
-// until a message matching Types arrives or Timeout expires, emitting periodic
-// keepalive callbacks every KeepaliveInterval (default 15s).
+// Check reads or consumes FIFO mailbox messages; with Wait=true it blocks until a
+// matching message arrives or Timeout expires, emitting keepalives every KeepaliveInterval.
 func (o *Orchestrator) Check(ctx context.Context, req CheckRequest) (CheckResult, error) {
 	handle := strings.TrimSpace(req.MailboxHandle)
 	if handle == "" && strings.TrimSpace(req.RunID) != "" {

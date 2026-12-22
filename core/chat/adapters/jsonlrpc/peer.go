@@ -1,6 +1,5 @@
-// Package jsonlrpc implements a shared bounded NDJSON and JSON-RPC 2.0 peer
-// for structured CLI adapters with oversized-line salvage, pause/resume
-// backpressure, serialized writes, and context-aware call timeouts.
+// Package jsonlrpc implements a bounded NDJSON/JSON-RPC 2.0 peer for CLI adapters
+// with oversized-line salvage, pause/resume backpressure, and context-aware timeouts.
 package jsonlrpc
 
 import (
@@ -177,7 +176,6 @@ func (p *Peer) Resume() {
 	p.mu.Unlock()
 }
 
-// Done returns a channel closed once the peer's read loop has exited.
 func (p *Peer) Done() <-chan struct{} {
 	return p.done
 }

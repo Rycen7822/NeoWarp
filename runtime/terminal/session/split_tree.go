@@ -42,7 +42,6 @@ type PaneRect struct {
 	W, H      float32
 }
 
-// TabMetadata supplies metadata used to serialize a SplitTree into config.TabLayout.
 type TabMetadata struct {
 	Title     string
 	Host      terminal.HostTarget
@@ -51,8 +50,7 @@ type TabMetadata struct {
 	CWD       string
 }
 
-// ClampRatio clamps a split ratio into [MinSplitRatio, MaxSplitRatio] (0.1..0.9).
-// NaN falls back to DefaultSplitRatio (0.5).
+// ClampRatio clamps ratio into [0.1, 0.9], mapping NaN to DefaultSplitRatio (0.5).
 func ClampRatio(ratio float32) float32 {
 	if math.IsNaN(float64(ratio)) {
 		return DefaultSplitRatio
@@ -70,9 +68,8 @@ func validSplitDirection(dir terminal.SplitDirection) bool {
 	return dir == terminal.SplitHorizontal || dir == terminal.SplitVertical
 }
 
-// SplitTree manages a tab's binary tree of split panes and active pane focus.
-// SplitHorizontal arranges First on the left and Second on the right.
-// SplitVertical arranges First on top and Second on the bottom.
+// SplitTree manages a tab's binary pane tree and active focus.
+// SplitHorizontal places First left of Second; SplitVertical places First above Second.
 type SplitTree struct {
 	root         *terminal.PaneNode
 	activePaneID string
@@ -97,9 +94,7 @@ func (t *SplitTree) SetLeafSessionID(paneID, sessionID string) {
 	}
 }
 
-// NewSplitTreeFromRoot reconstructs a SplitTree from a PaneNode hierarchy,
-// clamping all internal split ratios into [0.1, 0.9] and ensuring ActivePaneID
-// points to an existing leaf.
+// NewSplitTreeFromRoot clones root, clamps ratios to [0.1, 0.9], and ensures ActivePaneID is a valid leaf.
 func NewSplitTreeFromRoot(root *terminal.PaneNode, activePaneID string) (*SplitTree, error) {
 	if root == nil {
 		return &SplitTree{}, nil
@@ -157,7 +152,6 @@ func cloneAndNormalizeNode(n *terminal.PaneNode) (*terminal.PaneNode, error) {
 	}, nil
 }
 
-// Root returns a deep copy of the root PaneNode (or nil if empty).
 func (t *SplitTree) Root() *terminal.PaneNode {
 	return cloneNode(t.root)
 }
@@ -170,8 +164,7 @@ func (t *SplitTree) IsEmpty() bool {
 	return t.root == nil
 }
 
-// Split replaces targetPaneID with an internal split node holding the original
-// pane as First and a new leaf pane as Second, then moves focus to newPaneID.
+// Split replaces targetPaneID with an internal split (original as First, new leaf as Second) and focuses newPaneID.
 func (t *SplitTree) Split(
 	targetPaneID string,
 	dir terminal.SplitDirection,
@@ -210,9 +203,8 @@ func (t *SplitTree) Split(
 	return nil
 }
 
-// Close removes leaf paneID and promotes its sibling into the parent split
-// node's position. If paneID is the sole root pane, the tree becomes empty and
-// treeEmpty is true. Returns the closed pane's SessionID.
+// Close removes leaf paneID and promotes its sibling (or empties the tree if sole root),
+// returning the closed pane's SessionID.
 func (t *SplitTree) Close(paneID string) (closedSessionID string, promoted bool, treeEmpty bool, err error) {
 	if t.root == nil {
 		return "", false, true, ErrEmptySplitTree
@@ -252,7 +244,6 @@ func (t *SplitTree) Close(paneID string) (closedSessionID string, promoted bool,
 	return closedSessionID, true, false, nil
 }
 
-// Resize updates internal split node nodeID's ratio, clamped to [0.1, 0.9].
 func (t *SplitTree) Resize(nodeID string, ratio float32) error {
 	if t.root == nil {
 		return ErrEmptySplitTree
@@ -276,9 +267,8 @@ func (t *SplitTree) Focus(paneID string) error {
 	return nil
 }
 
-// FocusDir moves active focus according to dir (next/prev cycle in DFS order;
-// left/right/up/down pick the best geometric neighbor). If no neighbor exists
-// in a spatial direction, focus remains unchanged and the current pane ID is returned.
+// FocusDir moves focus (next/prev cycle in DFS order; directional picks best geometric neighbor).
+// If no spatial neighbor exists, focus is unchanged and the current pane ID is returned.
 func (t *SplitTree) FocusDir(dir FocusDirection) (string, error) {
 	if t.root == nil {
 		return "", ErrEmptySplitTree
@@ -326,7 +316,7 @@ func (t *SplitTree) Neighbor(paneID string, dir FocusDirection) (string, bool) {
 	}
 }
 
-// LayoutRects returns normalized [0..1] rectangles for all leaf panes in DFS order.
+// LayoutRects returns normalized [0..1] leaf rectangles in DFS order.
 func (t *SplitTree) LayoutRects() []PaneRect {
 	if t.root == nil {
 		return nil
@@ -465,7 +455,7 @@ func abs32(v float32) float32 {
 	return v
 }
 
-// Leaves returns deep copies of all leaf PaneNodes in depth-first left-to-right order.
+// Leaves returns deep copies of all leaf PaneNodes in DFS left-to-right order.
 func (t *SplitTree) Leaves() []*terminal.PaneNode {
 	var out []*terminal.PaneNode
 	collectLeaves(t.root, &out)
@@ -498,7 +488,6 @@ func countLeaves(n *terminal.PaneNode) int {
 	return countLeaves(n.First) + countLeaves(n.Second)
 }
 
-// FindLeaf returns a deep copy of the leaf node with ID == paneID.
 func (t *SplitTree) FindLeaf(paneID string) (*terminal.PaneNode, bool) {
 	n := t.findLeafNode(t.root, paneID)
 	if n == nil {
@@ -507,7 +496,6 @@ func (t *SplitTree) FindLeaf(paneID string) (*terminal.PaneNode, bool) {
 	return cloneNode(n), true
 }
 
-// FindSplit returns a deep copy of the internal split node with ID == nodeID.
 func (t *SplitTree) FindSplit(nodeID string) (*terminal.PaneNode, bool) {
 	n := findSplitNode(t.root, nodeID)
 	if n == nil {
@@ -524,8 +512,7 @@ func (t *SplitTree) FindBySession(sessionID string) (*terminal.PaneNode, bool) {
 	return cloneNode(n), true
 }
 
-// ToTabLayout projects the active pane's metadata (or the first leaf's if no
-// active pane exists) into config.TabLayout for versioned JSON layout persistence.
+// ToTabLayout projects the active pane's metadata (or first leaf's) into config.TabLayout.
 func (t *SplitTree) ToTabLayout(lookup func(paneID string) TabMetadata) config.TabLayout {
 	if t.root == nil || lookup == nil {
 		return config.TabLayout{}
@@ -549,8 +536,6 @@ func (t *SplitTree) ToTabLayout(lookup func(paneID string) TabMetadata) config.T
 	}
 }
 
-// SpecFromTabLayout converts a persisted config.TabLayout into a
-// terminal.SessionLaunchSpec ready for dormant restoration.
 func SpecFromTabLayout(layout config.TabLayout) terminal.SessionLaunchSpec {
 	host := terminal.HostTarget(layout.Host)
 	if !host.Valid() {
@@ -572,8 +557,6 @@ func SpecFromTabLayout(layout config.TabLayout) terminal.SessionLaunchSpec {
 	}
 }
 
-// FromTabLayout constructs a single-pane SplitTree and corresponding
-// SessionLaunchSpec from a persisted config.TabLayout.
 func FromTabLayout(layout config.TabLayout, paneID, sessionID string) (*SplitTree, terminal.SessionLaunchSpec) {
 	spec := SpecFromTabLayout(layout)
 	spec.SessionID = sessionID
@@ -592,7 +575,6 @@ func (t *SplitTree) MarshalJSON() ([]byte, error) {
 	})
 }
 
-// UnmarshalJSON restores a binary split tree, validating structure and clamping ratios.
 func (t *SplitTree) UnmarshalJSON(data []byte) error {
 	var snap splitTreeSnapshotJSON
 	if err := json.Unmarshal(data, &snap); err != nil {

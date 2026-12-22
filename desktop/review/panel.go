@@ -35,13 +35,6 @@ type renderedCardKey struct {
 	mode ViewMode
 }
 
-// Panel renders the complete Dual-View Git Review panel featuring:
-//   - Top header bar with elided repo root, branch/count summary, aggregate
-//     tabular diff stats, and close action.
-//   - Strictly separated Worktree Truth vs Tool Claimed Edits switcher + refresh,
-//     word wrap, and fold/expand all controls.
-//   - Collapsible file cards whose headers follow theme.LayoutRuler geometry and whose
-//     diff bodies render via MyGo editor.DiffView themed with DerivedPalette.Diff.
 func Panel(props PanelProps) ui.Element {
 	state := props.State
 	if state == nil {

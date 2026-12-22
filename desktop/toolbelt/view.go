@@ -16,8 +16,7 @@ type Props struct {
 	Tokens kit.Tokens
 	State  *State
 
-	// BindShortcut binds Ctrl+G in the current view scope to toggle Rich Input
-	// whenever an external CLI Agent is active.
+	// BindShortcut binds Ctrl+G in this view scope to toggle Rich Input while an agent is active.
 	BindShortcut bool
 
 	Label          string
@@ -32,9 +31,7 @@ type Props struct {
 	OnFocusTerminal func()
 }
 
-// Toolbelt renders the bottom on-demand CLI Agent Toolbelt & Rich Input (Ctrl+G)
-// panel. When no external CLI Agent is active, nothing is mounted and zero height
-// is occupied so the terminal reclaims the entire workspace area.
+// Toolbelt renders the CLI Agent toolbelt and Rich Input drawer, occupying zero height when inactive.
 func Toolbelt(props Props) {
 	t := kit.ResolveTokens(props.Tokens)
 	r := t.Ruler

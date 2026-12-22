@@ -1,8 +1,5 @@
-// Package workspace renders the active tab's binary SplitTree of native
-// MyGo plugins/terminal views with 1px dividers, inactive pane dimming overlays,
-// optional subtle 1px OSC 133 prompt status indicators, and strict hidden/closed
-// tab resource lifecycle management (DetachView on hide; Close + Job Object +
-// scrollback budget release on close).
+// Package workspace renders the active tab's SplitTree of native MyGo terminals with 1px dividers.
+// Hidden tabs detach views immediately; closed tabs release native handles, jobs, and scrollback budgets.
 package workspace
 
 import (
@@ -13,14 +10,11 @@ import (
 	"github.com/Rycen7822/NeoWarp/runtime/terminal/session"
 )
 
-// DefaultPalette returns the canonical Windows Terminal Campbell DerivedPalette
-// aligned with fixtures/ui-reference/ui-tokens.json when no custom theme is provided.
 func DefaultPalette() theme.DerivedPalette {
 	return theme.Campbell().Palette()
 }
 
-// ResolvePaletteAndRuler extracts palette and layout ruler from th, falling
-// back to Campbell defaults when th is nil or fields are unset.
+// ResolvePaletteAndRuler extracts palette and ruler from th, falling back to Campbell defaults when unset.
 func ResolvePaletteAndRuler(th theme.Theme) (theme.DerivedPalette, theme.LayoutRuler) {
 	ruler := theme.DefaultLayoutRuler()
 	if th == nil {
@@ -65,17 +59,14 @@ func ToStyleColor(c theme.RGBA) s.Color {
 	return theme.ToStyleColor(c)
 }
 
-// BuildWorkspaceUITheme builds a scoped MyGo ui.Theme whose Border token maps
-// directly to DerivedPalette.SplitPaneBorder so native 1px split dividers match
-// NeoWarp tokens without hardcoded RGBs.
+// BuildWorkspaceUITheme creates a scoped ui.Theme with Border mapped to pal.SplitPaneBorder.
 func BuildWorkspaceUITheme(pal theme.DerivedPalette) *ui.Theme {
 	t := theme.ToUITheme(pal)
 	t.Border = ToStyleColor(pal.SplitPaneBorder)
 	return t
 }
 
-// PromptIndicatorColor resolves the subtle 1px OSC 133 top-edge status color
-// for a pane. Returns zero alpha when no OSC 133 marker has been observed.
+// PromptIndicatorColor resolves the 1px OSC 133 top-edge color, or zero alpha when unobserved.
 func PromptIndicatorColor(pal theme.DerivedPalette, st session.PanePromptState) theme.RGBA {
 	switch st.Phase {
 	case session.PromptPhaseUnknown:

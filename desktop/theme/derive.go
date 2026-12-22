@@ -8,10 +8,8 @@ const (
 	// MinContrastNonText is the WCAG 2.0 minimum contrast ratio for UI graphics.
 	MinContrastNonText float32 = 3.0
 
-	// DiffLightLuminanceThreshold selects light vs dark Codex CLI diff palettes.
 	DiffLightLuminanceThreshold float32 = 0.5
 
-	// FadeLightBackgroundLuminanceThreshold selects light vs dark fade strength.
 	FadeLightBackgroundLuminanceThreshold float32 = 0.2
 	fadeLightBackgroundOpacityPct         uint8   = 85
 	fadeDarkBackgroundOpacityPct          uint8   = 65
@@ -29,7 +27,6 @@ var (
 	colorWhite = RGB(0xFF, 0xFF, 0xFF)
 )
 
-// Semantic status and fixed overlay constants from ui-tokens.json.
 var (
 	StatusWarningColor = RGB(statusWarningR, statusWarningG, statusWarningB)
 	StatusErrorColor   = RGB(statusErrorR, statusErrorG, statusErrorB)
@@ -39,9 +36,7 @@ var (
 	TextSelectionColor = RGBA{R: textSelectionR, G: textSelectionG, B: textSelectionB, A: textSelectionA}
 )
 
-// WithOpacity scales c.A by opacityPct (clamped to 0..100) using exact
-// IEEE-754 float32 arithmetic with truncation toward zero, matching
-// fixtures/ui-reference/ui-tokens.json opacity_to_alpha.
+// WithOpacity scales c.A by opacityPct (clamped 0..100) using IEEE-754 float32 truncation.
 func WithOpacity(c RGBA, opacityPct uint8) RGBA {
 	if opacityPct > 100 {
 		opacityPct = 100
@@ -51,8 +46,7 @@ func WithOpacity(c RGBA, opacityPct uint8) RGBA {
 	return c
 }
 
-// Blend composites overlay over base using the exact IEEE-754 float32 formula
-// verified in fixtures/ui-reference/ui-tokens.json (alpha_blend).
+// Blend composites overlay over base using IEEE-754 float32 alpha blending with ceil ratio.
 func Blend(base, overlay RGBA) RGBA {
 	if base.A == 0 || overlay.A == 255 {
 		return overlay
@@ -81,8 +75,7 @@ func blendChannel(baseCh, overlayCh uint8, ratio float32) uint8 {
 	return uint8((float32(baseCh) * inv) + (float32(overlayCh) * ratio))
 }
 
-// RelativeLuminance computes WCAG 2.0 relative luminance in IEEE-754 float32
-// using the 0.03928 sRGB linearization threshold from ui-tokens.json.
+// RelativeLuminance computes WCAG 2.0 relative luminance in float32 (0.03928 sRGB threshold).
 func RelativeLuminance(c RGBA) float32 {
 	r := linearizeChannel(c.R)
 	g := linearizeChannel(c.G)
@@ -108,7 +101,6 @@ func linearizeChannel(ch uint8) float32 {
 	return srgbLinearLUT[ch]
 }
 
-// ContrastRatio returns the WCAG 2.0 contrast ratio between c1 and c2.
 func ContrastRatio(c1, c2 RGBA) float32 {
 	l1 := RelativeLuminance(c1)
 	l2 := RelativeLuminance(c2)
@@ -118,13 +110,12 @@ func ContrastRatio(c1, c2 RGBA) float32 {
 	return (l1 + float32(0.05)) / (l2 + float32(0.05))
 }
 
-// HighEnoughContrast reports whether c1 and c2 strictly exceed minContrast.
+// HighEnoughContrast reports whether ContrastRatio(c1, c2) strictly exceeds minContrast.
 func HighEnoughContrast(c1, c2 RGBA, minContrast float32) bool {
 	return ContrastRatio(c1, c2) > minContrast
 }
 
-// PickContrastingColor selects whichever of option1 or option2 yields higher
-// contrast against bg (breaking ties in favor of option2).
+// PickContrastingColor returns whichever of option1 or option2 has higher contrast on bg (ties favor option2).
 func PickContrastingColor(bg, option1, option2 RGBA) RGBA {
 	if ContrastRatio(bg, option1) > ContrastRatio(bg, option2) {
 		return option1
@@ -132,9 +123,8 @@ func PickContrastingColor(bg, option1, option2 RGBA) RGBA {
 	return option2
 }
 
-// PickBestForegroundColor chooses the higher-contrast color between themeBg
-// and themeFg on targetBg; if that fails minContrast, it falls back to black
-// or white, whichever yields stronger contrast on targetBg.
+// PickBestForegroundColor picks the higher-contrast of themeBg/themeFg on targetBg,
+// falling back to black or white if neither exceeds minContrast.
 func PickBestForegroundColor(targetBg, themeBg, themeFg RGBA, minContrast float32) RGBA {
 	bg := targetBg.Solid()
 	preferred := PickContrastingColor(bg, themeBg.Solid(), themeFg.Solid())
@@ -144,16 +134,13 @@ func PickBestForegroundColor(targetBg, themeBg, themeFg RGBA, minContrast float3
 	return PickContrastingColor(bg, colorBlack, colorWhite)
 }
 
-// ForegroundColorWithMinimumContrast pre-blends fg over opaque bg and, when
-// contrast is insufficient, binary searches opacity 0..=100 toward #FFFFFF or
-// #000000 to find the smallest shift meeting minContrast.
+// ForegroundColorWithMinimumContrast shifts blended fg toward white or black until it meets minContrast on bg.
 func ForegroundColorWithMinimumContrast(fg, bg RGBA, minContrast float32) RGBA {
 	shifted, _ := ContrastShift(fg, bg, minContrast)
 	return shifted
 }
 
-// ContrastShift returns the minimum-contrast foreground color along with the
-// integer opacity step (0..100) applied toward the max-contrast target.
+// ContrastShift returns the minimum-contrast foreground color and opacity shift (0..100) applied.
 func ContrastShift(fg, bg RGBA, minContrast float32) (RGBA, uint8) {
 	opaqueBg := bg.Solid()
 	blendedFg := Blend(opaqueBg, fg)
@@ -177,8 +164,6 @@ func ContrastShift(fg, bg RGBA, minContrast float32) (RGBA, uint8) {
 	return Blend(blendedFg, WithOpacity(target, uint8(low))), uint8(low)
 }
 
-// FadeIntoBackground blends fill toward bg using 85% opacity for light
-// backgrounds (luminance > 0.2) and 65% opacity for dark backgrounds.
 func FadeIntoBackground(fill, bg RGBA) RGBA {
 	opacity := fadeDarkBackgroundOpacityPct
 	if RelativeLuminance(bg.Solid()) > FadeLightBackgroundLuminanceThreshold {
@@ -187,7 +172,6 @@ func FadeIntoBackground(fill, bg RGBA) RGBA {
 	return Blend(fill, WithOpacity(bg, opacity))
 }
 
-// Darken applies the ui-tokens.json shade darken helper (shade factor 0.52).
 func Darken(c RGBA) RGBA {
 	retained := float32(1.0) - float32(0.52)
 	return RGBA{
@@ -198,7 +182,6 @@ func Darken(c RGBA) RGBA {
 	}
 }
 
-// Lighten applies the ui-tokens.json shade lighten helper (shade factor 0.5).
 func Lighten(c RGBA) RGBA {
 	return RGBA{
 		R: c.R + uint8(math.Ceil(float64(float32(255-c.R)*float32(0.5)))),
@@ -208,8 +191,6 @@ func Lighten(c RGBA) RGBA {
 	}
 }
 
-// SelectDiffPalette chooses the Codex CLI light or dark diff palette using
-// WCAG relative luminance of bg.Solid() against DiffLightLuminanceThreshold.
 func SelectDiffPalette(bg RGBA) DiffPalette {
 	if RelativeLuminance(bg.Solid()) > DiffLightLuminanceThreshold {
 		return LightDiffPalette()
@@ -217,8 +198,6 @@ func SelectDiffPalette(bg RGBA) DiffPalette {
 	return DarkDiffPalette()
 }
 
-// TextTierOpacity returns the canonical text opacity percentage for
-// tier (90 / 60 / 40 / 20).
 func TextTierOpacity(tier TextTier) uint8 {
 	switch tier {
 	case TextTierMain:
@@ -238,9 +217,7 @@ func DefaultDeriver() Deriver {
 	return DeriverFunc(Derive)
 }
 
-// EnhanceDarkUIText lifts muted dark-theme UI foreground tiers toward crisp
-// white so chrome, settings, and sidebar text stay legible on dark surfaces
-// without altering Raw terminal/ANSI colors or light themes.
+// EnhanceDarkUIText lifts dark-theme UI text tiers without modifying Raw terminal/ANSI colors.
 func EnhanceDarkUIText(p DerivedPalette) DerivedPalette {
 	if p.Raw.IsLight || p.Raw.Background.A == 0 || RelativeLuminance(p.Raw.Background) >= 0.2 {
 		return p
@@ -254,8 +231,7 @@ func EnhanceDarkUIText(p DerivedPalette) DerivedPalette {
 	return p
 }
 
-// EnhanceLightUIText lifts light-theme UI secondary and hint tiers so icons,
-// chevrons, and muted captions clear WCAG contrast without altering Raw colors.
+// EnhanceLightUIText lifts light-theme secondary/hint text tiers without modifying Raw colors.
 func EnhanceLightUIText(p DerivedPalette) DerivedPalette {
 	if !p.Raw.IsLight || p.Raw.Background.A == 0 {
 		return p
@@ -268,8 +244,6 @@ func EnhanceLightUIText(p DerivedPalette) DerivedPalette {
 	return p
 }
 
-// Derive computes the complete DerivedPalette from a minimal ThemeInput
-// matching fixtures/ui-reference/ui-tokens.json.
 func Derive(input ThemeInput) DerivedPalette {
 	bg := input.Background.Solid()
 	fg := input.Foreground.Solid()
@@ -321,22 +295,17 @@ func Derive(input ThemeInput) DerivedPalette {
 	}
 }
 
-// TextOn selects the WCAG-optimal foreground on surface and applies the
-// canonical tier opacity (90 / 60 / 40 / 20%).
 func (p DerivedPalette) TextOn(surface RGBA, tier TextTier) RGBA {
 	base := PickBestForegroundColor(surface, p.Raw.Background, p.Raw.Foreground, MinContrastText)
 	return WithOpacity(base, TextTierOpacity(tier))
 }
 
-// SecondaryHoverOrClickBorder returns blend(surface_3, outline), matching the
-// secondary button hover/clicked border rule in ui-tokens.json (#383838 on Campbell).
 func (p DerivedPalette) SecondaryHoverOrClickBorder() RGBA {
 	return Blend(p.Surface3, p.Outline)
 }
 
-// UIAccentFill returns a WCAG-legible primary accent fill for interactive chrome
-// without mutating Raw terminal or ANSI colors (softening neon light accents and
-// lifting Campbell blue to meet >=4.5:1 against white labels).
+// UIAccentFill returns a WCAG-legible chrome accent without mutating Raw terminal colors
+// (softening bright light-theme accents and lifting Campbell blue for >=4.5:1 contrast).
 func (p DerivedPalette) UIAccentFill() RGBA {
 	accent := p.Raw.Accent.Solid()
 	if p.Raw.IsLight && RelativeLuminance(accent) > 0.30 {
@@ -348,7 +317,6 @@ func (p DerivedPalette) UIAccentFill() RGBA {
 	return accent
 }
 
-// UIAccentOnFill returns crisp high-contrast foreground text for UIAccentFill.
 func (p DerivedPalette) UIAccentOnFill() RGBA {
 	fill := p.UIAccentFill()
 	if ContrastRatio(fill, colorWhite) >= 4.0 {
@@ -357,8 +325,6 @@ func (p DerivedPalette) UIAccentOnFill() RGBA {
 	return PickContrastingColor(fill, colorBlack, colorWhite)
 }
 
-// UIPrimaryFill returns the high-contrast monochrome primary CTA fill
-// (#EEEEEE on Dark, #111111 on Light).
 func (p DerivedPalette) UIPrimaryFill() RGBA {
 	if p.Raw.IsLight {
 		return RGB(0x11, 0x11, 0x11)
@@ -366,8 +332,6 @@ func (p DerivedPalette) UIPrimaryFill() RGBA {
 	return RGB(0xEE, 0xEE, 0xEE)
 }
 
-// UIPrimaryOnFill returns high-contrast ink over UIPrimaryFill
-// (#0A0A0A on Dark, #FFFFFF on Light).
 func (p DerivedPalette) UIPrimaryOnFill() RGBA {
 	if p.Raw.IsLight {
 		return colorWhite
@@ -375,8 +339,6 @@ func (p DerivedPalette) UIPrimaryOnFill() RGBA {
 	return RGB(0x0A, 0x0A, 0x0A)
 }
 
-// UIPrimaryHoverFill returns the hover fill for monochrome primary CTAs
-// (#FFFFFF on Dark, #262422 on Light).
 func (p DerivedPalette) UIPrimaryHoverFill() RGBA {
 	if p.Raw.IsLight {
 		return RGB(0x26, 0x24, 0x22)
@@ -384,8 +346,6 @@ func (p DerivedPalette) UIPrimaryHoverFill() RGBA {
 	return colorWhite
 }
 
-// UIPrimaryPressedFill returns the pressed fill for monochrome primary CTAs
-// (#D6D3D2 on Dark, #020202 on Light).
 func (p DerivedPalette) UIPrimaryPressedFill() RGBA {
 	if p.Raw.IsLight {
 		return RGB(0x02, 0x02, 0x02)
@@ -393,9 +353,7 @@ func (p DerivedPalette) UIPrimaryPressedFill() RGBA {
 	return RGB(0xD6, 0xD3, 0xD2)
 }
 
-// EnhanceFactoryWarmPalette gently warms built-in default UI chrome surfaces
-// into warm obsidian (Dark/Campbell) and warm alabaster (Light) while keeping
-// WCAG >=4.5:1 contrast invariants and leaving custom user themes untouched.
+// EnhanceFactoryWarmPalette warms built-in default UI surfaces while leaving custom themes untouched.
 func (p DerivedPalette) EnhanceFactoryWarmPalette() DerivedPalette {
 	if p.Raw.IsLight {
 		if p.Raw.ID == LightThemeID &&
@@ -429,13 +387,10 @@ func (p DerivedPalette) EnhanceFactoryWarmPalette() DerivedPalette {
 	return p
 }
 
-// UIControlThumb returns the light neutral thumb fill for toggle switches and sliders.
 func (p DerivedPalette) UIControlThumb() RGBA {
 	return colorWhite
 }
 
-// UIElevatedSurface returns the lifted surface fill for floating popovers and
-// menus so they visibly separate above Surface1 dialogs and panels.
 func (p DerivedPalette) UIElevatedSurface() RGBA {
 	if p.Raw.IsLight {
 		return colorWhite
@@ -443,7 +398,6 @@ func (p DerivedPalette) UIElevatedSurface() RGBA {
 	return p.Surface2
 }
 
-// UIPopoverBorder returns a crisp hairline border color for modals and popovers.
 func (p DerivedPalette) UIPopoverBorder() RGBA {
 	if p.Raw.IsLight {
 		return p.Outline
@@ -451,7 +405,6 @@ func (p DerivedPalette) UIPopoverBorder() RGBA {
 	return p.SplitPaneBorder
 }
 
-// UIDialogScrim returns the modal backdrop scrim color for light or dark themes.
 func (p DerivedPalette) UIDialogScrim() RGBA {
 	if p.Raw.IsLight {
 		return WithOpacity(colorBlack, 38)
@@ -459,7 +412,6 @@ func (p DerivedPalette) UIDialogScrim() RGBA {
 	return WithOpacity(colorBlack, 62)
 }
 
-// UIPopoverShadowColor returns the elevation drop-shadow color for popovers.
 func (p DerivedPalette) UIPopoverShadowColor() RGBA {
 	if p.Raw.IsLight {
 		return WithOpacity(colorBlack, 16)
@@ -467,7 +419,6 @@ func (p DerivedPalette) UIPopoverShadowColor() RGBA {
 	return WithOpacity(colorBlack, 45)
 }
 
-// UIDialogShadowColor returns the elevation drop-shadow color for modal dialogs.
 func (p DerivedPalette) UIDialogShadowColor() RGBA {
 	if p.Raw.IsLight {
 		return WithOpacity(colorBlack, 20)
@@ -475,7 +426,6 @@ func (p DerivedPalette) UIDialogShadowColor() RGBA {
 	return WithOpacity(colorBlack, 55)
 }
 
-// UIControlShadowColor returns a subtle lift shadow for active light-mode pills.
 func (p DerivedPalette) UIControlShadowColor() RGBA {
 	if p.Raw.IsLight {
 		return WithOpacity(colorBlack, 10)
@@ -483,17 +433,14 @@ func (p DerivedPalette) UIControlShadowColor() RGBA {
 	return WithOpacity(colorBlack, 28)
 }
 
-// UIOnDangerFill returns crisp white foreground text/icons over solid danger fills.
 func (p DerivedPalette) UIOnDangerFill() RGBA {
 	return colorWhite
 }
 
-// UIDangerText returns StatusError shifted when needed to meet >=4.5:1 on bg.
 func (p DerivedPalette) UIDangerText(bg RGBA) RGBA {
 	return ForegroundColorWithMinimumContrast(p.StatusError, bg, MinContrastText)
 }
 
-// ForegroundOverlay returns theme.foreground at step opacity (1..7 -> 5/10/15/20/40/60/90%).
 func (p DerivedPalette) ForegroundOverlay(step int) RGBA {
 	var pct uint8
 	switch step {
@@ -517,7 +464,6 @@ func (p DerivedPalette) ForegroundOverlay(step int) RGBA {
 	return WithOpacity(p.Raw.Foreground.Solid(), pct)
 }
 
-// AccentOverlayStep returns theme.accent at step opacity (1..4 -> 10/25/40/60%).
 func (p DerivedPalette) AccentOverlayStep(step int) RGBA {
 	var pct uint8
 	switch step {
@@ -535,125 +481,100 @@ func (p DerivedPalette) AccentOverlayStep(step int) RGBA {
 	return WithOpacity(p.Raw.Accent.Solid(), pct)
 }
 
-// AccentBg returns blend(background, accent @ 40%).
 func (p DerivedPalette) AccentBg() RGBA {
 	return Blend(p.Raw.Background.Solid(), WithOpacity(p.Raw.Accent.Solid(), 40))
 }
 
-// AccentBgStrong returns blend(background, accent @ 60%).
 func (p DerivedPalette) AccentBgStrong() RGBA {
 	return Blend(p.Raw.Background.Solid(), WithOpacity(p.Raw.Accent.Solid(), 60))
 }
 
-// AccentFg returns blend(foreground, accent @ 40%).
 func (p DerivedPalette) AccentFg() RGBA {
 	return Blend(p.Raw.Foreground.Solid(), WithOpacity(p.Raw.Accent.Solid(), 40))
 }
 
-// AccentFgStrong returns blend(foreground, accent @ 60%).
 func (p DerivedPalette) AccentFgStrong() RGBA {
 	return Blend(p.Raw.Foreground.Solid(), WithOpacity(p.Raw.Accent.Solid(), 60))
 }
 
-// AccentHoverInternal returns blend(accent, foreground @ 40%).
 func (p DerivedPalette) AccentHoverInternal() RGBA {
 	return Blend(p.Raw.Accent.Solid(), WithOpacity(p.Raw.Foreground.Solid(), 40))
 }
 
-// AccentPressedInternal returns blend(accent, background @ 30%).
 func (p DerivedPalette) AccentPressedInternal() RGBA {
 	return Blend(p.Raw.Accent.Solid(), WithOpacity(p.Raw.Background.Solid(), 30))
 }
 
-// AccentFadedIntoBg fades accent toward background using FadeIntoBackground.
 func (p DerivedPalette) AccentFadedIntoBg() RGBA {
 	return FadeIntoBackground(p.Raw.Accent.Solid(), p.Raw.Background.Solid())
 }
 
-// ForegroundButton returns blend(background, foreground @ 30%).
 func (p DerivedPalette) ForegroundButton() RGBA {
 	return Blend(p.Raw.Background.Solid(), WithOpacity(p.Raw.Foreground.Solid(), 30))
 }
 
-// ButtonHoverOn applies the 10% foreground hover blend onto buttonFill.
 func (p DerivedPalette) ButtonHoverOn(buttonFill RGBA) RGBA {
 	return Blend(buttonFill, WithOpacity(p.Raw.Foreground.Solid(), 10))
 }
 
-// BasicButtonHover returns blend(background, foreground @ 40%).
 func (p DerivedPalette) BasicButtonHover() RGBA {
 	return Blend(p.Raw.Background.Solid(), WithOpacity(p.Raw.Foreground.Solid(), 40))
 }
 
-// BasicButtonHoverBorder returns blend(BasicButtonHover(), foreground @ 20%).
 func (p DerivedPalette) BasicButtonHoverBorder() RGBA {
 	return Blend(p.BasicButtonHover(), WithOpacity(p.Raw.Foreground.Solid(), 20))
 }
 
-// BasicButtonClick returns blend(background, #000000 @ 20%).
 func (p DerivedPalette) BasicButtonClick() RGBA {
 	return Blend(p.Raw.Background.Solid(), WithOpacity(colorBlack, 20))
 }
 
-// BasicButtonClickBorder returns blend(BasicButtonClick(), #000000 @ 30%).
 func (p DerivedPalette) BasicButtonClickBorder() RGBA {
 	return Blend(p.BasicButtonClick(), WithOpacity(colorBlack, 30))
 }
 
-// AccentButtonHoverBorder returns blend(AccentHover, foreground @ 20%).
 func (p DerivedPalette) AccentButtonHoverBorder() RGBA {
 	return Blend(p.AccentHover, WithOpacity(p.Raw.Foreground.Solid(), 20))
 }
 
-// AccentButtonClickBorder returns blend(AccentActive, #000000 @ 30%).
 func (p DerivedPalette) AccentButtonClickBorder() RGBA {
 	return Blend(p.AccentActive, WithOpacity(colorBlack, 30))
 }
 
-// PanelSurfaceOverlay returns surface_1 at 90% opacity.
 func (p DerivedPalette) PanelSurfaceOverlay() RGBA {
 	return WithOpacity(p.Surface1, 90)
 }
 
-// DarkOverlay returns #000000 at 20% opacity (#00000033).
 func (p DerivedPalette) DarkOverlay() RGBA {
 	return WithOpacity(colorBlack, 20)
 }
 
-// KeybindingRowOverlay returns #000000 at 40% opacity (#00000066).
 func (p DerivedPalette) KeybindingRowOverlay() RGBA {
 	return WithOpacity(colorBlack, 40)
 }
 
-// BlurredBackgroundOverlay returns #000000 at 70% opacity (#000000B2).
 func (p DerivedPalette) BlurredBackgroundOverlay() RGBA {
 	return WithOpacity(colorBlack, 70)
 }
 
-// AnsiBg blends ansiColor over background at 50% opacity.
 func (p DerivedPalette) AnsiBg(ansiColor RGBA) RGBA {
 	return Blend(p.Raw.Background.Solid(), WithOpacity(ansiColor.Solid(), 50))
 }
 
-// AnsiFg blends ansiColor over foreground at 50% opacity.
 func (p DerivedPalette) AnsiFg(ansiColor RGBA) RGBA {
 	return Blend(p.Raw.Foreground.Solid(), WithOpacity(ansiColor.Solid(), 50))
 }
 
-// GreenOverlay1 returns AnsiFg(ANSI.Normal.Green) at 10% opacity.
 func (p DerivedPalette) GreenOverlay1() RGBA {
 	return WithOpacity(p.AnsiFg(p.Raw.ANSI.Normal.Green), 10)
 }
 
-// DiffBadgeColors returns the (add, remove, replace) status badge colors from
-// the theme's normal ANSI green, red, and yellow slots.
 func (p DerivedPalette) DiffBadgeColors() (add, remove, replace RGBA) {
 	return p.Raw.ANSI.Normal.Green.Solid(),
 		p.Raw.ANSI.Normal.Red.Solid(),
 		p.Raw.ANSI.Normal.Yellow.Solid()
 }
 
-// ResolvedTheme is the immutable concrete implementation of Theme.
 type ResolvedTheme struct {
 	palette DerivedPalette
 	ruler   LayoutRuler
@@ -661,7 +582,6 @@ type ResolvedTheme struct {
 
 var _ Theme = (*ResolvedTheme)(nil)
 
-// NewTheme derives a ResolvedTheme from input using the default layout ruler.
 func NewTheme(input ThemeInput) *ResolvedTheme {
 	return NewThemeWithRuler(input, DefaultLayoutRuler())
 }
@@ -683,7 +603,6 @@ func (t *ResolvedTheme) Palette() DerivedPalette { return t.palette }
 
 func (t *ResolvedTheme) Ruler() LayoutRuler { return t.ruler }
 
-// TextOn picks the WCAG-compliant foreground color on surface at tier.
 func (t *ResolvedTheme) TextOn(surface RGBA, tier TextTier) RGBA {
 	return t.palette.TextOn(surface, tier)
 }

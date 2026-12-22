@@ -228,7 +228,6 @@ type BotSkillProposalListResult struct {
 	Proposals []SkillProposal `json:"proposals"`
 }
 
-// BotSkillProposalIDParams addresses a single skill proposal for approve/reject.
 type BotSkillProposalIDParams struct {
 	ProposalID string `json:"proposal_id"`
 }
@@ -318,7 +317,6 @@ type BotExportPackageParams struct {
 	IncludeMemory bool   `json:"include_memory,omitempty"`
 }
 
-// BotExportPackageResult summarizes a sanitized .tar.gz bot export archive.
 type BotExportPackageResult struct {
 	ArchivePath string   `json:"archive_path"`
 	SHA256      string   `json:"sha256"`
@@ -336,7 +334,6 @@ type BotImportArchiveParams struct {
 	ExpectedSHA256 string `json:"expected_sha256,omitempty"`
 }
 
-// BotImportArchiveResult summarizes an imported .tar.gz bot archive.
 type BotImportArchiveResult struct {
 	Bot               BotRecord `json:"bot"`
 	SkillsImported    int       `json:"skills_imported"`
@@ -419,7 +416,6 @@ type BotScheduleListResult struct {
 	Schedules []BotScheduleRecord `json:"schedules"`
 }
 
-// BotScheduleSetParams registers, updates, or removes one bot routine schedule.
 type BotScheduleSetParams struct {
 	TriggerID      string `json:"trigger_id"`
 	BotID          string `json:"bot_id"`

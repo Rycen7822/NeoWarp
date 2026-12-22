@@ -266,8 +266,7 @@ func renderFontCombobox(
 	})
 }
 
-// FilterFontOptions filters font family names by query, ranking prefix matches
-// ahead of substring matches.
+// FilterFontOptions filters families by query, ranking prefix matches ahead of substring matches.
 func FilterFontOptions(all []string, rawQuery string) []string {
 	q := strings.ToLower(strings.TrimSpace(rawQuery))
 	if q == "" {

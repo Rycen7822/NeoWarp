@@ -20,15 +20,13 @@ import (
 
 const (
 	DefaultRowHeightDIP float32 = 30
-	// DefaultOverscanRows is the number of rows materialized beyond each viewport edge.
-	DefaultOverscanRows = 4
+	DefaultOverscanRows         = 4
 )
 
 var (
 	ErrInvalidRoot  = errors.New("files: invalid root path")
 	ErrNodeNotFound = errors.New("files: node not found")
-	// ErrWSLDirectScanForbidden rejects scanning \\wsl$ / \\wsl.localhost directly
-	// from the Windows GUI process; WSL hosts must inject an in-distro DirReader.
+	// ErrWSLDirectScanForbidden rejects direct \\wsl$ scans; WSL hosts must inject an in-distro DirReader.
 	ErrWSLDirectScanForbidden = errors.New("files: direct \\\\wsl$ filesystem scan forbidden")
 )
 
@@ -38,8 +36,6 @@ type DirEntry struct {
 	Size  int64
 }
 
-// DirReader lists the direct children of a directory in the workspace host's
-// path domain.
 type DirReader interface {
 	ReadDir(ctx context.Context, hostDir string) ([]DirEntry, error)
 }
@@ -50,9 +46,7 @@ func (f DirReaderFunc) ReadDir(ctx context.Context, hostDir string) ([]DirEntry,
 	return f(ctx, hostDir)
 }
 
-// OSDirReader reads directories from the local operating system.
-// It explicitly rejects \\wsl$ and \\wsl.localhost UNC paths so WSL workspaces
-// never fall back to cross-boundary DrvFs/9P scans.
+// OSDirReader reads local OS directories and rejects \\wsl$ / \\wsl.localhost UNC paths.
 type OSDirReader struct{}
 
 func (OSDirReader) ReadDir(ctx context.Context, hostDir string) ([]DirEntry, error) {
@@ -85,8 +79,6 @@ func (OSDirReader) ReadDir(ctx context.Context, hostDir string) ([]DirEntry, err
 	return out, nil
 }
 
-// StaticNode seeds an in-memory tree hierarchy (useful for snapshot hydration
-// and large virtualized tree benchmarks without disk I/O).
 type StaticNode struct {
 	Name     string
 	IsDir    bool
@@ -95,7 +87,6 @@ type StaticNode struct {
 	Children []StaticNode
 }
 
-// VisibleRow is a flattened, comparable tree row rendered by the virtualized view.
 type VisibleRow struct {
 	Path        string
 	FullPath    string
@@ -107,7 +98,6 @@ type VisibleRow struct {
 	Category    FileCategory
 }
 
-// WindowSlice describes the bounded subset of rows visible in a viewport.
 type WindowSlice struct {
 	Start       int
 	End         int
@@ -139,13 +129,11 @@ type RefreshStats struct {
 }
 
 type TreeConfig struct {
-	Host    workspace.Host
-	Mapper  workspace.PathMapper
-	Reader  DirReader
-	Watcher workspace.FileWatcher
-	// OnCopy receives formatted clipboard text when CopyPath/CopySelectedPath runs.
-	OnCopy func(text string) error
-	// OnChange is invoked after tree rows or selection change (optional).
+	Host     workspace.Host
+	Mapper   workspace.PathMapper
+	Reader   DirReader
+	Watcher  workspace.FileWatcher
+	OnCopy   func(text string) error
 	OnChange func()
 }
 
@@ -160,8 +148,6 @@ type treeNode struct {
 	children []*treeNode
 }
 
-// TreeModel holds the virtualized file tree hierarchy, expansion state,
-// OSC 7 sync state, and incremental FileWatcher subscription.
 type TreeModel struct {
 	host     workspace.Host
 	mapper   workspace.PathMapper
@@ -249,8 +235,6 @@ func (m *TreeModel) installRoot(normRoot string, children []*treeNode) treeSnaps
 	return snap
 }
 
-// SetRoot sets the workspace root, loads its direct children, and rebinds any
-// configured FileWatcher subscription.
 func (m *TreeModel) SetRoot(ctx context.Context, rawRoot string) error {
 	normRoot, err := m.normalizeHostPath(rawRoot)
 	if err != nil {
@@ -317,8 +301,6 @@ func (m *TreeModel) buildStaticChildren(parentRel, parentFull string, items []St
 	return out
 }
 
-// SetExpanded expands or collapses the directory at relPath, lazily loading its
-// children when expanding for the first time.
 func (m *TreeModel) SetExpanded(ctx context.Context, relPath string, expanded bool) error {
 	rel := cleanRel(relPath)
 	if ctx == nil {
@@ -399,14 +381,12 @@ func (m *TreeModel) Select(relPath string) {
 	m.notifyChange()
 }
 
-// SelectedPath returns the currently selected relative path ("" if none).
 func (m *TreeModel) SelectedPath() string {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.selected
 }
 
-// Root returns the current normalized workspace root path in the host domain.
 func (m *TreeModel) Root() string {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -426,11 +406,7 @@ func (m *TreeModel) SyncFromOSC7(ctx context.Context, ev terminal.OSC7Event) (Sy
 	return m.SyncCWD(ctx, ev.Path)
 }
 
-// SyncCWD synchronizes the tree with a working directory path:
-//   - If cwd lies inside the current root, expands every ancestor directory and
-//     selects the matching directory node without resetting the root.
-//   - If cwd lies outside the current root (or no root is loaded), re-roots
-//     the tree to cwd and rebinds the watcher subscription.
+// SyncCWD expands and selects cwd if inside the current root, or re-roots and rebinds the watcher otherwise.
 func (m *TreeModel) SyncCWD(ctx context.Context, rawCWD string) (SyncResult, error) {
 	normCWD, err := m.normalizeHostPath(rawCWD)
 	if err != nil {
@@ -502,8 +478,7 @@ func (m *TreeModel) setCWD(normCWD string) {
 	m.cwdSig.Set(normCWD)
 }
 
-// BindWatcher subscribes to watcher for the current root and processes
-// coalesced invalidation events incrementally until Close or next BindWatcher.
+// BindWatcher watches the current root until Close or the next BindWatcher call.
 func (m *TreeModel) BindWatcher(ctx context.Context, watcher workspace.FileWatcher) error {
 	if watcher == nil {
 		return nil
@@ -530,8 +505,6 @@ func (m *TreeModel) BindWatcher(ctx context.Context, watcher workspace.FileWatch
 	return nil
 }
 
-// AttachSubscription attaches an already-created workspace.Subscription to
-// drive incremental refreshes.
 func (m *TreeModel) AttachSubscription(sub workspace.Subscription) {
 	m.stopWatcher()
 	if sub == nil {
@@ -592,10 +565,7 @@ func (m *TreeModel) stopWatcher() {
 	}
 }
 
-// ApplyChanges applies a coalesced workspace.FileChanges batch incrementally:
-//   - Full=true refreshes only currently loaded/expanded directories.
-//   - Paths refreshes only loaded parent directories affected by changed paths,
-//     avoiding any scan of collapsed or unrelated subtrees.
+// ApplyChanges refreshes only loaded/expanded directories affected by changes (never collapsed subtrees).
 func (m *TreeModel) ApplyChanges(ctx context.Context, changes workspace.FileChanges) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -639,7 +609,6 @@ func (m *TreeModel) ApplyChanges(ctx context.Context, changes workspace.FileChan
 	return m.refreshDirs(ctx, dirs, false)
 }
 
-// Refresh reloads all currently loaded/expanded directories.
 func (m *TreeModel) Refresh(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -734,9 +703,7 @@ func (m *TreeModel) refreshDirs(ctx context.Context, relDirs []string, isFull bo
 	return firstErr
 }
 
-// CopyPath formats the absolute path of relPath (or the workspace root when
-// relPath is empty) via PathMapper.ClipboardForm and invokes OnCopy if set.
-// On WSL hosts, ClipboardForm guarantees Linux absolute paths (never \\wsl$).
+// CopyPath formats relPath (or root when empty) via PathMapper.ClipboardForm (Linux paths on WSL) and calls OnCopy.
 func (m *TreeModel) CopyPath(relPath string) (string, error) {
 	rel := cleanRel(relPath)
 	m.mu.RLock()
@@ -754,14 +721,10 @@ func (m *TreeModel) CopyPath(relPath string) (string, error) {
 	return m.copyFormatted(raw)
 }
 
-// CopySelectedPath copies the selected entry's path (or the workspace root when
-// nothing is selected) using PathMapper.ClipboardForm.
 func (m *TreeModel) CopySelectedPath() (string, error) {
 	return m.CopyPath(m.SelectedPath())
 }
 
-// CopyRelativePath passes a repository-relative path through ClipboardForm
-// (which leaves PathOther values untouched) and calls OnCopy.
 func (m *TreeModel) CopyRelativePath(relPath string) (string, error) {
 	rel := cleanRel(relPath)
 	if rel == "" {
@@ -792,15 +755,12 @@ func (m *TreeModel) VisibleCount() int {
 	return len(m.flat)
 }
 
-// VisibleRows returns a copy of all currently expanded visible rows.
 func (m *TreeModel) VisibleRows() []VisibleRow {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return cloneRows(m.flat)
 }
 
-// VisibleWindow computes the O(window) virtualized row slice for a viewport at
-// scrollY with height viewportHeight, fixed rowHeight, and overscan rows.
 func (m *TreeModel) VisibleWindow(
 	scrollY, viewportHeight, rowHeight float32,
 	overscan int,
@@ -853,7 +813,6 @@ func (m *TreeModel) Stats() RefreshStats {
 	return out
 }
 
-// Close releases any active FileWatcher subscription and background goroutine.
 func (m *TreeModel) Close() error {
 	m.stopWatcher()
 	return nil

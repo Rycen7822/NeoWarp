@@ -50,7 +50,6 @@ var (
 	}
 )
 
-// SkillOperation enumerates the lifecycle change a skill proposal applies on approval.
 type SkillOperation string
 
 const (
@@ -59,7 +58,6 @@ const (
 	SkillOpRemove SkillOperation = "remove"
 )
 
-// SkillEvidence records one owner conversation citation backing a skill proposal.
 type SkillEvidence struct {
 	ConversationID string         `json:"conversation_id,omitempty"`
 	Title          string         `json:"title,omitempty"`
@@ -68,7 +66,6 @@ type SkillEvidence struct {
 	ObservedAt     string         `json:"observed_at,omitempty"`
 }
 
-// SkillProposal mirrors a bot_skill_proposals row queued for human review.
 type SkillProposal struct {
 	ID        string          `json:"id"`
 	BotID     string          `json:"bot_id"`
@@ -200,9 +197,8 @@ func (s *SkillProposalStore) DraftProposal(ctx context.Context, req DraftSkillPr
 	}, nil
 }
 
-// AnalyzeOwnerHistoryForProposals runs a read-only, tool-free pattern detector
-// over owner-filtered chats, drafting pending proposals for repeated procedural
-// instructions appearing across at least two distinct owner chats.
+// AnalyzeOwnerHistoryForProposals runs a tool-free detector over owner chats,
+// drafting proposals for repeated procedural instructions across >= 2 distinct chats.
 func (s *SkillProposalStore) AnalyzeOwnerHistoryForProposals(
 	ctx context.Context,
 	botID string,
@@ -361,10 +357,8 @@ func (s *SkillProposalStore) ListPending(ctx context.Context, botID string) ([]S
 	return out, rows.Err()
 }
 
-// ApproveProposal validates ownership, path confinement, and frontmatter safety,
-// atomically writes (or removes) <botFolder>/skills/<skill_name>/SKILL.md, and
-// marks the proposal status='applied'. Approved skills NEVER grant or escalate
-// tool or policy permissions.
+// ApproveProposal validates ownership, path confinement, and frontmatter, atomically
+// applies <botFolder>/skills/<skill_name>/SKILL.md, and never escalates permissions.
 func (s *SkillProposalStore) ApproveProposal(ctx context.Context, proposalID, botFolder string) (SkillProposal, error) {
 	prop, err := s.Get(ctx, proposalID)
 	if err != nil {

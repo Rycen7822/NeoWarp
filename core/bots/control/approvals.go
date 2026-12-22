@@ -13,16 +13,12 @@ import (
 )
 
 var (
-	// ErrWorkerApprovalsDisabled indicates bots.allow_worker_approvals is off (default).
 	ErrWorkerApprovalsDisabled = errors.New("bots/control: allow_worker_approvals is disabled for this bot")
 	ErrWorkerNotOwnedByBot     = errors.New("bots/control: worker dispatch does not belong to bot")
-	// ErrHumanApprovalRequired indicates L3 actions and human questions require a person.
-	ErrHumanApprovalRequired = errors.New("bots/control: prompt requires explicit human approval")
-	// ErrStandingRuleForbidden indicates coordinator approvals may only issue single-use allow_once.
-	ErrStandingRuleForbidden = errors.New("bots/control: coordinator worker approval cannot grant standing rules")
+	ErrHumanApprovalRequired   = errors.New("bots/control: prompt requires explicit human approval")
+	ErrStandingRuleForbidden   = errors.New("bots/control: coordinator worker approval cannot grant standing rules")
 )
 
-// WorkerApprovalPrompt describes a pending worker permission or question prompt.
 type WorkerApprovalPrompt struct {
 	ApprovalID      string
 	DispatchID      string
@@ -49,10 +45,8 @@ type WorkerApprovalResult struct {
 	GrantID    string               `json:"grant_id,omitempty"`
 }
 
-// ApproveWorkerPrompt allows a bot to issue a single-use allow_once decision for
-// an L1/L2 permission prompt on its own worker when bots.allow_worker_approvals=1.
-// Human questions (AskUserQuestion/ExitPlanMode), LevelL3 actions, and standing
-// rules (allow_session/allow_bot) are strictly refused.
+// ApproveWorkerPrompt issues a single-use allow_once for an owned worker's L1/L2
+// prompt when allow_worker_approvals=1; human questions, L3, and standing rules fail.
 func (o *Orchestrator) ApproveWorkerPrompt(
 	ctx context.Context,
 	req WorkerApprovalDecisionRequest,
@@ -110,10 +104,8 @@ func (o *Orchestrator) ApproveWorkerPrompt(
 	return res, err
 }
 
-// DenyWorkerPrompt refuses a pending L1/L2 worker permission prompt with a
-// reason when bots.allow_worker_approvals=1 (refusing human questions, L3
-// prompts, and approvals not owned by the calling bot/dispatch) and notifies
-// the worker mailbox.
+// DenyWorkerPrompt refuses an owned worker's L1/L2 prompt when allow_worker_approvals=1
+// (rejecting human questions, L3, and unowned prompts) and notifies the worker mailbox.
 func (o *Orchestrator) DenyWorkerPrompt(
 	ctx context.Context,
 	req WorkerApprovalDecisionRequest,

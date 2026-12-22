@@ -1,7 +1,5 @@
 // Package session implements headless multi-tab management, binary split trees,
-// global terminal scrollback budget accounting, bounded undo-close history,
-// per-pane OSC 133 prompt state tracking, and OS process-tree cleanup (Windows
-// Job Objects / Unix PGIDs).
+// scrollback budget accounting, undo-close history, and OSC 133 prompt state tracking.
 package session
 
 import (
@@ -17,20 +15,15 @@ var (
 	ErrEmptySessionID = errors.New("session: empty session ID")
 )
 
-// OverflowPolicy controls how BudgetManager handles a scrollback reservation
-// that would exceed GlobalScrollbackBytes.
 type OverflowPolicy int
 
 const (
-	// OverflowReject returns terminal.ErrBudgetExceeded without modifying
-	// existing reservations when global headroom is insufficient.
+	// OverflowReject returns terminal.ErrBudgetExceeded without modifying existing reservations.
 	OverflowReject OverflowPolicy = iota
-	// OverflowClamp grants remaining global headroom (if > 0) and returns
-	// terminal.ErrBudgetExceeded only when zero headroom remains.
+	// OverflowClamp grants remaining global headroom (> 0), failing only at zero headroom.
 	OverflowClamp
-	// OverflowEvictLRU evicts the oldest evictable reservation(s) via the
-	// configured eviction hook until headroom fits, or returns
-	// terminal.ErrBudgetExceeded if headroom is still insufficient.
+	// OverflowEvictLRU evicts the oldest evictable reservations via the eviction hook
+	// until headroom fits, or returns terminal.ErrBudgetExceeded.
 	OverflowEvictLRU
 )
 
@@ -42,25 +35,22 @@ func WithOverflowPolicy(policy OverflowPolicy) BudgetOption {
 	}
 }
 
-// WithEvictionHandler registers a callback invoked when OverflowEvictLRU trims
-// an older reservation down to zero bytes to reclaim global scrollback budget.
+// WithEvictionHandler registers a callback invoked when OverflowEvictLRU trims a reservation to zero.
 func WithEvictionHandler(fn func(evictedSessionID string, freedBytes int)) BudgetOption {
 	return func(m *BudgetManager) {
 		m.onEvict = fn
 	}
 }
 
-// WithEvictionProtection registers a predicate identifying active/visible
-// sessions that OverflowEvictLRU avoids evicting while background sessions exist.
+// WithEvictionProtection marks active/visible sessions avoided by OverflowEvictLRU while others exist.
 func WithEvictionProtection(fn func(sessionID string) bool) BudgetOption {
 	return func(m *BudgetManager) {
 		m.isProtected = fn
 	}
 }
 
-// WithMaxPerTerminalScrollback raises the per-terminal reservation ceiling
-// above cfg.PerTerminalScrollbackBytes so user settings (e.g. 8/16 MiB) take
-// effect while default requests (<= 0) keep using PerTerminalScrollbackBytes.
+// WithMaxPerTerminalScrollback raises the per-terminal cap above cfg.PerTerminalScrollbackBytes
+// while default requests (<= 0) keep using PerTerminalScrollbackBytes.
 func WithMaxPerTerminalScrollback(maxBytes int) BudgetOption {
 	return func(m *BudgetManager) {
 		if maxBytes > 0 {
@@ -86,10 +76,7 @@ type evictionCandidate struct {
 	protected bool
 }
 
-// BudgetManager implements terminal.BudgetTracker and enforces NeoWarp
-// terminal memory and queue limits (4 MiB default per-terminal scrollback,
-// 256 MiB global scrollback across foreground sessions and runner replicas,
-// ImageLimit < 0 default, 1 MiB input queue, and 64 KiB reserved query queue).
+// BudgetManager enforces terminal scrollback (default 4 MiB/pane, 256 MiB global) and queue limits.
 type BudgetManager struct {
 	mu           sync.Mutex
 	cfg          terminal.BudgetConfig
@@ -107,9 +94,7 @@ type BudgetManager struct {
 
 var _ terminal.BudgetTracker = (*BudgetManager)(nil)
 
-// NormalizeBudgetConfig applies defaults to any unset fields in cfg.
-// Zero ImageLimitBytes is normalized to DefaultImageLimitBytes (-1) so Kitty
-// image storage stays disabled unless explicitly enabled with a positive cap.
+// NormalizeBudgetConfig fills unset defaults, mapping zero ImageLimitBytes to -1 (Kitty graphics disabled).
 func NormalizeBudgetConfig(cfg terminal.BudgetConfig) terminal.BudgetConfig {
 	def := terminal.DefaultBudgetConfig()
 	if cfg.PerTerminalScrollbackBytes <= 0 {
@@ -167,9 +152,7 @@ func (m *BudgetManager) Config() terminal.BudgetConfig {
 	return cfg
 }
 
-// EffectiveSpecBudget returns the effective BudgetConfig for a session launch
-// spec, merging spec overrides while clamping scrollback and queue bounds to
-// the manager's configured maxima.
+// EffectiveSpecBudget merges spec budget overrides clamped to the manager's configured maxima.
 func (m *BudgetManager) EffectiveSpecBudget(spec terminal.SessionLaunchSpec) terminal.BudgetConfig {
 	m.mu.Lock()
 	base := m.cfg
@@ -191,8 +174,7 @@ func (m *BudgetManager) EffectiveSpecBudget(spec terminal.SessionLaunchSpec) ter
 	return out
 }
 
-// SetDefaultPerTerminalScrollback updates the default per-terminal scrollback
-// budget used when Reserve receives requestedBytes <= 0 (clamped to maxPerTerm).
+// SetDefaultPerTerminalScrollback updates the default used when Reserve receives requestedBytes <= 0.
 func (m *BudgetManager) SetDefaultPerTerminalScrollback(bytes int) {
 	if bytes <= 0 {
 		return
@@ -208,16 +190,14 @@ func (m *BudgetManager) SetDefaultPerTerminalScrollback(bytes int) {
 	m.mu.Unlock()
 }
 
-// EnableExplicitProtection switches eviction protection to the in-lock
-// SetProtected map instead of invoking the unlocked isProtected callback.
+// EnableExplicitProtection switches eviction protection to the in-lock SetProtected map.
 func (m *BudgetManager) EnableExplicitProtection() {
 	m.mu.Lock()
 	m.useExplicit = true
 	m.mu.Unlock()
 }
 
-// SetProtected sets or clears explicit eviction protection for sessionID under
-// the budget lock so LRU eviction avoids unlock TOCTOU windows.
+// SetProtected updates in-lock eviction protection for sessionID to avoid unlock TOCTOU windows.
 func (m *BudgetManager) SetProtected(sessionID string, protected bool) {
 	if sessionID == "" {
 		return
@@ -232,8 +212,7 @@ func (m *BudgetManager) SetProtected(sessionID string, protected bool) {
 	m.mu.Unlock()
 }
 
-// Touch refreshes sessionID's LRU recency so recently viewed sessions are kept
-// ahead of idle background sessions during OverflowEvictLRU.
+// Touch refreshes sessionID's LRU recency for OverflowEvictLRU.
 func (m *BudgetManager) Touch(sessionID string) {
 	if sessionID == "" {
 		return
@@ -247,9 +226,8 @@ func (m *BudgetManager) Touch(sessionID string) {
 	m.mu.Unlock()
 }
 
-// Reserve allocates scrollback budget for sessionID. When requestedBytes <= 0,
-// PerTerminalScrollbackBytes is requested. Requests larger than the configured
-// per-terminal maximum are clamped. Re-reserving updates atomically.
+// Reserve allocates scrollback for sessionID (<= 0 uses PerTerminalScrollbackBytes,
+// > maxPerTerm is clamped); re-reserving updates atomically.
 func (m *BudgetManager) Reserve(sessionID string, requestedBytes int) (int, error) {
 	if sessionID == "" {
 		return 0, ErrEmptySessionID
@@ -436,8 +414,7 @@ func replicaKey(sessionID, replicaID string) string {
 	return sessionID + "#replica:" + replicaID
 }
 
-// ReserveReplica accounts for an additional scrollback copy held by a runner or
-// attached GUI mirror against the same global scrollback budget.
+// ReserveReplica accounts for an extra runner or GUI mirror copy against the global budget.
 func (m *BudgetManager) ReserveReplica(sessionID, replicaID string, requestedBytes int) (int, error) {
 	if sessionID == "" || replicaID == "" {
 		return 0, ErrEmptySessionID
@@ -452,8 +429,7 @@ func (m *BudgetManager) ReleaseReplica(sessionID, replicaID string) {
 	m.Release(replicaKey(sessionID, replicaID))
 }
 
-// Release frees any scrollback reservation held by sessionID. Safe to call
-// repeatedly or for unknown IDs.
+// Release frees sessionID's reservation; safe to repeat or call for unknown IDs.
 func (m *BudgetManager) Release(sessionID string) {
 	if sessionID == "" {
 		return
@@ -481,7 +457,6 @@ func (m *BudgetManager) Snapshot() terminal.BudgetSnapshot {
 	return snap
 }
 
-// Remaining returns unallocated global scrollback bytes.
 func (m *BudgetManager) Remaining() int64 {
 	m.mu.Lock()
 	rem := m.cfg.GlobalScrollbackBytes - m.used

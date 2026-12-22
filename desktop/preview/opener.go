@@ -11,12 +11,9 @@ import (
 	"github.com/Rycen7822/NeoWarp/platform/procutil"
 )
 
-// ExternalOpenSpec describes the exact shell-free OS invocation used to open
-// a file with the system default application.
 type ExternalOpenSpec = procutil.OpenSpec
 
-// ValidateExternalOpenPath verifies that nativePath is a safe, absolute path
-// eligible for OS default-app launch without shell interpolation.
+// ValidateExternalOpenPath verifies nativePath is a safe absolute path for shell-free OS launch.
 func ValidateExternalOpenPath(nativePath string) error {
 	if err := ValidatePathSafety(nativePath); err != nil {
 		return err
@@ -41,8 +38,7 @@ func ValidateExternalOpenPath(nativePath string) error {
 	}
 }
 
-// BuildExternalOpenSpec constructs a shell-free external open specification
-// for goos (never invoking cmd /c, powershell, sh -c, or bash -c).
+// BuildExternalOpenSpec constructs a shell-free OS open spec for goos (never cmd/powershell/sh).
 func BuildExternalOpenSpec(goos, nativePath string) (ExternalOpenSpec, error) {
 	if err := ValidateExternalOpenPath(nativePath); err != nil {
 		return ExternalOpenSpec{}, err
@@ -50,8 +46,7 @@ func BuildExternalOpenSpec(goos, nativePath string) (ExternalOpenSpec, error) {
 	return procutil.BuildOpenSpec(goos, nativePath)
 }
 
-// OpenWithOSDefault validates nativePath and launches the OS default handler
-// using Win32 ShellExecuteW on Windows or direct argv exec on macOS/Linux.
+// OpenWithOSDefault validates nativePath and launches the OS default handler without a shell.
 func OpenWithOSDefault(nativePath string) error {
 	spec, err := BuildExternalOpenSpec(runtime.GOOS, nativePath)
 	if err != nil {

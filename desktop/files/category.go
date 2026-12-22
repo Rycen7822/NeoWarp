@@ -9,7 +9,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// FileCategory classifies a file tree entry for icon and semantic palette mapping.
 type FileCategory string
 
 const (
@@ -79,8 +78,6 @@ func ClassifyFile(name string, isDir bool) FileCategory {
 	}
 }
 
-// IconName maps a FileCategory (and folder expansion state) to a canonical icon
-// name registered in internal/desktop/icons.
 func IconName(cat FileCategory, expanded bool) string {
 	switch cat {
 	case CategoryFolder:
@@ -107,8 +104,6 @@ func IconSVG(cat FileCategory, expanded bool) (*ui.SVG, bool) {
 	return icons.Lookup(IconName(cat, expanded))
 }
 
-// CategoryColor selects a semantic icon tint strictly from theme.DerivedPalette
-// with zero hardcoded RGB values.
 func CategoryColor(p theme.DerivedPalette, cat FileCategory) theme.RGBA {
 	switch cat {
 	case CategoryFolder:
@@ -132,7 +127,6 @@ func CategoryColor(p theme.DerivedPalette, cat FileCategory) theme.RGBA {
 	}
 }
 
-// CategoryIconColor returns a WCAG non-text contrast-checked tint for cat on surface.
 func CategoryIconColor(p theme.DerivedPalette, cat FileCategory, surface theme.RGBA) theme.RGBA {
 	return theme.ForegroundColorWithMinimumContrast(CategoryColor(p, cat), surface, theme.MinContrastNonText)
 }

@@ -24,7 +24,6 @@ const (
 	JSONRPCVersion = "2.0"
 	APIVersion     = "1"
 
-	// MaxControlMessageBytes bounds any single JSON-RPC 2.0 control frame.
 	MaxControlMessageBytes = 4 << 20
 
 	DefaultConcurrentRequests = 4
@@ -60,8 +59,7 @@ var (
 	ErrInvalidID       = errors.New("rpcv1: invalid json-rpc id")
 )
 
-// ID is a JSON-RPC 2.0 request identifier (integer or string).
-// The zero value represents an absent/null ID (used by notifications).
+// ID is a JSON-RPC 2.0 uint64 or string identifier; zero value represents null/absent.
 type ID struct {
 	set    bool
 	isStr  bool
@@ -98,7 +96,6 @@ func (id ID) String() string {
 	return strconv.FormatUint(id.numVal, 10)
 }
 
-// MarshalJSON encodes id as a JSON number, string, or null.
 func (id ID) MarshalJSON() ([]byte, error) {
 	if !id.set {
 		return []byte("null"), nil
@@ -109,7 +106,6 @@ func (id ID) MarshalJSON() ([]byte, error) {
 	return []byte(strconv.FormatUint(id.numVal, 10)), nil
 }
 
-// UnmarshalJSON decodes a JSON integer, string, or null into id.
 func (id *ID) UnmarshalJSON(data []byte) error {
 	trimmed := bytes.TrimSpace(data)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
@@ -264,8 +260,7 @@ func NewErrorResponse(id *ID, code int, message string, data any) (Response, err
 	}, nil
 }
 
-// WriteMessage writes a single newline-delimited JSON-RPC message bounded by
-// MaxControlMessageBytes.
+// WriteMessage writes one newline-delimited JSON-RPC frame bounded by MaxControlMessageBytes.
 func WriteMessage(w io.Writer, msg any) error {
 	return WriteMessageBounded(w, msg, MaxControlMessageBytes)
 }
@@ -296,9 +291,8 @@ func WriteMessageBounded(w io.Writer, msg any, maxBytes int) error {
 	return err
 }
 
-// ReadMessage reads one newline-delimited JSON message up to maxBytes
-// (defaulting to MaxControlMessageBytes when <= 0). Oversized lines are
-// rejected without unbounded allocation.
+// ReadMessage reads one newline-delimited JSON frame up to maxBytes (default MaxControlMessageBytes).
+// Oversized lines are drained and rejected without unbounded allocation.
 func ReadMessage(r *bufio.Reader, maxBytes int) ([]byte, error) {
 	if maxBytes <= 0 {
 		maxBytes = MaxControlMessageBytes

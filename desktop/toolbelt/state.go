@@ -11,7 +11,6 @@ import (
 	"github.com/egoist/mygo/ui/editor"
 )
 
-// AgentSession identifies the external CLI Agent detected in the active terminal.
 type AgentSession struct {
 	Active    bool
 	Provider  domain.Provider
@@ -30,7 +29,6 @@ func (a AgentSession) DisplayName() string {
 	return "CLI"
 }
 
-// GitSummary is the compact status representation shown in the toolbelt footer.
 type GitSummary struct {
 	Branch      string
 	Ahead       int
@@ -69,7 +67,6 @@ func SummarizeGitStatus(st workspace.RepoStatus) GitSummary {
 	}
 }
 
-// FormatAheadBehind formats compact ahead/behind counters (e.g. "↑2 ↓1").
 func (g GitSummary) FormatAheadBehind() string {
 	var parts []string
 	if g.Ahead > 0 {
@@ -91,12 +88,10 @@ func (g GitSummary) DirtyBadgeText() string {
 	return fmt.Sprintf("%d dirty", g.DirtyCount)
 }
 
-// IsRichInputShortcut reports whether (mods, key) is Ctrl+G.
 func IsRichInputShortcut(mods ui.Modifiers, key ui.Key) bool {
 	return key == ui.KeyG && mods == ui.Ctrl
 }
 
-// IsSendShortcut reports whether (mods, key) is Ctrl+Enter or Cmd+Enter.
 func IsSendShortcut(mods ui.Modifiers, key ui.Key) bool {
 	return key == ui.KeyEnter && (mods == ui.Ctrl || mods == ui.Cmd)
 }
@@ -144,9 +139,7 @@ func (st *State) Activate(agent AgentSession) {
 	st.Agent.Set(agent)
 }
 
-// DetectCommand parses command using sessions.ParseCommand; if an external CLI
-// Agent is recognized, Activate is called and true is returned. Otherwise the
-// toolbelt is deactivated and false is returned.
+// DetectCommand activates the toolbelt for a recognized CLI agent command, or deactivates it otherwise.
 func (st *State) DetectCommand(
 	command string,
 	shell domain.ShellKind,
@@ -168,8 +161,6 @@ func (st *State) DetectCommand(
 	return true
 }
 
-// Deactivate hides the Toolbelt and Rich Input drawer cleanly so all mounted
-// UI elements and layout space are reclaimed.
 func (st *State) Deactivate() {
 	if st == nil {
 		return
@@ -186,7 +177,6 @@ func (st *State) IsRichInputOpen() bool {
 	return st != nil && st.IsAgentActive() && st.RichInputOpen != nil && st.RichInputOpen.Peek()
 }
 
-// OpenRichInput expands the Rich Input drawer when an external CLI Agent is active.
 func (st *State) OpenRichInput() bool {
 	if !st.IsAgentActive() || st.RichInputOpen == nil {
 		return false
@@ -195,14 +185,12 @@ func (st *State) OpenRichInput() bool {
 	return true
 }
 
-// CloseRichInput collapses the Rich Input drawer while keeping the compact toolbelt bar.
 func (st *State) CloseRichInput() {
 	if st != nil && st.RichInputOpen != nil {
 		st.RichInputOpen.Set(false)
 	}
 }
 
-// ToggleRichInput toggles the Rich Input drawer when an agent is active.
 func (st *State) ToggleRichInput() bool {
 	if !st.IsAgentActive() || st.RichInputOpen == nil {
 		return false
@@ -226,7 +214,6 @@ func (st *State) SetGitStatus(status workspace.RepoStatus) {
 	}
 }
 
-// ClearGitStatus hides the Git status chip (e.g. outside a Git repository).
 func (st *State) ClearGitStatus() {
 	if st == nil {
 		return
@@ -264,8 +251,7 @@ func (st *State) ClearDraft() {
 	st.Editor.Buffer.Reset("")
 }
 
-// SendDraft dispatches the non-empty multiline draft via onSend and clears the
-// editor buffer. Empty or whitespace-only drafts are ignored and return false.
+// SendDraft dispatches a non-blank draft via onSend and clears the buffer; returns false if blank.
 func (st *State) SendDraft(onSend func(string)) bool {
 	text := st.DraftText()
 	if strings.TrimSpace(text) == "" {

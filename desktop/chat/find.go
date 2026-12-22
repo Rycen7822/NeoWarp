@@ -14,8 +14,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// FindMatch locates one case-insensitive search hit across loaded or
-// host-backed transcript history, including fold containers to auto-expand.
 type FindMatch struct {
 	MessageID   string
 	Sequence    int64
@@ -91,9 +89,7 @@ func NewFindState() *FindState {
 	}
 }
 
-// ScanRowMatches returns all case-insensitive hits inside row's text and tool
-// blocks, tagging TurnID, ToolRunKey, and InUserFold so RevealFindMatch can
-// expand collapsed containers automatically.
+// ScanRowMatches returns case-insensitive hits in row tagged with fold containers for RevealFindMatch.
 func ScanRowMatches(row *MessageRow, query string) []FindMatch {
 	q := strings.ToLower(strings.TrimSpace(query))
 	if row == nil || q == "" {
@@ -309,9 +305,7 @@ func anchorFindResult(q string, hit *FindMatch) FindResult {
 	return res
 }
 
-// RunTwoPhaseFind runs Orca's two-phase transcript search synchronously:
-// Phase 1 scans anchor-first (wrapping around) to pick the nearest hit quickly;
-// Phase 2 aggregates full counts across all loaded rows plus host-backed history.
+// RunTwoPhaseFind runs anchor-first nearest-hit scan followed by full loaded + host history aggregation.
 func RunTwoPhaseFind(state *SessionState, actions ChatActions, query, anchorID string) FindResult {
 	q := strings.TrimSpace(query)
 	if state == nil || q == "" {
@@ -338,9 +332,8 @@ func RunTwoPhaseFind(state *SessionState, actions ChatActions, query, anchorID s
 	return applyMergedFind(state, actions, scanRows, historyHits, q, firstAnchorHit)
 }
 
-// StartTwoPhaseFind runs Phase 1 anchor search immediately on the UI thread and
-// dispatches host-backed SearchHistory asynchronously onto a background worker,
-// applying Phase 2 results on the UI thread via state.Post if still current.
+// StartTwoPhaseFind runs Phase 1 anchor scan on the UI thread and dispatches host SearchHistory
+// asynchronously, applying Phase 2 via state.Post only if the search generation is still current.
 func StartTwoPhaseFind(state *SessionState, actions ChatActions, query, anchorID string) FindResult {
 	q := strings.TrimSpace(query)
 	if state == nil || q == "" {
@@ -483,8 +476,6 @@ func mergeFindPhase(rows []*MessageRow, historyHits []FindMatch, q string, first
 	}
 }
 
-// StepFindMatch moves the active match forward (+1) or backward (-1) with
-// wrap-around and reveals the target row after expanding any folded containers.
 func StepFindMatch(state *SessionState, actions ChatActions, delta int) (FindMatch, bool) {
 	if state == nil || state.Find == nil {
 		return FindMatch{}, false
@@ -509,8 +500,7 @@ func StepFindMatch(state *SessionState, actions ChatActions, delta int) (FindMat
 	return m, true
 }
 
-// RevealFindMatch automatically expands folded TurnFold, ToolRun, and
-// UserMessageFold containers before scrolling the target message into view.
+// RevealFindMatch expands folded turn, tool-run, and user containers before scrolling to m.
 func RevealFindMatch(state *SessionState, actions ChatActions, m FindMatch) bool {
 	if state == nil || m.MessageID == "" {
 		return false

@@ -179,9 +179,8 @@ func (s *Store) GetState(ctx context.Context, sessionID string) (State, error) {
 	return st, err
 }
 
-// RecordCommandReceipt inserts an idempotent receipt or returns the existing
-// one. Returns ErrReceiptConflict if (operation_id, caller_key) already exists
-// with a different method or fingerprint.
+// RecordCommandReceipt inserts or returns an idempotent receipt; returns
+// ErrReceiptConflict if (operation_id, caller_key) exists with a different method/fingerprint.
 func (s *Store) RecordCommandReceipt(ctx context.Context, rec CommandReceipt) (CommandReceipt, bool, error) {
 	if rec.OperationID == "" || rec.CallerKey == "" || rec.SessionID == "" ||
 		rec.Method == "" || rec.Fingerprint == "" {
@@ -490,9 +489,8 @@ func (s *Store) ReadOutlineCache(ctx context.Context, sessionID, epoch string) (
 	return out, err
 }
 
-// ReadHistoryPage returns an atomic single-transaction snapshot of head cursor,
-// bounded item window (never splitting whole sequences or subagent groups),
-// latest turn, and subagent roster.
+// ReadHistoryPage returns a single-tx snapshot of head cursor, bounded items
+// (never splitting sequences or subagent groups), latest turn, and subagent roster.
 func (s *Store) ReadHistoryPage(ctx context.Context, sessionID string, req HistoryPageRequest) (HistoryPage, error) {
 	if sessionID == "" {
 		return HistoryPage{}, fmt.Errorf("%w: session_id is required", ErrInvalidArgument)

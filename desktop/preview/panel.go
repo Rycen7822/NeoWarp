@@ -25,7 +25,6 @@ import (
 )
 
 const (
-	// ZoomMin, ZoomMax, ZoomDefault, and ZoomStep govern independent preview text zoom.
 	ZoomMin     float32 = 0.5
 	ZoomMax     float32 = 2.5
 	ZoomDefault float32 = 1.0
@@ -47,7 +46,6 @@ const (
 	ModeSQLite
 )
 
-// PreviewError describes a structured in-panel error card without crashing UI.
 type PreviewError struct {
 	Code   string
 	Title  string
@@ -55,33 +53,23 @@ type PreviewError struct {
 	Path   string
 }
 
-// ErrLargeFileReadOnly is returned when attempting to enable editing on a
-// truncated >4 MiB file preview.
 var ErrLargeFileReadOnly = errors.New("preview: large truncated file is read-only")
 
 type PanelConfig struct {
-	Tokens       kit.Tokens
-	Host         workspace.Host
-	Workspace    workspace.Workspace
-	Mapper       workspace.PathMapper
-	LSP          workspace.LSPManager
-	MaxTextBytes int64
-	ImageLimits  ImageLimits
-	// ImageDecoder optionally overrides DecodeBoundedImage (useful for deterministic
-	// cancellation tests).
-	ImageDecoder func(ctx context.Context, data []byte, limits ImageLimits) (*DecodedImage, error)
-	// ImageFileDecoder optionally overrides DecodeBoundedImageFile.
+	Tokens           kit.Tokens
+	Host             workspace.Host
+	Workspace        workspace.Workspace
+	Mapper           workspace.PathMapper
+	LSP              workspace.LSPManager
+	MaxTextBytes     int64
+	ImageLimits      ImageLimits
+	ImageDecoder     func(ctx context.Context, data []byte, limits ImageLimits) (*DecodedImage, error)
 	ImageFileDecoder func(ctx context.Context, nativePath string, limits ImageLimits) (*DecodedImage, error)
-	// OnCopy receives formatted clipboard text from the header Copy Path button.
-	OnCopy func(text string) error
-	// OnOpenExternal handles opening the current preview target in the OS default app.
-	OnOpenExternal func(link ResolvedLink) error
-	// OnClose is invoked after ClosePreview runs.
-	OnClose func()
+	OnCopy           func(text string) error
+	OnOpenExternal   func(link ResolvedLink) error
+	OnClose          func()
 }
 
-// PanelState owns the reactive state, editor buffer, bounded image buffer,
-// async decode cancellation, zoom scale, and word-wrap toggle for the right preview pane.
 type PanelState struct {
 	workspace    workspace.Workspace
 	mapper       workspace.PathMapper
@@ -220,8 +208,6 @@ func resolveTargetPath(link ResolvedLink) string {
 	return link.HostPath
 }
 
-// SetTokens updates the preview panel's design-system palette and terminal font
-// live (e.g. when switching between Dark/Campbell/Light themes or changing font).
 func (ps *PanelState) SetTokens(tokens kit.Tokens) {
 	t := kit.ResolveTokens(tokens)
 	baseFontSize, edTh := resolveEditorAppearance(t)
@@ -243,7 +229,6 @@ func (ps *PanelState) SetTokens(tokens kit.Tokens) {
 	}
 }
 
-// OpenLink opens link in bounded text, async image, or native dataview preview.
 func (ps *PanelState) OpenLink(ctx context.Context, link ResolvedLink) error {
 	if err := ValidateLinkTarget(link); err != nil {
 		ps.setError(link, classifyPreviewError(link.HostPath, err))
@@ -268,8 +253,6 @@ func (ps *PanelState) OpenLink(ctx context.Context, link ResolvedLink) error {
 	}
 }
 
-// OpenTextFile loads a bounded read-only text/code preview from disk, degrading
-// files larger than MaxTextBytes cleanly without OOMing UI.
 func (ps *PanelState) OpenTextFile(ctx context.Context, link ResolvedLink) error {
 	return ps.openText(link, func() (TextLoadResult, error) {
 		return LoadBoundedTextFile(ctx, resolveTargetPath(link), ps.maxTextBytes)
@@ -335,10 +318,7 @@ func (ps *PanelState) applyTextResult(link ResolvedLink, res TextLoadResult) {
 	ps.publishFullSignals(ModeText, displayPath(link), formatTextMeta(res), res.Truncated, nil)
 }
 
-// SetEditable transitions a loaded non-truncated text preview between
-// read-only preview mode and editable code editor mode. Entering editable mode
-// lazily acquires an on-demand LSP reference (when LSPManager is configured);
-// returning to read-only mode or switching/closing releases it cleanly.
+// SetEditable toggles edit mode for non-truncated text previews, acquiring/releasing on-demand LSP refs.
 func (ps *PanelState) SetEditable(ctx context.Context, editable bool) error {
 	ps.mu.Lock()
 	if ps.mode != ModeText {
@@ -402,16 +382,13 @@ func (ps *PanelState) releaseLSP() {
 	}
 }
 
-// OpenImageAsync starts a cancelable background decode of link's image file.
-// Any prior in-flight decode is canceled and any resident image pixel buffer is
-// released immediately on switch.
+// OpenImageAsync cancels any prior decode, releases resident pixel buffers, and decodes link asynchronously.
 func (ps *PanelState) OpenImageAsync(ctx context.Context, link ResolvedLink) <-chan error {
 	return ps.startImageDecode(ctx, link, func(runCtx context.Context) (*DecodedImage, error) {
 		return ps.imageFileDec(runCtx, resolveTargetPath(link), ps.imageLimits)
 	})
 }
 
-// OpenImageBytesAsync starts a cancelable background decode of raw image bytes.
 func (ps *PanelState) OpenImageBytesAsync(
 	ctx context.Context,
 	link ResolvedLink,
@@ -507,9 +484,7 @@ func (ps *PanelState) startImageDecode(
 	return done
 }
 
-// ClosePreview cancels any in-flight decode, releases pixel buffers and any
-// active LSP reference immediately, clears the preview editor buffer, and
-// resets the panel to ModeEmpty.
+// ClosePreview cancels any decode, releases pixel buffers and LSP refs, and resets to ModeEmpty.
 func (ps *PanelState) ClosePreview() {
 	ps.releaseLSP()
 	ps.mu.Lock()
@@ -593,8 +568,7 @@ func (ps *PanelState) setError(link ResolvedLink, pErr *PreviewError) {
 	ps.publishFullSignals(ModeError, displayPath(link), "", false, pErr)
 }
 
-// SetZoom sets the preview panel's independent text zoom scale, clamped to
-// [ZoomMin, ZoomMax]. Never alters global UIFont or TerminalFont tokens.
+// SetZoom clamps independent preview text zoom to [ZoomMin, ZoomMax] without altering global fonts.
 func (ps *PanelState) SetZoom(scale float32) float32 {
 	clamped := clampZoom(scale)
 	ps.mu.Lock()
@@ -628,7 +602,6 @@ func (ps *PanelState) ZoomScale() float32 {
 	return ps.zoomScale
 }
 
-// EffectiveFontSize returns the zoomed font size in DIPs applied to the preview editor.
 func (ps *PanelState) EffectiveFontSize() float32 {
 	return ps.baseFontSize * ps.ZoomScale()
 }
@@ -664,8 +637,7 @@ func (ps *PanelState) LineNumbers() editor.LineNumbers {
 	return ps.editorState.LineNumbers
 }
 
-// CopyPath copies the active preview file path formatted via PathMapper.ClipboardForm
-// (WSL paths become Linux absolute paths).
+// CopyPath copies the active path via PathMapper.ClipboardForm (Linux paths on WSL).
 func (ps *PanelState) CopyPath() (string, error) {
 	ps.mu.Lock()
 	link := ps.currentLink
@@ -715,21 +687,18 @@ func (ps *PanelState) ReadOnly() bool {
 	return ps.readOnly
 }
 
-// TotalBytes returns the full file size (text) or decoded RGBA byte count (image).
 func (ps *PanelState) TotalBytes() int64 {
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
 	return ps.totalBytes
 }
 
-// DisplayedBytes returns the bounded byte count loaded into the editor or image buffer.
 func (ps *PanelState) DisplayedBytes() int64 {
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
 	return ps.displayBytes
 }
 
-// ActiveDecodedBytes returns the currently resident decoded image pixel buffer size.
 func (ps *PanelState) ActiveDecodedBytes() int64 {
 	return ps.activeDecodedBytes.Load()
 }
@@ -755,10 +724,6 @@ type PanelProps struct {
 	Title        string
 }
 
-// Panel renders the right-hand file/image preview panel with a ruler-sized
-// header bar, start-elided path, independent text zoom controls, word-wrap
-// toggle, copy-path action, bounded editor, bounded image canvas, and graceful
-// in-panel error card.
 func Panel(props PanelProps) ui.Element {
 	t := kit.ResolveTokens(props.Tokens)
 	r := t.Ruler

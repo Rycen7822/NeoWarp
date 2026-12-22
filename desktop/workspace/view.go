@@ -18,10 +18,8 @@ const (
 	activePaneTriangleSize float32 = 14
 )
 
-// View renders the active tab's binary SplitTree of native plugins/terminal
-// views inside a MyGo ui.View tree. Switching tabs unmounts hidden views and
-// mounts the newly active tab's tree; focus/OSC 133 updates repaint overlays
-// without remounting live terminal views.
+// View renders the active tab's SplitTree of native terminals inside a MyGo ui.View.
+// Switching tabs unmounts hidden views; focus/OSC 133 overlays repaint without remounting.
 func (w *Workspace) View() {
 	ui.OnCleanup(w.uiCtx.Bind(ui.Current()))
 	if w.overlayDirty.Load() {

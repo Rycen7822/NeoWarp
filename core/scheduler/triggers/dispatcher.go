@@ -24,7 +24,6 @@ const (
 	defaultTickResolution  = 50 * time.Millisecond
 )
 
-// TriggerEvent is emitted when an opted-in schedule or webhook trigger fires.
 type TriggerEvent struct {
 	TriggerID   string                     `json:"trigger_id"`
 	WorkspaceID string                     `json:"workspace_id"`
@@ -50,7 +49,6 @@ type noopOSWakeAdapter struct{}
 func (noopOSWakeAdapter) Install(context.Context, integrationsv1.TriggerSpec) error { return nil }
 func (noopOSWakeAdapter) Uninstall(context.Context, string) error                   { return nil }
 
-// WebhookDelivery represents an inbound webhook event to deduplicate and dispatch.
 type WebhookDelivery struct {
 	DeliveryID         string    `json:"delivery_id"`
 	TriggerID          string    `json:"trigger_id"`
@@ -68,7 +66,6 @@ type WebhookResult struct {
 
 type Option func(*Dispatcher)
 
-// WithClock overrides the clock (useful for deterministic monotonic jump tests).
 func WithClock(clock Clock) Option {
 	return func(d *Dispatcher) {
 		if clock != nil {
@@ -83,7 +80,6 @@ func WithHandler(handler EventHandler) Option {
 	}
 }
 
-// WithOSWakeAdapter overrides the host OS wake installer.
 func WithOSWakeAdapter(adapter OSWakeAdapter) Option {
 	return func(d *Dispatcher) {
 		if adapter != nil {
@@ -92,7 +88,6 @@ func WithOSWakeAdapter(adapter OSWakeAdapter) Option {
 	}
 }
 
-// WithMaxDedupEntries sets the bounded webhook delivery deduplication capacity.
 func WithMaxDedupEntries(limit int) Option {
 	return func(d *Dispatcher) {
 		if limit > 0 {
@@ -101,7 +96,6 @@ func WithMaxDedupEntries(limit int) Option {
 	}
 }
 
-// WithTickResolution sets the polling interval of the background schedule worker.
 func WithTickResolution(res time.Duration) Option {
 	return func(d *Dispatcher) {
 		if res > 0 {
@@ -137,9 +131,8 @@ type dedupOrderItem struct {
 	gen uint64
 }
 
-// Dispatcher manages opt-in OS wake, schedule, and webhook triggers.
-// Zero startup daemons and zero background workers run by default until
-// explicitly opted-in and started.
+// Dispatcher manages opt-in OS wake, schedule, and webhook triggers; zero startup
+// daemons or background workers run until explicitly opted in and started.
 type Dispatcher struct {
 	mu              sync.Mutex
 	clock           Clock
@@ -186,9 +179,8 @@ func NewDispatcher(opts ...Option) *Dispatcher {
 	return d
 }
 
-// Register validates and stores a trigger specification.
-// It never spawns a startup daemon or background worker when the trigger is
-// disabled or the dispatcher has not been explicitly started.
+// Register validates and stores spec without spawning daemons or workers when
+// the trigger is disabled or the dispatcher has not been started.
 func (d *Dispatcher) Register(ctx context.Context, spec integrationsv1.TriggerSpec) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -256,9 +248,8 @@ func (d *Dispatcher) Register(ctx context.Context, spec integrationsv1.TriggerSp
 	return d.reconcileScheduleLoop(ctx)
 }
 
-// Unregister removes a trigger and tears down any installed OS wake registration.
-// When the last enabled opt-in schedule trigger is removed, the background
-// schedule worker is deterministically stopped to 0 active workers.
+// Unregister removes a trigger and its OS wake registration, stopping the
+// background schedule worker when the last enabled schedule trigger is removed.
 func (d *Dispatcher) Unregister(ctx context.Context, triggerID string) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -290,7 +281,6 @@ func (d *Dispatcher) Unregister(ctx context.Context, triggerID string) error {
 	return d.reconcileScheduleLoop(ctx)
 }
 
-// List returns all registered trigger specifications ordered by TriggerID.
 func (d *Dispatcher) List(ctx context.Context) ([]integrationsv1.TriggerSpec, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -325,9 +315,8 @@ func (d *Dispatcher) ActiveWorkers() int {
 	return int(d.activeWorkers.Load())
 }
 
-// Start activates opt-in schedule workers and OS wake adapters.
-// If no enabled opted-in schedule triggers are registered, zero background
-// schedule workers are spawned.
+// Start activates opt-in schedule workers and OS wake adapters; zero workers
+// spawn when no enabled opted-in schedule triggers are registered.
 func (d *Dispatcher) Start(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -378,10 +367,8 @@ func (d *Dispatcher) Stop(ctx context.Context) error {
 	return d.reconcileScheduleLoop(ctx)
 }
 
-// Tick evaluates due schedule triggers once using strictly monotonic elapsed
-// time. Wall-clock jumps cannot trigger false fires or stall schedules, and
-// large forward monotonic jumps (e.g. OS sleep/wake) coalesce into at most one
-// fire per trigger.
+// Tick evaluates due schedule triggers using monotonic time so wall-clock jumps
+// never cause false fires and large sleep/wake jumps coalesce to at most one fire.
 func (d *Dispatcher) Tick(ctx context.Context) (int, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, err

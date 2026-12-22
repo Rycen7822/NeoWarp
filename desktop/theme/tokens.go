@@ -1,25 +1,18 @@
-// Package theme defines design-system color, palette, diff, and layout ruler
-// contracts aligned with fixtures/ui-reference/ui-tokens.json alongside MyGo
-// UI/terminal/editor theme adapters.
+// Package theme defines design-system color palettes, layout rulers, and MyGo theme adapters.
 package theme
 
 import "fmt"
 
 const (
-	// DefaultDarkThemeID is the canonical default dark theme (Windows Terminal Campbell).
 	DefaultDarkThemeID  = "windows_terminal_campbell"
 	DefaultLightThemeID = "light"
-	// FallbackThemeID is used when a configured theme ID cannot be resolved.
-	FallbackThemeID = DefaultDarkThemeID
+	FallbackThemeID     = DefaultDarkThemeID
 
-	// IconStrokeWidthPX is the uniform stroke width for linear 16px SVG icons.
 	IconStrokeWidthPX float32 = 1.5
-	// IconGridSizePX is the base grid size for NeoWarp linear SVG icons.
-	IconGridSizePX = 16
+	IconGridSizePX            = 16
 )
 
-// RGBA represents an 8-bit sRGB color with straight (non-premultiplied) alpha.
-// The zero value (A == 0) denotes transparent or unset.
+// RGBA is an 8-bit sRGB color with straight (non-premultiplied) alpha; A == 0 means transparent or unset.
 type RGBA struct {
 	R uint8 `json:"r"`
 	G uint8 `json:"g"`
@@ -27,12 +20,10 @@ type RGBA struct {
 	A uint8 `json:"a"`
 }
 
-// RGB constructs an opaque RGBA color (A == 255).
 func RGB(r, g, b uint8) RGBA {
 	return RGBA{R: r, G: g, B: b, A: 255}
 }
 
-// Solid returns c with alpha forced to 255 (opaque).
 func (c RGBA) Solid() RGBA {
 	c.A = 255
 	return c
@@ -43,7 +34,6 @@ func (c RGBA) WithAlpha(a uint8) RGBA {
 	return c
 }
 
-// Hex formats c as "#RRGGBB" when opaque or "#RRGGBBAA" when translucent.
 func (c RGBA) Hex() string {
 	if c.A == 255 {
 		return fmt.Sprintf("#%02X%02X%02X", c.R, c.G, c.B)
@@ -51,12 +41,10 @@ func (c RGBA) Hex() string {
 	return c.HexRGBA()
 }
 
-// HexRGBA always formats c as "#RRGGBBAA".
 func (c RGBA) HexRGBA() string {
 	return fmt.Sprintf("#%02X%02X%02X%02X", c.R, c.G, c.B, c.A)
 }
 
-// Ansi8 holds one 8-color ANSI bank (normal or bright).
 type Ansi8 struct {
 	Black   RGBA `json:"black"`
 	Red     RGBA `json:"red"`
@@ -68,14 +56,11 @@ type Ansi8 struct {
 	White   RGBA `json:"white"`
 }
 
-// Ansi16 holds the 16 standard terminal ANSI colors.
 type Ansi16 struct {
 	Normal Ansi8 `json:"normal"`
 	Bright Ansi8 `json:"bright"`
 }
 
-// Array returns the 16 ANSI colors in standard xterm index order
-// (0..7 normal, 8..15 bright).
 func (a Ansi16) Array() [16]RGBA {
 	return [16]RGBA{
 		a.Normal.Black,
@@ -97,8 +82,6 @@ func (a Ansi16) Array() [16]RGBA {
 	}
 }
 
-// ThemeInput is the minimal theme definition from which all UI surfaces,
-// text ramps, borders, overlays, and diff palettes are derived.
 type ThemeInput struct {
 	ID         string `json:"id,omitempty"`
 	Name       string `json:"name"`
@@ -111,8 +94,6 @@ type ThemeInput struct {
 	ANSI   Ansi16 `json:"ansi"`
 }
 
-// EffectiveCursor returns Cursor when set (A > 0), otherwise Accent per
-// ui-tokens.json cursor_fallback_rule.
 func (t ThemeInput) EffectiveCursor() RGBA {
 	if t.Cursor.A == 0 {
 		return t.Accent
@@ -120,7 +101,6 @@ func (t ThemeInput) EffectiveCursor() RGBA {
 	return t.Cursor
 }
 
-// DiffPalette holds Codex CLI true-color diff background tokens.
 type DiffPalette struct {
 	AddedLine     RGBA `json:"added_line"`
 	AddedInline   RGBA `json:"added_inline"`
@@ -128,7 +108,6 @@ type DiffPalette struct {
 	RemovedInline RGBA `json:"removed_inline"`
 }
 
-// DarkDiffPalette returns the Codex CLI dark diff palette (luminance <= 0.5).
 func DarkDiffPalette() DiffPalette {
 	return DiffPalette{
 		AddedLine:     RGB(0x21, 0x3A, 0x2B),
@@ -138,7 +117,6 @@ func DarkDiffPalette() DiffPalette {
 	}
 }
 
-// LightDiffPalette returns the Codex CLI light diff palette (luminance > 0.5).
 func LightDiffPalette() DiffPalette {
 	return DiffPalette{
 		AddedLine:     RGB(0xDA, 0xFB, 0xE1),
@@ -148,8 +126,7 @@ func LightDiffPalette() DiffPalette {
 	}
 }
 
-// LayoutRuler defines the canonical NeoWarp layout dimensions in
-// logical DIPs so UI kit primitives never hardcode ad-hoc sizes.
+// LayoutRuler holds canonical layout dimensions in logical DIPs.
 type LayoutRuler struct {
 	TitleBarHeight         int `json:"title_bar_height_px"`
 	TabBarHeight           int `json:"tab_bar_height_px"`
@@ -169,8 +146,6 @@ type LayoutRuler struct {
 	WindowMinHeight        int `json:"window_min_height_px"`
 }
 
-// DefaultLayoutRuler returns the canonical NeoWarp layout ruler
-// (42px chrome/headers, 400/300px resizable sidebar, 1px split divider).
 func DefaultLayoutRuler() LayoutRuler {
 	return LayoutRuler{
 		TitleBarHeight:         42,
@@ -192,11 +167,7 @@ func DefaultLayoutRuler() LayoutRuler {
 	}
 }
 
-// DerivedPalette holds all semantic UI, overlay, status, and diff colors
-// derived from a single ThemeInput per fixtures/ui-reference/ui-tokens.json.
 type DerivedPalette struct {
-	// Surfaces and neutral steps blended from Background toward Foreground
-	// at 5 / 10 / 15 / 20 / 40 / 60 / 90 percent.
 	Surface1 RGBA `json:"surface_1"`
 	Surface2 RGBA `json:"surface_2"`
 	Surface3 RGBA `json:"surface_3"`
@@ -205,13 +176,11 @@ type DerivedPalette struct {
 	Neutral6 RGBA `json:"neutral_6"`
 	Neutral7 RGBA `json:"neutral_7"`
 
-	// Four-tier text ramp on the primary background (90 / 60 / 40 / 20 percent).
 	TextMain     RGBA `json:"text_main"`
 	TextSub      RGBA `json:"text_sub"`
 	TextHint     RGBA `json:"text_hint"`
 	TextDisabled RGBA `json:"text_disabled"`
 
-	// Interactive button and accent states (hover 10%, active 20%).
 	ButtonHover   RGBA `json:"button_hover"`
 	ButtonActive  RGBA `json:"button_active"`
 	AccentHover   RGBA `json:"accent_hover"`
@@ -225,19 +194,16 @@ type DerivedPalette struct {
 	SplitPaneBorder     RGBA `json:"split_pane_border"`
 	UnfocusedHeaderDim  RGBA `json:"unfocused_header_dim"`
 
-	// Fixed semantic status colors (#C28000 / #BC362A / #E5A01A / #1CA05A).
 	StatusWarning RGBA `json:"status_warning"`
 	StatusError   RGBA `json:"status_error"`
 	StatusYellow  RGBA `json:"status_yellow"`
 	StatusGreen   RGBA `json:"status_green"`
 
-	// Diff holds the luminance-selected Codex CLI diff palette.
 	Diff DiffPalette `json:"diff"`
 
 	Raw ThemeInput `json:"raw"`
 }
 
-// TextTier selects one of the four text opacity levels (90/60/40/20%).
 type TextTier uint8
 
 const (
@@ -247,8 +213,6 @@ const (
 	TextTierDisabled
 )
 
-// Deriver computes a complete DerivedPalette from a minimal ThemeInput
-// following the exact color math in fixtures/ui-reference/ui-tokens.json.
 type Deriver interface {
 	Derive(input ThemeInput) DerivedPalette
 }
@@ -259,14 +223,11 @@ func (f DeriverFunc) Derive(input ThemeInput) DerivedPalette {
 	return f(input)
 }
 
-// Theme provides semantic color tokens, layout ruler dimensions, and
-// contrast-aware text selection to desktop UI primitives.
 type Theme interface {
 	ID() string
 	Name() string
 	IsLight() bool
 	Palette() DerivedPalette
 	Ruler() LayoutRuler
-	// TextOn picks the WCAG-compliant foreground color on surface at tier.
 	TextOn(surface RGBA, tier TextTier) RGBA
 }

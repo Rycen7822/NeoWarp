@@ -430,9 +430,8 @@ func BuildWindowsCmdShimCommandLine(program string, args []string) (string, erro
 	return tail, nil
 }
 
-// ResolveLaunch prepares a cross-platform launch plan (strict PATH lookup,
-// .cmd shim resolution or cmd.exe fallback, sibling Node PATH pairing, and
-// case-insensitive Windows environment deduplication).
+// ResolveLaunch builds a cross-platform launch plan (strict PATH lookup, .cmd
+// shim bypass or fallback, sibling Node PATH pairing, and Windows env dedup).
 func ResolveLaunch(spec LaunchSpec, goos string) (ResolvedLaunch, error) {
 	return resolveLaunch(spec, goos, defaultIsRegularFile, os.ReadFile)
 }

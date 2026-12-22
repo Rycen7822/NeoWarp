@@ -143,8 +143,8 @@ func TestASTZeroWebViewNetworkExecAndHardcodedRGB(t *testing.T) {
 			return true
 		})
 	}
-	if checked < 5 {
-		t.Fatalf("checked %d source files, want >= 5", checked)
+	if checked < 4 {
+		t.Fatalf("checked %d source files, want >= 4", checked)
 	}
 }
 

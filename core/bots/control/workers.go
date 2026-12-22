@@ -11,15 +11,11 @@ import (
 )
 
 const (
-	// DispatchHandlePrefix prefixes unified worker handles ("dispatch:<id>").
-	DispatchHandlePrefix = "dispatch:"
-	// DefaultAutoReleaseDelay schedules worker terminal release 2m after settlement.
+	DispatchHandlePrefix    = "dispatch:"
 	DefaultAutoReleaseDelay = 2 * time.Minute
-	// DefaultWorkerReadLimit caps bytes returned by one WorkerRead call.
-	DefaultWorkerReadLimit = 32768
+	DefaultWorkerReadLimit  = 32768
 )
 
-// WorkerState enumerates bot_worker_dispatches lifecycle states.
 type WorkerState string
 
 const (
@@ -34,7 +30,6 @@ const (
 	WorkerStateAbandoned    WorkerState = "abandoned"
 )
 
-// ArchiveKind enumerates bot_worker_archives snapshot kinds.
 type ArchiveKind string
 
 const (
@@ -44,11 +39,9 @@ const (
 )
 
 var (
-	ErrWorkerNotFound       = errors.New("bots/control: worker dispatch not found")
-	ErrWorkerAlreadySettled = errors.New("bots/control: worker already settled")
-	// ErrWorkerNotSettled indicates WorkerRelease was called before worker settlement.
-	ErrWorkerNotSettled = errors.New("bots/control: worker is not yet settled")
-	// ErrWorkerOutputUnavailable indicates neither live output nor archive exists.
+	ErrWorkerNotFound          = errors.New("bots/control: worker dispatch not found")
+	ErrWorkerAlreadySettled    = errors.New("bots/control: worker already settled")
+	ErrWorkerNotSettled        = errors.New("bots/control: worker is not yet settled")
 	ErrWorkerOutputUnavailable = errors.New("bots/control: worker output unavailable")
 )
 
@@ -184,9 +177,8 @@ type ReleaseResult struct {
 	Archived   bool   `json:"archived"`
 }
 
-// WorkerStart creates a run (if absent), optionally provisions an isolated
-// background worktree (`activate=false`), records bot_worker_dispatches, and
-// auto-links the worker to ItemUID when provided.
+// WorkerStart creates a run if absent, optionally provisions a background worktree
+// (activate=false), persists bot_worker_dispatches, and auto-links ItemUID if set.
 func (o *Orchestrator) WorkerStart(ctx context.Context, req WorkerStartRequest) (WorkerDispatch, error) {
 	if strings.TrimSpace(req.BotID) == "" || strings.TrimSpace(req.Agent) == "" || strings.TrimSpace(req.Spec) == "" {
 		return WorkerDispatch{}, fmt.Errorf("%w: bot_id, agent, and spec are required", ErrInvalidArgument)
@@ -355,8 +347,7 @@ func (o *Orchestrator) WorkerList(ctx context.Context, f WorkerListFilter) ([]Wo
 }
 
 // SettleWorkerDone atomically records a non-empty worker_done message, settles
-// the dispatch to succeeded|failed, schedules 2m auto_release_at unless
-// keep_open is set, and archives readable output when provided.
+// succeeded|failed, schedules 2m auto_release_at unless keep_open, and archives output.
 func (o *Orchestrator) SettleWorkerDone(ctx context.Context, req WorkerDoneRequest) (WorkerSettlement, error) {
 	id := normalizeDispatchID(req.DispatchID)
 	if id == "" {
@@ -480,9 +471,8 @@ func (o *Orchestrator) SettleWorkerDone(ctx context.Context, req WorkerDoneReque
 	return settled, nil
 }
 
-// SettleFailedWorkerTurn atomically settles an unrecoverable provider turn
-// failure as failed and sends one deduplicated escalation to the coordinator
-// mailbox, refusing if already settled or stopped.
+// SettleFailedWorkerTurn atomically settles an unrecoverable turn failure as failed
+// and sends one deduplicated coordinator escalation, refusing if already settled/stopped.
 func (o *Orchestrator) SettleFailedWorkerTurn(ctx context.Context, req FailedTurnRequest) (TurnFailureSettlementResult, error) {
 	id := normalizeDispatchID(req.DispatchID)
 	if id == "" || strings.TrimSpace(req.TurnKey) == "" {
@@ -598,9 +588,8 @@ func (o *Orchestrator) WorkerKeepOpen(ctx context.Context, dispatchID, callerFP,
 	return disp, err
 }
 
-// WorkerRelease archives output into bot_worker_archives so WorkerRead still
-// succeeds afterward, releases the worker runtime resource, and clears
-// keep_open/auto_release_at without touching the Git worktree.
+// WorkerRelease archives output to bot_worker_archives for later WorkerRead,
+// releases the runtime resource, and clears keep_open/auto_release_at without touching git.
 func (o *Orchestrator) WorkerRelease(ctx context.Context, dispatchID, callerFP, requestID string) (ReleaseResult, error) {
 	id := normalizeDispatchID(dispatchID)
 	hash := PayloadDigest(map[string]string{"dispatch": id})

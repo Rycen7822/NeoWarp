@@ -23,17 +23,12 @@ const (
 )
 
 var (
-	// ErrPromptNotFound indicates the requested prompt ID does not exist or has expired.
-	ErrPromptNotFound = errors.New("chat: prompt not found")
-	// ErrPromptSettled indicates the target prompt has already reached a terminal state.
-	ErrPromptSettled = errors.New("chat: prompt already settled")
-	// ErrInvalidPrompt indicates a malformed prompt or cyclic/backward WhenCondition.
-	ErrInvalidPrompt = errors.New("chat: invalid prompt")
-	// ErrPermissionRuleNotFound indicates no persisted or session permission rule matched ruleID.
+	ErrPromptNotFound         = errors.New("chat: prompt not found")
+	ErrPromptSettled          = errors.New("chat: prompt already settled")
+	ErrInvalidPrompt          = errors.New("chat: invalid prompt")
 	ErrPermissionRuleNotFound = errors.New("chat: permission rule not found")
 )
 
-// PromptKind distinguishes tool approvals, multi-step questions, and structured forms.
 type PromptKind string
 
 const (
@@ -42,7 +37,6 @@ const (
 	PromptKindForm     PromptKind = "form"
 )
 
-// PromptStatus tracks the lifecycle state of a unified interactive prompt.
 type PromptStatus string
 
 const (
@@ -52,7 +46,6 @@ const (
 	PromptStatusCancelled PromptStatus = "cancelled"
 )
 
-// PromptScope controls how long an approval decision applies.
 type PromptScope string
 
 const (
@@ -61,7 +54,6 @@ const (
 	PromptScopeProject PromptScope = "project"
 )
 
-// PromptOption is one selectable choice in a question or form field.
 type PromptOption struct {
 	ID          string `json:"id"`
 	Label       string `json:"label"`
@@ -69,14 +61,12 @@ type PromptOption struct {
 	Recommended bool   `json:"recommended,omitempty"`
 }
 
-// WhenCondition gates visibility of a question/form field on an earlier field's value.
 type WhenCondition struct {
 	Key   string `json:"key"`
 	Op    string `json:"op"`
 	Value any    `json:"value"`
 }
 
-// PromptQuestion defines one step or field inside a question/form prompt.
 type PromptQuestion struct {
 	ID          string          `json:"id"`
 	Header      string          `json:"header,omitempty"`
@@ -89,7 +79,6 @@ type PromptQuestion struct {
 	When        []WhenCondition `json:"when,omitempty"`
 }
 
-// PendingPrompt represents a live or recently settled interactive approval, question, or form.
 type PendingPrompt struct {
 	PromptID                string            `json:"prompt_id"`
 	RequestID               string            `json:"request_id,omitempty"`
@@ -126,7 +115,6 @@ func (p PendingPrompt) CanAutoApprove() bool {
 		!strings.EqualFold(strings.TrimSpace(p.RiskLevel), "L3")
 }
 
-// PromptResolution records the settled outcome of an interactive prompt.
 type PromptResolution struct {
 	PromptID              string              `json:"prompt_id"`
 	SessionID             string              `json:"session_id,omitempty"`
@@ -145,7 +133,6 @@ type PromptResolution struct {
 	CascadedPromptIDs     []string            `json:"cascaded_prompt_ids,omitempty"`
 }
 
-// PromptResolveRequest carries an operator decision for an active PendingPrompt.
 type PromptResolveRequest struct {
 	SessionID     string              `json:"session_id,omitempty"`
 	PromptID      string              `json:"prompt_id"`
@@ -159,7 +146,6 @@ type PromptResolveRequest struct {
 	UpdatedInput  json.RawMessage     `json:"updated_input,omitempty"`
 }
 
-// PermissionRule represents a saved session or SQLite project approval rule.
 type PermissionRule struct {
 	ID            string    `json:"id"`
 	ProjectKey    string    `json:"project_key"`
@@ -335,7 +321,8 @@ func (r *PromptRegistry) Await(ctx context.Context, prompt PendingPrompt) (adapt
 	return dec, err
 }
 
-// Resolve settles a pending prompt according to Defect Tunnel and scoped permission rules, returning all newly settled prompts.
+// Resolve settles a pending prompt with rejection cascading and scoped permission
+// rules, returning all newly settled prompts.
 func (r *PromptRegistry) Resolve(ctx context.Context, req PromptResolveRequest) (PromptResolution, []PendingPrompt, error) {
 	promptID := strings.TrimSpace(req.PromptID)
 	if promptID == "" {
@@ -489,7 +476,6 @@ func (r *PromptRegistry) Cancel(sessionID, promptID, reason string) (PendingProm
 	return r.cancelEntryLocked(entry, strings.TrimSpace(reason), false, now), nil
 }
 
-// CancelSession cancels every pending prompt belonging to sessionID.
 func (r *PromptRegistry) CancelSession(sessionID, reason string) []PendingPrompt {
 	sid := strings.TrimSpace(sessionID)
 	if sid == "" {
@@ -530,7 +516,6 @@ func (r *PromptRegistry) ReopenSession(sessionID string) {
 	}
 }
 
-// Close marks the registry closed and cancels all pending prompts.
 func (r *PromptRegistry) Close(reason string) []PendingPrompt {
 	return r.cancelMatching("", reason, true)
 }
@@ -556,7 +541,6 @@ func (r *PromptRegistry) cancelMatching(sessionID, reason string, closeReg bool)
 	return settled
 }
 
-// ListPending returns pending prompts for sessionID (or all sessions if empty).
 func (r *PromptRegistry) ListPending(sessionID string) []PendingPrompt {
 	sid := strings.TrimSpace(sessionID)
 	r.mu.Lock()
@@ -571,7 +555,6 @@ func (r *PromptRegistry) ListPending(sessionID string) []PendingPrompt {
 	return out
 }
 
-// HasPendingForSession reports whether sessionID currently has any pending prompts.
 func (r *PromptRegistry) HasPendingForSession(sessionID string) bool {
 	sid := strings.TrimSpace(sessionID)
 	if sid == "" {
@@ -587,7 +570,6 @@ func (r *PromptRegistry) HasPendingForSession(sessionID string) bool {
 	return false
 }
 
-// Get returns a pending or retained terminal prompt snapshot by ID.
 func (r *PromptRegistry) Get(promptID string) (PendingPrompt, bool) {
 	id := strings.TrimSpace(promptID)
 	if id == "" {
@@ -731,7 +713,6 @@ func (s *Service) ListPrompts(_ context.Context, sessionID string) ([]PendingPro
 	return s.prompts.ListPending(id), nil
 }
 
-// GetPrompt returns a pending or retained terminal prompt snapshot by ID.
 func (s *Service) GetPrompt(_ context.Context, promptID string) (PendingPrompt, error) {
 	if s == nil || s.prompts == nil {
 		return PendingPrompt{}, ErrPromptNotFound
@@ -743,7 +724,6 @@ func (s *Service) GetPrompt(_ context.Context, promptID string) (PendingPrompt, 
 	return p, nil
 }
 
-// ResolvePrompt resolves a pending approval, question, or form prompt.
 func (s *Service) ResolvePrompt(ctx context.Context, req PromptResolveRequest) (PromptResolution, error) {
 	if s == nil || s.prompts == nil {
 		return PromptResolution{}, ErrPromptNotFound
@@ -756,7 +736,6 @@ func (s *Service) ResolvePrompt(ctx context.Context, req PromptResolveRequest) (
 	return res, nil
 }
 
-// CancelPrompt cancels a single pending prompt cleanly.
 func (s *Service) CancelPrompt(ctx context.Context, sessionID, promptID, reason string) (PendingPrompt, error) {
 	if s == nil || s.prompts == nil {
 		return PendingPrompt{}, ErrPromptNotFound
@@ -769,7 +748,6 @@ func (s *Service) CancelPrompt(ctx context.Context, sessionID, promptID, reason 
 	return settled, nil
 }
 
-// ListPermissionRules lists persisted project permission rules, filtered by projectKey when non-empty.
 func (s *Service) ListPermissionRules(ctx context.Context, projectKey string) ([]PermissionRule, error) {
 	if s == nil || s.prompts == nil {
 		return []PermissionRule{}, nil
@@ -777,7 +755,6 @@ func (s *Service) ListPermissionRules(ctx context.Context, projectKey string) ([
 	return s.prompts.ListProjectRules(ctx, projectKey)
 }
 
-// RevokePermissionRule deletes a persisted project or in-memory session rule.
 func (s *Service) RevokePermissionRule(ctx context.Context, ruleID string) error {
 	if s == nil || s.prompts == nil {
 		return ErrPermissionRuleNotFound

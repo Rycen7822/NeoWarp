@@ -1,8 +1,7 @@
 //go:build ignore
 
-// Command check_ghostty_manifest verifies that third_party/mygo/UPSTREAM.json
-// and third_party/mygo/plugins/terminal/mygo-plugin.json agree on the pinned
-// libghostty-vt commit, source URL, and all 6 platform artifact SHA-256 hashes.
+// Command check_ghostty_manifest verifies UPSTREAM.json and mygo-plugin.json agree
+// on the pinned libghostty-vt commit, source URL, and all 6 platform SHA-256 hashes.
 package main
 
 import (

@@ -13,15 +13,10 @@ import (
 )
 
 const (
-	// MessageRailMinWidthPX is the minimum container width below which the right
-	// MessageRail automatically hides.
-	MessageRailMinWidthPX float32 = 512
-	// ShortChatRailThreshold switches the rail from compact tick previews to a
-	// searchable jump list when outline entries exceed this count.
-	ShortChatRailThreshold = 12
-	// MaxVisibleRailTicks bounds the number of rendered tick marks in the rail.
-	MaxVisibleRailTicks = 24
-	railCloseGrace      = 140 * time.Millisecond
+	MessageRailMinWidthPX  float32 = 512
+	ShortChatRailThreshold         = 12
+	MaxVisibleRailTicks            = 24
+	railCloseGrace                 = 140 * time.Millisecond
 )
 
 var railTickMotionAttr = ui.Animate(&ui.Transition{
@@ -30,8 +25,6 @@ var railTickMotionAttr = ui.Animate(&ui.Transition{
 	Animation: ui.Animation{Duration: 140 * time.Millisecond, Ease: kit.EaseOut},
 })
 
-// OutlineEntry represents one message anchor displayed in the right MessageRail,
-// backed by chat_outline_cache or derived from loaded user turns.
 type OutlineEntry struct {
 	MessageID string
 	Sequence  int64
@@ -40,8 +33,7 @@ type OutlineEntry struct {
 	Preview   string
 }
 
-// EffectiveOutline returns host-cached outline entries when populated, otherwise
-// derives entries from user rows currently loaded in state.
+// EffectiveOutline returns cached outline entries, or derives them from loaded user rows.
 func EffectiveOutline(state *SessionState) []OutlineEntry {
 	if state == nil {
 		return nil
@@ -73,8 +65,6 @@ func EffectiveOutline(state *SessionState) []OutlineEntry {
 	return out
 }
 
-// RailStepIndex computes the next focused entry index for single-tab-stop
-// vertical keyboard navigation (Up/Down/Home/End).
 func RailStepIndex(key ui.Key, index, count int) (int, bool) {
 	if count <= 0 {
 		return 0, false
@@ -99,8 +89,7 @@ func RailStepIndex(key ui.Key, index, count int) (int, bool) {
 	}
 }
 
-// SelectRailTicks down-samples entries to at most maxTicks while preserving the
-// first, last, and active entry indices.
+// SelectRailTicks down-samples entries to at most maxTicks, preserving first, last, and activeIdx.
 func SelectRailTicks(entries []OutlineEntry, activeIdx, maxTicks int) []int {
 	n := len(entries)
 	if n == 0 {
@@ -174,10 +163,6 @@ func shouldShowMessageRail(state *SessionState, width float32) bool {
 	return false
 }
 
-// RenderMessageRail mounts the right-edge MessageRail that auto-hides below
-// 512px width, supports single tab-stop + Arrow/Home/End/Enter navigation, and
-// adapts between compact tick previews (short chats) and a searchable jump list
-// (long chats).
 func RenderMessageRail(
 	t kit.Tokens,
 	state *SessionState,

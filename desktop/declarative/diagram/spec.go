@@ -9,33 +9,22 @@ import (
 )
 
 const (
-	// MaxNodes caps the number of nodes accepted in a single DiagramSpec.
-	MaxNodes = 64
-	// MaxEdges caps the number of edges accepted in a single DiagramSpec.
-	MaxEdges = 160
-	// MaxGroups caps the number of container groups accepted in a DiagramSpec.
+	MaxNodes  = 64
+	MaxEdges  = 160
 	MaxGroups = 16
 
-	// MinNodeWidth bounds the minimum laid-out node width in DIPs.
-	MinNodeWidth float32 = 116
-	// MaxNodeWidth bounds the maximum laid-out node width in DIPs.
-	MaxNodeWidth float32 = 220
-	// MinNodeHeight bounds the minimum laid-out node height in DIPs.
+	MinNodeWidth  float32 = 116
+	MaxNodeWidth  float32 = 220
 	MinNodeHeight float32 = 48
-	// MaxNodeHeight bounds the maximum laid-out node height in DIPs.
 	MaxNodeHeight float32 = 76
 )
 
 var (
-	// ErrEmptyDiagram reports a DiagramSpec containing zero nodes.
-	ErrEmptyDiagram = errors.New("diagram: specification has no nodes")
-	// ErrInvalidDiagramSpec reports invalid or duplicate node/group identifiers.
-	ErrInvalidDiagramSpec = errors.New("diagram: invalid specification")
-	// ErrDiagramBudgetExceeded reports a diagram exceeding MaxNodes, MaxEdges, or MaxGroups.
+	ErrEmptyDiagram          = errors.New("diagram: specification has no nodes")
+	ErrInvalidDiagramSpec    = errors.New("diagram: invalid specification")
 	ErrDiagramBudgetExceeded = errors.New("diagram: specification exceeds safety budget")
 )
 
-// Direction controls primary layered flow orientation.
 type Direction string
 
 const (
@@ -43,7 +32,6 @@ const (
 	DirectionLR Direction = "LR"
 )
 
-// ParseDirection normalizes a raw direction token into DirectionTB or DirectionLR.
 func ParseDirection(raw string) Direction {
 	switch strings.ToUpper(strings.TrimSpace(raw)) {
 	case "LR", "LEFT-RIGHT", "LEFT_RIGHT", "HORIZONTAL", "H":
@@ -53,7 +41,6 @@ func ParseDirection(raw string) Direction {
 	}
 }
 
-// NodeShape selects the rendered vector silhouette of a diagram node.
 type NodeShape string
 
 const (
@@ -64,7 +51,6 @@ const (
 	ShapeDiamond  NodeShape = "diamond"
 )
 
-// ParseNodeShape normalizes a raw shape string, defaulting to ShapeRounded.
 func ParseNodeShape(raw string) NodeShape {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "box", "rect", "rectangle", "square":
@@ -80,7 +66,6 @@ func ParseNodeShape(raw string) NodeShape {
 	}
 }
 
-// NodeTone selects a semantic theme color bank for a node, group, or edge.
 type NodeTone string
 
 const (
@@ -92,7 +77,6 @@ const (
 	ToneError   NodeTone = "error"
 )
 
-// ParseNodeTone normalizes a raw tone token, defaulting to ToneNeutral.
 func ParseNodeTone(raw string) NodeTone {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "accent", "primary", "brand":
@@ -110,7 +94,6 @@ func ParseNodeTone(raw string) NodeTone {
 	}
 }
 
-// EdgeStyle selects solid or dashed stroke presentation for an edge.
 type EdgeStyle string
 
 const (
@@ -118,7 +101,6 @@ const (
 	EdgeDashed EdgeStyle = "dashed"
 )
 
-// ParseEdgeStyle normalizes a raw edge style token, defaulting to EdgeSolid.
 func ParseEdgeStyle(raw string) EdgeStyle {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "dashed", "dotted", "async", "back":
@@ -128,7 +110,6 @@ func ParseEdgeStyle(raw string) EdgeStyle {
 	}
 }
 
-// NodeSpec describes a single architectural node in a DiagramSpec.
 type NodeSpec struct {
 	ID       string
 	Label    string
@@ -139,7 +120,6 @@ type NodeSpec struct {
 	Badge    string
 }
 
-// EdgeSpec describes a directed connection between two nodes.
 type EdgeSpec struct {
 	From  string
 	To    string
@@ -148,14 +128,12 @@ type EdgeSpec struct {
 	Tone  NodeTone
 }
 
-// GroupSpec describes an optional labeled architectural container around nodes.
 type GroupSpec struct {
 	ID    string
 	Label string
 	Tone  NodeTone
 }
 
-// DiagramSpec is the immutable input model for ComputeLayout and DiagramState.
 type DiagramSpec struct {
 	ID        string
 	Title     string
@@ -166,8 +144,7 @@ type DiagramSpec struct {
 	Groups    []GroupSpec
 }
 
-// Validate enforces structural invariants and safety budgets while tolerating
-// dangling edges referencing unseen nodes for streaming resilience.
+// Validate checks budgets and ID uniqueness, tolerating dangling edges during streaming.
 func (s DiagramSpec) Validate() error {
 	if len(s.Nodes) == 0 {
 		return ErrEmptyDiagram
@@ -208,8 +185,6 @@ func (s DiagramSpec) Validate() error {
 	return nil
 }
 
-// DiagramColors holds global chrome and edge palette tokens resolved strictly
-// from theme.DerivedPalette.
 type DiagramColors struct {
 	CardBg          theme.RGBA
 	CanvasBg        theme.RGBA
@@ -225,7 +200,6 @@ type DiagramColors struct {
 	SelectedRing    theme.RGBA
 }
 
-// ToneColors holds fill, stroke, text, and group container colors for one NodeTone.
 type ToneColors struct {
 	Fill        theme.RGBA
 	Border      theme.RGBA
@@ -244,7 +218,6 @@ func resolvePalette(p theme.DerivedPalette) theme.DerivedPalette {
 	return p
 }
 
-// ResolveDiagramColors derives all diagram canvas and chrome colors from p.
 func ResolveDiagramColors(p theme.DerivedPalette) DiagramColors {
 	p = resolvePalette(p)
 	cardBg := p.Surface1
@@ -276,8 +249,6 @@ func ResolveDiagramColors(p theme.DerivedPalette) DiagramColors {
 	}
 }
 
-// ResolveToneColors derives WCAG-legible fill, border, text, and group colors
-// for tone strictly from p.
 func ResolveToneColors(p theme.DerivedPalette, tone NodeTone) ToneColors {
 	p = resolvePalette(p)
 	colors := ResolveDiagramColors(p)

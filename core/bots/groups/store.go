@@ -37,10 +37,8 @@ const (
 )
 
 var (
-	ErrGroupNotFound = errors.New("bots/groups: group not found")
-	// ErrGroupExists indicates the hidden group-<slug> folder is already reserved.
-	ErrGroupExists = errors.New("bots/groups: group folder already exists")
-	// ErrInvalidGroup indicates missing required fields or an invalid slug.
+	ErrGroupNotFound          = errors.New("bots/groups: group not found")
+	ErrGroupExists            = errors.New("bots/groups: group folder already exists")
 	ErrInvalidGroup           = errors.New("bots/groups: invalid group configuration")
 	ErrOperationConflict      = errors.New("bots/groups: operation_id reused with conflicting payload")
 	ErrRevisionConflict       = errors.New("bots/groups: group revision changed")
@@ -79,7 +77,6 @@ type UpdateGroupRequest struct {
 	ExpectedRevision int64
 }
 
-// Message mirrors one ordered row in bot_group_messages.
 type Message struct {
 	Sequence   int64          `json:"sequence"`
 	ID         string         `json:"id"`
@@ -128,7 +125,6 @@ type MentionChainState struct {
 	PriorCount    int
 }
 
-// PendingHandoff mirrors one queued turn row in bot_group_pending.
 type PendingHandoff struct {
 	OperationID string         `json:"operation_id"`
 	GroupID     string         `json:"group_id"`
@@ -387,9 +383,8 @@ func (s *Store) DeleteGroup(ctx context.Context, groupID string, removeFiles boo
 	return nil
 }
 
-// AppendMessageIdempotent inserts a group message transactionally guarded by
-// bot_group_operations. Replaying the same operation_id with matching group/body
-// returns the original message with deduped=true; mismatched payloads fail closed.
+// AppendMessageIdempotent inserts a group message guarded by bot_group_operations;
+// matching replays return the original (deduped=true) and mismatched payloads fail closed.
 func (s *Store) AppendMessageIdempotent(ctx context.Context, req AppendMessageRequest) (Message, bool, error) {
 	if strings.TrimSpace(req.GroupID) == "" || strings.TrimSpace(req.SenderKind) == "" {
 		return Message{}, false, fmt.Errorf("%w: group_id and sender_kind are required", ErrInvalidGroup)

@@ -12,8 +12,6 @@ const (
 	defaultUISpacingPX  float32 = 5.0
 )
 
-// ToStyleColor converts a pure theme RGBA token into a MyGo style.Color
-// preserving exact 8-bit sRGB channels and alpha.
 func ToStyleColor(c RGBA) style.Color {
 	if c.A == 0 && c.R == 0 && c.G == 0 && c.B == 0 {
 		return style.Transparent
@@ -24,8 +22,6 @@ func ToStyleColor(c RGBA) style.Color {
 	return style.RGBA(c.R, c.G, c.B, float32(c.A)/float32(255.0))
 }
 
-// ToUITheme converts DerivedPalette into a MyGo ui.Theme using DefaultLayoutRuler
-// so window chrome, controls, and terminal canvas share identical colors.
 func ToUITheme(p DerivedPalette) *ui.Theme {
 	return ToUIThemeWithRuler(p, DefaultLayoutRuler())
 }
@@ -73,9 +69,6 @@ func ToUIThemeWithRuler(p DerivedPalette, ruler LayoutRuler) *ui.Theme {
 	return base
 }
 
-// ToTerminalTheme converts DerivedPalette into a MyGo plugins/terminal.Theme
-// synchronized with ToUITheme so canvas background, foreground, cursor,
-// selection, search, and 16-color ANSI palette match the desktop chrome.
 func ToTerminalTheme(p DerivedPalette) *terminal.Theme {
 	bg := p.Raw.Background.Solid()
 	fg := p.Raw.Foreground.Solid()
@@ -103,8 +96,6 @@ func ToTerminalTheme(p DerivedPalette) *terminal.Theme {
 	}
 }
 
-// ToEditorTheme converts DerivedPalette into a MyGo ui/editor.Theme aligned
-// with ToUITheme and the theme's semantic diff/status tokens.
 func ToEditorTheme(p DerivedPalette, uiTheme *ui.Theme) *editor.Theme {
 	if uiTheme == nil {
 		uiTheme = ToUITheme(p)
@@ -124,9 +115,6 @@ func ToEditorTheme(p DerivedPalette, uiTheme *ui.Theme) *editor.Theme {
 	return et
 }
 
-// ToDiffEditorTheme converts DerivedPalette into a MyGo ui/editor.Theme
-// configured for diff views with line numbers, guides, inactive selection, and
-// semantic diff badge/token colors.
 func ToDiffEditorTheme(p DerivedPalette, uiTheme *ui.Theme) *editor.Theme {
 	et := ToEditorTheme(p, uiTheme)
 	addBadge, removeBadge, replaceBadge := p.DiffBadgeColors()

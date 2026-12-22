@@ -22,22 +22,19 @@ const (
 	DefaultReadMaxOpenConns = 4
 )
 
-// OpenOptions configures how Store opens and manages automation.db.
 type OpenOptions struct {
-	// Path is the filesystem path to the SQLite database file (required).
 	Path string
 
-	// BusyTimeout sets PRAGMA busy_timeout (defaults to 5s).
+	// BusyTimeout sets PRAGMA busy_timeout (default 5s).
 	BusyTimeout time.Duration
 
-	// ReadMaxOpenConns bounds the read-only connection pool (defaults to 4).
+	// ReadMaxOpenConns bounds the read-only pool (default 4).
 	ReadMaxOpenConns int
 
 	// MaxSupportedSchemaVersion overrides migrations.LatestVersion when > 0.
 	MaxSupportedSchemaVersion int
 }
 
-// PragmaState reports the active SQLite engine settings on writer and reader pools.
 type PragmaState struct {
 	JournalMode  string
 	BusyTimeout  int
@@ -47,7 +44,6 @@ type PragmaState struct {
 	ReaderROOnly int
 }
 
-// CheckpointResult reports the values returned by PRAGMA wal_checkpoint(TRUNCATE).
 type CheckpointResult struct {
 	Busy         int `json:"busy"`
 	LogFrames    int `json:"log_frames"`
@@ -65,9 +61,8 @@ type Store struct {
 	closed  bool
 }
 
-// Open initializes the SQLite storage engine at opts.Path with separate
-// single-writer and read-only pools, configures PRAGMAs, checks forward-schema
-// compatibility, and idempotently applies the embedded schema.
+// Open initializes single-writer WAL and query-only reader SQLite pools at opts.Path,
+// verifying forward-schema compatibility and idempotently applying migrations.
 func Open(ctx context.Context, opts OpenOptions) (*Store, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -225,12 +220,10 @@ func (s *Store) Close() error {
 	return errors.Join(errs...)
 }
 
-// Path returns the resolved absolute path of the SQLite database file.
 func (s *Store) Path() string {
 	return s.path
 }
 
-// WriterDB returns the underlying single-writer SQLite pool while Store is open.
 func (s *Store) WriterDB() (*sql.DB, error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
@@ -240,7 +233,6 @@ func (s *Store) WriterDB() (*sql.DB, error) {
 	return s.writer, nil
 }
 
-// ReaderDB returns the underlying read-only SQLite pool while Store is open.
 func (s *Store) ReaderDB() (*sql.DB, error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
@@ -250,7 +242,6 @@ func (s *Store) ReaderDB() (*sql.DB, error) {
 	return s.reader, nil
 }
 
-// SchemaVersion queries PRAGMA user_version from the database.
 func (s *Store) SchemaVersion(ctx context.Context) (int, error) {
 	if err := s.checkOpen(); err != nil {
 		return 0, err
@@ -262,7 +253,6 @@ func (s *Store) SchemaVersion(ctx context.Context) (int, error) {
 	return ver, nil
 }
 
-// Pragmas returns the active SQLite PRAGMA settings observed on writer and reader pools.
 func (s *Store) Pragmas(ctx context.Context) (PragmaState, error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
@@ -292,7 +282,7 @@ func (s *Store) Pragmas(ctx context.Context) (PragmaState, error) {
 	return st, nil
 }
 
-// CheckpointTruncate executes PRAGMA wal_checkpoint(TRUNCATE) under the writer lock.
+// CheckpointTruncate runs PRAGMA wal_checkpoint(TRUNCATE) under the writer lock.
 func (s *Store) CheckpointTruncate(ctx context.Context) (CheckpointResult, error) {
 	if err := ctx.Err(); err != nil {
 		return CheckpointResult{}, err
@@ -312,8 +302,7 @@ func (s *Store) CheckpointTruncate(ctx context.Context) (CheckpointResult, error
 	return res, nil
 }
 
-// ReleaseWriterLock checkpoints and truncates the WAL and closes all SQLite
-// pools so a replacement process can acquire the single-writer lock cleanly.
+// ReleaseWriterLock checkpoints/truncates the WAL and closes all pools for clean handoff.
 func (s *Store) ReleaseWriterLock() error {
 	ctx, cancel := context.WithTimeout(context.Background(), DefaultBusyTimeout)
 	defer cancel()

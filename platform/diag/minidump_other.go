@@ -7,8 +7,7 @@ import (
 	"runtime"
 )
 
-// NativeHandlerSupported reports whether this OS supports native FFI crash
-// minidump capture via InstallNativeHandler.
+// NativeHandlerSupported reports whether this OS supports native FFI minidump capture.
 func NativeHandlerSupported() bool {
 	return false
 }

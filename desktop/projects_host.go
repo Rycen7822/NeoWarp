@@ -40,8 +40,6 @@ func (sh *Shell) ProjectsState() *projects.State {
 	return sh.wb.projectsState
 }
 
-// OpenNewWorkspaceDialog opens the New Workspace Composer dialog prefilled with
-// projectID and envID and ensures environments/catalog are loaded on demand.
 func (sh *Shell) OpenNewWorkspaceDialog(projectID, envID string) {
 	if sh.wb == nil || sh.wb.projectsState == nil {
 		return
@@ -52,8 +50,6 @@ func (sh *Shell) OpenNewWorkspaceDialog(projectID, envID string) {
 	sh.RefreshProjectsCatalog(sh.wb.projectsState.ShowHidden.Peek())
 }
 
-// OpenAddProjectDialog opens the Add Project dialog for envID/mode and ensures
-// runtime environments are loaded on demand.
 func (sh *Shell) OpenAddProjectDialog(envID, mode, bindProjectID string) {
 	if sh.wb == nil || sh.wb.projectsState == nil {
 		return
@@ -64,8 +60,6 @@ func (sh *Shell) OpenAddProjectDialog(envID, mode, bindProjectID string) {
 	sh.RefreshProjectsCatalog(sh.wb.projectsState.ShowHidden.Peek())
 }
 
-// RefreshProjectsCatalog fetches project.catalog (and env.list when initial or
-// dialog-triggered) asynchronously from neowarpd and updates ProjectsState.
 func (sh *Shell) RefreshProjectsCatalog(includeHidden bool) {
 	sh.refreshProjectsCatalog(includeHidden, true)
 }

@@ -1,5 +1,3 @@
-# shellcheck shell=bash
-
 if [[ -z "${ZSH_VERSION:-}" || -n "${NEOWARP_SHELL_INTEGRATION_LOADED:-}" ]]; then
     return 0
 fi
@@ -19,7 +17,6 @@ __neowarp_comp_hooks_installed=0
 __neowarp_comp_override=0
 
 __neowarp_urlencode_path() {
-    # shellcheck disable=SC2034
     local LC_ALL=C
     setopt localoptions nomultibyte no_ksh_arrays 2>/dev/null || true
     local str="$1" ch hex out=""

@@ -13,15 +13,11 @@ import (
 )
 
 const (
-	// MinCanvasWidthPX is the minimum width of the right-side Canvas split pane.
-	MinCanvasWidthPX float32 = 280
-	// DefaultCanvasWidthPX is the initial width of the right-side Canvas pane.
+	MinCanvasWidthPX     float32 = 280
 	DefaultCanvasWidthPX float32 = 420
-	// MaxCanvasWidthPX is the maximum width of the right-side Canvas split pane.
-	MaxCanvasWidthPX float32 = 760
+	MaxCanvasWidthPX     float32 = 760
 )
 
-// ClampCanvasWidth clamps w into [MinCanvasWidthPX, MaxCanvasWidthPX].
 func ClampCanvasWidth(w float32) float32 {
 	if w <= 0 {
 		return DefaultCanvasWidthPX
@@ -35,8 +31,6 @@ func ClampCanvasWidth(w float32) float32 {
 	return w
 }
 
-// RenderCanvasPanel renders the collapsible, drag-resizable right-side OpenUI
-// Canvas split panel attached to state.
 func RenderCanvasPanel(t kit.Tokens, state *SessionState, actions ChatActions) ui.Element {
 	if state == nil {
 		return ui.Box()

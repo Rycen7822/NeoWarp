@@ -75,9 +75,7 @@ func (w *uiWakeListener) close() error {
 	return w.ln.Close()
 }
 
-// SignalUIWake connects to and immediately closes the 0600 Unix domain wake
-// socket for dataDir so an attached desktop UI wakes without polling. When no
-// waiter is listening, SignalUIWake returns nil.
+// SignalUIWake pokes the 0600 Unix wake socket for dataDir without polling; returns nil if no waiter is listening.
 func SignalUIWake(dataDir string) error {
 	sockPath, err := DefaultUIWakeSocketPath(dataDir)
 	if err != nil {
@@ -101,8 +99,7 @@ func SignalUIWake(dataDir string) error {
 	return nil
 }
 
-// WaitUIWake listens without polling on a 0600 Unix domain wake socket for
-// dataDir, invoking onWake whenever a peer connects until ctx is cancelled.
+// WaitUIWake waits without polling on dataDir's 0600 wake socket, calling onWake per connection until ctx cancels.
 func WaitUIWake(ctx context.Context, dataDir string, onWake func()) error {
 	if ctx == nil {
 		ctx = context.Background()

@@ -70,7 +70,6 @@ CloseApplications=no
 RestartApplications=no
 AppMutex={#AppMutexName}
 SetupMutex={#AppMutexName}Setup
-; Windows 10 1809 (Build 18362) is required for ConPTY.
 MinVersion=10.0.18362
 ChangesEnvironment=true
 RedirectionGuard=no

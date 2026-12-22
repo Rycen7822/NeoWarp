@@ -82,13 +82,11 @@ type unixInstanceLock struct {
 	path string
 }
 
-// CheckSecurityDescriptor reports the Unix directory permission policy.
 func CheckSecurityDescriptor() (string, error) {
 	return "unix:dir=0700,socket=0600", nil
 }
 
-// AcquireInstanceLock acquires an exclusive non-blocking flock under a 0700
-// subdirectory of dataDir to prevent split-brain daemons on Unix hosts.
+// AcquireInstanceLock takes an exclusive non-blocking flock inside a 0700 run subdir.
 func AcquireInstanceLock(dataDir string) (InstanceLock, error) {
 	lockPath, err := DefaultLockPath(dataDir)
 	if err != nil {
@@ -149,8 +147,6 @@ func (l *unixListener) Close() error {
 	return err
 }
 
-// Listen creates a local Unix domain socket inside a 0700 directory using
-// atomic bind-and-rename so no partial socket inode is exposed.
 func Listen(ep Endpoint) (Listener, error) {
 	if ep.Kind == "" {
 		ep.Kind = TransportUnixSocket
@@ -161,8 +157,7 @@ func Listen(ep Endpoint) (Listener, error) {
 	return ListenUnix(ep.Address)
 }
 
-// ListenUnix binds a Unix domain socket at socketPath inside a 0700 directory
-// using a temporary socket inode atomically renamed into place.
+// ListenUnix binds inside a 0700 dir via a temporary socket atomically renamed into place.
 func ListenUnix(socketPath string) (Listener, error) {
 	abs, err := filepath.Abs(socketPath)
 	if err != nil {

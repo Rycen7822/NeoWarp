@@ -25,7 +25,6 @@ const (
 	minPlotExtentDIP      float32 = 24.0
 )
 
-// RectF represents a logical DIP rectangle inside the chart viewport.
 type RectF struct {
 	X float32
 	Y float32
@@ -37,13 +36,11 @@ func (r RectF) Contains(px, py float32) bool {
 	return px >= r.X && px <= r.X+r.W && py >= r.Y && py <= r.Y+r.H
 }
 
-// PointF represents a 2D logical DIP coordinate.
 type PointF struct {
 	X float32
 	Y float32
 }
 
-// BaselineBand defines an optional shaded tolerance/reference band on an axis.
 type BaselineBand struct {
 	ID       string
 	Label    string
@@ -99,7 +96,6 @@ type AxisLayout struct {
 	Ticks       []TickLayout
 }
 
-// LineSegmentLayout is one contiguous finite polyline run for a line series.
 type LineSegmentLayout struct {
 	Points []PointF
 }
@@ -194,8 +190,6 @@ type ArtifactFallbackModel struct {
 	ArtifactFallback
 }
 
-// ChartLayout is the deterministic geometry, palette, and hit-test model for a
-// validated ChartSpec.
 type ChartLayout struct {
 	ID              string
 	Title           string
@@ -236,7 +230,6 @@ type ChartLayout struct {
 	HideAxes        bool
 }
 
-// IsPolar reports whether this computed layout uses centered polar coordinates.
 func (l ChartLayout) IsPolar() bool {
 	return l.Polar != nil || l.Radar != nil || l.Radial != nil
 }
@@ -287,8 +280,6 @@ func defaultHeightForSpec(spec ChartSpec, kind SeriesKind) float32 {
 	return defaultChartHeightDIP
 }
 
-// ComputeLayout validates spec and builds a complete deterministic ChartLayout
-// using strictly theme.DerivedPalette colors.
 func ComputeLayout(
 	spec ChartSpec,
 	palette theme.DerivedPalette,
@@ -645,8 +636,7 @@ func addBaselineGeometry(
 	}
 }
 
-// HitTest finds the closest rendered datum to (x, y) within radius DIPs (or
-// directly inside a bar, slice, or cell) and formats tooltip lines.
+// HitTest finds the closest datum to (x, y) within radius DIPs (or inside a bar/slice/cell).
 func (l ChartLayout) HitTest(x, y, radius float32) (HoverHit, bool) {
 	if l.Mode != RenderModeNative || len(l.HitTargets) == 0 {
 		return HoverHit{}, false
@@ -735,8 +725,6 @@ func (l ChartLayout) HitTest(x, y, radius float32) (HoverHit, bool) {
 	}, true
 }
 
-// FromViewsChartSpec adapts a declarative protocol/viewsv1.ChartSpec into a
-// native ChartSpec.
 func FromViewsChartSpec(id string, v viewsv1.ChartSpec) (ChartSpec, error) {
 	if err := v.Validate(); err != nil {
 		return ChartSpec{}, err
@@ -802,9 +790,7 @@ func FromViewsChartSpec(id string, v viewsv1.ChartSpec) (ChartSpec, error) {
 	return spec, nil
 }
 
-// NewArtifactFallbackSpec constructs a validated ChartSpec in explicit
-// RenderModeArtifactFallback for complex chart types (e.g. 3D surface,
-// violin plot) that must render via static PNG/SVG without WebView.
+// NewArtifactFallbackSpec builds a validated ChartSpec in RenderModeArtifactFallback (PNG/SVG only).
 func NewArtifactFallbackSpec(
 	id, title, subtitle string,
 	fallback ArtifactFallback,
@@ -822,7 +808,6 @@ func NewArtifactFallbackSpec(
 	return spec, nil
 }
 
-// FormatTickValue formats a tick value concisely for OpenType tabular display.
 func FormatTickValue(v float64, unit string) string {
 	if !isFinite64(v) {
 		return "NaN"

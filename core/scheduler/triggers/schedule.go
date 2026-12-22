@@ -19,17 +19,12 @@ const (
 	// ScheduledStartWindow is the grace window in which a due run is considered starting now.
 	ScheduledStartWindow = MaxScheduleSpread + time.Minute
 
-	// MinBotRoutineCadence is the minimum permitted interval for recurring bot routines.
-	MinBotRoutineCadence = 15 * time.Minute
-	// MaxEnabledBotRoutinesPerUser caps enabled recurring bot routines per user.
-	MaxEnabledBotRoutinesPerUser = 20
-	// MaxConsecutiveRoutineFailures is the failure streak threshold that auto-pauses a routine.
+	MinBotRoutineCadence          = 15 * time.Minute
+	MaxEnabledBotRoutinesPerUser  = 20
 	MaxConsecutiveRoutineFailures = 10
 
-	// DefaultOnceExpiry is the default 7-day expiry for --once triggers without an explicit deadline.
 	DefaultOnceExpiry = 7 * 24 * time.Hour
-	// MaxOnceDeadline is the maximum horizon allowed for an explicit --once deadline.
-	MaxOnceDeadline = 360 * 24 * time.Hour
+	MaxOnceDeadline   = 360 * 24 * time.Hour
 )
 
 var (
@@ -74,7 +69,6 @@ type rruleSpec struct {
 	untilFloating bool
 }
 
-// Schedule represents a parsed fixed-interval, 5-field cron, or iCalendar RRULE schedule.
 type Schedule struct {
 	raw      string
 	interval time.Duration
@@ -82,9 +76,8 @@ type Schedule struct {
 	rrule    *rruleSpec
 }
 
-// ParseSchedule parses a full 5-field cron expression (minute, hour, day-of-month,
-// month, day-of-week with ranges, lists, and steps), an iCalendar RRULE
-// (RRULE:... or FREQ=...), @hourly, @daily, @every <d>, or a positive Go duration string.
+// ParseSchedule parses 5-field cron (ranges/lists/steps), iCalendar RRULE
+// (RRULE:/FREQ=), @hourly, @daily, @every <d>, or a positive Go duration.
 func ParseSchedule(expr string) (Schedule, error) {
 	s := strings.TrimSpace(expr)
 	if s == "" {
@@ -827,7 +820,6 @@ func ValidateBotRoutineCadence(expr string, ref time.Time) (Schedule, time.Durat
 	return sched, minGap, nil
 }
 
-// ValidateEnabledRoutineCount enforces the per-user cap of 20 enabled routines.
 func ValidateEnabledRoutineCount(enabledCount int) error {
 	if enabledCount < 0 || enabledCount > MaxEnabledBotRoutinesPerUser {
 		return fmt.Errorf("%w: %d (max %d)", ErrRoutineLimitExceeded, enabledCount, MaxEnabledBotRoutinesPerUser)
@@ -882,7 +874,6 @@ func (o OnceSpec) DueAt() time.Time {
 	return o.CreatedAt.Add(DefaultOnceExpiry)
 }
 
-// IsDue reports whether this one-shot wait has reached DueAt at now without stagger.
 func (o OnceSpec) IsDue(now time.Time) bool {
 	if o.CreatedAt.IsZero() {
 		return false
@@ -890,9 +881,8 @@ func (o OnceSpec) IsDue(now time.Time) bool {
 	return !now.Before(o.DueAt())
 }
 
-// ShouldRunOnExpiry reports whether the wait should execute when DueAt arrives
-// (always true with an explicit deadline or for bot waits; non-bot waits without
-// a deadline expire unrun).
+// ShouldRunOnExpiry reports whether the wait executes at DueAt (true with an
+// explicit deadline or for bot waits; non-bot waits without deadline expire unrun).
 func (o OnceSpec) ShouldRunOnExpiry() bool {
 	return !o.Deadline.IsZero() || o.IsBot
 }
@@ -902,13 +892,8 @@ func (OnceSpec) Spread() time.Duration {
 	return 0
 }
 
-// ParseScheduleInterval parses a schedule string into a monotonic cadence.
-// Supported forms:
-//   - "@every <duration>" (e.g. "@every 5m")
-//   - "@hourly", "@daily"
-//   - full 5-field cron expressions (ranges, lists, steps)
-//   - iCalendar RRULE expressions (RRULE:... or FREQ=...)
-//   - raw Go duration string (e.g. "15m")
+// ParseScheduleInterval parses a cron, RRULE, @hourly/@daily, @every, or Go
+// duration schedule into its minimum monotonic cadence.
 func ParseScheduleInterval(expr string) (time.Duration, error) {
 	sched, err := ParseSchedule(expr)
 	if err != nil {

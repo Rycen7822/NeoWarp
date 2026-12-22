@@ -6,8 +6,6 @@ import (
 	"github.com/Rycen7822/NeoWarp/protocol/viewsv1"
 )
 
-// ClampedPage holds normalized, bounded pagination window metrics for a Table
-// view so oversized or out-of-range page metadata never breaks native rendering.
 type ClampedPage struct {
 	Offset       int
 	Limit        int
@@ -22,9 +20,7 @@ type ClampedPage struct {
 	Clamped      bool
 }
 
-// ClampPagination normalizes p against protocol/viewsv1 bounds
-// ([1, MaxTablePageLimit]) and rowCount so every table renders a strictly
-// bounded window.
+// ClampPagination normalizes p against [1, MaxTablePageLimit] and rowCount.
 func ClampPagination(p viewsv1.PageInfo, rowCount int) ClampedPage {
 	if rowCount < 0 {
 		rowCount = 0
@@ -111,8 +107,6 @@ func ClampPagination(p viewsv1.PageInfo, rowCount int) ClampedPage {
 	}
 }
 
-// ClampRows caps rows to page.VisibleCount so a runaway plugin payload never
-// forces the UI to materialize more than one bounded page window.
 func ClampRows(rows []viewsv1.TableRow, page ClampedPage) []viewsv1.TableRow {
 	if page.VisibleCount <= 0 || len(rows) == 0 {
 		return nil
@@ -123,8 +117,6 @@ func ClampRows(rows []viewsv1.TableRow, page ClampedPage) []viewsv1.TableRow {
 	return rows[:page.VisibleCount]
 }
 
-// NextPageRequest returns the clamped next-page PageRequest, or false when
-// already on the last page.
 func NextPageRequest(page ClampedPage) (viewsv1.PageRequest, bool) {
 	if !page.HasNext {
 		return viewsv1.PageRequest{}, false
@@ -139,8 +131,6 @@ func NextPageRequest(page ClampedPage) (viewsv1.PageRequest, bool) {
 	}, true
 }
 
-// PrevPageRequest returns the clamped previous-page PageRequest, or false when
-// already on the first page.
 func PrevPageRequest(page ClampedPage) (viewsv1.PageRequest, bool) {
 	if !page.HasPrev {
 		return viewsv1.PageRequest{}, false
@@ -155,7 +145,6 @@ func PrevPageRequest(page ClampedPage) (viewsv1.PageRequest, bool) {
 	}, true
 }
 
-// FormatPageRange returns a compact tabular range summary (e.g. "1–100 / 2500").
 func FormatPageRange(page ClampedPage) string {
 	if page.Total == 0 || page.VisibleCount == 0 {
 		return fmt.Sprintf("0 / %d", page.Total)

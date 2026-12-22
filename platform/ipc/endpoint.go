@@ -44,8 +44,7 @@ type Listener interface {
 	Endpoint() Endpoint
 }
 
-// InstanceLock enforces single-instance ownership of a neowarpd data directory
-// to prevent split-brain database writers.
+// InstanceLock enforces single-instance ownership of a data directory to prevent split-brain writers.
 type InstanceLock interface {
 	Release() error
 	Name() string
@@ -76,7 +75,6 @@ func DataDirHash(dataDir string) (string, error) {
 	return hex.EncodeToString(sum[:8]), nil
 }
 
-// DefaultPipeName returns the per-data-dir Windows Named Pipe path.
 func DefaultPipeName(dataDir string) (string, error) {
 	h, err := DataDirHash(dataDir)
 	if err != nil {
@@ -85,7 +83,6 @@ func DefaultPipeName(dataDir string) (string, error) {
 	return pipePrefix + h, nil
 }
 
-// DefaultMutexName returns the per-user Windows Named Mutex name for dataDir.
 func DefaultMutexName(dataDir string) (string, error) {
 	h, err := DataDirHash(dataDir)
 	if err != nil {
@@ -94,8 +91,7 @@ func DefaultMutexName(dataDir string) (string, error) {
 	return mutexPrefix + h, nil
 }
 
-// DefaultUIWakeEventName returns the per-user Windows Named Event name used to
-// wake an attached desktop UI process for dataDir without polling.
+// DefaultUIWakeEventName returns the per-user Windows Named Event name for zero-poll UI wake.
 func DefaultUIWakeEventName(dataDir string) (string, error) {
 	h, err := DataDirHash(dataDir)
 	if err != nil {
@@ -104,9 +100,6 @@ func DefaultUIWakeEventName(dataDir string) (string, error) {
 	return uiWakeEventPrefix + h, nil
 }
 
-// resolveUnixSocketPath computes a deterministic Unix domain socket path for
-// dataDir that fits within maxUnixSocketPathLen (72 bytes), leaving >= 31 bytes
-// for atomic ".<pid>.<seq>.tmp" suffixes under macOS's 103-byte sun_path cap.
 func resolveUnixSocketPath(absDataDir string, uid int) (string, error) {
 	return resolveUnixNamedSocketPath(absDataDir, uid, "neowarpd.sock", "d.sock")
 }
@@ -133,10 +126,8 @@ func resolveUnixNamedSocketPath(absDataDir string, uid int, longName, shortName 
 	return fmt.Sprintf("/tmp/nw-%d-%s/%s", uid, hashHex, shortName), nil
 }
 
-// DefaultSocketPath returns the Unix domain socket path inside a 0700 subdir.
-// When <dataDir>/run/neowarpd.sock exceeds 72 bytes, it deterministically maps
-// to a short 0700 user-owned directory under /tmp to satisfy macOS's 104-byte
-// sockaddr_un.sun_path limit.
+// DefaultSocketPath returns a 0700-dir Unix socket path for dataDir, falling back
+// to a short 0700 /tmp dir when <dataDir>/run/neowarpd.sock exceeds 72 bytes.
 func DefaultSocketPath(dataDir string) (string, error) {
 	clean, err := resolveCleanDataDir(dataDir)
 	if err != nil {
@@ -145,8 +136,7 @@ func DefaultSocketPath(dataDir string) (string, error) {
 	return resolveUnixSocketPath(clean, os.Getuid())
 }
 
-// DefaultUIWakeSocketPath returns the 0600 Unix domain socket path used to
-// wake an attached desktop UI process without polling.
+// DefaultUIWakeSocketPath returns the 0600 Unix domain socket path for zero-poll UI wake.
 func DefaultUIWakeSocketPath(dataDir string) (string, error) {
 	clean, err := resolveCleanDataDir(dataDir)
 	if err != nil {
@@ -155,7 +145,6 @@ func DefaultUIWakeSocketPath(dataDir string) (string, error) {
 	return resolveUnixWakeSocketPath(clean, os.Getuid())
 }
 
-// DefaultLockPath returns the Unix flock file path inside the 0700 run subdir.
 func DefaultLockPath(dataDir string) (string, error) {
 	clean, err := resolveCleanDataDir(dataDir)
 	if err != nil {

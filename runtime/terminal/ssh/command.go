@@ -22,7 +22,6 @@ var (
 	ErrInvalidRemoteDir = errors.New("ssh: invalid remote directory")
 )
 
-// Options provides structured native OpenSSH flags beyond terminal.SSHSpec.
 type Options struct {
 	ProxyJump     string
 	ConfigFile    string
@@ -60,8 +59,6 @@ var allowedValueFlags = map[string]struct{}{
 	"-R": {},
 }
 
-// forbiddenSSHOptions blocks OpenSSH configuration directives that execute
-// local commands or load arbitrary config files from untrusted input.
 var forbiddenSSHOptions = map[string]struct{}{
 	"include":             {},
 	"knownhostscommand":   {},
@@ -74,14 +71,11 @@ var forbiddenSSHOptions = map[string]struct{}{
 	"securitykeyprovider": {},
 }
 
-// BuildCommand builds a strictly validated native OpenSSH argv slice for spec
-// with zero local shell string concatenation and zero remote runner dependency.
+// BuildCommand builds a validated native OpenSSH argv slice without local shell concatenation.
 func BuildCommand(spec terminal.SSHSpec) ([]string, error) {
 	return BuildCommandWithOptions(spec, Options{})
 }
 
-// BuildCommandWithOptions builds a strictly validated native OpenSSH argv slice
-// combining spec and structured Options.
 func BuildCommandWithOptions(spec terminal.SSHSpec, opts Options) ([]string, error) {
 	bin := spec.SSHBinary
 	if bin == "" {

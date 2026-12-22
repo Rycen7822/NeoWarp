@@ -309,10 +309,8 @@ func (rc *renderCtx) claimRenderNode() bool {
 	return true
 }
 
-// RenderDocument mounts an OpenUI Document natively onto MyGo primitives,
-// mapping $state variables directly to reactive ui.Signals with fine-grained
-// leaf and branch updates (zero full-tree rebuild on $state edits) and routing
-// all actions exclusively through the injected OnAction callback.
+// RenderDocument mounts an OpenUI Document onto MyGo with fine-grained $state signals
+// and routes all actions exclusively through props.OnAction.
 func RenderDocument(props RenderProps) ui.Element {
 	t := kit.ResolveTokensOrDefault(props.Tokens)
 	ot := resolveOpenUITokens(t)

@@ -19,7 +19,6 @@ func NewJob() (*Job, error) {
 	return &Job{}, nil
 }
 
-// AssignProcess records pid for best-effort termination on Close/Terminate.
 func (j *Job) AssignProcess(pid int) error {
 	if pid <= 0 {
 		return ErrInvalidPID
@@ -38,12 +37,11 @@ func (j *Job) ActiveProcessCount() (uint32, error) {
 	return 0, nil
 }
 
-// Terminate kills all tracked processes and marks j closed.
 func (j *Job) Terminate(_ uint32) error {
 	return j.Close()
 }
 
-// Close kills all tracked processes. Safe to repeat.
+// Close kills tracked processes idempotently.
 func (j *Job) Close() error {
 	j.mu.Lock()
 	if j.closed {
@@ -63,7 +61,6 @@ func (j *Job) Close() error {
 	return nil
 }
 
-// Closed reports whether Close or Terminate has already been called.
 func (j *Job) Closed() bool {
 	j.mu.Lock()
 	defer j.mu.Unlock()
@@ -119,7 +116,6 @@ func (p *JobProcess) Terminate() error {
 	return nil
 }
 
-// Close releases the owned Job tracker. Safe to repeat.
 func (p *JobProcess) Close() error {
 	if p == nil || !p.ownsJob || p.Job == nil {
 		return nil

@@ -323,9 +323,8 @@ func ResolveAntigravityFullStep(transcriptPath, stepIndex string) (*ChatMessage,
 	return msg, found
 }
 
-// NewAntigravityLineDecoderForFile returns an Antigravity LineDecoder that
-// transparently resolves truncated_fields content entries from the sibling
-// transcript_full.jsonl when available, falling back to the compact line otherwise.
+// NewAntigravityLineDecoderForFile returns an Antigravity LineDecoder that resolves
+// truncated_fields from sibling transcript_full.jsonl when available, else compact line.
 func NewAntigravityLineDecoderForFile(transcriptPath string) LineDecoder {
 	fullPath, hasFull := AntigravityFullTranscriptPath(transcriptPath)
 	if !hasFull {

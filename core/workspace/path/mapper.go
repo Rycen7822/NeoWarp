@@ -136,10 +136,8 @@ func (m *Mapper) ToLinux(p string) (string, error) {
 	}
 }
 
-// ClipboardForm returns the text placed on the clipboard by "Copy Path".
-// On WSL hosts every absolute path belonging to the distro becomes a Linux absolute
-// path; file:// URIs and repository-relative paths (PathOther) are left untouched.
-// Local hosts return p unchanged.
+// ClipboardForm formats "Copy Path" text: WSL converts distro absolute paths to
+// Linux form, leaves PathOther untouched, and local hosts return p unchanged.
 func (m *Mapper) ClipboardForm(p string) string {
 	if m.host.Kind == workspace.HostLocal {
 		return p
@@ -209,8 +207,7 @@ func (m *Mapper) Contains(root, target string) bool {
 }
 
 // RelWithin checks that target lies within root and returns the clean slash-separated
-// relative path ("." when target equals root). Target may be an absolute path in any
-// accepted form for this host, or a relative path resolved against root.
+// relative path ("." when equal), accepting host absolute paths or relative paths.
 func (m *Mapper) RelWithin(root, target string) (string, error) {
 	if hasNUL(root) || hasNUL(target) {
 		return "", fmt.Errorf("%w: contains NUL byte", ErrInvalidPath)
@@ -303,13 +300,8 @@ func ValidateRelPath(rel string) (string, error) {
 	return cleaned, nil
 }
 
-// ParseWSLUNC parses standard and extended Windows WSL UNC paths:
-//   - \\wsl.localhost\<distro>\...
-//   - \\wsl$\<distro>\...
-//   - //wsl.localhost/<distro>/...
-//   - //wsl$/<distro>/...
-//   - \\?\UNC\wsl.localhost\<distro>\...
-//   - \\?\UNC\wsl$\<distro>\...
+// ParseWSLUNC parses standard and extended Windows WSL UNC paths
+// (\\wsl.localhost\, \\wsl$\, forward-slash variants, and \\?\UNC\ forms).
 func ParseWSLUNC(p string) (WSLUNC, bool) {
 	if hasNUL(p) {
 		return WSLUNC{}, false

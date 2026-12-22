@@ -22,8 +22,6 @@ const (
 	legendSwatchDIP float32 = 12.0
 )
 
-// ChartState holds the reactive state, cached layout, hover hit, toggled legend
-// visibility, and optional decoded PNG/SVG fallback media for a native chart view.
 type ChartState struct {
 	mu           sync.Mutex
 	tokens       kit.Tokens
@@ -69,7 +67,6 @@ func (cs *ChartState) effectiveOptsLocked() LayoutOptions {
 	return eff
 }
 
-// SetTokens updates the active theme tokens and recomputes chart colors.
 func (cs *ChartState) SetTokens(tokens kit.Tokens) {
 	cs.mu.Lock()
 	if cs.closed {
@@ -125,8 +122,6 @@ func (cs *ChartState) SetSpec(spec ChartSpec, opts LayoutOptions) error {
 	return nil
 }
 
-// ToggleSeries toggles visibility of a series or slice by legend key and
-// recomputes layout bounds, percentages, and hit targets.
 func (cs *ChartState) ToggleSeries(seriesID string) {
 	if seriesID == "" {
 		return
@@ -151,14 +146,12 @@ func (cs *ChartState) ToggleSeries(seriesID string) {
 	cs.bumpHover()
 }
 
-// IsSeriesHidden reports whether seriesID is currently toggled hidden.
 func (cs *ChartState) IsSeriesHidden(seriesID string) bool {
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
 	return cs.hidden[seriesID]
 }
 
-// ResetHiddenSeries restores all hidden series and recomputes the chart layout.
 func (cs *ChartState) ResetHiddenSeries() {
 	cs.mu.Lock()
 	if cs.closed || !cs.hasSpec || len(cs.hidden) == 0 {
@@ -179,15 +172,12 @@ func (cs *ChartState) Layout() (ChartLayout, error) {
 	return cs.layout, cs.layoutErr
 }
 
-// HasSpec reports whether a valid chart specification is currently loaded.
 func (cs *ChartState) HasSpec() bool {
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
 	return cs.hasSpec
 }
 
-// SetHoverAt performs hit-testing at chart-local (x, y) coordinates and updates
-// the active HoverHit state.
 func (cs *ChartState) SetHoverAt(x, y float32) (HoverHit, bool) {
 	cs.mu.Lock()
 	if cs.closed || !cs.hasSpec {
@@ -241,8 +231,7 @@ func (cs *ChartState) Hovered() (HoverHit, bool) {
 	return *cs.hover, true
 }
 
-// LoadFallbackArtifact verifies SHA-256 and decodes raw PNG or SVG bytes for
-// the active ArtifactFallback card without any WebView involvement.
+// LoadFallbackArtifact verifies SHA-256 and decodes raw PNG/SVG bytes for ArtifactFallback.
 func (cs *ChartState) LoadFallbackArtifact(raw []byte) error {
 	cs.mu.Lock()
 	if cs.closed {
@@ -302,7 +291,7 @@ func (cs *ChartState) CachedFallbackBytes() int64 {
 	return cs.fallbackByte
 }
 
-// Deactivate releases cached fallback bitmap/SVG resources and hover state.
+// Deactivate releases cached fallback bitmap/SVG buffers and returns bytes freed.
 func (cs *ChartState) Deactivate() int64 {
 	cs.mu.Lock()
 	released := cs.releaseFallbackLocked()
@@ -312,7 +301,7 @@ func (cs *ChartState) Deactivate() int64 {
 	return released
 }
 
-// Close permanently releases all cached fallback image buffers and state.
+// Close permanently releases cached fallback buffers and returns bytes freed.
 func (cs *ChartState) Close() int64 {
 	cs.mu.Lock()
 	cs.closed = true
@@ -347,8 +336,6 @@ type Props struct {
 	Label string
 }
 
-// View renders a native MyGo vector chart or explicit PNG/SVG ArtifactFallback
-// card. Zero WebView primitives are used.
 func View(props Props) ui.Element {
 	state := props.State
 	if state == nil {
@@ -409,7 +396,6 @@ func View(props Props) ui.Element {
 	return root
 }
 
-// SparklineProps configures a compact inline sparkline for KPI cards and tables.
 type SparklineProps struct {
 	Tokens     kit.Tokens
 	Values     []float64
@@ -421,8 +407,6 @@ type SparklineProps struct {
 	Label      string
 }
 
-// RenderSparkline renders a compact axis-free inline sparkline using strictly
-// theme.DerivedPalette colors.
 func RenderSparkline(props SparklineProps) ui.Element {
 	t := kit.ResolveTokensOrDefault(props.Tokens)
 	w := props.Width
@@ -452,14 +436,12 @@ func RenderSparkline(props SparklineProps) ui.Element {
 	return box
 }
 
-// ChecksRingItem describes one status bucket inside a compact ChecksRing.
 type ChecksRingItem struct {
 	State      string
 	Count      float64
 	ColorToken string
 }
 
-// ChecksRingProps configures a compact multi-segment status ring (default 20px).
 type ChecksRingProps struct {
 	Tokens kit.Tokens
 	Items  []ChecksRingItem
@@ -467,8 +449,7 @@ type ChecksRingProps struct {
 	Label  string
 }
 
-// RenderChecksRing renders a compact worst-status-first multi-segment ring with
-// a guaranteed minimum arc so single failures stay visible.
+// RenderChecksRing renders a worst-status-first ring with a minimum arc so single failures stay visible.
 func RenderChecksRing(props ChecksRingProps) ui.Element {
 	t := kit.ResolveTokensOrDefault(props.Tokens)
 	size := props.Size

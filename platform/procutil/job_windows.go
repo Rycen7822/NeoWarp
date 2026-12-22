@@ -76,16 +76,13 @@ type jobObjectBasicAccountingInformation struct {
 	TotalTerminatedProcesses  uint32
 }
 
-// Job owns an unnamed Windows Job Object configured with
-// JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE so closing or terminating deterministically
-// reaps every assigned process and descendant.
+// Job owns an unnamed Windows Job Object with KILL_ON_JOB_CLOSE to reap assigned process trees.
 type Job struct {
 	mu     sync.Mutex
 	handle syscall.Handle
 	closed bool
 }
 
-// NewJob creates an unnamed Windows Job Object with KILL_ON_JOB_CLOSE.
 func NewJob() (*Job, error) {
 	h, _, err := procCreateJobObjectW.Call(0, 0)
 	if h == 0 {
@@ -108,7 +105,6 @@ func NewJob() (*Job, error) {
 	return &Job{handle: handle}, nil
 }
 
-// AssignProcess opens pid and assigns it (plus future descendants) to this Job.
 func (j *Job) AssignProcess(pid int) error {
 	if pid <= 0 {
 		return ErrInvalidPID
@@ -141,7 +137,6 @@ func (j *Job) AssignHandle(processHandle uintptr) error {
 	return nil
 }
 
-// ActiveProcessCount queries the Windows kernel for the live process count in j.
 func (j *Job) ActiveProcessCount() (uint32, error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
@@ -163,7 +158,6 @@ func (j *Job) ActiveProcessCount() (uint32, error) {
 	return info.ActiveProcesses, nil
 }
 
-// Terminate forcefully terminates all processes in the Job and closes it.
 func (j *Job) Terminate(exitCode uint32) error {
 	j.mu.Lock()
 	if j.closed || j.handle == 0 {
@@ -186,7 +180,7 @@ func (j *Job) Terminate(exitCode uint32) error {
 	return closeErr
 }
 
-// Close closes the Job handle, triggering KILL_ON_JOB_CLOSE. Safe to repeat.
+// Close closes the Job handle, triggering KILL_ON_JOB_CLOSE; safe to repeat.
 func (j *Job) Close() error {
 	j.mu.Lock()
 	if j.closed || j.handle == 0 {
@@ -200,7 +194,6 @@ func (j *Job) Close() error {
 	return syscall.CloseHandle(h)
 }
 
-// Closed reports whether Close or Terminate has already been called.
 func (j *Job) Closed() bool {
 	j.mu.Lock()
 	defer j.mu.Unlock()
@@ -229,9 +222,8 @@ func (j *Job) ContainsProcess(pid int) (bool, error) {
 	return inJob != 0, nil
 }
 
-// StartInJob starts cmd on Windows with CREATE_NO_WINDOW | CREATE_SUSPENDED,
-// assigns it to a KILL_ON_JOB_CLOSE Job Object before any instruction runs, and
-// resumes its primary thread so descendants cannot escape containment.
+// StartInJob starts cmd with CREATE_NO_WINDOW|CREATE_SUSPENDED, assigns it to a
+// KILL_ON_JOB_CLOSE Job Object before execution, and resumes its primary thread.
 func StartInJob(cmd *exec.Cmd, opts JobStartOptions) (*JobProcess, error) {
 	if cmd == nil {
 		return nil, ErrNilCmd
@@ -287,8 +279,6 @@ func StartInJob(cmd *exec.Cmd, opts JobStartOptions) (*JobProcess, error) {
 	}, nil
 }
 
-// Terminate forcefully terminates the entire process tree in the Job and closes
-// the owned Job handle.
 func (p *JobProcess) Terminate() error {
 	if p == nil {
 		return nil
@@ -302,7 +292,6 @@ func (p *JobProcess) Terminate() error {
 	return nil
 }
 
-// Close closes the owned Job handle (triggering KILL_ON_JOB_CLOSE). Safe to repeat.
 func (p *JobProcess) Close() error {
 	if p == nil || !p.ownsJob || p.Job == nil {
 		return nil
@@ -358,8 +347,7 @@ func resumeProcessThreads(pid uint32) error {
 	return nil
 }
 
-// CanBreakawayFromCurrentJob reports whether the current process belongs to a
-// Windows Job Object that permits CREATE_BREAKAWAY_FROM_JOB.
+// CanBreakawayFromCurrentJob reports whether the current Windows Job permits CREATE_BREAKAWAY_FROM_JOB.
 func CanBreakawayFromCurrentJob() bool {
 	curProc, err := syscall.GetCurrentProcess()
 	if err != nil {

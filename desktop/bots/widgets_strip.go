@@ -15,8 +15,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// WidgetsStripProps configures the persistent HomeWidget strip displayed at the
-// top of a Bot's Home panel. All callbacks are optional and nil-safe.
 type WidgetsStripProps struct {
 	Tokens         kit.Tokens
 	Module         *Module
@@ -36,9 +34,7 @@ type widgetRuntimeEntry struct {
 	lastState  map[string]any
 }
 
-// WidgetsStripView renders a Bot's pinned persistent OpenUI widgets using
-// openui.ParseBatch and openui.RenderDocument, routing user $state mutations
-// through OnWidgetEdit and action events through OnWidgetAction.
+// WidgetsStripView renders pinned OpenUI widgets, routing $state edits and actions to props callbacks.
 func WidgetsStripView(props WidgetsStripProps) ui.Element {
 	t := kit.ResolveTokens(props.Tokens)
 	runtimes := make(map[string]*widgetRuntimeEntry)

@@ -10,7 +10,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// Shared Factory tight architectural corner radius scale in DIPs.
 const (
 	RadiusXS float32 = 2
 	RadiusSM float32 = 3
@@ -99,27 +98,22 @@ func AccentOnFill(p theme.DerivedPalette) s.Color {
 	return Color(p.UIAccentOnFill())
 }
 
-// PrimaryFill returns the monochrome primary CTA background fill.
 func PrimaryFill(p theme.DerivedPalette) s.Color {
 	return Color(p.UIPrimaryFill())
 }
 
-// PrimaryOnFill returns high-contrast foreground ink for PrimaryFill.
 func PrimaryOnFill(p theme.DerivedPalette) s.Color {
 	return Color(p.UIPrimaryOnFill())
 }
 
-// PrimaryHoverFill returns the hover fill for monochrome primary CTAs.
 func PrimaryHoverFill(p theme.DerivedPalette) s.Color {
 	return Color(p.UIPrimaryHoverFill())
 }
 
-// PrimaryPressedFill returns the pressed fill for monochrome primary CTAs.
 func PrimaryPressedFill(p theme.DerivedPalette) s.Color {
 	return Color(p.UIPrimaryPressedFill())
 }
 
-// IsASCII reports whether every byte in text is 7-bit ASCII.
 func IsASCII(text string) bool {
 	for i := 0; i < len(text); i++ {
 		if text[i] >= 0x80 {
@@ -129,8 +123,7 @@ func IsASCII(text string) bool {
 	return true
 }
 
-// MonoMicroAttrs applies monospace tabular micro-typography for pure ASCII
-// strings and falls back cleanly to the UI sans font for CJK/non-ASCII text.
+// MonoMicroAttrs applies tabular monospace micro-typography for ASCII and UI sans for non-ASCII.
 func MonoMicroAttrs(t Tokens, text string) s.Attr {
 	t = ResolveTokens(t)
 	if !IsASCII(text) {
@@ -153,8 +146,7 @@ func MonoMicroAttrs(t Tokens, text string) s.Attr {
 	)
 }
 
-// MicroLabel renders a muted engineering-instrument section or field label:
-// tracked uppercase monospace for ASCII labels, unchanged UI sans for CJK.
+// MicroLabel renders a muted section/field label (uppercase monospace for ASCII, UI sans for non-ASCII).
 func MicroLabel(t Tokens, text string, extra ...s.Attr) ui.Element {
 	t = ResolveTokens(t)
 	display := text

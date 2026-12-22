@@ -23,7 +23,6 @@ type ChatViewProps struct {
 
 const chatHeaderHeightPX float32 = 36
 
-// ChatView mounts the complete 5-area native MyGo chat experience.
 func ChatView(props ChatViewProps) ui.Element {
 	t := kit.ResolveTokensOrDefault(props.Tokens)
 	state := props.State

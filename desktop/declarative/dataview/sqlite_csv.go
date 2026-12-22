@@ -27,16 +27,11 @@ import (
 )
 
 const (
-	// MaxDelimitedBytes caps accepted CSV/TSV text size.
-	MaxDelimitedBytes = 4 * 1024 * 1024
-	// DefaultMaxTabularRows caps parsed CSV/TSV rows when caller passes <= 0.
+	MaxDelimitedBytes     = 4 * 1024 * 1024
 	DefaultMaxTabularRows = 500
-	// MaxTabularRowsCap is the hard ceiling for parsed CSV/TSV rows.
-	MaxTabularRowsCap = 5000
-	// DefaultSQLiteRowLimit caps inspected SQLite rows when caller passes <= 0.
+	MaxTabularRowsCap     = 5000
 	DefaultSQLiteRowLimit = 200
-	// MaxSQLiteRowLimit is the hard ceiling for read-only SQLite inspection rows.
-	MaxSQLiteRowLimit = 2000
+	MaxSQLiteRowLimit     = 2000
 
 	defaultTabularPageSize = 25
 	maxAutoChartSeries     = 6
@@ -44,17 +39,12 @@ const (
 )
 
 var (
-	// ErrEmptyTabularData reports empty CSV/TSV input with no header row.
-	ErrEmptyTabularData = errors.New("dataview: empty delimited tabular data")
-	// ErrTabularTooLarge reports CSV/TSV input exceeding MaxDelimitedBytes.
-	ErrTabularTooLarge = errors.New("dataview: delimited data exceeds max byte budget")
-	// ErrInvalidSQLitePath reports a missing, unreadable, or directory SQLite path.
-	ErrInvalidSQLitePath = errors.New("dataview: invalid sqlite database path")
-	// ErrSQLiteTableNotFound reports a requested SQLite table not present in sqlite_master.
+	ErrEmptyTabularData    = errors.New("dataview: empty delimited tabular data")
+	ErrTabularTooLarge     = errors.New("dataview: delimited data exceeds max byte budget")
+	ErrInvalidSQLitePath   = errors.New("dataview: invalid sqlite database path")
 	ErrSQLiteTableNotFound = errors.New("dataview: sqlite table not found")
 )
 
-// TabularData holds parsed columns and rows from CSV, TSV, or SQLite sources.
 type TabularData struct {
 	Delimiter rune
 	Headers   []string
@@ -63,7 +53,6 @@ type TabularData struct {
 	Truncated bool
 }
 
-// SQLiteColumn describes one column returned by PRAGMA table_info.
 type SQLiteColumn struct {
 	Name       string
 	Type       string
@@ -71,8 +60,6 @@ type SQLiteColumn struct {
 	PrimaryKey bool
 }
 
-// SQLiteSnapshot holds the read-only table catalog, active schema, and bounded
-// row preview of a SQLite database file.
 type SQLiteSnapshot struct {
 	Path        string
 	Tables      []string
@@ -81,8 +68,7 @@ type SQLiteSnapshot struct {
 	Data        *TabularData
 }
 
-// ParseDelimited auto-detects CSV/TSV/semicolon delimiter and parses raw into
-// a bounded TabularData snapshot following RFC 4180 quoting rules.
+// ParseDelimited auto-detects CSV/TSV/semicolon delimiters and parses up to maxRows (RFC 4180).
 func ParseDelimited(raw string, maxRows int) (*TabularData, error) {
 	cleaned := strings.TrimPrefix(raw, "\uFEFF")
 	if strings.TrimSpace(cleaned) == "" {
@@ -239,9 +225,7 @@ func isAllBlankRecord(rec []string) bool {
 	return true
 }
 
-// InferAutoChartSpec inspects data to locate a date/ISO or categorical label
-// column alongside numeric columns and returns a ready-to-render Line or Bar
-// chart.ChartSpec.
+// InferAutoChartSpec infers a Line or Bar ChartSpec from label and numeric columns in data.
 func InferAutoChartSpec(title string, data *TabularData) (chart.ChartSpec, bool) {
 	if data == nil || len(data.Headers) < 2 || len(data.Rows) < 2 {
 		return chart.ChartSpec{}, false
@@ -433,9 +417,7 @@ func isDateLikeCell(raw string) bool {
 	return false
 }
 
-// InspectSQLite opens dbPath strictly read-only (mode=ro, PRAGMA query_only=ON)
-// using modernc.org/sqlite, lists user tables/views, inspects schema, and reads
-// up to limit rows from table (defaulting to the first table).
+// InspectSQLite opens dbPath read-only (mode=ro, PRAGMA query_only=ON) and reads up to limit rows.
 func InspectSQLite(dbPath string, table string, limit int) (*SQLiteSnapshot, error) {
 	trimmed := strings.TrimSpace(dbPath)
 	if trimmed == "" {
@@ -651,7 +633,6 @@ func formatSQLiteCell(v any) string {
 	}
 }
 
-// TabularLabels customizes user-facing labels for TabularView.
 type TabularLabels struct {
 	Title             string
 	SearchPlaceholder string
@@ -664,8 +645,6 @@ type TabularLabels struct {
 	Next              string
 }
 
-// TabularProps configures a sortable, searchable native table view with
-// optional automatic chart toggle and CSV export callback.
 type TabularProps struct {
 	Tokens        kit.Tokens
 	Title         string
@@ -708,8 +687,6 @@ func resolveTabularLabels(in TabularLabels) TabularLabels {
 	return in
 }
 
-// TabularView renders a sortable, searchable, paginated native MyGo table for
-// TabularData with optional one-click Auto Chart visualization.
 func TabularView(props TabularProps) ui.Element {
 	t := kit.ResolveTokensOrDefault(props.Tokens)
 	p := t.Palette
@@ -1071,7 +1048,6 @@ func renderTabularGrid(
 	})
 }
 
-// SQLiteProps configures SQLiteView for a read-only SQLiteSnapshot.
 type SQLiteProps struct {
 	Tokens        kit.Tokens
 	Snapshot      *SQLiteSnapshot
@@ -1081,8 +1057,6 @@ type SQLiteProps struct {
 	OnExportCSV   func(csvText string)
 }
 
-// SQLiteView renders a read-only SQLite browser showing available tables,
-// active table schema badges, and an interactive TabularView with Auto Chart.
 func SQLiteView(props SQLiteProps) ui.Element {
 	t := kit.ResolveTokensOrDefault(props.Tokens)
 	p := t.Palette

@@ -15,8 +15,6 @@ import (
 
 const bezierKappa float32 = 0.5522847498
 
-// Labels configures user-facing chrome strings for View. Empty fields default
-// to concise English strings so callers may inject localized i18n strings.
 type Labels struct {
 	Title       string
 	DirectionTB string
@@ -27,8 +25,6 @@ type Labels struct {
 	ErrorPrefix string
 }
 
-// DiagramState holds the active DiagramSpec, computed Sugiyama layout,
-// direction override, hover/selection state, and reactive revision signals.
 type DiagramState struct {
 	mu             sync.Mutex
 	tokens         kit.Tokens
@@ -47,7 +43,6 @@ type DiagramState struct {
 	hoverSig *ui.Signal[uint64]
 }
 
-// NewDiagramState constructs an empty DiagramState initialized with tokens.
 func NewDiagramState(tokens kit.Tokens) *DiagramState {
 	tokens = kit.ResolveTokensOrDefault(tokens)
 	return &DiagramState{
@@ -58,7 +53,6 @@ func NewDiagramState(tokens kit.Tokens) *DiagramState {
 	}
 }
 
-// SetTokens updates theme tokens and recomputes layout colors when a spec is loaded.
 func (ds *DiagramState) SetTokens(tokens kit.Tokens) {
 	ds.mu.Lock()
 	ds.tokens = kit.ResolveTokensOrDefault(tokens)
@@ -71,7 +65,6 @@ func (ds *DiagramState) SetTokens(tokens kit.Tokens) {
 	ds.bumpRevision()
 }
 
-// SetSpec validates and lays out spec, resetting stale hover state.
 func (ds *DiagramState) SetSpec(spec DiagramSpec) error {
 	dir := ParseDirection(string(spec.Direction))
 	ds.mu.Lock()
@@ -96,7 +89,6 @@ func (ds *DiagramState) SetSpec(spec DiagramSpec) error {
 	return nil
 }
 
-// SetDirection switches between DirectionTB and DirectionLR and recomputes layout.
 func (ds *DiagramState) SetDirection(dir Direction) {
 	dir = ParseDirection(string(dir))
 	ds.mu.Lock()
@@ -116,7 +108,6 @@ func (ds *DiagramState) SetDirection(dir Direction) {
 	ds.bumpHover()
 }
 
-// ToggleDirection alternates between DirectionTB and DirectionLR and returns the new direction.
 func (ds *DiagramState) ToggleDirection() Direction {
 	ds.mu.Lock()
 	next := DirectionLR
@@ -128,35 +119,30 @@ func (ds *DiagramState) ToggleDirection() Direction {
 	return next
 }
 
-// Direction returns the active layout direction.
 func (ds *DiagramState) Direction() Direction {
 	ds.mu.Lock()
 	defer ds.mu.Unlock()
 	return ds.direction
 }
 
-// Layout returns a copy of the latest computed DiagramLayout and any layout error.
 func (ds *DiagramState) Layout() (DiagramLayout, error) {
 	ds.mu.Lock()
 	defer ds.mu.Unlock()
 	return ds.layout, ds.layoutErr
 }
 
-// HoveredNodeID returns the identifier of the currently hovered node, if any.
 func (ds *DiagramState) HoveredNodeID() string {
 	ds.mu.Lock()
 	defer ds.mu.Unlock()
 	return ds.hoveredNodeID
 }
 
-// SelectedNodeID returns the identifier of the currently selected node, if any.
 func (ds *DiagramState) SelectedNodeID() string {
 	ds.mu.Lock()
 	defer ds.mu.Unlock()
 	return ds.selectedNodeID
 }
 
-// SetSelectedNodeID selects nodeID and triggers a canvas repaint.
 func (ds *DiagramState) SetSelectedNodeID(nodeID string) {
 	ds.mu.Lock()
 	if ds.selectedNodeID == nodeID {
@@ -168,7 +154,6 @@ func (ds *DiagramState) SetSelectedNodeID(nodeID string) {
 	ds.bumpHover()
 }
 
-// SetHoverAt hit-tests diagram-local coordinates (x, y) and updates hover state.
 func (ds *DiagramState) SetHoverAt(x, y float32) (NodeLayout, bool) {
 	ds.mu.Lock()
 	ds.lastPointerX = x
@@ -192,7 +177,6 @@ func (ds *DiagramState) SetHoverAt(x, y float32) (NodeLayout, bool) {
 	return node, ok
 }
 
-// ClearHover clears the active hovered node and requests a repaint if changed.
 func (ds *DiagramState) ClearHover() {
 	ds.mu.Lock()
 	if ds.hoveredNodeID == "" {
@@ -204,7 +188,6 @@ func (ds *DiagramState) ClearHover() {
 	ds.bumpHover()
 }
 
-// HitClickAt hit-tests diagram-local coordinates (x, y) and marks any hit node selected.
 func (ds *DiagramState) HitClickAt(x, y float32) (NodeLayout, bool) {
 	ds.mu.Lock()
 	if !ds.hasSpec {
@@ -225,7 +208,6 @@ func (ds *DiagramState) HitClickAt(x, y float32) (NodeLayout, bool) {
 	return node, true
 }
 
-// ExportSVG exports the current DiagramLayout as standard standalone SVG markup.
 func (ds *DiagramState) ExportSVG() string {
 	ds.mu.Lock()
 	layout := ds.layout
@@ -264,7 +246,6 @@ func (ds *DiagramState) bumpHover() {
 	ds.hoverSig.Update(func(v uint64) uint64 { return v + 1 })
 }
 
-// Props configures an interactive architecture diagram view rendered by View.
 type Props struct {
 	State          *DiagramState
 	Label          string
@@ -298,9 +279,6 @@ func resolveLabels(in Labels) Labels {
 	return in
 }
 
-// View renders an interactive Sugiyama architecture diagram with TB/LR toggle,
-// horizontal scrolling when wider than the container, hover connected-edge
-// highlighting, node click callback, and SVG Lightbox export.
 func View(props Props) ui.Element {
 	state := props.State
 	if state == nil {

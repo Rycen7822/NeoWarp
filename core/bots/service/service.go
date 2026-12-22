@@ -1,7 +1,5 @@
-// Package service implements NeoWarp's headless bots orchestration service:
-// bot lifecycle, work items, worker control, groups, relay token management,
-// skill proposals, import/export coordination, maintenance runs, and SQLite-backed
-// routine schedules with zero idle background goroutines.
+// Package service implements NeoWarp's headless bots service (lifecycle, items,
+// workers, groups, relay, proposals, import/export, maintenance, and zero-idle schedules).
 package service
 
 import (
@@ -32,17 +30,11 @@ const (
 )
 
 var (
-	// ErrInvalidArgument indicates missing or malformed bots service parameters.
-	ErrInvalidArgument = errors.New("bots/service: invalid argument")
-	// ErrCapabilityDenied indicates a caller lacked permission for the requested action.
-	ErrCapabilityDenied = errors.New("bots/service: capability denied")
-	// ErrOperationConflict indicates a conflicting state such as a paused bot or owned trigger.
+	ErrInvalidArgument   = errors.New("bots/service: invalid argument")
+	ErrCapabilityDenied  = errors.New("bots/service: capability denied")
 	ErrOperationConflict = errors.New("bots/service: operation conflict")
-	// ErrSessionNotFound indicates the requested bot chat session does not exist.
-	ErrSessionNotFound = errors.New("bots/service: session not found")
-	// ErrNotFound indicates a requested bot suggestion, tool, or memory entry does not exist.
-	ErrNotFound = errors.New("bots/service: not found")
-	// ErrWaitPoolExhausted indicates too many concurrent orchestration check wait calls.
+	ErrSessionNotFound   = errors.New("bots/service: session not found")
+	ErrNotFound          = errors.New("bots/service: not found")
 	ErrWaitPoolExhausted = errors.New("max concurrent orchestration wait calls exceeded")
 )
 
@@ -57,7 +49,6 @@ type BotTurnRequest struct {
 	Kind      string
 }
 
-// BotTurnResult summarizes an initiated or completed backend Bot chat turn.
 type BotTurnResult struct {
 	SessionID string
 	ReplyText string
@@ -66,7 +57,6 @@ type BotTurnResult struct {
 // BotTurnRunner dispatches a prompt into a Bot session through the daemon chat service.
 type BotTurnRunner func(ctx context.Context, req BotTurnRequest) (BotTurnResult, error)
 
-// Options configures a headless bots Service instance.
 type Options struct {
 	DB            *sql.DB
 	DataDir       string
@@ -275,25 +265,18 @@ func (s *Service) HasRelayOwner(owner string) bool {
 	return ok
 }
 
-// Dispatcher returns the schedule trigger dispatcher owned by this service.
 func (s *Service) Dispatcher() *triggers.Dispatcher { return s.dispatcher }
 
-// Power returns the background run power and awake-clock coordinator.
 func (s *Service) Power() *maintenance.BackgroundRunPower { return s.power }
 
-// Relay returns the loopback BotToolRelay instance.
 func (s *Service) Relay() *relay.BotToolRelay { return s.relay }
 
-// Proposals returns the skill proposal store.
 func (s *Service) Proposals() *maintenance.SkillProposalStore { return s.proposals }
 
-// ActiveWaiters returns the number of in-flight blocking orchestration check waiters.
 func (s *Service) ActiveWaiters() int { return len(s.orchWaitSem) }
 
-// WaitCapacity returns the maximum concurrent blocking orchestration check waiters.
 func (s *Service) WaitCapacity() int { return cap(s.orchWaitSem) }
 
-// AcquireWaitSlot reserves one blocking orchestration check slot without blocking.
 func (s *Service) AcquireWaitSlot() bool {
 	select {
 	case s.orchWaitSem <- struct{}{}:
@@ -303,7 +286,6 @@ func (s *Service) AcquireWaitSlot() bool {
 	}
 }
 
-// ReleaseWaitSlot releases one previously acquired orchestration check slot.
 func (s *Service) ReleaseWaitSlot() {
 	select {
 	case <-s.orchWaitSem:

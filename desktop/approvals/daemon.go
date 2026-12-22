@@ -12,7 +12,6 @@ import (
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
 
-// DaemonCaller is satisfied by *ipc.Client and lightweight test doubles.
 type DaemonCaller interface {
 	Call(ctx context.Context, method string, params any, result any) error
 }
@@ -132,8 +131,7 @@ func decodePermissionRulesList(raw json.RawMessage) []wirePermissionRule {
 	return nil
 }
 
-// SyncFromDaemon pulls pending policy approvals, live chat prompts, and
-// persisted project permission rules from neowarpd into reactive UI state.
+// SyncFromDaemon pulls policy approvals, chat prompts, and permission rules from neowarpd.
 func (s *State) SyncFromDaemon(ctx context.Context, client DaemonCaller) error {
 	if s == nil || !isLiveDaemonCaller(client) {
 		return ipc.ErrClientClosed
@@ -292,8 +290,7 @@ func (s *State) SyncFromDaemon(ctx context.Context, client DaemonCaller) error {
 	return errors.Join(errs...)
 }
 
-// ResolveDaemonRequest resolves either a policy approval (approval.resolve) or
-// an interactive chat prompt (chat.prompt.resolve) on neowarpd, then resyncs.
+// ResolveDaemonRequest resolves a policy approval or chat prompt on neowarpd and resyncs.
 func (s *State) ResolveDaemonRequest(
 	ctx context.Context,
 	client DaemonCaller,
@@ -349,8 +346,6 @@ func (s *State) ResolveDaemonRequest(
 	return nil
 }
 
-// RevokeDaemonPermissionRule revokes a persisted project or session permission
-// rule on neowarpd via chat.permission.rule.revoke and refreshes state.
 func (s *State) RevokeDaemonPermissionRule(ctx context.Context, client DaemonCaller, ruleID string) error {
 	if !isLiveDaemonCaller(client) {
 		return ipc.ErrClientClosed

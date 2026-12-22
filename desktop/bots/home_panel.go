@@ -17,8 +17,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// HomePanelProps configures the right-side Bot Home panel (switching cleanly
-// to Work Item detail or Bot Settings drill-in when active).
 type HomePanelProps struct {
 	Tokens         kit.Tokens
 	Module         *Module
@@ -31,8 +29,6 @@ type HomePanelProps struct {
 	OnWidgetDelete func(botID, widgetID string)
 }
 
-// HomePanelView renders the active Bot's Needs you, Work Items + detail view,
-// Up Next Look-Around suggestions, and Upcoming automations.
 func HomePanelView(props HomePanelProps) ui.Element {
 	t, mod := bindView(props.Tokens, props.Module)
 	p := t.Palette

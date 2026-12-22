@@ -17,8 +17,7 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// DockFitLevel enumerates Orca's 6 progressive overflow fallback levels:
-// "" -> queue -> composer -> card -> transcript -> dock.
+// DockFitLevel orders progressive overflow fallback: "" -> queue -> composer -> card -> transcript -> dock.
 type DockFitLevel uint8
 
 const (
@@ -32,7 +31,6 @@ const (
 
 type agentRailActiveMatch struct{}
 
-// Tokens returns the canonical cumulative token string for level.
 func (l DockFitLevel) Tokens() string {
 	switch l {
 	case DockFitQueue:
@@ -77,9 +75,7 @@ type DockFitResult struct {
 	DockMaxHeight       float32
 }
 
-// ComputeDockFit executes a pure-Go 6-level priority height budget matching
-// Orca's NATIVE_CHAT_DOCK_FIT_LEVELS ("" -> queue -> composer -> card ->
-// transcript -> dock), skipping inapplicable intermediate levels.
+// ComputeDockFit applies progressive 6-level dock overflow fallback, skipping inapplicable levels.
 func ComputeDockFit(in DockFitInput) DockFitResult {
 	minTranscript := in.MinTranscriptPX
 	if minTranscript <= 0 {
@@ -188,9 +184,6 @@ func dockChatTokensGet(t kit.Tokens, state *SessionState) chatTokens {
 	return resolveChatTokens(t, scale)
 }
 
-// RenderDock mounts the bottom chat dock (prompt slot, usage-limit dock,
-// unified Goal/Plan/Queue tray, ReplyStrip, SelectionQuote, Attachments,
-// TextArea composer, and compact toolbar) governed by fitSig.
 func RenderDock(
 	t kit.Tokens,
 	state *SessionState,
@@ -699,8 +692,6 @@ func renderTrayPlanSection(ct chatTokens, planOpen *ui.Signal[bool], steps []Pla
 	})
 }
 
-// HasQueueTray reports whether the queued-messages tray should occupy layout
-// space in the dock (either pending items exist or the queue is paused).
 func HasQueueTray(items []QueuedMessage, pause QueuePauseState) bool {
 	return len(items) > 0 || pause.Paused
 }

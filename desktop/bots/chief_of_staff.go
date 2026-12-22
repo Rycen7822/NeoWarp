@@ -17,8 +17,6 @@ type ChiefOfStaffProps struct {
 	OnClose func()
 }
 
-// ChiefOfStaffView renders the cross-bot unified Needs you section (approvals
-// first, never folded) and non-empty digest buckets (Now, Today, Being handled, Done).
 func ChiefOfStaffView(props ChiefOfStaffProps) ui.Element {
 	t, mod := bindView(props.Tokens, props.Module)
 	p := t.Palette

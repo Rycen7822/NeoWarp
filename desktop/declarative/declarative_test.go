@@ -1237,7 +1237,6 @@ func TestLazyMarkdownStreamAttachRendersInMountedHostView(t *testing.T) {
 	if tt.HasText("Empty markdown document") {
 		t.Fatalf("HostView stayed stuck on empty placeholder after lazy stream attach; texts=%v", tt.Texts())
 	}
-	// markdown.Stream reveals words incrementally across frames, so frame 1 shows at least the first word ("Hello").
 	if !tt.HasText("Hello") {
 		t.Fatalf("HostView did not render lazily attached stream text; texts=%v", tt.Texts())
 	}

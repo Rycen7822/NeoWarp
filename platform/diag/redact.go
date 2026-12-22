@@ -12,7 +12,6 @@ import (
 	"github.com/Rycen7822/NeoWarp/platform/redact"
 )
 
-// RedactedPlaceholder replaces redacted secret values in text and env maps.
 const RedactedPlaceholder = "[REDACTED]"
 
 const (
@@ -44,8 +43,7 @@ func buildDiagPatternRules() []patternRule {
 	return out
 }
 
-// SecretSanitizer implements Sanitizer by redacting both exact registered
-// secret values (in UTF-8 and UTF-16LE encodings) and common token patterns.
+// SecretSanitizer redacts registered secrets (UTF-8 and UTF-16LE) and common token patterns.
 type SecretSanitizer struct {
 	mu             sync.RWMutex
 	disabled       bool
@@ -56,8 +54,6 @@ type SecretSanitizer struct {
 
 var _ Sanitizer = (*SecretSanitizer)(nil)
 
-// NewSecretSanitizer constructs a SecretSanitizer preloaded with any explicit
-// secret values.
 func NewSecretSanitizer(secrets ...string) *SecretSanitizer {
 	s := &SecretSanitizer{
 		secrets: make(map[string]struct{}),
@@ -83,9 +79,7 @@ func (s *SecretSanitizer) RegisterSecrets(values ...string) {
 	}
 }
 
-// RegisterEnvSecrets scans KEY=VALUE environment entries (e.g. os.Environ) and
-// registers the values of sensitive keys so they are redacted everywhere in
-// stack traces, crash messages, and minidumps.
+// RegisterEnvSecrets registers sensitive KEY=VALUE entries for redaction across traces, messages, and minidumps.
 func (s *SecretSanitizer) RegisterEnvSecrets(environ []string) {
 	if s == nil || len(environ) == 0 {
 		return
@@ -128,8 +122,7 @@ func (s *SecretSanitizer) Enabled() bool {
 	return on
 }
 
-// SetCustomPatterns compiles and installs user-defined regex redaction patterns.
-// Invalid expressions are skipped; the first compile error is returned.
+// SetCustomPatterns compiles user regex rules, skipping invalid expressions and returning the first error.
 func (s *SecretSanitizer) SetCustomPatterns(patterns []string) error {
 	if s == nil {
 		return nil
@@ -222,14 +215,11 @@ func (s *SecretSanitizer) snapshotSecrets(extra []string) []string {
 	return base
 }
 
-// IsSensitiveEnvKey reports whether an environment variable name likely holds
-// credentials, tokens, keys, or session secrets.
 func IsSensitiveEnvKey(key string) bool {
 	return redact.IsSensitiveEnvKey(key)
 }
 
-// EncodeUTF16LE encodes s into little-endian UTF-16 bytes matching Windows
-// native environment blocks and wide-character memory buffers.
+// EncodeUTF16LE encodes s as little-endian UTF-16 bytes matching Windows native buffers.
 func EncodeUTF16LE(s string) []byte {
 	units := utf16.Encode([]rune(s))
 	out := make([]byte, len(units)*2)
@@ -239,8 +229,7 @@ func EncodeUTF16LE(s string) []byte {
 	return out
 }
 
-// SanitizeText redacts registered secrets (both UTF-8 and raw UTF-16LE bytes)
-// and common token patterns from input.
+// SanitizeText redacts registered secrets (UTF-8 and UTF-16LE) and token patterns from input.
 func (s *SecretSanitizer) SanitizeText(input string) string {
 	if s != nil && !s.Enabled() {
 		return input
@@ -272,8 +261,7 @@ func sanitizeTextWithSecrets(input string, secrets []string) string {
 	return out
 }
 
-// SanitizeBytes returns a redacted copy of data, scrubbing exact registered
-// secrets and common token patterns in both UTF-8 and UTF-16LE encodings.
+// SanitizeBytes returns a redacted copy of data across UTF-8 and UTF-16LE encodings.
 func (s *SecretSanitizer) SanitizeBytes(data []byte) []byte {
 	if s != nil && !s.Enabled() {
 		if len(data) == 0 {
@@ -315,10 +303,8 @@ func sanitizeBytesWithSecrets(data []byte, secrets []string) []byte {
 	return out
 }
 
-// ScrubBytesInPlace overwrites registered secrets and common token patterns in
-// data (both UTF-8 and UTF-16LE) without altering len(data), keeping fixed-RVA
-// binary formats such as Windows minidumps structurally valid.
-// It returns the number of redacted spans.
+// ScrubBytesInPlace overwrites secrets (UTF-8 and UTF-16LE) without changing len(data)
+// so fixed-RVA binaries like Windows minidumps stay valid; returns the redacted span count.
 func (s *SecretSanitizer) ScrubBytesInPlace(data []byte, extraSecrets ...string) int {
 	if len(data) == 0 {
 		return 0
@@ -361,9 +347,8 @@ func sanitizeEnvWithSecrets(env map[string]string, secrets []string) map[string]
 	return out
 }
 
-// SanitizeReport returns a sanitized copy of report with Sanitized set to true.
-// Sensitive values found in report.Environment are also redacted from Message,
-// StackTrace, Module, MinidumpPath, and other text fields.
+// SanitizeReport returns a sanitized copy with Sanitized=true, also scrubbing sensitive
+// report.Environment values from Message, StackTrace, Module, and MinidumpPath.
 func (s *SecretSanitizer) SanitizeReport(report CrashReport) CrashReport {
 	return s.sanitizeReportWithExtra(report, nil)
 }

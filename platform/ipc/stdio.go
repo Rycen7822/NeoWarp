@@ -6,10 +6,8 @@ import (
 	"sync"
 )
 
-// StdioConn adapts a pair of unidirectional streams (typically os.Stdin and
-// os.Stdout) into an io.ReadWriteCloser for stdio JSON-RPC 2.0 mode.
-// Callers must ensure only protocol frames are written to out; all diagnostic
-// logs belong on stderr.
+// StdioConn adapts unidirectional streams into an io.ReadWriteCloser for stdio JSON-RPC 2.0.
+// Callers must write only protocol frames to out and direct diagnostic logs to stderr.
 type StdioConn struct {
 	in             io.Reader
 	out            io.Writer
@@ -34,8 +32,7 @@ func (s *StdioConn) Write(p []byte) (int, error) {
 	return s.out.Write(p)
 }
 
-// CloseWrite closes the output stream once when it implements io.Closer,
-// allowing half-close EOF signaling without interrupting inbound reads.
+// CloseWrite closes out once if it implements io.Closer, signaling EOF without stopping reads.
 func (s *StdioConn) CloseWrite() error {
 	var err error
 	s.closeWriteOnce.Do(func() {
@@ -46,7 +43,6 @@ func (s *StdioConn) CloseWrite() error {
 	return err
 }
 
-// Close invokes the configured close hook at most once.
 func (s *StdioConn) Close() error {
 	var err error
 	s.closeOnce.Do(func() {
@@ -57,7 +53,6 @@ func (s *StdioConn) Close() error {
 	return err
 }
 
-// ServeStdio serves JSON-RPC 2.0 requests on in/out until EOF or ctx cancel.
 func ServeStdio(ctx context.Context, srv *Server, in io.Reader, out io.Writer) error {
 	return srv.ServeConn(ctx, NewStdioConn(in, out))
 }

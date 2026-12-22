@@ -17,8 +17,7 @@ const (
 	EnvCLIPath             = "NEOWARP_CLI_PATH"
 )
 
-// SealEnvOptions controls denylist scrubbing and D7-gated self-control context
-// injection for newly launched local and WSL2 terminal sessions.
+// SealEnvOptions controls denylist scrubbing and D7-gated self-control context injection.
 type SealEnvOptions struct {
 	SelfControlEnabled bool
 	IPCEndpoint        string
@@ -32,9 +31,8 @@ type SealEnvOptions struct {
 	ExtraDenylist      []string
 }
 
-// EnvSealProvider resolves sealing options right before a terminal session
-// launches. Returning a zero value leaves SelfControlEnabled false so secrets
-// and self-control context variables are still scrubbed.
+// EnvSealProvider resolves launch-time env sealing options; a zero value leaves
+// SelfControlEnabled false so secrets and self-control context vars are stripped.
 type EnvSealProvider func(tabID, paneID string, spec terminal.SessionLaunchSpec) SealEnvOptions
 
 var denylistedEnvKeys = map[string]struct{}{
@@ -74,11 +72,8 @@ var selfControlContextKeys = map[string]struct{}{
 	EnvCLIPath:             {},
 }
 
-// SealTerminalEnv scrubs sensitive host tokens and internal debug variables
-// from base without mutating it. Self-control NEOWARP_* context variables are
-// injected only when opts.SelfControlEnabled is true (D7 gate) and stripped
-// otherwise. For WSL shells with self-control enabled, context variables are
-// propagated via single-slash WSLENV flags (/u and /pu).
+// SealTerminalEnv scrubs host secrets and debug vars without mutating base; NEOWARP_*
+// self-control vars are injected only when SelfControlEnabled is true (via /u, /pu in WSL).
 func SealTerminalEnv(base []string, opts SealEnvOptions) []string {
 	var extraDeny map[string]struct{}
 	if len(opts.ExtraDenylist) > 0 {

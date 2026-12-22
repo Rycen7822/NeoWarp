@@ -44,20 +44,15 @@ import (
 )
 
 const (
-	// DefaultTerminalScrollback caps per-terminal scrollback at 4 MiB.
-	DefaultTerminalScrollback = termcontract.DefaultPerTerminalScrollbackBytes
-
-	// DefaultTerminalImageLimit disables Kitty graphics image storage by default.
+	DefaultTerminalScrollback       = termcontract.DefaultPerTerminalScrollbackBytes
 	DefaultTerminalImageLimit int64 = termcontract.DefaultImageLimitBytes
 
-	// DefaultWindowWidth and DefaultWindowHeight align with Rust 0.2.0 geometry.
 	DefaultWindowWidth  = 1280
 	DefaultWindowHeight = 800
 
 	defaultSplitPercent float32 = 55
 )
 
-// ViewMode selects the top-level layout hosted inside the NeoWarp native shell.
 type ViewMode string
 
 const (
@@ -67,7 +62,6 @@ const (
 	ModeDiff     ViewMode = "diff"
 )
 
-// InspectorPane selects the secondary pane shown beside the terminal in ModeSplit.
 type InspectorPane string
 
 const (
@@ -76,48 +70,29 @@ const (
 )
 
 type ShellConfig struct {
-	// AppVersion stamps crash reports and startup diagnostics.
-	AppVersion string
-	// DataDir overrides the isolated NeoWarp ADE local data directory.
-	DataDir string
-	// BootstrapDir overrides the staged shell-integration scripts directory.
-	BootstrapDir string
-	// Settings overrides loaded local JSON settings when non-nil.
-	Settings *config.Settings
-	// ConfigStore persists local JSON settings and window/tab layout when non-nil.
-	ConfigStore config.ConfigStore
-	// CrashReporter records sanitized Go panic and native FFI crash diagnostics.
-	CrashReporter diag.Reporter
-	// Budget overrides the global scrollback budget manager (defaults to 4 MiB / 256 MiB LRU).
-	Budget *session.BudgetManager
-	// ShowPromptIndicator toggles the subtle 1px OSC 133 top indicator (nil -> true).
+	AppVersion          string
+	DataDir             string
+	BootstrapDir        string
+	Settings            *config.Settings
+	ConfigStore         config.ConfigStore
+	CrashReporter       diag.Reporter
+	Budget              *session.BudgetManager
 	ShowPromptIndicator *bool
-	// LeftSidebarOpen overrides saved left sidebar open state when non-nil.
-	LeftSidebarOpen *bool
-	// GitService optionally overrides the default local GitService (e.g. WSL/tests).
-	GitService wscontract.GitService
-	// ExternalOpener optionally overrides OS default-app launch for Ctrl/Cmd+Click links.
-	ExternalOpener func(preview.ResolvedLink) error
-	// ClipboardCopy optionally intercepts clipboard writes in panels and tests.
-	ClipboardCopy func(string) error
+	LeftSidebarOpen     *bool
+	GitService          wscontract.GitService
+	ExternalOpener      func(preview.ResolvedLink) error
+	ClipboardCopy       func(string) error
 
-	// Terminal reuses a caller-provided terminal instance when non-nil (legacy/tests).
-	Terminal *terminal.Terminal
-	// TerminalConn attaches the first workspace session to a custom stream (tests).
-	TerminalConn io.ReadWriteCloser
-	// ConnFactory supplies custom streams for multi-tab / split tests or runners.
+	Terminal        *terminal.Terminal
+	TerminalConn    io.ReadWriteCloser
 	ConnFactory     func(ctx context.Context, spec termcontract.SessionLaunchSpec) (io.ReadWriteCloser, error)
 	TerminalCommand []string
 	TerminalDir     string
-	// InitialMode sets the starting view mode (defaults to ModeSplit).
-	InitialMode ViewMode
-	// EditorText seeds the code editor buffer (uses a default sample when empty).
-	EditorText string
-	// DiffOld and DiffNew seed the DiffView buffers (use default samples when empty).
-	DiffOld string
-	DiffNew string
+	InitialMode     ViewMode
+	EditorText      string
+	DiffOld         string
+	DiffNew         string
 
-	// Optional on-demand ADE module configuration (zero startup overhead in basic mode).
 	DeclarativeCallbacks declarative.HostCallbacks
 	PolicyEngine         *policy.Engine
 	DaemonDialer         DaemonDialFunc
@@ -126,8 +101,7 @@ type ShellConfig struct {
 	BotsActions          botsui.BotActions
 }
 
-// Shell owns the reactive UI state, multi-tab terminal workspace, design-system
-// theme/icons/kit chrome, local config/keymap/i18n state, and crash reporter.
+// Shell owns the reactive UI state, terminal workspace, theme/kit tokens, and config.
 type Shell struct {
 	cfg           ShellConfig
 	store         config.ConfigStore
@@ -240,8 +214,6 @@ func (sh *Shell) stopMemoryReclaim() {
 	}
 }
 
-// DefaultTerminalOptions returns the baseline NeoWarp terminal configuration:
-// Campbell theme, 4 MiB scrollback budget, and ImageLimit disabled (-1).
 func DefaultTerminalOptions(
 	onKey func(ui.Modifiers, ui.Key) bool,
 	onSearch func(terminal.SearchStatus),
@@ -260,9 +232,6 @@ func DefaultTerminalOptions(
 	}
 }
 
-// NewShell constructs the P1a native desktop shell integrating theme, icons,
-// kit chrome, multi-tab/split workspace, shell/SSH launch helpers, config,
-// keymap, i18n, and crash diagnostics.
 func NewShell(cfg ShellConfig) (*Shell, error) {
 	_ = RegisterBundledFonts()
 	cfg.DataDir = absIfSet(cfg.DataDir)
@@ -767,8 +736,6 @@ func setEnvKey(env []string, key, value string) []string {
 	return out
 }
 
-// PrepareLaunchSpec resolves native OpenSSH argv (via internal/terminal/ssh)
-// or local/WSL shell bootstrap settings (via internal/terminal/shell) cleanly.
 func (sh *Shell) PrepareLaunchSpec(
 	ctx context.Context,
 	spec termcontract.SessionLaunchSpec,
@@ -880,8 +847,7 @@ func detectDefaultLocalShell() termcontract.ShellKind {
 	}
 }
 
-// Close persists workspace layout (when configured) and releases all workspace
-// tabs, native FFI handles, foreground Job Objects, and scrollback budgets.
+// Close persists workspace layout and releases tabs, FFI handles, Job Objects, and budgets.
 func (sh *Shell) Close() error {
 	sh.closed.Store(true)
 	sh.stopMemoryReclaim()
@@ -1005,11 +971,8 @@ func (sh *Shell) saveLayoutSnapshot(ctx context.Context) {
 	_ = sh.store.Save(ctx, settingsCopy)
 }
 
-// Workspace returns the multi-tab/split native terminal workspace (nil when a
-// legacy single Terminal was injected via ShellConfig.Terminal).
 func (sh *Shell) Workspace() *workspace.Workspace { return sh.workspace }
 
-// Terminal returns the active tab's focused native terminal instance.
 func (sh *Shell) Terminal() *terminal.Terminal {
 	if sh.workspace != nil {
 		return sh.workspace.ActiveTerminal()
@@ -1021,7 +984,6 @@ func (sh *Shell) EditorState() *editor.State { return sh.editorState }
 
 func (sh *Shell) DiffState() *editor.DiffState { return sh.diffState }
 
-// Settings returns a snapshot of the active local Settings.
 func (sh *Shell) Settings() config.Settings {
 	sh.mu.RLock()
 	defer sh.mu.RUnlock()
@@ -1054,8 +1016,7 @@ func (sh *Shell) CrashReporter() diag.Reporter { return sh.crashReporter }
 
 func (sh *Shell) Mode() ViewMode { return sh.mode.Peek() }
 
-// SetMode switches the active top-level view mode, detaching terminal views
-// immediately when hidden behind a non-terminal mode.
+// SetMode switches top-level view mode and immediately detaches hidden terminal views.
 func (sh *Shell) SetMode(mode ViewMode) {
 	wasSplitPreview := sh.mode.Peek() == ModeSplit && sh.inspector.Peek() == PanePreview
 	if mode == ModeSplit && sh.inspector.Peek() == PaneChat {
@@ -1113,8 +1074,6 @@ func (sh *Shell) CloseCommandPalette() { sh.paletteState.ClosePalette() }
 
 func (sh *Shell) CommandPaletteOpen() bool { return sh.paletteState.IsOpen() }
 
-// SetTheme switches the active theme across UI chrome, kit tokens, workspace,
-// terminal canvases, and code/diff editors, persisting Settings when configured.
 func (sh *Shell) SetTheme(ref config.ThemeRef) error {
 	resolved, _, importErr := ResolveTheme(ref)
 	sh.mu.Lock()
@@ -1143,8 +1102,6 @@ func (sh *Shell) SetTheme(ref config.ThemeRef) error {
 	return importErr
 }
 
-// SetLocale switches the display language (en / zh-CN) across UI chrome and
-// persists Settings when a ConfigStore is attached.
 func (sh *Shell) SetLocale(loc config.Locale) {
 	norm := i18n.NormalizeLocale(string(loc))
 	sh.tr.SetLocale(norm)
@@ -1167,8 +1124,6 @@ func (sh *Shell) InputMode() config.InputMode {
 	return sh.settings.EffectiveInputMode()
 }
 
-// SetInputMode switches between Rust Warp's bottom prompt+editor dock and
-// classic inline Shell (PS1) mode live and persists the choice when configured.
 func (sh *Shell) SetInputMode(mode config.InputMode) {
 	if !mode.Valid() {
 		mode = config.InputModeWarp
@@ -1186,8 +1141,6 @@ func (sh *Shell) SetInputMode(mode config.InputMode) {
 	sh.bumpChrome()
 }
 
-// RunCommandInActivePane executes cmd in the active terminal pane (honoring
-// Warp input framing when active).
 func (sh *Shell) RunCommandInActivePane(cmd string) bool {
 	if strings.TrimSpace(cmd) == "" {
 		return false
@@ -1224,7 +1177,6 @@ func (sh *Shell) NewTab(ctx context.Context) (termcontract.TabState, error) {
 	return tab, nil
 }
 
-// SelectTab activates tabID (detaching previous tab's views immediately).
 func (sh *Shell) SelectTab(tabID string) error {
 	if sh.workspace == nil {
 		return fmt.Errorf("desktop: workspace unavailable")
@@ -1246,7 +1198,6 @@ func (sh *Shell) SelectTab(tabID string) error {
 	return nil
 }
 
-// CloseTab closes tabID and pushes its snapshot onto the bounded UndoCloseStack.
 func (sh *Shell) CloseTab(tabID string) error {
 	if sh.workspace == nil {
 		return fmt.Errorf("desktop: workspace unavailable")
@@ -1375,7 +1326,6 @@ func (sh *Shell) closeTerminalPane(paneID string, focusTerminal bool) error {
 	return nil
 }
 
-// CloseActivePane closes the active tab's focused pane (promoting its sibling).
 func (sh *Shell) CloseActivePane() error {
 	if sh.workspace == nil {
 		return fmt.Errorf("desktop: workspace unavailable")
@@ -1387,8 +1337,6 @@ func (sh *Shell) CloseActivePane() error {
 	return sh.closeTerminalPane(tab.ActivePaneID, true)
 }
 
-// CycleTab activates the next (delta > 0) or previous (delta < 0) open tab
-// across Terminal, Chat, Bot Chat, Blank, and Settings tabs in tab-bar order.
 func (sh *Shell) CycleTab(delta int) {
 	sh.mu.RLock()
 	order := append([]string(nil), sh.tabOrder...)
@@ -1638,8 +1586,7 @@ func (sh *Shell) closeActiveTabOrSettings() {
 	_ = sh.CloseTab(sh.workspace.ActiveTabID())
 }
 
-// MainWindowOptions builds the MyGo WindowOptions for NeoWarp's main window.
-// It asserts the zero-WebView invariant and strictly sets Content: ui.View(...).
+// MainWindowOptions builds MyGo WindowOptions after asserting the zero-WebView boundary.
 func MainWindowOptions(sh *Shell) (mygo.WindowOptions, error) {
 	if err := EnsureZeroWebView(); err != nil {
 		return mygo.WindowOptions{}, err
@@ -1686,9 +1633,7 @@ func MainWindowOptions(sh *Shell) (mygo.WindowOptions, error) {
 	}, nil
 }
 
-// AttachWindow binds the live OS mygo.Window so theme caption button contrast,
-// native background color, live window opacity, OS appearance sync, and
-// confirm-before-closing hooks stay synchronized with Shell settings.
+// AttachWindow binds the OS window for appearance, opacity, OS theme sync, and close confirmation.
 func (sh *Shell) AttachWindow(win *mygo.Window) {
 	if win == nil {
 		return
@@ -1764,8 +1709,7 @@ func (sh *Shell) syncWindowAppearance() {
 	win.SetOpacity(float64(opacity) / 100.0)
 }
 
-// RecoverPanic captures any active Go panic into reporter as a sanitized JSON
-// crash report before re-panicking so process exit status remains non-zero.
+// RecoverPanic records any active panic to reporter before re-panicking for a non-zero exit.
 func RecoverPanic(reporter diag.Reporter) {
 	recovered := recover()
 	if recovered == nil {
@@ -1777,9 +1721,7 @@ func RecoverPanic(reporter diag.Reporter) {
 	panic(recovered)
 }
 
-// Run verifies the zero-WebView startup boundary, initializes isolated config
-// and sanitized crash diagnostics, stages embedded shell bootstrap scripts,
-// loads libghostty-vt, builds the P1a native shell, and runs MyGo's event loop.
+// Run enforces zero-WebView startup, initializes config/diagnostics/libghostty-vt, and runs MyGo.
 func Run(cfg ShellConfig) error {
 	if err := EnsureZeroWebView(); err != nil {
 		return err

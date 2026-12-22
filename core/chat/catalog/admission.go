@@ -11,9 +11,8 @@ type accountSlotPool struct {
 	refs int
 }
 
-// Admission enforces 2 per-account slots acquired before 2 global startup slots,
-// automatically yielding the global startup slot after YieldAfter so a stalled
-// account never blocks probes for other accounts.
+// Admission acquires 2 per-account slots before 2 global startup slots, yielding
+// the global slot after YieldAfter so a stalled account never blocks other accounts.
 type Admission struct {
 	accountCap int
 	yieldAfter time.Duration
@@ -50,9 +49,8 @@ func NewAdmission(opts AdmissionOptions) *Admission {
 	}
 }
 
-// Acquire reserves a per-account slot first and then a global startup slot.
-// The global startup slot is automatically released after YieldAfter or ctx
-// cancellation; the returned release func releases both slots idempotently.
+// Acquire reserves a per-account slot then a global startup slot (auto-released
+// after YieldAfter or ctx cancellation); the returned release func is idempotent.
 func (a *Admission) Acquire(ctx context.Context, accountKey string) (func(), error) {
 	pool := a.retainAccount(accountKey)
 	select {

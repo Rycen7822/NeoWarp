@@ -432,9 +432,8 @@ func (s *Service) loadSessionSnapshot(ctx context.Context, sessionID string) (Se
 	}, nil
 }
 
-// UpdateSessionOptions persists session-level permission, model, effort, fast,
-// plan-mode, title, or thread-goal updates and propagates permission/model/effort
-// immediately to any active LiveSession.
+// UpdateSessionOptions persists session option updates and propagates permission,
+// model, and effort changes immediately to any active LiveSession.
 func (s *Service) UpdateSessionOptions(
 	ctx context.Context,
 	req UpdateSessionOptionsRequest,
@@ -1245,8 +1244,7 @@ func (s *Service) ResumeQueue(ctx context.Context, sessionID, explicitEpoch stri
 }
 
 // RecoverOnRestart reconciles interrupted turns, pending submissions, and stale
-// edit leases for every open session, then dispatches eligible unpaused queued
-// cards when live adapters are enabled.
+// leases across open sessions, then dispatches eligible queued cards if live adapters run.
 func (s *Service) RecoverOnRestart(ctx context.Context) error {
 	if s == nil || s.db == nil {
 		return nil

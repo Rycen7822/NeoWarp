@@ -1,7 +1,5 @@
 // Package handoff implements Path A single-writer Chat<->Terminal ownership leases,
-// live terminal writer probes, Chat->Terminal ForkOrigin tracking, /fork 3-tier
-// fallback with ancestor chaining, /btw side-chat rules, cross-agent .spill
-// snapshot handoff, and in-pane harnessSwitch context packs.
+// /fork fallback, /btw rules, .spill snapshot handoff, and harnessSwitch context packs.
 package handoff
 
 import (
@@ -26,13 +24,11 @@ const (
 )
 
 var (
-	ErrInvalidArgument   = errors.New("handoff: invalid argument")
-	ErrNotFound          = errors.New("handoff: record not found")
-	ErrFenceStale        = errors.New("handoff: runtime fence is stale")
-	ErrOwnershipConflict = errors.New("handoff: session ownership conflict")
-	// ErrOwnershipUnknown indicates owner liveness cannot be proven exited (fail-closed).
-	ErrOwnershipUnknown = errors.New("handoff: session ownership unknown")
-	// ErrConversationOpenInTerminal indicates a live terminal CLI process still writes the session.
+	ErrInvalidArgument            = errors.New("handoff: invalid argument")
+	ErrNotFound                   = errors.New("handoff: record not found")
+	ErrFenceStale                 = errors.New("handoff: runtime fence is stale")
+	ErrOwnershipConflict          = errors.New("handoff: session ownership conflict")
+	ErrOwnershipUnknown           = errors.New("handoff: session ownership unknown")
 	ErrConversationOpenInTerminal = errors.New("handoff: conversationOpenInTerminal")
 	ErrSameIDResumeForbidden      = errors.New("handoff: same-id terminal resume is disabled; fork required")
 )
@@ -333,9 +329,8 @@ type TerminalWriterCandidate struct {
 	StillCurrent      func() bool
 }
 
-// AssertNoTerminalWriter concurrently probes matching terminal writers and returns
-// ErrConversationOpenInTerminal if any live writer remains. Only closing pane-owned
-// panes are exempted; tmux and shared servers are NEVER exempted.
+// AssertNoTerminalWriter probes matching terminal writers and returns
+// ErrConversationOpenInTerminal if live; only closing owned panes (never tmux/shared) exempt.
 func AssertNoTerminalWriter(
 	ctx context.Context,
 	candidates []TerminalWriterCandidate,

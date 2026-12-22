@@ -25,39 +25,29 @@ const (
 )
 
 var (
-	// ErrInvalidDistro is returned when a WSL distro name is empty or unsafe.
-	ErrInvalidDistro = errors.New("wslbridge: invalid distro name")
-	// ErrInvalidGuestBinary is returned when the Linux guest binary path is invalid.
+	ErrInvalidDistro      = errors.New("wslbridge: invalid distro name")
 	ErrInvalidGuestBinary = errors.New("wslbridge: invalid guest binary path")
-	// ErrUnsafeWorkingDir is returned when hostWorkingDir is empty or a 9P WSL path.
-	ErrUnsafeWorkingDir = errors.New("wslbridge: unsafe host working directory")
-	// ErrNonLoopbackTarget is returned when an MCP target URL is not loopback.
+	// ErrUnsafeWorkingDir rejects empty or 9P WSL working directories.
+	ErrUnsafeWorkingDir  = errors.New("wslbridge: unsafe host working directory")
 	ErrNonLoopbackTarget = errors.New("wslbridge: MCP target URL must be loopback")
 )
 
-// RPCHandler forwards one raw JSON-RPC 2.0 request payload from the WSL guest
-// to the local host neowarpd daemon and returns the raw JSON-RPC 2.0 response.
 type RPCHandler func(ctx context.Context, reqPayload []byte) ([]byte, error)
 
-// MCPHandler forwards one guest /ade/mcp HTTP request to the local host
-// loopback MCP server and returns the HTTP response payload.
 type MCPHandler func(ctx context.Context, req MCPRequestPayload) (MCPResponsePayload, error)
 
-// HostConfig configures the host side of a WSL2 stdio bridge.
 type HostConfig struct {
 	RPCHandler   RPCHandler
 	MCPHandler   MCPHandler
 	MaxFrameSize int
 }
 
-// HostBridge runs on the Windows host over a wsl.exe stdio pipe, forwarding
-// guest RPC and MCP frames to the local daemon and loopback MCP handler.
+// HostBridge forwards guest RPC and MCP frames over wsl.exe stdio to the host daemon and loopback MCP server.
 type HostBridge struct {
 	mux *Mux
 	cfg HostConfig
 }
 
-// NewHostBridge creates a HostBridge over r and w.
 func NewHostBridge(r io.Reader, w io.Writer, cfg HostConfig) *HostBridge {
 	return &HostBridge{
 		mux: NewMuxWithLimit(r, w, cfg.MaxFrameSize),
@@ -65,17 +55,14 @@ func NewHostBridge(r io.Reader, w io.Writer, cfg HostConfig) *HostBridge {
 	}
 }
 
-// Serve processes incoming frames from the guest until EOF, error, or ctx done.
 func (h *HostBridge) Serve(ctx context.Context) error {
 	return h.mux.Serve(ctx, h.handleFrame)
 }
 
-// Ping sends a liveness ping over the stdio mux to the guest.
 func (h *HostBridge) Ping(ctx context.Context) error {
 	return h.mux.Ping(ctx)
 }
 
-// Close closes the host bridge transport and cancels pending calls.
 func (h *HostBridge) Close() error {
 	return h.mux.Close()
 }
@@ -133,8 +120,7 @@ func encodeMCPResponse(resp MCPResponsePayload) (Frame, error) {
 	return Frame{Type: FrameMCPResp, Payload: raw}, nil
 }
 
-// NewLoopbackMCPHandler builds an MCPHandler that forwards requests to a local
-// loopback /ade/mcp URL while preserving Authorization and enforcing empty Origin.
+// NewLoopbackMCPHandler forwards to a loopback /ade/mcp URL, preserving Authorization and rejecting non-empty Origin.
 func NewLoopbackMCPHandler(targetURL string, client *http.Client) (MCPHandler, error) {
 	parsed, err := url.Parse(strings.TrimSpace(targetURL))
 	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
@@ -199,14 +185,12 @@ func NewLoopbackMCPHandler(targetURL string, client *http.Client) (MCPHandler, e
 	}, nil
 }
 
-// BuildWSLBridgeCommand constructs the Windows host command for launching
-// neowarp-wsl-bridge in serve mode with HideWindow enabled and cmd.Dir pinned
-// to a safe local Windows working directory (never a deletable 9P WSL path).
+// BuildWSLBridgeCommand builds the hidden wsl.exe command for neowarp-wsl-bridge serve
+// with cmd.Dir pinned to a local Windows directory (rejecting DrvFS binaries and 9P dirs).
 func BuildWSLBridgeCommand(distro, guestBinPath, hostWorkingDir string) (*exec.Cmd, error) {
 	return BuildWSLBridgeCommandContext(context.Background(), distro, guestBinPath, hostWorkingDir)
 }
 
-// BuildWSLBridgeCommandContext is like BuildWSLBridgeCommand with ctx bound.
 func BuildWSLBridgeCommandContext(
 	ctx context.Context,
 	distro, guestBinPath, hostWorkingDir string,
@@ -254,7 +238,7 @@ func isWSL9PPath(dir string) bool {
 	return false
 }
 
-// ReadReadyInfo reads lines from r until it parses the guest ready JSON line.
+// ReadReadyInfo scans lines from r until it parses the guest ReadyInfo JSON line.
 func ReadReadyInfo(r io.Reader) (ReadyInfo, error) {
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 1024), maxReadyLineBytes)

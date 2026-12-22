@@ -13,15 +13,13 @@ const (
 	DefaultGlobalScrollbackBytes      int64 = 256 << 20
 	// DefaultImageLimitBytes disables Kitty graphics storage by default.
 	DefaultImageLimitBytes int64 = -1
-	// DefaultInputQueueBytes bounds pending normal/paste input per terminal at 1 MiB.
-	DefaultInputQueueBytes = 1 << 20
+	DefaultInputQueueBytes       = 1 << 20
 	// DefaultQueryQueueBytes bounds reserved VT protocol query responses at 64 KiB.
 	DefaultQueryQueueBytes = 64 << 10
 )
 
 var ErrBudgetExceeded = errors.New("terminal: global scrollback budget exceeded")
 
-// BudgetConfig defines memory and queue resource bounds for terminal sessions.
 type BudgetConfig struct {
 	PerTerminalScrollbackBytes int   `json:"per_terminal_scrollback_bytes"`
 	GlobalScrollbackBytes      int64 `json:"global_scrollback_bytes"`
@@ -40,25 +38,21 @@ func DefaultBudgetConfig() BudgetConfig {
 	}
 }
 
-// BudgetSnapshot reports live scrollback budget accounting across sessions.
 type BudgetSnapshot struct {
 	ActiveSessions        int   `json:"active_sessions"`
 	ReservedScrollback    int64 `json:"reserved_scrollback_bytes"`
 	GlobalScrollbackLimit int64 `json:"global_scrollback_limit_bytes"`
 }
 
-// BudgetTracker coordinates global scrollback reservations across foreground
-// terminals and attached runner mirrors.
+// BudgetTracker coordinates global scrollback reservations across foreground sessions and runner mirrors.
 type BudgetTracker interface {
 	Config() BudgetConfig
-	// Reserve allocates scrollback budget for sessionID (defaulting to
-	// PerTerminalScrollbackBytes when requestedBytes <= 0).
+	// Reserve allocates scrollback for sessionID (defaulting to PerTerminalScrollbackBytes when requestedBytes <= 0).
 	Reserve(sessionID string, requestedBytes int) (grantedBytes int, err error)
 	Release(sessionID string)
 	Snapshot() BudgetSnapshot
 }
 
-// ShellKind identifies a supported interactive shell family.
 type ShellKind string
 
 const (
@@ -71,7 +65,6 @@ const (
 	ShellSh      ShellKind = "sh"
 )
 
-// Valid reports whether s is a recognized concrete ShellKind.
 func (s ShellKind) Valid() bool {
 	switch s {
 	case ShellPwsh, ShellBash, ShellZsh, ShellFish, ShellCmd, ShellSh:
@@ -81,7 +74,6 @@ func (s ShellKind) Valid() bool {
 	}
 }
 
-// HostTarget distinguishes local host sessions from WSL2 distribution sessions.
 type HostTarget string
 
 const (
@@ -93,7 +85,6 @@ func (h HostTarget) Valid() bool {
 	return h == HostLocal || h == HostWSL
 }
 
-// ConPTYMode selects how Windows pseudo-console binaries are loaded.
 type ConPTYMode string
 
 const (
@@ -107,7 +98,6 @@ type ConPTYConfig struct {
 	DLLPath string     `json:"dll_path,omitempty"`
 }
 
-// OSC7Event carries a parsed OSC 7 working-directory report.
 type OSC7Event struct {
 	SessionID string    `json:"session_id,omitempty"`
 	Host      string    `json:"host,omitempty"`
@@ -116,7 +106,6 @@ type OSC7Event struct {
 	Timestamp time.Time `json:"timestamp"`
 }
 
-// OSC133Kind classifies semantic shell prompt and command markers (OSC 133).
 type OSC133Kind string
 
 const (
@@ -126,7 +115,6 @@ const (
 	OSC133CommandFinished OSC133Kind = "command_finished" // OSC 133;D[;exit]
 )
 
-// OSC133Event carries a parsed OSC 133 prompt or command lifecycle marker.
 type OSC133Event struct {
 	SessionID string            `json:"session_id,omitempty"`
 	Kind      OSC133Kind        `json:"kind"`
@@ -135,8 +123,6 @@ type OSC133Event struct {
 	Timestamp time.Time         `json:"timestamp"`
 }
 
-// NativeCompletionCandidate is one completion item returned natively by an
-// interactive shell (Oh My Zsh / Zsh compsys, PowerShell TabExpansion2, etc.).
 type NativeCompletionCandidate struct {
 	InsertText string `json:"insert_text"`
 	Label      string `json:"label,omitempty"`
@@ -144,8 +130,7 @@ type NativeCompletionCandidate struct {
 	Kind       string `json:"kind,omitempty"`
 }
 
-// NativeCompletionResponse carries a shell's native completion result emitted
-// over OSC 1337;NeoWarpComp for a specific request ID.
+// NativeCompletionResponse carries a shell's OSC 1337;NeoWarpComp completion result.
 type NativeCompletionResponse struct {
 	RequestID     uint64                      `json:"request_id"`
 	ReplaceStart  int                         `json:"replace_start"`
@@ -153,8 +138,7 @@ type NativeCompletionResponse struct {
 	Candidates    []NativeCompletionCandidate `json:"candidates,omitempty"`
 }
 
-// ShellIntegrationHooks receives parsed shell metadata events from a terminal
-// output stream. Nil callbacks are ignored.
+// ShellIntegrationHooks receives parsed shell metadata events; nil callbacks are ignored.
 type ShellIntegrationHooks struct {
 	OnOSC7   func(OSC7Event)
 	OnOSC133 func(OSC133Event)
@@ -163,15 +147,13 @@ type ShellIntegrationHooks struct {
 	OnComp   func(NativeCompletionResponse)
 }
 
-// OSCStreamParser incrementally scans PTY output bytes across arbitrary chunk
-// boundaries and dispatches OSC 7 / OSC 133 events to hooks.
+// OSCStreamParser incrementally scans PTY output across chunk boundaries and dispatches OSC events.
 type OSCStreamParser interface {
 	Feed(chunk []byte, hooks ShellIntegrationHooks)
 	Reset()
 }
 
-// SSHSpec configures an ordinary interactive OpenSSH session launched directly
-// inside a terminal without requiring any remote runner.
+// SSHSpec configures an interactive OpenSSH session launched directly without a remote runner.
 type SSHSpec struct {
 	Host         string   `json:"host"`
 	User         string   `json:"user,omitempty"`
@@ -182,8 +164,6 @@ type SSHSpec struct {
 	SSHBinary    string   `json:"ssh_binary,omitempty"`
 }
 
-// SessionLaunchSpec describes all parameters required to launch a local, WSL,
-// or interactive OpenSSH terminal session.
 type SessionLaunchSpec struct {
 	SessionID        string       `json:"session_id,omitempty"`
 	Host             HostTarget   `json:"host"`
@@ -200,7 +180,6 @@ type SessionLaunchSpec struct {
 	Rows             int          `json:"rows,omitempty"`
 }
 
-// Clone returns a deep copy of s, cloning its Command, Env, and SSH fields.
 func (s SessionLaunchSpec) Clone() SessionLaunchSpec {
 	s.Command = slices.Clone(s.Command)
 	s.Env = slices.Clone(s.Env)
@@ -212,8 +191,7 @@ func (s SessionLaunchSpec) Clone() SessionLaunchSpec {
 	return s
 }
 
-// ShellBootstrapper prepares a SessionLaunchSpec with non-intrusive OSC 7 /
-// OSC 133 shell integration and WSL startup optimizations.
+// ShellBootstrapper augments SessionLaunchSpec with non-intrusive OSC 7/133 and WSL bootstrap settings.
 type ShellBootstrapper interface {
 	PrepareLaunch(ctx context.Context, spec SessionLaunchSpec) (SessionLaunchSpec, error)
 }
@@ -225,9 +203,8 @@ const (
 	SplitVertical   SplitDirection = "vertical"
 )
 
-// PaneNode is a node in a tab's binary split tree. Leaf nodes carry a non-empty
-// SessionID and nil children; internal split nodes carry Direction, Ratio in
-// (0, 1), and non-nil First and Second children.
+// PaneNode is a binary split-tree node: leaves carry non-empty SessionID and nil children;
+// internal splits carry Direction, Ratio in (0, 1), and non-nil First and Second.
 type PaneNode struct {
 	ID        string         `json:"id"`
 	SessionID string         `json:"session_id,omitempty"`
@@ -241,7 +218,6 @@ func (n *PaneNode) IsLeaf() bool {
 	return n != nil && n.First == nil && n.Second == nil
 }
 
-// TabState is a snapshot of a workspace tab's metadata and binary pane tree.
 type TabState struct {
 	ID           string     `json:"id"`
 	Title        string     `json:"title"`
@@ -255,17 +231,14 @@ type TabState struct {
 	Visible      bool       `json:"visible"`
 }
 
-// ClosedTabRecord stores minimal metadata on a bounded undo-close stack so a
-// recently closed tab can be reopened in its prior host and directory.
 type ClosedTabRecord struct {
 	Title    string            `json:"title"`
 	Spec     SessionLaunchSpec `json:"spec"`
 	ClosedAt time.Time         `json:"closed_at"`
 }
 
-// SessionHandle governs the lifecycle of a single foreground terminal session.
-// Implementations must keep hidden sessions detached from redraw/blink timers
-// and reclaim OS process trees (e.g. Windows Job Objects) upon Close.
+// SessionHandle governs one foreground terminal session; hidden sessions must detach
+// redraw/blink timers, and Close must reclaim OS process trees (e.g. Windows Job Objects).
 type SessionHandle interface {
 	ID() string
 	Spec() SessionLaunchSpec
@@ -275,7 +248,6 @@ type SessionHandle interface {
 	Close() error
 }
 
-// TabController manages multi-tab and binary split-pane lifecycles.
 type TabController interface {
 	Tabs() []TabState
 	ActiveTabID() string

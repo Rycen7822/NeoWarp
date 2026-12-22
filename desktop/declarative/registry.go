@@ -12,8 +12,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// RenderContext bundles the immutable snapshot, design tokens, and controller
-// passed to every registered declarative view renderer.
 type RenderContext struct {
 	Controller *ViewController
 	Tokens     kit.Tokens
@@ -35,8 +33,6 @@ func (f RendererFunc) Render(rc RenderContext) ui.Element {
 
 type ChartRendererFunc func(rc RenderContext, spec viewsv1.ChartSpec) ui.Element
 
-// Registry maps each protocol/viewsv1.ViewKind to a native MyGo Renderer and
-// exposes an explicit Chart renderer extension hook.
 type Registry struct {
 	mu            sync.RWMutex
 	renderers     map[viewsv1.ViewKind]Renderer
@@ -49,9 +45,6 @@ func NewRegistry() *Registry {
 	}
 }
 
-// DefaultRegistry creates a Registry pre-populated with all 8 built-in native
-// declarative renderers (Tree, Table, Form, Markdown, Diff, Editor, Chart,
-// Artifact).
 func DefaultRegistry() *Registry {
 	reg := NewRegistry()
 	reg.RegisterFunc(viewsv1.KindTree, renderTreeView)
@@ -87,9 +80,7 @@ func (r *Registry) RegisterFunc(kind viewsv1.ViewKind, fn RendererFunc) error {
 	return r.Register(kind, fn)
 }
 
-// RegisterChartRenderer installs or clears (when fn == nil) the extensible
-// Chart renderer hook used by KindChart before falling back to the built-in
-// native summary card.
+// RegisterChartRenderer installs or clears (nil) the KindChart hook before summary-card fallback.
 func (r *Registry) RegisterChartRenderer(fn ChartRendererFunc) {
 	r.mu.Lock()
 	r.chartRenderer = fn
@@ -114,7 +105,6 @@ func (r *Registry) Has(kind viewsv1.ViewKind) bool {
 	return ok
 }
 
-// Kinds returns all registered ViewKinds in deterministic sorted order.
 func (r *Registry) Kinds() []viewsv1.ViewKind {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -126,8 +116,6 @@ func (r *Registry) Kinds() []viewsv1.ViewKind {
 	return out
 }
 
-// Render dispatches rc to the registered renderer for rc.Envelope.Kind, or
-// renders a safe semantic-token error notice when no renderer is registered.
 func (r *Registry) Render(rc RenderContext) ui.Element {
 	t := kit.ResolveTokens(rc.Tokens)
 	if r == nil {

@@ -22,8 +22,6 @@ import (
 	"github.com/Rycen7822/NeoWarp/runtime/terminal/session"
 )
 
-// TerminalPrefs configures user-customizable terminal behavior and appearance
-// applied to live and newly created workspace sessions.
 type TerminalPrefs struct {
 	CursorType        config.CursorStyle
 	CursorBlink       bool
@@ -112,28 +110,21 @@ type Config struct {
 	Budget *session.BudgetManager
 	// MaxUndo overrides the undo-close stack depth (defaults to 20).
 	MaxUndo int
-	// ShowPromptIndicator controls the optional subtle 1px OSC 133 top indicator
-	// (defaults to true when nil).
+	// ShowPromptIndicator enables the 1px OSC 133 top indicator (defaults to true when nil).
 	ShowPromptIndicator *bool
-	// ConnFactory, when non-nil, supplies a custom io.ReadWriteCloser (such as
-	// a test pipe or persistent runner Mirror stream) instead of spawning a
-	// local foreground PTY + Windows Job Object.
+	// ConnFactory overrides local PTY + Job creation with a custom io.ReadWriteCloser transport.
 	ConnFactory func(ctx context.Context, spec terminal.SessionLaunchSpec) (io.ReadWriteCloser, error)
-	// OSCParserFactory, when non-nil, constructs a per-session OSCStreamParser
-	// to stream OSC 7 / OSC 133 / Title events into the TabManager.
+	// OSCParserFactory builds a per-session OSCStreamParser feeding OSC 7/133/Title into TabManager.
 	OSCParserFactory func() terminal.OSCStreamParser
 	// OnKey intercepts terminal key presses before default keybinds.
 	OnKey    func(sessionID string, mods ui.Modifiers, key ui.Key) bool
 	OnSearch func(sessionID string, status mygoterm.SearchStatus)
-	// OnMetadataChange is invoked on the UI thread when tab titles or OSC 7
-	// working directory metadata change.
+	// OnMetadataChange runs on the UI thread when tab titles or OSC 7 CWD metadata change.
 	OnMetadataChange func()
 	OnFocusChange    func(paneID string)
-	// PrepareSpec optionally transforms specs (adding shell bootstrap / env)
-	// before materializing any session, including restored and split panes.
+	// PrepareSpec optionally transforms launch specs before materializing any session.
 	PrepareSpec func(ctx context.Context, spec terminal.SessionLaunchSpec) (terminal.SessionLaunchSpec, error)
-	// InputMode selects Warp bottom prompt+input dock vs classic Shell (PS1).
-	InputMode config.InputMode
+	InputMode   config.InputMode
 	// ToolbeltActive reports whether an external CLI Toolbelt overrides the bottom dock.
 	ToolbeltActive     func() bool
 	OnClickCWD         func(paneID, cwd string)
@@ -155,9 +146,8 @@ type Config struct {
 	Prefs   *TerminalPrefs
 }
 
-// Workspace binds session.TabManager to MyGo native UI rendering and manages
-// native plugins/terminal lifecycles (lazy creation, immediate DetachView on
-// hide, and deterministic Close + Job Object + budget release on close).
+// Workspace binds session.TabManager to MyGo rendering and terminal lifecycles
+// (lazy creation, synchronous DetachView on hide, deterministic Close + job + budget release).
 type Workspace struct {
 	cfg    Config
 	budget *session.BudgetManager
@@ -280,8 +270,7 @@ func (w *Workspace) forEachLiveSession(fn func(paneID string, sess *TerminalSess
 	}
 }
 
-// SetDefaultScrollbackBytes updates the default per-terminal scrollback budget
-// for newly created and lazily materialized restored sessions.
+// SetDefaultScrollbackBytes updates the default per-terminal scrollback cap for future sessions.
 func (w *Workspace) SetDefaultScrollbackBytes(bytes int) {
 	if w.budget != nil {
 		w.budget.SetDefaultPerTerminalScrollback(bytes)
@@ -292,11 +281,9 @@ func (w *Workspace) Manager() *session.TabManager { return w.mgr }
 
 func (w *Workspace) Budget() *session.BudgetManager { return w.budget }
 
-// CreatedTerminalCount returns the total number of native plugins/terminal
-// instances constructed by this workspace (0 for dormant restored tabs).
+// CreatedTerminalCount returns total native terminal instances created (0 for dormant restored tabs).
 func (w *Workspace) CreatedTerminalCount() int64 { return w.createdCount.Load() }
 
-// Tabs returns ordered snapshots of all open tabs.
 func (w *Workspace) Tabs() []terminal.TabState { return w.mgr.Tabs() }
 
 func (w *Workspace) ActiveTabID() string { return w.mgr.ActiveTabID() }
@@ -334,8 +321,7 @@ func (w *Workspace) RestoreAndActivate(
 
 func (w *Workspace) ExportLayout() []config.TabLayout { return w.mgr.ExportLayout() }
 
-// SelectTab activates tabID (detaching previous tab's views immediately and
-// lazily creating tabID's terminal if dormant).
+// SelectTab activates tabID, detaching the previous tab's views and lazily creating dormant terminals.
 func (w *Workspace) SelectTab(tabID string) error { return w.mgr.SelectTab(tabID) }
 
 func (w *Workspace) SelectTabContext(ctx context.Context, tabID string) error {
@@ -367,7 +353,6 @@ func (w *Workspace) SplitPane(
 	return w.mgr.SplitPane(ctx, paneID, dir, spec)
 }
 
-// FocusPane moves focus to leaf paneID and focuses its mounted terminal view.
 func (w *Workspace) FocusPane(paneID string) error {
 	prev := w.activePaneID()
 	if err := w.mgr.FocusPane(paneID); err != nil {
@@ -394,8 +379,7 @@ func (w *Workspace) finishFocusChange(prev, paneID string) {
 	}
 }
 
-// FocusActivePane focuses the active tab's focused pane (Warp input box when
-// visible, or the underlying terminal view otherwise).
+// FocusActivePane focuses the active pane's Warp input box when visible, else its terminal view.
 func (w *Workspace) FocusActivePane() {
 	if paneID := w.activePaneID(); paneID != "" {
 		w.focusMountedPane(paneID)
@@ -419,8 +403,7 @@ func (w *Workspace) PaneCWD(paneID string) string {
 	return w.livePaneCWD(paneID)
 }
 
-// PaneLiveEnv returns a cloned map of allowlisted live shell environment
-// variables captured for paneID, or nil if none have been reported.
+// PaneLiveEnv returns a cloned allowlisted live shell env map for paneID, or nil if unset.
 func (w *Workspace) PaneLiveEnv(paneID string) map[string]string {
 	if w == nil || w.mgr == nil || paneID == "" {
 		return nil
@@ -428,8 +411,6 @@ func (w *Workspace) PaneLiveEnv(paneID string) map[string]string {
 	return w.mgr.PaneLiveEnv(paneID)
 }
 
-// ActivePaneLiveEnv returns a cloned map of allowlisted live shell environment
-// variables captured for the active pane, or nil if unavailable.
 func (w *Workspace) ActivePaneLiveEnv() map[string]string {
 	if w == nil || w.mgr == nil {
 		return nil
@@ -441,7 +422,6 @@ func (w *Workspace) ActivePaneLiveEnv() map[string]string {
 	return w.mgr.PaneLiveEnv(paneID)
 }
 
-// PaneLaunchSpec returns a cloned launch specification for paneID.
 func (w *Workspace) PaneLaunchSpec(paneID string) (terminal.SessionLaunchSpec, bool) {
 	if w == nil || w.mgr == nil || paneID == "" {
 		return terminal.SessionLaunchSpec{}, false
@@ -449,7 +429,6 @@ func (w *Workspace) PaneLaunchSpec(paneID string) (terminal.SessionLaunchSpec, b
 	return w.mgr.PaneLaunchSpec(paneID)
 }
 
-// ActivePaneLaunchSpec returns a cloned launch specification for the active pane.
 func (w *Workspace) ActivePaneLaunchSpec() (terminal.SessionLaunchSpec, bool) {
 	if w == nil || w.mgr == nil {
 		return terminal.SessionLaunchSpec{}, false
@@ -481,8 +460,6 @@ func (w *Workspace) WritePaneInput(paneID, data string) error {
 
 func (w *Workspace) InputMode() config.InputMode { return w.inputMode.Peek() }
 
-// SetInputMode switches between Warp bottom input dock and classic Shell (PS1)
-// live across open panes.
 func (w *Workspace) SetInputMode(mode config.InputMode) {
 	if !mode.Valid() {
 		mode = config.InputModeWarp
@@ -510,7 +487,6 @@ func (w *Workspace) SetInputMode(mode config.InputMode) {
 	w.FocusActivePane()
 }
 
-// SetTerminalFont updates the monospace font on all live terminals and Warp input editors.
 func (w *Workspace) SetTerminalFont(font mygoterm.Font) {
 	w.mu.Lock()
 	w.termFont = font
@@ -542,8 +518,6 @@ func (w *Workspace) TerminalPrefs() TerminalPrefs {
 	return p
 }
 
-// SetTerminalPrefs applies updated terminal preferences to live sessions and
-// future panes, updating contrast, scroll speed, copy-on-select, and layout live.
 func (w *Workspace) SetTerminalPrefs(prefs TerminalPrefs) {
 	norm := normalizeTerminalPrefs(prefs)
 	w.mu.Lock()
@@ -597,7 +571,6 @@ func (w *Workspace) PaneInputEditor(paneID string) *editor.State {
 	return w.inputStateFor(paneID).ed
 }
 
-// PaneInputHistory returns a snapshot of paneID's submitted command history.
 func (w *Workspace) PaneInputHistory(paneID string) []string {
 	if paneID == "" {
 		return nil
@@ -605,8 +578,7 @@ func (w *Workspace) PaneInputHistory(paneID string) []string {
 	return w.inputStateFor(paneID).historySnapshot()
 }
 
-// ResizeSplit updates internal split node nodeID's ratio (clamped 0.1..0.9)
-// and synchronizes its live UI split signal.
+// ResizeSplit clamps nodeID's ratio to [0.1, 0.9] and syncs its live split signal.
 func (w *Workspace) ResizeSplit(nodeID string, ratio float32) error {
 	clamped := session.ClampRatio(ratio)
 	if err := w.mgr.ResizeSplit(nodeID, clamped); err != nil {
@@ -621,8 +593,7 @@ func (w *Workspace) ResizeSplit(nodeID string, ratio float32) error {
 	return nil
 }
 
-// ClosePane closes paneID, promotes its sibling, and releases its native
-// handles, Job Object, and scrollback budget.
+// ClosePane closes paneID, promotes its sibling, and releases native handles, job, and budget.
 func (w *Workspace) ClosePane(paneID string) error {
 	if err := w.mgr.ClosePane(paneID); err != nil {
 		return err
@@ -650,10 +621,8 @@ func (w *Workspace) HasLivePane(paneID string) bool {
 	return false
 }
 
-// SetPaneCover mounts a generic overlay render callback over paneID, suspending
-// rendering of the underlying Terminal view while keeping its live PTY intact.
-// Passing a nil render callback clears any active cover for paneID. Returns
-// false without installing a cover if paneID does not match a live pane.
+// SetPaneCover mounts an overlay over paneID without closing its live PTY; nil clears the cover.
+// Returns false without installing a cover if paneID is not a live pane.
 func (w *Workspace) SetPaneCover(paneID string, render func() ui.Element) bool {
 	if paneID == "" {
 		return false
@@ -675,8 +644,6 @@ func (w *Workspace) SetPaneCover(paneID string, render func() ui.Element) bool {
 	return true
 }
 
-// ClearPaneCover removes any active overlay cover from paneID and immediately
-// restores rendering of the underlying live Terminal view.
 func (w *Workspace) ClearPaneCover(paneID string) {
 	if w.deletePaneCover(paneID) {
 		w.bumpTree()
@@ -788,7 +755,6 @@ func (w *Workspace) ActiveTerminal() *mygoterm.Terminal {
 	return w.TerminalForPane(tab.ActivePaneID)
 }
 
-// SetTheme updates the workspace palette, layout ruler, and all live terminal themes.
 func (w *Workspace) SetTheme(th theme.Theme) {
 	pal, ruler := ResolvePaletteAndRuler(th)
 	tt := theme.ToTerminalTheme(pal)
@@ -832,14 +798,12 @@ func (w *Workspace) Ruler() theme.LayoutRuler {
 	return w.ruler
 }
 
-// DetachActiveTab immediately detaches views for the active tab (e.g. when the
-// terminal workspace is hidden behind another top-level mode).
+// DetachActiveTab synchronously detaches views for the active tab when hidden behind another mode.
 func (w *Workspace) DetachActiveTab() {
 	w.mgr.DetachActiveTab()
 }
 
-// Close closes every open tab/session, releases all native handles, reaps
-// foreground Job Objects, and releases all scrollback budget reservations.
+// Close shuts down all tabs/sessions, releasing native handles, foreground jobs, and budgets.
 func (w *Workspace) Close() error {
 	w.closed.Store(true)
 	w.overlayTimerMu.Lock()

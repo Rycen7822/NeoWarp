@@ -9,14 +9,10 @@ import (
 )
 
 const (
-	// MaxTeXBytes bounds raw TeX input length to 16 KiB.
-	MaxTeXBytes = 16 << 10
-	// MaxNestingDepth bounds recursive group, delimiter, fraction, and
-	// environment nesting depth.
+	MaxTeXBytes     = 16 << 10
 	MaxNestingDepth = 32
 )
 
-// ParseErrorCode classifies deterministic TeX parse failures.
 type ParseErrorCode string
 
 const (
@@ -31,7 +27,6 @@ const (
 	ErrCodeUnknownEnv     ParseErrorCode = "unknown_environment"
 )
 
-// ParseError reports a structured TeX syntax or resource-limit failure.
 type ParseError struct {
 	Code    ParseErrorCode
 	Pos     int
@@ -45,8 +40,6 @@ func (e *ParseError) Error() string {
 	return fmt.Sprintf("mathview parse error (%s at %d): %s", e.Code, e.Pos, e.Message)
 }
 
-// LimitsMode controls whether big-operator scripts stack above/below or sit on
-// the side.
 type LimitsMode uint8
 
 const (
@@ -55,8 +48,6 @@ const (
 	LimitsNoLimits
 )
 
-// FracStyle forces display or compact fraction layout when requested by
-// \dfrac or \tfrac.
 type FracStyle uint8
 
 const (
@@ -65,7 +56,6 @@ const (
 	FracStyleText
 )
 
-// StyleLevelOverride represents explicit TeX math style switches.
 type StyleLevelOverride uint8
 
 const (
@@ -76,17 +66,14 @@ const (
 	StyleLevelScriptScript
 )
 
-// Node is an immutable AST node produced by Parse.
 type Node interface {
 	mathNode()
 }
 
-// RowNode groups a horizontal sequence of math nodes.
 type RowNode struct {
 	Items []Node
 }
 
-// AtomNode represents a single symbol, identifier, number, or text run.
 type AtomNode struct {
 	Text      string
 	Class     AtomClass
@@ -97,12 +84,10 @@ type AtomNode struct {
 	IsUpper   bool
 }
 
-// BigOpNode represents a large operator (\sum, \int, \lim, \operatorname*).
 type BigOpNode struct {
 	Info BigOpInfo
 }
 
-// ScriptNode attaches optional subscript and superscript nodes to a base atom.
 type ScriptNode struct {
 	Base   Node
 	Sub    Node
@@ -110,7 +95,6 @@ type ScriptNode struct {
 	Limits LimitsMode
 }
 
-// FracNode represents a fraction or binomial stack.
 type FracNode struct {
 	Num    Node
 	Den    Node
@@ -118,13 +102,11 @@ type FracNode struct {
 	Style  FracStyle
 }
 
-// SqrtNode represents a square or n-th root radical.
 type SqrtNode struct {
 	Index Node
 	Body  Node
 }
 
-// DelimNode wraps a body inside extensible \left ... \right delimiters.
 type DelimNode struct {
 	Left   DelimKind
 	Right  DelimKind
@@ -134,44 +116,36 @@ type DelimNode struct {
 	FixedH float32
 }
 
-// AccentNode applies a vector accent, over/under line, brace, box, or cancel
-// stroke to Body.
 type AccentNode struct {
 	Kind AccentKind
 	Body Node
 }
 
-// OverUnderNode stacks optional Over and Under annotations around Base.
 type OverUnderNode struct {
 	Base  Node
 	Over  Node
 	Under Node
 }
 
-// SpaceNode inserts explicit horizontal glue measured in em units.
 type SpaceNode struct {
 	Em float32
 }
 
-// PhantomNode occupies the exact box dimensions of Body without painting.
 type PhantomNode struct {
 	Body Node
 }
 
-// StyleNode applies a font style transform or math style level to Body.
 type StyleNode struct {
 	Font  MathStyle
 	Level StyleLevelOverride
 	Body  Node
 }
 
-// ColorNode applies a semantic color token name to Body.
 type ColorNode struct {
 	Name string
 	Body Node
 }
 
-// EnvNode represents a matrix, cases, aligned, gather, or array environment.
 type EnvNode struct {
 	Name      string
 	Left      DelimKind
@@ -258,9 +232,7 @@ var manualDelimScale = map[string]float32{
 	"Biggm": 2.85,
 }
 
-// Parse parses a LaTeX math expression into an immutable AST, enforcing
-// MaxTeXBytes and MaxNestingDepth without panicking on malformed or streaming
-// TeX.
+// Parse parses LaTeX math into an AST, enforcing MaxTeXBytes and MaxNestingDepth without panicking.
 func Parse(tex string) (Node, error) {
 	if len(tex) > MaxTeXBytes {
 		return nil, &ParseError{

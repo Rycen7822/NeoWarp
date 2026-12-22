@@ -9,8 +9,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// Chat corner radius scale aligned to NeoWarp's Factory Precision kit ladder
-// (2 / 3 / 4 / 6px), reserving ChatRadiusPill strictly for <=8px status dots.
 const (
 	ComposerRadius      float32 = kit.RadiusLG
 	ComposerInnerRadius float32 = kit.RadiusMD

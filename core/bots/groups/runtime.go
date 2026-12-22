@@ -81,7 +81,6 @@ type Runtime struct {
 	handedOffOrder []string
 }
 
-// NewRuntime constructs a local Bot Group Runtime over store, lookup, and optional deliverer.
 func NewRuntime(store *Store, lookup BotLookup, deliverer TurnDeliverer) *Runtime {
 	return &Runtime{
 		store:      store,
@@ -109,10 +108,8 @@ func (r *Runtime) NoteMailed(sourceOperationID, targetBotID string) {
 	}
 }
 
-// SendOwnerMessage resolves target bots (explicit @mentions or ReplyMode),
-// persists the message idempotently, optionally cuts in ahead of prior queued
-// handoffs when FollowUpCutIn is set, enqueues bot_group_pending rows, and
-// dispatches them through the configured TurnDeliverer.
+// SendOwnerMessage resolves target bots, persists idempotently, optionally cuts in
+// ahead of queued handoffs when FollowUpCutIn is set, and dispatches bot_group_pending.
 func (r *Runtime) SendOwnerMessage(ctx context.Context, req SendOwnerMessageRequest) (SendResult, error) {
 	unlock := r.lockGroup(req.GroupID)
 	defer unlock()
@@ -198,9 +195,8 @@ func (r *Runtime) SendOwnerMessage(ctx context.Context, req SendOwnerMessageRequ
 	return SendResult{Message: msg, Queued: queued}, nil
 }
 
-// HandleBotReply persists a member's reply and wakes any downstream @mentioned
-// local bots under the same RootSequence, strictly obeying owner Stop watermarks,
-// BlankMarkdownCode filtering, and already-mailed deduplication.
+// HandleBotReply persists a reply and wakes downstream @mentioned bots under
+// RootSequence, honoring owner Stop watermarks, BlankMarkdownCode, and mailed dedup.
 func (r *Runtime) HandleBotReply(ctx context.Context, req BotReplyRequest) (HandoffResult, error) {
 	unlock := r.lockGroup(req.GroupID)
 	defer unlock()
@@ -364,9 +360,8 @@ func (r *Runtime) HandleBotReply(ctx context.Context, req BotReplyRequest) (Hand
 	return HandoffResult{Message: msg, Woken: woken}, nil
 }
 
-// Stop atomically advances the group's owner Stop sequence watermark, cancels
-// all queued bot_group_pending handoffs, and signals the TurnDeliverer to cancel
-// running member turns so the entire @mention chain terminates cleanly.
+// Stop advances the owner Stop watermark, cancels queued bot_group_pending
+// handoffs, and signals TurnDeliverer to cancel running member turns.
 func (r *Runtime) Stop(ctx context.Context, groupID, botID string) (StopResult, error) {
 	unlock := r.lockGroup(groupID)
 	defer unlock()

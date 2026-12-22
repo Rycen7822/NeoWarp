@@ -23,9 +23,7 @@ type CrossProjectAuthorizer func(
 ) (bool, error)
 
 var (
-	// ErrRecursiveSelfPrompt indicates a caller attempted to prompt its own session.
-	ErrRecursiveSelfPrompt = errors.New("mcpserver: recursive self-prompting to caller session is forbidden")
-	// ErrCrossProjectConfirmationRequired indicates a cross-project or unbound target needs explicit user approval.
+	ErrRecursiveSelfPrompt              = errors.New("mcpserver: recursive self-prompting to caller session is forbidden")
 	ErrCrossProjectConfirmationRequired = errors.New("mcpserver: cross-project access requires explicit confirmation")
 )
 
@@ -43,7 +41,6 @@ type GuardError struct {
 	Message              string `json:"message"`
 }
 
-// Error implements error.
 func (e *GuardError) Error() string {
 	if e == nil {
 		return "<nil>"
@@ -51,7 +48,6 @@ func (e *GuardError) Error() string {
 	return e.Message
 }
 
-// Unwrap exposes the underlying sentinel error for errors.Is checks.
 func (e *GuardError) Unwrap() error {
 	if e == nil {
 		return nil

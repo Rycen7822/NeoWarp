@@ -11,8 +11,6 @@ const (
 	CampbellThemeID = DefaultDarkThemeID
 )
 
-// CampbellInput returns the default Windows Terminal Campbell dark theme input
-// aligned with fixtures/ui-reference/ui-tokens.json.
 func CampbellInput() ThemeInput {
 	return ThemeInput{
 		ID:         CampbellThemeID,
@@ -47,8 +45,6 @@ func CampbellInput() ThemeInput {
 	}
 }
 
-// DarkInput returns the built-in Dark theme input from ui-tokens.json.
-// Cursor is unset so EffectiveCursor() falls back to Accent (#19AAD8).
 func DarkInput() ThemeInput {
 	return ThemeInput{
 		ID:         DarkThemeID,
@@ -82,8 +78,6 @@ func DarkInput() ThemeInput {
 	}
 }
 
-// LightInput returns the built-in Light theme input from ui-tokens.json.
-// Cursor is unset so EffectiveCursor() falls back to Accent (#00C2FF).
 func LightInput() ThemeInput {
 	return ThemeInput{
 		ID:         LightThemeID,
@@ -123,10 +117,8 @@ func Dark() *ResolvedTheme { return NewTheme(DarkInput()) }
 
 func Light() *ResolvedTheme { return NewTheme(LightInput()) }
 
-// Default returns the canonical default theme (Windows Terminal Campbell).
 func Default() *ResolvedTheme { return Campbell() }
 
-// Builtins returns all built-in theme inputs in deterministic order.
 func Builtins() []ThemeInput {
 	return []ThemeInput{
 		CampbellInput(),
@@ -143,7 +135,6 @@ func BuiltinIDs() []string {
 	}
 }
 
-// LookupBuiltin looks up a built-in theme by ID (case-insensitive, trimmed).
 func LookupBuiltin(id string) (ThemeInput, bool) {
 	switch normalizeThemeID(id) {
 	case CampbellThemeID, "campbell":
@@ -157,8 +148,7 @@ func LookupBuiltin(id string) (ThemeInput, bool) {
 	}
 }
 
-// ResolveBuiltin returns the resolved built-in theme for id, falling back to
-// FallbackThemeID (Windows Terminal Campbell) when id is empty or unknown.
+// ResolveBuiltin returns the built-in theme for id, falling back to FallbackThemeID when unknown.
 func ResolveBuiltin(id string) *ResolvedTheme {
 	if in, ok := LookupBuiltin(id); ok {
 		return NewTheme(in)
@@ -167,9 +157,8 @@ func ResolveBuiltin(id string) *ResolvedTheme {
 	return NewTheme(fallback)
 }
 
-// Resolve loads a custom solid theme file when customPath is non-empty, or
-// resolves a built-in theme by id. On custom theme import error, it returns
-// the built-in fallback alongside a warning and the underlying error.
+// Resolve loads customPath when non-empty, or resolves a built-in theme by id.
+// On custom import error it still returns the built-in fallback along with a warning and the error.
 func Resolve(id, customPath string) (*ResolvedTheme, []string, error) {
 	if trimmed := strings.TrimSpace(customPath); trimmed != "" {
 		res, err := ImportThemeFile(trimmed)

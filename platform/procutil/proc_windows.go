@@ -13,8 +13,7 @@ const (
 	winStatusStillActive      uint32 = 259
 )
 
-// PrepareProcessGroup configures cmd on Windows to hide its console window and
-// start in a fresh process group.
+// PrepareProcessGroup hides cmd's console window and starts it in a new process group.
 func PrepareProcessGroup(cmd *exec.Cmd) {
 	if cmd == nil {
 		return
@@ -23,9 +22,7 @@ func PrepareProcessGroup(cmd *exec.Cmd) {
 	cmd.SysProcAttr.CreationFlags |= winCreateNewProcessGroup
 }
 
-// PrepareDetached configures cmd on Windows to start in its own hidden process
-// group (breaking away from a parent Job Object when permitted) so a persistent
-// child survives parent exit.
+// PrepareDetached starts cmd in a hidden process group, breaking away from a parent Job when permitted.
 func PrepareDetached(cmd *exec.Cmd) {
 	if cmd == nil {
 		return

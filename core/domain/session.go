@@ -51,10 +51,8 @@ type Host struct {
 
 func (h Host) IsLocal() bool { return h.Distro == "" }
 
-// SamePath compares two paths under the host's path rules: on a Windows local
-// host extended prefixes are stripped, separators unified, paths cleaned, and
-// ASCII case folded; on WSL hosts UNC paths for the same distro match their
-// Linux equivalents; elsewhere paths compare exactly while preserving root '/'.
+// SamePath compares paths under host rules: Windows local strips extended prefixes and
+// folds ASCII case; WSL maps same-distro UNC paths to Linux; POSIX compares cleaned paths.
 func (h Host) SamePath(a, b string) bool {
 	if a == "" || b == "" {
 		return a == b
@@ -167,16 +165,14 @@ func equalFoldASCII(a, b string) bool {
 	return true
 }
 
-// Identity is the provider's own session identity.
 type Identity struct {
 	ID string `json:"id"`
 	// Transcript is the host-domain transcript path; empty when unknown (Hermes, old records).
 	Transcript string `json:"transcript,omitempty"`
 }
 
-// SameSession reports whether two identities name the same provider session:
-// equal non-empty IDs, or, for Pi only, equal non-empty transcript paths under
-// the host path rules.
+// SameSession matches equal non-empty IDs, or (for Pi only) equal non-empty
+// transcript paths under host path rules.
 func (i Identity) SameSession(other Identity, p Provider, h Host) bool {
 	if i.ID != "" && i.ID == other.ID {
 		return true
@@ -190,10 +186,8 @@ var (
 	ErrAmbiguousIdentity = errors.New("domain: ambiguous session identity")
 )
 
-// ResolveIdentity finds want among bounded discovery candidates. Only exact
-// SameSession matches count (no ID prefix or recency matching): exactly one
-// distinct match wins, none returns ErrIdentityMissing, and several distinct
-// matches return ErrAmbiguousIdentity.
+// ResolveIdentity requires an exact unique SameSession match among candidates;
+// zero matches return ErrIdentityMissing and multiple distinct matches return ErrAmbiguousIdentity.
 func ResolveIdentity(want Identity, candidates []Identity, p Provider, h Host) (Identity, error) {
 	var found Identity
 	n := 0
@@ -213,7 +207,6 @@ func ResolveIdentity(want Identity, candidates []Identity, p Provider, h Host) (
 	return Identity{}, ErrAmbiguousIdentity
 }
 
-// ActivationKind selects the Python environment activation.
 type ActivationKind string
 
 const (
@@ -222,7 +215,6 @@ const (
 	ActivationConda ActivationKind = "conda"
 )
 
-// Activation records the exact Python environment of a session.
 type Activation struct {
 	Kind ActivationKind `json:"kind,omitempty"`
 	// Venv is the VIRTUAL_ENV directory (ActivationVenv).
@@ -243,7 +235,6 @@ func ActivationFromEnv(env map[string]string) Activation {
 	return Activation{}
 }
 
-// ShellKind is the shell family of a saved session.
 type ShellKind string
 
 const (
@@ -253,7 +244,6 @@ const (
 	ShellPowerShell ShellKind = "powershell"
 )
 
-// SavedShell is the exact shell program a session was launched with.
 type SavedShell struct {
 	Program string    `json:"program"`
 	Kind    ShellKind `json:"kind"`
@@ -262,7 +252,6 @@ type SavedShell struct {
 // HideAfter is the inactivity window after which unpinned sessions leave the default list.
 const HideAfter = 72 * time.Hour
 
-// Session is one saved CLI agent session.
 type Session struct {
 	ID          string            `json:"id"`
 	Title       string            `json:"title"`
@@ -279,7 +268,6 @@ type Session struct {
 	LastUsed      time.Time `json:"last_used"`
 }
 
-// Project groups sessions by host and directory.
 type Project struct {
 	ID          string    `json:"id"`
 	Host        Host      `json:"host"`
@@ -290,13 +278,11 @@ type Project struct {
 	Sessions    []Session `json:"sessions"`
 }
 
-// Catalog is the whole project/session catalog.
 type Catalog struct {
 	ManualOrder bool      `json:"manual_order,omitempty"`
 	Projects    []Project `json:"projects"`
 }
 
-// Session returns the session with id, or nil.
 func (c *Catalog) Session(id string) *Session {
 	for p := range c.Projects {
 		for s := range c.Projects[p].Sessions {
@@ -324,9 +310,8 @@ type ToolChange struct {
 	Truncated bool   `json:"truncated,omitempty"`
 }
 
-// NewToolChange builds a change from a unified diff body. Counts cover the
-// whole diff; a diff over MaxDiffBytes is cut at the last newline within the
-// limit and marked Truncated. Empty paths and diffs without +/- lines yield ok == false.
+// NewToolChange builds a ToolChange from a unified diff, cutting at the last newline
+// within MaxDiffBytes (Truncated=true). Empty paths or diffs without +/- return ok=false.
 func NewToolChange(path, diff string) (change ToolChange, ok bool) {
 	if path == "" {
 		return ToolChange{}, false

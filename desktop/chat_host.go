@@ -43,7 +43,6 @@ type chatTabEntry struct {
 	WorkspaceDir string
 }
 
-// ActiveChatTabID returns the active native Chat tab ID ("chat:<id>") or empty.
 func (sh *Shell) ActiveChatTabID() string {
 	if sh.activeChatTab == nil {
 		return ""
@@ -51,7 +50,6 @@ func (sh *Shell) ActiveChatTabID() string {
 	return sh.activeChatTab.Peek()
 }
 
-// ChatTabIDs returns the open native Chat tab IDs in tab-strip order.
 func (sh *Shell) ChatTabIDs() []string {
 	if sh.chatTabs == nil {
 		return nil
@@ -84,8 +82,6 @@ func (sh *Shell) ChatSessionForTab(tabID string) *chatui.SessionState {
 	return nil
 }
 
-// OpenChatTab opens a new Path A parallel native Chat tab and activates it,
-// detaching hidden terminal rendering immediately.
 func (sh *Shell) OpenChatTab(title string) string {
 	if sh.wb == nil || sh.wb.ade == nil {
 		return ""
@@ -109,8 +105,7 @@ func (sh *Shell) OpenChatTab(title string) string {
 	return tabID
 }
 
-// ActivateChatTab switches to an open native Chat tab and immediately detaches
-// hidden workspace terminal rendering.
+// ActivateChatTab switches to tabID and immediately detaches hidden terminal rendering.
 func (sh *Shell) ActivateChatTab(tabID string) bool {
 	if sh.chatTabs == nil || strings.TrimSpace(tabID) == "" {
 		return false
@@ -173,8 +168,7 @@ func (sh *Shell) reattachActiveTerminalTab() {
 	}
 }
 
-// CloseChatTab closes a native Chat tab and releases its SessionState if unused
-// by split chat or terminal covers.
+// CloseChatTab closes tabID and releases its SessionState if unused by split chat or covers.
 func (sh *Shell) CloseChatTab(tabID string) bool {
 	if sh.chatTabs == nil {
 		return false
@@ -224,7 +218,6 @@ func (sh *Shell) ensureSplitChatSession(title string) *chatui.SessionState {
 	return sh.openConfiguredChatSession(sessID, cleanTitle)
 }
 
-// OpenSplitChat opens or focuses the right-hand native Chat split (Terminal | Chat).
 func (sh *Shell) OpenSplitChat(title string) *chatui.SessionState {
 	sess := sh.ensureSplitChatSession(title)
 	if sess == nil {
@@ -246,8 +239,6 @@ func (sh *Shell) releaseSplitChatSession() {
 	}
 }
 
-// CloseSplitChat closes the right-hand PaneChat split and releases its
-// SessionState when no other tab or terminal cover holds it.
 func (sh *Shell) CloseSplitChat() {
 	sh.releaseSplitChatSession()
 	sh.scheduleMemoryReclaim()
@@ -272,8 +263,6 @@ func (sh *Shell) SplitChatSession() *chatui.SessionState {
 	return sh.wb.ade.ChatSession(id)
 }
 
-// ToggleTerminalChatCover toggles the Path B live PTY TerminalChatOverlay on
-// the active terminal pane (bound to Ctrl+Shift+J / Cmd+Shift+J).
 func (sh *Shell) ToggleTerminalChatCover() bool {
 	if sh.workspace == nil {
 		return false
@@ -289,7 +278,6 @@ func (sh *Shell) ToggleTerminalChatCover() bool {
 	return covered
 }
 
-// SetTerminalChatCover mounts or clears the Path B TerminalChatOverlay over paneID.
 func (sh *Shell) SetTerminalChatCover(paneID string, enabled bool) bool {
 	cleanID := strings.TrimSpace(paneID)
 	if sh.workspace == nil || cleanID == "" {
@@ -512,8 +500,7 @@ var (
 	sessionPrompts   = make(map[weak.Pointer[Shell]]map[string]string)
 )
 
-// SetSessionActiveUIPromptID binds or clears the active blocking/deferred UI prompt ID
-// associated with sessionID so OpenUI not_drawn callbacks can report diagnostics to neowarpd.
+// SetSessionActiveUIPromptID binds or clears the active UI prompt ID for not_drawn diagnostics.
 func (sh *Shell) SetSessionActiveUIPromptID(sessionID, promptID string) {
 	if sh == nil {
 		return
@@ -546,7 +533,6 @@ func (sh *Shell) SetSessionActiveUIPromptID(sessionID, promptID string) {
 	m[cleanSess] = cleanPrompt
 }
 
-// ActiveUIPromptIDForSession returns the active UI prompt ID bound to sessionID, if any.
 func (sh *Shell) ActiveUIPromptIDForSession(sessionID string) string {
 	if sh == nil {
 		return ""

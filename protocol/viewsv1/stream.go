@@ -29,9 +29,8 @@ func (k StreamKind) Valid() bool {
 	return k == StreamKindMarkdown || k == StreamKindLog
 }
 
-// StreamChunk is an append-only incremental update for Agent Markdown replies
-// or live execution logs. By design it carries NO BaseRevision field and never
-// goes through optimistic ViewPatch replacement.
+// StreamChunk is an append-only update for Agent Markdown or live logs.
+// It intentionally omits BaseRevision and bypasses optimistic ViewPatch replacement.
 type StreamChunk struct {
 	APIVersion string     `json:"apiVersion,omitempty"`
 	StreamID   string     `json:"streamId"`
@@ -58,9 +57,8 @@ func (c StreamChunk) Validate() error {
 	return nil
 }
 
-// StreamCursor validates monotonic ChunkSeq (starting at 0, stepping by 1)
-// and enforces a cumulative byte budget on one append-only stream. Rejected
-// chunks leave cursor state unchanged.
+// StreamCursor enforces monotonic 0-based ChunkSeq and a cumulative byte budget per stream.
+// Rejected chunks leave cursor state unchanged.
 type StreamCursor struct {
 	streamID  string
 	kind      StreamKind
@@ -70,8 +68,7 @@ type StreamCursor struct {
 	closed    bool
 }
 
-// NewStreamCursor constructs a bounded cursor for streamID. A non-positive
-// maxBytes falls back to DefaultStreamMaxBytes.
+// NewStreamCursor returns a bounded cursor; non-positive maxBytes uses DefaultStreamMaxBytes.
 func NewStreamCursor(streamID string, kind StreamKind, maxBytes int) (*StreamCursor, error) {
 	if strings.TrimSpace(streamID) == "" {
 		return nil, fmt.Errorf("%w: streamId is required", ErrInvalidStreamChunk)

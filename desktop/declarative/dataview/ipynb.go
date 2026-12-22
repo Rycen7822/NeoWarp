@@ -20,26 +20,19 @@ import (
 )
 
 const (
-	// MaxNotebookBytes caps accepted .ipynb file size to prevent excessive memory use.
-	MaxNotebookBytes = 8 * 1024 * 1024
-	// MaxNotebookCells caps the number of cells parsed into a Notebook.
-	MaxNotebookCells = 500
-	// MaxCellOutputs caps outputs decoded per code cell.
-	MaxCellOutputs = 32
-	// MaxInlineImageBytes caps a single decoded base64 output image.
+	MaxNotebookBytes    = 8 * 1024 * 1024
+	MaxNotebookCells    = 500
+	MaxCellOutputs      = 32
 	MaxInlineImageBytes = 4 * 1024 * 1024
 
 	notebookMaxMediaHeight float32 = 360
 )
 
 var (
-	// ErrInvalidNotebook reports malformed or non-notebook JSON input.
-	ErrInvalidNotebook = errors.New("dataview: invalid jupyter notebook json")
-	// ErrNotebookTooLarge reports an .ipynb payload exceeding MaxNotebookBytes.
+	ErrInvalidNotebook  = errors.New("dataview: invalid jupyter notebook json")
 	ErrNotebookTooLarge = errors.New("dataview: notebook exceeds max byte budget")
 )
 
-// Notebook represents a parsed read-only Jupyter Notebook document.
 type Notebook struct {
 	NBFormat       int
 	NBFormatMinor  int
@@ -49,7 +42,6 @@ type Notebook struct {
 	TruncatedCells int
 }
 
-// NotebookCell holds one Markdown, code, or raw cell in a Notebook.
 type NotebookCell struct {
 	CellType       string
 	ExecutionCount *int
@@ -57,8 +49,7 @@ type NotebookCell struct {
 	Outputs        []NotebookOutput
 }
 
-// NotebookOutput holds one sanitized cell execution output. Raw text/html
-// script payloads are never rendered and are flagged via SkippedHTML.
+// NotebookOutput holds one sanitized cell output; unsafe text/html is omitted and sets SkippedHTML.
 type NotebookOutput struct {
 	OutputType  string
 	Name        string
@@ -108,8 +99,7 @@ type rawNotebookOutput struct {
 	Traceback  []string                   `json:"traceback"`
 }
 
-// ParseNotebook parses raw .ipynb JSON bytes into a read-only Notebook while
-// stripping ANSI sequences from tracebacks and omitting unsafe text/html output.
+// ParseNotebook parses .ipynb JSON, stripping ANSI tracebacks and omitting unsafe text/html.
 func ParseNotebook(raw []byte) (*Notebook, error) {
 	if len(bytes.TrimSpace(raw)) == 0 {
 		return nil, ErrInvalidNotebook
@@ -312,7 +302,6 @@ func stripANSI(input string) string {
 	return b.String()
 }
 
-// NotebookLabels customizes user-facing labels for NotebookView.
 type NotebookLabels struct {
 	Title             string
 	Empty             string
@@ -323,7 +312,6 @@ type NotebookLabels struct {
 	TruncatedFmt      string
 }
 
-// NotebookProps configures NotebookView.
 type NotebookProps struct {
 	Tokens         kit.Tokens
 	Notebook       *Notebook
@@ -365,9 +353,6 @@ func cardSurfaceColors(p theme.DerivedPalette) (cardBg, innerBg theme.RGBA) {
 	return p.Surface3, p.Surface2
 }
 
-// NotebookView renders a read-only native MyGo viewer for a parsed Jupyter
-// Notebook, including Markdown + LaTeX math + native SVG, numbered code cells,
-// PNG/JPEG/SVG/JSON/text outputs, and ANSI-stripped error tracebacks.
 func NotebookView(props NotebookProps) ui.Element {
 	t := kit.ResolveTokensOrDefault(props.Tokens)
 	p := t.Palette

@@ -566,9 +566,8 @@ func withoutCodexServers(threadCfg map[string]any, names []string) map[string]an
 	return out
 }
 
-// ScopeAntigravityServerName deterministically scopes an Antigravity ACP MCP
-// server name to <prefix>_<8hex> (<= 64 chars), excluding ephemeral relay port
-// and Authorization bearer token from the identity hash.
+// ScopeAntigravityServerName scopes an Antigravity MCP server name to <prefix>_<8hex>
+// (<= 64 chars), excluding ephemeral relay port and bearer token from the identity hash.
 func ScopeAntigravityServerName(srv adapters.MCPServerSpec, botID string) string {
 	scopeKey := "host"
 	if strings.TrimSpace(botID) != "" {
@@ -698,7 +697,6 @@ func BuildACPMCPServers(agent string, servers []adapters.MCPServerSpec, botID st
 	return out
 }
 
-// StdioEnvEntry holds one environment variable chunk for wrapped stdio MCP servers.
 type StdioEnvEntry struct {
 	Name  string
 	Value string
@@ -732,9 +730,8 @@ func EncodeStdioTargetEnv(payload string, maxChunkBytes int) []StdioEnvEntry {
 	return out
 }
 
-// BuildPiExtensionSource generates the Pi --extension TypeScript module that
-// caches envName in globalThis, immediately deletes process.env.<envName> so
-// child commands never inherit relay tokens, and registers every MCP server.
+// BuildPiExtensionSource generates the Pi --extension TS module that caches envName
+// in globalThis, deletes process.env.<envName> before child spawns, and registers MCPs.
 func BuildPiExtensionSource(envName string) string {
 	if strings.TrimSpace(envName) == "" {
 		envName = PiBotToolsEnv
@@ -759,7 +756,6 @@ func BuildPiExtensionSource(envName string) string {
 	return strings.Join(lines, "\n")
 }
 
-// BuildPiToolsConfigJSON serializes servers into Pi's mcp.json object format.
 func BuildPiToolsConfigJSON(servers []adapters.MCPServerSpec) (string, error) {
 	if len(servers) == 0 {
 		return "", nil

@@ -11,15 +11,11 @@ import (
 )
 
 const (
-	// TabularFeature enables OpenType tabular numerals ("tnum") so counters,
-	// line numbers, diff badges, and metric columns stay vertically aligned.
 	TabularFeature = "tnum"
 
-	// UI font bounds in logical DIPs.
 	UIFontMinSize float32 = 11.0
 	UIFontMaxSize float32 = 40.0
 
-	// Terminal font bounds from fixtures/ui-reference/ui-tokens.json.
 	TerminalFontMinSize float32 = 5.0
 	TerminalFontMaxSize float32 = 25.0
 
@@ -27,9 +23,7 @@ const (
 	maxFontWeight = 900
 )
 
-// NormalizeUIFont returns a validated UI font specification completely
-// independent of terminal font settings. An empty Family preserves the OS
-// system UI default (with system CJK fallback).
+// NormalizeUIFont validates spec independently of terminal fonts; empty Family keeps OS default.
 func NormalizeUIFont(spec config.FontSpec) config.FontSpec {
 	out := config.FontSpec{
 		Family:     strings.TrimSpace(spec.Family),
@@ -51,8 +45,6 @@ func NormalizeUIFont(spec config.FontSpec) config.FontSpec {
 	return out
 }
 
-// NormalizeTerminalFont returns a validated monospace terminal font
-// specification completely independent of UI font settings.
 func NormalizeTerminalFont(spec config.FontSpec) config.FontSpec {
 	out := config.FontSpec{
 		Family:     strings.TrimSpace(spec.Family),
@@ -81,8 +73,6 @@ func NormalizeTerminalFont(spec config.FontSpec) config.FontSpec {
 	return out
 }
 
-// ApplyUIFont builds a MyGo style.Attr applying the independent UI font
-// specification (family, size, weight, and optional line height).
 func ApplyUIFont(spec config.FontSpec) s.Attr {
 	norm := NormalizeUIFont(spec)
 	attrs := make([]s.Attr, 0, 4)
@@ -99,8 +89,6 @@ func ApplyUIFont(spec config.FontSpec) s.Attr {
 	return s.Of(attrs...)
 }
 
-// ApplyUIFontTheme writes the normalized UI font family and size onto a
-// MyGo ui.Theme without altering any terminal font configuration.
 func ApplyUIFontTheme(th *ui.Theme, spec config.FontSpec) {
 	if th == nil {
 		return
@@ -110,8 +98,6 @@ func ApplyUIFontTheme(th *ui.Theme, spec config.FontSpec) {
 	th.FontSize = norm.Size
 }
 
-// ApplyTerminalFont builds a MyGo style.Attr applying the independent terminal
-// monospace font specification (family, size, weight, and line-height ratio).
 func ApplyTerminalFont(spec config.FontSpec) s.Attr {
 	norm := NormalizeTerminalFont(spec)
 	return s.Of(
@@ -132,14 +118,10 @@ func ToTerminalFont(spec config.FontSpec) terminal.Font {
 	}
 }
 
-// TabularStyle returns a MyGo style attribute enabling OpenType tabular
-// numerals ("tnum") with single-line non-wrapping layout.
 func TabularStyle() s.Attr {
 	return s.Of(s.FontFeatures(TabularFeature), s.NoWrap(true))
 }
 
-// TabularText renders a MyGo ui.Text element with OpenType "tnum" tabular
-// numerals enabled, suitable for counters, line numbers, and diff stats.
 func TabularText[V ui.StringValue](text V, extra ...s.Attr) ui.Element {
 	attrs := make([]s.Attr, 0, len(extra)+1)
 	attrs = append(attrs, TabularStyle())

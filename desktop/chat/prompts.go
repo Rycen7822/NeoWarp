@@ -12,7 +12,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// PromptOption is one selectable answer choice inside an AskUserQuestion step.
 type PromptOption struct {
 	ID          string
 	Label       string
@@ -20,7 +19,6 @@ type PromptOption struct {
 	Recommended bool
 }
 
-// PromptQuestion defines one wizard step of an AskUserQuestion prompt.
 type PromptQuestion struct {
 	ID          string
 	Header      string
@@ -30,7 +28,7 @@ type PromptQuestion struct {
 	Options     []PromptOption
 }
 
-// D3 approval scope constants matching neowarpd's chat.prompt.resolve contract.
+// Approval scope constants matching neowarpd's chat.prompt.resolve contract.
 const (
 	PromptScopeOnce    = "once"
 	PromptScopeSession = "session"
@@ -38,8 +36,6 @@ const (
 	PromptScopeBot     = "allow_bot"
 )
 
-// PromptRequest describes an interactive Approval or multi-question
-// AskUserQuestion card displayed in the dock or SubagentSheet.
 type PromptRequest struct {
 	ID             string
 	Kind           string
@@ -55,8 +51,6 @@ type PromptRequest struct {
 	Questions      []PromptQuestion
 }
 
-// PromptCardState manages interactive focus, step wizard navigation, selections,
-// collapse state, and decline feedback for a PromptRequest.
 type PromptCardState struct {
 	Request         *PromptRequest
 	FontScale       *ui.Signal[int]
@@ -125,7 +119,6 @@ func (s *PromptCardState) PickOption(optionIndex int) bool {
 	return true
 }
 
-// Step moves the wizard step by delta (-1 or +1) if within bounds.
 func (s *PromptCardState) Step(delta int) bool {
 	if s == nil || s.Request == nil || len(s.Request.Questions) <= 1 {
 		return false
@@ -139,8 +132,7 @@ func (s *PromptCardState) Step(delta int) bool {
 	return true
 }
 
-// HasDeclineFeedback reports whether the operator entered decline feedback,
-// which hides Allow buttons and promotes Decline as Enter default.
+// HasDeclineFeedback reports non-empty decline feedback (hides Allow and makes Enter decline).
 func (s *PromptCardState) HasDeclineFeedback() bool {
 	if s == nil {
 		return false
@@ -214,9 +206,7 @@ type PromptKeyOutcome struct {
 	Resolution PromptResolution
 }
 
-// HandlePromptKey implements Orca's prompt card keyboard routing:
-// 1-9 direct option pick, Up/Down option navigation, Left/Right wizard steps,
-// Enter confirm (or Decline when feedback is non-empty), and Escape collapse.
+// HandlePromptKey routes 1-9 picks, Up/Down options, Left/Right steps, Enter confirm/decline, and Esc collapse.
 func HandlePromptKey(state *PromptCardState, k ui.KeyEvent) PromptKeyOutcome {
 	if state == nil || state.Request == nil {
 		return PromptKeyOutcome{}
@@ -367,9 +357,7 @@ func handleApprovalDigit(state *PromptCardState, optIdx int) PromptKeyOutcome {
 	}
 }
 
-// RenderPromptCard renders an interactive Approval or multi-question
-// AskUserQuestion card inside the dock or SubagentSheet, applying
-// maxScrollHeight reactively without recreating card state.
+// RenderPromptCard renders an approval/question card, applying maxScrollHeight reactively without resetting state.
 func RenderPromptCard(
 	t kit.Tokens,
 	cardState *PromptCardState,
@@ -1042,8 +1030,6 @@ func chatPromptButtonWithDigit(
 	})
 }
 
-// RenderResolutionReceipt renders the persistent answered record left in the
-// transcript after an approval or question prompt is resolved.
 func RenderResolutionReceipt(t kit.Tokens, receipt *ResolutionReceipt) {
 	renderResolutionReceiptScaled(t, nil, receipt)
 }

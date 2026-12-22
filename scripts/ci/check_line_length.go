@@ -1,9 +1,7 @@
 //go:build ignore
 
-// Command check_line_length enforces the maximum line length (default 150
-// chars) on all tracked source files (.go, .ts, .tsx, .ps1, .sh) outside
-// third_party/mygo/ and on all added files or added/modified lines inside
-// third_party/mygo/.
+// Command check_line_length enforces the max line length (default 150) on first-party
+// source files and on added files or modified lines inside third_party/mygo/.
 package main
 
 import (

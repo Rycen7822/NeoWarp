@@ -1,8 +1,5 @@
-// Package maintenance implements NeoWarp bot background governance: read-only
-// Look-Around syntax and command allowlists, Nightly Memory Tidy-Up and
-// zero-LLM owner-decision Salvage, Automatic Skill Proposal review queues,
-// awake-only power/sleep gating, NO_REPLY quiet-turn detection, and the
-// cross-bot Chief of Staff Needs-you aggregator and digest builder.
+// Package maintenance implements bot governance: Look-Around allowlists, Memory
+// Tidy-Up/Salvage, Skill Proposals, awake power gating, NO_REPLY, and Chief of Staff.
 package maintenance
 
 import (

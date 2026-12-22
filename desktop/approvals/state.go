@@ -11,8 +11,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// RequestSource distinguishes scheduler policy approvals from interactive chat
-// prompts surfaced through neowarpd.
 type RequestSource string
 
 const (
@@ -20,8 +18,6 @@ const (
 	SourceChatPrompt RequestSource = "chat_prompt"
 )
 
-// RequestItem is the UI view-model for one pending L2/L3 approval request or
-// interactive chat approval prompt.
 type RequestItem struct {
 	RequestID           string
 	Source              RequestSource
@@ -48,8 +44,6 @@ type RequestItem struct {
 	RequestedAt         time.Time
 }
 
-// PermissionRuleItem is the UI view-model for one persisted project or session
-// chat permission rule backed by neowarpd.
 type PermissionRuleItem struct {
 	RuleID        string
 	ProjectKey    string
@@ -59,7 +53,6 @@ type PermissionRuleItem struct {
 	CreatedAt     time.Time
 }
 
-// GrantItem is the UI view-model for one active cached approval grant.
 type GrantItem struct {
 	GrantID          string
 	RunID            string
@@ -102,8 +95,6 @@ func NewState() *State {
 	}
 }
 
-// SetDaemonClient attaches or clears an optional daemon RPC client used to
-// unify PaneApprovals with neowarpd while preserving local policy fallback.
 func (s *State) SetDaemonClient(client DaemonCaller, projectKey string) {
 	if s == nil {
 		return
@@ -114,7 +105,6 @@ func (s *State) SetDaemonClient(client DaemonCaller, projectKey string) {
 	s.daemonMu.Unlock()
 }
 
-// DaemonClient returns the currently attached daemon caller, or nil when offline.
 func (s *State) DaemonClient() DaemonCaller {
 	if s == nil {
 		return nil
@@ -124,7 +114,6 @@ func (s *State) DaemonClient() DaemonCaller {
 	return s.daemonClient
 }
 
-// DaemonProject returns the optional project key filter for persisted rules.
 func (s *State) DaemonProject() string {
 	if s == nil {
 		return ""
@@ -134,8 +123,7 @@ func (s *State) DaemonProject() string {
 	return s.daemonProject
 }
 
-// SetPostUI registers an optional persistent UI-thread poster (such as the
-// outer Shell context) so background syncs remain UI-thread-safe when unmounted.
+// SetPostUI registers a fallback UI-thread poster used when this state is unmounted.
 func (s *State) SetPostUI(fn func(func()) bool) {
 	if s == nil {
 		return
@@ -155,8 +143,7 @@ func (s *State) hasPostUI() bool {
 	return has
 }
 
-// BindContext installs an independent per-mount UI context binding for c and
-// returns a cleanup callback that clears only this binding via CompareAndSwap.
+// BindContext binds c via a per-mount slot and returns a CAS cleanup callback.
 func (s *State) BindContext(c *ui.Context) func() {
 	if s == nil {
 		return func() {}
@@ -190,7 +177,6 @@ func (s *State) runSerialized(fn func()) {
 	fn()
 }
 
-// Post dispatches fn onto the mounted MyGo UI context or fallback poster.
 func (s *State) Post(fn func()) bool {
 	if s == nil || fn == nil {
 		return false
@@ -230,7 +216,6 @@ func (s *State) HasMountedContext() bool {
 	return s.uiCtx.Mounted()
 }
 
-// SetPending replaces the pending approval list and maintains a valid selection.
 func (s *State) SetPending(items []RequestItem) {
 	if s == nil {
 		return
@@ -300,8 +285,7 @@ func (s *State) SetNotice(msg string) {
 	s.runSerialized(func() { s.LastNotice.Set(strings.TrimSpace(msg)) })
 }
 
-// Clear resets Pending, ActiveGrants, SelectedID, and LastNotice, marshaling
-// signal writes onto the mounted UI thread when mounted.
+// Clear resets all approval signals, marshaling writes onto the UI thread when mounted.
 func (s *State) Clear() {
 	if s == nil {
 		return
@@ -320,8 +304,7 @@ func (s *State) applyClear() {
 	s.LastNotice.Set("")
 }
 
-// SelectedRequest returns the currently selected pending item, falling back to
-// the first pending item if none is selected.
+// SelectedRequest returns the selected pending item, falling back to the first item.
 func (s *State) SelectedRequest() (RequestItem, bool) {
 	items := s.Pending.Get()
 	if len(items) == 0 {
@@ -336,8 +319,7 @@ func (s *State) SelectedRequest() (RequestItem, bool) {
 	return items[0], true
 }
 
-// SyncFromEngine refreshes Pending and ActiveGrants snapshots from a live
-// headless policy.Engine, marshaling signal writes onto the mounted UI thread.
+// SyncFromEngine refreshes Pending and ActiveGrants from eng on the UI thread when mounted.
 func (s *State) SyncFromEngine(eng *policy.Engine) {
 	if s == nil || eng == nil {
 		return
@@ -449,7 +431,6 @@ func FormatInvalidationWarning(reason policy.InvalidationReason) string {
 	}
 }
 
-// FormatCostSummary formats tabular USD cost telemetry for an approval item.
 func FormatCostSummary(cumulativeUSD, estimatedUSD float64) string {
 	return fmt.Sprintf("Spent $%.2f  +  Est. $%.2f", cumulativeUSD, estimatedUSD)
 }

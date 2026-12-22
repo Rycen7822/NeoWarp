@@ -10,8 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// SecretCardProps configures RenderSecretRequestCard for masked secret input
-// that routes directly to a secure callback without touching transcript rows.
+// SecretCardProps configures masked credential input that never writes to transcript rows.
 type SecretCardProps struct {
 	Tokens   kit.Tokens
 	Request  *SecretRequest
@@ -28,8 +27,6 @@ func resolveSecretScope(in SecretScope) SecretScope {
 	}
 }
 
-// RenderSecretRequestCard renders a masked credential input card with
-// retention scope selection (once, session, bot) and secure submission.
 func RenderSecretRequestCard(props SecretCardProps) ui.Element {
 	t := kit.ResolveTokensOrDefault(props.Tokens)
 	ct := resolveChatTokens(t, DefaultFontScale)

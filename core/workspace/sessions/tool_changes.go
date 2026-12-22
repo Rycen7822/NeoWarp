@@ -13,9 +13,8 @@ type pendingToolCall struct {
 	args any
 }
 
-// ToolTracker tracks in-flight edit/write/patch tool calls and extracts bounded
-// domain.ToolChange observations from successful provider tool results.
-// Tool observations are never merged with Git working-tree truth.
+// ToolTracker extracts bounded domain.ToolChange observations from successful
+// provider edit/write/patch results; never merged with Git working-tree truth.
 type ToolTracker struct {
 	pending     map[string]pendingToolCall
 	nested      map[string]struct{}
@@ -111,8 +110,6 @@ func (t *ToolTracker) observePiOrClaude(record map[string]any, provider domain.P
 			}
 		}
 	}
-	// Pi records nested ctx.executeTool calls (including codemode) with
-	// their own outcome, even when the parent call later fails.
 	if provider == domain.ProviderPi {
 		t.observeNestedCalls(asMap(message["nestedCalls"]), &changes)
 	}

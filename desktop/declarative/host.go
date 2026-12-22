@@ -26,9 +26,6 @@ type InlineCardViewProps struct {
 	OnExpand   func()
 }
 
-// InlineCardView renders a declarative view inline inside a Bot chat message
-// stream with a compact Factory Precision card frame and an optional button
-// to expand the view into the wide side inspector on user request.
 func InlineCardView(props InlineCardViewProps) ui.Element {
 	ctrl := props.Controller
 	if ctrl == nil {
@@ -154,14 +151,6 @@ func InlineCardView(props InlineCardViewProps) ui.Element {
 	})
 }
 
-// HostView renders a complete native declarative view container featuring:
-//   - Fixed-height kit.PanelHeader with view title, kind badge, tabular revision
-//     counter, and status badge.
-//   - Degraded / TimedOut / Crashed banner with explicit Retry and ForceStop
-//     buttons while preserving the frozen last known valid static snapshot.
-//   - Local draft conflict banner when an incoming remote patch was blocked
-//     from clobbering Go-owned Form/Editor user input.
-//   - Dispatched native body for any of the 8 protocol/viewsv1 view kinds.
 func HostView(props HostViewProps) ui.Element {
 	ctrl := props.Controller
 	if ctrl == nil {

@@ -1,7 +1,5 @@
-// Package control implements NeoWarp's Coordinator-Worker orchestration,
-// idempotent mutation receipts, FIFO mailbox with wait/keepalive, decision
-// gates, opt-in worker approval delegation, and policy-gated NeoWarp UI
-// self-control actions backed by SQLite migration v3.
+// Package control implements Coordinator-Worker orchestration, idempotent receipts,
+// FIFO wait/keepalive mailboxes, decision gates, worker approvals, and UI self-control.
 package control
 
 import (
@@ -28,7 +26,6 @@ const (
 )
 
 var (
-	// ErrReceiptPayloadMismatch indicates a reused --retry-request ID had different method or payload.
 	ErrReceiptPayloadMismatch = errors.New("bots/control: retry-request payload mismatch")
 	ErrReceiptInProgress      = errors.New("bots/control: retry-request already in progress")
 )

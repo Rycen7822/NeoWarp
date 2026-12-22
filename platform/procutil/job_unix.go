@@ -11,8 +11,7 @@ import (
 	"time"
 )
 
-// Job tracks Unix child process trees (with safe self-PGID guards and
-// macOS/XNU EPERM fallback) for deterministic SIGTERM -> SIGKILL reaping.
+// Job tracks Unix child process trees for deterministic SIGTERM -> SIGKILL reaping.
 type Job struct {
 	mu      sync.Mutex
 	targets []processTarget
@@ -46,7 +45,7 @@ func NewJob() (*Job, error) {
 	}, nil
 }
 
-// AssignProcess registers pid (and its isolated process group when safe).
+// AssignProcess registers pid and its isolated process group when safe.
 func (j *Job) AssignProcess(pid int) error {
 	if pid <= 0 {
 		return ErrInvalidPID
@@ -67,7 +66,6 @@ func (j *Job) AssignProcess(pid int) error {
 	return nil
 }
 
-// ActiveProcessCount probes whether any tracked process or group is still alive.
 func (j *Job) ActiveProcessCount() (uint32, error) {
 	j.mu.Lock()
 	if j.closed || len(j.targets) == 0 {
@@ -90,12 +88,12 @@ func (j *Job) ActiveProcessCount() (uint32, error) {
 	return alive, nil
 }
 
-// Terminate forcefully sends SIGKILL to all tracked targets and marks j closed.
+// Terminate sends SIGKILL to all tracked targets and marks j closed.
 func (j *Job) Terminate(_ uint32) error {
 	return j.reap(true)
 }
 
-// Close sends SIGTERM, waits briefly, and escalates to SIGKILL. Safe to repeat.
+// Close sends SIGTERM, waits briefly, then escalates to SIGKILL; safe to repeat.
 func (j *Job) Close() error {
 	return j.reap(false)
 }
@@ -116,15 +114,13 @@ func (j *Job) reap(immediateKill bool) error {
 	return reapProcessTargets(targets, immediateKill, ops)
 }
 
-// Closed reports whether Close or Terminate has already been called.
 func (j *Job) Closed() bool {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	return j.closed
 }
 
-// StartInJob configures cmd with Setpgid: true, starts it, and registers its
-// process group with a Job for deterministic SIGTERM -> grace -> SIGKILL cleanup.
+// StartInJob starts cmd with Setpgid=true and tracks its process group in a Job.
 func StartInJob(cmd *exec.Cmd, opts JobStartOptions) (*JobProcess, error) {
 	if cmd == nil {
 		return nil, ErrNilCmd
@@ -163,7 +159,6 @@ func StartInJob(cmd *exec.Cmd, opts JobStartOptions) (*JobProcess, error) {
 	}, nil
 }
 
-// Terminate stops the child process group with SIGTERM -> grace -> SIGKILL.
 func (p *JobProcess) Terminate() error {
 	if p == nil {
 		return nil
@@ -180,7 +175,6 @@ func (p *JobProcess) Terminate() error {
 	return nil
 }
 
-// Close stops any remaining tracked process group members. Safe to repeat.
 func (p *JobProcess) Close() error {
 	if p == nil || !p.ownsJob || p.Job == nil {
 		return nil

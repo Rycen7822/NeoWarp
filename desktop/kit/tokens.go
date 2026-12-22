@@ -26,8 +26,6 @@ const (
 	MicroFontMinSize float32 = 12.0
 )
 
-// Tokens bundles the semantic palette, layout ruler, and independent font
-// specifications consumed by every kit primitive.
 type Tokens struct {
 	Palette      theme.DerivedPalette
 	Ruler        theme.LayoutRuler
@@ -62,9 +60,7 @@ func TokensFromTheme(th theme.Theme, uiFont, termFont config.FontSpec) Tokens {
 	return ResolveTokens(t)
 }
 
-// ResolveTokens fills any zero layout ruler dimensions with
-// theme.DefaultLayoutRuler() and normalizes the independent UI and terminal
-// font specifications.
+// ResolveTokens fills zero ruler dimensions from defaults and normalizes UI/terminal fonts.
 func ResolveTokens(t Tokens) Tokens {
 	t.Ruler = ResolveRuler(t.Ruler)
 	t.UIFont = NormalizeUIFont(t.UIFont)
@@ -72,8 +68,6 @@ func ResolveTokens(t Tokens) Tokens {
 	return t
 }
 
-// ResolveRuler fills zero-valued LayoutRuler fields from
-// theme.DefaultLayoutRuler so kit primitives always use valid ruler metrics.
 func ResolveRuler(r theme.LayoutRuler) theme.LayoutRuler {
 	def := theme.DefaultLayoutRuler()
 	if r.TitleBarHeight <= 0 {
@@ -127,8 +121,7 @@ func ResolveRuler(r theme.LayoutRuler) theme.LayoutRuler {
 	return r
 }
 
-// Color converts a theme.RGBA token into a MyGo style.Color.
-// Zero-alpha colors return style.Transparent.
+// Color converts c into a MyGo style.Color (zero alpha becomes style.Transparent).
 func Color(c theme.RGBA) s.Color {
 	if c.A == 0 {
 		return s.Transparent
@@ -136,20 +129,14 @@ func Color(c theme.RGBA) s.Color {
 	return s.RGBA(c.R, c.G, c.B, float32(c.A)/255.0)
 }
 
-// WindowTitleBarHeight returns the canonical hidden title bar height in DIPs
-// for mygo.WindowOptions.TitleBarHeight.
 func WindowTitleBarHeight(ruler theme.LayoutRuler) int {
 	return ResolveRuler(ruler).TitleBarHeight
 }
 
-// HeaderHeight returns the canonical fixed header height in DIPs derived from
-// the layout ruler.
 func HeaderHeight(ruler theme.LayoutRuler) float32 {
 	return float32(ResolveRuler(ruler).PanelHeaderHeight)
 }
 
-// TabBarHeight returns the canonical fixed tab bar height in DIPs derived from
-// the layout ruler.
 func TabBarHeight(ruler theme.LayoutRuler) float32 {
 	return float32(ResolveRuler(ruler).TabBarHeight)
 }
@@ -162,7 +149,6 @@ func gapMedium(r theme.LayoutRuler) float32 {
 	return float32(r.PanelRadius)
 }
 
-// CompactFontSize derives a secondary label font size from the UI font spec.
 func CompactFontSize(f config.FontSpec) float32 {
 	size := NormalizeUIFont(f).Size - 1
 	if size < MicroFontMinSize {
@@ -171,8 +157,7 @@ func CompactFontSize(f config.FontSpec) float32 {
 	return size
 }
 
-// ResolveDiffPalette returns the active Codex CLI diff palette from tokens,
-// selecting dark or light by background luminance if Diff was left zero-valued.
+// ResolveDiffPalette returns tokens.Palette.Diff, falling back by background luminance if zero.
 func ResolveDiffPalette(tokens Tokens) theme.DiffPalette {
 	dp := tokens.Palette.Diff
 	if dp.AddedLine.A == 0 || dp.RemovedLine.A == 0 || dp.AddedInline.A == 0 || dp.RemovedInline.A == 0 {
@@ -181,8 +166,7 @@ func ResolveDiffPalette(tokens Tokens) theme.DiffPalette {
 	return dp
 }
 
-// ResolveTokensOrDefault resolves tokens, substituting Campbell defaults when
-// the palette background and foreground are both zero-valued.
+// ResolveTokensOrDefault resolves tokens, defaulting to Campbell when bg and fg are both zero.
 func ResolveTokensOrDefault(tokens Tokens) Tokens {
 	if tokens.Palette.Raw.Background.A == 0 && tokens.Palette.Raw.Foreground.A == 0 {
 		tokens.Palette = theme.EnhanceDarkUIText(theme.Campbell().Palette())

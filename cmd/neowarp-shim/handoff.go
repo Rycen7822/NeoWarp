@@ -16,15 +16,13 @@ import (
 )
 
 const (
-	// DefaultDaemonPipeName is the sentinel name resolved to the per-data-dir
-	// NeoWarp ADE neowarpd Named Pipe at runtime.
+	// DefaultDaemonPipeName is a sentinel resolved to the per-data-dir neowarpd pipe at runtime.
 	DefaultDaemonPipeName = `\\.\pipe\neowarp-ade-daemon`
 	daemonPipePrefix      = `\\.\pipe\neowarp-ade-`
 	drainHandoffProtocol  = "drain_handoff/v1"
 	defaultDrainTimeout   = 5 * time.Second
 )
 
-// DrainHandoffOptions configures the neowarpd smooth-upgrade drain hook.
 type DrainHandoffOptions struct {
 	AppRoot       string
 	TargetVersion string
@@ -41,8 +39,7 @@ type DrainHandoffResult struct {
 	Message       string `json:"message"`
 }
 
-// DrainNotifier abstracts the transport used to ask a running neowarpd instance
-// to stop claiming new jobs and release the SQLite single-writer lock.
+// DrainNotifier asks a running neowarpd instance to stop claiming jobs and release its SQLite writer lock.
 type DrainNotifier interface {
 	RequestDrain(ctx context.Context, opts DrainHandoffOptions) (DrainHandoffResult, error)
 }
@@ -71,13 +68,10 @@ type daemonDrainReport struct {
 	Message            string `json:"message,omitempty"`
 }
 
-// PipeDrainNotifier implements DrainNotifier against the neowarpd IPC endpoint
-// using only Go standard library packages so neowarp-shim remains zero-dep.
-// When neowarpd is not running, it returns a clean "noop" status.
+// PipeDrainNotifier implements DrainNotifier over the neowarpd IPC pipe using only stdlib.
+// It returns status "noop" when neowarpd is not running.
 type PipeDrainNotifier struct{}
 
-// RequestDrain signals a running neowarpd instance (`rpc.hello` + `daemon.drain`)
-// to stop claiming new jobs and release its SQLite single-writer lock.
 func (PipeDrainNotifier) RequestDrain(
 	ctx context.Context,
 	opts DrainHandoffOptions,
@@ -208,7 +202,6 @@ func resolveDaemonPipeName(explicitPipe string) string {
 	return daemonPipePrefix + hex.EncodeToString(sum[:8])
 }
 
-// RunDrainHandoff validates options and invokes notifier with a bounded timeout.
 func RunDrainHandoff(
 	opts DrainHandoffOptions,
 	notifier DrainNotifier,

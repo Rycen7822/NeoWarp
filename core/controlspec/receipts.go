@@ -14,43 +14,31 @@ import (
 )
 
 const (
-	// DefaultReceiptCapacity bounds in-memory idempotency receipt retention.
 	DefaultReceiptCapacity = 1024
-	// DefaultReceiptTTL is the default retention window for completed receipts.
-	DefaultReceiptTTL = 15 * time.Minute
+	DefaultReceiptTTL      = 15 * time.Minute
 )
 
 var (
-	// ErrReceiptConflict indicates a reused client_mutation_id had a different argument fingerprint.
-	ErrReceiptConflict = errors.New("controlspec: idempotency key reused with conflicting arguments")
-	// ErrReceiptInProgress indicates an identical mutation key is currently executing.
-	ErrReceiptInProgress = errors.New("controlspec: idempotent mutation already in progress")
-	// ErrReceiptNotFound indicates no matching receipt was recorded.
-	ErrReceiptNotFound = errors.New("controlspec: receipt not found")
-	// ErrReceiptAlreadyCompleted indicates Complete was called on an already-completed receipt.
-	ErrReceiptAlreadyCompleted = errors.New("controlspec: receipt already completed")
-	// ErrReceiptCapacityExhausted indicates all receipt slots are occupied by in-flight mutations.
+	ErrReceiptConflict          = errors.New("controlspec: idempotency key reused with conflicting arguments")
+	ErrReceiptInProgress        = errors.New("controlspec: idempotent mutation already in progress")
+	ErrReceiptNotFound          = errors.New("controlspec: receipt not found")
+	ErrReceiptAlreadyCompleted  = errors.New("controlspec: receipt already completed")
 	ErrReceiptCapacityExhausted = errors.New("controlspec: in-flight receipt capacity exhausted")
 )
 
-// ReceiptState tracks the lifecycle of an idempotency receipt.
 type ReceiptState string
 
 const (
-	// ReceiptPending indicates a mutation is currently executing.
-	ReceiptPending ReceiptState = "pending"
-	// ReceiptCompleted indicates a mutation finished and its result is cached.
+	ReceiptPending   ReceiptState = "pending"
 	ReceiptCompleted ReceiptState = "completed"
 )
 
-// ReceiptKey uniquely identifies a caller's idempotent operation attempt.
 type ReceiptKey struct {
 	CallerKey        string `json:"caller_key"`
 	OpName           string `json:"op_name"`
 	ClientMutationID string `json:"client_mutation_id"`
 }
 
-// ReceiptRecord stores the fingerprint and cached outcome for a ReceiptKey.
 type ReceiptRecord struct {
 	Key         ReceiptKey      `json:"key"`
 	Fingerprint string          `json:"fingerprint"`
@@ -109,7 +97,6 @@ type memoryReceiptNode struct {
 	record ReceiptRecord
 }
 
-// MemoryReceiptStore is a bounded, TTL-aware in-memory ReceiptStore.
 type MemoryReceiptStore struct {
 	mu       sync.Mutex
 	capacity int
@@ -137,7 +124,6 @@ func NewMemoryReceiptStore(capacity int, ttl time.Duration) *MemoryReceiptStore 
 	}
 }
 
-// SetClock overrides the time source for deterministic testing.
 func (s *MemoryReceiptStore) SetClock(nowFn func() time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

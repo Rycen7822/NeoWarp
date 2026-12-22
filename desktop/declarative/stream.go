@@ -10,21 +10,13 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// MarkdownSegmentKind distinguishes normal Markdown blocks rendered through
-// MyGo's markdown.View/markdown.Stream from oversize single blocks downgraded
-// to bounded plain text chunks for 60Hz responsiveness.
 type MarkdownSegmentKind uint8
 
 const (
-	// SegmentMarkdown renders through native MyGo markdown.View / markdown.Stream.
 	SegmentMarkdown MarkdownSegmentKind = iota
-	// SegmentPlainDowngraded renders as a lightweight bounded plain text chunk
-	// because a single paragraph or fenced code block exceeded MaxParagraphBytes.
 	SegmentPlainDowngraded
 )
 
-// MarkdownSegment is one bounded display unit produced by the Markdown stream
-// or static downgrade pass.
 type MarkdownSegment struct {
 	Kind             MarkdownSegmentKind
 	Text             string
@@ -44,10 +36,8 @@ type StreamMetrics struct {
 	DowngradedCount int
 }
 
-// MarkdownStreamBuffer manages an independent append-only streaming channel
-// keyed by monotonic chunk_seq (no baseRevision lock). It drives MyGo's
-// markdown.Stream via reactive signals while downgrading any single oversize
-// paragraph or fenced code block (> maxBlockBytes) to plain bounded text chunks.
+// MarkdownStreamBuffer is an append-only chunk_seq stream (no baseRevision lock) that
+// downgrades single blocks exceeding maxBlockBytes into bounded plain-text chunks.
 type MarkdownStreamBuffer struct {
 	mu            sync.RWMutex
 	sigMu         sync.Mutex
@@ -79,9 +69,7 @@ type MarkdownStreamBuffer struct {
 	downgradedCount int
 }
 
-// NewMarkdownStreamBuffer creates an append-only streaming buffer bound to
-// streamID. Non-positive maxBytes and maxBlockBytes default to
-// viewsv1.DefaultStreamMaxBytes and viewsv1.DefaultMaxParagraph respectively.
+// NewMarkdownStreamBuffer creates a stream buffer; non-positive limits fall back to viewsv1 defaults.
 func NewMarkdownStreamBuffer(
 	streamID string,
 	kind viewsv1.StreamKind,
@@ -110,9 +98,7 @@ func NewMarkdownStreamBuffer(
 	}, nil
 }
 
-// AppendChunk validates chunk against monotonic chunk_seq, duplicate/out-of-order
-// rules, EOF, and cumulative byte budgets before appending incrementally.
-// Rejected chunks leave all buffer and signal state completely unchanged.
+// AppendChunk validates chunk_seq/EOF/byte budgets before appending; rejected chunks leave state unchanged.
 func (b *MarkdownStreamBuffer) AppendChunk(chunk viewsv1.StreamChunk) error {
 	b.mu.Lock()
 	if err := chunk.Validate(); err != nil {
@@ -178,39 +164,30 @@ func (b *MarkdownStreamBuffer) publishSignals(mdText string, closed bool, ver ui
 	b.sigMu.Unlock()
 }
 
-// MarkdownSignal returns the markdown.Stream-compatible reactive text signal
-// containing all non-downgraded Markdown content.
 func (b *MarkdownStreamBuffer) MarkdownSignal() *ui.Signal[string] {
 	return b.markdownSig
 }
 
-// DoneSignal returns the markdown.Stream-compatible reactive EOF signal.
 func (b *MarkdownStreamBuffer) DoneSignal() *ui.Signal[bool] {
 	return b.doneSig
 }
 
-// VersionSignal bumps on every accepted chunk so callers can react to
-// downgraded plain-text segments without polling.
 func (b *MarkdownStreamBuffer) VersionSignal() *ui.Signal[uint64] {
 	return b.versionSig
 }
 
-// RawText returns the full raw accepted stream bytes in arrival order.
 func (b *MarkdownStreamBuffer) RawText() string {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	return b.raw.String()
 }
 
-// MarkdownText returns the current Markdown-safe text fed to markdown.Stream.
 func (b *MarkdownStreamBuffer) MarkdownText() string {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	return b.liveMarkdownLocked()
 }
 
-// Segments returns a snapshot of all display segments (normal Markdown blocks
-// and any oversize single blocks downgraded to bounded plain text chunks).
 func (b *MarkdownStreamBuffer) Segments() []MarkdownSegment {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
@@ -229,7 +206,6 @@ func (b *MarkdownStreamBuffer) Segments() []MarkdownSegment {
 	return out
 }
 
-// Downgraded reports whether at least one oversize block has been downgraded.
 func (b *MarkdownStreamBuffer) Downgraded() bool {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
@@ -425,9 +401,7 @@ func (b *MarkdownStreamBuffer) finalizeActiveLocked() {
 	b.pendingLineContinued = false
 }
 
-// DowngradeOversizeMarkdown splits a static Markdown string into display
-// segments, downgrading any single paragraph or fenced code block exceeding
-// maxBlockBytes into bounded SegmentPlainDowngraded chunks.
+// DowngradeOversizeMarkdown splits static Markdown, downgrading blocks > maxBlockBytes to plain chunks.
 func DowngradeOversizeMarkdown(src string, maxBlockBytes int) []MarkdownSegment {
 	if src == "" {
 		return nil
@@ -518,7 +492,6 @@ func parseFenceOpen(trimmed string) (char byte, count int, ok bool) {
 	if n < 3 {
 		return 0, 0, false
 	}
-	// CommonMark: backtick info strings cannot contain backticks.
 	if ch == '`' && strings.IndexByte(s[n:], '`') >= 0 {
 		return 0, 0, false
 	}

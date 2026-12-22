@@ -113,9 +113,7 @@ func normalizeSVGMarkerRef(raw any) string {
 	return ""
 }
 
-// SerializeDeclarativeSVG converts an evaluated OpenUI Svg component subtree
-// into deterministic sanitized standalone SVG markup with theme-derived color
-// tokens and a built-in arrow marker definition (capped at 256 primitives).
+// SerializeDeclarativeSVG serializes an OpenUI Svg node into sanitized SVG capped at 256 primitives.
 func SerializeDeclarativeSVG(node *ComponentNode, pal theme.DerivedPalette) string {
 	if node == nil || node.Type != "Svg" {
 		return ""

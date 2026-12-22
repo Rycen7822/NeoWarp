@@ -16,15 +16,13 @@ func isLiveContext(c *ui.Context) bool {
 	return c != nil && *c != (ui.Context{})
 }
 
-// ContextBinder tracks a single mounted MyGo *ui.Context with an independent
-// per-mount slot pointer so stale cleanup callbacks cannot clear a newer mount
-// reusing the same *ui.Context via CompareAndSwap.
+// ContextBinder tracks one mounted *ui.Context via a per-mount slot pointer so stale
+// cleanups cannot clear a newer mount reusing the same *ui.Context via CompareAndSwap.
 type ContextBinder struct {
 	slot atomic.Pointer[uiContextSlot]
 }
 
-// Bind installs an independent per-mount slot for c and returns an idempotent
-// cleanup callback that clears only this mount via CompareAndSwap.
+// Bind installs a per-mount slot for c and returns an idempotent CAS cleanup callback.
 func (b *ContextBinder) Bind(c *ui.Context) func() {
 	if b == nil {
 		return func() {}
@@ -36,7 +34,6 @@ func (b *ContextBinder) Bind(c *ui.Context) func() {
 	}
 }
 
-// Live returns the currently bound *ui.Context if non-nil and non-zero.
 func (b *ContextBinder) Live() *ui.Context {
 	if b == nil {
 		return nil
@@ -48,7 +45,6 @@ func (b *ContextBinder) Live() *ui.Context {
 	return slot.ctx
 }
 
-// Post dispatches fn onto the live mounted *ui.Context when present.
 func (b *ContextBinder) Post(fn func()) bool {
 	if fn == nil {
 		return false
@@ -69,16 +65,14 @@ func (b *ContextBinder) Mounted() bool {
 	return slot != nil && slot.ctx != nil
 }
 
-// MultiContextBinder tracks multiple concurrently mounted MyGo *ui.Context
-// slots (for example sidebar, wizard, and settings views sharing one module).
+// MultiContextBinder tracks multiple concurrently mounted *ui.Context slots for a shared module.
 type MultiContextBinder struct {
 	mu      sync.Mutex
 	mounted atomic.Bool
 	slots   []*uiContextSlot
 }
 
-// Bind installs an independent per-mount slot for c and returns an idempotent
-// cleanup callback that removes only this mount slot.
+// Bind appends a per-mount slot for c and returns an idempotent cleanup callback.
 func (b *MultiContextBinder) Bind(c *ui.Context) func() {
 	if b == nil || c == nil {
 		return func() {}
@@ -101,7 +95,6 @@ func (b *MultiContextBinder) Bind(c *ui.Context) func() {
 	}
 }
 
-// Live returns the most recently bound non-nil, non-zero *ui.Context.
 func (b *MultiContextBinder) Live() *ui.Context {
 	if b == nil {
 		return nil
@@ -116,7 +109,6 @@ func (b *MultiContextBinder) Live() *ui.Context {
 	return nil
 }
 
-// Post dispatches fn onto the most recently bound live *ui.Context when present.
 func (b *MultiContextBinder) Post(fn func()) bool {
 	if fn == nil {
 		return false

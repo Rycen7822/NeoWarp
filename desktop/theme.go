@@ -5,15 +5,10 @@ import (
 	"github.com/Rycen7822/NeoWarp/platform/config"
 )
 
-// TitleBarHeight is the NeoWarp hidden titlebar and panel
-// header ruler height in DIPs, matching theme.DefaultLayoutRuler().
 var TitleBarHeight = theme.DefaultLayoutRuler().TitleBarHeight
 
-// ResolveTheme resolves a config.ThemeRef to a DerivedPalette-backed theme.
-// When CustomPath is set, it imports the NeoWarp 0.2.0 custom solid theme file
-// and returns any non-fatal visual warnings (ignored background image / blur).
-// On import error, it returns the built-in fallback alongside the error so
-// callers can surface a warning without breaking startup.
+// ResolveTheme resolves ref (importing CustomPath when set) and returns any non-fatal warnings.
+// On import error, it returns the built-in fallback alongside the error.
 func ResolveTheme(ref config.ThemeRef) (*theme.ResolvedTheme, []string, error) {
 	return theme.Resolve(ref.ID, ref.CustomPath)
 }

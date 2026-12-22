@@ -31,8 +31,6 @@ func resolveProcessTarget(pid int, ops unixReaperOps) (processTarget, bool) {
 
 	pgid, err := ops.getpgid(pid)
 	if err != nil || pgid <= 0 {
-		// If the session/group leader already exited, its PID may still be the
-		// PGID of surviving grandchildren spawned under Setsid/Setpgid.
 		pgid = pid
 	}
 	if pgid <= 0 || (selfPGID > 0 && pgid == selfPGID) || (selfPID > 0 && pgid == selfPID) {
@@ -87,10 +85,6 @@ func signalProcessTarget(
 		if !ops.isESRCH(err) && !ops.isEPERM(err) {
 			return processTarget{}, false, err
 		}
-		// On macOS/XNU, killpg1 returns EPERM instead of ESRCH when the process
-		// group container still exists solely for zombie/exiting processes. Fall
-		// back to direct PID signaling so any live child is terminated while
-		// dead/zombie targets complete cleanly without spurious EPERM errors.
 		if !ops.isESRCH(err) {
 			fallbackPGID = target.pgid
 		}

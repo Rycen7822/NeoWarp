@@ -21,7 +21,6 @@ const (
 	portableDataDirName = "data"
 )
 
-// LaunchRequest captures the verified target executable, args, and environment.
 type LaunchRequest struct {
 	Target ResolvedTarget
 	Args   []string
@@ -32,7 +31,6 @@ type LaunchRequest struct {
 	Stderr io.Writer
 }
 
-// Launcher executes the resolved versioned binary.
 type Launcher func(req LaunchRequest) (int, error)
 
 type shimDeps struct {
@@ -308,11 +306,8 @@ func detectPortableDataDir(appRoot string) string {
 	return dir
 }
 
-// BuildChildEnv produces a child environment with verified absolute paths for
-// MYGO_GHOSTTY_VT and NEOWARP_CONPTY_DLL strictly inside versions/<ver>/.
-// Pre-existing caller values are replaced so untrusted or CWD paths cannot hijack DLLs.
-// When a sibling non-symlink data/ directory exists inside appRoot and the caller
-// did not set NEOWARP_ADE_DATA_DIR, portable mode is enabled automatically.
+// BuildChildEnv overrides managed DLL/version env vars with verified paths inside versions/<ver>/.
+// If a non-symlink sibling data/ exists and NEOWARP_ADE_DATA_DIR is unset, it enables portable mode.
 func BuildChildEnv(baseEnv []string, resolved ResolvedTarget) []string {
 	managed := []struct {
 		key string

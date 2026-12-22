@@ -6,8 +6,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// DimmerColor returns style.Transparent when active is true, or
-// Color(palette.InactivePaneOverlay) when unfocused.
 func DimmerColor(palette theme.DerivedPalette, active bool) s.Color {
 	if active {
 		return s.Transparent
@@ -21,10 +19,7 @@ type InactivePaneDimmerProps struct {
 	Label  string
 }
 
-// InactivePaneDimmer wraps content in a fill container and draws
-// DerivedPalette.InactivePaneOverlay over it whenever Active() returns false.
-// The overlay uses IgnoreInput(true) so clicking or scrolling an unfocused
-// pane passes straight through to focus or interact with it.
+// InactivePaneDimmer overlays InactivePaneOverlay with IgnoreInput(true) when Active() is false.
 func InactivePaneDimmer(props InactivePaneDimmerProps, content func()) ui.Element {
 	activeFn := props.Active
 	if activeFn == nil {
@@ -49,8 +44,6 @@ func InactivePaneDimmer(props InactivePaneDimmerProps, content func()) ui.Elemen
 	return container
 }
 
-// InactivePaneOverlay renders the pass-through InactivePaneOverlay veil inside
-// an existing positioned pane container when active() is false.
 func InactivePaneOverlay(tokens Tokens, active func() bool) {
 	t := ResolveTokens(tokens)
 	if active == nil {

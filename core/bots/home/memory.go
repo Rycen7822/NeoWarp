@@ -374,9 +374,8 @@ func BotMemoryKnown(had, now string) string {
 	return loaded + "\n" + strings.Join(beyond, "\n")
 }
 
-// FormatWidgetModelContext returns a bounded plain-text summary of pinned and
-// recently modified HomeWidgets along with their live state values, strictly
-// capped to maxBytes (and never exceeding MaxWidgetModelContextBytes = 8192).
+// FormatWidgetModelContext summarizes pinned and recently modified HomeWidgets
+// and live state values, capped to maxBytes (never exceeding MaxWidgetModelContextBytes).
 func FormatWidgetModelContext(homeDir string, maxBytes int) string {
 	if strings.TrimSpace(homeDir) == "" {
 		return ""
@@ -514,9 +513,8 @@ func isFreshWidgetSyncState(prev TurnSyncState) bool {
 		prev.RewindEpoch == ""
 }
 
-// BuildTurnContextUpdates computes minimal SOUL.md, MEMORY.md, memory/*.md,
-// active HomeWidgets ModelContext, and rules updates since prev, forcing a full
-// resend after compaction or rewind.
+// BuildTurnContextUpdates computes minimal SOUL/MEMORY/topic/widget/rules diffs
+// since prev, forcing a full resend after compaction or rewind.
 func BuildTurnContextUpdates(
 	folder string,
 	prev TurnSyncState,
@@ -738,7 +736,6 @@ type MemoryAuthor struct {
 	OfID      string `json:"of_id,omitempty"`
 }
 
-// MemoryHistoryEntry mirrors a bot_memory_history row.
 type MemoryHistoryEntry struct {
 	ID         string       `json:"id"`
 	BotID      string       `json:"bot_id"`
@@ -834,9 +831,8 @@ func (r *MemoryRecord) ForgetBot(botID string) {
 	r.mu.Unlock()
 }
 
-// WithBotLock runs fn while holding the exclusive per-bot memory operation lock
-// for botID, serializing tidy-up mutations against ReconcileAfterTurn, Forget,
-// and Undo without deadlocking baseline updates inside fn.
+// WithBotLock runs fn under botID's exclusive memory lock, serializing tidy-up
+// against ReconcileAfterTurn, Forget, and Undo without deadlocking nested updates.
 func (r *MemoryRecord) WithBotLock(botID string, fn func() error) error {
 	if r == nil {
 		return fn()
@@ -881,9 +877,8 @@ func (r *MemoryRecord) ApplyTidyUpBaseline(botID, nextText string, retiredLines 
 	return st.version
 }
 
-// ReconcileAfterTurn restores model-deleted facts, strips stale lines caught by
-// the 256-entry readdGuard ring, defuses forged attribution, tags non-owner lines,
-// persists bot_memory_history, and emits an "Updated memory" receipt on changes.
+// ReconcileAfterTurn restores model-deleted facts, strips readdGuard matches, defuses
+// forged tags, tags non-owner lines, persists history, and returns a memory receipt.
 func (r *MemoryRecord) ReconcileAfterTurn(ctx context.Context, req ReconcileRequest) (ReconcileResult, error) {
 	if req.BotID == "" || req.Folder == "" {
 		return ReconcileResult{}, errors.New("bots/home: bot_id and folder are required")
@@ -1004,9 +999,8 @@ func (r *MemoryRecord) Forget(
 	return true, historyID, err
 }
 
-// Undo performs conflict-aware undo of historyID: facts modified by any newer
-// non-"kept" history entry are left untouched, and superseded edits do not
-// restore stale old wording.
+// Undo performs conflict-aware undo of historyID, leaving facts changed by newer
+// non-"kept" history entries untouched so superseded edits never restore stale text.
 func (r *MemoryRecord) Undo(ctx context.Context, botID, folder, historyID string) (bool, error) {
 	if r.db == nil {
 		return false, ErrHistoryNotFound

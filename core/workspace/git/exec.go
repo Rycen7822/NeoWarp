@@ -19,9 +19,8 @@ import (
 const maxStderrBytes = 64 << 10
 
 var (
-	// ErrWSLDirectScanForbidden is returned whenever a caller supplies a
-	// Windows WSL UNC path (\\wsl$\, \\wsl.localhost\, or extended UNC form).
-	// WSL repositories must execute inside the distro via RunnerExecutor.
+	// ErrWSLDirectScanForbidden rejects Windows WSL UNC paths (\\wsl$\, \\wsl.localhost\,
+	// extended UNC); WSL repositories must execute inside the distro via RunnerExecutor.
 	ErrWSLDirectScanForbidden = errors.New(
 		"git: direct Windows UNC scan of WSL workspace is forbidden; delegate to in-WSL runner",
 	)
@@ -41,7 +40,6 @@ type ExecRequest struct {
 	MaxBytes int
 }
 
-// ExecResult holds the bounded output and exit status of an executed command.
 type ExecResult struct {
 	Stdout    []byte
 	Stderr    []byte

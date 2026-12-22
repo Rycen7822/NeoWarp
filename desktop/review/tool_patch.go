@@ -12,13 +12,10 @@ import (
 	"github.com/egoist/mygo/ui/editor"
 )
 
-// ToolOperationSeparator delimits independent sequential tool operations inside
-// a single captured ToolChange.Diff.
+// ToolOperationSeparator delimits sequential tool operations inside a single ToolChange.Diff.
 const ToolOperationSeparator = "@@ next tool operation @@"
 
-// BuildToolFilePatch converts a captured ToolChange diff into an
-// editor.FilePatch while strictly preserving the original sequential order of
-// independent tool operations so opposing edits never cancel out.
+// BuildToolFilePatch parses diffText in sequential operation order so opposing edits never cancel.
 func BuildToolFilePatch(filePath, diffText string) editor.FilePatch {
 	fp := editor.FilePatch{
 		OldName: filePath,

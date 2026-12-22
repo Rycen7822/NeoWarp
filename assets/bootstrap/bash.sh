@@ -221,8 +221,6 @@ __neowarp_debug_trap() {
     return "$rc"
 }
 
-# Inspect ALL elements of PROMPT_COMMAND (both scalar string and Bash 5.1+ array),
-# never assuming element 0 is non-empty.
 __neowarp_prompt_command_is_array() {
     local decl
     decl="$(declare -p PROMPT_COMMAND 2>/dev/null || true)"

@@ -28,12 +28,9 @@ import (
 )
 
 const (
-	// DefaultImageLRUCapacity bounds cached markdown images per chat view.
-	DefaultImageLRUCapacity = 64
-	// DefaultImageLRUBytes caps total decoded RGBA memory retained by ImageLRU.
-	DefaultImageLRUBytes int64 = 64 << 20
-	// DefaultOversizeParagraphBytes thresholds plain-text downgrade for static rows.
-	DefaultOversizeParagraphBytes = 32 << 10
+	DefaultImageLRUCapacity             = 64
+	DefaultImageLRUBytes          int64 = 64 << 20
+	DefaultOversizeParagraphBytes       = 32 << 10
 
 	markdownImageMaxHeightPX   float32 = 384
 	openuiStreamCoalesceWindow         = 40 * time.Millisecond
@@ -45,8 +42,7 @@ type imageLRUEntry struct {
 	bytes int64
 }
 
-// ImageLRU bounds markdown.Options' internal sync.Map image cache by calling
-// Options.SetImage(url, nil) on eviction.
+// ImageLRU bounds markdown.Options' internal sync.Map image cache via Options.SetImage(url, nil).
 type ImageLRU struct {
 	mu         sync.Mutex
 	cap        int
@@ -60,7 +56,6 @@ type ImageLRU struct {
 	loading    map[string]bool
 }
 
-// NewImageLRU constructs a bounded LRU image cache attached to opts.
 func NewImageLRU(opts *markdown.Options, capacity int) *ImageLRU {
 	if capacity <= 0 {
 		capacity = DefaultImageLRUCapacity
@@ -74,7 +69,7 @@ func NewImageLRU(opts *markdown.Options, capacity int) *ImageLRU {
 	}
 }
 
-// SetMaxBytes overrides the decoded RGBA byte ceiling (<= 0 disables byte cap).
+// SetMaxBytes sets the decoded RGBA byte ceiling (<= 0 disables the byte cap).
 func (c *ImageLRU) SetMaxBytes(limit int64) {
 	if c == nil {
 		return
@@ -115,7 +110,6 @@ func imageSourceBytes(src ui.ImageSource) int64 {
 	return 256 << 10
 }
 
-// BindOptions associates the LRU cache with opts for SetImage notifications.
 func (c *ImageLRU) BindOptions(opts *markdown.Options) {
 	if c == nil {
 		return
@@ -125,8 +119,7 @@ func (c *ImageLRU) BindOptions(opts *markdown.Options) {
 	c.mu.Unlock()
 }
 
-// WrapLoadImage wraps an image loader so every decoded URL is tracked in the
-// bounded LRU and old URLs are evicted via Options.SetImage(url, nil).
+// WrapLoadImage tracks decoded URLs in the LRU and evicts old entries via Options.SetImage(url, nil).
 func (c *ImageLRU) WrapLoadImage(
 	loader func(url string) (ui.ImageSource, error),
 ) func(url string) (ui.ImageSource, error) {
@@ -143,7 +136,6 @@ func (c *ImageLRU) WrapLoadImage(
 	}
 }
 
-// Get returns a cached decoded image for url, or nil if absent.
 func (c *ImageLRU) Get(url string) ui.ImageSource {
 	if c == nil || url == "" {
 		return nil
@@ -211,8 +203,7 @@ func (c *ImageLRU) endLoad(url string) {
 	c.mu.Unlock()
 }
 
-// Put records a decoded image for url, evicting the least-recently used entry
-// and releasing its reference inside markdown.Options when over capacity.
+// Put records url in the LRU, returning any evicted URLs cleared from markdown.Options.
 func (c *ImageLRU) Put(url string, src ui.ImageSource) []string {
 	if c == nil || url == "" || src == nil {
 		return nil
@@ -282,7 +273,6 @@ func (c *ImageLRU) Put(url string, src ui.ImageSource) []string {
 	return evicted
 }
 
-// Len returns the number of cached image entries currently retained.
 func (c *ImageLRU) Len() int {
 	if c == nil {
 		return 0
@@ -292,7 +282,6 @@ func (c *ImageLRU) Len() int {
 	return c.order.Len()
 }
 
-// Clear evicts all tracked URLs from markdown.Options.
 func (c *ImageLRU) Clear() {
 	if c == nil {
 		return
@@ -373,8 +362,6 @@ func unregisterChatMarkdownMeta(opts *markdown.Options) {
 	chatMarkdownMetaMu.Unlock()
 }
 
-// BindChatMarkdownLightbox binds state to opts so clickable markdown images
-// open in state's native image lightbox or gallery.
 func BindChatMarkdownLightbox(opts *markdown.Options, state *SessionState) {
 	if opts == nil || state == nil {
 		return
@@ -607,9 +594,7 @@ func parsePositiveIntASCII(s string) (int, bool) {
 	return n, n > 0
 }
 
-// DetectInlineCodePath recognizes inline code references like "pkg/foo.go:42"
-// and splits them into a file path and optional 1-based line number while
-// rejecting non-file dotted identifiers such as "fmt.Println" or "v1.2.3".
+// DetectInlineCodePath parses inline file refs ("pkg/foo.go:42"), rejecting non-file dotted identifiers.
 func DetectInlineCodePath(code string) (string, int, bool) {
 	raw := strings.TrimSpace(code)
 	if raw == "" || strings.ContainsAny(raw, " \t\r\n") {
@@ -979,8 +964,6 @@ func buildChatMarkdownTheme(ct chatTokens, plain bool) *markdown.Theme {
 	return mt
 }
 
-// BuildChatPlainMarkdownOptions constructs muted *markdown.Options with
-// unhighlighted plain code blocks for reasoning and system disclosure bodies.
 func BuildChatPlainMarkdownOptions(tokens kit.Tokens, scale int) *markdown.Options {
 	ct := resolveChatTokens(tokens, scale)
 	mt := buildChatMarkdownTheme(ct, true)
@@ -1002,9 +985,6 @@ func BuildChatPlainMarkdownOptions(tokens kit.Tokens, scale int) *markdown.Optio
 	return opts
 }
 
-// BuildChatMarkdownOptions constructs *markdown.Options reusing
-// Orca-aligned chatTokens, CodeLink, custom CodeBlock actions, Math display,
-// clickable Markdown images, and a bounded ImageLRU cache.
 func BuildChatMarkdownOptions(
 	tokens kit.Tokens,
 	fontScale int,
@@ -2103,13 +2083,11 @@ type promptSendAction interface {
 	SendPrompt(prompt string)
 }
 
-// FollowUpChip describes a parsed :followup[Label]{prompt="..."} action chip.
 type FollowUpChip struct {
 	Label  string
 	Prompt string
 }
 
-// SplitCarouselSlides splits a ```carousel fence body on <!-- slide --> markers.
 func SplitCarouselSlides(src string) []string {
 	if strings.TrimSpace(src) == "" {
 		return nil
@@ -2137,8 +2115,7 @@ func SplitCarouselSlides(src string) []string {
 	return slides
 }
 
-// ParseFollowUpDirectives extracts inline :followup[Label]{prompt="..."} chips
-// and returns the remaining prose text with directives stripped.
+// ParseFollowUpDirectives extracts :followup[Label]{prompt="..."} chips and strips them from src.
 func ParseFollowUpDirectives(src string) (string, []FollowUpChip) {
 	if !strings.Contains(src, ":followup[") {
 		return src, nil
@@ -2243,8 +2220,7 @@ func extractFollowUpPromptValue(body string) string {
 	return strings.TrimSpace(rest)
 }
 
-// ToggleMarkdownTaskLine toggles the 1-based task checkbox line in src to
-// checked ([x]) or unchecked ([ ]).
+// ToggleMarkdownTaskLine toggles the 1-based task checkbox line in src.
 func ToggleMarkdownTaskLine(src string, line int, checked bool) string {
 	if line < 1 || src == "" {
 		return src
@@ -3035,7 +3011,6 @@ func buildMarkdownLinkPreview(
 	}
 }
 
-// BodySegmentKind distinguishes plain Markdown from embedded OpenUI Lang blocks.
 type BodySegmentKind uint8
 
 const (
@@ -3043,7 +3018,6 @@ const (
 	BodySegmentOpenUI
 )
 
-// BodySegment is one contiguous Markdown or OpenUI Lang segment within a row.
 type BodySegment struct {
 	Kind BodySegmentKind
 	Text string
@@ -3115,8 +3089,7 @@ func containsOpenUILowerASCII(s string) bool {
 	return false
 }
 
-// SplitOpenUISegments splits raw assistant text around fenced ```openui blocks
-// (skipping ```openui-js) so Markdown and native OpenUI views render inline.
+// SplitOpenUISegments splits raw around fenced ```openui blocks (ignoring ```openui-js).
 func SplitOpenUISegments(raw string) []BodySegment {
 	if !strings.Contains(raw, "```") {
 		if raw == "" {
@@ -3320,8 +3293,6 @@ func containsOpenUIFence(raw string) bool {
 	return false
 }
 
-// RenderMarkdownBody renders actively streaming rows with markdown.Stream and
-// all finished history rows with static markdown.View + oversize downgrade.
 func RenderMarkdownBody(t kit.Tokens, opts *markdown.Options, row *MessageRow) {
 	RenderMessageContent(t, opts, nil, row)
 }
@@ -3724,8 +3695,6 @@ func renderStreamingOpenUISegments(
 	})
 }
 
-// RenderMessageContent renders a message row's Markdown text together with any
-// embedded ```openui blocks or structured OpenUISource natively via openui.
 func RenderMessageContent(t kit.Tokens, opts *markdown.Options, actions ChatActions, row *MessageRow) {
 	renderMessageContentScaled(t, nil, opts, actions, row, true)
 }

@@ -418,7 +418,6 @@ func (s *Service) loadUntrackedFileDiff(
 	if res.Truncated {
 		return workspace.FileDiff{Path: relPath, Truncated: true}, true, nil
 	}
-	// git diff --no-index exits 1 when differences exist, 0 for empty files.
 	if res.ExitCode != 0 && res.ExitCode != 1 {
 		return workspace.FileDiff{}, false, gitExitError("diff --no-index", res)
 	}

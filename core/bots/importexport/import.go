@@ -124,9 +124,8 @@ func CheckImportReadRefusal(relPath string) string {
 	return ""
 }
 
-// ReadSafeImportFile reads a single text file inside rootDir after verifying
-// strict root containment, symlink/junction refusal, never-read lists, 512 KiB
-// size limit, and line-level secret redaction.
+// ReadSafeImportFile reads a single text file inside rootDir with root containment,
+// symlink refusal, never-read checks, 512 KiB limit, and line-level secret redaction.
 func ReadSafeImportFile(rootDir, relPath string) (SafeReadResult, error) {
 	canonicalRoot, err := pathguard.ResolveRootDir(rootDir, "import root")
 	if err != nil {
@@ -213,9 +212,8 @@ func DetectImportSources(homeDir, appDataDir string) []ImportSource {
 	return sources
 }
 
-// BuildImportPlan safely inspects source.Dir read-only, redacts secrets, refuses
-// sensitive files/symlinks, forces every imported schedule to Disabled=true,
-// and returns a structured ImportPlan for owner confirmation.
+// BuildImportPlan inspects source.Dir read-only, redacts secrets, refuses sensitive
+// files/symlinks, forces all imported schedules Disabled=true, and returns an ImportPlan.
 func BuildImportPlan(source ImportSource) (*ImportPlan, error) {
 	canonicalRoot, err := pathguard.ResolveRootDir(source.Dir, "import source")
 	if err != nil {

@@ -55,8 +55,6 @@ func normalizedEmbeddedScripts() map[string][]byte {
 	return cachedScripts
 }
 
-// StagedScripts holds on-disk paths for bootstrap scripts deployed beside a
-// binary or inside a staging directory for direct shell sourcing.
 type StagedScripts struct {
 	Dir        string
 	Pwsh       string
@@ -66,8 +64,6 @@ type StagedScripts struct {
 	WSLZshInit string
 }
 
-// PathForShell returns the staged script path for kind, or empty string if
-// kind does not have a dedicated shell integration script.
 func (s StagedScripts) PathForShell(kind terminal.ShellKind) string {
 	switch kind {
 	case terminal.ShellPwsh:
@@ -120,8 +116,7 @@ func WSLZshInitScript() ([]byte, error) {
 	return ScriptBytes(ScriptNameWSLZshInit)
 }
 
-// FlattenShellScript strips UTF-8 BOM, blank lines, and full-line comments,
-// then joins remaining lines with semicolons for single-line canonical TTY input.
+// FlattenShellScript strips BOM, blank lines, and # comments, joining lines with ';' for single-line TTY input.
 func FlattenShellScript(raw string) string {
 	raw = strings.TrimPrefix(raw, "\uFEFF")
 	raw = strings.ReplaceAll(raw, "\r\n", "\n")
@@ -132,8 +127,6 @@ func FlattenShellScript(raw string) string {
 		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
 			continue
 		}
-		// Keep a single leading space when present so HIST_IGNORE_SPACE hides
-		// init commands from shell history.
 		if strings.HasPrefix(line, " ") {
 			parts = append(parts, " "+trimmed)
 		} else {
@@ -143,8 +136,7 @@ func FlattenShellScript(raw string) string {
 	return strings.Join(parts, ";")
 }
 
-// ResolveStagedScripts computes expected paths for pre-deployed bootstrap
-// scripts located in dir without writing to disk.
+// ResolveStagedScripts computes expected staged script paths in dir without writing to disk.
 func ResolveStagedScripts(dir string) StagedScripts {
 	if dir == "" {
 		return StagedScripts{}
@@ -179,8 +171,7 @@ func fileMatchesBytes(path string, want []byte, scratch *[]byte) bool {
 	return bytes.Equal(buf, want)
 }
 
-// StageBootstrapScripts writes all embedded shell integration scripts with pure
-// LF line endings into dir so local and WSL shells can source them directly.
+// StageBootstrapScripts atomically writes embedded bootstrap scripts with LF endings into dir.
 func StageBootstrapScripts(dir string) (StagedScripts, error) {
 	if strings.TrimSpace(dir) == "" {
 		return StagedScripts{}, errors.New("shell: staging directory must not be empty")

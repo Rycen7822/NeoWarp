@@ -1,6 +1,5 @@
-// Command neowarp-wsl-bridge runs inside WSL2 to bridge local Unix socket
-// JSON-RPC calls and loopback /ade/mcp HTTP requests to the Windows host over
-// stdin/stdout framing.
+// Command neowarp-wsl-bridge runs inside WSL2 to bridge Unix socket JSON-RPC
+// and loopback /ade/mcp HTTP requests to the Windows host over stdio framing.
 package main
 
 import (

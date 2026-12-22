@@ -14,8 +14,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// PermissionMode is the canonical 5-tier execution permission mode shown in
-// the chat composer toolbar.
 type PermissionMode string
 
 const (
@@ -26,7 +24,6 @@ const (
 	PermissionOwn         PermissionMode = "own"
 )
 
-// AllPermissionModes returns the 5 permission tiers in monotonic breadth order.
 func AllPermissionModes() []PermissionMode {
 	return []PermissionMode{
 		PermissionAsk,
@@ -54,7 +51,6 @@ func SupportedPermissionModes(agentID string) []PermissionMode {
 	return AllPermissionModes()
 }
 
-// PermissionLabel returns the compact human label for a permission tier.
 func PermissionLabel(mode PermissionMode) string {
 	switch mode {
 	case PermissionAsk:
@@ -72,7 +68,6 @@ func PermissionLabel(mode PermissionMode) string {
 	}
 }
 
-// ContentWidth selects the centered chat transcript column max-width preset.
 type ContentWidth string
 
 const (
@@ -97,8 +92,7 @@ func ContentWidthPX(w ContentWidth) float32 {
 	}
 }
 
-// ClampFontScale clamps a font scale percentage into [85, 130], defaulting 0
-// to 100.
+// ClampFontScale clamps pct into [MinFontScale, MaxFontScale], defaulting 0 to DefaultFontScale.
 func ClampFontScale(pct int) int {
 	if pct == 0 {
 		return DefaultFontScale
@@ -106,7 +100,6 @@ func ClampFontScale(pct int) int {
 	return min(max(pct, MinFontScale), MaxFontScale)
 }
 
-// Role identifies the logical speaker/kind of a transcript row.
 type Role string
 
 const (
@@ -117,7 +110,6 @@ const (
 	RoleSystem    Role = "system"
 )
 
-// DeliveryMode specifies how a message submitted while busy is delivered.
 type DeliveryMode string
 
 const (
@@ -126,7 +118,6 @@ const (
 	DeliverySteer DeliveryMode = "steer"
 )
 
-// ToolStatus is the lifecycle state of a single tool/thinking block.
 type ToolStatus string
 
 const (
@@ -136,8 +127,6 @@ const (
 	ToolStatusInterrupted ToolStatus = "interrupted"
 )
 
-// ToolBlock describes a thinking, tool-call, diff, question, or subagent block
-// rendered inside a message row.
 type ToolBlock struct {
 	ID               string
 	Kind             string
@@ -160,7 +149,6 @@ type ToolBlock struct {
 	ViewedImage      string
 }
 
-// DiffFileSummary summarizes changes to a single file within a settled turn.
 type DiffFileSummary struct {
 	Path      string
 	Additions int
@@ -168,7 +156,6 @@ type DiffFileSummary struct {
 	Patch     string
 }
 
-// TurnSummary holds duration and aggregated diff rollup metadata for a turn.
 type TurnSummary struct {
 	TurnID         string
 	Duration       time.Duration
@@ -178,8 +165,6 @@ type TurnSummary struct {
 	TotalDeletions int
 }
 
-// ResolutionReceipt is the persistent answered card left after resolving an
-// approval or AskUserQuestion prompt.
 type ResolutionReceipt struct {
 	ID        string
 	Kind      string
@@ -189,9 +174,8 @@ type ResolutionReceipt struct {
 	Timestamp time.Time
 }
 
-// MessageRow is a stable pointer element stored in ui.List. All mutable
-// streaming fields live in inner ui.Signal values so token updates never
-// trigger sibling row rebuilds in ui.List.
+// MessageRow is a stable ui.List pointer whose mutable fields live in inner signals
+// so streaming updates never trigger sibling row rebuilds.
 type MessageRow struct {
 	ID                  string
 	TurnID              string
@@ -232,7 +216,6 @@ type MessageRow struct {
 	openuiRT map[int]*openui.Runtime
 }
 
-// NewMessageRow allocates a stable *MessageRow with initialized inner signals.
 func NewMessageRow(id, turnID string, role Role, text string, streaming bool) *MessageRow {
 	return &MessageRow{
 		ID:             id,
@@ -272,7 +255,6 @@ func (r *MessageRow) openuiRuntime(slot int) *openui.Runtime {
 	return rt
 }
 
-// AppendText appends a streaming token delta without replacing the row pointer.
 func (r *MessageRow) AppendText(delta string) {
 	if r == nil || delta == "" {
 		return
@@ -282,7 +264,6 @@ func (r *MessageRow) AppendText(delta string) {
 	r.textMu.Unlock()
 }
 
-// MarkDone transitions an actively streaming row to finished static rendering.
 func (r *MessageRow) MarkDone() {
 	if r == nil {
 		return
@@ -299,7 +280,6 @@ func (r *MessageRow) MarkDone() {
 	r.Done.Set(true)
 }
 
-// SetTools replaces the row's tool blocks without replacing the row pointer.
 func (r *MessageRow) SetTools(blocks []ToolBlock) {
 	if r == nil {
 		return
@@ -307,8 +287,7 @@ func (r *MessageRow) SetTools(blocks []ToolBlock) {
 	r.Tools.Set(slices.Clone(blocks))
 }
 
-// HasHeavyDiff reports whether the row carries an inline diff view that should
-// be deferred via ui.List.MadeWhileShown.
+// HasHeavyDiff reports whether the row should defer inline diff rendering via MadeWhileShown.
 func (r *MessageRow) HasHeavyDiff() bool {
 	if r == nil {
 		return false
@@ -324,7 +303,6 @@ func (r *MessageRow) HasHeavyDiff() bool {
 	return false
 }
 
-// ReplyTarget names a transcript message referenced by the composer ReplyStrip.
 type ReplyTarget struct {
 	ID         string
 	MessageID  string
@@ -334,7 +312,6 @@ type ReplyTarget struct {
 	Linked     bool
 }
 
-// SelectionQuote holds a code or diff snippet quoted into the composer.
 type SelectionQuote struct {
 	ID         string
 	SourcePath string
@@ -343,7 +320,6 @@ type SelectionQuote struct {
 	Text       string
 }
 
-// Attachment represents a pasted or dropped image/file attached to the draft.
 type Attachment struct {
 	ID        string
 	Name      string
@@ -356,7 +332,6 @@ type Attachment struct {
 	Progress  float32
 }
 
-// QueuedMessage represents one queued follow-up card waiting in the dock.
 type QueuedMessage struct {
 	ID           string
 	Text         string
@@ -367,7 +342,6 @@ type QueuedMessage struct {
 	EditText     string
 }
 
-// QueuePauseState describes why automatic queue drain is paused.
 type QueuePauseState struct {
 	Paused     bool
 	Reason     string
@@ -375,13 +349,11 @@ type QueuePauseState struct {
 	Detail     string
 }
 
-// PlanStep represents a single step inside the collapsible Plan tray.
 type PlanStep struct {
 	Title  string
 	Status string
 }
 
-// ContextUsageCategory is one breakdown row inside the ContextUsageRing card.
 type ContextUsageCategory struct {
 	Name       string
 	Tokens     int
@@ -389,7 +361,6 @@ type ContextUsageCategory struct {
 	Deferred   bool
 }
 
-// ContextUsage summarizes token usage for the 16px ContextUsageRing.
 type ContextUsage struct {
 	UsedTokens           int
 	WindowTokens         int
@@ -399,7 +370,6 @@ type ContextUsage struct {
 	Categories           []ContextUsageCategory
 }
 
-// UsageLimitNotice configures the usage-limit / interrupted continue dock.
 type UsageLimitNotice struct {
 	Active         bool
 	Interrupted    bool
@@ -409,8 +379,6 @@ type UsageLimitNotice struct {
 	CanSwitchAgent bool
 }
 
-// RecoverySession represents one interrupted session shown in the restart
-// recovery banner.
 type RecoverySession struct {
 	SessionID    string
 	Title        string
@@ -419,7 +387,6 @@ type RecoverySession struct {
 	LatestPrompt string
 }
 
-// RecoveryBannerState controls the non-focus-stealing restart recovery banner.
 type RecoveryBannerState struct {
 	Visible  bool
 	Phase    string
@@ -427,7 +394,6 @@ type RecoveryBannerState struct {
 	Sessions []RecoverySession
 }
 
-// ModelChoice describes one selectable agent/model entry in the composer.
 type ModelChoice struct {
 	AgentID       string
 	AgentLabel    string
@@ -438,12 +404,10 @@ type ModelChoice struct {
 	SupportsFast  bool
 }
 
-// DefaultAgentChoices returns the ordered primary CLI harnesses selectable in chat.
 func DefaultAgentChoices() []string {
 	return []string{"codex", "pi", "agy", "claude"}
 }
 
-// AgentDisplayName returns a clean display label for a CLI harness identifier.
 func AgentDisplayName(agentID string) string {
 	switch strings.ToLower(strings.TrimSpace(agentID)) {
 	case "codex":
@@ -463,7 +427,6 @@ func AgentDisplayName(agentID string) string {
 	}
 }
 
-// WorkerEntry represents a live subagent or background command in the roster.
 type WorkerEntry struct {
 	ID             string
 	ParentID       string
@@ -475,7 +438,6 @@ type WorkerEntry struct {
 	Transcript     *SessionState
 }
 
-// SendPayload bundles composer content dispatched on Send/Queue/Steer.
 type SendPayload struct {
 	Text           string
 	Mode           DeliveryMode
@@ -489,7 +451,6 @@ type SendPayload struct {
 	PlanMode       bool
 }
 
-// PromptResolution records the user's answer to an approval or question card.
 type PromptResolution struct {
 	RequestID       string
 	SubagentID      string
@@ -502,8 +463,6 @@ type PromptResolution struct {
 	Prompt          *PromptRequest
 }
 
-// ChatActions defines the decoupled controller contract between the MyGo chat
-// view layer and the daemon/session backend.
 type ChatActions interface {
 	Send(payload SendPayload)
 	Stop()
@@ -802,8 +761,7 @@ func (a *CallbackActions) SearchHistory(query, anchorID string) []FindMatch {
 	return nil
 }
 
-// SendPrompt dispatches a follow-up prompt via OnSendPrompt when configured,
-// falling back to Send.
+// SendPrompt dispatches prompt via OnSendPrompt, falling back to OnSend.
 func (a *CallbackActions) SendPrompt(prompt string) {
 	if a == nil {
 		return
@@ -817,14 +775,12 @@ func (a *CallbackActions) SendPrompt(prompt string) {
 	}
 }
 
-// ToggleTask notifies optional listeners when a Markdown task checkbox changes.
 func (a *CallbackActions) ToggleTask(rowID string, line int, checked bool) {
 	if a != nil && a.OnTaskToggle != nil {
 		a.OnTaskToggle(rowID, line, checked)
 	}
 }
 
-// SecretScope selects the retention lifetime for a submitted secret value.
 type SecretScope string
 
 const (
@@ -833,8 +789,6 @@ const (
 	SecretScopeBot     SecretScope = "bot"
 )
 
-// SecretRequest describes a masked credential prompt rendered by
-// RenderSecretRequestCard without logging values into transcript rows.
 type SecretRequest struct {
 	ID           string
 	Key          string
@@ -1052,8 +1006,7 @@ func (s *SessionState) ClosePopovers() bool {
 	return closed
 }
 
-// BindContext installs an independent mount-binding pointer for c and returns
-// a cleanup callback that clears only this binding via CompareAndSwap.
+// BindContext binds c via a per-mount slot and returns a CAS cleanup callback.
 func (s *SessionState) BindContext(c *ui.Context) func() {
 	if s == nil {
 		return func() {}
@@ -1075,7 +1028,6 @@ func (s *SessionState) runSerialized(fn func()) {
 	fn()
 }
 
-// Post dispatches fn onto the currently mounted MyGo UI context if present.
 func (s *SessionState) Post(fn func()) bool {
 	if s == nil {
 		return false
@@ -1090,7 +1042,6 @@ func (s *SessionState) HasMountedContext() bool {
 	return s.uiCtx.Mounted()
 }
 
-// NextAttachmentID allocates a monotonic per-session attachment identifier.
 func (s *SessionState) NextAttachmentID(prefix string) string {
 	if prefix == "" {
 		prefix = "att"
@@ -1098,8 +1049,7 @@ func (s *SessionState) NextAttachmentID(prefix string) string {
 	return fmt.Sprintf("%s-%d", prefix, s.attachSeq.Add(1))
 }
 
-// PromptCardStateFor returns a stable *PromptCardState retained for req until
-// req changes, preserving selections, wizard step, and feedback across resizes.
+// PromptCardStateFor retains a stable *PromptCardState for req across resizes until req changes.
 func (s *SessionState) PromptCardStateFor(req *PromptRequest) *PromptCardState {
 	if s == nil || req == nil {
 		return nil
@@ -1118,7 +1068,6 @@ func (s *SessionState) PromptCardStateFor(req *PromptRequest) *PromptCardState {
 	return s.promptCard
 }
 
-// PromptEpoch returns the monotonic prompt generation for stale-rollback guards.
 func (s *SessionState) PromptEpoch() uint64 {
 	if s == nil {
 		return 0
@@ -1126,7 +1075,6 @@ func (s *SessionState) PromptEpoch() uint64 {
 	return s.promptEpoch.Load()
 }
 
-// BumpPromptEpoch advances and returns the monotonic prompt generation.
 func (s *SessionState) BumpPromptEpoch() uint64 {
 	if s == nil {
 		return 0
@@ -1141,7 +1089,7 @@ func (s *SessionState) ListMountCount() uint64 {
 	return s.listMountSeq.Load()
 }
 
-// HoldPlace freezes the transcript list position before toggling a fold.
+// HoldPlace freezes the transcript list scroll anchor before toggling a fold.
 func (s *SessionState) HoldPlace() {
 	if s == nil {
 		return
@@ -1151,8 +1099,7 @@ func (s *SessionState) HoldPlace() {
 	}
 }
 
-// DisclosureOpenSignal returns a session-persistent open signal for key so
-// streaming token or tool updates do not reset user disclosure toggles.
+// DisclosureOpenSignal returns a persistent open signal for key across streaming updates.
 func (s *SessionState) DisclosureOpenSignal(key string, initOpen bool) *ui.Signal[bool] {
 	if s == nil || key == "" {
 		return ui.NewSignal(initOpen)
@@ -1170,8 +1117,7 @@ func (s *SessionState) DisclosureOpenSignal(key string, initOpen bool) *ui.Signa
 	return sig
 }
 
-// SetDisclosureOpenManual updates a disclosure signal and records user intent
-// so automatic stream-end sync does not override it.
+// SetDisclosureOpenManual sets key and marks user intent so SyncDisclosureAuto will not override it.
 func (s *SessionState) SetDisclosureOpenManual(key string, open bool) {
 	if s == nil || key == "" {
 		return
@@ -1197,8 +1143,7 @@ func (s *SessionState) SetDisclosureOpenManual(key string, open bool) {
 	}
 }
 
-// SyncDisclosureAuto updates a disclosure signal only if the user has not
-// manually toggled it.
+// SyncDisclosureAuto updates key only if not manually toggled via SetDisclosureOpenManual.
 func (s *SessionState) SyncDisclosureAuto(key string, open bool) {
 	if s == nil || key == "" {
 		return
@@ -1278,8 +1223,7 @@ func (s *SessionState) reasoningDurationMs(key string) int64 {
 	return s.reasoningDurMs[key]
 }
 
-// CodeWrapSignal returns a session-persistent wrap toggle signal for a code
-// block key so line-wrap preference survives stream handoff and virtualization.
+// CodeWrapSignal returns a session-persistent line-wrap signal for a code block key.
 func (s *SessionState) CodeWrapSignal(key string) *ui.Signal[bool] {
 	if s == nil || key == "" {
 		return ui.NewSignal(false)
@@ -1309,8 +1253,7 @@ func (s *SessionState) ScrollToEnd() {
 	}
 }
 
-// ScrollToRowNoExpand scrolls smoothly to messageID without expanding any
-// folded settled turn or work run, returning false if not currently visible.
+// ScrollToRowNoExpand scrolls to messageID without expanding folds, returning false if hidden.
 func (s *SessionState) ScrollToRowNoExpand(messageID string) bool {
 	if s == nil || messageID == "" {
 		return false
@@ -1338,15 +1281,12 @@ func (s *SessionState) ScrollToRowNoExpand(messageID string) bool {
 	return true
 }
 
-// RevealRow scrolls the transcript list smoothly to the visible index of
-// messageID after expanding its settled turn or work run only if hidden,
-// returning false if absent.
+// RevealRow expands any enclosing fold if hidden and scrolls smoothly to messageID.
 func (s *SessionState) RevealRow(messageID string) bool {
 	return s.RevealRowAnimated(messageID, true)
 }
 
-// RevealRowAnimated scrolls the transcript list to messageID, snapping
-// immediately when animate is false (for keyboard find stepping).
+// RevealRowAnimated reveals messageID and scrolls to it (snapping immediately when animate is false).
 func (s *SessionState) RevealRowAnimated(messageID string, animate bool) bool {
 	if s == nil || messageID == "" {
 		return false
@@ -1402,7 +1342,6 @@ func (s *SessionState) Row(id string) *MessageRow {
 	return s.rowByID[id]
 }
 
-// HasRow reactively reports whether messageID currently exists in the session.
 func (s *SessionState) HasRow(messageID string) bool {
 	if s == nil || messageID == "" {
 		return false
@@ -1415,8 +1354,7 @@ func (s *SessionState) HasRow(messageID string) bool {
 	return false
 }
 
-// AppendRow appends a stable *MessageRow or updates the existing pointer in
-// place when a row with the same ID is already present.
+// AppendRow appends row or updates the existing pointer in place if row.ID already exists.
 func (s *SessionState) AppendRow(row *MessageRow) *MessageRow {
 	if s == nil || row == nil {
 		return nil
@@ -1511,8 +1449,7 @@ func (s *SessionState) AppendRow(row *MessageRow) *MessageRow {
 	return out
 }
 
-// PrependHistory prepends older history rows while preserving existing row
-// pointers and deduplicating by ID.
+// PrependHistory prepends deduplicated older rows while preserving existing row pointers.
 func (s *SessionState) PrependHistory(older []*MessageRow, hasMore bool, nextCursor string) int {
 	if s == nil {
 		return 0
@@ -1552,9 +1489,7 @@ func (s *SessionState) PrependHistory(older []*MessageRow, hasMore bool, nextCur
 	return addedCount
 }
 
-// RemoveRowsAfter removes all transcript rows after messageID (inclusive when
-// includeTarget is true), simulating a journal rewind and pruning stale find
-// and outline entries.
+// RemoveRowsAfter rewinds rows after messageID (inclusive if includeTarget) and prunes find/outline state.
 func (s *SessionState) RemoveRowsAfter(messageID string, includeTarget bool) {
 	if s == nil {
 		return
@@ -1590,7 +1525,6 @@ func (s *SessionState) RemoveRowsAfter(messageID string, includeTarget bool) {
 	})
 }
 
-// Clear removes all transcript rows and invalidates find matches and outline entries.
 func (s *SessionState) Clear() {
 	if s == nil {
 		return
@@ -1795,8 +1729,7 @@ func (s *SessionState) AddAttachment(att Attachment) {
 	})
 }
 
-// RemoveAttachment deletes an attachment by ID from the composer draft and
-// closes the image lightbox if it is currently previewing that attachment.
+// RemoveAttachment deletes id and closes the lightbox if it is previewing that attachment.
 func (s *SessionState) RemoveAttachment(id string) {
 	if s == nil {
 		return
@@ -1812,8 +1745,6 @@ func (s *SessionState) RemoveAttachment(id string) {
 	})
 }
 
-// ClearAttachments removes all composer draft attachments and closes any
-// attachment-backed lightbox preview.
 func (s *SessionState) ClearAttachments() {
 	if s == nil {
 		return
@@ -1826,8 +1757,6 @@ func (s *SessionState) ClearAttachments() {
 	})
 }
 
-// OpenSubagent opens the subagent drill-down sheet for workerID while keeping
-// the main transcript mounted.
 func (s *SessionState) OpenSubagent(workerID string) {
 	if s == nil {
 		return
@@ -1835,7 +1764,6 @@ func (s *SessionState) OpenSubagent(workerID string) {
 	s.ActiveSubagentID.Set(workerID)
 }
 
-// CloseSubagent closes the subagent sheet without altering main scroll state.
 func (s *SessionState) CloseSubagent() {
 	if s == nil {
 		return
@@ -1843,7 +1771,6 @@ func (s *SessionState) CloseSubagent() {
 	s.ActiveSubagentID.Set("")
 }
 
-// OpenLightbox displays img inside the native image preview modal at 100% zoom.
 func (s *SessionState) OpenLightbox(img *LightboxImage) {
 	if s == nil || img == nil {
 		return
@@ -1858,7 +1785,6 @@ func (s *SessionState) OpenLightbox(img *LightboxImage) {
 	s.Lightbox.Set(img)
 }
 
-// OpenLightboxGallery opens the lightbox across images starting at index.
 func (s *SessionState) OpenLightboxGallery(images []LightboxImage, index int) {
 	if s == nil || len(images) == 0 {
 		return
@@ -1881,7 +1807,6 @@ func (s *SessionState) OpenLightboxGallery(images []LightboxImage, index int) {
 	s.Lightbox.Set(&chosen)
 }
 
-// StepLightboxGallery moves the active gallery image by delta, returning true if changed.
 func (s *SessionState) StepLightboxGallery(delta int) bool {
 	if s == nil || s.Gallery == nil || s.LightboxIndex == nil {
 		return false
@@ -1914,7 +1839,6 @@ func (s *SessionState) CloseLightbox() {
 	s.Lightbox.Set(nil)
 }
 
-// ResetFontScale resets FontScale back to DefaultFontScale and returns it.
 func (s *SessionState) ResetFontScale() int {
 	if s == nil || s.FontScale == nil {
 		return DefaultFontScale
@@ -1923,7 +1847,6 @@ func (s *SessionState) ResetFontScale() int {
 	return DefaultFontScale
 }
 
-// StepFontScale adjusts FontScale by delta clamped to [MinFontScale, MaxFontScale].
 func (s *SessionState) StepFontScale(delta int) int {
 	if s == nil || s.FontScale == nil {
 		return ClampFontScale(DefaultFontScale + delta)
@@ -1933,7 +1856,6 @@ func (s *SessionState) StepFontScale(delta int) int {
 	return next
 }
 
-// ZoomLightbox adjusts the active lightbox zoom by delta clamped into bounds.
 func (s *SessionState) ZoomLightbox(delta float32) {
 	if s == nil {
 		return
@@ -1941,7 +1863,6 @@ func (s *SessionState) ZoomLightbox(delta float32) {
 	s.LightboxZoom.Set(ClampLightboxZoom(s.LightboxZoom.Peek() + delta))
 }
 
-// ResetLightboxZoom resets the lightbox preview zoom back to 100%.
 func (s *SessionState) ResetLightboxZoom() {
 	if s == nil {
 		return
@@ -1949,8 +1870,7 @@ func (s *SessionState) ResetLightboxZoom() {
 	s.LightboxZoom.Set(1.0)
 }
 
-// ToggleFind toggles the inline Ctrl+F transcript find bar, cancelling any
-// in-flight asynchronous search when closing.
+// ToggleFind toggles the inline find bar and cancels any in-flight history search when closing.
 func (s *SessionState) ToggleFind(open bool) {
 	if s == nil || s.Find == nil {
 		return
@@ -1961,14 +1881,11 @@ func (s *SessionState) ToggleFind(open bool) {
 	s.Find.Open.Set(open)
 }
 
-// CloseFind closes the inline Ctrl+F transcript find bar and cancels any
-// in-flight asynchronous history search.
 func (s *SessionState) CloseFind() {
 	s.ToggleFind(false)
 }
 
-// OpenCanvas opens the right-side OpenUI Canvas panel for surfaceID with title
-// and OpenUI source, preserving runtime state when surfaceID matches.
+// OpenCanvas opens the OpenUI Canvas panel, preserving runtime state when surfaceID matches.
 func (s *SessionState) OpenCanvas(surfaceID, title, src string) {
 	if s == nil {
 		return
@@ -1997,8 +1914,7 @@ func (s *SessionState) OpenCanvas(surfaceID, title, src string) {
 	}
 }
 
-// UpdateCanvas refreshes the active Canvas source in place when surfaceID is
-// empty or matches the active Canvas surface.
+// UpdateCanvas refreshes the Canvas source in place when surfaceID is empty or matches active.
 func (s *SessionState) UpdateCanvas(surfaceID, src string) bool {
 	if s == nil || s.CanvasSource == nil {
 		return false
@@ -2018,8 +1934,7 @@ func (s *SessionState) UpdateCanvas(surfaceID, src string) bool {
 	return true
 }
 
-// CloseCanvas hides the right-side OpenUI Canvas panel while retaining its
-// last surface source for reopening.
+// CloseCanvas hides the OpenUI Canvas panel while retaining its last surface source.
 func (s *SessionState) CloseCanvas() {
 	if s == nil || s.CanvasOpen == nil {
 		return
@@ -2040,8 +1955,6 @@ func (s *SessionState) canvasRuntime(surfaceID string) *openui.Runtime {
 	return s.canvasRT
 }
 
-// SetActiveSecret opens a masked SecretRequestCard above the composer without
-// recording any secret content in transcript rows.
 func (s *SessionState) SetActiveSecret(req *SecretRequest) {
 	if s == nil || s.ActiveSecret == nil {
 		return
@@ -2049,7 +1962,6 @@ func (s *SessionState) SetActiveSecret(req *SecretRequest) {
 	s.ActiveSecret.Set(req)
 }
 
-// ClearActiveSecret dismisses the active masked SecretRequestCard.
 func (s *SessionState) ClearActiveSecret() {
 	if s == nil || s.ActiveSecret == nil {
 		return
@@ -2086,7 +1998,6 @@ func (s *SessionState) clearOpenUINotDrawn(surfaceID string) {
 	s.notDrawnMu.Unlock()
 }
 
-// FormatDuration renders compact turn durations (e.g. "4s", "1m 12s").
 func FormatDuration(d time.Duration) string {
 	if d < time.Second {
 		return "<1s"

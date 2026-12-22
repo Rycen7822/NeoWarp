@@ -31,8 +31,7 @@ func (sh *Shell) BotsEnabled() bool {
 	return sh.botsEnabledSig.Peek()
 }
 
-// SetBotsEnabled updates and persists Settings.BotsEnabled, live-wiring the
-// Bots left sidebar tab and ADEHost runtime suspension without deleting disk data.
+// SetBotsEnabled updates Settings.BotsEnabled and toggles Bots runtime without deleting disk data.
 func (sh *Shell) SetBotsEnabled(enabled bool) error {
 	sh.mutateSettings(func(st *config.Settings) {
 		st.BotsEnabled = enabled
@@ -48,8 +47,7 @@ func (sh *Shell) SetBotsEnabled(enabled bool) error {
 	return sh.DisableBots(context.Background())
 }
 
-// DisableBots closes open Bot chat tabs, suspends the Bots plugin module and
-// daemon runtime (if connected), hides the Bots section, and closes PaneBotHome.
+// DisableBots closes Bot chat tabs and PaneBotHome, and suspends Bots runtime cleanly.
 func (sh *Shell) DisableBots(ctx context.Context) error {
 	if sh.botsEnabledSig != nil {
 		sh.botsEnabledSig.Set(false)
@@ -116,8 +114,7 @@ func (sh *Shell) clearProjectSidebarSelection() {
 	}
 }
 
-// SelectBotFromUI applies Chat-first Bot selection: focuses the Bot's last active
-// chat tab (or Main chat) without forcing split mode, and syncs PaneBotHome if open.
+// SelectBotFromUI focuses the Bot's chat tab without forcing split mode, syncing PaneBotHome if open.
 func (sh *Shell) SelectBotFromUI(botID string) {
 	cleanID := strings.TrimSpace(botID)
 	if cleanID == "" {
@@ -213,7 +210,6 @@ func (sh *Shell) syncBotHomeSelectionOnChatFocus(botID string) {
 	}
 }
 
-// ToggleBotHomeForSession opens or closes PaneBotHome for the Bot owning sessID.
 func (sh *Shell) ToggleBotHomeForSession(sessID string) {
 	botID, _, ok := sh.botForSessionID(sessID)
 	if !ok {
@@ -368,7 +364,6 @@ func (sh *Shell) botNameForSessionID(sessID string) string {
 	return ""
 }
 
-// OpenBotHomePane opens the right-hand Bot Home panel for botID when Bots are enabled.
 func (sh *Shell) OpenBotHomePane(botID string) *botsui.Module {
 	mod := sh.ensureBotsModule()
 	if mod == nil {
@@ -394,7 +389,6 @@ func (sh *Shell) OpenBotHomePane(botID string) *botsui.Module {
 	return mod
 }
 
-// OpenBotSettingsPane opens Bot Settings inside PaneBotHome for botID.
 func (sh *Shell) OpenBotSettingsPane(botID string) *botsui.Module {
 	mod := sh.ensureBotsModule()
 	if mod == nil {
@@ -422,7 +416,6 @@ func (sh *Shell) OpenBotSettingsPane(botID string) *botsui.Module {
 	return mod
 }
 
-// OpenChiefOfStaffPane opens the cross-bot Chief of Staff digest inside PaneBotHome.
 func (sh *Shell) OpenChiefOfStaffPane() *botsui.Module {
 	mod := sh.ensureBotsModule()
 	if mod == nil {
@@ -435,7 +428,6 @@ func (sh *Shell) OpenChiefOfStaffPane() *botsui.Module {
 	return mod
 }
 
-// ToggleChiefOfStaffPane opens Chief of Staff or closes it when already active.
 func (sh *Shell) ToggleChiefOfStaffPane() *botsui.Module {
 	mod := sh.ensureBotsModule()
 	if mod == nil {
@@ -454,8 +446,7 @@ func (sh *Shell) ToggleChiefOfStaffPane() *botsui.Module {
 	return mod
 }
 
-// OpenBotChatTab opens or reuses a Bot chat tab. When focus is false, the tab
-// is registered in the background without stealing the user's active tab.
+// OpenBotChatTab opens or reuses a Bot chat tab; focus=false keeps it in the background.
 func (sh *Shell) OpenBotChatTab(botID, chatID, title string, focus bool) string {
 	if sh.wb == nil || sh.wb.ade == nil {
 		return ""
@@ -625,7 +616,6 @@ func (sh *Shell) botForSessionID(sessID string) (string, string, bool) {
 	return "", "", false
 }
 
-// CloseBotChatTab closes an open chat tab belonging to (botID, chatID).
 func (sh *Shell) CloseBotChatTab(botID, chatID string) bool {
 	cleanBot := strings.TrimSpace(botID)
 	cleanChat := strings.TrimSpace(chatID)
@@ -636,7 +626,6 @@ func (sh *Shell) CloseBotChatTab(botID, chatID string) bool {
 	return sh.CloseChatTab(tabID)
 }
 
-// CloseBotChatTabs closes all open chat tabs belonging to botID.
 func (sh *Shell) CloseBotChatTabs(botID string) {
 	cleanBot := strings.TrimSpace(botID)
 	if cleanBot == "" || sh.chatTabs == nil {
@@ -654,7 +643,6 @@ func (sh *Shell) CloseBotChatTabs(botID string) {
 	}
 }
 
-// UpdateBotChatTabTitle updates the open tab and SessionState title for a Bot session.
 func (sh *Shell) UpdateBotChatTabTitle(botID, chatID, rawTitle string) {
 	cleanBot := strings.TrimSpace(botID)
 	cleanChat := strings.TrimSpace(chatID)
@@ -682,8 +670,7 @@ func (sh *Shell) UpdateBotChatTabTitle(botID, chatID, rawTitle string) {
 	}
 }
 
-// OpenBotFilePreview loads path into the preview panel. When focus is false,
-// it updates the preview buffer in the background without stealing focus.
+// OpenBotFilePreview loads path into preview; focus=false updates it without stealing focus.
 func (sh *Shell) OpenBotFilePreview(path string, focus bool) error {
 	if sh.wb == nil || sh.wb.previewState == nil {
 		return fmt.Errorf("desktop: preview panel unavailable")
@@ -703,7 +690,6 @@ func (sh *Shell) OpenBotFilePreview(path string, focus bool) error {
 	return nil
 }
 
-// OpenBotDiffReview refreshes worktree diffs and opens PaneReview when focus is true.
 func (sh *Shell) OpenBotDiffReview(_, target string, focus bool) {
 	if sh.wb == nil {
 		return
@@ -740,8 +726,7 @@ func (sh *Shell) resolveWorkerWorktree(botID, workerID string) string {
 	return ""
 }
 
-// OpenBotWorkerTerminal opens a terminal tab for a worker. When focus is false,
-// the newly opened tab stays in the background without disturbing active tabs.
+// OpenBotWorkerTerminal opens a worker terminal tab; focus=false leaves it in the background.
 func (sh *Shell) OpenBotWorkerTerminal(botID, workerID, cwd string, focus bool) (string, error) {
 	if sh.workspace == nil {
 		return "", fmt.Errorf("desktop: workspace unavailable")

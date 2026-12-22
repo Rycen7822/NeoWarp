@@ -1,5 +1,4 @@
-// Package wslbridge implements a multiplexed stdio frame bridge between the
-// Windows host daemon and a lightweight Linux guest listener inside WSL2.
+// Package wslbridge implements a multiplexed stdio frame bridge between host neowarpd and WSL2 guest.
 package wslbridge
 
 import (
@@ -13,12 +12,9 @@ import (
 )
 
 const (
-	// ProtocolVersion is the current wire framing version.
 	ProtocolVersion uint8 = 1
-	// MaxFrameSize bounds a single frame payload to 2 MiB to prevent OOM.
-	MaxFrameSize = 2 << 20
-	// MaxMCPBodySize bounds an HTTP MCP request or response body to 1 MiB so
-	// its JSON-encoded frame comfortably fits within MaxFrameSize.
+	MaxFrameSize          = 2 << 20
+	// MaxMCPBodySize caps HTTP MCP bodies at 1 MiB so JSON-encoded frames fit in MaxFrameSize.
 	MaxMCPBodySize = 1 << 20
 
 	frameHeaderSize      = 14
@@ -26,45 +22,30 @@ const (
 	maxErrorPayloadBytes = 4096
 )
 
-// FrameType identifies the kind of multiplexed stdio frame.
 type FrameType uint8
 
 const (
-	// FrameRPCReq carries a raw JSON-RPC 2.0 request payload from guest to host.
-	FrameRPCReq FrameType = 1
-	// FrameRPCResp carries a raw JSON-RPC 2.0 response payload from host to guest.
+	FrameRPCReq  FrameType = 1
 	FrameRPCResp FrameType = 2
-	// FrameMCPReq carries a JSON-encoded MCPRequestPayload from guest to host.
-	FrameMCPReq FrameType = 3
-	// FrameMCPResp carries a JSON-encoded MCPResponsePayload from host to guest.
+	FrameMCPReq  FrameType = 3
 	FrameMCPResp FrameType = 4
-	// FramePing checks bridge liveness over the stdio pipe.
-	FramePing FrameType = 5
-	// FramePong responds to FramePing with the same StreamID and payload.
-	FramePong FrameType = 6
-	// FrameError reports a transport or handler failure for a StreamID.
-	FrameError FrameType = 7
+	FramePing    FrameType = 5
+	FramePong    FrameType = 6
+	FrameError   FrameType = 7
 )
 
 var (
-	// ErrFrameTooLarge is returned when a frame payload exceeds the configured cap.
-	ErrFrameTooLarge = errors.New("wslbridge: frame payload exceeds max size")
-	// ErrUnsupportedVersion is returned when a frame uses an unknown protocol version.
+	ErrFrameTooLarge      = errors.New("wslbridge: frame payload exceeds max size")
 	ErrUnsupportedVersion = errors.New("wslbridge: unsupported frame version")
-	// ErrInvalidFrameType is returned when a frame carries an unrecognized FrameType.
-	ErrInvalidFrameType = errors.New("wslbridge: invalid frame type")
-	// ErrMuxClosed is returned when a Mux call fails because the transport closed.
-	ErrMuxClosed = errors.New("wslbridge: mux closed")
-	// ErrRemoteError is the sentinel wrapped by RemoteError.
-	ErrRemoteError = errors.New("wslbridge: remote error")
+	ErrInvalidFrameType   = errors.New("wslbridge: invalid frame type")
+	ErrMuxClosed          = errors.New("wslbridge: mux closed")
+	ErrRemoteError        = errors.New("wslbridge: remote error")
 )
 
-// RemoteError represents a FrameError returned by the remote peer.
 type RemoteError struct {
 	Message string
 }
 
-// Error implements the error interface.
 func (e *RemoteError) Error() string {
 	if e == nil || e.Message == "" {
 		return ErrRemoteError.Error()
@@ -72,10 +53,8 @@ func (e *RemoteError) Error() string {
 	return fmt.Sprintf("%s: %s", ErrRemoteError.Error(), e.Message)
 }
 
-// Unwrap allows errors.Is(err, ErrRemoteError).
 func (e *RemoteError) Unwrap() error { return ErrRemoteError }
 
-// Frame is one length-prefixed multiplexed stdio message.
 type Frame struct {
 	Version  uint8
 	Type     FrameType
@@ -83,7 +62,6 @@ type Frame struct {
 	Payload  []byte
 }
 
-// MCPRequestPayload encapsulates one guest HTTP request to /ade/mcp.
 type MCPRequestPayload struct {
 	Method  string              `json:"method"`
 	Path    string              `json:"path"`
@@ -91,15 +69,13 @@ type MCPRequestPayload struct {
 	Body    []byte              `json:"body,omitempty"`
 }
 
-// MCPResponsePayload encapsulates one host HTTP response from /ade/mcp.
 type MCPResponsePayload struct {
 	StatusCode int                 `json:"status_code"`
 	Headers    map[string][]string `json:"headers,omitempty"`
 	Body       []byte              `json:"body,omitempty"`
 }
 
-// ReadyInfo is emitted as a single JSON line by GuestBridge once its Unix
-// socket and loopback MCP listeners are ready.
+// ReadyInfo is emitted as one JSON line by GuestBridge once Unix socket and MCP listeners are active.
 type ReadyInfo struct {
 	UnixSocket string `json:"unix_socket"`
 	MCPURL     string `json:"mcp_url"`
@@ -133,7 +109,7 @@ func normalizeMaxFrameSize(maxSize int) int {
 	return maxSize
 }
 
-// WriteFrame serializes f as a length-prefixed frame to w while enforcing maxSize.
+// WriteFrame writes f as a length-prefixed frame, enforcing maxSize.
 func WriteFrame(w io.Writer, f Frame, maxSize int) error {
 	limit := normalizeMaxFrameSize(maxSize)
 	if len(f.Payload) > limit {
@@ -181,8 +157,7 @@ func writeFull(w io.Writer, buf []byte) error {
 	return nil
 }
 
-// ReadFrame reads one length-prefixed frame from r while enforcing maxSize
-// before allocating payload storage.
+// ReadFrame reads one length-prefixed frame, checking maxSize before allocating payload.
 func ReadFrame(r io.Reader, maxSize int) (Frame, error) {
 	limit := normalizeMaxFrameSize(maxSize)
 	var hdr [frameHeaderSize]byte
@@ -218,10 +193,9 @@ func ReadFrame(r io.Reader, maxSize int) (Frame, error) {
 	}, nil
 }
 
-// FrameHandler handles one incoming request frame and returns a response frame.
 type FrameHandler func(ctx context.Context, req Frame) (Frame, error)
 
-// Mux multiplexes concurrent in-flight StreamID calls over one stdio stream.
+// Mux multiplexes concurrent StreamID calls over one stdio stream.
 type Mux struct {
 	r             io.Reader
 	w             io.Writer
@@ -238,13 +212,11 @@ type Mux struct {
 	nextID   atomic.Uint64
 }
 
-// NewMux creates a full-duplex Mux over r and w with the default 2 MiB limit.
 func NewMux(r io.Reader, w io.Writer) *Mux {
 	return NewMuxWithLimit(r, w, MaxFrameSize)
 }
 
-// NewMuxWithLimit creates a full-duplex Mux over r and w with an explicit frame
-// payload cap clamped to MaxFrameSize.
+// NewMuxWithLimit creates a Mux with maxFrameSize clamped to MaxFrameSize.
 func NewMuxWithLimit(r io.Reader, w io.Writer, maxFrameSize int) *Mux {
 	return &Mux{
 		r:             r,
@@ -256,8 +228,7 @@ func NewMuxWithLimit(r io.Reader, w io.Writer, maxFrameSize int) *Mux {
 	}
 }
 
-// Call sends a request frame with a fresh StreamID and waits for the matching
-// response frame, context cancellation, or transport teardown.
+// Call sends a request frame with a fresh StreamID and awaits the response, ctx cancel, or teardown.
 func (m *Mux) Call(ctx context.Context, frameType FrameType, payload []byte) (Frame, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -324,16 +295,13 @@ func (m *Mux) Call(ctx context.Context, frameType FrameType, payload []byte) (Fr
 	}
 }
 
-// Ping sends a FramePing and waits for FramePong.
 func (m *Mux) Ping(ctx context.Context) error {
 	_, err := m.Call(ctx, FramePing, nil)
 	return err
 }
 
-// Serve reads frames from the transport, delivering response frames to waiting
-// Call invocations and dispatching request frames concurrently to handler.
-// It returns nil on clean EOF or context cancellation, and non-nil on protocol
-// or I/O errors.
+// Serve reads frames, routing responses to waiting Calls and dispatching requests to handler.
+// Returns nil on clean EOF or ctx cancellation, and non-nil on protocol or I/O errors.
 func (m *Mux) Serve(ctx context.Context, handler FrameHandler) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -408,8 +376,7 @@ teardown:
 	return readErr
 }
 
-// Close tears down the Mux, failing all pending calls and closing underlying
-// streams when they implement io.Closer.
+// Close fails pending calls and closes r/w when they implement io.Closer.
 func (m *Mux) Close() error {
 	m.failAll(ErrMuxClosed)
 	var firstErr error

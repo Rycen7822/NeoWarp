@@ -9,7 +9,6 @@ import (
 // QuietMarker is the standalone token a bot emits to stay silent.
 const QuietMarker = "NO_REPLY"
 
-// QuietAnswerContext describes the turn state when evaluating a bot reply for NO_REPLY.
 type QuietAnswerContext struct {
 	BotAnswer        bool
 	Streaming        bool
@@ -17,16 +16,14 @@ type QuietAnswerContext struct {
 	InActingTurn     bool
 }
 
-// QuietAnswerResult reports how a bot reply should be presented to the owner.
 type QuietAnswerResult struct {
 	Quiet           bool
 	Text            string
 	NothingToReport bool
 }
 
-// IsQuietBotResult reports whether message consists solely of NO_REPLY marker
-// line(s) (allowing Markdown wrapping and short glued tokens, while rejecting
-// identifiers like NO_REPLY_TOKEN or prose). Runs in linear time (ReDoS-safe).
+// IsQuietBotResult reports in linear time whether message is solely NO_REPLY lines
+// (allowing Markdown wrapping/short glued tokens, rejecting identifiers or prose).
 func IsQuietBotResult(message string) bool {
 	if !strings.Contains(message, QuietMarker) {
 		return false
@@ -74,9 +71,8 @@ func QuietSaysNothingToReport(ctx QuietAnswerContext) bool {
 	return !ctx.InAutomationTurn && !ctx.InActingTurn
 }
 
-// EvaluateQuietAnswer classifies a bot reply for rendering, holding back growing
-// NO_REPLY prefixes while streaming and separating quiet no-ops ("Nothing to
-// report") from silent suppression on turns that already acted.
+// EvaluateQuietAnswer classifies a bot reply, holding growing NO_REPLY prefixes
+// during streaming and separating "Nothing to report" from silent suppression.
 func EvaluateQuietAnswer(words string, ctx QuietAnswerContext) QuietAnswerResult {
 	if !ctx.BotAnswer {
 		return QuietAnswerResult{Quiet: false, Text: words, NothingToReport: false}

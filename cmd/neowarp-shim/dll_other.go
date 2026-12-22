@@ -8,12 +8,10 @@ import (
 	"path/filepath"
 )
 
-// HardenProcessDLLSearch is a no-op on non-Windows platforms.
 func HardenProcessDLLSearch() error {
 	return nil
 }
 
-// SetSafeDLLDirectory validates versionDir on non-Windows platforms.
 func SetSafeDLLDirectory(versionDir string) error {
 	if !filepath.IsAbs(versionDir) {
 		return fmt.Errorf("SetSafeDLLDirectory requires absolute path, got %q", versionDir)
@@ -28,7 +26,6 @@ func SetSafeDLLDirectory(versionDir string) error {
 	return nil
 }
 
-// GetSafeDLLDirectory returns an empty string on non-Windows platforms.
 func GetSafeDLLDirectory() (string, error) {
 	return "", nil
 }

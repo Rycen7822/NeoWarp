@@ -560,8 +560,12 @@ func TestCheckCommentsHardenedRules(t *testing.T) {
 		return p
 	}
 
-	okGo := writeTmp("ok_rules.go", "package p\n\n"+
-		"// PublicCfg documents exported config.\n"+
+	okGo := writeTmp("ok_rules.go", "// SPDX-License-Identifier: AGPL-3.0-only\n"+
+		"// Copyright 2026 NeoWarp.\n"+
+		"// Licensed under AGPL-3.0.\n\n"+
+		"package p\n\n"+
+		"// PublicCfg documents exported config across\n"+
+		"// at most two concise lines.\n"+
 		"type PublicCfg struct {\n\t// Timeout is the deadline.\n\tTimeout int\n}\n\n"+
 		"func f() {\n\t// See issue #42 and RFC 3629.\n\t_ = 1\n}\n")
 	okTS := writeTmp("ok_rules.ts", "/** Public API contract. */\n"+
@@ -615,6 +619,16 @@ func TestCheckCommentsHardenedRules(t *testing.T) {
 			name: "Go #nosec suppression",
 			file: writeTmp("bad_nosec.go", "package p\n\nfunc f() {\n\t// #nosec G304\n\t_ = 1\n}\n"),
 			want: "forbidden lint or typechecker suppression",
+		},
+		{
+			name: "Go 3-line exported doc exceeds 2-line limit",
+			file: writeTmp("bad_doc3.go", "package p\n\n// Line 1.\n// Line 2.\n// Line 3.\nfunc Exported() {}\n"),
+			want: "Go comment block exceeds 2 lines",
+		},
+		{
+			name: "Go 3-line block comment exceeds 2-line limit",
+			file: writeTmp("bad_blk3.go", "package p\n\n/*\nLine 1.\nLine 2.\n*/\nfunc Exported() {}\n"),
+			want: "Go comment block exceeds 2 lines",
 		},
 	}
 	for _, tc := range cases {

@@ -1,7 +1,5 @@
-// Package groups implements NeoWarp's purely local multi-bot chat rooms backed
-// by SQLite (bot_groups, bot_group_messages, bot_group_operations, and
-// bot_group_pending), hidden group-<slug> folder reservation, Markdown-aware
-// @Name mention handoffs, per-group serialized execution, and one-click Stop.
+// Package groups implements local multi-bot chat rooms in SQLite, hidden
+// group-<slug> folder reservation, Markdown-aware @mention handoffs, and Stop.
 package groups
 
 import (
@@ -63,10 +61,8 @@ type ReplyHandoff struct {
 	Offset int
 }
 
-// BlankMarkdownCode replaces Markdown fenced code blocks (``` / ~~~), indented
-// code blocks, inline code spans, blockquotes (> ...), <quoted_room_history>,
-// quoted strings, and rooted @path file references with spaces while preserving
-// newlines and exact byte offsets so @Name inside code or quotes never triggers.
+// BlankMarkdownCode blanks fenced/indented code, inline code, blockquotes,
+// <quoted_room_history>, strings, and @path refs with spaces, preserving byte offsets.
 func BlankMarkdownCode(text string) string {
 	if !strings.ContainsRune(text, '@') {
 		return text
@@ -242,9 +238,8 @@ func ResolveOwnerAudience(text string, members []BotRef, mode ReplyMode) ([]stri
 	}
 }
 
-// ExtractReplyHandoffs returns ordered unique local bot targets mentioned in a
-// member's reply outside code/quotes/blockquotes, excluding the speaker, paused
-// members, @everyone, ambiguous names, and bots already mailed in this turn.
+// ExtractReplyHandoffs returns unique @mentioned local bots outside code/quotes,
+// excluding the speaker, paused bots, @everyone, ambiguous names, and already-mailed bots.
 func ExtractReplyHandoffs(
 	reply string,
 	members []BotRef,

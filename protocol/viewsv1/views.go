@@ -11,13 +11,12 @@ import (
 const (
 	APIVersion = "1"
 
-	// LocalInputOwnerGo marks that focus, cursor, selection, and uncommitted
-	// Form/Editor drafts are owned solely by the Go native UI host.
+	// LocalInputOwnerGo marks that focus, cursor, selection, and Form/Editor drafts stay Go-owned.
 	LocalInputOwnerGo = "go_host"
 
 	DefaultTablePageLimit = 100
 	MaxTablePageLimit     = 1000
-	DefaultMaxParagraph   = 64 << 10 // 64 KiB single-paragraph fallback threshold
+	DefaultMaxParagraph   = 64 << 10
 )
 
 var (
@@ -65,8 +64,7 @@ func (k ViewKind) Valid() bool {
 	return false
 }
 
-// OwnsLocalDraft reports whether Go owns local focus, cursor, selection, and
-// uncommitted user drafts for this view kind.
+// OwnsLocalDraft reports whether Go owns local focus, selection, and drafts for this kind.
 func (k ViewKind) OwnsLocalDraft() bool {
 	return k == KindForm || k == KindEditor
 }
@@ -80,8 +78,7 @@ const (
 	StatusCrashed  ViewStatus = "crashed"
 )
 
-// FallbackControls exposes native retry / force-stop actions while preserving
-// the last static snapshot on plugin timeout or crash.
+// FallbackControls exposes native retry/force-stop controls while keeping the last snapshot on failure.
 type FallbackControls struct {
 	Status       ViewStatus `json:"status"`
 	CanRetry     bool       `json:"canRetry"`
@@ -131,20 +128,16 @@ type ViewPatch struct {
 
 // DraftState describes Go-owned uncommitted user input on a Form or Editor.
 type DraftState struct {
-	// HasActiveDraft is true when an Editor buffer has uncommitted edits or
-	// any Form field has uncommitted local input.
 	HasActiveDraft bool
-	// DirtyFields lists Form field IDs with uncommitted Go-owned user input.
-	DirtyFields map[string]bool
+	DirtyFields    map[string]bool
 }
 
 func (d DraftState) HasDirtyField(fieldID string) bool {
 	return d.DirtyFields[fieldID]
 }
 
-// ValidatePatch enforces optimistic concurrency and Go-owned draft protection.
-// A stale BaseRevision returns ErrStaleRevision; attempting to overwrite an
-// active Editor draft or dirty Form field value returns ErrDraftProtected.
+// ValidatePatch enforces optimistic BaseRevision matching and Go-owned draft protection.
+// It returns ErrStaleRevision on revision mismatch and ErrDraftProtected on active draft conflict.
 func ValidatePatch(current ViewEnvelope, patch ViewPatch, draft DraftState) error {
 	if patch.APIVersion != APIVersion {
 		return fmt.Errorf("%w: apiVersion=%q, want %q", ErrInvalidEnvelope, patch.APIVersion, APIVersion)
@@ -293,8 +286,7 @@ const (
 	FieldSelect    FormFieldKind = "select"
 )
 
-// FormField describes one declarative form input. Focus, cursor, selection,
-// and uncommitted drafts are strictly Go-owned and intentionally omitted.
+// FormField describes a declarative input; focus, selection, and drafts remain Go-owned.
 type FormField struct {
 	ID           string        `json:"id"`
 	Label        string        `json:"label"`
@@ -315,8 +307,7 @@ type FormSpec struct {
 	ValidationErrors map[string]string `json:"validationErrors,omitempty"`
 }
 
-// MarkdownSpec is the payload for KindMarkdown. Live incremental replies
-// attach via StreamID and StreamChunk rather than ViewPatch.
+// MarkdownSpec is the KindMarkdown payload; live replies append via StreamID/StreamChunk.
 type MarkdownSpec struct {
 	Content           string `json:"content"`
 	StreamID          string `json:"streamId,omitempty"`
@@ -340,9 +331,8 @@ type EditorDiagnostic struct {
 	Message  string `json:"message"`
 }
 
-// EditorSpec is the payload for KindEditor. Focus, cursor, selection, and
-// uncommitted drafts are exclusively Go-owned and intentionally omitted.
-// Patches while a local draft is active must leave InitialContent nil.
+// EditorSpec is the KindEditor payload; focus, selection, and drafts remain Go-owned.
+// Patches sent while a local draft is active must leave InitialContent nil.
 type EditorSpec struct {
 	Path           string             `json:"path"`
 	Language       string             `json:"language,omitempty"`
@@ -351,8 +341,7 @@ type EditorSpec struct {
 	Diagnostics    []EditorDiagnostic `json:"diagnostics,omitempty"`
 }
 
-// ChartType enumerates supported native vector Chart view types.
-// Complex scientific or 3D plots render as PNG/SVG via KindArtifact.
+// ChartType enumerates native vector chart types; scientific/3D plots use KindArtifact.
 type ChartType string
 
 const (
@@ -453,8 +442,7 @@ const (
 	ArtifactBinary ArtifactKind = "binary"
 )
 
-// ArtifactSpec is the payload for KindArtifact (including exported PNG/SVG
-// scientific charts).
+// ArtifactSpec is the KindArtifact payload, including exported PNG/SVG charts.
 type ArtifactSpec struct {
 	ArtifactID string       `json:"artifactId"`
 	Title      string       `json:"title,omitempty"`
@@ -466,7 +454,6 @@ type ArtifactSpec struct {
 	RunID      string       `json:"runId,omitempty"`
 }
 
-// ViewAction represents a user-initiated action sent from Go host to a plugin.
 type ViewAction struct {
 	ViewID   string          `json:"viewId"`
 	ActionID string          `json:"actionId"`

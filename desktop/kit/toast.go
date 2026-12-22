@@ -18,15 +18,12 @@ import (
 )
 
 const (
-	// MaxVisibleToasts bounds simultaneously rendered toast notifications.
 	MaxVisibleToasts = 3
-	// DefaultToastTTL is used when ToastItem.TTL == 0; negative TTL stays until dismissed.
-	DefaultToastTTL = 6 * time.Second
-	// MaxStatusPillEntries caps tracked (scope, key) entries in StatusPillStore.
+	// DefaultToastTTL applies when ToastItem.TTL == 0; negative TTL stays until dismissed.
+	DefaultToastTTL      = 6 * time.Second
 	MaxStatusPillEntries = 512
 )
 
-// ToastTone selects the semantic severity style of a ToastItem.
 type ToastTone string
 
 const (
@@ -42,7 +39,6 @@ var toastToneAliases = map[string]ToastTone{
 	"error": ToastError, "danger": ToastError,
 }
 
-// NormalizeToastTone maps empty or unknown tones to ToastInfo.
 func NormalizeToastTone(tone ToastTone) ToastTone {
 	if mapped, ok := toastToneAliases[strings.ToLower(strings.TrimSpace(string(tone)))]; ok {
 		return mapped
@@ -50,7 +46,6 @@ func NormalizeToastTone(tone ToastTone) ToastTone {
 	return ToastInfo
 }
 
-// ToastItem describes one non-focusing toast notification.
 type ToastItem struct {
 	ID, Title, Message, TargetTabID string
 	Tone                            ToastTone
@@ -58,7 +53,6 @@ type ToastItem struct {
 	CreatedAt, expiresAt            time.Time
 }
 
-// ToastHostConfig configures an optional bounded ToastHost.
 type ToastHostConfig struct {
 	MaxVisible int
 	DefaultTTL time.Duration
@@ -80,7 +74,6 @@ type ToastHost struct {
 	revNotify  *revNotifier
 }
 
-// NewToastHost creates a zero-idle-overhead ToastHost (zero timers, zero goroutines).
 func NewToastHost(cfg ...ToastHostConfig) *ToastHost {
 	var c ToastHostConfig
 	if len(cfg) > 0 {
@@ -100,7 +93,6 @@ func NewToastHost(cfg ...ToastHostConfig) *ToastHost {
 	}
 }
 
-// SetPostUI configures the optional UI-thread dispatch helper for reactive updates.
 func (h *ToastHost) SetPostUI(fn func(func()) bool) {
 	if h == nil {
 		return
@@ -108,7 +100,6 @@ func (h *ToastHost) SetPostUI(fn func(func()) bool) {
 	h.revNotify.setPostUI(fn)
 }
 
-// Push enqueues item (evicting the oldest toast if at capacity) and returns its ID.
 func (h *ToastHost) Push(item ToastItem) string {
 	if h == nil {
 		return ""
@@ -160,7 +151,6 @@ func (h *ToastHost) Push(item ToastItem) string {
 	return item.ID
 }
 
-// Dismiss removes the toast matching id. Returns true when a toast was removed.
 func (h *ToastHost) Dismiss(id string) bool {
 	if h == nil || strings.TrimSpace(id) == "" {
 		return false
@@ -178,7 +168,6 @@ func (h *ToastHost) Dismiss(id string) bool {
 	return true
 }
 
-// Clear removes all active toasts and stops any pending one-shot expiry timer.
 func (h *ToastHost) Clear() {
 	if h == nil {
 		return
@@ -193,7 +182,6 @@ func (h *ToastHost) Clear() {
 	}
 }
 
-// Close stops any active expiry timer and prevents future timer scheduling.
 func (h *ToastHost) Close() {
 	if h == nil {
 		return
@@ -204,7 +192,6 @@ func (h *ToastHost) Close() {
 	h.mu.Unlock()
 }
 
-// Visible returns a snapshot of currently visible toasts (at most MaxVisibleToasts).
 func (h *ToastHost) Visible() []ToastItem {
 	if h == nil {
 		return nil
@@ -217,7 +204,6 @@ func (h *ToastHost) Visible() []ToastItem {
 	return slices.Clone(h.items)
 }
 
-// HasActiveTimer reports whether a one-shot expiry timer is currently armed.
 func (h *ToastHost) HasActiveTimer() bool {
 	if h == nil {
 		return false
@@ -227,7 +213,6 @@ func (h *ToastHost) HasActiveTimer() bool {
 	return h.timer != nil
 }
 
-// Rev returns the reactive revision signal bumped whenever visible toasts change.
 func (h *ToastHost) Rev() *ui.Signal[uint64] {
 	if h == nil {
 		return nil
@@ -285,7 +270,6 @@ func (h *ToastHost) sweepExpired() {
 	}
 }
 
-// ToastHostProps configures ToastHostView rendering.
 type ToastHostProps struct {
 	Tokens    Tokens
 	Host      *ToastHost
@@ -293,8 +277,6 @@ type ToastHostProps struct {
 	Label     string
 }
 
-// ToastHostView renders a non-focusing floating overlay stack of active toasts.
-// Renders nothing (zero height, zero hit targets) when the queue is empty.
 func ToastHostView(props ToastHostProps) ui.Element {
 	if props.Host == nil {
 		return ui.Box()
@@ -384,13 +366,11 @@ func renderToastCard(t Tokens, host *ToastHost, item ToastItem, onJump func(stri
 	})
 }
 
-// StatusPill describes one sidebar/workspace status capsule.
 type StatusPill struct {
 	Scope, Key, Label, Tone, Color, Icon string
 	Priority                             int
 }
 
-// StatusProgress describes one bounded [0..1] progress indicator.
 type StatusProgress struct {
 	Scope, Key, Label string
 	Value             float64
@@ -411,8 +391,7 @@ func (sl *statusSlot) priority() int {
 	return 0
 }
 
-// StatusPillStore maintains a bounded deduped map (max 512 (scope, key) keys)
-// of status pills and progress indicators with zero redraws on identical updates.
+// StatusPillStore tracks bounded (scope, key) pills and progress bars without redrawing on identical updates.
 type StatusPillStore struct {
 	mu        sync.RWMutex
 	maxKeys   int
@@ -422,7 +401,6 @@ type StatusPillStore struct {
 	revNotify *revNotifier
 }
 
-// NewStatusPillStore creates a bounded StatusPillStore (default max 512 keys).
 func NewStatusPillStore(maxKeys ...int) *StatusPillStore {
 	limit := MaxStatusPillEntries
 	if len(maxKeys) > 0 && maxKeys[0] > 0 {
@@ -437,7 +415,6 @@ func NewStatusPillStore(maxKeys ...int) *StatusPillStore {
 	}
 }
 
-// SetPostUI configures the optional UI-thread dispatch helper for reactive updates.
 func (st *StatusPillStore) SetPostUI(fn func(func()) bool) {
 	if st == nil {
 		return
@@ -524,25 +501,23 @@ func setSlotField[T comparable](st *StatusPillStore, k statusSlotKey, val *T, pt
 	return changed
 }
 
-// MatchesPill reports whether pill is already identically stored (or absent when Label == "").
 func (st *StatusPillStore) MatchesPill(pill StatusPill) bool {
 	val, k, ok := normalizePill(pill)
 	return st == nil || !ok || matchesSlotField(st, k, val, pillSlotPtr)
 }
 
-// SetPill upserts or clears (when Label == "") a status pill; returns true only on change.
+// SetPill upserts or clears (Label == "") a status pill; returns true only on change.
 func (st *StatusPillStore) SetPill(pill StatusPill) bool {
 	val, k, ok := normalizePill(pill)
 	return st != nil && ok && setSlotField(st, k, val, pillSlotPtr)
 }
 
-// MatchesProgress reports whether prog is already identically stored (or absent when Value < 0).
 func (st *StatusPillStore) MatchesProgress(prog StatusProgress) bool {
 	val, k, ok := normalizeProgress(prog)
 	return st == nil || !ok || matchesSlotField(st, k, val, progressSlotPtr)
 }
 
-// SetProgress upserts or clears (when Value < 0) a progress bar; returns true only on change.
+// SetProgress upserts or clears (Value < 0) a progress bar; returns true only on change.
 func (st *StatusPillStore) SetProgress(prog StatusProgress) bool {
 	val, k, ok := normalizeProgress(prog)
 	return st != nil && ok && setSlotField(st, k, val, progressSlotPtr)
@@ -565,7 +540,6 @@ func (st *StatusPillStore) evictIfFullLocked() {
 	}
 }
 
-// Clear removes all tracked status pills and progress entries.
 func (st *StatusPillStore) Clear() {
 	if st == nil {
 		return
@@ -579,7 +553,6 @@ func (st *StatusPillStore) Clear() {
 	}
 }
 
-// Len returns the number of active (scope, key) slots (bounded by maxKeys).
 func (st *StatusPillStore) Len() int {
 	if st == nil {
 		return 0
@@ -589,10 +562,8 @@ func (st *StatusPillStore) Len() int {
 	return len(st.entries)
 }
 
-// Empty reports whether zero pills and zero progress bars are active.
 func (st *StatusPillStore) Empty() bool { return st.Len() == 0 }
 
-// Rev returns the reactive revision signal bumped only on actual state changes.
 func (st *StatusPillStore) Rev() *ui.Signal[uint64] {
 	if st == nil {
 		return nil
@@ -617,21 +588,18 @@ func collectSlots[T any](st *StatusPillStore, scope string, get func(*statusSlot
 	return out
 }
 
-// Pills returns active status pills sorted by descending Priority then Scope/Key.
 func (st *StatusPillStore) Pills(scope string) []StatusPill {
 	return collectSlots(st, scope, func(sl *statusSlot) *StatusPill { return sl.pill }, func(a, b StatusPill) int {
 		return cmp.Or(cmp.Compare(b.Priority, a.Priority), cmp.Compare(a.Scope, b.Scope), cmp.Compare(a.Key, b.Key))
 	})
 }
 
-// ProgressItems returns active progress bars sorted by Scope/Key.
 func (st *StatusPillStore) ProgressItems(scope string) []StatusProgress {
 	return collectSlots(st, scope, func(sl *statusSlot) *StatusProgress { return sl.progress }, func(a, b StatusProgress) int {
 		return cmp.Or(cmp.Compare(a.Scope, b.Scope), cmp.Compare(a.Key, b.Key))
 	})
 }
 
-// StatusPillStripProps configures compact rendering of active status pills and progress bars.
 type StatusPillStripProps struct {
 	Tokens              Tokens
 	Store               *StatusPillStore
@@ -639,8 +607,6 @@ type StatusPillStripProps struct {
 	Compact, Borderless bool
 }
 
-// StatusPillStrip renders a compact, non-focusing strip of active status pills
-// and progress bars. Renders zero elements (zero height/jitter) when empty.
 func StatusPillStrip(props StatusPillStripProps) ui.Element {
 	if props.Store == nil {
 		return ui.Box()

@@ -53,7 +53,6 @@ func (k SeriesKind) Valid() bool {
 	return false
 }
 
-// IsPolar reports whether this series kind uses polar/circular coordinates.
 func (k SeriesKind) IsPolar() bool {
 	switch k {
 	case SeriesPie, SeriesDonut, SeriesRadar, SeriesRadial, SeriesGauge, SeriesChecksRing:
@@ -62,7 +61,6 @@ func (k SeriesKind) IsPolar() bool {
 	return false
 }
 
-// OmitsAxes reports whether this series kind renders without Cartesian X/Y axes.
 func (k SeriesKind) OmitsAxes() bool {
 	if k.IsPolar() {
 		return true
@@ -79,7 +77,6 @@ func (k SeriesKind) isClassicCartesian() bool {
 	return k == SeriesLine || k == SeriesBar || k == SeriesScatter
 }
 
-// StackedMode controls how multi-series area or bar charts stack values.
 type StackedMode string
 
 const (
@@ -96,7 +93,6 @@ func (m StackedMode) Valid() bool {
 	return false
 }
 
-// GoodWhen indicates whether positive or negative deltas represent improvement.
 type GoodWhen string
 
 const (
@@ -135,8 +131,7 @@ func (a MarkerAxis) Valid() bool {
 	return a == MarkerAxisX || a == MarkerAxisY
 }
 
-// ArtifactImageFormat enumerates static image formats permitted for complex
-// plot fallbacks. HTML, JS, or interactive WebView bundles are strictly forbidden.
+// ArtifactImageFormat restricts plot fallbacks to static PNG/SVG (no HTML/JS).
 type ArtifactImageFormat string
 
 const (
@@ -201,7 +196,6 @@ func validateAxisBounds(a AxisSpec) error {
 	return nil
 }
 
-// RangePoint encodes a start-to-end span for Gantt and Dumbbell charts.
 type RangePoint struct {
 	Start float64 `json:"start"`
 	End   float64 `json:"end"`
@@ -214,7 +208,6 @@ func (r RangePoint) Validate() error {
 	return nil
 }
 
-// BoxPoint encodes five-number summary quartiles for Distribution box-whisker plots.
 type BoxPoint struct {
 	Min    float64 `json:"min"`
 	Q1     float64 `json:"q1"`
@@ -234,7 +227,7 @@ func (b BoxPoint) Validate() error {
 	return nil
 }
 
-// HeatCell encodes one matrix entry in a Heatmap; nil Value marks an empty/null cell.
+// HeatCell encodes one Heatmap matrix entry; nil Value marks an empty cell.
 type HeatCell struct {
 	Row   int      `json:"row"`
 	Col   int      `json:"col"`
@@ -252,15 +245,13 @@ func (h HeatCell) Validate() error {
 	return nil
 }
 
-// StatusCell encodes one discrete operational status interval for StatusTimeline.
 type StatusCell struct {
 	Label string `json:"label,omitempty"`
 	State string `json:"state"`
 	Value string `json:"value,omitempty"`
 }
 
-// ChartPoint is one datum in a native ChartSeries. Non-finite observations must
-// be encoded with NonFinite set to true and Y omitted/nil so JSON stays valid.
+// ChartPoint is one datum; non-finite observations must set NonFinite=true and leave Y nil.
 type ChartPoint struct {
 	X          float64     `json:"x"`
 	Y          *float64    `json:"y,omitempty"`
@@ -355,7 +346,6 @@ func (s ChartSeries) Validate() error {
 	return nil
 }
 
-// BaselineMarker draws a reference threshold or baseline run line on an axis.
 type BaselineMarker struct {
 	ID        string     `json:"id"`
 	Label     string     `json:"label"`
@@ -382,8 +372,6 @@ func (m BaselineMarker) Validate() error {
 	return nil
 }
 
-// ArtifactFallback points to a pre-rendered static PNG or SVG artifact for
-// complex plots without introducing any WebView or HTML/JS runtime.
 type ArtifactFallback struct {
 	ArtifactID string              `json:"artifact_id"`
 	Format     ArtifactImageFormat `json:"format"`
@@ -430,9 +418,7 @@ func (f ArtifactFallback) Validate() error {
 	return nil
 }
 
-// ChartSpec is the native chart specification rendered directly by MyGo
-// canvas primitives, or via a verified PNG/SVG ArtifactFallback when complex
-// plotting is required. Zero WebView rendering is permitted.
+// ChartSpec defines a native vector chart or verified PNG/SVG ArtifactFallback (no WebView).
 type ChartSpec struct {
 	ID               string            `json:"id"`
 	Title            string            `json:"title"`
@@ -465,8 +451,7 @@ func (c ChartSpec) EffectiveMode() ChartRenderMode {
 	return RenderModeNative
 }
 
-// Validate verifies ChartSpec invariants. Either at least one native series
-// (or matrix/status cells) or a verified PNG/SVG ArtifactFallback must be present.
+// Validate checks ChartSpec invariants (native series/cells or a valid PNG/SVG ArtifactFallback).
 func (c ChartSpec) Validate() error {
 	if strings.TrimSpace(c.ID) == "" {
 		return fmt.Errorf("%w: chart id is required", ErrInvalidChartSpec)

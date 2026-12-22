@@ -1,7 +1,5 @@
-// Package home manages a NeoWarp bot's local home directory (SOUL.md, MEMORY.md,
-// memory/, skills/, managed AGENTS.md/CLAUDE.md/bot.json), preamble construction,
-// incremental turn context sync, turn-end memory reconciliation, conflict-aware
-// undo, monthly journals, and cross-CLI skill syncing.
+// Package home manages a bot's home directory (SOUL.md, MEMORY.md, memory/, skills/,
+// managed files), preambles, turn sync, memory reconciliation, undo, journals, and skill sync.
 package home
 
 import (
@@ -45,12 +43,10 @@ var (
 	}
 	defaultSecretRedactor, _ = redact.NewPipeline(redact.Config{})
 
-	// ErrInvalidSlug indicates a bot slug violates ^[a-z0-9]+(?:-[a-z0-9]+)*$.
 	ErrInvalidSlug       = errors.New("bots/home: invalid bot slug")
 	ErrHomeAlreadyExists = errors.New("bots/home: bot home already exists")
-	// ErrHomeNotOwned indicates bot.json in the target folder belongs to a different bot ID.
-	ErrHomeNotOwned    = errors.New("bots/home: bot folder is owned by another bot")
-	ErrPlaintextSecret = errors.New("bots/home: plaintext secret forbidden in tools.json")
+	ErrHomeNotOwned      = errors.New("bots/home: bot folder is owned by another bot")
+	ErrPlaintextSecret   = errors.New("bots/home: plaintext secret forbidden in tools.json")
 )
 
 // BotConfig captures the managed metadata written to bot.json and AGENTS.md.
@@ -150,9 +146,8 @@ func AssertBotOwnsHome(folder, botID string) error {
 	return nil
 }
 
-// WriteHome idempotently initializes or refreshes a bot home directory. User-owned
-// SOUL.md and MEMORY.md are created exclusively (never overwritten); NeoWarp-managed
-// AGENTS.md, CLAUDE.md, and bot.json are rewritten only when changed.
+// WriteHome initializes/refreshes a bot home: user-owned SOUL.md/MEMORY.md are
+// created exclusively (never overwritten); managed AGENTS.md/CLAUDE.md/bot.json update on diff.
 func WriteHome(folder string, cfg BotConfig, soul string) error {
 	if err := AssertBotOwnsHome(folder, cfg.ID); err != nil {
 		return err

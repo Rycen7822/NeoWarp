@@ -26,16 +26,12 @@ type HostCallbacks struct {
 	OnMarkdownLink func(viewID, url string)
 }
 
-// TextSelection captures Go-owned cursor/selection offsets inside a Form field.
 type TextSelection struct {
 	Start int
 	End   int
 }
 
-// PendingRemoteUpdate records an incoming valid-revision plugin patch that was
-// blocked from clobbering Go-owned local drafts in Form or Editor. It stays
-// staged until the user commits, keeps the local draft, or accepts the remote
-// update.
+// PendingRemoteUpdate holds a valid-revision patch staged because Go-owned local drafts are dirty.
 type PendingRemoteUpdate struct {
 	Patch       viewsv1.ViewPatch
 	DirtyFields []string
@@ -69,9 +65,7 @@ type editorLocalState struct {
 	path        string
 }
 
-// ViewController owns the reactive state, last known valid snapshot, Go-local
-// draft state, independent streaming buffer, and crash/timeout fallback
-// controls for one declarative view instance.
+// ViewController owns snapshot state, Go-local drafts, streaming buffer, and crash/timeout fallback.
 type ViewController struct {
 	mu    sync.RWMutex
 	sigMu sync.Mutex
@@ -140,8 +134,7 @@ func (c *ViewController) publishUpdates(next uint64, updates []func()) {
 	c.sigMu.Unlock()
 }
 
-// DecodeEnvelopeJSON decodes a ViewEnvelope with unknown-field tolerance
-// (forward compatibility) and validates envelope invariants.
+// DecodeEnvelopeJSON decodes and validates a ViewEnvelope while tolerating unknown JSON fields.
 func DecodeEnvelopeJSON(raw []byte) (viewsv1.ViewEnvelope, error) {
 	var env viewsv1.ViewEnvelope
 	if err := json.Unmarshal(raw, &env); err != nil {
@@ -153,7 +146,6 @@ func DecodeEnvelopeJSON(raw []byte) (viewsv1.ViewEnvelope, error) {
 	return env, nil
 }
 
-// DecodePatchJSON decodes a ViewPatch with unknown-field tolerance.
 func DecodePatchJSON(raw []byte) (viewsv1.ViewPatch, error) {
 	var patch viewsv1.ViewPatch
 	if err := json.Unmarshal(raw, &patch); err != nil {
@@ -162,8 +154,6 @@ func DecodePatchJSON(raw []byte) (viewsv1.ViewPatch, error) {
 	return patch, nil
 }
 
-// DecodeStreamChunkJSON decodes a StreamChunk with unknown-field tolerance and
-// validates per-chunk structural invariants.
 func DecodeStreamChunkJSON(raw []byte) (viewsv1.StreamChunk, error) {
 	var chunk viewsv1.StreamChunk
 	if err := json.Unmarshal(raw, &chunk); err != nil {
@@ -183,8 +173,6 @@ func decodeSpecJSON[T any](payload json.RawMessage, name string) (T, error) {
 	return spec, nil
 }
 
-// DecodeViewSpec decodes a view payload for kind with unknown-field tolerance
-// and validates kind-specific invariants (e.g., ChartSpec bounds).
 func DecodeViewSpec(kind viewsv1.ViewKind, payload json.RawMessage) (any, error) {
 	if !kind.Valid() {
 		return nil, fmt.Errorf("%w: %q", viewsv1.ErrInvalidViewKind, kind)
@@ -227,8 +215,7 @@ func (c *ViewController) Tokens() kit.Tokens {
 	return c.tokens
 }
 
-// SetTokens updates the theme/font tokens and re-themes mounted editor/diff
-// states without losing Go-owned drafts or selections.
+// SetTokens re-themes mounted editor/diff states without losing Go-owned drafts or selections.
 func (c *ViewController) SetTokens(tokens kit.Tokens) {
 	c.mu.Lock()
 	c.tokens = resolveDefaultTokens(tokens)
@@ -243,8 +230,6 @@ func (c *ViewController) SetTokens(tokens kit.Tokens) {
 	c.publishTick(next)
 }
 
-// ApplyEnvelopeJSON decodes a full ViewEnvelope JSON payload (ignoring unknown
-// fields) and applies it to the controller.
 func (c *ViewController) ApplyEnvelopeJSON(raw []byte) error {
 	env, err := DecodeEnvelopeJSON(raw)
 	if err != nil {
@@ -253,11 +238,8 @@ func (c *ViewController) ApplyEnvelopeJSON(raw []byte) error {
 	return c.ApplyEnvelope(env)
 }
 
-// ApplyEnvelope installs a complete validated snapshot as the controller's
-// current (and last known valid) snapshot, clearing any prior degraded/frozen
-// status. If the same Form or Editor view currently has an active Go-owned
-// local draft, ApplyEnvelope preserves the local draft rather than clobbering
-// it and stages the incoming snapshot as a pending update.
+// ApplyEnvelope installs a validated snapshot and clears degraded status; on the same Form/Editor
+// view with active Go-owned local drafts, it preserves the draft and stages a PendingRemoteUpdate.
 func (c *ViewController) ApplyEnvelope(env viewsv1.ViewEnvelope) error {
 	if err := env.Validate(); err != nil {
 		return err
@@ -308,8 +290,6 @@ func (c *ViewController) ApplyEnvelope(env viewsv1.ViewEnvelope) error {
 	return nil
 }
 
-// ApplyPatchJSON decodes a ViewPatch JSON payload (ignoring unknown fields) and
-// applies it with optimistic baseRevision locking and Go-local draft protection.
 func (c *ViewController) ApplyPatchJSON(raw []byte) error {
 	patch, err := DecodePatchJSON(raw)
 	if err != nil {
@@ -318,14 +298,8 @@ func (c *ViewController) ApplyPatchJSON(raw []byte) error {
 	return c.ApplyPatch(patch)
 }
 
-// ApplyPatch enforces optimistic concurrency (baseRevision == currentRevision)
-// and Go-local draft protection for Form and Editor views.
-//
-// Any validation or revision conflict leaves view state completely untouched.
-// When a valid-revision patch attempts to overwrite a dirty Form field or
-// active Editor draft, local values/focus/selection are preserved untouched,
-// the patch is staged as PendingRemoteUpdate, and *DraftConflictError (wrapping
-// ErrDraftConflict and viewsv1.ErrDraftProtected) is returned.
+// ApplyPatch enforces optimistic baseRevision matching and Go-local draft protection;
+// conflicting patches leave local state untouched and stage PendingRemoteUpdate (*DraftConflictError).
 func (c *ViewController) ApplyPatch(patch viewsv1.ViewPatch) error {
 	c.mu.Lock()
 	next, updates, conflict, err := c.applyPatchLocked(patch)
@@ -430,8 +404,6 @@ func (c *ViewController) stageDraftConflictLocked(
 	}
 }
 
-// AppendStreamChunkJSON decodes a StreamChunk JSON payload (ignoring unknown
-// fields) and appends it to the active Markdown stream channel.
 func (c *ViewController) AppendStreamChunkJSON(raw []byte) error {
 	chunk, err := DecodeStreamChunkJSON(raw)
 	if err != nil {
@@ -440,8 +412,7 @@ func (c *ViewController) AppendStreamChunkJSON(raw []byte) error {
 	return c.AppendStreamChunk(chunk)
 }
 
-// AppendStreamChunk feeds an incremental chunk into the view's independent
-// append-only streaming channel without requiring or mutating baseRevision.
+// AppendStreamChunk appends to the view's independent stream channel without mutating baseRevision.
 func (c *ViewController) AppendStreamChunk(chunk viewsv1.StreamChunk) error {
 	if err := chunk.Validate(); err != nil {
 		return err
@@ -492,8 +463,7 @@ func (c *ViewController) AppendStreamChunk(chunk viewsv1.StreamChunk) error {
 	return err
 }
 
-// MarkTimedOut transitions the controller to StatusTimedOut, freezing the last
-// known valid static snapshot under a degraded banner with Retry and ForceStop.
+// MarkTimedOut freezes the last valid snapshot under a degraded banner with Retry and ForceStop.
 func (c *ViewController) MarkTimedOut(reason string) {
 	if strings.TrimSpace(reason) == "" {
 		reason = "Plugin view timed out; showing last known valid snapshot"
@@ -501,8 +471,7 @@ func (c *ViewController) MarkTimedOut(reason string) {
 	c.setDegradedState(viewsv1.StatusTimedOut, reason, true, true)
 }
 
-// MarkCrashed transitions the controller to StatusCrashed, freezing the last
-// known valid static snapshot under a degraded banner with Retry and ForceStop.
+// MarkCrashed freezes the last valid snapshot under a degraded banner with Retry and ForceStop.
 func (c *ViewController) MarkCrashed(reason string) {
 	if strings.TrimSpace(reason) == "" {
 		reason = "Plugin process crashed; showing last known valid snapshot"
@@ -510,7 +479,6 @@ func (c *ViewController) MarkCrashed(reason string) {
 	c.setDegradedState(viewsv1.StatusCrashed, reason, true, true)
 }
 
-// MarkDegraded marks the view degraded while preserving the last valid snapshot.
 func (c *ViewController) MarkDegraded(reason string, canRetry, canForceStop bool) {
 	if strings.TrimSpace(reason) == "" {
 		reason = "Plugin view degraded; showing last known valid snapshot"
@@ -537,8 +505,6 @@ func (c *ViewController) setDegradedState(
 	c.publishTick(next)
 }
 
-// Recover unfreezes a degraded/crashed/timed-out controller by applying a fresh
-// valid ViewEnvelope snapshot.
 func (c *ViewController) Recover(env viewsv1.ViewEnvelope) error {
 	return c.ApplyEnvelope(env)
 }
@@ -556,8 +522,6 @@ func (c *ViewController) TriggerRetry() {
 	}
 }
 
-// TriggerForceStop invokes the configured OnForceStop callback and marks the
-// plugin backing this view as explicitly stopped.
 func (c *ViewController) TriggerForceStop() {
 	c.mu.Lock()
 	viewID := c.envelope.ViewID
@@ -597,7 +561,6 @@ func (c *ViewController) TriggerAction(actionID string, payload any) {
 	})
 }
 
-// RequestPage emits a clamped pagination request to the host callback.
 func (c *ViewController) RequestPage(req viewsv1.PageRequest) {
 	c.mu.RLock()
 	viewID := c.envelope.ViewID
@@ -644,8 +607,7 @@ func ensureSignal[T comparable](m map[string]*ui.Signal[T], key string, initVal 
 	return sig
 }
 
-// SetFormFieldDraft updates a Go-owned Form field draft value and marks the
-// field dirty so asynchronous plugin patches cannot overwrite it.
+// SetFormFieldDraft updates fieldID and marks it dirty so remote patches cannot overwrite it.
 func (c *ViewController) SetFormFieldDraft(fieldID, value string) {
 	c.mu.Lock()
 	fl := c.ensureFormLocalLocked()
@@ -711,7 +673,6 @@ func (c *ViewController) FormFieldValue(fieldID string) string {
 	return c.formLocal.baseValues[fieldID]
 }
 
-// FormValues returns a snapshot of all current Go-owned Form field values.
 func (c *ViewController) FormValues() map[string]string {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -731,8 +692,6 @@ func (c *ViewController) FormValues() map[string]string {
 	return out
 }
 
-// SubmitForm commits the current Go-owned Form values, invokes OnFormSubmit and
-// OnAction (if SubmitActionID is configured), and clears dirty draft state.
 func (c *ViewController) SubmitForm() {
 	c.mu.Lock()
 	if c.isFrozenLocked() || c.envelope.Kind != viewsv1.KindForm {
@@ -781,8 +740,6 @@ func (c *ViewController) SubmitForm() {
 	}
 }
 
-// SetEditorDraft replaces the Go-owned local Editor buffer content and marks
-// the editor draft active/dirty.
 func (c *ViewController) SetEditorDraft(content string) {
 	c.mu.Lock()
 	if c.editorLocal == nil {
@@ -853,8 +810,6 @@ func (c *ViewController) EditorSelection() editor.Selection {
 	return st.Selection()
 }
 
-// CommitEditorDraft commits the active Go-owned Editor buffer content, invokes
-// OnEditorCommit, and clears dirty/pending draft conflict flags.
 func (c *ViewController) CommitEditorDraft() {
 	c.mu.Lock()
 	if c.isFrozenLocked() || c.envelope.Kind != viewsv1.KindEditor || c.editorLocal == nil {
@@ -876,8 +831,7 @@ func (c *ViewController) CommitEditorDraft() {
 	}
 }
 
-// DiscardDraft resets any uncommitted local Form or Editor edits back to the
-// last committed remote snapshot values and clears any pending conflict banner.
+// DiscardDraft reverts uncommitted Form/Editor edits to the last remote snapshot and clears pending conflicts.
 func (c *ViewController) DiscardDraft() {
 	c.mu.Lock()
 	var textResets []func()
@@ -906,8 +860,7 @@ func (c *ViewController) DiscardDraft() {
 	c.publishUpdates(next, textResets)
 }
 
-// KeepLocalDraft dismisses a staged pending remote conflict banner while
-// keeping all Go-owned local draft values intact.
+// KeepLocalDraft clears any staged PendingRemoteUpdate while preserving local draft edits.
 func (c *ViewController) KeepLocalDraft() {
 	c.mu.Lock()
 	c.pending = nil
@@ -916,8 +869,7 @@ func (c *ViewController) KeepLocalDraft() {
 	c.publishTick(next)
 }
 
-// AcceptPendingRemoteUpdate discards local dirty draft values and applies the
-// staged pending remote update cleanly.
+// AcceptPendingRemoteUpdate discards local dirty drafts and applies the staged remote update.
 func (c *ViewController) AcceptPendingRemoteUpdate() error {
 	c.mu.Lock()
 	if c.pending == nil {
@@ -969,7 +921,6 @@ func (c *ViewController) ToggleTreeNode(nodeID string, defaultExpanded bool) boo
 	return nextState
 }
 
-// Envelope returns a copy of the current (last known valid) ViewEnvelope.
 func (c *ViewController) Envelope() viewsv1.ViewEnvelope {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -986,7 +937,6 @@ func (c *ViewController) Spec() any {
 	return c.spec
 }
 
-// Revision returns the current snapshot revision (0 before first envelope).
 func (c *ViewController) Revision() uint64 {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -999,8 +949,6 @@ func (c *ViewController) Status() viewsv1.ViewStatus {
 	return c.status
 }
 
-// Frozen reports whether the view is frozen on its last known valid snapshot
-// after a timeout or crash.
 func (c *ViewController) Frozen() bool {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -1017,8 +965,6 @@ func (c *ViewController) FallbackControls() viewsv1.FallbackControls {
 	return c.fallback
 }
 
-// PendingRemoteUpdate returns a copy of any staged remote update blocked by
-// Go-local draft protection, or nil when there is no conflict.
 func (c *ViewController) PendingRemoteUpdate() *PendingRemoteUpdate {
 	c.mu.RLock()
 	defer c.mu.RUnlock()

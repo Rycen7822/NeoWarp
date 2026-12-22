@@ -1,8 +1,7 @@
 //go:build ignore
 
-// Command fetch_ghostty_vt stages the pinned libghostty-vt binary for the
-// current GOOS-GOARCH into a target directory, verifying its SHA-256 digest
-// against third_party/mygo/plugins/terminal/mygo-plugin.json.
+// Command fetch_ghostty_vt stages the pinned libghostty-vt binary for a target
+// GOOS-GOARCH and verifies its SHA-256 against mygo-plugin.json.
 package main
 
 import (

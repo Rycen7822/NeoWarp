@@ -9,11 +9,8 @@ import (
 	"github.com/Rycen7822/NeoWarp/runtime/terminal"
 )
 
-// TerminalSession implements terminal.SessionHandle on top of a native MyGo
-// plugins/terminal instance and an optional foreground OS procutil.Job.
-// Hiding a session immediately calls Terminal.DetachView() so background tabs
-// never wake windows or hold native view encoders; closing calls Close() and
-// reaps the foreground procutil.Job.
+// TerminalSession wraps a native MyGo Terminal and optional foreground procutil.Job.
+// Hiding calls DetachView synchronously; closing releases FFI handles and reaps the job.
 type TerminalSession struct {
 	id   string
 	spec terminal.SessionLaunchSpec
@@ -49,12 +46,9 @@ func (s *TerminalSession) Spec() terminal.SessionLaunchSpec { return s.spec }
 
 func (s *TerminalSession) Terminal() *mygoterm.Terminal { return s.term }
 
-// Job returns the foreground procutil.Job owning this session's child tree, or
-// nil when attached to a custom/runner transport.
+// Job returns the foreground procutil.Job owning child processes, or nil for external transports.
 func (s *TerminalSession) Job() *procutil.Job { return s.job }
 
-// Diagnostics returns live queue, scrollback, view cache, and native FFI handle
-// reference counts from the underlying MyGo Terminal.
 func (s *TerminalSession) Diagnostics() mygoterm.Diagnostics {
 	if s.term == nil {
 		return mygoterm.Diagnostics{Closed: true}
@@ -66,8 +60,7 @@ func (s *TerminalSession) SetScrollbackLimit(bytes int) {
 	s.SyncScrollback(func() int { return bytes })
 }
 
-// SyncScrollback serializes scrollback cap updates and clears native scrollback
-// when the authoritative budget resolver reports zero bytes reserved.
+// SyncScrollback serializes scrollback cap updates and clears native scrollback when limit is 0.
 func (s *TerminalSession) SyncScrollback(resolve func() int) {
 	s.scrollbackMu.Lock()
 	defer s.scrollbackMu.Unlock()
@@ -88,9 +81,7 @@ func (s *TerminalSession) SyncScrollback(resolve func() int) {
 	}
 }
 
-// SetVisible updates visibility. Transitioning to hidden immediately calls
-// Terminal.DetachView() so background tabs unbind redraw callbacks and release
-// view encoders/caches synchronously.
+// SetVisible updates visibility, calling Terminal.DetachView synchronously when hidden.
 func (s *TerminalSession) SetVisible(visible bool) {
 	s.mu.Lock()
 	s.visible = visible
@@ -127,7 +118,6 @@ func (s *TerminalSession) Closed() bool {
 	return s.closed
 }
 
-// Resize updates the underlying terminal dimensions in cells.
 func (s *TerminalSession) Resize(cols, rows int) error {
 	s.mu.Lock()
 	closed := s.closed
@@ -140,9 +130,8 @@ func (s *TerminalSession) Resize(cols, rows int) error {
 	return nil
 }
 
-// Close detaches any mounted view, closes the MyGo Terminal (releasing all
-// libghostty-vt FFI handles deterministically), and closes the foreground
-// procutil.Job to reap child process trees. Safe to call multiple times.
+// Close detaches any view, closes the Terminal (releasing FFI handles), and reaps the foreground job.
+// Safe to call multiple times.
 func (s *TerminalSession) Close() error {
 	s.mu.Lock()
 	if s.closed {

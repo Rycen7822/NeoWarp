@@ -6,9 +6,8 @@ import "strings"
 // each Bot's home folder so the main system prompt stays compact.
 const OpenUIReferenceFileName = "OPENUI_REFERENCE.md"
 
-// OpenUIReferenceDoc returns the complete progressive-disclosure reference
-// manual covering all OpenUI charts, diagrams, SVG, LaTeX, widgets, tables,
-// provenance rules, and the 60 standard library @Functions.
+// OpenUIReferenceDoc returns the on-demand OpenUI handbook covering charts,
+// diagrams, SVG, LaTeX, widgets, tables, provenance, and the 60 @Functions.
 func OpenUIReferenceDoc() string {
 	lines := []string{
 		"# NeoWarp OpenUI Reference Handbook",

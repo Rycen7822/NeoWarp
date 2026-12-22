@@ -1,7 +1,5 @@
-// Package catalog implements NeoWarp's zero-static-table dynamic CLI model,
-// effort, and fast-mode catalog with InputStamp invalidation, yielding
-// per-account/global probe admission, 15m volatile clock expiry, and SQLite
-// LRU persistence.
+// Package catalog implements NeoWarp's dynamic CLI model/effort/fast-mode catalog
+// with InputStamp invalidation, yielding admission, 15m clock expiry, and SQLite LRU.
 package catalog
 
 import (

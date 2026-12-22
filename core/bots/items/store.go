@@ -1,7 +1,5 @@
-// Package items implements NeoWarp's local Bot Work Items store, optimistic
-// locking, transactional owed/sent mail outbox, fail-closed Close Guard,
-// usage-limit auto-wait, waiting check-backs, side-chat auto-close, and
-// local gh-polled PR Watch policy backed by SQLite migration v3.
+// Package items implements local Bot Work Items with optimistic locking, owed-mail
+// outbox, Close Guard, usage-limit auto-wait, check-backs, and gh-polled PR Watch.
 package items
 
 import (
@@ -22,22 +20,15 @@ import (
 const (
 	tsFormat = "2006-01-02T15:04:05.000000000Z"
 
-	// MaxTitleLen bounds an item title length.
-	MaxTitleLen = 200
-	// MaxDescriptionLen bounds an item markdown description length.
-	MaxDescriptionLen = 20000
-	// MaxDoneMeansLen bounds an item done-means specification length.
-	MaxDoneMeansLen = 2000
-	// MaxCommentLen bounds an item comment or reason text length.
-	MaxCommentLen = 8000
-	// MaxWaitNoteLen bounds a single-line waiting note length.
-	MaxWaitNoteLen = 200
-	// MaxListPageSize caps rows returned by a single List call.
+	MaxTitleLen         = 200
+	MaxDescriptionLen   = 20000
+	MaxDoneMeansLen     = 2000
+	MaxCommentLen       = 8000
+	MaxWaitNoteLen      = 200
 	MaxListPageSize     = 100
 	DefaultListPageSize = 50
 )
 
-// ItemStatus enumerates canonical SQLite statuses stored in bot_items.
 type ItemStatus string
 
 const (
@@ -48,7 +39,6 @@ const (
 	StatusCanceled   ItemStatus = "canceled"
 )
 
-// LinkKind enumerates canonical SQLite link kinds stored in bot_item_links.
 type LinkKind string
 
 const (
@@ -69,12 +59,10 @@ const (
 )
 
 var (
-	ErrNotFound        = errors.New("bots/items: item not found")
-	ErrVersionConflict = errors.New("bots/items: item version conflict")
-	// ErrItemClosed indicates a closed item's fields cannot be modified without reopening.
-	ErrItemClosed      = errors.New("bots/items: item is closed")
-	ErrCanceledByOwner = errors.New("bots/items: owner-canceled item cannot be reopened by bot")
-	// ErrForbiddenTransition indicates an invalid status transition such as needs-you -> waiting.
+	ErrNotFound            = errors.New("bots/items: item not found")
+	ErrVersionConflict     = errors.New("bots/items: item version conflict")
+	ErrItemClosed          = errors.New("bots/items: item is closed")
+	ErrCanceledByOwner     = errors.New("bots/items: owner-canceled item cannot be reopened by bot")
 	ErrForbiddenTransition = errors.New("bots/items: forbidden status transition")
 	ErrOpenWorkBlocked     = errors.New("bots/items: item still has open work")
 	ErrInvalidArgument     = errors.New("bots/items: invalid argument")
@@ -183,7 +171,6 @@ type LinkInput struct {
 	Metadata map[string]any `json:"metadata,omitempty"`
 }
 
-// ItemLink mirrors a bot_item_links row.
 type ItemLink struct {
 	ItemUID      string         `json:"item_uid"`
 	Kind         LinkKind       `json:"kind"`
@@ -194,7 +181,6 @@ type ItemLink struct {
 	CreatedAt    time.Time      `json:"created_at"`
 }
 
-// ItemEvent mirrors a bot_item_events row.
 type ItemEvent struct {
 	ID        int64          `json:"id"`
 	ItemUID   string         `json:"item_uid"`
@@ -206,7 +192,6 @@ type ItemEvent struct {
 	CreatedAt time.Time      `json:"created_at"`
 }
 
-// Item mirrors a bot_items row.
 type Item struct {
 	UID             string     `json:"uid"`
 	BotID           string     `json:"bot_id"`
@@ -311,7 +296,6 @@ func NewStore(db *sql.DB, nowFn func() time.Time) *Store {
 	}
 }
 
-// SetCloseGuard replaces the CloseGuard used before done/canceled transitions.
 func (s *Store) SetCloseGuard(g *CloseGuard) {
 	s.mu.Lock()
 	s.guard = g
@@ -1008,7 +992,6 @@ func (s *Store) OwedMail(ctx context.Context, afterEventID int64, limit int) ([]
 	return out, through, rows.Err()
 }
 
-// MarkMailSent marks the specified bot_item_events IDs as sent.
 func (s *Store) MarkMailSent(ctx context.Context, eventIDs []int64) error {
 	if len(eventIDs) == 0 {
 		return nil
@@ -1029,9 +1012,8 @@ func (s *Store) MarkMailSent(ctx context.Context, eventIDs []int64) error {
 	return err
 }
 
-// DrainOwedMail runs a single-flight outbox drain loop sending every owed mail
-// page in order. A delivery error skips only that event (leaving it owed) so
-// later events still deliver; concurrent triggers coalesce into one follow-up pass.
+// DrainOwedMail runs a single-flight outbox drain in order; delivery errors leave
+// only that event owed while continuing, and concurrent triggers coalesce into one rerun.
 func (s *Store) DrainOwedMail(
 	ctx context.Context,
 	deliver func(context.Context, OwedMail) (bool, error),

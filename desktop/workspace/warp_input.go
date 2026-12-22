@@ -46,8 +46,6 @@ const (
 	warpMenuPopoverWidth     = 208
 )
 
-// PaneGitInfo holds compact Git repository summary metadata shown in a pane's
-// Warp bottom prompt chips ([branch] and [files • +add -del]).
 type PaneGitInfo struct {
 	Branch  string
 	Files   int
@@ -55,8 +53,7 @@ type PaneGitInfo struct {
 	Deleted int
 }
 
-// PaneEnvInfo holds live shell runtime context parsed from OSC 1337;NeoWarpEnv
-// for Warp bottom prompt chips (conda/venv, Node version, home compaction, git).
+// PaneEnvInfo holds live shell context parsed from OSC 1337;NeoWarpEnv.
 type PaneEnvInfo struct {
 	Home        string
 	PythonEnv   string
@@ -427,8 +424,6 @@ func (st *paneInputState) historySnapshot() []string {
 	return out
 }
 
-// findHistoryGhost searches the pane's session history ring buffer directly
-// (most recent first) and persistent history without copying the ring slice.
 func (st *paneInputState) findHistoryGhost(input string, persistHist []string) string {
 	if input == "" || strings.ContainsAny(input, "\r\n") {
 		return ""
@@ -529,25 +524,21 @@ func (st *paneInputState) syncLineCount() {
 	}
 }
 
-// EncodeWarpPowerShellCommand frames branch metadata and command text in pure
-// printable ASCII Base64 so ConPTY delivers exact UTF-8 and multi-line commands
-// to pwsh.ps1 without echo corruption.
+// EncodeWarpPowerShellCommand frames branch and cmd in printable ASCII Base64
+// so ConPTY delivers UTF-8 and multi-line commands to pwsh.ps1 without echo corruption.
 func EncodeWarpPowerShellCommand(branch, cmd string) []byte {
 	b64Branch := base64.StdEncoding.EncodeToString([]byte(strings.TrimSpace(branch)))
 	b64Cmd := base64.StdEncoding.EncodeToString([]byte(cmd))
 	return []byte("NW_V1:" + b64Branch + ":" + b64Cmd + "\r")
 }
 
-// EncodeWarpCompletionRequest frames a native shell completion query in pure
-// printable ASCII Base64 so live Zsh/PowerShell sessions evaluate completions
-// in-band without echoing to the terminal grid.
+// EncodeWarpCompletionRequest frames a shell completion query in ASCII Base64 for echo-free evaluation.
 func EncodeWarpCompletionRequest(reqID uint64, lineBeforeCaret string) []byte {
 	b64Line := base64.StdEncoding.EncodeToString([]byte(lineBeforeCaret))
 	return []byte(fmt.Sprintf("NW_COMP:%d:%s\r", reqID, b64Line))
 }
 
-// SubmitCommand executes cmd inside paneID, recording history and honoring Warp
-// mode's echo-free PowerShell framing when active.
+// SubmitCommand executes cmd in paneID, recording history and using Warp Base64 framing when active.
 func (w *Workspace) SubmitCommand(paneID, cmd string) bool {
 	sess := w.SessionForPane(paneID)
 	if sess == nil || sess.Closed() || sess.Terminal() == nil {
@@ -1132,9 +1123,8 @@ func (w *Workspace) fallbackNativeCompletionTimeout(st *paneInputState, reqID ui
 	w.applyCompletionResult(st, res, req.explicit, "neowarp", false)
 }
 
-// HandleNativeCompletion delivers an OSC 1337;NeoWarpComp response from a live
-// shell session. Non-empty native matches take precedence; an empty response
-// automatically falls back to NeoWarp's built-in completion engine.
+// HandleNativeCompletion applies an OSC 1337;NeoWarpComp response from a live shell.
+// Non-empty native matches take precedence; empty responses fall back to the built-in engine.
 func (w *Workspace) HandleNativeCompletion(paneOrSessionID string, resp terminal.NativeCompletionResponse) {
 	paneID := w.paneIDForSessionOrPane(paneOrSessionID)
 	if paneID == "" || resp.RequestID == 0 {

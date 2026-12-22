@@ -15,8 +15,6 @@ import (
 
 const maxRetainedDeclarativeViews = 24
 
-// DeclarativeHost wraps Registry and ViewController with the native vector
-// chart renderer registered on KindChart.
 type DeclarativeHost struct {
 	applyMu          sync.Mutex
 	mu               sync.RWMutex
@@ -39,8 +37,6 @@ type DeclarativeHost struct {
 	viewRev          *ui.Signal[uint64]
 }
 
-// NewDeclarativeHost constructs a native DeclarativeHost with all 8 protocol
-// view kinds plus the native vector chart renderer registered on KindChart.
 func NewDeclarativeHost(tokens kit.Tokens, callbacks HostCallbacks) *DeclarativeHost {
 	reg := DefaultRegistry()
 	ctrl := NewViewController(tokens, callbacks)
@@ -67,7 +63,6 @@ func (dh *DeclarativeHost) Controller() *ViewController {
 	return dh.controller
 }
 
-// ViewController returns the retained ViewController for viewID, or nil if closed.
 func (dh *DeclarativeHost) ViewController(viewID string) *ViewController {
 	dh.mu.RLock()
 	defer dh.mu.RUnlock()
@@ -80,7 +75,6 @@ func (dh *DeclarativeHost) ViewController(viewID string) *ViewController {
 	return nil
 }
 
-// SelectInspectorView focuses an existing retained view in the wide inspector pane.
 func (dh *DeclarativeHost) SelectInspectorView(viewID string) bool {
 	dh.mu.Lock()
 	ctrl := dh.views[viewID]
@@ -100,7 +94,6 @@ func (dh *DeclarativeHost) SelectInspectorView(viewID string) bool {
 	return true
 }
 
-// CloseView closes a specific viewID and cleans up its chart state.
 func (dh *DeclarativeHost) CloseView(viewID string) bool {
 	dh.applyMu.Lock()
 	defer dh.applyMu.Unlock()
@@ -168,14 +161,12 @@ func (dh *DeclarativeHost) NativeChartRenderCount() int64 {
 	return dh.chartRenderCount.Load()
 }
 
-// Active reports whether a declarative snapshot or stream is currently loaded.
 func (dh *DeclarativeHost) Active() bool {
 	dh.mu.RLock()
 	defer dh.mu.RUnlock()
 	return dh.active
 }
 
-// HasActiveStream reports whether an open declarative Markdown stream exists.
 func (dh *DeclarativeHost) HasActiveStream() bool {
 	dh.mu.RLock()
 	ctrl := dh.controller
@@ -186,8 +177,6 @@ func (dh *DeclarativeHost) HasActiveStream() bool {
 	return ctrl.StreamBuffer() != nil
 }
 
-// SetTokens propagates updated theme tokens to the declarative controllers and
-// native chart states.
 func (dh *DeclarativeHost) SetTokens(tokens kit.Tokens) {
 	dh.mu.Lock()
 	dh.tokens = tokens
@@ -218,9 +207,7 @@ func (dh *DeclarativeHost) SetTokens(tokens kit.Tokens) {
 	}
 }
 
-// ApplyEnvelope validates and applies a ViewEnvelope, committing the native
-// chart state only after the ViewController accepts the snapshot so rejected
-// envelopes leave existing chart state untouched.
+// ApplyEnvelope commits native chart state only after ViewController accepts env.
 func (dh *DeclarativeHost) ApplyEnvelope(env viewsv1.ViewEnvelope) error {
 	if err := env.Validate(); err != nil {
 		return err
@@ -276,9 +263,7 @@ func (dh *DeclarativeHost) ApplyEnvelopeJSON(raw []byte) error {
 	return dh.ApplyEnvelope(env)
 }
 
-// ApplyPatch applies an optimistic ViewPatch and commits native chart state
-// only after ViewController accepts the patch, ensuring stale, frozen, or
-// mismatched patches never overwrite the rendered chart.
+// ApplyPatch commits native chart state only after ViewController accepts patch.
 func (dh *DeclarativeHost) ApplyPatch(patch viewsv1.ViewPatch) error {
 	return dh.applyWithStagedChart(
 		patch.Kind, patch.ViewID, patch.Revision, patch.Payload, false,
@@ -347,8 +332,6 @@ func (dh *DeclarativeHost) applyWithStagedChart(
 	return nil
 }
 
-// AppendStreamChunk appends an incremental stream chunk to the active
-// declarative Markdown view.
 func (dh *DeclarativeHost) AppendStreamChunk(chunk viewsv1.StreamChunk) error {
 	dh.mu.RLock()
 	ctrl := dh.controller
@@ -362,8 +345,7 @@ func (dh *DeclarativeHost) AppendStreamChunk(chunk viewsv1.StreamChunk) error {
 	return nil
 }
 
-// ClearStreams releases active declarative streams, snapshots, and cached
-// chart fallback buffers, returning the declarative host to baseline.
+// ClearStreams releases active streams, snapshots, and cached chart buffers back to baseline.
 func (dh *DeclarativeHost) ClearStreams() {
 	dh.applyMu.Lock()
 	defer dh.applyMu.Unlock()
@@ -420,8 +402,6 @@ func (dh *DeclarativeHost) View(onClose func()) ui.Element {
 	})
 }
 
-// InlineView renders viewID as an inline declarative card inside a Bot chat
-// message, collapsing cleanly if viewID is closed or cleared.
 func (dh *DeclarativeHost) InlineView(viewID string, onExpand func()) ui.Element {
 	return ui.Box().Label("Inline Declarative Host "+viewID).Style(s.Width(s.Fill), s.MinWidth(0)).Children(func() {
 		ui.Dynamic(func() {

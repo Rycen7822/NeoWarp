@@ -5,9 +5,7 @@ import (
 	"path/filepath"
 )
 
-// WriteFileAtomic writes data to a temporary file in targetPath's directory,
-// applies perm, fsyncs to stable storage, closes it, and atomically replaces
-// targetPath via os.Rename.
+// WriteFileAtomic writes data to a sibling temp file, applies perm, fsyncs, and atomically renames over targetPath.
 func WriteFileAtomic(targetPath string, data []byte, perm os.FileMode) error {
 	dir := filepath.Dir(targetPath)
 	tmp, err := os.CreateTemp(dir, "."+filepath.Base(targetPath)+".tmp-*")

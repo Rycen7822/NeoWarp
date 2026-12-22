@@ -14,7 +14,6 @@ import (
 	"github.com/Rycen7822/NeoWarp/platform/procutil"
 )
 
-// DistroState is the WSL distribution state as reported by wsl.exe.
 type DistroState string
 
 const (
@@ -47,7 +46,6 @@ func (execCommandRunner) Run(ctx context.Context, name string, args ...string) (
 	return stdout.Bytes(), nil
 }
 
-// DistroInfo is one parsed row from `wsl.exe --list --verbose`.
 type DistroInfo struct {
 	Name    string
 	State   DistroState
@@ -128,7 +126,6 @@ func (p *WSLProbe) probeQuietFallback(ctx context.Context, distro string) (Distr
 	return DistroUnknown, nil
 }
 
-// ParseWSLListVerbose parses the table emitted by `wsl.exe --list --verbose`.
 func ParseWSLListVerbose(raw []byte) []DistroInfo {
 	text := strings.ReplaceAll(decodeCommandOutput(raw), "\r\n", "\n")
 	lines := strings.Split(text, "\n")
@@ -199,7 +196,6 @@ func parseDistroStateWord(word string) DistroState {
 	}
 }
 
-// ParseWSLListQuiet parses the distro-per-line output of `wsl.exe --list --quiet`.
 func ParseWSLListQuiet(raw []byte) []string {
 	text := strings.ReplaceAll(decodeCommandOutput(raw), "\r\n", "\n")
 	lines := strings.Split(text, "\n")

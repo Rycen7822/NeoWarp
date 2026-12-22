@@ -351,9 +351,8 @@ func (s *Service) ResolveBotMCPServers(ctx context.Context, botID, provider stri
 	return specs
 }
 
-// StartToolOAuth discovers the MCP server's OAuth 2.1 authorization metadata,
-// registers a loopback PKCE client, starts an ephemeral localhost callback
-// listener, and returns the browser authorization URL.
+// StartToolOAuth discovers OAuth 2.1 metadata, registers a loopback PKCE client,
+// starts an ephemeral localhost callback listener, and returns the auth URL.
 func (s *Service) StartToolOAuth(ctx context.Context, params rpcv1.BotToolOAuthStartParams) (rpcv1.BotToolOAuthStartResult, error) {
 	if strings.TrimSpace(params.BotID) == "" || strings.TrimSpace(params.Name) == "" {
 		return rpcv1.BotToolOAuthStartResult{}, fmt.Errorf("%w: bot_id and name are required", ErrInvalidArgument)

@@ -14,8 +14,7 @@ const (
 	winErrLockViolation    syscall.Errno = 33
 )
 
-// RenameAtomic atomically replaces dst with src, retrying transient Windows
-// sharing, lock, and access-denied errors with bounded exponential backoff.
+// RenameAtomic replaces dst with src, retrying transient Windows sharing/lock/access errors with backoff.
 func RenameAtomic(src, dst string) error {
 	backoffs := [...]time.Duration{
 		time.Millisecond,

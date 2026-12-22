@@ -1,7 +1,5 @@
-// Package chat implements NeoWarp's headless native CLI chat engine and live
-// session runtime (adapter orchestration, canonical journal, delivery queues,
-// stream coalescing, checkpoints, attachments, and terminal handoff) with zero
-// UI, terminal VT, or WebView dependencies.
+// Package chat implements NeoWarp's headless native CLI chat engine (adapters,
+// journal, delivery queues, coalescing, checkpoints, handoff) with zero UI deps.
 package chat
 
 import (
@@ -24,19 +22,14 @@ import (
 )
 
 var (
-	// ErrInvalidArgument indicates missing or malformed chat operation parameters.
-	ErrInvalidArgument = errors.New("chat: invalid argument")
-	// ErrSessionClosed indicates a mutating operation targeted a closed chat session.
-	ErrSessionClosed = errors.New("chat session is closed")
-	// ErrStreamBackpressure indicates the per-session stream coalescer reached its cap.
+	ErrInvalidArgument    = errors.New("chat: invalid argument")
+	ErrSessionClosed      = errors.New("chat session is closed")
 	ErrStreamBackpressure = errors.New("chat stream backpressure limit reached")
-	// ErrSourceNotFound indicates a referenced attachment source file does not exist.
-	ErrSourceNotFound = errors.New("chat: source file not found")
+	ErrSourceNotFound     = errors.New("chat: source file not found")
 )
 
-// SessionLaunchOverrides lets the daemon host attach per-session launch context
-// (such as a Bot's home directory, standing preamble instructions, and CLI env)
-// without coupling internal/chat directly to bot packages.
+// SessionLaunchOverrides lets the host attach per-session bot launch context
+// (home dir, preamble, CLI env) without coupling core/chat to bot packages.
 type SessionLaunchOverrides struct {
 	CWD          string
 	AccountHome  string
@@ -44,7 +37,6 @@ type SessionLaunchOverrides struct {
 	Env          map[string]string
 }
 
-// ServiceOptions configures a headless chat Service instance.
 type ServiceOptions struct {
 	DB                   *sql.DB
 	AttachmentsDir       string
@@ -172,7 +164,6 @@ func (s *Service) Close() {
 	s.closeAllStreams()
 }
 
-// Delivery returns the underlying delivery queue and edit-lease manager.
 func (s *Service) Delivery() *delivery.Manager {
 	if s == nil {
 		return nil

@@ -8,25 +8,19 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// CopyConfirmDuration is the shared feedback duration for copy confirmations.
 const (
 	CopyConfirmDuration = 1500 * time.Millisecond
-	// LoadingRevealDelay prevents sub-150ms operations from flashing a loading cue.
-	LoadingRevealDelay = 150 * time.Millisecond
+	LoadingRevealDelay  = 150 * time.Millisecond
 )
 
-// Shared architectural easing curves calibrated for crisp desktop feedback.
 var (
 	EaseOut    = ui.CubicBezier(0.23, 1, 0.32, 1)
 	EaseInOut  = ui.CubicBezier(0.77, 0, 0.175, 1)
 	EaseDrawer = ui.CubicBezier(0.32, 0.72, 0, 1)
 
-	// ListMoveAnimation glides reordered or shifted virtual list rows cleanly.
 	ListMoveAnimation = ui.Animation{Duration: 160 * time.Millisecond, Ease: EaseInOut}
 )
 
-// Reusable read-only transition singletons so styled widgets allocate zero
-// extra transition structs per render pass.
 var (
 	PressTransition = &ui.Transition{
 		Pose:      true,
@@ -173,43 +167,31 @@ var (
 	)
 )
 
-// ButtonPressMotion returns the tactile press transition attribute for buttons.
 func ButtonPressMotion() s.Attr { return pressMotionAttr }
 
-// HoverColorMotion returns a subtle color transition for interactive chrome.
 func HoverColorMotion() s.Attr { return hoverColorMotionAttr }
 
-// HoverOpacityMotion returns a crisp opacity transition for hover-revealed controls.
 func HoverOpacityMotion() s.Attr { return hoverOpacityMotionAttr }
 
-// ChevronMotion returns the smooth rotation transition for disclosure chevrons.
 func ChevronMotion() s.Attr { return chevronMotionAttr }
 
-// ModalBackdropMotion returns fade enter/exit motion for modal and sheet scrims.
 func ModalBackdropMotion() s.Attr { return modalBackdropMotion }
 
-// ModalPanelMotion returns centered scale+fade enter/exit motion for modals.
 func ModalPanelMotion() s.Attr { return modalPanelMotion }
 
-// SheetMotion returns bottom-edge slide enter/exit motion for overlay sheets.
 func SheetMotion() s.Attr { return sheetMotion }
 
-// CollapseMotion returns clip-height enter/exit motion for disclosures (reflows parent layout per frame).
+// CollapseMotion animates clip-height and reflows parent layout each frame.
 func CollapseMotion() s.Attr { return collapseMotion }
 
-// ContentFadeMotion returns a crisp enter-only fade+lift for swapped detail panes.
 func ContentFadeMotion() s.Attr { return contentFadeMotion }
 
-// TooltipMotion returns subtle enter/exit motion for window tooltips.
 func TooltipMotion() s.Attr { return tooltipMotion }
 
-// IconSwapMotion returns an in-place scale+blur crossfade for swapped icons.
 func IconSwapMotion() s.Attr { return iconSwapMotion }
 
-// TrayFadeMotion returns a lightweight opacity enter/exit transition for docked trays.
 func TrayFadeMotion() s.Attr { return trayFadeMotion }
 
-// MenuMotion attaches lightweight popover enter/exit motion to drawn menus.
 func MenuMotion(m *ui.Menu) *ui.Menu {
 	if m != nil {
 		m.Style(menuMotion)
@@ -217,8 +199,7 @@ func MenuMotion(m *ui.Menu) *ui.Menu {
 	return m
 }
 
-// FloatMotion returns directional fade+scale enter/exit motion for floating
-// controls and banners (positive dy rises from below; negative drops from above).
+// FloatMotion returns enter/exit motion (positive dy rises from below; negative drops from above).
 func FloatMotion(dy float32) s.Attr {
 	exitDY := dy * 0.75
 	return s.Of(
@@ -228,8 +209,6 @@ func FloatMotion(dy float32) s.Attr {
 	)
 }
 
-// PopoverMotion returns trigger-anchored fade+scale+translate enter/exit motion
-// with Flip enabled so overlays mirror smoothly when flipped across their anchor.
 func PopoverMotion(side ui.Side, _ s.Alignment) s.Attr {
 	var dx, dy float32
 	switch side {
@@ -268,10 +247,8 @@ var (
 	botsActiveInstant     = cachedMatchedSlide(botsActiveMatch{}, true, true)
 )
 
-// ProjectsActiveSlide returns the matched-geometry glide for Projects sidebar active rows.
 func ProjectsActiveSlide() s.Attr { return projectsActiveSlide }
 
-// ProjectsActiveSlideIf returns ProjectsActiveSlide when byPointer is true, or an instant match otherwise.
 func ProjectsActiveSlideIf(byPointer bool) s.Attr {
 	if byPointer {
 		return projectsActiveSlide
@@ -279,10 +256,8 @@ func ProjectsActiveSlideIf(byPointer bool) s.Attr {
 	return projectsActiveInstant
 }
 
-// BotsActiveSlide returns the matched-geometry glide for Bots sidebar active rows.
 func BotsActiveSlide() s.Attr { return botsActiveSlide }
 
-// BotsActiveSlideIf returns BotsActiveSlide when byPointer is true, or an instant match otherwise.
 func BotsActiveSlideIf(byPointer bool) s.Attr {
 	if byPointer {
 		return botsActiveSlide
@@ -290,19 +265,15 @@ func BotsActiveSlideIf(byPointer bool) s.Attr {
 	return botsActiveInstant
 }
 
-// MatchedSlide returns a cached matched-geometry glide transition using EaseInOut over 160ms.
 func MatchedSlide(key any) s.Attr { return cachedMatchedSlide(key, true, false) }
 
-// MatchedSlideNoPose returns a cached matched-geometry transition that leaves Pose un-animated.
 func MatchedSlideNoPose(key any) s.Attr { return cachedMatchedSlide(key, false, false) }
 
-// SlideMotionIf returns MatchedSlide when byPointer is true, or an instant non-gliding match otherwise.
 func SlideMotionIf(key any, byPointer bool) s.Attr {
 	return cachedMatchedSlide(key, true, !byPointer)
 }
 
-// BindDelayedBool returns a signal that flips true only after src stays true
-// continuously for delay, resetting immediately when src becomes false.
+// BindDelayedBool flips true after src stays continuously true for delay, resetting immediately on false.
 func BindDelayedBool(src func() bool, delay time.Duration) *ui.Signal[bool] {
 	out := ui.NewSignal(false)
 	c := ui.Current()

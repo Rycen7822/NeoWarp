@@ -10,8 +10,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// ModalsOverlay mounts all centered Bot confirmation and CRUD dialogs
-// (Delete Bot, Delete Session, Rename, Schedule, Add MCP Tool) over the shell.
 func ModalsOverlay(tokens kit.Tokens, mod *Module) {
 	t, mod := bindView(tokens, mod)
 	renderDeleteBotDialog(t, mod)

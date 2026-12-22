@@ -169,8 +169,6 @@ func loadAvatarBitmap(filePath string) *ui.Bitmap {
 	return bmp
 }
 
-// RenderProjectAvatar renders the 18x18 RadiusSM project mark supporting
-// colored letters monogram, lucide icon, emoji, or image file path.
 func RenderProjectAvatar(t kit.Tokens, displayName, iconKind, iconValue, badgeColor string) ui.Element {
 	bg := projectBadgeColor(badgeColor)
 	ink := badgeInkColor(t.Palette, bg)

@@ -1,7 +1,5 @@
-// Package procspawn provides pure-Go cross-platform CLI process resolution,
-// Windows .cmd shim bypass, anti-CWD-hijack PATH lookup, case-insensitive env
-// deduplication, sibling Node PATH pairing, and WSL launch hygiene atop
-// internal/procutil.StartInJob.
+// Package procspawn provides CLI process resolution, Windows .cmd shim bypass,
+// anti-CWD-hijack PATH lookup, env dedup, and WSL launch hygiene atop platform/procutil.
 package procspawn
 
 import (
@@ -25,9 +23,8 @@ func EnvLookup(env []string, key string, caseInsensitive bool) (string, bool) {
 	return "", false
 }
 
-// OverlayEnv merges overrides onto base while removing deleteKeys and
-// deduplicating keys (case-insensitively on Windows so inherited alternate-case
-// keys cannot shadow explicit overrides).
+// OverlayEnv merges overrides onto base, removing deleteKeys and deduplicating
+// keys (case-insensitively on Windows so alternate-case keys cannot shadow overrides).
 func OverlayEnv(base []string, overrides map[string]string, deleteKeys []string, caseInsensitive bool) []string {
 	norm := func(k string) string {
 		if caseInsensitive {

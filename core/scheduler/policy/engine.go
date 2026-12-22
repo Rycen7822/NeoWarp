@@ -11,7 +11,6 @@ import (
 	"time"
 )
 
-// DefaultGrantTTL is the default approval grant lifetime when not specified.
 const DefaultGrantTTL = 30 * time.Minute
 
 var (
@@ -68,7 +67,6 @@ func (p ProjectPolicy) Validate() error {
 	return nil
 }
 
-// EngineConfig configures the stateful L0-L3 policy & approval store Engine.
 type EngineConfig struct {
 	Policy          PolicyConfig
 	Project         ProjectPolicy
@@ -76,7 +74,6 @@ type EngineConfig struct {
 	Now             func() time.Time
 }
 
-// DefaultEngineConfig returns a hardened default stateful EngineConfig.
 func DefaultEngineConfig() EngineConfig {
 	return EngineConfig{
 		Policy:          DefaultPolicyConfig(),
@@ -85,7 +82,6 @@ func DefaultEngineConfig() EngineConfig {
 	}
 }
 
-// ApprovalStatus represents the lifecycle state of a queued approval request.
 type ApprovalStatus string
 
 const (
@@ -97,14 +93,12 @@ const (
 	ApprovalInvalidated ApprovalStatus = "invalidated"
 )
 
-// ApprovalPreview carries human-readable command and diff context for review.
 type ApprovalPreview struct {
 	Summary        string `json:"summary,omitempty"`
 	CommandPreview string `json:"command_preview,omitempty"`
 	DiffPreview    string `json:"diff_preview,omitempty"`
 }
 
-// PendingApproval is an auditable approval request tracked by Engine.
 type PendingApproval struct {
 	RequestID           string               `json:"request_id"`
 	RunID               string               `json:"run_id"`
@@ -133,7 +127,6 @@ type PendingApproval struct {
 	GrantID             string               `json:"grant_id,omitempty"`
 }
 
-// ApproveOptions configures how a human approves a PendingApproval.
 type ApproveOptions struct {
 	ApprovedBy       string
 	Scope            ApprovalScope
@@ -145,7 +138,6 @@ type ApproveOptions struct {
 	Note             string
 }
 
-// GrantInvalidationRecord captures why a cached grant was strictly invalidated.
 type GrantInvalidationRecord struct {
 	GrantID       string               `json:"grant_id"`
 	RunID         string               `json:"run_id"`
@@ -154,7 +146,6 @@ type GrantInvalidationRecord struct {
 	InvalidatedAt time.Time            `json:"invalidated_at"`
 }
 
-// AuditRecord records one immutable policy or approval lifecycle event.
 type AuditRecord struct {
 	Sequence            int64                `json:"sequence"`
 	Timestamp           time.Time            `json:"timestamp"`
@@ -190,7 +181,6 @@ type Engine struct {
 
 var _ Evaluator = (*Engine)(nil)
 
-// NewEngine validates cfg and initializes a stateful L0-L3 Engine.
 func NewEngine(cfg EngineConfig) (*Engine, error) {
 	if cfg.Policy.AutoAllowCeiling == "" && cfg.Policy.GitGuard.DefaultBranch == "" {
 		denyUnattendedL3 := cfg.Policy.DenyUnattendedL3
@@ -224,9 +214,8 @@ func NewEngine(cfg EngineConfig) (*Engine, error) {
 	}, nil
 }
 
-// Evaluate implements Evaluator using stateful cached grant tracking, strict
-// 3-condition reuse invalidation, project-level L2 policy, and mandatory L3
-// human approval.
+// Evaluate implements Evaluator with cached grant tracking, 3-condition reuse
+// invalidation, project L2 policy, and mandatory L3 human approval.
 func (e *Engine) Evaluate(ctx context.Context, req ActionRequest, grant *ApprovalGrant) (PolicyDecision, error) {
 	return e.EvaluateWithPreview(ctx, req, grant, ApprovalPreview{})
 }

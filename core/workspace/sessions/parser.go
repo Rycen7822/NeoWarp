@@ -67,7 +67,6 @@ func NewTranscriptReader(path string, provider domain.Provider) *TranscriptReade
 	}
 }
 
-// Cursor returns a copy of the current reader offset/batch metadata.
 func (r *TranscriptReader) Cursor() Cursor {
 	cp := r.cursor
 	cp.checkpoint = append([]byte(nil), r.cursor.checkpoint...)
@@ -75,21 +74,14 @@ func (r *TranscriptReader) Cursor() Cursor {
 	return cp
 }
 
-// Read incrementally reads newly appended complete JSONL lines from the transcript.
-// Incomplete trailing lines (without '\n') are NOT consumed so the cursor never
-// advances past an in-flight partial write. Corrupt complete lines emit
-// ObservationIncomplete without losing subsequent records. Truncation, inode/file
-// replacement, or header/checkpoint mismatch emits ObservationReset and restarts
-// from a bounded tail window.
+// Read reads newly appended complete JSONL lines without consuming partial lines;
+// corrupt lines emit ObservationIncomplete, and truncation/replacement emits ObservationReset.
 func (r *TranscriptReader) Read() ([]Observation, error) {
 	return r.readOnce(false)
 }
 
-// FinalRead drains remaining complete batches on session close and parses any
-// final unterminated JSON line left at EOF after the provider process exits.
-// If the trailing unterminated line is valid JSON, it is observed and consumed;
-// if it is truncated/corrupt JSON, ObservationIncomplete is emitted without
-// advancing past the corrupt bytes.
+// FinalRead drains remaining complete batches on close and parses any final EOF line,
+// emitting ObservationIncomplete without advancing if the trailing line is corrupt.
 func (r *TranscriptReader) FinalRead() ([]Observation, error) {
 	var all []Observation
 	for i := 0; i < maxFinalReadBatches; i++ {

@@ -2,7 +2,6 @@ package mathview
 
 import "strings"
 
-// AtomClass classifies a math atom for TeX horizontal spacing rules.
 type AtomClass uint8
 
 const (
@@ -16,7 +15,6 @@ const (
 	AtomInner
 )
 
-// MathStyle selects a TeX alphanumeric font style transform.
 type MathStyle uint8
 
 const (
@@ -33,7 +31,6 @@ const (
 	StyleOperator
 )
 
-// SymbolInfo describes a resolved LaTeX symbol command.
 type SymbolInfo struct {
 	Glyph string
 	Class AtomClass
@@ -41,7 +38,6 @@ type SymbolInfo struct {
 	Upper bool
 }
 
-// BigOpInfo describes a large mathematical operator such as sum or integral.
 type BigOpInfo struct {
 	Glyph         string
 	Named         bool
@@ -49,7 +45,6 @@ type BigOpInfo struct {
 	Integral      bool
 }
 
-// AccentKind identifies an over/under accent or decoration command.
 type AccentKind uint8
 
 const (
@@ -79,7 +74,6 @@ const (
 	AccentCancel
 )
 
-// DelimKind identifies an extensible mathematical delimiter.
 type DelimKind uint8
 
 const (
@@ -557,20 +551,17 @@ var negatedSymbolTable = map[string]string{
 	"succ":     "⊁",
 }
 
-// LookupSymbol resolves a LaTeX control sequence name (without leading "\") to
-// its Unicode glyph and math atom class.
+// LookupSymbol resolves a LaTeX control sequence name (without leading "\").
 func LookupSymbol(name string) (SymbolInfo, bool) {
 	info, ok := symbolTable[name]
 	return info, ok
 }
 
-// LookupBigOp resolves a LaTeX big-operator or named-function control sequence.
 func LookupBigOp(name string) (BigOpInfo, bool) {
 	info, ok := bigOpTable[name]
 	return info, ok
 }
 
-// LookupDelimiter resolves a delimiter token string to its extensible DelimKind.
 func LookupDelimiter(tok string) (DelimKind, bool) {
 	switch tok {
 	case ".":
@@ -612,8 +603,6 @@ func LookupDelimiter(tok string) (DelimKind, bool) {
 	}
 }
 
-// TransformStyle maps ASCII letters, digits, and Greek letters to Unicode
-// Mathematical Alphanumeric Symbols for TeX font style commands.
 func TransformStyle(style MathStyle, text string) string {
 	switch style {
 	case StyleDefault, StyleRoman, StyleText, StyleOperator:

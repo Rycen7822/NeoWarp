@@ -67,9 +67,8 @@ const (
 	AgentCapMCPInjection     = "mcp_injection"
 )
 
-// AgentCapabilities declares the 8 core and 6 structured-chat/bot capabilities
-// supported by an Agent adapter. Unsupported capabilities must be visibly
-// disabled in the UI rather than faked by screen-scraping terminal output.
+// AgentCapabilities declares an Agent adapter's supported core and extension capabilities.
+// Unsupported capabilities must be visibly disabled rather than faked via screen-scraping.
 type AgentCapabilities struct {
 	NewSession       bool `json:"new_session"`
 	Resume           bool `json:"resume"`
@@ -121,8 +120,7 @@ func (c AgentCapabilities) Supports(name string) bool {
 	return false
 }
 
-// Disabled returns the canonical wire names of capabilities that are false so
-// UI surfaces can gray them out explicitly.
+// Disabled returns wire names of unsupported core capabilities.
 func (c AgentCapabilities) Disabled() []string {
 	ordered := []struct {
 		name string
@@ -146,8 +144,7 @@ func (c AgentCapabilities) Disabled() []string {
 	return out
 }
 
-// DisabledExtended returns canonical wire names of disabled structured-chat
-// and bot extension capabilities.
+// DisabledExtended returns wire names of unsupported chat/bot extension capabilities.
 func (c AgentCapabilities) DisabledExtended() []string {
 	ordered := []struct {
 		name string

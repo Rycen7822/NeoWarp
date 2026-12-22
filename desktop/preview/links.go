@@ -17,12 +17,9 @@ import (
 
 var (
 	ErrInvalidLink = errors.New("preview: invalid file link")
-	// ErrUnsafeLink reports a link containing control chars, shell metacharacters,
-	// dangerous URI schemes, or disallowed remote SMB UNC paths.
-	ErrUnsafeLink = errors.New("preview: unsafe file link rejected")
+	ErrUnsafeLink  = errors.New("preview: unsafe file link rejected")
 )
 
-// TargetKind classifies a resolved file target for click routing and preview mode.
 type TargetKind uint8
 
 const (
@@ -54,8 +51,6 @@ func (k TargetKind) String() string {
 	}
 }
 
-// ResolvedLink is a validated, host-normalized file link extracted from terminal
-// output or user navigation.
 type ResolvedLink struct {
 	Raw           string
 	Host          workspace.Host
@@ -85,29 +80,23 @@ type ClickConfig struct {
 
 type ClickOption func(*ClickConfig)
 
-// WithPreviewOpener sets the callback invoked for plain left-click on text/Markdown links.
 func WithPreviewOpener(fn func(ResolvedLink) error) ClickOption {
 	return func(c *ClickConfig) { c.PreviewOpener = fn }
 }
 
-// WithImageOpener sets the callback invoked for plain left-click on image links.
 func WithImageOpener(fn func(ResolvedLink) error) ClickOption {
 	return func(c *ClickConfig) { c.ImageOpener = fn }
 }
 
-// WithExternalOpener overrides the OS default-app launcher for Ctrl/Cmd+Click.
 func WithExternalOpener(fn func(ResolvedLink) error) ClickOption {
 	return func(c *ClickConfig) { c.ExternalOpener = fn }
 }
 
-// WithPlatform overrides runtime.GOOS for cross-platform click modifier tests.
 func WithPlatform(goos string) ClickOption {
 	return func(c *ClickConfig) { c.GOOS = goos }
 }
 
-// ResolveLink parses raw (supporting file:line:col, relative paths, file:// URIs,
-// and WSL/UNC normalization), validates against shell-injection and unsafe paths,
-// and returns a normalized ResolvedLink for host using mapper (or a local fallback).
+// ResolveLink parses raw (file:line:col, relative paths, file://, WSL/UNC), validates safety, and normalizes for host.
 func ResolveLink(
 	raw, cwd string,
 	host workspace.Host,
@@ -174,11 +163,7 @@ func ResolveLink(
 	}, nil
 }
 
-// ClassifyClick decides the ClickAction for link and keyboard modifiers:
-//   - Ctrl+Click (Windows/Linux) or Cmd+Click (macOS) -> ActionOpenExternal.
-//   - Plain left-click on text/Markdown -> ActionOpenPreview (read-only right pane).
-//   - Plain left-click on image -> ActionOpenImagePreview (bounded image pane).
-//   - Plain left-click on other binaries/files -> ActionNone.
+// ClassifyClick maps Ctrl/Cmd+Click to ActionOpenExternal and plain clicks to preview/image/none.
 func ClassifyClick(link ResolvedLink, modifiers ui.Modifiers, goos string) ClickAction {
 	if goos == "" {
 		goos = runtime.GOOS
@@ -203,9 +188,7 @@ func isExternalClickModifier(modifiers ui.Modifiers, goos string) bool {
 	return modifiers&(ui.Ctrl|ui.Cmd) != 0
 }
 
-// HandleClick routes a resolved terminal link click according to modifiers.
-// Left-click text/Markdown opens read-only right preview; Ctrl+Click (macOS
-// Cmd+Click) opens via the OS default app without ever invoking a shell string.
+// HandleClick dispatches link clicks to preview or the shell-free OS default-app opener.
 func HandleClick(link ResolvedLink, modifiers ui.Modifiers, opts ...ClickOption) (ClickAction, error) {
 	cfg := ClickConfig{GOOS: runtime.GOOS}
 	for _, opt := range opts {
@@ -265,8 +248,7 @@ func ValidateLinkTarget(link ResolvedLink) error {
 	return nil
 }
 
-// ValidatePathSafety rejects control bytes, NUL bytes, and shell-injection
-// metacharacters/sequences from untrusted paths.
+// ValidatePathSafety rejects control/NUL bytes and shell-injection metacharacters from untrusted paths.
 func ValidatePathSafety(p string) error {
 	if strings.TrimSpace(p) == "" {
 		return fmt.Errorf("%w: empty path", ErrInvalidLink)
@@ -343,8 +325,6 @@ func stripLinkWrappers(raw string) (string, error) {
 		break
 	}
 	s = strings.TrimRight(s, ",")
-	// Trim a single trailing compiler diagnostic colon (e.g. "src/main.go:42:"),
-	// without trimming Windows drive roots like "C:".
 	if len(s) > 2 && strings.HasSuffix(s, ":") {
 		s = s[:len(s)-1]
 	}
@@ -357,7 +337,6 @@ func stripLinkWrappers(raw string) (string, error) {
 func hasDangerousScheme(s string) bool {
 	colon := strings.IndexByte(s, ':')
 	if colon <= 1 {
-		// Index 1 is a Windows drive letter (e.g. C:\foo).
 		return false
 	}
 	scheme := s[:colon]

@@ -166,8 +166,6 @@ func TestOSCParserOSC133AndTitles(t *testing.T) {
 }
 
 func TestOSCParserStreamingByteByByteAndSplitTerminators(t *testing.T) {
-	// Include UTF-8 bytes containing 0x9D (e.g. 'ѝ' U+045D = 0xD1 0x9D) to ensure
-	// UTF-8 continuation bytes are never misparsed as 8-bit C1 OSC introducers.
 	payload := "plain \xd1\x9d output \x1b[32mgreen\x1b[0m" +
 		"\x1b]7;file://box/home/dev/proj%201\x1b\\" +
 		"\x1b]133;A\x07user@box$ \x1b]133;B\x1b\\" +

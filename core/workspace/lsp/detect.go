@@ -7,9 +7,8 @@ import (
 	"strings"
 )
 
-// LanguageCapability describes a language server capability detected from
-// static workspace markers. Detection only records metadata and NEVER spawns
-// a language server or interpreter.
+// LanguageCapability describes a language server capability detected from static
+// workspace markers; detection only records metadata and never spawns any server.
 type LanguageCapability struct {
 	Language   string   `json:"language"`
 	ServerName string   `json:"server_name"`
@@ -83,12 +82,8 @@ func LanguageForPath(filePath string) string {
 	}
 }
 
-// DetectCapabilities inspects only direct root marker files inside rootDir
-// (e.g. pyproject.toml, go.mod, package.json, Cargo.toml) and returns the
-// annotated language capabilities.
-//
-// Detection performs bounded stat checks on known marker filenames only; it
-// never walks subdirectories and NEVER starts any language server or runtime.
+// DetectCapabilities stats direct root marker files in rootDir (no subdirectory
+// walk) and returns capability metadata without starting any server or runtime.
 func DetectCapabilities(rootDir string) []LanguageCapability {
 	rootDir = strings.TrimSpace(rootDir)
 	if rootDir == "" {

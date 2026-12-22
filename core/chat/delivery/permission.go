@@ -1,6 +1,5 @@
-// Package delivery implements NeoWarp's chat send admission, follow-up queue,
-// 120s edit leases, mid-turn steering, Send all batching, 5-tier permission
-// non-widening guards, and write-before-dispatch crash recovery.
+// Package delivery implements chat send admission, follow-up queues, 120s edit
+// leases, steering, SendAll batching, permission non-widening, and crash recovery.
 package delivery
 
 import (
@@ -16,9 +15,8 @@ const (
 	PermissionAcceptEdits PermissionMode = "accept-edits"
 	PermissionAuto        PermissionMode = "auto"
 	PermissionFullAccess  PermissionMode = "full-access"
-	// PermissionOwn delegates permission policy to the underlying CLI's own
-	// native settings; it carries rank 5 so narrower sessions cannot implicitly
-	// widen into unconstrained native CLI defaults during agent switches.
+	// PermissionOwn delegates to the CLI's native settings; rank 5 prevents
+	// narrower sessions from implicitly widening into native CLI defaults on switch.
 	PermissionOwn PermissionMode = "own"
 )
 

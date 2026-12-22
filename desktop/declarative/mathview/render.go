@@ -16,9 +16,6 @@ const (
 	blockPadY float32 = 6.0
 )
 
-// BlockProps configures BlockView for display-mode math rendering inside Chat,
-// Bot, OpenUI, or declarative Markdown panels. Caller-provided labels allow
-// localization without coupling mathview to internal/i18n.
 type BlockProps struct {
 	Tokens        kit.Tokens
 	TeX           string
@@ -37,9 +34,7 @@ type BlockProps struct {
 	OnCopy        func(tex string)
 }
 
-// ResolveSemanticColor resolves a LaTeX \color{...} token strictly against
-// theme.DerivedPalette without hardcoded RGB literals. Unknown names fall back
-// to fallback.
+// ResolveSemanticColor maps a LaTeX \color name against pal, returning fallback when unknown.
 func ResolveSemanticColor(name string, pal theme.DerivedPalette, fallback s.Color) s.Color {
 	key := strings.ToLower(strings.TrimSpace(name))
 	if key == "" {
@@ -79,9 +74,7 @@ func ResolveSemanticColor(name string, pal theme.DerivedPalette, fallback s.Colo
 	return kit.Color(candidate)
 }
 
-// InlineObject builds a MyGo markdown.InlineObject for inline TeX math ready to
-// plug directly into markdown.Options.InlineMath. It returns false when tex is
-// malformed or incomplete so MyGo renders the raw TeX cleanly.
+// InlineObject builds a markdown.InlineObject for inline TeX, returning false on parse/layout error.
 func InlineObject(tex string, size float32, ink s.Color, t kit.Tokens) (markdown.InlineObject, bool) {
 	resolved := kit.ResolveTokensOrDefault(t)
 	if size <= 0 {
@@ -105,9 +98,7 @@ func InlineObject(tex string, size float32, ink s.Color, t kit.Tokens) (markdown
 	}, true
 }
 
-// InlineView renders inline TeX math as a standalone MyGo element suitable for
-// OpenUI Math(tex, inline=true). On parse error it falls back gracefully to
-// monospace TeX text.
+// InlineView renders inline TeX math, falling back to monospace TeX text on parse error.
 func InlineView(t kit.Tokens, tex string, size float32) ui.Element {
 	resolved := kit.ResolveTokensOrDefault(t)
 	if size <= 0 {
@@ -134,9 +125,7 @@ func InlineView(t kit.Tokens, tex string, size float32) ui.Element {
 	})
 }
 
-// BlockView renders a display-mode math card with horizontal scroll, optional
-// Source/Render toggle and Copy button, and automatic monospace TeX fallback
-// when parsing fails.
+// BlockView renders display-mode TeX math, falling back to monospace TeX on parse error.
 func BlockView(props BlockProps) ui.Element {
 	t := kit.ResolveTokensOrDefault(props.Tokens)
 	pal := t.Palette
@@ -338,8 +327,7 @@ func BlockView(props BlockProps) ui.Element {
 	return root
 }
 
-// Paint draws box onto p with its left edge at baseX and mathematical baseline
-// at baseY, resolving optional semantic \color commands against pal.
+// Paint draws box onto p with its left edge at baseX and math baseline at baseY.
 func Paint(p *ui.Painter, box *LayoutBox, baseX, baseY float32, ink s.Color, pal theme.DerivedPalette) {
 	if p == nil || box == nil {
 		return
