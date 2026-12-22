@@ -222,7 +222,14 @@ func TestUnknownFieldTolerancePaginationAndChartBounds(t *testing.T) {
 		t.Fatalf("expected ErrInvalidPagination when limit > max, got %v", err)
 	}
 
-	for _, ct := range AllChartTypes() {
+	allTypes := AllChartTypes()
+	if len(allTypes) != 13 {
+		t.Fatalf("len(AllChartTypes()) = %d, want 13", len(allTypes))
+	}
+	for _, ct := range allTypes {
+		if !ct.Valid() {
+			t.Fatalf("ChartType(%q).Valid() = false, want true", ct)
+		}
 		spec := ChartSpec{
 			Type:  ct,
 			XAxis: AxisSpec{Label: "step"},
@@ -236,8 +243,8 @@ func TestUnknownFieldTolerancePaginationAndChartBounds(t *testing.T) {
 			t.Fatalf("ChartSpec(%q).Validate(): %v", ct, err)
 		}
 	}
-	if err := (ChartSpec{Type: ChartType("heatmap")}).Validate(); !errors.Is(err, ErrInvalidChartType) {
-		t.Fatalf("expected ErrInvalidChartType for heatmap, got %v", err)
+	if err := (ChartSpec{Type: ChartType("3d_surface")}).Validate(); !errors.Is(err, ErrInvalidChartType) {
+		t.Fatalf("expected ErrInvalidChartType for 3d_surface, got %v", err)
 	}
 	nanChart := ChartSpec{
 		Type:   ChartLine,

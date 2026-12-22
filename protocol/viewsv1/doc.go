@@ -12,9 +12,10 @@
 //  2. Independent append-only streaming: Agent replies and live logs use
 //     StreamChunk (monotonic ChunkSeq + cumulative byte budget) without
 //     BaseRevision locking.
-//  3. Native chart boundary: ChartSpec supports only standard line, bar, and
-//     scatter charts; complex scientific visualizations are exported as
-//     PNG/SVG files and displayed via ArtifactSpec.
+//  3. Native chart boundary: ChartSpec supports native vector chart types
+//     (line, bar, scatter, area, pie, donut, horizontal_bar, radar, radial,
+//     funnel, waterfall, heatmap, gantt); complex scientific or 3D
+//     visualizations are exported as PNG/SVG files via ArtifactSpec.
 //  4. Forward compatibility & degradation: v1 decoders ignore unknown JSON
 //     fields, tables paginate on demand (Offset/Limit/Total), and plugin
 //     timeout/crash retains the static snapshot with retry/force-stop controls.

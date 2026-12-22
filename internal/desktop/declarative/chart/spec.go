@@ -17,14 +17,97 @@ var (
 type SeriesKind string
 
 const (
-	SeriesLine    SeriesKind = "line"
-	SeriesBar     SeriesKind = "bar"
-	SeriesScatter SeriesKind = "scatter"
+	SeriesLine             SeriesKind = "line"
+	SeriesBar              SeriesKind = "bar"
+	SeriesScatter          SeriesKind = "scatter"
+	SeriesArea             SeriesKind = "area"
+	SeriesPie              SeriesKind = "pie"
+	SeriesDonut            SeriesKind = "donut"
+	SeriesHorizontalBar    SeriesKind = "horizontal_bar"
+	SeriesRadar            SeriesKind = "radar"
+	SeriesRadial           SeriesKind = "radial"
+	SeriesGauge            SeriesKind = "gauge"
+	SeriesSingleStackedBar SeriesKind = "single_stacked_bar"
+	SeriesSparkline        SeriesKind = "sparkline"
+	SeriesWaterfall        SeriesKind = "waterfall"
+	SeriesFunnel           SeriesKind = "funnel"
+	SeriesHeatmap          SeriesKind = "heatmap"
+	SeriesGantt            SeriesKind = "gantt"
+	SeriesDistribution     SeriesKind = "distribution"
+	SeriesDumbbell         SeriesKind = "dumbbell"
+	SeriesIntervals        SeriesKind = "intervals"
+	SeriesStatusTimeline   SeriesKind = "status_timeline"
+	SeriesLeaderboard      SeriesKind = "leaderboard"
+	SeriesChecksRing       SeriesKind = "checks_ring"
 )
 
 func (k SeriesKind) Valid() bool {
 	switch k {
-	case SeriesLine, SeriesBar, SeriesScatter:
+	case SeriesLine, SeriesBar, SeriesScatter, SeriesArea, SeriesPie, SeriesDonut,
+		SeriesHorizontalBar, SeriesRadar, SeriesRadial, SeriesGauge,
+		SeriesSingleStackedBar, SeriesSparkline, SeriesWaterfall, SeriesFunnel,
+		SeriesHeatmap, SeriesGantt, SeriesDistribution, SeriesDumbbell,
+		SeriesIntervals, SeriesStatusTimeline, SeriesLeaderboard, SeriesChecksRing:
+		return true
+	}
+	return false
+}
+
+// IsPolar reports whether this series kind uses polar/circular coordinates.
+func (k SeriesKind) IsPolar() bool {
+	switch k {
+	case SeriesPie, SeriesDonut, SeriesRadar, SeriesRadial, SeriesGauge, SeriesChecksRing:
+		return true
+	}
+	return false
+}
+
+// OmitsAxes reports whether this series kind renders without Cartesian X/Y axes.
+func (k SeriesKind) OmitsAxes() bool {
+	if k.IsPolar() {
+		return true
+	}
+	switch k {
+	case SeriesSingleStackedBar, SeriesSparkline, SeriesFunnel,
+		SeriesHeatmap, SeriesStatusTimeline, SeriesLeaderboard:
+		return true
+	}
+	return false
+}
+
+func (k SeriesKind) isClassicCartesian() bool {
+	return k == SeriesLine || k == SeriesBar || k == SeriesScatter
+}
+
+// StackedMode controls how multi-series area or bar charts stack values.
+type StackedMode string
+
+const (
+	StackNone    StackedMode = ""
+	StackNormal  StackedMode = "stacked"
+	StackPercent StackedMode = "percent"
+)
+
+func (m StackedMode) Valid() bool {
+	switch m {
+	case StackNone, "normal", StackNormal, StackPercent:
+		return true
+	}
+	return false
+}
+
+// GoodWhen indicates whether positive or negative deltas represent improvement.
+type GoodWhen string
+
+const (
+	GoodWhenNeutral GoodWhen = ""
+	GoodWhenUp      GoodWhen = "up"
+	GoodWhenDown    GoodWhen = "down"
+)
+
+func (g GoodWhen) Valid() bool {
+	switch g {
+	case GoodWhenNeutral, "neutral", GoodWhenUp, GoodWhenDown:
 		return true
 	}
 	return false
@@ -89,6 +172,17 @@ func (a AxisSpec) Validate() error {
 	if !a.Scale.Valid() {
 		return fmt.Errorf("%w: unsupported axis scale %q", ErrInvalidChartSpec, a.Scale)
 	}
+	return validateAxisBounds(a)
+}
+
+func validateOptionalAxis(a AxisSpec) error {
+	if a.Scale != "" && !a.Scale.Valid() {
+		return fmt.Errorf("%w: unsupported axis scale %q", ErrInvalidChartSpec, a.Scale)
+	}
+	return validateAxisBounds(a)
+}
+
+func validateAxisBounds(a AxisSpec) error {
 	if a.Min != nil && !isFinite64(*a.Min) {
 		return fmt.Errorf("%w: axis min must be finite", ErrInvalidChartSpec)
 	}
@@ -107,19 +201,113 @@ func (a AxisSpec) Validate() error {
 	return nil
 }
 
+// RangePoint encodes a start-to-end span for Gantt and Dumbbell charts.
+type RangePoint struct {
+	Start float64 `json:"start"`
+	End   float64 `json:"end"`
+}
+
+func (r RangePoint) Validate() error {
+	if !isFinite64(r.Start) || !isFinite64(r.End) {
+		return fmt.Errorf("%w: range start/end must be finite", ErrInvalidChartSpec)
+	}
+	return nil
+}
+
+// BoxPoint encodes five-number summary quartiles for Distribution box-whisker plots.
+type BoxPoint struct {
+	Min    float64 `json:"min"`
+	Q1     float64 `json:"q1"`
+	Median float64 `json:"median"`
+	Q3     float64 `json:"q3"`
+	Max    float64 `json:"max"`
+}
+
+func (b BoxPoint) Validate() error {
+	if !isFinite64(b.Min) || !isFinite64(b.Q1) || !isFinite64(b.Median) ||
+		!isFinite64(b.Q3) || !isFinite64(b.Max) {
+		return fmt.Errorf("%w: box summary values must be finite", ErrInvalidChartSpec)
+	}
+	if b.Min > b.Q1 || b.Q1 > b.Median || b.Median > b.Q3 || b.Q3 > b.Max {
+		return fmt.Errorf("%w: box summary must satisfy min <= q1 <= median <= q3 <= max", ErrInvalidChartSpec)
+	}
+	return nil
+}
+
+// HeatCell encodes one matrix entry in a Heatmap; nil Value marks an empty/null cell.
+type HeatCell struct {
+	Row   int      `json:"row"`
+	Col   int      `json:"col"`
+	Value *float64 `json:"value,omitempty"`
+	Label string   `json:"label,omitempty"`
+}
+
+func (h HeatCell) Validate() error {
+	if h.Row < 0 || h.Col < 0 {
+		return fmt.Errorf("%w: heat cell row/col must be non-negative", ErrInvalidChartSpec)
+	}
+	if h.Value != nil && !isFinite64(*h.Value) {
+		return fmt.Errorf("%w: heat cell value must be finite", ErrInvalidChartSpec)
+	}
+	return nil
+}
+
+// StatusCell encodes one discrete operational status interval for StatusTimeline.
+type StatusCell struct {
+	Label string `json:"label,omitempty"`
+	State string `json:"state"`
+	Value string `json:"value,omitempty"`
+}
+
 // ChartPoint is one datum in a native ChartSeries. Non-finite observations must
 // be encoded with NonFinite set to true and Y omitted/nil so JSON stays valid.
 type ChartPoint struct {
-	X         float64  `json:"x"`
-	Y         *float64 `json:"y,omitempty"`
-	Step      *int64   `json:"step,omitempty"`
-	Label     string   `json:"label,omitempty"`
-	NonFinite bool     `json:"non_finite,omitempty"`
+	X          float64     `json:"x"`
+	Y          *float64    `json:"y,omitempty"`
+	Step       *int64      `json:"step,omitempty"`
+	Label      string      `json:"label,omitempty"`
+	NonFinite  bool        `json:"non_finite,omitempty"`
+	Low        *float64    `json:"low,omitempty"`
+	High       *float64    `json:"high,omitempty"`
+	Range      *RangePoint `json:"range,omitempty"`
+	Box        *BoxPoint   `json:"box,omitempty"`
+	Progress   *float64    `json:"progress,omitempty"`
+	Delta      *float64    `json:"delta,omitempty"`
+	IsTotal    bool        `json:"is_total,omitempty"`
+	State      string      `json:"state,omitempty"`
+	ColorToken string      `json:"color_token,omitempty"`
+	Row        int         `json:"row,omitempty"`
+	Col        int         `json:"col,omitempty"`
 }
 
 func (p ChartPoint) Validate() error {
 	if !isFinite64(p.X) {
 		return fmt.Errorf("%w: point x must be finite", ErrInvalidChartSpec)
+	}
+	if p.Low != nil && !isFinite64(*p.Low) {
+		return fmt.Errorf("%w: point low must be finite", ErrInvalidChartSpec)
+	}
+	if p.High != nil && !isFinite64(*p.High) {
+		return fmt.Errorf("%w: point high must be finite", ErrInvalidChartSpec)
+	}
+	if p.Low != nil && p.High != nil && *p.Low > *p.High {
+		return fmt.Errorf("%w: point low %v must be <= high %v", ErrInvalidChartSpec, *p.Low, *p.High)
+	}
+	if p.Range != nil {
+		if err := p.Range.Validate(); err != nil {
+			return err
+		}
+	}
+	if p.Box != nil {
+		if err := p.Box.Validate(); err != nil {
+			return err
+		}
+	}
+	if p.Progress != nil && !isFinite64(*p.Progress) {
+		return fmt.Errorf("%w: point progress must be finite", ErrInvalidChartSpec)
+	}
+	if p.Delta != nil && !isFinite64(*p.Delta) {
+		return fmt.Errorf("%w: point delta must be finite", ErrInvalidChartSpec)
 	}
 	if p.NonFinite {
 		if p.Y != nil {
@@ -127,13 +315,16 @@ func (p ChartPoint) Validate() error {
 		}
 		return nil
 	}
-	if p.Y == nil {
-		return fmt.Errorf("%w: finite point requires y value", ErrInvalidChartSpec)
+	if p.Y != nil {
+		if !isFinite64(*p.Y) {
+			return fmt.Errorf("%w: point y must be finite (set non_finite=true instead)", ErrInvalidChartSpec)
+		}
+		return nil
 	}
-	if !isFinite64(*p.Y) {
-		return fmt.Errorf("%w: point y must be finite (set non_finite=true instead)", ErrInvalidChartSpec)
+	if p.Range != nil || p.Box != nil || strings.TrimSpace(p.State) != "" || (p.Low != nil && p.High != nil) {
+		return nil
 	}
-	return nil
+	return fmt.Errorf("%w: finite point requires y value", ErrInvalidChartSpec)
 }
 
 type ChartSeries struct {
@@ -252,17 +443,30 @@ type ChartSpec struct {
 	BaselineMarkers  []BaselineMarker  `json:"baseline_markers,omitempty"`
 	ArtifactFallback *ArtifactFallback `json:"artifact_fallback,omitempty"`
 	HideAxisSummary  bool              `json:"hide_axis_summary,omitempty"`
+	Stacked          StackedMode       `json:"stacked,omitempty"`
+	ForecastFrom     *float64          `json:"forecast_from,omitempty"`
+	GoodWhen         GoodWhen          `json:"good_when,omitempty"`
+	HeatCells        []HeatCell        `json:"heat_cells,omitempty"`
+	StatusCells      []StatusCell      `json:"status_cells,omitempty"`
+	RowLabels        []string          `json:"row_labels,omitempty"`
+	ColLabels        []string          `json:"col_labels,omitempty"`
+	GaugeMin         *float64          `json:"gauge_min,omitempty"`
+	GaugeMax         *float64          `json:"gauge_max,omitempty"`
+	CenterLabel      string            `json:"center_label,omitempty"`
+	CenterValue      string            `json:"center_value,omitempty"`
+	InnerRadiusRatio float32           `json:"inner_radius_ratio,omitempty"`
+	ShowValues       bool              `json:"show_values,omitempty"`
 }
 
 func (c ChartSpec) EffectiveMode() ChartRenderMode {
-	if len(c.Series) == 0 && c.ArtifactFallback != nil {
+	if len(c.Series) == 0 && len(c.HeatCells) == 0 && len(c.StatusCells) == 0 && c.ArtifactFallback != nil {
 		return RenderModeArtifactFallback
 	}
 	return RenderModeNative
 }
 
-// Validate verifies ChartSpec invariants. Either at least one native series or
-// a verified PNG/SVG ArtifactFallback must be present.
+// Validate verifies ChartSpec invariants. Either at least one native series
+// (or matrix/status cells) or a verified PNG/SVG ArtifactFallback must be present.
 func (c ChartSpec) Validate() error {
 	if strings.TrimSpace(c.ID) == "" {
 		return fmt.Errorf("%w: chart id is required", ErrInvalidChartSpec)
@@ -270,16 +474,43 @@ func (c ChartSpec) Validate() error {
 	if strings.TrimSpace(c.Title) == "" {
 		return fmt.Errorf("%w: chart title is required", ErrInvalidChartSpec)
 	}
-	if len(c.Series) == 0 && c.ArtifactFallback == nil {
+	if !c.Stacked.Valid() {
+		return fmt.Errorf("%w: unsupported stacked mode %q", ErrInvalidChartSpec, c.Stacked)
+	}
+	if !c.GoodWhen.Valid() {
+		return fmt.Errorf("%w: unsupported good_when %q", ErrInvalidChartSpec, c.GoodWhen)
+	}
+	if c.ForecastFrom != nil && !isFinite64(*c.ForecastFrom) {
+		return fmt.Errorf("%w: forecast_from must be finite", ErrInvalidChartSpec)
+	}
+	if c.GaugeMin != nil && !isFinite64(*c.GaugeMin) {
+		return fmt.Errorf("%w: gauge_min must be finite", ErrInvalidChartSpec)
+	}
+	if c.GaugeMax != nil && !isFinite64(*c.GaugeMax) {
+		return fmt.Errorf("%w: gauge_max must be finite", ErrInvalidChartSpec)
+	}
+	if c.GaugeMin != nil && c.GaugeMax != nil && *c.GaugeMin >= *c.GaugeMax {
+		return fmt.Errorf("%w: gauge_min must be < gauge_max", ErrInvalidChartSpec)
+	}
+	if c.InnerRadiusRatio < 0 || c.InnerRadiusRatio >= 1 {
+		return fmt.Errorf("%w: inner_radius_ratio must be in [0, 1)", ErrInvalidChartSpec)
+	}
+	for i, hc := range c.HeatCells {
+		if err := hc.Validate(); err != nil {
+			return fmt.Errorf("heat_cells[%d]: %w", i, err)
+		}
+	}
+
+	hasNativeData := len(c.Series) > 0 || len(c.HeatCells) > 0 || len(c.StatusCells) > 0
+	if !hasNativeData && c.ArtifactFallback == nil {
 		return fmt.Errorf("%w: chart must define native series or artifact_fallback", ErrInvalidChartSpec)
 	}
+
 	if len(c.Series) > 0 {
-		if err := c.XAxis.Validate(); err != nil {
-			return fmt.Errorf("x_axis: %w", err)
-		}
-		if err := c.YAxis.Validate(); err != nil {
-			return fmt.Errorf("y_axis: %w", err)
-		}
+		hasPolar := false
+		hasCartesian := false
+		allClassic := true
+		var polarKind SeriesKind
 		seenSeries := make(map[string]struct{}, len(c.Series))
 		for _, s := range c.Series {
 			if err := s.Validate(); err != nil {
@@ -289,8 +520,47 @@ func (c ChartSpec) Validate() error {
 				return fmt.Errorf("%w: duplicate series id %q", ErrInvalidChartSpec, s.ID)
 			}
 			seenSeries[s.ID] = struct{}{}
+			if s.Kind.IsPolar() {
+				if hasPolar && s.Kind != polarKind {
+					return fmt.Errorf("%w: cannot mix polar series kinds %q and %q",
+						ErrInvalidChartSpec, polarKind, s.Kind)
+				}
+				hasPolar = true
+				polarKind = s.Kind
+			} else {
+				hasCartesian = true
+			}
+			if !s.Kind.isClassicCartesian() {
+				allClassic = false
+			}
+		}
+		if hasPolar && hasCartesian {
+			return fmt.Errorf("%w: cannot mix polar and cartesian series", ErrInvalidChartSpec)
+		}
+		if allClassic {
+			if err := c.XAxis.Validate(); err != nil {
+				return fmt.Errorf("x_axis: %w", err)
+			}
+			if err := c.YAxis.Validate(); err != nil {
+				return fmt.Errorf("y_axis: %w", err)
+			}
+		} else {
+			if err := validateOptionalAxis(c.XAxis); err != nil {
+				return fmt.Errorf("x_axis: %w", err)
+			}
+			if err := validateOptionalAxis(c.YAxis); err != nil {
+				return fmt.Errorf("y_axis: %w", err)
+			}
+		}
+	} else if hasNativeData {
+		if err := validateOptionalAxis(c.XAxis); err != nil {
+			return fmt.Errorf("x_axis: %w", err)
+		}
+		if err := validateOptionalAxis(c.YAxis); err != nil {
+			return fmt.Errorf("y_axis: %w", err)
 		}
 	}
+
 	seenMarkers := make(map[string]struct{}, len(c.BaselineMarkers))
 	for _, m := range c.BaselineMarkers {
 		if err := m.Validate(); err != nil {

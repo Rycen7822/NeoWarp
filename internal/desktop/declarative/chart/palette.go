@@ -26,6 +26,7 @@ type ChartColors struct {
 	TooltipBorder  theme.RGBA
 	TooltipText    theme.RGBA
 	WarningBadge   theme.RGBA
+	TrackFill      theme.RGBA
 }
 
 func resolvePalette(p theme.DerivedPalette) theme.DerivedPalette {
@@ -60,6 +61,7 @@ func ResolveChartColors(p theme.DerivedPalette) ChartColors {
 		TooltipBorder:  p.SplitPaneBorder,
 		TooltipText:    p.TextMain,
 		WarningBadge:   p.StatusWarning,
+		TrackFill:      theme.WithOpacity(p.Outline, 65),
 	}
 }
 
@@ -122,4 +124,74 @@ func ResolveSeriesColor(p theme.DerivedPalette, token string, seriesIdx int) the
 		seriesIdx = 0
 	}
 	return cycle[seriesIdx%len(cycle)]
+}
+
+// ResolveStatusColor maps a discrete operational/check status name to a
+// semantic theme color.
+func ResolveStatusColor(p theme.DerivedPalette, state string) theme.RGBA {
+	p = resolvePalette(p)
+	switch strings.ToLower(strings.TrimSpace(state)) {
+	case "pass", "passed", "ok", "up", "healthy", "success", "operational", "green":
+		return p.StatusGreen.Solid()
+	case "warn", "warning", "degraded", "partial", "pending", "yellow", "amber":
+		return p.StatusWarning.Solid()
+	case "fail", "failed", "error", "down", "critical", "outage", "red":
+		return p.StatusError.Solid()
+	case "running", "in_progress", "info", "active", "accent", "blue":
+		return p.Raw.Accent.Solid()
+	default:
+		return p.Neutral6.Solid()
+	}
+}
+
+// ResolveDeltaColor maps a numeric delta to a semantic positive/negative color
+// respecting goodWhen polarity.
+func ResolveDeltaColor(p theme.DerivedPalette, delta float64, goodWhen GoodWhen) theme.RGBA {
+	p = resolvePalette(p)
+	if delta == 0 || goodWhen == "neutral" {
+		return p.Neutral6.Solid()
+	}
+	isPositive := delta > 0
+	if goodWhen == GoodWhenDown {
+		isPositive = !isPositive
+	}
+	if isPositive {
+		return p.StatusGreen.Solid()
+	}
+	return p.StatusError.Solid()
+}
+
+// ResolveHeatmapColor maps a normalized value t in [0, 1] onto a theme-derived
+// sequential color scale without hardcoded RGB literals.
+func ResolveHeatmapColor(p theme.DerivedPalette, t float64) theme.RGBA {
+	p = resolvePalette(p)
+	if t < 0 {
+		t = 0
+	}
+	if t > 1 {
+		t = 1
+	}
+	base := p.Surface2
+	if p.Raw.IsLight {
+		base = p.Surface1
+	}
+	pct := uint8(10 + t*85)
+	return theme.Blend(base.Solid(), theme.WithOpacity(p.Raw.Accent.Solid(), pct))
+}
+
+// ResolveHeatmapEmptyColor returns the theme-derived fill for null heatmap cells.
+func ResolveHeatmapEmptyColor(p theme.DerivedPalette) theme.RGBA {
+	p = resolvePalette(p)
+	return theme.WithOpacity(p.Outline, 35)
+}
+
+// AreaFillColor returns a translucent area/polygon fill derived from color c.
+func AreaFillColor(c theme.RGBA, opacityPct uint8) theme.RGBA {
+	return theme.WithOpacity(c.Solid(), opacityPct)
+}
+
+// ContrastingLabelColor picks a high-contrast theme foreground over bg.
+func ContrastingLabelColor(p theme.DerivedPalette, bg theme.RGBA) theme.RGBA {
+	p = resolvePalette(p)
+	return theme.PickBestForegroundColor(bg, p.Raw.Background.Solid(), p.TextMain, 4.5)
 }

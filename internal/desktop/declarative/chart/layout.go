@@ -78,6 +78,7 @@ type LayoutOptions struct {
 	LineWidth     float32
 	BaselineBands []BaselineBand
 	ForceFallback bool
+	HiddenSeries  map[string]bool
 }
 
 type TickLayout struct {
@@ -160,6 +161,7 @@ type LegendEntry struct {
 	Kind     SeriesKind
 	RunID    string
 	Color    theme.RGBA
+	Hidden   bool
 }
 
 type HitTarget struct {
@@ -177,6 +179,8 @@ type HitTarget struct {
 	Bounds        *RectF
 	Color         theme.RGBA
 	BaselineDelta *float64
+	Percent       *float64
+	DetailLines   []string
 }
 
 type HoverHit struct {
@@ -197,6 +201,7 @@ type ChartLayout struct {
 	Title           string
 	Subtitle        string
 	Mode            ChartRenderMode
+	PrimaryKind     SeriesKind
 	Width           float32
 	Height          float32
 	PlotRect        RectF
@@ -205,14 +210,81 @@ type ChartLayout struct {
 	YAxis           AxisLayout
 	Legend          []LegendEntry
 	Lines           []LineSeriesLayout
+	Areas           []AreaSeriesLayout
 	Bars            []BarItemLayout
 	Scatter         []ScatterPointLayout
 	BaselineLines   []BaselineLineLayout
 	BaselineBands   []BaselineBandLayout
+	Connectors      []ConnectorLineLayout
+	Polar           *PolarLayout
+	Radar           *RadarLayout
+	Radial          *RadialLayout
+	SegmentedBar    []SegmentedBarSegment
+	Funnel          []FunnelStageLayout
+	Heatmap         *HeatmapLayout
+	Gantt           []GanttItemLayout
+	Distributions   []BoxWhiskerLayout
+	Dumbbells       []DumbbellItemLayout
+	Intervals       []IntervalItemLayout
+	StatusRows      []StatusTimelineRow
+	Leaderboard     []LeaderboardRowLayout
+	Sparkline       *SparklineLayout
 	HitTargets      []HitTarget
 	NonFiniteCount  int
 	Fallback        *ArtifactFallbackModel
 	HideAxisSummary bool
+	HideAxes        bool
+}
+
+// IsPolar reports whether this computed layout uses centered polar coordinates.
+func (l ChartLayout) IsPolar() bool {
+	return l.Polar != nil || l.Radar != nil || l.Radial != nil
+}
+
+func resolvePrimaryKind(spec ChartSpec) SeriesKind {
+	if len(spec.Series) > 0 {
+		return spec.Series[0].Kind
+	}
+	if len(spec.HeatCells) > 0 {
+		return SeriesHeatmap
+	}
+	if len(spec.StatusCells) > 0 {
+		return SeriesStatusTimeline
+	}
+	return SeriesLine
+}
+
+func defaultHeightForSpec(spec ChartSpec, kind SeriesKind) float32 {
+	switch kind {
+	case SeriesSingleStackedBar:
+		return 76
+	case SeriesSparkline:
+		return 72
+	case SeriesGauge:
+		return 190
+	case SeriesChecksRing:
+		return 180
+	case SeriesStatusTimeline:
+		rows := max(len(spec.Series), 1)
+		return max(84, float32(rows)*38+24)
+	case SeriesLeaderboard:
+		rows := 0
+		if len(spec.Series) > 0 {
+			rows = len(spec.Series[0].Points)
+		}
+		return max(120, float32(max(rows, 1))*34+20)
+	case SeriesHorizontalBar, SeriesGantt, SeriesDumbbell, SeriesIntervals:
+		rows := 0
+		for _, s := range spec.Series {
+			if len(s.Points) > rows {
+				rows = len(s.Points)
+			}
+		}
+		if rows > 6 {
+			return max(defaultChartHeightDIP, float32(rows)*28+52)
+		}
+	}
+	return defaultChartHeightDIP
 }
 
 // ComputeLayout validates spec and builds a complete deterministic ChartLayout
@@ -231,13 +303,14 @@ func ComputeLayout(
 		}
 	}
 
+	kind := resolvePrimaryKind(spec)
 	width := opts.Width
 	if width <= 0 {
 		width = defaultChartWidthDIP
 	}
 	height := opts.Height
 	if height <= 0 {
-		height = defaultChartHeightDIP
+		height = defaultHeightForSpec(spec, kind)
 	}
 	tickCountX := opts.TickCountX
 	if tickCountX <= 0 {
@@ -267,10 +340,11 @@ func ComputeLayout(
 		Title:           spec.Title,
 		Subtitle:        spec.Subtitle,
 		Mode:            mode,
+		PrimaryKind:     kind,
 		Width:           width,
 		Height:          height,
 		Colors:          colors,
-		HideAxisSummary: spec.HideAxisSummary,
+		HideAxisSummary: spec.HideAxisSummary || kind.OmitsAxes(),
 	}
 
 	if spec.ArtifactFallback != nil {
@@ -281,19 +355,95 @@ func ComputeLayout(
 		return layout, nil
 	}
 
-	plotW := max(width-defaultPaddingLeft-defaultPaddingRight, minPlotExtentDIP)
-	plotH := max(height-defaultPaddingTop-defaultPaddingBottom, minPlotExtentDIP)
-	layout.PlotRect = RectF{
-		X: defaultPaddingLeft,
-		Y: defaultPaddingTop,
-		W: plotW,
-		H: plotH,
+	switch kind {
+	case SeriesPie, SeriesDonut:
+		computePieDonutLayout(&layout, spec, palette, opts)
+		return layout, nil
+	case SeriesChecksRing:
+		computeChecksRingLayout(&layout, spec, palette, opts)
+		return layout, nil
+	case SeriesRadar:
+		computeRadarLayout(&layout, spec, palette, opts)
+		return layout, nil
+	case SeriesRadial, SeriesGauge:
+		computeRadialGaugeLayout(&layout, spec, palette, opts)
+		return layout, nil
+	case SeriesArea:
+		computeAreaLayout(&layout, spec, palette, opts, tickCountX, tickCountY, lineWidth)
+		return layout, nil
+	case SeriesHorizontalBar:
+		computeHorizontalBarLayout(&layout, spec, palette, opts, tickCountX)
+		return layout, nil
+	case SeriesSingleStackedBar:
+		computeSingleStackedBarLayout(&layout, spec, palette, opts)
+		return layout, nil
+	case SeriesWaterfall:
+		computeWaterfallLayout(&layout, spec, palette, tickCountY)
+		return layout, nil
+	case SeriesFunnel:
+		computeFunnelLayout(&layout, spec, palette)
+		return layout, nil
+	case SeriesHeatmap:
+		computeHeatmapLayout(&layout, spec, palette)
+		return layout, nil
+	case SeriesGantt:
+		computeGanttLayout(&layout, spec, palette, opts, tickCountX)
+		return layout, nil
+	case SeriesDistribution:
+		computeDistributionLayout(&layout, spec, palette, opts, tickCountY)
+		return layout, nil
+	case SeriesDumbbell:
+		computeDumbbellLayout(&layout, spec, palette, tickCountX)
+		return layout, nil
+	case SeriesIntervals:
+		computeIntervalsLayout(&layout, spec, palette, opts, tickCountX)
+		return layout, nil
+	case SeriesStatusTimeline:
+		computeStatusTimelineLayout(&layout, spec, palette)
+		return layout, nil
+	case SeriesLeaderboard:
+		computeLeaderboardLayout(&layout, spec, palette)
+		return layout, nil
+	case SeriesSparkline:
+		computeSparklineLayout(&layout, spec, palette)
+		return layout, nil
 	}
+
+	computeCartesianLayout(&layout, spec, palette, opts, tickCountX, tickCountY, ptRadius, lineWidth)
+	return layout, nil
+}
+
+func computeCartesianLayout(
+	layout *ChartLayout,
+	spec ChartSpec,
+	palette theme.DerivedPalette,
+	opts LayoutOptions,
+	tickCountX, tickCountY int,
+	ptRadius, lineWidth float32,
+) {
+	setCartesianPlotRect(layout, defaultPaddingLeft)
 
 	hasBar := false
 	barSeriesCount := 0
+	var activeSeries []ChartSeries
+	var activeIndices []int
 	var xs, ys []float64
-	for _, s := range spec.Series {
+	for idx, s := range spec.Series {
+		col := ResolveSeriesColor(palette, s.ColorToken, idx)
+		hidden := opts.HiddenSeries[s.ID]
+		layout.Legend = append(layout.Legend, LegendEntry{
+			SeriesID: s.ID,
+			Label:    s.Label,
+			Kind:     s.Kind,
+			RunID:    s.RunID,
+			Color:    col,
+			Hidden:   hidden,
+		})
+		if hidden {
+			continue
+		}
+		activeSeries = append(activeSeries, s)
+		activeIndices = append(activeIndices, idx)
 		if s.Kind == SeriesBar {
 			hasBar = true
 			barSeriesCount++
@@ -329,83 +479,19 @@ func ComputeLayout(
 	yMapper := newAxisMapper(spec.YAxis.Scale, yMin, yMax)
 
 	layout.XAxis = buildAxisLayout(spec.XAxis, xMapper, tickCountX, layout.PlotRect, true)
-	applyCategoricalXTicks(&layout.XAxis, spec.XAxis.Categories, spec.Series, xMapper, layout.PlotRect)
+	applyCategoricalXTicks(&layout.XAxis, spec.XAxis.Categories, activeSeries, xMapper, layout.PlotRect)
 	layout.YAxis = buildAxisLayout(spec.YAxis, yMapper, tickCountY, layout.PlotRect, false)
 
-	var primaryBaselineY *float64
-	for _, m := range spec.BaselineMarkers {
-		if m.Axis == MarkerAxisY && (m.IsPrimary || primaryBaselineY == nil) {
-			v := m.Value
-			primaryBaselineY = &v
-		}
-	}
+	addBaselineGeometry(layout, spec, opts, xMapper, yMapper)
+	primaryBaselineY := findPrimaryBaselineY(spec.BaselineMarkers)
 
-	for _, band := range opts.BaselineBands {
-		bl := BaselineBandLayout{
-			ID:       band.ID,
-			Label:    band.Label,
-			Axis:     band.Axis,
-			MinValue: band.MinValue,
-			MaxValue: band.MaxValue,
-			RunID:    band.RunID,
-			Color:    colors.BaselineBand,
-		}
-		if band.Axis == MarkerAxisX {
-			x0 := mapX(layout.PlotRect, xMapper.at(band.MinValue))
-			x1 := mapX(layout.PlotRect, xMapper.at(band.MaxValue))
-			lo, hi := min(x0, x1), max(x0, x1)
-			bl.Rect = RectF{X: lo, Y: layout.PlotRect.Y, W: max(hi-lo, 1), H: layout.PlotRect.H}
-		} else {
-			y0 := mapY(layout.PlotRect, yMapper.at(band.MinValue))
-			y1 := mapY(layout.PlotRect, yMapper.at(band.MaxValue))
-			lo, hi := min(y0, y1), max(y0, y1)
-			bl.Rect = RectF{X: layout.PlotRect.X, Y: lo, W: layout.PlotRect.W, H: max(hi-lo, 1)}
-		}
-		layout.BaselineBands = append(layout.BaselineBands, bl)
-	}
-
-	for _, m := range spec.BaselineMarkers {
-		col := colors.BaselineMuted
-		dashed := true
-		if m.IsPrimary {
-			col = colors.BaselineLine
-			dashed = false
-		}
-		line := BaselineLineLayout{
-			BaselineMarker: m,
-			Color:          col,
-			Dashed:         dashed,
-		}
-		if m.Axis == MarkerAxisX {
-			px := mapX(layout.PlotRect, xMapper.at(m.Value))
-			line.Start = PointF{X: px, Y: layout.PlotRect.Y}
-			line.End = PointF{X: px, Y: layout.PlotRect.Y + layout.PlotRect.H}
-		} else {
-			py := mapY(layout.PlotRect, yMapper.at(m.Value))
-			line.Start = PointF{X: layout.PlotRect.X, Y: py}
-			line.End = PointF{X: layout.PlotRect.X + layout.PlotRect.W, Y: py}
-		}
-		layout.BaselineLines = append(layout.BaselineLines, line)
-	}
-
-	barGroupWidth := computeBarGroupWidth(spec.Series, layout.PlotRect.W, xMapper)
+	barGroupWidth := computeBarGroupWidth(activeSeries, layout.PlotRect.W, xMapper)
 	barZeroY := mapY(layout.PlotRect, yMapper.at(clampBaselineZero(yMapper)))
 	barSeriesOrd := 0
 
-	for idx, s := range spec.Series {
-		col := ResolveSeriesColor(palette, s.ColorToken, idx)
-		layout.Legend = append(layout.Legend, LegendEntry{
-			SeriesID: s.ID,
-			Label:    s.Label,
-			Kind:     s.Kind,
-			RunID:    s.RunID,
-			Color:    col,
-		})
-
-		unit := s.Unit
-		if unit == "" {
-			unit = spec.YAxis.Unit
-		}
+	for ai, s := range activeSeries {
+		col := ResolveSeriesColor(palette, s.ColorToken, activeIndices[ai])
+		unit := firstNonEmpty(s.Unit, spec.YAxis.Unit)
 
 		switch s.Kind {
 		case SeriesLine:
@@ -501,18 +587,112 @@ func ComputeLayout(
 			}
 		}
 	}
+}
 
-	return layout, nil
+func addBaselineGeometry(
+	layout *ChartLayout,
+	spec ChartSpec,
+	opts LayoutOptions,
+	xMapper, yMapper axisMapper,
+) {
+	colors := layout.Colors
+	for _, band := range opts.BaselineBands {
+		bl := BaselineBandLayout{
+			ID:       band.ID,
+			Label:    band.Label,
+			Axis:     band.Axis,
+			MinValue: band.MinValue,
+			MaxValue: band.MaxValue,
+			RunID:    band.RunID,
+			Color:    colors.BaselineBand,
+		}
+		if band.Axis == MarkerAxisX {
+			x0 := mapX(layout.PlotRect, xMapper.at(band.MinValue))
+			x1 := mapX(layout.PlotRect, xMapper.at(band.MaxValue))
+			lo, hi := min(x0, x1), max(x0, x1)
+			bl.Rect = RectF{X: lo, Y: layout.PlotRect.Y, W: max(hi-lo, 1), H: layout.PlotRect.H}
+		} else {
+			y0 := mapY(layout.PlotRect, yMapper.at(band.MinValue))
+			y1 := mapY(layout.PlotRect, yMapper.at(band.MaxValue))
+			lo, hi := min(y0, y1), max(y0, y1)
+			bl.Rect = RectF{X: layout.PlotRect.X, Y: lo, W: layout.PlotRect.W, H: max(hi-lo, 1)}
+		}
+		layout.BaselineBands = append(layout.BaselineBands, bl)
+	}
+
+	for _, m := range spec.BaselineMarkers {
+		col := colors.BaselineMuted
+		dashed := true
+		if m.IsPrimary {
+			col = colors.BaselineLine
+			dashed = false
+		}
+		line := BaselineLineLayout{
+			BaselineMarker: m,
+			Color:          col,
+			Dashed:         dashed,
+		}
+		if m.Axis == MarkerAxisX {
+			px := mapX(layout.PlotRect, xMapper.at(m.Value))
+			line.Start = PointF{X: px, Y: layout.PlotRect.Y}
+			line.End = PointF{X: px, Y: layout.PlotRect.Y + layout.PlotRect.H}
+		} else {
+			py := mapY(layout.PlotRect, yMapper.at(m.Value))
+			line.Start = PointF{X: layout.PlotRect.X, Y: py}
+			line.End = PointF{X: layout.PlotRect.X + layout.PlotRect.W, Y: py}
+		}
+		layout.BaselineLines = append(layout.BaselineLines, line)
+	}
 }
 
 // HitTest finds the closest rendered datum to (x, y) within radius DIPs (or
-// directly inside a bar's bounding box) and formats tooltip lines.
+// directly inside a bar, slice, or cell) and formats tooltip lines.
 func (l ChartLayout) HitTest(x, y, radius float32) (HoverHit, bool) {
 	if l.Mode != RenderModeNative || len(l.HitTargets) == 0 {
 		return HoverHit{}, false
 	}
 	if radius <= 0 {
 		radius = defaultHitRadiusDIP
+	}
+
+	if l.Polar != nil && len(l.Polar.RawSlices) > 0 {
+		dx := x - l.Polar.Center.X
+		dy := y - l.Polar.Center.Y
+		idx, ok := mychart.SliceAt(
+			l.Polar.RawSlices, dx, dy,
+			l.Polar.InnerRadius, l.Polar.OuterRadius+defaultPolarHoverOffset,
+		)
+		if ok && idx >= 0 && idx < len(l.HitTargets) {
+			tgt := l.HitTargets[idx]
+			return HoverHit{
+				Target:       tgt,
+				Distance:     0,
+				TooltipTitle: formatTooltipTitle(tgt),
+				TooltipLines: formatTooltipLines(tgt, l.XAxis.Label, l.YAxis.Label),
+			}, true
+		}
+		return HoverHit{}, false
+	}
+
+	if l.Radial != nil && len(l.Radial.Rings) > 0 {
+		dx := x - l.Radial.Center.X
+		dy := y - l.Radial.Center.Y
+		d := float32(math.Hypot(float64(dx), float64(dy)))
+		for i, ring := range l.Radial.Rings {
+			if d >= ring.InnerRadius-2 && d <= ring.OuterRadius+2 && i < len(l.HitTargets) {
+				if l.Radial.Kind == SeriesGauge && dy > 6 {
+					continue
+				}
+				tgt := l.HitTargets[i]
+				return HoverHit{
+					Target:       tgt,
+					Distance:     0,
+					TooltipTitle: formatTooltipTitle(tgt),
+					TooltipLines: formatTooltipLines(tgt, l.XAxis.Label, l.YAxis.Label),
+				}, true
+			}
+		}
+		return HoverHit{}, false
 	}
 
 	bestIdx := -1
@@ -568,12 +748,13 @@ func FromViewsChartSpec(id string, v viewsv1.ChartSpec) (ChartSpec, error) {
 	if title == "" {
 		title = id
 	}
+	kind := SeriesKind(v.Type)
 	xLabel := strings.TrimSpace(v.XAxis.Label)
-	if xLabel == "" {
+	if xLabel == "" && !kind.OmitsAxes() {
 		xLabel = "X"
 	}
 	yLabel := strings.TrimSpace(v.YAxis.Label)
-	if yLabel == "" {
+	if yLabel == "" && !kind.OmitsAxes() {
 		yLabel = "Y"
 	}
 
@@ -591,7 +772,7 @@ func FromViewsChartSpec(id string, v viewsv1.ChartSpec) (ChartSpec, error) {
 		series = append(series, ChartSeries{
 			ID:     fmt.Sprintf("series-%d", i+1),
 			Label:  s.Name,
-			Kind:   SeriesKind(v.Type),
+			Kind:   kind,
 			Unit:   v.YAxis.Unit,
 			RunID:  s.RunID,
 			Points: pts,
@@ -622,7 +803,7 @@ func FromViewsChartSpec(id string, v viewsv1.ChartSpec) (ChartSpec, error) {
 }
 
 // NewArtifactFallbackSpec constructs a validated ChartSpec in explicit
-// RenderModeArtifactFallback for complex chart types (e.g. heatmap, 3D surface,
+// RenderModeArtifactFallback for complex chart types (e.g. 3D surface,
 // violin plot) that must render via static PNG/SVG without WebView.
 func NewArtifactFallbackSpec(
 	id, title, subtitle string,
@@ -974,6 +1155,9 @@ func formatTooltipTitle(t HitTarget) string {
 }
 
 func formatTooltipLines(t HitTarget, xLabel, yLabel string) []string {
+	if len(t.DetailLines) > 0 {
+		return append([]string(nil), t.DetailLines...)
+	}
 	lines := make([]string, 0, 4)
 	if t.PointLabel != "" {
 		lines = append(lines, t.PointLabel)
@@ -1029,4 +1213,46 @@ func clampF32(v, lo, hi float32) float32 {
 		return hi
 	}
 	return v
+}
+
+func setCartesianPlotRect(layout *ChartLayout, padLeft float32) (float32, float32) {
+	plotW := max(layout.Width-padLeft-defaultPaddingRight, minPlotExtentDIP)
+	plotH := max(layout.Height-defaultPaddingTop-defaultPaddingBottom, minPlotExtentDIP)
+	layout.PlotRect = RectF{X: padLeft, Y: defaultPaddingTop, W: plotW, H: plotH}
+	return plotW, plotH
+}
+
+func initAxislessPlot(layout *ChartLayout, kind SeriesKind) {
+	layout.PrimaryKind = kind
+	layout.HideAxes = true
+	layout.HideAxisSummary = true
+	layout.PlotRect = RectF{
+		X: defaultPaddingRight,
+		Y: defaultPaddingTop,
+		W: max(layout.Width-2*defaultPaddingRight, minPlotExtentDIP),
+		H: max(layout.Height-2*defaultPaddingTop, minPlotExtentDIP),
+	}
+}
+
+func findPrimaryBaselineY(markers []BaselineMarker) *float64 {
+	var primary *float64
+	for _, m := range markers {
+		if m.Axis == MarkerAxisY && (m.IsPrimary || primary == nil) {
+			v := m.Value
+			primary = &v
+		}
+	}
+	return primary
+}
+
+func resolvePointLabel(ptLabel string, cats []string, idx int, fallback string) string {
+	if lbl := strings.TrimSpace(ptLabel); lbl != "" {
+		return lbl
+	}
+	if idx >= 0 && idx < len(cats) {
+		if lbl := strings.TrimSpace(cats[idx]); lbl != "" {
+			return lbl
+		}
+	}
+	return fallback
 }

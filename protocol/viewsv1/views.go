@@ -351,23 +351,49 @@ type EditorSpec struct {
 	Diagnostics    []EditorDiagnostic `json:"diagnostics,omitempty"`
 }
 
-// ChartType restricts native Chart views to standard metric comparisons only.
-// Complex charts render as PNG/SVG via KindArtifact.
+// ChartType enumerates supported native vector Chart view types.
+// Complex scientific or 3D plots render as PNG/SVG via KindArtifact.
 type ChartType string
 
 const (
-	ChartLine    ChartType = "line"
-	ChartBar     ChartType = "bar"
-	ChartScatter ChartType = "scatter"
+	ChartLine          ChartType = "line"
+	ChartBar           ChartType = "bar"
+	ChartScatter       ChartType = "scatter"
+	ChartArea          ChartType = "area"
+	ChartPie           ChartType = "pie"
+	ChartDonut         ChartType = "donut"
+	ChartHorizontalBar ChartType = "horizontal_bar"
+	ChartRadar         ChartType = "radar"
+	ChartRadial        ChartType = "radial"
+	ChartFunnel        ChartType = "funnel"
+	ChartWaterfall     ChartType = "waterfall"
+	ChartHeatmap       ChartType = "heatmap"
+	ChartGantt         ChartType = "gantt"
 )
 
 func AllChartTypes() []ChartType {
-	return []ChartType{ChartLine, ChartBar, ChartScatter}
+	return []ChartType{
+		ChartLine,
+		ChartBar,
+		ChartScatter,
+		ChartArea,
+		ChartPie,
+		ChartDonut,
+		ChartHorizontalBar,
+		ChartRadar,
+		ChartRadial,
+		ChartFunnel,
+		ChartWaterfall,
+		ChartHeatmap,
+		ChartGantt,
+	}
 }
 
 func (c ChartType) Valid() bool {
 	switch c {
-	case ChartLine, ChartBar, ChartScatter:
+	case ChartLine, ChartBar, ChartScatter, ChartArea, ChartPie, ChartDonut,
+		ChartHorizontalBar, ChartRadar, ChartRadial, ChartFunnel,
+		ChartWaterfall, ChartHeatmap, ChartGantt:
 		return true
 	}
 	return false
@@ -401,7 +427,7 @@ type ChartSpec struct {
 
 func (c ChartSpec) Validate() error {
 	if !c.Type.Valid() {
-		return fmt.Errorf("%w: %q (allowed: line, bar, scatter)", ErrInvalidChartType, c.Type)
+		return fmt.Errorf("%w: %q", ErrInvalidChartType, c.Type)
 	}
 	for si, s := range c.Series {
 		if strings.TrimSpace(s.Name) == "" {
