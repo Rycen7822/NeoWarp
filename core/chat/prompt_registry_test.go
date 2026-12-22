@@ -1279,3 +1279,77 @@ func TestPromptValidationAndDuplicateTerminalHardening(t *testing.T) {
 		t.Fatalf("re-registering retained terminal prompt_id must fail with ErrInvalidPrompt, got %v", err)
 	}
 }
+
+func TestInboundPromptStopRaceCancelsPersistedPendingPrompt(t *testing.T) {
+	ctx := context.Background()
+	db := openChatTestDB(t)
+	promptPersisted := make(chan struct{})
+	releaseWire := make(chan struct{})
+	var blockedOnce atomic.Bool
+
+	svc, err := NewService(ServiceOptions{
+		DB:                 db,
+		AttachmentsDir:     filepath.Join(t.TempDir(), "att"),
+		EnableLiveAdapters: true,
+		EmitWireEvent: func(_ string, ev chatjournal.WireEvent) {
+			for _, it := range ev.Items {
+				if it.Kind == chatjournal.ItemKindApproval && it.LifecycleState == "pending" &&
+					blockedOnce.CompareAndSwap(false, true) {
+					close(promptPersisted)
+					<-releaseWire
+				}
+			}
+		},
+		AdapterFactory: func(string) (adapters.Adapter, error) {
+			return &interactiveTestAdapter{
+				onSend: func(sctx context.Context, cfg adapters.SessionConfig, _ adapters.PromptRequest) error {
+					cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnStarted, TurnID: "t-race"})
+					go func() {
+						_, _ = cfg.OnInboundRequest(sctx, adapters.InboundRequest{
+							RequestID: "req-race",
+							Kind:      "permission",
+							ToolName:  "bash",
+							Payload:   json.RawMessage(`{"toolName":"bash","command":"echo hi"}`),
+						})
+					}()
+					return nil
+				},
+			}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	t.Cleanup(svc.Close)
+
+	if _, err := svc.CreateSession(ctx, CreateSessionRequest{ID: "s-prm-stop", WorkspaceDir: t.TempDir(), ProviderKind: "codex"}); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if _, err := svc.Send(ctx, SendRequest{SessionID: "s-prm-stop", Text: "go"}); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	select {
+	case <-promptPersisted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for prompt persistence")
+	}
+	stopDone := make(chan error, 1)
+	go func() { stopDone <- svc.StopSession(ctx, "s-prm-stop") }()
+	time.Sleep(40 * time.Millisecond)
+	close(releaseWire)
+	if err := <-stopDone; err != nil {
+		t.Fatalf("StopSession: %v", err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		var n int
+		if err := db.QueryRowContext(ctx, `
+			SELECT COUNT(*) FROM chat_items
+			WHERE session_id = 's-prm-stop' AND kind IN ('approval', 'question') AND lifecycle_state = 'pending'`,
+		).Scan(&n); err == nil && n == 0 {
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatal("orphaned pending prompt remained in chat_items after StopSession race")
+}

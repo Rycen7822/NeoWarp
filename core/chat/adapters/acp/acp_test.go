@@ -1465,4 +1465,79 @@ func TestACPSteerErrorCancelOverrideAndToolReplaceOutput(t *testing.T) {
 			t.Fatalf("expected ReplaceOutput=true on non-prefix ACP tool update, got %+v", toolEvents)
 		}
 	})
+
+	t.Run("primary_rpc_error_while_steer_in_flight_does_not_fail_turn", func(t *testing.T) {
+		c2sR, c2sW := io.Pipe()
+		s2cR, s2cW := io.Pipe()
+		var promptNum atomic.Int32
+		p1Entered := make(chan struct{})
+		p1Release := make(chan struct{})
+		p2Entered := make(chan struct{})
+		p2Release := make(chan struct{})
+
+		srv := jsonlrpc.NewPeer(c2sR, s2cW, jsonlrpc.StreamCloser(c2sR, s2cW), jsonlrpc.Config{
+			OnRequest: func(_ context.Context, _ json.RawMessage, method string, _ json.RawMessage) (any, *jsonlrpc.RPCError) {
+				switch method {
+				case "initialize":
+					return map[string]any{"protocolVersion": 1}, nil
+				case "session/new":
+					return map[string]any{"sessionId": "s-steer-preempt"}, nil
+				case "session/prompt":
+					if promptNum.Add(1) == 1 {
+						close(p1Entered)
+						<-p1Release
+						return nil, &jsonlrpc.RPCError{Code: -32800, Message: "preempted by steer"}
+					}
+					close(p2Entered)
+					<-p2Release
+					return map[string]any{"stopReason": "end_turn"}, nil
+				default:
+					return map[string]any{}, nil
+				}
+			},
+		})
+		defer func() { _ = srv.Close() }()
+
+		var evMu sync.Mutex
+		var completed []string
+		var errEvents int
+		sess, err := OpenWithStream(ctx, s2cR, c2sW, nil, spec, adapters.SessionConfig{
+			CWD: t.TempDir(),
+			OnEvent: func(ev adapters.SessionEvent) {
+				evMu.Lock()
+				switch ev.Kind {
+				case adapters.EventTurnCompleted:
+					completed = append(completed, ev.StopReason)
+				case adapters.EventError:
+					errEvents++
+				}
+				evMu.Unlock()
+			},
+		}, "")
+		if err != nil {
+			t.Fatalf("OpenWithStream: %v", err)
+		}
+		defer func() { _ = sess.Close(ctx) }()
+
+		done1 := make(chan error, 1)
+		go func() { done1 <- sess.Send(ctx, adapters.PromptRequest{Text: "first"}) }()
+		<-p1Entered
+		done2 := make(chan error, 1)
+		go func() { done2 <- sess.Send(ctx, adapters.PromptRequest{Text: "steer", Steer: true}) }()
+		<-p2Entered
+
+		close(p1Release)
+		if err := <-done1; err != nil {
+			t.Fatalf("preempted primary Send returned error while steer in flight: %v", err)
+		}
+		close(p2Release)
+		if err := <-done2; err != nil {
+			t.Fatalf("steer Send: %v", err)
+		}
+		evMu.Lock()
+		defer evMu.Unlock()
+		if errEvents != 0 || !slices.Equal(completed, []string{"end_turn"}) {
+			t.Fatalf("errEvents=%d completed=%v, want 0 and [end_turn]", errEvents, completed)
+		}
+	})
 }

@@ -2154,12 +2154,6 @@ func (s *Service) clearActiveTurnState(ctx context.Context, sessionID string) er
 	return err
 }
 
-func (s *Service) interruptLiveSession(ctx context.Context, sessionID string) {
-	if live, _ := s.currentLiveSession(sessionID); live != nil {
-		_ = live.Interrupt(ctx)
-	}
-}
-
 func (s *Service) revertProvider(
 	ctx context.Context,
 	rec checkpoints.RewindRecord,

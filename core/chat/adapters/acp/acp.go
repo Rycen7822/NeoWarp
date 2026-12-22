@@ -581,7 +581,8 @@ func (s *Session) Send(ctx context.Context, req adapters.PromptRequest) error {
 	}
 	s.mu.Unlock()
 	if err != nil {
-		if s.spec.Agent == "antigravity" && IsAntigravitySessionLost(err.Error(), sessID) {
+		sessionLost := s.spec.Agent == "antigravity" && IsAntigravitySessionLost(err.Error(), sessID)
+		if sessionLost {
 			s.emitSessionLost(err.Error())
 		}
 		classified := classifyACPError(err)
@@ -604,6 +605,9 @@ func (s *Session) Send(ctx context.Context, req adapters.PromptRequest) error {
 					Detail:    classified.Error(),
 				})
 			}
+		}
+		if !req.Steer && !sessionLost && (remaining > 0 || hadSuccess) {
+			return nil
 		}
 		return classified
 	}

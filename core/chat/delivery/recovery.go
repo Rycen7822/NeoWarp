@@ -226,6 +226,13 @@ func (m *Manager) RecoverOnRestart(
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `
+			UPDATE chat_items SET lifecycle_state = 'cancelled', updated_at = ?
+			WHERE session_id = ? AND epoch = ? AND kind IN ('approval', 'question') AND lifecycle_state = 'pending'`,
+			nowRaw, sessionID, epoch,
+		); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `
 			UPDATE chat_state SET active_turn_item_id = ''
 			WHERE session_id = ? AND epoch = ?`, sessionID, epoch,
 		); err != nil {

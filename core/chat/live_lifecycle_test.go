@@ -1440,3 +1440,315 @@ func TestLiveSyncModelBackToDefault(t *testing.T) {
 		t.Fatalf("syncLiveSessionModel calls = %v, want [:] (explicit reset to Default)", got)
 	}
 }
+
+type syncInterruptRevertSession struct {
+	id          string
+	onSend      func(ctx context.Context, req adapters.PromptRequest) error
+	onInterrupt func(ctx context.Context) error
+	onRevert    func(ctx context.Context, turnID string) error
+}
+
+func (s *syncInterruptRevertSession) SessionID() string { return s.id }
+func (s *syncInterruptRevertSession) Send(ctx context.Context, req adapters.PromptRequest) error {
+	if s.onSend != nil {
+		return s.onSend(ctx, req)
+	}
+	return nil
+}
+func (s *syncInterruptRevertSession) Interrupt(ctx context.Context) error {
+	if s.onInterrupt != nil {
+		return s.onInterrupt(ctx)
+	}
+	return nil
+}
+func (s *syncInterruptRevertSession) Revert(ctx context.Context, turnID string) error {
+	if s.onRevert != nil {
+		return s.onRevert(ctx, turnID)
+	}
+	return nil
+}
+func (s *syncInterruptRevertSession) SetModel(context.Context, string, string) error { return nil }
+func (s *syncInterruptRevertSession) SetPermissionMode(context.Context, adapters.PermissionMode) error {
+	return nil
+}
+func (s *syncInterruptRevertSession) Close(context.Context) error { return nil }
+
+func TestClearSessionConcurrentToolEndAndPendingPrompt(t *testing.T) {
+	ctx := context.Background()
+	db := openChatTestDB(t)
+	inSend := make(chan struct{}, 2)
+	promptReady := make(chan struct{}, 1)
+	var onEvent func(adapters.SessionEvent)
+	var svc *Service
+	var err error
+	svc, err = NewService(ServiceOptions{
+		DB:                 db,
+		AttachmentsDir:     filepath.Join(t.TempDir(), "att"),
+		EnableLiveAdapters: true,
+		AdapterFactory: func(string) (adapters.Adapter, error) {
+			return &coldOpenAdapter{
+				openFn: func(_ context.Context, cfg adapters.SessionConfig) (adapters.LiveSession, error) {
+					onEvent = cfg.OnEvent
+					return &syncInterruptRevertSession{
+						id: "p-clr",
+						onSend: func(sctx context.Context, req adapters.PromptRequest) error {
+							cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnStarted, TurnID: "t-1"})
+							if req.Text == "with-prompt" {
+								go func() {
+									_, _ = cfg.OnInboundRequest(sctx, adapters.InboundRequest{
+										RequestID: "req-clr", Kind: "permission", ToolName: "bash",
+										Payload: json.RawMessage(`{"toolName":"bash","command":"echo 1"}`),
+									})
+								}()
+								go func() {
+									for i := 0; i < 100; i++ {
+										if ps, _ := svc.ListPrompts(ctx, "s-clr"); len(ps) > 0 {
+											select {
+											case promptReady <- struct{}{}:
+											default:
+											}
+											return
+										}
+										time.Sleep(10 * time.Millisecond)
+									}
+								}()
+							}
+							select {
+							case inSend <- struct{}{}:
+							default:
+							}
+							return nil
+						},
+					}, nil
+				},
+			}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	t.Cleanup(svc.Close)
+
+	if _, err := svc.CreateSession(ctx, CreateSessionRequest{ID: "s-clr", WorkspaceDir: t.TempDir(), ProviderKind: "codex"}); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if _, err := svc.Send(ctx, SendRequest{SessionID: "s-clr", Text: "with-prompt"}); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	<-inSend
+	select {
+	case <-promptReady:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for pending prompt")
+	}
+
+	evDone := make(chan struct{})
+	clrDone := make(chan error, 1)
+	start := make(chan struct{})
+	go func() {
+		defer close(evDone)
+		<-start
+		for i := 0; i < 20; i++ {
+			onEvent(adapters.SessionEvent{
+				Kind: adapters.EventToolEnd, TurnID: "t-1", ItemID: fmt.Sprintf("tool-%d", i),
+				ToolName: "bash", RawOutput: json.RawMessage(`{"output":"ok"}`),
+			})
+		}
+	}()
+	go func() {
+		<-start
+		_, cerr := svc.ClearSession(ctx, "s-clr")
+		clrDone <- cerr
+	}()
+	close(start)
+
+	select {
+	case cerr := <-clrDone:
+		if cerr != nil {
+			t.Fatalf("ClearSession: %v", cerr)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("ClearSession deadlocked with concurrent EventToolEnd")
+	}
+	<-evDone
+
+	res, err := svc.Send(ctx, SendRequest{SessionID: "s-clr", Text: "after-clear"})
+	if err != nil {
+		t.Fatalf("Send after clear: %v", err)
+	}
+	if res.Admission.Outcome != delivery.AdmissionImmediate {
+		t.Fatalf("post-clear Send outcome = %q, want immediate", res.Admission.Outcome)
+	}
+}
+
+func TestStopAndRewindReleaseSendMuBeforeProviderRPC(t *testing.T) {
+	ctx := context.Background()
+	db := openChatTestDB(t)
+	inSend := make(chan struct{}, 2)
+	var svc *Service
+	var err error
+	svc, err = NewService(ServiceOptions{
+		DB:                 db,
+		AttachmentsDir:     filepath.Join(t.TempDir(), "att"),
+		EnableLiveAdapters: true,
+		AdapterFactory: func(string) (adapters.Adapter, error) {
+			return &coldOpenAdapter{
+				openFn: func(_ context.Context, cfg adapters.SessionConfig) (adapters.LiveSession, error) {
+					return &syncInterruptRevertSession{
+						id: "p-rpc",
+						onSend: func(_ context.Context, _ adapters.PromptRequest) error {
+							cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnStarted, TurnID: "turn-1"})
+							select {
+							case inSend <- struct{}{}:
+							default:
+							}
+							return nil
+						},
+						onInterrupt: func(ictx context.Context) error {
+							svc.PersistItem(ictx, "s-rpc", "epoch-1", "during-int", "turn-1", chatjournal.ItemKindStatus, "system", "completed", "ok")
+							return nil
+						},
+						onRevert: func(rctx context.Context, _ string) error {
+							svc.PersistItem(rctx, "s-rpc", "epoch-1", "during-rev", "turn-1", chatjournal.ItemKindStatus, "system", "completed", "ok")
+							return nil
+						},
+					}, nil
+				},
+			}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	t.Cleanup(svc.Close)
+
+	if _, err := svc.CreateSession(ctx, CreateSessionRequest{ID: "s-rpc", WorkspaceDir: t.TempDir(), ProviderKind: "codex"}); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if _, err := svc.Send(ctx, SendRequest{SessionID: "s-rpc", MessageID: "m-1", Text: "run"}); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	<-inSend
+
+	stopCtx, stopCancel := context.WithTimeout(ctx, 2*time.Second)
+	defer stopCancel()
+	if err := svc.StopSession(stopCtx, "s-rpc"); err != nil {
+		t.Fatalf("StopSession: %v", err)
+	}
+
+	rewCtx, rewCancel := context.WithTimeout(ctx, 2*time.Second)
+	defer rewCancel()
+	if _, err := svc.RewindSession(rewCtx, RewindRequest{SessionID: "s-rpc", ItemID: "m-1"}); err != nil {
+		t.Fatalf("RewindSession: %v", err)
+	}
+}
+
+func TestSendImmediateTargetAgentQueuedCommitAndExplicitFalseOptions(t *testing.T) {
+	ctx := context.Background()
+	db := openChatTestDB(t)
+	var mu sync.Mutex
+	var dispatches []struct {
+		provider string
+		fast     *bool
+		plan     *bool
+	}
+	turnDone := make(chan struct{}, 4)
+
+	svc, err := NewService(ServiceOptions{
+		DB:                 db,
+		AttachmentsDir:     filepath.Join(t.TempDir(), "att"),
+		EnableLiveAdapters: true,
+		AdapterFactory: func(provider string) (adapters.Adapter, error) {
+			return &coldOpenAdapter{
+				openFn: func(_ context.Context, cfg adapters.SessionConfig) (adapters.LiveSession, error) {
+					return &syncInterruptRevertSession{
+						id: provider + "-sess",
+						onSend: func(_ context.Context, req adapters.PromptRequest) error {
+							mu.Lock()
+							dispatches = append(dispatches, struct {
+								provider string
+								fast     *bool
+								plan     *bool
+							}{provider: provider, fast: req.Fast, plan: req.PlanMode})
+							mu.Unlock()
+							cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnStarted, TurnID: "t-" + provider})
+							cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnCompleted, TurnID: "t-" + provider})
+							turnDone <- struct{}{}
+							return nil
+						},
+					}, nil
+				},
+			}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	t.Cleanup(svc.Close)
+
+	if _, err := svc.CreateSession(ctx, CreateSessionRequest{ID: "s-sw", WorkspaceDir: t.TempDir(), ProviderKind: "codex"}); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	on, off := true, false
+	if _, err := svc.UpdateSessionOptions(ctx, UpdateSessionOptionsRequest{SessionID: "s-sw", Fast: &on, PlanMode: &on}); err != nil {
+		t.Fatalf("UpdateSessionOptions(on): %v", err)
+	}
+	if _, err := svc.UpdateSessionOptions(ctx, UpdateSessionOptionsRequest{SessionID: "s-sw", Fast: &off, PlanMode: &off}); err != nil {
+		t.Fatalf("UpdateSessionOptions(off): %v", err)
+	}
+	if _, err := svc.Send(ctx, SendRequest{SessionID: "s-sw", Text: "imm-switch", TargetAgent: "claude"}); err != nil {
+		t.Fatalf("Send immediate switch: %v", err)
+	}
+	<-turnDone
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if snap, _ := svc.GetSession(ctx, "s-sw"); !snap.Busy && snap.Session.ProviderHandoffJSON == "" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	snap, err := svc.GetSession(ctx, "s-sw")
+	if err != nil {
+		t.Fatalf("GetSession: %v", err)
+	}
+	if snap.Session.ProviderKind != "claude" || snap.Session.ProviderHandoffJSON != "" {
+		t.Fatalf("immediate TargetAgent switch did not commit: provider=%q handoff=%q",
+			snap.Session.ProviderKind, snap.Session.ProviderHandoffJSON)
+	}
+
+	if _, err := svc.Send(ctx, SendRequest{
+		SessionID: "s-sw", MessageID: "q-back", Text: "queued-back", TargetAgent: "codex", ForceQueue: true,
+	}); err != nil {
+		t.Fatalf("Send queued: %v", err)
+	}
+	qList, err := svc.ListQueue(ctx, "s-sw", "")
+	if err != nil {
+		t.Fatalf("ListQueue: %v", err)
+	}
+	if _, err := svc.SendAllQueue(ctx, SendAllQueueRequest{SessionID: "s-sw", ExpectedRevision: qList.QueueRevision}); err != nil {
+		t.Fatalf("SendAllQueue: %v", err)
+	}
+	<-turnDone
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if snap, _ = svc.GetSession(ctx, "s-sw"); !snap.Busy && snap.Session.ProviderHandoffJSON == "" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if snap.Session.ProviderKind != "codex" || snap.Session.ProviderHandoffJSON != "" {
+		t.Fatalf("SendAllQueue cross-agent switch did not commit: provider=%q handoff=%q",
+			snap.Session.ProviderKind, snap.Session.ProviderHandoffJSON)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(dispatches) != 2 || dispatches[0].provider != "claude" || dispatches[1].provider != "codex" {
+		t.Fatalf("unexpected dispatches: %+v", dispatches)
+	}
+	for i, d := range dispatches {
+		if d.fast == nil || *d.fast || d.plan == nil || *d.plan {
+			t.Fatalf("dispatch %d expected explicit &false for fast/plan, got fast=%v plan=%v", i, d.fast, d.plan)
+		}
+	}
+}

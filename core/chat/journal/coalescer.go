@@ -257,6 +257,12 @@ func (c *DeltaCoalescer) FlushAll() bool {
 	keys := append([]string(nil), c.order...)
 	c.mu.Unlock()
 
+	if len(keys) == 0 {
+		c.emitMu.Lock()
+		c.emitMu.Unlock()
+		return true
+	}
+
 	allOK := true
 	for _, key := range keys {
 		if !c.Flush(key) {

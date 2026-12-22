@@ -785,3 +785,33 @@ func TestSteerQueuedCardAtomicAndClaimNextQueued(t *testing.T) {
 		t.Fatalf("second ClaimNextQueued must be blocked by in-flight submission: (%+v, %v)", second, err)
 	}
 }
+
+func TestRecoverOnRestartCancelsPendingPrompts(t *testing.T) {
+	ctx := context.Background()
+	db, mgr, _ := openDeliveryTestDB(t)
+
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO chat_items (
+			session_id, epoch, item_id, ordinal, revision, sequence,
+			kind, role, lifecycle_state, payload_json, created_at, updated_at
+		) VALUES ('s-1', 'ep-1', 'prm-orphan', 1, 1, 1, 'approval', 'system', 'pending', '{"text":"approve?"}', '', '')`); err != nil {
+		t.Fatalf("seed pending prompt: %v", err)
+	}
+	evidence := &DeathEvidence{Kind: DeathExitObserved, OwnerFence: 1, HasOwnerFence: true, ObservedAt: time.Now().UTC()}
+	if _, err := mgr.RecoverOnRestart(ctx, "s-1", "ep-1", 1, evidence, nil); err != nil {
+		t.Fatalf("RecoverOnRestart: %v", err)
+	}
+	res, err := mgr.AdmitSend(ctx, SendRequest{
+		SessionID:   "s-1",
+		Epoch:       "ep-1",
+		MessageID:   "m-after-restart",
+		Text:        "hello",
+		PayloadJSON: `{"text":"hello"}`,
+	})
+	if err != nil {
+		t.Fatalf("AdmitSend: %v", err)
+	}
+	if res.Outcome != AdmissionImmediate {
+		t.Fatalf("expected AdmissionImmediate after restart recovery, got %q", res.Outcome)
+	}
+}

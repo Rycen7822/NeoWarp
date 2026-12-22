@@ -615,6 +615,9 @@ func (s *Service) Send(ctx context.Context, req SendRequest) (SendResult, error)
 		return SendResult{}, fmt.Errorf("%w: session_id is required", ErrInvalidArgument)
 	}
 	var out SendResult
+	var dispatch *liveDispatchInput
+	var dividerWire *chatjournal.WireItem
+	var detachedLive adapters.LiveSession
 	err := s.withOpenSession(ctx, req.SessionID, func(sess chatjournal.Session) error {
 		state, err := s.journal.GetState(ctx, req.SessionID)
 		if err != nil {
@@ -674,6 +677,37 @@ func (s *Service) Send(ctx context.Context, req SendRequest) (SendResult, error)
 		}
 		turnRunning := s.isTurnRunning(sess.ID) || strings.TrimSpace(state.ActiveTurnItemID) != ""
 		if res.Outcome == delivery.AdmissionImmediate {
+			if res.SteerTurnItemID == "" && targetAgent != "" &&
+				!strings.EqualFold(targetAgent, strings.TrimSpace(sess.ProviderKind)) {
+				sw, serr := handoff.PrepareHarnessSwitch(ctx, s.db, nil, handoff.HarnessSwitchRequest{
+					SessionID:              sess.ID,
+					TargetProvider:         targetAgent,
+					TargetModel:            strings.TrimSpace(req.Model),
+					RequestedPermission:    res.EffectiveMode,
+					TargetSupportsApproval: targetSupportsApproval,
+					ExcludeSubmissionMsgID: msgID,
+				})
+				if serr != nil {
+					s.setSubmissionDispatchState(ctx, sess.ID, state.Epoch, msgID, "rejected")
+					return serr
+				}
+				dividerWire = buildHarnessSwitchDividerWire(sw)
+				_, _ = s.delivery.AutoResumeUsageLimitOnAgentSwitch(
+					ctx, sess.ID, sw.FromProvider, sw.ToProvider, state.LastSequence,
+				)
+				opts := s.loadSessionOptions(ctx, sess.ID)
+				opts.Model = strings.TrimSpace(req.Model)
+				opts.Effort = ""
+				opts.Fast = false
+				_ = s.saveSessionOptions(ctx, sess.ID, opts)
+				detachedLive = s.detachLiveSession(sess.ID, false)
+				if refreshed, gerr := s.journal.GetSession(ctx, sess.ID); gerr == nil {
+					sess = refreshed
+				}
+				if updatedState, gerr := s.journal.GetState(ctx, sess.ID); gerr == nil {
+					state = updatedState
+				}
+			}
 			opts := s.loadSessionOptions(ctx, sess.ID)
 			model := strings.TrimSpace(req.Model)
 			if model == "" {
@@ -684,13 +718,13 @@ func (s *Service) Send(ctx context.Context, req SendRequest) (SendResult, error)
 				effort = opts.Effort
 			}
 			fast := req.Fast
-			if fast == nil && opts.Fast {
-				v := true
+			if fast == nil {
+				v := opts.Fast
 				fast = &v
 			}
 			planMode := req.PlanMode
-			if planMode == nil && strings.EqualFold(strings.TrimSpace(state.InteractionMode), "plan") {
-				v := true
+			if planMode == nil {
+				v := strings.EqualFold(strings.TrimSpace(state.InteractionMode), "plan")
 				planMode = &v
 			}
 			userTurnID := res.SteerTurnItemID
@@ -716,7 +750,7 @@ func (s *Service) Send(ctx context.Context, req SendRequest) (SendResult, error)
 			if s.liveAdaptersEnabled() {
 				turnRunning = true
 			}
-			s.startLiveDispatch(liveDispatchInput{
+			dispatch = &liveDispatchInput{
 				Session:        sess,
 				Epoch:          state.Epoch,
 				MessageID:      msgID,
@@ -728,7 +762,7 @@ func (s *Service) Send(ctx context.Context, req SendRequest) (SendResult, error)
 				Fast:           fast,
 				PlanMode:       planMode,
 				Steer:          mode == delivery.ModeSteer,
-			})
+			}
 		}
 		out = SendResult{
 			SessionID:   sess.ID,
@@ -739,13 +773,26 @@ func (s *Service) Send(ctx context.Context, req SendRequest) (SendResult, error)
 		}
 		return nil
 	})
-	return out, err
+	if detachedLive != nil {
+		_ = detachedLive.Close(ctx)
+	}
+	if err != nil {
+		return SendResult{}, err
+	}
+	if dividerWire != nil {
+		s.emitWireBatch(out.SessionID, out.Epoch, []chatjournal.WireItem{*dividerWire}, out.TurnRunning)
+	}
+	if dispatch != nil {
+		s.startLiveDispatch(*dispatch)
+	}
+	return out, nil
 }
 
 func (s *Service) StopSession(ctx context.Context, sessionID string) error {
 	var settled []PendingPrompt
 	var stateEpoch string
 	var wasBusy bool
+	var liveToInterrupt adapters.LiveSession
 	err := s.withOpenSession(ctx, sessionID, func(_ chatjournal.Session) error {
 		state, err := s.journal.GetState(ctx, sessionID)
 		if err != nil {
@@ -758,7 +805,7 @@ func (s *Service) StopSession(ctx context.Context, sessionID string) error {
 		}
 		hadDispatch := s.cancelLiveDispatches(sessionID, true)
 		wasBusy = hadDispatch || s.isTurnRunning(sessionID) || strings.TrimSpace(state.ActiveTurnItemID) != ""
-		s.interruptLiveSession(ctx, sessionID)
+		liveToInterrupt, _ = s.currentLiveSession(sessionID)
 		s.rejectPendingSubmissions(ctx, sessionID, state.Epoch, delivery.NotAnsweredBeforeStopReason)
 		if err := s.clearActiveTurnState(ctx, sessionID); err != nil {
 			return err
@@ -770,6 +817,9 @@ func (s *Service) StopSession(ctx context.Context, sessionID string) error {
 	})
 	if len(settled) > 0 {
 		s.recordSettledPrompts(ctx, settled)
+	}
+	if err == nil && liveToInterrupt != nil {
+		_ = liveToInterrupt.Interrupt(ctx)
 	}
 	if err == nil {
 		if !s.finalizeStoppedLiveTurn(ctx, sessionID) && wasBusy {
@@ -783,40 +833,42 @@ func (s *Service) RewindSession(ctx context.Context, req RewindRequest) (checkpo
 	if strings.TrimSpace(req.SessionID) == "" || strings.TrimSpace(req.ItemID) == "" {
 		return checkpoints.RewindResult{}, fmt.Errorf("%w: session_id and item_id are required", ErrInvalidArgument)
 	}
-	var res checkpoints.RewindResult
-	var settled []PendingPrompt
-	err := s.withOpenSession(ctx, req.SessionID, func(_ chatjournal.Session) error {
-		opID := strings.TrimSpace(req.OperationID)
-		if opID == "" {
-			opID = newChatID("rew")
-		}
-		callerKey := strings.TrimSpace(req.CallerKey)
-		if callerKey == "" {
-			callerKey = "rpc"
-		}
-		s.FlushStream(req.SessionID)
-		var rerr error
-		res, rerr = s.rewinder.ExecuteRewind(ctx, checkpoints.RewindRequest{
-			OperationID:   opID,
-			CallerKey:     callerKey,
-			SessionID:     req.SessionID,
-			ItemID:        req.ItemID,
-			ExpectedEpoch: req.ExpectedEpoch,
-			RestoreFiles:  req.effectiveRestoreFiles(),
-		}, checkpoints.RewindHooks{
-			RevertProvider: s.revertProvider,
-		})
-		if rerr == nil && res.Phase == checkpoints.PhaseCompleted {
-			s.cancelLiveDispatches(req.SessionID, false)
-			s.liveMu.Lock()
-			delete(s.liveTurns, req.SessionID)
-			s.liveMu.Unlock()
-			if s.prompts != nil {
-				settled = s.prompts.CancelSession(req.SessionID, "session rewound")
-			}
-		}
-		return rerr
+	if err := s.withOpenSession(ctx, req.SessionID, func(_ chatjournal.Session) error {
+		return nil
+	}); err != nil {
+		return checkpoints.RewindResult{}, err
+	}
+	opID := strings.TrimSpace(req.OperationID)
+	if opID == "" {
+		opID = newChatID("rew")
+	}
+	callerKey := strings.TrimSpace(req.CallerKey)
+	if callerKey == "" {
+		callerKey = "rpc"
+	}
+	s.FlushStream(req.SessionID)
+	res, err := s.rewinder.ExecuteRewind(ctx, checkpoints.RewindRequest{
+		OperationID:   opID,
+		CallerKey:     callerKey,
+		SessionID:     req.SessionID,
+		ItemID:        req.ItemID,
+		ExpectedEpoch: req.ExpectedEpoch,
+		RestoreFiles:  req.effectiveRestoreFiles(),
+	}, checkpoints.RewindHooks{
+		RevertProvider: s.revertProvider,
 	})
+	var settled []PendingPrompt
+	if err == nil && res.Phase == checkpoints.PhaseCompleted {
+		s.sendMu.Lock()
+		s.cancelLiveDispatches(req.SessionID, false)
+		s.liveMu.Lock()
+		delete(s.liveTurns, req.SessionID)
+		s.liveMu.Unlock()
+		if s.prompts != nil {
+			settled = s.prompts.CancelSession(req.SessionID, "session rewound")
+		}
+		s.sendMu.Unlock()
+	}
 	if len(settled) > 0 {
 		s.emitSettledPromptWires(settled)
 	}
@@ -975,6 +1027,7 @@ func (s *Service) ClearSession(ctx context.Context, sessionID string) (ClearSess
 	var dividerWire chatjournal.WireItem
 	var detachedLive adapters.LiveSession
 	var settled []PendingPrompt
+	var forgetIDs []string
 	err := s.withOpenSession(ctx, sessID, func(_ chatjournal.Session) error {
 		s.FlushStream(sessID)
 		if s.prompts != nil {
@@ -982,24 +1035,18 @@ func (s *Service) ClearSession(ctx context.Context, sessionID string) (ClearSess
 		}
 		s.cancelLiveDispatches(sessID, true)
 		activeTurn := s.currentLiveTurn(sessID)
-		s.interruptLiveSession(ctx, sessID)
 		detachedLive = s.detachLiveSession(sessID, false)
 		if activeTurn != nil {
-			activeTurn.toolEmitMu.Lock()
 			activeTurn.mu.Lock()
 			activeTurn.finished = true
 			activeTurn.active = false
 			activeTurn.stopped = true
 			activeTurn.activeText = nil
-			forgetIDs := make([]string, 0, len(activeTurn.order))
+			forgetIDs = make([]string, 0, len(activeTurn.order))
 			for _, ent := range activeTurn.order {
 				forgetIDs = append(forgetIDs, ent.itemID)
 			}
 			activeTurn.mu.Unlock()
-			if len(forgetIDs) > 0 {
-				s.forgetStreamItems(sessID, forgetIDs...)
-			}
-			activeTurn.toolEmitMu.Unlock()
 		}
 
 		state, err := s.journal.GetState(ctx, sessID)
@@ -1010,7 +1057,7 @@ func (s *Service) ClearSession(ctx context.Context, sessionID string) (ClearSess
 		nowRaw := chatjournal.FormatTime(now)
 		_, _ = s.db.ExecContext(ctx, `
 			UPDATE chat_items SET lifecycle_state = 'cancelled', updated_at = ?
-			WHERE session_id = ? AND epoch = ? AND lifecycle_state = 'running'`,
+			WHERE session_id = ? AND epoch = ? AND lifecycle_state IN ('running', 'pending')`,
 			nowRaw, sessID, state.Epoch,
 		)
 		s.rejectPendingSubmissions(ctx, sessID, state.Epoch, delivery.NotAnsweredBeforeStopReason)
@@ -1097,7 +1144,11 @@ func (s *Service) ClearSession(ctx context.Context, sessionID string) (ClearSess
 		}
 		return nil
 	})
+	if len(forgetIDs) > 0 {
+		s.forgetStreamItems(sessID, forgetIDs...)
+	}
 	if detachedLive != nil {
+		_ = detachedLive.Interrupt(ctx)
 		_ = detachedLive.Close(ctx)
 	}
 	if err != nil {
@@ -1389,6 +1440,7 @@ func (s *Service) SendAllQueue(ctx context.Context, req SendAllQueueRequest) (de
 				TargetProvider:         targetAgent,
 				RequestedPermission:    effPerm,
 				TargetSupportsApproval: AgentSupportsApproval(targetAgent),
+				ExcludeSubmissionMsgID: res.SubmissionMessageID,
 			}); serr == nil {
 				dividerWire = buildHarnessSwitchDividerWire(sw)
 				opts := s.loadSessionOptions(ctx, sess.ID)
@@ -1513,7 +1565,7 @@ func (s *Service) RecoverOnRestart(ctx context.Context) error {
 			)
 			OR EXISTS (
 				SELECT 1 FROM chat_items ci
-				WHERE ci.session_id = cs.id AND ci.epoch = st.epoch AND ci.lifecycle_state = 'running'
+				WHERE ci.session_id = cs.id AND ci.epoch = st.epoch AND ci.lifecycle_state IN ('running', 'pending')
 			)
 			OR EXISTS (
 				SELECT 1 FROM chat_edit_leases el
@@ -1587,6 +1639,7 @@ func (s *Service) tryDrainNextQueued(ctx context.Context, sessionID, explicitEpo
 				TargetProvider:         card.TargetAgent,
 				RequestedPermission:    effPerm,
 				TargetSupportsApproval: AgentSupportsApproval(card.TargetAgent),
+				ExcludeSubmissionMsgID: card.MessageID,
 			}); serr == nil {
 				dividerWire = buildHarnessSwitchDividerWire(sw)
 				opts := s.loadSessionOptions(ctx, sessionID)
@@ -1928,14 +1981,10 @@ func (s *Service) resolveDispatchOptions(
 	opts := s.loadSessionOptions(ctx, sessionID)
 	model = opts.Model
 	effort = opts.Effort
-	if opts.Fast {
-		v := true
-		fast = &v
-	}
-	if strings.EqualFold(strings.TrimSpace(interactionMode), "plan") {
-		v := true
-		planMode = &v
-	}
+	fastVal := opts.Fast
+	fast = &fastVal
+	planVal := strings.EqualFold(strings.TrimSpace(interactionMode), "plan")
+	planMode = &planVal
 	if strings.TrimSpace(cardOptionsJSON) == "" || cardOptionsJSON == "{}" {
 		return model, effort, fast, planMode
 	}

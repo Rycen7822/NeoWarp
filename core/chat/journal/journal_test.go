@@ -614,3 +614,53 @@ func TestReadHistoryPagePopulatesLatestTurnBeyondPageLimit(t *testing.T) {
 		t.Fatalf("expected settled LatestTurn beyond page limit, got %+v", page.LatestTurn)
 	}
 }
+
+func TestDeltaCoalescerFlushAllWaitsAfterForget(t *testing.T) {
+	inEmit := make(chan struct{})
+	releaseEmit := make(chan struct{})
+	var mu sync.Mutex
+	var order []string
+
+	c := NewDeltaCoalescer(DeltaCoalescerOptions{
+		Window: time.Hour,
+		Emit: func(key string, snap DeltaSnapshot) bool {
+			close(inEmit)
+			<-releaseEmit
+			mu.Lock()
+			order = append(order, key+":"+snap.Text)
+			mu.Unlock()
+			return true
+		},
+	})
+	defer c.Close()
+
+	c.Append("t1", "running")
+	flush1 := make(chan struct{})
+	go func() {
+		defer close(flush1)
+		c.FlushAll()
+	}()
+	<-inEmit
+
+	c.Forget("t1")
+	flush2 := make(chan struct{})
+	go func() {
+		defer close(flush2)
+		c.FlushAll()
+	}()
+
+	select {
+	case <-flush2:
+		t.Fatal("FlushAll returned before in-flight Emit finished after Forget")
+	case <-time.After(60 * time.Millisecond):
+	}
+	close(releaseEmit)
+	<-flush1
+	<-flush2
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(order) != 1 || order[0] != "t1:running" {
+		t.Fatalf("unexpected emit order: %v", order)
+	}
+}

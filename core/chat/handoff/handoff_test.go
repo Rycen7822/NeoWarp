@@ -713,3 +713,74 @@ func TestChainedForkIsolationPortableFallbackAndSnapshotImmutability(t *testing.
 		t.Fatalf("expected dynamically extended fence in prompt: %q", snap2.Prompt)
 	}
 }
+
+func TestPrepareHarnessSwitchCarryoverABAAndExcludeSubmission(t *testing.T) {
+	ctx := context.Background()
+	db := openHandoffTestDB(t)
+	jst, err := journal.NewStore(journal.StoreOptions{Writer: db, Reader: db})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 4, 15, 12, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+
+	if err := jst.CreateSession(ctx, journal.Session{ID: "s-src", WorkspaceDir: "/repo", ProviderKind: "codex"}, "ep-1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := jst.UpsertItem(ctx, journal.Item{
+		SessionID: "s-src", Epoch: "ep-1", ItemID: "u1", Ordinal: 1, Sequence: 1,
+		Kind: journal.ItemKindMessage, Role: "user", PayloadJSON: `{"text":"CARRYOVER_SECRET"}`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ExecuteFork(ctx, db, clock, ForkRequest{
+		SourceSessionID: "s-src", NewSessionID: "s-fork", ThroughItemID: "u1",
+		Capability: ForkCapability{Preferred: ForkTierPortable, AllowPortableFallback: true},
+	}); err != nil {
+		t.Fatalf("ExecuteFork: %v", err)
+	}
+
+	if _, err := PrepareHarnessSwitch(ctx, db, clock, HarnessSwitchRequest{
+		SessionID: "s-fork", TargetProvider: "claude", RequestedPermission: delivery.PermissionAsk, TargetSupportsApproval: true,
+	}); err != nil {
+		t.Fatalf("switch codex->claude: %v", err)
+	}
+	back, err := PrepareHarnessSwitch(ctx, db, clock, HarnessSwitchRequest{
+		SessionID: "s-fork", TargetProvider: "codex", RequestedPermission: delivery.PermissionAsk, TargetSupportsApproval: true,
+	})
+	if err != nil {
+		t.Fatalf("switch claude->codex: %v", err)
+	}
+	if back.RestoredOriginal || !back.ContextRequired {
+		t.Fatalf("portable fork A->B->A must keep ContextRequired=true, got %+v", back)
+	}
+
+	forkState, err := jst.GetState(ctx, "s-fork")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO chat_submissions (
+			session_id, epoch, message_id, attempt_seq, current, dispatch_state, payload_json, created_at, updated_at
+		) VALUES ('s-fork', ?, 'sub-1', 1, 1, 'pending', '{"text":"go"}', ?, ?)`,
+		forkState.Epoch, journal.FormatTime(now), journal.FormatTime(now),
+	); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := PrepareHarnessSwitch(ctx, db, clock, HarnessSwitchRequest{
+		SessionID: "s-fork", TargetProvider: "claude", RequestedPermission: delivery.PermissionAsk,
+		TargetSupportsApproval: true, ExcludeSubmissionMsgID: "sub-1",
+	}); err != nil {
+		t.Fatalf("PrepareHarnessSwitch(ExcludeSubmissionMsgID): %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `
+		UPDATE chat_submissions SET dispatch_state = 'accepted'
+		WHERE session_id = 's-fork' AND epoch = ? AND message_id = 'sub-1' AND current = 1`,
+		forkState.Epoch,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if err := CommitHarnessSwitch(ctx, db, clock, "s-fork", "claude-1"); err != nil {
+		t.Fatalf("CommitHarnessSwitch after ExcludeSubmissionMsgID: %v", err)
+	}
+}

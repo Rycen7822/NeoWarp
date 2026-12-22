@@ -89,8 +89,12 @@ func (s *Service) getOrCreateStream(sessionID, epoch string) *sessionStream {
 			st.emitMu.Lock()
 			defer st.emitMu.Unlock()
 			st.mu.Lock()
-			meta := st.meta[itemID]
+			meta, ok := st.meta[itemID]
 			curEpoch := st.epoch
+			if !ok || meta.kind == "" {
+				st.mu.Unlock()
+				return true
+			}
 			if meta.kind != chatjournal.ItemKindToolCall && strings.TrimSpace(snap.Text) == "" {
 				st.mu.Unlock()
 				return true
@@ -387,10 +391,12 @@ func (s *Service) forgetStreamItems(sessionID string, itemIDs ...string) {
 		st.protectedMu.Lock()
 		delete(st.protected, id)
 		st.protectedMu.Unlock()
+		st.emitMu.Lock()
 		st.mu.Lock()
 		delete(st.meta, id)
 		delete(st.lastEmittedText, id)
 		st.mu.Unlock()
+		st.emitMu.Unlock()
 	}
 }
 

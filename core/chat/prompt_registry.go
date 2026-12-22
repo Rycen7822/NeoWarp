@@ -797,23 +797,21 @@ func (s *Service) handleLiveInboundRequest(
 	if err != nil {
 		return adapters.InboundDecision{Cancel: true, Reason: err.Error()}, err
 	}
-	if reqCtx.Err() != nil || s.isSessionClosed(sessionID) {
-		return adapters.InboundDecision{Cancel: true, Reason: "session closed"}, reqCtx.Err()
+	if reqCtx.Err() != nil || s.isSessionClosed(sessionID) || s.prompts.sessionGeneration(sessionID) != startGen {
+		return adapters.InboundDecision{Cancel: true, Reason: "session stopped"}, context.Canceled
 	}
 	s.persistAndEmitPrompt(reqCtx, prepared, true)
 	if reqCtx.Err() != nil || s.isSessionClosed(sessionID) {
+		if !s.isSessionClosed(sessionID) {
+			s.cancelPersistedPrompt(prepared, "session stopped")
+		}
 		return adapters.InboundDecision{Cancel: true, Reason: "session closed"}, reqCtx.Err()
 	}
 
 	_, entry, err := s.prompts.registerAtGen(prepared, startGen)
 	if err != nil {
-		if !errors.Is(err, ErrSessionClosed) && !errors.Is(err, context.Canceled) && !s.isSessionClosed(sessionID) {
-			now := s.prompts.nowFn()
-			prepared.Status, prepared.SettledAt = PromptStatusCancelled, &now
-			prepared.Resolution = &PromptResolution{
-				PromptID: prepared.PromptID, SessionID: prepared.SessionID, Decision: "cancel", Feedback: err.Error(),
-			}
-			s.recordSettledPromptsTimeout(prepared)
+		if !errors.Is(err, ErrSessionClosed) && !s.isSessionClosed(sessionID) {
+			s.cancelPersistedPrompt(prepared, err.Error())
 		}
 		return adapters.InboundDecision{Cancel: true, Reason: err.Error()}, err
 	}
@@ -829,6 +827,33 @@ func (s *Service) handleLiveInboundRequest(
 		s.recordSettledPromptsTimeout(settled)
 	}
 	return dec, waitErr
+}
+
+func (s *Service) cancelPersistedPrompt(p PendingPrompt, reason string) {
+	if s == nil || s.db == nil || strings.TrimSpace(p.PromptID) == "" {
+		return
+	}
+	now := s.prompts.nowFn()
+	p.Status = PromptStatusCancelled
+	p.SettledAt = &now
+	p.Resolution = &PromptResolution{
+		PromptID:  p.PromptID,
+		SessionID: p.SessionID,
+		Decision:  "cancel",
+		Feedback:  reason,
+	}
+	item := promptWireItem(p)
+	bgCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	s.sendMu.Lock()
+	_, _ = s.db.ExecContext(bgCtx, `
+		UPDATE chat_items
+		SET lifecycle_state = 'cancelled', payload_json = ?, updated_at = ?
+		WHERE session_id = ? AND epoch = ? AND item_id = ? AND lifecycle_state = 'pending'`,
+		item.PayloadJSON, chatjournal.FormatTime(now), p.SessionID, p.Epoch, p.PromptID,
+	)
+	s.sendMu.Unlock()
+	s.emitSettledPromptWires([]PendingPrompt{p})
 }
 
 func (s *Service) recordSettledPromptsTimeout(settled ...PendingPrompt) {

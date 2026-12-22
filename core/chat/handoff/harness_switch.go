@@ -37,6 +37,7 @@ type HarnessSwitchRequest struct {
 	TargetModel            string
 	RequestedPermission    delivery.PermissionMode
 	TargetSupportsApproval bool
+	ExcludeSubmissionMsgID string
 }
 
 type HarnessSwitchResult struct {
@@ -178,15 +179,24 @@ func PrepareHarnessSwitch(
 
 	originProvider := curProvider
 	originSessionID := curProviderSessionID
-	if !prev.CommittedOnTarget && prev.ContextRequired && prev.FromProvider != "" {
+	if !prev.CommittedOnTarget && prev.ContextRequired {
 		originProvider = prev.FromProvider
 		originSessionID = prev.PreviousSessionID
 	}
 	var maxSubRowID int64
-	if err := tx.QueryRowContext(ctx, `
-		SELECT COALESCE(MAX(rowid), 0) FROM chat_submissions WHERE session_id = ?`,
-		req.SessionID,
-	).Scan(&maxSubRowID); err != nil {
+	if excludeMsgID := strings.TrimSpace(req.ExcludeSubmissionMsgID); excludeMsgID != "" {
+		err = tx.QueryRowContext(ctx, `
+			SELECT COALESCE(MAX(rowid), 0) FROM chat_submissions
+			WHERE session_id = ? AND NOT (epoch = ? AND message_id = ? AND current = 1)`,
+			req.SessionID, epoch, excludeMsgID,
+		).Scan(&maxSubRowID)
+	} else {
+		err = tx.QueryRowContext(ctx, `
+			SELECT COALESCE(MAX(rowid), 0) FROM chat_submissions WHERE session_id = ?`,
+			req.SessionID,
+		).Scan(&maxSubRowID)
+	}
+	if err != nil {
 		return HarnessSwitchResult{}, err
 	}
 	nextHandoff := harnessHandoffRecord{
