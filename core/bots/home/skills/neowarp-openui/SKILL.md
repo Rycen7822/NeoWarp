@@ -33,7 +33,7 @@ Read **only** the specific reference file needed for your current task:
 | Need | Reference File |
 |---|---|
 | 22 vector charts, `Series`/`Slice`, confidence bands, `null` gaps | `references/charts.md` |
-| Interactive `Diagram`/`FlowGraph`, all 10 SVG primitives, raw SVG safety, LaTeX `Math` | `references/diagrams_svg_math.md` |
+| Interactive `Diagram`/`FlowGraph`, all 10 SVG primitives, SVG geometry/pitfall rules & MyGo support matrix, LaTeX `Math` | `references/diagrams_svg_math.md` |
 | Layout, overlays (`Modal`/`Popover`), controls, forms, BI widgets, `Table`/`EditableTable`, `SourceNote` | `references/widgets_forms_tables.md` |
 | All 60 pure standard-library `@Functions` (List, Math, Text, Date, Analytics) | `references/functions.md` |
 | Live read-only `Query(...)` telemetry (`stream.parse`, `process.stats`, `http.get_local`) & Warehouse/Canvas/Board CLI + `MergePatch` | `references/live_and_surfaces.md` |
