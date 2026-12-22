@@ -183,6 +183,9 @@ func chatMarkdownOnLink(actions ChatActions) func(string) {
 			}
 			return
 		}
+		if !ui.SafeToOpen(dest) {
+			return
+		}
 		if c := ui.Current(); c != nil {
 			c.OpenURL(dest)
 		}

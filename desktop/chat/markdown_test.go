@@ -1593,3 +1593,55 @@ func TestCycle3MarkdownFindImageAndLightboxGalleryRemount(t *testing.T) {
 		}
 	})
 }
+
+func TestMarkdownLinkSafetyBlocksUnsafeSchemes(t *testing.T) {
+	tok := testChatTokens()
+	opts, _ := BuildChatMarkdownOptions(tok, DefaultFontScale, nil, nil)
+	if opts == nil || opts.OnLink == nil {
+		t.Fatal("expected opts.OnLink")
+	}
+
+	md := strings.Join([]string{
+		"[Run Calc](calc.exe)",
+		"",
+		"[JS Link](javascript:alert(1))",
+		"",
+		"[Safe Web](https://example.com/docs)",
+		"",
+		"| Unsafe | UNC | Safe |",
+		"| --- | --- | --- |",
+		"| [Open CMD](file:///C:/Windows/System32/cmd.exe) | [Open UNC](\\\\host\\share\\x.exe) | [Mail](mailto:dev@example.com) |",
+	}, "\n")
+
+	tt := ui.NewTester(func() {
+		markdown.View(md, opts)
+	}, 720, 360)
+	defer tt.Close()
+	tt.Frame()
+
+	for _, label := range []string{"Run Calc", "JS Link", "Open CMD", "Open UNC"} {
+		r, ok := tt.Find(label)
+		if !ok {
+			t.Fatalf("missing link %q in texts=%v", label, tt.Texts())
+		}
+		tt.ClickAt(ui.Point{X: r.X + min(r.W/2, 12), Y: r.Y + r.H/2})
+		tt.Frame()
+	}
+	if opened := tt.OpenedURLs(); len(opened) != 0 {
+		t.Fatalf("unsafe markdown links opened unexpectedly: %q", opened)
+	}
+
+	for _, label := range []string{"Safe Web", "Mail"} {
+		r, ok := tt.Find(label)
+		if !ok {
+			t.Fatalf("missing safe link %q in texts=%v", label, tt.Texts())
+		}
+		tt.ClickAt(ui.Point{X: r.X + min(r.W/2, 12), Y: r.Y + r.H/2})
+		tt.Frame()
+	}
+	opened := tt.OpenedURLs()
+	want := []string{"https://example.com/docs", "mailto:dev@example.com"}
+	if len(opened) != len(want) || opened[0] != want[0] || opened[1] != want[1] {
+		t.Fatalf("safe markdown links opened = %q, want %q", opened, want)
+	}
+}

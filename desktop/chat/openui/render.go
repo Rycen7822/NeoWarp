@@ -524,18 +524,29 @@ func RenderDocument(props RenderProps) ui.Element {
 	var lastNotDrawnDoc *Document
 	c := ui.Current()
 	var disposed atomic.Bool
-	postUI := func(fn func()) {
-		if disposed.Load() || c == nil || fn == nil {
-			return
-		}
-		c.Post(func() {
-			if disposed.Load() {
+	var mountID uint64
+	var mountPost func(fn, onDrop func())
+	if c != nil {
+		mountPost = func(fn, onDrop func()) {
+			if fn == nil {
 				return
 			}
-			fn()
-		})
+			c.Post(func() {
+				if disposed.Load() {
+					rt.dispatchAfterDispose(mountID, fn, onDrop)
+					return
+				}
+				fn()
+			})
+		}
 	}
-	mountID := rt.attachMount(postUI)
+	mountID = rt.attachMount(mountPost)
+	var postUI func(func())
+	if mountPost != nil {
+		postUI = func(fn func()) {
+			rt.dispatchUI(nil, fn, nil)
+		}
+	}
 	type armedTimer struct {
 		dur    time.Duration
 		epoch  uint64

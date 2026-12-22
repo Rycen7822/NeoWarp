@@ -23,6 +23,10 @@ const (
 	maxBackoffSeconds = 30
 )
 
+type formValidatorEntry struct {
+	fn func() bool
+}
+
 type Runtime struct {
 	mu               sync.RWMutex
 	headlessPostMu   sync.Mutex
@@ -34,7 +38,7 @@ type Runtime struct {
 	pageFields       map[string]FormFieldValue
 	formBindings     map[string]map[string]string
 	pageBindings     map[string]string
-	formValidators   map[string]map[string]func() bool
+	formValidators   map[string]map[string]*formValidatorEntry
 	queryResults     map[string]any
 	queryLoaded      map[string]bool
 	queryFailed      map[string]bool
@@ -50,7 +54,7 @@ type Runtime struct {
 	globalEpoch      uint64
 	activeMount      uint64
 	mounted          bool
-	mountPostUI      func(func())
+	mountPostUI      func(fn, onDrop func())
 	queryCancel      map[string]context.CancelFunc
 	mutCancel        map[uint64]context.CancelFunc
 	nextMutSeq       uint64
@@ -93,7 +97,7 @@ func NewRuntimeCtx(tools ToolHandlerCtx) *Runtime {
 		pageFields:       make(map[string]FormFieldValue),
 		formBindings:     make(map[string]map[string]string),
 		pageBindings:     make(map[string]string),
-		formValidators:   make(map[string]map[string]func() bool),
+		formValidators:   make(map[string]map[string]*formValidatorEntry),
 		queryResults:     make(map[string]any),
 		queryLoaded:      make(map[string]bool),
 		queryFailed:      make(map[string]bool),
@@ -227,7 +231,7 @@ func widgetKeyStatementID(key string) string {
 	return ""
 }
 
-func (rt *Runtime) attachMount(postUI func(func())) uint64 {
+func (rt *Runtime) attachMount(postUI func(fn, onDrop func())) uint64 {
 	if rt == nil {
 		return 0
 	}
@@ -262,9 +266,71 @@ func (rt *Runtime) mountAsyncState() (bool, func(func())) {
 	}
 	rt.mu.RLock()
 	m := rt.mounted
-	post := rt.mountPostUI
+	hasPost := rt.mountPostUI != nil
 	rt.mu.RUnlock()
-	return m, post
+	if !m {
+		return false, nil
+	}
+	if !hasPost {
+		return true, nil
+	}
+	return true, func(fn func()) {
+		rt.dispatchUI(nil, fn, nil)
+	}
+}
+
+func (rt *Runtime) dispatchUI(fallbackPost func(func()), fn func(), onDrop func()) {
+	if fn == nil {
+		return
+	}
+	if rt == nil {
+		if fallbackPost != nil {
+			fallbackPost(fn)
+		} else {
+			fn()
+		}
+		return
+	}
+	rt.mu.RLock()
+	mounted := rt.mounted
+	livePost := rt.mountPostUI
+	wasMounted := rt.activeMount > 0
+	rt.mu.RUnlock()
+	if mounted && livePost != nil {
+		livePost(fn, onDrop)
+		return
+	}
+	if !mounted && wasMounted && fallbackPost != nil {
+		if onDrop != nil {
+			onDrop()
+		}
+		return
+	}
+	if fallbackPost != nil && !wasMounted {
+		fallbackPost(fn)
+		return
+	}
+	rt.headlessPostMu.Lock()
+	fn()
+	rt.headlessPostMu.Unlock()
+}
+
+func (rt *Runtime) dispatchAfterDispose(mountID uint64, fn func(), onDrop func()) {
+	if rt == nil || fn == nil {
+		return
+	}
+	rt.mu.RLock()
+	mounted := rt.mounted
+	liveMount := rt.activeMount
+	livePost := rt.mountPostUI
+	rt.mu.RUnlock()
+	if mounted && liveMount != mountID && livePost != nil {
+		livePost(fn, onDrop)
+		return
+	}
+	if onDrop != nil {
+		onDrop()
+	}
 }
 
 func (rt *Runtime) SetSourceText(src string) {
@@ -489,16 +555,20 @@ func (rt *Runtime) registerFormValidator(formName, fieldName string, fn func() b
 	if rt == nil || strings.TrimSpace(fieldName) == "" || fn == nil {
 		return func() {}
 	}
+	entry := &formValidatorEntry{fn: fn}
 	rt.mu.Lock()
 	if rt.formValidators[formName] == nil {
-		rt.formValidators[formName] = make(map[string]func() bool)
+		rt.formValidators[formName] = make(map[string]*formValidatorEntry)
 	}
-	rt.formValidators[formName][fieldName] = fn
+	rt.formValidators[formName][fieldName] = entry
 	rt.mu.Unlock()
 	return func() {
 		rt.mu.Lock()
-		if m := rt.formValidators[formName]; m != nil {
+		if m := rt.formValidators[formName]; m != nil && m[fieldName] == entry {
 			delete(m, fieldName)
+			if len(m) == 0 {
+				delete(rt.formValidators, formName)
+			}
 		}
 		rt.mu.Unlock()
 	}
@@ -511,9 +581,9 @@ func (rt *Runtime) ValidateForm(formName string) bool {
 	rt.mu.RLock()
 	m := rt.formValidators[formName]
 	fns := make([]func() bool, 0, len(m))
-	for _, fn := range m {
-		if fn != nil {
-			fns = append(fns, fn)
+	for _, entry := range m {
+		if entry != nil && entry.fn != nil {
+			fns = append(fns, entry.fn)
 		}
 	}
 	rt.mu.RUnlock()
@@ -1221,7 +1291,9 @@ func (rt *Runtime) launchQueryAsyncWithDone(
 		if (rt.queryLoaded[id] || rt.queryFailed[id]) && prevSig == sig {
 			var staleCancel context.CancelFunc
 			var staleDone []func(bool)
+			cancelledStale := false
 			if rt.inFlight[id] && rt.inFlightSig[id] != sig {
+				cancelledStale = true
 				rt.queryEpoch[id]++
 				staleCancel = rt.queryCancel[id]
 				delete(rt.queryCancel, id)
@@ -1239,6 +1311,9 @@ func (rt *Runtime) launchQueryAsyncWithDone(
 				staleCancel()
 			}
 			fireDoneCallbacks(staleDone, false)
+			if cancelledStale {
+				rt.bumpQueryRevision()
+			}
 			return false
 		}
 	}
@@ -1307,17 +1382,27 @@ func (rt *Runtime) launchQueryAsyncWithDone(
 			rt.bumpQueryRevision()
 			return doneCallbacks, true
 		}
-		if postUI != nil {
-			postUI(func() {
-				cbs, ok := uiCommit()
-				fireDoneCallbacks(cbs, ok)
-			})
-		} else {
-			rt.headlessPostMu.Lock()
-			cbs, ok := uiCommit()
-			rt.headlessPostMu.Unlock()
-			fireDoneCallbacks(cbs, ok)
+		dropCommit := func() {
+			rt.mu.Lock()
+			if rt.globalEpoch != gEpoch || rt.queryEpoch[id] != epoch {
+				rt.mu.Unlock()
+				return
+			}
+			delete(rt.inFlight, id)
+			delete(rt.inFlightSig, id)
+			delete(rt.queryLoading, id)
+			delete(rt.queryCancel, id)
+			doneCallbacks := append(rt.queryDone[id], rt.queryRefetchDone[id]...)
+			delete(rt.queryDone, id)
+			delete(rt.queryRefetchDone, id)
+			delete(rt.needsRefetch, id)
+			rt.mu.Unlock()
+			fireDoneCallbacks(doneCallbacks, false)
 		}
+		rt.dispatchUI(postUI, func() {
+			cbs, ok := uiCommit()
+			fireDoneCallbacks(cbs, ok)
+		}, dropCommit)
 	}()
 	return true
 }
@@ -1967,13 +2052,16 @@ func (rt *Runtime) runStatementTargetAsync(target string, postUI func(func()), d
 				done(true)
 			}
 		}
-		if postUI != nil {
-			postUI(uiCommit)
-		} else {
-			rt.headlessPostMu.Lock()
-			uiCommit()
-			rt.headlessPostMu.Unlock()
+		dropCommit := func() {
+			rt.mu.Lock()
+			delete(rt.mutCancel, seq)
+			stale := rt.globalEpoch != gEpoch
+			rt.mu.Unlock()
+			if !stale && done != nil {
+				done(false)
+			}
 		}
+		rt.dispatchUI(postUI, uiCommit, dropCommit)
 	}()
 }
 

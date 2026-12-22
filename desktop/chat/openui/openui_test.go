@@ -3588,3 +3588,276 @@ func TestOpenUICycle3Regressions(t *testing.T) {
 		ttR.Close()
 	})
 }
+
+func TestCycle4OpenUIRemountValidationPollingAndStaticTable(t *testing.T) {
+	lib := DefaultNeoWarpLibrary()
+	tokens := testOpenUITokens()
+
+	t.Run("render-document-dynamic-remount-preserves-inflight-query-and-mutation", func(t *testing.T) {
+		src := strings.Join([]string{
+			`$after = "pending"`,
+			`q = Query("fetch_status", {}, {label: "loading"})`,
+			`m = Mutation("apply_status", {})`,
+			`root = Stack([`,
+			`  Text("Q:" + q.label),`,
+			`  Text("A:" + $after),`,
+			`  Button("RunMut", Action([@Run(m), @Set($after, "mut-done")]))`,
+			`])`,
+		}, "\n")
+		doc := ParseBatch(lib, src)
+		qStarted := make(chan struct{})
+		qRelease := make(chan struct{})
+		mStarted := make(chan struct{})
+		mRelease := make(chan struct{})
+		var qOnce, mOnce sync.Once
+		var qCalls, mCalls atomic.Int32
+
+		rt := NewRuntimeCtx(func(ctx context.Context, tool string, _ map[string]any) (any, error) {
+			if tool == "fetch_status" {
+				n := qCalls.Add(1)
+				if n == 1 {
+					qOnce.Do(func() { close(qStarted) })
+					select {
+					case <-qRelease:
+						return map[string]any{"label": "loaded-v1"}, nil
+					case <-ctx.Done():
+						return nil, ctx.Err()
+					}
+				}
+				return map[string]any{"label": fmt.Sprintf("loaded-v%d", n)}, nil
+			}
+			mCalls.Add(1)
+			mOnce.Do(func() { close(mStarted) })
+			select {
+			case <-mRelease:
+				return map[string]any{"ok": true}, nil
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		})
+
+		scaleSig := ui.NewSignal(100)
+		tt := ui.NewTester(func() {
+			ui.Dynamic(func() {
+				_ = scaleSig.Get()
+				RenderDocument(RenderProps{Tokens: tokens, Doc: doc, Runtime: rt})
+			})
+		}, 600, 300)
+		defer tt.Close()
+		tt.Frame()
+
+		select {
+		case <-qStarted:
+		case <-time.After(2 * time.Second):
+			t.Fatal("initial query did not start")
+		}
+		if err := tt.Click("RunMut"); err != nil {
+			t.Fatalf("click RunMut: %v", err)
+		}
+		tt.Frame()
+		select {
+		case <-mStarted:
+		case <-time.After(2 * time.Second):
+			t.Fatal("mutation did not start")
+		}
+
+		scaleSig.Set(110)
+		tt.Frame()
+
+		close(qRelease)
+		close(mRelease)
+		waitForCondition(t, 2*time.Second, tt.Frame, func() bool {
+			return len(rt.QueryLoading()) == 0 && tt.HasText("Q:loaded-v1") && tt.HasText("A:mut-done")
+		}, "in-flight query and mutation commit after ui.Dynamic remount")
+
+		rt.RefreshQueryAsync("q", nil)
+		waitForCondition(t, 2*time.Second, tt.Frame, func() bool {
+			return qCalls.Load() >= 2 && tt.HasText("Q:loaded-v2") && len(rt.QueryLoading()) == 0
+		}, "post-remount query refresh succeeds")
+		if mCalls.Load() != 1 {
+			t.Fatalf("expected 1 mutation call, got %d", mCalls.Load())
+		}
+		assertOpenUIReactiveClean(t, tt)
+	})
+
+	t.Run("form-validator-survives-doc-revision-and-cleans-up-on-removal", func(t *testing.T) {
+		srcRequired := strings.Join([]string{
+			`$email = ""`,
+			`root = Form("signup", [`,
+			`  Input("email", "you@example.com", $email, {required: true}),`,
+			`  Button("Submit", Action([@ToAssistant("submitted")]))`,
+			`])`,
+		}, "\n")
+		srcNoField := `root = Form("signup", [Button("Submit", Action([@ToAssistant("submitted")]))])`
+
+		doc1 := ParseBatch(lib, srcRequired)
+		rt := NewRuntime(nil)
+		rt.SyncDocument(doc1)
+		scaleSig := ui.NewSignal(100)
+		var actions []ActionEvent
+		tt := ui.NewTester(func() {
+			ui.Dynamic(func() {
+				_ = scaleSig.Get()
+				RenderDocument(RenderProps{
+					Tokens:  tokens,
+					Doc:     doc1,
+					Runtime: rt,
+					OnAction: func(ev ActionEvent) {
+						actions = append(actions, ev)
+					},
+				})
+			})
+		}, 600, 300)
+		defer tt.Close()
+		tt.Frame()
+
+		if rt.ValidateForm("signup") {
+			t.Fatal("expected initial ValidateForm to fail for empty required email")
+		}
+
+		rt.SyncDocument(ParseBatch(lib, srcRequired))
+		tt.Frame()
+		scaleSig.Set(110)
+		tt.Frame()
+
+		if rt.ValidateForm("signup") {
+			t.Fatal("form validator wiped after SyncDocument / ui.Dynamic remount")
+		}
+		if err := tt.Click("Submit"); err != nil {
+			t.Fatalf("click Submit: %v", err)
+		}
+		tt.Frame()
+		if len(actions) != 0 {
+			t.Fatalf("expected invalid form submit to be blocked, got actions=%+v", actions)
+		}
+
+		rt.SyncDocument(ParseBatch(lib, srcNoField))
+		tt.Frame()
+		if !rt.ValidateForm("signup") {
+			t.Fatal("expected removed field validator to be cleaned up")
+		}
+		assertOpenUIReactiveClean(t, tt)
+	})
+
+	t.Run("polling-query-resumes-after-reverted-arg-cancel", func(t *testing.T) {
+		src := strings.Join([]string{
+			`$env = "prod"`,
+			`q = Query("poll_metrics", {env: $env}, {v: 0}, 1)`,
+			`root = Text("val=" + q.v)`,
+		}, "\n")
+		doc := ParseBatch(lib, src)
+		var mu sync.Mutex
+		var calls []string
+		blockStage := make(chan struct{})
+		stageStarted := make(chan struct{})
+		var stageOnce sync.Once
+
+		rt := NewRuntimeCtx(func(ctx context.Context, _ string, args map[string]any) (any, error) {
+			env, _ := args["env"].(string)
+			mu.Lock()
+			calls = append(calls, env)
+			n := len(calls)
+			mu.Unlock()
+			if env == "stage" {
+				stageOnce.Do(func() { close(stageStarted) })
+				select {
+				case <-blockStage:
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			}
+			return map[string]any{"v": float64(n)}, nil
+		})
+		rt.SyncDocument(doc)
+
+		tt := ui.NewTester(func() {
+			RenderDocument(RenderProps{Tokens: tokens, Doc: doc, Runtime: rt})
+		}, 600, 300)
+		defer tt.Close()
+		tt.Frame()
+
+		waitForCondition(t, 2*time.Second, tt.Frame, func() bool {
+			return tt.HasText("val=1")
+		}, "initial prod query")
+
+		rt.SetState("$env", "stage")
+		tt.Frame()
+		select {
+		case <-stageStarted:
+		case <-time.After(2 * time.Second):
+			t.Fatal("stage query did not start")
+		}
+
+		tt.Advance(2 * time.Second)
+		tt.Frame()
+
+		rt.SetState("$env", "prod")
+		tt.Frame()
+		close(blockStage)
+
+		mu.Lock()
+		beforeAdvance := len(calls)
+		mu.Unlock()
+
+		for range 3 {
+			tt.Advance(time.Second)
+			tt.Frame()
+			time.Sleep(15 * time.Millisecond)
+		}
+		waitForCondition(t, 2*time.Second, tt.Frame, func() bool {
+			mu.Lock()
+			defer mu.Unlock()
+			return len(calls) > beforeAdvance
+		}, "polling timer re-armed after reverting in-flight args")
+		assertOpenUIReactiveClean(t, tt)
+	})
+
+	t.Run("static-editable-table-reset-rebuilds-after-row-count-change", func(t *testing.T) {
+		srcV1 := `root = EditableTable("ed", ["name"], [{name: "r1"}, {name: "r2"}])`
+		srcV2 := `root = EditableTable("ed", ["name"], [{name: "only1"}])`
+		srcV3 := `root = EditableTable("ed", ["name"], [{name: "g1"}, {name: "g2"}, {name: "g3"}])`
+
+		docV1 := ParseBatch(lib, srcV1)
+		rt := NewRuntime(nil)
+		rt.SyncDocument(docV1)
+
+		tt := ui.NewTester(func() {
+			RenderDocument(RenderProps{Tokens: tokens, Doc: docV1, Runtime: rt})
+		}, 600, 400)
+		defer tt.Close()
+		tt.Frame()
+
+		if err := tt.Click("ed[0].name"); err != nil {
+			t.Fatalf("focus ed[0].name: %v", err)
+		}
+		tt.Type("_dirty")
+		tt.Frame()
+
+		rt.SyncDocument(ParseBatch(lib, srcV2))
+		tt.Frame()
+		if err := tt.Click("Reset changes"); err != nil {
+			t.Fatalf("click Reset changes (shrink): %v", err)
+		}
+		tt.Frame()
+		if _, ghost := tt.Find("ed[1].name"); ghost {
+			t.Fatalf("static EditableTable Reset left ghost row ed[1].name: texts=%v", tt.Texts())
+		}
+
+		if err := tt.Click("ed[0].name"); err != nil {
+			t.Fatalf("refocus ed[0].name: %v", err)
+		}
+		tt.Type("_dirty2")
+		tt.Frame()
+
+		rt.SyncDocument(ParseBatch(lib, srcV3))
+		tt.Frame()
+		if err := tt.Click("Reset changes"); err != nil {
+			t.Fatalf("click Reset changes (grow): %v", err)
+		}
+		tt.Frame()
+		if _, ok := tt.Find("ed[2].name"); !ok {
+			t.Fatalf("static EditableTable Reset omitted grown row ed[2].name: texts=%v", tt.Texts())
+		}
+		assertOpenUIReactiveClean(t, tt)
+	})
+}

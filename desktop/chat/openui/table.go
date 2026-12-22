@@ -648,13 +648,15 @@ func (rc *renderCtx) renderEditableTableNode(node *ComponentNode, formName strin
 		})
 		return
 	}
-	rc.renderEditableTableStatic(
-		wState,
-		name,
-		extractStringList(asAnySlice(node.Props["columns"])),
-		asAnySlice(node.Props["rows"]),
-		formName,
-	)
+	scope := rc.nextScope("editable_table")
+	colNames := extractStringList(asAnySlice(node.Props["columns"]))
+	rawRows := asAnySlice(node.Props["rows"])
+	ui.Dynamic(func() {
+		rc.runScopedPass(scope, func() {
+			_ = wState.resetRev.Get()
+			rc.renderEditableTableStatic(wState, name, colNames, rawRows, formName)
+		})
+	})
 }
 
 func (rc *renderCtx) renderEditableTableStatic(
