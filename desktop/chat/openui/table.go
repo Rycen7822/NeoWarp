@@ -607,12 +607,15 @@ type editableTableWidgetState struct {
 	dirty       bool
 	draft       []map[string]string
 	lastSeedSig string
+	resetRev    *ui.Signal[uint64]
 }
 
 func (rc *renderCtx) renderEditableTableNode(node *ComponentNode, formName string) {
 	name := propString(node, "name")
 	wState := getOrCreateWidgetState(rc.rt, rc.widgetKey(node, name), func() *editableTableWidgetState {
-		return &editableTableWidgetState{}
+		return &editableTableWidgetState{
+			resetRev: ui.NewSignal[uint64](0),
+		}
 	})
 	rowsExpr := rc.propExpr(node, "rows")
 	colsExpr := rc.propExpr(node, "columns")
@@ -632,6 +635,7 @@ func (rc *renderCtx) renderEditableTableNode(node *ComponentNode, formName strin
 	if !deps.empty() {
 		stmtID, locals := node.StatementID, node.locals
 		rc.renderDynamicDeps(deps, func() {
+			_ = wState.resetRev.Get()
 			colNames := extractStringList(asAnySlice(node.Props["columns"]))
 			if colsExpr != nil {
 				colNames = extractStringList(asAnySlice(rc.evalLive(colsExpr, stmtID, locals)))
@@ -787,15 +791,16 @@ func (rc *renderCtx) renderEditableTableStatic(
 					wState.dirty = false
 					wState.draft = cloneDraft(initial)
 					wState.lastSeedSig = seedSig
+					rc.rt.SetFormField(formName, name, toAnyRows(initial), "editable_table")
+					if len(initial) != len(cellSigs) && wState.resetRev != nil {
+						wState.resetRev.Set(wState.resetRev.Peek() + 1)
+						return
+					}
 					for ri, row := range initial {
-						if ri >= len(cellSigs) {
-							break
-						}
 						for ci, cn := range colNames {
 							cellSigs[ri][ci].Set(row[cn])
 						}
 					}
-					rc.rt.SetFormField(formName, name, toAnyRows(initial), "editable_table")
 				},
 			})
 			kit.Button(kit.ButtonProps{
@@ -807,6 +812,7 @@ func (rc *renderCtx) renderEditableTableStatic(
 					draft := snapshotDraftStrings()
 					wState.dirty = false
 					wState.draft = draft
+					wState.lastSeedSig = seedSig
 					rc.rt.SetFormField(formName, name, toAnyRows(draft), "editable_table")
 				},
 			})

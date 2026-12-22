@@ -1151,7 +1151,12 @@ func renderChatMarkdownImageBlock(
 	var ownedState *SessionState
 	var ownedGen uint64
 	ui.OnCleanup(func() {
-		resetSessionLightboxGalleryIfGen(ownedState, ownedGen)
+		if ownedState == nil || ownedGen == 0 {
+			return
+		}
+		if ownedState.Lightbox == nil || ownedState.Lightbox.Peek() == nil || ownedState.Lightbox.Peek().galleryGen != ownedGen {
+			resetSessionLightboxGalleryIfGen(ownedState, ownedGen)
+		}
 	})
 
 	openImage := func(localIdx int, clicked chatMarkdownImageRef, clickedSrc ui.ImageSource) {

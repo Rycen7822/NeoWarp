@@ -914,11 +914,17 @@ func (rt *Runtime) execQuery(doc *Document, tools ToolHandlerCtx, name string, q
 			delete(rt.inFlightSig, name)
 			delete(rt.needsRefetch, name)
 			delete(rt.queryLoading, name)
+			var staleDone []func(bool)
+			staleDone = append(staleDone, rt.queryDone[name]...)
+			staleDone = append(staleDone, rt.queryRefetchDone[name]...)
+			delete(rt.queryDone, name)
+			delete(rt.queryRefetchDone, name)
 			rt.queryEpoch[name]++
 			rt.mu.Unlock()
 			if staleCancel != nil {
 				staleCancel()
 			}
+			fireDoneCallbacks(staleDone, false)
 			return false, false
 		}
 	}
@@ -927,6 +933,11 @@ func (rt *Runtime) execQuery(doc *Document, tools ToolHandlerCtx, name string, q
 	delete(rt.inFlight, name)
 	delete(rt.inFlightSig, name)
 	delete(rt.needsRefetch, name)
+	var staleDone []func(bool)
+	staleDone = append(staleDone, rt.queryDone[name]...)
+	staleDone = append(staleDone, rt.queryRefetchDone[name]...)
+	delete(rt.queryDone, name)
+	delete(rt.queryRefetchDone, name)
 	rt.queryEpoch[name]++
 	epoch := rt.queryEpoch[name]
 	gEpoch := rt.globalEpoch
@@ -936,6 +947,7 @@ func (rt *Runtime) execQuery(doc *Document, tools ToolHandlerCtx, name string, q
 	if prevCancel != nil {
 		prevCancel()
 	}
+	fireDoneCallbacks(staleDone, false)
 	ctx, cancel := context.WithTimeout(context.Background(), queryExecTimeout)
 	res, err := tools(ctx, toolName, cloneToolArgs(argsMap))
 	cancel()
@@ -1209,7 +1221,7 @@ func (rt *Runtime) launchQueryAsyncWithDone(
 		if (rt.queryLoaded[id] || rt.queryFailed[id]) && prevSig == sig {
 			var staleCancel context.CancelFunc
 			var staleDone []func(bool)
-			if rt.inFlight[id] {
+			if rt.inFlight[id] && rt.inFlightSig[id] != sig {
 				rt.queryEpoch[id]++
 				staleCancel = rt.queryCancel[id]
 				delete(rt.queryCancel, id)

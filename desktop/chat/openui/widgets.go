@@ -427,9 +427,9 @@ func (rc *renderCtx) renderTreeNode(node *ComponentNode) {
 	ot := rc.ot
 	treeKey := rc.widgetKey(node, "")
 	selSig, writeSel := bindPropSignal(rc.rt, node.Props["selected"], concatStringJS)
-	var renderLevel func(items []any, depth int)
-	renderLevel = func(items []any, depth int) {
-		for _, el := range items {
+	var renderLevel func(items []any, depth int, parentScope string)
+	renderLevel = func(items []any, depth int, parentScope string) {
+		for idx, el := range items {
 			if !rc.claimRenderNode() {
 				break
 			}
@@ -482,8 +482,11 @@ func (rc *renderCtx) renderTreeNode(node *ComponentNode) {
 				ui.Text(lbl).Style(s.FontSize(ot.uiSize), s.FontWeight(s.Regular))
 			})
 			if len(kids) > 0 {
+				childScope := fmt.Sprintf("%s/node:%d:%s", parentScope, idx, id)
 				ui.Show(openSig, func() {
-					renderLevel(kids, depth+1)
+					rc.runScopedPass(childScope, func() {
+						renderLevel(kids, depth+1, childScope)
+					})
 				})
 			}
 		}
@@ -493,14 +496,14 @@ func (rc *renderCtx) renderTreeNode(node *ComponentNode) {
 			if deps := rc.depsFor(nodesExpr); !deps.empty() {
 				stmtID, locals := node.StatementID, node.locals
 				rc.renderDynamicDeps(deps, func() {
-					renderLevel(asAnySlice(rc.evalLive(nodesExpr, stmtID, locals)), 0)
+					renderLevel(asAnySlice(rc.evalLive(nodesExpr, stmtID, locals)), 0, treeKey)
 				})
 				return
 			}
 		}
 		rawNodes := asAnySlice(node.Props["nodes"])
 		if len(rawNodes) > 0 {
-			renderLevel(rawNodes, 0)
+			renderLevel(rawNodes, 0, treeKey)
 		}
 	})
 }
@@ -758,26 +761,30 @@ func (rc *renderCtx) renderAccordionNode(node *ComponentNode, formName string) {
 func (rc *renderCtx) renderModalNode(node *ComponentNode, formName string) {
 	ot := rc.ot
 	title := propString(node, "title")
+	modalScope := rc.widgetKey(node, title) + "/modal"
 	openSig, writeOpen := bindPropSignal(rc.rt, node.Props["open"], toBool)
 	ui.Dialog(openSig, func(panel ui.Element) {
-		panel.Style(openuiCardAttrs(ot, ot.cardBG, s.MinWidth(320), s.MaxWidth(560), s.Padding(14), s.Gap(10))...)
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
-			ui.Text(title).Style(ot.sansAttrs(ot.bodySize+1, s.Semibold, ot.strongInk)...)
-			closeBtn := ui.Box().Role(ui.RoleButton).Label("Close modal").Focusable().Style(
-				s.Padding(4), s.Radius(openuiRadiusControl), s.TextColor(ot.mutedInk), s.Cursor(s.CursorPointer),
-			)
-			closeBtn.OnClick(func() {
-				openSig.Set(false)
-				writeOpen(false)
+		rc.runScopedPass(modalScope, func() {
+			panel.Style(openuiCardAttrs(ot, ot.cardBG, s.MinWidth(320), s.MaxWidth(560), s.Padding(14), s.Gap(10))...)
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+				ui.Text(title).Style(ot.sansAttrs(ot.bodySize+1, s.Semibold, ot.strongInk)...)
+				closeBtn := ui.Box().Role(ui.RoleButton).Label("Close modal").Focusable().Style(
+					s.Padding(4), s.Radius(openuiRadiusControl), s.TextColor(ot.mutedInk), s.Cursor(s.CursorPointer),
+				)
+				closeBtn.OnClick(func() {
+					openSig.Set(false)
+					writeOpen(false)
+				})
+				closeBtn.Children(func() { icons.Render(icons.Close, 14) })
 			})
-			closeBtn.Children(func() { icons.Render(icons.Close, 14) })
+			rc.renderChildrenProp(node, "children", formName, false)
 		})
-		rc.renderChildrenProp(node, "children", formName, false)
 	})
 }
 
 func (rc *renderCtx) renderPopoverNode(node *ComponentNode, formName string) {
 	ot := rc.ot
+	popoverScope := rc.widgetKey(node, "") + "/popover"
 	openSig, writeOpen := bindPropSignal(rc.rt, node.Props["open"], toBool)
 	anchor := ui.Box().Role(ui.RoleButton).Label("Popover trigger").Focusable().Style(
 		s.AlignSelf(s.Start), s.Cursor(s.CursorPointer),
@@ -795,8 +802,10 @@ func (rc *renderCtx) renderPopoverNode(node *ComponentNode, formName string) {
 		}
 	})
 	ui.Popover(anchor, openSig, func(panel ui.Element) {
-		panel.Style(openuiCardAttrs(ot, ot.cardBG, s.Padding(10), s.Gap(6), s.MinWidth(200))...)
-		rc.renderChildrenProp(node, "children", formName, false)
+		rc.runScopedPass(popoverScope, func() {
+			panel.Style(openuiCardAttrs(ot, ot.cardBG, s.Padding(10), s.Gap(6), s.MinWidth(200))...)
+			rc.renderChildrenProp(node, "children", formName, false)
+		})
 	})
 }
 

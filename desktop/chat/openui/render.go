@@ -1448,6 +1448,7 @@ func (rc *renderCtx) renderCollapsibleNode(node *ComponentNode, formName string)
 			ot.sansAttrs(ot.uiSize, s.Medium, ot.strongInk)...,
 		)
 	})
+	panelScope := key + "/panel"
 	co.Panel(func(panel ui.Element) {
 		panelAttrs := []s.Attr{
 			s.Width(s.Fill),
@@ -1466,7 +1467,9 @@ func (rc *renderCtx) renderCollapsibleNode(node *ComponentNode, formName string)
 			s.BorderColor(ot.hairlineSubtle),
 			s.Gap(6),
 		).Children(func() {
-			rc.renderChildrenProp(node, "children", formName, false)
+			rc.runScopedPass(panelScope, func() {
+				rc.renderChildrenProp(node, "children", formName, false)
+			})
 		})
 	})
 }

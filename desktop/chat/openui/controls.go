@@ -782,7 +782,8 @@ func (rc *renderCtx) renderChoiceNode(node *ComponentNode, formName string) {
 		collapsedSig *ui.Signal[bool]
 		noteSig      *ui.Signal[string]
 	}
-	chState := getOrCreateWidgetState(rc.rt, rc.widgetKey(node, name), func() *choiceWidgetState {
+	choiceKey := rc.widgetKey(node, name)
+	chState := getOrCreateWidgetState(rc.rt, choiceKey, func() *choiceWidgetState {
 		return &choiceWidgetState{
 			collapsedSig: ui.NewSignal(false),
 			noteSig:      ui.NewSignal(""),
@@ -866,33 +867,39 @@ func (rc *renderCtx) renderChoiceNode(node *ComponentNode, formName string) {
 		if lbl := propString(node, "label"); lbl != "" {
 			ui.Text(lbl).Style(ot.sansAttrs(ot.bodySize, s.Semibold, ot.strongInk)...)
 		}
+		choiceCollapsedScope := choiceKey + "/collapsed"
+		choiceExpandedScope := choiceKey + "/expanded"
 		ui.Show(func() bool { return collapsedSig.Get() && curSig.Get() != "" }, func() {
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
-				ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
-					ui.Box().Style(s.TextColor(ot.successInk)).Children(func() {
-						icons.Render(icons.CheckCircle, 14)
+			rc.runScopedPass(choiceCollapsedScope, func() {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+					ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+						ui.Box().Style(s.TextColor(ot.successInk)).Children(func() {
+							icons.Render(icons.CheckCircle, 14)
+						})
+						ui.Text(func() string { return labelFor(curSig.Get()) }).Style(
+							ot.sansAttrs(ot.uiSize, s.Medium, ot.strongInk)...,
+						)
 					})
-					ui.Text(func() string { return labelFor(curSig.Get()) }).Style(
-						ot.sansAttrs(ot.uiSize, s.Medium, ot.strongInk)...,
-					)
-				})
-				kit.Button(kit.ButtonProps{
-					Tokens:  t,
-					Text:    t.T(i18n.KeyChatOpenuiChangeChoice),
-					Variant: kit.ButtonGhost,
-					Compact: true,
-					OnClick: func() { collapsedSig.Set(false) },
+					kit.Button(kit.ButtonProps{
+						Tokens:  t,
+						Text:    t.T(i18n.KeyChatOpenuiChangeChoice),
+						Variant: kit.ButtonGhost,
+						Compact: true,
+						OnClick: func() { collapsedSig.Set(false) },
+					})
 				})
 			})
 		}, func() {
-			ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-				if itemsExpr != nil && !itemsDeps.empty() {
-					rc.renderDynamicDeps(itemsDeps, func() {
-						renderChoiceItems(extractSelectOptions(rc.evalLive(itemsExpr, stmtID, locals)))
-					})
-					return
-				}
-				renderChoiceItems(opts)
+			rc.runScopedPass(choiceExpandedScope, func() {
+				ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+					if itemsExpr != nil && !itemsDeps.empty() {
+						rc.renderDynamicDeps(itemsDeps, func() {
+							renderChoiceItems(extractSelectOptions(rc.evalLive(itemsExpr, stmtID, locals)))
+						})
+						return
+					}
+					renderChoiceItems(opts)
+				})
 			})
 		})
 		if showNote {

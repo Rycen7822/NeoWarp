@@ -3156,3 +3156,435 @@ func TestOpenUICycle2AsyncQueriesWidgetScopeAndReactiveEmptyComponents(t *testin
 		assertOpenUIReactiveClean(t, tt)
 	})
 }
+
+func TestOpenUICycle3Regressions(t *testing.T) {
+	lib := DefaultNeoWarpLibrary()
+	tokens := kit.Tokens{Palette: theme.ResolveBuiltin(theme.DarkThemeID).Palette()}
+
+	t.Run("unrelated-state-change-preserves-inflight-forced-refresh", func(t *testing.T) {
+		src := strings.Join([]string{
+			`$filter = "a"`,
+			`$note = "init"`,
+			`q = Query("fetch", {f: $filter}, "loading")`,
+			`root = Stack([`,
+			`  Text(q),`,
+			`  Button("RefreshAndSend", Action([@Run(q), @ToAssistant("SENT:" + q)])),`,
+			`  Button("TouchNote", Action([@Set($note, "edited")]))`,
+			`])`,
+		}, "\n")
+		doc := ParseBatch(lib, src)
+		var calls atomic.Int32
+		gate2 := make(chan struct{})
+		call2Started := make(chan struct{}, 1)
+		var call2Cancelled atomic.Bool
+		rt := NewRuntimeCtx(func(ctx context.Context, _ string, _ map[string]any) (any, error) {
+			if calls.Add(1) == 1 {
+				return "V1", nil
+			}
+			select {
+			case call2Started <- struct{}{}:
+			default:
+			}
+			select {
+			case <-gate2:
+				return "V2", nil
+			case <-ctx.Done():
+				call2Cancelled.Store(true)
+				return nil, ctx.Err()
+			}
+		})
+		rt.SyncDocument(doc)
+
+		var events []ActionEvent
+		tt := ui.NewTester(func() {
+			RenderDocument(RenderProps{
+				Tokens:   tokens,
+				Doc:      doc,
+				Runtime:  rt,
+				OnAction: func(ev ActionEvent) { events = append(events, ev) },
+			})
+		}, 600, 400)
+		defer tt.Close()
+
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			tt.Frame()
+			if tt.HasText("V1") {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if !tt.HasText("V1") {
+			t.Fatalf("initial V1 did not load: texts=%v", tt.Texts())
+		}
+		if err := tt.Click("RefreshAndSend"); err != nil {
+			t.Fatalf("click RefreshAndSend: %v", err)
+		}
+		tt.Frame()
+		select {
+		case <-call2Started:
+		case <-time.After(2 * time.Second):
+			t.Fatal("forced refresh did not start")
+		}
+		if err := tt.Click("TouchNote"); err != nil {
+			t.Fatalf("click TouchNote: %v", err)
+		}
+		tt.Frame()
+		close(gate2)
+		deadline = time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			tt.Frame()
+			if len(events) > 0 && tt.HasText("V2") {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if call2Cancelled.Load() || len(events) != 1 || events[0].HumanFriendlyMessage != "SENT:V2" {
+			t.Fatalf("unrelated state change disrupted forced refresh: cancelled=%v events=%+v", call2Cancelled.Load(), events)
+		}
+		assertOpenUIReactiveClean(t, tt)
+	})
+
+	t.Run("execquery-clears-stale-async-querydone-callbacks", func(t *testing.T) {
+		src := strings.Join([]string{
+			`$x = 1`,
+			`q = Query("fetch", {x: $x}, "init")`,
+			`root = Stack([`,
+			`  Text(q),`,
+			`  Button("RunAndSend", Action([@Run(q), @ToAssistant("STALE_ACTION")]))`,
+			`])`,
+		}, "\n")
+		doc := ParseBatch(lib, src)
+		var callNum atomic.Int32
+		gateRun := make(chan struct{})
+		runStarted := make(chan struct{}, 1)
+		rt := NewRuntimeCtx(func(ctx context.Context, _ string, _ map[string]any) (any, error) {
+			n := callNum.Add(1)
+			if n == 1 {
+				return "INIT", nil
+			}
+			if n == 2 {
+				select {
+				case runStarted <- struct{}{}:
+				default:
+				}
+				select {
+				case <-gateRun:
+					return "RUN2", nil
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			}
+			return fmt.Sprintf("V%d", n), nil
+		})
+		rt.SyncDocument(doc)
+
+		var events []ActionEvent
+		tt := ui.NewTester(func() {
+			RenderDocument(RenderProps{
+				Tokens:   tokens,
+				Doc:      doc,
+				Runtime:  rt,
+				OnAction: func(ev ActionEvent) { events = append(events, ev) },
+			})
+		}, 500, 300)
+		defer tt.Close()
+
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			tt.Frame()
+			if tt.HasText("INIT") {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if err := tt.Click("RunAndSend"); err != nil {
+			t.Fatalf("click RunAndSend: %v", err)
+		}
+		tt.Frame()
+		select {
+		case <-runStarted:
+		case <-time.After(2 * time.Second):
+			t.Fatal("async @Run(q) did not start")
+		}
+		rt.RefreshQuery("q")
+		close(gateRun)
+		time.Sleep(30 * time.Millisecond)
+		tt.Frame()
+		rt.RefreshQueryAsync("q", nil)
+		time.Sleep(50 * time.Millisecond)
+		tt.Frame()
+		if len(events) != 0 {
+			t.Fatalf("stale queryDone callback replayed after sync execQuery cancellation: events=%+v", events)
+		}
+		assertOpenUIReactiveClean(t, tt)
+	})
+
+	t.Run("lazy-panels-preserve-state-and-reset-render-budget", func(t *testing.T) {
+		collapsibleSrc := strings.Join([]string{
+			`t1 = TabItem("a", "TabA", [Text("CONTENT_A")])`,
+			`t2 = TabItem("b", "TabB", [Text("CONTENT_B")])`,
+			`root = Collapsible("More", [Tabs([t1, t2])], false)`,
+		}, "\n")
+		doc := ParseBatch(lib, collapsibleSrc)
+		rt := NewRuntime(nil)
+		rt.SyncDocument(doc)
+		tt := ui.NewTester(func() {
+			RenderDocument(RenderProps{Tokens: tokens, Doc: doc, Runtime: rt})
+		}, 600, 400)
+		tt.Frame()
+		for _, lbl := range []string{"More", "Tab TabB", "More", "More"} {
+			if err := tt.Click(lbl); err != nil {
+				tt.Close()
+				t.Fatalf("click %q: %v", lbl, err)
+			}
+			tt.Frame()
+		}
+		if !tt.HasText("CONTENT_B") {
+			tt.Close()
+			t.Fatalf("Collapsible reopen lost inner Tabs state: texts=%v", tt.Texts())
+		}
+		assertOpenUIReactiveClean(t, tt)
+		tt.Close()
+
+		modalPopSrc := strings.Join([]string{
+			`$openM = false`,
+			`$openP = false`,
+			`m1 = TabItem("a", "MTabA", [Text("MOD_A")])`,
+			`m2 = TabItem("b", "MTabB", [Text("MOD_B")])`,
+			`p1 = TabItem("a", "PTabA", [Text("POP_A")])`,
+			`p2 = TabItem("b", "PTabB", [Text("POP_B")])`,
+			`root = Stack([`,
+			`  Button("OpenModal", Action([@Set($openM, true)])),`,
+			`  Modal("Details", [Tabs([m1, m2])], $openM),`,
+			`  Popover(Text("TriggerPop"), [Tabs([p1, p2])], $openP)`,
+			`])`,
+		}, "\n")
+		docMP := ParseBatch(lib, modalPopSrc)
+		rtMP := NewRuntime(nil)
+		rtMP.SyncDocument(docMP)
+		ttMP := ui.NewTester(func() {
+			RenderDocument(RenderProps{Tokens: tokens, Doc: docMP, Runtime: rtMP})
+		}, 700, 500)
+		ttMP.Frame()
+		for _, lbl := range []string{"OpenModal", "Tab MTabB", "Close modal", "OpenModal"} {
+			if err := ttMP.Click(lbl); err != nil {
+				ttMP.Close()
+				t.Fatalf("modal click %q: %v", lbl, err)
+			}
+			ttMP.Frame()
+		}
+		if !ttMP.HasText("MOD_B") {
+			ttMP.Close()
+			t.Fatalf("Modal reopen lost inner Tabs state: texts=%v", ttMP.Texts())
+		}
+		if err := ttMP.Click("Close modal"); err != nil {
+			ttMP.Close()
+			t.Fatalf("Close modal: %v", err)
+		}
+		ttMP.Frame()
+		for _, lbl := range []string{"Popover trigger", "Tab PTabB"} {
+			if err := ttMP.Click(lbl); err != nil {
+				ttMP.Close()
+				t.Fatalf("popover click %q: %v", lbl, err)
+			}
+			ttMP.Frame()
+		}
+		rtMP.SetState("$openP", false)
+		ttMP.Frame()
+		rtMP.SetState("$openP", true)
+		ttMP.Frame()
+		if !ttMP.HasText("POP_B") {
+			ttMP.Close()
+			t.Fatalf("Popover reopen lost inner Tabs state: texts=%v", ttMP.Texts())
+		}
+		assertOpenUIReactiveClean(t, ttMP)
+		ttMP.Close()
+
+		var b strings.Builder
+		b.WriteString(`root = Collapsible("Panel", [`)
+		for i := 0; i < 120; i++ {
+			if i > 0 {
+				b.WriteString(", ")
+			}
+			fmt.Fprintf(&b, `Text("item-%d")`, i)
+		}
+		b.WriteString(`], false)`)
+		docC := ParseBatch(lib, b.String())
+		rtC := NewRuntime(nil)
+		rtC.SyncDocument(docC)
+		ttC := ui.NewTester(func() {
+			RenderDocument(RenderProps{Tokens: tokens, Doc: docC, Runtime: rtC})
+		}, 600, 600)
+		ttC.Frame()
+		for i := 0; i < 20; i++ {
+			if err := ttC.Click("Panel"); err != nil {
+				ttC.Close()
+				t.Fatalf("collapsible open #%d: %v", i, err)
+			}
+			ttC.Frame()
+			if i < 19 {
+				if err := ttC.Click("Panel"); err != nil {
+					ttC.Close()
+					t.Fatalf("collapsible close #%d: %v", i, err)
+				}
+				ttC.Frame()
+			}
+		}
+		if !ttC.HasText("item-119") {
+			ttC.Close()
+			t.Fatalf("Collapsible toggle exhausted render budget: texts tail=%v", ttC.Texts()[max(0, len(ttC.Texts())-5):])
+		}
+		ttC.Close()
+
+		var kids []string
+		var choices []string
+		for i := 0; i < 120; i++ {
+			kids = append(kids, fmt.Sprintf(`{id: "c%d", label: "Child %d"}`, i, i))
+			choices = append(choices, fmt.Sprintf(`{value: "v%d", label: "Opt %d"}`, i, i))
+		}
+		treeSrc := fmt.Sprintf(`root = Tree([{id: "p", label: "Parent", children: [%s]}])`, strings.Join(kids, ", "))
+		docT := ParseBatch(lib, treeSrc)
+		rtT := NewRuntime(nil)
+		rtT.SyncDocument(docT)
+		ttT := ui.NewTester(func() {
+			RenderDocument(RenderProps{Tokens: tokens, Doc: docT, Runtime: rtT})
+		}, 600, 600)
+		ttT.Frame()
+		for i := 0; i < 20; i++ {
+			if err := ttT.Click("Parent"); err != nil {
+				ttT.Close()
+				t.Fatalf("tree collapse #%d: %v", i, err)
+			}
+			ttT.Frame()
+			if err := ttT.Click("Parent"); err != nil {
+				ttT.Close()
+				t.Fatalf("tree expand #%d: %v", i, err)
+			}
+			ttT.Frame()
+		}
+		if !ttT.HasText("Child 119") {
+			ttT.Close()
+			t.Fatalf("Tree toggle exhausted render budget: texts tail=%v", ttT.Texts()[max(0, len(ttT.Texts())-5):])
+		}
+		ttT.Close()
+
+		choiceSrc := fmt.Sprintf(`root = Choice("pick", [%s])`, strings.Join(choices, ", "))
+		docCh := ParseBatch(lib, choiceSrc)
+		rtCh := NewRuntime(nil)
+		rtCh.SyncDocument(docCh)
+		ttCh := ui.NewTester(func() {
+			RenderDocument(RenderProps{Tokens: tokens, Doc: docCh, Runtime: rtCh})
+		}, 600, 600)
+		ttCh.Frame()
+		for i := 0; i < 20; i++ {
+			if err := ttCh.Click("Opt 0"); err != nil {
+				ttCh.Close()
+				t.Fatalf("choice select #%d: %v", i, err)
+			}
+			ttCh.Frame()
+			if err := ttCh.Click("Change"); err != nil {
+				ttCh.Close()
+				t.Fatalf("choice change #%d: %v", i, err)
+			}
+			ttCh.Frame()
+		}
+		if !ttCh.HasText("Opt 119") {
+			ttCh.Close()
+			t.Fatalf("Choice toggle exhausted render budget: texts tail=%v", ttCh.Texts()[max(0, len(ttCh.Texts())-5):])
+		}
+		ttCh.Close()
+	})
+
+	t.Run("editable-table-save-seed-and-reset-row-count", func(t *testing.T) {
+		srcSave := strings.Join([]string{
+			`$rows = [{name: "orig"}]`,
+			`$tick = 0`,
+			`root = Stack([`,
+			`  EditableTable("ed", ["name"], $tick >= 0 ? $rows : []),`,
+			`  Button("UpdateSeed", Action([@Set($rows, [{name: "server_v2"}])])),`,
+			`  Button("BumpTick", Action([@Set($tick, $tick + 1)]))`,
+			`])`,
+		}, "\n")
+		docS := ParseBatch(lib, srcSave)
+		rtS := NewRuntime(nil)
+		rtS.SyncDocument(docS)
+		ttS := ui.NewTester(func() {
+			RenderDocument(RenderProps{Tokens: tokens, Doc: docS, Runtime: rtS})
+		}, 600, 400)
+		ttS.Frame()
+		if err := ttS.Click("ed[0].name"); err != nil {
+			ttS.Close()
+			t.Fatalf("focus cell: %v", err)
+		}
+		ttS.Key(ui.Ctrl, ui.KeyA)
+		ttS.Type("my_saved_edit")
+		ttS.Frame()
+		for _, btn := range []string{"UpdateSeed", "Save changes", "BumpTick"} {
+			if err := ttS.Click(btn); err != nil {
+				ttS.Close()
+				t.Fatalf("click %q: %v", btn, err)
+			}
+			ttS.Frame()
+		}
+		snap := rtS.FormStateSnapshot("")
+		if !strings.Contains(fmt.Sprintf("%+v", snap["ed"]), "my_saved_edit") {
+			ttS.Close()
+			t.Fatalf("EditableTable Save wiped on next render: %+v", snap["ed"])
+		}
+		assertOpenUIReactiveClean(t, ttS)
+		ttS.Close()
+
+		srcReset := strings.Join([]string{
+			`$rows = [{name: "r1"}, {name: "r2"}]`,
+			`root = Stack([`,
+			`  EditableTable("ed", ["name"], $rows),`,
+			`  Button("ShrinkTo1", Action([@Set($rows, [{name: "only1"}])])),`,
+			`  Button("GrowTo3", Action([@Set($rows, [{name: "g1"}, {name: "g2"}, {name: "g3"}])]))`,
+			`])`,
+		}, "\n")
+		docR := ParseBatch(lib, srcReset)
+		rtR := NewRuntime(nil)
+		rtR.SyncDocument(docR)
+		ttR := ui.NewTester(func() {
+			RenderDocument(RenderProps{Tokens: tokens, Doc: docR, Runtime: rtR})
+		}, 600, 400)
+		ttR.Frame()
+		if err := ttR.Click("ed[0].name"); err != nil {
+			ttR.Close()
+			t.Fatalf("focus ed[0].name: %v", err)
+		}
+		ttR.Type("_mod")
+		ttR.Frame()
+		for _, btn := range []string{"ShrinkTo1", "Reset changes"} {
+			if err := ttR.Click(btn); err != nil {
+				ttR.Close()
+				t.Fatalf("click %q: %v", btn, err)
+			}
+			ttR.Frame()
+		}
+		if _, ghost := ttR.Find("ed[1].name"); ghost {
+			ttR.Close()
+			t.Fatal("Reset after shrink left ghost row ed[1].name")
+		}
+		if err := ttR.Click("ed[0].name"); err != nil {
+			ttR.Close()
+			t.Fatalf("refocus ed[0].name: %v", err)
+		}
+		ttR.Type("_dirty")
+		ttR.Frame()
+		for _, btn := range []string{"GrowTo3", "Reset changes"} {
+			if err := ttR.Click(btn); err != nil {
+				ttR.Close()
+				t.Fatalf("click %q: %v", btn, err)
+			}
+			ttR.Frame()
+		}
+		if _, ok := ttR.Find("ed[2].name"); !ok {
+			ttR.Close()
+			t.Fatal("Reset after grow omitted new row ed[2].name")
+		}
+		assertOpenUIReactiveClean(t, ttR)
+		ttR.Close()
+	})
+}

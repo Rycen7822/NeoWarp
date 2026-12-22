@@ -447,6 +447,15 @@ func writeFindMarkedLine(out *strings.Builder, line, qLow string, qASCII, isTabl
 				continue
 			}
 			i++
+		case '!':
+			if end, ok := findMarkdownImageSpanEnd(line, i); ok {
+				flushPlain(i)
+				out.WriteString(line[i:end])
+				i = end
+				segStart = i
+				continue
+			}
+			i++
 		case ']':
 			if i+1 < len(line) && line[i+1] == '(' {
 				flushPlain(i)
@@ -480,6 +489,65 @@ func writeFindMarkedLine(out *strings.Builder, line, qLow string, qASCII, isTabl
 		}
 	}
 	flushPlain(len(line))
+}
+
+func findMarkdownImageSpanEnd(line string, start int) (int, bool) {
+	if start+1 >= len(line) || line[start] != '!' || line[start+1] != '[' {
+		return 0, false
+	}
+	depth := 1
+	j := start + 2
+	for j < len(line) && depth > 0 {
+		if line[j] == '\\' && j+1 < len(line) {
+			j += 2
+			continue
+		}
+		switch line[j] {
+		case '[':
+			depth++
+		case ']':
+			depth--
+		}
+		j++
+	}
+	if depth != 0 || j >= len(line) {
+		return 0, false
+	}
+	switch line[j] {
+	case '(':
+		pDepth := 1
+		k := j + 1
+		for k < len(line) && pDepth > 0 {
+			if line[k] == '\\' && k+1 < len(line) {
+				k += 2
+				continue
+			}
+			switch line[k] {
+			case '(':
+				pDepth++
+			case ')':
+				pDepth--
+			}
+			k++
+		}
+		if pDepth != 0 {
+			return 0, false
+		}
+		return k, true
+	case '[':
+		k := j + 1
+		for k < len(line) {
+			if line[k] == '\\' && k+1 < len(line) {
+				k += 2
+				continue
+			}
+			if line[k] == ']' {
+				return k + 1, true
+			}
+			k++
+		}
+	}
+	return 0, false
 }
 
 func renderFindHighlightedText(text, query string, baseStyle s.Attr, highlightBG s.Color) {

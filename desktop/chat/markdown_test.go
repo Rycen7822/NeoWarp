@@ -1499,3 +1499,97 @@ func TestCycle2MarkdownImageLRULightboxFindCodeWrapAndCanvasHeader(t *testing.T)
 		}
 	})
 }
+
+func TestCycle3MarkdownFindImageAndLightboxGalleryRemount(t *testing.T) {
+	tok := testChatTokens()
+
+	t.Run("find-marks-skip-markdown-image-alt-and-dest", func(t *testing.T) {
+		src := "Intro foo ![diagram foo](d.png) and ![nested [foo] alt](img(foo).png) plus ![ref foo][r1] outro foo"
+		marked := injectFindMarks(src, "foo")
+		want := "Intro <mark>foo</mark> ![diagram foo](d.png) and ![nested [foo] alt](img(foo).png) plus ![ref foo][r1] outro <mark>foo</mark>"
+		if marked != want {
+			t.Fatalf("injectFindMarks corrupted image span:\n got: %s\nwant: %s", marked, want)
+		}
+
+		state := NewSessionState("s-find-img", "FindImg")
+		bmp := ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 24, 24)))
+		loader := func(u string) (ui.ImageSource, error) { return bmp, nil }
+		state.AppendRow(NewMessageRow("m1", "t1", RoleAssistant, "![diagram foo](d.png)\n\nPlain foo text", false))
+		state.Find.Open.Set(true)
+		state.Find.Query.Set("foo")
+
+		tt := ui.NewTester(func() {
+			ChatView(ChatViewProps{Tokens: tok, State: state, LoadImage: loader})
+		}, 800, 600)
+		defer tt.Close()
+
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			tt.Frame()
+			if _, ok := tt.Find("View image: diagram foo"); ok {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if _, ok := tt.Find("View image: diagram foo"); !ok {
+			t.Fatalf("Find query broke image alt rendering: texts=%v", tt.Texts())
+		}
+	})
+
+	t.Run("lightbox-gallery-survives-image-block-remount-while-open", func(t *testing.T) {
+		state := NewSessionState("s-remount-lb", "RemountLB")
+		gate2 := make(chan struct{})
+		bmp1 := ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 24, 24)))
+		bmp2 := ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 32, 32)))
+		loader := func(u string) (ui.ImageSource, error) {
+			switch u {
+			case "s1.png":
+				return bmp1, nil
+			case "s2.png":
+				<-gate2
+				return bmp2, nil
+			}
+			return nil, context.Canceled
+		}
+		state.AppendRow(NewMessageRow("m1", "t1", RoleAssistant, "![S1](s1.png)\n\n![S2](s2.png)", false))
+
+		tt := ui.NewTester(func() {
+			ChatView(ChatViewProps{Tokens: tok, State: state, LoadImage: loader})
+		}, 900, 700)
+		defer tt.Close()
+
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			tt.Frame()
+			if _, ok := tt.Find("View image: S1"); ok {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if err := tt.Click("View image: S1"); err != nil {
+			t.Fatalf("click S1: %v", err)
+		}
+		tt.Frame()
+		if state.Lightbox.Peek() == nil {
+			t.Fatal("expected lightbox to open")
+		}
+
+		state.StepFontScale(10)
+		tt.Frame()
+
+		close(gate2)
+		deadline = time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			tt.Frame()
+			gal := state.Gallery.Peek()
+			if len(gal) == 2 && gal[1].Source != nil {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		gal := state.Gallery.Peek()
+		if len(gal) != 2 || gal[0].Source == nil || gal[1].Source == nil {
+			t.Fatalf("open lightbox gallery preload dropped after FontScale remount: len=%d", len(gal))
+		}
+	})
+}
