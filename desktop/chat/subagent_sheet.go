@@ -329,88 +329,95 @@ func RenderWorkerDockRoster(t kit.Tokens, state *SessionState, actions ChatActio
 				return ids
 			}, slices.Equal)
 
-			ui.For(workerIDs, func(id string) string { return id }, func(workerID string) {
-				rowHover := ui.NewSignal(false)
-				workerMemo := ui.NewMemoFunc(func() WorkerEntry {
-					w, _ := findWorkerByID(state.Workers.Get(), workerID)
-					return w
-				}, sameWorkerRowDisplay)
-				stoppableMemo := ui.NewMemo(func() bool {
-					return isWorkerStoppable(workerMemo.Get())
-				})
+			ui.Column().Style(
+				s.Width(s.Fill),
+				s.MaxHeight(280),
+				s.Overflow(s.Scroll),
+				s.Gap(2),
+			).Children(func() {
+				ui.For(workerIDs, func(id string) string { return id }, func(workerID string) {
+					rowHover := ui.NewSignal(false)
+					workerMemo := ui.NewMemoFunc(func() WorkerEntry {
+						w, _ := findWorkerByID(state.Workers.Get(), workerID)
+						return w
+					}, sameWorkerRowDisplay)
+					stoppableMemo := ui.NewMemo(func() bool {
+						return isWorkerStoppable(workerMemo.Get())
+					})
 
-				rowEl := ui.Row().Style(
-					s.Width(s.Fill),
-					s.MinHeight(30),
-					s.Align(s.Center),
-					s.Gap(8),
-					s.Padding(4, 8),
-					s.Radius(ChatRadiusSM),
-					s.Background(s.Transparent),
-					s.Hover(s.Background(panelCT.HoverBG)),
-				)
-				rowEl.OnHover(func(in bool) { rowHover.Set(in) })
-				rowEl.Children(func() {
-					openRow := ui.Row().Role(ui.RoleButton).Label(func() string {
-						return "Open worker " + workerMemo.Get().Name
-					}).Focusable().Style(
-						s.Grow(1),
-						s.MinWidth(0),
+					rowEl := ui.Row().Style(
+						s.Width(s.Fill),
+						s.MinHeight(30),
 						s.Align(s.Center),
 						s.Gap(8),
-						s.Cursor(s.CursorPointer),
-						panelCT.focusRingAttr(),
+						s.Padding(4, 8),
+						s.Radius(ChatRadiusSM),
+						s.Background(s.Transparent),
+						s.Hover(s.Background(panelCT.HoverBG)),
 					)
-					openRow.OnClick(func() {
-						open.Set(false)
-						state.OpenSubagent(workerID)
-					})
-					openRow.Children(func() {
-						ui.Dynamic(func() {
-							w := workerMemo.Get()
-							ct := resolveChatTokens(t, state.FontScale.Get())
-							renderStatusDot(8, workerStatusColor(ct, w))
-							ui.Text(w.Name).Style(
-								ct.sansStyle(ct.UISize, s.Medium),
-								s.TextColor(ct.StrongInk),
-								s.NoWrap(true),
-							)
-							if sum := strings.TrimSpace(w.Summary); sum != "" {
-								ui.Text(sum).Style(
-									ct.sansStyle(ct.CaptionSize, s.Regular),
-									s.TextColor(ct.MutedInk),
-									s.SingleLine(true),
-									s.Grow(1),
-									s.MinWidth(0),
-								)
-							} else {
-								ui.Spacer()
-							}
-							ui.Text(workerStatusLabel(t, w)).Style(
-								ct.sansStyle(ct.CaptionSize, s.Regular),
-								s.TextColor(workerStatusColor(ct, w)),
-								s.NoWrap(true),
-							)
+					rowEl.OnHover(func(in bool) { rowHover.Set(in) })
+					rowEl.Children(func() {
+						openRow := ui.Row().Role(ui.RoleButton).Label(func() string {
+							return "Open worker " + workerMemo.Get().Name
+						}).Focusable().Style(
+							s.Grow(1),
+							s.MinWidth(0),
+							s.Align(s.Center),
+							s.Gap(8),
+							s.Cursor(s.CursorPointer),
+							panelCT.focusRingAttr(),
+						)
+						openRow.OnClick(func() {
+							open.Set(false)
+							state.OpenSubagent(workerID)
 						})
-					})
-					ui.Show(stoppableMemo, func() {
-						renderHoverIconButton(panelCT, hoverIconButtonSpec{
-							Icon:     icons.Stop,
-							IconSize: 12,
-							HoverBG:  panelCT.ActiveBG,
-							Label:    "Stop worker " + workerID,
-							Tooltip:  t.T(i18n.KeyChatStop),
-							OnClick: func() {
-								if actions != nil {
-									actions.StopWorker(workerID)
+						openRow.Children(func() {
+							ui.Dynamic(func() {
+								w := workerMemo.Get()
+								ct := resolveChatTokens(t, state.FontScale.Get())
+								renderStatusDot(8, workerStatusColor(ct, w))
+								ui.Text(w.Name).Style(
+									ct.sansStyle(ct.UISize, s.Medium),
+									s.TextColor(ct.StrongInk),
+									s.NoWrap(true),
+								)
+								if sum := strings.TrimSpace(w.Summary); sum != "" {
+									ui.Text(sum).Style(
+										ct.sansStyle(ct.CaptionSize, s.Regular),
+										s.TextColor(ct.MutedInk),
+										s.SingleLine(true),
+										s.Grow(1),
+										s.MinWidth(0),
+									)
+								} else {
+									ui.Spacer()
 								}
-							},
-							Extra: []s.Attr{s.Dynamic(func() s.Attr {
-								if rowHover.Get() {
-									return s.Opacity(1)
-								}
-								return s.Opacity(0)
-							})},
+								ui.Text(workerStatusLabel(t, w)).Style(
+									ct.sansStyle(ct.CaptionSize, s.Regular),
+									s.TextColor(workerStatusColor(ct, w)),
+									s.NoWrap(true),
+								)
+							})
+						})
+						ui.Show(stoppableMemo, func() {
+							renderHoverIconButton(panelCT, hoverIconButtonSpec{
+								Icon:     icons.Stop,
+								IconSize: 12,
+								HoverBG:  panelCT.ActiveBG,
+								Label:    "Stop worker " + workerID,
+								Tooltip:  t.T(i18n.KeyChatStop),
+								OnClick: func() {
+									if actions != nil {
+										actions.StopWorker(workerID)
+									}
+								},
+								Extra: []s.Attr{s.Dynamic(func() s.Attr {
+									if rowHover.Get() {
+										return s.Opacity(1)
+									}
+									return s.Opacity(0)
+								})},
+							})
 						})
 					})
 				})
@@ -545,6 +552,13 @@ func RenderSubagentSheet(
 		if c := ui.Current(); c != nil {
 			c.Post(func() { sheet.Focus() })
 		}
+		if state.Lightbox != nil {
+			ui.Watch(func() bool { return state.Lightbox.Get() != nil }, func(open, prev bool) {
+				if prev && !open {
+					sheet.Focus()
+				}
+			})
+		}
 
 		sheet.Children(func() {
 			ui.Dynamic(func() {
@@ -672,63 +686,70 @@ func RenderSubagentSheet(
 									return ids
 								}, slices.Equal)
 
-								ui.For(treeIDs, func(id string) string { return id }, func(wid string) {
-									type switcherRowData struct {
-										entry WorkerEntry
-										depth int
-									}
-									rowMemo := ui.NewMemoFunc(func() switcherRowData {
-										for _, item := range buildWorkerTreeRows(state.Workers.Get()) {
-											if item.entry.ID == wid {
-												return switcherRowData{entry: item.entry, depth: item.depth}
-											}
+								ui.Column().Style(
+									s.Width(s.Fill),
+									s.MaxHeight(280),
+									s.Overflow(s.Scroll),
+									s.Gap(2),
+								).Children(func() {
+									ui.For(treeIDs, func(id string) string { return id }, func(wid string) {
+										type switcherRowData struct {
+											entry WorkerEntry
+											depth int
 										}
-										return switcherRowData{}
-									}, func(a, b switcherRowData) bool {
-										return a.depth == b.depth && sameWorkerRowDisplay(a.entry, b.entry)
-									})
-									active := wid == subID
-									opt := ui.Row().Role(ui.RoleButton).Label(func() string {
-										return rowMemo.Get().entry.Name
-									}).Focusable().Style(
-										s.Width(s.Fill),
-										s.MinHeight(28),
-										s.Align(s.Center),
-										s.Gap(8),
-										s.Radius(ChatRadiusSM),
-										s.Cursor(s.CursorPointer),
-										s.Hover(s.Background(panelCT.HoverBG)),
-										panelCT.focusRingAttr(),
-										s.Dynamic(func() s.Attr {
-											return s.Padding(4, 8, 4, float32(8+rowMemo.Get().depth*14))
-										}),
-									)
-									opt.OnClick(func() {
-										switcherOpen.Set(false)
-										state.OpenSubagent(wid)
-									})
-									opt.Children(func() {
-										ui.Dynamic(func() {
-											w := rowMemo.Get().entry
-											ct := resolveChatTokens(t, state.FontScale.Get())
-											renderStatusDot(7, workerStatusColor(ct, w))
-											ui.Text(w.Name).Style(
-												ct.sansStyle(ct.UISize, s.Medium),
-												s.TextColor(ct.StrongInk),
-												s.Grow(1),
-												s.MinWidth(0),
-												s.SingleLine(true),
-											)
-											ui.Text(workerStatusLabel(t, w)).Style(
-												ct.sansStyle(ct.CaptionSize, s.Regular),
-												s.TextColor(ct.MutedInk),
-												s.NoWrap(true),
-											)
-											if active {
-												ui.Box().Style(s.TextColor(ct.StrongInk), s.NoShrink(true)).Children(func() {
-													icons.Render(icons.Check, 14)
-												})
+										rowMemo := ui.NewMemoFunc(func() switcherRowData {
+											for _, item := range buildWorkerTreeRows(state.Workers.Get()) {
+												if item.entry.ID == wid {
+													return switcherRowData{entry: item.entry, depth: item.depth}
+												}
 											}
+											return switcherRowData{}
+										}, func(a, b switcherRowData) bool {
+											return a.depth == b.depth && sameWorkerRowDisplay(a.entry, b.entry)
+										})
+										active := wid == subID
+										opt := ui.Row().Role(ui.RoleButton).Label(func() string {
+											return rowMemo.Get().entry.Name
+										}).Focusable().Style(
+											s.Width(s.Fill),
+											s.MinHeight(28),
+											s.Align(s.Center),
+											s.Gap(8),
+											s.Radius(ChatRadiusSM),
+											s.Cursor(s.CursorPointer),
+											s.Hover(s.Background(panelCT.HoverBG)),
+											panelCT.focusRingAttr(),
+											s.Dynamic(func() s.Attr {
+												return s.Padding(4, 8, 4, float32(8+rowMemo.Get().depth*14))
+											}),
+										)
+										opt.OnClick(func() {
+											switcherOpen.Set(false)
+											state.OpenSubagent(wid)
+										})
+										opt.Children(func() {
+											ui.Dynamic(func() {
+												w := rowMemo.Get().entry
+												ct := resolveChatTokens(t, state.FontScale.Get())
+												renderStatusDot(7, workerStatusColor(ct, w))
+												ui.Text(w.Name).Style(
+													ct.sansStyle(ct.UISize, s.Medium),
+													s.TextColor(ct.StrongInk),
+													s.Grow(1),
+													s.MinWidth(0),
+													s.SingleLine(true),
+												)
+												ui.Text(workerStatusLabel(t, w)).Style(
+													ct.sansStyle(ct.CaptionSize, s.Regular),
+													s.TextColor(ct.MutedInk),
+													s.NoWrap(true),
+												)
+												if active {
+													ui.Box().Style(s.TextColor(ct.StrongInk), s.NoShrink(true)).Children(func() {
+														icons.Render(icons.Check, 14)
+													})
+												}
+											})
 										})
 									})
 								})

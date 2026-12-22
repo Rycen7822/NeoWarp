@@ -93,8 +93,30 @@ func ChatView(props ChatViewProps) ui.Element {
 		}
 	}
 
+	hasActiveSubagent := func() bool {
+		if state.ActiveSubagentID == nil || state.Workers == nil {
+			return false
+		}
+		subID := state.ActiveSubagentID.Peek()
+		if subID == "" {
+			return false
+		}
+		_, ok := findWorkerByID(state.Workers.Peek(), subID)
+		return ok
+	}
+
 	root.OnKey(func(ev ui.KeyEvent) bool {
+		lightboxOpen := state.Lightbox != nil && state.Lightbox.Peek() != nil
+		subagentOpen := hasActiveSubagent()
 		if ev.Mods == 0 && ev.Key == ui.KeyEscape {
+			if lightboxOpen {
+				state.CloseLightbox()
+				return true
+			}
+			if subagentOpen {
+				state.CloseSubagent()
+				return true
+			}
 			if state.ClosePopovers() {
 				return true
 			}
@@ -111,12 +133,18 @@ func ChatView(props ChatViewProps) ui.Element {
 			}
 		}
 		if ev.Mods == ui.Alt && ev.Key == ui.KeyDown {
+			if lightboxOpen || subagentOpen {
+				return true
+			}
 			railJumpTrigger.Set(railJumpTrigger.Peek() + 1)
 			return true
 		}
 		if ev.Mods&(ui.Ctrl|ui.Cmd) != 0 && ev.Mods&ui.Alt == 0 {
 			switch {
 			case ev.Key == ui.KeyF:
+				if lightboxOpen || subagentOpen {
+					return true
+				}
 				if state.Find != nil {
 					if anchor := currentVisibleAnchorRowID(state); anchor != "" {
 						state.Find.AnchorRowID.Set(anchor)
@@ -125,18 +153,52 @@ func ChatView(props ChatViewProps) ui.Element {
 				state.ToggleFind(true)
 				return true
 			case ev.Key == ui.KeyEqual || ev.Code == ui.CodeNumpadAdd:
+				if lightboxOpen {
+					return true
+				}
 				applyScale(state.StepFontScale(5))
 				return true
 			case ev.Key == ui.KeyMinus || ev.Code == ui.CodeNumpadSubtract:
+				if lightboxOpen {
+					return true
+				}
 				applyScale(state.StepFontScale(-5))
 				return true
 			case ev.Key == ui.Key0 || ev.Code == ui.CodeNumpad0:
+				if lightboxOpen {
+					return true
+				}
 				applyScale(state.ResetFontScale())
 				return true
 			}
 		}
 		return false
 	})
+
+	if state.Lightbox != nil {
+		ui.Watch(func() bool { return state.Lightbox.Get() != nil }, func(open, prev bool) {
+			if prev && !open && !hasActiveSubagent() {
+				root.Focus()
+			}
+		})
+	}
+	if state.ActiveSubagentID != nil {
+		ui.Watch(func() bool {
+			if state.Workers == nil {
+				return false
+			}
+			subID := state.ActiveSubagentID.Get()
+			if subID == "" {
+				return false
+			}
+			_, ok := findWorkerByID(state.Workers.Get(), subID)
+			return ok
+		}, func(open, prev bool) {
+			if prev && !open && (state.Lightbox == nil || state.Lightbox.Peek() == nil) {
+				root.Focus()
+			}
+		})
+	}
 
 	fitMemo := ui.NewMemo(func() DockFitResult {
 		sz := rootSize.Get()

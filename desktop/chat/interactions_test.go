@@ -3402,3 +3402,256 @@ func TestMessageRailOverlaysClearAcrossShowRailHideAndShow(t *testing.T) {
 	}
 	assertReactiveClean(t, tt)
 }
+
+func TestModalOverlayKeyboardIsolationAndEscapeDismissal(t *testing.T) {
+	newState := func(id string) *SessionState {
+		state := NewSessionState(id, "Modal Keys")
+		for i := 1; i <= 4; i++ {
+			state.AppendRow(NewMessageRow(
+				fmt.Sprintf("u-%d", i),
+				fmt.Sprintf("t-%d", i),
+				RoleUser,
+				fmt.Sprintf("Prompt %d", i),
+				false,
+			))
+		}
+		state.Workers.Set([]WorkerEntry{
+			{ID: "w1", Name: "Worker 1", Status: "running", Summary: "Working"},
+		})
+		return state
+	}
+
+	t.Run("subagent-and-lightbox-escape-stack", func(t *testing.T) {
+		state := newState("s-modal-esc")
+		tt := ui.NewTester(func() {
+			ChatView(ChatViewProps{Tokens: testChatTokens(), State: state})
+		}, 760, 560)
+		defer tt.Close()
+		tt.Frame()
+
+		state.OpenSubagent("w1")
+		tt.Frame()
+		state.OpenLightbox(&LightboxImage{Title: "shot.png", Path: "D:\\dev\\shot.png"})
+		tt.Frame()
+
+		tt.Key(0, ui.KeyEscape)
+		tt.Frame()
+		if state.Lightbox.Peek() != nil {
+			t.Fatal("expected first Escape to close Lightbox")
+		}
+		if got := state.ActiveSubagentID.Peek(); got != "w1" {
+			t.Fatalf("expected SubagentSheet still open after first Escape, got %q", got)
+		}
+
+		tt.Key(0, ui.KeyEscape)
+		tt.Frame()
+		if got := state.ActiveSubagentID.Peek(); got != "" {
+			t.Fatalf("expected second Escape to close SubagentSheet, got %q", got)
+		}
+		assertReactiveClean(t, tt)
+	})
+
+	t.Run("subagent-sheet-blocks-find-and-rail", func(t *testing.T) {
+		state := newState("s-subagent-keys")
+		tt := ui.NewTester(func() {
+			ChatView(ChatViewProps{Tokens: testChatTokens(), State: state})
+		}, 760, 560)
+		defer tt.Close()
+		tt.Frame()
+
+		state.OpenSubagent("w1")
+		tt.Frame()
+
+		tt.Key(ui.Ctrl, ui.KeyF)
+		tt.Frame()
+		tt.Type("abc")
+		tt.Frame()
+		if state.Find.Open.Peek() || state.Find.Query.Peek() != "" {
+			t.Fatalf("expected Ctrl+F blocked under SubagentSheet, open=%v query=%q",
+				state.Find.Open.Peek(), state.Find.Query.Peek())
+		}
+
+		tt.Key(ui.Alt, ui.KeyDown)
+		tt.Frame()
+		if _, ok := tt.Find("Rail jump list"); ok {
+			t.Fatal("expected Alt+Down blocked under SubagentSheet")
+		}
+
+		tt.Key(ui.Ctrl, ui.KeyEqual)
+		tt.Frame()
+		if got := state.FontScale.Peek(); got != 105 {
+			t.Fatalf("expected Ctrl+= still allowed under SubagentSheet, got FontScale=%d", got)
+		}
+
+		tt.Key(0, ui.KeyEscape)
+		tt.Frame()
+		if got := state.ActiveSubagentID.Peek(); got != "" {
+			t.Fatalf("expected Escape to dismiss SubagentSheet, got %q", got)
+		}
+		assertReactiveClean(t, tt)
+	})
+
+	t.Run("lightbox-blocks-find-rail-and-font-scale", func(t *testing.T) {
+		state := newState("s-lightbox-keys")
+		tt := ui.NewTester(func() {
+			ChatView(ChatViewProps{Tokens: testChatTokens(), State: state})
+		}, 760, 560)
+		defer tt.Close()
+		tt.Frame()
+
+		state.OpenLightboxGallery([]LightboxImage{
+			{Title: "a.png", Path: "D:\\dev\\a.png"},
+			{Title: "b.png", Path: "D:\\dev\\b.png"},
+		}, 0)
+		tt.Frame()
+
+		tt.Key(ui.Ctrl, ui.KeyF)
+		tt.Frame()
+		if state.Find.Open.Peek() {
+			t.Fatal("expected Ctrl+F blocked while Lightbox is open")
+		}
+		tt.Key(ui.Alt, ui.KeyDown)
+		tt.Frame()
+		if _, ok := tt.Find("Rail jump list"); ok {
+			t.Fatal("expected Alt+Down blocked while Lightbox is open")
+		}
+		tt.Key(0, ui.KeyRight)
+		tt.Frame()
+		if got := state.LightboxIndex.Peek(); got != 1 {
+			t.Fatalf("expected Right arrow to advance gallery while Lightbox keeps focus, got %d", got)
+		}
+
+		if err := tt.Focus("Native chat view"); err != nil {
+			t.Fatalf("focus chat view: %v", err)
+		}
+		tt.Key(ui.Ctrl, ui.KeyEqual)
+		tt.Key(ui.Ctrl, ui.KeyMinus)
+		tt.Key(ui.Ctrl, ui.Key0)
+		tt.Frame()
+		if got := state.FontScale.Peek(); got != DefaultFontScale {
+			t.Fatalf("expected Ctrl+/-/0 blocked on root while Lightbox is open, got FontScale=%d", got)
+		}
+
+		tt.Key(0, ui.KeyEscape)
+		tt.Frame()
+		if state.Lightbox.Peek() != nil {
+			t.Fatal("expected Escape on root to close Lightbox")
+		}
+		assertReactiveClean(t, tt)
+	})
+}
+
+func TestWorkerRosterAndSubagentSwitcherPopoversScrollBounded(t *testing.T) {
+	makeWorkers := func(n int) []WorkerEntry {
+		ws := make([]WorkerEntry, 0, n)
+		for i := 1; i <= n; i++ {
+			ws = append(ws, WorkerEntry{
+				ID:      fmt.Sprintf("w%d", i),
+				Name:    fmt.Sprintf("Worker %d", i),
+				Status:  "running",
+				Summary: fmt.Sprintf("Task %d", i),
+			})
+		}
+		return ws
+	}
+
+	t.Run("worker-dock-roster-scroll-bounded", func(t *testing.T) {
+		state := NewSessionState("s-roster-scroll", "Roster Scroll")
+		state.Workers.Set(makeWorkers(20))
+
+		tt := ui.NewTester(func() {
+			ChatView(ChatViewProps{Tokens: testChatTokens(), State: state})
+		}, 700, 460)
+		defer tt.Close()
+		tt.Frame()
+
+		if err := tt.Click("Worker dock roster"); err != nil {
+			t.Fatalf("click Worker dock roster: %v", err)
+		}
+		tt.Frame()
+		tt.Advance(250 * time.Millisecond)
+
+		stopAllBefore, okStop := tt.Find("Stop all workers")
+		w1Before, okW1 := tt.Find("Open worker Worker 1")
+		if !okStop || !okW1 {
+			t.Fatalf("missing popover rows: stopAll=%v w1=%v", okStop, okW1)
+		}
+		if stopAllBefore.Y < 0 || w1Before.Y < stopAllBefore.Y {
+			t.Fatalf("unexpected initial header/row order: stopAll=%+v w1=%+v", stopAllBefore, w1Before)
+		}
+
+		scrollPt := ui.Point{X: w1Before.X + 20, Y: w1Before.Y + 20}
+		for range 12 {
+			tt.Wheel(scrollPt, 0, 120, true, 0)
+			tt.Frame()
+		}
+
+		stopAllAfter, _ := tt.Find("Stop all workers")
+		if math.Abs(float64(stopAllAfter.Y-stopAllBefore.Y)) > 1 {
+			t.Fatalf("expected Stop all header pinned while scrolling, Y %.1f->%.1f",
+				stopAllBefore.Y, stopAllAfter.Y)
+		}
+		w20After, okW20 := tt.Find("Open worker Worker 20")
+		if !okW20 || w20After.Y+w20After.H > 460 || w20After.Y < stopAllAfter.Y {
+			t.Fatalf("expected Worker 20 scrolled into bounded viewport <=460, got ok=%v rect=%+v header=%+v",
+				okW20, w20After, stopAllAfter)
+		}
+		if err := tt.Click("Open worker Worker 20"); err != nil {
+			t.Fatalf("click scrolled Worker 20: %v", err)
+		}
+		tt.Frame()
+		if got := state.ActiveSubagentID.Peek(); got != "w20" {
+			t.Fatalf("expected clicking scrolled Worker 20 to open w20, got %q", got)
+		}
+		assertReactiveClean(t, tt)
+	})
+
+	t.Run("subagent-sheet-switcher-scroll-bounded", func(t *testing.T) {
+		state := NewSessionState("s-switcher-scroll", "Switcher Scroll")
+		state.Workers.Set(makeWorkers(20))
+		state.OpenSubagent("w1")
+
+		tt := ui.NewTester(func() {
+			ChatView(ChatViewProps{Tokens: testChatTokens(), State: state})
+		}, 700, 460)
+		defer tt.Close()
+		tt.Frame()
+
+		if err := tt.Click("Switch subagent"); err != nil {
+			t.Fatalf("click Switch subagent: %v", err)
+		}
+		tt.Frame()
+		tt.Advance(250 * time.Millisecond)
+
+		mainBefore, okMain := tt.Find("Main agent")
+		w1Before, okW1 := tt.Find("Worker 1")
+		if !okMain || !okW1 {
+			t.Fatalf("missing switcher items: main=%v w1=%v", okMain, okW1)
+		}
+
+		scrollPt := ui.Point{X: w1Before.X + 20, Y: w1Before.Y + 20}
+		for range 12 {
+			tt.Wheel(scrollPt, 0, 120, true, 0)
+			tt.Frame()
+		}
+
+		mainAfter, _ := tt.Find("Main agent")
+		if math.Abs(float64(mainAfter.Y-mainBefore.Y)) > 1 {
+			t.Fatalf("expected Main agent header pinned while scrolling, Y %.1f->%.1f",
+				mainBefore.Y, mainAfter.Y)
+		}
+		w20After, okW20 := tt.Find("Worker 20")
+		if !okW20 || w20After.Y+w20After.H > 460 || w20After.Y < mainAfter.Y {
+			t.Fatalf("expected Worker 20 scrolled into bounded viewport <=460, got ok=%v rect=%+v header=%+v",
+				okW20, w20After, mainAfter)
+		}
+		if err := tt.Click("Worker 20"); err != nil {
+			t.Fatalf("click scrolled Worker 20 in switcher: %v", err)
+		}
+		tt.Frame()
+		if got := state.ActiveSubagentID.Peek(); got != "w20" {
+			t.Fatalf("expected clicking scrolled Worker 20 to switch to w20, got %q", got)
+		}
+		assertReactiveClean(t, tt)
+	})
+}
