@@ -71,6 +71,8 @@ func architectureRules() []boundaryRule {
 				modulePrefix + "/core/bots",
 				modulePrefix + "/core/bots/service",
 				modulePrefix + "/core/projects",
+				modulePrefix + "/core/openuilang",
+				modulePrefix + "/core/livestream",
 			},
 			Forbid: forbiddenSpec{
 				Prefix: []string{
@@ -365,6 +367,18 @@ func TestEvaluateImportRulesNegativeDiscrimination(t *testing.T) {
 			name:     "projects imports terminal",
 			pkg:      modulePrefix + "/core/projects",
 			dep:      modulePrefix + "/runtime/terminal/ssh",
+			wantRule: "headless-core-no-ui-terminal-or-webview",
+		},
+		{
+			name:     "openuilang imports desktop",
+			pkg:      modulePrefix + "/core/openuilang",
+			dep:      modulePrefix + "/desktop/chat/openui",
+			wantRule: "headless-core-no-ui-terminal-or-webview",
+		},
+		{
+			name:     "livestream imports mygo ui",
+			pkg:      modulePrefix + "/core/livestream",
+			dep:      mygoPrefix + "/ui",
 			wantRule: "headless-core-no-ui-terminal-or-webview",
 		},
 		{

@@ -51,6 +51,29 @@ func TestParseWSLUNC(t *testing.T) {
 			t.Errorf("ParseWSLUNC(%q) = %+v, want distro=%q linux=%q", tc.in, got, tc.distro, tc.linux)
 		}
 	}
+
+	wslDeviceCases := []struct {
+		in   string
+		want bool
+	}{
+		{`\\wsl.localhost.\Ubuntu\home\me\train.log`, true},
+		{`\\wsl$.\Ubuntu\home\me\train.log`, true},
+		{`\??\UNC\wsl.localhost\Ubuntu\home\me\train.log`, true},
+		{`\\?\GLOBALROOT\Device\Mup\wsl.localhost\Ubuntu\home\me\train.log`, true},
+		{`\\?\GLOBALROOT\Device\Mup\wsl$\Ubuntu\home\me\train.log`, true},
+		{`\\?\GLOBALROOT\Device\P9Rdr\wsl.localhost\Ubuntu\home\me\train.log`, true},
+		{`\\.\GLOBALROOT\Device\P9Rdr\;Ubuntu\home\me\train.log`, true},
+		{`\Device\P9Rdr\Ubuntu\home\me\train.log`, true},
+		{`\\?\GLOBALROOT\Device\HarddiskVolume1\Users\me\train.log`, false},
+		{`\\?\GLOBALROOT\Device\Mup\fileserver\share\train.log`, false},
+		{`\??\UNC\fileserver\share\train.log`, false},
+		{`C:\Users\me\wsl.localhost\train.log`, false},
+	}
+	for _, tc := range wslDeviceCases {
+		if got := IsWSLUNC(tc.in); got != tc.want {
+			t.Errorf("IsWSLUNC(%q) = %v, want %v", tc.in, got, tc.want)
+		}
+	}
 }
 
 func TestWSLMapperConversionsAndClipboard(t *testing.T) {

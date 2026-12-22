@@ -321,26 +321,74 @@ func ParseWSLUNC(p string) (WSLUNC, bool) {
 	}, true
 }
 
-// IsWSLUNC reports whether p is a Windows UNC or extended-length device path
-// targeting the WSL filesystem bridge (\\wsl$\ or \\wsl.localhost\).
+// IsWSLUNC reports whether p is a Windows UNC, extended-length, or NT device
+// path targeting the WSL filesystem bridge (\\wsl$\, \\wsl.localhost\, P9Rdr).
 func IsWSLUNC(p string) bool {
 	if p == "" || hasNUL(p) {
 		return false
 	}
-	body, ok := unwrapUNCBody(p)
-	if !ok {
-		return false
+	if body, ok := unwrapUNCBody(p); ok {
+		return isWSLHost(leadingPathSegment(strings.ReplaceAll(body, `\`, "/")))
 	}
-	slashBody := strings.ReplaceAll(body, `\`, "/")
-	host := slashBody
-	if i := strings.IndexByte(slashBody, '/'); i >= 0 {
-		host = slashBody[:i]
-	}
-	return isWSLHost(host)
+	return isWSLNTDevicePath(p)
 }
 
 func isWSLHost(host string) bool {
-	return strings.EqualFold(host, "wsl.localhost") || strings.EqualFold(host, "wsl$")
+	h := strings.TrimRight(host, ".")
+	return strings.EqualFold(h, "wsl.localhost") || strings.EqualFold(h, "wsl$")
+}
+
+func leadingPathSegment(slashPath string) string {
+	if i := strings.IndexByte(slashPath, '/'); i >= 0 {
+		return slashPath[:i]
+	}
+	return slashPath
+}
+
+func isWSLNTDevicePath(p string) bool {
+	s := strings.ReplaceAll(p, `\`, "/")
+	trimmedPrefix := false
+	for range 4 {
+		switch {
+		case strings.HasPrefix(s, "//?/"):
+			s = s[4:]
+			trimmedPrefix = true
+		case strings.HasPrefix(s, "//./"):
+			s = s[4:]
+			trimmedPrefix = true
+		case strings.HasPrefix(s, "/??/"):
+			s = s[4:]
+			trimmedPrefix = true
+		case len(s) >= 11 && strings.EqualFold(s[:11], "globalroot/"):
+			s = s[11:]
+			s = strings.TrimLeft(s, "/")
+			trimmedPrefix = true
+		default:
+			goto donePrefix
+		}
+	}
+donePrefix:
+	if !trimmedPrefix {
+		if len(s) < 8 || !strings.EqualFold(s[:8], "/device/") {
+			return false
+		}
+		s = s[1:]
+	}
+	switch {
+	case len(s) >= 4 && strings.EqualFold(s[:4], "unc/"):
+		return isWSLHost(leadingPathSegment(s[4:]))
+	case len(s) >= 13 && strings.EqualFold(s[:13], "device/p9rdr/"),
+		strings.EqualFold(s, "device/p9rdr"):
+		return true
+	case len(s) >= 11 && strings.EqualFold(s[:11], "device/mup/"):
+		rest := s[11:]
+		if len(rest) >= 6 && strings.EqualFold(rest[:6], "p9rdr/") {
+			return true
+		}
+		return isWSLHost(leadingPathSegment(rest))
+	default:
+		return false
+	}
 }
 
 func unwrapUNCBody(p string) (string, bool) {
