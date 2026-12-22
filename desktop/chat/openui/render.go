@@ -930,7 +930,7 @@ func isRowStretchChild(node *ComponentNode) bool {
 		return false
 	}
 	switch node.Type {
-	case "KPI", "Stat", "Metric", "Goal", "Column", "Stack", "Card", "Gauge", "PieChart", "RadialChart", "RadarChart":
+	case "KPI", "Stat", "Metric", "Goal", "Column", "Stack", "Card", "Pressable", "Gauge", "PieChart", "RadialChart", "RadarChart":
 		return true
 	}
 	return false
@@ -943,6 +943,13 @@ func rowStretchMinWidth(node *ComponentNode) float32 {
 	switch node.Type {
 	case "Gauge", "PieChart", "RadialChart", "RadarChart", "Card":
 		return 180
+	case "Pressable":
+		return 160
+	case "KPI", "Stat":
+		if len(asAnySlice(node.Props["history"])) >= 2 {
+			return 180
+		}
+		return 120
 	default:
 		return 120
 	}
@@ -1588,7 +1595,7 @@ func (rc *renderCtx) renderSelectNode(node *ComponentNode, formName string) {
 	})
 	rc.rt.SeedFormField(formName, name, curSig.Peek(), "select", bvar)
 
-	ui.Row().Role(ui.RoleGroup).Label("Select "+name).Style(s.Width(s.Fill), s.Wrap(true), s.Gap(4)).Children(func() {
+	ui.Row().Role(ui.RoleGroup).Label("Select "+name).Style(s.Wrap(true), s.Gap(4)).Children(func() {
 		for _, it := range items {
 			if !rc.claimRenderNode() {
 				break

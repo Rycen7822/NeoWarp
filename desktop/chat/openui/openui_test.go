@@ -1736,7 +1736,7 @@ func TestOpenUIWave4ControlsWidgetsAndPrivacyGate(t *testing.T) {
 		t.Fatalf("expected external image URL revealed after explicit consent")
 	}
 
-	if !tt.HasText("own-knowledge") {
+	if !tt.HasText("Own knowledge") {
 		t.Fatalf("expected SourceNote own-knowledge warning badge")
 	}
 	if !tt.HasText("-25.0%") {

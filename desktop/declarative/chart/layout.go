@@ -449,6 +449,14 @@ func computeCartesianLayout(
 			}
 			xs = append(xs, pt.X)
 			ys = append(ys, *pt.Y)
+			if s.Kind == SeriesLine {
+				if pt.Low != nil && isFinite64(*pt.Low) {
+					ys = append(ys, *pt.Low)
+				}
+				if pt.High != nil && isFinite64(*pt.High) {
+					ys = append(ys, *pt.High)
+				}
+			}
 		}
 	}
 	for _, m := range spec.BaselineMarkers {
@@ -497,6 +505,14 @@ func computeCartesianLayout(
 				Width:    lineWidth,
 			}
 			var cur []PointF
+			var bands []AreaSegmentLayout
+			var bandTop, bandBot []PointF
+			flushBand := func() {
+				if len(bandTop) >= 2 {
+					bands = append(bands, AreaSegmentLayout{Top: bandTop, Bottom: bandBot})
+				}
+				bandTop, bandBot = nil, nil
+			}
 			for pi, pt := range s.Points {
 				fx, fy, ok := mapSeriesPoint(pt, xMapper, yMapper)
 				if !ok {
@@ -504,16 +520,35 @@ func computeCartesianLayout(
 						ls.Segments = append(ls.Segments, LineSegmentLayout{Points: cur})
 						cur = nil
 					}
+					flushBand()
 					continue
 				}
-				p := PointF{X: mapX(layout.PlotRect, fx), Y: mapY(layout.PlotRect, fy)}
+				px := mapX(layout.PlotRect, fx)
+				p := PointF{X: px, Y: mapY(layout.PlotRect, fy)}
 				cur = append(cur, p)
+				if pt.Low != nil && pt.High != nil && isFinite64(*pt.Low) && isFinite64(*pt.High) {
+					bandTop = append(bandTop, PointF{X: px, Y: mapY(layout.PlotRect, yMapper.at(*pt.High))})
+					bandBot = append(bandBot, PointF{X: px, Y: mapY(layout.PlotRect, yMapper.at(*pt.Low))})
+				} else {
+					flushBand()
+				}
 				layout.HitTargets = append(layout.HitTargets, makeHitTarget(
 					s, pi, pt, unit, p, nil, col, primaryBaselineY,
 				))
 			}
 			if len(cur) > 0 {
 				ls.Segments = append(ls.Segments, LineSegmentLayout{Points: cur})
+			}
+			flushBand()
+			if len(bands) > 0 {
+				layout.Areas = append(layout.Areas, AreaSeriesLayout{
+					SeriesID:  s.ID,
+					Label:     s.Label,
+					RunID:     s.RunID,
+					Color:     col,
+					BandColor: AreaFillColor(col, 18),
+					Bands:     bands,
+				})
 			}
 			layout.Lines = append(layout.Lines, ls)
 

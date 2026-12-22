@@ -863,14 +863,26 @@ func (rc *renderCtx) renderChipsNode(node *ComponentNode, formName string) {
 			rc.rt.syncFormFieldQuiet(formName, name, v, "chips")
 		})
 		rc.rt.SeedFormField(formName, name, curSig.Peek(), "chips", bvar)
+		lbl := propString(node, "label")
+		if lbl == "" {
+			ui.Row().Style(s.Wrap(true), s.Gap(4)).Children(func() {
+				for _, opt := range opts {
+					val, optLbl := opt.Value, opt.Label
+					rc.renderChoiceChip(optLbl, optLbl, func() bool { return curSig.Get() == val }, func() {
+						curSig.Set(val)
+						rc.rt.SetFormField(formName, name, val, "chips")
+						writeCur(val)
+					})
+				}
+			})
+			return
+		}
 		ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-			if lbl := propString(node, "label"); lbl != "" {
-				ui.Text(lbl).Style(ot.sansAttrs(ot.captionSize, s.Medium, ot.mutedInk)...)
-			}
+			ui.Text(lbl).Style(ot.sansAttrs(ot.captionSize, s.Medium, ot.mutedInk)...)
 			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(4)).Children(func() {
 				for _, opt := range opts {
-					val, lbl := opt.Value, opt.Label
-					rc.renderChoiceChip(lbl, lbl, func() bool { return curSig.Get() == val }, func() {
+					val, optLbl := opt.Value, opt.Label
+					rc.renderChoiceChip(optLbl, optLbl, func() bool { return curSig.Get() == val }, func() {
 						curSig.Set(val)
 						rc.rt.SetFormField(formName, name, val, "chips")
 						writeCur(val)
@@ -897,14 +909,15 @@ func (rc *renderCtx) renderChipsNode(node *ComponentNode, formName string) {
 	}
 	rc.rt.SeedFormField(formName, name, stringsToAnySlice(selectedSig.Peek()), "chips", bvar)
 
-	ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-		if lbl := propString(node, "label"); lbl != "" {
-			ui.Text(lbl).Style(ot.sansAttrs(ot.captionSize, s.Medium, ot.mutedInk)...)
+	renderMultiChipsRow := func(fill bool) {
+		rowAttrs := []s.Attr{s.Wrap(true), s.Gap(4)}
+		if fill {
+			rowAttrs = append(rowAttrs, s.Width(s.Fill))
 		}
-		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(4)).Children(func() {
+		ui.Row().Style(rowAttrs...).Children(func() {
 			for _, opt := range opts {
-				val, lbl := opt.Value, opt.Label
-				rc.renderChoiceChip(lbl, lbl, func() bool { return slices.Contains(selectedSig.Get(), val) }, func() {
+				val, optLbl := opt.Value, opt.Label
+				rc.renderChoiceChip(optLbl, optLbl, func() bool { return slices.Contains(selectedSig.Get(), val) }, func() {
 					cur := slices.Clone(selectedSig.Peek())
 					if idx := slices.Index(cur, val); idx >= 0 {
 						cur = slices.Delete(cur, idx, idx+1)
@@ -920,7 +933,16 @@ func (rc *renderCtx) renderChipsNode(node *ComponentNode, formName string) {
 				})
 			}
 		})
-	})
+	}
+	if lbl := propString(node, "label"); lbl == "" {
+		renderMultiChipsRow(false)
+		return
+	} else {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+			ui.Text(lbl).Style(ot.sansAttrs(ot.captionSize, s.Medium, ot.mutedInk)...)
+			renderMultiChipsRow(true)
+		})
+	}
 }
 
 func (rc *renderCtx) renderOptionCardsNode(node *ComponentNode, formName string) {
@@ -1179,8 +1201,26 @@ func (rc *renderCtx) toneColor(tone string) s.Color {
 	}
 }
 
+func resolveOpenUIIconName(raw string) string {
+	name := strings.TrimSpace(raw)
+	switch strings.ToLower(name) {
+	case "alert", "warn", "warning", "alert-triangle":
+		return icons.AlertTriangle
+	case "ok", "success":
+		return icons.Check
+	case "fail", "x":
+		return icons.Close
+	case "bot":
+		return icons.Agent
+	case "code":
+		return icons.FileCode
+	default:
+		return name
+	}
+}
+
 func (rc *renderCtx) renderIconNode(node *ComponentNode) {
-	name := propString(node, "name")
+	name := resolveOpenUIIconName(propString(node, "name"))
 	size := propFloat32(node, "size", 16)
 	col := rc.toneColor(propString(node, "tone"))
 	ui.Box().Style(s.TextColor(col), s.NoShrink(true)).Children(func() {
@@ -1190,7 +1230,7 @@ func (rc *renderCtx) renderIconNode(node *ComponentNode) {
 
 func (rc *renderCtx) renderIconButtonNode(node *ComponentNode, formName string) {
 	ot := rc.ot
-	iconName := propString(node, "icon")
+	iconName := resolveOpenUIIconName(propString(node, "icon"))
 	label := propString(node, "label")
 	variant := propString(node, "variant")
 	bg := ot.secondaryFill

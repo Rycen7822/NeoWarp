@@ -174,12 +174,13 @@ func ComputeLayout(spec DiagramSpec, pal theme.DerivedPalette) (DiagramLayout, e
 		}
 		shape := ParseNodeShape(string(ns.Shape))
 		tone := ParseNodeTone(string(ns.Tone))
-		w, h, lines, sub := measureNodeBox(label, strings.TrimSpace(ns.Subtitle), shape)
+		badge := strings.TrimSpace(ns.Badge)
+		w, h, lines, sub := measureNodeBox(label, strings.TrimSpace(ns.Subtitle), badge, shape)
 		nodes[i] = NodeLayout{
 			ID:           id,
 			Label:        label,
 			Subtitle:     strings.TrimSpace(ns.Subtitle),
-			Badge:        strings.TrimSpace(ns.Badge),
+			Badge:        badge,
 			Group:        gid,
 			Shape:        shape,
 			Tone:         tone,
@@ -538,7 +539,7 @@ func assignCoordinatesAndGroups(
 	}
 
 	if dir == DirectionTB {
-		layoutLayersTB(layers, nodes, layerStartsGroup, layerEndsGroup)
+		layoutLayersTB(layers, nodes, edges, layerStartsGroup, layerEndsGroup)
 	} else {
 		layoutLayersLR(layers, nodes, edges, layerStartsGroup, layerEndsGroup)
 	}
@@ -593,7 +594,20 @@ func assignCoordinatesAndGroups(
 	return groups
 }
 
-func layoutLayersTB(layers [][]int, nodes []NodeLayout, startsGroup, endsGroup []bool) {
+func layoutLayersTB(layers [][]int, nodes []NodeLayout, edges []activeEdge, startsGroup, endsGroup []bool) {
+	selfLoopExtra := make([]float32, len(nodes))
+	for _, ae := range edges {
+		if !ae.isSelfLoop {
+			continue
+		}
+		extra := float32(48)
+		if ae.spec.Label != "" {
+			disp := truncateTextLine(ae.spec.Label, 116, layoutEdgeFontSize)
+			extra = max(extra, estimateTextWidth(disp, layoutEdgeFontSize)+34)
+		}
+		selfLoopExtra[ae.fromIdx] = max(selfLoopExtra[ae.fromIdx], extra)
+	}
+
 	rowWidths := make([]float32, len(layers))
 	rowHeights := make([]float32, len(layers))
 	var maxRowW float32
@@ -601,7 +615,12 @@ func layoutLayersTB(layers [][]int, nodes []NodeLayout, startsGroup, endsGroup [
 		var w, h float32
 		for idx, u := range layer {
 			if idx > 0 {
-				w += siblingGap(nodes[layer[idx-1]].Group, nodes[u].Group)
+				prev := layer[idx-1]
+				gap := siblingGap(nodes[prev].Group, nodes[u].Group)
+				if idx-1 > 0 && selfLoopExtra[prev] > 0 {
+					gap = max(gap, selfLoopExtra[prev])
+				}
+				w += gap
 			}
 			w += nodes[u].Rect.W
 			if nodes[u].Rect.H > h {
@@ -623,7 +642,12 @@ func layoutLayersTB(layers [][]int, nodes []NodeLayout, startsGroup, endsGroup [
 		x := layoutOuterPad + (maxRowW-rowWidths[r])/2
 		for idx, u := range layer {
 			if idx > 0 {
-				x += siblingGap(nodes[layer[idx-1]].Group, nodes[u].Group)
+				prev := layer[idx-1]
+				gap := siblingGap(nodes[prev].Group, nodes[u].Group)
+				if idx-1 > 0 && selfLoopExtra[prev] > 0 {
+					gap = max(gap, selfLoopExtra[prev])
+				}
+				x += gap
 			}
 			nodes[u].Rect.X = x
 			nodes[u].Rect.Y = y + (rowHeights[r]-nodes[u].Rect.H)/2
@@ -749,7 +773,14 @@ func routeEdges(
 		var segs []CubicSegment
 		var labelPos Point
 		if ae.isSelfLoop {
-			segs, labelPos = routeSelfLoop(dir, u)
+			hasLeftSib := false
+			for j, other := range nodes {
+				if j != ae.fromIdx && other.Layer == u.Layer && other.Order < u.Order {
+					hasLeftSib = true
+					break
+				}
+			}
+			segs, labelPos = routeSelfLoop(dir, u, !hasLeftSib)
 		} else if isDirectAdjacent(ae, nodes) {
 			outIdx := outPortUsed[ae.fromIdx]
 			outPortUsed[ae.fromIdx]++
@@ -759,7 +790,12 @@ func routeEdges(
 				dir, u, v, outIdx, outPortCount[ae.fromIdx], inIdx, inPortCount[ae.toIdx],
 			)
 		} else if dir == DirectionTB {
-			useLeft := !ae.isBack && (u.Rect.X+u.Rect.W/2+v.Rect.X+v.Rect.W/2)/2 < centerX
+			distLeft := (u.Rect.X - contentLeft) + (v.Rect.X - contentLeft)
+			distRight := (contentRight - (u.Rect.X + u.Rect.W)) + (contentRight - (v.Rect.X + v.Rect.W))
+			useLeft := distLeft < distRight
+			if !ae.isBack && math.Abs(float64(distLeft-distRight)) < 12 {
+				useLeft = (u.Rect.X+u.Rect.W/2+v.Rect.X+v.Rect.W/2)/2 < centerX
+			}
 			if useLeft {
 				chanX := contentLeft - layoutBypassBase - float32(leftLane)*layoutBypassStep
 				leftLane++
@@ -830,30 +866,45 @@ func resolveEdgeColor(tone NodeTone, colors DiagramColors, pal theme.DerivedPale
 	return ResolveToneColors(pal, tone).AccentBar
 }
 
-func routeSelfLoop(dir Direction, u NodeLayout) ([]CubicSegment, Point) {
+func routeSelfLoop(dir Direction, u NodeLayout, preferLeft bool) ([]CubicSegment, Point) {
 	r := u.Rect
 	if dir == DirectionTB {
-		p0 := Point{X: r.X + r.W, Y: r.Y + r.H*0.32}
+		if preferLeft {
+			p0 := Point{X: r.X, Y: r.Y + r.H*0.30}
+			p3 := Point{X: r.X, Y: r.Y + r.H*0.72}
+			reach := r.X - 38
+			seg := CubicSegment{
+				P0: p0,
+				C1: Point{X: reach, Y: p0.Y - 12},
+				C2: Point{X: reach, Y: p3.Y + 12},
+				P3: p3,
+			}
+			mid := evalCubic(seg, 0.5)
+			return []CubicSegment{seg}, Point{X: mid.X - 8, Y: mid.Y}
+		}
+		p0 := Point{X: r.X + r.W, Y: r.Y + r.H*0.30}
 		p3 := Point{X: r.X + r.W, Y: r.Y + r.H*0.72}
-		reach := r.X + r.W + 34
+		reach := r.X + r.W + 38
 		seg := CubicSegment{
 			P0: p0,
 			C1: Point{X: reach, Y: p0.Y - 12},
 			C2: Point{X: reach, Y: p3.Y + 12},
 			P3: p3,
 		}
-		return []CubicSegment{seg}, evalCubic(seg, 0.5)
+		mid := evalCubic(seg, 0.5)
+		return []CubicSegment{seg}, Point{X: mid.X + 8, Y: mid.Y}
 	}
-	p0 := Point{X: r.X + r.W*0.32, Y: r.Y + r.H}
-	p3 := Point{X: r.X + r.W*0.72, Y: r.Y + r.H}
-	reach := r.Y + r.H + 34
+	p0 := Point{X: r.X + r.W*0.30, Y: r.Y}
+	p3 := Point{X: r.X + r.W*0.72, Y: r.Y}
+	reach := r.Y - 38
 	seg := CubicSegment{
 		P0: p0,
 		C1: Point{X: p0.X - 12, Y: reach},
 		C2: Point{X: p3.X + 12, Y: reach},
 		P3: p3,
 	}
-	return []CubicSegment{seg}, evalCubic(seg, 0.5)
+	mid := evalCubic(seg, 0.5)
+	return []CubicSegment{seg}, Point{X: mid.X, Y: mid.Y - 6}
 }
 
 func routeAdjacentEdge(
@@ -1093,7 +1144,7 @@ func normalizeLayoutBounds(
 		max(maxY+layoutOuterPad, MinNodeHeight+layoutOuterPad*2)
 }
 
-func measureNodeBox(label, subtitle string, shape NodeShape) (float32, float32, []string, string) {
+func measureNodeBox(label, subtitle, badge string, shape NodeShape) (float32, float32, []string, string) {
 	if shape == ShapeDiamond {
 		maxInner := MaxNodeWidth * 0.54
 		labelW := estimateTextWidth(label, layoutLabelFontSize)
@@ -1133,6 +1184,9 @@ func measureNodeBox(label, subtitle string, shape NodeShape) (float32, float32, 
 		h += 16
 	}
 	if shape == ShapeDatabase {
+		h += 12
+	}
+	if badge != "" {
 		h += 12
 	}
 	h = clampF32(h, MinNodeHeight, MaxNodeHeight)

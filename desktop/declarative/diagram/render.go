@@ -828,6 +828,13 @@ func paintNodeTextAndBadge(p *ui.Painter, r ui.Rect, t kit.Tokens, n NodeLayout,
 		contentTop += capOffset
 		contentH = max(r.H-capOffset-4, 20)
 	}
+	if n.Badge != "" && n.Shape != ShapeDiamond {
+		badgeFloor := r.Y + 16
+		if contentTop < badgeFloor {
+			contentH = max(contentH-(badgeFloor-contentTop), 20)
+			contentTop = badgeFloor
+		}
+	}
 	maxTextW := max(r.W-20, 48)
 	if n.Shape == ShapeDiamond {
 		maxTextW = max(r.W*0.54, 48)

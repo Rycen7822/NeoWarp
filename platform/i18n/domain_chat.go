@@ -259,6 +259,7 @@ const (
 	KeyChatOpenuiRelInH               Key = "chat.openui_rel_in_h"
 	KeyChatOpenuiRelInD               Key = "chat.openui_rel_in_d"
 	KeyChatOpenuiScrollMoreCols       Key = "chat.openui_scroll_more_cols"
+	KeyChatOpenuiOwnKnowledge         Key = "chat.openui_own_knowledge"
 	KeyChatOpenuiStepNext             Key = "chat.openui_step_next"
 	KeyChatOpenuiChangeChoice         Key = "chat.openui_change_choice"
 	KeyChatOpenuiExport               Key = "chat.openui_export"
@@ -550,6 +551,7 @@ func init() {
 		KeyChatOpenuiRelInH:               {en: "in %dh", zh: "%d 小时后"},
 		KeyChatOpenuiRelInD:               {en: "in %dd", zh: "%d 天后"},
 		KeyChatOpenuiScrollMoreCols:       {en: "Scroll horizontally for more columns →", zh: "可横向滚动查看更多列 →"},
+		KeyChatOpenuiOwnKnowledge:         {en: "Own knowledge", zh: "模型估算"},
 		KeyChatOpenuiStepNext:             {en: "Next step", zh: "下一步"},
 		KeyChatOpenuiChangeChoice:         {en: "Change", zh: "修改"},
 		KeyChatOpenuiExport:               {en: "Export", zh: "导出"},

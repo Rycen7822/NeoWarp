@@ -251,19 +251,28 @@ func (rc *renderCtx) extractChartSeries(rawSeries, labels []any, kind chart.Seri
 		}
 		pts := make([]chart.ChartPoint, 0, len(vals))
 		for vi, v := range vals {
-			y := toNumber(v)
 			lbl := ""
 			if vi < len(labels) {
 				lbl = toStringJS(labels[vi])
 			}
-			pt := chart.ChartPoint{X: float64(vi), Y: &y, Label: lbl}
+			pt := chart.ChartPoint{X: float64(vi), Label: lbl}
+			if v == nil {
+				pt.NonFinite = true
+			} else if n, ok := stdNum(v); ok {
+				y := n
+				pt.Y = &y
+			} else {
+				pt.NonFinite = true
+			}
 			if vi < len(lows) && lows[vi] != nil {
-				lo := toNumber(lows[vi])
-				pt.Low = &lo
+				if lo, ok := stdNum(lows[vi]); ok {
+					pt.Low = &lo
+				}
 			}
 			if vi < len(highs) && highs[vi] != nil {
-				hi := toNumber(highs[vi])
-				pt.High = &hi
+				if hi, ok := stdNum(highs[vi]); ok {
+					pt.High = &hi
+				}
 			}
 			pts = append(pts, pt)
 		}

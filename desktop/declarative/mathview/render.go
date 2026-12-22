@@ -1,6 +1,7 @@
 package mathview
 
 import (
+	"math"
 	"strings"
 
 	"github.com/Rycen7822/NeoWarp/desktop/icons"
@@ -341,7 +342,7 @@ func Paint(p *ui.Painter, box *LayoutBox, baseX, baseY float32, ink s.Color, pal
 		case opText:
 			paintTextOp(p, op, baseX, baseY, col)
 		case opLine:
-			p.Line(baseX+op.x, baseY+op.y, baseX+op.x1, baseY+op.y1, op.thickness, col)
+			paintMathLine(p, baseX+op.x, baseY+op.y, baseX+op.x1, baseY+op.y1, op.thickness, col)
 		case opRectBorder:
 			p.Border(ui.Rect{X: baseX + op.x, Y: baseY + op.y, W: op.w, H: op.h}, col, op.thickness, 2)
 		case opRadical:
@@ -352,6 +353,18 @@ func Paint(p *ui.Painter, box *LayoutBox, baseX, baseY float32, ink s.Color, pal
 			paintAccentOp(p, op, baseX, baseY, col)
 		}
 	}
+}
+
+func paintMathLine(p *ui.Painter, x0, y0, x1, y1, width float32, col s.Color) {
+	if math.Abs(float64(x1-x0)) <= 0.5 || math.Abs(float64(y1-y0)) <= 0.5 {
+		p.Line(x0, y0, x1, y1, width, col)
+		return
+	}
+	var path ui.Path
+	path.Cap(ui.RoundCap)
+	path.MoveTo(x0, y0)
+	path.LineTo(x1, y1)
+	p.StrokePath(&path, width, col)
 }
 
 func paintTextOp(p *ui.Painter, op drawOp, baseX, baseY float32, col s.Color) {
@@ -477,9 +490,9 @@ func paintDelimOp(p *ui.Painter, op drawOp, baseX, baseY float32, col s.Color) {
 		path.LineTo(x1-pad, y1)
 		p.StrokePath(&path, op.thickness, col)
 	case DelimSlash:
-		p.Line(x0+pad, y1, x1-pad, y0, op.thickness, col)
+		paintMathLine(p, x0+pad, y1, x1-pad, y0, op.thickness, col)
 	case DelimBackslash:
-		p.Line(x0+pad, y0, x1-pad, y1, op.thickness, col)
+		paintMathLine(p, x0+pad, y0, x1-pad, y1, op.thickness, col)
 	}
 }
 
@@ -547,10 +560,10 @@ func paintAccentOp(p *ui.Painter, op drawOp, baseX, baseY float32, col s.Color) 
 		p.StrokePath(&path, op.thickness, col)
 
 	case AccentAcute:
-		p.Line(midX-w*0.20, y1, midX+w*0.22, y0, op.thickness, col)
+		paintMathLine(p, midX-w*0.20, y1, midX+w*0.22, y0, op.thickness, col)
 
 	case AccentGrave:
-		p.Line(midX-w*0.22, y0, midX+w*0.20, y1, op.thickness, col)
+		paintMathLine(p, midX-w*0.22, y0, midX+w*0.20, y1, op.thickness, col)
 
 	case AccentRing:
 		r := max(h*0.40, 1.3)

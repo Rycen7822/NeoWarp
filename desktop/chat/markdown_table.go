@@ -164,6 +164,91 @@ func buildTableCellSpans(
 	return out
 }
 
+func cellHasInlineMath(d *parser.Document, cellIdx int) bool {
+	for _, n := range d.Inlines(cellIdx) {
+		if n.Kind == parser.Math {
+			return true
+		}
+	}
+	return false
+}
+
+func renderTableCellWithMath(
+	ct chatTokens,
+	opts *markdown.Options,
+	d *parser.Document,
+	cellIdx int,
+	header bool,
+	align s.Alignment,
+) {
+	in := d.Inlines(cellIdx)
+	ink := ct.BodyInk
+	if header {
+		ink = ct.StrongInk
+	}
+	justify := s.Justify(s.Start)
+	switch align {
+	case s.Center:
+		justify = s.Justify(s.Center)
+	case s.End:
+		justify = s.Justify(s.End)
+	}
+	ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), justify, s.Gap(3)).Children(func() {
+		var walk func(from, to int, bold, italic, code bool)
+		walk = func(from, to int, bold, italic, code bool) {
+			for k := from; k < to; k = in[k].Next {
+				n := &in[k]
+				switch n.Kind {
+				case parser.Math:
+					if opts != nil && opts.InlineMath != nil {
+						if obj, ok := opts.InlineMath(n.Text, ct.UISize); ok && obj.Width > 0 {
+							h := max(obj.Height+obj.Depth, ct.UISize)
+							drawFn := obj.Draw
+							ui.Box().Style(s.Width(obj.Width), s.Height(h), s.NoShrink(true)).Draw(func(p *ui.Painter, r ui.Rect) {
+								if drawFn != nil {
+									drawFn(p, r)
+								}
+							})
+							continue
+						}
+					}
+					ui.Text(n.Text).Style(ct.monoStyle(ct.CodeSize), s.TextColor(ct.MutedInk))
+				case parser.Strong:
+					walk(k+1, n.Next, true, italic, code)
+				case parser.Emphasis:
+					walk(k+1, n.Next, bold, true, code)
+				case parser.Code:
+					ui.Text(n.Text).Style(
+						ct.monoStyle(ct.CodeSize),
+						s.TextColor(ink),
+						s.Background(ct.InlineCodeBG),
+						s.Radius(3),
+					)
+				default:
+					txt := n.Text
+					if txt == "" && n.Next > k+1 {
+						walk(k+1, n.Next, bold, italic, code)
+						continue
+					}
+					if strings.TrimSpace(txt) == "" {
+						continue
+					}
+					w := s.Regular
+					if bold || header {
+						w = s.Semibold
+					}
+					attrs := []s.Attr{ct.sansStyle(ct.UISize, w), s.LineHeight(1.42), s.TextColor(ink)}
+					if italic {
+						attrs = append(attrs, s.Italic(true))
+					}
+					ui.Text(strings.TrimSpace(txt)).Style(attrs...)
+				}
+			}
+		}
+		walk(0, len(in), false, false, false)
+	})
+}
+
 func renderChatMarkdownTable(t kit.Tokens, opts *markdown.Options, d *parser.Document, i int) bool {
 	if d == nil {
 		return false
@@ -256,6 +341,10 @@ func renderChatMarkdownTable(t kit.Tokens, opts *markdown.Options, d *parser.Doc
 							}
 						}
 						ui.Box().Role(role).Style(cellAttrs...).Children(func() {
+							if ci < len(tr.cells) && opts != nil && opts.InlineMath != nil && cellHasInlineMath(d, tr.cells[ci]) {
+								renderTableCellWithMath(ct, opts, d, tr.cells[ci], tr.header, align)
+								return
+							}
 							var spans []ui.Span
 							if ci < len(tr.cells) {
 								spans = buildTableCellSpans(ct, opts, d, tr.cells[ci], tr.header)

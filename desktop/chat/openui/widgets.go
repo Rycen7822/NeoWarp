@@ -762,7 +762,9 @@ func (rc *renderCtx) renderModalNode(node *ComponentNode, formName string) {
 func (rc *renderCtx) renderPopoverNode(node *ComponentNode, formName string) {
 	ot := rc.ot
 	openSig, writeOpen := bindPropSignal(rc.rt, node.Props["open"], toBool)
-	anchor := ui.Box().Role(ui.RoleButton).Label("Popover trigger").Focusable().Style(s.Cursor(s.CursorPointer))
+	anchor := ui.Box().Role(ui.RoleButton).Label("Popover trigger").Focusable().Style(
+		s.AlignSelf(s.Start), s.Cursor(s.CursorPointer),
+	)
 	anchor.OnClick(func() {
 		next := !openSig.Peek()
 		openSig.Set(next)
@@ -993,7 +995,7 @@ func (rc *renderCtx) renderSourceNoteNode(node *ComponentNode, formName string) 
 		if basis == "own-knowledge" {
 			kit.Badge(kit.BadgeProps{
 				Tokens: rc.t,
-				Text:   "own-knowledge",
+				Text:   rc.t.T(i18n.KeyChatOpenuiOwnKnowledge),
 				Tone:   kit.BadgeWarning,
 			})
 		}
@@ -1089,8 +1091,12 @@ func (rc *renderCtx) renderSmartKPINode(node *ComponentNode) {
 		openuiCardAttrs(ot, ot.cardBG, s.Width(s.Fill), s.MinWidth(0), s.Overflow(s.Clip), s.Padding(10, 12), s.Gap(4))...,
 	).Children(func() {
 		rc.reactiveSectionLabel(node, "label", propString(node, "label"), s.SingleLine(true), s.Ellipsis("\u2026"))
-		ui.Row().Style(s.Width(s.Fill), s.MinWidth(0), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
-			ui.Box().Style(s.Grow(1), s.MinWidth(0), s.Overflow(s.Clip)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.MinWidth(0), s.Wrap(true), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+			valMinW := float32(72)
+			if len(historyVals) >= 2 {
+				valMinW = 128
+			}
+			ui.Box().Style(s.Grow(1), s.MinWidth(valMinW), s.Overflow(s.Clip)).Children(func() {
 				valAttrs := ot.sansAttrs(ot.bodySize+4, s.Semibold, ot.strongInk, s.SingleLine(true), s.Ellipsis("\u2026"))
 				if fmtKind == "" && unit == "" {
 					rc.reactiveTabularText(node, "value", valText, valAttrs...)

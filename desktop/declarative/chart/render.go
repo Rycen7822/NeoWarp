@@ -1101,7 +1101,10 @@ func paintRadarChart(
 	lblPad := float32(8)
 	for _, ax := range radar.Axes {
 		ex, ey := mychart.Polar(cx, cy, radius, ax.Angle)
-		p.Line(cx, cy, ex, ey, 1, axisCol)
+		var spoke ui.Path
+		spoke.MoveTo(cx, cy)
+		spoke.LineTo(ex, ey)
+		p.StrokePath(&spoke, 1, axisCol)
 		ux := (ex - cx) / max(radius, 1)
 		uy := (ey - cy) / max(radius, 1)
 		axX := ex + ux*lblPad
