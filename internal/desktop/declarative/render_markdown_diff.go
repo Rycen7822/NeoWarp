@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Rycen7822/NeoWarp/internal/desktop/declarative/mathview"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
 	"github.com/Rycen7822/NeoWarp/internal/i18n"
@@ -13,6 +14,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 	"github.com/egoist/mygo/ui/markdown"
+	mdparser "github.com/egoist/mygo/ui/markdown/parser"
 	"github.com/egoist/mygo/ui/syntax"
 )
 
@@ -116,7 +118,20 @@ func renderMarkdownView(rc RenderContext) ui.Element {
 	pad := float32(r.PanelRadius) * 2
 	opts := &markdown.Options{
 		Theme:              BuildMarkdownTheme(t),
+		Extensions:         mdparser.Default | mdparser.ExtDollarMath,
 		PreserveLineBreaks: true,
+		InlineMath: func(tex string, size float32) (markdown.InlineObject, bool) {
+			return mathview.InlineObject(tex, size, kit.Color(p.TextMain), t)
+		},
+		Math: func(tex string) {
+			mathview.BlockView(mathview.BlockProps{
+				Tokens:      t,
+				TeX:         tex,
+				CopyLabel:   t.T(i18n.KeyChatCopyTex),
+				SourceLabel: t.T(i18n.KeyChatMathSource),
+				RenderLabel: t.T(i18n.KeyChatMathRender),
+			})
+		},
 	}
 	if rc.Controller != nil {
 		opts.OnLink = rc.Controller.markdownLinkHandler()

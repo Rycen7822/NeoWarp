@@ -580,6 +580,8 @@ type CallbackActions struct {
 	OnOpenUIAction        func(messageID string, ev openui.ActionEvent)
 	OnJumpToOutline       func(entry OutlineEntry)
 	OnSearchHistory       func(query, anchorID string) []FindMatch
+	OnSendPrompt          func(prompt string)
+	OnTaskToggle          func(rowID string, line int, checked bool)
 }
 
 func (a *CallbackActions) Send(p SendPayload) {
@@ -800,6 +802,48 @@ func (a *CallbackActions) SearchHistory(query, anchorID string) []FindMatch {
 	return nil
 }
 
+// SendPrompt dispatches a follow-up prompt via OnSendPrompt when configured,
+// falling back to Send.
+func (a *CallbackActions) SendPrompt(prompt string) {
+	if a == nil {
+		return
+	}
+	if a.OnSendPrompt != nil {
+		a.OnSendPrompt(prompt)
+		return
+	}
+	if a.OnSend != nil {
+		a.OnSend(SendPayload{Text: prompt})
+	}
+}
+
+// ToggleTask notifies optional listeners when a Markdown task checkbox changes.
+func (a *CallbackActions) ToggleTask(rowID string, line int, checked bool) {
+	if a != nil && a.OnTaskToggle != nil {
+		a.OnTaskToggle(rowID, line, checked)
+	}
+}
+
+// SecretScope selects the retention lifetime for a submitted secret value.
+type SecretScope string
+
+const (
+	SecretScopeOnce    SecretScope = "once"
+	SecretScopeSession SecretScope = "session"
+	SecretScopeBot     SecretScope = "bot"
+)
+
+// SecretRequest describes a masked credential prompt rendered by
+// RenderSecretRequestCard without logging values into transcript rows.
+type SecretRequest struct {
+	ID           string
+	Key          string
+	Title        string
+	Description  string
+	Placeholder  string
+	DefaultScope SecretScope
+}
+
 type SessionState struct {
 	SessionID string
 
@@ -870,6 +914,19 @@ type SessionState struct {
 	OnDownloadImage   func(img LightboxImage)
 	OnCopyImage       func(img LightboxImage)
 	OnOpenImageFile   func(path string)
+	OnFollowUp        func(prompt string)
+	OnTaskToggle      func(rowID string, line int, checked bool)
+	OnSubmitSecret    func(key, value, scope string)
+	OnCancelSecret    func(key string)
+	OnQuoteAnnotate   func(anchor, snippet, note string)
+	OnReportNotDrawn  func(surfaceID string, diagnostics []openui.Diagnostic)
+
+	CanvasOpen      *ui.Signal[bool]
+	CanvasSurfaceID *ui.Signal[string]
+	CanvasTitle     *ui.Signal[string]
+	CanvasSource    *ui.Signal[string]
+	CanvasWidth     *ui.Signal[float32]
+	ActiveSecret    *ui.Signal[*SecretRequest]
 
 	History *HistoryRing
 	Picker  *PickerState
@@ -878,6 +935,11 @@ type SessionState struct {
 	mu                sync.RWMutex
 	rows              []*MessageRow
 	rowByID           map[string]*MessageRow
+	canvasMu          sync.Mutex
+	canvasRT          *openui.Runtime
+	canvasRTID        string
+	notDrawnMu        sync.Mutex
+	notDrawnReported  map[string]string
 	disclosureMu      sync.Mutex
 	disclosureOpen    map[string]*ui.Signal[bool]
 	disclosureTouched map[string]bool
@@ -963,6 +1025,12 @@ func NewSessionState(sessionID, title string) *SessionState {
 		LightboxIndex:     ui.NewSignal(-1),
 		UnreadAnchorRowID: ui.NewSignal(""),
 		LandedRowID:       ui.NewSignal(""),
+		CanvasOpen:        ui.NewSignal(false),
+		CanvasSurfaceID:   ui.NewSignal(""),
+		CanvasTitle:       ui.NewSignal(""),
+		CanvasSource:      ui.NewSignal(""),
+		CanvasWidth:       ui.NewSignal[float32](DefaultCanvasWidthPX),
+		ActiveSecret:      ui.NewSignal[*SecretRequest](nil),
 		History:           NewHistoryRing(DefaultMaxHistoryItems, DefaultMaxHistoryBytes),
 		Picker:            NewPickerState(),
 		Find:              NewFindState(),
@@ -1897,6 +1965,125 @@ func (s *SessionState) ToggleFind(open bool) {
 // in-flight asynchronous history search.
 func (s *SessionState) CloseFind() {
 	s.ToggleFind(false)
+}
+
+// OpenCanvas opens the right-side OpenUI Canvas panel for surfaceID with title
+// and OpenUI source, preserving runtime state when surfaceID matches.
+func (s *SessionState) OpenCanvas(surfaceID, title, src string) {
+	if s == nil {
+		return
+	}
+	sid := strings.TrimSpace(surfaceID)
+	if sid == "" {
+		sid = "default"
+	}
+	s.canvasMu.Lock()
+	if s.canvasRTID != sid {
+		s.canvasRT = nil
+		s.canvasRTID = sid
+	}
+	s.canvasMu.Unlock()
+	if s.CanvasSurfaceID != nil {
+		s.CanvasSurfaceID.Set(sid)
+	}
+	if s.CanvasTitle != nil {
+		s.CanvasTitle.Set(strings.TrimSpace(title))
+	}
+	if s.CanvasSource != nil {
+		s.CanvasSource.Set(src)
+	}
+	if s.CanvasOpen != nil {
+		s.CanvasOpen.Set(true)
+	}
+}
+
+// UpdateCanvas refreshes the active Canvas source in place when surfaceID is
+// empty or matches the active Canvas surface.
+func (s *SessionState) UpdateCanvas(surfaceID, src string) bool {
+	if s == nil || s.CanvasSource == nil {
+		return false
+	}
+	sid := strings.TrimSpace(surfaceID)
+	cur := ""
+	if s.CanvasSurfaceID != nil {
+		cur = s.CanvasSurfaceID.Peek()
+	}
+	if sid != "" && cur != "" && cur != sid {
+		return false
+	}
+	if sid != "" && cur == "" && s.CanvasSurfaceID != nil {
+		s.CanvasSurfaceID.Set(sid)
+	}
+	s.CanvasSource.Set(src)
+	return true
+}
+
+// CloseCanvas hides the right-side OpenUI Canvas panel while retaining its
+// last surface source for reopening.
+func (s *SessionState) CloseCanvas() {
+	if s == nil || s.CanvasOpen == nil {
+		return
+	}
+	s.CanvasOpen.Set(false)
+}
+
+func (s *SessionState) canvasRuntime(surfaceID string) *openui.Runtime {
+	if s == nil {
+		return openui.NewRuntime(nil)
+	}
+	s.canvasMu.Lock()
+	defer s.canvasMu.Unlock()
+	if s.canvasRT == nil || (surfaceID != "" && s.canvasRTID != surfaceID) {
+		s.canvasRT = openui.NewRuntime(nil)
+		s.canvasRTID = surfaceID
+	}
+	return s.canvasRT
+}
+
+// SetActiveSecret opens a masked SecretRequestCard above the composer without
+// recording any secret content in transcript rows.
+func (s *SessionState) SetActiveSecret(req *SecretRequest) {
+	if s == nil || s.ActiveSecret == nil {
+		return
+	}
+	s.ActiveSecret.Set(req)
+}
+
+// ClearActiveSecret dismisses the active masked SecretRequestCard.
+func (s *SessionState) ClearActiveSecret() {
+	if s == nil || s.ActiveSecret == nil {
+		return
+	}
+	s.ActiveSecret.Set(nil)
+}
+
+func (s *SessionState) reportOpenUINotDrawn(surfaceID, sourceText string, diagnostics []openui.Diagnostic) {
+	if s == nil || s.OnReportNotDrawn == nil {
+		return
+	}
+	s.notDrawnMu.Lock()
+	if s.notDrawnReported == nil {
+		s.notDrawnReported = make(map[string]string)
+	}
+	if prev, ok := s.notDrawnReported[surfaceID]; ok && prev == sourceText {
+		s.notDrawnMu.Unlock()
+		return
+	}
+	s.notDrawnReported[surfaceID] = sourceText
+	s.notDrawnMu.Unlock()
+	ui.Untrack(func() struct{} {
+		s.OnReportNotDrawn(surfaceID, slices.Clone(diagnostics))
+		return struct{}{}
+	})
+}
+
+func (s *SessionState) clearOpenUINotDrawn(surfaceID string) {
+	if s == nil {
+		return
+	}
+	s.notDrawnMu.Lock()
+	delete(s.notDrawnReported, surfaceID)
+	s.notDrawnMu.Unlock()
 }
 
 // FormatDuration renders compact turn durations (e.g. "4s", "1m 12s").

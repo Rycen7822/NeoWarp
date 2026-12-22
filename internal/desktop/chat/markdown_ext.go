@@ -14,6 +14,8 @@ import (
 
 	"github.com/Rycen7822/NeoWarp/internal/desktop/chat/openui"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/declarative"
+	"github.com/Rycen7822/NeoWarp/internal/desktop/declarative/mathview"
+	"github.com/Rycen7822/NeoWarp/internal/desktop/declarative/svgview"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/internal/desktop/theme"
@@ -317,9 +319,11 @@ func (c *ImageLRU) Clear() {
 }
 
 type chatMarkdownMeta struct {
-	scale int
-	state *SessionState
-	rowID string
+	scale     int
+	state     *SessionState
+	rowID     string
+	cache     weak.Pointer[ImageLRU]
+	loadImage func(url string) (ui.ImageSource, error)
 }
 
 var (
@@ -333,7 +337,7 @@ func cleanupChatMarkdownMeta(wp weak.Pointer[markdown.Options]) {
 	chatMarkdownMetaMu.Unlock()
 }
 
-func registerChatMarkdownMeta(opts *markdown.Options, scale int) {
+func updateChatMarkdownMeta(opts *markdown.Options, update func(*chatMarkdownMeta)) {
 	if opts == nil {
 		return
 	}
@@ -342,14 +346,21 @@ func registerChatMarkdownMeta(opts *markdown.Options, scale int) {
 	meta := chatMarkdownMetas[wp]
 	created := meta == nil
 	if created {
-		meta = &chatMarkdownMeta{}
+		meta = &chatMarkdownMeta{scale: DefaultFontScale}
 		chatMarkdownMetas[wp] = meta
 	}
-	meta.scale = ClampFontScale(scale)
+	update(meta)
 	chatMarkdownMetaMu.Unlock()
 	if created {
 		runtime.AddCleanup(opts, cleanupChatMarkdownMeta, wp)
 	}
+}
+
+func registerChatMarkdownMeta(opts *markdown.Options, scale int) {
+	clamped := ClampFontScale(scale)
+	updateChatMarkdownMeta(opts, func(meta *chatMarkdownMeta) {
+		meta.scale = clamped
+	})
 }
 
 func unregisterChatMarkdownMeta(opts *markdown.Options) {
@@ -368,38 +379,18 @@ func BindChatMarkdownLightbox(opts *markdown.Options, state *SessionState) {
 	if opts == nil || state == nil {
 		return
 	}
-	wp := weak.Make(opts)
-	chatMarkdownMetaMu.Lock()
-	meta := chatMarkdownMetas[wp]
-	created := meta == nil
-	if created {
-		meta = &chatMarkdownMeta{scale: DefaultFontScale}
-		chatMarkdownMetas[wp] = meta
-	}
-	meta.state = state
-	chatMarkdownMetaMu.Unlock()
-	if created {
-		runtime.AddCleanup(opts, cleanupChatMarkdownMeta, wp)
-	}
+	updateChatMarkdownMeta(opts, func(meta *chatMarkdownMeta) {
+		meta.state = state
+	})
 }
 
 func bindMarkdownRowID(opts *markdown.Options, rowID string) {
 	if opts == nil || rowID == "" {
 		return
 	}
-	wp := weak.Make(opts)
-	chatMarkdownMetaMu.Lock()
-	meta := chatMarkdownMetas[wp]
-	created := meta == nil
-	if created {
-		meta = &chatMarkdownMeta{scale: DefaultFontScale}
-		chatMarkdownMetas[wp] = meta
-	}
-	meta.rowID = rowID
-	chatMarkdownMetaMu.Unlock()
-	if created {
-		runtime.AddCleanup(opts, cleanupChatMarkdownMeta, wp)
-	}
+	updateChatMarkdownMeta(opts, func(meta *chatMarkdownMeta) {
+		meta.rowID = rowID
+	})
 }
 
 func lookupMarkdownRowID(opts *markdown.Options) string {
@@ -414,6 +405,34 @@ func lookupMarkdownRowID(opts *markdown.Options) string {
 		return ""
 	}
 	return meta.rowID
+}
+
+func lookupMarkdownImageLoader(opts *markdown.Options) (*ImageLRU, func(url string) (ui.ImageSource, error)) {
+	if opts == nil {
+		return nil, nil
+	}
+	wp := weak.Make(opts)
+	chatMarkdownMetaMu.RLock()
+	meta := chatMarkdownMetas[wp]
+	chatMarkdownMetaMu.RUnlock()
+	if meta == nil {
+		return nil, nil
+	}
+	return meta.cache.Value(), meta.loadImage
+}
+
+func bindMarkdownImageLoader(opts *markdown.Options, cache *ImageLRU, loadImage func(url string) (ui.ImageSource, error)) {
+	if opts == nil || (cache == nil && loadImage == nil) {
+		return
+	}
+	updateChatMarkdownMeta(opts, func(meta *chatMarkdownMeta) {
+		if cache != nil {
+			meta.cache = weak.Make(cache)
+		} else {
+			meta.cache = weak.Pointer[ImageLRU]{}
+		}
+		meta.loadImage = loadImage
+	})
 }
 
 func lookupMarkdownLightboxState(opts *markdown.Options) *SessionState {
@@ -967,6 +986,7 @@ func BuildChatPlainMarkdownOptions(tokens kit.Tokens, scale int) *markdown.Optio
 	mt := buildChatMarkdownTheme(ct, true)
 	opts := &markdown.Options{
 		Theme:              mt,
+		Extensions:         parser.Default | parser.ExtDollarMath,
 		PreserveLineBreaks: true,
 	}
 	registerChatMarkdownMeta(opts, ct.FontScale)
@@ -975,6 +995,9 @@ func BuildChatPlainMarkdownOptions(tokens kit.Tokens, scale int) *markdown.Optio
 	}
 	opts.Math = func(tex string) {
 		renderChatMathBlock(ct.Tokens, opts, tex, true)
+	}
+	opts.InlineMath = func(tex string, size float32) (markdown.InlineObject, bool) {
+		return renderChatInlineMath(ct.Tokens, opts, tex, size, true)
 	}
 	return opts
 }
@@ -1034,6 +1057,7 @@ func buildChatMarkdownOptionsWithLoader(
 
 	opts := &markdown.Options{
 		Theme:              mt,
+		Extensions:         parser.Default | parser.ExtDollarMath,
 		PreserveLineBreaks: true,
 		CodeLink:           chatMarkdownCodeLink,
 		OnLink:             chatMarkdownOnLink(actions),
@@ -1045,21 +1069,22 @@ func buildChatMarkdownOptionsWithLoader(
 	} else {
 		cache.BindOptions(opts)
 	}
+	bindMarkdownImageLoader(opts, cache, loadImage)
 	if loadImage != nil {
 		opts.LoadImage = cache.WrapLoadImage(loadImage)
 	}
 	opts.CodeBlock = func(b *markdown.CodeBlockView) {
 		renderChatCodeBlock(t, opts, b, actions, false)
 	}
+	opts.Code = buildChatCodeFenceHandlers(t, opts, actions)
 	opts.Math = func(tex string) {
 		renderChatMathBlock(t, opts, tex, false)
 	}
-	opts.Block = func(d *parser.Document, i int) bool {
-		if d != nil && d.Block(i).Kind == parser.Table {
-			return renderChatMarkdownTable(t, opts, d, i)
-		}
-		return renderChatMarkdownImageBlock(t, opts, cache, loadImage, d, i)
+	opts.InlineMath = func(tex string, size float32) (markdown.InlineObject, bool) {
+		return renderChatInlineMath(t, opts, tex, size, false)
 	}
+	opts.OnTask = buildChatTaskHandler(opts, actions)
+	opts.Block = buildChatBlockHandler(t, opts, actions, cache, loadImage)
 	opts.Preview = func(dest string) func(tip ui.Element) {
 		return buildMarkdownLinkPreview(t, opts, cache, dest)
 	}
@@ -1751,6 +1776,8 @@ func injectFindMarks(src, query string) string {
 	inFence := false
 	fenceChar := byte(0)
 	fenceLen := 0
+	inMathBlock := false
+	mathCloseTok := ""
 
 	lines := strings.Split(src, "\n")
 	for li, ln := range lines {
@@ -1771,6 +1798,14 @@ func injectFindMarks(src, query string) string {
 			}
 			continue
 		}
+		if inMathBlock {
+			out.WriteString(ln)
+			if strings.Contains(trimmed, mathCloseTok) {
+				inMathBlock = false
+				mathCloseTok = ""
+			}
+			continue
+		}
 		if len(trimmed) >= 3 && (trimmed[0] == '`' || trimmed[0] == '~') {
 			ch := trimmed[0]
 			cnt := 0
@@ -1781,6 +1816,24 @@ func injectFindMarks(src, query string) string {
 				inFence = true
 				fenceChar = ch
 				fenceLen = cnt
+				out.WriteString(ln)
+				continue
+			}
+		}
+		if strings.HasPrefix(trimmed, "$$") {
+			rest := trimmed[2:]
+			if !strings.Contains(rest, "$$") {
+				inMathBlock = true
+				mathCloseTok = "$$"
+				out.WriteString(ln)
+				continue
+			}
+		}
+		if strings.HasPrefix(trimmed, `\[`) {
+			rest := trimmed[2:]
+			if !strings.Contains(rest, `\]`) {
+				inMathBlock = true
+				mathCloseTok = `\]`
 				out.WriteString(ln)
 				continue
 			}
@@ -1867,6 +1920,31 @@ func writeFindMarkedLine(out *strings.Builder, line, qLow string, qASCII bool) {
 			}
 			i = closePos
 			segStart = i
+		case '$':
+			if end, ok := findInlineMathSpanEnd(line, i); ok {
+				flushPlain(i)
+				out.WriteString(line[i:end])
+				i = end
+				segStart = i
+				continue
+			}
+			i++
+		case '\\':
+			if i+1 < len(line) && (line[i+1] == '(' || line[i+1] == '[') {
+				closer := `\)`
+				if line[i+1] == '[' {
+					closer = `\]`
+				}
+				if rel := strings.Index(line[i+2:], closer); rel >= 0 {
+					flushPlain(i)
+					end := i + 2 + rel + 2
+					out.WriteString(line[i:end])
+					i = end
+					segStart = i
+					continue
+				}
+			}
+			i++
 		case '<':
 			if closeIdx := strings.IndexByte(line[i+1:], '>'); closeIdx >= 0 {
 				flushPlain(i)
@@ -1940,49 +2018,721 @@ func renderFindHighlightedText(text, query string, baseStyle s.Attr, highlightBG
 	ui.Spans(spans).Style(baseStyle)
 }
 
+func findInlineMathSpanEnd(line string, start int) (int, bool) {
+	if start >= len(line) || line[start] != '$' {
+		return 0, false
+	}
+	if start > 0 && line[start-1] == '\\' {
+		return 0, false
+	}
+	if start+1 < len(line) && line[start+1] == '$' {
+		for j := start + 2; j+1 < len(line); j++ {
+			if line[j] == '\\' {
+				j++
+				continue
+			}
+			if line[j] == '$' && line[j+1] == '$' {
+				return j + 2, true
+			}
+		}
+		return 0, false
+	}
+	if start+1 >= len(line) || line[start+1] == ' ' || line[start+1] == '\t' {
+		return 0, false
+	}
+	for j := start + 1; j < len(line); j++ {
+		if line[j] == '\\' {
+			j++
+			continue
+		}
+		if line[j] != '$' {
+			continue
+		}
+		if line[j-1] == ' ' || line[j-1] == '\t' {
+			return 0, false
+		}
+		if j+1 < len(line) && line[j+1] >= '0' && line[j+1] <= '9' {
+			return 0, false
+		}
+		return j + 1, true
+	}
+	return 0, false
+}
+
+func renderChatInlineMath(
+	t kit.Tokens,
+	opts *markdown.Options,
+	tex string,
+	size float32,
+	plain bool,
+) (markdown.InlineObject, bool) {
+	ct := resolveChatTokens(t, currentMarkdownScale(opts, DefaultFontScale))
+	ink := ct.BodyInk
+	if plain {
+		ink = ct.MutedInk
+	}
+	return mathview.InlineObject(tex, size, ink, ct.Tokens)
+}
+
 func renderChatMathBlock(t kit.Tokens, opts *markdown.Options, tex string, plain bool) {
 	ct := resolveChatTokens(t, currentMarkdownScale(opts, DefaultFontScale))
-	copied := ui.NewSignal(false)
-	trimmed := strings.TrimSpace(tex)
 	ink := ct.StrongInk
 	if plain {
 		ink = ct.MutedInk
 	}
+	mathview.BlockView(mathview.BlockProps{
+		Tokens:        ct.Tokens,
+		TeX:           tex,
+		FontSize:      max(ct.BodySize*1.12, kit.UIFontMinSize),
+		Ink:           ink,
+		Plain:         plain,
+		CopyLabel:     t.T(i18n.KeyChatCopyTex),
+		CopyTooltip:   t.T(i18n.KeyChatCopyTex),
+		SourceLabel:   t.T(i18n.KeyChatMathSource),
+		SourceTooltip: t.T(i18n.KeyChatMathSource),
+		RenderLabel:   t.T(i18n.KeyChatMathRender),
+		RenderTooltip: t.T(i18n.KeyChatMathRender),
+	})
+}
 
-	ui.Column().Group().Role(ui.RoleGroup).Label("Display math").
-		Style(markdownCodeFrameStyle(ct)...).Children(func() {
+type taskToggleAction interface {
+	ToggleTask(rowID string, line int, checked bool)
+}
+
+type promptSendAction interface {
+	SendPrompt(prompt string)
+}
+
+// FollowUpChip describes a parsed :followup[Label]{prompt="..."} action chip.
+type FollowUpChip struct {
+	Label  string
+	Prompt string
+}
+
+// SplitCarouselSlides splits a ```carousel fence body on <!-- slide --> markers.
+func SplitCarouselSlides(src string) []string {
+	if strings.TrimSpace(src) == "" {
+		return nil
+	}
+	var slides []string
+	var cur strings.Builder
+	flush := func() {
+		if trimmed := strings.TrimSpace(cur.String()); trimmed != "" {
+			slides = append(slides, trimmed)
+		}
+		cur.Reset()
+	}
+	for _, rawLine := range strings.Split(src, "\n") {
+		line := strings.TrimSuffix(rawLine, "\r")
+		if strings.EqualFold(strings.TrimSpace(line), "<!-- slide -->") {
+			flush()
+			continue
+		}
+		if cur.Len() > 0 {
+			cur.WriteByte('\n')
+		}
+		cur.WriteString(line)
+	}
+	flush()
+	return slides
+}
+
+// ParseFollowUpDirectives extracts inline :followup[Label]{prompt="..."} chips
+// and returns the remaining prose text with directives stripped.
+func ParseFollowUpDirectives(src string) (string, []FollowUpChip) {
+	if !strings.Contains(src, ":followup[") {
+		return src, nil
+	}
+	var out strings.Builder
+	var chips []FollowUpChip
+	i := 0
+	for i < len(src) {
+		rel := strings.Index(src[i:], ":followup[")
+		if rel < 0 {
+			out.WriteString(src[i:])
+			break
+		}
+		out.WriteString(src[i : i+rel])
+		pos := i + rel + len(":followup[")
+		labelEnd := strings.IndexByte(src[pos:], ']')
+		if labelEnd < 0 {
+			out.WriteString(src[i+rel:])
+			break
+		}
+		label := strings.TrimSpace(src[pos : pos+labelEnd])
+		next := pos + labelEnd + 1
+		prompt := label
+		if next < len(src) && src[next] == '{' {
+			if val, endPos, ok := parseFollowUpAttrBlock(src, next); ok {
+				if val != "" {
+					prompt = val
+				}
+				next = endPos
+			}
+		}
+		if label != "" {
+			chips = append(chips, FollowUpChip{Label: label, Prompt: prompt})
+		}
+		i = next
+	}
+	return strings.TrimSpace(out.String()), chips
+}
+
+func parseFollowUpAttrBlock(src string, start int) (string, int, bool) {
+	if start >= len(src) || src[start] != '{' {
+		return "", start, false
+	}
+	i := start + 1
+	inQuote := byte(0)
+	for i < len(src) {
+		ch := src[i]
+		if inQuote != 0 {
+			if ch == '\\' && i+1 < len(src) {
+				i += 2
+				continue
+			}
+			if ch == inQuote {
+				inQuote = 0
+			}
+			i++
+			continue
+		}
+		if ch == '"' || ch == '\'' {
+			inQuote = ch
+			i++
+			continue
+		}
+		if ch == '}' {
+			body := strings.TrimSpace(src[start+1 : i])
+			return extractFollowUpPromptValue(body), i + 1, true
+		}
+		i++
+	}
+	return "", start, false
+}
+
+func extractFollowUpPromptValue(body string) string {
+	low := strings.ToLower(body)
+	idx := strings.Index(low, "prompt=")
+	if idx < 0 {
+		return ""
+	}
+	rest := strings.TrimSpace(body[idx+len("prompt="):])
+	if rest == "" {
+		return ""
+	}
+	if rest[0] == '"' || rest[0] == '\'' {
+		q := rest[0]
+		var b strings.Builder
+		for i := 1; i < len(rest); i++ {
+			if rest[i] == '\\' && i+1 < len(rest) {
+				b.WriteByte(rest[i+1])
+				i++
+				continue
+			}
+			if rest[i] == q {
+				break
+			}
+			b.WriteByte(rest[i])
+		}
+		return strings.TrimSpace(b.String())
+	}
+	if sp := strings.IndexAny(rest, " \t"); sp >= 0 {
+		return strings.TrimSpace(rest[:sp])
+	}
+	return strings.TrimSpace(rest)
+}
+
+// ToggleMarkdownTaskLine toggles the 1-based task checkbox line in src to
+// checked ([x]) or unchecked ([ ]).
+func ToggleMarkdownTaskLine(src string, line int, checked bool) string {
+	if line < 1 || src == "" {
+		return src
+	}
+	lines := strings.Split(src, "\n")
+	if line > len(lines) {
+		return src
+	}
+	idx := line - 1
+	ln := lines[idx]
+	want := "[ ]"
+	if checked {
+		want = "[x]"
+	}
+	for _, old := range []string{"[ ]", "[x]", "[X]"} {
+		if pos := strings.Index(ln, old); pos >= 0 {
+			lines[idx] = ln[:pos] + want + ln[pos+len(old):]
+			return strings.Join(lines, "\n")
+		}
+	}
+	return src
+}
+
+func buildChatTaskHandler(opts *markdown.Options, actions ChatActions) func(line int, checked bool) {
+	return func(line int, checked bool) {
+		st := lookupMarkdownLightboxState(opts)
+		rowID := lookupMarkdownRowID(opts)
+		if st != nil && rowID != "" {
+			if row := st.Row(rowID); row != nil && row.Text != nil {
+				cur := row.Text.Peek()
+				if next := ToggleMarkdownTaskLine(cur, line, checked); next != cur {
+					row.Text.Set(next)
+				}
+			}
+		}
+		if tt, ok := actions.(taskToggleAction); ok {
+			tt.ToggleTask(rowID, line, checked)
+		}
+		if st != nil && st.OnTaskToggle != nil {
+			st.OnTaskToggle(rowID, line, checked)
+		}
+	}
+}
+
+func buildChatCodeFenceHandlers(
+	t kit.Tokens,
+	opts *markdown.Options,
+	actions ChatActions,
+) map[string]func(b *markdown.CodeBlockView) {
+	return map[string]func(b *markdown.CodeBlockView){
+		"svg": func(b *markdown.CodeBlockView) {
+			renderChatSVGFence(t, opts, b)
+		},
+		"carousel": func(b *markdown.CodeBlockView) {
+			renderChatCarouselFence(t, opts, actions, b)
+		},
+	}
+}
+
+func renderChatSVGFence(t kit.Tokens, opts *markdown.Options, b *markdown.CodeBlockView) {
+	ui.Dynamic(func() {
+		src := b.Code()
+		streaming := b.Open()
+		ct := resolveChatTokens(t, currentMarkdownScale(opts, DefaultFontScale))
+		svgview.View(svgview.Props{
+			Tokens:    ct.Tokens,
+			Source:    src,
+			Streaming: streaming,
+			Labels: svgview.Labels{
+				Preview:  t.T(i18n.KeyDeclarativePreview),
+				Source:   t.T(i18n.KeyDeclarativeSource),
+				Copy:     t.T(i18n.KeyDeclarativeCopySource),
+				Lightbox: t.T(i18n.KeyDeclarativeZoomLightbox),
+				Warning:  t.T(i18n.KeyDeclarativeSvgUnsupported),
+			},
+			OnOpenLightbox: func(title string, doc *ui.SVG, rawPNG []byte, w, h float32) {
+				if st := lookupMarkdownLightboxState(opts); st != nil {
+					st.OpenLightbox(&LightboxImage{
+						Title:    title,
+						Source:   doc,
+						RawPNG:   rawPNG,
+						NaturalW: w,
+						NaturalH: h,
+					})
+				}
+			},
+		})
+	})
+}
+
+func renderChatCarouselFence(
+	t kit.Tokens,
+	opts *markdown.Options,
+	actions ChatActions,
+	b *markdown.CodeBlockView,
+) {
+	activeIdx := ui.NewSignal(0)
+	slidesMemo := ui.NewMemoFunc(func() []string {
+		return SplitCarouselSlides(b.Code())
+	}, slices.Equal)
+	ct := resolveChatTokens(t, currentMarkdownScale(opts, DefaultFontScale))
+
+	step := func(delta int) {
+		slides := slidesMemo.Peek()
+		if len(slides) == 0 {
+			return
+		}
+		next := activeIdx.Peek() + delta
+		if next < 0 {
+			next = 0
+		}
+		if next >= len(slides) {
+			next = len(slides) - 1
+		}
+		activeIdx.Set(next)
+	}
+
+	slideOpts := cloneMarkdownOptions(opts)
+	if slideOpts != nil {
+		if slideOpts.Code != nil {
+			cp := make(map[string]func(*markdown.CodeBlockView), len(slideOpts.Code))
+			for k, fn := range slideOpts.Code {
+				if k != "carousel" {
+					cp[k] = fn
+				}
+			}
+			slideOpts.Code = cp
+		}
+		registerChatMarkdownMeta(slideOpts, currentMarkdownScale(opts, DefaultFontScale))
+		if st := lookupMarkdownLightboxState(opts); st != nil {
+			BindChatMarkdownLightbox(slideOpts, st)
+		}
+		if cache, loader := lookupMarkdownImageLoader(opts); cache != nil || loader != nil {
+			bindMarkdownImageLoader(slideOpts, cache, loader)
+			slideOpts.Block = buildChatBlockHandler(t, slideOpts, actions, cache, loader)
+		}
+	}
+
+	card := ui.Column().Role(ui.RoleRegion).Label("Carousel").Focusable().Style(
+		s.Width(s.Fill),
+		s.Background(ct.CodeBG),
+		s.BorderWidth(ct.BorderWidth),
+		s.BorderColor(ct.HairlineSubtle),
+		s.Radius(ChatRadiusMD),
+		s.Overflow(s.Clip),
+	)
+	card.OnKey(func(ev ui.KeyEvent) bool {
+		if ev.Mods != 0 {
+			return false
+		}
+		if ev.Key == ui.KeyLeft {
+			step(-1)
+			return true
+		}
+		if ev.Key == ui.KeyRight {
+			step(1)
+			return true
+		}
+		return false
+	})
+
+	card.Children(func() {
 		ui.Row().Style(
 			s.Width(s.Fill),
-			s.Padding(12, 44, 12, 16),
-			s.Overflow(s.ScrollX),
+			s.Padding(6, 10),
 			s.Align(s.Center),
+			s.Gap(6),
+			s.BorderWidth(0, 0, ct.BorderWidth, 0),
+			s.BorderColor(ct.HairlineSubtle),
 		).Children(func() {
-			ui.Box().Style(
-				s.Grow(1),
+			chatGhostIconButton(
+				ct,
+				icons.ChevronLeft,
+				t.T(i18n.KeyChatPreviousImage),
+				t.T(i18n.KeyChatPreviousImage),
+				func() { step(-1) },
+			)
+			ui.Spacer()
+			ui.Text(func() string {
+				slides := slidesMemo.Get()
+				if len(slides) == 0 {
+					return ""
+				}
+				cur := activeIdx.Get()
+				if cur >= len(slides) {
+					cur = len(slides) - 1
+				}
+				if cur < 0 {
+					cur = 0
+				}
+				return strconv.Itoa(cur+1) + " / " + strconv.Itoa(len(slides))
+			}).Style(
+				kit.MonoMicroAttrs(t, "1 / 1"),
+				s.TextColor(ct.MutedInk),
+				s.NoWrap(true),
+			)
+			ui.Spacer()
+			chatGhostIconButton(
+				ct,
+				icons.ChevronRight,
+				t.T(i18n.KeyChatNextImage),
+				t.T(i18n.KeyChatNextImage),
+				func() { step(1) },
+			)
+		})
+
+		ui.Box().Label("Carousel slide").Style(
+			s.Width(s.Fill),
+			s.Padding(12, 14),
+		).Children(func() {
+			ui.Dynamic(func() {
+				slides := slidesMemo.Get()
+				if len(slides) == 0 {
+					return
+				}
+				cur := activeIdx.Get()
+				if cur >= len(slides) {
+					cur = len(slides) - 1
+				}
+				if cur < 0 {
+					cur = 0
+				}
+				markdown.View(slides[cur], slideOpts).Style(s.Width(s.Fill))
+			})
+		})
+	})
+}
+
+func buildChatBlockHandler(
+	t kit.Tokens,
+	opts *markdown.Options,
+	actions ChatActions,
+	cache *ImageLRU,
+	loadImage func(url string) (ui.ImageSource, error),
+) func(d *parser.Document, i int) bool {
+	return func(d *parser.Document, i int) bool {
+		if d == nil {
+			return false
+		}
+		b := d.Block(i)
+		switch b.Kind {
+		case parser.Table:
+			return renderChatMarkdownTable(t, opts, d, i)
+		case parser.Quote:
+			if b.Alert != parser.NoAlert {
+				return renderChatAlertBlock(t, opts, actions, cache, loadImage, d, i)
+			}
+			return false
+		case parser.Paragraph:
+			if renderChatFollowUpBlock(t, opts, actions, d, i) {
+				return true
+			}
+			return renderChatMarkdownImageBlock(t, opts, cache, loadImage, d, i)
+		default:
+			return false
+		}
+	}
+}
+
+func alertStyleForKind(ct chatTokens, a parser.Alert) (s.Color, string) {
+	switch a {
+	case parser.AlertTip:
+		return ct.SuccessInk, icons.Zap
+	case parser.AlertImportant:
+		p := ct.Tokens.Palette
+		bg := p.Surface1
+		if bg.A == 0 {
+			bg = p.Raw.Background
+		}
+		col := kit.Color(theme.ForegroundColorWithMinimumContrast(p.Raw.ANSI.Normal.Magenta, bg, theme.MinContrastText))
+		return col, icons.CheckCircle
+	case parser.AlertWarning:
+		return ct.WarnInk, icons.AlertTriangle
+	case parser.AlertCaution:
+		return ct.ErrorInk, icons.ShieldAlert
+	default:
+		return ct.LinkInk, icons.Info
+	}
+}
+
+func extractAlertBodyMarkdown(d *parser.Document, i int) string {
+	b := d.Block(i)
+	src := d.Source()
+	if b.Start < 0 || b.End > len(src) || b.Start >= b.End {
+		return ""
+	}
+	raw := src[b.Start:b.End]
+	lines := strings.Split(raw, "\n")
+	out := make([]string, 0, len(lines))
+	skippedMarker := false
+	for _, ln := range lines {
+		ln = strings.TrimSuffix(ln, "\r")
+		trimmed := strings.TrimLeft(ln, " \t")
+		if strings.HasPrefix(trimmed, ">") {
+			trimmed = strings.TrimPrefix(trimmed, ">")
+			if strings.HasPrefix(trimmed, " ") {
+				trimmed = trimmed[1:]
+			}
+		}
+		if !skippedMarker {
+			cand := strings.TrimSpace(trimmed)
+			if strings.HasPrefix(cand, "[!") && strings.HasSuffix(cand, "]") {
+				skippedMarker = true
+				continue
+			}
+		}
+		out = append(out, trimmed)
+	}
+	return strings.TrimSpace(strings.Join(out, "\n"))
+}
+
+func renderChatAlertBlock(
+	t kit.Tokens,
+	opts *markdown.Options,
+	actions ChatActions,
+	cache *ImageLRU,
+	loadImage func(url string) (ui.ImageSource, error),
+	d *parser.Document,
+	i int,
+) bool {
+	b := d.Block(i)
+	if b.Alert == parser.NoAlert {
+		return false
+	}
+	ct := resolveChatTokens(t, currentMarkdownScale(opts, DefaultFontScale))
+	accent, iconName := alertStyleForKind(ct, b.Alert)
+	bodyMD := extractAlertBodyMarkdown(d, i)
+
+	innerOpts := cloneMarkdownOptions(opts)
+	if innerOpts != nil {
+		registerChatMarkdownMeta(innerOpts, currentMarkdownScale(opts, DefaultFontScale))
+		if st := lookupMarkdownLightboxState(opts); st != nil {
+			BindChatMarkdownLightbox(innerOpts, st)
+		}
+		bindMarkdownImageLoader(innerOpts, cache, loadImage)
+		innerOpts.Block = buildChatBlockHandler(t, innerOpts, actions, cache, loadImage)
+	}
+
+	tintAlpha := float32(0.08)
+	if ct.IsLight {
+		tintAlpha = 0.06
+	}
+	ui.Row().Role(ui.RoleRegion).Label("Alert "+b.Alert.String()).Style(
+		s.Width(s.Fill),
+		s.Align(s.Stretch),
+		s.Radius(ChatRadiusMD),
+		s.Background(accent.Alpha(tintAlpha)),
+		s.BorderWidth(ct.BorderWidth),
+		s.BorderColor(accent.Alpha(0.28)),
+		s.Overflow(s.Clip),
+	).Children(func() {
+		ui.Box().Style(
+			s.Width(3),
+			s.Background(accent),
+			s.NoShrink(true),
+		)
+		ui.Column().Style(
+			s.Grow(1),
+			s.MinWidth(0),
+			s.Gap(4),
+			s.Padding(10, 12),
+		).Children(func() {
+			ui.Row().Style(
 				s.Align(s.Center),
-				s.Justify(s.Center),
+				s.Gap(6),
+				s.TextColor(accent),
 			).Children(func() {
-				ui.Text(trimmed).Style(
-					ct.monoStyle(ct.CodeSize),
-					s.TextColor(ink),
+				icons.Render(iconName, 14)
+				ui.Text(b.Alert.String()).Style(
+					ct.sansStyle(ct.UISize, s.Semibold),
+					s.TextColor(accent),
 					s.NoWrap(true),
 				)
 			})
-		})
-
-		ui.Row().Style(
-			s.Position(s.Absolute),
-			s.Top(6),
-			s.Right(8),
-			s.Opacity(0),
-			s.GroupHover(s.Opacity(1)),
-			s.GroupFocusWithin(s.Opacity(1)),
-			s.When(copied, s.Opacity(1)),
-			kit.HoverOpacityMotion(),
-		).Children(func() {
-			renderMarkdownCopyButton(ct, copied, "Copy TeX", t.T(i18n.KeyChatCopyTex), func() string { return trimmed })
+			if bodyMD != "" {
+				markdown.View(bodyMD, innerOpts).Style(s.Width(s.Fill))
+			}
 		})
 	})
+	return true
+}
+
+func dispatchFollowUpPrompt(opts *markdown.Options, actions ChatActions, prompt string) {
+	st := lookupMarkdownLightboxState(opts)
+	if st != nil && st.OnFollowUp != nil {
+		st.OnFollowUp(prompt)
+		return
+	}
+	if cb, ok := actions.(*CallbackActions); ok {
+		if cb.OnSendPrompt != nil {
+			cb.OnSendPrompt(prompt)
+			return
+		}
+		if cb.OnSend != nil {
+			cb.Send(SendPayload{Text: prompt})
+			return
+		}
+		if st != nil && st.Draft != nil {
+			st.Draft.Set(prompt)
+		}
+		return
+	}
+	if ps, ok := actions.(promptSendAction); ok {
+		ps.SendPrompt(prompt)
+		return
+	}
+	if actions != nil {
+		actions.Send(SendPayload{Text: prompt})
+		return
+	}
+	if st != nil && st.Draft != nil {
+		st.Draft.Set(prompt)
+	}
+}
+
+func renderChatFollowUpBlock(
+	t kit.Tokens,
+	opts *markdown.Options,
+	actions ChatActions,
+	d *parser.Document,
+	i int,
+) bool {
+	b := d.Block(i)
+	src := d.Source()
+	if b.Start < 0 || b.End > len(src) || b.Start >= b.End {
+		return false
+	}
+	raw := src[b.Start:b.End]
+	if !strings.Contains(raw, ":followup[") {
+		return false
+	}
+	cleaned, chips := ParseFollowUpDirectives(raw)
+	if len(chips) == 0 {
+		return false
+	}
+
+	ct := resolveChatTokens(t, currentMarkdownScale(opts, DefaultFontScale))
+	ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+		if cleaned != "" {
+			proseOpts := cloneMarkdownOptions(opts)
+			if proseOpts != nil {
+				proseOpts.Block = nil
+				registerChatMarkdownMeta(proseOpts, currentMarkdownScale(opts, DefaultFontScale))
+				if st := lookupMarkdownLightboxState(opts); st != nil {
+					BindChatMarkdownLightbox(proseOpts, st)
+				}
+			}
+			markdown.View(cleaned, proseOpts).Style(s.Width(s.Fill))
+		}
+		ui.Row().Role(ui.RoleGroup).Label("Follow-up suggestions").Style(
+			s.Width(s.Fill),
+			s.Wrap(true),
+			s.Gap(6),
+			s.Align(s.Center),
+		).Children(func() {
+			for _, item := range chips {
+				chip := item
+				btn := ui.ButtonBase().Label(chip.Label).Style(
+					s.Height(28),
+					s.Padding(0, 10),
+					s.Gap(6),
+					s.Radius(kit.RadiusMD),
+					s.Background(ct.CodeBG),
+					s.BorderWidth(ct.BorderWidth),
+					s.BorderColor(ct.HairlineStrong),
+					s.TextColor(ct.StrongInk),
+					s.Align(s.Center),
+					s.Cursor(s.CursorPointer),
+					s.Hover(s.Background(ct.ActiveBG), s.BorderColor(ct.LinkInk)),
+					kit.ButtonPressMotion(),
+				)
+				btn.OnClick(func() {
+					dispatchFollowUpPrompt(opts, actions, chip.Prompt)
+				})
+				btn.Children(func() {
+					ui.Text(chip.Label).Style(
+						ct.sansStyle(ct.CaptionSize, s.Medium),
+						s.TextColor(ct.StrongInk),
+						s.NoWrap(true),
+					)
+					ui.Box().Style(s.TextColor(ct.MutedInk), s.NoShrink(true)).Children(func() {
+						icons.Render(icons.ArrowUpRight, 12)
+					})
+				})
+			}
+		})
+	})
+	return true
 }
 
 type chatMarkdownImageRef struct {
@@ -2576,23 +3326,130 @@ func RenderMarkdownBody(t kit.Tokens, opts *markdown.Options, row *MessageRow) {
 	RenderMessageContent(t, opts, nil, row)
 }
 
+func openUILightboxHandler(state *SessionState) func(title string, doc *ui.SVG, rawPNG []byte, w, h float32) {
+	if state == nil {
+		return nil
+	}
+	return func(title string, doc *ui.SVG, rawPNG []byte, w, h float32) {
+		state.OpenLightbox(&LightboxImage{
+			Title:    title,
+			Source:   doc,
+			RawPNG:   rawPNG,
+			NaturalW: w,
+			NaturalH: h,
+		})
+	}
+}
+
+func formatQuoteAnnotateDraft(anchor, snippet, note string) string {
+	header := strings.TrimSpace(snippet)
+	if a := strings.TrimSpace(anchor); a != "" {
+		if header != "" {
+			header = "[" + a + "] " + header
+		} else {
+			header = "[" + a + "]"
+		}
+	}
+	var b strings.Builder
+	if header != "" {
+		b.WriteString("> ")
+		b.WriteString(header)
+	}
+	if n := strings.TrimSpace(note); n != "" {
+		if b.Len() > 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteString(n)
+	}
+	return b.String()
+}
+
+func openUIQuoteAnnotateHandler(state *SessionState) func(anchor, snippet, note string) {
+	if state == nil {
+		return nil
+	}
+	return func(anchor, snippet, note string) {
+		if state.OnQuoteAnnotate != nil {
+			state.OnQuoteAnnotate(anchor, snippet, note)
+			return
+		}
+		if state.Draft == nil {
+			return
+		}
+		block := formatQuoteAnnotateDraft(anchor, snippet, note)
+		if block == "" {
+			return
+		}
+		cur := strings.TrimRight(state.Draft.String(), "\n")
+		if cur == "" {
+			state.Draft.Set(block)
+			return
+		}
+		state.Draft.Set(cur + "\n\n" + block)
+	}
+}
+
+func openUIOpenCanvasHandler(state *SessionState) func(surfaceID, title, openuiSource string) {
+	if state == nil {
+		return nil
+	}
+	return func(surfaceID, title, openuiSource string) {
+		state.OpenCanvas(surfaceID, title, openuiSource)
+	}
+}
+
+func openUINotDrawnHandler(state *SessionState, surfaceID, sourceText string) func(diagnostics []openui.Diagnostic) {
+	if state == nil || state.OnReportNotDrawn == nil {
+		return nil
+	}
+	return func(diagnostics []openui.Diagnostic) {
+		state.reportOpenUINotDrawn(surfaceID, sourceText, diagnostics)
+	}
+}
+
+func openUISurfaceID(row *MessageRow, slot int) string {
+	prefix := "openui"
+	if row != nil && row.ID != "" {
+		prefix = row.ID + ":openui"
+	}
+	if slot < 0 {
+		return prefix
+	}
+	return prefix + ":" + strconv.Itoa(slot)
+}
+
 func renderOpenUIDoc(
 	t kit.Tokens,
+	state *SessionState,
 	doc *openui.Document,
 	row *MessageRow,
 	slot int,
+	sourceText string,
 	onAction func(openui.ActionEvent),
 	onBeforeToggle func(),
 ) {
+	surfaceID := openUISurfaceID(row, slot)
 	if doc == nil || doc.Root == nil {
+		if doc != nil && !doc.Streaming && state != nil {
+			state.reportOpenUINotDrawn(surfaceID, sourceText, doc.Errors)
+		}
 		return
 	}
+	if state != nil {
+		state.clearOpenUINotDrawn(surfaceID)
+	}
 	openui.RenderDocument(openui.RenderProps{
-		Tokens:         t,
-		Doc:            doc,
-		Runtime:        row.openuiRuntime(slot),
-		OnAction:       onAction,
-		OnBeforeToggle: onBeforeToggle,
+		Tokens:            t,
+		Doc:               doc,
+		Runtime:           row.openuiRuntime(slot),
+		OnAction:          onAction,
+		OnBeforeToggle:    onBeforeToggle,
+		OnPreviewLightbox: openUILightboxHandler(state),
+		OnQuoteAnnotate:   openUIQuoteAnnotateHandler(state),
+		OnOpenCanvas:      openUIOpenCanvasHandler(state),
+		OnReportNotDrawn:  openUINotDrawnHandler(state, surfaceID, sourceText),
+		SourceText:        sourceText,
+		SurfaceID:         surfaceID,
 	})
 }
 
@@ -2624,6 +3481,7 @@ func renderStaticMarkdownOnly(t kit.Tokens, scale int, opts *markdown.Options, r
 
 func renderStaticMessageSegments(
 	t kit.Tokens,
+	state *SessionState,
 	scale int,
 	opts *markdown.Options,
 	row *MessageRow,
@@ -2643,7 +3501,7 @@ func renderStaticMessageSegments(
 			slot := ouiIdx
 			ouiIdx++
 			doc := openui.ParseBatch(lib, bseg.Text)
-			renderOpenUIDoc(st, doc, row, slot, onOpenUI, onBeforeToggle)
+			renderOpenUIDoc(st, state, doc, row, slot, bseg.Text, onOpenUI, onBeforeToggle)
 			continue
 		}
 		renderStaticMarkdownOnly(t, scale, opts, bseg.Text, findQ)
@@ -2691,6 +3549,7 @@ func renderScaledMarkdownStream[V ui.StringValue, D ui.BoolValue](
 
 func renderStreamingOpenUISegments(
 	t kit.Tokens,
+	state *SessionState,
 	scaleSig *ui.Signal[int],
 	opts *markdown.Options,
 	row *MessageRow,
@@ -2830,7 +3689,16 @@ func renderStreamingOpenUISegments(
 					if doc == nil {
 						doc = initDoc
 					}
-					renderOpenUIDoc(scaledChatTokens(t, scale), doc, row, sl.ouiSlot, onOpenUI, onBeforeToggle)
+					renderOpenUIDoc(
+						scaledChatTokens(t, scale),
+						state,
+						doc,
+						row,
+						sl.ouiSlot,
+						segText.Peek(),
+						onOpenUI,
+						onBeforeToggle,
+					)
 				})
 			}, func() {
 				ui.Show(row.Streaming, func() {
@@ -2896,12 +3764,20 @@ func renderMessageContentScaled(
 			BindChatMarkdownLightbox(rowOpts, st)
 		}
 		bindMarkdownRowID(rowOpts, row.ID)
+		cache, loader := lookupMarkdownImageLoader(opts)
+		bindMarkdownImageLoader(rowOpts, cache, loader)
 		rowOpts.CodeBlock = func(b *markdown.CodeBlockView) {
 			renderChatCodeBlock(t, rowOpts, b, actions, false)
 		}
+		rowOpts.Code = buildChatCodeFenceHandlers(t, rowOpts, actions)
 		rowOpts.Math = func(tex string) {
 			renderChatMathBlock(t, rowOpts, tex, false)
 		}
+		rowOpts.InlineMath = func(tex string, size float32) (markdown.InlineObject, bool) {
+			return renderChatInlineMath(t, rowOpts, tex, size, false)
+		}
+		rowOpts.OnTask = buildChatTaskHandler(rowOpts, actions)
+		rowOpts.Block = buildChatBlockHandler(t, rowOpts, actions, cache, loader)
 	}
 	if !enableOpenUI {
 		ui.Show(row.Streaming, func() {
@@ -2929,7 +3805,7 @@ func renderMessageContentScaled(
 
 	ui.Show(row.Streaming, func() {
 		ui.Show(hasStreamingOpenUI, func() {
-			renderStreamingOpenUISegments(t, scaleSig, rowOpts, row, onOpenUI, onBeforeToggle)
+			renderStreamingOpenUISegments(t, state, scaleSig, rowOpts, row, onOpenUI, onBeforeToggle)
 		}, func() {
 			renderScaledMarkdownStream(t, scaleSig, rowOpts, row.Text, row.Done)
 		})
@@ -2950,7 +3826,7 @@ func renderMessageContentScaled(
 					activeOpts.Theme.Mark = ct.FindMatchBG
 				}
 			}
-			renderStaticMessageSegments(t, scale, activeOpts, row, row.Text.Get(), findQ, onOpenUI, onBeforeToggle)
+			renderStaticMessageSegments(t, state, scale, activeOpts, row, row.Text.Get(), findQ, onOpenUI, onBeforeToggle)
 		})
 	})
 
@@ -2964,7 +3840,16 @@ func renderMessageContentScaled(
 			if src == "" {
 				return
 			}
-			renderOpenUIDoc(scaledChatTokens(t, scale), openui.ParseBatch(chatOpenUILib(), src), row, -1, onOpenUI, onBeforeToggle)
+			renderOpenUIDoc(
+				scaledChatTokens(t, scale),
+				state,
+				openui.ParseBatch(chatOpenUILib(), src),
+				row,
+				-1,
+				src,
+				onOpenUI,
+				onBeforeToggle,
+			)
 		})
 	}
 }

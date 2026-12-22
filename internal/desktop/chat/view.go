@@ -42,6 +42,7 @@ func ChatView(props ChatViewProps) ui.Element {
 		nil,
 		props.LoadImage,
 	)
+	BindChatMarkdownLightbox(mdOpts, state)
 	ui.Watch(state.FontScale.Get, func(scale, _ int) {
 		updateMarkdownScale(t, mdOpts, scale)
 	})
@@ -184,34 +185,90 @@ func ChatView(props ChatViewProps) ui.Element {
 
 	root.Children(func() {
 		RenderImageLightbox(t, state)
-		renderChatHeader(t, state, props.Actions, props.OnClose, rootWidth)
-
-		body := ui.Box().Style(
+		ui.Row().Style(
 			s.Width(s.Fill),
 			s.Grow(1),
 			s.MinHeight(0),
+			s.MinWidth(0),
 			s.Overflow(s.Clip),
-		)
-		body.Children(func() {
-			RenderTranscript(TranscriptProps{
-				Tokens:       t,
-				State:        state,
-				Actions:      props.Actions,
-				MarkdownOpts: mdOpts,
-				OnRowMounted: props.OnRowMounted,
-			})
-			RenderFindBar(t, state, props.Actions)
-			renderMessageRail(t, state, props.Actions, rootWidth, railJumpTrigger)
-			RenderWorkerDockRoster(t, state, props.Actions)
-			renderRestartRecoveryBanner(t, state, props.Actions)
-		})
+		).Children(func() {
+			ui.Column().Style(
+				s.Grow(1),
+				s.MinWidth(0),
+				s.Height(s.Fill),
+				s.MinHeight(0),
+				s.Overflow(s.Clip),
+			).Children(func() {
+				renderChatHeader(t, state, props.Actions, props.OnClose, rootWidth)
 
-		RenderDock(t, state, props.Actions, fitMemo)
+				body := ui.Box().Style(
+					s.Width(s.Fill),
+					s.Grow(1),
+					s.MinHeight(0),
+					s.Overflow(s.Clip),
+				)
+				body.Children(func() {
+					RenderTranscript(TranscriptProps{
+						Tokens:       t,
+						State:        state,
+						Actions:      props.Actions,
+						MarkdownOpts: mdOpts,
+						OnRowMounted: props.OnRowMounted,
+					})
+					RenderFindBar(t, state, props.Actions)
+					renderMessageRail(t, state, props.Actions, rootWidth, railJumpTrigger)
+					RenderWorkerDockRoster(t, state, props.Actions)
+					renderRestartRecoveryBanner(t, state, props.Actions)
+				})
+
+				renderActiveSecretSlot(t, state)
+				RenderDock(t, state, props.Actions, fitMemo)
+			})
+			if state.CanvasOpen != nil {
+				ui.Show(state.CanvasOpen, func() {
+					RenderCanvasPanel(t, state, props.Actions)
+				})
+			}
+		})
 		RenderSubagentSheet(t, state, props.Actions, rootSize)
 		renderFileDropScrim(t, state, dragOver)
 	})
 
 	return root
+}
+
+func renderActiveSecretSlot(t kit.Tokens, state *SessionState) {
+	if state == nil || state.ActiveSecret == nil {
+		return
+	}
+	ui.Dynamic(func() {
+		req := state.ActiveSecret.Get()
+		if req == nil {
+			return
+		}
+		ui.Box().Style(
+			s.Width(s.Fill),
+			s.Padding(6, 16, 4, 16),
+			s.NoShrink(true),
+		).Children(func() {
+			RenderSecretRequestCard(SecretCardProps{
+				Tokens:  t,
+				Request: req,
+				OnSubmit: func(key, value, scope string) {
+					state.ClearActiveSecret()
+					if state.OnSubmitSecret != nil {
+						state.OnSubmitSecret(key, value, scope)
+					}
+				},
+				OnCancel: func(key string) {
+					state.ClearActiveSecret()
+					if state.OnCancelSecret != nil {
+						state.OnCancelSecret(key)
+					}
+				},
+			})
+		})
+	})
 }
 
 func chatActionAvailable(actions ChatActions, check func(*CallbackActions) bool) bool {
@@ -290,6 +347,22 @@ func renderChatHeader(
 		renderBotHomePill(t, state, rootWidth)
 		ui.Spacer()
 		ui.Row().Style(s.Align(s.Center), s.Gap(2), s.NoShrink(true)).Children(func() {
+			if state.CanvasOpen != nil && state.CanvasSource != nil {
+				canOpenCanvas := ui.NewMemo(func() bool {
+					return !state.CanvasOpen.Get() && strings.TrimSpace(state.CanvasSource.Get()) != ""
+				})
+				ui.Show(canOpenCanvas, func() {
+					chatGhostIconButton(
+						ct,
+						icons.Sidebar,
+						t.T(i18n.KeyChatCanvasOpen),
+						t.T(i18n.KeyChatCanvasOpen),
+						func() {
+							state.CanvasOpen.Set(true)
+						},
+					)
+				})
+			}
 			if chatActionAvailable(actions, func(cb *CallbackActions) bool { return cb.OnHandOff != nil }) {
 				chatGhostIconButton(ct, icons.Swap, "Hand off to agent", t.T(i18n.KeyChatHandOffToAgent), func() {
 					actions.HandOff()
