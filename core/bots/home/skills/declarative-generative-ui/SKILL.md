@@ -1,11 +1,11 @@
 ---
-name: neowarp-openui
-description: "Build native NeoWarp OpenUI interactive cards, charts, architecture diagrams, declarative SVG, LaTeX math, live telemetry dashboards, and Warehouse/Canvas/Board surfaces."
+name: declarative-generative-ui
+description: "Use when replying in chat and visual or interactive presentation communicates better than plain text — such as showing charts (bar, line, area, pie, donut, scatter, radar, heatmap, gantt, funnel, waterfall), architecture or flow diagrams, custom SVG vector illustrations, LaTeX math formulas, KPI summary cards, interactive tables/forms/tabs, live log or telemetry monitoring dashboards, or creating and iteratively patching Canvas/Board views."
 ---
 
-# NeoWarp OpenUI Skill
+# Declarative Generative UI (声明式生成式 UI)
 
-Use fenced ```` ```openui ```` blocks (OpenUI Lang 1.0) in Bot replies, Canvas workbenches, Board cards, or work-item notes whenever interactive UI communicates better than plain text.
+Use fenced ```` ```openui ```` blocks (OpenUI Lang 1.0) in Bot replies, Canvas workbenches, Board cards, or work-item notes whenever showing charts, diagrams, math, tables, interactive cards, or live dashboards communicates more clearly than plain text.
 
 ## Core Syntax & State
 

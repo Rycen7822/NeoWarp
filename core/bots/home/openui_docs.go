@@ -15,8 +15,8 @@ import (
 )
 
 const (
-	// OpenUISkillName is the managed built-in OpenUI skill slug inside skills/.system/.
-	OpenUISkillName               = "neowarp-openui"
+	// OpenUISkillName is the managed built-in declarative generative UI skill slug in skills/.system/.
+	OpenUISkillName               = "declarative-generative-ui"
 	SystemSkillsDirName           = ".system"
 	SystemSkillsMarkerFile        = ".neowarp-system-skills.marker"
 	legacyOpenUIReferenceFileName = "OPENUI_REFERENCE.md"
@@ -25,7 +25,7 @@ const (
 //go:embed prompts/openui_guide.md
 var embeddedOpenUIGuide string
 
-//go:embed all:skills/neowarp-openui
+//go:embed all:skills/declarative-generative-ui
 var embeddedOpenUISkillFS embed.FS
 
 func normalizeLF(text string) string {
@@ -33,7 +33,7 @@ func normalizeLF(text string) string {
 }
 
 // OpenUIGuide returns the compact OpenUI Lang 1.0 summary injected only into Bot
-// sessions (never regular Chat); full references live under skills/.system/neowarp-openui/.
+// sessions (never regular Chat); full references live under skills/.system/declarative-generative-ui/.
 func OpenUIGuide() string {
 	return strings.TrimRight(normalizeLF(embeddedOpenUIGuide), "\n")
 }
@@ -53,7 +53,7 @@ func OpenUIGuideExample() string {
 	return rest[:len("```openui\n")+end+len("\n```")]
 }
 
-// OpenUISkillFiles returns every managed file inside skills/.system/neowarp-openui/ keyed by slash path.
+// OpenUISkillFiles returns every managed file inside skills/.system/declarative-generative-ui/ keyed by slash path.
 func OpenUISkillFiles() map[string]string {
 	out := make(map[string]string, 8)
 	const root = "skills/" + OpenUISkillName

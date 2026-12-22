@@ -450,7 +450,7 @@ func renderManagedAgentsMD(name string) string {
 		"",
 		OpenUIGuide(),
 		"",
-		"NeoWarp writes this file, CLAUDE.md, skills/.system/neowarp-openui/, and bot.json; direct edits are replaced.",
+		"NeoWarp writes this file, CLAUDE.md, skills/.system/declarative-generative-ui/, and bot.json; direct edits are replaced.",
 		"",
 	}, "\n")
 }

@@ -788,12 +788,12 @@ func TestOpenUIGuideConciseReferenceHandbookAndWriteHome(t *testing.T) {
 		"canvas patch <id> --patch",
 		"name = null",
 		"board pin --canvas <id>",
-		"skills/.system/neowarp-openui/SKILL.md",
-		"skills/.system/neowarp-openui/references/charts.md",
-		"skills/.system/neowarp-openui/references/diagrams_svg_math.md",
-		"skills/.system/neowarp-openui/references/widgets_forms_tables.md",
-		"skills/.system/neowarp-openui/references/functions.md",
-		"skills/.system/neowarp-openui/references/live_and_surfaces.md",
+		"skills/.system/declarative-generative-ui/SKILL.md",
+		"skills/.system/declarative-generative-ui/references/charts.md",
+		"skills/.system/declarative-generative-ui/references/diagrams_svg_math.md",
+		"skills/.system/declarative-generative-ui/references/widgets_forms_tables.md",
+		"skills/.system/declarative-generative-ui/references/functions.md",
+		"skills/.system/declarative-generative-ui/references/live_and_surfaces.md",
 	} {
 		if !strings.Contains(guide, want) {
 			t.Fatalf("OpenUIGuide() missing %q", want)
@@ -828,7 +828,8 @@ func TestOpenUIGuideConciseReferenceHandbookAndWriteHome(t *testing.T) {
 	}
 	combined := allDocs.String()
 	for _, want := range []string{
-		"name: neowarp-openui",
+		"name: declarative-generative-ui",
+		"Use when replying in chat",
 		"RadialChart(labels, values?, title?)",
 		"SingleStackedBarChart(items, title?, values?)",
 		"ChecksRing(items, size?, label?)",
@@ -928,7 +929,7 @@ func TestOpenUIGuideConciseReferenceHandbookAndWriteHome(t *testing.T) {
 	if err := os.MkdirAll(overrideDir, 0o700); err != nil {
 		t.Fatalf("mkdir overrideDir: %v", err)
 	}
-	overrideBody := "---\nname: neowarp-openui\ndescription: \"Custom override\"\n---\n# Custom\n"
+	overrideBody := "---\nname: declarative-generative-ui\ndescription: \"Custom override\"\n---\n# Custom\n"
 	if err := os.WriteFile(filepath.Join(overrideDir, "SKILL.md"), []byte(overrideBody), 0o600); err != nil {
 		t.Fatalf("write override SKILL.md: %v", err)
 	}

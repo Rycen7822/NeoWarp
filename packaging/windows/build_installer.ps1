@@ -288,7 +288,7 @@ foreach ($bf in $bootstrapFiles) {
 }
 
 $builtinSkillsSrcDir = Join-Path $repoRoot 'core\bots\home\skills'
-$openUISkillSrc = Join-Path $builtinSkillsSrcDir 'neowarp-openui'
+$openUISkillSrc = Join-Path $builtinSkillsSrcDir 'declarative-generative-ui'
 if (-not (Test-Path -LiteralPath (Join-Path $openUISkillSrc 'SKILL.md') -PathType Leaf)) {
     throw "Missing built-in system skill at $openUISkillSrc"
 }
@@ -319,7 +319,7 @@ try {
     $sha256.Dispose()
 }
 Write-Utf8NoBomLF -FilePath (Join-Path $systemSkillsOutDir '.neowarp-system-skills.marker') -Text ($sysSkillsMarker + "`n")
-Write-Host ("Staged built-in system skills: neowarp-openui (files={0}, marker={1})" -f @($skillFiles).Count, $sysSkillsMarker)
+Write-Host ("Staged built-in system skills: declarative-generative-ui (files={0}, marker={1})" -f @($skillFiles).Count, $sysSkillsMarker)
 
 $licenseMap = @(
     @{ Src = (Join-Path $repoRoot 'LICENSE-AGPL'); Dst = (Join-Path $verDir 'LICENSE-AGPL') },

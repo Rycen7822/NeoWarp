@@ -2627,7 +2627,7 @@ func TestOpenUIObjectPropsForSVGAndReactiveState(t *testing.T) {
 func TestOpenUIReferenceDocCoversEveryCatalogComponentAndFunction(t *testing.T) {
 	files := home.OpenUISkillFiles()
 	if len(files) < 6 {
-		t.Fatalf("expected modular neowarp-openui skill + 5 reference files, got %d", len(files))
+		t.Fatalf("expected modular declarative-generative-ui skill + 5 reference files, got %d", len(files))
 	}
 	var merged strings.Builder
 	for _, rel := range slices.Sorted(maps.Keys(files)) {
@@ -2668,13 +2668,13 @@ func TestOpenUIReferenceDocCoversEveryCatalogComponentAndFunction(t *testing.T) 
 			rest = after[end+1:]
 		}
 		if !matched {
-			t.Fatalf("skills/neowarp-openui/references/*.md missing complete signature for %s", name)
+			t.Fatalf("skills/declarative-generative-ui/references/*.md missing complete signature for %s", name)
 		}
 	}
 	for _, fnName := range StdlibFunctionNames() {
 		sigPrefix := "`@" + fnName + "("
 		if !strings.Contains(ref, sigPrefix) {
-			t.Fatalf("skills/neowarp-openui/references/functions.md missing explicit @Function signature %q", sigPrefix)
+			t.Fatalf("skills/declarative-generative-ui/references/functions.md missing explicit @Function signature %q", sigPrefix)
 		}
 	}
 }
