@@ -383,6 +383,18 @@ func renderMessageRail(
 		}
 	})
 
+	ui.Watch(showRail.Get, func(visible, _ bool) {
+		if visible {
+			return
+		}
+		closeOverlays()
+		railHovered.Set(false)
+		panelHovered.Set(false)
+		railFocused.Set(false)
+		hoveredIdx.Set(-1)
+		railKeyStep.Set(false)
+	})
+
 	if altDownTrigger != nil {
 		ui.Watch(altDownTrigger.Get, func(v, prev uint64) {
 			if v == 0 || v == prev {

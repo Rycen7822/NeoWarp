@@ -235,7 +235,7 @@ func ChatView(props ChatViewProps) ui.Element {
 						MarkdownOpts: mdOpts,
 						OnRowMounted: props.OnRowMounted,
 					})
-					RenderFindBar(t, state, props.Actions)
+					renderFindBar(t, state, props.Actions, chatColWidth)
 					renderMessageRail(t, state, props.Actions, chatColWidth, railJumpTrigger)
 					RenderWorkerDockRoster(t, state, props.Actions)
 					renderRestartRecoveryBanner(t, state, props.Actions)

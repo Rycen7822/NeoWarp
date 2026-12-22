@@ -2946,3 +2946,224 @@ func TestNarrowTurnDiffFileRowAndSubagentRowNoOverlap(t *testing.T) {
 		})
 	}
 }
+
+func TestEmptyStateModelSelectorButtonHitTest(t *testing.T) {
+	state := NewSessionState("s-empty-hit", "Empty")
+	state.ModelsError.Set("Failed to load models")
+
+	tt := ui.NewTester(func() {
+		ChatView(ChatViewProps{Tokens: testChatTokens(), State: state, Actions: &CallbackActions{}})
+	}, 700, 500)
+	defer tt.Close()
+	tt.Frame()
+
+	if err := tt.Click("Open model selector"); err != nil {
+		t.Fatalf("click Open model selector failed: %v", err)
+	}
+	tt.Frame()
+	if !state.ModelPickerOpen.Peek() {
+		t.Fatal("expected ModelPickerOpen=true after clicking Open model selector in empty state")
+	}
+	assertReactiveClean(t, tt)
+}
+
+func TestWorkerDockRosterActivityLineAndJumpStackNoOverlap(t *testing.T) {
+	for _, winW := range []float32{1200, 460, 280} {
+		t.Run(fmt.Sprintf("W=%.0f", winW), func(t *testing.T) {
+			state := NewSessionState(fmt.Sprintf("s-stack-%.0f", winW), "Stack")
+			for i := 1; i <= 25; i++ {
+				state.AppendRow(NewMessageRow(
+					fmt.Sprintf("m-%d", i),
+					fmt.Sprintf("t-%d", i),
+					RoleAssistant,
+					fmt.Sprintf("Message %d with body content to force vertical scrolling", i),
+					false,
+				))
+			}
+			state.Busy.Set(true)
+			state.ActivityLine.Set("Running verification checks...")
+			state.Workers.Set([]WorkerEntry{{ID: "w1", Name: "Worker", Status: "running", Summary: "Working"}})
+
+			tt := ui.NewTester(func() {
+				ChatView(ChatViewProps{Tokens: testChatTokens(), State: state})
+			}, winW, 420)
+			defer tt.Close()
+			tt.Frame()
+			state.RevealRowAnimated("m-1", false)
+			tt.Frame()
+			tt.Frame()
+
+			actRect, okA := tt.Find("Turn activity")
+			pillRect, okP := tt.Find("Worker dock roster")
+			jumpRect, okJ := tt.Find("Jump to latest")
+			if !okA || !okP || !okJ {
+				t.Fatalf("missing act=%v pill=%v jump=%v", okA, okP, okJ)
+			}
+			if chatRectsOverlap(pillRect, actRect) {
+				t.Fatalf("Worker dock roster %+v overlaps Turn activity %+v", pillRect, actRect)
+			}
+			if chatRectsOverlap(jumpRect, pillRect) {
+				t.Fatalf("Jump to latest %+v overlaps Worker dock roster %+v", jumpRect, pillRect)
+			}
+			if chatRectsOverlap(jumpRect, actRect) {
+				t.Fatalf("Jump to latest %+v overlaps Turn activity %+v", jumpRect, actRect)
+			}
+			assertReactiveClean(t, tt)
+		})
+	}
+}
+
+func TestFindBarReopenRefreshesStaleAndCancelledResults(t *testing.T) {
+	t.Run("new-rows-while-closed", func(t *testing.T) {
+		state := NewSessionState("s-find-reopen", "Find Reopen")
+		state.AppendRow(NewMessageRow("m1", "t1", RoleUser, "initial text", false))
+
+		tt := ui.NewTester(func() {
+			ChatView(ChatViewProps{Tokens: testChatTokens(), State: state, Actions: &CallbackActions{}})
+		}, 700, 500)
+		defer tt.Close()
+		tt.Frame()
+
+		state.ToggleFind(true)
+		state.Find.Query.Set("needle")
+		StartTwoPhaseFind(state, nil, "needle", "")
+		tt.Frame()
+		if got := state.Find.Result.Peek().Total; got != 0 {
+			t.Fatalf("expected 0 initial matches, got %d", got)
+		}
+
+		state.CloseFind()
+		tt.Frame()
+		state.AppendRow(NewMessageRow("m2", "t1", RoleAssistant, "arrived needle match", false))
+		tt.Frame()
+
+		state.ToggleFind(true)
+		tt.Frame()
+		if got := state.Find.Result.Peek(); got.Total != 1 || got.Matches[0].MessageID != "m2" {
+			t.Fatalf("expected reopened find to refresh matches, got %+v", got)
+		}
+		assertReactiveClean(t, tt)
+	})
+
+	t.Run("cancelled-phase2-recovers-on-reopen", func(t *testing.T) {
+		state := NewSessionState("s-find-p2-reopen", "Find P2")
+		state.AppendRow(NewMessageRow("m1", "t1", RoleUser, "hello", false))
+		gate := make(chan struct{})
+		actions := &CallbackActions{
+			OnSearchHistory: func(query, _ string) []FindMatch {
+				<-gate
+				return []FindMatch{{MessageID: "old-1", Occurrence: 0}}
+			},
+		}
+
+		tt := ui.NewTester(func() {
+			ChatView(ChatViewProps{Tokens: testChatTokens(), State: state, Actions: actions})
+		}, 700, 500)
+		defer tt.Close()
+		tt.Frame()
+
+		state.ToggleFind(true)
+		state.Find.Query.Set("archived")
+		StartTwoPhaseFind(state, actions, "archived", "")
+		state.CloseFind()
+		close(gate)
+		tt.Frame()
+		tt.Advance(20 * time.Millisecond)
+
+		state.ToggleFind(true)
+		tt.Frame()
+		for range 10 {
+			if state.Find.Result.Peek().Total == 1 {
+				break
+			}
+			tt.Advance(10 * time.Millisecond)
+		}
+		if got := state.Find.Result.Peek(); got.Total != 1 || got.Phase != "complete" {
+			t.Fatalf("expected cancelled Phase 2 find to recover on reopen, got %+v", got)
+		}
+		assertReactiveClean(t, tt)
+	})
+}
+
+func TestFindBarNarrowCanvasColumnNoOverflow(t *testing.T) {
+	for _, winW := range []float32{500, 460, 360, 280} {
+		t.Run(fmt.Sprintf("W=%.0f", winW), func(t *testing.T) {
+			state := NewSessionState(fmt.Sprintf("s-find-narrow-%.0f", winW), "Find Narrow")
+			state.CanvasWidth.Set(420)
+			state.OpenCanvas("c1", "Preview", `root = Text("Hello")`)
+			state.AppendRow(NewMessageRow("m1", "t1", RoleUser, "hello world", false))
+
+			tt := ui.NewTester(func() {
+				ChatView(ChatViewProps{Tokens: testChatTokens(), State: state, Actions: &CallbackActions{}})
+			}, winW, 600)
+			defer tt.Close()
+			tt.Frame()
+
+			state.ToggleFind(true)
+			state.Find.Query.Set("missing_query")
+			RunTwoPhaseFind(state, nil, "missing_query", "")
+			tt.Frame()
+			tt.Frame()
+
+			vp, okVP := tt.Find("Chat transcript viewport")
+			fb, okFB := tt.Find("Find in chat bar")
+			if !okVP || !okFB {
+				t.Fatalf("missing vp=%v fb=%v", okVP, okFB)
+			}
+			assertChatRectInside(t, "Find in chat bar", fb, vp)
+			for _, lbl := range []string{"Previous match", "Next match", "Close find bar"} {
+				btn, ok := tt.Find(lbl)
+				if !ok {
+					t.Fatalf("missing button %q at W=%.0f", lbl, winW)
+				}
+				assertChatRectInside(t, lbl, btn, fb)
+				assertChatRectInside(t, lbl+" in viewport", btn, vp)
+			}
+			assertReactiveClean(t, tt)
+		})
+	}
+}
+
+func TestMessageRailOverlaysClearAcrossShowRailHideAndShow(t *testing.T) {
+	state := NewSessionState("s-rail-clear", "Rail Clear")
+	for i := 1; i <= 4; i++ {
+		state.AppendRow(NewMessageRow(
+			fmt.Sprintf("u-%d", i),
+			fmt.Sprintf("t-%d", i),
+			RoleUser,
+			fmt.Sprintf("Prompt %d", i),
+			false,
+		))
+	}
+	state.CanvasWidth.Set(420)
+
+	tt := ui.NewTester(func() {
+		ChatView(ChatViewProps{Tokens: testChatTokens(), State: state})
+	}, 700, 600)
+	defer tt.Close()
+	tt.Frame()
+
+	if err := tt.Click("Native chat view"); err != nil {
+		t.Fatalf("focus chat view: %v", err)
+	}
+	tt.Key(ui.Alt, ui.KeyDown)
+	tt.Frame()
+	if _, ok := tt.Find("Rail jump list"); !ok {
+		t.Fatal("expected Rail jump list open after Alt+Down")
+	}
+
+	state.OpenCanvas("c1", "Doc", `root = Text("hi")`)
+	tt.Frame()
+	tt.Frame()
+	if _, ok := tt.Find("Rail jump list"); ok {
+		t.Fatal("expected Rail jump list hidden while rail is hidden")
+	}
+
+	state.CloseCanvas()
+	tt.Frame()
+	tt.Frame()
+	if rect, ok := tt.Find("Rail jump list"); ok {
+		t.Fatalf("expected Rail jump list to stay closed after rail remounts, got %+v", rect)
+	}
+	assertReactiveClean(t, tt)
+}

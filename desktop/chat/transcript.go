@@ -152,15 +152,6 @@ func RenderTranscript(props TranscriptProps) ui.Element {
 				s.MinHeight(0),
 				s.Overflow(s.Clip),
 			).Children(func() {
-				ui.Show(func() bool {
-					if state.Hydrating != nil && state.Hydrating.Get() {
-						return false
-					}
-					return len(visibleRows.Get()) == 0
-				}, func() {
-					renderChatEmptyState(t, state, props.Actions, viewportSize)
-				})
-
 				list = ui.List(visibleRows, func(row *MessageRow) string {
 					return row.ID
 				}, func(row *MessageRow, listRow ui.ListRow) {
@@ -279,6 +270,15 @@ func RenderTranscript(props TranscriptProps) ui.Element {
 					showLoading:    showLoading,
 					manualFallback: manualFallback,
 					loadError:      loadError,
+				})
+
+				ui.Show(func() bool {
+					if state.Hydrating != nil && state.Hydrating.Get() {
+						return false
+					}
+					return len(visibleRows.Get()) == 0
+				}, func() {
+					renderChatEmptyState(t, state, props.Actions, viewportSize)
 				})
 
 				showJump := ui.NewMemo(func() bool {
@@ -616,13 +616,10 @@ func renderJumpToLatestButton(
 			hasWorkers := len(state.Workers.Get()) > 0
 			act := hasActivity != nil && hasActivity.Get()
 			bottom := float32(16)
-			if act {
-				bottom = 12
-				if hasWorkers {
-					bottom = 24
-				}
-			} else if hasWorkers {
+			if hasWorkers {
 				bottom = 52
+			} else if act {
+				bottom = 12
 			}
 			return s.Bottom(bottom)
 		}),
@@ -668,6 +665,7 @@ func renderChatEmptyState(
 	ui.Column().Role(ui.RoleRegion).Label("Chat empty state").Style(
 		s.Position(s.Absolute),
 		s.Insets(0),
+		s.ZIndex(2),
 		s.Align(s.Center),
 		s.Justify(s.Center),
 		s.Padding(24, 24, 48, 24),

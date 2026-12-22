@@ -674,22 +674,98 @@ func currentVisibleAnchorRowID(state *SessionState) string {
 }
 
 func RenderFindBar(t kit.Tokens, state *SessionState, actions ChatActions) {
+	renderFindBar(t, state, actions, nil)
+}
+
+func renderFindBar(
+	t kit.Tokens,
+	state *SessionState,
+	actions ChatActions,
+	containerWidth ui.Reader[float32],
+) {
 	if state == nil || state.Find == nil {
 		return
 	}
 	ct := resolveChatTokens(t, state.FontScale.Peek())
 
+	rerunFind := func() {
+		q := strings.TrimSpace(state.Find.Query.Peek())
+		if q == "" {
+			return
+		}
+		anchorID := state.Find.AnchorRowID.Peek()
+		if anchorID == "" {
+			anchorID = currentVisibleAnchorRowID(state)
+			if anchorID != "" {
+				state.Find.AnchorRowID.Set(anchorID)
+			}
+		}
+		StartTwoPhaseFind(state, actions, q, anchorID)
+	}
+	ui.Watch(state.Find.Open.Get, func(open, _ bool) {
+		if open {
+			rerunFind()
+		}
+	})
+	if state.Find.Open.Peek() && strings.TrimSpace(state.Find.Query.Peek()) != "" {
+		if ctx := ui.Current(); ctx != nil {
+			ctx.Post(func() {
+				if state.Find.Open.Peek() {
+					rerunFind()
+				}
+			})
+		}
+	}
+
+	availW := func() float32 {
+		if containerWidth == nil {
+			return 0
+		}
+		return containerWidth.Get()
+	}
+	compact := ui.NewMemo(func() bool {
+		w := availW()
+		return w > 0 && w < 220
+	})
+	hideCounter := ui.NewMemo(func() bool {
+		w := availW()
+		return w > 0 && w < 180
+	})
+
 	ui.Show(state.Find.Open, func() {
 		barAttrs := append(
-			ct.popoverCardStyle(340, 0),
+			ct.popoverCardStyle(0, 0),
 			s.Position(s.Absolute),
 			s.Top(6),
-			s.Right(10),
 			s.ZIndex(15),
-			s.MaxWidth(s.Percent(92)),
 			s.Align(s.Center),
-			s.Padding(4, 8),
-			s.Gap(4),
+			s.Overflow(s.Clip),
+			s.Dynamic(func() s.Attr {
+				w := availW()
+				if w > 0 && w < 360 {
+					inset := float32(6)
+					padX := float32(6)
+					gap := float32(3)
+					if w < 220 {
+						inset = 4
+						padX = 4
+						gap = 2
+					}
+					return s.Of(
+						s.Right(inset),
+						s.Width(max(w-inset*2, 0)),
+						s.Padding(4, padX),
+						s.Gap(gap),
+					)
+				}
+				return s.Of(
+					s.Right(10),
+					s.Width(340),
+					s.MaxWidth(s.Percent(92)),
+					s.Padding(4, 8),
+					s.Gap(4),
+				)
+			}),
 		)
 		bar := ui.Row().Role(ui.RoleRegion).Label("Find in chat bar").Style(barAttrs...)
 		bar.OnKey(func(ev ui.KeyEvent) bool {
@@ -704,14 +780,17 @@ func RenderFindBar(t kit.Tokens, state *SessionState, actions ChatActions) {
 			in.Label("Find in chat").FocusRing(false).Style(
 				s.Dynamic(func() s.Attr {
 					rct := resolveChatTokens(t, state.FontScale.Get())
-					return rct.sansStyle(rct.UISize, s.Regular)
+					padX := float32(2)
+					if compact.Get() {
+						padX = 0
+					}
+					return s.Of(rct.sansStyle(rct.UISize, s.Regular), s.Padding(0, padX))
 				}),
 				s.Grow(1),
 				s.MinWidth(0),
 				s.Height(24),
 				s.Background(s.Transparent),
 				s.BorderWidth(0),
-				s.Padding(0, 2),
 				s.TextColor(ct.StrongInk),
 			)
 			in.OnChange(func() {
@@ -745,30 +824,40 @@ func RenderFindBar(t kit.Tokens, state *SessionState, actions ChatActions) {
 			})
 			in.Focus()
 
-			ui.Text(func() string {
-				res := state.Find.Result.Get()
-				if strings.TrimSpace(res.Query) == "" {
-					return ""
-				}
-				if res.Total == 0 {
-					return t.T(i18n.KeyChatNoResults)
-				}
-				return fmt.Sprintf("%d/%d", res.ActiveIndex+1, res.Total)
-			}).Style(
-				s.Dynamic(func() s.Attr {
-					rct := resolveChatTokens(t, state.FontScale.Get())
-					return rct.tabularSansStyle(rct.UISize, s.Regular)
-				}),
-				s.TextColor(ct.MutedInk),
-				s.NoWrap(true),
-				s.NoShrink(true),
-				s.Padding(0, 2),
-			)
+			ui.Show(func() bool { return !hideCounter.Get() }, func() {
+				ui.Text(func() string {
+					res := state.Find.Result.Get()
+					if strings.TrimSpace(res.Query) == "" {
+						return ""
+					}
+					if res.Total == 0 {
+						if compact.Get() {
+							return "0/0"
+						}
+						return t.T(i18n.KeyChatNoResults)
+					}
+					return fmt.Sprintf("%d/%d", res.ActiveIndex+1, res.Total)
+				}).Style(
+					s.Dynamic(func() s.Attr {
+						rct := resolveChatTokens(t, state.FontScale.Get())
+						return rct.tabularSansStyle(rct.UISize, s.Regular)
+					}),
+					s.TextColor(ct.MutedInk),
+					s.SingleLine(true),
+					s.MinWidth(0),
+					s.Shrink(1),
+					s.Padding(0, 2),
+				)
+			})
 
-			renderChatVerticalDivider(ct, 0)
+			ui.Show(func() bool { return !compact.Get() }, func() {
+				renderChatVerticalDivider(ct, 0)
+			})
 			renderFindStepButton(ct, state, actions, icons.ChevronUp, "Previous match", t.T(i18n.KeyChatPreviousMatchShiftEnter), -1)
 			renderFindStepButton(ct, state, actions, icons.ChevronDown, "Next match", t.T(i18n.KeyChatNextMatchEnter), 1)
-			renderChatVerticalDivider(ct, 0)
+			ui.Show(func() bool { return !compact.Get() }, func() {
+				renderChatVerticalDivider(ct, 0)
+			})
 			chatGhostIconButton(ct, icons.Close, "Close find bar", t.T(i18n.KeyChatCloseFindBarEsc), func() {
 				state.CloseFind()
 			})

@@ -173,18 +173,32 @@ func formatSubagentSubtitle(t kit.Tokens, w WorkerEntry, transcript *SessionStat
 	return strings.Join(parts, " \u00b7 ")
 }
 
+func workerDockBottomAboveActivity(ct chatTokens) float32 {
+	actH := max(float32(34), ct.BodySize*1.5+14)
+	return actH + 8
+}
+
 // RenderWorkerDockRoster mounts the worker pill and popover without remounting on status ticks.
 func RenderWorkerDockRoster(t kit.Tokens, state *SessionState, actions ChatActions) {
 	open := ui.NewSignal(false)
 	hasWorkers := ui.NewMemo(func() bool {
 		return len(state.Workers.Get()) > 0
 	})
+	hasActivity := ui.NewMemo(func() bool {
+		return deriveActivityLine(t, state) != ""
+	})
 
 	ui.Show(hasWorkers, func() {
 		baseCT := resolveChatTokens(t, state.FontScale.Peek())
 		pill := ui.Row().Role(ui.RoleButton).Label("Worker dock roster").KeepFocus().Focusable().Style(
 			s.Attach(s.AnchorBottom, s.AnchorBottom),
-			s.Bottom(10),
+			s.Dynamic(func() s.Attr {
+				if hasActivity.Get() {
+					rct := resolveChatTokens(t, state.FontScale.Get())
+					return s.Bottom(workerDockBottomAboveActivity(rct))
+				}
+				return s.Bottom(10)
+			}),
 			s.ZIndex(6),
 			s.Height(26),
 			s.Radius(ChatRadiusMD),
