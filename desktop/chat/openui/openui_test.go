@@ -2431,3 +2431,110 @@ func TestOpenUIInFlightRemovalMixedSummaryAndChurnResilience(t *testing.T) {
 	}
 	assertOpenUIReactiveClean(t, tt)
 }
+
+func TestOpenUISyncExecPreemptsAsyncAndDependentPollingRespectsDeps(t *testing.T) {
+	lib := DefaultNeoWarpLibrary()
+	tokens := testOpenUITokens()
+
+	src := strings.Join([]string{
+		`$filter = "old"`,
+		`q = Query("search", {f: $filter}, "init", 1)`,
+		`root = Text("Result: " + q)`,
+	}, "\n")
+	doc := ParseBatch(lib, src)
+
+	oldStarted := make(chan struct{}, 1)
+	releaseOld := make(chan struct{})
+	var oldCanceled atomic.Bool
+	rt := NewRuntimeCtx(func(ctx context.Context, _ string, args map[string]any) (any, error) {
+		if args["f"] == "old" {
+			oldStarted <- struct{}{}
+			select {
+			case <-ctx.Done():
+				oldCanceled.Store(true)
+			case <-releaseOld:
+			}
+			return "res-old", nil
+		}
+		return fmt.Sprintf("res-%v", args["f"]), nil
+	})
+	rt.bindDocumentQuiet(doc)
+
+	rt.RefreshQueryAsync("q", nil)
+	select {
+	case <-oldStarted:
+	case <-time.After(time.Second):
+		t.Fatal("expected async query for old filter to start")
+	}
+
+	rt.SetState("$filter", "new")
+	if got := rt.EvaluateCurrent().Root.Props["text"]; got != "Result: res-new" {
+		t.Fatalf("after SetState got %#v, want Result: res-new", got)
+	}
+	close(releaseOld)
+	waitForCondition(t, 2*time.Second, nil, func() bool {
+		return oldCanceled.Load()
+	}, "sync execQuery canceling stale async query")
+	time.Sleep(25 * time.Millisecond)
+	if got := rt.EvaluateCurrent().Root.Props["text"]; got != "Result: res-new" {
+		t.Fatalf("stale async overwrote sync result: got %#v, want Result: res-new", got)
+	}
+
+	depSrc := strings.Join([]string{
+		`q1 = Query("fetchRoot", {}, "UNLOADED_DEFAULT", 5)`,
+		`q2 = Query("fetchDetail", {key: q1}, "pending", 1)`,
+		`root = Stack([Text("R: " + q1), Text("D: " + q2)])`,
+	}, "\n")
+	depDoc := ParseBatch(lib, depSrc)
+	var failRoot atomic.Bool
+	failRoot.Store(true)
+	var detailCalls atomic.Int32
+	var seenKeys []string
+	var keyMu sync.Mutex
+
+	depRT := NewRuntimeCtx(func(_ context.Context, tool string, args map[string]any) (any, error) {
+		if tool == "fetchRoot" {
+			if failRoot.Load() {
+				return nil, errors.New("root unavailable")
+			}
+			return "LIVE_KEY", nil
+		}
+		detailCalls.Add(1)
+		keyMu.Lock()
+		seenKeys = append(seenKeys, fmt.Sprint(args["key"]))
+		keyMu.Unlock()
+		return fmt.Sprintf("detail-%v", args["key"]), nil
+	})
+	tt := ui.NewTester(func() {
+		RenderDocument(RenderProps{Tokens: tokens, Doc: depDoc, Runtime: depRT})
+	}, 720, 320)
+	defer tt.Close()
+
+	waitForCondition(t, 2*time.Second, tt.Frame, func() bool {
+		_, hasErr := depRT.QueryErrors()["q1"]
+		return hasErr
+	}, "q1 initial failure")
+
+	depRT.RefreshQueryAsync("q2", nil)
+	tt.Advance(3 * time.Second)
+	tt.Frame()
+	if got := detailCalls.Load(); got != 0 {
+		t.Fatalf("expected dependent polling query q2 blocked while q1 failed, got %d calls (keys=%v)", got, seenKeys)
+	}
+
+	failRoot.Store(false)
+	if err := tt.Click("Refresh"); err != nil {
+		t.Fatalf("click Refresh after q1 recovery: %v", err)
+	}
+	waitForCondition(t, 2*time.Second, tt.Frame, func() bool {
+		return detailCalls.Load() >= 1 && tt.HasText("D: detail-LIVE_KEY")
+	}, "q2 cascading after q1 recovery")
+	keyMu.Lock()
+	for _, k := range seenKeys {
+		if k == "UNLOADED_DEFAULT" {
+			t.Fatalf("q2 executed with q1 unloaded default: keys=%v", seenKeys)
+		}
+	}
+	keyMu.Unlock()
+	assertOpenUIReactiveClean(t, tt)
+}

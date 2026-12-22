@@ -47,6 +47,7 @@ type Runtime struct {
 	queryEpoch       map[string]uint64
 	globalEpoch      uint64
 	activeMount      uint64
+	mounted          bool
 	queryCancel      map[string]context.CancelFunc
 	queryStatus      map[string]string
 	queryUpdatedAt   map[string]string
@@ -187,6 +188,7 @@ func (rt *Runtime) attachMount() uint64 {
 	}
 	rt.mu.Lock()
 	rt.activeMount++
+	rt.mounted = true
 	id := rt.activeMount
 	rt.mu.Unlock()
 	return id
@@ -196,12 +198,25 @@ func (rt *Runtime) detachMount(mountID uint64) {
 	if rt == nil || mountID == 0 {
 		return
 	}
-	rt.mu.RLock()
+	rt.mu.Lock()
 	owned := rt.activeMount == mountID
-	rt.mu.RUnlock()
+	if owned {
+		rt.mounted = false
+	}
+	rt.mu.Unlock()
 	if owned {
 		rt.CancelInFlight()
 	}
+}
+
+func (rt *Runtime) hasMountedView() bool {
+	if rt == nil {
+		return false
+	}
+	rt.mu.RLock()
+	m := rt.mounted
+	rt.mu.RUnlock()
+	return m
 }
 
 func (rt *Runtime) Revision() ui.Reader[uint64] {
@@ -559,7 +574,7 @@ func (rt *Runtime) SyncDocument(doc *Document) {
 	}
 	rt.docRev.Set(rt.docRev.Peek() + 1)
 	rt.bumpRevision()
-	if !doc.Streaming {
+	if !doc.Streaming && !rt.hasMountedView() {
 		rt.runQueriesIfNeeded()
 	}
 }
@@ -758,24 +773,50 @@ func evalToolTarget(doc *Document, rt *Runtime, id string, toolExpr, argsExpr Ex
 func (rt *Runtime) execQuery(doc *Document, tools ToolHandlerCtx, name string, qd *QueryDef, force bool) (executed, succeeded bool) {
 	toolName, argsMap := evalToolTarget(doc, rt, name, qd.ToolExpr, qd.ArgsExpr)
 	sig := toolName + ":" + fmt.Sprintf("%v", argsMap)
+	rt.mu.Lock()
 	if !force {
-		rt.mu.RLock()
 		prevSig := rt.queryLastArg[name]
-		loaded := rt.queryLoaded[name]
-		failed := rt.queryFailed[name]
-		rt.mu.RUnlock()
-		if (loaded || failed) && prevSig == sig {
+		if (rt.queryLoaded[name] || rt.queryFailed[name]) && prevSig == sig {
+			if !rt.inFlight[name] || rt.inFlightSig[name] == sig {
+				rt.mu.Unlock()
+				return false, false
+			}
+			staleCancel := rt.queryCancel[name]
+			delete(rt.queryCancel, name)
+			delete(rt.inFlight, name)
+			delete(rt.inFlightSig, name)
+			delete(rt.needsRefetch, name)
+			delete(rt.queryLoading, name)
+			rt.queryEpoch[name]++
+			rt.mu.Unlock()
+			if staleCancel != nil {
+				staleCancel()
+			}
 			return false, false
 		}
 	}
-	rt.mu.Lock()
+	prevCancel := rt.queryCancel[name]
+	delete(rt.queryCancel, name)
+	delete(rt.inFlight, name)
+	delete(rt.inFlightSig, name)
+	delete(rt.needsRefetch, name)
+	rt.queryEpoch[name]++
+	epoch := rt.queryEpoch[name]
+	gEpoch := rt.globalEpoch
 	rt.queryLoading[name] = true
 	rt.recordToolCallLocked(toolName, argsMap)
 	rt.mu.Unlock()
+	if prevCancel != nil {
+		prevCancel()
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), queryExecTimeout)
 	res, err := tools(ctx, toolName, cloneToolArgs(argsMap))
 	cancel()
 	rt.mu.Lock()
+	if rt.globalEpoch != gEpoch || rt.queryEpoch[name] != epoch {
+		rt.mu.Unlock()
+		return false, false
+	}
 	delete(rt.queryLoading, name)
 	succeeded = rt.applyQueryOutcomeLocked(name, toolName, sig, res, err)
 	rt.mu.Unlock()
@@ -800,6 +841,23 @@ func (rt *Runtime) queryEpochOf(id string) uint64 {
 	ep := rt.queryEpoch[id]
 	rt.mu.RUnlock()
 	return ep
+}
+
+func (rt *Runtime) isQueryBlocked(id string) bool {
+	if rt == nil || id == "" {
+		return false
+	}
+	rt.mu.RLock()
+	doc := rt.doc
+	rt.mu.RUnlock()
+	if doc == nil {
+		return false
+	}
+	qd := doc.Queries[id]
+	if qd == nil {
+		return false
+	}
+	return rt.queryBlockedByDep(id, collectQueryDeps(doc, qd), nil)
 }
 
 func (rt *Runtime) hasToolHandler() bool {
@@ -1110,6 +1168,9 @@ func (rt *Runtime) RefreshQueryAsync(id string, postUI func(func())) {
 	if !ok || qd == nil {
 		return
 	}
+	if rt.queryBlockedByDep(id, collectQueryDeps(doc, qd), nil) {
+		return
+	}
 	rt.launchQueryAsync(doc, tools, id, qd, true, postUI)
 }
 
@@ -1283,7 +1344,7 @@ func (rt *Runtime) RefreshQuery(id string) bool {
 		return false
 	}
 	qd, ok := doc.Queries[id]
-	if !ok || qd == nil {
+	if !ok || qd == nil || rt.queryBlockedByDep(id, collectQueryDeps(doc, qd), nil) {
 		return false
 	}
 	ran, succeeded := rt.execQuery(doc, tools, id, qd, true)
@@ -1322,10 +1383,10 @@ func (rt *Runtime) RefreshDueQueries(ids ...string) bool {
 	if len(target) == 0 {
 		return false
 	}
-	order, _ := topoOrderQueries(doc)
+	order, depsByQuery := topoOrderQueries(doc)
 	anyRan := false
 	for _, id := range order {
-		if !target[id] {
+		if !target[id] || rt.queryBlockedByDep(id, depsByQuery[id], nil) {
 			continue
 		}
 		if qd := doc.Queries[id]; qd != nil {

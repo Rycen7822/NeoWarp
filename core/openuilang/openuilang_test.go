@@ -29,6 +29,28 @@ func TestStatementNames(t *testing.T) {
 	}
 }
 
+func TestPrepareSourceFencedSingleQuotedDoubleQuote(t *testing.T) {
+	src := "Here's your view:\n" +
+		"```openui\n" +
+		"# comment with one \" quote and don't break\n" +
+		"root = Text('single with one \" double')\n" +
+		"```\n"
+	got := PrepareSource(src)
+	want := `root = Text('single with one " double')`
+	if got != want {
+		t.Fatalf("PrepareSource() = %q, want %q", got, want)
+	}
+	if !HasRoot(src) {
+		t.Fatalf("HasRoot(%q) = false, want true", src)
+	}
+
+	multi := "```text\nIt's a plain note\n```\n```openui\nroot = Text('single with one \" double')\n```\n"
+	gotMulti := PrepareSource(multi)
+	if strings.Contains(gotMulti, "```") || !HasRoot(multi) {
+		t.Fatalf("multi-fence PrepareSource leaked fence or lost root: %q", gotMulti)
+	}
+}
+
 func TestHasRoot(t *testing.T) {
 	cases := []struct {
 		name string

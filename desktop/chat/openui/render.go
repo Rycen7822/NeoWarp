@@ -391,7 +391,8 @@ func RenderDocument(props RenderProps) ui.Element {
 		}
 		for id, tm := range timers {
 			dur, keep := desired[id]
-			if !keep || tm == nil || tm.dur != dur || tm.epoch != rt.queryEpochOf(id) || rt.isQueryInFlight(id) {
+			if !keep || tm == nil || tm.dur != dur || tm.epoch != rt.queryEpochOf(id) ||
+				rt.isQueryInFlight(id) || rt.isQueryBlocked(id) {
 				if tm != nil && tm.cancel != nil {
 					tm.cancel()
 				}
@@ -399,7 +400,7 @@ func RenderDocument(props RenderProps) ui.Element {
 			}
 		}
 		for _, qid := range slices.Sorted(maps.Keys(desired)) {
-			if rt.isQueryInFlight(qid) {
+			if rt.isQueryInFlight(qid) || rt.isQueryBlocked(qid) {
 				continue
 			}
 			if _, exists := timers[qid]; exists {

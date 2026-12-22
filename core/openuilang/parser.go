@@ -181,23 +181,32 @@ func IsStatementStartLine(line string) bool {
 	return i+1 >= len(trimmed) || trimmed[i+1] != '='
 }
 
-func advanceDoubleQuote(line string, inDouble bool) bool {
+func advanceQuoteState(line string, quote byte) byte {
 	esc := false
 	for i := 0; i < len(line); i++ {
 		ch := line[i]
-		if esc {
-			esc = false
+		if quote != 0 {
+			if esc {
+				esc = false
+				continue
+			}
+			if ch == '\\' {
+				esc = true
+				continue
+			}
+			if ch == quote {
+				quote = 0
+			}
 			continue
 		}
-		if inDouble && ch == '\\' {
-			esc = true
-			continue
+		if ch == '#' || (ch == '/' && i+1 < len(line) && line[i+1] == '/') {
+			break
 		}
-		if ch == '"' {
-			inDouble = !inDouble
+		if ch == '"' || ch == '\'' {
+			quote = ch
 		}
 	}
-	return inDouble
+	return quote
 }
 
 // IsFenceLine parses a markdown triple-backtick fence delimiter line.
@@ -235,18 +244,19 @@ func extractFences(raw string) string {
 	}
 	lines := strings.Split(norm, "\n")
 	type block struct {
-		tag   string
-		lines []string
+		tag     string
+		lines   []string
+		hasStmt bool
 	}
 	var blocks []block
 	var outside []string
 	inBlock := false
-	inDouble := false
+	var quote byte
 	var cur block
 
 	for _, ln := range lines {
 		if inBlock {
-			if !inDouble {
+			if quote == 0 {
 				if _, _, ok := IsFenceLine(ln); ok {
 					blocks = append(blocks, cur)
 					cur = block{}
@@ -255,23 +265,31 @@ func extractFences(raw string) string {
 				}
 			}
 			cur.lines = append(cur.lines, ln)
-			inDouble = advanceDoubleQuote(ln, inDouble)
+			if !cur.hasStmt && IsStatementStartLine(ln) {
+				cur.hasStmt = true
+			}
+			if quote != 0 || cur.hasStmt {
+				quote = advanceQuoteState(ln, quote)
+			}
 			continue
 		}
-		if !inDouble {
+		if quote == 0 {
 			if tag, inline, ok := IsFenceLine(ln); ok {
 				inBlock = true
 				cur = block{tag: strings.ToLower(tag)}
 				if inline != "" {
 					cur.lines = append(cur.lines, inline)
-					inDouble = advanceDoubleQuote(inline, false)
+					if IsStatementStartLine(inline) {
+						cur.hasStmt = true
+						quote = advanceQuoteState(inline, 0)
+					}
 				}
 				continue
 			}
 		}
 		outside = append(outside, ln)
-		if inDouble || IsStatementStartLine(ln) {
-			inDouble = advanceDoubleQuote(ln, inDouble)
+		if quote != 0 || IsStatementStartLine(ln) {
+			quote = advanceQuoteState(ln, quote)
 		}
 	}
 	if inBlock {
@@ -279,19 +297,19 @@ func extractFences(raw string) string {
 	}
 
 	var codeBlocks []string
-	hasStatementInBlocks := false
+	var stmtBlocks []string
 	for _, b := range blocks {
 		if b.tag == "openui-js" {
 			continue
 		}
 		joined := strings.Join(b.lines, "\n")
 		if firstCodeLineIsStatement(b.lines) {
-			hasStatementInBlocks = true
+			stmtBlocks = append(stmtBlocks, joined)
 		}
 		codeBlocks = append(codeBlocks, joined)
 	}
-	if hasStatementInBlocks {
-		return strings.Join(codeBlocks, "\n")
+	if len(stmtBlocks) > 0 {
+		return strings.Join(stmtBlocks, "\n")
 	}
 	for _, ln := range outside {
 		if IsStatementStartLine(ln) {
