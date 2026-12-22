@@ -1101,6 +1101,10 @@ func (t *ipcUIWakeTarget) Act(_ context.Context, raw json.RawMessage) (any, erro
 		if err := ipc.SignalUIWake(t.dirs[1]); err != nil {
 			return ipcUIWakeReply{OK: false, Error: "post-close signal d1: " + err.Error()}, nil
 		}
+		t.mu.Lock()
+		t.signalsSent[0]++
+		t.signalsSent[1]++
+		t.mu.Unlock()
 		time.Sleep(5 * time.Millisecond)
 		delta := runtime.NumGoroutine() - t.baseGoro
 		return ipcUIWakeReply{
