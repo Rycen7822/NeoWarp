@@ -2752,3 +2752,197 @@ func TestSendAndDrainRespectInMemoryTurnRunningBeforeTurnStarted(t *testing.T) {
 		t.Fatalf("sendCalls = %d, want 2 after Turn 1 completed", sendCalls.Load())
 	}
 }
+
+func TestSteerFailureAfterTurnCompletedDrainsQueuedCard(t *testing.T) {
+	ctx := context.Background()
+	db := openChatTestDB(t)
+
+	turn1Started := make(chan struct{})
+	queuedDone := make(chan struct{}, 1)
+	svc, err := NewService(ServiceOptions{
+		DB:                 db,
+		AttachmentsDir:     filepath.Join(t.TempDir(), "att"),
+		EnableLiveAdapters: true,
+		AdapterFactory: func(string) (adapters.Adapter, error) {
+			return &lifecycleScriptAdapter{
+				sendFn: func(_ context.Context, cfg adapters.SessionConfig, req adapters.PromptRequest) error {
+					if req.Steer {
+						cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnCompleted, TurnID: "t-1", StopReason: "completed"})
+						return errors.New("codex: activeTurnNotSteerable")
+					}
+					if req.Text == "turn-1" {
+						cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnStarted, TurnID: "t-1"})
+						close(turn1Started)
+						return nil
+					}
+					if req.Text == "queued-followup" {
+						cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnStarted, TurnID: "t-2"})
+						cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnCompleted, TurnID: "t-2"})
+						queuedDone <- struct{}{}
+					}
+					return nil
+				},
+			}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	t.Cleanup(svc.Close)
+
+	if _, err := svc.CreateSession(ctx, CreateSessionRequest{
+		ID: "s-steer-drain", WorkspaceDir: t.TempDir(), ProviderKind: "codex",
+	}); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if _, err := svc.Send(ctx, SendRequest{SessionID: "s-steer-drain", Text: "turn-1"}); err != nil {
+		t.Fatalf("Send turn-1: %v", err)
+	}
+	<-turn1Started
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		snap, _ := svc.GetSession(ctx, "s-steer-drain")
+		if snap.State.ActiveTurnItemID == "t-1" {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	resQ, err := svc.Send(ctx, SendRequest{SessionID: "s-steer-drain", Text: "queued-followup"})
+	if err != nil || resQ.Admission.Outcome != delivery.AdmissionQueued {
+		t.Fatalf("Send queued-followup = (%+v, %v), want queued", resQ, err)
+	}
+	if _, err := svc.Send(ctx, SendRequest{
+		SessionID: "s-steer-drain", Text: "steer-msg", Mode: delivery.ModeSteer,
+	}); err != nil {
+		t.Fatalf("Send steer: %v", err)
+	}
+	select {
+	case <-queuedDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("queued card remained stranded after failed mid-turn steer")
+	}
+	q, err := svc.ListQueue(ctx, "s-steer-drain", "")
+	if err != nil || len(q.Cards) != 0 {
+		t.Fatalf("ListQueue = (%d cards, %v), want 0", len(q.Cards), err)
+	}
+}
+
+func TestSendAllQueueBlockedWhileTurnRunningInMemory(t *testing.T) {
+	ctx := context.Background()
+	db := openChatTestDB(t)
+
+	turn1Sent := make(chan struct{})
+	var sendCalls atomic.Int32
+	svc, err := NewService(ServiceOptions{
+		DB:                 db,
+		AttachmentsDir:     filepath.Join(t.TempDir(), "att"),
+		EnableLiveAdapters: true,
+		AdapterFactory: func(string) (adapters.Adapter, error) {
+			return &lifecycleScriptAdapter{
+				sendFn: func(_ context.Context, _ adapters.SessionConfig, _ adapters.PromptRequest) error {
+					if sendCalls.Add(1) == 1 {
+						close(turn1Sent)
+					}
+					return nil
+				},
+			}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	t.Cleanup(svc.Close)
+
+	if _, err := svc.CreateSession(ctx, CreateSessionRequest{
+		ID: "s-sendall-busy", WorkspaceDir: t.TempDir(), ProviderKind: "codex",
+	}); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if _, err := svc.Send(ctx, SendRequest{SessionID: "s-sendall-busy", Text: "turn-1"}); err != nil {
+		t.Fatalf("Send turn-1: %v", err)
+	}
+	<-turn1Sent
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if svc.isTurnRunning("s-sendall-busy") && !svc.hasActiveDispatch("s-sendall-busy") {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	resQ, err := svc.Send(ctx, SendRequest{SessionID: "s-sendall-busy", Text: "queued-card"})
+	if err != nil || resQ.Admission.Outcome != delivery.AdmissionQueued {
+		t.Fatalf("Send queued-card = (%+v, %v), want queued", resQ, err)
+	}
+	q, err := svc.ListQueue(ctx, "s-sendall-busy", "")
+	if err != nil {
+		t.Fatalf("ListQueue: %v", err)
+	}
+	if _, err := svc.SendAllQueue(ctx, SendAllQueueRequest{
+		SessionID:        "s-sendall-busy",
+		ExpectedRevision: q.QueueRevision,
+	}); !errors.Is(err, delivery.ErrSendAllUnavailable) {
+		t.Fatalf("SendAllQueue err = %v, want ErrSendAllUnavailable", err)
+	}
+	if sendCalls.Load() != 1 {
+		t.Fatalf("sendCalls = %d, want 1", sendCalls.Load())
+	}
+}
+
+func TestNewProviderTurnResetsToolStateWithoutCrossTurnLeak(t *testing.T) {
+	ctx := context.Background()
+	db := openChatTestDB(t)
+
+	var onEvent func(adapters.SessionEvent)
+	ready := make(chan struct{})
+	var mu sync.Mutex
+	var wireItems []chatjournal.WireItem
+	svc, err := NewService(ServiceOptions{
+		DB:                 db,
+		AttachmentsDir:     filepath.Join(t.TempDir(), "att"),
+		EnableLiveAdapters: true,
+		EmitWireEvent: func(_ string, ev chatjournal.WireEvent) {
+			mu.Lock()
+			wireItems = append(wireItems, ev.Items...)
+			mu.Unlock()
+		},
+		AdapterFactory: func(string) (adapters.Adapter, error) {
+			return &lifecycleScriptAdapter{
+				sendFn: func(_ context.Context, cfg adapters.SessionConfig, _ adapters.PromptRequest) error {
+					onEvent = cfg.OnEvent
+					close(ready)
+					return nil
+				},
+			}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	t.Cleanup(svc.Close)
+
+	if _, err := svc.CreateSession(ctx, CreateSessionRequest{
+		ID: "s-turn-reset", WorkspaceDir: t.TempDir(), ProviderKind: "codex",
+	}); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if _, err := svc.Send(ctx, SendRequest{SessionID: "s-turn-reset", Text: "go"}); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	<-ready
+
+	onEvent(adapters.SessionEvent{Kind: adapters.EventTurnStarted, TurnID: "turn-1"})
+	onEvent(adapters.SessionEvent{Kind: adapters.EventToolStart, ItemID: "tool-1", ToolName: "bash", Delta: "[T1:a1]\n"})
+	onEvent(adapters.SessionEvent{Kind: adapters.EventTurnStarted, TurnID: "turn-2"})
+	onEvent(adapters.SessionEvent{Kind: adapters.EventToolStart, ItemID: "tool-1", ToolName: "bash", Delta: "[T2:b2]\n"})
+	onEvent(adapters.SessionEvent{Kind: adapters.EventToolEnd, ItemID: "tool-1", ToolName: "bash"})
+	svc.FlushStream("s-turn-reset")
+
+	mu.Lock()
+	items := slices.Clone(wireItems)
+	mu.Unlock()
+	for _, it := range items {
+		if it.TurnItemID == "turn-2" && it.Kind == chatjournal.ItemKindToolCall && strings.Contains(it.OutputHead, "[T1:") {
+			t.Fatalf("turn-2 tool leaked turn-1 output: %+v", it)
+		}
+	}
+}

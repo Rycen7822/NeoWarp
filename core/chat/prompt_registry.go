@@ -105,6 +105,7 @@ type PendingPrompt struct {
 	CreatedAt               time.Time         `json:"created_at"`
 	SettledAt               *time.Time        `json:"settled_at,omitempty"`
 	Resolution              *PromptResolution `json:"resolution,omitempty"`
+	clearGen                uint64
 }
 
 // CanAutoApprove reports whether this prompt may be satisfied automatically by permission mode or a saved rule.
@@ -360,6 +361,8 @@ func (r *PromptRegistry) Resolve(ctx context.Context, req PromptResolveRequest) 
 		projectKey, toolKey := NormalizeProjectKey(entry.prompt.ProjectKey), normalizeToolKey(entry.prompt.ToolName)
 		if projectKey != "" && toolKey != "" {
 			actionPattern := entry.prompt.ActionPattern
+			sid := entry.prompt.SessionID
+			startGen := r.sessionGen[sid]
 			delete(r.pending, promptID)
 			r.inFlight[promptID] = entry
 			r.mu.Unlock()
@@ -371,14 +374,29 @@ func (r *PromptRegistry) Resolve(ctx context.Context, req PromptResolveRequest) 
 			defer r.mu.Unlock()
 			delete(r.inFlight, promptID)
 			r.pruneTerminalLocked(now)
-			if rerr != nil {
-				if r.closed {
-					r.cancelEntryLocked(entry, "registry closed", false, now)
-				} else if _, sessClosed := r.closedSessions[entry.prompt.SessionID]; sessClosed {
-					r.cancelEntryLocked(entry, "session closed", false, now)
-				} else {
-					r.pending[promptID] = entry
+			if r.closed {
+				r.cancelEntryLocked(entry, "registry closed", false, now)
+				if rerr != nil {
+					return PromptResolution{}, nil, rerr
 				}
+				return PromptResolution{}, nil, ErrPromptSettled
+			}
+			if _, sessClosed := r.closedSessions[sid]; sessClosed {
+				r.cancelEntryLocked(entry, "session closed", false, now)
+				if rerr != nil {
+					return PromptResolution{}, nil, rerr
+				}
+				return PromptResolution{}, nil, ErrSessionClosed
+			}
+			if r.sessionGen[sid] != startGen {
+				cancelled := r.cancelEntryLocked(entry, "session cancelled", false, now)
+				if rerr != nil {
+					return PromptResolution{}, []PendingPrompt{cancelled}, rerr
+				}
+				return PromptResolution{}, []PendingPrompt{cancelled}, ErrPromptSettled
+			}
+			if rerr != nil {
+				r.pending[promptID] = entry
 				return PromptResolution{}, nil, rerr
 			}
 			savedRule, hasSavedRule = rule, true
@@ -570,6 +588,26 @@ func (r *PromptRegistry) HasPendingForSession(sessionID string) bool {
 	return false
 }
 
+func (r *PromptRegistry) HasActiveForSession(sessionID string) bool {
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, entry := range r.pending {
+		if entry.prompt.SessionID == sid {
+			return true
+		}
+	}
+	for _, entry := range r.inFlight {
+		if entry.prompt.SessionID == sid {
+			return true
+		}
+	}
+	return false
+}
+
 func (r *PromptRegistry) Get(promptID string) (PendingPrompt, bool) {
 	id := strings.TrimSpace(promptID)
 	if id == "" {
@@ -728,21 +766,12 @@ func (s *Service) ResolvePrompt(ctx context.Context, req PromptResolveRequest) (
 	if s == nil || s.prompts == nil {
 		return PromptResolution{}, ErrPromptNotFound
 	}
-	reqSID := strings.TrimSpace(req.SessionID)
-	var reqClearGen uint64
-	if reqSID != "" {
-		reqClearGen = s.sessionClearGen(reqSID)
-	}
 	res, settled, err := s.prompts.Resolve(ctx, req)
+	for _, p := range settled {
+		s.persistAndEmitPromptAtClearGen(ctx, p, s.isTurnRunning(p.SessionID), p.clearGen)
+	}
 	if err != nil {
 		return PromptResolution{}, err
-	}
-	for _, p := range settled {
-		if reqSID != "" && p.SessionID == reqSID {
-			s.persistAndEmitPromptAtClearGen(ctx, p, s.isTurnRunning(p.SessionID), reqClearGen)
-			continue
-		}
-		s.persistAndEmitPrompt(ctx, p, s.isTurnRunning(p.SessionID))
 	}
 	return res, nil
 }
@@ -751,20 +780,11 @@ func (s *Service) CancelPrompt(ctx context.Context, sessionID, promptID, reason 
 	if s == nil || s.prompts == nil {
 		return PendingPrompt{}, ErrPromptNotFound
 	}
-	sid := strings.TrimSpace(sessionID)
-	var startClearGen uint64
-	if sid != "" {
-		startClearGen = s.sessionClearGen(sid)
-	}
 	settled, err := s.prompts.Cancel(sessionID, promptID, reason)
 	if err != nil {
 		return PendingPrompt{}, err
 	}
-	if sid != "" && settled.SessionID == sid {
-		s.recordSettledPromptsAtClearGen(ctx, []PendingPrompt{settled}, startClearGen)
-	} else {
-		s.recordSettledPrompts(ctx, []PendingPrompt{settled})
-	}
+	s.recordSettledPromptsAtClearGen(ctx, []PendingPrompt{settled}, settled.clearGen)
 	return settled, nil
 }
 
@@ -809,6 +829,7 @@ func (s *Service) handleLiveInboundRequest(
 	turn.mu.Unlock()
 
 	prompt := buildPromptFromInboundRequest(sessionID, epoch, tid, projectKey, req)
+	prompt.clearGen = startClearGen
 	if prompt.CanAutoApprove() {
 		curPerm := s.currentLivePermissionMode(waitCtx, sessionID, providerKind)
 		if curPerm == adapters.PermissionFullAccess || curPerm == adapters.PermissionOwn {
@@ -904,12 +925,6 @@ func (s *Service) recordSettledPromptsTimeoutAtClearGen(expectedClearGen uint64,
 	s.recordSettledPromptsAtClearGen(bgCtx, settled, expectedClearGen)
 }
 
-func (s *Service) recordSettledPrompts(ctx context.Context, settled []PendingPrompt) {
-	for _, p := range settled {
-		s.persistAndEmitPrompt(ctx, p, s.isTurnRunning(p.SessionID))
-	}
-}
-
 func (s *Service) recordSettledPromptsAtClearGen(ctx context.Context, settled []PendingPrompt, expectedClearGen uint64) {
 	for _, p := range settled {
 		s.persistAndEmitPromptAtClearGen(ctx, p, s.isTurnRunning(p.SessionID), expectedClearGen)
@@ -929,10 +944,6 @@ func (s *Service) emitSettledPromptWiresAtClearGen(settled []PendingPrompt, expe
 			[]chatjournal.WireItem{promptWireItem(p)}, s.isTurnRunning(p.SessionID),
 		)
 	}
-}
-
-func (s *Service) persistAndEmitPrompt(ctx context.Context, p PendingPrompt, turnRunning bool) {
-	s.persistAndEmitPromptAtClearGen(ctx, p, turnRunning, s.sessionClearGen(p.SessionID))
 }
 
 func (s *Service) persistAndEmitPromptAtClearGen(

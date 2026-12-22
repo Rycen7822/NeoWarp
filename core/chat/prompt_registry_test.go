@@ -1562,3 +1562,224 @@ func TestInboundPromptClearAndCloseNoGhostWireOrStreamLeak(t *testing.T) {
 		}
 	})
 }
+
+func TestResolveProjectRuleVsStopSessionCancelsPrompt(t *testing.T) {
+	ctx := context.Background()
+	db := openChatTestDB(t)
+
+	var onInbound func(context.Context, adapters.InboundRequest) (adapters.InboundDecision, error)
+	ready := make(chan struct{}, 1)
+	svc, err := NewService(ServiceOptions{
+		DB:                 db,
+		AttachmentsDir:     filepath.Join(t.TempDir(), "att"),
+		EnableLiveAdapters: true,
+		AdapterFactory: func(string) (adapters.Adapter, error) {
+			return &interactiveTestAdapter{
+				onSend: func(_ context.Context, cfg adapters.SessionConfig, _ adapters.PromptRequest) error {
+					onInbound = cfg.OnInboundRequest
+					cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnStarted, TurnID: "t-stop-rule"})
+					select {
+					case ready <- struct{}{}:
+					default:
+					}
+					return nil
+				},
+			}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	t.Cleanup(svc.Close)
+
+	if _, err := svc.CreateSession(ctx, CreateSessionRequest{
+		ID: "s-stop-rule", WorkspaceDir: t.TempDir(), ProviderKind: "codex",
+	}); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if _, err := svc.Send(ctx, SendRequest{SessionID: "s-stop-rule", Text: "go"}); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	<-ready
+
+	decCh := make(chan adapters.InboundDecision, 1)
+	go func() {
+		dec, _ := onInbound(ctx, adapters.InboundRequest{
+			RequestID: "req-stop-rule",
+			Kind:      "permission",
+			ToolName:  "bash",
+			Payload:   json.RawMessage(`{"toolName":"bash","command":"echo hi"}`),
+		})
+		decCh <- dec
+	}()
+
+	var promptID string
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		ps, _ := svc.ListPrompts(ctx, "s-stop-rule")
+		if len(ps) == 1 {
+			promptID = ps[0].PromptID
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if promptID == "" {
+		t.Fatal("timed out waiting for pending prompt")
+	}
+
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("BeginTx: %v", err)
+	}
+	resolveDone := make(chan error, 1)
+	go func() {
+		_, rerr := svc.ResolvePrompt(ctx, PromptResolveRequest{
+			SessionID: "s-stop-rule",
+			PromptID:  promptID,
+			Decision:  "approve",
+			Scope:     PromptScopeProject,
+		})
+		resolveDone <- rerr
+	}()
+
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		ps, _ := svc.ListPrompts(ctx, "s-stop-rule")
+		if len(ps) == 0 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	stopDone := make(chan error, 1)
+	go func() {
+		stopDone <- svc.StopSession(ctx, "s-stop-rule")
+	}()
+	time.Sleep(30 * time.Millisecond)
+	_ = tx.Rollback()
+
+	if stopErr := <-stopDone; stopErr != nil {
+		t.Fatalf("StopSession: %v", stopErr)
+	}
+	if resErr := <-resolveDone; !errors.Is(resErr, ErrPromptSettled) {
+		t.Fatalf("ResolvePrompt err = %v, want ErrPromptSettled", resErr)
+	}
+	dec := <-decCh
+	if dec.Allow || !dec.Cancel {
+		t.Fatalf("inboundDecision = %+v, want Cancel=true Allow=false", dec)
+	}
+}
+
+func TestResolveProjectCascadeRespectsSiblingClearGen(t *testing.T) {
+	ctx := context.Background()
+	db := openChatTestDB(t)
+
+	var mu sync.Mutex
+	s2Cleared := false
+	s2PromptAfterClear := 0
+	s1PromptPersisted := make(chan struct{}, 1)
+	s2ClearDone := make(chan struct{})
+	var inboundBySess sync.Map
+	readyCh := make(chan string, 2)
+
+	svc, err := NewService(ServiceOptions{
+		DB:                 db,
+		AttachmentsDir:     filepath.Join(t.TempDir(), "att"),
+		EnableLiveAdapters: true,
+		EmitWireEvent: func(sid string, ev chatjournal.WireEvent) {
+			for _, it := range ev.Items {
+				if sid == "s-cg-1" && it.Kind == chatjournal.ItemKindApproval && it.LifecycleState == "answered" {
+					select {
+					case s1PromptPersisted <- struct{}{}:
+					default:
+					}
+					<-s2ClearDone
+				}
+				if sid == "s-cg-2" {
+					mu.Lock()
+					if strings.HasPrefix(it.ItemID, "context-clear:") {
+						s2Cleared = true
+					} else if s2Cleared && it.Kind == chatjournal.ItemKindApproval {
+						s2PromptAfterClear++
+					}
+					mu.Unlock()
+				}
+			}
+		},
+		AdapterFactory: func(string) (adapters.Adapter, error) {
+			return &interactiveTestAdapter{
+				onSend: func(_ context.Context, cfg adapters.SessionConfig, req adapters.PromptRequest) error {
+					inboundBySess.Store(req.Text, cfg.OnInboundRequest)
+					cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnStarted, TurnID: "t-" + req.Text})
+					readyCh <- req.Text
+					return nil
+				},
+			}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	t.Cleanup(svc.Close)
+
+	ws := t.TempDir()
+	for _, sid := range []string{"s-cg-1", "s-cg-2"} {
+		if _, err := svc.CreateSession(ctx, CreateSessionRequest{
+			ID: sid, WorkspaceDir: ws, ProviderKind: "codex",
+		}); err != nil {
+			t.Fatalf("CreateSession(%s): %v", sid, err)
+		}
+		if _, err := svc.Send(ctx, SendRequest{SessionID: sid, Text: sid}); err != nil {
+			t.Fatalf("Send(%s): %v", sid, err)
+		}
+		<-readyCh
+		rawFn, _ := inboundBySess.Load(sid)
+		fn := rawFn.(func(context.Context, adapters.InboundRequest) (adapters.InboundDecision, error))
+		go func(s string) {
+			_, _ = fn(ctx, adapters.InboundRequest{
+				RequestID: "req-" + s,
+				Kind:      "permission",
+				ToolName:  "bash",
+				Payload:   json.RawMessage(`{"toolName":"bash","command":"go test ./..."}`),
+			})
+		}(sid)
+	}
+
+	var p1ID, p2ID string
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		p1s, _ := svc.ListPrompts(ctx, "s-cg-1")
+		p2s, _ := svc.ListPrompts(ctx, "s-cg-2")
+		if len(p1s) == 1 && len(p2s) == 1 {
+			p1ID, p2ID = p1s[0].PromptID, p2s[0].PromptID
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if p1ID == "" || p2ID == "" {
+		t.Fatalf("timed out waiting for prompts: p1=%q p2=%q", p1ID, p2ID)
+	}
+
+	go func() {
+		<-s1PromptPersisted
+		_, _ = svc.ClearSession(ctx, "s-cg-2")
+		close(s2ClearDone)
+	}()
+
+	if _, err := svc.ResolvePrompt(ctx, PromptResolveRequest{
+		PromptID: p1ID,
+		Decision: "approve",
+		Scope:    PromptScopeProject,
+	}); err != nil {
+		t.Fatalf("ResolvePrompt: %v", err)
+	}
+
+	var p2State string
+	_ = db.QueryRowContext(ctx, `SELECT lifecycle_state FROM chat_items WHERE session_id = 's-cg-2' AND item_id = ?`, p2ID).Scan(&p2State)
+	mu.Lock()
+	leaks := s2PromptAfterClear
+	mu.Unlock()
+	if leaks != 0 || p2State != "cancelled" {
+		t.Fatalf("sibling prompt leaked past ClearSession: leaks=%d dbState=%q, want 0 and cancelled", leaks, p2State)
+	}
+}

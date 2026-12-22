@@ -155,6 +155,7 @@ type lrInboundTracker struct {
 type lrAdapter struct {
 	mu      sync.Mutex
 	cfgs    map[string]adapters.SessionConfig
+	live    map[string]*lrLiveSession
 	readyCh map[string]chan struct{}
 	opens   int
 }
@@ -162,11 +163,23 @@ type lrAdapter struct {
 func newLRAdapter() *lrAdapter {
 	return &lrAdapter{
 		cfgs: make(map[string]adapters.SessionConfig),
+		live: make(map[string]*lrLiveSession),
 		readyCh: map[string]chan struct{}{
 			"s1": make(chan struct{}),
 			"s2": make(chan struct{}),
 		},
 	}
+}
+
+func (a *lrAdapter) prepareReady(sid string) chan struct{} {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if _, ok := a.cfgs[sid]; ok {
+		return a.readyCh[sid]
+	}
+	ch := make(chan struct{})
+	a.readyCh[sid] = ch
+	return ch
 }
 
 func (a *lrAdapter) Descriptor() rpcv1.AgentDescriptor {
@@ -185,13 +198,15 @@ func (a *lrAdapter) Open(_ context.Context, cfg adapters.SessionConfig) (adapter
 	return &lrLiveSession{id: id, cfg: cfg, adp: a}, nil
 }
 
-func (a *lrAdapter) waitReady(ctx context.Context, sid string) (adapters.SessionConfig, bool) {
+func (a *lrAdapter) waitReady(ctx context.Context, sid string, ch chan struct{}) (adapters.SessionConfig, bool) {
 	a.mu.Lock()
 	if cfg, ok := a.cfgs[sid]; ok {
 		a.mu.Unlock()
 		return cfg, true
 	}
-	ch := a.readyCh[sid]
+	if ch == nil {
+		ch = a.readyCh[sid]
+	}
 	a.mu.Unlock()
 	if ch == nil {
 		return adapters.SessionConfig{}, false
@@ -210,9 +225,11 @@ func (a *lrAdapter) waitReady(ctx context.Context, sid string) (adapters.Session
 }
 
 type lrLiveSession struct {
-	id  string
-	cfg adapters.SessionConfig
-	adp *lrAdapter
+	id     string
+	sid    string
+	cfg    adapters.SessionConfig
+	adp    *lrAdapter
+	closed bool
 }
 
 func (s *lrLiveSession) SessionID() string { return s.id }
@@ -220,10 +237,15 @@ func (s *lrLiveSession) Send(_ context.Context, req adapters.PromptRequest) erro
 	if strings.HasPrefix(req.Text, "boot:") {
 		sid := strings.TrimPrefix(req.Text, "boot:")
 		s.adp.mu.Lock()
-		_, existed := s.adp.cfgs[sid]
-		s.adp.cfgs[sid] = s.cfg
-		if !existed {
-			if ch := s.adp.readyCh[sid]; ch != nil {
+		if !s.closed {
+			s.sid = sid
+			s.adp.cfgs[sid] = s.cfg
+			s.adp.live[sid] = s
+		}
+		if ch := s.adp.readyCh[sid]; ch != nil {
+			select {
+			case <-ch:
+			default:
 				close(ch)
 			}
 		}
@@ -236,7 +258,25 @@ func (s *lrLiveSession) SetModel(context.Context, string, string) error { return
 func (s *lrLiveSession) SetPermissionMode(context.Context, adapters.PermissionMode) error {
 	return nil
 }
-func (s *lrLiveSession) Close(context.Context) error { return nil }
+func (s *lrLiveSession) Close(context.Context) error {
+	s.adp.mu.Lock()
+	s.closed = true
+	if s.sid != "" && s.adp.live[s.sid] == s {
+		delete(s.adp.live, s.sid)
+		delete(s.adp.cfgs, s.sid)
+	}
+	if s.sid != "" {
+		if ch := s.adp.readyCh[s.sid]; ch != nil {
+			select {
+			case <-ch:
+			default:
+				close(ch)
+			}
+		}
+	}
+	s.adp.mu.Unlock()
+	return nil
+}
 
 type liveStreamRewindACPTarget struct {
 	dir     string
@@ -404,6 +444,23 @@ func (t *liveStreamRewindACPTarget) recordWireEvent(sessionID string, ev chatjou
 		t.usageWireCount++
 	}
 	for _, it := range decoded.Items {
+		if it.Kind == chatjournal.ItemKindTurn {
+			prefix := sessionID + "|"
+			if it.LifecycleState == "completed" || it.LifecycleState == "cancelled" || it.LifecycleState == "failed" {
+				for k := range t.lastToolOutput {
+					if strings.HasPrefix(k, prefix) {
+						delete(t.lastToolOutput, k)
+					}
+				}
+			} else if it.LifecycleState == "running" {
+				keepPrefix := prefix + it.ItemID + "|"
+				for k := range t.lastToolOutput {
+					if strings.HasPrefix(k, prefix) && !strings.HasPrefix(k, keepPrefix) {
+						delete(t.lastToolOutput, k)
+					}
+				}
+			}
+		}
 		if it.Kind == chatjournal.ItemKindMessage && it.Role == "assistant" &&
 			(it.LifecycleState == "completed" || (it.LifecycleState == "running" && it.Text == "")) {
 			prefix := sessionID + "|"
@@ -498,6 +555,7 @@ func (t *liveStreamRewindACPTarget) Act(ctx context.Context, raw json.RawMessage
 		if closed {
 			return map[string]any{"ok": true, "skipped": "closed"}, nil
 		}
+		readyCh := t.adp.prepareReady(act.SessionID)
 		_, err := t.svc.Send(ctx, chat.SendRequest{
 			SessionID: act.SessionID,
 			Text:      "boot:" + act.SessionID,
@@ -505,7 +563,7 @@ func (t *liveStreamRewindACPTarget) Act(ctx context.Context, raw json.RawMessage
 		if err != nil {
 			return map[string]any{"ok": true, "booted": false, "error": err.Error()}, nil
 		}
-		_, ready := t.adp.waitReady(ctx, act.SessionID)
+		_, ready := t.adp.waitReady(ctx, act.SessionID, readyCh)
 		t.mu.Lock()
 		t.sessionBooted[act.SessionID] = ready
 		t.mu.Unlock()
@@ -534,8 +592,10 @@ func (t *liveStreamRewindACPTarget) Act(ctx context.Context, raw json.RawMessage
 		t.mu.Lock()
 		curTurn := t.sessionTurn[act.SessionID]
 		t.mu.Unlock()
-		tag := "[T1:"
-		if strings.Contains(curTurn, "turn-2") {
+		tag := "[T0:"
+		if strings.Contains(curTurn, "turn-1") {
+			tag = "[T1:"
+		} else if strings.Contains(curTurn, "turn-2") {
 			tag = "[T2:"
 		}
 		delta := ""
@@ -573,6 +633,11 @@ func (t *liveStreamRewindACPTarget) Act(ctx context.Context, raw json.RawMessage
 		return map[string]any{"ok": true, "emitted": act.EventKind}, nil
 
 	case "usage_notice":
+		rm := t.rewindM[act.SessionID]
+		if rm != nil {
+			rm.Lock()
+			defer rm.Unlock()
+		}
 		cfg, ok := t.getAdapterCfg(act.SessionID)
 		if !ok {
 			return map[string]any{"ok": true, "skipped": "not_booted"}, nil

@@ -493,8 +493,9 @@ func (s *Service) runLiveDispatch(in liveDispatchInput, gen uint64) (*liveTurnSt
 		if !in.Steer {
 			turn := s.resetLiveTurn(sessID, in.Epoch, "turn-"+in.MessageID, in.MessageID, nil)
 			s.recordLiveTurnFailure(ctx, sessID, turn, fmt.Sprintf("start %s adapter failed: %v", in.Session.ProviderKind, err))
+			return nil, nil, ""
 		}
-		return nil, nil, ""
+		return s.currentLiveTurn(sessID), ctx, in.Epoch
 	}
 	if ctx.Err() != nil || s.isDispatchStale(sessID, gen) {
 		return nil, nil, ""
@@ -578,8 +579,15 @@ func (s *Service) runLiveDispatch(in liveDispatchInput, gen uint64) (*liveTurnSt
 		s.setSubmissionDispatchState(ctx, sessID, in.Epoch, in.MessageID, "rejected")
 		if !in.Steer {
 			s.recordLiveTurnFailure(ctx, sessID, turn, fmt.Sprintf("send to %s failed: %v", in.Session.ProviderKind, err))
+			return nil, nil, ""
 		}
-		return nil, nil, ""
+		turn.mu.Lock()
+		turnEpoch := turn.epoch
+		turn.mu.Unlock()
+		if turnEpoch == "" {
+			turnEpoch = in.Epoch
+		}
+		return turn, ctx, turnEpoch
 	}
 	if ctx.Err() != nil || s.isDispatchStale(sessID, gen) {
 		return nil, nil, ""
@@ -1031,14 +1039,16 @@ func (s *Service) handleLiveTurnStarted(ctx context.Context, sessionID string, t
 	wasFinished := turn.finished
 	wasStartedEmitted := turn.turnStartedEmitted
 	turnChanged := newTID != "" && oldTID != "" && newTID != oldTID
+	resetForNewTurn := wasFinished || (turnChanged && wasStartedEmitted)
 	var staleIDs []string
 	var activeItemIDs []string
-	if wasFinished {
+	if resetForNewTurn {
 		for _, ent := range turn.order {
 			staleIDs = append(staleIDs, ent.itemID)
 		}
 		turn.userMessageID = ""
 		turn.finished = false
+		turn.completed = false
 		turn.order = nil
 		turn.activeText = nil
 		clear(turn.tools)
@@ -1072,7 +1082,7 @@ func (s *Service) handleLiveTurnStarted(ctx context.Context, sessionID string, t
 		s.forgetStreamItems(sessionID, staleIDs...)
 	}
 	var removedTurnIDs []string
-	if !wasFinished && turnChanged {
+	if !resetForNewTurn && turnChanged {
 		s.updateStreamTurnID(sessionID, tid, activeItemIDs...)
 		if s.rebindTurnItemID(ctx, sessionID, epoch, oldTID, tid, userMsgID, wasStartedEmitted) {
 			removedTurnIDs = []string{oldTID}

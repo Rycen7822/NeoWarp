@@ -599,6 +599,11 @@ func (s *Service) GetState(ctx context.Context, sessionID string) (chatjournal.S
 
 func (s *Service) CloseSession(ctx context.Context, sessionID string) error {
 	s.FlushStream(sessionID)
+	var preSettled []PendingPrompt
+	if s.prompts != nil && !s.isSessionClosed(sessionID) &&
+		(s.hasActiveLiveSession(sessionID) || s.prompts.HasActiveForSession(sessionID)) {
+		preSettled = s.prompts.CancelSession(sessionID, "session closed")
+	}
 	s.sendMu.Lock()
 	now := chatjournal.FormatTime(time.Now().UTC())
 	res, err := s.db.ExecContext(ctx, `
@@ -613,9 +618,9 @@ func (s *Service) CloseSession(ctx context.Context, sessionID string) error {
 		return chatjournal.ErrNotFound
 	}
 	detachedLive := s.detachLiveSession(sessionID, true)
-	var settled []PendingPrompt
+	settled := preSettled
 	if s.prompts != nil {
-		settled = s.prompts.CloseSession(sessionID, "session closed")
+		settled = append(settled, s.prompts.CloseSession(sessionID, "session closed")...)
 	}
 	s.sendMu.Unlock()
 
@@ -814,6 +819,11 @@ func (s *Service) Send(ctx context.Context, req SendRequest) (SendResult, error)
 
 func (s *Service) StopSession(ctx context.Context, sessionID string) error {
 	var settled []PendingPrompt
+	var preSettled []PendingPrompt
+	if s.prompts != nil && !s.isSessionClosed(sessionID) &&
+		(s.hasActiveLiveSession(sessionID) || s.prompts.HasActiveForSession(sessionID)) {
+		preSettled = s.prompts.CancelSession(sessionID, "session stopped")
+	}
 	var stateEpoch string
 	var wasBusy bool
 	var liveToInterrupt adapters.LiveSession
@@ -827,8 +837,9 @@ func (s *Service) StopSession(ctx context.Context, sessionID string) error {
 		stateEpoch = state.Epoch
 		stopClearGen = s.sessionClearGen(sessionID)
 		s.FlushStream(sessionID)
+		settled = preSettled
 		if s.prompts != nil {
-			settled = s.prompts.CancelSession(sessionID, "session stopped")
+			settled = append(settled, s.prompts.CancelSession(sessionID, "session stopped")...)
 		}
 		hadDispatch := s.cancelLiveDispatches(sessionID, true)
 		turnToStop = s.currentLiveTurn(sessionID)
@@ -1061,11 +1072,17 @@ func (s *Service) ClearSession(ctx context.Context, sessionID string) (ClearSess
 	var detachedLive adapters.LiveSession
 	var activeTurn *liveTurnState
 	var settled []PendingPrompt
+	var preSettled []PendingPrompt
+	if s.prompts != nil && !s.isSessionClosed(sessID) &&
+		(s.hasActiveLiveSession(sessID) || s.prompts.HasActiveForSession(sessID)) {
+		preSettled = s.prompts.CancelSession(sessID, "session cleared")
+	}
 	var clearGen uint64
 	err := s.withOpenSession(ctx, sessID, func(_ chatjournal.Session) error {
 		s.FlushStream(sessID)
+		settled = preSettled
 		if s.prompts != nil {
-			settled = s.prompts.CancelSession(sessID, "session cleared")
+			settled = append(settled, s.prompts.CancelSession(sessID, "session cleared")...)
 		}
 		s.cancelLiveDispatches(sessID, true)
 		activeTurn = s.currentLiveTurn(sessID)
@@ -1425,6 +1442,9 @@ func (s *Service) SendAllQueue(ctx context.Context, req SendAllQueueRequest) (de
 	var detachedLive adapters.LiveSession
 	var resolvedEpoch string
 	err := s.withOpenSession(ctx, req.SessionID, func(sess chatjournal.Session) error {
+		if strings.TrimSpace(req.LiveTurnItemID) == "" && (s.isTurnRunning(sess.ID) || s.hasActiveDispatch(sess.ID)) {
+			return delivery.ErrSendAllUnavailable
+		}
 		state, err := s.journal.GetState(ctx, req.SessionID)
 		if err != nil {
 			return err

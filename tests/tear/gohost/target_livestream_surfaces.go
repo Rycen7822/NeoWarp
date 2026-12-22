@@ -133,6 +133,7 @@ type livestreamTarget struct {
 	termSeen  bool
 
 	pruneMu     sync.Mutex
+	clockMu     sync.RWMutex
 	policyMu    sync.RWMutex
 	loopbackOn  bool
 	maxPoints   int
@@ -440,6 +441,8 @@ func (t *livestreamTarget) opTerminalTick(ctx context.Context, mode string) live
 	t.termOps.Add(1)
 	t.termMu.Lock()
 	defer t.termMu.Unlock()
+	t.clockMu.RLock()
+	defer t.clockMu.RUnlock()
 
 	args := map[string]any{
 		"source":  "terminal",
@@ -805,11 +808,14 @@ func (t *livestreamTarget) opSetPolicyAndPrune(ctx context.Context, a livestream
 		"source": "terminal", "pane_id": paneID, "format": "kv",
 	}, t.term)
 
+	t.clockMu.Lock()
+	targetNow := t.clock.Now().Add(time.Duration(a.AdvanceSec) * time.Second)
+	evicted := t.reg.PruneIdle(targetNow)
 	t.clock.Advance(time.Duration(a.AdvanceSec) * time.Second)
-	evicted := t.reg.PruneIdle(t.clock.Now())
 	if evicted > 0 {
 		t.pruneCount.Add(1)
 	}
+	t.clockMu.Unlock()
 
 	t.term.SetPane(paneID, "step=2 loss=0.5\n", true)
 	r2, err2 := t.reg.Execute(ctx, "stream.parse", map[string]any{
