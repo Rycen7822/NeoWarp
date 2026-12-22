@@ -282,8 +282,8 @@ export default test<CoreAct, CoreState, { core: typeof coreHost }>({
     if (a.op === "verify_parity") {
       w.state.sawParity = true;
       assert(r.ok === true, "controlspec-verify-parity", `VerifyParity failed: ${String(r.error)}`);
-      expect(r.total, "catalog-total-40").toEqual(40);
-      expect(r.mcpCount, "catalog-mcp-36").toEqual(36);
+      expect(r.total, "catalog-total-55").toEqual(55);
+      expect(r.mcpCount, "catalog-mcp-51").toEqual(51);
       expect(r.cliOnlyCount, "catalog-cli-only-4").toEqual(4);
       expect(r.browserCount, "catalog-zero-browser").toEqual(0);
       assert(r.mutated === false, "catalog-deep-copy", "Catalog() returned mutable slice/map");

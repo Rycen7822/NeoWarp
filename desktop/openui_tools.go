@@ -117,7 +117,6 @@ func (sh *Shell) setLivestreamPolicy(st config.Settings) (*ui.Signal[openui.Live
 	return policySig, uiPolicy
 }
 
-// applyLiveUISettings updates livestream and OpenUI live policies safely from any goroutine.
 func (sh *Shell) applyLiveUISettings(st config.Settings) {
 	if sh == nil || sh.closed.Load() {
 		return
@@ -128,7 +127,6 @@ func (sh *Shell) applyLiveUISettings(st config.Settings) {
 	}
 }
 
-// applyLiveUISettingsUI updates livestream and OpenUI live policies synchronously on the UI thread.
 func (sh *Shell) applyLiveUISettingsUI(st config.Settings) {
 	if sh == nil || sh.closed.Load() {
 		return
