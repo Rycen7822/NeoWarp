@@ -195,7 +195,7 @@ func ChatView(props ChatViewProps) ui.Element {
 			s.MinWidth(0),
 			s.Overflow(s.Clip),
 		).Children(func() {
-			ui.Column().Style(
+			chatCol := ui.Column().Style(
 				s.Grow(1),
 				s.Dynamic(func() s.Attr {
 					if state.CanvasOpen != nil && state.CanvasOpen.Get() {
@@ -208,8 +208,18 @@ func ChatView(props ChatViewProps) ui.Element {
 				s.Height(s.Fill),
 				s.MinHeight(0),
 				s.Overflow(s.Clip),
-			).Children(func() {
-				renderChatHeader(t, state, props.Actions, props.OnClose, rootWidth)
+			)
+			chatColSize := chatCol.Size()
+			chatColWidth := ui.NewMemo(func() float32 {
+				if state.CanvasOpen != nil && state.CanvasOpen.Get() {
+					if w := chatColSize.Get().Width; w > 0 {
+						return w
+					}
+				}
+				return rootWidth.Get()
+			})
+			chatCol.Children(func() {
+				renderChatHeader(t, state, props.Actions, props.OnClose, chatColWidth)
 
 				body := ui.Box().Style(
 					s.Width(s.Fill),
@@ -226,7 +236,7 @@ func ChatView(props ChatViewProps) ui.Element {
 						OnRowMounted: props.OnRowMounted,
 					})
 					RenderFindBar(t, state, props.Actions)
-					renderMessageRail(t, state, props.Actions, rootWidth, railJumpTrigger)
+					renderMessageRail(t, state, props.Actions, chatColWidth, railJumpTrigger)
 					RenderWorkerDockRoster(t, state, props.Actions)
 					renderRestartRecoveryBanner(t, state, props.Actions)
 				})
@@ -327,7 +337,7 @@ func renderChatHeader(
 	state *SessionState,
 	actions ChatActions,
 	onClose func(),
-	rootWidth ui.Reader[float32],
+	containerWidth ui.Reader[float32],
 ) {
 	ct := resolveChatTokens(t, state.FontScale.Peek())
 	settingsOpen := state.SettingsOpen
@@ -355,7 +365,7 @@ func renderChatHeader(
 		s.Align(s.Center),
 		s.Gap(4),
 	).Children(func() {
-		renderBotHomePill(t, state, rootWidth)
+		renderBotHomePill(t, state, containerWidth)
 		ui.Spacer()
 		ui.Row().Style(s.Align(s.Center), s.Gap(2), s.NoShrink(true)).Children(func() {
 			if state.CanvasOpen != nil && state.CanvasSource != nil {
@@ -612,13 +622,13 @@ func renderWidthSelector(t kit.Tokens, state *SessionState, actions ChatActions)
 
 type chatWidthSegMatch struct{}
 
-func renderBotHomePill(t kit.Tokens, state *SessionState, rootWidth ui.Reader[float32]) {
+func renderBotHomePill(t kit.Tokens, state *SessionState, containerWidth ui.Reader[float32]) {
 	ct := resolveChatTokens(t, state.FontScale.Peek())
 	showPill := ui.NewMemo(func() bool {
 		if strings.TrimSpace(state.BotHomeName.Get()) == "" {
 			return false
 		}
-		if rootWidth != nil && rootWidth.Get() > 0 && rootWidth.Get() <= 220 {
+		if containerWidth != nil && containerWidth.Get() > 0 && containerWidth.Get() <= 220 {
 			return false
 		}
 		return true
@@ -691,7 +701,7 @@ func renderBotHomePill(t kit.Tokens, state *SessionState, rootWidth ui.Reader[fl
 			)
 			ui.Show(func() bool {
 				return strings.TrimSpace(state.BotHomeSummary.Get()) != "" &&
-					(rootWidth == nil || rootWidth.Get() == 0 || rootWidth.Get() >= 420)
+					(containerWidth == nil || containerWidth.Get() == 0 || containerWidth.Get() >= 420)
 			}, func() {
 				ui.Text(func() string {
 					return "· " + strings.TrimSpace(state.BotHomeSummary.Get())

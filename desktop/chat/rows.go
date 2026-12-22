@@ -1988,11 +1988,13 @@ func renderSubagentRunRow(ct chatTokens, state *SessionState, blk ToolBlock) {
 
 	rowEl := ui.Row().Role(ui.RoleButton).Label("Subagent "+title).Focusable().Style(
 		s.Width(s.Fill),
+		s.MinWidth(0),
 		s.MinHeight(28),
 		s.Align(s.Center),
 		s.Gap(8),
 		s.Padding(2, 4),
 		s.Radius(ChatRadiusMD),
+		s.Overflow(s.Clip),
 		s.Background(s.Transparent),
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(ct.HoverBG)),
@@ -2009,7 +2011,10 @@ func renderSubagentRunRow(ct chatTokens, state *SessionState, blk ToolBlock) {
 		ui.Text(displayTitle).Style(
 			ct.sansStyle(ct.BodySize, s.Medium),
 			s.TextColor(ct.BodyInk),
-			s.NoWrap(true),
+			s.SingleLine(true),
+			s.MinWidth(0),
+			s.Shrink(1),
+			s.Overflow(s.Clip),
 		)
 		if summary != "" {
 			ui.Text(summary).Style(
@@ -2018,6 +2023,7 @@ func renderSubagentRunRow(ct chatTokens, state *SessionState, blk ToolBlock) {
 				s.SingleLine(true),
 				s.Grow(1),
 				s.MinWidth(0),
+				s.Overflow(s.Clip),
 			)
 		} else {
 			ui.Spacer()
@@ -2987,7 +2993,10 @@ func renderTurnDiffFileRow(
 				return ct.sansStyle(ct.UISize, s.Regular)
 			}),
 			s.TextColor(baseCT.BodyInk),
-			s.NoWrap(true),
+			s.SingleLine(true),
+			s.MinWidth(0),
+			s.Shrink(1),
+			s.Overflow(s.Clip),
 		)
 		if dir != "" {
 			ui.Text(dir).Style(
@@ -3000,6 +3009,7 @@ func renderTurnDiffFileRow(
 				s.SingleLine(true),
 				s.MinWidth(0),
 				s.Shrink(1),
+				s.Overflow(s.Clip),
 			)
 		}
 	}
@@ -3061,10 +3071,12 @@ func renderTurnDiffFileRow(
 		var co *ui.CollapsibleParts
 		hdr := ui.Row().Style(
 			s.Width(s.Fill),
+			s.MinWidth(0),
 			s.MinHeight(24),
 			s.Align(s.Center),
 			s.Gap(6),
 			s.Padding(3, 10),
+			s.Overflow(s.Clip),
 			s.Hover(s.Background(baseCT.HoverBG)),
 		)
 		hdr.OnHover(func(in bool) { rowHover.Set(in) })
@@ -3078,6 +3090,7 @@ func renderTurnDiffFileRow(
 				s.Gap(6),
 				s.Background(s.Transparent),
 				s.Cursor(s.CursorPointer),
+				s.Overflow(s.Clip),
 				baseCT.focusRingAttr(),
 			).OnClick(toggleFile).Children(func() {
 				renderFileLead()
@@ -3095,10 +3108,12 @@ func renderTurnDiffFileRow(
 	}, func() {
 		r := ui.Row().Style(
 			s.Width(s.Fill),
+			s.MinWidth(0),
 			s.MinHeight(24),
 			s.Align(s.Center),
 			s.Gap(6),
 			s.Padding(3, 10),
+			s.Overflow(s.Clip),
 			s.Hover(s.Background(baseCT.HoverBG)),
 		)
 		r.OnHover(func(in bool) { rowHover.Set(in) })

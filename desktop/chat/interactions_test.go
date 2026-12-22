@@ -2740,3 +2740,209 @@ func TestHoldPlaceFollowingEndAndSecretSubmitOwnership(t *testing.T) {
 	}
 	assertReactiveClean(t, ttS)
 }
+
+func chatRectsOverlap(a, b ui.Rect) bool {
+	return a.X < b.X+b.W-0.5 && b.X < a.X+a.W-0.5 && a.Y < b.Y+b.H-0.5 && b.Y < a.Y+a.H-0.5
+}
+
+func assertChatRectInside(t *testing.T, label string, inner, outer ui.Rect) {
+	t.Helper()
+	if inner.W <= 0 || inner.H <= 0 {
+		t.Fatalf("%s has empty rect: %+v (outer=%+v)", label, inner, outer)
+	}
+	if inner.X < outer.X-1 || inner.X+inner.W > outer.X+outer.W+1 {
+		t.Fatalf("%s overflows horizontally: inner=%+v outer=%+v", label, inner, outer)
+	}
+}
+
+func TestCanvasOpenUsesChatColumnWidthForRailAndHeader(t *testing.T) {
+	t.Run("rail-follows-chat-column-width", func(t *testing.T) {
+		state := NewSessionState("s-canvas-rail-col", "Canvas Rail")
+		for i := 1; i <= 4; i++ {
+			state.AppendRow(NewMessageRow(
+				fmt.Sprintf("u-%d", i),
+				fmt.Sprintf("t-%d", i),
+				RoleUser,
+				fmt.Sprintf("User prompt %d with enough text to test right alignment", i),
+				false,
+			))
+		}
+		state.CanvasWidth.Set(420)
+
+		tt := ui.NewTester(func() {
+			ChatView(ChatViewProps{Tokens: testChatTokens(), State: state})
+		}, 700, 600)
+		defer tt.Close()
+		tt.Frame()
+
+		if _, ok := tt.Find("Message rail"); !ok {
+			t.Fatal("expected Message rail visible at W=700 with Canvas closed")
+		}
+
+		state.OpenCanvas("c1", "Preview", `root = Text("Hello")`)
+		tt.Frame()
+		tt.Advance(100 * time.Millisecond)
+
+		vp, okVP := tt.Find("Chat transcript viewport")
+		if !okVP || vp.W >= MessageRailMinWidthPX {
+			t.Fatalf("expected narrow chat viewport with Canvas open, got %+v (ok=%v)", vp, okVP)
+		}
+		if railRect, ok := tt.Find("Message rail"); ok {
+			t.Fatalf("expected Message rail hidden when chat viewport width %.1f < %.0f, got %+v",
+				vp.W, MessageRailMinWidthPX, railRect)
+		}
+
+		tt.Resize(1000, 600)
+		tt.Frame()
+		tt.Advance(100 * time.Millisecond)
+		if _, ok := tt.Find("Message rail"); !ok {
+			t.Fatal("expected Message rail visible when Canvas open at W=1000 (chatCol=580 >= 512)")
+		}
+
+		tt.Resize(700, 600)
+		state.CloseCanvas()
+		tt.Frame()
+		tt.Advance(100 * time.Millisecond)
+		if _, ok := tt.Find("Message rail"); !ok {
+			t.Fatal("expected Message rail restored after closing Canvas at W=700")
+		}
+		assertReactiveClean(t, tt)
+	})
+
+	t.Run("header-hides-bot-pill-by-chat-column-width", func(t *testing.T) {
+		state := NewSessionState("s-canvas-hdr-col", "Canvas Header")
+		state.BotHomeName.Set("Research Assistant Bot")
+		state.BotHomeSummary.Set("3 active automations")
+		state.CanvasWidth.Set(420)
+		state.OpenCanvas("c1", "Preview", `root = Text("Hello")`)
+
+		actions := &CallbackActions{OnHandOff: func() {}}
+		tt := ui.NewTester(func() {
+			ChatView(ChatViewProps{
+				Tokens:  testChatTokens(),
+				State:   state,
+				Actions: actions,
+				OnClose: func() {},
+			})
+		}, 500, 600)
+		defer tt.Close()
+		tt.Frame()
+
+		hdr, okH := tt.Find("Chat header")
+		gear, okG := tt.Find("Chat settings")
+		closeBtn, okC := tt.Find("Close panel")
+		if !okH || !okG || !okC {
+			t.Fatalf("missing header=%v gear=%v close=%v", okH, okG, okC)
+		}
+		if hdr.W > 220 {
+			t.Fatalf("expected chat header width <= 220 with Canvas open at W=500, got %.1f", hdr.W)
+		}
+		if pill, okP := tt.Find("Toggle Bot Home"); okP {
+			t.Fatalf("expected Bot Home pill hidden when header width %.1f <= 220, got %+v", hdr.W, pill)
+		}
+		assertChatRectInside(t, "Chat settings", gear, hdr)
+		assertChatRectInside(t, "Close panel", closeBtn, hdr)
+
+		state.CloseCanvas()
+		tt.Frame()
+		if _, okP := tt.Find("Toggle Bot Home"); !okP {
+			t.Fatal("expected Bot Home pill restored after closing Canvas at W=500")
+		}
+		assertReactiveClean(t, tt)
+	})
+}
+
+func TestNarrowTurnDiffFileRowAndSubagentRowNoOverlap(t *testing.T) {
+	longName := "super_long_component_filename_implementation_v2_final.go"
+	longFile := "desktop/chat/very_long_directory_path/" + longName
+
+	for _, patch := range []string{"--- a/x\n+++ b/x\n@@ -1 +1,2 @@\n a\n+b\n", ""} {
+		for _, winW := range []float32{360, 280} {
+			mode := "patch"
+			if patch == "" {
+				mode = "nopatch"
+			}
+			t.Run(fmt.Sprintf("TurnDiffFileRow_%s_W=%.0f", mode, winW), func(t *testing.T) {
+				state := NewSessionState("s-diff-narrow", "Diff Narrow")
+				row := NewMessageRow("m1", "t1", RoleAssistant, "Done.", false)
+				row.TurnSummary = &TurnSummary{
+					TurnID:         "t1",
+					TotalAdditions: 123,
+					TotalDeletions: 45,
+					Files: []DiffFileSummary{{
+						Path:      longFile,
+						Additions: 123,
+						Deletions: 45,
+						Patch:     patch,
+					}},
+				}
+				state.AppendRow(row)
+
+				tt := ui.NewTester(func() {
+					ChatView(ChatViewProps{Tokens: testChatTokens(), State: state})
+				}, winW, 600)
+				defer tt.Close()
+				tt.Frame()
+
+				rollup, okR := tt.Find("Turn diff rollup")
+				nameRect, okN := tt.Find(longName)
+				addRect, okA := tt.Find("+123")
+				delRect, okD := tt.Find("-45")
+				if !okR || !okA || !okD {
+					t.Fatalf("missing rollup=%v +123=%v -45=%v", okR, okA, okD)
+				}
+				assertChatRectInside(t, "+123", addRect, rollup)
+				assertChatRectInside(t, "-45", delRect, rollup)
+				if okN {
+					assertChatRectInside(t, "filename", nameRect, rollup)
+					if chatRectsOverlap(nameRect, addRect) {
+						t.Fatalf("filename %+v overlaps +123 %+v", nameRect, addRect)
+					}
+				}
+				assertReactiveClean(t, tt)
+			})
+		}
+	}
+
+	for _, summary := range []string{"Investigating call sites across desktop/chat", ""} {
+		label := "with_summary"
+		if summary == "" {
+			label = "no_summary"
+		}
+		t.Run("SubagentRow_"+label+"_W=360", func(t *testing.T) {
+			state := NewSessionState("s-sub-row-narrow", "Subagent Narrow")
+			longSub := "very-long-subagent-specialist-researcher-name-here"
+			row := NewMessageRow("m1", "t1", RoleAssistant, "", false)
+			row.SetTools([]ToolBlock{{
+				ID:         "sub1",
+				Kind:       "subagent",
+				Name:       longSub,
+				Summary:    summary,
+				IsSubagent: true,
+				Status:     ToolStatusRunning,
+			}})
+			state.AppendRow(row)
+
+			tt := ui.NewTester(func() {
+				ChatView(ChatViewProps{Tokens: testChatTokens(), State: state})
+			}, 360, 600)
+			defer tt.Close()
+			tt.Frame()
+
+			vp, okVP := tt.Find("Chat transcript viewport")
+			openRect, okO := tt.Find("Open")
+			nameRect, okN := tt.Find(longSub)
+			if !okVP || !okO {
+				t.Fatalf("missing viewport=%v open=%v", okVP, okO)
+			}
+			assertChatRectInside(t, "Subagent Open", openRect, vp)
+			if okN {
+				assertChatRectInside(t, "Subagent name", nameRect, vp)
+				if chatRectsOverlap(nameRect, openRect) {
+					t.Fatalf("Subagent name %+v overlaps Open %+v", nameRect, openRect)
+				}
+			}
+			assertReactiveClean(t, tt)
+		})
+	}
+}
