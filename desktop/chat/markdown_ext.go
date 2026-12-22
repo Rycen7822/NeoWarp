@@ -127,39 +127,149 @@ func isMarkdownLinkTitle(s string) bool {
 	return true
 }
 
-func isMarkdownLinkRefDefLine(trimmed string) bool {
-	s := trimmed
-	for strings.HasPrefix(s, ">") {
-		s = strings.TrimLeft(s[1:], " \t")
-	}
-	if len(s) < 4 || s[0] != '[' {
+type markdownFindDefs struct {
+	linkRefs     map[string]struct{}
+	footnotes    map[string]struct{}
+	skipLines    map[int]bool
+	footnotePref map[int]int
+}
+
+func (d *markdownFindDefs) hasLinkRef(label string) bool {
+	if d == nil || len(d.linkRefs) == 0 || len(label) == 0 || len(label) > 999 {
 		return false
 	}
-	j := 1
-	hasNonSpace := false
-	for j < len(s) {
-		if s[j] == '\\' && j+1 < len(s) {
-			hasNonSpace = true
-			j += 2
-			continue
+	norm := parser.NormalizeLabel(label)
+	if norm == "" {
+		return false
+	}
+	_, ok := d.linkRefs[norm]
+	return ok
+}
+
+func (d *markdownFindDefs) hasFootnote(label string) bool {
+	if d == nil || len(d.footnotes) == 0 || len(label) == 0 || len(label) > 999 {
+		return false
+	}
+	norm := parser.NormalizeLabel(label)
+	if norm == "" {
+		return false
+	}
+	_, ok := d.footnotes[norm]
+	return ok
+}
+
+type markdownSkipBlockState struct {
+	inFence      bool
+	fenceChar    byte
+	fenceLen     int
+	inMathBlock  bool
+	mathCloseTok string
+}
+
+func isMarkdownFenceStart(trimmed string) bool {
+	if len(trimmed) < 3 || (trimmed[0] != '`' && trimmed[0] != '~') {
+		return false
+	}
+	ch := trimmed[0]
+	cnt := 0
+	for cnt < len(trimmed) && trimmed[cnt] == ch {
+		cnt++
+	}
+	return cnt >= 3
+}
+
+func (st *markdownSkipBlockState) step(trimmed string) bool {
+	if st.inFence {
+		if len(trimmed) >= st.fenceLen && trimmed[0] == st.fenceChar {
+			cnt := 0
+			for cnt < len(trimmed) && trimmed[cnt] == st.fenceChar {
+				cnt++
+			}
+			if cnt >= st.fenceLen && strings.TrimSpace(trimmed[cnt:]) == "" {
+				st.inFence = false
+			}
 		}
-		if s[j] == '[' {
-			return false
+		return true
+	}
+	if st.inMathBlock {
+		if strings.Contains(trimmed, st.mathCloseTok) {
+			st.inMathBlock = false
+			st.mathCloseTok = ""
 		}
-		if s[j] == ']' {
-			break
+		return true
+	}
+	if len(trimmed) >= 3 && (trimmed[0] == '`' || trimmed[0] == '~') {
+		ch := trimmed[0]
+		cnt := 0
+		for cnt < len(trimmed) && trimmed[cnt] == ch {
+			cnt++
 		}
-		if s[j] != ' ' && s[j] != '\t' {
-			hasNonSpace = true
+		if cnt >= 3 {
+			st.inFence = true
+			st.fenceChar = ch
+			st.fenceLen = cnt
+			return true
+		}
+	}
+	if strings.HasPrefix(trimmed, "$$") && !strings.Contains(trimmed[2:], "$$") {
+		st.inMathBlock = true
+		st.mathCloseTok = "$$"
+		return true
+	}
+	if strings.HasPrefix(trimmed, `\[`) && !strings.Contains(trimmed[2:], `\]`) {
+		st.inMathBlock = true
+		st.mathCloseTok = `\]`
+		return true
+	}
+	return false
+}
+
+func stripMarkdownQuotePrefix(line string) (string, int) {
+	s := strings.TrimLeft(line, " \t")
+	depth := 0
+	for strings.HasPrefix(s, ">") {
+		depth++
+		s = strings.TrimLeft(s[1:], " \t")
+	}
+	return strings.TrimSpace(s), depth
+}
+
+func markdownFootnoteDefPrefix(line string) (string, int, bool) {
+	i := 0
+	for i < len(line) && (line[i] == ' ' || line[i] == '\t') {
+		i++
+	}
+	for i < len(line) && line[i] == '>' {
+		i++
+		for i < len(line) && (line[i] == ' ' || line[i] == '\t') {
+			i++
+		}
+	}
+	if !strings.HasPrefix(line[i:], "[^") {
+		return "", 0, false
+	}
+	j := i + 2
+	for j < len(line) && line[j] != ']' {
+		switch line[j] {
+		case ' ', '\t', '\r', '\n', 0:
+			return "", 0, false
 		}
 		j++
 	}
-	if !hasNonSpace || j+1 >= len(s) || s[j] != ']' || s[j+1] != ':' {
-		return false
+	if j == i+2 || j-i-2 > 999 || j+1 >= len(line) || line[j+1] != ':' {
+		return "", 0, false
 	}
-	rest := strings.TrimSpace(s[j+2:])
+	label := line[i+2 : j]
+	end := j + 2
+	for end < len(line) && (line[end] == ' ' || line[end] == '\t') {
+		end++
+	}
+	return label, end, true
+}
+
+func parseMarkdownLinkDestAndTitle(rest string) (bool, bool) {
 	if rest == "" {
-		return true
+		return false, false
 	}
 	if rest[0] == '<' {
 		closeIdx := -1
@@ -169,7 +279,7 @@ func isMarkdownLinkRefDefLine(trimmed string) bool {
 				continue
 			}
 			if rest[k] == '<' {
-				return false
+				return false, false
 			}
 			if rest[k] == '>' {
 				closeIdx = k
@@ -177,10 +287,13 @@ func isMarkdownLinkRefDefLine(trimmed string) bool {
 			}
 		}
 		if closeIdx < 0 {
-			return false
+			return false, false
 		}
 		after := strings.TrimSpace(rest[closeIdx+1:])
-		return after == "" || isMarkdownLinkTitle(after)
+		if after == "" {
+			return false, true
+		}
+		return true, isMarkdownLinkTitle(after)
 	}
 	k := 0
 	pDepth := 0
@@ -191,19 +304,131 @@ func isMarkdownLinkRefDefLine(trimmed string) bool {
 		}
 		if rest[k] == '(' {
 			pDepth++
+			if pDepth > 32 {
+				return false, false
+			}
 		} else if rest[k] == ')' {
 			if pDepth == 0 {
-				return false
+				return false, false
 			}
 			pDepth--
 		}
 		k++
 	}
 	if k == 0 || pDepth != 0 {
-		return false
+		return false, false
 	}
 	after := strings.TrimSpace(rest[k:])
-	return after == "" || isMarkdownLinkTitle(after)
+	if after == "" {
+		return false, true
+	}
+	return true, isMarkdownLinkTitle(after)
+}
+
+func parseMarkdownLinkRefDefLines(lines []string, idx int) (string, int, bool) {
+	s, quoteDepth := stripMarkdownQuotePrefix(lines[idx])
+	if len(s) < 4 || s[0] != '[' {
+		return "", idx, false
+	}
+	j := 1
+	hasNonSpace := false
+	for j < len(s) {
+		if s[j] == '\\' && j+1 < len(s) {
+			hasNonSpace = true
+			j += 2
+			continue
+		}
+		if s[j] == '[' {
+			return "", idx, false
+		}
+		if s[j] == ']' {
+			break
+		}
+		if s[j] != ' ' && s[j] != '\t' {
+			hasNonSpace = true
+		}
+		j++
+	}
+	if !hasNonSpace || j-1 > 999 || j+1 >= len(s) || s[j] != ']' || s[j+1] != ':' {
+		return "", idx, false
+	}
+	norm := parser.NormalizeLabel(s[1:j])
+	if norm == "" {
+		return "", idx, false
+	}
+	rest := strings.TrimSpace(s[j+2:])
+	end := idx
+	hasTitle := false
+	if rest != "" {
+		var ok bool
+		hasTitle, ok = parseMarkdownLinkDestAndTitle(rest)
+		if !ok {
+			return "", idx, false
+		}
+	} else {
+		if idx+1 >= len(lines) {
+			return "", idx, false
+		}
+		if _, _, isFN := markdownFootnoteDefPrefix(lines[idx+1]); isFN {
+			return "", idx, false
+		}
+		next, nextDepth := stripMarkdownQuotePrefix(lines[idx+1])
+		if next == "" || nextDepth > quoteDepth || isMarkdownFenceStart(next) || isMarkdownThematicBreakLine(next) {
+			return "", idx, false
+		}
+		var ok bool
+		hasTitle, ok = parseMarkdownLinkDestAndTitle(next)
+		if !ok {
+			return "", idx, false
+		}
+		end = idx + 1
+	}
+	if !hasTitle && end+1 < len(lines) {
+		titleLine, titleDepth := stripMarkdownQuotePrefix(lines[end+1])
+		if titleDepth <= quoteDepth && isMarkdownLinkTitle(titleLine) {
+			end++
+		}
+	}
+	return norm, end, true
+}
+
+func collectMarkdownFindDefs(lines []string) markdownFindDefs {
+	var defs markdownFindDefs
+	var blockState markdownSkipBlockState
+	for li := 0; li < len(lines); li++ {
+		ln := lines[li]
+		trimmed := strings.TrimLeft(ln, " \t")
+		if blockState.step(trimmed) {
+			continue
+		}
+		if label, prefEnd, ok := markdownFootnoteDefPrefix(ln); ok {
+			if norm := parser.NormalizeLabel(label); norm != "" {
+				if defs.footnotes == nil {
+					defs.footnotes = make(map[string]struct{})
+				}
+				defs.footnotes[norm] = struct{}{}
+			}
+			if defs.footnotePref == nil {
+				defs.footnotePref = make(map[int]int)
+			}
+			defs.footnotePref[li] = prefEnd
+			continue
+		}
+		if norm, endIdx, ok := parseMarkdownLinkRefDefLines(lines, li); ok {
+			if defs.linkRefs == nil {
+				defs.linkRefs = make(map[string]struct{})
+			}
+			defs.linkRefs[norm] = struct{}{}
+			if defs.skipLines == nil {
+				defs.skipLines = make(map[int]bool)
+			}
+			for k := li; k <= endIdx; k++ {
+				defs.skipLines[k] = true
+			}
+			li = endIdx
+		}
+	}
+	return defs
 }
 
 func isMarkdownThematicBreakLine(trimmed string) bool {
@@ -363,85 +588,77 @@ func injectFindMarks(src, query string) string {
 
 	var out strings.Builder
 	out.Grow(len(src) + 32)
-	inFence := false
-	fenceChar := byte(0)
-	fenceLen := 0
-	inMathBlock := false
-	mathCloseTok := ""
-
 	lines := strings.Split(src, "\n")
+	defs := collectMarkdownFindDefs(lines)
+	var blockState markdownSkipBlockState
 	for li, ln := range lines {
 		if li > 0 {
 			out.WriteByte('\n')
 		}
 		trimmed := strings.TrimLeft(ln, " \t")
-		if inFence {
+		if blockState.step(trimmed) {
 			out.WriteString(ln)
-			if len(trimmed) >= fenceLen && trimmed[0] == fenceChar {
-				cnt := 0
-				for cnt < len(trimmed) && trimmed[cnt] == fenceChar {
-					cnt++
-				}
-				if cnt >= fenceLen && strings.TrimSpace(trimmed[cnt:]) == "" {
-					inFence = false
-				}
-			}
 			continue
 		}
-		if inMathBlock {
+		if defs.skipLines[li] || isMarkdownTableDelimiterLine(trimmed) ||
+			isMarkdownThematicBreakLine(trimmed) || isMarkdownAlertMarkerLine(trimmed) {
 			out.WriteString(ln)
-			if strings.Contains(trimmed, mathCloseTok) {
-				inMathBlock = false
-				mathCloseTok = ""
-			}
 			continue
 		}
-		if len(trimmed) >= 3 && (trimmed[0] == '`' || trimmed[0] == '~') {
-			ch := trimmed[0]
-			cnt := 0
-			for cnt < len(trimmed) && trimmed[cnt] == ch {
-				cnt++
-			}
-			if cnt >= 3 {
-				inFence = true
-				fenceChar = ch
-				fenceLen = cnt
-				out.WriteString(ln)
-				continue
-			}
-		}
-		if strings.HasPrefix(trimmed, "$$") {
-			rest := trimmed[2:]
-			if !strings.Contains(rest, "$$") {
-				inMathBlock = true
-				mathCloseTok = "$$"
-				out.WriteString(ln)
-				continue
-			}
-		}
-		if strings.HasPrefix(trimmed, `\[`) {
-			rest := trimmed[2:]
-			if !strings.Contains(rest, `\]`) {
-				inMathBlock = true
-				mathCloseTok = `\]`
-				out.WriteString(ln)
-				continue
-			}
-		}
-		if isMarkdownTableDelimiterLine(trimmed) || isMarkdownThematicBreakLine(trimmed) ||
-			isMarkdownAlertMarkerLine(trimmed) || isMarkdownLinkRefDefLine(trimmed) {
-			out.WriteString(ln)
+		if prefEnd, ok := defs.footnotePref[li]; ok {
+			out.WriteString(ln[:prefEnd])
+			writeFindMarkedLine(&out, ln[prefEnd:], qLow, qASCII, false, &defs)
 			continue
 		}
 		isTableRow := strings.ContainsRune(ln, '|') && (strings.HasPrefix(trimmed, "|") ||
 			(li+1 < len(lines) && isMarkdownTableDelimiterLine(strings.TrimLeft(lines[li+1], " \t"))) ||
 			(li > 0 && isMarkdownTableDelimiterLine(strings.TrimLeft(lines[li-1], " \t"))))
-		writeFindMarkedLine(&out, ln, qLow, qASCII, isTableRow)
+		writeFindMarkedLine(&out, ln, qLow, qASCII, isTableRow, &defs)
 	}
 	return out.String()
 }
 
-func writeFindMarkedLine(out *strings.Builder, line, qLow string, qASCII, isTableRow bool) {
+func hasClosedMarkdownParen(line string, start int) bool {
+	if start >= len(line) || line[start] != '(' {
+		return false
+	}
+	depth := 1
+	for k := start + 1; k < len(line) && depth > 0; k++ {
+		if line[k] == '\\' && k+1 < len(line) {
+			k++
+			continue
+		}
+		if line[k] == '(' {
+			depth++
+		} else if line[k] == ')' {
+			depth--
+		}
+	}
+	return depth == 0
+}
+
+func scanMarkdownBracketLabel(line string, start int) (string, int, bool) {
+	if start >= len(line) || line[start] != '[' {
+		return "", 0, false
+	}
+	j := start + 1
+	for j < len(line) {
+		if line[j] == '\\' && j+1 < len(line) {
+			j += 2
+			continue
+		}
+		if line[j] == '[' {
+			return "", 0, false
+		}
+		if line[j] == ']' {
+			return line[start+1 : j], j + 1, true
+		}
+		j++
+	}
+	return "", 0, false
+}
+
+func writeFindMarkedLine(out *strings.Builder, line, qLow string, qASCII, isTableRow bool, defs *markdownFindDefs) {
 	if _, _, ok := findFirstSubstringFold(line, qLow, qASCII); !ok {
 		out.WriteString(line)
 		return
@@ -581,7 +798,7 @@ func writeFindMarkedLine(out *strings.Builder, line, qLow string, qASCII, isTabl
 			}
 			i++
 		case '!':
-			if end, ok := findMarkdownImageSpanEnd(line, i); ok {
+			if end, ok := findMarkdownImageSpanEnd(line, i, defs); ok {
 				flushPlain(i)
 				out.WriteString(line[i:end])
 				i = end
@@ -596,17 +813,37 @@ func writeFindMarkedLine(out *strings.Builder, line, qLow string, qASCII, isTabl
 					j += 2
 					continue
 				}
-				if line[j] == '[' || line[j] == ']' {
+				if line[j] == '[' || line[j] == ']' || (isTableRow && line[j] == '|') {
 					break
 				}
 				j++
 			}
-			if j > i+1 && j+2 < len(line) && line[j] == ']' && line[j+1] == '[' && line[j+2] == ']' {
-				flushPlain(i)
-				out.WriteString(line[i : j+3])
-				i = j + 3
-				segStart = i
-				continue
+			if j > i+1 && j < len(line) && line[j] == ']' {
+				if j+2 < len(line) && line[j+1] == '[' && line[j+2] == ']' {
+					flushPlain(i)
+					out.WriteString(line[i : j+3])
+					i = j + 3
+					segStart = i
+					continue
+				}
+				inner := line[i+1 : j]
+				followedByInline := j+1 < len(line) && hasClosedMarkdownParen(line, j+1)
+				nextLabel, _, followedByBracket := scanMarkdownBracketLabel(line, j+1)
+				if !followedByInline && !followedByBracket && defs.hasLinkRef(inner) {
+					flushPlain(i)
+					out.WriteString(line[i : j+1])
+					i = j + 1
+					segStart = i
+					continue
+				}
+				isFullRef := followedByBracket && defs.hasLinkRef(nextLabel)
+				if !followedByInline && !isFullRef && len(inner) > 1 && inner[0] == '^' && defs.hasFootnote(inner[1:]) {
+					flushPlain(i)
+					out.WriteString(line[i : j+1])
+					i = j + 1
+					segStart = i
+					continue
+				}
 			}
 			i++
 		case ']':
@@ -684,11 +921,12 @@ func findFollowUpDirectiveSpanEnd(line string, start int) (int, bool) {
 	return next, true
 }
 
-func findMarkdownImageSpanEnd(line string, start int) (int, bool) {
+func findMarkdownImageSpanEnd(line string, start int, defs *markdownFindDefs) (int, bool) {
 	if start+1 >= len(line) || line[start] != '!' || line[start+1] != '[' {
 		return 0, false
 	}
 	depth := 1
+	hasNested := false
 	j := start + 2
 	for j < len(line) && depth > 0 {
 		if line[j] == '\\' && j+1 < len(line) {
@@ -698,47 +936,55 @@ func findMarkdownImageSpanEnd(line string, start int) (int, bool) {
 		switch line[j] {
 		case '[':
 			depth++
+			hasNested = true
 		case ']':
 			depth--
 		}
 		j++
 	}
-	if depth != 0 || j >= len(line) {
+	if depth != 0 {
 		return 0, false
 	}
-	switch line[j] {
-	case '(':
-		pDepth := 1
-		k := j + 1
-		for k < len(line) && pDepth > 0 {
-			if line[k] == '\\' && k+1 < len(line) {
-				k += 2
-				continue
+	if j < len(line) {
+		switch line[j] {
+		case '(':
+			pDepth := 1
+			k := j + 1
+			for k < len(line) && pDepth > 0 {
+				if line[k] == '\\' && k+1 < len(line) {
+					k += 2
+					continue
+				}
+				switch line[k] {
+				case '(':
+					pDepth++
+				case ')':
+					pDepth--
+				}
+				k++
 			}
-			switch line[k] {
-			case '(':
-				pDepth++
-			case ')':
-				pDepth--
+			if pDepth == 0 {
+				return k, true
 			}
-			k++
+		case '[':
+			k := j + 1
+			for k < len(line) {
+				if line[k] == '\\' && k+1 < len(line) {
+					k += 2
+					continue
+				}
+				if line[k] == '[' {
+					break
+				}
+				if line[k] == ']' {
+					return k + 1, true
+				}
+				k++
+			}
 		}
-		if pDepth != 0 {
-			return 0, false
-		}
-		return k, true
-	case '[':
-		k := j + 1
-		for k < len(line) {
-			if line[k] == '\\' && k+1 < len(line) {
-				k += 2
-				continue
-			}
-			if line[k] == ']' {
-				return k + 1, true
-			}
-			k++
-		}
+	}
+	if !hasNested && defs.hasLinkRef(line[start+2:j-1]) {
+		return j, true
 	}
 	return 0, false
 }

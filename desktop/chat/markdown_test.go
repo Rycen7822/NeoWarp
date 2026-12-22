@@ -1828,3 +1828,142 @@ func TestCycle6FindMarksPreserveReferenceDefinitionsAndLinks(t *testing.T) {
 		}
 	})
 }
+
+func TestCycle7FindMarksShortcutRefsFootnotesAndMultilineDefs(t *testing.T) {
+	tok := testChatTokens()
+
+	t.Run("shortcut-ref-link-and-bracketed-prose-under-find", func(t *testing.T) {
+		src := strings.Join([]string{
+			"See [Go docs] and [other docs] plus plain docs.",
+			"",
+			"[go  docs]: https://go.dev/doc/",
+		}, "\n")
+		marked := injectFindMarks(src, "docs")
+		if !strings.Contains(marked, "See [Go docs] and [other <mark>docs</mark>] plus plain <mark>docs</mark>.") {
+			t.Fatalf("shortcut ref link or bracketed prose mishandled:\n%s", marked)
+		}
+		if !strings.Contains(marked, "[go  docs]: https://go.dev/doc/") {
+			t.Fatalf("link ref def corrupted:\n%s", marked)
+		}
+
+		state := NewSessionState("s-find-shortcut-link", "FindShortcutLink")
+		state.AppendRow(NewMessageRow("m1", "t1", RoleAssistant, "[Go docs]\n\n[go  docs]: https://go.dev/doc/", false))
+		state.Find.Open.Set(true)
+		state.Find.Query.Set("docs")
+
+		tt := ui.NewTester(func() {
+			ChatView(ChatViewProps{Tokens: tok, State: state})
+		}, 800, 600)
+		defer tt.Close()
+		tt.Frame()
+
+		if tt.HasText("[Go docs]") {
+			t.Fatalf("shortcut ref link leaked raw syntax under Find: texts=%v", tt.Texts())
+		}
+		r, ok := tt.Find("Go docs")
+		if !ok {
+			t.Fatalf("missing rendered shortcut ref link text: texts=%v", tt.Texts())
+		}
+		tt.ClickAt(ui.Point{X: r.X + min(r.W/2, 12), Y: r.Y + r.H/2})
+		tt.Frame()
+		if opened := tt.OpenedURLs(); len(opened) != 1 || opened[0] != "https://go.dev/doc/" {
+			t.Fatalf("shortcut ref link click under Find opened %q, want [https://go.dev/doc/]", opened)
+		}
+	})
+
+	t.Run("shortcut-ref-image-and-multiline-link-def-under-find", func(t *testing.T) {
+		src := strings.Join([]string{
+			"Review arch below:",
+			"",
+			"![arch]",
+			"",
+			"[arch]:",
+			"  https://example.com/arch.png",
+			`  "Arch Diagram"`,
+			"",
+			"[Note]:",
+			"Remember to inspect arch later.",
+		}, "\n")
+		marked := injectFindMarks(src, "arch")
+		if !strings.Contains(marked, "Review <mark>arch</mark> below:") {
+			t.Fatalf("expected prose match marked:\n%s", marked)
+		}
+		if !strings.Contains(marked, "\n![arch]\n") {
+			t.Fatalf("shortcut ref image corrupted:\n%s", marked)
+		}
+		if !strings.Contains(marked, "[arch]:\n  https://example.com/arch.png\n  \"Arch Diagram\"") {
+			t.Fatalf("multiline link ref def corrupted:\n%s", marked)
+		}
+		if !strings.Contains(marked, "Remember to inspect <mark>arch</mark> later.") {
+			t.Fatalf("non-def prose after bracket-colon line should highlight:\n%s", marked)
+		}
+
+		state := NewSessionState("s-find-shortcut-img", "FindShortcutImg")
+		bmp := ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 24, 24)))
+		loader := func(u string) (ui.ImageSource, error) { return bmp, nil }
+		state.AppendRow(NewMessageRow("m1", "t1", RoleAssistant, src, false))
+		state.Find.Open.Set(true)
+		state.Find.Query.Set("arch")
+
+		tt := ui.NewTester(func() {
+			ChatView(ChatViewProps{Tokens: tok, State: state, LoadImage: loader})
+		}, 800, 600)
+		defer tt.Close()
+
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			tt.Frame()
+			if _, ok := tt.Find("View image: Arch Diagram"); ok {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if _, ok := tt.Find("View image: Arch Diagram"); !ok {
+			t.Fatalf("Find broke shortcut ref image with multiline def: texts=%v", tt.Texts())
+		}
+		if tt.HasText("![arch]") {
+			t.Fatalf("shortcut ref image leaked raw syntax under Find: texts=%v", tt.Texts())
+		}
+	})
+
+	t.Run("footnote-ref-and-url-or-prose-defs-under-find", func(t *testing.T) {
+		src := strings.Join([]string{
+			"Read docs carefully[^docs][^extra] and check [^undef].",
+			"",
+			"[^docs]: https://go.dev/doc/",
+			"[^extra]: Detailed docs explanation.",
+		}, "\n")
+		marked := injectFindMarks(src, "docs")
+		if !strings.Contains(marked, "Read <mark>docs</mark> carefully[^docs][^extra] and check [^undef].") {
+			t.Fatalf("footnote ref handling corrupted line:\n%s", marked)
+		}
+		if !strings.Contains(marked, "[^docs]: https://go.dev/doc/") {
+			t.Fatalf("single-token URL footnote def corrupted:\n%s", marked)
+		}
+		if !strings.Contains(marked, "[^extra]: Detailed <mark>docs</mark> explanation.") {
+			t.Fatalf("footnote body prose should still highlight:\n%s", marked)
+		}
+		markedUndef := injectFindMarks(src, "undef")
+		if !strings.Contains(markedUndef, "check [^<mark>undef</mark>].") {
+			t.Fatalf("undefined footnote-like brackets should still highlight:\n%s", markedUndef)
+		}
+
+		state := NewSessionState("s-find-footnote", "FindFootnote")
+		state.AppendRow(NewMessageRow("m1", "t1", RoleAssistant, src, false))
+		state.Find.Open.Set(true)
+		state.Find.Query.Set("docs")
+
+		tt := ui.NewTester(func() {
+			ChatView(ChatViewProps{Tokens: tok, State: state})
+		}, 800, 600)
+		defer tt.Close()
+		tt.Frame()
+
+		if tt.HasText("[^docs]") || tt.HasText("[^extra]") {
+			t.Fatalf("defined footnote ref leaked raw syntax under Find: texts=%v", tt.Texts())
+		}
+		if !tt.HasText("https://go.dev/doc/") || !tt.HasText("Detailed docs explanation.") {
+			t.Fatalf("expected footnote definitions rendered under Find: texts=%v", tt.Texts())
+		}
+	})
+}
