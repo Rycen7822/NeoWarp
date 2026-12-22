@@ -169,6 +169,7 @@ type Shell struct {
 	livestreamMu        sync.Mutex
 	livestreamReg       *livestream.Registry
 	livestreamSuspended atomic.Bool
+	surfaceDeactGen     atomic.Uint64
 	liveUIPolicy        *ui.Signal[openui.LivePolicy]
 	windowPaused        *ui.Signal[bool]
 
@@ -188,9 +189,11 @@ type Shell struct {
 	pendingSurfaceMu         sync.Mutex
 	pendingBoards            []bothome.BoardRecord
 	pendingBoardsSeq         uint64
+	pendingBoardsGen         uint64
 	hasPendingBoards         bool
 	pendingWarehouse         []bothome.WarehouseSummary
 	pendingWarehouseSeq      uint64
+	pendingWarehouseGen      uint64
 	hasPendingWarehouse      bool
 	pendingLivePolicy        openui.LivePolicy
 	pendingLivePolicySeq     uint64

@@ -1123,7 +1123,11 @@ func (b *DesktopBridge) handleBoardSync(ctx context.Context, raw json.RawMessage
 		}
 	}
 	boardsCopy := slices.Clone(params.Boards)
+	deactGen := b.sh.surfaceDeactGen.Load()
 	return postUIResult(b, ctx, func() (map[string]any, error) {
+		if b.sh.surfaceDeactGen.Load() != deactGen {
+			return map[string]any{"ok": true, "count": 0}, nil
+		}
 		if len(boardsCopy) > 0 {
 			b.sh.livestreamSuspended.Store(false)
 		}

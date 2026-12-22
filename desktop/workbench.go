@@ -449,6 +449,8 @@ func (sh *Shell) DeactivateAllOptional(ctx context.Context) error {
 	if sh.toasts != nil {
 		sh.toasts.Clear()
 	}
+	sh.livestreamSuspended.Store(true)
+	sh.surfaceDeactGen.Add(1)
 	if sh.rightBoardOpen != nil {
 		sh.rightBoardOpen.Set(false)
 	}
@@ -469,7 +471,6 @@ func (sh *Shell) DeactivateAllOptional(ctx context.Context) error {
 	sh.clearPendingSurfaceUI()
 	sh.wb.boardsHydrated.Store(false)
 	sh.wb.projectsLoaded.Store(false)
-	sh.livestreamSuspended.Store(true)
 	err := sh.wb.ade.DeactivateAllOptional(ctx)
 	sh.closeLivestreamRegistry()
 	switch sh.inspector.Peek() {
@@ -1290,8 +1291,10 @@ func (sh *Shell) flushPendingSurfaceUI() {
 		return
 	}
 	sh.pendingSurfaceMu.Lock()
-	boardsList, hasBoards, boardsSeq := sh.pendingBoards, sh.hasPendingBoards, sh.pendingBoardsSeq
-	whList, hasWH, whSeq := sh.pendingWarehouse, sh.hasPendingWarehouse, sh.pendingWarehouseSeq
+	boardsList, hasBoards := sh.pendingBoards, sh.hasPendingBoards
+	boardsSeq, boardsGen := sh.pendingBoardsSeq, sh.pendingBoardsGen
+	whList, hasWH := sh.pendingWarehouse, sh.hasPendingWarehouse
+	whSeq, whGen := sh.pendingWarehouseSeq, sh.pendingWarehouseGen
 	pol, hasPol, polSeq := sh.pendingLivePolicy, sh.hasPendingLivePolicy, sh.pendingLivePolicySeq
 	winPaused, hasWinPaused := sh.pendingWindowPaused, sh.hasPendingWindowPaused
 	fns := sh.pendingSurfaceFns
@@ -1310,10 +1313,12 @@ func (sh *Shell) flushPendingSurfaceUI() {
 	if hasPol && sh.liveUIPolicy != nil && !sh.closed.Load() && sh.livePolicySeq.Load() == polSeq {
 		sh.liveUIPolicy.Set(pol)
 	}
-	if hasBoards && sh.boardsSig != nil && !sh.closed.Load() && sh.boardsSyncSeq.Load() == boardsSeq {
+	if hasBoards && sh.boardsSig != nil && !sh.closed.Load() && !sh.livestreamSuspended.Load() &&
+		sh.surfaceDeactGen.Load() == boardsGen && sh.boardsSyncSeq.Load() == boardsSeq {
 		sh.boardsSig.Set(boardsList)
 	}
-	if hasWH && sh.warehouseSig != nil && !sh.closed.Load() && sh.warehouseSyncSeq.Load() == whSeq {
+	if hasWH && sh.warehouseSig != nil && !sh.closed.Load() && !sh.livestreamSuspended.Load() &&
+		sh.surfaceDeactGen.Load() == whGen && sh.warehouseSyncSeq.Load() == whSeq {
 		sh.warehouseSig.Set(whList)
 	}
 	for _, fn := range fns {
@@ -1349,6 +1354,18 @@ func (sh *Shell) postSurfaceUI(fn func()) {
 	}
 	sh.pendingSurfaceMu.Unlock()
 	sh.uiCtx.Post(sh.flushPendingSurfaceUI)
+}
+
+func (sh *Shell) postSurfaceUIForGen(expectedDeactGen uint64, fn func()) {
+	if sh == nil || fn == nil || sh.closed.Load() || sh.surfaceDeactGen.Load() != expectedDeactGen {
+		return
+	}
+	sh.postSurfaceUI(func() {
+		if sh.surfaceDeactGen.Load() != expectedDeactGen {
+			return
+		}
+		fn()
+	})
 }
 
 func (sh *Shell) postLivePolicyUI(policy openui.LivePolicy) {
@@ -1393,44 +1410,60 @@ func (sh *Shell) postWindowPausedUI(paused bool) {
 	sh.uiCtx.Post(sh.flushPendingSurfaceUI)
 }
 
-func (sh *Shell) postBoardsSnapshotUI(list []bothome.BoardRecord, expectedSeq uint64) {
-	if sh == nil || sh.closed.Load() || sh.boardsSig == nil {
+func (sh *Shell) postBoardsSnapshotUI(list []bothome.BoardRecord, expectedSeq, expectedDeactGen uint64) {
+	if sh == nil || sh.closed.Load() || sh.boardsSig == nil || sh.livestreamSuspended.Load() {
+		return
+	}
+	if sh.surfaceDeactGen.Load() != expectedDeactGen || sh.boardsSyncSeq.Load() != expectedSeq {
 		return
 	}
 	cloned := slices.Clone(list)
 	if sh.uiCtx.Post(func() {
-		if !sh.closed.Load() && sh.boardsSig != nil && sh.boardsSyncSeq.Load() == expectedSeq {
+		if !sh.closed.Load() && sh.boardsSig != nil && !sh.livestreamSuspended.Load() &&
+			sh.surfaceDeactGen.Load() == expectedDeactGen && sh.boardsSyncSeq.Load() == expectedSeq {
 			sh.boardsSig.Set(cloned)
 		}
 	}) {
 		return
 	}
 	sh.pendingSurfaceMu.Lock()
-	if !sh.closed.Load() && (!sh.hasPendingBoards || expectedSeq >= sh.pendingBoardsSeq) {
+	if !sh.closed.Load() && !sh.livestreamSuspended.Load() &&
+		sh.surfaceDeactGen.Load() == expectedDeactGen && sh.boardsSyncSeq.Load() == expectedSeq &&
+		(!sh.hasPendingBoards || expectedDeactGen > sh.pendingBoardsGen ||
+			(expectedDeactGen == sh.pendingBoardsGen && expectedSeq >= sh.pendingBoardsSeq)) {
 		sh.pendingBoards = cloned
 		sh.pendingBoardsSeq = expectedSeq
+		sh.pendingBoardsGen = expectedDeactGen
 		sh.hasPendingBoards = true
 	}
 	sh.pendingSurfaceMu.Unlock()
 	sh.uiCtx.Post(sh.flushPendingSurfaceUI)
 }
 
-func (sh *Shell) postWarehouseSnapshotUI(list []bothome.WarehouseSummary, expectedSeq uint64) {
-	if sh == nil || sh.closed.Load() || sh.warehouseSig == nil {
+func (sh *Shell) postWarehouseSnapshotUI(list []bothome.WarehouseSummary, expectedSeq, expectedDeactGen uint64) {
+	if sh == nil || sh.closed.Load() || sh.warehouseSig == nil || sh.livestreamSuspended.Load() {
+		return
+	}
+	if sh.surfaceDeactGen.Load() != expectedDeactGen || sh.warehouseSyncSeq.Load() != expectedSeq {
 		return
 	}
 	cloned := slices.Clone(list)
 	if sh.uiCtx.Post(func() {
-		if !sh.closed.Load() && sh.warehouseSig != nil && sh.warehouseSyncSeq.Load() == expectedSeq {
+		if !sh.closed.Load() && sh.warehouseSig != nil && !sh.livestreamSuspended.Load() &&
+			sh.surfaceDeactGen.Load() == expectedDeactGen && sh.warehouseSyncSeq.Load() == expectedSeq {
 			sh.warehouseSig.Set(cloned)
 		}
 	}) {
 		return
 	}
 	sh.pendingSurfaceMu.Lock()
-	if !sh.closed.Load() && (!sh.hasPendingWarehouse || expectedSeq >= sh.pendingWarehouseSeq) {
+	if !sh.closed.Load() && !sh.livestreamSuspended.Load() &&
+		sh.surfaceDeactGen.Load() == expectedDeactGen && sh.warehouseSyncSeq.Load() == expectedSeq &&
+		(!sh.hasPendingWarehouse || expectedDeactGen > sh.pendingWarehouseGen ||
+			(expectedDeactGen == sh.pendingWarehouseGen && expectedSeq >= sh.pendingWarehouseSeq)) {
 		sh.pendingWarehouse = cloned
 		sh.pendingWarehouseSeq = expectedSeq
+		sh.pendingWarehouseGen = expectedDeactGen
 		sh.hasPendingWarehouse = true
 	}
 	sh.pendingSurfaceMu.Unlock()
@@ -1441,6 +1474,10 @@ func (sh *Shell) refreshBoardsAndWarehouseOnConnect(client *ipc.Client) {
 	if sh == nil || client == nil || client.Closed() || sh.closed.Load() {
 		return
 	}
+	deactGen := sh.surfaceDeactGen.Load()
+	if sh.livestreamSuspended.Load() {
+		return
+	}
 	if sh.wb != nil {
 		sh.wb.boardsHydrated.Store(true)
 	}
@@ -1448,19 +1485,34 @@ func (sh *Shell) refreshBoardsAndWarehouseOnConnect(client *ipc.Client) {
 	boardSeq := sh.boardsSyncSeq.Add(1)
 	whSeq := sh.warehouseSyncSeq.Add(1)
 	go func() {
+		if sh.closed.Load() || sh.livestreamSuspended.Load() || sh.surfaceDeactGen.Load() != deactGen {
+			return
+		}
 		ctx, cancel := sh.surfaceRPCCtx(8 * time.Second)
 		defer cancel()
 		if list, err := rpcCli.ListBoards(ctx); err == nil {
-			sh.postBoardsSnapshotUI(list, boardSeq)
+			sh.postBoardsSnapshotUI(list, boardSeq, deactGen)
 		}
 		if tpls, err := rpcCli.ListWarehouse(ctx, "", "", ""); err == nil {
-			sh.postWarehouseSnapshotUI(tpls, whSeq)
+			sh.postWarehouseSnapshotUI(tpls, whSeq, deactGen)
 		}
 	}()
 }
 
 func (sh *Shell) refreshBoardsAsync() {
 	if sh == nil || sh.closed.Load() || sh.boardsSig == nil {
+		return
+	}
+	deactGen := sh.surfaceDeactGen.Load()
+	if sh.livestreamSuspended.Load() {
+		return
+	}
+	sh.refreshBoardsForGenAsync(deactGen)
+}
+
+func (sh *Shell) refreshBoardsForGenAsync(deactGen uint64) {
+	if sh == nil || sh.closed.Load() || sh.boardsSig == nil ||
+		sh.livestreamSuspended.Load() || sh.surfaceDeactGen.Load() != deactGen {
 		return
 	}
 	seq := sh.boardsSyncSeq.Add(1)
@@ -1470,6 +1522,9 @@ func (sh *Shell) refreshBoardsAsync() {
 	}
 	dataDir := resolveDataDir(sh.cfg.DataDir)
 	go func() {
+		if sh.closed.Load() || sh.livestreamSuspended.Load() || sh.surfaceDeactGen.Load() != deactGen {
+			return
+		}
 		var list []bothome.BoardRecord
 		var err error
 		if client != nil && !client.Closed() {
@@ -1484,12 +1539,24 @@ func (sh *Shell) refreshBoardsAsync() {
 		if err != nil {
 			return
 		}
-		sh.postBoardsSnapshotUI(list, seq)
+		sh.postBoardsSnapshotUI(list, seq, deactGen)
 	}()
 }
 
 func (sh *Shell) refreshWarehouseAsync(botID string) {
 	if sh == nil || sh.closed.Load() || sh.warehouseSig == nil {
+		return
+	}
+	deactGen := sh.surfaceDeactGen.Load()
+	if sh.livestreamSuspended.Load() {
+		return
+	}
+	sh.refreshWarehouseForGenAsync(botID, deactGen)
+}
+
+func (sh *Shell) refreshWarehouseForGenAsync(botID string, deactGen uint64) {
+	if sh == nil || sh.closed.Load() || sh.warehouseSig == nil ||
+		sh.livestreamSuspended.Load() || sh.surfaceDeactGen.Load() != deactGen {
 		return
 	}
 	seq := sh.warehouseSyncSeq.Add(1)
@@ -1504,6 +1571,9 @@ func (sh *Shell) refreshWarehouseAsync(botID string) {
 		botHome = sh.botFolderForID(cleanBot)
 	}
 	go func() {
+		if sh.closed.Load() || sh.livestreamSuspended.Load() || sh.surfaceDeactGen.Load() != deactGen {
+			return
+		}
 		var list []bothome.WarehouseSummary
 		var err error
 		if client != nil && !client.Closed() {
@@ -1516,7 +1586,7 @@ func (sh *Shell) refreshWarehouseAsync(botID string) {
 		if err != nil {
 			return
 		}
-		sh.postWarehouseSnapshotUI(list, seq)
+		sh.postWarehouseSnapshotUI(list, seq, deactGen)
 	}()
 }
 
@@ -1611,16 +1681,20 @@ func (sh *Shell) toggleBoardCollapsedAsync(boardID string, collapsed bool) {
 	if !sh.hasSurfaceDaemon() {
 		return
 	}
+	deactGen := sh.surfaceDeactGen.Load()
 	go func() {
 		ctx, cancel := sh.surfaceRPCCtx(10 * time.Second)
 		defer cancel()
 		c := collapsed
 		updated, err := sh.wb.ade.UpdateBoardMeta(ctx, BoardUpdateMetaRequest{ID: cleanID, Collapsed: &c})
-		if err != nil {
-			sh.refreshBoardsAsync()
+		if sh.surfaceDeactGen.Load() != deactGen {
 			return
 		}
-		sh.postSurfaceUI(func() {
+		if err != nil {
+			sh.refreshBoardsForGenAsync(deactGen)
+			return
+		}
+		sh.postSurfaceUIForGen(deactGen, func() {
 			sh.upsertBoardRecordUI(updated)
 		})
 	}()
@@ -1632,15 +1706,19 @@ func (sh *Shell) editBoardStateAsync(boardID, fieldKey string, value any, expect
 	if cleanID == "" || cleanField == "" || !sh.hasSurfaceDaemon() {
 		return
 	}
+	deactGen := sh.surfaceDeactGen.Load()
 	go func() {
 		ctx, cancel := sh.surfaceRPCCtx(10 * time.Second)
 		defer cancel()
 		updated, err := sh.wb.ade.EditBoard(ctx, cleanID, cleanField, value, expectedRev)
-		if err != nil {
-			sh.refreshBoardsAsync()
+		if sh.surfaceDeactGen.Load() != deactGen {
 			return
 		}
-		sh.postSurfaceUI(func() {
+		if err != nil {
+			sh.refreshBoardsForGenAsync(deactGen)
+			return
+		}
+		sh.postSurfaceUIForGen(deactGen, func() {
 			sh.upsertBoardRecordUI(updated)
 		})
 	}()
@@ -1651,14 +1729,17 @@ func (sh *Shell) unpinBoardAsync(boardID string) {
 	if cleanID == "" || !sh.hasSurfaceDaemon() {
 		return
 	}
+	deactGen := sh.surfaceDeactGen.Load()
 	go func() {
 		ctx, cancel := sh.surfaceRPCCtx(10 * time.Second)
 		defer cancel()
 		if _, err := sh.wb.ade.UnpinBoard(ctx, cleanID); err != nil {
-			sh.refreshBoardsAsync()
+			if sh.surfaceDeactGen.Load() == deactGen {
+				sh.refreshBoardsForGenAsync(deactGen)
+			}
 			return
 		}
-		sh.postSurfaceUI(func() {
+		sh.postSurfaceUIForGen(deactGen, func() {
 			if sh.boardsSig != nil {
 				cur := sh.boardsSig.Peek()
 				next := make([]bothome.BoardRecord, 0, len(cur))
@@ -1797,6 +1878,7 @@ func (sh *Shell) openWarehouseTemplate(templateID, botID, sessionID string, pinD
 	cleanBot := strings.TrimSpace(botID)
 	cleanSess := strings.TrimSpace(sessionID)
 	if pinDirectly {
+		deactGen := sh.surfaceDeactGen.Load()
 		go func() {
 			ctx, cancel := sh.surfaceRPCCtx(10 * time.Second)
 			defer cancel()
@@ -1805,10 +1887,10 @@ func (sh *Shell) openWarehouseTemplate(templateID, botID, sessionID string, pinD
 				SessionID:     cleanSess,
 				FromWarehouse: cleanTpl,
 			})
-			if err != nil {
+			if err != nil || sh.surfaceDeactGen.Load() != deactGen {
 				return
 			}
-			sh.postSurfaceUI(func() {
+			sh.postSurfaceUIForGen(deactGen, func() {
 				sh.upsertBoardRecordUI(pinned)
 				sh.SetRightBoardOpen(true)
 			})
@@ -1877,6 +1959,7 @@ func (sh *Shell) saveWarehouseTemplateAsync(
 		return
 	}
 	cleanBot := strings.TrimSpace(botID)
+	deactGen := sh.surfaceDeactGen.Load()
 	go func() {
 		ctx, cancel := sh.surfaceRPCCtx(10 * time.Second)
 		defer cancel()
@@ -1892,7 +1975,7 @@ func (sh *Shell) saveWarehouseTemplateAsync(
 		if err != nil {
 			return
 		}
-		sh.refreshWarehouseAsync(cleanBot)
+		sh.refreshWarehouseForGenAsync(cleanBot, deactGen)
 	}()
 }
 
@@ -1901,12 +1984,13 @@ func (sh *Shell) deleteWarehouseTemplateAsync(templateID string) {
 	if cleanID == "" || !sh.hasSurfaceDaemon() {
 		return
 	}
+	deactGen := sh.surfaceDeactGen.Load()
 	go func() {
 		ctx, cancel := sh.surfaceRPCCtx(10 * time.Second)
 		defer cancel()
 		if _, err := sh.wb.ade.DeleteWarehouseTemplate(ctx, cleanID); err != nil {
 			return
 		}
-		sh.refreshWarehouseAsync("")
+		sh.refreshWarehouseForGenAsync("", deactGen)
 	}()
 }

@@ -715,6 +715,7 @@ func (sh *Shell) pinCanvasToBoardAsync(sess *chatui.SessionState, canvasID, boar
 		return
 	}
 	botID := sh.resolveBotIDForSession(sess)
+	deactGen := sh.surfaceDeactGen.Load()
 	go func() {
 		ctx, cancel := sh.surfaceRPCCtx(10 * time.Second)
 		defer cancel()
@@ -727,10 +728,12 @@ func (sh *Shell) pinCanvasToBoardAsync(sess *chatui.SessionState, canvasID, boar
 			OpenUISource: openuiSource,
 		})
 		if err != nil {
-			sh.setChatNotice(sess, err.Error())
+			if sh.surfaceDeactGen.Load() == deactGen {
+				sh.setChatNotice(sess, err.Error())
+			}
 			return
 		}
-		sh.postSurfaceUI(func() {
+		sh.postSurfaceUIForGen(deactGen, func() {
 			sh.upsertBoardRecordUI(pinned)
 			sh.SetRightBoardOpen(true)
 			curCanvasID := ""

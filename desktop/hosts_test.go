@@ -2002,6 +2002,14 @@ func TestDeactivateAllOptionalClosesBoardDockAndShellCloseIdempotent(t *testing.
 	if err := store.Save(context.Background(), st); err != nil {
 		t.Fatalf("store.Save: %v", err)
 	}
+	if _, err := bothome.PinBoard(dataDir, bothome.BoardRecord{
+		ID:           "b-live",
+		Title:        "Live Board",
+		OpenUISource: `root = Stack([Text("LIVE-BOARD-ACTIVE")])`,
+		Revision:     1,
+	}); err != nil {
+		t.Fatalf("PinBoard: %v", err)
+	}
 
 	sh, err := NewShell(ShellConfig{
 		DataDir:     dataDir,
@@ -2017,12 +2025,6 @@ func TestDeactivateAllOptionalClosesBoardDockAndShellCloseIdempotent(t *testing.
 	tt := ui.NewTester(sh.View, 1280, 760)
 	defer tt.Close()
 
-	sh.boardsSig.Set([]bothome.BoardRecord{{
-		ID:           "b-live",
-		Title:        "Live Board",
-		OpenUISource: `root = Stack([Text("LIVE-BOARD-ACTIVE")])`,
-		Revision:     1,
-	}})
 	if !waitUntilFrame(tt, 2*time.Second, func() bool { return tt.HasText("LIVE-BOARD-ACTIVE") }) {
 		t.Fatalf("expected restored Right Board Dock visible, texts=%v", tt.Texts())
 	}
@@ -2032,9 +2034,25 @@ func TestDeactivateAllOptionalClosesBoardDockAndShellCloseIdempotent(t *testing.
 		t.Fatalf("terminal.list before deactivate failed: %v", err)
 	}
 
+	staleGen := sh.surfaceDeactGen.Load()
+	staleSeq := sh.boardsSyncSeq.Add(1)
+	sh.refreshBoardsAsync()
 	if err := sh.DeactivateAllOptional(context.Background()); err != nil {
 		t.Fatalf("DeactivateAllOptional: %v", err)
 	}
+	staleBoards := []bothome.BoardRecord{{
+		ID:           "b-stale",
+		Title:        "Stale Board",
+		OpenUISource: `root = Stack([Text("STALE-BOARD-LEAK")])`,
+		Revision:     1,
+	}}
+	sh.postBoardsSnapshotUI(staleBoards, staleSeq, staleGen)
+	sh.postBoardsSnapshotUI(staleBoards, sh.boardsSyncSeq.Load(), staleGen)
+	sh.refreshBoardsAsync()
+	sh.refreshBoardsForGenAsync(staleGen)
+	sh.postSurfaceUIForGen(staleGen, func() {
+		sh.upsertBoardRecordUI(staleBoards[0])
+	})
 	tt.Frame()
 	if sh.rightBoardOpen.Peek() || len(sh.boardsSig.Peek()) != 0 {
 		t.Fatalf("DeactivateAllOptional must close Right Board Dock and clear boards: open=%v count=%d",
@@ -2051,6 +2069,13 @@ func TestDeactivateAllOptionalClosesBoardDockAndShellCloseIdempotent(t *testing.
 	}
 
 	sh.SetRightBoardOpen(true)
+	sh.postBoardsSnapshotUI(staleBoards, sh.boardsSyncSeq.Load(), staleGen)
+	if !waitUntilFrame(tt, 2*time.Second, func() bool { return tt.HasText("LIVE-BOARD-ACTIVE") }) {
+		t.Fatalf("expected reopened Right Board Dock to hydrate live board, texts=%v", tt.Texts())
+	}
+	if tt.HasText("STALE-BOARD-LEAK") {
+		t.Fatalf("stale pre-deactivation board leaked after reopen, texts=%v", tt.Texts())
+	}
 	if _, err := toolHandler(context.Background(), "terminal.list", nil); err != nil {
 		t.Fatalf("terminal.list after re-opening board dock failed: %v", err)
 	}
