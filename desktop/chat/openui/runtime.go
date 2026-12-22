@@ -500,6 +500,26 @@ func (rt *Runtime) StateSnapshot() map[string]any {
 	return out
 }
 
+func (rt *Runtime) ExistingFormFieldValue(formName, fieldName string) (any, bool) {
+	if rt == nil || strings.TrimSpace(fieldName) == "" {
+		return nil, false
+	}
+	rt.mu.RLock()
+	defer rt.mu.RUnlock()
+	if formName == "" {
+		if fv, ok := rt.pageFields[fieldName]; ok {
+			return fv.Value, true
+		}
+		return nil, false
+	}
+	if fields := rt.formFields[formName]; fields != nil {
+		if fv, ok := fields[fieldName]; ok {
+			return fv.Value, true
+		}
+	}
+	return nil, false
+}
+
 func (rt *Runtime) SeedFormField(formName, fieldName string, val any, componentType, boundVar string) {
 	if rt == nil || strings.TrimSpace(fieldName) == "" {
 		return

@@ -1249,6 +1249,16 @@ func boundVarName(raw any) string {
 	return ""
 }
 
+func resolveFormPropVal(rt *Runtime, formName, fieldName string, raw any) any {
+	if _, bound := raw.(BindingRef); bound {
+		return resolveBoundVal(rt, raw)
+	}
+	if existing, ok := rt.ExistingFormFieldValue(formName, fieldName); ok {
+		return existing
+	}
+	return raw
+}
+
 func bindPropSignal[T comparable](rt *Runtime, raw any, conv func(any) T) (*ui.Signal[T], func(T)) {
 	return bindPropSignalWithSync(rt, raw, conv, nil)
 }
@@ -1259,7 +1269,17 @@ func bindPropSignalWithSync[T comparable](
 	conv func(any) T,
 	onSync func(T),
 ) (*ui.Signal[T], func(T)) {
-	sig := ui.NewSignal(conv(resolveBoundVal(rt, raw)))
+	return bindFormPropSignal(rt, "", "", raw, conv, onSync)
+}
+
+func bindFormPropSignal[T comparable](
+	rt *Runtime,
+	formName, fieldName string,
+	raw any,
+	conv func(any) T,
+	onSync func(T),
+) (*ui.Signal[T], func(T)) {
+	sig := ui.NewSignal(conv(resolveFormPropVal(rt, formName, fieldName, raw)))
 	br, bound := raw.(BindingRef)
 	if bound {
 		stateSig := rt.Signal(br.Var)
@@ -1783,7 +1803,7 @@ func (rc *renderCtx) renderInputNode(node *ComponentNode, formName string, multi
 		compType = "textarea"
 	}
 	bvar := boundVarName(node.Props["value"])
-	valSig, writeVal := bindPropSignalWithSync(rc.rt, node.Props["value"], concatStringJS, func(v string) {
+	valSig, writeVal := bindFormPropSignal(rc.rt, formName, name, node.Props["value"], concatStringJS, func(v string) {
 		rc.rt.syncFormFieldQuiet(formName, name, v, compType)
 	})
 	rc.rt.SeedFormField(formName, name, valSig.Peek(), compType, bvar)
@@ -1844,7 +1864,7 @@ func (rc *renderCtx) renderInputNode(node *ComponentNode, formName string, multi
 func (rc *renderCtx) renderSelectNode(node *ComponentNode, formName string) {
 	name := propString(node, "name")
 	bvar := boundVarName(node.Props["value"])
-	curSig, writeCur := bindPropSignalWithSync(rc.rt, node.Props["value"], concatStringJS, func(v string) {
+	curSig, writeCur := bindFormPropSignal(rc.rt, formName, name, node.Props["value"], concatStringJS, func(v string) {
 		rc.rt.syncFormFieldQuiet(formName, name, v, "select")
 	})
 	rc.rt.SeedFormField(formName, name, curSig.Peek(), "select", bvar)
@@ -1893,7 +1913,7 @@ func (rc *renderCtx) renderBoolControlNode(node *ComponentNode, formName string,
 		comp = "toggle"
 	}
 	bvar := boundVarName(node.Props["checked"])
-	checkedSig, writeChecked := bindPropSignalWithSync(rc.rt, node.Props["checked"], toBool, func(v bool) {
+	checkedSig, writeChecked := bindFormPropSignal(rc.rt, formName, name, node.Props["checked"], toBool, func(v bool) {
 		rc.rt.syncFormFieldQuiet(formName, name, v, comp)
 	})
 	rc.rt.SeedFormField(formName, name, checkedSig.Peek(), comp, bvar)

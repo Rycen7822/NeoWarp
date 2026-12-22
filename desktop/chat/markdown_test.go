@@ -1645,3 +1645,82 @@ func TestMarkdownLinkSafetyBlocksUnsafeSchemes(t *testing.T) {
 		t.Fatalf("safe markdown links opened = %q, want %q", opened, want)
 	}
 }
+
+func TestCycle5FindMarksSkipFollowUpAndGitHubAlerts(t *testing.T) {
+	tok := testChatTokens()
+
+	t.Run("followup-directive-survives-find-marks", func(t *testing.T) {
+		src := "Fix the error first.\n\n:followup[Explain error]{prompt=\"Explain the error in detail\"} :followup[Followup now]"
+		if got := injectFindMarks(src, "error"); !strings.Contains(got, "Fix the <mark>error</mark> first.") ||
+			!strings.Contains(got, `:followup[Explain error]{prompt="Explain the error in detail"}`) {
+			t.Fatalf("injectFindMarks(error) corrupted followup directive: %q", got)
+		}
+		if got := injectFindMarks(src, "followup"); !strings.Contains(got, ":followup[Explain error]") ||
+			!strings.Contains(got, ":followup[Followup now]") {
+			t.Fatalf("injectFindMarks(followup) broke directive prefix: %q", got)
+		}
+
+		state := NewSessionState("s-find-followup", "FindFollowUp")
+		var gotPrompt string
+		state.OnFollowUp = func(prompt string) { gotPrompt = prompt }
+		state.AppendRow(NewMessageRow("m1", "t1", RoleAssistant, src, false))
+		state.Find.Open.Set(true)
+		state.Find.Query.Set("error")
+
+		tt := ui.NewTester(func() {
+			ChatView(ChatViewProps{Tokens: tok, State: state})
+		}, 800, 600)
+		defer tt.Close()
+		tt.Frame()
+
+		if err := tt.Click("Explain error"); err != nil {
+			t.Fatalf("click followup chip under Find: %v (texts=%v)", err, tt.Texts())
+		}
+		tt.Frame()
+		if gotPrompt != "Explain the error in detail" {
+			t.Fatalf("followup prompt got %q want %q", gotPrompt, "Explain the error in detail")
+		}
+
+		state.Find.Query.Set("followup")
+		tt.Frame()
+		if _, ok := tt.Find("Followup now"); !ok {
+			t.Fatalf("searching followup destroyed directive chip: texts=%v", tt.Texts())
+		}
+	})
+
+	t.Run("github-alert-markers-survive-find-marks", func(t *testing.T) {
+		src := strings.Join([]string{
+			"> [!NOTE]",
+			"> Please note this detail.",
+			"",
+			">  [!warning]  ",
+			"> A warning message.",
+		}, "\n")
+		markedNote := injectFindMarks(src, "note")
+		if !strings.HasPrefix(markedNote, "> [!NOTE]\n> Please <mark>note</mark> this detail.") {
+			t.Fatalf("injectFindMarks(note) corrupted alert marker: %q", markedNote)
+		}
+		markedWarn := injectFindMarks(src, "warning")
+		if !strings.Contains(markedWarn, ">  [!warning]  \n> A <mark>warning</mark> message.") {
+			t.Fatalf("injectFindMarks(warning) corrupted alert marker: %q", markedWarn)
+		}
+
+		state := NewSessionState("s-find-alert", "FindAlert")
+		state.AppendRow(NewMessageRow("m1", "t1", RoleAssistant, "> [!NOTE]\n> Please note this detail.", false))
+		state.Find.Open.Set(true)
+		state.Find.Query.Set("note")
+
+		tt := ui.NewTester(func() {
+			ChatView(ChatViewProps{Tokens: tok, State: state})
+		}, 800, 600)
+		defer tt.Close()
+		tt.Frame()
+
+		if _, ok := tt.Find("Alert Note"); !ok {
+			t.Fatalf("Find query collapsed GitHub Alert callout: texts=%v", tt.Texts())
+		}
+		if tt.HasText("[!NOTE]") {
+			t.Fatalf("raw alert marker leaked into UI under Find: texts=%v", tt.Texts())
+		}
+	})
+}

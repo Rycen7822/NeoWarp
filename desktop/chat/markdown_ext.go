@@ -83,6 +83,21 @@ func isMarkdownTableDelimiterLine(trimmed string) bool {
 	return hasDashCell
 }
 
+func isMarkdownAlertMarkerLine(trimmed string) bool {
+	if !strings.HasPrefix(trimmed, ">") {
+		return false
+	}
+	rest := strings.Trim(trimmed[1:], " \t\r")
+	if len(rest) < 6 || rest[0] != '[' || rest[1] != '!' || rest[len(rest)-1] != ']' {
+		return false
+	}
+	switch strings.ToUpper(rest[2 : len(rest)-1]) {
+	case "NOTE", "TIP", "IMPORTANT", "WARNING", "CAUTION":
+		return true
+	}
+	return false
+}
+
 func isMarkdownThematicBreakLine(trimmed string) bool {
 	if len(trimmed) < 3 {
 		return false
@@ -305,7 +320,7 @@ func injectFindMarks(src, query string) string {
 				continue
 			}
 		}
-		if isMarkdownTableDelimiterLine(trimmed) || isMarkdownThematicBreakLine(trimmed) {
+		if isMarkdownTableDelimiterLine(trimmed) || isMarkdownThematicBreakLine(trimmed) || isMarkdownAlertMarkerLine(trimmed) {
 			out.WriteString(ln)
 			continue
 		}
@@ -447,6 +462,15 @@ func writeFindMarkedLine(out *strings.Builder, line, qLow string, qASCII, isTabl
 				continue
 			}
 			i++
+		case ':':
+			if end, ok := findFollowUpDirectiveSpanEnd(line, i); ok {
+				flushPlain(i)
+				out.WriteString(line[i:end])
+				i = end
+				segStart = i
+				continue
+			}
+			i++
 		case '!':
 			if end, ok := findMarkdownImageSpanEnd(line, i); ok {
 				flushPlain(i)
@@ -489,6 +513,25 @@ func writeFindMarkedLine(out *strings.Builder, line, qLow string, qASCII, isTabl
 		}
 	}
 	flushPlain(len(line))
+}
+
+func findFollowUpDirectiveSpanEnd(line string, start int) (int, bool) {
+	const prefix = ":followup["
+	if !strings.HasPrefix(line[start:], prefix) {
+		return 0, false
+	}
+	pos := start + len(prefix)
+	labelEnd := strings.IndexByte(line[pos:], ']')
+	if labelEnd < 0 {
+		return 0, false
+	}
+	next := pos + labelEnd + 1
+	if next < len(line) && line[next] == '{' {
+		if _, endPos, ok := parseFollowUpAttrBlock(line, next); ok {
+			next = endPos
+		}
+	}
+	return next, true
 }
 
 func findMarkdownImageSpanEnd(line string, start int) (int, bool) {

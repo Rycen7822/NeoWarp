@@ -3861,3 +3861,165 @@ func TestCycle4OpenUIRemountValidationPollingAndStaticTable(t *testing.T) {
 		assertOpenUIReactiveClean(t, tt)
 	})
 }
+
+func TestCycle5UnboundFormHydrationAndIconButtonValidation(t *testing.T) {
+	lib := DefaultNeoWarpLibrary()
+	tokens := testOpenUITokens()
+
+	t.Run("unbound-controls-survive-scale-doc-and-tab-rebuilds", func(t *testing.T) {
+		src := strings.Join([]string{
+			`root = Form("signup", [`,
+			`  Tabs([`,
+			`    TabItem("step1", "Step 1", [`,
+			`      Input("email", "you@example.com", "", {required: true}),`,
+			`      Select("tier", [SelectItem("pro", "Pro"), SelectItem("free", "Free")], "pro"),`,
+			`      Checkbox("agree", "Agree", false),`,
+			`      RadioGroup("env", [SelectItem("prod", "Prod"), SelectItem("dev", "Dev")], "prod", true, "Env"),`,
+			`      Button("Submit", Action([@ToAssistant("submitted")]))`,
+			`    ]),`,
+			`    TabItem("step2", "Step 2", [Text("Summary")])`,
+			`  ], "step1")`,
+			`])`,
+		}, "\n")
+		doc := ParseBatch(lib, src)
+		rt := NewRuntime(nil)
+		rt.SyncDocument(doc)
+		scaleSig := ui.NewSignal(100)
+		var actions []ActionEvent
+
+		tt := ui.NewTester(func() {
+			ui.Dynamic(func() {
+				_ = scaleSig.Get()
+				RenderDocument(RenderProps{
+					Tokens:  tokens,
+					Doc:     doc,
+					Runtime: rt,
+					OnAction: func(ev ActionEvent) {
+						actions = append(actions, ev)
+					},
+				})
+			})
+		}, 700, 520)
+		defer tt.Close()
+		tt.Frame()
+
+		if err := tt.Click("email"); err != nil {
+			t.Fatalf("focus email: %v", err)
+		}
+		tt.Type("alice@example.com")
+		tt.Frame()
+		if err := tt.Click("Free"); err != nil {
+			t.Fatalf("click Free: %v", err)
+		}
+		tt.Frame()
+		if err := tt.Click("Agree"); err != nil {
+			t.Fatalf("click Agree: %v", err)
+		}
+		tt.Frame()
+		if err := tt.Click("Dev"); err != nil {
+			t.Fatalf("click Dev: %v", err)
+		}
+		tt.Frame()
+
+		scaleSig.Set(110)
+		tt.Frame()
+		rt.SyncDocument(ParseBatch(lib, src))
+		tt.Frame()
+
+		if err := tt.Click("Step 2"); err != nil {
+			t.Fatalf("click Step 2: %v", err)
+		}
+		tt.Frame()
+		if err := tt.Click("Step 1"); err != nil {
+			t.Fatalf("click Step 1: %v", err)
+		}
+		tt.Frame()
+
+		if !rt.ValidateForm("signup") {
+			t.Fatalf("ValidateForm failed for hydrated unbound required Input")
+		}
+		if err := tt.Click("email"); err != nil {
+			t.Fatalf("refocus email after rebuild: %v", err)
+		}
+		tt.Type("!")
+		tt.Frame()
+		if err := tt.Click("Agree"); err != nil {
+			t.Fatalf("click Agree after rebuild: %v", err)
+		}
+		tt.Frame()
+		if err := tt.Click("Dev"); err != nil {
+			t.Fatalf("click Dev to deselect after rebuild: %v", err)
+		}
+		tt.Frame()
+		if err := tt.Click("Submit"); err != nil {
+			t.Fatalf("click Submit: %v", err)
+		}
+		tt.Frame()
+		if len(actions) != 1 {
+			t.Fatalf("expected 1 submit action after rebuilds, got %d (%+v)", len(actions), actions)
+		}
+		snap, _ := actions[0].FormState["signup"].(map[string]any)
+		if got, _ := snap["email"].(map[string]any)["value"].(string); !strings.Contains(got, "alice@example.com") || !strings.Contains(got, "!") {
+			t.Fatalf("hydrated Input should retain alice@example.com when edited after rebuild, got %q", got)
+		}
+		if got := snap["tier"].(map[string]any)["value"]; got != "free" {
+			t.Fatalf("submitted tier=%v want free", got)
+		}
+		if got := snap["agree"].(map[string]any)["value"]; got != false {
+			t.Fatalf("hydrated Checkbox should toggle true->false on click after rebuild, got %v", got)
+		}
+		if got := snap["env"].(map[string]any)["value"]; got != "" {
+			t.Fatalf("hydrated RadioGroup should deselect dev->\"\" on click after rebuild, got %v", got)
+		}
+		assertOpenUIReactiveClean(t, tt)
+	})
+
+	t.Run("icon-button-without-action-validates-form", func(t *testing.T) {
+		src := strings.Join([]string{
+			`$email = ""`,
+			`root = Form("signup", [`,
+			`  Input("email", "you@example.com", $email, {required: true}),`,
+			`  IconButton("send", "Send", null, "primary")`,
+			`])`,
+		}, "\n")
+		doc := ParseBatch(lib, src)
+		rt := NewRuntime(nil)
+		rt.SyncDocument(doc)
+		var actions []ActionEvent
+
+		tt := ui.NewTester(func() {
+			RenderDocument(RenderProps{
+				Tokens:  tokens,
+				Doc:     doc,
+				Runtime: rt,
+				OnAction: func(ev ActionEvent) {
+					actions = append(actions, ev)
+				},
+			})
+		}, 600, 320)
+		defer tt.Close()
+		tt.Frame()
+
+		if err := tt.Click("Send"); err != nil {
+			t.Fatalf("click Send (invalid): %v", err)
+		}
+		tt.Frame()
+		if len(actions) != 0 {
+			t.Fatalf("IconButton bypassed form validation on empty required field: actions=%+v", actions)
+		}
+
+		if err := tt.Click("email"); err != nil {
+			t.Fatalf("focus email: %v", err)
+		}
+		tt.Type("ok@example.com")
+		tt.Frame()
+		if err := tt.Click("Send"); err != nil {
+			t.Fatalf("click Send (valid): %v", err)
+		}
+		tt.Frame()
+		if len(actions) != 1 || actions[0].Type != "continue_conversation" {
+			t.Fatalf("expected valid IconButton submit to emit continue_conversation, got %+v", actions)
+		}
+		assertOpenUIReactiveClean(t, tt)
+	})
+}

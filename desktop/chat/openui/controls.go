@@ -130,7 +130,7 @@ func (rc *renderCtx) renderSliderNode(node *ComponentNode, formName string) {
 		}
 		return minV
 	}
-	valSig, writeVal := bindPropSignalWithSync(rc.rt, node.Props["value"], conv, func(v float64) {
+	valSig, writeVal := bindFormPropSignal(rc.rt, formName, name, node.Props["value"], conv, func(v float64) {
 		rc.rt.syncFormFieldQuiet(formName, name, v, "slider")
 	})
 	rc.rt.SeedFormField(formName, name, valSig.Peek(), "slider", bvar)
@@ -187,10 +187,10 @@ func (rc *renderCtx) renderRangeSliderNode(node *ComponentNode, formName string)
 		}
 		return maxV
 	}
-	lowSig, writeLow := bindPropSignalWithSync(rc.rt, node.Props["low"], convLow, func(v float64) {
+	lowSig, writeLow := bindFormPropSignal(rc.rt, formName, name+"_low", node.Props["low"], convLow, func(v float64) {
 		rc.rt.syncFormFieldQuiet(formName, name+"_low", v, "range_slider")
 	})
-	highSig, writeHigh := bindPropSignalWithSync(rc.rt, node.Props["high"], convHigh, func(v float64) {
+	highSig, writeHigh := bindFormPropSignal(rc.rt, formName, name+"_high", node.Props["high"], convHigh, func(v float64) {
 		rc.rt.syncFormFieldQuiet(formName, name+"_high", v, "range_slider")
 	})
 	rc.rt.SeedFormField(formName, name+"_low", lowSig.Peek(), "range_slider", lowVar)
@@ -252,7 +252,7 @@ func (rc *renderCtx) renderNumberInputNode(node *ComponentNode, formName string)
 		}
 		return 0
 	}
-	valSig, writeVal := bindPropSignalWithSync(rc.rt, node.Props["value"], conv, func(v float64) {
+	valSig, writeVal := bindFormPropSignal(rc.rt, formName, name, node.Props["value"], conv, func(v float64) {
 		rc.rt.syncFormFieldQuiet(formName, name, v, "number_input")
 	})
 	rc.rt.SeedFormField(formName, name, valSig.Peek(), "number_input", bvar)
@@ -300,7 +300,7 @@ func (rc *renderCtx) renderStepperNode(node *ComponentNode, formName string) {
 		}
 		return minV
 	}
-	valSig, writeVal := bindPropSignalWithSync(rc.rt, node.Props["value"], conv, func(v float64) {
+	valSig, writeVal := bindFormPropSignal(rc.rt, formName, name, node.Props["value"], conv, func(v float64) {
 		rc.rt.syncFormFieldQuiet(formName, name, v, "stepper")
 	})
 	rc.rt.SeedFormField(formName, name, valSig.Peek(), "stepper", bvar)
@@ -337,7 +337,7 @@ func (rc *renderCtx) renderDatePickerNode(node *ComponentNode, formName string) 
 		label = name
 	}
 	bvar := boundVarName(node.Props["value"])
-	dateSig := ui.NewSignal(parseTimeOrNow(resolveBoundVal(rc.rt, node.Props["value"])))
+	dateSig := ui.NewSignal(parseTimeOrNow(resolveFormPropVal(rc.rt, formName, name, node.Props["value"])))
 	if bvar != "" {
 		stateSig := rc.rt.Signal(bvar)
 		ui.Watch(
@@ -380,8 +380,8 @@ func (rc *renderCtx) renderDateRangePickerNode(node *ComponentNode, formName str
 	}
 	startVar := boundVarName(node.Props["start"])
 	endVar := boundVarName(node.Props["end"])
-	initStart := parseTimeOrNow(resolveBoundVal(rc.rt, node.Props["start"]))
-	initEnd := parseTimeOrNow(resolveBoundVal(rc.rt, node.Props["end"]))
+	initStart := parseTimeOrNow(resolveFormPropVal(rc.rt, formName, name+"_start", node.Props["start"]))
+	initEnd := parseTimeOrNow(resolveFormPropVal(rc.rt, formName, name+"_end", node.Props["end"]))
 	if initEnd.Before(initStart) {
 		initEnd = initStart
 	}
@@ -471,7 +471,7 @@ func (rc *renderCtx) renderRatingNode(node *ComponentNode, formName string) {
 		}
 		return 0
 	}
-	valSig, _ := bindPropSignalWithSync(rc.rt, node.Props["value"], conv, func(v int) {
+	valSig, _ := bindFormPropSignal(rc.rt, formName, name, node.Props["value"], conv, func(v int) {
 		rc.rt.syncFormFieldQuiet(formName, name, float64(v), "rating")
 	})
 	rc.rt.SeedFormField(formName, name, float64(valSig.Peek()), "rating", bvar)
@@ -511,7 +511,7 @@ func (rc *renderCtx) renderColorPickerNode(node *ComponentNode, formName string)
 	}
 	bvar := boundVarName(node.Props["value"])
 	fallback := ot.t.Palette.UIAccentFill()
-	initColor := colorFromTokenString(concatStringJS(resolveBoundVal(rc.rt, node.Props["value"])), fallback)
+	initColor := colorFromTokenString(concatStringJS(resolveFormPropVal(rc.rt, formName, name, node.Props["value"])), fallback)
 	colSig := ui.NewSignal(initColor)
 	if bvar != "" {
 		stateSig := rc.rt.Signal(bvar)
@@ -566,7 +566,7 @@ func (rc *renderCtx) renderComboboxNode(node *ComponentNode, formName string) {
 			}
 			return v
 		}
-		selSig, _ := bindPropSignalWithSync(rc.rt, node.Props["value"], toDisplay, func(lbl string) {
+		selSig, _ := bindFormPropSignal(rc.rt, formName, name, node.Props["value"], toDisplay, func(lbl string) {
 			val := lbl
 			if mapped, ok := labelToVal[lbl]; ok {
 				val = mapped
@@ -629,7 +629,7 @@ func (rc *renderCtx) renderSegmentedControlNode(node *ComponentNode, formName st
 		return
 	}
 	bvar := boundVarName(node.Props["value"])
-	curSig, writeCur := bindPropSignalWithSync(rc.rt, node.Props["value"], func(raw any) string {
+	curSig, writeCur := bindFormPropSignal(rc.rt, formName, name, node.Props["value"], func(raw any) string {
 		if v := concatStringJS(raw); v != "" {
 			return v
 		}
@@ -689,7 +689,7 @@ func (rc *renderCtx) renderRadioGroupNode(node *ComponentNode, formName string) 
 	opts := extractSelectOptions(node.Props["items"])
 	allowDeselect := toBool(node.Props["allowDeselect"])
 	bvar := boundVarName(node.Props["value"])
-	curSig, writeCur := bindPropSignalWithSync(rc.rt, node.Props["value"], concatStringJS, func(v string) {
+	curSig, writeCur := bindFormPropSignal(rc.rt, formName, name, node.Props["value"], concatStringJS, func(v string) {
 		rc.rt.syncFormFieldQuiet(formName, name, v, "radio_group")
 	})
 	rc.rt.SeedFormField(formName, name, curSig.Peek(), "radio_group", bvar)
@@ -774,7 +774,7 @@ func (rc *renderCtx) renderChoiceNode(node *ComponentNode, formName string) {
 	allowDeselect := toBool(node.Props["allowDeselect"])
 	showNote := toBool(node.Props["note"])
 	bvar := boundVarName(node.Props["value"])
-	curSig, writeCur := bindPropSignalWithSync(rc.rt, node.Props["value"], concatStringJS, func(v string) {
+	curSig, writeCur := bindFormPropSignal(rc.rt, formName, name, node.Props["value"], concatStringJS, func(v string) {
 		rc.rt.syncFormFieldQuiet(formName, name, v, "choice")
 	})
 	rc.rt.SeedFormField(formName, name, curSig.Peek(), "choice", bvar)
@@ -784,9 +784,13 @@ func (rc *renderCtx) renderChoiceNode(node *ComponentNode, formName string) {
 	}
 	choiceKey := rc.widgetKey(node, name)
 	chState := getOrCreateWidgetState(rc.rt, choiceKey, func() *choiceWidgetState {
+		initNote := ""
+		if existing, ok := rc.rt.ExistingFormFieldValue(formName, name+"_note"); ok {
+			initNote = concatStringJS(existing)
+		}
 		return &choiceWidgetState{
 			collapsedSig: ui.NewSignal(false),
-			noteSig:      ui.NewSignal(""),
+			noteSig:      ui.NewSignal(initNote),
 		}
 	})
 	collapsedSig := chState.collapsedSig
@@ -967,7 +971,7 @@ func (rc *renderCtx) renderChipsNode(node *ComponentNode, formName string) {
 	}
 
 	if !multi {
-		curSig, writeCur := bindPropSignalWithSync(rc.rt, node.Props["value"], concatStringJS, func(v string) {
+		curSig, writeCur := bindFormPropSignal(rc.rt, formName, name, node.Props["value"], concatStringJS, func(v string) {
 			rc.rt.syncFormFieldQuiet(formName, name, v, "chips")
 		})
 		rc.rt.SeedFormField(formName, name, curSig.Peek(), "chips", bvar)
@@ -995,7 +999,7 @@ func (rc *renderCtx) renderChipsNode(node *ComponentNode, formName string) {
 		return
 	}
 
-	selectedSig := ui.NewSignalFunc(extractMultiValues(resolveBoundVal(rc.rt, node.Props["value"])), nil)
+	selectedSig := ui.NewSignalFunc(extractMultiValues(resolveFormPropVal(rc.rt, formName, name, node.Props["value"])), nil)
 	if bvar != "" {
 		stateSig := rc.rt.Signal(bvar)
 		ui.WatchFunc(
@@ -1054,7 +1058,7 @@ func (rc *renderCtx) renderOptionCardsNode(node *ComponentNode, formName string)
 	multi := toBool(node.Props["multi"])
 	bvar := boundVarName(node.Props["value"])
 
-	selectedSig := ui.NewSignalFunc(extractMultiValues(resolveBoundVal(rc.rt, node.Props["value"])), nil)
+	selectedSig := ui.NewSignalFunc(extractMultiValues(resolveFormPropVal(rc.rt, formName, name, node.Props["value"])), nil)
 	if bvar != "" {
 		stateSig := rc.rt.Signal(bvar)
 		ui.WatchFunc(
@@ -1173,7 +1177,7 @@ func (rc *renderCtx) renderMultiToggleGroupNode(node *ComponentNode, formName st
 	if asSwitch {
 		compType = "switch_group"
 	}
-	selectedSig := ui.NewSignalFunc(extractMultiValues(resolveBoundVal(rc.rt, node.Props["value"])), nil)
+	selectedSig := ui.NewSignalFunc(extractMultiValues(resolveFormPropVal(rc.rt, formName, name, node.Props["value"])), nil)
 	if bvar != "" {
 		stateSig := rc.rt.Signal(bvar)
 		ui.WatchFunc(
@@ -1418,6 +1422,9 @@ func (rc *renderCtx) renderIconButtonNode(node *ComponentNode, formName string) 
 				return
 			}
 			rc.rt.DispatchAction(plan, formName, rc.onAction)
+			return
+		}
+		if !rc.rt.ValidateForm(formName) {
 			return
 		}
 		rc.rt.DispatchAction(&ActionPlan{
