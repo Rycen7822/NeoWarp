@@ -1,0 +1,257 @@
+package bots
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	_ "modernc.org/sqlite"
+
+	"github.com/Rycen7822/NeoWarp/core/bots/home"
+	"github.com/Rycen7822/NeoWarp/platform/store/migrations"
+)
+
+func openBotsManagerTestDB(t *testing.T) *sql.DB {
+	t.Helper()
+	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "bots.db"))
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	db.SetMaxOpenConns(1)
+	for _, p := range []string{"PRAGMA journal_mode=WAL;", "PRAGMA foreign_keys=ON;"} {
+		if _, err := db.Exec(p); err != nil {
+			t.Fatalf("exec %q: %v", p, err)
+		}
+	}
+	if _, err := migrations.Apply(db); err != nil {
+		t.Fatalf("migrations.Apply: %v", err)
+	}
+	return db
+}
+
+func TestManagerCreateListUpdateAndDefaults(t *testing.T) {
+	ctx := context.Background()
+	db := openBotsManagerTestDB(t)
+	botsRoot := filepath.Join(t.TempDir(), "bots")
+	now := time.Date(2026, 12, 18, 6, 45, 0, 0, time.UTC)
+	mgr := NewManager(db, botsRoot, func() time.Time { return now })
+
+	created, err := mgr.Create(ctx, CreateRequest{
+		Slug:       "reviewer",
+		Agent:      "codex",
+		TemplateID: "code-reviewer",
+		CLIHomeOverrides: map[string]string{
+			"CODEX_HOME": `D:\dev\tool_home\codex`,
+		},
+	})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if created.Name != "Code Reviewer" || created.PermissionMode != "ask" || created.AllowWorkerApprovals {
+		t.Fatalf("unexpected defaults: %+v", created)
+	}
+	if created.CLIHomeOverrides["CODEX_HOME"] != `D:\dev\tool_home\codex` {
+		t.Fatalf("CLIHomeOverrides not preserved: %+v", created.CLIHomeOverrides)
+	}
+	soulBytes, err := os.ReadFile(filepath.Join(created.Folder, "SOUL.md"))
+	if err != nil || !strings.Contains(string(soulBytes), "# Code Reviewer") {
+		t.Fatalf("template SOUL.md missing: (%q, %v)", string(soulBytes), err)
+	}
+	if _, err := mgr.Create(ctx, CreateRequest{Slug: "reviewer", Agent: "codex"}); !errors.Is(err, ErrBotSlugExists) {
+		t.Fatalf("expected ErrBotSlugExists on duplicate slug, got %v", err)
+	}
+
+	userSoul := "# Code Reviewer\n\nCustom user rule.\n"
+	if err := os.WriteFile(filepath.Join(created.Folder, "SOUL.md"), []byte(userSoul), 0o600); err != nil {
+		t.Fatalf("edit SOUL.md: %v", err)
+	}
+	newName := "Strict Reviewer"
+	allowWorker := true
+	paused := true
+	now = now.Add(time.Minute)
+	updated, err := mgr.Update(ctx, created.ID, UpdateRequest{
+		Name:                 &newName,
+		AllowWorkerApprovals: &allowWorker,
+		Paused:               &paused,
+		ReplaceCLIOverrides:  true,
+		CLIHomeOverrides:     map[string]string{"PI_CODING_AGENT_DIR": `D:\dev\tool_home\pi`},
+	})
+	if err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+	if updated.Name != newName || !updated.AllowWorkerApprovals || !updated.Paused {
+		t.Fatalf("unexpected updated bot: %+v", updated)
+	}
+	if updated.CLIHomeOverrides["PI_CODING_AGENT_DIR"] != `D:\dev\tool_home\pi` {
+		t.Fatalf("updated CLIHomeOverrides mismatch: %+v", updated.CLIHomeOverrides)
+	}
+	soulAfter, _ := os.ReadFile(filepath.Join(created.Folder, "SOUL.md"))
+	if string(soulAfter) != userSoul {
+		t.Fatalf("Update overwrote user SOUL.md: %q", string(soulAfter))
+	}
+	agentsMD, _ := os.ReadFile(filepath.Join(created.Folder, "AGENTS.md"))
+	if !strings.Contains(string(agentsMD), "# Strict Reviewer") {
+		t.Fatalf("AGENTS.md not refreshed on Update: %q", string(agentsMD))
+	}
+
+	listed, err := mgr.List(ctx)
+	if err != nil || len(listed) != 1 || listed[0].ID != created.ID {
+		t.Fatalf("List = (%+v, %v)", listed, err)
+	}
+
+	if _, err := mgr.Update(ctx, created.Slug, UpdateRequest{Name: &newName}); err != nil {
+		t.Fatalf("Update via slug: %v", err)
+	}
+	if _, err := mgr.SyncSkills(ctx, created.Slug, "windows"); err != nil {
+		t.Fatalf("SyncSkills via slug: %v", err)
+	}
+	mgr.mu.Lock()
+	lockCount := len(mgr.locks)
+	_, hasCanonical := mgr.locks[created.ID]
+	mgr.mu.Unlock()
+	if lockCount != 1 || !hasCanonical {
+		t.Fatalf("expected ID and slug operations to share canonical lock, got count=%d canonical=%v", lockCount, hasCanonical)
+	}
+}
+
+func TestManagerDeleteSafeTeardownAndForeignHomeRefusal(t *testing.T) {
+	ctx := context.Background()
+	db := openBotsManagerTestDB(t)
+	botsRoot := filepath.Join(t.TempDir(), "bots")
+	now := time.Date(2026, 12, 18, 6, 50, 0, 0, time.UTC)
+	mgr := NewManager(db, botsRoot, func() time.Time { return now })
+
+	bot, err := mgr.Create(ctx, CreateRequest{
+		Slug:  "helper",
+		Name:  "Helper",
+		Agent: "antigravity",
+	})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	ts := now.Format(tsFormat)
+	if _, err := db.Exec(
+		`INSERT INTO bot_items (uid, bot_id, number, title, last_activity_at, created_at, updated_at)
+		 VALUES ('item-1', ?, 1, 'Check CI', ?, ?, ?)`, bot.ID, ts, ts, ts,
+	); err != nil {
+		t.Fatalf("seed child item: %v", err)
+	}
+
+	botJSONPath := filepath.Join(bot.Folder, "bot.json")
+	origBotJSON, err := os.ReadFile(botJSONPath)
+	if err != nil {
+		t.Fatalf("read bot.json: %v", err)
+	}
+	if err := os.WriteFile(botJSONPath, []byte(`{"id":"bot-foreign"}`), 0o600); err != nil {
+		t.Fatalf("tamper bot.json: %v", err)
+	}
+	if err := mgr.Delete(ctx, bot.ID, true); !errors.Is(err, home.ErrHomeNotOwned) {
+		t.Fatalf("Delete on foreign-owned home = %v, want ErrHomeNotOwned", err)
+	}
+	if _, err := mgr.Get(ctx, bot.ID); err != nil {
+		t.Fatalf("failed ownership check must not delete DB row: %v", err)
+	}
+	if _, err := os.Stat(bot.Folder); err != nil {
+		t.Fatalf("failed ownership check must not delete folder: %v", err)
+	}
+
+	if err := os.WriteFile(botJSONPath, origBotJSON, 0o600); err != nil {
+		t.Fatalf("restore bot.json: %v", err)
+	}
+	if err := mgr.Delete(ctx, bot.ID, true); err != nil {
+		t.Fatalf("Delete owned bot: %v", err)
+	}
+	if _, err := mgr.Get(ctx, bot.ID); !errors.Is(err, ErrBotNotFound) {
+		t.Fatalf("Get after Delete = %v, want ErrBotNotFound", err)
+	}
+	if _, err := os.Stat(bot.Folder); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected bot folder deleted, err=%v", err)
+	}
+	var itemCount int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM bot_items WHERE bot_id = ?`, bot.ID).Scan(&itemCount); err != nil || itemCount != 0 {
+		t.Fatalf("expected cascaded bot_items delete, count=%d err=%v", itemCount, err)
+	}
+}
+
+func TestManagerCreateCleansUpFolderOnDBError(t *testing.T) {
+	ctx := context.Background()
+	db := openBotsManagerTestDB(t)
+	botsRoot := filepath.Join(t.TempDir(), "bots")
+	now := time.Date(2026, 12, 18, 6, 55, 0, 0, time.UTC)
+	ts := now.Format(tsFormat)
+	if _, err := db.Exec(
+		`INSERT INTO bots (id, slug, name, agent, folder, created_at, updated_at)
+		 VALUES ('bot-existing', 'taken-slug', 'Taken', 'codex', 'other', ?, ?)`, ts, ts,
+	); err != nil {
+		t.Fatalf("seed conflicting slug: %v", err)
+	}
+	mgr := NewManager(db, botsRoot, func() time.Time { return now })
+	if _, err := mgr.Create(ctx, CreateRequest{Slug: "taken-slug", Agent: "codex"}); !errors.Is(err, ErrBotSlugExists) {
+		t.Fatalf("expected ErrBotSlugExists, got %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(botsRoot, "taken-slug")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected reserved folder cleaned up on DB conflict, err=%v", err)
+	}
+}
+
+func TestManagerAutonomyFieldsPersistAndPartialUpdate(t *testing.T) {
+	ctx := context.Background()
+	db := openBotsManagerTestDB(t)
+	now := time.Date(2026, 12, 18, 7, 15, 0, 0, time.UTC)
+	mgr := NewManager(db, filepath.Join(t.TempDir(), "bots"), func() time.Time { return now })
+
+	created, err := mgr.Create(ctx, CreateRequest{
+		Slug:                 "auto-bot",
+		Name:                 "Auto Bot",
+		Agent:                "codex",
+		LookAroundEnabled:    true,
+		TidyUpEnabled:        false,
+		SkillLearningEnabled: true,
+	})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if !created.LookAroundEnabled || created.TidyUpEnabled || !created.SkillLearningEnabled {
+		t.Fatalf("Create autonomy flags mismatch: %+v", created)
+	}
+	got, err := mgr.Get(ctx, created.ID)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if !got.LookAroundEnabled || got.TidyUpEnabled || !got.SkillLearningEnabled {
+		t.Fatalf("Get autonomy flags mismatch: %+v", got)
+	}
+
+	tidyOn := true
+	updated, err := mgr.Update(ctx, created.ID, UpdateRequest{TidyUpEnabled: &tidyOn})
+	if err != nil {
+		t.Fatalf("Update(TidyUpEnabled): %v", err)
+	}
+	if !updated.LookAroundEnabled || !updated.TidyUpEnabled || !updated.SkillLearningEnabled {
+		t.Fatalf("partial Update must preserve unspecified autonomy flags: %+v", updated)
+	}
+
+	lookOff := false
+	learnOff := false
+	updated2, err := mgr.Update(ctx, created.ID, UpdateRequest{
+		LookAroundEnabled:    &lookOff,
+		SkillLearningEnabled: &learnOff,
+	})
+	if err != nil {
+		t.Fatalf("Update(disable two): %v", err)
+	}
+	if updated2.LookAroundEnabled || !updated2.TidyUpEnabled || updated2.SkillLearningEnabled {
+		t.Fatalf("expected only LookAround/SkillLearning disabled: %+v", updated2)
+	}
+
+	listed, err := mgr.List(ctx)
+	if err != nil || len(listed) != 1 || listed[0].LookAroundEnabled || !listed[0].TidyUpEnabled || listed[0].SkillLearningEnabled {
+		t.Fatalf("List autonomy flags mismatch: (%+v, %v)", listed, err)
+	}
+}

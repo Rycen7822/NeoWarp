@@ -20,8 +20,8 @@ import (
 
 	_ "modernc.org/sqlite"
 
-	"github.com/Rycen7822/NeoWarp/internal/procutil"
-	"github.com/Rycen7822/NeoWarp/internal/store/migrations"
+	"github.com/Rycen7822/NeoWarp/platform/procutil"
+	"github.com/Rycen7822/NeoWarp/platform/store/migrations"
 )
 
 type targetFactory func(ctx context.Context, req openRequest) (targetInstance, error)

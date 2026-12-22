@@ -1,0 +1,691 @@
+package git
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/Rycen7822/NeoWarp/core/workspace"
+)
+
+func runGitFixture(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("git %s failed: %v\nstderr: %s", strings.Join(args, " "), err, stderr.String())
+	}
+	return stdout.String()
+}
+
+func writeFixtureFile(t *testing.T, root, rel string, content []byte) {
+	t.Helper()
+	abs := filepath.Join(root, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
+		t.Fatalf("mkdir %s: %v", abs, err)
+	}
+	if err := os.WriteFile(abs, content, 0o644); err != nil {
+		t.Fatalf("write %s: %v", abs, err)
+	}
+}
+
+func initTestRepo(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	for _, args := range [][]string{
+		{"init", "-b", "main"},
+		{"config", "user.email", "test@neowarp.dev"},
+		{"config", "user.name", "NeoWarp Test"},
+		{"config", "commit.gpgsign", "false"},
+		{"config", "core.autocrlf", "false"},
+	} {
+		runGitFixture(t, root, args...)
+	}
+	return root
+}
+
+func findDiffByPath(diffs []workspace.FileDiff, p string) (workspace.FileDiff, bool) {
+	for _, d := range diffs {
+		if d.Path == p {
+			return d, true
+		}
+	}
+	return workspace.FileDiff{}, false
+}
+
+func TestLocalServiceStatusDiffWorktreeRenameAndShowBlob(t *testing.T) {
+	ctx := context.Background()
+	root := initTestRepo(t)
+	svc := NewLocalService()
+
+	writeFixtureFile(t, root, "README.md", []byte("line 1\nline 2\nline 3\n"))
+	writeFixtureFile(t, root, "old_name.go", []byte("package demo\n\nfunc Hello() string {\n\treturn \"hi\"\n}\n"))
+	writeFixtureFile(t, root, "pure_rename.txt", []byte("unchanged content\nline two\n"))
+	writeFixtureFile(t, root, "remove_me.txt", []byte("bye\n"))
+	writeFixtureFile(t, root, "asset.bin", []byte{0x89, 0x50, 0x4E, 0x47, 0x00, 0x01, 0x02})
+	runGitFixture(t, root, "add", ".")
+	runGitFixture(t, root, "commit", "-m", "initial")
+
+	writeFixtureFile(t, root, "README.md", []byte("line 1\nline 2 edited\nline 3\nline 4\n"))
+	runGitFixture(t, root, "mv", "old_name.go", "new_name.go")
+	writeFixtureFile(t, root, "new_name.go", []byte("package demo\n\nfunc Hello() string {\n\treturn \"hello\"\n}\n"))
+	runGitFixture(t, root, "mv", "pure_rename.txt", "moved.txt")
+	if err := os.Remove(filepath.Join(root, "remove_me.txt")); err != nil {
+		t.Fatalf("remove remove_me.txt: %v", err)
+	}
+	writeFixtureFile(t, root, "asset.bin", []byte{0x89, 0x50, 0x4E, 0x47, 0x00, 0x09, 0x0A, 0x0B})
+	writeFixtureFile(t, root, "staged_new.go", []byte("package demo\n// staged\n"))
+	runGitFixture(t, root, "add", "staged_new.go")
+	writeFixtureFile(t, root, "untracked/note.txt", []byte("alpha\nbeta\n"))
+	writeFixtureFile(t, root, "untracked/empty.txt", []byte{})
+	writeFixtureFile(t, root, "untracked/blob.dat", []byte{0x01, 0x00, 0x02})
+
+	st, err := svc.Status(ctx, root)
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	if st.Branch != "main" {
+		t.Fatalf("Branch = %q, want main", st.Branch)
+	}
+
+	var sawRenamed, sawUntracked bool
+	for _, e := range st.Entries {
+		if e.Path == "moved.txt" && e.Index == 'R' && e.OrigPath == "pure_rename.txt" {
+			sawRenamed = true
+		}
+		if e.Path == "untracked/note.txt" && e.Index == '?' && e.Worktree == '?' {
+			sawUntracked = true
+		}
+	}
+	if !sawRenamed {
+		t.Fatalf("Status missing renamed entry moved.txt <- pure_rename.txt: %+v", st.Entries)
+	}
+	if !sawUntracked {
+		t.Fatalf("Status missing untracked/note.txt: %+v", st.Entries)
+	}
+
+	diffs, err := svc.DiffWorktree(ctx, root)
+	if err != nil {
+		t.Fatalf("DiffWorktree: %v", err)
+	}
+
+	readme, ok := findDiffByPath(diffs, "README.md")
+	if !ok || readme.Additions != 2 || readme.Deletions != 1 || !strings.Contains(readme.Patch, "+line 2 edited") {
+		t.Fatalf("README.md diff = %+v (ok=%v), want +2 -1", readme, ok)
+	}
+
+	renamed, ok := findDiffByPath(diffs, "new_name.go")
+	if !ok || renamed.OrigPath != "old_name.go" || renamed.Additions != 1 || renamed.Deletions != 1 {
+		t.Fatalf("new_name.go rename diff = %+v (ok=%v), want orig=old_name.go +1 -1", renamed, ok)
+	}
+
+	pureMoved, ok := findDiffByPath(diffs, "moved.txt")
+	if !ok || pureMoved.OrigPath != "pure_rename.txt" || pureMoved.Additions != 0 || pureMoved.Deletions != 0 {
+		t.Fatalf("moved.txt pure rename = %+v (ok=%v), want orig=pure_rename.txt +0 -0", pureMoved, ok)
+	}
+
+	removed, ok := findDiffByPath(diffs, "remove_me.txt")
+	if !ok || removed.Additions != 0 || removed.Deletions != 1 {
+		t.Fatalf("remove_me.txt diff = %+v (ok=%v), want +0 -1", removed, ok)
+	}
+
+	binDiff, ok := findDiffByPath(diffs, "asset.bin")
+	if !ok || !binDiff.Binary || binDiff.Patch != "" {
+		t.Fatalf("asset.bin diff = %+v (ok=%v), want Binary=true", binDiff, ok)
+	}
+
+	stagedNew, ok := findDiffByPath(diffs, "staged_new.go")
+	if !ok || stagedNew.Additions != 2 || stagedNew.Deletions != 0 {
+		t.Fatalf("staged_new.go diff = %+v (ok=%v), want +2 -0", stagedNew, ok)
+	}
+
+	untrackedNote, ok := findDiffByPath(diffs, "untracked/note.txt")
+	if !ok || untrackedNote.Additions != 2 || untrackedNote.Deletions != 0 ||
+		!strings.Contains(untrackedNote.Patch, "+alpha") || !strings.Contains(untrackedNote.Patch, "+beta") {
+		t.Fatalf("untracked/note.txt diff = %+v (ok=%v), want +2 -0", untrackedNote, ok)
+	}
+
+	untrackedEmpty, ok := findDiffByPath(diffs, "untracked/empty.txt")
+	if !ok || untrackedEmpty.Additions != 0 || untrackedEmpty.Binary || untrackedEmpty.Truncated {
+		t.Fatalf("untracked/empty.txt diff = %+v (ok=%v)", untrackedEmpty, ok)
+	}
+
+	untrackedBin, ok := findDiffByPath(diffs, "untracked/blob.dat")
+	if !ok || !untrackedBin.Binary {
+		t.Fatalf("untracked/blob.dat diff = %+v (ok=%v), want Binary=true", untrackedBin, ok)
+	}
+
+	blob, err := svc.ShowBlob(ctx, root, "HEAD:README.md")
+	if err != nil {
+		t.Fatalf("ShowBlob: %v", err)
+	}
+	if string(blob) != "line 1\nline 2\nline 3\n" {
+		t.Fatalf("ShowBlob = %q, want original HEAD content", string(blob))
+	}
+}
+
+func TestLocalServiceDiffMergeBaseAndMissingBaseError(t *testing.T) {
+	ctx := context.Background()
+	root := initTestRepo(t)
+	svc := NewLocalService()
+
+	writeFixtureFile(t, root, "app.go", []byte("base\n"))
+	writeFixtureFile(t, root, "main_only.go", []byte("v1\n"))
+	runGitFixture(t, root, "add", ".")
+	runGitFixture(t, root, "commit", "-m", "base")
+	baseSHA := strings.TrimSpace(runGitFixture(t, root, "rev-parse", "HEAD"))
+
+	runGitFixture(t, root, "checkout", "-b", "feature")
+	writeFixtureFile(t, root, "app.go", []byte("base\nfeature-commit\n"))
+	runGitFixture(t, root, "commit", "-am", "feature commit")
+
+	runGitFixture(t, root, "checkout", "main")
+	writeFixtureFile(t, root, "main_only.go", []byte("v1\nmain-only-advance\n"))
+	runGitFixture(t, root, "commit", "-am", "main advance")
+
+	runGitFixture(t, root, "checkout", "feature")
+	writeFixtureFile(t, root, "app.go", []byte("base\nfeature-commit\nworktree-edit\n"))
+	writeFixtureFile(t, root, "scratch.txt", []byte("new-untracked\n"))
+
+	mb, err := svc.MergeBase(ctx, root, "main")
+	if err != nil {
+		t.Fatalf("MergeBase(main): %v", err)
+	}
+	if mb != baseSHA {
+		t.Fatalf("MergeBase(main) = %q, want %q", mb, baseSHA)
+	}
+
+	diffs, err := svc.DiffMergeBase(ctx, root, "main")
+	if err != nil {
+		t.Fatalf("DiffMergeBase(main): %v", err)
+	}
+
+	if unexpected, found := findDiffByPath(diffs, "main_only.go"); found {
+		t.Fatalf("DiffMergeBase included commit only on main: %+v", unexpected)
+	}
+	appDiff, ok := findDiffByPath(diffs, "app.go")
+	if !ok || appDiff.Additions != 2 || appDiff.Deletions != 0 {
+		t.Fatalf("app.go merge-base diff = %+v (ok=%v), want +2 -0", appDiff, ok)
+	}
+	untracked, ok := findDiffByPath(diffs, "scratch.txt")
+	if !ok || untracked.Additions != 1 || untracked.Deletions != 0 {
+		t.Fatalf("scratch.txt merge-base diff = %+v (ok=%v), want +1 -0", untracked, ok)
+	}
+
+	if _, err := svc.DiffMergeBase(ctx, root, "does-not-exist"); err == nil {
+		t.Fatal("DiffMergeBase(does-not-exist) succeeded, want error")
+	}
+
+	runGitFixture(t, root, "checkout", "--detach", "HEAD")
+	st, err := svc.Status(ctx, root)
+	if err != nil {
+		t.Fatalf("Status(detached): %v", err)
+	}
+	if st.Branch == "" || st.Branch == "HEAD" {
+		t.Fatalf("detached Status Branch = %q, want short SHA", st.Branch)
+	}
+}
+
+func TestLocalServiceUnbornHeadAndBoundedOversizedCollapse(t *testing.T) {
+	ctx := context.Background()
+	root := initTestRepo(t)
+
+	svc, err := NewService(Options{
+		Host: workspace.Host{Kind: workspace.HostLocal, ID: "local"},
+		Limits: SizeLimits{
+			MaxDiffBytes:            4096,
+			MaxReasonableDiffBytes:  2048,
+			MaxCharsPerLine:         120,
+			DiffLineRenderLimit:     50,
+			DeletionLineRenderLimit: 40,
+			AutoCollapseLines:       10,
+			ContextLines:            3,
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+
+	writeFixtureFile(t, root, "small.go", []byte("package a\nfunc A() {}\n"))
+	runGitFixture(t, root, "add", "small.go")
+	writeFixtureFile(t, root, "huge.txt", bytes.Repeat([]byte("0123456789abcdef\n"), 400))
+
+	st, err := svc.Status(ctx, root)
+	if err != nil {
+		t.Fatalf("unborn Status: %v", err)
+	}
+	if st.Branch != "main" {
+		t.Fatalf("unborn Branch = %q, want main", st.Branch)
+	}
+
+	diffs, err := svc.DiffWorktree(ctx, root)
+	if err != nil {
+		t.Fatalf("unborn DiffWorktree: %v", err)
+	}
+	small, ok := findDiffByPath(diffs, "small.go")
+	if !ok || small.Truncated || small.Additions != 2 {
+		t.Fatalf("small.go diff = %+v (ok=%v), want +2 non-truncated", small, ok)
+	}
+	huge, ok := findDiffByPath(diffs, "huge.txt")
+	if !ok || !huge.Truncated || huge.Patch != "" {
+		t.Fatalf("huge.txt diff = %+v (ok=%v), want Truncated=true empty patch", huge, ok)
+	}
+	if dec := svc.EvaluateCollapse(huge); dec.SizeClass != DiffSizeUnrenderable || !dec.AutoCollapse {
+		t.Fatalf("EvaluateCollapse(huge) = %+v, want Unrenderable + AutoCollapse", dec)
+	}
+
+	writeFixtureFile(t, root, "tracked_huge.txt", []byte("start\n"))
+	runGitFixture(t, root, "add", "small.go", "tracked_huge.txt")
+	runGitFixture(t, root, "commit", "-m", "base")
+
+	writeFixtureFile(t, root, "small.go", []byte("package a\nfunc A() int { return 1 }\n"))
+	writeFixtureFile(t, root, "tracked_huge.txt", bytes.Repeat([]byte("abcdefghij0123456789\n"), 300))
+
+	diffs, err = svc.DiffWorktree(ctx, root)
+	if err != nil {
+		t.Fatalf("DiffWorktree(with oversized tracked): %v", err)
+	}
+	small, ok = findDiffByPath(diffs, "small.go")
+	if !ok || small.Truncated || !strings.Contains(small.Patch, "return 1") {
+		t.Fatalf("small.go should remain intact beside oversized file: %+v", small)
+	}
+	trackedHuge, ok := findDiffByPath(diffs, "tracked_huge.txt")
+	if !ok || !trackedHuge.Truncated || trackedHuge.Patch != "" {
+		t.Fatalf("tracked_huge.txt = %+v, want Truncated=true", trackedHuge)
+	}
+
+	runGitFixture(t, root, "add", "tracked_huge.txt")
+	runGitFixture(t, root, "commit", "-m", "huge blob")
+	if _, err := svc.ShowBlob(ctx, root, "HEAD:tracked_huge.txt"); !errors.Is(err, workspace.ErrReviewTooLarge) {
+		t.Fatalf("ShowBlob oversized err = %v, want ErrReviewTooLarge", err)
+	}
+}
+
+func TestEvaluateDiffSizeAndAutogeneratedHeuristics(t *testing.T) {
+	limits := DefaultSizeLimits()
+
+	normal := workspace.FileDiff{
+		Path:      "internal/app/handler.go",
+		Patch:     "diff --git a/internal/app/handler.go b/internal/app/handler.go\n@@ -1,1 +1,2 @@\n package app\n+// ok\n",
+		Additions: 1,
+	}
+	if dec := EvaluateDiffSize(normal, limits); dec.AutoCollapse || dec.SizeClass != DiffSizeNormal {
+		t.Fatalf("normal diff decision = %+v, want Normal/expanded", dec)
+	}
+
+	for _, p := range []string{
+		"go.sum",
+		"web/package-lock.json",
+		"Cargo.lock",
+		"proto/api.pb.generated.go",
+		"api/types.gen.ts",
+		"dist/app.min.js",
+		"src/__generated__/schema.ts",
+		"codegen/client.go",
+		"logs/run.log",
+	} {
+		dec := EvaluateDiffSize(workspace.FileDiff{
+			Path:      p,
+			Patch:     "@@ -1,1 +1,2 @@\n a\n+b\n",
+			Additions: 1,
+		}, limits)
+		if !dec.AutoGenerated || !dec.AutoCollapse {
+			t.Fatalf("path %q decision = %+v, want AutoGenerated+AutoCollapse", p, dec)
+		}
+	}
+
+	headerGen := workspace.FileDiff{
+		Path:      "internal/rpc/types.go",
+		Patch:     "@@ -1,1 +1,2 @@\n+// Code generated by protoc-gen-go. DO NOT EDIT.\n package rpc\n",
+		Additions: 1,
+	}
+	if dec := EvaluateDiffSize(headerGen, limits); !dec.AutoGenerated || !dec.AutoCollapse {
+		t.Fatalf("generated header decision = %+v, want AutoGenerated+AutoCollapse", dec)
+	}
+
+	manyLines := workspace.FileDiff{
+		Path:      "big.go",
+		Patch:     "@@ -1,1 +1,1005 @@\n+x\n",
+		Additions: 1005,
+	}
+	if dec := EvaluateDiffSize(manyLines, limits); !dec.AutoCollapse || dec.SizeClass != DiffSizeLarge {
+		t.Fatalf("manyLines decision = %+v, want Large+AutoCollapse", dec)
+	}
+
+	longLine := workspace.FileDiff{
+		Path:      "minified.json",
+		Patch:     "@@ -0,0 +1,1 @@\n+" + strings.Repeat("a", MaxCharsPerLine+10) + "\n",
+		Additions: 1,
+	}
+	if dec := EvaluateDiffSize(longLine, limits); !dec.AutoCollapse || dec.Reason != UnrenderableLineTooLong {
+		t.Fatalf("longLine decision = %+v, want AutoCollapse + LineTooLong", dec)
+	}
+
+	heavyDel := workspace.FileDiff{
+		Path:      "deleted.go",
+		Patch:     "@@ -1,8001 +0,0 @@\n-x\n",
+		Deletions: DeletionLineRenderLimit + 1,
+	}
+	if dec := EvaluateDiffSize(heavyDel, limits); dec.SizeClass != DiffSizeUnrenderable ||
+		dec.Reason != UnrenderableDiffTooLarge || !dec.AutoCollapse {
+		t.Fatalf("heavyDel decision = %+v, want Unrenderable DiffTooLarge", dec)
+	}
+
+	bin := workspace.FileDiff{Path: "logo.png", Binary: true}
+	if dec := EvaluateDiffSize(bin, limits); dec.SizeClass != DiffSizeUnrenderable ||
+		dec.Reason != UnrenderableBinary || !dec.AutoCollapse {
+		t.Fatalf("binary decision = %+v, want UnrenderableBinary", dec)
+	}
+}
+
+func TestWSLDirectScanRejectionAndRunnerDelegation(t *testing.T) {
+	ctx := context.Background()
+
+	if _, err := NewService(Options{
+		Host: workspace.Host{Kind: workspace.HostWSL, ID: "Ubuntu", Distro: "Ubuntu"},
+	}); !errors.Is(err, ErrRunnerRequired) {
+		t.Fatalf("WSL without runner err = %v, want ErrRunnerRequired", err)
+	}
+	if _, err := NewService(Options{
+		Host: workspace.Host{Kind: workspace.HostRemote, ID: "gpu-01"},
+	}); !errors.Is(err, ErrRunnerRequired) {
+		t.Fatalf("Remote without runner err = %v, want ErrRunnerRequired", err)
+	}
+
+	wslPaths := []string{
+		`\\wsl$\Ubuntu\home\me\repo`,
+		`\\WSL$\Ubuntu\home\me\repo`,
+		`\\wsl.localhost\Ubuntu\home\me\repo`,
+		`//wsl.localhost/Ubuntu/home/me/repo`,
+		`\\?\UNC\wsl.localhost\Ubuntu\home\me\repo`,
+		`\\?\UNC\wsl$\Ubuntu\home\me\repo`,
+	}
+
+	localSvc := NewLocalService()
+	var calls []ExecRequest
+	stubRunner := RunnerExecutorFunc(func(_ context.Context, req ExecRequest) (ExecResult, error) {
+		calls = append(calls, req)
+		return ExecResult{}, nil
+	})
+	wslSvc, err := NewService(Options{
+		Host:   workspace.Host{Kind: workspace.HostWSL, ID: "Ubuntu", Distro: "Ubuntu"},
+		Runner: stubRunner,
+	})
+	if err != nil {
+		t.Fatalf("NewService(WSL): %v", err)
+	}
+
+	for _, svc := range []*Service{localSvc, wslSvc} {
+		for _, badRoot := range wslPaths {
+			if _, err := svc.Status(ctx, badRoot); !errors.Is(err, ErrWSLDirectScanForbidden) {
+				t.Fatalf("Status(%q) on %s err = %v, want ErrWSLDirectScanForbidden", badRoot, svc.Host().Kind, err)
+			}
+			if _, err := svc.DiffWorktree(ctx, badRoot); !errors.Is(err, ErrWSLDirectScanForbidden) {
+				t.Fatalf("DiffWorktree(%q) on %s err = %v, want ErrWSLDirectScanForbidden", badRoot, svc.Host().Kind, err)
+			}
+			if _, err := svc.DiffMergeBase(ctx, badRoot, "main"); !errors.Is(err, ErrWSLDirectScanForbidden) {
+				t.Fatalf("DiffMergeBase(%q) on %s err = %v, want ErrWSLDirectScanForbidden", badRoot, svc.Host().Kind, err)
+			}
+			if _, err := svc.ShowBlob(ctx, badRoot, "HEAD:a.go"); !errors.Is(err, ErrWSLDirectScanForbidden) {
+				t.Fatalf("ShowBlob(%q) on %s err = %v, want ErrWSLDirectScanForbidden", badRoot, svc.Host().Kind, err)
+			}
+		}
+	}
+	if len(calls) != 0 {
+		t.Fatalf("runner invoked %d times for rejected WSL UNC paths, want 0", len(calls))
+	}
+
+	if _, err := wslSvc.Status(ctx, `C:\src\repo`); !errors.Is(err, workspace.ErrForeignPath) {
+		t.Fatalf("WSL Status(C:\\src\\repo) err = %v, want ErrForeignPath", err)
+	}
+
+	var recorded []ExecRequest
+	delegatingRunner := RunnerExecutorFunc(func(_ context.Context, req ExecRequest) (ExecResult, error) {
+		recorded = append(recorded, req)
+		if len(req.Argv) < 2 || req.Argv[0] != "git" {
+			return ExecResult{}, fmt.Errorf("unexpected argv[0]: %v", req.Argv)
+		}
+		if slices.Contains(req.Argv, "-c") && slices.Contains(req.Argv, "/bin/sh") {
+			return ExecResult{}, fmt.Errorf("shell invocation forbidden: %v", req.Argv)
+		}
+		joined := strings.Join(req.Argv, " ")
+		switch {
+		case strings.Contains(joined, "status --porcelain=v1 -b -z"):
+			return ExecResult{
+				Stdout: []byte("## feat...origin/feat [ahead 2, behind 1]\x00M  main.go\x00?? extra.txt\x00"),
+			}, nil
+		case strings.Contains(joined, "status --porcelain=v1 -z"):
+			return ExecResult{Stdout: []byte("M  main.go\x00?? extra.txt\x00")}, nil
+		case strings.Contains(joined, "rev-parse --verify HEAD"):
+			return ExecResult{Stdout: []byte("abc123\n")}, nil
+		case strings.Contains(joined, "merge-base HEAD main"):
+			return ExecResult{Stdout: []byte("deadbeef\n")}, nil
+		case strings.Contains(joined, "diff -M --numstat -z"):
+			return ExecResult{Stdout: []byte("1\t1\tmain.go\x00")}, nil
+		case strings.Contains(joined, "diff --no-index"):
+			return ExecResult{
+				ExitCode: 1,
+				Stdout: []byte(
+					"diff --git a/dev/null b/extra.txt\nnew file mode 100644\n" +
+						"--- /dev/null\n+++ b/extra.txt\n@@ -0,0 +1,1 @@\n+from-wsl\n",
+				),
+			}, nil
+		case strings.Contains(joined, "diff -M --no-color"):
+			return ExecResult{
+				Stdout: []byte(
+					"diff --git a/main.go b/main.go\n--- a/main.go\n+++ b/main.go\n" +
+						"@@ -1,1 +1,1 @@\n-old\n+new\n",
+				),
+			}, nil
+		case strings.Contains(joined, "cat-file blob HEAD:main.go"):
+			return ExecResult{Stdout: []byte("old\n")}, nil
+		default:
+			return ExecResult{}, fmt.Errorf("unexpected git command: %v", req.Argv)
+		}
+	})
+
+	wslExecSvc, err := NewService(Options{
+		Host:   workspace.Host{Kind: workspace.HostWSL, ID: "Ubuntu", Distro: "Ubuntu"},
+		Runner: delegatingRunner,
+	})
+	if err != nil {
+		t.Fatalf("NewService(delegating): %v", err)
+	}
+
+	linuxRoot := "/home/alice/project"
+	st, err := wslExecSvc.Status(ctx, linuxRoot)
+	if err != nil {
+		t.Fatalf("WSL Status: %v", err)
+	}
+	if st.Branch != "feat" || st.Upstream != "origin/feat" || st.Ahead != 2 || st.Behind != 1 || len(st.Entries) != 2 {
+		t.Fatalf("unexpected WSL Status: %+v", st)
+	}
+
+	wtDiffs, err := wslExecSvc.DiffWorktree(ctx, linuxRoot)
+	if err != nil {
+		t.Fatalf("WSL DiffWorktree: %v", err)
+	}
+	if len(wtDiffs) != 2 {
+		t.Fatalf("WSL DiffWorktree len = %d, want 2 (%+v)", len(wtDiffs), wtDiffs)
+	}
+	if extra, ok := findDiffByPath(wtDiffs, "extra.txt"); !ok || extra.Additions != 1 {
+		t.Fatalf("WSL untracked extra.txt = %+v (ok=%v)", extra, ok)
+	}
+
+	mbDiffs, err := wslExecSvc.DiffMergeBase(ctx, linuxRoot, "main")
+	if err != nil {
+		t.Fatalf("WSL DiffMergeBase: %v", err)
+	}
+	if len(mbDiffs) != 2 {
+		t.Fatalf("WSL DiffMergeBase len = %d, want 2", len(mbDiffs))
+	}
+
+	blob, err := wslExecSvc.ShowBlob(ctx, linuxRoot, "HEAD:main.go")
+	if err != nil {
+		t.Fatalf("WSL ShowBlob: %v", err)
+	}
+	if string(blob) != "old\n" {
+		t.Fatalf("WSL ShowBlob = %q, want old\\n", string(blob))
+	}
+
+	for _, req := range recorded {
+		if req.Host.Kind != workspace.HostWSL || req.Host.Distro != "Ubuntu" || req.Root != linuxRoot {
+			t.Fatalf("delegated request had wrong host/root: %+v", req)
+		}
+		if !slices.Contains(req.Env, "GIT_OPTIONAL_LOCKS=0") {
+			t.Fatalf("delegated request missing GIT_OPTIONAL_LOCKS=0: %+v", req.Env)
+		}
+	}
+}
+
+func TestFlagInjectionAndPathValidationGuards(t *testing.T) {
+	ctx := context.Background()
+	svc := NewLocalService()
+	root := t.TempDir()
+
+	for _, badRef := range []string{"", " ", "--all", "-n", "main --all", "main\x00evil", "bad\nref"} {
+		if _, err := svc.DiffMergeBase(ctx, root, badRef); !errors.Is(err, ErrInvalidRef) {
+			t.Fatalf("DiffMergeBase(%q) err = %v, want ErrInvalidRef", badRef, err)
+		}
+	}
+
+	canceledCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := svc.Status(canceledCtx, root); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Status(canceled) err = %v, want context.Canceled", err)
+	}
+
+	for _, badSpec := range []string{
+		"",
+		"-p",
+		"--stat",
+		"HEAD",
+		":file.go",
+		"HEAD:",
+		"-HEAD:file.go",
+		"HEAD:../escape.go",
+		"HEAD:/etc/passwd",
+		`HEAD:C:\windows\win.ini`,
+	} {
+		_, err := svc.ShowBlob(ctx, root, badSpec)
+		if !errors.Is(err, ErrInvalidRef) && !errors.Is(err, ErrInvalidPath) {
+			t.Fatalf("ShowBlob(%q) err = %v, want ErrInvalidRef or ErrInvalidPath", badSpec, err)
+		}
+	}
+}
+
+func TestParseUnifiedDiffHunkEdgeCases(t *testing.T) {
+	raw := strings.Join([]string{
+		`diff --git "a/dir with spaces/old.md" "b/dir with spaces/new.md"`,
+		`similarity index 80%`,
+		`rename from "dir with spaces/old.md"`,
+		`rename to "dir with spaces/new.md"`,
+		`--- "a/dir with spaces/old.md"`,
+		`+++ "b/dir with spaces/new.md"`,
+		`@@ -1,3 +1,3 @@`,
+		` title`,
+		`---- separator`,
+		`++++ separator`,
+		` footer`,
+		``,
+	}, "\n")
+
+	diffs := ParseUnifiedDiff(raw, DefaultSizeLimits())
+	if len(diffs) != 1 {
+		t.Fatalf("parsed %d diffs, want 1", len(diffs))
+	}
+	d := diffs[0]
+	if d.Path != "dir with spaces/new.md" || d.OrigPath != "dir with spaces/old.md" {
+		t.Fatalf("paths = (%q, %q)", d.OrigPath, d.Path)
+	}
+	if d.Additions != 1 || d.Deletions != 1 {
+		t.Fatalf("counts = +%d -%d, want +1 -1 (must count literal ---/+++ lines in hunk)", d.Additions, d.Deletions)
+	}
+}
+
+func TestWorktreeInspectBranchesCloneAndInit(t *testing.T) {
+	ctx := context.Background()
+	svc := NewLocalService()
+
+	plainDir := t.TempDir()
+	t.Setenv("GIT_CEILING_DIRECTORIES", filepath.Dir(plainDir))
+	insp, err := svc.InspectRepo(ctx, plainDir)
+	if err != nil {
+		t.Fatalf("InspectRepo(plain): %v", err)
+	}
+	if insp.IsGit {
+		t.Fatalf("expected non-git dir, got %+v", insp)
+	}
+
+	initDir := filepath.Join(t.TempDir(), "fresh")
+	if err := os.MkdirAll(initDir, 0o755); err != nil {
+		t.Fatalf("mkdir initDir: %v", err)
+	}
+	if err := svc.Init(ctx, initDir, "main"); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	insp, err = svc.InspectRepo(ctx, initDir)
+	if err != nil || !insp.IsGit || insp.Branch != "main" {
+		t.Fatalf("InspectRepo(unborn) = (%+v, %v), want git on main", insp, err)
+	}
+
+	root := initTestRepo(t)
+	writeFixtureFile(t, root, "README.md", []byte("hello\n"))
+	runGitFixture(t, root, "add", ".")
+	runGitFixture(t, root, "commit", "-m", "initial")
+
+	wtDir := filepath.Join(t.TempDir(), "feat-wt")
+	wt, err := svc.AddWorktree(ctx, root, AddWorktreeOptions{
+		Path:         wtDir,
+		Branch:       "feat/worktree",
+		BaseRef:      "main",
+		CreateBranch: true,
+	})
+	if err != nil {
+		t.Fatalf("AddWorktree: %v", err)
+	}
+	if wt.Branch != "feat/worktree" {
+		t.Fatalf("AddWorktree branch = %q, want feat/worktree", wt.Branch)
+	}
+
+	branches, err := svc.ListBranches(ctx, root)
+	if err != nil {
+		t.Fatalf("ListBranches: %v", err)
+	}
+	if branches.DefaultBranch != "main" || !slices.Contains(branches.Branches, "feat/worktree") {
+		t.Fatalf("ListBranches = %+v", branches)
+	}
+
+	wts, err := svc.ListWorktrees(ctx, root)
+	if err != nil || len(wts) != 2 || !wts[0].IsMain || wts[1].IsMain {
+		t.Fatalf("ListWorktrees = (%+v, %v), want 2 worktrees with first main", wts, err)
+	}
+
+	if err := svc.RemoveWorktree(ctx, root, wtDir, false); err != nil {
+		t.Fatalf("RemoveWorktree: %v", err)
+	}
+	wtsAfter, err := svc.ListWorktrees(ctx, root)
+	if err != nil || len(wtsAfter) != 1 {
+		t.Fatalf("ListWorktrees after remove = (%+v, %v), want 1", wtsAfter, err)
+	}
+
+	cloneParent := t.TempDir()
+	cloneTarget := filepath.Join(cloneParent, "cloned")
+	cloned, err := svc.Clone(ctx, cloneParent, root, cloneTarget)
+	if err != nil || cloned == "" {
+		t.Fatalf("Clone = (%q, %v)", cloned, err)
+	}
+	if _, err := svc.Clone(ctx, cloneParent, "--upload-pack=evil", filepath.Join(cloneParent, "bad")); !errors.Is(err, ErrInvalidRef) {
+		t.Fatalf("Clone flag injection err = %v, want ErrInvalidRef", err)
+	}
+}

@@ -15,9 +15,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Rycen7822/NeoWarp/internal/bots"
-	"github.com/Rycen7822/NeoWarp/internal/bots/control"
-	"github.com/Rycen7822/NeoWarp/internal/bots/relay"
+	"github.com/Rycen7822/NeoWarp/core/bots"
+	"github.com/Rycen7822/NeoWarp/core/bots/control"
+	"github.com/Rycen7822/NeoWarp/core/bots/relay"
 )
 
 type botsWorkersRelayTarget struct {

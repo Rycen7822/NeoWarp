@@ -15,14 +15,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Rycen7822/NeoWarp/internal/bots/control"
-	"github.com/Rycen7822/NeoWarp/internal/chat"
-	"github.com/Rycen7822/NeoWarp/internal/chat/adapters"
-	"github.com/Rycen7822/NeoWarp/internal/chat/checkpoints"
-	"github.com/Rycen7822/NeoWarp/internal/config"
-	"github.com/Rycen7822/NeoWarp/internal/controlspec"
-	"github.com/Rycen7822/NeoWarp/internal/ipc"
-	"github.com/Rycen7822/NeoWarp/internal/mcpserver"
+	"github.com/Rycen7822/NeoWarp/core/bots/control"
+	"github.com/Rycen7822/NeoWarp/core/chat"
+	"github.com/Rycen7822/NeoWarp/core/chat/adapters"
+	"github.com/Rycen7822/NeoWarp/core/chat/checkpoints"
+	"github.com/Rycen7822/NeoWarp/core/controlspec"
+	"github.com/Rycen7822/NeoWarp/core/mcpserver"
+	"github.com/Rycen7822/NeoWarp/platform/config"
+	"github.com/Rycen7822/NeoWarp/platform/ipc"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
 

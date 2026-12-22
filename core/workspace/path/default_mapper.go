@@ -1,0 +1,87 @@
+package path
+
+import (
+	"path"
+	"strings"
+
+	"github.com/Rycen7822/NeoWarp/core/workspace"
+)
+
+// DefaultPathMapper returns a lightweight workspace.PathMapper fallback for host
+// when no concrete Mapper is injected.
+func DefaultPathMapper(host workspace.Host) workspace.PathMapper {
+	return fallbackPathMapper{host: host}
+}
+
+type fallbackPathMapper struct {
+	host workspace.Host
+}
+
+func (m fallbackPathMapper) ToNative(p string) (string, error) {
+	switch m.host.Kind {
+	case workspace.HostLocal, "":
+		return p, nil
+	case workspace.HostWSL:
+		if m.host.Distro == "" {
+			return "", workspace.ErrInvalidHost
+		}
+		linuxPath, err := m.ToLinux(p)
+		if err != nil {
+			return "", err
+		}
+		trimmed := strings.TrimPrefix(linuxPath, "/")
+		if trimmed == "" {
+			return `\\wsl.localhost\` + m.host.Distro, nil
+		}
+		return `\\wsl.localhost\` + m.host.Distro + `\` + strings.ReplaceAll(trimmed, "/", `\`), nil
+	case workspace.HostRemote:
+		return "", workspace.ErrForeignPath
+	default:
+		return "", workspace.ErrInvalidHost
+	}
+}
+
+func (m fallbackPathMapper) ToLinux(p string) (string, error) {
+	switch m.host.Kind {
+	case workspace.HostLocal, "":
+		return "", workspace.ErrForeignPath
+	case workspace.HostRemote:
+		if workspace.ClassifyPath(p) != workspace.PathLinux {
+			return "", workspace.ErrForeignPath
+		}
+		return path.Clean(p), nil
+	case workspace.HostWSL:
+		if m.host.Distro == "" {
+			return "", workspace.ErrInvalidHost
+		}
+		switch workspace.ClassifyPath(p) {
+		case workspace.PathLinux:
+			return path.Clean(p), nil
+		case workspace.PathWindowsUNC, workspace.PathWindowsExtendedUNC:
+			unc, ok := ParseWSLUNC(p)
+			if !ok || !strings.EqualFold(unc.Distro, m.host.Distro) {
+				return "", workspace.ErrForeignPath
+			}
+			return unc.LinuxPath, nil
+		default:
+			return "", workspace.ErrForeignPath
+		}
+	default:
+		return "", workspace.ErrInvalidHost
+	}
+}
+
+func (m fallbackPathMapper) ClipboardForm(p string) string {
+	switch m.host.Kind {
+	case workspace.HostWSL:
+		if workspace.ClassifyPath(p) == workspace.PathOther {
+			return p
+		}
+		if linuxPath, err := m.ToLinux(p); err == nil {
+			return linuxPath
+		}
+		return p
+	default:
+		return p
+	}
+}

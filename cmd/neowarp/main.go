@@ -8,9 +8,9 @@ import (
 	"os"
 	"runtime/debug"
 
-	"github.com/Rycen7822/NeoWarp/internal/buildinfo"
-	"github.com/Rycen7822/NeoWarp/internal/config"
-	"github.com/Rycen7822/NeoWarp/internal/desktop"
+	"github.com/Rycen7822/NeoWarp/desktop"
+	"github.com/Rycen7822/NeoWarp/platform/buildinfo"
+	"github.com/Rycen7822/NeoWarp/platform/config"
 )
 
 var version = buildinfo.Version

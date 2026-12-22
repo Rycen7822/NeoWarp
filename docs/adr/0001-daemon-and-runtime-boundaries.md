@@ -11,7 +11,7 @@ I/O.
 ## Decisions
 
 1. **Lazy background supervisors in base terminal mode
-   (`internal/desktop/workbench.go`)**
+   (`desktop/workbench.go`)**
    - Base terminal mode initializes zero heavy background supervisors (LSP,
      daemon, SQLite) at startup. Each subsystem spawns strictly on demand when
      its feature is activated.
@@ -21,7 +21,7 @@ I/O.
      routes all operational logs to `stderr` exclusively through
      `redact.Pipeline` so plaintext secrets cannot enter daemon logs.
 3. **Workspace host-domain isolation and per-file diff budget
-   (`internal/workspace/git/service.go`)**
+   (`core/workspace/git/service.go`)**
    - Non-local hosts (WSL/remote) preview untracked files strictly inside the
      target execution domain via `RunnerExecutor` (`git diff --no-index`),
      never via local OS filesystem I/O.
@@ -29,7 +29,7 @@ I/O.
      to bounded per-file diffs so a single oversized file cannot starve normal
      files.
 4. **LSP singleflight waiter refcount reservation
-   (`internal/workspace/lsp/manager.go`)**
+   (`core/workspace/lsp/manager.go`)**
    - Joining `Acquire` callers increment `entry.refs` before unlocking and
      waiting on `entry.ready` so a concurrent release cannot tear down a
      freshly started server before the waiter inspects it.

@@ -17,8 +17,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/Rycen7822/NeoWarp/internal/terminal/shell"
-	"github.com/Rycen7822/NeoWarp/internal/wslbridge"
+	"github.com/Rycen7822/NeoWarp/runtime/terminal/shell"
+	"github.com/Rycen7822/NeoWarp/runtime/wslbridge"
 )
 
 func init() {

@@ -17,12 +17,12 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/Rycen7822/NeoWarp/internal/chat/attachments"
-	"github.com/Rycen7822/NeoWarp/internal/chat/checkpoints"
-	"github.com/Rycen7822/NeoWarp/internal/chat/journal"
-	"github.com/Rycen7822/NeoWarp/internal/chat/termback"
-	"github.com/Rycen7822/NeoWarp/internal/procutil"
-	"github.com/Rycen7822/NeoWarp/internal/workspace/sessions"
+	"github.com/Rycen7822/NeoWarp/core/chat/attachments"
+	"github.com/Rycen7822/NeoWarp/core/chat/checkpoints"
+	"github.com/Rycen7822/NeoWarp/core/chat/journal"
+	"github.com/Rycen7822/NeoWarp/core/chat/termback"
+	"github.com/Rycen7822/NeoWarp/core/workspace/sessions"
+	"github.com/Rycen7822/NeoWarp/platform/procutil"
 )
 
 func init() {

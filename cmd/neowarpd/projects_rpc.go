@@ -8,10 +8,10 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/Rycen7822/NeoWarp/internal/chat"
-	"github.com/Rycen7822/NeoWarp/internal/ipc"
-	"github.com/Rycen7822/NeoWarp/internal/projects"
-	wsgit "github.com/Rycen7822/NeoWarp/internal/workspace/git"
+	"github.com/Rycen7822/NeoWarp/core/chat"
+	"github.com/Rycen7822/NeoWarp/core/projects"
+	wsgit "github.com/Rycen7822/NeoWarp/core/workspace/git"
+	"github.com/Rycen7822/NeoWarp/platform/ipc"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
 

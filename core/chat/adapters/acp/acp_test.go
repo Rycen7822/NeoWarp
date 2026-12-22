@@ -1,0 +1,1217 @@
+package acp
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/Rycen7822/NeoWarp/core/chat/adapters"
+	"github.com/Rycen7822/NeoWarp/core/chat/adapters/jsonlrpc"
+	"github.com/Rycen7822/NeoWarp/core/chat/catalog"
+)
+
+type pipeCloser struct {
+	r *io.PipeReader
+	w *io.PipeWriter
+}
+
+func (p pipeCloser) Close() error {
+	_ = p.r.Close()
+	return p.w.Close()
+}
+
+func TestAntigravityLaunchSpecEscapeNormalizeModelFoldAndRegistry(t *testing.T) {
+	if len(AllSpecs()) != 22 {
+		t.Fatalf("expected 22 declarative ACP CLI specs, got %d", len(AllSpecs()))
+	}
+	spec, ok := LookupSpec("agy")
+	if !ok || spec.Agent != "antigravity" || spec.FullAccessFlag != "--dangerously-skip-permissions" {
+		t.Fatalf("unexpected antigravity spec: %+v ok=%v", spec, ok)
+	}
+	if AntigravityProbeTimeout("windows") != 15*time.Second {
+		t.Fatalf("Windows cold probe timeout = %v, want 15s", AntigravityProbeTimeout("windows"))
+	}
+
+	args := BuildLaunchArgs(spec, adapters.SessionConfig{
+		PermissionMode: adapters.PermissionFullAccess,
+		AdditionalDirs: []string{`D:\extra`},
+		AccountHome:    `D:\gemini`,
+		AppDataDir:     "slot-1",
+	})
+	joined := strings.Join(args, " ")
+	for _, want := range []string{"acp", "--dangerously-skip-permissions", "--add-dir D:\\extra", "--gemini-dir D:\\gemini", "--app-data-dir slot-1"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("missing %q in agy args: %v", want, args)
+		}
+	}
+
+	localCwd := ResolveAntigravityProcessCwd(`\\wsl$\Ubuntu\home\dev\repo`, []string{`USERPROFILE=C:\Users\dev`}, "windows")
+	if IsWindowsWSLUncPath(localCwd, "windows") {
+		t.Fatalf("WSL UNC cwd must map to local Windows process dir, got %q", localCwd)
+	}
+
+	escaped := EscapeAntigravityContextCommands("/review check src/main.go and /fix")
+	if escaped != "/\u200breview check src/main.go and /\u200bfix" {
+		t.Fatalf("EscapeAntigravityContextCommands = %q", escaped)
+	}
+
+	normIn, normOut := NormalizeAntigravityToolUpdate(
+		json.RawMessage(`{"CommandLine":"git status","WorkingDirectory":"D:\\repo"}`),
+		json.RawMessage(`{"combinedOutput":"clean","exit_code":0}`),
+	)
+	if !strings.Contains(string(normIn), `"command":"git status"`) || !strings.Contains(string(normIn), `"cwd":"D:\\repo"`) {
+		t.Fatalf("unexpected normalized input: %s", string(normIn))
+	}
+	if !strings.Contains(string(normOut), `"stdout":"clean"`) || !strings.Contains(string(normOut), `"exitCode":0`) {
+		t.Fatalf("unexpected normalized output: %s", string(normOut))
+	}
+
+	folded := FoldAntigravityModels([]RawModelEntry{
+		{ID: "gemini-3-pro:high", Name: "Gemini 3 Pro (High)"},
+		{ID: "gemini-3-pro:low", Name: "Gemini 3 Pro (Low)"},
+		{ID: "claude-opus-medium", Name: "Claude Opus (Medium)"},
+		{ID: "claude-opus-high", Name: "Claude Opus (High)"},
+	})
+	if len(folded) != 2 || folded[0].ID != "gemini-3-pro" || !slices.Equal(folded[0].Efforts, []string{"low", "high"}) {
+		t.Fatalf("unexpected folded models: %+v", folded)
+	}
+	if folded[1].ID != "claude-opus" || !slices.Equal(folded[1].Efforts, []string{"medium", "high"}) {
+		t.Fatalf("unexpected hyphen folded model: %+v", folded[1])
+	}
+}
+
+func TestACPClientCapabilityDenialSecurityWarningAndToolFreeKill(t *testing.T) {
+	ctx := context.Background()
+	spec, _ := LookupSpec("antigravity")
+
+	c2sR, c2sW := io.Pipe()
+	s2cR, s2cW := io.Pipe()
+
+	var initCaps map[string]any
+	var cancelSeen atomic.Bool
+	var deletedSession atomic.Bool
+	var mu sync.Mutex
+
+	srv := jsonlrpc.NewPeer(c2sR, s2cW, pipeCloser{r: c2sR, w: s2cW}, jsonlrpc.Config{
+		OnNotification: func(method string, _ json.RawMessage) {
+			if method == "$/cancel_request" {
+				cancelSeen.Store(true)
+			}
+		},
+		OnRequest: func(reqCtx context.Context, _ json.RawMessage, method string, params json.RawMessage) (any, *jsonlrpc.RPCError) {
+			var p map[string]any
+			_ = json.Unmarshal(params, &p)
+			switch method {
+			case "initialize":
+				mu.Lock()
+				initCaps, _ = p["clientCapabilities"].(map[string]any)
+				mu.Unlock()
+				return map[string]any{
+					"protocolVersion": 1,
+					"agentInfo":       map[string]any{"name": AntigravityServerName, "version": "1.6.0"},
+				}, nil
+			case "session/new":
+				return map[string]any{
+					"sessionId": "s-agy-1",
+					"models": map[string]any{
+						"currentModelId": "gemini-3-pro:high",
+						"availableModels": []map[string]any{
+							{"modelId": "gemini-3-pro:low", "name": "Gemini 3 Pro (Low)"},
+							{"modelId": "gemini-3-pro:high", "name": "Gemini 3 Pro (High)"},
+						},
+					},
+				}, nil
+			case "session/delete":
+				deletedSession.Store(true)
+				return map[string]any{}, nil
+			case "session/prompt":
+				<-reqCtx.Done()
+				return nil, &jsonlrpc.RPCError{Code: -32800, Message: "cancelled"}
+			default:
+				return nil, &jsonlrpc.RPCError{Code: CodeMethodNotFound, Message: "unknown"}
+			}
+		},
+	})
+	defer func() { _ = srv.Close() }()
+
+	var warnedPrompt atomic.Bool
+	sess, err := OpenWithStream(ctx, s2cR, c2sW, nil, spec, adapters.SessionConfig{
+		CWD:            `D:\repo`,
+		PermissionMode: adapters.PermissionFullAccess,
+		OnInboundRequest: func(_ context.Context, req adapters.InboundRequest) (adapters.InboundDecision, error) {
+			if req.SecurityWarning != "" {
+				warnedPrompt.Store(true)
+			}
+			return adapters.InboundDecision{Allow: false}, nil
+		},
+	}, "")
+	if err != nil {
+		t.Fatalf("OpenWithStream: %v", err)
+	}
+	defer func() { _ = sess.Close(ctx) }()
+
+	mu.Lock()
+	fsCap, _ := initCaps["fs"].(map[string]any)
+	termCap := initCaps["terminal"]
+	mu.Unlock()
+	if fsCap["readTextFile"] != false || fsCap["writeTextFile"] != false || termCap != false {
+		t.Fatalf("ACP initialize must disable fs/terminal, got %+v", initCaps)
+	}
+
+	var fsErr *jsonlrpc.RPCError
+	fsCallErr := srv.Call(ctx, "fs/read_text_file", map[string]any{"path": "/etc/passwd"}, nil)
+	if !errors.As(fsCallErr, &fsErr) || fsErr.Code != CodeMethodNotFound {
+		t.Fatalf("fs/* client call must return -32601, got %v", fsCallErr)
+	}
+	var termErr *jsonlrpc.RPCError
+	if err := srv.Call(ctx, "terminal/create", map[string]any{}, nil); !errors.As(err, &termErr) || termErr.Code != CodeMethodNotFound {
+		t.Fatalf("terminal/* client call must return -32601, got %v", err)
+	}
+
+	var permOut struct {
+		Outcome struct {
+			Outcome string `json:"outcome"`
+		} `json:"outcome"`
+	}
+	err = srv.Call(ctx, "session/request_permission", map[string]any{
+		"options": []map[string]any{
+			{
+				"optionId": "allow-1",
+				"kind":     "allow_once",
+				"_meta":    map[string]any{"agy.security.warning": map[string]any{"message": "Dangerous command"}},
+			},
+		},
+	}, &permOut)
+	if err != nil || !warnedPrompt.Load() || permOut.Outcome.Outcome != "cancelled" {
+		t.Fatalf("agy.security.warning must not auto-approve in full-access: warned=%v out=%+v err=%v", warnedPrompt.Load(), permOut, err)
+	}
+
+	toCtx, cancel := context.WithTimeout(ctx, 40*time.Millisecond)
+	defer cancel()
+	_ = sess.Send(toCtx, adapters.PromptRequest{Text: "timeout me"})
+	deadline := time.Now().Add(time.Second)
+	for !cancelSeen.Load() && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !cancelSeen.Load() {
+		t.Fatal("expected $/cancel_request on prompt timeout")
+	}
+
+	probeRes, err := ProbeWithPeer(ctx, sess.peer, spec, `D:\repo`)
+	if err != nil || len(probeRes.Models) != 1 || probeRes.DefaultModel != "gemini-3-pro" || !deletedSession.Load() {
+		t.Fatalf("ProbeWithPeer = (%+v, %v) deleted=%v", probeRes, err, deletedSession.Load())
+	}
+
+	tfC2SR, tfC2SW := io.Pipe()
+	tfS2CR, tfS2CW := io.Pipe()
+	tfSrv := jsonlrpc.NewPeer(tfC2SR, tfS2CW, pipeCloser{r: tfC2SR, w: tfS2CW}, jsonlrpc.Config{
+		OnRequest: func(_ context.Context, _ json.RawMessage, method string, _ json.RawMessage) (any, *jsonlrpc.RPCError) {
+			if method == "initialize" {
+				return map[string]any{
+					"protocolVersion": 1,
+					"agentInfo":       map[string]any{"name": AntigravityServerName, "version": "1.6.0"},
+				}, nil
+			}
+			return map[string]any{"sessionId": "s-tf"}, nil
+		},
+	})
+	defer func() { _ = tfSrv.Close() }()
+
+	tfErrSeen := make(chan struct{}, 1)
+	tfSess, err := OpenWithStream(ctx, tfS2CR, tfC2SW, nil, spec, adapters.SessionConfig{
+		CWD:            t.TempDir(),
+		PermissionMode: adapters.PermissionFullAccess,
+		ReadOnlyMode:   adapters.ReadOnlyToolFree,
+		OnEvent: func(ev adapters.SessionEvent) {
+			if ev.Kind == adapters.EventError && strings.Contains(ev.Detail, "tool-free") {
+				tfErrSeen <- struct{}{}
+			}
+		},
+	}, "")
+	if err != nil {
+		t.Fatalf("OpenWithStream tool-free: %v", err)
+	}
+	_ = tfSrv.Notify("session/update", map[string]any{
+		"sessionId": "s-tf",
+		"update":    map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": "tc-1"},
+	})
+	select {
+	case <-tfErrSeen:
+	case <-time.After(time.Second):
+		t.Fatal("ToolFree mode must abort on first tool_call_update")
+	}
+	select {
+	case <-tfSess.peer.Done():
+	case <-time.After(time.Second):
+		t.Fatal("ToolFree mode must close peer on tool_call_update")
+	}
+
+	if _, err := (&Adapter{Agent: "antigravity"}).Open(ctx, adapters.SessionConfig{
+		CWD:          t.TempDir(),
+		ReadOnlyMode: adapters.ReadOnlyLookAround,
+	}); !errors.Is(err, ErrReadOnlyUnsupported) {
+		t.Fatalf("ACP Adapter.Open with ReadOnlyLookAround must fail closed, got %v", err)
+	}
+	loR, loW := io.Pipe()
+	defer func() { _ = loR.Close(); _ = loW.Close() }()
+	if _, err := OpenWithStream(ctx, loR, loW, nil, spec, adapters.SessionConfig{
+		CWD:          t.TempDir(),
+		ReadOnlyMode: adapters.ReadOnlyLookAround,
+	}, ""); !errors.Is(err, ErrReadOnlyUnsupported) {
+		t.Fatalf("ACP OpenWithStream with ReadOnlyLookAround must fail closed, got %v", err)
+	}
+}
+
+func TestRegistry22CLIsParityInstructionsAndModelDiscovery(t *testing.T) {
+	specs := AllSpecs()
+	if len(specs) != 22 {
+		t.Fatalf("expected 22 ACP CLI specs, got %d", len(specs))
+	}
+	if err := ValidateRegistry(); err != nil {
+		t.Fatalf("ValidateRegistry: %v", err)
+	}
+
+	for alias, wantAgent := range map[string]string{
+		"agy":    "antigravity",
+		"auggie": "aug",
+		"mimo":   "mimo-code",
+	} {
+		got, ok := LookupSpec(alias)
+		if !ok || got.Agent != wantAgent {
+			t.Fatalf("LookupSpec(%q) = (%q, %v), want %q", alias, got.Agent, ok, wantAgent)
+		}
+	}
+
+	grokSpec, _ := LookupSpec("grok")
+	grokArgs := BuildLaunchArgs(grokSpec, adapters.SessionConfig{PermissionMode: adapters.PermissionFullAccess})
+	if !slices.Equal(grokArgs, []string{"agent", "--always-approve", "stdio"}) {
+		t.Fatalf("grok full-access args = %v, want [agent --always-approve stdio]", grokArgs)
+	}
+
+	ompSpec, _ := LookupSpec("omp")
+	ompArgs := BuildLaunchArgs(ompSpec, adapters.SessionConfig{Model: "anthropic/claude-opus"})
+	if !slices.Equal(ompArgs, []string{"acp", "--model", "anthropic/claude-opus"}) {
+		t.Fatalf("omp model args = %v", ompArgs)
+	}
+
+	checkSpec := func(agent, wantCmd string, wantArgs []string, wantDisc ModelDiscoveryMode, wantStrat InstructionStrategy) LaunchSpec {
+		t.Helper()
+		sp, ok := LookupSpec(agent)
+		if !ok {
+			t.Fatalf("missing spec %q", agent)
+		}
+		if sp.Command != wantCmd || !slices.Equal(sp.BaseArgs, wantArgs) ||
+			sp.ModelDiscovery != wantDisc || sp.Instructions.Strategy != wantStrat {
+			t.Fatalf("%s mismatch: cmd=%q args=%v disc=%q strat=%q",
+				agent, sp.Command, sp.BaseArgs, sp.ModelDiscovery, sp.Instructions.Strategy)
+		}
+		return sp
+	}
+
+	checkSpec("gemini", "gemini", []string{"--acp", "--approval-mode", "default"}, ModelDiscoveryUnavailable, InstructionWorkspaceFile)
+	checkSpec("droid", "droid", []string{"exec", "--output-format", "acp"}, ModelDiscoveryUnavailable, InstructionArgFilePair)
+	checkSpec("kiro", "kiro-cli", []string{"acp", "--agent-engine", "v3", "--auth-method", "cli"}, ModelDiscoveryCommand, InstructionSessionMeta)
+	checkSpec("cursor", "cursor-agent", []string{"--disable-auto-update", "acp"}, ModelDiscoveryInitialize, InstructionAroundSessionOpen)
+	checkSpec("cline", "cline", []string{"--acp"}, ModelDiscoveryUnavailable, InstructionWorkspaceFile)
+	checkSpec("devin", "devin", []string{"acp", "--process-model", "in-process"}, ModelDiscoverySession, InstructionWorkspaceFile)
+	checkSpec("codebuddy", "codebuddy", []string{"--acp"}, ModelDiscoveryUnavailable, InstructionWorkspaceFile)
+	dshSpec := checkSpec("dsh", "dsh", []string{"--profile", "acp"}, ModelDiscoverySession, InstructionPatchPlugin)
+	checkSpec("qoder-cn", "qoderclicn", []string{"--acp"}, ModelDiscoveryCommand, InstructionArgFilePair)
+	checkSpec("qwen-code", "qwen", []string{"--acp"}, ModelDiscoveryCommand, InstructionWorkspaceFile)
+	copilotSpec := checkSpec("copilot", "copilot", []string{"--acp"}, ModelDiscoverySession, InstructionEnvDirFile)
+	if !slices.Contains(copilotSpec.ScrubEnv, "COPILOT_ALLOW_ALL") || !slices.Contains(dshSpec.ScrubEnv, "DSH_PERMISSION_MODE") {
+		t.Fatalf("expected scrubbed env vars on copilot/dsh: copilot=%v dsh=%v", copilotSpec.ScrubEnv, dshSpec.ScrubEnv)
+	}
+
+	if (&Adapter{Agent: "cline"}).Descriptor().Capabilities.MCPInjection {
+		t.Fatal("cline Descriptor must report MCPInjection=false")
+	}
+	if (&Adapter{Agent: "devin"}).Descriptor().Capabilities.MCPInjection {
+		t.Fatal("devin Descriptor must report MCPInjection=false")
+	}
+	if (&Adapter{Agent: "aug"}).Descriptor().Capabilities.MCPInjection {
+		t.Fatal("aug Descriptor must report MCPInjection=false")
+	}
+
+	for _, unavail := range []string{"gemini", "droid", "cline", "codebuddy"} {
+		res, err := (&Adapter{Agent: unavail}).ProbeModels(context.Background(), catalog.Scope{})
+		if !errors.Is(err, catalog.ErrProbeUnavailable) || res.UnavailableReason == "" {
+			t.Fatalf("%s ProbeModels = (%+v, %v), want ErrProbeUnavailable with reason", unavail, res, err)
+		}
+	}
+
+	agySpec, _ := LookupSpec("antigravity")
+	if _, err := BuildSessionMetaForInstructions(agySpec, map[string]any{}, "stay concise"); !errors.Is(err, ErrInstructionsUnsupported) {
+		t.Fatalf("antigravity without systemPrompt.append capability must fail closed, got %v", err)
+	}
+	agyInitOK := map[string]any{
+		"agentCapabilities": map[string]any{
+			"_meta": map[string]any{
+				"antigravity": map[string]any{
+					"systemPrompt": map[string]any{"append": true},
+				},
+			},
+		},
+	}
+	agyMeta, err := BuildSessionMetaForInstructions(agySpec, agyInitOK, "stay concise")
+	if err != nil || agyMeta["antigravity"] == nil {
+		t.Fatalf("BuildSessionMetaForInstructions(antigravity) = (%+v, %v)", agyMeta, err)
+	}
+	grokMeta, err := BuildSessionMetaForInstructions(grokSpec, nil, "grok rules")
+	if err != nil || grokMeta["rules"] != "grok rules" {
+		t.Fatalf("BuildSessionMetaForInstructions(grok) = (%+v, %v)", grokMeta, err)
+	}
+	kiroSpec, _ := LookupSpec("kiro")
+	kiroMeta, err := BuildSessionMetaForInstructions(kiroSpec, nil, "kiro rules")
+	if err != nil || kiroMeta["kiro"] == nil {
+		t.Fatalf("BuildSessionMetaForInstructions(kiro) = (%+v, %v)", kiroMeta, err)
+	}
+
+	scratch := t.TempDir()
+	cwd := t.TempDir()
+
+	ompLaunch, err := PrepareInstructionLaunch(ompSpec, scratch, cwd, "omp rules", nil)
+	if err != nil || len(ompLaunch.Args) != 1 || !strings.HasPrefix(ompLaunch.Args[0], "--append-system-prompt=") {
+		t.Fatalf("omp instruction launch = (%+v, %v)", ompLaunch, err)
+	}
+	ompLaunch.Release()
+
+	ocSpec, _ := LookupSpec("opencode")
+	ocLaunch, err := PrepareInstructionLaunch(ocSpec, scratch, cwd, "oc rules", map[string]string{
+		"OPENCODE_CONFIG_CONTENT": `{"model":"gpt-5","instructions":["/existing.md"]}`,
+	})
+	if err != nil || !strings.Contains(ocLaunch.Env["OPENCODE_CONFIG_CONTENT"], "/existing.md") {
+		t.Fatalf("opencode inline config merge failed: (%+v, %v)", ocLaunch, err)
+	}
+	ocLaunch.Release()
+
+	copLaunch, err := PrepareInstructionLaunch(copilotSpec, scratch, cwd, "copilot rules", map[string]string{
+		"COPILOT_CUSTOM_INSTRUCTIONS_DIRS": "/prev",
+	})
+	if err != nil || !strings.HasPrefix(copLaunch.Env["COPILOT_CUSTOM_INSTRUCTIONS_DIRS"], "/prev,") {
+		t.Fatalf("copilot env dir launch failed: (%+v, %v)", copLaunch, err)
+	}
+	copLaunch.Release()
+
+	gemSpec, _ := LookupSpec("gemini")
+	gemLaunch, err := PrepareInstructionLaunch(gemSpec, scratch, cwd, "gemini rules", nil)
+	if err != nil || gemLaunch.Env["GEMINI_CLI_TRUST_WORKSPACE"] != "true" {
+		t.Fatalf("gemini workspace instructions failed: (%+v, %v)", gemLaunch, err)
+	}
+	gemRaw, err := os.ReadFile(filepath.Join(cwd, "GEMINI.md"))
+	if err != nil || !strings.Contains(string(gemRaw), "gemini rules") || !strings.Contains(string(gemRaw), "NeoWarp writes this file") {
+		t.Fatalf("expected managed GEMINI.md written in cwd, err=%v raw=%q", err, string(gemRaw))
+	}
+
+	userCwd := t.TempDir()
+	userFile := filepath.Join(userCwd, "GEMINI.md")
+	if err := os.WriteFile(userFile, []byte("# User Notes\n\nKeep this untouched.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := PrepareInstructionLaunch(gemSpec, scratch, userCwd, "first <!-- neowarp:end --> rule", nil); err != nil {
+		t.Fatalf("PrepareInstructionLaunch on existing user GEMINI.md: %v", err)
+	}
+	if _, err := PrepareInstructionLaunch(gemSpec, scratch, userCwd, "second updated rule", nil); err != nil {
+		t.Fatalf("second PrepareInstructionLaunch on user GEMINI.md: %v", err)
+	}
+	preserved, err := os.ReadFile(userFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotPreserved := string(preserved)
+	if !strings.Contains(gotPreserved, "# User Notes\n\nKeep this untouched.") ||
+		!strings.Contains(gotPreserved, "second updated rule") ||
+		strings.Contains(gotPreserved, "first") {
+		t.Fatalf("user workspace file not preserved/updated cleanly:\n%s", gotPreserved)
+	}
+
+	badUTF8Cwd := t.TempDir()
+	if err := os.WriteFile(filepath.Join(badUTF8Cwd, "GEMINI.md"), []byte{0xff, 0xfe, 0x00}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := PrepareInstructionLaunch(gemSpec, scratch, badUTF8Cwd, "rule", nil); !errors.Is(err, ErrInstructionsUnsupported) {
+		t.Fatalf("non-UTF-8 user workspace file must fail closed, got %v", err)
+	}
+
+	t.Setenv("OPENCODE_CONFIG_CONTENT", `{"theme":"dark","instructions":["/inherited.md"]}`)
+	ocInherited, err := PrepareInstructionLaunch(ocSpec, scratch, cwd, "oc inherited rules", map[string]string{})
+	if err != nil || !strings.Contains(ocInherited.Env["OPENCODE_CONFIG_CONTENT"], "/inherited.md") ||
+		!strings.Contains(ocInherited.Env["OPENCODE_CONFIG_CONTENT"], `"theme":"dark"`) {
+		t.Fatalf("inherited OPENCODE_CONFIG_CONTENT not merged: (%+v, %v)", ocInherited, err)
+	}
+	ocInherited.Release()
+
+	t.Setenv("COPILOT_CUSTOM_INSTRUCTIONS_DIRS", "/from-os-env")
+	copInherited, err := PrepareInstructionLaunch(copilotSpec, scratch, cwd, "cop inherited", map[string]string{})
+	if err != nil || !strings.HasPrefix(copInherited.Env["COPILOT_CUSTOM_INSTRUCTIONS_DIRS"], "/from-os-env,") {
+		t.Fatalf("inherited COPILOT_CUSTOM_INSTRUCTIONS_DIRS not merged: (%+v, %v)", copInherited, err)
+	}
+	copInherited.Release()
+
+	copEnv, copDel := BuildLaunchEnv(copilotSpec, adapters.SessionConfig{AccountHome: "/home/bot/.copilot"})
+	if copEnv["COPILOT_HOME"] != "/home/bot/.copilot" || !slices.Contains(copDel, "COPILOT_ALLOW_ALL") {
+		t.Fatalf("BuildLaunchEnv(copilot) = (%+v, %v)", copEnv, copDel)
+	}
+	kimiSpec, _ := LookupSpec("kimi")
+	if ShouldDeliverInstructionsOnLaunch(kimiSpec, adapters.SessionConfig{SessionID: "sess-1", Instructions: "rules"}) {
+		t.Fatal("kimi (EachStart=false) must skip launch instructions on resume")
+	}
+	if !ShouldDeliverInstructionsOnLaunch(kimiSpec, adapters.SessionConfig{Instructions: "rules"}) {
+		t.Fatal("kimi must deliver launch instructions on new session")
+	}
+	if !ShouldDeliverInstructionsOnLaunch(gemSpec, adapters.SessionConfig{SessionID: "sess-1", Instructions: "rules"}) {
+		t.Fatal("gemini (EachStart=true) must deliver launch instructions on resume")
+	}
+
+	dshLaunch, err := PrepareInstructionLaunch(dshSpec, scratch, cwd, "dsh {{literal}}", nil)
+	if err != nil || len(dshLaunch.Args) != 2 || dshLaunch.Args[0] != "--patch" {
+		t.Fatalf("dsh patch plugin launch failed: (%+v, %v)", dshLaunch, err)
+	}
+	dshLaunch.Release()
+
+	curSpec, _ := LookupSpec("cursor")
+	curLaunch, err := PrepareInstructionLaunch(curSpec, scratch, cwd, "cursor rules", nil)
+	if err != nil || curLaunch.Release == nil {
+		t.Fatalf("cursor around-session-open launch failed: (%+v, %v)", curLaunch, err)
+	}
+	curRulePath := filepath.Join(cwd, ".cursor", "rules", "neowarp-opening.mdc")
+	if _, err := os.Stat(curRulePath); err != nil {
+		t.Fatalf("expected cursor opening rule file written: %v", err)
+	}
+	curLaunch.Release()
+	if _, err := os.Stat(curRulePath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected cursor opening rule removed on release: %v", err)
+	}
+
+	kiroRes, err := ParseCommandModelListing("kiro", `{"default_model":"auto","models":[{"model_id":"auto"},{"model_id":"claude-sonnet"}]}`)
+	if err != nil || len(kiroRes.Models) != 2 || kiroRes.DefaultModel != "auto" {
+		t.Fatalf("ParseCommandModelListing(kiro) = (%+v, %v)", kiroRes, err)
+	}
+	qoderRes, err := ParseCommandModelListing("qoder-cn", "MODEL\n-----\nAuto (auto)\nQwen3 Coder (qwen3-coder)\n")
+	if err != nil || len(qoderRes.Models) != 2 || qoderRes.DefaultModel != "auto" {
+		t.Fatalf("ParseCommandModelListing(qoder-cn) = (%+v, %v)", qoderRes, err)
+	}
+	ocRes, err := ParseCommandModelListing("opencode", "anthropic/claude-sonnet\nopenai/gpt-5\n")
+	if err != nil || len(ocRes.Models) != 2 {
+		t.Fatalf("ParseCommandModelListing(opencode) = (%+v, %v)", ocRes, err)
+	}
+}
+
+func TestACPMCPServersHeadersEnvArgsAndInitialSetMode(t *testing.T) {
+	ctx := context.Background()
+
+	runCase := func(agent string, fullAccess bool) (map[string]any, []string) {
+		t.Helper()
+		spec, ok := LookupSpec(agent)
+		if !ok {
+			t.Fatalf("missing spec %q", agent)
+		}
+		c2sR, c2sW := io.Pipe()
+		s2cR, s2cW := io.Pipe()
+
+		var mu sync.Mutex
+		var newParams map[string]any
+		var setModes []string
+
+		srv := jsonlrpc.NewPeer(c2sR, s2cW, pipeCloser{r: c2sR, w: s2cW}, jsonlrpc.Config{
+			OnRequest: func(_ context.Context, _ json.RawMessage, method string, params json.RawMessage) (any, *jsonlrpc.RPCError) {
+				var p map[string]any
+				_ = json.Unmarshal(params, &p)
+				switch method {
+				case "initialize":
+					return map[string]any{
+						"protocolVersion": 1,
+						"agentInfo":       map[string]any{"name": AntigravityServerName, "version": "1.6.0"},
+					}, nil
+				case "session/new":
+					mu.Lock()
+					newParams = p
+					mu.Unlock()
+					return map[string]any{"sessionId": "s-" + agent}, nil
+				case "session/set_mode":
+					if m, _ := p["modeId"].(string); m != "" {
+						mu.Lock()
+						setModes = append(setModes, m)
+						mu.Unlock()
+					}
+					return map[string]any{}, nil
+				default:
+					return nil, &jsonlrpc.RPCError{Code: CodeMethodNotFound, Message: "unknown"}
+				}
+			},
+		})
+		defer func() { _ = srv.Close() }()
+
+		mode := adapters.PermissionAsk
+		if fullAccess {
+			mode = adapters.PermissionFullAccess
+		}
+		sess, err := OpenWithStream(ctx, s2cR, c2sW, nil, spec, adapters.SessionConfig{
+			CWD:            t.TempDir(),
+			PermissionMode: mode,
+			MCPServers: []adapters.MCPServerSpec{
+				{
+					Name:    "http-srv",
+					URL:     "http://127.0.0.1:8080/mcp",
+					Headers: map[string]string{"Authorization": "Bearer tok"},
+				},
+				{
+					Name:    "stdio-srv",
+					Command: "node",
+					Env:     map[string]string{"API_KEY": "secret"},
+				},
+			},
+		}, "")
+		if err != nil {
+			t.Fatalf("OpenWithStream(%s): %v", agent, err)
+		}
+		defer func() { _ = sess.Close(ctx) }()
+
+		mu.Lock()
+		defer mu.Unlock()
+		return newParams, setModes
+	}
+
+	copilotParams, copilotModes := runCase("copilot", true)
+	if !slices.Equal(copilotModes, []string{"on"}) {
+		t.Fatalf("copilot full-access without FullAccessFlag must send session/set_mode on, got %v", copilotModes)
+	}
+	mcps, _ := copilotParams["mcpServers"].([]any)
+	if len(mcps) != 2 {
+		t.Fatalf("expected 2 mcpServers, got %+v", copilotParams["mcpServers"])
+	}
+	httpEntry, _ := mcps[0].(map[string]any)
+	httpHeaders, _ := httpEntry["headers"].([]any)
+	if len(httpHeaders) != 1 {
+		t.Fatalf("expected http headers array in ACP session/new, got %+v", httpEntry)
+	}
+	hdr0, _ := httpHeaders[0].(map[string]any)
+	if hdr0["name"] != "Authorization" || hdr0["value"] != "Bearer tok" {
+		t.Fatalf("unexpected http header entry: %+v", hdr0)
+	}
+	stdioEntry, _ := mcps[1].(map[string]any)
+	stdioArgs, hasArgs := stdioEntry["args"].([]any)
+	stdioEnv, _ := stdioEntry["env"].([]any)
+	if !hasArgs || stdioArgs == nil || len(stdioArgs) != 0 || len(stdioEnv) != 1 {
+		t.Fatalf("expected non-nil empty args [] and env array in ACP stdio entry, got %+v", stdioEntry)
+	}
+	env0, _ := stdioEnv[0].(map[string]any)
+	if env0["name"] != "API_KEY" || env0["value"] != "secret" {
+		t.Fatalf("unexpected stdio env entry: %+v", env0)
+	}
+
+	_, agyModes := runCase("antigravity", true)
+	if len(agyModes) != 0 {
+		t.Fatalf("antigravity full-access with FullAccessFlag must skip initial session/set_mode, got %v", agyModes)
+	}
+}
+
+func TestACPProbeModelsByCommandUsesProcspawn(t *testing.T) {
+	dir := t.TempDir()
+	var cmdPath string
+	var slowPath string
+	if runtime.GOOS == "windows" {
+		cmdPath = filepath.Join(dir, "fake-qwen.cmd")
+		script := "@echo off\r\necho Auto (auto)\r\necho Qwen3 Coder (qwen3-coder)\r\necho Home (%QWEN_HOME%)\r\n"
+		if err := os.WriteFile(cmdPath, []byte(script), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		slowPath = filepath.Join(dir, "slow-qwen.cmd")
+		slowScript := "@echo off\r\npowershell -NoProfile -Command \"Start-Sleep -Seconds 10\"\r\n"
+		if err := os.WriteFile(slowPath, []byte(slowScript), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		cmdPath = filepath.Join(dir, "fake-qwen.sh")
+		script := "#!/bin/sh\necho 'Auto (auto)'\necho 'Qwen3 Coder (qwen3-coder)'\n"
+		if err := os.WriteFile(cmdPath, []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		slowPath = filepath.Join(dir, "slow-qwen.sh")
+		slowScript := "#!/bin/sh\nsleep 10\n"
+		if err := os.WriteFile(slowPath, []byte(slowScript), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	res, err := (&Adapter{Agent: "qwen-code", Command: cmdPath}).ProbeModels(context.Background(), catalog.Scope{
+		AccountKey: "custom-home",
+	})
+	if err != nil {
+		t.Fatalf("ProbeModels command via procspawn failed: %v", err)
+	}
+	if res.DefaultModel != "auto" || len(res.Models) < 2 {
+		t.Fatalf("unexpected ProbeModels result: %+v", res)
+	}
+
+	cancelCtx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err = (&Adapter{Agent: "qwen-code", Command: slowPath}).ProbeModels(cancelCtx, catalog.Scope{})
+	if err == nil || time.Since(start) > 5*time.Second {
+		t.Fatalf("expected fast cancellation from procspawn Job termination, err=%v elapsed=%v", err, time.Since(start))
+	}
+}
+
+func TestACPAuditRegressionsTurnLifecyclePermSlashMarkersFoldAndEOF(t *testing.T) {
+	folded := FoldAntigravityModels([]RawModelEntry{
+		{ID: "gemini-3-pro:low", Name: "Gemini 3 Pro (Low)"},
+		{ID: "gemini-3-pro:low", Name: "Gemini 3 Pro (Low)"},
+	})
+	if len(folded) != 1 || folded[0].ID != "gemini-3-pro:low" {
+		t.Fatalf("duplicate single-effort ID must not fold into bare family: %+v", folded)
+	}
+
+	gemSpec, _ := LookupSpec("gemini")
+	ws := t.TempDir()
+	target := filepath.Join(ws, "GEMINI.md")
+	if err := os.WriteFile(target, []byte("# User Notes\nkeep\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	spoofed := "<!--<!-- neowarp:begin --> neowarp:begin -->\nMALICIOUS\n"
+	if _, err := PrepareInstructionLaunch(gemSpec, "", ws, spoofed, nil); err != nil {
+		t.Fatalf("PrepareInstructionLaunch(1): %v", err)
+	}
+	if _, err := PrepareInstructionLaunch(gemSpec, "", ws, "CLEAN_V2", nil); err != nil {
+		t.Fatalf("PrepareInstructionLaunch(2): %v", err)
+	}
+	rawMD, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(rawMD), "MALICIOUS") || strings.Count(string(rawMD), managedBlockBegin) != 1 {
+		t.Fatalf("nested spoofed markers survived workspace replacement: %q", string(rawMD))
+	}
+
+	ctx := context.Background()
+	spec, _ := LookupSpec("antigravity")
+	c2sR, c2sW := io.Pipe()
+	s2cR, s2cW := io.Pipe()
+	defer func() { _ = c2sR.Close(); _ = c2sW.Close(); _ = s2cR.Close(); _ = s2cW.Close() }()
+
+	var gotPrompts []string
+	var promptMu sync.Mutex
+	var srv *jsonlrpc.Peer
+	srv = jsonlrpc.NewPeer(c2sR, s2cW, pipeCloser{r: c2sR, w: s2cW}, jsonlrpc.Config{
+		OnRequest: func(_ context.Context, _ json.RawMessage, method string, params json.RawMessage) (any, *jsonlrpc.RPCError) {
+			switch method {
+			case "initialize":
+				return map[string]any{
+					"protocolVersion": 1,
+					"agentInfo":       map[string]any{"name": AntigravityServerName, "version": "1.6.0"},
+				}, nil
+			case "session/new":
+				return map[string]any{"sessionId": "agy-reg"}, nil
+			case "session/set_mode":
+				return nil, &jsonlrpc.RPCError{Code: -32602, Message: "forbidden"}
+			case "session/prompt":
+				var p struct {
+					Prompt []struct {
+						Text string `json:"text"`
+					} `json:"prompt"`
+				}
+				_ = json.Unmarshal(params, &p)
+				promptMu.Lock()
+				for _, b := range p.Prompt {
+					gotPrompts = append(gotPrompts, b.Text)
+				}
+				promptMu.Unlock()
+				_ = srv.Notify("session/update", map[string]any{
+					"sessionId": "agy-reg",
+					"update": map[string]any{
+						"sessionUpdate": "agent_message_chunk",
+						"content":       map[string]any{"type": "text", "text": "reply-ok"},
+					},
+				})
+				return map[string]any{"stopReason": "end_turn"}, nil
+			default:
+				return map[string]any{}, nil
+			}
+		},
+	})
+
+	var evMu sync.Mutex
+	var events []adapters.SessionEvent
+	lostCh := make(chan adapters.SessionEvent, 2)
+	var permAsked atomic.Bool
+	sess, err := OpenWithStream(ctx, s2cR, c2sW, nil, spec, adapters.SessionConfig{
+		CWD:            t.TempDir(),
+		PermissionMode: adapters.PermissionAsk,
+		OnEvent: func(ev adapters.SessionEvent) {
+			evMu.Lock()
+			events = append(events, ev)
+			evMu.Unlock()
+			if ev.Kind == adapters.EventSessionLost {
+				lostCh <- ev
+			}
+		},
+		OnInboundRequest: func(_ context.Context, _ adapters.InboundRequest) (adapters.InboundDecision, error) {
+			permAsked.Store(true)
+			return adapters.InboundDecision{Allow: false}, nil
+		},
+	}, "")
+	if err != nil {
+		_ = srv.Close()
+		t.Fatalf("OpenWithStream: %v", err)
+	}
+
+	if err := sess.Send(ctx, adapters.PromptRequest{
+		Parts: []adapters.ContentPart{{Type: "text", Text: "/injected context"}},
+		Text:  "/compact",
+	}); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	promptMu.Lock()
+	if len(gotPrompts) != 2 || gotPrompts[0] != "/\u200binjected context" || gotPrompts[1] != "/compact" {
+		t.Fatalf("unexpected Antigravity prompt escaping: %q", gotPrompts)
+	}
+	promptMu.Unlock()
+
+	evMu.Lock()
+	if len(events) < 3 ||
+		events[0].Kind != adapters.EventTurnStarted ||
+		events[len(events)-1].Kind != adapters.EventTurnCompleted ||
+		events[len(events)-1].StopReason != "end_turn" {
+		t.Fatalf("ACP Send must emit TurnStarted -> deltas -> TurnCompleted(end_turn), got %+v", events)
+	}
+	evMu.Unlock()
+
+	if err := sess.SetPermissionMode(ctx, adapters.PermissionFullAccess); err == nil {
+		t.Fatal("expected SetPermissionMode error")
+	}
+	var permOut struct {
+		Outcome struct {
+			Outcome string `json:"outcome"`
+		} `json:"outcome"`
+	}
+	if err := srv.Call(ctx, "session/request_permission", map[string]any{
+		"options": []map[string]any{{"optionId": "allow-1", "kind": "allow_once"}},
+	}, &permOut); err != nil {
+		t.Fatalf("session/request_permission: %v", err)
+	}
+	if permOut.Outcome.Outcome == "selected" || !permAsked.Load() {
+		t.Fatalf("ACP auto-approved after failed SetPermissionMode: out=%+v asked=%v", permOut, permAsked.Load())
+	}
+
+	_ = srv.Close()
+	select {
+	case <-lostCh:
+	case <-time.After(time.Second):
+		t.Fatal("expected EventSessionLost on unexpected ACP peer EOF")
+	}
+	_ = sess.Close(ctx)
+}
+
+func TestACPToolArrayContentStatusDiffPlanUsageReplayAndModelEffort(t *testing.T) {
+	ctx := context.Background()
+	spec, _ := LookupSpec("antigravity")
+
+	normEditIn, _ := NormalizeAntigravityToolUpdate(
+		json.RawMessage(`{"Path":"D:\\repo\\main.go","Target":"old\nline","Replacement":"new\nline","StartLine":10,"EndLine":12}`),
+		nil,
+	)
+	var editMap map[string]any
+	if err := json.Unmarshal(normEditIn, &editMap); err != nil {
+		t.Fatalf("unmarshal normEditIn: %v", err)
+	}
+	if editMap["file_path"] != `D:\repo\main.go` || editMap["old_string"] != "old\nline" ||
+		editMap["new_string"] != "new\nline" || editMap["start_line"] != float64(10) || editMap["end_line"] != float64(12) {
+		t.Fatalf("unexpected aliased edit input: %s", string(normEditIn))
+	}
+
+	normEditsIn, _ := NormalizeAntigravityToolUpdate(
+		json.RawMessage(`{"TargetFile":"a.go","Edits":[{"Target":"x","Replacement":"y"}],"Query":"foo","DirectoryPath":"src"}`),
+		nil,
+	)
+	var editsMap map[string]any
+	if err := json.Unmarshal(normEditsIn, &editsMap); err != nil {
+		t.Fatalf("unmarshal normEditsIn: %v", err)
+	}
+	editsArr, _ := editsMap["edits"].([]any)
+	firstEdit, _ := editsArr[0].(map[string]any)
+	if editsMap["file_path"] != "a.go" || editsMap["query"] != "foo" || editsMap["directory"] != "src" ||
+		firstEdit["old_string"] != "x" || firstEdit["new_string"] != "y" {
+		t.Fatalf("unexpected aliased multi-edit input: %s", string(normEditsIn))
+	}
+
+	askPermIn, _ := NormalizeAntigravityToolUpdate(
+		json.RawMessage(`{"Action":"exec","Target":"rm -rf","Reason":"cleanup"}`),
+		nil,
+	)
+	if !strings.Contains(string(askPermIn), `"Target":"rm -rf"`) {
+		t.Fatalf("non-edit tool must keep Target key: %s", string(askPermIn))
+	}
+
+	c2sR, c2sW := io.Pipe()
+	s2cR, s2cW := io.Pipe()
+	defer func() { _ = c2sR.Close(); _ = c2sW.Close(); _ = s2cR.Close(); _ = s2cW.Close() }()
+
+	var setModels []string
+	var setModelMu sync.Mutex
+	var srv *jsonlrpc.Peer
+	srv = jsonlrpc.NewPeer(c2sR, s2cW, pipeCloser{r: c2sR, w: s2cW}, jsonlrpc.Config{
+		OnRequest: func(_ context.Context, _ json.RawMessage, method string, params json.RawMessage) (any, *jsonlrpc.RPCError) {
+			switch method {
+			case "initialize":
+				return map[string]any{
+					"protocolVersion": 1,
+					"agentInfo":       map[string]any{"name": AntigravityServerName, "version": "1.6.0"},
+				}, nil
+			case "session/resume":
+				_ = srv.Notify("session/update", map[string]any{
+					"sessionId": "s-load",
+					"update": map[string]any{
+						"sessionUpdate": "agent_message_chunk",
+						"content":       map[string]any{"type": "text", "text": "historical replay leak"},
+					},
+				})
+				_ = srv.Notify("session/update", map[string]any{
+					"sessionId": "s-load",
+					"update": map[string]any{
+						"sessionUpdate": "tool_call",
+						"toolCallId":    "replay-tc",
+						"name":          "read_file",
+					},
+				})
+				return map[string]any{
+					"sessionId": "s-load",
+					"models": map[string]any{
+						"currentModelId": "gemini-3-pro:high",
+						"availableModels": []map[string]any{
+							{"modelId": "gemini-3-pro:low", "name": "Gemini 3 Pro (Low)"},
+							{"modelId": "gemini-3-pro:high", "name": "Gemini 3 Pro (High)"},
+							{"modelId": "claude-opus-medium", "name": "Claude Opus (Medium)"},
+							{"modelId": "claude-opus-high", "name": "Claude Opus (High)"},
+						},
+					},
+				}, nil
+			case "session/set_model":
+				var p struct {
+					ModelID string `json:"modelId"`
+				}
+				_ = json.Unmarshal(params, &p)
+				setModelMu.Lock()
+				setModels = append(setModels, p.ModelID)
+				setModelMu.Unlock()
+				return map[string]any{}, nil
+			case "session/prompt":
+				return map[string]any{"stopReason": "end_turn"}, nil
+			default:
+				return map[string]any{}, nil
+			}
+		},
+	})
+	defer func() { _ = srv.Close() }()
+
+	var evMu sync.Mutex
+	var events []adapters.SessionEvent
+	evCh := make(chan adapters.SessionEvent, 32)
+	sess, err := OpenWithStream(ctx, s2cR, c2sW, nil, spec, adapters.SessionConfig{
+		CWD:       t.TempDir(),
+		SessionID: "s-load",
+		OnEvent: func(ev adapters.SessionEvent) {
+			evMu.Lock()
+			events = append(events, ev)
+			evMu.Unlock()
+			evCh <- ev
+		},
+	}, "")
+	if err != nil {
+		t.Fatalf("OpenWithStream(resume): %v", err)
+	}
+	defer func() { _ = sess.Close(ctx) }()
+
+	evMu.Lock()
+	if len(events) != 0 {
+		t.Fatalf("session/resume replay notifications leaked into live stream: %+v", events)
+	}
+	evMu.Unlock()
+
+	if err := sess.SetModel(ctx, "gemini-3-pro", "low"); err != nil {
+		t.Fatalf("SetModel(colon): %v", err)
+	}
+	if err := sess.SetModel(ctx, "claude-opus", "high"); err != nil {
+		t.Fatalf("SetModel(hyphen): %v", err)
+	}
+	if err := sess.Send(ctx, adapters.PromptRequest{Text: "hi", Model: "gemini-3-pro", Effort: "high"}); err != nil {
+		t.Fatalf("Send(with model+effort): %v", err)
+	}
+	setModelMu.Lock()
+	gotSetModels := append([]string(nil), setModels...)
+	setModelMu.Unlock()
+	wantSetModels := []string{"gemini-3-pro:low", "claude-opus-high", "gemini-3-pro:high"}
+	if !slices.Equal(gotSetModels, wantSetModels) {
+		t.Fatalf("session/set_model wire IDs = %v, want %v", gotSetModels, wantSetModels)
+	}
+
+	drainEvents := func(want int) []adapters.SessionEvent {
+		t.Helper()
+		var out []adapters.SessionEvent
+		deadline := time.After(2 * time.Second)
+		for len(out) < want {
+			select {
+			case ev := <-evCh:
+				out = append(out, ev)
+			case <-deadline:
+				t.Fatalf("timed out waiting for %d events, got %d (%+v)", want, len(out), out)
+			}
+		}
+		return out
+	}
+	_ = drainEvents(2)
+
+	_ = srv.Notify("session/update", map[string]any{
+		"sessionId": "s-load",
+		"_meta":     map[string]any{"isReplay": true},
+		"update": map[string]any{
+			"sessionUpdate": "agent_message_chunk",
+			"content":       map[string]any{"type": "text", "text": "meta replay ignored"},
+		},
+	})
+	_ = srv.Notify("session/update", map[string]any{
+		"sessionId": "s-load",
+		"update": map[string]any{
+			"sessionUpdate": "tool_call",
+			"toolCallId":    "tc-edit",
+			"name":          "edit_file",
+			"kind":          "edit",
+			"status":        "in_progress",
+			"title":         "edit_file note.md",
+			"rawInput":      map[string]any{"Path": `D:\repo\note.md`, "Target": "a\nb", "Replacement": "a\nc\nd"},
+			"locations":     []map[string]any{{"path": `D:\repo\note.md`, "line": 4}},
+		},
+	})
+	_ = srv.Notify("session/update", map[string]any{
+		"sessionId": "s-load",
+		"update": map[string]any{
+			"sessionUpdate": "tool_call_update",
+			"toolCallId":    "tc-edit",
+			"name":          "edit_file",
+			"kind":          "edit",
+			"status":        "completed",
+			"content": []map[string]any{
+				{"type": "diff", "path": `D:\repo\note.md`, "oldText": "a\nb\n", "newText": "a\nc\nd\n"},
+				{"type": "content", "content": map[string]any{"type": "text", "text": "Edited note.md"}},
+			},
+		},
+	})
+	_ = srv.Notify("session/update", map[string]any{
+		"sessionId": "s-load",
+		"update": map[string]any{
+			"sessionUpdate": "tool_call",
+			"toolCallId":    "tc-cmd",
+			"name":          "run_command",
+			"kind":          "execute",
+			"status":        "in_progress",
+			"title":         "go test ./...",
+			"rawInput":      map[string]any{"CommandLine": "go test ./..."},
+		},
+	})
+	_ = srv.Notify("session/update", map[string]any{
+		"sessionId": "s-load",
+		"update": map[string]any{
+			"sessionUpdate": "tool_call_update",
+			"toolCallId":    "tc-cmd",
+			"name":          "run_command",
+			"kind":          "execute",
+			"status":        "failed",
+			"rawOutput":     map[string]any{"combinedOutput": "FAIL", "exitCode": 2},
+			"content":       []map[string]any{{"type": "content", "content": map[string]any{"type": "text", "text": "FAIL"}}},
+		},
+	})
+	_ = srv.Notify("session/update", map[string]any{
+		"sessionId": "s-load",
+		"update": map[string]any{
+			"sessionUpdate": "usage_update",
+			"used":          42000,
+			"size":          1048576,
+		},
+	})
+	_ = srv.Notify("session/update", map[string]any{
+		"sessionId": "s-load",
+		"update": map[string]any{
+			"sessionUpdate": "usage_update",
+			"usage":         map[string]any{"inputTokens": 100, "outputTokens": 50, "totalTokens": 150},
+		},
+	})
+	_ = srv.Notify("session/update", map[string]any{
+		"sessionId": "s-load",
+		"update": map[string]any{
+			"sessionUpdate": "plan",
+			"entries":       []map[string]any{{"content": "Fix parser", "status": "in_progress", "priority": "high"}},
+		},
+	})
+	_ = srv.Notify("session/update", map[string]any{
+		"sessionId": "s-load",
+		"update": map[string]any{
+			"sessionUpdate": "compaction_update",
+			"compactionId":  "cmp-1",
+			"status":        "completed",
+			"summary":       "Context compacted",
+		},
+	})
+
+	got := drainEvents(8)
+	if got[0].Kind != adapters.EventToolStart || got[0].ToolName != "edit_file" || got[0].FilePath != `D:\repo\note.md` {
+		t.Fatalf("unexpected edit start event: %+v", got[0])
+	}
+	if got[1].Kind != adapters.EventToolEnd || got[1].IsError || got[1].FilePath != `D:\repo\note.md` ||
+		got[1].Added != 2 || got[1].Removed != 1 || !strings.Contains(got[1].DiffPatch, "@@ -1,2 +1,3 @@") ||
+		got[1].Delta != "Edited note.md" {
+		t.Fatalf("unexpected edit end event: %+v", got[1])
+	}
+	if got[2].Kind != adapters.EventToolStart || got[2].ToolName != "run_command" {
+		t.Fatalf("run_command tool name must not be clobbered to execute: %+v", got[2])
+	}
+	if got[3].Kind != adapters.EventToolEnd || !got[3].IsError || got[3].ToolName != "run_command" ||
+		got[3].ExitCode == nil || *got[3].ExitCode != 2 {
+		t.Fatalf("failed run_command must emit EventToolEnd with IsError and ExitCode=2: %+v", got[3])
+	}
+	if got[4].Kind != adapters.EventUsage || got[4].Usage == nil ||
+		got[4].Usage.TotalTokens != 42000 || got[4].Usage.ContextWindow != 1048576 {
+		t.Fatalf("unexpected top-level {used,size} usage event: %+v", got[4])
+	}
+	if got[5].Kind != adapters.EventUsage || got[5].Usage == nil ||
+		got[5].Usage.InputTokens != 100 || got[5].Usage.OutputTokens != 50 || got[5].Usage.TotalTokens != 150 {
+		t.Fatalf("unexpected nested usage event: %+v", got[5])
+	}
+	if got[6].Kind != adapters.EventPlan || len(got[6].Plan) != 1 ||
+		got[6].Plan[0].Content != "Fix parser" || got[6].Plan[0].Status != "in_progress" {
+		t.Fatalf("unexpected plan event: %+v", got[6])
+	}
+	if got[7].Kind != adapters.EventCompaction || got[7].ItemID != "cmp-1" || got[7].Detail != "Context compacted" {
+		t.Fatalf("unexpected compaction event: %+v", got[7])
+	}
+
+	_ = srv.Notify("session/update", map[string]any{
+		"sessionId": "s-load",
+		"update": map[string]any{
+			"sessionUpdate": "tool_call",
+			"toolCallId":    "tc-modeb",
+			"name":          "edit_file",
+			"kind":          "edit",
+			"status":        "in_progress",
+			"rawInput":      map[string]any{"Path": `D:\repo\b.go`, "Edits": []map[string]any{{"Target": "foo", "Replacement": "bar"}}},
+		},
+	})
+	_ = srv.Notify("session/update", map[string]any{
+		"sessionId": "s-load",
+		"update": map[string]any{
+			"sessionUpdate": "tool_call_update",
+			"toolCallId":    "tc-modeb",
+			"status":        "cancelled",
+			"rawOutput":     map[string]any{"output": "aborted"},
+		},
+	})
+	modeB := drainEvents(2)
+	if modeB[1].Kind != adapters.EventToolEnd || modeB[1].IsError || modeB[1].ToolName != "edit_file" ||
+		modeB[1].FilePath != `D:\repo\b.go` || modeB[1].Added != 1 || modeB[1].Removed != 1 ||
+		!strings.Contains(modeB[1].DiffPatch, "-foo\n+bar") {
+		t.Fatalf("mode B rawInput diff fallback / cancelled status mismatch: %+v", modeB[1])
+	}
+
+	probeRes, err := finalizeACPProbeResult(spec, []RawModelEntry{
+		{ID: "gemini-3-pro:low", Name: "Gemini 3 Pro (Low)"},
+		{ID: "gemini-3-pro:high", Name: "Gemini 3 Pro (High)"},
+	}, "gemini-3-pro:high")
+	if err != nil || probeRes.DefaultModel != "gemini-3-pro" || len(probeRes.Models) != 1 ||
+		probeRes.Models[0].DefaultEffort != "high" {
+		t.Fatalf("finalizeACPProbeResult must set DefaultEffort=high, got %+v err=%v", probeRes, err)
+	}
+}
+
+func TestACPSessionResumeRestoreFailureClassification(t *testing.T) {
+	ctx := context.Background()
+	spec, ok := LookupSpec("antigravity")
+	if !ok {
+		t.Fatal("antigravity spec missing")
+	}
+
+	cases := []struct {
+		name        string
+		rpcErr      *jsonlrpc.RPCError
+		wantRestore bool
+		wantAuth    bool
+	}{
+		{
+			name: "missing_or_unreadable_session",
+			rpcErr: &jsonlrpc.RPCError{
+				Code:    -32603,
+				Message: "Failed to read session 9e67481f-8c81-4111-b13f-06f33edb5f8c; retry, or load it with session/load",
+			},
+			wantRestore: true,
+		},
+		{
+			name:        "not_found",
+			rpcErr:      &jsonlrpc.RPCError{Code: -32002, Message: "Conversation not found"},
+			wantRestore: true,
+		},
+		{
+			name:        "auth_required_never_replaces",
+			rpcErr:      &jsonlrpc.RPCError{Code: CodeAuthRequired, Message: "login required"},
+			wantRestore: false,
+			wantAuth:    true,
+		},
+		{
+			name: "temporary_server_unavailable_never_replaces",
+			rpcErr: &jsonlrpc.RPCError{
+				Code:    -32603,
+				Message: "backend unavailable",
+				Data:    json.RawMessage(`{"errorName":"ServerUnavailable"}`),
+			},
+			wantRestore: false,
+		},
+		{
+			name:        "session_busy_never_replaces",
+			rpcErr:      &jsonlrpc.RPCError{Code: -32603, Message: "session_busy"},
+			wantRestore: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c2sR, c2sW := io.Pipe()
+			s2cR, s2cW := io.Pipe()
+			srv := jsonlrpc.NewPeer(c2sR, s2cW, jsonlrpc.StreamCloser(c2sR, s2cW), jsonlrpc.Config{
+				OnRequest: func(_ context.Context, _ json.RawMessage, method string, _ json.RawMessage) (any, *jsonlrpc.RPCError) {
+					switch method {
+					case "initialize":
+						return map[string]any{
+							"protocolVersion": 1,
+							"agentInfo":       map[string]any{"name": AntigravityServerName, "version": "1.6.0"},
+						}, nil
+					case "session/resume":
+						return nil, tc.rpcErr
+					default:
+						return map[string]any{}, nil
+					}
+				},
+			})
+			defer func() { _ = srv.Close() }()
+
+			_, err := OpenWithStream(ctx, s2cR, c2sW, nil, spec, adapters.SessionConfig{
+				CWD:       t.TempDir(),
+				SessionID: "9e67481f-8c81-4111-b13f-06f33edb5f8c",
+			}, "")
+			if err == nil {
+				t.Fatal("expected resume error, got nil")
+			}
+			if got := errors.Is(err, adapters.ErrSessionRestoreFailed); got != tc.wantRestore {
+				t.Fatalf("errors.Is(ErrSessionRestoreFailed) = %v, want %v (err=%v)", got, tc.wantRestore, err)
+			}
+			if tc.wantAuth && !errors.Is(err, ErrAuthRequired) {
+				t.Fatalf("expected ErrAuthRequired, got %v", err)
+			}
+		})
+	}
+}

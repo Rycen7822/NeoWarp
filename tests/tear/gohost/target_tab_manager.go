@@ -12,9 +12,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/Rycen7822/NeoWarp/internal/config"
-	"github.com/Rycen7822/NeoWarp/internal/terminal"
-	"github.com/Rycen7822/NeoWarp/internal/terminal/session"
+	"github.com/Rycen7822/NeoWarp/platform/config"
+	"github.com/Rycen7822/NeoWarp/runtime/terminal"
+	"github.com/Rycen7822/NeoWarp/runtime/terminal/session"
 )
 
 const (

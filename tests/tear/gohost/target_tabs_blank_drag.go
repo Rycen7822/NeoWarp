@@ -11,12 +11,12 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/Rycen7822/NeoWarp/internal/desktop"
-	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
-	settingsui "github.com/Rycen7822/NeoWarp/internal/desktop/settings"
-	"github.com/Rycen7822/NeoWarp/internal/i18n"
-	termcontract "github.com/Rycen7822/NeoWarp/internal/terminal"
+	"github.com/Rycen7822/NeoWarp/desktop"
+	"github.com/Rycen7822/NeoWarp/desktop/kit"
+	settingsui "github.com/Rycen7822/NeoWarp/desktop/settings"
+	"github.com/Rycen7822/NeoWarp/platform/i18n"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
+	termcontract "github.com/Rycen7822/NeoWarp/runtime/terminal"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )

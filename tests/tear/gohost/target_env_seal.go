@@ -14,11 +14,11 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/Rycen7822/NeoWarp/internal/config"
-	"github.com/Rycen7822/NeoWarp/internal/desktop"
-	"github.com/Rycen7822/NeoWarp/internal/desktop/workspace"
-	"github.com/Rycen7822/NeoWarp/internal/terminal"
-	"github.com/Rycen7822/NeoWarp/internal/terminal/session"
+	"github.com/Rycen7822/NeoWarp/desktop"
+	"github.com/Rycen7822/NeoWarp/desktop/workspace"
+	"github.com/Rycen7822/NeoWarp/platform/config"
+	"github.com/Rycen7822/NeoWarp/runtime/terminal"
+	"github.com/Rycen7822/NeoWarp/runtime/terminal/session"
 )
 
 func init() {

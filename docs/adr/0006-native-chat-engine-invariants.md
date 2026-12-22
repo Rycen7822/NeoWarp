@@ -2,8 +2,8 @@
 
 ## Context
 
-NeoWarp embeds a headless native CLI chat engine (`internal/chat/`) and
-native MyGo desktop UI surfaces (`internal/desktop/`). These subsystems
+NeoWarp embeds a headless native CLI chat engine (`core/chat/`) and
+native MyGo desktop UI surfaces (`desktop/`). These subsystems
 bridge external agent CLIs (ACP, AG-UI, Claude, Codex, Pi), a single-writer
 SQLite journal, git workspace checkpoints, terminal-backed transcript
 watchers, and sandboxed generative/declarative views without embedded
@@ -11,13 +11,13 @@ browsers.
 
 ## Decisions
 
-1. **Headless native chat engine boundary (`internal/chat/doc.go`)**
-   - `internal/chat` carries zero UI, terminal VT, or WebView dependencies
+1. **Headless native chat engine boundary (`core/chat/doc.go`)**
+   - `core/chat` carries zero UI, terminal VT, or WebView dependencies
      (enforced by `tests/arch/arch_test.go`), matching the headless
      core isolation boundary in ADR 0001.
 
 2. **Canonical SQLite journal, pagination, and coalescer barrier
-   (`internal/chat/journal/types.go`, `store.go`, `coalescer.go`)**
+   (`core/chat/journal/types.go`, `store.go`, `coalescer.go`)**
    - `TimestampLayout` (`2006-01-02T15:04:05.000000000Z`) fixes nine
      nanosecond digits so SQLite `TEXT` ordering matches chronological order.
    - `Store.ReadHistoryPage` runs in one read transaction and returns the
@@ -28,7 +28,7 @@ browsers.
      buffered delta text.
 
 3. **Write-before-dispatch delivery, recovery, and thread goals
-   (`internal/chat/delivery/queue.go`, `recovery.go`)**
+   (`core/chat/delivery/queue.go`, `recovery.go`)**
    - `ComputeQueueRevision` excludes ephemeral edit-lease state (`editing`
      vs `waiting`) so lease churn does not invalidate queued revisions.
    - `SendAll` requires exact `queue_revision` CAS, no active edit lease,
@@ -45,7 +45,7 @@ browsers.
      rejection; timeout or `unknown` retains the goal pending reconciliation.
 
 4. **Fail-closed Path A ownership, `/fork`, and harness switching
-   (`internal/chat/handoff/ownership.go`, `fork.go`, `harness_switch.go`)**
+   (`core/chat/handoff/ownership.go`, `fork.go`, `harness_switch.go`)**
    - Two-phase leases (`ReserveOwner` -> `ProveOwner`) bind fence tokens to
      PID + start-time identity (paralleling ADR 0003). Lease expiry alone
      never grants `VerdictExited`; `ReleaseOwner` clears `PossiblyWriting`
@@ -63,7 +63,7 @@ browsers.
      accepts its first message.
 
 5. **Non-destructive git checkpoints and 5-stage rewind
-   (`internal/chat/checkpoints/git_capture.go`, `git_restore.go`,
+   (`core/chat/checkpoints/git_capture.go`, `git_restore.go`,
    `rewind.go`)**
    - `CaptureGitCheckpoint` snapshots the working tree via private
      `GIT_INDEX_FILE`, object quarantine, and private `lfs.storage` without
@@ -75,7 +75,7 @@ browsers.
      in-flight rewinds with `FilesRestored=false` and never touches disk.
 
 6. **Deduplicated attachment staging and crash-safe GC
-   (`internal/chat/attachments/store.go`, `paste.go`)**
+   (`core/chat/attachments/store.go`, `paste.go`)**
    - `Store` stages uploads in per-upload UUID directories via `.upload.part`
      atomic commits, SHA-256 content deduplication, bounded concurrency
      (`MaxConcurrentUploads = 8`), transactional claim tracking, and
@@ -83,7 +83,7 @@ browsers.
      restoration enforces realpath containment.
 
 7. **Path B transcript assembly and WSL-safe watching
-   (`internal/chat/termback/assembler.go`, `resolver.go`, `watcher.go`,
+   (`core/chat/termback/assembler.go`, `resolver.go`, `watcher.go`,
    `wsl_guard.go`)**
    - Path B canonical assembly ranks sources strictly as
      `transcript (3) > hook (2) > scrape (1)`.
@@ -97,7 +97,7 @@ browsers.
      active-branch projection.
 
 8. **CLI adapter isolation and catalog probe admission
-   (`internal/chat/adapters/acp/acp.go`, `codex/codex.go`,
+   (`core/chat/adapters/acp/acp.go`, `codex/codex.go`,
    `catalog/admission.go`)**
    - ACP `Initialize` disables client `fs` and `terminal` RPC capabilities
      so external CLIs cannot bypass host boundaries.
@@ -109,7 +109,7 @@ browsers.
      accounts cannot starve sibling accounts.
 
 9. **Zero-WebView shell and `!dev_automation` production guard
-   (`internal/desktop/mygo.go`, `shell.go`, `automation_prod.go`,
+   (`desktop/mygo.go`, `shell.go`, `automation_prod.go`,
    `automation_dev.go`)**
    - Production desktop binaries require `-tags mygo_nowebview`, verify
      `EnsureZeroWebView()` at startup with native `ui.View(...)` content,
@@ -117,9 +117,9 @@ browsers.
      `//go:build !dev_automation`.
 
 10. **OpenUI sandbox, `EnhanceDarkUIText`, and per-mount `ContextBinder`
-    (`internal/desktop/chat/openui/eval.go`, `render.go`, `stream.go`,
-    `internal/desktop/theme/derive.go`,
-    `internal/desktop/kit/context_binder.go`)**
+    (`desktop/chat/openui/eval.go`, `render.go`, `stream.go`,
+    `desktop/theme/derive.go`,
+    `desktop/kit/context_binder.go`)**
     - OpenUI Lang 1.0 rendering is pure-Go and sandboxed: renderers never
       execute direct shell, network, or URL side effects (actions emit typed
       `ActionEvent` values to host `OnAction`), update fine-grained
@@ -134,13 +134,13 @@ browsers.
       cannot clear a newer mount (complementing ADR 0005).
 
 11. **Declarative view host and dual-view Git review separation
-    (`internal/desktop/declarative/doc.go`, `internal/desktop/review/doc.go`)**
-    - `internal/desktop/declarative` enforces `baseRevision` optimistic
+    (`desktop/declarative/doc.go`, `desktop/review/doc.go`)**
+    - `desktop/declarative` enforces `baseRevision` optimistic
       concurrency, Go-local Form/Editor draft ownership (recording
       non-destructive pending updates on conflicting remote patches), an
       independent monotonic `chunk_seq` Markdown stream with oversize
       downgrade, and frozen degraded snapshots on plugin crash/timeout.
-    - `internal/desktop/review` keeps Git working-tree truth
+    - `desktop/review` keeps Git working-tree truth
       (`ViewWorktreeTruth`) and agent tool-claimed edits
       (`ViewToolClaimedEdits`) in separate backing stores that never merge
       or overwrite each other, preserving chronological tool operation order

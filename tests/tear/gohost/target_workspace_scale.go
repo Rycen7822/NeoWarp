@@ -13,8 +13,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/Rycen7822/NeoWarp/internal/domain"
-	"github.com/Rycen7822/NeoWarp/internal/workspace/sessions"
+	"github.com/Rycen7822/NeoWarp/core/domain"
+	"github.com/Rycen7822/NeoWarp/core/workspace/sessions"
 )
 
 func init() {

@@ -12,10 +12,10 @@ import (
 	"sync"
 	"time"
 
-	chatui "github.com/Rycen7822/NeoWarp/internal/desktop/chat"
-	"github.com/Rycen7822/NeoWarp/internal/desktop/chat/openui"
-	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
-	"github.com/Rycen7822/NeoWarp/internal/procutil"
+	chatui "github.com/Rycen7822/NeoWarp/desktop/chat"
+	"github.com/Rycen7822/NeoWarp/desktop/chat/openui"
+	"github.com/Rycen7822/NeoWarp/desktop/kit"
+	"github.com/Rycen7822/NeoWarp/platform/procutil"
 	"github.com/egoist/mygo/ui"
 )
 

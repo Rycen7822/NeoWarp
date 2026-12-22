@@ -9,9 +9,9 @@ import (
 	"sync"
 	"weak"
 
-	"github.com/Rycen7822/NeoWarp/internal/bots/control"
-	"github.com/Rycen7822/NeoWarp/internal/bots/home"
-	botsservice "github.com/Rycen7822/NeoWarp/internal/bots/service"
+	"github.com/Rycen7822/NeoWarp/core/bots/control"
+	"github.com/Rycen7822/NeoWarp/core/bots/home"
+	botsservice "github.com/Rycen7822/NeoWarp/core/bots/service"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
 

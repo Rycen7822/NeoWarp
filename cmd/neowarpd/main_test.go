@@ -13,10 +13,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Rycen7822/NeoWarp/internal/ipc"
-	"github.com/Rycen7822/NeoWarp/internal/redact"
-	"github.com/Rycen7822/NeoWarp/internal/store"
-	"github.com/Rycen7822/NeoWarp/internal/store/migrations"
+	"github.com/Rycen7822/NeoWarp/platform/ipc"
+	"github.com/Rycen7822/NeoWarp/platform/redact"
+	"github.com/Rycen7822/NeoWarp/platform/store"
+	"github.com/Rycen7822/NeoWarp/platform/store/migrations"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
 

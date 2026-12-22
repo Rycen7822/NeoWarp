@@ -1,0 +1,557 @@
+package settings
+
+import (
+	"os"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Rycen7822/NeoWarp/desktop/kit"
+	"github.com/Rycen7822/NeoWarp/desktop/theme"
+	"github.com/Rycen7822/NeoWarp/platform/config"
+	"github.com/Rycen7822/NeoWarp/platform/i18n"
+	"github.com/egoist/mygo/ui"
+)
+
+func TestBuildExternalURLOpenSpecValidation(t *testing.T) {
+	validCases := []struct {
+		name       string
+		rawURL     string
+		wantTarget string
+	}{
+		{
+			name:       "standard https repo",
+			rawURL:     "https://github.com/Rycen7822/NeoWarp",
+			wantTarget: "https://github.com/Rycen7822/NeoWarp",
+		},
+		{
+			name:       "trimmed spaces with query and fragment",
+			rawURL:     "  https://example.com/docs?v=1#top  ",
+			wantTarget: "https://example.com/docs?v=1#top",
+		},
+		{
+			name:       "uppercase scheme normalized",
+			rawURL:     "HTTPS://example.com/path",
+			wantTarget: "https://example.com/path",
+		},
+		{
+			name:       "ipv6 host with port",
+			rawURL:     "https://[::1]:8443/status",
+			wantTarget: "https://[::1]:8443/status",
+		},
+	}
+
+	for _, tc := range validCases {
+		t.Run("valid/"+tc.name, func(t *testing.T) {
+			spec, err := BuildExternalURLOpenSpec("linux", tc.rawURL)
+			if err != nil {
+				t.Fatalf("BuildExternalURLOpenSpec(%q) unexpected err: %v", tc.rawURL, err)
+			}
+			if spec.Command != "xdg-open" || spec.Target != tc.wantTarget {
+				t.Fatalf("unexpected spec: %+v, want target %q", spec, tc.wantTarget)
+			}
+		})
+	}
+
+	invalidCases := []struct {
+		name   string
+		rawURL string
+	}{
+		{name: "empty", rawURL: ""},
+		{name: "spaces", rawURL: "   "},
+		{name: "http scheme", rawURL: "http://example.com"},
+		{name: "javascript scheme", rawURL: "javascript:alert(1)"},
+		{name: "file scheme", rawURL: "file:///etc/passwd"},
+		{name: "missing host", rawURL: "https://"},
+		{name: "empty host with path", rawURL: "https:///path"},
+		{name: "port without hostname", rawURL: "https://:443/path"},
+		{name: "trailing newline", rawURL: "https://example.com\n"},
+		{name: "embedded crlf", rawURL: "https://example.com/\r\nx"},
+		{name: "nul byte", rawURL: "https://example.com/\x00"},
+		{name: "del byte", rawURL: "https://example.com/\x7f"},
+		{name: "tab control", rawURL: "https://example.com/a\tb"},
+		{name: "flag injection", rawURL: "-flag"},
+		{name: "invalid host space", rawURL: "https://bad host/path"},
+	}
+
+	for _, tc := range invalidCases {
+		t.Run("invalid/"+tc.name, func(t *testing.T) {
+			spec, err := BuildExternalURLOpenSpec("linux", tc.rawURL)
+			if err == nil {
+				t.Fatalf("BuildExternalURLOpenSpec(%q) succeeded (%+v), want error", tc.rawURL, spec)
+			}
+		})
+	}
+}
+
+func TestNoHardcodedRGBHexInSettings(t *testing.T) {
+	hexRe := regexp.MustCompile(`#[0-9A-Fa-f]{6}\b`)
+	entries, err := os.ReadDir(".")
+	if err != nil {
+		t.Fatalf("read internal/desktop/settings dir: %v", err)
+	}
+	scanned := 0
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		scanned++
+		data, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		if m := hexRe.Find(data); m != nil {
+			t.Fatalf("%s contains hardcoded RGB hex literal %q; must derive via internal/desktop/theme", name, m)
+		}
+	}
+	if scanned == 0 {
+		t.Fatal("expected at least one non-test .go file in internal/desktop/settings")
+	}
+}
+
+func TestSplitShortcutChord(t *testing.T) {
+	cases := []struct {
+		chord string
+		want  []string
+	}{
+		{chord: "", want: nil},
+		{chord: "   ", want: nil},
+		{chord: "Ctrl+Shift+T", want: []string{"Ctrl", "Shift", "T"}},
+		{chord: "Ctrl+,", want: []string{"Ctrl", ","}},
+		{chord: "Ctrl++", want: []string{"Ctrl", "+"}},
+		{chord: "+", want: []string{"+"}},
+	}
+	for _, tc := range cases {
+		got := splitShortcutChord(tc.chord)
+		if len(got) != len(tc.want) {
+			t.Fatalf("splitShortcutChord(%q) = %v, want %v", tc.chord, got, tc.want)
+		}
+		for i := range tc.want {
+			if got[i] != tc.want[i] {
+				t.Fatalf("splitShortcutChord(%q)[%d] = %q, want %q", tc.chord, i, got[i], tc.want[i])
+			}
+		}
+	}
+}
+
+type fakeSettingsHost struct {
+	tr                 *i18n.Translator
+	st                 config.Settings
+	km                 *config.Keymap
+	state              *State
+	lastAction         string
+	lastChord          string
+	opacity            int
+	selfControlToggles int
+	externalToggles    int
+	copyConfigCalls    int
+	resetTokenCalls    int
+}
+
+func (h *fakeSettingsHost) Translator() *i18n.Translator { return h.tr }
+func (h *fakeSettingsHost) Snapshot() Snapshot {
+	return Snapshot{
+		Settings:     h.st,
+		ThemeID:      theme.CampbellThemeID,
+		ThemeName:    "Windows Terminal Campbell",
+		UIFont:       kit.NormalizeUIFont(h.st.UIFont),
+		TerminalFont: kit.NormalizeTerminalFont(h.st.TerminalFont),
+		Keymap:       h.km,
+	}
+}
+func (h *fakeSettingsHost) OpenSettingsFile()                 {}
+func (h *fakeSettingsHost) CloseSettings()                    {}
+func (h *fakeSettingsHost) SetLocale(config.Locale)           {}
+func (h *fakeSettingsHost) ToggleSyncThemeWithOS()            {}
+func (h *fakeSettingsHost) SetLightTheme(config.ThemeRef)     {}
+func (h *fakeSettingsHost) SetDarkTheme(config.ThemeRef)      {}
+func (h *fakeSettingsHost) SetTheme(config.ThemeRef) error    { return nil }
+func (h *fakeSettingsHost) ApplyCustomThemePath(string) error { return nil }
+func (h *fakeSettingsHost) ToggleConfirmBeforeClosing()       {}
+func (h *fakeSettingsHost) ToggleOpenWindowsAtCustomSize()    {}
+func (h *fakeSettingsHost) AdjustCustomWindowCols(int)        {}
+func (h *fakeSettingsHost) AdjustCustomWindowRows(int)        {}
+func (h *fakeSettingsHost) AdjustWindowOpacity(delta int) {
+	h.opacity = ClampWindowOpacity(h.opacity + delta)
+}
+func (h *fakeSettingsHost) SetWindowOpacity(next int)             { h.opacity = ClampWindowOpacity(next) }
+func (h *fakeSettingsHost) SetUIZoomPercent(int)                  {}
+func (h *fakeSettingsHost) ResetUIZoom()                          {}
+func (h *fakeSettingsHost) SetMotionMode(mode config.MotionMode)  { h.st.MotionMode = mode }
+func (h *fakeSettingsHost) SetInputMode(config.InputMode)         {}
+func (h *fakeSettingsHost) SetInputPosition(config.InputPosition) {}
+func (h *fakeSettingsHost) ToggleDimInactivePanes()               {}
+func (h *fakeSettingsHost) ToggleFocusFollowsMouse()              {}
+func (h *fakeSettingsHost) AvailableFontFamilies(bool) []string   { return []string{"Hack"} }
+func (h *fakeSettingsHost) SetUIFontFamily(string)                {}
+func (h *fakeSettingsHost) AdjustUIFontSize(float32)              {}
+func (h *fakeSettingsHost) SetTerminalFontFamily(string)          {}
+func (h *fakeSettingsHost) SetTerminalFontWeight(int)             {}
+func (h *fakeSettingsHost) AdjustTerminalFontSize(float32)        {}
+func (h *fakeSettingsHost) ResetTerminalFontSize()                {}
+func (h *fakeSettingsHost) AdjustTerminalLineHeight(float32)      {}
+func (h *fakeSettingsHost) ResetTerminalLineHeight()              {}
+func (h *fakeSettingsHost) SetMinimumContrast(float32)            {}
+func (h *fakeSettingsHost) ToggleTerminalFontLigatures()          {}
+func (h *fakeSettingsHost) SetCursorType(config.CursorStyle)      {}
+func (h *fakeSettingsHost) ToggleCursorBlink()                    {}
+func (h *fakeSettingsHost) ToggleShowTabIndicators()              {}
+func (h *fakeSettingsHost) SetTabClosePosition(config.TabClosePosition) {
+}
+func (h *fakeSettingsHost) SetNewTabPlacement(config.NewTabPlacement) {}
+func (h *fakeSettingsHost) SetTerminalPadding(int)                    {}
+func (h *fakeSettingsHost) ToggleOpenFilesExternally()                {}
+func (h *fakeSettingsHost) SetEditorLineNumbers(config.EditorLineNumbers) {
+}
+func (h *fakeSettingsHost) TogglePreviewWordWrap()                  {}
+func (h *fakeSettingsHost) ToggleReviewWordWrap()                   {}
+func (h *fakeSettingsHost) SetReviewDiffLayout(config.DiffLayout)   {}
+func (h *fakeSettingsHost) SetAutoCollapseDiffLines(int)            {}
+func (h *fakeSettingsHost) ToggleRestoreSessionOnStartup()          {}
+func (h *fakeSettingsHost) AdjustScrollMultiplier(float32)          {}
+func (h *fakeSettingsHost) SetScrollbackMiB(int)                    {}
+func (h *fakeSettingsHost) SetStartupShell(string)                  {}
+func (h *fakeSettingsHost) ApplyCustomShellPath(string)             {}
+func (h *fakeSettingsHost) SetWorkingDirMode(config.WorkingDirMode) {}
+func (h *fakeSettingsHost) ApplyCustomWorkingDir(string)            {}
+func (h *fakeSettingsHost) ToggleUndoCloseEnabled()                 {}
+func (h *fakeSettingsHost) AdjustUndoCloseMax(int)                  {}
+func (h *fakeSettingsHost) ToggleShellIntegration()                 {}
+func (h *fakeSettingsHost) ToggleOptionAsAlt()                      {}
+func (h *fakeSettingsHost) ToggleMiddleClickPaste()                 {}
+func (h *fakeSettingsHost) SetRightClickAction(config.RightClickAction) {
+}
+func (h *fakeSettingsHost) ToggleCopyOnSelect()                       {}
+func (h *fakeSettingsHost) SetClipboardPolicy(config.ClipboardPolicy) {}
+func (h *fakeSettingsHost) ToggleShowExitMessage()                    {}
+func (h *fakeSettingsHost) SetGraphicsBackend(config.GraphicsBackend) {
+}
+func (h *fakeSettingsHost) TogglePreferLowPowerGPU() {}
+func (h *fakeSettingsHost) UpdateKeybinding(action, rawChord string) error {
+	h.lastAction = action
+	h.lastChord = rawChord
+	return nil
+}
+func (h *fakeSettingsHost) ResetKeybinding(string)          {}
+func (h *fakeSettingsHost) ResetAllKeybindings()            {}
+func (h *fakeSettingsHost) SetChatDefaultAgent(string)      {}
+func (h *fakeSettingsHost) ToggleChatQueueFollowUps()       {}
+func (h *fakeSettingsHost) SetChatContentWidth(string)      {}
+func (h *fakeSettingsHost) AdjustChatFontScale(int)         {}
+func (h *fakeSettingsHost) ToggleBotsEnabled()              {}
+func (h *fakeSettingsHost) ToggleBotsKeepDaemonAlive()      {}
+func (h *fakeSettingsHost) ToggleBotsAutoApproveUIActions() {}
+func (h *fakeSettingsHost) ToggleAgentSelfControlPlugin() {
+	h.selfControlToggles++
+	h.st.AgentSelfControlPluginEnabled = !h.st.AgentSelfControlPluginEnabled
+	if h.state != nil {
+		h.state.SelfControlFeedback.Set("")
+	}
+}
+func (h *fakeSettingsHost) ToggleAgentSelfControlExternalClients() {
+	h.externalToggles++
+	if !h.st.AgentSelfControlPluginEnabled {
+		return
+	}
+	h.st.AgentSelfControlExternalClients = !h.st.AgentSelfControlExternalClients
+	if h.state != nil {
+		h.state.SelfControlFeedback.Set("")
+	}
+}
+func (h *fakeSettingsHost) CopyAgentSelfControlConfig() {
+	h.copyConfigCalls++
+	if h.state != nil {
+		h.state.SelfControlFeedback.Set(i18n.KeySettingsSelfControlConfigCopied)
+	}
+}
+func (h *fakeSettingsHost) ResetAgentSelfControlToken() {
+	h.resetTokenCalls++
+	if h.state != nil {
+		h.state.SelfControlFeedback.Set(i18n.KeySettingsSelfControlTokenReset)
+	}
+}
+func (h *fakeSettingsHost) ADEDiagnostics() ADEDiagnosticsSummary {
+	return ADEDiagnosticsSummary{BasicModeClean: true}
+}
+func (h *fakeSettingsHost) DeactivateAllOptional()                      {}
+func (h *fakeSettingsHost) OpenApprovalsPane()                          {}
+func (h *fakeSettingsHost) ToggleSecretRedaction()                      {}
+func (h *fakeSettingsHost) AddCustomSecretPattern(string, string) error { return nil }
+func (h *fakeSettingsHost) RemoveCustomSecretPattern(int)               {}
+func (h *fakeSettingsHost) AddRecommendedSecretPatterns()               {}
+func (h *fakeSettingsHost) About() AboutInfo {
+	return AboutInfo{AppVersion: "1.0.0-test", MyGoVersion: "1.0.0-beta.11"}
+}
+func (h *fakeSettingsHost) CopyVersion() {}
+
+func TestSettingsUIKeybindingsSliderAndSearch(t *testing.T) {
+	cfg := config.DefaultSettings()
+	cfg.WindowOpacity = 90
+	km, err := config.NewKeymap(nil)
+	if err != nil {
+		t.Fatalf("NewKeymap: %v", err)
+	}
+	host := &fakeSettingsHost{
+		tr:      i18n.NewTranslator(config.LocaleEN),
+		st:      cfg,
+		km:      km,
+		opacity: 90,
+	}
+	st := NewState(cfg)
+	st.Open.Set(true)
+	st.Active.Set(true)
+
+	for _, th := range []theme.Theme{theme.Campbell(), theme.Light()} {
+		tokens := kit.TokensFromTheme(th, cfg.UIFont, cfg.TerminalFont)
+		tt := ui.NewTester(func() {
+			Render(ViewProps{Tokens: tokens, State: st, Host: host})
+		}, 1280, 900)
+		for _, sec := range []Section{
+			SectionAppearance,
+			SectionCode,
+			SectionFeatures,
+			SectionKeybindings,
+			SectionADE,
+			SectionPrivacy,
+			SectionAbout,
+		} {
+			st.Section.Set(sec)
+			tt.Frame()
+		}
+		tt.Close()
+	}
+
+	tokens := kit.TokensFromTheme(theme.Campbell(), cfg.UIFont, cfg.TerminalFont)
+	st.Section.Set(SectionAppearance)
+	tt := ui.NewTester(func() {
+		Render(ViewProps{Tokens: tokens, State: st, Host: host})
+	}, 1280, 900)
+	defer tt.Close()
+	tt.Frame()
+
+	if err := tt.Focus("Window Opacity slider"); err != nil {
+		t.Fatalf("focus opacity slider: %v", err)
+	}
+	tt.Key(0, ui.KeyLeft)
+	tt.Frame()
+	if host.opacity != 85 {
+		t.Fatalf("opacity after KeyLeft = %d, want 85", host.opacity)
+	}
+	tt.Key(0, ui.KeyRight)
+	tt.Frame()
+	if host.opacity != 90 {
+		t.Fatalf("opacity after KeyRight = %d, want 90", host.opacity)
+	}
+
+	st.Search.Set("zzznomatch")
+	tt.Frame()
+	if !tt.HasText("No matching settings") {
+		t.Fatal("expected empty nav search state")
+	}
+	st.Search.Set("")
+	tt.Frame()
+
+	st.SelectSection(SectionKeybindings)
+	tt.Frame()
+	st.KBSearch.Set("zzznomatch")
+	tt.Frame()
+	if !tt.HasText("No matching shortcuts") {
+		t.Fatal("expected empty shortcut search state")
+	}
+	st.KBSearch.Set("")
+	tt.Frame()
+
+	if err := tt.Click("Edit New tab"); err != nil {
+		t.Fatalf("click Edit New tab: %v", err)
+	}
+	tt.Frame()
+	if st.KBEditAction.Peek() != config.ActionNewTab {
+		t.Fatalf("KBEditAction = %q, want %q", st.KBEditAction.Peek(), config.ActionNewTab)
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if st.KBEditAction.Peek() != "" {
+		t.Fatalf("KBEditAction after Escape = %q, want empty", st.KBEditAction.Peek())
+	}
+
+	if err := tt.Click("Edit New tab"); err != nil {
+		t.Fatalf("re-open Edit New tab: %v", err)
+	}
+	tt.Frame()
+	st.KBEditInput.Set("Ctrl+Alt+N")
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if host.lastAction != config.ActionNewTab || host.lastChord != "Ctrl+Alt+N" {
+		t.Fatalf("Enter submit = (%q, %q), want (%q, Ctrl+Alt+N)", host.lastAction, host.lastChord, config.ActionNewTab)
+	}
+}
+
+func TestSettingsNavChevronAndSearchSuppressesSlide(t *testing.T) {
+	cfg := config.DefaultSettings()
+	km, err := config.NewKeymap(nil)
+	if err != nil {
+		t.Fatalf("NewKeymap: %v", err)
+	}
+	host := &fakeSettingsHost{tr: i18n.NewTranslator(config.LocaleEN), st: cfg, km: km}
+	st := NewState(cfg)
+	st.Open.Set(true)
+	st.Active.Set(true)
+	tok := kit.TokensFromTheme(theme.Campbell(), cfg.UIFont, cfg.TerminalFont)
+	tt := ui.NewTester(func() {
+		Render(ViewProps{Tokens: tok, State: st, Host: host})
+	}, 1280, 1200)
+	defer tt.Close()
+	tt.Frame()
+	tt.Advance(260 * time.Millisecond)
+
+	st.CodeExpanded.Set(false)
+	tt.Frame()
+	if !tt.Animating() {
+		t.Fatal("expected Code umbrella chevron + collapse to animate")
+	}
+	tt.Advance(260 * time.Millisecond)
+	if tt.Animating() {
+		t.Fatal("expected Code umbrella collapse animation to settle")
+	}
+
+	st.Search.Set("term")
+	tt.Frame()
+	if tt.Animating() {
+		t.Fatal("expected settings nav search typing not to glide selection indicator")
+	}
+
+	st.Search.Set("")
+	st.SelectSection(SectionAppearance)
+	tt.Frame()
+	if sr, ok := tt.Find("Window Opacity slider"); ok {
+		cy := sr.Y + sr.H/2
+		host.opacity = 100
+		tt.PressButton(ui.Point{X: sr.X + sr.W - 8, Y: cy}, 0, 1)
+		tt.MoveTo(ui.Point{X: sr.X + 8, Y: cy})
+		tt.Frame()
+		if host.opacity != 100 {
+			t.Fatalf("expected opacity drag preview not to commit before release, got %d", host.opacity)
+		}
+		tt.ReleaseButton(ui.Point{X: sr.X + 8, Y: cy}, 0)
+		tt.Frame()
+		if host.opacity >= 100 {
+			t.Fatalf("expected opacity drag release to commit new value, got %d", host.opacity)
+		}
+	}
+}
+
+func TestSettingsAgentSelfControlPluginCardAndLocales(t *testing.T) {
+	for _, loc := range []config.Locale{config.LocaleEN, config.LocaleZhCN} {
+		t.Run(string(loc), func(t *testing.T) {
+			cfg := config.DefaultSettings()
+			cfg.Locale = loc
+			cfg.AgentSelfControlPluginEnabled = false
+			cfg.AgentSelfControlExternalClients = true
+			km, err := config.NewKeymap(nil)
+			if err != nil {
+				t.Fatalf("NewKeymap: %v", err)
+			}
+			tr := i18n.NewTranslator(loc)
+			st := NewState(cfg)
+			st.Open.Set(true)
+			st.Active.Set(true)
+			st.Section.Set(SectionADE)
+
+			host := &fakeSettingsHost{tr: tr, st: cfg, km: km, state: st}
+			rev := ui.NewSignal(0)
+			tok := kit.TokensFromTheme(theme.Campbell(), cfg.UIFont, cfg.TerminalFont)
+			tok.Locale = loc
+			tt := ui.NewTester(func() {
+				ui.Dynamic(func() {
+					_ = rev.Get()
+					Render(ViewProps{Tokens: tok, State: st, Host: host})
+				})
+			}, 1280, 1600)
+			defer tt.Close()
+			tt.Frame()
+
+			if !tt.HasText(tr.T(i18n.KeySettingsSelfControlHeading)) {
+				t.Fatalf("missing self-control heading %q", tr.T(i18n.KeySettingsSelfControlHeading))
+			}
+			if !tt.HasText(tr.T(i18n.KeySettingsSelfControlEnabled)) {
+				t.Fatalf("missing self-control main toggle label %q", tr.T(i18n.KeySettingsSelfControlEnabled))
+			}
+			if !tt.HasText(tr.T(i18n.KeySettingsSelfControlExternalClients)) {
+				t.Fatalf("missing self-control external label %q", tr.T(i18n.KeySettingsSelfControlExternalClients))
+			}
+			if tt.HasText("机器人") {
+				t.Fatal("rendered ADE section must never contain forbidden translation")
+			}
+			wantOverhead := tr.Tf(
+				i18n.KeySettingsSDOptionalProcessesD,
+				tr.T(i18n.KeySettingsIdleZeroBackgroundOverhead),
+				0,
+			)
+			if !tt.HasText(wantOverhead) {
+				t.Fatalf("missing runtime overhead status %q", wantOverhead)
+			}
+			if _, ok := tt.Find("Copy Agent Self-Control config"); ok {
+				t.Fatal("copy config button must be hidden when master toggle is off")
+			}
+			if _, ok := tt.Find("Reset Agent Self-Control token"); ok {
+				t.Fatal("reset token button must be hidden when master toggle is off")
+			}
+
+			_ = tt.Click("Allow external local clients")
+			tt.Frame()
+			if host.externalToggles != 0 {
+				t.Fatalf("disabled external toggle invoked callback %d times, want 0", host.externalToggles)
+			}
+
+			if err := tt.Click("Enable Agent Self-Control plugin"); err != nil {
+				t.Fatalf("click master toggle: %v", err)
+			}
+			rev.Set(rev.Peek() + 1)
+			tt.Frame()
+			if host.selfControlToggles != 1 || !host.st.AgentSelfControlPluginEnabled {
+				t.Fatalf("master toggle did not enable plugin: calls=%d enabled=%v",
+					host.selfControlToggles, host.st.AgentSelfControlPluginEnabled)
+			}
+			if !tt.HasText(tr.T(i18n.KeySettingsSelfControlCopyConfig)) {
+				t.Fatalf("missing copy config button %q", tr.T(i18n.KeySettingsSelfControlCopyConfig))
+			}
+			if !tt.HasText(tr.T(i18n.KeySettingsSelfControlResetToken)) {
+				t.Fatalf("missing reset token button %q", tr.T(i18n.KeySettingsSelfControlResetToken))
+			}
+
+			if err := tt.Click("Copy Agent Self-Control config"); err != nil {
+				t.Fatalf("click copy config: %v", err)
+			}
+			tt.Frame()
+			if host.copyConfigCalls != 1 || !tt.HasText(tr.T(i18n.KeySettingsSelfControlConfigCopied)) {
+				t.Fatalf("copy config feedback missing: calls=%d", host.copyConfigCalls)
+			}
+
+			if err := tt.Click("Reset Agent Self-Control token"); err != nil {
+				t.Fatalf("click reset token: %v", err)
+			}
+			tt.Frame()
+			if host.resetTokenCalls != 1 || !tt.HasText(tr.T(i18n.KeySettingsSelfControlTokenReset)) {
+				t.Fatalf("reset token feedback missing: calls=%d", host.resetTokenCalls)
+			}
+
+			if err := tt.Click("Allow external local clients"); err != nil {
+				t.Fatalf("click external toggle: %v", err)
+			}
+			rev.Set(rev.Peek() + 1)
+			tt.Frame()
+			if host.externalToggles != 1 || host.st.EffectiveAgentSelfControlExternalClients() {
+				t.Fatalf("external toggle did not disable: calls=%d effective=%v",
+					host.externalToggles, host.st.EffectiveAgentSelfControlExternalClients())
+			}
+			if _, ok := tt.Find("Copy Agent Self-Control config"); ok {
+				t.Fatal("copy config button must hide when external clients toggle is off")
+			}
+		})
+	}
+}

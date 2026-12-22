@@ -9,8 +9,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/Rycen7822/NeoWarp/internal/chat/delivery"
-	"github.com/Rycen7822/NeoWarp/internal/chat/journal"
+	"github.com/Rycen7822/NeoWarp/core/chat/delivery"
+	"github.com/Rycen7822/NeoWarp/core/chat/journal"
 )
 
 type chatDeliveryTarget struct {

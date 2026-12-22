@@ -12,10 +12,10 @@ import (
 	"sort"
 	"time"
 
-	"github.com/Rycen7822/NeoWarp/internal/desktop"
-	botsui "github.com/Rycen7822/NeoWarp/internal/desktop/bots"
-	"github.com/Rycen7822/NeoWarp/internal/ipc"
-	"github.com/Rycen7822/NeoWarp/internal/procutil"
+	"github.com/Rycen7822/NeoWarp/desktop"
+	botsui "github.com/Rycen7822/NeoWarp/desktop/bots"
+	"github.com/Rycen7822/NeoWarp/platform/ipc"
+	"github.com/Rycen7822/NeoWarp/platform/procutil"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
 

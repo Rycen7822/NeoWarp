@@ -61,22 +61,22 @@ func architectureRules() []boundaryRule {
 		{
 			Name: "headless-core-no-ui-terminal-or-webview",
 			TargetPrefixes: []string{
-				modulePrefix + "/internal/domain",
-				modulePrefix + "/internal/redact",
-				modulePrefix + "/internal/scheduler/policy",
-				modulePrefix + "/internal/scheduler/triggers",
-				modulePrefix + "/internal/store",
-				modulePrefix + "/internal/workspace",
-				modulePrefix + "/internal/chat",
-				modulePrefix + "/internal/bots",
-				modulePrefix + "/internal/bots/service",
-				modulePrefix + "/internal/projects",
+				modulePrefix + "/core/domain",
+				modulePrefix + "/platform/redact",
+				modulePrefix + "/core/scheduler/policy",
+				modulePrefix + "/core/scheduler/triggers",
+				modulePrefix + "/platform/store",
+				modulePrefix + "/core/workspace",
+				modulePrefix + "/core/chat",
+				modulePrefix + "/core/bots",
+				modulePrefix + "/core/bots/service",
+				modulePrefix + "/core/projects",
 			},
 			Forbid: forbiddenSpec{
 				Prefix: []string{
 					mygoPrefix,
-					modulePrefix + "/internal/desktop",
-					modulePrefix + "/internal/terminal",
+					modulePrefix + "/desktop",
+					modulePrefix + "/runtime/terminal",
 				},
 				Contains: []string{"webview", "webkit", "ghostty", "libghostty", "d3d11", "gtk4", "appkit"},
 			},
@@ -89,8 +89,8 @@ func architectureRules() []boundaryRule {
 			Forbid: forbiddenSpec{
 				Prefix: []string{
 					mygoPrefix,
-					modulePrefix + "/internal/desktop",
-					modulePrefix + "/internal/terminal",
+					modulePrefix + "/desktop",
+					modulePrefix + "/runtime/terminal",
 				},
 				Contains: []string{"webview", "webkit", "ghostty", "libghostty"},
 			},
@@ -99,8 +99,8 @@ func architectureRules() []boundaryRule {
 			Name: "desktop-production-zero-webview-and-no-automation",
 			TargetPrefixes: []string{
 				modulePrefix + "/cmd/neowarp",
-				modulePrefix + "/internal/desktop",
-				modulePrefix + "/internal/terminal",
+				modulePrefix + "/desktop",
+				modulePrefix + "/runtime/terminal",
 			},
 			Forbid: forbiddenSpec{
 				Prefix: []string{
@@ -115,29 +115,29 @@ func architectureRules() []boundaryRule {
 		{
 			Name: "terminal-session-no-mygo-or-desktop",
 			TargetPrefixes: []string{
-				modulePrefix + "/internal/terminal/session",
+				modulePrefix + "/runtime/terminal/session",
 			},
 			Forbid: forbiddenSpec{
 				Prefix: []string{
 					mygoPrefix,
-					modulePrefix + "/internal/desktop",
+					modulePrefix + "/desktop",
 				},
 			},
 		},
 		{
 			Name: "config-and-i18n-no-db-daemon-ipc-or-ui",
 			TargetPrefixes: []string{
-				modulePrefix + "/internal/config",
-				modulePrefix + "/internal/i18n",
+				modulePrefix + "/platform/config",
+				modulePrefix + "/platform/i18n",
 			},
 			Forbid: forbiddenSpec{
 				Prefix: []string{
 					"database/sql",
 					"modernc.org/sqlite",
-					modulePrefix + "/internal/store",
+					modulePrefix + "/platform/store",
 					modulePrefix + "/cmd/neowarpd",
-					modulePrefix + "/internal/ipc",
-					modulePrefix + "/internal/desktop",
+					modulePrefix + "/platform/ipc",
+					modulePrefix + "/desktop",
 					mygoPrefix,
 				},
 			},
@@ -145,11 +145,11 @@ func architectureRules() []boundaryRule {
 		{
 			Name: "ipc-no-domain",
 			TargetPrefixes: []string{
-				modulePrefix + "/internal/ipc",
+				modulePrefix + "/platform/ipc",
 			},
 			Forbid: forbiddenSpec{
 				Prefix: []string{
-					modulePrefix + "/internal/domain",
+					modulePrefix + "/core/domain",
 				},
 			},
 		},
@@ -158,7 +158,7 @@ func architectureRules() []boundaryRule {
 
 func productionPlatformPolicies() []platformPolicy {
 	desktopAutomationRule := packageFileRule{
-		Package:       modulePrefix + "/internal/desktop",
+		Package:       modulePrefix + "/desktop",
 		RequireFiles:  []string{"automation_prod.go"},
 		ForbidFiles:   []string{"automation_dev.go"},
 		RequireNotice: "production desktop build must compile automation_prod.go only",
@@ -224,7 +224,10 @@ func productionPlatformPolicies() []platformPolicy {
 
 func TestImportGraphBoundaries(t *testing.T) {
 	repoRoot := findRepoRoot(t)
-	pkgs := listPackages(t, repoRoot, []string{"mygo_nowebview"}, "", "", true, "./cmd/...", "./internal/...")
+	pkgs := listPackages(
+		t, repoRoot, []string{"mygo_nowebview"}, "", "", true,
+		"./cmd/...", "./desktop/...", "./core/...", "./runtime/...", "./platform/...",
+	)
 
 	rules := architectureRules()
 	matched, violations := evaluateImportRules(pkgs, rules)
@@ -262,7 +265,7 @@ func TestDesktopNativeViewOnlyAST(t *testing.T) {
 	repoRoot := findRepoRoot(t)
 	scanned, violations, err := scanNativeDesktopDirs(
 		filepath.Join(repoRoot, "cmd", "neowarp"),
-		filepath.Join(repoRoot, "internal", "desktop"),
+		filepath.Join(repoRoot, "desktop"),
 	)
 	if err != nil {
 		t.Fatalf("scan native desktop dirs: %v", err)
@@ -300,68 +303,68 @@ func TestEvaluateImportRulesNegativeDiscrimination(t *testing.T) {
 	}{
 		{
 			name:     "domain imports mygo ui",
-			pkg:      modulePrefix + "/internal/domain",
+			pkg:      modulePrefix + "/core/domain",
 			dep:      mygoPrefix + "/ui",
 			wantRule: "headless-core-no-ui-terminal-or-webview",
 		},
 		{
 			name:     "scheduler policy imports plugins terminal",
-			pkg:      modulePrefix + "/internal/scheduler/policy",
+			pkg:      modulePrefix + "/core/scheduler/policy",
 			dep:      mygoPrefix + "/plugins/terminal",
 			wantRule: "headless-core-no-ui-terminal-or-webview",
 		},
 		{
 			name:     "scheduler triggers imports desktop",
-			pkg:      modulePrefix + "/internal/scheduler/triggers",
-			dep:      modulePrefix + "/internal/desktop",
+			pkg:      modulePrefix + "/core/scheduler/triggers",
+			dep:      modulePrefix + "/desktop",
 			wantRule: "headless-core-no-ui-terminal-or-webview",
 		},
 		{
 			name:     "store imports webview",
-			pkg:      modulePrefix + "/internal/store",
+			pkg:      modulePrefix + "/platform/store",
 			dep:      "example.com/thirdparty/webview",
 			wantRule: "headless-core-no-ui-terminal-or-webview",
 		},
 		{
 			name:     "workspace imports desktop",
-			pkg:      modulePrefix + "/internal/workspace",
-			dep:      modulePrefix + "/internal/desktop",
+			pkg:      modulePrefix + "/core/workspace",
+			dep:      modulePrefix + "/desktop",
 			wantRule: "headless-core-no-ui-terminal-or-webview",
 		},
 		{
 			name:     "chat imports mygo ui",
-			pkg:      modulePrefix + "/internal/chat/journal",
+			pkg:      modulePrefix + "/core/chat/journal",
 			dep:      mygoPrefix + "/ui",
 			wantRule: "headless-core-no-ui-terminal-or-webview",
 		},
 		{
 			name:     "chat imports desktop",
-			pkg:      modulePrefix + "/internal/chat",
-			dep:      modulePrefix + "/internal/desktop/chat",
+			pkg:      modulePrefix + "/core/chat",
+			dep:      modulePrefix + "/desktop/chat",
 			wantRule: "headless-core-no-ui-terminal-or-webview",
 		},
 		{
 			name:     "bots imports terminal",
-			pkg:      modulePrefix + "/internal/bots/control",
-			dep:      modulePrefix + "/internal/terminal",
+			pkg:      modulePrefix + "/core/bots/control",
+			dep:      modulePrefix + "/runtime/terminal",
 			wantRule: "headless-core-no-ui-terminal-or-webview",
 		},
 		{
 			name:     "bots imports webview",
-			pkg:      modulePrefix + "/internal/bots",
+			pkg:      modulePrefix + "/core/bots",
 			dep:      "example.com/webview",
 			wantRule: "headless-core-no-ui-terminal-or-webview",
 		},
 		{
 			name:     "bots service imports desktop",
-			pkg:      modulePrefix + "/internal/bots/service",
-			dep:      modulePrefix + "/internal/desktop",
+			pkg:      modulePrefix + "/core/bots/service",
+			dep:      modulePrefix + "/desktop",
 			wantRule: "headless-core-no-ui-terminal-or-webview",
 		},
 		{
 			name:     "projects imports terminal",
-			pkg:      modulePrefix + "/internal/projects",
-			dep:      modulePrefix + "/internal/terminal/ssh",
+			pkg:      modulePrefix + "/core/projects",
+			dep:      modulePrefix + "/runtime/terminal/ssh",
 			wantRule: "headless-core-no-ui-terminal-or-webview",
 		},
 		{
@@ -408,86 +411,86 @@ func TestEvaluateImportRulesNegativeDiscrimination(t *testing.T) {
 		},
 		{
 			name:     "production desktop imports plugins automation",
-			pkg:      modulePrefix + "/internal/desktop",
+			pkg:      modulePrefix + "/desktop",
 			dep:      mygoPrefix + "/plugins/automation",
 			wantRule: "desktop-production-zero-webview-and-no-automation",
 		},
 		{
 			name:     "terminal session imports mygo root",
-			pkg:      modulePrefix + "/internal/terminal/session",
+			pkg:      modulePrefix + "/runtime/terminal/session",
 			dep:      mygoPrefix,
 			wantRule: "terminal-session-no-mygo-or-desktop",
 		},
 		{
 			name:     "terminal session imports mygo ui",
-			pkg:      modulePrefix + "/internal/terminal/session",
+			pkg:      modulePrefix + "/runtime/terminal/session",
 			dep:      mygoPrefix + "/ui",
 			wantRule: "terminal-session-no-mygo-or-desktop",
 		},
 		{
 			name:     "terminal session imports desktop",
-			pkg:      modulePrefix + "/internal/terminal/session",
-			dep:      modulePrefix + "/internal/desktop",
+			pkg:      modulePrefix + "/runtime/terminal/session",
+			dep:      modulePrefix + "/desktop",
 			wantRule: "terminal-session-no-mygo-or-desktop",
 		},
 		{
 			name:     "config imports database/sql",
-			pkg:      modulePrefix + "/internal/config",
+			pkg:      modulePrefix + "/platform/config",
 			dep:      "database/sql",
 			wantRule: "config-and-i18n-no-db-daemon-ipc-or-ui",
 		},
 		{
 			name:     "config imports modernc sqlite",
-			pkg:      modulePrefix + "/internal/config",
+			pkg:      modulePrefix + "/platform/config",
 			dep:      "modernc.org/sqlite",
 			wantRule: "config-and-i18n-no-db-daemon-ipc-or-ui",
 		},
 		{
 			name:     "config imports store",
-			pkg:      modulePrefix + "/internal/config",
-			dep:      modulePrefix + "/internal/store",
+			pkg:      modulePrefix + "/platform/config",
+			dep:      modulePrefix + "/platform/store",
 			wantRule: "config-and-i18n-no-db-daemon-ipc-or-ui",
 		},
 		{
 			name:     "config imports neowarpd",
-			pkg:      modulePrefix + "/internal/config",
+			pkg:      modulePrefix + "/platform/config",
 			dep:      modulePrefix + "/cmd/neowarpd",
 			wantRule: "config-and-i18n-no-db-daemon-ipc-or-ui",
 		},
 		{
 			name:     "config imports ipc",
-			pkg:      modulePrefix + "/internal/config",
-			dep:      modulePrefix + "/internal/ipc",
+			pkg:      modulePrefix + "/platform/config",
+			dep:      modulePrefix + "/platform/ipc",
 			wantRule: "config-and-i18n-no-db-daemon-ipc-or-ui",
 		},
 		{
 			name:     "i18n imports desktop",
-			pkg:      modulePrefix + "/internal/i18n",
-			dep:      modulePrefix + "/internal/desktop",
+			pkg:      modulePrefix + "/platform/i18n",
+			dep:      modulePrefix + "/desktop",
 			wantRule: "config-and-i18n-no-db-daemon-ipc-or-ui",
 		},
 		{
 			name:     "i18n imports mygo ui",
-			pkg:      modulePrefix + "/internal/i18n",
+			pkg:      modulePrefix + "/platform/i18n",
 			dep:      mygoPrefix + "/ui",
 			wantRule: "config-and-i18n-no-db-daemon-ipc-or-ui",
 		},
 		{
 			name:     "i18n imports database/sql",
-			pkg:      modulePrefix + "/internal/i18n",
+			pkg:      modulePrefix + "/platform/i18n",
 			dep:      "database/sql",
 			wantRule: "config-and-i18n-no-db-daemon-ipc-or-ui",
 		},
 		{
 			name:     "redact imports desktop",
-			pkg:      modulePrefix + "/internal/redact",
-			dep:      modulePrefix + "/internal/desktop",
+			pkg:      modulePrefix + "/platform/redact",
+			dep:      modulePrefix + "/desktop",
 			wantRule: "headless-core-no-ui-terminal-or-webview",
 		},
 		{
 			name:     "ipc imports domain",
-			pkg:      modulePrefix + "/internal/ipc",
-			dep:      modulePrefix + "/internal/domain",
+			pkg:      modulePrefix + "/platform/ipc",
+			dep:      modulePrefix + "/core/domain",
 			wantRule: "ipc-no-domain",
 		},
 	}
@@ -511,7 +514,7 @@ func TestEvaluateImportRulesNegativeDiscrimination(t *testing.T) {
 	t.Run("permits allowed module edges", func(t *testing.T) {
 		synthetic := []goListPackage{
 			{
-				ImportPath: modulePrefix + "/internal/desktop",
+				ImportPath: modulePrefix + "/desktop",
 				Deps: []string{
 					mygoPrefix,
 					mygoPrefix + "/ui",
@@ -520,30 +523,30 @@ func TestEvaluateImportRulesNegativeDiscrimination(t *testing.T) {
 				},
 			},
 			{
-				ImportPath: modulePrefix + "/internal/bots",
+				ImportPath: modulePrefix + "/core/bots",
 				Deps: []string{
-					modulePrefix + "/internal/chat",
-					modulePrefix + "/internal/store",
+					modulePrefix + "/core/chat",
+					modulePrefix + "/platform/store",
 				},
 			},
 			{
-				ImportPath: modulePrefix + "/internal/terminal/session",
+				ImportPath: modulePrefix + "/runtime/terminal/session",
 				Deps: []string{
-					modulePrefix + "/internal/terminal",
-					modulePrefix + "/internal/config",
-					modulePrefix + "/internal/procutil",
+					modulePrefix + "/runtime/terminal",
+					modulePrefix + "/platform/config",
+					modulePrefix + "/platform/procutil",
 				},
 			},
 			{
-				ImportPath: modulePrefix + "/internal/config",
+				ImportPath: modulePrefix + "/platform/config",
 				Deps: []string{
-					modulePrefix + "/internal/pathguard",
+					modulePrefix + "/platform/pathguard",
 				},
 			},
 			{
-				ImportPath: modulePrefix + "/internal/i18n",
+				ImportPath: modulePrefix + "/platform/i18n",
 				Deps: []string{
-					modulePrefix + "/internal/config",
+					modulePrefix + "/platform/config",
 				},
 			},
 		}
@@ -573,7 +576,7 @@ func TestProductionGuardsNegativeDiscriminationLive(t *testing.T) {
 	t.Run("enabling dev_automation triggers production violation", func(t *testing.T) {
 		pkgs := listPackages(
 			t, repoRoot, []string{"mygo_nowebview", "dev_automation"},
-			"", "", true, "./cmd/neowarp", "./internal/desktop",
+			"", "", true, "./cmd/neowarp", "./desktop",
 		)
 		_, violations := evaluateImportRules(pkgs, architectureRules())
 		if len(violations) == 0 {
@@ -806,9 +809,9 @@ func stopDB() {
 		})
 	}
 
-	t.Run("skips internal/store and test files during repo walk", func(t *testing.T) {
+	t.Run("skips platform/store and test files during repo walk", func(t *testing.T) {
 		tmp := t.TempDir()
-		storeDir := filepath.Join(tmp, "internal", "store")
+		storeDir := filepath.Join(tmp, "platform", "store")
 		cmdDir := filepath.Join(tmp, "cmd", "app")
 		if err := os.MkdirAll(storeDir, 0o755); err != nil {
 			t.Fatal(err)
@@ -1034,7 +1037,7 @@ func scanWriterDBCloseRepo(repoRoot string) (int, []string, error) {
 				name == "third_party" ||
 				name == "references" ||
 				name == "node_modules" ||
-				relSlash == "internal/store" {
+				relSlash == "platform/store" {
 				return filepath.SkipDir
 			}
 			return nil
@@ -1164,7 +1167,7 @@ func checkWriterDBCloseFiles(files map[string][]byte) []string {
 				if st.isTaintedExpr(sel.X, fs) {
 					pos := fset.Position(call.Pos())
 					violations = append(violations, fmt.Sprintf(
-						"%s:%d: callers outside internal/store must not call Close() on WriterDB() pool",
+						"%s:%d: callers outside platform/store must not call Close() on WriterDB() pool",
 						pos.Filename, pos.Line,
 					))
 				}
@@ -1714,7 +1717,7 @@ func findRepoRoot(t *testing.T) string {
 }
 
 func TestNoInlineBilingualSwitchesInDesktop(t *testing.T) {
-	root := filepath.Join(findRepoRoot(t), "internal", "desktop")
+	root := filepath.Join(findRepoRoot(t), "desktop")
 	forbiddenMethods := map[string]bool{
 		"IsZH":   true,
 		"isZhCN": true,
@@ -1739,13 +1742,13 @@ func TestNoInlineBilingualSwitchesInDesktop(t *testing.T) {
 			case *ast.FuncDecl:
 				if forbiddenMethods[node.Name.Name] {
 					pos := fset.Position(node.Pos())
-					t.Errorf("%s:%d defines forbidden inline bilingual helper %q (use internal/i18n keys)",
+					t.Errorf("%s:%d defines forbidden inline bilingual helper %q (use platform/i18n keys)",
 						path, pos.Line, node.Name.Name)
 				}
 			case *ast.CallExpr:
 				if sel, ok := node.Fun.(*ast.SelectorExpr); ok && forbiddenMethods[sel.Sel.Name] {
 					pos := fset.Position(node.Pos())
-					t.Errorf("%s:%d calls forbidden inline bilingual helper .%s() (use internal/i18n keys)",
+					t.Errorf("%s:%d calls forbidden inline bilingual helper .%s() (use platform/i18n keys)",
 						path, pos.Line, sel.Sel.Name)
 				}
 			}
@@ -1754,9 +1757,9 @@ func TestNoInlineBilingualSwitchesInDesktop(t *testing.T) {
 		return nil
 	})
 	if err != nil {
-		t.Fatalf("walk internal/desktop: %v", err)
+		t.Fatalf("walk desktop: %v", err)
 	}
 	if checked == 0 {
-		t.Fatal("checked zero files under internal/desktop")
+		t.Fatal("checked zero files under desktop")
 	}
 }

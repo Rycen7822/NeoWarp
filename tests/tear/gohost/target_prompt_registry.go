@@ -14,9 +14,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/Rycen7822/NeoWarp/internal/chat"
-	"github.com/Rycen7822/NeoWarp/internal/chat/adapters"
-	"github.com/Rycen7822/NeoWarp/internal/chat/catalog"
+	"github.com/Rycen7822/NeoWarp/core/chat"
+	"github.com/Rycen7822/NeoWarp/core/chat/adapters"
+	"github.com/Rycen7822/NeoWarp/core/chat/catalog"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
 

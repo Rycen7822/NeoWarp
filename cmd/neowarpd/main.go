@@ -12,8 +12,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/Rycen7822/NeoWarp/internal/ipc"
-	"github.com/Rycen7822/NeoWarp/internal/redact"
+	"github.com/Rycen7822/NeoWarp/platform/ipc"
+	"github.com/Rycen7822/NeoWarp/platform/redact"
 )
 
 func main() {

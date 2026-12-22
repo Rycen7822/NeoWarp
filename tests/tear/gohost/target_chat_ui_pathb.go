@@ -11,11 +11,11 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/Rycen7822/NeoWarp/internal/desktop"
-	chatui "github.com/Rycen7822/NeoWarp/internal/desktop/chat"
-	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
-	termcontract "github.com/Rycen7822/NeoWarp/internal/terminal"
-	"github.com/Rycen7822/NeoWarp/internal/terminal/session"
+	"github.com/Rycen7822/NeoWarp/desktop"
+	chatui "github.com/Rycen7822/NeoWarp/desktop/chat"
+	"github.com/Rycen7822/NeoWarp/desktop/kit"
+	termcontract "github.com/Rycen7822/NeoWarp/runtime/terminal"
+	"github.com/Rycen7822/NeoWarp/runtime/terminal/session"
 	"github.com/egoist/mygo/ui"
 )
 

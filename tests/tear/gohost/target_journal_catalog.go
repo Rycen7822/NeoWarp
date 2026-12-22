@@ -15,8 +15,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/Rycen7822/NeoWarp/internal/chat/catalog"
-	"github.com/Rycen7822/NeoWarp/internal/chat/journal"
+	"github.com/Rycen7822/NeoWarp/core/chat/catalog"
+	"github.com/Rycen7822/NeoWarp/core/chat/journal"
 )
 
 func init() {

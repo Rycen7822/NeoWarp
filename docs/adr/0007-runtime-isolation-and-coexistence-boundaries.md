@@ -12,7 +12,7 @@ installs, live upgrades, host domains, and cold-start overhead.
 1. **Windows coexistence installer, `--drain-handoff`/`daemon.drain`, and
    stdlib-only shim (`packaging/windows/neowarp-ade.iss`,
    `cmd/neowarp-shim/main.go`, `handoff.go`, `cmd/neowarpd/daemon.go`,
-   `internal/store/db.go`)**
+   `platform/store/db.go`)**
    - The Windows installer isolates `AppId=neowarp-ade-{#ReleaseChannel}`,
      `DefaultDirName`, `AppMutex`, `AppUserModelID`, `SOFTWARE\NeoWarpADE\*`,
      `App Paths\neowarp-ade.exe`, Explorer `NeoWarpADE*` verbs, and
@@ -30,15 +30,15 @@ installs, live upgrades, host domains, and cold-start overhead.
      `data/` directory exists and `NEOWARP_ADE_DATA_DIR` is unset.
 
 2. **Base terminal JSON-only config isolation
-   (`internal/config/schema.go`, `store.go`)**
+   (`platform/config/schema.go`, `store.go`)**
    - Base terminal mode persists `settings.json` and `layout.json` solely
      via local atomic JSON files under `neowarp-ade` (`DefaultDataDirName`),
      with zero SQLite or daemon coupling and `.corrupt.<ts>` backup
      preservation on malformed files (extending ADR 0001).
 
 3. **WSL non-destructive probing and host-domain `\\wsl$` ban
-   (`internal/projects/wsl_probe.go`, `internal/workspace/contract.go`,
-   `internal/desktop/files/model.go`)**
+   (`core/projects/wsl_probe.go`, `core/workspace/contract.go`,
+   `desktop/files/model.go`)**
    - Probing (`wsl -l -v`) never starts stopped WSL distros, and lifecycle
      operations never run `wsl --shutdown` or `wsl --terminate`.
    - Extending ADR 0001, `PathMapper`, `FileWatcher`, `GitService`, and
@@ -47,7 +47,7 @@ installs, live upgrades, host domains, and cold-start overhead.
      in-distro execution.
 
 4. **Opt-in zero-daemon triggers and deterministic schedule stagger
-   (`internal/scheduler/triggers/doc.go`, `dispatcher.go`, `schedule.go`,
+   (`core/scheduler/triggers/doc.go`, `dispatcher.go`, `schedule.go`,
    `protocol/integrationsv1/trigger.go`)**
    - Trigger managers keep `DaemonCount() == 0` and launch zero background
      workers or OS daemons until the user opts in and starts them.
@@ -57,8 +57,8 @@ installs, live upgrades, host domains, and cold-start overhead.
      never staggered (`Spread() == 0`).
 
 5. **Exact session identity and `FileDiff`/`ToolChange` separation
-   (`internal/domain/session.go`, `internal/workspace/sessions/command.go`,
-   `discovery.go`, `tool_changes.go`, `internal/workspace/contract.go`)**
+   (`core/domain/session.go`, `core/workspace/sessions/command.go`,
+   `discovery.go`, `tool_changes.go`, `core/workspace/contract.go`)**
    - `ResolveIdentity` and `BuildResumeCommand` require an explicit resume
      command or exact confirmed provider session ID (`ErrUnconfirmedIdentity`
      otherwise), never falling back to `--continue`/`--last`/latest and
@@ -68,7 +68,7 @@ installs, live upgrades, host domains, and cold-start overhead.
      merged.
 
 6. **Split orientation axis semantics
-   (`internal/terminal/session/split_tree.go`)**
+   (`runtime/terminal/session/split_tree.go`)**
    - `SplitHorizontal` places `First` on the left and `Second` on the right;
      `SplitVertical` places `First` on top and `Second` on the bottom. This
      axis contract is frozen across `SplitTree`, layout geometry, and

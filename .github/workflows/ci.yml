@@ -270,7 +270,7 @@ jobs:
           } finally {
             Pop-Location
           }
-          go test -tags mygo_nowebview -count=1 -v ./internal/desktop/...
+          go test -tags mygo_nowebview -count=1 -v ./desktop/...
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Linux headless plugins/terminal/core test (no display server)

@@ -17,7 +17,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/Rycen7822/NeoWarp/internal/wslbridge"
+	"github.com/Rycen7822/NeoWarp/runtime/wslbridge"
 )
 
 const defaultCallTimeout = 30 * time.Second

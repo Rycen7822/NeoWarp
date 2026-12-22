@@ -9,7 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/Rycen7822/NeoWarp/internal/desktop/kit"
+	"github.com/Rycen7822/NeoWarp/desktop/kit"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )

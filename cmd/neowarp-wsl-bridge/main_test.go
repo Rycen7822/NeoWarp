@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Rycen7822/NeoWarp/internal/wslbridge"
+	"github.com/Rycen7822/NeoWarp/runtime/wslbridge"
 )
 
 func TestRunCallCLI(t *testing.T) {

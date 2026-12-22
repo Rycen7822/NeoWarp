@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Rycen7822/NeoWarp/internal/bots"
-	"github.com/Rycen7822/NeoWarp/internal/bots/control"
-	"github.com/Rycen7822/NeoWarp/internal/bots/home"
+	"github.com/Rycen7822/NeoWarp/core/bots"
+	"github.com/Rycen7822/NeoWarp/core/bots/control"
+	"github.com/Rycen7822/NeoWarp/core/bots/home"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
 

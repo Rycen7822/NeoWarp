@@ -11,9 +11,9 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/Rycen7822/NeoWarp/internal/bots"
-	"github.com/Rycen7822/NeoWarp/internal/bots/home"
-	"github.com/Rycen7822/NeoWarp/internal/bots/items"
+	"github.com/Rycen7822/NeoWarp/core/bots"
+	"github.com/Rycen7822/NeoWarp/core/bots/home"
+	"github.com/Rycen7822/NeoWarp/core/bots/items"
 )
 
 type botsItemsTarget struct {

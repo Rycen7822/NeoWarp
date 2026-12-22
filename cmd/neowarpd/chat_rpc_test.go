@@ -19,14 +19,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Rycen7822/NeoWarp/internal/chat"
-	"github.com/Rycen7822/NeoWarp/internal/chat/adapters"
-	"github.com/Rycen7822/NeoWarp/internal/chat/attachments"
-	"github.com/Rycen7822/NeoWarp/internal/chat/catalog"
-	"github.com/Rycen7822/NeoWarp/internal/chat/delivery"
-	"github.com/Rycen7822/NeoWarp/internal/chat/handoff"
-	chatjournal "github.com/Rycen7822/NeoWarp/internal/chat/journal"
-	"github.com/Rycen7822/NeoWarp/internal/ipc"
+	"github.com/Rycen7822/NeoWarp/core/chat"
+	"github.com/Rycen7822/NeoWarp/core/chat/adapters"
+	"github.com/Rycen7822/NeoWarp/core/chat/attachments"
+	"github.com/Rycen7822/NeoWarp/core/chat/catalog"
+	"github.com/Rycen7822/NeoWarp/core/chat/delivery"
+	"github.com/Rycen7822/NeoWarp/core/chat/handoff"
+	chatjournal "github.com/Rycen7822/NeoWarp/core/chat/journal"
+	"github.com/Rycen7822/NeoWarp/platform/ipc"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
 

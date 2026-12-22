@@ -1,0 +1,1029 @@
+package acp
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"os"
+	"runtime"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+
+	"github.com/Rycen7822/NeoWarp/core/chat/adapters"
+	"github.com/Rycen7822/NeoWarp/core/chat/adapters/jsonlrpc"
+	"github.com/Rycen7822/NeoWarp/core/chat/procspawn"
+	"github.com/Rycen7822/NeoWarp/platform/procutil"
+	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
+)
+
+const (
+	// CodeAuthRequired is the standard ACP authentication-required error code.
+	CodeAuthRequired = -32000
+	// CodeMethodNotFound is returned for any disallowed fs/*, terminal/*, or unknown method.
+	CodeMethodNotFound = -32601
+)
+
+var (
+	ErrUnknownAgent        = errors.New("acp: unknown ACP agent spec")
+	ErrAuthRequired        = errors.New("acp: authentication required")
+	ErrIncompatibleServer  = errors.New("acp: incompatible ACP server")
+	ErrToolFreeViolation   = errors.New("acp: agent attempted tool work in tool-free mode")
+	ErrReadOnlyUnsupported = errors.New("acp: look-around read-only mode is not supported by ACP")
+)
+
+// IsToolWorkUpdate reports whether an ACP sessionUpdate kind initiates or
+// updates a tool call (used to hard-kill tool-free runs immediately).
+func IsToolWorkUpdate(sessionUpdate string) bool {
+	return sessionUpdate == "tool_call" || sessionUpdate == "tool_call_update"
+}
+
+type Adapter struct {
+	Agent   string
+	Command string
+}
+
+func (a *Adapter) Spec() (LaunchSpec, error) {
+	agent := strings.TrimSpace(a.Agent)
+	if agent == "" {
+		agent = "antigravity"
+	}
+	spec, ok := LookupSpec(agent)
+	if !ok {
+		return LaunchSpec{}, fmt.Errorf("%w: %s", ErrUnknownAgent, agent)
+	}
+	if strings.TrimSpace(a.Command) != "" {
+		spec.Command = strings.TrimSpace(a.Command)
+	}
+	return spec, nil
+}
+
+func (a *Adapter) Descriptor() rpcv1.AgentDescriptor {
+	spec, err := a.Spec()
+	provider := a.Agent
+	tier := rpcv1.ProtocolTierACPv1
+	if err == nil {
+		provider = spec.Agent
+	}
+	if provider == "" {
+		provider = "antigravity"
+	}
+	return rpcv1.AgentDescriptor{
+		AdapterID:           "acp:" + provider,
+		Provider:            provider,
+		ProtocolTier:        tier,
+		ProtocolVersion:     "1",
+		SupportsSessionLoad: true,
+		PermissionModes: []string{
+			string(adapters.PermissionAsk),
+			string(adapters.PermissionAcceptEdits),
+			string(adapters.PermissionAuto),
+			string(adapters.PermissionFullAccess),
+		},
+		Capabilities: rpcv1.AgentCapabilities{
+			NewSession:       true,
+			Resume:           true,
+			Cancel:           true,
+			StructuredEvents: true,
+			ToolChanges:      true,
+			Approval:         true,
+			Usage:            true,
+			Checkpoint:       false,
+			MidTurnSteer:     spec.PromptSteers,
+			PlanMode:         false,
+			RewindMode:       false,
+			ReadOnlyGate:     false,
+			ToolFreeMode:     true,
+			MCPInjection:     !spec.BotToolsUnsupported,
+		},
+	}
+}
+
+type Session struct {
+	spec             LaunchSpec
+	peer             *jsonlrpc.Peer
+	proc             *procutil.JobProcess
+	cfg              adapters.SessionConfig
+	toolFree         bool
+	tempDir          string
+	releaseInst      func()
+	loss             adapters.LossGuard
+	loading          atomic.Bool
+	permMu           sync.Mutex
+	mu               sync.Mutex
+	sessionID        string
+	mode             adapters.PermissionMode
+	model            string
+	effort           string
+	currentWireModel string
+	rawModels        []RawModelEntry
+	toolCalls        map[string]*acpToolCache
+	closedOnce       sync.Once
+}
+
+func BuildLaunchArgs(spec LaunchSpec, cfg adapters.SessionConfig) []string {
+	fullAccess := cfg.PermissionMode == adapters.PermissionFullAccess && cfg.ReadOnlyMode != adapters.ReadOnlyToolFree
+	args := make([]string, 0, len(cfg.PrefixArgs)+len(spec.BaseArgs)+len(cfg.ExtraArgs)+8)
+	args = append(args, cfg.PrefixArgs...)
+	insertedFullAccess := false
+	for _, baseArg := range spec.BaseArgs {
+		if fullAccess && !insertedFullAccess && spec.FullAccessFlag != "" &&
+			spec.FullAccessBeforeArg != "" && baseArg == spec.FullAccessBeforeArg {
+			args = append(args, spec.FullAccessFlag)
+			insertedFullAccess = true
+		}
+		args = append(args, baseArg)
+	}
+	if fullAccess && !insertedFullAccess && spec.FullAccessFlag != "" {
+		args = append(args, spec.FullAccessFlag)
+	}
+	if spec.LaunchesWithModel && strings.TrimSpace(cfg.Model) != "" {
+		args = append(args, "--model", strings.TrimSpace(cfg.Model))
+	}
+	if spec.AddDirFlag != "" {
+		for _, d := range cfg.AdditionalDirs {
+			if strings.TrimSpace(d) != "" {
+				args = append(args, spec.AddDirFlag, d)
+			}
+		}
+	}
+	if spec.Agent == "antigravity" {
+		args = append(args, AntigravitySessionStoreArgs(cfg.AccountHome, cfg.AppDataDir)...)
+	}
+	args = append(args, cfg.ExtraArgs...)
+	return args
+}
+
+// BuildLaunchEnv computes the environment overlay (spec defaults, AccountHomeEnv,
+// and caller overrides) and environment variables to delete (spec.ScrubEnv plus caller deletions).
+func BuildLaunchEnv(spec LaunchSpec, cfg adapters.SessionConfig) (map[string]string, []string) {
+	env := make(map[string]string, len(spec.Env)+len(cfg.Env)+1)
+	maps.Copy(env, spec.Env)
+	if spec.AccountHomeEnv != "" && strings.TrimSpace(cfg.AccountHome) != "" {
+		env[spec.AccountHomeEnv] = strings.TrimSpace(cfg.AccountHome)
+	}
+	maps.Copy(env, cfg.Env)
+	envToDelete := make([]string, 0, len(spec.ScrubEnv)+len(cfg.EnvToDelete))
+	envToDelete = append(envToDelete, spec.ScrubEnv...)
+	envToDelete = append(envToDelete, cfg.EnvToDelete...)
+	return env, envToDelete
+}
+
+// ShouldDeliverInstructionsOnLaunch reports whether standing instructions should
+// be prepared for this launch, honoring ToolFree isolation and EachStart on resume.
+func ShouldDeliverInstructionsOnLaunch(spec LaunchSpec, cfg adapters.SessionConfig) bool {
+	if cfg.ReadOnlyMode == adapters.ReadOnlyToolFree || strings.TrimSpace(cfg.Instructions) == "" {
+		return false
+	}
+	return strings.TrimSpace(cfg.SessionID) == "" || spec.Instructions.EachStart
+}
+
+// Initialize runs the ACP initialize handshake, strictly disabling client fs and terminal RPCs.
+func Initialize(ctx context.Context, peer *jsonlrpc.Peer, spec LaunchSpec) (map[string]any, error) {
+	caps := map[string]any{
+		"fs": map[string]any{
+			"readTextFile":  false,
+			"writeTextFile": false,
+		},
+		"terminal": false,
+	}
+	maps.Copy(caps, spec.ClientCapabilities)
+	var resp map[string]any
+	err := peer.Call(ctx, "initialize", map[string]any{
+		"protocolVersion":    1,
+		"clientCapabilities": caps,
+		"clientInfo": map[string]any{
+			"name":    "neowarp",
+			"version": "0.0.0",
+		},
+	}, &resp)
+	if err != nil {
+		return nil, classifyACPError(err)
+	}
+	if spec.Agent == "antigravity" && !IsCompatibleAntigravityServer(resp) {
+		return nil, fmt.Errorf("%w: antigravity server below %s or mismatched identity",
+			ErrIncompatibleServer, AntigravityMinVersion)
+	}
+	return resp, nil
+}
+
+func (a *Adapter) Open(ctx context.Context, cfg adapters.SessionConfig) (adapters.LiveSession, error) {
+	if cfg.ReadOnlyMode == adapters.ReadOnlyLookAround {
+		return nil, ErrReadOnlyUnsupported
+	}
+	spec, err := a.Spec()
+	if err != nil {
+		return nil, err
+	}
+	cmdName := adapters.ResolveCommand(cfg.Command, spec.Command)
+
+	toolFree := cfg.ReadOnlyMode == adapters.ReadOnlyToolFree
+	var (
+		tempDir    string
+		instLaunch *InstructionLaunch
+		piped      *procspawn.PipedProcess
+		committed  bool
+	)
+	defer func() {
+		if committed {
+			return
+		}
+		if piped != nil {
+			_ = piped.Close()
+		}
+		if instLaunch != nil && instLaunch.Release != nil {
+			instLaunch.Release()
+		}
+		if tempDir != "" {
+			_ = os.RemoveAll(tempDir)
+		}
+	}()
+
+	wslDistro := strings.TrimSpace(cfg.WSLDistro)
+	sessionCWD := cfg.CWD
+	if toolFree {
+		if wslDistro != "" {
+			sessionCWD = "/tmp"
+		} else {
+			tempDir, err = cleanTempSubdir("", "neowarp-acp-toolfree-*")
+			if err != nil {
+				return nil, err
+			}
+			sessionCWD = tempDir
+		}
+		cfg.PermissionMode = adapters.PermissionAsk
+		cfg.CWD = sessionCWD
+	}
+
+	env, envToDelete := BuildLaunchEnv(spec, cfg)
+
+	if ShouldDeliverInstructionsOnLaunch(spec, cfg) {
+		instLaunch, err = PrepareInstructionLaunch(spec, "", sessionCWD, cfg.Instructions, env)
+		if err != nil {
+			return nil, err
+		}
+		maps.Copy(env, instLaunch.Env)
+	}
+
+	fullEnv := procspawn.OverlayEnv(os.Environ(), env, envToDelete, runtime.GOOS == "windows")
+	processDir := sessionCWD
+	if spec.Agent == "antigravity" && wslDistro == "" {
+		processDir = ResolveAntigravityProcessCwd(sessionCWD, fullEnv, runtime.GOOS)
+	}
+
+	launchArgs := BuildLaunchArgs(spec, cfg)
+	if instLaunch != nil && len(instLaunch.Args) > 0 {
+		launchArgs = append(launchArgs, instLaunch.Args...)
+	}
+
+	piped, err = procspawn.StartPiped(ctx, procspawn.LaunchSpec{
+		Program:     cmdName,
+		Args:        launchArgs,
+		Dir:         processDir,
+		WSLDistro:   wslDistro,
+		EnvOverlay:  env,
+		EnvToDelete: envToDelete,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	sess, err := OpenWithStream(ctx, piped.Stdout, piped.Stdin, piped.Process, spec, cfg, tempDir)
+	if err != nil {
+		return nil, err
+	}
+	if instLaunch != nil {
+		if spec.Instructions.Strategy == InstructionAroundSessionOpen && instLaunch.Release != nil {
+			instLaunch.Release()
+		} else {
+			sess.releaseInst = instLaunch.Release
+		}
+	}
+	committed = true
+	return sess, nil
+}
+
+func OpenWithStream(
+	ctx context.Context,
+	r io.Reader,
+	w io.WriteCloser,
+	proc *procutil.JobProcess,
+	spec LaunchSpec,
+	cfg adapters.SessionConfig,
+	tempDir string,
+) (*Session, error) {
+	if cfg.ReadOnlyMode == adapters.ReadOnlyLookAround {
+		return nil, ErrReadOnlyUnsupported
+	}
+	toolFree := cfg.ReadOnlyMode == adapters.ReadOnlyToolFree
+	mode := cfg.PermissionMode
+	if toolFree || mode == "" {
+		mode = adapters.PermissionAsk
+	}
+	s := &Session{
+		spec:      spec,
+		proc:      proc,
+		cfg:       cfg,
+		toolFree:  toolFree,
+		tempDir:   tempDir,
+		mode:      mode,
+		toolCalls: make(map[string]*acpToolCache),
+	}
+	s.peer = jsonlrpc.NewPeerPaused(r, w, jsonlrpc.StreamCloser(r, w), jsonlrpc.Config{
+		OnNotification: s.handleNotification,
+		OnRequest:      s.handleClientRequest,
+		OnClose:        s.onPeerClose,
+		OnCallTimeout: func(id int64, _ string) {
+			_ = s.peer.Notify("$/cancel_request", map[string]any{"requestId": id})
+		},
+	})
+	s.peer.Start()
+	committed := false
+	defer func() {
+		if !committed {
+			s.loss.MarkClosing()
+			_ = s.peer.Close()
+		}
+	}()
+
+	initResp, err := Initialize(ctx, s.peer, spec)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := s.openOrResumeSession(ctx, initResp); err != nil {
+		return nil, err
+	}
+	committed = true
+	return s, nil
+}
+
+func acpNameValuePairs(m map[string]string) []map[string]string {
+	if len(m) == 0 {
+		return []map[string]string{}
+	}
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out := make([]map[string]string, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, map[string]string{"name": k, "value": m[k]})
+	}
+	return out
+}
+
+func (s *Session) openOrResumeSession(ctx context.Context, initResp map[string]any) error {
+	mcpServers := []map[string]any{}
+	if !s.toolFree && !s.spec.BotToolsUnsupported {
+		for _, m := range s.cfg.MCPServers {
+			if strings.TrimSpace(m.Name) == "" {
+				continue
+			}
+			entry := map[string]any{"name": m.Name}
+			if m.URL != "" {
+				entry["url"] = m.URL
+				entry["type"] = "http"
+				entry["headers"] = acpNameValuePairs(m.Headers)
+			} else if m.Command != "" {
+				entry["command"] = m.Command
+				args := make([]string, len(m.Args))
+				copy(args, m.Args)
+				entry["args"] = args
+				entry["env"] = acpNameValuePairs(m.Env)
+			}
+			mcpServers = append(mcpServers, entry)
+		}
+	}
+
+	var method string
+	params := map[string]any{
+		"cwd":        s.cfg.CWD,
+		"mcpServers": mcpServers,
+	}
+	if s.cfg.SessionID != "" {
+		params["sessionId"] = s.cfg.SessionID
+		if s.spec.SupportsResumeMethod {
+			method = "session/resume"
+		} else {
+			method = "session/load"
+		}
+	} else {
+		method = "session/new"
+		if !s.toolFree && strings.TrimSpace(s.cfg.Instructions) != "" && s.spec.Instructions.Strategy == InstructionSessionMeta {
+			meta, merr := BuildSessionMetaForInstructions(s.spec, initResp, s.cfg.Instructions)
+			if merr != nil {
+				return merr
+			}
+			if len(meta) > 0 {
+				params["_meta"] = meta
+			}
+		}
+	}
+
+	isLoad := s.cfg.SessionID != ""
+	var resp map[string]any
+	if isLoad {
+		s.loading.Store(true)
+	}
+	callErr := s.peer.Call(ctx, method, params, &resp)
+	if isLoad {
+		s.loading.Store(false)
+	}
+	if callErr != nil {
+		classified := classifyACPError(callErr)
+		if isLoad && isACPSessionRestoreFailure(ctx, classified) {
+			return fmt.Errorf("%w: %w", adapters.ErrSessionRestoreFailed, classified)
+		}
+		return classified
+	}
+	rawModels, curWire := extractACPModels(resp)
+	if len(rawModels) == 0 && len(initResp) > 0 {
+		rawModels, curWire = extractACPModels(initResp)
+	}
+	respSessionID, _ := resp["sessionId"].(string)
+	s.mu.Lock()
+	if respSessionID != "" {
+		s.sessionID = respSessionID
+	} else {
+		s.sessionID = s.cfg.SessionID
+	}
+	s.rawModels = rawModels
+	s.currentWireModel = curWire
+	if curWire != "" {
+		s.model = curWire
+		if s.spec.Agent == "antigravity" {
+			if fam, _, lvl, ok := parseAntigravityLevelModelID(curWire); ok {
+				s.model = fam
+				s.effort = lvl
+			}
+		}
+	}
+	s.mu.Unlock()
+
+	if strings.TrimSpace(s.cfg.Model) != "" || (s.spec.Agent == "antigravity" && strings.TrimSpace(s.cfg.Effort) != "") {
+		_ = s.SetModel(ctx, s.cfg.Model, s.cfg.Effort)
+	}
+	if modeVal, ok := s.spec.PermissionValues[s.mode]; ok && modeVal != "" &&
+		!(s.mode == adapters.PermissionFullAccess && s.spec.FullAccessFlag != "") {
+		_ = s.peer.Call(ctx, "session/set_mode", map[string]any{
+			"sessionId": s.SessionID(),
+			"modeId":    modeVal,
+		}, nil)
+	}
+	return nil
+}
+
+func (s *Session) Authenticate(ctx context.Context, methodID string) error {
+	return classifyACPError(s.peer.Call(ctx, "authenticate", map[string]any{"methodId": methodID}, nil))
+}
+
+func (s *Session) SessionID() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.sessionID
+}
+
+// Send dispatches an ACP session/prompt (escaping injected context parts for agy).
+func (s *Session) Send(ctx context.Context, req adapters.PromptRequest) error {
+	if strings.TrimSpace(req.Model) != "" || strings.TrimSpace(req.Effort) != "" {
+		s.mu.Lock()
+		curModel := s.model
+		curEffort := s.effort
+		curWire := s.currentWireModel
+		rawModels := s.rawModels
+		s.mu.Unlock()
+
+		wantModel := strings.TrimSpace(req.Model)
+		if wantModel == "" {
+			wantModel = curModel
+		}
+		wantEffort := strings.TrimSpace(req.Effort)
+		if wantEffort == "" {
+			wantEffort = curEffort
+		}
+		wantWire := s.resolveWireModel(wantModel, wantEffort, rawModels, curWire)
+		if wantWire != "" && (wantWire != curWire || wantModel != curModel || wantEffort != curEffort) {
+			if err := s.SetModel(ctx, wantModel, wantEffort); err != nil {
+				var rpcErr *jsonlrpc.RPCError
+				if !errors.As(err, &rpcErr) || rpcErr.Code != CodeMethodNotFound {
+					return err
+				}
+			}
+		}
+	}
+
+	blocks := make([]map[string]any, 0, len(req.Parts)+1)
+	for _, p := range req.Parts {
+		if p.Type == "image" && p.Data != "" {
+			blocks = append(blocks, map[string]any{
+				"type":     "image",
+				"mimeType": p.MIMEType,
+				"data":     p.Data,
+			})
+		} else if p.Text != "" {
+			txt := p.Text
+			if s.spec.Agent == "antigravity" {
+				txt = EscapeAntigravityContextCommands(txt)
+			}
+			blocks = append(blocks, map[string]any{"type": "text", "text": txt})
+		}
+	}
+	if req.Text != "" {
+		blocks = append(blocks, map[string]any{"type": "text", "text": req.Text})
+	}
+	sessID := s.SessionID()
+	s.emit(adapters.SessionEvent{
+		Kind:      adapters.EventTurnStarted,
+		SessionID: sessID,
+	})
+	var resp struct {
+		StopReason string `json:"stopReason"`
+	}
+	err := s.peer.Call(ctx, "session/prompt", map[string]any{
+		"sessionId": sessID,
+		"prompt":    blocks,
+	}, &resp)
+	if err != nil {
+		if s.spec.Agent == "antigravity" && IsAntigravitySessionLost(err.Error(), sessID) {
+			s.emitSessionLost(err.Error())
+		}
+		return classifyACPError(err)
+	}
+	s.emit(adapters.SessionEvent{
+		Kind:       adapters.EventTurnCompleted,
+		SessionID:  s.SessionID(),
+		StopReason: resp.StopReason,
+	})
+	return nil
+}
+
+func (s *Session) Interrupt(_ context.Context) error {
+	return classifyACPError(s.peer.Notify("session/cancel", map[string]any{"sessionId": s.SessionID()}))
+}
+
+func (s *Session) resolveWireModel(model, effort string, rawModels []RawModelEntry, curWire string) string {
+	m := strings.TrimSpace(model)
+	eff := strings.TrimSpace(effort)
+	if s.spec.Agent == "antigravity" {
+		return ResolveAntigravityWireModelID(m, eff, rawModels, curWire)
+	}
+	return m
+}
+
+func (s *Session) SetModel(ctx context.Context, model, effort string) error {
+	s.mu.Lock()
+	curModel := s.model
+	curWire := s.currentWireModel
+	rawModels := s.rawModels
+	s.mu.Unlock()
+
+	targetModel := strings.TrimSpace(model)
+	targetEffort := strings.TrimSpace(effort)
+	if targetModel == "" && targetEffort != "" && s.spec.Agent == "antigravity" {
+		targetModel = curModel
+	}
+	wireModel := s.resolveWireModel(targetModel, targetEffort, rawModels, curWire)
+	if wireModel == "" {
+		return nil
+	}
+	if err := s.peer.Call(ctx, "session/set_model", map[string]any{
+		"sessionId": s.SessionID(),
+		"modelId":   wireModel,
+	}, nil); err != nil {
+		return classifyACPError(err)
+	}
+	s.mu.Lock()
+	s.currentWireModel = wireModel
+	if targetModel != "" {
+		s.model = targetModel
+	} else if s.spec.Agent == "antigravity" {
+		if fam, _, _, ok := parseAntigravityLevelModelID(wireModel); ok {
+			s.model = fam
+		} else {
+			s.model = wireModel
+		}
+	}
+	if targetEffort != "" {
+		s.effort = targetEffort
+	} else if s.spec.Agent == "antigravity" {
+		if _, _, lvl, ok := parseAntigravityLevelModelID(wireModel); ok {
+			s.effort = lvl
+		}
+	}
+	s.mu.Unlock()
+	return nil
+}
+
+// SetPermissionMode updates the ACP session mode when mapped by the LaunchSpec.
+func (s *Session) SetPermissionMode(ctx context.Context, mode adapters.PermissionMode) error {
+	if s.toolFree {
+		return errors.New("acp: cannot widen permission mode in tool-free run")
+	}
+	s.permMu.Lock()
+	defer s.permMu.Unlock()
+	if val, ok := s.spec.PermissionValues[mode]; ok && val != "" {
+		if err := s.peer.Call(ctx, "session/set_mode", map[string]any{
+			"sessionId": s.SessionID(),
+			"modeId":    val,
+		}, nil); err != nil {
+			return classifyACPError(err)
+		}
+	}
+	s.mu.Lock()
+	s.mode = mode
+	s.mu.Unlock()
+	return nil
+}
+
+// Close closes the ACP peer, terminates the child process tree, and removes any temp directory.
+func (s *Session) Close(_ context.Context) error {
+	s.loss.MarkClosing()
+	var err error
+	s.closedOnce.Do(func() {
+		err = s.peer.Close()
+		procspawn.StopProcess(s.proc)
+		if s.releaseInst != nil {
+			s.releaseInst()
+		}
+		if s.tempDir != "" {
+			_ = os.RemoveAll(s.tempDir)
+		}
+	})
+	return err
+}
+
+func (s *Session) emit(ev adapters.SessionEvent) {
+	if s.cfg.OnEvent != nil {
+		s.cfg.OnEvent(ev)
+	}
+}
+
+func (s *Session) emitSessionLost(detail string) {
+	s.loss.EmitLost(s.cfg.OnEvent, s.SessionID(), detail)
+}
+
+func (s *Session) onPeerClose(err error) {
+	s.loss.OnPeerClose(s.cfg.OnEvent, s.SessionID(), "acp stream closed unexpectedly", err)
+}
+
+func (s *Session) handleNotification(method string, params json.RawMessage) {
+	if method != "session/update" {
+		return
+	}
+	var payload acpNotificationPayload
+	if err := json.Unmarshal(params, &payload); err != nil {
+		return
+	}
+	u := payload.Update
+	if s.loading.Load() || payload.Meta.IsReplay || u.Meta.IsReplay {
+		return
+	}
+
+	if s.toolFree && IsToolWorkUpdate(u.SessionUpdate) {
+		s.emit(adapters.SessionEvent{
+			Kind:      adapters.EventError,
+			SessionID: s.SessionID(),
+			Detail:    ErrToolFreeViolation.Error(),
+			IsError:   true,
+		})
+		go func() { _ = s.Close(context.Background()) }()
+		return
+	}
+
+	if s.cfg.OnEvent == nil {
+		return
+	}
+	parsed := parseACPContent(u.Content)
+	switch u.SessionUpdate {
+	case "agent_message_chunk":
+		if text := parsed.joinedText(); text != "" {
+			if s.spec.Agent == "antigravity" && IsAntigravitySessionLost(text, s.SessionID()) {
+				s.emitSessionLost(text)
+				return
+			}
+			s.emit(adapters.SessionEvent{
+				Kind:      adapters.EventTextDelta,
+				SessionID: s.SessionID(),
+				ItemID:    u.MessageID,
+				Delta:     text,
+			})
+		}
+	case "agent_thought_chunk":
+		if text := parsed.joinedText(); text != "" {
+			s.emit(adapters.SessionEvent{
+				Kind:      adapters.EventThinkingDelta,
+				SessionID: s.SessionID(),
+				ItemID:    u.MessageID,
+				Delta:     text,
+			})
+		}
+	case "tool_call", "tool_call_update":
+		s.handleToolUpdate(u, parsed)
+	case "usage_update":
+		if usage := buildUsageFromACP(u); usage != nil {
+			s.emit(adapters.SessionEvent{
+				Kind:      adapters.EventUsage,
+				SessionID: s.SessionID(),
+				Usage:     usage,
+			})
+		}
+	case "plan", "plan_update", "plan_removed":
+		s.emit(adapters.SessionEvent{
+			Kind:      adapters.EventPlan,
+			SessionID: s.SessionID(),
+			Plan:      buildPlanSteps(u),
+		})
+	case "compaction_update":
+		status := strings.ToLower(strings.TrimSpace(u.Status))
+		if status == "" || status == "completed" || status == "done" {
+			s.emit(adapters.SessionEvent{
+				Kind:      adapters.EventCompaction,
+				SessionID: s.SessionID(),
+				ItemID:    u.CompactionID,
+				Detail:    strings.TrimSpace(u.Summary),
+			})
+		}
+	}
+}
+
+func (s *Session) handleToolUpdate(u acpUpdatePayload, parsed acpParsedContent) {
+	rawIn, rawOut := u.RawInput, u.RawOutput
+	if s.spec.Agent == "antigravity" {
+		rawIn, rawOut = NormalizeAntigravityToolUpdate(rawIn, rawOut)
+	}
+
+	terminal, statusFailed := isTerminalToolStatus(u.Status)
+	evKind := adapters.EventToolUpdate
+	if terminal {
+		evKind = adapters.EventToolEnd
+	} else if u.SessionUpdate == "tool_call" {
+		evKind = adapters.EventToolStart
+	}
+
+	s.mu.Lock()
+	if s.toolCalls == nil {
+		s.toolCalls = make(map[string]*acpToolCache)
+	}
+	cache := s.toolCalls[u.ToolCallID]
+	var cachedName, cachedPath, prevText string
+	var cachedIn json.RawMessage
+	if cache != nil {
+		cachedName = cache.name
+		cachedPath = cache.filePath
+		cachedIn = cache.rawInput
+		prevText = cache.emittedText
+	}
+	if isEmptyJSONObject(rawIn) && len(cachedIn) > 0 {
+		rawIn = cachedIn
+	}
+	rawIn = enrichInputWithLocation(rawIn, u.Locations)
+	toolName := resolveACPToolName(u, cachedName)
+	filePath := extractToolFilePath(parsed.Diffs, u.Locations, rawIn, cachedPath)
+
+	contentText := parsed.joinedText()
+	delta := ""
+	nextText := prevText
+	if contentText != "" {
+		if prevText == "" {
+			delta = contentText
+			nextText = contentText
+		} else if strings.HasPrefix(contentText, prevText) {
+			delta = contentText[len(prevText):]
+			nextText = contentText
+		} else if contentText != prevText {
+			delta = contentText
+			nextText = contentText
+		}
+	}
+
+	if u.ToolCallID != "" {
+		if terminal {
+			delete(s.toolCalls, u.ToolCallID)
+		} else {
+			if len(s.toolCalls) >= maxToolCacheEntries && cache == nil {
+				clear(s.toolCalls)
+			}
+			s.toolCalls[u.ToolCallID] = &acpToolCache{
+				name:        toolName,
+				filePath:    filePath,
+				rawInput:    rawIn,
+				emittedText: nextText,
+			}
+		}
+	}
+	s.mu.Unlock()
+
+	if len(rawOut) == 0 && contentText != "" {
+		if b, err := json.Marshal(map[string]any{"output": contentText}); err == nil {
+			rawOut = b
+		}
+	}
+
+	diffPath, diffPatch, added, removed := buildDiffFromACPBlocks(parsed.Diffs)
+	if diffPatch == "" {
+		diffPath, diffPatch, added, removed = buildDiffFromToolInput(toolName, filePath, rawIn)
+	}
+	if filePath == "" && diffPath != "" {
+		filePath = diffPath
+	}
+
+	exitCode, outErr := extractExitCodeAndError(rawOut)
+	isErr := statusFailed || outErr
+
+	s.emit(adapters.SessionEvent{
+		Kind:      evKind,
+		SessionID: s.SessionID(),
+		ItemID:    u.ToolCallID,
+		ToolName:  toolName,
+		Delta:     delta,
+		RawInput:  rawIn,
+		RawOutput: rawOut,
+		IsError:   isErr,
+		FilePath:  filePath,
+		DiffPatch: diffPatch,
+		Added:     added,
+		Removed:   removed,
+		ExitCode:  exitCode,
+	})
+}
+
+func (s *Session) handleClientRequest(
+	ctx context.Context,
+	id json.RawMessage,
+	method string,
+	params json.RawMessage,
+) (any, *jsonlrpc.RPCError) {
+	if strings.HasPrefix(method, "fs/") || strings.HasPrefix(method, "terminal/") {
+		return nil, &jsonlrpc.RPCError{Code: CodeMethodNotFound, Message: "disabled client capability: " + method}
+	}
+	if s.toolFree {
+		if method == "session/request_permission" {
+			return acpCancelledOutcome(), nil
+		}
+		return nil, &jsonlrpc.RPCError{Code: CodeMethodNotFound, Message: method + " is unavailable in tool-free mode"}
+	}
+
+	switch method {
+	case "session/request_permission":
+		return s.handlePermissionRequest(ctx, id, params)
+	case "elicitation/create":
+		return s.handleElicitationRequest(ctx, id, params)
+	default:
+		return nil, &jsonlrpc.RPCError{Code: CodeMethodNotFound, Message: "method not found: " + method}
+	}
+}
+
+func acpCancelledOutcome() map[string]any {
+	return map[string]any{"outcome": map[string]any{"outcome": "cancelled"}}
+}
+
+func acpSelectedOutcome(optionID string) map[string]any {
+	return map[string]any{"outcome": map[string]any{"outcome": "selected", "optionId": optionID}}
+}
+
+func (s *Session) handlePermissionRequest(
+	ctx context.Context,
+	id json.RawMessage,
+	params json.RawMessage,
+) (any, *jsonlrpc.RPCError) {
+	warning := ""
+	if s.spec.Agent == "antigravity" {
+		warning = ExtractSecurityWarning(params)
+	}
+	s.mu.Lock()
+	mode := s.mode
+	s.mu.Unlock()
+
+	if mode == adapters.PermissionFullAccess && s.spec.FullAccessAnswersReqs && warning == "" {
+		if optID := pickAllowOnceOption(params); optID != "" {
+			return acpSelectedOutcome(optID), nil
+		}
+	}
+	if s.cfg.OnInboundRequest == nil {
+		return acpCancelledOutcome(), nil
+	}
+	dec, err := s.cfg.OnInboundRequest(ctx, adapters.InboundRequest{
+		RequestID:               strings.TrimSpace(string(id)),
+		Kind:                    "permission",
+		Method:                  "session/request_permission",
+		RequiresUserInteraction: warning != "",
+		SecurityWarning:         warning,
+		Payload:                 params,
+	})
+	if err != nil || !dec.Allow || dec.Cancel {
+		return acpCancelledOutcome(), nil
+	}
+	optID := dec.OptionID
+	if optID == "" {
+		optID = pickAllowOnceOption(params)
+	}
+	if optID == "" {
+		return acpCancelledOutcome(), nil
+	}
+	return acpSelectedOutcome(optID), nil
+}
+
+func (s *Session) handleElicitationRequest(
+	ctx context.Context,
+	id json.RawMessage,
+	params json.RawMessage,
+) (any, *jsonlrpc.RPCError) {
+	if s.cfg.OnInboundRequest == nil {
+		return map[string]any{"action": "decline"}, nil
+	}
+	dec, err := s.cfg.OnInboundRequest(ctx, adapters.InboundRequest{
+		RequestID:               strings.TrimSpace(string(id)),
+		Kind:                    "elicitation",
+		Method:                  "elicitation/create",
+		RequiresUserInteraction: true,
+		Payload:                 params,
+	})
+	if err != nil || !dec.Allow || dec.Cancel {
+		return map[string]any{"action": "decline"}, nil
+	}
+	return map[string]any{"action": "accept", "content": dec.FormResponse}, nil
+}
+
+func pickAllowOnceOption(params json.RawMessage) string {
+	var req struct {
+		Options []struct {
+			OptionID string `json:"optionId"`
+			Kind     string `json:"kind"`
+		} `json:"options"`
+	}
+	if err := json.Unmarshal(params, &req); err != nil {
+		return ""
+	}
+	for _, opt := range req.Options {
+		if opt.Kind == "allow_once" && opt.OptionID != "" {
+			return opt.OptionID
+		}
+	}
+	for _, opt := range req.Options {
+		if strings.HasPrefix(opt.Kind, "allow") && opt.OptionID != "" {
+			return opt.OptionID
+		}
+	}
+	return ""
+}
+
+func classifyACPError(err error) error {
+	if errors.Is(err, jsonlrpc.ErrPeerClosed) {
+		return fmt.Errorf("%w: %w", adapters.ErrTransportClosed, err)
+	}
+	var rpcErr *jsonlrpc.RPCError
+	if errors.As(err, &rpcErr) && rpcErr.Code == CodeAuthRequired {
+		return fmt.Errorf("%w: %s", ErrAuthRequired, rpcErr.Message)
+	}
+	return err
+}
+
+func isACPSessionRestoreFailure(ctx context.Context, err error) bool {
+	if err == nil || ctx.Err() != nil {
+		return false
+	}
+	if errors.Is(err, ErrAuthRequired) ||
+		errors.Is(err, adapters.ErrTransportClosed) ||
+		errors.Is(err, context.Canceled) ||
+		errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	var rpcErr *jsonlrpc.RPCError
+	if !errors.As(err, &rpcErr) || rpcErr.Code == CodeAuthRequired {
+		return false
+	}
+	return !isTemporaryACPError(rpcErr)
+}
+
+func isTemporaryACPError(rpcErr *jsonlrpc.RPCError) bool {
+	if rpcErr == nil {
+		return false
+	}
+	if rpcErr.Code == -32603 && len(rpcErr.Data) > 0 {
+		var meta struct {
+			ErrorName string `json:"errorName"`
+		}
+		if json.Unmarshal(rpcErr.Data, &meta) == nil {
+			switch meta.ErrorName {
+			case "ServerUnavailable", "CatalogNotReady", "ServiceUnavailableError":
+				return true
+			}
+		}
+	}
+	msg := strings.ToLower(strings.TrimSpace(rpcErr.Message))
+	if msg == "session_busy" || strings.Contains(msg, "when the session is idle") {
+		return true
+	}
+	for _, needle := range []string{"rate limit", "service unavailable", "temporarily unavailable"} {
+		if strings.Contains(msg, needle) {
+			return true
+		}
+	}
+	return false
+}

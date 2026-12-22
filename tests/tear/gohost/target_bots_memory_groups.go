@@ -11,9 +11,9 @@ import (
 	"strings"
 	"sync/atomic"
 
-	"github.com/Rycen7822/NeoWarp/internal/bots"
-	"github.com/Rycen7822/NeoWarp/internal/bots/home"
-	"github.com/Rycen7822/NeoWarp/internal/bots/maintenance"
+	"github.com/Rycen7822/NeoWarp/core/bots"
+	"github.com/Rycen7822/NeoWarp/core/bots/home"
+	"github.com/Rycen7822/NeoWarp/core/bots/maintenance"
 )
 
 type botsMemoryProposalsTarget struct {

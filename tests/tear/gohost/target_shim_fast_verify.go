@@ -16,7 +16,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Rycen7822/NeoWarp/internal/procutil"
+	"github.com/Rycen7822/NeoWarp/platform/procutil"
 )
 
 func init() {

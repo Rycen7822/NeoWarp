@@ -15,13 +15,13 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Rycen7822/NeoWarp/internal/chat"
-	"github.com/Rycen7822/NeoWarp/internal/chat/adapters"
-	"github.com/Rycen7822/NeoWarp/internal/chat/adapters/acp"
-	"github.com/Rycen7822/NeoWarp/internal/chat/catalog"
-	"github.com/Rycen7822/NeoWarp/internal/chat/checkpoints"
-	chatjournal "github.com/Rycen7822/NeoWarp/internal/chat/journal"
-	"github.com/Rycen7822/NeoWarp/internal/procutil"
+	"github.com/Rycen7822/NeoWarp/core/chat"
+	"github.com/Rycen7822/NeoWarp/core/chat/adapters"
+	"github.com/Rycen7822/NeoWarp/core/chat/adapters/acp"
+	"github.com/Rycen7822/NeoWarp/core/chat/catalog"
+	"github.com/Rycen7822/NeoWarp/core/chat/checkpoints"
+	chatjournal "github.com/Rycen7822/NeoWarp/core/chat/journal"
+	"github.com/Rycen7822/NeoWarp/platform/procutil"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
 

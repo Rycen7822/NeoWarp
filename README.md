@@ -32,34 +32,36 @@ cmd/
   neowarpd/              Persistent daemon RPC/CLI entrypoint
   neowarp-wsl-bridge/    Static Linux WSL 2 bridge entrypoint
   neowarp-shim/          Stdlib-only Windows launcher and upgrade handoff shim
-internal/
+desktop/                 MyGo Native shell, Bots+Projects sidebar, Chat/OpenUI, charts, LaTeX, SVG, Diagram, kit
+core/
   bots/                  Bot runtime, home/memory, items, groups, relay, maintenance, service
-  buildinfo/             Release version injection leaf
   chat/                  Headless chat engine, Local & WSL 2 CLI adapters, journal, handoff, termback
-  config/                Local JSON settings schema and persistence
   controlspec/           Agent self-control action contracts and validation
-  desktop/               MyGo Native shell, unified Bots+Projects sidebar, tab groups, settings, kit
-  diag/                  Crash diagnostics and minidump scrubbing
   domain/                Core session and tool-change models
-  i18n/                  Localization catalogs
-  ipc/                   Local Named Pipe / Unix domain socket NDJSON JSON-RPC transport
   mcpserver/             Local MCP server for Agent Self-Control
+  projects/              Headless multi-env projects, Git worktrees, plain folders, WSL/SSH ops
+  scheduler/             L0-L3 approval policy engine and opt-in schedule triggers (policy/, triggers/)
+  workspace/             Host-scoped paths, Git diff/status/worktrees, LSP, transcript/session decoders
+runtime/
+  terminal/              Shell integration, OSC parsing, session budget, SSH commands
+  wslbridge/             Host-side WSL 2 bridge transport and protocol client
+platform/
+  buildinfo/             Release version injection leaf
+  config/                Local JSON settings schema and persistence
+  diag/                  Crash diagnostics and minidump scrubbing
+  i18n/                  Localization catalogs (EN/ZH)
+  ipc/                   Local Named Pipe / Unix domain socket NDJSON JSON-RPC transport
   pathguard/             OS path containment, symlink, and atomic rename safety
   procutil/              Cross-platform process-tree job reaping and safe external open
-  projects/              Headless multi-env projects, Git worktrees, plain folders, WSL/SSH ops
   redact/                Cross-cutting secret redaction pipeline
-  scheduler/             L0-L3 approval policy engine and opt-in schedule triggers (policy/, triggers/)
   store/                 SQLite WAL persistence and unified idempotent schema (migrations/schema.sql)
-  terminal/              Shell integration, OSC parsing, session budget, SSH commands
-  workspace/             Host-scoped paths, Git diff/status/worktrees, LSP, transcript/session decoders
-  wslbridge/             Host-side WSL 2 bridge transport and protocol client
 protocol/                Versioned JSON-RPC, declarative view, and opt-in trigger schemas
 tests/
   arch/                  Automated Go import-graph and AST boundary enforcement
   tear/                  Model-based testing harness (gohost + specs/{bots,chat,desktop,runtime})
 packaging/windows/       Windows Inno Setup installer, portable builder, and contract tests
 scripts/ci/              Line-length, comment-ratchet, Ghostty manifest, and WebView gates
-docs/adr/                Architecture Decision Records (0001–0007)
+docs/                    Architecture, protocols, invariants, and ADRs (docs/adr/)
 assets/                  Embedded shell bootstrap scripts, fonts, icons, and ConPTY binaries
 fixtures/                UI visual baseline tokens/screenshots and VT byte-stream fixtures
 third_party/mygo/        Pinned upstream MyGo baseline and manifest

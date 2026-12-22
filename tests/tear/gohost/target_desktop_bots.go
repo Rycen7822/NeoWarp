@@ -13,11 +13,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Rycen7822/NeoWarp/internal/desktop"
-	botsui "github.com/Rycen7822/NeoWarp/internal/desktop/bots"
-	"github.com/Rycen7822/NeoWarp/internal/ipc"
-	"github.com/Rycen7822/NeoWarp/internal/procutil"
-	termcontract "github.com/Rycen7822/NeoWarp/internal/terminal"
+	"github.com/Rycen7822/NeoWarp/desktop"
+	botsui "github.com/Rycen7822/NeoWarp/desktop/bots"
+	"github.com/Rycen7822/NeoWarp/platform/ipc"
+	"github.com/Rycen7822/NeoWarp/platform/procutil"
+	termcontract "github.com/Rycen7822/NeoWarp/runtime/terminal"
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
 )

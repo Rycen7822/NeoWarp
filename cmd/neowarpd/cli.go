@@ -14,13 +14,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Rycen7822/NeoWarp/internal/bots/control"
-	"github.com/Rycen7822/NeoWarp/internal/bots/items"
-	"github.com/Rycen7822/NeoWarp/internal/config"
-	"github.com/Rycen7822/NeoWarp/internal/controlspec"
-	"github.com/Rycen7822/NeoWarp/internal/ipc"
-	"github.com/Rycen7822/NeoWarp/internal/procutil"
-	"github.com/Rycen7822/NeoWarp/internal/scheduler/policy"
+	"github.com/Rycen7822/NeoWarp/core/bots/control"
+	"github.com/Rycen7822/NeoWarp/core/bots/items"
+	"github.com/Rycen7822/NeoWarp/core/controlspec"
+	"github.com/Rycen7822/NeoWarp/core/scheduler/policy"
+	"github.com/Rycen7822/NeoWarp/platform/config"
+	"github.com/Rycen7822/NeoWarp/platform/ipc"
+	"github.com/Rycen7822/NeoWarp/platform/procutil"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
 

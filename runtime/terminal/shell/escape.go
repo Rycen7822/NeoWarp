@@ -1,0 +1,289 @@
+package shell
+
+import (
+	"errors"
+	"fmt"
+	"path"
+	"strings"
+
+	wspath "github.com/Rycen7822/NeoWarp/core/workspace/path"
+	"github.com/Rycen7822/NeoWarp/platform/pathguard"
+	"github.com/Rycen7822/NeoWarp/runtime/terminal"
+)
+
+var ErrContainsNUL = errors.New("shell: value contains NUL byte")
+
+// EscapeSingleQuotedPOSIX escapes s for inclusion inside POSIX/Bash/Zsh single
+// quotes ('...'). It rejects NUL bytes because POSIX shells cannot pass NUL.
+func EscapeSingleQuotedPOSIX(s string) (string, error) {
+	if strings.IndexByte(s, 0) >= 0 {
+		return "", ErrContainsNUL
+	}
+	return strings.ReplaceAll(s, "'", `'\''`), nil
+}
+
+// QuotePOSIX returns s wrapped in single quotes with internal single quotes
+// safely escaped for sh, bash, and zsh.
+func QuotePOSIX(s string) (string, error) {
+	escaped, err := EscapeSingleQuotedPOSIX(s)
+	if err != nil {
+		return "", err
+	}
+	return "'" + escaped + "'", nil
+}
+
+// EscapeSingleQuotedFish escapes s for inclusion inside Fish single quotes.
+// Unlike POSIX sh, Fish interprets \' and \\ inside single-quoted literals.
+func EscapeSingleQuotedFish(s string) (string, error) {
+	if strings.IndexByte(s, 0) >= 0 {
+		return "", ErrContainsNUL
+	}
+	s = strings.ReplaceAll(s, `\`, `\\`)
+	s = strings.ReplaceAll(s, "'", `\'`)
+	return s, nil
+}
+
+func QuoteFish(s string) (string, error) {
+	escaped, err := EscapeSingleQuotedFish(s)
+	if err != nil {
+		return "", err
+	}
+	return "'" + escaped + "'", nil
+}
+
+// EscapeSingleQuotedPowerShell escapes s for inclusion inside PowerShell single
+// quotes by doubling each single quote.
+func EscapeSingleQuotedPowerShell(s string) (string, error) {
+	if strings.IndexByte(s, 0) >= 0 {
+		return "", ErrContainsNUL
+	}
+	return strings.ReplaceAll(s, "'", "''"), nil
+}
+
+// QuotePowerShell returns s safely single-quoted for PowerShell 5.1 and pwsh.
+func QuotePowerShell(s string) (string, error) {
+	escaped, err := EscapeSingleQuotedPowerShell(s)
+	if err != nil {
+		return "", err
+	}
+	return "'" + escaped + "'", nil
+}
+
+// ConvertWindowsPathToWSL converts a Windows path (drive, extended-length, or
+// WSL UNC path) into its WSL Linux path representation. Already-POSIX paths are
+// returned unchanged.
+func ConvertWindowsPathToWSL(input string) string {
+	if input == "" {
+		return ""
+	}
+	if linuxPath, ok := unwrapWSLUNCPath(input); ok {
+		return linuxPath
+	}
+	p := pathguard.StripWinExtendedPrefix(input)
+
+	if len(p) >= 2 && isASCIILetter(p[0]) && p[1] == ':' &&
+		(len(p) == 2 || p[2] == '\\' || p[2] == '/') {
+		drive := strings.ToLower(p[:1])
+		rest := ""
+		if len(p) > 2 {
+			rest = strings.ReplaceAll(p[2:], `\`, "/")
+		}
+		cleaned := path.Clean("/" + rest)
+		if cleaned == "/" {
+			return "/mnt/" + drive
+		}
+		return "/mnt/" + drive + cleaned
+	}
+
+	if strings.HasPrefix(p, "/") {
+		return p
+	}
+	return strings.ReplaceAll(p, `\`, "/")
+}
+
+func unwrapWSLUNCPath(p string) (string, bool) {
+	unc, ok := wspath.ParseWSLUNC(p)
+	if !ok {
+		return "", false
+	}
+	return unc.LinuxPath, true
+}
+
+// EncodeOSC7URI builds a standard RFC 3986 file:// URI for OSC 7 emission.
+func EncodeOSC7URI(host, dir string) string {
+	if host == "" {
+		host = "localhost"
+	}
+	if dir == "" {
+		dir = "/"
+	}
+	normalized := strings.ReplaceAll(dir, `\`, "/")
+	if !strings.HasPrefix(normalized, "/") {
+		normalized = "/" + normalized
+	}
+	return "file://" + percentEncodeURI(host, false) + percentEncodeURI(normalized, true)
+}
+
+func percentEncodeURI(s string, allowSlash bool) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if isUnreservedURIByte(c) || c == ':' || (allowSlash && c == '/') {
+			b.WriteByte(c)
+		} else {
+			fmt.Fprintf(&b, "%%%02X", c)
+		}
+	}
+	return b.String()
+}
+
+func isUnreservedURIByte(c byte) bool {
+	return isASCIILetter(c) || (c >= '0' && c <= '9') ||
+		c == '-' || c == '.' || c == '_' || c == '~'
+}
+
+func isASCIILetter(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
+// NormalizeOSC7Path parses an OSC 7 file:// URI, percent-decodes host and path,
+// and normalizes Windows drive/UNC paths vs WSL/POSIX Linux paths.
+func NormalizeOSC7Path(rawURI string, hostTarget terminal.HostTarget) (host, cleanPath string, ok bool) {
+	if len(rawURI) < len("file:") {
+		return "", "", false
+	}
+	if !strings.EqualFold(rawURI[:5], "file:") {
+		return "", "", false
+	}
+
+	rest := rawURI[5:]
+	var rawHost, rawPath string
+	if strings.HasPrefix(rest, "//") {
+		afterSlashes := rest[2:]
+		if strings.HasPrefix(afterSlashes, "//") {
+			rawHost = ""
+			rawPath = afterSlashes
+		} else {
+			slashIdx := strings.IndexByte(afterSlashes, '/')
+			if slashIdx < 0 {
+				return "", "", false
+			}
+			rawHost = afterSlashes[:slashIdx]
+			rawPath = afterSlashes[slashIdx:]
+		}
+	} else if strings.HasPrefix(rest, "/") {
+		rawHost = ""
+		rawPath = rest
+	} else {
+		return "", "", false
+	}
+
+	decodedHost := percentDecodeURI(rawHost)
+	decodedPath := percentDecodeURI(rawPath)
+	if decodedPath == "" || strings.IndexByte(decodedPath, 0) >= 0 || strings.IndexByte(decodedHost, 0) >= 0 {
+		return "", "", false
+	}
+
+	return decodedHost, normalizeDecodedOSC7Path(decodedPath, hostTarget), true
+}
+
+func normalizeDecodedOSC7Path(decoded string, hostTarget terminal.HostTarget) string {
+	slashPath := strings.ReplaceAll(decoded, `\`, "/")
+
+	if hostTarget == terminal.HostWSL {
+		if linuxPath, ok := unwrapWSLUNCPath(slashPath); ok {
+			return linuxPath
+		}
+		if drivePath, ok := extractDrivePath(slashPath); ok {
+			return ConvertWindowsPathToWSL(drivePath)
+		}
+		return cleanPOSIXPath(slashPath)
+	}
+
+	if drivePath, ok := extractDrivePath(slashPath); ok {
+		return formatWindowsDrivePath(drivePath)
+	}
+
+	if strings.HasPrefix(slashPath, "//") && len(slashPath) > 2 && slashPath[2] != '/' {
+		body := slashPath[2:]
+		if uncHost, afterHost, ok := strings.Cut(body, "/"); ok && uncHost != "" {
+			afterHost = strings.TrimLeft(afterHost, "/")
+			if afterHost != "" {
+				share, rest, _ := strings.Cut(afterHost, "/")
+				if share != "" {
+					cleaned := path.Clean("/" + rest)
+					if cleaned == "/" {
+						return `\\` + uncHost + `\` + share
+					}
+					return `\\` + uncHost + `\` + share + strings.ReplaceAll(cleaned, "/", `\`)
+				}
+			}
+		}
+	}
+
+	return cleanPOSIXPath(slashPath)
+}
+
+func extractDrivePath(p string) (string, bool) {
+	if strings.HasPrefix(p, "/") {
+		p = p[1:]
+	}
+	if len(p) >= 2 && isASCIILetter(p[0]) && p[1] == ':' && (len(p) == 2 || p[2] == '/') {
+		return p, true
+	}
+	return "", false
+}
+
+func formatWindowsDrivePath(drivePath string) string {
+	drive := strings.ToUpper(drivePath[:1])
+	rest := ""
+	if len(drivePath) > 2 {
+		rest = drivePath[2:]
+	}
+	cleaned := path.Clean("/" + rest)
+	if cleaned == "/" {
+		return drive + `:\`
+	}
+	return drive + ":" + strings.ReplaceAll(cleaned, "/", `\`)
+}
+
+func cleanPOSIXPath(p string) string {
+	if !strings.HasPrefix(p, "/") {
+		p = "/" + p
+	}
+	return path.Clean(p)
+}
+
+func percentDecodeURI(s string) string {
+	if strings.IndexByte(s, '%') < 0 {
+		return s
+	}
+	out := make([]byte, 0, len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] == '%' && i+2 < len(s) {
+			hi, ok1 := unhex(s[i+1])
+			lo, ok2 := unhex(s[i+2])
+			if ok1 && ok2 {
+				out = append(out, hi<<4|lo)
+				i += 2
+				continue
+			}
+		}
+		out = append(out, s[i])
+	}
+	return string(out)
+}
+
+func unhex(c byte) (byte, bool) {
+	switch {
+	case c >= '0' && c <= '9':
+		return c - '0', true
+	case c >= 'a' && c <= 'f':
+		return c - 'a' + 10, true
+	case c >= 'A' && c <= 'F':
+		return c - 'A' + 10, true
+	default:
+		return 0, false
+	}
+}

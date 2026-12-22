@@ -23,11 +23,11 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/Rycen7822/NeoWarp/internal/bots/relay"
-	"github.com/Rycen7822/NeoWarp/internal/chat/adapters"
-	"github.com/Rycen7822/NeoWarp/internal/pathguard"
-	"github.com/Rycen7822/NeoWarp/internal/procutil"
-	"github.com/Rycen7822/NeoWarp/internal/redact"
+	"github.com/Rycen7822/NeoWarp/core/bots/relay"
+	"github.com/Rycen7822/NeoWarp/core/chat/adapters"
+	"github.com/Rycen7822/NeoWarp/platform/pathguard"
+	"github.com/Rycen7822/NeoWarp/platform/procutil"
+	"github.com/Rycen7822/NeoWarp/platform/redact"
 )
 
 func init() {

@@ -9,10 +9,10 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/Rycen7822/NeoWarp/internal/chat/checkpoints"
-	"github.com/Rycen7822/NeoWarp/internal/chat/delivery"
-	"github.com/Rycen7822/NeoWarp/internal/chat/handoff"
-	"github.com/Rycen7822/NeoWarp/internal/chat/journal"
+	"github.com/Rycen7822/NeoWarp/core/chat/checkpoints"
+	"github.com/Rycen7822/NeoWarp/core/chat/delivery"
+	"github.com/Rycen7822/NeoWarp/core/chat/handoff"
+	"github.com/Rycen7822/NeoWarp/core/chat/journal"
 )
 
 type chatHandoffTarget struct {

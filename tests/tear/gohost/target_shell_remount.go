@@ -9,9 +9,9 @@ import (
 	"path/filepath"
 	"sync"
 
-	"github.com/Rycen7822/NeoWarp/internal/config"
-	"github.com/Rycen7822/NeoWarp/internal/desktop"
-	termcontract "github.com/Rycen7822/NeoWarp/internal/terminal"
+	"github.com/Rycen7822/NeoWarp/desktop"
+	"github.com/Rycen7822/NeoWarp/platform/config"
+	termcontract "github.com/Rycen7822/NeoWarp/runtime/terminal"
 	"github.com/egoist/mygo/ui"
 )
 

@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Rycen7822/NeoWarp/internal/scheduler/triggers"
+	"github.com/Rycen7822/NeoWarp/core/scheduler/triggers"
 	"github.com/Rycen7822/NeoWarp/protocol/integrationsv1"
 )
 

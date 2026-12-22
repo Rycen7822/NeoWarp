@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Rycen7822/NeoWarp/internal/desktop"
+	"github.com/Rycen7822/NeoWarp/desktop"
 )
 
 func TestRunVersionAndCheckFlags(t *testing.T) {

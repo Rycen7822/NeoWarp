@@ -1,0 +1,3019 @@
+package chat
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/Rycen7822/NeoWarp/desktop/declarative"
+	"github.com/Rycen7822/NeoWarp/desktop/icons"
+	"github.com/Rycen7822/NeoWarp/desktop/kit"
+	"github.com/Rycen7822/NeoWarp/platform/i18n"
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
+	"github.com/egoist/mygo/ui/markdown"
+)
+
+const (
+	turnDiffRollupVisibleCap = 5
+	streamRevealFallbackMS   = 300 * time.Millisecond
+)
+
+func renderMessageRow(
+	t kit.Tokens,
+	state *SessionState,
+	opts *markdown.Options,
+	actions ChatActions,
+	foldInfo *ui.Memo[TurnFoldResult],
+	visibleRows *ui.Memo[[]*MessageRow],
+	rowIndex func() int,
+	row *MessageRow,
+	inSheet bool,
+	onRowMounted func(id string),
+) {
+	if row == nil {
+		return
+	}
+	if onRowMounted != nil {
+		onRowMounted(row.ID)
+	}
+	marginAttr := rowTopMarginAttr(visibleRows, rowIndex)
+	if row.NoticeKind != "" {
+		renderNoticeDividerRow(t, state, row, marginAttr)
+		return
+	}
+	if row.Role == RoleUser {
+		renderUserMessageRow(t, state, opts, actions, row, marginAttr, inSheet)
+		return
+	}
+	renderAssistantMessageRow(t, state, opts, actions, foldInfo, row, marginAttr, inSheet)
+}
+
+func rowTopMarginAttr(visibleRows *ui.Memo[[]*MessageRow], rowIndex func() int) s.Attr {
+	return s.Dynamic(func() s.Attr {
+		if visibleRows == nil || rowIndex == nil {
+			return s.Margin(0, 0, 0, 0)
+		}
+		top := computeVisibleRowTopMargin(visibleRows.Get(), rowIndex(), true)
+		return s.Margin(top, 0, 0, 0)
+	})
+}
+
+func isLatestCompletedAssistant(rows []*MessageRow, state *SessionState, row *MessageRow) bool {
+	if row == nil || row.Role != RoleAssistant || row.ReportsFailure || row.NoticeKind != "" {
+		return false
+	}
+	if state != nil && state.Busy.Get() {
+		return false
+	}
+	if !row.Done.Get() || row.Streaming.Get() {
+		return false
+	}
+	for i := len(rows) - 1; i >= 0; i-- {
+		r := rows[i]
+		if r == nil || r.NoticeKind != "" || r.ReportsFailure || r.Role != RoleAssistant {
+			continue
+		}
+		if !r.Done.Get() || r.Streaming.Get() || !hasVisibleAssistantBody(r, true) {
+			continue
+		}
+		return r.ID == row.ID
+	}
+	return false
+}
+
+func isTurnCurrentlyActive(state *SessionState, row *MessageRow) bool {
+	if state == nil || row == nil || !state.Busy.Get() {
+		return false
+	}
+	rows := state.Rows.Get()
+	if len(rows) == 0 {
+		return false
+	}
+	last := rows[len(rows)-1]
+	if last == nil {
+		return false
+	}
+	if row.TurnID != "" && last.TurnID != "" {
+		return row.TurnID == last.TurnID
+	}
+	return last.ID == row.ID
+}
+
+func findTurnUserRowID(rows []*MessageRow, row *MessageRow) string {
+	if row == nil {
+		return ""
+	}
+	idx := -1
+	for i, r := range rows {
+		if r != nil && r.ID == row.ID {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return row.ID
+	}
+	for i := idx - 1; i >= 0; i-- {
+		r := rows[i]
+		if r == nil {
+			continue
+		}
+		if r.Role == RoleUser {
+			if row.TurnID == "" || r.TurnID == "" || r.TurnID == row.TurnID {
+				return r.ID
+			}
+			return r.ID
+		}
+	}
+	return row.ID
+}
+
+func cloneMarkdownOptions(base *markdown.Options) *markdown.Options {
+	if base == nil {
+		return nil
+	}
+	var th *markdown.Theme
+	if base.Theme != nil {
+		cp := *base.Theme
+		th = &cp
+	}
+	return &markdown.Options{
+		Theme:              th,
+		Extensions:         base.Extensions,
+		PreserveLineBreaks: base.PreserveLineBreaks,
+		OnLink:             base.OnLink,
+		LinkMenu:           base.LinkMenu,
+		Preview:            base.Preview,
+		LinkIcon:           base.LinkIcon,
+		LinkColor:          base.LinkColor,
+		OnTask:             base.OnTask,
+		Resolve:            base.Resolve,
+		CodeLink:           base.CodeLink,
+		Anchor:             base.Anchor,
+		AnchorBlock:        base.AnchorBlock,
+		LoadImage:          base.LoadImage,
+		CodeBlock:          base.CodeBlock,
+		Code:               base.Code,
+		WrapCode:           base.WrapCode,
+		Math:               base.Math,
+		InlineMath:         base.InlineMath,
+		HTML:               base.HTML,
+		Block:              base.Block,
+		Reveal:             base.Reveal,
+		ShareSelection:     base.ShareSelection,
+	}
+}
+
+func buildUserMarkdownOptions(
+	t kit.Tokens,
+	ct chatTokens,
+	base *markdown.Options,
+	state *SessionState,
+	actions ChatActions,
+) *markdown.Options {
+	out := cloneMarkdownOptions(base)
+	if out == nil || out.Theme == nil {
+		built, _ := BuildChatMarkdownOptions(t, ct.FontScale, actions, nil)
+		out = built
+	}
+	if out == nil {
+		out = &markdown.Options{}
+	}
+	if out.Theme != nil {
+		out.Theme.FontSize = ct.BodySize
+		out.Theme.Font = ct.UIFontFamily
+		out.Theme.CodeFont = ct.MonoFontFamily
+		out.Theme.LineHeight = 1.5
+		out.Theme.BlockSpacing = 0.65
+		out.Theme.Text = ct.BodyInk
+		out.Theme.Strong = ct.StrongInk
+		out.Theme.Muted = ct.MutedInk
+		out.Theme.Link = ct.LinkInk
+		out.Theme.Code = ct.BodyInk
+		out.Theme.CodeBackground = ct.InlineCodeBG
+		out.Theme.CodeBlockBackground = ct.CodeBG
+		out.Theme.CodeBlockBorder = ct.HairlineSubtle
+		out.Theme.CodeBlockRadius = ChatRadiusMD
+		out.Theme.QuoteBar = ct.HairlineStrong
+		out.Theme.QuoteText = ct.MutedInk
+		out.Theme.Rule = ct.HairlineSubtle
+		out.Theme.Mark = ct.FindMatchBG
+	}
+	out.PreserveLineBreaks = true
+	registerChatMarkdownMeta(out, ct.FontScale)
+	if state != nil {
+		BindChatMarkdownLightbox(out, state)
+	} else if st := lookupMarkdownLightboxState(base); st != nil {
+		BindChatMarkdownLightbox(out, st)
+	}
+	return out
+}
+
+func buildReasoningMarkdownOptions(t kit.Tokens, ct chatTokens, actions ChatActions) *markdown.Options {
+	mt := buildChatMarkdownTheme(ct, true)
+	mt.FontSize = ct.BodySize
+	mt.Font = ct.UIFontFamily
+	mt.CodeFont = ct.MonoFontFamily
+	mt.LineHeight = 1.5
+	mt.BlockSpacing = 0.65
+	mt.Text = ct.MutedInk
+	mt.Strong = ct.MutedInk
+	mt.Muted = ct.HintInk
+	mt.Link = ct.MutedInk
+	mt.Code = ct.MutedInk
+	mt.CodeBackground = s.Transparent
+	mt.CodeBlockBackground = s.Transparent
+	mt.CodeBlockBorder = s.Transparent
+	mt.QuoteBar = ct.HairlineSubtle
+	mt.QuoteText = ct.MutedInk
+	mt.Rule = ct.HairlineSubtle
+	mt.Mark = ct.FindMatchBG
+	mt.CodeColors = buildPlainCodeColors(ct)
+
+	opts := &markdown.Options{
+		Theme:              mt,
+		PreserveLineBreaks: true,
+		CodeLink:           chatMarkdownCodeLink,
+		OnLink:             chatMarkdownOnLink(actions),
+	}
+	registerChatMarkdownMeta(opts, ct.FontScale)
+	opts.CodeBlock = func(b *markdown.CodeBlockView) {
+		renderReasoningCodeBlock(t, opts, b)
+	}
+	opts.Math = func(tex string) {
+		renderChatMathBlock(t, opts, tex, true)
+	}
+	return opts
+}
+
+func isImageAttachment(att Attachment) bool {
+	if att.Thumb != nil {
+		return true
+	}
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(att.MimeType)), "image/") {
+		return true
+	}
+	ext := filepath.Ext(att.Name)
+	if ext == "" {
+		ext = filepath.Ext(att.Path)
+	}
+	switch strings.ToLower(ext) {
+	case ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg":
+		return true
+	default:
+		return false
+	}
+}
+
+func formatCompactBytes(n int64) string {
+	switch {
+	case n <= 0:
+		return ""
+	case n < 1024:
+		return fmt.Sprintf("%d B", n)
+	case n < 1024*1024:
+		return fmt.Sprintf("%.1f KB", float64(n)/1024)
+	default:
+		return fmt.Sprintf("%.1f MB", float64(n)/(1024*1024))
+	}
+}
+
+func formatMessageTime(t kit.Tokens, ts time.Time) string {
+	if ts.IsZero() {
+		return ""
+	}
+	local := ts.Local()
+	now := time.Now()
+	if local.Year() == now.Year() && local.YearDay() == now.YearDay() {
+		return local.Format("15:04")
+	}
+	yest := now.AddDate(0, 0, -1)
+	if local.Year() == yest.Year() && local.YearDay() == yest.YearDay() {
+		return t.T(i18n.KeyChatYesterday) + " " + local.Format("15:04")
+	}
+	return local.Format(t.T(i18n.KeyChatDateTimeLayout))
+}
+
+func formatFullTimestamp(ts time.Time) string {
+	if ts.IsZero() {
+		return ""
+	}
+	return ts.Local().Format("2006-01-02 15:04:05")
+}
+
+func renderUserAttachments(ct chatTokens, state *SessionState, actions ChatActions, atts []Attachment) {
+	if len(atts) == 0 {
+		return
+	}
+	var images []Attachment
+	var files []Attachment
+	for _, a := range atts {
+		if isImageAttachment(a) {
+			images = append(images, a)
+		} else {
+			files = append(files, a)
+		}
+	}
+
+	if len(images) > 0 {
+		gallery := make([]LightboxImage, len(images))
+		for i, img := range images {
+			title := img.Name
+			if title == "" {
+				title = baseName(img.Path)
+			}
+			var natW, natH float32
+			var src ui.ImageSource
+			if img.Thumb != nil {
+				w, h := img.Thumb.Size()
+				natW, natH = float32(w), float32(h)
+				src = img.Thumb
+			}
+			gallery[i] = LightboxImage{
+				AttachmentID: img.ID,
+				Title:        title,
+				Path:         img.Path,
+				Source:       src,
+				RawPNG:       img.RawPNG,
+				NaturalW:     natW,
+				NaturalH:     natH,
+			}
+		}
+		ui.Row().Style(s.Wrap(true), s.Gap(6)).Children(func() {
+			for i, img := range images {
+				idx := i
+				title := gallery[i].Title
+				tile := ui.Box().Role(ui.RoleButton).Label("Preview "+title).Tooltip(title).Focusable().Style(
+					s.Size(80),
+					s.Radius(ChatRadiusMD),
+					s.Background(ct.SubtleFill),
+					s.BorderWidth(ct.BorderWidth),
+					s.BorderColor(ct.HairlineSubtle),
+					s.Align(s.Center),
+					s.Justify(s.Center),
+					s.Overflow(s.Clip),
+					s.Cursor(s.CursorPointer),
+					ct.focusRingAttr(),
+				)
+				tile.OnClick(func() {
+					state.OpenLightboxGallery(gallery, idx)
+				})
+				tile.Children(func() {
+					if img.Thumb != nil {
+						ui.Image(img.Thumb).Fit(ui.Cover).Style(s.Size(80))
+						return
+					}
+					ui.Box().Style(s.TextColor(ct.MutedInk)).Children(func() {
+						icons.Render(icons.Image, 22)
+					})
+				})
+			}
+		})
+	}
+
+	if len(files) > 0 {
+		ui.Row().Style(s.Wrap(true), s.Gap(6)).Children(func() {
+			for _, f := range files {
+				file := f
+				name := file.Name
+				if name == "" {
+					name = baseName(file.Path)
+				}
+				ext := strings.TrimPrefix(strings.ToUpper(filepath.Ext(name)), ".")
+				meta := ext
+				if sz := formatCompactBytes(file.SizeBytes); sz != "" {
+					if meta != "" {
+						meta += " \u00b7 " + sz
+					} else {
+						meta = sz
+					}
+				}
+				card := ui.Row().Role(ui.RoleButton).Label("Open attachment "+name).Tooltip(file.Path).Focusable().Style(
+					s.MaxWidth(288),
+					s.Align(s.Center),
+					s.Gap(8),
+					s.Padding(6, 8),
+					s.Radius(ChatRadiusMD),
+					s.Background(ct.SubtleFill),
+					s.BorderWidth(ct.BorderWidth),
+					s.BorderColor(ct.HairlineSubtle),
+					s.Cursor(s.CursorPointer),
+					s.Hover(s.Background(ct.HoverBG)),
+					ct.focusRingAttr(),
+				)
+				if actions != nil && file.Path != "" {
+					card.OnClick(func() { actions.OpenFile(file.Path, 0) })
+				}
+				card.Children(func() {
+					ui.Box().Style(
+						s.Size(32),
+						s.Radius(ChatRadiusSM),
+						s.Background(ct.HoverBG),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.NoShrink(true),
+						s.TextColor(ct.MutedInk),
+					).Children(func() {
+						icons.Render(icons.File, 16)
+					})
+					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
+						ui.Text(name).Style(
+							ct.sansStyle(ct.UISize, s.Medium),
+							s.TextColor(ct.StrongInk),
+							s.MaxLines(2),
+						)
+						if meta != "" {
+							ui.Text(meta).Style(
+								ct.tabularSansStyle(ct.MicroSize, s.Regular),
+								s.TextColor(ct.MutedInk),
+								s.SingleLine(true),
+							)
+						}
+					})
+				})
+			}
+		})
+	}
+}
+
+func renderUserReplyQuoteChip(ct chatTokens, state *SessionState, reply *ReplyTarget) {
+	if reply == nil {
+		return
+	}
+	who := ct.Tokens.T(i18n.KeyChatYou)
+	if reply.Author != RoleUser {
+		who = strings.TrimSpace(reply.AgentLabel)
+		if who == "" {
+			who = ct.Tokens.T(i18n.KeyChatAssistant)
+		}
+	}
+	excerpt := firstSnippetLines(reply.Excerpt, 1)
+	chip := ui.Row().Role(ui.RoleButton).Label("Quoted message from "+who).Focusable().Style(
+		s.Align(s.Center),
+		s.Gap(6),
+		s.Padding(4, 8),
+		s.Radius(ChatRadiusMD),
+		s.Background(ct.SubtleFill),
+		s.BorderWidth(ct.BorderWidth),
+		s.BorderColor(ct.HairlineSubtle),
+		s.Cursor(s.CursorPointer),
+		s.Hover(s.Background(ct.HoverBG)),
+		ct.focusRingAttr(),
+	)
+	if reply.MessageID != "" {
+		chip.OnClick(func() { state.RevealRow(reply.MessageID) })
+	}
+	chip.Children(func() {
+		ui.Box().Style(s.TextColor(ct.MutedInk), s.NoShrink(true)).Children(func() {
+			icons.Render(icons.Reply, 12)
+		})
+		ui.Text(who).Style(
+			ct.sansStyle(ct.UISize, s.Medium),
+			s.TextColor(ct.StrongInk),
+			s.NoWrap(true),
+		)
+		if excerpt != "" {
+			ui.Text(excerpt).Style(
+				ct.sansStyle(ct.UISize, s.Regular),
+				s.TextColor(ct.MutedInk),
+				s.SingleLine(true),
+				s.MinWidth(0),
+				s.Shrink(1),
+			)
+		}
+	})
+}
+
+func renderUserMessageRow(
+	t kit.Tokens,
+	state *SessionState,
+	opts *markdown.Options,
+	actions ChatActions,
+	row *MessageRow,
+	marginAttr s.Attr,
+	inSheet bool,
+) {
+	hovered := ui.NewSignal(false)
+	actionFocus := ui.NewSignal(0)
+	measuredOverflow := ui.NewSignal(false)
+	measuredAny := ui.NewSignal(false)
+
+	if state != nil && state.Find != nil {
+		rowID := row.ID
+		ui.Watch(func() bool {
+			return isActiveFindRow(state, rowID)
+		}, func(hit, _ bool) {
+			if hit && !row.UserExpanded.Peek() {
+				row.UserExpanded.Set(true)
+			}
+		})
+	}
+
+	root := ui.Column().Role(ui.RoleGroup).Label("User message "+row.ID).Style(
+		s.Width(s.Fill),
+		s.Align(s.End),
+		s.Gap(4),
+		marginAttr,
+	)
+	root.OnHover(func(in bool) { hovered.Set(in) })
+	root.Children(func() {
+		ui.Dynamic(func() {
+			ct := resolveChatTokens(t, state.FontScale.Get())
+			txt := row.Text.Get()
+			findQ := activeFindQuery(state)
+			renderedTxt := txt
+			if findQ != "" {
+				renderedTxt = injectFindMarks(txt, findQ)
+			}
+			expanded := row.UserExpanded.Get()
+			folds := ShouldFoldUserMessage(txt)
+			if measuredAny.Get() {
+				folds = folds || measuredOverflow.Get()
+			}
+			userOpts := buildUserMarkdownOptions(t, ct, opts, state, actions)
+
+			bubble := ui.Column().Style(
+				s.MaxWidth(s.Percent(80)),
+				s.Radius(ChatRadiusXL),
+				s.Background(ct.UserBubbleBG),
+				s.BorderWidth(ct.BorderWidth),
+				s.BorderColor(ct.HairlineSubtle),
+				s.Padding(10, 14),
+				s.Gap(6),
+			)
+			bubble.Children(func() {
+				if len(row.Attachments) > 0 {
+					renderUserAttachments(ct, state, actions, row.Attachments)
+				}
+				if row.Reply != nil {
+					renderUserReplyQuoteChip(ct, state, row.Reply)
+				}
+				if strings.TrimSpace(txt) != "" {
+					folded := folds && !expanded
+					bodyAttrs := []s.Attr{s.Width(s.Fill)}
+					if folded {
+						bodyAttrs = append(bodyAttrs, s.MaxHeight(UserMessageFoldedHeightPX), s.Overflow(s.Clip))
+					}
+					body := ui.Box().Style(bodyAttrs...)
+					if folded {
+						fadeBG := ct.UserBubbleBG
+						body.DrawOver(func(p *ui.Painter, r ui.Rect) {
+							fadeH := min(float32(28), r.H)
+							if fadeH <= 0 {
+								return
+							}
+							fadeRect := ui.Rect{X: r.X, Y: r.Y + r.H - fadeH, W: r.W, H: fadeH}
+							p.FillGradient(fadeRect, ui.LinearGradient{
+								From:  fadeBG.Alpha(0),
+								To:    fadeBG,
+								Angle: 180,
+							}, 0)
+						})
+					}
+					body.Children(func() {
+						md := markdown.View(renderedTxt, userOpts)
+						md.Style(s.Width(s.Fill))
+						mdSz := md.Size()
+						ui.Watch(func() float32 { return mdSz.Get().Height }, func(h, _ float32) {
+							if h <= 0 {
+								return
+							}
+							if !measuredAny.Peek() {
+								measuredAny.Set(true)
+							}
+							over := h > UserMessageFoldedHeightPX+4
+							if over && !measuredOverflow.Peek() {
+								measuredOverflow.Set(true)
+							}
+						})
+					})
+				}
+
+				if folds {
+					btnLabel := ct.Tokens.T(i18n.KeyChatShowMore)
+					a11yLabel := "Show more"
+					if expanded {
+						btnLabel = ct.Tokens.T(i18n.KeyCommonShowLess)
+						a11yLabel = "Show less"
+					}
+					ui.Row().Style(s.Width(s.Fill), s.Justify(s.End)).Children(func() {
+						renderGhostTextButton(ct, btnLabel, a11yLabel, func() {
+							state.HoldPlace()
+							row.UserExpanded.Set(!row.UserExpanded.Peek())
+						})
+					})
+				}
+			})
+		})
+
+		renderMessageRowActions(t, state, row, actions, hovered, actionFocus, false, inSheet)
+	})
+}
+
+func renderAssistantMessageRow(
+	t kit.Tokens,
+	state *SessionState,
+	opts *markdown.Options,
+	actions ChatActions,
+	foldInfo *ui.Memo[TurnFoldResult],
+	row *MessageRow,
+	marginAttr s.Attr,
+	inSheet bool,
+) {
+	if row.ReportsFailure {
+		renderFailureMessageCard(t, state, actions, row, marginAttr)
+		return
+	}
+
+	hovered := ui.NewSignal(false)
+	actionFocus := ui.NewSignal(0)
+
+	c := ui.Current()
+	wasStreaming := row.Streaming.Peek()
+	revealed := ui.NewSignal(row.Done.Peek() && !row.Streaming.Peek())
+	var cancelReveal func()
+	ui.Watch(func() bool { return row.Done.Get() && !row.Streaming.Get() }, func(done, _ bool) {
+		if cancelReveal != nil {
+			cancelReveal()
+			cancelReveal = nil
+		}
+		if !done {
+			wasStreaming = true
+			if revealed.Peek() {
+				revealed.Set(false)
+			}
+			return
+		}
+		if !wasStreaming || c == nil {
+			revealed.Set(true)
+			return
+		}
+		cancelReveal = c.After(streamRevealFallbackMS, func() {
+			revealed.Set(true)
+		})
+	})
+	ui.OnCleanup(func() {
+		if cancelReveal != nil {
+			cancelReveal()
+		}
+	})
+
+	root := ui.Column().Role(ui.RoleGroup).Label("Message "+row.ID).Style(
+		s.Width(s.Fill),
+		s.Gap(6),
+		marginAttr,
+	)
+	root.OnHover(func(in bool) { hovered.Set(in) })
+	root.Children(func() {
+		ui.Dynamic(func() {
+			if foldInfo == nil {
+				return
+			}
+			res := foldInfo.Get()
+			info, ok := res.AnchorsByRow[row.ID]
+			if !ok {
+				return
+			}
+			ct := resolveChatTokens(t, state.FontScale.Get())
+			renderTurnFoldDisclosure(ct, state, info)
+		})
+
+		isWorkRunAnchor := ui.NewMemo(func() bool {
+			if foldInfo == nil {
+				return false
+			}
+			_, ok := foldInfo.Get().WorkRuns.RunsByAnchor[row.ID]
+			return ok
+		})
+
+		ui.Show(isWorkRunAnchor, func() {
+			ui.Dynamic(func() {
+				if foldInfo == nil {
+					return
+				}
+				run, ok := foldInfo.Get().WorkRuns.RunsByAnchor[row.ID]
+				if !ok {
+					return
+				}
+				ct := resolveChatTokens(t, state.FontScale.Get())
+				renderCrossRowWorkRun(t, ct, state, actions, run)
+			})
+		}, func() {
+			if state != nil && state.Find != nil {
+				ui.WatchFunc(func() FindResult {
+					return state.Find.Result.Get()
+				}, func(res, _ FindResult) {
+					if res.Total == 0 || res.ActiveIndex < 0 || res.ActiveIndex >= len(res.Matches) {
+						return
+					}
+					if res.Matches[res.ActiveIndex].MessageID != row.ID {
+						return
+					}
+					for _, blk := range row.Tools.Peek() {
+						if findResultMatchesBlock(res, row.ID, blk) {
+							key := toolBlockDisclosureKey(row, blk)
+							open := state.DisclosureOpenSignal(key, true)
+							if !open.Peek() {
+								open.Set(true)
+							}
+						}
+					}
+				}, func(a, b FindResult) bool {
+					return a.Query == b.Query && a.ActiveIndex == b.ActiveIndex && a.Total == b.Total
+				})
+			}
+
+			segMemo := ui.NewMemoFunc(func() []ToolSegment {
+				return GroupToolBlocks(row.ID, row.Tools.Get())
+			}, nil)
+			segKeys := ui.NewMemoFunc(func() []string {
+				segs := segMemo.Get()
+				keys := make([]string, len(segs))
+				for i, seg := range segs {
+					keys[i] = seg.RunKey
+				}
+				return keys
+			}, func(a, b []string) bool {
+				if len(a) != len(b) {
+					return false
+				}
+				for i := range a {
+					if a[i] != b[i] {
+						return false
+					}
+				}
+				return true
+			})
+			ui.For(segKeys, func(k string) string { return k }, func(segKey string) {
+				ui.Dynamic(func() {
+					segs := segMemo.Get()
+					var found *ToolSegment
+					for i := range segs {
+						if segs[i].RunKey == segKey {
+							found = &segs[i]
+							break
+						}
+					}
+					if found == nil {
+						return
+					}
+					ct := resolveChatTokens(t, state.FontScale.Get())
+					if found.Grouped {
+						renderGroupedToolRun(t, ct, state, actions, row, *found)
+					} else if len(found.Blocks) > 0 {
+						renderToolBlock(t, ct, state, actions, row, found.Blocks[0])
+					}
+				})
+			})
+
+			if row.Receipt != nil {
+				renderResolutionReceiptScaled(t, state.FontScale, row.Receipt)
+			}
+
+			if row.Role == RoleReasoning {
+				renderStreamingReasoningRow(t, state, actions, row)
+			} else {
+				renderMessageContentScaled(t, state, opts, actions, row, state.EnableOpenUI)
+			}
+
+			if state.EnableOpenUI && row.DeclarativeHost != nil && row.DeclarativeViewID != "" {
+				viewID := row.DeclarativeViewID
+				var onExpand func()
+				if row.OnExpandDeclarative != nil {
+					cb := row.OnExpandDeclarative
+					onExpand = func() { cb(viewID) }
+				}
+				row.DeclarativeHost.InlineView(viewID, onExpand)
+			}
+
+			ui.Dynamic(func() {
+				if row.turnSummaryRev != nil {
+					_ = row.turnSummaryRev.Get()
+				}
+				if row.TurnSummary != nil && len(row.TurnSummary.Files) > 0 {
+					renderTurnDiffRollup(t, state, actions, row)
+				}
+			})
+
+			ui.Show(func() bool { return row.Metadata.Get() != "" }, func() {
+				ui.Dynamic(func() {
+					ct := resolveChatTokens(t, state.FontScale.Get())
+					ui.Text(row.Metadata.Get).Style(
+						ct.sansStyle(ct.CaptionSize, s.Regular),
+						s.TextColor(ct.HintInk),
+					)
+				})
+			})
+
+			ui.Show(func() bool {
+				if row.Role != RoleAssistant || !row.Done.Get() || row.Streaming.Get() || !revealed.Get() {
+					return false
+				}
+				if !hasVisibleAssistantBody(row, true) {
+					return false
+				}
+				if isTurnCurrentlyActive(state, row) {
+					return false
+				}
+				if foldInfo != nil {
+					holders := foldInfo.Get().ActionHolderIDs
+					if len(holders) > 0 && !holders[row.ID] {
+						return false
+					}
+				}
+				return true
+			}, func() {
+				renderMessageRowActions(t, state, row, actions, hovered, actionFocus, true, inSheet)
+			})
+		})
+	})
+}
+
+func renderRotatingChevron(open *ui.Signal[bool], color s.Color) {
+	ui.Box().Style(
+		s.TextColor(color),
+		s.NoShrink(true),
+		kit.ChevronMotion(),
+		s.Dynamic(func() s.Attr {
+			if open.Get() {
+				return s.Rotate(90)
+			}
+			return s.Rotate(0)
+		}),
+	).Children(func() {
+		icons.Render(icons.ChevronRight, 12)
+	})
+}
+
+func syncedSetOpenSignal(set *ui.Set[string], key string) *ui.Signal[bool] {
+	open := ui.NewSignal(set.PeekHas(key))
+	ui.Watch(func() bool { return set.Has(key) }, func(v, _ bool) {
+		if open.Peek() != v {
+			open.Set(v)
+		}
+	})
+	return open
+}
+
+func toolBlockDisclosureKey(row *MessageRow, blk ToolBlock) string {
+	if row != nil && row.ID != "" {
+		return row.ID + ":tool:" + blk.ID
+	}
+	return "tool:" + blk.ID
+}
+
+func watchToolBlockOpen(state *SessionState, row *MessageRow, blk ToolBlock, initOpen bool) (*ui.Signal[bool], string) {
+	key := toolBlockDisclosureKey(row, blk)
+	open := state.DisclosureOpenSignal(key, initOpen || toolBlockHasFindHit(state, row, blk))
+	return open, key
+}
+
+func reasoningHeading(t kit.Tokens, live bool) string {
+	if live {
+		return t.T(i18n.KeyChatThinking)
+	}
+	return t.T(i18n.KeyChatThought)
+}
+
+func bindReasoningLiveTimer(
+	c *ui.Context,
+	state *SessionState,
+	key string,
+	createdAt time.Time,
+	canBeLive bool,
+	isLive func() bool,
+	isLivePeek func() bool,
+	getFinalMs func() int64,
+	setFinalMs func(int64),
+) func() string {
+	nowFn := func() time.Time {
+		if c != nil {
+			return c.Now()
+		}
+		return time.Now()
+	}
+	initElapsed := ""
+	if canBeLive && isLivePeek() {
+		start := state.reasoningTimerStart(key, nowFn(), createdAt)
+		initElapsed = formatLiveReasoningElapsed(nowFn().Sub(start))
+	}
+	liveElapsed := ui.NewSignal(initElapsed)
+	finalDurMs := ui.NewSignal(state.reasoningDurationMs(key))
+	if canBeLive {
+		var cancelTick func()
+		stopTick := func() {
+			if cancelTick != nil {
+				cancelTick()
+				cancelTick = nil
+			}
+		}
+		var scheduleNext func(elapsed time.Duration)
+		var tick func()
+		scheduleNext = func(elapsed time.Duration) {
+			if c == nil {
+				return
+			}
+			if elapsed < 0 {
+				elapsed = 0
+			}
+			next := time.Second - (elapsed % time.Second)
+			if next < 50*time.Millisecond {
+				next = time.Second
+			}
+			cancelTick = c.After(next, func() {
+				cancelTick = nil
+				if isLivePeek() {
+					tick()
+				}
+			})
+		}
+		tick = func() {
+			stopTick()
+			start := state.reasoningTimerStart(key, nowFn(), createdAt)
+			elapsed := nowFn().Sub(start)
+			if elapsed < 0 {
+				elapsed = 0
+			}
+			liveElapsed.Set(formatLiveReasoningElapsed(elapsed))
+			scheduleNext(elapsed)
+		}
+		ui.Watch(isLive, func(live, prev bool) {
+			if live {
+				tick()
+				return
+			}
+			stopTick()
+			if prev {
+				start := state.reasoningTimerStart(key, nowFn(), createdAt)
+				if ms := nowFn().Sub(start).Milliseconds(); ms > 0 {
+					state.recordReasoningDurationMs(key, ms)
+					finalDurMs.Set(ms)
+					if getFinalMs() <= 0 && setFinalMs != nil {
+						setFinalMs(ms)
+					}
+				}
+			}
+		})
+		if isLivePeek() {
+			start := state.reasoningTimerStart(key, nowFn(), createdAt)
+			scheduleNext(nowFn().Sub(start))
+		}
+		ui.OnCleanup(stopTick)
+	}
+
+	return func() string {
+		if canBeLive && isLive() {
+			if txt := liveElapsed.Get(); txt != "" {
+				return txt
+			}
+			return "0s"
+		}
+		ms := getFinalMs()
+		if sigMs := finalDurMs.Get(); sigMs > ms {
+			ms = sigMs
+		}
+		if stored := state.reasoningDurationMs(key); stored > ms {
+			ms = stored
+		}
+		if ms <= 0 {
+			return ""
+		}
+		return FormatDuration(time.Duration(ms) * time.Millisecond)
+	}
+}
+
+func renderReasoningTimerBadge(t kit.Tokens, state *SessionState, timerText func() string) {
+	hasTimer := ui.NewMemo(func() bool {
+		return timerText() != ""
+	})
+	ui.Show(hasTimer, func() {
+		ui.Text(timerText).Style(
+			s.Dynamic(func() s.Attr {
+				scale := DefaultFontScale
+				if state != nil {
+					scale = state.FontScale.Get()
+				}
+				rct := resolveChatTokens(t, scale)
+				return s.Of(rct.monoStyle(rct.CaptionSize), s.TextColor(rct.HintInk))
+			}),
+			s.NoWrap(true),
+			s.NoShrink(true),
+		)
+	})
+}
+
+func renderStreamingReasoningRow(
+	t kit.Tokens,
+	state *SessionState,
+	actions ChatActions,
+	row *MessageRow,
+) {
+	hasText := ui.NewMemo(func() bool {
+		return strings.TrimSpace(row.Text.Get()) != ""
+	})
+	ui.Show(hasText, func() {
+		key := row.ID + "-reasoning"
+		blk := ToolBlock{ID: key, Kind: "thinking", Name: "thinking"}
+		isLive := func() bool {
+			return row.Streaming.Get() && (state == nil || state.Busy.Get())
+		}
+		isLivePeek := func() bool {
+			return row.Streaming.Peek() && (state == nil || state.Busy.Peek())
+		}
+		liveNow := isLivePeek()
+		open := state.DisclosureOpenSignal(key, liveNow || toolBlockHasFindHit(state, row, blk))
+		state.markReasoningLive(key, liveNow)
+
+		c := ui.Current()
+		if state != nil && state.Find != nil {
+			rowID := row.ID
+			ui.Watch(func() bool {
+				return isActiveFindRow(state, rowID)
+			}, func(hit, _ bool) {
+				if hit && !open.Peek() {
+					open.Set(true)
+				}
+			})
+		}
+
+		ui.Watch(isLive, func(live, prev bool) {
+			wasLive := state.markReasoningLive(key, live)
+			if live {
+				if !prev {
+					state.SyncDisclosureAuto(key, true)
+				}
+				return
+			}
+			if (prev || wasLive) && !isActiveFindRow(state, row.ID) {
+				state.SyncDisclosureAuto(key, false)
+			}
+		})
+
+		heading := func() string {
+			return reasoningHeading(t, isLive())
+		}
+		timerText := bindReasoningLiveTimer(
+			c, state, key, row.CreatedAt, true, isLive, isLivePeek,
+			func() int64 { return row.DurationMs },
+			func(ms int64) {
+				if row.DurationMs <= 0 {
+					row.DurationMs = ms
+				}
+			},
+		)
+
+		previewScroll := ui.NewScrollState()
+		ui.Watch(func() string {
+			if !isLive() || !open.Get() {
+				return ""
+			}
+			return row.Text.Get()
+		}, func(txt, _ string) {
+			if txt == "" || c == nil {
+				return
+			}
+			maxY := previewScroll.MaxY()
+			if maxY <= 0 || maxY-previewScroll.Y() <= 36 {
+				c.Post(func() {
+					if isLivePeek() && open.Peek() {
+						if my := previewScroll.MaxY(); my > 0 {
+							previewScroll.ScrollTo(0, my)
+						}
+					}
+				})
+			}
+		})
+
+		ct := resolveChatTokens(t, state.FontScale.Peek())
+		ui.Column().Role(ui.RoleGroup).Label("Reasoning " + key).Style(s.Width(s.Fill)).Children(func() {
+			co := ui.CollapsibleBase(open)
+			co.Trigger.Label(heading).Style(quietDisclosureTriggerAttrs(ct)...).OnClick(func() {
+				state.HoldPlace()
+				next := !open.Peek()
+				state.SetDisclosureOpenManual(key, next)
+			}).Children(func() {
+				ui.Box().Style(s.NoShrink(true)).Children(func() {
+					icons.Render(icons.Brain, 14)
+				})
+				ui.Text(heading).Style(
+					s.Dynamic(func() s.Attr {
+						rct := resolveChatTokens(t, state.FontScale.Get())
+						return rct.sansStyle(rct.BodySize, s.Regular)
+					}),
+					s.NoWrap(true),
+				)
+				renderReasoningTimerBadge(t, state, timerText)
+				renderRotatingChevron(open, ct.HintInk)
+			})
+			co.Panel(func(panel ui.Element) {
+				panel.Style(
+					s.Width(s.Fill),
+					s.Overflow(s.Clip),
+					kit.CollapseMotion(),
+				)
+				ui.Box().TrackScroll(previewScroll).Style(
+					s.Width(s.Fill),
+					s.Padding(4, 0, 0, 22),
+					s.Dynamic(func() s.Attr {
+						if isLive() {
+							return s.MaxHeight(ReasoningLiveMaxHeightPX)
+						}
+						return s.MaxHeight(ReasoningMaxHeightPX)
+					}),
+					s.Overflow(s.Scroll),
+				).Children(func() {
+					ui.Dynamic(func() {
+						rct := resolveChatTokens(t, state.FontScale.Get())
+						mdOpts := buildReasoningMarkdownOptions(t, rct, actions)
+						findQ := activeFindQuery(state)
+						if findQ != "" {
+							mdText := func() string {
+								return injectFindMarks(strings.TrimSpace(row.Text.Get()), findQ)
+							}
+							markdown.View(mdText, mdOpts).Style(s.Width(s.Fill))
+							return
+						}
+						if row.Streaming.Peek() {
+							markdown.Stream(row.Text, row.Done, mdOpts).Style(s.Width(s.Fill))
+							return
+						}
+						markdown.View(row.Text, mdOpts).Style(s.Width(s.Fill))
+					})
+				})
+			})
+		})
+	})
+}
+
+func quietDisclosureTriggerAttrs(ct chatTokens) []s.Attr {
+	return []s.Attr{
+		s.MinHeight(24),
+		s.Align(s.Center),
+		s.AlignSelf(s.Start),
+		s.Gap(6),
+		s.Padding(2, 0),
+		s.Radius(ChatRadiusSM),
+		s.Background(s.Transparent),
+		s.TextColor(ct.MutedInk),
+		s.Cursor(s.CursorPointer),
+		s.Hover(s.TextColor(ct.BodyInk)),
+		ct.focusRingAttr(),
+	}
+}
+
+func renderDetailsDisclosure(ct chatTokens, open *ui.Signal[bool], closedLabel, openLabel, monoBody string) {
+	co := ui.CollapsibleBase(open)
+	co.Trigger.Label(closedLabel).Style(
+		s.Height(24),
+		s.Align(s.Center),
+		s.AlignSelf(s.Start),
+		s.Gap(4),
+		s.Padding(0, 4),
+		s.Radius(ChatRadiusSM),
+		s.Background(s.Transparent),
+		s.TextColor(ct.MutedInk),
+		s.Cursor(s.CursorPointer),
+		s.Hover(s.TextColor(ct.StrongInk)),
+		ct.focusRingAttr(),
+	).OnClick(func() {
+		open.Set(!open.Peek())
+	}).Children(func() {
+		if openLabel != "" && openLabel != closedLabel {
+			ui.Text(func() string {
+				if open.Get() {
+					return openLabel
+				}
+				return closedLabel
+			}).Style(ct.sansStyle(ct.CaptionSize, s.Medium))
+		} else {
+			ui.Text(closedLabel).Style(ct.sansStyle(ct.CaptionSize, s.Medium))
+		}
+		renderRotatingChevron(open, ct.HintInk)
+	})
+	if monoBody != "" {
+		co.Panel(func(panel ui.Element) {
+			panel.Style(
+				s.Width(s.Fill),
+				s.MaxHeight(200),
+				s.Overflow(s.Scroll),
+				s.Radius(ChatRadiusMD),
+				s.Background(ct.CodeBG),
+				s.BorderWidth(ct.BorderWidth),
+				s.BorderColor(ct.HairlineSubtle),
+				s.Padding(8, 10),
+				kit.CollapseMotion(),
+			)
+			ui.Text(monoBody).Style(
+				ct.monoStyle(ct.CodeSize),
+				s.TextColor(ct.MutedInk),
+				s.Width(s.Fill),
+			)
+		})
+	}
+}
+
+func renderStatusDot(size float32, color s.Color) {
+	ui.Box().Style(
+		s.Size(size),
+		s.Radius(ChatRadiusPill),
+		s.Background(color),
+		s.NoShrink(true),
+	)
+}
+
+func renderGhostTextButton(ct chatTokens, text, label string, onClick func(), extra ...s.Attr) {
+	attrs := make([]s.Attr, 0, 10+len(extra))
+	attrs = append(attrs,
+		s.Height(24),
+		s.Align(s.Center),
+		s.Padding(0, 8),
+		s.Radius(ChatRadiusSM),
+		s.Background(s.Transparent),
+		s.TextColor(ct.MutedInk),
+		s.Cursor(s.CursorPointer),
+		s.Hover(s.Background(ct.HoverBG), s.TextColor(ct.StrongInk)),
+		s.Pressed(s.Scale(0.97)),
+		kit.ButtonPressMotion(),
+		ct.focusRingAttr(),
+	)
+	btn := ui.Row().Role(ui.RoleButton).Label(label).Focusable().Style(append(attrs, extra...)...)
+	btn.OnClick(onClick)
+	btn.Children(func() {
+		ui.Text(text).Style(ct.sansStyle(ct.CaptionSize, s.Medium), s.NoWrap(true))
+	})
+}
+
+func renderTurnFoldDisclosure(ct chatTokens, state *SessionState, info TurnFoldInfo) {
+	a11yLabel := "Worked"
+	durText := ct.Tokens.T(i18n.KeyChatWorked)
+	if info.Summary != nil && info.Summary.Duration > 0 {
+		dur := FormatDuration(info.Summary.Duration)
+		a11yLabel = "Worked for " + dur
+		durText = ct.Tokens.Tf(i18n.KeyChatWorkedForS, dur)
+	}
+	steps := ct.Tokens.Plural(info.HiddenCount, i18n.KeyChatStepCountSingular, i18n.KeyChatStepCountPlural)
+	tip := ct.Tokens.Tf(i18n.KeyChatTurnFoldTip, durText, steps)
+	open := syncedSetOpenSignal(state.ExpandedTurns, info.TurnID)
+
+	co := ui.CollapsibleBase(open)
+	co.Trigger.Label(a11yLabel).Tooltip(tip).Style(quietDisclosureTriggerAttrs(ct)...).OnClick(func() {
+		state.HoldPlace()
+		next := !open.Peek()
+		open.Set(next)
+		state.ExpandedTurns.Set(info.TurnID, next)
+	}).Children(func() {
+		ui.Text(durText).Style(ct.sansStyle(ct.BodySize, s.Regular), s.NoWrap(true))
+		renderRotatingChevron(open, ct.HintInk)
+	})
+}
+
+func renderCrossRowWorkRun(
+	t kit.Tokens,
+	ct chatTokens,
+	state *SessionState,
+	actions ChatActions,
+	run WorkRunGroup,
+) {
+	failed, interrupted, live, primaryIcon := toolRunStats(run.Blocks)
+	open := syncedSetOpenSignal(state.ExpandedToolRuns, run.RunKey)
+	summary := localizedSummarizeToolRun(t, run.Blocks)
+	enSummary := SummarizeToolRun(run.Blocks)
+	stepTip := t.Plural(len(run.Blocks), i18n.KeyChatStepCountSingular, i18n.KeyChatStepCountPlural)
+
+	co := ui.CollapsibleBase(open)
+	co.Trigger.Label("Work run " + enSummary).Tooltip(stepTip).Style(
+		quietDisclosureTriggerAttrs(ct)...,
+	).OnClick(func() {
+		state.HoldPlace()
+		next := !open.Peek()
+		open.Set(next)
+		state.ExpandedToolRuns.Set(run.RunKey, next)
+	}).Children(func() {
+		ui.Box().Style(s.NoShrink(true)).Children(func() {
+			icons.Render(primaryIcon, 14)
+		})
+		ui.Text(summary).Style(ct.sansStyle(ct.BodySize, s.Regular), s.SingleLine(true))
+		if failed > 0 {
+			ui.Box().Style(
+				s.Radius(ChatRadiusXS),
+				s.Background(ct.ErrorTint),
+				s.Padding(1, 6),
+				s.NoShrink(true),
+			).Children(func() {
+				ui.Text(t.Tf(i18n.KeyChatDFailed, failed)).Style(
+					ct.tabularSansStyle(ct.CaptionSize, s.Medium),
+					s.TextColor(ct.ErrorInk),
+					s.NoWrap(true),
+				)
+			})
+		} else if interrupted > 0 {
+			ui.Text(t.Tf(i18n.KeyChatDInterrupted, interrupted)).Style(
+				ct.tabularSansStyle(ct.CaptionSize, s.Regular),
+				s.TextColor(ct.WarnInk),
+				s.NoWrap(true),
+			)
+		} else if !live {
+			ui.Box().Style(s.TextColor(ct.HintInk), s.NoShrink(true)).Children(func() {
+				icons.Render(icons.Check, 12)
+			})
+		}
+		renderRotatingChevron(open, ct.HintInk)
+	})
+	co.Panel(func(panel ui.Element) {
+		panel.Style(
+			s.Width(s.Fill),
+			s.Padding(2, 0, 2, 7),
+			kit.CollapseMotion(),
+		)
+		ui.Column().Style(
+			s.Width(s.Fill),
+			s.Padding(2, 0, 2, 13),
+			s.BorderWidth(0, 0, 0, ct.BorderWidth),
+			s.BorderColor(ct.HairlineSubtle),
+			s.Gap(4),
+		).Children(func() {
+			for _, member := range run.Rows {
+				if member == nil {
+					continue
+				}
+				if member.Role == RoleReasoning {
+					renderStreamingReasoningRow(t, state, actions, member)
+					continue
+				}
+				tools := member.Tools.Get()
+				if len(tools) > 0 {
+					for _, blk := range tools {
+						renderToolBlock(t, ct, state, actions, member, blk)
+					}
+					continue
+				}
+				if txt := strings.TrimSpace(member.Text.Get()); txt != "" {
+					renderToolBlock(t, ct, state, actions, member, ToolBlock{
+						ID:      member.ID + "-tool",
+						Kind:    "tool",
+						Name:    "tool",
+						Summary: txt,
+						Status:  ToolStatusDone,
+					})
+				}
+			}
+		})
+	})
+}
+
+func renderGroupedToolRun(
+	t kit.Tokens,
+	ct chatTokens,
+	state *SessionState,
+	actions ChatActions,
+	row *MessageRow,
+	seg ToolSegment,
+) {
+	failed, interrupted, live, primaryIcon := toolRunStats(seg.Blocks)
+	open := syncedSetOpenSignal(state.ExpandedToolRuns, seg.RunKey)
+	summary := localizedSummarizeToolRun(t, seg.Blocks)
+	stepTip := t.Plural(len(seg.Blocks), i18n.KeyChatStepCountSingular, i18n.KeyChatStepCountPlural)
+
+	co := ui.CollapsibleBase(open)
+	co.Trigger.Label("Tool run " + seg.Summary).Tooltip(stepTip).Style(
+		quietDisclosureTriggerAttrs(ct)...,
+	).OnClick(func() {
+		state.HoldPlace()
+		next := !open.Peek()
+		open.Set(next)
+		state.ExpandedToolRuns.Set(seg.RunKey, next)
+	}).Children(func() {
+		ui.Box().Style(s.NoShrink(true)).Children(func() {
+			icons.Render(primaryIcon, 14)
+		})
+		ui.Text(summary).Style(ct.sansStyle(ct.BodySize, s.Regular), s.SingleLine(true))
+		if failed > 0 {
+			ui.Text(t.Tf(i18n.KeyChatDFailed, failed)).Style(
+				ct.tabularSansStyle(ct.CaptionSize, s.Regular),
+				s.TextColor(ct.ErrorInk),
+				s.NoWrap(true),
+			)
+		} else if interrupted > 0 {
+			ui.Text(t.Tf(i18n.KeyChatDInterrupted, interrupted)).Style(
+				ct.tabularSansStyle(ct.CaptionSize, s.Regular),
+				s.TextColor(ct.WarnInk),
+				s.NoWrap(true),
+			)
+		} else if !live {
+			ui.Box().Style(s.TextColor(ct.HintInk), s.NoShrink(true)).Children(func() {
+				icons.Render(icons.Check, 12)
+			})
+		}
+		renderRotatingChevron(open, ct.HintInk)
+	})
+	co.Panel(func(panel ui.Element) {
+		panel.Style(
+			s.Width(s.Fill),
+			s.Padding(2, 0, 2, 7),
+			kit.CollapseMotion(),
+		)
+		ui.Column().Style(
+			s.Width(s.Fill),
+			s.Padding(2, 0, 2, 13),
+			s.BorderWidth(0, 0, 0, ct.BorderWidth),
+			s.BorderColor(ct.HairlineSubtle),
+			s.Gap(4),
+		).Children(func() {
+			for _, blk := range seg.Blocks {
+				renderToolBlock(t, ct, state, actions, row, blk)
+			}
+		})
+	})
+}
+
+func renderToolBlock(
+	t kit.Tokens,
+	ct chatTokens,
+	state *SessionState,
+	actions ChatActions,
+	row *MessageRow,
+	blk ToolBlock,
+) {
+	if isSubagentBlock(blk) {
+		renderSubagentRunRow(ct, state, blk)
+		return
+	}
+	if isReasoningBlock(blk) {
+		renderReasoningBlock(t, ct, state, actions, row, blk)
+		return
+	}
+	renderSingleToolBlock(t, ct, state, actions, row, blk)
+}
+
+func toolBlockHasFindHit(state *SessionState, row *MessageRow, blk ToolBlock) bool {
+	if state == nil || state.Find == nil || row == nil {
+		return false
+	}
+	res := state.Find.Result.Peek()
+	return findResultMatchesBlock(res, row.ID, blk)
+}
+
+func findResultMatchesBlock(res FindResult, rowID string, blk ToolBlock) bool {
+	if res.Total == 0 || res.ActiveIndex < 0 || res.ActiveIndex >= len(res.Matches) {
+		return false
+	}
+	if res.Matches[res.ActiveIndex].MessageID != rowID {
+		return false
+	}
+	q := strings.ToLower(strings.TrimSpace(res.Query))
+	if q == "" {
+		return false
+	}
+	hay := strings.ToLower(blk.Command + "\n" + blk.Output + "\n" + blk.DiffPatch)
+	return strings.Contains(hay, q)
+}
+
+func renderReasoningBlock(
+	t kit.Tokens,
+	ct chatTokens,
+	state *SessionState,
+	actions ChatActions,
+	row *MessageRow,
+	blk ToolBlock,
+) {
+	body := strings.TrimSpace(blk.Output)
+	sum := strings.TrimSpace(blk.Summary)
+	customLabel := ""
+	if strings.HasPrefix(strings.ToLower(sum), "thought") || strings.HasPrefix(strings.ToLower(sum), "thinking") {
+		customLabel = sum
+	} else if body == "" && sum != "" {
+		body = sum
+	}
+
+	blkRunning := blk.Status == ToolStatusRunning || blk.ActiveThinking
+	canBeLive := blkRunning && state != nil
+	isLive := func() bool {
+		if !blkRunning {
+			return false
+		}
+		if state == nil {
+			return true
+		}
+		return state.Busy.Get()
+	}
+	isLivePeek := func() bool {
+		return blkRunning && (state == nil || state.Busy.Peek())
+	}
+	liveNow := isLivePeek()
+
+	open, openKey := watchToolBlockOpen(state, row, blk, liveNow)
+	wasLive := state.markReasoningLive(openKey, liveNow)
+	c := ui.Current()
+	var createdAt time.Time
+	if row != nil {
+		createdAt = row.CreatedAt
+	}
+	if wasLive && !liveNow {
+		now := time.Now()
+		if c != nil {
+			now = c.Now()
+		}
+		start := state.reasoningTimerStart(openKey, now, createdAt)
+		if ms := now.Sub(start).Milliseconds(); ms > 0 {
+			state.recordReasoningDurationMs(openKey, ms)
+		}
+		if !toolBlockHasFindHit(state, row, blk) {
+			if c != nil {
+				c.Post(func() {
+					if !toolBlockHasFindHit(state, row, blk) {
+						state.SyncDisclosureAuto(openKey, false)
+					}
+				})
+			} else {
+				state.SyncDisclosureAuto(openKey, false)
+			}
+		}
+	}
+
+	if canBeLive {
+		ui.Watch(isLive, func(live, prev bool) {
+			prevLive := state.markReasoningLive(openKey, live)
+			if live {
+				if !prev {
+					state.SyncDisclosureAuto(openKey, true)
+				}
+				return
+			}
+			if (prev || prevLive) && !toolBlockHasFindHit(state, row, blk) {
+				state.SyncDisclosureAuto(openKey, false)
+			}
+		})
+	}
+
+	heading := func() string {
+		if customLabel != "" {
+			return customLabel
+		}
+		return reasoningHeading(t, isLive())
+	}
+	timerText := bindReasoningLiveTimer(
+		c, state, openKey, createdAt, canBeLive, isLive, isLivePeek,
+		func() int64 {
+			if customLabel != "" {
+				return 0
+			}
+			if blk.DurationMs > 0 {
+				return blk.DurationMs
+			}
+			if row != nil && row.DurationMs > 0 {
+				return row.DurationMs
+			}
+			return 0
+		},
+		nil,
+	)
+	showTimer := func() string {
+		if customLabel != "" && !isLive() {
+			return ""
+		}
+		return timerText()
+	}
+
+	ui.Column().Role(ui.RoleGroup).Label("Reasoning " + blk.ID).Style(s.Width(s.Fill)).Children(func() {
+		if body == "" {
+			ui.Row().Style(
+				s.MinHeight(24),
+				s.Align(s.Center),
+				s.Gap(6),
+				s.Padding(2, 0),
+				s.TextColor(ct.MutedInk),
+			).Children(func() {
+				icons.Render(icons.Brain, 14)
+				ui.Text(heading).Style(ct.sansStyle(ct.BodySize, s.Regular), s.NoWrap(true))
+				renderReasoningTimerBadge(t, state, showTimer)
+			})
+			return
+		}
+		co := ui.CollapsibleBase(open)
+		co.Trigger.Label(heading).Style(quietDisclosureTriggerAttrs(ct)...).OnClick(func() {
+			state.HoldPlace()
+			state.SetDisclosureOpenManual(openKey, !open.Peek())
+		}).Children(func() {
+			ui.Box().Style(s.NoShrink(true)).Children(func() {
+				icons.Render(icons.Brain, 14)
+			})
+			ui.Text(heading).Style(ct.sansStyle(ct.BodySize, s.Regular), s.NoWrap(true))
+			renderReasoningTimerBadge(t, state, showTimer)
+			renderRotatingChevron(open, ct.HintInk)
+		})
+		co.Panel(func(panel ui.Element) {
+			panel.Style(
+				s.Width(s.Fill),
+				s.Overflow(s.Clip),
+				kit.CollapseMotion(),
+			)
+			ui.Box().Style(
+				s.Width(s.Fill),
+				s.Padding(4, 0, 0, 22),
+				s.Dynamic(func() s.Attr {
+					if isLive() {
+						return s.MaxHeight(ReasoningLiveMaxHeightPX)
+					}
+					return s.MaxHeight(ReasoningMaxHeightPX)
+				}),
+				s.Overflow(s.Scroll),
+			).Children(func() {
+				mdOpts := buildReasoningMarkdownOptions(t, ct, actions)
+				markdown.View(body, mdOpts).Style(s.Width(s.Fill))
+			})
+		})
+	})
+}
+
+func renderSubagentRunRow(ct chatTokens, state *SessionState, blk ToolBlock) {
+	hovered := ui.NewSignal(false)
+	focused := ui.NewSignal(false)
+
+	title := strings.TrimSpace(blk.Name)
+	displayTitle := title
+	if title == "" || strings.EqualFold(title, "subagent") {
+		title = "Subagent"
+		displayTitle = ct.Tokens.T(i18n.KeyChatSubagent)
+	}
+	summary := strings.TrimSpace(blk.Summary)
+	if strings.EqualFold(summary, title) {
+		summary = ""
+	}
+
+	dotColor := ct.LinkInk
+	switch blk.Status {
+	case ToolStatusDone:
+		dotColor = ct.SuccessInk
+	case ToolStatusFailed:
+		dotColor = ct.ErrorInk
+	case ToolStatusInterrupted:
+		dotColor = ct.WarnIcon
+	}
+
+	openSubagent := func() {
+		if state == nil {
+			return
+		}
+		targetID := blk.ID
+		workers := state.Workers.Peek()
+		matched := false
+		for _, w := range workers {
+			if w.ID == targetID || (w.Name != "" && strings.EqualFold(w.Name, title)) {
+				targetID = w.ID
+				matched = true
+				break
+			}
+		}
+		if !matched && len(workers) == 1 {
+			targetID = workers[0].ID
+		}
+		if targetID != "" {
+			state.OpenSubagent(targetID)
+		}
+	}
+
+	rowEl := ui.Row().Role(ui.RoleButton).Label("Subagent "+title).Focusable().Style(
+		s.Width(s.Fill),
+		s.MinHeight(28),
+		s.Align(s.Center),
+		s.Gap(8),
+		s.Padding(2, 4),
+		s.Radius(ChatRadiusMD),
+		s.Background(s.Transparent),
+		s.Cursor(s.CursorPointer),
+		s.Hover(s.Background(ct.HoverBG)),
+		ct.focusRingAttr(),
+	)
+	rowEl.OnHover(func(in bool) { hovered.Set(in) })
+	rowEl.OnFocus(func(on bool) { focused.Set(on) })
+	rowEl.OnClick(openSubagent)
+	rowEl.Children(func() {
+		ui.Box().Style(s.TextColor(ct.MutedInk), s.NoShrink(true)).Children(func() {
+			icons.Render(icons.Agent, 14)
+		})
+		renderStatusDot(7, dotColor)
+		ui.Text(displayTitle).Style(
+			ct.sansStyle(ct.BodySize, s.Medium),
+			s.TextColor(ct.BodyInk),
+			s.NoWrap(true),
+		)
+		if summary != "" {
+			ui.Text(summary).Style(
+				ct.sansStyle(ct.BodySize, s.Regular),
+				s.TextColor(ct.MutedInk),
+				s.SingleLine(true),
+				s.Grow(1),
+				s.MinWidth(0),
+			)
+		} else {
+			ui.Spacer()
+		}
+		ui.Row().Style(
+			s.Align(s.Center),
+			s.Gap(3),
+			s.NoShrink(true),
+			s.TextColor(ct.MutedInk),
+			s.Dynamic(func() s.Attr {
+				if hovered.Get() || focused.Get() {
+					return s.Opacity(1)
+				}
+				return s.Opacity(0)
+			}),
+		).Children(func() {
+			ui.Text(ct.Tokens.T(i18n.KeyCommonOpen)).Style(ct.sansStyle(ct.CaptionSize, s.Medium), s.NoWrap(true))
+			icons.Render(icons.ArrowUpRight, 12)
+		})
+	})
+}
+
+var rawToolPrefixes = []string{
+	"read_file", "edit_file", "write_file", "run_command", "execute",
+	"search_web", "grep_search", "find_by_name", "list_dir",
+	"update_focus", "update_steps", "manage_task", "bash", "shell", "grep", "read", "edit", "write",
+}
+
+func stripRedundantToolPrefix(sum, name, verb, displayVerb string) string {
+	cur := strings.TrimSpace(sum)
+	if cur == "" {
+		return ""
+	}
+	stripOne := func(prefix string) bool {
+		p := strings.TrimSpace(prefix)
+		if p == "" {
+			return false
+		}
+		lowCur := strings.ToLower(cur)
+		lowP := strings.ToLower(p)
+		if strings.HasPrefix(lowCur, lowP+" ") {
+			cur = strings.TrimSpace(cur[len(p):])
+			return true
+		}
+		if strings.HasPrefix(lowCur, lowP+":") {
+			cur = strings.TrimSpace(cur[len(p)+1:])
+			return true
+		}
+		if lowCur == lowP {
+			cur = ""
+			return true
+		}
+		return false
+	}
+	for range 3 {
+		changed := stripOne(verb) || stripOne(displayVerb) || stripOne(name)
+		if !changed {
+			for _, p := range rawToolPrefixes {
+				if stripOne(p) {
+					changed = true
+					break
+				}
+			}
+		}
+		if !changed || cur == "" {
+			break
+		}
+	}
+	return cur
+}
+
+func formatToolTarget(verb, displayVerb string, blk ToolBlock) (target string, useFileLink bool) {
+	if blk.Path != "" {
+		return blk.Path, true
+	}
+	cleaned := stripRedundantToolPrefix(blk.Summary, blk.Name, verb, displayVerb)
+	if cleaned == "" {
+		return strings.TrimSpace(blk.Command), false
+	}
+	if p, _, ok := DetectInlineCodePath(cleaned); ok {
+		low := strings.ToLower(blk.Name)
+		if strings.Contains(low, "read") || strings.Contains(low, "edit") ||
+			strings.Contains(low, "write") || strings.Contains(low, "view") {
+			return p, true
+		}
+	}
+	return cleaned, false
+}
+
+func toolMetaBadge(t kit.Tokens, blk ToolBlock) (string, bool) {
+	switch blk.Status {
+	case ToolStatusFailed:
+		return t.T(i18n.KeyChatFailed), true
+	case ToolStatusInterrupted:
+		return t.T(i18n.KeyChatInterrupted), false
+	case ToolStatusRunning:
+		return t.T(i18n.KeyChatRunning), false
+	default:
+		return "", false
+	}
+}
+
+func truncateRunes(text string, maxRunes int) (string, bool) {
+	if maxRunes <= 0 || utf8.RuneCountInString(text) <= maxRunes {
+		return text, false
+	}
+	count := 0
+	for i := range text {
+		if count == maxRunes {
+			return text[:i], true
+		}
+		count++
+	}
+	return text, false
+}
+
+func renderSingleToolBlock(
+	t kit.Tokens,
+	ct chatTokens,
+	state *SessionState,
+	actions ChatActions,
+	row *MessageRow,
+	blk ToolBlock,
+) {
+	verb := ToolVerb(blk.Name, blk.Status)
+	displayVerb := localizedToolVerb(t, blk.Name, blk.Status)
+	target, useFileLink := formatToolTarget(verb, displayVerb, blk)
+	linkPath := blk.Path
+	linkLine := blk.Line
+	if linkPath == "" && useFileLink {
+		if p, ln, ok := DetectInlineCodePath(target); ok {
+			linkPath = p
+			if linkLine == 0 {
+				linkLine = ln
+			}
+		} else {
+			linkPath = target
+		}
+	}
+	hasDrawer := blk.Output != "" || blk.DiffPatch != "" || blk.Command != ""
+	iconName := toolBlockIcon(blk)
+	iconColor := ct.MutedInk
+	if blk.Status == ToolStatusFailed {
+		iconColor = ct.ErrorInk
+	} else if blk.Status == ToolStatusInterrupted {
+		iconColor = ct.WarnIcon
+	}
+
+	open, openKey := watchToolBlockOpen(state, row, blk, false)
+	toggleOpen := func() {
+		state.HoldPlace()
+		state.SetDisclosureOpenManual(openKey, !open.Peek())
+	}
+
+	renderMetaAndChevron := func(withChevron bool) {
+		if meta, isErr := toolMetaBadge(t, blk); meta != "" {
+			if isErr {
+				ui.Box().Style(
+					s.Radius(ChatRadiusXS),
+					s.Background(ct.ErrorTint),
+					s.Padding(1, 6),
+					s.NoShrink(true),
+				).Children(func() {
+					ui.Text(meta).Style(
+						ct.tabularSansStyle(ct.CaptionSize, s.Medium),
+						s.TextColor(ct.ErrorInk),
+						s.NoWrap(true),
+					)
+				})
+			} else {
+				ui.Text(meta).Style(
+					ct.tabularSansStyle(ct.CaptionSize, s.Regular),
+					s.TextColor(ct.HintInk),
+					s.NoWrap(true),
+				)
+			}
+		}
+		if withChevron {
+			renderRotatingChevron(open, ct.HintInk)
+		}
+	}
+
+	renderFileButton := func() {
+		displayPath := baseName(linkPath)
+		if linkLine > 0 {
+			displayPath = fmt.Sprintf("%s:%d", displayPath, linkLine)
+		}
+		if actions != nil && linkPath != "" {
+			fileBtn := ui.Row().Role(ui.RoleButton).Label("Open "+linkPath).Tooltip(linkPath).Focusable().Style(
+				s.Align(s.Center),
+				s.Padding(1, 4),
+				s.Radius(ChatRadiusSM),
+				s.Cursor(s.CursorPointer),
+				s.TextColor(ct.LinkInk),
+				s.Hover(s.Background(ct.HoverBG), s.TextColor(ct.StrongInk)),
+				s.MinWidth(0),
+				s.Shrink(1),
+				ct.focusRingAttr(),
+			)
+			fileBtn.OnClick(func() { actions.OpenFile(linkPath, linkLine) })
+			fileBtn.Children(func() {
+				ui.Text(displayPath).Style(
+					ct.sansStyle(ct.BodySize, s.Regular),
+					s.SingleLine(true),
+				)
+			})
+			return
+		}
+		ui.Text(displayPath).Style(
+			ct.sansStyle(ct.BodySize, s.Regular),
+			s.TextColor(ct.BodyInk),
+			s.SingleLine(true),
+			s.MinWidth(0),
+			s.Shrink(1),
+		)
+	}
+
+	ui.Column().Role(ui.RoleGroup).Label("Tool block " + blk.ID).Style(s.Width(s.Fill)).Children(func() {
+		if hasDrawer {
+			if useFileLink && actions != nil && linkPath != "" {
+				var co *ui.CollapsibleParts
+				ui.Row().Style(
+					s.Width(s.Fill),
+					s.MinHeight(26),
+					s.Align(s.Center),
+					s.Gap(6),
+					s.Padding(2, 0),
+				).Children(func() {
+					co = ui.CollapsibleBase(open)
+					co.Trigger.Label(strings.TrimSpace(verb+" "+target)).Style(
+						s.MinHeight(24),
+						s.Align(s.Center),
+						s.Gap(6),
+						s.Radius(ChatRadiusSM),
+						s.Background(s.Transparent),
+						s.Cursor(s.CursorPointer),
+						s.Hover(s.TextColor(ct.StrongInk)),
+						ct.focusRingAttr(),
+					).OnClick(toggleOpen).Children(func() {
+						ui.Box().Style(s.TextColor(iconColor), s.NoShrink(true)).Children(func() {
+							icons.Render(iconName, 14)
+						})
+						ui.Text(displayVerb).Style(
+							ct.sansStyle(ct.BodySize, s.Regular),
+							s.TextColor(ct.MutedInk),
+							s.NoWrap(true),
+						)
+					})
+					renderFileButton()
+					tail := ui.Row().Style(
+						s.Grow(1),
+						s.MinWidth(0),
+						s.MinHeight(24),
+						s.Align(s.Center),
+						s.Gap(6),
+						s.Cursor(s.CursorPointer),
+					)
+					tail.OnClick(toggleOpen)
+					tail.Children(func() {
+						if blk.Additions > 0 || blk.Deletions > 0 {
+							renderChatDiffCounts(ct, blk.Additions, blk.Deletions)
+						}
+						ui.Spacer()
+						renderMetaAndChevron(true)
+					})
+				})
+				co.Panel(func(panel ui.Element) {
+					panel.Style(s.Width(s.Fill), s.Padding(4, 0, 4, 20), s.Gap(6), kit.CollapseMotion())
+					if blk.Command != "" || blk.Output != "" {
+						renderToolOutputDrawer(ct, state, openKey, blk.Command, blk.Output, blk.Status == ToolStatusFailed)
+					}
+					if blk.DiffPatch != "" {
+						renderInlineDiffCard(t, ct, linkPath, blk.DiffPatch)
+					}
+				})
+			} else {
+				co := ui.CollapsibleBase(open)
+				co.Trigger.Label(strings.TrimSpace(verb+" "+target)).Style(
+					s.Width(s.Fill),
+					s.MinHeight(26),
+					s.Align(s.Center),
+					s.Gap(6),
+					s.Padding(2, 0),
+					s.Radius(ChatRadiusSM),
+					s.Background(s.Transparent),
+					s.Cursor(s.CursorPointer),
+					s.Hover(s.TextColor(ct.StrongInk)),
+					ct.focusRingAttr(),
+				).OnClick(toggleOpen).Children(func() {
+					ui.Box().Style(s.TextColor(iconColor), s.NoShrink(true)).Children(func() {
+						icons.Render(iconName, 14)
+					})
+					ui.Text(displayVerb).Style(
+						ct.sansStyle(ct.BodySize, s.Regular),
+						s.TextColor(ct.MutedInk),
+						s.NoWrap(true),
+					)
+					if useFileLink {
+						renderFileButton()
+					} else if target != "" {
+						ui.Text(target).Style(
+							ct.sansStyle(ct.BodySize, s.Regular),
+							s.TextColor(ct.BodyInk),
+							s.SingleLine(true),
+							s.MinWidth(0),
+							s.Shrink(1),
+						)
+					}
+					if blk.Additions > 0 || blk.Deletions > 0 {
+						renderChatDiffCounts(ct, blk.Additions, blk.Deletions)
+					}
+					ui.Spacer()
+					renderMetaAndChevron(true)
+				})
+				co.Panel(func(panel ui.Element) {
+					panel.Style(s.Width(s.Fill), s.Padding(4, 0, 4, 20), s.Gap(6), kit.CollapseMotion())
+					if blk.Command != "" || blk.Output != "" {
+						renderToolOutputDrawer(ct, state, openKey, blk.Command, blk.Output, blk.Status == ToolStatusFailed)
+					}
+					if blk.DiffPatch != "" {
+						renderInlineDiffCard(t, ct, linkPath, blk.DiffPatch)
+					}
+				})
+			}
+		} else {
+			ui.Row().Style(
+				s.Width(s.Fill),
+				s.MinHeight(26),
+				s.Align(s.Center),
+				s.Gap(6),
+				s.Padding(2, 0),
+			).Children(func() {
+				ui.Box().Style(s.TextColor(iconColor), s.NoShrink(true)).Children(func() {
+					icons.Render(iconName, 14)
+				})
+				ui.Text(displayVerb).Style(
+					ct.sansStyle(ct.BodySize, s.Regular),
+					s.TextColor(ct.MutedInk),
+					s.NoWrap(true),
+				)
+				if useFileLink {
+					renderFileButton()
+				} else if target != "" {
+					ui.Text(target).Style(
+						ct.sansStyle(ct.BodySize, s.Regular),
+						s.TextColor(ct.BodyInk),
+						s.SingleLine(true),
+						s.MinWidth(0),
+						s.Shrink(1),
+					)
+				}
+				if blk.Additions > 0 || blk.Deletions > 0 {
+					renderChatDiffCounts(ct, blk.Additions, blk.Deletions)
+				}
+				ui.Spacer()
+				renderMetaAndChevron(false)
+			})
+		}
+
+		if imgPath := strings.TrimSpace(blk.ViewedImage); imgPath != "" {
+			renderViewedImageThumb(ct, state, imgPath)
+		}
+	})
+}
+
+func renderViewedImageThumb(ct chatTokens, state *SessionState, imgPath string) {
+	title := baseName(imgPath)
+	bmpSig := ui.NewSignal[*ui.Bitmap](nil)
+	rawSig := ui.NewSignalFunc[[]byte](nil, nil)
+	c := ui.Current()
+	alive := true
+	ui.OnCleanup(func() { alive = false })
+
+	if c != nil && !strings.Contains(imgPath, "://") {
+		p := imgPath
+		go func() {
+			raw, err := os.ReadFile(p)
+			if err != nil || len(raw) == 0 {
+				return
+			}
+			bmp, decErr := ui.DecodeBitmap(raw)
+			if decErr != nil || bmp == nil {
+				return
+			}
+			c.Post(func() {
+				if alive {
+					rawSig.Set(raw)
+					bmpSig.Set(bmp)
+				}
+			})
+		}()
+	}
+
+	ui.Row().Style(s.Padding(4, 0, 4, 20)).Children(func() {
+		thumb := ui.Column().Role(ui.RoleButton).Label("Preview "+title).Tooltip(imgPath).Focusable().Style(
+			s.Size(80),
+			s.Radius(ChatRadiusMD),
+			s.Background(ct.SubtleFill),
+			s.BorderWidth(ct.BorderWidth),
+			s.BorderColor(ct.HairlineSubtle),
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			s.Gap(4),
+			s.Overflow(s.Clip),
+			s.Cursor(s.CursorPointer),
+			s.Hover(s.Background(ct.HoverBG)),
+			ct.focusRingAttr(),
+		)
+		thumb.OnClick(func() {
+			var src ui.ImageSource
+			var natW, natH float32
+			if bmp := bmpSig.Peek(); bmp != nil {
+				src = bmp
+				w, h := bmp.Size()
+				natW, natH = float32(w), float32(h)
+			}
+			state.OpenLightbox(&LightboxImage{
+				Title:    title,
+				Path:     imgPath,
+				Source:   src,
+				RawPNG:   rawSig.Peek(),
+				NaturalW: natW,
+				NaturalH: natH,
+			})
+		})
+		thumb.Children(func() {
+			ui.Show(func() bool { return bmpSig.Get() != nil }, func() {
+				ui.Image(func() ui.ImageSource { return bmpSig.Get() }).Fit(ui.Cover).Style(s.Size(80))
+			}, func() {
+				ui.Column().Style(s.Align(s.Center), s.Justify(s.Center), s.Gap(4), s.Padding(6)).Children(func() {
+					ui.Box().Style(s.TextColor(ct.MutedInk)).Children(func() {
+						icons.Render(icons.Image, 20)
+					})
+					ui.Text(title).Style(
+						ct.sansStyle(ct.MicroSize, s.Regular),
+						s.TextColor(ct.MutedInk),
+						s.SingleLine(true),
+					)
+				})
+			})
+		})
+	})
+}
+
+func renderToolOutputDrawer(ct chatTokens, state *SessionState, openKey, command, output string, isError bool) {
+	showFull := state.DisclosureOpenSignal(openKey+":full", false)
+	preview, truncated := truncateRunes(output, ToolOutputMaxPreviewRunes)
+	borderCol := ct.HairlineSubtle
+	outInk := ct.MutedInk
+	if isError {
+		borderCol = ct.ErrorInk.Alpha(0.32)
+		outInk = ct.ErrorInk
+	}
+
+	ui.Column().Style(
+		s.Width(s.Fill),
+		s.MaxHeight(ToolOutputMaxHeightPX),
+		s.Overflow(s.Scroll),
+		s.Radius(ChatRadiusMD),
+		s.Background(ct.CodeBG),
+		s.BorderWidth(ct.BorderWidth),
+		s.BorderColor(borderCol),
+		s.Padding(8, 10),
+		s.Gap(6),
+	).Children(func() {
+		if strings.TrimSpace(command) != "" {
+			ui.Dynamic(func() {
+				findQ := activeFindQuery(state)
+				cmdStyle := s.Of(ct.monoStyle(ct.CodeSize), s.TextColor(ct.StrongInk), s.Width(s.Fill))
+				renderFindHighlightedText("$ "+command, findQ, cmdStyle, ct.FindMatchBG)
+			})
+		}
+		if output != "" {
+			ui.Dynamic(func() {
+				shown := preview
+				if !truncated || showFull.Get() {
+					shown = output
+				}
+				findQ := activeFindQuery(state)
+				outStyle := s.Of(ct.monoStyle(ct.CodeSize), s.TextColor(outInk), s.Width(s.Fill))
+				renderFindHighlightedText(shown, findQ, outStyle, ct.FindMatchBG)
+				if truncated && !showFull.Get() {
+					renderGhostTextButton(ct, ct.Tokens.T(i18n.KeyChatShowFullOutput), "Show full output", func() {
+						showFull.Set(true)
+					}, s.AlignSelf(s.Start))
+				}
+			})
+		}
+	})
+}
+
+func renderChatDiffCounts(ct chatTokens, add, del int) {
+	if add <= 0 && del <= 0 {
+		return
+	}
+	addCol, delCol := ct.diffCountColors()
+	ui.Row().Style(s.Align(s.Center), s.Gap(4), s.NoShrink(true)).Children(func() {
+		if add > 0 {
+			ui.Text(fmt.Sprintf("+%d", add)).Style(
+				ct.tabularSansStyle(ct.CaptionSize, s.Medium),
+				s.TextColor(addCol),
+				s.NoWrap(true),
+			)
+		}
+		if del > 0 {
+			ui.Text(fmt.Sprintf("-%d", del)).Style(
+				ct.tabularSansStyle(ct.CaptionSize, s.Medium),
+				s.TextColor(delCol),
+				s.NoWrap(true),
+			)
+		}
+	})
+}
+
+func splitDirAndBase(path string) (dir, name string) {
+	clean := strings.ReplaceAll(strings.TrimSpace(path), "\\", "/")
+	clean = strings.TrimRight(clean, "/")
+	if clean == "" {
+		return "", ""
+	}
+	idx := strings.LastIndexByte(clean, '/')
+	if idx < 0 {
+		return "", clean
+	}
+	dir = clean[:idx]
+	name = clean[idx+1:]
+	if dir == "." {
+		dir = ""
+	}
+	return dir, name
+}
+
+func renderTurnDiffRollup(
+	t kit.Tokens,
+	state *SessionState,
+	actions ChatActions,
+	row *MessageRow,
+) {
+	sum := row.TurnSummary
+	if sum == nil || len(sum.Files) == 0 {
+		return
+	}
+	rollupOpen := state.DisclosureOpenSignal(row.ID+":diff-rollup", true)
+	showAllFiles := state.DisclosureOpenSignal(row.ID+":diff-all", false)
+	singleFile := len(sum.Files) == 1
+
+	ui.Dynamic(func() {
+		ct := resolveChatTokens(t, state.FontScale.Get())
+		frame := ui.Column().Role(ui.RoleGroup).Label("Turn diff rollup").Style(
+			s.Width(s.Fill),
+			s.Radius(ChatRadiusMD),
+			s.Background(s.Transparent),
+			s.BorderWidth(ct.BorderWidth),
+			s.BorderColor(ct.HairlineSubtle),
+			s.Overflow(s.Clip),
+		)
+		frame.Children(func() {
+			if !singleFile {
+				countLabel := t.Plural(len(sum.Files), i18n.KeyChatFilesChangedSingular, i18n.KeyChatFilesChangedPlural)
+				hdr := ui.Row().Role(ui.RoleButton).Label("Toggle changed files").Focusable().Style(
+					s.Width(s.Fill),
+					s.MinHeight(30),
+					s.Align(s.Center),
+					s.Gap(8),
+					s.Padding(4, 10),
+					s.Background(s.Transparent),
+					s.Cursor(s.CursorPointer),
+					s.Hover(s.Background(ct.HoverBG)),
+					ct.focusRingAttr(),
+					s.Dynamic(func() s.Attr {
+						if rollupOpen.Get() {
+							return s.Of(s.BorderWidth(0, 0, ct.BorderWidth, 0), s.BorderColor(ct.HairlineSubtle))
+						}
+						return s.Of()
+					}),
+				)
+				hdr.OnClick(func() {
+					state.HoldPlace()
+					next := !rollupOpen.Peek()
+					rollupOpen.Set(next)
+					row.DiffOpen.Set(next)
+				})
+				hdr.Children(func() {
+					ui.Box().Style(s.TextColor(ct.MutedInk), s.NoShrink(true)).Children(func() {
+						icons.Render(icons.GitDiff, 14)
+					})
+					ui.Text(countLabel).Style(
+						ct.sansStyle(ct.UISize, s.Medium),
+						s.TextColor(ct.BodyInk),
+						s.NoWrap(true),
+					)
+					ui.Spacer()
+					renderChatDiffCounts(ct, sum.TotalAdditions, sum.TotalDeletions)
+					renderRotatingChevron(rollupOpen, ct.HintInk)
+				})
+			}
+
+			ui.Show(func() bool { return singleFile || rollupOpen.Get() }, func() {
+				ui.Dynamic(func() {
+					files := sum.Files
+					capped := len(files) > turnDiffRollupVisibleCap && !showAllFiles.Get()
+					visible := files
+					if capped {
+						visible = files[:turnDiffRollupVisibleCap]
+					}
+					ui.Column().Style(s.Width(s.Fill), s.Padding(2, 0)).Children(func() {
+						for _, f := range visible {
+							renderTurnDiffFileRow(t, ct, state, actions, row, f, singleFile)
+						}
+						if capped {
+							more := len(files) - turnDiffRollupVisibleCap
+							moreLabel := t.Tf(i18n.KeyCommonShowDMore, more)
+							ui.Row().Style(s.Width(s.Fill), s.Padding(2, 6)).Children(func() {
+								renderGhostTextButton(ct, moreLabel, fmt.Sprintf("Show %d more", more), func() {
+									state.HoldPlace()
+									showAllFiles.Set(true)
+								}, s.AlignSelf(s.Start))
+							})
+						}
+					})
+				})
+			})
+		})
+	})
+}
+
+func renderTurnDiffFileRow(
+	t kit.Tokens,
+	ct chatTokens,
+	state *SessionState,
+	actions ChatActions,
+	row *MessageRow,
+	file DiffFileSummary,
+	syncRowDiff bool,
+) {
+	dir, name := splitDirAndBase(file.Path)
+	if name == "" {
+		name = file.Path
+	}
+	diffKey := file.Path
+	if row != nil && row.ID != "" {
+		diffKey = row.ID + ":diff:" + file.Path
+	}
+	initDiffOpen := false
+	if syncRowDiff && row != nil && row.DiffOpen != nil {
+		initDiffOpen = row.DiffOpen.Peek()
+	}
+	fileOpen := state.DisclosureOpenSignal(diffKey, initDiffOpen)
+	rowHover := ui.NewSignal(false)
+	copiedDiff, triggerCopyDiff := newCopyConfirm(ui.Current())
+
+	renderFileLead := func() {
+		ui.Box().Style(s.TextColor(ct.MutedInk), s.NoShrink(true)).Children(func() {
+			icons.Render(icons.FileCode, 14)
+		})
+		ui.Text(name).Style(
+			ct.sansStyle(ct.UISize, s.Regular),
+			s.TextColor(ct.BodyInk),
+			s.NoWrap(true),
+		)
+		if dir != "" {
+			ui.Text(dir).Style(
+				ct.sansStyle(ct.UISize, s.Regular),
+				s.TextColor(ct.MutedInk),
+				s.Margin(0, 0, 0, 2),
+				s.SingleLine(true),
+				s.MinWidth(0),
+				s.Shrink(1),
+			)
+		}
+	}
+
+	renderFileHoverActions := func() {
+		ui.Show(func() bool { return rowHover.Get() || copiedDiff.Get() }, func() {
+			ui.Row().Style(s.Align(s.Center), s.Gap(2), s.NoShrink(true)).Children(func() {
+				if actions != nil && file.Path != "" {
+					renderHoverIconButton(ct, hoverIconButtonSpec{
+						Icon: icons.ExternalLink, IconSize: 12, BoxSize: 22, Radius: ChatRadiusSM,
+						HoverBG: ct.ActiveBG, Label: "Open " + file.Path, Tooltip: t.T(i18n.KeyCommonOpenFile),
+						OnClick: func() { actions.OpenFile(file.Path, 1) },
+					})
+				}
+				if file.Patch != "" {
+					renderCopyIconButton(ct, "Copy diff "+file.Path, t.T(i18n.KeyChatCopyDiff), copiedDiff, func() {
+						triggerCopyDiff(file.Patch)
+					}, nil)
+					renderHoverIconButton(ct, hoverIconButtonSpec{
+						Icon: icons.Reply, IconSize: 12, BoxSize: 22, Radius: ChatRadiusSM,
+						HoverBG: ct.ActiveBG, Label: "Quote diff " + file.Path, Tooltip: t.T(i18n.KeyChatQuoteDiff),
+						OnClick: func() {
+							state.SetSelectionQuote(&SelectionQuote{
+								ID:         "quote-" + file.Path,
+								SourcePath: file.Path,
+								LineStart:  1,
+								Text:       firstSnippetLines(file.Patch, 6),
+							})
+						},
+					})
+				}
+			})
+		})
+	}
+
+	renderFileTail := func() {
+		ui.Row().Style(s.Align(s.Center), s.Gap(8), s.NoShrink(true)).Children(func() {
+			renderChatDiffCounts(ct, file.Additions, file.Deletions)
+			if file.Patch != "" {
+				renderRotatingChevron(fileOpen, ct.HintInk)
+			}
+		})
+	}
+
+	if file.Patch == "" {
+		r := ui.Row().Style(
+			s.Width(s.Fill),
+			s.MinHeight(24),
+			s.Align(s.Center),
+			s.Gap(6),
+			s.Padding(3, 10),
+			s.Hover(s.Background(ct.HoverBG)),
+		)
+		r.OnHover(func(in bool) { rowHover.Set(in) })
+		r.Children(func() {
+			renderFileLead()
+			ui.Spacer()
+			renderFileHoverActions()
+			renderFileTail()
+		})
+		return
+	}
+
+	toggleFile := func() {
+		state.HoldPlace()
+		next := !fileOpen.Peek()
+		state.SetDisclosureOpenManual(diffKey, next)
+		if syncRowDiff {
+			row.DiffOpen.Set(next)
+		}
+	}
+	var co *ui.CollapsibleParts
+	hdr := ui.Row().Style(
+		s.Width(s.Fill),
+		s.MinHeight(24),
+		s.Align(s.Center),
+		s.Gap(6),
+		s.Padding(3, 10),
+		s.Hover(s.Background(ct.HoverBG)),
+	)
+	hdr.OnHover(func(in bool) { rowHover.Set(in) })
+	hdr.Children(func() {
+		co = ui.CollapsibleBase(fileOpen)
+		co.Trigger.Label("Diff "+file.Path).Style(
+			s.Grow(1),
+			s.MinWidth(0),
+			s.MinHeight(22),
+			s.Align(s.Center),
+			s.Gap(6),
+			s.Background(s.Transparent),
+			s.Cursor(s.CursorPointer),
+			ct.focusRingAttr(),
+		).OnClick(toggleFile).Children(func() {
+			renderFileLead()
+			ui.Spacer()
+		})
+		renderFileHoverActions()
+		tailBox := ui.Row().Style(s.Align(s.Center), s.Cursor(s.CursorPointer), s.NoShrink(true))
+		tailBox.OnClick(toggleFile)
+		tailBox.Children(renderFileTail)
+	})
+	co.Panel(func(panel ui.Element) {
+		panel.Style(s.Width(s.Fill), s.Padding(4, 10, 8, 10), kit.CollapseMotion())
+		renderInlineDiffCard(t, ct, file.Path, file.Patch)
+	})
+}
+
+func renderInlineDiffCard(t kit.Tokens, ct chatTokens, path, patch string) {
+	ds := buildInlineDiffState(t, ct, path, patch)
+	box := ui.Box().Label("Inline diff "+path).Style(
+		s.Width(s.Fill),
+		s.MaxHeight(InlineDiffMaxHeightPX),
+		s.Overflow(s.Scroll),
+		s.Radius(ChatRadiusMD),
+		s.Background(ct.CodeBG),
+		s.BorderWidth(ct.BorderWidth),
+		s.BorderColor(ct.HairlineSubtle),
+	)
+	box.Children(func() {
+		if ds != nil {
+			editor.DiffView(ds).Style(s.Width(s.Fill), s.MinWidth(0))
+			return
+		}
+		ui.Text(patch).Style(
+			ct.monoStyle(ct.CodeSize),
+			s.TextColor(ct.BodyInk),
+			s.Padding(8, 10),
+		)
+	})
+}
+
+func buildInlineDiffState(t kit.Tokens, ct chatTokens, path, patch string) *editor.DiffState {
+	if strings.TrimSpace(patch) == "" {
+		return nil
+	}
+	files, err := editor.ParsePatch(patch)
+	if err != nil || len(files) == 0 {
+		return nil
+	}
+	fp := files[0]
+	if fp.NewName == "" {
+		fp.NewName = path
+	}
+	if fp.OldName == "" {
+		fp.OldName = path
+	}
+	et := declarative.BuildDiffEditorTheme(t)
+	dp := ct.diffPalette()
+	et.Background = ct.CodeBG
+	et.Text = ct.BodyInk
+	et.LineNumber = ct.HintInk
+	et.Added = kit.Color(dp.AddedLine.Solid())
+	et.Deleted = kit.Color(dp.RemovedLine.Solid())
+
+	normTerm := kit.NormalizeTerminalFont(t.TerminalFont)
+	ds := &editor.DiffState{
+		Layout:         editor.DiffUnified,
+		Editable:       false,
+		Inline:         editor.DiffInlineWordAlt,
+		Indicators:     editor.DiffClassic,
+		FitContent:     true,
+		KeepScrollbars: false,
+		Font:           editor.Font{Family: ct.MonoFontFamily, Size: ct.CodeSize},
+		LineHeight:     normTerm.LineHeight,
+		Theme:          et,
+	}
+	ds.SetPatch(fp)
+	return ds
+}
+
+func splitFailureDiagnostics(raw, detail string) (summary, diag string) {
+	clean := strings.TrimSpace(raw)
+	extra := strings.TrimSpace(detail)
+	if extra != "" {
+		return clean, extra
+	}
+	if idx := strings.IndexByte(clean, '\n'); idx >= 0 {
+		head := strings.TrimSpace(clean[:idx])
+		tail := strings.TrimSpace(clean[idx+1:])
+		if head != "" && tail != "" {
+			return head, tail
+		}
+	}
+	return clean, ""
+}
+
+func renderFailureMessageCard(
+	t kit.Tokens,
+	state *SessionState,
+	actions ChatActions,
+	row *MessageRow,
+	marginAttr s.Attr,
+) {
+	c := ui.Current()
+	detailsOpen := ui.NewSignal(false)
+	copied, triggerCopy := newCopyConfirm(c)
+	canSwitch := chatActionAvailable(actions, func(cb *CallbackActions) bool {
+		return cb.OnSetModel != nil || cb.OnRefreshModels != nil
+	})
+
+	ui.Dynamic(func() {
+		ct := resolveChatTokens(t, state.FontScale.Get())
+		summary, diag := splitFailureDiagnostics(row.Text.Get(), row.NoticeDetail)
+
+		ui.Column().Role(ui.RoleStatus).Label("Error message "+row.ID).Style(
+			s.Width(s.Fill),
+			s.Radius(ChatRadiusMD),
+			s.Background(ct.SubtleFill),
+			s.BorderWidth(ct.BorderWidth),
+			s.BorderColor(ct.HairlineSubtle),
+			s.Padding(12),
+			s.Gap(8),
+			marginAttr,
+		).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Start), s.Gap(8)).Children(func() {
+				ui.Box().Style(s.TextColor(ct.ErrorInk), s.Margin(2, 0, 0, 0), s.NoShrink(true)).Children(func() {
+					icons.Render(icons.AlertTriangle, 16)
+				})
+				ui.Text(summary).Style(
+					ct.sansStyle(ct.BodySize, s.Regular),
+					s.TextColor(ct.ErrorInk),
+					s.Grow(1),
+					s.MinWidth(0),
+				)
+				ui.Row().Style(s.Align(s.Center), s.Gap(2), s.NoShrink(true)).Children(func() {
+					if canSwitch {
+						messageIconAction(ct, icons.Swap, t.T(i18n.KeyChatSwitchCliModel), "Switch model from error "+row.ID, func() {
+							openModelPicker(state, actions)
+						}, nil)
+					}
+					renderCopyIconButton(ct, "Copy error "+row.ID, t.T(i18n.KeyChatCopyError), copied, func() {
+						triggerCopy(row.Text.Peek())
+					}, nil)
+				})
+			})
+
+			if diag != "" {
+				detLabel := t.T(i18n.KeyChatDetails)
+				renderDetailsDisclosure(ct, detailsOpen, detLabel, detLabel, diag)
+			}
+		})
+	})
+}
+
+func noticeDividerMeta(t kit.Tokens, kind string) (iconName, fallbackText string, shortRules bool) {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "compaction":
+		return icons.CollapseAll, t.T(i18n.KeyChatContextCompacted), true
+	case "forked":
+		return icons.GitFork, t.T(i18n.KeyChatForkedConversation), false
+	case "switched":
+		return icons.Swap, t.T(i18n.KeyChatModelSwitched), false
+	case "cleared":
+		return icons.Trash, t.T(i18n.KeyChatContextCleared), false
+	case "account_switch":
+		return icons.Refresh, t.T(i18n.KeyChatSwitchingAccount), false
+	default:
+		return icons.Info, t.T(i18n.KeyChatNotice), false
+	}
+}
+
+func renderNoticeDividerRow(t kit.Tokens, state *SessionState, row *MessageRow, marginAttr s.Attr) {
+	iconName, fallbackText, shortRules := noticeDividerMeta(t, row.NoticeKind)
+	isForked := strings.EqualFold(row.NoticeKind, "forked")
+	detailOpen := ui.NewSignal(false)
+
+	ui.Dynamic(func() {
+		ct := resolveChatTokens(t, state.FontScale.Get())
+		text := strings.TrimSpace(row.Text.Get())
+		if text == "" {
+			text = fallbackText
+		}
+		meta := strings.TrimSpace(row.NoticeMeta)
+		detail := strings.TrimSpace(row.NoticeDetail)
+
+		ruleAttrs := []s.Attr{s.Height(1), s.Background(ct.HairlineSubtle)}
+		if shortRules {
+			ruleAttrs = append(ruleAttrs, s.Width(28))
+		} else {
+			ruleAttrs = append(ruleAttrs, s.Grow(1))
+		}
+
+		renderCenterContent := func(withArrow bool) {
+			ui.Box().Style(s.TextColor(ct.HintInk), s.NoShrink(true)).Children(func() {
+				icons.Render(iconName, 12)
+			})
+			ui.Text(text).Style(
+				ct.sansStyle(ct.CaptionSize, s.Regular),
+				s.TextColor(ct.MutedInk),
+				s.NoWrap(true),
+			)
+			if meta != "" {
+				ui.Text(meta).Style(
+					ct.tabularSansStyle(ct.CaptionSize, s.Regular),
+					s.TextColor(ct.HintInk),
+					s.NoWrap(true),
+				)
+			}
+			if withArrow {
+				ui.Box().Style(s.TextColor(ct.HintInk), s.NoShrink(true)).Children(func() {
+					icons.Render(icons.ArrowUpRight, 11)
+				})
+			}
+		}
+
+		ui.Column().Role(ui.RoleStatus).Label("Notice "+row.ID).Style(
+			s.Width(s.Fill),
+			s.Align(s.Center),
+			s.Gap(4),
+			marginAttr,
+		).Children(func() {
+			ui.Row().Style(
+				s.Width(s.Fill),
+				s.Align(s.Center),
+				s.Justify(s.Center),
+				s.Gap(10),
+				s.Padding(4, 0),
+			).Children(func() {
+				ui.Box().Style(ruleAttrs...)
+				if isForked && row.OnNoticeClick != nil {
+					pill := ui.Row().Role(ui.RoleButton).Label(text).Focusable().Style(
+						s.Align(s.Center),
+						s.Gap(6),
+						s.Padding(3, 10),
+						s.Radius(ChatRadiusSM),
+						s.BorderWidth(ct.BorderWidth),
+						s.BorderColor(ct.HairlineSubtle),
+						s.Cursor(s.CursorPointer),
+						s.Hover(s.Background(ct.HoverBG)),
+						ct.focusRingAttr(),
+					)
+					pill.OnClick(row.OnNoticeClick)
+					pill.Children(func() { renderCenterContent(true) })
+				} else if detail != "" {
+					btn := ui.Row().Role(ui.RoleButton).Label(text).Focusable().Style(
+						s.Align(s.Center),
+						s.Gap(6),
+						s.Padding(2, 6),
+						s.Radius(ChatRadiusSM),
+						s.Cursor(s.CursorPointer),
+						s.Hover(s.Background(ct.HoverBG)),
+						ct.focusRingAttr(),
+					)
+					btn.OnClick(func() { detailOpen.Set(!detailOpen.Peek()) })
+					btn.Children(func() {
+						renderCenterContent(false)
+						renderRotatingChevron(detailOpen, ct.HintInk)
+					})
+				} else {
+					ui.Row().Style(s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
+						renderCenterContent(false)
+					})
+				}
+				ui.Box().Style(ruleAttrs...)
+			})
+			if detail != "" {
+				ui.Show(detailOpen, func() {
+					ui.Box().Style(
+						s.Width(s.Fill),
+						s.Radius(ChatRadiusMD),
+						s.Background(ct.CodeBG),
+						s.BorderWidth(ct.BorderWidth),
+						s.BorderColor(ct.HairlineSubtle),
+						s.Padding(8, 10),
+					).Children(func() {
+						ui.Text(detail).Style(
+							ct.sansStyle(ct.CaptionSize, s.Regular),
+							s.TextColor(ct.MutedInk),
+							s.Width(s.Fill),
+						)
+					})
+				})
+			}
+		})
+	})
+}
+
+func renderMessageRowActions(
+	t kit.Tokens,
+	state *SessionState,
+	row *MessageRow,
+	actions ChatActions,
+	hovered *ui.Signal[bool],
+	actionFocus *ui.Signal[int],
+	assistantFlush bool,
+	inSheet bool,
+) {
+	copied, triggerCopy := newCopyConfirm(ui.Current())
+
+	onFocusDelta := func(on bool) {
+		if actionFocus == nil {
+			return
+		}
+		cur := actionFocus.Peek()
+		if on {
+			actionFocus.Set(cur + 1)
+		} else {
+			actionFocus.Set(max(cur-1, 0))
+		}
+	}
+
+	ui.Dynamic(func() {
+		ct := resolveChatTokens(t, state.FontScale.Get())
+		isVisible := func() bool {
+			alwaysShow := assistantFlush && isLatestCompletedAssistant(state.Rows.Get(), state, row)
+			isHovered := hovered != nil && hovered.Get()
+			isFocused := actionFocus != nil && actionFocus.Get() > 0
+			return alwaysShow || isHovered || isFocused || copied.Get()
+		}
+		attrs := []s.Attr{
+			s.Align(s.Center),
+			s.Gap(2),
+			kit.HoverOpacityMotion(),
+			s.Dynamic(func() s.Attr {
+				if isVisible() {
+					return s.Opacity(1)
+				}
+				return s.Opacity(0)
+			}),
+		}
+		if assistantFlush {
+			attrs = append(attrs, s.Enter(s.Opacity(0)), s.Margin(2, 0, 0, -4))
+		} else {
+			attrs = append(attrs, s.Margin(2, 0, 0, 0))
+		}
+
+		renderTimestamp := func() {
+			if ts := formatMessageTime(t, row.CreatedAt); ts != "" {
+				el := ui.Text(ts).Style(
+					ct.tabularSansStyle(ct.CaptionSize, s.Regular),
+					s.TextColor(ct.HintInk),
+					s.Padding(0, 4),
+					s.NoWrap(true),
+				)
+				if full := formatFullTimestamp(row.CreatedAt); full != "" {
+					el.Tooltip(full)
+				}
+			}
+		}
+
+		ui.Row().IgnoreInput(func() bool { return !isVisible() }).Style(attrs...).Children(func() {
+			renderCopyIconButton(ct, "Copy Markdown "+row.ID, t.T(i18n.KeyCommonCopy), copied, func() {
+				triggerCopy(row.Text.Peek())
+			}, onFocusDelta)
+
+			if !inSheet {
+				messageIconAction(ct, icons.Reply, t.T(i18n.KeyChatReply), "Reply to "+row.ID, func() {
+					agentName := row.AgentLabel
+					if agentName == "" {
+						agentName = state.AgentLabel.Peek()
+					}
+					state.SetReplyTarget(&ReplyTarget{
+						ID:         "reply-" + row.ID,
+						MessageID:  row.ID,
+						Author:     row.Role,
+						AgentLabel: agentName,
+						Excerpt:    firstSnippetLines(row.Text.Peek(), 1),
+						Linked:     true,
+					})
+				}, onFocusDelta)
+			}
+
+			if row.Role == RoleUser {
+				renderTimestamp()
+				if !inSheet && actions != nil {
+					messageIconAction(ct, icons.History, t.T(i18n.KeyChatRewind), "Rewind to "+row.ID, func() {
+						actions.RewindToMessage(row.ID)
+					}, onFocusDelta)
+				}
+				return
+			}
+
+			if !inSheet && state.OnForkFromRow != nil {
+				messageIconAction(ct, icons.GitFork, t.T(i18n.KeyChatForkFromHere), "Fork from "+row.ID, func() {
+					state.OnForkFromRow(row.ID)
+				}, onFocusDelta)
+			}
+			messageIconAction(ct, icons.ArrowUp, t.T(i18n.KeyChatScrollToTop), "Scroll to top "+row.ID, func() {
+				targetID := findTurnUserRowID(state.Rows.Peek(), row)
+				state.ScrollToRowNoExpand(targetID)
+			}, onFocusDelta)
+			renderTimestamp()
+		})
+	})
+}
+
+type hoverIconButtonSpec struct {
+	Icon     string
+	IconSize float32
+	BoxSize  float32
+	Radius   float32
+	Label    string
+	Tooltip  string
+	Color    s.Color
+	HoverBG  s.Color
+	OnClick  func()
+	OnFocus  func(bool)
+	Extra    []s.Attr
+	Content  func()
+}
+
+func renderHoverIconButton(ct chatTokens, spec hoverIconButtonSpec) ui.Element {
+	boxSize := spec.BoxSize
+	if boxSize <= 0 {
+		boxSize = 26
+	}
+	iconSize := spec.IconSize
+	if iconSize <= 0 {
+		iconSize = 15
+	}
+	radius := spec.Radius
+	if radius <= 0 {
+		radius = ChatRadiusSM
+	}
+	fg := spec.Color
+	if fg == (s.Color{}) {
+		fg = ct.HintInk
+	}
+	hoverBG := spec.HoverBG
+	if hoverBG == (s.Color{}) {
+		hoverBG = ct.HoverBG
+	}
+	extra := make([]s.Attr, 0, 2+len(spec.Extra))
+	if fg != ct.MutedInk {
+		extra = append(extra, s.TextColor(fg))
+	}
+	if hoverBG != ct.HoverBG {
+		extra = append(extra, s.Hover(s.Background(hoverBG), s.TextColor(ct.StrongInk)))
+	}
+	extra = append(extra, spec.Extra...)
+	btn := ui.Row().Role(ui.RoleButton).Label(spec.Label).Focusable().Style(
+		ct.ghostIconButtonStyle(boxSize, radius, extra...)...,
+	)
+	if spec.Tooltip != "" {
+		btn.Tooltip(spec.Tooltip)
+	}
+	if spec.OnFocus != nil {
+		btn.OnFocus(spec.OnFocus)
+	}
+	if spec.OnClick != nil {
+		btn.OnClick(spec.OnClick)
+	}
+	btn.Children(func() {
+		if spec.Content != nil {
+			spec.Content()
+			return
+		}
+		icons.Render(spec.Icon, iconSize)
+	})
+	return btn
+}
+
+func newCopyConfirm(c *ui.Context) (*ui.Signal[bool], func(text string)) {
+	copied := ui.NewSignal(false)
+	var cancelCopy func()
+	ui.OnCleanup(func() {
+		if cancelCopy != nil {
+			cancelCopy()
+		}
+	})
+	trigger := func(text string) {
+		CopyMessageMarkdown(c, text)
+		copied.Set(true)
+		if cancelCopy != nil {
+			cancelCopy()
+		}
+		if c != nil {
+			cancelCopy = c.After(kit.CopyConfirmDuration, func() { copied.Set(false) })
+		}
+	}
+	return copied, trigger
+}
+
+func renderCopyIconButton(
+	ct chatTokens,
+	label, tooltip string,
+	copied *ui.Signal[bool],
+	onCopy func(),
+	onFocus func(bool),
+) {
+	renderHoverIconButton(ct, hoverIconButtonSpec{
+		Label:   label,
+		Tooltip: tooltip,
+		OnClick: onCopy,
+		OnFocus: onFocus,
+		Extra: []s.Attr{s.Dynamic(func() s.Attr {
+			if copied.Get() {
+				return s.TextColor(ct.SuccessInk)
+			}
+			return s.TextColor(ct.HintInk)
+		})},
+		Content: func() {
+			ui.Show(copied, func() {
+				ui.Box().Style(s.Align(s.Center), s.Justify(s.Center), kit.IconSwapMotion()).Children(func() {
+					icons.Render(icons.Check, 15)
+				})
+			}, func() {
+				ui.Box().Style(s.Align(s.Center), s.Justify(s.Center), kit.IconSwapMotion()).Children(func() {
+					icons.Render(icons.Copy, 15)
+				})
+			})
+		},
+	})
+}
+
+func messageIconAction(
+	ct chatTokens,
+	iconName, tooltip, label string,
+	onClick func(),
+	onFocus func(bool),
+) {
+	renderHoverIconButton(ct, hoverIconButtonSpec{
+		Icon:    iconName,
+		Label:   label,
+		Tooltip: tooltip,
+		OnClick: onClick,
+		OnFocus: onFocus,
+	})
+}
+
+func firstSnippetLines(text string, maxLines int) string {
+	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
+	var out []string
+	for _, ln := range lines {
+		trimmed := strings.TrimSpace(ln)
+		if trimmed == "" {
+			continue
+		}
+		out = append(out, trimmed)
+		if len(out) >= maxLines {
+			break
+		}
+	}
+	joined := strings.Join(out, "\n")
+	runes := []rune(joined)
+	if len(runes) > 180 {
+		return string(runes[:180]) + "..."
+	}
+	return joined
+}
