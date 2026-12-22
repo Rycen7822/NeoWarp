@@ -17,6 +17,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/desktop/theme"
 	"github.com/Rycen7822/NeoWarp/platform/config"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -317,4 +318,70 @@ func TestViewPreviewToggleCopyLightboxStreamingAndFallback(t *testing.T) {
 		t.Fatal("expected parse error badge and graceful source fallback")
 	}
 	assertReactiveClean(t, errTT)
+}
+
+func TestViewInlineCtrlWheelZoomDragAndReset(t *testing.T) {
+	validSVG := `<svg width="320" height="160" viewBox="0 0 320 160">` +
+		`<rect x="8" y="8" width="304" height="144" rx="8" fill="currentColor"/></svg>`
+	scroll := ui.NewScrollState()
+	lbCalls := 0
+
+	tt := ui.NewTester(func() {
+		ui.ScrollView().TrackScroll(scroll).Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Gap(12), s.Padding(12)).Children(func() {
+				View(Props{
+					Tokens: testTokens(true),
+					Source: validSVG,
+					Title:  "Zoomable Vector",
+					OnOpenLightbox: func(string, *ui.SVG, []byte, float32, float32) {
+						lbCalls++
+					},
+				})
+				ui.Box().Style(s.Width(s.Fill), s.Height(900), s.NoShrink(true))
+			})
+		})
+	}, 640, 420)
+	defer tt.Close()
+	tt.Frame()
+
+	previewRect, ok := tt.Find("Zoomable Vector Preview")
+	if !ok {
+		t.Fatal("could not find SVG preview frame")
+	}
+	pt := ui.Point{X: previewRect.X + previewRect.W*0.7, Y: previewRect.Y + previewRect.H*0.5}
+
+	tt.Scroll(pt, 0, 60)
+	if scroll.Y() <= 0 {
+		t.Fatalf("plain wheel must scroll outer ScrollView, got scroll.Y=%v", scroll.Y())
+	}
+	scroll.ScrollTo(0, 0)
+	tt.Frame()
+
+	tt.HoldModifiers(ui.Ctrl)
+	tt.Scroll(pt, 0, -80)
+	tt.HoldModifiers(0)
+	if scroll.Y() != 0 {
+		t.Fatalf("Ctrl+wheel over SVG must not scroll outer ScrollView, got scroll.Y=%v", scroll.Y())
+	}
+	if _, ok := tt.Find("Reset zoom to 100%"); !ok {
+		t.Fatal("expected floating zoom reset badge after Ctrl+wheel zoom")
+	}
+
+	tt.Drag(pt, ui.Point{X: pt.X - 30, Y: pt.Y - 20})
+	if lbCalls != 0 {
+		t.Fatalf("dragging zoomed SVG must not open Lightbox, got %d calls", lbCalls)
+	}
+
+	if err := tt.Click("Reset zoom to 100%"); err != nil {
+		t.Fatalf("click zoom reset badge: %v", err)
+	}
+	if _, ok := tt.Find("Reset zoom to 100%"); ok {
+		t.Fatal("zoom reset badge should disappear at 100%")
+	}
+
+	tt.ClickAt(pt)
+	if lbCalls != 1 {
+		t.Fatalf("single click at 100%% must still open Lightbox, got %d calls", lbCalls)
+	}
+	assertReactiveClean(t, tt)
 }

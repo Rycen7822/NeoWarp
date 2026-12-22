@@ -27,6 +27,7 @@ type Labels struct {
 	Copy       string
 	Copied     string
 	Lightbox   string
+	ResetZoom  string
 	Streaming  string
 	ParseError string
 	Warning    string
@@ -64,6 +65,9 @@ func resolveLabels(in Labels) Labels {
 	}
 	if strings.TrimSpace(in.Lightbox) == "" {
 		in.Lightbox = "Expand"
+	}
+	if strings.TrimSpace(in.ResetZoom) == "" {
+		in.ResetZoom = "Reset zoom to 100%"
 	}
 	if strings.TrimSpace(in.Streaming) == "" {
 		in.Streaming = "Streaming SVG"
@@ -272,7 +276,7 @@ func View(props Props) ui.Element {
 		ui.Show(showSource, func() {
 			renderSourceCodeBox(t, canvasBg, props.Source)
 		}, func() {
-			renderSVGPreview(t, canvasBg, title, themedDoc, prep, maxPreviewH, props.OnOpenLightbox != nil, triggerLightbox)
+			renderSVGPreview(t, canvasBg, title, themedDoc, prep, maxPreviewH, labels.ResetZoom, props.OnOpenLightbox != nil, triggerLightbox)
 		})
 	})
 
@@ -330,37 +334,90 @@ func renderSVGPreview(
 	doc *ui.SVG,
 	prep PreparedSVG,
 	maxPreviewH float32,
+	resetZoomLabel string,
 	canLightbox bool,
 	onLightbox func(),
 ) {
 	p := t.Palette
 	sep := float32(t.Ruler.PanelSeparatorWidth)
 	dispW, dispH := computePreviewDimensions(prep.Width, prep.Height, defaultMaxPreviewWidth, maxPreviewH)
+	zp := kit.NewZoomPan(kit.ZoomPanConfig{})
 
-	attrs := []s.Attr{
+	shell := ui.Box().Style(
+		s.Position(s.Relative),
 		s.Width(s.Fill),
-		s.Align(s.Center),
-		s.Justify(s.Center),
-		s.Padding(12),
 		s.Radius(kit.RadiusMD),
 		s.Background(kit.Color(canvasBg)),
 		s.BorderWidth(sep),
 		s.BorderColor(kit.Color(p.Outline)),
-		s.TextColor(kit.Color(p.TextMain)),
-	}
-	if canLightbox {
-		attrs = append(attrs, s.Cursor(s.CursorPointer))
-	}
-	frame := ui.Column().Label(title + " Preview").Style(attrs...)
-	if canLightbox {
-		frame.OnClick(onLightbox)
-	}
-	frame.Children(func() {
-		ui.Image(doc).Fit(ui.ScaleDown).Label(title+" Image").Style(
+		s.Overflow(s.Clip),
+	)
+	shell.Children(func() {
+		var frame ui.Element
+		frameDims := func() (float32, float32, float32, float32) {
+			b := frame.Bounds()
+			baseW := min(max(b.W-24, 1), dispW)
+			return baseW, dispH, b.W, b.H
+		}
+
+		frame = ui.Column().Label(title+" Preview").Style(
 			s.Width(s.Fill),
-			s.MaxWidth(dispW),
-			s.Height(dispH),
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			s.Padding(12),
+			s.Overflow(s.Clip),
+			s.TextColor(kit.Color(p.TextMain)),
+			s.Dynamic(func() s.Attr {
+				v := zp.State.Get()
+				baseW, baseH, viewW, viewH := frameDims()
+				cursor := s.CursorDefault
+				if canLightbox {
+					cursor = s.CursorPointer
+				}
+				if zp.Dragging.Get() {
+					cursor = s.CursorGrabbing
+				} else if mx, my := kit.ZoomPanLimits(v.Scale, baseW, baseH, viewW, viewH, 0); mx > 0.5 || my > 0.5 {
+					cursor = s.CursorGrab
+				}
+				return s.Of(s.Cursor(cursor))
+			}),
 		)
+		frame.OnScroll(func(ev ui.ScrollEvent) bool {
+			baseW, baseH, viewW, viewH := frameDims()
+			return zp.HandleScroll(ev, baseW, baseH, viewW, viewH)
+		})
+		frame.OnPinch(func(p ui.Pinch) {
+			baseW, baseH, viewW, viewH := frameDims()
+			zp.HandlePinch(p, baseW, baseH, viewW, viewH)
+		})
+		frame.OnPointer(func(ev ui.PointerEvent) {
+			baseW, baseH, viewW, viewH := frameDims()
+			zp.HandlePointer(ev, baseW, baseH, viewW, viewH)
+		})
+		if canLightbox {
+			frame.OnClick(func() {
+				if zp.ConsumeClickSuppression() || zp.IsModified() {
+					return
+				}
+				onLightbox()
+			})
+		}
+		frame.Children(func() {
+			ui.Image(doc).Fit(ui.ScaleDown).Label(title+" Image").Style(
+				s.Width(s.Fill),
+				s.MaxWidth(dispW),
+				s.Height(dispH),
+				s.Dynamic(func() s.Attr {
+					v := zp.State.Get()
+					sc := v.Scale
+					if sc <= 0 {
+						sc = 1
+					}
+					return s.Of(s.Translate(v.X, v.Y), s.Scale(sc))
+				}),
+			)
+		})
+		kit.RenderZoomOverlay(t, zp, resetZoomLabel, "", nil)
 	})
 
 	if len(prep.Warnings) > 0 {

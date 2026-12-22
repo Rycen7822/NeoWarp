@@ -163,6 +163,7 @@ func (rc *renderCtx) renderDiagramNode(node *ComponentNode, formName string) {
 		DirectionTB: t.T(i18n.KeyDeclarativeDirectionTB),
 		DirectionLR: t.T(i18n.KeyDeclarativeDirectionLR),
 		Lightbox:    t.T(i18n.KeyDeclarativeZoomLightbox),
+		ResetZoom:   t.T(i18n.KeyPreviewResetZoomTo100),
 		SummaryFmt:  t.T(i18n.KeyDeclarativeDiagramNodesEdges),
 	}
 

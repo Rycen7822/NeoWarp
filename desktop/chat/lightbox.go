@@ -302,6 +302,28 @@ func RenderImageLightbox(t kit.Tokens, state *SessionState) {
 			panY.Set(cy)
 		}
 
+		zoomAt := func(factor, anchorX, anchorY float32) {
+			if factor <= 0 || math.IsNaN(float64(factor)) || math.IsInf(float64(factor), 0) {
+				return
+			}
+			oldZ := ClampLightboxZoom(state.LightboxZoom.Peek())
+			nextZ := ClampLightboxZoom(oldZ * factor)
+			if math.Abs(float64(nextZ-1.0)) < 0.015 {
+				nextZ = 1.0
+			}
+			sz := overlaySize.Peek()
+			nx, ny := kit.ZoomAroundAnchor(oldZ, nextZ, panX.Peek(), panY.Peek(), anchorX, anchorY, sz.Width, sz.Height)
+			state.LightboxZoom.Set(nextZ)
+			if nextZ <= 1.0 {
+				panX.Set(0)
+				panY.Set(0)
+				return
+			}
+			cx, cy := clampPan(nx, ny)
+			panX.Set(cx)
+			panY.Set(cy)
+		}
+
 		zoomIn := func() {
 			z := stepLightboxZoomFactor(state, lightboxZoomFactor)
 			syncPanAfterZoom(z)
@@ -344,10 +366,8 @@ func RenderImageLightbox(t kit.Tokens, state *SessionState) {
 
 		overlay.OnScroll(func(ev ui.ScrollEvent) bool {
 			if ev.Mods&(ui.Ctrl|ui.Cmd) != 0 {
-				if ev.DY < 0 {
-					zoomIn()
-				} else if ev.DY > 0 {
-					zoomOut()
+				if ev.DY != 0 {
+					zoomAt(kit.ZoomWheelFactor(ev.DY, ev.Precise), ev.X, ev.Y)
 				}
 				return true
 			}
@@ -357,14 +377,16 @@ func RenderImageLightbox(t kit.Tokens, state *SessionState) {
 				panY.Set(cy)
 				return true
 			}
-			if !ev.Precise {
-				if ev.DY < 0 {
-					zoomIn()
-				} else if ev.DY > 0 {
-					zoomOut()
-				}
+			if !ev.Precise && ev.DY != 0 {
+				zoomAt(kit.ZoomWheelFactor(ev.DY, false), ev.X, ev.Y)
 			}
 			return true
+		})
+
+		overlay.OnPinch(func(p ui.Pinch) {
+			if p.Scale > 0 && p.Scale != 1 {
+				zoomAt(p.Scale, p.X, p.Y)
+			}
 		})
 
 		overlay.Focus()

@@ -344,3 +344,61 @@ func TestViewDirectionToggleHoverClickAndLightbox(t *testing.T) {
 
 	assertReactiveClean(t, tt)
 }
+
+func TestViewInlineZoomPanAndHitTestAccuracy(t *testing.T) {
+	st := NewDiagramState(testTokens(true))
+	if err := st.SetSpec(sampleArchitectureSpec(DirectionTB)); err != nil {
+		t.Fatalf("SetSpec: %v", err)
+	}
+
+	var clicked []string
+	tt := ui.NewTester(func() {
+		View(Props{
+			State:       st,
+			Label:       "Arch Zoom View",
+			OnNodeClick: func(nodeID string) { clicked = append(clicked, nodeID) },
+		})
+	}, 960, 720)
+	defer tt.Close()
+	tt.Frame()
+
+	canvasRect, ok := tt.Find("NeoWarp 架构拓扑 Canvas")
+	if !ok {
+		t.Fatal("could not find diagram canvas")
+	}
+	lay, _ := st.Layout()
+	worker, _ := lay.NodeByID("worker")
+	target := ui.Point{
+		X: canvasRect.X + worker.Rect.X + worker.Rect.W/2,
+		Y: canvasRect.Y + worker.Rect.Y + worker.Rect.H/2,
+	}
+
+	tt.HoldModifiers(ui.Ctrl)
+	tt.Scroll(target, 0, -100)
+	tt.HoldModifiers(0)
+	if _, ok := tt.Find("Reset zoom to 100%"); !ok {
+		t.Fatal("expected zoom reset pill after Ctrl+wheel on diagram")
+	}
+
+	tt.MoveTo(target)
+	if got := st.HoveredNodeID(); got != "worker" {
+		t.Fatalf("cursor-anchored zoom drifted off worker node: hovered=%q", got)
+	}
+	tt.ClickAt(target)
+	if len(clicked) != 1 || clicked[0] != "worker" {
+		t.Fatalf("click after cursor-anchored zoom = %v, want [worker]", clicked)
+	}
+
+	tt.Drag(target, ui.Point{X: target.X + 40, Y: target.Y + 25})
+	if len(clicked) != 1 {
+		t.Fatalf("dragging diagram must suppress node click, got %v", clicked)
+	}
+
+	if err := tt.Click("Reset zoom to 100%"); err != nil {
+		t.Fatalf("click zoom reset pill: %v", err)
+	}
+	if _, ok := tt.Find("Reset zoom to 100%"); ok {
+		t.Fatal("zoom reset pill should hide after reset to 100%")
+	}
+	assertReactiveClean(t, tt)
+}

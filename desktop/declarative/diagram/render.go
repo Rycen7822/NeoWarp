@@ -25,6 +25,7 @@ type Labels struct {
 	DirectionTB string
 	DirectionLR string
 	Lightbox    string
+	ResetZoom   string
 	SummaryFmt  string
 	Empty       string
 	ErrorPrefix string
@@ -272,6 +273,9 @@ func resolveLabels(in Labels) Labels {
 	if strings.TrimSpace(in.Lightbox) == "" {
 		in.Lightbox = "Expand"
 	}
+	if strings.TrimSpace(in.ResetZoom) == "" {
+		in.ResetZoom = "Reset zoom to 100%"
+	}
 	if strings.TrimSpace(in.SummaryFmt) == "" {
 		in.SummaryFmt = "%d nodes · %d edges"
 	}
@@ -346,7 +350,7 @@ func View(props Props) ui.Element {
 			}
 
 			renderHeader(state, t, layout, title, dir, labels, props.OnOpenLightbox)
-			renderCanvas(state, t, layout, title, props.OnNodeClick)
+			renderCanvas(state, t, layout, title, labels.ResetZoom, props.OnNodeClick)
 		})
 	})
 
@@ -474,10 +478,13 @@ func renderCanvas(
 	t kit.Tokens,
 	layout DiagramLayout,
 	title string,
+	resetZoomLabel string,
 	onNodeClick func(nodeID string),
 ) {
 	sep := float32(t.Ruler.PanelSeparatorWidth)
+	zp := kit.NewZoomPan(kit.ZoomPanConfig{})
 	viewport := ui.Column().Style(
+		s.Position(s.Relative),
 		s.Width(s.Fill),
 		s.Align(s.Center),
 		s.Overflow(s.Clip),
@@ -492,6 +499,20 @@ func renderCanvas(
 	var offYBits atomic.Uint32
 	scaleBits.Store(math.Float32bits(1))
 
+	baseScaleFor := func(boxW, boxH float32) float32 {
+		sc := float32(1)
+		if layout.Width > 0 && layout.Height > 0 && boxW > 0 && boxH > 0 {
+			sc = min(float32(1), min(boxW/layout.Width, boxH/layout.Height))
+		}
+		if sc < minReadableDiagramScale && layout.Width > boxW {
+			sc = minReadableDiagramScale
+		}
+		if sc <= 0 {
+			sc = 1
+		}
+		return sc
+	}
+
 	toLayoutCoords := func(px, py float32) (float32, float32) {
 		sc := math.Float32frombits(scaleBits.Load())
 		if sc <= 0 {
@@ -505,19 +526,48 @@ func renderCanvas(
 	aspect := layout.Width / max(layout.Height, 1)
 	minH := min(layout.Height, max(layout.Height*minReadableDiagramScale, 140))
 	viewport.Children(func() {
+		var canvasBox ui.Element
+		canvasDims := func() (float32, float32, float32, float32) {
+			b := canvasBox.Bounds()
+			baseSc := baseScaleFor(b.W, b.H)
+			return layout.Width * baseSc, layout.Height * baseSc, b.W, b.H
+		}
+
 		attrs := []s.Attr{
 			s.Width(s.Fill),
 			s.MaxWidth(layout.Width),
 			s.AspectRatio(aspect),
 			s.MaxHeight(layout.Height),
 			s.MinHeight(minH),
+			s.Dynamic(func() s.Attr {
+				v := zp.State.Get()
+				baseW, baseH, viewW, viewH := canvasDims()
+				cursor := s.CursorDefault
+				if onNodeClick != nil {
+					cursor = s.CursorPointer
+				}
+				if zp.Dragging.Get() {
+					cursor = s.CursorGrabbing
+				} else if mx, my := kit.ZoomPanLimits(v.Scale, baseW, baseH, viewW, viewH, 0); mx > 0.5 || my > 0.5 {
+					cursor = s.CursorGrab
+				}
+				return s.Of(s.Cursor(cursor))
+			}),
 		}
-		if onNodeClick != nil {
-			attrs = append(attrs, s.Cursor(s.CursorPointer))
-		}
-		canvasBox := ui.Box().Label(title + " Canvas").Style(attrs...)
+		canvasBox = ui.Box().Label(title + " Canvas").Style(attrs...)
 
+		canvasBox.OnScroll(func(ev ui.ScrollEvent) bool {
+			baseW, baseH, viewW, viewH := canvasDims()
+			return zp.HandleScroll(ev, baseW, baseH, viewW, viewH)
+		})
+		canvasBox.OnPinch(func(p ui.Pinch) {
+			baseW, baseH, viewW, viewH := canvasDims()
+			zp.HandlePinch(p, baseW, baseH, viewW, viewH)
+		})
 		canvasBox.OnPointerMove(func(x, y float32) {
+			if zp.Dragging.Peek() {
+				return
+			}
 			lx, ly := toLayoutCoords(x, y)
 			state.SetHoverAt(lx, ly)
 		})
@@ -527,12 +577,17 @@ func renderCanvas(
 			}
 		})
 		canvasBox.OnPointer(func(ev ui.PointerEvent) {
-			if ev.Kind == ui.PointerPress || ev.Kind == ui.PointerMove {
+			baseW, baseH, viewW, viewH := canvasDims()
+			zp.HandlePointer(ev, baseW, baseH, viewW, viewH)
+			if !zp.Dragging.Peek() && (ev.Kind == ui.PointerPress || ev.Kind == ui.PointerMove) {
 				lx, ly := toLayoutCoords(ev.X, ev.Y)
 				state.recordPointer(lx, ly)
 			}
 		})
 		canvasBox.OnClick(func() {
+			if zp.ConsumeClickSuppression() {
+				return
+			}
 			if node, ok := state.clickAtLastPointer(); ok && onNodeClick != nil {
 				onNodeClick(node.ID)
 			}
@@ -543,27 +598,20 @@ func renderCanvas(
 			hoveredID := state.hoveredNodeID
 			selectedID := state.selectedNodeID
 			state.mu.Unlock()
-			sc := float32(1)
-			if layout.Width > 0 && layout.Height > 0 {
-				sc = min(float32(1), min(box.W/layout.Width, box.H/layout.Height))
+			v := zp.State.Peek()
+			userSc := v.Scale
+			if userSc <= 0 {
+				userSc = 1
 			}
-			if sc < minReadableDiagramScale && layout.Width > box.W {
-				sc = minReadableDiagramScale
-			}
-			if sc <= 0 {
-				sc = 1
-			}
+			sc := baseScaleFor(box.W, box.H) * userSc
 			drawW := layout.Width * sc
 			drawH := layout.Height * sc
-			offX := float32(0)
-			if box.W > drawW {
-				offX = (box.W - drawW) / 2
-			}
-			offY := max((box.H-drawH)/2, 0)
+			offX := (box.W-drawW)/2 + v.X
+			offY := (box.H-drawH)/2 + v.Y
 			scaleBits.Store(math.Float32bits(sc))
 			offXBits.Store(math.Float32bits(offX))
 			offYBits.Store(math.Float32bits(offY))
-			if sc < 0.999 || offX > 0.5 || offY > 0.5 {
+			if math.Abs(float64(sc-1)) > 0.001 || math.Abs(float64(offX)) > 0.5 || math.Abs(float64(offY)) > 0.5 {
 				m := ui.Matrix{A: sc, D: sc, X: box.X + offX, Y: box.Y + offY}
 				p.Transform(m, func() {
 					paintDiagram(p, ui.Rect{X: 0, Y: 0, W: layout.Width, H: layout.Height}, t, layout, hoveredID, selectedID)
@@ -576,6 +624,10 @@ func renderCanvas(
 		ui.Watch(state.hoverSig.Get, func(_, _ uint64) {
 			canvasBox.Repaint()
 		})
+		ui.Watch(zp.State.Get, func(_, _ kit.ZoomPanValue) {
+			canvasBox.Repaint()
+		})
+		kit.RenderZoomOverlay(t, zp, resetZoomLabel, "", nil)
 	})
 }
 

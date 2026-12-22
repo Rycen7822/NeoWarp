@@ -321,6 +321,7 @@ func (rc *renderCtx) svgViewLabels() svgview.Labels {
 		Source:    t.T(i18n.KeyDeclarativeSource),
 		Copy:      t.T(i18n.KeyDeclarativeCopySource),
 		Lightbox:  t.T(i18n.KeyDeclarativeZoomLightbox),
+		ResetZoom: t.T(i18n.KeyPreviewResetZoomTo100),
 		Warning:   t.T(i18n.KeyDeclarativeSvgUnsupported),
 		Streaming: t.T(i18n.KeyChatOpenuiStreaming),
 	}

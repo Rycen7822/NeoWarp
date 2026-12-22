@@ -467,11 +467,12 @@ func renderChatSVGFence(t kit.Tokens, opts *markdown.Options, b *markdown.CodeBl
 			Source:    src,
 			Streaming: streaming,
 			Labels: svgview.Labels{
-				Preview:  t.T(i18n.KeyDeclarativePreview),
-				Source:   t.T(i18n.KeyDeclarativeSource),
-				Copy:     t.T(i18n.KeyDeclarativeCopySource),
-				Lightbox: t.T(i18n.KeyDeclarativeZoomLightbox),
-				Warning:  t.T(i18n.KeyDeclarativeSvgUnsupported),
+				Preview:   t.T(i18n.KeyDeclarativePreview),
+				Source:    t.T(i18n.KeyDeclarativeSource),
+				Copy:      t.T(i18n.KeyDeclarativeCopySource),
+				Lightbox:  t.T(i18n.KeyDeclarativeZoomLightbox),
+				ResetZoom: t.T(i18n.KeyPreviewResetZoomTo100),
+				Warning:   t.T(i18n.KeyDeclarativeSvgUnsupported),
 			},
 			OnOpenLightbox: func(title string, doc *ui.SVG, rawPNG []byte, w, h float32) {
 				if st := lookupMarkdownLightboxState(opts); st != nil {
@@ -835,29 +836,77 @@ func renderChatMarkdownImageBlock(
 					}
 					return imgSig.Peek()
 				}
-				btn := ui.Box().Role(ui.RoleButton).Label(ariaLabel).Tooltip(tip).Focusable().Style(
+				zp := kit.NewZoomPan(kit.ZoomPanConfig{})
+				shell := ui.Box().Style(
+					s.Position(s.Relative),
 					s.MaxWidth(s.Percent(100)),
 					s.MaxHeight(markdownImageMaxHeightPX),
 					s.Radius(ChatRadiusMD),
 					s.BorderWidth(ct.BorderWidth),
 					s.BorderColor(ct.HairlineSubtle),
 					s.Overflow(s.Clip),
-					s.Cursor(s.CursorPointer),
-					ct.focusRingAttr(),
 				)
-				btn.OnClick(func() {
-					openImage(idx, item, imgSig.Peek())
-				})
-				btn.Children(func() {
-					ui.Image(shown).Fit(ui.Contain).Label(item.alt).Style(
+				shell.Children(func() {
+					var btn ui.Element
+					btn = ui.Box().Role(ui.RoleButton).Label(ariaLabel).Tooltip(tip).Focusable().Style(
 						s.MaxWidth(s.Percent(100)),
 						s.MaxHeight(markdownImageMaxHeightPX),
+						s.Overflow(s.Clip),
+						ct.focusRingAttr(),
 						s.Dynamic(func() s.Attr {
-							if w, h := markdownImageDimensions(shown()); w > 0 && h > 0 {
-								return s.Of(s.Height(s.Auto), s.AspectRatio(w/h))
+							v := zp.State.Get()
+							b := btn.Bounds()
+							cursor := s.CursorPointer
+							if zp.Dragging.Get() {
+								cursor = s.CursorGrabbing
+							} else if mx, my := kit.ZoomPanLimits(v.Scale, b.W, b.H, b.W, b.H, 0); mx > 0.5 || my > 0.5 {
+								cursor = s.CursorGrab
 							}
-							return s.Of()
+							return s.Of(s.Cursor(cursor))
 						}),
+					)
+					btn.OnScroll(func(ev ui.ScrollEvent) bool {
+						b := btn.Bounds()
+						return zp.HandleScroll(ev, b.W, b.H, b.W, b.H)
+					})
+					btn.OnPinch(func(p ui.Pinch) {
+						b := btn.Bounds()
+						zp.HandlePinch(p, b.W, b.H, b.W, b.H)
+					})
+					btn.OnPointer(func(ev ui.PointerEvent) {
+						b := btn.Bounds()
+						zp.HandlePointer(ev, b.W, b.H, b.W, b.H)
+					})
+					btn.OnClick(func() {
+						if zp.ConsumeClickSuppression() || zp.IsModified() {
+							return
+						}
+						openImage(idx, item, imgSig.Peek())
+					})
+					btn.Children(func() {
+						ui.Image(shown).Fit(ui.Contain).Label(item.alt).Style(
+							s.MaxWidth(s.Percent(100)),
+							s.MaxHeight(markdownImageMaxHeightPX),
+							s.Dynamic(func() s.Attr {
+								v := zp.State.Get()
+								sc := v.Scale
+								if sc <= 0 {
+									sc = 1
+								}
+								attrs := []s.Attr{s.Translate(v.X, v.Y), s.Scale(sc)}
+								if w, h := markdownImageDimensions(shown()); w > 0 && h > 0 {
+									attrs = append(attrs, s.Height(s.Auto), s.AspectRatio(w/h))
+								}
+								return s.Of(attrs...)
+							}),
+						)
+					})
+					kit.RenderZoomOverlay(
+						t,
+						zp,
+						t.T(i18n.KeyPreviewResetZoomTo100),
+						t.T(i18n.KeyDeclarativeZoomLightbox),
+						func() { openImage(idx, item, imgSig.Peek()) },
 					)
 				})
 			}, func() {

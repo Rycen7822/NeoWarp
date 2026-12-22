@@ -14,7 +14,9 @@ import (
 	"github.com/Rycen7822/NeoWarp/desktop/chat/openui"
 	"github.com/Rycen7822/NeoWarp/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/desktop/theme"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/markdown"
 	"github.com/egoist/mygo/ui/syntax"
 )
 
@@ -1460,4 +1462,80 @@ func TestComposerQueueSteerFitTogglePermFilterPickersAndRing(t *testing.T) {
 	}
 	assertReactiveClean(t, tt)
 	assertReactiveClean(t, ttNil)
+}
+
+func TestInlineMarkdownImageCtrlWheelZoomDragAndLightbox(t *testing.T) {
+	state := NewSessionState("s-img-zoom", "Inline Image Zoom")
+	tok := testChatTokens()
+	bmp := ui.NewBitmap(image.NewNRGBA(image.Rect(0, 0, 320, 180)))
+	opts, cache := BuildChatMarkdownOptions(tok, DefaultFontScale, nil, nil)
+	BindChatMarkdownLightbox(opts, state)
+	cache.Put("diagram.png", bmp)
+	scroll := ui.NewScrollState()
+
+	tt := ui.NewTester(func() {
+		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Position(s.Relative)).Children(func() {
+			ui.ScrollView().TrackScroll(scroll).Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Padding(12), s.Gap(12)).Children(func() {
+					markdown.View("![Arch Shot](diagram.png)", opts).Style(s.Width(s.Fill))
+					ui.Box().Style(s.Width(s.Fill), s.Height(900), s.NoShrink(true))
+				})
+			})
+			RenderImageLightbox(tok, state)
+		})
+	}, 640, 420)
+	defer tt.Close()
+	tt.Frame()
+
+	imgRect, ok := tt.Find("View image: Arch Shot")
+	if !ok {
+		t.Fatal("could not find inline markdown image button")
+	}
+	pt := ui.Point{X: imgRect.X + imgRect.W*0.75, Y: imgRect.Y + imgRect.H*0.4}
+
+	tt.Scroll(pt, 0, 60)
+	if scroll.Y() <= 0 {
+		t.Fatalf("plain wheel over inline image must scroll chat, got scroll.Y=%v", scroll.Y())
+	}
+	scroll.ScrollTo(0, 0)
+	tt.Frame()
+
+	tt.HoldModifiers(ui.Ctrl)
+	tt.Scroll(pt, 0, -90)
+	tt.HoldModifiers(0)
+	if scroll.Y() != 0 {
+		t.Fatalf("Ctrl+wheel over inline image must not scroll chat, got scroll.Y=%v", scroll.Y())
+	}
+	if _, ok := tt.Find("Reset zoom to 100%"); !ok {
+		t.Fatal("expected inline zoom reset pill after Ctrl+wheel")
+	}
+
+	tt.Drag(pt, ui.Point{X: pt.X - 35, Y: pt.Y - 20})
+	if state.Lightbox.Peek() != nil {
+		t.Fatal("dragging zoomed inline image must not open Lightbox")
+	}
+
+	if err := tt.Click("Reset zoom to 100%"); err != nil {
+		t.Fatalf("click inline zoom reset pill: %v", err)
+	}
+	if _, ok := tt.Find("Reset zoom to 100%"); ok {
+		t.Fatal("inline zoom reset pill should hide after reset")
+	}
+
+	tt.ClickAt(pt)
+	if state.Lightbox.Peek() == nil {
+		t.Fatal("clicking unzoomed inline image must still open Lightbox")
+	}
+
+	tt.HoldModifiers(ui.Ctrl)
+	tt.Scroll(ui.Point{X: 480, Y: 160}, 0, -80)
+	tt.HoldModifiers(0)
+	if z := state.LightboxZoom.Peek(); z <= 1.2 {
+		t.Fatalf("expected Lightbox Ctrl+wheel zoom > 1.2, got %v", z)
+	}
+	tt.Key(0, ui.KeyEscape)
+	if state.Lightbox.Peek() != nil {
+		t.Fatal("Escape must close Lightbox")
+	}
+	assertReactiveClean(t, tt)
 }
