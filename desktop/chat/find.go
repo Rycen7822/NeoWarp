@@ -37,6 +37,7 @@ type FindResult struct {
 
 type FindState struct {
 	Open          *ui.Signal[bool]
+	FocusRev      *ui.Signal[uint64]
 	Query         *ui.Signal[string]
 	AnchorRowID   *ui.Signal[string]
 	Result        *ui.Signal[FindResult]
@@ -131,6 +132,7 @@ func (f *FindState) nextGenWithCancel() (uint64, context.Context) {
 func NewFindState() *FindState {
 	return &FindState{
 		Open:        ui.NewSignal(false),
+		FocusRev:    ui.NewSignal(uint64(0)),
 		Query:       ui.NewSignal(""),
 		AnchorRowID: ui.NewSignal(""),
 		Result:      ui.NewSignalFunc(FindResult{}, nil),
@@ -723,13 +725,20 @@ func renderFindBar(
 		}
 		return containerWidth.Get()
 	}
+	fontScaleFactor := func() float32 {
+		return float32(ClampFontScale(state.FontScale.Get())) / 100
+	}
 	compact := ui.NewMemo(func() bool {
 		w := availW()
-		return w > 0 && w < 220
+		return w > 0 && w < 260*fontScaleFactor()
 	})
 	hideCounter := ui.NewMemo(func() bool {
 		w := availW()
-		return w > 0 && w < 180
+		return w > 0 && w < 180*fontScaleFactor()
+	})
+	hideStepButtons := ui.NewMemo(func() bool {
+		w := availW()
+		return w > 0 && w < 160
 	})
 
 	ui.Show(state.Find.Open, func() {
@@ -746,7 +755,7 @@ func renderFindBar(
 					inset := float32(6)
 					padX := float32(6)
 					gap := float32(3)
-					if w < 220 {
+					if compact.Get() {
 						inset = 4
 						padX = 4
 						gap = 2
@@ -823,6 +832,13 @@ func renderFindBar(
 				return false
 			})
 			in.Focus()
+			if state.Find.FocusRev != nil {
+				ui.Watch(state.Find.FocusRev.Get, func(rev, prev uint64) {
+					if rev != prev {
+						in.Focus()
+					}
+				})
+			}
 
 			ui.Show(func() bool { return !hideCounter.Get() }, func() {
 				ui.Text(func() string {
@@ -853,8 +869,10 @@ func renderFindBar(
 			ui.Show(func() bool { return !compact.Get() }, func() {
 				renderChatVerticalDivider(ct, 0)
 			})
-			renderFindStepButton(ct, state, actions, icons.ChevronUp, "Previous match", t.T(i18n.KeyChatPreviousMatchShiftEnter), -1)
-			renderFindStepButton(ct, state, actions, icons.ChevronDown, "Next match", t.T(i18n.KeyChatNextMatchEnter), 1)
+			ui.Show(func() bool { return !hideStepButtons.Get() }, func() {
+				renderFindStepButton(ct, state, actions, icons.ChevronUp, "Previous match", t.T(i18n.KeyChatPreviousMatchShiftEnter), -1)
+				renderFindStepButton(ct, state, actions, icons.ChevronDown, "Next match", t.T(i18n.KeyChatNextMatchEnter), 1)
+			})
 			ui.Show(func() bool { return !compact.Get() }, func() {
 				renderChatVerticalDivider(ct, 0)
 			})

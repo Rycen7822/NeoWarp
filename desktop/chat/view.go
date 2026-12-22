@@ -55,6 +55,7 @@ func ChatView(props ChatViewProps) ui.Element {
 
 	dragOver := ui.NewSignal(false)
 	railJumpTrigger := ui.NewSignal[uint64](0)
+	var dismissRailOverlay func() bool
 
 	root := ui.Column().Role(ui.RoleRegion).Label("Native chat view").Focusable().FocusRing(false).Style(
 		s.Width(s.Fill),
@@ -95,6 +96,9 @@ func ChatView(props ChatViewProps) ui.Element {
 	root.OnKey(func(ev ui.KeyEvent) bool {
 		if ev.Mods == 0 && ev.Key == ui.KeyEscape {
 			if state.ClosePopovers() {
+				return true
+			}
+			if dismissRailOverlay != nil && dismissRailOverlay() {
 				return true
 			}
 			if state.Find != nil && state.Find.Open.Peek() {
@@ -236,7 +240,7 @@ func ChatView(props ChatViewProps) ui.Element {
 						OnRowMounted: props.OnRowMounted,
 					})
 					renderFindBar(t, state, props.Actions, chatColWidth)
-					renderMessageRail(t, state, props.Actions, chatColWidth, railJumpTrigger)
+					renderMessageRail(t, state, props.Actions, chatColWidth, railJumpTrigger, &dismissRailOverlay)
 					RenderWorkerDockRoster(t, state, props.Actions)
 					renderRestartRecoveryBanner(t, state, props.Actions)
 				})

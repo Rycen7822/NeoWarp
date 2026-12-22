@@ -187,6 +187,11 @@ func RenderWorkerDockRoster(t kit.Tokens, state *SessionState, actions ChatActio
 	hasActivity := ui.NewMemo(func() bool {
 		return deriveActivityLine(t, state) != ""
 	})
+	ui.Watch(hasWorkers.Get, func(has, _ bool) {
+		if !has && open.Peek() {
+			open.Set(false)
+		}
+	})
 
 	ui.Show(hasWorkers, func() {
 		baseCT := resolveChatTokens(t, state.FontScale.Peek())
@@ -201,6 +206,8 @@ func RenderWorkerDockRoster(t kit.Tokens, state *SessionState, actions ChatActio
 			}),
 			s.ZIndex(6),
 			s.Height(26),
+			s.MaxWidth(s.Percent(92)),
+			s.Overflow(s.Clip),
 			s.Radius(ChatRadiusMD),
 			s.Align(s.Center),
 			s.Gap(6),
@@ -242,7 +249,10 @@ func RenderWorkerDockRoster(t kit.Tokens, state *SessionState, actions ChatActio
 				ui.Text(pillLabel).Style(
 					ct.tabularSansStyle(ct.CaptionSize, s.Medium),
 					s.TextColor(ct.StrongInk),
-					s.NoWrap(true),
+					s.SingleLine(true),
+					s.MinWidth(0),
+					s.Shrink(1),
+					s.Overflow(s.Clip),
 				)
 			})
 			ui.Box().Style(

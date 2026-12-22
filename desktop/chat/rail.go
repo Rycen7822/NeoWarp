@@ -169,7 +169,7 @@ func RenderMessageRail(
 	actions ChatActions,
 	containerWidth ui.Reader[float32],
 ) {
-	renderMessageRail(t, state, actions, containerWidth, nil)
+	renderMessageRail(t, state, actions, containerWidth, nil, nil)
 }
 
 func renderMessageRail(
@@ -178,6 +178,7 @@ func renderMessageRail(
 	actions ChatActions,
 	containerWidth ui.Reader[float32],
 	altDownTrigger *ui.Signal[uint64],
+	dismissOut *func() bool,
 ) {
 	if state == nil {
 		return
@@ -188,9 +189,12 @@ func renderMessageRail(
 	hoveredIdx := ui.NewSignal(-1)
 	previewOpen := ui.NewSignal(false)
 	jumpListOpen := ui.NewSignal(false)
+	jumpListKeyboardOpen := ui.NewSignal(false)
+	jumpListFocusRev := ui.NewSignal(uint64(0))
 	railHovered := ui.NewSignal(false)
 	panelHovered := ui.NewSignal(false)
 	railFocused := ui.NewSignal(false)
+	filterFocused := ui.NewSignal(false)
 	searchQuery := ui.NewSignal("")
 	filterSelected := ui.NewSignal(0)
 	railKeyStep := ui.NewSignal(false)
@@ -213,7 +217,7 @@ func renderMessageRail(
 		}
 	}
 	closeIfIdle := func() {
-		if !railHovered.Peek() && !panelHovered.Peek() && !railFocused.Peek() {
+		if !railHovered.Peek() && !panelHovered.Peek() && !railFocused.Peek() && !filterFocused.Peek() {
 			previewOpen.Set(false)
 			jumpListOpen.Set(false)
 		}
@@ -256,13 +260,37 @@ func renderMessageRail(
 
 	openOverlay := func(longMode bool) {
 		cancelClose()
+		if !longMode {
+			jumpListKeyboardOpen.Set(false)
+		}
 		previewOpen.Set(!longMode)
 		jumpListOpen.Set(longMode)
 	}
+	openJumpListKeyboard := func() {
+		cancelClose()
+		jumpListKeyboardOpen.Set(true)
+		jumpListFocusRev.Set(jumpListFocusRev.Peek() + 1)
+		previewOpen.Set(false)
+		jumpListOpen.Set(true)
+	}
 	closeOverlays := func() {
 		cancelClose()
+		jumpListKeyboardOpen.Set(false)
+		filterFocused.Set(false)
 		previewOpen.Set(false)
 		jumpListOpen.Set(false)
+	}
+	if dismissOut != nil {
+		*dismissOut = func() bool {
+			if !previewOpen.Peek() && !jumpListOpen.Peek() {
+				return false
+			}
+			closeOverlays()
+			return true
+		}
+		ui.OnCleanup(func() {
+			*dismissOut = nil
+		})
 	}
 
 	jumpTo := func(ent OutlineEntry) {
@@ -395,6 +423,14 @@ func renderMessageRail(
 		railKeyStep.Set(false)
 	})
 
+	ui.Watch(jumpListOpen.Get, func(open, _ bool) {
+		if !open {
+			jumpListKeyboardOpen.Set(false)
+			filterFocused.Set(false)
+			filterSelected.Set(0)
+		}
+	})
+
 	if altDownTrigger != nil {
 		ui.Watch(altDownTrigger.Get, func(v, prev uint64) {
 			if v == 0 || v == prev {
@@ -403,7 +439,7 @@ func renderMessageRail(
 			if !showRail.Peek() || len(outline.Peek()) == 0 {
 				return
 			}
-			openOverlay(true)
+			openJumpListKeyboard()
 		})
 	}
 
@@ -485,7 +521,7 @@ func renderMessageRail(
 					return false
 				}
 				if ev.Mods == ui.Alt && ev.Key == ui.KeyDown {
-					openOverlay(true)
+					openJumpListKeyboard()
 					return true
 				}
 				cur := min(max(focusedIdx.Peek(), 0), len(entries)-1)
@@ -731,8 +767,19 @@ func renderMessageRail(
 							s.Padding(0),
 							s.TextColor(ct.StrongInk),
 						)
+						in.OnFocus(func(focused bool) {
+							filterFocused.Set(focused)
+						})
 						in.OnTextKey(func(k ui.TextKey) bool {
 							return handleJumpListKey(k.Key, k.Mods)
+						})
+						if jumpListKeyboardOpen.Peek() {
+							in.Focus()
+						}
+						ui.Watch(jumpListFocusRev.Get, func(rev, prev uint64) {
+							if rev != prev && jumpListKeyboardOpen.Peek() {
+								in.Focus()
+							}
 						})
 						ui.Text(func() string {
 							q := strings.ToLower(strings.TrimSpace(searchQuery.Get()))

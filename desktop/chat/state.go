@@ -2127,6 +2127,8 @@ func (s *SessionState) ToggleFind(open bool) {
 	}
 	if !open {
 		s.Find.invalidate()
+	} else if s.Find.FocusRev != nil {
+		s.Find.FocusRev.Set(s.Find.FocusRev.Peek() + 1)
 	}
 	s.Find.Open.Set(open)
 }
