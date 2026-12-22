@@ -823,6 +823,11 @@ type SecretRequest struct {
 	DefaultScope SecretScope
 }
 
+type reasoningScrollEntry struct {
+	scroll     *ui.ScrollState
+	autoFollow bool
+}
+
 type SessionState struct {
 	SessionID string
 
@@ -943,6 +948,7 @@ type SessionState struct {
 	reasoningStart    map[string]time.Time
 	reasoningDurMs    map[string]int64
 	reasoningLive     map[string]bool
+	reasoningScroll   map[string]*reasoningScrollEntry
 	codeWrapMu        sync.Mutex
 	codeWrap          map[string]*ui.Signal[bool]
 	promptMu          sync.Mutex
@@ -1246,6 +1252,26 @@ func (s *SessionState) markReasoningLive(key string, live bool) (wasLive bool) {
 		delete(s.reasoningLive, key)
 	}
 	return wasLive
+}
+
+func (s *SessionState) reasoningScrollState(key string) *reasoningScrollEntry {
+	if s == nil || key == "" {
+		return &reasoningScrollEntry{scroll: ui.NewScrollState(), autoFollow: true}
+	}
+	s.disclosureMu.Lock()
+	defer s.disclosureMu.Unlock()
+	if s.reasoningScroll == nil {
+		s.reasoningScroll = make(map[string]*reasoningScrollEntry, 8)
+	}
+	if ent, ok := s.reasoningScroll[key]; ok && ent != nil {
+		return ent
+	}
+	ent := &reasoningScrollEntry{
+		scroll:     ui.NewScrollState(),
+		autoFollow: true,
+	}
+	s.reasoningScroll[key] = ent
+	return ent
 }
 
 func (s *SessionState) recordReasoningDurationMs(key string, ms int64) {
@@ -1630,6 +1656,7 @@ func (s *SessionState) pruneDisclosures(removedIDs map[string]bool, clearAll boo
 		clear(s.reasoningStart)
 		clear(s.reasoningDurMs)
 		clear(s.reasoningLive)
+		clear(s.reasoningScroll)
 	} else {
 		for k := range s.disclosureOpen {
 			if removedIDs[k] || removedIDs[disclosureKeyRowID(k)] {
@@ -1654,6 +1681,11 @@ func (s *SessionState) pruneDisclosures(removedIDs map[string]bool, clearAll boo
 		for k := range s.reasoningLive {
 			if removedIDs[k] || removedIDs[disclosureKeyRowID(k)] {
 				delete(s.reasoningLive, k)
+			}
+		}
+		for k := range s.reasoningScroll {
+			if removedIDs[k] || removedIDs[disclosureKeyRowID(k)] {
+				delete(s.reasoningScroll, k)
 			}
 		}
 	}

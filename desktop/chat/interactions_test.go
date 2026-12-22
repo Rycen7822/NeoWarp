@@ -1539,3 +1539,89 @@ func TestInlineMarkdownImageCtrlWheelZoomDragAndLightbox(t *testing.T) {
 	}
 	assertReactiveClean(t, tt)
 }
+
+func TestLiveReasoningBlockAutoScrollsAndRespectsUserScroll(t *testing.T) {
+	state := NewSessionState("s-reason-scroll", "Reasoning Scroll")
+	state.Busy.Set(true)
+
+	makeReasoningBody := func(lines int) string {
+		var b strings.Builder
+		for i := 1; i <= lines; i++ {
+			fmt.Fprintf(&b, "Reasoning step %02d analyzing layout geometry and scroll metrics.\n\n", i)
+		}
+		return b.String()
+	}
+
+	makeThinkBlock := func(lines int) ToolBlock {
+		return ToolBlock{
+			ID:             "tb-think-1",
+			Kind:           "thinking",
+			Status:         ToolStatusRunning,
+			ActiveThinking: true,
+			Output:         makeReasoningBody(lines),
+		}
+	}
+
+	row := NewMessageRow("m-asst-reason", "t1", RoleAssistant, "", true)
+	row.Tools.Set([]ToolBlock{makeThinkBlock(2)})
+	state.AppendRow(row)
+
+	standRow := NewMessageRow("m-stand-reason", "t2", RoleReasoning, makeReasoningBody(2), true)
+	state.AppendRow(standRow)
+
+	tt := ui.NewTester(func() {
+		ChatView(ChatViewProps{Tokens: testChatTokens(), State: state})
+	}, 760, 560)
+	defer tt.Close()
+	tt.Frame()
+
+	row.Tools.Set([]ToolBlock{makeThinkBlock(14)})
+	standRow.Text.Set(makeReasoningBody(14))
+	tt.Frame()
+	tt.Advance(350 * time.Millisecond)
+	tt.Frame()
+	tt.Frame()
+
+	blkKey := toolBlockDisclosureKey(row, makeThinkBlock(14))
+	blkEnt := state.reasoningScrollState(blkKey)
+	if blkEnt.scroll.MaxY() <= 0 {
+		t.Fatalf("expected inline reasoning block to overflow 148px box, got MaxY=%v", blkEnt.scroll.MaxY())
+	}
+	if math.Abs(float64(blkEnt.scroll.Y()-blkEnt.scroll.MaxY())) > 2 {
+		t.Fatalf("inline reasoning block did not auto-scroll to bottom: Y=%v MaxY=%v", blkEnt.scroll.Y(), blkEnt.scroll.MaxY())
+	}
+
+	standKey := "m-stand-reason-reasoning"
+	standEnt := state.reasoningScrollState(standKey)
+	if standEnt.scroll.MaxY() <= 0 {
+		t.Fatalf("expected standalone reasoning row to overflow 148px box, got MaxY=%v", standEnt.scroll.MaxY())
+	}
+	if math.Abs(float64(standEnt.scroll.Y()-standEnt.scroll.MaxY())) > 2 {
+		t.Fatalf("standalone reasoning row did not auto-scroll to bottom: Y=%v MaxY=%v", standEnt.scroll.Y(), standEnt.scroll.MaxY())
+	}
+
+	blkEnt.scroll.ScrollTo(0, 0)
+	tt.Frame()
+	tt.Frame()
+	if blkEnt.scroll.Y() != 0 {
+		t.Fatalf("expected manual scroll to top (Y=0), got Y=%v", blkEnt.scroll.Y())
+	}
+
+	row.Tools.Set([]ToolBlock{makeThinkBlock(18)})
+	tt.Frame()
+	tt.Frame()
+	if blkEnt.scroll.Y() > 2 {
+		t.Fatalf("auto-scroll yanked user away from top after manual scroll up: Y=%v MaxY=%v", blkEnt.scroll.Y(), blkEnt.scroll.MaxY())
+	}
+
+	blkEnt.scroll.ScrollTo(0, blkEnt.scroll.MaxY())
+	tt.Frame()
+	tt.Frame()
+	row.Tools.Set([]ToolBlock{makeThinkBlock(22)})
+	tt.Frame()
+	tt.Frame()
+	if math.Abs(float64(blkEnt.scroll.Y()-blkEnt.scroll.MaxY())) > 2 {
+		t.Fatalf("auto-scroll did not resume after returning to bottom: Y=%v MaxY=%v", blkEnt.scroll.Y(), blkEnt.scroll.MaxY())
+	}
+	assertReactiveClean(t, tt)
+}

@@ -2,6 +2,7 @@ package chat
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -1067,27 +1068,7 @@ func renderStreamingReasoningRow(
 			},
 		)
 
-		previewScroll := ui.NewScrollState()
-		ui.Watch(func() string {
-			if !isLive() || !open.Get() {
-				return ""
-			}
-			return row.Text.Get()
-		}, func(txt, _ string) {
-			if txt == "" || c == nil {
-				return
-			}
-			maxY := previewScroll.MaxY()
-			if maxY <= 0 || maxY-previewScroll.Y() <= 36 {
-				c.Post(func() {
-					if isLivePeek() && open.Peek() {
-						if my := previewScroll.MaxY(); my > 0 {
-							previewScroll.ScrollTo(0, my)
-						}
-					}
-				})
-			}
-		})
+		previewScroll := bindReasoningAutoScroll(state, key, open, isLive, isLivePeek, row.Text.Get)
 
 		ct := resolveChatTokens(t, state.FontScale.Peek())
 		ui.Column().Role(ui.RoleGroup).Label("Reasoning " + key).Style(s.Width(s.Fill)).Children(func() {
@@ -1612,7 +1593,8 @@ func renderReasoningBlock(
 				s.Overflow(s.Clip),
 				kit.CollapseMotion(),
 			)
-			ui.Box().Style(
+			previewScroll := bindReasoningAutoScroll(state, openKey, open, isLive, isLivePeek, nil)
+			ui.Box().TrackScroll(previewScroll).Style(
 				s.Width(s.Fill),
 				s.Padding(4, 0, 0, 22),
 				s.Dynamic(func() s.Attr {
@@ -1628,6 +1610,59 @@ func renderReasoningBlock(
 			})
 		})
 	})
+}
+
+func bindReasoningAutoScroll(
+	state *SessionState,
+	key string,
+	open *ui.Signal[bool],
+	isLive func() bool,
+	isLivePeek func() bool,
+	contentSig func() string,
+) *ui.ScrollState {
+	ent := state.reasoningScrollState(key)
+	scroll := ent.scroll
+
+	ui.Watch(func() [2]float32 {
+		return [2]float32{scroll.Y(), scroll.MaxY()}
+	}, func(cur, prev [2]float32) {
+		y, maxY := cur[0], cur[1]
+		prevY, prevMaxY := prev[0], prev[1]
+		if maxY <= 0 {
+			ent.autoFollow = true
+			return
+		}
+		if maxY > prevMaxY && y >= prevY-1 && ent.autoFollow && isLivePeek() && open.Peek() {
+			scroll.ScrollTo(0, math.MaxFloat32)
+			return
+		}
+		ent.autoFollow = maxY-y <= 36
+	})
+
+	if isLivePeek() && open.Peek() && ent.autoFollow {
+		scroll.ScrollTo(0, math.MaxFloat32)
+	}
+
+	ui.Watch(open.Get, func(nowOpen, _ bool) {
+		if nowOpen && isLivePeek() && ent.autoFollow {
+			scroll.ScrollTo(0, math.MaxFloat32)
+		}
+	})
+
+	if contentSig != nil {
+		ui.Watch(func() string {
+			if !isLive() || !open.Get() {
+				return ""
+			}
+			return contentSig()
+		}, func(txt, _ string) {
+			if txt != "" && ent.autoFollow {
+				scroll.ScrollTo(0, math.MaxFloat32)
+			}
+		})
+	}
+
+	return scroll
 }
 
 func renderSubagentRunRow(ct chatTokens, state *SessionState, blk ToolBlock) {
