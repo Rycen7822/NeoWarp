@@ -728,7 +728,18 @@ func (sh *Shell) refreshBotCanvasesAsync(sess *chatui.SessionState, botID string
 	if sess == nil || !sess.EnableOpenUI || !sh.hasSurfaceDaemon() {
 		return
 	}
-	cleanBot := firstNonEmptyString(botID, sh.resolveBotIDForSession(sess))
+	cleanBot := strings.TrimSpace(botID)
+	if cleanBot == "" {
+		cleanBot = sh.resolveBotIDForSession(sess)
+	}
+	sh.fetchBotCanvasesAsync(sess, cleanBot)
+}
+
+func (sh *Shell) fetchBotCanvasesAsync(sess *chatui.SessionState, botID string) {
+	if sh == nil || sh.closed.Load() || sh.wb == nil || sh.wb.ade == nil || sess == nil || !sess.EnableOpenUI {
+		return
+	}
+	cleanBot := strings.TrimSpace(botID)
 	if cleanBot == "" && strings.TrimSpace(sess.SessionID) == "" {
 		return
 	}
@@ -780,7 +791,7 @@ func (sh *Shell) persistOpenCanvasAsync(sess *chatui.SessionState, title, openui
 			}
 			sh.upsertCanvasSummary(sess, rec)
 		})
-		sh.refreshBotCanvasesAsync(sess, firstNonEmptyString(rec.BotID, botID))
+		sh.fetchBotCanvasesAsync(sess, firstNonEmptyString(rec.BotID, botID))
 	}()
 }
 
@@ -806,7 +817,7 @@ func (sh *Shell) undoCanvasAsync(sess *chatui.SessionState, canvasID string) {
 			}
 			sh.upsertCanvasSummary(sess, rec)
 		})
-		sh.refreshBotCanvasesAsync(sess, firstNonEmptyString(rec.BotID, botID))
+		sh.fetchBotCanvasesAsync(sess, firstNonEmptyString(rec.BotID, botID))
 	}()
 }
 
@@ -865,7 +876,7 @@ func (sh *Shell) pinCanvasToBoardAsync(sess *chatui.SessionState, canvasID, boar
 				}
 			}
 		})
-		sh.refreshBotCanvasesAsync(sess, firstNonEmptyString(pinned.BotID, botID))
+		sh.fetchBotCanvasesAsync(sess, firstNonEmptyString(pinned.BotID, botID))
 	}()
 }
 
@@ -985,7 +996,7 @@ func (sh *Shell) applyOpenUIPatchFenceAsync(sess *chatui.SessionState, targetID,
 			}
 			sh.upsertCanvasSummary(sess, rec)
 		})
-		sh.refreshBotCanvasesAsync(sess, firstNonEmptyString(rec.BotID, botID))
+		sh.fetchBotCanvasesAsync(sess, firstNonEmptyString(rec.BotID, botID))
 	}()
 }
 
@@ -1038,7 +1049,7 @@ func (sh *Shell) editBoardInCanvas(board bothome.BoardRecord) {
 						}
 						sh.upsertCanvasSummary(sess, existing)
 					})
-					sh.refreshBotCanvasesAsync(sess, botID)
+					sh.fetchBotCanvasesAsync(sess, botID)
 					return
 				}
 				reuseID = existing.ID
@@ -1067,7 +1078,7 @@ func (sh *Shell) editBoardInCanvas(board bothome.BoardRecord) {
 			}
 			sh.upsertCanvasSummary(sess, rec)
 		})
-		sh.refreshBotCanvasesAsync(sess, firstNonEmptyString(rec.BotID, botID))
+		sh.fetchBotCanvasesAsync(sess, firstNonEmptyString(rec.BotID, botID))
 	}()
 }
 
@@ -1525,7 +1536,8 @@ func (sh *Shell) chatActionsFor(sess *chatui.SessionState, coverPaneID string) c
 				sess.ModelID.Set(trimmedModel)
 				lbl := trimmedModel
 				for _, mc := range sess.Models.Peek() {
-					if mc.ModelID == trimmedModel {
+					mcAgent := chatui.CanonicalAgentID(mc.AgentID)
+					if mc.ModelID == trimmedModel && (nextAgent == "" || mcAgent == "" || mcAgent == nextAgent) {
 						if strings.TrimSpace(mc.ModelLabel) != "" {
 							lbl = mc.ModelLabel
 						}
@@ -1650,7 +1662,8 @@ func (sh *Shell) chatActionsFor(sess *chatui.SessionState, coverPaneID string) c
 			}
 			for _, w := range sess.Workers.Peek() {
 				if strings.EqualFold(strings.TrimSpace(w.Status), "running") ||
-					strings.EqualFold(strings.TrimSpace(w.Status), "needs-you") {
+					strings.EqualFold(strings.TrimSpace(w.Status), "needs-you") ||
+					w.NeedsAttention {
 					sh.stopChatWorkerAsync(sess, w.ID)
 				}
 			}

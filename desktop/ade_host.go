@@ -94,7 +94,8 @@ type ADEHost struct {
 	chatResyncInFlight  map[string]bool
 	chatEarly           map[string]*earlyChatBuffer
 	chatResync          map[string]*chatResyncState
-	chatQueueSync       map[string]bool
+	chatQueueSync       map[string]*chatQueueSyncState
+	chatPendingEvents   map[string][]journal.WireEvent
 	chatSyncMu          sync.Mutex
 	chatSync            map[*chatui.SessionState]*chatSessionSyncMeta
 	chatApplyMu         sync.Mutex
@@ -238,9 +239,10 @@ func (h *ADEHost) OpenChatSession(id, title string) *chatui.SessionState {
 		}
 		h.chatDecoders[cleanID] = earlyDec
 	}
+	enqueued := h.enqueueChatEventsLocked(cleanID, st, earlyEvents...)
 	h.mu.Unlock()
-	for _, earlyEv := range earlyEvents {
-		h.applyWireEventToChatSession(st, earlyEv)
+	if enqueued {
+		h.scheduleChatEventDrain(cleanID, st, earlyEvents)
 	}
 	return st
 }
@@ -309,6 +311,7 @@ func (h *ADEHost) CloseChatSession(id string) {
 			delete(h.chatEarly, cleanID)
 			delete(h.chatResync, cleanID)
 			delete(h.chatQueueSync, cleanID)
+			delete(h.chatPendingEvents, cleanID)
 			if len(h.chatSessions) == 0 {
 				h.clearChatMapsLocked()
 				removedLast = true

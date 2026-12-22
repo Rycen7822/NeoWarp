@@ -65,6 +65,7 @@ type PanelConfig struct {
 	ImageLimits      ImageLimits
 	ImageDecoder     func(ctx context.Context, data []byte, limits ImageLimits) (*DecodedImage, error)
 	ImageFileDecoder func(ctx context.Context, nativePath string, limits ImageLimits) (*DecodedImage, error)
+	PostUI           func(func()) bool
 	OnCopy           func(text string) error
 	OnOpenExternal   func(link ResolvedLink) error
 	OnClose          func()
@@ -78,12 +79,17 @@ type PanelState struct {
 	imageLimits  ImageLimits
 	imageDecoder func(ctx context.Context, data []byte, limits ImageLimits) (*DecodedImage, error)
 	imageFileDec func(ctx context.Context, nativePath string, limits ImageLimits) (*DecodedImage, error)
+	postUI       func(func()) bool
 	onCopy       func(string) error
 	onExternal   func(ResolvedLink) error
 	onClose      func()
 	baseFontSize float32
 	baseFontFam  string
 	editorState  *editor.State
+
+	uiCtx     kit.ContextBinder
+	pendingMu sync.Mutex
+	pendingUI func()
 
 	mu            sync.Mutex
 	mode          PreviewMode
@@ -170,6 +176,7 @@ func NewPanelState(cfg PanelConfig) *PanelState {
 		imageLimits:    imgLim,
 		imageDecoder:   imgDec,
 		imageFileDec:   imgFileDec,
+		postUI:         cfg.PostUI,
 		onCopy:         cfg.OnCopy,
 		onExternal:     cfg.OnOpenExternal,
 		onClose:        cfg.OnClose,
@@ -454,10 +461,18 @@ func (ps *PanelState) startImageDecode(
 			ps.previewErr = pErr
 			ps.mu.Unlock()
 
-			ps.imageSrcSig.Set(nil)
-			ps.metaSig.Set("")
-			ps.errSig.Set(pErr)
-			ps.modeSig.Set(ModeError)
+			ps.postOrDeferUI(func() {
+				ps.mu.Lock()
+				stale := gen != ps.decodeGen
+				ps.mu.Unlock()
+				if stale {
+					return
+				}
+				ps.imageSrcSig.Set(nil)
+				ps.metaSig.Set("")
+				ps.errSig.Set(pErr)
+				ps.modeSig.Set(ModeError)
+			})
 			done <- err
 			close(done)
 			return
@@ -473,15 +488,66 @@ func (ps *PanelState) startImageDecode(
 		bm := decoded.Bitmap()
 		ps.mu.Unlock()
 
-		ps.errSig.Set(nil)
-		ps.metaSig.Set(meta)
-		ps.imageSrcSig.Set(bm)
-		ps.modeSig.Set(ModeImage)
+		ps.postOrDeferUI(func() {
+			ps.mu.Lock()
+			stale := gen != ps.decodeGen
+			ps.mu.Unlock()
+			if stale {
+				return
+			}
+			ps.errSig.Set(nil)
+			ps.metaSig.Set(meta)
+			ps.imageSrcSig.Set(bm)
+			ps.modeSig.Set(ModeImage)
+		})
 		done <- nil
 		close(done)
 	}()
 
 	return done
+}
+
+func (ps *PanelState) bindContext(c *ui.Context) func() {
+	ps.pendingMu.Lock()
+	unbind := ps.uiCtx.Bind(c)
+	pending := ps.pendingUI
+	ps.pendingUI = nil
+	ps.pendingMu.Unlock()
+	if pending != nil && !ps.uiCtx.Post(pending) {
+		ps.pendingMu.Lock()
+		if ps.pendingUI == nil {
+			ps.pendingUI = pending
+		}
+		ps.pendingMu.Unlock()
+	}
+	return unbind
+}
+
+func (ps *PanelState) clearPendingUI() {
+	ps.pendingMu.Lock()
+	ps.pendingUI = nil
+	ps.pendingMu.Unlock()
+}
+
+func (ps *PanelState) postOrDeferUI(fn func()) {
+	if fn == nil {
+		return
+	}
+	if ps.uiCtx.Post(fn) {
+		return
+	}
+	if ps.postUI != nil && ps.postUI(fn) {
+		return
+	}
+	ps.pendingMu.Lock()
+	ctx := ps.uiCtx.Live()
+	if ctx == nil {
+		ps.pendingUI = fn
+	}
+	ps.pendingMu.Unlock()
+	if ctx != nil {
+		ctx.Post(fn)
+	}
 }
 
 // ClosePreview cancels any decode, releases pixel buffers and LSP refs, and resets to ModeEmpty.
@@ -545,6 +611,7 @@ func (ps *PanelState) publishFullSignals(
 	truncated bool,
 	pErr *PreviewError,
 ) {
+	ps.clearPendingUI()
 	ps.imageSrcSig.Set(nil)
 	ps.pathSig.Set(path)
 	ps.metaSig.Set(meta)
@@ -732,6 +799,8 @@ func Panel(props PanelProps) ui.Element {
 	if st == nil {
 		st = NewPanelState(PanelConfig{Tokens: t})
 	}
+	unbind := st.bindContext(ui.Current())
+	ui.OnCleanup(unbind)
 
 	title := props.Title
 	if title == "" {

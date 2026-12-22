@@ -938,3 +938,51 @@ func TestStructuredNativePreviewsNotebookCSVSQLiteAndFallback(t *testing.T) {
 	}
 	assertReactiveClean(t, tt)
 }
+
+func TestPreviewC3_AsyncImageDecodePostsToUIThreadAndDropsStale(t *testing.T) {
+	dir := t.TempDir()
+	imgPath := filepath.Join(dir, "tiny.png")
+	if err := os.WriteFile(imgPath, makePNGBytes(t, 4, 4), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	host := workspace.Host{Kind: workspace.HostLocal, ID: "local"}
+	ps := NewPanelState(PanelConfig{
+		Tokens: testTokens(),
+		Host:   host,
+	})
+	defer ps.ClosePreview()
+
+	tt := ui.NewTester(func() {
+		Panel(PanelProps{Tokens: testTokens(), State: ps, Title: "Preview"})
+	}, 640, 480)
+	defer tt.Close()
+	tt.Frame()
+
+	link, err := ResolveLink(imgPath, dir, host, nil)
+	if err != nil {
+		t.Fatalf("ResolveLink: %v", err)
+	}
+	for i := 0; i < 10; i++ {
+		done := ps.OpenImageAsync(context.Background(), link)
+		tt.Frame()
+		if err := <-done; err != nil {
+			t.Fatalf("OpenImageAsync #%d: %v", i, err)
+		}
+	}
+	tt.Frame()
+	if !tt.HasText("4x4 PNG") {
+		t.Fatalf("expected 4x4 PNG badge after posted UI signal update, texts=%v", tt.Texts())
+	}
+
+	done := ps.OpenImageAsync(context.Background(), link)
+	if err := <-done; err != nil {
+		t.Fatalf("OpenImageAsync before ClosePreview: %v", err)
+	}
+	ps.ClosePreview()
+	tt.Frame()
+	if ps.Mode() != ModeEmpty || tt.HasText("4x4 PNG") {
+		t.Fatalf("stale posted image callback overwrote closed preview: mode=%v texts=%v", ps.Mode(), tt.Texts())
+	}
+	assertReactiveClean(t, tt)
+}

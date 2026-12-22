@@ -147,6 +147,7 @@ func (sh *Shell) initWorkbench(ctx context.Context) error {
 		Workspace:      wsMeta,
 		Mapper:         mapper,
 		LSP:            lspMgr,
+		PostUI:         sh.uiCtx.Post,
 		OnCopy:         wb.onCopyText,
 		OnOpenExternal: wb.onExternalOpen,
 		OnClose: func() {
@@ -198,12 +199,13 @@ func (sh *Shell) refreshGitAsync(targetDir, paneID string) {
 		return
 	}
 	wb := sh.wb
+	comp, baseRef, fullDiff := sh.snapshotGitRefreshParams(false)
 	wb.gitRefreshMu.Lock()
 	if wb.gitRefreshTimer != nil {
 		wb.gitRefreshTimer.Stop()
 	}
 	wb.gitRefreshTimer = time.AfterFunc(gitRefreshDebounce, func() {
-		sh.runGitRefresh(targetDir, paneID, false)
+		sh.startGitRefresh(targetDir, paneID, comp, baseRef, fullDiff)
 	})
 	wb.gitRefreshMu.Unlock()
 }
@@ -212,12 +214,25 @@ func (sh *Shell) runGitRefresh(targetDir, paneID string, forceFull bool) {
 	if sh.closed.Load() || sh.wb == nil || strings.TrimSpace(targetDir) == "" {
 		return
 	}
+	comp, baseRef, fullDiff := sh.snapshotGitRefreshParams(forceFull)
+	sh.startGitRefresh(targetDir, paneID, comp, baseRef, fullDiff)
+}
+
+func (sh *Shell) snapshotGitRefreshParams(forceFull bool) (review.ComparisonMode, string, bool) {
 	revState := sh.wb.reviewState
-	gitSvc := sh.wb.gitService
 	comp := revState.ComparisonMode()
 	baseRef := revState.BaseRef()
 	fullDiff := forceFull || (sh.mode != nil && sh.inspector != nil &&
 		sh.mode.Peek() == ModeSplit && sh.inspector.Peek() == PaneReview)
+	return comp, baseRef, fullDiff
+}
+
+func (sh *Shell) startGitRefresh(targetDir, paneID string, comp review.ComparisonMode, baseRef string, fullDiff bool) {
+	if sh.closed.Load() || sh.wb == nil || strings.TrimSpace(targetDir) == "" {
+		return
+	}
+	revState := sh.wb.reviewState
+	gitSvc := sh.wb.gitService
 	ctx := sh.lifeCtx
 	if ctx == nil {
 		ctx = context.Background()
@@ -1947,7 +1962,7 @@ func (sh *Shell) openWarehouseTemplate(templateID, botID, sessionID string, pinD
 			sess.SyncCanvas(rec, true)
 			sh.upsertCanvasSummary(sess, rec)
 		})
-		sh.refreshBotCanvasesAsync(sess, firstNonEmptyString(rec.BotID, cleanBot))
+		sh.fetchBotCanvasesAsync(sess, firstNonEmptyString(rec.BotID, cleanBot))
 	}()
 }
 

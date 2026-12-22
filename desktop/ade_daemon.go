@@ -16,6 +16,7 @@ import (
 
 	"github.com/Rycen7822/NeoWarp/core/chat/journal"
 	"github.com/Rycen7822/NeoWarp/desktop/approvals"
+	chatui "github.com/Rycen7822/NeoWarp/desktop/chat"
 	"github.com/Rycen7822/NeoWarp/platform/ipc"
 	"github.com/Rycen7822/NeoWarp/platform/procutil"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
@@ -741,10 +742,16 @@ type chatResyncState struct {
 	failures    int
 }
 
+type chatQueueSyncState struct {
+	inFlight bool
+	dirty    bool
+}
+
 func (h *ADEHost) clearADEWireAuxLocked() {
 	clear(h.chatEarly)
 	clear(h.chatResync)
 	clear(h.chatQueueSync)
+	clear(h.chatPendingEvents)
 }
 
 func (h *ADEHost) markADEQueueSyncStart(sessID string) bool {
@@ -753,23 +760,75 @@ func (h *ADEHost) markADEQueueSyncStart(sessID string) bool {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.chatQueueSync == nil {
-		h.chatQueueSync = make(map[string]bool)
-	}
-	if h.chatQueueSync[sessID] {
+	if h.closed {
 		return false
 	}
-	h.chatQueueSync[sessID] = true
+	if h.chatQueueSync == nil {
+		h.chatQueueSync = make(map[string]*chatQueueSyncState)
+	}
+	if st := h.chatQueueSync[sessID]; st != nil && st.inFlight {
+		st.dirty = true
+		return false
+	}
+	h.chatQueueSync[sessID] = &chatQueueSyncState{inFlight: true}
 	return true
 }
 
-func (h *ADEHost) markADEQueueSyncDone(sessID string) {
+func (h *ADEHost) finishOrContinueADEQueueSync(
+	sessID string,
+	sess *chatui.SessionState,
+	forceRerun bool,
+) (bool, bool) {
+	if h == nil || sessID == "" {
+		return false, false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	st := h.chatQueueSync[sessID]
+	if st == nil || h.closed {
+		delete(h.chatQueueSync, sessID)
+		return false, false
+	}
+	if cur, ok := h.chatSessions[sessID]; ok && cur != sess {
+		delete(h.chatQueueSync, sessID)
+		return false, false
+	}
+	if st.dirty {
+		st.dirty = false
+		return true, true
+	}
+	if forceRerun {
+		return true, false
+	}
+	delete(h.chatQueueSync, sessID)
+	return false, false
+}
+
+func (h *ADEHost) clearADEQueueSync(sessID string) {
 	if h == nil || sessID == "" {
 		return
 	}
 	h.mu.Lock()
 	delete(h.chatQueueSync, sessID)
 	h.mu.Unlock()
+}
+
+func (h *ADEHost) enqueueChatEventsLocked(
+	sessID string,
+	sess *chatui.SessionState,
+	events ...journal.WireEvent,
+) bool {
+	if h == nil || sess == nil || len(events) == 0 || pendingChatUI.isClosed(sess) {
+		return false
+	}
+	for range events {
+		h.bumpChatLiveEventGen(sess)
+	}
+	if h.chatPendingEvents == nil {
+		h.chatPendingEvents = make(map[string][]journal.WireEvent)
+	}
+	h.chatPendingEvents[sessID] = append(h.chatPendingEvents[sessID], events...)
+	return true
 }
 
 func newChatAppendDecoder() *journal.TextAppendDecoder {
@@ -922,9 +981,10 @@ func (h *ADEHost) handleChatEventNotification(params json.RawMessage) {
 			}
 			h.chatResyncInFlight[sessID] = true
 		}
+		enqueued := h.enqueueChatEventsLocked(sessID, sess, pendingEarly...)
 		h.mu.Unlock()
-		for _, earlyEv := range pendingEarly {
-			h.applyWireEventToChatSession(sess, earlyEv)
+		if enqueued {
+			h.scheduleChatEventDrain(sessID, sess, pendingEarly)
 		}
 		if shouldResync {
 			startLiveGen := h.chatLiveEventGen(sess)
@@ -932,10 +992,13 @@ func (h *ADEHost) handleChatEventNotification(params json.RawMessage) {
 		}
 		return
 	}
+	batch := make([]journal.WireEvent, 0, len(pendingEarly)+1)
+	batch = append(batch, pendingEarly...)
+	batch = append(batch, decoded)
+	enqueued := h.enqueueChatEventsLocked(sessID, sess, batch...)
 	h.mu.Unlock()
 	h.resetChatResyncThrottle(sessID)
-	for _, earlyEv := range pendingEarly {
-		h.applyWireEventToChatSession(sess, earlyEv)
+	if enqueued {
+		h.scheduleChatEventDrain(sessID, sess, batch)
 	}
-	h.applyWireEventToChatSession(sess, decoded)
 }

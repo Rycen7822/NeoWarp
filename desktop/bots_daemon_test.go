@@ -2553,3 +2553,87 @@ func TestBotChatForkOrderOptionPreservationAndBackgroundSnapshots(t *testing.T) 
 			renameCalled.Load(), warehouseListed.Load())
 	}
 }
+
+func TestBotsC3_CreateBotSnapshotsWorkspaceRootOnUIThread(t *testing.T) {
+	loadGhosttyForTest(t)
+
+	var (
+		mu             sync.Mutex
+		gotSessionRoot string
+		createEntered  = make(chan struct{})
+		releaseCreate  = make(chan struct{})
+	)
+	srv := ipc.NewServer(ipc.ServerConfig{ServerName: "c3-create-bot-wsroot"})
+	srv.Register(rpcv1.MethodBotList, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return rpcv1.BotListResult{}, nil
+	})
+	srv.Register(rpcv1.MethodBotCreate, func(_ context.Context, raw json.RawMessage) (any, error) {
+		var p rpcv1.BotCreateParams
+		_ = json.Unmarshal(raw, &p)
+		close(createEntered)
+		<-releaseCreate
+		return rpcv1.BotRecord{ID: "bot-ws-1", Slug: p.Slug, Name: p.Name, Agent: p.Agent}, nil
+	})
+	srv.Register(rpcv1.MethodBotSessionCreate, func(_ context.Context, raw json.RawMessage) (any, error) {
+		var p rpcv1.BotSessionCreateParams
+		_ = json.Unmarshal(raw, &p)
+		mu.Lock()
+		gotSessionRoot = p.WorkspaceDir
+		mu.Unlock()
+		return map[string]any{"ok": true}, nil
+	})
+	defer srv.CloseConnections()
+
+	st := config.DefaultSettings()
+	st.BotsEnabled = true
+	sh, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		TerminalDir: t.TempDir(),
+		Settings:    &st,
+		ConnFactory: pipeConnFactory,
+		InitialMode: ModeTerminal,
+		DaemonDialer: func(_ context.Context, _ ipc.Endpoint, cfg ipc.ClientConfig) (*ipc.Client, error) {
+			c1, c2 := net.Pipe()
+			go func() { _ = srv.ServeConn(context.Background(), c2) }()
+			return ipc.NewClient(c1, cfg), nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	tt := ui.NewTester(sh.View, 960, 720)
+	defer tt.Close()
+	tt.Frame()
+
+	ep := ipc.Endpoint{Kind: ipc.TransportUnixSocket, Address: "inproc-c3-wsroot"}
+	if _, err := sh.ADE().ConnectDaemon(context.Background(), &ep); err != nil {
+		t.Fatalf("ConnectDaemon: %v", err)
+	}
+	sh.wb.reviewState = nil
+	expectedRoot := filepath.Join(t.TempDir(), "snap-root")
+	sh.activeCWD.Set(expectedRoot)
+
+	mod := sh.ensureBotsModule()
+	mod.Actions.CreateBot(botsui.CreateBotRequest{Name: "Snap Bot", Agent: "codex"})
+	<-createEntered
+	for i := 0; i < 10; i++ {
+		sh.activeCWD.Set(filepath.Join(t.TempDir(), fmt.Sprintf("mut-%d", i)))
+	}
+	close(releaseCreate)
+
+	if !waitUntilFrame(tt, 2*time.Second, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return gotSessionRoot != ""
+	}) {
+		t.Fatal("BotSessionCreate was not called")
+	}
+	mu.Lock()
+	got := gotSessionRoot
+	mu.Unlock()
+	if got != expectedRoot {
+		t.Fatalf("BotSessionCreate workspace_dir = %q, want snapshotted %q", got, expectedRoot)
+	}
+}

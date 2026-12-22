@@ -2958,3 +2958,511 @@ func TestChatDaemonC2_HydrationGuardNonDestructiveErrorsOptionRollbackAndSendAll
 		t.Fatal("jumpToOutlineAsync blocked on closed session")
 	}
 }
+
+func TestChatWiringC3_DockHandoffRollbacksAndNeedsAttentionWorkers(t *testing.T) {
+	loadGhosttyForTest(t)
+
+	var (
+		mu             sync.Mutex
+		handoffCalls   int
+		failUpdate     bool
+		stoppedWorkers []string
+	)
+	srv := ipc.NewServer(ipc.ServerConfig{ServerName: "c3-dock-workers"})
+	srv.Register(rpcv1.MethodChatSessionHandoff, func(_ context.Context, _ json.RawMessage) (any, error) {
+		mu.Lock()
+		handoffCalls++
+		mu.Unlock()
+		return map[string]any{"ok": true}, nil
+	})
+	srv.Register(rpcv1.MethodChatSessionUpdate, func(_ context.Context, _ json.RawMessage) (any, error) {
+		mu.Lock()
+		shouldFail := failUpdate
+		mu.Unlock()
+		if shouldFail {
+			return nil, errors.New("rejected option update")
+		}
+		return map[string]any{"ok": true}, nil
+	})
+	srv.Register(rpcv1.MethodChatModelsList, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{
+			"default_model": "claude-sonnet-4",
+			"models": []map[string]any{
+				{"id": "claude-sonnet-4", "display_name": "Claude Sonnet 4", "supports_fast": true},
+			},
+		}, nil
+	})
+	srv.Register(rpcv1.MethodBotOrchWorkerStop, func(_ context.Context, raw json.RawMessage) (any, error) {
+		var p map[string]any
+		_ = json.Unmarshal(raw, &p)
+		if id, ok := p["worker_id"].(string); ok {
+			mu.Lock()
+			stoppedWorkers = append(stoppedWorkers, id)
+			mu.Unlock()
+		}
+		return map[string]any{"ok": true}, nil
+	})
+	defer srv.CloseConnections()
+
+	sh, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		TerminalDir: t.TempDir(),
+		ConnFactory: pipeConnFactory,
+		InitialMode: ModeTerminal,
+		DaemonDialer: func(_ context.Context, _ ipc.Endpoint, cfg ipc.ClientConfig) (*ipc.Client, error) {
+			c1, c2 := net.Pipe()
+			go func() { _ = srv.ServeConn(context.Background(), c2) }()
+			return ipc.NewClient(c1, cfg), nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	tt := ui.NewTester(sh.View, 1280, 760)
+	defer tt.Close()
+	tt.Frame()
+
+	ep := ipc.Endpoint{Kind: ipc.TransportUnixSocket, Address: "inproc-c3-dock"}
+	if _, err := sh.ADE().ConnectDaemon(context.Background(), &ep); err != nil {
+		t.Fatalf("ConnectDaemon: %v", err)
+	}
+
+	tabID := sh.OpenChatTab("C3 Dock Test")
+	sess := sh.ChatSessionForTab(tabID)
+	sess.AgentID.Set("codex")
+	sess.AgentLabel.Set("Codex")
+	sess.ModelID.Set("o3")
+	sess.ModelLabel.Set("o3")
+	sess.PermissionMode.Set(chatui.PermissionAsk)
+	sess.PlanMode.Set(true)
+	sess.ThreadGoal.Set("Ship release")
+	sess.ModelsAgent.Set("claude")
+	sess.Models.Set([]chatui.ModelChoice{{
+		AgentID:    "claude",
+		AgentLabel: "Claude",
+		ModelID:    "claude-sonnet-4",
+		ModelLabel: "Claude Sonnet 4",
+	}})
+	tt.Frame()
+
+	if err := tt.Click("Model selector"); err != nil {
+		t.Fatalf("click Model selector: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Agent claude"); err != nil {
+		t.Fatalf("click Agent claude: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Model Claude Sonnet 4"); err != nil {
+		t.Fatalf("click Model Claude Sonnet 4: %v", err)
+	}
+	tt.Frame()
+	if !waitUntilFrame(tt, 2*time.Second, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return handoffCalls == 1
+	}) {
+		t.Fatal("Model Picker codex -> claude did not invoke chat.session.handoff")
+	}
+
+	mu.Lock()
+	failUpdate = true
+	mu.Unlock()
+
+	if err := tt.Click("Permission mode picker"); err != nil {
+		t.Fatalf("click Permission mode picker: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Permission auto"); err != nil {
+		t.Fatalf("click Permission auto: %v", err)
+	}
+	tt.Frame()
+	if !waitUntilFrame(tt, 2*time.Second, func() bool { return sess.Notice.Peek() != "" }) {
+		t.Fatal("expected failure notice for rejected permission update")
+	}
+	if got := sess.PermissionMode.Peek(); got != chatui.PermissionAsk {
+		t.Fatalf("PermissionMode did not roll back to ask: got %q", got)
+	}
+
+	sess.Notice.Set("")
+	tt.Frame()
+	if err := tt.Click("Toggle plan mode"); err != nil {
+		t.Fatalf("click Toggle plan mode: %v", err)
+	}
+	tt.Frame()
+	if !waitUntilFrame(tt, 2*time.Second, func() bool { return sess.Notice.Peek() != "" }) {
+		t.Fatal("expected failure notice for rejected plan_mode update")
+	}
+	if !sess.PlanMode.Peek() {
+		t.Fatal("PlanMode did not roll back to true")
+	}
+
+	sess.Notice.Set("")
+	tt.Frame()
+	if err := tt.Click("Clear thread goal"); err != nil {
+		t.Fatalf("click Clear thread goal: %v", err)
+	}
+	tt.Frame()
+	if !waitUntilFrame(tt, 2*time.Second, func() bool { return sess.Notice.Peek() != "" }) {
+		t.Fatal("expected failure notice for rejected thread_goal update")
+	}
+	if got := sess.ThreadGoal.Peek(); got != "Ship release" {
+		t.Fatalf("ThreadGoal did not roll back to Ship release: got %q", got)
+	}
+
+	sess.Workers.Set([]chatui.WorkerEntry{
+		{ID: "w-need", Name: "Reviewer", Status: "needs-you", NeedsAttention: true, Summary: "waiting approval"},
+		{ID: "w-wait", Name: "Helper", Status: "waiting", NeedsAttention: true, Summary: "needs input"},
+	})
+	tt.Frame()
+	if err := tt.Click("Worker dock roster"); err != nil {
+		t.Fatalf("click Worker dock roster: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Stop worker w-need"); err != nil {
+		t.Fatalf("click Stop worker w-need: %v", err)
+	}
+	tt.Frame()
+	ws := sess.Workers.Peek()
+	if ws[0].Status != "stopped" || ws[0].NeedsAttention {
+		t.Fatalf("stopped worker retained NeedsAttention: %+v", ws[0])
+	}
+	if _, ok := tt.Find("Stop worker w-need"); ok {
+		t.Fatal("Stop button remained visible for stopped worker")
+	}
+	if err := tt.Click("Stop all workers"); err != nil {
+		t.Fatalf("click Stop all workers: %v", err)
+	}
+	tt.Frame()
+	ws = sess.Workers.Peek()
+	if ws[1].Status != "stopped" || ws[1].NeedsAttention {
+		t.Fatalf("Stop all workers skipped NeedsAttention waiting worker: %+v", ws[1])
+	}
+	if !waitUntilFrame(tt, 2*time.Second, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(stoppedWorkers) >= 2
+	}) {
+		t.Fatal("expected worker stop RPCs for both w-need and w-wait")
+	}
+}
+
+func TestChatWiringC3_OpenChatSessionEarlyOrderAndQueueSyncLiveGen(t *testing.T) {
+	ctx := context.Background()
+	var (
+		postMu    sync.Mutex
+		uiQueue   []func()
+		e1Posted  = make(chan struct{})
+		e2Posted  = make(chan struct{})
+		postCount int
+	)
+
+	srv := ipc.NewServer(ipc.ServerConfig{ServerName: "c3-early-order"})
+	srv.Register(rpcv1.MethodChatSubscribe, func(rctx context.Context, raw json.RawMessage) (any, error) {
+		var p struct {
+			SessionID string `json:"session_id"`
+		}
+		_ = json.Unmarshal(raw, &p)
+		_ = srv.SubscribeConn(rctx, "chat:"+p.SessionID)
+		return map[string]any{"ok": true}, nil
+	})
+	defer srv.CloseConnections()
+
+	ade, err := NewADEHost(ADEHostConfig{
+		DataDir: t.TempDir(),
+		ApprovalsPostUI: func(fn func()) bool {
+			postMu.Lock()
+			postCount++
+			n := postCount
+			uiQueue = append(uiQueue, fn)
+			postMu.Unlock()
+			if n == 1 {
+				close(e1Posted)
+				<-e2Posted
+			} else if n == 2 {
+				close(e2Posted)
+			}
+			return true
+		},
+		DaemonDialer: func(_ context.Context, _ ipc.Endpoint, cfg ipc.ClientConfig) (*ipc.Client, error) {
+			c1, c2 := net.Pipe()
+			go func() { _ = srv.ServeConn(context.Background(), c2) }()
+			return ipc.NewClient(c1, cfg), nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewADEHost: %v", err)
+	}
+	defer func() { _ = ade.Close(ctx) }()
+
+	ep := ipc.Endpoint{Kind: ipc.TransportUnixSocket, Address: "inproc-c3-early"}
+	cli, err := ade.ConnectDaemon(ctx, &ep)
+	if err != nil {
+		t.Fatalf("ConnectDaemon: %v", err)
+	}
+	const sessID = "s-early-fifo"
+	_ = cli.Call(ctx, rpcv1.MethodChatSubscribe, map[string]any{"session_id": sessID}, nil)
+
+	_ = srv.NotifyTopic("chat:"+sessID, rpcv1.MethodChatEvent, map[string]any{
+		"session_id": sessID,
+		"event": journal.WireEvent{
+			Type:        journal.WireEventBatch,
+			Epoch:       "ep-1",
+			TurnRunning: true,
+			Items: []journal.WireItem{{
+				ItemID: "m1", TurnItemID: "t1", Kind: journal.ItemKindMessage,
+				Role: "assistant", LifecycleState: "running", Text: "Hello",
+			}},
+		},
+	})
+	_ = srv.NotifyTopic("chat:"+sessID, rpcv1.MethodChatEvent, map[string]any{
+		"session_id": sessID,
+		"event": journal.WireEvent{
+			Type:        journal.WireEventBatch,
+			Epoch:       "ep-1",
+			TurnRunning: true,
+			Items: []journal.WireItem{{
+				ItemID: "m1", TurnItemID: "t1", Kind: journal.ItemKindMessage,
+				Role: "assistant", LifecycleState: "running",
+				TextAppend: &journal.TextAppend{From: len("Hello"), Text: " middle"},
+			}},
+		},
+	})
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		ade.mu.Lock()
+		n := 0
+		if b := ade.chatEarly[sessID]; b != nil {
+			n = len(b.events)
+		}
+		ade.mu.Unlock()
+		if n == 2 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	go func() {
+		<-e1Posted
+		_ = srv.NotifyTopic("chat:"+sessID, rpcv1.MethodChatEvent, map[string]any{
+			"session_id": sessID,
+			"event": journal.WireEvent{
+				Type:        journal.WireEventBatch,
+				Epoch:       "ep-1",
+				TurnRunning: false,
+				Items: []journal.WireItem{{
+					ItemID: "m1", TurnItemID: "t1", Kind: journal.ItemKindMessage,
+					Role: "assistant", LifecycleState: "completed",
+					TextAppend: &journal.TextAppend{From: len("Hello middle"), Text: " end"},
+				}},
+			},
+		})
+	}()
+
+	st := ade.OpenChatSession(sessID, "FIFO")
+	postMu.Lock()
+	fns := append([]func(){}, uiQueue...)
+	postMu.Unlock()
+	for _, fn := range fns {
+		fn()
+	}
+	row := st.Row("m1")
+	if row == nil || row.Text.Peek() != "Hello middle end" || st.Busy.Peek() {
+		t.Fatalf("early/live event order broken: row=%v busy=%v", row, st.Busy.Peek())
+	}
+
+	qListEntered := make(chan struct{})
+	releaseQList := make(chan struct{})
+	var (
+		qMu        sync.Mutex
+		qListCalls int
+		getCalls   int
+	)
+	qSrv := ipc.NewServer(ipc.ServerConfig{ServerName: "c3-qsync"})
+	qSrv.Register(rpcv1.MethodChatSubscribe, func(rctx context.Context, raw json.RawMessage) (any, error) {
+		var p struct {
+			SessionID string `json:"session_id"`
+		}
+		_ = json.Unmarshal(raw, &p)
+		_ = qSrv.SubscribeConn(rctx, "chat:"+p.SessionID)
+		return map[string]any{"ok": true}, nil
+	})
+	qSrv.Register(rpcv1.MethodChatSessionGet, func(_ context.Context, _ json.RawMessage) (any, error) {
+		qMu.Lock()
+		getCalls++
+		n := getCalls
+		qMu.Unlock()
+		if n == 1 {
+			return map[string]any{"queue_pause": map[string]any{"paused": true, "reason": "failed"}}, nil
+		}
+		return map[string]any{"queue_pause": map[string]any{"paused": false}}, nil
+	})
+	qSrv.Register(rpcv1.MethodChatQueueList, func(_ context.Context, _ json.RawMessage) (any, error) {
+		qMu.Lock()
+		qListCalls++
+		n := qListCalls
+		qMu.Unlock()
+		if n == 1 {
+			close(qListEntered)
+			<-releaseQList
+			return map[string]any{
+				"queue_revision": "rev-1",
+				"cards":          []map[string]any{{"message_id": "m1", "payload_json": `{"text":"queued msg"}`}},
+			}, nil
+		}
+		return map[string]any{"queue_revision": "rev-2", "cards": []map[string]any{}}, nil
+	})
+	defer qSrv.CloseConnections()
+
+	var (
+		qPostMu  sync.Mutex
+		qUIQueue []func()
+	)
+	drainQUI := func() {
+		qPostMu.Lock()
+		fns := qUIQueue
+		qUIQueue = nil
+		qPostMu.Unlock()
+		for _, fn := range fns {
+			fn()
+		}
+	}
+	qADE, err := NewADEHost(ADEHostConfig{
+		DataDir: t.TempDir(),
+		ApprovalsPostUI: func(fn func()) bool {
+			qPostMu.Lock()
+			qUIQueue = append(qUIQueue, fn)
+			qPostMu.Unlock()
+			return true
+		},
+		DaemonDialer: func(_ context.Context, _ ipc.Endpoint, cfg ipc.ClientConfig) (*ipc.Client, error) {
+			c1, c2 := net.Pipe()
+			go func() { _ = qSrv.ServeConn(context.Background(), c2) }()
+			return ipc.NewClient(c1, cfg), nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewADEHost qADE: %v", err)
+	}
+	defer func() { _ = qADE.Close(ctx) }()
+
+	qEp := ipc.Endpoint{Kind: ipc.TransportUnixSocket, Address: "inproc-c3-qsync"}
+	qCli, err := qADE.ConnectDaemon(ctx, &qEp)
+	if err != nil {
+		t.Fatalf("ConnectDaemon qADE: %v", err)
+	}
+	_ = qCli.Call(ctx, rpcv1.MethodChatSubscribe, map[string]any{"session_id": "s-qsync-c3"}, nil)
+
+	qSess := qADE.OpenChatSession("s-qsync-c3", "Queue Sync")
+	qSess.Queue.Set([]chatui.QueuedMessage{{ID: "m1", Text: "queued msg"}})
+
+	_ = qSrv.NotifyTopic("chat:s-qsync-c3", rpcv1.MethodChatEvent, map[string]any{
+		"session_id": "s-qsync-c3",
+		"event": journal.WireEvent{
+			Type: journal.WireEventBatch, Epoch: "ep-1", TurnRunning: false,
+			Items: []journal.WireItem{{ItemID: "t1", Kind: journal.ItemKindTurn, LifecycleState: "failed"}},
+		},
+	})
+	waitUntil(t, func() bool {
+		drainQUI()
+		select {
+		case <-qListEntered:
+			return true
+		default:
+			return false
+		}
+	})
+
+	_ = qSrv.NotifyTopic("chat:s-qsync-c3", rpcv1.MethodChatEvent, map[string]any{
+		"session_id": "s-qsync-c3",
+		"event": journal.WireEvent{
+			Type: journal.WireEventBatch, Epoch: "ep-1", TurnRunning: true,
+			Items: []journal.WireItem{{
+				ItemID: "m1", TurnItemID: "t2", Kind: journal.ItemKindMessage,
+				Role: "user", LifecycleState: "completed", Text: "queued msg",
+			}},
+		},
+	})
+	waitUntil(t, func() bool {
+		drainQUI()
+		return len(qSess.Queue.Peek()) == 0
+	})
+	close(releaseQList)
+
+	waitUntil(t, func() bool {
+		drainQUI()
+		qMu.Lock()
+		calls := qListCalls
+		qMu.Unlock()
+		return calls >= 2 && !qSess.QueuePause.Peek().Paused
+	})
+	drainQUI()
+	if len(qSess.Queue.Peek()) != 0 || qSess.QueuePause.Peek().Paused {
+		t.Fatalf("stale queue sync resurrected queue/pause: queue=%+v pause=%+v",
+			qSess.Queue.Peek(), qSess.QueuePause.Peek())
+	}
+}
+
+func TestChatWiringC3_OffUIThreadRefreshCanvasAndGitTimerRace(t *testing.T) {
+	loadGhosttyForTest(t)
+
+	srv := ipc.NewServer(ipc.ServerConfig{ServerName: "c3-offui-canvas"})
+	srv.Register(rpcv1.MethodCanvasCreate, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{
+			"id": "c-1", "bot_id": "bot-1", "session_id": "bot-bot-1-default",
+			"title": "Demo", "openui_source": `root = Text("hi")`,
+		}, nil
+	})
+	srv.Register(rpcv1.MethodCanvasList, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"canvases": []bothome.CanvasSummary{}}, nil
+	})
+	defer srv.CloseConnections()
+
+	sh, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		TerminalDir: t.TempDir(),
+		ConnFactory: pipeConnFactory,
+		InitialMode: ModeTerminal,
+		DaemonDialer: func(_ context.Context, _ ipc.Endpoint, cfg ipc.ClientConfig) (*ipc.Client, error) {
+			c1, c2 := net.Pipe()
+			go func() { _ = srv.ServeConn(context.Background(), c2) }()
+			return ipc.NewClient(c1, cfg), nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	tt := ui.NewTester(sh.View, 1280, 760)
+	defer tt.Close()
+	tt.Frame()
+
+	sh.ADE().EnableBots(nil)
+	ep := ipc.Endpoint{Kind: ipc.TransportUnixSocket, Address: "inproc-c3-offui"}
+	if _, err := sh.ADE().ConnectDaemon(context.Background(), &ep); err != nil {
+		t.Fatalf("ConnectDaemon: %v", err)
+	}
+
+	tabID := sh.OpenBotChatTab("bot-1", "default", "Bot 1", true)
+	sess := sh.ChatSessionForTab(tabID)
+	tt.Frame()
+
+	for i := 0; i < 10; i++ {
+		sess.OnCanvasPersistOpen("", "Demo", `root = Text("hi")`)
+		sess.BotHomeName.Set("Bot-" + string(rune('A'+i)))
+		time.Sleep(2 * time.Millisecond)
+	}
+	sh.OpenBotDiffReview("", "", true)
+	for i := 0; i < 40; i++ {
+		if i%2 == 0 {
+			sh.SetMode(ModeTerminal)
+		} else {
+			sh.SetMode(ModeSplit)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	tt.Frame()
+}

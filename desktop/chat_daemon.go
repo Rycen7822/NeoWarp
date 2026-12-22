@@ -1632,6 +1632,7 @@ func (sh *Shell) stopChatWorkerAsync(sess *chatui.SessionState, workerID string)
 	for i := range workers {
 		if workers[i].ID == cleanID {
 			workers[i].Status = "stopped"
+			workers[i].NeedsAttention = false
 			break
 		}
 	}

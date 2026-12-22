@@ -590,10 +590,11 @@ func renderUnifiedComposerTray(
 }
 
 func clearThreadGoal(state *SessionState, actions ChatActions) {
-	state.ThreadGoal.Set("")
-	if actions != nil {
+	if chatActionAvailable(actions, func(cb *CallbackActions) bool { return cb.OnClearGoal != nil }) {
 		actions.ClearGoal()
+		return
 	}
+	state.ThreadGoal.Set("")
 }
 
 func renderTrayGoalSection(t kit.Tokens, state *SessionState, actions ChatActions) {
@@ -1900,10 +1901,11 @@ func renderComposerToolbar(
 			}, ui.Placement{Side: ui.SideTop, Align: s.Start, Offset: 6})
 
 			exitPlan := func() {
-				state.PlanMode.Set(false)
-				if actions != nil {
+				if chatActionAvailable(actions, func(cb *CallbackActions) bool { return cb.OnSetPlanMode != nil }) {
 					actions.SetPlanMode(false)
+					return
 				}
+				state.PlanMode.Set(false)
 			}
 			clearGoal := func() { clearThreadGoal(state, actions) }
 
@@ -2203,11 +2205,12 @@ func renderPermissionPopover(
 				s.Hover(s.Background(dynCT.HoverBG)),
 			)
 			row.OnClick(func() {
-				state.PermissionMode.Set(mode)
 				permOpen.Set(false)
-				if actions != nil {
+				if chatActionAvailable(actions, func(cb *CallbackActions) bool { return cb.OnSetPermissionMode != nil }) {
 					actions.SetPermissionMode(mode)
+					return
 				}
+				state.PermissionMode.Set(mode)
 			})
 			row.Children(func() {
 				dotFill := s.Transparent
@@ -2332,10 +2335,17 @@ func renderModelPickerPopover(
 	}
 
 	commitOption := func(browseAgent string, opt modelOptionEntry) {
+		hasSetModel := chatActionAvailable(actions, func(cb *CallbackActions) bool { return cb.OnSetModel != nil })
 		if opt.isDefault {
 			nextFast := state.FastMode.Peek()
 			if browseAgent != effectiveAgentID(state.AgentID.Peek()) {
 				nextFast = false
+			}
+			modelFilter.Set("")
+			modelOpen.Set(false)
+			if hasSetModel {
+				actions.SetModel(browseAgent, "", "", nextFast)
+				return
 			}
 			state.AgentID.Set(browseAgent)
 			state.AgentLabel.Set(AgentDisplayName(browseAgent))
@@ -2343,11 +2353,6 @@ func renderModelPickerPopover(
 			state.ModelLabel.Set("Default")
 			state.Effort.Set("")
 			state.FastMode.Set(nextFast)
-			modelFilter.Set("")
-			modelOpen.Set(false)
-			if actions != nil {
-				actions.SetModel(browseAgent, "", "", nextFast)
-			}
 			return
 		}
 		choice := opt.choice
@@ -2362,17 +2367,18 @@ func renderModelPickerPopover(
 			nextEff = ""
 		}
 		nextFast := state.FastMode.Peek() && choice.SupportsFast
+		modelFilter.Set("")
+		modelOpen.Set(false)
+		if hasSetModel {
+			actions.SetModel(nextAgent, choice.ModelID, nextEff, nextFast)
+			return
+		}
 		state.AgentID.Set(nextAgent)
 		state.AgentLabel.Set(AgentDisplayName(nextAgent))
 		state.ModelID.Set(choice.ModelID)
 		state.ModelLabel.Set(opt.label)
 		state.Effort.Set(nextEff)
 		state.FastMode.Set(nextFast)
-		modelFilter.Set("")
-		modelOpen.Set(false)
-		if actions != nil {
-			actions.SetModel(nextAgent, choice.ModelID, nextEff, nextFast)
-		}
 	}
 
 	handleModelKey := func(key ui.Key, mods ui.Modifiers) bool {
@@ -2707,10 +2713,11 @@ func renderModelPickerPopover(
 					if strings.TrimSpace(state.Effort.Peek()) == level {
 						return
 					}
-					state.Effort.Set(level)
-					if actions != nil {
+					if chatActionAvailable(actions, func(cb *CallbackActions) bool { return cb.OnSetModel != nil }) {
 						actions.SetModel(state.AgentID.Peek(), state.ModelID.Peek(), level, state.FastMode.Peek())
+						return
 					}
+					state.Effort.Set(level)
 				})
 			}
 			if spec.showFast {
@@ -2719,10 +2726,11 @@ func renderModelPickerPopover(
 				}
 				toggleFast := func() {
 					next := !state.FastMode.Peek()
-					state.FastMode.Set(next)
-					if actions != nil {
+					if chatActionAvailable(actions, func(cb *CallbackActions) bool { return cb.OnSetModel != nil }) {
 						actions.SetModel(state.AgentID.Peek(), state.ModelID.Peek(), state.Effort.Peek(), next)
+						return
 					}
+					state.FastMode.Set(next)
 				}
 				fastBtn := ui.Row().Role(ui.RoleButton).Label("Toggle Fast mode").Focusable().Style(
 					s.Height(24),

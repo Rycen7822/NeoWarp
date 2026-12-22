@@ -1349,142 +1349,199 @@ func parseWireTurnPauseReason(it journal.WireItem) (string, bool) {
 	}
 }
 
+const maxStaleQueueSyncReruns = 2
+
 func (h *ADEHost) syncChatQueueAndPauseAsync(sess *chatui.SessionState) {
 	if sess == nil {
+		return
+	}
+	sessID := strings.TrimSpace(sess.SessionID)
+	if sessID == "" {
 		return
 	}
 	client := h.DaemonClient()
 	if client == nil || client.Closed() {
 		return
 	}
-	if !h.markADEQueueSyncStart(sess.SessionID) {
+	if !h.markADEQueueSyncStart(sessID) {
 		return
 	}
+	startGen := h.chatLiveEventGen(sess)
 	go func() {
-		defer h.markADEQueueSyncDone(sess.SessionID)
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-
-		var snap wireSessionSnapshot
-		hasSnap := client.Call(ctx, rpcv1.MethodChatSessionGet, map[string]any{"session_id": sess.SessionID}, &snap) == nil
-
-		var qRes struct {
-			QueueRevision string `json:"queue_revision"`
-			Cards         []struct {
-				MessageID    string `json:"message_id"`
-				State        string `json:"state"`
-				DeliveryMode string `json:"delivery_mode"`
-				HoldReason   string `json:"hold_reason"`
-				TargetAgent  string `json:"target_agent"`
-				PayloadJSON  string `json:"payload_json"`
-			} `json:"cards"`
-		}
-		hasQueue := client.Call(ctx, rpcv1.MethodChatQueueList, map[string]any{"session_id": sess.SessionID}, &qRes) == nil
-		if !hasSnap && !hasQueue {
-			return
-		}
-		var items []chatui.QueuedMessage
-		if hasQueue {
-			items = make([]chatui.QueuedMessage, 0, len(qRes.Cards))
-			for _, c := range qRes.Cards {
-				items = append(items, chatui.QueuedMessage{
-					ID:           c.MessageID,
-					Text:         extractJSONTextField(c.PayloadJSON),
-					TargetAgent:  c.TargetAgent,
-					DeliveryMode: chatui.DeliveryMode(c.DeliveryMode),
-					State:        c.State,
-					HoldReason:   c.HoldReason,
-				})
+		staleReruns := 0
+		for {
+			nextClient := h.DaemonClient()
+			if nextClient == nil || nextClient.Closed() || pendingChatUI.isClosed(sess) {
+				h.clearADEQueueSync(sessID)
+				return
 			}
+			stale := h.runChatQueueSyncOnce(nextClient, sess, startGen)
+			wantRerun := stale && staleReruns < maxStaleQueueSyncReruns
+			rerun, fromDirty := h.finishOrContinueADEQueueSync(sessID, sess, wantRerun)
+			if !rerun {
+				return
+			}
+			if fromDirty {
+				staleReruns = 0
+			} else {
+				staleReruns++
+			}
+			startGen = h.chatLiveEventGen(sess)
 		}
-		rev := strings.TrimSpace(qRes.QueueRevision)
-		qp, hasPause := parseQueuePauseSnapshot(snap.QueuePause, snap.State.QueuePauseJSON)
-		h.applyChatSessionUpdate(sess, func() {
-			if hasQueue {
-				sess.Queue.Set(items)
-				if sess.QueueRevision != nil {
-					sess.QueueRevision.Set(rev)
-				}
-			}
-			if hasSnap && hasPause {
-				sess.QueuePause.Set(qp)
-			}
-		})
 	}()
 }
 
-func (h *ADEHost) applyWireEventToChatSession(sess *chatui.SessionState, ev journal.WireEvent) {
-	if sess != nil && pendingChatUI.isClosed(sess) {
-		return
+func (h *ADEHost) runChatQueueSyncOnce(
+	client *ipc.Client,
+	sess *chatui.SessionState,
+	startGen uint64,
+) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	var snap wireSessionSnapshot
+	hasSnap := client.Call(ctx, rpcv1.MethodChatSessionGet, map[string]any{"session_id": sess.SessionID}, &snap) == nil
+
+	var qRes struct {
+		QueueRevision string `json:"queue_revision"`
+		Cards         []struct {
+			MessageID    string `json:"message_id"`
+			State        string `json:"state"`
+			DeliveryMode string `json:"delivery_mode"`
+			HoldReason   string `json:"hold_reason"`
+			TargetAgent  string `json:"target_agent"`
+			PayloadJSON  string `json:"payload_json"`
+		} `json:"cards"`
 	}
-	h.bumpChatLiveEventGen(sess)
-	lifecycleChanged := !ev.TurnRunning
-	promptEvent := false
-	turnEvent := false
-	var drainedUserIDs []string
-	pauseReason := ""
-	pauseUsageLimit := false
-	for _, it := range ev.Items {
-		if it.Kind == journal.ItemKindApproval || it.Kind == journal.ItemKindQuestion {
-			lifecycleChanged = true
-			promptEvent = true
-		} else if it.Kind == journal.ItemKindTurn {
-			lifecycleChanged = true
-			turnEvent = true
-		}
-		if it.Kind == journal.ItemKindMessage && it.Role == "user" && strings.TrimSpace(it.ItemID) != "" {
-			drainedUserIDs = append(drainedUserIDs, strings.TrimSpace(it.ItemID))
-		}
-		if reason, usageLimit := parseWireTurnPauseReason(it); reason != "" {
-			pauseReason = reason
-			pauseUsageLimit = usageLimit
-		}
+	hasQueue := client.Call(ctx, rpcv1.MethodChatQueueList, map[string]any{"session_id": sess.SessionID}, &qRes) == nil
+	if !hasSnap && !hasQueue {
+		return false
 	}
-	usage := parseWireContextUsage(ev.ContextUsageJSON)
-	planSteps, hasPlan := parseWirePlanSteps(ev.PlanJSON)
-	activity := h.wireActivityLabel(ev)
-	update := func() {
-		for _, it := range ev.Items {
-			applyWireItemToChatSession(sess, it)
-		}
-		if len(drainedUserIDs) > 0 {
-			curQ := sess.Queue.Peek()
-			if len(curQ) > 0 {
-				nextQ := slices.DeleteFunc(slices.Clone(curQ), func(q chatui.QueuedMessage) bool {
-					return slices.Contains(drainedUserIDs, q.ID)
-				})
-				if len(nextQ) != len(curQ) {
-					sess.Queue.Set(nextQ)
-				}
-			}
-		}
-		if usage != nil {
-			sess.ContextUsage.Set(usage)
-		}
-		if hasPlan {
-			sess.PlanSteps.Set(planSteps)
-		}
-		if pauseReason != "" && len(sess.Queue.Peek()) > 0 {
-			sess.QueuePause.Set(chatui.QueuePauseState{
-				Paused:     true,
-				Reason:     pauseReason,
-				UsageLimit: pauseUsageLimit,
+	if pendingChatUI.isClosed(sess) {
+		return false
+	}
+	if h.chatLiveEventGen(sess) > startGen {
+		return true
+	}
+	var items []chatui.QueuedMessage
+	if hasQueue {
+		items = make([]chatui.QueuedMessage, 0, len(qRes.Cards))
+		for _, c := range qRes.Cards {
+			items = append(items, chatui.QueuedMessage{
+				ID:           c.MessageID,
+				Text:         extractJSONTextField(c.PayloadJSON),
+				TargetAgent:  c.TargetAgent,
+				DeliveryMode: chatui.DeliveryMode(c.DeliveryMode),
+				State:        c.State,
+				HoldReason:   c.HoldReason,
 			})
 		}
-		if !ev.TurnRunning {
-			settleChatSessionStreamingRows(sess, pauseReason == "stopped")
-		} else {
-			sess.Busy.Set(true)
-			if activity != "" {
-				sess.ActivityLine.Set(activity)
+	}
+	rev := strings.TrimSpace(qRes.QueueRevision)
+	qp, hasPause := parseQueuePauseSnapshot(snap.QueuePause, snap.State.QueuePauseJSON)
+	h.applyChatSessionUpdate(sess, func() {
+		if pendingChatUI.isClosed(sess) {
+			return
+		}
+		if h.chatLiveEventGen(sess) > startGen {
+			h.syncChatQueueAndPauseAsync(sess)
+			return
+		}
+		if hasQueue {
+			sess.Queue.Set(items)
+			if sess.QueueRevision != nil {
+				sess.QueueRevision.Set(rev)
 			}
 		}
-		if (lifecycleChanged || turnEvent || len(drainedUserIDs) > 0 || pauseReason != "") &&
-			(len(sess.Queue.Peek()) > 0 || sess.QueuePause.Peek().Paused || pauseReason != "") {
-			h.syncChatQueueAndPauseAsync(sess)
+		if hasSnap && hasPause {
+			sess.QueuePause.Set(qp)
+		}
+	})
+	return false
+}
+
+type preparedWireEvent struct {
+	ev               journal.WireEvent
+	lifecycleChanged bool
+	promptEvent      bool
+	turnEvent        bool
+	drainedUserIDs   []string
+	pauseReason      string
+	pauseUsageLimit  bool
+	usage            *chatui.ContextUsage
+	planSteps        []chatui.PlanStep
+	hasPlan          bool
+	activity         string
+}
+
+func (h *ADEHost) prepareWireEvent(ev journal.WireEvent) preparedWireEvent {
+	p := preparedWireEvent{
+		ev:               ev,
+		lifecycleChanged: !ev.TurnRunning,
+	}
+	for _, it := range ev.Items {
+		if it.Kind == journal.ItemKindApproval || it.Kind == journal.ItemKindQuestion {
+			p.lifecycleChanged = true
+			p.promptEvent = true
+		} else if it.Kind == journal.ItemKindTurn {
+			p.lifecycleChanged = true
+			p.turnEvent = true
+		}
+		if it.Kind == journal.ItemKindMessage && it.Role == "user" && strings.TrimSpace(it.ItemID) != "" {
+			p.drainedUserIDs = append(p.drainedUserIDs, strings.TrimSpace(it.ItemID))
+		}
+		if reason, usageLimit := parseWireTurnPauseReason(it); reason != "" {
+			p.pauseReason = reason
+			p.pauseUsageLimit = usageLimit
 		}
 	}
-	h.applyChatSessionUpdate(sess, update)
+	p.usage = parseWireContextUsage(ev.ContextUsageJSON)
+	p.planSteps, p.hasPlan = parseWirePlanSteps(ev.PlanJSON)
+	p.activity = h.wireActivityLabel(ev)
+	return p
+}
+
+func applyPreparedWireEventUI(sess *chatui.SessionState, p preparedWireEvent) bool {
+	for _, it := range p.ev.Items {
+		applyWireItemToChatSession(sess, it)
+	}
+	if len(p.drainedUserIDs) > 0 {
+		curQ := sess.Queue.Peek()
+		if len(curQ) > 0 {
+			nextQ := slices.DeleteFunc(slices.Clone(curQ), func(q chatui.QueuedMessage) bool {
+				return slices.Contains(p.drainedUserIDs, q.ID)
+			})
+			if len(nextQ) != len(curQ) {
+				sess.Queue.Set(nextQ)
+			}
+		}
+	}
+	if p.usage != nil {
+		sess.ContextUsage.Set(p.usage)
+	}
+	if p.hasPlan {
+		sess.PlanSteps.Set(p.planSteps)
+	}
+	if p.pauseReason != "" && len(sess.Queue.Peek()) > 0 {
+		sess.QueuePause.Set(chatui.QueuePauseState{
+			Paused:     true,
+			Reason:     p.pauseReason,
+			UsageLimit: p.pauseUsageLimit,
+		})
+	}
+	if !p.ev.TurnRunning {
+		settleChatSessionStreamingRows(sess, p.pauseReason == "stopped")
+	} else {
+		sess.Busy.Set(true)
+		if p.activity != "" {
+			sess.ActivityLine.Set(p.activity)
+		}
+	}
+	return (p.lifecycleChanged || p.turnEvent || len(p.drainedUserIDs) > 0 || p.pauseReason != "") &&
+		(len(sess.Queue.Peek()) > 0 || sess.QueuePause.Peek().Paused || p.pauseReason != "")
+}
+
+func (h *ADEHost) notifyWireEventSideEffects(sess *chatui.SessionState, promptEvent, lifecycleChanged bool) {
 	if promptEvent {
 		h.refreshApprovalsFromDaemonAsync()
 	}
@@ -1496,4 +1553,63 @@ func (h *ADEHost) applyWireEventToChatSession(sess *chatui.SessionState, ev jour
 			hook(sess.SessionID)
 		}
 	}
+}
+
+func (h *ADEHost) scheduleChatEventDrain(
+	sessID string,
+	sess *chatui.SessionState,
+	enqueued []journal.WireEvent,
+) {
+	if sess == nil || pendingChatUI.isClosed(sess) {
+		return
+	}
+	promptEvent := false
+	lifecycleChanged := false
+	for _, ev := range enqueued {
+		p := h.prepareWireEvent(ev)
+		if p.promptEvent {
+			promptEvent = true
+		}
+		if p.lifecycleChanged {
+			lifecycleChanged = true
+		}
+	}
+	h.applyChatSessionUpdate(sess, func() {
+		h.mu.Lock()
+		if h.chatSessions[sessID] != sess {
+			h.mu.Unlock()
+			return
+		}
+		batch := h.chatPendingEvents[sessID]
+		if len(batch) == 0 {
+			h.mu.Unlock()
+			return
+		}
+		delete(h.chatPendingEvents, sessID)
+		h.mu.Unlock()
+		needQueueSync := false
+		for _, ev := range batch {
+			if applyPreparedWireEventUI(sess, h.prepareWireEvent(ev)) {
+				needQueueSync = true
+			}
+		}
+		if needQueueSync {
+			h.syncChatQueueAndPauseAsync(sess)
+		}
+	})
+	h.notifyWireEventSideEffects(sess, promptEvent, lifecycleChanged)
+}
+
+func (h *ADEHost) applyWireEventToChatSession(sess *chatui.SessionState, ev journal.WireEvent) {
+	if sess != nil && pendingChatUI.isClosed(sess) {
+		return
+	}
+	h.bumpChatLiveEventGen(sess)
+	p := h.prepareWireEvent(ev)
+	h.applyChatSessionUpdate(sess, func() {
+		if applyPreparedWireEventUI(sess, p) {
+			h.syncChatQueueAndPauseAsync(sess)
+		}
+	})
+	h.notifyWireEventSideEffects(sess, p.promptEvent, p.lifecycleChanged)
 }

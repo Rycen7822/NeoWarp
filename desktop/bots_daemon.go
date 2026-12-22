@@ -162,7 +162,8 @@ func (a *shellDaemonBotActions) CreateBot(req botsui.CreateBotRequest) {
 	a.sh.bumpBots()
 
 	importPlan := mod.State.ImportPlan.Peek()
-	go a.runCreateBot(mod, reqCopy, importPlan)
+	wsRoot := a.sh.activeWorkspaceRoot()
+	go a.runCreateBot(mod, reqCopy, importPlan, wsRoot)
 }
 
 func (a *shellDaemonBotActions) RetryKickoff(_ string) {
@@ -175,7 +176,12 @@ func (a *shellDaemonBotActions) RetryKickoff(_ string) {
 	a.CreateBot(*req)
 }
 
-func (a *shellDaemonBotActions) runCreateBot(mod *botsui.Module, req botsui.CreateBotRequest, importPlan *botsui.ImportPlanSummary) {
+func (a *shellDaemonBotActions) runCreateBot(
+	mod *botsui.Module,
+	req botsui.CreateBotRequest,
+	importPlan *botsui.ImportPlanSummary,
+	wsRoot string,
+) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
@@ -251,7 +257,6 @@ func (a *shellDaemonBotActions) runCreateBot(mod *botsui.Module, req botsui.Crea
 		return
 	}
 
-	wsRoot := a.sh.activeWorkspaceRoot()
 	if wsRoot == "" {
 		wsRoot = created.Folder
 	}

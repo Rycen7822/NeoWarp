@@ -447,3 +447,98 @@ func TestAuditC2_SubagentNeedsYouStopButtonsAndModelPickerImmediateEnter(t *test
 		t.Fatalf("stopped = %q, want w-need", stopped)
 	}
 }
+
+func TestAuditC3_DockOptionCallbacksDoNotPreMutateState(t *testing.T) {
+	state := NewSessionState("s-c3-premut", "PreMut")
+	state.AgentID.Set("codex")
+	state.AgentLabel.Set("Codex")
+	state.ModelID.Set("gpt-5.4")
+	state.ModelLabel.Set("GPT-5.4")
+	state.Effort.Set("medium")
+	state.FastMode.Set(false)
+	state.PermissionMode.Set(PermissionAsk)
+	state.PlanMode.Set(true)
+	state.ThreadGoal.Set("Ship v1")
+	state.ModelsAgent.Set("claude")
+	state.Models.Set([]ModelChoice{{
+		AgentID:       "claude",
+		AgentLabel:    "Claude",
+		ModelID:       "claude-sonnet-4",
+		ModelLabel:    "Claude Sonnet 4",
+		Efforts:       []string{"low", "medium", "high"},
+		DefaultEffort: "medium",
+		SupportsFast:  true,
+	}})
+
+	var seenAgentInModel, seenPermInCB, seenGoalInCB string
+	var seenPlanInCB bool
+	actions := &CallbackActions{
+		OnSetModel: func(agentID, modelID, _ string, _ bool) {
+			seenAgentInModel = state.AgentID.Peek()
+			state.AgentID.Set(agentID)
+			state.ModelID.Set(modelID)
+		},
+		OnSetPermissionMode: func(mode PermissionMode) {
+			seenPermInCB = string(state.PermissionMode.Peek())
+			state.PermissionMode.Set(mode)
+		},
+		OnSetPlanMode: func(on bool) {
+			seenPlanInCB = state.PlanMode.Peek()
+			state.PlanMode.Set(on)
+		},
+		OnClearGoal: func() {
+			seenGoalInCB = state.ThreadGoal.Peek()
+			state.ThreadGoal.Set("")
+		},
+	}
+
+	tt := ui.NewTester(func() {
+		ChatView(ChatViewProps{Tokens: auditDockTokens(), State: state, Actions: actions})
+	}, 960, 720)
+	defer tt.Close()
+	tt.Frame()
+
+	if err := tt.Click("Model selector"); err != nil {
+		t.Fatalf("open Model selector: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Agent claude"); err != nil {
+		t.Fatalf("click Agent claude: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Model Claude Sonnet 4"); err != nil {
+		t.Fatalf("click Model Claude Sonnet 4: %v", err)
+	}
+	tt.Frame()
+	if seenAgentInModel != "codex" {
+		t.Fatalf("OnSetModel saw pre-mutated AgentID %q, want codex", seenAgentInModel)
+	}
+
+	if err := tt.Click("Permission mode picker"); err != nil {
+		t.Fatalf("open Permission mode picker: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Permission auto"); err != nil {
+		t.Fatalf("click Permission auto: %v", err)
+	}
+	tt.Frame()
+	if seenPermInCB != string(PermissionAsk) {
+		t.Fatalf("OnSetPermissionMode saw pre-mutated %q, want %q", seenPermInCB, PermissionAsk)
+	}
+
+	if err := tt.Click("Toggle plan mode"); err != nil {
+		t.Fatalf("click Toggle plan mode: %v", err)
+	}
+	tt.Frame()
+	if !seenPlanInCB {
+		t.Fatal("OnSetPlanMode saw pre-mutated PlanMode=false, want true")
+	}
+
+	if err := tt.Click("Clear thread goal"); err != nil {
+		t.Fatalf("click Clear thread goal: %v", err)
+	}
+	tt.Frame()
+	if seenGoalInCB != "Ship v1" {
+		t.Fatalf("OnClearGoal saw pre-mutated ThreadGoal %q, want Ship v1", seenGoalInCB)
+	}
+}
