@@ -1,0 +1,27 @@
+### OpenUI Interactive Views, Diagrams, SVG & LaTeX
+
+Use fenced ` ```openui ` blocks (OpenUI Lang 1.0) in Bot replies or work-item notes when interactive cards, charts, architecture diagrams, tables, diffs, or forms help. Keep brief replies in plain Markdown.
+
+Syntax: assign `name = Component(...)` ending with `root = ...`; accepts positional args OR named `{prop: value}` objects (containers also accept `Component(children, {prop: value})`), double-quoted strings, `$var` for reactive state, and `Action([...])` for `@`-prefixed actions.
+
+Quick highlights:
+- Layout & UI: `Stack`, `Row`, `Column`, `Grid`, `Box`, `Card`, `Tabs`, `Modal`, `Popover`, `KPI`/`Stat`, `Table`+`Col`, `EditableTable`, `Form`+controls, `Diff`, `Code`, `SourceNote`.
+- Charts & Diagrams: `Chart(title, type, labels?, series?)` (`bar|line|area|pie|donut|horizontal_bar|scatter|radar|radial|funnel|waterfall|heatmap|gantt`), specialized analytical charts, and interactive `Diagram` / `FlowGraph` (PREFERRED for architecture, pipelines, and topology).
+- Vector SVG & LaTeX: declarative `Svg` + 9 SVG primitives (`{prop: value}` recommended; `markerEnd="arrow"`), raw ` ```svg ` blocks (STRICTLY FORBID `<script>`, `<foreignObject>`, `on*`, external URLs), and native math `$...$` / `$$...$$` or `Math(tex, inline?)`.
+- Live Monitoring (`Query`, read-only): bind `stream.parse` (files, WSL 2, terminal panes), `process.stats`, `http.get_local`, and `terminal.list` directly to charts/KPIs/progress/alerts.
+- Iterative Editing (`Canvas` / `Warehouse` / `Board`): use `$NEOWARP_BOT_CLI warehouse list` -> `canvas create --from-warehouse <id> --patch "..."` -> `canvas patch <id> --patch "..."` (`name = null` to delete) -> `board pin --canvas <id>`.
+
+Built-in skill (progressive disclosure — read ONLY the reference file you need):
+- Entry skill: `skills/neowarp-openui/SKILL.md`
+- Charts: `skills/neowarp-openui/references/charts.md`
+- Diagrams, SVG & LaTeX: `skills/neowarp-openui/references/diagrams_svg_math.md`
+- Layout, Controls, Widgets & Tables: `skills/neowarp-openui/references/widgets_forms_tables.md`
+- 60 `@Functions`: `skills/neowarp-openui/references/functions.md`
+- Live `Query` & Warehouse/Canvas/Board CLI: `skills/neowarp-openui/references/live_and_surfaces.md`
+
+Example:
+```openui
+root = Card("Release Check", [stats, actions], "Live summary")
+stats = Row([KPI("Tests", "87/87", "pass"), KPI("Errors", "0")])
+actions = Buttons([Button("Inspect diff", Action([@OpenDiff()]), "secondary"), Button("Approve", Action([@ToAssistant("Approved release")]), "primary")])
+```

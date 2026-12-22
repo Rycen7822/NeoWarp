@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"go/parser"
 	gotoken "go/token"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -2624,29 +2625,56 @@ func TestOpenUIObjectPropsForSVGAndReactiveState(t *testing.T) {
 }
 
 func TestOpenUIReferenceDocCoversEveryCatalogComponentAndFunction(t *testing.T) {
-	ref := home.OpenUIReferenceDoc()
+	files := home.OpenUISkillFiles()
+	if len(files) < 6 {
+		t.Fatalf("expected modular neowarp-openui skill + 5 reference files, got %d", len(files))
+	}
+	var merged strings.Builder
+	for _, rel := range slices.Sorted(maps.Keys(files)) {
+		if !strings.HasPrefix(rel, "references/") {
+			continue
+		}
+		merged.WriteString(files[rel])
+		merged.WriteByte('\n')
+	}
+	ref := merged.String()
 	lib := DefaultNeoWarpLibrary()
 	for name, spec := range lib.Components {
 		sigPrefix := "`" + name + "("
-		idx := strings.Index(ref, sigPrefix)
-		if idx < 0 {
-			t.Fatalf("OPENUI_REFERENCE.md missing explicit signature %q", sigPrefix)
-		}
-		end := strings.IndexByte(ref[idx+len(sigPrefix):], ')')
-		if end < 0 {
-			t.Fatalf("OPENUI_REFERENCE.md malformed signature for %s", name)
-		}
-		sigParams := ref[idx+len(sigPrefix) : idx+len(sigPrefix)+end]
-		for _, ps := range spec.Props {
-			if !strings.Contains(sigParams, ps.Name) {
-				t.Fatalf("OPENUI_REFERENCE.md signature for %s(%s) missing prop %q", name, sigParams, ps.Name)
+		rest := ref
+		matched := false
+		for {
+			idx := strings.Index(rest, sigPrefix)
+			if idx < 0 {
+				break
 			}
+			after := rest[idx+len(sigPrefix):]
+			end := strings.IndexByte(after, ')')
+			if end < 0 {
+				break
+			}
+			sigParams := after[:end]
+			allProps := true
+			for _, ps := range spec.Props {
+				if !strings.Contains(sigParams, ps.Name) {
+					allProps = false
+					break
+				}
+			}
+			if allProps {
+				matched = true
+				break
+			}
+			rest = after[end+1:]
+		}
+		if !matched {
+			t.Fatalf("skills/neowarp-openui/references/*.md missing complete signature for %s", name)
 		}
 	}
 	for _, fnName := range StdlibFunctionNames() {
 		sigPrefix := "`@" + fnName + "("
 		if !strings.Contains(ref, sigPrefix) {
-			t.Fatalf("OPENUI_REFERENCE.md missing explicit @Function signature %q", sigPrefix)
+			t.Fatalf("skills/neowarp-openui/references/functions.md missing explicit @Function signature %q", sigPrefix)
 		}
 	}
 }

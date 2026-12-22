@@ -765,33 +765,20 @@ func TestHomeSecuritySlugMemoryAndConcurrencyRegressions(t *testing.T) {
 
 func TestOpenUIGuideConciseReferenceHandbookAndWriteHome(t *testing.T) {
 	guide := OpenUIGuide()
-	if len(guide) > 5000 {
+	if len(guide) > 3000 {
 		t.Fatalf("OpenUIGuide() too long (%d bytes), must remain concise", len(guide))
 	}
 	for _, want := range []string{
 		"bar|line|area|pie|donut|horizontal_bar|scatter|radar|radial|funnel|waterfall|heatmap|gantt",
-		"PieChart",
-		"Diagram(",
-		"DiagramNode(",
-		"DiagramEdge(",
-		"DiagramGroup(",
-		"Svg(",
+		"Diagram",
+		"Svg",
 		"markerEnd=\"arrow\"",
 		"<foreignObject>",
 		"Math(tex, inline?)",
-		"@CopyToClipboard",
-		"Breakdown",
-		"FilterBar",
 		"SourceNote",
 		"EditableTable",
 		"Live Monitoring (`Query`",
 		"stream.parse",
-		"m.labels",
-		"m.columns.<field>",
-		"m.latest.<field>",
-		"m.progress.pct",
-		"m.alerts",
-		"m.tail",
 		"process.stats",
 		"http.get_local",
 		"terminal.list",
@@ -801,16 +788,47 @@ func TestOpenUIGuideConciseReferenceHandbookAndWriteHome(t *testing.T) {
 		"canvas patch <id> --patch",
 		"name = null",
 		"board pin --canvas <id>",
-		OpenUIReferenceFileName,
+		"skills/neowarp-openui/SKILL.md",
+		"skills/neowarp-openui/references/charts.md",
+		"skills/neowarp-openui/references/diagrams_svg_math.md",
+		"skills/neowarp-openui/references/widgets_forms_tables.md",
+		"skills/neowarp-openui/references/functions.md",
+		"skills/neowarp-openui/references/live_and_surfaces.md",
 	} {
 		if !strings.Contains(guide, want) {
 			t.Fatalf("OpenUIGuide() missing %q", want)
 		}
 	}
-	assertBalancedCodeFences(t, "OpenUIGuide()", guide)
+	assertBalancedCodeFences(t, "OpenUIGuide()", guide, true)
+	if ex := OpenUIGuideExample(); !strings.HasPrefix(ex, "```openui\n") || !strings.HasSuffix(ex, "\n```") {
+		t.Fatalf("OpenUIGuideExample() malformed: %q", ex)
+	}
 
-	ref := OpenUIReferenceDoc()
+	files := OpenUISkillFiles()
+	wantFiles := []string{
+		"SKILL.md",
+		"references/charts.md",
+		"references/diagrams_svg_math.md",
+		"references/widgets_forms_tables.md",
+		"references/functions.md",
+		"references/live_and_surfaces.md",
+	}
+	if len(files) != len(wantFiles) {
+		t.Fatalf("OpenUISkillFiles() count = %d, want %d", len(files), len(wantFiles))
+	}
+	var allDocs strings.Builder
+	for _, rel := range wantFiles {
+		body, ok := files[rel]
+		if !ok || strings.TrimSpace(body) == "" {
+			t.Fatalf("OpenUISkillFiles() missing %q", rel)
+		}
+		assertBalancedCodeFences(t, rel, body, false)
+		allDocs.WriteString(body)
+		allDocs.WriteByte('\n')
+	}
+	combined := allDocs.String()
 	for _, want := range []string{
+		"name: neowarp-openui",
 		"RadialChart(labels, values?, title?)",
 		"SingleStackedBarChart(items, title?, values?)",
 		"ChecksRing(items, size?, label?)",
@@ -823,15 +841,14 @@ func TestOpenUIGuideConciseReferenceHandbookAndWriteHome(t *testing.T) {
 		"IntervalsChart(items, title?)",
 		"StatusTimeline(rows, title?)",
 		"Leaderboard(items, title?, unit?)",
-		"@Allocate",
-		"@Payment",
-		"@DateRange",
-		"@GroupBy",
-		"@Pivot",
-		"@Stats",
-		"@MixColor",
+		"@Allocate(",
+		"@Payment(",
+		"@DateRange(",
+		"@GroupBy(",
+		"@Pivot(",
+		"@Stats(",
+		"@MixColor(",
 		"own-knowledge",
-		"## 8. Live Monitoring Queries",
 		"stream.parse",
 		"alert_pattern",
 		"progress_current",
@@ -847,7 +864,6 @@ func TestOpenUIGuideConciseReferenceHandbookAndWriteHome(t *testing.T) {
 		"process.stats",
 		"http.get_local",
 		"terminal.list",
-		"## 9. Warehouse, Canvas & Board",
 		"warehouse list",
 		"warehouse get <id>",
 		"warehouse save",
@@ -859,34 +875,40 @@ func TestOpenUIGuideConciseReferenceHandbookAndWriteHome(t *testing.T) {
 		"MergePatch",
 		"stmtName = null",
 	} {
-		if !strings.Contains(ref, want) {
-			t.Fatalf("OpenUIReferenceDoc() missing %q", want)
+		if !strings.Contains(combined, want) {
+			t.Fatalf("OpenUI skill docs missing %q", want)
 		}
 	}
-	assertBalancedCodeFences(t, "OpenUIReferenceDoc()", ref)
 
 	folder, err := ReserveHome(t.TempDir(), "ref-bot")
 	if err != nil {
 		t.Fatalf("ReserveHome: %v", err)
 	}
+	legacyPath := filepath.Join(folder, legacyOpenUIReferenceFileName)
+	_ = os.WriteFile(legacyPath, []byte("old monolithic reference"), 0o600)
 	cfg := BotConfig{ID: "bot-ref", Slug: "ref-bot", Name: "RefBot", Agent: "codex"}
 	if err := WriteHome(folder, cfg, "# Soul\n"); err != nil {
 		t.Fatalf("WriteHome: %v", err)
 	}
-	refPath := filepath.Join(folder, OpenUIReferenceFileName)
-	raw, err := os.ReadFile(refPath)
-	if err != nil {
-		t.Fatalf("expected managed %s created by WriteHome: %v", OpenUIReferenceFileName, err)
+	if _, err := os.Stat(legacyPath); !os.IsNotExist(err) {
+		t.Fatalf("expected WriteHome to prune legacy %s", legacyOpenUIReferenceFileName)
 	}
-	if string(raw) != ref {
-		t.Fatalf("managed %s content mismatch", OpenUIReferenceFileName)
+	for rel, wantBody := range files {
+		p := filepath.Join(folder, "skills", OpenUISkillName, filepath.FromSlash(rel))
+		raw, rerr := os.ReadFile(p)
+		if rerr != nil {
+			t.Fatalf("expected managed skill file %s created by WriteHome: %v", rel, rerr)
+		}
+		if string(raw) != wantBody {
+			t.Fatalf("managed skill file %s content mismatch", rel)
+		}
 	}
 	if err := WriteHome(folder, cfg, "# Soul\n"); err != nil {
 		t.Fatalf("WriteHome idempotent refresh: %v", err)
 	}
 }
 
-func assertBalancedCodeFences(t *testing.T, name, doc string) {
+func assertBalancedCodeFences(t *testing.T, name, doc string, requireFence bool) {
 	t.Helper()
 	fences := 0
 	for _, ln := range strings.Split(doc, "\n") {
@@ -894,7 +916,7 @@ func assertBalancedCodeFences(t *testing.T, name, doc string) {
 			fences++
 		}
 	}
-	if fences == 0 || fences%2 != 0 {
+	if fences%2 != 0 || (requireFence && fences == 0) {
 		t.Fatalf("%s has unbalanced markdown code fences: count=%d", name, fences)
 	}
 }

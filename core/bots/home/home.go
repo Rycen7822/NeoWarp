@@ -179,7 +179,6 @@ func WriteHome(folder string, cfg BotConfig, soul string) error {
 	}{
 		{name: "AGENTS.md", body: renderManagedAgentsMD(cfg.Name)},
 		{name: "CLAUDE.md", body: "@AGENTS.md\n"},
-		{name: OpenUIReferenceFileName, body: OpenUIReferenceDoc()},
 		{name: "bot.json", body: string(botJSONBytes)},
 	}
 	for _, f := range managed {
@@ -192,7 +191,7 @@ func WriteHome(folder string, cfg BotConfig, soul string) error {
 			return err
 		}
 	}
-	return nil
+	return writeManagedOpenUISkill(folder)
 }
 
 // ValidateToolsJSONNoSecrets inspects a bot's tools.json payload and rejects any
@@ -451,7 +450,7 @@ func renderManagedAgentsMD(name string) string {
 		"",
 		OpenUIGuide(),
 		"",
-		"NeoWarp writes this file, CLAUDE.md, OPENUI_REFERENCE.md, and bot.json; direct edits are replaced.",
+		"NeoWarp writes this file, CLAUDE.md, skills/neowarp-openui/, and bot.json; direct edits are replaced.",
 		"",
 	}, "\n")
 }
