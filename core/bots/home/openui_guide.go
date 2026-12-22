@@ -18,14 +18,16 @@ func OpenUIGuide() string {
 		"Use fenced ` ```openui ` blocks (OpenUI Lang 1.0) in Bot replies or work-item notes when " +
 			"interactive cards, charts, architecture diagrams, tables, diffs, or forms help. Keep brief replies in plain Markdown.",
 		"",
-		"Syntax: assign `name = Component(...)` ending with `root = ...`; use positional args, " +
+		"Syntax: assign `name = Component(...)` ending with `root = ...`; accepts positional args OR named " +
+			"`{prop: value}` objects (containers also accept `Component(children, {prop: value})`), " +
 			"double-quoted strings, `$var` for reactive state, and `Action([...])` for `@`-prefixed actions.",
 		"",
-		"Core components (positional props):",
+		"Core components (positional or `{prop: value}`):",
 		"- Layout: `Stack(children, direction?, gap?)`, `Row(children, gap?)`, `Column(children, gap?)`, " +
-			"`Grid(children, columns?, gap?)`, `Box(...)`, `Spacer()`, `Card(title, children?, subtitle?)`, " +
-			"`Header(title, subtitle?)`, `Tabs(items, $value?)`, `TabItem(value, label, children?)`, " +
-			"`Divider(label?)`, `Collapsible(title, children?, $open?)`, `Details(summary, children, $open?)`",
+			"`Grid(children, columns?, gap?)`, `Box(children?, padding?, bg?, border?, radius?, direction?, gap?)`, " +
+			"`Spacer(size?)`, `Card(title, children?, subtitle?)`, `Header(title, subtitle?)`, " +
+			"`Tabs(items, $value?)`, `TabItem(value, label, children?)`, `Divider(label?)`, " +
+			"`Collapsible(title, children?, $open?)`, `Details(summary, children?, $open?)`",
 		"- Charts: `Chart(title, type, labels, series)` where `type` MUST be one of " +
 			"`bar|line|area|pie|donut|horizontal_bar|scatter|radar|radial|funnel|waterfall|heatmap|gantt` " +
 			"(supports reactive `$type`); convenience helpers `BarChart`, `LineChart`, `AreaChart`, " +
@@ -33,7 +35,7 @@ func OpenUIGuide() string {
 			"`Sparkline(values, tone?, height?)`, `Series(name, values)`, `Slice(label, value)`",
 		"- Interactive Architecture Diagrams (PREFERRED for architecture, flows, pipelines, topology): " +
 			"`Diagram(title, nodes, edges?, direction?, groups?)` (alias `FlowGraph`), " +
-			"`DiagramNode(id, label, subtitle?, group?, tone?, shape?, action?)`, " +
+			"`DiagramNode(id, label, subtitle?, group?, tone?, shape?, action?, badge?)`, " +
 			"`DiagramEdge(from, to, label?, style?)`, `DiagramGroup(id, label, tone?)`; " +
 			"attach node `Action([@Set(...)/@OpenFile(...)/@ToAssistant(...)])` for clickable drill-down",
 		"- Vector SVG & Native LaTeX: declarative `Svg(children, viewBox?, title?, height?)` + " +

@@ -19,47 +19,51 @@ func OpenUIReferenceDoc() string {
 		"- Assign `name = Component(arg1, arg2, ...)` with final `root = ...`.",
 		"- Every component also accepts a named props object `Component({prop: value, ...})` " +
 			"(and containers accept `Component(children, {prop: value, ...})`), " +
-			"so optional props never need positional placeholders.",
-		"- Reactive state: `$var = initialValue`; mutate via `Action([@Set($var, expr)])` or `@Reset($var)`.",
-		"- Built-in actions: `@ToAssistant(message, context?)`, `@OpenFile(path, line?)`, `@OpenDiff(path?)`, " +
-			"`@ReplyItem(itemId, answer)`, `@OpenUrl(\"https://...\")`, `@CopyToClipboard(text)`, `@Set($var, value)`, `@Reset($var)`.",
+			"so optional props never need positional placeholders. Kebab/snake SVG keys (e.g. `stroke-width`, `text-anchor`) " +
+			"auto-map to camelCase.",
+		"- Reactive state: `$var = initialValue`; mutate via `Action([@Set($var, expr)])` or `@Reset($var)`. " +
+			"Bindable props marked `$prop?` accept `$var` or inline `$var = default`.",
+		"- Built-in actions (`Action([...])`): `@ToAssistant(message, context?)`, `@OpenFile(path, line?)`, " +
+			"`@OpenDiff(path?)`, `@ReplyItem(itemId, answer)`, `@OpenUrl(\"https://...\")`, " +
+			"`@CopyToClipboard(text)`, `@Set($var, value)`, `@Reset($var)`.",
 		"- Persist state across reloads with a trailing `]]>openui:context` JSON block when needed.",
 		"",
 		"## 2. Native Vector Charts",
 		"Zero-WebView vector charts with live pointer hover and clickable legend series toggles:",
-		"- Generic switcher: `Chart(title, type, labels, series)`",
+		"- Generic switcher: `Chart(title, type, labels?, series?)`",
 		"  Allowed `type` enum: `bar`, `line`, `area`, `pie`, `donut`, `horizontal_bar`, " +
 			"`scatter`, `radar`, `radial`, `funnel`, `waterfall`, `heatmap`, `gantt` (supports `$type`).",
 		"- Polar & proportional:",
-		"  - `PieChart(labels, values?, title?, variant?)` (`variant`: `\"pie\"` or `\"donut\"`; accepts numbers, `[Series(...)]`, or `[Slice(...)]`)",
+		"  - `PieChart(labels, values?, title?, variant?)` (`variant`: `\"pie\"` | `\"donut\"`; accepts numbers, `[Series(...)]`, or `[Slice(...)]`)",
 		"  - `RadarChart(labels, series, title?)`",
 		"  - `RadialChart(labels, values?, title?)`",
 		"  - `Gauge(label, value, max?, unit?, tone?, min?)`",
 		"  - `SingleStackedBarChart(items, title?, values?)` (pass `[Slice(...)]` as `items`, or `labels`, `title?`, `values?`)",
-		"  - `ChecksRing(items, size?, label?)` (items `[{state, count}]`, worst-status-first compact status ring)",
+		"  - `ChecksRing(items, size?, label?)` (`items`: `[{state, count}]`, worst-status-first compact status ring)",
 		"- Trend, comparison & analytical:",
 		"  - `BarChart(labels, series, title?)`, `LineChart(labels, series, title?)`",
 		"  - `AreaChart(labels, series, title?, stacked?, forecastFrom?)` (`stacked`: `\"stacked\"` | `\"percent\"`)",
 		"  - `HorizontalBarChart(labels, series, title?)`",
 		"  - `Sparkline(values, tone?, height?, width?)`",
-		"  - `WaterfallChart(labels, values?, title?, totals?)`",
+		"  - `WaterfallChart(labels, values?, title?, totals?)` (`totals`: optional bool array marking subtotal/total bars)",
 		"  - `FunnelChart(labels, values?, title?)`",
-		"  - `Heatmap(rowLabels, colLabels, cells, title?)`",
-		"  - `Gantt(items, title?)` (items `[{label, start, end, progress?}]`)",
-		"  - `DistributionChart(items, title?)` (items `[{label, min, q1, median, q3, max}]`)",
-		"  - `DumbbellChart(items, title?)` (items `[{label, start, end}]`)",
-		"  - `IntervalsChart(items, title?)` (items `[{label, value, low, high}]`)",
-		"  - `StatusTimeline(rows, title?)` (discrete uptime strip + availability %)",
-		"  - `Leaderboard(items, title?, unit?)` (items `[{label, value, delta?}]`, ranked horizontal bars + delta)",
-		"- Data helpers: `Series(name, values, lows?, highs?, colorToken?)`, `Slice(label, value, colorToken?)`.",
+		"  - `Heatmap(rowLabels, colLabels, cells, title?)` (`cells`: 2D number matrix `[row][col]`)",
+		"  - `Gantt(items, title?)` (`items`: `[{label, start, end, progress?}]`)",
+		"  - `DistributionChart(items, title?)` (`items`: `[{label, min, q1, median, q3, max}]`)",
+		"  - `DumbbellChart(items, title?)` (`items`: `[{label, start, end}]`)",
+		"  - `IntervalsChart(items, title?)` (`items`: `[{label, value, low, high}]`)",
+		"  - `StatusTimeline(rows, title?)` (`rows`: `[{label, cells: [{label?, state}]}]` or flat `[{label, state, value?}]`)",
+		"  - `Leaderboard(items, title?, unit?)` (`items`: `[{label, value, delta?}]`, ranked horizontal bars + delta)",
+		"- Data helpers: `Series(name, values, lows?, highs?, colorToken?)` (`null` values create line gaps; " +
+			"`lows`/`highs` draw confidence bands), `Slice(label, value, colorToken?)`.",
 		"",
 		"## 3. Interactive Architecture Diagrams (Preferred for Topology & Flows)",
-		"- `Diagram(title, nodes, edges?, direction?, groups?)` (alias `FlowGraph`)",
-		"  - `direction`: `\"TB\"` (top-down) or `\"LR\"` (left-right); interactive toggle + 8x Lightbox zoom.",
+		"- `Diagram(title, nodes, edges?, direction?, groups?)` and alias `FlowGraph(title, nodes, edges?, direction?, groups?)`",
+		"  - `direction`: `\"TB\"` (top-down) or `\"LR\"` (left-right); interactive toggle + inline Ctrl+wheel zoom/drag + Lightbox.",
 		"- `DiagramNode(id, label, subtitle?, group?, tone?, shape?, action?, badge?)`",
 		"  - `shape`: `box` | `rounded` | `pill` | `database` | `diamond`",
 		"  - `tone`: `neutral` | `accent` | `info` | `success` | `warning` | `error`",
-		"  - `action`: `Action([@Set($selected, \"id\")])`, `@OpenFile`, or `@ToAssistant`.",
+		"  - `action`: `Action([@Set($selected, \"id\")])`, `@OpenFile`, or `@ToAssistant`; `badge`: short top-right tag (e.g. `\"v2\"`).",
 		"- `DiagramEdge(from, to, label?, style?)` (`style`: `solid` | `dashed`).",
 		"- `DiagramGroup(id, label, tone?)` clusters related nodes into bordered containers.",
 		"",
@@ -75,49 +79,94 @@ func OpenUIReferenceDoc() string {
 		"  - `Polyline(points, fill?, stroke?, strokeWidth?, markerEnd?, opacity?)`",
 		"  - `Polygon(points, fill?, stroke?, strokeWidth?, opacity?)`",
 		"  - `SvgText(x, y, text, fontSize?, fill?, textAnchor?, fontWeight?)`",
-		"- Use `markerEnd=\"arrow\"` for built-in theme-matched arrowheads and semantic tone/ramp tokens.",
+		"- Semantic color tokens for `fill`/`stroke`: `fg`, `muted`, `bg`, `card`, `border`, `accent`, " +
+			"`success`, `warning`, `error`, `info`, `purple`, `ramp-1..ramp-9`, `none`, or `#hex`.",
+		"- Use `markerEnd=\"arrow\"` for built-in theme-matched arrowheads colored to match `stroke`.",
 		"- Raw ` ```svg ` fenced blocks are sanitized natively: NEVER emit `<script>`, `<iframe>`, " +
 			"`<object>`, `<embed>`, `<foreignObject>`, `<image>`, `<animate*>`, `on*` attributes, or external URLs.",
 		"",
 		"## 5. Native LaTeX Mathematics",
-		"- Inline `$x_i^2$` or `\\(...\\)` and display `$$...$$` or `\\[...\\]` render natively in all Markdown.",
+		"- Inline `$x_i^2$` or `\\(...\\)` and display `$$...$$` or `\\[...\\]` render natively in all Markdown (including GFM tables).",
 		"- Inside OpenUI, use `Math(tex, inline?)` for reactive formulas bound to `$var`.",
 		"- Supports Greek letters, `\\frac`/`\\binom`, `\\sqrt[n]{}`, big ops (`\\sum`, `\\prod`, `\\int`, `\\lim`), " +
-			"`\\left...\\right` delimiters, accents (`\\hat`, `\\vec`, `\\overline`), and environments " +
-			"(`matrix`, `pmatrix`, `bmatrix`, `cases`, `aligned`, `gather`).",
+			"`\\left...\\right` delimiters, accents (`\\hat`, `\\vec`, `\\overline`, `\\widetilde`, `\\cancel`, `\\boxed`), " +
+			"and environments (`matrix`, `pmatrix`, `bmatrix`, `vmatrix`, `cases`, `aligned`, `gather`).",
 		"",
-		"## 6. Controls, Display Widgets, Tables & Provenance",
-		"- Controls: `Slider`, `RangeSlider`, `NumberInput`, `Stepper`, `DatePicker`, `DateRangePicker`, " +
-			"`Rating`, `ColorPicker`, `Combobox`, `SegmentedControl`, `RadioGroup`, `Choice` (with per-choice note), " +
-			"`Chips`, `OptionCards`, `CheckBoxGroup`, `SwitchGroup`, `Pressable`, `Icon`, `IconButton`.",
-		"- Layout & overlays: `Box`, `Spacer`, `Accordion`+`AccordionItem`, `Details(summary, children, $open?)`, " +
-			"`Modal(title, children, $open?, size?)`, `Popover(trigger, children?, $open?)`, `Carousel(items, itemWidth?)`, " +
-			"`Wireframe`/`Screen`/`Phone`.",
-		"- Narrative & BI: `Callout`, `Steps`+`StepItem`, `Timeline`+`TimelineItem`, `KeyValue`, " +
-			"`Progress` (auto-segmented for integer max in 2..40), `Quote`, `Tree`, `Avatar`, `RelativeTime`, " +
-			"`EmptyState`, `Skeleton`, `Spinner`, `Image` (external URLs gated behind click-to-load privacy shield), " +
-			"`FollowUpBlock`, `Timer($seconds, label?)`, `Flashcard(front, back, hint?)`, " +
-			"`KPI`/`Stat`/`Goal` (previous + `goodWhen` + inline `history` sparkline), " +
-			"`Breakdown(items, unit?, max?)`, `FilterBar(filters)`.",
-		"- Provenance (`SourceNote`): `SourceNote(source, dateRange?, asOf?, basis?, url?, filters?)`. " +
-			"Always cite data origin; set `basis=\"own-knowledge\"` when values are estimates rather than tool output.",
-		"- Tables: `Table(columns, searchable?, pageSize?, groupBy?, showTotals?, freezeFirst?)` + " +
-			"`Col(label, data, kind?, sortable?, total?)` (`kind`: `text|number|bar|delta|sparkline|progress|badge|link`; " +
-			"supports click-to-sort, search, pagination, totals, and one-click Auto-Chart); " +
-			"`EditableTable(name, columns, rows)` for inline-editable form tables.",
+		"## 6. Layout, Controls, Display Widgets, Tables & Provenance",
+		"- Layout & containers:",
+		"  - `Stack(children, direction?, gap?)` (`direction`: `row|column`; `gap`: number or `xs|sm|md|lg`)",
+		"  - `Row(children, gap?)`, `Column(children, gap?)`, `Grid(children, columns?, gap?)`",
+		"  - `Box(children?, padding?, bg?, border?, radius?, direction?, gap?)` (`bg`: `card|surface|subtle|muted|header`; `direction`: `row|column`)",
+		"  - `Spacer(size?)`, `Card(title, children?, subtitle?)`, `Header(title, subtitle?)`, `Divider(label?)`",
+		"  - `Tabs(items, $value?)`, `TabItem(value, label, children?)`",
+		"  - `Collapsible(title, children?, $open?)`, `Details(summary, children?, $open?)`",
+		"  - `Accordion(items)` + `AccordionItem(title, children?, $open?)`",
+		"  - `Modal(title, children?, $open?, size?)`, `Popover(trigger, children?, $open?)`, `Carousel(items, itemWidth?)`",
+		"  - `Wireframe(title, children?, variant?)`, `Screen(title, children?, url?)`, `Phone(title, children?)`",
+		"- Interactive controls & forms (`rules?`: `{required?, email?, url?, numeric?, minLength?, maxLength?, min?, max?, pattern?}`; " +
+			"option `items` accept `[SelectItem(value, label, description?)]`, `[{value, label, description?}]`, or `string[]`):",
+		"  - `Button(label, action?, variant?, share?)` (`variant`: `primary|secondary|danger`), `Buttons(children)`",
+		"  - `Form(name, children)`, `FormControl(label, child)`",
+		"  - `Input(name, placeholder?, $value?, rules?)`, `TextArea(name, placeholder?, $value?, rules?)`",
+		"  - `Select(name, items, $value?)`, `SelectItem(value, label, description?)`",
+		"  - `Checkbox(name, label?, $checked?)`, `Toggle(name, label?, $checked?)`",
+		"  - `Slider(name, min, max, step?, $value?, unit?, label?)`, `RangeSlider(name, min, max, step?, $low?, $high?, unit?, label?)`",
+		"  - `NumberInput(name, min?, max?, step?, $value?, placeholder?, label?)`, `Stepper(name, min?, max?, step?, $value?, label?)`",
+		"  - `DatePicker(name, $value?, min?, max?, label?)`, `DateRangePicker(name, $start?, $end?, label?)`",
+		"  - `Rating(name, max?, $value?, label?)`, `ColorPicker(name, $value?, label?)`",
+		"  - `Combobox(name, items, $value?, placeholder?, label?)`, `SegmentedControl(items, $value?, name?)`",
+		"  - `RadioGroup(name, items, $value?, allowDeselect?, label?)`, `Choice(name, items, $value?, allowDeselect?, note?, label?)`",
+		"  - `Chips(name, items, $value?, multi?, label?)`, `OptionCards(name, items, $value?, multi?, label?)`",
+		"  - `CheckBoxGroup(name, items, $value?, label?)`, `SwitchGroup(name, items, $value?, label?)`",
+		"  - `Pressable(children, action?, selected?, label?)`",
+		"  - `Icon(name, size?, tone?)` (aliases: `alert`/`warn`/`warning`, `ok`/`success`, `fail`/`x`, `bot`, `code`), " +
+			"`IconButton(icon, label, action?, variant?)` (`variant`: `primary|secondary|danger|ghost`)",
+		"- Text, BI, narrative & display:",
+		"  - `Text(text, variant?)` (`variant`: `body|heading|muted|code`), `TextContent(text)`, `Heading(text, level?)`, `Markdown(content)`",
+		"  - `Badge(text, tone?)` (`tone`: `neutral|muted|accent|info|success|warning|error|gray|green|red`), " +
+			"`Tag(text, color?)` (`color`: `gray|green|red|accent|warning`)",
+		"  - `Alert(title, message?, tone?)` (`tone`: `info|success|warning|error`), " +
+			"`Callout(title, message?, tone?, $visible?)` (`tone`: `neutral|info|success|warning|error`)",
+		"  - `KPI(label, value, delta?, previous?, goodWhen?, format?, history?, unit?)` and alias " +
+			"`Stat(label, value, delta?, previous?, goodWhen?, format?, history?, unit?)` " +
+			"(`goodWhen`: `up|down|neutral`; `format`: `number|currency|percent|compact`)",
+		"  - `Goal(label, value, target, unit?, tone?, history?)`, `Metric(label, value)`",
+		"  - `Breakdown(items, unit?, max?, title?)` (`items`: `[{label, value}]` or `[Slice(...)]`, max 6), `FilterBar(filters)`",
+		"  - `Steps(items, direction?)` (`direction`: `column|row`) + " +
+			"`StepItem(title, status?, duration?, detail?)` (`status`: `done|active|error|pending`)",
+		"  - `Timeline(items)` + `TimelineItem(title, timestamp?, detail?, tone?)`",
+		"  - `KeyValue(items)` (`items`: `[{key|label, value}]`), `Progress(value, max?, label?, tone?)` (auto-segmented for integer `max` in `2..40`)",
+		"  - `Quote(text, cite?)`, `Tree(nodes, $selected?)` (`nodes`: `[{id, label?, children?}]`), `List(items)` (strings or components)",
+		"  - `Avatar(name, src?, size?)`, `RelativeTime(timestamp)`, `EmptyState(title, message?, action?)`",
+		"  - `Skeleton(variant?, lines?)`, `Spinner(label?)`, `Image(src, alt?, aspectRatio?, fit?)` (external URLs gated behind shield)",
+		"  - `FollowUpBlock(items)` (strings or `[{label, prompt?}]`), `Timer($seconds, label?, autoStart?)`, `Flashcard(front, back, hint?)`",
+		"  - `Code(code, language?)`, `Diff(path, patch)`",
+		"- Provenance & tables:",
+		"  - `SourceNote(source, dateRange?, asOf?, basis?, url?, filters?)` (`basis=\"own-knowledge\"` when estimated rather than tool output)",
+		"  - `Table(columns, searchable?, pageSize?, groupBy?, showTotals?, freezeFirst?, title?)` + " +
+			"`Col(label, data, kind?, sortable?, total?, format?, unit?)` " +
+			"(`kind`: `text|number|bar|delta|sparkline|progress|badge|link`; `total`: `sum|avg`; click-to-sort, search, pagination, Auto-Chart)",
+		"  - `EditableTable(name, columns, rows)` (`columns`: `string[]`; `rows`: `[{col: val}]` or `[[v1, v2]]`)",
 		"",
 		"## 7. Standard Library @Functions (60 Pure Built-ins)",
-		"- List (19): `@Append`, `@Prepend`, `@Concat`, `@Remove`, `@RemoveAt`, `@Update`, `@Toggle`, " +
-			"`@Includes`, `@Find`, `@IndexOf`, `@Take`, `@Slice`, `@Unique`, `@Reverse`, `@Range`, `@Pick`, " +
-			"`@Shuffle`, `@Flatten`, `@Chunk`",
-		"- Math / Finance / Units (9): `@Pow`, `@Sqrt`, `@Random`, `@Clamp`, `@Percent`, `@Lerp`, " +
-			"`@Allocate` (cent-exact largest remainder), `@Payment` (amortized loan), `@Convert` (length/mass/volume/speed/area/temp)",
-		"- Text / Format (12): `@Format` (`number|currency|percent|compact`), `@Join`, `@Plural`, `@Pad`, " +
-			"`@Upper`, `@Lower`, `@Trim`, `@Capitalize`, `@Split`, `@Replace`, `@Duration` (`short|clock`), `@Default`",
-		"- Date / Range (9): `@Now`, `@Today`, `@FormatDate`, `@AddDays`, `@AddMonths`, `@DaysBetween`, " +
-			"`@MonthsBetween`, `@StartOf` (`week|month|year`), `@DateRange` (`7d|30d|90d|ytd|YYYY-MM-DD..YYYY-MM-DD`)",
-		"- Analytics / Color (11): `@GroupBy`, `@Pivot`, `@Top`, `@Between`, `@Bucket` (`day|week|month`), " +
-			"`@Cumulative`, `@MovingAvg`, `@Change`, `@Histogram`, `@Stats` (`{count,min,max,mean,median,stdev}`), `@MixColor`",
+		"- List (19): `@Append(arr, item)`, `@Prepend(arr, item)`, `@Concat(a, b, ...)`, `@Remove(arr, keyOrItem, target?)`, " +
+			"`@RemoveAt(arr, idx)`, `@Update(arr, key, target, setKey, setVal)`, `@Toggle(arr, item)`, `@Includes(arrOrStr, item)`, " +
+			"`@Find(arr, key, target)`, `@IndexOf(arr, item)`, `@Take(arr, n)`, `@Slice(arrOrStr, start, end?)`, `@Unique(arr, key?)`, " +
+			"`@Reverse(arr)`, `@Range(start, end, step?)`, `@Pick(arr, seed?)`, `@Shuffle(arr, seed?)`, `@Flatten(arr)`, `@Chunk(arr, size)`",
+		"- Math / Finance / Units (9): `@Pow(base, exp)`, `@Sqrt(n)`, `@Random(min, max, asInt?)`, `@Clamp(n, min, max)`, " +
+			"`@Percent(part, total)`, `@Lerp(a, b, t)`, `@Allocate(total, weights, decimals?)` (cent-exact largest remainder), " +
+			"`@Payment(principal, rate, periods)` (amortized loan), `@Convert(val, fromUnit, toUnit)` (length/mass/volume/speed/area/temp)",
+		"- Text / Format (12): `@Format(val, kind?, decimals?, currency?)` (`number|currency|percent|compact`), " +
+			"`@Join(arr, sep?, field?)`, `@Plural(n, singular, plural?)`, `@Pad(val, length, padChar?)`, `@Upper(s)`, `@Lower(s)`, " +
+			"`@Trim(s)`, `@Capitalize(s)`, `@Split(s, sep?)`, `@Replace(s, find, repl)`, `@Duration(seconds, style?)` (`short|clock`), " +
+			"`@Default(val, fallback)`",
+		"- Date / Range (9): `@Now()`, `@Today()`, `@FormatDate(date, style?)`, `@AddDays(date, days)`, `@AddMonths(date, months)`, " +
+			"`@DaysBetween(a, b)`, `@MonthsBetween(a, b)`, `@StartOf(date, unit)` (`week|month|year`), " +
+			"`@DateRange(spec, offset?)` (`7d|30d|90d|ytd|YYYY-MM-DD..YYYY-MM-DD`)",
+		"- Analytics / Color (11): `@GroupBy(rows, groupKey, valueKey?, agg?)`, `@Pivot(rows, rowKey, colKey, valueKey?, agg?)`, " +
+			"`@Top(rows, key, n, dir?)` (`desc|asc`), `@Between(rows, key, min, max)`, `@Bucket(rows, dateKey, unit, valueKey?, agg?)` (`day|week|month`), " +
+			"`@Cumulative(rows, key)`, `@MovingAvg(rows, key, window)`, `@Change(cur, prev)`, `@Histogram(nums, bins)`, " +
+			"`@Stats(nums)` (`{count,min,max,mean,median,stdev}`), `@MixColor(fromHex, toHex, t)`",
 		"",
 		"## 8. Live Monitoring Queries (Read-Only Telemetry)",
 		"",

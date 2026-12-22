@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Rycen7822/NeoWarp/core/bots/home"
 	"github.com/Rycen7822/NeoWarp/core/openuilang"
 	"github.com/Rycen7822/NeoWarp/desktop/declarative/diagram"
 	"github.com/Rycen7822/NeoWarp/desktop/kit"
@@ -2619,5 +2620,33 @@ func TestOpenUIObjectPropsForSVGAndReactiveState(t *testing.T) {
 	}
 	if !hasMissing {
 		t.Fatalf("expected missing-required diagnostic for Rect without x/y, got %+v", badDoc.Errors)
+	}
+}
+
+func TestOpenUIReferenceDocCoversEveryCatalogComponentAndFunction(t *testing.T) {
+	ref := home.OpenUIReferenceDoc()
+	lib := DefaultNeoWarpLibrary()
+	for name, spec := range lib.Components {
+		sigPrefix := "`" + name + "("
+		idx := strings.Index(ref, sigPrefix)
+		if idx < 0 {
+			t.Fatalf("OPENUI_REFERENCE.md missing explicit signature %q", sigPrefix)
+		}
+		end := strings.IndexByte(ref[idx+len(sigPrefix):], ')')
+		if end < 0 {
+			t.Fatalf("OPENUI_REFERENCE.md malformed signature for %s", name)
+		}
+		sigParams := ref[idx+len(sigPrefix) : idx+len(sigPrefix)+end]
+		for _, ps := range spec.Props {
+			if !strings.Contains(sigParams, ps.Name) {
+				t.Fatalf("OPENUI_REFERENCE.md signature for %s(%s) missing prop %q", name, sigParams, ps.Name)
+			}
+		}
+	}
+	for _, fnName := range StdlibFunctionNames() {
+		sigPrefix := "`@" + fnName + "("
+		if !strings.Contains(ref, sigPrefix) {
+			t.Fatalf("OPENUI_REFERENCE.md missing explicit @Function signature %q", sigPrefix)
+		}
 	}
 }
