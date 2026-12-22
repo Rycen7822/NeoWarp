@@ -1528,6 +1528,9 @@ func (sh *Shell) chatActionsFor(sess *chatui.SessionState, coverPaneID string) c
 				return
 			}
 			prevAgent := chatui.CanonicalAgentID(sess.AgentID.Peek())
+			if prevAgent == "" {
+				prevAgent = chatui.CanonicalAgentID(sh.effectiveChatAgent(sess))
+			}
 			prevModel := strings.TrimSpace(sess.ModelID.Peek())
 			prevModelLabel := strings.TrimSpace(sess.ModelLabel.Peek())
 			prevEffort := strings.TrimSpace(sess.Effort.Peek())

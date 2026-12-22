@@ -743,3 +743,55 @@ func TestAuditC6_ModelPickerCrossAgentRefreshAndColdAtPickerClear(t *testing.T) 
 		t.Fatalf("dismissed trigger failed to clear picker mode: mode=%v open=%v", p.Mode.Peek(), p.Open.Peek())
 	}
 }
+
+func TestAuditC7_DefaultEmptyAgentModelPickerRefreshesCodex(t *testing.T) {
+	state := NewSessionState("s-c7-mp", "C7 Model Picker")
+	state.ModelsAgent.Set("claude")
+	state.Models.Set([]ModelChoice{{AgentID: "claude", ModelID: "claude-sonnet", ModelLabel: "Claude Sonnet"}})
+
+	var refreshed []string
+	actions := &CallbackActions{
+		OnRefreshModels: func(agentID string, _ bool) {
+			refreshed = append(refreshed, agentID)
+		},
+	}
+
+	tt := ui.NewTester(func() {
+		ChatView(ChatViewProps{Tokens: auditDockTokens(), State: state, Actions: actions})
+	}, 960, 720)
+	defer tt.Close()
+	tt.Frame()
+
+	if err := tt.Click("Model selector"); err != nil {
+		t.Fatalf("click Model selector with stale claude models on default tab: %v", err)
+	}
+	tt.Frame()
+	if len(refreshed) != 1 || refreshed[0] != "codex" {
+		t.Fatalf("stale claude models on empty AgentID skipped codex refresh: refreshed=%v", refreshed)
+	}
+
+	state.ModelPickerOpen.Set(false)
+	state.ModelsAgent.Set("claude")
+	state.ModelsLoading.Set(true)
+	state.Models.Set(nil)
+	tt.Frame()
+	if err := tt.Click("Model selector"); err != nil {
+		t.Fatalf("click Model selector during claude load on default tab: %v", err)
+	}
+	tt.Frame()
+	if len(refreshed) != 2 || refreshed[1] != "codex" {
+		t.Fatalf("in-flight claude load on empty AgentID skipped codex refresh: refreshed=%v", refreshed)
+	}
+
+	state.ModelPickerOpen.Set(false)
+	state.ModelsAgent.Set("codex")
+	state.ModelsLoading.Set(true)
+	tt.Frame()
+	if err := tt.Click("Model selector"); err != nil {
+		t.Fatalf("click Model selector during codex load on default tab: %v", err)
+	}
+	tt.Frame()
+	if len(refreshed) != 2 {
+		t.Fatalf("same-agent codex load on empty AgentID triggered duplicate refresh: refreshed=%v", refreshed)
+	}
+}

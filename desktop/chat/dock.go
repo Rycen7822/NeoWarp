@@ -1782,7 +1782,7 @@ func openModelPicker(state *SessionState, actions ChatActions) {
 	if actions == nil {
 		return
 	}
-	curAgent := CanonicalAgentID(state.AgentID.Peek())
+	curAgent := effectiveAgentID(state.AgentID.Peek())
 	modelsAgent := CanonicalAgentID(state.ModelsAgent.Peek())
 	if (curAgent != "" && modelsAgent != curAgent) || (len(state.Models.Peek()) == 0 && !state.ModelsLoading.Peek()) {
 		actions.RefreshModels(curAgent, false)

@@ -4511,3 +4511,124 @@ func TestChatWiringC6_StaleModelsAgentRefreshesOnSlashModelAndSwitchAgent(t *tes
 			sess.ModelPickerOpen.Peek(), sess.ModelsAgent.Peek(), sess.ModelsLoading.Peek(), sess.Models.Peek())
 	}
 }
+
+func TestChatWiringC7_DefaultEmptyAgentSetModelUsesUpdateAndRollsBackHandoff(t *testing.T) {
+	loadGhosttyForTest(t)
+
+	var (
+		mu              sync.Mutex
+		lastUpdateModel string
+		updateCalls     atomic.Int32
+		handoffCalls    atomic.Int32
+	)
+	srv := ipc.NewServer(ipc.ServerConfig{ServerName: "c7-default-agent-setmodel"})
+	defer srv.CloseConnections()
+
+	srv.Register(rpcv1.MethodDesktopRegister, func(ctx context.Context, raw json.RawMessage) (any, error) {
+		var p struct {
+			HostID       string   `json:"host_id"`
+			Capabilities []string `json:"capabilities"`
+		}
+		_ = json.Unmarshal(raw, &p)
+		_, _ = srv.RegisterDesktop(ctx, p.HostID, p.Capabilities)
+		return map[string]any{"ok": true}, nil
+	})
+	srv.Register(rpcv1.MethodEventSubscribe, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"ok": true}, nil
+	})
+	srv.Register(rpcv1.MethodChatSubscribe, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"ok": true}, nil
+	})
+	srv.Register(rpcv1.MethodChatModelsList, func(_ context.Context, raw json.RawMessage) (any, error) {
+		var p struct {
+			AgentKind string `json:"agent_kind"`
+		}
+		_ = json.Unmarshal(raw, &p)
+		return map[string]any{
+			"models": []map[string]any{{
+				"id":           p.AgentKind + "-m1",
+				"display_name": p.AgentKind + " M1",
+			}},
+		}, nil
+	})
+	srv.Register(rpcv1.MethodChatSessionUpdate, func(_ context.Context, raw json.RawMessage) (any, error) {
+		var p struct {
+			Model string `json:"model"`
+		}
+		_ = json.Unmarshal(raw, &p)
+		mu.Lock()
+		lastUpdateModel = p.Model
+		mu.Unlock()
+		updateCalls.Add(1)
+		return map[string]any{"ok": true}, nil
+	})
+	srv.Register(rpcv1.MethodChatSessionHandoff, func(_ context.Context, _ json.RawMessage) (any, error) {
+		handoffCalls.Add(1)
+		return nil, &rpcv1.Error{Code: rpcv1.CodeInternalError, Message: "pi lacks approval support"}
+	})
+
+	st := config.DefaultSettings()
+	sh, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		TerminalDir: t.TempDir(),
+		Settings:    &st,
+		ConnFactory: pipeConnFactory,
+		DaemonDialer: func(_ context.Context, _ ipc.Endpoint, cfg ipc.ClientConfig) (*ipc.Client, error) {
+			c1, c2 := net.Pipe()
+			go func() { _ = srv.ServeConn(context.Background(), c2) }()
+			return ipc.NewClient(c1, cfg), nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	if _, err := sh.ADE().ConnectDaemon(context.Background(), nil); err != nil {
+		t.Fatalf("ConnectDaemon: %v", err)
+	}
+
+	tabSame := sh.OpenChatTab("C7 Same Agent")
+	sessSame := sh.ChatSessionForTab(tabSame)
+	if sessSame.AgentID.Peek() != "" {
+		t.Fatalf("precondition failed: expected empty AgentID on default tab, got %q", sessSame.AgentID.Peek())
+	}
+
+	tt := ui.NewTester(sh.View, 1000, 720)
+	defer tt.Close()
+	tt.Frame()
+
+	sh.chatActionsFor(sessSame, "").SetModel("codex", "gpt-5.4", "high", true)
+	if !waitUntilFrame(tt, 2*time.Second, func() bool { return updateCalls.Load() == 1 }) {
+		t.Fatalf("same-agent codex SetModel on default tab did not call chat.session.update: updates=%d handoffs=%d",
+			updateCalls.Load(), handoffCalls.Load())
+	}
+	mu.Lock()
+	gotModel := lastUpdateModel
+	mu.Unlock()
+	if handoffCalls.Load() != 0 || gotModel != "gpt-5.4" || sessSame.AgentID.Peek() != "codex" {
+		t.Fatalf("expected chat.session.update only for codex model, got handoffs=%d model=%q agent=%q",
+			handoffCalls.Load(), gotModel, sessSame.AgentID.Peek())
+	}
+
+	tabFail := sh.OpenChatTab("C7 Handoff Fail")
+	sessFail := sh.ChatSessionForTab(tabFail)
+	tt.Frame()
+	if sessFail.AgentID.Peek() != "" {
+		t.Fatalf("precondition failed: expected empty AgentID on second default tab, got %q", sessFail.AgentID.Peek())
+	}
+
+	sh.chatActionsFor(sessFail, "").SetModel("pi", "pi-m1", "medium", false)
+	if !waitUntilFrame(tt, 2*time.Second, func() bool {
+		return handoffCalls.Load() == 1 && sessFail.AgentID.Peek() == "codex" && sessFail.Notice.Peek() != ""
+	}) {
+		t.Fatalf("failed handoff on default tab did not roll back to codex: handoffs=%d agent=%q model=%q notice=%q",
+			handoffCalls.Load(), sessFail.AgentID.Peek(), sessFail.ModelID.Peek(), sessFail.Notice.Peek())
+	}
+	if sessFail.AgentLabel.Peek() != "Codex" || sessFail.ModelID.Peek() != "" ||
+		sessFail.ModelLabel.Peek() != "Default" || sessFail.Effort.Peek() != "" || sessFail.FastMode.Peek() {
+		t.Fatalf("rollback left inconsistent fields: label=%q model=%q modelLabel=%q effort=%q fast=%v",
+			sessFail.AgentLabel.Peek(), sessFail.ModelID.Peek(), sessFail.ModelLabel.Peek(),
+			sessFail.Effort.Peek(), sessFail.FastMode.Peek())
+	}
+}
