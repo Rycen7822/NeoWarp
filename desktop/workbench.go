@@ -346,6 +346,7 @@ func (sh *Shell) selectLeftPane(pane LeftPane) bool {
 		sh.maybeLoadProjectsCatalogAsync(false)
 		return true
 	default:
+		sh.syncFilesRootToActiveContext()
 		sh.wb.leftPane.Set(LeftFiles)
 		return true
 	}

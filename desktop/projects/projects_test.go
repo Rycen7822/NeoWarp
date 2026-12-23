@@ -160,13 +160,16 @@ func TestProjectsThreeLevelTreeCallbacksAndMonogram(t *testing.T) {
 	st.Now = func() time.Time { return now }
 	st.SetCatalog(snap)
 
-	var activatedWS, activatedChat string
+	var selectedProj, activatedWS, activatedChat string
 	tt := ui.NewTester(func() {
 		ui.Box().Style(s.Width(320), s.Height(560)).Children(func() {
 			Panel(Props{
 				Tokens: toks,
 				State:  st,
 				Actions: Actions{
+					SelectProject: func(projectID string) {
+						selectedProj = projectID
+					},
 					ActivateWorkspace: func(projectID, workspaceID string) {
 						activatedWS = projectID + ":" + workspaceID
 					},
@@ -205,6 +208,10 @@ func TestProjectsThreeLevelTreeCallbacksAndMonogram(t *testing.T) {
 
 	if err := tt.Click("Project NeoWarp"); err != nil {
 		t.Fatalf("collapse NeoWarp: %v", err)
+	}
+	if selectedProj != "p-neowarp" || st.ActiveProjectID.Peek() != "p-neowarp" {
+		t.Fatalf("expected clicking project row to select p-neowarp: callback=%q active=%q",
+			selectedProj, st.ActiveProjectID.Peek())
 	}
 	if tt.HasText("Sidebar alignment") {
 		t.Fatalf("collapsed project still showed child agent row; texts=%v", tt.Texts())

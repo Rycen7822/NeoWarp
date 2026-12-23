@@ -694,6 +694,9 @@ func (sh *Shell) projectsActions() projects.Actions {
 		ProbeModels: func(envID, agent string, cb func([]chatui.ModelChoice, string, error)) {
 			sh.probeWorkspaceModelsAsync(envID, agent, cb)
 		},
+		SelectProject: func(projectID string) {
+			sh.selectProject(projectID)
+		},
 		ActivateWorkspace: func(projectID, workspaceID string) {
 			sh.activateProjectWorkspace(projectID, workspaceID)
 		},
@@ -1077,13 +1080,185 @@ func (sh *Shell) lookupWorkspaceEnv(workspaceID string) (rpcv1.Workspace, rpcv1.
 	return ws, env, true
 }
 
+func (sh *Shell) resolveProjectTargetWorkspace(projectID string) (rpcv1.Workspace, rpcv1.Environment, bool) {
+	if sh.wb == nil || sh.wb.projectsState == nil || strings.TrimSpace(projectID) == "" {
+		return rpcv1.Workspace{}, rpcv1.Environment{}, false
+	}
+	st := sh.wb.projectsState
+	if activeWS := strings.TrimSpace(st.ActiveWorkspaceID.Peek()); activeWS != "" {
+		if ws, env, ok := sh.lookupWorkspaceEnv(activeWS); ok && ws.ProjectID == projectID && strings.TrimSpace(ws.Path) != "" {
+			return ws, env, true
+		}
+	}
+	snap := st.Catalog.Peek()
+	var fallbackWS rpcv1.Workspace
+	for _, ws := range snap.Workspaces {
+		if ws.ProjectID != projectID || strings.TrimSpace(ws.Path) == "" {
+			continue
+		}
+		if ws.IsMain {
+			if resolved, env, ok := sh.lookupWorkspaceEnv(ws.ID); ok {
+				return resolved, env, true
+			}
+		}
+		if fallbackWS.ID == "" {
+			fallbackWS = ws
+		}
+	}
+	if fallbackWS.ID != "" {
+		if resolved, env, ok := sh.lookupWorkspaceEnv(fallbackWS.ID); ok {
+			return resolved, env, true
+		}
+	}
+	for _, hs := range snap.HostSetups {
+		if hs.ProjectID != projectID || strings.TrimSpace(hs.RootPath) == "" {
+			continue
+		}
+		envID := firstNonEmptyString(hs.EnvID, coreprojects.EnvLocalID)
+		ws := rpcv1.Workspace{ProjectID: projectID, EnvID: envID, Path: hs.RootPath}
+		return ws, sh.resolveEnvironmentByID(envID, hs.RootPath), true
+	}
+	return rpcv1.Workspace{}, rpcv1.Environment{}, false
+}
+
+func (sh *Shell) resolveEnvironmentByID(envID, rawPath string) rpcv1.Environment {
+	cleanEnv := firstNonEmptyString(strings.TrimSpace(envID), coreprojects.EnvLocalID)
+	if sh.wb != nil && sh.wb.projectsState != nil {
+		if env, ok := sh.wb.projectsState.EnvironmentByID(cleanEnv); ok {
+			return env
+		}
+	}
+	env := rpcv1.Environment{ID: cleanEnv, Kind: coreprojects.EnvKindLocal}
+	if distro, isWSL := coreprojects.ParseWSLEnvID(cleanEnv); isWSL {
+		env.Kind = coreprojects.EnvKindWSL
+		env.WSLDistro = distro
+	} else if wspath.IsWSLUNC(rawPath) {
+		env.Kind = coreprojects.EnvKindWSL
+	}
+	return env
+}
+
+func (sh *Shell) selectProject(projectID string) {
+	cleanID := strings.TrimSpace(projectID)
+	if sh.wb == nil || sh.wb.projectsState == nil || cleanID == "" {
+		return
+	}
+	sh.wb.projectsState.SetActiveProject(cleanID)
+	ws, env, ok := sh.resolveProjectTargetWorkspace(cleanID)
+	if !ok {
+		return
+	}
+	sh.wb.projectsState.SetActiveWorkspace(ws.ID)
+	sh.wb.projectsState.SetActiveProject(cleanID)
+	sh.syncWorkspaceContext(ws, env)
+}
+
+func (sh *Shell) resolveWorkspaceHostDir(ws rpcv1.Workspace, env rpcv1.Environment) (string, bool) {
+	rawPath := strings.TrimSpace(ws.Path)
+	if rawPath == "" {
+		return "", false
+	}
+	switch env.Kind {
+	case coreprojects.EnvKindSSH:
+		return "", false
+	case coreprojects.EnvKindWSL:
+		if wspath.IsWSLUNC(rawPath) {
+			return rawPath, true
+		}
+		distro := env.WSLDistro
+		if distro == "" {
+			distro, _ = coreprojects.ParseWSLEnvID(ws.EnvID)
+		}
+		if distro == "" {
+			return "", false
+		}
+		unc, err := mapWSLPathToUNC(distro, rawPath)
+		if err != nil {
+			return "", false
+		}
+		return unc, true
+	default:
+		return rawPath, true
+	}
+}
+
+func (sh *Shell) syncFilesRootToActiveContext() {
+	if sh.wb == nil || sh.wb.filesModel == nil {
+		return
+	}
+	var ws rpcv1.Workspace
+	var env rpcv1.Environment
+	found := false
+
+	if sh.wb.projectsState != nil {
+		if wsID := strings.TrimSpace(sh.wb.projectsState.ActiveWorkspaceID.Peek()); wsID != "" {
+			ws, env, found = sh.lookupWorkspaceEnv(wsID)
+		}
+		if !found {
+			if projID := strings.TrimSpace(sh.wb.projectsState.ActiveProjectID.Peek()); projID != "" {
+				ws, env, found = sh.resolveProjectTargetWorkspace(projID)
+			}
+		}
+	}
+	if !found {
+		if tabID := sh.ActiveChatTabID(); tabID != "" && sh.chatTabs != nil {
+			if entry, _, ok := findChatTab(sh.chatTabs.Peek(), tabID); ok {
+				if entry.WorkspaceID != "" {
+					ws, env, found = sh.lookupWorkspaceEnv(entry.WorkspaceID)
+				}
+				if !found && strings.TrimSpace(entry.WorkspaceDir) != "" {
+					ws = rpcv1.Workspace{ID: entry.WorkspaceID, ProjectID: entry.ProjectID, EnvID: entry.EnvID, Path: entry.WorkspaceDir}
+					env = sh.resolveEnvironmentByID(entry.EnvID, entry.WorkspaceDir)
+					found = true
+				}
+			}
+		}
+	}
+	if !found && sh.workspace != nil {
+		if b, ok := sh.terminalTabBinding(sh.workspace.ActiveTabID()); ok {
+			if b.WorkspaceID != "" {
+				ws, env, found = sh.lookupWorkspaceEnv(b.WorkspaceID)
+			}
+			if !found && strings.TrimSpace(b.WorkspaceDir) != "" {
+				ws = rpcv1.Workspace{ProjectID: b.ProjectID, EnvID: b.EnvID, Path: b.WorkspaceDir}
+				env = sh.resolveEnvironmentByID(b.EnvID, b.WorkspaceDir)
+				found = true
+			}
+		}
+	}
+	if !found {
+		return
+	}
+	targetDir, ok := sh.resolveWorkspaceHostDir(ws, env)
+	if !ok {
+		return
+	}
+	if strings.EqualFold(filepath.Clean(sh.wb.filesModel.Root()), filepath.Clean(targetDir)) {
+		return
+	}
+	sh.syncWorkspaceContext(ws, env)
+}
+
 func (sh *Shell) syncActiveWorkspaceFromBinding(b tabWorkspaceBinding, sessionID string) {
 	if sh.wb == nil || sh.wb.projectsState == nil {
 		return
 	}
+	if strings.TrimSpace(b.ProjectID) != "" {
+		sh.wb.projectsState.SetActiveProject(b.ProjectID)
+	}
 	sh.wb.projectsState.SyncActiveBinding(b.WorkspaceID, sessionID)
 	if ws, env, ok := sh.lookupWorkspaceEnv(b.WorkspaceID); ok {
 		sh.syncWorkspaceContext(ws, env)
+		return
+	}
+	if dir := strings.TrimSpace(b.WorkspaceDir); dir != "" {
+		ws := rpcv1.Workspace{
+			ID:        b.WorkspaceID,
+			ProjectID: b.ProjectID,
+			EnvID:     b.EnvID,
+			Path:      dir,
+		}
+		sh.syncWorkspaceContext(ws, sh.resolveEnvironmentByID(b.EnvID, dir))
 	}
 }
 
@@ -1099,14 +1274,8 @@ func (sh *Shell) syncWorkspaceContext(ws rpcv1.Workspace, env rpcv1.Environment)
 			)
 		}
 	case coreprojects.EnvKindWSL:
-		distro := env.WSLDistro
-		if distro == "" {
-			distro, _ = coreprojects.ParseWSLEnvID(ws.EnvID)
-		}
-		if distro != "" {
-			if unc, err := mapWSLPathToUNC(distro, ws.Path); err == nil {
-				_ = sh.wb.filesModel.SetRoot(context.Background(), unc)
-			}
+		if unc, ok := sh.resolveWorkspaceHostDir(ws, env); ok {
+			_ = sh.SetWorkspaceRoot(context.Background(), unc)
 		}
 	default:
 		_ = sh.SetWorkspaceRoot(context.Background(), ws.Path)

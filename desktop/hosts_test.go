@@ -26,6 +26,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/core/chat/journal"
 	"github.com/Rycen7822/NeoWarp/core/chat/termback"
 	"github.com/Rycen7822/NeoWarp/core/livestream"
+	coreprojects "github.com/Rycen7822/NeoWarp/core/projects"
 	botsui "github.com/Rycen7822/NeoWarp/desktop/bots"
 	chatui "github.com/Rycen7822/NeoWarp/desktop/chat"
 	"github.com/Rycen7822/NeoWarp/desktop/kit"
@@ -4745,5 +4746,101 @@ func TestAntigravityCommandToolSummaryRenderingAndActivityLabel(t *testing.T) {
 	}
 	if merged[0].DurationMs != 14000 || merged[0].Status != chatui.ToolStatusDone {
 		t.Fatalf("merged completed tool lost duration/status: %+v", merged[0])
+	}
+}
+
+func TestSelectingProjectSyncsLeftSidebarFilesRoot(t *testing.T) {
+	initialDir := t.TempDir()
+	alphaDir := t.TempDir()
+	betaDir := t.TempDir()
+	gammaDir := t.TempDir()
+
+	if err := os.WriteFile(filepath.Join(alphaDir, "alpha.go"), []byte("package alpha\n"), 0o644); err != nil {
+		t.Fatalf("write alpha.go: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(betaDir, "beta.txt"), []byte("beta\n"), 0o644); err != nil {
+		t.Fatalf("write beta.txt: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(gammaDir, "gamma.md"), []byte("# gamma\n"), 0o644); err != nil {
+		t.Fatalf("write gamma.md: %v", err)
+	}
+
+	sh, err := NewShell(ShellConfig{DataDir: t.TempDir(), TerminalDir: initialDir})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	sh.wb.projectsState.SetCatalog(rpcv1.CatalogSnapshot{
+		Environments: []rpcv1.Environment{
+			{ID: coreprojects.EnvLocalID, Kind: coreprojects.EnvKindLocal, Label: "Local"},
+		},
+		Projects: []rpcv1.Project{
+			{ID: "p-alpha", DisplayName: "Alpha"},
+			{ID: "p-beta", DisplayName: "Beta"},
+			{ID: "p-gamma", DisplayName: "Gamma"},
+		},
+		HostSetups: []rpcv1.ProjectHostSetup{
+			{ProjectID: "p-alpha", EnvID: coreprojects.EnvLocalID, RootPath: alphaDir},
+			{ProjectID: "p-beta", EnvID: coreprojects.EnvLocalID, RootPath: betaDir},
+			{ProjectID: "p-gamma", EnvID: coreprojects.EnvLocalID, RootPath: gammaDir},
+		},
+		Workspaces: []rpcv1.Workspace{
+			{ID: "ws-alpha", ProjectID: "p-alpha", EnvID: coreprojects.EnvLocalID, Path: alphaDir, IsMain: true},
+			{ID: "ws-beta", ProjectID: "p-beta", EnvID: coreprojects.EnvLocalID, Path: betaDir, IsMain: true},
+		},
+	})
+
+	tt := ui.NewTester(sh.View, 1280, 760)
+	defer tt.Close()
+	sh.OpenLeftPane(LeftWorkspace)
+	tt.Frame()
+
+	if err := tt.Click("Project Alpha"); err != nil {
+		t.Fatalf("click Project Alpha: %v", err)
+	}
+	tt.Frame()
+	if got := sh.wb.filesModel.Root(); !strings.EqualFold(filepath.Clean(got), filepath.Clean(alphaDir)) {
+		t.Fatalf("files root after selecting Alpha = %q, want %q", got, alphaDir)
+	}
+	if err := tt.Click("Sidebar Files"); err != nil {
+		t.Fatalf("click Sidebar Files: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("alpha.go") {
+		t.Fatalf("Files sidebar did not render Alpha files: texts=%v", tt.Texts())
+	}
+
+	if err := tt.Click("Sidebar Workspace"); err != nil {
+		t.Fatalf("click Sidebar Workspace: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Project Gamma"); err != nil {
+		t.Fatalf("click Project Gamma: %v", err)
+	}
+	tt.Frame()
+	if got := sh.wb.filesModel.Root(); !strings.EqualFold(filepath.Clean(got), filepath.Clean(gammaDir)) {
+		t.Fatalf("files root after selecting HostSetup-only Gamma = %q, want %q", got, gammaDir)
+	}
+	if err := tt.Click("Sidebar Files"); err != nil {
+		t.Fatalf("click Sidebar Files for Gamma: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("gamma.md") {
+		t.Fatalf("Files sidebar did not render Gamma files: texts=%v", tt.Texts())
+	}
+
+	sh.syncActiveWorkspaceFromBinding(tabWorkspaceBinding{
+		ProjectID:    "p-beta",
+		WorkspaceID:  "ws-uncached",
+		EnvID:        coreprojects.EnvLocalID,
+		WorkspaceDir: betaDir,
+	}, "chat-beta")
+	tt.Frame()
+	if got := sh.wb.filesModel.Root(); !strings.EqualFold(filepath.Clean(got), filepath.Clean(betaDir)) {
+		t.Fatalf("files root after binding fallback to Beta = %q, want %q", got, betaDir)
+	}
+	if !tt.HasText("beta.txt") {
+		t.Fatalf("Files sidebar did not update to Beta files: texts=%v", tt.Texts())
 	}
 }

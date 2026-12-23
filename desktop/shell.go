@@ -646,7 +646,8 @@ func (sh *Shell) syncActiveTabMetadataMode(bumpTabList bool) {
 	if cwd != "" && cwd != sh.activeCWD.Peek() {
 		cwdChanged = true
 		sh.activeCWD.Set(cwd)
-		if sh.wb != nil && sh.usesLiveLocalWorkspace() {
+		if sh.wb != nil && sh.usesLiveLocalWorkspace() &&
+			sh.ActiveChatTabID() == "" && sh.ActiveBlankTabID() == "" && !sh.SettingsActive() {
 			spec, _ := sh.workspace.ActivePaneLaunchSpec()
 			if hostDir, ok := resolvePaneGitDir(spec, cwd); ok {
 				_ = sh.SetWorkspaceRoot(context.Background(), hostDir)

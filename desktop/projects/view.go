@@ -704,7 +704,13 @@ func renderProjectRow(t kit.Tokens, state *State, row Row, props Props) {
 					s.Cursor(s.CursorPointer),
 					s.Overflow(s.ClipX),
 				).
-				OnClick(func() { state.ToggleProjectCollapsed(row.ProjectID) }).
+				OnClick(func() {
+					state.SetActiveProject(row.ProjectID)
+					state.ToggleProjectCollapsed(row.ProjectID)
+					if props.Actions.SelectProject != nil {
+						props.Actions.SelectProject(row.ProjectID)
+					}
+				}).
 				Children(func() {
 					RenderProjectAvatar(t, row.Title, row.IconKind, row.IconValue, row.BadgeColor)
 					ui.Text(row.Title).Style(
@@ -733,7 +739,13 @@ func renderProjectRow(t kit.Tokens, state *State, row Row, props Props) {
 					Role(ui.RoleButton).
 					Label("Toggle " + row.Title).
 					Style(compactHoverBtnStyle(t)).
-					OnClick(func() { state.ToggleProjectCollapsed(row.ProjectID) }).
+					OnClick(func() {
+						state.SetActiveProject(row.ProjectID)
+						state.ToggleProjectCollapsed(row.ProjectID)
+						if props.Actions.SelectProject != nil {
+							props.Actions.SelectProject(row.ProjectID)
+						}
+					}).
 					Children(func() {
 						projID := row.ProjectID
 						ui.Box().Style(

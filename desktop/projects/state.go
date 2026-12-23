@@ -101,6 +101,7 @@ type Actions struct {
 
 	ProbeModels func(envID, agent string, cb func(models []chatui.ModelChoice, defaultModel string, err error))
 
+	SelectProject       func(projectID string)
 	ActivateWorkspace   func(projectID, workspaceID string)
 	ActivateChatSession func(projectID, workspaceID, sessionID string)
 	OpenNewChat         func(projectID, workspaceID string)
@@ -122,6 +123,7 @@ type Props struct {
 type State struct {
 	Catalog             *ui.Signal[rpcv1.CatalogSnapshot]
 	SSHCandidates       *ui.Signal[[]rpcv1.SSHConfigCandidate]
+	ActiveProjectID     *ui.Signal[string]
 	ActiveWorkspaceID   *ui.Signal[string]
 	ActiveChatSessionID *ui.Signal[string]
 	NavByPointer        *ui.Signal[bool]
@@ -151,6 +153,7 @@ func NewState() *State {
 	return &State{
 		Catalog:               ui.NewSignalFunc(rpcv1.CatalogSnapshot{}, nil),
 		SSHCandidates:         ui.NewSignalFunc([]rpcv1.SSHConfigCandidate(nil), nil),
+		ActiveProjectID:       ui.NewSignal(""),
 		ActiveWorkspaceID:     ui.NewSignal(""),
 		ActiveChatSessionID:   ui.NewSignal(""),
 		NavByPointer:          ui.NewSignal(false),
@@ -201,11 +204,23 @@ func (st *State) SetSSHCandidates(candidates []rpcv1.SSHConfigCandidate) {
 	st.SSHCandidates.Set(cp)
 }
 
+func (st *State) SetActiveProject(projectID string) {
+	if st == nil || st.ActiveProjectID == nil {
+		return
+	}
+	st.ActiveProjectID.Set(strings.TrimSpace(projectID))
+}
+
 func (st *State) SetActiveWorkspace(workspaceID string) {
 	if st == nil || st.ActiveWorkspaceID == nil {
 		return
 	}
 	st.ActiveWorkspaceID.Set(workspaceID)
+	if workspaceID != "" {
+		if ws, ok := st.WorkspaceByID(workspaceID); ok && ws.ProjectID != "" {
+			st.SetActiveProject(ws.ProjectID)
+		}
+	}
 }
 
 func (st *State) SetActiveChatSession(sessionID string) {
