@@ -2351,6 +2351,7 @@ func renderModelPickerPopover(
 			return mc.Preferred || (activeID != "" && mc.ModelID == activeID)
 		}
 		labelCounts := make(map[string]int, len(choices))
+		labelProviderCounts := make(map[string]int, len(choices))
 		for _, mc := range choices {
 			if !includeChoice(mc) {
 				continue
@@ -2360,6 +2361,9 @@ func renderModelPickerPopover(
 				lbl = mc.ModelID
 			}
 			labelCounts[lbl]++
+			if prov, _, ok := strings.Cut(mc.ModelID, "/"); ok && strings.TrimSpace(prov) != "" {
+				labelProviderCounts[lbl+"\x00"+strings.TrimSpace(prov)]++
+			}
 		}
 		var out []modelOptionEntry
 		if query == "" {
@@ -2379,7 +2383,14 @@ func renderModelPickerPopover(
 				continue
 			}
 			disambig := ""
-			if labelCounts[lbl] > 1 {
+			if prov, _, ok := strings.Cut(mc.ModelID, "/"); ok && strings.TrimSpace(prov) != "" {
+				prov = strings.TrimSpace(prov)
+				if labelProviderCounts[lbl+"\x00"+prov] > 1 {
+					disambig = mc.ModelID
+				} else {
+					disambig = prov
+				}
+			} else if labelCounts[lbl] > 1 {
 				disambig = mc.ModelID
 			}
 			out = append(out, modelOptionEntry{choice: mc, label: lbl, disambig: disambig})

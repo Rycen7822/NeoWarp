@@ -849,8 +849,8 @@ func TestModelPickerDefaultsToPreferredSubsetAndTogglesAllModels(t *testing.T) {
 	tt.Frame()
 
 	initial := strings.Join(tt.Texts(), "\n")
-	if !strings.Contains(initial, "Kimi K3") || !strings.Contains(initial, "GPT-6.2 Sol") {
-		t.Fatalf("expected preferred models visible by default: %s", initial)
+	if !strings.Contains(initial, "Kimi K3  kimi-coding") || !strings.Contains(initial, "GPT-6.2 Sol  openai") {
+		t.Fatalf("expected preferred models with providers visible by default: %s", initial)
 	}
 	if strings.Contains(initial, "Gemini 3.5 Flash-Lite") {
 		t.Fatalf("non-preferred model must be hidden before toggling All: %s", initial)
@@ -862,8 +862,8 @@ func TestModelPickerDefaultsToPreferredSubsetAndTogglesAllModels(t *testing.T) {
 	tt.Frame()
 
 	expanded := strings.Join(tt.Texts(), "\n")
-	if !strings.Contains(expanded, "Gemini 3.5 Flash-Lite") {
-		t.Fatalf("non-preferred model must appear after toggling All: %s", expanded)
+	if !strings.Contains(expanded, "Gemini 3.5 Flash-Lite  google-ai-ultra") {
+		t.Fatalf("non-preferred model with provider must appear after toggling All: %s", expanded)
 	}
 
 	if err := tt.Click("Toggle all models"); err != nil {
