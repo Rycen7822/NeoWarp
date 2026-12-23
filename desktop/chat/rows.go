@@ -2384,10 +2384,146 @@ func truncateRunes(text string, maxRunes int) (string, bool) {
 	return text, false
 }
 
+func stripReadLineNumberPrefix(line string) string {
+	s := strings.TrimLeft(line, " \t")
+	i := 0
+	for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+		i++
+	}
+	if i == 0 || i >= len(s) {
+		return s
+	}
+	if s[i] == ':' || s[i] == '|' || s[i] == '\t' {
+		return strings.TrimLeft(s[i+1:], " \t")
+	}
+	return s
+}
+
+func extractSkillFrontmatterName(output string) string {
+	if len(output) > 2048 {
+		output = output[:2048]
+	}
+	lines := strings.Split(strings.ReplaceAll(output, "\r\n", "\n"), "\n")
+	inFM := false
+	seenContent := false
+	for idx, raw := range lines {
+		if idx >= 30 {
+			break
+		}
+		line := strings.TrimSpace(stripReadLineNumberPrefix(raw))
+		if !inFM {
+			if line == "" {
+				continue
+			}
+			if line == "---" {
+				inFM = true
+				continue
+			}
+			if seenContent {
+				break
+			}
+			seenContent = true
+			break
+		}
+		if line == "---" || line == "..." {
+			break
+		}
+		if len(line) > 5 && strings.EqualFold(line[:5], "name:") {
+			val := strings.TrimSpace(line[5:])
+			val = strings.Trim(val, `"'`)
+			val = strings.TrimSpace(val)
+			if val != "" && !strings.ContainsAny(val, `/\`) {
+				return val
+			}
+		}
+	}
+	return ""
+}
+
+func extractSkillNameFromPath(p string) (string, bool) {
+	clean := strings.TrimSpace(p)
+	if clean == "" {
+		return "", false
+	}
+	if idx := strings.LastIndexByte(clean, ':'); idx > 1 {
+		tail := clean[idx+1:]
+		allDigits := len(tail) > 0
+		for i := 0; i < len(tail); i++ {
+			if tail[i] < '0' || tail[i] > '9' {
+				allDigits = false
+				break
+			}
+		}
+		if allDigits {
+			clean = clean[:idx]
+		}
+	}
+	norm := strings.TrimRight(strings.ReplaceAll(clean, "\\", "/"), "/")
+	if norm == "" {
+		return "", false
+	}
+	parts := strings.Split(norm, "/")
+	if !strings.EqualFold(parts[len(parts)-1], "skill.md") {
+		return "", false
+	}
+	for i := len(parts) - 2; i >= 0; i-- {
+		seg := strings.TrimSpace(parts[i])
+		if seg == "" || seg == "." || seg == ".." || (len(seg) == 2 && seg[1] == ':') {
+			continue
+		}
+		return seg, true
+	}
+	return "", true
+}
+
+func skillReadInfo(blk ToolBlock, resolvedPath string) (string, bool) {
+	lower := strings.ToLower(strings.TrimSpace(blk.Name + " " + blk.Kind))
+	isReadLike := strings.Contains(lower, "read") || strings.Contains(lower, "view") ||
+		strings.Contains(lower, "cat") || strings.Contains(lower, "open") ||
+		strings.Contains(lower, "skill")
+	if !isReadLike {
+		return "", false
+	}
+	candidates := []string{resolvedPath, blk.Path}
+	if blk.Path == "" && resolvedPath == "" && blk.Summary != "" {
+		cleaned := stripRedundantToolPrefix(blk.Summary, blk.Name, "", "")
+		if p, _, ok := DetectInlineCodePath(cleaned); ok {
+			candidates = append(candidates, p)
+		} else if cleaned != "" {
+			candidates = append(candidates, cleaned)
+		}
+	}
+	for _, cand := range candidates {
+		if dirName, ok := extractSkillNameFromPath(cand); ok {
+			if fm := extractSkillFrontmatterName(blk.Output); fm != "" {
+				return fm, true
+			}
+			return dirName, true
+		}
+	}
+	if strings.Contains(lower, "skill") {
+		if fm := extractSkillFrontmatterName(blk.Output); fm != "" {
+			return fm, true
+		}
+	}
+	return "", false
+}
+
+func displayToolStepTarget(blk ToolBlock, target string, useFileLink bool) string {
+	if skillName, ok := skillReadInfo(blk, target); ok && skillName != "" {
+		return skillName
+	}
+	if useFileLink && target != "" {
+		return baseName(target)
+	}
+	return target
+}
+
 type toolBlockPresentation struct {
 	verb        string
 	displayVerb string
 	target      string
+	linkLabel   string
 	useFileLink bool
 	linkPath    string
 	linkLine    int
@@ -2410,10 +2546,16 @@ func resolveToolBlockPresentation(t kit.Tokens, blk ToolBlock) toolBlockPresenta
 			linkPath = target
 		}
 	}
+	linkLabel := ""
+	if skillName, ok := skillReadInfo(blk, linkPath); ok && skillName != "" {
+		linkLabel = skillName
+		target = skillName
+	}
 	return toolBlockPresentation{
 		verb:        verb,
 		displayVerb: displayVerb,
 		target:      target,
+		linkLabel:   linkLabel,
 		useFileLink: useFileLink,
 		linkPath:    linkPath,
 		linkLine:    linkLine,
@@ -2478,10 +2620,13 @@ func renderSingleToolBlock(
 		}
 	}
 
-	renderFileButton := func(ct chatTokens, linkPath string, linkLine int, live bool) {
-		displayPath := baseName(linkPath)
-		if linkLine > 0 {
-			displayPath = fmt.Sprintf("%s:%d", displayPath, linkLine)
+	renderFileButton := func(ct chatTokens, linkPath, linkLabel string, linkLine int, live bool) {
+		displayPath := linkLabel
+		if displayPath == "" {
+			displayPath = baseName(linkPath)
+			if linkLine > 0 {
+				displayPath = fmt.Sprintf("%s:%d", displayPath, linkLine)
+			}
 		}
 		if actions != nil && linkPath != "" {
 			fileBtn := ui.Row().Role(ui.RoleButton).Label("Open "+linkPath).Tooltip(linkPath).Focusable().Style(
@@ -2538,6 +2683,7 @@ func renderSingleToolBlock(
 		displayVerb string
 		status      ToolStatus
 		target      string
+		linkLabel   string
 		hasFileLink bool
 		linkPath    string
 		linkLine    int
@@ -2553,6 +2699,7 @@ func renderSingleToolBlock(
 			displayVerb: pres.displayVerb,
 			status:      blk.Status,
 			target:      pres.target,
+			linkLabel:   pres.linkLabel,
 			hasFileLink: pres.useFileLink && actions != nil && pres.linkPath != "",
 			linkPath:    pres.linkPath,
 			linkLine:    pres.linkLine,
@@ -2579,13 +2726,14 @@ func renderSingleToolBlock(
 		return headerMemo.Get().hasFileLink
 	})
 	type toolFileLinkSpec struct {
-		path string
-		line int
-		live bool
+		path  string
+		label string
+		line  int
+		live  bool
 	}
 	fileLinkMemo := ui.NewMemo(func() toolFileLinkSpec {
 		h := headerMemo.Get()
-		return toolFileLinkSpec{path: h.linkPath, line: h.linkLine, live: h.status == ToolStatusRunning}
+		return toolFileLinkSpec{path: h.linkPath, label: h.linkLabel, line: h.linkLine, live: h.status == ToolStatusRunning}
 	})
 	diffCountsMemo := ui.NewMemo(func() [2]int {
 		blk := blkMemo.Get()
@@ -2694,7 +2842,7 @@ func renderSingleToolBlock(
 			ui.Dynamic(func() {
 				fl := fileLinkMemo.Get()
 				ct := resolveChatTokens(t, state.FontScale.Get())
-				renderFileButton(ct, fl.path, fl.line, fl.live)
+				renderFileButton(ct, fl.path, fl.label, fl.line, fl.live)
 			})
 		})
 	}

@@ -96,7 +96,12 @@ func toolBlockIcon(b ToolBlock) string {
 		return icons.FileEdit
 	case strings.Contains(lower, "read") || strings.Contains(lower, "view") ||
 		strings.Contains(lower, "cat") || strings.Contains(lower, "open"):
+		if _, ok := skillReadInfo(b, ""); ok {
+			return icons.Skill
+		}
 		return icons.Eye
+	case lower == "skill" || strings.Contains(lower, "skill"):
+		return icons.Skill
 	case strings.Contains(lower, "search") || strings.Contains(lower, "grep") ||
 		strings.Contains(lower, "find") || strings.Contains(lower, "glob") ||
 		strings.Contains(lower, "list"):
@@ -130,7 +135,14 @@ func toolRunStats(blocks []ToolBlock) (failed, interrupted int, live bool, prima
 		case ToolStatusInterrupted:
 			interrupted++
 		}
-		ic := toolBlockIcon(ToolBlock{Kind: b.Kind, Name: b.Name, ViewedImage: b.ViewedImage})
+		ic := toolBlockIcon(ToolBlock{
+			Kind:        b.Kind,
+			Name:        b.Name,
+			Path:        b.Path,
+			Summary:     b.Summary,
+			Output:      b.Output,
+			ViewedImage: b.ViewedImage,
+		})
 		counts[ic]++
 		if counts[ic] > bestCount {
 			bestCount = counts[ic]
@@ -326,9 +338,7 @@ func formatLiveStepStatus(t kit.Tokens, b ToolBlock) (label, icon string) {
 	verb := ToolVerb(b.Name, ToolStatusRunning)
 	dispVerb := localizedToolVerb(t, b.Name, ToolStatusRunning)
 	target, useFileLink := formatToolTarget(verb, dispVerb, b)
-	if useFileLink && target != "" {
-		target = baseName(target)
-	}
+	target = displayToolStepTarget(b, target, useFileLink)
 	ic := toolBlockIcon(b)
 	if target != "" {
 		return strings.TrimSpace(dispVerb + " " + target), ic

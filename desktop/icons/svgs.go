@@ -63,6 +63,7 @@ const (
 	ShieldAlert         = "shield-alert"
 	ListChecks          = "list-checks"
 	Eye                 = "eye"
+	Skill               = "skill"
 	Zap                 = "zap"
 	Globe               = "globe"
 	FileEdit            = "file-edit"
@@ -490,6 +491,18 @@ var canonicalSVGs = map[string]string{
 	Inbox: linearSVG(
 		`<path d="M2.5 9.5L4 3.5H12L13.5 9.5V12.5H2.5V9.5Z"/>` +
 			`<path d="M2.5 9.5H5.75L6.75 11H9.25L10.25 9.5H13.5"/>`,
+	),
+
+	Skill: linearSVG(
+		`<path d="M2.33 6V2.67H5.67M13.67 10V13.33H10.33" stroke-width="1.15" stroke-linecap="square"/>` +
+			`<path d="M10.33 2.67H13.67V6M2.33 10V13.33H5.67" stroke-width="0.85" stroke-linecap="square" stroke-opacity="0.35"/>` +
+			`<path d="M1.67 8H14.33" stroke-width="0.75" stroke-linecap="square" stroke-opacity="0.45"/>` +
+			`<rect x="1.33" y="7.47" width="1.07" height="1.07" fill="currentColor" stroke="none"/>` +
+			`<rect x="13.6" y="7.47" width="1.07" height="1.07" fill="currentColor" stroke="none"/>` +
+			`<path d="M5 5.67H11" stroke-width="1.2" stroke-linecap="square"/>` +
+			`<path d="M5 8H7.33M9 8H11" stroke-width="1" stroke-linecap="square"/>` +
+			`<path d="M5 10.33H8.67" stroke-width="0.95" stroke-linecap="square"/>` +
+			`<rect x="9.8" y="9.73" width="1.2" height="1.2" fill="currentColor" stroke="none"/>`,
 	),
 }
 

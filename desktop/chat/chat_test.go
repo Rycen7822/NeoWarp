@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Rycen7822/NeoWarp/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/desktop/theme"
 	"github.com/Rycen7822/NeoWarp/platform/config"
@@ -1640,4 +1641,96 @@ func TestSlashPickerGroupingSkillPrefixLimitAndUnixPathPills(t *testing.T) {
 	if len(pathPills) != 1 {
 		t.Fatalf("Unix paths must not be highlighted as slash pills; got %d pills: %+v", len(pathPills), pathPills)
 	}
+}
+
+func TestSkillReadPresentationAndIcon(t *testing.T) {
+	zhToks := testChatTokens()
+	zhToks.Locale = config.LocaleZhCN
+
+	skillBlk := ToolBlock{
+		ID:      "sk1",
+		Kind:    "tool",
+		Name:    "read_file",
+		Path:    "/home/xu/.pi/agent/skills/github/SKILL.md",
+		Summary: "read_file /home/xu/.pi/agent/skills/github/SKILL.md",
+		Status:  ToolStatusDone,
+	}
+	pres := resolveToolBlockPresentation(zhToks, skillBlk)
+	if pres.iconName != icons.Skill {
+		t.Fatalf("skill read icon = %q, want %q", pres.iconName, icons.Skill)
+	}
+	if pres.linkLabel != "github" || pres.target != "github" {
+		t.Fatalf("skill read label/target = (%q, %q), want (github, github)", pres.linkLabel, pres.target)
+	}
+	if pres.linkPath != skillBlk.Path {
+		t.Fatalf("skill read linkPath = %q, want %q", pres.linkPath, skillBlk.Path)
+	}
+
+	fmBlk := ToolBlock{
+		ID:     "sk2",
+		Kind:   "tool",
+		Name:   "read_file",
+		Path:   `C:\Users\dev\.gemini\builtin\skills\antigravity_guide\SKILL.md`,
+		Output: "1: ---\n2: name: \"antigravity-guide\"\n3: description: guide\n4: ---\n",
+		Status: ToolStatusDone,
+	}
+	fmPres := resolveToolBlockPresentation(zhToks, fmBlk)
+	if fmPres.linkLabel != "antigravity-guide" || fmPres.iconName != icons.Skill {
+		t.Fatalf("frontmatter skill = (%q, %q), want (antigravity-guide, %q)", fmPres.linkLabel, fmPres.iconName, icons.Skill)
+	}
+
+	liveBlk := skillBlk
+	liveBlk.Status = ToolStatusRunning
+	liveLbl, liveIcon := formatLiveStepStatus(zhToks, liveBlk)
+	if liveLbl != "正在读取 github" || liveIcon != icons.Skill {
+		t.Fatalf("live skill status = (%q, %q), want (%q, %q)", liveLbl, liveIcon, "正在读取 github", icons.Skill)
+	}
+
+	editSkill := ToolBlock{ID: "ed1", Kind: "tool", Name: "edit_file", Path: skillBlk.Path, Status: ToolStatusDone}
+	if got := toolBlockIcon(editSkill); got != icons.FileEdit {
+		t.Fatalf("editing SKILL.md icon = %q, want %q", got, icons.FileEdit)
+	}
+
+	normalRead := ToolBlock{ID: "rd1", Kind: "tool", Name: "read_file", Path: "/repo/README.md", Status: ToolStatusDone}
+	if got := toolBlockIcon(normalRead); got != icons.Eye {
+		t.Fatalf("normal read icon = %q, want %q", got, icons.Eye)
+	}
+
+	var opened string
+	state := NewSessionState("s-skill-read", "Skill Read")
+	row := NewMessageRow("t-skill", "turn-1", RoleTool, "", false)
+	row.Tools.Set([]ToolBlock{skillBlk})
+	state.AppendRow(row)
+	tt := ui.NewTester(func() {
+		ChatView(ChatViewProps{
+			Tokens: zhToks,
+			State:  state,
+			Actions: &CallbackActions{
+				OnOpenFile: func(p string, _ int) { opened = p },
+			},
+		})
+	}, 900, 600)
+	defer tt.Close()
+	tt.Frame()
+
+	hasGithub := false
+	hasRawSkillMD := false
+	for _, txt := range tt.Texts() {
+		if txt == "github" {
+			hasGithub = true
+		}
+		if txt == "SKILL.md" {
+			hasRawSkillMD = true
+		}
+	}
+	if !hasGithub || hasRawSkillMD {
+		t.Fatalf("expected rendered skill name 'github' without 'SKILL.md', texts=%v", tt.Texts())
+	}
+	if err := tt.Click("Open " + skillBlk.Path); err != nil {
+		t.Fatalf("click skill file link: %v", err)
+	}
+	if opened != skillBlk.Path {
+		t.Fatalf("opened path = %q, want %q", opened, skillBlk.Path)
+	}
+	assertReactiveClean(t, tt)
 }

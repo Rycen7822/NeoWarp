@@ -509,9 +509,7 @@ func deriveActivityLine(t kit.Tokens, state *SessionState) string {
 			verb := ToolVerb(tb.Name, ToolStatusRunning)
 			dispVerb := localizedToolVerb(t, tb.Name, ToolStatusRunning)
 			target, useFileLink := formatToolTarget(verb, dispVerb, tb)
-			if useFileLink && target != "" {
-				target = baseName(target)
-			}
+			target = displayToolStepTarget(tb, target, useFileLink)
 			if target != "" {
 				return strings.TrimSpace(dispVerb+" "+target) + "\u2026"
 			}
