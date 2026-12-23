@@ -8,6 +8,7 @@ import (
 	"os"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -114,7 +115,8 @@ func ProbeWithPeer(ctx context.Context, peer *jsonlrpc.Peer, spec LaunchSpec, cw
 	}
 	if spec.ModelDiscovery == ModelDiscoveryInitialize {
 		rawModels, defModel := extractACPModels(initResp)
-		return finalizeACPProbeResult(spec, rawModels, defModel)
+		thoughtCfg := extractACPThoughtConfig(initResp)
+		return finalizeACPProbeResultWithThought(spec, rawModels, defModel, thoughtCfg)
 	}
 
 	var sessResp map[string]any
@@ -135,7 +137,11 @@ func ProbeWithPeer(ctx context.Context, peer *jsonlrpc.Peer, spec LaunchSpec, cw
 		}
 	}
 	rawModels, defModel := extractACPModels(sessResp)
-	return finalizeACPProbeResult(spec, rawModels, defModel)
+	thoughtCfg := extractACPThoughtConfig(sessResp)
+	if thoughtCfg.ConfigID == "" {
+		thoughtCfg = extractACPThoughtConfig(initResp)
+	}
+	return finalizeACPProbeResultWithThought(spec, rawModels, defModel, thoughtCfg)
 }
 
 func probeModelsByCommand(ctx context.Context, spec LaunchSpec, scope catalog.Scope) (catalog.ProbeResult, error) {
@@ -252,12 +258,28 @@ func ParseCommandModelListing(agent, stdout string) (catalog.ProbeResult, error)
 	}
 }
 
+type acpThoughtConfig struct {
+	ConfigID      string
+	Efforts       []string
+	DefaultEffort string
+}
+
 func finalizeACPProbeResult(spec LaunchSpec, raw []RawModelEntry, defaultModel string) (catalog.ProbeResult, error) {
+	return finalizeACPProbeResultWithThought(spec, raw, defaultModel, acpThoughtConfig{})
+}
+
+func finalizeACPProbeResultWithThought(
+	spec LaunchSpec,
+	raw []RawModelEntry,
+	defaultModel string,
+	thoughtCfg acpThoughtConfig,
+) (catalog.ProbeResult, error) {
 	if len(raw) == 0 {
 		return catalog.ProbeResult{}, errors.New("acp: server returned no models")
 	}
+	var models []catalog.ModelInfo
 	if spec.Agent == "antigravity" {
-		models := FoldAntigravityModels(raw)
+		models = FoldAntigravityModels(raw)
 		if fam, _, lvl, ok := parseAntigravityLevelModelID(defaultModel); ok {
 			for i := range models {
 				if models[i].ID == fam {
@@ -267,13 +289,103 @@ func finalizeACPProbeResult(spec LaunchSpec, raw []RawModelEntry, defaultModel s
 				}
 			}
 		}
-		return catalog.ProbeResult{Models: models, DefaultModel: defaultModel}, nil
+	} else {
+		models = make([]catalog.ModelInfo, 0, len(raw))
+		for _, m := range raw {
+			models = append(models, catalog.ModelInfo{ID: m.ID, DisplayName: m.Name})
+		}
 	}
-	models := make([]catalog.ModelInfo, 0, len(raw))
-	for _, m := range raw {
-		models = append(models, catalog.ModelInfo{ID: m.ID, DisplayName: m.Name})
+	if len(thoughtCfg.Efforts) > 0 {
+		for i := range models {
+			if len(models[i].Efforts) == 0 {
+				models[i].Efforts = append([]string(nil), thoughtCfg.Efforts...)
+			}
+			if models[i].DefaultEffort == "" && thoughtCfg.DefaultEffort != "" &&
+				slices.Contains(models[i].Efforts, thoughtCfg.DefaultEffort) {
+				models[i].DefaultEffort = thoughtCfg.DefaultEffort
+			}
+		}
 	}
 	return catalog.ProbeResult{Models: models, DefaultModel: defaultModel}, nil
+}
+
+func extractACPThoughtConfig(resp map[string]any) acpThoughtConfig {
+	opts, ok := resp["configOptions"].([]any)
+	if !ok {
+		return acpThoughtConfig{}
+	}
+	var best acpThoughtConfig
+	for _, item := range opts {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		typ, _ := m["type"].(string)
+		if typ != "" && typ != "select" {
+			continue
+		}
+		id := strings.TrimSpace(firstString(m, "id"))
+		cat := strings.TrimSpace(firstString(m, "category"))
+		isThought := cat == "thought_level" || (cat == "" && isACPThoughtConfigID(id))
+		if !isThought || id == "" {
+			continue
+		}
+		choices := extractACPSelectOptionValues(m["options"])
+		if len(choices) == 0 {
+			continue
+		}
+		if best.ConfigID == "" || len(choices) > len(best.Efforts) {
+			defEff := strings.TrimSpace(firstString(m, "currentValue"))
+			if !slices.Contains(choices, defEff) {
+				defEff = ""
+			}
+			best = acpThoughtConfig{
+				ConfigID:      id,
+				Efforts:       choices,
+				DefaultEffort: defEff,
+			}
+		}
+	}
+	return best
+}
+
+func isACPThoughtConfigID(id string) bool {
+	switch strings.ToLower(strings.TrimSpace(id)) {
+	case "thought_level", "reasoning_effort", "effort", "reasoning":
+		return true
+	default:
+		return false
+	}
+}
+
+func extractACPSelectOptionValues(raw any) []string {
+	list, ok := raw.([]any)
+	if !ok {
+		return nil
+	}
+	var out []string
+	appendVal := func(v string) {
+		v = strings.TrimSpace(v)
+		if v != "" && !slices.Contains(out, v) {
+			out = append(out, v)
+		}
+	}
+	for _, item := range list {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		if nested, ok := m["options"].([]any); ok {
+			for _, sub := range nested {
+				if sm, ok := sub.(map[string]any); ok {
+					appendVal(firstString(sm, "value"))
+				}
+			}
+			continue
+		}
+		appendVal(firstString(m, "value"))
+	}
+	return out
 }
 
 func extractACPModels(resp map[string]any) ([]RawModelEntry, string) {
@@ -304,7 +416,10 @@ func extractACPModels(resp map[string]any) ([]RawModelEntry, string) {
 		if opts, ok := resp["configOptions"].([]any); ok {
 			for _, item := range opts {
 				m, ok := item.(map[string]any)
-				if !ok || m["id"] != "model" {
+				if !ok {
+					continue
+				}
+				if m["id"] != "model" && m["category"] != "model" {
 					continue
 				}
 				if cur, ok := m["currentValue"].(string); ok && defaultModel == "" {
@@ -314,6 +429,18 @@ func extractACPModels(resp map[string]any) ([]RawModelEntry, string) {
 					for _, optItem := range list {
 						o, ok := optItem.(map[string]any)
 						if !ok {
+							continue
+						}
+						if nested, ok := o["options"].([]any); ok {
+							for _, sub := range nested {
+								if sm, ok := sub.(map[string]any); ok {
+									id, _ := sm["value"].(string)
+									name, _ := sm["name"].(string)
+									if id != "" {
+										raw = append(raw, RawModelEntry{ID: id, Name: name})
+									}
+								}
+							}
 							continue
 						}
 						id, _ := o["value"].(string)

@@ -1954,18 +1954,36 @@ func renderComposerToolbar(
 		ui.Spacer()
 
 		ui.Row().Style(s.Align(s.Center), s.Gap(6), s.Shrink(1), s.MinWidth(0)).Children(func() {
-			activeSupportsFast := func() bool {
+			activeModelChoice := func() (ModelChoice, bool) {
 				activeModelID := strings.TrimSpace(state.ModelID.Get())
 				models := state.Models.Get()
 				if activeModelID == "" || len(models) == 0 {
-					return true
+					return ModelChoice{}, false
 				}
 				for _, mc := range models {
 					if mc.ModelID == activeModelID {
-						return mc.SupportsFast
+						return mc, true
 					}
 				}
-				return true
+				return ModelChoice{}, false
+			}
+			activeSupportsFast := func() bool {
+				mc, ok := activeModelChoice()
+				return !ok || mc.SupportsFast
+			}
+			activeEffort := func() string {
+				eff := strings.TrimSpace(state.Effort.Get())
+				if eff == "" {
+					return ""
+				}
+				mc, ok := activeModelChoice()
+				if !ok {
+					return eff
+				}
+				if len(mc.Efforts) == 0 {
+					return ""
+				}
+				return resolveActiveEffort(mc.Efforts, eff, mc.DefaultEffort)
 			}
 			modelBtn := ui.Row().Role(ui.RoleButton).Label("Model selector").KeepFocus().
 				Tooltip(func() string {
@@ -1975,7 +1993,7 @@ func renderComposerToolbar(
 						modelLbl = t.T(i18n.KeyCommonDefault)
 					}
 					parts := []string{AgentDisplayName(curAgent), modelLbl}
-					if eff := strings.TrimSpace(state.Effort.Get()); eff != "" {
+					if eff := activeEffort(); eff != "" {
 						parts = append(parts, formatChatEffortLabel(t, eff))
 					}
 					if state.FastMode.Get() && activeSupportsFast() {
@@ -2026,7 +2044,7 @@ func renderComposerToolbar(
 					}
 					if !isCompact.Get() {
 						var tail []string
-						if eff := strings.TrimSpace(state.Effort.Get()); eff != "" {
+						if eff := activeEffort(); eff != "" {
 							tail = append(tail, formatChatEffortLabel(t, eff))
 						}
 						if state.FastMode.Get() && activeSupportsFast() {
@@ -2691,10 +2709,8 @@ func renderModelPickerPopover(
 		).Children(func() {
 			if len(efforts) > 0 {
 				ui.Dynamic(func() {
-					effDisplay := formatChatEffortLabel(t, strings.TrimSpace(state.Effort.Get()))
-					if effDisplay == "" {
-						effDisplay = formatChatEffortLabel(t, spec.defaultEff)
-					}
+					activeEff := resolveActiveEffort(efforts, state.Effort.Get(), spec.defaultEff)
+					effDisplay := formatChatEffortLabel(t, activeEff)
 					if effDisplay == "" {
 						effDisplay = t.T(i18n.KeyCommonDefault)
 					}
@@ -2775,6 +2791,35 @@ func renderModelPickerPopover(
 	})
 }
 
+func findEffortIndex(efforts []string, target string) int {
+	want := strings.ToLower(strings.TrimSpace(target))
+	if want == "" {
+		return -1
+	}
+	for i, candidate := range efforts {
+		if strings.ToLower(strings.TrimSpace(candidate)) == want {
+			return i
+		}
+	}
+	return -1
+}
+
+func resolveActiveEffort(efforts []string, current, defaultEff string) string {
+	if len(efforts) == 0 {
+		if cur := strings.TrimSpace(current); cur != "" {
+			return cur
+		}
+		return strings.TrimSpace(defaultEff)
+	}
+	if idx := findEffortIndex(efforts, current); idx >= 0 {
+		return efforts[idx]
+	}
+	if idx := findEffortIndex(efforts, defaultEff); idx >= 0 {
+		return efforts[idx]
+	}
+	return efforts[0]
+}
+
 func renderEffortSlider(
 	ct chatTokens,
 	efforts []string,
@@ -2782,23 +2827,11 @@ func renderEffortSlider(
 	defaultEff string,
 	onSelect func(level string),
 ) {
-	findEffort := func(target string) int {
-		want := strings.ToLower(strings.TrimSpace(target))
-		if want == "" {
-			return -1
-		}
-		for i, candidate := range efforts {
-			if strings.ToLower(strings.TrimSpace(candidate)) == want {
-				return i
-			}
-		}
-		return -1
-	}
 	indexFor := func(eff string) int {
-		if idx := findEffort(eff); idx >= 0 {
+		if idx := findEffortIndex(efforts, eff); idx >= 0 {
 			return idx
 		}
-		if idx := findEffort(defaultEff); idx >= 0 {
+		if idx := findEffortIndex(efforts, defaultEff); idx >= 0 {
 			return idx
 		}
 		return 0

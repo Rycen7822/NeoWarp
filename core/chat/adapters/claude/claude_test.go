@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -664,5 +665,133 @@ func TestClaudeParentToolUseIDFilteredAndMultiMessageReset(t *testing.T) {
 	}
 	if textByItem["msg_1"] != "step1" || textByItem["msg_2"] != "step2_final" {
 		t.Fatalf("per-message text separation mismatch: %+v", textByItem)
+	}
+}
+
+func TestClaudeProbeSupportedEffortLevelsAndLiveEffortSwitch(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	pC2SR, pC2SW := io.Pipe()
+	pS2CR, pS2CW := io.Pipe()
+	var probeSrv *jsonlrpc.Peer
+	probeSrv = jsonlrpc.NewPeer(pC2SR, pS2CW, pipeCloser{r: pC2SR, w: pS2CW}, jsonlrpc.Config{
+		OnRawLine: func(line []byte) bool {
+			var env struct {
+				Type      string         `json:"type"`
+				RequestID string         `json:"request_id"`
+				Request   map[string]any `json:"request"`
+			}
+			_ = json.Unmarshal(line, &env)
+			if env.Type != "control_request" {
+				return true
+			}
+			sub, _ := env.Request["subtype"].(string)
+			var resp any = map[string]any{}
+			switch sub {
+			case "list_models":
+				resp = map[string]any{
+					"models": []map[string]any{
+						{
+							"value":                 "claude-opus-4-7",
+							"displayName":           "Opus 4.7",
+							"supportsEffort":        true,
+							"supportedEffortLevels": []string{"low", "medium", "high", "max"},
+							"supportsFastMode":      true,
+						},
+						{
+							"value":          "claude-haiku-4-5",
+							"displayName":    "Haiku 4.5",
+							"supportsEffort": false,
+							"efforts":        []string{"low", "high"},
+						},
+						{
+							"value":       "cc-update-required-1",
+							"displayName": "Disabled",
+							"disabled":    true,
+						},
+					},
+				}
+			case "get_settings":
+				resp = map[string]any{"model": "claude-opus-4-7", "effortLevel": "high"}
+			}
+			_ = probeSrv.SendRaw(map[string]any{
+				"type": "control_response",
+				"response": map[string]any{
+					"subtype": "success", "request_id": env.RequestID, "response": resp,
+				},
+			})
+			return true
+		},
+	})
+	defer func() { _ = probeSrv.Close() }()
+
+	probeRes, err := ProbeWithStream(ctx, pS2CR, pC2SW)
+	if err != nil {
+		t.Fatalf("ProbeWithStream: %v", err)
+	}
+	if probeRes.DefaultModel != "claude-opus-4-7" || len(probeRes.Models) != 2 {
+		t.Fatalf("unexpected probe result (disabled must be filtered): %+v", probeRes)
+	}
+	opus := probeRes.Models[0]
+	if !slices.Equal(opus.Efforts, []string{"low", "medium", "high", "max"}) || opus.DefaultEffort != "high" || !opus.SupportsFast {
+		t.Fatalf("opus model mismatch: %+v", opus)
+	}
+	if len(probeRes.Models[1].Efforts) != 0 {
+		t.Fatalf("supportsEffort=false must yield empty efforts, got %+v", probeRes.Models[1])
+	}
+
+	c2sR, c2sW := io.Pipe()
+	s2cR, s2cW := io.Pipe()
+	var reqMu sync.Mutex
+	var gotFlagSettings []map[string]any
+	var sessSrv *jsonlrpc.Peer
+	sessSrv = jsonlrpc.NewPeer(c2sR, s2cW, pipeCloser{r: c2sR, w: s2cW}, jsonlrpc.Config{
+		OnRawLine: func(line []byte) bool {
+			var env struct {
+				Type      string         `json:"type"`
+				RequestID string         `json:"request_id"`
+				Request   map[string]any `json:"request"`
+			}
+			_ = json.Unmarshal(line, &env)
+			if env.Type != "control_request" {
+				return true
+			}
+			if sub, _ := env.Request["subtype"].(string); sub == "apply_flag_settings" {
+				if settings, ok := env.Request["settings"].(map[string]any); ok {
+					reqMu.Lock()
+					gotFlagSettings = append(gotFlagSettings, settings)
+					reqMu.Unlock()
+				}
+			}
+			_ = sessSrv.SendRaw(map[string]any{
+				"type": "control_response",
+				"response": map[string]any{
+					"subtype": "success", "request_id": env.RequestID, "response": map[string]any{},
+				},
+			})
+			return true
+		},
+	})
+	defer func() { _ = sessSrv.Close() }()
+
+	sess, err := OpenWithStream(ctx, s2cR, c2sW, nil, adapters.SessionConfig{PermissionMode: adapters.PermissionAsk})
+	if err != nil {
+		t.Fatalf("OpenWithStream: %v", err)
+	}
+	defer func() { _ = sess.Close(ctx) }()
+
+	if err := sess.SetModel(ctx, "claude-opus-4-7", "ultracode"); err != nil {
+		t.Fatalf("SetModel(ultracode): %v", err)
+	}
+	if err := sess.SetModel(ctx, "", "max"); err != nil {
+		t.Fatalf("SetModel(max): %v", err)
+	}
+	reqMu.Lock()
+	defer reqMu.Unlock()
+	if len(gotFlagSettings) != 2 ||
+		gotFlagSettings[0]["effortLevel"] != "xhigh" || gotFlagSettings[0]["ultracode"] != true ||
+		gotFlagSettings[1]["effortLevel"] != "max" || gotFlagSettings[1]["ultracode"] != false {
+		t.Fatalf("apply_flag_settings mismatch: %+v", gotFlagSettings)
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"slices"
 	"strings"
 	"time"
 
@@ -50,6 +51,26 @@ func (a *Adapter) ProbeModels(ctx context.Context, scope catalog.Scope) (catalog
 	return ProbeWithStream(ctx, piped.Stdout, piped.Stdin)
 }
 
+var piThinkingLevels = []string{"off", "minimal", "low", "medium", "high", "xhigh", "max"}
+
+func supportedThinkingLevels(reasoning bool, levelMap map[string]*string) []string {
+	if !reasoning {
+		return nil
+	}
+	out := make([]string, 0, len(piThinkingLevels))
+	for _, lvl := range piThinkingLevels {
+		mapped, present := levelMap[lvl]
+		if present && mapped == nil {
+			continue
+		}
+		if (lvl == "xhigh" || lvl == "max") && (!present || mapped == nil) {
+			continue
+		}
+		out = append(out, lvl)
+	}
+	return out
+}
+
 func ProbeWithStream(ctx context.Context, r io.Reader, w io.WriteCloser) (catalog.ProbeResult, error) {
 	sess := &Session{pending: jsonlrpc.NewPendingTable[piResponse]()}
 	sess.peer = jsonlrpc.NewPeerPaused(r, w, jsonlrpc.StreamCloser(r, w), jsonlrpc.Config{
@@ -68,16 +89,22 @@ func ProbeWithStream(ctx context.Context, r io.Reader, w io.WriteCloser) (catalo
 	}
 	var avail struct {
 		Models []struct {
-			ID            string `json:"id"`
-			Name          string `json:"name"`
-			Provider      string `json:"provider"`
-			Reasoning     bool   `json:"reasoning"`
-			ContextWindow int    `json:"contextWindow"`
+			ID               string             `json:"id"`
+			Name             string             `json:"name"`
+			Provider         string             `json:"provider"`
+			Reasoning        bool               `json:"reasoning"`
+			ThinkingLevelMap map[string]*string `json:"thinkingLevelMap"`
+			ContextWindow    int                `json:"contextWindow"`
 		} `json:"models"`
 	}
 	if err := sess.Command(ctx, "get_available_models", nil, &avail); err != nil {
 		return catalog.ProbeResult{}, err
 	}
+	defaultModel := st.Model.ID
+	if st.Model.Provider != "" && defaultModel != "" && !strings.Contains(defaultModel, "/") {
+		defaultModel = st.Model.Provider + "/" + defaultModel
+	}
+	curThinking := strings.TrimSpace(st.ThinkingLevel)
 	models := make([]catalog.ModelInfo, 0, len(avail.Models))
 	for _, m := range avail.Models {
 		if m.ID == "" {
@@ -87,23 +114,21 @@ func ProbeWithStream(ctx context.Context, r io.Reader, w io.WriteCloser) (catalo
 		if m.Provider != "" && !strings.Contains(id, "/") {
 			id = m.Provider + "/" + id
 		}
-		var efforts []string
-		if m.Reasoning {
-			efforts = []string{"low", "medium", "high"}
+		efforts := supportedThinkingLevels(m.Reasoning, m.ThinkingLevelMap)
+		defEffort := ""
+		if id == defaultModel && curThinking != "" && slices.Contains(efforts, curThinking) {
+			defEffort = curThinking
 		}
 		models = append(models, catalog.ModelInfo{
 			ID:            id,
 			DisplayName:   m.Name,
 			Efforts:       efforts,
+			DefaultEffort: defEffort,
 			ContextWindow: m.ContextWindow,
 		})
 	}
 	if len(models) == 0 {
 		return catalog.ProbeResult{}, errors.New("pi: get_available_models returned no models")
-	}
-	defaultModel := st.Model.ID
-	if st.Model.Provider != "" && defaultModel != "" && !strings.Contains(defaultModel, "/") {
-		defaultModel = st.Model.Provider + "/" + defaultModel
 	}
 	return catalog.ProbeResult{
 		Models:       models,

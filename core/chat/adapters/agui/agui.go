@@ -201,11 +201,14 @@ func (a *Adapter) ProbeModels(ctx context.Context, _ catalog.Scope) (catalog.Pro
 		return catalog.ProbeResult{}, scrubError(err, authToken)
 	}
 	type wireModel struct {
-		ID            string   `json:"id"`
-		DisplayName   string   `json:"displayName"`
-		Name          string   `json:"name"`
-		Efforts       []string `json:"efforts"`
-		ContextWindow int      `json:"contextWindow"`
+		ID                     string   `json:"id"`
+		DisplayName            string   `json:"displayName"`
+		Name                   string   `json:"name"`
+		Efforts                []string `json:"efforts"`
+		DefaultEffort          string   `json:"defaultEffort"`
+		DefaultEffortSnake     string   `json:"default_effort"`
+		DefaultReasoningEffort string   `json:"defaultReasoningEffort"`
+		ContextWindow          int      `json:"contextWindow"`
 	}
 	var doc struct {
 		DefaultModel string      `json:"defaultModel"`
@@ -227,10 +230,18 @@ func (a *Adapter) ProbeModels(ctx context.Context, _ catalog.Scope) (catalog.Pro
 		if name == "" {
 			name = m.Name
 		}
+		defEff := strings.TrimSpace(m.DefaultEffort)
+		if defEff == "" {
+			defEff = strings.TrimSpace(m.DefaultEffortSnake)
+		}
+		if defEff == "" {
+			defEff = strings.TrimSpace(m.DefaultReasoningEffort)
+		}
 		models = append(models, catalog.ModelInfo{
 			ID:            m.ID,
 			DisplayName:   name,
 			Efforts:       append([]string(nil), m.Efforts...),
+			DefaultEffort: defEff,
 			ContextWindow: m.ContextWindow,
 		})
 	}

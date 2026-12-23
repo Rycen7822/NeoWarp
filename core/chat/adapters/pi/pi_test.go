@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -705,3 +707,150 @@ func TestPiOpenMissingSessionFileWrapsErrSessionRestoreFailed(t *testing.T) {
 		t.Fatalf("expected underlying os.ErrNotExist preserved, got %v", err)
 	}
 }
+
+func TestPiProbeThinkingLevelMapAndInitialModelEffort(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	pC2SR, pC2SW := io.Pipe()
+	pS2CR, pS2CW := io.Pipe()
+	var probeSrv *jsonlrpc.Peer
+	probeSrv = jsonlrpc.NewPeer(pC2SR, pS2CW, pipeCloser{r: pC2SR, w: pS2CW}, jsonlrpc.Config{
+		OnRawLine: func(line []byte) bool {
+			var cmd map[string]any
+			_ = json.Unmarshal(line, &cmd)
+			typ, _ := cmd["type"].(string)
+			id, _ := cmd["id"].(string)
+			switch typ {
+			case "get_state":
+				go func() {
+					_ = probeSrv.SendRaw(map[string]any{
+						"id": id, "type": "response", "command": "get_state", "success": true,
+						"data": map[string]any{
+							"thinkingLevel": "max",
+							"model":         map[string]any{"provider": "kimi-coding", "id": "k3.2-flash"},
+						},
+					})
+				}()
+			case "get_available_models":
+				go func() {
+					_ = probeSrv.SendRaw(map[string]any{
+						"id": id, "type": "response", "command": "get_available_models", "success": true,
+						"data": map[string]any{
+							"models": []map[string]any{
+								{
+									"id": "k3.2-flash", "name": "Kimi K3.2 Flash", "provider": "kimi-coding", "reasoning": true,
+									"thinkingLevelMap": map[string]any{
+										"off": nil, "minimal": nil, "low": "low", "medium": nil, "high": "high", "xhigh": nil, "max": "max",
+									},
+								},
+								{
+									"id": "kimi-k3", "name": "Kimi K3", "provider": "opencode-go", "reasoning": true,
+									"thinkingLevelMap": map[string]any{
+										"off": nil, "minimal": nil, "low": nil, "medium": nil, "high": nil, "xhigh": nil, "max": "max",
+									},
+								},
+								{
+									"id": "gemini-3.5-flash-lite", "name": "Gemini 3.5 Flash-Lite", "provider": "google-ai-ultra", "reasoning": true,
+									"thinkingLevelMap": map[string]any{
+										"off": nil, "minimal": "minimal", "low": "low", "medium": "medium", "high": "high", "xhigh": nil, "max": nullStr(),
+									},
+								},
+								{"id": "custom-reasoner", "name": "Custom", "provider": "custom", "reasoning": true},
+								{"id": "plain-chat", "name": "Plain", "provider": "custom", "reasoning": false},
+							},
+						},
+					})
+				}()
+			}
+			return true
+		},
+	})
+	defer func() { _ = probeSrv.Close() }()
+
+	res, err := ProbeWithStream(ctx, pS2CR, pC2SW)
+	if err != nil {
+		t.Fatalf("ProbeWithStream: %v", err)
+	}
+	if res.DefaultModel != "kimi-coding/k3.2-flash" || len(res.Models) != 5 {
+		t.Fatalf("unexpected probe result: %+v", res)
+	}
+	if !slices.Equal(res.Models[0].Efforts, []string{"low", "high", "max"}) || res.Models[0].DefaultEffort != "max" {
+		t.Fatalf("kimi k3.2-flash efforts=%v default=%q, want [low high max] / max", res.Models[0].Efforts, res.Models[0].DefaultEffort)
+	}
+	if !slices.Equal(res.Models[1].Efforts, []string{"max"}) {
+		t.Fatalf("opencode-go/kimi-k3 efforts=%v, want [max]", res.Models[1].Efforts)
+	}
+	if !slices.Equal(res.Models[2].Efforts, []string{"minimal", "low", "medium", "high"}) {
+		t.Fatalf("gemini-3.5-flash-lite efforts=%v, want [minimal low medium high]", res.Models[2].Efforts)
+	}
+	if !slices.Equal(res.Models[3].Efforts, []string{"off", "minimal", "low", "medium", "high"}) {
+		t.Fatalf("default reasoning efforts=%v, want [off minimal low medium high]", res.Models[3].Efforts)
+	}
+	if len(res.Models[4].Efforts) != 0 {
+		t.Fatalf("non-reasoning model efforts=%v, want empty", res.Models[4].Efforts)
+	}
+
+	c2sR, c2sW := io.Pipe()
+	s2cR, s2cW := io.Pipe()
+	var cmdsMu sync.Mutex
+	var cmds []string
+	var openSrv *jsonlrpc.Peer
+	openSrv = jsonlrpc.NewPeer(c2sR, s2cW, pipeCloser{r: c2sR, w: s2cW}, jsonlrpc.Config{
+		OnRawLine: func(line []byte) bool {
+			var cmd map[string]any
+			_ = json.Unmarshal(line, &cmd)
+			typ, _ := cmd["type"].(string)
+			id, _ := cmd["id"].(string)
+			cmdsMu.Lock()
+			switch typ {
+			case "set_model":
+				cmds = append(cmds, fmt.Sprintf("set_model:%v/%v", cmd["provider"], cmd["modelId"]))
+			case "set_thinking_level":
+				cmds = append(cmds, fmt.Sprintf("set_thinking_level:%v", cmd["level"]))
+			}
+			cmdsMu.Unlock()
+			switch typ {
+			case "get_state":
+				go func() {
+					_ = openSrv.SendRaw(map[string]any{
+						"id": id, "type": "response", "command": "get_state", "success": true,
+						"data": map[string]any{
+							"sessionId":     "pi-s1",
+							"thinkingLevel": "low",
+							"model":         map[string]any{"provider": "anthropic", "id": "claude-sonnet"},
+						},
+					})
+				}()
+			case "set_model", "set_thinking_level":
+				go func() {
+					_ = openSrv.SendRaw(map[string]any{
+						"id": id, "type": "response", "command": typ, "success": true,
+					})
+				}()
+			}
+			return true
+		},
+	})
+	defer func() { _ = openSrv.Close() }()
+
+	sess, err := OpenWithStream(ctx, s2cR, c2sW, nil, adapters.SessionConfig{
+		PermissionMode: adapters.PermissionFullAccess,
+		Model:          "kimi-coding/k3.2-flash",
+		Effort:         "max",
+	}, "")
+	if err != nil {
+		t.Fatalf("OpenWithStream with initial model+effort: %v", err)
+	}
+	defer func() { _ = sess.Close(ctx) }()
+
+	cmdsMu.Lock()
+	gotCmds := append([]string(nil), cmds...)
+	cmdsMu.Unlock()
+	wantCmds := []string{"set_model:kimi-coding/k3.2-flash", "set_thinking_level:max"}
+	if !slices.Equal(gotCmds, wantCmds) {
+		t.Fatalf("OpenWithStream commands = %v, want %v", gotCmds, wantCmds)
+	}
+}
+
+func nullStr() any { return nil }

@@ -119,6 +119,7 @@ type Session struct {
 	mode              adapters.PermissionMode
 	model             string
 	effort            string
+	thoughtConfigID   string
 	currentWireModel  string
 	rawModels         []RawModelEntry
 	toolCalls         map[string]*acpToolCache
@@ -449,6 +450,10 @@ func (s *Session) openOrResumeSession(ctx context.Context, initResp map[string]a
 	if len(rawModels) == 0 && len(initResp) > 0 {
 		rawModels, curWire = extractACPModels(initResp)
 	}
+	thoughtCfg := extractACPThoughtConfig(resp)
+	if thoughtCfg.ConfigID == "" && len(initResp) > 0 {
+		thoughtCfg = extractACPThoughtConfig(initResp)
+	}
 	respSessionID, _ := resp["sessionId"].(string)
 	s.mu.Lock()
 	if respSessionID != "" {
@@ -458,6 +463,7 @@ func (s *Session) openOrResumeSession(ctx context.Context, initResp map[string]a
 	}
 	s.rawModels = rawModels
 	s.currentWireModel = curWire
+	s.thoughtConfigID = thoughtCfg.ConfigID
 	if curWire != "" {
 		s.model = curWire
 		if s.spec.Agent == "antigravity" {
@@ -467,9 +473,13 @@ func (s *Session) openOrResumeSession(ctx context.Context, initResp map[string]a
 			}
 		}
 	}
+	if s.effort == "" && thoughtCfg.DefaultEffort != "" {
+		s.effort = thoughtCfg.DefaultEffort
+	}
 	s.mu.Unlock()
 
-	if strings.TrimSpace(s.cfg.Model) != "" || (s.spec.Agent == "antigravity" && strings.TrimSpace(s.cfg.Effort) != "") {
+	if strings.TrimSpace(s.cfg.Model) != "" ||
+		(strings.TrimSpace(s.cfg.Effort) != "" && (s.spec.Agent == "antigravity" || thoughtCfg.ConfigID != "")) {
 		_ = s.SetModel(ctx, s.cfg.Model, s.cfg.Effort)
 	}
 	if modeVal, ok := s.spec.PermissionValues[s.mode]; ok && modeVal != "" &&
@@ -499,6 +509,7 @@ func (s *Session) Send(ctx context.Context, req adapters.PromptRequest) error {
 		curModel := s.model
 		curEffort := s.effort
 		curWire := s.currentWireModel
+		thoughtCfgID := s.thoughtConfigID
 		rawModels := s.rawModels
 		s.mu.Unlock()
 
@@ -511,7 +522,9 @@ func (s *Session) Send(ctx context.Context, req adapters.PromptRequest) error {
 			wantEffort = curEffort
 		}
 		wantWire := s.resolveWireModel(wantModel, wantEffort, rawModels, curWire)
-		if wantWire != "" && (wantWire != curWire || wantModel != curModel || wantEffort != curEffort) {
+		needModelSync := wantWire != "" && (wantWire != curWire || wantModel != curModel || wantEffort != curEffort)
+		needThoughtSync := thoughtCfgID != "" && wantEffort != "" && wantEffort != curEffort
+		if needModelSync || needThoughtSync {
 			if err := s.SetModel(ctx, wantModel, wantEffort); err != nil {
 				var rpcErr *jsonlrpc.RPCError
 				if !errors.As(err, &rpcErr) || rpcErr.Code != CodeMethodNotFound {
@@ -650,43 +663,69 @@ func (s *Session) SetModel(ctx context.Context, model, effort string) error {
 	s.mu.Lock()
 	curModel := s.model
 	curWire := s.currentWireModel
+	thoughtCfgID := s.thoughtConfigID
 	rawModels := s.rawModels
 	s.mu.Unlock()
 
 	targetModel := strings.TrimSpace(model)
 	targetEffort := strings.TrimSpace(effort)
-	if targetModel == "" && targetEffort != "" && s.spec.Agent == "antigravity" {
+	if targetModel == "" && targetEffort != "" && s.spec.Agent == "antigravity" && thoughtCfgID == "" {
 		targetModel = curModel
 	}
 	wireModel := s.resolveWireModel(targetModel, targetEffort, rawModels, curWire)
-	if wireModel == "" {
-		return nil
-	}
-	if err := s.peer.Call(ctx, "session/set_model", map[string]any{
-		"sessionId": s.SessionID(),
-		"modelId":   wireModel,
-	}, nil); err != nil {
-		return classifyACPError(err)
-	}
-	s.mu.Lock()
-	s.currentWireModel = wireModel
-	if targetModel != "" {
-		s.model = targetModel
-	} else if s.spec.Agent == "antigravity" {
-		if fam, _, _, ok := parseAntigravityLevelModelID(wireModel); ok {
-			s.model = fam
-		} else {
-			s.model = wireModel
+	effortEncodedInWire := false
+	if s.spec.Agent == "antigravity" && wireModel != "" && targetEffort != "" {
+		if _, _, lvl, ok := parseAntigravityLevelModelID(wireModel); ok && strings.EqualFold(lvl, targetEffort) {
+			effortEncodedInWire = true
 		}
 	}
-	if targetEffort != "" {
+	needModelCall := wireModel != "" &&
+		(wireModel != curWire || (targetModel != "" && targetModel != curModel) || (thoughtCfgID == "" && targetEffort != ""))
+	if needModelCall {
+		var setResp map[string]any
+		if err := s.peer.Call(ctx, "session/set_model", map[string]any{
+			"sessionId": s.SessionID(),
+			"modelId":   wireModel,
+		}, &setResp); err != nil {
+			return classifyACPError(err)
+		}
+		refreshedThought := extractACPThoughtConfig(setResp)
+		s.mu.Lock()
+		s.currentWireModel = wireModel
+		if refreshedThought.ConfigID != "" {
+			s.thoughtConfigID = refreshedThought.ConfigID
+			thoughtCfgID = refreshedThought.ConfigID
+		}
+		if targetModel != "" {
+			s.model = targetModel
+		} else if s.spec.Agent == "antigravity" {
+			if fam, _, _, ok := parseAntigravityLevelModelID(wireModel); ok {
+				s.model = fam
+			} else {
+				s.model = wireModel
+			}
+		}
+		if effortEncodedInWire {
+			s.effort = targetEffort
+		} else if targetEffort == "" && s.spec.Agent == "antigravity" {
+			if _, _, lvl, ok := parseAntigravityLevelModelID(wireModel); ok {
+				s.effort = lvl
+			}
+		}
+		s.mu.Unlock()
+	}
+	if targetEffort != "" && thoughtCfgID != "" && !effortEncodedInWire {
+		if err := s.peer.Call(ctx, "session/set_config_option", map[string]any{
+			"sessionId": s.SessionID(),
+			"configId":  thoughtCfgID,
+			"value":     targetEffort,
+		}, nil); err != nil {
+			return classifyACPError(err)
+		}
+		s.mu.Lock()
 		s.effort = targetEffort
-	} else if s.spec.Agent == "antigravity" {
-		if _, _, lvl, ok := parseAntigravityLevelModelID(wireModel); ok {
-			s.effort = lvl
-		}
+		s.mu.Unlock()
 	}
-	s.mu.Unlock()
 	return nil
 }
 

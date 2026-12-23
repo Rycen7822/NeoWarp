@@ -23,9 +23,9 @@ const (
 )
 
 var (
-	antigravityEffortOrder = []string{"none", "minimal", "low", "medium", "high", "xhigh", "max"}
+	antigravityEffortOrder = []string{"none", "off", "minimal", "low", "medium", "high", "xhigh", "max"}
 	antigravityEffortSet   = map[string]bool{
-		"none": true, "minimal": true, "low": true, "medium": true,
+		"none": true, "off": true, "minimal": true, "low": true, "medium": true,
 		"high": true, "xhigh": true, "max": true,
 	}
 	reWinDrivePrefix = regexp.MustCompile(`^[A-Za-z]:[\\/]`)

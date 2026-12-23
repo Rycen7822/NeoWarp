@@ -343,6 +343,7 @@ type Session struct {
 	mu               sync.Mutex
 	sessionID        string
 	mode             adapters.PermissionMode
+	effort           string
 	inbound          map[string]*inboundCancel
 	turnActive       bool
 	turnID           string
@@ -356,6 +357,10 @@ type Session struct {
 
 func (a *Adapter) Open(ctx context.Context, cfg adapters.SessionConfig) (adapters.LiveSession, error) {
 	cmdName := adapters.ResolveCommand(cfg.Command, a.Command, "claude")
+	wslDistro := strings.TrimSpace(cfg.WSLDistro)
+	if strings.TrimSpace(cfg.CLIVersion) == "" {
+		cfg.CLIVersion = probeClaudeCLIVersion(ctx, cmdName, wslDistro)
+	}
 	args, err := BuildLaunchArgs(cfg)
 	if err != nil {
 		return nil, err
@@ -366,7 +371,7 @@ func (a *Adapter) Open(ctx context.Context, cfg adapters.SessionConfig) (adapter
 		Program:     cmdName,
 		Args:        args,
 		Dir:         cfg.CWD,
-		WSLDistro:   strings.TrimSpace(cfg.WSLDistro),
+		WSLDistro:   wslDistro,
 		EnvOverlay:  envOverlay,
 		EnvToDelete: envToDelete,
 	})
@@ -380,6 +385,24 @@ func (a *Adapter) Open(ctx context.Context, cfg adapters.SessionConfig) (adapter
 		return nil, err
 	}
 	return sess, nil
+}
+
+func probeClaudeCLIVersion(ctx context.Context, cmdName, wslDistro string) string {
+	vCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	var out bytes.Buffer
+	jp, err := procspawn.Start(vCtx, procspawn.LaunchSpec{
+		Program:   cmdName,
+		Args:      []string{"--version"},
+		WSLDistro: wslDistro,
+		Stdout:    &out,
+	})
+	if err != nil {
+		return ""
+	}
+	_ = jp.Wait()
+	_ = jp.Close()
+	return adapters.ExtractVersion(out.String())
 }
 
 func OpenWithStream(
@@ -401,6 +424,7 @@ func OpenWithStream(
 		sessionCancel: sessCancel,
 		sessionID:     cfg.SessionID,
 		mode:          mode,
+		effort:        strings.TrimSpace(cfg.Effort),
 		pending:       jsonlrpc.NewPendingTable[controlReply](),
 		inbound:       make(map[string]*inboundCancel),
 		streamBlocks:  make(map[int]*claudeStreamBlock),
@@ -558,12 +582,33 @@ func (s *Session) Interrupt(ctx context.Context) error {
 	return err
 }
 
-func (s *Session) SetModel(ctx context.Context, model, _ string) error {
-	if strings.TrimSpace(model) == "" {
-		return nil
+func (s *Session) SetModel(ctx context.Context, model, effort string) error {
+	trimmedModel := strings.TrimSpace(model)
+	trimmedEffort := strings.TrimSpace(effort)
+	if trimmedModel != "" {
+		if _, err := s.ControlRequest(ctx, "set_model", map[string]any{"model": trimmedModel}); err != nil {
+			return err
+		}
 	}
-	_, err := s.ControlRequest(ctx, "set_model", map[string]any{"model": model})
-	return err
+	if trimmedEffort != "" {
+		s.mu.Lock()
+		prevEffort := s.effort
+		s.mu.Unlock()
+		settings := map[string]any{"effortLevel": trimmedEffort}
+		if strings.EqualFold(trimmedEffort, "ultracode") {
+			settings["effortLevel"] = "xhigh"
+			settings["ultracode"] = true
+		} else if strings.EqualFold(prevEffort, "ultracode") {
+			settings["ultracode"] = false
+		}
+		if _, err := s.ControlRequest(ctx, "apply_flag_settings", map[string]any{"settings": settings}); err != nil {
+			return err
+		}
+		s.mu.Lock()
+		s.effort = trimmedEffort
+		s.mu.Unlock()
+	}
+	return nil
 }
 
 func (s *Session) SetPermissionMode(ctx context.Context, mode adapters.PermissionMode) error {

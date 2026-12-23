@@ -1541,3 +1541,154 @@ func TestACPSteerErrorCancelOverrideAndToolReplaceOutput(t *testing.T) {
 		}
 	})
 }
+
+func TestACPProbeAndSetModelThoughtLevelConfigOption(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	spec, ok := LookupSpec("copilot")
+	if !ok {
+		t.Fatal("copilot spec missing")
+	}
+
+	c2sR, c2sW := io.Pipe()
+	s2cR, s2cW := io.Pipe()
+	var cfgMu sync.Mutex
+	var setConfigs []string
+	var srv *jsonlrpc.Peer
+	srv = jsonlrpc.NewPeer(c2sR, s2cW, pipeCloser{r: c2sR, w: s2cW}, jsonlrpc.Config{
+		OnRequest: func(_ context.Context, _ json.RawMessage, method string, params json.RawMessage) (any, *jsonlrpc.RPCError) {
+			switch method {
+			case "initialize":
+				return map[string]any{"protocolVersion": 1, "agentInfo": map[string]any{"name": "Copilot", "version": "1.1.0"}}, nil
+			case "session/new":
+				return map[string]any{
+					"sessionId": "s-thought",
+					"configOptions": []map[string]any{
+						{
+							"id":           "model",
+							"category":     "model",
+							"type":         "select",
+							"currentValue": "gpt-5.4",
+							"options": []map[string]any{
+								{"value": "gpt-5.4", "name": "GPT-5.4"},
+								{"value": "claude-opus", "name": "Claude Opus"},
+							},
+						},
+						{
+							"id":           "thinking_toggle",
+							"category":     "thought_level",
+							"type":         "select",
+							"currentValue": "on",
+							"options": []map[string]any{
+								{"value": "off", "name": "Off"},
+								{"value": "on", "name": "On"},
+							},
+						},
+						{
+							"id":           "thought_level",
+							"category":     "thought_level",
+							"type":         "select",
+							"currentValue": "high",
+							"options": []map[string]any{
+								{"value": "low", "name": "Low"},
+								{"value": "high", "name": "High"},
+								{"value": "max", "name": "Max"},
+							},
+						},
+					},
+				}, nil
+			case "session/set_config_option":
+				var p struct {
+					ConfigID string `json:"configId"`
+					Value    string `json:"value"`
+				}
+				_ = json.Unmarshal(params, &p)
+				cfgMu.Lock()
+				setConfigs = append(setConfigs, p.ConfigID+"="+p.Value)
+				cfgMu.Unlock()
+				return map[string]any{}, nil
+			default:
+				return map[string]any{}, nil
+			}
+		},
+	})
+	defer func() { _ = srv.Close() }()
+
+	probePeer := jsonlrpc.NewPeer(s2cR, c2sW, pipeCloser{r: s2cR, w: c2sW}, jsonlrpc.Config{})
+	probeRes, err := ProbeWithPeer(ctx, probePeer, spec, t.TempDir())
+	if err != nil {
+		t.Fatalf("ProbeWithPeer: %v", err)
+	}
+	if probeRes.DefaultModel != "gpt-5.4" || len(probeRes.Models) != 2 {
+		t.Fatalf("unexpected ACP probe models: %+v", probeRes)
+	}
+	if !slices.Equal(probeRes.Models[0].Efforts, []string{"low", "high", "max"}) || probeRes.Models[0].DefaultEffort != "high" {
+		t.Fatalf("ACP thought_level efforts=%v default=%q, want [low high max] / high",
+			probeRes.Models[0].Efforts, probeRes.Models[0].DefaultEffort)
+	}
+	_ = probePeer.Close()
+
+	c2sR2, c2sW2 := io.Pipe()
+	s2cR2, s2cW2 := io.Pipe()
+	srv2 := jsonlrpc.NewPeer(c2sR2, s2cW2, pipeCloser{r: c2sR2, w: s2cW2}, jsonlrpc.Config{
+		OnRequest: func(_ context.Context, _ json.RawMessage, method string, params json.RawMessage) (any, *jsonlrpc.RPCError) {
+			switch method {
+			case "initialize":
+				return map[string]any{"protocolVersion": 1}, nil
+			case "session/new":
+				return map[string]any{
+					"sessionId": "s-thought-2",
+					"models": map[string]any{
+						"currentModelId":  "gpt-5.4",
+						"availableModels": []map[string]any{{"modelId": "gpt-5.4", "name": "GPT-5.4"}},
+					},
+					"configOptions": []map[string]any{
+						{
+							"id":           "thought_level",
+							"category":     "thought_level",
+							"type":         "select",
+							"currentValue": "high",
+							"options": []map[string]any{
+								{"value": "low", "name": "Low"},
+								{"value": "high", "name": "High"},
+								{"value": "max", "name": "Max"},
+							},
+						},
+					},
+				}, nil
+			case "session/set_config_option":
+				var p struct {
+					ConfigID string `json:"configId"`
+					Value    string `json:"value"`
+				}
+				_ = json.Unmarshal(params, &p)
+				cfgMu.Lock()
+				setConfigs = append(setConfigs, p.ConfigID+"="+p.Value)
+				cfgMu.Unlock()
+				return map[string]any{}, nil
+			default:
+				return map[string]any{}, nil
+			}
+		},
+	})
+	defer func() { _ = srv2.Close() }()
+
+	sess, err := OpenWithStream(ctx, s2cR2, c2sW2, nil, spec, adapters.SessionConfig{
+		CWD:    t.TempDir(),
+		Effort: "max",
+	}, "")
+	if err != nil {
+		t.Fatalf("OpenWithStream: %v", err)
+	}
+	defer func() { _ = sess.Close(ctx) }()
+	if err := sess.SetModel(ctx, "", "low"); err != nil {
+		t.Fatalf("SetModel(effort only): %v", err)
+	}
+	cfgMu.Lock()
+	got := append([]string(nil), setConfigs...)
+	cfgMu.Unlock()
+	if !slices.Equal(got, []string{"thought_level=max", "thought_level=low"}) {
+		t.Fatalf("session/set_config_option calls = %v, want [thought_level=max thought_level=low]", got)
+	}
+}

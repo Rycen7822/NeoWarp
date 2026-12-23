@@ -795,3 +795,35 @@ func TestAuditC7_DefaultEmptyAgentModelPickerRefreshesCodex(t *testing.T) {
 		t.Fatalf("same-agent codex load on empty AgentID triggered duplicate refresh: refreshed=%v", refreshed)
 	}
 }
+
+func TestEffortLabelMatchesSliderWhenSavedEffortUnsupported(t *testing.T) {
+	state := NewSessionState("s-effort-sync", "Effort Sync")
+	state.AgentID.Set("pi")
+	state.AgentLabel.Set("Pi")
+	state.ModelID.Set("kimi-coding/k3.2-flash")
+	state.ModelLabel.Set("Kimi K3.2 Flash")
+	state.Effort.Set("medium")
+	state.ModelsAgent.Set("pi")
+	state.Models.Set([]ModelChoice{{
+		AgentID:       "pi",
+		ModelID:       "kimi-coding/k3.2-flash",
+		ModelLabel:    "Kimi K3.2 Flash",
+		Efforts:       []string{"low", "high", "max"},
+		DefaultEffort: "high",
+	}})
+	state.ModelPickerOpen.Set(true)
+
+	tt := ui.NewTester(func() {
+		ChatView(ChatViewProps{Tokens: auditDockTokens(), State: state})
+	}, 960, 720)
+	defer tt.Close()
+	tt.Frame()
+
+	texts := strings.Join(tt.Texts(), "\n")
+	if strings.Contains(texts, "Medium") {
+		t.Fatalf("unsupported saved effort 'medium' must not display as Medium when model only supports [low high max]: %s", texts)
+	}
+	if !strings.Contains(texts, "Effort High") {
+		t.Fatalf("expected effort footer label to resolve to default 'High', got: %s", texts)
+	}
+}

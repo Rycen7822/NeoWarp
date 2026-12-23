@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"slices"
 	"strings"
 
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters"
@@ -56,10 +57,14 @@ func ProbeWithStream(ctx context.Context, r io.Reader, w io.WriteCloser) (catalo
 	}
 	var listed struct {
 		Models []struct {
-			Value       string   `json:"value"`
-			ID          string   `json:"id"`
-			DisplayName string   `json:"displayName"`
-			Efforts     []string `json:"efforts"`
+			Value                 string   `json:"value"`
+			ID                    string   `json:"id"`
+			DisplayName           string   `json:"displayName"`
+			SupportsEffort        *bool    `json:"supportsEffort"`
+			SupportedEffortLevels []string `json:"supportedEffortLevels"`
+			Efforts               []string `json:"efforts"`
+			SupportsFastMode      bool     `json:"supportsFastMode"`
+			Disabled              bool     `json:"disabled"`
 		} `json:"models"`
 	}
 	if err := json.Unmarshal(rawModels, &listed); err != nil {
@@ -67,32 +72,66 @@ func ProbeWithStream(ctx context.Context, r io.Reader, w io.WriteCloser) (catalo
 	}
 
 	defaultModel := ""
+	defaultEffort := ""
 	if rawSettings, sErr := sess.ControlRequest(ctx, "get_settings", nil); sErr == nil {
 		var st struct {
-			Model string `json:"model"`
+			Model       string `json:"model"`
+			EffortLevel string `json:"effortLevel"`
 		}
 		if json.Unmarshal(rawSettings, &st) == nil {
-			defaultModel = st.Model
+			defaultModel = strings.TrimSpace(st.Model)
+			defaultEffort = strings.TrimSpace(st.EffortLevel)
 		}
 	}
 
 	models := make([]catalog.ModelInfo, 0, len(listed.Models))
 	for _, m := range listed.Models {
-		id := m.Value
+		if m.Disabled {
+			continue
+		}
+		id := strings.TrimSpace(m.Value)
 		if id == "" {
-			id = m.ID
+			id = strings.TrimSpace(m.ID)
 		}
 		if id == "" {
 			continue
 		}
+		efforts := resolveClaudeModelEfforts(m.SupportsEffort, m.SupportedEffortLevels, m.Efforts)
+		defEffort := ""
+		if id == defaultModel && defaultEffort != "" && slices.Contains(efforts, defaultEffort) {
+			defEffort = defaultEffort
+		}
 		models = append(models, catalog.ModelInfo{
-			ID:          id,
-			DisplayName: m.DisplayName,
-			Efforts:     m.Efforts,
+			ID:            id,
+			DisplayName:   m.DisplayName,
+			Efforts:       efforts,
+			DefaultEffort: defEffort,
+			SupportsFast:  m.SupportsFastMode,
 		})
 	}
 	if len(models) == 0 {
 		return catalog.ProbeResult{}, errors.New("claude: list_models returned no models")
 	}
 	return catalog.ProbeResult{Models: models, DefaultModel: defaultModel}, nil
+}
+
+func resolveClaudeModelEfforts(supportsEffort *bool, supported, legacy []string) []string {
+	if supportsEffort != nil && !*supportsEffort {
+		return nil
+	}
+	raw := supported
+	if len(raw) == 0 {
+		raw = legacy
+	}
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(raw))
+	for _, item := range raw {
+		lvl := strings.TrimSpace(item)
+		if lvl != "" && !slices.Contains(out, lvl) {
+			out = append(out, lvl)
+		}
+	}
+	return out
 }

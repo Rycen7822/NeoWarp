@@ -39,7 +39,7 @@ func TestAGUIPostSSERoundTripToolApprovalAndCancel(t *testing.T) {
 		}
 		if r.URL.Path == "/models" {
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"defaultModel":"gpt-6","models":[{"id":"gpt-6","displayName":"GPT-6","efforts":["low","high"]}]}`))
+			_, _ = w.Write([]byte(`{"defaultModel":"gpt-6","models":[{"id":"gpt-6","displayName":"GPT-6","efforts":["low","high"],"defaultEffort":"high"}]}`))
 			return
 		}
 		if r.URL.Path == "/redirect" {
@@ -127,7 +127,7 @@ func TestAGUIPostSSERoundTripToolApprovalAndCancel(t *testing.T) {
 	}
 
 	probeRes, err := adapter.ProbeModels(context.Background(), catalog.Scope{})
-	if err != nil || probeRes.DefaultModel != "gpt-6" || len(probeRes.Models) != 1 {
+	if err != nil || probeRes.DefaultModel != "gpt-6" || len(probeRes.Models) != 1 || probeRes.Models[0].DefaultEffort != "high" {
 		t.Fatalf("ProbeModels = (%+v, %v)", probeRes, err)
 	}
 

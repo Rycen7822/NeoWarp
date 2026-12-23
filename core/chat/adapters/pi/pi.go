@@ -414,6 +414,38 @@ func OpenWithStream(
 		s.sessionID = state.SessionID
 	}
 	s.mu.Unlock()
+
+	wantModel := strings.TrimSpace(cfg.Model)
+	wantEffort := strings.TrimSpace(cfg.Effort)
+	curModel := state.Model.ID
+	if state.Model.Provider != "" && curModel != "" && !strings.Contains(curModel, "/") {
+		curModel = state.Model.Provider + "/" + curModel
+	}
+	needModel := wantModel != "" && wantModel != curModel
+	needEffort := wantEffort != "" && (needModel || wantEffort != strings.TrimSpace(state.ThinkingLevel))
+	if needModel || needEffort {
+		modelArg, effortArg := "", ""
+		if needModel {
+			modelArg = wantModel
+		}
+		if needEffort {
+			effortArg = wantEffort
+		}
+		if state.IsCompacting {
+			if err := s.waitCompactionSettled(ctx); err != nil {
+				s.loss.MarkClosing()
+				sessCancel()
+				_ = s.peer.Close()
+				return nil, err
+			}
+		}
+		if err := s.applyModelAndEffort(ctx, modelArg, effortArg); err != nil {
+			s.loss.MarkClosing()
+			sessCancel()
+			_ = s.peer.Close()
+			return nil, err
+		}
+	}
 	return s, nil
 }
 
@@ -547,6 +579,10 @@ func (s *Session) SetModel(ctx context.Context, model, effort string) error {
 	if err := s.waitCompactionSettled(ctx); err != nil {
 		return err
 	}
+	return s.applyModelAndEffort(ctx, strings.TrimSpace(model), strings.TrimSpace(effort))
+}
+
+func (s *Session) applyModelAndEffort(ctx context.Context, model, effort string) error {
 	if model != "" {
 		provider, modelID := splitProviderModel(model)
 		fields := map[string]any{"modelId": modelID}
