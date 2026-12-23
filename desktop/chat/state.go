@@ -396,6 +396,14 @@ type ContextUsage struct {
 	WindowTokens         int
 	InstructionsTokens   int
 	ConversationTokens   int
+	InputTokens          int
+	CacheReadTokens      int
+	CacheWriteTokens     int
+	OutputTokens         int
+	CacheHitPct          float64
+	HasCacheHitPct       bool
+	OutputTokensPerSec   float64
+	OutputSpeedKind      string
 	Percentage           float32
 	AutoCompactThreshold float32
 	Critical             bool

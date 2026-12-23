@@ -4845,6 +4845,13 @@ func TestComposerShowsProviderAndContextUsageFromModelCatalog(t *testing.T) {
 		WindowTokens:       512000,
 		InstructionsTokens: 31200,
 		ConversationTokens: 346700,
+		InputTokens:        120000,
+		CacheReadTokens:    980000,
+		OutputTokens:       18500,
+		CacheHitPct:        89.2,
+		HasCacheHitPct:     true,
+		OutputTokensPerSec: 61.8,
+		OutputSpeedKind:    "calibrated",
 	})
 	tt.Frame()
 	if err := tt.Click("Context usage 74%"); err != nil {
@@ -4862,6 +4869,16 @@ func TestComposerShowsProviderAndContextUsageFromModelCatalog(t *testing.T) {
 		"346.7K",
 		"Free",
 		"134.1K",
+		"Output speed",
+		"61.8 tok/s",
+		"Cache hit rate",
+		"89.2%",
+		"Input tokens",
+		"120K",
+		"Cached input",
+		"980K",
+		"Output tokens",
+		"18.5K",
 	} {
 		if !strings.Contains(popTexts, want) {
 			t.Fatalf("context usage popover missing %q, texts=%s", want, popTexts)

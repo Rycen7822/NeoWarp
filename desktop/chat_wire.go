@@ -1030,20 +1030,28 @@ func parseWireContextUsage(raw string) *chatui.ContextUsage {
 		return nil
 	}
 	var p struct {
-		InputTokens        int64   `json:"input_tokens"`
-		OutputTokens       int64   `json:"output_tokens"`
-		CacheReadTokens    int64   `json:"cache_read_tokens"`
-		CacheWriteTokens   int64   `json:"cache_write_tokens"`
-		TotalTokens        int64   `json:"total_tokens"`
-		ContextWindow      int64   `json:"context_window"`
-		InstructionsTokens int64   `json:"instructions_tokens"`
-		ConversationTokens int64   `json:"conversation_tokens"`
-		UsedTokens         int     `json:"used_tokens"`
-		WindowTokens       int     `json:"window_tokens"`
-		Used               int     `json:"used"`
-		Size               int     `json:"size"`
-		Percentage         float32 `json:"percentage"`
-		Critical           bool    `json:"critical"`
+		InputTokens             int64   `json:"input_tokens"`
+		OutputTokens            int64   `json:"output_tokens"`
+		CacheReadTokens         int64   `json:"cache_read_tokens"`
+		CacheWriteTokens        int64   `json:"cache_write_tokens"`
+		TotalTokens             int64   `json:"total_tokens"`
+		ContextWindow           int64   `json:"context_window"`
+		InstructionsTokens      int64   `json:"instructions_tokens"`
+		ConversationTokens      int64   `json:"conversation_tokens"`
+		SessionInputTokens      int64   `json:"session_input_tokens"`
+		SessionCacheReadTokens  int64   `json:"session_cache_read_tokens"`
+		SessionCacheWriteTokens int64   `json:"session_cache_write_tokens"`
+		SessionOutputTokens     int64   `json:"session_output_tokens"`
+		CacheHitPct             float64 `json:"cache_hit_pct"`
+		HasCacheHitPct          bool    `json:"has_cache_hit_pct"`
+		OutputTokensPerSec      float64 `json:"output_tokens_per_sec"`
+		OutputSpeedKind         string  `json:"output_speed_kind"`
+		UsedTokens              int     `json:"used_tokens"`
+		WindowTokens            int     `json:"window_tokens"`
+		Used                    int     `json:"used"`
+		Size                    int     `json:"size"`
+		Percentage              float32 `json:"percentage"`
+		Critical                bool    `json:"critical"`
 	}
 	if json.Unmarshal([]byte(clean), &p) != nil {
 		return nil
@@ -1082,11 +1090,43 @@ func parseWireContextUsage(raw string) *chatui.ContextUsage {
 	} else if conv > 0 && instr == 0 && used > conv {
 		instr = used - conv
 	}
+	inTok := int(p.SessionInputTokens)
+	if inTok <= 0 {
+		inTok = int(p.InputTokens)
+	}
+	crTok := int(p.SessionCacheReadTokens)
+	if crTok <= 0 {
+		crTok = int(p.CacheReadTokens)
+	}
+	cwTok := int(p.SessionCacheWriteTokens)
+	if cwTok <= 0 {
+		cwTok = int(p.CacheWriteTokens)
+	}
+	outTok := int(p.SessionOutputTokens)
+	if outTok <= 0 {
+		outTok = int(p.OutputTokens)
+	}
+	hasHit := p.HasCacheHitPct && p.CacheHitPct >= 0 && p.CacheHitPct <= 100
+	hitPct := p.CacheHitPct
+	if !hasHit {
+		if denom := inTok + crTok + cwTok; denom > 0 {
+			hitPct = float64(crTok) * 100.0 / float64(denom)
+			hasHit = true
+		}
+	}
 	return &chatui.ContextUsage{
 		UsedTokens:         used,
 		WindowTokens:       window,
 		InstructionsTokens: instr,
 		ConversationTokens: conv,
+		InputTokens:        max(inTok, 0),
+		CacheReadTokens:    max(crTok, 0),
+		CacheWriteTokens:   max(cwTok, 0),
+		OutputTokens:       max(outTok, 0),
+		CacheHitPct:        hitPct,
+		HasCacheHitPct:     hasHit,
+		OutputTokensPerSec: max(p.OutputTokensPerSec, 0),
+		OutputSpeedKind:    strings.TrimSpace(p.OutputSpeedKind),
 		Percentage:         pct,
 		Critical:           p.Critical || pct >= 85,
 	}

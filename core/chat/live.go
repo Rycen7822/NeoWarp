@@ -93,6 +93,8 @@ type liveTurnState struct {
 	order              []liveTurnOrderEntry
 	activeText         map[string]*liveTextSegment
 	tools              map[string]*liveToolState
+	speed              streamSpeedTracker
+	lastUsage          *adapters.TokenUsage
 	active             bool
 	finished           bool
 	completed          bool
@@ -107,6 +109,9 @@ type liveSessionEntry struct {
 	effort             string
 	contextWindow      int64
 	instructionsTokens int64
+	usageLedger        sessionUsageLedger
+	lastOutputTPS      float64
+	lastSpeedKind      string
 	lost               atomic.Bool
 }
 
@@ -1026,12 +1031,27 @@ func (s *Service) handleLiveAdapterEvent(
 		s.handleLiveTurnStarted(ctx, sessionID, turn, ev.TurnID)
 
 	case adapters.EventTextDelta:
+		if strings.TrimSpace(ev.ProducerAgentID) == "" && ev.Delta != "" {
+			turn.mu.Lock()
+			turn.speed.observeDelta(time.Now(), ev.Delta)
+			turn.mu.Unlock()
+		}
 		s.handleLiveTextDelta(ctx, sessionID, turn, ev.ItemID, ev.Delta, false, ev.ProducerAgentID, ev.ProducerParentRef)
 
 	case adapters.EventThinkingDelta:
+		if strings.TrimSpace(ev.ProducerAgentID) == "" && ev.Delta != "" {
+			turn.mu.Lock()
+			turn.speed.observeDelta(time.Now(), ev.Delta)
+			turn.mu.Unlock()
+		}
 		s.handleLiveTextDelta(ctx, sessionID, turn, ev.ItemID, ev.Delta, true, ev.ProducerAgentID, ev.ProducerParentRef)
 
 	case adapters.EventToolStart, adapters.EventToolUpdate, adapters.EventToolEnd:
+		if ev.Kind == adapters.EventToolStart && strings.TrimSpace(ev.ProducerAgentID) == "" {
+			turn.mu.Lock()
+			turn.speed.breakWindow()
+			turn.mu.Unlock()
+		}
 		s.handleLiveToolEvent(ctx, sessionID, turn, ev)
 
 	case adapters.EventUsage:
@@ -1433,22 +1453,92 @@ func (s *Service) handleLiveUsageEvent(
 		return
 	}
 	merged := *usage
+	var prevPersisted adapters.TokenUsage
+	var hasPrevPersisted bool
+	if s.db != nil {
+		var prevRaw string
+		if s.db.QueryRowContext(
+			ctx, `SELECT context_usage_json FROM chat_state WHERE session_id = ?`, sessionID,
+		).Scan(&prevRaw) == nil && strings.TrimSpace(prevRaw) != "" {
+			if json.Unmarshal([]byte(prevRaw), &prevPersisted) == nil {
+				hasPrevPersisted = true
+			}
+		}
+	}
 	var cachedInstr int64
+	var turnID string
+	var liveRunning bool
+	var estTPS float64
+	var estKind string
+	if turn != nil {
+		turn.mu.Lock()
+		turnID = turn.turnID
+		liveRunning = turn.active && !turn.finished
+		estTPS, estKind = turn.speed.estimate(merged.OutputTokens, liveRunning && merged.OutputTokens <= 0)
+		turn.mu.Unlock()
+	}
 	if turn != nil && turn.entry != nil {
 		s.liveMu.Lock()
+		if hasPrevPersisted {
+			turn.entry.usageLedger.seedFromPersisted(prevPersisted)
+			if turn.entry.contextWindow <= 0 && prevPersisted.ContextWindow > 0 {
+				turn.entry.contextWindow = prevPersisted.ContextWindow
+			}
+			if turn.entry.instructionsTokens <= 0 && prevPersisted.InstructionsTokens > 0 {
+				turn.entry.instructionsTokens = prevPersisted.InstructionsTokens
+			}
+			if turn.entry.lastOutputTPS <= 0 && prevPersisted.OutputTokensPerSec > 0 {
+				turn.entry.lastOutputTPS = prevPersisted.OutputTokensPerSec
+				turn.entry.lastSpeedKind = prevPersisted.OutputSpeedKind
+			}
+		}
 		if merged.ContextWindow > 0 {
 			turn.entry.contextWindow = merged.ContextWindow
 		} else if turn.entry.contextWindow > 0 {
 			merged.ContextWindow = turn.entry.contextWindow
 		}
+		if merged.TotalTokens <= 0 && hasPrevPersisted && prevPersisted.TotalTokens > 0 &&
+			merged.InputTokens == 0 && merged.OutputTokens == 0 &&
+			merged.CacheReadTokens == 0 && merged.CacheWriteTokens == 0 {
+			merged.TotalTokens = prevPersisted.TotalTokens
+		}
 		cachedInstr = turn.entry.instructionsTokens
+		turn.entry.usageLedger.apply(turnID, &merged)
+		if isFinitePositive(merged.OutputTokensPerSec) {
+			turn.entry.lastOutputTPS = merged.OutputTokensPerSec
+			turn.entry.lastSpeedKind = merged.OutputSpeedKind
+		} else if isFinitePositive(estTPS) {
+			merged.OutputTokensPerSec = estTPS
+			merged.OutputSpeedKind = estKind
+			turn.entry.lastOutputTPS = estTPS
+			turn.entry.lastSpeedKind = estKind
+		} else if isFinitePositive(turn.entry.lastOutputTPS) {
+			merged.OutputTokensPerSec = turn.entry.lastOutputTPS
+			merged.OutputSpeedKind = turn.entry.lastSpeedKind
+		}
 		s.liveMu.Unlock()
+	} else {
+		var tmpLedger sessionUsageLedger
+		if hasPrevPersisted {
+			tmpLedger.seedFromPersisted(prevPersisted)
+		}
+		tmpLedger.apply(turnID, &merged)
+		if !isFinitePositive(merged.OutputTokensPerSec) && isFinitePositive(estTPS) {
+			merged.OutputTokensPerSec = estTPS
+			merged.OutputSpeedKind = estKind
+		}
 	}
 	resolvedInstr := s.populateUsageBreakdown(ctx, sessionID, &merged, cachedInstr)
 	if resolvedInstr > 0 && turn != nil && turn.entry != nil {
 		s.liveMu.Lock()
 		turn.entry.instructionsTokens = resolvedInstr
 		s.liveMu.Unlock()
+	}
+	if turn != nil {
+		cp := merged
+		turn.mu.Lock()
+		turn.lastUsage = &cp
+		turn.mu.Unlock()
 	}
 	raw, err := json.Marshal(&merged)
 	if err != nil {
@@ -2017,6 +2107,23 @@ func (s *Service) handleLiveToolEvent(ctx context.Context, sessionID string, tur
 }
 
 func (s *Service) completeLiveTurn(ctx context.Context, sessionID string, turn *liveTurnState) {
+	if turn != nil {
+		turn.mu.Lock()
+		lastU := turn.lastUsage
+		var outTok int64
+		if lastU != nil {
+			outTok = lastU.OutputTokens
+		}
+		tps, kind := turn.speed.estimate(outTok, false)
+		turn.mu.Unlock()
+		if isFinitePositive(tps) && lastU != nil &&
+			(!isFinitePositive(lastU.OutputTokensPerSec) || lastU.OutputSpeedKind == "live") {
+			updated := *lastU
+			updated.OutputTokensPerSec = tps
+			updated.OutputSpeedKind = kind
+			s.handleLiveUsageEvent(ctx, sessionID, turn, &updated)
+		}
+	}
 	turn.mu.Lock()
 	epoch := turn.epoch
 	turn.mu.Unlock()

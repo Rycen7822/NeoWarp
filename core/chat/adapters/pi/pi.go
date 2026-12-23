@@ -285,6 +285,7 @@ type Session struct {
 	mu            sync.Mutex
 	sessionID     string
 	contextWindow int64
+	lastTelSig    string
 	turnActive    bool
 	toolPartial   map[string]string
 	subTail       *piSubagentTailer
@@ -768,6 +769,10 @@ func (s *Session) handleRawLine(line []byte) bool {
 		Usage                 json.RawMessage `json:"usage"`
 		Message               json.RawMessage `json:"message"`
 		NotifyType            string          `json:"notifyType"`
+		StatusKey             string          `json:"statusKey"`
+		StatusText            string          `json:"statusText"`
+		Key                   string          `json:"key"`
+		Text                  string          `json:"text"`
 		AssistantMessageEvent *struct {
 			Type  string `json:"type"`
 			Delta string `json:"delta"`
@@ -800,6 +805,26 @@ func (s *Session) handleRawLine(line []byte) bool {
 						NoticeLevel: normalizePiNotifyLevel(head.NotifyType),
 						Transient:   true,
 					})
+				}
+			} else if strings.EqualFold(head.Method, "setStatus") && s.cfg.OnEvent != nil {
+				statusKey := strings.TrimSpace(head.StatusKey)
+				if statusKey == "" {
+					statusKey = strings.TrimSpace(head.Key)
+				}
+				statusText := head.StatusText
+				if statusText == "" {
+					statusText = head.Text
+				}
+				if statusKey == "metis:telemetry" && strings.TrimSpace(statusText) != "" {
+					if usage, sig := parseMetisTelemetryUsage(statusText); usage != nil {
+						if enriched := s.enrichPiUsage(usage); enriched != nil && s.acceptTelemetrySig(sig) {
+							s.cfg.OnEvent(adapters.SessionEvent{
+								Kind:      adapters.EventUsage,
+								SessionID: s.SessionID(),
+								Usage:     enriched,
+							})
+						}
+					}
 				}
 			}
 			return true
@@ -1230,6 +1255,92 @@ func parsePiUsage(raw json.RawMessage) *adapters.TokenUsage {
 		TotalTokens:      total,
 		ContextWindow:    win,
 	}
+}
+
+func (s *Session) acceptTelemetrySig(sig string) bool {
+	if sig == "" {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.lastTelSig == sig {
+		return false
+	}
+	s.lastTelSig = sig
+	return true
+}
+
+func parseMetisTelemetryUsage(raw string) (*adapters.TokenUsage, string) {
+	var snap struct {
+		ContextUsage *struct {
+			Tokens        *float64 `json:"tokens"`
+			ContextWindow float64  `json:"contextWindow"`
+		} `json:"contextUsage"`
+		SessionUsage *struct {
+			Input      float64 `json:"input"`
+			Output     float64 `json:"output"`
+			CacheRead  float64 `json:"cacheRead"`
+			CacheWrite float64 `json:"cacheWrite"`
+		} `json:"sessionUsage"`
+		CacheLastPct *float64 `json:"cacheLastPct"`
+		Throughput   *struct {
+			TokensPerSecond float64 `json:"tokensPerSecond"`
+			Kind            string  `json:"kind"`
+		} `json:"throughput"`
+	}
+	if json.Unmarshal([]byte(raw), &snap) != nil {
+		return nil, ""
+	}
+	var out adapters.TokenUsage
+	hasAny := false
+	if snap.ContextUsage != nil {
+		if snap.ContextUsage.Tokens != nil && *snap.ContextUsage.Tokens > 0 {
+			out.TotalTokens = int64(*snap.ContextUsage.Tokens)
+			hasAny = true
+		}
+		if snap.ContextUsage.ContextWindow > 0 {
+			out.ContextWindow = int64(snap.ContextUsage.ContextWindow)
+			hasAny = true
+		}
+	}
+	if snap.SessionUsage != nil {
+		if snap.SessionUsage.Input > 0 {
+			out.SessionInputTokens = int64(snap.SessionUsage.Input)
+			hasAny = true
+		}
+		if snap.SessionUsage.Output > 0 {
+			out.SessionOutputTokens = int64(snap.SessionUsage.Output)
+			hasAny = true
+		}
+		if snap.SessionUsage.CacheRead > 0 {
+			out.SessionCacheReadTokens = int64(snap.SessionUsage.CacheRead)
+			hasAny = true
+		}
+		if snap.SessionUsage.CacheWrite > 0 {
+			out.SessionCacheWriteTokens = int64(snap.SessionUsage.CacheWrite)
+			hasAny = true
+		}
+	}
+	if snap.CacheLastPct != nil && *snap.CacheLastPct >= 0 && *snap.CacheLastPct <= 100 {
+		out.CacheHitPct = *snap.CacheLastPct
+		out.HasCacheHitPct = true
+		hasAny = true
+	}
+	if snap.Throughput != nil && snap.Throughput.TokensPerSecond > 0 {
+		out.OutputTokensPerSec = snap.Throughput.TokensPerSecond
+		out.OutputSpeedKind = strings.TrimSpace(snap.Throughput.Kind)
+		hasAny = true
+	}
+	if !hasAny {
+		return nil, ""
+	}
+	sig := fmt.Sprintf(
+		"%d|%d|%d|%d|%d|%d|%v:%.1f|%.1f:%s",
+		out.TotalTokens, out.ContextWindow,
+		out.SessionInputTokens, out.SessionCacheReadTokens, out.SessionCacheWriteTokens, out.SessionOutputTokens,
+		out.HasCacheHitPct, out.CacheHitPct, out.OutputTokensPerSec, out.OutputSpeedKind,
+	)
+	return &out, sig
 }
 
 func extractPiPartialText(raw json.RawMessage) string {

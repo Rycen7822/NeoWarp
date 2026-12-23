@@ -3289,6 +3289,28 @@ func formatTokenCount(n int) string {
 	}
 }
 
+func formatOutputSpeed(tps float64, kind string) string {
+	if math.IsNaN(tps) || math.IsInf(tps, 0) || tps <= 0 {
+		return ""
+	}
+	prefix := ""
+	if kind != "calibrated" {
+		prefix = "~"
+	}
+	if tps >= 100 {
+		return fmt.Sprintf("%s%.0f tok/s", prefix, tps)
+	}
+	return strings.Replace(fmt.Sprintf("%s%.1f tok/s", prefix, tps), ".0 tok/s", " tok/s", 1)
+}
+
+func formatCacheHitRate(pct float64) string {
+	if math.IsNaN(pct) || math.IsInf(pct, 0) {
+		return ""
+	}
+	pct = min(max(pct, 0), 100)
+	return strings.Replace(fmt.Sprintf("%.1f%%", pct), ".0%", "%", 1)
+}
+
 func estimateRowsConversationTokens(rows []*MessageRow) int {
 	start := 0
 	for i := len(rows) - 1; i >= 0; i-- {
@@ -3590,6 +3612,76 @@ func renderContextUsageRing(t kit.Tokens, c *ui.Context, state *SessionState, is
 				renderLegendRow(convBarColor, false, t.T(i18n.KeyChatContextConversation), convTokens)
 				renderLegendRow(freeDotColor, true, t.T(i18n.KeyChatContextFree), freeTokens)
 			})
+
+			type metricRow struct {
+				label string
+				value string
+			}
+			var metrics []metricRow
+			if usage != nil {
+				if speedStr := formatOutputSpeed(usage.OutputTokensPerSec, usage.OutputSpeedKind); speedStr != "" {
+					metrics = append(metrics, metricRow{
+						label: t.T(i18n.KeyChatContextOutputSpeed),
+						value: speedStr,
+					})
+				}
+				hasHit := usage.HasCacheHitPct
+				hitPct := usage.CacheHitPct
+				if !hasHit {
+					if denom := usage.InputTokens + usage.CacheReadTokens + usage.CacheWriteTokens; denom > 0 {
+						hitPct = float64(usage.CacheReadTokens) * 100.0 / float64(denom)
+						hasHit = true
+					}
+				}
+				if hasHit {
+					if hitStr := formatCacheHitRate(hitPct); hitStr != "" {
+						metrics = append(metrics, metricRow{
+							label: t.T(i18n.KeyChatContextCacheHitRate),
+							value: hitStr,
+						})
+					}
+				}
+				if usage.InputTokens > 0 || usage.CacheReadTokens > 0 || usage.OutputTokens > 0 {
+					metrics = append(metrics,
+						metricRow{
+							label: t.T(i18n.KeyChatContextInputTokens),
+							value: formatTokenCount(usage.InputTokens),
+						},
+						metricRow{
+							label: t.T(i18n.KeyChatContextCachedInput),
+							value: formatTokenCount(usage.CacheReadTokens),
+						},
+						metricRow{
+							label: t.T(i18n.KeyChatContextOutputTokens),
+							value: formatTokenCount(usage.OutputTokens),
+						},
+					)
+				}
+			}
+			if len(metrics) > 0 {
+				ui.Column().Style(
+					s.Width(s.Fill),
+					s.BorderWidth(ct.BorderWidth, 0, 0, 0),
+					s.BorderColor(ct.HairlineSubtle),
+					s.Padding(8, 0, 0, 0),
+					s.Gap(5),
+				).Children(func() {
+					for _, m := range metrics {
+						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+							ui.Text(m.label).Style(
+								ct.sansStyle(ct.CaptionSize, s.Regular),
+								s.TextColor(ct.MutedInk),
+								s.Grow(1),
+								s.MinWidth(0),
+							)
+							ui.Text(m.value).Style(
+								ct.tabularSansStyle(ct.CaptionSize, s.Medium),
+								s.TextColor(ct.StrongInk),
+							)
+						})
+					}
+				})
+			}
 
 			var extraCats []ContextUsageCategory
 			for _, cat := range categories {

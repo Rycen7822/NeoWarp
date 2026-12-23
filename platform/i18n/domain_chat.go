@@ -34,6 +34,11 @@ const (
 	KeyChatContextInstructionsTools       Key = "chat.context_instructions_tools"
 	KeyChatContextConversation            Key = "chat.context_conversation"
 	KeyChatContextFree                    Key = "chat.context_free"
+	KeyChatContextOutputSpeed             Key = "chat.context_output_speed"
+	KeyChatContextCacheHitRate            Key = "chat.context_cache_hit_rate"
+	KeyChatContextInputTokens             Key = "chat.context_input_tokens"
+	KeyChatContextCachedInput             Key = "chat.context_cached_input"
+	KeyChatContextOutputTokens            Key = "chat.context_output_tokens"
 	KeyChatContextCleared                 Key = "chat.context_cleared"
 	KeyChatContextCompacted               Key = "chat.context_compacted"
 	KeyChatContinue                       Key = "chat.continue"
@@ -350,6 +355,11 @@ func init() {
 		KeyChatContextInstructionsTools:       {en: "Instructions and tools", zh: "指令与工具"},
 		KeyChatContextConversation:            {en: "Conversation", zh: "会话"},
 		KeyChatContextFree:                    {en: "Free", zh: "剩余"},
+		KeyChatContextOutputSpeed:             {en: "Output speed", zh: "输出速度"},
+		KeyChatContextCacheHitRate:            {en: "Cache hit rate", zh: "缓存命中率"},
+		KeyChatContextInputTokens:             {en: "Input tokens", zh: "输入 Token"},
+		KeyChatContextCachedInput:             {en: "Cached input", zh: "缓存输入"},
+		KeyChatContextOutputTokens:            {en: "Output tokens", zh: "输出 Token"},
 		KeyChatContextCleared:                 {en: "Context cleared", zh: "已清空上下文"},
 		KeyChatContextCompacted:               {en: "Context compacted", zh: "上下文已压缩"},
 		KeyChatContinue:                       {en: "Continue", zh: "继续"},

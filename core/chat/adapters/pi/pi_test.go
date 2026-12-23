@@ -986,6 +986,33 @@ func TestPiSessionEnrichesUsageWithModelContextWindow(t *testing.T) {
 	if gotUsages[1].TotalTokens != 21000 || gotUsages[1].ContextWindow != 400000 {
 		t.Fatalf("usage[1] = %+v, want total=21000 window=400000", gotUsages[1])
 	}
+	gotMu.Unlock()
+
+	telPayload := `{"contextUsage":{"tokens":350000,"contextWindow":1048576},` +
+		`"sessionUsage":{"input":120000,"output":18500,"cacheRead":980000,"cacheWrite":40000},` +
+		`"cacheLastPct":89.2,"throughput":{"tokensPerSecond":61.8,"kind":"calibrated"}}`
+	telLine, _ := json.Marshal(map[string]any{
+		"type":       "extension_ui_request",
+		"method":     "setStatus",
+		"statusKey":  "metis:telemetry",
+		"statusText": telPayload,
+	})
+	sess.handleRawLine(telLine)
+	sess.handleRawLine(telLine)
+
+	gotMu.Lock()
+	if len(gotUsages) != 3 {
+		t.Fatalf("expected 1 deduplicated metis:telemetry usage event (total 3), got %d", len(gotUsages))
+	}
+	tu := gotUsages[2]
+	if tu.TotalTokens != 350000 || tu.ContextWindow != 1048576 ||
+		tu.SessionInputTokens != 120000 || tu.SessionCacheReadTokens != 980000 ||
+		tu.SessionOutputTokens != 18500 || !tu.HasCacheHitPct ||
+		tu.CacheHitPct < 89.1 || tu.CacheHitPct > 89.3 ||
+		tu.OutputTokensPerSec < 61.7 || tu.OutputTokensPerSec > 61.9 ||
+		tu.OutputSpeedKind != "calibrated" {
+		t.Fatalf("metis:telemetry usage = %+v", tu)
+	}
 }
 
 func TestPiSlashCommandsHandledTurnDecorationsDialogsCustomAndCompact(t *testing.T) {

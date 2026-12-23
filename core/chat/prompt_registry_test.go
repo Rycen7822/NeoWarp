@@ -958,6 +958,31 @@ func TestEventUsageNoticeStructuredToolPayloadAndDeltaCompression(t *testing.T) 
 	if gotUsage.InstructionsTokens <= 0 || gotUsage.InstructionsTokens+gotUsage.ConversationTokens != 1540 {
 		t.Fatalf("expected persisted instructions/conversation breakdown summing to 1540, got %+v", gotUsage)
 	}
+	if gotUsage.SessionInputTokens != 1200 || gotUsage.SessionOutputTokens != 340 || !gotUsage.HasCacheHitPct {
+		t.Fatalf("expected persisted session totals and cache hit pct, got %+v", gotUsage)
+	}
+
+	var sp streamSpeedTracker
+	t0 := time.Now()
+	sp.observeDelta(t0, strings.Repeat("a", 40))
+	sp.observeDelta(t0.Add(250*time.Millisecond), strings.Repeat("b", 100))
+	sp.observeDelta(t0.Add(500*time.Millisecond), strings.Repeat("c", 100))
+	if tps, kind := sp.estimate(50, false); kind != "calibrated" || tps < 80 || tps > 90 {
+		t.Fatalf("calibrated streamSpeedTracker = (%.2f, %q)", tps, kind)
+	}
+	var ledger sessionUsageLedger
+	u1 := adapters.TokenUsage{InputTokens: 1000, CacheReadTokens: 9000, OutputTokens: 200}
+	ledger.apply("t1", &u1)
+	u1Update := adapters.TokenUsage{InputTokens: 1000, CacheReadTokens: 9000, OutputTokens: 350}
+	ledger.apply("t1", &u1Update)
+	u2 := adapters.TokenUsage{InputTokens: 500, CacheReadTokens: 4500, OutputTokens: 150}
+	ledger.apply("t2", &u2)
+	if u2.SessionInputTokens != 1500 || u2.SessionCacheReadTokens != 13500 || u2.SessionOutputTokens != 500 {
+		t.Fatalf("sessionUsageLedger cross-turn rollup = %+v", u2)
+	}
+	if !u2.HasCacheHitPct || u2.CacheHitPct < 89.9 || u2.CacheHitPct > 90.1 {
+		t.Fatalf("sessionUsageLedger cacheHitPct = (%.2f, %v), want 90%%", u2.CacheHitPct, u2.HasCacheHitPct)
+	}
 
 	dec := chatjournal.NewTextAppendDecoder(chatjournal.TextAppendCaps{
 		TextAppend:       true,

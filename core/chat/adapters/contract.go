@@ -96,15 +96,23 @@ type PlanStep struct {
 }
 
 type TokenUsage struct {
-	InputTokens        int64 `json:"input_tokens,omitempty"`
-	OutputTokens       int64 `json:"output_tokens,omitempty"`
-	CacheReadTokens    int64 `json:"cache_read_tokens,omitempty"`
-	CacheWriteTokens   int64 `json:"cache_write_tokens,omitempty"`
-	TotalTokens        int64 `json:"total_tokens,omitempty"`
-	ContextWindow      int64 `json:"context_window,omitempty"`
-	InstructionsTokens int64 `json:"instructions_tokens,omitempty"`
-	ConversationTokens int64 `json:"conversation_tokens,omitempty"`
-	Stale              bool  `json:"stale,omitempty"`
+	InputTokens             int64   `json:"input_tokens,omitempty"`
+	OutputTokens            int64   `json:"output_tokens,omitempty"`
+	CacheReadTokens         int64   `json:"cache_read_tokens,omitempty"`
+	CacheWriteTokens        int64   `json:"cache_write_tokens,omitempty"`
+	TotalTokens             int64   `json:"total_tokens,omitempty"`
+	ContextWindow           int64   `json:"context_window,omitempty"`
+	InstructionsTokens      int64   `json:"instructions_tokens,omitempty"`
+	ConversationTokens      int64   `json:"conversation_tokens,omitempty"`
+	SessionInputTokens      int64   `json:"session_input_tokens,omitempty"`
+	SessionCacheReadTokens  int64   `json:"session_cache_read_tokens,omitempty"`
+	SessionCacheWriteTokens int64   `json:"session_cache_write_tokens,omitempty"`
+	SessionOutputTokens     int64   `json:"session_output_tokens,omitempty"`
+	CacheHitPct             float64 `json:"cache_hit_pct,omitempty"`
+	HasCacheHitPct          bool    `json:"has_cache_hit_pct,omitempty"`
+	OutputTokensPerSec      float64 `json:"output_tokens_per_sec,omitempty"`
+	OutputSpeedKind         string  `json:"output_speed_kind,omitempty"`
+	Stale                   bool    `json:"stale,omitempty"`
 }
 
 type SessionEvent struct {
