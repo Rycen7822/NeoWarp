@@ -664,6 +664,16 @@ func TestPreviewPanelZoomWrapCopyPathAndUITesterRender(t *testing.T) {
 	if !ps.WordWrap() {
 		t.Fatal("Toggle word wrap button did not enable word wrap")
 	}
+	zoomInRect, okZoom := tt.Find("Zoom in")
+	moreRect, okMore := tt.Find("Preview file actions")
+	wrapRect, okWrap := tt.Find("Toggle word wrap")
+	if !okZoom || !okMore || !okWrap {
+		t.Fatalf("missing header buttons: zoomIn=%v more=%v wrap=%v", okZoom, okMore, okWrap)
+	}
+	if !(zoomInRect.X < moreRect.X && moreRect.X < wrapRect.X) {
+		t.Fatalf("Preview file actions must sit right of Zoom in and left of word wrap: zoomIn.X=%.1f more.X=%.1f wrap.X=%.1f",
+			zoomInRect.X, moreRect.X, wrapRect.X)
+	}
 	ps.SetRootDir("/home/me/proj")
 	copied = ""
 	if err := tt.Click("Preview file actions"); err != nil {

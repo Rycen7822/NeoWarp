@@ -990,50 +990,6 @@ func Panel(props PanelProps) ui.Element {
 									s.MinWidth(0),
 								)
 							}
-							moreBtn := ui.Row().
-								Focusable().
-								Role(ui.RoleButton).
-								Label("Preview file actions").
-								Tooltip(t.T(i18n.KeyPreviewMoreActions)).
-								Style(
-									s.Width(kit.IconButtonCompact),
-									s.Height(kit.IconButtonCompact),
-									s.Align(s.Center),
-									s.Justify(s.Center),
-									s.Radius(kit.RadiusSM),
-									s.Background(s.Transparent),
-									s.TextColor(kit.Color(p.TextSub)),
-									s.Cursor(s.CursorPointer),
-									s.Hover(s.Background(kit.Color(p.TextMain).Alpha(0.06)), s.TextColor(kit.Color(p.TextMain))),
-									s.Pressed(s.Background(kit.Color(p.TextMain).Alpha(0.10)), s.Scale(0.95)),
-									kit.ButtonPressMotion(),
-									kit.FocusRingShadow(t),
-									s.NoShrink(true),
-								).
-								PopoverMenuButton(func(m *ui.Menu) {
-									kit.MenuMotion(m)
-									m.Item(t.T(i18n.KeyFilesCopyAbsolutePath)).OnClick(func() {
-										_, _ = st.CopyPath()
-									})
-									if _, hasRel := st.RelativePath(); hasRel {
-										m.Item(t.T(i18n.KeyFilesCopyRelativePath)).OnClick(func() {
-											_, _ = st.CopyRelativePath()
-										})
-									}
-									if link := st.CurrentLink(); link.NativePath != "" {
-										m.Separator()
-										m.Item(t.T(i18n.KeyFilesRevealInFileExplorer)).OnClick(func() {
-											_ = st.RevealInExplorer()
-										})
-										m.Item(t.T(i18n.KeyFilesOpenWithDefaultApp)).OnClick(func() {
-											_ = st.OpenExternal()
-										})
-									}
-								}, ui.PopoverMenuButtonOptions{Placement: ui.Placement{Align: s.Start}})
-							moreBtn.Children(func() {
-								icons.Render(icons.MoreVertical, kit.IconSizeControl)
-							})
-							ui.Spacer()
 						})
 						return struct{}{}
 					})
@@ -1091,6 +1047,9 @@ func Panel(props PanelProps) ui.Element {
 						s.Background(kit.Color(p.Outline)),
 						s.NoShrink(true),
 					)
+					ui.Show(func() bool { return strings.TrimSpace(st.pathSig.Get()) != "" }, func() {
+						renderFileActionsButton(t, st)
+					})
 					ui.Dynamic(func() {
 						wrapped := st.wrapSig.Get()
 						ui.Untrack(func() struct{} {
@@ -1159,6 +1118,12 @@ func Panel(props PanelProps) ui.Element {
 							_ = st.onExternal(link)
 						}
 					})
+				})
+
+				ui.Show(func() bool {
+					return st.modeSig.Get() != ModeText && strings.TrimSpace(st.pathSig.Get()) != ""
+				}, func() {
+					renderFileActionsButton(t, st)
 				})
 
 				kit.CloseButton(t, "Close preview", kit.IconButtonStandard, func() {
@@ -1350,6 +1315,53 @@ func renderErrorCard(t kit.Tokens, pErr *PreviewError) {
 			}
 		})
 	})
+}
+
+func renderFileActionsButton(t kit.Tokens, st *PanelState) {
+	p := t.Palette
+	ui.Row().
+		Focusable().
+		Role(ui.RoleButton).
+		Label("Preview file actions").
+		Tooltip(t.T(i18n.KeyPreviewMoreActions)).
+		Style(
+			s.Width(kit.IconButtonStandard),
+			s.Height(kit.IconButtonStandard),
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			s.Radius(kit.RadiusSM),
+			s.Background(s.Transparent),
+			s.TextColor(kit.Color(p.TextSub)),
+			s.Cursor(s.CursorPointer),
+			s.Hover(s.Background(kit.Color(p.TextMain).Alpha(0.06)), s.TextColor(kit.Color(p.TextMain))),
+			s.Pressed(s.Background(kit.Color(p.TextMain).Alpha(0.10)), s.Scale(0.95)),
+			kit.ButtonPressMotion(),
+			kit.FocusRingShadow(t),
+			s.NoShrink(true),
+		).
+		PopoverMenuButton(func(m *ui.Menu) {
+			kit.MenuMotion(m)
+			m.Item(t.T(i18n.KeyFilesCopyAbsolutePath)).OnClick(func() {
+				_, _ = st.CopyPath()
+			})
+			if _, hasRel := st.RelativePath(); hasRel {
+				m.Item(t.T(i18n.KeyFilesCopyRelativePath)).OnClick(func() {
+					_, _ = st.CopyRelativePath()
+				})
+			}
+			if link := st.CurrentLink(); link.NativePath != "" {
+				m.Separator()
+				m.Item(t.T(i18n.KeyFilesRevealInFileExplorer)).OnClick(func() {
+					_ = st.RevealInExplorer()
+				})
+				m.Item(t.T(i18n.KeyFilesOpenWithDefaultApp)).OnClick(func() {
+					_ = st.OpenExternal()
+				})
+			}
+		}, ui.PopoverMenuButtonOptions{Placement: ui.Placement{Align: s.End}}).
+		Children(func() {
+			icons.Render(icons.MoreVertical, kit.IconSizeControl)
+		})
 }
 
 func renderIconAction(t kit.Tokens, glyphSize float32, label, tooltip, iconName string, active bool, onClick func()) {
