@@ -2,6 +2,8 @@ package projects
 
 import (
 	"errors"
+	"path"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 
@@ -44,11 +46,52 @@ func renderAddProjectDialog(t kit.Tokens, props Props) {
 		wslDriveRefusedSig := ui.NewSignal(false).OwnedWrite()
 		refusedPathSig := ui.NewSignal("").OwnedWrite()
 		inspectedSig := ui.NewSignalFunc[*rpcv1.ProjectInspectResult](nil, nil).OwnedWrite()
+		parentGitRootSig := ui.NewSignal("").OwnedWrite()
+		parentGitCheckedPathSig := ui.NewSignal("").OwnedWrite()
 
 		var inspectGen atomic.Int64
+		var parentInspectGen atomic.Int64
 		var closed atomic.Bool
 		lastFocusedMode := ""
 		ui.OnCleanup(func() { closed.Store(true) })
+
+		ui.Watch(parentDirSig.Get, func(next, _ string) {
+			if strings.TrimSpace(next) != strings.TrimSpace(parentGitCheckedPathSig.Peek()) {
+				parentGitRootSig.Set("")
+				parentGitCheckedPathSig.Set("")
+			}
+		})
+
+		inspectCreateParent := func(envID, dirPath string) {
+			trimmed := strings.TrimSpace(dirPath)
+			if trimmed == "" || props.Actions.InspectProject == nil {
+				parentGitRootSig.Set("")
+				parentGitCheckedPathSig.Set("")
+				return
+			}
+			gen := parentInspectGen.Add(1)
+			props.Actions.InspectProject(envID, trimmed, func(res rpcv1.ProjectInspectResult, err error) {
+				if closed.Load() || parentInspectGen.Load() != gen {
+					return
+				}
+				if strings.TrimSpace(parentDirSig.Peek()) != trimmed {
+					return
+				}
+				parentGitCheckedPathSig.Set(trimmed)
+				if err != nil || !res.IsGit {
+					parentGitRootSig.Set("")
+					return
+				}
+				repoRoot := strings.TrimSpace(res.RepoRoot)
+				if repoRoot == "" {
+					repoRoot = strings.TrimSpace(res.ResolvedPath)
+				}
+				if repoRoot == "" {
+					repoRoot = trimmed
+				}
+				parentGitRootSig.Set(repoRoot)
+			})
+		}
 
 		runInspect := func(envID, dirPath string) {
 			trimmed := strings.TrimSpace(dirPath)
@@ -101,6 +144,9 @@ func renderAddProjectDialog(t kit.Tokens, props Props) {
 				submittingSig.Set(false)
 				if err != nil {
 					errSig.Set(err.Error())
+					if params.Mode == coreprojects.AddModeCreate && strings.TrimSpace(params.ParentDir) != "" {
+						inspectCreateParent(params.EnvID, params.ParentDir)
+					}
 					return
 				}
 				if st.returnDialog != nil && st.returnDialog.Peek() == "new_workspace" {
@@ -144,6 +190,14 @@ func renderAddProjectDialog(t kit.Tokens, props Props) {
 						errSig.Set("")
 						wslDriveRefusedSig.Set(false)
 						sshPickerOpen.Set(false)
+						if id == AddModeCreate {
+							if curParent := strings.TrimSpace(parentDirSig.Peek()); curParent != "" {
+								inspectCreateParent(st.AddProjectEnvID.Peek(), curParent)
+							}
+						} else {
+							parentGitRootSig.Set("")
+							parentGitCheckedPathSig.Set("")
+						}
 					},
 				})
 			})
@@ -181,9 +235,16 @@ func renderAddProjectDialog(t kit.Tokens, props Props) {
 						OnSelect: func(id string) {
 							st.AddProjectEnvID.Set(id)
 							inspectedSig.Set(nil)
+							parentGitRootSig.Set("")
+							parentGitCheckedPathSig.Set("")
 							errSig.Set("")
 							wslDriveRefusedSig.Set(false)
 							sshPickerOpen.Set(false)
+							if st.AddProjectMode.Peek() == AddModeCreate {
+								if curParent := strings.TrimSpace(parentDirSig.Peek()); curParent != "" {
+									inspectCreateParent(id, curParent)
+								}
+							}
 						},
 					})
 				})
@@ -216,6 +277,9 @@ func renderAddProjectDialog(t kit.Tokens, props Props) {
 										runInspect(coreprojects.EnvLocalID, refused)
 									} else {
 										parentDirSig.Set(refused)
+										if st.AddProjectMode.Peek() == AddModeCreate {
+											inspectCreateParent(coreprojects.EnvLocalID, refused)
+										}
 									}
 								}
 							})
@@ -246,7 +310,21 @@ func renderAddProjectDialog(t kit.Tokens, props Props) {
 				case AddModeCreate:
 					renderAddProjectCreateForm(
 						t, props, curEnv, isSSH, nameSig, createKindSig, parentDirSig, sshPickerOpen,
-						errSig, wslDriveRefusedSig, refusedPathSig, &closed, &lastFocusedMode,
+						errSig, wslDriveRefusedSig, refusedPathSig, parentGitRootSig, &closed, &lastFocusedMode,
+						func(picked string) { inspectCreateParent(curEnv.ID, picked) },
+						func() {
+							target := strings.TrimSpace(parentDirSig.Peek())
+							if target == "" {
+								return
+							}
+							parentGitRootSig.Set("")
+							parentGitCheckedPathSig.Set("")
+							lastSuggestedSig.Set("")
+							errSig.Set("")
+							st.AddProjectMode.Set(AddModeBrowse)
+							pathSig.Set(target)
+							runInspect(curEnv.ID, target)
+						},
 					)
 				default:
 					renderAddProjectBrowseForm(
@@ -305,6 +383,7 @@ func renderAddProjectDialog(t kit.Tokens, props Props) {
 					})
 				})
 			case AddModeCreate:
+				parentIsGit := strings.TrimSpace(parentGitRootSig.Get()) != ""
 				kit.DialogFooter(t, nil, func() {
 					kit.Button(kit.ButtonProps{
 						Tokens:  t,
@@ -314,12 +393,13 @@ func renderAddProjectDialog(t kit.Tokens, props Props) {
 						OnClick: func() { st.CloseAddProject() },
 					})
 					kit.Button(kit.ButtonProps{
-						Tokens:  t,
-						Text:    t.T(i18n.KeyProjectsCreateProject),
-						Label:   "Submit create project",
-						Variant: kit.ButtonPrimary,
+						Tokens:   t,
+						Text:     t.T(i18n.KeyProjectsCreateProject),
+						Label:    "Submit create project",
+						Variant:  kit.ButtonPrimary,
+						Disabled: parentIsGit,
 						OnClick: func() {
-							if submittingSig.Peek() {
+							if submittingSig.Peek() || strings.TrimSpace(parentGitRootSig.Peek()) != "" {
 								return
 							}
 							name := strings.TrimSpace(nameSig.Peek())
@@ -629,7 +709,7 @@ func renderAddProjectCloneForm(
 		})
 
 		renderParentDirField(
-			t, props, curEnv, isSSH, parentDirSig, sshPickerOpen, errSig, wslDriveRefusedSig, refusedPathSig, closed,
+			t, props, curEnv, isSSH, parentDirSig, sshPickerOpen, errSig, wslDriveRefusedSig, refusedPathSig, closed, nil,
 		)
 
 		ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
@@ -637,6 +717,19 @@ func renderAddProjectCloneForm(
 			ui.TextInput(nameSig).Placeholder(t.T(i18n.KeyProjectsDerivedFromUrlIfBlank)).Label("Clone folder name").Style(
 				dlgInputAttrs(t)...,
 			)
+		})
+
+		ui.Dynamic(func() {
+			parent := strings.TrimSpace(parentDirSig.Get())
+			child := strings.TrimSpace(nameSig.Get())
+			if child == "" {
+				child = previewCloneDirName(repoURLSig.Get())
+			}
+			preview := previewChildDirPath(curEnv.Kind, parent, child)
+			if preview == "" {
+				return
+			}
+			renderTargetPathPreview(t, t.Tf(i18n.KeyProjectsClonePathPreview, preview))
 		})
 	})
 }
@@ -651,12 +744,22 @@ func renderAddProjectCreateForm(
 	errSig *ui.Signal[string],
 	wslDriveRefusedSig *ui.Signal[bool],
 	refusedPathSig *ui.Signal[string],
+	parentGitRootSig *ui.Signal[string],
 	closed *atomic.Bool,
 	lastFocusedMode *string,
+	onParentChosen func(string),
+	onImportParentInstead func(),
 ) {
+	p := t.Palette
 	ui.Column().Style(s.Width(s.Fill), s.Gap(14)).Children(func() {
+		ui.Text(t.T(i18n.KeyProjectsCreateSubfolderHint)).Style(
+			kit.ApplyUIFont(t.UIFont),
+			s.FontSize(kit.CompactFontSize(t.UIFont)),
+			s.TextColor(kit.Color(p.TextSub)),
+		)
+
 		ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-			dlgSectionLabel(t, t.T(i18n.KeyProjectsProjectName))
+			dlgSectionLabel(t, t.T(i18n.KeyProjectsNewSubfolderName))
 			nameIn := ui.TextInput(nameSig).Placeholder("my-project")
 			nameIn.Label("New project name").Style(dlgInputAttrs(t)...)
 			if *lastFocusedMode != AddModeCreate {
@@ -683,9 +786,77 @@ func renderAddProjectCreateForm(
 		})
 
 		renderParentDirField(
-			t, props, curEnv, isSSH, parentDirSig, sshPickerOpen, errSig, wslDriveRefusedSig, refusedPathSig, closed,
+			t, props, curEnv, isSSH, parentDirSig, sshPickerOpen, errSig, wslDriveRefusedSig, refusedPathSig, closed, onParentChosen,
+		)
+
+		ui.Dynamic(func() {
+			repoRoot := strings.TrimSpace(parentGitRootSig.Get())
+			if repoRoot != "" {
+				warnFg := theme.ForegroundColorWithMinimumContrast(p.StatusWarning, p.Surface2, theme.MinContrastText)
+				ui.Column().Role(ui.RoleAlert).Label("Parent directory is already a Git repository").Style(
+					dlgCardAttrs(t, s.Padding(10, 12), s.Gap(8), s.BorderColor(kit.Color(p.StatusWarning).Alpha(0.6)))...,
+				).Children(func() {
+					ui.Text(t.Tf(i18n.KeyProjectsParentIsGitWarning, repoRoot)).Style(
+						kit.ApplyUIFont(t.UIFont),
+						s.FontSize(kit.CompactFontSize(t.UIFont)),
+						s.TextColor(kit.Color(warnFg)),
+					)
+					ui.Row().Style(s.Gap(6)).Children(func() {
+						dlgChip(t, t.T(i18n.KeyProjectsImportParentInstead), "Import parent directory instead", dlgChipPrimary, func() {
+							if onImportParentInstead != nil {
+								onImportParentInstead()
+							}
+						})
+					})
+				})
+				return
+			}
+			preview := previewChildDirPath(curEnv.Kind, parentDirSig.Get(), nameSig.Get())
+			if preview == "" {
+				return
+			}
+			msg := t.Tf(i18n.KeyProjectsCreatePathPreview, preview)
+			if createKindSig.Get() == coreprojects.ProjectKindGit {
+				msg = t.Tf(i18n.KeyProjectsCreateGitPathPreview, preview)
+			}
+			renderTargetPathPreview(t, msg)
+		})
+	})
+}
+
+func renderTargetPathPreview(t kit.Tokens, text string) {
+	p := t.Palette
+	ui.Column().Role(ui.RoleStatus).Label("Target directory preview").Style(
+		dlgCardAttrs(t, s.Padding(8, 10), s.Gap(2))...,
+	).Children(func() {
+		ui.Text(text).Style(
+			kit.MonoMicroAttrs(t, text),
+			s.TextColor(kit.Color(p.TextSub)),
 		)
 	})
+}
+
+func previewChildDirPath(envKind, parentDir, childName string) string {
+	parent := strings.TrimSpace(parentDir)
+	child := strings.TrimSpace(childName)
+	if parent == "" || child == "" {
+		return ""
+	}
+	if envKind == coreprojects.EnvKindLocal {
+		return filepath.Join(parent, child)
+	}
+	return path.Join(parent, child)
+}
+
+func previewCloneDirName(repoURL string) string {
+	u := strings.TrimRight(strings.TrimSpace(repoURL), `/\`)
+	if u == "" {
+		return ""
+	}
+	if idx := strings.LastIndexAny(u, `/\:`); idx >= 0 && idx+1 < len(u) {
+		u = u[idx+1:]
+	}
+	return strings.TrimSpace(strings.TrimSuffix(u, ".git"))
 }
 
 func renderParentDirField(
@@ -699,6 +870,7 @@ func renderParentDirField(
 	wslDriveRefusedSig *ui.Signal[bool],
 	refusedPathSig *ui.Signal[string],
 	closed *atomic.Bool,
+	onParentChosen func(string),
 ) {
 	ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
 		dlgSectionLabel(t, t.T(i18n.KeyProjectsTargetParentDirectory))
@@ -707,8 +879,18 @@ func renderParentDirField(
 			if curEnv.Kind != coreprojects.EnvKindLocal {
 				placeholder = "/home/user/dev"
 			}
-			in := ui.TextInput(parentDirSig).Placeholder(placeholder).Label("Target parent directory")
+			in := ui.TextInput(parentDirSig).Placeholder(placeholder)
+			in.Label("Target parent directory")
 			in.Style(append(dlgInputAttrs(t), s.Grow(1))...)
+			if onParentChosen != nil {
+				in.OnTextKey(func(k ui.TextKey) bool {
+					if k.Mods == 0 && k.Key == ui.KeyEnter {
+						onParentChosen(parentDirSig.Peek())
+						return true
+					}
+					return false
+				})
+			}
 			if isSSH {
 				dlgChip(t, t.T(i18n.KeyProjectsBrowseRemote), "Toggle remote parent directory browser", dlgChipNeutral, func() {
 					sshPickerOpen.Set(!sshPickerOpen.Peek())
@@ -737,6 +919,9 @@ func renderParentDirField(
 						}
 						if strings.TrimSpace(picked) != "" {
 							parentDirSig.Set(picked)
+							if onParentChosen != nil {
+								onParentChosen(picked)
+							}
 						}
 					})
 				})
@@ -753,6 +938,9 @@ func renderParentDirField(
 					OnSelect: func(selectedPath string) {
 						parentDirSig.Set(selectedPath)
 						sshPickerOpen.Set(false)
+						if onParentChosen != nil {
+							onParentChosen(selectedPath)
+						}
 					},
 				})
 			}

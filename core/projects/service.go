@@ -435,19 +435,45 @@ func (s *Service) AddProject(ctx context.Context, req rpcv1.ProjectAddParams) (r
 		}
 
 	case AddModeCreate:
+		var normParent string
 		if strings.TrimSpace(req.Path) != "" {
 			targetPath, err = normalizeEnvPath(env, req.Path)
 			if err != nil {
 				return rpcv1.ProjectAddResult{}, err
 			}
+			normParent = envParentDir(env, targetPath)
 		} else {
-			normParent, err := normalizeEnvPath(env, req.ParentDir)
+			normParent, err = normalizeEnvPath(env, req.ParentDir)
 			if err != nil {
 				return rpcv1.ProjectAddResult{}, err
 			}
 			targetPath, err = joinEnvChildDir(env, normParent, req.Name)
 			if err != nil {
 				return rpcv1.ProjectAddResult{}, err
+			}
+		}
+		exists, err := s.dirExistsForEnv(ctx, env, targetPath)
+		if err != nil {
+			return rpcv1.ProjectAddResult{}, err
+		}
+		if exists {
+			return rpcv1.ProjectAddResult{}, fmt.Errorf(
+				"%w: directory %q already exists; open it as an existing folder instead", ErrConflict, targetPath,
+			)
+		}
+		if normParent != "" {
+			parentExists, pErr := s.dirExistsForEnv(ctx, env, normParent)
+			if pErr != nil {
+				return rpcv1.ProjectAddResult{}, pErr
+			}
+			if parentExists {
+				if parentInsp, inspErr := gitSvc.InspectRepo(ctx, normParent); inspErr == nil && parentInsp.IsGit {
+					repoRoot := firstNonEmpty(parentInsp.Root, normParent)
+					return rpcv1.ProjectAddResult{}, fmt.Errorf(
+						"%w: parent directory %q is already inside Git repository %q; open the existing folder instead",
+						ErrConflict, normParent, repoRoot,
+					)
+				}
 			}
 		}
 		if err := s.mkdirForEnv(ctx, env, targetPath); err != nil {

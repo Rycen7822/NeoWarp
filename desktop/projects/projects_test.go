@@ -804,3 +804,100 @@ func TestProjectsContextMenuAndEmptyStateZhCN(t *testing.T) {
 	}
 	assertReactiveClean(t, tt)
 }
+
+func TestAddProjectCreateWarnsOnGitParentAndSwitchesToImport(t *testing.T) {
+	st := NewState()
+	st.SetCatalog(rpcv1.CatalogSnapshot{
+		Environments: []rpcv1.Environment{
+			{ID: "local", Kind: coreprojects.EnvKindLocal, Label: "Local Windows"},
+			{ID: "wsl:Ubuntu-24.04", Kind: coreprojects.EnvKindWSL, Label: "Ubuntu-24.04", WSLDistro: "Ubuntu-24.04"},
+		},
+	})
+
+	var added rpcv1.ProjectAddParams
+	pickResp := "/home/xu/project/harness"
+	tt := ui.NewTester(func() {
+		ui.Box().Style(s.Width(960), s.Height(720)).Children(func() {
+			Panel(Props{
+				Tokens: testTokens(),
+				State:  st,
+				Actions: Actions{
+					PickFolder: func(_ string, cb func(string, error)) {
+						cb(pickResp, nil)
+					},
+					InspectProject: func(envID, dirPath string, cb func(rpcv1.ProjectInspectResult, error)) {
+						isGit := dirPath == "/home/xu/project/harness/metis-pi"
+						cb(rpcv1.ProjectInspectResult{
+							EnvID:         envID,
+							ResolvedPath:  dirPath,
+							IsGit:         isGit,
+							RepoRoot:      dirPath,
+							Branch:        "main",
+							SuggestedName: "metis-pi",
+						}, nil)
+					},
+					AddProject: func(params rpcv1.ProjectAddParams, cb func(rpcv1.ProjectAddResult, error)) {
+						added = params
+						cb(rpcv1.ProjectAddResult{
+							Project:       rpcv1.Project{ID: "p-metis", DisplayName: params.Name},
+							MainWorkspace: rpcv1.Workspace{ID: "ws-metis", ProjectID: "p-metis", EnvID: params.EnvID, Path: params.Path},
+						}, nil)
+					},
+				},
+			})
+		})
+	}, 960, 720)
+	defer tt.Close()
+	tt.Frame()
+
+	st.OpenAddProject("wsl:Ubuntu-24.04", AddModeCreate, "")
+	tt.Frame()
+
+	if err := tt.Click("New project name"); err != nil {
+		t.Fatalf("focus New project name: %v", err)
+	}
+	tt.Type("metis")
+	tt.Frame()
+
+	if err := tt.Click("Pick target parent directory"); err != nil {
+		t.Fatalf("pick clean parent dir: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Will create empty folder & git init: /home/xu/project/harness/metis") {
+		t.Fatalf("expected live destination path preview; texts=%v", tt.Texts())
+	}
+
+	pickResp = "/home/xu/project/harness/metis-pi"
+	if err := tt.Click("Pick target parent directory"); err != nil {
+		t.Fatalf("pick git parent dir: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Import this existing folder instead") {
+		t.Fatalf("expected Git parent warning with one-click import action; texts=%v", tt.Texts())
+	}
+
+	_ = tt.Click("Submit create project")
+	tt.Frame()
+	if added.Mode != "" {
+		t.Fatalf("create submit must stay disabled when parent is already a Git repo; got %+v", added)
+	}
+
+	if err := tt.Click("Import parent directory instead"); err != nil {
+		t.Fatalf("click Import parent directory instead: %v", err)
+	}
+	tt.Frame()
+	if st.AddProjectMode.Peek() != AddModeBrowse {
+		t.Fatalf("mode = %q, want %q after switching to import", st.AddProjectMode.Peek(), AddModeBrowse)
+	}
+	if err := tt.Click("Confirm add Git project"); err != nil {
+		t.Fatalf("click Confirm add Git project: %v", err)
+	}
+	tt.Frame()
+	if added.Mode != coreprojects.AddModeExisting ||
+		added.EnvID != "wsl:Ubuntu-24.04" ||
+		added.Path != "/home/xu/project/harness/metis-pi" ||
+		added.Name != "metis" {
+		t.Fatalf("added = %+v, want existing /home/xu/project/harness/metis-pi named metis", added)
+	}
+	assertReactiveClean(t, tt)
+}

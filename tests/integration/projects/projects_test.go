@@ -437,3 +437,63 @@ func TestStableMonogramPalette(t *testing.T) {
 		t.Fatalf("SuggestMonogram CJK = %q, want 项", got)
 	}
 }
+
+func TestAddProjectCreateGuardsNestedGitAndExistingDir(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	t.Setenv("GIT_CEILING_DIRECTORIES", root)
+	db := openProjectsTestDB(t)
+	svc, err := projects.New(ctx, projects.Options{
+		DB:      db,
+		DataDir: filepath.Join(root, "data"),
+	})
+	if err != nil {
+		t.Fatalf("projects.New: %v", err)
+	}
+
+	existingRepo := filepath.Join(root, "metis-pi")
+	initGitRepoFixture(t, existingRepo)
+
+	if _, err := svc.AddProject(ctx, rpcv1.ProjectAddParams{
+		Mode:      projects.AddModeCreate,
+		ParentDir: existingRepo,
+		Name:      "metis",
+		Kind:      projects.ProjectKindGit,
+	}); !errors.Is(err, projects.ErrConflict) {
+		t.Fatalf("AddProject(create inside git repo) err = %v, want ErrConflict", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(existingRepo, "metis")); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("nested directory must not be created inside existing git repo; statErr = %v", statErr)
+	}
+
+	cleanParent := filepath.Join(root, "clean-parent")
+	existingChild := filepath.Join(cleanParent, "already-there")
+	if err := os.MkdirAll(existingChild, 0o755); err != nil {
+		t.Fatalf("mkdir existing child: %v", err)
+	}
+	if _, err := svc.AddProject(ctx, rpcv1.ProjectAddParams{
+		Mode:      projects.AddModeCreate,
+		ParentDir: cleanParent,
+		Name:      "already-there",
+		Kind:      projects.ProjectKindGit,
+	}); !errors.Is(err, projects.ErrConflict) {
+		t.Fatalf("AddProject(create over existing dir) err = %v, want ErrConflict", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(existingChild, ".git")); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("git init must not run inside pre-existing directory; statErr = %v", statErr)
+	}
+
+	created, err := svc.AddProject(ctx, rpcv1.ProjectAddParams{
+		Mode:      projects.AddModeCreate,
+		ParentDir: cleanParent,
+		Name:      "brand-new",
+		Kind:      projects.ProjectKindGit,
+	})
+	if err != nil {
+		t.Fatalf("AddProject(create in clean parent): %v", err)
+	}
+	wantPath := filepath.Join(cleanParent, "brand-new")
+	if created.MainWorkspace.Path != wantPath || created.Project.Kind != projects.ProjectKindGit {
+		t.Fatalf("created = %+v, want git project at %q", created, wantPath)
+	}
+}
