@@ -784,3 +784,145 @@ func TestPrepareHarnessSwitchCarryoverABAAndExcludeSubmission(t *testing.T) {
 		t.Fatalf("CommitHarnessSwitch after ExcludeSubmissionMsgID: %v", err)
 	}
 }
+
+func TestPristineHarnessSwitchPiPermissionAndAgyCanonicalization(t *testing.T) {
+	ctx := context.Background()
+	db := openHandoffTestDB(t)
+	now := time.Date(2026, 4, 15, 13, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+	jst, err := journal.NewStore(journal.StoreOptions{Writer: db, Reader: db, Now: clock})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := jst.CreateSession(ctx, journal.Session{ID: "s-empty", WorkspaceDir: "/repo", ProviderKind: "codex"}, "ep-1"); err != nil {
+		t.Fatal(err)
+	}
+	swEmpty, err := PrepareHarnessSwitch(ctx, db, clock, HarnessSwitchRequest{
+		SessionID:              "s-empty",
+		TargetProvider:         "pi",
+		RequestedPermission:    delivery.PermissionAsk,
+		TargetSupportsApproval: false,
+	})
+	if err != nil {
+		t.Fatalf("pristine ask->pi switch failed: %v", err)
+	}
+	if swEmpty.EffectiveMode != delivery.PermissionFullAccess || swEmpty.DividerItemID != "" || swEmpty.ContextRequired {
+		t.Fatalf("unexpected pristine ask->pi result: %+v", swEmpty)
+	}
+	stEmpty, err := jst.GetState(ctx, "s-empty")
+	if err != nil || stEmpty.PermissionMode != string(delivery.PermissionFullAccess) {
+		t.Fatalf("expected persisted full-access on pristine pi switch, got (%+v, %v)", stEmpty, err)
+	}
+	var divCount int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM chat_items WHERE session_id = 's-empty'`).Scan(&divCount); err != nil || divCount != 0 {
+		t.Fatalf("pristine switch must not insert divider, count=%d err=%v", divCount, err)
+	}
+
+	swBack, err := PrepareHarnessSwitch(ctx, db, clock, HarnessSwitchRequest{
+		SessionID:              "s-empty",
+		TargetProvider:         "codex",
+		RequestedPermission:    delivery.PermissionAsk,
+		TargetSupportsApproval: true,
+	})
+	if err != nil || swBack.EffectiveMode != delivery.PermissionAsk || swBack.DividerItemID != "" || swBack.ContextRequired {
+		t.Fatalf("pristine pi->codex switch = (%+v, %v)", swBack, err)
+	}
+
+	if err := jst.CreateSession(ctx, journal.Session{ID: "s-pop", WorkspaceDir: "/repo", ProviderKind: "codex"}, "ep-1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := jst.UpsertItem(ctx, journal.Item{
+		SessionID: "s-pop", Epoch: "ep-1", ItemID: "u1", Ordinal: 1, Sequence: 1,
+		Kind: journal.ItemKindMessage, Role: "user", PayloadJSON: `{"text":"hello"}`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := PrepareHarnessSwitch(ctx, db, clock, HarnessSwitchRequest{
+		SessionID:              "s-pop",
+		TargetProvider:         "pi",
+		RequestedPermission:    delivery.PermissionAsk,
+		TargetSupportsApproval: false,
+	}); !errors.Is(err, delivery.ErrTargetLacksApprovals) {
+		t.Fatalf("non-empty ask->pi must fail with ErrTargetLacksApprovals, got %v", err)
+	}
+	if _, err := PrepareHarnessSwitch(ctx, db, clock, HarnessSwitchRequest{
+		SessionID:              "s-pop",
+		TargetProvider:         "pi",
+		RequestedPermission:    delivery.PermissionFullAccess,
+		TargetSupportsApproval: false,
+	}); !errors.Is(err, delivery.ErrPermissionWidening) {
+		t.Fatalf("non-empty ask->pi full-access must fail with ErrPermissionWidening, got %v", err)
+	}
+
+	if err := jst.CreateSession(ctx, journal.Session{ID: "s-pi", WorkspaceDir: "/repo", ProviderKind: "pi"}, "ep-1"); err != nil {
+		t.Fatal(err)
+	}
+	stPi, err := jst.GetState(ctx, "s-pi")
+	if err != nil || stPi.PermissionMode != string(delivery.PermissionFullAccess) {
+		t.Fatalf("pi CreateSession must persist full-access in chat_state, got (%+v, %v)", stPi, err)
+	}
+	if err := jst.UpsertItem(ctx, journal.Item{
+		SessionID: "s-pi", Epoch: "ep-1", ItemID: "p1", Ordinal: 1, Sequence: 1,
+		Kind: journal.ItemKindMessage, Role: "user", PayloadJSON: `{"text":"from pi"}`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	swFromPi, err := PrepareHarnessSwitch(ctx, db, clock, HarnessSwitchRequest{
+		SessionID:              "s-pi",
+		TargetProvider:         "agy",
+		RequestedPermission:    delivery.PermissionFullAccess,
+		TargetSupportsApproval: true,
+	})
+	if err != nil || swFromPi.ToProvider != "antigravity" || swFromPi.EffectiveMode != delivery.PermissionFullAccess || !swFromPi.ContextRequired {
+		t.Fatalf("non-empty pi->agy switch = (%+v, %v)", swFromPi, err)
+	}
+
+	swAgyNoop, err := PrepareHarnessSwitch(ctx, db, clock, HarnessSwitchRequest{
+		SessionID:              "s-pi",
+		TargetProvider:         "antigravity",
+		RequestedPermission:    delivery.PermissionFullAccess,
+		TargetSupportsApproval: true,
+	})
+	if err != nil || swAgyNoop.DividerItemID != "" || swAgyNoop.FromProvider != "antigravity" || swAgyNoop.ToProvider != "antigravity" {
+		t.Fatalf("agy vs antigravity switch must be canonical no-op, got (%+v, %v)", swAgyNoop, err)
+	}
+
+	if err := jst.CreateSession(ctx, journal.Session{
+		ID: "s-agy-rev", WorkspaceDir: "/repo", ProviderKind: "agy", ProviderSessionID: "agy-1",
+	}, "ep-1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := PrepareHarnessSwitch(ctx, db, clock, HarnessSwitchRequest{
+		SessionID: "s-agy-rev", TargetProvider: "codex", RequestedPermission: delivery.PermissionAsk, TargetSupportsApproval: true,
+	}); err != nil {
+		t.Fatalf("agy->codex failed: %v", err)
+	}
+	restored, err := PrepareHarnessSwitch(ctx, db, clock, HarnessSwitchRequest{
+		SessionID: "s-agy-rev", TargetProvider: "antigravity", RequestedPermission: delivery.PermissionAsk, TargetSupportsApproval: true,
+	})
+	if err != nil || !restored.RestoredOriginal || restored.ToProvider != "antigravity" {
+		t.Fatalf("agy->codex->antigravity must restore original, got (%+v, %v)", restored, err)
+	}
+
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO chat_submissions (
+			session_id, epoch, message_id, attempt_seq, current, dispatch_state, payload_json, created_at, updated_at
+		) VALUES ('s-pop', 'ep-1', 'u1', 1, 1, 'accepted', '{"text":"hello"}', ?, ?)`,
+		journal.FormatTime(now), journal.FormatTime(now),
+	); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE chat_state SET context_boundary = 1 WHERE session_id = 's-pop'`); err != nil {
+		t.Fatal(err)
+	}
+	swCleared, err := PrepareHarnessSwitch(ctx, db, clock, HarnessSwitchRequest{
+		SessionID:              "s-pop",
+		TargetProvider:         "pi",
+		RequestedPermission:    delivery.PermissionAsk,
+		TargetSupportsApproval: false,
+	})
+	if err != nil || swCleared.EffectiveMode != delivery.PermissionFullAccess || swCleared.DividerItemID != "" || swCleared.ContextRequired {
+		t.Fatalf("post-/clear empty ask->pi switch = (%+v, %v)", swCleared, err)
+	}
+}

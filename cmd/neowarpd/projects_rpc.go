@@ -79,12 +79,58 @@ func (d *Daemon) registerProjectsMethods() {
 	d.server.Register(rpcv1.MethodProjectInspect, rpcHandler(withProj, (*projects.Service).InspectProject))
 	d.server.Register(rpcv1.MethodProjectAdd, rpcHandler(withProj, (*projects.Service).AddProject))
 	d.server.Register(rpcv1.MethodProjectUpdate, rpcHandler(withProj, (*projects.Service).UpdateProject))
-	d.server.Register(rpcv1.MethodProjectRemove, rpcHandler(withProj, (*projects.Service).RemoveProject))
+	d.server.Register(rpcv1.MethodProjectRemove, d.handleProjectRemove)
 
 	d.server.Register(rpcv1.MethodWorkspaceBranches, rpcHandler(withProj, (*projects.Service).ListWorkspaceBranches))
 	d.server.Register(rpcv1.MethodWorkspaceCreate, rpcHandler(withProj, (*projects.Service).CreateWorkspace))
 	d.server.Register(rpcv1.MethodWorkspaceUpdate, rpcHandler(withProj, (*projects.Service).UpdateWorkspace))
 	d.server.Register(rpcv1.MethodWorkspaceRemove, d.handleWorkspaceRemove)
+}
+
+func (d *Daemon) handleProjectRemove(ctx context.Context, raw json.RawMessage) (any, error) {
+	params, err := decodeParams[rpcv1.ProjectRemoveParams](raw)
+	if err != nil {
+		return nil, err
+	}
+	return d.withProjectsService(ctx, func(svc *projects.Service) (any, error) {
+		return d.removeProjectSafely(ctx, svc, params)
+	})
+}
+
+func (d *Daemon) removeProjectSafely(
+	ctx context.Context,
+	svc *projects.Service,
+	params rpcv1.ProjectRemoveParams,
+) (rpcv1.ProjectRemoveResult, error) {
+	projID := strings.TrimSpace(params.ProjectID)
+	if projID != "" {
+		d.releaseProjectSessions(ctx, projID)
+	}
+	return svc.RemoveProject(ctx, params)
+}
+
+func (d *Daemon) releaseProjectSessions(ctx context.Context, projectID string) {
+	d.svcMu.Lock()
+	db := d.lazyDB
+	d.svcMu.Unlock()
+	if db == nil {
+		return
+	}
+	rows, err := db.QueryContext(ctx, `SELECT id FROM workspaces WHERE project_id = ?`, projectID)
+	if err != nil {
+		return
+	}
+	var wsIDs []string
+	for rows.Next() {
+		var wsID string
+		if rows.Scan(&wsID) == nil && strings.TrimSpace(wsID) != "" {
+			wsIDs = append(wsIDs, strings.TrimSpace(wsID))
+		}
+	}
+	_ = rows.Close()
+	for _, wsID := range wsIDs {
+		d.releaseWorkspaceSessions(ctx, wsID, false)
+	}
 }
 
 func (d *Daemon) handleWorkspaceRemove(ctx context.Context, raw json.RawMessage) (any, error) {

@@ -127,11 +127,18 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (Bot, error) {
 		return Bot{}, ErrInvalidAgent
 	}
 	perm := strings.TrimSpace(req.PermissionMode)
-	if perm == "" {
-		perm = "ask"
-	}
-	if !isValidPermissionMode(perm) {
-		return Bot{}, fmt.Errorf("%w: %q", ErrInvalidPermissionMode, perm)
+	if strings.EqualFold(agent, "pi") {
+		if perm != "" && !isValidPermissionMode(perm) {
+			return Bot{}, fmt.Errorf("%w: %q", ErrInvalidPermissionMode, perm)
+		}
+		perm = "full-access"
+	} else {
+		if perm == "" {
+			perm = "ask"
+		}
+		if !isValidPermissionMode(perm) {
+			return Bot{}, fmt.Errorf("%w: %q", ErrInvalidPermissionMode, perm)
+		}
 	}
 
 	soul := req.Soul
@@ -283,6 +290,9 @@ func (m *Manager) Update(ctx context.Context, botID string, req UpdateRequest) (
 			return Bot{}, fmt.Errorf("%w: %q", ErrInvalidPermissionMode, trimmed)
 		}
 		bot.PermissionMode = trimmed
+	}
+	if strings.EqualFold(strings.TrimSpace(bot.Agent), "pi") {
+		bot.PermissionMode = "full-access"
 	}
 	if req.AllowWorkerApprovals != nil {
 		bot.AllowWorkerApprovals = *req.AllowWorkerApprovals

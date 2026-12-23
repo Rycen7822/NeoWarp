@@ -48,6 +48,19 @@ func (m PermissionMode) Breadth() int {
 	}
 }
 
+// InitialPermissionForProvider resolves the initial permission mode for provider,
+// forcing full-access for Pi and defaulting invalid or empty values to ask.
+func InitialPermissionForProvider(provider string, requested PermissionMode) PermissionMode {
+	if strings.EqualFold(strings.TrimSpace(provider), "pi") {
+		return PermissionFullAccess
+	}
+	req := PermissionMode(strings.TrimSpace(string(requested)))
+	if req.Valid() {
+		return req
+	}
+	return PermissionAsk
+}
+
 // ValidateExplicitPermissionUpdate validates an explicit user-initiated
 // session permission update against the target provider's approval capability.
 func ValidateExplicitPermissionUpdate(

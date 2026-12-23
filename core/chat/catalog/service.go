@@ -32,6 +32,7 @@ type cachedEntry struct {
 
 type probeFlight struct {
 	stamp          string
+	forced         bool
 	done           chan struct{}
 	entry          Entry
 	err            error
@@ -119,7 +120,7 @@ func (s *Service) GetOrProbe(ctx context.Context, scope Scope, probe Probe) (Ent
 		if err != nil {
 			return Entry{}, err
 		}
-		if hasExisting && s.entryFresh(existing, scope.InputStamp, now) {
+		if hasExisting && !scope.ForceRefresh && s.entryFresh(existing, scope.InputStamp, now) {
 			return existing, nil
 		}
 		if probe == nil {
@@ -134,7 +135,7 @@ func (s *Service) GetOrProbe(ctx context.Context, scope Scope, probe Probe) (Ent
 
 		s.mu.Lock()
 		if f, ok := s.flights[scope.ScopeKey]; ok {
-			if f.stamp == scope.InputStamp {
+			if f.stamp == scope.InputStamp && (!scope.ForceRefresh || f.forced) {
 				s.mu.Unlock()
 				select {
 				case <-f.done:
@@ -149,8 +150,9 @@ func (s *Service) GetOrProbe(ctx context.Context, scope Scope, probe Probe) (Ent
 			f.superseded.Store(true)
 		}
 		f := &probeFlight{
-			stamp: scope.InputStamp,
-			done:  make(chan struct{}),
+			stamp:  scope.InputStamp,
+			forced: scope.ForceRefresh,
+			done:   make(chan struct{}),
 		}
 		s.flights[scope.ScopeKey] = f
 		s.mu.Unlock()
@@ -209,9 +211,11 @@ func (s *Service) runProbeFlight(
 		return Entry{}, err
 	}
 	defer release()
-	if rechecked, ok, loadErr := s.loadEntry(ctx, scope.ScopeKey); loadErr == nil && ok &&
-		s.entryFresh(rechecked, scope.InputStamp, s.nowFn()) {
-		return rechecked, nil
+	if !scope.ForceRefresh {
+		if rechecked, ok, loadErr := s.loadEntry(ctx, scope.ScopeKey); loadErr == nil && ok &&
+			s.entryFresh(rechecked, scope.InputStamp, s.nowFn()) {
+			return rechecked, nil
+		}
 	}
 
 	s.writeMu.Lock()

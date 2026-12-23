@@ -51,12 +51,20 @@ type HarnessSwitchResult struct {
 	ContextRequired    bool
 }
 
+func canonicalProvider(provider string) string {
+	kind := strings.ToLower(strings.TrimSpace(provider))
+	if kind == "agy" {
+		return "antigravity"
+	}
+	return kind
+}
+
 // EncodeContextCarryoverHandoff builds a provider_handoff_json payload that
 // requests context-pack injection on the next Send without an original-provider revert target.
 func EncodeContextCarryoverHandoff(targetProvider string, fence, switchedAtSubRowID int64) (string, error) {
 	rec := harnessHandoffRecord{
 		ProviderHandoffRecord: ProviderHandoffRecord{
-			ToProvider:      strings.TrimSpace(targetProvider),
+			ToProvider:      canonicalProvider(targetProvider),
 			SwitchedAtFence: fence,
 			ContextRequired: true,
 		},
@@ -69,6 +77,79 @@ func EncodeContextCarryoverHandoff(targetProvider string, fence, switchedAtSubRo
 	return string(b), nil
 }
 
+// IsPristineSessionTx reports whether a session has no active provider handle,
+// uncommitted handoff, conversation items past contextBoundary, submissions, queue cards, or prompts.
+func IsPristineSessionTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	sessionID, epoch string,
+	contextBoundary int64,
+	providerSessionID string,
+	prev ProviderHandoffRecord,
+	excludeSubmissionMsgID string,
+) (bool, error) {
+	if strings.TrimSpace(providerSessionID) != "" {
+		return false, nil
+	}
+	if !prev.CommittedOnTarget && prev.ContextRequired {
+		return false, nil
+	}
+	dividerNeedle := `%"` + HarnessSwitchPresentation + `"%`
+	var itemCount int
+	if err := tx.QueryRowContext(ctx, `
+		SELECT COUNT(*)
+		FROM chat_items
+		WHERE session_id = ? AND epoch = ?
+		  AND (
+			(sequence > ? AND NOT (kind = 'status' AND payload_json LIKE ?))
+			OR (kind IN ('approval', 'question') AND lifecycle_state = 'pending')
+		  )`,
+		sessionID, epoch, contextBoundary, dividerNeedle,
+	).Scan(&itemCount); err != nil {
+		return false, err
+	}
+	if itemCount > 0 {
+		return false, nil
+	}
+	excludeID := strings.TrimSpace(excludeSubmissionMsgID)
+	var subCount int
+	if err := tx.QueryRowContext(ctx, `
+		SELECT COUNT(*)
+		FROM chat_submissions sub
+		WHERE sub.session_id = ? AND sub.epoch = ? AND sub.current = 1
+		  AND (? = '' OR sub.message_id <> ?)
+		  AND (
+			sub.dispatch_state IN ('pending', 'unknown')
+			OR (
+				sub.dispatch_state = 'accepted'
+				AND NOT EXISTS (
+					SELECT 1 FROM chat_items ci
+					WHERE ci.session_id = sub.session_id
+					  AND ci.epoch = sub.epoch
+					  AND ci.item_id = sub.message_id
+					  AND ci.sequence <= ?
+				)
+			)
+		  )`,
+		sessionID, epoch, excludeID, excludeID, contextBoundary,
+	).Scan(&subCount); err != nil {
+		return false, err
+	}
+	if subCount > 0 {
+		return false, nil
+	}
+	var queueCount int
+	if err := tx.QueryRowContext(ctx, `
+		SELECT COUNT(*)
+		FROM chat_queue_cards
+		WHERE session_id = ? AND epoch = ? AND state IN ('waiting', 'editing')`,
+		sessionID, epoch,
+	).Scan(&queueCount); err != nil {
+		return false, err
+	}
+	return queueCount == 0, nil
+}
+
 // PrepareHarnessSwitch validates idle state and non-widening permissions, supports
 // A->B->A revert prior to new-CLI acceptance, and appends an idempotent switch divider.
 func PrepareHarnessSwitch(
@@ -77,7 +158,8 @@ func PrepareHarnessSwitch(
 	nowFn func() time.Time,
 	req HarnessSwitchRequest,
 ) (HarnessSwitchResult, error) {
-	if db == nil || req.SessionID == "" || req.TargetProvider == "" {
+	targetProvider := canonicalProvider(req.TargetProvider)
+	if db == nil || req.SessionID == "" || targetProvider == "" {
 		return HarnessSwitchResult{}, ErrInvalidArgument
 	}
 	if nowFn == nil {
@@ -103,15 +185,58 @@ func PrepareHarnessSwitch(
 	}
 
 	var epoch, activeTurn, permRaw string
-	var lastSeq int64
+	var lastSeq, contextBoundary int64
 	if err := tx.QueryRowContext(ctx, `
-		SELECT epoch, active_turn_item_id, permission_mode, last_sequence
+		SELECT epoch, active_turn_item_id, permission_mode, last_sequence, context_boundary
 		FROM chat_state WHERE session_id = ?`, req.SessionID,
-	).Scan(&epoch, &activeTurn, &permRaw, &lastSeq); err != nil {
+	).Scan(&epoch, &activeTurn, &permRaw, &lastSeq, &contextBoundary); err != nil {
 		return HarnessSwitchResult{}, err
 	}
 	if activeTurn != "" {
 		return HarnessSwitchResult{}, ErrActiveTurnMustSettle
+	}
+
+	curProviderCanon := canonicalProvider(curProvider)
+	nowRaw := journal.FormatTime(nowFn().UTC())
+	var prev ProviderHandoffRecord
+	if handoffRaw != "" {
+		_ = json.Unmarshal([]byte(handoffRaw), &prev)
+	}
+
+	pristine, err := IsPristineSessionTx(
+		ctx, tx, req.SessionID, epoch, contextBoundary, curProviderSessionID, prev, req.ExcludeSubmissionMsgID,
+	)
+	if err != nil {
+		return HarnessSwitchResult{}, err
+	}
+	if pristine {
+		if rawReq := delivery.PermissionMode(strings.TrimSpace(string(req.RequestedPermission))); rawReq != "" && !rawReq.Valid() {
+			return HarnessSwitchResult{}, fmt.Errorf("%w: requested=%q", delivery.ErrInvalidPermissionMode, req.RequestedPermission)
+		}
+		effectivePerm := delivery.InitialPermissionForProvider(targetProvider, req.RequestedPermission)
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE chat_sessions
+			SET provider_kind = ?, provider_session_id = '', provider_handoff_json = '', updated_at = ?
+			WHERE id = ?`,
+			targetProvider, nowRaw, req.SessionID,
+		); err != nil {
+			return HarnessSwitchResult{}, err
+		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE chat_state SET permission_mode = ?, last_activity_at = ? WHERE session_id = ?`,
+			string(effectivePerm), nowRaw, req.SessionID,
+		); err != nil {
+			return HarnessSwitchResult{}, err
+		}
+		if err := tx.Commit(); err != nil {
+			return HarnessSwitchResult{}, err
+		}
+		return HarnessSwitchResult{
+			FromProvider:    curProviderCanon,
+			ToProvider:      targetProvider,
+			EffectiveMode:   effectivePerm,
+			ContextRequired: false,
+		}, nil
 	}
 
 	curPerm := delivery.PermissionMode(permRaw)
@@ -126,18 +251,13 @@ func PrepareHarnessSwitch(
 		return HarnessSwitchResult{}, err
 	}
 
-	nowRaw := journal.FormatTime(nowFn().UTC())
-	var prev ProviderHandoffRecord
-	if handoffRaw != "" {
-		_ = json.Unmarshal([]byte(handoffRaw), &prev)
-	}
-
-	if !prev.CommittedOnTarget && prev.ContextRequired && prev.FromProvider != "" && prev.FromProvider == req.TargetProvider {
+	prevFromCanon := canonicalProvider(prev.FromProvider)
+	if !prev.CommittedOnTarget && prev.ContextRequired && prevFromCanon != "" && prevFromCanon == targetProvider {
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE chat_sessions
 			SET provider_kind = ?, provider_session_id = ?, provider_handoff_json = '', updated_at = ?
 			WHERE id = ?`,
-			prev.FromProvider, prev.PreviousSessionID, nowRaw, req.SessionID,
+			prevFromCanon, prev.PreviousSessionID, nowRaw, req.SessionID,
 		); err != nil {
 			return HarnessSwitchResult{}, err
 		}
@@ -151,15 +271,15 @@ func PrepareHarnessSwitch(
 			return HarnessSwitchResult{}, err
 		}
 		return HarnessSwitchResult{
-			FromProvider:     curProvider,
-			ToProvider:       prev.FromProvider,
+			FromProvider:     curProviderCanon,
+			ToProvider:       prevFromCanon,
 			EffectiveMode:    effectivePerm,
 			RestoredOriginal: true,
 			ContextRequired:  false,
 		}, nil
 	}
 
-	if curProvider == req.TargetProvider {
+	if curProviderCanon == targetProvider {
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE chat_state SET permission_mode = ?, last_activity_at = ? WHERE session_id = ?`,
 			string(effectivePerm), nowRaw, req.SessionID,
@@ -170,17 +290,17 @@ func PrepareHarnessSwitch(
 			return HarnessSwitchResult{}, err
 		}
 		return HarnessSwitchResult{
-			FromProvider:    curProvider,
-			ToProvider:      req.TargetProvider,
+			FromProvider:    curProviderCanon,
+			ToProvider:      targetProvider,
 			EffectiveMode:   effectivePerm,
 			ContextRequired: !prev.CommittedOnTarget && prev.ContextRequired,
 		}, nil
 	}
 
-	originProvider := curProvider
+	originProvider := curProviderCanon
 	originSessionID := curProviderSessionID
 	if !prev.CommittedOnTarget && prev.ContextRequired {
-		originProvider = prev.FromProvider
+		originProvider = prevFromCanon
 		originSessionID = prev.PreviousSessionID
 	}
 	var maxSubRowID int64
@@ -202,7 +322,7 @@ func PrepareHarnessSwitch(
 	nextHandoff := harnessHandoffRecord{
 		ProviderHandoffRecord: ProviderHandoffRecord{
 			FromProvider:      originProvider,
-			ToProvider:        req.TargetProvider,
+			ToProvider:        targetProvider,
 			PreviousSessionID: originSessionID,
 			SwitchedAtFence:   runtimeFence,
 			ContextRequired:   true,
@@ -218,7 +338,7 @@ func PrepareHarnessSwitch(
 		UPDATE chat_sessions
 		SET provider_kind = ?, provider_session_id = '', provider_handoff_json = ?, updated_at = ?
 		WHERE id = ?`,
-		req.TargetProvider, string(encodedHandoff), nowRaw, req.SessionID,
+		targetProvider, string(encodedHandoff), nowRaw, req.SessionID,
 	); err != nil {
 		return HarnessSwitchResult{}, err
 	}
@@ -230,13 +350,13 @@ func PrepareHarnessSwitch(
 		req.SessionID, epoch,
 	).Scan(&maxOrd)
 
-	dividerID := fmt.Sprintf("harness-switch:%d:%s", nextSeq, req.TargetProvider)
+	dividerID := fmt.Sprintf("harness-switch:%d:%s", nextSeq, targetProvider)
 	dividerPayload, _ := json.Marshal(map[string]any{
 		"presentation": HarnessSwitchPresentation,
-		"text":         fmt.Sprintf("Switched from %s to %s", curProvider, req.TargetProvider),
+		"text":         fmt.Sprintf("Switched from %s to %s", curProviderCanon, targetProvider),
 		"harnessSwitch": map[string]any{
-			"fromAgent": curProvider,
-			"toAgent":   req.TargetProvider,
+			"fromAgent": curProviderCanon,
+			"toAgent":   targetProvider,
 			"toModel":   req.TargetModel,
 		},
 	})
@@ -262,8 +382,8 @@ func PrepareHarnessSwitch(
 		return HarnessSwitchResult{}, err
 	}
 	return HarnessSwitchResult{
-		FromProvider:       curProvider,
-		ToProvider:         req.TargetProvider,
+		FromProvider:       curProviderCanon,
+		ToProvider:         targetProvider,
 		EffectiveMode:      effectivePerm,
 		DividerItemID:      dividerID,
 		DividerPayloadJSON: string(dividerPayload),

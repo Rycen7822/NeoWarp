@@ -384,6 +384,9 @@ func (s *Service) UpdateBot(ctx context.Context, params rpcv1.BotUpdateParams) (
 			}
 		}
 	}
+	if updated.Agent != prev.Agent || updated.PermissionMode != prev.PermissionMode {
+		s.syncIdleEmptyBotSessions(ctx, updated)
+	}
 	return updated, nil
 }
 

@@ -3224,4 +3224,92 @@ func TestSessionWorkspaceEnvBindingAndWSLPassthrough(t *testing.T) {
 	if err != nil || fedoraModels.ScopeKey != "wsl:Fedora::codex" || fedoraModels.Models[0].ID != "wsl-Fedora-model" {
 		t.Fatalf("ListModels fedora via workspace_id = (%+v, %v)", fedoraModels, err)
 	}
+	sessFallbackModels, err := svc.ListModels(ctx, ListModelsRequest{AgentKind: "codex", SessionID: "s-wsl-env"})
+	if err != nil || sessFallbackModels.ScopeKey != "wsl:Ubuntu-24.04::codex" || sessFallbackModels.Models[0].ID != "wsl-Ubuntu-24.04-model" {
+		t.Fatalf("ListModels session_id env fallback = (%+v, %v)", sessFallbackModels, err)
+	}
+	sessWSFallback, err := svc.ListModels(ctx, ListModelsRequest{AgentKind: "codex", SessionID: "s-ws-lookup"})
+	if err != nil || sessWSFallback.ScopeKey != "wsl:Fedora::codex" || sessWSFallback.Models[0].ID != "wsl-Fedora-model" {
+		t.Fatalf("ListModels session_id workspace fallback = (%+v, %v)", sessWSFallback, err)
+	}
+}
+
+func TestInitialPermissionNoAskDowngradeAndForceRefreshModels(t *testing.T) {
+	ctx := context.Background()
+	db := openChatTestDB(t)
+
+	if CanonicalProvider("agy") != "antigravity" || CanonicalProvider("antigravity") != "antigravity" {
+		t.Fatalf("CanonicalProvider agy/antigravity mismatch: %q / %q", CanonicalProvider("agy"), CanonicalProvider("antigravity"))
+	}
+
+	var probeCalls atomic.Int32
+	svc, err := NewService(ServiceOptions{
+		DB:             db,
+		AttachmentsDir: filepath.Join(t.TempDir(), "att"),
+		CatalogProbe: catalog.ProbeFunc(func(_ context.Context, scope catalog.Scope) (catalog.ProbeResult, error) {
+			n := probeCalls.Add(1)
+			return catalog.ProbeResult{Models: []catalog.ModelInfo{{ID: fmt.Sprintf("%s-v%d", scope.WSLDistro, n)}}}, nil
+		}),
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	t.Cleanup(svc.Close)
+
+	snapFull, err := svc.CreateSession(ctx, CreateSessionRequest{
+		ID:             "s-full",
+		WorkspaceDir:   t.TempDir(),
+		ProviderKind:   "codex",
+		PermissionMode: delivery.PermissionFullAccess,
+	})
+	if err != nil || snapFull.State.PermissionMode != string(delivery.PermissionFullAccess) {
+		t.Fatalf("CreateSession(full-access) = (%+v, %v)", snapFull, err)
+	}
+	sendRes, err := svc.Send(ctx, SendRequest{
+		SessionID:           "s-full",
+		Text:                "first turn",
+		RequestedPermission: delivery.PermissionFullAccess,
+	})
+	if err != nil || sendRes.Admission.EffectiveMode != delivery.PermissionFullAccess {
+		t.Fatalf("first send downgraded full-access permission: (%+v, %v)", sendRes, err)
+	}
+
+	snapPi, err := svc.CreateSession(ctx, CreateSessionRequest{
+		ID:             "s-pi-init",
+		WorkspaceDir:   t.TempDir(),
+		ProviderKind:   "pi",
+		PermissionMode: delivery.PermissionAsk,
+	})
+	if err != nil || snapPi.State.PermissionMode != string(delivery.PermissionFullAccess) {
+		t.Fatalf("CreateSession(pi) must persist full-access, got (%+v, %v)", snapPi, err)
+	}
+	hoRes, err := svc.HandoffSession(ctx, HandoffRequest{
+		SessionID:           "s-pi-init",
+		TargetAgent:         "codex",
+		RequestedPermission: delivery.PermissionFullAccess,
+	})
+	if err != nil || hoRes.TargetAgent != "codex" || hoRes.EffectiveMode != delivery.PermissionFullAccess {
+		t.Fatalf("HandoffSession pi->codex = (%+v, %v)", hoRes, err)
+	}
+
+	if _, err := svc.CreateSession(ctx, CreateSessionRequest{
+		ID:           "s-wsl-models",
+		EnvID:        "wsl:Ubuntu-24.04",
+		WorkspaceDir: "/home/dev/repo",
+		ProviderKind: "pi",
+	}); err != nil {
+		t.Fatalf("CreateSession(s-wsl-models): %v", err)
+	}
+	m1, err := svc.ListModels(ctx, ListModelsRequest{AgentKind: "pi", SessionID: "s-wsl-models"})
+	if err != nil || m1.ScopeKey != "wsl:Ubuntu-24.04::pi" || m1.Models[0].ID != "Ubuntu-24.04-v1" || probeCalls.Load() != 1 {
+		t.Fatalf("ListModels initial = (%+v, %v) calls=%d", m1, err, probeCalls.Load())
+	}
+	m2, err := svc.ListModels(ctx, ListModelsRequest{AgentKind: "pi", SessionID: "s-wsl-models", ForceRefresh: true})
+	if err != nil || m2.Models[0].ID != "Ubuntu-24.04-v2" || m2.InputStamp != "" || probeCalls.Load() != 2 {
+		t.Fatalf("ListModels ForceRefresh = (%+v, %v) calls=%d", m2, err, probeCalls.Load())
+	}
+	m3, err := svc.ListModels(ctx, ListModelsRequest{AgentKind: "pi", SessionID: "s-wsl-models"})
+	if err != nil || m3.Models[0].ID != "Ubuntu-24.04-v2" || probeCalls.Load() != 2 {
+		t.Fatalf("ListModels after ForceRefresh must hit cache: (%+v, %v) calls=%d", m3, err, probeCalls.Load())
+	}
 }

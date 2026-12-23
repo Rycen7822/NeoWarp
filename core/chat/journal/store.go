@@ -101,6 +101,8 @@ func (s *Store) CreateSession(ctx context.Context, sess Session, initialEpoch st
 		sess.EnvID = "local"
 	}
 
+	perm := normalizeInitialPermission(sess.ProviderKind, sess.PermissionMode)
+
 	return s.withWriteTx(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO chat_sessions (
@@ -119,11 +121,23 @@ func (s *Store) CreateSession(ctx context.Context, sess Session, initialEpoch st
 			return err
 		}
 		_, err := tx.ExecContext(ctx, `
-			INSERT INTO chat_state (session_id, epoch, last_activity_at) VALUES (?, ?, ?)`,
-			sess.ID, initialEpoch, FormatTime(sess.UpdatedAt),
+			INSERT INTO chat_state (session_id, epoch, permission_mode, last_activity_at) VALUES (?, ?, ?, ?)`,
+			sess.ID, initialEpoch, perm, FormatTime(sess.UpdatedAt),
 		)
 		return err
 	})
+}
+
+func normalizeInitialPermission(providerKind, requested string) string {
+	if strings.EqualFold(strings.TrimSpace(providerKind), "pi") {
+		return "full-access"
+	}
+	switch strings.TrimSpace(requested) {
+	case "ask", "accept-edits", "auto", "full-access", "own":
+		return strings.TrimSpace(requested)
+	default:
+		return "ask"
+	}
 }
 
 func (s *Store) GetSession(ctx context.Context, sessionID string) (Session, error) {

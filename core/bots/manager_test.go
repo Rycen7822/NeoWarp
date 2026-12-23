@@ -255,3 +255,28 @@ func TestManagerAutonomyFieldsPersistAndPartialUpdate(t *testing.T) {
 		t.Fatalf("List autonomy flags mismatch: (%+v, %v)", listed, err)
 	}
 }
+
+func TestManagerPiBotDefaultsToFullAccess(t *testing.T) {
+	ctx := context.Background()
+	db := openBotsManagerTestDB(t)
+	now := time.Date(2026, 12, 18, 8, 0, 0, 0, time.UTC)
+	mgr := NewManager(db, filepath.Join(t.TempDir(), "bots"), func() time.Time { return now })
+
+	piBot, err := mgr.Create(ctx, CreateRequest{Slug: "pi-helper", Agent: "pi"})
+	if err != nil {
+		t.Fatalf("Create(pi): %v", err)
+	}
+	if piBot.PermissionMode != "full-access" {
+		t.Fatalf("pi bot PermissionMode = %q, want full-access", piBot.PermissionMode)
+	}
+
+	codexBot, err := mgr.Create(ctx, CreateRequest{Slug: "codex-helper", Agent: "codex"})
+	if err != nil || codexBot.PermissionMode != "ask" {
+		t.Fatalf("Create(codex) = (%+v, %v)", codexBot, err)
+	}
+	piAgent := "pi"
+	switched, err := mgr.Update(ctx, codexBot.ID, UpdateRequest{Agent: &piAgent})
+	if err != nil || switched.PermissionMode != "full-access" {
+		t.Fatalf("Update(agent=pi) = (%+v, %v), want full-access", switched, err)
+	}
+}

@@ -2007,9 +2007,10 @@ func TestChatHandoffCommitRequiresTargetAcceptance(t *testing.T) {
 
 	cliManual := attachTestIPCClient(t, ctx, dManual, nil)
 	if err := cliManual.Call(ctx, rpcv1.MethodChatSessionCreate, map[string]any{
-		"id":            "s-ho-rpc",
-		"workspace_dir": t.TempDir(),
-		"provider_kind": "codex",
+		"id":                  "s-ho-rpc",
+		"workspace_dir":       t.TempDir(),
+		"provider_kind":       "codex",
+		"provider_session_id": "codex-manual-1",
 	}, nil); err != nil {
 		t.Fatalf("create s-ho-rpc: %v", err)
 	}

@@ -51,11 +51,12 @@ type ModelInfo struct {
 }
 
 type Scope struct {
-	ScopeKey   string
-	AccountKey string
-	AgentKind  string
-	WSLDistro  string
-	InputStamp string
+	ScopeKey     string
+	AccountKey   string
+	AgentKind    string
+	WSLDistro    string
+	InputStamp   string
+	ForceRefresh bool
 }
 
 // CanonicalScopeKey namespaces scopeKey under wsl:<distro>:: when wslDistro is
@@ -104,11 +105,19 @@ type Entry struct {
 	UpdatedAt         time.Time   `json:"updated_at"`
 }
 
+func canonicalCatalogAgent(agentKind string) string {
+	kind := strings.ToLower(strings.TrimSpace(agentKind))
+	if kind == "agy" {
+		return "antigravity"
+	}
+	return kind
+}
+
 // ExpiresOnClock reports whether agentKind's model listing can change remotely
 // without modifying local files and therefore requires 15-minute clock expiry.
 func ExpiresOnClock(agentKind string) bool {
-	switch agentKind {
-	case "codex", "pi", "opencode", "opencode2", "agui":
+	switch canonicalCatalogAgent(agentKind) {
+	case "codex", "pi", "opencode", "opencode2", "agui", "antigravity":
 		return true
 	default:
 		return false
@@ -118,5 +127,5 @@ func ExpiresOnClock(agentKind string) bool {
 // KeepsRicherListing reports whether agentKind preserves a richer prior model
 // list when a subsequent probe returns a transiently shorter set.
 func KeepsRicherListing(agentKind string) bool {
-	return agentKind == "antigravity"
+	return canonicalCatalogAgent(agentKind) == "antigravity"
 }

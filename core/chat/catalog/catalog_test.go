@@ -671,3 +671,52 @@ func TestServiceLocalAndWSLScopeKeyIsolation(t *testing.T) {
 		t.Fatalf("chat_model_catalog rowCount = (%d, %v), want 3", rowCount, err)
 	}
 }
+
+func TestForceRefreshPreservesInputStampAndAgyCanonicalization(t *testing.T) {
+	ctx := context.Background()
+	db := openCatalogTestDB(t)
+	now := time.Date(2026, 4, 15, 14, 0, 0, 0, time.UTC)
+	svc, err := NewService(ServiceOptions{DB: db, Now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+
+	if !KeepsRicherListing("agy") || !KeepsRicherListing("antigravity") {
+		t.Fatal("KeepsRicherListing must match both agy and antigravity")
+	}
+	if !ExpiresOnClock("agy") || !ExpiresOnClock("antigravity") {
+		t.Fatal("ExpiresOnClock must match both agy and antigravity")
+	}
+
+	calls := 0
+	probe := ProbeFunc(func(_ context.Context, _ Scope) (ProbeResult, error) {
+		calls++
+		if calls == 1 {
+			return ProbeResult{Models: []ModelInfo{{ID: "m-v1"}, {ID: "m-v2"}}}, nil
+		}
+		return ProbeResult{Models: []ModelInfo{{ID: "m-v1"}}}, nil
+	})
+
+	baseScope := Scope{ScopeKey: "agy", AccountKey: "agy", AgentKind: "agy", InputStamp: ""}
+	e1, err := svc.GetOrProbe(ctx, baseScope, probe)
+	if err != nil || len(e1.Models) != 2 || calls != 1 {
+		t.Fatalf("initial agy probe = (%+v, %v) calls=%d", e1, err, calls)
+	}
+
+	forcedScope := baseScope
+	forcedScope.ForceRefresh = true
+	e2, err := svc.GetOrProbe(ctx, forcedScope, probe)
+	if err != nil || calls != 2 || e2.InputStamp != "" || len(e2.Models) != 2 {
+		t.Fatalf("force refresh agy = (%+v, %v) calls=%d", e2, err, calls)
+	}
+
+	e3, err := svc.GetOrProbe(ctx, baseScope, probe)
+	if err != nil || calls != 2 || e3.InputStamp != "" {
+		t.Fatalf("subsequent non-force read must hit cache without stamp poisoning: (%+v, %v) calls=%d", e3, err, calls)
+	}
+
+	now = now.Add(ExpiringListingTTL + time.Second)
+	if _, err := svc.GetOrProbe(ctx, baseScope, probe); err != nil || calls != 3 {
+		t.Fatalf("agy must expire after 15m clock TTL, calls=%d err=%v", calls, err)
+	}
+}

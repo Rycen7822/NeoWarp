@@ -56,6 +56,7 @@ type Session struct {
 	ForkedFromSessionID string     `json:"forked_from_session_id,omitempty"`
 	ForkedThroughItemID string     `json:"forked_through_item_id,omitempty"`
 	ProviderHandoffJSON string     `json:"provider_handoff_json,omitempty"`
+	PermissionMode      string     `json:"-"`
 	Title               string     `json:"title,omitempty"`
 	CreatedAt           time.Time  `json:"created_at"`
 	UpdatedAt           time.Time  `json:"updated_at"`

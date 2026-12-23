@@ -142,15 +142,25 @@ type toolPayloadInput struct {
 // CanonicalProvider normalizes a provider kind identifier, defaulting empty values to "codex".
 func CanonicalProvider(providerKind string) string {
 	kind := strings.ToLower(strings.TrimSpace(providerKind))
-	if kind == "" {
+	switch kind {
+	case "":
 		return "codex"
+	case "agy":
+		return "antigravity"
+	default:
+		return kind
 	}
-	return kind
 }
 
 // AgentSupportsApproval reports whether the named chat provider supports interactive approval gates.
 func AgentSupportsApproval(agent string) bool {
 	kind := strings.ToLower(strings.TrimSpace(agent))
+	if kind == "" {
+		return false
+	}
+	if kind == "agy" {
+		kind = "antigravity"
+	}
 	switch kind {
 	case "codex", "claude", "acp", "agui":
 		return true

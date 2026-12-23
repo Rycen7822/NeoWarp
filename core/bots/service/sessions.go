@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/Rycen7822/NeoWarp/core/bots"
+	"github.com/Rycen7822/NeoWarp/core/chat/delivery"
+	"github.com/Rycen7822/NeoWarp/core/chat/handoff"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
 
@@ -59,6 +61,7 @@ func (s *Service) CreateSession(ctx context.Context, params rpcv1.BotSessionCrea
 	if provider == "" {
 		provider = "codex"
 	}
+	initialPerm := delivery.InitialPermissionForProvider(provider, delivery.PermissionMode(bot.PermissionMode))
 
 	now := time.Now().UTC().Format(botScheduleTSFormat)
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -83,9 +86,9 @@ func (s *Service) CreateSession(ctx context.Context, params rpcv1.BotSessionCrea
 		return rpcv1.BotSessionRecord{}, err
 	}
 	if _, err := tx.ExecContext(ctx, `
-		INSERT OR IGNORE INTO chat_state (session_id, epoch, last_activity_at)
-		VALUES (?, 'epoch-1', ?)`,
-		sessionID, now,
+		INSERT OR IGNORE INTO chat_state (session_id, epoch, permission_mode, last_activity_at)
+		VALUES (?, 'epoch-1', ?, ?)`,
+		sessionID, string(initialPerm), now,
 	); err != nil {
 		return rpcv1.BotSessionRecord{}, err
 	}
@@ -563,4 +566,77 @@ func (s *Service) closeChatSessionRows(ctx context.Context, sessions []rpcv1.Bot
 			now, now, sess.SessionID,
 		)
 	}
+}
+
+func (s *Service) syncIdleEmptyBotSessions(ctx context.Context, bot bots.Bot) {
+	if s == nil || s.db == nil || strings.TrimSpace(bot.ID) == "" {
+		return
+	}
+	provider := strings.TrimSpace(bot.Agent)
+	if provider == "" {
+		provider = "codex"
+	}
+	perm := delivery.InitialPermissionForProvider(provider, delivery.PermissionMode(bot.PermissionMode))
+	now := time.Now().UTC().Format(botScheduleTSFormat)
+	legacyPrefix := "bot-" + bot.ID + "-%"
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	rows, err := tx.QueryContext(ctx, `
+		SELECT cs.id, st.epoch, st.context_boundary
+		FROM chat_sessions cs
+		JOIN chat_state st ON st.session_id = cs.id
+		WHERE cs.closed_at IS NULL
+		  AND cs.claim_status <> 'closed'
+		  AND cs.provider_session_id = ''
+		  AND cs.provider_handoff_json = ''
+		  AND st.active_turn_item_id = ''
+		  AND (
+			EXISTS (SELECT 1 FROM bot_sessions bs WHERE bs.bot_id = ? AND bs.chat_session_id = cs.id)
+			OR cs.id LIKE ?
+		  )`,
+		bot.ID, legacyPrefix,
+	)
+	if err != nil {
+		return
+	}
+	type candidate struct {
+		id              string
+		epoch           string
+		contextBoundary int64
+	}
+	var candidates []candidate
+	for rows.Next() {
+		var c candidate
+		if rows.Scan(&c.id, &c.epoch, &c.contextBoundary) == nil {
+			candidates = append(candidates, c)
+		}
+	}
+	_ = rows.Close()
+
+	for _, c := range candidates {
+		pristine, perr := handoff.IsPristineSessionTx(
+			ctx, tx, c.id, c.epoch, c.contextBoundary, "", handoff.ProviderHandoffRecord{}, "",
+		)
+		if perr != nil || !pristine {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE chat_sessions SET provider_kind = ?, updated_at = ? WHERE id = ?`,
+			provider, now, c.id,
+		); err != nil {
+			return
+		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE chat_state SET permission_mode = ?, last_activity_at = ? WHERE session_id = ?`,
+			string(perm), now, c.id,
+		); err != nil {
+			return
+		}
+	}
+	_ = tx.Commit()
 }

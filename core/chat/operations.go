@@ -24,16 +24,17 @@ import (
 )
 
 type CreateSessionRequest struct {
-	ID                string `json:"id,omitempty"`
-	WorkspaceID       string `json:"workspace_id,omitempty"`
-	EnvID             string `json:"env_id,omitempty"`
-	WSLDistro         string `json:"wsl_distro,omitempty"`
-	WorkspaceDir      string `json:"workspace_dir"`
-	ProviderKind      string `json:"provider_kind"`
-	ProviderSessionID string `json:"provider_session_id,omitempty"`
-	AccountHome       string `json:"account_home,omitempty"`
-	Title             string `json:"title,omitempty"`
-	Epoch             string `json:"epoch,omitempty"`
+	ID                string                  `json:"id,omitempty"`
+	WorkspaceID       string                  `json:"workspace_id,omitempty"`
+	EnvID             string                  `json:"env_id,omitempty"`
+	WSLDistro         string                  `json:"wsl_distro,omitempty"`
+	WorkspaceDir      string                  `json:"workspace_dir"`
+	ProviderKind      string                  `json:"provider_kind"`
+	ProviderSessionID string                  `json:"provider_session_id,omitempty"`
+	AccountHome       string                  `json:"account_home,omitempty"`
+	PermissionMode    delivery.PermissionMode `json:"permission_mode,omitempty"`
+	Title             string                  `json:"title,omitempty"`
+	Epoch             string                  `json:"epoch,omitempty"`
 }
 
 type SessionSnapshot struct {
@@ -233,17 +234,18 @@ type SendAllQueueRequest struct {
 }
 
 type ListModelsRequest struct {
-	ScopeKey    string `json:"scope_key,omitempty"`
-	AgentKind   string `json:"agent_kind"`
-	AccountKey  string `json:"account_key,omitempty"`
-	InputStamp  string `json:"input_stamp,omitempty"`
-	WorkspaceID string `json:"workspace_id,omitempty"`
-	EnvID       string `json:"env_id,omitempty"`
-	WSLDistro   string `json:"wsl_distro,omitempty"`
-	BotID       string `json:"bot_id,omitempty"`
-	SessionID   string `json:"session_id,omitempty"`
-	AuthHeader  string `json:"auth_header,omitempty"`
-	AuthToken   string `json:"auth_token,omitempty"`
+	ScopeKey     string `json:"scope_key,omitempty"`
+	AgentKind    string `json:"agent_kind"`
+	AccountKey   string `json:"account_key,omitempty"`
+	InputStamp   string `json:"input_stamp,omitempty"`
+	ForceRefresh bool   `json:"force_refresh,omitempty"`
+	WorkspaceID  string `json:"workspace_id,omitempty"`
+	EnvID        string `json:"env_id,omitempty"`
+	WSLDistro    string `json:"wsl_distro,omitempty"`
+	BotID        string `json:"bot_id,omitempty"`
+	SessionID    string `json:"session_id,omitempty"`
+	AuthHeader   string `json:"auth_header,omitempty"`
+	AuthToken    string `json:"auth_token,omitempty"`
 }
 
 func (s *Service) withOpenSession(
@@ -278,14 +280,23 @@ func (s *Service) CreateSession(ctx context.Context, req CreateSessionRequest) (
 	if envID == "" && wslDistro == "" && workspaceID != "" {
 		envID = s.lookupWorkspaceEnvID(ctx, workspaceID)
 	}
+	if rawPerm := delivery.PermissionMode(strings.TrimSpace(string(req.PermissionMode))); rawPerm != "" && !rawPerm.Valid() {
+		return SessionSnapshot{}, fmt.Errorf("%w: %q", delivery.ErrInvalidPermissionMode, req.PermissionMode)
+	}
+	providerKind := strings.TrimSpace(req.ProviderKind)
+	if providerKind != "" {
+		providerKind = CanonicalProvider(providerKind)
+	}
+	initialPerm := delivery.InitialPermissionForProvider(providerKind, req.PermissionMode)
 	sess := chatjournal.Session{
 		ID:                id,
 		WorkspaceID:       workspaceID,
 		EnvID:             normalizeSessionEnvID(envID, wslDistro),
 		WorkspaceDir:      strings.TrimSpace(req.WorkspaceDir),
-		ProviderKind:      strings.TrimSpace(req.ProviderKind),
+		ProviderKind:      providerKind,
 		ProviderSessionID: strings.TrimSpace(req.ProviderSessionID),
 		AccountHome:       strings.TrimSpace(req.AccountHome),
+		PermissionMode:    string(initialPerm),
 		Title:             strings.TrimSpace(req.Title),
 	}
 	if err := s.journal.CreateSession(ctx, sess, epoch); err != nil {
@@ -519,7 +530,7 @@ func (s *Service) UpdateSessionOptions(
 
 	var snap SessionSnapshot
 	err = s.withOpenSession(ctx, sessID, func(curSess chatjournal.Session) error {
-		providerChanged := !strings.EqualFold(strings.TrimSpace(curSess.ProviderKind), strings.TrimSpace(sess.ProviderKind))
+		providerChanged := CanonicalProvider(curSess.ProviderKind) != CanonicalProvider(sess.ProviderKind)
 		if providerChanged && (req.PermissionMode != "" || req.Model != nil || req.Effort != nil || req.Fast != nil) {
 			return fmt.Errorf("%w: session provider changed from %s to %s",
 				handoff.ErrHandoffNotAccepted, sess.ProviderKind, curSess.ProviderKind)
@@ -721,7 +732,7 @@ func (s *Service) Send(ctx context.Context, req SendRequest) (SendResult, error)
 		turnRunning := s.isTurnRunning(sess.ID) || s.hasActiveDispatch(sess.ID) || strings.TrimSpace(state.ActiveTurnItemID) != ""
 		if res.Outcome == delivery.AdmissionImmediate {
 			if res.SteerTurnItemID == "" && targetAgent != "" &&
-				!strings.EqualFold(targetAgent, strings.TrimSpace(sess.ProviderKind)) {
+				CanonicalProvider(targetAgent) != CanonicalProvider(sess.ProviderKind) {
 				sw, serr := handoff.PrepareHarnessSwitch(ctx, s.db, nil, handoff.HarnessSwitchRequest{
 					SessionID:              sess.ID,
 					TargetProvider:         targetAgent,
@@ -999,7 +1010,7 @@ func (s *Service) HandoffSession(ctx context.Context, req HandoffRequest) (Hando
 		stateEpoch = state.Epoch
 		handoffClearGen = s.sessionClearGen(req.SessionID)
 		targetAgent := strings.TrimSpace(req.TargetAgent)
-		if req.Commit && strings.TrimSpace(sess.ProviderKind) != targetAgent {
+		if req.Commit && CanonicalProvider(sess.ProviderKind) != CanonicalProvider(targetAgent) {
 			return handoff.ErrHandoffNotAccepted
 		}
 		supportsApproval := AgentSupportsApproval(targetAgent)
@@ -1031,7 +1042,7 @@ func (s *Service) HandoffSession(ctx context.Context, req HandoffRequest) (Hando
 			}
 			sw.ContextRequired = false
 		}
-		if !strings.EqualFold(strings.TrimSpace(sw.FromProvider), strings.TrimSpace(sw.ToProvider)) {
+		if CanonicalProvider(sw.FromProvider) != CanonicalProvider(sw.ToProvider) {
 			opts := s.loadSessionOptions(ctx, req.SessionID)
 			opts.Model = strings.TrimSpace(req.TargetModel)
 			opts.Effort = ""
@@ -1545,7 +1556,7 @@ func (s *Service) SendAllQueue(ctx context.Context, req SendAllQueueRequest) (de
 		}
 		targetAgent := strings.TrimSpace(cardTargetAgent)
 		if res.SteeredTurnItemID == "" && targetAgent != "" &&
-			!strings.EqualFold(targetAgent, strings.TrimSpace(sess.ProviderKind)) {
+			CanonicalProvider(targetAgent) != CanonicalProvider(sess.ProviderKind) {
 			if sw, serr := handoff.PrepareHarnessSwitch(ctx, s.db, nil, handoff.HarnessSwitchRequest{
 				SessionID:              sess.ID,
 				TargetProvider:         targetAgent,
@@ -1759,7 +1770,7 @@ func (s *Service) tryDrainNextQueuedWithUnregister(
 		if err != nil || card == nil {
 			return nil
 		}
-		if card.TargetAgent != "" && !strings.EqualFold(strings.TrimSpace(card.TargetAgent), strings.TrimSpace(sess.ProviderKind)) {
+		if card.TargetAgent != "" && CanonicalProvider(card.TargetAgent) != CanonicalProvider(sess.ProviderKind) {
 			if sw, serr := handoff.PrepareHarnessSwitch(ctx, s.db, nil, handoff.HarnessSwitchRequest{
 				SessionID:              sessionID,
 				TargetProvider:         card.TargetAgent,
@@ -1851,8 +1862,19 @@ func (s *Service) ListModels(ctx context.Context, req ListModelsRequest) (catalo
 	}
 	envID := strings.TrimSpace(req.EnvID)
 	wslDistro := strings.TrimSpace(req.WSLDistro)
-	if envID == "" && wslDistro == "" && strings.TrimSpace(req.WorkspaceID) != "" {
-		envID = s.lookupWorkspaceEnvID(ctx, strings.TrimSpace(req.WorkspaceID))
+	workspaceID := strings.TrimSpace(req.WorkspaceID)
+	fromSession := false
+	if envID == "" && wslDistro == "" && workspaceID == "" && strings.TrimSpace(req.SessionID) != "" {
+		if sess, serr := s.journal.GetSession(ctx, strings.TrimSpace(req.SessionID)); serr == nil {
+			envID = strings.TrimSpace(sess.EnvID)
+			workspaceID = strings.TrimSpace(sess.WorkspaceID)
+			fromSession = true
+		}
+	}
+	if (envID == "" || (fromSession && strings.EqualFold(envID, "local"))) && wslDistro == "" && workspaceID != "" {
+		if wsEnv := s.lookupWorkspaceEnvID(ctx, workspaceID); wsEnv != "" {
+			envID = wsEnv
+		}
 	}
 	wslDistro = resolveWSLDistro(envID, wslDistro)
 	scopeKey := strings.TrimSpace(req.ScopeKey)
@@ -1903,11 +1925,12 @@ func (s *Service) ListModels(ctx context.Context, req ListModelsRequest) (catalo
 	}
 	scopeKey = catalog.CanonicalScopeKey(scopeKey, wslDistro)
 	scope := catalog.Scope{
-		ScopeKey:   scopeKey,
-		AccountKey: accountKey,
-		AgentKind:  agentKind,
-		WSLDistro:  wslDistro,
-		InputStamp: strings.TrimSpace(req.InputStamp),
+		ScopeKey:     scopeKey,
+		AccountKey:   accountKey,
+		AgentKind:    agentKind,
+		WSLDistro:    wslDistro,
+		InputStamp:   strings.TrimSpace(req.InputStamp),
+		ForceRefresh: req.ForceRefresh,
 	}
 	entry, err := s.catalog.GetOrProbe(ctx, scope, probe)
 	if err != nil {

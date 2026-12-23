@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -566,5 +567,62 @@ func TestProjectsRPCMainPathAndFailureGuards(t *testing.T) {
 	}
 	if _, err := os.Stat(repoDir); err != nil {
 		t.Fatalf("project.remove must not delete repo on disk: %v", err)
+	}
+}
+
+func TestProjectRemoveClosesWorkspaceChatSessions(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	d, err := newDaemonWithOptions(
+		ctx,
+		Config{Stdio: true, DataDir: t.TempDir(), IdleTimeout: 0},
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+		cancel,
+		daemonOptions{},
+	)
+	if err != nil {
+		t.Fatalf("newDaemonWithOptions: %v", err)
+	}
+	defer d.Close()
+
+	cli := attachTestIPCClient(t, ctx, d, nil)
+	projDir := filepath.Join(t.TempDir(), "proj-rm")
+	if err := os.MkdirAll(projDir, 0o755); err != nil {
+		t.Fatalf("mkdir projDir: %v", err)
+	}
+
+	var added rpcv1.ProjectAddResult
+	if err := cli.Call(ctx, rpcv1.MethodProjectAdd, rpcv1.ProjectAddParams{
+		Mode: "existing",
+		Path: projDir,
+	}, &added); err != nil {
+		t.Fatalf("project.add: %v", err)
+	}
+
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionCreate, map[string]any{
+		"id":            "s-proj-bound",
+		"workspace_id":  added.MainWorkspace.ID,
+		"workspace_dir": projDir,
+		"provider_kind": "codex",
+	}, nil); err != nil {
+		t.Fatalf("chat.session.create: %v", err)
+	}
+
+	if err := cli.Call(ctx, rpcv1.MethodProjectRemove, rpcv1.ProjectRemoveParams{
+		ProjectID: added.Project.ID,
+	}, nil); err != nil {
+		t.Fatalf("project.remove: %v", err)
+	}
+
+	var claimStatus string
+	var closedAt string
+	if err := d.lazyDB.QueryRowContext(
+		ctx, `SELECT claim_status, COALESCE(closed_at, '') FROM chat_sessions WHERE id = 's-proj-bound'`,
+	).Scan(&claimStatus, &closedAt); err != nil {
+		t.Fatalf("query chat_sessions: %v", err)
+	}
+	if claimStatus != "closed" || closedAt == "" {
+		t.Fatalf("project.remove must close workspace chat sessions: status=%q closed_at=%q", claimStatus, closedAt)
 	}
 }

@@ -2570,3 +2570,79 @@ func TestWarehouseCanvasBoardRPCCliMCPAndDesktopSync(t *testing.T) {
 	}
 	_ = waitSync(boardSyncCh, "board.pin repin")
 }
+
+func TestBotSessionPermissionAndIdleUpdateSync(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	d, err := newDaemonWithOptions(
+		ctx,
+		Config{Stdio: true, DataDir: t.TempDir(), IdleTimeout: 0},
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+		cancel,
+		daemonOptions{},
+	)
+	if err != nil {
+		t.Fatalf("newDaemonWithOptions: %v", err)
+	}
+	defer d.Close()
+
+	cli := attachTestIPCClient(t, ctx, d, nil)
+
+	var bot rpcv1.BotRecord
+	if err := cli.Call(ctx, rpcv1.MethodBotCreate, rpcv1.BotCreateParams{
+		Slug:  "perm-sync-bot",
+		Name:  "Perm Sync",
+		Agent: "codex",
+	}, &bot); err != nil {
+		t.Fatalf("bot.create: %v", err)
+	}
+	var idleRec rpcv1.BotSessionRecord
+	if err := cli.Call(ctx, rpcv1.MethodBotSessionCreate, rpcv1.BotSessionCreateParams{
+		BotID: bot.ID, ChatID: "idle-chat",
+	}, &idleRec); err != nil {
+		t.Fatalf("bot.session.create(idle): %v", err)
+	}
+	var usedRec rpcv1.BotSessionRecord
+	if err := cli.Call(ctx, rpcv1.MethodBotSessionCreate, rpcv1.BotSessionCreateParams{
+		BotID: bot.ID, ChatID: "used-chat",
+	}, &usedRec); err != nil {
+		t.Fatalf("bot.session.create(used): %v", err)
+	}
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionSend, map[string]any{
+		"session_id": usedRec.SessionID,
+		"text":       "hello bot",
+	}, nil); err != nil {
+		t.Fatalf("chat.session.send(used): %v", err)
+	}
+
+	piAgent := "pi"
+	if err := cli.Call(ctx, rpcv1.MethodBotUpdate, rpcv1.BotUpdateParams{
+		BotID: bot.ID,
+		Agent: &piAgent,
+	}, nil); err != nil {
+		t.Fatalf("bot.update(pi): %v", err)
+	}
+
+	var idleProv, idlePerm, usedProv, usedPerm string
+	if err := d.lazyDB.QueryRowContext(ctx, `
+		SELECT cs.provider_kind, st.permission_mode
+		FROM chat_sessions cs JOIN chat_state st ON st.session_id = cs.id
+		WHERE cs.id = ?`, idleRec.SessionID,
+	).Scan(&idleProv, &idlePerm); err != nil {
+		t.Fatalf("query idle bot session: %v", err)
+	}
+	if idleProv != "pi" || idlePerm != "full-access" {
+		t.Fatalf("idle bot session not synced on UpdateBot: provider=%q perm=%q", idleProv, idlePerm)
+	}
+	if err := d.lazyDB.QueryRowContext(ctx, `
+		SELECT cs.provider_kind, st.permission_mode
+		FROM chat_sessions cs JOIN chat_state st ON st.session_id = cs.id
+		WHERE cs.id = ?`, usedRec.SessionID,
+	).Scan(&usedProv, &usedPerm); err != nil {
+		t.Fatalf("query used bot session: %v", err)
+	}
+	if usedProv != "codex" || usedPerm != "ask" {
+		t.Fatalf("non-empty bot session must not be widened on UpdateBot: provider=%q perm=%q", usedProv, usedPerm)
+	}
+}
