@@ -195,6 +195,13 @@ func (l *sessionUsageLedger) apply(turnID string, u *adapters.TokenUsage) {
 	u.SessionCacheWriteTokens = tot.cacheWrite
 	u.SessionOutputTokens = tot.output
 
+	if u.ResetContext {
+		l.hasHit = false
+		l.lastHit = 0
+		u.HasCacheHitPct = false
+		u.CacheHitPct = 0
+		return
+	}
 	if u.HasCacheHitPct && isValidPct(u.CacheHitPct) {
 		l.lastHit = u.CacheHitPct
 		l.hasHit = true
@@ -210,13 +217,6 @@ func (l *sessionUsageLedger) apply(turnID string, u *adapters.TokenUsage) {
 	if l.hasHit {
 		u.CacheHitPct = l.lastHit
 		u.HasCacheHitPct = true
-		return
-	}
-	if pct, ok := computeCacheHitPct(tot.input, tot.cacheRead, tot.cacheWrite); ok {
-		u.CacheHitPct = pct
-		u.HasCacheHitPct = true
-		l.lastHit = pct
-		l.hasHit = true
 	}
 }
 

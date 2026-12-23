@@ -3625,16 +3625,8 @@ func renderContextUsageRing(t kit.Tokens, c *ui.Context, state *SessionState, is
 						value: speedStr,
 					})
 				}
-				hasHit := usage.HasCacheHitPct
-				hitPct := usage.CacheHitPct
-				if !hasHit {
-					if denom := usage.InputTokens + usage.CacheReadTokens + usage.CacheWriteTokens; denom > 0 {
-						hitPct = float64(usage.CacheReadTokens) * 100.0 / float64(denom)
-						hasHit = true
-					}
-				}
-				if hasHit {
-					if hitStr := formatCacheHitRate(hitPct); hitStr != "" {
+				if usage.HasCacheHitPct {
+					if hitStr := formatCacheHitRate(usage.CacheHitPct); hitStr != "" {
 						metrics = append(metrics, metricRow{
 							label: t.T(i18n.KeyChatContextCacheHitRate),
 							value: hitStr,

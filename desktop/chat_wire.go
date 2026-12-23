@@ -1109,8 +1109,8 @@ func parseWireContextUsage(raw string) *chatui.ContextUsage {
 	hasHit := p.HasCacheHitPct && p.CacheHitPct >= 0 && p.CacheHitPct <= 100
 	hitPct := p.CacheHitPct
 	if !hasHit {
-		if denom := inTok + crTok + cwTok; denom > 0 {
-			hitPct = float64(crTok) * 100.0 / float64(denom)
+		if denom := p.InputTokens + p.CacheReadTokens + p.CacheWriteTokens; denom > 0 {
+			hitPct = float64(p.CacheReadTokens) * 100.0 / float64(denom)
 			hasHit = true
 		}
 	}

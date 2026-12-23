@@ -983,13 +983,19 @@ func TestEventUsageNoticeStructuredToolPayloadAndDeltaCompression(t *testing.T) 
 		InputTokens: 800, CacheReadTokens: 7200, OutputTokens: 210, UsageKey: "step-2",
 	}
 	ledger.apply("t1", &u1Step2Dup)
-	u2 := adapters.TokenUsage{InputTokens: 500, CacheReadTokens: 4500, OutputTokens: 150}
+	u2 := adapters.TokenUsage{InputTokens: 2000, CacheReadTokens: 2000, OutputTokens: 150}
 	ledger.apply("t2", &u2)
-	if u2.SessionInputTokens != 2300 || u2.SessionCacheReadTokens != 20700 || u2.SessionOutputTokens != 710 {
+	if u2.SessionInputTokens != 3800 || u2.SessionCacheReadTokens != 18200 || u2.SessionOutputTokens != 710 {
 		t.Fatalf("sessionUsageLedger multi-step + cross-turn rollup = %+v", u2)
 	}
-	if !u2.HasCacheHitPct || u2.CacheHitPct < 89.9 || u2.CacheHitPct > 90.1 {
-		t.Fatalf("sessionUsageLedger cacheHitPct = (%.2f, %v), want 90%%", u2.CacheHitPct, u2.HasCacheHitPct)
+	if !u2.HasCacheHitPct || u2.CacheHitPct < 49.9 || u2.CacheHitPct > 50.1 {
+		t.Fatalf("sessionUsageLedger per-request cacheHitPct = (%.2f, %v), want 50%% (not session avg)", u2.CacheHitPct, u2.HasCacheHitPct)
+	}
+	var sessionOnlyLedger sessionUsageLedger
+	sOnly := adapters.TokenUsage{SessionInputTokens: 1000, SessionCacheReadTokens: 9000, SessionOutputTokens: 200}
+	sessionOnlyLedger.apply("t0", &sOnly)
+	if sOnly.HasCacheHitPct {
+		t.Fatalf("session-only totals must not fabricate per-request cacheHitPct: %+v", sOnly)
 	}
 
 	dec := chatjournal.NewTextAppendDecoder(chatjournal.TextAppendCaps{
