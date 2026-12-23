@@ -45,8 +45,8 @@ tests/      Architecture guards (arch/), black-box integration suites (integrati
 - **`desktop/bots`, `desktop/projects`, `desktop/files`, `desktop/review`, `desktop/preview`, `desktop/approvals`, `desktop/settings`, `desktop/toolbelt`**: Modular feature panels sharing `kit` and `theme`, with all UI strings localized through `platform/i18n` (AST-verified zero inline bilingual switches).
 
 ### `core/` — Headless Domain & Agent Services
-- **`core/chat`**: Headless session orchestration, CLI adapters (`acp`, `agui`, `claude`, `codex`, `pi`), append-only journal, queued steering/delivery, checkpoints, harness handoff context packs, and termback session resolution.
-- **`core/bots`**: Optional local Bot runtime (`home`, `items`, `groups`, `control`, `relay`, `maintenance`, `importexport`, `service`), atomic JSON `HomeWidget`/`SavedTemplate` persistence, blocking/deferred `UIPromptBroker`, and zero-wiped in-memory `SecretVault`.
+- **`core/chat`**: Headless session orchestration, CLI & HTTP/SSE adapters (`acp`, `agui`, `claude`, `codex`, `pi`; see [AG-UI integration guide](agui-integration.md)), append-only journal, queued steering/delivery, checkpoints, harness handoff context packs, and termback session resolution.
+- **`core/bots`**: Optional local Bot runtime (`home`, `items`, `groups`, `control`, `relay`, `maintenance`, `importexport`, `service`), OS-sealed per-bot credentials (`relay.CredentialStore` for MCP tools & AG-UI endpoints), atomic JSON `HomeWidget`/`SavedTemplate` persistence, blocking/deferred `UIPromptBroker`, and zero-wiped in-memory `SecretVault`.
 - **`core/workspace`**: Host-scoped path mapping (`path`), argv-only Git service (`git`), lazy refcounted LSP supervisor (`lsp`), and bounded transcript/session discovery and JSONL decoders (`sessions`).
 - **`core/projects`**: Multi-environment project registry (Local, WSL 2, SSH), Git worktrees, and plain folders.
 - **`core/scheduler`**: L0–L3 approval policy engine (`policy`) and opt-in schedule/webhook triggers (`triggers`).
