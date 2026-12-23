@@ -1742,3 +1742,55 @@ func TestACPAvailableCommandsUpdateFiltersWithheldEvenWhileLoading(t *testing.T)
 		t.Fatalf("expected EventCommands with 2 commands, got %+v", gotEvs)
 	}
 }
+
+func TestACPSubagentTailerParsesLocalTranscriptJSONL(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "transcript.jsonl")
+	lines := strings.Join([]string{
+		`{"type":"thinking","id":"th1","text":"Tracing call path"}`,
+		`{"type":"tool_call","id":"tc1","tool_name":"read_file","input":{"path":"a.go"}}`,
+		`{"type":"tool_result","id":"tc1","tool_name":"read_file","output":"ok"}`,
+		`{"type":"assistant_message","role":"assistant","id":"m1","text":"Found root cause."}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(logPath, []byte(lines), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	var mu sync.Mutex
+	var events []adapters.SessionEvent
+	tailer := newACPSubagentTailer(func() string { return "acp-1" }, func(ev adapters.SessionEvent) {
+		mu.Lock()
+		events = append(events, ev)
+		mu.Unlock()
+	})
+	defer tailer.stopAll()
+
+	rawOut, _ := json.Marshal(map[string]any{"transcriptPath": logPath})
+	tailer.observeTool("call-sub-1", "invoke_subagent", rawOut)
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		n := len(events)
+		mu.Unlock()
+		if n >= 4 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(events) != 4 {
+		t.Fatalf("expected 4 ACP subagent events, got %d: %+v", len(events), events)
+	}
+	for _, ev := range events {
+		if ev.ProducerAgentID != "call-sub-1" {
+			t.Fatalf("unexpected ProducerAgentID %q", ev.ProducerAgentID)
+		}
+	}
+	if events[0].Kind != adapters.EventThinkingDelta || events[1].Kind != adapters.EventToolStart ||
+		events[2].Kind != adapters.EventToolEnd || events[3].Kind != adapters.EventTextDelta {
+		t.Fatalf("unexpected event kinds: %+v", events)
+	}
+}

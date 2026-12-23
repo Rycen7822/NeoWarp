@@ -1869,6 +1869,16 @@ func (sh *Shell) chatActionsFor(sess *chatui.SessionState, coverPaneID string) c
 				}
 			}
 		},
+		OnOpenSubagentPanel: func(workerID string) bool {
+			if sess == nil || strings.TrimSpace(workerID) == "" {
+				return false
+			}
+			if sess.SelectedSidebarSubagent != nil {
+				sess.SelectedSidebarSubagent.Set(workerID)
+			}
+			sh.OpenRightSidebar(RightSubagent)
+			return true
+		},
 		OnSearchHistory: func(query, anchorID string) []chatui.FindMatch {
 			return sh.searchChatHistory(sess, query, anchorID)
 		},

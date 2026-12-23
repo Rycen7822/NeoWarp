@@ -404,6 +404,7 @@ type Session struct {
 	model         string
 	effort        string
 	streamedItems map[string]bool
+	subPoller     *codexSubagentPoller
 }
 
 // Open spawns a dedicated Codex app-server process (never pooled on Windows),
@@ -479,6 +480,7 @@ func OpenWithStream(
 		effort:        cfg.Effort,
 		streamedItems: make(map[string]bool),
 	}
+	s.subPoller = newCodexSubagentPoller(s)
 	s.peer = jsonlrpc.NewPeerPaused(r, w, jsonlrpc.StreamCloser(r, w), jsonlrpc.Config{
 		OmitJSONRPCVersion: true,
 		OnNotification:     s.handleNotification,
@@ -861,12 +863,18 @@ func (s *Session) Revert(ctx context.Context, turnID string) error {
 
 func (s *Session) Close(_ context.Context) error {
 	s.loss.MarkClosing()
+	if s.subPoller != nil {
+		s.subPoller.stopAll()
+	}
 	err := s.peer.Close()
 	procspawn.StopProcess(s.proc)
 	return err
 }
 
 func (s *Session) onPeerClose(err error) {
+	if s.subPoller != nil {
+		s.subPoller.stopAll()
+	}
 	s.loss.OnPeerClose(s.cfg.OnEvent, s.SessionID(), "codex stream closed unexpectedly", err)
 }
 
@@ -1058,6 +1066,9 @@ func (s *Session) handleNotification(method string, params json.RawMessage) {
 		if itemID, toolName, ok := parseCodexToolItem(payload); ok {
 			ev := buildCodexToolEvent(adapters.EventToolStart, s.SessionID(), itemID, toolName, payload, params, false)
 			emit(ev)
+			if s.subPoller != nil {
+				s.subPoller.observeCollabItem(payload)
+			}
 		}
 	case "item/completed":
 		if itemID, toolName, ok := parseCodexToolItem(payload); ok {
@@ -1065,6 +1076,9 @@ func (s *Session) handleNotification(method string, params json.RawMessage) {
 				adapters.EventToolEnd, s.SessionID(), itemID, toolName, payload, params, s.wasItemStreamed(itemID),
 			)
 			emit(ev)
+			if s.subPoller != nil {
+				s.subPoller.observeCollabItem(payload)
+			}
 			return
 		}
 		s.emitCodexCompletedFallback(payload, emit)
@@ -1384,6 +1398,8 @@ func parseCodexToolItem(payload map[string]any) (itemID, toolName string, isTool
 		}
 	case "webSearch":
 		toolName = "web_search"
+	case "collabAgentToolCall":
+		toolName = "subagent"
 	default:
 		toolName = strings.TrimSpace(typ)
 	}

@@ -836,3 +836,69 @@ func TestCodexListCommandsAndCompactRPC(t *testing.T) {
 		t.Fatalf("compacted threadId = %q, want th-cmp", compactedThread)
 	}
 }
+
+func TestCodexCollabSubagentItemAndSnapshotProjection(t *testing.T) {
+	payload := map[string]any{
+		"item": map[string]any{
+			"type":              "collabAgentToolCall",
+			"id":                "call-collab-1",
+			"tool":              "spawnAgent",
+			"prompt":            "Check CI failures",
+			"receiverThreadIds": []any{"th-child-1"},
+			"status":            "inProgress",
+		},
+	}
+	id, name, ok := parseCodexToolItem(payload)
+	if !ok || id != "call-collab-1" || name != "subagent" {
+		t.Fatalf("parseCodexToolItem = (%q, %q, %v), want (call-collab-1, subagent, true)", id, name, ok)
+	}
+
+	var events []adapters.SessionEvent
+	sess := &Session{
+		id: "th-parent",
+		cfg: adapters.SessionConfig{
+			OnEvent: func(ev adapters.SessionEvent) {
+				events = append(events, ev)
+			},
+		},
+	}
+	poller := newCodexSubagentPoller(sess)
+	defer poller.stopAll()
+
+	emittedText := map[string]string{}
+	emittedTool := map[string]string{}
+	threadObj := map[string]any{
+		"turns": []any{
+			map[string]any{
+				"status": "completed",
+				"items": []any{
+					map[string]any{"type": "reasoning", "id": "r1", "text": "Checking build logs"},
+					map[string]any{
+						"type":             "commandExecution",
+						"id":               "c1",
+						"command":          "go test ./...",
+						"status":           "completed",
+						"aggregatedOutput": "ok",
+						"exitCode":         float64(0),
+					},
+					map[string]any{"type": "agentMessage", "id": "a1", "text": "All tests pass."},
+				},
+			},
+		},
+	}
+	progressed, active := poller.applyChildThreadSnapshot("th-child-1", threadObj, emittedText, emittedTool)
+	if !progressed || active {
+		t.Fatalf("applyChildThreadSnapshot = (progressed=%v, active=%v), want (true, false)", progressed, active)
+	}
+	if len(events) != 3 {
+		t.Fatalf("expected 3 subagent events, got %d: %+v", len(events), events)
+	}
+	for _, ev := range events {
+		if ev.ProducerAgentID != "th-child-1" {
+			t.Fatalf("unexpected ProducerAgentID %q", ev.ProducerAgentID)
+		}
+	}
+	if events[0].Kind != adapters.EventThinkingDelta || events[1].Kind != adapters.EventToolEnd || events[2].Kind != adapters.EventTextDelta {
+		t.Fatalf("unexpected event kinds: %+v", events)
+	}
+}

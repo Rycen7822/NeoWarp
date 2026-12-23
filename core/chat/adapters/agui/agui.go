@@ -472,6 +472,7 @@ type sseRunState struct {
 	toolOrder         []string
 	toolByID          map[string]*ToolCall
 	toolArgsEmitted   map[string]bool
+	toolProducer      map[string]string
 	toolResults       map[string]bool
 	serverToolResults []Message
 	pendingIDs        []string
@@ -489,13 +490,14 @@ func (st *sseRunState) flushToolArgs(tcID string) {
 	st.toolArgsEmitted[tcID] = true
 	rawIn := marshalToolArguments(tc.Arguments)
 	st.emit(adapters.SessionEvent{
-		Kind:      adapters.EventToolUpdate,
-		SessionID: st.threadID,
-		TurnID:    st.turnID,
-		ItemID:    tcID,
-		ToolName:  tc.Name,
-		RawInput:  rawIn,
-		FilePath:  extractArgFilePath(rawIn),
+		Kind:            adapters.EventToolUpdate,
+		SessionID:       st.threadID,
+		TurnID:          st.turnID,
+		ItemID:          tcID,
+		ProducerAgentID: st.toolProducer[tcID],
+		ToolName:        tc.Name,
+		RawInput:        rawIn,
+		FilePath:        extractArgFilePath(rawIn),
 	})
 }
 
@@ -523,9 +525,10 @@ func extractArgFilePath(raw json.RawMessage) string {
 
 func (st *sseRunState) applyEvent(ev map[string]any) error {
 	evType, _ := ev["type"].(string)
+	prodID := firstNonEmpty(strField(ev, "producerAgentId"), strField(ev, "subagentId"), strField(ev, "parentToolCallId"))
 	switch evType {
 	case "RUN_STARTED":
-		if st.emitTurnStart && !st.turnStarted {
+		if prodID == "" && st.emitTurnStart && !st.turnStarted {
 			st.turnStarted = true
 			st.emit(adapters.SessionEvent{
 				Kind:      adapters.EventTurnStarted,
@@ -534,30 +537,36 @@ func (st *sseRunState) applyEvent(ev map[string]any) error {
 			})
 		}
 	case "TEXT_MESSAGE_START":
-		if mid := strField(ev, "messageId"); mid != "" {
-			st.assistantID = mid
+		if prodID == "" {
+			if mid := strField(ev, "messageId"); mid != "" {
+				st.assistantID = mid
+			}
 		}
 	case "TEXT_MESSAGE_CONTENT":
 		delta := strField(ev, "delta")
 		if delta != "" {
-			st.textBuilder.WriteString(delta)
+			if prodID == "" {
+				st.textBuilder.WriteString(delta)
+			}
 			st.emit(adapters.SessionEvent{
-				Kind:      adapters.EventTextDelta,
-				SessionID: st.threadID,
-				TurnID:    st.turnID,
-				ItemID:    firstNonEmpty(strField(ev, "messageId"), st.assistantID),
-				Delta:     delta,
+				Kind:            adapters.EventTextDelta,
+				SessionID:       st.threadID,
+				TurnID:          st.turnID,
+				ItemID:          firstNonEmpty(strField(ev, "messageId"), st.assistantID),
+				ProducerAgentID: prodID,
+				Delta:           delta,
 			})
 		}
 	case "REASONING_MESSAGE_CONTENT", "THINKING_TEXT_MESSAGE_CONTENT":
 		delta := strField(ev, "delta")
 		if delta != "" {
 			st.emit(adapters.SessionEvent{
-				Kind:      adapters.EventThinkingDelta,
-				SessionID: st.threadID,
-				TurnID:    st.turnID,
-				ItemID:    strField(ev, "messageId"),
-				Delta:     delta,
+				Kind:            adapters.EventThinkingDelta,
+				SessionID:       st.threadID,
+				TurnID:          st.turnID,
+				ItemID:          strField(ev, "messageId"),
+				ProducerAgentID: prodID,
+				Delta:           delta,
 			})
 		}
 	case "TOOL_CALL_START":
@@ -568,12 +577,16 @@ func (st *sseRunState) applyEvent(ev map[string]any) error {
 				st.toolOrder = append(st.toolOrder, tcID)
 				st.toolByID[tcID] = &ToolCall{ID: tcID, Name: tcName}
 			}
+			if prodID != "" {
+				st.toolProducer[tcID] = prodID
+			}
 			st.emit(adapters.SessionEvent{
-				Kind:      adapters.EventToolStart,
-				SessionID: st.threadID,
-				TurnID:    st.turnID,
-				ItemID:    tcID,
-				ToolName:  tcName,
+				Kind:            adapters.EventToolStart,
+				SessionID:       st.threadID,
+				TurnID:          st.turnID,
+				ItemID:          tcID,
+				ProducerAgentID: prodID,
+				ToolName:        tcName,
 			})
 		}
 	case "TOOL_CALL_ARGS":
@@ -598,20 +611,24 @@ func (st *sseRunState) applyEvent(ev map[string]any) error {
 			if tc := st.toolByID[tcID]; tc != nil {
 				name = tc.Name
 			}
+			effProd := firstNonEmpty(prodID, st.toolProducer[tcID])
 			st.emit(adapters.SessionEvent{
-				Kind:      adapters.EventToolEnd,
-				SessionID: st.threadID,
-				TurnID:    st.turnID,
-				ItemID:    tcID,
-				ToolName:  name,
-				RawOutput: rawOut,
+				Kind:            adapters.EventToolEnd,
+				SessionID:       st.threadID,
+				TurnID:          st.turnID,
+				ItemID:          tcID,
+				ProducerAgentID: effProd,
+				ToolName:        name,
+				RawOutput:       rawOut,
 			})
-			st.serverToolResults = append(st.serverToolResults, Message{
-				ID:         firstNonEmpty(strField(ev, "messageId"), "tool-"+randomID()),
-				Role:       "tool",
-				ToolCallID: tcID,
-				Content:    content,
-			})
+			if effProd == "" {
+				st.serverToolResults = append(st.serverToolResults, Message{
+					ID:         firstNonEmpty(strField(ev, "messageId"), "tool-"+randomID()),
+					Role:       "tool",
+					ToolCallID: tcID,
+					Content:    content,
+				})
+			}
 		}
 	case "RUN_ERROR":
 		msg := scrubString(firstNonEmpty(strField(ev, "message"), "AG-UI run failed"), st.authToken)
@@ -659,6 +676,7 @@ func (s *Session) consumeSSE(
 		emit:            s.emit,
 		toolByID:        make(map[string]*ToolCall),
 		toolArgsEmitted: make(map[string]bool),
+		toolProducer:    make(map[string]string),
 		toolResults:     make(map[string]bool),
 	}
 

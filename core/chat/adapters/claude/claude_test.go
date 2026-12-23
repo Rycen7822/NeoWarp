@@ -649,7 +649,28 @@ func TestClaudeParentToolUseIDFilteredAndMultiMessageReset(t *testing.T) {
 
 	var parentInput string
 	textByItem := map[string]string{}
+	subToolStarts := 0
+	subToolEnds := 0
+	subText := ""
 	for _, ev := range events {
+		if ev.ProducerAgentID != "" {
+			if ev.ProducerAgentID != "toolu_parent" {
+				t.Fatalf("unexpected ProducerAgentID %q", ev.ProducerAgentID)
+			}
+			switch ev.Kind {
+			case adapters.EventToolStart:
+				if ev.ItemID == "toolu_child" && ev.ToolName == "Bash" {
+					subToolStarts++
+				}
+			case adapters.EventToolEnd:
+				if ev.ItemID == "toolu_child" {
+					subToolEnds++
+				}
+			case adapters.EventTextDelta:
+				subText += ev.Delta
+			}
+			continue
+		}
 		if strings.Contains(ev.Delta, "SUBAGENT") || ev.ItemID == "toolu_child" {
 			t.Fatalf("subagent event leaked to top-level transcript: %+v", ev)
 		}
@@ -659,6 +680,10 @@ func TestClaudeParentToolUseIDFilteredAndMultiMessageReset(t *testing.T) {
 		if ev.Kind == adapters.EventTextDelta {
 			textByItem[ev.ItemID] += ev.Delta
 		}
+	}
+	if subToolStarts != 1 || subToolEnds != 1 || !strings.Contains(subText, "SUBAGENT_LEAK") {
+		t.Fatalf("expected isolated subagent events routed under toolu_parent, starts=%d ends=%d text=%q",
+			subToolStarts, subToolEnds, subText)
 	}
 	if parentInput != `{"prompt":"audit"}` {
 		t.Fatalf("parent tool input = %q, want %q", parentInput, `{"prompt":"audit"}`)

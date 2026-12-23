@@ -12,21 +12,23 @@ import (
 )
 
 type streamItemMeta struct {
-	kind        chatjournal.ItemKind
-	role        string
-	turnItemID  string
-	toolName    string
-	rawInput    json.RawMessage
-	filePath    string
-	diffPatch   string
-	added       int
-	removed     int
-	exitCode    *int
-	isError     bool
-	lifecycle   string
-	payloadJSON string
-	createdAt   string
-	metaDirty   bool
+	kind              chatjournal.ItemKind
+	role              string
+	producerAgentID   string
+	producerParentRef string
+	turnItemID        string
+	toolName          string
+	rawInput          json.RawMessage
+	filePath          string
+	diffPatch         string
+	added             int
+	removed           int
+	exitCode          *int
+	isError           bool
+	lifecycle         string
+	payloadJSON       string
+	createdAt         string
+	metaDirty         bool
 }
 
 type wireSubscriber struct {
@@ -123,11 +125,13 @@ func (s *Service) getOrCreateStreamChecked(
 			st.mu.Unlock()
 
 			wire := chatjournal.WireItem{
-				ItemID:         itemID,
-				Kind:           meta.kind,
-				Role:           meta.role,
-				TurnItemID:     meta.turnItemID,
-				LifecycleState: "running",
+				ItemID:            itemID,
+				Kind:              meta.kind,
+				Role:              meta.role,
+				ProducerAgentID:   meta.producerAgentID,
+				ProducerParentRef: meta.producerParentRef,
+				TurnItemID:        meta.turnItemID,
+				LifecycleState:    "running",
 			}
 			if wire.Kind == chatjournal.ItemKindToolCall {
 				if meta.lifecycle != "" {
@@ -298,6 +302,12 @@ func (s *Service) setStreamToolMeta(sessionID, epoch, itemID string, next stream
 	}
 	if next.role != "" {
 		meta.role = next.role
+	}
+	if next.producerAgentID != "" {
+		meta.producerAgentID = next.producerAgentID
+	}
+	if next.producerParentRef != "" {
+		meta.producerParentRef = next.producerParentRef
 	}
 	if next.turnItemID != "" {
 		meta.turnItemID = next.turnItemID

@@ -39,33 +39,37 @@ const (
 )
 
 type liveTextSegment struct {
-	itemID         string
-	providerItemID string
-	role           string
-	buf            strings.Builder
-	startedAt      time.Time
-	completedAt    time.Time
-	lifecycle      string
-	persisted      bool
+	itemID            string
+	providerItemID    string
+	producerAgentID   string
+	producerParentRef string
+	role              string
+	buf               strings.Builder
+	startedAt         time.Time
+	completedAt       time.Time
+	lifecycle         string
+	persisted         bool
 }
 
 type liveToolState struct {
-	itemID         string
-	toolName       string
-	rawInput       json.RawMessage
-	rawOutput      json.RawMessage
-	filePath       string
-	diffPatch      string
-	added          int
-	removed        int
-	exitCode       *int
-	isError        bool
-	output         strings.Builder
-	outputReplaced bool
-	lifecycle      string
-	startedAt      time.Time
-	completedAt    time.Time
-	persisted      bool
+	itemID            string
+	producerAgentID   string
+	producerParentRef string
+	toolName          string
+	rawInput          json.RawMessage
+	rawOutput         json.RawMessage
+	filePath          string
+	diffPatch         string
+	added             int
+	removed           int
+	exitCode          *int
+	isError           bool
+	output            strings.Builder
+	outputReplaced    bool
+	lifecycle         string
+	startedAt         time.Time
+	completedAt       time.Time
+	persisted         bool
 }
 
 type liveTurnOrderEntry struct {
@@ -88,6 +92,7 @@ type liveTurnState struct {
 	turnStartedEmitted bool
 	order              []liveTurnOrderEntry
 	activeText         *liveTextSegment
+	subActiveText      map[string]*liveTextSegment
 	tools              map[string]*liveToolState
 	active             bool
 	finished           bool
@@ -995,10 +1000,10 @@ func (s *Service) handleLiveAdapterEvent(
 		s.handleLiveTurnStarted(ctx, sessionID, turn, ev.TurnID)
 
 	case adapters.EventTextDelta:
-		s.handleLiveTextDelta(ctx, sessionID, turn, ev.ItemID, ev.Delta, false)
+		s.handleLiveTextDelta(ctx, sessionID, turn, ev.ItemID, ev.Delta, false, ev.ProducerAgentID, ev.ProducerParentRef)
 
 	case adapters.EventThinkingDelta:
-		s.handleLiveTextDelta(ctx, sessionID, turn, ev.ItemID, ev.Delta, true)
+		s.handleLiveTextDelta(ctx, sessionID, turn, ev.ItemID, ev.Delta, true, ev.ProducerAgentID, ev.ProducerParentRef)
 
 	case adapters.EventToolStart, adapters.EventToolUpdate, adapters.EventToolEnd:
 		s.handleLiveToolEvent(ctx, sessionID, turn, ev)
@@ -1070,6 +1075,7 @@ func (s *Service) handleLiveTurnStarted(ctx context.Context, sessionID string, t
 		s.liveMu.Unlock()
 		turn.order = nil
 		turn.activeText = nil
+		clear(turn.subActiveText)
 		clear(turn.tools)
 		turn.startedAt = now
 		turn.turnStartedEmitted = false
@@ -1186,26 +1192,56 @@ func (s *Service) sealActiveTextSegmentUnderToolEmitMu(
 	sessionID string,
 	turn *liveTurnState,
 ) {
+	s.sealProducerTextSegmentUnderToolEmitMu(ctx, sessionID, turn, "")
+}
+
+func (s *Service) sealProducerTextSegmentUnderToolEmitMu(
+	ctx context.Context,
+	sessionID string,
+	turn *liveTurnState,
+	producerAgentID string,
+) {
+	prodID := strings.TrimSpace(producerAgentID)
 	turn.mu.Lock()
-	if turn.finished || turn.activeText == nil {
-		turn.mu.Unlock()
-		return
+	var seg *liveTextSegment
+	if prodID == "" {
+		if turn.finished || turn.activeText == nil {
+			turn.mu.Unlock()
+			return
+		}
+		seg = turn.activeText
+		turn.activeText = nil
+	} else {
+		if turn.subActiveText == nil {
+			turn.mu.Unlock()
+			return
+		}
+		seg = turn.subActiveText[prodID]
+		if seg == nil {
+			turn.mu.Unlock()
+			return
+		}
+		delete(turn.subActiveText, prodID)
 	}
-	seg := turn.activeText
-	turn.activeText = nil
 	now := time.Now().UTC()
 	seg.lifecycle = "completed"
 	seg.completedAt = now
 	segID := seg.itemID
 	segRole := seg.role
+	segProd := seg.producerAgentID
+	segParent := seg.producerParentRef
 	segText := seg.buf.String()
 	segStart := seg.startedAt
 	tid := turn.turnID
 	epoch := turn.epoch
+	turnRunning := turn.active && !turn.finished
 	turnClearGen := turn.clearGen
 	turn.mu.Unlock()
 
-	s.flushAndSealTextSegment(ctx, sessionID, epoch, tid, segID, segRole, segText, segStart, now, "completed", true, turnClearGen)
+	s.flushAndSealTextSegment(
+		ctx, sessionID, epoch, tid, segID, segRole, segProd, segParent,
+		segText, segStart, now, "completed", turnRunning, turnClearGen,
+	)
 	turn.mu.Lock()
 	seg.persisted = true
 	turn.mu.Unlock()
@@ -1213,7 +1249,7 @@ func (s *Service) sealActiveTextSegmentUnderToolEmitMu(
 
 func (s *Service) flushAndSealTextSegment(
 	ctx context.Context,
-	sessionID, epoch, turnID, itemID, role, text string,
+	sessionID, epoch, turnID, itemID, role, producerAgentID, producerParentRef, text string,
 	startedAt, completedAt time.Time,
 	lifecycle string,
 	turnRunning bool,
@@ -1235,8 +1271,9 @@ func (s *Service) flushAndSealTextSegment(
 	}
 	durMs := durationMillis(startedAt, completedAt)
 	payloadJSON := encodeSegmentPayload(text, startedAt, completedAt, durMs)
-	if !s.persistItemPayloadAtClearGen(
-		ctx, sessionID, epoch, itemID, turnID, chatjournal.ItemKindMessage, role, lifecycle, payloadJSON, expectedClearGen,
+	if !s.persistItemPayloadWithProducerAtClearGen(
+		ctx, sessionID, epoch, itemID, turnID, chatjournal.ItemKindMessage, role,
+		producerAgentID, producerParentRef, lifecycle, payloadJSON, expectedClearGen,
 	) {
 		return
 	}
@@ -1244,16 +1281,18 @@ func (s *Service) flushAndSealTextSegment(
 		return
 	}
 	s.emitWireBatchAtClearGen(sessionID, epoch, expectedClearGen, []chatjournal.WireItem{{
-		ItemID:         itemID,
-		Kind:           chatjournal.ItemKindMessage,
-		Role:           role,
-		TurnItemID:     turnID,
-		LifecycleState: lifecycle,
-		Text:           text,
-		DurationMs:     durMs,
-		PayloadJSON:    payloadJSON,
-		CreatedAt:      chatjournal.FormatTime(startedAt),
-		UpdatedAt:      chatjournal.FormatTime(completedAt),
+		ItemID:            itemID,
+		Kind:              chatjournal.ItemKindMessage,
+		Role:              role,
+		ProducerAgentID:   producerAgentID,
+		ProducerParentRef: producerParentRef,
+		TurnItemID:        turnID,
+		LifecycleState:    lifecycle,
+		Text:              text,
+		DurationMs:        durMs,
+		PayloadJSON:       payloadJSON,
+		CreatedAt:         chatjournal.FormatTime(startedAt),
+		UpdatedAt:         chatjournal.FormatTime(completedAt),
 	}}, turnRunning)
 }
 
@@ -1263,6 +1302,7 @@ func (s *Service) handleLiveTextDelta(
 	turn *liveTurnState,
 	evItemID, delta string,
 	reasoning bool,
+	producerAgentID, producerParentRef string,
 ) {
 	if delta == "" {
 		return
@@ -1276,62 +1316,113 @@ func (s *Service) handleLiveTextDelta(
 		prefix = "think"
 	}
 	provID := strings.TrimSpace(evItemID)
+	prodID := strings.TrimSpace(producerAgentID)
+	parentRef := strings.TrimSpace(producerParentRef)
 
 	turn.toolEmitMu.Lock()
 	defer turn.toolEmitMu.Unlock()
 
 	turn.mu.Lock()
-	if turn.finished || ctx.Err() != nil || s.isSessionClosed(sessionID) {
+	if (prodID == "" && turn.finished) || ctx.Err() != nil || s.isSessionClosed(sessionID) {
 		turn.mu.Unlock()
 		return
 	}
-	needSeal := turn.activeText != nil && (turn.activeText.role != role ||
-		(provID != "" && turn.activeText.providerItemID != "" && turn.activeText.providerItemID != provID))
+	var curSeg *liveTextSegment
+	if prodID == "" {
+		curSeg = turn.activeText
+	} else if turn.subActiveText != nil {
+		curSeg = turn.subActiveText[prodID]
+	}
+	needSeal := curSeg != nil && (curSeg.role != role ||
+		(provID != "" && curSeg.providerItemID != "" && curSeg.providerItemID != provID))
 	turn.mu.Unlock()
 
 	if needSeal {
-		s.sealActiveTextSegmentUnderToolEmitMu(ctx, sessionID, turn)
+		s.sealProducerTextSegmentUnderToolEmitMu(ctx, sessionID, turn, prodID)
 	}
 
 	now := time.Now().UTC()
 	turn.mu.Lock()
-	if turn.finished || ctx.Err() != nil || s.isSessionClosed(sessionID) {
+	if (prodID == "" && turn.finished) || ctx.Err() != nil || s.isSessionClosed(sessionID) {
 		turn.mu.Unlock()
 		return
 	}
-	turn.active = true
-	if turn.startedAt.IsZero() {
-		turn.startedAt = now
-	}
-	seg := turn.activeText
-	if seg == nil {
-		seg = &liveTextSegment{
-			itemID:         newChatID(prefix),
-			providerItemID: provID,
-			role:           role,
-			startedAt:      now,
-			lifecycle:      "running",
+	if prodID == "" {
+		turn.active = true
+		if turn.startedAt.IsZero() {
+			turn.startedAt = now
 		}
-		turn.activeText = seg
+	}
+	var seg *liveTextSegment
+	if prodID == "" {
+		seg = turn.activeText
+	} else if turn.subActiveText != nil {
+		seg = turn.subActiveText[prodID]
+	}
+	if seg == nil {
+		itemID := newChatID(prefix)
+		if prodID != "" && provID != "" {
+			itemID = provID
+		}
+		seg = &liveTextSegment{
+			itemID:            itemID,
+			providerItemID:    provID,
+			producerAgentID:   prodID,
+			producerParentRef: parentRef,
+			role:              role,
+			startedAt:         now,
+			lifecycle:         "running",
+		}
+		if prodID == "" {
+			turn.activeText = seg
+		} else {
+			if turn.subActiveText == nil {
+				turn.subActiveText = make(map[string]*liveTextSegment)
+			}
+			turn.subActiveText[prodID] = seg
+		}
 		turn.order = append(turn.order, liveTurnOrderEntry{
 			kind:    entryKind,
 			itemID:  seg.itemID,
 			segment: seg,
 		})
-	} else if seg.providerItemID == "" && provID != "" {
-		seg.providerItemID = provID
+	} else {
+		if seg.providerItemID == "" && provID != "" {
+			seg.providerItemID = provID
+		}
+		if seg.producerParentRef == "" && parentRef != "" {
+			seg.producerParentRef = parentRef
+		}
 	}
 	seg.buf.WriteString(delta)
 	itemID := seg.itemID
 	tid := turn.turnID
 	epoch := turn.epoch
+	turnFinished := turn.finished
+	turnClearGen := turn.clearGen
 	turn.mu.Unlock()
 
 	if ctx.Err() != nil || s.isSessionClosed(sessionID) {
 		return
 	}
+	if prodID != "" {
+		s.setStreamToolMeta(sessionID, epoch, itemID, streamItemMeta{
+			kind:              chatjournal.ItemKindMessage,
+			role:              role,
+			producerAgentID:   prodID,
+			producerParentRef: parentRef,
+			turnItemID:        tid,
+			createdAt:         chatjournal.FormatTime(now),
+		})
+	}
 	s.protectStreamItem(sessionID, epoch, itemID)
 	_ = s.PublishDelta(ctx, sessionID, epoch, itemID, chatjournal.ItemKindMessage, role, tid, delta)
+	if prodID != "" && turnFinished {
+		s.flushAndSealTextSegment(
+			ctx, sessionID, epoch, tid, itemID, role, prodID, parentRef,
+			seg.buf.String(), seg.startedAt, now, "completed", false, turnClearGen,
+		)
+	}
 }
 
 func (s *Service) handleLiveUsageEvent(
@@ -1550,20 +1641,24 @@ func (s *Service) handleLiveToolEvent(ctx context.Context, sessionID string, tur
 	if itemID == "" {
 		itemID = newChatID("tool")
 	}
+	prodID := strings.TrimSpace(ev.ProducerAgentID)
+	parentRef := strings.TrimSpace(ev.ProducerParentRef)
 	turn.toolEmitMu.Lock()
 	defer turn.toolEmitMu.Unlock()
 
-	s.sealActiveTextSegmentUnderToolEmitMu(ctx, sessionID, turn)
+	s.sealProducerTextSegmentUnderToolEmitMu(ctx, sessionID, turn, prodID)
 
 	now := time.Now().UTC()
 	turn.mu.Lock()
-	if turn.finished || ctx.Err() != nil || s.isSessionClosed(sessionID) {
+	if (prodID == "" && turn.finished) || ctx.Err() != nil || s.isSessionClosed(sessionID) {
 		turn.mu.Unlock()
 		return
 	}
-	turn.active = true
-	if turn.startedAt.IsZero() {
-		turn.startedAt = now
+	if prodID == "" {
+		turn.active = true
+		if turn.startedAt.IsZero() {
+			turn.startedAt = now
+		}
 	}
 	if turn.tools == nil {
 		turn.tools = make(map[string]*liveToolState)
@@ -1575,10 +1670,12 @@ func (s *Service) handleLiveToolEvent(ctx context.Context, sessionID string, tur
 	}
 	if !ok {
 		ts = &liveToolState{
-			itemID:    itemID,
-			toolName:  ev.ToolName,
-			lifecycle: "running",
-			startedAt: now,
+			itemID:            itemID,
+			producerAgentID:   prodID,
+			producerParentRef: parentRef,
+			toolName:          ev.ToolName,
+			lifecycle:         "running",
+			startedAt:         now,
 		}
 		turn.tools[itemID] = ts
 		turn.order = append(turn.order, liveTurnOrderEntry{
@@ -1586,6 +1683,13 @@ func (s *Service) handleLiveToolEvent(ctx context.Context, sessionID string, tur
 			itemID: itemID,
 			tool:   ts,
 		})
+	} else {
+		if ts.producerAgentID == "" && prodID != "" {
+			ts.producerAgentID = prodID
+		}
+		if ts.producerParentRef == "" && parentRef != "" {
+			ts.producerParentRef = parentRef
+		}
 	}
 	if name := strings.TrimSpace(ev.ToolName); name != "" {
 		ts.toolName = name
@@ -1651,6 +1755,8 @@ func (s *Service) handleLiveToolEvent(ctx context.Context, sessionID string, tur
 	}
 	outText := ts.output.String()
 	toolName := ts.toolName
+	tsProdID := ts.producerAgentID
+	tsParentRef := ts.producerParentRef
 	rawInput := bytes.Clone(ts.rawInput)
 	rawOutput := bytes.Clone(ts.rawOutput)
 	filePath := ts.filePath
@@ -1668,6 +1774,7 @@ func (s *Service) handleLiveToolEvent(ctx context.Context, sessionID string, tur
 	completedAt := ts.completedAt
 	tid := turn.turnID
 	epoch := turn.epoch
+	turnRunning := turn.active && !turn.finished
 	turnClearGen := turn.clearGen
 	isNewTool := !ok
 	turn.mu.Unlock()
@@ -1693,21 +1800,23 @@ func (s *Service) handleLiveToolEvent(ctx context.Context, sessionID string, tur
 			})
 		}
 		s.setStreamToolMeta(sessionID, epoch, itemID, streamItemMeta{
-			kind:        chatjournal.ItemKindToolCall,
-			role:        "tool",
-			turnItemID:  tid,
-			toolName:    toolName,
-			rawInput:    rawInput,
-			filePath:    filePath,
-			diffPatch:   diffPatch,
-			added:       added,
-			removed:     removed,
-			exitCode:    exitCode,
-			isError:     isErr,
-			lifecycle:   lifecycle,
-			payloadJSON: streamPayload,
-			createdAt:   chatjournal.FormatTime(startedAt),
-			metaDirty:   hasStructuredUpdate || ev.IsError,
+			kind:              chatjournal.ItemKindToolCall,
+			role:              "tool",
+			producerAgentID:   tsProdID,
+			producerParentRef: tsParentRef,
+			turnItemID:        tid,
+			toolName:          toolName,
+			rawInput:          rawInput,
+			filePath:          filePath,
+			diffPatch:         diffPatch,
+			added:             added,
+			removed:           removed,
+			exitCode:          exitCode,
+			isError:           isErr,
+			lifecycle:         lifecycle,
+			payloadJSON:       streamPayload,
+			createdAt:         chatjournal.FormatTime(startedAt),
+			metaDirty:         hasStructuredUpdate || ev.IsError,
 		})
 		s.protectStreamItem(sessionID, epoch, itemID)
 		if (ev.ReplaceOutput || ev.Delta != "") && (ev.Kind == adapters.EventToolUpdate || ev.Kind == adapters.EventToolStart) {
@@ -1735,26 +1844,28 @@ func (s *Service) handleLiveToolEvent(ctx context.Context, sessionID string, tur
 			return
 		}
 		s.emitWireBatchAtClearGen(sessionID, epoch, turnClearGen, []chatjournal.WireItem{{
-			ItemID:         itemID,
-			Kind:           chatjournal.ItemKindToolCall,
-			Role:           "tool",
-			TurnItemID:     tid,
-			LifecycleState: lifecycle,
-			Text:           toolName,
-			OutputHead:     outText,
-			ToolName:       toolName,
-			RawInput:       rawInput,
-			FilePath:       filePath,
-			DiffPatch:      diffPatch,
-			Added:          added,
-			Removed:        removed,
-			ExitCode:       exitCode,
-			IsError:        isErr,
-			DurationMs:     durMs,
-			PayloadJSON:    streamPayload,
-			CreatedAt:      chatjournal.FormatTime(startedAt),
-			UpdatedAt:      chatjournal.FormatTime(completedAt),
-		}}, true)
+			ItemID:            itemID,
+			Kind:              chatjournal.ItemKindToolCall,
+			Role:              "tool",
+			ProducerAgentID:   tsProdID,
+			ProducerParentRef: tsParentRef,
+			TurnItemID:        tid,
+			LifecycleState:    lifecycle,
+			Text:              toolName,
+			OutputHead:        outText,
+			ToolName:          toolName,
+			RawInput:          rawInput,
+			FilePath:          filePath,
+			DiffPatch:         diffPatch,
+			Added:             added,
+			Removed:           removed,
+			ExitCode:          exitCode,
+			IsError:           isErr,
+			DurationMs:        durMs,
+			PayloadJSON:       streamPayload,
+			CreatedAt:         chatjournal.FormatTime(startedAt),
+			UpdatedAt:         chatjournal.FormatTime(completedAt),
+		}}, turnRunning)
 		return
 	}
 
@@ -1781,8 +1892,9 @@ func (s *Service) handleLiveToolEvent(ctx context.Context, sessionID string, tur
 	if ctx.Err() != nil || s.isSessionClosed(sessionID) || s.sessionClearGen(sessionID) != turnClearGen {
 		return
 	}
-	if !s.persistItemPayloadAtClearGen(
-		ctx, sessionID, epoch, itemID, tid, chatjournal.ItemKindToolCall, "tool", lifecycle, payloadJSON, turnClearGen,
+	if !s.persistItemPayloadWithProducerAtClearGen(
+		ctx, sessionID, epoch, itemID, tid, chatjournal.ItemKindToolCall, "tool",
+		tsProdID, tsParentRef, lifecycle, payloadJSON, turnClearGen,
 	) {
 		return
 	}
@@ -1793,27 +1905,29 @@ func (s *Service) handleLiveToolEvent(ctx context.Context, sessionID string, tur
 		return
 	}
 	s.emitWireBatchAtClearGen(sessionID, epoch, turnClearGen, []chatjournal.WireItem{{
-		ItemID:         itemID,
-		Kind:           chatjournal.ItemKindToolCall,
-		Role:           "tool",
-		TurnItemID:     tid,
-		LifecycleState: lifecycle,
-		Text:           toolName,
-		OutputHead:     wireOutput,
-		ToolName:       toolName,
-		RawInput:       rawInput,
-		RawOutput:      rawOutput,
-		FilePath:       filePath,
-		DiffPatch:      diffPatch,
-		Added:          added,
-		Removed:        removed,
-		ExitCode:       exitCode,
-		IsError:        isErr,
-		DurationMs:     durMs,
-		PayloadJSON:    payloadJSON,
-		CreatedAt:      chatjournal.FormatTime(startedAt),
-		UpdatedAt:      chatjournal.FormatTime(completedAt),
-	}}, true)
+		ItemID:            itemID,
+		Kind:              chatjournal.ItemKindToolCall,
+		Role:              "tool",
+		ProducerAgentID:   tsProdID,
+		ProducerParentRef: tsParentRef,
+		TurnItemID:        tid,
+		LifecycleState:    lifecycle,
+		Text:              toolName,
+		OutputHead:        wireOutput,
+		ToolName:          toolName,
+		RawInput:          rawInput,
+		RawOutput:         rawOutput,
+		FilePath:          filePath,
+		DiffPatch:         diffPatch,
+		Added:             added,
+		Removed:           removed,
+		ExitCode:          exitCode,
+		IsError:           isErr,
+		DurationMs:        durMs,
+		PayloadJSON:       payloadJSON,
+		CreatedAt:         chatjournal.FormatTime(startedAt),
+		UpdatedAt:         chatjournal.FormatTime(completedAt),
+	}}, turnRunning)
 }
 
 func (s *Service) completeLiveTurn(ctx context.Context, sessionID string, turn *liveTurnState) {
@@ -1839,25 +1953,27 @@ func (s *Service) finalizeLiveTurn(
 		return false
 	}
 	type itemSnap struct {
-		kind        liveTurnItemKind
-		itemID      string
-		role        string
-		text        string
-		toolName    string
-		rawInput    json.RawMessage
-		rawOutput   json.RawMessage
-		filePath    string
-		diffPatch   string
-		added       int
-		removed     int
-		exitCode    *int
-		isError     bool
-		output      string
-		lifecycle   string
-		wasOpen     bool
-		persisted   bool
-		startedAt   time.Time
-		completedAt time.Time
+		kind              liveTurnItemKind
+		itemID            string
+		role              string
+		producerAgentID   string
+		producerParentRef string
+		text              string
+		toolName          string
+		rawInput          json.RawMessage
+		rawOutput         json.RawMessage
+		filePath          string
+		diffPatch         string
+		added             int
+		removed           int
+		exitCode          *int
+		isError           bool
+		output            string
+		lifecycle         string
+		wasOpen           bool
+		persisted         bool
+		startedAt         time.Time
+		completedAt       time.Time
 	}
 
 	now := time.Now().UTC()
@@ -1876,6 +1992,7 @@ func (s *Service) finalizeLiveTurn(
 		turn.stopped = true
 	}
 	turn.activeText = nil
+	clear(turn.subActiveText)
 	if turn.startedAt.IsZero() {
 		turn.startedAt = now
 	}
@@ -1907,21 +2024,26 @@ func (s *Service) finalizeLiveTurn(
 				seg.completedAt = now
 			}
 			snaps = append(snaps, itemSnap{
-				kind:        ent.kind,
-				itemID:      seg.itemID,
-				role:        seg.role,
-				text:        seg.buf.String(),
-				lifecycle:   lc,
-				wasOpen:     wasOpen,
-				persisted:   seg.persisted,
-				startedAt:   seg.startedAt,
-				completedAt: completedAt,
+				kind:              ent.kind,
+				itemID:            seg.itemID,
+				role:              seg.role,
+				producerAgentID:   seg.producerAgentID,
+				producerParentRef: seg.producerParentRef,
+				text:              seg.buf.String(),
+				lifecycle:         lc,
+				wasOpen:           wasOpen,
+				persisted:         seg.persisted,
+				startedAt:         seg.startedAt,
+				completedAt:       completedAt,
 			})
 			continue
 		}
 		if ent.tool != nil {
 			ts := ent.tool
-			toolCount++
+			isTopLevel := ts.producerAgentID == ""
+			if isTopLevel {
+				toolCount++
+			}
 			wasOpen := ts.lifecycle == "" || ts.lifecycle == "running"
 			lc := ts.lifecycle
 			completedAt := ts.completedAt
@@ -1937,15 +2059,17 @@ func (s *Service) finalizeLiveTurn(
 				ts.lifecycle = lc
 				ts.completedAt = now
 			}
-			if ts.isError || lc == "failed" {
-				errorCount++
-			}
-			totalAdded += ts.added
-			totalRemoved += ts.removed
-			if ts.filePath != "" && (ts.diffPatch != "" || ts.added > 0 || ts.removed > 0) {
-				if _, seen := diffFileSeen[ts.filePath]; !seen {
-					diffFileSeen[ts.filePath] = struct{}{}
-					diffFiles = append(diffFiles, ts.filePath)
+			if isTopLevel {
+				if ts.isError || lc == "failed" {
+					errorCount++
+				}
+				totalAdded += ts.added
+				totalRemoved += ts.removed
+				if ts.filePath != "" && (ts.diffPatch != "" || ts.added > 0 || ts.removed > 0) {
+					if _, seen := diffFileSeen[ts.filePath]; !seen {
+						diffFileSeen[ts.filePath] = struct{}{}
+						diffFiles = append(diffFiles, ts.filePath)
+					}
 				}
 			}
 			var exitCode *int
@@ -1954,24 +2078,26 @@ func (s *Service) finalizeLiveTurn(
 				exitCode = &c
 			}
 			snaps = append(snaps, itemSnap{
-				kind:        liveItemTool,
-				itemID:      ts.itemID,
-				role:        "tool",
-				toolName:    ts.toolName,
-				rawInput:    bytes.Clone(ts.rawInput),
-				rawOutput:   bytes.Clone(ts.rawOutput),
-				filePath:    ts.filePath,
-				diffPatch:   ts.diffPatch,
-				added:       ts.added,
-				removed:     ts.removed,
-				exitCode:    exitCode,
-				isError:     ts.isError,
-				output:      ts.output.String(),
-				lifecycle:   lc,
-				wasOpen:     wasOpen,
-				persisted:   ts.persisted,
-				startedAt:   ts.startedAt,
-				completedAt: completedAt,
+				kind:              liveItemTool,
+				itemID:            ts.itemID,
+				role:              "tool",
+				producerAgentID:   ts.producerAgentID,
+				producerParentRef: ts.producerParentRef,
+				toolName:          ts.toolName,
+				rawInput:          bytes.Clone(ts.rawInput),
+				rawOutput:         bytes.Clone(ts.rawOutput),
+				filePath:          ts.filePath,
+				diffPatch:         ts.diffPatch,
+				added:             ts.added,
+				removed:           ts.removed,
+				exitCode:          exitCode,
+				isError:           ts.isError,
+				output:            ts.output.String(),
+				lifecycle:         lc,
+				wasOpen:           wasOpen,
+				persisted:         ts.persisted,
+				startedAt:         ts.startedAt,
+				completedAt:       completedAt,
 			})
 		}
 	}
@@ -2007,25 +2133,27 @@ func (s *Service) finalizeLiveTurn(
 			}
 			payloadJSON := encodeSegmentPayload(snap.text, snap.startedAt, snap.completedAt, durMs)
 			if !snap.persisted {
-				if !s.persistItemPayloadAtClearGen(
+				if !s.persistItemPayloadWithProducerAtClearGen(
 					ctx, sessionID, epoch, snap.itemID, tid, chatjournal.ItemKindMessage,
-					snap.role, snap.lifecycle, payloadJSON, turnClearGen,
+					snap.role, snap.producerAgentID, snap.producerParentRef, snap.lifecycle, payloadJSON, turnClearGen,
 				) && s.sessionClearGen(sessionID) != turnClearGen {
 					return false
 				}
 			}
 			if snap.wasOpen {
 				terminalWire = append(terminalWire, chatjournal.WireItem{
-					ItemID:         snap.itemID,
-					Kind:           chatjournal.ItemKindMessage,
-					Role:           snap.role,
-					TurnItemID:     tid,
-					LifecycleState: snap.lifecycle,
-					Text:           snap.text,
-					DurationMs:     durMs,
-					PayloadJSON:    payloadJSON,
-					CreatedAt:      chatjournal.FormatTime(snap.startedAt),
-					UpdatedAt:      chatjournal.FormatTime(snap.completedAt),
+					ItemID:            snap.itemID,
+					Kind:              chatjournal.ItemKindMessage,
+					Role:              snap.role,
+					ProducerAgentID:   snap.producerAgentID,
+					ProducerParentRef: snap.producerParentRef,
+					TurnItemID:        tid,
+					LifecycleState:    snap.lifecycle,
+					Text:              snap.text,
+					DurationMs:        durMs,
+					PayloadJSON:       payloadJSON,
+					CreatedAt:         chatjournal.FormatTime(snap.startedAt),
+					UpdatedAt:         chatjournal.FormatTime(snap.completedAt),
 				})
 			}
 			continue
@@ -2049,9 +2177,9 @@ func (s *Service) finalizeLiveTurn(
 			durationMs: durMs,
 		})
 		if !snap.persisted {
-			if !s.persistItemPayloadAtClearGen(
+			if !s.persistItemPayloadWithProducerAtClearGen(
 				ctx, sessionID, epoch, snap.itemID, tid, chatjournal.ItemKindToolCall,
-				"tool", snap.lifecycle, payloadJSON, turnClearGen,
+				"tool", snap.producerAgentID, snap.producerParentRef, snap.lifecycle, payloadJSON, turnClearGen,
 			) && s.sessionClearGen(sessionID) != turnClearGen {
 				return false
 			}
@@ -2062,26 +2190,28 @@ func (s *Service) finalizeLiveTurn(
 				wireOutput = extractRawOutputText(snap.rawOutput)
 			}
 			terminalWire = append(terminalWire, chatjournal.WireItem{
-				ItemID:         snap.itemID,
-				Kind:           chatjournal.ItemKindToolCall,
-				Role:           "tool",
-				TurnItemID:     tid,
-				LifecycleState: snap.lifecycle,
-				Text:           snap.toolName,
-				OutputHead:     wireOutput,
-				ToolName:       snap.toolName,
-				RawInput:       snap.rawInput,
-				RawOutput:      snap.rawOutput,
-				FilePath:       snap.filePath,
-				DiffPatch:      snap.diffPatch,
-				Added:          snap.added,
-				Removed:        snap.removed,
-				ExitCode:       snap.exitCode,
-				IsError:        snap.isError,
-				DurationMs:     durMs,
-				PayloadJSON:    payloadJSON,
-				CreatedAt:      chatjournal.FormatTime(snap.startedAt),
-				UpdatedAt:      chatjournal.FormatTime(snap.completedAt),
+				ItemID:            snap.itemID,
+				Kind:              chatjournal.ItemKindToolCall,
+				Role:              "tool",
+				ProducerAgentID:   snap.producerAgentID,
+				ProducerParentRef: snap.producerParentRef,
+				TurnItemID:        tid,
+				LifecycleState:    snap.lifecycle,
+				Text:              snap.toolName,
+				OutputHead:        wireOutput,
+				ToolName:          snap.toolName,
+				RawInput:          snap.rawInput,
+				RawOutput:         snap.rawOutput,
+				FilePath:          snap.filePath,
+				DiffPatch:         snap.diffPatch,
+				Added:             snap.added,
+				Removed:           snap.removed,
+				ExitCode:          snap.exitCode,
+				IsError:           snap.isError,
+				DurationMs:        durMs,
+				PayloadJSON:       payloadJSON,
+				CreatedAt:         chatjournal.FormatTime(snap.startedAt),
+				UpdatedAt:         chatjournal.FormatTime(snap.completedAt),
 			})
 		}
 	}
@@ -2183,7 +2313,22 @@ func (s *Service) persistItemPayloadAtClearGen(
 	role, lifecycle, payloadJSON string,
 	expectedClearGen uint64,
 ) bool {
-	return s.persistItemPayload(ctx, sessionID, epoch, itemID, turnID, kind, role, lifecycle, payloadJSON, true, expectedClearGen)
+	return s.persistItemPayloadWithProducer(
+		ctx, sessionID, epoch, itemID, turnID, kind, role, "", "", lifecycle, payloadJSON, true, expectedClearGen,
+	)
+}
+
+func (s *Service) persistItemPayloadWithProducerAtClearGen(
+	ctx context.Context,
+	sessionID, epoch, itemID, turnID string,
+	kind chatjournal.ItemKind,
+	role, producerAgentID, producerParentRef, lifecycle, payloadJSON string,
+	expectedClearGen uint64,
+) bool {
+	return s.persistItemPayloadWithProducer(
+		ctx, sessionID, epoch, itemID, turnID, kind, role,
+		producerAgentID, producerParentRef, lifecycle, payloadJSON, true, expectedClearGen,
+	)
 }
 
 func (s *Service) persistItemPayload(
@@ -2191,6 +2336,19 @@ func (s *Service) persistItemPayload(
 	sessionID, epoch, itemID, turnID string,
 	kind chatjournal.ItemKind,
 	role, lifecycle, payloadJSON string,
+	checkClearGen bool,
+	expectedClearGen uint64,
+) bool {
+	return s.persistItemPayloadWithProducer(
+		ctx, sessionID, epoch, itemID, turnID, kind, role, "", "", lifecycle, payloadJSON, checkClearGen, expectedClearGen,
+	)
+}
+
+func (s *Service) persistItemPayloadWithProducer(
+	ctx context.Context,
+	sessionID, epoch, itemID, turnID string,
+	kind chatjournal.ItemKind,
+	role, producerAgentID, producerParentRef, lifecycle, payloadJSON string,
 	checkClearGen bool,
 	expectedClearGen uint64,
 ) bool {
@@ -2221,17 +2379,19 @@ func (s *Service) persistItemPayload(
 	}
 	nextSeq := st.LastSequence + 1
 	return s.journal.UpsertItem(ctx, chatjournal.Item{
-		SessionID:      sessionID,
-		Epoch:          epoch,
-		ItemID:         itemID,
-		Ordinal:        nextSeq,
-		Revision:       1,
-		Sequence:       nextSeq,
-		TurnItemID:     turnID,
-		Kind:           kind,
-		Role:           role,
-		LifecycleState: lifecycle,
-		PayloadJSON:    payloadJSON,
+		SessionID:         sessionID,
+		Epoch:             epoch,
+		ItemID:            itemID,
+		Ordinal:           nextSeq,
+		Revision:          1,
+		Sequence:          nextSeq,
+		TurnItemID:        turnID,
+		Kind:              kind,
+		Role:              role,
+		ProducerAgentID:   strings.TrimSpace(producerAgentID),
+		ProducerParentRef: strings.TrimSpace(producerParentRef),
+		LifecycleState:    lifecycle,
+		PayloadJSON:       payloadJSON,
 	}) == nil
 }
 

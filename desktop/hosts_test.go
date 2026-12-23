@@ -5825,3 +5825,101 @@ func TestUnifiedRightSidebarTitlebarToggleAndThreeTabs(t *testing.T) {
 	}
 	assertReactiveClean(t, tt)
 }
+
+func TestSubagentWireRoutingAndClickOpensRightSidebarChatView(t *testing.T) {
+	loadGhosttyForTest(t)
+
+	dir := t.TempDir()
+	st := config.DefaultSettings()
+	st.Locale = "en"
+	sh, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		Settings:    &st,
+		TerminalDir: dir,
+		ConnFactory: pipeConnFactory,
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	tt := ui.NewTester(sh.View, 1280, 760)
+	defer tt.Close()
+	tt.Frame()
+
+	tabID := sh.OpenChatTab("Agent")
+	sess := sh.ChatSessionForTab(tabID)
+
+	sh.ADE().applyWireEventToChatSession(sess, journal.WireEvent{
+		Type:        journal.WireEventBatch,
+		TurnRunning: true,
+		Items: []journal.WireItem{
+			{
+				ItemID:         "call-sub-agy",
+				Kind:           journal.ItemKindToolCall,
+				Role:           "tool",
+				TurnItemID:     "turn-1",
+				LifecycleState: "running",
+				ToolName:       "invoke_subagent",
+				RawInput:       json.RawMessage(`{"Role":"Codebase Researcher","Prompt":"Inspect auth token flow"}`),
+			},
+			{
+				ItemID:          "sub-think-1",
+				Kind:            journal.ItemKindMessage,
+				Role:            "reasoning",
+				ProducerAgentID: "call-sub-agy",
+				TurnItemID:      "turn-1",
+				LifecycleState:  "completed",
+				Text:            "Checking middleware chain",
+			},
+			{
+				ItemID:          "sub-tool-1",
+				Kind:            journal.ItemKindToolCall,
+				Role:            "tool",
+				ProducerAgentID: "call-sub-agy",
+				TurnItemID:      "turn-1",
+				LifecycleState:  "completed",
+				ToolName:        "read_file",
+				FilePath:        "auth/token.go",
+				OutputHead:      "package auth",
+			},
+			{
+				ItemID:          "sub-reply-1",
+				Kind:            journal.ItemKindMessage,
+				Role:            "assistant",
+				ProducerAgentID: "call-sub-agy",
+				TurnItemID:      "turn-1",
+				LifecycleState:  "completed",
+				Text:            "Subagent found token refresh bug in auth/token.go.",
+			},
+		},
+	})
+	tt.Frame()
+
+	for _, r := range sess.Rows.Peek() {
+		if strings.Contains(r.Text.Peek(), "Subagent found token refresh bug") ||
+			strings.Contains(r.Text.Peek(), "Checking middleware chain") {
+			t.Fatalf("subagent content leaked into main chat rows: %+v", r)
+		}
+	}
+	workers := sess.Workers.Peek()
+	if len(workers) != 1 || workers[0].ID != "call-sub-agy" || workers[0].Name != "Codebase Researcher" || workers[0].Transcript == nil {
+		t.Fatalf("unexpected workers after wire event: %+v", workers)
+	}
+
+	if err := tt.Click("Subagent Codebase Researcher"); err != nil {
+		t.Fatalf("Click Subagent Codebase Researcher row in chat: %v", err)
+	}
+	tt.Frame()
+	if !sh.RightSidebarOpen() || sh.RightPane() != RightSubagent {
+		t.Fatalf("clicking subagent in chat must open right sidebar Subagent tab: open=%v pane=%q",
+			sh.RightSidebarOpen(), sh.RightPane())
+	}
+	if !tt.HasText("Subagent found token refresh bug in auth/token.go.") {
+		t.Fatalf("expected subagent assistant reply rendered in right sidebar chat view, texts=%v", tt.Texts())
+	}
+	if !tt.HasText("Inspect auth token flow") {
+		t.Fatalf("expected subagent task prompt rendered in right sidebar chat view, texts=%v", tt.Texts())
+	}
+	assertReactiveClean(t, tt)
+}

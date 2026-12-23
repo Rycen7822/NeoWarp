@@ -16,14 +16,16 @@ import (
 )
 
 type chatHistoryItem struct {
-	ItemID         string           `json:"item_id"`
-	TurnItemID     string           `json:"turn_item_id"`
-	Kind           journal.ItemKind `json:"kind"`
-	Role           string           `json:"role"`
-	LifecycleState string           `json:"lifecycle_state"`
-	PayloadJSON    string           `json:"payload_json"`
-	CreatedAt      string           `json:"created_at"`
-	UpdatedAt      string           `json:"updated_at"`
+	ItemID            string           `json:"item_id"`
+	TurnItemID        string           `json:"turn_item_id"`
+	Kind              journal.ItemKind `json:"kind"`
+	Role              string           `json:"role"`
+	ProducerAgentID   string           `json:"producer_agent_id,omitempty"`
+	ProducerParentRef string           `json:"producer_parent_ref,omitempty"`
+	LifecycleState    string           `json:"lifecycle_state"`
+	PayloadJSON       string           `json:"payload_json"`
+	CreatedAt         string           `json:"created_at"`
+	UpdatedAt         string           `json:"updated_at"`
 }
 
 type chatHistoryPage struct {
@@ -283,6 +285,11 @@ func isRedundantToolSummary(summary, name string) bool {
 }
 
 func buildWireToolBlock(it journal.WireItem) (chatui.ToolBlock, bool) {
+	blk, _, ok := buildWireToolBlockWithSubagent(it)
+	return blk, ok
+}
+
+func buildWireToolBlockWithSubagent(it journal.WireItem) (chatui.ToolBlock, *subagentInvocation, bool) {
 	var tp wireToolPayload
 	if strings.TrimSpace(it.PayloadJSON) != "" {
 		_ = json.Unmarshal([]byte(it.PayloadJSON), &tp)
@@ -323,7 +330,7 @@ func buildWireToolBlock(it journal.WireItem) (chatui.ToolBlock, bool) {
 		tp.IsError ||
 		tp.IsErrorCC
 	if !hasStructured {
-		return chatui.ToolBlock{}, false
+		return chatui.ToolBlock{}, nil, false
 	}
 
 	name := firstNonEmptyString(toolName, it.Text, "tool")
@@ -424,7 +431,8 @@ func buildWireToolBlock(it journal.WireItem) (chatui.ToolBlock, bool) {
 		}
 	}
 
-	return chatui.ToolBlock{
+	st := toolStatusFromWire(lifecycle, isErr)
+	blk := chatui.ToolBlock{
 		ID:             it.ItemID,
 		Kind:           "tool",
 		Name:           name,
@@ -435,11 +443,25 @@ func buildWireToolBlock(it journal.WireItem) (chatui.ToolBlock, bool) {
 		Output:         output,
 		ThenRunCommand: thenRunCmd,
 		ThenRunStatus:  thenRunStatus,
-		Status:         toolStatusFromWire(lifecycle, isErr),
+		Status:         st,
 		DiffPatch:      diffPatch,
 		Additions:      added,
 		Deletions:      removed,
-	}, true
+	}
+	var subInv *subagentInvocation
+	if inv, ok := extractSubagentInvocation(name, it.ItemID, inMap, outMap, output, st); ok {
+		blk.Kind = "subagent"
+		blk.IsSubagent = true
+		blk.SubagentID = inv.workerID
+		if inv.name != "" {
+			blk.Name = inv.name
+		}
+		if inv.summary != "" {
+			blk.Summary = inv.summary
+		}
+		subInv = &inv
+	}
+	return blk, subInv, true
 }
 
 func extractThenRunCommand(v any) string {
@@ -634,15 +656,17 @@ func parseWireMetaAndTiming(it journal.WireItem) (time.Time, time.Time, int64, w
 
 func wireItemFromHistoryItem(it chatHistoryItem) journal.WireItem {
 	return journal.WireItem{
-		ItemID:         it.ItemID,
-		Kind:           it.Kind,
-		Role:           it.Role,
-		TurnItemID:     it.TurnItemID,
-		LifecycleState: it.LifecycleState,
-		Text:           extractJSONTextField(it.PayloadJSON),
-		PayloadJSON:    it.PayloadJSON,
-		CreatedAt:      it.CreatedAt,
-		UpdatedAt:      it.UpdatedAt,
+		ItemID:            it.ItemID,
+		Kind:              it.Kind,
+		Role:              it.Role,
+		ProducerAgentID:   it.ProducerAgentID,
+		ProducerParentRef: it.ProducerParentRef,
+		TurnItemID:        it.TurnItemID,
+		LifecycleState:    it.LifecycleState,
+		Text:              extractJSONTextField(it.PayloadJSON),
+		PayloadJSON:       it.PayloadJSON,
+		CreatedAt:         it.CreatedAt,
+		UpdatedAt:         it.UpdatedAt,
 	}
 }
 
@@ -1109,6 +1133,13 @@ func mergeExistingToolBlocks(existing, incoming []chatui.ToolBlock) []chatui.Too
 		if inc.ThenRunStatus == "" && prev.ThenRunStatus != "" {
 			inc.ThenRunStatus = prev.ThenRunStatus
 		}
+		if !inc.IsSubagent && prev.IsSubagent {
+			inc.IsSubagent = true
+			inc.Kind = "subagent"
+		}
+		if inc.SubagentID == "" && prev.SubagentID != "" {
+			inc.SubagentID = prev.SubagentID
+		}
 		if inc.Path == "" && prev.Path != "" {
 			inc.Path = prev.Path
 		}
@@ -1141,6 +1172,15 @@ func mergeExistingToolBlocks(existing, incoming []chatui.ToolBlock) []chatui.Too
 func applyWireItemToChatSession(sess *chatui.SessionState, it journal.WireItem) {
 	if sess == nil {
 		return
+	}
+	if strings.TrimSpace(it.ProducerAgentID) != "" {
+		applySubagentWireItem(sess, it)
+		return
+	}
+	if it.Kind == journal.ItemKindToolCall {
+		if _, inv, ok := buildWireToolBlockWithSubagent(it); ok && inv != nil {
+			syncSubagentFromInvocation(sess, *inv)
+		}
 	}
 	if it.Kind == journal.ItemKindApproval || it.Kind == journal.ItemKindQuestion {
 		req, status := parseWirePromptRequest(it)
@@ -1211,12 +1251,14 @@ type pendingTurnSummary struct {
 }
 
 type mappedHistoryBatch struct {
-	rows          []*chatui.MessageRow
-	settledTurns  []string
-	settledMeta   []pendingTurnSummary
-	pendingPrompt *chatui.PromptRequest
-	userPrompts   []string
-	trayNotices   []string
+	rows            []*chatui.MessageRow
+	settledTurns    []string
+	settledMeta     []pendingTurnSummary
+	pendingPrompt   *chatui.PromptRequest
+	userPrompts     []string
+	trayNotices     []string
+	subagentInvokes []subagentInvocation
+	subagentItems   []journal.WireItem
 }
 
 func mapHistoryPageToBatch(page chatHistoryPage, decodeThumbs bool) mappedHistoryBatch {
@@ -1242,6 +1284,15 @@ func mapHistoryItemsToBatch(items []chatHistoryItem, decodeThumbs bool) mappedHi
 
 	for _, hi := range items {
 		wire := wireItemFromHistoryItem(hi)
+		if strings.TrimSpace(wire.ProducerAgentID) != "" {
+			batch.subagentItems = append(batch.subagentItems, wire)
+			continue
+		}
+		if wire.Kind == journal.ItemKindToolCall {
+			if _, inv, ok := buildWireToolBlockWithSubagent(wire); ok && inv != nil {
+				batch.subagentInvokes = append(batch.subagentInvokes, *inv)
+			}
+		}
 		if wire.Kind == journal.ItemKindApproval || wire.Kind == journal.ItemKindQuestion {
 			req, status := parseWirePromptRequest(wire)
 			switch status {
@@ -1472,6 +1523,7 @@ func (h *ADEHost) resyncChatSessionFromHistoryAtGen(
 			}
 		}
 		reconcileHistoryTurnSummaries(sess, batch.settledMeta)
+		applyHistorySubagentsToSession(sess, batch)
 		for _, note := range batch.trayNotices {
 			sess.PushTrayNotice("", note)
 		}

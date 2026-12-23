@@ -823,6 +823,7 @@ func (sh *Shell) hydrateChatHistoryForBotAsync(sess *chatui.SessionState, botID 
 				sess.PushTrayNotice("", note)
 			}
 			reconcileHistoryTurnSummaries(sess, batch.settledMeta)
+			applyHistorySubagentsToSession(sess, batch)
 			if sess.History != nil {
 				for _, prompt := range batch.userPrompts {
 					sess.History.Push(prompt)
@@ -888,6 +889,7 @@ func (sh *Shell) loadOlderChatHistoryAsync(sess *chatui.SessionState, cursor str
 			}
 			sess.PrependHistory(batch.rows, page.HasMoreBefore, nextCursor)
 			reconcileHistoryTurnSummaries(sess, batch.settledMeta)
+			applyHistorySubagentsToSession(sess, batch)
 		})
 	}()
 }
@@ -949,6 +951,7 @@ func (sh *Shell) jumpToOutlineAsync(sess *chatui.SessionState, entry chatui.Outl
 					sess.SettledTurns.Add(tid)
 				}
 				sess.PrependHistory(batch.rows, page.HasMoreBefore, nextCursor)
+				applyHistorySubagentsToSession(sess, batch)
 				if found {
 					sess.RevealRow(entry.MessageID)
 				}

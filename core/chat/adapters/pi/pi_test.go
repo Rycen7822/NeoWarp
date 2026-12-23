@@ -1194,3 +1194,82 @@ func TestPiToolDiffCountsExtractionOnStartUpdateAndEnd(t *testing.T) {
 		t.Fatalf("details.diff output = (patch=%v, +%d -%d), want (+2 -1)", patch != "", add4, rem4)
 	}
 }
+
+func TestPiSubagentTailerEmitsThinkingToolsAndText(t *testing.T) {
+	dir := t.TempDir()
+	jsonlPath := filepath.Join(dir, "sub.jsonl")
+	lines := strings.Join([]string{
+		`{"type":"session","version":3,"id":"sub-sess-1"}`,
+		`{"type":"message","id":"m1","message":{"role":"assistant","content":[` +
+			`{"type":"thinking","thinking":"Inspecting codebase"},` +
+			`{"type":"toolCall","id":"tc-sub-1","name":"read","arguments":{"path":"/repo/main.go"}}` +
+			`]}}`,
+		`{"type":"message","id":"m2","message":{"role":"toolResult","toolCallId":"tc-sub-1","toolName":"read",` +
+			`"content":[{"type":"text","text":"package main"}]}}`,
+		`{"type":"message","id":"m3","message":{"role":"assistant","content":[{"type":"text","text":"Audit complete."}]}}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(jsonlPath, []byte(lines), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	var mu sync.Mutex
+	var events []adapters.SessionEvent
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	tailer := newPiSubagentTailer(ctx, adapters.SessionConfig{}, func() string { return "parent-1" }, func(ev adapters.SessionEvent) {
+		mu.Lock()
+		events = append(events, ev)
+		mu.Unlock()
+	})
+	tailer.pollEvery = 20 * time.Millisecond
+	defer tailer.stopAll()
+
+	innerText, _ := json.Marshal(map[string]any{"agent_id": "pi_sub_1", "session_file": jsonlPath})
+	rawOut, _ := json.Marshal(map[string]any{
+		"content": []map[string]any{{"type": "text", "text": string(innerText)}},
+	})
+	tailer.observeTool("subagents_spawn_agent", nil, rawOut)
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		n := len(events)
+		mu.Unlock()
+		if n >= 4 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	var sawThink, sawToolStart, sawToolEnd, sawText bool
+	for _, ev := range events {
+		if ev.ProducerAgentID != "pi_sub_1" {
+			t.Fatalf("unexpected ProducerAgentID %q", ev.ProducerAgentID)
+		}
+		switch ev.Kind {
+		case adapters.EventThinkingDelta:
+			if strings.Contains(ev.Delta, "Inspecting codebase") {
+				sawThink = true
+			}
+		case adapters.EventToolStart:
+			if ev.ItemID == "tc-sub-1" && ev.ToolName == "read" && ev.FilePath == "/repo/main.go" {
+				sawToolStart = true
+			}
+		case adapters.EventToolEnd:
+			if ev.ItemID == "tc-sub-1" && ev.ToolName == "read" {
+				sawToolEnd = true
+			}
+		case adapters.EventTextDelta:
+			if strings.Contains(ev.Delta, "Audit complete.") {
+				sawText = true
+			}
+		}
+	}
+	if !sawThink || !sawToolStart || !sawToolEnd || !sawText {
+		t.Fatalf("missing subagent events: think=%v start=%v end=%v text=%v events=%+v",
+			sawThink, sawToolStart, sawToolEnd, sawText, events)
+	}
+}

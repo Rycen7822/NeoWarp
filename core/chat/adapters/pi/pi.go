@@ -287,6 +287,7 @@ type Session struct {
 	contextWindow int64
 	turnActive    bool
 	toolPartial   map[string]string
+	subTail       *piSubagentTailer
 }
 
 func (a *Adapter) Open(ctx context.Context, cfg adapters.SessionConfig) (adapters.LiveSession, error) {
@@ -396,6 +397,11 @@ func OpenWithStream(
 		pending:     jsonlrpc.NewPendingTable[piResponse](),
 		toolPartial: make(map[string]string),
 	}
+	s.subTail = newPiSubagentTailer(sessCtx, cfg, s.SessionID, func(ev adapters.SessionEvent) {
+		if s.cfg.OnEvent != nil {
+			s.cfg.OnEvent(ev)
+		}
+	})
 	s.peer = jsonlrpc.NewPeerPaused(r, w, jsonlrpc.StreamCloser(r, w), jsonlrpc.Config{
 		OnRawLine:      s.handleRawLine,
 		OnOversizeLine: s.handleOversizeLine,
@@ -698,6 +704,9 @@ func (s *Session) ListCommands(ctx context.Context) ([]adapters.SlashCommand, er
 // Close closes the Pi RPC peer, cleans up any temp system-prompt file, and stops the process tree.
 func (s *Session) Close(_ context.Context) error {
 	s.loss.MarkClosing()
+	if s.subTail != nil {
+		s.subTail.stopAll()
+	}
 	if s.cancel != nil {
 		s.cancel()
 	}
@@ -710,6 +719,9 @@ func (s *Session) Close(_ context.Context) error {
 }
 
 func (s *Session) onPeerClose(err error) {
+	if s.subTail != nil {
+		s.subTail.stopAll()
+	}
 	if s.cancel != nil {
 		s.cancel()
 	}
@@ -904,6 +916,9 @@ func (s *Session) handleRawLine(line []byte) bool {
 			Added:     added,
 			Removed:   removed,
 		})
+		if s.subTail != nil {
+			s.subTail.observeTool(head.ToolName, head.Args, nil)
+		}
 	case "tool_execution_update":
 		delta, replace := s.diffToolPartial(head.ToolCallID, extractPiPartialText(head.PartialResult))
 		diffPatch, added, removed := extractPiToolOutputDiff(head.PartialResult)
@@ -919,6 +934,9 @@ func (s *Session) handleRawLine(line []byte) bool {
 			Added:         added,
 			Removed:       removed,
 		})
+		if s.subTail != nil {
+			s.subTail.observeTool(head.ToolName, nil, head.PartialResult)
+		}
 	case "tool_execution_end":
 		if head.ToolCallID != "" {
 			s.mu.Lock()
@@ -937,6 +955,9 @@ func (s *Session) handleRawLine(line []byte) bool {
 			Added:     added,
 			Removed:   removed,
 		})
+		if s.subTail != nil {
+			s.subTail.observeTool(head.ToolName, nil, head.Result)
+		}
 	case "compaction_end", "auto_compaction_end":
 		if head.Aborted {
 			return true

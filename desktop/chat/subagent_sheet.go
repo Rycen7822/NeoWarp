@@ -379,6 +379,9 @@ func RenderWorkerDockRoster(t kit.Tokens, state *SessionState, actions ChatActio
 						)
 						openRow.OnClick(func() {
 							open.Set(false)
+							if actions != nil && actions.OpenSubagentPanel(workerID) {
+								return
+							}
 							state.OpenSubagent(workerID)
 						})
 						openRow.Children(func() {
@@ -841,7 +844,7 @@ func RenderSubagentSheet(
 							state.CloseSubagent()
 						}
 					})
-					renderSubagentTranscriptAndPrompt(t, state, actions, mk, initScale, func() float32 {
+					renderSubagentTranscriptAndPrompt(t, state, actions, mk, initScale, true, func() float32 {
 						h := containerSize.Get().Height
 						sheetH := h * (SubagentSheetHeightPercent(h) / 100)
 						if capH := sheetH * 0.5; capH > 0 {
@@ -936,6 +939,7 @@ func renderSubagentTranscriptAndPrompt(
 	actions ChatActions,
 	mk subagentMountKey,
 	initScale int,
+	inSheet bool,
 	maxPromptH func() float32,
 ) {
 	subID := mk.id
@@ -964,18 +968,21 @@ func renderSubagentTranscriptAndPrompt(
 			s.MinHeight(0),
 			s.Align(s.Center),
 		).Children(func() {
-			ui.Box().Style(
+			innerAttrs := []s.Attr{
 				s.Width(s.Fill),
 				s.Height(s.Fill),
 				s.MinHeight(0),
-				contentWidthMaxAttr(state),
-			).Children(func() {
+			}
+			if inSheet {
+				innerAttrs = append(innerAttrs, contentWidthMaxAttr(state))
+			}
+			ui.Box().Style(innerAttrs...).Children(func() {
 				RenderTranscript(TranscriptProps{
 					Tokens:       t,
 					State:        mk.transcript,
 					Actions:      actions,
 					MarkdownOpts: subMdOpts,
-					InSheet:      true,
+					InSheet:      inSheet,
 				})
 			})
 		})
@@ -1030,10 +1037,15 @@ func RenderSubagentPanel(props SubagentPanelProps) ui.Element {
 			return
 		}
 
-		selectedID := ui.NewSignal("")
-		if active := state.ActiveSubagentID.Peek(); active != "" {
-			if _, ok := findWorkerByID(state.Workers.Peek(), active); ok {
-				selectedID.Set(active)
+		selectedID := state.SelectedSidebarSubagent
+		if selectedID == nil {
+			selectedID = ui.NewSignal("")
+		}
+		if selectedID.Peek() == "" {
+			if active := state.ActiveSubagentID.Peek(); active != "" {
+				if _, ok := findWorkerByID(state.Workers.Peek(), active); ok {
+					selectedID.Set(active)
+				}
 			}
 		}
 
@@ -1378,7 +1390,7 @@ func renderSubagentPanelDetail(
 				onSelect(peerID)
 			}
 		})
-		renderSubagentTranscriptAndPrompt(t, state, actions, mk, initScale, func() float32 {
+		renderSubagentTranscriptAndPrompt(t, state, actions, mk, initScale, false, func() float32 {
 			return 240
 		})
 	})

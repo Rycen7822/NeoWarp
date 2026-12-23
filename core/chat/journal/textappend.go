@@ -25,28 +25,30 @@ type TextAppend struct {
 }
 
 type WireItem struct {
-	ItemID         string          `json:"item_id"`
-	Kind           ItemKind        `json:"kind"`
-	Role           string          `json:"role,omitempty"`
-	TurnItemID     string          `json:"turn_item_id,omitempty"`
-	LifecycleState string          `json:"lifecycle_state,omitempty"`
-	Shortened      bool            `json:"shortened,omitempty"`
-	Text           string          `json:"text,omitempty"`
-	OutputHead     string          `json:"output_head,omitempty"`
-	TextAppend     *TextAppend     `json:"text_append,omitempty"`
-	ToolName       string          `json:"tool_name,omitempty"`
-	RawInput       json.RawMessage `json:"raw_input,omitempty"`
-	RawOutput      json.RawMessage `json:"raw_output,omitempty"`
-	FilePath       string          `json:"file_path,omitempty"`
-	DiffPatch      string          `json:"diff_patch,omitempty"`
-	Added          int             `json:"added,omitempty"`
-	Removed        int             `json:"removed,omitempty"`
-	ExitCode       *int            `json:"exit_code,omitempty"`
-	IsError        bool            `json:"is_error,omitempty"`
-	DurationMs     int64           `json:"duration_ms,omitempty"`
-	PayloadJSON    string          `json:"payload_json,omitempty"`
-	CreatedAt      string          `json:"created_at,omitempty"`
-	UpdatedAt      string          `json:"updated_at,omitempty"`
+	ItemID            string          `json:"item_id"`
+	Kind              ItemKind        `json:"kind"`
+	Role              string          `json:"role,omitempty"`
+	ProducerAgentID   string          `json:"producer_agent_id,omitempty"`
+	ProducerParentRef string          `json:"producer_parent_ref,omitempty"`
+	TurnItemID        string          `json:"turn_item_id,omitempty"`
+	LifecycleState    string          `json:"lifecycle_state,omitempty"`
+	Shortened         bool            `json:"shortened,omitempty"`
+	Text              string          `json:"text,omitempty"`
+	OutputHead        string          `json:"output_head,omitempty"`
+	TextAppend        *TextAppend     `json:"text_append,omitempty"`
+	ToolName          string          `json:"tool_name,omitempty"`
+	RawInput          json.RawMessage `json:"raw_input,omitempty"`
+	RawOutput         json.RawMessage `json:"raw_output,omitempty"`
+	FilePath          string          `json:"file_path,omitempty"`
+	DiffPatch         string          `json:"diff_patch,omitempty"`
+	Added             int             `json:"added,omitempty"`
+	Removed           int             `json:"removed,omitempty"`
+	ExitCode          *int            `json:"exit_code,omitempty"`
+	IsError           bool            `json:"is_error,omitempty"`
+	DurationMs        int64           `json:"duration_ms,omitempty"`
+	PayloadJSON       string          `json:"payload_json,omitempty"`
+	CreatedAt         string          `json:"created_at,omitempty"`
+	UpdatedAt         string          `json:"updated_at,omitempty"`
 }
 
 type WireEventType string

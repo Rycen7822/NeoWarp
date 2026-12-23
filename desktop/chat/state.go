@@ -150,6 +150,7 @@ type ToolBlock struct {
 	ActiveThinking   bool
 	IsQuestion       bool
 	IsSubagent       bool
+	SubagentID       string
 	IsBackgroundTask bool
 	IsReceipt        bool
 	ViewedImage      string
@@ -532,6 +533,7 @@ type ChatActions interface {
 	AttachImageBytes(name, mime string, raw []byte)
 	StopWorker(workerID string)
 	StopAllWorkers()
+	OpenSubagentPanel(workerID string) bool
 	ResumeRecovery(sessionIDs []string)
 	OpenRecoverySession(sessionID string)
 	DismissRecovery()
@@ -569,6 +571,7 @@ type CallbackActions struct {
 	OnAttachImageBytes    func(name, mime string, raw []byte)
 	OnStopWorker          func(workerID string)
 	OnStopAllWorkers      func()
+	OnOpenSubagentPanel   func(workerID string) bool
 	OnResumeRecovery      func(sessionIDs []string)
 	OnOpenRecoverySession func(sessionID string)
 	OnDismissRecovery     func()
@@ -743,6 +746,13 @@ func (a *CallbackActions) StopAllWorkers() {
 	}
 }
 
+func (a *CallbackActions) OpenSubagentPanel(workerID string) bool {
+	if a != nil && a.OnOpenSubagentPanel != nil {
+		return a.OnOpenSubagentPanel(workerID)
+	}
+	return false
+}
+
 func (a *CallbackActions) ResumeRecovery(sessionIDs []string) {
 	if a != nil && a.OnResumeRecovery != nil {
 		a.OnResumeRecovery(sessionIDs)
@@ -863,64 +873,65 @@ type SessionState struct {
 	ExpandedTurns    *ui.Set[string]
 	SettledTurns     *ui.Set[string]
 
-	Draft                 *ui.TextBuffer
-	Attachments           *ui.Signal[[]Attachment]
-	ReplyTarget           *ui.Signal[*ReplyTarget]
-	SelectionQuote        *ui.Signal[*SelectionQuote]
-	Queue                 *ui.Signal[[]QueuedMessage]
-	QueuePause            *ui.Signal[QueuePauseState]
-	QueueRevision         *ui.Signal[string]
-	PlanSteps             *ui.Signal[[]PlanStep]
-	ThreadGoal            *ui.Signal[string]
-	ActivePrompt          *ui.Signal[*PromptRequest]
-	ContextUsage          *ui.Signal[*ContextUsage]
-	UsageLimit            *ui.Signal[UsageLimitNotice]
-	RecoveryBanner        *ui.Signal[RecoveryBannerState]
-	Workers               *ui.Signal[[]WorkerEntry]
-	ActiveSubagentID      *ui.Signal[string]
-	ActivityLine          *ui.Signal[string]
-	Busy                  *ui.Signal[bool]
-	QueueFollowUps        *ui.Signal[bool]
-	EnvID                 *ui.Signal[string]
-	Models                *ui.Signal[[]ModelChoice]
-	ModelsAgent           *ui.Signal[string]
-	ModelsEnvID           *ui.Signal[string]
-	ModelsLoading         *ui.Signal[bool]
-	ModelsError           *ui.Signal[string]
-	ModelPickerOpen       *ui.Signal[bool]
-	PermPickerOpen        *ui.Signal[bool]
-	SettingsOpen          *ui.Signal[bool]
-	WorkerRosterOpen      *ui.Signal[bool]
-	SubagentSwitcherOpen  *ui.Signal[bool]
-	Notice                *ui.Signal[string]
-	TrayNotices           *ui.Signal[[]TrayNotice]
-	TrayNoticesExpanded   *ui.Signal[bool]
-	Outline               *ui.Signal[[]OutlineEntry]
-	ActiveOutlineID       *ui.Signal[string]
-	Lightbox              *ui.Signal[*LightboxImage]
-	LightboxZoom          *ui.Signal[float32]
-	Gallery               *ui.Signal[[]LightboxImage]
-	LightboxIndex         *ui.Signal[int]
-	UnreadAnchorRowID     *ui.Signal[string]
-	LandedRowID           *ui.Signal[string]
-	OnForkFromRow         func(rowID string)
-	OnToggleBotHome       func()
-	OnDownloadImage       func(img LightboxImage)
-	OnCopyImage           func(img LightboxImage)
-	OnOpenImageFile       func(path string)
-	OnFollowUp            func(prompt string)
-	OnTaskToggle          func(rowID string, line int, checked bool)
-	OnSubmitSecret        func(key, value, scope string)
-	OnCancelSecret        func(key string)
-	OnQuoteAnnotate       func(anchor, snippet, note string)
-	OnReportNotDrawn      func(surfaceID string, diagnostics []openui.Diagnostic)
-	OnCanvasPersistOpen   func(surfaceID, title, openuiSource string)
-	OnCanvasUndo          func(canvasID string)
-	OnCanvasPinToBoard    func(canvasID, boardID, title, openuiSource string)
-	OnCanvasSaveWarehouse func(canvasID, title, openuiSource string)
-	OnCanvasFromWarehouse func()
-	OnCanvasSelect        func(canvasID string)
-	OnOpenUIPatchFence    func(targetID, patchSource string)
+	Draft                   *ui.TextBuffer
+	Attachments             *ui.Signal[[]Attachment]
+	ReplyTarget             *ui.Signal[*ReplyTarget]
+	SelectionQuote          *ui.Signal[*SelectionQuote]
+	Queue                   *ui.Signal[[]QueuedMessage]
+	QueuePause              *ui.Signal[QueuePauseState]
+	QueueRevision           *ui.Signal[string]
+	PlanSteps               *ui.Signal[[]PlanStep]
+	ThreadGoal              *ui.Signal[string]
+	ActivePrompt            *ui.Signal[*PromptRequest]
+	ContextUsage            *ui.Signal[*ContextUsage]
+	UsageLimit              *ui.Signal[UsageLimitNotice]
+	RecoveryBanner          *ui.Signal[RecoveryBannerState]
+	Workers                 *ui.Signal[[]WorkerEntry]
+	ActiveSubagentID        *ui.Signal[string]
+	SelectedSidebarSubagent *ui.Signal[string]
+	ActivityLine            *ui.Signal[string]
+	Busy                    *ui.Signal[bool]
+	QueueFollowUps          *ui.Signal[bool]
+	EnvID                   *ui.Signal[string]
+	Models                  *ui.Signal[[]ModelChoice]
+	ModelsAgent             *ui.Signal[string]
+	ModelsEnvID             *ui.Signal[string]
+	ModelsLoading           *ui.Signal[bool]
+	ModelsError             *ui.Signal[string]
+	ModelPickerOpen         *ui.Signal[bool]
+	PermPickerOpen          *ui.Signal[bool]
+	SettingsOpen            *ui.Signal[bool]
+	WorkerRosterOpen        *ui.Signal[bool]
+	SubagentSwitcherOpen    *ui.Signal[bool]
+	Notice                  *ui.Signal[string]
+	TrayNotices             *ui.Signal[[]TrayNotice]
+	TrayNoticesExpanded     *ui.Signal[bool]
+	Outline                 *ui.Signal[[]OutlineEntry]
+	ActiveOutlineID         *ui.Signal[string]
+	Lightbox                *ui.Signal[*LightboxImage]
+	LightboxZoom            *ui.Signal[float32]
+	Gallery                 *ui.Signal[[]LightboxImage]
+	LightboxIndex           *ui.Signal[int]
+	UnreadAnchorRowID       *ui.Signal[string]
+	LandedRowID             *ui.Signal[string]
+	OnForkFromRow           func(rowID string)
+	OnToggleBotHome         func()
+	OnDownloadImage         func(img LightboxImage)
+	OnCopyImage             func(img LightboxImage)
+	OnOpenImageFile         func(path string)
+	OnFollowUp              func(prompt string)
+	OnTaskToggle            func(rowID string, line int, checked bool)
+	OnSubmitSecret          func(key, value, scope string)
+	OnCancelSecret          func(key string)
+	OnQuoteAnnotate         func(anchor, snippet, note string)
+	OnReportNotDrawn        func(surfaceID string, diagnostics []openui.Diagnostic)
+	OnCanvasPersistOpen     func(surfaceID, title, openuiSource string)
+	OnCanvasUndo            func(canvasID string)
+	OnCanvasPinToBoard      func(canvasID, boardID, title, openuiSource string)
+	OnCanvasSaveWarehouse   func(canvasID, title, openuiSource string)
+	OnCanvasFromWarehouse   func()
+	OnCanvasSelect          func(canvasID string)
+	OnOpenUIPatchFence      func(targetID, patchSource string)
 
 	CanvasOpen      *ui.Signal[bool]
 	CanvasID        *ui.Signal[string]
@@ -977,88 +988,89 @@ func NewSessionState(sessionID, title string) *SessionState {
 		title = "Chat"
 	}
 	return &SessionState{
-		SessionID:            sessionID,
-		Title:                ui.NewSignal(title),
-		AgentID:              ui.NewSignal(""),
-		AgentLabel:           ui.NewSignal("Agent"),
-		ModelID:              ui.NewSignal(""),
-		ModelLabel:           ui.NewSignal("Default"),
-		Effort:               ui.NewSignal(""),
-		FastMode:             ui.NewSignal(false),
-		PermissionMode:       ui.NewSignal(PermissionAsk),
-		PlanMode:             ui.NewSignal(false),
-		ContentWidth:         ui.NewSignal(ContentWidthDefault),
-		FontScale:            ui.NewSignal(DefaultFontScale),
-		BotHomeName:          ui.NewSignal(""),
-		BotHomeSummary:       ui.NewSignal(""),
-		BotHomeOpen:          ui.NewSignal(false),
-		EnableOpenUI:         true,
-		Rows:                 ui.NewSignalFunc[[]*MessageRow](nil, nil),
-		Scroll:               ui.NewScrollState(),
-		FollowingEnd:         ui.NewSignal(true),
-		Hydrating:            ui.NewSignal(false),
-		HasOlderHistory:      ui.NewSignal(false),
-		LoadingOlder:         ui.NewSignal(false),
-		OlderCursor:          ui.NewSignal(""),
-		prependSeq:           ui.NewSignal(uint64(0)),
-		ExpandedToolRuns:     ui.NewSet[string](),
-		ExpandedTurns:        ui.NewSet[string](),
-		SettledTurns:         ui.NewSet[string](),
-		Draft:                ui.NewTextBuffer(""),
-		Attachments:          ui.NewSignalFunc[[]Attachment](nil, nil),
-		ReplyTarget:          ui.NewSignal[*ReplyTarget](nil),
-		SelectionQuote:       ui.NewSignal[*SelectionQuote](nil),
-		Queue:                ui.NewSignalFunc[[]QueuedMessage](nil, nil),
-		QueuePause:           ui.NewSignal(QueuePauseState{}),
-		QueueRevision:        ui.NewSignal(""),
-		PlanSteps:            ui.NewSignalFunc[[]PlanStep](nil, nil),
-		ThreadGoal:           ui.NewSignal(""),
-		ActivePrompt:         ui.NewSignal[*PromptRequest](nil),
-		ContextUsage:         ui.NewSignal[*ContextUsage](nil),
-		UsageLimit:           ui.NewSignal(UsageLimitNotice{}),
-		RecoveryBanner:       ui.NewSignalFunc(RecoveryBannerState{}, nil),
-		Workers:              ui.NewSignalFunc[[]WorkerEntry](nil, nil),
-		ActiveSubagentID:     ui.NewSignal(""),
-		ActivityLine:         ui.NewSignal(""),
-		Busy:                 ui.NewSignal(false),
-		QueueFollowUps:       ui.NewSignal(true),
-		EnvID:                ui.NewSignal(""),
-		Models:               ui.NewSignalFunc[[]ModelChoice](nil, nil),
-		ModelsAgent:          ui.NewSignal(""),
-		ModelsEnvID:          ui.NewSignal(""),
-		ModelsLoading:        ui.NewSignal(false),
-		ModelsError:          ui.NewSignal(""),
-		ModelPickerOpen:      ui.NewSignal(false),
-		PermPickerOpen:       ui.NewSignal(false),
-		SettingsOpen:         ui.NewSignal(false),
-		WorkerRosterOpen:     ui.NewSignal(false),
-		SubagentSwitcherOpen: ui.NewSignal(false),
-		Notice:               ui.NewSignal(""),
-		TrayNotices:          ui.NewSignalFunc[[]TrayNotice](nil, nil),
-		TrayNoticesExpanded:  ui.NewSignal(false),
-		Outline:              ui.NewSignalFunc[[]OutlineEntry](nil, nil),
-		ActiveOutlineID:      ui.NewSignal(""),
-		Lightbox:             ui.NewSignal[*LightboxImage](nil),
-		LightboxZoom:         ui.NewSignal[float32](1.0),
-		Gallery:              ui.NewSignalFunc[[]LightboxImage](nil, nil),
-		LightboxIndex:        ui.NewSignal(-1),
-		UnreadAnchorRowID:    ui.NewSignal(""),
-		LandedRowID:          ui.NewSignal(""),
-		CanvasOpen:           ui.NewSignal(false),
-		CanvasID:             ui.NewSignal(""),
-		CanvasSurfaceID:      ui.NewSignal(""),
-		CanvasTitle:          ui.NewSignal(""),
-		CanvasSource:         ui.NewSignal(""),
-		CanvasRevision:       ui.NewSignal[int64](0),
-		CanvasBoardID:        ui.NewSignal(""),
-		CanvasCanUndo:        ui.NewSignal(false),
-		CanvasList:           ui.NewSignalFunc[[]bothome.CanvasSummary](nil, nil),
-		CanvasWidth:          ui.NewSignal[float32](DefaultCanvasWidthPX),
-		ActiveSecret:         ui.NewSignal[*SecretRequest](nil),
-		History:              NewHistoryRing(DefaultMaxHistoryItems, DefaultMaxHistoryBytes),
-		Picker:               NewPickerState(),
-		Find:                 NewFindState(),
-		rowByID:              make(map[string]*MessageRow),
+		SessionID:               sessionID,
+		Title:                   ui.NewSignal(title),
+		AgentID:                 ui.NewSignal(""),
+		AgentLabel:              ui.NewSignal("Agent"),
+		ModelID:                 ui.NewSignal(""),
+		ModelLabel:              ui.NewSignal("Default"),
+		Effort:                  ui.NewSignal(""),
+		FastMode:                ui.NewSignal(false),
+		PermissionMode:          ui.NewSignal(PermissionAsk),
+		PlanMode:                ui.NewSignal(false),
+		ContentWidth:            ui.NewSignal(ContentWidthDefault),
+		FontScale:               ui.NewSignal(DefaultFontScale),
+		BotHomeName:             ui.NewSignal(""),
+		BotHomeSummary:          ui.NewSignal(""),
+		BotHomeOpen:             ui.NewSignal(false),
+		EnableOpenUI:            true,
+		Rows:                    ui.NewSignalFunc[[]*MessageRow](nil, nil),
+		Scroll:                  ui.NewScrollState(),
+		FollowingEnd:            ui.NewSignal(true),
+		Hydrating:               ui.NewSignal(false),
+		HasOlderHistory:         ui.NewSignal(false),
+		LoadingOlder:            ui.NewSignal(false),
+		OlderCursor:             ui.NewSignal(""),
+		prependSeq:              ui.NewSignal(uint64(0)),
+		ExpandedToolRuns:        ui.NewSet[string](),
+		ExpandedTurns:           ui.NewSet[string](),
+		SettledTurns:            ui.NewSet[string](),
+		Draft:                   ui.NewTextBuffer(""),
+		Attachments:             ui.NewSignalFunc[[]Attachment](nil, nil),
+		ReplyTarget:             ui.NewSignal[*ReplyTarget](nil),
+		SelectionQuote:          ui.NewSignal[*SelectionQuote](nil),
+		Queue:                   ui.NewSignalFunc[[]QueuedMessage](nil, nil),
+		QueuePause:              ui.NewSignal(QueuePauseState{}),
+		QueueRevision:           ui.NewSignal(""),
+		PlanSteps:               ui.NewSignalFunc[[]PlanStep](nil, nil),
+		ThreadGoal:              ui.NewSignal(""),
+		ActivePrompt:            ui.NewSignal[*PromptRequest](nil),
+		ContextUsage:            ui.NewSignal[*ContextUsage](nil),
+		UsageLimit:              ui.NewSignal(UsageLimitNotice{}),
+		RecoveryBanner:          ui.NewSignalFunc(RecoveryBannerState{}, nil),
+		Workers:                 ui.NewSignalFunc[[]WorkerEntry](nil, nil),
+		ActiveSubagentID:        ui.NewSignal(""),
+		SelectedSidebarSubagent: ui.NewSignal(""),
+		ActivityLine:            ui.NewSignal(""),
+		Busy:                    ui.NewSignal(false),
+		QueueFollowUps:          ui.NewSignal(true),
+		EnvID:                   ui.NewSignal(""),
+		Models:                  ui.NewSignalFunc[[]ModelChoice](nil, nil),
+		ModelsAgent:             ui.NewSignal(""),
+		ModelsEnvID:             ui.NewSignal(""),
+		ModelsLoading:           ui.NewSignal(false),
+		ModelsError:             ui.NewSignal(""),
+		ModelPickerOpen:         ui.NewSignal(false),
+		PermPickerOpen:          ui.NewSignal(false),
+		SettingsOpen:            ui.NewSignal(false),
+		WorkerRosterOpen:        ui.NewSignal(false),
+		SubagentSwitcherOpen:    ui.NewSignal(false),
+		Notice:                  ui.NewSignal(""),
+		TrayNotices:             ui.NewSignalFunc[[]TrayNotice](nil, nil),
+		TrayNoticesExpanded:     ui.NewSignal(false),
+		Outline:                 ui.NewSignalFunc[[]OutlineEntry](nil, nil),
+		ActiveOutlineID:         ui.NewSignal(""),
+		Lightbox:                ui.NewSignal[*LightboxImage](nil),
+		LightboxZoom:            ui.NewSignal[float32](1.0),
+		Gallery:                 ui.NewSignalFunc[[]LightboxImage](nil, nil),
+		LightboxIndex:           ui.NewSignal(-1),
+		UnreadAnchorRowID:       ui.NewSignal(""),
+		LandedRowID:             ui.NewSignal(""),
+		CanvasOpen:              ui.NewSignal(false),
+		CanvasID:                ui.NewSignal(""),
+		CanvasSurfaceID:         ui.NewSignal(""),
+		CanvasTitle:             ui.NewSignal(""),
+		CanvasSource:            ui.NewSignal(""),
+		CanvasRevision:          ui.NewSignal[int64](0),
+		CanvasBoardID:           ui.NewSignal(""),
+		CanvasCanUndo:           ui.NewSignal(false),
+		CanvasList:              ui.NewSignalFunc[[]bothome.CanvasSummary](nil, nil),
+		CanvasWidth:             ui.NewSignal[float32](DefaultCanvasWidthPX),
+		ActiveSecret:            ui.NewSignal[*SecretRequest](nil),
+		History:                 NewHistoryRing(DefaultMaxHistoryItems, DefaultMaxHistoryBytes),
+		Picker:                  NewPickerState(),
+		Find:                    NewFindState(),
+		rowByID:                 make(map[string]*MessageRow),
 	}
 }
 

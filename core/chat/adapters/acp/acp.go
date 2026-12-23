@@ -129,6 +129,7 @@ type Session struct {
 	inFlightPrompts   int
 	turnHadSuccess    bool
 	turnSuccessReason string
+	subTail           *acpSubagentTailer
 	closedOnce        sync.Once
 }
 
@@ -340,6 +341,7 @@ func OpenWithStream(
 		mode:      mode,
 		toolCalls: make(map[string]*acpToolCache),
 	}
+	s.subTail = newACPSubagentTailer(s.SessionID, s.emit)
 	s.peer = jsonlrpc.NewPeerPaused(r, w, jsonlrpc.StreamCloser(r, w), jsonlrpc.Config{
 		OnNotification: s.handleNotification,
 		OnRequest:      s.handleClientRequest,
@@ -772,6 +774,9 @@ func (s *Session) SetPermissionMode(ctx context.Context, mode adapters.Permissio
 // Close closes the ACP peer, terminates the child process tree, and removes any temp directory.
 func (s *Session) Close(_ context.Context) error {
 	s.loss.MarkClosing()
+	if s.subTail != nil {
+		s.subTail.stopAll()
+	}
 	var err error
 	s.closedOnce.Do(func() {
 		err = s.peer.Close()
@@ -797,6 +802,9 @@ func (s *Session) emitSessionLost(detail string) {
 }
 
 func (s *Session) onPeerClose(err error) {
+	if s.subTail != nil {
+		s.subTail.stopAll()
+	}
 	s.loss.OnPeerClose(s.cfg.OnEvent, s.SessionID(), "acp stream closed unexpectedly", err)
 }
 
@@ -1024,6 +1032,9 @@ func (s *Session) handleToolUpdate(u acpUpdatePayload, parsed acpParsedContent) 
 		Removed:       removed,
 		ExitCode:      exitCode,
 	})
+	if s.subTail != nil {
+		s.subTail.observeTool(u.ToolCallID, toolName, rawOut)
+	}
 }
 
 func (s *Session) handleClientRequest(

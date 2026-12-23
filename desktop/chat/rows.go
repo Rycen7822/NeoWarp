@@ -1860,7 +1860,7 @@ func renderReactiveToolBlock(
 					return
 				}
 				ct := resolveChatTokens(t, state.FontScale.Get())
-				renderSubagentRunRow(ct, state, *blk)
+				renderSubagentRunRow(ct, state, actions, *blk)
 			})
 		case "reasoning":
 			renderReasoningBlock(t, state, actions, row, blkMemo)
@@ -2180,7 +2180,7 @@ func bindReasoningAutoScroll(
 	return scroll
 }
 
-func renderSubagentRunRow(ct chatTokens, state *SessionState, blk ToolBlock) {
+func renderSubagentRunRow(ct chatTokens, state *SessionState, actions ChatActions, blk ToolBlock) {
 	hovered := ui.NewSignal(false)
 	focused := ui.NewSignal(false)
 
@@ -2209,11 +2209,14 @@ func renderSubagentRunRow(ct chatTokens, state *SessionState, blk ToolBlock) {
 		if state == nil {
 			return
 		}
-		targetID := blk.ID
+		targetID := strings.TrimSpace(blk.SubagentID)
+		if targetID == "" {
+			targetID = blk.ID
+		}
 		workers := state.Workers.Peek()
 		matched := false
 		for _, w := range workers {
-			if w.ID == targetID || (w.Name != "" && strings.EqualFold(w.Name, title)) {
+			if w.ID == targetID || w.ID == blk.ID || (w.Name != "" && strings.EqualFold(w.Name, title)) {
 				targetID = w.ID
 				matched = true
 				break
@@ -2223,6 +2226,9 @@ func renderSubagentRunRow(ct chatTokens, state *SessionState, blk ToolBlock) {
 			targetID = workers[0].ID
 		}
 		if targetID != "" {
+			if actions != nil && actions.OpenSubagentPanel(targetID) {
+				return
+			}
 			state.OpenSubagent(targetID)
 		}
 	}
