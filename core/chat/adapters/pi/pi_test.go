@@ -17,6 +17,7 @@ import (
 
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters"
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters/jsonlrpc"
+	"github.com/Rycen7822/NeoWarp/core/chat/catalog"
 )
 
 type pipeCloser struct {
@@ -854,3 +855,59 @@ func TestPiProbeThinkingLevelMapAndInitialModelEffort(t *testing.T) {
 }
 
 func nullStr() any { return nil }
+
+func TestPiApplyEnabledModelsOrderingGlobsAndThinkingSuffix(t *testing.T) {
+	all := []catalog.ModelInfo{
+		{ID: "google-ai-ultra/gemini-3.5-flash-lite", DisplayName: "Gemini 3.5 Flash-Lite", Efforts: []string{"minimal", "low", "medium", "high"}},
+		{ID: "kimi-coding/k3", DisplayName: "Kimi K3", Efforts: []string{"low", "high", "max"}},
+		{ID: "kimi-coding/k3.2-flash", DisplayName: "Kimi K3.2 Flash", Efforts: []string{"low", "high", "max"}},
+		{ID: "openai/gpt-6.2-sol", DisplayName: "GPT-6.2 Sol", Efforts: []string{"low", "medium", "high", "xhigh"}},
+		{ID: "opencode-go/deepseek-v4.1-flash", DisplayName: "DeepSeek V4.1 Flash", Efforts: []string{"low", "high", "max"}},
+	}
+
+	got := applyEnabledModels(all, []string{
+		"openai/gpt-6.2-*",
+		"kimi-coding/k3:max",
+		"deepseek-v4.1-flash",
+		"nonexistent/model",
+	})
+	if len(got) != len(all) {
+		t.Fatalf("expected all %d models preserved, got %d", len(all), len(got))
+	}
+	wantOrder := []string{
+		"openai/gpt-6.2-sol",
+		"kimi-coding/k3",
+		"opencode-go/deepseek-v4.1-flash",
+		"google-ai-ultra/gemini-3.5-flash-lite",
+		"kimi-coding/k3.2-flash",
+	}
+	for i, wantID := range wantOrder {
+		if got[i].ID != wantID {
+			t.Fatalf("index %d ID = %q, want %q (all=%+v)", i, got[i].ID, wantID, got)
+		}
+		wantPref := i < 3
+		if got[i].Preferred != wantPref {
+			t.Fatalf("index %d (%s) Preferred = %v, want %v", i, got[i].ID, got[i].Preferred, wantPref)
+		}
+	}
+	if got[1].DefaultEffort != "max" {
+		t.Fatalf("thinking suffix on enabledModels pattern did not set DefaultEffort=max: %+v", got[1])
+	}
+
+	unmatched := applyEnabledModels(all, []string{"no-such-provider/*"})
+	for _, m := range unmatched {
+		if m.Preferred {
+			t.Fatalf("unmatched enabledModels must not mark Preferred: %+v", m)
+		}
+	}
+
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "settings.json"),
+		[]byte(`{"enabledModels":["kimi-coding/k3","openai/gpt-6.2-sol"]}`), 0o600); err != nil {
+		t.Fatalf("write settings.json: %v", err)
+	}
+	patterns := readPiEnabledModels(context.Background(), catalog.Scope{AccountKey: dir})
+	if !slices.Equal(patterns, []string{"kimi-coding/k3", "openai/gpt-6.2-sol"}) {
+		t.Fatalf("readPiEnabledModels(local) = %v", patterns)
+	}
+}

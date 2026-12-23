@@ -2280,12 +2280,14 @@ func renderModelPickerPopover(
 ) {
 	ct := dockChatTokensPeek(t, state)
 	browsingAgent := ui.NewSignal(effectiveAgentID(state.AgentID.Peek()))
+	showAllModels := ui.NewSignal(false)
 	highlightedIdx := ui.NewSignal(0)
 	kbNav := ui.NewSignal(false)
 
 	ui.Watch(modelOpen.Get, func(open, _ bool) {
 		if open {
 			browsingAgent.Set(effectiveAgentID(state.AgentID.Peek()))
+			showAllModels.Set(false)
 			if modelFilter.Peek() != "" {
 				modelFilter.Set("")
 			}
@@ -2295,6 +2297,7 @@ func renderModelPickerPopover(
 	})
 	ui.Watch(state.AgentID.Get, func(ag, _ string) {
 		browsingAgent.Set(effectiveAgentID(ag))
+		showAllModels.Set(false)
 		if modelFilter.Peek() != "" {
 			modelFilter.Set("")
 		}
@@ -2314,10 +2317,42 @@ func renderModelPickerPopover(
 		label     string
 		disambig  string
 	}
-	collectVisibleOptions := func(browseAgent, query string, choices []ModelChoice) []modelOptionEntry {
-		labelCounts := make(map[string]int, len(choices))
+	hasPreferredSubset := func(browseAgent string, choices []ModelChoice) bool {
+		hasPref, hasOther := false, false
 		for _, mc := range choices {
 			if ag := CanonicalAgentID(mc.AgentID); ag != "" && ag != browseAgent {
+				continue
+			}
+			if mc.Preferred {
+				hasPref = true
+			} else {
+				hasOther = true
+			}
+			if hasPref && hasOther {
+				return true
+			}
+		}
+		return false
+	}
+	collectVisibleOptions := func(
+		browseAgent, query string,
+		showAll bool,
+		activeID string,
+		choices []ModelChoice,
+	) []modelOptionEntry {
+		preferredOnly := !showAll && hasPreferredSubset(browseAgent, choices)
+		includeChoice := func(mc ModelChoice) bool {
+			if ag := CanonicalAgentID(mc.AgentID); ag != "" && ag != browseAgent {
+				return false
+			}
+			if !preferredOnly {
+				return true
+			}
+			return mc.Preferred || (activeID != "" && mc.ModelID == activeID)
+		}
+		labelCounts := make(map[string]int, len(choices))
+		for _, mc := range choices {
+			if !includeChoice(mc) {
 				continue
 			}
 			lbl := strings.TrimSpace(mc.ModelLabel)
@@ -2331,7 +2366,7 @@ func renderModelPickerPopover(
 			out = append(out, modelOptionEntry{isDefault: true, label: t.T(i18n.KeyCommonDefault)})
 		}
 		for _, mc := range choices {
-			if ag := CanonicalAgentID(mc.AgentID); ag != "" && ag != browseAgent {
+			if !includeChoice(mc) {
 				continue
 			}
 			lbl := strings.TrimSpace(mc.ModelLabel)
@@ -2409,7 +2444,11 @@ func renderModelPickerPopover(
 		}
 		browseAgent := browsingAgent.Peek()
 		query := strings.ToLower(strings.TrimSpace(modelFilter.Peek()))
-		opts := collectVisibleOptions(browseAgent, query, state.Models.Peek())
+		activeID := ""
+		if browseAgent == effectiveAgentID(state.AgentID.Peek()) {
+			activeID = strings.TrimSpace(state.ModelID.Peek())
+		}
+		opts := collectVisibleOptions(browseAgent, query, showAllModels.Peek(), activeID, state.Models.Peek())
 		switch key {
 		case ui.KeyDown:
 			if len(opts) == 0 {
@@ -2497,6 +2536,60 @@ func renderModelPickerPopover(
 				}
 			})
 		}
+		ui.Dynamic(func() {
+			dynCT := dockChatTokensGet(t, state)
+			if !hasPreferredSubset(browsingAgent.Get(), state.Models.Get()) {
+				return
+			}
+			tip := t.T(i18n.KeyChatShowAllModels)
+			if showAllModels.Get() {
+				tip = t.T(i18n.KeyChatShowPreferredModels)
+			}
+			toggleAll := func() {
+				showAllModels.Set(!showAllModels.Peek())
+				highlightedIdx.Set(0)
+				kbNav.Set(false)
+			}
+			toggleBtn := ui.Row().Role(ui.RoleButton).Label("Toggle all models").Tooltip(tip).KeepFocus().Focusable().Style(
+				s.Height(22),
+				s.Padding(0, 7),
+				s.Radius(ChatRadiusSM),
+				s.NoShrink(true),
+				s.Align(s.Center),
+				s.Cursor(s.CursorPointer),
+				s.Pressed(s.Scale(0.97)),
+				kit.ButtonPressMotion(),
+				dynCT.focusRingAttr(),
+				s.Dynamic(func() s.Attr {
+					if showAllModels.Get() {
+						return s.Of(
+							s.Background(dynCT.PrimaryFill),
+							s.TextColor(dynCT.PrimaryOnFill),
+							s.Hover(s.Background(dynCT.PrimaryHoverFill)),
+						)
+					}
+					return s.Of(
+						s.Background(dynCT.SecondaryFill),
+						s.TextColor(dynCT.MutedInk),
+						s.Hover(s.Background(dynCT.SecondaryHoverFill), s.TextColor(dynCT.StrongInk)),
+					)
+				}),
+			)
+			toggleBtn.OnClick(toggleAll)
+			toggleBtn.OnKey(func(ev ui.KeyEvent) bool {
+				if ev.Mods == 0 && (ev.Key == ui.KeyEnter || ev.Key == ui.KeySpace) {
+					toggleAll()
+					return true
+				}
+				return false
+			})
+			toggleBtn.Children(func() {
+				ui.Text(t.T(i18n.KeyChatModelsAll)).Style(
+					dynCT.sansStyle(dynCT.CaptionSize, s.Medium),
+					s.NoWrap(true),
+				)
+			})
+		})
 		dockIconButton(ct, icons.Refresh, 13, 24, ChatRadiusSM, "Refresh models", t.T(i18n.KeyChatRefreshModels), func() {
 			if actions != nil {
 				actions.RefreshModels(browsingAgent.Peek(), true)
@@ -2540,6 +2633,7 @@ func renderModelPickerPopover(
 					)
 					tab.OnClick(func() {
 						browsingAgent.Set(agentID)
+						showAllModels.Set(false)
 						if modelFilter.Peek() != "" {
 							modelFilter.Set("")
 						}
@@ -2624,7 +2718,11 @@ func renderModelPickerPopover(
 
 				query := strings.ToLower(strings.TrimSpace(modelFilter.Get()))
 				activeID := strings.TrimSpace(state.ModelID.Get())
-				opts := collectVisibleOptions(browseAgent, query, state.Models.Get())
+				keepActiveID := ""
+				if browseAgent == activeAgent {
+					keepActiveID = activeID
+				}
+				opts := collectVisibleOptions(browseAgent, query, showAllModels.Get(), keepActiveID, state.Models.Get())
 				if len(opts) == 0 && query != "" {
 					ui.Text(t.T(i18n.KeyChatNoMatchingModels)).Style(
 						dynCT.sansStyle(dynCT.UISize, s.Regular),

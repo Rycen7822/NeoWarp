@@ -84,6 +84,7 @@ const (
 	KeyChatMainAgent                      Key = "chat.main_agent"
 	KeyChatMessageUnavailable             Key = "chat.message_unavailable"
 	KeyChatModelSwitched                  Key = "chat.model_switched"
+	KeyChatModelsAll                      Key = "chat.models_all"
 	KeyChatMoveDown                       Key = "chat.move_down"
 	KeyChatMoveUp                         Key = "chat.move_up"
 	KeyChatNeedsYouD                      Key = "chat.needs_you_d"
@@ -135,8 +136,10 @@ const (
 	KeyChatSendAll                        Key = "chat.send_all"
 	KeyChatSeriesD                        Key = "chat.series_d"
 	KeyChatShow                           Key = "chat.show"
+	KeyChatShowAllModels                  Key = "chat.show_all_models"
 	KeyChatShowFullOutput                 Key = "chat.show_full_output"
 	KeyChatShowMore                       Key = "chat.show_more"
+	KeyChatShowPreferredModels            Key = "chat.show_preferred_models"
 	KeyChatSkill                          Key = "chat.skill"
 	KeyChatSkip                           Key = "chat.skip"
 	KeyChatSteer                          Key = "chat.steer"
@@ -375,6 +378,7 @@ func init() {
 		KeyChatMainAgent:                      {en: "Main agent", zh: "主智能体"},
 		KeyChatMessageUnavailable:             {en: "Message unavailable", zh: "消息不可用"},
 		KeyChatModelSwitched:                  {en: "Model switched", zh: "已切换模型"},
+		KeyChatModelsAll:                      {en: "All", zh: "全部"},
 		KeyChatMoveDown:                       {en: "Move down", zh: "下移"},
 		KeyChatMoveUp:                         {en: "Move up", zh: "上移"},
 		KeyChatNeedsYouD:                      {en: "Needs you (%d)", zh: "待处理 (%d)"},
@@ -429,8 +433,10 @@ func init() {
 		KeyChatSendAll:                    {en: "Send all", zh: "全部发送"},
 		KeyChatSeriesD:                    {en: "Series %d", zh: "序列 %d"},
 		KeyChatShow:                       {en: "Show", zh: "查看"},
+		KeyChatShowAllModels:              {en: "Show all models", zh: "切换到全部模型"},
 		KeyChatShowFullOutput:             {en: "Show full output", zh: "显示完整输出"},
 		KeyChatShowMore:                   {en: "Show more", zh: "展开更多"},
+		KeyChatShowPreferredModels:        {en: "Show preferred models only", zh: "仅显示优先模型"},
 		KeyChatSkill:                      {en: "Skill", zh: "技能"},
 		KeyChatSkip:                       {en: "Skip", zh: "跳过"},
 		KeyChatSteer:                      {en: "Steer", zh: "插队"},

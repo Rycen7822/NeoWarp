@@ -916,6 +916,7 @@ func modelChoicesFromCatalogEntry(agent string, entry catalog.Entry) []chatui.Mo
 			Efforts:       append([]string(nil), m.Efforts...),
 			DefaultEffort: m.DefaultEffort,
 			SupportsFast:  m.SupportsFast,
+			Preferred:     m.Preferred,
 		})
 	}
 	return choices

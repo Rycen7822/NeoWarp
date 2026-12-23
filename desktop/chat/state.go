@@ -427,6 +427,7 @@ type ModelChoice struct {
 	Efforts       []string
 	DefaultEffort string
 	SupportsFast  bool
+	Preferred     bool
 }
 
 func DefaultAgentChoices() []string {

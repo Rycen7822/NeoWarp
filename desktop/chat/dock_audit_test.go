@@ -827,3 +827,52 @@ func TestEffortLabelMatchesSliderWhenSavedEffortUnsupported(t *testing.T) {
 		t.Fatalf("expected effort footer label to resolve to default 'High', got: %s", texts)
 	}
 }
+
+func TestModelPickerDefaultsToPreferredSubsetAndTogglesAllModels(t *testing.T) {
+	state := NewSessionState("s-pref-models", "Preferred Models")
+	state.AgentID.Set("pi")
+	state.AgentLabel.Set("Pi")
+	state.ModelID.Set("")
+	state.ModelLabel.Set("Default")
+	state.ModelsAgent.Set("pi")
+	state.Models.Set([]ModelChoice{
+		{AgentID: "pi", ModelID: "kimi-coding/k3", ModelLabel: "Kimi K3", Preferred: true},
+		{AgentID: "pi", ModelID: "openai/gpt-6.2-sol", ModelLabel: "GPT-6.2 Sol", Preferred: true},
+		{AgentID: "pi", ModelID: "google-ai-ultra/gemini-3.5-flash-lite", ModelLabel: "Gemini 3.5 Flash-Lite", Preferred: false},
+	})
+	state.ModelPickerOpen.Set(true)
+
+	tt := ui.NewTester(func() {
+		ChatView(ChatViewProps{Tokens: auditDockTokens(), State: state})
+	}, 960, 720)
+	defer tt.Close()
+	tt.Frame()
+
+	initial := strings.Join(tt.Texts(), "\n")
+	if !strings.Contains(initial, "Kimi K3") || !strings.Contains(initial, "GPT-6.2 Sol") {
+		t.Fatalf("expected preferred models visible by default: %s", initial)
+	}
+	if strings.Contains(initial, "Gemini 3.5 Flash-Lite") {
+		t.Fatalf("non-preferred model must be hidden before toggling All: %s", initial)
+	}
+
+	if err := tt.Click("Toggle all models"); err != nil {
+		t.Fatalf("click Toggle all models: %v", err)
+	}
+	tt.Frame()
+
+	expanded := strings.Join(tt.Texts(), "\n")
+	if !strings.Contains(expanded, "Gemini 3.5 Flash-Lite") {
+		t.Fatalf("non-preferred model must appear after toggling All: %s", expanded)
+	}
+
+	if err := tt.Click("Toggle all models"); err != nil {
+		t.Fatalf("click Toggle all models to restore preferred view: %v", err)
+	}
+	tt.Frame()
+
+	restored := strings.Join(tt.Texts(), "\n")
+	if strings.Contains(restored, "Gemini 3.5 Flash-Lite") {
+		t.Fatalf("non-preferred model must hide again after toggling back: %s", restored)
+	}
+}

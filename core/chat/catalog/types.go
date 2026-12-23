@@ -45,6 +45,7 @@ type ModelInfo struct {
 	DefaultEffort string            `json:"default_effort,omitempty"`
 	SupportsFast  bool              `json:"supports_fast,omitempty"`
 	DefaultFast   bool              `json:"default_fast,omitempty"`
+	Preferred     bool              `json:"preferred,omitempty"`
 	ContextWindow int               `json:"context_window,omitempty"`
 	Metadata      map[string]string `json:"metadata,omitempty"`
 }
