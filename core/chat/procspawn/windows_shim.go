@@ -21,6 +21,8 @@ const (
 	defaultWinPathExt  = ".COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH;.MSC"
 	// MaxWindowsCmdLineChars is cmd.exe's documented 8,191-character command line ceiling.
 	MaxWindowsCmdLineChars = 8191
+	// EnvPathPrepend prepends platform-separated directories onto child PATH on both host and WSL2.
+	EnvPathPrepend = "NEOWARP_PATH_PREPEND"
 )
 
 var (
@@ -459,6 +461,10 @@ func resolveLaunch(
 		return resolveWSLLaunch(spec, program, args, baseEnv)
 	}
 	env := OverlayEnv(baseEnv, spec.EnvOverlay, spec.EnvToDelete, ci)
+	if prepend := strings.TrimSpace(spec.EnvOverlay[EnvPathPrepend]); prepend != "" {
+		env = prependPathEntries(env, prepend, goos)
+		env = OverlayEnv(env, nil, []string{EnvPathPrepend}, ci)
+	}
 
 	if goos != "windows" {
 		env = withSiblingNodeOnPath(program, env, goos, isFile)
@@ -505,6 +511,49 @@ func resolveLaunch(
 
 	env = withSiblingNodeOnPath(program, env, goos, isFile)
 	return ResolvedLaunch{Program: program, Args: args, Dir: spec.Dir, Env: env}, nil
+}
+
+func prependPathEntries(env []string, prepend, goos string) []string {
+	sep := ":"
+	ci := false
+	if goos == "windows" {
+		sep = ";"
+		ci = true
+	}
+	var add []string
+	for _, entry := range strings.Split(prepend, sep) {
+		if trimmed := strings.TrimSpace(entry); trimmed != "" {
+			add = append(add, trimmed)
+		}
+	}
+	if len(add) == 0 {
+		return env
+	}
+	existing, _ := EnvLookup(env, "PATH", ci)
+	var merged []string
+	seen := make(map[string]struct{}, len(add)+8)
+	push := func(v string) {
+		v = strings.TrimSpace(v)
+		if v == "" {
+			return
+		}
+		k := v
+		if ci {
+			k = strings.ToLower(v)
+		}
+		if _, ok := seen[k]; ok {
+			return
+		}
+		seen[k] = struct{}{}
+		merged = append(merged, v)
+	}
+	for _, a := range add {
+		push(a)
+	}
+	for _, e := range strings.Split(existing, sep) {
+		push(e)
+	}
+	return OverlayEnv(env, map[string]string{"PATH": strings.Join(merged, sep)}, nil, ci)
 }
 
 func resolveWSLLaunch(spec LaunchSpec, program string, args []string, baseEnv []string) (ResolvedLaunch, error) {

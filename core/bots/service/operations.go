@@ -275,6 +275,9 @@ func (s *Service) CreateBot(ctx context.Context, params rpcv1.BotCreateParams) (
 		Model:                params.Model,
 		Effort:               params.Effort,
 		PermissionMode:       params.PermissionMode,
+		EnvID:                params.EnvID,
+		WorkingDir:           params.WorkingDir,
+		RuntimeEnv:           params.RuntimeEnv,
 		AllowWorkerApprovals: params.AllowWorkerApprovals,
 		LookAroundEnabled:    params.LookAroundEnabled,
 		TidyUpEnabled:        params.TidyUpEnabled,
@@ -357,6 +360,9 @@ func (s *Service) UpdateBot(ctx context.Context, params rpcv1.BotUpdateParams) (
 		Model:                params.Model,
 		Effort:               params.Effort,
 		PermissionMode:       params.PermissionMode,
+		EnvID:                params.EnvID,
+		WorkingDir:           params.WorkingDir,
+		RuntimeEnv:           params.RuntimeEnv,
 		AllowWorkerApprovals: params.AllowWorkerApprovals,
 		CLIHomeOverrides:     params.CLIHomeOverrides,
 		ReplaceCLIOverrides:  params.ReplaceCLIOverrides,
@@ -386,6 +392,9 @@ func (s *Service) UpdateBot(ctx context.Context, params rpcv1.BotUpdateParams) (
 	}
 	if updated.Agent != prev.Agent || updated.PermissionMode != prev.PermissionMode {
 		s.syncIdleEmptyBotSessions(ctx, updated)
+	}
+	if updated.EnvID != prev.EnvID || updated.WorkingDir != prev.WorkingDir || updated.RuntimeEnv != prev.RuntimeEnv {
+		s.syncBotSessionsWorkEnv(ctx, updated, updated.EnvID != prev.EnvID)
 	}
 	return updated, nil
 }
@@ -1236,6 +1245,9 @@ func ToBotRecord(b bots.Bot) rpcv1.BotRecord {
 		Effort:               b.Effort,
 		PermissionMode:       b.PermissionMode,
 		Folder:               b.Folder,
+		EnvID:                b.EnvID,
+		WorkingDir:           b.WorkingDir,
+		RuntimeEnv:           b.RuntimeEnv,
 		AllowWorkerApprovals: b.AllowWorkerApprovals,
 		CLIHomeOverrides:     b.CLIHomeOverrides,
 		Paused:               b.Paused,

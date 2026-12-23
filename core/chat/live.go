@@ -775,8 +775,13 @@ func (s *Service) openOrGetLiveSession(
 	var launchEnv map[string]string
 	if s.opts.ResolveSessionLaunch != nil {
 		ov := s.opts.ResolveSessionLaunch(ctx, in.Session, wantProvider)
-		if cleanCWD := strings.TrimSpace(ov.CWD); cleanCWD != "" && wslDistro == "" {
+		if cleanDistro := strings.TrimSpace(ov.WSLDistro); cleanDistro != "" {
+			wslDistro = cleanDistro
+		}
+		if cleanCWD := strings.TrimSpace(ov.CWD); cleanCWD != "" {
 			cwd = cleanCWD
+		} else if ov.ClearCWD {
+			cwd = ""
 		}
 		if cleanHome := strings.TrimSpace(ov.AccountHome); cleanHome != "" {
 			accountHome = cleanHome
@@ -787,6 +792,9 @@ func (s *Service) openOrGetLiveSession(
 		if len(ov.Env) > 0 {
 			launchEnv = ov.Env
 		}
+	}
+	if wslDistro != "" && cwd != "" && !strings.HasPrefix(cwd, "/") {
+		cwd = ""
 	}
 	cmd, env := liveSessionEndpointConfig(wantProvider, accountHome)
 	if len(launchEnv) > 0 {
@@ -881,6 +889,22 @@ func (s *Service) ReopenSessionRuntime(sessionID string) {
 	s.liveMu.Unlock()
 	if s.prompts != nil {
 		s.prompts.ReopenSession(sid)
+	}
+}
+
+// ResetLiveSession closes any cached live adapter process for sessionID without
+// closing the persisted chat session so the next turn launches with fresh overrides.
+func (s *Service) ResetLiveSession(sessionID string) {
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return
+	}
+	s.liveMu.Lock()
+	entry := s.liveSessions[sid]
+	delete(s.liveSessions, sid)
+	s.liveMu.Unlock()
+	if entry != nil && entry.session != nil {
+		_ = entry.session.Close(context.Background())
 	}
 }
 

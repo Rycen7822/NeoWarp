@@ -1877,6 +1877,13 @@ func (s *Service) ListModels(ctx context.Context, req ListModelsRequest) (catalo
 		}
 	}
 	wslDistro = resolveWSLDistro(envID, wslDistro)
+	var probeOverrides ModelProbeOverrides
+	if s.opts.ResolveModelProbe != nil {
+		probeOverrides = s.opts.ResolveModelProbe(ctx, req)
+		if wslDistro == "" && strings.TrimSpace(probeOverrides.WSLDistro) != "" {
+			wslDistro = strings.TrimSpace(probeOverrides.WSLDistro)
+		}
+	}
 	scopeKey := strings.TrimSpace(req.ScopeKey)
 	if scopeKey == "" {
 		scopeKey = agentKind
@@ -1888,7 +1895,7 @@ func (s *Service) ListModels(ctx context.Context, req ListModelsRequest) (catalo
 		authHeader := strings.TrimSpace(req.AuthHeader)
 		authToken := strings.TrimSpace(req.AuthToken)
 		if s.opts.ResolveModelProbe != nil {
-			ov := s.opts.ResolveModelProbe(ctx, req)
+			ov := probeOverrides
 			savedEP := strings.TrimSpace(ov.Endpoint)
 			sameEndpoint := endpoint == "" || strings.EqualFold(endpoint, savedEP)
 			if endpoint == "" {

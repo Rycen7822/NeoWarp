@@ -1516,3 +1516,93 @@ func TestPiBotSettingsConstrainsPermissionsToFullAccess(t *testing.T) {
 	}
 	assertBotsReactiveClean(t, tt)
 }
+
+func TestBotWizardAndSettingsWorkEnvFlow(t *testing.T) {
+	var created CreateBotRequest
+	var saved BotSettingsData
+	var discovered []string
+
+	mod := NewModule(&CallbackActions{
+		OnCreateBot: func(req CreateBotRequest) { created = req },
+		OnSaveBotSettings: func(data BotSettingsData) {
+			saved = data
+		},
+		OnDiscoverRuntimeEnvs: func(envID, wd string) {
+			discovered = append(discovered, envID+"|"+wd)
+		},
+	})
+	mod.State.WorkEnvs.Set([]BotEnvOption{
+		{ID: "wsl:Ubuntu-24.04", Label: "WSL2 · Ubuntu-24.04", Detail: "Running"},
+	})
+	mod.State.RuntimeEnvs.Set([]BotRuntimeEnvOption{
+		{Spec: "conda:ml", Kind: "conda", Label: "conda: ml", Detail: "/home/xu/miniconda3/envs/ml"},
+		{Spec: "uv:/home/xu/proj/.venv", Kind: "uv", Label: "uv (.venv)", Detail: "/home/xu/proj/.venv"},
+	})
+
+	ttWiz := ui.NewTester(func() {
+		CreationWizardView(WizardProps{Tokens: testBotsTokens(), Module: mod})
+	}, 580, 900)
+	defer ttWiz.Close()
+	ttWiz.Frame()
+
+	draft := mod.State.ensureWizardDraft(BuiltInTemplates())
+	draft.name.Set("ML Helper")
+	draft.envID.Set("wsl:Ubuntu-24.04")
+	draft.workingDir.Set("/home/xu/proj")
+	draft.runtimeEnv.Set("conda:ml")
+	ttWiz.Frame()
+
+	if err := ttWiz.Click("Submit new bot"); err != nil {
+		t.Fatalf("submit wizard: %v", err)
+	}
+	ttWiz.Frame()
+	if created.EnvID != "wsl:Ubuntu-24.04" || created.WorkingDir != "/home/xu/proj" || created.RuntimeEnv != "conda:ml" {
+		t.Fatalf("wizard CreateBotRequest work env = %+v", created)
+	}
+
+	mod.State.SelectedBotID.Set("bot-env")
+	mod.State.SettingsOpen.Set(true)
+	mod.State.SettingsPage.Set("root")
+	mod.State.Settings.Set(BotSettingsData{
+		BotID:      "bot-env",
+		Name:       "ML Helper",
+		Agent:      "pi",
+		EnvID:      "wsl:Ubuntu-24.04",
+		WorkingDir: "/home/xu/proj",
+		RuntimeEnv: "conda:ml",
+	})
+
+	ttSet := ui.NewTester(func() {
+		SettingsView(SettingsProps{Tokens: testBotsTokens(), Module: mod})
+	}, 520, 860)
+	defer ttSet.Close()
+	ttSet.Frame()
+
+	if err := ttSet.Click("Settings Working Environment"); err != nil {
+		t.Fatalf("open Working Environment settings page: %v", err)
+	}
+	ttSet.Frame()
+	if mod.State.SettingsPage.Peek() != "environment" {
+		t.Fatalf("SettingsPage = %q, want environment", mod.State.SettingsPage.Peek())
+	}
+	if len(discovered) == 0 || discovered[len(discovered)-1] != "wsl:Ubuntu-24.04|/home/xu/proj" {
+		t.Fatalf("expected DiscoverRuntimeEnvs on open, got %v", discovered)
+	}
+
+	if err := ttSet.Click("Select bot runtime environment"); err != nil {
+		t.Fatalf("open runtime env dropdown: %v", err)
+	}
+	ttSet.Frame()
+	if err := ttSet.Click("uv (.venv)"); err != nil {
+		t.Fatalf("select uv (.venv): %v", err)
+	}
+	ttSet.Frame()
+	if err := ttSet.Click("Save bot working environment"); err != nil {
+		t.Fatalf("save bot working environment: %v", err)
+	}
+	ttSet.Frame()
+	if saved.EnvID != "wsl:Ubuntu-24.04" || saved.WorkingDir != "/home/xu/proj" || saved.RuntimeEnv != "uv:/home/xu/proj/.venv" {
+		t.Fatalf("saved BotSettingsData work env = %+v", saved)
+	}
+	assertBotsReactiveClean(t, ttSet)
+}

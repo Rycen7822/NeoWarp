@@ -9,6 +9,9 @@ type BotRecord struct {
 	Effort               string            `json:"effort,omitempty"`
 	PermissionMode       string            `json:"permission_mode"`
 	Folder               string            `json:"folder"`
+	EnvID                string            `json:"env_id,omitempty"`
+	WorkingDir           string            `json:"working_dir,omitempty"`
+	RuntimeEnv           string            `json:"runtime_env,omitempty"`
 	AllowWorkerApprovals bool              `json:"allow_worker_approvals"`
 	CLIHomeOverrides     map[string]string `json:"cli_home_overrides,omitempty"`
 	AGUIHasAuthToken     bool              `json:"agui_has_auth_token,omitempty"`
@@ -90,6 +93,9 @@ type BotCreateParams struct {
 	Model                string            `json:"model,omitempty"`
 	Effort               string            `json:"effort,omitempty"`
 	PermissionMode       string            `json:"permission_mode,omitempty"`
+	EnvID                string            `json:"env_id,omitempty"`
+	WorkingDir           string            `json:"working_dir,omitempty"`
+	RuntimeEnv           string            `json:"runtime_env,omitempty"`
 	AllowWorkerApprovals bool              `json:"allow_worker_approvals,omitempty"`
 	LookAroundEnabled    bool              `json:"look_around_enabled,omitempty"`
 	TidyUpEnabled        bool              `json:"tidy_up_enabled,omitempty"`
@@ -113,6 +119,9 @@ type BotUpdateParams struct {
 	Model                *string           `json:"model,omitempty"`
 	Effort               *string           `json:"effort,omitempty"`
 	PermissionMode       *string           `json:"permission_mode,omitempty"`
+	EnvID                *string           `json:"env_id,omitempty"`
+	WorkingDir           *string           `json:"working_dir,omitempty"`
+	RuntimeEnv           *string           `json:"runtime_env,omitempty"`
 	AllowWorkerApprovals *bool             `json:"allow_worker_approvals,omitempty"`
 	CLIHomeOverrides     map[string]string `json:"cli_home_overrides,omitempty"`
 	ReplaceCLIOverrides  bool              `json:"replace_cli_overrides,omitempty"`
@@ -580,4 +589,22 @@ type BotMemoryUndoParams struct {
 
 type BotMemoryUndoResult struct {
 	Undone bool `json:"undone"`
+}
+
+type BotEnvDiscoverParams struct {
+	EnvID      string `json:"env_id,omitempty"`
+	WorkingDir string `json:"working_dir,omitempty"`
+}
+
+type BotRuntimeEnvOption struct {
+	Spec   string `json:"spec"`
+	Kind   string `json:"kind"`
+	Label  string `json:"label"`
+	Detail string `json:"detail,omitempty"`
+}
+
+type BotEnvDiscoverResult struct {
+	EnvID       string                `json:"env_id,omitempty"`
+	WorkingDir  string                `json:"working_dir,omitempty"`
+	RuntimeEnvs []BotRuntimeEnvOption `json:"runtime_envs"`
 }

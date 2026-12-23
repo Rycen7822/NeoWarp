@@ -281,6 +281,9 @@ type BotSettingsData struct {
 	AGUIHasAuthToken     bool
 	AGUIAuthToken        string
 	ClearAGUIAuthToken   bool
+	EnvID                string
+	WorkingDir           string
+	RuntimeEnv           string
 	AllowWorkerApprovals bool
 	LookAroundEnabled    bool
 	LookAroundSchedule   string
@@ -399,6 +402,9 @@ type CreateBotRequest struct {
 	Agent          string
 	Model          string
 	Effort         string
+	EnvID          string
+	WorkingDir     string
+	RuntimeEnv     string
 	AGUIEndpoint   string
 	AGUIAuthHeader string
 	AGUIAuthToken  string
@@ -408,9 +414,23 @@ type CreateBotRequest struct {
 	ImportSource   string
 }
 
+type BotEnvOption struct {
+	ID     string
+	Label  string
+	Detail string
+}
+
+type BotRuntimeEnvOption struct {
+	Spec   string
+	Kind   string
+	Label  string
+	Detail string
+}
+
 type BotModelsRequest struct {
 	Agent      string
 	BotID      string
+	EnvID      string
 	Endpoint   string
 	AuthHeader string
 	AuthToken  string
@@ -518,6 +538,8 @@ type BotActions interface {
 	OpenDigestEntry(entry DigestEntry)
 	RequestBotModels(agent string)
 	RequestBotModelsWithProbe(req BotModelsRequest)
+	RefreshWorkEnvs()
+	DiscoverRuntimeEnvs(envID, workingDir string)
 	RefreshImportSources(customPath string)
 	BrowseFolder(title string, onPicked func(path string))
 }
@@ -568,6 +590,8 @@ type CallbackActions struct {
 	OnOpenDigestEntry           func(entry DigestEntry)
 	OnRequestBotModels          func(agent string)
 	OnRequestBotModelsWithProbe func(req BotModelsRequest)
+	OnRefreshWorkEnvs           func()
+	OnDiscoverRuntimeEnvs       func(envID, workingDir string)
 	OnRefreshImportSources      func(customPath string)
 	OnBrowseFolder              func(title string, onPicked func(path string))
 }
@@ -879,6 +903,18 @@ func (a *CallbackActions) RequestBotModelsWithProbe(req BotModelsRequest) {
 	a.RequestBotModels(req.Agent)
 }
 
+func (a *CallbackActions) RefreshWorkEnvs() {
+	if a != nil && a.OnRefreshWorkEnvs != nil {
+		a.OnRefreshWorkEnvs()
+	}
+}
+
+func (a *CallbackActions) DiscoverRuntimeEnvs(envID, workingDir string) {
+	if a != nil && a.OnDiscoverRuntimeEnvs != nil {
+		a.OnDiscoverRuntimeEnvs(envID, workingDir)
+	}
+}
+
 func (a *CallbackActions) RefreshImportSources(customPath string) {
 	if a != nil && a.OnRefreshImportSources != nil {
 		a.OnRefreshImportSources(customPath)
@@ -897,6 +933,9 @@ type wizardDraftState struct {
 	agent          *ui.Signal[string]
 	model          *ui.Signal[string]
 	effort         *ui.Signal[string]
+	envID          *ui.Signal[string]
+	workingDir     *ui.Signal[string]
+	runtimeEnv     *ui.Signal[string]
 	aguiEndpoint   *ui.Signal[string]
 	aguiAuthHeader *ui.Signal[string]
 	aguiAuthToken  *ui.Signal[string]
@@ -910,33 +949,37 @@ type wizardDraftState struct {
 }
 
 type State struct {
-	Bots              *ui.Signal[[]BotSummary]
-	SelectedBotID     *ui.Signal[string]
-	CollapsedBots     *ui.Set[string]
-	NeedsYou          *ui.Signal[[]NeedRow]
-	NeedsExpanded     *ui.Signal[bool]
-	WorkItems         *ui.Signal[[]WorkItemView]
-	ActiveItemID      *ui.Signal[string]
-	UpNext            *ui.Signal[[]UpNextSuggestion]
-	LookAroundRunning *ui.Signal[bool]
-	Upcoming          *ui.Signal[[]UpcomingAutomation]
-	SettingsOpen      *ui.Signal[bool]
-	SettingsPage      *ui.Signal[string]
-	Settings          *ui.Signal[BotSettingsData]
-	SettingsLoading   *ui.Signal[bool]
-	Models            *ui.Signal[[]BotModelOption]
-	ModelsAgent       *ui.Signal[string]
-	ModelsLoading     *ui.Signal[bool]
-	ModelsNotice      *ui.Signal[string]
-	WizardOpen        *ui.Signal[bool]
-	ImportSources     *ui.Signal[[]ImportSourceOption]
-	ImportPlan        *ui.Signal[*ImportPlanSummary]
-	Kickoff           *ui.Signal[KickoffState]
-	ChiefOfStaff      *ui.Signal[ChiefOfStaffDigest]
-	ChiefOfStaffOpen  *ui.Signal[bool]
-	NowTick           *ui.Signal[time.Time]
-	Notice            *ui.Signal[string]
-	ExpandedProposals *ui.Set[string]
+	Bots               *ui.Signal[[]BotSummary]
+	SelectedBotID      *ui.Signal[string]
+	CollapsedBots      *ui.Set[string]
+	NeedsYou           *ui.Signal[[]NeedRow]
+	NeedsExpanded      *ui.Signal[bool]
+	WorkItems          *ui.Signal[[]WorkItemView]
+	ActiveItemID       *ui.Signal[string]
+	UpNext             *ui.Signal[[]UpNextSuggestion]
+	LookAroundRunning  *ui.Signal[bool]
+	Upcoming           *ui.Signal[[]UpcomingAutomation]
+	SettingsOpen       *ui.Signal[bool]
+	SettingsPage       *ui.Signal[string]
+	Settings           *ui.Signal[BotSettingsData]
+	SettingsLoading    *ui.Signal[bool]
+	Models             *ui.Signal[[]BotModelOption]
+	ModelsAgent        *ui.Signal[string]
+	ModelsLoading      *ui.Signal[bool]
+	ModelsNotice       *ui.Signal[string]
+	WorkEnvs           *ui.Signal[[]BotEnvOption]
+	RuntimeEnvs        *ui.Signal[[]BotRuntimeEnvOption]
+	RuntimeEnvsLoading *ui.Signal[bool]
+	RuntimeEnvsKey     *ui.Signal[string]
+	WizardOpen         *ui.Signal[bool]
+	ImportSources      *ui.Signal[[]ImportSourceOption]
+	ImportPlan         *ui.Signal[*ImportPlanSummary]
+	Kickoff            *ui.Signal[KickoffState]
+	ChiefOfStaff       *ui.Signal[ChiefOfStaffDigest]
+	ChiefOfStaffOpen   *ui.Signal[bool]
+	NowTick            *ui.Signal[time.Time]
+	Notice             *ui.Signal[string]
+	ExpandedProposals  *ui.Set[string]
 
 	DeleteBotModal  *ui.Signal[*DeleteBotModalState]
 	DeleteChatModal *ui.Signal[*DeleteChatModalState]
@@ -1053,6 +1096,9 @@ func (s *State) ensureWizardDraft(templates []BotTemplate) *wizardDraftState {
 		agent:          ui.NewSignal("codex"),
 		model:          ui.NewSignal(""),
 		effort:         ui.NewSignal(""),
+		envID:          ui.NewSignal(""),
+		workingDir:     ui.NewSignal(""),
+		runtimeEnv:     ui.NewSignal(""),
 		aguiEndpoint:   ui.NewSignal(""),
 		aguiAuthHeader: ui.NewSignal(""),
 		aguiAuthToken:  ui.NewSignal(""),
@@ -1076,38 +1122,42 @@ func (s *State) ResetWizardDraft() {
 
 func NewState() *State {
 	return &State{
-		Bots:              ui.NewSignalFunc[[]BotSummary](nil, nil),
-		SelectedBotID:     ui.NewSignal(""),
-		CollapsedBots:     ui.NewSet[string](),
-		NeedsYou:          ui.NewSignalFunc[[]NeedRow](nil, nil),
-		NeedsExpanded:     ui.NewSignal(false),
-		WorkItems:         ui.NewSignalFunc[[]WorkItemView](nil, nil),
-		ActiveItemID:      ui.NewSignal(""),
-		UpNext:            ui.NewSignalFunc[[]UpNextSuggestion](nil, nil),
-		LookAroundRunning: ui.NewSignal(false),
-		Upcoming:          ui.NewSignalFunc[[]UpcomingAutomation](nil, nil),
-		SettingsOpen:      ui.NewSignal(false),
-		SettingsPage:      ui.NewSignal("root"),
-		Settings:          ui.NewSignalFunc(BotSettingsData{}, nil),
-		SettingsLoading:   ui.NewSignal(false),
-		Models:            ui.NewSignalFunc[[]BotModelOption](nil, nil),
-		ModelsAgent:       ui.NewSignal(""),
-		ModelsLoading:     ui.NewSignal(false),
-		ModelsNotice:      ui.NewSignal(""),
-		WizardOpen:        ui.NewSignal(false),
-		ImportSources:     ui.NewSignalFunc[[]ImportSourceOption](nil, nil),
-		ImportPlan:        ui.NewSignal[*ImportPlanSummary](nil),
-		Kickoff:           ui.NewSignal(KickoffState{}),
-		ChiefOfStaff:      ui.NewSignalFunc(ChiefOfStaffDigest{}, nil),
-		ChiefOfStaffOpen:  ui.NewSignal(false),
-		NowTick:           ui.NewSignal(time.Now()),
-		Notice:            ui.NewSignal(""),
-		ExpandedProposals: ui.NewSet[string](),
-		DeleteBotModal:    ui.NewSignal[*DeleteBotModalState](nil),
-		DeleteChatModal:   ui.NewSignal[*DeleteChatModalState](nil),
-		RenameModal:       ui.NewSignal[*RenameModalState](nil),
-		ScheduleModal:     ui.NewSignal[*ScheduleModalState](nil),
-		ToolModal:         ui.NewSignal[*ToolModalState](nil),
+		Bots:               ui.NewSignalFunc[[]BotSummary](nil, nil),
+		SelectedBotID:      ui.NewSignal(""),
+		CollapsedBots:      ui.NewSet[string](),
+		NeedsYou:           ui.NewSignalFunc[[]NeedRow](nil, nil),
+		NeedsExpanded:      ui.NewSignal(false),
+		WorkItems:          ui.NewSignalFunc[[]WorkItemView](nil, nil),
+		ActiveItemID:       ui.NewSignal(""),
+		UpNext:             ui.NewSignalFunc[[]UpNextSuggestion](nil, nil),
+		LookAroundRunning:  ui.NewSignal(false),
+		Upcoming:           ui.NewSignalFunc[[]UpcomingAutomation](nil, nil),
+		SettingsOpen:       ui.NewSignal(false),
+		SettingsPage:       ui.NewSignal("root"),
+		Settings:           ui.NewSignalFunc(BotSettingsData{}, nil),
+		SettingsLoading:    ui.NewSignal(false),
+		Models:             ui.NewSignalFunc[[]BotModelOption](nil, nil),
+		ModelsAgent:        ui.NewSignal(""),
+		ModelsLoading:      ui.NewSignal(false),
+		ModelsNotice:       ui.NewSignal(""),
+		WorkEnvs:           ui.NewSignalFunc[[]BotEnvOption](nil, nil),
+		RuntimeEnvs:        ui.NewSignalFunc[[]BotRuntimeEnvOption](nil, nil),
+		RuntimeEnvsLoading: ui.NewSignal(false),
+		RuntimeEnvsKey:     ui.NewSignal(""),
+		WizardOpen:         ui.NewSignal(false),
+		ImportSources:      ui.NewSignalFunc[[]ImportSourceOption](nil, nil),
+		ImportPlan:         ui.NewSignal[*ImportPlanSummary](nil),
+		Kickoff:            ui.NewSignal(KickoffState{}),
+		ChiefOfStaff:       ui.NewSignalFunc(ChiefOfStaffDigest{}, nil),
+		ChiefOfStaffOpen:   ui.NewSignal(false),
+		NowTick:            ui.NewSignal(time.Now()),
+		Notice:             ui.NewSignal(""),
+		ExpandedProposals:  ui.NewSet[string](),
+		DeleteBotModal:     ui.NewSignal[*DeleteBotModalState](nil),
+		DeleteChatModal:    ui.NewSignal[*DeleteChatModalState](nil),
+		RenameModal:        ui.NewSignal[*RenameModalState](nil),
+		ScheduleModal:      ui.NewSignal[*ScheduleModalState](nil),
+		ToolModal:          ui.NewSignal[*ToolModalState](nil),
 	}
 }
 

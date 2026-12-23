@@ -90,8 +90,13 @@ func (s *Service) ListCommands(ctx context.Context, req ListCommandsRequest) (Li
 			}
 			if s.opts.ResolveSessionLaunch != nil {
 				ov := s.opts.ResolveSessionLaunch(ctx, sess, providerKind)
-				if cwd == "" {
+				if wslDistro == "" && strings.TrimSpace(ov.WSLDistro) != "" {
+					wslDistro = strings.TrimSpace(ov.WSLDistro)
+				}
+				if strings.TrimSpace(ov.CWD) != "" {
 					cwd = strings.TrimSpace(ov.CWD)
+				} else if ov.ClearCWD {
+					cwd = ""
 				}
 				if accountKey == "" {
 					accountKey = strings.TrimSpace(ov.AccountHome)
@@ -99,7 +104,10 @@ func (s *Service) ListCommands(ctx context.Context, req ListCommandsRequest) (Li
 			}
 		}
 	}
-	if cwd == "" {
+	if wslDistro != "" && cwd != "" && !strings.HasPrefix(cwd, "/") {
+		cwd = ""
+	}
+	if cwd == "" && wslDistro == "" {
 		cwd = strings.TrimSpace(s.opts.RepoRoot)
 	}
 	if providerKind == "" {

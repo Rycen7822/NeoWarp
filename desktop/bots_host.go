@@ -11,6 +11,7 @@ import (
 	"time"
 	"weak"
 
+	corebots "github.com/Rycen7822/NeoWarp/core/bots"
 	bothome "github.com/Rycen7822/NeoWarp/core/bots/home"
 	coreprojects "github.com/Rycen7822/NeoWarp/core/projects"
 	"github.com/Rycen7822/NeoWarp/core/workspace"
@@ -495,8 +496,8 @@ func (sh *Shell) openBotChatTab(botID, chatID, title string, focus, hydrate bool
 		if rec, ok := sh.cachedBotRecord(cleanBot); ok {
 			permRaw = rec.PermissionMode
 			effortRaw = rec.Effort
-			if strings.TrimSpace(rec.Folder) != "" {
-				sh.setChatSessionBinding(sessID, tabWorkspaceBinding{WorkspaceDir: strings.TrimSpace(rec.Folder)})
+			if b := botTabWorkspaceBinding(rec); b.EnvID != "" || b.WorkspaceDir != "" {
+				sh.setChatSessionBinding(sessID, b)
 			}
 		} else if mod := sh.wb.ade.BotsModule(); mod != nil {
 			if st := mod.State.Settings.Peek(); st.BotID == cleanBot {
@@ -602,6 +603,38 @@ func (sh *Shell) formatBotChatTabTitle(
 		}
 	}
 	return loc
+}
+
+func botTabWorkspaceBinding(rec rpcv1.BotRecord) tabWorkspaceBinding {
+	envID := strings.TrimSpace(rec.EnvID)
+	wd := corebots.EffectiveWorkingDir(envID, rec.WorkingDir, rec.Folder)
+	return tabWorkspaceBinding{
+		EnvID:        envID,
+		WorkspaceDir: wd,
+	}
+}
+
+func (sh *Shell) syncBotChatTabBindings(rec rpcv1.BotRecord) {
+	if sh == nil || strings.TrimSpace(rec.ID) == "" {
+		return
+	}
+	sh.cacheBotRecord(rec)
+	binding := botTabWorkspaceBinding(rec)
+	prefix := "bot-" + strings.TrimSpace(rec.ID) + "-"
+	activeChatID := strings.TrimSpace(sh.ActiveChatTabID())
+	activeUpdated := false
+	for _, tab := range sh.chatTabs.Peek() {
+		if !strings.HasPrefix(tab.SessionID, prefix) {
+			continue
+		}
+		sh.setChatSessionBinding(tab.SessionID, binding)
+		if tab.ID == activeChatID {
+			activeUpdated = true
+		}
+	}
+	if activeUpdated {
+		sh.syncActiveContextFromCurrentTab(false)
+	}
 }
 
 func (sh *Shell) cachedBotIDForSession(sessID string) string {

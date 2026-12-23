@@ -50,13 +50,18 @@ func (s *Service) CreateSession(ctx context.Context, params rpcv1.BotSessionCrea
 		}
 	}
 
-	wsDir := strings.TrimSpace(bot.Folder)
-	if wsDir == "" {
+	wsDir := bots.EffectiveWorkingDir(bot.EnvID, bot.WorkingDir, bot.Folder)
+	if _, isWSL := bots.ParseWSLDistro(bot.EnvID); isWSL {
+		if wsDir == "" {
+			wsDir = "."
+		}
+	} else if wsDir == "" {
 		wsDir = strings.TrimSpace(params.WorkspaceDir)
 	}
 	if wsDir == "" {
 		wsDir = "."
 	}
+	envID := strings.TrimSpace(bot.EnvID)
 	provider := strings.TrimSpace(bot.Agent)
 	if provider == "" {
 		provider = "codex"
@@ -72,16 +77,18 @@ func (s *Service) CreateSession(ctx context.Context, params rpcv1.BotSessionCrea
 
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO chat_sessions (
-			id, workspace_dir, provider_kind, claim_status, title, created_at, updated_at
-		) VALUES (?, ?, ?, 'idle', ?, ?, ?)
+			id, env_id, workspace_dir, provider_kind, claim_status, title, created_at, updated_at
+		) VALUES (?, ?, ?, ?, 'idle', ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
+			env_id = excluded.env_id,
+			workspace_dir = excluded.workspace_dir,
 			title = CASE WHEN excluded.title <> '' THEN excluded.title ELSE chat_sessions.title END,
 			provider_session_id = CASE WHEN chat_sessions.closed_at IS NOT NULL THEN '' ELSE chat_sessions.provider_session_id END,
 			provider_handoff_json = CASE WHEN chat_sessions.closed_at IS NOT NULL THEN '' ELSE chat_sessions.provider_handoff_json END,
 			closed_at = NULL,
 			claim_status = CASE WHEN chat_sessions.claim_status = 'closed' THEN 'idle' ELSE chat_sessions.claim_status END,
 			updated_at = excluded.updated_at`,
-		sessionID, wsDir, provider, title, now, now,
+		sessionID, envID, wsDir, provider, title, now, now,
 	); err != nil {
 		return rpcv1.BotSessionRecord{}, err
 	}
@@ -639,4 +646,37 @@ func (s *Service) syncIdleEmptyBotSessions(ctx context.Context, bot bots.Bot) {
 		}
 	}
 	_ = tx.Commit()
+}
+
+func (s *Service) syncBotSessionsWorkEnv(ctx context.Context, bot bots.Bot, envChanged bool) {
+	if s == nil || s.db == nil || strings.TrimSpace(bot.ID) == "" {
+		return
+	}
+	wsDir := bots.EffectiveWorkingDir(bot.EnvID, bot.WorkingDir, bot.Folder)
+	if wsDir == "" {
+		wsDir = "."
+	}
+	now := time.Now().UTC().Format(botScheduleTSFormat)
+	legacyPrefix := "bot-" + bot.ID + "-%"
+	query := `
+		UPDATE chat_sessions
+		SET env_id = ?, workspace_dir = ?, updated_at = ?
+		WHERE closed_at IS NULL
+		  AND claim_status <> 'closed'
+		  AND (
+			EXISTS (SELECT 1 FROM bot_sessions bs WHERE bs.bot_id = ? AND bs.chat_session_id = chat_sessions.id)
+			OR id LIKE ?
+		  )`
+	if envChanged {
+		query = `
+		UPDATE chat_sessions
+		SET env_id = ?, workspace_dir = ?, provider_session_id = '', updated_at = ?
+		WHERE closed_at IS NULL
+		  AND claim_status <> 'closed'
+		  AND (
+			EXISTS (SELECT 1 FROM bot_sessions bs WHERE bs.bot_id = ? AND bs.chat_session_id = chat_sessions.id)
+			OR id LIKE ?
+		  )`
+	}
+	_, _ = s.db.ExecContext(ctx, query, strings.TrimSpace(bot.EnvID), wsDir, now, bot.ID, legacyPrefix)
 }

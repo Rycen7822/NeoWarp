@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	corebots "github.com/Rycen7822/NeoWarp/core/bots"
 	chatui "github.com/Rycen7822/NeoWarp/desktop/chat"
 	"github.com/Rycen7822/NeoWarp/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/desktop/kit"
@@ -28,6 +29,10 @@ func SettingsView(props SettingsProps) ui.Element {
 	agentSig := ui.NewSignal(initData.Agent)
 	modelSig := ui.NewSignal(initData.Model)
 	effortSig := ui.NewSignal(initData.Effort)
+	envSig := ui.NewSignal(initData.EnvID)
+	workingDirSig := ui.NewSignal(initData.WorkingDir)
+	runtimeEnvSig := ui.NewSignal(initData.RuntimeEnv)
+	customRuntimeSig := ui.NewSignal(false)
 	aguiEndpointSig := ui.NewSignal(initData.AGUIEndpoint)
 	aguiHeaderSig := ui.NewSignal(initData.AGUIAuthHeader)
 	aguiTokenSig := ui.NewSignal("")
@@ -45,6 +50,10 @@ func SettingsView(props SettingsProps) ui.Element {
 		agentSig.Set(data.Agent)
 		modelSig.Set(data.Model)
 		effortSig.Set(data.Effort)
+		envSig.Set(data.EnvID)
+		workingDirSig.Set(data.WorkingDir)
+		runtimeEnvSig.Set(data.RuntimeEnv)
+		customRuntimeSig.Set(false)
 		aguiEndpointSig.Set(data.AGUIEndpoint)
 		aguiHeaderSig.Set(data.AGUIAuthHeader)
 		aguiTokenSig.Set("")
@@ -67,6 +76,9 @@ func SettingsView(props SettingsProps) ui.Element {
 		syncDraftField(agentSig, lastSynced.Agent, data.Agent)
 		syncDraftField(modelSig, lastSynced.Model, data.Model)
 		syncDraftField(effortSig, lastSynced.Effort, data.Effort)
+		syncDraftField(envSig, lastSynced.EnvID, data.EnvID)
+		syncDraftField(workingDirSig, lastSynced.WorkingDir, data.WorkingDir)
+		syncDraftField(runtimeEnvSig, lastSynced.RuntimeEnv, data.RuntimeEnv)
 		syncDraftField(aguiEndpointSig, lastSynced.AGUIEndpoint, data.AGUIEndpoint)
 		syncDraftField(aguiHeaderSig, lastSynced.AGUIAuthHeader, data.AGUIAuthHeader)
 		if data.AGUIHasAuthToken != lastSynced.AGUIHasAuthToken {
@@ -175,6 +187,11 @@ func SettingsView(props SettingsProps) ui.Element {
 						agentSig, modelSig, effortSig,
 						aguiEndpointSig, aguiHeaderSig, aguiTokenSig, aguiClearTokenSig,
 					)
+				case "environment":
+					renderSettingsEnvironmentPage(
+						t, mod, rollback, data,
+						envSig, workingDirSig, runtimeEnvSig, customRuntimeSig,
+					)
 				case "permissions":
 					renderSettingsPermissionsPage(t, mod, rollback, data)
 				case "cli-homes":
@@ -279,6 +296,9 @@ func botSettingsScalarEqual(a, b BotSettingsData) bool {
 		a.Agent == b.Agent &&
 		a.Model == b.Model &&
 		a.Effort == b.Effort &&
+		a.EnvID == b.EnvID &&
+		a.WorkingDir == b.WorkingDir &&
+		a.RuntimeEnv == b.RuntimeEnv &&
 		a.PermissionMode == b.PermissionMode &&
 		a.CodexHome == b.CodexHome &&
 		a.PiAgentDir == b.PiAgentDir &&
@@ -485,8 +505,17 @@ func renderSettingsRootPage(
 						Endpoint: strings.TrimSpace(data.AGUIEndpoint),
 					})
 				} else {
-					mod.actions().RequestBotModels(data.Agent)
+					mod.actions().RequestBotModelsWithProbe(BotModelsRequest{
+						Agent: data.Agent,
+						BotID: data.BotID,
+						EnvID: data.EnvID,
+					})
 				}
+			})
+			settingsRow(t, "Working Environment", t.T(i18n.KeyBotsWorkEnv), workEnvSummary(t, data), false, func() {
+				mod.State.SettingsPage.Set("environment")
+				mod.actions().RefreshWorkEnvs()
+				mod.actions().DiscoverRuntimeEnvs(data.EnvID, data.WorkingDir)
 			})
 			settingsRow(t, "Permissions & Worker Approvals", t.T(i18n.KeyBotsPermissionsWorkerApprovals), permSummary, false, func() {
 				mod.State.SettingsPage.Set("permissions")
@@ -686,7 +715,11 @@ func renderSettingsAgentPage(
 							next.Effort = ""
 							next.PermissionMode = effectiveBotPermissionMode(choice, next.PermissionMode)
 						})
-						mod.actions().RequestBotModels(choice)
+						mod.actions().RequestBotModelsWithProbe(BotModelsRequest{
+							Agent: choice,
+							BotID: data.BotID,
+							EnvID: data.EnvID,
+						})
 					},
 				})
 			})
@@ -711,7 +744,12 @@ func renderSettingsAgentPage(
 					probeAGUI(true)
 					return
 				}
-				mod.actions().RequestBotModels(curAg)
+				mod.actions().RequestBotModelsWithProbe(BotModelsRequest{
+					Agent: curAg,
+					BotID: data.BotID,
+					EnvID: data.EnvID,
+					Force: true,
+				})
 			})
 		})
 
@@ -771,6 +809,91 @@ func renderSettingsAgentPage(
 					Variant:  kit.ButtonPrimary,
 					Disabled: !dirty,
 					OnClick:  saveAgent,
+				})
+			})
+		})
+	})
+}
+
+func renderSettingsEnvironmentPage(
+	t kit.Tokens,
+	mod *Module,
+	rollback *settingsRollbackState,
+	data BotSettingsData,
+	envSig, workingDirSig, runtimeEnvSig *ui.Signal[string],
+	customRuntimeSig *ui.Signal[bool],
+) {
+	p := t.Palette
+	saveWorkEnv := func() {
+		nextEnv, err := corebots.NormalizeEnvID(envSig.Peek())
+		if err != nil {
+			mod.State.Notice.Set(err.Error())
+			return
+		}
+		nextWD, err := corebots.NormalizeWorkingDir(nextEnv, workingDirSig.Peek())
+		if err != nil {
+			mod.State.Notice.Set(err.Error())
+			return
+		}
+		nextRT, err := corebots.NormalizeRuntimeEnv(runtimeEnvSig.Peek())
+		if err != nil {
+			mod.State.Notice.Set(err.Error())
+			return
+		}
+		mod.State.Notice.Set("")
+		envSig.Set(nextEnv)
+		workingDirSig.Set(nextWD)
+		runtimeEnvSig.Set(nextRT)
+		updateBotSettings(mod, rollback, func(next *BotSettingsData) {
+			next.EnvID = nextEnv
+			next.WorkingDir = nextWD
+			next.RuntimeEnv = nextRT
+		})
+	}
+
+	ui.Column().Style(s.Width(s.Fill), s.Gap(14)).Children(func() {
+		renderBotWorkEnvFields(workEnvFieldsProps{
+			Tokens:        t,
+			Module:        mod,
+			EnvSig:        envSig,
+			WorkingDirSig: workingDirSig,
+			RuntimeEnvSig: runtimeEnvSig,
+			CustomModeSig: customRuntimeSig,
+			OnSubmit:      saveWorkEnv,
+			ShowDesc:      true,
+		})
+
+		ui.Text(t.T(i18n.KeyBotsWorkEnvRestartNote)).Style(
+			kit.ApplyUIFont(t.UIFont),
+			s.FontSize(max(kit.CompactFontSize(t.UIFont)-1, kit.MicroFontMinSize)),
+			s.TextColor(kit.Color(p.TextSub)),
+		)
+
+		ui.Dynamic(func() {
+			dirty := strings.TrimSpace(envSig.Get()) != data.EnvID ||
+				strings.TrimSpace(workingDirSig.Get()) != data.WorkingDir ||
+				strings.TrimSpace(runtimeEnvSig.Get()) != data.RuntimeEnv
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+				if dirty {
+					kit.Badge(kit.BadgeProps{Tokens: t, Text: t.T(i18n.KeyBotsUnsavedChanges), Tone: kit.BadgeWarning})
+				}
+				ui.Spacer()
+				if dirty {
+					actionChip(t, t.T(i18n.KeyBotsDiscardChanges), "Discard work env edits", chipNeutral, func() {
+						envSig.Set(data.EnvID)
+						workingDirSig.Set(data.WorkingDir)
+						runtimeEnvSig.Set(data.RuntimeEnv)
+						customRuntimeSig.Set(false)
+						mod.actions().DiscoverRuntimeEnvs(data.EnvID, data.WorkingDir)
+					})
+				}
+				kit.Button(kit.ButtonProps{
+					Tokens:   t,
+					Text:     t.T(i18n.KeyBotsSaveWorkEnv),
+					Label:    "Save bot working environment",
+					Variant:  kit.ButtonPrimary,
+					Disabled: !dirty,
+					OnClick:  saveWorkEnv,
 				})
 			})
 		})
@@ -1377,6 +1500,8 @@ func settingsPageTitle(t kit.Tokens, page string) string {
 	switch page {
 	case "agent":
 		return t.T(i18n.KeyBotsAgentModel)
+	case "environment":
+		return t.T(i18n.KeyBotsWorkEnv)
 	case "permissions":
 		return t.T(i18n.KeyBotsPermissions)
 	case "cli-homes":

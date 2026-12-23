@@ -651,8 +651,10 @@ func (sh *Shell) hydrateChatHistoryForBotAsync(sess *chatui.SessionState, botID 
 		if err := client.Call(ctx, rpcv1.MethodBotGet, rpcv1.BotIDParams{BotID: cleanBotID}, &rec); err == nil && rec.ID != "" {
 			sh.cacheBotRecord(rec)
 			botRec = &rec
-			if strings.TrimSpace(rec.Folder) != "" {
-				sh.setChatSessionBinding(sess.SessionID, tabWorkspaceBinding{WorkspaceDir: strings.TrimSpace(rec.Folder)})
+			if b := botTabWorkspaceBinding(rec); b.EnvID != "" || b.WorkspaceDir != "" {
+				sh.setChatSessionBinding(sess.SessionID, b)
+				syncedRec := rec
+				sh.postUI(func() { sh.syncBotChatTabBindings(syncedRec) })
 			}
 		}
 	}

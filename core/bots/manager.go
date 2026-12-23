@@ -21,6 +21,7 @@ const (
 	tsFormat        = "2006-01-02T15:04:05.000000000Z"
 	botSelectPrefix = `
 		SELECT id, slug, name, agent, model, effort, permission_mode, folder,
+		       env_id, working_dir, runtime_env,
 		       allow_worker_approvals, cli_home_overrides_json, paused,
 		       look_around_enabled, tidy_up_enabled, skill_learning_enabled,
 		       template_id, created_at, updated_at
@@ -44,6 +45,9 @@ type Bot struct {
 	Effort               string            `json:"effort,omitempty"`
 	PermissionMode       string            `json:"permission_mode"`
 	Folder               string            `json:"folder"`
+	EnvID                string            `json:"env_id,omitempty"`
+	WorkingDir           string            `json:"working_dir,omitempty"`
+	RuntimeEnv           string            `json:"runtime_env,omitempty"`
 	AllowWorkerApprovals bool              `json:"allow_worker_approvals"`
 	CLIHomeOverrides     map[string]string `json:"cli_home_overrides,omitempty"`
 	Paused               bool              `json:"paused"`
@@ -62,6 +66,9 @@ type CreateRequest struct {
 	Model                string
 	Effort               string
 	PermissionMode       string
+	EnvID                string
+	WorkingDir           string
+	RuntimeEnv           string
 	AllowWorkerApprovals bool
 	LookAroundEnabled    bool
 	TidyUpEnabled        bool
@@ -77,6 +84,9 @@ type UpdateRequest struct {
 	Model                *string
 	Effort               *string
 	PermissionMode       *string
+	EnvID                *string
+	WorkingDir           *string
+	RuntimeEnv           *string
 	AllowWorkerApprovals *bool
 	CLIHomeOverrides     map[string]string
 	ReplaceCLIOverrides  bool
@@ -141,6 +151,19 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (Bot, error) {
 		}
 	}
 
+	envID, err := NormalizeEnvID(req.EnvID)
+	if err != nil {
+		return Bot{}, err
+	}
+	workingDir, err := NormalizeWorkingDir(envID, req.WorkingDir)
+	if err != nil {
+		return Bot{}, err
+	}
+	runtimeEnv, err := NormalizeRuntimeEnv(req.RuntimeEnv)
+	if err != nil {
+		return Bot{}, err
+	}
+
 	soul := req.Soul
 	name := strings.TrimSpace(req.Name)
 	templateID := strings.TrimSpace(req.TemplateID)
@@ -185,6 +208,9 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (Bot, error) {
 		Effort:               strings.TrimSpace(req.Effort),
 		PermissionMode:       perm,
 		Folder:               folder,
+		EnvID:                envID,
+		WorkingDir:           workingDir,
+		RuntimeEnv:           runtimeEnv,
 		AllowWorkerApprovals: req.AllowWorkerApprovals,
 		CLIHomeOverrides:     overrides,
 		Paused:               false,
@@ -208,12 +234,14 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (Bot, error) {
 	_, err = m.db.ExecContext(ctx, `
 		INSERT INTO bots (
 			id, slug, name, agent, model, effort, permission_mode, folder,
+			env_id, working_dir, runtime_env,
 			allow_worker_approvals, cli_home_overrides_json, paused,
 			look_around_enabled, tidy_up_enabled, skill_learning_enabled,
 			template_id, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)`,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)`,
 		bot.ID, bot.Slug, bot.Name, bot.Agent, bot.Model, bot.Effort,
-		bot.PermissionMode, bot.Folder, boolToInt(bot.AllowWorkerApprovals),
+		bot.PermissionMode, bot.Folder, bot.EnvID, bot.WorkingDir, bot.RuntimeEnv,
+		boolToInt(bot.AllowWorkerApprovals),
 		overridesJSON, boolToInt(bot.LookAroundEnabled), boolToInt(bot.TidyUpEnabled),
 		boolToInt(bot.SkillLearningEnabled), bot.TemplateID, ts, ts,
 	)
@@ -294,6 +322,34 @@ func (m *Manager) Update(ctx context.Context, botID string, req UpdateRequest) (
 	if strings.EqualFold(strings.TrimSpace(bot.Agent), "pi") {
 		bot.PermissionMode = "full-access"
 	}
+	if req.EnvID != nil {
+		nextEnv, err := NormalizeEnvID(*req.EnvID)
+		if err != nil {
+			return Bot{}, err
+		}
+		bot.EnvID = nextEnv
+		if req.WorkingDir == nil && bot.WorkingDir != "" {
+			if normWD, err := NormalizeWorkingDir(bot.EnvID, bot.WorkingDir); err == nil {
+				bot.WorkingDir = normWD
+			} else {
+				bot.WorkingDir = ""
+			}
+		}
+	}
+	if req.WorkingDir != nil {
+		nextWD, err := NormalizeWorkingDir(bot.EnvID, *req.WorkingDir)
+		if err != nil {
+			return Bot{}, err
+		}
+		bot.WorkingDir = nextWD
+	}
+	if req.RuntimeEnv != nil {
+		nextRuntime, err := NormalizeRuntimeEnv(*req.RuntimeEnv)
+		if err != nil {
+			return Bot{}, err
+		}
+		bot.RuntimeEnv = nextRuntime
+	}
 	if req.AllowWorkerApprovals != nil {
 		bot.AllowWorkerApprovals = *req.AllowWorkerApprovals
 	}
@@ -324,11 +380,13 @@ func (m *Manager) Update(ctx context.Context, botID string, req UpdateRequest) (
 	_, err = m.db.ExecContext(ctx, `
 		UPDATE bots
 		SET name = ?, agent = ?, model = ?, effort = ?, permission_mode = ?,
+		    env_id = ?, working_dir = ?, runtime_env = ?,
 		    allow_worker_approvals = ?, cli_home_overrides_json = ?, paused = ?,
 		    look_around_enabled = ?, tidy_up_enabled = ?, skill_learning_enabled = ?,
 		    updated_at = ?
 		WHERE id = ?`,
 		bot.Name, bot.Agent, bot.Model, bot.Effort, bot.PermissionMode,
+		bot.EnvID, bot.WorkingDir, bot.RuntimeEnv,
 		boolToInt(bot.AllowWorkerApprovals), overridesJSON, boolToInt(bot.Paused),
 		boolToInt(bot.LookAroundEnabled), boolToInt(bot.TidyUpEnabled),
 		boolToInt(bot.SkillLearningEnabled), bot.UpdatedAt.Format(tsFormat), bot.ID,
@@ -388,6 +446,9 @@ func (b Bot) homeConfig() home.BotConfig {
 		Slug:                 b.Slug,
 		Name:                 b.Name,
 		Agent:                b.Agent,
+		EnvID:                b.EnvID,
+		WorkingDir:           b.WorkingDir,
+		RuntimeEnv:           b.RuntimeEnv,
 		AllowWorkerApprovals: b.AllowWorkerApprovals,
 		CLIHomeOverrides:     cloneStringMap(b.CLIHomeOverrides),
 		TemplateID:           b.TemplateID,
@@ -447,7 +508,8 @@ func scanBot(s rowScanner) (Bot, error) {
 	var overridesRaw, createdRaw, updatedRaw string
 	err := s.Scan(
 		&b.ID, &b.Slug, &b.Name, &b.Agent, &b.Model, &b.Effort,
-		&b.PermissionMode, &b.Folder, &allowInt, &overridesRaw,
+		&b.PermissionMode, &b.Folder, &b.EnvID, &b.WorkingDir, &b.RuntimeEnv,
+		&allowInt, &overridesRaw,
 		&pausedInt, &lookAroundInt, &tidyUpInt, &skillLearningInt,
 		&b.TemplateID, &createdRaw, &updatedRaw,
 	)

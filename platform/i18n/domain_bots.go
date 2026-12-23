@@ -254,6 +254,25 @@ const (
 	KeyBotsAguiProbeSignedOut        Key = "bots.agui_probe_signed_out"
 	KeyBotsAguiProbeConnectedN       Key = "bots.agui_probe_connected_n"
 	KeyBotsSaveAgent                 Key = "bots.save_agent"
+	KeyBotsWorkEnv                   Key = "bots.work_env"
+	KeyBotsExecutionTarget           Key = "bots.execution_target"
+	KeyBotsLocalWindows              Key = "bots.local_windows"
+	KeyBotsLocalMacOS                Key = "bots.local_macos"
+	KeyBotsLocalLinux                Key = "bots.local_linux"
+	KeyBotsWorkingDir                Key = "bots.working_dir"
+	KeyBotsWorkingDirLocalHint       Key = "bots.working_dir_local_hint"
+	KeyBotsWorkingDirWSLHint         Key = "bots.working_dir_wsl_hint"
+	KeyBotsWorkingDirDesc            Key = "bots.working_dir_desc"
+	KeyBotsRuntimeEnv                Key = "bots.runtime_env"
+	KeyBotsRuntimeEnvNone            Key = "bots.runtime_env_none"
+	KeyBotsRuntimeEnvCustom          Key = "bots.runtime_env_custom"
+	KeyBotsRuntimeEnvPlaceholder     Key = "bots.runtime_env_placeholder"
+	KeyBotsRuntimeEnvHint            Key = "bots.runtime_env_hint"
+	KeyBotsRuntimeEnvScan            Key = "bots.runtime_env_scan"
+	KeyBotsSaveWorkEnv               Key = "bots.save_work_env"
+	KeyBotsDefaultFolder             Key = "bots.default_folder"
+	KeyBotsDefaultWSLHome            Key = "bots.default_wsl_home"
+	KeyBotsWorkEnvRestartNote        Key = "bots.work_env_restart_note"
 )
 
 func init() {
@@ -534,5 +553,33 @@ func init() {
 		KeyBotsAguiProbeSignedOut:  {en: "Authentication failed (HTTP 401/403). Check auth header and token.", zh: "认证失败（HTTP 401/403），请检查认证请求头与令牌。"},
 		KeyBotsAguiProbeConnectedN: {en: "Loaded %d model(s) from AG-UI endpoint", zh: "已从 AG-UI 端点加载 %d 个模型"},
 		KeyBotsSaveAgent:           {en: "Save agent settings", zh: "保存智能体设置"},
+		KeyBotsWorkEnv:             {en: "Working Environment", zh: "工作环境"},
+		KeyBotsExecutionTarget:     {en: "Execution environment", zh: "运行环境"},
+		KeyBotsLocalWindows:        {en: "Local Windows", zh: "本地 Windows"},
+		KeyBotsLocalMacOS:          {en: "Local macOS", zh: "本地 macOS"},
+		KeyBotsLocalLinux:          {en: "Local Linux", zh: "本地 Linux"},
+		KeyBotsWorkingDir:          {en: "Working directory", zh: "工作路径"},
+		KeyBotsWorkingDirLocalHint: {en: "Default bot folder (or enter local path)", zh: "默认 Bot 目录（或输入本地路径）"},
+		KeyBotsWorkingDirWSLHint:   {en: "Default WSL home (e.g. /home/user/project)", zh: "默认 WSL 主目录（如 /home/user/project）"},
+		KeyBotsWorkingDirDesc: {
+			en: "Commands and file edits run here. SOUL.md, MEMORY.md, and skills remain in the bot's private folder.",
+			zh: "命令执行与文件修改在此目录进行；SOUL.md、MEMORY.md 与技能仍保存在 Bot 私有目录。",
+		},
+		KeyBotsRuntimeEnv:            {en: "Python / runtime environment", zh: "Python / 运行环境"},
+		KeyBotsRuntimeEnvNone:        {en: "None (system default)", zh: "无（使用系统默认）"},
+		KeyBotsRuntimeEnvCustom:      {en: "Custom (conda / uv / venv)...", zh: "自定义（conda / uv / venv）..."},
+		KeyBotsRuntimeEnvPlaceholder: {en: "conda:ml  or  uv:.venv  or  venv:/path/to/.venv", zh: "conda:ml 或 uv:.venv 或 venv:/path/to/.venv"},
+		KeyBotsRuntimeEnvHint: {
+			en: "Injects PATH, CONDA_PREFIX, or VIRTUAL_ENV / UV_PROJECT_ENVIRONMENT into the agent process.",
+			zh: "启动智能体时自动注入 PATH、CONDA_PREFIX 或 VIRTUAL_ENV / UV_PROJECT_ENVIRONMENT。",
+		},
+		KeyBotsRuntimeEnvScan: {en: "Scan", zh: "扫描"},
+		KeyBotsSaveWorkEnv:    {en: "Save working environment", zh: "保存工作环境"},
+		KeyBotsDefaultFolder:  {en: "Default folder", zh: "默认目录"},
+		KeyBotsDefaultWSLHome: {en: "Default WSL home", zh: "WSL 主目录"},
+		KeyBotsWorkEnvRestartNote: {
+			en: "Changes take effect on the next message (existing idle agent process restarts automatically).",
+			zh: "保存后将在下一条消息生效（现有空闲智能体进程会自动以新环境重启）。",
+		},
 	})
 }

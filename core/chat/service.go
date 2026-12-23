@@ -32,13 +32,16 @@ var (
 // SessionLaunchOverrides lets the host attach per-session bot launch context
 // (home dir, preamble, CLI env) without coupling core/chat to bot packages.
 type SessionLaunchOverrides struct {
+	WSLDistro    string
 	CWD          string
+	ClearCWD     bool
 	AccountHome  string
 	Instructions string
 	Env          map[string]string
 }
 
 type ModelProbeOverrides struct {
+	WSLDistro  string
 	Endpoint   string
 	AuthHeader string
 	AuthToken  string

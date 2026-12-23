@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/Rycen7822/NeoWarp/core/bots"
@@ -20,6 +21,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/core/chat/delivery"
 	"github.com/Rycen7822/NeoWarp/core/chat/handoff"
 	chatjournal "github.com/Rycen7822/NeoWarp/core/chat/journal"
+	"github.com/Rycen7822/NeoWarp/core/chat/procspawn"
 	"github.com/Rycen7822/NeoWarp/core/controlspec"
 	"github.com/Rycen7822/NeoWarp/core/mcpserver"
 	"github.com/Rycen7822/NeoWarp/platform/ipc"
@@ -606,6 +608,9 @@ type botLaunchRow struct {
 	name                 string
 	agent                string
 	folder               string
+	envID                string
+	workingDir           string
+	runtimeEnv           string
 	allowWorkerApprovals bool
 	templateID           string
 	cliHomeOverrides     map[string]string
@@ -647,6 +652,9 @@ func (d *Daemon) resolveBotSessionLaunch(
 				Slug:                 bot.slug,
 				Name:                 bot.name,
 				Agent:                bot.agent,
+				EnvID:                bot.envID,
+				WorkingDir:           bot.workingDir,
+				RuntimeEnv:           bot.runtimeEnv,
 				AllowWorkerApprovals: bot.allowWorkerApprovals,
 				TemplateID:           bot.templateID,
 			}, soulText)
@@ -669,6 +677,22 @@ func (d *Daemon) resolveBotSessionLaunch(
 		"NEOWARP_BOT_CLI": botCLI,
 		"NEOWARP_BOT_ID":  bot.id,
 	}
+	wslDistro, isWSL := bots.ParseWSLDistro(bot.envID)
+	cwd := bots.EffectiveWorkingDir(bot.envID, bot.workingDir, folder)
+	if rtEnv, pathPrepend := bots.ResolveRuntimeEnvOverlay(
+		bot.envID, cwd, bot.runtimeEnv, bots.RuntimeEnvDiscoveryOptions{},
+	); len(rtEnv) > 0 || len(pathPrepend) > 0 {
+		for k, v := range rtEnv {
+			env[k] = v
+		}
+		if len(pathPrepend) > 0 {
+			sep := ":"
+			if !isWSL && runtime.GOOS == "windows" {
+				sep = ";"
+			}
+			env[procspawn.EnvPathPrepend] = strings.Join(pathPrepend, sep)
+		}
+	}
 	accountHome := resolveBotCLIHomeOverride(bot.cliHomeOverrides, agent)
 	if strings.EqualFold(strings.TrimSpace(agent), "agui") {
 		ep, hdr, tok := d.resolveBotAGUICredentials(ctx, bot)
@@ -683,7 +707,9 @@ func (d *Daemon) resolveBotSessionLaunch(
 		}
 	}
 	return chat.SessionLaunchOverrides{
-		CWD:          folder,
+		WSLDistro:    wslDistro,
+		CWD:          cwd,
+		ClearCWD:     isWSL && cwd == "",
 		AccountHome:  accountHome,
 		Instructions: instructions,
 		Env:          env,
@@ -705,7 +731,7 @@ func (d *Daemon) resolveBotAGUICredentials(ctx context.Context, bot botLaunchRow
 }
 
 func (d *Daemon) resolveBotModelProbe(ctx context.Context, db *sql.DB, req chat.ListModelsRequest) chat.ModelProbeOverrides {
-	if db == nil || !strings.EqualFold(strings.TrimSpace(req.AgentKind), "agui") {
+	if db == nil {
 		return chat.ModelProbeOverrides{}
 	}
 	var bot botLaunchRow
@@ -719,12 +745,12 @@ func (d *Daemon) resolveBotModelProbe(ctx context.Context, db *sql.DB, req chat.
 	if !ok {
 		return chat.ModelProbeOverrides{}
 	}
-	ep, hdr, tok := d.resolveBotAGUICredentials(ctx, bot)
-	return chat.ModelProbeOverrides{
-		Endpoint:   ep,
-		AuthHeader: hdr,
-		AuthToken:  tok,
+	wslDistro, _ := bots.ParseWSLDistro(bot.envID)
+	out := chat.ModelProbeOverrides{WSLDistro: wslDistro}
+	if strings.EqualFold(strings.TrimSpace(req.AgentKind), "agui") {
+		out.Endpoint, out.AuthHeader, out.AuthToken = d.resolveBotAGUICredentials(ctx, bot)
 	}
+	return out
 }
 
 func resolveBotCLIHomeOverride(overrides map[string]string, agent string) string {
@@ -781,7 +807,8 @@ func lookupBotForSession(ctx context.Context, db *sql.DB, sessionID string) (bot
 	}
 	rows, err := db.QueryContext(
 		ctx,
-		`SELECT id, slug, name, agent, folder, allow_worker_approvals, template_id, cli_home_overrides_json FROM bots`,
+		`SELECT id, slug, name, agent, folder, env_id, working_dir, runtime_env,
+		        allow_worker_approvals, template_id, cli_home_overrides_json FROM bots`,
 	)
 	if err != nil {
 		return botLaunchRow{}, false
@@ -793,7 +820,10 @@ func lookupBotForSession(ctx context.Context, db *sql.DB, sessionID string) (bot
 		var r botLaunchRow
 		var allowInt int
 		var overridesJSON string
-		if err := rows.Scan(&r.id, &r.slug, &r.name, &r.agent, &r.folder, &allowInt, &r.templateID, &overridesJSON); err != nil {
+		if err := rows.Scan(
+			&r.id, &r.slug, &r.name, &r.agent, &r.folder, &r.envID, &r.workingDir, &r.runtimeEnv,
+			&allowInt, &r.templateID, &overridesJSON,
+		); err != nil {
 			continue
 		}
 		r.allowWorkerApprovals = allowInt != 0
@@ -818,10 +848,14 @@ func loadBotLaunchRow(ctx context.Context, db *sql.DB, botID string) (botLaunchR
 	var overridesJSON string
 	err := db.QueryRowContext(
 		ctx,
-		`SELECT id, slug, name, agent, folder, allow_worker_approvals, template_id, cli_home_overrides_json
+		`SELECT id, slug, name, agent, folder, env_id, working_dir, runtime_env,
+		        allow_worker_approvals, template_id, cli_home_overrides_json
 		 FROM bots WHERE id = ? OR slug = ? LIMIT 1`,
 		botID, botID,
-	).Scan(&r.id, &r.slug, &r.name, &r.agent, &r.folder, &allowInt, &r.templateID, &overridesJSON)
+	).Scan(
+		&r.id, &r.slug, &r.name, &r.agent, &r.folder, &r.envID, &r.workingDir, &r.runtimeEnv,
+		&allowInt, &r.templateID, &overridesJSON,
+	)
 	if err != nil {
 		return botLaunchRow{}, false
 	}

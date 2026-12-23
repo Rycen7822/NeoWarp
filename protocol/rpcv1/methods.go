@@ -142,6 +142,7 @@ const (
 	MethodBotSkillsList           = "bot.skills.list"
 	MethodBotMemoryList           = "bot.memory.list"
 	MethodBotMemoryUndo           = "bot.memory.undo"
+	MethodBotEnvDiscover          = "bot.env.discover"
 )
 
 const (

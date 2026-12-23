@@ -55,6 +55,9 @@ type BotConfig struct {
 	Slug                 string            `json:"slug"`
 	Name                 string            `json:"name"`
 	Agent                string            `json:"agent"`
+	EnvID                string            `json:"env_id,omitempty"`
+	WorkingDir           string            `json:"working_dir,omitempty"`
+	RuntimeEnv           string            `json:"runtime_env,omitempty"`
 	AllowWorkerApprovals bool              `json:"allow_worker_approvals,omitempty"`
 	CLIHomeOverrides     map[string]string `json:"cli_home_overrides,omitempty"`
 	TemplateID           string            `json:"template_id,omitempty"`

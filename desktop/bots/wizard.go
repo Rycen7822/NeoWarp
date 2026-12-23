@@ -4,6 +4,7 @@ import (
 	"net/url"
 	"strings"
 
+	corebots "github.com/Rycen7822/NeoWarp/core/bots"
 	"github.com/Rycen7822/NeoWarp/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/desktop/theme"
@@ -31,6 +32,10 @@ func CreationWizardView(props WizardProps) ui.Element {
 	agentSig := draft.agent
 	modelSig := draft.model
 	effortSig := draft.effort
+	envSig := draft.envID
+	workingDirSig := draft.workingDir
+	runtimeEnvSig := draft.runtimeEnv
+	customRuntimeSig := ui.NewSignal(false)
 	aguiEndpointSig := draft.aguiEndpoint
 	aguiHeaderSig := draft.aguiAuthHeader
 	aguiTokenSig := draft.aguiAuthToken
@@ -82,6 +87,24 @@ func CreationWizardView(props WizardProps) ui.Element {
 			errSig.Set(t.T(i18n.KeyBotsAguiEndpointRequired))
 			return
 		}
+		curEnv := ""
+		curWD := ""
+		curRT := ""
+		if !strings.EqualFold(curAgent, "agui") {
+			var verr error
+			if curEnv, verr = corebots.NormalizeEnvID(envSig.Peek()); verr != nil {
+				errSig.Set(verr.Error())
+				return
+			}
+			if curWD, verr = corebots.NormalizeWorkingDir(curEnv, workingDirSig.Peek()); verr != nil {
+				errSig.Set(verr.Error())
+				return
+			}
+			if curRT, verr = corebots.NormalizeRuntimeEnv(runtimeEnvSig.Peek()); verr != nil {
+				errSig.Set(verr.Error())
+				return
+			}
+		}
 		errSig.Set("")
 		var skills []string
 		templateID := ""
@@ -104,6 +127,9 @@ func CreationWizardView(props WizardProps) ui.Element {
 			Agent:          curAgent,
 			Model:          strings.TrimSpace(modelSig.Peek()),
 			Effort:         strings.TrimSpace(effortSig.Peek()),
+			EnvID:          curEnv,
+			WorkingDir:     curWD,
+			RuntimeEnv:     curRT,
 			AGUIEndpoint:   aguiEP,
 			AGUIAuthHeader: strings.TrimSpace(aguiHeaderSig.Peek()),
 			AGUIAuthToken:  strings.TrimSpace(aguiTokenSig.Peek()),
@@ -267,7 +293,10 @@ func CreationWizardView(props WizardProps) ui.Element {
 										mod.State.Models.Set(nil)
 									}
 								} else {
-									mod.actions().RequestBotModels(id)
+									mod.actions().RequestBotModelsWithProbe(BotModelsRequest{
+										Agent: id,
+										EnvID: strings.TrimSpace(envSig.Peek()),
+									})
 								}
 							},
 						})
@@ -316,8 +345,32 @@ func CreationWizardView(props WizardProps) ui.Element {
 							})
 							return
 						}
-						mod.actions().RequestBotModels(curAg)
+						mod.actions().RequestBotModelsWithProbe(BotModelsRequest{
+							Agent: curAg,
+							EnvID: strings.TrimSpace(envSig.Peek()),
+							Force: true,
+						})
 					})
+					if curAg != "agui" {
+						renderBotWorkEnvFields(workEnvFieldsProps{
+							Tokens:        t,
+							Module:        mod,
+							EnvSig:        envSig,
+							WorkingDirSig: workingDirSig,
+							RuntimeEnvSig: runtimeEnvSig,
+							CustomModeSig: customRuntimeSig,
+							OnEnvChanged: func(nextEnvID string) {
+								modelSig.Set("")
+								effortSig.Set("")
+								mod.actions().RequestBotModelsWithProbe(BotModelsRequest{
+									Agent: agentSig.Peek(),
+									EnvID: nextEnvID,
+									Force: true,
+								})
+							},
+							ShowDesc: false,
+						})
+					}
 				})
 
 				ui.Show(func() bool { return modeSig.Get() != "import" }, func() {

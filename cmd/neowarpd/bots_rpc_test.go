@@ -2646,3 +2646,136 @@ func TestBotSessionPermissionAndIdleUpdateSync(t *testing.T) {
 		t.Fatalf("non-empty bot session must not be widened on UpdateBot: provider=%q perm=%q", usedProv, usedPerm)
 	}
 }
+
+func TestDaemonBotWorkEnvLaunchWSLAndUpdateRestartsSession(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	adp := &fakeChatAdapter{}
+	d, err := newDaemonWithOptions(
+		ctx,
+		Config{Stdio: true, DataDir: t.TempDir(), IdleTimeout: 0},
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+		cancel,
+		daemonOptions{
+			EnableLiveAdapters: true,
+			AdapterFactory:     func(string) (adapters.Adapter, error) { return adp, nil },
+		},
+	)
+	if err != nil {
+		t.Fatalf("newDaemonWithOptions: %v", err)
+	}
+	defer d.Close()
+
+	cli := attachTestIPCClient(t, ctx, d, nil)
+
+	var bot rpcv1.BotRecord
+	if err := cli.Call(ctx, rpcv1.MethodBotCreate, rpcv1.BotCreateParams{
+		Slug:       "wsl-runner",
+		Name:       "WSL Runner",
+		Agent:      "pi",
+		EnvID:      "wsl:Ubuntu-24.04",
+		WorkingDir: "/home/xu/project/demo",
+		RuntimeEnv: "uv:.venv",
+	}, &bot); err != nil {
+		t.Fatalf("bot.create: %v", err)
+	}
+	if bot.EnvID != "wsl:Ubuntu-24.04" || bot.WorkingDir != "/home/xu/project/demo" || bot.RuntimeEnv != "uv:.venv" {
+		t.Fatalf("created bot work env = %+v", bot)
+	}
+
+	var sess rpcv1.BotSessionRecord
+	if err := cli.Call(ctx, rpcv1.MethodBotSessionCreate, rpcv1.BotSessionCreateParams{
+		BotID:  bot.ID,
+		ChatID: "default",
+		IsHome: true,
+	}, &sess); err != nil {
+		t.Fatalf("bot.session.create: %v", err)
+	}
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionSend, map[string]any{
+		"session_id": sess.SessionID,
+		"message_id": "m-wsl-1",
+		"text":       "check env",
+	}, nil); err != nil {
+		t.Fatalf("chat.session.send(1): %v", err)
+	}
+
+	waitUntil(t, 3*time.Second, "first WSL bot session opened", func() bool {
+		adp.mu.Lock()
+		defer adp.mu.Unlock()
+		return len(adp.configs) >= 1
+	})
+
+	adp.mu.Lock()
+	firstCfg := adp.configs[0]
+	adp.mu.Unlock()
+	if firstCfg.WSLDistro != "Ubuntu-24.04" || firstCfg.CWD != "/home/xu/project/demo" {
+		t.Fatalf("first launch WSL/CWD = (%q, %q), want (Ubuntu-24.04, /home/xu/project/demo)",
+			firstCfg.WSLDistro, firstCfg.CWD)
+	}
+	if firstCfg.Env["VIRTUAL_ENV"] != "/home/xu/project/demo/.venv" ||
+		firstCfg.Env["UV_PROJECT_ENVIRONMENT"] != "/home/xu/project/demo/.venv" ||
+		firstCfg.Env["NEOWARP_PATH_PREPEND"] != "/home/xu/project/demo/.venv/bin" {
+		t.Fatalf("unexpected uv runtime env overlay: %+v", firstCfg.Env)
+	}
+
+	localWD := t.TempDir()
+	venvDir := filepath.Join(localWD, ".venv")
+	if err := os.MkdirAll(venvDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(venvDir, "pyvenv.cfg"), []byte("home = /usr/bin\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(localWD, "uv.lock"), []byte("version = 1\n"), 0o644)
+
+	var disc rpcv1.BotEnvDiscoverResult
+	if err := cli.Call(ctx, rpcv1.MethodBotEnvDiscover, rpcv1.BotEnvDiscoverParams{
+		EnvID:      "",
+		WorkingDir: localWD,
+	}, &disc); err != nil {
+		t.Fatalf("bot.env.discover: %v", err)
+	}
+	foundUV := false
+	for _, rt := range disc.RuntimeEnvs {
+		if rt.Spec == "uv:"+venvDir {
+			foundUV = true
+		}
+	}
+	if !foundUV {
+		t.Fatalf("bot.env.discover missed local uv .venv: %+v", disc.RuntimeEnvs)
+	}
+
+	emptyEnv := ""
+	nextRT := "uv:.venv"
+	if err := cli.Call(ctx, rpcv1.MethodBotUpdate, rpcv1.BotUpdateParams{
+		BotID:      bot.ID,
+		EnvID:      &emptyEnv,
+		WorkingDir: &localWD,
+		RuntimeEnv: &nextRT,
+	}, &bot); err != nil {
+		t.Fatalf("bot.update(local): %v", err)
+	}
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionSend, map[string]any{
+		"session_id": sess.SessionID,
+		"message_id": "m-local-2",
+		"text":       "check updated env",
+	}, nil); err != nil {
+		t.Fatalf("chat.session.send(2): %v", err)
+	}
+
+	waitUntil(t, 3*time.Second, "restarted local bot session opened", func() bool {
+		adp.mu.Lock()
+		defer adp.mu.Unlock()
+		return len(adp.configs) >= 2
+	})
+
+	adp.mu.Lock()
+	secondCfg := adp.configs[1]
+	adp.mu.Unlock()
+	if secondCfg.WSLDistro != "" || secondCfg.CWD != filepath.Clean(localWD) {
+		t.Fatalf("restarted launch WSL/CWD = (%q, %q), want ('', %q)",
+			secondCfg.WSLDistro, secondCfg.CWD, filepath.Clean(localWD))
+	}
+	if secondCfg.Env["VIRTUAL_ENV"] != venvDir {
+		t.Fatalf("restarted VIRTUAL_ENV = %q, want %q", secondCfg.Env["VIRTUAL_ENV"], venvDir)
+	}
+}

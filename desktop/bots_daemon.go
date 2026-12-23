@@ -11,7 +11,9 @@ import (
 	"sync"
 	"time"
 
+	corebots "github.com/Rycen7822/NeoWarp/core/bots"
 	"github.com/Rycen7822/NeoWarp/core/chat/catalog"
+	coreprojects "github.com/Rycen7822/NeoWarp/core/projects"
 	botsui "github.com/Rycen7822/NeoWarp/desktop/bots"
 	"github.com/Rycen7822/NeoWarp/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/platform/i18n"
@@ -148,6 +150,8 @@ func (a *shellDaemonBotActions) OpenNewBotWizard() {
 		return
 	}
 	a.RequestBotModels("codex")
+	a.RefreshWorkEnvs()
+	a.DiscoverRuntimeEnvs("", "")
 	a.RefreshImportSources("")
 }
 
@@ -268,6 +272,9 @@ func (a *shellDaemonBotActions) runCreateBot(
 				Agent:            agent,
 				Model:            strings.TrimSpace(req.Model),
 				Effort:           strings.TrimSpace(req.Effort),
+				EnvID:            strings.TrimSpace(req.EnvID),
+				WorkingDir:       strings.TrimSpace(req.WorkingDir),
+				RuntimeEnv:       strings.TrimSpace(req.RuntimeEnv),
 				CLIHomeOverrides: overrides,
 				AGUIAuthToken:    strings.TrimSpace(req.AGUIAuthToken),
 				TemplateID:       templateID,
@@ -291,19 +298,25 @@ func (a *shellDaemonBotActions) runCreateBot(
 		return
 	}
 
-	if wsRoot == "" {
-		wsRoot = created.Folder
+	sessionWD := corebots.EffectiveWorkingDir(created.EnvID, created.WorkingDir, created.Folder)
+	if _, isWSL := corebots.ParseWSLDistro(created.EnvID); isWSL {
+		if sessionWD == "" {
+			sessionWD = "."
+		}
+	} else if sessionWD == "" {
+		sessionWD = wsRoot
 	}
 	if err := client.Call(ctx, rpcv1.MethodBotSessionCreate, rpcv1.BotSessionCreateParams{
 		BotID:        created.ID,
 		ChatID:       "default",
-		WorkspaceDir: wsRoot,
+		WorkspaceDir: sessionWD,
 		IsHome:       true,
 	}, nil); err != nil {
 		defaultChatID := "bot-" + created.ID + "-default"
 		_ = client.Call(ctx, rpcv1.MethodChatSessionCreate, map[string]any{
 			"id":            defaultChatID,
-			"workspace_dir": wsRoot,
+			"env_id":        strings.TrimSpace(created.EnvID),
+			"workspace_dir": sessionWD,
 			"provider_kind": created.Agent,
 			"title":         created.Name,
 		}, nil)
@@ -469,6 +482,9 @@ func (a *shellDaemonBotActions) SaveBotSettings(data botsui.BotSettingsData) {
 		model := strings.TrimSpace(data.Model)
 		effort := strings.TrimSpace(data.Effort)
 		perm := strings.TrimSpace(data.PermissionMode)
+		envID := strings.TrimSpace(data.EnvID)
+		workingDir := strings.TrimSpace(data.WorkingDir)
+		runtimeEnv := strings.TrimSpace(data.RuntimeEnv)
 		params := rpcv1.BotUpdateParams{
 			BotID:                data.BotID,
 			Name:                 &name,
@@ -476,6 +492,9 @@ func (a *shellDaemonBotActions) SaveBotSettings(data botsui.BotSettingsData) {
 			Model:                &model,
 			Effort:               &effort,
 			PermissionMode:       &perm,
+			EnvID:                &envID,
+			WorkingDir:           &workingDir,
+			RuntimeEnv:           &runtimeEnv,
 			AllowWorkerApprovals: &data.AllowWorkerApprovals,
 			LookAroundEnabled:    &data.LookAroundEnabled,
 			TidyUpEnabled:        &data.TidyUpEnabled,
@@ -498,6 +517,7 @@ func (a *shellDaemonBotActions) SaveBotSettings(data botsui.BotSettingsData) {
 		}
 		a.refreshBotsAndDetails(ctx, client, updated.ID)
 		a.postBotsUI(nil, func(_ *botsui.Module) {
+			a.sh.syncBotChatTabBindings(updated)
 			a.sh.UpdateBotChatTabTitle(updated.ID, "default", updated.Name)
 		})
 		a.notifyBot(a.sh.T(i18n.KeyShellSavedSettingsFor)+updated.Name, kit.ToastSuccess)
@@ -1107,6 +1127,12 @@ func (a *shellDaemonBotActions) RequestBotModelsWithProbe(req botsui.BotModelsRe
 			"scope_key":  cleanAgent,
 			"agent_kind": cleanAgent,
 		}
+		if envID := strings.TrimSpace(req.EnvID); envID != "" {
+			params["env_id"] = envID
+			if distro, ok := corebots.ParseWSLDistro(envID); ok {
+				params["wsl_distro"] = distro
+			}
+		}
 		if bid := strings.TrimSpace(req.BotID); bid != "" {
 			params["bot_id"] = bid
 		}
@@ -1160,6 +1186,89 @@ func (a *shellDaemonBotActions) RequestBotModelsWithProbe(req botsui.BotModelsRe
 					mod.State.ModelsNotice.Set(strings.TrimSpace(entry.ErrorDetail))
 				}
 			}
+		})
+	}()
+}
+
+func (a *shellDaemonBotActions) RefreshWorkEnvs() {
+	if !a.ready() {
+		return
+	}
+	a.runDaemonAction("", func(ctx context.Context, client *ipc.Client) error {
+		var res struct {
+			Environments []rpcv1.Environment `json:"environments"`
+		}
+		if err := client.Call(ctx, rpcv1.MethodEnvList, nil, &res); err != nil {
+			return nil
+		}
+		opts := make([]botsui.BotEnvOption, 0, len(res.Environments))
+		for _, env := range res.Environments {
+			if env.Kind != coreprojects.EnvKindWSL || strings.TrimSpace(env.WSLDistro) == "" {
+				continue
+			}
+			label := "WSL2 · " + strings.TrimSpace(env.WSLDistro)
+			detail := strings.TrimSpace(env.WSLState)
+			opts = append(opts, botsui.BotEnvOption{
+				ID:     strings.TrimSpace(env.ID),
+				Label:  label,
+				Detail: detail,
+			})
+		}
+		a.postBotsUI(nil, func(mod *botsui.Module) {
+			mod.State.WorkEnvs.Set(opts)
+			a.sh.bumpBots()
+		})
+		return nil
+	})
+}
+
+func (a *shellDaemonBotActions) DiscoverRuntimeEnvs(envID, workingDir string) {
+	if !a.ready() {
+		return
+	}
+	cleanEnv := strings.TrimSpace(envID)
+	cleanWD := strings.TrimSpace(workingDir)
+	wantKey := cleanEnv + "|" + cleanWD
+	a.postBotsUI(nil, func(mod *botsui.Module) {
+		mod.State.RuntimeEnvsKey.Set(wantKey)
+		mod.State.RuntimeEnvsLoading.Set(true)
+	})
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		client, err := a.sh.wb.ade.EnsureDaemonRunning(ctx, nil)
+		if err != nil {
+			a.postBotsUI(nil, func(mod *botsui.Module) {
+				if mod.State.RuntimeEnvsKey.Peek() == wantKey {
+					mod.State.RuntimeEnvsLoading.Set(false)
+				}
+			})
+			return
+		}
+		var res rpcv1.BotEnvDiscoverResult
+		callErr := client.Call(ctx, rpcv1.MethodBotEnvDiscover, rpcv1.BotEnvDiscoverParams{
+			EnvID:      cleanEnv,
+			WorkingDir: cleanWD,
+		}, &res)
+		a.postBotsUI(nil, func(mod *botsui.Module) {
+			if mod.State.RuntimeEnvsKey.Peek() != wantKey {
+				return
+			}
+			mod.State.RuntimeEnvsLoading.Set(false)
+			if callErr != nil {
+				return
+			}
+			opts := make([]botsui.BotRuntimeEnvOption, 0, len(res.RuntimeEnvs))
+			for _, rt := range res.RuntimeEnvs {
+				opts = append(opts, botsui.BotRuntimeEnvOption{
+					Spec:   rt.Spec,
+					Kind:   rt.Kind,
+					Label:  rt.Label,
+					Detail: rt.Detail,
+				})
+			}
+			mod.State.RuntimeEnvs.Set(opts)
+			a.sh.bumpBots()
 		})
 	}()
 }
@@ -2233,6 +2342,9 @@ func buildBotSettingsData(b rpcv1.BotRecord, details daemonBotDetails) botsui.Bo
 		Model:                b.Model,
 		Effort:               b.Effort,
 		PermissionMode:       b.PermissionMode,
+		EnvID:                b.EnvID,
+		WorkingDir:           b.WorkingDir,
+		RuntimeEnv:           b.RuntimeEnv,
 		CodexHome:            b.CLIHomeOverrides["codex"],
 		PiAgentDir:           b.CLIHomeOverrides["pi"],
 		ClaudeConfigDir:      b.CLIHomeOverrides["claude"],

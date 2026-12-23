@@ -280,3 +280,97 @@ func TestManagerPiBotDefaultsToFullAccess(t *testing.T) {
 		t.Fatalf("Update(agent=pi) = (%+v, %v), want full-access", switched, err)
 	}
 }
+
+func TestManagerBotWorkEnvCRUDDiscoveryAndOverlay(t *testing.T) {
+	ctx := context.Background()
+	db := openBotsManagerTestDB(t)
+	now := time.Date(2026, 12, 23, 14, 0, 0, 0, time.UTC)
+	mgr := NewManager(db, filepath.Join(t.TempDir(), "bots"), func() time.Time { return now })
+
+	created, err := mgr.Create(ctx, CreateRequest{
+		Slug:       "wsl-ml",
+		Name:       "WSL ML Bot",
+		Agent:      "pi",
+		EnvID:      "wsl:Ubuntu-24.04",
+		WorkingDir: `\\wsl.localhost\Ubuntu-24.04\home\xu\proj`,
+		RuntimeEnv: "conda:ml",
+	})
+	if err != nil {
+		t.Fatalf("Create(wsl): %v", err)
+	}
+	if created.EnvID != "wsl:Ubuntu-24.04" || created.WorkingDir != "/home/xu/proj" || created.RuntimeEnv != "conda:ml" {
+		t.Fatalf("unexpected created work env: %+v", created)
+	}
+
+	if _, err := mgr.Create(ctx, CreateRequest{
+		Slug:  "bad-env",
+		Agent: "codex",
+		EnvID: "ssh:remote",
+	}); !errors.Is(err, ErrInvalidWorkEnv) {
+		t.Fatalf("invalid env err = %v, want ErrInvalidWorkEnv", err)
+	}
+	if _, err := mgr.Create(ctx, CreateRequest{
+		Slug:       "bad-rt",
+		Agent:      "codex",
+		RuntimeEnv: "poetry:ml",
+	}); !errors.Is(err, ErrInvalidRuntimeEnv) {
+		t.Fatalf("invalid runtime err = %v, want ErrInvalidRuntimeEnv", err)
+	}
+
+	fakeWSLRoot := t.TempDir()
+	projHost := filepath.Join(fakeWSLRoot, "home", "xu", "proj")
+	if err := os.MkdirAll(filepath.Join(projHost, ".venv", "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(projHost, "uv.lock"), []byte("version = 1\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(projHost, ".venv", "pyvenv.cfg"), []byte("home = /usr/bin\n"), 0o644)
+	condaML := filepath.Join(fakeWSLRoot, "home", "xu", "miniconda3", "envs", "ml")
+	if err := os.MkdirAll(filepath.Join(condaML, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(fakeWSLRoot, "home", "xu", "miniconda3", "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(fakeWSLRoot, "home", "xu", "miniconda3", "bin", "conda"), []byte("#!/bin/sh\n"), 0o755)
+
+	opts := RuntimeEnvDiscoveryOptions{WSLRoot: fakeWSLRoot}
+	found := DiscoverRuntimeEnvs("wsl:Ubuntu-24.04", "/home/xu/proj", opts)
+	specs := map[string]bool{}
+	for _, f := range found {
+		specs[f.Spec] = true
+	}
+	if !specs["uv:/home/xu/proj/.venv"] || !specs["conda:ml"] || !specs["conda:base"] {
+		t.Fatalf("WSL discovered runtime envs = %+v", found)
+	}
+
+	cEnv, cPath := ResolveRuntimeEnvOverlay("wsl:Ubuntu-24.04", "/home/xu/proj", "conda:ml", opts)
+	if cEnv["CONDA_DEFAULT_ENV"] != "ml" || cEnv["CONDA_PREFIX"] != "/home/xu/miniconda3/envs/ml" {
+		t.Fatalf("conda overlay = %+v", cEnv)
+	}
+	if len(cPath) != 1 || cPath[0] != "/home/xu/miniconda3/envs/ml/bin" {
+		t.Fatalf("conda path prepend = %v", cPath)
+	}
+
+	uEnv, uPath := ResolveRuntimeEnvOverlay("wsl:Ubuntu-24.04", "/home/xu/proj", "uv:.venv", opts)
+	if uEnv["VIRTUAL_ENV"] != "/home/xu/proj/.venv" || uEnv["UV_PROJECT_ENVIRONMENT"] != "/home/xu/proj/.venv" {
+		t.Fatalf("uv overlay = %+v", uEnv)
+	}
+	if len(uPath) != 1 || uPath[0] != "/home/xu/proj/.venv/bin" {
+		t.Fatalf("uv path prepend = %v", uPath)
+	}
+
+	localEnv := ""
+	localWD := filepath.Join(t.TempDir(), "win-work")
+	localRT := "uv:.venv"
+	updated, err := mgr.Update(ctx, created.ID, UpdateRequest{
+		EnvID:      &localEnv,
+		WorkingDir: &localWD,
+		RuntimeEnv: &localRT,
+	})
+	if err != nil {
+		t.Fatalf("Update(local): %v", err)
+	}
+	if updated.EnvID != "" || updated.WorkingDir != filepath.Clean(localWD) || updated.RuntimeEnv != "uv:.venv" {
+		t.Fatalf("updated work env = %+v", updated)
+	}
+}

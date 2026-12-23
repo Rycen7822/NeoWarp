@@ -15,6 +15,7 @@ const (
 		`[ -r "$f" ] && . "$f" >/dev/null 2>&1; done; printf '%s' "$PATH"); ` +
 		`p=; r="${lp:-$PATH}:"; while [ -n "$r" ]; do d=${r%%:*}; r=${r#*:}; ` +
 		`case "$d" in ""|/mnt/[A-Za-z]|/mnt/[A-Za-z]/*) ;; *) p="${p:+$p:}$d" ;; esac; done; ` +
+		`if [ -n "${NEOWARP_PATH_PREPEND:-}" ]; then p="${NEOWARP_PATH_PREPEND}${p:+:$p}"; unset NEOWARP_PATH_PREPEND; fi; ` +
 		`PATH="$p"; export PATH; exec "$@"`
 	wslStripWindowsMountPathWithCWDScript = `cd "$1" || exit $?; shift; ` + wslStripWindowsMountPathScript
 )

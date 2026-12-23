@@ -112,6 +112,7 @@ func (d *Daemon) registerBotsMethods() {
 	d.server.Register(rpcv1.MethodBotGet, d.handleBotGet)
 	d.registerActiveBot(rpcv1.MethodBotUpdate, d.handleBotUpdate)
 	d.registerActiveBot(rpcv1.MethodBotDelete, d.handleBotDelete)
+	d.server.Register(rpcv1.MethodBotEnvDiscover, d.handleBotEnvDiscover)
 	d.registerActiveBot(rpcv1.MethodBotSessionCreate, d.handleBotSessionCreate)
 	d.server.Register(rpcv1.MethodBotSessionList, rpcOptWrapHandler(withBots, "sessions", (*botsservice.Service).ListSessions))
 	d.registerActiveBot(rpcv1.MethodBotSessionRename, rpcHandler(withBots, (*botsservice.Service).RenameSession))
@@ -246,6 +247,9 @@ func botRecordFromBot(svc *botsservice.Service, b bots.Bot, needs, running int) 
 		Effort:               b.Effort,
 		PermissionMode:       b.PermissionMode,
 		Folder:               b.Folder,
+		EnvID:                b.EnvID,
+		WorkingDir:           b.WorkingDir,
+		RuntimeEnv:           b.RuntimeEnv,
 		AllowWorkerApprovals: b.AllowWorkerApprovals,
 		CLIHomeOverrides:     b.CLIHomeOverrides,
 		AGUIHasAuthToken:     svc != nil && svc.AGUIHasAuthToken(b),
@@ -279,12 +283,55 @@ func (d *Daemon) handleBotUpdate(ctx context.Context, raw json.RawMessage) (any,
 		return nil, err
 	}
 	return d.withBotsService(ctx, func(svc *botsservice.Service) (any, error) {
+		prev, _ := svc.GetBot(ctx, params.BotID)
 		b, err := svc.UpdateBot(ctx, params)
 		if err != nil {
 			return nil, err
 		}
+		if prev.ID != "" && (prev.EnvID != b.EnvID || prev.WorkingDir != b.WorkingDir || prev.RuntimeEnv != b.RuntimeEnv) {
+			if sessions, lerr := svc.ListSessions(ctx, rpcv1.BotSessionListParams{BotID: b.ID}); lerr == nil {
+				d.svcMu.Lock()
+				chatSvc := d.chatSvc
+				d.svcMu.Unlock()
+				if chatSvc != nil {
+					for _, sess := range sessions {
+						chatSvc.ResetLiveSession(sess.SessionID)
+					}
+				}
+			}
+		}
 		return botRecordFromBot(svc, b, 0, 0), nil
 	})
+}
+
+func (d *Daemon) handleBotEnvDiscover(_ context.Context, raw json.RawMessage) (any, error) {
+	params, err := decodeParams[rpcv1.BotEnvDiscoverParams](raw)
+	if err != nil {
+		return nil, err
+	}
+	envID, err := bots.NormalizeEnvID(params.EnvID)
+	if err != nil {
+		return nil, invalidParamsErr(err)
+	}
+	workingDir, err := bots.NormalizeWorkingDir(envID, params.WorkingDir)
+	if err != nil {
+		workingDir = ""
+	}
+	found := bots.DiscoverRuntimeEnvs(envID, workingDir, bots.RuntimeEnvDiscoveryOptions{})
+	opts := make([]rpcv1.BotRuntimeEnvOption, 0, len(found))
+	for _, item := range found {
+		opts = append(opts, rpcv1.BotRuntimeEnvOption{
+			Spec:   item.Spec,
+			Kind:   item.Kind,
+			Label:  item.Label,
+			Detail: item.Detail,
+		})
+	}
+	return rpcv1.BotEnvDiscoverResult{
+		EnvID:       envID,
+		WorkingDir:  workingDir,
+		RuntimeEnvs: opts,
+	}, nil
 }
 
 func (d *Daemon) handleBotList(ctx context.Context, _ json.RawMessage) (any, error) {
@@ -363,9 +410,13 @@ func (d *Daemon) runBotBackgroundTurn(ctx context.Context, req botsservice.BotTu
 	}
 	sessID := req.SessionID
 	if _, gerr := chatSvc.GetSession(ctx, sessID); gerr != nil {
-		wsDir := req.Bot.Folder
+		wsDir := bots.EffectiveWorkingDir(req.Bot.EnvID, req.Bot.WorkingDir, req.Bot.Folder)
 		if wsDir == "" {
-			wsDir = d.cfg.DataDir
+			if _, isWSL := bots.ParseWSLDistro(req.Bot.EnvID); isWSL {
+				wsDir = "."
+			} else {
+				wsDir = d.cfg.DataDir
+			}
 		}
 		agent := req.Bot.Agent
 		if agent == "" {
@@ -373,6 +424,7 @@ func (d *Daemon) runBotBackgroundTurn(ctx context.Context, req botsservice.BotTu
 		}
 		_, cerr := chatSvc.CreateSession(ctx, chat.CreateSessionRequest{
 			ID:           sessID,
+			EnvID:        req.Bot.EnvID,
 			WorkspaceDir: wsDir,
 			ProviderKind: agent,
 			Title:        req.Title,

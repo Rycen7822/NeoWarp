@@ -368,6 +368,9 @@ CREATE TABLE IF NOT EXISTS bots (
         permission_mode IN ('ask', 'accept-edits', 'auto', 'full-access', 'own')
     ),
     folder TEXT NOT NULL,
+    env_id TEXT NOT NULL DEFAULT '',
+    working_dir TEXT NOT NULL DEFAULT '',
+    runtime_env TEXT NOT NULL DEFAULT '',
     allow_worker_approvals INTEGER NOT NULL DEFAULT 0 CHECK (allow_worker_approvals IN (0, 1)),
     cli_home_overrides_json TEXT NOT NULL DEFAULT '{}',
     paused INTEGER NOT NULL DEFAULT 0 CHECK (paused IN (0, 1)),

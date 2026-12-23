@@ -467,3 +467,51 @@ func TestResolveLaunchWSLRoutingPathStrippingAndInvalidCWD(t *testing.T) {
 		t.Fatalf("FilterWSLPathExcludingWindowsMounts = %q", gotPath)
 	}
 }
+
+func TestResolveLaunchEnvPathPrependHostAndWSL(t *testing.T) {
+	isFile := func(p string) bool {
+		return strings.EqualFold(p, `D:\winbin\codex.exe`) || p == "/usr/bin/codex"
+	}
+	readFile := func(string) ([]byte, error) { return nil, os.ErrNotExist }
+
+	winRes, err := resolveLaunch(LaunchSpec{
+		Program: "codex",
+		Args:    []string{"--version"},
+		Dir:     `D:\work`,
+		BaseEnv: []string{`SystemRoot=C:\Windows`, `PATH=D:\winbin;C:\Windows\System32`},
+		EnvOverlay: map[string]string{
+			"CONDA_PREFIX": `D:\conda\envs\ml`,
+			EnvPathPrepend: `D:\conda\envs\ml;D:\conda\envs\ml\Scripts`,
+		},
+	}, "windows", isFile, readFile)
+	if err != nil {
+		t.Fatalf("windows resolveLaunch: %v", err)
+	}
+	if gotPath, _ := EnvLookup(winRes.Env, "PATH", true); !strings.HasPrefix(gotPath, `D:\conda\envs\ml;D:\conda\envs\ml\Scripts;D:\winbin`) {
+		t.Fatalf("windows PATH not prepended: %q", gotPath)
+	}
+	if _, leaked := EnvLookup(winRes.Env, EnvPathPrepend, true); leaked {
+		t.Fatalf("%s must not leak into windows child env", EnvPathPrepend)
+	}
+
+	wslRes, err := resolveLaunch(LaunchSpec{
+		Program:   "pi",
+		Args:      []string{"--mode", "rpc"},
+		Dir:       "/home/dev/proj",
+		WSLDistro: "Ubuntu-24.04",
+		BaseEnv:   []string{`SystemRoot=C:\Windows`, `PATH=D:\winbin`},
+		EnvOverlay: map[string]string{
+			"VIRTUAL_ENV":  "/home/dev/proj/.venv",
+			EnvPathPrepend: "/home/dev/proj/.venv/bin",
+		},
+	}, "windows", isFile, readFile)
+	if err != nil {
+		t.Fatalf("wsl resolveLaunch: %v", err)
+	}
+	if !strings.Contains(wslRes.Args[5], "NEOWARP_PATH_PREPEND") {
+		t.Fatalf("WSL wrapper script must prepend NEOWARP_PATH_PREPEND: %q", wslRes.Args[5])
+	}
+	if wslEnv, _ := EnvLookup(wslRes.Env, "WSLENV", true); !strings.Contains(wslEnv, EnvPathPrepend) || !strings.Contains(wslEnv, "VIRTUAL_ENV") {
+		t.Fatalf("WSLENV missing runtime vars: %q", wslEnv)
+	}
+}
