@@ -1082,7 +1082,7 @@ func renderStreamingReasoningRow(
 				state.SetDisclosureOpenManual(key, next)
 			}).Children(func() {
 				ui.Box().Style(s.NoShrink(true)).Children(func() {
-					icons.Render(icons.Brain, 14)
+					icons.Render(icons.Lightbulb, 14)
 				})
 				headingEl := ui.Text(heading).Style(
 					s.Dynamic(func() s.Attr {
@@ -2038,7 +2038,7 @@ func renderReasoningBlock(
 				state.SetDisclosureOpenManual(openKey, !open.Peek())
 			}).Children(func() {
 				ui.Box().Style(s.NoShrink(true)).Children(func() {
-					icons.Render(icons.Brain, 14)
+					icons.Render(icons.Lightbulb, 14)
 				})
 				headingEl := ui.Text(heading).Style(
 					s.Dynamic(func() s.Attr {
@@ -2099,7 +2099,7 @@ func renderReasoningBlock(
 				s.Padding(2, 0),
 				s.TextColor(baseCT.MutedInk),
 			).Children(func() {
-				icons.Render(icons.Brain, 14)
+				icons.Render(icons.Lightbulb, 14)
 				headingEl := ui.Text(heading).Style(
 					s.Dynamic(func() s.Attr {
 						ct := resolveChatTokens(t, state.FontScale.Get())

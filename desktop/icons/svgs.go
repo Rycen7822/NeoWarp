@@ -56,6 +56,7 @@ const (
 	Reply               = "reply"
 	GitFork             = "git-fork"
 	Brain               = "brain"
+	Lightbulb           = "lightbulb"
 	Download            = "download"
 	ShieldQuestion      = "shield-question"
 	ShieldCheck         = "shield-check"
@@ -369,6 +370,13 @@ var canonicalSVGs = map[string]string{
 			`C2.75 9.5 3.5 12 5.5 12.25C6.5 12.5 7.5 12 8 11.25"/>` +
 			`<path d="M8 4.25C8.75 2.75 11.25 2.75 11.75 4.5C13.25 5 13.5 7.25 12.25 8.25` +
 			`C13.25 9.5 12.5 12 10.5 12.25C9.5 12.5 8.5 12 8 11.25"/>`,
+	),
+
+	Lightbulb: linearSVG(
+		`<path d="M10 10.25C10.15 9.45 10.55 8.95 11.1 8.4C11.7 7.8 12 6.95 12 6` +
+			`A4 4 0 1 0 4 6C4 6.95 4.3 7.8 4.9 8.4C5.45 8.95 5.85 9.45 6 10.25Z"/>` +
+			`<path d="M6.25 12.25H9.75"/>` +
+			`<path d="M7 14H9"/>`,
 	),
 
 	Download: linearSVG(

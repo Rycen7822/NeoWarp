@@ -77,7 +77,7 @@ func toolBlockIcon(b ToolBlock) string {
 		return icons.Agent
 	}
 	if isReasoningBlock(b) {
-		return icons.Brain
+		return icons.Lightbulb
 	}
 	if strings.TrimSpace(b.ViewedImage) != "" {
 		return icons.Image
@@ -321,7 +321,7 @@ type stepGroupHeaderSpec struct {
 
 func formatLiveStepStatus(t kit.Tokens, b ToolBlock) (label, icon string) {
 	if isReasoningBlock(b) {
-		return t.T(i18n.KeyChatThinking), icons.Brain
+		return t.T(i18n.KeyChatThinking), icons.Lightbulb
 	}
 	verb := ToolVerb(b.Name, ToolStatusRunning)
 	dispVerb := localizedToolVerb(t, b.Name, ToolStatusRunning)
