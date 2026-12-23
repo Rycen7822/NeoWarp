@@ -43,6 +43,8 @@ const (
 	Swap                = "swap"
 	Minus               = "minus"
 	SidebarClose        = "sidebar-close"
+	SidebarRight        = "sidebar-right"
+	SidebarRightClose   = "sidebar-right-close"
 	ProviderCodex       = "provider-codex"
 	ProviderClaude      = "provider-claude"
 	ProviderPi          = "provider-pi"
@@ -170,6 +172,18 @@ var canonicalSVGs = map[string]string{
 		`<rect x="2" y="2.5" width="12" height="11" rx="1.75"/>` +
 			`<line x1="6" y1="2.5" x2="6" y2="13.5"/>` +
 			`<path d="M10.75 6.25L9 8L10.75 9.75"/>`,
+	),
+
+	SidebarRight: linearSVG(
+		`<rect x="2" y="2.5" width="12" height="11" rx="1.75"/>` +
+			`<line x1="10" y1="2.5" x2="10" y2="13.5"/>` +
+			`<path d="M6.75 6.25L5 8L6.75 9.75"/>`,
+	),
+
+	SidebarRightClose: linearSVG(
+		`<rect x="2" y="2.5" width="12" height="11" rx="1.75"/>` +
+			`<line x1="10" y1="2.5" x2="10" y2="13.5"/>` +
+			`<path d="M5.25 6.25L7 8L5.25 9.75"/>`,
 	),
 
 	Close: linearSVG(

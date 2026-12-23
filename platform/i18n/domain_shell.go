@@ -104,6 +104,11 @@ const (
 	KeyShellStatusProgress                  Key = "shell.status_progress"
 	KeyShellToastNotifications              Key = "shell.toast_notifications"
 	KeyShellToastOpenTarget                 Key = "shell.toast_open_target"
+	KeyShellToggleRightSidebar              Key = "shell.toggle_right_sidebar"
+	KeyShellRightSidebar                    Key = "shell.right_sidebar"
+	KeyShellRightTabDiff                    Key = "shell.right_tab_diff"
+	KeyShellRightTabBoard                   Key = "shell.right_tab_board"
+	KeyShellRightTabSubagent                Key = "shell.right_tab_subagent"
 )
 
 func init() {
@@ -229,5 +234,10 @@ func init() {
 		KeyShellStatusProgress:     {en: "Progress: %d%%", zh: "进度：%d%%"},
 		KeyShellToastNotifications: {en: "Notifications", zh: "通知"},
 		KeyShellToastOpenTarget:    {en: "Jump to tab", zh: "切换到目标标签"},
+		KeyShellToggleRightSidebar: {en: "Toggle Right Sidebar", zh: "切换右侧边栏"},
+		KeyShellRightSidebar:       {en: "Right Sidebar", zh: "右侧边栏"},
+		KeyShellRightTabDiff:       {en: "Diff", zh: "变更"},
+		KeyShellRightTabBoard:      {en: "Board", zh: "展板"},
+		KeyShellRightTabSubagent:   {en: "Subagent", zh: "子代理"},
 	})
 }

@@ -44,6 +44,14 @@ const (
 	LeftBots      LeftPane = "bots"
 )
 
+type RightPane string
+
+const (
+	RightDiff     RightPane = "diff"
+	RightBoard    RightPane = "board"
+	RightSubagent RightPane = "subagent"
+)
+
 const defaultWorkbenchSidebarWidth float32 = 288
 
 const (
@@ -65,6 +73,7 @@ type workbench struct {
 
 	leftSidebar            *kit.SidebarState
 	leftPane               *ui.Signal[LeftPane]
+	rightPane              *ui.Signal[RightPane]
 	botsCollapsed          *ui.Signal[bool]
 	botsSplitPercent       *ui.Signal[float32]
 	projectsLoaded         atomic.Bool
@@ -137,6 +146,11 @@ func (sh *Shell) initWorkbench(ctx context.Context) error {
 		Host: host,
 	}
 
+	initialRightPane := RightDiff
+	if layout.RightBoardOpen {
+		initialRightPane = RightBoard
+	}
+
 	wb := &workbench{
 		host:             host,
 		mapper:           mapper,
@@ -146,6 +160,7 @@ func (sh *Shell) initWorkbench(ctx context.Context) error {
 		lspMgr:           lspMgr,
 		leftSidebar:      kit.NewSidebarState(tokens.Ruler, leftOpen, leftWidth),
 		leftPane:         ui.NewSignal(LeftWorkspace),
+		rightPane:        ui.NewSignal(initialRightPane),
 		botsCollapsed:    ui.NewSignal(false),
 		botsSplitPercent: ui.NewSignal[float32](38),
 		projectsState:    projects.NewState(),
@@ -350,12 +365,23 @@ func (sh *Shell) runGitRefresh(targetDir, paneID string, forceFull bool) {
 	sh.startGitRefresh(targetDir, paneID, comp, baseRef, fullDiff)
 }
 
+func (sh *Shell) isGitReviewVisible() bool {
+	if sh == nil || sh.wb == nil {
+		return false
+	}
+	if sh.rightBoardOpen != nil && sh.rightBoardOpen.Peek() &&
+		sh.wb.rightPane != nil && sh.wb.rightPane.Peek() == RightDiff {
+		return true
+	}
+	return sh.mode != nil && sh.inspector != nil &&
+		sh.mode.Peek() == ModeSplit && sh.inspector.Peek() == PaneReview
+}
+
 func (sh *Shell) snapshotGitRefreshParams(forceFull bool) (review.ComparisonMode, string, bool) {
 	revState := sh.wb.reviewState
 	comp := revState.ComparisonMode()
 	baseRef := revState.BaseRef()
-	fullDiff := forceFull || (sh.mode != nil && sh.inspector != nil &&
-		sh.mode.Peek() == ModeSplit && sh.inspector.Peek() == PaneReview)
+	fullDiff := forceFull || sh.isGitReviewVisible()
 	return comp, baseRef, fullDiff
 }
 
@@ -435,8 +461,7 @@ func (sh *Shell) syncGitReviewAutoRefresh() {
 		sh.stopGitReviewAutoRefresh()
 		return
 	}
-	visible := sh.mode != nil && sh.inspector != nil &&
-		sh.mode.Peek() == ModeSplit && sh.inspector.Peek() == PaneReview
+	visible := sh.isGitReviewVisible()
 	root := strings.TrimSpace(sh.wb.reviewState.RepoRoot())
 	host, _ := sh.activeReviewGitService()
 	canPoll := visible && root != "" &&
@@ -480,8 +505,7 @@ func (sh *Shell) syncGitReviewAutoRefresh() {
 					if sh.closed.Load() || sh.wb == nil || sh.wb.reviewState == nil {
 						return
 					}
-					if sh.mode == nil || sh.inspector == nil ||
-						sh.mode.Peek() != ModeSplit || sh.inspector.Peek() != PaneReview {
+					if !sh.isGitReviewVisible() {
 						return
 					}
 					if curRoot := strings.TrimSpace(sh.wb.reviewState.RepoRoot()); curRoot != "" {
@@ -505,14 +529,21 @@ func (sh *Shell) openInspectorPane(pane InspectorPane) {
 	if pane != PaneChat {
 		sh.releaseSplitChatSession()
 	}
+	if pane == PaneReview {
+		if sh.mode != nil && sh.mode.Peek() == ModeSplit && sh.inspector != nil &&
+			(sh.inspector.Peek() == PaneChat || sh.inspector.Peek() == PaneReview) {
+			sh.mode.Set(ModeTerminal)
+		}
+		if sh.inspector != nil {
+			sh.inspector.Set(PaneReview)
+		}
+		sh.OpenRightSidebar(RightDiff)
+		sh.syncBotHomeOpenIndicators()
+		return
+	}
 	sh.inspector.Set(pane)
 	if sh.mode.Peek() != ModeSplit {
 		sh.mode.Set(ModeSplit)
-	}
-	if pane == PaneReview && sh.wb != nil && sh.wb.reviewState != nil {
-		if root := sh.wb.reviewState.RepoRoot(); root != "" {
-			sh.runGitRefresh(root, "", true)
-		}
 	}
 	sh.syncGitReviewAutoRefresh()
 	sh.syncBotHomeOpenIndicators()
@@ -711,13 +742,13 @@ func (sh *Shell) ToggleSidebar() {
 	sh.postUI(sh.focusActiveTerminal)
 }
 
-// ToggleGitReview toggles the right Git Review drawer, refreshing diffs off the UI thread.
+// ToggleGitReview toggles the Diff tab in the unified right sidebar.
 func (sh *Shell) ToggleGitReview() {
 	if sh.wb == nil {
 		return
 	}
-	if sh.mode.Peek() == ModeSplit && sh.inspector.Peek() == PaneReview {
-		sh.SetMode(ModeTerminal)
+	if sh.RightSidebarOpen() && sh.RightPane() == RightDiff {
+		sh.SetRightSidebarOpen(false)
 		sh.postUI(sh.focusActiveTerminal)
 		return
 	}
@@ -795,6 +826,7 @@ func (sh *Shell) DeactivateAllOptional(ctx context.Context) error {
 	if sh.rightBoardOpen != nil {
 		sh.rightBoardOpen.Set(false)
 	}
+	sh.syncGitReviewAutoRefresh()
 	if sh.warehouseDialogOpen != nil {
 		sh.warehouseDialogOpen.Set(false)
 	}
@@ -1493,9 +1525,14 @@ func (sh *Shell) renderPreviewPane(tokens kit.Tokens) {
 }
 
 func (sh *Shell) renderReviewPane() {
+	sh.renderReviewPaneWithEmbedded(false)
+}
+
+func (sh *Shell) renderReviewPaneWithEmbedded(embedded bool) {
 	review.Panel(review.PanelProps{
-		State: sh.wb.reviewState,
-		Label: sh.tr.T(i18n.KeyGitReviewTitle),
+		State:    sh.wb.reviewState,
+		Label:    sh.tr.T(i18n.KeyGitReviewTitle),
+		Embedded: embedded,
 		OnRefresh: func(mode review.ViewMode) {
 			if mode == review.ViewWorktreeTruth {
 				_ = sh.RefreshGitReview(context.Background())
@@ -1509,6 +1546,10 @@ func (sh *Shell) renderReviewPane() {
 			_ = sh.OpenPreviewPathForHost(context.Background(), relPath, sh.wb.reviewState.RepoRoot(), host, nil, true)
 		},
 		OnClose: func() {
+			if embedded {
+				sh.SetRightSidebarOpen(false)
+				return
+			}
 			sh.SetMode(ModeTerminal)
 		},
 	})
@@ -1550,7 +1591,18 @@ func (sh *Shell) gitDiffSummary() (branch string, filesCount, added, deleted int
 	return branch, filesCount, added, deleted
 }
 
-func (sh *Shell) SetRightBoardOpen(open bool) {
+func (sh *Shell) RightSidebarOpen() bool {
+	return sh != nil && sh.rightBoardOpen != nil && sh.rightBoardOpen.Peek()
+}
+
+func (sh *Shell) RightPane() RightPane {
+	if sh == nil || sh.wb == nil || sh.wb.rightPane == nil {
+		return RightDiff
+	}
+	return sh.wb.rightPane.Peek()
+}
+
+func (sh *Shell) SetRightSidebarOpen(open bool) {
 	if sh == nil || sh.rightBoardOpen == nil {
 		return
 	}
@@ -1559,6 +1611,48 @@ func (sh *Shell) SetRightBoardOpen(open bool) {
 		s.Layout.RightBoardOpen = open
 	})
 	if open {
+		sh.activateRightPaneEffects(sh.RightPane())
+	}
+	sh.syncGitReviewAutoRefresh()
+}
+
+func (sh *Shell) ToggleRightSidebar() {
+	if sh == nil || sh.rightBoardOpen == nil {
+		return
+	}
+	sh.SetRightSidebarOpen(!sh.rightBoardOpen.Peek())
+}
+
+func (sh *Shell) SelectRightPane(pane RightPane) {
+	if sh == nil || sh.wb == nil || sh.wb.rightPane == nil {
+		return
+	}
+	sh.wb.rightPane.Set(pane)
+	if sh.RightSidebarOpen() {
+		sh.activateRightPaneEffects(pane)
+	}
+	sh.syncGitReviewAutoRefresh()
+}
+
+func (sh *Shell) OpenRightSidebar(pane RightPane) {
+	if sh == nil || sh.wb == nil || sh.rightBoardOpen == nil {
+		return
+	}
+	if sh.wb.rightPane != nil {
+		sh.wb.rightPane.Set(pane)
+	}
+	sh.SetRightSidebarOpen(true)
+}
+
+func (sh *Shell) activateRightPaneEffects(pane RightPane) {
+	switch pane {
+	case RightDiff:
+		if sh.wb != nil && sh.wb.reviewState != nil {
+			if root := sh.wb.reviewState.RepoRoot(); root != "" {
+				sh.runGitRefresh(root, "", true)
+			}
+		}
+	case RightBoard:
 		sh.livestreamSuspended.Store(false)
 		if sh.wb != nil {
 			sh.wb.boardsHydrated.Store(true)
@@ -1568,22 +1662,230 @@ func (sh *Shell) SetRightBoardOpen(open bool) {
 	}
 }
 
+func (sh *Shell) SetRightBoardOpen(open bool) {
+	if sh == nil || sh.rightBoardOpen == nil {
+		return
+	}
+	if open {
+		sh.OpenRightSidebar(RightBoard)
+		return
+	}
+	sh.SetRightSidebarOpen(false)
+}
+
 func (sh *Shell) ToggleRightBoard() {
 	if sh == nil || sh.rightBoardOpen == nil {
 		return
 	}
-	sh.SetRightBoardOpen(!sh.rightBoardOpen.Peek())
-}
-
-func (sh *Shell) renderRightBoardDock(tokens kit.Tokens) {
-	if sh == nil || sh.rightBoardOpen == nil {
+	if sh.RightSidebarOpen() && sh.RightPane() == RightBoard {
+		sh.SetRightSidebarOpen(false)
 		return
 	}
-	if sh.rightBoardOpen.Peek() && sh.wb != nil && sh.wb.boardsHydrated.CompareAndSwap(false, true) {
+	sh.OpenRightSidebar(RightBoard)
+}
+
+type rightPaneIndicatorMatch struct{}
+
+func (sh *Shell) renderRightSidebar(tokens kit.Tokens) {
+	if sh == nil || sh.wb == nil || sh.rightBoardOpen == nil {
+		return
+	}
+	if sh.rightBoardOpen.Peek() && sh.RightPane() == RightBoard && sh.wb.boardsHydrated.CompareAndSwap(false, true) {
 		sh.refreshBoardsAsync()
 		sh.refreshWarehouseAsync("")
 	}
-	boards.RenderBoardDock(boards.BoardDockProps{
+	p := tokens.Palette
+	r := tokens.Ruler
+	sep := float32(r.PanelSeparatorWidth)
+	if sep <= 0 {
+		sep = 1
+	}
+
+	ui.Show(sh.rightBoardOpen, func() {
+		var dragging bool
+		var startScreenX float32
+		var startWidth float32
+
+		ui.Row().Role(ui.RoleRegion).Label(sh.T(i18n.KeyShellRightSidebar)).Style(
+			s.Dynamic(func() s.Attr {
+				w := boards.DefaultBoardDockWidthPX
+				if sh.rightBoardWidth != nil {
+					w = boards.ClampBoardDockWidth(sh.rightBoardWidth.Get())
+				}
+				return s.Width(w)
+			}),
+			s.Height(s.Fill),
+			s.MinHeight(0),
+			s.NoShrink(true),
+			s.Background(kit.Color(p.Raw.Background)),
+			s.Overflow(s.Clip),
+		).Children(func() {
+			divider := ui.Box().Role(ui.RoleSplitter).Label("Resize right sidebar").Style(
+				s.Width(5),
+				s.Height(s.Fill),
+				s.NoShrink(true),
+				s.Cursor(s.CursorResizeEW),
+				s.BorderWidth(0, 0, 0, sep),
+				s.BorderColor(kit.Color(p.Outline)),
+				s.Hover(s.BorderColor(kit.AccentFill(p))),
+			)
+			divider.OnPointer(func(ev ui.PointerEvent) {
+				switch ev.Kind {
+				case ui.PointerPress:
+					if ev.Button != 0 {
+						return
+					}
+					if ev.Clicks == 2 {
+						sh.persistRightSidebarWidth(boards.DefaultBoardDockWidthPX)
+						return
+					}
+					dragging = true
+					startScreenX = ev.Window.X
+					startWidth = boards.ClampBoardDockWidth(sh.rightBoardWidth.Peek())
+				case ui.PointerMove:
+					if dragging && sh.rightBoardWidth != nil {
+						delta := startScreenX - ev.Window.X
+						sh.rightBoardWidth.Set(boards.ClampBoardDockWidth(startWidth + delta))
+					}
+				case ui.PointerRelease, ui.PointerCancel:
+					if dragging {
+						dragging = false
+						sh.persistRightSidebarWidth(boards.ClampBoardDockWidth(sh.rightBoardWidth.Peek()))
+					}
+				}
+			})
+
+			ui.Column().Style(
+				s.Grow(1),
+				s.MinWidth(0),
+				s.Height(s.Fill),
+				s.MinHeight(0),
+				s.Overflow(s.Clip),
+			).Children(func() {
+				ui.Row().Style(
+					s.Width(s.Fill),
+					s.Height(kit.HeaderHeight(r)),
+					s.NoShrink(true),
+					s.Align(s.Center),
+					s.Gap(4),
+					s.Padding(0, 8),
+					s.Background(kit.Color(p.Surface1)),
+					s.BorderWidth(0, 0, sep, 0),
+					s.BorderColor(kit.Color(p.Outline)),
+				).Children(func() {
+					ui.Row().Role(ui.RoleTabList).Label("Right sidebar views").Style(
+						s.Height(s.Fill),
+						s.Align(s.Center),
+						s.Gap(2),
+						s.NoShrink(true),
+					).Children(func() {
+						sh.rightPaneSegTab(tokens, "Right Sidebar Diff", sh.T(i18n.KeyShellRightTabDiff), icons.GitDiff, RightDiff)
+						sh.rightPaneSegTab(tokens, "Right Sidebar Board", sh.T(i18n.KeyShellRightTabBoard), icons.Pin, RightBoard)
+						sh.rightPaneSegTab(tokens, "Right Sidebar Subagent", sh.T(i18n.KeyShellRightTabSubagent), icons.Agent, RightSubagent)
+					})
+					ui.Spacer()
+					kit.CloseButton(tokens, "Close right sidebar", kit.IconButtonStandard, func() {
+						sh.SetRightSidebarOpen(false)
+					})
+				})
+
+				ui.Box().Style(
+					s.Grow(1),
+					s.Width(s.Fill),
+					s.MinHeight(0),
+					s.Overflow(s.Clip),
+				).Children(func() {
+					ui.Dynamic(func() {
+						pane := sh.wb.rightPane.Get()
+						ui.Untrack(func() struct{} {
+							switch pane {
+							case RightBoard:
+								sh.renderEmbeddedBoardPane(tokens)
+							case RightSubagent:
+								sh.renderSubagentSidebarPane(tokens)
+							default:
+								sh.renderReviewPaneWithEmbedded(true)
+							}
+							return struct{}{}
+						})
+					})
+				})
+			})
+		})
+	})
+}
+
+func (sh *Shell) persistRightSidebarWidth(width float32) {
+	clamped := boards.ClampBoardDockWidth(width)
+	if sh.rightBoardWidth != nil {
+		sh.rightBoardWidth.Set(clamped)
+	}
+	sh.mutateSettingsQuiet(func(s *config.Settings) {
+		s.Layout.RightBoardWidth = int(clamped)
+	})
+}
+
+func (sh *Shell) rightPaneSegTab(tokens kit.Tokens, a11yLabel, title, iconName string, target RightPane) {
+	p := tokens.Palette
+	ui.ButtonBase().Role(ui.RoleTab).Label(a11yLabel).OnClick(func() {
+		sh.SelectRightPane(target)
+	}).Style(s.Dynamic(func() s.Attr {
+		active := sh.wb.rightPane.Get() == target
+		fg := kit.Color(p.TextSub)
+		if active {
+			fg = kit.Color(p.TextMain)
+		}
+		attrs := []s.Attr{
+			s.Position(s.Relative),
+			s.Height(s.Fill),
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			s.Gap(4),
+			s.Padding(0, 7),
+			s.Background(s.Transparent),
+			s.BorderWidth(0),
+			s.TextColor(fg),
+			kit.HoverColorMotion(),
+			kit.FocusRingShadow(tokens),
+			s.Cursor(s.CursorPointer),
+			s.NoShrink(true),
+		}
+		if !active {
+			attrs = append(attrs, s.Hover(s.TextColor(kit.Color(p.TextMain))))
+		}
+		return s.Of(attrs...)
+	})).Children(func() {
+		icons.Render(iconName, 14)
+		ui.Text(title).Style(s.Dynamic(func() s.Attr {
+			active := sh.wb.rightPane.Get() == target
+			weight := s.Regular
+			if active {
+				weight = s.Medium
+			}
+			return s.Of(
+				kit.ApplyUIFont(tokens.UIFont),
+				s.FontSize(kit.CompactFontSize(tokens.UIFont)),
+				s.FontWeight(weight),
+				s.NoWrap(true),
+			)
+		}))
+		ui.Show(func() bool { return sh.wb.rightPane.Get() == target }, func() {
+			ui.Box().IgnoreInput(true).Style(
+				s.Position(s.Absolute),
+				s.Left(0),
+				s.Right(0),
+				s.Bottom(0),
+				s.Height(2),
+				s.Radius(0),
+				s.Background(kit.AccentFill(p)),
+				kit.MatchedSlide(rightPaneIndicatorMatch{}),
+			)
+		})
+	})
+}
+
+func (sh *Shell) renderEmbeddedBoardPane(tokens kit.Tokens) {
+	boards.RenderBoardPanel(boards.BoardDockProps{
 		Tokens:       tokens,
 		Open:         sh.rightBoardOpen,
 		Width:        sh.rightBoardWidth,
@@ -1593,17 +1895,9 @@ func (sh *Shell) renderRightBoardDock(tokens kit.Tokens) {
 		LivePolicy:   sh.liveUIPolicySignal(),
 		WindowPaused: sh.isWindowPaused(),
 		OnClose: func() {
-			sh.SetRightBoardOpen(false)
+			sh.SetRightSidebarOpen(false)
 		},
-		OnResizeEnd: func(width float32) {
-			clamped := boards.ClampBoardDockWidth(width)
-			if sh.rightBoardWidth != nil {
-				sh.rightBoardWidth.Set(clamped)
-			}
-			sh.mutateSettingsQuiet(func(s *config.Settings) {
-				s.Layout.RightBoardWidth = int(clamped)
-			})
-		},
+		OnResizeEnd: sh.persistRightSidebarWidth,
 		OnToggleCollapse: func(boardID string, collapsed bool) {
 			sh.toggleBoardCollapsedAsync(boardID, collapsed)
 		},
@@ -1628,6 +1922,37 @@ func (sh *Shell) renderRightBoardDock(tokens kit.Tokens) {
 		OnDeleteWarehouse: func(templateID string) {
 			sh.deleteWarehouseTemplateAsync(templateID)
 		},
+	})
+}
+
+func (sh *Shell) renderSubagentSidebarPane(tokens kit.Tokens) {
+	ui.Dynamic(func() {
+		tabID := ""
+		if sh.activeChatTab != nil {
+			tabID = sh.activeChatTab.Get()
+		}
+		if sh.activeTabRev != nil {
+			_ = sh.activeTabRev.Get()
+		}
+		ui.Untrack(func() struct{} {
+			var sess *chatui.SessionState
+			if tabID != "" {
+				sess = sh.ChatSessionForTab(tabID)
+			}
+			if sess == nil {
+				sess = sh.SplitChatSession()
+			}
+			var actions chatui.ChatActions
+			if sess != nil {
+				actions = sh.chatActionsFor(sess, "")
+			}
+			chatui.RenderSubagentPanel(chatui.SubagentPanelProps{
+				Tokens:  tokens,
+				State:   sess,
+				Actions: actions,
+			})
+			return struct{}{}
+		})
 	})
 }
 

@@ -276,7 +276,7 @@ func (sh *Shell) renderWorkspaceBody(tokens kit.Tokens) {
 			})
 		})
 		if sh.wb != nil {
-			sh.renderRightBoardDock(tokens)
+			sh.renderRightSidebar(tokens)
 		}
 	})
 }
@@ -444,6 +444,9 @@ func (sh *Shell) renderTitleBar(tokens kit.Tokens) {
 			}, func() {
 				icons.Render(icons.Settings, iconSize)
 			})
+			if sh.wb != nil {
+				sh.renderTitleRightSidebarButton(tokens)
+			}
 		},
 	})
 }
@@ -498,7 +501,9 @@ func (sh *Shell) renderTitleGitReviewButton(tokens kit.Tokens) {
 		sh.settingsState.Active.Set(false)
 		sh.ToggleGitReview()
 	}).Style(s.Dynamic(func() s.Attr {
-		active := sh.mode.Get() == ModeSplit && sh.inspector.Get() == PaneReview
+		active := sh.rightBoardOpen != nil && sh.rightBoardOpen.Get() &&
+			sh.wb != nil && sh.wb.rightPane != nil && sh.wb.rightPane.Get() == RightDiff &&
+			!sh.settingsState.IsVisible()
 		return titleBarActionStyle(tokens, active, s.Height(float32(r.IconButtonSize)), s.Padding(0, 6), s.Gap(2))
 	})).Children(func() {
 		icons.Render(icons.GitDiff, iconSz)
@@ -521,16 +526,18 @@ func (sh *Shell) renderTitleBoardButton(tokens kit.Tokens) {
 	lbl := sh.T(i18n.KeyBoardToggle)
 	ui.ButtonBase().Label(lbl).Tooltip(lbl).OnClick(func() {
 		sh.newMenuOpen.Set(false)
-		if sh.settingsState.IsActive() && sh.rightBoardOpen != nil && sh.rightBoardOpen.Peek() {
+		if sh.settingsState.IsActive() && sh.RightSidebarOpen() && sh.RightPane() == RightBoard {
 			sh.settingsState.Active.Set(false)
 			return
 		}
-		if sh.rightBoardOpen != nil && !sh.rightBoardOpen.Peek() {
+		if !sh.RightSidebarOpen() || sh.RightPane() != RightBoard {
 			sh.settingsState.Active.Set(false)
 		}
 		sh.ToggleRightBoard()
 	}).Style(s.Dynamic(func() s.Attr {
-		active := sh.rightBoardOpen != nil && sh.rightBoardOpen.Get() && !sh.settingsState.IsVisible()
+		active := sh.rightBoardOpen != nil && sh.rightBoardOpen.Get() &&
+			sh.wb != nil && sh.wb.rightPane != nil && sh.wb.rightPane.Get() == RightBoard &&
+			!sh.settingsState.IsVisible()
 		return titleBarActionStyle(tokens, active, s.Height(float32(r.IconButtonSize)), s.Padding(0, 6), s.Gap(4))
 	})).Children(func() {
 		icons.Render(icons.Pin, iconSz)
@@ -550,6 +557,34 @@ func (sh *Shell) renderTitleBoardButton(tokens kit.Tokens) {
 				}
 				return struct{}{}
 			})
+		})
+	})
+}
+
+func (sh *Shell) renderTitleRightSidebarButton(tokens kit.Tokens) {
+	iconSize := kit.IconSizeChrome
+	btnSize := float32(tokens.Ruler.IconButtonSize)
+	tip := sh.T(i18n.KeyShellToggleRightSidebar)
+	ui.ButtonBase().Label("Toggle Right Sidebar").Tooltip(tip).OnClick(func() {
+		sh.newMenuOpen.Set(false)
+		if sh.settingsState.IsActive() && sh.RightSidebarOpen() {
+			sh.settingsState.Active.Set(false)
+			return
+		}
+		if !sh.RightSidebarOpen() {
+			sh.settingsState.Active.Set(false)
+		}
+		sh.ToggleRightSidebar()
+	}).Style(s.Dynamic(func() s.Attr {
+		active := sh.rightBoardOpen != nil && sh.rightBoardOpen.Get() && !sh.settingsState.IsVisible()
+		return titleBarActionStyle(tokens, active, s.Size(btnSize), s.Justify(s.Center))
+	})).Children(func() {
+		ui.Dynamic(func() {
+			if sh.rightBoardOpen != nil && sh.rightBoardOpen.Get() && !sh.settingsState.IsVisible() {
+				icons.Render(icons.SidebarRightClose, iconSize)
+				return
+			}
+			icons.Render(icons.SidebarRight, iconSize)
 		})
 	})
 }

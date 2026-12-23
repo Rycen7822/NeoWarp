@@ -5708,3 +5708,120 @@ func TestGitReviewAutoRefreshesOnChatFileChangeAndVisiblePoll(t *testing.T) {
 	}
 	assertReactiveClean(t, tt)
 }
+
+func TestUnifiedRightSidebarTitlebarToggleAndThreeTabs(t *testing.T) {
+	loadGhosttyForTest(t)
+
+	dir := t.TempDir()
+	st := config.DefaultSettings()
+	st.Locale = "en"
+	gitSvc := &scriptedGitService{
+		status: wscontract.RepoStatus{Branch: "main"},
+	}
+
+	sh, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		Settings:    &st,
+		TerminalDir: dir,
+		ConnFactory: pipeConnFactory,
+		GitService:  gitSvc,
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	tt := ui.NewTester(sh.View, 1280, 760)
+	defer tt.Close()
+	tt.Frame()
+
+	settingsRect, okSet := tt.Find("Open Settings")
+	rightBtnRect, okRight := tt.Find("Toggle Right Sidebar")
+	if !okSet || !okRight {
+		t.Fatalf("missing titlebar buttons: settings=%v rightSidebar=%v", okSet, okRight)
+	}
+	if rightBtnRect.X <= settingsRect.X {
+		t.Fatalf("Toggle Right Sidebar must be right of Open Settings: settings.X=%.1f right.X=%.1f",
+			settingsRect.X, rightBtnRect.X)
+	}
+	if sh.RightSidebarOpen() {
+		t.Fatal("right sidebar must start closed by default")
+	}
+
+	if err := tt.Click("Toggle Right Sidebar"); err != nil {
+		t.Fatalf("Click Toggle Right Sidebar: %v", err)
+	}
+	tt.Frame()
+	if !sh.RightSidebarOpen() || sh.RightPane() != RightDiff {
+		t.Fatalf("expected right sidebar open on Diff, open=%v pane=%q", sh.RightSidebarOpen(), sh.RightPane())
+	}
+	for _, lbl := range []string{"Right Sidebar Diff", "Right Sidebar Board", "Right Sidebar Subagent"} {
+		if _, ok := tt.Find(lbl); !ok {
+			t.Fatalf("expected right sidebar tab %q visible", lbl)
+		}
+	}
+	if _, ok := tt.Find("Git Review Header"); !ok {
+		t.Fatal("expected embedded Git Review panel in Diff tab")
+	}
+
+	if err := tt.Click("Right Sidebar Board"); err != nil {
+		t.Fatalf("Click Right Sidebar Board: %v", err)
+	}
+	tt.Frame()
+	if sh.RightPane() != RightBoard {
+		t.Fatalf("RightPane = %q, want %q", sh.RightPane(), RightBoard)
+	}
+	if _, ok := tt.Find("Board dock body"); !ok {
+		t.Fatal("expected Board dock body in Board tab")
+	}
+
+	if err := tt.Click("Right Sidebar Subagent"); err != nil {
+		t.Fatalf("Click Right Sidebar Subagent: %v", err)
+	}
+	tt.Frame()
+	if sh.RightPane() != RightSubagent {
+		t.Fatalf("RightPane = %q, want %q", sh.RightPane(), RightSubagent)
+	}
+	if _, ok := tt.Find("Subagent empty state"); !ok {
+		t.Fatal("expected Subagent empty state when no chat tab is active")
+	}
+
+	tabID := sh.OpenChatTab("Agent")
+	sess := sh.ChatSessionForTab(tabID)
+	subTranscript := chatui.NewSessionState("sub-1", "Researcher")
+	subTranscript.AppendRow(
+		chatui.NewMessageRow("m-sub-1", "t1", chatui.RoleAssistant, "Subagent inspection output", false),
+	)
+	sess.Workers.Set([]chatui.WorkerEntry{{
+		ID:         "w-1",
+		Name:       "Researcher",
+		Status:     "running",
+		Summary:    "Scanning codebase",
+		Transcript: subTranscript,
+	}})
+	tt.Frame()
+
+	if err := tt.Click("Inspect subagent Researcher"); err != nil {
+		t.Fatalf("Click Inspect subagent Researcher: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Subagent inspection output") {
+		t.Fatalf("expected subagent transcript output in detail view, texts=%v", tt.Texts())
+	}
+	if err := tt.Click("Back to subagents"); err != nil {
+		t.Fatalf("Click Back to subagents: %v", err)
+	}
+	tt.Frame()
+	if _, ok := tt.Find("Subagent list"); !ok {
+		t.Fatal("expected Subagent list after navigating back")
+	}
+
+	if err := tt.Click("Close right sidebar"); err != nil {
+		t.Fatalf("Click Close right sidebar: %v", err)
+	}
+	tt.Frame()
+	if sh.RightSidebarOpen() {
+		t.Fatal("Close right sidebar button did not close right sidebar")
+	}
+	assertReactiveClean(t, tt)
+}

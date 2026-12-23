@@ -92,6 +92,14 @@ type boardHeaderView struct {
 
 // RenderBoardDock mounts the collapsible, drag-resizable global right Board sidebar and its dialogs.
 func RenderBoardDock(props BoardDockProps) ui.Element {
+	return renderBoardDockInner(props, false)
+}
+
+func RenderBoardPanel(props BoardDockProps) ui.Element {
+	return renderBoardDockInner(props, true)
+}
+
+func renderBoardDockInner(props BoardDockProps, embedded bool) ui.Element {
 	t := kit.ResolveTokensOrDefault(props.Tokens)
 	p := t.Palette
 	sep := float32(t.Ruler.PanelSeparatorWidth)
@@ -175,113 +183,134 @@ func RenderBoardDock(props BoardDockProps) ui.Element {
 		openSig.Set(false)
 	}
 
-	host := ui.Box().Style(
-		s.Height(s.Fill),
-		s.MinHeight(0),
-		s.NoShrink(true),
-	)
-	host.Children(func() {
-		ui.Show(openSig, func() {
-			var dragging bool
-			var startScreenX float32
-			var startWidth float32
+	renderContent := func() {
+		ui.Column().Style(
+			s.Grow(1),
+			s.Width(s.Fill),
+			s.MinWidth(0),
+			s.Height(s.Fill),
+			s.MinHeight(0),
+			s.Overflow(s.Clip),
+		).Children(func() {
+			if embedded {
+				renderBoardEmbeddedToolbar(t, sep, boardsSig, viewModeSig, openPicker)
+			} else {
+				renderBoardDockHeader(t, sep, boardsSig, viewModeSig, openPicker, closeDock)
+			}
 
-			panel := ui.Row().Role(ui.RoleRegion).Label(t.T(i18n.KeyBoardTitle)).Style(
-				s.Dynamic(func() s.Attr {
-					return s.Width(ClampBoardDockWidth(widthSig.Get()))
-				}),
-				s.Height(s.Fill),
+			ui.Column().Label("Board dock body").Style(
+				s.Width(s.Fill),
+				s.Grow(1),
 				s.MinHeight(0),
-				s.NoShrink(true),
-				s.Background(kit.Color(p.Raw.Background)),
-				s.Overflow(s.Clip),
-			)
-			panel.Children(func() {
-				divider := ui.Box().Role(ui.RoleSplitter).Label("Resize board dock").Style(
-					s.Width(5),
-					s.Height(s.Fill),
-					s.NoShrink(true),
-					s.Cursor(s.CursorResizeEW),
-					s.BorderWidth(0, 0, 0, sep),
-					s.BorderColor(kit.Color(p.Outline)),
-					s.Hover(s.BorderColor(kit.AccentFill(p))),
-				)
-				divider.OnPointer(func(ev ui.PointerEvent) {
-					switch ev.Kind {
-					case ui.PointerPress:
-						if ev.Button != 0 {
-							return
-						}
-						if ev.Clicks == 2 {
-							widthSig.Set(DefaultBoardDockWidthPX)
-							if props.OnResizeEnd != nil {
-								props.OnResizeEnd(DefaultBoardDockWidthPX)
-							}
-							return
-						}
-						dragging = true
-						startScreenX = ev.Window.X
-						startWidth = ClampBoardDockWidth(widthSig.Peek())
-					case ui.PointerMove:
-						if dragging {
-							delta := startScreenX - ev.Window.X
-							widthSig.Set(ClampBoardDockWidth(startWidth + delta))
-						}
-					case ui.PointerRelease, ui.PointerCancel:
-						if dragging {
-							dragging = false
-							if props.OnResizeEnd != nil {
-								props.OnResizeEnd(ClampBoardDockWidth(widthSig.Peek()))
-							}
-						}
+				s.Overflow(s.Scroll),
+				s.Padding(10),
+				s.Gap(10),
+			).Children(func() {
+				ui.Dynamic(func() {
+					boards := boardsSig.Get()
+					if len(boards) <= 1 || viewModeSig.Get() != boardViewFocused {
+						return
 					}
+					activeID := effectiveActiveBoardID(boards, activeBoardIDSig.Get())
+					renderFocusedTabStrip(t, sep, boards, activeID, func(id string) {
+						activeBoardIDSig.Set(id)
+					})
 				})
 
-				ui.Column().Style(
-					s.Grow(1),
-					s.MinWidth(0),
-					s.Height(s.Fill),
-					s.MinHeight(0),
-					s.Overflow(s.Clip),
-				).Children(func() {
-					renderBoardDockHeader(t, sep, boardsSig, viewModeSig, openPicker, closeDock)
-
-					ui.Column().Label("Board dock body").Style(
-						s.Width(s.Fill),
-						s.Grow(1),
-						s.MinHeight(0),
-						s.Overflow(s.Scroll),
-						s.Padding(10),
-						s.Gap(10),
-					).Children(func() {
-						ui.Dynamic(func() {
-							boards := boardsSig.Get()
-							if len(boards) <= 1 || viewModeSig.Get() != boardViewFocused {
-								return
-							}
-							activeID := effectiveActiveBoardID(boards, activeBoardIDSig.Get())
-							renderFocusedTabStrip(t, sep, boards, activeID, func(id string) {
-								activeBoardIDSig.Set(id)
-							})
-						})
-
-						hasVisibleBoards := ui.NewMemo(func() bool {
-							return len(visibleIDs.Get()) > 0
-						})
-						ui.Show(hasVisibleBoards, func() {
-							ui.For(visibleIDs, func(id string) string { return id }, func(boardID string) {
-								renderBoardCardSlot(
-									t, sep, props, runtimes, openSig, boardsSig,
-									viewModeSig, activeBoardIDSig, boardID, openSaveDialog,
-								)
-							})
-						}, func() {
-							renderBoardEmptyState(t, openPicker)
-						})
+				hasVisibleBoards := ui.NewMemo(func() bool {
+					return len(visibleIDs.Get()) > 0
+				})
+				ui.Show(hasVisibleBoards, func() {
+					ui.For(visibleIDs, func(id string) string { return id }, func(boardID string) {
+						renderBoardCardSlot(
+							t, sep, props, runtimes, openSig, boardsSig,
+							viewModeSig, activeBoardIDSig, boardID, openSaveDialog,
+						)
 					})
+				}, func() {
+					renderBoardEmptyState(t, openPicker)
 				})
 			})
 		})
+	}
+
+	hostAttrs := []s.Attr{s.Height(s.Fill), s.MinHeight(0)}
+	if embedded {
+		hostAttrs = append(hostAttrs, s.Width(s.Fill), s.MinWidth(0))
+	} else {
+		hostAttrs = append(hostAttrs, s.NoShrink(true))
+	}
+	host := ui.Box().Style(hostAttrs...)
+	host.Children(func() {
+		if embedded {
+			ui.Column().Role(ui.RoleRegion).Label(t.T(i18n.KeyBoardTitle)).Style(
+				s.Width(s.Fill),
+				s.Height(s.Fill),
+				s.MinWidth(0),
+				s.MinHeight(0),
+				s.Background(kit.Color(p.Raw.Background)),
+				s.Overflow(s.Clip),
+			).Children(renderContent)
+		} else {
+			ui.Show(openSig, func() {
+				var dragging bool
+				var startScreenX float32
+				var startWidth float32
+
+				panel := ui.Row().Role(ui.RoleRegion).Label(t.T(i18n.KeyBoardTitle)).Style(
+					s.Dynamic(func() s.Attr {
+						return s.Width(ClampBoardDockWidth(widthSig.Get()))
+					}),
+					s.Height(s.Fill),
+					s.MinHeight(0),
+					s.NoShrink(true),
+					s.Background(kit.Color(p.Raw.Background)),
+					s.Overflow(s.Clip),
+				)
+				panel.Children(func() {
+					divider := ui.Box().Role(ui.RoleSplitter).Label("Resize board dock").Style(
+						s.Width(5),
+						s.Height(s.Fill),
+						s.NoShrink(true),
+						s.Cursor(s.CursorResizeEW),
+						s.BorderWidth(0, 0, 0, sep),
+						s.BorderColor(kit.Color(p.Outline)),
+						s.Hover(s.BorderColor(kit.AccentFill(p))),
+					)
+					divider.OnPointer(func(ev ui.PointerEvent) {
+						switch ev.Kind {
+						case ui.PointerPress:
+							if ev.Button != 0 {
+								return
+							}
+							if ev.Clicks == 2 {
+								widthSig.Set(DefaultBoardDockWidthPX)
+								if props.OnResizeEnd != nil {
+									props.OnResizeEnd(DefaultBoardDockWidthPX)
+								}
+								return
+							}
+							dragging = true
+							startScreenX = ev.Window.X
+							startWidth = ClampBoardDockWidth(widthSig.Peek())
+						case ui.PointerMove:
+							if dragging {
+								delta := startScreenX - ev.Window.X
+								widthSig.Set(ClampBoardDockWidth(startWidth + delta))
+							}
+						case ui.PointerRelease, ui.PointerCancel:
+							if dragging {
+								dragging = false
+								if props.OnResizeEnd != nil {
+									props.OnResizeEnd(ClampBoardDockWidth(widthSig.Peek()))
+								}
+							}
+						}
+					})
+					renderContent()
+				})
+			})
+		}
 
 		RenderWarehousePickerDialog(WarehousePickerProps{
 			Tokens:    t,
@@ -309,6 +338,56 @@ func RenderBoardDock(props BoardDockProps) ui.Element {
 	})
 
 	return host
+}
+
+func renderBoardEmbeddedToolbar(
+	t kit.Tokens,
+	sep float32,
+	boardsSig *ui.Signal[[]bothome.BoardRecord],
+	viewModeSig *ui.Signal[string],
+	onOpenWarehouse func(),
+) {
+	p := t.Palette
+	ui.Row().Role(ui.RoleToolbar).Label("Board toolbar").Style(
+		s.Width(s.Fill),
+		s.Height(34),
+		s.NoShrink(true),
+		s.Align(s.Center),
+		s.Gap(6),
+		s.Padding(0, 10),
+		s.BorderWidth(0, 0, sep, 0),
+		s.BorderColor(kit.Color(p.Outline)),
+		s.Overflow(s.Clip),
+	).Children(func() {
+		ui.Dynamic(func() {
+			count := len(boardsSig.Get())
+			tone := kit.BadgeMuted
+			if count > 0 {
+				tone = kit.BadgeAccent
+			}
+			kit.Badge(kit.BadgeProps{
+				Tokens:  t,
+				Text:    strconv.Itoa(count),
+				Tone:    tone,
+				Tabular: true,
+				Label:   "Pinned board count",
+			})
+		})
+		ui.Dynamic(func() {
+			if len(boardsSig.Get()) <= 1 {
+				return
+			}
+			renderBoardViewModeToggle(t, sep, viewModeSig)
+		})
+		ui.Spacer()
+		renderCompactHeaderGhostButton(
+			t,
+			icons.Inbox,
+			t.T(i18n.KeyWarehouseTitle),
+			t.T(i18n.KeyWarehouseTitle),
+			onOpenWarehouse,
+		)
+	})
 }
 
 func renderBoardDockHeader(

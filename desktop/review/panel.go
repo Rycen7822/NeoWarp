@@ -24,6 +24,7 @@ type PanelProps struct {
 	State        *PanelState
 	Label        string
 	PathMaxRunes int
+	Embedded     bool
 	OnRefresh    func(mode ViewMode)
 	OnCopyPath   func(relPath string)
 	OnOpenFile   func(relPath string)
@@ -85,14 +86,23 @@ func renderTopHeader(state *PanelState, props PanelProps) {
 		}
 		summaryMeta := formatHeaderSummary(state, mode, count, repoName)
 
+		headerH := kit.HeaderHeight(t.Ruler)
+		headerPad := s.Padding(0, 12, 0, 14)
+		headerBG := kit.Color(p.Surface1)
+		if props.Embedded {
+			headerH = 32
+			headerPad = s.Padding(0, 12)
+			headerBG = kit.Color(p.Raw.Background)
+		}
+
 		ui.Row().Role(ui.RoleBanner).Label("Git Review Header").Style(
 			s.Width(s.Fill),
-			s.Height(kit.HeaderHeight(t.Ruler)),
+			s.Height(headerH),
 			s.NoShrink(true),
 			s.Align(s.Center),
 			s.Gap(8),
-			s.Padding(0, 12, 0, 14),
-			s.Background(kit.Color(p.Surface1)),
+			headerPad,
+			s.Background(headerBG),
 			s.BorderWidth(0, 0, float32(t.Ruler.PanelSeparatorWidth), 0),
 			s.BorderColor(kit.Color(p.Outline)),
 		).Children(func() {
@@ -104,6 +114,7 @@ func renderTopHeader(state *PanelState, props PanelProps) {
 			).Children(func() {
 				ui.Text(repoName).Style(
 					kit.ApplyUIFont(t.UIFont),
+					s.FontSize(kit.CompactFontSize(t.UIFont)),
 					s.FontWeight(s.Medium),
 					s.TextColor(kit.Color(p.TextMain)),
 					s.SingleLine(true),
@@ -120,7 +131,7 @@ func renderTopHeader(state *PanelState, props PanelProps) {
 				)
 			}
 			renderCompactDiffStats(t, p.Surface1, addTotal, delTotal)
-			if props.OnClose != nil {
+			if !props.Embedded && props.OnClose != nil {
 				kit.CloseButton(t, "Close Git Review", kit.IconButtonStandard, props.OnClose)
 			}
 		})
