@@ -219,6 +219,118 @@ func activityMatrixSize(ct chatTokens) float32 {
 	return sz
 }
 
+const compactingPulseDurMS = 2600.0
+
+func compactingLoaderSize(ct chatTokens) float32 {
+	sz := ct.BodySize
+	if sz < 13 {
+		return 13
+	}
+	if sz > 16 {
+		return 16
+	}
+	return sz
+}
+
+func compactingPulseState(elapsedMS float64) (compress, outerAlpha, coreAlpha float32) {
+	phase := elapsedMS / compactingPulseDurMS
+	phase -= float64(int64(phase))
+	if phase < 0 {
+		phase += 1
+	}
+	switch {
+	case phase < 0.4:
+		u := phase / 0.4
+		compress = float32(cubicBezierEase(0.72, 0, 0.22, 1, u))
+		outerAlpha = float32(0.45 * (1 - u))
+	case phase < 0.58:
+		compress = 1
+		outerAlpha = 0
+	case phase < 0.88:
+		u := (phase - 0.58) / 0.30
+		compress = float32(1 - cubicBezierEase(0.4, 0, 0.2, 1, u))
+		outerAlpha = float32(0.45 * u)
+	default:
+		compress = 0
+		outerAlpha = 0.45
+	}
+	switch {
+	case phase >= 0.36 && phase < 0.49:
+		coreAlpha = float32((phase - 0.36) / 0.13)
+	case phase >= 0.49 && phase < 0.72:
+		coreAlpha = float32(1 - (phase-0.49)/0.23)
+	default:
+		coreAlpha = 0
+	}
+	return compress, outerAlpha, coreAlpha
+}
+
+func renderCompactingLoader(size float32, ct chatTokens) {
+	ui.Box().Style(s.Size(size), s.NoShrink(true)).Draw(func(p *ui.Painter, r ui.Rect) {
+		side := min(r.W, r.H)
+		if side <= 2 {
+			return
+		}
+		sc := side / 24.0
+		ox := r.X + (r.W-side)/2
+		oy := r.Y + (r.H-side)/2
+		px := func(x float32) float32 { return ox + x*sc }
+		py := func(y float32) float32 { return oy + y*sc }
+
+		reduce := p.ReduceMotion()
+		var compress, outerAlpha, coreAlpha float32
+		if reduce {
+			compress, outerAlpha, coreAlpha = 0.5, 0.22, 0.7
+		} else {
+			p.AnimationFrameRate(matrixLoaderFPS)
+			compress, outerAlpha, coreAlpha = compactingPulseState(float64(p.Now().UnixMilli()))
+		}
+
+		ink := ct.StrongInk
+		strokeCorner := func(x0, y0, x1, y1, x2, y2 float32, col s.Color) {
+			var path ui.Path
+			path.MoveTo(px(x0), py(y0))
+			path.LineTo(px(x1), py(y1))
+			path.LineTo(px(x2), py(y2))
+			p.StrokePath(&path, max(1.25*sc, 1.0), col)
+		}
+		topBracketDY := 4.5 * compress
+		botBracketDY := -4.5 * compress
+		bracketCol := ink.Alpha(0.45)
+		strokeCorner(3, 6+topBracketDY, 3, 3.5+topBracketDY, 5.5, 3.5+topBracketDY, bracketCol)
+		strokeCorner(21, 6+topBracketDY, 21, 3.5+topBracketDY, 18.5, 3.5+topBracketDY, bracketCol)
+		strokeCorner(3, 18+botBracketDY, 3, 20.5+botBracketDY, 5.5, 20.5+botBracketDY, bracketCol)
+		strokeCorner(21, 18+botBracketDY, 21, 20.5+botBracketDY, 18.5, 20.5+botBracketDY, bracketCol)
+
+		fillHLine := func(x1, x2, y, alpha float32) {
+			if alpha <= 0.005 {
+				return
+			}
+			half := float32(0.75)
+			h := max(1.5*sc, 1.0)
+			p.Fill(ui.Rect{
+				X: px(x1 - half),
+				Y: py(y) - h/2,
+				W: (x2 - x1 + 2*half) * sc,
+				H: h,
+			}, ink.Alpha(alpha), 0)
+		}
+		fillHLine(6, 18, 5+7*compress, outerAlpha)
+		fillHLine(4.5, 19.5, 9.5+2.5*compress, 0.85)
+		fillHLine(5.5, 18.5, 14.5-2.5*compress, 0.85)
+		fillHLine(7.5, 16.5, 19-7*compress, outerAlpha)
+
+		if coreAlpha > 0.005 {
+			p.Fill(ui.Rect{
+				X: px(10.2),
+				Y: py(10.2),
+				W: 3.6 * sc,
+				H: 3.6 * sc,
+			}, ink.Alpha(coreAlpha), 0)
+		}
+	})
+}
+
 func renderActivityMatrixLoader(size float32, ct chatTokens) {
 	ui.Box().Style(s.Size(size), s.NoShrink(true)).Draw(func(p *ui.Painter, r ui.Rect) {
 		side := min(r.W, r.H)

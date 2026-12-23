@@ -635,7 +635,11 @@ func renderInStreamActivityLine(t kit.Tokens, state *SessionState, activityText 
 		).Children(func() {
 			ui.Dynamic(func() {
 				rct := resolveChatTokens(t, state.FontScale.Get())
-				renderActivityMatrixLoader(activityMatrixSize(rct), rct)
+				if isCompacting() {
+					renderCompactingLoader(compactingLoaderSize(rct), rct)
+				} else {
+					renderActivityMatrixLoader(activityMatrixSize(rct), rct)
+				}
 			})
 			actEl := ui.Text(activityText.Get).Style(
 				s.Dynamic(func() s.Attr {

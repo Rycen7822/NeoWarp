@@ -1855,4 +1855,13 @@ func TestCompactingActivityLineShowsStatusAndLiveTimer(t *testing.T) {
 	if est := estimateRowsConversationTokens([]*MessageRow{r1, cmp, r2}); est > 50 {
 		t.Fatalf("estimateRowsConversationTokens did not reset at NoticeKind=compaction: got %d", est)
 	}
+
+	c0, o0, core0 := compactingPulseState(0)
+	cPeak, oPeak, corePeak := compactingPulseState(compactingPulseDurMS * 0.49)
+	if c0 != 0 || o0 < 0.44 || core0 != 0 {
+		t.Fatalf("compactingPulseState(0) = (%v, %v, %v), want (0, 0.45, 0)", c0, o0, core0)
+	}
+	if cPeak != 1 || oPeak != 0 || corePeak < 0.99 {
+		t.Fatalf("compactingPulseState(peak) = (%v, %v, %v), want (1, 0, 1)", cPeak, oPeak, corePeak)
+	}
 }
