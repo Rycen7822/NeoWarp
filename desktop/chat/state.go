@@ -901,6 +901,8 @@ type SessionState struct {
 	SelectedSidebarSubagent *ui.Signal[string]
 	ActivityLine            *ui.Signal[string]
 	Busy                    *ui.Signal[bool]
+	Compacting              *ui.Signal[bool]
+	CompactingStartedAt     *ui.Signal[time.Time]
 	QueueFollowUps          *ui.Signal[bool]
 	EnvID                   *ui.Signal[string]
 	Models                  *ui.Signal[[]ModelChoice]
@@ -1043,6 +1045,8 @@ func NewSessionState(sessionID, title string) *SessionState {
 		SelectedSidebarSubagent: ui.NewSignal(""),
 		ActivityLine:            ui.NewSignal(""),
 		Busy:                    ui.NewSignal(false),
+		Compacting:              ui.NewSignal(false),
+		CompactingStartedAt:     ui.NewSignal(time.Time{}),
 		QueueFollowUps:          ui.NewSignal(true),
 		EnvID:                   ui.NewSignal(""),
 		Models:                  ui.NewSignalFunc[[]ModelChoice](nil, nil),
@@ -1081,6 +1085,27 @@ func NewSessionState(sessionID, title string) *SessionState {
 		Picker:                  NewPickerState(),
 		Find:                    NewFindState(),
 		rowByID:                 make(map[string]*MessageRow),
+	}
+}
+
+func (s *SessionState) SetCompacting(active bool) {
+	if s == nil {
+		return
+	}
+	if active {
+		if s.CompactingStartedAt != nil && (s.Compacting == nil || !s.Compacting.Peek() || s.CompactingStartedAt.Peek().IsZero()) {
+			s.CompactingStartedAt.Set(time.Now())
+		}
+		if s.Compacting != nil {
+			s.Compacting.Set(true)
+		}
+		return
+	}
+	if s.Compacting != nil {
+		s.Compacting.Set(false)
+	}
+	if s.CompactingStartedAt != nil {
+		s.CompactingStartedAt.Set(time.Time{})
 	}
 }
 

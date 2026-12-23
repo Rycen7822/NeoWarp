@@ -121,6 +121,7 @@ func TestLiveInterleavingChronologyAndTerminalSettlement(t *testing.T) {
 				turnDone <- struct{}{}
 			case "/compact":
 				cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnStarted, TurnID: "turn-cmp"})
+				cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventCompactionStart, TurnID: "turn-cmp"})
 				cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventCompaction, Detail: "Compacted 12 messages"})
 				cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnCompleted, TurnID: "turn-cmp"})
 				turnDone <- struct{}{}
@@ -290,6 +291,32 @@ func TestLiveInterleavingChronologyAndTerminalSettlement(t *testing.T) {
 	}
 	if !sawCompaction {
 		t.Fatalf("missing persisted compaction status item in %+v", page2.Items)
+	}
+	snap2, err := svc.GetSession(ctx, "s-il")
+	if err != nil {
+		t.Fatalf("GetSession(2): %v", err)
+	}
+	if snap2.ContextUsage == nil || snap2.ContextUsage.TotalTokens != 0 || snap2.ContextUsage.ContextWindow != 128000 {
+		t.Fatalf("compaction must reset stale context tokens while keeping window, got %+v", snap2.ContextUsage)
+	}
+	wireMu.Lock()
+	var sawCompactStartWire, sawCompactEndWire, sawCompactUsageWire bool
+	for _, ev := range rawEvents {
+		if ev.Compacting != nil {
+			if *ev.Compacting {
+				sawCompactStartWire = true
+			} else {
+				sawCompactEndWire = true
+				if ev.ContextUsageJSON != "" {
+					sawCompactUsageWire = true
+				}
+			}
+		}
+	}
+	wireMu.Unlock()
+	if !sawCompactStartWire || !sawCompactEndWire || !sawCompactUsageWire {
+		t.Fatalf("compaction wire events missing: start=%v end=%v usage=%v",
+			sawCompactStartWire, sawCompactEndWire, sawCompactUsageWire)
 	}
 }
 

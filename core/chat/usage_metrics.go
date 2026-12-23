@@ -83,12 +83,15 @@ type usageTotals struct {
 }
 
 type sessionUsageLedger struct {
-	seeded    bool
-	base      usageTotals
-	curTurnID string
-	cur       usageTotals
-	lastHit   float64
-	hasHit    bool
+	seeded       bool
+	base         usageTotals
+	confirmed    map[string]usageTotals
+	anonSeq      uint64
+	lastAnonKey  string
+	lastAnonTurn string
+	lastAnon     usageTotals
+	lastHit      float64
+	hasHit       bool
 }
 
 func (l *sessionUsageLedger) seedFromPersisted(prev adapters.TokenUsage) {
@@ -138,34 +141,54 @@ func (l *sessionUsageLedger) apply(turnID string, u *adapters.TokenUsage) {
 			cacheWrite: max(u.SessionCacheWriteTokens, 0),
 			output:     max(u.SessionOutputTokens, 0),
 		}
-		l.curTurnID = ""
-		l.cur = usageTotals{}
+		clear(l.confirmed)
+		l.lastAnonKey = ""
+		l.lastAnonTurn = ""
+		l.lastAnon = usageTotals{}
 	} else if u.InputTokens > 0 || u.CacheReadTokens > 0 || u.CacheWriteTokens > 0 || u.OutputTokens > 0 {
-		key := strings.TrimSpace(turnID)
-		if key == "" {
-			key = "_turn"
-		}
-		if l.curTurnID != "" && l.curTurnID != key {
-			l.base.input += l.cur.input
-			l.base.cacheRead += l.cur.cacheRead
-			l.base.cacheWrite += l.cur.cacheWrite
-			l.base.output += l.cur.output
-			l.cur = usageTotals{}
-		}
-		l.curTurnID = key
-		l.cur = usageTotals{
+		rec := usageTotals{
 			input:      max(u.InputTokens, 0),
 			cacheRead:  max(u.CacheReadTokens, 0),
 			cacheWrite: max(u.CacheWriteTokens, 0),
 			output:     max(u.OutputTokens, 0),
 		}
+		if l.confirmed == nil {
+			l.confirmed = make(map[string]usageTotals)
+		}
+		turnKey := strings.TrimSpace(turnID)
+		if turnKey == "" {
+			turnKey = "_turn"
+		}
+		if key := strings.TrimSpace(u.UsageKey); key != "" {
+			l.confirmed[key] = rec
+			l.lastAnonKey = key
+			l.lastAnonTurn = turnKey
+			l.lastAnon = rec
+		} else {
+			sameInFlight := l.lastAnonKey != "" && l.lastAnonTurn == turnKey &&
+				rec.input == l.lastAnon.input &&
+				rec.cacheRead == l.lastAnon.cacheRead &&
+				rec.cacheWrite == l.lastAnon.cacheWrite &&
+				rec.output >= l.lastAnon.output
+			if sameInFlight {
+				l.confirmed[l.lastAnonKey] = rec
+			} else if rec != l.lastAnon || l.lastAnonTurn != turnKey {
+				l.anonSeq++
+				k := turnKey + "#" + itoaUint64(l.anonSeq)
+				l.confirmed[k] = rec
+				l.lastAnonKey = k
+				l.lastAnonTurn = turnKey
+			}
+			l.lastAnon = rec
+		}
 	}
 
-	tot := usageTotals{
-		input:      l.base.input + l.cur.input,
-		cacheRead:  l.base.cacheRead + l.cur.cacheRead,
-		cacheWrite: l.base.cacheWrite + l.cur.cacheWrite,
-		output:     l.base.output + l.cur.output,
+	tot := l.base
+	for _, rec := range l.confirmed {
+		tot.input += rec.input
+		tot.cacheRead += rec.cacheRead
+		tot.cacheWrite += rec.cacheWrite
+		tot.output += rec.output
 	}
 	u.SessionInputTokens = tot.input
 	u.SessionCacheReadTokens = tot.cacheRead
@@ -184,16 +207,29 @@ func (l *sessionUsageLedger) apply(turnID string, u *adapters.TokenUsage) {
 		l.hasHit = true
 		return
 	}
+	if l.hasHit {
+		u.CacheHitPct = l.lastHit
+		u.HasCacheHitPct = true
+		return
+	}
 	if pct, ok := computeCacheHitPct(tot.input, tot.cacheRead, tot.cacheWrite); ok {
 		u.CacheHitPct = pct
 		u.HasCacheHitPct = true
 		l.lastHit = pct
 		l.hasHit = true
-		return
 	}
-	if l.hasHit {
-		u.CacheHitPct = l.lastHit
-		u.HasCacheHitPct = true
+}
+
+func itoaUint64(n uint64) string {
+	var buf [20]byte
+	i := len(buf)
+	for {
+		i--
+		buf[i] = byte('0' + n%10)
+		n /= 10
+		if n == 0 {
+			return string(buf[i:])
+		}
 	}
 }
 

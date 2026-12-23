@@ -1407,44 +1407,58 @@ func parseCodexToolItem(payload map[string]any) (itemID, toolName string, isTool
 	return strings.TrimSpace(id), strings.TrimSpace(toolName), true
 }
 
+type codexTokenCounts struct {
+	InputTokens       int64 `json:"inputTokens"`
+	InputTokensSnake  int64 `json:"input_tokens"`
+	OutputTokens      int64 `json:"outputTokens"`
+	OutputTokensSnake int64 `json:"output_tokens"`
+	CachedInputTokens int64 `json:"cachedInputTokens"`
+	CachedInputSnake  int64 `json:"cached_input_tokens"`
+	TotalTokens       int64 `json:"totalTokens"`
+	TotalTokensSnake  int64 `json:"total_tokens"`
+}
+
 func extractCodexTokenUsage(params json.RawMessage) *adapters.TokenUsage {
 	var msg struct {
 		TokenUsage struct {
-			Last struct {
-				InputTokens       int64 `json:"inputTokens"`
-				InputTokensSnake  int64 `json:"input_tokens"`
-				OutputTokens      int64 `json:"outputTokens"`
-				OutputTokensSnake int64 `json:"output_tokens"`
-				CachedInputTokens int64 `json:"cachedInputTokens"`
-				CachedInputSnake  int64 `json:"cached_input_tokens"`
-				TotalTokens       int64 `json:"totalTokens"`
-				TotalTokensSnake  int64 `json:"total_tokens"`
-			} `json:"last"`
-			ModelContextWindow int64 `json:"modelContextWindow"`
-			ModelContextSnake  int64 `json:"model_context_window"`
+			Last               codexTokenCounts `json:"last"`
+			Total              codexTokenCounts `json:"total"`
+			ModelContextWindow int64            `json:"modelContextWindow"`
+			ModelContextSnake  int64            `json:"model_context_window"`
 		} `json:"tokenUsage"`
 	}
 	if err := json.Unmarshal(params, &msg); err != nil {
 		return nil
 	}
 	last := msg.TokenUsage.Last
-	in := max(last.InputTokens, last.InputTokensSnake)
+	rawIn := max(last.InputTokens, last.InputTokensSnake)
 	out := max(last.OutputTokens, last.OutputTokensSnake)
 	cached := max(last.CachedInputTokens, last.CachedInputSnake)
+	uncachedIn := max(rawIn-cached, 0)
 	total := max(last.TotalTokens, last.TotalTokensSnake)
 	if total <= 0 {
-		total = in + out + cached
+		total = uncachedIn + cached + out
 	}
+
+	tot := msg.TokenUsage.Total
+	totRawIn := max(tot.InputTokens, tot.InputTokensSnake)
+	totOut := max(tot.OutputTokens, tot.OutputTokensSnake)
+	totCached := max(tot.CachedInputTokens, tot.CachedInputSnake)
+	totUncachedIn := max(totRawIn-totCached, 0)
+
 	win := max(msg.TokenUsage.ModelContextWindow, msg.TokenUsage.ModelContextSnake)
-	if total <= 0 && win <= 0 {
+	if total <= 0 && win <= 0 && totRawIn <= 0 && totOut <= 0 && totCached <= 0 {
 		return nil
 	}
 	return &adapters.TokenUsage{
-		InputTokens:     in,
-		OutputTokens:    out,
-		CacheReadTokens: cached,
-		TotalTokens:     total,
-		ContextWindow:   win,
+		InputTokens:            uncachedIn,
+		OutputTokens:           out,
+		CacheReadTokens:        cached,
+		TotalTokens:            total,
+		ContextWindow:          win,
+		SessionInputTokens:     totUncachedIn,
+		SessionCacheReadTokens: totCached,
+		SessionOutputTokens:    totOut,
 	}
 }
 

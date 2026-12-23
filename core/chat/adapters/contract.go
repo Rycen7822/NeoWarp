@@ -60,20 +60,21 @@ type PromptRequest struct {
 type EventKind string
 
 const (
-	EventTurnStarted   EventKind = "turn_started"
-	EventTurnCompleted EventKind = "turn_completed"
-	EventTextDelta     EventKind = "text_delta"
-	EventThinkingDelta EventKind = "thinking_delta"
-	EventToolStart     EventKind = "tool_start"
-	EventToolUpdate    EventKind = "tool_update"
-	EventToolEnd       EventKind = "tool_end"
-	EventUsage         EventKind = "usage"
-	EventPlan          EventKind = "plan"
-	EventCompaction    EventKind = "compaction"
-	EventNotice        EventKind = "notice"
-	EventCommands      EventKind = "commands"
-	EventError         EventKind = "error"
-	EventSessionLost   EventKind = "session_lost"
+	EventTurnStarted     EventKind = "turn_started"
+	EventTurnCompleted   EventKind = "turn_completed"
+	EventTextDelta       EventKind = "text_delta"
+	EventThinkingDelta   EventKind = "thinking_delta"
+	EventToolStart       EventKind = "tool_start"
+	EventToolUpdate      EventKind = "tool_update"
+	EventToolEnd         EventKind = "tool_end"
+	EventUsage           EventKind = "usage"
+	EventPlan            EventKind = "plan"
+	EventCompactionStart EventKind = "compaction_start"
+	EventCompaction      EventKind = "compaction"
+	EventNotice          EventKind = "notice"
+	EventCommands        EventKind = "commands"
+	EventError           EventKind = "error"
+	EventSessionLost     EventKind = "session_lost"
 )
 
 type SlashCommand struct {
@@ -112,6 +113,8 @@ type TokenUsage struct {
 	HasCacheHitPct          bool    `json:"has_cache_hit_pct,omitempty"`
 	OutputTokensPerSec      float64 `json:"output_tokens_per_sec,omitempty"`
 	OutputSpeedKind         string  `json:"output_speed_kind,omitempty"`
+	UsageKey                string  `json:"usage_key,omitempty"`
+	ResetContext            bool    `json:"reset_context,omitempty"`
 	Stale                   bool    `json:"stale,omitempty"`
 }
 

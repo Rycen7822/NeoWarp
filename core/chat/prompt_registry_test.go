@@ -975,10 +975,18 @@ func TestEventUsageNoticeStructuredToolPayloadAndDeltaCompression(t *testing.T) 
 	ledger.apply("t1", &u1)
 	u1Update := adapters.TokenUsage{InputTokens: 1000, CacheReadTokens: 9000, OutputTokens: 350}
 	ledger.apply("t1", &u1Update)
+	u1Step2 := adapters.TokenUsage{
+		InputTokens: 800, CacheReadTokens: 7200, OutputTokens: 180, UsageKey: "step-2",
+	}
+	ledger.apply("t1", &u1Step2)
+	u1Step2Dup := adapters.TokenUsage{
+		InputTokens: 800, CacheReadTokens: 7200, OutputTokens: 210, UsageKey: "step-2",
+	}
+	ledger.apply("t1", &u1Step2Dup)
 	u2 := adapters.TokenUsage{InputTokens: 500, CacheReadTokens: 4500, OutputTokens: 150}
 	ledger.apply("t2", &u2)
-	if u2.SessionInputTokens != 1500 || u2.SessionCacheReadTokens != 13500 || u2.SessionOutputTokens != 500 {
-		t.Fatalf("sessionUsageLedger cross-turn rollup = %+v", u2)
+	if u2.SessionInputTokens != 2300 || u2.SessionCacheReadTokens != 20700 || u2.SessionOutputTokens != 710 {
+		t.Fatalf("sessionUsageLedger multi-step + cross-turn rollup = %+v", u2)
 	}
 	if !u2.HasCacheHitPct || u2.CacheHitPct < 89.9 || u2.CacheHitPct > 90.1 {
 		t.Fatalf("sessionUsageLedger cacheHitPct = (%.2f, %v), want 90%%", u2.CacheHitPct, u2.HasCacheHitPct)

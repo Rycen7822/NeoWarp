@@ -1483,6 +1483,7 @@ func settleChatSessionStreamingRows(sess *chatui.SessionState, interrupted bool)
 func (h *ADEHost) settleAllChatSessionsOnDisconnect() {
 	h.ForEachChatSession(func(sess *chatui.SessionState) {
 		h.applyChatSessionUpdate(sess, func() {
+			sess.SetCompacting(false)
 			settleChatSessionStreamingRows(sess, true)
 		})
 	})
@@ -1872,6 +1873,9 @@ func applyPreparedWireEventUI(sess *chatui.SessionState, p preparedWireEvent) bo
 				sess.Queue.Set(nextQ)
 			}
 		}
+	}
+	if p.ev.Compacting != nil {
+		sess.SetCompacting(*p.ev.Compacting)
 	}
 	if p.usage != nil {
 		sess.ContextUsage.Set(p.usage)

@@ -893,7 +893,13 @@ func (s *Session) handleNotification(method string, params json.RawMessage) {
 		})
 	case "compaction_update":
 		status := strings.ToLower(strings.TrimSpace(u.Status))
-		if status == "" || status == "completed" || status == "done" {
+		if status == "started" || status == "in_progress" || status == "running" {
+			s.emit(adapters.SessionEvent{
+				Kind:      adapters.EventCompactionStart,
+				SessionID: s.SessionID(),
+				ItemID:    u.CompactionID,
+			})
+		} else if status == "" || status == "completed" || status == "done" {
 			s.emit(adapters.SessionEvent{
 				Kind:      adapters.EventCompaction,
 				SessionID: s.SessionID(),

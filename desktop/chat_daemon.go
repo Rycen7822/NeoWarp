@@ -1238,10 +1238,14 @@ func (sh *Shell) compactChatSessionAsync(sess *chatui.SessionState, instructions
 		sh.sendChatPayloadWithLocal(sess, fallbackPayload, false)
 		return
 	}
+	sess.SetCompacting(true)
 	go func() {
 		client := sh.wb.ade.DaemonClient()
 		if client == nil {
-			sh.postChatUI(sess, func() { sh.sendChatPayloadWithLocal(sess, fallbackPayload, false) })
+			sh.postChatUI(sess, func() {
+				sess.SetCompacting(false)
+				sh.sendChatPayloadWithLocal(sess, fallbackPayload, false)
+			})
 			return
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
@@ -1256,6 +1260,7 @@ func (sh *Shell) compactChatSessionAsync(sess *chatui.SessionState, instructions
 			"session_id":   sess.SessionID,
 			"instructions": instructions,
 		}, &res)
+		sh.postChatUI(sess, func() { sess.SetCompacting(false) })
 		if err != nil {
 			var rpcErr *rpcv1.Error
 			if errors.As(err, &rpcErr) && rpcErr.Code == rpcv1.CodeMethodNotFound {

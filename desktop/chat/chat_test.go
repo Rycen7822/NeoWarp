@@ -1811,3 +1811,48 @@ func TestMetisThenRunPresentationLiveStatusAndDrawer(t *testing.T) {
 	}
 	assertReactiveClean(t, tt)
 }
+
+func TestCompactingActivityLineShowsStatusAndLiveTimer(t *testing.T) {
+	zhToks := testChatTokens()
+	zhToks.Locale = config.LocaleZhCN
+	state := NewSessionState("s-compact-live", "Compact Live")
+	state.SetCompacting(true)
+	state.CompactingStartedAt.Set(time.Time{})
+	if got := deriveActivityLine(zhToks, state); got != "正在压缩上下文…" {
+		t.Fatalf("deriveActivityLine while compacting = %q, want 正在压缩上下文…", got)
+	}
+
+	tt := ui.NewTester(func() {
+		ChatView(ChatViewProps{
+			Tokens:  zhToks,
+			State:   state,
+			Actions: &CallbackActions{},
+		})
+	}, 960, 640)
+	defer tt.Close()
+	tt.Frame()
+	if !tt.HasText("正在压缩上下文…") || !tt.HasText("0s") {
+		t.Fatalf("expected compacting status and initial 0s timer, texts=%v", tt.Texts())
+	}
+	for range 3 {
+		tt.Advance(time.Second)
+		tt.Frame()
+	}
+	if !tt.HasText("正在压缩上下文…") || !tt.HasText("3s") {
+		t.Fatalf("expected compacting status and live timer 3s, texts=%v", tt.Texts())
+	}
+
+	state.SetCompacting(false)
+	tt.Frame()
+	if tt.HasText("正在压缩上下文…") {
+		t.Fatalf("compacting status must clear after SetCompacting(false), texts=%v", tt.Texts())
+	}
+
+	r1 := NewMessageRow("m-old", "t1", RoleUser, strings.Repeat("x", 4000), false)
+	cmp := NewMessageRow("cmp-1", "t1", RoleSystem, "Context compacted", false)
+	cmp.NoticeKind = "compaction"
+	r2 := NewMessageRow("m-new", "t2", RoleUser, strings.Repeat("y", 40), false)
+	if est := estimateRowsConversationTokens([]*MessageRow{r1, cmp, r2}); est > 50 {
+		t.Fatalf("estimateRowsConversationTokens did not reset at NoticeKind=compaction: got %d", est)
+	}
+}

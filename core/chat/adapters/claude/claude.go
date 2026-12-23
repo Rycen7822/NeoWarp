@@ -869,6 +869,9 @@ func (s *Session) handleRawLine(line []byte) bool {
 			usage = parseClaudeUsage(env.Usage, ctxWin)
 		}
 		if usage != nil {
+			if usage.UsageKey == "" && turnID != "" {
+				usage.UsageKey = "claude-result:" + turnID
+			}
 			s.emit(adapters.SessionEvent{
 				Kind:      adapters.EventUsage,
 				SessionID: s.SessionID(),
@@ -955,6 +958,9 @@ func (s *Session) handleStreamEvent(raw json.RawMessage, parentID string) {
 		s.mu.Unlock()
 		if !isSub {
 			if usage := parseClaudeUsage(ev.Message.Usage, ctxWin); usage != nil {
+				if id := strings.TrimSpace(ev.Message.ID); id != "" {
+					usage.UsageKey = "claude-msg:" + id
+				}
 				s.recordClaudeStepUsage(usage)
 				s.emit(adapters.SessionEvent{
 					Kind:      adapters.EventUsage,
@@ -1068,6 +1074,7 @@ func (s *Session) handleStreamEvent(raw json.RawMessage, parentID string) {
 		s.mu.Lock()
 		ctxWin := s.contextWindow
 		prevStep := s.lastStepUsage
+		curMsgID := s.scopeLocked(parentID).currentMsgID
 		s.mu.Unlock()
 		if usage := parseClaudeUsage(ev.Usage, ctxWin); usage != nil {
 			if prevStep != nil && usage.InputTokens == 0 && usage.CacheReadTokens == 0 && usage.CacheWriteTokens == 0 {
@@ -1080,6 +1087,9 @@ func (s *Session) handleStreamEvent(raw json.RawMessage, parentID string) {
 					merged.ContextWindow = usage.ContextWindow
 				}
 				usage = &merged
+			}
+			if usage.UsageKey == "" && curMsgID != "" {
+				usage.UsageKey = "claude-msg:" + curMsgID
 			}
 			s.recordClaudeStepUsage(usage)
 			s.emit(adapters.SessionEvent{
@@ -1202,6 +1212,9 @@ func (s *Session) handleAssistantMessage(raw json.RawMessage, parentID string) {
 	ctxWin := s.contextWindow
 	s.mu.Unlock()
 	if usage := parseClaudeUsage(msg.Usage, ctxWin); usage != nil {
+		if effectiveMsgID != "" {
+			usage.UsageKey = "claude-msg:" + effectiveMsgID
+		}
 		s.recordClaudeStepUsage(usage)
 		s.emit(adapters.SessionEvent{
 			Kind:      adapters.EventUsage,

@@ -1060,8 +1060,11 @@ func (s *Service) handleLiveAdapterEvent(
 	case adapters.EventPlan:
 		s.handleLivePlanEvent(ctx, sessionID, turn, ev.Plan)
 
+	case adapters.EventCompactionStart:
+		s.handleLiveCompactionStartEvent(ctx, sessionID, turn)
+
 	case adapters.EventCompaction:
-		s.handleLiveCompactionEvent(ctx, sessionID, turn, ev.Detail)
+		s.handleLiveCompactionEvent(ctx, sessionID, turn, ev.Detail, ev.Usage)
 
 	case adapters.EventNotice:
 		s.handleLiveNoticeEvent(ctx, sessionID, turn, ev.Detail, ev.NoticeLevel, ev.Transient)
@@ -1452,7 +1455,37 @@ func (s *Service) handleLiveUsageEvent(
 	if usage == nil || ctx.Err() != nil || s.isSessionClosed(sessionID) {
 		return
 	}
+	usageJSON := s.applyAndPersistLiveUsage(ctx, sessionID, turn, usage)
+	if usageJSON == "" {
+		return
+	}
+	turn.mu.Lock()
+	epoch := turn.epoch
+	running := turn.active && !turn.finished
+	turnClearGen := turn.clearGen
+	turn.mu.Unlock()
+	if ctx.Err() != nil || s.isSessionClosed(sessionID) || s.sessionClearGen(sessionID) != turnClearGen {
+		return
+	}
+	s.emitWireEventAtClearGen(sessionID, turnClearGen, chatjournal.WireEvent{
+		Type:             chatjournal.WireEventBatch,
+		Epoch:            epoch,
+		TurnRunning:      running,
+		ContextUsageJSON: usageJSON,
+	})
+}
+
+func (s *Service) applyAndPersistLiveUsage(
+	ctx context.Context,
+	sessionID string,
+	turn *liveTurnState,
+	usage *adapters.TokenUsage,
+) string {
+	if usage == nil || ctx.Err() != nil || s.isSessionClosed(sessionID) {
+		return ""
+	}
 	merged := *usage
+	resetCtx := merged.ResetContext
 	var prevPersisted adapters.TokenUsage
 	var hasPrevPersisted bool
 	if s.db != nil {
@@ -1474,7 +1507,9 @@ func (s *Service) handleLiveUsageEvent(
 		turn.mu.Lock()
 		turnID = turn.turnID
 		liveRunning = turn.active && !turn.finished
-		estTPS, estKind = turn.speed.estimate(merged.OutputTokens, liveRunning && merged.OutputTokens <= 0)
+		if !resetCtx {
+			estTPS, estKind = turn.speed.estimate(merged.OutputTokens, liveRunning && merged.OutputTokens <= 0)
+		}
 		turn.mu.Unlock()
 	}
 	if turn != nil && turn.entry != nil {
@@ -1497,7 +1532,7 @@ func (s *Service) handleLiveUsageEvent(
 		} else if turn.entry.contextWindow > 0 {
 			merged.ContextWindow = turn.entry.contextWindow
 		}
-		if merged.TotalTokens <= 0 && hasPrevPersisted && prevPersisted.TotalTokens > 0 &&
+		if !resetCtx && merged.TotalTokens <= 0 && hasPrevPersisted && prevPersisted.TotalTokens > 0 &&
 			merged.InputTokens == 0 && merged.OutputTokens == 0 &&
 			merged.CacheReadTokens == 0 && merged.CacheWriteTokens == 0 {
 			merged.TotalTokens = prevPersisted.TotalTokens
@@ -1521,6 +1556,16 @@ func (s *Service) handleLiveUsageEvent(
 		var tmpLedger sessionUsageLedger
 		if hasPrevPersisted {
 			tmpLedger.seedFromPersisted(prevPersisted)
+			if merged.ContextWindow <= 0 && prevPersisted.ContextWindow > 0 {
+				merged.ContextWindow = prevPersisted.ContextWindow
+			}
+			if cachedInstr <= 0 && prevPersisted.InstructionsTokens > 0 {
+				cachedInstr = prevPersisted.InstructionsTokens
+			}
+			if !isFinitePositive(merged.OutputTokensPerSec) && isFinitePositive(prevPersisted.OutputTokensPerSec) {
+				merged.OutputTokensPerSec = prevPersisted.OutputTokensPerSec
+				merged.OutputSpeedKind = prevPersisted.OutputSpeedKind
+			}
 		}
 		tmpLedger.apply(turnID, &merged)
 		if !isFinitePositive(merged.OutputTokensPerSec) && isFinitePositive(estTPS) {
@@ -1528,12 +1573,46 @@ func (s *Service) handleLiveUsageEvent(
 			merged.OutputSpeedKind = estKind
 		}
 	}
-	resolvedInstr := s.populateUsageBreakdown(ctx, sessionID, &merged, cachedInstr)
-	if resolvedInstr > 0 && turn != nil && turn.entry != nil {
-		s.liveMu.Lock()
-		turn.entry.instructionsTokens = resolvedInstr
-		s.liveMu.Unlock()
+	if resetCtx {
+		merged.InputTokens = 0
+		merged.OutputTokens = 0
+		merged.CacheReadTokens = 0
+		merged.CacheWriteTokens = 0
+		if merged.TotalTokens > 0 {
+			if cachedInstr > 0 && cachedInstr < merged.TotalTokens {
+				merged.InstructionsTokens = cachedInstr
+				merged.ConversationTokens = merged.TotalTokens - cachedInstr
+			} else {
+				merged.InstructionsTokens = 0
+				merged.ConversationTokens = merged.TotalTokens
+			}
+		} else {
+			merged.InstructionsTokens = 0
+			merged.ConversationTokens = 0
+		}
+		if merged.ContextWindow <= 0 && merged.TotalTokens <= 0 &&
+			merged.SessionInputTokens <= 0 && merged.SessionOutputTokens <= 0 && merged.SessionCacheReadTokens <= 0 {
+			return ""
+		}
+	} else {
+		resolvedInstr := s.populateUsageBreakdown(ctx, sessionID, &merged, cachedInstr)
+		if resolvedInstr > 0 && turn != nil && turn.entry != nil {
+			s.liveMu.Lock()
+			turn.entry.instructionsTokens = resolvedInstr
+			s.liveMu.Unlock()
+		}
 	}
+	return s.persistMergedUsage(ctx, sessionID, turn, merged)
+}
+
+func (s *Service) persistMergedUsage(
+	ctx context.Context,
+	sessionID string,
+	turn *liveTurnState,
+	merged adapters.TokenUsage,
+) string {
+	merged.UsageKey = ""
+	merged.ResetContext = false
 	if turn != nil {
 		cp := merged
 		turn.mu.Lock()
@@ -1542,33 +1621,22 @@ func (s *Service) handleLiveUsageEvent(
 	}
 	raw, err := json.Marshal(&merged)
 	if err != nil {
-		return
+		return ""
 	}
 	usageJSON := string(raw)
-	_, _ = s.db.ExecContext(
-		ctx,
-		`UPDATE chat_state SET context_usage_json = ?, last_activity_at = ?
-		 WHERE session_id = ?
-		   AND EXISTS (
-			SELECT 1 FROM chat_sessions s
-			WHERE s.id = chat_state.session_id AND s.closed_at IS NULL AND s.claim_status != 'closed'
-		   )`,
-		usageJSON, chatjournal.FormatTime(time.Now().UTC()), sessionID,
-	)
-	turn.mu.Lock()
-	epoch := turn.epoch
-	running := turn.active && !turn.finished
-	turnClearGen := turn.clearGen
-	turn.mu.Unlock()
-	if ctx.Err() != nil || s.isSessionClosed(sessionID) || s.sessionClearGen(sessionID) != turnClearGen {
-		return
+	if s.db != nil {
+		_, _ = s.db.ExecContext(
+			ctx,
+			`UPDATE chat_state SET context_usage_json = ?, last_activity_at = ?
+			 WHERE session_id = ?
+			   AND EXISTS (
+				SELECT 1 FROM chat_sessions s
+				WHERE s.id = chat_state.session_id AND s.closed_at IS NULL AND s.claim_status != 'closed'
+			   )`,
+			usageJSON, chatjournal.FormatTime(time.Now().UTC()), sessionID,
+		)
 	}
-	s.emitWireEventAtClearGen(sessionID, turnClearGen, chatjournal.WireEvent{
-		Type:             chatjournal.WireEventBatch,
-		Epoch:            epoch,
-		TurnRunning:      running,
-		ContextUsageJSON: usageJSON,
-	})
+	return usageJSON
 }
 
 func (s *Service) populateUsageBreakdown(
@@ -1685,11 +1753,37 @@ func (s *Service) handleLivePlanEvent(
 	})
 }
 
+func (s *Service) handleLiveCompactionStartEvent(
+	ctx context.Context,
+	sessionID string,
+	turn *liveTurnState,
+) {
+	if ctx.Err() != nil || s.isSessionClosed(sessionID) {
+		return
+	}
+	turn.mu.Lock()
+	epoch := turn.epoch
+	running := turn.active && !turn.finished
+	turnClearGen := turn.clearGen
+	turn.mu.Unlock()
+	if ctx.Err() != nil || s.isSessionClosed(sessionID) || s.sessionClearGen(sessionID) != turnClearGen {
+		return
+	}
+	compacting := true
+	s.emitWireEventAtClearGen(sessionID, turnClearGen, chatjournal.WireEvent{
+		Type:        chatjournal.WireEventBatch,
+		Epoch:       epoch,
+		TurnRunning: running,
+		Compacting:  &compacting,
+	})
+}
+
 func (s *Service) handleLiveCompactionEvent(
 	ctx context.Context,
 	sessionID string,
 	turn *liveTurnState,
 	detail string,
+	usage *adapters.TokenUsage,
 ) {
 	if ctx.Err() != nil || s.isSessionClosed(sessionID) {
 		return
@@ -1729,16 +1823,33 @@ func (s *Service) handleLiveCompactionEvent(
 	if ctx.Err() != nil || s.isSessionClosed(sessionID) || s.sessionClearGen(sessionID) != turnClearGen {
 		return
 	}
-	s.emitWireBatchAtClearGen(sessionID, epoch, turnClearGen, []chatjournal.WireItem{{
-		ItemID:         itemID,
-		Kind:           chatjournal.ItemKindStatus,
-		Role:           "system",
-		TurnItemID:     tid,
-		LifecycleState: "completed",
-		Text:           text,
-		PayloadJSON:    payloadJSON,
-		CreatedAt:      chatjournal.FormatTime(now),
-	}}, running)
+	compUsage := usage
+	if compUsage == nil {
+		compUsage = &adapters.TokenUsage{ResetContext: true}
+	} else {
+		cp := *compUsage
+		cp.ResetContext = true
+		compUsage = &cp
+	}
+	usageJSON := s.applyAndPersistLiveUsage(ctx, sessionID, turn, compUsage)
+	compacting := false
+	s.emitWireEventAtClearGen(sessionID, turnClearGen, chatjournal.WireEvent{
+		Type:             chatjournal.WireEventBatch,
+		Epoch:            epoch,
+		TurnRunning:      running,
+		Compacting:       &compacting,
+		ContextUsageJSON: usageJSON,
+		Items: []chatjournal.WireItem{{
+			ItemID:         itemID,
+			Kind:           chatjournal.ItemKindStatus,
+			Role:           "system",
+			TurnItemID:     tid,
+			LifecycleState: "completed",
+			Text:           text,
+			PayloadJSON:    payloadJSON,
+			CreatedAt:      chatjournal.FormatTime(now),
+		}},
+	})
 }
 
 func (s *Service) handleLiveNoticeEvent(

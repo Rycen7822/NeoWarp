@@ -41,6 +41,7 @@ const (
 	KeyChatContextOutputTokens            Key = "chat.context_output_tokens"
 	KeyChatContextCleared                 Key = "chat.context_cleared"
 	KeyChatContextCompacted               Key = "chat.context_compacted"
+	KeyChatCompacting                     Key = "chat.compacting"
 	KeyChatContinue                       Key = "chat.continue"
 	KeyChatCopyAsPng                      Key = "chat.copy_as_png"
 	KeyChatCopyCode                       Key = "chat.copy_code"
@@ -362,6 +363,7 @@ func init() {
 		KeyChatContextOutputTokens:            {en: "Output tokens", zh: "输出 Token"},
 		KeyChatContextCleared:                 {en: "Context cleared", zh: "已清空上下文"},
 		KeyChatContextCompacted:               {en: "Context compacted", zh: "上下文已压缩"},
+		KeyChatCompacting:                     {en: "Compacting context…", zh: "正在压缩上下文…"},
 		KeyChatContinue:                       {en: "Continue", zh: "继续"},
 		KeyChatCopyAsPng:                      {en: "Copy as PNG", zh: "复制为 PNG"},
 		KeyChatCopyCode:                       {en: "Copy code", zh: "复制代码"},

@@ -1,6 +1,7 @@
 package pi
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -1298,5 +1299,127 @@ func TestPiSubagentTailerEmitsThinkingToolsAndText(t *testing.T) {
 	if !sawThink || !sawToolStart || !sawToolEnd || !sawText {
 		t.Fatalf("missing subagent events: think=%v start=%v end=%v text=%v events=%+v",
 			sawThink, sawToolStart, sawToolEnd, sawText, events)
+	}
+}
+
+func TestPiCompactionLifecycleAndSessionStatsHydration(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	c2sR, c2sW := io.Pipe()
+	s2cR, s2cW := io.Pipe()
+	defer func() { _ = c2sR.Close(); _ = c2sW.Close(); _ = s2cR.Close(); _ = s2cW.Close() }()
+
+	go func() {
+		sc := bufio.NewScanner(c2sR)
+		enc := json.NewEncoder(s2cW)
+		for sc.Scan() {
+			var req map[string]any
+			if json.Unmarshal(sc.Bytes(), &req) != nil {
+				continue
+			}
+			id, _ := req["id"].(string)
+			switch req["type"] {
+			case "get_state":
+				_ = enc.Encode(map[string]any{
+					"id": id, "type": "response", "command": "get_state", "success": true,
+					"data": map[string]any{
+						"sessionId":    "pi-stats",
+						"messageCount": 12,
+						"model":        map[string]any{"id": "kimi-k3.2", "contextWindow": 1048576},
+					},
+				})
+			case "get_session_stats":
+				_ = enc.Encode(map[string]any{
+					"id": id, "type": "response", "command": "get_session_stats", "success": true,
+					"data": map[string]any{
+						"tokens": map[string]any{
+							"input": 1207754, "output": 221964, "cacheRead": 24197089, "cacheWrite": 0,
+						},
+						"contextUsage": map[string]any{
+							"tokens": nil, "contextWindow": 1048576, "percent": nil,
+						},
+					},
+				})
+			}
+		}
+	}()
+
+	var mu sync.Mutex
+	var events []adapters.SessionEvent
+	usageCh := make(chan struct{}, 4)
+	sess, err := OpenWithStream(ctx, s2cR, c2sW, nil, adapters.SessionConfig{
+		OnEvent: func(ev adapters.SessionEvent) {
+			mu.Lock()
+			events = append(events, ev)
+			mu.Unlock()
+			if ev.Kind == adapters.EventUsage {
+				select {
+				case usageCh <- struct{}{}:
+				default:
+				}
+			}
+		},
+	}, "")
+	if err != nil {
+		t.Fatalf("OpenWithStream: %v", err)
+	}
+	defer func() { _ = sess.Close(ctx) }()
+
+	select {
+	case <-usageCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for initial get_session_stats usage event")
+	}
+
+	sess.handleRawLine([]byte(`{"type":"compaction_start","reason":"manual"}`))
+	sess.handleRawLine([]byte(
+		`{"type":"compaction_end","result":{"tokensBefore":350130,"estimatedTokensAfter":28400,` +
+			`"usage":{"input":186488,"output":9599}}}`,
+	))
+	select {
+	case <-usageCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for post-compaction get_session_stats usage event")
+	}
+
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		n := len(events)
+		mu.Unlock()
+		if n >= 4 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	var sawStart, sawCompact, sawStatsReset, sawStatsPostCompact bool
+	for _, ev := range events {
+		switch ev.Kind {
+		case adapters.EventCompactionStart:
+			sawStart = true
+		case adapters.EventCompaction:
+			if ev.Usage != nil && ev.Usage.ResetContext && ev.Usage.TotalTokens == 28400 &&
+				ev.Usage.InputTokens == 186488 && ev.Usage.OutputTokens == 9599 {
+				sawCompact = true
+			}
+		case adapters.EventUsage:
+			if ev.Usage != nil && ev.Usage.SessionInputTokens == 1207754 &&
+				ev.Usage.SessionCacheReadTokens == 24197089 && ev.Usage.SessionOutputTokens == 221964 {
+				if ev.Usage.ResetContext && ev.Usage.TotalTokens == 0 {
+					sawStatsReset = true
+				}
+				if ev.Usage.ResetContext && ev.Usage.TotalTokens == 28400 {
+					sawStatsPostCompact = true
+				}
+			}
+		}
+	}
+	if !sawStart || !sawCompact || !sawStatsReset || !sawStatsPostCompact {
+		t.Fatalf("missing events: start=%v compact=%v statsReset=%v statsPostCompact=%v events=%+v",
+			sawStart, sawCompact, sawStatsReset, sawStatsPostCompact, events)
 	}
 }

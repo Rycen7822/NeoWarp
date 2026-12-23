@@ -473,6 +473,9 @@ func deriveActivityLine(t kit.Tokens, state *SessionState) string {
 	if state == nil {
 		return ""
 	}
+	if state.Compacting != nil && state.Compacting.Get() {
+		return t.T(i18n.KeyChatCompacting)
+	}
 	explicit := strings.TrimSpace(state.ActivityLine.Get())
 	if !state.Busy.Get() {
 		return explicit
@@ -539,7 +542,89 @@ func renderInStreamActivityLine(t kit.Tokens, state *SessionState, activityText 
 			return deriveActivityLine(t, state)
 		})
 	}
+	isActive := func() bool {
+		if state == nil {
+			return false
+		}
+		return state.Busy.Get() || (state.Compacting != nil && state.Compacting.Get())
+	}
+	isActivePeek := func() bool {
+		if state == nil {
+			return false
+		}
+		return state.Busy.Peek() || (state.Compacting != nil && state.Compacting.Peek())
+	}
+	isCompacting := func() bool {
+		return state != nil && state.Compacting != nil && state.Compacting.Get()
+	}
+	isCompactingPeek := func() bool {
+		return state != nil && state.Compacting != nil && state.Compacting.Peek()
+	}
 	ui.Show(func() bool { return activityText.Get() != "" }, func() {
+		c := ui.Current()
+		nowFn := func() time.Time {
+			if c != nil {
+				return c.Now()
+			}
+			return time.Now()
+		}
+		compactingElapsed := ui.NewSignal("")
+		var cancelTick func()
+		stopTick := func() {
+			if cancelTick != nil {
+				cancelTick()
+				cancelTick = nil
+			}
+		}
+		var tickCompacting func()
+		tickCompacting = func() {
+			stopTick()
+			if !isCompactingPeek() {
+				compactingElapsed.Set("")
+				return
+			}
+			start := time.Time{}
+			if state != nil && state.CompactingStartedAt != nil {
+				start = state.CompactingStartedAt.Peek()
+			}
+			if start.IsZero() {
+				start = nowFn()
+				if state != nil && state.CompactingStartedAt != nil {
+					state.CompactingStartedAt.Set(start)
+				}
+			}
+			elapsed := nowFn().Sub(start)
+			if elapsed < 0 {
+				elapsed = 0
+			}
+			compactingElapsed.Set(formatLiveReasoningElapsed(elapsed))
+			if c == nil {
+				return
+			}
+			next := time.Second - (elapsed % time.Second)
+			if next < 50*time.Millisecond {
+				next = time.Second
+			}
+			cancelTick = c.After(next, func() {
+				cancelTick = nil
+				if isCompactingPeek() {
+					tickCompacting()
+				}
+			})
+		}
+		ui.Watch(isCompacting, func(active, _ bool) {
+			if active {
+				tickCompacting()
+			} else {
+				stopTick()
+				compactingElapsed.Set("")
+			}
+		})
+		if isCompactingPeek() {
+			tickCompacting()
+		}
+		ui.OnCleanup(stopTick)
+
 		ui.Row().Role(ui.RoleStatus).Label("Turn activity").Style(
 			s.Width(s.Fill),
 			s.Align(s.Center),
@@ -556,7 +641,7 @@ func renderInStreamActivityLine(t kit.Tokens, state *SessionState, activityText 
 				s.Dynamic(func() s.Attr {
 					rct := resolveChatTokens(t, state.FontScale.Get())
 					ink := rct.BodyInk
-					if state != nil && state.Busy.Get() {
+					if isActive() {
 						ink = rct.MutedInk
 					}
 					return s.Of(rct.sansStyle(rct.BodySize, s.Regular), s.TextColor(ink))
@@ -567,8 +652,8 @@ func renderInStreamActivityLine(t kit.Tokens, state *SessionState, activityText 
 			)
 			bindTextShimmer(
 				actEl,
-				func() bool { return state != nil && state.Busy.Get() },
-				func() bool { return state != nil && state.Busy.Peek() },
+				isActive,
+				isActivePeek,
 				func() (s.Color, float32) {
 					scale := DefaultFontScale
 					if state != nil {
@@ -577,6 +662,16 @@ func renderInStreamActivityLine(t kit.Tokens, state *SessionState, activityText 
 					return shimmerHighlightForTokens(resolveChatTokens(t, scale))
 				},
 			)
+			ui.Show(func() bool { return isCompacting() && compactingElapsed.Get() != "" }, func() {
+				ui.Text(compactingElapsed.Get).Style(
+					s.Dynamic(func() s.Attr {
+						rct := resolveChatTokens(t, state.FontScale.Get())
+						return s.Of(rct.tabularSansStyle(rct.CaptionSize, s.Regular), s.TextColor(rct.MutedInk))
+					}),
+					s.NoWrap(true),
+					s.NoShrink(true),
+				)
+			})
 		})
 	})
 }

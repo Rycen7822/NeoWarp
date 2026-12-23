@@ -62,7 +62,8 @@ var (
 		"--continue": true, "--fork": true,
 	}
 	piLifecycleOnly = map[string]bool{
-		"turn_end": true, "agent_end": true, "compaction_end": true, "auto_compaction_end": true,
+		"turn_end": true, "agent_end": true, "compaction_start": true,
+		"auto_compaction_start": true, "compaction_end": true, "auto_compaction_end": true,
 	}
 	reSkippedType     = regexp.MustCompile(`(?:^|[{,\s])"type"\s*:\s*"([a-z_]+)"`)
 	reSkippedToolID   = regexp.MustCompile(`(?:^|[{,\s])"toolCallId"\s*:\s*"([^"\\]+)"`)
@@ -263,6 +264,7 @@ type State struct {
 	ThinkingLevel       string `json:"thinkingLevel"`
 	IsStreaming         bool   `json:"isStreaming"`
 	IsCompacting        bool   `json:"isCompacting"`
+	MessageCount        int    `json:"messageCount"`
 	PendingMessageCount int    `json:"pendingMessageCount"`
 	Model               struct {
 		ID            string `json:"id"`
@@ -282,13 +284,16 @@ type Session struct {
 	pending    *jsonlrpc.PendingTable[piResponse]
 	loss       adapters.LossGuard
 
-	mu            sync.Mutex
-	sessionID     string
-	contextWindow int64
-	lastTelSig    string
-	turnActive    bool
-	toolPartial   map[string]string
-	subTail       *piSubagentTailer
+	mu                  sync.Mutex
+	sessionID           string
+	contextWindow       int64
+	messageCount        int
+	postCompactEstimate int64
+	lastMsgUsageKey     string
+	lastTelSig          string
+	turnActive          bool
+	toolPartial         map[string]string
+	subTail             *piSubagentTailer
 }
 
 func (a *Adapter) Open(ctx context.Context, cfg adapters.SessionConfig) (adapters.LiveSession, error) {
@@ -426,6 +431,7 @@ func OpenWithStream(
 	if state.Model.ContextWindow > 0 {
 		s.contextWindow = state.Model.ContextWindow
 	}
+	s.messageCount = state.MessageCount
 	s.mu.Unlock()
 
 	wantModel := strings.TrimSpace(cfg.Model)
@@ -458,6 +464,9 @@ func OpenWithStream(
 			_ = s.peer.Close()
 			return nil, err
 		}
+	}
+	if s.cfg.OnEvent != nil && state.MessageCount > 0 {
+		s.syncSessionStatsAsync(true)
 	}
 	return s, nil
 }
@@ -510,6 +519,91 @@ func (s *Session) GetState(ctx context.Context) (State, error) {
 	var st State
 	err := s.Command(ctx, "get_state", nil, &st)
 	return st, err
+}
+
+type piSessionStats struct {
+	Tokens struct {
+		Input      int64 `json:"input"`
+		Output     int64 `json:"output"`
+		CacheRead  int64 `json:"cacheRead"`
+		CacheWrite int64 `json:"cacheWrite"`
+	} `json:"tokens"`
+	ContextUsage *struct {
+		Tokens        *int64 `json:"tokens"`
+		ContextWindow int64  `json:"contextWindow"`
+	} `json:"contextUsage"`
+}
+
+func (s *Session) syncSessionStatsAsync(allowNullContextReset bool) {
+	if s == nil || s.cfg.OnEvent == nil {
+		return
+	}
+	go func() {
+		baseCtx := s.ctx
+		if baseCtx == nil {
+			baseCtx = context.Background()
+		}
+		ctx, cancel := context.WithTimeout(baseCtx, 3*time.Second)
+		defer cancel()
+		var stats piSessionStats
+		if err := s.Command(ctx, "get_session_stats", nil, &stats); err != nil {
+			return
+		}
+		usage := s.buildStatsUsage(stats, allowNullContextReset)
+		if usage == nil || baseCtx.Err() != nil {
+			return
+		}
+		s.cfg.OnEvent(adapters.SessionEvent{
+			Kind:      adapters.EventUsage,
+			SessionID: s.SessionID(),
+			Usage:     usage,
+		})
+	}()
+}
+
+func (s *Session) buildStatsUsage(stats piSessionStats, allowNullContextReset bool) *adapters.TokenUsage {
+	s.mu.Lock()
+	ctxWin := s.contextWindow
+	postCompact := s.postCompactEstimate
+	s.mu.Unlock()
+
+	var u adapters.TokenUsage
+	hasAny := false
+	if stats.Tokens.Input > 0 || stats.Tokens.Output > 0 || stats.Tokens.CacheRead > 0 || stats.Tokens.CacheWrite > 0 {
+		u.SessionInputTokens = max(stats.Tokens.Input, 0)
+		u.SessionOutputTokens = max(stats.Tokens.Output, 0)
+		u.SessionCacheReadTokens = max(stats.Tokens.CacheRead, 0)
+		u.SessionCacheWriteTokens = max(stats.Tokens.CacheWrite, 0)
+		hasAny = true
+	}
+	if stats.ContextUsage != nil {
+		if stats.ContextUsage.ContextWindow > 0 {
+			u.ContextWindow = stats.ContextUsage.ContextWindow
+			ctxWin = stats.ContextUsage.ContextWindow
+			hasAny = true
+		}
+		if stats.ContextUsage.Tokens != nil && *stats.ContextUsage.Tokens > 0 {
+			u.TotalTokens = *stats.ContextUsage.Tokens
+			u.ResetContext = true
+			hasAny = true
+		} else if postCompact > 0 {
+			u.TotalTokens = postCompact
+			u.ResetContext = true
+			hasAny = true
+		} else if allowNullContextReset && stats.ContextUsage.Tokens == nil && ctxWin > 0 {
+			u.TotalTokens = 0
+			u.ResetContext = true
+			hasAny = true
+		}
+	} else if postCompact > 0 {
+		u.TotalTokens = postCompact
+		u.ResetContext = true
+		hasAny = true
+	}
+	if !hasAny {
+		return nil
+	}
+	return s.enrichPiUsage(&u)
 }
 
 func (s *Session) waitCompactionSettled(ctx context.Context) error {
@@ -859,6 +953,10 @@ func (s *Session) handleRawLine(line []byte) bool {
 		}
 	case "message_end":
 		var msg struct {
+			ID           string          `json:"id"`
+			ResponseID   string          `json:"responseId"`
+			Provider     string          `json:"provider"`
+			Timestamp    float64         `json:"timestamp"`
 			Role         string          `json:"role"`
 			Display      *bool           `json:"display"`
 			Content      json.RawMessage `json:"content"`
@@ -879,6 +977,16 @@ func (s *Session) handleRawLine(line []byte) bool {
 				}
 			}
 			if usage := s.enrichPiUsage(parsePiUsage(msg.Usage)); usage != nil {
+				usageKey := piMessageUsageKey(msg.Provider, msg.ResponseID, msg.ID, msg.Timestamp)
+				if usageKey == "" {
+					usageKey = "pi-msg-" + strconv.FormatInt(s.nextCmdID.Add(1), 10)
+				}
+				usage.UsageKey = usageKey
+				s.mu.Lock()
+				s.messageCount++
+				s.postCompactEstimate = 0
+				s.lastMsgUsageKey = usageKey
+				s.mu.Unlock()
 				s.cfg.OnEvent(adapters.SessionEvent{
 					Kind:      adapters.EventUsage,
 					SessionID: s.SessionID(),
@@ -917,6 +1025,13 @@ func (s *Session) handleRawLine(line []byte) bool {
 		}
 	case "turn_end":
 		if usage := s.enrichPiUsage(parsePiUsage(head.Usage)); usage != nil {
+			s.mu.Lock()
+			usageKey := s.lastMsgUsageKey
+			s.postCompactEstimate = 0
+			s.mu.Unlock()
+			if usageKey != "" {
+				usage.UsageKey = usageKey
+			}
 			s.cfg.OnEvent(adapters.SessionEvent{
 				Kind:      adapters.EventUsage,
 				SessionID: s.SessionID(),
@@ -984,13 +1099,20 @@ func (s *Session) handleRawLine(line []byte) bool {
 		if s.subTail != nil {
 			s.subTail.observeTool(head.ToolName, nil, head.Result)
 		}
+	case "compaction_start", "auto_compaction_start":
+		s.cfg.OnEvent(adapters.SessionEvent{
+			Kind:      adapters.EventCompactionStart,
+			SessionID: s.SessionID(),
+		})
 	case "compaction_end", "auto_compaction_end":
 		if head.Aborted {
 			return true
 		}
 		var compRes struct {
-			TokensBefore         int64 `json:"tokensBefore"`
-			EstimatedTokensAfter int64 `json:"estimatedTokensAfter"`
+			TokensBefore         int64           `json:"tokensBefore"`
+			EstimatedTokensAfter int64           `json:"estimatedTokensAfter"`
+			Summary              string          `json:"summary"`
+			Usage                json.RawMessage `json:"usage"`
 		}
 		hasResult := len(bytes.TrimSpace(head.Result)) > 0 &&
 			!bytes.Equal(bytes.TrimSpace(head.Result), []byte("null")) &&
@@ -1013,11 +1135,35 @@ func (s *Session) handleRawLine(line []byte) bool {
 				detail = fmt.Sprintf("Context compacted (%s tokens)", formatCompactTokenCount(compRes.TokensBefore))
 			}
 		}
+		afterTokens := compRes.EstimatedTokensAfter
+		if afterTokens <= 0 && strings.TrimSpace(compRes.Summary) != "" {
+			afterTokens = max(int64(len(compRes.Summary))/4, 1)
+		}
+		var compUsage *adapters.TokenUsage
+		if parsed := parsePiUsage(compRes.Usage); parsed != nil {
+			compUsage = parsed
+			compUsage.UsageKey = "pi-compact-" + strconv.FormatInt(s.nextCmdID.Add(1), 10)
+		} else {
+			compUsage = &adapters.TokenUsage{}
+		}
+		compUsage.TotalTokens = max(afterTokens, 0)
+		compUsage.ResetContext = true
+		compUsage = s.enrichPiUsage(compUsage)
+
+		s.mu.Lock()
+		s.postCompactEstimate = max(afterTokens, 0)
+		hasMsgs := s.messageCount > 0
+		s.mu.Unlock()
+
 		s.cfg.OnEvent(adapters.SessionEvent{
 			Kind:      adapters.EventCompaction,
 			SessionID: s.SessionID(),
 			Detail:    detail,
+			Usage:     compUsage,
 		})
+		if hasMsgs {
+			s.syncSessionStatsAsync(false)
+		}
 	case "error":
 		detail := strings.TrimSpace(head.Error)
 		if detail == "" {
@@ -1217,6 +1363,22 @@ func countPiDiffLines(diff string) (added, removed int) {
 		}
 	}
 	return added, removed
+}
+
+func piMessageUsageKey(provider, responseID, msgID string, ts float64) string {
+	if rid := strings.TrimSpace(responseID); rid != "" {
+		if prov := strings.TrimSpace(provider); prov != "" {
+			return prov + ":" + rid
+		}
+		return rid
+	}
+	if ts > 0 {
+		return "m-" + strconv.FormatInt(int64(ts), 10)
+	}
+	if id := strings.TrimSpace(msgID); id != "" {
+		return "id-" + id
+	}
+	return ""
 }
 
 func parsePiUsage(raw json.RawMessage) *adapters.TokenUsage {

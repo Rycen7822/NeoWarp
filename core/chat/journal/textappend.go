@@ -67,6 +67,7 @@ type WireEvent struct {
 	Items            []WireItem    `json:"items,omitempty"`
 	RemovedItemIDs   []string      `json:"removed_item_ids,omitempty"`
 	TurnRunning      bool          `json:"turn_running,omitempty"`
+	Compacting       *bool         `json:"compacting,omitempty"`
 	ContextUsageJSON string        `json:"context_usage_json,omitempty"`
 	PlanJSON         string        `json:"plan_json,omitempty"`
 	CommandsJSON     string        `json:"commands_json,omitempty"`

@@ -3315,7 +3315,7 @@ func estimateRowsConversationTokens(rows []*MessageRow) int {
 	start := 0
 	for i := len(rows) - 1; i >= 0; i-- {
 		r := rows[i]
-		if r != nil && r.Role == RoleSystem && (r.NoticeKind == "cleared" || r.NoticeKind == "compacted") {
+		if r != nil && r.Role == RoleSystem && (r.NoticeKind == "cleared" || r.NoticeKind == "compaction") {
 			start = i + 1
 			break
 		}

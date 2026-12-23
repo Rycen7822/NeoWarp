@@ -902,3 +902,23 @@ func TestCodexCollabSubagentItemAndSnapshotProjection(t *testing.T) {
 		t.Fatalf("unexpected event kinds: %+v", events)
 	}
 }
+
+func TestExtractCodexTokenUsageUncachedAndTotals(t *testing.T) {
+	raw := json.RawMessage(`{
+		"tokenUsage": {
+			"last": {"inputTokens": 10000, "cachedInputTokens": 9000, "outputTokens": 500, "totalTokens": 10500},
+			"total": {"inputTokens": 50000, "cachedInputTokens": 42000, "outputTokens": 3200},
+			"modelContextWindow": 200000
+		}
+	}`)
+	u := extractCodexTokenUsage(raw)
+	if u == nil {
+		t.Fatal("extractCodexTokenUsage returned nil")
+	}
+	if u.InputTokens != 1000 || u.CacheReadTokens != 9000 || u.OutputTokens != 500 || u.TotalTokens != 10500 {
+		t.Fatalf("last usage = %+v, want uncached=1000 cached=9000 out=500 total=10500", u)
+	}
+	if u.SessionInputTokens != 8000 || u.SessionCacheReadTokens != 42000 || u.SessionOutputTokens != 3200 || u.ContextWindow != 200000 {
+		t.Fatalf("session totals = %+v, want in=8000 cached=42000 out=3200 win=200000", u)
+	}
+}
