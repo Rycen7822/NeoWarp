@@ -172,7 +172,6 @@ var catalogEN = map[Key]string{
 	KeyProjectsRecent:              "Recent Sessions",
 	KeyProjectsShowHidden72h:       "Show sessions hidden after 72h",
 	KeyProjectsEmpty:               "No projects yet",
-	KeyProjectsImportLegacy:        "Import 0.2.x Sessions",
 	KeyProjectsHostLocal:           "Local Host",
 	KeyProjectsHostWSL:             "WSL (%s)",
 	KeyProjectsProviderLabel:       "Provider: %s",

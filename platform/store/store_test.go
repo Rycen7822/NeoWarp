@@ -127,56 +127,6 @@ func TestOpenRejectsFutureSchemaVersion(t *testing.T) {
 	}
 }
 
-func TestOpenExistingLegacyV6DatabaseIdempotently(t *testing.T) {
-	ctx := context.Background()
-	dbPath := filepath.Join(t.TempDir(), "legacy_v6.db")
-
-	st, err := Open(ctx, OpenOptions{Path: dbPath})
-	if err != nil {
-		t.Fatalf("Open seed: %v", err)
-	}
-	if _, err := st.writer.ExecContext(ctx, `
-		CREATE TABLE schema_migrations (
-			version INTEGER PRIMARY KEY,
-			name TEXT NOT NULL UNIQUE,
-			checksum TEXT NOT NULL,
-			applied_at TEXT NOT NULL
-		);
-		INSERT INTO schema_migrations (version, name, checksum, applied_at)
-		VALUES (6, '0006_projects_workspaces.sql', 'legacy-checksum', '2026-12-20T00:00:00Z');
-		INSERT INTO chat_sessions (id, workspace_dir, provider_kind, created_at, updated_at, workspace_id, env_id)
-		VALUES ('legacy-s1', 'D:\dev\NeoWarp', 'codex', '2026-12-20T00:00:00Z', '2026-12-20T00:00:00Z', 'ws-1', 'local');
-		PRAGMA user_version = 0;
-	`); err != nil {
-		t.Fatalf("seed legacy v6 state: %v", err)
-	}
-	if err := st.Close(); err != nil {
-		t.Fatalf("Close seed: %v", err)
-	}
-
-	reopened, err := Open(ctx, OpenOptions{Path: dbPath})
-	if err != nil {
-		t.Fatalf("reopen legacy v6 db: %v", err)
-	}
-	defer reopened.Close()
-
-	ver, err := reopened.SchemaVersion(ctx)
-	if err != nil || ver != migrations.LatestVersion {
-		t.Fatalf("reopened SchemaVersion = (%d, %v), want %d", ver, err, migrations.LatestVersion)
-	}
-	reader, err := reopened.ReaderDB()
-	if err != nil {
-		t.Fatalf("ReaderDB: %v", err)
-	}
-	var gotWS string
-	if err := reader.QueryRowContext(ctx, `SELECT workspace_id FROM chat_sessions WHERE id = 'legacy-s1'`).Scan(&gotWS); err != nil {
-		t.Fatalf("query preserved chat_session: %v", err)
-	}
-	if gotWS != "ws-1" {
-		t.Fatalf("preserved workspace_id = %q, want ws-1", gotWS)
-	}
-}
-
 func TestCheckpointReleaseWriterLockAndClosedStoreErrors(t *testing.T) {
 	ctx := context.Background()
 	dir := filepath.Join(t.TempDir(), "release-db")

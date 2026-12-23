@@ -1466,25 +1466,20 @@ func TestBotSessionCRUDLegacyPickupAndLookup(t *testing.T) {
 	}
 
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	for _, legacy := range []struct{ id, title string }{
-		{"bot-" + bot.ID + "-legacy", "Legacy Thread"},
-		{"bot-" + bot.ID + "-group-room1", "Ignored Group"},
-	} {
-		if _, err := db.ExecContext(ctx, `
-			INSERT INTO chat_sessions (id, workspace_dir, provider_kind, claim_status, title, created_at, updated_at)
-			VALUES (?, ?, 'codex', 'idle', ?, ?, ?)`,
-			legacy.id, bot.Folder, legacy.title, now, now,
-		); err != nil {
-			t.Fatalf("insert legacy %s: %v", legacy.id, err)
-		}
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO chat_sessions (id, workspace_dir, provider_kind, claim_status, title, created_at, updated_at)
+		VALUES (?, ?, 'codex', 'idle', 'Ignored Group', ?, ?)`,
+		"bot-"+bot.ID+"-group-room1", bot.Folder, now, now,
+	); err != nil {
+		t.Fatalf("insert group session: %v", err)
 	}
 
 	var listed rpcv1.BotSessionListResult
 	if err := cli.Call(ctx, rpcv1.MethodBotSessionList, rpcv1.BotSessionListParams{}, &listed); err != nil {
 		t.Fatalf("bot.session.list all: %v", err)
 	}
-	if len(listed.Sessions) != 4 {
-		t.Fatalf("expected 4 sessions (default + s2 + s3 + legacy, excluding group), got %+v", listed.Sessions)
+	if len(listed.Sessions) != 3 {
+		t.Fatalf("expected 3 sessions (default + s2 + s3, excluding group), got %+v", listed.Sessions)
 	}
 	if !listed.Sessions[0].IsHome || listed.Sessions[0].ChatID != "default" {
 		t.Fatalf("expected Main chat pinned first, got %+v", listed.Sessions[0])

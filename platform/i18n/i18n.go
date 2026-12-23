@@ -191,7 +191,6 @@ const (
 	KeyProjectsRecent              Key = "projects.recent"
 	KeyProjectsShowHidden72h       Key = "projects.show_hidden_72h"
 	KeyProjectsEmpty               Key = "projects.empty"
-	KeyProjectsImportLegacy        Key = "projects.import_legacy"
 	KeyProjectsHostLocal           Key = "projects.host_local"
 	KeyProjectsHostWSL             Key = "projects.host_wsl"
 	KeyProjectsProviderLabel       Key = "projects.provider_label"

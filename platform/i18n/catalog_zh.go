@@ -172,7 +172,6 @@ var catalogZhCN = map[Key]string{
 	KeyProjectsRecent:              "最近会话",
 	KeyProjectsShowHidden72h:       "显示 72 小时后隐藏的会话",
 	KeyProjectsEmpty:               "暂无项目",
-	KeyProjectsImportLegacy:        "导入 0.2.x 会话",
 	KeyProjectsHostLocal:           "本机环境",
 	KeyProjectsHostWSL:             "WSL（%s）",
 	KeyProjectsProviderLabel:       "提供方：%s",

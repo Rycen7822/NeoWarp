@@ -885,14 +885,9 @@ func TestOpenUIGuideConciseReferenceHandbookAndWriteHome(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReserveHome: %v", err)
 	}
-	legacyPath := filepath.Join(folder, legacyOpenUIReferenceFileName)
-	_ = os.WriteFile(legacyPath, []byte("old monolithic reference"), 0o600)
 	cfg := BotConfig{ID: "bot-ref", Slug: "ref-bot", Name: "RefBot", Agent: "codex"}
 	if err := WriteHome(folder, cfg, "# Soul\n"); err != nil {
 		t.Fatalf("WriteHome: %v", err)
-	}
-	if _, err := os.Stat(legacyPath); !os.IsNotExist(err) {
-		t.Fatalf("expected WriteHome to prune legacy %s", legacyOpenUIReferenceFileName)
 	}
 	for rel, wantBody := range files {
 		p := filepath.Join(folder, "skills", SystemSkillsDirName, OpenUISkillName, filepath.FromSlash(rel))

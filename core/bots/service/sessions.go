@@ -162,9 +162,6 @@ func (s *Service) ListSessions(ctx context.Context, params rpcv1.BotSessionListP
 	if err := s.collectRegisteredBotSessions(ctx, params.BotID != "", targetBots, botByID, byBot); err != nil {
 		return nil, err
 	}
-	if err := s.collectLegacyBotChatSessions(ctx, targetBots, byBot); err != nil {
-		return nil, err
-	}
 
 	out := make([]rpcv1.BotSessionRecord, 0, len(targetBots))
 	for _, b := range targetBots {
@@ -404,54 +401,6 @@ func (s *Service) collectRegisteredBotSessions(
 	return rows.Err()
 }
 
-func (s *Service) collectLegacyBotChatSessions(
-	ctx context.Context,
-	targetBots []bots.Bot,
-	byBot map[string]map[string]rpcv1.BotSessionRecord,
-) error {
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT cs.id, COALESCE(cs.title, ''),
-		       COALESCE(NULLIF(st.last_activity_at, ''), cs.updated_at, cs.created_at),
-		       cs.created_at
-		FROM chat_sessions cs
-		LEFT JOIN chat_state st ON st.session_id = cs.id
-		WHERE cs.closed_at IS NULL AND cs.id LIKE 'bot-%'`)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-
-	for rows.Next() {
-		var sessID, title, lastAct, createdAt string
-		if err := rows.Scan(&sessID, &title, &lastAct, &createdAt); err != nil {
-			return err
-		}
-		bot, chatID, ok := matchBotForLegacySession(targetBots, sessID)
-		if !ok || chatID == "" || strings.HasPrefix(chatID, "group-") {
-			continue
-		}
-		if _, exists := byBot[bot.ID][chatID]; exists {
-			continue
-		}
-		isHome := chatID == defaultBotChatID
-		kind := "chat"
-		if isHome {
-			kind = "home"
-		}
-		byBot[bot.ID][chatID] = rpcv1.BotSessionRecord{
-			BotID:          bot.ID,
-			ChatID:         chatID,
-			SessionID:      sessID,
-			Title:          resolveBotSessionDisplayTitle(bot.Name, chatID, title, isHome),
-			IsHome:         isHome,
-			Kind:           kind,
-			LastActivityAt: lastAct,
-			CreatedAt:      createdAt,
-		}
-	}
-	return rows.Err()
-}
-
 func (s *Service) nextBotSessionTitle(ctx context.Context, botID string) string {
 	used := make(map[string]bool)
 	rows, err := s.db.QueryContext(ctx, `
@@ -489,21 +438,6 @@ func extractBotChatID(botID, sessionID string) string {
 		return strings.TrimSpace(chatID)
 	}
 	return strings.TrimSpace(sessionID)
-}
-
-func matchBotForLegacySession(targetBots []bots.Bot, sessionID string) (bots.Bot, string, bool) {
-	var best bots.Bot
-	bestChat := ""
-	bestLen := -1
-	for _, b := range targetBots {
-		prefix := "bot-" + b.ID + "-"
-		if chatID, ok := strings.CutPrefix(sessionID, prefix); ok && len(b.ID) > bestLen {
-			best = b
-			bestChat = strings.TrimSpace(chatID)
-			bestLen = len(b.ID)
-		}
-	}
-	return best, bestChat, bestLen >= 0
 }
 
 func normalizeBotChatID(botID, raw string, allowGenerate bool) (string, error) {
@@ -588,7 +522,6 @@ func (s *Service) syncIdleEmptyBotSessions(ctx context.Context, bot bots.Bot) {
 	}
 	perm := delivery.InitialPermissionForProvider(provider, delivery.PermissionMode(bot.PermissionMode))
 	now := time.Now().UTC().Format(botScheduleTSFormat)
-	legacyPrefix := "bot-" + bot.ID + "-%"
 
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -605,11 +538,8 @@ func (s *Service) syncIdleEmptyBotSessions(ctx context.Context, bot bots.Bot) {
 		  AND cs.provider_session_id = ''
 		  AND cs.provider_handoff_json = ''
 		  AND st.active_turn_item_id = ''
-		  AND (
-			EXISTS (SELECT 1 FROM bot_sessions bs WHERE bs.bot_id = ? AND bs.chat_session_id = cs.id)
-			OR cs.id LIKE ?
-		  )`,
-		bot.ID, legacyPrefix,
+		  AND EXISTS (SELECT 1 FROM bot_sessions bs WHERE bs.bot_id = ? AND bs.chat_session_id = cs.id)`,
+		bot.ID,
 	)
 	if err != nil {
 		return
@@ -663,26 +593,19 @@ func (s *Service) syncBotSessionsWorkEnv(ctx context.Context, bot bots.Bot, envC
 		wsDir = "."
 	}
 	now := time.Now().UTC().Format(botScheduleTSFormat)
-	legacyPrefix := "bot-" + bot.ID + "-%"
 	query := `
 		UPDATE chat_sessions
 		SET env_id = ?, workspace_dir = ?, updated_at = ?
 		WHERE closed_at IS NULL
 		  AND claim_status <> 'closed'
-		  AND (
-			EXISTS (SELECT 1 FROM bot_sessions bs WHERE bs.bot_id = ? AND bs.chat_session_id = chat_sessions.id)
-			OR id LIKE ?
-		  )`
+		  AND EXISTS (SELECT 1 FROM bot_sessions bs WHERE bs.bot_id = ? AND bs.chat_session_id = chat_sessions.id)`
 	if envChanged {
 		query = `
 		UPDATE chat_sessions
 		SET env_id = ?, workspace_dir = ?, provider_session_id = '', updated_at = ?
 		WHERE closed_at IS NULL
 		  AND claim_status <> 'closed'
-		  AND (
-			EXISTS (SELECT 1 FROM bot_sessions bs WHERE bs.bot_id = ? AND bs.chat_session_id = chat_sessions.id)
-			OR id LIKE ?
-		  )`
+		  AND EXISTS (SELECT 1 FROM bot_sessions bs WHERE bs.bot_id = ? AND bs.chat_session_id = chat_sessions.id)`
 	}
-	_, _ = s.db.ExecContext(ctx, query, strings.TrimSpace(bot.EnvID), wsDir, now, bot.ID, legacyPrefix)
+	_, _ = s.db.ExecContext(ctx, query, strings.TrimSpace(bot.EnvID), wsDir, now, bot.ID)
 }

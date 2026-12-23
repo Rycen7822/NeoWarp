@@ -16,10 +16,9 @@ import (
 
 const (
 	// OpenUISkillName is the managed built-in declarative generative UI skill slug in skills/.system/.
-	OpenUISkillName               = "declarative-generative-ui"
-	SystemSkillsDirName           = ".system"
-	SystemSkillsMarkerFile        = ".neowarp-system-skills.marker"
-	legacyOpenUIReferenceFileName = "OPENUI_REFERENCE.md"
+	OpenUISkillName        = "declarative-generative-ui"
+	SystemSkillsDirName    = ".system"
+	SystemSkillsMarkerFile = ".neowarp-system-skills.marker"
 )
 
 //go:embed prompts/openui_guide.md
@@ -156,9 +155,6 @@ func InstallSystemSkills(rootDir string) (string, error) {
 }
 
 func writeManagedOpenUISkill(folder string) error {
-	if _, err := InstallSystemSkills(folder); err != nil {
-		return err
-	}
-	_ = os.Remove(filepath.Join(folder, legacyOpenUIReferenceFileName))
-	return nil
+	_, err := InstallSystemSkills(folder)
+	return err
 }
