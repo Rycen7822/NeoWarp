@@ -164,26 +164,24 @@ var canonicalSVGs = map[string]string{
 
 	Sidebar: linearSVG(
 		`<rect x="2" y="2.5" width="12" height="11" rx="1.75"/>` +
-			`<line x1="6" y1="2.5" x2="6" y2="13.5"/>` +
-			`<path d="M9.25 6.25L11 8L9.25 9.75"/>`,
+			`<line x1="6" y1="2.5" x2="6" y2="13.5"/>`,
 	),
 
 	SidebarClose: linearSVG(
 		`<rect x="2" y="2.5" width="12" height="11" rx="1.75"/>` +
-			`<line x1="6" y1="2.5" x2="6" y2="13.5"/>` +
-			`<path d="M10.75 6.25L9 8L10.75 9.75"/>`,
+			`<path d="M3.75 2.5H6V13.5H3.75A1.75 1.75 0 0 1 2 11.75V4.25A1.75 1.75 0 0 1 3.75 2.5Z" fill="currentColor" stroke="none"/>` +
+			`<line x1="6" y1="2.5" x2="6" y2="13.5"/>`,
 	),
 
 	SidebarRight: linearSVG(
 		`<rect x="2" y="2.5" width="12" height="11" rx="1.75"/>` +
-			`<line x1="10" y1="2.5" x2="10" y2="13.5"/>` +
-			`<path d="M6.75 6.25L5 8L6.75 9.75"/>`,
+			`<line x1="10" y1="2.5" x2="10" y2="13.5"/>`,
 	),
 
 	SidebarRightClose: linearSVG(
 		`<rect x="2" y="2.5" width="12" height="11" rx="1.75"/>` +
-			`<line x1="10" y1="2.5" x2="10" y2="13.5"/>` +
-			`<path d="M5.25 6.25L7 8L5.25 9.75"/>`,
+			`<path d="M10 2.5H12.25A1.75 1.75 0 0 1 14 4.25V11.75A1.75 1.75 0 0 1 12.25 13.5H10V2.5Z" fill="currentColor" stroke="none"/>` +
+			`<line x1="10" y1="2.5" x2="10" y2="13.5"/>`,
 	),
 
 	Close: linearSVG(
