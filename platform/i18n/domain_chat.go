@@ -153,6 +153,9 @@ const (
 	KeyChatSwitchCliOrModel               Key = "chat.switch_cli_or_model"
 	KeyChatSwitchingAccount               Key = "chat.switching_account"
 	KeyChatTasks                          Key = "chat.tasks"
+	KeyChatThenRunCancelled               Key = "chat.then_run_cancelled"
+	KeyChatThenRunSkipped                 Key = "chat.then_run_skipped"
+	KeyChatThenRunTimedOut                Key = "chat.then_run_timed_out"
 	KeyChatThinking                       Key = "chat.thinking"
 	KeyChatThought                        Key = "chat.thought"
 	KeyChatThoughtForS                    Key = "chat.thought_for_s"
@@ -459,6 +462,9 @@ func init() {
 		KeyChatSwitchCliOrModel:           {en: "Switch CLI or model", zh: "切换 CLI 或模型"},
 		KeyChatSwitchingAccount:           {en: "Switching account", zh: "正在切换账号"},
 		KeyChatTasks:                      {en: "Tasks", zh: "任务"},
+		KeyChatThenRunCancelled:           {en: "cancelled", zh: "已取消"},
+		KeyChatThenRunSkipped:             {en: "skipped", zh: "已跳过"},
+		KeyChatThenRunTimedOut:            {en: "timed out", zh: "已超时"},
 		KeyChatThinking:                   {en: "Thinking", zh: "正在思考"},
 		KeyChatThought:                    {en: "Thought", zh: "已思考"},
 		KeyChatThoughtForS:                {en: "Thought for %s", zh: "已思考 %s"},

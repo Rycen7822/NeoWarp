@@ -2358,6 +2358,20 @@ func formatToolTarget(verb, displayVerb string, blk ToolBlock) (target string, u
 }
 
 func toolMetaBadge(t kit.Tokens, blk ToolBlock) (string, bool) {
+	if tr := parseThenRunBlock(blk); tr.active && tr.status != "" {
+		switch tr.status {
+		case "running":
+			return t.T(i18n.KeyChatRunning), false
+		case "timed_out":
+			return t.T(i18n.KeyChatThenRunTimedOut), true
+		case "cancelled":
+			return t.T(i18n.KeyChatThenRunCancelled), false
+		case "skipped":
+			return t.T(i18n.KeyChatThenRunSkipped), false
+		case "failed":
+			return t.T(i18n.KeyChatFailed), true
+		}
+	}
 	switch blk.Status {
 	case ToolStatusFailed:
 		return t.T(i18n.KeyChatFailed), true
@@ -2365,6 +2379,119 @@ func toolMetaBadge(t kit.Tokens, blk ToolBlock) (string, bool) {
 		return t.T(i18n.KeyChatInterrupted), false
 	case ToolStatusRunning:
 		return t.T(i18n.KeyChatRunning), false
+	default:
+		return "", false
+	}
+}
+
+type thenRunView struct {
+	active      bool
+	command     string
+	status      string
+	mutationOut string
+	metaLines   string
+	cmdOutput   string
+}
+
+func parseThenRunMarkerLine(line string) (status, cmd string, ok bool) {
+	trimmed := strings.TrimSpace(line)
+	if !strings.HasPrefix(trimmed, "[then_run:") {
+		return "", "", false
+	}
+	end := strings.IndexByte(trimmed, ']')
+	if end <= len("[then_run:") {
+		return "", "", false
+	}
+	st := strings.ToLower(strings.TrimSpace(trimmed[len("[then_run:"):end]))
+	switch st {
+	case "running", "succeeded", "failed", "timed_out", "cancelled", "skipped":
+		return st, strings.TrimSpace(trimmed[end+1:]), true
+	default:
+		return "", "", false
+	}
+}
+
+func isThenRunMetaLine(line string) bool {
+	trimmed := strings.TrimSpace(line)
+	if trimmed == "" {
+		return false
+	}
+	return strings.HasPrefix(trimmed, "Exit code:") ||
+		strings.HasPrefix(trimmed, "Full output:") ||
+		strings.HasPrefix(trimmed, "Mutation did not fully succeed") ||
+		strings.HasPrefix(trimmed, "Cancelled after mutation") ||
+		strings.HasPrefix(trimmed, "Command completion was not confirmed")
+}
+
+func parseThenRunBlock(blk ToolBlock) thenRunView {
+	cmd := strings.TrimSpace(blk.ThenRunCommand)
+	status := strings.ToLower(strings.TrimSpace(blk.ThenRunStatus))
+	out := strings.ReplaceAll(blk.Output, "\r\n", "\n")
+
+	var mutLines, metaLines, cmdLines []string
+	foundMarker := false
+	inMeta := false
+	for _, line := range strings.Split(out, "\n") {
+		if !foundMarker {
+			if st, markerCmd, ok := parseThenRunMarkerLine(line); ok {
+				foundMarker = true
+				inMeta = true
+				status = st
+				if markerCmd != "" {
+					cmd = markerCmd
+				}
+				continue
+			}
+			mutLines = append(mutLines, line)
+			continue
+		}
+		if inMeta && isThenRunMetaLine(line) {
+			metaLines = append(metaLines, strings.TrimSpace(line))
+			continue
+		}
+		inMeta = false
+		cmdLines = append(cmdLines, line)
+	}
+
+	if !foundMarker && cmd == "" && status == "" {
+		return thenRunView{}
+	}
+	if status == "running" && blk.Status != ToolStatusRunning {
+		switch blk.Status {
+		case ToolStatusFailed:
+			status = "failed"
+		case ToolStatusInterrupted:
+			status = "cancelled"
+		default:
+			status = "succeeded"
+		}
+	}
+	mutOut := strings.TrimSpace(strings.Join(mutLines, "\n"))
+	if !foundMarker {
+		mutOut = strings.TrimSpace(out)
+	}
+	return thenRunView{
+		active:      true,
+		command:     cmd,
+		status:      status,
+		mutationOut: mutOut,
+		metaLines:   strings.TrimSpace(strings.Join(metaLines, "\n")),
+		cmdOutput:   strings.TrimSpace(strings.Join(cmdLines, "\n")),
+	}
+}
+
+func thenRunStatusTag(t kit.Tokens, status string) (label string, isErr bool) {
+	switch status {
+	case "running":
+		return t.T(i18n.KeyChatRunning), false
+	case "failed":
+		return t.T(i18n.KeyChatFailed), true
+	case "timed_out":
+		return t.T(i18n.KeyChatThenRunTimedOut), true
+	case "cancelled":
+		return t.T(i18n.KeyChatThenRunCancelled), false
+	case "skipped":
+		return t.T(i18n.KeyChatThenRunSkipped), false
 	default:
 		return "", false
 	}
@@ -2520,19 +2647,29 @@ func displayToolStepTarget(blk ToolBlock, target string, useFileLink bool) strin
 }
 
 type toolBlockPresentation struct {
-	verb        string
-	displayVerb string
-	target      string
-	linkLabel   string
-	useFileLink bool
-	linkPath    string
-	linkLine    int
-	iconName    string
+	verb          string
+	displayVerb   string
+	target        string
+	linkLabel     string
+	useFileLink   bool
+	linkPath      string
+	linkLine      int
+	iconName      string
+	mutationLive  bool
+	thenRunCmd    string
+	thenRunStatus string
 }
 
 func resolveToolBlockPresentation(t kit.Tokens, blk ToolBlock) toolBlockPresentation {
-	verb := ToolVerb(blk.Name, blk.Status)
-	displayVerb := localizedToolVerb(t, blk.Name, blk.Status)
+	tr := parseThenRunBlock(blk)
+	mutationStatus := blk.Status
+	mutationLive := blk.Status == ToolStatusRunning
+	if tr.active && tr.status != "" && tr.status != "skipped" {
+		mutationStatus = ToolStatusDone
+		mutationLive = false
+	}
+	verb := ToolVerb(blk.Name, mutationStatus)
+	displayVerb := localizedToolVerb(t, blk.Name, mutationStatus)
 	target, useFileLink := formatToolTarget(verb, displayVerb, blk)
 	linkPath := blk.Path
 	linkLine := blk.Line
@@ -2552,14 +2689,17 @@ func resolveToolBlockPresentation(t kit.Tokens, blk ToolBlock) toolBlockPresenta
 		target = skillName
 	}
 	return toolBlockPresentation{
-		verb:        verb,
-		displayVerb: displayVerb,
-		target:      target,
-		linkLabel:   linkLabel,
-		useFileLink: useFileLink,
-		linkPath:    linkPath,
-		linkLine:    linkLine,
-		iconName:    toolBlockIcon(blk),
+		verb:          verb,
+		displayVerb:   displayVerb,
+		target:        target,
+		linkLabel:     linkLabel,
+		useFileLink:   useFileLink,
+		linkPath:      linkPath,
+		linkLine:      linkLine,
+		iconName:      toolBlockIcon(blk),
+		mutationLive:  mutationLive,
+		thenRunCmd:    tr.command,
+		thenRunStatus: tr.status,
 	}
 }
 
@@ -2592,32 +2732,6 @@ func renderSingleToolBlock(
 		skipInitialEnter = false
 		state.HoldPlace()
 		state.SetDisclosureOpenManual(openKey, !open.Peek())
-	}
-
-	renderMeta := func(ct chatTokens, blk ToolBlock) {
-		if meta, isErr := toolMetaBadge(t, blk); meta != "" {
-			if isErr {
-				ui.Box().Style(
-					s.Radius(ChatRadiusXS),
-					s.Background(ct.ErrorTint),
-					s.Padding(1, 6),
-					s.NoShrink(true),
-				).Children(func() {
-					ui.Text(meta).Style(
-						ct.tabularSansStyle(ct.CaptionSize, s.Medium),
-						s.TextColor(ct.ErrorInk),
-						s.NoWrap(true),
-					)
-				})
-			} else {
-				ui.Text(meta).Style(
-					ct.tabularSansStyle(ct.CaptionSize, s.Regular),
-					s.TextColor(ct.HintInk),
-					s.NoWrap(true),
-					s.NoShrink(true),
-				)
-			}
-		}
 	}
 
 	renderFileButton := func(ct chatTokens, linkPath, linkLabel string, linkLine int, live bool) {
@@ -2679,14 +2793,17 @@ func renderSingleToolBlock(
 	}
 
 	type toolHeaderSpec struct {
-		iconName    string
-		displayVerb string
-		status      ToolStatus
-		target      string
-		linkLabel   string
-		hasFileLink bool
-		linkPath    string
-		linkLine    int
+		iconName      string
+		displayVerb   string
+		status        ToolStatus
+		mutationLive  bool
+		target        string
+		linkLabel     string
+		hasFileLink   bool
+		linkPath      string
+		linkLine      int
+		thenRunCmd    string
+		thenRunStatus string
 	}
 	headerMemo := ui.NewMemo(func() toolHeaderSpec {
 		blk := blkMemo.Get()
@@ -2695,31 +2812,36 @@ func renderSingleToolBlock(
 		}
 		pres := resolveToolBlockPresentation(t, *blk)
 		return toolHeaderSpec{
-			iconName:    pres.iconName,
-			displayVerb: pres.displayVerb,
-			status:      blk.Status,
-			target:      pres.target,
-			linkLabel:   pres.linkLabel,
-			hasFileLink: pres.useFileLink && actions != nil && pres.linkPath != "",
-			linkPath:    pres.linkPath,
-			linkLine:    pres.linkLine,
+			iconName:      pres.iconName,
+			displayVerb:   pres.displayVerb,
+			status:        blk.Status,
+			mutationLive:  pres.mutationLive,
+			target:        pres.target,
+			linkLabel:     pres.linkLabel,
+			hasFileLink:   pres.useFileLink && actions != nil && pres.linkPath != "",
+			linkPath:      pres.linkPath,
+			linkLine:      pres.linkLine,
+			thenRunCmd:    pres.thenRunCmd,
+			thenRunStatus: pres.thenRunStatus,
 		}
 	})
 	type toolLeadSpec struct {
-		iconName    string
-		displayVerb string
-		status      ToolStatus
-		target      string
-		hasFileLink bool
+		iconName     string
+		displayVerb  string
+		status       ToolStatus
+		mutationLive bool
+		target       string
+		hasFileLink  bool
 	}
 	leadMemo := ui.NewMemo(func() toolLeadSpec {
 		h := headerMemo.Get()
 		return toolLeadSpec{
-			iconName:    h.iconName,
-			displayVerb: h.displayVerb,
-			status:      h.status,
-			target:      h.target,
-			hasFileLink: h.hasFileLink,
+			iconName:     h.iconName,
+			displayVerb:  h.displayVerb,
+			status:       h.status,
+			mutationLive: h.mutationLive,
+			target:       h.target,
+			hasFileLink:  h.hasFileLink,
 		}
 	})
 	hasFileLink := ui.NewMemo(func() bool {
@@ -2733,7 +2855,15 @@ func renderSingleToolBlock(
 	}
 	fileLinkMemo := ui.NewMemo(func() toolFileLinkSpec {
 		h := headerMemo.Get()
-		return toolFileLinkSpec{path: h.linkPath, label: h.linkLabel, line: h.linkLine, live: h.status == ToolStatusRunning}
+		return toolFileLinkSpec{path: h.linkPath, label: h.linkLabel, line: h.linkLine, live: h.mutationLive}
+	})
+	type toolThenRunInlineSpec struct {
+		cmd    string
+		status string
+	}
+	thenRunInlineMemo := ui.NewMemo(func() toolThenRunInlineSpec {
+		h := headerMemo.Get()
+		return toolThenRunInlineSpec{cmd: h.thenRunCmd, status: h.thenRunStatus}
 	})
 	diffCountsMemo := ui.NewMemo(func() [2]int {
 		blk := blkMemo.Get()
@@ -2742,23 +2872,28 @@ func renderSingleToolBlock(
 		}
 		return [2]int{blk.Additions, blk.Deletions}
 	})
-	metaStatusMemo := ui.NewMemo(func() ToolStatus {
+	type toolMetaSpec struct {
+		label string
+		isErr bool
+	}
+	metaMemo := ui.NewMemo(func() toolMetaSpec {
 		blk := blkMemo.Get()
 		if blk == nil {
-			return ""
+			return toolMetaSpec{}
 		}
-		return blk.Status
+		lbl, isErr := toolMetaBadge(t, *blk)
+		return toolMetaSpec{label: lbl, isErr: isErr}
 	})
 	hasBlock := ui.NewMemo(func() bool {
 		return blkMemo.Get() != nil
 	})
 	hasDrawer := ui.NewMemo(func() bool {
 		blk := blkMemo.Get()
-		return blk != nil && (blk.Output != "" || blk.DiffPatch != "" || blk.Command != "")
+		return blk != nil && (blk.Output != "" || blk.DiffPatch != "" || blk.Command != "" || blk.ThenRunCommand != "")
 	})
 	hasOutputDrawer := ui.NewMemo(func() bool {
 		blk := blkMemo.Get()
-		return blk != nil && (blk.Command != "" || blk.Output != "")
+		return blk != nil && (blk.Command != "" || blk.Output != "" || blk.ThenRunCommand != "")
 	})
 	diffSpec := ui.NewMemo(func() [2]string {
 		blk := blkMemo.Get()
@@ -2801,7 +2936,7 @@ func renderSingleToolBlock(
 				return
 			}
 			ct := resolveChatTokens(t, state.FontScale.Get())
-			live := h.status == ToolStatusRunning
+			live := h.mutationLive
 			ui.Box().Style(s.TextColor(toolBlockIconColor(ct, h.status)), s.NoShrink(true)).Children(func() {
 				icons.Render(h.iconName, 14)
 			})
@@ -2857,11 +2992,84 @@ func renderSingleToolBlock(
 		})
 	}
 
+	renderThenRunInlineSlot := func(onClick func()) {
+		ui.Dynamic(func() {
+			tr := thenRunInlineMemo.Get()
+			if tr.cmd == "" {
+				return
+			}
+			ct := resolveChatTokens(t, state.FontScale.Get())
+			live := tr.status == "running"
+			iconInk := ct.MutedInk
+			textInk := ct.MutedInk
+			if tr.status == "failed" || tr.status == "timed_out" {
+				iconInk = ct.ErrorInk
+				textInk = ct.ErrorInk
+			}
+			attrs := []s.Attr{
+				s.Align(s.Center),
+				s.Gap(4),
+				s.MinWidth(0),
+				s.Shrink(1),
+				s.Overflow(s.Clip),
+			}
+			if onClick != nil {
+				attrs = append(attrs, s.Cursor(s.CursorPointer))
+			}
+			row := ui.Row().Style(attrs...)
+			if onClick != nil {
+				row.OnClick(onClick)
+			}
+			row.Children(func() {
+				ui.Text("\u00b7").Style(ct.sansStyle(ct.BodySize, s.Regular), s.TextColor(ct.HintInk), s.NoShrink(true))
+				ui.Box().Style(s.TextColor(iconInk), s.NoShrink(true)).Children(func() {
+					icons.Render(icons.Terminal, 12)
+				})
+				cmdText := tr.cmd
+				if live {
+					cmdText = strings.TrimSpace(t.T(i18n.KeyChatVerbRunning) + " " + tr.cmd)
+				}
+				ui.Text(cmdText).Style(
+					ct.monoStyle(ct.CaptionSize),
+					s.TextColor(textInk),
+					s.SingleLine(true),
+					s.MinWidth(0),
+					s.Shrink(1),
+					s.Overflow(s.Clip),
+				)
+			})
+			applyStaticTextShimmer(row, live, ct)
+		})
+	}
+
 	renderMetaSlot := func() {
 		ui.Dynamic(func() {
-			st := metaStatusMemo.Get()
+			m := metaMemo.Get()
+			if m.label == "" {
+				return
+			}
 			ct := resolveChatTokens(t, state.FontScale.Get())
-			renderMeta(ct, ToolBlock{Status: st})
+			if m.isErr {
+				ui.Box().Style(
+					s.Radius(ChatRadiusXS),
+					s.Background(ct.ErrorTint),
+					s.Padding(1, 6),
+					s.NoShrink(true),
+				).Children(func() {
+					ui.Text(m.label).Style(
+						ct.tabularSansStyle(ct.CaptionSize, s.Medium),
+						s.TextColor(ct.ErrorInk),
+						s.NoWrap(true),
+					)
+				})
+				return
+			}
+			ui.Text(m.label).Style(
+				ct.tabularSansStyle(ct.CaptionSize, s.Regular),
+				s.TextColor(ct.HintInk),
+				s.NoWrap(true),
+				s.NoShrink(true),
+			)
 		})
 	}
 
@@ -2897,6 +3105,7 @@ func renderSingleToolBlock(
 					renderLeadContent(true)
 				})
 				renderFileLinkSlot()
+				renderThenRunInlineSlot(toggleOpen)
 				tail := ui.Row().Style(
 					s.Grow(1),
 					s.NoShrink(true),
@@ -2937,6 +3146,7 @@ func renderSingleToolBlock(
 					renderLeadContent(true)
 					renderFileLinkSlot()
 					renderDiffCountsSlot()
+					renderThenRunInlineSlot(nil)
 					ui.Spacer()
 					renderMetaSlot()
 				})
@@ -3043,6 +3253,16 @@ func renderReactiveToolOutputDrawer(
 	showFull := state.DisclosureOpenSignal(openKey+":full", false)
 	drawerScroll := state.toolScrollState(openKey)
 
+	thenRunMemo := ui.NewMemo(func() thenRunView {
+		blk := blkMemo.Get()
+		if blk == nil {
+			return thenRunView{}
+		}
+		return parseThenRunBlock(*blk)
+	})
+	hasThenRun := ui.NewMemo(func() bool {
+		return thenRunMemo.Get().active
+	})
 	cmdMemo := ui.NewMemo(func() string {
 		blk := blkMemo.Get()
 		if blk == nil {
@@ -3051,9 +3271,12 @@ func renderReactiveToolOutputDrawer(
 		return blk.Command
 	})
 	hasCmd := ui.NewMemo(func() bool {
-		return strings.TrimSpace(cmdMemo.Get()) != ""
+		return !hasThenRun.Get() && strings.TrimSpace(cmdMemo.Get()) != ""
 	})
 	outMemo := ui.NewMemo(func() string {
+		if tr := thenRunMemo.Get(); tr.active {
+			return tr.cmdOutput
+		}
 		blk := blkMemo.Get()
 		if blk == nil {
 			return ""
@@ -3103,6 +3326,72 @@ func renderReactiveToolOutputDrawer(
 		s.Padding(8, 10),
 		s.Gap(6),
 	).Children(func() {
+		ui.Show(hasThenRun, func() {
+			ui.Dynamic(func() {
+				tr := thenRunMemo.Get()
+				if !tr.active {
+					return
+				}
+				ct := resolveChatTokens(t, state.FontScale.Get())
+				if tr.mutationOut != "" {
+					ui.Text(tr.mutationOut).Style(
+						s.Width(s.Fill),
+						ct.monoStyle(ct.CaptionSize),
+						s.TextColor(ct.HintInk),
+					)
+					ui.Box().Style(s.Width(s.Fill), s.Height(ct.BorderWidth), s.Background(ct.HairlineSubtle))
+				}
+				if tr.command != "" {
+					tag, tagErr := thenRunStatusTag(t, tr.status)
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Start), s.Gap(6), s.MinWidth(0)).Children(func() {
+						icCol := ct.MutedInk
+						if tagErr {
+							icCol = ct.ErrorInk
+						}
+						ui.Box().Style(s.TextColor(icCol), s.Padding(2, 0, 0, 0), s.NoShrink(true)).Children(func() {
+							icons.Render(icons.Terminal, 12)
+						})
+						ui.Text("$ "+tr.command).Style(
+							s.Grow(1),
+							s.MinWidth(0),
+							ct.monoStyle(ct.CodeSize),
+							s.TextColor(ct.StrongInk),
+						)
+						if tag != "" {
+							tagBG := ct.SubtleFill
+							tagFG := ct.MutedInk
+							if tagErr {
+								tagBG = ct.ErrorTint
+								tagFG = ct.ErrorInk
+							}
+							ui.Box().Style(
+								s.Radius(ChatRadiusXS),
+								s.Background(tagBG),
+								s.Padding(1, 6),
+								s.NoShrink(true),
+							).Children(func() {
+								ui.Text(tag).Style(
+									ct.tabularSansStyle(ct.CaptionSize, s.Medium),
+									s.TextColor(tagFG),
+									s.NoWrap(true),
+								)
+							})
+						}
+					})
+				}
+				if tr.metaLines != "" {
+					metaInk := ct.HintInk
+					if tr.status == "failed" || tr.status == "timed_out" {
+						metaInk = ct.ErrorInk
+					}
+					ui.Text(tr.metaLines).Style(
+						s.Width(s.Fill),
+						ct.monoStyle(ct.CaptionSize),
+						s.TextColor(metaInk),
+					)
+				}
+			})
+		})
 		ui.Show(hasCmd, func() {
 			ui.Show(hasFind, func() {
 				ui.Dynamic(func() {

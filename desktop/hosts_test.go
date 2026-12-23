@@ -5459,3 +5459,34 @@ func TestChatHeaderSplitRightToggleAndCloseRestoreNormalChat(t *testing.T) {
 	}
 	assertReactiveClean(t, tt)
 }
+
+func TestBuildWireToolBlockExtractsMetisActionFusionThenRun(t *testing.T) {
+	rawIn := []byte(`{"path":"/repo/notes.md","content":"hello","then_run":{"command":"go test ./...","timeout":30}}`)
+	rawOut := []byte(`{"content":[{"type":"text","text":"Successfully wrote to /repo/notes.md"}],` +
+		`"details":{"metisActionFusion":{"version":1,"mutationStatus":"success",` +
+		`"command":{"status":"running","command":"go test ./...","outputBlock":2}}}}`)
+	blk, ok := buildWireToolBlock(journal.WireItem{
+		ItemID:         "tc-tr",
+		Kind:           journal.ItemKindToolCall,
+		Role:           "tool",
+		ToolName:       "write",
+		LifecycleState: "running",
+		RawInput:       rawIn,
+		RawOutput:      rawOut,
+	})
+	if !ok {
+		t.Fatal("buildWireToolBlock returned ok=false")
+	}
+	if blk.ThenRunCommand != "go test ./..." || blk.ThenRunStatus != "running" {
+		t.Fatalf("unexpected then_run fields: cmd=%q status=%q", blk.ThenRunCommand, blk.ThenRunStatus)
+	}
+	merged := mergeExistingToolBlocks([]chatui.ToolBlock{blk}, []chatui.ToolBlock{{
+		ID:     "tc-tr",
+		Name:   "write",
+		Output: "Successfully wrote to /repo/notes.md\n[then_run:running] go test ./...\nok",
+		Status: chatui.ToolStatusRunning,
+	}})
+	if len(merged) != 1 || merged[0].ThenRunCommand != "go test ./..." || merged[0].ThenRunStatus != "running" {
+		t.Fatalf("mergeExistingToolBlocks dropped then_run fields: %+v", merged)
+	}
+}

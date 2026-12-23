@@ -506,6 +506,9 @@ func deriveActivityLine(t kit.Tokens, state *SessionState) string {
 			if isReasoningBlock(tb) {
 				return t.T(i18n.KeyChatThinking) + "\u2026"
 			}
+			if tr := parseThenRunBlock(tb); tr.active && tr.status == "running" && tr.command != "" {
+				return strings.TrimSpace(t.T(i18n.KeyChatVerbRunning)+" "+tr.command) + "\u2026"
+			}
 			verb := ToolVerb(tb.Name, ToolStatusRunning)
 			dispVerb := localizedToolVerb(t, tb.Name, ToolStatusRunning)
 			target, useFileLink := formatToolTarget(verb, dispVerb, tb)

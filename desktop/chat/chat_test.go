@@ -1734,3 +1734,80 @@ func TestSkillReadPresentationAndIcon(t *testing.T) {
 	}
 	assertReactiveClean(t, tt)
 }
+
+func TestMetisThenRunPresentationLiveStatusAndDrawer(t *testing.T) {
+	zhToks := testChatTokens()
+	zhToks.Locale = config.LocaleZhCN
+
+	liveBlk := ToolBlock{
+		ID:             "tr1",
+		Kind:           "tool",
+		Name:           "write",
+		Path:           "/home/xu/project/harness/metis-pi/.work/release-notes-v1.1.3.md",
+		ThenRunCommand: "sleep 60; gh run view 51313850193",
+		ThenRunStatus:  "running",
+		Output: "Successfully wrote to /home/xu/project/harness/metis-pi/.work/release-notes-v1.1.3.md\n" +
+			"[then_run:running] sleep 60; gh run view 51313850193\n" +
+			"status: in_progress",
+		Status: ToolStatusRunning,
+	}
+
+	pres := resolveToolBlockPresentation(zhToks, liveBlk)
+	if pres.displayVerb != "已编辑" || pres.mutationLive {
+		t.Fatalf("expected completed edit verb during then_run phase, got verb=%q live=%v", pres.displayVerb, pres.mutationLive)
+	}
+	if pres.thenRunCmd != "sleep 60; gh run view 51313850193" || pres.thenRunStatus != "running" {
+		t.Fatalf("unexpected thenRun presentation: cmd=%q status=%q", pres.thenRunCmd, pres.thenRunStatus)
+	}
+
+	liveLbl, liveIcon := formatLiveStepStatus(zhToks, liveBlk)
+	if liveLbl != "正在运行 sleep 60; gh run view 51313850193" || liveIcon != icons.Terminal {
+		t.Fatalf("live step status = (%q, %q), want running command + terminal icon", liveLbl, liveIcon)
+	}
+
+	stats := localizedToolRunStatsSummary(zhToks, []ToolBlock{liveBlk})
+	if !strings.Contains(stats, "编辑 1 个文件") || !strings.Contains(stats, "运行 1 条命令") {
+		t.Fatalf("expected fused step summary to count both edit and run, got %q", stats)
+	}
+
+	state := NewSessionState("s-then-run", "Then Run")
+	state.Busy.Set(true)
+	row := NewMessageRow("m-tr", "turn-1", RoleTool, "", true)
+	row.Tools.Set([]ToolBlock{liveBlk})
+	state.AppendRow(row)
+	state.SetDisclosureOpenManual(toolBlockDisclosureKey(row, liveBlk), true)
+
+	if got := deriveActivityLine(zhToks, state); got != "正在运行 sleep 60; gh run view 51313850193…" {
+		t.Fatalf("activity line = %q, want running then_run command", got)
+	}
+
+	tt := ui.NewTester(func() {
+		ChatView(ChatViewProps{
+			Tokens:  zhToks,
+			State:   state,
+			Actions: &CallbackActions{OnOpenFile: func(string, int) {}},
+		})
+	}, 960, 640)
+	defer tt.Close()
+	tt.Frame()
+
+	texts := tt.Texts()
+	if !tt.HasText("$ sleep 60; gh run view 51313850193") || !tt.HasText("status: in_progress") {
+		t.Fatalf("expected structured then_run command & output in drawer, texts=%v", texts)
+	}
+	for _, txt := range texts {
+		if strings.Contains(txt, "[then_run:") {
+			t.Fatalf("raw [then_run:...] marker leaked into UI text: %q", txt)
+		}
+	}
+
+	timedOutBlk := liveBlk
+	timedOutBlk.Status = ToolStatusFailed
+	timedOutBlk.ThenRunStatus = "timed_out"
+	timedOutBlk.Output = "Successfully wrote to /home/xu/project/harness/metis-pi/.work/release-notes-v1.1.3.md\n" +
+		"[then_run:timed_out] sleep 60; gh run view 51313850193\nExit code: 124\n"
+	if lbl, isErr := toolMetaBadge(zhToks, timedOutBlk); lbl != "已超时" || !isErr {
+		t.Fatalf("timed_out meta badge = (%q, %v), want (已超时, true)", lbl, isErr)
+	}
+	assertReactiveClean(t, tt)
+}

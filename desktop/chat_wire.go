@@ -330,12 +330,13 @@ func buildWireToolBlock(it journal.WireItem) (chatui.ToolBlock, bool) {
 	lifecycle := firstNonEmptyString(it.LifecycleState, tp.Lifecycle, tp.Status)
 	output := firstNonEmptyString(it.OutputHead, tp.Output, formatRawToolOutput(rawOut))
 
-	var command, summary string
+	var command, summary, thenRunCmd, thenRunStatus string
 	var line int
 	if len(rawIn) > 0 {
 		var inMap map[string]any
 		if json.Unmarshal(rawIn, &inMap) == nil {
 			command = firstJSONString(inMap, "command", "cmd", "CommandLine")
+			thenRunCmd = extractThenRunCommand(inMap["then_run"])
 			if filePath == "" {
 				filePath = firstJSONString(
 					inMap, "file_path", "path", "filepath", "file",
@@ -368,6 +369,17 @@ func buildWireToolBlock(it journal.WireItem) (chatui.ToolBlock, bool) {
 			if exitCode == nil {
 				exitCode = firstJSONIntPtr(outMap, "exit_code", "exitCode")
 			}
+			if trCmd, trStatus, trExit := extractMetisActionFusion(outMap); trCmd != "" || trStatus != "" {
+				if trCmd != "" {
+					thenRunCmd = trCmd
+				}
+				if trStatus != "" {
+					thenRunStatus = trStatus
+				}
+				if exitCode == nil && trExit != nil {
+					exitCode = trExit
+				}
+			}
 		}
 	}
 	isErr := it.IsError || tp.IsError || tp.IsErrorCC ||
@@ -395,19 +407,50 @@ func buildWireToolBlock(it journal.WireItem) (chatui.ToolBlock, bool) {
 	}
 
 	return chatui.ToolBlock{
-		ID:        it.ItemID,
-		Kind:      "tool",
-		Name:      name,
-		Summary:   summary,
-		Path:      filePath,
-		Line:      line,
-		Command:   command,
-		Output:    output,
-		Status:    toolStatusFromWire(lifecycle, isErr),
-		DiffPatch: diffPatch,
-		Additions: added,
-		Deletions: removed,
+		ID:             it.ItemID,
+		Kind:           "tool",
+		Name:           name,
+		Summary:        summary,
+		Path:           filePath,
+		Line:           line,
+		Command:        command,
+		Output:         output,
+		ThenRunCommand: thenRunCmd,
+		ThenRunStatus:  thenRunStatus,
+		Status:         toolStatusFromWire(lifecycle, isErr),
+		DiffPatch:      diffPatch,
+		Additions:      added,
+		Deletions:      removed,
 	}, true
+}
+
+func extractThenRunCommand(v any) string {
+	switch tv := v.(type) {
+	case string:
+		return strings.TrimSpace(tv)
+	case map[string]any:
+		return firstJSONString(tv, "command", "cmd")
+	default:
+		return ""
+	}
+}
+
+func extractMetisActionFusion(outMap map[string]any) (cmd, status string, exitCode *int) {
+	details, ok := outMap["details"].(map[string]any)
+	if !ok {
+		return "", "", nil
+	}
+	fusion, ok := details["metisActionFusion"].(map[string]any)
+	if !ok {
+		return "", "", nil
+	}
+	cmdObj, ok := fusion["command"].(map[string]any)
+	if !ok {
+		return "", "", nil
+	}
+	return firstJSONString(cmdObj, "command"),
+		strings.ToLower(firstJSONString(cmdObj, "status")),
+		firstJSONIntPtr(cmdObj, "exitCode", "exit_code")
 }
 
 func parseWireTimestamp(raw string) time.Time {
@@ -931,6 +974,12 @@ func mergeExistingToolBlocks(existing, incoming []chatui.ToolBlock) []chatui.Too
 		}
 		if inc.Command == "" && prev.Command != "" {
 			inc.Command = prev.Command
+		}
+		if inc.ThenRunCommand == "" && prev.ThenRunCommand != "" {
+			inc.ThenRunCommand = prev.ThenRunCommand
+		}
+		if inc.ThenRunStatus == "" && prev.ThenRunStatus != "" {
+			inc.ThenRunStatus = prev.ThenRunStatus
 		}
 		if inc.Path == "" && prev.Path != "" {
 			inc.Path = prev.Path

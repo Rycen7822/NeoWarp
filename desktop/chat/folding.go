@@ -271,6 +271,9 @@ func localizedToolRunStatsSummary(t kit.Tokens, blocks []ToolBlock) string {
 			reads++
 		case "Edited":
 			edits++
+			if tr := parseThenRunBlock(b); tr.active && tr.status != "" && tr.status != "skipped" {
+				runs++
+			}
 		case "Searched":
 			searches++
 		case "Fetched":
@@ -334,6 +337,9 @@ type stepGroupHeaderSpec struct {
 func formatLiveStepStatus(t kit.Tokens, b ToolBlock) (label, icon string) {
 	if isReasoningBlock(b) {
 		return t.T(i18n.KeyChatThinking), icons.Lightbulb
+	}
+	if tr := parseThenRunBlock(b); tr.active && tr.status == "running" && tr.command != "" {
+		return strings.TrimSpace(t.T(i18n.KeyChatVerbRunning) + " " + tr.command), icons.Terminal
 	}
 	verb := ToolVerb(b.Name, ToolStatusRunning)
 	dispVerb := localizedToolVerb(t, b.Name, ToolStatusRunning)

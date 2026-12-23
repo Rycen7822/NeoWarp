@@ -140,6 +140,8 @@ type ToolBlock struct {
 	Line             int
 	Command          string
 	Output           string
+	ThenRunCommand   string
+	ThenRunStatus    string
 	Status           ToolStatus
 	DurationMs       int64
 	DiffPatch        string
