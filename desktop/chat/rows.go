@@ -1336,12 +1336,12 @@ func renderStepGroupHeaderContent(
 ) {
 	baseCT := resolveChatTokens(t, state.FontScale.Peek())
 	type headerIconSpec struct {
-		icon    string
-		waiting bool
+		icon string
+		live bool
 	}
 	iconMemo := ui.NewMemo(func() headerIconSpec {
 		h := headerMemo.Get()
-		return headerIconSpec{icon: h.primaryIcon, waiting: h.waiting}
+		return headerIconSpec{icon: h.primaryIcon, live: h.live}
 	})
 	isLive := func() bool { return headerMemo.Get().live }
 	isLivePeek := func() bool { return headerMemo.Peek().live }
@@ -1369,9 +1369,9 @@ func renderStepGroupHeaderContent(
 	ui.Box().Style(s.NoShrink(true)).Children(func() {
 		ui.Dynamic(func() {
 			ic := iconMemo.Get()
-			if ic.waiting {
+			if ic.live {
 				ct := resolveChatTokens(t, state.FontScale.Get())
-				renderActivitySpinner(13, ct.MutedInk, ct.HairlineSubtle)
+				renderActivityMatrixLoader(activityMatrixSize(ct), ct)
 				return
 			}
 			if ic.icon != "" {

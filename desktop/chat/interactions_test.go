@@ -5112,5 +5112,8 @@ func TestStepGroupLiveHeaderTimerShimmerAndTransitions(t *testing.T) {
 	if histMs := workRunHistoricalDurationMs([]*MessageRow{r1, t1, t2, r2}, nil); histMs != 81000 {
 		t.Fatalf("workRunHistoricalDurationMs = %d, want 81000", histMs)
 	}
+	if peak, low := matrixPulseProgress(720), matrixPulseProgress(0); peak <= 0.95 || low >= 0.05 {
+		t.Fatalf("matrixPulseProgress out of bounds: peak=%v low=%v", peak, low)
+	}
 	assertReactiveClean(t, tt)
 }

@@ -314,7 +314,6 @@ type stepGroupHeaderSpec struct {
 	failed      int
 	interrupted int
 	live        bool
-	waiting     bool
 	primaryIcon string
 	liveLabel   string
 	stats       string
@@ -342,7 +341,6 @@ func resolveStepGroupHeader(t kit.Tokens, blocks []ToolBlock, groupLive bool) st
 	live := groupLive || anyRunning
 	stats := localizedToolRunStatsSummary(t, blocks)
 	liveLabel := ""
-	waiting := false
 	if live {
 		for i := len(blocks) - 1; i >= 0; i-- {
 			b := blocks[i]
@@ -353,14 +351,12 @@ func resolveStepGroupHeader(t kit.Tokens, blocks []ToolBlock, groupLive bool) st
 		}
 		if liveLabel == "" {
 			liveLabel = t.T(i18n.KeyChatWorkingShort)
-			waiting = true
 		}
 	}
 	return stepGroupHeaderSpec{
 		failed:      failed,
 		interrupted: interrupted,
 		live:        live,
-		waiting:     waiting,
 		primaryIcon: primaryIcon,
 		liveLabel:   liveLabel,
 		stats:       stats,

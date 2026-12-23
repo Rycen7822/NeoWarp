@@ -533,7 +533,6 @@ func deriveActivityLine(t kit.Tokens, state *SessionState) string {
 }
 
 func renderInStreamActivityLine(t kit.Tokens, state *SessionState, activityText ui.Reader[string]) {
-	ct := resolveChatTokens(t, state.FontScale.Peek())
 	if activityText == nil {
 		activityText = ui.NewMemo(func() string {
 			return deriveActivityLine(t, state)
@@ -548,7 +547,10 @@ func renderInStreamActivityLine(t kit.Tokens, state *SessionState, activityText 
 			s.NoShrink(true),
 			activityLineMotion,
 		).Children(func() {
-			renderActivitySpinner(16, ct.BodyInk, ct.HairlineDefault)
+			ui.Dynamic(func() {
+				rct := resolveChatTokens(t, state.FontScale.Get())
+				renderActivityMatrixLoader(activityMatrixSize(rct), rct)
+			})
 			actEl := ui.Text(activityText.Get).Style(
 				s.Dynamic(func() s.Attr {
 					rct := resolveChatTokens(t, state.FontScale.Get())
