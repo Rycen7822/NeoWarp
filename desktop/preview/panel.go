@@ -68,7 +68,9 @@ type PanelConfig struct {
 	PostUI           func(func()) bool
 	OnCopy           func(text string) error
 	OnOpenExternal   func(link ResolvedLink) error
+	OnReveal         func(link ResolvedLink) error
 	OnClose          func()
+	RootDir          string
 }
 
 type PanelState struct {
@@ -82,6 +84,7 @@ type PanelState struct {
 	postUI       func(func()) bool
 	onCopy       func(string) error
 	onExternal   func(ResolvedLink) error
+	onReveal     func(ResolvedLink) error
 	onClose      func()
 	baseFontSize float32
 	baseFontFam  string
@@ -92,6 +95,7 @@ type PanelState struct {
 	pendingUI func()
 
 	mu            sync.Mutex
+	rootDir       string
 	mode          PreviewMode
 	currentLink   ResolvedLink
 	truncated     bool
@@ -179,7 +183,9 @@ func NewPanelState(cfg PanelConfig) *PanelState {
 		postUI:         cfg.PostUI,
 		onCopy:         cfg.OnCopy,
 		onExternal:     cfg.OnOpenExternal,
+		onReveal:       cfg.OnReveal,
 		onClose:        cfg.OnClose,
+		rootDir:        strings.TrimSpace(cfg.RootDir),
 		baseFontSize:   baseFontSize,
 		baseFontFam:    t.TerminalFont.Family,
 		editorState:    edState,
@@ -704,26 +710,108 @@ func (ps *PanelState) LineNumbers() editor.LineNumbers {
 	return ps.editorState.LineNumbers
 }
 
+func (ps *PanelState) SetRootDir(root string) {
+	ps.mu.Lock()
+	ps.rootDir = strings.TrimSpace(root)
+	ps.mu.Unlock()
+}
+
+func (ps *PanelState) CurrentLink() ResolvedLink {
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+	return ps.currentLink
+}
+
+func (ps *PanelState) RelativePath() (string, bool) {
+	ps.mu.Lock()
+	link := ps.currentLink
+	root := ps.rootDir
+	ps.mu.Unlock()
+	if root == "" || link.HostPath == "" {
+		return "", false
+	}
+	if link.Host.Kind == workspace.HostWSL || link.Host.Kind == workspace.HostRemote ||
+		strings.HasPrefix(root, "/") || strings.HasPrefix(link.HostPath, "/") {
+		cleanRoot := strings.TrimRight(strings.ReplaceAll(root, `\`, "/"), "/")
+		cleanPath := strings.ReplaceAll(link.HostPath, `\`, "/")
+		if cleanRoot == "" || !strings.HasPrefix(cleanPath, cleanRoot+"/") {
+			return "", false
+		}
+		rel := strings.TrimPrefix(cleanPath, cleanRoot+"/")
+		if rel == "" || rel == "." || strings.HasPrefix(rel, "..") {
+			return "", false
+		}
+		return rel, true
+	}
+	rel, err := filepath.Rel(root, link.HostPath)
+	if err != nil || rel == "" || rel == "." || strings.HasPrefix(rel, "..") {
+		return "", false
+	}
+	return filepath.ToSlash(rel), true
+}
+
 // CopyPath copies the active path via PathMapper.ClipboardForm (Linux paths on WSL).
 func (ps *PanelState) CopyPath() (string, error) {
 	ps.mu.Lock()
 	link := ps.currentLink
 	ps.mu.Unlock()
 
-	raw := link.ClipboardPath
-	if raw == "" {
-		raw = link.HostPath
+	formatted := link.ClipboardPath
+	if formatted == "" {
+		if link.HostPath == "" {
+			return "", ErrInvalidLink
+		}
+		formatted = ps.mapper.ClipboardForm(link.HostPath)
 	}
-	if raw == "" {
-		return "", ErrInvalidLink
-	}
-	formatted := ps.mapper.ClipboardForm(raw)
 	if ps.onCopy != nil {
 		if err := ps.onCopy(formatted); err != nil {
 			return formatted, err
 		}
 	}
 	return formatted, nil
+}
+
+func (ps *PanelState) CopyRelativePath() (string, error) {
+	rel, ok := ps.RelativePath()
+	if !ok {
+		return ps.CopyPath()
+	}
+	if ps.onCopy != nil {
+		if err := ps.onCopy(rel); err != nil {
+			return rel, err
+		}
+	}
+	return rel, nil
+}
+
+func (ps *PanelState) OpenExternal() error {
+	ps.mu.Lock()
+	link := ps.currentLink
+	fn := ps.onExternal
+	ps.mu.Unlock()
+	if fn != nil {
+		return fn(link)
+	}
+	target := resolveTargetPath(link)
+	if target == "" {
+		return ErrInvalidLink
+	}
+	return OpenWithOSDefault(target)
+}
+
+func (ps *PanelState) RevealInExplorer() error {
+	ps.mu.Lock()
+	link := ps.currentLink
+	fn := ps.onReveal
+	ps.mu.Unlock()
+	if fn != nil {
+		return fn(link)
+	}
+	target := resolveTargetPath(link)
+	if target == "" {
+		return ErrInvalidLink
+	}
+	return RevealInFileManager(target, false)
 }
 
 func (ps *PanelState) Mode() PreviewMode {
@@ -888,7 +976,7 @@ func Panel(props PanelProps) ui.Element {
 								s.SingleLine(true),
 							)
 							if parent == "" {
-								baseStyle = s.Of(baseStyle, s.Grow(1), s.MinWidth(0))
+								baseStyle = s.Of(baseStyle, s.Shrink(1), s.MinWidth(0))
 							} else {
 								baseStyle = s.Of(baseStyle, s.NoShrink(true))
 							}
@@ -898,10 +986,54 @@ func Panel(props PanelProps) ui.Element {
 									kit.MonoMicroAttrs(t, parent),
 									s.TextColor(kit.Color(p.TextSub)),
 									s.SingleLine(true),
-									s.Grow(1),
+									s.Shrink(1),
 									s.MinWidth(0),
 								)
 							}
+							moreBtn := ui.Row().
+								Focusable().
+								Role(ui.RoleButton).
+								Label("Preview file actions").
+								Tooltip(t.T(i18n.KeyPreviewMoreActions)).
+								Style(
+									s.Width(kit.IconButtonCompact),
+									s.Height(kit.IconButtonCompact),
+									s.Align(s.Center),
+									s.Justify(s.Center),
+									s.Radius(kit.RadiusSM),
+									s.Background(s.Transparent),
+									s.TextColor(kit.Color(p.TextSub)),
+									s.Cursor(s.CursorPointer),
+									s.Hover(s.Background(kit.Color(p.TextMain).Alpha(0.06)), s.TextColor(kit.Color(p.TextMain))),
+									s.Pressed(s.Background(kit.Color(p.TextMain).Alpha(0.10)), s.Scale(0.95)),
+									kit.ButtonPressMotion(),
+									kit.FocusRingShadow(t),
+									s.NoShrink(true),
+								).
+								PopoverMenuButton(func(m *ui.Menu) {
+									kit.MenuMotion(m)
+									m.Item(t.T(i18n.KeyFilesCopyAbsolutePath)).OnClick(func() {
+										_, _ = st.CopyPath()
+									})
+									if _, hasRel := st.RelativePath(); hasRel {
+										m.Item(t.T(i18n.KeyFilesCopyRelativePath)).OnClick(func() {
+											_, _ = st.CopyRelativePath()
+										})
+									}
+									if link := st.CurrentLink(); link.NativePath != "" {
+										m.Separator()
+										m.Item(t.T(i18n.KeyFilesRevealInFileExplorer)).OnClick(func() {
+											_ = st.RevealInExplorer()
+										})
+										m.Item(t.T(i18n.KeyFilesOpenWithDefaultApp)).OnClick(func() {
+											_ = st.OpenExternal()
+										})
+									}
+								}, ui.PopoverMenuButtonOptions{Placement: ui.Placement{Align: s.Start}})
+							moreBtn.Children(func() {
+								icons.Render(icons.MoreVertical, kit.IconSizeControl)
+							})
+							ui.Spacer()
 						})
 						return struct{}{}
 					})
@@ -1029,9 +1161,6 @@ func Panel(props PanelProps) ui.Element {
 					})
 				})
 
-				renderIconAction(t, kit.IconSizeControl, "Copy path", t.T(i18n.KeyFilesCopyPath2), icons.Copy, false, func() {
-					_, _ = st.CopyPath()
-				})
 				kit.CloseButton(t, "Close preview", kit.IconButtonStandard, func() {
 					st.ClosePreview()
 				})

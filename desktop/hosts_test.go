@@ -34,6 +34,7 @@ import (
 	chatui "github.com/Rycen7822/NeoWarp/desktop/chat"
 	"github.com/Rycen7822/NeoWarp/desktop/files"
 	"github.com/Rycen7822/NeoWarp/desktop/kit"
+	"github.com/Rycen7822/NeoWarp/desktop/preview"
 	"github.com/Rycen7822/NeoWarp/desktop/projects"
 	settingsui "github.com/Rycen7822/NeoWarp/desktop/settings"
 	"github.com/Rycen7822/NeoWarp/platform/config"
@@ -5489,4 +5490,221 @@ func TestBuildWireToolBlockExtractsMetisActionFusionThenRun(t *testing.T) {
 	if len(merged) != 1 || merged[0].ThenRunCommand != "go test ./..." || merged[0].ThenRunStatus != "running" {
 		t.Fatalf("mergeExistingToolBlocks dropped then_run fields: %+v", merged)
 	}
+}
+
+func TestChatFileClickOpensPreviewWithActionsMenuAndRealTimeDiffCounts(t *testing.T) {
+	loadGhosttyForTest(t)
+
+	wsDir := t.TempDir()
+	subDir := filepath.Join(wsDir, "src")
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatalf("mkdir src: %v", err)
+	}
+	targetFile := filepath.Join(subDir, "hello.go")
+	if err := os.WriteFile(targetFile, []byte("package src\n\nfunc Hello() string { return \"hi\" }\n"), 0o600); err != nil {
+		t.Fatalf("write hello.go: %v", err)
+	}
+
+	var copied string
+	var extOpened preview.ResolvedLink
+	sh, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		TerminalDir: wsDir,
+		ConnFactory: pipeConnFactory,
+		ClipboardCopy: func(text string) error {
+			copied = text
+			return nil
+		},
+		ExternalOpener: func(link preview.ResolvedLink) error {
+			extOpened = link
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	tt := ui.NewTester(sh.View, 1280, 760)
+	defer tt.Close()
+	tt.Frame()
+
+	tabID := sh.OpenChatTab("Edit Check")
+	sess := sh.ChatSessionForTab(tabID)
+	blk, ok := buildWireToolBlock(journal.WireItem{
+		ItemID:         "ed-1",
+		Kind:           journal.ItemKindToolCall,
+		Role:           "tool",
+		ToolName:       "edit",
+		LifecycleState: "completed",
+		RawInput:       []byte(`{"path":"src/hello.go","edits":[{"oldText":"old","newText":"new1\nnew2"}]}`),
+		RawOutput:      []byte(`{"details":{"metisWriteDiff":{"kind":"update","added":4,"removed":1}}}`),
+	})
+	if !ok || blk.Additions != 4 || blk.Deletions != 1 {
+		t.Fatalf("expected authoritative metisWriteDiff +4 -1, got ok=%v +%d -%d", ok, blk.Additions, blk.Deletions)
+	}
+	row := chatui.NewMessageRow("m-ed1", "turn-1", chatui.RoleTool, "", false)
+	row.SetTools([]chatui.ToolBlock{blk})
+	sess.AppendRow(row)
+	tt.Frame()
+
+	if !tt.HasText("+4") || !tt.HasText("-1") {
+		t.Fatalf("expected +4 -1 rendered beside filename, texts=%v", tt.Texts())
+	}
+	if err := tt.Click("Open src/hello.go"); err != nil {
+		t.Fatalf("click file link in chat: %v", err)
+	}
+	tt.Frame()
+
+	if sh.Mode() != ModeSplit || sh.Inspector() != PanePreview {
+		t.Fatalf("clicking file in chat must open right PanePreview; mode=%q insp=%q", sh.Mode(), sh.Inspector())
+	}
+	if sh.PreviewState().Mode() != preview.ModeText {
+		t.Fatalf("expected Preview ModeText, got %v err=%+v", sh.PreviewState().Mode(), sh.PreviewState().Error())
+	}
+	if err := tt.Click("Preview file actions"); err != nil {
+		t.Fatalf("click vertical three-dots preview actions: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Copy relative path"); err != nil {
+		t.Fatalf("click Copy relative path: %v", err)
+	}
+	if copied != "src/hello.go" {
+		t.Fatalf("copied relative path = %q, want src/hello.go", copied)
+	}
+	if err := tt.Click("Preview file actions"); err != nil {
+		t.Fatalf("re-open preview actions: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Open with default app"); err != nil {
+		t.Fatalf("click Open with default app: %v", err)
+	}
+	if extOpened.HostPath != targetFile {
+		t.Fatalf("external open target = %q, want %q", extOpened.HostPath, targetFile)
+	}
+	assertReactiveClean(t, tt)
+}
+
+type scriptedGitService struct {
+	mu     sync.Mutex
+	calls  int
+	status wscontract.RepoStatus
+	diffs  []wscontract.FileDiff
+}
+
+func (g *scriptedGitService) setState(st wscontract.RepoStatus, diffs []wscontract.FileDiff) {
+	g.mu.Lock()
+	g.status = st
+	g.diffs = diffs
+	g.mu.Unlock()
+}
+
+func (g *scriptedGitService) callCount() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.calls
+}
+
+func (g *scriptedGitService) Status(_ context.Context, _ string) (wscontract.RepoStatus, error) {
+	g.mu.Lock()
+	g.calls++
+	st := g.status
+	g.mu.Unlock()
+	return st, nil
+}
+
+func (g *scriptedGitService) DiffWorktree(_ context.Context, _ string) ([]wscontract.FileDiff, error) {
+	g.mu.Lock()
+	out := append([]wscontract.FileDiff(nil), g.diffs...)
+	g.mu.Unlock()
+	return out, nil
+}
+
+func (g *scriptedGitService) DiffMergeBase(ctx context.Context, root, _ string) ([]wscontract.FileDiff, error) {
+	return g.DiffWorktree(ctx, root)
+}
+
+func (g *scriptedGitService) ShowBlob(_ context.Context, _, _ string) ([]byte, error) {
+	return nil, nil
+}
+
+func TestGitReviewAutoRefreshesOnChatFileChangeAndVisiblePoll(t *testing.T) {
+	loadGhosttyForTest(t)
+
+	gitSvc := &scriptedGitService{
+		status: wscontract.RepoStatus{Branch: "main"},
+	}
+	sh, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		TerminalDir: t.TempDir(),
+		ConnFactory: pipeConnFactory,
+		GitService:  gitSvc,
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	sh.wb.gitPollInterval = 40 * time.Millisecond
+	tt := ui.NewTester(sh.View, 1280, 760)
+	defer tt.Close()
+	tt.Frame()
+
+	sh.ToggleGitReview()
+	tt.Frame()
+	if !waitUntilFrame(tt, 2*time.Second, func() bool { return gitSvc.callCount() >= 1 }) {
+		t.Fatal("initial review refresh did not run")
+	}
+
+	gitSvc.setState(
+		wscontract.RepoStatus{
+			Branch:  "main",
+			Entries: []wscontract.StatusEntry{{Path: "a.go", Worktree: 'M'}},
+		},
+		[]wscontract.FileDiff{{
+			Path: "a.go", Additions: 2, Deletions: 1,
+			Patch: "--- a/a.go\n+++ b/a.go\n@@ -1 +1,2 @@\n-old\n+new1\n+new2\n",
+		}},
+	)
+	if !waitUntilFrame(tt, 2*time.Second, func() bool {
+		cards := sh.ReviewState().WorktreeCards()
+		return len(cards) == 1 && cards[0].Path == "a.go" && cards[0].Additions == 2
+	}) {
+		t.Fatalf("visible PaneReview poller did not pick up updated diff: cards=%+v", sh.ReviewState().WorktreeCards())
+	}
+
+	sh.ToggleGitReview()
+	tt.Frame()
+	beforeEdit := gitSvc.callCount()
+	gitSvc.setState(
+		wscontract.RepoStatus{
+			Branch:  "main",
+			Entries: []wscontract.StatusEntry{{Path: "b.go", Worktree: 'M'}},
+		},
+		[]wscontract.FileDiff{{
+			Path: "b.go", Additions: 3, Deletions: 0,
+			Patch: "--- a/b.go\n+++ b/b.go\n@@ -0,0 +1,3 @@\n+1\n+2\n+3\n",
+		}},
+	)
+	tabID := sh.OpenChatTab("Agent")
+	sess := sh.ChatSessionForTab(tabID)
+	sh.ADE().applyWireEventToChatSession(sess, journal.WireEvent{
+		TurnRunning: true,
+		Items: []journal.WireItem{{
+			ItemID:         "tc-edit",
+			Kind:           journal.ItemKindToolCall,
+			Role:           "tool",
+			ToolName:       "edit",
+			LifecycleState: "completed",
+			Added:          3,
+		}},
+	})
+	if !waitUntilFrame(tt, 2*time.Second, func() bool {
+		return gitSvc.callCount() > beforeEdit && len(sh.ReviewState().RepoStatus().Entries) == 1 &&
+			sh.ReviewState().RepoStatus().Entries[0].Path == "b.go"
+	}) {
+		t.Fatalf("chat tool completion did not trigger fast git refresh: calls=%d status=%+v",
+			gitSvc.callCount(), sh.ReviewState().RepoStatus())
+	}
+	assertReactiveClean(t, tt)
 }

@@ -90,6 +90,7 @@ const (
 	KeyFilesClearFilter                                   Key = "files.clear_filter"
 	KeyFilesConfirmDelete                                 Key = "files.confirm_delete"
 	KeyFilesCopyPath2                                     Key = "files.copy_path_2"
+	KeyFilesCopyAbsolutePath                              Key = "files.copy_absolute_path"
 	KeyFilesCopyRelativePath                              Key = "files.copy_relative_path"
 	KeyFilesCreate                                        Key = "files.create"
 	KeyFilesDeleteEllipsis                                Key = "files.delete_ellipsis"
@@ -112,6 +113,7 @@ const (
 	KeyFilesRenameTitle                                   Key = "files.rename_title"
 	KeyFilesRevealInFileExplorer                          Key = "files.reveal_in_file_explorer"
 	KeyPreviewLoadingPreview                              Key = "preview.loading_preview"
+	KeyPreviewMoreActions                                 Key = "preview.more_actions"
 	KeyPreviewNoFileOpen                                  Key = "preview.no_file_open"
 	KeyPreviewOpenExternally                              Key = "preview.open_externally"
 	KeyPreviewReadOnlyTruncated                           Key = "preview.read_only_truncated"
@@ -309,6 +311,7 @@ func init() {
 		KeyFilesClearFilter:                                   {en: "Clear filter", zh: "清除筛选"},
 		KeyFilesConfirmDelete:                                 {en: "Delete", zh: "确认删除"},
 		KeyFilesCopyPath2:                                     {en: "Copy path", zh: "复制路径"},
+		KeyFilesCopyAbsolutePath:                              {en: "Copy absolute path", zh: "复制绝对路径"},
 		KeyFilesCopyRelativePath:                              {en: "Copy relative path", zh: "复制相对路径"},
 		KeyFilesCreate:                                        {en: "Create", zh: "创建"},
 		KeyFilesDeleteEllipsis:                                {en: "Delete...", zh: "删除..."},
@@ -337,6 +340,7 @@ func init() {
 		KeyFilesRenameTitle:                         {en: "Rename", zh: "重命名"},
 		KeyFilesRevealInFileExplorer:                {en: "Reveal in File Explorer", zh: "在文件资源管理器中打开"},
 		KeyPreviewLoadingPreview:                    {en: "Loading preview...", zh: "正在加载预览..."},
+		KeyPreviewMoreActions:                       {en: "File actions", zh: "文件操作"},
 		KeyPreviewNoFileOpen:                        {en: "No file open", zh: "未打开文件"},
 		KeyPreviewOpenExternally:                    {en: "Open externally", zh: "在外部应用中打开"},
 		KeyPreviewReadOnlyTruncated:                 {en: "Read-only · Truncated", zh: "只读 · 已截断"},

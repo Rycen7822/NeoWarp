@@ -79,10 +79,13 @@ func (c *reviewCard) snapshot() CardItem {
 }
 
 type worktreeStore struct {
-	status  workspace.RepoStatus
-	baseRef string
-	cards   []*reviewCard
-	errMsg  string
+	status         workspace.RepoStatus
+	baseRef        string
+	cards          []*reviewCard
+	errMsg         string
+	lastDiffs      []workspace.FileDiff
+	hasApplied     bool
+	lastStatusOnly bool
 }
 
 type toolStore struct {
@@ -144,6 +147,9 @@ func (st *PanelState) SetRepoRoot(root string) {
 	st.worktree.status = workspace.RepoStatus{}
 	st.worktree.cards = nil
 	st.worktree.errMsg = ""
+	st.worktree.lastDiffs = nil
+	st.worktree.hasApplied = false
+	st.worktree.lastStatusOnly = false
 	st.bump()
 }
 
@@ -231,23 +237,71 @@ func fetchWorktreeDiffs(
 	return svc.DiffWorktree(ctx, repoRoot)
 }
 
-// ApplyWorktreeSnapshot applies snap on the UI thread, returning false if RepoRoot is stale.
+// ApplyWorktreeSnapshot applies snap on the UI thread, returning false if RepoRoot is stale or unchanged.
 func (st *PanelState) ApplyWorktreeSnapshot(snap WorktreeSnapshot) bool {
 	if strings.TrimSpace(snap.RepoRoot) != strings.TrimSpace(st.repoRoot) {
 		return false
 	}
 	if snap.Err != nil {
+		errText := snap.Err.Error()
+		if st.worktree.hasApplied && st.worktree.errMsg == errText && len(st.worktree.cards) == 0 {
+			return false
+		}
 		st.worktree.status = workspace.RepoStatus{}
 		st.worktree.cards = nil
+		st.worktree.lastDiffs = nil
+		st.worktree.hasApplied = true
+		st.worktree.lastStatusOnly = snap.StatusOnly
 		st.SetWorktreeError(snap.Err)
 		return true
 	}
-	st.worktree.status = snap.Status
+	sameStatus := st.worktree.hasApplied && st.worktree.errMsg == "" && repoStatusEqual(st.worktree.status, snap.Status)
 	if snap.StatusOnly {
+		if sameStatus {
+			return false
+		}
+		st.worktree.status = snap.Status
 		st.worktree.errMsg = ""
+		st.worktree.hasApplied = true
+		st.worktree.lastStatusOnly = true
 		return true
 	}
+	if sameStatus && !st.worktree.lastStatusOnly && fileDiffsEqual(st.worktree.lastDiffs, snap.Diffs) {
+		return false
+	}
+	st.worktree.status = snap.Status
+	st.worktree.lastDiffs = append([]workspace.FileDiff(nil), snap.Diffs...)
+	st.worktree.hasApplied = true
+	st.worktree.lastStatusOnly = false
 	st.SetWorktreeDiffs(snap.Diffs)
+	return true
+}
+
+func repoStatusEqual(a, b workspace.RepoStatus) bool {
+	if a.Branch != b.Branch || a.Upstream != b.Upstream || a.Ahead != b.Ahead || a.Behind != b.Behind ||
+		len(a.Entries) != len(b.Entries) {
+		return false
+	}
+	for i := range a.Entries {
+		if a.Entries[i] != b.Entries[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func fileDiffsEqual(a, b []workspace.FileDiff) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].Path != b[i].Path || a[i].OrigPath != b[i].OrigPath ||
+			a[i].Additions != b[i].Additions || a[i].Deletions != b[i].Deletions ||
+			a[i].Binary != b[i].Binary || a[i].Truncated != b[i].Truncated ||
+			a[i].Patch != b[i].Patch {
+			return false
+		}
+	}
 	return true
 }
 
@@ -295,6 +349,7 @@ func (st *PanelState) SetComparisonMode(mode ComparisonMode, baseRef string) {
 		return
 	}
 	st.worktree.baseRef = strings.TrimSpace(baseRef)
+	st.worktree.hasApplied = false
 	st.compMode.Set(mode)
 	st.bump()
 }

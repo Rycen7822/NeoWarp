@@ -1598,8 +1598,8 @@ func (sh *Shell) chatActionsFor(sess *chatui.SessionState, coverPaneID string) c
 			}
 			sh.resolveChatPromptAsync(sess, res)
 		},
-		OnOpenFile: func(path string, _ int) {
-			_ = sh.OpenBotFilePreview(path, true)
+		OnOpenFile: func(path string, line int) {
+			_ = sh.OpenChatFilePreview(sess, path, line, true)
 		},
 		OnRunInTerminal: func(code, _ string) {
 			sh.RunCommandInActivePane(code)

@@ -332,8 +332,8 @@ func buildWireToolBlock(it journal.WireItem) (chatui.ToolBlock, bool) {
 
 	var command, summary, thenRunCmd, thenRunStatus string
 	var line int
+	var inMap map[string]any
 	if len(rawIn) > 0 {
-		var inMap map[string]any
 		if json.Unmarshal(rawIn, &inMap) == nil {
 			command = firstJSONString(inMap, "command", "cmd", "CommandLine")
 			thenRunCmd = extractThenRunCommand(inMap["then_run"])
@@ -360,8 +360,9 @@ func buildWireToolBlock(it journal.WireItem) (chatui.ToolBlock, bool) {
 			}
 		}
 	}
+	var added, removed int
+	var outMap map[string]any
 	if len(rawOut) > 0 {
-		var outMap map[string]any
 		if json.Unmarshal(rawOut, &outMap) == nil {
 			if diffPatch == "" {
 				diffPatch = firstJSONString(outMap, "diff_patch", "diff", "patch")
@@ -380,18 +381,35 @@ func buildWireToolBlock(it journal.WireItem) (chatui.ToolBlock, bool) {
 					exitCode = trExit
 				}
 			}
+			if dPatch, dAdd, dRem := extractToolOutputDiffDetails(outMap); dPatch != "" || dAdd > 0 || dRem > 0 {
+				if diffPatch == "" && dPatch != "" {
+					diffPatch = dPatch
+				}
+				if dAdd > 0 || dRem > 0 {
+					added = dAdd
+					removed = dRem
+				}
+			}
 		}
 	}
 	isErr := it.IsError || tp.IsError || tp.IsErrorCC ||
 		strings.EqualFold(lifecycle, "failed") ||
 		(exitCode != nil && *exitCode != 0)
-	added := it.Added
-	if added == 0 {
-		added = tp.Added
+	if added == 0 && removed == 0 {
+		added = it.Added
+		if added == 0 {
+			added = tp.Added
+		}
+		removed = it.Removed
+		if removed == 0 {
+			removed = tp.Removed
+		}
 	}
-	removed := it.Removed
-	if removed == 0 {
-		removed = tp.Removed
+	if added == 0 && removed == 0 && diffPatch != "" {
+		added, removed = countUnifiedDiffLines(diffPatch)
+	}
+	if added == 0 && removed == 0 && inMap != nil {
+		added, removed = estimateToolInputDiffCounts(name, inMap)
 	}
 	if filePath != "" && isRedundantToolSummary(summary, name) {
 		summary = filePath
@@ -451,6 +469,116 @@ func extractMetisActionFusion(outMap map[string]any) (cmd, status string, exitCo
 	return firstJSONString(cmdObj, "command"),
 		strings.ToLower(firstJSONString(cmdObj, "status")),
 		firstJSONIntPtr(cmdObj, "exitCode", "exit_code")
+}
+
+func extractToolOutputDiffDetails(outMap map[string]any) (diffPatch string, added, removed int) {
+	details, ok := outMap["details"].(map[string]any)
+	if !ok {
+		return "", 0, 0
+	}
+	if wd, ok := details["metisWriteDiff"].(map[string]any); ok {
+		added = firstJSONInt(wd, "added")
+		removed = firstJSONInt(wd, "removed")
+	}
+	if d := firstJSONString(details, "diff_patch", "diff", "patch"); d != "" {
+		diffPatch = d
+		if added == 0 && removed == 0 {
+			added, removed = countUnifiedDiffLines(d)
+		}
+	}
+	return diffPatch, added, removed
+}
+
+func countUnifiedDiffLines(diff string) (added, removed int) {
+	for _, line := range strings.Split(strings.ReplaceAll(diff, "\r\n", "\n"), "\n") {
+		if line == "" || strings.HasPrefix(line, "+++") || strings.HasPrefix(line, "---") || strings.HasPrefix(line, "@@") {
+			continue
+		}
+		switch line[0] {
+		case '+':
+			added++
+		case '-':
+			removed++
+		}
+	}
+	return added, removed
+}
+
+func estimateToolInputDiffCounts(toolName string, inMap map[string]any) (added, removed int) {
+	low := strings.ToLower(strings.TrimSpace(toolName))
+	if !(strings.Contains(low, "edit") || strings.Contains(low, "write") ||
+		strings.Contains(low, "patch") || strings.Contains(low, "create")) {
+		return 0, 0
+	}
+	if edits, ok := inMap["edits"].([]any); ok && len(edits) > 0 {
+		for _, item := range edits {
+			em, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			oldText := firstJSONStringRaw(em, "oldText", "old_text", "old_string", "Target", "target")
+			newText := firstJSONStringRaw(em, "newText", "new_text", "new_string", "Replacement", "replacement")
+			a, r := wireDiffLineDelta(oldText, newText)
+			added += a
+			removed += r
+		}
+		return added, removed
+	}
+	oldText := firstJSONStringRaw(inMap, "oldText", "old_text", "old_string", "Target", "target")
+	newText := firstJSONStringRaw(inMap, "newText", "new_text", "new_string", "Replacement", "replacement")
+	if oldText != "" || newText != "" {
+		return wireDiffLineDelta(oldText, newText)
+	}
+	if content := firstJSONStringRaw(inMap, "content", "Content"); content != "" {
+		return wireCountTextLines(content), 0
+	}
+	return 0, 0
+}
+
+func firstJSONStringRaw(m map[string]any, keys ...string) string {
+	for _, k := range keys {
+		if s, ok := m[k].(string); ok {
+			return s
+		}
+	}
+	return ""
+}
+
+func wireCountTextLines(s string) int {
+	if s == "" {
+		return 0
+	}
+	norm := strings.TrimSuffix(strings.ReplaceAll(s, "\r\n", "\n"), "\n")
+	if norm == "" {
+		return 1
+	}
+	return strings.Count(norm, "\n") + 1
+}
+
+func wireDiffLineDelta(oldText, newText string) (added, removed int) {
+	if oldText == newText {
+		return 0, 0
+	}
+	split := func(s string) []string {
+		if s == "" {
+			return nil
+		}
+		norm := strings.TrimSuffix(strings.ReplaceAll(s, "\r\n", "\n"), "\n")
+		return strings.Split(norm, "\n")
+	}
+	a := split(oldText)
+	b := split(newText)
+	p := 0
+	for p < len(a) && p < len(b) && a[p] == b[p] {
+		p++
+	}
+	a = a[p:]
+	b = b[p:]
+	for len(a) > 0 && len(b) > 0 && a[len(a)-1] == b[len(b)-1] {
+		a = a[:len(a)-1]
+		b = b[:len(b)-1]
+	}
+	return len(b), len(a)
 }
 
 func parseWireTimestamp(raw string) time.Time {
@@ -993,10 +1121,8 @@ func mergeExistingToolBlocks(existing, incoming []chatui.ToolBlock) []chatui.Too
 		if inc.Output == "" && prev.Output != "" {
 			inc.Output = prev.Output
 		}
-		if inc.Additions == 0 && prev.Additions > 0 {
+		if inc.Additions == 0 && inc.Deletions == 0 {
 			inc.Additions = prev.Additions
-		}
-		if inc.Deletions == 0 && prev.Deletions > 0 {
 			inc.Deletions = prev.Deletions
 		}
 		if inc.DurationMs <= 0 && prev.DurationMs > 0 {
@@ -1563,6 +1689,7 @@ func (h *ADEHost) runChatQueueSyncOnce(
 type preparedWireEvent struct {
 	ev               journal.WireEvent
 	lifecycleChanged bool
+	worktreeDirty    bool
 	promptEvent      bool
 	turnEvent        bool
 	drainedUserIDs   []string
@@ -1574,10 +1701,23 @@ type preparedWireEvent struct {
 	activity         string
 }
 
+func isMutatingWireTool(name string) bool {
+	low := strings.ToLower(strings.TrimSpace(name))
+	if low == "" {
+		return false
+	}
+	return strings.Contains(low, "edit") || strings.Contains(low, "write") ||
+		strings.Contains(low, "patch") || strings.Contains(low, "create") ||
+		strings.Contains(low, "delete") || strings.Contains(low, "bash") ||
+		strings.Contains(low, "shell") || strings.Contains(low, "exec") ||
+		strings.Contains(low, "run") || strings.Contains(low, "cmd")
+}
+
 func (h *ADEHost) prepareWireEvent(ev journal.WireEvent) preparedWireEvent {
 	p := preparedWireEvent{
 		ev:               ev,
 		lifecycleChanged: !ev.TurnRunning,
+		worktreeDirty:    !ev.TurnRunning,
 	}
 	for _, it := range ev.Items {
 		if it.Kind == journal.ItemKindApproval || it.Kind == journal.ItemKindQuestion {
@@ -1586,6 +1726,13 @@ func (h *ADEHost) prepareWireEvent(ev journal.WireEvent) preparedWireEvent {
 		} else if it.Kind == journal.ItemKindTurn {
 			p.lifecycleChanged = true
 			p.turnEvent = true
+			if it.LifecycleState != "running" {
+				p.worktreeDirty = true
+			}
+		} else if it.Kind == journal.ItemKindToolCall && it.LifecycleState != "running" {
+			if isMutatingWireTool(it.ToolName) || it.DiffPatch != "" || it.Added > 0 || it.Removed > 0 {
+				p.worktreeDirty = true
+			}
 		}
 		if it.Kind == journal.ItemKindMessage && it.Role == "user" && strings.TrimSpace(it.ItemID) != "" {
 			p.drainedUserIDs = append(p.drainedUserIDs, strings.TrimSpace(it.ItemID))
@@ -1656,16 +1803,27 @@ func (h *ADEHost) notifyChatCommandsUI(sess *chatui.SessionState, commandsJSON s
 	}
 }
 
-func (h *ADEHost) notifyWireEventSideEffects(sess *chatui.SessionState, promptEvent, lifecycleChanged bool) {
+func (h *ADEHost) notifyWireEventSideEffects(sess *chatui.SessionState, promptEvent, lifecycleChanged, worktreeDirty bool) {
 	if promptEvent {
 		h.refreshApprovalsFromDaemonAsync()
 	}
-	if lifecycleChanged && sess != nil {
+	if sess == nil {
+		return
+	}
+	if lifecycleChanged {
 		h.mu.Lock()
 		hook := h.onChatLifecycle
 		h.mu.Unlock()
 		if hook != nil {
 			hook(sess.SessionID)
+		}
+	}
+	if worktreeDirty {
+		h.mu.Lock()
+		fileHook := h.onChatFileChange
+		h.mu.Unlock()
+		if fileHook != nil {
+			fileHook(sess.SessionID)
 		}
 	}
 }
@@ -1680,6 +1838,7 @@ func (h *ADEHost) scheduleChatEventDrain(
 	}
 	promptEvent := false
 	lifecycleChanged := false
+	worktreeDirty := false
 	for _, ev := range enqueued {
 		p := h.prepareWireEvent(ev)
 		if p.promptEvent {
@@ -1687,6 +1846,9 @@ func (h *ADEHost) scheduleChatEventDrain(
 		}
 		if p.lifecycleChanged {
 			lifecycleChanged = true
+		}
+		if p.worktreeDirty {
+			worktreeDirty = true
 		}
 	}
 	h.applyChatSessionUpdate(sess, func() {
@@ -1719,7 +1881,7 @@ func (h *ADEHost) scheduleChatEventDrain(
 			h.syncChatQueueAndPauseAsync(sess)
 		}
 	})
-	h.notifyWireEventSideEffects(sess, promptEvent, lifecycleChanged)
+	h.notifyWireEventSideEffects(sess, promptEvent, lifecycleChanged, worktreeDirty)
 }
 
 func (h *ADEHost) applyWireEventToChatSession(sess *chatui.SessionState, ev journal.WireEvent) {
@@ -1736,5 +1898,5 @@ func (h *ADEHost) applyWireEventToChatSession(sess *chatui.SessionState, ev jour
 			h.notifyChatCommandsUI(sess, ev.CommandsJSON)
 		}
 	})
-	h.notifyWireEventSideEffects(sess, p.promptEvent, p.lifecycleChanged)
+	h.notifyWireEventSideEffects(sess, p.promptEvent, p.lifecycleChanged, p.worktreeDirty)
 }

@@ -1615,6 +1615,7 @@ func (sh *Shell) syncWorkspaceContext(ws rpcv1.Workspace, env rpcv1.Environment)
 	case coreprojects.EnvKindWSL:
 		if target, ok := sh.resolveWorkspaceFilesTarget(ws, env); ok {
 			sh.syncRemoteFilesRootAsync(target)
+			sh.setReviewTarget(target.host, target.rootPath)
 		}
 	default:
 		_ = sh.SetWorkspaceRoot(context.Background(), ws.Path)

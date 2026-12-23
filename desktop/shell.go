@@ -1097,6 +1097,7 @@ func (sh *Shell) SetMode(mode ViewMode) {
 	if sh.workspace != nil && mode != ModeSplit && mode != ModeTerminal {
 		sh.workspace.DetachActiveTab()
 	}
+	sh.syncGitReviewAutoRefresh()
 	sh.syncBotHomeOpenIndicators()
 }
 
@@ -1123,6 +1124,7 @@ func (sh *Shell) SetInspector(pane InspectorPane) {
 			sh.runGitRefresh(root, "", true)
 		}
 	}
+	sh.syncGitReviewAutoRefresh()
 }
 
 func (sh *Shell) OpenCommandPalette() {

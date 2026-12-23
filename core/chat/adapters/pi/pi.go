@@ -892,15 +892,21 @@ func (s *Session) handleRawLine(line []byte) bool {
 			delete(s.toolPartial, head.ToolCallID)
 			s.mu.Unlock()
 		}
+		fp, diffPatch, added, removed := extractPiToolInputDiff(head.ToolName, head.Args)
 		s.cfg.OnEvent(adapters.SessionEvent{
 			Kind:      adapters.EventToolStart,
 			SessionID: s.SessionID(),
 			ItemID:    head.ToolCallID,
 			ToolName:  head.ToolName,
 			RawInput:  head.Args,
+			FilePath:  fp,
+			DiffPatch: diffPatch,
+			Added:     added,
+			Removed:   removed,
 		})
 	case "tool_execution_update":
 		delta, replace := s.diffToolPartial(head.ToolCallID, extractPiPartialText(head.PartialResult))
+		diffPatch, added, removed := extractPiToolOutputDiff(head.PartialResult)
 		s.cfg.OnEvent(adapters.SessionEvent{
 			Kind:          adapters.EventToolUpdate,
 			SessionID:     s.SessionID(),
@@ -909,6 +915,9 @@ func (s *Session) handleRawLine(line []byte) bool {
 			Delta:         delta,
 			ReplaceOutput: replace,
 			RawOutput:     head.PartialResult,
+			DiffPatch:     diffPatch,
+			Added:         added,
+			Removed:       removed,
 		})
 	case "tool_execution_end":
 		if head.ToolCallID != "" {
@@ -916,6 +925,7 @@ func (s *Session) handleRawLine(line []byte) bool {
 			delete(s.toolPartial, head.ToolCallID)
 			s.mu.Unlock()
 		}
+		diffPatch, added, removed := extractPiToolOutputDiff(head.Result)
 		s.cfg.OnEvent(adapters.SessionEvent{
 			Kind:      adapters.EventToolEnd,
 			SessionID: s.SessionID(),
@@ -923,6 +933,9 @@ func (s *Session) handleRawLine(line []byte) bool {
 			ToolName:  head.ToolName,
 			RawOutput: head.Result,
 			IsError:   head.IsError,
+			DiffPatch: diffPatch,
+			Added:     added,
+			Removed:   removed,
 		})
 	case "compaction_end", "auto_compaction_end":
 		if head.Aborted {
@@ -1007,6 +1020,156 @@ func (s *Session) handleRawLine(line []byte) bool {
 		})
 	}
 	return true
+}
+
+func extractPiToolInputDiff(toolName string, raw json.RawMessage) (filePath, diffPatch string, added, removed int) {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return "", "", 0, 0
+	}
+	var m map[string]any
+	if json.Unmarshal(raw, &m) != nil {
+		return "", "", 0, 0
+	}
+	for _, k := range []string{"path", "file_path", "filepath", "file"} {
+		if s, ok := m[k].(string); ok && strings.TrimSpace(s) != "" {
+			filePath = strings.TrimSpace(s)
+			break
+		}
+	}
+	low := strings.ToLower(strings.TrimSpace(toolName))
+	if !(strings.Contains(low, "edit") || strings.Contains(low, "write") ||
+		strings.Contains(low, "patch") || strings.Contains(low, "create")) {
+		return filePath, "", 0, 0
+	}
+	if p, ok := m["patch"].(string); ok && strings.TrimSpace(p) != "" {
+		a, r := countPiDiffLines(p)
+		return filePath, p, a, r
+	}
+	if edits, ok := m["edits"].([]any); ok && len(edits) > 0 {
+		for _, item := range edits {
+			em, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			oldText, _ := em["oldText"].(string)
+			newText, _ := em["newText"].(string)
+			if oldText == "" && newText == "" {
+				oldText, _ = em["old_text"].(string)
+				newText, _ = em["new_text"].(string)
+			}
+			a, r := diffLineDelta(oldText, newText)
+			added += a
+			removed += r
+		}
+		return filePath, "", added, removed
+	}
+	oldText, hasOld := m["oldText"].(string)
+	newText, hasNew := m["newText"].(string)
+	if !hasOld && !hasNew {
+		oldText, hasOld = m["old_string"].(string)
+		newText, hasNew = m["new_string"].(string)
+	}
+	if hasOld || hasNew {
+		a, r := diffLineDelta(oldText, newText)
+		return filePath, "", a, r
+	}
+	if content, ok := m["content"].(string); ok && content != "" {
+		return filePath, "", countTextLines(content), 0
+	}
+	return filePath, "", 0, 0
+}
+
+func extractPiToolOutputDiff(raw json.RawMessage) (diffPatch string, added, removed int) {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return "", 0, 0
+	}
+	var m map[string]any
+	if json.Unmarshal(raw, &m) != nil {
+		return "", 0, 0
+	}
+	details, _ := m["details"].(map[string]any)
+	if details != nil {
+		if wd, ok := details["metisWriteDiff"].(map[string]any); ok {
+			if v, ok := wd["added"].(float64); ok && v >= 0 {
+				added = int(v)
+			}
+			if v, ok := wd["removed"].(float64); ok && v >= 0 {
+				removed = int(v)
+			}
+		}
+		if d, ok := details["diff"].(string); ok && strings.TrimSpace(d) != "" {
+			diffPatch = d
+			if added == 0 && removed == 0 {
+				added, removed = countPiDiffLines(d)
+			}
+		}
+	}
+	if diffPatch == "" {
+		for _, k := range []string{"diff_patch", "diff", "patch"} {
+			if d, ok := m[k].(string); ok && strings.TrimSpace(d) != "" {
+				diffPatch = d
+				if added == 0 && removed == 0 {
+					added, removed = countPiDiffLines(d)
+				}
+				break
+			}
+		}
+	}
+	return diffPatch, added, removed
+}
+
+func countTextLines(s string) int {
+	if s == "" {
+		return 0
+	}
+	norm := strings.ReplaceAll(s, "\r\n", "\n")
+	norm = strings.TrimSuffix(norm, "\n")
+	if norm == "" {
+		return 1
+	}
+	return strings.Count(norm, "\n") + 1
+}
+
+func diffLineDelta(oldText, newText string) (added, removed int) {
+	if oldText == newText {
+		return 0, 0
+	}
+	split := func(s string) []string {
+		if s == "" {
+			return nil
+		}
+		norm := strings.ReplaceAll(s, "\r\n", "\n")
+		norm = strings.TrimSuffix(norm, "\n")
+		return strings.Split(norm, "\n")
+	}
+	a := split(oldText)
+	b := split(newText)
+	p := 0
+	for p < len(a) && p < len(b) && a[p] == b[p] {
+		p++
+	}
+	a = a[p:]
+	b = b[p:]
+	for len(a) > 0 && len(b) > 0 && a[len(a)-1] == b[len(b)-1] {
+		a = a[:len(a)-1]
+		b = b[:len(b)-1]
+	}
+	return len(b), len(a)
+}
+
+func countPiDiffLines(diff string) (added, removed int) {
+	for _, line := range strings.Split(strings.ReplaceAll(diff, "\r\n", "\n"), "\n") {
+		if line == "" || strings.HasPrefix(line, "+++") || strings.HasPrefix(line, "---") || strings.HasPrefix(line, "@@") {
+			continue
+		}
+		switch line[0] {
+		case '+':
+			added++
+		case '-':
+			removed++
+		}
+	}
+	return added, removed
 }
 
 func parsePiUsage(raw json.RawMessage) *adapters.TokenUsage {

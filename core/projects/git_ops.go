@@ -16,25 +16,29 @@ import (
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
 
+func NewWSLGitService(distro string) (*wsgit.Service, error) {
+	clean := strings.TrimSpace(distro)
+	if clean == "" {
+		return nil, fmt.Errorf("%w: wsl environment missing distro", ErrInvalidArgument)
+	}
+	return wsgit.NewService(wsgit.Options{
+		Host: workspace.Host{
+			Kind:   workspace.HostWSL,
+			ID:     workspace.HostID(clean),
+			Distro: clean,
+		},
+		Runner: wsgit.RunnerExecutorFunc(func(ctx context.Context, req wsgit.ExecRequest) (wsgit.ExecResult, error) {
+			return runWSLProcess(ctx, clean, req.Root, req.Argv, envPairsToMap(req.Env), req.MaxBytes)
+		}),
+	})
+}
+
 func (s *Service) gitServiceForEnv(env Environment) (*wsgit.Service, error) {
 	switch env.Kind {
 	case EnvKindLocal:
 		return s.localGit, nil
 	case EnvKindWSL:
-		if strings.TrimSpace(env.WSLDistro) == "" {
-			return nil, fmt.Errorf("%w: wsl environment missing distro", ErrInvalidArgument)
-		}
-		distro := env.WSLDistro
-		return wsgit.NewService(wsgit.Options{
-			Host: workspace.Host{
-				Kind:   workspace.HostWSL,
-				ID:     workspace.HostID(distro),
-				Distro: distro,
-			},
-			Runner: wsgit.RunnerExecutorFunc(func(ctx context.Context, req wsgit.ExecRequest) (wsgit.ExecResult, error) {
-				return runWSLProcess(ctx, distro, req.Root, req.Argv, envPairsToMap(req.Env), req.MaxBytes)
-			}),
-		})
+		return NewWSLGitService(env.WSLDistro)
 	case EnvKindSSH:
 		if env.SSHConfig == nil {
 			return nil, fmt.Errorf("%w: ssh environment missing ssh_config", ErrInvalidArgument)

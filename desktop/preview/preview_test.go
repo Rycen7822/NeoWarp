@@ -664,12 +664,28 @@ func TestPreviewPanelZoomWrapCopyPathAndUITesterRender(t *testing.T) {
 	if !ps.WordWrap() {
 		t.Fatal("Toggle word wrap button did not enable word wrap")
 	}
+	ps.SetRootDir("/home/me/proj")
 	copied = ""
-	if err := tt.Click("Copy path"); err != nil {
-		t.Fatalf("Click Copy path: %v", err)
+	if err := tt.Click("Preview file actions"); err != nil {
+		t.Fatalf("Click Preview file actions: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Copy absolute path"); err != nil {
+		t.Fatalf("Click Copy absolute path menu item: %v", err)
 	}
 	if copied != "/home/me/proj/internal/app.go" {
 		t.Fatalf("header Copy path clicked -> %q, want /home/me/proj/internal/app.go", copied)
+	}
+	copied = ""
+	if err := tt.Click("Preview file actions"); err != nil {
+		t.Fatalf("Click Preview file actions (rel): %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Copy relative path"); err != nil {
+		t.Fatalf("Click Copy relative path menu item: %v", err)
+	}
+	if copied != "internal/app.go" {
+		t.Fatalf("header Copy relative path clicked -> %q, want internal/app.go", copied)
 	}
 	if err := tt.Click("Close preview"); err != nil {
 		t.Fatalf("Click Close preview: %v", err)

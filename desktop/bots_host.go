@@ -12,6 +12,9 @@ import (
 	"weak"
 
 	bothome "github.com/Rycen7822/NeoWarp/core/bots/home"
+	coreprojects "github.com/Rycen7822/NeoWarp/core/projects"
+	"github.com/Rycen7822/NeoWarp/core/workspace"
+	wspath "github.com/Rycen7822/NeoWarp/core/workspace/path"
 	botsui "github.com/Rycen7822/NeoWarp/desktop/bots"
 	chatui "github.com/Rycen7822/NeoWarp/desktop/chat"
 	"github.com/Rycen7822/NeoWarp/desktop/chat/openui"
@@ -698,22 +701,77 @@ func (sh *Shell) UpdateBotChatTabTitle(botID, chatID, rawTitle string) {
 
 // OpenBotFilePreview loads path into preview; focus=false updates it without stealing focus.
 func (sh *Shell) OpenBotFilePreview(path string, focus bool) error {
+	var activeSess *chatui.SessionState
+	if tabID := sh.ActiveChatTabID(); tabID != "" {
+		activeSess = sh.ChatSessionForTab(tabID)
+	}
+	return sh.OpenChatFilePreview(activeSess, path, 0, focus)
+}
+
+func (sh *Shell) resolveChatPreviewContext(sess *chatui.SessionState, rawPath string) (string, workspace.Host, workspace.PathMapper) {
+	if sh.wb == nil {
+		return "", workspace.Host{Kind: workspace.HostLocal, ID: "local"}, nil
+	}
+	var envID, wsDir, wsID string
+	if sess != nil {
+		if b, ok := sh.chatSessionBinding(sess.SessionID); ok {
+			envID = strings.TrimSpace(b.EnvID)
+			wsDir = strings.TrimSpace(b.WorkspaceDir)
+			wsID = strings.TrimSpace(b.WorkspaceID)
+		}
+		if envID == "" && sess.EnvID != nil {
+			envID = strings.TrimSpace(sess.EnvID.Peek())
+		}
+		if wsDir == "" {
+			wsDir = strings.TrimSpace(sh.chatSessionWorkspaceDir(sess))
+		}
+	}
+	if wsID != "" && (envID == "" || wsDir == "") {
+		if ws, env, ok := sh.lookupWorkspaceEnv(wsID); ok {
+			if envID == "" {
+				envID = strings.TrimSpace(env.ID)
+			}
+			if wsDir == "" {
+				wsDir = strings.TrimSpace(ws.Path)
+			}
+		}
+	}
+	if distro, ok := coreprojects.ParseWSLEnvID(envID); ok {
+		h := workspace.Host{Kind: workspace.HostWSL, ID: workspace.HostID(distro), Distro: distro}
+		return wsDir, h, wspath.DefaultPathMapper(h)
+	}
+	if unc, isUNC := wspath.ParseWSLUNC(rawPath); isUNC && unc.Distro != "" {
+		h := workspace.Host{Kind: workspace.HostWSL, ID: workspace.HostID(unc.Distro), Distro: unc.Distro}
+		return wsDir, h, wspath.DefaultPathMapper(h)
+	}
+	if strings.HasPrefix(strings.TrimSpace(rawPath), "/") && sh.wb.filesModel != nil &&
+		sh.wb.filesModel.Host().Kind == workspace.HostWSL {
+		h := sh.wb.filesModel.Host()
+		root := wsDir
+		if root == "" {
+			root = sh.wb.filesModel.Root()
+		}
+		return root, h, wspath.DefaultPathMapper(h)
+	}
+	if wsDir == "" {
+		wsDir = sh.activeWorkspaceRoot()
+	}
+	return wsDir, sh.wb.host, sh.wb.mapper
+}
+
+func (sh *Shell) OpenChatFilePreview(sess *chatui.SessionState, path string, line int, focus bool) error {
 	if sh.wb == nil || sh.wb.previewState == nil {
 		return fmt.Errorf("desktop: preview panel unavailable")
 	}
-	root := sh.activeWorkspaceRoot()
-	link, err := preview.ResolveLink(path, root, sh.wb.host, sh.wb.mapper)
-	if err != nil {
-		return err
+	target := strings.TrimSpace(path)
+	if target == "" {
+		return preview.ErrInvalidLink
 	}
-	if err := sh.wb.previewState.OpenLink(context.Background(), link); err != nil {
-		return err
+	if line > 0 && !strings.Contains(target, "#L") && !strings.HasSuffix(target, fmt.Sprintf(":%d", line)) {
+		target = fmt.Sprintf("%s:%d", target, line)
 	}
-	if focus {
-		sh.settingsState.Active.Set(false)
-		sh.openInspectorPane(PanePreview)
-	}
-	return nil
+	root, host, mapper := sh.resolveChatPreviewContext(sess, target)
+	return sh.OpenPreviewPathForHost(context.Background(), target, root, host, mapper, focus)
 }
 
 func (sh *Shell) OpenBotDiffReview(_, target string, focus bool) {

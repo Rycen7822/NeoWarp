@@ -3105,6 +3105,7 @@ func renderSingleToolBlock(
 					renderLeadContent(true)
 				})
 				renderFileLinkSlot()
+				renderDiffCountsSlot()
 				renderThenRunInlineSlot(toggleOpen)
 				tail := ui.Row().Style(
 					s.Grow(1),
@@ -3116,7 +3117,6 @@ func renderSingleToolBlock(
 				)
 				tail.OnClick(toggleOpen)
 				tail.Children(func() {
-					renderDiffCountsSlot()
 					ui.Spacer()
 					renderMetaSlot()
 					renderRotatingChevron(open, baseCT.HintInk)

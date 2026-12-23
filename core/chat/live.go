@@ -1609,13 +1609,12 @@ func (s *Service) handleLiveToolEvent(ctx context.Context, sessionID string, tur
 		ts.diffPatch = ev.DiffPatch
 		hasStructuredUpdate = true
 	}
-	if ev.Added > 0 {
-		ts.added = ev.Added
-		hasStructuredUpdate = true
-	}
-	if ev.Removed > 0 {
-		ts.removed = ev.Removed
-		hasStructuredUpdate = true
+	if ev.Added > 0 || ev.Removed > 0 {
+		if ts.added != ev.Added || ts.removed != ev.Removed {
+			ts.added = ev.Added
+			ts.removed = ev.Removed
+			hasStructuredUpdate = true
+		}
 	}
 	if ev.ExitCode != nil {
 		code := *ev.ExitCode

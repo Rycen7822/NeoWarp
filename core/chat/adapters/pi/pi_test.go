@@ -1167,3 +1167,30 @@ func TestPiSlashCommandsHandledTurnDecorationsDialogsCustomAndCompact(t *testing
 			sawTurnStart, sawTurnDone, sawNotify, sawCustom, sawCompaction, events)
 	}
 }
+
+func TestPiToolDiffCountsExtractionOnStartUpdateAndEnd(t *testing.T) {
+	fp, _, add, rem := extractPiToolInputDiff("edit", json.RawMessage(
+		`{"path":"/repo/a.go","edits":[{"oldText":"a\nb\nc","newText":"a\nb2\nb3\nc"}]}`,
+	))
+	if fp != "/repo/a.go" || add != 2 || rem != 1 {
+		t.Fatalf("edit input diff = (%q, +%d -%d), want (/repo/a.go, +2 -1)", fp, add, rem)
+	}
+	fp2, _, add2, rem2 := extractPiToolInputDiff("write", json.RawMessage(
+		`{"path":"/repo/b.md","content":"line1\nline2\nline3\n"}`,
+	))
+	if fp2 != "/repo/b.md" || add2 != 3 || rem2 != 0 {
+		t.Fatalf("write input diff = (%q, +%d -%d), want (/repo/b.md, +3 -0)", fp2, add2, rem2)
+	}
+	_, add3, rem3 := extractPiToolOutputDiff(json.RawMessage(
+		`{"content":[{"type":"text","text":"ok"}],"details":{"metisWriteDiff":{"kind":"update","added":5,"removed":2}}}`,
+	))
+	if add3 != 5 || rem3 != 2 {
+		t.Fatalf("metisWriteDiff output = (+%d -%d), want (+5 -2)", add3, rem3)
+	}
+	patch, add4, rem4 := extractPiToolOutputDiff(json.RawMessage(
+		`{"details":{"diff":"--- a/a.go\n+++ b/a.go\n@@ -1,2 +1,3 @@\n keep\n-old\n+new1\n+new2\n"}}`,
+	))
+	if patch == "" || add4 != 2 || rem4 != 1 {
+		t.Fatalf("details.diff output = (patch=%v, +%d -%d), want (+2 -1)", patch != "", add4, rem4)
+	}
+}
