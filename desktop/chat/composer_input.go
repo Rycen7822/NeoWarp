@@ -2,6 +2,7 @@ package chat
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"unicode"
@@ -298,6 +299,10 @@ func ComputeComposerPillRanges(text string, tokens kit.Tokens) []ui.TextRange {
 			}
 		}
 		if j-i < 2 {
+			continue
+		}
+		if ch == '/' && slices.Contains(runes[i+1:j], '/') {
+			i = j
 			continue
 		}
 		out = append(out, ui.TextRange{

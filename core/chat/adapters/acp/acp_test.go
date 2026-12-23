@@ -1692,3 +1692,44 @@ func TestACPProbeAndSetModelThoughtLevelConfigOption(t *testing.T) {
 		t.Fatalf("session/set_config_option calls = %v, want [thought_level=max thought_level=low]", got)
 	}
 }
+
+func TestACPAvailableCommandsUpdateFiltersWithheldEvenWhileLoading(t *testing.T) {
+	spec, ok := LookupSpec("antigravity")
+	if !ok {
+		t.Fatal("missing antigravity spec")
+	}
+	var gotEvs []adapters.SessionEvent
+	s := &Session{
+		spec:      spec,
+		sessionID: "acp-cmd-1",
+		cfg: adapters.SessionConfig{
+			OnEvent: func(ev adapters.SessionEvent) {
+				gotEvs = append(gotEvs, ev)
+			},
+		},
+	}
+	s.loading.Store(true)
+	params := json.RawMessage(`{
+		"sessionId":"acp-cmd-1",
+		"update":{
+			"sessionUpdate":"available_commands_update",
+			"availableCommands":[
+				{"name":"compact","description":"Compact context","input":{"hint":"[instructions]"}},
+				{"name":"logout","description":"Sign out"},
+				{"name":"/review","description":"Review diff"}
+			]
+		}
+	}`)
+	s.handleNotification("session/update", params)
+
+	cmds, err := s.ListCommands(context.Background())
+	if err != nil || len(cmds) != 2 {
+		t.Fatalf("ListCommands = %+v, err=%v (want compact + review, logout withheld)", cmds, err)
+	}
+	if cmds[0].Name != "compact" || cmds[0].ArgumentHint != "[instructions]" || cmds[1].Name != "review" {
+		t.Fatalf("unexpected commands: %+v", cmds)
+	}
+	if len(gotEvs) != 1 || gotEvs[0].Kind != adapters.EventCommands || len(gotEvs[0].Commands) != 2 {
+		t.Fatalf("expected EventCommands with 2 commands, got %+v", gotEvs)
+	}
+}

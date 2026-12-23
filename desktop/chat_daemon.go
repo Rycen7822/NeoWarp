@@ -1154,6 +1154,9 @@ func (sh *Shell) handleLocalSlashCommand(sess *chatui.SessionState, payload chat
 	rest := strings.TrimSpace(strings.TrimPrefix(trimmed, fields[0]))
 	switch cmd {
 	case "/plan":
+		if !chatAgentSupportsPlanMode(sh.effectiveChatAgent(sess)) {
+			return false, payload
+		}
 		if rest == "" || strings.EqualFold(rest, "on") || strings.EqualFold(rest, "off") {
 			next := !sess.PlanMode.Peek()
 			if strings.EqualFold(rest, "on") {
@@ -1205,9 +1208,58 @@ func (sh *Shell) handleLocalSlashCommand(sess *chatui.SessionState, payload chat
 			return true, payload
 		}
 		return false, payload
+	case "/compact":
+		sh.clearChatComposerDraftOnly(sess)
+		sh.compactChatSessionAsync(sess, rest, payload)
+		return true, payload
 	default:
 		return false, payload
 	}
+}
+
+func (sh *Shell) compactChatSessionAsync(sess *chatui.SessionState, instructions string, fallbackPayload chatui.SendPayload) {
+	if sess == nil {
+		return
+	}
+	if sh.wb == nil || sh.wb.ade == nil || !sh.wb.ade.DaemonConnected() {
+		sh.sendChatPayloadWithLocal(sess, fallbackPayload, false)
+		return
+	}
+	go func() {
+		client := sh.wb.ade.DaemonClient()
+		if client == nil {
+			sh.postChatUI(sess, func() { sh.sendChatPayloadWithLocal(sess, fallbackPayload, false) })
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		var res struct {
+			Supported      bool   `json:"supported"`
+			Compacted      bool   `json:"compacted"`
+			FallbackPrompt bool   `json:"fallback_prompt"`
+			Detail         string `json:"detail"`
+		}
+		err := client.Call(ctx, rpcv1.MethodChatSessionCompact, map[string]any{
+			"session_id":   sess.SessionID,
+			"instructions": instructions,
+		}, &res)
+		if err != nil {
+			var rpcErr *rpcv1.Error
+			if errors.As(err, &rpcErr) && rpcErr.Code == rpcv1.CodeMethodNotFound {
+				sh.postChatUI(sess, func() { sh.sendChatPayloadWithLocal(sess, fallbackPayload, false) })
+				return
+			}
+			sh.setChatNotice(sess, sh.T(i18n.KeyShellSaveFailed)+err.Error())
+			return
+		}
+		if res.FallbackPrompt {
+			sh.postChatUI(sess, func() { sh.sendChatPayloadWithLocal(sess, fallbackPayload, false) })
+			return
+		}
+		if !res.Compacted && strings.TrimSpace(res.Detail) != "" {
+			sh.setChatNotice(sess, strings.TrimSpace(res.Detail))
+		}
+	}()
 }
 
 func (sh *Shell) clearChatSessionAsync(sess *chatui.SessionState) {
@@ -1260,13 +1312,19 @@ func (sh *Shell) clearChatSessionAsync(sess *chatui.SessionState) {
 }
 
 func (sh *Shell) sendChatPayload(sess *chatui.SessionState, payload chatui.SendPayload) {
+	sh.sendChatPayloadWithLocal(sess, payload, true)
+}
+
+func (sh *Shell) sendChatPayloadWithLocal(sess *chatui.SessionState, payload chatui.SendPayload, runLocal bool) {
 	if sess == nil || sh.wb == nil || sh.wb.ade == nil {
 		return
 	}
-	if handled, updated := sh.handleLocalSlashCommand(sess, payload); handled {
-		return
-	} else {
-		payload = updated
+	if runLocal {
+		if handled, updated := sh.handleLocalSlashCommand(sess, payload); handled {
+			return
+		} else {
+			payload = updated
+		}
 	}
 	text := strings.TrimSpace(payload.Text)
 	if text == "" && len(payload.Attachments) == 0 {

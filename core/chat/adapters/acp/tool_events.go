@@ -47,27 +47,36 @@ type acpUsagePayload struct {
 	ContextWindow    int64 `json:"contextWindow"`
 }
 
+type acpAvailableCommand struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Input       *struct {
+		Hint string `json:"hint"`
+	} `json:"input"`
+}
+
 type acpUpdatePayload struct {
-	SessionUpdate string           `json:"sessionUpdate"`
-	ToolCallID    string           `json:"toolCallId"`
-	Name          string           `json:"name"`
-	Title         string           `json:"title"`
-	Kind          string           `json:"kind"`
-	Status        string           `json:"status"`
-	MessageID     string           `json:"messageId"`
-	Locations     []acpLocation    `json:"locations"`
-	RawInput      json.RawMessage  `json:"rawInput"`
-	RawOutput     json.RawMessage  `json:"rawOutput"`
-	Content       json.RawMessage  `json:"content"`
-	Entries       []acpPlanEntry   `json:"entries"`
-	Plan          *acpNamedPlan    `json:"plan"`
-	PlanID        string           `json:"planId"`
-	CompactionID  string           `json:"compactionId"`
-	Summary       string           `json:"summary"`
-	Used          int64            `json:"used"`
-	Size          int64            `json:"size"`
-	Usage         *acpUsagePayload `json:"usage"`
-	Meta          acpMeta          `json:"_meta"`
+	SessionUpdate     string                `json:"sessionUpdate"`
+	ToolCallID        string                `json:"toolCallId"`
+	Name              string                `json:"name"`
+	Title             string                `json:"title"`
+	Kind              string                `json:"kind"`
+	Status            string                `json:"status"`
+	MessageID         string                `json:"messageId"`
+	Locations         []acpLocation         `json:"locations"`
+	RawInput          json.RawMessage       `json:"rawInput"`
+	RawOutput         json.RawMessage       `json:"rawOutput"`
+	Content           json.RawMessage       `json:"content"`
+	Entries           []acpPlanEntry        `json:"entries"`
+	Plan              *acpNamedPlan         `json:"plan"`
+	PlanID            string                `json:"planId"`
+	CompactionID      string                `json:"compactionId"`
+	Summary           string                `json:"summary"`
+	Used              int64                 `json:"used"`
+	Size              int64                 `json:"size"`
+	Usage             *acpUsagePayload      `json:"usage"`
+	AvailableCommands []acpAvailableCommand `json:"availableCommands"`
+	Meta              acpMeta               `json:"_meta"`
 }
 
 type acpNotificationPayload struct {

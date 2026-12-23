@@ -195,7 +195,11 @@ const (
 	KeyChatOpenuiValUrl             Key = "chat.openui_val_url"
 	KeyChatPermissionTooltip        Key = "chat.permission_tooltip"
 	KeyChatPickerCommands           Key = "chat.picker_commands"
+	KeyChatPickerExtensions         Key = "chat.picker_extensions"
+	KeyChatPickerPrompts            Key = "chat.picker_prompts"
 	KeyChatPickerSkills             Key = "chat.picker_skills"
+	KeyChatExtension                Key = "chat.extension"
+	KeyChatPromptTemplate           Key = "chat.prompt_template"
 	KeyChatPlainText                Key = "chat.plain_text"
 	KeyChatRecoveryFailed           Key = "chat.recovery_failed"
 	KeyChatRecoveryFinished         Key = "chat.recovery_finished"
@@ -491,7 +495,11 @@ func init() {
 		KeyChatOpenuiValUrl:               {en: "Enter a valid URL", zh: "请输入有效的网址"},
 		KeyChatPermissionTooltip:          {en: "Permission: %s", zh: "权限：%s"},
 		KeyChatPickerCommands:             {en: "Commands", zh: "命令"},
+		KeyChatPickerExtensions:           {en: "Extensions", zh: "扩展命令"},
+		KeyChatPickerPrompts:              {en: "Prompts", zh: "提示词模板"},
 		KeyChatPickerSkills:               {en: "Skills", zh: "技能"},
+		KeyChatExtension:                  {en: "Extension", zh: "扩展"},
+		KeyChatPromptTemplate:             {en: "Prompt", zh: "模板"},
 		KeyChatPlainText:                  {en: "Plain text", zh: "纯文本"},
 		KeyChatRecoveryFailed:             {en: "failed", zh: "失败"},
 		KeyChatRecoveryFinished:           {en: "Interrupted chats updated", zh: "中断对话已更新"},

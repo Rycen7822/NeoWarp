@@ -144,6 +144,143 @@ func ProbeWithPeer(ctx context.Context, peer *jsonlrpc.Peer, spec LaunchSpec, cw
 	return finalizeACPProbeResultWithThought(spec, rawModels, defModel, thoughtCfg)
 }
 
+func (s *Session) ListCommands(_ context.Context) ([]adapters.SlashCommand, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.commands), nil
+}
+
+func parseACPAvailableCommands(raw []acpAvailableCommand, withheld []string) []adapters.SlashCommand {
+	blocked := make(map[string]bool, len(withheld))
+	for _, w := range withheld {
+		if n := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(w), "/")); n != "" {
+			blocked[n] = true
+		}
+	}
+	seen := make(map[string]bool, len(raw))
+	out := make([]adapters.SlashCommand, 0, len(raw))
+	for _, c := range raw {
+		name := strings.TrimPrefix(strings.TrimSpace(c.Name), "/")
+		if name == "" {
+			continue
+		}
+		key := strings.ToLower(name)
+		if seen[key] || blocked[key] {
+			continue
+		}
+		seen[key] = true
+		hint := ""
+		if c.Input != nil {
+			hint = strings.TrimSpace(c.Input.Hint)
+		}
+		out = append(out, adapters.SlashCommand{
+			Name:         name,
+			Description:  strings.TrimSpace(c.Description),
+			Source:       "command",
+			ArgumentHint: hint,
+		})
+	}
+	return out
+}
+
+// ProbeCommands opens a short-lived ACP session in scope.CWD to capture
+// available_commands_update notifications.
+func (a *Adapter) ProbeCommands(ctx context.Context, scope adapters.CommandScope) ([]adapters.SlashCommand, error) {
+	spec, err := a.Spec()
+	if err != nil {
+		return nil, err
+	}
+	wslDistro := strings.TrimSpace(scope.WSLDistro)
+	probeDir := strings.TrimSpace(scope.CWD)
+	var cleanupDir string
+	if probeDir == "" {
+		if wslDistro != "" {
+			probeDir = "/tmp"
+		} else {
+			tempDir, err := cleanTempSubdir("", "neowarp-acp-cmd-*")
+			if err != nil {
+				return nil, err
+			}
+			cleanupDir = tempDir
+			probeDir = tempDir
+		}
+	}
+	if cleanupDir != "" {
+		defer func() { _ = os.RemoveAll(cleanupDir) }()
+	}
+	cfg := adapters.SessionConfig{
+		CWD:            probeDir,
+		WSLDistro:      wslDistro,
+		PermissionMode: adapters.PermissionAsk,
+		AccountHome:    strings.TrimSpace(scope.AccountKey),
+	}
+	env, envToDelete := BuildLaunchEnv(spec, cfg)
+	args := BuildLaunchArgs(spec, cfg)
+	piped, err := procspawn.StartPiped(ctx, procspawn.LaunchSpec{
+		Program:     spec.Command,
+		Args:        args,
+		Dir:         probeDir,
+		WSLDistro:   wslDistro,
+		EnvOverlay:  env,
+		EnvToDelete: envToDelete,
+	})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = piped.Close() }()
+
+	cmdCh := make(chan []adapters.SlashCommand, 1)
+	var peer *jsonlrpc.Peer
+	peer = jsonlrpc.NewPeerPaused(piped.Stdout, piped.Stdin, jsonlrpc.StreamCloser(piped.Stdout, piped.Stdin), jsonlrpc.Config{
+		OnNotification: func(method string, params json.RawMessage) {
+			if method != "session/update" {
+				return
+			}
+			var payload acpNotificationPayload
+			if json.Unmarshal(params, &payload) != nil || payload.Update.SessionUpdate != "available_commands_update" {
+				return
+			}
+			cmds := parseACPAvailableCommands(payload.Update.AvailableCommands, spec.WithheldCommands)
+			select {
+			case cmdCh <- cmds:
+			default:
+			}
+		},
+		OnRequest: func(_ context.Context, _ json.RawMessage, method string, _ json.RawMessage) (any, *jsonlrpc.RPCError) {
+			return nil, &jsonlrpc.RPCError{Code: CodeMethodNotFound, Message: "probe rejects " + method}
+		},
+		OnCallTimeout: func(id int64, _ string) {
+			_ = peer.Notify("$/cancel_request", map[string]any{"requestId": id})
+		},
+	})
+	peer.Start()
+	defer func() { _ = peer.Close() }()
+
+	if _, err := Initialize(ctx, peer, spec); err != nil {
+		return nil, err
+	}
+	var sessResp map[string]any
+	if err := peer.Call(ctx, "session/new", map[string]any{
+		"cwd":        probeDir,
+		"mcpServers": []any{},
+	}, &sessResp); err != nil {
+		return nil, classifyACPError(err)
+	}
+	var cmds []adapters.SlashCommand
+	select {
+	case cmds = <-cmdCh:
+	case <-time.After(400 * time.Millisecond):
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	if !spec.KeepsEverySession {
+		if sid, _ := sessResp["sessionId"].(string); sid != "" {
+			_ = peer.Call(ctx, "session/delete", map[string]any{"sessionId": sid}, nil)
+		}
+	}
+	return cmds, nil
+}
+
 func probeModelsByCommand(ctx context.Context, spec LaunchSpec, scope catalog.Scope) (catalog.ProbeResult, error) {
 	runCtx := ctx
 	if _, hasDeadline := ctx.Deadline(); !hasDeadline {

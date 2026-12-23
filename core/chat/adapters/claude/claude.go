@@ -12,6 +12,7 @@ import (
 	"maps"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -355,6 +356,13 @@ type Session struct {
 	streamBlocks     map[int]*claudeStreamBlock
 	emittedTools     map[string]bool
 	toolNames        map[string]string
+	commands         []adapters.SlashCommand
+}
+
+func (s *Session) ListCommands(_ context.Context) ([]adapters.SlashCommand, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.commands), nil
 }
 
 func (a *Adapter) Open(ctx context.Context, cfg adapters.SessionConfig) (adapters.LiveSession, error) {
@@ -698,20 +706,23 @@ func (s *Session) currentTurnID() string {
 
 func (s *Session) handleRawLine(line []byte) bool {
 	var env struct {
-		Type            string          `json:"type"`
-		SessionID       string          `json:"session_id"`
-		ParentToolUseID string          `json:"parent_tool_use_id"`
-		RequestID       string          `json:"request_id"`
-		Request         json.RawMessage `json:"request"`
-		Response        json.RawMessage `json:"response"`
-		Event           json.RawMessage `json:"event"`
-		Message         json.RawMessage `json:"message"`
-		Subtype         string          `json:"subtype"`
-		IsError         bool            `json:"is_error"`
-		Result          string          `json:"result"`
-		Errors          []string        `json:"errors"`
-		Usage           json.RawMessage `json:"usage"`
-		ModelUsage      map[string]struct {
+		Type                  string          `json:"type"`
+		SessionID             string          `json:"session_id"`
+		ParentToolUseID       string          `json:"parent_tool_use_id"`
+		RequestID             string          `json:"request_id"`
+		Request               json.RawMessage `json:"request"`
+		Response              json.RawMessage `json:"response"`
+		Event                 json.RawMessage `json:"event"`
+		Message               json.RawMessage `json:"message"`
+		Subtype               string          `json:"subtype"`
+		IsError               bool            `json:"is_error"`
+		Result                string          `json:"result"`
+		Errors                []string        `json:"errors"`
+		Usage                 json.RawMessage `json:"usage"`
+		SlashCommands         []string        `json:"slash_commands"`
+		Skills                []string        `json:"skills"`
+		TerminalSlashCommands []string        `json:"terminal_slash_commands"`
+		ModelUsage            map[string]struct {
 			ContextWindow int64 `json:"contextWindow"`
 		} `json:"modelUsage"`
 	}
@@ -727,6 +738,19 @@ func (s *Session) handleRawLine(line []byte) bool {
 	}
 
 	switch env.Type {
+	case "system":
+		if strings.EqualFold(strings.TrimSpace(env.Subtype), "init") &&
+			(len(env.SlashCommands) > 0 || len(env.Skills) > 0) {
+			cmds := buildClaudeSlashCommands(env.SlashCommands, env.Skills, env.TerminalSlashCommands)
+			s.mu.Lock()
+			s.commands = cmds
+			s.mu.Unlock()
+			s.emit(adapters.SessionEvent{
+				Kind:      adapters.EventCommands,
+				SessionID: s.SessionID(),
+				Commands:  slices.Clone(cmds),
+			})
+		}
 	case "control_response":
 		var resp struct {
 			Subtype   string          `json:"subtype"`

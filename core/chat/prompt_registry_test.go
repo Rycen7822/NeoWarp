@@ -2235,3 +2235,38 @@ func TestResolveProjectDeletesOrphanedRuleOnConcurrentStopAndPreservesExisting(t
 	t.Run("deletes_newly_inserted_rule", func(t *testing.T) { runRace(t, false) })
 	t.Run("preserves_preexisting_rule", func(t *testing.T) { runRace(t, true) })
 }
+
+func TestPiExtensionPromptRulesInputEditorAndConfirmNonAutoApprove(t *testing.T) {
+	inPrompt := buildPromptFromInboundRequest("s1", "e1", "t1", "/ws", adapters.InboundRequest{
+		RequestID: "r-in",
+		Kind:      "extension_ui_request",
+		Method:    "input",
+		Payload:   json.RawMessage(`{"type":"extension_ui_request","id":"r-in","method":"input","title":"Query","placeholder":"Type keyword"}`),
+	})
+	if inPrompt.Kind != PromptKindQuestion || len(inPrompt.Questions) != 1 || !inPrompt.Questions[0].FreeText {
+		t.Fatalf("Pi input dialog must produce 1 FreeText question, got %+v", inPrompt)
+	}
+	if inPrompt.Questions[0].Prompt != "Type keyword" {
+		t.Fatalf("Pi input prompt text = %q, want placeholder", inPrompt.Questions[0].Prompt)
+	}
+
+	edPrompt := buildPromptFromInboundRequest("s1", "e1", "t1", "/ws", adapters.InboundRequest{
+		RequestID: "r-ed",
+		Kind:      "extension_ui_request",
+		Method:    "editor",
+		Payload:   json.RawMessage(`{"type":"extension_ui_request","id":"r-ed","method":"editor","title":"Edit goal","prefill":"Draft"}`),
+	})
+	if edPrompt.Kind != PromptKindQuestion || len(edPrompt.Questions) != 1 || !edPrompt.Questions[0].FreeText {
+		t.Fatalf("Pi editor dialog must produce 1 FreeText question, got %+v", edPrompt)
+	}
+
+	cfmPrompt := buildPromptFromInboundRequest("s1", "e1", "t1", "/ws", adapters.InboundRequest{
+		RequestID: "r-cfm",
+		Kind:      "extension_ui_request",
+		Method:    "confirm",
+		Payload:   json.RawMessage(`{"type":"extension_ui_request","id":"r-cfm","method":"confirm","title":"Delete?","message":"Confirm"}`),
+	})
+	if cfmPrompt.Kind != PromptKindApproval || !cfmPrompt.RequiresUserInteraction || cfmPrompt.CanAutoApprove() {
+		t.Fatalf("Pi confirm dialog must never auto-approve under full-access, got %+v", cfmPrompt)
+	}
+}

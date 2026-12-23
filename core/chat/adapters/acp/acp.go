@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -123,6 +124,7 @@ type Session struct {
 	currentWireModel  string
 	contextWindow     int64
 	rawModels         []RawModelEntry
+	commands          []adapters.SlashCommand
 	toolCalls         map[string]*acpToolCache
 	inFlightPrompts   int
 	turnHadSuccess    bool
@@ -807,7 +809,22 @@ func (s *Session) handleNotification(method string, params json.RawMessage) {
 		return
 	}
 	u := payload.Update
-	if s.loading.Load() || payload.Meta.IsReplay || u.Meta.IsReplay {
+	if payload.Meta.IsReplay || u.Meta.IsReplay {
+		return
+	}
+	if u.SessionUpdate == "available_commands_update" {
+		cmds := parseACPAvailableCommands(u.AvailableCommands, s.spec.WithheldCommands)
+		s.mu.Lock()
+		s.commands = cmds
+		s.mu.Unlock()
+		s.emit(adapters.SessionEvent{
+			Kind:      adapters.EventCommands,
+			SessionID: s.SessionID(),
+			Commands:  slices.Clone(cmds),
+		})
+		return
+	}
+	if s.loading.Load() {
 		return
 	}
 

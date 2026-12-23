@@ -248,3 +248,101 @@ func ProbeWithPeer(
 		OfflineFallback: offline,
 	}, nil
 }
+
+// ProbeCommands queries Codex app-server skills/list for scope.CWD.
+func (a *Adapter) ProbeCommands(ctx context.Context, scope adapters.CommandScope) ([]adapters.SlashCommand, error) {
+	cmdName := adapters.ResolveCommand(a.Command, "codex")
+	wslDistro := strings.TrimSpace(scope.WSLDistro)
+	home := strings.TrimSpace(scope.AccountKey)
+	cacheHome := ""
+	if wslDistro == "" {
+		cacheHome = home
+		if cacheHome == "" {
+			cacheHome = defaultCodexHome()
+		}
+	}
+	env := map[string]string{}
+	if home != "" {
+		env["CODEX_HOME"] = home
+	}
+	var piped *procspawn.PipedProcess
+	err := WithCodexHomeLock(cacheHome, func() error {
+		var serr error
+		piped, serr = procspawn.StartPiped(ctx, procspawn.LaunchSpec{
+			Program:    cmdName,
+			Args:       ProbeArgs(),
+			Dir:        strings.TrimSpace(scope.CWD),
+			WSLDistro:  wslDistro,
+			EnvOverlay: env,
+		})
+		return serr
+	})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = piped.Close() }()
+
+	peer := jsonlrpc.NewPeer(piped.Stdout, piped.Stdin, jsonlrpc.StreamCloser(piped.Stdout, piped.Stdin), jsonlrpc.Config{
+		OmitJSONRPCVersion: true,
+	})
+	defer func() { _ = peer.Close() }()
+	if _, err := Initialize(ctx, peer); err != nil {
+		return nil, err
+	}
+	return listCodexSkills(ctx, peer, scope.CWD)
+}
+
+func listCodexSkills(ctx context.Context, peer *jsonlrpc.Peer, cwd string) ([]adapters.SlashCommand, error) {
+	params := map[string]any{}
+	if clean := strings.TrimSpace(cwd); clean != "" {
+		params["cwds"] = []string{clean}
+	}
+	var resp struct {
+		Data []struct {
+			Skills []struct {
+				Name        string `json:"name"`
+				Description string `json:"description"`
+				Enabled     *bool  `json:"enabled"`
+			} `json:"skills"`
+		} `json:"data"`
+		Skills []struct {
+			Name        string `json:"name"`
+			Description string `json:"description"`
+			Enabled     *bool  `json:"enabled"`
+		} `json:"skills"`
+	}
+	if err := peer.Call(ctx, "skills/list", params, &resp); err != nil {
+		return nil, err
+	}
+	seen := make(map[string]bool)
+	var out []adapters.SlashCommand
+	appendSkill := func(name, desc string, enabled *bool) {
+		if enabled != nil && !*enabled {
+			return
+		}
+		clean := strings.TrimPrefix(strings.TrimSpace(name), "/")
+		clean = strings.TrimPrefix(clean, "$")
+		if clean == "" {
+			return
+		}
+		key := strings.ToLower(clean)
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		out = append(out, adapters.SlashCommand{
+			Name:        clean,
+			Description: strings.TrimSpace(desc),
+			Source:      "skill",
+		})
+	}
+	for _, entry := range resp.Data {
+		for _, sk := range entry.Skills {
+			appendSkill(sk.Name, sk.Description, sk.Enabled)
+		}
+	}
+	for _, sk := range resp.Skills {
+		appendSkill(sk.Name, sk.Description, sk.Enabled)
+	}
+	return out, nil
+}

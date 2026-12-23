@@ -100,6 +100,7 @@ type ADEHost struct {
 	chatSync            map[*chatui.SessionState]*chatSessionSyncMeta
 	chatApplyMu         sync.Mutex
 	onChatLifecycle     func(sessionID string)
+	onChatCommands      func(sess *chatui.SessionState, commandsJSON string)
 	projectsActive      bool
 	botsMod             *botsui.Module
 	botsEnabled         bool
@@ -384,6 +385,12 @@ func (h *ADEHost) ActivateProjects() {
 func (h *ADEHost) SetChatLifecycleHook(fn func(sessionID string)) {
 	h.mu.Lock()
 	h.onChatLifecycle = fn
+	h.mu.Unlock()
+}
+
+func (h *ADEHost) SetChatCommandsHook(fn func(sess *chatui.SessionState, commandsJSON string)) {
+	h.mu.Lock()
+	h.onChatCommands = fn
 	h.mu.Unlock()
 }
 

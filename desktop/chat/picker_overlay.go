@@ -23,15 +23,16 @@ const (
 	PickerSlash
 
 	MaxAtPickerResults    = 20
-	MaxSlashPickerResults = 50
+	MaxSlashPickerResults = 250
 )
 
 type PickerItem struct {
-	ID         string
-	Kind       string
-	Label      string
-	Detail     string
-	InsertText string
+	ID           string
+	Kind         string
+	Label        string
+	ArgumentHint string
+	Detail       string
+	InsertText   string
 }
 
 type PickerState struct {
@@ -97,17 +98,29 @@ func DetectPickerTrigger(text string, caretRune int) (PickerMode, int, string, b
 		if r == '@' && (i == 0 || isMentionBoundary(runes[i-1])) {
 			return PickerAt, i, string(runes[i+1 : caretRune]), true
 		}
-		if r == '/' && (i == 0 || runes[i-1] == '\n') {
+		if r == '/' && isSlashTriggerBoundary(runes, i) {
 			return PickerSlash, i, string(runes[i+1 : caretRune]), true
 		}
 	}
 	return PickerNone, 0, "", false
 }
 
+func isSlashTriggerBoundary(runes []rune, idx int) bool {
+	for j := idx - 1; j >= 0; j-- {
+		if runes[j] == '\n' {
+			return true
+		}
+		if runes[j] != ' ' && runes[j] != '\t' {
+			return false
+		}
+	}
+	return true
+}
+
 func FilterPickerItems(mode PickerMode, query string, candidates []PickerItem) []PickerItem {
 	limit := MaxAtPickerResults
 	if mode == PickerSlash {
-		limit = MaxSlashPickerResults
+		return filterSlashPickerItems(query, candidates, MaxSlashPickerResults)
 	}
 	q := strings.ToLower(strings.TrimSpace(query))
 	var prefixHits, subHits []PickerItem
@@ -126,6 +139,53 @@ func FilterPickerItems(mode PickerMode, query string, candidates []PickerItem) [
 	}
 	out := append(prefixHits, subHits...)
 	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out
+}
+
+func filterSlashPickerItems(query string, candidates []PickerItem, limit int) []PickerItem {
+	q := strings.ToLower(strings.TrimSpace(query))
+	qNoSlash := strings.TrimPrefix(q, "/")
+	qShort := strings.TrimPrefix(qNoSlash, "skill:")
+	type groupBuckets struct {
+		prefix []PickerItem
+		sub    []PickerItem
+	}
+	order := []string{"Commands", "Extensions", "Prompts", "Skills"}
+	buckets := make(map[string]*groupBuckets, len(order))
+	for _, g := range order {
+		buckets[g] = &groupBuckets{}
+	}
+	for _, it := range candidates {
+		grp := pickerSlashGroup(it.Kind)
+		b := buckets[grp]
+		if b == nil {
+			b = buckets["Commands"]
+		}
+		if q == "" {
+			b.prefix = append(b.prefix, it)
+			continue
+		}
+		lbl := strings.ToLower(it.Label)
+		lblNoSlash := strings.TrimPrefix(lbl, "/")
+		lblShort := strings.TrimPrefix(lblNoSlash, "skill:")
+		det := strings.ToLower(it.Detail)
+		hint := strings.ToLower(it.ArgumentHint)
+		if strings.HasPrefix(lbl, q) || strings.HasPrefix(lblNoSlash, qNoSlash) ||
+			(qShort != "" && strings.HasPrefix(lblShort, qShort)) {
+			b.prefix = append(b.prefix, it)
+		} else if strings.Contains(lbl, qNoSlash) || strings.Contains(det, q) || strings.Contains(hint, q) {
+			b.sub = append(b.sub, it)
+		}
+	}
+	out := make([]PickerItem, 0, len(candidates))
+	for _, g := range order {
+		b := buckets[g]
+		out = append(out, b.prefix...)
+		out = append(out, b.sub...)
+	}
+	if limit > 0 && len(out) > limit {
 		out = out[:limit]
 	}
 	return out
@@ -297,10 +357,16 @@ func RenderPickerOverlay(
 }
 
 func pickerSlashGroup(kind string) string {
-	if strings.EqualFold(strings.TrimSpace(kind), "skill") {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "skill":
 		return "Skills"
+	case "extension":
+		return "Extensions"
+	case "prompt":
+		return "Prompts"
+	default:
+		return "Commands"
 	}
-	return "Commands"
 }
 
 func renderPickerGroupHeading(ct chatTokens, heading string, topSpace bool) {
@@ -312,6 +378,10 @@ func renderPickerGroupHeading(ct chatTokens, heading string, topSpace bool) {
 	switch heading {
 	case "Skills":
 		display = ct.Tokens.T(i18n.KeyChatPickerSkills)
+	case "Extensions":
+		display = ct.Tokens.T(i18n.KeyChatPickerExtensions)
+	case "Prompts":
+		display = ct.Tokens.T(i18n.KeyChatPickerPrompts)
 	case "Commands":
 		display = ct.Tokens.T(i18n.KeyChatPickerCommands)
 	}
@@ -372,7 +442,17 @@ func renderSlashPickerRow(
 	picker *PickerState,
 	onAccept func(item PickerItem),
 ) {
-	isSkill := strings.EqualFold(strings.TrimSpace(item.Kind), "skill")
+	kind := strings.ToLower(strings.TrimSpace(item.Kind))
+	isSkill := kind == "skill"
+	badge := ""
+	switch kind {
+	case "skill":
+		badge = ct.Tokens.T(i18n.KeyChatSkill)
+	case "extension":
+		badge = ct.Tokens.T(i18n.KeyChatExtension)
+	case "prompt":
+		badge = ct.Tokens.T(i18n.KeyChatPromptTemplate)
+	}
 	row := pickerOptionRow(ct, sel, idx, item, picker, onAccept, s.Align(s.Start), s.Gap(8), s.Padding(6, 8))
 	row.Children(func() {
 		if isSkill {
@@ -390,9 +470,18 @@ func renderSlashPickerRow(
 					s.MinWidth(0),
 					s.Shrink(1),
 				)
-				if isSkill {
+				if hint := strings.TrimSpace(item.ArgumentHint); hint != "" {
+					ui.Text(hint).Style(
+						ct.monoStyle(ct.MicroSize),
+						s.TextColor(ct.HintInk),
+						s.SingleLine(true),
+						s.MinWidth(0),
+						s.Shrink(2),
+					)
+				}
+				if badge != "" {
 					ui.Spacer()
-					ui.Text(ct.Tokens.T(i18n.KeyChatSkill)).Style(
+					ui.Text(badge).Style(
 						ct.sansStyle(ct.MicroSize, s.Regular),
 						s.TextColor(ct.HintInk),
 						s.NoWrap(true),

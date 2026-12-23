@@ -566,8 +566,27 @@ func (s *Session) Send(ctx context.Context, req adapters.PromptRequest) error {
 	if len(images) > 0 {
 		fields["images"] = images
 	}
-	if err := s.Command(ctx, "prompt", fields, nil); err != nil {
+	var promptResp struct {
+		Disposition  string `json:"disposition"`
+		AgentInvoked *bool  `json:"agentInvoked"`
+	}
+	if err := s.Command(ctx, "prompt", fields, &promptResp); err != nil {
 		return err
+	}
+	commandOnly := strings.EqualFold(strings.TrimSpace(promptResp.Disposition), "handled") ||
+		(promptResp.AgentInvoked != nil && !*promptResp.AgentInvoked)
+	if commandOnly {
+		s.mu.Lock()
+		s.turnActive = false
+		clear(s.toolPartial)
+		s.mu.Unlock()
+		if s.cfg.OnEvent != nil {
+			s.cfg.OnEvent(adapters.SessionEvent{
+				Kind:      adapters.EventTurnCompleted,
+				SessionID: s.SessionID(),
+			})
+		}
+		return nil
 	}
 	if !req.Steer && !req.FollowUp {
 		s.emitTurnStartedOnce()
@@ -634,8 +653,46 @@ func (s *Session) SetPermissionMode(_ context.Context, mode adapters.PermissionM
 	return nil
 }
 
-func (s *Session) Compact(ctx context.Context) error {
-	return s.Command(ctx, "compact", nil, nil)
+func (s *Session) Compact(ctx context.Context, instructions string) error {
+	var fields map[string]any
+	if clean := strings.TrimSpace(instructions); clean != "" {
+		fields = map[string]any{"customInstructions": clean}
+	}
+	return s.Command(ctx, "compact", fields, nil)
+}
+
+func (s *Session) ListCommands(ctx context.Context) ([]adapters.SlashCommand, error) {
+	var resp struct {
+		Commands []struct {
+			Name        string `json:"name"`
+			Description string `json:"description"`
+			Source      string `json:"source"`
+		} `json:"commands"`
+	}
+	if err := s.Command(ctx, "get_commands", nil, &resp); err != nil {
+		return nil, err
+	}
+	out := make([]adapters.SlashCommand, 0, len(resp.Commands))
+	for _, cmd := range resp.Commands {
+		name := strings.TrimPrefix(strings.TrimSpace(cmd.Name), "/")
+		if name == "" {
+			continue
+		}
+		src := strings.ToLower(strings.TrimSpace(cmd.Source))
+		if src == "" {
+			if strings.HasPrefix(name, "skill:") {
+				src = "skill"
+			} else {
+				src = "extension"
+			}
+		}
+		out = append(out, adapters.SlashCommand{
+			Name:        name,
+			Description: strings.TrimSpace(cmd.Description),
+			Source:      src,
+		})
+	}
+	return out, nil
 }
 
 // Close closes the Pi RPC peer, cleans up any temp system-prompt file, and stops the process tree.
@@ -681,11 +738,13 @@ func (s *Session) handleRawLine(line []byte) bool {
 	var head struct {
 		ID                    string          `json:"id"`
 		Type                  string          `json:"type"`
+		Method                string          `json:"method"`
 		Command               string          `json:"command"`
 		Success               bool            `json:"success"`
 		Data                  json.RawMessage `json:"data"`
 		Error                 string          `json:"error"`
 		ErrorMessage          string          `json:"errorMessage"`
+		Aborted               bool            `json:"aborted"`
 		WillRetry             bool            `json:"willRetry"`
 		ToolCallID            string          `json:"toolCallId"`
 		ToolName              string          `json:"toolName"`
@@ -695,6 +754,7 @@ func (s *Session) handleRawLine(line []byte) bool {
 		PartialResult         json.RawMessage `json:"partialResult"`
 		Usage                 json.RawMessage `json:"usage"`
 		Message               json.RawMessage `json:"message"`
+		NotifyType            string          `json:"notifyType"`
 		AssistantMessageEvent *struct {
 			Type  string `json:"type"`
 			Delta string `json:"delta"`
@@ -717,7 +777,19 @@ func (s *Session) handleRawLine(line []byte) bool {
 	}
 
 	if head.Type == "extension_ui_request" {
-		go s.handleExtensionDialog(head.ID, line)
+		if isPiExtensionDecoration(head.Method) {
+			if strings.EqualFold(head.Method, "notify") && s.cfg.OnEvent != nil {
+				if note := extractPiNotifyMessage(head.Message, head.NotifyType); note != "" {
+					s.cfg.OnEvent(adapters.SessionEvent{
+						Kind:      adapters.EventNotice,
+						SessionID: s.SessionID(),
+						Detail:    note,
+					})
+				}
+			}
+			return true
+		}
+		go s.handleExtensionDialog(head.ID, head.Method, line)
 		return true
 	}
 
@@ -747,6 +819,9 @@ func (s *Session) handleRawLine(line []byte) bool {
 		}
 	case "message_end":
 		var msg struct {
+			Role         string          `json:"role"`
+			Display      *bool           `json:"display"`
+			Content      json.RawMessage `json:"content"`
 			StopReason   string          `json:"stopReason"`
 			ErrorMessage string          `json:"errorMessage"`
 			Error        string          `json:"error"`
@@ -754,6 +829,15 @@ func (s *Session) handleRawLine(line []byte) bool {
 			Usage        json.RawMessage `json:"usage"`
 		}
 		if len(head.Message) > 0 && json.Unmarshal(head.Message, &msg) == nil {
+			if strings.EqualFold(strings.TrimSpace(msg.Role), "custom") && msg.Display != nil && *msg.Display {
+				if customText := strings.TrimSpace(extractPiPartialText(msg.Content)); customText != "" {
+					s.cfg.OnEvent(adapters.SessionEvent{
+						Kind:      adapters.EventNotice,
+						SessionID: s.SessionID(),
+						Detail:    customText,
+					})
+				}
+			}
 			if usage := s.enrichPiUsage(parsePiUsage(msg.Usage)); usage != nil {
 				s.cfg.OnEvent(adapters.SessionEvent{
 					Kind:      adapters.EventUsage,
@@ -837,9 +921,38 @@ func (s *Session) handleRawLine(line []byte) bool {
 			IsError:   head.IsError,
 		})
 	case "compaction_end", "auto_compaction_end":
+		if head.Aborted {
+			return true
+		}
+		var compRes struct {
+			TokensBefore         int64 `json:"tokensBefore"`
+			EstimatedTokensAfter int64 `json:"estimatedTokensAfter"`
+		}
+		hasResult := len(bytes.TrimSpace(head.Result)) > 0 &&
+			!bytes.Equal(bytes.TrimSpace(head.Result), []byte("null")) &&
+			json.Unmarshal(head.Result, &compRes) == nil
+		if !hasResult && strings.TrimSpace(head.ErrorMessage) != "" {
+			s.cfg.OnEvent(adapters.SessionEvent{
+				Kind:      adapters.EventNotice,
+				SessionID: s.SessionID(),
+				Detail:    strings.TrimSpace(head.ErrorMessage),
+			})
+			return true
+		}
+		detail := ""
+		if hasResult && compRes.TokensBefore > 0 {
+			if compRes.EstimatedTokensAfter > 0 {
+				detail = fmt.Sprintf("Context compacted (%s → %s tokens)",
+					formatCompactTokenCount(compRes.TokensBefore),
+					formatCompactTokenCount(compRes.EstimatedTokensAfter))
+			} else {
+				detail = fmt.Sprintf("Context compacted (%s tokens)", formatCompactTokenCount(compRes.TokensBefore))
+			}
+		}
 		s.cfg.OnEvent(adapters.SessionEvent{
 			Kind:      adapters.EventCompaction,
 			SessionID: s.SessionID(),
+			Detail:    detail,
 		})
 	case "error":
 		detail := strings.TrimSpace(head.Error)
@@ -1024,7 +1137,76 @@ func (s *Session) handleOversizeLine(prefix string, _ int) {
 	}
 }
 
-func (s *Session) handleExtensionDialog(id string, raw json.RawMessage) {
+func isPiExtensionDecoration(method string) bool {
+	switch strings.ToLower(strings.TrimSpace(method)) {
+	case "notify", "setstatus", "setwidget", "settitle", "seteditortext", "set_editor_text":
+		return true
+	default:
+		return false
+	}
+}
+
+func extractPiNotifyMessage(raw json.RawMessage, notifyType string) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return ""
+	}
+	var msg string
+	if json.Unmarshal(trimmed, &msg) != nil {
+		return ""
+	}
+	msg = strings.TrimSpace(msg)
+	if msg == "" {
+		return ""
+	}
+	switch strings.ToLower(strings.TrimSpace(notifyType)) {
+	case "error":
+		if !strings.HasPrefix(strings.ToLower(msg), "error:") {
+			return "Error: " + msg
+		}
+	case "warning":
+		if !strings.HasPrefix(strings.ToLower(msg), "warning:") {
+			return "Warning: " + msg
+		}
+	}
+	return msg
+}
+
+func formatCompactTokenCount(n int64) string {
+	switch {
+	case n >= 1_000_000:
+		return fmt.Sprintf("%.1fM", float64(n)/1_000_000)
+	case n >= 1_000:
+		return fmt.Sprintf("%.1fk", float64(n)/1_000)
+	default:
+		return strconv.FormatInt(n, 10)
+	}
+}
+
+func extractPiDialogValue(dec adapters.InboundDecision) string {
+	if dec.OptionID != "" {
+		return dec.OptionID
+	}
+	if len(dec.FormResponse) == 0 {
+		return ""
+	}
+	if v, ok := dec.FormResponse["q0"]; ok {
+		if s, ok := v.(string); ok {
+			return s
+		}
+	}
+	for k, v := range dec.FormResponse {
+		if k == "answers" {
+			continue
+		}
+		if s, ok := v.(string); ok {
+			return s
+		}
+	}
+	return ""
+}
+
+func (s *Session) handleExtensionDialog(id, method string, raw json.RawMessage) {
 	if s.cfg.OnInboundRequest == nil {
 		_ = s.peer.SendRaw(map[string]any{
 			"type":      "extension_ui_response",
@@ -1038,9 +1220,11 @@ func (s *Session) handleExtensionDialog(id string, raw json.RawMessage) {
 		reqCtx = context.Background()
 	}
 	dec, err := s.cfg.OnInboundRequest(reqCtx, adapters.InboundRequest{
-		RequestID: id,
-		Kind:      "extension_ui_request",
-		Payload:   raw,
+		RequestID:               id,
+		Kind:                    "extension_ui_request",
+		Method:                  strings.TrimSpace(method),
+		RequiresUserInteraction: true,
+		Payload:                 raw,
 	})
 	if reqCtx.Err() != nil {
 		return
@@ -1050,6 +1234,23 @@ func (s *Session) handleExtensionDialog(id string, raw json.RawMessage) {
 			"type":      "extension_ui_response",
 			"id":        id,
 			"cancelled": true,
+		})
+		return
+	}
+	m := strings.ToLower(strings.TrimSpace(method))
+	if m == "select" || m == "input" || m == "editor" {
+		if !dec.Allow {
+			_ = s.peer.SendRaw(map[string]any{
+				"type":      "extension_ui_response",
+				"id":        id,
+				"cancelled": true,
+			})
+			return
+		}
+		_ = s.peer.SendRaw(map[string]any{
+			"type":  "extension_ui_response",
+			"id":    id,
+			"value": extractPiDialogValue(dec),
 		})
 		return
 	}

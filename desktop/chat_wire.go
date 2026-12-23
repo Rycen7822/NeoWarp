@@ -1544,6 +1544,18 @@ func applyPreparedWireEventUI(sess *chatui.SessionState, p preparedWireEvent) bo
 		(len(sess.Queue.Peek()) > 0 || sess.QueuePause.Peek().Paused || p.pauseReason != "")
 }
 
+func (h *ADEHost) notifyChatCommandsUI(sess *chatui.SessionState, commandsJSON string) {
+	if sess == nil || strings.TrimSpace(commandsJSON) == "" {
+		return
+	}
+	h.mu.Lock()
+	hook := h.onChatCommands
+	h.mu.Unlock()
+	if hook != nil {
+		hook(sess, commandsJSON)
+	}
+}
+
 func (h *ADEHost) notifyWireEventSideEffects(sess *chatui.SessionState, promptEvent, lifecycleChanged bool) {
 	if promptEvent {
 		h.refreshApprovalsFromDaemonAsync()
@@ -1591,10 +1603,17 @@ func (h *ADEHost) scheduleChatEventDrain(
 		delete(h.chatPendingEvents, sessID)
 		h.mu.Unlock()
 		needQueueSync := false
+		latestCommandsJSON := ""
 		for _, ev := range batch {
+			if strings.TrimSpace(ev.CommandsJSON) != "" {
+				latestCommandsJSON = ev.CommandsJSON
+			}
 			if applyPreparedWireEventUI(sess, h.prepareWireEvent(ev)) {
 				needQueueSync = true
 			}
+		}
+		if latestCommandsJSON != "" {
+			h.notifyChatCommandsUI(sess, latestCommandsJSON)
 		}
 		if needQueueSync {
 			h.syncChatQueueAndPauseAsync(sess)
@@ -1612,6 +1631,9 @@ func (h *ADEHost) applyWireEventToChatSession(sess *chatui.SessionState, ev jour
 	h.applyChatSessionUpdate(sess, func() {
 		if applyPreparedWireEventUI(sess, p) {
 			h.syncChatQueueAndPauseAsync(sess)
+		}
+		if strings.TrimSpace(ev.CommandsJSON) != "" {
+			h.notifyChatCommandsUI(sess, ev.CommandsJSON)
 		}
 	})
 	h.notifyWireEventSideEffects(sess, p.promptEvent, p.lifecycleChanged)

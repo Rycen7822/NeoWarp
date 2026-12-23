@@ -77,7 +77,11 @@ type Service struct {
 	activeDispatches map[string]map[uint64]uint64
 	nextDispatchID   atomic.Uint64
 	sessionPlans     map[string][]adapters.PlanStep
+	sessionCommands  map[string][]adapters.SlashCommand
 	closedSessions   map[string]struct{}
+	cmdCacheMu       sync.Mutex
+	cmdCache         map[string]*cmdCacheEntry
+	cmdInFlight      map[string]*cmdInFlightCall
 	optSchemaMu      sync.Mutex
 	optSchemaReady   bool
 	liveCtx          context.Context
@@ -142,7 +146,10 @@ func NewService(opts ServiceOptions) (*Service, error) {
 		clearGen:         make(map[string]uint64),
 		activeDispatches: make(map[string]map[uint64]uint64),
 		sessionPlans:     make(map[string][]adapters.PlanStep),
+		sessionCommands:  make(map[string][]adapters.SlashCommand),
 		closedSessions:   make(map[string]struct{}),
+		cmdCache:         make(map[string]*cmdCacheEntry),
+		cmdInFlight:      make(map[string]*cmdInFlightCall),
 		liveCtx:          liveCtx,
 		liveCancel:       liveCancel,
 	}

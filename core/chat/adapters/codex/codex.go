@@ -782,6 +782,20 @@ func (s *Session) Interrupt(ctx context.Context) error {
 	return mapCodexTransportErr(s.peer.Call(ctx, "turn/interrupt", params, nil))
 }
 
+func (s *Session) Compact(ctx context.Context, _ string) error {
+	s.mu.Lock()
+	threadID := s.id
+	s.mu.Unlock()
+	if strings.TrimSpace(threadID) == "" {
+		return errors.New("codex: no active thread to compact")
+	}
+	return mapCodexTransportErr(s.peer.Call(ctx, "thread/compact/start", map[string]any{"threadId": threadID}, nil))
+}
+
+func (s *Session) ListCommands(ctx context.Context) ([]adapters.SlashCommand, error) {
+	return listCodexSkills(ctx, s.peer, s.cfg.CWD)
+}
+
 func mapCodexTransportErr(err error) error {
 	if errors.Is(err, jsonlrpc.ErrPeerClosed) {
 		return fmt.Errorf("%w: %w", adapters.ErrTransportClosed, err)

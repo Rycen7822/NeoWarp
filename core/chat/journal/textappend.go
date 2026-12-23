@@ -67,6 +67,7 @@ type WireEvent struct {
 	TurnRunning      bool          `json:"turn_running,omitempty"`
 	ContextUsageJSON string        `json:"context_usage_json,omitempty"`
 	PlanJSON         string        `json:"plan_json,omitempty"`
+	CommandsJSON     string        `json:"commands_json,omitempty"`
 }
 
 type baseEntry struct {

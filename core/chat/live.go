@@ -1005,6 +1005,9 @@ func (s *Service) handleLiveAdapterEvent(
 	case adapters.EventNotice:
 		s.handleLiveNoticeEvent(ctx, sessionID, turn, ev.Detail)
 
+	case adapters.EventCommands:
+		s.handleLiveCommandsEvent(ctx, sessionID, turn, ev.Commands)
+
 	case adapters.EventTurnCompleted:
 		reason := strings.ToLower(strings.TrimSpace(ev.StopReason))
 		if reason == "cancelled" || reason == "canceled" || reason == "interrupted" {
@@ -2499,6 +2502,7 @@ func (s *Service) detachLiveSession(sessionID string, markClosed bool) adapters.
 	entry := s.liveSessions[sessionID]
 	delete(s.liveSessions, sessionID)
 	delete(s.liveTurns, sessionID)
+	delete(s.sessionCommands, sessionID)
 	s.liveMu.Unlock()
 	if entry != nil {
 		return entry.session

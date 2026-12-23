@@ -391,11 +391,12 @@ func buildPromptFromInboundRequest(sessionID, epoch, turnID, projectKey string, 
 			firstNonEmptyString(inMap, "command", "cmd", "file_path", "path"),
 			firstNonEmptyString(fieldAs[map[string]any](tc, "rawInput"), "command", "CommandLine", "path"),
 		),
-		DiffPreview:             firstNonEmptyString(body, "diff_preview", "diff"),
-		SecurityWarning:         warn,
-		RequiresUserInteraction: req.RequiresUserInteraction || kind != PromptKindApproval || warn != "",
-		Questions:               extractInboundQuestions(body),
-		RawPayload:              bytes.Clone(req.Payload),
+		DiffPreview:     firstNonEmptyString(body, "diff_preview", "diff"),
+		SecurityWarning: warn,
+		RequiresUserInteraction: req.RequiresUserInteraction || kind != PromptKindApproval || warn != "" ||
+			strings.EqualFold(strings.TrimSpace(req.Kind), "extension_ui_request"),
+		Questions:  extractInboundQuestions(body),
+		RawPayload: bytes.Clone(req.Payload),
 	}
 	p.AllowSession = p.CanAutoApprove()
 	p.AllowProject = p.CanAutoApprove() && normProject != ""
@@ -440,11 +441,22 @@ func extractInboundQuestions(body map[string]any) []PromptQuestion {
 	if schema := fieldAs[map[string]any](body, "requestedSchema"); schema != nil {
 		return parseJSONSchemaQuestions(schema)
 	}
-	if rawOpts := fieldAs[[]any](body, "options"); rawOpts != nil {
-		if method := firstNonEmptyString(body, "method"); method != "" {
+	if method := strings.ToLower(firstNonEmptyString(body, "method")); method != "" {
+		if rawOpts := fieldAs[[]any](body, "options"); rawOpts != nil {
 			return []PromptQuestion{{
-				ID: "q0", Header: firstNonEmptyString(body, "title"), Prompt: firstNonEmptyString(body, "message", "title"),
-				FreeText: method == "input" || method == "editor", Options: parsePromptOptions(rawOpts),
+				ID: "q0", Header: firstNonEmptyString(body, "title"),
+				Prompt:   firstNonEmptyString(body, "message", "title"),
+				FreeText: method == "input" || method == "editor",
+				Options:  parsePromptOptions(rawOpts),
+			}}
+		}
+		if method == "input" || method == "editor" {
+			promptText := firstNonEmptyString(body, "message", "placeholder", "prefill", "title")
+			return []PromptQuestion{{
+				ID:       "q0",
+				Header:   firstNonEmptyString(body, "title"),
+				Prompt:   promptText,
+				FreeText: true,
 			}}
 		}
 	}

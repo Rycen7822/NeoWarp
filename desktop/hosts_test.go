@@ -4632,3 +4632,56 @@ func TestChatWiringC7_DefaultEmptyAgentSetModelUsesUpdateAndRollsBackHandoff(t *
 			sessFail.Effort.Peek(), sessFail.FastMode.Peek())
 	}
 }
+
+func TestPiSlashPickerHidesPlanUsesSkillPrefixAndAppliesLiveCommands(t *testing.T) {
+	wsDir := t.TempDir()
+	skDir := filepath.Join(wsDir, ".agents", "skills", "custom-check")
+	if err := os.MkdirAll(skDir, 0o755); err != nil {
+		t.Fatalf("mkdir skill dir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(skDir, "SKILL.md"), []byte("---\ndescription: Custom check\n---\n"), 0o644); err != nil {
+		t.Fatalf("write SKILL.md: %v", err)
+	}
+
+	sh, err := NewShell(ShellConfig{DataDir: t.TempDir(), TerminalDir: wsDir})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	sess := chatui.NewSessionState("s-pi-slash", "Pi Slash")
+	sess.AgentID.Set("pi")
+	sh.setChatSessionBinding(sess.SessionID, tabWorkspaceBinding{WorkspaceDir: wsDir})
+
+	items := sh.buildSlashPickerItems(sess, wsDir)
+	var sawPlan, sawCompact, sawPiSkill bool
+	for _, it := range items {
+		switch it.Label {
+		case "/plan":
+			sawPlan = true
+		case "/compact":
+			sawCompact = true
+		case "/skill:custom-check":
+			sawPiSkill = true
+		}
+	}
+	if sawPlan || !sawCompact || !sawPiSkill {
+		t.Fatalf("Pi fallback slash items mismatch: sawPlan=%v sawCompact=%v sawPiSkill=%v items=%+v",
+			sawPlan, sawCompact, sawPiSkill, items)
+	}
+
+	sess.Picker.Mode.Set(chatui.PickerSlash)
+	sess.Picker.Query.Set("cont")
+	sess.Picker.Open.Set(true)
+	sh.applyLiveSlashCommands(sess, `[{"name":"context","description":"Inspect context","source":"extension"}]`)
+	got := sess.Picker.Items.Peek()
+	foundCtx := false
+	for _, it := range got {
+		if it.Label == "/context" && it.Kind == "extension" {
+			foundCtx = true
+		}
+	}
+	if !foundCtx {
+		t.Fatalf("applyLiveSlashCommands did not refresh open slash picker: got %+v", got)
+	}
+}

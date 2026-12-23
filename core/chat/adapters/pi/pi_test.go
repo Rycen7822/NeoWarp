@@ -987,3 +987,183 @@ func TestPiSessionEnrichesUsageWithModelContextWindow(t *testing.T) {
 		t.Fatalf("usage[1] = %+v, want total=21000 window=400000", gotUsages[1])
 	}
 }
+
+func TestPiSlashCommandsHandledTurnDecorationsDialogsCustomAndCompact(t *testing.T) {
+	ctx := context.Background()
+	c2sR, c2sW := io.Pipe()
+	s2cR, s2cW := io.Pipe()
+	var (
+		mu             sync.Mutex
+		events         []adapters.SessionEvent
+		inboundReqs    []adapters.InboundRequest
+		uiResponses    []map[string]any
+		compactInst    string
+		dialogReplySig = make(chan struct{}, 4)
+	)
+
+	go func() {
+		defer func() { _ = s2cW.Close() }()
+		dec := json.NewDecoder(c2sR)
+		enc := json.NewEncoder(s2cW)
+		for {
+			var req map[string]any
+			if err := dec.Decode(&req); err != nil {
+				return
+			}
+			typ, _ := req["type"].(string)
+			id, _ := req["id"].(string)
+			switch typ {
+			case "get_state":
+				_ = enc.Encode(map[string]any{
+					"id": id, "type": "response", "command": "get_state", "success": true,
+					"data": map[string]any{"sessionId": "pi-slash", "isCompacting": false},
+				})
+			case "get_commands":
+				_ = enc.Encode(map[string]any{
+					"id": id, "type": "response", "command": "get_commands", "success": true,
+					"data": map[string]any{"commands": []map[string]any{
+						{"name": "context", "description": "Inspect context", "source": "extension"},
+						{"name": "skill:code-review", "description": "Review code", "source": "skill"},
+						{"name": "fix-bug", "description": "Bug template", "source": "prompt"},
+					}},
+				})
+			case "prompt":
+				_ = enc.Encode(map[string]any{
+					"type": "extension_ui_request", "id": "dec-1",
+					"method": "setStatus", "statusKey": "k", "statusText": "v",
+				})
+				_ = enc.Encode(map[string]any{
+					"type": "extension_ui_request", "id": "dec-2",
+					"method": "notify", "message": "Context 18% used", "notifyType": "info",
+				})
+				_ = enc.Encode(map[string]any{
+					"id": id, "type": "response", "command": "prompt", "success": true,
+					"data": map[string]any{"disposition": "handled"},
+				})
+			case "compact":
+				mu.Lock()
+				compactInst, _ = req["customInstructions"].(string)
+				mu.Unlock()
+				_ = enc.Encode(map[string]any{
+					"type": "compaction_end",
+					"result": map[string]any{
+						"tokensBefore": 120000, "estimatedTokensAfter": 34000,
+					},
+				})
+				_ = enc.Encode(map[string]any{
+					"id": id, "type": "response", "command": "compact", "success": true,
+				})
+			case "extension_ui_response":
+				mu.Lock()
+				uiResponses = append(uiResponses, req)
+				mu.Unlock()
+				select {
+				case dialogReplySig <- struct{}{}:
+				default:
+				}
+			}
+		}
+	}()
+
+	sess, err := OpenWithStream(ctx, s2cR, c2sW, nil, adapters.SessionConfig{
+		OnEvent: func(ev adapters.SessionEvent) {
+			mu.Lock()
+			events = append(events, ev)
+			mu.Unlock()
+		},
+		OnInboundRequest: func(_ context.Context, req adapters.InboundRequest) (adapters.InboundDecision, error) {
+			mu.Lock()
+			inboundReqs = append(inboundReqs, req)
+			mu.Unlock()
+			switch req.Method {
+			case "input":
+				return adapters.InboundDecision{Allow: true, FormResponse: map[string]any{"q0": ""}}, nil
+			case "select":
+				return adapters.InboundDecision{Allow: true, OptionID: "Beta"}, nil
+			default:
+				return adapters.InboundDecision{Allow: true}, nil
+			}
+		},
+	}, "")
+	if err != nil {
+		t.Fatalf("OpenWithStream: %v", err)
+	}
+	defer func() { _ = sess.Close(ctx) }()
+
+	cmds, err := sess.ListCommands(ctx)
+	if err != nil || len(cmds) != 3 {
+		t.Fatalf("ListCommands = %+v, err=%v", cmds, err)
+	}
+	if cmds[0].Name != "context" || cmds[0].Source != "extension" || cmds[1].Name != "skill:code-review" || cmds[2].Source != "prompt" {
+		t.Fatalf("unexpected ListCommands entries: %+v", cmds)
+	}
+
+	if err := sess.Send(ctx, adapters.PromptRequest{Text: "/context"}); err != nil {
+		t.Fatalf("Send /context: %v", err)
+	}
+	if err := sess.Compact(ctx, "keep test output"); err != nil {
+		t.Fatalf("Compact: %v", err)
+	}
+	sess.handleRawLine([]byte(`{"type":"message_end","message":{"role":"custom","display":true,"content":"Subagent finished"}}`))
+	sess.handleRawLine([]byte(`{"type":"extension_ui_request","id":"dlg-in","method":"input","title":"Filter"}`))
+	sess.handleRawLine([]byte(`{"type":"extension_ui_request","id":"dlg-sel","method":"select","title":"Pick","options":["Alpha","Beta"]}`))
+	for i := 0; i < 2; i++ {
+		select {
+		case <-dialogReplySig:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for extension_ui_response")
+		}
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if compactInst != "keep test output" {
+		t.Fatalf("compact customInstructions = %q, want %q", compactInst, "keep test output")
+	}
+	if len(inboundReqs) != 2 {
+		t.Fatalf("decorations must not invoke OnInboundRequest; got %d inbound reqs: %+v", len(inboundReqs), inboundReqs)
+	}
+	for _, req := range inboundReqs {
+		if !req.RequiresUserInteraction {
+			t.Fatalf("Pi dialog %q must set RequiresUserInteraction=true", req.Method)
+		}
+	}
+	if len(uiResponses) != 2 {
+		t.Fatalf("expected exactly 2 extension_ui_response frames (no replies for decorations), got %+v", uiResponses)
+	}
+	gotVals := map[string]any{}
+	for _, r := range uiResponses {
+		id, _ := r["id"].(string)
+		gotVals[id] = r["value"]
+	}
+	if v, ok := gotVals["dlg-in"]; !ok || v != "" {
+		t.Fatalf("input empty-string response = %#v (ok=%v), want empty string", v, ok)
+	}
+	if gotVals["dlg-sel"] != "Beta" {
+		t.Fatalf("select response = %#v, want Beta", gotVals["dlg-sel"])
+	}
+	var sawNotify, sawTurnDone, sawTurnStart, sawCustom, sawCompaction bool
+	for _, ev := range events {
+		switch ev.Kind {
+		case adapters.EventTurnStarted:
+			sawTurnStart = true
+		case adapters.EventTurnCompleted:
+			sawTurnDone = true
+		case adapters.EventNotice:
+			if ev.Detail == "Context 18% used" {
+				sawNotify = true
+			}
+			if ev.Detail == "Subagent finished" {
+				sawCustom = true
+			}
+		case adapters.EventCompaction:
+			if strings.Contains(ev.Detail, "120.0k") && strings.Contains(ev.Detail, "34.0k") {
+				sawCompaction = true
+			}
+		}
+	}
+	if sawTurnStart || !sawTurnDone || !sawNotify || !sawCustom || !sawCompaction {
+		t.Fatalf("events mismatch: start=%v done=%v notify=%v custom=%v compaction=%v events=%+v",
+			sawTurnStart, sawTurnDone, sawNotify, sawCustom, sawCompaction, events)
+	}
+}

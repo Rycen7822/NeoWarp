@@ -61,6 +61,43 @@ func (a *Adapter) ProbeModels(ctx context.Context, scope catalog.Scope) (catalog
 	return res, nil
 }
 
+// ProbeCommands launches a sessionless Pi RPC process in scope.CWD to read
+// project-aware extension, prompt template, and skill commands via get_commands.
+func (a *Adapter) ProbeCommands(ctx context.Context, scope adapters.CommandScope) ([]adapters.SlashCommand, error) {
+	cmdName := adapters.ResolveCommand(a.Command, "pi")
+	wslDistro := strings.TrimSpace(scope.WSLDistro)
+	env := map[string]string{}
+	if strings.TrimSpace(scope.AccountKey) != "" {
+		env["PI_CODING_AGENT_DIR"] = strings.TrimSpace(scope.AccountKey)
+	}
+	piped, err := procspawn.StartPiped(ctx, procspawn.LaunchSpec{
+		Program:    cmdName,
+		Args:       []string{"--mode", "rpc", "--no-session"},
+		Dir:        strings.TrimSpace(scope.CWD),
+		WSLDistro:  wslDistro,
+		EnvOverlay: env,
+	})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = piped.Close() }()
+	return ProbeCommandsWithStream(ctx, piped.Stdout, piped.Stdin)
+}
+
+func ProbeCommandsWithStream(ctx context.Context, r io.Reader, w io.WriteCloser) ([]adapters.SlashCommand, error) {
+	sess := &Session{pending: jsonlrpc.NewPendingTable[piResponse]()}
+	sess.peer = jsonlrpc.NewPeerPaused(r, w, jsonlrpc.StreamCloser(r, w), jsonlrpc.Config{
+		OnRawLine: sess.handleRawLine,
+		OnClose:   sess.onPeerClose,
+	})
+	sess.peer.Start()
+	defer func() {
+		sess.loss.MarkClosing()
+		_ = sess.peer.Close()
+	}()
+	return sess.ListCommands(ctx)
+}
+
 func readPiEnabledModels(ctx context.Context, scope catalog.Scope) []string {
 	var raw []byte
 	wslDistro := strings.TrimSpace(scope.WSLDistro)

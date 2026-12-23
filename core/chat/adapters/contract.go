@@ -71,9 +71,23 @@ const (
 	EventPlan          EventKind = "plan"
 	EventCompaction    EventKind = "compaction"
 	EventNotice        EventKind = "notice"
+	EventCommands      EventKind = "commands"
 	EventError         EventKind = "error"
 	EventSessionLost   EventKind = "session_lost"
 )
+
+type SlashCommand struct {
+	Name         string `json:"name"`
+	Description  string `json:"description,omitempty"`
+	Source       string `json:"source,omitempty"`
+	ArgumentHint string `json:"argument_hint,omitempty"`
+}
+
+type CommandScope struct {
+	CWD        string `json:"cwd,omitempty"`
+	WSLDistro  string `json:"wsl_distro,omitempty"`
+	AccountKey string `json:"account_key,omitempty"`
+}
 
 type PlanStep struct {
 	Content  string `json:"content"`
@@ -105,6 +119,7 @@ type SessionEvent struct {
 	StopReason    string          `json:"stop_reason,omitempty"`
 	Usage         *TokenUsage     `json:"usage,omitempty"`
 	Plan          []PlanStep      `json:"plan,omitempty"`
+	Commands      []SlashCommand  `json:"commands,omitempty"`
 	FilePath      string          `json:"file_path,omitempty"`
 	DiffPatch     string          `json:"diff_patch,omitempty"`
 	Added         int             `json:"added,omitempty"`
@@ -180,6 +195,18 @@ type LiveSession interface {
 	SetModel(ctx context.Context, model, effort string) error
 	SetPermissionMode(ctx context.Context, mode PermissionMode) error
 	Close(ctx context.Context) error
+}
+
+type CommandLister interface {
+	ListCommands(ctx context.Context) ([]SlashCommand, error)
+}
+
+type CommandProber interface {
+	ProbeCommands(ctx context.Context, scope CommandScope) ([]SlashCommand, error)
+}
+
+type Compactor interface {
+	Compact(ctx context.Context, instructions string) error
 }
 
 type Adapter interface {

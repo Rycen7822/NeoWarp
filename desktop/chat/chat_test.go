@@ -1587,3 +1587,57 @@ func TestCrossRowWorkRunFoldingAndPromptWizardAndToolCleanLabels(t *testing.T) {
 			out, acs.DeclineFeedback.Peek(), acs.Collapsed.Peek())
 	}
 }
+
+func TestSlashPickerGroupingSkillPrefixLimitAndUnixPathPills(t *testing.T) {
+	mode, start, q, ok := DetectPickerTrigger("  /ctx", 6)
+	if !ok || mode != PickerSlash || start != 2 || q != "ctx" {
+		t.Fatalf("leading spaces before / must trigger PickerSlash: ok=%v mode=%v start=%d q=%q", ok, mode, start, q)
+	}
+	if _, _, _, ok := DetectPickerTrigger("check /etc/hosts", 16); ok {
+		t.Fatal("mid-sentence Unix path must not trigger PickerSlash")
+	}
+
+	cands := make([]PickerItem, 0, 62)
+	cands = append(cands,
+		PickerItem{ID: "c1", Kind: "command", Label: "/compact", Detail: "Summarize"},
+		PickerItem{ID: "c2", Kind: "command", Label: "/clear", Detail: "Reset"},
+		PickerItem{ID: "e1", Kind: "extension", Label: "/context", Detail: "Inspect context"},
+		PickerItem{ID: "e2", Kind: "extension", Label: "/metis-config", Detail: "Configure"},
+		PickerItem{ID: "s1", Kind: "skill", Label: "/skill:code-review", Detail: "Review code"},
+		PickerItem{ID: "s2", Kind: "skill", Label: "/skill:debugging", Detail: "Debug code"},
+	)
+	for i := 0; i < 56; i++ {
+		cands = append(cands, PickerItem{
+			ID: fmt.Sprintf("extra-%d", i), Kind: "skill",
+			Label: fmt.Sprintf("/skill:extra-%02d", i), Detail: "Extra skill",
+		})
+	}
+	all := FilterPickerItems(PickerSlash, "", cands)
+	if len(all) != len(cands) {
+		t.Fatalf("empty slash query truncated at %d, want all %d items", len(all), len(cands))
+	}
+
+	filtered := FilterPickerItems(PickerSlash, "co", cands)
+	seenGroups := map[string]bool{}
+	lastGroup := ""
+	for _, it := range filtered {
+		g := pickerSlashGroup(it.Kind)
+		if g != lastGroup {
+			if seenGroups[g] {
+				t.Fatalf("duplicate slash picker group heading %q in filtered order: %+v", g, filtered)
+			}
+			seenGroups[g] = true
+			lastGroup = g
+		}
+	}
+
+	codeHits := FilterPickerItems(PickerSlash, "code", cands)
+	if len(codeHits) < 2 || codeHits[0].Label != "/skill:code-review" {
+		t.Fatalf("expected /skill:code-review prefix-ranked first on query 'code', got %+v", codeHits)
+	}
+
+	pathPills := ComputeComposerPillRanges("check /etc/hosts and /home/xu/a.go with /plan", testChatTokens())
+	if len(pathPills) != 1 {
+		t.Fatalf("Unix paths must not be highlighted as slash pills; got %d pills: %+v", len(pathPills), pathPills)
+	}
+}

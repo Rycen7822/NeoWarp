@@ -162,6 +162,7 @@ type Shell struct {
 	sessionCanvasMu   sync.Mutex
 	sessionCanvas     map[string]*sessionCanvasGens
 	fileIndex         workspaceFileIndex
+	slashIndex        slashCommandIndex
 	uiCtx             kit.ContextBinder
 	toasts            *kit.ToastHost
 	statusPills       *kit.StatusPillStore

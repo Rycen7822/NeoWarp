@@ -834,3 +834,35 @@ func TestClaudePreservesContextWindowAndStepUsageAcrossDeltaAndResult(t *testing
 		t.Fatalf("next turn must retain cached 1000000 contextWindow: %+v", usages[3])
 	}
 }
+
+func TestClaudeSystemInitParsesSlashCommandsAndSkills(t *testing.T) {
+	var gotEvents []adapters.SessionEvent
+	sess := &Session{
+		cfg: adapters.SessionConfig{
+			OnEvent: func(ev adapters.SessionEvent) {
+				gotEvents = append(gotEvents, ev)
+			},
+		},
+	}
+	sess.handleRawLine([]byte(
+		`{"type":"system","subtype":"init","session_id":"cl-1",` +
+			`"slash_commands":["compact","clear","doctor","code-review","__internal"],` +
+			`"terminal_slash_commands":["doctor"],` +
+			`"skills":["code-review","writing-plans"]}`,
+	))
+
+	cmds, err := sess.ListCommands(context.Background())
+	if err != nil {
+		t.Fatalf("ListCommands: %v", err)
+	}
+	got := make(map[string]string, len(cmds))
+	for _, c := range cmds {
+		got[c.Name] = c.Source
+	}
+	if len(got) != 3 || got["compact"] != "command" || got["code-review"] != "skill" || got["writing-plans"] != "skill" {
+		t.Fatalf("unexpected parsed Claude commands: %+v", cmds)
+	}
+	if len(gotEvents) != 1 || gotEvents[0].Kind != adapters.EventCommands || len(gotEvents[0].Commands) != 3 {
+		t.Fatalf("expected 1 EventCommands, got %+v", gotEvents)
+	}
+}

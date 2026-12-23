@@ -782,3 +782,57 @@ func TestCodexSetModelDefaultClearsPreviousModel(t *testing.T) {
 		t.Fatalf("turn/start model after SetModel(\"\", \"\") = %q, want empty", got)
 	}
 }
+
+func TestCodexListCommandsAndCompactRPC(t *testing.T) {
+	ctx := context.Background()
+	c2sR, c2sW := io.Pipe()
+	s2cR, s2cW := io.Pipe()
+	var compactedThread string
+
+	srv := jsonlrpc.NewPeer(c2sR, s2cW, pipeCloser{r: c2sR, w: s2cW}, jsonlrpc.Config{
+		OnRequest: func(_ context.Context, _ json.RawMessage, method string, params json.RawMessage) (any, *jsonlrpc.RPCError) {
+			switch method {
+			case "initialize":
+				return map[string]any{}, nil
+			case "thread/start":
+				return map[string]any{"thread": map[string]any{"id": "th-cmp"}}, nil
+			case "skills/list":
+				return map[string]any{
+					"data": []map[string]any{{
+						"skills": []map[string]any{
+							{"name": "$code-review", "description": "Review PR", "enabled": true},
+							{"name": "disabled-skill", "description": "Off", "enabled": false},
+						},
+					}},
+				}, nil
+			case "thread/compact/start":
+				var p struct {
+					ThreadID string `json:"threadId"`
+				}
+				_ = json.Unmarshal(params, &p)
+				compactedThread = p.ThreadID
+				return map[string]any{}, nil
+			default:
+				return map[string]any{}, nil
+			}
+		},
+	})
+	defer func() { _ = srv.Close() }()
+
+	sess, err := OpenWithStream(ctx, s2cR, c2sW, nil, adapters.SessionConfig{CWD: t.TempDir()}, "linux")
+	if err != nil {
+		t.Fatalf("OpenWithStream: %v", err)
+	}
+	defer func() { _ = sess.Close(ctx) }()
+
+	cmds, err := sess.ListCommands(ctx)
+	if err != nil || len(cmds) != 1 || cmds[0].Name != "code-review" || cmds[0].Source != "skill" {
+		t.Fatalf("ListCommands = %+v, err=%v", cmds, err)
+	}
+	if err := sess.Compact(ctx, ""); err != nil {
+		t.Fatalf("Compact: %v", err)
+	}
+	if compactedThread != "th-cmp" {
+		t.Fatalf("compacted threadId = %q, want th-cmp", compactedThread)
+	}
+}

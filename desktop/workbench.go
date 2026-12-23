@@ -181,6 +181,9 @@ func (sh *Shell) initWorkbench(ctx context.Context) error {
 	adeHost.SetChatLifecycleHook(func(_ string) {
 		sh.scheduleProjectsCatalogRefresh()
 	})
+	adeHost.SetChatCommandsHook(func(sess *chatui.SessionState, commandsJSON string) {
+		sh.applyLiveSlashCommands(sess, commandsJSON)
+	})
 	if repoRoot != "" {
 		_ = wb.filesModel.SetRoot(ctx, repoRoot)
 	}

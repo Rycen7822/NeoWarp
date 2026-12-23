@@ -7,6 +7,7 @@ import (
 	"io"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters"
 	"github.com/Rycen7822/NeoWarp/core/chat/catalog"
@@ -144,4 +145,94 @@ func resolveClaudeModelEfforts(supportsEffort *bool, supported, legacy []string)
 		}
 	}
 	return out
+}
+
+func buildClaudeSlashCommands(slashCommands, skills, terminalOnly []string) []adapters.SlashCommand {
+	termSet := make(map[string]bool, len(terminalOnly))
+	for _, raw := range terminalOnly {
+		if n := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(raw), "/")); n != "" {
+			termSet[n] = true
+		}
+	}
+	skillSet := make(map[string]bool, len(skills))
+	for _, raw := range skills {
+		if n := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(raw), "/")); n != "" {
+			skillSet[n] = true
+		}
+	}
+	seen := make(map[string]bool, len(slashCommands)+len(skills))
+	out := make([]adapters.SlashCommand, 0, len(slashCommands)+len(skills))
+	add := func(raw, source string) {
+		name := strings.TrimPrefix(strings.TrimSpace(raw), "/")
+		if name == "" || strings.HasPrefix(name, "__") {
+			return
+		}
+		key := strings.ToLower(name)
+		if seen[key] || claudeBlockedCommands["/"+key] || termSet[key] {
+			return
+		}
+		seen[key] = true
+		if skillSet[key] {
+			source = "skill"
+		}
+		out = append(out, adapters.SlashCommand{Name: name, Source: source})
+	}
+	for _, raw := range slashCommands {
+		add(raw, "command")
+	}
+	for _, raw := range skills {
+		add(raw, "skill")
+	}
+	return out
+}
+
+// ProbeCommands launches a one-shot Claude stream-json process in scope.CWD to
+// capture slash_commands and skills from the system:init frame.
+func (a *Adapter) ProbeCommands(ctx context.Context, scope adapters.CommandScope) ([]adapters.SlashCommand, error) {
+	cmdName := adapters.ResolveCommand(a.Command, "claude")
+	cfg := adapters.SessionConfig{
+		CWD:         strings.TrimSpace(scope.CWD),
+		WSLDistro:   strings.TrimSpace(scope.WSLDistro),
+		AccountHome: strings.TrimSpace(scope.AccountKey),
+	}
+	envOverlay, envToDelete := buildEnvOverlay(cfg)
+	piped, err := procspawn.StartPiped(ctx, procspawn.LaunchSpec{
+		Program:     cmdName,
+		Args:        ProbeArgs(),
+		Dir:         cfg.CWD,
+		WSLDistro:   cfg.WSLDistro,
+		EnvOverlay:  envOverlay,
+		EnvToDelete: envToDelete,
+	})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = piped.Close() }()
+
+	gotCh := make(chan []adapters.SlashCommand, 1)
+	cfg.OnEvent = func(ev adapters.SessionEvent) {
+		if ev.Kind == adapters.EventCommands {
+			select {
+			case gotCh <- ev.Commands:
+			default:
+			}
+		}
+	}
+	sess, err := OpenWithStream(ctx, piped.Stdout, piped.Stdin, nil, cfg)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = sess.Close(ctx) }()
+	if cmds, _ := sess.ListCommands(ctx); len(cmds) > 0 {
+		return cmds, nil
+	}
+	select {
+	case cmds := <-gotCh:
+		return cmds, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-time.After(500 * time.Millisecond):
+		cmds, _ := sess.ListCommands(ctx)
+		return cmds, nil
+	}
 }

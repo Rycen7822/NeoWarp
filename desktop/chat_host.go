@@ -3,6 +3,7 @@ package desktop
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"image"
@@ -22,6 +23,7 @@ import (
 
 	"github.com/Rycen7822/NeoWarp/core/bots/control"
 	bothome "github.com/Rycen7822/NeoWarp/core/bots/home"
+	coreprojects "github.com/Rycen7822/NeoWarp/core/projects"
 	"github.com/Rycen7822/NeoWarp/desktop/boards"
 	botsui "github.com/Rycen7822/NeoWarp/desktop/bots"
 	chatui "github.com/Rycen7822/NeoWarp/desktop/chat"
@@ -2054,45 +2056,305 @@ func parseSkillFrontmatterDescription(skillMDPath string) string {
 	return ""
 }
 
-func (sh *Shell) buildSlashPickerItems(_ *chatui.SessionState, wsRoot string) []chatui.PickerItem {
-	items := []chatui.PickerItem{
-		{
+type slashCommandEntry struct {
+	commands  []slashWireCommand
+	fromAgent bool
+	updatedAt time.Time
+	fetching  bool
+	waiters   []*chatui.SessionState
+}
+
+type slashWireCommand struct {
+	Name         string `json:"name"`
+	Description  string `json:"description,omitempty"`
+	Source       string `json:"source,omitempty"`
+	ArgumentHint string `json:"argument_hint,omitempty"`
+}
+
+type slashCommandIndex struct {
+	mu      sync.Mutex
+	entries map[string]*slashCommandEntry
+}
+
+const (
+	slashCommandCacheTTL      = 5 * time.Minute
+	slashCommandEmptyCacheTTL = 20 * time.Second
+)
+
+func slashCommandScopeKey(sessionID, agentID, wslDistro, wsRoot string) string {
+	return strings.ToLower(strings.TrimSpace(agentID)) + "\x00" +
+		strings.TrimSpace(wslDistro) + "\x00" +
+		strings.TrimSpace(wsRoot) + "\x00" +
+		strings.TrimSpace(sessionID)
+}
+
+func chatAgentSupportsPlanMode(agentID string) bool {
+	return !strings.EqualFold(strings.TrimSpace(agentID), "pi")
+}
+
+func (sh *Shell) chatSessionWSLDistro(sess *chatui.SessionState) string {
+	if sess == nil {
+		return ""
+	}
+	if binding, ok := sh.chatSessionBinding(sess.SessionID); ok {
+		if _, env, envOK := sh.lookupWorkspaceEnv(binding.WorkspaceID); envOK {
+			if env.Kind == coreprojects.EnvKindWSL {
+				if d := strings.TrimSpace(env.WSLDistro); d != "" {
+					return d
+				}
+				if d, ok := coreprojects.ParseWSLEnvID(env.ID); ok {
+					return d
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func (sh *Shell) applyLiveSlashCommands(sess *chatui.SessionState, commandsJSON string) {
+	if sess == nil || strings.TrimSpace(commandsJSON) == "" {
+		return
+	}
+	var cmds []slashWireCommand
+	if json.Unmarshal([]byte(commandsJSON), &cmds) != nil {
+		return
+	}
+	agentID := strings.ToLower(strings.TrimSpace(sh.effectiveChatAgent(sess)))
+	wsRoot := sh.chatSessionWorkspaceDir(sess)
+	wslDistro := sh.chatSessionWSLDistro(sess)
+	key := slashCommandScopeKey(sess.SessionID, agentID, wslDistro, wsRoot)
+
+	idx := &sh.slashIndex
+	idx.mu.Lock()
+	if idx.entries == nil {
+		idx.entries = make(map[string]*slashCommandEntry)
+	}
+	ent := idx.entries[key]
+	if ent == nil {
+		ent = &slashCommandEntry{}
+		idx.entries[key] = ent
+	}
+	ent.commands = cmds
+	ent.fromAgent = true
+	ent.updatedAt = time.Now()
+	ent.fetching = false
+	idx.mu.Unlock()
+
+	if sess.Picker != nil && sess.Picker.Mode.Peek() == chatui.PickerSlash {
+		q := sess.Picker.Query.Peek()
+		filtered := chatui.FilterPickerItems(chatui.PickerSlash, q, sh.buildSlashPickerItems(sess, wsRoot))
+		sess.Picker.Items.Set(filtered)
+		sess.Picker.Open.Set(len(filtered) > 0 || strings.TrimSpace(q) != "")
+	}
+}
+
+func (sh *Shell) queryCachedSlashCommands(
+	sess *chatui.SessionState,
+	agentID, wsRoot, wslDistro string,
+) ([]slashWireCommand, bool) {
+	if sh == nil {
+		return nil, false
+	}
+	normAgent := strings.ToLower(strings.TrimSpace(agentID))
+	if normAgent == "" {
+		return nil, false
+	}
+	sessID := ""
+	if sess != nil {
+		sessID = strings.TrimSpace(sess.SessionID)
+	}
+	key := slashCommandScopeKey(sessID, normAgent, wslDistro, wsRoot)
+	now := time.Now()
+
+	idx := &sh.slashIndex
+	idx.mu.Lock()
+	if idx.entries == nil {
+		idx.entries = make(map[string]*slashCommandEntry)
+	}
+	ent, ok := idx.entries[key]
+	if ok && !ent.updatedAt.IsZero() {
+		ttl := slashCommandCacheTTL
+		if len(ent.commands) == 0 {
+			ttl = slashCommandEmptyCacheTTL
+		}
+		if now.Sub(ent.updatedAt) < ttl {
+			cmds := slices.Clone(ent.commands)
+			fromAgent := ent.fromAgent
+			idx.mu.Unlock()
+			return cmds, fromAgent
+		}
+	}
+	if sh.wb == nil || sh.wb.ade == nil || !sh.wb.ade.DaemonConnected() {
+		if ok && len(ent.commands) > 0 {
+			cmds := slices.Clone(ent.commands)
+			fromAgent := ent.fromAgent
+			idx.mu.Unlock()
+			return cmds, fromAgent
+		}
+		idx.mu.Unlock()
+		return nil, false
+	}
+	if !ok {
+		ent = &slashCommandEntry{}
+		idx.entries[key] = ent
+	}
+	staleCmds := slices.Clone(ent.commands)
+	staleFromAgent := ent.fromAgent
+	needFetch := !ent.fetching
+	if needFetch {
+		ent.fetching = true
+	}
+	if sess != nil && sess.Picker != nil && !slices.Contains(ent.waiters, sess) {
+		ent.waiters = append(ent.waiters, sess)
+	}
+	idx.mu.Unlock()
+
+	if needFetch {
+		go func() {
+			client := sh.wb.ade.DaemonClient()
+			var res struct {
+				Commands  []slashWireCommand `json:"commands"`
+				FromAgent bool               `json:"from_agent"`
+			}
+			if client != nil {
+				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+				defer cancel()
+				_ = client.Call(ctx, rpcv1.MethodChatCommandsList, map[string]any{
+					"session_id":    sessID,
+					"provider_kind": normAgent,
+					"workspace_dir": wsRoot,
+					"wsl_distro":    wslDistro,
+				}, &res)
+			}
+			idx.mu.Lock()
+			ent.commands = res.Commands
+			ent.fromAgent = res.FromAgent
+			ent.updatedAt = time.Now()
+			ent.fetching = false
+			waiters := ent.waiters
+			ent.waiters = nil
+			idx.mu.Unlock()
+			for _, w := range waiters {
+				if w == nil || w.Picker == nil {
+					continue
+				}
+				target := w
+				sh.postChatUI(target, func() {
+					if target.Picker.Mode.Peek() == chatui.PickerSlash {
+						q := target.Picker.Query.Peek()
+						curWS := sh.chatSessionWorkspaceDir(target)
+						filtered := chatui.FilterPickerItems(chatui.PickerSlash, q, sh.buildSlashPickerItems(target, curWS))
+						target.Picker.Items.Set(filtered)
+						target.Picker.Open.Set(len(filtered) > 0 || strings.TrimSpace(q) != "")
+					}
+				})
+			}
+		}()
+	}
+	return staleCmds, staleFromAgent
+}
+
+func (sh *Shell) buildSlashPickerItems(sess *chatui.SessionState, wsRoot string) []chatui.PickerItem {
+	agentID := ""
+	if sess != nil {
+		agentID = strings.ToLower(strings.TrimSpace(sh.effectiveChatAgent(sess)))
+	}
+	wslDistro := sh.chatSessionWSLDistro(sess)
+	items := make([]chatui.PickerItem, 0, 64)
+	if chatAgentSupportsPlanMode(agentID) {
+		items = append(items, chatui.PickerItem{
 			ID: "cmd-plan", Kind: "command", Label: "/plan",
 			Detail: sh.T(i18n.KeyShellDraftAnImplementationPlan), InsertText: "/plan",
-		},
-		{
+		})
+	}
+	items = append(items,
+		chatui.PickerItem{
 			ID: "cmd-compact", Kind: "command", Label: "/compact",
 			Detail: sh.T(i18n.KeyShellSummarizeConversationContext), InsertText: "/compact",
 		},
-		{
+		chatui.PickerItem{
 			ID: "cmd-new", Kind: "command", Label: "/new",
 			Detail: sh.T(i18n.KeyChatNewChat), InsertText: "/new",
 		},
-		{
+		chatui.PickerItem{
 			ID: "cmd-model", Kind: "command", Label: "/model",
 			Detail: sh.T(i18n.KeyChatSwitchCliModel), InsertText: "/model",
 		},
-		{
-			ID: "cmd-review", Kind: "command", Label: "/review",
-			Detail: sh.T(i18n.KeyShellReviewWorkspaceChanges), InsertText: "/review",
-		},
-		{
-			ID: "cmd-status", Kind: "command", Label: "/status",
-			Detail: sh.T(i18n.KeyShellShowSessionStatus), InsertText: "/status",
-		},
-		{
+		chatui.PickerItem{
 			ID: "cmd-clear", Kind: "command", Label: "/clear",
 			Detail: sh.T(i18n.KeyShellResetConversationContext), InsertText: "/clear",
 		},
+	)
+
+	seenLabels := make(map[string]bool, len(items)+32)
+	seenSkillNames := make(map[string]bool, 32)
+	for _, it := range items {
+		seenLabels[strings.ToLower(it.Label)] = true
 	}
-	skillDirs := []string{
-		filepath.Join(wsRoot, ".agents", "skills"),
-		filepath.Join(wsRoot, "skills"),
+
+	dynCmds, fromAgent := sh.queryCachedSlashCommands(sess, agentID, wsRoot, wslDistro)
+	for _, cmd := range dynCmds {
+		name := strings.TrimPrefix(strings.TrimSpace(cmd.Name), "/")
+		if name == "" {
+			continue
+		}
+		label := "/" + name
+		lKey := strings.ToLower(label)
+		if seenLabels[lKey] {
+			continue
+		}
+		seenLabels[lKey] = true
+		kind := strings.ToLower(strings.TrimSpace(cmd.Source))
+		switch kind {
+		case "extension", "prompt", "skill":
+		default:
+			kind = "command"
+		}
+		if kind == "skill" {
+			skName := strings.ToLower(strings.TrimPrefix(name, "skill:"))
+			seenSkillNames[skName] = true
+		}
+		desc := strings.TrimSpace(cmd.Description)
+		if desc == "" && kind == "skill" {
+			desc = sh.T(i18n.KeyShellWorkspaceSkill)
+		}
+		items = append(items, chatui.PickerItem{
+			ID:           kind + "-" + name,
+			Kind:         kind,
+			Label:        label,
+			ArgumentHint: strings.TrimSpace(cmd.ArgumentHint),
+			Detail:       desc,
+			InsertText:   label,
+		})
 	}
-	if homeDir, err := os.UserHomeDir(); err == nil && strings.TrimSpace(homeDir) != "" {
-		skillDirs = append(skillDirs, filepath.Join(homeDir, ".agents", "skills"))
+
+	scanRoot := strings.TrimSpace(wsRoot)
+	if wslDistro != "" && scanRoot != "" {
+		if unc, err := mapWSLPathToUNC(wslDistro, scanRoot); err == nil {
+			scanRoot = unc
+		} else {
+			scanRoot = ""
+		}
 	}
-	seenSkills := make(map[string]bool)
+	var skillDirs []string
+	if scanRoot != "" {
+		skillDirs = append(skillDirs,
+			filepath.Join(scanRoot, ".agents", "skills"),
+			filepath.Join(scanRoot, "skills"),
+		)
+		if sess != nil && (sess.IsBotSession || isBotChatSessionID(sess.SessionID)) {
+			skillDirs = append(skillDirs, filepath.Join(scanRoot, "skills", ".system"))
+		}
+	}
+	if wslDistro == "" && !fromAgent {
+		if homeDir, err := os.UserHomeDir(); err == nil && strings.TrimSpace(homeDir) != "" {
+			skillDirs = append(skillDirs, filepath.Join(homeDir, ".agents", "skills"))
+		}
+	}
+	skillPrefix := "/"
+	if agentID == "pi" {
+		skillPrefix = "/skill:"
+	}
 	for _, skillsDir := range skillDirs {
 		entries, err := os.ReadDir(skillsDir)
 		if err != nil {
@@ -2103,14 +2365,20 @@ func (sh *Shell) buildSlashPickerItems(_ *chatui.SessionState, wsRoot string) []
 				continue
 			}
 			name := strings.TrimSpace(ent.Name())
-			if name == "" || strings.HasPrefix(name, ".") || seenSkills[name] {
+			if name == "" || strings.HasPrefix(name, ".") {
+				continue
+			}
+			skKey := strings.ToLower(name)
+			label := skillPrefix + name
+			if seenSkillNames[skKey] || seenLabels[strings.ToLower(label)] {
 				continue
 			}
 			skillMD := filepath.Join(skillsDir, name, "SKILL.md")
 			if _, err := os.Stat(skillMD); err != nil {
 				continue
 			}
-			seenSkills[name] = true
+			seenSkillNames[skKey] = true
+			seenLabels[strings.ToLower(label)] = true
 			desc := parseSkillFrontmatterDescription(skillMD)
 			if desc == "" {
 				desc = sh.T(i18n.KeyShellWorkspaceSkill)
@@ -2118,9 +2386,9 @@ func (sh *Shell) buildSlashPickerItems(_ *chatui.SessionState, wsRoot string) []
 			items = append(items, chatui.PickerItem{
 				ID:         "skill-" + name,
 				Kind:       "skill",
-				Label:      "/" + name,
+				Label:      label,
 				Detail:     desc,
-				InsertText: "/" + name,
+				InsertText: label,
 			})
 		}
 	}
