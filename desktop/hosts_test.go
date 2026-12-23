@@ -4844,3 +4844,124 @@ func TestSelectingProjectSyncsLeftSidebarFilesRoot(t *testing.T) {
 		t.Fatalf("Files sidebar did not update to Beta files: texts=%v", tt.Texts())
 	}
 }
+
+func TestSelectingWSLProjectLoadsFilesViaDaemonBrowseDir(t *testing.T) {
+	initialDir := t.TempDir()
+	localDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(localDir, "local.go"), []byte("package local\n"), 0o644); err != nil {
+		t.Fatalf("write local.go: %v", err)
+	}
+
+	const wslEnvID = "wsl:Ubuntu-24.04-F"
+	const metisRoot = "/home/xu/project/harness/metis-pi/metis"
+
+	srv := ipc.NewServer(ipc.ServerConfig{})
+	var browsedMu sync.Mutex
+	var browsed []string
+	srv.Register(rpcv1.MethodEnvBrowseDir, func(_ context.Context, raw json.RawMessage) (any, error) {
+		var req rpcv1.EnvBrowseDirParams
+		if err := json.Unmarshal(raw, &req); err != nil {
+			return nil, err
+		}
+		browsedMu.Lock()
+		browsed = append(browsed, req.EnvID+":"+req.Path)
+		browsedMu.Unlock()
+		switch req.Path {
+		case metisRoot:
+			return rpcv1.EnvBrowseDirResult{
+				EnvID: req.EnvID,
+				Path:  metisRoot,
+				Entries: []rpcv1.DirEntry{
+					{Name: "src", Path: metisRoot + "/src", IsDir: true},
+					{Name: "README.md", Path: metisRoot + "/README.md", IsDir: false},
+				},
+			}, nil
+		case metisRoot + "/src":
+			return rpcv1.EnvBrowseDirResult{
+				EnvID: req.EnvID,
+				Path:  metisRoot + "/src",
+				Entries: []rpcv1.DirEntry{
+					{Name: "metis_core.ts", Path: metisRoot + "/src/metis_core.ts", IsDir: false},
+				},
+			}, nil
+		default:
+			return rpcv1.EnvBrowseDirResult{EnvID: req.EnvID, Path: req.Path}, nil
+		}
+	})
+
+	sh, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		TerminalDir: initialDir,
+		DaemonDialer: func(_ context.Context, _ ipc.Endpoint, cfg ipc.ClientConfig) (*ipc.Client, error) {
+			c1, c2 := net.Pipe()
+			go func() { _ = srv.ServeConn(context.Background(), c2) }()
+			return ipc.NewClient(c1, cfg), nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	ep := ipc.Endpoint{Kind: ipc.TransportUnixSocket, Address: "inproc-wsl-files"}
+	if _, err := sh.ADE().ConnectDaemon(context.Background(), &ep); err != nil {
+		t.Fatalf("ConnectDaemon: %v", err)
+	}
+
+	sh.wb.projectsState.SetCatalog(rpcv1.CatalogSnapshot{
+		Environments: []rpcv1.Environment{
+			{ID: coreprojects.EnvLocalID, Kind: coreprojects.EnvKindLocal, Label: "Local"},
+			{ID: wslEnvID, Kind: coreprojects.EnvKindWSL, Label: "Ubuntu-24.04-F", WSLDistro: "Ubuntu-24.04-F"},
+		},
+		Projects: []rpcv1.Project{
+			{ID: "p-local", DisplayName: "NeoWarp"},
+			{ID: "p-metis", DisplayName: "metis"},
+		},
+		Workspaces: []rpcv1.Workspace{
+			{ID: "ws-local", ProjectID: "p-local", EnvID: coreprojects.EnvLocalID, Path: localDir, IsMain: true},
+			{ID: "ws-metis", ProjectID: "p-metis", EnvID: wslEnvID, Path: metisRoot, IsMain: true},
+		},
+	})
+
+	tt := ui.NewTester(sh.View, 1280, 760)
+	defer tt.Close()
+	sh.OpenLeftPane(LeftWorkspace)
+	tt.Frame()
+
+	if err := tt.Click("Project metis"); err != nil {
+		t.Fatalf("click Project metis: %v", err)
+	}
+	if err := tt.Click("Sidebar Files"); err != nil {
+		t.Fatalf("click Sidebar Files: %v", err)
+	}
+	if !waitUntilFrame(tt, 2*time.Second, func() bool {
+		return sh.wb.filesModel.Root() == metisRoot && tt.HasText("README.md") && tt.HasText("src")
+	}) {
+		t.Fatalf("WSL project metis files did not load in Files sidebar: root=%q texts=%v",
+			sh.wb.filesModel.Root(), tt.Texts())
+	}
+
+	if err := tt.Click("src"); err != nil {
+		t.Fatalf("expand WSL subfolder src: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("metis_core.ts") {
+		t.Fatalf("expanding WSL subfolder src did not load metis_core.ts: texts=%v", tt.Texts())
+	}
+
+	if err := tt.Click("Sidebar Workspace"); err != nil {
+		t.Fatalf("click Sidebar Workspace: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Project NeoWarp"); err != nil {
+		t.Fatalf("click Project NeoWarp: %v", err)
+	}
+	if err := tt.Click("Sidebar Files"); err != nil {
+		t.Fatalf("click Sidebar Files for NeoWarp: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("local.go") {
+		t.Fatalf("switching back from WSL to local project did not restore local files: root=%q texts=%v",
+			sh.wb.filesModel.Root(), tt.Texts())
+	}
+}

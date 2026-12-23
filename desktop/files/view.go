@@ -120,8 +120,8 @@ func Panel(props PanelProps) ui.Element {
 			if rootDir == "" {
 				return
 			}
-			rootName := filepath.Base(rootDir)
-			if rootName == "" || rootName == "." || rootName == string(filepath.Separator) {
+			rootName := baseNameForHost(rootDir, model.Host().Kind)
+			if rootName == "" || rootName == "." || rootName == "/" || rootName == string(filepath.Separator) {
 				rootName = rootDir
 			}
 			selectedChild := model.selectedSig.Get()

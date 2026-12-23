@@ -69,6 +69,7 @@ type workbench struct {
 	projectsLoaded         atomic.Bool
 	projectsRefreshPending atomic.Bool
 	boardsHydrated         atomic.Bool
+	filesSyncSeq           atomic.Uint64
 	gitRefreshMu           sync.Mutex
 	gitRefreshTimer        *time.Timer
 
@@ -536,6 +537,8 @@ func (sh *Shell) SetWorkspaceRoot(ctx context.Context, rootDir string) error {
 	if clean == "" {
 		return nil
 	}
+	sh.wb.filesSyncSeq.Add(1)
+	sh.wb.filesModel.SetHost(sh.wb.host, sh.wb.mapper, files.OSDirReader{})
 	sh.wb.lspMgr.AnnotateWorkspace(workspace.WorkspaceID("local-default"), clean)
 	if sh.wb.reviewState != nil {
 		sh.wb.reviewState.SetRepoRoot(clean)
@@ -760,11 +763,14 @@ func (sh *Shell) renderFilesPanel(tokens kit.Tokens) {
 			if row.IsDir {
 				return
 			}
+			filesHost := sh.wb.filesModel.Host()
+			filesMapper := sh.wb.filesModel.Mapper()
+			baseDir := firstNonEmptyString(sh.wb.filesModel.Root(), sh.wb.reviewState.RepoRoot())
 			sh.mu.RLock()
 			openExt := sh.settings.OpenFilesExternally
 			sh.mu.RUnlock()
 			if openExt {
-				link, err := preview.ResolveLink(row.FullPath, sh.wb.reviewState.RepoRoot(), sh.wb.host, sh.wb.mapper)
+				link, err := preview.ResolveLink(row.FullPath, baseDir, filesHost, filesMapper)
 				if err == nil {
 					if sh.wb.onExternalOpen != nil {
 						_ = sh.wb.onExternalOpen(link)
@@ -774,7 +780,13 @@ func (sh *Shell) renderFilesPanel(tokens kit.Tokens) {
 					return
 				}
 			}
-			_ = sh.OpenPreviewPath(context.Background(), row.FullPath, sh.wb.reviewState.RepoRoot())
+			link, err := preview.ResolveLink(row.FullPath, baseDir, filesHost, filesMapper)
+			if err != nil {
+				return
+			}
+			if err := sh.wb.previewState.OpenLink(context.Background(), link); err == nil {
+				sh.openInspectorPane(PanePreview)
+			}
 		},
 		OnCopyPath: func(formatted string) {
 			if sh.wb.onCopyText != nil {

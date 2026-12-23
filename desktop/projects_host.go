@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -15,6 +16,7 @@ import (
 	wscontract "github.com/Rycen7822/NeoWarp/core/workspace"
 	wspath "github.com/Rycen7822/NeoWarp/core/workspace/path"
 	chatui "github.com/Rycen7822/NeoWarp/desktop/chat"
+	"github.com/Rycen7822/NeoWarp/desktop/files"
 	"github.com/Rycen7822/NeoWarp/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/desktop/projects"
 	"github.com/Rycen7822/NeoWarp/platform/i18n"
@@ -1153,33 +1155,113 @@ func (sh *Shell) selectProject(projectID string) {
 	sh.syncWorkspaceContext(ws, env)
 }
 
-func (sh *Shell) resolveWorkspaceHostDir(ws rpcv1.Workspace, env rpcv1.Environment) (string, bool) {
+func (sh *Shell) envBrowseDirReader(envID string) files.DirReader {
+	cleanEnv := strings.TrimSpace(envID)
+	return files.DirReaderFunc(func(ctx context.Context, hostDir string) ([]files.DirEntry, error) {
+		if ctx == nil {
+			ctx = sh.lifecycleCtx()
+		}
+		callCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		client, err := sh.ensureProjectsDaemon(callCtx)
+		if err != nil {
+			return nil, err
+		}
+		var res rpcv1.EnvBrowseDirResult
+		if err := client.Call(callCtx, rpcv1.MethodEnvBrowseDir, rpcv1.EnvBrowseDirParams{
+			EnvID: cleanEnv,
+			Path:  hostDir,
+		}, &res); err != nil {
+			return nil, err
+		}
+		out := make([]files.DirEntry, 0, len(res.Entries))
+		for _, ent := range res.Entries {
+			out = append(out, files.DirEntry{
+				Name:  ent.Name,
+				IsDir: ent.IsDir,
+			})
+		}
+		return out, nil
+	})
+}
+
+func (sh *Shell) resolveWorkspaceFilesTarget(
+	ws rpcv1.Workspace,
+	env rpcv1.Environment,
+) (wscontract.Host, wscontract.PathMapper, files.DirReader, string, bool) {
 	rawPath := strings.TrimSpace(ws.Path)
 	if rawPath == "" {
-		return "", false
+		return wscontract.Host{}, nil, nil, "", false
 	}
 	switch env.Kind {
-	case coreprojects.EnvKindSSH:
-		return "", false
 	case coreprojects.EnvKindWSL:
-		if wspath.IsWSLUNC(rawPath) {
-			return rawPath, true
-		}
 		distro := env.WSLDistro
 		if distro == "" {
 			distro, _ = coreprojects.ParseWSLEnvID(ws.EnvID)
 		}
 		if distro == "" {
-			return "", false
+			if u, ok := wspath.ParseWSLUNC(rawPath); ok {
+				distro = u.Distro
+			}
 		}
-		unc, err := mapWSLPathToUNC(distro, rawPath)
-		if err != nil {
-			return "", false
+		if distro == "" {
+			return wscontract.Host{}, nil, nil, "", false
 		}
-		return unc, true
+		envID := firstNonEmptyString(env.ID, ws.EnvID, coreprojects.WSLEnvID(distro))
+		host := wscontract.Host{Kind: wscontract.HostWSL, ID: wscontract.HostID(distro), Distro: distro}
+		var mapper wscontract.PathMapper
+		if m, err := wspath.NewMapperForOS(host, runtime.GOOS); err == nil {
+			mapper = m
+		} else {
+			mapper = wspath.DefaultPathMapper(host)
+		}
+		linuxPath := rawPath
+		if mapped, mErr := mapper.ToLinux(rawPath); mErr == nil {
+			linuxPath = mapped
+		}
+		return host, mapper, sh.envBrowseDirReader(envID), linuxPath, true
+	case coreprojects.EnvKindSSH:
+		envID := firstNonEmptyString(env.ID, ws.EnvID)
+		if envID == "" {
+			return wscontract.Host{}, nil, nil, "", false
+		}
+		host := wscontract.Host{Kind: wscontract.HostRemote, ID: wscontract.HostID(envID)}
+		return host, wspath.DefaultPathMapper(host), sh.envBrowseDirReader(envID), rawPath, true
 	default:
-		return rawPath, true
+		return sh.wb.host, sh.wb.mapper, files.OSDirReader{}, rawPath, true
 	}
+}
+
+func (sh *Shell) syncRemoteFilesRootAsync(
+	host wscontract.Host,
+	mapper wscontract.PathMapper,
+	reader files.DirReader,
+	rootPath string,
+) {
+	if sh.wb == nil || sh.wb.filesModel == nil {
+		return
+	}
+	seq := sh.wb.filesSyncSeq.Add(1)
+	sh.wb.filesModel.SetHost(host, mapper, reader)
+	_ = sh.wb.filesModel.ApplyRootEntries(rootPath, nil)
+	normRoot, err := sh.wb.filesModel.NormalizeRoot(rootPath)
+	if err != nil {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(sh.lifecycleCtx(), 10*time.Second)
+		defer cancel()
+		entries, readErr := reader.ReadDir(ctx, normRoot)
+		if readErr != nil || sh.closed.Load() || sh.wb == nil || sh.wb.filesSyncSeq.Load() != seq {
+			return
+		}
+		sh.postUI(func() {
+			if sh.closed.Load() || sh.wb == nil || sh.wb.filesModel == nil || sh.wb.filesSyncSeq.Load() != seq {
+				return
+			}
+			_ = sh.wb.filesModel.ApplyRootEntries(normRoot, entries)
+		})
+	}()
 }
 
 func (sh *Shell) syncFilesRootToActiveContext() {
@@ -1229,12 +1311,19 @@ func (sh *Shell) syncFilesRootToActiveContext() {
 	if !found {
 		return
 	}
-	targetDir, ok := sh.resolveWorkspaceHostDir(ws, env)
+	host, _, _, targetDir, ok := sh.resolveWorkspaceFilesTarget(ws, env)
 	if !ok {
 		return
 	}
-	if strings.EqualFold(filepath.Clean(sh.wb.filesModel.Root()), filepath.Clean(targetDir)) {
-		return
+	curHost := sh.wb.filesModel.Host()
+	if curHost.Kind == host.Kind && curHost.ID == host.ID && sh.wb.filesModel.VisibleCount() > 0 {
+		if host.Kind == wscontract.HostLocal {
+			if strings.EqualFold(filepath.Clean(sh.wb.filesModel.Root()), filepath.Clean(targetDir)) {
+				return
+			}
+		} else if strings.TrimRight(sh.wb.filesModel.Root(), "/") == strings.TrimRight(targetDir, "/") {
+			return
+		}
 	}
 	sh.syncWorkspaceContext(ws, env)
 }
@@ -1268,14 +1357,17 @@ func (sh *Shell) syncWorkspaceContext(ws rpcv1.Workspace, env rpcv1.Environment)
 	}
 	switch env.Kind {
 	case coreprojects.EnvKindSSH:
+		if host, mapper, reader, targetDir, ok := sh.resolveWorkspaceFilesTarget(ws, env); ok {
+			sh.syncRemoteFilesRootAsync(host, mapper, reader, targetDir)
+		}
 		if sh.wb.projectsState != nil {
 			sh.wb.projectsState.Notice.Set(
 				sh.Tf(i18n.KeyShellSshWorkspaceSS, projects.EnvBadgeLabel(env), ws.Path),
 			)
 		}
 	case coreprojects.EnvKindWSL:
-		if unc, ok := sh.resolveWorkspaceHostDir(ws, env); ok {
-			_ = sh.SetWorkspaceRoot(context.Background(), unc)
+		if host, mapper, reader, targetDir, ok := sh.resolveWorkspaceFilesTarget(ws, env); ok {
+			sh.syncRemoteFilesRootAsync(host, mapper, reader, targetDir)
 		}
 	default:
 		_ = sh.SetWorkspaceRoot(context.Background(), ws.Path)

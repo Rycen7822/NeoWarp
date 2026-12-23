@@ -212,6 +212,7 @@ type treeSnapshot struct {
 }
 
 func (m *TreeModel) installRoot(normRoot string, children []*treeNode) treeSnapshot {
+	m.mu.Lock()
 	rootNode := &treeNode{
 		path:     "",
 		fullPath: normRoot,
@@ -222,17 +223,58 @@ func (m *TreeModel) installRoot(normRoot string, children []*treeNode) treeSnaps
 		expanded: true,
 		children: children,
 	}
-
-	m.mu.Lock()
 	m.rootPath = normRoot
-	if m.cwd == "" {
-		m.cwd = normRoot
-	}
+	m.cwd = normRoot
 	m.root = rootNode
 	m.selected = ""
 	snap := m.rebuildSnapshotLocked()
 	m.mu.Unlock()
 	return snap
+}
+
+func (m *TreeModel) Host() workspace.Host {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.host
+}
+
+func (m *TreeModel) Mapper() workspace.PathMapper {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.mapper
+}
+
+func (m *TreeModel) SetHost(host workspace.Host, mapper workspace.PathMapper, reader DirReader) {
+	if host.Kind == "" {
+		host = workspace.Host{Kind: workspace.HostLocal, ID: "local"}
+	}
+	if reader == nil {
+		reader = OSDirReader{}
+	}
+	if mapper == nil {
+		mapper = wspath.DefaultPathMapper(host)
+	}
+	m.stopWatcher()
+	m.mu.Lock()
+	m.host = host
+	m.mapper = mapper
+	m.reader = reader
+	m.mu.Unlock()
+}
+
+func (m *TreeModel) NormalizeRoot(rawRoot string) (string, error) {
+	return m.normalizeHostPath(rawRoot)
+}
+
+func (m *TreeModel) ApplyRootEntries(rawRoot string, entries []DirEntry) error {
+	normRoot, err := m.normalizeHostPath(rawRoot)
+	if err != nil {
+		return err
+	}
+	snap := m.installRoot(normRoot, m.mergeChildNodes("", normRoot, entries, nil))
+	m.syncSignals(snap)
+	m.notifyChange()
+	return nil
 }
 
 func (m *TreeModel) SetRoot(ctx context.Context, rawRoot string) error {
@@ -244,7 +286,10 @@ func (m *TreeModel) SetRoot(ctx context.Context, rawRoot string) error {
 		ctx = context.Background()
 	}
 
-	entries, err := m.reader.ReadDir(ctx, normRoot)
+	m.mu.RLock()
+	reader := m.reader
+	m.mu.RUnlock()
+	entries, err := reader.ReadDir(ctx, normRoot)
 	if err != nil {
 		return err
 	}
@@ -319,12 +364,13 @@ func (m *TreeModel) SetExpanded(ctx context.Context, relPath string, expanded bo
 	}
 	needLoad := expanded && !node.loaded
 	hostDir := node.fullPath
+	reader := m.reader
 	m.mu.RUnlock()
 
 	var loadedEntries []DirEntry
 	if needLoad {
 		var err error
-		loadedEntries, err = m.reader.ReadDir(ctx, hostDir)
+		loadedEntries, err = reader.ReadDir(ctx, hostDir)
 		if err != nil {
 			return err
 		}
@@ -650,6 +696,7 @@ func (m *TreeModel) refreshDirs(ctx context.Context, relDirs []string, isFull bo
 	}
 	targets := make([]dirSnapshot, 0, len(relDirs))
 	m.mu.RLock()
+	reader := m.reader
 	for _, rel := range relDirs {
 		if node := m.byPath[rel]; node != nil && node.isDir {
 			targets = append(targets, dirSnapshot{rel: rel, hostPath: node.fullPath})
@@ -664,7 +711,7 @@ func (m *TreeModel) refreshDirs(ctx context.Context, relDirs []string, isFull bo
 	refreshed := make([]string, 0, len(targets))
 	var firstErr error
 	for _, target := range targets {
-		entries, err := m.reader.ReadDir(ctx, target.hostPath)
+		entries, err := reader.ReadDir(ctx, target.hostPath)
 		if err != nil {
 			if firstErr == nil {
 				firstErr = err
@@ -925,9 +972,13 @@ func (m *TreeModel) normalizeHostPath(raw string) (string, error) {
 	if p == "" || strings.IndexByte(p, 0) >= 0 {
 		return "", ErrInvalidRoot
 	}
-	switch m.host.Kind {
+	m.mu.RLock()
+	hostKind := m.host.Kind
+	mapper := m.mapper
+	m.mu.RUnlock()
+	switch hostKind {
 	case workspace.HostWSL, workspace.HostRemote:
-		linuxPath, err := m.mapper.ToLinux(p)
+		linuxPath, err := mapper.ToLinux(p)
 		if err != nil {
 			return "", err
 		}
