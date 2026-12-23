@@ -5193,3 +5193,41 @@ func TestModelPickerSearchFindsNonPreferredAndEnvFreshness(t *testing.T) {
 	}
 	assertReactiveClean(t, tt)
 }
+
+func TestBottomNotificationTrayCollapsedExpandDedupeAndClear(t *testing.T) {
+	state := NewSessionState("s-tray-notices", "Tray Notices")
+	state.PushTrayNotice("info", "pruner: 10 turns queued — will evaluate packing")
+	state.PushTrayNotice("info", "pruner: skipped pruning turn 21 (1 tool call)")
+	state.PushTrayNotice("info", "pruner: skipped pruning turn 21 (1 tool call)")
+	state.PushTrayNotice("warning", "pruner: 6 batch(es) retained pending")
+
+	tt := ui.NewTester(func() {
+		ChatView(ChatViewProps{Tokens: auditDockTokens(), State: state, Actions: &CallbackActions{}})
+	}, 960, 680)
+	defer tt.Close()
+	tt.Frame()
+
+	if !tt.HasText("pruner: 6 batch(es) retained pending") || !tt.HasText("4 notices") {
+		t.Fatalf("expected collapsed summary with latest notice and count; texts=%v", tt.Texts())
+	}
+	if tt.HasText("pruner: 10 turns queued — will evaluate packing") {
+		t.Fatalf("older notices must stay hidden while tray is collapsed; texts=%v", tt.Texts())
+	}
+
+	if err := tt.Click("Expand notifications"); err != nil {
+		t.Fatalf("click Expand notifications: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("pruner: 10 turns queued — will evaluate packing") || !tt.HasText("×2") {
+		t.Fatalf("expanded tray must list all notices and duplicate ×2 badge; texts=%v", tt.Texts())
+	}
+
+	if err := tt.Click("Clear tray notifications"); err != nil {
+		t.Fatalf("click Clear tray notifications: %v", err)
+	}
+	tt.Frame()
+	if len(state.TrayNotices.Peek()) != 0 || tt.HasText("4 notices") {
+		t.Fatalf("clearing tray must empty notices and hide tray; texts=%v", tt.Texts())
+	}
+	assertReactiveClean(t, tt)
+}

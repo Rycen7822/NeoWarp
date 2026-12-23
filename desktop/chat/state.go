@@ -406,6 +406,14 @@ type UsageLimitNotice struct {
 	CanSwitchAgent bool
 }
 
+const maxTrayNotices = 40
+
+type TrayNotice struct {
+	Level string
+	Text  string
+	Count int
+}
+
 type RecoverySession struct {
 	SessionID    string
 	Title        string
@@ -899,6 +907,8 @@ type SessionState struct {
 	WorkerRosterOpen      *ui.Signal[bool]
 	SubagentSwitcherOpen  *ui.Signal[bool]
 	Notice                *ui.Signal[string]
+	TrayNotices           *ui.Signal[[]TrayNotice]
+	TrayNoticesExpanded   *ui.Signal[bool]
 	Outline               *ui.Signal[[]OutlineEntry]
 	ActiveOutlineID       *ui.Signal[string]
 	Lightbox              *ui.Signal[*LightboxImage]
@@ -1038,6 +1048,8 @@ func NewSessionState(sessionID, title string) *SessionState {
 		WorkerRosterOpen:     ui.NewSignal(false),
 		SubagentSwitcherOpen: ui.NewSignal(false),
 		Notice:               ui.NewSignal(""),
+		TrayNotices:          ui.NewSignalFunc[[]TrayNotice](nil, nil),
+		TrayNoticesExpanded:  ui.NewSignal(false),
 		Outline:              ui.NewSignalFunc[[]OutlineEntry](nil, nil),
 		ActiveOutlineID:      ui.NewSignal(""),
 		Lightbox:             ui.NewSignal[*LightboxImage](nil),
@@ -1763,9 +1775,74 @@ func (s *SessionState) Clear() {
 			r.cancelOpenUIRuntimes()
 		}
 		s.Rows.Set(nil)
+		s.ClearTrayNotices()
 		s.promptEpoch.Add(1)
 		s.pruneFindAndOutline(removedIDs, true)
 	})
+}
+
+func normalizeTrayNoticeLevel(level, text string) string {
+	switch strings.ToLower(strings.TrimSpace(level)) {
+	case "error":
+		return "error"
+	case "warning", "warn":
+		return "warning"
+	case "info":
+		return "info"
+	}
+	low := strings.ToLower(strings.TrimSpace(text))
+	if strings.HasPrefix(low, "error:") {
+		return "error"
+	}
+	if strings.HasPrefix(low, "warning:") {
+		return "warning"
+	}
+	return "info"
+}
+
+func (s *SessionState) PushTrayNotice(level, text string) {
+	if s == nil || s.TrayNotices == nil {
+		return
+	}
+	clean := strings.TrimSpace(text)
+	if clean == "" {
+		return
+	}
+	lvl := normalizeTrayNoticeLevel(level, clean)
+	cur := s.TrayNotices.Peek()
+	next := make([]TrayNotice, 0, min(len(cur)+1, maxTrayNotices))
+	merged := false
+	for _, n := range cur {
+		if n.Text == clean {
+			n.Count++
+			if lvl == "error" || (lvl == "warning" && n.Level == "info") {
+				n.Level = lvl
+			}
+			next = append([]TrayNotice{n}, next...)
+			merged = true
+			continue
+		}
+		next = append(next, n)
+	}
+	if !merged {
+		next = append([]TrayNotice{{Level: lvl, Text: clean, Count: 1}}, next...)
+	}
+	if len(next) > maxTrayNotices {
+		next = next[:maxTrayNotices]
+	}
+	s.TrayNotices.Set(next)
+}
+
+func (s *SessionState) ClearTrayNotices() {
+	if s == nil {
+		return
+	}
+	if s.TrayNotices != nil {
+		s.TrayNotices.Set(nil)
+	}
+	if s.TrayNoticesExpanded != nil {
+		s.TrayNoticesExpanded.Set(false)
+	}
 }
 
 func disclosureKeyRowID(key string) string {

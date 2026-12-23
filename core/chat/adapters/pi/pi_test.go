@@ -1150,7 +1150,7 @@ func TestPiSlashCommandsHandledTurnDecorationsDialogsCustomAndCompact(t *testing
 		case adapters.EventTurnCompleted:
 			sawTurnDone = true
 		case adapters.EventNotice:
-			if ev.Detail == "Context 18% used" {
+			if ev.Detail == "Context 18% used" && ev.Transient && ev.NoticeLevel == "info" {
 				sawNotify = true
 			}
 			if ev.Detail == "Subagent finished" {

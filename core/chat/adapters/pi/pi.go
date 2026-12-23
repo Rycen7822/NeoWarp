@@ -781,9 +781,11 @@ func (s *Session) handleRawLine(line []byte) bool {
 			if strings.EqualFold(head.Method, "notify") && s.cfg.OnEvent != nil {
 				if note := extractPiNotifyMessage(head.Message, head.NotifyType); note != "" {
 					s.cfg.OnEvent(adapters.SessionEvent{
-						Kind:      adapters.EventNotice,
-						SessionID: s.SessionID(),
-						Detail:    note,
+						Kind:        adapters.EventNotice,
+						SessionID:   s.SessionID(),
+						Detail:      note,
+						NoticeLevel: normalizePiNotifyLevel(head.NotifyType),
+						Transient:   true,
 					})
 				}
 			}
@@ -852,9 +854,11 @@ func (s *Session) handleRawLine(line []byte) bool {
 			if head.WillRetry || msg.WillRetry {
 				if errText != "" {
 					s.cfg.OnEvent(adapters.SessionEvent{
-						Kind:      adapters.EventNotice,
-						SessionID: s.SessionID(),
-						Detail:    errText,
+						Kind:        adapters.EventNotice,
+						SessionID:   s.SessionID(),
+						Detail:      errText,
+						NoticeLevel: "warning",
+						Transient:   true,
 					})
 				}
 			} else if strings.EqualFold(msg.StopReason, "error") || errText != "" {
@@ -964,9 +968,11 @@ func (s *Session) handleRawLine(line []byte) bool {
 		}
 		if head.WillRetry {
 			s.cfg.OnEvent(adapters.SessionEvent{
-				Kind:      adapters.EventNotice,
-				SessionID: s.SessionID(),
-				Detail:    detail,
+				Kind:        adapters.EventNotice,
+				SessionID:   s.SessionID(),
+				Detail:      detail,
+				NoticeLevel: "warning",
+				Transient:   true,
 			})
 			return true
 		}
@@ -1143,6 +1149,17 @@ func isPiExtensionDecoration(method string) bool {
 		return true
 	default:
 		return false
+	}
+}
+
+func normalizePiNotifyLevel(notifyType string) string {
+	switch strings.ToLower(strings.TrimSpace(notifyType)) {
+	case "error":
+		return "error"
+	case "warning", "warn":
+		return "warning"
+	default:
+		return "info"
 	}
 }
 

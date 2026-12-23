@@ -244,6 +244,7 @@ func RenderDock(
 			renderUnifiedComposerTray(t, state, actions, fitSig)
 			renderUsageLimitDock(t, state, actions)
 			renderComposerCard(t, c, state, actions, fitSig)
+			renderBottomNotificationTray(t, state)
 		})
 	})
 
@@ -392,6 +393,140 @@ func renderNoticeBanner(t kit.Tokens, state *SessionState) {
 			dockIconButton(ct, icons.Close, 12, 24, ChatRadiusSM, "Dismiss notice", t.T(i18n.KeyCommonDismiss2), func() {
 				state.Notice.Set("")
 			})
+		})
+	})
+}
+
+func trayNoticeVisual(ct chatTokens, level string) (string, s.Color, s.Color) {
+	switch strings.ToLower(strings.TrimSpace(level)) {
+	case "error":
+		return icons.AlertTriangle, ct.ErrorInk, ct.ErrorInk
+	case "warning":
+		return icons.AlertTriangle, ct.WarnInk, ct.BodyInk
+	default:
+		return icons.Info, ct.MutedInk, ct.MutedInk
+	}
+}
+
+func renderBottomNotificationTray(t kit.Tokens, state *SessionState) {
+	if state == nil || state.TrayNotices == nil || state.TrayNoticesExpanded == nil {
+		return
+	}
+	ui.Dynamic(func() {
+		notices := state.TrayNotices.Get()
+		if len(notices) == 0 {
+			return
+		}
+		expanded := state.TrayNoticesExpanded.Get()
+		ct := dockChatTokensGet(t, state)
+		latest := notices[0]
+		total := 0
+		for _, n := range notices {
+			if n.Count > 1 {
+				total += n.Count
+			} else {
+				total++
+			}
+		}
+		iconName, iconColor, textColor := trayNoticeVisual(ct, latest.Level)
+		toggleTip := t.T(i18n.KeyChatTrayExpandNotifications)
+		chevName := icons.ChevronDown
+		if expanded {
+			toggleTip = t.T(i18n.KeyChatTrayCollapseNotifications)
+			chevName = icons.ChevronUp
+		}
+
+		ui.Column().Role(ui.RoleRegion).Label("Notifications tray").Style(
+			s.Width(s.Fill),
+			s.Margin(6, 0, 0, 0),
+			s.Radius(ChatRadiusMD),
+			s.Background(ct.SubtleFill),
+			s.BorderWidth(ct.BorderWidth),
+			s.BorderColor(ct.HairlineSubtle),
+			s.Overflow(s.Clip),
+		).Children(func() {
+			header := ui.Row().Role(ui.RoleButton).Label(toggleTip).Expanded(expanded).Focusable().Style(
+				s.Width(s.Fill),
+				s.MinHeight(26),
+				s.Align(s.Center),
+				s.Gap(6),
+				s.Padding(3, 6, 3, 10),
+				s.Background(s.Transparent),
+				s.BorderWidth(0),
+				s.Hover(s.Background(ct.HoverBG)),
+				s.Cursor(s.CursorPointer),
+			)
+			header.OnClick(func() {
+				state.TrayNoticesExpanded.Set(!state.TrayNoticesExpanded.Peek())
+			})
+			header.Children(func() {
+				ui.Box().Style(s.TextColor(iconColor), s.NoShrink(true)).Children(func() {
+					icons.Render(iconName, 12)
+				})
+				summaryText := latest.Text
+				if expanded {
+					summaryText = t.Tf(i18n.KeyChatTrayNotificationsCount, total)
+				}
+				ui.Text(summaryText).Style(
+					ct.sansStyle(ct.CaptionSize, s.Regular),
+					s.TextColor(textColor),
+					s.SingleLine(true),
+					s.Grow(1),
+					s.MinWidth(0),
+				)
+				if !expanded && total > 1 {
+					ui.Text(t.Tf(i18n.KeyChatTrayNotificationsCount, total)).Style(
+						ct.monoStyle(ct.CaptionSize),
+						s.TextColor(ct.HintInk),
+						s.NoWrap(true),
+						s.NoShrink(true),
+					)
+				}
+				ui.Box().Style(s.TextColor(ct.HintInk), s.NoShrink(true)).Children(func() {
+					icons.Render(chevName, 12)
+				})
+				dockIconButton(ct, icons.Close, 11, 20, ChatRadiusSM, "Clear tray notifications", t.T(i18n.KeyChatTrayClearNotifications), func() {
+					state.ClearTrayNotices()
+				})
+			})
+
+			if expanded {
+				ui.Box().Style(s.Width(s.Fill), s.Height(ct.BorderWidth), s.Background(ct.HairlineSubtle))
+				ui.Column().Style(
+					s.Width(s.Fill),
+					s.MaxHeight(140),
+					s.Overflow(s.Scroll),
+					s.Padding(4, 10, 6, 10),
+					s.Gap(4),
+				).Children(func() {
+					for _, n := range notices {
+						ic, icCol, txtCol := trayNoticeVisual(ct, n.Level)
+						ui.Row().Style(
+							s.Width(s.Fill),
+							s.Align(s.Start),
+							s.Gap(6),
+						).Children(func() {
+							ui.Box().Style(s.TextColor(icCol), s.Margin(2, 0, 0, 0), s.NoShrink(true)).Children(func() {
+								icons.Render(ic, 12)
+							})
+							ui.Text(n.Text).Style(
+								ct.sansStyle(ct.CaptionSize, s.Regular),
+								s.TextColor(txtCol),
+								s.Grow(1),
+								s.MinWidth(0),
+							)
+							if n.Count > 1 {
+								ui.Text(fmt.Sprintf("×%d", n.Count)).Style(
+									ct.monoStyle(ct.CaptionSize),
+									s.TextColor(ct.HintInk),
+									s.NoWrap(true),
+									s.NoShrink(true),
+								)
+							}
+						})
+					}
+				})
+			}
 		})
 	})
 }

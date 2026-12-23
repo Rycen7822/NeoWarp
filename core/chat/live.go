@@ -1013,7 +1013,7 @@ func (s *Service) handleLiveAdapterEvent(
 		s.handleLiveCompactionEvent(ctx, sessionID, turn, ev.Detail)
 
 	case adapters.EventNotice:
-		s.handleLiveNoticeEvent(ctx, sessionID, turn, ev.Detail)
+		s.handleLiveNoticeEvent(ctx, sessionID, turn, ev.Detail, ev.NoticeLevel, ev.Transient)
 
 	case adapters.EventCommands:
 		s.handleLiveCommandsEvent(ctx, sessionID, turn, ev.Commands)
@@ -1484,9 +1484,29 @@ func (s *Service) handleLiveNoticeEvent(
 	sessionID string,
 	turn *liveTurnState,
 	detail string,
+	level string,
+	transient bool,
 ) {
 	text := strings.TrimSpace(detail)
 	if text == "" || ctx.Err() != nil || s.isSessionClosed(sessionID) {
+		return
+	}
+	if transient {
+		turn.mu.Lock()
+		epoch := turn.epoch
+		running := turn.active && !turn.finished
+		turnClearGen := turn.clearGen
+		turn.mu.Unlock()
+		if ctx.Err() != nil || s.isSessionClosed(sessionID) || s.sessionClearGen(sessionID) != turnClearGen {
+			return
+		}
+		s.emitWireEventAtClearGen(sessionID, turnClearGen, chatjournal.WireEvent{
+			Type:        chatjournal.WireEventBatch,
+			Epoch:       epoch,
+			TurnRunning: running,
+			NoticeText:  text,
+			NoticeLevel: strings.TrimSpace(level),
+		})
 		return
 	}
 	turn.toolEmitMu.Lock()

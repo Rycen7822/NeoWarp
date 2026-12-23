@@ -68,6 +68,8 @@ type WireEvent struct {
 	ContextUsageJSON string        `json:"context_usage_json,omitempty"`
 	PlanJSON         string        `json:"plan_json,omitempty"`
 	CommandsJSON     string        `json:"commands_json,omitempty"`
+	NoticeText       string        `json:"notice_text,omitempty"`
+	NoticeLevel      string        `json:"notice_level,omitempty"`
 }
 
 type baseEntry struct {

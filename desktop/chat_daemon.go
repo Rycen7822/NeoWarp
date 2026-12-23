@@ -819,6 +819,9 @@ func (sh *Shell) hydrateChatHistoryForBotAsync(sess *chatui.SessionState, botID 
 				sess.OlderCursor.Set(cursor)
 				sess.LoadingOlder.Set(false)
 			}
+			for _, note := range batch.trayNotices {
+				sess.PushTrayNotice("", note)
+			}
 			reconcileHistoryTurnSummaries(sess, batch.settledMeta)
 			if sess.History != nil {
 				for _, prompt := range batch.userPrompts {

@@ -999,6 +999,12 @@ func applyWireItemToChatSession(sess *chatui.SessionState, it journal.WireItem) 
 	if !ok || row == nil {
 		return
 	}
+	if row.NoticeKind == "notice" {
+		if msg := strings.TrimSpace(firstNonEmptyString(row.Text.Peek(), row.NoticeDetail)); msg != "" {
+			sess.PushTrayNotice("", msg)
+		}
+		return
+	}
 	if existing := sess.Row(row.ID); existing != nil {
 		if row.DurationMs > 0 {
 			existing.DurationMs = row.DurationMs
@@ -1035,6 +1041,7 @@ type mappedHistoryBatch struct {
 	settledMeta   []pendingTurnSummary
 	pendingPrompt *chatui.PromptRequest
 	userPrompts   []string
+	trayNotices   []string
 }
 
 func mapHistoryPageToBatch(page chatHistoryPage, decodeThumbs bool) mappedHistoryBatch {
@@ -1085,6 +1092,12 @@ func mapHistoryItemsToBatch(items []chatHistoryItem, decodeThumbs bool) mappedHi
 		}
 		row, ok := mapWireItemToChatRow(wire, decodeThumbs)
 		if !ok || row == nil {
+			continue
+		}
+		if row.NoticeKind == "notice" {
+			if msg := strings.TrimSpace(firstNonEmptyString(row.Text.Peek(), row.NoticeDetail)); msg != "" {
+				batch.trayNotices = append(batch.trayNotices, msg)
+			}
 			continue
 		}
 		if row.Role == chatui.RoleUser {
@@ -1284,6 +1297,9 @@ func (h *ADEHost) resyncChatSessionFromHistoryAtGen(
 			}
 		}
 		reconcileHistoryTurnSummaries(sess, batch.settledMeta)
+		for _, note := range batch.trayNotices {
+			sess.PushTrayNotice("", note)
+		}
 		if batch.pendingPrompt != nil {
 			sess.ActivePrompt.Set(batch.pendingPrompt)
 		}
@@ -1537,6 +1553,9 @@ func (h *ADEHost) prepareWireEvent(ev journal.WireEvent) preparedWireEvent {
 }
 
 func applyPreparedWireEventUI(sess *chatui.SessionState, p preparedWireEvent) bool {
+	if msg := strings.TrimSpace(p.ev.NoticeText); msg != "" {
+		sess.PushTrayNotice(p.ev.NoticeLevel, msg)
+	}
 	for _, it := range p.ev.Items {
 		applyWireItemToChatSession(sess, it)
 	}

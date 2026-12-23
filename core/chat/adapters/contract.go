@@ -126,6 +126,8 @@ type SessionEvent struct {
 	Removed       int             `json:"removed,omitempty"`
 	ExitCode      *int            `json:"exit_code,omitempty"`
 	Detail        string          `json:"detail,omitempty"`
+	NoticeLevel   string          `json:"notice_level,omitempty"`
+	Transient     bool            `json:"transient,omitempty"`
 }
 
 // InboundRequest represents an interactive approval, question, or elicitation

@@ -296,6 +296,10 @@ const (
 	KeyChatSecretHint                 Key = "chat.secret_hint"
 	KeyChatElicitDecline              Key = "chat.elicit_decline"
 	KeyChatElicitWaiting              Key = "chat.elicit_waiting"
+	KeyChatTrayNotificationsCount     Key = "chat.tray_notifications_count"
+	KeyChatTrayClearNotifications     Key = "chat.tray_clear_notifications"
+	KeyChatTrayExpandNotifications    Key = "chat.tray_expand_notifications"
+	KeyChatTrayCollapseNotifications  Key = "chat.tray_collapse_notifications"
 )
 
 func init() {
@@ -596,5 +600,9 @@ func init() {
 		KeyChatSecretHint:                 {en: "Sent directly to secure storage; never logged in chat history.", zh: "直传安全存储，绝不写入对话历史。"},
 		KeyChatElicitDecline:              {en: "Decline", zh: "拒绝"},
 		KeyChatElicitWaiting:              {en: "Waiting for your response…", zh: "等待你的回复…"},
+		KeyChatTrayNotificationsCount:     {en: "%d notices", zh: "%d 条通知"},
+		KeyChatTrayClearNotifications:     {en: "Clear notifications", zh: "清空通知"},
+		KeyChatTrayExpandNotifications:    {en: "Expand notifications", zh: "展开通知"},
+		KeyChatTrayCollapseNotifications:  {en: "Collapse notifications", zh: "收起通知"},
 	})
 }

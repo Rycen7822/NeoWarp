@@ -987,10 +987,12 @@ func (s *Session) handleNotification(method string, params json.RawMessage) {
 			turnID := s.turnID
 			s.mu.Unlock()
 			emit(adapters.SessionEvent{
-				Kind:      adapters.EventNotice,
-				SessionID: s.SessionID(),
-				TurnID:    turnID,
-				Detail:    errMsg,
+				Kind:        adapters.EventNotice,
+				SessionID:   s.SessionID(),
+				TurnID:      turnID,
+				Detail:      errMsg,
+				NoticeLevel: "warning",
+				Transient:   true,
 			})
 			return
 		}

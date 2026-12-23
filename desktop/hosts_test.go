@@ -3049,6 +3049,8 @@ func TestChatWiringC3_DockHandoffRollbacksAndNeedsAttentionWorkers(t *testing.T)
 	sess.PlanMode.Set(true)
 	sess.ThreadGoal.Set("Ship release")
 	sess.ModelsAgent.Set("claude")
+	sess.ModelsEnvID.Set(sess.EnvID.Peek())
+	sess.ModelsLoading.Set(false)
 	sess.Models.Set([]chatui.ModelChoice{{
 		AgentID:    "claude",
 		AgentLabel: "Claude",
@@ -5331,5 +5333,60 @@ func TestSlashNewForkAndForceRefreshPreserveWSLEnvWithoutInputStamp(t *testing.T
 	last := calls[len(calls)-1]
 	if force, _ := last["force_refresh"].(bool); !force {
 		t.Fatalf("manual refresh did not send force_refresh=true: %+v", last)
+	}
+}
+
+func TestTransientAndLegacyPrunerNoticesRouteToBottomTrayNotTranscript(t *testing.T) {
+	sess := chatui.NewSessionState("s-pruner-route", "Pruner")
+	applyPreparedWireEventUI(sess, preparedWireEvent{
+		ev: journal.WireEvent{
+			Type:        journal.WireEventBatch,
+			TurnRunning: true,
+			NoticeText:  "pruner: 12 turns queued — will evaluate packing",
+			NoticeLevel: "info",
+		},
+	})
+	if len(sess.Rows.Peek()) != 0 {
+		t.Fatalf("live transient notice must not insert transcript row; rows=%d", len(sess.Rows.Peek()))
+	}
+	if got := sess.TrayNotices.Peek(); len(got) != 1 || got[0].Text != "pruner: 12 turns queued — will evaluate packing" {
+		t.Fatalf("live transient notice missing from tray: %+v", got)
+	}
+
+	applyWireItemToChatSession(sess, journal.WireItem{
+		ItemID:      "ntc-legacy-1",
+		Kind:        journal.ItemKindStatus,
+		Role:        "system",
+		Text:        "pruner: skipped pruning turn 21",
+		PayloadJSON: `{"notice":true,"text":"pruner: skipped pruning turn 21"}`,
+	})
+	if len(sess.Rows.Peek()) != 0 {
+		t.Fatalf("legacy generic notice item must not insert transcript row; rows=%d", len(sess.Rows.Peek()))
+	}
+	if got := sess.TrayNotices.Peek(); len(got) != 2 || got[0].Text != "pruner: skipped pruning turn 21" {
+		t.Fatalf("legacy generic notice missing from tray: %+v", got)
+	}
+
+	batch := mapHistoryPageToBatch(chatHistoryPage{
+		Items: []chatHistoryItem{
+			{
+				ItemID:      "ntc-hist-1",
+				Kind:        journal.ItemKindStatus,
+				Role:        "system",
+				PayloadJSON: `{"notice":true,"text":"pruner: context budget reached"}`,
+			},
+			{
+				ItemID:      "cmp-hist-1",
+				Kind:        journal.ItemKindStatus,
+				Role:        "system",
+				PayloadJSON: `{"presentation":"compaction","text":"Context compacted"}`,
+			},
+		},
+	}, false)
+	if len(batch.rows) != 1 || batch.rows[0].NoticeKind != "compaction" {
+		t.Fatalf("expected only structural compaction divider in transcript rows; got %+v", batch.rows)
+	}
+	if len(batch.trayNotices) != 1 || batch.trayNotices[0] != "pruner: context budget reached" {
+		t.Fatalf("expected legacy pruner notice extracted into trayNotices; got %+v", batch.trayNotices)
 	}
 }

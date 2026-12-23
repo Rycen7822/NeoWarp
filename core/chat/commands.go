@@ -359,7 +359,7 @@ func (s *Service) CompactSession(ctx context.Context, req CompactSessionRequest)
 		msg := strings.TrimSpace(err.Error())
 		if strings.Contains(strings.ToLower(msg), "nothing to compact") {
 			if turn := s.getLiveTurn(sessID, st.Epoch); turn != nil {
-				s.handleLiveNoticeEvent(ctx, sessID, turn, strings.TrimPrefix(msg, "pi: "))
+				s.handleLiveNoticeEvent(ctx, sessID, turn, strings.TrimPrefix(msg, "pi: "), "info", true)
 			}
 			return CompactSessionResult{
 				Supported: true,
