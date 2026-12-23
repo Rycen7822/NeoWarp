@@ -2016,6 +2016,9 @@ func (sh *Shell) fetchChatModelsAsync(sess *chatui.SessionState, agentID string,
 			"scope_key":  agent,
 			"agent_kind": agent,
 		}
+		if sid := strings.TrimSpace(sess.SessionID); sid != "" {
+			params["session_id"] = sid
+		}
 		if binding, ok := sh.chatSessionBinding(sess.SessionID); ok {
 			if cleanEnv := strings.TrimSpace(binding.EnvID); cleanEnv != "" {
 				params["env_id"] = cleanEnv

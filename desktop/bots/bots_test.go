@@ -1354,3 +1354,114 @@ func TestBotHomeWidgetsStripRenderingEditsActionsDeleteAndZhLocale(t *testing.T)
 	}
 	assertBotsReactiveClean(t, ttEmpty)
 }
+
+func TestBotWizardAndSettingsAGUIConnectionControls(t *testing.T) {
+	var created CreateBotRequest
+	var probed BotModelsRequest
+	var saved BotSettingsData
+	mod := NewModule(&CallbackActions{
+		OnCreateBot: func(req CreateBotRequest) {
+			created = req
+		},
+		OnRequestBotModelsWithProbe: func(req BotModelsRequest) {
+			probed = req
+		},
+		OnSaveBotSettings: func(data BotSettingsData) {
+			saved = data
+		},
+	})
+
+	ttWiz := ui.NewTester(func() {
+		CreationWizardView(WizardProps{Tokens: testBotsTokens(), Module: mod})
+	}, 640, 820)
+	defer ttWiz.Close()
+	ttWiz.Frame()
+
+	if err := ttWiz.Click("Wizard bot name"); err != nil {
+		t.Fatalf("focus bot name: %v", err)
+	}
+	ttWiz.Type("Remote Agent")
+	if err := ttWiz.Click("Wizard agent agui"); err != nil {
+		t.Fatalf("select agui agent: %v", err)
+	}
+	ttWiz.Frame()
+
+	if err := ttWiz.Click("Submit new bot"); err != nil {
+		t.Fatalf("submit without URL: %v", err)
+	}
+	ttWiz.Frame()
+	if created.Name != "" {
+		t.Fatalf("submit without AG-UI URL must be blocked, got %+v", created)
+	}
+
+	if err := ttWiz.Click("AG-UI endpoint URL"); err != nil {
+		t.Fatalf("focus AG-UI endpoint: %v", err)
+	}
+	ttWiz.Type("http://127.0.0.1:8787/agui")
+	if err := ttWiz.Click("AG-UI auth header"); err != nil {
+		t.Fatalf("focus AG-UI auth header: %v", err)
+	}
+	ttWiz.Type("X-Agent-Key")
+	if err := ttWiz.Click("AG-UI auth token"); err != nil {
+		t.Fatalf("focus AG-UI auth token: %v", err)
+	}
+	ttWiz.Type("secret-agui-tok")
+	ttWiz.Frame()
+
+	if err := ttWiz.Click("Test AG-UI endpoint"); err != nil {
+		t.Fatalf("click Test AG-UI endpoint: %v", err)
+	}
+	ttWiz.Frame()
+	if probed.Agent != "agui" || probed.Endpoint != "http://127.0.0.1:8787/agui" ||
+		probed.AuthHeader != "X-Agent-Key" || probed.AuthToken != "secret-agui-tok" || !probed.Force {
+		t.Fatalf("unexpected AG-UI probe request: %+v", probed)
+	}
+
+	if err := ttWiz.Click("Submit new bot"); err != nil {
+		t.Fatalf("submit AG-UI bot: %v", err)
+	}
+	ttWiz.Frame()
+	if created.Agent != "agui" || created.AGUIEndpoint != "http://127.0.0.1:8787/agui" ||
+		created.AGUIAuthHeader != "X-Agent-Key" || created.AGUIAuthToken != "secret-agui-tok" {
+		t.Fatalf("unexpected CreateBotRequest: %+v", created)
+	}
+	assertBotsReactiveClean(t, ttWiz)
+
+	modSet := NewModule(&CallbackActions{
+		OnSaveBotSettings: func(data BotSettingsData) {
+			saved = data
+		},
+	})
+	modSet.State.SelectedBotID.Set("bot-agui")
+	modSet.State.SettingsPage.Set("agent")
+	modSet.State.Settings.Set(BotSettingsData{
+		BotID:            "bot-agui",
+		Name:             "Remote Agent",
+		Agent:            "agui",
+		AGUIEndpoint:     "https://agent.example.com/agui",
+		AGUIAuthHeader:   "X-Agent-Key",
+		AGUIHasAuthToken: true,
+		PermissionMode:   "ask",
+	})
+	ttSet := ui.NewTester(func() {
+		SettingsView(SettingsProps{Tokens: testBotsTokens(), Module: modSet})
+	}, 520, 820)
+	defer ttSet.Close()
+	ttSet.Frame()
+
+	if !ttSet.HasText("Token saved in keystore") {
+		t.Fatalf("expected saved token badge in AG-UI bot settings, texts=%v", ttSet.Texts())
+	}
+	if err := ttSet.Click("Clear AG-UI token"); err != nil {
+		t.Fatalf("click Clear AG-UI token: %v", err)
+	}
+	ttSet.Frame()
+	if err := ttSet.Click("Save bot model"); err != nil {
+		t.Fatalf("click Save agent settings: %v", err)
+	}
+	ttSet.Frame()
+	if !saved.ClearAGUIAuthToken || saved.Agent != "agui" || saved.AGUIEndpoint != "https://agent.example.com/agui" {
+		t.Fatalf("unexpected saved AG-UI settings: %+v", saved)
+	}
+	assertBotsReactiveClean(t, ttSet)
+}

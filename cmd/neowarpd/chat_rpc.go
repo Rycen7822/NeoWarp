@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/Rycen7822/NeoWarp/core/bots"
 	bothome "github.com/Rycen7822/NeoWarp/core/bots/home"
 	"github.com/Rycen7822/NeoWarp/core/chat"
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters"
@@ -57,6 +58,12 @@ func (d *Daemon) ensureChatService(ctx context.Context) (*chat.Service, error) {
 			providerKind string,
 		) chat.SessionLaunchOverrides {
 			return d.resolveBotSessionLaunch(rctx, db, sess, providerKind)
+		},
+		ResolveModelProbe: func(
+			rctx context.Context,
+			req chat.ListModelsRequest,
+		) chat.ModelProbeOverrides {
+			return d.resolveBotModelProbe(rctx, db, req)
 		},
 		ResolveMCPServers: func(
 			rctx context.Context,
@@ -658,14 +665,65 @@ func (d *Daemon) resolveBotSessionLaunch(
 		Soul:   soulText,
 		Memory: memText,
 	})
+	env := map[string]string{
+		"NEOWARP_BOT_CLI": botCLI,
+		"NEOWARP_BOT_ID":  bot.id,
+	}
+	accountHome := resolveBotCLIHomeOverride(bot.cliHomeOverrides, agent)
+	if strings.EqualFold(strings.TrimSpace(agent), "agui") {
+		ep, hdr, tok := d.resolveBotAGUICredentials(ctx, bot)
+		if ep != "" {
+			accountHome = ep
+		}
+		if hdr != "" {
+			env["AGUI_AUTH_HEADER"] = hdr
+		}
+		if tok != "" {
+			env["AGUI_AUTH_TOKEN"] = tok
+		}
+	}
 	return chat.SessionLaunchOverrides{
 		CWD:          folder,
-		AccountHome:  resolveBotCLIHomeOverride(bot.cliHomeOverrides, agent),
+		AccountHome:  accountHome,
 		Instructions: instructions,
-		Env: map[string]string{
-			"NEOWARP_BOT_CLI": botCLI,
-			"NEOWARP_BOT_ID":  bot.id,
-		},
+		Env:          env,
+	}
+}
+
+func (d *Daemon) resolveBotAGUICredentials(ctx context.Context, bot botLaunchRow) (endpoint, authHeader, authToken string) {
+	b := bots.Bot{
+		ID:               bot.id,
+		Folder:           bot.folder,
+		CLIHomeOverrides: bot.cliHomeOverrides,
+	}
+	if svc, err := d.ensureBotsService(ctx); err == nil && svc != nil {
+		return svc.ResolveAGUICredentials(b)
+	}
+	return strings.TrimSpace(bot.cliHomeOverrides["agui"]),
+		strings.TrimSpace(bot.cliHomeOverrides["agui_auth_header"]),
+		""
+}
+
+func (d *Daemon) resolveBotModelProbe(ctx context.Context, db *sql.DB, req chat.ListModelsRequest) chat.ModelProbeOverrides {
+	if db == nil || !strings.EqualFold(strings.TrimSpace(req.AgentKind), "agui") {
+		return chat.ModelProbeOverrides{}
+	}
+	var bot botLaunchRow
+	var ok bool
+	if bid := strings.TrimSpace(req.BotID); bid != "" {
+		bot, ok = loadBotLaunchRow(ctx, db, bid)
+	}
+	if !ok && strings.TrimSpace(req.SessionID) != "" {
+		bot, ok = lookupBotForSession(ctx, db, strings.TrimSpace(req.SessionID))
+	}
+	if !ok {
+		return chat.ModelProbeOverrides{}
+	}
+	ep, hdr, tok := d.resolveBotAGUICredentials(ctx, bot)
+	return chat.ModelProbeOverrides{
+		Endpoint:   ep,
+		AuthHeader: hdr,
+		AuthToken:  tok,
 	}
 }
 

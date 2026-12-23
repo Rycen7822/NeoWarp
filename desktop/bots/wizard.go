@@ -1,6 +1,7 @@
 package bots
 
 import (
+	"net/url"
 	"strings"
 
 	"github.com/Rycen7822/NeoWarp/desktop/icons"
@@ -30,6 +31,9 @@ func CreationWizardView(props WizardProps) ui.Element {
 	agentSig := draft.agent
 	modelSig := draft.model
 	effortSig := draft.effort
+	aguiEndpointSig := draft.aguiEndpoint
+	aguiHeaderSig := draft.aguiAuthHeader
+	aguiTokenSig := draft.aguiAuthToken
 	purposeSig := draft.purpose
 	importPathSig := draft.importPath
 	errSig := draft.err
@@ -72,6 +76,12 @@ func CreationWizardView(props WizardProps) ui.Element {
 			errSig.Set(t.T(i18n.KeyBotsPleaseEnterABotName))
 			return
 		}
+		curAgent := strings.TrimSpace(agentSig.Peek())
+		aguiEP := strings.TrimSpace(aguiEndpointSig.Peek())
+		if strings.EqualFold(curAgent, "agui") && !isValidAGUIEndpointURL(aguiEP) {
+			errSig.Set(t.T(i18n.KeyBotsAguiEndpointRequired))
+			return
+		}
 		errSig.Set("")
 		var skills []string
 		templateID := ""
@@ -91,9 +101,12 @@ func CreationWizardView(props WizardProps) ui.Element {
 		req := CreateBotRequest{
 			Mode:           curMode,
 			Name:           botName,
-			Agent:          agentSig.Peek(),
+			Agent:          curAgent,
 			Model:          strings.TrimSpace(modelSig.Peek()),
 			Effort:         strings.TrimSpace(effortSig.Peek()),
+			AGUIEndpoint:   aguiEP,
+			AGUIAuthHeader: strings.TrimSpace(aguiHeaderSig.Peek()),
+			AGUIAuthToken:  strings.TrimSpace(aguiTokenSig.Peek()),
 			TemplateID:     templateID,
 			Purpose:        strings.TrimSpace(purposeSig.Peek()),
 			SelectedSkills: skills,
@@ -239,14 +252,72 @@ func CreationWizardView(props WizardProps) ui.Element {
 								agentSig.Set(id)
 								modelSig.Set("")
 								effortSig.Set("")
-								mod.actions().RequestBotModels(id)
+								mod.State.ModelsNotice.Set("")
+								if id == "agui" {
+									if ep := strings.TrimSpace(aguiEndpointSig.Peek()); isValidAGUIEndpointURL(ep) {
+										mod.actions().RequestBotModelsWithProbe(BotModelsRequest{
+											Agent:      "agui",
+											Endpoint:   ep,
+											AuthHeader: strings.TrimSpace(aguiHeaderSig.Peek()),
+											AuthToken:  strings.TrimSpace(aguiTokenSig.Peek()),
+											Force:      true,
+										})
+									} else {
+										mod.State.ModelsAgent.Set("agui")
+										mod.State.Models.Set(nil)
+									}
+								} else {
+									mod.actions().RequestBotModels(id)
+								}
 							},
 						})
 					})
 				})
 
 				ui.Dynamic(func() {
-					renderBotModelEffortFields(t, mod, agentSig.Get(), modelSig, effortSig)
+					curAg := agentSig.Get()
+					if curAg == "agui" {
+						renderAGUIConnectionFields(
+							t, mod,
+							aguiEndpointSig, aguiHeaderSig, aguiTokenSig,
+							false, nil,
+							func() {
+								ep := strings.TrimSpace(aguiEndpointSig.Peek())
+								if !isValidAGUIEndpointURL(ep) {
+									errSig.Set(t.T(i18n.KeyBotsAguiEndpointRequired))
+									return
+								}
+								errSig.Set("")
+								mod.actions().RequestBotModelsWithProbe(BotModelsRequest{
+									Agent:      "agui",
+									Endpoint:   ep,
+									AuthHeader: strings.TrimSpace(aguiHeaderSig.Peek()),
+									AuthToken:  strings.TrimSpace(aguiTokenSig.Peek()),
+									Force:      true,
+								})
+							},
+							submitWizard,
+						)
+					}
+					renderBotModelEffortFields(t, mod, curAg, modelSig, effortSig, func() {
+						if curAg == "agui" {
+							ep := strings.TrimSpace(aguiEndpointSig.Peek())
+							if !isValidAGUIEndpointURL(ep) {
+								errSig.Set(t.T(i18n.KeyBotsAguiEndpointRequired))
+								return
+							}
+							errSig.Set("")
+							mod.actions().RequestBotModelsWithProbe(BotModelsRequest{
+								Agent:      "agui",
+								Endpoint:   ep,
+								AuthHeader: strings.TrimSpace(aguiHeaderSig.Peek()),
+								AuthToken:  strings.TrimSpace(aguiTokenSig.Peek()),
+								Force:      true,
+							})
+							return
+						}
+						mod.actions().RequestBotModels(curAg)
+					})
 				})
 
 				ui.Show(func() bool { return modeSig.Get() != "import" }, func() {
@@ -310,6 +381,7 @@ func renderBotModelEffortFields(
 	mod *Module,
 	agent string,
 	modelSig, effortSig *ui.Signal[string],
+	onRefresh func(),
 ) {
 	models := mod.State.Models.Get()
 	loading := mod.State.ModelsLoading.Get()
@@ -348,6 +420,10 @@ func renderBotModelEffortFields(
 				kit.FieldLabel(t, t.T(i18n.KeyBotsModel))
 				ui.Spacer()
 				actionChip(t, t.T(i18n.KeyBotsRefresh), "Refresh bot models", chipNeutral, func() {
+					if onRefresh != nil {
+						onRefresh()
+						return
+					}
 					mod.actions().RequestBotModels(agent)
 				})
 			})
@@ -395,6 +471,8 @@ func botAgentDisplayName(id string) string {
 		return "Antigravity"
 	case "claude":
 		return "Claude"
+	case "agui":
+		return "AG-UI"
 	default:
 		return id
 	}
@@ -408,9 +486,97 @@ func botAgentIconName(id string) string {
 		return icons.ProviderPi
 	case "claude":
 		return icons.ProviderClaude
+	case "agy", "antigravity":
+		return icons.ProviderAntigravity
+	case "agui":
+		return icons.Globe
 	default:
 		return icons.Agent
 	}
+}
+
+func isValidAGUIEndpointURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || strings.TrimSpace(u.Host) == "" {
+		return false
+	}
+	return u.User == nil
+}
+
+func renderAGUIConnectionFields(
+	t kit.Tokens,
+	mod *Module,
+	endpointSig, authHeaderSig, authTokenSig *ui.Signal[string],
+	hasSavedToken bool,
+	clearTokenSig *ui.Signal[bool],
+	onTest, onSubmit func(),
+) {
+	p := t.Palette
+	subSize := max(kit.CompactFontSize(t.UIFont)-1, kit.MicroFontMinSize)
+	handleEnter := func(k ui.TextKey) bool {
+		if k.Key == ui.KeyEnter && k.Mods == 0 && onSubmit != nil {
+			onSubmit()
+			return true
+		}
+		return false
+	}
+
+	ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+				kit.FieldLabel(t, t.T(i18n.KeyBotsAguiEndpoint))
+				ui.Spacer()
+				if onTest != nil {
+					actionChip(t, t.T(i18n.KeyBotsAguiTestModels), "Test AG-UI endpoint", chipNeutral, onTest)
+				}
+			})
+			epIn := ui.TextInput(endpointSig).Placeholder(t.T(i18n.KeyBotsAguiEndpointPlaceholder)).OnTextKey(handleEnter)
+			epIn.Label("AG-UI endpoint URL").Style(kit.InputAttrs(t, kit.ApplyTerminalFont(t.TerminalFont))...)
+			ui.Text(t.T(i18n.KeyBotsAguiEndpointHint)).Style(
+				kit.ApplyUIFont(t.UIFont), s.FontSize(subSize), s.TextColor(kit.Color(p.TextSub)),
+			)
+		})
+
+		ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+			kit.FieldLabel(t, t.T(i18n.KeyBotsAguiAuthHeader))
+			hdrIn := ui.TextInput(authHeaderSig).Placeholder("Authorization").OnTextKey(handleEnter)
+			hdrIn.Label("AG-UI auth header").Style(kit.InputAttrs(t, kit.ApplyTerminalFont(t.TerminalFont))...)
+		})
+
+		ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+				kit.FieldLabel(t, t.T(i18n.KeyBotsAguiAuthToken))
+				ui.Spacer()
+				if hasSavedToken && clearTokenSig != nil {
+					if clearTokenSig.Get() {
+						kit.Badge(kit.BadgeProps{Tokens: t, Text: t.T(i18n.KeyBotsAguiTokenWillClear), Tone: kit.BadgeWarning})
+					} else {
+						kit.Badge(kit.BadgeProps{Tokens: t, Text: t.T(i18n.KeyBotsAguiTokenSaved), Tone: kit.BadgeSuccess})
+						actionChip(t, t.T(i18n.KeyBotsAguiClearToken), "Clear AG-UI token", chipDanger, func() {
+							authTokenSig.Set("")
+							clearTokenSig.Set(true)
+						})
+					}
+				}
+			})
+			tokIn := ui.TextInput(authTokenSig).
+				Password(true).
+				Placeholder(t.T(i18n.KeyBotsAguiAuthTokenPlaceholder)).
+				OnTextKey(func(k ui.TextKey) bool {
+					if clearTokenSig != nil && clearTokenSig.Peek() {
+						clearTokenSig.Set(false)
+					}
+					return handleEnter(k)
+				})
+			tokIn.Label("AG-UI auth token").Style(kit.InputAttrs(t, kit.ApplyTerminalFont(t.TerminalFont))...)
+		})
+
+		if notice := strings.TrimSpace(mod.State.ModelsNotice.Get()); notice != "" {
+			ui.Text(notice).Style(
+				kit.ApplyUIFont(t.UIFont), s.FontSize(subSize), s.TextColor(kit.Color(p.TextSub)),
+			)
+		}
+	})
 }
 
 func clearTemplateDefaults(t kit.Tokens, templates []BotTemplate, draft *wizardDraftState) {

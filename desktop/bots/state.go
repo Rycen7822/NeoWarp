@@ -276,6 +276,11 @@ type BotSettingsData struct {
 	PiAgentDir           string
 	ClaudeConfigDir      string
 	GeminiDir            string
+	AGUIEndpoint         string
+	AGUIAuthHeader       string
+	AGUIHasAuthToken     bool
+	AGUIAuthToken        string
+	ClearAGUIAuthToken   bool
 	AllowWorkerApprovals bool
 	LookAroundEnabled    bool
 	LookAroundSchedule   string
@@ -394,10 +399,22 @@ type CreateBotRequest struct {
 	Agent          string
 	Model          string
 	Effort         string
+	AGUIEndpoint   string
+	AGUIAuthHeader string
+	AGUIAuthToken  string
 	TemplateID     string
 	Purpose        string
 	SelectedSkills []string
 	ImportSource   string
+}
+
+type BotModelsRequest struct {
+	Agent      string
+	BotID      string
+	Endpoint   string
+	AuthHeader string
+	AuthToken  string
+	Force      bool
 }
 
 type ScheduleUpsertRequest struct {
@@ -500,57 +517,59 @@ type BotActions interface {
 	RetryKickoff(botID string)
 	OpenDigestEntry(entry DigestEntry)
 	RequestBotModels(agent string)
+	RequestBotModelsWithProbe(req BotModelsRequest)
 	RefreshImportSources(customPath string)
 	BrowseFolder(title string, onPicked func(path string))
 }
 
 type CallbackActions struct {
-	OnSelectBot            func(botID string)
-	OnOpenBotHome          func(botID string)
-	OnOpenBotSettings      func(botID string)
-	OnOpenChat             func(botID, chatID string)
-	OnCreateChat           func(botID string)
-	OnDeleteChat           func(botID, chatID string)
-	OnRenameBot            func(botID, name string)
-	OnRenameChat           func(botID, chatID, title string)
-	OnOpenGroup            func(botID, groupID string)
-	OnOpenWorkerTerminal   func(botID, workerID string)
-	OnOpenWorkerDiff       func(botID, workerID string)
-	OnOpenNewBotWizard     func()
-	OnOpenChiefOfStaff     func()
-	OnToggleChiefOfStaff   func()
-	OnApproveNeed          func(botID, approvalID string)
-	OnDenyNeed             func(botID, approvalID string)
-	OnOpenNeed             func(row NeedRow)
-	OnApproveSkillProposal func(botID, proposalID string)
-	OnRejectSkillProposal  func(botID, proposalID string)
-	OnLoadWorkItemDetail   func(botID, itemID string)
-	OnReplyWorkItem        func(botID, itemID, answer string)
-	OnUpdateWorkItemStatus func(botID, itemID, status string, unsnooze bool)
-	OnSnoozeWorkItem       func(botID, itemID, duration string)
-	OnOpenLinkChip         func(botID string, chip ItemLinkChip)
-	OnStartUpNext          func(botID, suggestionID string)
-	OnDismissUpNext        func(botID, suggestionID string)
-	OnTriggerLookNow       func(botID string)
-	OnRunAutomationNow     func(botID, automationID string)
-	OnUpsertSchedule       func(req ScheduleUpsertRequest)
-	OnToggleSchedule       func(botID, triggerID string, enabled bool)
-	OnDeleteSchedule       func(botID, triggerID string)
-	OnOpenScheduleRun      func(botID, sessionID string)
-	OnSaveBotSettings      func(data BotSettingsData)
-	OnUndoMemoryEntry      func(botID, entryID string)
-	OnUpsertTool           func(req UpsertToolRequest)
-	OnConnectToolOAuth     func(botID, toolID string)
-	OnRemoveTool           func(botID, toolID string)
-	OnToggleBotPaused      func(botID string, paused bool)
-	OnDeleteBot            func(botID string)
-	OnDeleteBotWithOptions func(botID string, removeFiles bool)
-	OnCreateBot            func(req CreateBotRequest)
-	OnRetryKickoff         func(botID string)
-	OnOpenDigestEntry      func(entry DigestEntry)
-	OnRequestBotModels     func(agent string)
-	OnRefreshImportSources func(customPath string)
-	OnBrowseFolder         func(title string, onPicked func(path string))
+	OnSelectBot                 func(botID string)
+	OnOpenBotHome               func(botID string)
+	OnOpenBotSettings           func(botID string)
+	OnOpenChat                  func(botID, chatID string)
+	OnCreateChat                func(botID string)
+	OnDeleteChat                func(botID, chatID string)
+	OnRenameBot                 func(botID, name string)
+	OnRenameChat                func(botID, chatID, title string)
+	OnOpenGroup                 func(botID, groupID string)
+	OnOpenWorkerTerminal        func(botID, workerID string)
+	OnOpenWorkerDiff            func(botID, workerID string)
+	OnOpenNewBotWizard          func()
+	OnOpenChiefOfStaff          func()
+	OnToggleChiefOfStaff        func()
+	OnApproveNeed               func(botID, approvalID string)
+	OnDenyNeed                  func(botID, approvalID string)
+	OnOpenNeed                  func(row NeedRow)
+	OnApproveSkillProposal      func(botID, proposalID string)
+	OnRejectSkillProposal       func(botID, proposalID string)
+	OnLoadWorkItemDetail        func(botID, itemID string)
+	OnReplyWorkItem             func(botID, itemID, answer string)
+	OnUpdateWorkItemStatus      func(botID, itemID, status string, unsnooze bool)
+	OnSnoozeWorkItem            func(botID, itemID, duration string)
+	OnOpenLinkChip              func(botID string, chip ItemLinkChip)
+	OnStartUpNext               func(botID, suggestionID string)
+	OnDismissUpNext             func(botID, suggestionID string)
+	OnTriggerLookNow            func(botID string)
+	OnRunAutomationNow          func(botID, automationID string)
+	OnUpsertSchedule            func(req ScheduleUpsertRequest)
+	OnToggleSchedule            func(botID, triggerID string, enabled bool)
+	OnDeleteSchedule            func(botID, triggerID string)
+	OnOpenScheduleRun           func(botID, sessionID string)
+	OnSaveBotSettings           func(data BotSettingsData)
+	OnUndoMemoryEntry           func(botID, entryID string)
+	OnUpsertTool                func(req UpsertToolRequest)
+	OnConnectToolOAuth          func(botID, toolID string)
+	OnRemoveTool                func(botID, toolID string)
+	OnToggleBotPaused           func(botID string, paused bool)
+	OnDeleteBot                 func(botID string)
+	OnDeleteBotWithOptions      func(botID string, removeFiles bool)
+	OnCreateBot                 func(req CreateBotRequest)
+	OnRetryKickoff              func(botID string)
+	OnOpenDigestEntry           func(entry DigestEntry)
+	OnRequestBotModels          func(agent string)
+	OnRequestBotModelsWithProbe func(req BotModelsRequest)
+	OnRefreshImportSources      func(customPath string)
+	OnBrowseFolder              func(title string, onPicked func(path string))
 }
 
 func (a *CallbackActions) SelectBot(botID string) {
@@ -852,6 +871,14 @@ func (a *CallbackActions) RequestBotModels(agent string) {
 	}
 }
 
+func (a *CallbackActions) RequestBotModelsWithProbe(req BotModelsRequest) {
+	if a != nil && a.OnRequestBotModelsWithProbe != nil {
+		a.OnRequestBotModelsWithProbe(req)
+		return
+	}
+	a.RequestBotModels(req.Agent)
+}
+
 func (a *CallbackActions) RefreshImportSources(customPath string) {
 	if a != nil && a.OnRefreshImportSources != nil {
 		a.OnRefreshImportSources(customPath)
@@ -870,6 +897,9 @@ type wizardDraftState struct {
 	agent          *ui.Signal[string]
 	model          *ui.Signal[string]
 	effort         *ui.Signal[string]
+	aguiEndpoint   *ui.Signal[string]
+	aguiAuthHeader *ui.Signal[string]
+	aguiAuthToken  *ui.Signal[string]
 	purpose        *ui.Signal[string]
 	importPath     *ui.Signal[string]
 	err            *ui.Signal[string]
@@ -897,6 +927,7 @@ type State struct {
 	Models            *ui.Signal[[]BotModelOption]
 	ModelsAgent       *ui.Signal[string]
 	ModelsLoading     *ui.Signal[bool]
+	ModelsNotice      *ui.Signal[string]
 	WizardOpen        *ui.Signal[bool]
 	ImportSources     *ui.Signal[[]ImportSourceOption]
 	ImportPlan        *ui.Signal[*ImportPlanSummary]
@@ -1022,6 +1053,9 @@ func (s *State) ensureWizardDraft(templates []BotTemplate) *wizardDraftState {
 		agent:          ui.NewSignal("codex"),
 		model:          ui.NewSignal(""),
 		effort:         ui.NewSignal(""),
+		aguiEndpoint:   ui.NewSignal(""),
+		aguiAuthHeader: ui.NewSignal(""),
+		aguiAuthToken:  ui.NewSignal(""),
 		purpose:        ui.NewSignal(""),
 		importPath:     ui.NewSignal(""),
 		err:            ui.NewSignal(""),
@@ -1059,6 +1093,7 @@ func NewState() *State {
 		Models:            ui.NewSignalFunc[[]BotModelOption](nil, nil),
 		ModelsAgent:       ui.NewSignal(""),
 		ModelsLoading:     ui.NewSignal(false),
+		ModelsNotice:      ui.NewSignal(""),
 		WizardOpen:        ui.NewSignal(false),
 		ImportSources:     ui.NewSignalFunc[[]ImportSourceOption](nil, nil),
 		ImportPlan:        ui.NewSignal[*ImportPlanSummary](nil),
@@ -1204,7 +1239,7 @@ func bindView(tokens kit.Tokens, mod *Module) (kit.Tokens, *Module) {
 	return t, mod
 }
 
-var botAgentChoices = []string{"codex", "pi", "agy", "claude"}
+var botAgentChoices = []string{"codex", "pi", "agy", "claude", "agui"}
 
 type chipStyle int
 

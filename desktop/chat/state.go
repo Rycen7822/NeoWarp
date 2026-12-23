@@ -41,6 +41,8 @@ func CanonicalAgentID(id string) string {
 	switch norm {
 	case "antigravity":
 		return "agy"
+	case "ag-ui":
+		return "agui"
 	default:
 		return norm
 	}

@@ -11,6 +11,7 @@ type BotRecord struct {
 	Folder               string            `json:"folder"`
 	AllowWorkerApprovals bool              `json:"allow_worker_approvals"`
 	CLIHomeOverrides     map[string]string `json:"cli_home_overrides,omitempty"`
+	AGUIHasAuthToken     bool              `json:"agui_has_auth_token,omitempty"`
 	Paused               bool              `json:"paused"`
 	LookAroundEnabled    bool              `json:"look_around_enabled"`
 	TidyUpEnabled        bool              `json:"tidy_up_enabled"`
@@ -94,6 +95,7 @@ type BotCreateParams struct {
 	TidyUpEnabled        bool              `json:"tidy_up_enabled,omitempty"`
 	SkillLearningEnabled bool              `json:"skill_learning_enabled,omitempty"`
 	CLIHomeOverrides     map[string]string `json:"cli_home_overrides,omitempty"`
+	AGUIAuthToken        string            `json:"agui_auth_token,omitempty"`
 	TemplateID           string            `json:"template_id,omitempty"`
 	Soul                 string            `json:"soul,omitempty"`
 	SelectedSkills       []string          `json:"selected_skills,omitempty"`
@@ -114,6 +116,8 @@ type BotUpdateParams struct {
 	AllowWorkerApprovals *bool             `json:"allow_worker_approvals,omitempty"`
 	CLIHomeOverrides     map[string]string `json:"cli_home_overrides,omitempty"`
 	ReplaceCLIOverrides  bool              `json:"replace_cli_overrides,omitempty"`
+	AGUIAuthToken        string            `json:"agui_auth_token,omitempty"`
+	ClearAGUIAuthToken   bool              `json:"clear_agui_auth_token,omitempty"`
 	Paused               *bool             `json:"paused,omitempty"`
 	LookAroundEnabled    *bool             `json:"look_around_enabled,omitempty"`
 	TidyUpEnabled        *bool             `json:"tidy_up_enabled,omitempty"`

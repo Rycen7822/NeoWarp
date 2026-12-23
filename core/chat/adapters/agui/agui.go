@@ -155,8 +155,12 @@ func (a *Adapter) Open(_ context.Context, cfg adapters.SessionConfig) (adapters.
 }
 
 // ProbeModels queries GET <endpoint>/models without following redirects.
-func (a *Adapter) ProbeModels(ctx context.Context, _ catalog.Scope) (catalog.ProbeResult, error) {
+func (a *Adapter) ProbeModels(ctx context.Context, scope catalog.Scope) (catalog.ProbeResult, error) {
 	endpoint := strings.TrimSpace(a.Endpoint)
+	if acct := strings.TrimSpace(scope.AccountKey); strings.HasPrefix(strings.ToLower(acct), "http://") ||
+		strings.HasPrefix(strings.ToLower(acct), "https://") {
+		endpoint = acct
+	}
 	if err := validateEndpoint(endpoint); err != nil {
 		return catalog.ProbeResult{}, err
 	}

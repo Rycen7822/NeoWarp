@@ -108,7 +108,7 @@ type Entry struct {
 // without modifying local files and therefore requires 15-minute clock expiry.
 func ExpiresOnClock(agentKind string) bool {
 	switch agentKind {
-	case "codex", "pi", "opencode", "opencode2":
+	case "codex", "pi", "opencode", "opencode2", "agui":
 		return true
 	default:
 		return false

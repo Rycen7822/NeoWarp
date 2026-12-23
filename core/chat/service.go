@@ -38,6 +38,12 @@ type SessionLaunchOverrides struct {
 	Env          map[string]string
 }
 
+type ModelProbeOverrides struct {
+	Endpoint   string
+	AuthHeader string
+	AuthToken  string
+}
+
 type ServiceOptions struct {
 	DB                   *sql.DB
 	AttachmentsDir       string
@@ -47,6 +53,7 @@ type ServiceOptions struct {
 	CatalogProbe         catalog.Probe
 	RevertProvider       func(ctx context.Context, rec checkpoints.RewindRecord) (checkpoints.RewindProviderOutcome, error)
 	ResolveSessionLaunch func(ctx context.Context, sess chatjournal.Session, providerKind string) SessionLaunchOverrides
+	ResolveModelProbe    func(ctx context.Context, req ListModelsRequest) ModelProbeOverrides
 	ResolveMCPServers    func(ctx context.Context, sess chatjournal.Session, provider string) []adapters.MCPServerSpec
 	OnSessionClosed      func(sessionID string)
 	EmitWireEvent        func(sessionID string, event chatjournal.WireEvent)

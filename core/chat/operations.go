@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters"
+	"github.com/Rycen7822/NeoWarp/core/chat/adapters/agui"
 	"github.com/Rycen7822/NeoWarp/core/chat/attachments"
 	"github.com/Rycen7822/NeoWarp/core/chat/catalog"
 	"github.com/Rycen7822/NeoWarp/core/chat/checkpoints"
@@ -239,6 +240,10 @@ type ListModelsRequest struct {
 	WorkspaceID string `json:"workspace_id,omitempty"`
 	EnvID       string `json:"env_id,omitempty"`
 	WSLDistro   string `json:"wsl_distro,omitempty"`
+	BotID       string `json:"bot_id,omitempty"`
+	SessionID   string `json:"session_id,omitempty"`
+	AuthHeader  string `json:"auth_header,omitempty"`
+	AuthToken   string `json:"auth_token,omitempty"`
 }
 
 func (s *Service) withOpenSession(
@@ -1854,15 +1859,56 @@ func (s *Service) ListModels(ctx context.Context, req ListModelsRequest) (catalo
 	if scopeKey == "" {
 		scopeKey = agentKind
 	}
+	accountKey := strings.TrimSpace(req.AccountKey)
+	probe := s.effectiveCatalogProbe()
+	if CanonicalProvider(agentKind) == "agui" {
+		endpoint := accountKey
+		authHeader := strings.TrimSpace(req.AuthHeader)
+		authToken := strings.TrimSpace(req.AuthToken)
+		if s.opts.ResolveModelProbe != nil {
+			ov := s.opts.ResolveModelProbe(ctx, req)
+			savedEP := strings.TrimSpace(ov.Endpoint)
+			sameEndpoint := endpoint == "" || strings.EqualFold(endpoint, savedEP)
+			if endpoint == "" {
+				endpoint = savedEP
+			}
+			if authHeader == "" && sameEndpoint {
+				authHeader = strings.TrimSpace(ov.AuthHeader)
+			}
+			if authToken == "" && sameEndpoint {
+				authToken = strings.TrimSpace(ov.AuthToken)
+			}
+		}
+		if endpoint == "" {
+			endpoint = strings.TrimSpace(os.Getenv("NEOWARP_AGUI_URL"))
+		}
+		if authHeader == "" {
+			authHeader = strings.TrimSpace(os.Getenv("AGUI_AUTH_HEADER"))
+		}
+		if authToken == "" {
+			authToken = strings.TrimSpace(os.Getenv("AGUI_AUTH_TOKEN"))
+		}
+		if endpoint != "" {
+			accountKey = endpoint
+			if scopeKey == agentKind || scopeKey == "" {
+				scopeKey = "agui:" + endpoint
+			}
+			if s.opts.CatalogProbe == nil && s.opts.AdapterFactory == nil && s.opts.EnableLiveAdapters {
+				adp := &agui.Adapter{Endpoint: endpoint, AuthHeader: authHeader, AuthToken: authToken}
+				probe = catalog.ProbeFunc(func(pctx context.Context, pscope catalog.Scope) (catalog.ProbeResult, error) {
+					return adp.ProbeModels(pctx, pscope)
+				})
+			}
+		}
+	}
 	scopeKey = catalog.CanonicalScopeKey(scopeKey, wslDistro)
 	scope := catalog.Scope{
 		ScopeKey:   scopeKey,
-		AccountKey: strings.TrimSpace(req.AccountKey),
+		AccountKey: accountKey,
 		AgentKind:  agentKind,
 		WSLDistro:  wslDistro,
 		InputStamp: strings.TrimSpace(req.InputStamp),
 	}
-	probe := s.effectiveCatalogProbe()
 	entry, err := s.catalog.GetOrProbe(ctx, scope, probe)
 	if err != nil {
 		if errors.Is(err, catalog.ErrInvalidArgument) && probe == nil {

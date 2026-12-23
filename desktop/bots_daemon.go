@@ -255,15 +255,24 @@ func (a *shellDaemonBotActions) runCreateBot(
 				break
 			}
 		} else {
+			overrides := map[string]string{}
+			if ep := strings.TrimSpace(req.AGUIEndpoint); ep != "" {
+				overrides["agui"] = ep
+			}
+			if hdr := strings.TrimSpace(req.AGUIAuthHeader); hdr != "" {
+				overrides["agui_auth_header"] = hdr
+			}
 			params := rpcv1.BotCreateParams{
-				Slug:           slug,
-				Name:           strings.TrimSpace(req.Name),
-				Agent:          agent,
-				Model:          strings.TrimSpace(req.Model),
-				Effort:         strings.TrimSpace(req.Effort),
-				TemplateID:     templateID,
-				Soul:           strings.TrimSpace(req.Purpose),
-				SelectedSkills: append([]string(nil), req.SelectedSkills...),
+				Slug:             slug,
+				Name:             strings.TrimSpace(req.Name),
+				Agent:            agent,
+				Model:            strings.TrimSpace(req.Model),
+				Effort:           strings.TrimSpace(req.Effort),
+				CLIHomeOverrides: overrides,
+				AGUIAuthToken:    strings.TrimSpace(req.AGUIAuthToken),
+				TemplateID:       templateID,
+				Soul:             strings.TrimSpace(req.Purpose),
+				SelectedSkills:   append([]string(nil), req.SelectedSkills...),
 			}
 			createErr = client.Call(ctx, rpcv1.MethodBotCreate, params, &created)
 			if createErr == nil {
@@ -449,6 +458,12 @@ func (a *shellDaemonBotActions) SaveBotSettings(data botsui.BotSettingsData) {
 		if v := strings.TrimSpace(data.GeminiDir); v != "" {
 			overrides["agy"] = v
 		}
+		if v := strings.TrimSpace(data.AGUIEndpoint); v != "" {
+			overrides["agui"] = v
+		}
+		if v := strings.TrimSpace(data.AGUIAuthHeader); v != "" {
+			overrides["agui_auth_header"] = v
+		}
 		name := strings.TrimSpace(data.Name)
 		agent := strings.TrimSpace(data.Agent)
 		model := strings.TrimSpace(data.Model)
@@ -467,6 +482,8 @@ func (a *shellDaemonBotActions) SaveBotSettings(data botsui.BotSettingsData) {
 			SkillLearningEnabled: &data.SkillLearningEnabled,
 			CLIHomeOverrides:     overrides,
 			ReplaceCLIOverrides:  true,
+			AGUIAuthToken:        strings.TrimSpace(data.AGUIAuthToken),
+			ClearAGUIAuthToken:   data.ClearAGUIAuthToken,
 			Paused:               &data.Paused,
 		}
 		var updated rpcv1.BotRecord
@@ -1043,10 +1060,23 @@ func (a *shellDaemonBotActions) RemoveTool(botID, toolID string) {
 }
 
 func (a *shellDaemonBotActions) RequestBotModels(agent string) {
+	req := botsui.BotModelsRequest{Agent: agent}
+	if strings.EqualFold(strings.TrimSpace(agent), "agui") {
+		if mod := a.sh.wb.ade.BotsModule(); mod != nil {
+			if st := mod.State.Settings.Peek(); st.BotID != "" {
+				req.BotID = st.BotID
+				req.Endpoint = strings.TrimSpace(st.AGUIEndpoint)
+			}
+		}
+	}
+	a.RequestBotModelsWithProbe(req)
+}
+
+func (a *shellDaemonBotActions) RequestBotModelsWithProbe(req botsui.BotModelsRequest) {
 	if !a.ready() {
 		return
 	}
-	cleanAgent := strings.ToLower(strings.TrimSpace(agent))
+	cleanAgent := strings.ToLower(strings.TrimSpace(req.Agent))
 	if cleanAgent == "" {
 		cleanAgent = "codex"
 	}
@@ -1056,6 +1086,7 @@ func (a *shellDaemonBotActions) RequestBotModels(agent string) {
 		}
 		mod.State.ModelsAgent.Set(cleanAgent)
 		mod.State.ModelsLoading.Set(true)
+		mod.State.ModelsNotice.Set("")
 	})
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -1065,21 +1096,43 @@ func (a *shellDaemonBotActions) RequestBotModels(agent string) {
 			a.postBotsUI(nil, func(mod *botsui.Module) {
 				if mod.State.ModelsAgent.Peek() == cleanAgent {
 					mod.State.ModelsLoading.Set(false)
+					if cleanAgent == "agui" {
+						mod.State.ModelsNotice.Set(err.Error())
+					}
 				}
 			})
 			return
 		}
-		var entry catalog.Entry
-		callErr := client.Call(ctx, rpcv1.MethodChatModelsList, map[string]any{
+		params := map[string]any{
 			"scope_key":  cleanAgent,
 			"agent_kind": cleanAgent,
-		}, &entry)
+		}
+		if bid := strings.TrimSpace(req.BotID); bid != "" {
+			params["bot_id"] = bid
+		}
+		if ep := strings.TrimSpace(req.Endpoint); ep != "" {
+			params["account_key"] = ep
+		}
+		if hdr := strings.TrimSpace(req.AuthHeader); hdr != "" {
+			params["auth_header"] = hdr
+		}
+		if tok := strings.TrimSpace(req.AuthToken); tok != "" {
+			params["auth_token"] = tok
+		}
+		if req.Force {
+			params["input_stamp"] = fmt.Sprintf("probe-%d", time.Now().UnixNano())
+		}
+		var entry catalog.Entry
+		callErr := client.Call(ctx, rpcv1.MethodChatModelsList, params, &entry)
 		a.postBotsUI(nil, func(mod *botsui.Module) {
 			if mod.State.ModelsAgent.Peek() != cleanAgent {
 				return
 			}
 			mod.State.ModelsLoading.Set(false)
 			if callErr != nil {
+				if cleanAgent == "agui" {
+					mod.State.ModelsNotice.Set(callErr.Error())
+				}
 				return
 			}
 			opts := make([]botsui.BotModelOption, 0, len(entry.Models))
@@ -1095,6 +1148,18 @@ func (a *shellDaemonBotActions) RequestBotModels(agent string) {
 				})
 			}
 			mod.State.Models.Set(opts)
+			if cleanAgent == "agui" {
+				switch {
+				case len(opts) > 0:
+					mod.State.ModelsNotice.Set(a.sh.Tf(i18n.KeyBotsAguiProbeConnectedN, len(opts)))
+				case entry.UnavailableReason == "unsupported" || entry.UnavailableReason == "empty":
+					mod.State.ModelsNotice.Set(a.sh.T(i18n.KeyBotsAguiProbeUnsupported))
+				case entry.UnavailableReason == "signedOut":
+					mod.State.ModelsNotice.Set(a.sh.T(i18n.KeyBotsAguiProbeSignedOut))
+				case strings.TrimSpace(entry.ErrorDetail) != "":
+					mod.State.ModelsNotice.Set(strings.TrimSpace(entry.ErrorDetail))
+				}
+			}
 		})
 	}()
 }
@@ -2172,6 +2237,9 @@ func buildBotSettingsData(b rpcv1.BotRecord, details daemonBotDetails) botsui.Bo
 		PiAgentDir:           b.CLIHomeOverrides["pi"],
 		ClaudeConfigDir:      b.CLIHomeOverrides["claude"],
 		GeminiDir:            b.CLIHomeOverrides["agy"],
+		AGUIEndpoint:         b.CLIHomeOverrides["agui"],
+		AGUIAuthHeader:       b.CLIHomeOverrides["agui_auth_header"],
+		AGUIHasAuthToken:     b.AGUIHasAuthToken,
 		AllowWorkerApprovals: b.AllowWorkerApprovals,
 		LookAroundEnabled:    b.LookAroundEnabled,
 		TidyUpEnabled:        b.TidyUpEnabled,

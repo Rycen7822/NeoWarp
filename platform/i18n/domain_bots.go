@@ -239,6 +239,21 @@ const (
 	KeyBotsToolSaved                 Key = "bots.tool_saved"
 	KeyBotsToolRemoved               Key = "bots.tool_removed"
 	KeyBotsLookAroundFoundN          Key = "bots.look_around_found_n"
+	KeyBotsAguiEndpoint              Key = "bots.agui_endpoint"
+	KeyBotsAguiEndpointPlaceholder   Key = "bots.agui_endpoint_placeholder"
+	KeyBotsAguiEndpointHint          Key = "bots.agui_endpoint_hint"
+	KeyBotsAguiEndpointRequired      Key = "bots.agui_endpoint_required"
+	KeyBotsAguiAuthHeader            Key = "bots.agui_auth_header"
+	KeyBotsAguiAuthToken             Key = "bots.agui_auth_token"
+	KeyBotsAguiAuthTokenPlaceholder  Key = "bots.agui_auth_token_placeholder"
+	KeyBotsAguiTokenSaved            Key = "bots.agui_token_saved"
+	KeyBotsAguiClearToken            Key = "bots.agui_clear_token"
+	KeyBotsAguiTokenWillClear        Key = "bots.agui_token_will_clear"
+	KeyBotsAguiTestModels            Key = "bots.agui_test_models"
+	KeyBotsAguiProbeUnsupported      Key = "bots.agui_probe_unsupported"
+	KeyBotsAguiProbeSignedOut        Key = "bots.agui_probe_signed_out"
+	KeyBotsAguiProbeConnectedN       Key = "bots.agui_probe_connected_n"
+	KeyBotsSaveAgent                 Key = "bots.save_agent"
 )
 
 func init() {
@@ -498,5 +513,26 @@ func init() {
 		KeyBotsToolSaved:               {en: "MCP tool saved.", zh: "MCP 工具已保存。"},
 		KeyBotsToolRemoved:             {en: "MCP tool removed.", zh: "已移除 MCP 工具。"},
 		KeyBotsLookAroundFoundN:        {en: "Scan complete: %d new suggestion(s).", zh: "巡检完成：新增 %d 条建议。"},
+		KeyBotsAguiEndpoint:            {en: "AG-UI endpoint URL", zh: "AG-UI 服务端点 URL"},
+		KeyBotsAguiEndpointPlaceholder: {en: "http://127.0.0.1:8000/agui", zh: "http://127.0.0.1:8000/agui"},
+		KeyBotsAguiEndpointHint:        {en: "HTTP(S) endpoint implementing the AG-UI POST + SSE protocol.", zh: "实现 AG-UI POST + SSE 协议的 HTTP(S) 服务地址。"},
+		KeyBotsAguiEndpointRequired: {
+			en: "Enter a valid http:// or https:// AG-UI endpoint URL (without credentials in URL).",
+			zh: "请输入有效的 http:// 或 https:// AG-UI 端点地址（URL 中不可包含账号密码）。",
+		},
+		KeyBotsAguiAuthHeader:           {en: "Auth header (optional)", zh: "认证请求头（可选）"},
+		KeyBotsAguiAuthToken:            {en: "Auth token (optional)", zh: "认证令牌（可选）"},
+		KeyBotsAguiAuthTokenPlaceholder: {en: "Stored in OS keystore; leave blank to keep current", zh: "加密存入系统凭据库；留空保持不变"},
+		KeyBotsAguiTokenSaved:           {en: "Token saved in keystore", zh: "令牌已加密保存"},
+		KeyBotsAguiClearToken:           {en: "Clear token", zh: "清除令牌"},
+		KeyBotsAguiTokenWillClear:       {en: "Saved token will be removed on save", zh: "保存时将清除已保存令牌"},
+		KeyBotsAguiTestModels:           {en: "Test & load models", zh: "测试连接并拉取模型"},
+		KeyBotsAguiProbeUnsupported: {
+			en: "Server does not expose /models; leave Model blank or enter one manually.",
+			zh: "服务端未提供 /models 接口；可留空使用默认模型或手动填写模型名。",
+		},
+		KeyBotsAguiProbeSignedOut:  {en: "Authentication failed (HTTP 401/403). Check auth header and token.", zh: "认证失败（HTTP 401/403），请检查认证请求头与令牌。"},
+		KeyBotsAguiProbeConnectedN: {en: "Loaded %d model(s) from AG-UI endpoint", zh: "已从 AG-UI 端点加载 %d 个模型"},
+		KeyBotsSaveAgent:           {en: "Save agent settings", zh: "保存智能体设置"},
 	})
 }

@@ -1600,6 +1600,8 @@ func agentIconName(agentID string) string {
 		return icons.ProviderClaude
 	case "agy":
 		return icons.ProviderAntigravity
+	case "agui":
+		return icons.Globe
 	default:
 		return icons.Agent
 	}
@@ -2635,7 +2637,11 @@ func renderModelPickerPopover(
 			ui.Dynamic(func() {
 				dynCT := dockChatTokensGet(t, state)
 				curTab := browsingAgent.Get()
-				for _, ag := range DefaultAgentChoices() {
+				choices := DefaultAgentChoices()
+				if curTab == "agui" || CanonicalAgentID(state.AgentID.Get()) == "agui" {
+					choices = append(choices, "agui")
+				}
+				for _, ag := range choices {
 					agentID := CanonicalAgentID(ag)
 					active := agentID == curTab
 					fg := dynCT.MutedInk

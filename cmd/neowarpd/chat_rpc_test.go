@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Rycen7822/NeoWarp/core/bots/relay"
 	"github.com/Rycen7822/NeoWarp/core/chat"
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters"
 	"github.com/Rycen7822/NeoWarp/core/chat/attachments"
@@ -1401,6 +1402,210 @@ func TestChatLiveAGUIDispatchEndToEnd(t *testing.T) {
 	reqMu.Unlock()
 	if auth != authToken || userText != "ping agui" || !strings.Contains(assistantPayload, "Hello from AG-UI!") {
 		t.Fatalf("unexpected round-trip state: auth=%q userText=%q payload=%q", auth, userText, assistantPayload)
+	}
+}
+
+type testAGUIMemSealer struct{}
+
+func (testAGUIMemSealer) Available() bool                 { return true }
+func (testAGUIMemSealer) Seal(p []byte) ([]byte, error)   { return append([]byte("S:"), p...), nil }
+func (testAGUIMemSealer) Unseal(c []byte) ([]byte, error) { return append([]byte(nil), c[2:]...), nil }
+
+func TestBotAGUICreateSealedCredentialProbeAndLiveChatEndToEnd(t *testing.T) {
+	const authHeader = "X-Bot-AGUI-Key"
+	const authToken = "agui-sealed-bot-secret-99"
+
+	var mu sync.Mutex
+	var gotModelsAuth, gotRunAuth, gotUserText string
+	var otherHostAuth string
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/models") {
+			mu.Lock()
+			gotModelsAuth = r.Header.Get(authHeader)
+			mu.Unlock()
+			if r.Header.Get(authHeader) != authToken {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"defaultModel":"bot-agui-v2","models":[{"id":"bot-agui-v2","displayName":"Bot AG-UI v2"}]}`))
+			return
+		}
+		var body struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content any    `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		mu.Lock()
+		gotRunAuth = r.Header.Get(authHeader)
+		for i := len(body.Messages) - 1; i >= 0; i-- {
+			if body.Messages[i].Role == "user" {
+				if s, ok := body.Messages[i].Content.(string); ok {
+					gotUserText = s
+				}
+				break
+			}
+		}
+		mu.Unlock()
+		if r.Header.Get(authHeader) != authToken {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		writeAGUISSEEvent(w, map[string]any{"type": "RUN_STARTED", "threadId": "th-bot", "runId": "run-bot"})
+		writeAGUISSEEvent(w, map[string]any{"type": "TEXT_MESSAGE_START", "messageId": "m1", "role": "assistant"})
+		writeAGUISSEEvent(w, map[string]any{"type": "TEXT_MESSAGE_CONTENT", "messageId": "m1", "delta": "Bot AG-UI reply!"})
+		writeAGUISSEEvent(w, map[string]any{"type": "TEXT_MESSAGE_END", "messageId": "m1"})
+		writeAGUISSEEvent(w, map[string]any{"type": "RUN_FINISHED", "threadId": "th-bot", "runId": "run-bot"})
+	}))
+	defer srv.Close()
+
+	otherSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		otherHostAuth = r.Header.Get(authHeader)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"defaultModel":"other-v1","models":[{"id":"other-v1","displayName":"Other"}]}`))
+	}))
+	defer otherSrv.Close()
+
+	t.Setenv("NEOWARP_AGUI_URL", "")
+	t.Setenv("AGUI_AUTH_HEADER", "")
+	t.Setenv("AGUI_AUTH_TOKEN", "")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	dataDir := t.TempDir()
+	credStore := relay.NewCredentialStore(dataDir, testAGUIMemSealer{})
+	d, err := newDaemonWithOptions(
+		ctx,
+		Config{Stdio: true, DataDir: dataDir, IdleTimeout: 0},
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+		cancel,
+		daemonOptions{
+			EnableLiveAdapters: true,
+			RelayConfig:        &relay.RelayConfig{Store: credStore},
+		},
+	)
+	if err != nil {
+		t.Fatalf("newDaemonWithOptions: %v", err)
+	}
+	defer d.Close()
+
+	cli := attachTestIPCClient(t, ctx, d, nil)
+
+	if err := cli.Call(ctx, rpcv1.MethodBotCreate, rpcv1.BotCreateParams{
+		Slug:             "bad-agui",
+		Name:             "Bad AG-UI",
+		Agent:            "agui",
+		CLIHomeOverrides: map[string]string{"agui": "https://user:pass@example.com/agui"},
+	}, nil); err == nil {
+		t.Fatal("expected bot.create to reject URL with embedded credentials")
+	}
+
+	var created rpcv1.BotRecord
+	if err := cli.Call(ctx, rpcv1.MethodBotCreate, rpcv1.BotCreateParams{
+		Slug:  "remote-agui",
+		Name:  "Remote AG-UI",
+		Agent: "agui",
+		CLIHomeOverrides: map[string]string{
+			"agui":             srv.URL,
+			"agui_auth_header": authHeader,
+		},
+		AGUIAuthToken: authToken,
+	}, &created); err != nil {
+		t.Fatalf("bot.create(agui): %v", err)
+	}
+	if !created.AGUIHasAuthToken {
+		t.Fatalf("expected AGUIHasAuthToken=true, got %+v", created)
+	}
+	rawBotJSON, err := os.ReadFile(filepath.Join(created.Folder, "bot.json"))
+	if err != nil {
+		t.Fatalf("read bot.json: %v", err)
+	}
+	if strings.Contains(string(rawBotJSON), authToken) {
+		t.Fatalf("bot.json must never store plaintext AG-UI auth token: %s", string(rawBotJSON))
+	}
+
+	var models catalog.Entry
+	if err := cli.Call(ctx, rpcv1.MethodChatModelsList, map[string]any{
+		"agent_kind": "agui",
+		"bot_id":     created.ID,
+	}, &models); err != nil {
+		t.Fatalf("chat.models.list(bot_id): %v", err)
+	}
+	if models.DefaultModel != "bot-agui-v2" || len(models.Models) != 1 {
+		t.Fatalf("unexpected bot AG-UI models: %+v", models)
+	}
+
+	var otherModels catalog.Entry
+	if err := cli.Call(ctx, rpcv1.MethodChatModelsList, map[string]any{
+		"agent_kind":  "agui",
+		"bot_id":      created.ID,
+		"account_key": otherSrv.URL,
+		"input_stamp": "other-host",
+	}, &otherModels); err != nil {
+		t.Fatalf("chat.models.list(other host): %v", err)
+	}
+	mu.Lock()
+	leakedAuth := otherHostAuth
+	mAuth := gotModelsAuth
+	mu.Unlock()
+	if leakedAuth != "" {
+		t.Fatalf("saved AG-UI token must never be forwarded to a different endpoint URL, got %q", leakedAuth)
+	}
+	if mAuth != authToken {
+		t.Fatalf("expected /models auth %q, got %q", authToken, mAuth)
+	}
+
+	var sessRec rpcv1.BotSessionRecord
+	if err := cli.Call(ctx, rpcv1.MethodBotSessionCreate, rpcv1.BotSessionCreateParams{
+		BotID:        created.ID,
+		ChatID:       "default",
+		WorkspaceDir: created.Folder,
+		IsHome:       true,
+	}, &sessRec); err != nil {
+		t.Fatalf("bot.session.create: %v", err)
+	}
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionSend, map[string]any{
+		"session_id": sessRec.SessionID,
+		"message_id": "m-bot-agui-1",
+		"text":       "hello bot agui",
+	}, nil); err != nil {
+		t.Fatalf("chat.session.send: %v", err)
+	}
+	waitUntil(t, 3*time.Second, "bot agui reply persisted", func() bool {
+		var page chatjournal.HistoryPage
+		if cli.Call(ctx, rpcv1.MethodChatHistoryPage, map[string]any{"session_id": sessRec.SessionID}, &page) != nil {
+			return false
+		}
+		for _, it := range page.Items {
+			if it.Role == "assistant" && strings.Contains(it.PayloadJSON, "Bot AG-UI reply!") {
+				return true
+			}
+		}
+		return false
+	})
+	mu.Lock()
+	rAuth := gotRunAuth
+	uText := gotUserText
+	mu.Unlock()
+	if rAuth != authToken || uText != "hello bot agui" {
+		t.Fatalf("unexpected bot AG-UI run state: auth=%q text=%q", rAuth, uText)
+	}
+
+	var updated rpcv1.BotRecord
+	if err := cli.Call(ctx, rpcv1.MethodBotUpdate, rpcv1.BotUpdateParams{
+		BotID:              created.ID,
+		ClearAGUIAuthToken: true,
+	}, &updated); err != nil {
+		t.Fatalf("bot.update(clear token): %v", err)
+	}
+	if updated.AGUIHasAuthToken {
+		t.Fatalf("expected AGUIHasAuthToken=false after ClearAGUIAuthToken, got %+v", updated)
 	}
 }
 

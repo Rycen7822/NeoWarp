@@ -260,6 +260,14 @@ func (s *Service) CreateBot(ctx context.Context, params rpcv1.BotCreateParams) (
 	if err != nil {
 		return bots.Bot{}, err
 	}
+	if err := validateAGUIOverrides(params.Agent, params.CLIHomeOverrides); err != nil {
+		return bots.Bot{}, err
+	}
+	if strings.TrimSpace(params.AGUIAuthToken) != "" {
+		if err := ValidateAGUIEndpoint(params.CLIHomeOverrides[AGUIEndpointOverrideKey]); err != nil {
+			return bots.Bot{}, err
+		}
+	}
 	bot, err := s.manager.Create(ctx, bots.CreateRequest{
 		Slug:                 params.Slug,
 		Name:                 params.Name,
@@ -278,12 +286,25 @@ func (s *Service) CreateBot(ctx context.Context, params rpcv1.BotCreateParams) (
 	if err != nil {
 		return bots.Bot{}, err
 	}
+	if tok := strings.TrimSpace(params.AGUIAuthToken); tok != "" {
+		if err := s.saveAGUICredential(
+			bot.Folder,
+			bot.CLIHomeOverrides[AGUIEndpointOverrideKey],
+			effectiveAGUIAuthHeader(bot.CLIHomeOverrides),
+			tok,
+		); err != nil {
+			_ = s.manager.Delete(ctx, bot.ID, true)
+			return bots.Bot{}, err
+		}
+	}
 	if len(skills) > 0 {
 		if err := home.InstallStarterSkills(bot.Folder, skills); err != nil {
+			s.deleteAGUICredential(bot.Folder)
 			_ = s.manager.Delete(ctx, bot.ID, true)
 			return bots.Bot{}, err
 		}
 		if _, err := s.manager.SyncSkills(ctx, bot.ID, ""); err != nil {
+			s.deleteAGUICredential(bot.Folder)
 			_ = s.manager.Delete(ctx, bot.ID, true)
 			return bots.Bot{}, err
 		}
@@ -310,7 +331,27 @@ func (s *Service) UpdateBot(ctx context.Context, params rpcv1.BotUpdateParams) (
 	if strings.TrimSpace(params.BotID) == "" {
 		return bots.Bot{}, fmt.Errorf("%w: bot_id is required", ErrInvalidArgument)
 	}
-	return s.manager.Update(ctx, params.BotID, bots.UpdateRequest{
+	prev, err := s.manager.Get(ctx, params.BotID)
+	if err != nil {
+		return bots.Bot{}, err
+	}
+	nextAgent := prev.Agent
+	if params.Agent != nil {
+		nextAgent = strings.TrimSpace(*params.Agent)
+	}
+	mergedOverrides := mergeOverridesForValidation(prev.CLIHomeOverrides, params.CLIHomeOverrides, params.ReplaceCLIOverrides)
+	if err := validateAGUIOverrides(nextAgent, mergedOverrides); err != nil {
+		return bots.Bot{}, err
+	}
+	prevEndpoint := strings.TrimSpace(prev.CLIHomeOverrides[AGUIEndpointOverrideKey])
+	nextEndpoint := strings.TrimSpace(mergedOverrides[AGUIEndpointOverrideKey])
+	newToken := strings.TrimSpace(params.AGUIAuthToken)
+	if newToken != "" {
+		if err := ValidateAGUIEndpoint(nextEndpoint); err != nil {
+			return bots.Bot{}, err
+		}
+	}
+	updated, err := s.manager.Update(ctx, params.BotID, bots.UpdateRequest{
 		Name:                 params.Name,
 		Agent:                params.Agent,
 		Model:                params.Model,
@@ -324,6 +365,26 @@ func (s *Service) UpdateBot(ctx context.Context, params rpcv1.BotUpdateParams) (
 		TidyUpEnabled:        params.TidyUpEnabled,
 		SkillLearningEnabled: params.SkillLearningEnabled,
 	})
+	if err != nil {
+		return bots.Bot{}, err
+	}
+	switch {
+	case params.ClearAGUIAuthToken:
+		s.deleteAGUICredential(updated.Folder)
+	case newToken != "":
+		if err := s.saveAGUICredential(updated.Folder, nextEndpoint, effectiveAGUIAuthHeader(updated.CLIHomeOverrides), newToken); err != nil {
+			return bots.Bot{}, err
+		}
+	case prevEndpoint != nextEndpoint:
+		s.deleteAGUICredential(updated.Folder)
+	case effectiveAGUIAuthHeader(prev.CLIHomeOverrides) != effectiveAGUIAuthHeader(updated.CLIHomeOverrides):
+		if _, _, curTok := s.ResolveAGUICredentials(prev); curTok != "" && nextEndpoint != "" {
+			if err := s.saveAGUICredential(updated.Folder, nextEndpoint, effectiveAGUIAuthHeader(updated.CLIHomeOverrides), curTok); err != nil {
+				return bots.Bot{}, err
+			}
+		}
+	}
+	return updated, nil
 }
 
 func (s *Service) DeleteBot(ctx context.Context, botID string, removeFiles bool) (string, error) {
@@ -336,6 +397,9 @@ func (s *Service) DeleteBot(ctx context.Context, botID string, removeFiles bool)
 	}
 	s.relay.Revoke(bot.ID)
 	s.relay.RevokeHostMCP(bot.ID)
+	if s.credStore != nil && strings.TrimSpace(bot.Folder) != "" {
+		_ = s.credStore.ForgetBot(bot.Folder)
+	}
 	s.relayMu.Lock()
 	delete(s.relayOwners, bot.ID)
 	s.relayMu.Unlock()

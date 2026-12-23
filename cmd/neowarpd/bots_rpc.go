@@ -107,10 +107,10 @@ func (d *Daemon) withBotsService(ctx context.Context, fn func(*botsservice.Servi
 
 func (d *Daemon) registerBotsMethods() {
 	withBots := d.withBotsService
-	d.registerActiveBot(rpcv1.MethodBotCreate, rpcHandler(withBots, (*botsservice.Service).CreateBot))
+	d.registerActiveBot(rpcv1.MethodBotCreate, d.handleBotCreate)
 	d.server.Register(rpcv1.MethodBotList, d.handleBotList)
 	d.server.Register(rpcv1.MethodBotGet, d.handleBotGet)
-	d.registerActiveBot(rpcv1.MethodBotUpdate, rpcHandler(withBots, (*botsservice.Service).UpdateBot))
+	d.registerActiveBot(rpcv1.MethodBotUpdate, d.handleBotUpdate)
 	d.registerActiveBot(rpcv1.MethodBotDelete, d.handleBotDelete)
 	d.registerActiveBot(rpcv1.MethodBotSessionCreate, d.handleBotSessionCreate)
 	d.server.Register(rpcv1.MethodBotSessionList, rpcOptWrapHandler(withBots, "sessions", (*botsservice.Service).ListSessions))
@@ -236,6 +236,57 @@ func (d *Daemon) handleBotRuntimeKeepAlive(_ context.Context, raw json.RawMessag
 	return map[string]any{"keep_alive": params.KeepAlive}, nil
 }
 
+func botRecordFromBot(svc *botsservice.Service, b bots.Bot, needs, running int) rpcv1.BotRecord {
+	return rpcv1.BotRecord{
+		ID:                   b.ID,
+		Slug:                 b.Slug,
+		Name:                 b.Name,
+		Agent:                b.Agent,
+		Model:                b.Model,
+		Effort:               b.Effort,
+		PermissionMode:       b.PermissionMode,
+		Folder:               b.Folder,
+		AllowWorkerApprovals: b.AllowWorkerApprovals,
+		CLIHomeOverrides:     b.CLIHomeOverrides,
+		AGUIHasAuthToken:     svc != nil && svc.AGUIHasAuthToken(b),
+		Paused:               b.Paused,
+		LookAroundEnabled:    b.LookAroundEnabled,
+		TidyUpEnabled:        b.TidyUpEnabled,
+		SkillLearningEnabled: b.SkillLearningEnabled,
+		TemplateID:           b.TemplateID,
+		NeedsYouCount:        needs,
+		RunningCount:         running,
+	}
+}
+
+func (d *Daemon) handleBotCreate(ctx context.Context, raw json.RawMessage) (any, error) {
+	params, err := decodeParams[rpcv1.BotCreateParams](raw)
+	if err != nil {
+		return nil, err
+	}
+	return d.withBotsService(ctx, func(svc *botsservice.Service) (any, error) {
+		b, err := svc.CreateBot(ctx, params)
+		if err != nil {
+			return nil, err
+		}
+		return botRecordFromBot(svc, b, 0, 0), nil
+	})
+}
+
+func (d *Daemon) handleBotUpdate(ctx context.Context, raw json.RawMessage) (any, error) {
+	params, err := decodeParams[rpcv1.BotUpdateParams](raw)
+	if err != nil {
+		return nil, err
+	}
+	return d.withBotsService(ctx, func(svc *botsservice.Service) (any, error) {
+		b, err := svc.UpdateBot(ctx, params)
+		if err != nil {
+			return nil, err
+		}
+		return botRecordFromBot(svc, b, 0, 0), nil
+	})
+}
+
 func (d *Daemon) handleBotList(ctx context.Context, _ json.RawMessage) (any, error) {
 	return d.withBotsService(ctx, func(svc *botsservice.Service) (any, error) {
 		list, err := svc.ListBots(ctx)
@@ -245,25 +296,7 @@ func (d *Daemon) handleBotList(ctx context.Context, _ json.RawMessage) (any, err
 		needsByBot, runningByBot := d.botLiveBadgeCounts(ctx)
 		records := make([]rpcv1.BotRecord, 0, len(list))
 		for _, b := range list {
-			records = append(records, rpcv1.BotRecord{
-				ID:                   b.ID,
-				Slug:                 b.Slug,
-				Name:                 b.Name,
-				Agent:                b.Agent,
-				Model:                b.Model,
-				Effort:               b.Effort,
-				PermissionMode:       b.PermissionMode,
-				Folder:               b.Folder,
-				AllowWorkerApprovals: b.AllowWorkerApprovals,
-				CLIHomeOverrides:     b.CLIHomeOverrides,
-				Paused:               b.Paused,
-				LookAroundEnabled:    b.LookAroundEnabled,
-				TidyUpEnabled:        b.TidyUpEnabled,
-				SkillLearningEnabled: b.SkillLearningEnabled,
-				TemplateID:           b.TemplateID,
-				NeedsYouCount:        needsByBot[b.ID],
-				RunningCount:         runningByBot[b.ID],
-			})
+			records = append(records, botRecordFromBot(svc, b, needsByBot[b.ID], runningByBot[b.ID]))
 		}
 		return map[string]any{"bots": records, "suspended": d.botsSuspended.Load()}, nil
 	})
@@ -372,7 +405,11 @@ func (d *Daemon) handleBotGet(ctx context.Context, raw json.RawMessage) (any, er
 		return nil, err
 	}
 	return d.withBotsService(ctx, func(svc *botsservice.Service) (any, error) {
-		return svc.GetBot(ctx, params.BotID)
+		b, err := svc.GetBot(ctx, params.BotID)
+		if err != nil {
+			return nil, err
+		}
+		return botRecordFromBot(svc, b, 0, 0), nil
 	})
 }
 

@@ -23,8 +23,13 @@ func SettingsView(props SettingsProps) ui.Element {
 
 	initData := mod.State.Settings.Peek()
 	nameSig := ui.NewSignal(initData.Name)
+	agentSig := ui.NewSignal(initData.Agent)
 	modelSig := ui.NewSignal(initData.Model)
 	effortSig := ui.NewSignal(initData.Effort)
+	aguiEndpointSig := ui.NewSignal(initData.AGUIEndpoint)
+	aguiHeaderSig := ui.NewSignal(initData.AGUIAuthHeader)
+	aguiTokenSig := ui.NewSignal("")
+	aguiClearTokenSig := ui.NewSignal(false)
 	codexSig := ui.NewSignal(initData.CodexHome)
 	piSig := ui.NewSignal(initData.PiAgentDir)
 	claudeSig := ui.NewSignal(initData.ClaudeConfigDir)
@@ -35,8 +40,13 @@ func SettingsView(props SettingsProps) ui.Element {
 
 	resetDrafts := func(data BotSettingsData) {
 		nameSig.Set(data.Name)
+		agentSig.Set(data.Agent)
 		modelSig.Set(data.Model)
 		effortSig.Set(data.Effort)
+		aguiEndpointSig.Set(data.AGUIEndpoint)
+		aguiHeaderSig.Set(data.AGUIAuthHeader)
+		aguiTokenSig.Set("")
+		aguiClearTokenSig.Set(false)
 		codexSig.Set(data.CodexHome)
 		piSig.Set(data.PiAgentDir)
 		claudeSig.Set(data.ClaudeConfigDir)
@@ -52,8 +62,15 @@ func SettingsView(props SettingsProps) ui.Element {
 			return
 		}
 		syncDraftField(nameSig, lastSynced.Name, data.Name)
+		syncDraftField(agentSig, lastSynced.Agent, data.Agent)
 		syncDraftField(modelSig, lastSynced.Model, data.Model)
 		syncDraftField(effortSig, lastSynced.Effort, data.Effort)
+		syncDraftField(aguiEndpointSig, lastSynced.AGUIEndpoint, data.AGUIEndpoint)
+		syncDraftField(aguiHeaderSig, lastSynced.AGUIAuthHeader, data.AGUIAuthHeader)
+		if data.AGUIHasAuthToken != lastSynced.AGUIHasAuthToken {
+			aguiTokenSig.Set("")
+			aguiClearTokenSig.Set(false)
+		}
 		syncDraftField(codexSig, lastSynced.CodexHome, data.CodexHome)
 		syncDraftField(piSig, lastSynced.PiAgentDir, data.PiAgentDir)
 		syncDraftField(claudeSig, lastSynced.ClaudeConfigDir, data.ClaudeConfigDir)
@@ -151,7 +168,11 @@ func SettingsView(props SettingsProps) ui.Element {
 				}
 				switch page {
 				case "agent":
-					renderSettingsAgentPage(t, mod, rollback, data, modelSig, effortSig)
+					renderSettingsAgentPage(
+						t, mod, rollback, data,
+						agentSig, modelSig, effortSig,
+						aguiEndpointSig, aguiHeaderSig, aguiTokenSig, aguiClearTokenSig,
+					)
 				case "permissions":
 					renderSettingsPermissionsPage(t, mod, rollback, data)
 				case "cli-homes":
@@ -261,6 +282,9 @@ func botSettingsScalarEqual(a, b BotSettingsData) bool {
 		a.PiAgentDir == b.PiAgentDir &&
 		a.ClaudeConfigDir == b.ClaudeConfigDir &&
 		a.GeminiDir == b.GeminiDir &&
+		a.AGUIEndpoint == b.AGUIEndpoint &&
+		a.AGUIAuthHeader == b.AGUIAuthHeader &&
+		a.AGUIHasAuthToken == b.AGUIHasAuthToken &&
 		a.AllowWorkerApprovals == b.AllowWorkerApprovals &&
 		a.LookAroundEnabled == b.LookAroundEnabled &&
 		a.TidyUpEnabled == b.TidyUpEnabled &&
@@ -451,7 +475,16 @@ func renderSettingsRootPage(
 		settingsGroupCard(t, t.T(i18n.KeyBotsModelAccess), func() {
 			settingsRow(t, "Agent & Model", t.T(i18n.KeyBotsAgentModel), agentSummary, false, func() {
 				mod.State.SettingsPage.Set("agent")
-				mod.actions().RequestBotModels(data.Agent)
+				mod.State.ModelsNotice.Set("")
+				if strings.EqualFold(data.Agent, "agui") {
+					mod.actions().RequestBotModelsWithProbe(BotModelsRequest{
+						Agent:    "agui",
+						BotID:    data.BotID,
+						Endpoint: strings.TrimSpace(data.AGUIEndpoint),
+					})
+				} else {
+					mod.actions().RequestBotModels(data.Agent)
+				}
 			})
 			settingsRow(t, "Permissions & Worker Approvals", t.T(i18n.KeyBotsPermissionsWorkerApprovals), permSummary, false, func() {
 				mod.State.SettingsPage.Set("permissions")
@@ -546,62 +579,143 @@ func renderSettingsAgentPage(
 	mod *Module,
 	rollback *settingsRollbackState,
 	data BotSettingsData,
-	modelSig, effortSig *ui.Signal[string],
+	agentSig, modelSig, effortSig *ui.Signal[string],
+	aguiEndpointSig, aguiHeaderSig, aguiTokenSig *ui.Signal[string],
+	aguiClearTokenSig *ui.Signal[bool],
 ) {
 	p := t.Palette
-	saveModel := func() {
+	probeAGUI := func(force bool) {
+		ep := strings.TrimSpace(aguiEndpointSig.Peek())
+		if !isValidAGUIEndpointURL(ep) {
+			mod.State.Notice.Set(t.T(i18n.KeyBotsAguiEndpointRequired))
+			return
+		}
+		mod.State.Notice.Set("")
+		mod.actions().RequestBotModelsWithProbe(BotModelsRequest{
+			Agent:      "agui",
+			BotID:      data.BotID,
+			Endpoint:   ep,
+			AuthHeader: strings.TrimSpace(aguiHeaderSig.Peek()),
+			AuthToken:  strings.TrimSpace(aguiTokenSig.Peek()),
+			Force:      force,
+		})
+	}
+	saveAgent := func() {
+		nextAgent := strings.TrimSpace(agentSig.Peek())
+		if nextAgent == "" {
+			nextAgent = data.Agent
+		}
 		nextModel := strings.TrimSpace(modelSig.Peek())
 		nextEffort := strings.TrimSpace(effortSig.Peek())
+		nextEP := strings.TrimSpace(aguiEndpointSig.Peek())
+		nextHdr := strings.TrimSpace(aguiHeaderSig.Peek())
+		nextTok := strings.TrimSpace(aguiTokenSig.Peek())
+		clearTok := aguiClearTokenSig.Peek()
+		if strings.EqualFold(nextAgent, "agui") && !isValidAGUIEndpointURL(nextEP) {
+			mod.State.Notice.Set(t.T(i18n.KeyBotsAguiEndpointRequired))
+			return
+		}
+		mod.State.Notice.Set("")
 		modelSig.Set(nextModel)
 		effortSig.Set(nextEffort)
+		aguiEndpointSig.Set(nextEP)
+		aguiHeaderSig.Set(nextHdr)
+		aguiTokenSig.Set("")
+		aguiClearTokenSig.Set(false)
 		updateBotSettings(mod, rollback, func(next *BotSettingsData) {
+			next.Agent = nextAgent
 			next.Model = nextModel
 			next.Effort = nextEffort
+			next.AGUIEndpoint = nextEP
+			next.AGUIAuthHeader = nextHdr
+			next.AGUIAuthToken = nextTok
+			next.ClearAGUIAuthToken = clearTok
+			if clearTok {
+				next.AGUIHasAuthToken = false
+			} else if nextTok != "" {
+				next.AGUIHasAuthToken = true
+			}
 		})
 	}
 
 	ui.Column().Style(s.Width(s.Fill), s.Gap(14)).Children(func() {
 		ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
 			kit.FieldLabel(t, t.T(i18n.KeyBotsAgentCli))
-			opts := make([]kit.SegmentedOption, 0, len(botAgentChoices))
-			for _, ag := range botAgentChoices {
-				opts = append(opts, kit.SegmentedOption{
-					ID:    ag,
-					Label: botAgentDisplayName(ag),
-					A11y:  "Select agent " + ag,
-					Icon:  botAgentIconName(ag),
-				})
-			}
-			kit.SegmentedControl(kit.SegmentedProps{
-				Tokens:   t,
-				Label:    "Bot agent CLI",
-				Selected: data.Agent,
-				Options:  opts,
-				OnSelect: func(choice string) {
-					if choice == data.Agent {
-						return
-					}
-					modelSig.Set("")
-					effortSig.Set("")
-					updateBotSettings(mod, rollback, func(next *BotSettingsData) {
-						next.Agent = choice
-						next.Model = ""
-						next.Effort = ""
+			ui.Dynamic(func() {
+				curAg := strings.TrimSpace(agentSig.Get())
+				if curAg == "" {
+					curAg = data.Agent
+				}
+				opts := make([]kit.SegmentedOption, 0, len(botAgentChoices))
+				for _, ag := range botAgentChoices {
+					opts = append(opts, kit.SegmentedOption{
+						ID:    ag,
+						Label: botAgentDisplayName(ag),
+						A11y:  "Select agent " + ag,
+						Icon:  botAgentIconName(ag),
 					})
-					mod.actions().RequestBotModels(choice)
-				},
+				}
+				kit.SegmentedControl(kit.SegmentedProps{
+					Tokens:   t,
+					Label:    "Bot agent CLI",
+					Selected: curAg,
+					Options:  opts,
+					OnSelect: func(choice string) {
+						if choice == curAg {
+							return
+						}
+						agentSig.Set(choice)
+						modelSig.Set("")
+						effortSig.Set("")
+						mod.State.ModelsNotice.Set("")
+						if choice == "agui" {
+							if ep := strings.TrimSpace(aguiEndpointSig.Peek()); isValidAGUIEndpointURL(ep) {
+								probeAGUI(false)
+							} else {
+								mod.State.ModelsAgent.Set("agui")
+								mod.State.Models.Set(nil)
+							}
+							return
+						}
+						updateBotSettings(mod, rollback, func(next *BotSettingsData) {
+							next.Agent = choice
+							next.Model = ""
+							next.Effort = ""
+						})
+						mod.actions().RequestBotModels(choice)
+					},
+				})
 			})
 		})
 
 		ui.Dynamic(func() {
-			renderBotModelEffortFields(t, mod, data.Agent, modelSig, effortSig)
+			curAg := strings.TrimSpace(agentSig.Get())
+			if curAg == "" {
+				curAg = data.Agent
+			}
+			if curAg == "agui" {
+				renderAGUIConnectionFields(
+					t, mod,
+					aguiEndpointSig, aguiHeaderSig, aguiTokenSig,
+					data.AGUIHasAuthToken, aguiClearTokenSig,
+					func() { probeAGUI(true) },
+					saveAgent,
+				)
+			}
+			renderBotModelEffortFields(t, mod, curAg, modelSig, effortSig, func() {
+				if curAg == "agui" {
+					probeAGUI(true)
+					return
+				}
+				mod.actions().RequestBotModels(curAg)
+			})
 		})
 
 		ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
 			kit.FieldLabel(t, t.T(i18n.KeyBotsModelOverride))
 			in := ui.TextInput(modelSig).Placeholder(t.T(i18n.KeyBotsLeaveBlankForCliDefault)).OnTextKey(func(k ui.TextKey) bool {
 				if k.Key == ui.KeyEnter && k.Mods == 0 {
-					saveModel()
+					saveAgent()
 					return true
 				}
 				return false
@@ -615,7 +729,21 @@ func renderSettingsAgentPage(
 		})
 
 		ui.Dynamic(func() {
-			dirty := strings.TrimSpace(modelSig.Get()) != data.Model || strings.TrimSpace(effortSig.Get()) != data.Effort
+			curAg := strings.TrimSpace(agentSig.Get())
+			if curAg == "" {
+				curAg = data.Agent
+			}
+			dirty := curAg != data.Agent ||
+				strings.TrimSpace(modelSig.Get()) != data.Model ||
+				strings.TrimSpace(effortSig.Get()) != data.Effort ||
+				strings.TrimSpace(aguiEndpointSig.Get()) != data.AGUIEndpoint ||
+				strings.TrimSpace(aguiHeaderSig.Get()) != data.AGUIAuthHeader ||
+				strings.TrimSpace(aguiTokenSig.Get()) != "" ||
+				aguiClearTokenSig.Get()
+			saveLabel := t.T(i18n.KeyBotsSaveModel)
+			if curAg == "agui" || curAg != data.Agent {
+				saveLabel = t.T(i18n.KeyBotsSaveAgent)
+			}
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
 				if dirty {
 					kit.Badge(kit.BadgeProps{Tokens: t, Text: t.T(i18n.KeyBotsUnsavedChanges), Tone: kit.BadgeWarning})
@@ -623,17 +751,22 @@ func renderSettingsAgentPage(
 				ui.Spacer()
 				if dirty {
 					actionChip(t, t.T(i18n.KeyBotsDiscardChanges), "Discard model edits", chipNeutral, func() {
+						agentSig.Set(data.Agent)
 						modelSig.Set(data.Model)
 						effortSig.Set(data.Effort)
+						aguiEndpointSig.Set(data.AGUIEndpoint)
+						aguiHeaderSig.Set(data.AGUIAuthHeader)
+						aguiTokenSig.Set("")
+						aguiClearTokenSig.Set(false)
 					})
 				}
 				kit.Button(kit.ButtonProps{
 					Tokens:   t,
-					Text:     t.T(i18n.KeyBotsSaveModel),
+					Text:     saveLabel,
 					Label:    "Save bot model",
 					Variant:  kit.ButtonPrimary,
 					Disabled: !dirty,
-					OnClick:  saveModel,
+					OnClick:  saveAgent,
 				})
 			})
 		})
