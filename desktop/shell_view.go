@@ -858,7 +858,7 @@ func (sh *Shell) renderInspectorPane(tokens kit.Tokens) {
 					}
 				case PaneReview:
 					if sh.wb != nil {
-						sh.renderReviewPane()
+						sh.renderReviewPane(false)
 						return struct{}{}
 					}
 				case PaneDeclarative:

@@ -1,16 +1,12 @@
 package pi
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
-	"io"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters"
@@ -28,13 +24,11 @@ type piSubagentTarget struct {
 }
 
 type piSubagentTailer struct {
-	mu          sync.Mutex
-	watched     map[string]context.CancelFunc
+	watcher     *adapters.SubagentWatcher
 	wslDistro   string
 	agentDir    string
 	sessionIDFn func() string
 	emit        func(adapters.SessionEvent)
-	parentCtx   context.Context
 	pollEvery   time.Duration
 }
 
@@ -44,9 +38,6 @@ func newPiSubagentTailer(
 	sessionIDFn func() string,
 	emit func(adapters.SessionEvent),
 ) *piSubagentTailer {
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	agentDir := strings.TrimSpace(cfg.Env["PI_CODING_AGENT_DIR"])
 	if agentDir == "" && strings.TrimSpace(cfg.WSLDistro) == "" {
 		agentDir = strings.TrimSpace(os.Getenv("PI_CODING_AGENT_DIR"))
@@ -57,29 +48,18 @@ func newPiSubagentTailer(
 		}
 	}
 	return &piSubagentTailer{
-		watched:     make(map[string]context.CancelFunc),
+		watcher:     adapters.NewSubagentWatcher(ctx),
 		wslDistro:   strings.TrimSpace(cfg.WSLDistro),
 		agentDir:    agentDir,
 		sessionIDFn: sessionIDFn,
 		emit:        emit,
-		parentCtx:   ctx,
 		pollEvery:   piSubagentPollInterval,
 	}
 }
 
 func (t *piSubagentTailer) stopAll() {
-	if t == nil {
-		return
-	}
-	t.mu.Lock()
-	cancels := make([]context.CancelFunc, 0, len(t.watched))
-	for id, fn := range t.watched {
-		cancels = append(cancels, fn)
-		delete(t.watched, id)
-	}
-	t.mu.Unlock()
-	for _, fn := range cancels {
-		fn()
+	if t != nil {
+		t.watcher.StopAll()
 	}
 }
 
@@ -101,31 +81,13 @@ func (t *piSubagentTailer) observeTool(toolName string, rawIn, rawOut json.RawMe
 
 func (t *piSubagentTailer) ensureWatching(target piSubagentTarget) {
 	id := strings.TrimSpace(target.agentID)
-	if id == "" {
-		return
-	}
-	t.mu.Lock()
-	if _, exists := t.watched[id]; exists {
-		t.mu.Unlock()
-		return
-	}
-	if t.parentCtx.Err() != nil {
-		t.mu.Unlock()
-		return
-	}
-	watchCtx, cancel := context.WithCancel(t.parentCtx)
-	t.watched[id] = cancel
-	t.mu.Unlock()
-
-	go t.runTail(watchCtx, id, strings.TrimSpace(target.sessionFile))
+	rawFile := strings.TrimSpace(target.sessionFile)
+	t.watcher.Start(id, func(ctx context.Context) {
+		t.runTail(ctx, id, rawFile)
+	})
 }
 
 func (t *piSubagentTailer) runTail(ctx context.Context, agentID, rawSessionFile string) {
-	defer func() {
-		t.mu.Lock()
-		delete(t.watched, agentID)
-		t.mu.Unlock()
-	}()
 	interval := t.pollEvery
 	if interval <= 0 {
 		interval = piSubagentPollInterval
@@ -235,41 +197,17 @@ func mapPiPathToLocal(rawPath, wslDistro string) string {
 
 type piJSONLTailState struct {
 	agentID   string
-	offset    int64
-	lineIdx   int
+	tailer    adapters.JSONLTailer
 	toolNames map[string]string
 }
 
 func (t *piSubagentTailer) readNewLines(path string, st *piJSONLTailState) bool {
-	f, err := os.Open(path)
-	if err != nil {
-		return false
+	if st.tailer.MaxLineBytes == 0 {
+		st.tailer.MaxLineBytes = piSubagentMaxLineBytes
 	}
-	defer func() { _ = f.Close() }()
-	info, err := f.Stat()
-	if err != nil || info.Size() <= st.offset {
-		return false
-	}
-	if _, err := f.Seek(st.offset, io.SeekStart); err != nil {
-		return false
-	}
-	r := bufio.NewReaderSize(f, 64*1024)
-	progressed := false
-	for {
-		line, err := r.ReadBytes('\n')
-		if len(line) > 0 && line[len(line)-1] == '\n' {
-			st.offset += int64(len(line))
-			st.lineIdx++
-			trimmed := bytes.TrimSpace(line)
-			if len(trimmed) > 0 && len(trimmed) <= piSubagentMaxLineBytes {
-				t.parseAndEmitJSONLLine(trimmed, st)
-				progressed = true
-			}
-		}
-		if err != nil {
-			break
-		}
-	}
+	progressed, _ := st.tailer.ReadNewLines(path, func(_ int, trimmed []byte) {
+		t.parseAndEmitJSONLLine(trimmed, st)
+	})
 	return progressed
 }
 
@@ -309,7 +247,7 @@ func (t *piSubagentTailer) parseAndEmitJSONLLine(line []byte, st *piJSONLTailSta
 		}
 		msgID := strings.TrimSpace(rec.ID)
 		if msgID == "" {
-			msgID = st.agentID + "-m-" + string(rune('a'+(st.lineIdx%26)))
+			msgID = st.agentID + "-m-" + string(rune('a'+(st.tailer.LineIdx%26)))
 		}
 		for idx, blk := range blocks {
 			switch blk.Type {
@@ -394,65 +332,26 @@ func (t *piSubagentTailer) parseAndEmitJSONLLine(line []byte, st *piJSONLTailSta
 }
 
 func extractPiSubagentTargets(raw json.RawMessage) []piSubagentTarget {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
-		return nil
-	}
-	var root any
-	if json.Unmarshal(trimmed, &root) != nil {
-		return nil
-	}
 	seen := make(map[string]piSubagentTarget)
-	var walk func(v any, depth int)
-	walk = func(v any, depth int) {
-		if depth > 6 || v == nil {
-			return
+	adapters.WalkJSONMaps(raw, 6, func(tv map[string]any) bool {
+		aid := adapters.FirstStringField(tv, "agent_id", "agentId")
+		sfile := adapters.FirstStringField(tv, "session_file", "sessionFile")
+		if aid != "" {
+			prev := seen[aid]
+			if prev.agentID == "" {
+				prev.agentID = aid
+			}
+			if prev.sessionFile == "" && sfile != "" {
+				prev.sessionFile = sfile
+			}
+			seen[aid] = prev
 		}
-		switch tv := v.(type) {
-		case string:
-			s := strings.TrimSpace(tv)
-			if strings.HasPrefix(s, "{") || strings.HasPrefix(s, "[") {
-				var nested any
-				if json.Unmarshal([]byte(s), &nested) == nil {
-					walk(nested, depth+1)
-				}
-			}
-		case []any:
-			for _, elem := range tv {
-				walk(elem, depth+1)
-			}
-		case map[string]any:
-			aid := firstPiStringField(tv, "agent_id", "agentId")
-			sfile := firstPiStringField(tv, "session_file", "sessionFile")
-			if aid != "" {
-				prev := seen[aid]
-				if prev.agentID == "" {
-					prev.agentID = aid
-				}
-				if prev.sessionFile == "" && sfile != "" {
-					prev.sessionFile = sfile
-				}
-				seen[aid] = prev
-			}
-			for _, child := range tv {
-				walk(child, depth+1)
-			}
-		}
-	}
-	walk(root, 0)
+		return true
+	})
 	out := make([]piSubagentTarget, 0, len(seen))
 	for _, target := range seen {
 		out = append(out, target)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].agentID < out[j].agentID })
 	return out
-}
-
-func firstPiStringField(m map[string]any, keys ...string) string {
-	for _, k := range keys {
-		if s, ok := m[k].(string); ok && strings.TrimSpace(s) != "" {
-			return strings.TrimSpace(s)
-		}
-	}
-	return ""
 }

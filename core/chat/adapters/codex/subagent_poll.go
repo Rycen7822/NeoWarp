@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters"
@@ -16,34 +15,21 @@ const (
 )
 
 type codexSubagentPoller struct {
-	mu      sync.Mutex
-	watched map[string]context.CancelFunc
+	watcher *adapters.SubagentWatcher
 	session *Session
-	ctx     context.Context
-	cancel  context.CancelFunc
 }
 
 func newCodexSubagentPoller(sess *Session) *codexSubagentPoller {
-	ctx, cancel := context.WithCancel(context.Background())
 	return &codexSubagentPoller{
-		watched: make(map[string]context.CancelFunc),
+		watcher: adapters.NewSubagentWatcher(context.Background()),
 		session: sess,
-		ctx:     ctx,
-		cancel:  cancel,
 	}
 }
 
 func (p *codexSubagentPoller) stopAll() {
-	if p == nil {
-		return
+	if p != nil {
+		p.watcher.StopAll()
 	}
-	p.cancel()
-	p.mu.Lock()
-	for id, fn := range p.watched {
-		fn()
-		delete(p.watched, id)
-	}
-	p.mu.Unlock()
 }
 
 func (p *codexSubagentPoller) observeCollabItem(payload map[string]any) {
@@ -66,27 +52,12 @@ func (p *codexSubagentPoller) observeCollabItem(payload map[string]any) {
 
 func (p *codexSubagentPoller) ensureWatching(childThreadID string) {
 	id := strings.TrimSpace(childThreadID)
-	if id == "" || p.ctx.Err() != nil {
-		return
-	}
-	p.mu.Lock()
-	if _, exists := p.watched[id]; exists {
-		p.mu.Unlock()
-		return
-	}
-	watchCtx, cancel := context.WithCancel(p.ctx)
-	p.watched[id] = cancel
-	p.mu.Unlock()
-
-	go p.runPoll(watchCtx, id)
+	p.watcher.Start(id, func(ctx context.Context) {
+		p.runPoll(ctx, id)
+	})
 }
 
 func (p *codexSubagentPoller) runPoll(ctx context.Context, childThreadID string) {
-	defer func() {
-		p.mu.Lock()
-		delete(p.watched, childThreadID)
-		p.mu.Unlock()
-	}()
 	ticker := time.NewTicker(codexSubagentPollInterval)
 	defer ticker.Stop()
 
@@ -168,25 +139,13 @@ func (p *codexSubagentPoller) applyChildThreadSnapshot(
 				continue
 			}
 			switch typ {
-			case "agentMessage":
+			case "agentMessage", "reasoning":
+				kind := adapters.EventTextDelta
 				text := extractCodexItemText(item)
-				if prev := emittedText[itemID]; text != "" && len(text) > len(prev) {
-					delta := text
-					if strings.HasPrefix(text, prev) {
-						delta = text[len(prev):]
-					}
-					emittedText[itemID] = text
-					emit(adapters.SessionEvent{
-						Kind:            adapters.EventTextDelta,
-						SessionID:       sessID,
-						ItemID:          childThreadID + ":" + itemID,
-						ProducerAgentID: childThreadID,
-						Delta:           delta,
-					})
-					progressed = true
+				if typ == "reasoning" {
+					kind = adapters.EventThinkingDelta
+					text = extractCodexReasoningText(item)
 				}
-			case "reasoning":
-				text := extractCodexReasoningText(item)
 				if prev := emittedText[itemID]; text != "" && len(text) > len(prev) {
 					delta := text
 					if strings.HasPrefix(text, prev) {
@@ -194,7 +153,7 @@ func (p *codexSubagentPoller) applyChildThreadSnapshot(
 					}
 					emittedText[itemID] = text
 					emit(adapters.SessionEvent{
-						Kind:            adapters.EventThinkingDelta,
+						Kind:            kind,
 						SessionID:       sessID,
 						ItemID:          childThreadID + ":" + itemID,
 						ProducerAgentID: childThreadID,

@@ -350,36 +350,55 @@ type Session struct {
 	loss          adapters.LossGuard
 	permMu        sync.Mutex
 
-	mu               sync.Mutex
-	sessionID        string
-	mode             adapters.PermissionMode
-	effort           string
-	contextWindow    int64
-	lastStepUsage    *adapters.TokenUsage
-	inbound          map[string]*inboundCancel
-	turnActive       bool
-	turnID           string
-	currentMsgID     string
-	streamedText     bool
-	streamedThinking bool
-	streamBlocks     map[int]*claudeStreamBlock
-	emittedTools     map[string]bool
-	toolNames        map[string]string
-	subScopes        map[string]*claudeStreamScope
-	commands         []adapters.SlashCommand
+	mu            sync.Mutex
+	sessionID     string
+	mode          adapters.PermissionMode
+	effort        string
+	contextWindow int64
+	lastStepUsage *adapters.TokenUsage
+	inbound       map[string]*inboundCancel
+	turnActive    bool
+	turnID        string
+	mainScope     claudeStreamScope
+	subScopes     map[string]*claudeStreamScope
+	commands      []adapters.SlashCommand
 }
 
-func (s *Session) subScopeLocked(parentID string) *claudeStreamScope {
+func (sc *claudeStreamScope) ensureMaps() {
+	if sc.streamBlocks == nil {
+		sc.streamBlocks = make(map[int]*claudeStreamBlock)
+	}
+	if sc.emittedTools == nil {
+		sc.emittedTools = make(map[string]bool)
+	}
+	if sc.toolNames == nil {
+		sc.toolNames = make(map[string]string)
+	}
+}
+
+func (sc *claudeStreamScope) reset(clearToolNames bool) {
+	sc.currentMsgID = ""
+	sc.streamedText = false
+	sc.streamedThinking = false
+	clear(sc.streamBlocks)
+	clear(sc.emittedTools)
+	if clearToolNames {
+		clear(sc.toolNames)
+	}
+}
+
+func (s *Session) scopeLocked(parentID string) *claudeStreamScope {
+	if parentID == "" {
+		s.mainScope.ensureMaps()
+		return &s.mainScope
+	}
 	if s.subScopes == nil {
 		s.subScopes = make(map[string]*claudeStreamScope)
 	}
 	sc := s.subScopes[parentID]
 	if sc == nil {
-		sc = &claudeStreamScope{
-			streamBlocks: make(map[int]*claudeStreamBlock),
-			emittedTools: make(map[string]bool),
-			toolNames:    make(map[string]string),
-		}
+		sc = &claudeStreamScope{}
+		sc.ensureMaps()
 		s.subScopes[parentID] = sc
 	}
 	return sc
@@ -464,10 +483,8 @@ func OpenWithStream(
 		contextWindow: claudeContextWindowHint(cfg.Model),
 		pending:       jsonlrpc.NewPendingTable[controlReply](),
 		inbound:       make(map[string]*inboundCancel),
-		streamBlocks:  make(map[int]*claudeStreamBlock),
-		emittedTools:  make(map[string]bool),
-		toolNames:     make(map[string]string),
 	}
+	s.mainScope.ensureMaps()
 	s.peer = jsonlrpc.NewPeerPaused(r, w, jsonlrpc.StreamCloser(r, w), jsonlrpc.Config{
 		OnRawLine: s.handleRawLine,
 		OnClose:   s.onPeerClose,
@@ -708,11 +725,7 @@ func (s *Session) ensureTurnStarted(turnID string) string {
 	}
 	s.turnActive = true
 	s.turnID = turnID
-	s.currentMsgID = ""
-	s.streamedText = false
-	s.streamedThinking = false
-	clear(s.streamBlocks)
-	clear(s.emittedTools)
+	s.mainScope.reset(false)
 	tid := s.turnID
 	s.mu.Unlock()
 
@@ -840,12 +853,7 @@ func (s *Session) handleRawLine(line []byte) bool {
 		s.lastStepUsage = nil
 		s.turnActive = false
 		s.turnID = ""
-		s.currentMsgID = ""
-		s.streamedText = false
-		s.streamedThinking = false
-		clear(s.streamBlocks)
-		clear(s.emittedTools)
-		clear(s.toolNames)
+		s.mainScope.reset(true)
 		clear(s.subScopes)
 		s.mu.Unlock()
 
@@ -938,16 +946,10 @@ func (s *Session) handleStreamEvent(raw json.RawMessage, parentID string) {
 			tid = s.ensureTurnStarted(ev.Message.ID)
 		}
 		s.mu.Lock()
-		if isSub {
-			sc := s.subScopeLocked(parentID)
-			sc.currentMsgID = strings.TrimSpace(ev.Message.ID)
-			sc.streamedText = false
-			sc.streamedThinking = false
-		} else {
-			s.currentMsgID = strings.TrimSpace(ev.Message.ID)
-			s.streamedText = false
-			s.streamedThinking = false
-		}
+		sc := s.scopeLocked(parentID)
+		sc.currentMsgID = strings.TrimSpace(ev.Message.ID)
+		sc.streamedText = false
+		sc.streamedThinking = false
 		ctxWin := s.contextWindow
 		s.mu.Unlock()
 		if !isSub {
@@ -967,33 +969,14 @@ func (s *Session) handleStreamEvent(raw json.RawMessage, parentID string) {
 		}
 		if ev.ContentBlock.Type == "tool_use" && ev.ContentBlock.ID != "" {
 			s.mu.Lock()
-			if isSub {
-				sc := s.subScopeLocked(parentID)
-				sc.streamBlocks[ev.Index] = &claudeStreamBlock{
-					blockType: "tool_use",
-					id:        ev.ContentBlock.ID,
-					name:      ev.ContentBlock.Name,
-				}
-				sc.emittedTools[ev.ContentBlock.ID] = true
-				sc.toolNames[ev.ContentBlock.ID] = ev.ContentBlock.Name
-			} else {
-				if s.streamBlocks == nil {
-					s.streamBlocks = make(map[int]*claudeStreamBlock)
-				}
-				if s.emittedTools == nil {
-					s.emittedTools = make(map[string]bool)
-				}
-				if s.toolNames == nil {
-					s.toolNames = make(map[string]string)
-				}
-				s.streamBlocks[ev.Index] = &claudeStreamBlock{
-					blockType: "tool_use",
-					id:        ev.ContentBlock.ID,
-					name:      ev.ContentBlock.Name,
-				}
-				s.emittedTools[ev.ContentBlock.ID] = true
-				s.toolNames[ev.ContentBlock.ID] = ev.ContentBlock.Name
+			sc := s.scopeLocked(parentID)
+			sc.streamBlocks[ev.Index] = &claudeStreamBlock{
+				blockType: "tool_use",
+				id:        ev.ContentBlock.ID,
+				name:      ev.ContentBlock.Name,
 			}
+			sc.emittedTools[ev.ContentBlock.ID] = true
+			sc.toolNames[ev.ContentBlock.ID] = ev.ContentBlock.Name
 			s.mu.Unlock()
 
 			rawIn := nonEmptyClaudeJSON(ev.ContentBlock.Input)
@@ -1016,14 +999,9 @@ func (s *Session) handleStreamEvent(raw json.RawMessage, parentID string) {
 		case "text_delta":
 			if ev.Delta.Text != "" {
 				s.mu.Lock()
-				msgID := s.currentMsgID
-				if isSub {
-					sc := s.subScopeLocked(parentID)
-					sc.streamedText = true
-					msgID = sc.currentMsgID
-				} else {
-					s.streamedText = true
-				}
+				sc := s.scopeLocked(parentID)
+				sc.streamedText = true
+				msgID := sc.currentMsgID
 				s.mu.Unlock()
 				s.emit(adapters.SessionEvent{
 					Kind:            adapters.EventTextDelta,
@@ -1037,14 +1015,9 @@ func (s *Session) handleStreamEvent(raw json.RawMessage, parentID string) {
 		case "thinking_delta":
 			if ev.Delta.Thinking != "" {
 				s.mu.Lock()
-				msgID := s.currentMsgID
-				if isSub {
-					sc := s.subScopeLocked(parentID)
-					sc.streamedThinking = true
-					msgID = sc.currentMsgID
-				} else {
-					s.streamedThinking = true
-				}
+				sc := s.scopeLocked(parentID)
+				sc.streamedThinking = true
+				msgID := sc.currentMsgID
 				s.mu.Unlock()
 				s.emit(adapters.SessionEvent{
 					Kind:            adapters.EventThinkingDelta,
@@ -1058,13 +1031,7 @@ func (s *Session) handleStreamEvent(raw json.RawMessage, parentID string) {
 		case "input_json_delta":
 			if ev.Delta.PartialJSON != "" {
 				s.mu.Lock()
-				var blk *claudeStreamBlock
-				if isSub {
-					blk = s.subScopeLocked(parentID).streamBlocks[ev.Index]
-				} else {
-					blk = s.streamBlocks[ev.Index]
-				}
-				if blk != nil {
+				if blk := s.scopeLocked(parentID).streamBlocks[ev.Index]; blk != nil {
 					blk.inputJSON.WriteString(ev.Delta.PartialJSON)
 				}
 				s.mu.Unlock()
@@ -1072,15 +1039,9 @@ func (s *Session) handleStreamEvent(raw json.RawMessage, parentID string) {
 		}
 	case "content_block_stop":
 		s.mu.Lock()
-		var blk *claudeStreamBlock
-		if isSub {
-			sc := s.subScopeLocked(parentID)
-			blk = sc.streamBlocks[ev.Index]
-			delete(sc.streamBlocks, ev.Index)
-		} else {
-			blk = s.streamBlocks[ev.Index]
-			delete(s.streamBlocks, ev.Index)
-		}
+		sc := s.scopeLocked(parentID)
+		blk := sc.streamBlocks[ev.Index]
+		delete(sc.streamBlocks, ev.Index)
 		curTID := s.turnID
 		s.mu.Unlock()
 		if blk != nil && blk.blockType == "tool_use" && blk.inputJSON.Len() > 0 {
@@ -1149,27 +1110,15 @@ func (s *Session) handleAssistantMessage(raw json.RawMessage, parentID string) {
 	}
 	msgID := strings.TrimSpace(msg.ID)
 	s.mu.Lock()
-	var effectiveMsgID string
-	if isSub {
-		sc := s.subScopeLocked(parentID)
-		if msgID != "" && sc.currentMsgID != "" && sc.currentMsgID != msgID {
-			sc.streamedText = false
-			sc.streamedThinking = false
-		}
-		if msgID != "" {
-			sc.currentMsgID = msgID
-		}
-		effectiveMsgID = sc.currentMsgID
-	} else {
-		if msgID != "" && s.currentMsgID != "" && s.currentMsgID != msgID {
-			s.streamedText = false
-			s.streamedThinking = false
-		}
-		if msgID != "" {
-			s.currentMsgID = msgID
-		}
-		effectiveMsgID = s.currentMsgID
+	sc := s.scopeLocked(parentID)
+	if msgID != "" && sc.currentMsgID != "" && sc.currentMsgID != msgID {
+		sc.streamedText = false
+		sc.streamedThinking = false
 	}
+	if msgID != "" {
+		sc.currentMsgID = msgID
+	}
+	effectiveMsgID := sc.currentMsgID
 	s.mu.Unlock()
 	for _, rawBlk := range msg.Content {
 		var blk struct {
@@ -1189,26 +1138,11 @@ func (s *Session) handleAssistantMessage(raw json.RawMessage, parentID string) {
 				continue
 			}
 			s.mu.Lock()
-			var already bool
-			if isSub {
-				sc := s.subScopeLocked(parentID)
-				already = sc.emittedTools[blk.ID]
-				sc.emittedTools[blk.ID] = true
-				if blk.Name != "" {
-					sc.toolNames[blk.ID] = blk.Name
-				}
-			} else {
-				if s.emittedTools == nil {
-					s.emittedTools = make(map[string]bool)
-				}
-				if s.toolNames == nil {
-					s.toolNames = make(map[string]string)
-				}
-				already = s.emittedTools[blk.ID]
-				s.emittedTools[blk.ID] = true
-				if blk.Name != "" {
-					s.toolNames[blk.ID] = blk.Name
-				}
+			sc := s.scopeLocked(parentID)
+			already := sc.emittedTools[blk.ID]
+			sc.emittedTools[blk.ID] = true
+			if blk.Name != "" {
+				sc.toolNames[blk.ID] = blk.Name
 			}
 			s.mu.Unlock()
 
@@ -1232,10 +1166,7 @@ func (s *Session) handleAssistantMessage(raw json.RawMessage, parentID string) {
 			})
 		case "text":
 			s.mu.Lock()
-			alreadyStreamed := s.streamedText
-			if isSub {
-				alreadyStreamed = s.subScopeLocked(parentID).streamedText
-			}
+			alreadyStreamed := s.scopeLocked(parentID).streamedText
 			s.mu.Unlock()
 			if !alreadyStreamed && blk.Text != "" {
 				s.emit(adapters.SessionEvent{
@@ -1249,10 +1180,7 @@ func (s *Session) handleAssistantMessage(raw json.RawMessage, parentID string) {
 			}
 		case "thinking":
 			s.mu.Lock()
-			alreadyStreamed := s.streamedThinking
-			if isSub {
-				alreadyStreamed = s.subScopeLocked(parentID).streamedThinking
-			}
+			alreadyStreamed := s.scopeLocked(parentID).streamedThinking
 			s.mu.Unlock()
 			if !alreadyStreamed && blk.Thinking != "" {
 				s.emit(adapters.SessionEvent{
@@ -1327,15 +1255,9 @@ func (s *Session) handleUserMessage(raw json.RawMessage, parentID string) {
 			continue
 		}
 		s.mu.Lock()
-		var toolName string
-		if parentID != "" {
-			sc := s.subScopeLocked(parentID)
-			toolName = sc.toolNames[blk.ToolUseID]
-			delete(sc.toolNames, blk.ToolUseID)
-		} else {
-			toolName = s.toolNames[blk.ToolUseID]
-			delete(s.toolNames, blk.ToolUseID)
-		}
+		sc := s.scopeLocked(parentID)
+		toolName := sc.toolNames[blk.ToolUseID]
+		delete(sc.toolNames, blk.ToolUseID)
 		s.mu.Unlock()
 
 		text := extractClaudeToolResultText(blk.Content)

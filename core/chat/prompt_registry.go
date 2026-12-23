@@ -990,10 +990,11 @@ func (s *Service) persistAndEmitPromptAtClearGen(
 		return
 	}
 	item := promptWireItem(p)
-	if !s.persistItemPayloadAtClearGen(
-		ctx, p.SessionID, p.Epoch, p.PromptID, p.TurnItemID,
-		item.Kind, "system", string(p.Status), item.PayloadJSON, expectedClearGen,
-	) {
+	if !s.persistItem(ctx, persistItemReq{
+		sessionID: p.SessionID, epoch: p.Epoch, itemID: p.PromptID, turnID: p.TurnItemID,
+		kind: item.Kind, role: "system", lifecycle: string(p.Status),
+		payloadJSON: item.PayloadJSON, checkClearGen: true, expectedClearGen: expectedClearGen,
+	}) {
 		return
 	}
 	if ctx.Err() != nil || s.isSessionClosed(p.SessionID) || s.sessionClearGen(p.SessionID) != expectedClearGen {

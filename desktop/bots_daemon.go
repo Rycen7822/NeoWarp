@@ -133,7 +133,12 @@ func (a *shellDaemonBotActions) OpenBotSettings(botID string) {
 		a.refreshBotsAndDetails(ctx, client, cleanID)
 		var rec rpcv1.BotRecord
 		if err := client.Call(ctx, rpcv1.MethodBotGet, rpcv1.BotIDParams{BotID: cleanID}, &rec); err == nil {
-			a.RequestBotModels(rec.Agent)
+			a.RequestBotModelsWithProbe(botsui.BotModelsRequest{
+				Agent:    rec.Agent,
+				BotID:    rec.ID,
+				EnvID:    rec.EnvID,
+				Endpoint: strings.TrimSpace(rec.CLIHomeOverrides["agui"]),
+			})
 		}
 		return nil
 	}, func() {
@@ -1233,44 +1238,38 @@ func (a *shellDaemonBotActions) DiscoverRuntimeEnvs(envID, workingDir string) {
 		mod.State.RuntimeEnvsKey.Set(wantKey)
 		mod.State.RuntimeEnvsLoading.Set(true)
 	})
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		client, err := a.sh.wb.ade.EnsureDaemonRunning(ctx, nil)
-		if err != nil {
-			a.postBotsUI(nil, func(mod *botsui.Module) {
-				if mod.State.RuntimeEnvsKey.Peek() == wantKey {
-					mod.State.RuntimeEnvsLoading.Set(false)
-				}
-			})
-			return
-		}
+	a.runDaemonActionWithFinally("", func(ctx context.Context, client *ipc.Client) error {
 		var res rpcv1.BotEnvDiscoverResult
-		callErr := client.Call(ctx, rpcv1.MethodBotEnvDiscover, rpcv1.BotEnvDiscoverParams{
+		if err := client.Call(ctx, rpcv1.MethodBotEnvDiscover, rpcv1.BotEnvDiscoverParams{
 			EnvID:      cleanEnv,
 			WorkingDir: cleanWD,
-		}, &res)
+		}, &res); err != nil {
+			return err
+		}
+		opts := make([]botsui.BotRuntimeEnvOption, 0, len(res.RuntimeEnvs))
+		for _, rt := range res.RuntimeEnvs {
+			opts = append(opts, botsui.BotRuntimeEnvOption{
+				Spec:   rt.Spec,
+				Kind:   rt.Kind,
+				Label:  rt.Label,
+				Detail: rt.Detail,
+			})
+		}
 		a.postBotsUI(nil, func(mod *botsui.Module) {
 			if mod.State.RuntimeEnvsKey.Peek() != wantKey {
 				return
 			}
-			mod.State.RuntimeEnvsLoading.Set(false)
-			if callErr != nil {
-				return
-			}
-			opts := make([]botsui.BotRuntimeEnvOption, 0, len(res.RuntimeEnvs))
-			for _, rt := range res.RuntimeEnvs {
-				opts = append(opts, botsui.BotRuntimeEnvOption{
-					Spec:   rt.Spec,
-					Kind:   rt.Kind,
-					Label:  rt.Label,
-					Detail: rt.Detail,
-				})
-			}
 			mod.State.RuntimeEnvs.Set(opts)
 			a.sh.bumpBots()
 		})
-	}()
+		return nil
+	}, func() {
+		a.postBotsUI(nil, func(mod *botsui.Module) {
+			if mod.State.RuntimeEnvsKey.Peek() == wantKey {
+				mod.State.RuntimeEnvsLoading.Set(false)
+			}
+		})
+	})
 }
 
 func (a *shellDaemonBotActions) RefreshImportSources(customPath string) {

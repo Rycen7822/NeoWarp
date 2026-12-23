@@ -194,14 +194,7 @@ func (sh *Shell) initWorkbench(ctx context.Context) error {
 			return nil
 		},
 		OnOpenExternal: func(link preview.ResolvedLink) error {
-			if wb.onExternalOpen != nil {
-				return wb.onExternalOpen(link)
-			}
-			target := link.NativePath
-			if target == "" {
-				target = link.HostPath
-			}
-			return preview.OpenWithOSDefault(target)
+			return sh.openLinkExternal(link)
 		},
 		OnReveal: func(link preview.ResolvedLink) error {
 			target := link.NativePath
@@ -277,6 +270,33 @@ func (sh *Shell) activeReviewGitService() (workspace.Host, workspace.GitService)
 	return h, svc
 }
 
+func (sh *Shell) openLinkExternal(link preview.ResolvedLink) error {
+	if sh.wb != nil && sh.wb.onExternalOpen != nil {
+		return sh.wb.onExternalOpen(link)
+	}
+	target := link.NativePath
+	if target == "" {
+		target = link.HostPath
+	}
+	return preview.OpenWithOSDefault(target)
+}
+
+func (sh *Shell) applyReviewTarget(host workspace.Host, svc workspace.GitService, clean string, forceReset bool) {
+	sh.wb.reviewMu.Lock()
+	same := sh.wb.reviewHost == host && strings.TrimSpace(sh.wb.reviewState.RepoRoot()) == clean
+	sh.wb.reviewHost = host
+	sh.wb.reviewGitSvc = svc
+	sh.wb.reviewMu.Unlock()
+	if forceReset || !same {
+		sh.wb.gitRefreshSeq.Add(1)
+		sh.wb.reviewState.SetRepoRoot(clean)
+		if !forceReset && sh.gitDiffRev != nil {
+			sh.gitDiffRev.Set(sh.gitDiffRev.Peek() + 1)
+		}
+	}
+	sh.syncGitReviewAutoRefresh()
+}
+
 func (sh *Shell) setReviewTarget(host workspace.Host, repoRoot string) {
 	if sh.wb == nil || sh.wb.reviewState == nil {
 		return
@@ -301,19 +321,7 @@ func (sh *Shell) setReviewTarget(host workspace.Host, repoRoot string) {
 	default:
 		return
 	}
-	sh.wb.reviewMu.Lock()
-	same := sh.wb.reviewHost == host && strings.TrimSpace(sh.wb.reviewState.RepoRoot()) == clean
-	sh.wb.reviewHost = host
-	sh.wb.reviewGitSvc = svc
-	sh.wb.reviewMu.Unlock()
-	if !same {
-		sh.wb.gitRefreshSeq.Add(1)
-		sh.wb.reviewState.SetRepoRoot(clean)
-		if sh.gitDiffRev != nil {
-			sh.gitDiffRev.Set(sh.gitDiffRev.Peek() + 1)
-		}
-	}
-	sh.syncGitReviewAutoRefresh()
+	sh.applyReviewTarget(host, svc, clean, false)
 	if host.Kind == workspace.HostWSL || sh.usesLiveLocalWorkspace() {
 		sh.refreshGitAsync(clean, "")
 	}
@@ -894,13 +902,7 @@ func (sh *Shell) SetWorkspaceRoot(ctx context.Context, rootDir string) error {
 	sh.wb.filesModel.SetHost(sh.wb.host, sh.wb.mapper, files.OSDirReader{})
 	sh.wb.lspMgr.AnnotateWorkspace(workspace.WorkspaceID("local-default"), clean)
 	if sh.wb.reviewState != nil {
-		sh.wb.reviewMu.Lock()
-		sh.wb.reviewHost = sh.wb.host
-		sh.wb.reviewGitSvc = sh.wb.gitService
-		sh.wb.reviewMu.Unlock()
-		sh.wb.gitRefreshSeq.Add(1)
-		sh.wb.reviewState.SetRepoRoot(clean)
-		sh.syncGitReviewAutoRefresh()
+		sh.applyReviewTarget(sh.wb.host, sh.wb.gitService, clean, true)
 	}
 	if sh.workspace != nil {
 		if paneID := sh.workspace.ActivePaneID(); paneID != "" {
@@ -1080,12 +1082,22 @@ func (sh *Shell) renderLeftSidebar(tokens kit.Tokens) {
 
 type leftPaneIndicatorMatch struct{}
 
-func (sh *Shell) leftPaneSegTab(tokens kit.Tokens, a11yLabel, title, iconName string, target LeftPane) {
+type sidebarSegTabSpec struct {
+	a11yLabel string
+	title     string
+	iconName  string
+	iconSize  float32
+	gap       float32
+	padH      float32
+	matchKey  any
+	isActive  func() bool
+	onClick   func()
+}
+
+func renderSidebarSegTab(tokens kit.Tokens, spec sidebarSegTabSpec) {
 	p := tokens.Palette
-	ui.ButtonBase().Role(ui.RoleTab).Label(a11yLabel).OnClick(func() {
-		sh.selectLeftPane(target)
-	}).Style(s.Dynamic(func() s.Attr {
-		active := sh.wb.leftPane.Get() == target
+	ui.ButtonBase().Role(ui.RoleTab).Label(spec.a11yLabel).OnClick(spec.onClick).Style(s.Dynamic(func() s.Attr {
+		active := spec.isActive()
 		fg := kit.Color(p.TextSub)
 		if active {
 			fg = kit.Color(p.TextMain)
@@ -1095,8 +1107,8 @@ func (sh *Shell) leftPaneSegTab(tokens kit.Tokens, a11yLabel, title, iconName st
 			s.Height(s.Fill),
 			s.Align(s.Center),
 			s.Justify(s.Center),
-			s.Gap(5),
-			s.Padding(0, 8),
+			s.Gap(spec.gap),
+			s.Padding(0, spec.padH),
 			s.Background(s.Transparent),
 			s.BorderWidth(0),
 			s.TextColor(fg),
@@ -1110,11 +1122,10 @@ func (sh *Shell) leftPaneSegTab(tokens kit.Tokens, a11yLabel, title, iconName st
 		}
 		return s.Of(attrs...)
 	})).Children(func() {
-		icons.Render(iconName, 15)
-		ui.Text(title).Style(s.Dynamic(func() s.Attr {
-			active := sh.wb.leftPane.Get() == target
+		icons.Render(spec.iconName, spec.iconSize)
+		ui.Text(spec.title).Style(s.Dynamic(func() s.Attr {
 			weight := s.Regular
-			if active {
+			if spec.isActive() {
 				weight = s.Medium
 			}
 			return s.Of(
@@ -1124,7 +1135,7 @@ func (sh *Shell) leftPaneSegTab(tokens kit.Tokens, a11yLabel, title, iconName st
 				s.NoWrap(true),
 			)
 		}))
-		ui.Show(func() bool { return sh.wb.leftPane.Get() == target }, func() {
+		ui.Show(spec.isActive, func() {
 			ui.Box().IgnoreInput(true).Style(
 				s.Position(s.Absolute),
 				s.Left(0),
@@ -1133,9 +1144,23 @@ func (sh *Shell) leftPaneSegTab(tokens kit.Tokens, a11yLabel, title, iconName st
 				s.Height(2),
 				s.Radius(0),
 				s.Background(kit.AccentFill(p)),
-				kit.MatchedSlide(leftPaneIndicatorMatch{}),
+				kit.MatchedSlide(spec.matchKey),
 			)
 		})
+	})
+}
+
+func (sh *Shell) leftPaneSegTab(tokens kit.Tokens, a11yLabel, title, iconName string, target LeftPane) {
+	renderSidebarSegTab(tokens, sidebarSegTabSpec{
+		a11yLabel: a11yLabel,
+		title:     title,
+		iconName:  iconName,
+		iconSize:  15,
+		gap:       5,
+		padH:      8,
+		matchKey:  leftPaneIndicatorMatch{},
+		isActive:  func() bool { return sh.wb.leftPane.Get() == target },
+		onClick:   func() { sh.selectLeftPane(target) },
 	})
 }
 
@@ -1181,17 +1206,8 @@ func (sh *Shell) renderFilesPanel(tokens kit.Tokens) {
 			openExt := sh.settings.OpenFilesExternally
 			sh.mu.RUnlock()
 			if openExt {
-				link, err := preview.ResolveLink(row.FullPath, baseDir, filesHost, filesMapper)
-				if err == nil {
-					if sh.wb.onExternalOpen != nil {
-						_ = sh.wb.onExternalOpen(link)
-						return
-					}
-					target := link.NativePath
-					if target == "" {
-						target = link.HostPath
-					}
-					_ = preview.OpenWithOSDefault(target)
+				if link, err := preview.ResolveLink(row.FullPath, baseDir, filesHost, filesMapper); err == nil {
+					_ = sh.openLinkExternal(link)
 					return
 				}
 			}
@@ -1202,14 +1218,10 @@ func (sh *Shell) renderFilesPanel(tokens kit.Tokens) {
 			if !ok {
 				return
 			}
-			if sh.wb.onExternalOpen != nil {
-				_ = sh.wb.onExternalOpen(preview.ResolvedLink{
-					Raw:      row.FullPath,
-					HostPath: nativePath,
-				})
-				return
-			}
-			_ = preview.OpenWithOSDefault(nativePath)
+			_ = sh.openLinkExternal(preview.ResolvedLink{
+				Raw:      row.FullPath,
+				HostPath: nativePath,
+			})
 		},
 		OnRevealInExplorer: func(row files.VisibleRow) {
 			nativePath, ok := sh.resolveFilesNativePath(row)
@@ -1524,11 +1536,7 @@ func (sh *Shell) renderPreviewPane(tokens kit.Tokens) {
 	})
 }
 
-func (sh *Shell) renderReviewPane() {
-	sh.renderReviewPaneWithEmbedded(false)
-}
-
-func (sh *Shell) renderReviewPaneWithEmbedded(embedded bool) {
+func (sh *Shell) renderReviewPane(embedded bool) {
 	review.Panel(review.PanelProps{
 		State:    sh.wb.reviewState,
 		Label:    sh.tr.T(i18n.KeyGitReviewTitle),
@@ -1804,7 +1812,7 @@ func (sh *Shell) renderRightSidebar(tokens kit.Tokens) {
 							case RightSubagent:
 								sh.renderSubagentSidebarPane(tokens)
 							default:
-								sh.renderReviewPaneWithEmbedded(true)
+								sh.renderReviewPane(true)
 							}
 							return struct{}{}
 						})
@@ -1826,61 +1834,16 @@ func (sh *Shell) persistRightSidebarWidth(width float32) {
 }
 
 func (sh *Shell) rightPaneSegTab(tokens kit.Tokens, a11yLabel, title, iconName string, target RightPane) {
-	p := tokens.Palette
-	ui.ButtonBase().Role(ui.RoleTab).Label(a11yLabel).OnClick(func() {
-		sh.SelectRightPane(target)
-	}).Style(s.Dynamic(func() s.Attr {
-		active := sh.wb.rightPane.Get() == target
-		fg := kit.Color(p.TextSub)
-		if active {
-			fg = kit.Color(p.TextMain)
-		}
-		attrs := []s.Attr{
-			s.Position(s.Relative),
-			s.Height(s.Fill),
-			s.Align(s.Center),
-			s.Justify(s.Center),
-			s.Gap(4),
-			s.Padding(0, 7),
-			s.Background(s.Transparent),
-			s.BorderWidth(0),
-			s.TextColor(fg),
-			kit.HoverColorMotion(),
-			kit.FocusRingShadow(tokens),
-			s.Cursor(s.CursorPointer),
-			s.NoShrink(true),
-		}
-		if !active {
-			attrs = append(attrs, s.Hover(s.TextColor(kit.Color(p.TextMain))))
-		}
-		return s.Of(attrs...)
-	})).Children(func() {
-		icons.Render(iconName, 14)
-		ui.Text(title).Style(s.Dynamic(func() s.Attr {
-			active := sh.wb.rightPane.Get() == target
-			weight := s.Regular
-			if active {
-				weight = s.Medium
-			}
-			return s.Of(
-				kit.ApplyUIFont(tokens.UIFont),
-				s.FontSize(kit.CompactFontSize(tokens.UIFont)),
-				s.FontWeight(weight),
-				s.NoWrap(true),
-			)
-		}))
-		ui.Show(func() bool { return sh.wb.rightPane.Get() == target }, func() {
-			ui.Box().IgnoreInput(true).Style(
-				s.Position(s.Absolute),
-				s.Left(0),
-				s.Right(0),
-				s.Bottom(0),
-				s.Height(2),
-				s.Radius(0),
-				s.Background(kit.AccentFill(p)),
-				kit.MatchedSlide(rightPaneIndicatorMatch{}),
-			)
-		})
+	renderSidebarSegTab(tokens, sidebarSegTabSpec{
+		a11yLabel: a11yLabel,
+		title:     title,
+		iconName:  iconName,
+		iconSize:  14,
+		gap:       4,
+		padH:      7,
+		matchKey:  rightPaneIndicatorMatch{},
+		isActive:  func() bool { return sh.wb.rightPane.Get() == target },
+		onClick:   func() { sh.SelectRightPane(target) },
 	})
 }
 
@@ -1888,16 +1851,11 @@ func (sh *Shell) renderEmbeddedBoardPane(tokens kit.Tokens) {
 	boards.RenderBoardPanel(boards.BoardDockProps{
 		Tokens:       tokens,
 		Open:         sh.rightBoardOpen,
-		Width:        sh.rightBoardWidth,
 		Boards:       sh.boardsSig,
 		Warehouse:    sh.warehouseSig,
 		ToolHandler:  sh.openUIToolHandler(),
 		LivePolicy:   sh.liveUIPolicySignal(),
 		WindowPaused: sh.isWindowPaused(),
-		OnClose: func() {
-			sh.SetRightSidebarOpen(false)
-		},
-		OnResizeEnd: sh.persistRightSidebarWidth,
 		OnToggleCollapse: func(boardID string, collapsed bool) {
 			sh.toggleBoardCollapsedAsync(boardID, collapsed)
 		},

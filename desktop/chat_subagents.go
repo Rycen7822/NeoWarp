@@ -24,10 +24,7 @@ func isSubagentToolName(raw string) bool {
 	switch low {
 	case "agent", "task", "subagent", "delegate",
 		"invoke_subagent", "collabagenttoolcall",
-		"spawn_agent", "spawnagent",
-		"subagents_spawn_agent", "subagents_followup_task",
-		"subagents_wait_agent", "subagents_send_message",
-		"subagents_interrupt_agent":
+		"spawn_agent", "spawnagent":
 		return true
 	}
 	return strings.HasPrefix(low, "subagents_")
@@ -328,12 +325,15 @@ func applySubagentWireItem(sess *chatui.SessionState, it journal.WireItem) {
 	applyWireItemToChatSession(tr, stripped)
 
 	if it.Kind == journal.ItemKindToolCall {
-		if blk, ok := buildWireToolBlock(stripped); ok {
-			if lbl := firstNonEmptyString(blk.Summary, blk.Path, blk.Command, blk.Name); lbl != "" {
-				w.Summary = firstLineTruncated(lbl, 96)
-			}
-			if blk.Status == chatui.ToolStatusRunning {
-				w.Status = "running"
+		if row := tr.Row(stripped.ItemID); row != nil {
+			if tools := row.Tools.Peek(); len(tools) > 0 {
+				blk := tools[0]
+				if lbl := firstNonEmptyString(blk.Summary, blk.Path, blk.Command, blk.Name); lbl != "" {
+					w.Summary = firstLineTruncated(lbl, 96)
+				}
+				if blk.Status == chatui.ToolStatusRunning {
+					w.Status = "running"
+				}
 			}
 		}
 	} else if it.Kind == journal.ItemKindMessage && it.Role == "assistant" {

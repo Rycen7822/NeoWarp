@@ -5,7 +5,6 @@ import (
 	"slices"
 	"strings"
 
-	corebots "github.com/Rycen7822/NeoWarp/core/bots"
 	chatui "github.com/Rycen7822/NeoWarp/desktop/chat"
 	"github.com/Rycen7822/NeoWarp/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/desktop/kit"
@@ -825,17 +824,9 @@ func renderSettingsEnvironmentPage(
 ) {
 	p := t.Palette
 	saveWorkEnv := func() {
-		nextEnv, err := corebots.NormalizeEnvID(envSig.Peek())
-		if err != nil {
-			mod.State.Notice.Set(err.Error())
-			return
-		}
-		nextWD, err := corebots.NormalizeWorkingDir(nextEnv, workingDirSig.Peek())
-		if err != nil {
-			mod.State.Notice.Set(err.Error())
-			return
-		}
-		nextRT, err := corebots.NormalizeRuntimeEnv(runtimeEnvSig.Peek())
+		nextEnv, nextWD, nextRT, err := normalizeWorkEnvDraft(
+			envSig.Peek(), workingDirSig.Peek(), runtimeEnvSig.Peek(),
+		)
 		if err != nil {
 			mod.State.Notice.Set(err.Error())
 			return

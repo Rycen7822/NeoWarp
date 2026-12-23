@@ -1127,7 +1127,7 @@ func (s *Service) ClearSession(ctx context.Context, sessionID string) (ClearSess
 			activeTurn.finished = true
 			activeTurn.active = false
 			activeTurn.stopped = true
-			activeTurn.activeText = nil
+			clear(activeTurn.activeText)
 			activeTurn.mu.Unlock()
 		}
 

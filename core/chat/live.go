@@ -91,8 +91,7 @@ type liveTurnState struct {
 	startedAt          time.Time
 	turnStartedEmitted bool
 	order              []liveTurnOrderEntry
-	activeText         *liveTextSegment
-	subActiveText      map[string]*liveTextSegment
+	activeText         map[string]*liveTextSegment
 	tools              map[string]*liveToolState
 	active             bool
 	finished           bool
@@ -1098,8 +1097,7 @@ func (s *Service) handleLiveTurnStarted(ctx context.Context, sessionID string, t
 		turn.completed = false
 		s.liveMu.Unlock()
 		turn.order = nil
-		turn.activeText = nil
-		clear(turn.subActiveText)
+		clear(turn.activeText)
 		clear(turn.tools)
 		turn.startedAt = now
 		turn.turnStartedEmitted = false
@@ -1152,9 +1150,11 @@ func (s *Service) handleLiveTurnStarted(ctx context.Context, sessionID string, t
 	)
 	if shouldEmit && ctx.Err() == nil && !s.isSessionClosed(sessionID) && s.sessionClearGen(sessionID) == turnClearGen {
 		turnPayload := encodeTurnPayload(tid, userMsgID, startedAt, time.Time{}, "running", 0, 0, 0, 0, nil)
-		if s.persistItemPayloadAtClearGen(
-			ctx, sessionID, epoch, tid, tid, chatjournal.ItemKindTurn, "", "running", turnPayload, turnClearGen,
-		) && ctx.Err() == nil && !s.isSessionClosed(sessionID) {
+		if s.persistItem(ctx, persistItemReq{
+			sessionID: sessionID, epoch: epoch, itemID: tid, turnID: tid,
+			kind: chatjournal.ItemKindTurn, lifecycle: "running", payloadJSON: turnPayload,
+			checkClearGen: true, expectedClearGen: turnClearGen,
+		}) && ctx.Err() == nil && !s.isSessionClosed(sessionID) {
 			s.emitWireEventAtClearGen(sessionID, turnClearGen, chatjournal.WireEvent{
 				Type:           chatjournal.WireEventBatch,
 				Epoch:          epoch,
@@ -1211,14 +1211,6 @@ func (s *Service) rebindTurnItemID(
 	return false
 }
 
-func (s *Service) sealActiveTextSegmentUnderToolEmitMu(
-	ctx context.Context,
-	sessionID string,
-	turn *liveTurnState,
-) {
-	s.sealProducerTextSegmentUnderToolEmitMu(ctx, sessionID, turn, "")
-}
-
 func (s *Service) sealProducerTextSegmentUnderToolEmitMu(
 	ctx context.Context,
 	sessionID string,
@@ -1227,26 +1219,16 @@ func (s *Service) sealProducerTextSegmentUnderToolEmitMu(
 ) {
 	prodID := strings.TrimSpace(producerAgentID)
 	turn.mu.Lock()
-	var seg *liveTextSegment
-	if prodID == "" {
-		if turn.finished || turn.activeText == nil {
-			turn.mu.Unlock()
-			return
-		}
-		seg = turn.activeText
-		turn.activeText = nil
-	} else {
-		if turn.subActiveText == nil {
-			turn.mu.Unlock()
-			return
-		}
-		seg = turn.subActiveText[prodID]
-		if seg == nil {
-			turn.mu.Unlock()
-			return
-		}
-		delete(turn.subActiveText, prodID)
+	if prodID == "" && turn.finished {
+		turn.mu.Unlock()
+		return
 	}
+	seg := turn.activeText[prodID]
+	if seg == nil {
+		turn.mu.Unlock()
+		return
+	}
+	delete(turn.activeText, prodID)
 	now := time.Now().UTC()
 	seg.lifecycle = "completed"
 	seg.completedAt = now
@@ -1295,10 +1277,13 @@ func (s *Service) flushAndSealTextSegment(
 	}
 	durMs := durationMillis(startedAt, completedAt)
 	payloadJSON := encodeSegmentPayload(text, startedAt, completedAt, durMs)
-	if !s.persistItemPayloadWithProducerAtClearGen(
-		ctx, sessionID, epoch, itemID, turnID, chatjournal.ItemKindMessage, role,
-		producerAgentID, producerParentRef, lifecycle, payloadJSON, expectedClearGen,
-	) {
+	if !s.persistItem(ctx, persistItemReq{
+		sessionID: sessionID, epoch: epoch, itemID: itemID, turnID: turnID,
+		kind: chatjournal.ItemKindMessage, role: role,
+		producerAgentID: producerAgentID, producerParentRef: producerParentRef,
+		lifecycle: lifecycle, payloadJSON: payloadJSON,
+		checkClearGen: true, expectedClearGen: expectedClearGen,
+	}) {
 		return
 	}
 	if ctx.Err() != nil || s.isSessionClosed(sessionID) || s.sessionClearGen(sessionID) != expectedClearGen {
@@ -1351,12 +1336,7 @@ func (s *Service) handleLiveTextDelta(
 		turn.mu.Unlock()
 		return
 	}
-	var curSeg *liveTextSegment
-	if prodID == "" {
-		curSeg = turn.activeText
-	} else if turn.subActiveText != nil {
-		curSeg = turn.subActiveText[prodID]
-	}
+	curSeg := turn.activeText[prodID]
 	needSeal := curSeg != nil && (curSeg.role != role ||
 		(provID != "" && curSeg.providerItemID != "" && curSeg.providerItemID != provID))
 	turn.mu.Unlock()
@@ -1377,12 +1357,7 @@ func (s *Service) handleLiveTextDelta(
 			turn.startedAt = now
 		}
 	}
-	var seg *liveTextSegment
-	if prodID == "" {
-		seg = turn.activeText
-	} else if turn.subActiveText != nil {
-		seg = turn.subActiveText[prodID]
-	}
+	seg := turn.activeText[prodID]
 	if seg == nil {
 		itemID := newChatID(prefix)
 		if prodID != "" && provID != "" {
@@ -1397,14 +1372,10 @@ func (s *Service) handleLiveTextDelta(
 			startedAt:         now,
 			lifecycle:         "running",
 		}
-		if prodID == "" {
-			turn.activeText = seg
-		} else {
-			if turn.subActiveText == nil {
-				turn.subActiveText = make(map[string]*liveTextSegment)
-			}
-			turn.subActiveText[prodID] = seg
+		if turn.activeText == nil {
+			turn.activeText = make(map[string]*liveTextSegment)
 		}
+		turn.activeText[prodID] = seg
 		turn.order = append(turn.order, liveTurnOrderEntry{
 			kind:    entryKind,
 			itemID:  seg.itemID,
@@ -1554,7 +1525,7 @@ func (s *Service) handleLiveCompactionEvent(
 	if ctx.Err() != nil || s.isSessionClosed(sessionID) {
 		return
 	}
-	s.sealActiveTextSegmentUnderToolEmitMu(ctx, sessionID, turn)
+	s.sealProducerTextSegmentUnderToolEmitMu(ctx, sessionID, turn, "")
 	turn.mu.Lock()
 	tid := turn.turnID
 	epoch := turn.epoch
@@ -1574,9 +1545,11 @@ func (s *Service) handleLiveCompactionEvent(
 		"presentation": "compaction",
 	})
 	payloadJSON := string(payloadBytes)
-	if !s.persistItemPayloadAtClearGen(
-		ctx, sessionID, epoch, itemID, tid, chatjournal.ItemKindStatus, "system", "completed", payloadJSON, turnClearGen,
-	) {
+	if !s.persistItem(ctx, persistItemReq{
+		sessionID: sessionID, epoch: epoch, itemID: itemID, turnID: tid,
+		kind: chatjournal.ItemKindStatus, role: "system", lifecycle: "completed",
+		payloadJSON: payloadJSON, checkClearGen: true, expectedClearGen: turnClearGen,
+	}) {
 		return
 	}
 	if ctx.Err() != nil || s.isSessionClosed(sessionID) || s.sessionClearGen(sessionID) != turnClearGen {
@@ -1640,9 +1613,11 @@ func (s *Service) handleLiveNoticeEvent(
 	itemID := newChatID("ntc")
 	payloadBytes, _ := json.Marshal(map[string]any{"text": text, "notice": true})
 	payloadJSON := string(payloadBytes)
-	if !s.persistItemPayloadAtClearGen(
-		ctx, sessionID, epoch, itemID, tid, chatjournal.ItemKindStatus, "system", "completed", payloadJSON, turnClearGen,
-	) {
+	if !s.persistItem(ctx, persistItemReq{
+		sessionID: sessionID, epoch: epoch, itemID: itemID, turnID: tid,
+		kind: chatjournal.ItemKindStatus, role: "system", lifecycle: "completed",
+		payloadJSON: payloadJSON, checkClearGen: true, expectedClearGen: turnClearGen,
+	}) {
 		return
 	}
 	if ctx.Err() != nil || s.isSessionClosed(sessionID) || s.sessionClearGen(sessionID) != turnClearGen {
@@ -1916,10 +1891,13 @@ func (s *Service) handleLiveToolEvent(ctx context.Context, sessionID string, tur
 	if ctx.Err() != nil || s.isSessionClosed(sessionID) || s.sessionClearGen(sessionID) != turnClearGen {
 		return
 	}
-	if !s.persistItemPayloadWithProducerAtClearGen(
-		ctx, sessionID, epoch, itemID, tid, chatjournal.ItemKindToolCall, "tool",
-		tsProdID, tsParentRef, lifecycle, payloadJSON, turnClearGen,
-	) {
+	if !s.persistItem(ctx, persistItemReq{
+		sessionID: sessionID, epoch: epoch, itemID: itemID, turnID: tid,
+		kind: chatjournal.ItemKindToolCall, role: "tool",
+		producerAgentID: tsProdID, producerParentRef: tsParentRef,
+		lifecycle: lifecycle, payloadJSON: payloadJSON,
+		checkClearGen: true, expectedClearGen: turnClearGen,
+	}) {
 		return
 	}
 	turn.mu.Lock()
@@ -2015,8 +1993,7 @@ func (s *Service) finalizeLiveTurn(
 	if outcome == "cancelled" {
 		turn.stopped = true
 	}
-	turn.activeText = nil
-	clear(turn.subActiveText)
+	clear(turn.activeText)
 	if turn.startedAt.IsZero() {
 		turn.startedAt = now
 	}
@@ -2157,10 +2134,13 @@ func (s *Service) finalizeLiveTurn(
 			}
 			payloadJSON := encodeSegmentPayload(snap.text, snap.startedAt, snap.completedAt, durMs)
 			if !snap.persisted {
-				if !s.persistItemPayloadWithProducerAtClearGen(
-					ctx, sessionID, epoch, snap.itemID, tid, chatjournal.ItemKindMessage,
-					snap.role, snap.producerAgentID, snap.producerParentRef, snap.lifecycle, payloadJSON, turnClearGen,
-				) && s.sessionClearGen(sessionID) != turnClearGen {
+				if !s.persistItem(ctx, persistItemReq{
+					sessionID: sessionID, epoch: epoch, itemID: snap.itemID, turnID: tid,
+					kind: chatjournal.ItemKindMessage, role: snap.role,
+					producerAgentID: snap.producerAgentID, producerParentRef: snap.producerParentRef,
+					lifecycle: snap.lifecycle, payloadJSON: payloadJSON,
+					checkClearGen: true, expectedClearGen: turnClearGen,
+				}) && s.sessionClearGen(sessionID) != turnClearGen {
 					return false
 				}
 			}
@@ -2201,10 +2181,13 @@ func (s *Service) finalizeLiveTurn(
 			durationMs: durMs,
 		})
 		if !snap.persisted {
-			if !s.persistItemPayloadWithProducerAtClearGen(
-				ctx, sessionID, epoch, snap.itemID, tid, chatjournal.ItemKindToolCall,
-				"tool", snap.producerAgentID, snap.producerParentRef, snap.lifecycle, payloadJSON, turnClearGen,
-			) && s.sessionClearGen(sessionID) != turnClearGen {
+			if !s.persistItem(ctx, persistItemReq{
+				sessionID: sessionID, epoch: epoch, itemID: snap.itemID, turnID: tid,
+				kind: chatjournal.ItemKindToolCall, role: "tool",
+				producerAgentID: snap.producerAgentID, producerParentRef: snap.producerParentRef,
+				lifecycle: snap.lifecycle, payloadJSON: payloadJSON,
+				checkClearGen: true, expectedClearGen: turnClearGen,
+			}) && s.sessionClearGen(sessionID) != turnClearGen {
 				return false
 			}
 		}
@@ -2242,10 +2225,12 @@ func (s *Service) finalizeLiveTurn(
 
 	if outcome == "failed" && strings.TrimSpace(failureReason) != "" {
 		errItemID := newChatID("err")
-		if !s.persistItemPayloadAtClearGen(
-			ctx, sessionID, epoch, errItemID, tid, chatjournal.ItemKindStatus,
-			"system", "failed", encodeTextPayload(failureReason), turnClearGen,
-		) && s.sessionClearGen(sessionID) != turnClearGen {
+		if !s.persistItem(ctx, persistItemReq{
+			sessionID: sessionID, epoch: epoch, itemID: errItemID, turnID: tid,
+			kind: chatjournal.ItemKindStatus, role: "system", lifecycle: "failed",
+			payloadJSON:   encodeTextPayload(failureReason),
+			checkClearGen: true, expectedClearGen: turnClearGen,
+		}) && s.sessionClearGen(sessionID) != turnClearGen {
 			return false
 		}
 		terminalWire = append(terminalWire, chatjournal.WireItem{
@@ -2261,10 +2246,11 @@ func (s *Service) finalizeLiveTurn(
 
 	turnDurMs := durationMillis(startedAt, now)
 	turnPayload := encodeTurnPayload(tid, userMsgID, startedAt, now, outcome, toolCount, errorCount, totalAdded, totalRemoved, diffFiles)
-	if !s.persistItemPayloadAtClearGen(
-		ctx, sessionID, epoch, tid, tid, chatjournal.ItemKindTurn,
-		"", outcome, turnPayload, turnClearGen,
-	) && s.sessionClearGen(sessionID) != turnClearGen {
+	if !s.persistItem(ctx, persistItemReq{
+		sessionID: sessionID, epoch: epoch, itemID: tid, turnID: tid,
+		kind: chatjournal.ItemKindTurn, lifecycle: outcome, payloadJSON: turnPayload,
+		checkClearGen: true, expectedClearGen: turnClearGen,
+	}) && s.sessionClearGen(sessionID) != turnClearGen {
 		return false
 	}
 	terminalWire = append(terminalWire, chatjournal.WireItem{
@@ -2319,6 +2305,21 @@ func (s *Service) PersistItem(
 	s.PersistItemPayload(ctx, sessionID, epoch, itemID, turnID, kind, role, lifecycle, encodeTextPayload(text))
 }
 
+type persistItemReq struct {
+	sessionID         string
+	epoch             string
+	itemID            string
+	turnID            string
+	kind              chatjournal.ItemKind
+	role              string
+	producerAgentID   string
+	producerParentRef string
+	lifecycle         string
+	payloadJSON       string
+	checkClearGen     bool
+	expectedClearGen  uint64
+}
+
 // PersistItemPayload records a single journal item with an already-encoded JSON
 // payload for an open chat session, flushing buffered deltas first.
 func (s *Service) PersistItemPayload(
@@ -2327,95 +2328,54 @@ func (s *Service) PersistItemPayload(
 	kind chatjournal.ItemKind,
 	role, lifecycle, payloadJSON string,
 ) {
-	s.persistItemPayload(ctx, sessionID, epoch, itemID, turnID, kind, role, lifecycle, payloadJSON, false, 0)
+	s.persistItem(ctx, persistItemReq{
+		sessionID: sessionID, epoch: epoch, itemID: itemID, turnID: turnID,
+		kind: kind, role: role, lifecycle: lifecycle, payloadJSON: payloadJSON,
+	})
 }
 
-func (s *Service) persistItemPayloadAtClearGen(
-	ctx context.Context,
-	sessionID, epoch, itemID, turnID string,
-	kind chatjournal.ItemKind,
-	role, lifecycle, payloadJSON string,
-	expectedClearGen uint64,
-) bool {
-	return s.persistItemPayloadWithProducer(
-		ctx, sessionID, epoch, itemID, turnID, kind, role, "", "", lifecycle, payloadJSON, true, expectedClearGen,
-	)
-}
-
-func (s *Service) persistItemPayloadWithProducerAtClearGen(
-	ctx context.Context,
-	sessionID, epoch, itemID, turnID string,
-	kind chatjournal.ItemKind,
-	role, producerAgentID, producerParentRef, lifecycle, payloadJSON string,
-	expectedClearGen uint64,
-) bool {
-	return s.persistItemPayloadWithProducer(
-		ctx, sessionID, epoch, itemID, turnID, kind, role,
-		producerAgentID, producerParentRef, lifecycle, payloadJSON, true, expectedClearGen,
-	)
-}
-
-func (s *Service) persistItemPayload(
-	ctx context.Context,
-	sessionID, epoch, itemID, turnID string,
-	kind chatjournal.ItemKind,
-	role, lifecycle, payloadJSON string,
-	checkClearGen bool,
-	expectedClearGen uint64,
-) bool {
-	return s.persistItemPayloadWithProducer(
-		ctx, sessionID, epoch, itemID, turnID, kind, role, "", "", lifecycle, payloadJSON, checkClearGen, expectedClearGen,
-	)
-}
-
-func (s *Service) persistItemPayloadWithProducer(
-	ctx context.Context,
-	sessionID, epoch, itemID, turnID string,
-	kind chatjournal.ItemKind,
-	role, producerAgentID, producerParentRef, lifecycle, payloadJSON string,
-	checkClearGen bool,
-	expectedClearGen uint64,
-) bool {
-	if ctx.Err() != nil || s.isSessionClosed(sessionID) || strings.TrimSpace(payloadJSON) == "" {
+func (s *Service) persistItem(ctx context.Context, req persistItemReq) bool {
+	if ctx.Err() != nil || s.isSessionClosed(req.sessionID) || strings.TrimSpace(req.payloadJSON) == "" {
 		return false
 	}
-	if checkClearGen && s.sessionClearGen(sessionID) != expectedClearGen {
+	if req.checkClearGen && s.sessionClearGen(req.sessionID) != req.expectedClearGen {
 		return false
 	}
 	s.sendMu.Lock()
 	defer s.sendMu.Unlock()
-	if ctx.Err() != nil || s.isSessionClosed(sessionID) {
+	if ctx.Err() != nil || s.isSessionClosed(req.sessionID) {
 		return false
 	}
-	if checkClearGen && s.sessionClearGen(sessionID) != expectedClearGen {
+	if req.checkClearGen && s.sessionClearGen(req.sessionID) != req.expectedClearGen {
 		return false
 	}
-	sess, err := s.journal.GetSession(ctx, sessionID)
+	sess, err := s.journal.GetSession(ctx, req.sessionID)
 	if err != nil || isSessionRecordClosed(sess) {
 		return false
 	}
-	st, err := s.journal.GetState(ctx, sessionID)
+	st, err := s.journal.GetState(ctx, req.sessionID)
 	if err != nil {
 		return false
 	}
+	epoch := req.epoch
 	if epoch == "" {
 		epoch = st.Epoch
 	}
 	nextSeq := st.LastSequence + 1
 	return s.journal.UpsertItem(ctx, chatjournal.Item{
-		SessionID:         sessionID,
+		SessionID:         req.sessionID,
 		Epoch:             epoch,
-		ItemID:            itemID,
+		ItemID:            req.itemID,
 		Ordinal:           nextSeq,
 		Revision:          1,
 		Sequence:          nextSeq,
-		TurnItemID:        turnID,
-		Kind:              kind,
-		Role:              role,
-		ProducerAgentID:   strings.TrimSpace(producerAgentID),
-		ProducerParentRef: strings.TrimSpace(producerParentRef),
-		LifecycleState:    lifecycle,
-		PayloadJSON:       payloadJSON,
+		TurnItemID:        req.turnID,
+		Kind:              req.kind,
+		Role:              req.role,
+		ProducerAgentID:   strings.TrimSpace(req.producerAgentID),
+		ProducerParentRef: strings.TrimSpace(req.producerParentRef),
+		LifecycleState:    req.lifecycle,
+		PayloadJSON:       req.payloadJSON,
 	}) == nil
 }
 

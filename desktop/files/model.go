@@ -124,13 +124,8 @@ func (f DirReaderFunc) ReadDir(ctx context.Context, hostDir string) ([]DirEntry,
 type OSDirReader struct{}
 
 func (OSDirReader) ReadDir(ctx context.Context, hostDir string) ([]DirEntry, error) {
-	if ctx != nil {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-	}
-	if _, isWSLUNC := wspath.ParseWSLUNC(hostDir); isWSLUNC {
-		return nil, fmt.Errorf("%w: %q", ErrWSLDirectScanForbidden, hostDir)
+	if err := checkOSPathAllowed(ctx, hostDir); err != nil {
+		return nil, err
 	}
 	entries, err := os.ReadDir(hostDir)
 	if err != nil {
@@ -251,7 +246,6 @@ type TreeModel struct {
 	selectedSig *ui.Signal[string]
 	rootSig     *ui.Signal[string]
 	cwdSig      *ui.Signal[string]
-	filterSig   *ui.Signal[string]
 }
 
 func NewTreeModel(cfg TreeConfig) *TreeModel {
@@ -284,7 +278,6 @@ func NewTreeModel(cfg TreeConfig) *TreeModel {
 		selectedSig: ui.NewSignal(""),
 		rootSig:     ui.NewSignal(""),
 		cwdSig:      ui.NewSignal(""),
-		filterSig:   ui.NewSignal(""),
 	}
 }
 
@@ -374,7 +367,6 @@ func (m *TreeModel) SetFilter(query string) {
 	m.filterQuery = trimmed
 	snap := m.rebuildSnapshotLocked()
 	m.mu.Unlock()
-	m.filterSig.Set(trimmed)
 	m.publishSnapshot(snap)
 }
 
@@ -808,9 +800,13 @@ func (m *TreeModel) ReadLoadedDirs(ctx context.Context) (map[string][]DirEntry, 
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	relDirs := m.loadedDirectories()
+	listings, _, err := m.readDirSnapshots(ctx, m.loadedDirectories())
+	return listings, err
+}
+
+func (m *TreeModel) readDirSnapshots(ctx context.Context, relDirs []string) (map[string][]DirEntry, []string, error) {
 	if len(relDirs) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 	type dirSnapshot struct {
 		rel      string
@@ -826,9 +822,10 @@ func (m *TreeModel) ReadLoadedDirs(ctx context.Context) (map[string][]DirEntry, 
 	}
 	m.mu.RUnlock()
 	if len(targets) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 	listings := make(map[string][]DirEntry, len(targets))
+	refreshed := make([]string, 0, len(targets))
 	var firstErr error
 	for _, target := range targets {
 		entries, err := reader.ReadDir(ctx, target.hostPath)
@@ -839,8 +836,9 @@ func (m *TreeModel) ReadLoadedDirs(ctx context.Context) (map[string][]DirEntry, 
 			continue
 		}
 		listings[target.rel] = entries
+		refreshed = append(refreshed, target.rel)
 	}
-	return listings, firstErr
+	return listings, refreshed, firstErr
 }
 
 func (m *TreeModel) ApplyLoadedDirs(listings map[string][]DirEntry) bool {
@@ -901,15 +899,20 @@ func ValidateEntryName(name string, hostKind workspace.HostKind) (string, error)
 	return clean, nil
 }
 
-func (m *TreeModel) CreateFile(ctx context.Context, parentRel, name string) (VisibleRow, error) {
-	return m.createChild(ctx, parentRel, name, false)
-}
+type childMutationFn func(
+	ctx context.Context,
+	op FileOperator,
+	reader DirReader,
+	parentFull string,
+	hostKind workspace.HostKind,
+) ([]DirEntry, error)
 
-func (m *TreeModel) CreateDir(ctx context.Context, parentRel, name string) (VisibleRow, error) {
-	return m.createChild(ctx, parentRel, name, true)
-}
-
-func (m *TreeModel) createChild(ctx context.Context, parentRel, name string, isDir bool) (VisibleRow, error) {
+func (m *TreeModel) runChildOpSync(
+	ctx context.Context,
+	parentRel, selectRel string,
+	expandParent bool,
+	fn childMutationFn,
+) (VisibleRow, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -919,95 +922,130 @@ func (m *TreeModel) createChild(ctx context.Context, parentRel, name string, isD
 	hostKind := m.host.Kind
 	op := m.operator
 	reader := m.reader
+	var pFull string
+	if pNode != nil && pNode.isDir {
+		pFull = pNode.fullPath
+	}
 	m.mu.RUnlock()
-	if pNode == nil || !pNode.isDir {
+	if pFull == "" {
 		return VisibleRow{}, fmt.Errorf("%w: %q", ErrNodeNotFound, parentRel)
 	}
-	cleanName, err := ValidateEntryName(name, hostKind)
+	entries, err := fn(ctx, op, reader, pFull, hostKind)
 	if err != nil {
 		return VisibleRow{}, err
 	}
-	targetHost := joinHostPath(pNode.fullPath, cleanName, hostKind)
-	if isDir {
-		err = op.CreateDir(ctx, targetHost)
-	} else {
-		err = op.CreateFile(ctx, targetHost)
+	return m.applyDirRefreshAndSelect(parent, entries, selectRel, expandParent)
+}
+
+func makeCreateMutation(cleanName string, isDir bool) childMutationFn {
+	return func(ctx context.Context, op FileOperator, reader DirReader, pFull string, hk workspace.HostKind) ([]DirEntry, error) {
+		target := joinHostPath(pFull, cleanName, hk)
+		var err error
+		if isDir {
+			err = op.CreateDir(ctx, target)
+		} else {
+			err = op.CreateFile(ctx, target)
+		}
+		if err != nil {
+			return nil, err
+		}
+		return reader.ReadDir(ctx, pFull)
 	}
+}
+
+func (m *TreeModel) prepareRename(relPath, newName string) (parent, cleanName, oldFull string, noop bool, err error) {
+	rel := cleanRel(relPath)
+	if rel == "" {
+		return "", "", "", false, ErrRootProtected
+	}
+	m.mu.RLock()
+	node := m.byPath[rel]
+	hostKind := m.host.Kind
+	var oldName string
+	if node != nil {
+		oldFull = node.fullPath
+		oldName = node.name
+	}
+	m.mu.RUnlock()
+	if node == nil {
+		return "", "", "", false, fmt.Errorf("%w: %q", ErrNodeNotFound, relPath)
+	}
+	cleanName, err = ValidateEntryName(newName, hostKind)
+	if err != nil {
+		return "", "", "", false, err
+	}
+	if cleanName == oldName {
+		return parentRel(rel), cleanName, oldFull, true, nil
+	}
+	return parentRel(rel), cleanName, oldFull, false, nil
+}
+
+func (m *TreeModel) prepareDelete(relPath string) (parent, targetFull string, isDir bool, err error) {
+	rel := cleanRel(relPath)
+	if rel == "" {
+		return "", "", false, ErrRootProtected
+	}
+	m.mu.RLock()
+	node := m.byPath[rel]
+	if node != nil {
+		targetFull = node.fullPath
+		isDir = node.isDir
+	}
+	m.mu.RUnlock()
+	if node == nil {
+		return "", "", false, fmt.Errorf("%w: %q", ErrNodeNotFound, relPath)
+	}
+	return parentRel(rel), targetFull, isDir, nil
+}
+
+func (m *TreeModel) CreateFile(ctx context.Context, parentRel, name string) (VisibleRow, error) {
+	return m.createChild(ctx, parentRel, name, false)
+}
+
+func (m *TreeModel) CreateDir(ctx context.Context, parentRel, name string) (VisibleRow, error) {
+	return m.createChild(ctx, parentRel, name, true)
+}
+
+func (m *TreeModel) createChild(ctx context.Context, parentRel, name string, isDir bool) (VisibleRow, error) {
+	parent := cleanRel(parentRel)
+	cleanName, err := ValidateEntryName(name, m.Host().Kind)
 	if err != nil {
 		return VisibleRow{}, err
 	}
-	entries, readErr := reader.ReadDir(ctx, pNode.fullPath)
-	if readErr != nil {
-		return VisibleRow{}, readErr
-	}
-	return m.applyDirRefreshAndSelect(parent, entries, joinRel(parent, cleanName), true)
+	return m.runChildOpSync(ctx, parent, joinRel(parent, cleanName), true, makeCreateMutation(cleanName, isDir))
 }
 
 func (m *TreeModel) Rename(ctx context.Context, relPath, newName string) (VisibleRow, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	rel := cleanRel(relPath)
-	if rel == "" {
-		return VisibleRow{}, ErrRootProtected
-	}
-	parent := parentRel(rel)
-	m.mu.RLock()
-	node := m.byPath[rel]
-	pNode := m.byPath[parent]
-	hostKind := m.host.Kind
-	op := m.operator
-	reader := m.reader
-	m.mu.RUnlock()
-	if node == nil || pNode == nil {
-		return VisibleRow{}, fmt.Errorf("%w: %q", ErrNodeNotFound, relPath)
-	}
-	cleanName, err := ValidateEntryName(newName, hostKind)
+	parent, cleanName, oldFull, noop, err := m.prepareRename(relPath, newName)
 	if err != nil {
 		return VisibleRow{}, err
 	}
-	if cleanName == node.name {
-		row, _ := m.RowByPath(rel)
+	if noop {
+		row, _ := m.RowByPath(cleanRel(relPath))
 		return row, nil
 	}
-	newHost := joinHostPath(pNode.fullPath, cleanName, hostKind)
-	if err := op.Rename(ctx, node.fullPath, newHost); err != nil {
-		return VisibleRow{}, err
-	}
-	entries, readErr := reader.ReadDir(ctx, pNode.fullPath)
-	if readErr != nil {
-		return VisibleRow{}, readErr
-	}
-	return m.applyDirRefreshAndSelect(parent, entries, joinRel(parent, cleanName), false)
+	return m.runChildOpSync(ctx, parent, joinRel(parent, cleanName), false,
+		func(ctx context.Context, op FileOperator, reader DirReader, pFull string, hk workspace.HostKind) ([]DirEntry, error) {
+			if err := op.Rename(ctx, oldFull, joinHostPath(pFull, cleanName, hk)); err != nil {
+				return nil, err
+			}
+			return reader.ReadDir(ctx, pFull)
+		})
 }
 
 func (m *TreeModel) Delete(ctx context.Context, relPath string) error {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	rel := cleanRel(relPath)
-	if rel == "" {
-		return ErrRootProtected
-	}
-	parent := parentRel(rel)
-	m.mu.RLock()
-	node := m.byPath[rel]
-	pNode := m.byPath[parent]
-	op := m.operator
-	reader := m.reader
-	m.mu.RUnlock()
-	if node == nil || pNode == nil {
-		return fmt.Errorf("%w: %q", ErrNodeNotFound, relPath)
-	}
-	if err := op.Delete(ctx, node.fullPath, node.isDir); err != nil {
+	parent, targetFull, isDir, err := m.prepareDelete(relPath)
+	if err != nil {
 		return err
 	}
-	entries, readErr := reader.ReadDir(ctx, pNode.fullPath)
-	if readErr != nil {
-		return readErr
-	}
-	_, _ = m.applyDirRefreshAndSelect(parent, entries, "", false)
-	return nil
+	_, err = m.runChildOpSync(ctx, parent, "", false,
+		func(ctx context.Context, op FileOperator, reader DirReader, pFull string, _ workspace.HostKind) ([]DirEntry, error) {
+			if err := op.Delete(ctx, targetFull, isDir); err != nil {
+				return nil, err
+			}
+			return reader.ReadDir(ctx, pFull)
+		})
+	return err
 }
 
 func (m *TreeModel) applyDirRefreshAndSelect(
@@ -1123,60 +1161,24 @@ func (m *TreeModel) CreateChildAsync(
 		}
 		return
 	}
-	m.runChildOpAsync(parent, joinRel(parent, cleanName), true, postUI,
-		func(ctx context.Context, op FileOperator, reader DirReader, pFull string, hostKind workspace.HostKind) ([]DirEntry, error) {
-			target := joinHostPath(pFull, cleanName, hostKind)
-			if isDir {
-				if err := op.CreateDir(ctx, target); err != nil {
-					return nil, err
-				}
-			} else {
-				if err := op.CreateFile(ctx, target); err != nil {
-					return nil, err
-				}
-			}
-			return reader.ReadDir(ctx, pFull)
-		}, onDone)
+	m.runChildOpAsync(parent, joinRel(parent, cleanName), true, postUI, makeCreateMutation(cleanName, isDir), onDone)
 }
 
 func (m *TreeModel) RenameAsync(relPath, newName string, postUI func(func()), onDone func(VisibleRow, error)) {
-	rel := cleanRel(relPath)
-	if rel == "" {
-		if onDone != nil {
-			onDone(VisibleRow{}, ErrRootProtected)
-		}
-		return
-	}
-	m.mu.RLock()
-	node := m.byPath[rel]
-	hostKind := m.host.Kind
-	var oldFull, oldName string
-	if node != nil {
-		oldFull = node.fullPath
-		oldName = node.name
-	}
-	m.mu.RUnlock()
-	if node == nil {
-		if onDone != nil {
-			onDone(VisibleRow{}, fmt.Errorf("%w: %q", ErrNodeNotFound, relPath))
-		}
-		return
-	}
-	cleanName, err := ValidateEntryName(newName, hostKind)
+	parent, cleanName, oldFull, noop, err := m.prepareRename(relPath, newName)
 	if err != nil {
 		if onDone != nil {
 			onDone(VisibleRow{}, err)
 		}
 		return
 	}
-	if cleanName == oldName {
+	if noop {
 		if onDone != nil {
-			row, _ := m.RowByPath(rel)
+			row, _ := m.RowByPath(cleanRel(relPath))
 			onDone(row, nil)
 		}
 		return
 	}
-	parent := parentRel(rel)
 	m.runChildOpAsync(parent, joinRel(parent, cleanName), false, postUI,
 		func(ctx context.Context, op FileOperator, reader DirReader, pFull string, hk workspace.HostKind) ([]DirEntry, error) {
 			if err := op.Rename(ctx, oldFull, joinHostPath(pFull, cleanName, hk)); err != nil {
@@ -1187,29 +1189,13 @@ func (m *TreeModel) RenameAsync(relPath, newName string, postUI func(func()), on
 }
 
 func (m *TreeModel) DeleteAsync(relPath string, postUI func(func()), onDone func(error)) {
-	rel := cleanRel(relPath)
-	if rel == "" {
+	parent, targetFull, isDir, err := m.prepareDelete(relPath)
+	if err != nil {
 		if onDone != nil {
-			onDone(ErrRootProtected)
+			onDone(err)
 		}
 		return
 	}
-	m.mu.RLock()
-	node := m.byPath[rel]
-	var targetFull string
-	var isDir bool
-	if node != nil {
-		targetFull = node.fullPath
-		isDir = node.isDir
-	}
-	m.mu.RUnlock()
-	if node == nil {
-		if onDone != nil {
-			onDone(fmt.Errorf("%w: %q", ErrNodeNotFound, relPath))
-		}
-		return
-	}
-	parent := parentRel(rel)
 	m.runChildOpAsync(parent, "", false, postUI,
 		func(ctx context.Context, op FileOperator, reader DirReader, pFull string, _ workspace.HostKind) ([]DirEntry, error) {
 			if err := op.Delete(ctx, targetFull, isDir); err != nil {
@@ -1259,39 +1245,9 @@ func (m *TreeModel) loadedDirectories() []string {
 }
 
 func (m *TreeModel) refreshDirs(ctx context.Context, relDirs []string, isFull bool) error {
-	if len(relDirs) == 0 {
+	listings, refreshed, firstErr := m.readDirSnapshots(ctx, relDirs)
+	if len(listings) == 0 && firstErr == nil {
 		return nil
-	}
-	type dirSnapshot struct {
-		rel      string
-		hostPath string
-	}
-	targets := make([]dirSnapshot, 0, len(relDirs))
-	m.mu.RLock()
-	reader := m.reader
-	for _, rel := range relDirs {
-		if node := m.byPath[rel]; node != nil && node.isDir {
-			targets = append(targets, dirSnapshot{rel: rel, hostPath: node.fullPath})
-		}
-	}
-	m.mu.RUnlock()
-	if len(targets) == 0 {
-		return nil
-	}
-
-	listings := make(map[string][]DirEntry, len(targets))
-	refreshed := make([]string, 0, len(targets))
-	var firstErr error
-	for _, target := range targets {
-		entries, err := reader.ReadDir(ctx, target.hostPath)
-		if err != nil {
-			if firstErr == nil {
-				firstErr = err
-			}
-			continue
-		}
-		listings[target.rel] = entries
-		refreshed = append(refreshed, target.rel)
 	}
 
 	m.mu.Lock()

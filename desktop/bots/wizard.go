@@ -4,7 +4,6 @@ import (
 	"net/url"
 	"strings"
 
-	corebots "github.com/Rycen7822/NeoWarp/core/bots"
 	"github.com/Rycen7822/NeoWarp/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/desktop/theme"
@@ -47,7 +46,10 @@ func CreationWizardView(props WizardProps) ui.Element {
 
 	if curAgent := strings.TrimSpace(agentSig.Peek()); curAgent != "" &&
 		mod.State.ModelsAgent.Peek() != curAgent && !mod.State.ModelsLoading.Peek() {
-		mod.actions().RequestBotModels(curAgent)
+		mod.actions().RequestBotModelsWithProbe(BotModelsRequest{
+			Agent: curAgent,
+			EnvID: strings.TrimSpace(envSig.Peek()),
+		})
 	}
 
 	closeWizard := func() {
@@ -87,20 +89,12 @@ func CreationWizardView(props WizardProps) ui.Element {
 			errSig.Set(t.T(i18n.KeyBotsAguiEndpointRequired))
 			return
 		}
-		curEnv := ""
-		curWD := ""
-		curRT := ""
+		var curEnv, curWD, curRT string
 		if !strings.EqualFold(curAgent, "agui") {
 			var verr error
-			if curEnv, verr = corebots.NormalizeEnvID(envSig.Peek()); verr != nil {
-				errSig.Set(verr.Error())
-				return
-			}
-			if curWD, verr = corebots.NormalizeWorkingDir(curEnv, workingDirSig.Peek()); verr != nil {
-				errSig.Set(verr.Error())
-				return
-			}
-			if curRT, verr = corebots.NormalizeRuntimeEnv(runtimeEnvSig.Peek()); verr != nil {
+			if curEnv, curWD, curRT, verr = normalizeWorkEnvDraft(
+				envSig.Peek(), workingDirSig.Peek(), runtimeEnvSig.Peek(),
+			); verr != nil {
 				errSig.Set(verr.Error())
 				return
 			}
@@ -205,7 +199,10 @@ func CreationWizardView(props WizardProps) ui.Element {
 								for _, tpl := range templates {
 									if tpl.ID == curID {
 										applyBotTemplate(t, draft, tpl)
-										mod.actions().RequestBotModels(agentSig.Peek())
+										mod.actions().RequestBotModelsWithProbe(BotModelsRequest{
+											Agent: agentSig.Peek(),
+											EnvID: strings.TrimSpace(envSig.Peek()),
+										})
 										break
 									}
 								}
@@ -227,7 +224,10 @@ func CreationWizardView(props WizardProps) ui.Element {
 						renderTemplatePicker(t, templates, draft, func(agent string) {
 							modelSig.Set("")
 							effortSig.Set("")
-							mod.actions().RequestBotModels(agent)
+							mod.actions().RequestBotModelsWithProbe(BotModelsRequest{
+								Agent: agent,
+								EnvID: strings.TrimSpace(envSig.Peek()),
+							})
 						})
 					case "import":
 						renderImportSection(t, mod, draft)

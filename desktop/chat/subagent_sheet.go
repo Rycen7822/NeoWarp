@@ -1062,12 +1062,7 @@ func RenderSubagentPanel(props SubagentPanelProps) ui.Element {
 		})
 
 		ui.Watch(func() bool {
-			id := selectedID.Get()
-			if id == "" {
-				return false
-			}
-			_, ok := findWorkerByID(state.Workers.Get(), id)
-			return !ok
+			return selectedID.Get() != "" && mountKey.Get().id == ""
 		}, func(stale, _ bool) {
 			if stale {
 				selectedID.Set("")
@@ -1213,8 +1208,11 @@ func renderSubagentPanelList(
 			})
 		})
 
+		treeRows := ui.NewMemoFunc(func() []workerTreeRow {
+			return buildWorkerTreeRows(state.Workers.Get())
+		}, nil)
 		treeIDs := ui.NewMemoFunc(func() []string {
-			rows := buildWorkerTreeRows(state.Workers.Get())
+			rows := treeRows.Get()
 			ids := make([]string, 0, len(rows))
 			for _, item := range rows {
 				ids = append(ids, item.entry.ID)
@@ -1236,7 +1234,7 @@ func renderSubagentPanelList(
 					depth int
 				}
 				rowMemo := ui.NewMemoFunc(func() listRowData {
-					for _, item := range buildWorkerTreeRows(state.Workers.Get()) {
+					for _, item := range treeRows.Get() {
 						if item.entry.ID == wid {
 							return listRowData{entry: item.entry, depth: item.depth}
 						}

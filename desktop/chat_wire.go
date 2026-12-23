@@ -886,14 +886,19 @@ func mapWireAttachments(refs []rpcv1.ChatAttachmentRef, decodeThumbs bool) []cha
 }
 
 func mapWireItemToChatRow(it journal.WireItem, decodeThumbs bool) (*chatui.MessageRow, bool) {
+	row, _, ok := mapWireItemToChatRowWithSubagent(it, decodeThumbs)
+	return row, ok
+}
+
+func mapWireItemToChatRowWithSubagent(it journal.WireItem, decodeThumbs bool) (*chatui.MessageRow, *subagentInvocation, bool) {
 	if it.Kind == journal.ItemKindApproval || it.Kind == journal.ItemKindQuestion || it.Kind == journal.ItemKindTurn {
-		return nil, false
+		return nil, nil, false
 	}
 	createdAt, completedAt, durMs, meta := parseWireMetaAndTiming(it)
 	streaming := it.LifecycleState == "running"
 
 	if it.Kind == journal.ItemKindToolCall || it.Role == "tool" {
-		if blk, ok := buildWireToolBlock(it); ok {
+		if blk, inv, ok := buildWireToolBlockWithSubagent(it); ok {
 			if blk.DurationMs <= 0 && durMs > 0 {
 				blk.DurationMs = durMs
 			}
@@ -906,7 +911,10 @@ func mapWireItemToChatRow(it journal.WireItem, decodeThumbs bool) (*chatui.Messa
 			}
 			row.DurationMs = durMs
 			row.SetTools([]chatui.ToolBlock{blk})
-			return row, true
+			if it.Kind != journal.ItemKindToolCall {
+				inv = nil
+			}
+			return row, inv, true
 		}
 	}
 
@@ -952,7 +960,7 @@ func mapWireItemToChatRow(it journal.WireItem, decodeThumbs bool) (*chatui.Messa
 		copied := *meta.Reply
 		row.Reply = &copied
 	}
-	return row, true
+	return row, nil, true
 }
 
 func parseWirePromptRequest(it journal.WireItem) (*chatui.PromptRequest, string) {
@@ -1177,11 +1185,6 @@ func applyWireItemToChatSession(sess *chatui.SessionState, it journal.WireItem) 
 		applySubagentWireItem(sess, it)
 		return
 	}
-	if it.Kind == journal.ItemKindToolCall {
-		if _, inv, ok := buildWireToolBlockWithSubagent(it); ok && inv != nil {
-			syncSubagentFromInvocation(sess, *inv)
-		}
-	}
 	if it.Kind == journal.ItemKindApproval || it.Kind == journal.ItemKindQuestion {
 		req, status := parseWirePromptRequest(it)
 		switch status {
@@ -1210,7 +1213,10 @@ func applyWireItemToChatSession(sess *chatui.SessionState, it journal.WireItem) 
 		}
 		return
 	}
-	row, ok := mapWireItemToChatRow(it, false)
+	row, inv, ok := mapWireItemToChatRowWithSubagent(it, false)
+	if inv != nil {
+		syncSubagentFromInvocation(sess, *inv)
+	}
 	if !ok || row == nil {
 		return
 	}
@@ -1288,11 +1294,6 @@ func mapHistoryItemsToBatch(items []chatHistoryItem, decodeThumbs bool) mappedHi
 			batch.subagentItems = append(batch.subagentItems, wire)
 			continue
 		}
-		if wire.Kind == journal.ItemKindToolCall {
-			if _, inv, ok := buildWireToolBlockWithSubagent(wire); ok && inv != nil {
-				batch.subagentInvokes = append(batch.subagentInvokes, *inv)
-			}
-		}
 		if wire.Kind == journal.ItemKindApproval || wire.Kind == journal.ItemKindQuestion {
 			req, status := parseWirePromptRequest(wire)
 			switch status {
@@ -1316,7 +1317,10 @@ func mapHistoryItemsToBatch(items []chatHistoryItem, decodeThumbs bool) mappedHi
 			}
 			continue
 		}
-		row, ok := mapWireItemToChatRow(wire, decodeThumbs)
+		row, inv, ok := mapWireItemToChatRowWithSubagent(wire, decodeThumbs)
+		if inv != nil {
+			batch.subagentInvokes = append(batch.subagentInvokes, *inv)
+		}
 		if !ok || row == nil {
 			continue
 		}

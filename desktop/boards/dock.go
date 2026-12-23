@@ -340,6 +340,32 @@ func renderBoardDockInner(props BoardDockProps, embedded bool) ui.Element {
 	return host
 }
 
+func renderBoardCountBadge(t kit.Tokens, boardsSig *ui.Signal[[]bothome.BoardRecord]) {
+	ui.Dynamic(func() {
+		count := len(boardsSig.Get())
+		tone := kit.BadgeMuted
+		if count > 0 {
+			tone = kit.BadgeAccent
+		}
+		kit.Badge(kit.BadgeProps{
+			Tokens:  t,
+			Text:    strconv.Itoa(count),
+			Tone:    tone,
+			Tabular: true,
+			Label:   "Pinned board count",
+		})
+	})
+}
+
+func renderBoardModeToggleIfMulti(t kit.Tokens, sep float32, boardsSig *ui.Signal[[]bothome.BoardRecord], viewModeSig *ui.Signal[string]) {
+	ui.Dynamic(func() {
+		if len(boardsSig.Get()) <= 1 {
+			return
+		}
+		renderBoardViewModeToggle(t, sep, viewModeSig)
+	})
+}
+
 func renderBoardEmbeddedToolbar(
 	t kit.Tokens,
 	sep float32,
@@ -359,26 +385,8 @@ func renderBoardEmbeddedToolbar(
 		s.BorderColor(kit.Color(p.Outline)),
 		s.Overflow(s.Clip),
 	).Children(func() {
-		ui.Dynamic(func() {
-			count := len(boardsSig.Get())
-			tone := kit.BadgeMuted
-			if count > 0 {
-				tone = kit.BadgeAccent
-			}
-			kit.Badge(kit.BadgeProps{
-				Tokens:  t,
-				Text:    strconv.Itoa(count),
-				Tone:    tone,
-				Tabular: true,
-				Label:   "Pinned board count",
-			})
-		})
-		ui.Dynamic(func() {
-			if len(boardsSig.Get()) <= 1 {
-				return
-			}
-			renderBoardViewModeToggle(t, sep, viewModeSig)
-		})
+		renderBoardCountBadge(t, boardsSig)
+		renderBoardModeToggleIfMulti(t, sep, boardsSig, viewModeSig)
 		ui.Spacer()
 		renderCompactHeaderGhostButton(
 			t,
@@ -422,30 +430,9 @@ func renderBoardDockHeader(
 			s.SingleLine(true),
 			s.NoShrink(true),
 		)
-		ui.Dynamic(func() {
-			count := len(boardsSig.Get())
-			tone := kit.BadgeMuted
-			if count > 0 {
-				tone = kit.BadgeAccent
-			}
-			kit.Badge(kit.BadgeProps{
-				Tokens:  t,
-				Text:    strconv.Itoa(count),
-				Tone:    tone,
-				Tabular: true,
-				Label:   "Pinned board count",
-			})
-		})
-
+		renderBoardCountBadge(t, boardsSig)
 		ui.Spacer()
-
-		ui.Dynamic(func() {
-			if len(boardsSig.Get()) <= 1 {
-				return
-			}
-			renderBoardViewModeToggle(t, sep, viewModeSig)
-		})
-
+		renderBoardModeToggleIfMulti(t, sep, boardsSig, viewModeSig)
 		renderCompactHeaderGhostButton(
 			t,
 			icons.Inbox,
@@ -453,7 +440,6 @@ func renderBoardDockHeader(
 			t.T(i18n.KeyWarehouseTitle),
 			onOpenWarehouse,
 		)
-
 		kit.IconButton(kit.IconButtonProps{
 			Tokens:   t,
 			Label:    t.T(i18n.KeyCommonClose),

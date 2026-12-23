@@ -155,11 +155,15 @@ func DiscoverRuntimeEnvs(envID, workingDir string, opts RuntimeEnvDiscoveryOptio
 	}
 
 	if isWSL {
-		discoverWSLProjectVenvs(distro, workingDir, opts.WSLRoot, add)
+		if wd := strings.TrimSpace(workingDir); strings.HasPrefix(wd, "/") {
+			if hostWD := wslGuestToHostPath(distro, wd, opts.WSLRoot); hostWD != "" {
+				discoverProjectVenvs(hostWD, wd, true, "linux", add)
+			}
+		}
 		discoverWSLCondaEnvs(distro, workingDir, opts.HomeDirs, opts.WSLRoot, add)
 		return out
 	}
-	discoverLocalProjectVenvs(workingDir, goos, add)
+	discoverProjectVenvs(workingDir, workingDir, false, goos, add)
 	discoverLocalCondaEnvs(opts.HomeDirs, opts.LiveEnv, goos, add)
 	return out
 }
@@ -219,10 +223,19 @@ func resolveCondaTarget(envID, workingDir, val string, opts RuntimeEnvDiscoveryO
 		clean := filepath.Clean(val)
 		return clean, condaNameFromPrefix(clean, false)
 	}
-	for _, cand := range DiscoverRuntimeEnvs(envID, workingDir, opts) {
-		if cand.Kind != RuntimeKindConda {
-			continue
+	var found []DiscoveredRuntimeEnv
+	add := func(item DiscoveredRuntimeEnv) { found = append(found, item) }
+	if isWSL {
+		distro, _ := ParseWSLDistro(envID)
+		discoverWSLCondaEnvs(distro, workingDir, opts.HomeDirs, opts.WSLRoot, add)
+	} else {
+		goos := opts.GOOS
+		if goos == "" {
+			goos = runtime.GOOS
 		}
+		discoverLocalCondaEnvs(opts.HomeDirs, opts.LiveEnv, goos, add)
+	}
+	for _, cand := range found {
 		if strings.EqualFold(cand.Spec, RuntimeKindConda+":"+val) || strings.EqualFold(cand.Label, val) {
 			return cand.Prefix, val
 		}
@@ -274,50 +287,23 @@ func venvBinDirs(venvPath string, isWSL bool, goos string) []string {
 	return []string{filepath.Join(venvPath, "Scripts")}
 }
 
-func discoverLocalProjectVenvs(workingDir, goos string, add func(DiscoveredRuntimeEnv)) {
-	wd := strings.TrimSpace(workingDir)
-	if wd == "" {
-		return
-	}
-	hasUVLock := fileExists(filepath.Join(wd, "uv.lock"))
-	for _, rel := range []string{".venv", "venv"} {
-		full := filepath.Join(wd, rel)
-		if !isVenvDir(full, false, goos) {
-			continue
-		}
-		kind := RuntimeKindVenv
-		label := rel
-		if hasUVLock || (rel == ".venv" && fileExists(filepath.Join(wd, "pyproject.toml"))) {
-			kind = RuntimeKindUV
-			label = "uv (" + rel + ")"
-		}
-		add(DiscoveredRuntimeEnv{
-			Spec:   kind + ":" + full,
-			Kind:   kind,
-			Label:  label,
-			Detail: full,
-			Prefix: full,
-		})
-	}
-}
-
-func discoverWSLProjectVenvs(distro, workingDir, wslRoot string, add func(DiscoveredRuntimeEnv)) {
-	wd := strings.TrimSpace(workingDir)
-	if !strings.HasPrefix(wd, "/") {
-		return
-	}
-	hostWD := wslGuestToHostPath(distro, wd, wslRoot)
-	if hostWD == "" {
+func discoverProjectVenvs(hostWD, displayWD string, isWSL bool, goos string, add func(DiscoveredRuntimeEnv)) {
+	hostWD = strings.TrimSpace(hostWD)
+	displayWD = strings.TrimSpace(displayWD)
+	if hostWD == "" || displayWD == "" {
 		return
 	}
 	hasUVLock := fileExists(filepath.Join(hostWD, "uv.lock"))
 	hasPyproject := fileExists(filepath.Join(hostWD, "pyproject.toml"))
 	for _, rel := range []string{".venv", "venv"} {
 		hostVenv := filepath.Join(hostWD, rel)
-		if !isVenvDir(hostVenv, true, "linux") {
+		if !isVenvDir(hostVenv, isWSL, goos) {
 			continue
 		}
-		guestVenv := path.Join(wd, rel)
+		displayVenv := filepath.Join(displayWD, rel)
+		if isWSL {
+			displayVenv = path.Join(displayWD, rel)
+		}
 		kind := RuntimeKindVenv
 		label := rel
 		if hasUVLock || (rel == ".venv" && hasPyproject) {
@@ -325,11 +311,119 @@ func discoverWSLProjectVenvs(distro, workingDir, wslRoot string, add func(Discov
 			label = "uv (" + rel + ")"
 		}
 		add(DiscoveredRuntimeEnv{
-			Spec:   kind + ":" + guestVenv,
+			Spec:   kind + ":" + displayVenv,
 			Kind:   kind,
 			Label:  label,
-			Detail: guestVenv,
-			Prefix: guestVenv,
+			Detail: displayVenv,
+			Prefix: displayVenv,
+		})
+	}
+}
+
+type condaRootSpec struct {
+	hostDir    string
+	displayDir string
+}
+
+func collectCondaEnvs(
+	roots []condaRootSpec,
+	envTxtPaths []string,
+	isWSL bool,
+	goos string,
+	mapTxtPrefix func(string) (hostPath, displayPath string, ok bool),
+	add func(DiscoveredRuntimeEnv),
+) {
+	type foundEnv struct {
+		name   string
+		prefix string
+	}
+	byName := map[string]foundEnv{}
+	record := func(name, prefix string) {
+		cleanName := strings.TrimSpace(name)
+		cleanPrefix := strings.TrimSpace(prefix)
+		if isWSL {
+			if !strings.HasPrefix(cleanPrefix, "/") {
+				return
+			}
+			cleanPrefix = path.Clean(cleanPrefix)
+		} else {
+			cleanPrefix = filepath.Clean(cleanPrefix)
+		}
+		if cleanName == "" || strings.HasPrefix(cleanName, ".") || cleanPrefix == "" {
+			return
+		}
+		key := strings.ToLower(cleanName)
+		if _, exists := byName[key]; !exists {
+			byName[key] = foundEnv{name: cleanName, prefix: cleanPrefix}
+		}
+	}
+
+	for _, r := range roots {
+		if r.hostDir == "" || r.displayDir == "" {
+			continue
+		}
+		if isCondaRootDir(r.hostDir, isWSL, goos) {
+			record("base", r.displayDir)
+		}
+		entries, err := os.ReadDir(filepath.Join(r.hostDir, "envs"))
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if !e.IsDir() {
+				continue
+			}
+			disp := filepath.Join(r.displayDir, "envs", e.Name())
+			if isWSL {
+				disp = path.Join(r.displayDir, "envs", e.Name())
+			}
+			record(e.Name(), disp)
+		}
+	}
+	for _, txt := range envTxtPaths {
+		if txt == "" {
+			continue
+		}
+		raw, err := os.ReadFile(txt)
+		if err != nil {
+			continue
+		}
+		for _, line := range strings.Split(string(raw), "\n") {
+			p := strings.TrimSpace(line)
+			if p == "" || strings.HasPrefix(p, "#") {
+				continue
+			}
+			hp, disp, ok := mapTxtPrefix(p)
+			if !ok || hp == "" {
+				continue
+			}
+			if info, err := os.Stat(hp); err != nil || !info.IsDir() {
+				continue
+			}
+			record(condaNameFromPrefix(disp, isWSL), disp)
+		}
+	}
+
+	ordered := make([]foundEnv, 0, len(byName))
+	for _, item := range byName {
+		ordered = append(ordered, item)
+	}
+	sort.Slice(ordered, func(i, j int) bool {
+		if ordered[i].name == "base" {
+			return true
+		}
+		if ordered[j].name == "base" {
+			return false
+		}
+		return strings.ToLower(ordered[i].name) < strings.ToLower(ordered[j].name)
+	})
+	for _, item := range ordered {
+		add(DiscoveredRuntimeEnv{
+			Spec:   RuntimeKindConda + ":" + item.name,
+			Kind:   RuntimeKindConda,
+			Label:  "conda: " + item.name,
+			Detail: item.prefix,
+			Prefix: item.prefix,
 		})
 	}
 }
@@ -351,7 +445,7 @@ func discoverLocalCondaEnvs(homeDirs []string, liveEnv map[string]string, goos s
 		}
 	}
 
-	var roots []string
+	var roots []condaRootSpec
 	seenRoots := map[string]bool{}
 	addRoot := func(p string) {
 		clean := strings.TrimSpace(p)
@@ -364,7 +458,7 @@ func discoverLocalCondaEnvs(homeDirs []string, liveEnv map[string]string, goos s
 			return
 		}
 		seenRoots[key] = true
-		roots = append(roots, clean)
+		roots = append(roots, condaRootSpec{hostDir: clean, displayDir: clean})
 	}
 
 	var envTxtPaths []string
@@ -399,75 +493,9 @@ func discoverLocalCondaEnvs(homeDirs []string, liveEnv map[string]string, goos s
 		addRoot(filepath.Dir(filepath.Dir(exe)))
 	}
 
-	type foundEnv struct {
-		name   string
-		prefix string
-	}
-	byName := map[string]foundEnv{}
-	record := func(name, prefix string) {
-		cleanName := strings.TrimSpace(name)
-		cleanPrefix := filepath.Clean(strings.TrimSpace(prefix))
-		if cleanName == "" || strings.HasPrefix(cleanName, ".") || cleanPrefix == "" {
-			return
-		}
-		if _, exists := byName[strings.ToLower(cleanName)]; !exists {
-			byName[strings.ToLower(cleanName)] = foundEnv{name: cleanName, prefix: cleanPrefix}
-		}
-	}
-
-	for _, r := range roots {
-		if isCondaRootDir(r, false, goos) {
-			record("base", r)
-		}
-		entries, err := os.ReadDir(filepath.Join(r, "envs"))
-		if err != nil {
-			continue
-		}
-		for _, e := range entries {
-			if e.IsDir() {
-				record(e.Name(), filepath.Join(r, "envs", e.Name()))
-			}
-		}
-	}
-	for _, txt := range envTxtPaths {
-		raw, err := os.ReadFile(txt)
-		if err != nil {
-			continue
-		}
-		for _, line := range strings.Split(string(raw), "\n") {
-			p := strings.TrimSpace(line)
-			if p == "" || strings.HasPrefix(p, "#") {
-				continue
-			}
-			if info, err := os.Stat(p); err != nil || !info.IsDir() {
-				continue
-			}
-			record(condaNameFromPrefix(p, false), p)
-		}
-	}
-
-	ordered := make([]foundEnv, 0, len(byName))
-	for _, item := range byName {
-		ordered = append(ordered, item)
-	}
-	sort.Slice(ordered, func(i, j int) bool {
-		if ordered[i].name == "base" {
-			return true
-		}
-		if ordered[j].name == "base" {
-			return false
-		}
-		return strings.ToLower(ordered[i].name) < strings.ToLower(ordered[j].name)
-	})
-	for _, item := range ordered {
-		add(DiscoveredRuntimeEnv{
-			Spec:   RuntimeKindConda + ":" + item.name,
-			Kind:   RuntimeKindConda,
-			Label:  "conda: " + item.name,
-			Detail: item.prefix,
-			Prefix: item.prefix,
-		})
-	}
+	collectCondaEnvs(roots, envTxtPaths, false, goos, func(p string) (string, string, bool) {
+		return p, p, true
+	}, add)
 }
 
 func discoverWSLCondaEnvs(
@@ -477,87 +505,26 @@ func discoverWSLCondaEnvs(
 	add func(DiscoveredRuntimeEnv),
 ) {
 	homes := collectWSLGuestHomes(distro, workingDir, homeDirs, wslRoot)
-	type foundEnv struct {
-		name   string
-		prefix string
-	}
-	byName := map[string]foundEnv{}
-	record := func(name, prefix string) {
-		cleanName := strings.TrimSpace(name)
-		cleanPrefix := path.Clean(strings.TrimSpace(prefix))
-		if cleanName == "" || strings.HasPrefix(cleanName, ".") || !strings.HasPrefix(cleanPrefix, "/") {
-			return
-		}
-		if _, exists := byName[strings.ToLower(cleanName)]; !exists {
-			byName[strings.ToLower(cleanName)] = foundEnv{name: cleanName, prefix: cleanPrefix}
-		}
-	}
-
+	var roots []condaRootSpec
+	var envTxtPaths []string
 	for _, gh := range homes {
 		for _, sub := range defaultCondaRoots {
 			guestRoot := path.Join(gh, sub)
-			hostRoot := wslGuestToHostPath(distro, guestRoot, wslRoot)
-			if hostRoot == "" {
-				continue
-			}
-			if isCondaRootDir(hostRoot, true, "linux") {
-				record("base", guestRoot)
-			}
-			entries, err := os.ReadDir(filepath.Join(hostRoot, "envs"))
-			if err == nil {
-				for _, e := range entries {
-					if e.IsDir() {
-						record(e.Name(), path.Join(guestRoot, "envs", e.Name()))
-					}
-				}
+			if hostRoot := wslGuestToHostPath(distro, guestRoot, wslRoot); hostRoot != "" {
+				roots = append(roots, condaRootSpec{hostDir: hostRoot, displayDir: guestRoot})
 			}
 		}
-		hostTxt := wslGuestToHostPath(distro, path.Join(gh, ".conda", "environments.txt"), wslRoot)
-		if hostTxt == "" {
-			continue
-		}
-		raw, err := os.ReadFile(hostTxt)
-		if err != nil {
-			continue
-		}
-		for _, line := range strings.Split(string(raw), "\n") {
-			gp := strings.TrimSpace(line)
-			if !strings.HasPrefix(gp, "/") {
-				continue
-			}
-			hp := wslGuestToHostPath(distro, gp, wslRoot)
-			if hp == "" {
-				continue
-			}
-			if info, err := os.Stat(hp); err != nil || !info.IsDir() {
-				continue
-			}
-			record(condaNameFromPrefix(gp, true), gp)
+		if hostTxt := wslGuestToHostPath(distro, path.Join(gh, ".conda", "environments.txt"), wslRoot); hostTxt != "" {
+			envTxtPaths = append(envTxtPaths, hostTxt)
 		}
 	}
-
-	ordered := make([]foundEnv, 0, len(byName))
-	for _, item := range byName {
-		ordered = append(ordered, item)
-	}
-	sort.Slice(ordered, func(i, j int) bool {
-		if ordered[i].name == "base" {
-			return true
+	collectCondaEnvs(roots, envTxtPaths, true, "linux", func(gp string) (string, string, bool) {
+		if !strings.HasPrefix(gp, "/") {
+			return "", "", false
 		}
-		if ordered[j].name == "base" {
-			return false
-		}
-		return strings.ToLower(ordered[i].name) < strings.ToLower(ordered[j].name)
-	})
-	for _, item := range ordered {
-		add(DiscoveredRuntimeEnv{
-			Spec:   RuntimeKindConda + ":" + item.name,
-			Kind:   RuntimeKindConda,
-			Label:  "conda: " + item.name,
-			Detail: item.prefix,
-			Prefix: item.prefix,
-		})
-	}
+		hp := wslGuestToHostPath(distro, gp, wslRoot)
+		return hp, gp, hp != ""
+	}, add)
 }
 
 func collectWSLGuestHomes(distro, workingDir string, explicit []string, wslRoot string) []string {

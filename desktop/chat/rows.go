@@ -2364,21 +2364,17 @@ func formatToolTarget(verb, displayVerb string, blk ToolBlock) (target string, u
 }
 
 func toolMetaBadge(t kit.Tokens, blk ToolBlock) (string, bool) {
-	if tr := parseThenRunBlock(blk); tr.active && tr.status != "" {
-		switch tr.status {
-		case "running":
-			return t.T(i18n.KeyChatRunning), false
-		case "timed_out":
-			return t.T(i18n.KeyChatThenRunTimedOut), true
-		case "cancelled":
-			return t.T(i18n.KeyChatThenRunCancelled), false
-		case "skipped":
-			return t.T(i18n.KeyChatThenRunSkipped), false
-		case "failed":
-			return t.T(i18n.KeyChatFailed), true
+	tr := parseThenRunBlock(blk)
+	return toolMetaBadgeFromStatus(t, blk.Status, tr.status)
+}
+
+func toolMetaBadgeFromStatus(t kit.Tokens, status ToolStatus, thenRunStatus string) (string, bool) {
+	if thenRunStatus != "" {
+		if lbl, isErr := thenRunStatusTag(t, thenRunStatus); lbl != "" {
+			return lbl, isErr
 		}
 	}
-	switch blk.Status {
+	switch status {
 	case ToolStatusFailed:
 		return t.T(i18n.KeyChatFailed), true
 	case ToolStatusInterrupted:
@@ -2538,7 +2534,6 @@ func extractSkillFrontmatterName(output string) string {
 	}
 	lines := strings.Split(strings.ReplaceAll(output, "\r\n", "\n"), "\n")
 	inFM := false
-	seenContent := false
 	for idx, raw := range lines {
 		if idx >= 30 {
 			break
@@ -2552,10 +2547,6 @@ func extractSkillFrontmatterName(output string) string {
 				inFM = true
 				continue
 			}
-			if seenContent {
-				break
-			}
-			seenContent = true
 			break
 		}
 		if line == "---" || line == "..." {
@@ -2883,11 +2874,8 @@ func renderSingleToolBlock(
 		isErr bool
 	}
 	metaMemo := ui.NewMemo(func() toolMetaSpec {
-		blk := blkMemo.Get()
-		if blk == nil {
-			return toolMetaSpec{}
-		}
-		lbl, isErr := toolMetaBadge(t, *blk)
+		h := headerMemo.Get()
+		lbl, isErr := toolMetaBadgeFromStatus(t, h.status, h.thenRunStatus)
 		return toolMetaSpec{label: lbl, isErr: isErr}
 	})
 	hasBlock := ui.NewMemo(func() bool {

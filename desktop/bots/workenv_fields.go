@@ -15,6 +15,19 @@ import (
 
 const customRuntimeEnvOptionID = "__custom__"
 
+func normalizeWorkEnvDraft(rawEnv, rawWD, rawRT string) (envID, workingDir, runtimeEnv string, err error) {
+	if envID, err = corebots.NormalizeEnvID(rawEnv); err != nil {
+		return "", "", "", err
+	}
+	if workingDir, err = corebots.NormalizeWorkingDir(envID, rawWD); err != nil {
+		return "", "", "", err
+	}
+	if runtimeEnv, err = corebots.NormalizeRuntimeEnv(rawRT); err != nil {
+		return "", "", "", err
+	}
+	return envID, workingDir, runtimeEnv, nil
+}
+
 func localEnvLabel(t kit.Tokens) string {
 	switch runtime.GOOS {
 	case "darwin":

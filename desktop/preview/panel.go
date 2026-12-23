@@ -784,34 +784,46 @@ func (ps *PanelState) CopyRelativePath() (string, error) {
 	return rel, nil
 }
 
+func (ps *PanelState) dispatchExternalAction(
+	pickFn func() func(ResolvedLink) error,
+	fallback func(target string) error,
+) error {
+	ps.mu.Lock()
+	link := ps.currentLink
+	fn := pickFn()
+	ps.mu.Unlock()
+	if fn != nil {
+		return fn(link)
+	}
+	target := resolveTargetPath(link)
+	if target == "" {
+		return ErrInvalidLink
+	}
+	return fallback(target)
+}
+
 func (ps *PanelState) OpenExternal() error {
+	return ps.dispatchExternalAction(
+		func() func(ResolvedLink) error { return ps.onExternal },
+		OpenWithOSDefault,
+	)
+}
+
+func (ps *PanelState) RevealInExplorer() error {
+	return ps.dispatchExternalAction(
+		func() func(ResolvedLink) error { return ps.onReveal },
+		func(target string) error { return RevealInFileManager(target, false) },
+	)
+}
+
+func (ps *PanelState) openExternalIfConfigured() {
 	ps.mu.Lock()
 	link := ps.currentLink
 	fn := ps.onExternal
 	ps.mu.Unlock()
 	if fn != nil {
-		return fn(link)
+		_ = fn(link)
 	}
-	target := resolveTargetPath(link)
-	if target == "" {
-		return ErrInvalidLink
-	}
-	return OpenWithOSDefault(target)
-}
-
-func (ps *PanelState) RevealInExplorer() error {
-	ps.mu.Lock()
-	link := ps.currentLink
-	fn := ps.onReveal
-	ps.mu.Unlock()
-	if fn != nil {
-		return fn(link)
-	}
-	target := resolveTargetPath(link)
-	if target == "" {
-		return ErrInvalidLink
-	}
-	return RevealInFileManager(target, false)
 }
 
 func (ps *PanelState) Mode() PreviewMode {
@@ -1069,14 +1081,10 @@ func Panel(props PanelProps) ui.Element {
 						Tabular:  true,
 						Label:    "Image metadata",
 					})
-					renderIconAction(t, kit.IconSizeControl, "Open externally", t.T(i18n.KeyPreviewOpenExternally), icons.ExternalLink, false, func() {
-						st.mu.Lock()
-						link := st.currentLink
-						st.mu.Unlock()
-						if st.onExternal != nil {
-							_ = st.onExternal(link)
-						}
-					})
+					renderIconAction(
+						t, kit.IconSizeControl, "Open externally", t.T(i18n.KeyPreviewOpenExternally),
+						icons.ExternalLink, false, st.openExternalIfConfigured,
+					)
 				})
 
 				ui.Show(func() bool { return isStructuredMode(st.modeSig.Get()) }, func() {
@@ -1110,14 +1118,10 @@ func Panel(props PanelProps) ui.Element {
 							})
 						})
 					})
-					renderIconAction(t, kit.IconSizeControl, "Open externally", t.T(i18n.KeyPreviewOpenExternally), icons.ExternalLink, false, func() {
-						st.mu.Lock()
-						link := st.currentLink
-						st.mu.Unlock()
-						if st.onExternal != nil {
-							_ = st.onExternal(link)
-						}
-					})
+					renderIconAction(
+						t, kit.IconSizeControl, "Open externally", t.T(i18n.KeyPreviewOpenExternally),
+						icons.ExternalLink, false, st.openExternalIfConfigured,
+					)
 				})
 
 				ui.Show(func() bool {
