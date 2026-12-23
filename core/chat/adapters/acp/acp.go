@@ -121,6 +121,7 @@ type Session struct {
 	effort            string
 	thoughtConfigID   string
 	currentWireModel  string
+	contextWindow     int64
 	rawModels         []RawModelEntry
 	toolCalls         map[string]*acpToolCache
 	inFlightPrompts   int
@@ -464,6 +465,9 @@ func (s *Session) openOrResumeSession(ctx context.Context, initResp map[string]a
 	s.rawModels = rawModels
 	s.currentWireModel = curWire
 	s.thoughtConfigID = thoughtCfg.ConfigID
+	if win := findACPModelContextWindow(rawModels, curWire); win > 0 {
+		s.contextWindow = win
+	}
 	if curWire != "" {
 		s.model = curWire
 		if s.spec.Agent == "antigravity" {
@@ -569,12 +573,22 @@ func (s *Session) Send(ctx context.Context, req adapters.PromptRequest) error {
 		})
 	}
 	var resp struct {
-		StopReason string `json:"stopReason"`
+		StopReason string           `json:"stopReason"`
+		Usage      *acpUsagePayload `json:"usage"`
 	}
 	err := s.peer.Call(ctx, "session/prompt", map[string]any{
 		"sessionId": sessID,
 		"prompt":    blocks,
 	}, &resp)
+	if err == nil && resp.Usage != nil {
+		if usage := s.enrichACPUsage(buildUsageFromACP(acpUpdatePayload{Usage: resp.Usage})); usage != nil {
+			s.emit(adapters.SessionEvent{
+				Kind:      adapters.EventUsage,
+				SessionID: sessID,
+				Usage:     usage,
+			})
+		}
+	}
 	s.mu.Lock()
 	if s.inFlightPrompts > 0 {
 		s.inFlightPrompts--
@@ -692,6 +706,9 @@ func (s *Session) SetModel(ctx context.Context, model, effort string) error {
 		refreshedThought := extractACPThoughtConfig(setResp)
 		s.mu.Lock()
 		s.currentWireModel = wireModel
+		if win := findACPModelContextWindow(s.rawModels, wireModel); win > 0 {
+			s.contextWindow = win
+		}
 		if refreshedThought.ConfigID != "" {
 			s.thoughtConfigID = refreshedThought.ConfigID
 			thoughtCfgID = refreshedThought.ConfigID
@@ -835,7 +852,7 @@ func (s *Session) handleNotification(method string, params json.RawMessage) {
 	case "tool_call", "tool_call_update":
 		s.handleToolUpdate(u, parsed)
 	case "usage_update":
-		if usage := buildUsageFromACP(u); usage != nil {
+		if usage := s.enrichACPUsage(buildUsageFromACP(u)); usage != nil {
 			s.emit(adapters.SessionEvent{
 				Kind:      adapters.EventUsage,
 				SessionID: s.SessionID(),
@@ -859,6 +876,33 @@ func (s *Session) handleNotification(method string, params json.RawMessage) {
 			})
 		}
 	}
+}
+
+func findACPModelContextWindow(raw []RawModelEntry, modelID string) int64 {
+	target := strings.TrimSpace(modelID)
+	if target == "" {
+		return 0
+	}
+	for _, rm := range raw {
+		if rm.ID == target && rm.ContextWindow > 0 {
+			return int64(rm.ContextWindow)
+		}
+	}
+	return 0
+}
+
+func (s *Session) enrichACPUsage(usage *adapters.TokenUsage) *adapters.TokenUsage {
+	if usage == nil {
+		return nil
+	}
+	s.mu.Lock()
+	if usage.ContextWindow > 0 {
+		s.contextWindow = usage.ContextWindow
+	} else if s.contextWindow > 0 {
+		usage.ContextWindow = s.contextWindow
+	}
+	s.mu.Unlock()
+	return usage
 }
 
 func (s *Session) handleToolUpdate(u acpUpdatePayload, parsed acpParsedContent) {

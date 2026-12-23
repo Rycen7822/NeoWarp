@@ -911,3 +911,79 @@ func TestPiApplyEnabledModelsOrderingGlobsAndThinkingSuffix(t *testing.T) {
 		t.Fatalf("readPiEnabledModels(local) = %v", patterns)
 	}
 }
+
+func TestPiSessionEnrichesUsageWithModelContextWindow(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	c2sR, c2sW := io.Pipe()
+	s2cR, s2cW := io.Pipe()
+	var srv *jsonlrpc.Peer
+	srv = jsonlrpc.NewPeer(c2sR, s2cW, pipeCloser{r: c2sR, w: s2cW}, jsonlrpc.Config{
+		OnRawLine: func(line []byte) bool {
+			var cmd map[string]any
+			_ = json.Unmarshal(line, &cmd)
+			typ, _ := cmd["type"].(string)
+			id, _ := cmd["id"].(string)
+			switch typ {
+			case "get_state":
+				go func() {
+					_ = srv.SendRaw(map[string]any{
+						"id": id, "type": "response", "command": "get_state", "success": true,
+						"data": map[string]any{
+							"sessionId": "pi-ctx-1",
+							"model":     map[string]any{"provider": "kimi-coding", "id": "k3.2-flash", "contextWindow": 1048576},
+						},
+					})
+				}()
+			case "set_model":
+				go func() {
+					_ = srv.SendRaw(map[string]any{
+						"id": id, "type": "response", "command": "set_model", "success": true,
+						"data": map[string]any{"provider": "openai", "id": "gpt-6.2-sol", "contextWindow": 400000},
+					})
+				}()
+			}
+			return true
+		},
+	})
+	defer func() { _ = srv.Close() }()
+
+	var gotMu sync.Mutex
+	var gotUsages []*adapters.TokenUsage
+	sess, err := OpenWithStream(ctx, s2cR, c2sW, nil, adapters.SessionConfig{
+		PermissionMode: adapters.PermissionFullAccess,
+		OnEvent: func(ev adapters.SessionEvent) {
+			if ev.Kind == adapters.EventUsage && ev.Usage != nil {
+				gotMu.Lock()
+				gotUsages = append(gotUsages, ev.Usage)
+				gotMu.Unlock()
+			}
+		},
+	}, "")
+	if err != nil {
+		t.Fatalf("OpenWithStream: %v", err)
+	}
+	defer func() { _ = sess.Close(ctx) }()
+
+	sess.handleRawLine([]byte(
+		`{"type":"message_end","message":{"role":"assistant","stopReason":"stop",` +
+			`"usage":{"input":12000,"output":500,"cacheRead":3000}}}`,
+	))
+	if err := sess.SetModel(ctx, "openai/gpt-6.2-sol", ""); err != nil {
+		t.Fatalf("SetModel: %v", err)
+	}
+	sess.handleRawLine([]byte(`{"type":"message_end","message":{"role":"assistant","stopReason":"stop","usage":{"input":20000,"output":1000}}}`))
+
+	gotMu.Lock()
+	defer gotMu.Unlock()
+	if len(gotUsages) != 2 {
+		t.Fatalf("expected 2 usage events, got %d", len(gotUsages))
+	}
+	if gotUsages[0].TotalTokens != 15500 || gotUsages[0].ContextWindow != 1048576 {
+		t.Fatalf("usage[0] = %+v, want total=15500 window=1048576", gotUsages[0])
+	}
+	if gotUsages[1].TotalTokens != 21000 || gotUsages[1].ContextWindow != 400000 {
+		t.Fatalf("usage[1] = %+v, want total=21000 window=400000", gotUsages[1])
+	}
+}

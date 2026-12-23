@@ -428,6 +428,7 @@ type ModelChoice struct {
 	DefaultEffort string
 	SupportsFast  bool
 	Preferred     bool
+	ContextWindow int
 }
 
 func DefaultAgentChoices() []string {

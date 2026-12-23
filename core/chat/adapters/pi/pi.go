@@ -265,8 +265,9 @@ type State struct {
 	IsCompacting        bool   `json:"isCompacting"`
 	PendingMessageCount int    `json:"pendingMessageCount"`
 	Model               struct {
-		ID       string `json:"id"`
-		Provider string `json:"provider"`
+		ID            string `json:"id"`
+		Provider      string `json:"provider"`
+		ContextWindow int64  `json:"contextWindow"`
 	} `json:"model"`
 }
 
@@ -281,10 +282,11 @@ type Session struct {
 	pending    *jsonlrpc.PendingTable[piResponse]
 	loss       adapters.LossGuard
 
-	mu          sync.Mutex
-	sessionID   string
-	turnActive  bool
-	toolPartial map[string]string
+	mu            sync.Mutex
+	sessionID     string
+	contextWindow int64
+	turnActive    bool
+	toolPartial   map[string]string
 }
 
 func (a *Adapter) Open(ctx context.Context, cfg adapters.SessionConfig) (adapters.LiveSession, error) {
@@ -412,6 +414,9 @@ func OpenWithStream(
 		s.sessionID = state.SessionFile
 	} else {
 		s.sessionID = state.SessionID
+	}
+	if state.Model.ContextWindow > 0 {
+		s.contextWindow = state.Model.ContextWindow
 	}
 	s.mu.Unlock()
 
@@ -589,14 +594,36 @@ func (s *Session) applyModelAndEffort(ctx context.Context, model, effort string)
 		if provider != "" {
 			fields["provider"] = provider
 		}
-		if err := s.Command(ctx, "set_model", fields, nil); err != nil {
+		var setResp struct {
+			ContextWindow int64 `json:"contextWindow"`
+		}
+		if err := s.Command(ctx, "set_model", fields, &setResp); err != nil {
 			return err
+		}
+		if setResp.ContextWindow > 0 {
+			s.mu.Lock()
+			s.contextWindow = setResp.ContextWindow
+			s.mu.Unlock()
 		}
 	}
 	if effort != "" {
 		return s.Command(ctx, "set_thinking_level", map[string]any{"level": effort}, nil)
 	}
 	return nil
+}
+
+func (s *Session) enrichPiUsage(usage *adapters.TokenUsage) *adapters.TokenUsage {
+	if usage == nil {
+		return nil
+	}
+	s.mu.Lock()
+	if usage.ContextWindow > 0 {
+		s.contextWindow = usage.ContextWindow
+	} else if s.contextWindow > 0 {
+		usage.ContextWindow = s.contextWindow
+	}
+	s.mu.Unlock()
+	return usage
 }
 
 // SetPermissionMode enforces Pi's full-access-only contract.
@@ -727,7 +754,7 @@ func (s *Session) handleRawLine(line []byte) bool {
 			Usage        json.RawMessage `json:"usage"`
 		}
 		if len(head.Message) > 0 && json.Unmarshal(head.Message, &msg) == nil {
-			if usage := parsePiUsage(msg.Usage); usage != nil {
+			if usage := s.enrichPiUsage(parsePiUsage(msg.Usage)); usage != nil {
 				s.cfg.OnEvent(adapters.SessionEvent{
 					Kind:      adapters.EventUsage,
 					SessionID: s.SessionID(),
@@ -763,7 +790,7 @@ func (s *Session) handleRawLine(line []byte) bool {
 			}
 		}
 	case "turn_end":
-		if usage := parsePiUsage(head.Usage); usage != nil {
+		if usage := s.enrichPiUsage(parsePiUsage(head.Usage)); usage != nil {
 			s.cfg.OnEvent(adapters.SessionEvent{
 				Kind:      adapters.EventUsage,
 				SessionID: s.SessionID(),
@@ -848,7 +875,7 @@ func (s *Session) handleRawLine(line []byte) bool {
 		s.turnActive = false
 		clear(s.toolPartial)
 		s.mu.Unlock()
-		if usage := parsePiUsage(head.Usage); usage != nil {
+		if usage := s.enrichPiUsage(parsePiUsage(head.Usage)); usage != nil {
 			s.cfg.OnEvent(adapters.SessionEvent{
 				Kind:      adapters.EventUsage,
 				SessionID: s.SessionID(),

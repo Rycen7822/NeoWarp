@@ -876,3 +876,39 @@ func TestModelPickerDefaultsToPreferredSubsetAndTogglesAllModels(t *testing.T) {
 		t.Fatalf("non-preferred model must hide again after toggling back: %s", restored)
 	}
 }
+
+func TestComposerShowsProviderAndContextUsageFromModelCatalog(t *testing.T) {
+	state := NewSessionState("s-prov-ctx", "Provider & Context")
+	state.AgentID.Set("pi")
+	state.AgentLabel.Set("Pi")
+	state.ModelID.Set("kimi-coding/k3.2-flash")
+	state.ModelLabel.Set("Kimi K3.2 Flash")
+	state.Effort.Set("high")
+	state.ModelsAgent.Set("pi")
+	state.Models.Set([]ModelChoice{{
+		AgentID:       "pi",
+		ModelID:       "kimi-coding/k3.2-flash",
+		ModelLabel:    "Kimi K3.2 Flash",
+		Efforts:       []string{"low", "high", "max"},
+		DefaultEffort: "high",
+		ContextWindow: 1048576,
+	}})
+	state.ContextUsage.Set(&ContextUsage{UsedTokens: 125829, WindowTokens: 0})
+
+	tt := ui.NewTester(func() {
+		ChatView(ChatViewProps{Tokens: auditDockTokens(), State: state})
+	}, 960, 720)
+	defer tt.Close()
+	tt.Frame()
+
+	allTexts := strings.Join(tt.Texts(), "\n")
+	if !strings.Contains(allTexts, "Kimi K3.2 Flash") || !strings.Contains(allTexts, "kimi-coding") {
+		t.Fatalf("composer pill must display provider alongside model name, texts=%s", allTexts)
+	}
+	if _, ok := tt.Find("Context usage 12%"); !ok {
+		t.Fatalf("expected context usage ring resolved via active model ContextWindow (12%%), texts=%s", allTexts)
+	}
+	if !strings.Contains(allTexts, "12%") {
+		t.Fatalf("expected visible context percentage text beside ring, texts=%s", allTexts)
+	}
+}

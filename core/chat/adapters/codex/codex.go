@@ -1379,22 +1379,39 @@ func extractCodexTokenUsage(params json.RawMessage) *adapters.TokenUsage {
 		TokenUsage struct {
 			Last struct {
 				InputTokens       int64 `json:"inputTokens"`
+				InputTokensSnake  int64 `json:"input_tokens"`
 				OutputTokens      int64 `json:"outputTokens"`
+				OutputTokensSnake int64 `json:"output_tokens"`
 				CachedInputTokens int64 `json:"cachedInputTokens"`
+				CachedInputSnake  int64 `json:"cached_input_tokens"`
 				TotalTokens       int64 `json:"totalTokens"`
+				TotalTokensSnake  int64 `json:"total_tokens"`
 			} `json:"last"`
 			ModelContextWindow int64 `json:"modelContextWindow"`
+			ModelContextSnake  int64 `json:"model_context_window"`
 		} `json:"tokenUsage"`
 	}
-	if err := json.Unmarshal(params, &msg); err != nil || msg.TokenUsage.Last.TotalTokens <= 0 {
+	if err := json.Unmarshal(params, &msg); err != nil {
+		return nil
+	}
+	last := msg.TokenUsage.Last
+	in := max(last.InputTokens, last.InputTokensSnake)
+	out := max(last.OutputTokens, last.OutputTokensSnake)
+	cached := max(last.CachedInputTokens, last.CachedInputSnake)
+	total := max(last.TotalTokens, last.TotalTokensSnake)
+	if total <= 0 {
+		total = in + out + cached
+	}
+	win := max(msg.TokenUsage.ModelContextWindow, msg.TokenUsage.ModelContextSnake)
+	if total <= 0 && win <= 0 {
 		return nil
 	}
 	return &adapters.TokenUsage{
-		InputTokens:     msg.TokenUsage.Last.InputTokens,
-		OutputTokens:    msg.TokenUsage.Last.OutputTokens,
-		CacheReadTokens: msg.TokenUsage.Last.CachedInputTokens,
-		TotalTokens:     msg.TokenUsage.Last.TotalTokens,
-		ContextWindow:   msg.TokenUsage.ModelContextWindow,
+		InputTokens:     in,
+		OutputTokens:    out,
+		CacheReadTokens: cached,
+		TotalTokens:     total,
+		ContextWindow:   win,
 	}
 }
 

@@ -2002,6 +2002,7 @@ func (sh *Shell) fetchChatModelsAsync(sess *chatui.SessionState, agentID string,
 					DefaultEffort: m.DefaultEffort,
 					SupportsFast:  m.SupportsFast,
 					Preferred:     m.Preferred,
+					ContextWindow: m.ContextWindow,
 				})
 			}
 			sess.Models.Set(choices)

@@ -344,6 +344,8 @@ type Session struct {
 	sessionID        string
 	mode             adapters.PermissionMode
 	effort           string
+	contextWindow    int64
+	lastStepUsage    *adapters.TokenUsage
 	inbound          map[string]*inboundCancel
 	turnActive       bool
 	turnID           string
@@ -425,6 +427,7 @@ func OpenWithStream(
 		sessionID:     cfg.SessionID,
 		mode:          mode,
 		effort:        strings.TrimSpace(cfg.Effort),
+		contextWindow: claudeContextWindowHint(cfg.Model),
 		pending:       jsonlrpc.NewPendingTable[controlReply](),
 		inbound:       make(map[string]*inboundCancel),
 		streamBlocks:  make(map[int]*claudeStreamBlock),
@@ -589,6 +592,9 @@ func (s *Session) SetModel(ctx context.Context, model, effort string) error {
 		if _, err := s.ControlRequest(ctx, "set_model", map[string]any{"model": trimmedModel}); err != nil {
 			return err
 		}
+		s.mu.Lock()
+		s.contextWindow = claudeContextWindowHint(trimmedModel)
+		s.mu.Unlock()
 	}
 	if trimmedEffort != "" {
 		s.mu.Lock()
@@ -784,6 +790,13 @@ func (s *Session) handleRawLine(line []byte) bool {
 		}
 		s.mu.Lock()
 		turnID := s.turnID
+		if ctxWin > 0 {
+			s.contextWindow = ctxWin
+		} else {
+			ctxWin = s.contextWindow
+		}
+		stepUsage := s.lastStepUsage
+		s.lastStepUsage = nil
 		s.turnActive = false
 		s.turnID = ""
 		s.currentMsgID = ""
@@ -794,7 +807,17 @@ func (s *Session) handleRawLine(line []byte) bool {
 		clear(s.toolNames)
 		s.mu.Unlock()
 
-		if usage := parseClaudeUsage(env.Usage, ctxWin); usage != nil {
+		var usage *adapters.TokenUsage
+		if stepUsage != nil {
+			cp := *stepUsage
+			if ctxWin > cp.ContextWindow {
+				cp.ContextWindow = ctxWin
+			}
+			usage = &cp
+		} else {
+			usage = parseClaudeUsage(env.Usage, ctxWin)
+		}
+		if usage != nil {
 			s.emit(adapters.SessionEvent{
 				Kind:      adapters.EventUsage,
 				SessionID: s.SessionID(),
@@ -868,8 +891,10 @@ func (s *Session) handleStreamEvent(raw json.RawMessage) {
 		s.currentMsgID = strings.TrimSpace(ev.Message.ID)
 		s.streamedText = false
 		s.streamedThinking = false
+		ctxWin := s.contextWindow
 		s.mu.Unlock()
-		if usage := parseClaudeUsage(ev.Message.Usage, 0); usage != nil {
+		if usage := parseClaudeUsage(ev.Message.Usage, ctxWin); usage != nil {
+			s.recordClaudeStepUsage(usage)
 			s.emit(adapters.SessionEvent{
 				Kind:      adapters.EventUsage,
 				SessionID: s.SessionID(),
@@ -972,7 +997,23 @@ func (s *Session) handleStreamEvent(raw json.RawMessage) {
 			}
 		}
 	case "message_delta":
-		if usage := parseClaudeUsage(ev.Usage, 0); usage != nil {
+		s.mu.Lock()
+		ctxWin := s.contextWindow
+		prevStep := s.lastStepUsage
+		s.mu.Unlock()
+		if usage := parseClaudeUsage(ev.Usage, ctxWin); usage != nil {
+			if prevStep != nil && usage.InputTokens == 0 && usage.CacheReadTokens == 0 && usage.CacheWriteTokens == 0 {
+				merged := *prevStep
+				if usage.OutputTokens > merged.OutputTokens {
+					merged.OutputTokens = usage.OutputTokens
+				}
+				merged.TotalTokens = merged.InputTokens + merged.OutputTokens + merged.CacheReadTokens + merged.CacheWriteTokens
+				if usage.ContextWindow > merged.ContextWindow {
+					merged.ContextWindow = usage.ContextWindow
+				}
+				usage = &merged
+			}
+			s.recordClaudeStepUsage(usage)
 			s.emit(adapters.SessionEvent{
 				Kind:      adapters.EventUsage,
 				SessionID: s.SessionID(),
@@ -1083,7 +1124,11 @@ func (s *Session) handleAssistantMessage(raw json.RawMessage) {
 			}
 		}
 	}
-	if usage := parseClaudeUsage(msg.Usage, 0); usage != nil {
+	s.mu.Lock()
+	ctxWin := s.contextWindow
+	s.mu.Unlock()
+	if usage := parseClaudeUsage(msg.Usage, ctxWin); usage != nil {
+		s.recordClaudeStepUsage(usage)
 		s.emit(adapters.SessionEvent{
 			Kind:      adapters.EventUsage,
 			SessionID: s.SessionID(),
@@ -1091,6 +1136,28 @@ func (s *Session) handleAssistantMessage(raw json.RawMessage) {
 			Usage:     usage,
 		})
 	}
+}
+
+func (s *Session) recordClaudeStepUsage(usage *adapters.TokenUsage) {
+	if usage == nil {
+		return
+	}
+	cp := *usage
+	s.mu.Lock()
+	if cp.ContextWindow > s.contextWindow {
+		s.contextWindow = cp.ContextWindow
+	} else if s.contextWindow > cp.ContextWindow {
+		cp.ContextWindow = s.contextWindow
+	}
+	s.lastStepUsage = &cp
+	s.mu.Unlock()
+}
+
+func claudeContextWindowHint(model string) int64 {
+	if strings.HasSuffix(strings.ToLower(strings.TrimSpace(model)), "[1m]") {
+		return 1_000_000
+	}
+	return 0
 }
 
 func (s *Session) handleUserMessage(raw json.RawMessage) {

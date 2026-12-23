@@ -795,3 +795,42 @@ func TestClaudeProbeSupportedEffortLevelsAndLiveEffortSwitch(t *testing.T) {
 		t.Fatalf("apply_flag_settings mismatch: %+v", gotFlagSettings)
 	}
 }
+
+func TestClaudePreservesContextWindowAndStepUsageAcrossDeltaAndResult(t *testing.T) {
+	var usages []*adapters.TokenUsage
+	sess := &Session{
+		sessionID:     "cl-ctx",
+		contextWindow: 200000,
+		cfg: adapters.SessionConfig{
+			OnEvent: func(ev adapters.SessionEvent) {
+				if ev.Kind == adapters.EventUsage && ev.Usage != nil {
+					usages = append(usages, ev.Usage)
+				}
+			},
+		},
+	}
+
+	lines := []string{
+		`{"type":"stream_event","event":{"type":"message_start","message":{"id":"m1",` +
+			`"usage":{"input_tokens":40000,"cache_read_input_tokens":10000,"output_tokens":5}}}}`,
+		`{"type":"stream_event","event":{"type":"message_delta","usage":{"output_tokens":250}}}`,
+		`{"type":"result","subtype":"success","usage":{"input_tokens":120000,"output_tokens":1000},` +
+			`"modelUsage":{"claude-opus-4-7":{"contextWindow":1000000}}}`,
+		`{"type":"stream_event","event":{"type":"message_start","message":{"id":"m2","usage":{"input_tokens":55000,"output_tokens":10}}}}`,
+	}
+	for _, line := range lines {
+		sess.handleRawLine([]byte(line))
+	}
+	if len(usages) != 4 {
+		t.Fatalf("expected 4 usage events, got %d (%+v)", len(usages), usages)
+	}
+	if usages[1].TotalTokens != 50250 || usages[1].ContextWindow != 200000 {
+		t.Fatalf("message_delta must preserve input/cache tokens and contextWindow: %+v", usages[1])
+	}
+	if usages[2].TotalTokens != 50250 || usages[2].ContextWindow != 1000000 {
+		t.Fatalf("result must use latest step occupancy with updated modelUsage contextWindow: %+v", usages[2])
+	}
+	if usages[3].TotalTokens != 55010 || usages[3].ContextWindow != 1000000 {
+		t.Fatalf("next turn must retain cached 1000000 contextWindow: %+v", usages[3])
+	}
+}

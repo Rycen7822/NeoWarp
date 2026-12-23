@@ -185,6 +185,8 @@ func ProbeWithPeer(
 				DisplayName               string `json:"displayName"`
 				IsDefault                 bool   `json:"isDefault"`
 				DefaultReasoningEffort    string `json:"defaultReasoningEffort"`
+				ContextWindow             int    `json:"contextWindow"`
+				ModelContextWindow        int    `json:"modelContextWindow"`
 				SupportedReasoningEfforts []struct {
 					ReasoningEffort string `json:"reasoningEffort"`
 				} `json:"supportedReasoningEfforts"`
@@ -211,11 +213,16 @@ func ProbeWithPeer(
 					efforts = append(efforts, e.ReasoningEffort)
 				}
 			}
+			ctxWin := item.ContextWindow
+			if ctxWin <= 0 {
+				ctxWin = item.ModelContextWindow
+			}
 			models = append(models, catalog.ModelInfo{
 				ID:            id,
 				DisplayName:   item.DisplayName,
 				Efforts:       efforts,
 				DefaultEffort: item.DefaultReasoningEffort,
+				ContextWindow: ctxWin,
 			})
 			if item.IsDefault && defaultModel == "" {
 				defaultModel = id

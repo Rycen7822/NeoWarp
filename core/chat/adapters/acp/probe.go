@@ -292,7 +292,7 @@ func finalizeACPProbeResultWithThought(
 	} else {
 		models = make([]catalog.ModelInfo, 0, len(raw))
 		for _, m := range raw {
-			models = append(models, catalog.ModelInfo{ID: m.ID, DisplayName: m.Name})
+			models = append(models, catalog.ModelInfo{ID: m.ID, DisplayName: m.Name, ContextWindow: m.ContextWindow})
 		}
 	}
 	if len(thoughtCfg.Efforts) > 0 {
@@ -406,8 +406,9 @@ func extractACPModels(resp map[string]any) ([]RawModelEntry, string) {
 					id, _ = m["id"].(string)
 				}
 				name, _ := m["name"].(string)
+				ctxWin, _ := firstInt(m, "contextWindow", "context_window", "maxContextTokens")
 				if id != "" {
-					raw = append(raw, RawModelEntry{ID: id, Name: name})
+					raw = append(raw, RawModelEntry{ID: id, Name: name, ContextWindow: ctxWin})
 				}
 			}
 		}

@@ -96,12 +96,13 @@ type liveTurnState struct {
 }
 
 type liveSessionEntry struct {
-	session      adapters.LiveSession
-	providerKind string
-	perm         adapters.PermissionMode
-	model        string
-	effort       string
-	lost         atomic.Bool
+	session       adapters.LiveSession
+	providerKind  string
+	perm          adapters.PermissionMode
+	model         string
+	effort        string
+	contextWindow int64
+	lost          atomic.Bool
 }
 
 type liveSessionLife struct {
@@ -468,6 +469,9 @@ func (s *Service) syncLiveSessionModel(
 	}
 	if err := entry.session.SetModel(ctx, wantModel, wantEffort); err == nil {
 		s.liveMu.Lock()
+		if wantModel != entry.model {
+			entry.contextWindow = 0
+		}
 		entry.model = wantModel
 		entry.effort = wantEffort
 		s.liveMu.Unlock()
@@ -1326,7 +1330,17 @@ func (s *Service) handleLiveUsageEvent(
 	if usage == nil || ctx.Err() != nil || s.isSessionClosed(sessionID) {
 		return
 	}
-	raw, err := json.Marshal(usage)
+	merged := *usage
+	if turn != nil && turn.entry != nil {
+		s.liveMu.Lock()
+		if merged.ContextWindow > 0 {
+			turn.entry.contextWindow = merged.ContextWindow
+		} else if turn.entry.contextWindow > 0 {
+			merged.ContextWindow = turn.entry.contextWindow
+		}
+		s.liveMu.Unlock()
+	}
+	raw, err := json.Marshal(&merged)
 	if err != nil {
 		return
 	}

@@ -351,8 +351,9 @@ func IsAntigravitySessionLost(msg, sessionID string) bool {
 }
 
 type RawModelEntry struct {
-	ID   string
-	Name string
+	ID            string
+	Name          string
+	ContextWindow int
 }
 
 // FoldAntigravityModels collapses <family>:<level> and <family>-<level> variant
@@ -398,11 +399,12 @@ func FoldAntigravityModels(raw []RawModelEntry) []catalog.ModelInfo {
 			}
 			seen[fam] = true
 			out = append(out, catalog.ModelInfo{
-				ID:          fam,
-				DisplayName: stripFamilyLabel(m.Name, sep, lvl),
-				Family:      fam,
-				Efforts:     orderedEfforts(effortsByFamily[fam]),
-				Metadata:    buildAntigravityWireMetadata(effortsByFamily[fam], sepByFamily[fam]),
+				ID:            fam,
+				DisplayName:   stripFamilyLabel(m.Name, sep, lvl),
+				Family:        fam,
+				Efforts:       orderedEfforts(effortsByFamily[fam]),
+				ContextWindow: m.ContextWindow,
+				Metadata:      buildAntigravityWireMetadata(effortsByFamily[fam], sepByFamily[fam]),
 			})
 			continue
 		}
@@ -417,11 +419,12 @@ func FoldAntigravityModels(raw []RawModelEntry) []catalog.ModelInfo {
 			meta = buildAntigravityWireMetadata(effortsByFamily[m.ID], sepByFamily[m.ID])
 		}
 		out = append(out, catalog.ModelInfo{
-			ID:          m.ID,
-			DisplayName: m.Name,
-			Family:      m.ID,
-			Efforts:     effs,
-			Metadata:    meta,
+			ID:            m.ID,
+			DisplayName:   m.Name,
+			Family:        m.ID,
+			Efforts:       effs,
+			ContextWindow: m.ContextWindow,
+			Metadata:      meta,
 		})
 	}
 	return out

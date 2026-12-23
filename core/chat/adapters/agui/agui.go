@@ -968,12 +968,15 @@ func extractUsage(ev map[string]any) *adapters.TokenUsage {
 	if !exists || rawUsage == nil {
 		return nil
 	}
-	var in, out, cacheRead, cacheWrite int64
+	var in, out, cacheRead, cacheWrite, win int64
 	addEntry := func(m map[string]any) {
 		in += int64Field(m, "inputTokens", "promptTokens", "input_tokens")
 		out += int64Field(m, "outputTokens", "completionTokens", "output_tokens")
 		cacheRead += int64Field(m, "cacheReadTokens", "cache_read_tokens")
 		cacheWrite += int64Field(m, "cacheWriteTokens", "cache_write_tokens")
+		if w := int64Field(m, "contextWindow", "context_window", "modelContextWindow", "maxContextTokens"); w > win {
+			win = w
+		}
 	}
 	switch u := rawUsage.(type) {
 	case map[string]any:
@@ -987,7 +990,7 @@ func extractUsage(ev map[string]any) *adapters.TokenUsage {
 	default:
 		return nil
 	}
-	if in == 0 && out == 0 && cacheRead == 0 && cacheWrite == 0 {
+	if in == 0 && out == 0 && cacheRead == 0 && cacheWrite == 0 && win == 0 {
 		return nil
 	}
 	return &adapters.TokenUsage{
@@ -996,6 +999,7 @@ func extractUsage(ev map[string]any) *adapters.TokenUsage {
 		CacheReadTokens:  cacheRead,
 		CacheWriteTokens: cacheWrite,
 		TotalTokens:      in + out,
+		ContextWindow:    win,
 	}
 }
 

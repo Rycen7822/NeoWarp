@@ -64,6 +64,8 @@ func ProbeWithStream(ctx context.Context, r io.Reader, w io.WriteCloser) (catalo
 			SupportedEffortLevels []string `json:"supportedEffortLevels"`
 			Efforts               []string `json:"efforts"`
 			SupportsFastMode      bool     `json:"supportsFastMode"`
+			ContextWindow         int      `json:"contextWindow"`
+			MaxContextTokens      int      `json:"maxContextTokens"`
 			Disabled              bool     `json:"disabled"`
 		} `json:"models"`
 	}
@@ -101,12 +103,20 @@ func ProbeWithStream(ctx context.Context, r io.Reader, w io.WriteCloser) (catalo
 		if id == defaultModel && defaultEffort != "" && slices.Contains(efforts, defaultEffort) {
 			defEffort = defaultEffort
 		}
+		ctxWin := m.ContextWindow
+		if ctxWin <= 0 {
+			ctxWin = m.MaxContextTokens
+		}
+		if ctxWin <= 0 {
+			ctxWin = int(claudeContextWindowHint(id))
+		}
 		models = append(models, catalog.ModelInfo{
 			ID:            id,
 			DisplayName:   m.DisplayName,
 			Efforts:       efforts,
 			DefaultEffort: defEffort,
 			SupportsFast:  m.SupportsFastMode,
+			ContextWindow: ctxWin,
 		})
 	}
 	if len(models) == 0 {

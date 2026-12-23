@@ -1985,6 +1985,14 @@ func renderComposerToolbar(
 				}
 				return resolveActiveEffort(mc.Efforts, eff, mc.DefaultEffort)
 			}
+			activeProvider := func(modelLbl string) string {
+				prov, _, ok := strings.Cut(strings.TrimSpace(state.ModelID.Get()), "/")
+				prov = strings.TrimSpace(prov)
+				if !ok || prov == "" || strings.HasPrefix(modelLbl, prov+"/") {
+					return ""
+				}
+				return prov
+			}
 			modelBtn := ui.Row().Role(ui.RoleButton).Label("Model selector").KeepFocus().
 				Tooltip(func() string {
 					curAgent := effectiveAgentID(state.AgentID.Get())
@@ -1993,6 +2001,9 @@ func renderComposerToolbar(
 						modelLbl = t.T(i18n.KeyCommonDefault)
 					}
 					parts := []string{AgentDisplayName(curAgent), modelLbl}
+					if prov := activeProvider(modelLbl); prov != "" {
+						parts = append(parts, prov)
+					}
 					if eff := activeEffort(); eff != "" {
 						parts = append(parts, formatChatEffortLabel(t, eff))
 					}
@@ -2015,7 +2026,7 @@ func renderComposerToolbar(
 				ct.focusRingAttr(),
 				s.Shrink(1),
 				s.MinWidth(44),
-				s.MaxWidth(280),
+				s.MaxWidth(360),
 			)
 			modelBtn.OnClick(func() {
 				if modelOpen.Peek() {
@@ -2044,6 +2055,9 @@ func renderComposerToolbar(
 					}
 					if !isCompact.Get() {
 						var tail []string
+						if prov := activeProvider(modelLbl); prov != "" {
+							tail = append(tail, prov)
+						}
 						if eff := activeEffort(); eff != "" {
 							tail = append(tail, formatChatEffortLabel(t, eff))
 						}
@@ -2067,7 +2081,7 @@ func renderComposerToolbar(
 				renderModelPickerPopover(t, panel, state, actions, modelOpen, modelFilter, modelPickerKeyFn)
 			}, ui.Placement{Side: ui.SideTop, Align: s.End, Offset: 6})
 
-			renderContextUsageRing(t, c, state)
+			renderContextUsageRing(t, c, state, isCompact)
 			renderPrimaryComposerAction(t, state, actions, submitDraft)
 		})
 	})
@@ -3096,7 +3110,7 @@ func formatTokenCount(n int) string {
 	}
 }
 
-func renderContextUsageRing(t kit.Tokens, c *ui.Context, state *SessionState) {
+func renderContextUsageRing(t kit.Tokens, c *ui.Context, state *SessionState, isCompact *ui.Memo[bool]) {
 	open := ui.NewSignal(false)
 	var ringHovered, panelHovered bool
 	var cancelTimer func()
@@ -3142,26 +3156,52 @@ func renderContextUsageRing(t kit.Tokens, c *ui.Context, state *SessionState) {
 
 	ui.Dynamic(func() {
 		usage := state.ContextUsage.Get()
-		if usage == nil || usage.WindowTokens <= 0 {
+		usedTokens := 0
+		windowTokens := 0
+		var rawPct float32
+		var usageCritical bool
+		var categories []ContextUsageCategory
+		if usage != nil {
+			usedTokens = usage.UsedTokens
+			windowTokens = usage.WindowTokens
+			rawPct = usage.Percentage
+			usageCritical = usage.Critical
+			categories = usage.Categories
+		}
+		if windowTokens <= 0 {
+			activeModelID := strings.TrimSpace(state.ModelID.Get())
+			if activeModelID != "" {
+				for _, mc := range state.Models.Get() {
+					if mc.ModelID == activeModelID && mc.ContextWindow > 0 {
+						windowTokens = mc.ContextWindow
+						break
+					}
+				}
+			}
+		}
+		if windowTokens <= 0 {
 			return
 		}
 		ct := dockChatTokensGet(t, state)
-		rawPct := usage.Percentage
-		if rawPct <= 0 && usage.UsedTokens > 0 && usage.WindowTokens > 0 {
-			rawPct = float32(usage.UsedTokens) * 100 / float32(usage.WindowTokens)
+		if rawPct <= 0 && usedTokens > 0 && windowTokens > 0 {
+			rawPct = float32(usedTokens) * 100 / float32(windowTokens)
 		}
 		pct := min(max(rawPct, 0), 100)
-		critical := usage.Critical || pct >= 85
+		critical := usageCritical || pct >= 85
 		ringColor := ct.MutedInk
 		barColor := ct.StrongInk
+		textColor := ct.MutedInk
 		if critical {
 			ringColor = ct.ErrorInk
 			barColor = ct.ErrorInk
+			textColor = ct.ErrorInk
 		}
 		trackColor := ct.HairlineDefault
+		compact := isCompact != nil && isCompact.Get()
 
-		ring := ui.Box().Role(ui.RoleButton).Label(fmt.Sprintf("Context usage %.0f%%", pct)).KeepFocus().Style(
-			s.Size(28),
+		ringStyles := []s.Attr{
+			s.Height(28),
+			s.MinWidth(28),
 			s.Align(s.Center),
 			s.Justify(s.Center),
 			s.Radius(ComposerInnerRadius),
@@ -3171,7 +3211,13 @@ func renderContextUsageRing(t kit.Tokens, c *ui.Context, state *SessionState) {
 			s.Pressed(s.Scale(0.95)),
 			kit.ButtonPressMotion(),
 			ct.focusRingAttr(),
-		)
+		}
+		if compact {
+			ringStyles = append(ringStyles, s.Width(28))
+		} else {
+			ringStyles = append(ringStyles, s.Padding(0, 6), s.Gap(4))
+		}
+		ring := ui.Row().Role(ui.RoleButton).Label(fmt.Sprintf("Context usage %.0f%%", pct)).KeepFocus().Style(ringStyles...)
 		ring.OnHover(func(in bool) {
 			ringHovered = in
 			if in {
@@ -3184,16 +3230,26 @@ func renderContextUsageRing(t kit.Tokens, c *ui.Context, state *SessionState) {
 			clearTimer()
 			open.Set(true)
 		})
-		ring.Draw(func(painter *ui.Painter, rect ui.Rect) {
-			cx := rect.X + rect.W/2
-			cy := rect.Y + rect.H/2
-			rad := min(min(rect.W, rect.H)/2-5, 7)
-			var track ui.Path
-			track.Circle(cx, cy, rad)
-			painter.StrokePath(&track, 1.75, trackColor)
-			if pct > 0 {
-				arc := buildRingArcPath(cx, cy, rad, pct/100.0)
-				painter.StrokePath(arc, 1.75, ringColor)
+		ring.Children(func() {
+			glyph := ui.Box().Style(s.Size(18), s.NoShrink(true))
+			glyph.Draw(func(painter *ui.Painter, rect ui.Rect) {
+				cx := rect.X + rect.W/2
+				cy := rect.Y + rect.H/2
+				rad := min(min(rect.W, rect.H)/2-2, 7)
+				var track ui.Path
+				track.Circle(cx, cy, rad)
+				painter.StrokePath(&track, 1.75, trackColor)
+				if pct > 0 {
+					arc := buildRingArcPath(cx, cy, rad, pct/100.0)
+					painter.StrokePath(arc, 1.75, ringColor)
+				}
+			})
+			if !compact {
+				ui.Text(fmt.Sprintf("%.0f%%", pct)).Style(
+					ct.tabularSansStyle(ct.CaptionSize, s.Medium),
+					s.TextColor(textColor),
+					s.NoWrap(true),
+				)
 			}
 		})
 
@@ -3214,7 +3270,7 @@ func renderContextUsageRing(t kit.Tokens, c *ui.Context, state *SessionState) {
 
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
 				ui.Text(t.T(i18n.KeyChatContext)).Style(ct.sansStyle(ct.UISize, s.Semibold), s.TextColor(ct.StrongInk))
-				summary := fmt.Sprintf("%s / %s (%.0f%%)", formatTokenCount(usage.UsedTokens), formatTokenCount(usage.WindowTokens), pct)
+				summary := fmt.Sprintf("%s / %s (%.0f%%)", formatTokenCount(usedTokens), formatTokenCount(windowTokens), pct)
 				ui.Text(summary).Style(ct.tabularSansStyle(ct.CaptionSize, s.Regular), s.TextColor(ct.MutedInk))
 			})
 
@@ -3234,7 +3290,7 @@ func renderContextUsageRing(t kit.Tokens, c *ui.Context, state *SessionState) {
 			})
 
 			var primaryCats, deferredCats []ContextUsageCategory
-			for _, cat := range usage.Categories {
+			for _, cat := range categories {
 				if cat.Deferred {
 					deferredCats = append(deferredCats, cat)
 				} else {
