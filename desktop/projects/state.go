@@ -122,7 +122,9 @@ type Props struct {
 
 type State struct {
 	Catalog             *ui.Signal[rpcv1.CatalogSnapshot]
+	OpenChats           *ui.Signal[[]rpcv1.ChatSessionSummary]
 	SSHCandidates       *ui.Signal[[]rpcv1.SSHConfigCandidate]
+	DefaultAgent        *ui.Signal[string]
 	ActiveProjectID     *ui.Signal[string]
 	ActiveWorkspaceID   *ui.Signal[string]
 	ActiveChatSessionID *ui.Signal[string]
@@ -152,7 +154,9 @@ type State struct {
 func NewState() *State {
 	return &State{
 		Catalog:               ui.NewSignalFunc(rpcv1.CatalogSnapshot{}, nil),
+		OpenChats:             ui.NewSignalFunc([]rpcv1.ChatSessionSummary(nil), nil),
 		SSHCandidates:         ui.NewSignalFunc([]rpcv1.SSHConfigCandidate(nil), nil),
+		DefaultAgent:          ui.NewSignal(""),
 		ActiveProjectID:       ui.NewSignal(""),
 		ActiveWorkspaceID:     ui.NewSignal(""),
 		ActiveChatSessionID:   ui.NewSignal(""),
@@ -189,7 +193,148 @@ func (st *State) SetCatalog(snap rpcv1.CatalogSnapshot) {
 	if st == nil || st.Catalog == nil {
 		return
 	}
-	st.Catalog.Set(cloneCatalogSnapshot(snap))
+	cloned := cloneCatalogSnapshot(snap)
+	st.Catalog.Set(cloned)
+	st.pruneActiveSelection(cloned)
+}
+
+func (st *State) SetOpenChats(items []rpcv1.ChatSessionSummary) {
+	if st == nil || st.OpenChats == nil {
+		return
+	}
+	cp := make([]rpcv1.ChatSessionSummary, 0, len(items))
+	for _, it := range items {
+		if strings.TrimSpace(it.SessionID) == "" || strings.TrimSpace(it.WorkspaceID) == "" {
+			continue
+		}
+		cp = append(cp, it)
+	}
+	st.OpenChats.Set(cp)
+}
+
+func (st *State) ClearActiveSelection() {
+	if st == nil {
+		return
+	}
+	if st.NavByPointer != nil && st.NavByPointer.Peek() {
+		st.NavByPointer.Set(false)
+	}
+	if st.ActiveProjectID != nil && st.ActiveProjectID.Peek() != "" {
+		st.ActiveProjectID.Set("")
+	}
+	if st.ActiveWorkspaceID != nil && st.ActiveWorkspaceID.Peek() != "" {
+		st.ActiveWorkspaceID.Set("")
+	}
+	if st.ActiveChatSessionID != nil && st.ActiveChatSessionID.Peek() != "" {
+		st.ActiveChatSessionID.Set("")
+	}
+}
+
+func (st *State) pruneActiveSelection(snap rpcv1.CatalogSnapshot) {
+	activeProj := ""
+	if st.ActiveProjectID != nil {
+		activeProj = strings.TrimSpace(st.ActiveProjectID.Peek())
+	}
+	activeWS := ""
+	if st.ActiveWorkspaceID != nil {
+		activeWS = strings.TrimSpace(st.ActiveWorkspaceID.Peek())
+	}
+	activeChat := ""
+	if st.ActiveChatSessionID != nil {
+		activeChat = strings.TrimSpace(st.ActiveChatSessionID.Peek())
+	}
+	if activeProj == "" && activeWS == "" && activeChat == "" {
+		return
+	}
+	projExists := make(map[string]struct{}, len(snap.Projects))
+	for _, p := range snap.Projects {
+		projExists[p.ID] = struct{}{}
+	}
+	wsByID := make(map[string]rpcv1.Workspace, len(snap.Workspaces))
+	for _, ws := range snap.Workspaces {
+		if ws.ArchivedAt != nil && strings.TrimSpace(*ws.ArchivedAt) != "" {
+			continue
+		}
+		if _, ok := projExists[ws.ProjectID]; !ok {
+			continue
+		}
+		wsByID[ws.ID] = ws
+	}
+
+	pruned := false
+	if activeProj != "" {
+		if _, ok := projExists[activeProj]; !ok {
+			st.ActiveProjectID.Set("")
+			pruned = true
+		}
+	}
+	wsValid := false
+	if activeWS != "" {
+		if _, ok := wsByID[activeWS]; ok {
+			wsValid = true
+		} else {
+			st.ActiveWorkspaceID.Set("")
+			pruned = true
+		}
+	}
+	if activeChat != "" {
+		if !st.activeChatExistsInCatalog(activeWS, wsValid, activeChat, wsByID) {
+			st.ActiveChatSessionID.Set("")
+			pruned = true
+		}
+	}
+	if pruned && st.NavByPointer != nil && st.NavByPointer.Peek() {
+		st.NavByPointer.Set(false)
+	}
+}
+
+func (st *State) activeChatExistsInCatalog(
+	activeWS string,
+	wsValid bool,
+	sessionID string,
+	wsByID map[string]rpcv1.Workspace,
+) bool {
+	if activeWS != "" && !wsValid {
+		return false
+	}
+	hasSessionInWS := func(ws rpcv1.Workspace) bool {
+		for _, sess := range ws.ChatSessions {
+			if strings.TrimSpace(sess.SessionID) == sessionID {
+				return true
+			}
+		}
+		return false
+	}
+	if wsValid {
+		if hasSessionInWS(wsByID[activeWS]) {
+			return true
+		}
+	} else {
+		for _, ws := range wsByID {
+			if hasSessionInWS(ws) {
+				return true
+			}
+		}
+	}
+	if st.OpenChats == nil {
+		return false
+	}
+	for _, sess := range st.OpenChats.Peek() {
+		if strings.TrimSpace(sess.SessionID) != sessionID {
+			continue
+		}
+		wsID := strings.TrimSpace(sess.WorkspaceID)
+		if wsValid {
+			if wsID == activeWS {
+				return true
+			}
+			continue
+		}
+		if _, ok := wsByID[wsID]; ok {
+			return true
+		}
+	}
+	return false
 }
 
 func (st *State) SetSSHCandidates(candidates []rpcv1.SSHConfigCandidate) {
@@ -464,6 +609,7 @@ func (st *State) VisibleRows() []Row {
 		projByID[proj.ID] = proj
 	}
 
+	openByWS := openChatsByWorkspace(st.OpenChats)
 	wsByProj := make(map[string][]rpcv1.Workspace, len(projects))
 	distinctEnvs := make(map[string]struct{})
 	for _, ws := range snap.Workspaces {
@@ -473,6 +619,7 @@ func (st *State) VisibleRows() []Row {
 		if _, ok := projByID[ws.ProjectID]; !ok {
 			continue
 		}
+		ws.ChatSessions = mergeWorkspaceChatSessions(ws.ChatSessions, openByWS, ws.ID)
 		wsByProj[ws.ProjectID] = append(wsByProj[ws.ProjectID], ws)
 		distinctEnvs[ws.EnvID] = struct{}{}
 	}
@@ -545,6 +692,7 @@ func (st *State) ActivityRows() []Row {
 		projByID[p.ID] = p
 	}
 
+	openByWS := openChatsByWorkspace(st.OpenChats)
 	type activityItem struct {
 		row      Row
 		priority int
@@ -559,7 +707,7 @@ func (st *State) ActivityRows() []Row {
 		if !ok {
 			continue
 		}
-		for _, sess := range ws.ChatSessions {
+		for _, sess := range mergeWorkspaceChatSessions(ws.ChatSessions, openByWS, ws.ID) {
 			if strings.TrimSpace(sess.SessionID) == "" {
 				continue
 			}
@@ -609,6 +757,7 @@ func (st *State) AttentionCount() int {
 		}
 		visibleProj[p.ID] = struct{}{}
 	}
+	openByWS := openChatsByWorkspace(st.OpenChats)
 	count := 0
 	for _, ws := range snap.Workspaces {
 		if ws.ArchivedAt != nil && strings.TrimSpace(*ws.ArchivedAt) != "" {
@@ -617,7 +766,7 @@ func (st *State) AttentionCount() int {
 		if _, ok := visibleProj[ws.ProjectID]; !ok {
 			continue
 		}
-		for _, sess := range ws.ChatSessions {
+		for _, sess := range mergeWorkspaceChatSessions(ws.ChatSessions, openByWS, ws.ID) {
 			if strings.TrimSpace(sess.SessionID) == "" {
 				continue
 			}
@@ -981,6 +1130,58 @@ func parseTimestamp(raw string) time.Time {
 		return ts.UTC()
 	}
 	return time.Time{}
+}
+
+func openChatsByWorkspace(sig *ui.Signal[[]rpcv1.ChatSessionSummary]) map[string][]rpcv1.ChatSessionSummary {
+	if sig == nil {
+		return nil
+	}
+	items := sig.Get()
+	if len(items) == 0 {
+		return nil
+	}
+	byWS := make(map[string][]rpcv1.ChatSessionSummary, len(items))
+	for _, sess := range items {
+		wsID := strings.TrimSpace(sess.WorkspaceID)
+		if wsID == "" || strings.TrimSpace(sess.SessionID) == "" {
+			continue
+		}
+		byWS[wsID] = append(byWS[wsID], sess)
+	}
+	return byWS
+}
+
+func mergeWorkspaceChatSessions(
+	persisted []rpcv1.ChatSessionSummary,
+	openByWS map[string][]rpcv1.ChatSessionSummary,
+	workspaceID string,
+) []rpcv1.ChatSessionSummary {
+	extras := openByWS[workspaceID]
+	if len(extras) == 0 {
+		return persisted
+	}
+	seen := make(map[string]struct{}, len(persisted)+len(extras))
+	merged := make([]rpcv1.ChatSessionSummary, 0, len(persisted)+len(extras))
+	for _, sess := range persisted {
+		sid := strings.TrimSpace(sess.SessionID)
+		if sid == "" {
+			continue
+		}
+		seen[sid] = struct{}{}
+		merged = append(merged, sess)
+	}
+	for _, sess := range extras {
+		sid := strings.TrimSpace(sess.SessionID)
+		if sid == "" {
+			continue
+		}
+		if _, dup := seen[sid]; dup {
+			continue
+		}
+		seen[sid] = struct{}{}
+		merged = append(merged, sess)
+	}
+	return merged
 }
 
 func cloneCatalogSnapshot(in rpcv1.CatalogSnapshot) rpcv1.CatalogSnapshot {

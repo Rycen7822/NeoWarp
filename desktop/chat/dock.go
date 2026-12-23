@@ -1600,6 +1600,8 @@ func agentIconName(agentID string) string {
 		return icons.ProviderClaude
 	case "agy":
 		return icons.ProviderAntigravity
+	case "opencode":
+		return icons.CodeFile
 	case "agui":
 		return icons.Globe
 	default:
@@ -1776,6 +1778,17 @@ func effectiveAgentID(raw string) string {
 	return "codex"
 }
 
+func modelsEnvStale(state *SessionState) bool {
+	if state == nil || state.EnvID == nil || state.ModelsEnvID == nil {
+		return false
+	}
+	wantEnv := strings.TrimSpace(state.EnvID.Peek())
+	if wantEnv == "" {
+		return false
+	}
+	return strings.TrimSpace(state.ModelsEnvID.Peek()) != wantEnv
+}
+
 func openModelPicker(state *SessionState, actions ChatActions) {
 	state.ClosePopovers()
 	if state.ModelPickerOpen != nil {
@@ -1786,7 +1799,7 @@ func openModelPicker(state *SessionState, actions ChatActions) {
 	}
 	curAgent := effectiveAgentID(state.AgentID.Peek())
 	modelsAgent := CanonicalAgentID(state.ModelsAgent.Peek())
-	if (curAgent != "" && modelsAgent != curAgent) || (len(state.Models.Peek()) == 0 && !state.ModelsLoading.Peek()) {
+	if (curAgent != "" && modelsAgent != curAgent) || modelsEnvStale(state) || (len(state.Models.Peek()) == 0 && !state.ModelsLoading.Peek()) {
 		actions.RefreshModels(curAgent, false)
 	}
 }
@@ -2356,7 +2369,7 @@ func renderModelPickerPopover(
 		activeID string,
 		choices []ModelChoice,
 	) []modelOptionEntry {
-		preferredOnly := !showAll && hasPreferredSubset(browseAgent, choices)
+		preferredOnly := !showAll && query == "" && hasPreferredSubset(browseAgent, choices)
 		includeChoice := func(mc ModelChoice) bool {
 			if ag := CanonicalAgentID(mc.AgentID); ag != "" && ag != browseAgent {
 				return false
@@ -2410,6 +2423,23 @@ func renderModelPickerPopover(
 				disambig = mc.ModelID
 			}
 			out = append(out, modelOptionEntry{choice: mc, label: lbl, disambig: disambig})
+		}
+		if query != "" || showAll {
+			slices.SortStableFunc(out, func(a, b modelOptionEntry) int {
+				if a.isDefault != b.isDefault {
+					if a.isDefault {
+						return -1
+					}
+					return 1
+				}
+				if a.choice.Preferred != b.choice.Preferred {
+					if a.choice.Preferred {
+						return -1
+					}
+					return 1
+				}
+				return 0
+			})
 		}
 		return out
 	}
@@ -2638,8 +2668,10 @@ func renderModelPickerPopover(
 				dynCT := dockChatTokensGet(t, state)
 				curTab := browsingAgent.Get()
 				choices := DefaultAgentChoices()
-				if curTab == "agui" || CanonicalAgentID(state.AgentID.Get()) == "agui" {
-					choices = append(choices, "agui")
+				for _, extra := range []string{"opencode", "agui"} {
+					if curTab == extra || CanonicalAgentID(state.AgentID.Get()) == extra {
+						choices = append(choices, extra)
+					}
 				}
 				for _, ag := range choices {
 					agentID := CanonicalAgentID(ag)
@@ -2672,7 +2704,7 @@ func renderModelPickerPopover(
 						kbNav.Set(false)
 						if actions != nil {
 							modelsAgent := CanonicalAgentID(state.ModelsAgent.Peek())
-							if len(state.Models.Peek()) == 0 || modelsAgent != agentID {
+							if len(state.Models.Peek()) == 0 || modelsAgent != agentID || modelsEnvStale(state) {
 								actions.RefreshModels(agentID, false)
 							}
 						}
@@ -2719,6 +2751,12 @@ func renderModelPickerPopover(
 				}
 				modelsAgent := CanonicalAgentID(state.ModelsAgent.Get())
 				errApplies := modelsAgent == "" || modelsAgent == browseAgent
+				if errApplies && state.EnvID != nil && state.ModelsEnvID != nil {
+					if wantEnv := strings.TrimSpace(state.EnvID.Get()); wantEnv != "" {
+						modelsEnv := strings.TrimSpace(state.ModelsEnvID.Get())
+						errApplies = modelsEnv == "" || modelsEnv == wantEnv
+					}
+				}
 				if errMsg := strings.TrimSpace(state.ModelsError.Get()); errMsg != "" && errApplies {
 					ui.Column().Style(
 						s.Width(s.Fill),

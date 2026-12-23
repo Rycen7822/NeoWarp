@@ -901,3 +901,219 @@ func TestAddProjectCreateWarnsOnGitParentAndSwitchesToImport(t *testing.T) {
 	}
 	assertReactiveClean(t, tt)
 }
+
+func TestProjectsOpenChatsOverlayDedupActiveIsolationAndPruning(t *testing.T) {
+	now := time.Date(2026, 12, 23, 8, 0, 0, 0, time.UTC)
+	st := NewState()
+	st.Now = func() time.Time { return now }
+
+	baseSnap := rpcv1.CatalogSnapshot{
+		Environments: []rpcv1.Environment{
+			{ID: "local", Kind: coreprojects.EnvKindLocal, Label: "Local Windows"},
+			{ID: "wsl:Ubuntu-24.04", Kind: coreprojects.EnvKindWSL, Label: "Ubuntu-24.04", WSLDistro: "Ubuntu-24.04"},
+		},
+		Projects: []rpcv1.Project{
+			{ID: "p-nw", DisplayName: "NeoWarp", Kind: coreprojects.ProjectKindGit},
+			{ID: "p-metis", DisplayName: "metis-pi", Kind: coreprojects.ProjectKindGit},
+		},
+		Workspaces: []rpcv1.Workspace{
+			{
+				ID: "ws-nw", ProjectID: "p-nw", EnvID: "local",
+				Path: `D:\dev\NeoWarp`, Branch: "main", DisplayName: "main", IsMain: true,
+				ChatSessions: []rpcv1.ChatSessionSummary{{
+					SessionID: "chat-shared", WorkspaceID: "ws-nw", EnvID: "local",
+					Agent: "agy", Title: "NeoWarp Shared", Status: "idle",
+					UpdatedAt: now.Add(-10 * time.Minute).Format(time.RFC3339),
+				}},
+			},
+			{
+				ID: "ws-metis", ProjectID: "p-metis", EnvID: "wsl:Ubuntu-24.04",
+				Path: "/home/xu/metis-pi", Branch: "main", DisplayName: "main", IsMain: true,
+			},
+		},
+	}
+	st.SetCatalog(baseSnap)
+
+	st.SetOpenChats([]rpcv1.ChatSessionSummary{{
+		SessionID:   "chat-draft",
+		WorkspaceID: "ws-metis",
+		EnvID:       "wsl:Ubuntu-24.04",
+		Agent:       "pi",
+		Title:       "metis-pi \u00b7 main",
+		Status:      "idle",
+		UpdatedAt:   now.Format(time.RFC3339),
+	}})
+
+	rows := st.VisibleRows()
+	var draftRows []Row
+	for _, r := range rows {
+		if r.Kind == RowAgent && r.WorkspaceID == "ws-metis" && r.SessionID == "chat-draft" {
+			draftRows = append(draftRows, r)
+		}
+	}
+	if len(draftRows) != 1 || draftRows[0].Key != "agent:ws-metis:chat-draft" || draftRows[0].Title != "Pi chat" {
+		t.Fatalf("expected 1 draft overlay row under metis-pi -> main, got %+v", draftRows)
+	}
+
+	st.SyncActiveBinding("ws-metis", "chat-draft")
+	st.SetCatalog(baseSnap)
+	if st.ActiveChatSessionID.Peek() != "chat-draft" || st.ActiveWorkspaceID.Peek() != "ws-metis" {
+		t.Fatalf("SetCatalog must preserve active draft in OpenChats: ws=%q chat=%q",
+			st.ActiveWorkspaceID.Peek(), st.ActiveChatSessionID.Peek())
+	}
+
+	persistedSnap := baseSnap
+	persistedSnap.Workspaces = append([]rpcv1.Workspace(nil), baseSnap.Workspaces...)
+	persistedSnap.Workspaces[1].ChatSessions = []rpcv1.ChatSessionSummary{
+		{
+			SessionID: "chat-draft", WorkspaceID: "ws-metis", EnvID: "wsl:Ubuntu-24.04",
+			Agent: "pi", Title: "Persisted Pi Title", Status: "idle",
+			UpdatedAt: now.Format(time.RFC3339),
+		},
+		{
+			SessionID: "chat-shared", WorkspaceID: "ws-metis", EnvID: "wsl:Ubuntu-24.04",
+			Agent: "pi", Title: "Metis Shared", Status: "idle",
+			UpdatedAt: now.Format(time.RFC3339),
+		},
+	}
+	st.SetCatalog(persistedSnap)
+
+	var dedupRows []Row
+	for _, r := range st.VisibleRows() {
+		if r.Kind == RowAgent && r.SessionID == "chat-draft" {
+			dedupRows = append(dedupRows, r)
+		}
+	}
+	if len(dedupRows) != 1 || dedupRows[0].Key != "agent:ws-metis:chat-draft" || dedupRows[0].Title != "Persisted Pi Title" {
+		t.Fatalf("persisted catalog row must win dedup with identical key, got %+v", dedupRows)
+	}
+
+	tt := ui.NewTester(func() {
+		ui.Box().Style(s.Width(320), s.Height(600)).Children(func() {
+			Panel(Props{Tokens: testTokens(), State: st})
+		})
+	}, 320, 600)
+	defer tt.Close()
+
+	st.ClearActiveSelection()
+	tt.Frame()
+	if st.ActiveProjectID.Peek() != "" || st.ActiveWorkspaceID.Peek() != "" || st.ActiveChatSessionID.Peek() != "" {
+		t.Fatalf("ClearActiveSelection failed: proj=%q ws=%q chat=%q",
+			st.ActiveProjectID.Peek(), st.ActiveWorkspaceID.Peek(), st.ActiveChatSessionID.Peek())
+	}
+	imgNone := tt.Image()
+
+	st.SyncActiveBinding("ws-metis", "chat-shared")
+	tt.Frame()
+	imgMetis := tt.Image()
+
+	nwRect, okNW := tt.Find("Agent NeoWarp Shared")
+	metisRect, okMetis := tt.Find("Agent Metis Shared")
+	if !okNW || !okMetis {
+		t.Fatalf("expected both agent rows: nw=%v metis=%v", okNW, okMetis)
+	}
+	rectDiffers := func(rect ui.Rect) bool {
+		x0, y0 := max(int(rect.X), 0), max(int(rect.Y), 0)
+		x1, y1 := min(int(rect.X+rect.W), imgNone.Bounds().Max.X), min(int(rect.Y+rect.H), imgNone.Bounds().Max.Y)
+		for y := y0; y < y1; y++ {
+			for x := x0; x < x1; x++ {
+				o := imgNone.PixOffset(x, y)
+				if imgNone.Pix[o] != imgMetis.Pix[o] || imgNone.Pix[o+1] != imgMetis.Pix[o+1] || imgNone.Pix[o+2] != imgMetis.Pix[o+2] {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	if rectDiffers(nwRect) {
+		t.Fatal("Agent NeoWarp Shared in another workspace must never highlight when ws-metis chat-shared is active")
+	}
+	if !rectDiffers(metisRect) {
+		t.Fatal("Agent Metis Shared must highlight when ws-metis chat-shared is active")
+	}
+
+	st.SetOpenChats(nil)
+	prunedSnap := persistedSnap
+	prunedSnap.Projects = persistedSnap.Projects[:1]
+	prunedSnap.Workspaces = persistedSnap.Workspaces[:1]
+	st.SetCatalog(prunedSnap)
+	if st.ActiveProjectID.Peek() != "" || st.ActiveWorkspaceID.Peek() != "" || st.ActiveChatSessionID.Peek() != "" {
+		t.Fatalf("SetCatalog failed to prune deleted project/workspace/chat: proj=%q ws=%q chat=%q",
+			st.ActiveProjectID.Peek(), st.ActiveWorkspaceID.Peek(), st.ActiveChatSessionID.Peek())
+	}
+	tt.Frame()
+	assertReactiveClean(t, tt)
+}
+
+func TestNewWorkspaceDialogDefaultAgentPiPermissionsAndModelSort(t *testing.T) {
+	st := NewState()
+	st.DefaultAgent.Set("pi")
+	st.SetCatalog(rpcv1.CatalogSnapshot{
+		Environments: []rpcv1.Environment{{ID: "local", Kind: coreprojects.EnvKindLocal, Label: "Local Windows"}},
+		Projects:     []rpcv1.Project{{ID: "p-git", DisplayName: "Metis", Kind: coreprojects.ProjectKindGit}},
+		HostSetups: []rpcv1.ProjectHostSetup{{
+			ID: "hs-1", ProjectID: "p-git", EnvID: "local", RootPath: `D:\dev\Metis`, DefaultBaseRef: "main",
+		}},
+	})
+
+	var launched CreateAndLaunchRequest
+	tt := ui.NewTester(func() {
+		ui.Box().Style(s.Width(960), s.Height(720)).Children(func() {
+			Panel(Props{
+				Tokens: testTokens(),
+				State:  st,
+				Actions: Actions{
+					ProbeModels: func(envID, agent string, cb func([]chat.ModelChoice, string, error)) {
+						cb([]chat.ModelChoice{
+							{AgentID: agent, ModelID: "kimi-coding/k3.2-flash", ModelLabel: "Kimi K3.2 Flash", Preferred: false},
+							{AgentID: agent, ModelID: "kimi-coding/k3", ModelLabel: "Kimi K3", Preferred: true},
+						}, "", nil)
+					},
+					CreateAndLaunchWorkspace: func(req CreateAndLaunchRequest, cb func(rpcv1.Workspace, error)) {
+						launched = req
+						cb(rpcv1.Workspace{ID: "ws-new", ProjectID: req.Create.ProjectID, EnvID: req.Create.EnvID}, nil)
+					},
+				},
+			})
+		})
+	}, 960, 720)
+	defer tt.Close()
+	tt.Frame()
+
+	st.OpenNewWorkspace("p-git", "local")
+	tt.Frame()
+
+	if _, ok := tt.Find("Select permission ask"); ok {
+		t.Fatal("Pi harness in New Workspace must not offer Ask permission")
+	}
+	if _, ok := tt.Find("Select permission auto"); ok {
+		t.Fatal("Pi harness in New Workspace must not offer Auto permission")
+	}
+	if _, ok := tt.Find("Select permission full-access"); !ok {
+		t.Fatal("Pi harness in New Workspace must offer Full Access permission")
+	}
+	if err := tt.Click("Workspace model"); err != nil {
+		t.Fatalf("open Workspace model dropdown: %v", err)
+	}
+	tt.Frame()
+	prefRect, okPref := tt.Find("Kimi K3")
+	nonPrefRect, okNonPref := tt.Find("Kimi K3.2 Flash")
+	if !okPref || !okNonPref {
+		t.Fatalf("expected both preferred and non-preferred models in dropdown: pref=%v nonPref=%v", okPref, okNonPref)
+	}
+	if prefRect.Y >= nonPrefRect.Y {
+		t.Fatalf("preferred model must appear above non-preferred: prefY=%.1f nonPrefY=%.1f", prefRect.Y, nonPrefRect.Y)
+	}
+	if err := tt.Click("Kimi K3.2 Flash"); err != nil {
+		t.Fatalf("select Kimi K3.2 Flash: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Submit create workspace"); err != nil {
+		t.Fatalf("submit New Workspace: %v", err)
+	}
+	tt.Frame()
+	if launched.Harness != "pi" || launched.PermissionMode != "full-access" || launched.ModelID != "kimi-coding/k3.2-flash" {
+		t.Fatalf("launched = %+v, want pi/full-access/kimi-coding/k3.2-flash", launched)
+	}
+	assertReactiveClean(t, tt)
+}

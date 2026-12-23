@@ -124,8 +124,8 @@ func init() {
 		KeyShellAttachmentUploadFailed:       {en: "Attachment upload failed: ", zh: "附件上传失败："},
 		KeyShellBotDeleted:                   {en: "Bot deleted", zh: "已删除 Bot"},
 		KeyShellCannotSwitchAnAskMode: {
-			en: "Cannot switch an Ask-mode session to %s (Full Access only). Open a new %s chat or bot instead.",
-			zh: "无法将询问模式会话切换到 %s（仅支持完全访问模式）。请新建 %s 对话或 Bot。",
+			en: "Cannot switch an active Ask-mode session to %s (Full Access only). Switch permission to Full Access first, or open a new %s chat.",
+			zh: "无法将已有对话的询问模式会话切换到 %s（仅支持完全访问模式）。请先将权限切换为完全访问，或新建 %s 对话。",
 		},
 		KeyShellCleanDefaultEnvironment: {en: "Clean default environment", zh: "纯净默认环境"},
 		KeyShellCloseDialog:             {en: "Close dialog", zh: "关闭对话框"},

@@ -5117,3 +5117,79 @@ func TestStepGroupLiveHeaderTimerShimmerAndTransitions(t *testing.T) {
 	}
 	assertReactiveClean(t, tt)
 }
+
+func TestModelPickerSearchFindsNonPreferredAndEnvFreshness(t *testing.T) {
+	if got := AgentDisplayName("opencode"); got != "OpenCode" {
+		t.Fatalf("AgentDisplayName(opencode) = %q, want OpenCode", got)
+	}
+	if got := agentIconName("opencode"); got != icons.CodeFile {
+		t.Fatalf("agentIconName(opencode) = %q, want %q", got, icons.CodeFile)
+	}
+
+	state := NewSessionState("s-pi-search", "Pi Search")
+	state.AgentID.Set("pi")
+	state.AgentLabel.Set("Pi")
+	state.EnvID.Set("wsl:Ubuntu-24.04")
+	state.ModelsAgent.Set("pi")
+	state.ModelsEnvID.Set("local")
+	state.Models.Set([]ModelChoice{
+		{AgentID: "pi", ModelID: "kimi-coding/k3.2-flash", ModelLabel: "Kimi K3.2 Flash", Preferred: false},
+		{AgentID: "pi", ModelID: "kimi-coding/k3", ModelLabel: "Kimi K3", Preferred: true},
+		{AgentID: "pi", ModelID: "openai/gpt-6.2-sol", ModelLabel: "GPT-6.2 Sol", Preferred: true},
+		{AgentID: "pi", ModelID: "kimi-coding/k3.1-pro", ModelLabel: "Kimi K3.1 Pro", Preferred: true},
+	})
+
+	var refreshed []string
+	actions := &CallbackActions{
+		OnRefreshModels: func(agentID string, _ bool) {
+			refreshed = append(refreshed, agentID)
+		},
+	}
+
+	tt := ui.NewTester(func() {
+		ChatView(ChatViewProps{Tokens: auditDockTokens(), State: state, Actions: actions})
+	}, 960, 720)
+	defer tt.Close()
+	tt.Frame()
+
+	if err := tt.Click("Model selector"); err != nil {
+		t.Fatalf("click Model selector with stale ModelsEnvID: %v", err)
+	}
+	tt.Frame()
+	if len(refreshed) != 1 || refreshed[0] != "pi" {
+		t.Fatalf("stale ModelsEnvID skipped refresh: refreshed=%v, want [pi]", refreshed)
+	}
+
+	state.ModelsEnvID.Set("wsl:Ubuntu-24.04")
+	initial := strings.Join(tt.Texts(), "\n")
+	if !strings.Contains(initial, "Kimi K3  kimi-coding") || !strings.Contains(initial, "Kimi K3.1 Pro  kimi-coding") {
+		t.Fatalf("expected preferred Pi models visible by default: %s", initial)
+	}
+	if strings.Contains(initial, "Kimi K3.2 Flash") {
+		t.Fatalf("non-preferred Kimi K3.2 Flash should be hidden before searching: %s", initial)
+	}
+
+	if err := tt.Focus("Filter models"); err != nil {
+		t.Fatalf("focus Filter models: %v", err)
+	}
+	tt.Type("k3.2")
+	tt.Frame()
+	if !strings.Contains(strings.Join(tt.Texts(), "\n"), "Kimi K3.2 Flash  kimi-coding") {
+		t.Fatalf("search for 'k3.2' must find non-preferred kimi-coding/k3.2-flash, texts=%v", tt.Texts())
+	}
+
+	for range 4 {
+		tt.Key(0, ui.KeyBackspace)
+	}
+	tt.Type("kimi")
+	tt.Frame()
+	prefRect, okPref := tt.Find("Model Kimi K3")
+	nonPrefRect, okNonPref := tt.Find("Model Kimi K3.2 Flash")
+	if !okPref || !okNonPref {
+		t.Fatalf("expected both preferred and non-preferred Kimi matches: pref=%v nonPref=%v", okPref, okNonPref)
+	}
+	if prefRect.Y >= nonPrefRect.Y {
+		t.Fatalf("preferred match must rank above non-preferred match: prefY=%.1f nonPrefY=%.1f", prefRect.Y, nonPrefRect.Y)
+	}
+	assertReactiveClean(t, tt)
+}

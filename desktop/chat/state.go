@@ -447,6 +447,8 @@ func AgentDisplayName(agentID string) string {
 		return "Antigravity"
 	case "claude":
 		return "Claude"
+	case "opencode":
+		return "OpenCode"
 	case "agui":
 		return "AG-UI"
 	case "":
@@ -885,8 +887,10 @@ type SessionState struct {
 	ActivityLine          *ui.Signal[string]
 	Busy                  *ui.Signal[bool]
 	QueueFollowUps        *ui.Signal[bool]
+	EnvID                 *ui.Signal[string]
 	Models                *ui.Signal[[]ModelChoice]
 	ModelsAgent           *ui.Signal[string]
+	ModelsEnvID           *ui.Signal[string]
 	ModelsLoading         *ui.Signal[bool]
 	ModelsError           *ui.Signal[string]
 	ModelPickerOpen       *ui.Signal[bool]
@@ -1022,8 +1026,10 @@ func NewSessionState(sessionID, title string) *SessionState {
 		ActivityLine:         ui.NewSignal(""),
 		Busy:                 ui.NewSignal(false),
 		QueueFollowUps:       ui.NewSignal(true),
+		EnvID:                ui.NewSignal(""),
 		Models:               ui.NewSignalFunc[[]ModelChoice](nil, nil),
 		ModelsAgent:          ui.NewSignal(""),
+		ModelsEnvID:          ui.NewSignal(""),
 		ModelsLoading:        ui.NewSignal(false),
 		ModelsError:          ui.NewSignal(""),
 		ModelPickerOpen:      ui.NewSignal(false),

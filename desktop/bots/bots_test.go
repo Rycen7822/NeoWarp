@@ -1465,3 +1465,54 @@ func TestBotWizardAndSettingsAGUIConnectionControls(t *testing.T) {
 	}
 	assertBotsReactiveClean(t, ttSet)
 }
+
+func TestPiBotSettingsConstrainsPermissionsToFullAccess(t *testing.T) {
+	var saved BotSettingsData
+	mod := NewModule(&CallbackActions{
+		OnSaveBotSettings: func(data BotSettingsData) {
+			saved = data
+		},
+	})
+	mod.State.SelectedBotID.Set("bot-pi")
+	mod.State.SettingsOpen.Set(true)
+	mod.State.SettingsPage.Set("permissions")
+	mod.State.Settings.Set(BotSettingsData{
+		BotID:          "bot-pi",
+		Name:           "Pi Bot",
+		Agent:          "pi",
+		PermissionMode: "ask",
+	})
+
+	tt := ui.NewTester(func() {
+		SettingsView(SettingsProps{Tokens: testBotsTokens(), Module: mod})
+	}, 520, 820)
+	defer tt.Close()
+	tt.Frame()
+
+	for _, forbidden := range []string{"Permission ask", "Permission accept-edits", "Permission auto", "Permission own"} {
+		if _, ok := tt.Find(forbidden); ok {
+			t.Fatalf("Pi bot permissions page must not offer %q", forbidden)
+		}
+	}
+	if _, ok := tt.Find("Permission full-access"); !ok {
+		t.Fatal("Pi bot permissions page must offer Permission full-access")
+	}
+
+	mod.State.Settings.Set(BotSettingsData{
+		BotID:          "bot-pi",
+		Name:           "Pi Bot",
+		Agent:          "codex",
+		PermissionMode: "ask",
+	})
+	mod.State.SettingsPage.Set("agent")
+	tt.Frame()
+	if err := tt.Click("Select agent pi"); err != nil {
+		t.Fatalf("switch bot agent to pi: %v", err)
+	}
+	tt.Frame()
+	if saved.Agent != "pi" || saved.PermissionMode != "full-access" {
+		t.Fatalf("switching bot to pi must coerce permission to full-access, got agent=%q perm=%q",
+			saved.Agent, saved.PermissionMode)
+	}
+	assertBotsReactiveClean(t, tt)
+}

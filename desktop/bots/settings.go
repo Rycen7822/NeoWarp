@@ -2,8 +2,10 @@ package bots
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
+	chatui "github.com/Rycen7822/NeoWarp/desktop/chat"
 	"github.com/Rycen7822/NeoWarp/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/platform/i18n"
@@ -429,7 +431,7 @@ func renderSettingsRootPage(
 	} else if agentSummary != "" {
 		agentSummary += t.T(i18n.KeyBotsDefault)
 	}
-	permSummary := botPermDisplayName(t, data.PermissionMode)
+	permSummary := botPermDisplayName(t, effectiveBotPermissionMode(data.Agent, data.PermissionMode))
 	if data.AllowWorkerApprovals {
 		permSummary += t.T(i18n.KeyBotsWorkerApprovalsOn)
 	}
@@ -626,6 +628,7 @@ func renderSettingsAgentPage(
 			next.Agent = nextAgent
 			next.Model = nextModel
 			next.Effort = nextEffort
+			next.PermissionMode = effectiveBotPermissionMode(nextAgent, next.PermissionMode)
 			next.AGUIEndpoint = nextEP
 			next.AGUIAuthHeader = nextHdr
 			next.AGUIAuthToken = nextTok
@@ -681,6 +684,7 @@ func renderSettingsAgentPage(
 							next.Agent = choice
 							next.Model = ""
 							next.Effort = ""
+							next.PermissionMode = effectiveBotPermissionMode(choice, next.PermissionMode)
 						})
 						mod.actions().RequestBotModels(choice)
 					},
@@ -773,9 +777,22 @@ func renderSettingsAgentPage(
 	})
 }
 
+func effectiveBotPermissionMode(agent, mode string) string {
+	norm := strings.ToLower(strings.TrimSpace(mode))
+	supported := chatui.SupportedPermissionModes(agent)
+	if len(supported) > 0 && !slices.Contains(supported, chatui.PermissionMode(norm)) {
+		return string(supported[0])
+	}
+	if norm == "" {
+		return string(chatui.PermissionAsk)
+	}
+	return norm
+}
+
 func renderSettingsPermissionsPage(t kit.Tokens, mod *Module, rollback *settingsRollbackState, data BotSettingsData) {
 	p := t.Palette
-	modes := []struct {
+	supported := chatui.SupportedPermissionModes(data.Agent)
+	allModes := []struct {
 		id   string
 		desc i18n.Key
 	}{
@@ -785,12 +802,22 @@ func renderSettingsPermissionsPage(t kit.Tokens, mod *Module, rollback *settings
 		{"full-access", i18n.KeyBotsPermFullAccessDesc},
 		{"own", i18n.KeyBotsPermOwnDesc},
 	}
+	modes := make([]struct {
+		id   string
+		desc i18n.Key
+	}, 0, len(allModes))
+	for _, m := range allModes {
+		if slices.Contains(supported, chatui.PermissionMode(m.id)) {
+			modes = append(modes, m)
+		}
+	}
+	effectiveMode := effectiveBotPermissionMode(data.Agent, data.PermissionMode)
 
 	ui.Column().Style(s.Width(s.Fill), s.Gap(14)).Children(func() {
 		settingsGroupCard(t, t.T(i18n.KeyBotsExecutionPermissionMode), func() {
 			for idx, m := range modes {
 				modeID := m.id
-				selected := strings.EqualFold(data.PermissionMode, modeID)
+				selected := strings.EqualFold(effectiveMode, modeID)
 				row := ui.Row().
 					Role(ui.RoleToggleButton).
 					Label("Permission "+modeID).

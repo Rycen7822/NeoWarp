@@ -1088,7 +1088,7 @@ func renderAgentRow(t kit.Tokens, state *State, row Row, props Props) {
 			s.BorderColor(kit.Color(p.Outline).Alpha(0.35)),
 		).Children(func() {
 			isAgentActive := func() bool {
-				return state.ActiveChatSessionID.Get() == row.SessionID
+				return state.ActiveWorkspaceID.Get() == row.WorkspaceID && state.ActiveChatSessionID.Get() == row.SessionID
 			}
 			ui.Row().
 				Focusable().
@@ -1138,7 +1138,7 @@ func renderAgentRow(t kit.Tokens, state *State, row Row, props Props) {
 						RenderHarnessIcon(row.Agent, 15)
 					})
 					ui.Text(localizedAgentTitle(t, row.Title)).Style(s.Dynamic(func() s.Attr {
-						active := state.ActiveChatSessionID.Get() == row.SessionID
+						active := isAgentActive()
 						fg := p.TextSub
 						weight := s.Regular
 						if row.Unread || active {

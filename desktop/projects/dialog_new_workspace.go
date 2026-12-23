@@ -1,6 +1,7 @@
 package projects
 
 import (
+	"slices"
 	"strings"
 	"sync/atomic"
 
@@ -37,6 +38,10 @@ func harnessIconName(id string) string {
 		return icons.ProviderPi
 	case "claude":
 		return icons.ProviderClaude
+	case "antigravity", "agy":
+		return icons.ProviderAntigravity
+	case "opencode":
+		return icons.CodeFile
 	case "":
 		return icons.Terminal
 	default:
@@ -48,6 +53,57 @@ var workspacePermissionChoices = []harnessChoice{
 	{ID: "ask", Label: "Ask"},
 	{ID: "auto", Label: "Auto"},
 	{ID: "full-access", Label: "Full Access"},
+}
+
+func defaultWorkspaceHarness(raw string) string {
+	norm := strings.ToLower(strings.TrimSpace(raw))
+	if norm == "agy" {
+		norm = "antigravity"
+	}
+	for _, hc := range workspaceHarnessChoices {
+		if hc.ID != "" && hc.ID == norm {
+			return hc.ID
+		}
+	}
+	return "codex"
+}
+
+func workspacePermissionsForHarness(harness string) []harnessChoice {
+	supported := chatui.SupportedPermissionModes(harness)
+	out := make([]harnessChoice, 0, len(workspacePermissionChoices))
+	for _, pc := range workspacePermissionChoices {
+		if slices.Contains(supported, chatui.PermissionMode(pc.ID)) {
+			out = append(out, pc)
+		}
+	}
+	if len(out) == 0 {
+		return workspacePermissionChoices
+	}
+	return out
+}
+
+func normalizeWorkspacePermission(harness, current string) string {
+	allowed := workspacePermissionsForHarness(harness)
+	for _, pc := range allowed {
+		if pc.ID == current {
+			return current
+		}
+	}
+	return allowed[0].ID
+}
+
+func sortWorkspaceModels(choices []chatui.ModelChoice) []chatui.ModelChoice {
+	out := append([]chatui.ModelChoice(nil), choices...)
+	slices.SortStableFunc(out, func(a, b chatui.ModelChoice) int {
+		if a.Preferred != b.Preferred {
+			if a.Preferred {
+				return -1
+			}
+			return 1
+		}
+		return 0
+	})
+	return out
 }
 
 func renderNewWorkspaceDialog(t kit.Tokens, props Props) {
@@ -86,7 +142,12 @@ func renderNewWorkspaceDialog(t kit.Tokens, props Props) {
 		branchesLoadingSig := ui.NewSignal(false).OwnedWrite()
 		branchesLoadingShown := kit.BindDelayedBool(branchesLoadingSig.Get, kit.LoadingRevealDelay)
 
-		harnessSig := ui.NewSignal("codex").OwnedWrite()
+		defaultAgent := ""
+		if st.DefaultAgent != nil {
+			defaultAgent = st.DefaultAgent.Peek()
+		}
+		initHarness := defaultWorkspaceHarness(defaultAgent)
+		harnessSig := ui.NewSignal(initHarness).OwnedWrite()
 		surfaceSig := ui.NewSignal(LaunchSurfaceChat).OwnedWrite()
 		modelsSig := ui.NewSignalFunc([]chatui.ModelChoice(nil), nil).OwnedWrite()
 		modelsLoadingSig := ui.NewSignal(false).OwnedWrite()
@@ -94,7 +155,7 @@ func renderNewWorkspaceDialog(t kit.Tokens, props Props) {
 		modelsErrSig := ui.NewSignal("").OwnedWrite()
 		modelIDSig := ui.NewSignal("").OwnedWrite()
 		effortSig := ui.NewSignal("").OwnedWrite()
-		permSig := ui.NewSignal("ask").OwnedWrite()
+		permSig := ui.NewSignal(normalizeWorkspacePermission(initHarness, "ask")).OwnedWrite()
 
 		submittingSig := ui.NewSignal(false).OwnedWrite()
 		errSig := ui.NewSignal("").OwnedWrite()
@@ -170,13 +231,14 @@ func renderNewWorkspaceDialog(t kit.Tokens, props Props) {
 					modelsSig.Set(nil)
 					return
 				}
-				modelsSig.Set(append([]chatui.ModelChoice(nil), choices...))
+				sorted := sortWorkspaceModels(choices)
+				modelsSig.Set(sorted)
 				chosen := strings.TrimSpace(defaultModel)
-				if chosen == "" && len(choices) > 0 {
-					chosen = choices[0].ModelID
+				if chosen == "" && len(sorted) > 0 {
+					chosen = sorted[0].ModelID
 				}
 				modelIDSig.Set(chosen)
-				effortSig.Set(defaultEffortForModel(choices, chosen))
+				effortSig.Set(defaultEffortForModel(sorted, chosen))
 			})
 		}
 
@@ -473,7 +535,7 @@ func renderNewWorkspaceDialog(t kit.Tokens, props Props) {
 						Surface:        surface,
 						ModelID:        strings.TrimSpace(modelIDSig.Peek()),
 						Effort:         strings.TrimSpace(effortSig.Peek()),
-						PermissionMode: strings.TrimSpace(permSig.Peek()),
+						PermissionMode: normalizeWorkspacePermission(harness, strings.TrimSpace(permSig.Peek())),
 					}
 					submittingSig.Set(true)
 					errSig.Set("")
@@ -679,6 +741,7 @@ func renderWorkspaceHarnessSection(
 				Options:  opts,
 				OnSelect: func(id string) {
 					harnessSig.Set(id)
+					permSig.Set(normalizeWorkspacePermission(id, permSig.Peek()))
 					nextSurf := surfaceSig.Peek()
 					if isSSH {
 						nextSurf = LaunchSurfaceTerminal
@@ -738,7 +801,8 @@ func renderWorkspaceHarnessSection(
 
 		choices := modelsSig.Get()
 		curModel := modelIDSig.Get()
-		curPerm := permSig.Get()
+		allowedPerms := workspacePermissionsForHarness(curHarness)
+		curPerm := normalizeWorkspacePermission(curHarness, permSig.Get())
 
 		ui.Row().Style(s.Width(s.Fill), s.Gap(14), s.Align(s.Start)).Children(func() {
 			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(6)).Children(func() {
@@ -780,8 +844,8 @@ func renderWorkspaceHarnessSection(
 
 			ui.Column().Style(s.NoShrink(true), s.Gap(6)).Children(func() {
 				dlgSectionLabel(t, t.T(i18n.KeyProjectsPermissions))
-				permOpts := make([]kit.SegmentedOption, 0, len(workspacePermissionChoices))
-				for _, pc := range workspacePermissionChoices {
+				permOpts := make([]kit.SegmentedOption, 0, len(allowedPerms))
+				for _, pc := range allowedPerms {
 					permOpts = append(permOpts, kit.SegmentedOption{
 						ID:    pc.ID,
 						Label: localizedPermissionChoice(t, pc.ID, pc.Label),
