@@ -424,7 +424,16 @@ func parseWireTimestamp(raw string) time.Time {
 	return time.Time{}
 }
 
-func parseWireMetaAndTiming(it journal.WireItem) (time.Time, int64, wireMessageMetaPayload) {
+func isFallbackToolSummary(summary, name, command, path string) bool {
+	s := strings.TrimSpace(summary)
+	if isRedundantToolSummary(s, name) {
+		return true
+	}
+	return (command != "" && s == strings.TrimSpace(command)) ||
+		(path != "" && s == strings.TrimSpace(path))
+}
+
+func parseWireMetaAndTiming(it journal.WireItem) (time.Time, time.Time, int64, wireMessageMetaPayload) {
 	var meta wireMessageMetaPayload
 	if raw := strings.TrimSpace(it.PayloadJSON); raw != "" {
 		_ = json.Unmarshal([]byte(raw), &meta)
@@ -439,13 +448,17 @@ func parseWireMetaAndTiming(it journal.WireItem) (time.Time, int64, wireMessageM
 	if durMs <= 0 {
 		durMs = meta.DurationCC
 	}
-	if durMs <= 0 && !created.IsZero() && it.LifecycleState != "running" {
-		ended := parseWireTimestamp(firstNonEmptyString(it.UpdatedAt, meta.CompletedAt, meta.CompletedSN))
-		if !ended.IsZero() && ended.After(created) {
-			durMs = ended.Sub(created).Milliseconds()
+	var completed time.Time
+	if it.LifecycleState != "running" {
+		completed = parseWireTimestamp(firstNonEmptyString(it.UpdatedAt, meta.CompletedAt, meta.CompletedSN))
+		if durMs <= 0 && !created.IsZero() && !completed.IsZero() && completed.After(created) {
+			durMs = completed.Sub(created).Milliseconds()
+		}
+		if completed.IsZero() && !created.IsZero() && durMs > 0 {
+			completed = created.Add(time.Duration(durMs) * time.Millisecond)
 		}
 	}
-	return created, durMs, meta
+	return created, completed, durMs, meta
 }
 
 func wireItemFromHistoryItem(it chatHistoryItem) journal.WireItem {
@@ -681,14 +694,20 @@ func mapWireItemToChatRow(it journal.WireItem, decodeThumbs bool) (*chatui.Messa
 	if it.Kind == journal.ItemKindApproval || it.Kind == journal.ItemKindQuestion || it.Kind == journal.ItemKindTurn {
 		return nil, false
 	}
-	createdAt, durMs, meta := parseWireMetaAndTiming(it)
+	createdAt, completedAt, durMs, meta := parseWireMetaAndTiming(it)
 	streaming := it.LifecycleState == "running"
 
 	if it.Kind == journal.ItemKindToolCall || it.Role == "tool" {
 		if blk, ok := buildWireToolBlock(it); ok {
+			if blk.DurationMs <= 0 && durMs > 0 {
+				blk.DurationMs = durMs
+			}
 			row := chatui.NewMessageRow(it.ItemID, it.TurnItemID, chatui.RoleTool, "", streaming)
 			if !createdAt.IsZero() {
 				row.CreatedAt = createdAt
+			}
+			if !completedAt.IsZero() {
+				row.CompletedAt = completedAt
 			}
 			row.DurationMs = durMs
 			row.SetTools([]chatui.ToolBlock{blk})
@@ -712,6 +731,9 @@ func mapWireItemToChatRow(it journal.WireItem, decodeThumbs bool) (*chatui.Messa
 	row := chatui.NewMessageRow(it.ItemID, it.TurnItemID, role, body, streaming)
 	if !createdAt.IsZero() {
 		row.CreatedAt = createdAt
+	}
+	if !completedAt.IsZero() {
+		row.CompletedAt = completedAt
 	}
 	row.DurationMs = durMs
 	if it.LifecycleState == "failed" {
@@ -928,8 +950,11 @@ func mergeExistingToolBlocks(existing, incoming []chatui.ToolBlock) []chatui.Too
 		if inc.Deletions == 0 && prev.Deletions > 0 {
 			inc.Deletions = prev.Deletions
 		}
-		if (inc.Summary == "" || isRedundantToolSummary(inc.Summary, inc.Name)) &&
-			prev.Summary != "" && !isRedundantToolSummary(prev.Summary, prev.Name) {
+		if inc.DurationMs <= 0 && prev.DurationMs > 0 {
+			inc.DurationMs = prev.DurationMs
+		}
+		if isFallbackToolSummary(inc.Summary, inc.Name, inc.Command, inc.Path) &&
+			!isFallbackToolSummary(prev.Summary, prev.Name, prev.Command, prev.Path) {
 			inc.Summary = prev.Summary
 		} else if inc.Summary == "" && prev.Summary != "" {
 			inc.Summary = prev.Summary
@@ -980,6 +1005,9 @@ func applyWireItemToChatSession(sess *chatui.SessionState, it journal.WireItem) 
 		}
 		if created := parseWireTimestamp(it.CreatedAt); !created.IsZero() {
 			existing.CreatedAt = created
+		}
+		if !row.CompletedAt.IsZero() {
+			existing.CompletedAt = row.CompletedAt
 		}
 		if incTools := row.Tools.Peek(); len(incTools) > 0 {
 			if prevTools := existing.Tools.Peek(); len(prevTools) > 0 {
@@ -1240,6 +1268,9 @@ func (h *ADEHost) resyncChatSessionFromHistoryAtGen(
 				}
 				if !row.CreatedAt.IsZero() {
 					existing.CreatedAt = row.CreatedAt
+				}
+				if !row.CompletedAt.IsZero() {
+					existing.CompletedAt = row.CompletedAt
 				}
 				if incTools := row.Tools.Peek(); len(incTools) > 0 {
 					if prevTools := existing.Tools.Peek(); len(prevTools) > 0 {

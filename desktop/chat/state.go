@@ -1380,7 +1380,7 @@ func (s *SessionState) recordReasoningDurationMs(key string, ms int64) {
 	if s.reasoningDurMs == nil {
 		s.reasoningDurMs = make(map[string]int64, 8)
 	}
-	if s.reasoningDurMs[key] <= 0 {
+	if ms > s.reasoningDurMs[key] {
 		s.reasoningDurMs[key] = ms
 	}
 }

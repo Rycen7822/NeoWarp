@@ -160,6 +160,7 @@ const (
 	KeyChatNoMatchingFiles                Key = "chat.no_matching_files"
 	KeyChatOpenuiStreaming                Key = "chat.openui_streaming"
 	KeyChatWorking                        Key = "chat.working"
+	KeyChatWorkingShort                   Key = "chat.working_short"
 	KeyChatYesterday                      Key = "chat.yesterday"
 	KeyChatTurnInterrupted                Key = "chat.turn_interrupted"
 	KeyChatTypeYourOwnAnswer              Key = "chat.type_your_own_answer"
@@ -461,6 +462,7 @@ func init() {
 		KeyChatNoMatchingFiles:            {en: "No matching files", zh: "无匹配文件"},
 		KeyChatOpenuiStreaming:            {en: "Building view…", zh: "正在生成界面…"},
 		KeyChatWorking:                    {en: "Working…", zh: "处理中…"},
+		KeyChatWorkingShort:               {en: "Working", zh: "工作中"},
 		KeyChatYesterday:                  {en: "Yesterday", zh: "昨天"},
 		KeyChatTurnInterrupted:            {en: "Turn interrupted", zh: "本轮对话已中断"},
 		KeyChatTypeYourOwnAnswer:          {en: "Type your own answer...", zh: "输入自定义回答..."},

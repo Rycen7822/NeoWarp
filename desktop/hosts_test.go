@@ -4720,4 +4720,30 @@ func TestAntigravityCommandToolSummaryRenderingAndActivityLabel(t *testing.T) {
 	if lbl != "Search declarative SVG implementation" {
 		t.Fatalf("wireActivityLabel = %q, want toolSummary", lbl)
 	}
+
+	doneItem := journal.WireItem{
+		ItemID:         "tc-agy-1",
+		Kind:           journal.ItemKindToolCall,
+		ToolName:       "run_command",
+		LifecycleState: "completed",
+		CreatedAt:      "2026-12-23T07:00:00Z",
+		UpdatedAt:      "2026-12-23T07:00:14Z",
+		RawInput:       json.RawMessage(`{"command":"rg -n SvgText desktop/"}`),
+		OutputHead:     "matched 3 lines",
+	}
+	doneRow, ok := mapWireItemToChatRow(doneItem, false)
+	if !ok || doneRow == nil {
+		t.Fatal("mapWireItemToChatRow returned false for completed tool call")
+	}
+	if doneRow.CompletedAt.IsZero() || doneRow.DurationMs != 14000 {
+		t.Fatalf("expected CompletedAt and 14000ms duration, got completed=%v durMs=%d",
+			doneRow.CompletedAt, doneRow.DurationMs)
+	}
+	merged := mergeExistingToolBlocks([]chatui.ToolBlock{blk}, doneRow.Tools.Peek())
+	if len(merged) != 1 || merged[0].Summary != "Search declarative SVG implementation" {
+		t.Fatalf("mergeExistingToolBlocks overwrote toolSummary with raw command: %+v", merged)
+	}
+	if merged[0].DurationMs != 14000 || merged[0].Status != chatui.ToolStatusDone {
+		t.Fatalf("merged completed tool lost duration/status: %+v", merged[0])
+	}
 }

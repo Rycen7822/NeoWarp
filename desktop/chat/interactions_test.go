@@ -4968,3 +4968,149 @@ func TestLiveWorkRunAndToolRunAutoExpandBoundedAndCollapseOnReply(t *testing.T) 
 		assertReactiveClean(t, tt)
 	})
 }
+
+func TestStepGroupLiveHeaderTimerShimmerAndTransitions(t *testing.T) {
+	state := NewSessionState("s-step-group-live", "Live Step Group")
+	state.Busy.Set(true)
+	base := time.Now().Add(-75 * time.Second)
+
+	u1 := NewMessageRow("u1", "t1", RoleUser, "Inspect chat wire", false)
+	u1.CreatedAt = base
+	state.AppendRow(u1)
+
+	r1 := NewMessageRow("r1", "t1", RoleReasoning, "Initial inspection.", false)
+	r1.CreatedAt = base
+	r1.CompletedAt = base.Add(15 * time.Second)
+	r1.DurationMs = 15000
+	state.AppendRow(r1)
+
+	t1 := NewMessageRow("t1", "t1", RoleTool, "", true)
+	t1.CreatedAt = base.Add(16 * time.Second)
+	t1.Tools.Set([]ToolBlock{{
+		ID:     "tb1",
+		Kind:   "tool",
+		Name:   "read_file",
+		Path:   `D:\dev\NeoWarp\desktop\chat_wire.go`,
+		Status: ToolStatusRunning,
+	}})
+	state.AppendRow(t1)
+
+	var ctx *ui.Context
+	tt := ui.NewTester(func() {
+		ctx = ui.Current()
+		ChatView(ChatViewProps{Tokens: testChatTokens(), State: state})
+	}, 780, 620)
+	defer tt.Close()
+	tt.Frame()
+
+	if !tt.HasText("Reading chat_wire.go") {
+		t.Fatalf("expected live header 'Reading chat_wire.go', texts=%v", tt.Texts())
+	}
+	if !tt.HasText("1 thought \u00b7 Read 1 file") {
+		t.Fatalf("expected preserved step statistics in live header, texts=%v", tt.Texts())
+	}
+	if !tt.HasText("1m 15s") && !tt.HasText("1m 16s") {
+		t.Fatalf("expected live elapsed duration around 1m 15s, texts=%v", tt.Texts())
+	}
+
+	t1.MarkDone()
+	t1.CompletedAt = base.Add(40 * time.Second)
+	t1.Tools.Set([]ToolBlock{{
+		ID: "tb1", Kind: "tool", Name: "read_file",
+		Path: `D:\dev\NeoWarp\desktop\chat_wire.go`, Status: ToolStatusDone,
+	}})
+	t2 := NewMessageRow("t2", "t1", RoleTool, "", true)
+	t2.CreatedAt = base.Add(41 * time.Second)
+	t2.Tools.Set([]ToolBlock{{
+		ID:      "tb2",
+		Kind:    "tool",
+		Name:    "run_command",
+		Summary: "Search toolSummary in ACP adapter",
+		Command: `rg -n toolSummary core/chat/adapters/acp`,
+		Status:  ToolStatusRunning,
+	}})
+	state.AppendRow(t2)
+	tt.Frame()
+	if !tt.HasText("Running Search toolSummary in ACP adapter") {
+		t.Fatalf("expected live header to update to toolSummary, texts=%v", tt.Texts())
+	}
+
+	advanceToPhase := func(targetMS int64) {
+		cur := ctx.Now().UnixMilli() % textShimmerCycleMS
+		if cur < 0 {
+			cur += textShimmerCycleMS
+		}
+		d := targetMS - cur
+		if d <= 0 {
+			d += textShimmerCycleMS
+		}
+		tt.Advance(time.Duration(d) * time.Millisecond)
+		tt.Frame()
+	}
+	hdrRect, ok := tt.Find("Work run Working: 1 thought \u00b7 Read 1 file \u00b7 Ran 1 command")
+	if !ok {
+		t.Fatal("expected WorkRun trigger element")
+	}
+	advanceToPhase(220)
+	imgA := tt.Image()
+	advanceToPhase(780)
+	imgB := tt.Image()
+	diffPix := 0
+	x0, y0 := int(hdrRect.X), int(hdrRect.Y)
+	x1, y1 := min(int(hdrRect.X+hdrRect.W), imgA.Bounds().Max.X), min(int(hdrRect.Y+hdrRect.H), imgA.Bounds().Max.Y)
+	for y := max(y0, 0); y < y1; y++ {
+		for x := max(x0, 0); x < x1; x++ {
+			o := imgA.PixOffset(x, y)
+			if imgA.Pix[o] != imgB.Pix[o] || imgA.Pix[o+1] != imgB.Pix[o+1] || imgA.Pix[o+2] != imgB.Pix[o+2] {
+				diffPix++
+			}
+		}
+	}
+	if diffPix == 0 {
+		t.Fatal("expected live shimmer sweep to change header pixels between sweep phases")
+	}
+
+	t2.MarkDone()
+	t2.CompletedAt = base.Add(77 * time.Second)
+	t2.Tools.Set([]ToolBlock{{
+		ID:      "tb2",
+		Kind:    "tool",
+		Name:    "run_command",
+		Summary: "Search toolSummary in ACP adapter",
+		Command: `rg -n toolSummary core/chat/adapters/acp`,
+		Status:  ToolStatusDone,
+	}})
+	tt.Frame()
+	if !tt.HasText("Working") {
+		t.Fatalf("expected 'Working' header while waiting for model output, texts=%v", tt.Texts())
+	}
+
+	r2 := NewMessageRow("r2", "t1", RoleReasoning, "Drafting summary...", true)
+	r2.CreatedAt = base.Add(78 * time.Second)
+	state.AppendRow(r2)
+	tt.Frame()
+	if !tt.HasText("Thinking") || !tt.HasText("2 thoughts \u00b7 Read 1 file \u00b7 Ran 1 command") {
+		t.Fatalf("expected 'Thinking' live header with updated stats, texts=%v", tt.Texts())
+	}
+
+	r2.MarkDone()
+	r2.CompletedAt = base.Add(81 * time.Second)
+	ans := NewMessageRow("a1", "t1", RoleAssistant, "Done inspecting chat_wire.go.", false)
+	ans.Done.Set(true)
+	state.AppendRow(ans)
+	state.Busy.Set(false)
+	tt.Frame()
+	tt.Advance(350 * time.Millisecond)
+	tt.Frame()
+	if tt.HasText("Working") || tt.HasText("Thinking") {
+		t.Fatalf("settled step group must not show live Working/Thinking status, texts=%v", tt.Texts())
+	}
+	if !tt.HasText("2 thoughts \u00b7 Read 1 file \u00b7 Ran 1 command") {
+		t.Fatalf("settled step group must preserve step statistics, texts=%v", tt.Texts())
+	}
+
+	if histMs := workRunHistoricalDurationMs([]*MessageRow{r1, t1, t2, r2}, nil); histMs != 81000 {
+		t.Fatalf("workRunHistoricalDurationMs = %d, want 81000", histMs)
+	}
+	assertReactiveClean(t, tt)
+}

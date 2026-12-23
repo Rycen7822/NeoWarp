@@ -5,6 +5,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/Rycen7822/NeoWarp/desktop/icons"
@@ -243,16 +244,12 @@ func localizedToolVerb(t kit.Tokens, name string, status ToolStatus) string {
 	return v
 }
 
-func localizedSummarizeToolRun(t kit.Tokens, blocks []ToolBlock) string {
+func localizedToolRunStatsSummary(t kit.Tokens, blocks []ToolBlock) string {
 	if len(blocks) == 0 {
 		return ""
 	}
 	var reads, edits, searches, runs, thoughts, fetches, other int
-	live := false
 	for _, b := range blocks {
-		if b.Status == ToolStatusRunning {
-			live = true
-		}
 		if isReasoningBlock(b) {
 			thoughts++
 			continue
@@ -297,11 +294,131 @@ func localizedSummarizeToolRun(t kit.Tokens, blocks []ToolBlock) string {
 	if len(parts) == 0 {
 		return t.Plural(len(blocks), i18n.KeyChatToolRunOtherSingular, i18n.KeyChatToolRunOther)
 	}
-	prefix := ""
-	if live {
-		prefix = t.T(i18n.KeyChatToolRunLivePrefix)
+	return strings.Join(parts, " \u00b7 ")
+}
+
+func localizedSummarizeToolRun(t kit.Tokens, blocks []ToolBlock) string {
+	stats := localizedToolRunStatsSummary(t, blocks)
+	if stats == "" {
+		return ""
 	}
-	return prefix + strings.Join(parts, " \u00b7 ")
+	for _, b := range blocks {
+		if b.Status == ToolStatusRunning {
+			return t.T(i18n.KeyChatToolRunLivePrefix) + stats
+		}
+	}
+	return stats
+}
+
+type stepGroupHeaderSpec struct {
+	failed      int
+	interrupted int
+	live        bool
+	waiting     bool
+	primaryIcon string
+	liveLabel   string
+	stats       string
+}
+
+func formatLiveStepStatus(t kit.Tokens, b ToolBlock) (label, icon string) {
+	if isReasoningBlock(b) {
+		return t.T(i18n.KeyChatThinking), icons.Brain
+	}
+	verb := ToolVerb(b.Name, ToolStatusRunning)
+	dispVerb := localizedToolVerb(t, b.Name, ToolStatusRunning)
+	target, useFileLink := formatToolTarget(verb, dispVerb, b)
+	if useFileLink && target != "" {
+		target = baseName(target)
+	}
+	ic := toolBlockIcon(b)
+	if target != "" {
+		return strings.TrimSpace(dispVerb + " " + target), ic
+	}
+	return dispVerb, ic
+}
+
+func resolveStepGroupHeader(t kit.Tokens, blocks []ToolBlock, groupLive bool) stepGroupHeaderSpec {
+	failed, interrupted, anyRunning, primaryIcon := toolRunStats(blocks)
+	live := groupLive || anyRunning
+	stats := localizedToolRunStatsSummary(t, blocks)
+	liveLabel := ""
+	waiting := false
+	if live {
+		for i := len(blocks) - 1; i >= 0; i-- {
+			b := blocks[i]
+			if b.Status == ToolStatusRunning || b.ActiveThinking {
+				liveLabel, primaryIcon = formatLiveStepStatus(t, b)
+				break
+			}
+		}
+		if liveLabel == "" {
+			liveLabel = t.T(i18n.KeyChatWorkingShort)
+			waiting = true
+		}
+	}
+	return stepGroupHeaderSpec{
+		failed:      failed,
+		interrupted: interrupted,
+		live:        live,
+		waiting:     waiting,
+		primaryIcon: primaryIcon,
+		liveLabel:   liveLabel,
+		stats:       stats,
+	}
+}
+
+func workRunStartTime(rows []*MessageRow, fallback time.Time) time.Time {
+	var earliest time.Time
+	for _, r := range rows {
+		if r == nil || r.CreatedAt.IsZero() {
+			continue
+		}
+		if earliest.IsZero() || r.CreatedAt.Before(earliest) {
+			earliest = r.CreatedAt
+		}
+	}
+	if !earliest.IsZero() {
+		return earliest
+	}
+	return fallback
+}
+
+func workRunHistoricalDurationMs(rows []*MessageRow, blocks []ToolBlock) int64 {
+	var earliest, latest time.Time
+	var rowSumMs int64
+	for _, r := range rows {
+		if r == nil {
+			continue
+		}
+		if !r.CreatedAt.IsZero() && (earliest.IsZero() || r.CreatedAt.Before(earliest)) {
+			earliest = r.CreatedAt
+		}
+		end := r.CompletedAt
+		if end.IsZero() && !r.CreatedAt.IsZero() && r.DurationMs > 0 {
+			end = r.CreatedAt.Add(time.Duration(r.DurationMs) * time.Millisecond)
+		}
+		if !end.IsZero() && (latest.IsZero() || end.After(latest)) {
+			latest = end
+		}
+		if r.DurationMs > 0 {
+			rowSumMs += r.DurationMs
+		}
+	}
+	if !earliest.IsZero() && !latest.IsZero() && latest.After(earliest) {
+		if wallMs := latest.Sub(earliest).Milliseconds(); wallMs > 0 {
+			return wallMs
+		}
+	}
+	var blkSumMs int64
+	for _, b := range blocks {
+		if b.DurationMs > 0 {
+			blkSumMs += b.DurationMs
+		}
+	}
+	if blkSumMs > rowSumMs {
+		return blkSumMs
+	}
+	return rowSumMs
 }
 
 func rowTextValue(r *MessageRow, reactive bool) string {
@@ -436,7 +553,7 @@ func isFoldableCrossRowWork(r *MessageRow, reactive bool) bool {
 	}
 	switch r.Role {
 	case RoleReasoning:
-		return !rowStreamingValue(r, reactive) && strings.TrimSpace(rowTextValue(r, reactive)) != ""
+		return rowStreamingValue(r, reactive) || strings.TrimSpace(rowTextValue(r, reactive)) != ""
 	case RoleTool:
 		tools := rowToolsValue(r, reactive)
 		if len(tools) == 0 {

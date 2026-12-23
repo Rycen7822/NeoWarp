@@ -508,7 +508,10 @@ func deriveActivityLine(t kit.Tokens, state *SessionState) string {
 			}
 			verb := ToolVerb(tb.Name, ToolStatusRunning)
 			dispVerb := localizedToolVerb(t, tb.Name, ToolStatusRunning)
-			target, _ := formatToolTarget(verb, dispVerb, tb)
+			target, useFileLink := formatToolTarget(verb, dispVerb, tb)
+			if useFileLink && target != "" {
+				target = baseName(target)
+			}
 			if target != "" {
 				return strings.TrimSpace(dispVerb+" "+target) + "\u2026"
 			}
@@ -546,15 +549,30 @@ func renderInStreamActivityLine(t kit.Tokens, state *SessionState, activityText 
 			activityLineMotion,
 		).Children(func() {
 			renderActivitySpinner(16, ct.BodyInk, ct.HairlineDefault)
-			ui.Text(activityText.Get).Style(
+			actEl := ui.Text(activityText.Get).Style(
 				s.Dynamic(func() s.Attr {
 					rct := resolveChatTokens(t, state.FontScale.Get())
-					return rct.sansStyle(rct.BodySize, s.Regular)
+					ink := rct.BodyInk
+					if state != nil && state.Busy.Get() {
+						ink = rct.MutedInk
+					}
+					return s.Of(rct.sansStyle(rct.BodySize, s.Regular), s.TextColor(ink))
 				}),
-				s.TextColor(ct.BodyInk),
 				s.SingleLine(true),
 				s.MinWidth(0),
 				s.Shrink(1),
+			)
+			bindTextShimmer(
+				actEl,
+				func() bool { return state != nil && state.Busy.Get() },
+				func() bool { return state != nil && state.Busy.Peek() },
+				func() (s.Color, float32) {
+					scale := DefaultFontScale
+					if state != nil {
+						scale = state.FontScale.Peek()
+					}
+					return shimmerHighlightForTokens(resolveChatTokens(t, scale))
+				},
 			)
 		})
 	})
