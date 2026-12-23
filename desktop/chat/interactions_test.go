@@ -1242,9 +1242,10 @@ func TestSolidBotHeaderLightboxOrderAndNarrowNoOverlap(t *testing.T) {
 	if !lightboxRegisteredBeforeRow {
 		t.Fatal("expected RenderImageLightbox mounted before RenderTranscript initial rows")
 	}
+	wantHeaderH := kit.HeaderHeight(testChatTokens().Ruler)
 	hdr, ok := tt.Find("Chat header")
-	if !ok || hdr.H != chatHeaderHeightPX {
-		t.Fatalf("Chat header rect = %+v (ok=%v), want H=%.0f", hdr, ok, chatHeaderHeightPX)
+	if !ok || hdr.H != wantHeaderH {
+		t.Fatalf("Chat header rect = %+v (ok=%v), want H=%.0f", hdr, ok, wantHeaderH)
 	}
 	vp, ok := tt.Find("Chat transcript viewport")
 	if !ok || vp.Y < hdr.Y+hdr.H-0.5 {

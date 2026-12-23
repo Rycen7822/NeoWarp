@@ -87,7 +87,7 @@ func renderTopHeader(state *PanelState, props PanelProps) {
 
 		ui.Row().Role(ui.RoleBanner).Label("Git Review Header").Style(
 			s.Width(s.Fill),
-			s.Height(float32(t.Ruler.PanelHeaderHeight)),
+			s.Height(kit.HeaderHeight(t.Ruler)),
 			s.NoShrink(true),
 			s.Align(s.Center),
 			s.Gap(8),

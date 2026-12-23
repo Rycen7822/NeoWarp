@@ -22,7 +22,6 @@ type ChatViewProps struct {
 }
 
 const (
-	chatHeaderHeightPX       float32 = 36
 	minChatColumnWithCanvas  float32 = 240
 	minChatColumnWidthFactor float32 = 0.40
 )
@@ -248,7 +247,7 @@ func ChatView(props ChatViewProps) ui.Element {
 		}
 		return ComputeDockFit(DockFitInput{
 			ContainerHeight:  sz.Height,
-			HeaderHeight:     chatHeaderHeightPX,
+			HeaderHeight:     kit.HeaderHeight(t.Ruler),
 			MinTranscriptPX:  160,
 			HasQueue:         hasQueue,
 			QueueNaturalPX:   queueNatural,
@@ -427,7 +426,7 @@ func renderChatHeader(
 
 	ui.Row().Role(ui.RoleRegion).Label("Chat header").Style(
 		s.Width(s.Fill),
-		s.Height(chatHeaderHeightPX),
+		s.Height(kit.HeaderHeight(t.Ruler)),
 		s.NoShrink(true),
 		s.ZIndex(10),
 		s.Background(ct.CanvasBG),

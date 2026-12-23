@@ -226,9 +226,9 @@ func renderCanvasHeader(t kit.Tokens, ct chatTokens, state *SessionState) {
 	}
 	ui.Row().Role(ui.RoleBanner).Label("Canvas header").Style(
 		s.Width(s.Fill),
-		s.MinHeight(chatHeaderHeightPX),
+		s.MinHeight(kit.HeaderHeight(t.Ruler)),
 		s.NoShrink(true),
-		s.Align(s.Start),
+		s.Align(s.Center),
 		s.Gap(4),
 		s.Padding(4, 8, 4, 10),
 		s.BorderWidth(0, 0, ct.BorderWidth, 0),
