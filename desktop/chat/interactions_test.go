@@ -4834,3 +4834,137 @@ func TestComposerShowsProviderAndContextUsageFromModelCatalog(t *testing.T) {
 		t.Fatalf("expected visible context percentage text beside ring, texts=%s", allTexts)
 	}
 }
+
+func TestLiveWorkRunAndToolRunAutoExpandBoundedAndCollapseOnReply(t *testing.T) {
+	t.Run("cross-row-workrun-bounded-live-and-collapse-on-text", func(t *testing.T) {
+		state := NewSessionState("s-live-workrun", "Live WorkRun")
+		state.Busy.Set(true)
+		state.AppendRow(NewMessageRow("u1", "t1", RoleUser, "Inspect files", false))
+		for i := 1; i <= 12; i++ {
+			r := NewMessageRow(fmt.Sprintf("w%d", i), "t1", RoleTool, "", false)
+			r.Done.Set(true)
+			r.Tools.Set([]ToolBlock{{
+				ID:     fmt.Sprintf("b%d", i),
+				Kind:   "tool",
+				Name:   "read_file",
+				Path:   fmt.Sprintf("src/step-%02d.go", i),
+				Status: ToolStatusDone,
+			}})
+			state.AppendRow(r)
+		}
+
+		tt := ui.NewTester(func() {
+			ChatView(ChatViewProps{Tokens: testChatTokens(), State: state})
+		}, 760, 760)
+		defer tt.Close()
+		tt.Frame()
+		tt.Advance(250 * time.Millisecond)
+		tt.Frame()
+
+		if !tt.HasText("step-12.go") {
+			t.Fatalf("live WorkRun before text reply must auto-expand showing step rows, texts=%v", tt.Texts())
+		}
+		expandedRect, ok := tt.Find("Message w1")
+		if !ok {
+			t.Fatal("expected live WorkRun anchor Message w1")
+		}
+		if expandedRect.H < 150 || expandedRect.H > WorkRunLiveMaxHeightPX+64 {
+			t.Fatalf("live WorkRun height = %.1f, want bounded in [150, %.1f]",
+				expandedRect.H, WorkRunLiveMaxHeightPX+64)
+		}
+		workScroll := state.reasoningScrollState("workrun:w1").scroll
+		if workScroll.MaxY() <= 0 || workScroll.Y() < workScroll.MaxY()-2 {
+			t.Fatalf("bounded live WorkRun should auto-scroll to latest step: y=%.1f maxY=%.1f",
+				workScroll.Y(), workScroll.MaxY())
+		}
+
+		reply := NewMessageRow("a1", "t1", RoleAssistant, "Found the root cause.", true)
+		state.AppendRow(reply)
+		tt.Frame()
+		tt.Advance(350 * time.Millisecond)
+		tt.Frame()
+
+		collapsedRect, ok := tt.Find("Message w1")
+		if !ok {
+			t.Fatal("expected collapsed WorkRun anchor Message w1 after text reply")
+		}
+		if collapsedRect.H >= 50 {
+			t.Fatalf("WorkRun must auto-collapse when assistant text reply arrives: H=%.1f (want < 50)", collapsedRect.H)
+		}
+
+		for i := 13; i <= 14; i++ {
+			r := NewMessageRow(fmt.Sprintf("w%d", i), "t1", RoleTool, "", false)
+			r.Done.Set(true)
+			r.Tools.Set([]ToolBlock{{
+				ID:     fmt.Sprintf("b%d", i),
+				Kind:   "tool",
+				Name:   "read_file",
+				Path:   fmt.Sprintf("src/step-%02d.go", i),
+				Status: ToolStatusDone,
+			}})
+			state.AppendRow(r)
+		}
+		tt.Frame()
+		tt.Advance(250 * time.Millisecond)
+		tt.Frame()
+
+		if !tt.HasText("step-14.go") {
+			t.Fatalf("second WorkRun after intermediate text must auto-expand while active, texts=%v", tt.Texts())
+		}
+		w1StillCollapsed, _ := tt.Find("Message w1")
+		if w1StillCollapsed.H >= 50 {
+			t.Fatalf("first WorkRun must stay collapsed after reply, H=%.1f", w1StillCollapsed.H)
+		}
+
+		finalReply := NewMessageRow("a2", "t1", RoleAssistant, "All checks verified.", false)
+		finalReply.Done.Set(true)
+		state.AppendRow(finalReply)
+		state.Busy.Set(false)
+		tt.Frame()
+		tt.Advance(350 * time.Millisecond)
+		tt.Frame()
+
+		w13Collapsed, ok := tt.Find("Message w13")
+		if !ok || w13Collapsed.H >= 50 {
+			t.Fatalf("second WorkRun must collapse on final text reply: ok=%v H=%.1f", ok, w13Collapsed.H)
+		}
+		assertReactiveClean(t, tt)
+	})
+
+	t.Run("grouped-toolrun-inside-assistant-row-collapses-on-text", func(t *testing.T) {
+		state := NewSessionState("s-live-toolrun", "Live ToolRun")
+		state.Busy.Set(true)
+		row := NewMessageRow("a1", "t1", RoleAssistant, "", true)
+		row.SetTools([]ToolBlock{
+			{ID: "b1", Kind: "tool", Name: "read_file", Path: "a.go", Status: ToolStatusDone},
+			{ID: "b2", Kind: "tool", Name: "read_file", Path: "b.go", Status: ToolStatusRunning},
+		})
+		state.AppendRow(row)
+
+		tt := ui.NewTester(func() {
+			ChatView(ChatViewProps{Tokens: testChatTokens(), State: state})
+		}, 760, 600)
+		defer tt.Close()
+		tt.Frame()
+		tt.Advance(200 * time.Millisecond)
+		tt.Frame()
+
+		if !tt.HasText("a.go") || !tt.HasText("b.go") {
+			t.Fatalf("live GroupedToolRun must auto-expand before assistant text, texts=%v", tt.Texts())
+		}
+
+		row.SetTools([]ToolBlock{
+			{ID: "b1", Kind: "tool", Name: "read_file", Path: "a.go", Status: ToolStatusDone},
+			{ID: "b2", Kind: "tool", Name: "read_file", Path: "b.go", Status: ToolStatusDone},
+		})
+		row.Text.Set("Here is the answer.")
+		tt.Frame()
+		tt.Advance(350 * time.Millisecond)
+		tt.Frame()
+
+		if tt.HasText("a.go") || tt.HasText("b.go") {
+			t.Fatalf("GroupedToolRun must collapse once assistant text arrives, texts=%v", tt.Texts())
+		}
+		assertReactiveClean(t, tt)
+	})
+}

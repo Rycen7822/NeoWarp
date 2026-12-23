@@ -20,6 +20,7 @@ const (
 	InlineDiffMaxHeightPX       float32 = 288
 	ToolOutputMaxPreviewRunes           = 4000
 	ToolOutputMaxHeightPX       float32 = 256
+	WorkRunLiveMaxHeightPX      float32 = 220
 	ReasoningLiveMaxHeightPX    float32 = 148
 	ReasoningMaxHeightPX        float32 = 320
 )
@@ -413,11 +414,13 @@ func computeVisibleRowTopMargin(visible []*MessageRow, idx int, reactive bool) f
 }
 
 type WorkRunGroup struct {
-	RunKey      string
-	TurnID      string
-	AnchorRowID string
-	Rows        []*MessageRow
-	Blocks      []ToolBlock
+	RunKey            string
+	TurnID            string
+	AnchorRowID       string
+	Rows              []*MessageRow
+	Blocks            []ToolBlock
+	HasFollowingReply bool
+	IsLatestTurn      bool
 }
 
 type WorkRunResult struct {
@@ -515,6 +518,7 @@ func ComputeCrossRowWorkRuns(
 
 	var runRows []*MessageRow
 	runTurnID := ""
+	runEndIdx := -1
 	flush := func() {
 		if len(runRows) >= 2 {
 			anchor := runRows[0]
@@ -527,19 +531,41 @@ func ComputeCrossRowWorkRuns(
 				}
 				blocks = append(blocks, collectWorkRowBlocks(rr, reactive)...)
 			}
+			hasReply := false
+			isLatestTurn := true
+			for j := runEndIdx + 1; j < len(rows); j++ {
+				nxt := rows[j]
+				if nxt == nil {
+					continue
+				}
+				if nxt.Role == RoleUser {
+					isLatestTurn = false
+					break
+				}
+				if runTurnID != "" && nxt.TurnID != "" && nxt.TurnID != runTurnID {
+					isLatestTurn = false
+					break
+				}
+				if nxt.Role == RoleAssistant && hasVisibleAssistantBody(nxt, reactive) {
+					hasReply = true
+				}
+			}
 			out.RunsByAnchor[anchor.ID] = WorkRunGroup{
-				RunKey:      runKey,
-				TurnID:      runTurnID,
-				AnchorRowID: anchor.ID,
-				Rows:        append([]*MessageRow(nil), runRows...),
-				Blocks:      blocks,
+				RunKey:            runKey,
+				TurnID:            runTurnID,
+				AnchorRowID:       anchor.ID,
+				Rows:              append([]*MessageRow(nil), runRows...),
+				Blocks:            blocks,
+				HasFollowingReply: hasReply,
+				IsLatestTurn:      isLatestTurn,
 			}
 		}
 		runRows = runRows[:0]
 		runTurnID = ""
+		runEndIdx = -1
 	}
 
-	for _, r := range rows {
+	for i, r := range rows {
 		if r == nil || foldedByTurn[r.ID] {
 			continue
 		}
@@ -554,6 +580,7 @@ func ComputeCrossRowWorkRuns(
 			runTurnID = r.TurnID
 		}
 		runRows = append(runRows, r)
+		runEndIdx = i
 	}
 	flush()
 	return out
@@ -822,6 +849,8 @@ func workRunGroupEqual(a, b *WorkRunGroup) bool {
 	return a.RunKey == b.RunKey &&
 		a.TurnID == b.TurnID &&
 		a.AnchorRowID == b.AnchorRowID &&
+		a.HasFollowingReply == b.HasFollowingReply &&
+		a.IsLatestTurn == b.IsLatestTurn &&
 		slices.Equal(a.Rows, b.Rows) &&
 		slices.Equal(a.Blocks, b.Blocks)
 }

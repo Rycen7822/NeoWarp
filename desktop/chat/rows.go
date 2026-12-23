@@ -1256,6 +1256,56 @@ func renderTurnFoldDisclosure(ct chatTokens, state *SessionState, info TurnFoldI
 	})
 }
 
+func isRowLiveUnreplied(state *SessionState, row *MessageRow, blocks []ToolBlock, reactive bool) bool {
+	if state == nil || row == nil || hasVisibleAssistantBody(row, reactive) {
+		return false
+	}
+	if row.TurnID != "" {
+		if reactive {
+			if state.SettledTurns.Has(row.TurnID) {
+				return false
+			}
+		} else if state.SettledTurns.PeekHas(row.TurnID) {
+			return false
+		}
+	}
+	rows := state.Rows.Peek()
+	if reactive {
+		rows = state.Rows.Get()
+	}
+	found := false
+	for _, r := range rows {
+		if r == nil {
+			continue
+		}
+		if !found {
+			if r.ID == row.ID {
+				found = true
+			}
+			continue
+		}
+		if r.Role == RoleUser {
+			return false
+		}
+		if row.TurnID != "" && r.TurnID != "" && r.TurnID != row.TurnID {
+			return false
+		}
+		if r.Role == RoleAssistant && hasVisibleAssistantBody(r, reactive) {
+			return false
+		}
+	}
+	if rowStreamingValue(row, reactive) {
+		return true
+	}
+	if _, _, live, _ := toolRunStats(blocks); live {
+		return true
+	}
+	if reactive {
+		return state.Busy.Get()
+	}
+	return state.Busy.Peek()
+}
+
 func renderCrossRowWorkRun(
 	t kit.Tokens,
 	state *SessionState,
@@ -1264,6 +1314,20 @@ func renderCrossRowWorkRun(
 	runMemo *ui.Memo[*WorkRunGroup],
 ) {
 	runKey := "workrun:" + anchorRowID
+	autoExpandLive := ui.NewMemo(func() bool {
+		r := runMemo.Get()
+		if r == nil || r.HasFollowingReply || !r.IsLatestTurn {
+			return false
+		}
+		if r.TurnID != "" && state.SettledTurns.Has(r.TurnID) {
+			return false
+		}
+		if state.Busy.Get() {
+			return true
+		}
+		_, _, live, _ := toolRunStats(r.Blocks)
+		return live
+	})
 	initOpen := state.ExpandedToolRuns.PeekHas(runKey)
 	if !initOpen && !state.isToolRunManuallySet(runKey) {
 		if grp := runMemo.Peek(); grp != nil && state.hasManuallyExpandedWorkRun(grp.Rows) {
@@ -1275,9 +1339,25 @@ func renderCrossRowWorkRun(
 					}
 				})
 			}
+		} else if autoExpandLive.Peek() {
+			initOpen = true
 		}
 	}
 	open := syncedSetOpenSignalWithInit(state.ExpandedToolRuns, runKey, initOpen)
+	ui.Watch(autoExpandLive.Get, func(nowLive, prev bool) {
+		if nowLive == prev {
+			return
+		}
+		if state.isToolRunManuallySet(runKey) || state.ExpandedToolRuns.PeekHas(runKey) {
+			return
+		}
+		if open.Peek() != nowLive {
+			open.Set(nowLive)
+		}
+	})
+	boundedLive := ui.NewMemo(func() bool {
+		return autoExpandLive.Get() && !state.isToolRunManuallySet(runKey) && !state.ExpandedToolRuns.Has(runKey)
+	})
 	skipInitialEnter := initOpen
 	baseCT := resolveChatTokens(t, state.FontScale.Peek())
 
@@ -1371,12 +1451,31 @@ func renderCrossRowWorkRun(
 			panelAttrs = append(panelAttrs, kit.CollapseMotion())
 		}
 		panel.Style(panelAttrs...)
-		ui.Column().Style(
+		workScroll := bindReasoningAutoScroll(
+			state,
+			runKey,
+			open,
+			func() bool { return boundedLive.Get() },
+			func() bool { return boundedLive.Peek() },
+			func() string {
+				if r := runMemo.Get(); r != nil {
+					return fmt.Sprintf("%d:%d", len(r.Rows), len(r.Blocks))
+				}
+				return ""
+			},
+		)
+		ui.Column().TrackScroll(workScroll).Style(
 			s.Width(s.Fill),
 			s.Padding(2, 0, 2, 13),
 			s.BorderWidth(0, 0, 0, baseCT.BorderWidth),
 			s.BorderColor(baseCT.HairlineSubtle),
 			s.Gap(4),
+			s.Dynamic(func() s.Attr {
+				if boundedLive.Get() {
+					return s.Of(s.MaxHeight(WorkRunLiveMaxHeightPX), s.Overflow(s.Scroll))
+				}
+				return s.Of()
+			}),
 		).Children(func() {
 			memberRows := ui.NewMemoFunc(func() []*MessageRow {
 				if r := runMemo.Get(); r != nil {
@@ -1458,6 +1557,13 @@ func renderGroupedToolRun(
 	runKey string,
 	segMemo *ui.Memo[*ToolSegment],
 ) {
+	autoExpandLive := ui.NewMemo(func() bool {
+		seg := segMemo.Get()
+		if seg == nil {
+			return false
+		}
+		return isRowLiveUnreplied(state, row, seg.Blocks, true)
+	})
 	initOpen := state.ExpandedToolRuns.PeekHas(runKey)
 	if !initOpen && !state.isToolRunManuallySet(runKey) {
 		if seg := segMemo.Peek(); seg != nil && state.hasManuallyExpandedToolBlock(row, seg.Blocks) {
@@ -1469,9 +1575,25 @@ func renderGroupedToolRun(
 					}
 				})
 			}
+		} else if autoExpandLive.Peek() {
+			initOpen = true
 		}
 	}
 	open := syncedSetOpenSignalWithInit(state.ExpandedToolRuns, runKey, initOpen)
+	ui.Watch(autoExpandLive.Get, func(nowLive, prev bool) {
+		if nowLive == prev {
+			return
+		}
+		if state.isToolRunManuallySet(runKey) || state.ExpandedToolRuns.PeekHas(runKey) {
+			return
+		}
+		if open.Peek() != nowLive {
+			open.Set(nowLive)
+		}
+	})
+	boundedLive := ui.NewMemo(func() bool {
+		return autoExpandLive.Get() && !state.isToolRunManuallySet(runKey) && !state.ExpandedToolRuns.Has(runKey)
+	})
 	skipInitialEnter := initOpen
 	baseCT := resolveChatTokens(t, state.FontScale.Peek())
 
@@ -1558,12 +1680,31 @@ func renderGroupedToolRun(
 			panelAttrs = append(panelAttrs, kit.CollapseMotion())
 		}
 		panel.Style(panelAttrs...)
-		ui.Column().Style(
+		toolScroll := bindReasoningAutoScroll(
+			state,
+			runKey,
+			open,
+			func() bool { return boundedLive.Get() },
+			func() bool { return boundedLive.Peek() },
+			func() string {
+				if seg := segMemo.Get(); seg != nil {
+					return fmt.Sprintf("%d", len(seg.Blocks))
+				}
+				return ""
+			},
+		)
+		ui.Column().TrackScroll(toolScroll).Style(
 			s.Width(s.Fill),
 			s.Padding(2, 0, 2, 13),
 			s.BorderWidth(0, 0, 0, baseCT.BorderWidth),
 			s.BorderColor(baseCT.HairlineSubtle),
 			s.Gap(4),
+			s.Dynamic(func() s.Attr {
+				if boundedLive.Get() {
+					return s.Of(s.MaxHeight(WorkRunLiveMaxHeightPX), s.Overflow(s.Scroll))
+				}
+				return s.Of()
+			}),
 		).Children(func() {
 			blkIDs := ui.NewMemoFunc(func() []string {
 				seg := segMemo.Get()
