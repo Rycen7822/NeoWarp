@@ -100,13 +100,14 @@ type liveTurnState struct {
 }
 
 type liveSessionEntry struct {
-	session       adapters.LiveSession
-	providerKind  string
-	perm          adapters.PermissionMode
-	model         string
-	effort        string
-	contextWindow int64
-	lost          atomic.Bool
+	session            adapters.LiveSession
+	providerKind       string
+	perm               adapters.PermissionMode
+	model              string
+	effort             string
+	contextWindow      int64
+	instructionsTokens int64
+	lost               atomic.Bool
 }
 
 type liveSessionLife struct {
@@ -1432,6 +1433,7 @@ func (s *Service) handleLiveUsageEvent(
 		return
 	}
 	merged := *usage
+	var cachedInstr int64
 	if turn != nil && turn.entry != nil {
 		s.liveMu.Lock()
 		if merged.ContextWindow > 0 {
@@ -1439,6 +1441,13 @@ func (s *Service) handleLiveUsageEvent(
 		} else if turn.entry.contextWindow > 0 {
 			merged.ContextWindow = turn.entry.contextWindow
 		}
+		cachedInstr = turn.entry.instructionsTokens
+		s.liveMu.Unlock()
+	}
+	resolvedInstr := s.populateUsageBreakdown(ctx, sessionID, &merged, cachedInstr)
+	if resolvedInstr > 0 && turn != nil && turn.entry != nil {
+		s.liveMu.Lock()
+		turn.entry.instructionsTokens = resolvedInstr
 		s.liveMu.Unlock()
 	}
 	raw, err := json.Marshal(&merged)
@@ -1470,6 +1479,79 @@ func (s *Service) handleLiveUsageEvent(
 		TurnRunning:      running,
 		ContextUsageJSON: usageJSON,
 	})
+}
+
+func (s *Service) populateUsageBreakdown(
+	ctx context.Context,
+	sessionID string,
+	usage *adapters.TokenUsage,
+	cachedInstr int64,
+) int64 {
+	total := usage.TotalTokens
+	if total <= 0 {
+		total = usage.InputTokens + usage.OutputTokens + usage.CacheReadTokens + usage.CacheWriteTokens
+	}
+	if total <= 0 {
+		return cachedInstr
+	}
+	instr := usage.InstructionsTokens
+	if instr <= 0 && usage.ConversationTokens > 0 && total > usage.ConversationTokens {
+		instr = total - usage.ConversationTokens
+	}
+	if instr <= 0 {
+		instr = cachedInstr
+	}
+	if instr <= 0 && s.db != nil {
+		var prevRaw string
+		if s.db.QueryRowContext(
+			ctx, `SELECT context_usage_json FROM chat_state WHERE session_id = ?`, sessionID,
+		).Scan(&prevRaw) == nil && strings.TrimSpace(prevRaw) != "" {
+			var prev adapters.TokenUsage
+			if json.Unmarshal([]byte(prevRaw), &prev) == nil && prev.InstructionsTokens > 0 {
+				instr = prev.InstructionsTokens
+			}
+		}
+	}
+	if instr <= 0 {
+		convEst, itemCount := s.estimateSessionConversationTokens(ctx, sessionID)
+		if itemCount <= 2 {
+			promptUsed := max(total-usage.OutputTokens, 0)
+			if promptUsed > convEst {
+				instr = promptUsed - convEst
+			}
+		} else if total > convEst {
+			instr = min(max(total-convEst, min(total, 4000)), min(total, 64000))
+		}
+	}
+	if instr > total {
+		instr = total
+	}
+	if instr > 0 {
+		usage.InstructionsTokens = instr
+		usage.ConversationTokens = max(total-instr, 0)
+		return instr
+	}
+	return cachedInstr
+}
+
+func (s *Service) estimateSessionConversationTokens(ctx context.Context, sessionID string) (tokens int64, itemCount int) {
+	if s.db == nil {
+		return 0, 0
+	}
+	var bytesTotal int64
+	err := s.db.QueryRowContext(ctx, `
+		SELECT COUNT(*), COALESCE(SUM(LENGTH(i.payload_json)), 0)
+		FROM chat_items i
+		JOIN chat_state st ON st.session_id = i.session_id AND st.epoch = i.epoch
+		WHERE i.session_id = ?
+		  AND i.sequence > st.context_boundary
+		  AND i.kind IN ('message', 'tool', 'reasoning')`,
+		sessionID,
+	).Scan(&itemCount, &bytesTotal)
+	if err != nil || bytesTotal <= 0 {
+		return 0, itemCount
+	}
+	return max(bytesTotal/4, 1), itemCount
 }
 
 func (s *Service) handleLivePlanEvent(

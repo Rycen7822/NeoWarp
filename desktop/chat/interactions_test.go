@@ -4839,6 +4839,40 @@ func TestComposerShowsProviderAndContextUsageFromModelCatalog(t *testing.T) {
 	if !strings.Contains(allTexts, "12%") {
 		t.Fatalf("expected visible context percentage text beside ring, texts=%s", allTexts)
 	}
+
+	state.ContextUsage.Set(&ContextUsage{
+		UsedTokens:         377900,
+		WindowTokens:       512000,
+		InstructionsTokens: 31200,
+		ConversationTokens: 346700,
+	})
+	tt.Frame()
+	if err := tt.Click("Context usage 74%"); err != nil {
+		t.Fatalf("open context usage popover: %v", err)
+	}
+	tt.Frame()
+	popTexts := strings.Join(tt.Texts(), "\n")
+	for _, want := range []string{
+		"Context Window",
+		"74% used",
+		"377.9K of 512K tokens",
+		"Instructions and tools",
+		"31.2K",
+		"Conversation",
+		"346.7K",
+		"Free",
+		"134.1K",
+	} {
+		if !strings.Contains(popTexts, want) {
+			t.Fatalf("context usage popover missing %q, texts=%s", want, popTexts)
+		}
+	}
+
+	state.AppendRow(NewMessageRow("u-est", "t-est", RoleUser, strings.Repeat("hello world ", 200), false))
+	instr, conv, free := resolveContextBreakdown(state, &ContextUsage{UsedTokens: 350000, WindowTokens: 1000000}, 350000, 1000000)
+	if instr <= 0 || conv <= 0 || instr+conv != 350000 || free != 650000 {
+		t.Fatalf("fallback breakdown = (%d, %d, %d), want instr>0 conv>0 sum=350000 free=650000", instr, conv, free)
+	}
 }
 
 func TestLiveWorkRunAndToolRunAutoExpandBoundedAndCollapseOnReply(t *testing.T) {

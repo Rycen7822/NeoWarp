@@ -990,12 +990,18 @@ func extractUsage(ev map[string]any) *adapters.TokenUsage {
 	if !exists || rawUsage == nil {
 		return nil
 	}
-	var in, out, cacheRead, cacheWrite, win int64
+	var in, out, cacheRead, cacheWrite, win, instr, conv int64
 	addEntry := func(m map[string]any) {
 		in += int64Field(m, "inputTokens", "promptTokens", "input_tokens")
 		out += int64Field(m, "outputTokens", "completionTokens", "output_tokens")
 		cacheRead += int64Field(m, "cacheReadTokens", "cache_read_tokens")
 		cacheWrite += int64Field(m, "cacheWriteTokens", "cache_write_tokens")
+		if v := int64Field(m, "instructionsTokens", "instructions_tokens"); v > 0 {
+			instr += v
+		} else {
+			instr += int64Field(m, "systemTokens", "system_tokens") + int64Field(m, "toolsTokens", "tools_tokens")
+		}
+		conv += int64Field(m, "conversationTokens", "conversation_tokens")
 		if w := int64Field(m, "contextWindow", "context_window", "modelContextWindow", "maxContextTokens"); w > win {
 			win = w
 		}
@@ -1016,12 +1022,14 @@ func extractUsage(ev map[string]any) *adapters.TokenUsage {
 		return nil
 	}
 	return &adapters.TokenUsage{
-		InputTokens:      in,
-		OutputTokens:     out,
-		CacheReadTokens:  cacheRead,
-		CacheWriteTokens: cacheWrite,
-		TotalTokens:      in + out,
-		ContextWindow:    win,
+		InputTokens:        in,
+		OutputTokens:       out,
+		CacheReadTokens:    cacheRead,
+		CacheWriteTokens:   cacheWrite,
+		TotalTokens:        in + out,
+		ContextWindow:      win,
+		InstructionsTokens: instr,
+		ConversationTokens: conv,
 	}
 }
 

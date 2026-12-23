@@ -28,6 +28,12 @@ const (
 	KeyChatComfortable                    Key = "chat.comfortable"
 	KeyChatComfortableReadingWidth        Key = "chat.comfortable_reading_width"
 	KeyChatContext                        Key = "chat.context"
+	KeyChatContextWindow                  Key = "chat.context_window"
+	KeyChatContextUsedPct                 Key = "chat.context_used_pct"
+	KeyChatContextOfTokens                Key = "chat.context_of_tokens"
+	KeyChatContextInstructionsTools       Key = "chat.context_instructions_tools"
+	KeyChatContextConversation            Key = "chat.context_conversation"
+	KeyChatContextFree                    Key = "chat.context_free"
 	KeyChatContextCleared                 Key = "chat.context_cleared"
 	KeyChatContextCompacted               Key = "chat.context_compacted"
 	KeyChatContinue                       Key = "chat.continue"
@@ -338,6 +344,12 @@ func init() {
 		KeyChatComfortable:                    {en: "Comfortable", zh: "舒适"},
 		KeyChatComfortableReadingWidth:        {en: "Comfortable reading width", zh: "舒适阅读宽度"},
 		KeyChatContext:                        {en: "Context", zh: "上下文"},
+		KeyChatContextWindow:                  {en: "Context Window", zh: "上下文窗口"},
+		KeyChatContextUsedPct:                 {en: "%.0f%% used", zh: "已使用 %.0f%%"},
+		KeyChatContextOfTokens:                {en: "%s of %s tokens", zh: "%s / %s tokens"},
+		KeyChatContextInstructionsTools:       {en: "Instructions and tools", zh: "指令与工具"},
+		KeyChatContextConversation:            {en: "Conversation", zh: "会话"},
+		KeyChatContextFree:                    {en: "Free", zh: "剩余"},
 		KeyChatContextCleared:                 {en: "Context cleared", zh: "已清空上下文"},
 		KeyChatContextCompacted:               {en: "Context compacted", zh: "上下文已压缩"},
 		KeyChatContinue:                       {en: "Continue", zh: "继续"},

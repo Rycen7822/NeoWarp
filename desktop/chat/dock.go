@@ -3271,6 +3271,9 @@ func renderEffortSlider(
 }
 
 func formatTokenCount(n int) string {
+	if n < 0 {
+		n = 0
+	}
 	switch {
 	case n >= 1_000_000:
 		v := float64(n) / 1_000_000
@@ -3280,13 +3283,77 @@ func formatTokenCount(n int) string {
 		return strings.Replace(fmt.Sprintf("%.1fM", v), ".0M", "M", 1)
 	case n >= 1_000:
 		v := float64(n) / 1_000
-		if v >= 10 {
-			return fmt.Sprintf("%.0fk", v)
-		}
-		return strings.Replace(fmt.Sprintf("%.1fk", v), ".0k", "k", 1)
+		return strings.Replace(fmt.Sprintf("%.1fK", v), ".0K", "K", 1)
 	default:
 		return fmt.Sprintf("%d", n)
 	}
+}
+
+func estimateRowsConversationTokens(rows []*MessageRow) int {
+	start := 0
+	for i := len(rows) - 1; i >= 0; i-- {
+		r := rows[i]
+		if r != nil && r.Role == RoleSystem && (r.NoticeKind == "cleared" || r.NoticeKind == "compacted") {
+			start = i + 1
+			break
+		}
+	}
+	totalBytes := 0
+	for _, r := range rows[start:] {
+		if r == nil || r.Role == RoleSystem {
+			continue
+		}
+		if r.Text != nil {
+			totalBytes += len(r.Text.Peek())
+		}
+		if r.Tools != nil {
+			for _, tb := range r.Tools.Peek() {
+				totalBytes += len(tb.Name) + len(tb.Summary) + len(tb.Command) + len(tb.Output) + len(tb.DiffPatch)
+			}
+		}
+	}
+	if totalBytes <= 0 {
+		return 0
+	}
+	return max(totalBytes/4, 1)
+}
+
+func resolveContextBreakdown(
+	state *SessionState,
+	usage *ContextUsage,
+	usedTokens, windowTokens int,
+) (instr, conv, free int) {
+	free = max(windowTokens-usedTokens, 0)
+	if usedTokens <= 0 {
+		return 0, 0, free
+	}
+	if usage != nil && (usage.InstructionsTokens > 0 || usage.ConversationTokens > 0) {
+		instr = min(max(usage.InstructionsTokens, 0), usedTokens)
+		conv = min(max(usage.ConversationTokens, 0), usedTokens)
+		if instr > 0 && conv == 0 {
+			conv = usedTokens - instr
+		} else if conv > 0 && instr == 0 {
+			instr = usedTokens - conv
+		} else if instr+conv != usedTokens {
+			conv = max(usedTokens-instr, 0)
+		}
+		return instr, conv, free
+	}
+	var rows []*MessageRow
+	if state != nil && state.Rows != nil {
+		rows = state.Rows.Peek()
+	}
+	convEst := estimateRowsConversationTokens(rows)
+	if convEst <= 0 {
+		return usedTokens, 0, free
+	}
+	if usedTokens > convEst {
+		instr = min(max(usedTokens-convEst, min(usedTokens, 4000)), min(usedTokens, 64000))
+	} else {
+		instr = min(max(usedTokens/10, min(usedTokens, 4000)), min(usedTokens, 32000))
+	}
+	conv = max(usedTokens-instr, 0)
+	return instr, conv, free
 }
 
 func renderContextUsageRing(t kit.Tokens, c *ui.Context, state *SessionState, isCompact *ui.Memo[bool]) {
@@ -3368,14 +3435,25 @@ func renderContextUsageRing(t kit.Tokens, c *ui.Context, state *SessionState, is
 		pct := min(max(rawPct, 0), 100)
 		critical := usageCritical || pct >= 85
 		ringColor := ct.MutedInk
-		barColor := ct.StrongInk
+		instrBarColor := ct.StrongInk.Alpha(0.82)
+		convBarColor := ct.MutedInk.Alpha(0.75)
+		freeDotColor := ct.MutedInk.Alpha(0.65)
 		textColor := ct.MutedInk
+		pctTextColor := ct.StrongInk
 		if critical {
 			ringColor = ct.ErrorInk
-			barColor = ct.ErrorInk
+			instrBarColor = ct.ErrorInk
+			convBarColor = ct.ErrorInk.Alpha(0.55)
 			textColor = ct.ErrorInk
+			pctTextColor = ct.ErrorInk
 		}
 		trackColor := ct.HairlineDefault
+		instrTokens, convTokens, freeTokens := resolveContextBreakdown(state, usage, usedTokens, windowTokens)
+		var instrPct, convPct float32
+		if windowTokens > 0 {
+			instrPct = min(max(float32(instrTokens)*100/float32(windowTokens), 0), 100)
+			convPct = min(max(float32(convTokens)*100/float32(windowTokens), 0), max(100-instrPct, 0))
+		}
 		compact := isCompact != nil && isCompact.Get()
 
 		ringStyles := []s.Attr{
@@ -3436,7 +3514,7 @@ func renderContextUsageRing(t kit.Tokens, c *ui.Context, state *SessionState, is
 		ui.PopoverBase(ring, open, func(panel ui.Element) {
 			ui.OnCleanup(func() { panelHovered = false })
 			panel.KeepFocus().Style(
-				append(ct.popoverCardMotionStyle(288, 288, ui.SideTop, s.End), s.Padding(16), s.Gap(10))...,
+				append(ct.popoverCardMotionStyle(304, 304, ui.SideTop, s.End), s.Padding(14, 16), s.Gap(10))...,
 			)
 			panel.OnHover(func(in bool) {
 				panelHovered = in
@@ -3447,47 +3525,79 @@ func renderContextUsageRing(t kit.Tokens, c *ui.Context, state *SessionState, is
 				}
 			})
 
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
-				ui.Text(t.T(i18n.KeyChatContext)).Style(ct.sansStyle(ct.UISize, s.Semibold), s.TextColor(ct.StrongInk))
-				summary := fmt.Sprintf("%s / %s (%.0f%%)", formatTokenCount(usedTokens), formatTokenCount(windowTokens), pct)
-				ui.Text(summary).Style(ct.tabularSansStyle(ct.CaptionSize, s.Regular), s.TextColor(ct.MutedInk))
+			ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+				ui.Text(t.T(i18n.KeyChatContextWindow)).Style(
+					ct.sansStyle(ct.CaptionSize, s.Medium),
+					s.TextColor(ct.MutedInk),
+				)
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+					ui.Text(t.Tf(i18n.KeyChatContextUsedPct, pct)).Style(
+						ct.tabularSansStyle(ct.UISize+1, s.Semibold),
+						s.TextColor(pctTextColor),
+					)
+					summary := t.Tf(i18n.KeyChatContextOfTokens, formatTokenCount(usedTokens), formatTokenCount(windowTokens))
+					ui.Text(summary).Style(ct.tabularSansStyle(ct.CaptionSize, s.Regular), s.TextColor(ct.MutedInk))
+				})
 			})
 
-			ui.Box().Style(
+			ui.Row().Style(
 				s.Width(s.Fill),
 				s.Height(6),
-				s.Radius(ChatRadiusXS),
-				s.Background(ct.SubtleFill),
+				s.Radius(3),
+				s.Background(ct.HairlineDefault),
 				s.Overflow(s.Clip),
 			).Children(func() {
-				ui.Box().Style(
-					s.Width(s.Percent(pct)),
-					s.Height(6),
-					s.Radius(ChatRadiusXS),
-					s.Background(barColor),
-				)
+				if instrPct > 0 {
+					ui.Box().Style(
+						s.Width(s.Percent(instrPct)),
+						s.Height(6),
+						s.Background(instrBarColor),
+					)
+				}
+				if convPct > 0 {
+					ui.Box().Style(
+						s.Width(s.Percent(convPct)),
+						s.Height(6),
+						s.Background(convBarColor),
+					)
+				}
 			})
 
-			var primaryCats, deferredCats []ContextUsageCategory
-			for _, cat := range categories {
-				if cat.Deferred {
-					deferredCats = append(deferredCats, cat)
-				} else {
-					primaryCats = append(primaryCats, cat)
-				}
-			}
-			if len(primaryCats) > 0 {
-				ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-					for _, cat := range primaryCats {
-						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-							ui.Text(cat.Name).Style(ct.sansStyle(ct.CaptionSize, s.Regular), s.TextColor(ct.BodyInk), s.Grow(1))
-							val := fmt.Sprintf("%s (%.0f%%)", formatTokenCount(cat.Tokens), cat.Percentage)
-							ui.Text(val).Style(ct.tabularSansStyle(ct.CaptionSize, s.Regular), s.TextColor(ct.MutedInk))
-						})
+			renderLegendRow := func(dotColor s.Color, hollow bool, label string, tokens int) {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+					dotStyles := []s.Attr{s.Size(7), s.Radius(3.5), s.NoShrink(true)}
+					if hollow {
+						dotStyles = append(dotStyles, s.BorderWidth(1.2), s.BorderColor(dotColor))
+					} else {
+						dotStyles = append(dotStyles, s.Background(dotColor))
 					}
+					ui.Box().Style(dotStyles...)
+					ui.Text(label).Style(
+						ct.sansStyle(ct.CaptionSize, s.Regular),
+						s.TextColor(ct.StrongInk),
+						s.Grow(1),
+						s.MinWidth(0),
+					)
+					ui.Text(formatTokenCount(tokens)).Style(
+						ct.tabularSansStyle(ct.CaptionSize, s.Medium),
+						s.TextColor(ct.StrongInk),
+					)
 				})
 			}
-			if len(deferredCats) > 0 {
+
+			ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+				renderLegendRow(instrBarColor, false, t.T(i18n.KeyChatContextInstructionsTools), instrTokens)
+				renderLegendRow(convBarColor, false, t.T(i18n.KeyChatContextConversation), convTokens)
+				renderLegendRow(freeDotColor, true, t.T(i18n.KeyChatContextFree), freeTokens)
+			})
+
+			var extraCats []ContextUsageCategory
+			for _, cat := range categories {
+				if cat.Name != "" {
+					extraCats = append(extraCats, cat)
+				}
+			}
+			if len(extraCats) > 0 {
 				ui.Column().Style(
 					s.Width(s.Fill),
 					s.BorderWidth(ct.BorderWidth, 0, 0, 0),
@@ -3495,11 +3605,10 @@ func renderContextUsageRing(t kit.Tokens, c *ui.Context, state *SessionState, is
 					s.Padding(8, 0, 0, 0),
 					s.Gap(4),
 				).Children(func() {
-					for _, cat := range deferredCats {
+					for _, cat := range extraCats {
 						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
 							ui.Text(cat.Name).Style(ct.sansStyle(ct.CaptionSize, s.Regular), s.TextColor(ct.MutedInk), s.Grow(1))
-							val := formatTokenCount(cat.Tokens)
-							ui.Text(val).Style(ct.tabularSansStyle(ct.CaptionSize, s.Regular), s.TextColor(ct.MutedInk))
+							ui.Text(formatTokenCount(cat.Tokens)).Style(ct.tabularSansStyle(ct.CaptionSize, s.Regular), s.TextColor(ct.MutedInk))
 						})
 					}
 				})

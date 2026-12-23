@@ -39,12 +39,16 @@ type acpNamedPlan struct {
 }
 
 type acpUsagePayload struct {
-	InputTokens      int64 `json:"inputTokens"`
-	OutputTokens     int64 `json:"outputTokens"`
-	CacheReadTokens  int64 `json:"cacheReadTokens"`
-	CacheWriteTokens int64 `json:"cacheWriteTokens"`
-	TotalTokens      int64 `json:"totalTokens"`
-	ContextWindow    int64 `json:"contextWindow"`
+	InputTokens        int64 `json:"inputTokens"`
+	OutputTokens       int64 `json:"outputTokens"`
+	CacheReadTokens    int64 `json:"cacheReadTokens"`
+	CacheWriteTokens   int64 `json:"cacheWriteTokens"`
+	TotalTokens        int64 `json:"totalTokens"`
+	ContextWindow      int64 `json:"contextWindow"`
+	InstructionsTokens int64 `json:"instructionsTokens"`
+	SystemTokens       int64 `json:"systemTokens"`
+	ToolsTokens        int64 `json:"toolsTokens"`
+	ConversationTokens int64 `json:"conversationTokens"`
 }
 
 type acpAvailableCommand struct {
@@ -206,6 +210,14 @@ func buildUsageFromACP(u acpUpdatePayload) *adapters.TokenUsage {
 		usage.CacheWriteTokens = u.Usage.CacheWriteTokens
 		usage.TotalTokens = u.Usage.TotalTokens
 		usage.ContextWindow = u.Usage.ContextWindow
+		if u.Usage.InstructionsTokens > 0 {
+			usage.InstructionsTokens = u.Usage.InstructionsTokens
+		} else if u.Usage.SystemTokens+u.Usage.ToolsTokens > 0 {
+			usage.InstructionsTokens = u.Usage.SystemTokens + u.Usage.ToolsTokens
+		}
+		if u.Usage.ConversationTokens > 0 {
+			usage.ConversationTokens = u.Usage.ConversationTokens
+		}
 	}
 	if u.Used > 0 && usage.TotalTokens == 0 {
 		usage.TotalTokens = u.Used

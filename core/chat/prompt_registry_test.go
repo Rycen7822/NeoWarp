@@ -955,6 +955,9 @@ func TestEventUsageNoticeStructuredToolPayloadAndDeltaCompression(t *testing.T) 
 	if gotUsage.InputTokens != 1200 || gotUsage.OutputTokens != 340 || gotUsage.ContextWindow != 200000 {
 		t.Fatalf("unexpected persisted TokenUsage: %+v", gotUsage)
 	}
+	if gotUsage.InstructionsTokens <= 0 || gotUsage.InstructionsTokens+gotUsage.ConversationTokens != 1540 {
+		t.Fatalf("expected persisted instructions/conversation breakdown summing to 1540, got %+v", gotUsage)
+	}
 
 	dec := chatjournal.NewTextAppendDecoder(chatjournal.TextAppendCaps{
 		TextAppend:       true,

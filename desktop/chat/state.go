@@ -394,6 +394,8 @@ type ContextUsageCategory struct {
 type ContextUsage struct {
 	UsedTokens           int
 	WindowTokens         int
+	InstructionsTokens   int
+	ConversationTokens   int
 	Percentage           float32
 	AutoCompactThreshold float32
 	Critical             bool

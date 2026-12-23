@@ -1030,18 +1030,20 @@ func parseWireContextUsage(raw string) *chatui.ContextUsage {
 		return nil
 	}
 	var p struct {
-		InputTokens      int64   `json:"input_tokens"`
-		OutputTokens     int64   `json:"output_tokens"`
-		CacheReadTokens  int64   `json:"cache_read_tokens"`
-		CacheWriteTokens int64   `json:"cache_write_tokens"`
-		TotalTokens      int64   `json:"total_tokens"`
-		ContextWindow    int64   `json:"context_window"`
-		UsedTokens       int     `json:"used_tokens"`
-		WindowTokens     int     `json:"window_tokens"`
-		Used             int     `json:"used"`
-		Size             int     `json:"size"`
-		Percentage       float32 `json:"percentage"`
-		Critical         bool    `json:"critical"`
+		InputTokens        int64   `json:"input_tokens"`
+		OutputTokens       int64   `json:"output_tokens"`
+		CacheReadTokens    int64   `json:"cache_read_tokens"`
+		CacheWriteTokens   int64   `json:"cache_write_tokens"`
+		TotalTokens        int64   `json:"total_tokens"`
+		ContextWindow      int64   `json:"context_window"`
+		InstructionsTokens int64   `json:"instructions_tokens"`
+		ConversationTokens int64   `json:"conversation_tokens"`
+		UsedTokens         int     `json:"used_tokens"`
+		WindowTokens       int     `json:"window_tokens"`
+		Used               int     `json:"used"`
+		Size               int     `json:"size"`
+		Percentage         float32 `json:"percentage"`
+		Critical           bool    `json:"critical"`
 	}
 	if json.Unmarshal([]byte(clean), &p) != nil {
 		return nil
@@ -1073,11 +1075,20 @@ func parseWireContextUsage(raw string) *chatui.ContextUsage {
 	if used <= 0 && window <= 0 && pct <= 0 {
 		return nil
 	}
+	instr := min(max(int(p.InstructionsTokens), 0), used)
+	conv := min(max(int(p.ConversationTokens), 0), used)
+	if instr > 0 && conv == 0 && used > instr {
+		conv = used - instr
+	} else if conv > 0 && instr == 0 && used > conv {
+		instr = used - conv
+	}
 	return &chatui.ContextUsage{
-		UsedTokens:   used,
-		WindowTokens: window,
-		Percentage:   pct,
-		Critical:     p.Critical || pct >= 85,
+		UsedTokens:         used,
+		WindowTokens:       window,
+		InstructionsTokens: instr,
+		ConversationTokens: conv,
+		Percentage:         pct,
+		Critical:           p.Critical || pct >= 85,
 	}
 }
 

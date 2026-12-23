@@ -96,13 +96,15 @@ type PlanStep struct {
 }
 
 type TokenUsage struct {
-	InputTokens      int64 `json:"input_tokens,omitempty"`
-	OutputTokens     int64 `json:"output_tokens,omitempty"`
-	CacheReadTokens  int64 `json:"cache_read_tokens,omitempty"`
-	CacheWriteTokens int64 `json:"cache_write_tokens,omitempty"`
-	TotalTokens      int64 `json:"total_tokens,omitempty"`
-	ContextWindow    int64 `json:"context_window,omitempty"`
-	Stale            bool  `json:"stale,omitempty"`
+	InputTokens        int64 `json:"input_tokens,omitempty"`
+	OutputTokens       int64 `json:"output_tokens,omitempty"`
+	CacheReadTokens    int64 `json:"cache_read_tokens,omitempty"`
+	CacheWriteTokens   int64 `json:"cache_write_tokens,omitempty"`
+	TotalTokens        int64 `json:"total_tokens,omitempty"`
+	ContextWindow      int64 `json:"context_window,omitempty"`
+	InstructionsTokens int64 `json:"instructions_tokens,omitempty"`
+	ConversationTokens int64 `json:"conversation_tokens,omitempty"`
+	Stale              bool  `json:"stale,omitempty"`
 }
 
 type SessionEvent struct {
