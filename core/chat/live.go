@@ -781,8 +781,6 @@ func (s *Service) openOrGetLiveSession(
 		if cleanCWD := strings.TrimSpace(ov.CWD); cleanCWD != "" {
 			cwd = cleanCWD
 			ensureCWD = ov.EnsureCWD
-		} else if ov.ClearCWD {
-			cwd = ""
 		}
 		if cleanHome := strings.TrimSpace(ov.AccountHome); cleanHome != "" {
 			accountHome = cleanHome

@@ -95,8 +95,6 @@ func (s *Service) ListCommands(ctx context.Context, req ListCommandsRequest) (Li
 				}
 				if strings.TrimSpace(ov.CWD) != "" {
 					cwd = strings.TrimSpace(ov.CWD)
-				} else if ov.ClearCWD {
-					cwd = ""
 				}
 				if accountKey == "" {
 					accountKey = strings.TrimSpace(ov.AccountHome)

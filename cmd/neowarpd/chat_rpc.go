@@ -725,7 +725,6 @@ func (d *Daemon) resolveBotSessionLaunch(
 	return chat.SessionLaunchOverrides{
 		WSLDistro:    wslDistro,
 		CWD:          cwd,
-		ClearCWD:     isWSL && cwd == "",
 		EnsureCWD:    isDefaultWSLDir,
 		AccountHome:  accountHome,
 		Instructions: instructions,

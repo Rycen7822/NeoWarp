@@ -127,10 +127,6 @@ func ParseRuntimeEnv(spec string) (kind, value string, ok bool) {
 	return norm[:colon], norm[colon+1:], true
 }
 
-func EffectiveWorkingDir(envID, workingDir, fallbackFolder string) string {
-	return EffectiveBotWorkingDir(envID, workingDir, "", fallbackFolder)
-}
-
 func EffectiveBotWorkingDir(
 	envID, workingDir, botID, fallbackFolder string,
 	opts ...RuntimeEnvDiscoveryOptions,
