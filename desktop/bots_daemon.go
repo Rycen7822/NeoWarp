@@ -1120,7 +1120,7 @@ func (a *shellDaemonBotActions) RequestBotModelsWithProbe(req botsui.BotModelsRe
 			params["auth_token"] = tok
 		}
 		if req.Force {
-			params["input_stamp"] = fmt.Sprintf("probe-%d", time.Now().UnixNano())
+			params["force_refresh"] = true
 		}
 		var entry catalog.Entry
 		callErr := client.Call(ctx, rpcv1.MethodChatModelsList, params, &entry)

@@ -392,8 +392,7 @@ func (sh *Shell) renderTitleBar(tokens kit.Tokens) {
 		OnSelect: func(id string) {
 			sh.newMenuOpen.Set(false)
 			if id == settingsui.TabID {
-				sh.settingsState.Active.Set(true)
-				sh.bumpTabs()
+				sh.OpenSettings()
 				return
 			}
 			if strings.HasPrefix(id, blankTabPrefix) {
@@ -1221,7 +1220,7 @@ func (sh *Shell) executeCommand(item kit.CommandItem) {
 		sh.settingsState.Active.Set(false)
 		sh.ToggleGitReview()
 	case "chat.new":
-		sh.OpenChatTab("")
+		sh.LaunchChatForScope(newTabScopeGroup, "")
 	case "chat.split":
 		sh.OpenSplitChat("")
 	case "chat.toggle_terminal_cover":

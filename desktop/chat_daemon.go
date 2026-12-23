@@ -17,6 +17,7 @@ import (
 
 	"github.com/Rycen7822/NeoWarp/core/chat/catalog"
 	"github.com/Rycen7822/NeoWarp/core/chat/journal"
+	coreprojects "github.com/Rycen7822/NeoWarp/core/projects"
 	chatui "github.com/Rycen7822/NeoWarp/desktop/chat"
 	"github.com/Rycen7822/NeoWarp/platform/i18n"
 	"github.com/Rycen7822/NeoWarp/platform/ipc"
@@ -736,7 +737,11 @@ func (sh *Shell) hydrateChatHistoryForBotAsync(sess *chatui.SessionState, botID 
 					if loaded := chatui.CanonicalAgentID(sess.ModelsAgent.Peek()); loaded != "" && loaded != ag {
 						sess.Models.Set(nil)
 						sess.ModelsAgent.Set("")
+						if sess.ModelsEnvID != nil {
+							sess.ModelsEnvID.Set("")
+						}
 					}
+					sh.syncOpenChatsToSidebar()
 				}
 			}
 			if curOpts.perm == startOpts.perm {
@@ -1193,10 +1198,10 @@ func (sh *Shell) handleLocalSlashCommand(sess *chatui.SessionState, payload chat
 		if rest == "" {
 			sh.clearChatComposerDraftOnly(sess)
 			if botID, _, isBot := sh.botForSessionID(sess.SessionID); isBot {
-				newChatID := fmt.Sprintf("s-%x", time.Now().UnixNano()&0xffffffff)
+				newChatID := newDesktopChatSessionID("s")
 				sh.OpenBotChatTab(botID, newChatID, "", true)
 			} else {
-				sh.OpenChatTab("")
+				sh.openNewChatInheritingSession(sess)
 			}
 			return true, payload
 		}
@@ -1400,9 +1405,10 @@ func (sh *Shell) dispatchChatPayloadAsync(
 
 	waitChatForkSync(ctx, sess.SessionID)
 	binding, _ := sh.chatSessionBinding(sess.SessionID)
+	effectivePerm := normalizeChatPermissionMode(provider, payload.PermissionMode)
 
 	if err := ensureRemoteChatSession(
-		ctx, client, sess.SessionID, wsRoot, binding.WorkspaceID, binding.EnvID, provider, title,
+		ctx, client, sess.SessionID, wsRoot, binding.WorkspaceID, binding.EnvID, provider, string(effectivePerm), title,
 	); err != nil {
 		sh.failChatSendWithRestore(sess, msgID, optimisticAppended, payload, sh.T(i18n.KeyShellCreateChatSessionFailed)+err.Error())
 		return
@@ -1461,7 +1467,7 @@ func (sh *Shell) dispatchChatPayloadAsync(
 		"message_id":      msgID,
 		"text":            text,
 		"mode":            mode,
-		"permission_mode": string(payload.PermissionMode),
+		"permission_mode": string(effectivePerm),
 		"model":           strings.TrimSpace(payload.ModelID),
 		"effort":          strings.TrimSpace(payload.Effort),
 		"fast":            payload.FastMode,
@@ -1511,7 +1517,7 @@ func removeTrailingRowIfID(sess *chatui.SessionState, msgID string) {
 func ensureRemoteChatSession(
 	ctx context.Context,
 	client *ipc.Client,
-	sessionID, wsRoot, workspaceID, envID, provider, title string,
+	sessionID, wsRoot, workspaceID, envID, provider, permMode, title string,
 ) error {
 	err := client.Call(ctx, rpcv1.MethodChatSessionGet, map[string]any{"session_id": sessionID}, nil)
 	if err == nil {
@@ -1526,6 +1532,9 @@ func ensureRemoteChatSession(
 		"workspace_dir": wsRoot,
 		"provider_kind": provider,
 		"title":         title,
+	}
+	if cleanPerm := strings.TrimSpace(permMode); cleanPerm != "" {
+		params["permission_mode"] = cleanPerm
 	}
 	if cleanWS := strings.TrimSpace(workspaceID); cleanWS != "" {
 		params["workspace_id"] = cleanWS
@@ -1545,6 +1554,51 @@ func ensureRemoteChatSession(
 		return err
 	}
 	return nil
+}
+
+func (sh *Shell) openNewChatInheritingSession(src *chatui.SessionState) string {
+	if src == nil {
+		return sh.OpenChatTab("")
+	}
+	binding, ok := sh.chatSessionBinding(src.SessionID)
+	if !ok && sh.chatTabs != nil {
+		if entry, _, found := findChatTab(sh.chatTabs.Peek(), chatTabPrefix+src.SessionID); found &&
+			(entry.WorkspaceID != "" || entry.ProjectID != "" || entry.EnvID != "" || entry.WorkspaceDir != "") {
+			binding = tabWorkspaceBinding{
+				ProjectID:    entry.ProjectID,
+				WorkspaceID:  entry.WorkspaceID,
+				EnvID:        entry.EnvID,
+				WorkspaceDir: entry.WorkspaceDir,
+			}
+			ok = true
+		}
+	}
+	if !ok {
+		return sh.OpenChatTab("")
+	}
+	agent := chatui.CanonicalAgentID(src.AgentID.Peek())
+	if agent == "" {
+		agent = sh.Settings().EffectiveChatDefaultAgent()
+	}
+	if binding.WorkspaceID != "" || binding.ProjectID != "" {
+		proj, ws, env := sh.resolveBindingTarget(binding)
+		if env.Kind == coreprojects.EnvKindSSH {
+			if sh.wb != nil && sh.wb.projectsState != nil {
+				sh.wb.projectsState.Notice.Set(sh.T(i18n.KeyShellSshWorkspacesUseTerminalCli))
+			}
+			_, _ = sh.OpenTerminalTabForWorkspace(proj, ws, env, "")
+			return ""
+		}
+		return sh.OpenChatTabForWorkspace(proj, ws, env, agent, "", "", "")
+	}
+	if binding.EnvID != "" || binding.WorkspaceDir != "" {
+		cp := binding
+		return sh.openChatTabWithOptions("", chatOpenOptions{
+			Binding: &cp,
+			AgentID: agent,
+		})
+	}
+	return sh.OpenChatTab("")
 }
 
 func (sh *Shell) failChatSendWithRestore(
@@ -1637,6 +1691,12 @@ func (sh *Shell) updateChatSessionOptionsAsync(
 		defer cancel()
 		err := client.Call(ctx, rpcv1.MethodChatSessionUpdate, params, nil)
 		if err == nil {
+			if binding, ok := sh.chatSessionBinding(sess.SessionID); ok && binding.WorkspaceID != "" {
+				sh.scheduleProjectsCatalogRefresh()
+			}
+			if _, hasTitle := fields["title"]; hasTitle {
+				sh.postChatUI(sess, sh.syncOpenChatsToSidebar)
+			}
 			return
 		}
 		var rpcErr *rpcv1.Error
@@ -1967,6 +2027,41 @@ func (sh *Shell) chatQueueActionWithRollbackAsync(
 	})
 }
 
+func (sh *Shell) chatSessionEnvID(sess *chatui.SessionState) string {
+	if sess == nil {
+		return coreprojects.EnvLocalID
+	}
+	if binding, ok := sh.chatSessionBinding(sess.SessionID); ok {
+		if cleanEnv := strings.TrimSpace(binding.EnvID); cleanEnv != "" {
+			return cleanEnv
+		}
+	}
+	return coreprojects.EnvLocalID
+}
+
+func (sh *Shell) chatModelsNeedFetch(sess *chatui.SessionState, agentID string) bool {
+	if sess == nil {
+		return false
+	}
+	agent := chatui.CanonicalAgentID(agentID)
+	if agent == "" {
+		agent = chatui.CanonicalAgentID(sh.effectiveChatAgent(sess))
+	}
+	modelsAgent := chatui.CanonicalAgentID(sess.ModelsAgent.Peek())
+	wantEnv := sh.chatSessionEnvID(sess)
+	modelsEnv := ""
+	if sess.ModelsEnvID != nil {
+		modelsEnv = strings.TrimSpace(sess.ModelsEnvID.Peek())
+	}
+	if agent != "" && modelsAgent != agent {
+		return true
+	}
+	if sess.ModelsEnvID != nil && modelsEnv != wantEnv {
+		return true
+	}
+	return len(sess.Models.Peek()) == 0 && !sess.ModelsLoading.Peek()
+}
+
 func (sh *Shell) fetchChatModelsAsync(sess *chatui.SessionState, agentID string, force, ensureDaemon bool) {
 	if sess == nil || sh.wb == nil || sh.wb.ade == nil {
 		return
@@ -1978,11 +2073,19 @@ func (sh *Shell) fetchChatModelsAsync(sess *chatui.SessionState, agentID string,
 	if !ensureDaemon && !sh.wb.ade.DaemonConnected() {
 		return
 	}
+	envID := sh.chatSessionEnvID(sess)
 	sh.postChatUI(sess, func() {
-		if sess.ModelsAgent.Peek() != agent {
+		curEnv := ""
+		if sess.ModelsEnvID != nil {
+			curEnv = strings.TrimSpace(sess.ModelsEnvID.Peek())
+		}
+		if sess.ModelsAgent.Peek() != agent || (sess.ModelsEnvID != nil && curEnv != envID) {
 			sess.Models.Set(nil)
 		}
 		sess.ModelsAgent.Set(agent)
+		if sess.ModelsEnvID != nil {
+			sess.ModelsEnvID.Set(envID)
+		}
 		sess.ModelsLoading.Set(true)
 		sess.ModelsError.Set("")
 	})
@@ -2001,9 +2104,18 @@ func (sh *Shell) fetchChatModelsAsync(sess *chatui.SessionState, agentID string,
 				err = errors.New("daemon not connected")
 			}
 		}
+		matchesScope := func() bool {
+			if sess.ModelsAgent.Peek() != agent {
+				return false
+			}
+			if sess.ModelsEnvID != nil && strings.TrimSpace(sess.ModelsEnvID.Peek()) != envID {
+				return false
+			}
+			return true
+		}
 		if err != nil {
 			sh.postChatUI(sess, func() {
-				if sess.ModelsAgent.Peek() != agent {
+				if !matchesScope() {
 					return
 				}
 				sess.ModelsLoading.Set(false)
@@ -2031,12 +2143,12 @@ func (sh *Shell) fetchChatModelsAsync(sess *chatui.SessionState, agentID string,
 			}
 		}
 		if force {
-			params["input_stamp"] = fmt.Sprintf("refresh-%d", time.Now().UnixNano())
+			params["force_refresh"] = true
 		}
 		var entry catalog.Entry
 		callErr := client.Call(ctx, rpcv1.MethodChatModelsList, params, &entry)
 		sh.postChatUI(sess, func() {
-			if sess.ModelsAgent.Peek() != agent {
+			if !matchesScope() {
 				return
 			}
 			sess.ModelsLoading.Set(false)
@@ -2113,6 +2225,8 @@ func (sh *Shell) syncChatSessionAgentAsync(
 	sess *chatui.SessionState,
 	prevAgent, prevModel, prevModelLabel, prevEffort string,
 	prevFast bool,
+	prevPerm chatui.PermissionMode,
+	prevPlanMode bool,
 	targetAgent, targetModel, targetEffort string,
 	targetFast bool,
 ) {
@@ -2120,7 +2234,7 @@ func (sh *Shell) syncChatSessionAgentAsync(
 		return
 	}
 	_, startOpts := sh.snapshotChatSyncMeta(sess)
-	permMode := string(sess.PermissionMode.Peek())
+	permMode := string(prevPerm)
 	targetAgent = chatui.CanonicalAgentID(targetAgent)
 	prevAgent = chatui.CanonicalAgentID(prevAgent)
 	go func() {
@@ -2154,18 +2268,31 @@ func (sh *Shell) syncChatSessionAgentAsync(
 					return
 				}
 				if prevAgent != "" && strings.EqualFold(strings.TrimSpace(sess.AgentID.Peek()), targetAgent) {
-					sh.bumpChatLocalOptGen(sess, "agent", "model", "effort", "fast")
+					sh.bumpChatLocalOptGen(sess, "agent", "model", "effort", "fast", "perm", "plan_mode")
 					sess.AgentID.Set(prevAgent)
 					sess.AgentLabel.Set(chatui.AgentDisplayName(prevAgent))
 					sess.ModelID.Set(prevModel)
 					sess.ModelLabel.Set(firstNonEmptyString(prevModelLabel, "Default"))
 					sess.Effort.Set(prevEffort)
 					sess.FastMode.Set(prevFast)
+					sess.PermissionMode.Set(prevPerm)
+					sess.PlanMode.Set(prevPlanMode)
+					sh.syncOpenChatsToSidebar()
 					sh.fetchChatModelsAsync(sess, prevAgent, false, false)
 				}
 				sess.Notice.Set(msg)
 			})
 			return
+		}
+		if effRaw, ok := res["effective_mode"].(string); ok {
+			if effPerm, valid := parsePermissionModeValue(effRaw); valid {
+				sh.postChatUI(sess, func() {
+					_, curOpts := sh.snapshotChatSyncMeta(sess)
+					if curOpts.agent == startOpts.agent && curOpts.perm == startOpts.perm {
+						sess.PermissionMode.Set(effPerm)
+					}
+				})
+			}
 		}
 		_, curOpts := sh.snapshotChatSyncMeta(sess)
 		if curOpts.agent != startOpts.agent {
@@ -2181,8 +2308,14 @@ func (sh *Shell) syncChatSessionAgentAsync(
 		if curOpts.fast == startOpts.fast {
 			updateParams["fast"] = targetFast
 		}
+		if curOpts.planMode == startOpts.planMode && !chatAgentSupportsPlanMode(targetAgent) {
+			updateParams["plan_mode"] = false
+		}
 		if len(updateParams) > 1 {
 			_ = client.Call(ctx, rpcv1.MethodChatSessionUpdate, updateParams, nil)
+		}
+		if binding, ok := sh.chatSessionBinding(sess.SessionID); ok && binding.WorkspaceID != "" {
+			sh.scheduleProjectsCatalogRefresh()
 		}
 	}()
 }

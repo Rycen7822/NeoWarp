@@ -788,7 +788,7 @@ func (t *pathBCoverTarget) Observe(_ context.Context) (any, error) {
 
 	wantCoverSess := make([]string, len(coveredLive))
 	for i, id := range coveredLive {
-		wantCoverSess[i] = "cover-" + id
+		wantCoverSess[i] = t.shell.TerminalChatCoverSessionID(id)
 	}
 	slices.Sort(wantCoverSess)
 	synced := slices.Equal(coverSess, wantCoverSess)

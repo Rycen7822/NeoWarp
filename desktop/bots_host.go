@@ -107,12 +107,7 @@ func (sh *Shell) clearProjectSidebarSelection() {
 	if sh.wb == nil || sh.wb.projectsState == nil {
 		return
 	}
-	if sh.wb.projectsState.ActiveWorkspaceID != nil {
-		sh.wb.projectsState.ActiveWorkspaceID.Set("")
-	}
-	if sh.wb.projectsState.ActiveChatSessionID != nil {
-		sh.wb.projectsState.ActiveChatSessionID.Set("")
-	}
+	sh.wb.projectsState.ClearActiveSelection()
 }
 
 // SelectBotFromUI focuses the Bot's chat tab without forcing split mode, syncing PaneBotHome if open.
@@ -467,7 +462,7 @@ func (sh *Shell) openBotChatTab(botID, chatID, title string, focus, hydrate bool
 	bot, chatNode := sh.lookupBotChatNode(cleanBot, cleanChat)
 	cleanTitle := sh.formatBotChatTabTitle(bot, chatNode, cleanChat, title)
 	isNew := sh.wb.ade.ChatSession(sessID) == nil
-	sess := sh.openConfiguredChatSession(sessID, cleanTitle)
+	sess := sh.openConfiguredChatSessionWithOptions(sessID, cleanTitle, chatOpenOptions{SkipProbe: true})
 	if sess == nil {
 		return ""
 	}
@@ -506,8 +501,13 @@ func (sh *Shell) openBotChatTab(botID, chatID, title string, focus, hydrate bool
 				effortRaw = st.Effort
 			}
 		}
+		curPerm := sess.PermissionMode.Peek()
 		if perm, ok := parsePermissionModeValue(permRaw); ok {
-			sess.PermissionMode.Set(perm)
+			curPerm = perm
+		}
+		sess.PermissionMode.Set(normalizeChatPermissionMode(sh.effectiveChatAgent(sess), curPerm))
+		if !chatAgentSupportsPlanMode(sh.effectiveChatAgent(sess)) {
+			sess.PlanMode.Set(false)
 		}
 		if eff := strings.TrimSpace(effortRaw); eff != "" {
 			sess.Effort.Set(eff)
@@ -521,7 +521,7 @@ func (sh *Shell) openBotChatTab(botID, chatID, title string, focus, hydrate bool
 				sh.subscribeChatSessionAsync(sess)
 			}
 		}
-		if len(sess.Models.Peek()) == 0 && !sess.ModelsLoading.Peek() {
+		if sh.chatModelsNeedFetch(sess, sess.AgentID.Peek()) {
 			sh.fetchChatModelsAsync(sess, sess.AgentID.Peek(), false, false)
 		}
 		sh.refreshBotCanvasesAsync(sess, cleanBot)
@@ -784,6 +784,7 @@ func (sh *Shell) OpenBotWorkerTerminal(botID, workerID, cwd string, focus bool) 
 	}
 	sh.settingsState.Active.Set(false)
 	sh.activeChatTab.Set("")
+	sh.syncActiveContextFromCurrentTab(false)
 	sh.syncActiveTabMetadata()
 	sh.postUI(sh.focusActiveTerminal)
 	return tab.ID, nil

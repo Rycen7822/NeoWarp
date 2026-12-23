@@ -152,7 +152,6 @@ type Shell struct {
 	lastGroupCtx      newTabGroupContext
 	botsEnabledSig    *ui.Signal[bool]
 	botsRev           *ui.Signal[uint64]
-	chatSeq           atomic.Uint64
 	blankSeq          atomic.Uint64
 	paneCovers        map[string]*chatui.SessionState
 	termBackMu        sync.Mutex
@@ -1219,6 +1218,7 @@ func (sh *Shell) NewTab(ctx context.Context) (termcontract.TabState, error) {
 	if err != nil {
 		return termcontract.TabState{}, err
 	}
+	sh.settingsState.Active.Set(false)
 	if sh.activeChatTab != nil {
 		sh.activeChatTab.Set("")
 	}
@@ -1226,6 +1226,7 @@ func (sh *Shell) NewTab(ctx context.Context) (termcontract.TabState, error) {
 		sh.activeBlankTab.Set("")
 	}
 	sh.insertTabInOrder(tab.ID, "")
+	sh.syncActiveContextFromCurrentTab(false)
 	sh.syncActiveTabMetadata()
 	sh.postUI(sh.focusActiveTerminal)
 	return tab, nil
@@ -1238,15 +1239,14 @@ func (sh *Shell) SelectTab(tabID string) error {
 	if err := sh.workspace.SelectTab(tabID); err != nil {
 		return err
 	}
+	sh.settingsState.Active.Set(false)
 	if sh.activeChatTab != nil {
 		sh.activeChatTab.Set("")
 	}
 	if sh.activeBlankTab != nil {
 		sh.activeBlankTab.Set("")
 	}
-	if b, ok := sh.terminalTabBinding(tabID); ok {
-		sh.syncActiveWorkspaceFromBinding(b, "")
-	}
+	sh.syncActiveContextFromCurrentTab(false)
 	sh.syncActiveTabMetadataMode(false)
 	sh.postUI(sh.focusActiveTerminal)
 	return nil
@@ -1275,9 +1275,11 @@ func (sh *Shell) CloseTab(tabID string) error {
 				return nil
 			}
 		}
+		sh.syncActiveContextFromCurrentTab(false)
 		sh.bumpTabs()
 		return nil
 	}
+	sh.syncActiveContextFromCurrentTab(false)
 	sh.bumpTabs()
 	if !sh.SettingsActive() && sh.ActiveChatTabID() == "" && sh.ActiveBlankTabID() == "" {
 		sh.postUI(sh.focusActiveTerminal)
@@ -1293,6 +1295,7 @@ func (sh *Shell) UndoCloseTab(ctx context.Context) (termcontract.TabState, error
 	if err != nil {
 		return termcontract.TabState{}, err
 	}
+	sh.settingsState.Active.Set(false)
 	if sh.activeChatTab != nil {
 		sh.activeChatTab.Set("")
 	}
@@ -1300,6 +1303,7 @@ func (sh *Shell) UndoCloseTab(ctx context.Context) (termcontract.TabState, error
 		sh.activeBlankTab.Set("")
 	}
 	sh.insertTabInOrder(tab.ID, "")
+	sh.syncActiveContextFromCurrentTab(false)
 	sh.syncActiveTabMetadata()
 	sh.postUI(sh.focusActiveTerminal)
 	return tab, nil

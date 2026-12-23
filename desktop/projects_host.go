@@ -48,6 +48,9 @@ func (sh *Shell) OpenNewWorkspaceDialog(projectID, envID string) {
 	}
 	sh.settingsState.Active.Set(false)
 	sh.OpenLeftPane(LeftWorkspace)
+	if sh.wb.projectsState.DefaultAgent != nil {
+		sh.wb.projectsState.DefaultAgent.Set(sh.Settings().EffectiveChatDefaultAgent())
+	}
 	sh.wb.projectsState.OpenNewWorkspace(projectID, envID)
 	sh.RefreshProjectsCatalog(sh.wb.projectsState.ShowHidden.Peek())
 }
@@ -70,6 +73,7 @@ func (sh *Shell) refreshProjectsCatalog(includeHidden, activate bool) {
 	if sh.closed.Load() || sh.wb == nil || sh.wb.ade == nil || sh.wb.projectsState == nil {
 		return
 	}
+	seq := sh.wb.projectsCatalogSeq.Add(1)
 	needEnvList := !sh.wb.projectsLoaded.Load() ||
 		sh.wb.projectsState.AddProjectOpen.Peek() ||
 		sh.wb.projectsState.SSHHostDialogOpen.Peek() ||
@@ -90,8 +94,11 @@ func (sh *Shell) refreshProjectsCatalog(includeHidden, activate bool) {
 			}
 		}
 		if err != nil {
+			if sh.wb.projectsCatalogSeq.Load() != seq {
+				return
+			}
 			sh.postUI(func() {
-				if sh.wb != nil && sh.wb.projectsState != nil {
+				if sh.wb != nil && sh.wb.projectsState != nil && sh.wb.projectsCatalogSeq.Load() == seq {
 					sh.wb.projectsState.Error.Set(sh.T(i18n.KeyShellProjectsDaemonUnavailable) + err.Error())
 				}
 			})
@@ -118,12 +125,15 @@ func (sh *Shell) refreshProjectsCatalog(includeHidden, activate bool) {
 			}()
 		}
 		wg.Wait()
+		if sh.wb.projectsCatalogSeq.Load() != seq {
+			return
+		}
 		if catErr != nil {
 			if !activate {
 				return
 			}
 			sh.postUI(func() {
-				if sh.wb != nil && sh.wb.projectsState != nil {
+				if sh.wb != nil && sh.wb.projectsState != nil && sh.wb.projectsCatalogSeq.Load() == seq {
 					sh.wb.projectsState.Error.Set(catErr.Error())
 				}
 			})
@@ -136,11 +146,12 @@ func (sh *Shell) refreshProjectsCatalog(includeHidden, activate bool) {
 		sh.syncPersistedProjectsMarker(hasProjects)
 		sh.wb.projectsLoaded.Store(true)
 		sh.postUI(func() {
-			if sh.wb == nil || sh.wb.projectsState == nil {
+			if sh.wb == nil || sh.wb.projectsState == nil || sh.wb.projectsCatalogSeq.Load() != seq {
 				return
 			}
 			sh.wb.projectsLoaded.Store(true)
 			sh.wb.projectsState.Error.Set("")
+			sh.syncOpenChatsToSidebar()
 			sh.wb.projectsState.SetCatalog(snap)
 			if needEnvList && (len(envRes.SSHConfigCandidates) > 0 || envRes.Environments != nil) {
 				sh.wb.projectsState.SetSSHCandidates(envRes.SSHConfigCandidates)
@@ -159,8 +170,7 @@ func (sh *Shell) OpenChatTabForWorkspace(
 	if sh.wb == nil || sh.wb.ade == nil {
 		return ""
 	}
-	seq := sh.chatSeq.Add(1)
-	sessID := fmt.Sprintf("chat-%d", seq)
+	sessID := newDesktopChatSessionID("chat")
 	title := workspaceChatTitle(proj, ws, agent)
 	return sh.openBoundChatTab(sessID, title, proj, ws, env, agent, modelID, effort, permMode, false)
 }
@@ -197,7 +207,7 @@ func (sh *Shell) OpenTerminalTabForWorkspace(
 	}
 	sh.setTerminalTabBinding(tab.ID, binding)
 	sh.insertTabInOrder(tab.ID, proj.ID)
-	sh.syncActiveWorkspaceFromBinding(binding, "")
+	sh.syncActiveContextFromCurrentTab(false)
 	sh.bumpTabs()
 	if cleanCmd := strings.TrimSpace(cliCmd); cleanCmd != "" && tab.ActivePaneID != "" {
 		sh.workspace.SubmitCommand(tab.ActivePaneID, cleanCmd)
@@ -212,6 +222,22 @@ func (sh *Shell) openBoundChatTab(
 	ws rpcv1.Workspace,
 	env rpcv1.Environment,
 	agent, modelID, effort, permMode string,
+	hydrateHistory bool,
+) string {
+	return sh.openBoundChatTabWithOptions(sessID, title, proj, ws, env, chatOpenOptions{
+		AgentID:  agent,
+		ModelID:  modelID,
+		Effort:   effort,
+		PermMode: permMode,
+	}, hydrateHistory)
+}
+
+func (sh *Shell) openBoundChatTabWithOptions(
+	sessID, title string,
+	proj rpcv1.Project,
+	ws rpcv1.Workspace,
+	env rpcv1.Environment,
+	opts chatOpenOptions,
 	hydrateHistory bool,
 ) string {
 	if sh.wb == nil || sh.wb.ade == nil {
@@ -233,23 +259,10 @@ func (sh *Shell) openBoundChatTab(
 		return tabID
 	}
 
-	sess := sh.openConfiguredChatSession(sessID, title)
+	opts.Binding = &binding
+	sess := sh.openConfiguredChatSessionWithOptions(sessID, title, opts)
 	if sess == nil {
 		return ""
-	}
-	if cleanAgent := strings.ToLower(strings.TrimSpace(agent)); cleanAgent != "" {
-		sess.AgentID.Set(cleanAgent)
-		sess.AgentLabel.Set(chatui.AgentDisplayName(cleanAgent))
-	}
-	if cleanModel := strings.TrimSpace(modelID); cleanModel != "" {
-		sess.ModelID.Set(cleanModel)
-		sess.ModelLabel.Set(cleanModel)
-	}
-	if cleanEffort := strings.TrimSpace(effort); cleanEffort != "" {
-		sess.Effort.Set(cleanEffort)
-	}
-	if cleanPerm := strings.TrimSpace(permMode); cleanPerm != "" {
-		sess.PermissionMode.Set(chatui.PermissionMode(cleanPerm))
 	}
 
 	next := append([]chatTabEntry(nil), entries...)
@@ -263,9 +276,9 @@ func (sh *Shell) openBoundChatTab(
 		WorkspaceDir: ws.Path,
 	})
 	sh.chatTabs.Set(next)
+	sh.syncOpenChatsToSidebar()
 	sh.insertTabInOrder(tabID, proj.ID)
 	sh.ActivateChatTab(tabID)
-	sh.fetchChatModelsAsync(sess, sess.AgentID.Peek(), false, false)
 
 	if hydrateHistory {
 		go func() {
@@ -940,8 +953,6 @@ func (sh *Shell) launchWorkspaceAfterCreate(ws rpcv1.Workspace, req projects.Cre
 	if !ok {
 		env = rpcv1.Environment{ID: ws.EnvID, Kind: coreprojects.EnvKindLocal}
 	}
-	sh.wb.projectsState.SetActiveWorkspace(ws.ID)
-	sh.syncWorkspaceContext(ws, env)
 
 	harness := strings.ToLower(strings.TrimSpace(req.Harness))
 	surface := strings.ToLower(strings.TrimSpace(req.Surface))
@@ -964,9 +975,6 @@ func (sh *Shell) activateProjectWorkspace(projectID, workspaceID string) {
 		return
 	}
 	proj, _ := sh.wb.projectsState.ProjectByID(firstNonEmptyString(projectID, ws.ProjectID))
-	sh.wb.projectsState.SetActiveWorkspace(ws.ID)
-	sh.wb.projectsState.SetActiveChatSession("")
-	sh.syncWorkspaceContext(ws, env)
 
 	if ws.Unread {
 		unreadFalse := false
@@ -998,9 +1006,6 @@ func (sh *Shell) activateWorkspaceChatSession(projectID, workspaceID, sessionID 
 		return
 	}
 	proj, _ := sh.wb.projectsState.ProjectByID(firstNonEmptyString(projectID, ws.ProjectID))
-	sh.wb.projectsState.SetActiveWorkspace(ws.ID)
-	sh.wb.projectsState.SetActiveChatSession(sessionID)
-	sh.syncWorkspaceContext(ws, env)
 
 	if ws.Unread {
 		unreadFalse := false
@@ -1145,14 +1150,45 @@ func (sh *Shell) selectProject(projectID string) {
 	if sh.wb == nil || sh.wb.projectsState == nil || cleanID == "" {
 		return
 	}
+	prevWS := strings.TrimSpace(sh.wb.projectsState.ActiveWorkspaceID.Peek())
 	sh.wb.projectsState.SetActiveProject(cleanID)
 	ws, env, ok := sh.resolveProjectTargetWorkspace(cleanID)
 	if !ok {
+		if prevWS != "" {
+			if curWS, found := sh.wb.projectsState.WorkspaceByID(prevWS); !found || curWS.ProjectID != cleanID {
+				sh.wb.projectsState.SetActiveChatSession("")
+			}
+		}
 		return
 	}
+	if prevWS != ws.ID {
+		sh.wb.projectsState.SetActiveChatSession("")
+	}
 	sh.wb.projectsState.SetActiveWorkspace(ws.ID)
-	sh.wb.projectsState.SetActiveProject(cleanID)
 	sh.syncWorkspaceContext(ws, env)
+}
+
+func (sh *Shell) resolveBindingTarget(b tabWorkspaceBinding) (rpcv1.Project, rpcv1.Workspace, rpcv1.Environment) {
+	proj := rpcv1.Project{ID: b.ProjectID}
+	ws := rpcv1.Workspace{
+		ID:        b.WorkspaceID,
+		ProjectID: b.ProjectID,
+		EnvID:     firstNonEmptyString(b.EnvID, coreprojects.EnvLocalID),
+		Path:      b.WorkspaceDir,
+	}
+	env := sh.resolveEnvironmentByID(ws.EnvID, ws.Path)
+	if sh.wb != nil && sh.wb.projectsState != nil {
+		if b.WorkspaceID != "" {
+			if foundWS, foundEnv, ok := sh.lookupWorkspaceEnv(b.WorkspaceID); ok {
+				ws = foundWS
+				env = foundEnv
+			}
+		}
+		if p, ok := sh.wb.projectsState.ProjectByID(firstNonEmptyString(b.ProjectID, ws.ProjectID)); ok {
+			proj = p
+		}
+	}
+	return proj, ws, env
 }
 
 func (sh *Shell) envBrowseDirReader(envID string) files.DirReader {
@@ -1264,68 +1300,226 @@ func (sh *Shell) syncRemoteFilesRootAsync(
 	}()
 }
 
+func sameFilesTarget(curHost wscontract.Host, curRoot string, targetHost wscontract.Host, targetDir string) bool {
+	if curHost.Kind != targetHost.Kind || curHost.ID != targetHost.ID {
+		return false
+	}
+	if strings.TrimSpace(curRoot) == "" || strings.TrimSpace(targetDir) == "" {
+		return false
+	}
+	if targetHost.Kind == wscontract.HostLocal {
+		return strings.EqualFold(filepath.Clean(curRoot), filepath.Clean(targetDir))
+	}
+	return strings.TrimRight(curRoot, "/") == strings.TrimRight(targetDir, "/")
+}
+
+func (sh *Shell) activeTabWorkspaceBinding() (tabWorkspaceBinding, string, bool) {
+	if sh.SettingsActive() {
+		return tabWorkspaceBinding{}, "", false
+	}
+	if blankID := sh.ActiveBlankTabID(); blankID != "" {
+		if sh.blankTabs != nil {
+			if entry, _, ok := findBlankTab(sh.blankTabs.Peek(), blankID); ok &&
+				(entry.WorkspaceID != "" || entry.ProjectID != "") {
+				return entry.binding(), "", true
+			}
+		}
+		return tabWorkspaceBinding{}, "", false
+	}
+	if chatID := sh.ActiveChatTabID(); chatID != "" {
+		if sh.chatTabs != nil {
+			if entry, _, ok := findChatTab(sh.chatTabs.Peek(), chatID); ok && !isBotChatSessionID(entry.SessionID) {
+				b := tabWorkspaceBinding{
+					ProjectID:    entry.ProjectID,
+					WorkspaceID:  entry.WorkspaceID,
+					EnvID:        entry.EnvID,
+					WorkspaceDir: entry.WorkspaceDir,
+				}
+				if b.WorkspaceID == "" && b.ProjectID == "" {
+					if sb, found := sh.chatSessionBinding(entry.SessionID); found {
+						b = sb
+					}
+				}
+				if b.WorkspaceID != "" || b.ProjectID != "" {
+					return b, entry.SessionID, true
+				}
+			}
+		}
+		return tabWorkspaceBinding{}, "", false
+	}
+	if sh.workspace != nil {
+		if activeID := sh.workspace.ActiveTabID(); activeID != "" {
+			if b, ok := sh.terminalTabBinding(activeID); ok && (b.WorkspaceID != "" || b.ProjectID != "") {
+				return b, "", true
+			}
+		}
+	}
+	return tabWorkspaceBinding{}, "", false
+}
+
+func (sh *Shell) syncActiveContextFromCurrentTab(byPointer bool) {
+	if sh.wb == nil {
+		return
+	}
+	if b, sessID, bound := sh.activeTabWorkspaceBinding(); bound {
+		if sh.wb.projectsState != nil {
+			if strings.TrimSpace(b.ProjectID) != "" {
+				sh.wb.projectsState.SetActiveProject(b.ProjectID)
+			}
+			if byPointer {
+				sh.wb.projectsState.SelectByPointer(b.WorkspaceID, sessID)
+			} else {
+				sh.wb.projectsState.SyncActiveBinding(b.WorkspaceID, sessID)
+			}
+		}
+		sh.syncFilesForBinding(b)
+		return
+	}
+	if sh.wb.projectsState != nil {
+		sh.wb.projectsState.ClearActiveSelection()
+	}
+	if !sh.SettingsActive() && sh.ActiveBlankTabID() == "" && sh.ActiveChatTabID() == "" && sh.workspace != nil {
+		if activeID := sh.workspace.ActiveTabID(); activeID != "" {
+			sh.syncUnboundActiveTerminalFiles(activeID)
+		}
+	}
+}
+
+func (sh *Shell) syncUnboundActiveTerminalFiles(activeID string) {
+	if sh.wb == nil || sh.wb.filesModel == nil || sh.workspace == nil {
+		return
+	}
+	spec, _ := sh.workspace.ActivePaneLaunchSpec()
+	cwd := strings.TrimSpace(sh.workspace.ActivePaneCWD())
+	if cwd == "" {
+		if tab, ok := sh.workspace.Manager().Tab(activeID); ok {
+			cwd = strings.TrimSpace(tab.CWD)
+		}
+	}
+	if cwd == "" && spec.Host != termcontract.HostWSL && sh.activeCWD != nil {
+		cwd = strings.TrimSpace(sh.activeCWD.Peek())
+	}
+	if hostDir, ok := resolvePaneGitDir(spec, cwd); ok {
+		curHost := sh.wb.filesModel.Host()
+		if curHost.Kind != wscontract.HostLocal || !sameFilesTarget(curHost, sh.wb.filesModel.Root(), sh.wb.host, hostDir) {
+			_ = sh.SetWorkspaceRoot(context.Background(), hostDir)
+			if sh.usesLiveLocalWorkspace() {
+				sh.refreshGitAsync(hostDir, sh.workspace.ActivePaneID())
+			}
+		}
+		return
+	}
+	if spec.Host == termcontract.HostWSL && strings.TrimSpace(spec.WSLDistro) != "" && cwd != "" {
+		envID := coreprojects.WSLEnvID(spec.WSLDistro)
+		ws := rpcv1.Workspace{EnvID: envID, Path: cwd}
+		sh.syncWorkspaceContextIfChanged(ws, sh.resolveEnvironmentByID(envID, cwd))
+	}
+}
+
+func (sh *Shell) syncFilesForBinding(b tabWorkspaceBinding) {
+	if ws, env, ok := sh.lookupWorkspaceEnv(b.WorkspaceID); ok {
+		sh.syncWorkspaceContextIfChanged(ws, env)
+		return
+	}
+	if dir := strings.TrimSpace(b.WorkspaceDir); dir != "" {
+		ws := rpcv1.Workspace{
+			ID:        b.WorkspaceID,
+			ProjectID: b.ProjectID,
+			EnvID:     b.EnvID,
+			Path:      dir,
+		}
+		sh.syncWorkspaceContextIfChanged(ws, sh.resolveEnvironmentByID(b.EnvID, dir))
+	}
+}
+
+func (sh *Shell) syncWorkspaceContextIfChanged(ws rpcv1.Workspace, env rpcv1.Environment) {
+	if sh.wb == nil || sh.wb.filesModel == nil {
+		sh.syncWorkspaceContext(ws, env)
+		return
+	}
+	host, _, _, targetDir, ok := sh.resolveWorkspaceFilesTarget(ws, env)
+	if ok && sameFilesTarget(sh.wb.filesModel.Host(), sh.wb.filesModel.Root(), host, targetDir) {
+		return
+	}
+	sh.syncWorkspaceContext(ws, env)
+}
+
+func (sh *Shell) syncOpenChatsToSidebar() {
+	if sh.wb == nil || sh.wb.projectsState == nil || sh.chatTabs == nil {
+		return
+	}
+	entries := sh.chatTabs.Peek()
+	items := make([]rpcv1.ChatSessionSummary, 0, len(entries))
+	for _, entry := range entries {
+		if isBotChatSessionID(entry.SessionID) {
+			continue
+		}
+		wsID := strings.TrimSpace(entry.WorkspaceID)
+		envID := strings.TrimSpace(entry.EnvID)
+		if wsID == "" {
+			if b, ok := sh.chatSessionBinding(entry.SessionID); ok {
+				wsID = strings.TrimSpace(b.WorkspaceID)
+				if envID == "" {
+					envID = strings.TrimSpace(b.EnvID)
+				}
+			}
+		}
+		if wsID == "" {
+			continue
+		}
+		agent := ""
+		title := strings.TrimSpace(entry.Title)
+		status := "idle"
+		if sh.wb.ade != nil {
+			if sess := sh.wb.ade.ChatSession(entry.SessionID); sess != nil {
+				agent = chatui.CanonicalAgentID(sess.AgentID.Peek())
+				if st := strings.TrimSpace(sess.Title.Peek()); st != "" {
+					title = st
+				}
+				if sess.Busy.Peek() {
+					status = "running"
+				}
+			}
+		}
+		items = append(items, rpcv1.ChatSessionSummary{
+			SessionID:   entry.SessionID,
+			WorkspaceID: wsID,
+			EnvID:       firstNonEmptyString(envID, coreprojects.EnvLocalID),
+			Agent:       agent,
+			Title:       title,
+			Status:      status,
+		})
+	}
+	sh.wb.projectsState.SetOpenChats(items)
+}
+
 func (sh *Shell) syncFilesRootToActiveContext() {
 	if sh.wb == nil || sh.wb.filesModel == nil {
 		return
 	}
-	var ws rpcv1.Workspace
-	var env rpcv1.Environment
-	found := false
-
+	if b, _, bound := sh.activeTabWorkspaceBinding(); bound {
+		sh.syncFilesForBinding(b)
+		return
+	}
 	if sh.wb.projectsState != nil {
 		if wsID := strings.TrimSpace(sh.wb.projectsState.ActiveWorkspaceID.Peek()); wsID != "" {
-			ws, env, found = sh.lookupWorkspaceEnv(wsID)
-		}
-		if !found {
-			if projID := strings.TrimSpace(sh.wb.projectsState.ActiveProjectID.Peek()); projID != "" {
-				ws, env, found = sh.resolveProjectTargetWorkspace(projID)
-			}
-		}
-	}
-	if !found {
-		if tabID := sh.ActiveChatTabID(); tabID != "" && sh.chatTabs != nil {
-			if entry, _, ok := findChatTab(sh.chatTabs.Peek(), tabID); ok {
-				if entry.WorkspaceID != "" {
-					ws, env, found = sh.lookupWorkspaceEnv(entry.WorkspaceID)
-				}
-				if !found && strings.TrimSpace(entry.WorkspaceDir) != "" {
-					ws = rpcv1.Workspace{ID: entry.WorkspaceID, ProjectID: entry.ProjectID, EnvID: entry.EnvID, Path: entry.WorkspaceDir}
-					env = sh.resolveEnvironmentByID(entry.EnvID, entry.WorkspaceDir)
-					found = true
-				}
-			}
-		}
-	}
-	if !found && sh.workspace != nil {
-		if b, ok := sh.terminalTabBinding(sh.workspace.ActiveTabID()); ok {
-			if b.WorkspaceID != "" {
-				ws, env, found = sh.lookupWorkspaceEnv(b.WorkspaceID)
-			}
-			if !found && strings.TrimSpace(b.WorkspaceDir) != "" {
-				ws = rpcv1.Workspace{ProjectID: b.ProjectID, EnvID: b.EnvID, Path: b.WorkspaceDir}
-				env = sh.resolveEnvironmentByID(b.EnvID, b.WorkspaceDir)
-				found = true
-			}
-		}
-	}
-	if !found {
-		return
-	}
-	host, _, _, targetDir, ok := sh.resolveWorkspaceFilesTarget(ws, env)
-	if !ok {
-		return
-	}
-	curHost := sh.wb.filesModel.Host()
-	if curHost.Kind == host.Kind && curHost.ID == host.ID && sh.wb.filesModel.VisibleCount() > 0 {
-		if host.Kind == wscontract.HostLocal {
-			if strings.EqualFold(filepath.Clean(sh.wb.filesModel.Root()), filepath.Clean(targetDir)) {
+			if ws, env, ok := sh.lookupWorkspaceEnv(wsID); ok {
+				sh.syncWorkspaceContextIfChanged(ws, env)
 				return
 			}
-		} else if strings.TrimRight(sh.wb.filesModel.Root(), "/") == strings.TrimRight(targetDir, "/") {
-			return
+		}
+		if projID := strings.TrimSpace(sh.wb.projectsState.ActiveProjectID.Peek()); projID != "" {
+			if ws, env, ok := sh.resolveProjectTargetWorkspace(projID); ok {
+				sh.syncWorkspaceContextIfChanged(ws, env)
+				return
+			}
 		}
 	}
-	sh.syncWorkspaceContext(ws, env)
+	if !sh.SettingsActive() && sh.ActiveBlankTabID() == "" && sh.ActiveChatTabID() == "" && sh.workspace != nil {
+		if activeID := sh.workspace.ActiveTabID(); activeID != "" {
+			sh.syncUnboundActiveTerminalFiles(activeID)
+		}
+	}
 }
 
 func (sh *Shell) syncActiveWorkspaceFromBinding(b tabWorkspaceBinding, sessionID string) {
@@ -1336,19 +1530,7 @@ func (sh *Shell) syncActiveWorkspaceFromBinding(b tabWorkspaceBinding, sessionID
 		sh.wb.projectsState.SetActiveProject(b.ProjectID)
 	}
 	sh.wb.projectsState.SyncActiveBinding(b.WorkspaceID, sessionID)
-	if ws, env, ok := sh.lookupWorkspaceEnv(b.WorkspaceID); ok {
-		sh.syncWorkspaceContext(ws, env)
-		return
-	}
-	if dir := strings.TrimSpace(b.WorkspaceDir); dir != "" {
-		ws := rpcv1.Workspace{
-			ID:        b.WorkspaceID,
-			ProjectID: b.ProjectID,
-			EnvID:     b.EnvID,
-			Path:      dir,
-		}
-		sh.syncWorkspaceContext(ws, sh.resolveEnvironmentByID(b.EnvID, dir))
-	}
+	sh.syncFilesForBinding(b)
 }
 
 func (sh *Shell) syncWorkspaceContext(ws rpcv1.Workspace, env rpcv1.Environment) {
@@ -1455,6 +1637,28 @@ func (sh *Shell) deleteTerminalTabBinding(tabID string) {
 	sh.mu.Unlock()
 }
 
+func (sh *Shell) syncChatSessionEnvSignal(sessionID, envID string) {
+	if sh.wb == nil || sh.wb.ade == nil {
+		return
+	}
+	sess := sh.wb.ade.ChatSession(sessionID)
+	if sess == nil || sess.EnvID == nil {
+		return
+	}
+	nextEnv := firstNonEmptyString(envID, coreprojects.EnvLocalID)
+	if !sess.HasMountedContext() && sh.uiCtx.Live() == nil {
+		if sess.EnvID.Peek() != nextEnv {
+			sess.EnvID.Set(nextEnv)
+		}
+		return
+	}
+	sh.postChatUI(sess, func() {
+		if sess.EnvID.Peek() != nextEnv {
+			sess.EnvID.Set(nextEnv)
+		}
+	})
+}
+
 func (sh *Shell) setChatSessionBinding(sessionID string, b tabWorkspaceBinding) {
 	cleanID := strings.TrimSpace(sessionID)
 	if cleanID == "" {
@@ -1466,6 +1670,7 @@ func (sh *Shell) setChatSessionBinding(sessionID string, b tabWorkspaceBinding) 
 	}
 	sh.chatBindings[cleanID] = b
 	sh.mu.Unlock()
+	sh.syncChatSessionEnvSignal(cleanID, b.EnvID)
 }
 
 func (sh *Shell) chatSessionBinding(sessionID string) (tabWorkspaceBinding, bool) {
@@ -1476,9 +1681,13 @@ func (sh *Shell) chatSessionBinding(sessionID string) (tabWorkspaceBinding, bool
 }
 
 func (sh *Shell) deleteChatSessionBinding(sessionID string) {
+	cleanID := strings.TrimSpace(sessionID)
 	sh.mu.Lock()
-	delete(sh.chatBindings, strings.TrimSpace(sessionID))
+	delete(sh.chatBindings, cleanID)
 	sh.mu.Unlock()
+	if cleanID != "" {
+		sh.syncChatSessionEnvSignal(cleanID, coreprojects.EnvLocalID)
+	}
 }
 
 func (sh *Shell) findTerminalTabForWorkspace(workspaceID string) (string, bool) {

@@ -518,11 +518,10 @@ func (sh *Shell) openManagedChatTab(title string, focus bool) string {
 	if sh.wb == nil || sh.wb.ade == nil || sh.chatTabs == nil {
 		return ""
 	}
-	seq := sh.chatSeq.Add(1)
-	sessID := fmt.Sprintf("chat-%d", seq)
+	sessID := newDesktopChatSessionID("chat")
 	tabID := chatTabPrefix + sessID
-	cleanTitle := firstNonEmptyString(title, fmt.Sprintf("%s %d", sh.T(i18n.KeyChatTitle), seq))
-	if sh.openConfiguredChatSession(sessID, cleanTitle) == nil {
+	cleanTitle := firstNonEmptyString(title, sh.T(i18n.KeyChatTitle))
+	if sh.openConfiguredChatSessionWithOptions(sessID, cleanTitle, chatOpenOptions{}) == nil {
 		return ""
 	}
 	cur := append([]chatTabEntry(nil), sh.chatTabs.Peek()...)

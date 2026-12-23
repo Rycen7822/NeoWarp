@@ -68,6 +68,7 @@ type workbench struct {
 	botsSplitPercent       *ui.Signal[float32]
 	projectsLoaded         atomic.Bool
 	projectsRefreshPending atomic.Bool
+	projectsCatalogSeq     atomic.Uint64
 	boardsHydrated         atomic.Bool
 	filesSyncSeq           atomic.Uint64
 	gitRefreshMu           sync.Mutex
@@ -134,6 +135,9 @@ func (sh *Shell) initWorkbench(ctx context.Context) error {
 		toolbeltState:    toolbelt.NewState(),
 		onExternalOpen:   sh.cfg.ExternalOpener,
 		onCopyText:       sh.cfg.ClipboardCopy,
+	}
+	if wb.projectsState.DefaultAgent != nil {
+		wb.projectsState.DefaultAgent.Set(stCopy.EffectiveChatDefaultAgent())
 	}
 
 	wb.filesModel = files.NewTreeModel(files.TreeConfig{
@@ -460,6 +464,8 @@ func (sh *Shell) DeactivateAllOptional(ctx context.Context) error {
 		}
 	}
 	sh.ensureBlankTabIfEmpty()
+	sh.syncOpenChatsToSidebar()
+	sh.syncActiveContextFromCurrentTab(false)
 	if sh.botsEnabledSig != nil {
 		sh.botsEnabledSig.Set(false)
 	}

@@ -23,10 +23,12 @@ import (
 
 	"github.com/Rycen7822/NeoWarp/core/bots/control"
 	bothome "github.com/Rycen7822/NeoWarp/core/bots/home"
+	"github.com/Rycen7822/NeoWarp/core/chat/catalog"
 	"github.com/Rycen7822/NeoWarp/core/chat/journal"
 	"github.com/Rycen7822/NeoWarp/core/chat/termback"
 	"github.com/Rycen7822/NeoWarp/core/livestream"
 	coreprojects "github.com/Rycen7822/NeoWarp/core/projects"
+	wscontract "github.com/Rycen7822/NeoWarp/core/workspace"
 	botsui "github.com/Rycen7822/NeoWarp/desktop/bots"
 	chatui "github.com/Rycen7822/NeoWarp/desktop/chat"
 	"github.com/Rycen7822/NeoWarp/desktop/kit"
@@ -359,7 +361,11 @@ func TestPathBTermBackLiveCoverStreamSendStopAndCleanup(t *testing.T) {
 	if err := sh.attachPaneTermBackTranscript(paneID, "codex", transcriptPath); err != nil {
 		t.Fatalf("attachPaneTermBackTranscript: %v", err)
 	}
-	sess := sh.ADE().ChatSession("cover-" + paneID)
+	coverSessID := sh.TerminalChatCoverSessionID(paneID)
+	if !strings.HasPrefix(coverSessID, "cover-") {
+		t.Fatalf("expected random cover-* session ID, got %q", coverSessID)
+	}
+	sess := sh.ADE().ChatSession(coverSessID)
 	if sess == nil {
 		t.Fatal("cover SessionState nil")
 	}
@@ -4963,5 +4969,344 @@ func TestSelectingWSLProjectLoadsFilesViaDaemonBrowseDir(t *testing.T) {
 	if !tt.HasText("local.go") {
 		t.Fatalf("switching back from WSL to local project did not restore local files: root=%q texts=%v",
 			sh.wb.filesModel.Root(), tt.Texts())
+	}
+}
+
+func TestDesktopChatRandomIDsNoRestartCollision(t *testing.T) {
+	sh1, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		TerminalDir: t.TempDir(),
+		ConnFactory: pipeConnFactory,
+	})
+	if err != nil {
+		t.Fatalf("NewShell(1): %v", err)
+	}
+	defer func() { _ = sh1.Close() }()
+
+	sh2, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		TerminalDir: t.TempDir(),
+		ConnFactory: pipeConnFactory,
+	})
+	if err != nil {
+		t.Fatalf("NewShell(2): %v", err)
+	}
+	defer func() { _ = sh2.Close() }()
+
+	tab1 := sh1.OpenChatTab("First")
+	tab2 := sh2.OpenChatTab("Second")
+	id1 := strings.TrimPrefix(tab1, chatTabPrefix)
+	id2 := strings.TrimPrefix(tab2, chatTabPrefix)
+	if id1 == "chat-1" || id2 == "chat-1" {
+		t.Fatalf("expected cryptographic random chat IDs, got id1=%q id2=%q", id1, id2)
+	}
+	if !strings.HasPrefix(id1, "chat-") || len(id1) != len("chat-")+16 {
+		t.Fatalf("unexpected chat ID format: %q", id1)
+	}
+	if id1 == id2 {
+		t.Fatalf("two fresh shells minted colliding chat ID %q", id1)
+	}
+	split := sh1.OpenSplitChat("Split")
+	if split == nil || !strings.HasPrefix(split.SessionID, "split-chat-") || split.SessionID == "split-chat-1" {
+		t.Fatalf("unexpected split chat ID: %v", split)
+	}
+}
+
+func TestNewWorkspaceChatPopulatesSidebarOverlayWithoutHijackingExistingChat1(t *testing.T) {
+	localDir := t.TempDir()
+	sh, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		TerminalDir: localDir,
+		ConnFactory: pipeConnFactory,
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	const wslEnvID = "wsl:Ubuntu-24.04-F"
+	projNeo := rpcv1.Project{ID: "p-neo", DisplayName: "NeoWarp", Kind: "git"}
+	projMetis := rpcv1.Project{ID: "p-metis", DisplayName: "metis-pi", Kind: "git"}
+	wsNeo := rpcv1.Workspace{
+		ID:        "ws-neo-main",
+		ProjectID: projNeo.ID,
+		EnvID:     coreprojects.EnvLocalID,
+		Path:      localDir,
+		Branch:    "main",
+		IsMain:    true,
+		ChatSessions: []rpcv1.ChatSessionSummary{{
+			SessionID:   "chat-1",
+			WorkspaceID: "ws-neo-main",
+			EnvID:       coreprojects.EnvLocalID,
+			Agent:       "agy",
+			Title:       "NeoWarp · main",
+		}},
+	}
+	wsMetis := rpcv1.Workspace{
+		ID:        "ws-metis-main",
+		ProjectID: projMetis.ID,
+		EnvID:     wslEnvID,
+		Path:      "/home/dev/metis-pi",
+		Branch:    "main",
+		IsMain:    true,
+	}
+	envLocal := rpcv1.Environment{ID: coreprojects.EnvLocalID, Kind: coreprojects.EnvKindLocal, Label: "Local"}
+	envWSL := rpcv1.Environment{ID: wslEnvID, Kind: coreprojects.EnvKindWSL, Label: "Ubuntu-24.04-F", WSLDistro: "Ubuntu-24.04-F"}
+
+	sh.ProjectsState().SetCatalog(rpcv1.CatalogSnapshot{
+		Environments: []rpcv1.Environment{envLocal, envWSL},
+		Projects:     []rpcv1.Project{projNeo, projMetis},
+		Workspaces:   []rpcv1.Workspace{wsNeo, wsMetis},
+	})
+
+	tabID := sh.OpenChatTabForWorkspace(projMetis, wsMetis, envWSL, "pi", "", "", "")
+	if tabID == "" {
+		t.Fatal("OpenChatTabForWorkspace returned empty tab ID")
+	}
+	sessID := strings.TrimPrefix(tabID, chatTabPrefix)
+	if sessID == "chat-1" {
+		t.Fatalf("new metis-pi chat collided with persisted NeoWarp chat-1")
+	}
+	if got := sh.ProjectsState().ActiveProjectID.Peek(); got != projMetis.ID {
+		t.Fatalf("ActiveProjectID = %q, want %q", got, projMetis.ID)
+	}
+	if got := sh.ProjectsState().ActiveWorkspaceID.Peek(); got != wsMetis.ID {
+		t.Fatalf("ActiveWorkspaceID = %q, want %q", got, wsMetis.ID)
+	}
+	if got := sh.ProjectsState().ActiveChatSessionID.Peek(); got != sessID {
+		t.Fatalf("ActiveChatSessionID = %q, want %q", got, sessID)
+	}
+
+	foundUnderMetis := false
+	for _, row := range sh.ProjectsState().VisibleRows() {
+		if row.Kind == projects.RowAgent && row.WorkspaceID == wsMetis.ID && row.SessionID == sessID {
+			foundUnderMetis = true
+			break
+		}
+	}
+	if !foundUnderMetis {
+		t.Fatalf("expected fresh metis-pi chat %q immediately in VisibleRows, got %+v",
+			sessID, sh.ProjectsState().VisibleRows())
+	}
+	sess := sh.ChatSessionForTab(tabID)
+	if sess == nil || sess.PermissionMode.Peek() != chatui.PermissionFullAccess {
+		t.Fatalf("expected Pi workspace chat PermissionMode=full-access, got %v", sess)
+	}
+
+	sh.ProjectsState().SetActiveProject(projNeo.ID)
+	sh.selectProject(projNeo.ID)
+	if got := sh.ProjectsState().ActiveChatSessionID.Peek(); got != "" {
+		t.Fatalf("cross-project selectProject left ActiveChatSessionID=%q, want empty", got)
+	}
+	if got := sh.ProjectsState().ActiveWorkspaceID.Peek(); got != wsNeo.ID {
+		t.Fatalf("cross-project selectProject ActiveWorkspaceID=%q, want %q", got, wsNeo.ID)
+	}
+}
+
+func TestSwitchFromWSLWorkspaceTabToUnboundLocalTerminalClearsSelectionAndRestoresLocalFiles(t *testing.T) {
+	localDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(localDir, "local_marker.txt"), []byte("ok"), 0o644); err != nil {
+		t.Fatalf("write local marker: %v", err)
+	}
+	const wslEnvID = "wsl:Ubuntu-24.04-F"
+	const metisRoot = "/home/dev/metis-pi"
+
+	sh, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		TerminalDir: localDir,
+		ConnFactory: pipeConnFactory,
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	projMetis := rpcv1.Project{ID: "p-metis", DisplayName: "metis-pi", Kind: "git"}
+	wsMetis := rpcv1.Workspace{
+		ID:        "ws-metis",
+		ProjectID: projMetis.ID,
+		EnvID:     wslEnvID,
+		Path:      metisRoot,
+		Branch:    "main",
+		IsMain:    true,
+	}
+	envWSL := rpcv1.Environment{ID: wslEnvID, Kind: coreprojects.EnvKindWSL, Label: "Ubuntu-24.04-F", WSLDistro: "Ubuntu-24.04-F"}
+	sh.ProjectsState().SetCatalog(rpcv1.CatalogSnapshot{
+		Environments: []rpcv1.Environment{
+			{ID: coreprojects.EnvLocalID, Kind: coreprojects.EnvKindLocal, Label: "Local"},
+			envWSL,
+		},
+		Projects:   []rpcv1.Project{projMetis},
+		Workspaces: []rpcv1.Workspace{wsMetis},
+	})
+
+	unboundTermID := sh.Workspace().ActiveTabID()
+	chatTabID := sh.OpenChatTabForWorkspace(projMetis, wsMetis, envWSL, "pi", "", "", "")
+	if chatTabID == "" {
+		t.Fatal("OpenChatTabForWorkspace returned empty tab ID")
+	}
+	if sh.wb.filesModel.Host().Kind != wscontract.HostWSL {
+		t.Fatalf("expected WSL files host on metis-pi tab, got %+v", sh.wb.filesModel.Host())
+	}
+
+	if err := sh.SelectTab(unboundTermID); err != nil {
+		t.Fatalf("SelectTab(unboundTermID): %v", err)
+	}
+	if p := sh.ProjectsState().ActiveProjectID.Peek(); p != "" {
+		t.Fatalf("ActiveProjectID = %q, want empty after switching to unbound local terminal", p)
+	}
+	if w := sh.ProjectsState().ActiveWorkspaceID.Peek(); w != "" {
+		t.Fatalf("ActiveWorkspaceID = %q, want empty after switching to unbound local terminal", w)
+	}
+	if c := sh.ProjectsState().ActiveChatSessionID.Peek(); c != "" {
+		t.Fatalf("ActiveChatSessionID = %q, want empty after switching to unbound local terminal", c)
+	}
+	if sh.wb.filesModel.Host().Kind != wscontract.HostLocal {
+		t.Fatalf("filesModel host = %+v, want HostLocal restored", sh.wb.filesModel.Host())
+	}
+	if got := sh.wb.filesModel.Root(); !strings.EqualFold(filepath.Clean(got), filepath.Clean(localDir)) {
+		t.Fatalf("filesModel root = %q, want %q", got, localDir)
+	}
+}
+
+func TestSlashNewForkAndForceRefreshPreserveWSLEnvWithoutInputStamp(t *testing.T) {
+	const wslEnvID = "wsl:Ubuntu-24.04-F"
+	const metisRoot = "/home/dev/metis-pi"
+
+	srv := ipc.NewServer(ipc.ServerConfig{ServerName: "wsl-models-probe"})
+	defer srv.CloseConnections()
+
+	var (
+		mu         sync.Mutex
+		modelCalls []map[string]any
+	)
+	srv.Register(rpcv1.MethodChatModelsList, func(_ context.Context, raw json.RawMessage) (any, error) {
+		var req map[string]any
+		_ = json.Unmarshal(raw, &req)
+		mu.Lock()
+		modelCalls = append(modelCalls, req)
+		mu.Unlock()
+		return catalog.Entry{
+			ScopeKey:     wslEnvID + "::pi",
+			AgentKind:    "pi",
+			DefaultModel: "kimi-coding/k3.2-flash",
+			Models: []catalog.ModelInfo{{
+				ID:          "kimi-coding/k3.2-flash",
+				DisplayName: "Kimi K3.2 Flash",
+				Preferred:   false,
+			}},
+		}, nil
+	})
+	srv.Register(rpcv1.MethodChatSessionFork, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"ok": true}, nil
+	})
+	srv.Register(rpcv1.MethodChatSubscribe, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"ok": true}, nil
+	})
+	srv.Register(rpcv1.MethodChatSessionUpdate, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"ok": true}, nil
+	})
+	srv.Register(rpcv1.MethodProjectCatalog, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return rpcv1.CatalogSnapshot{}, nil
+	})
+
+	sh, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		TerminalDir: t.TempDir(),
+		ConnFactory: pipeConnFactory,
+		DaemonDialer: func(_ context.Context, _ ipc.Endpoint, cfg ipc.ClientConfig) (*ipc.Client, error) {
+			c1, c2 := net.Pipe()
+			go func() { _ = srv.ServeConn(context.Background(), c2) }()
+			return ipc.NewClient(c1, cfg), nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	if _, err := sh.ADE().ConnectDaemon(context.Background(), nil); err != nil {
+		t.Fatalf("ConnectDaemon: %v", err)
+	}
+
+	projMetis := rpcv1.Project{ID: "p-metis", DisplayName: "metis-pi", Kind: "git"}
+	wsMetis := rpcv1.Workspace{
+		ID:        "ws-metis",
+		ProjectID: projMetis.ID,
+		EnvID:     wslEnvID,
+		Path:      metisRoot,
+		Branch:    "main",
+		IsMain:    true,
+	}
+	envWSL := rpcv1.Environment{ID: wslEnvID, Kind: coreprojects.EnvKindWSL, Label: "Ubuntu-24.04-F", WSLDistro: "Ubuntu-24.04-F"}
+	sh.ProjectsState().SetCatalog(rpcv1.CatalogSnapshot{
+		Environments: []rpcv1.Environment{envWSL},
+		Projects:     []rpcv1.Project{projMetis},
+		Workspaces:   []rpcv1.Workspace{wsMetis},
+	})
+
+	srcTabID := sh.OpenChatTabForWorkspace(projMetis, wsMetis, envWSL, "pi", "", "", "")
+	srcSess := sh.ChatSessionForTab(srcTabID)
+	waitUntil(t, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(modelCalls) >= 1
+	})
+
+	srcSess.AppendRow(chatui.NewMessageRow("row-1", "turn-1", chatui.RoleUser, "hello", false))
+	sh.forkChatFromRow(srcSess, "row-1")
+	forkTabID := sh.ActiveChatTabID()
+	forkSess := sh.ChatSessionForTab(forkTabID)
+	if forkSess == nil || forkSess.SessionID == srcSess.SessionID {
+		t.Fatalf("expected forked session, got %v", forkSess)
+	}
+	if b, ok := sh.chatSessionBinding(forkSess.SessionID); !ok || b.EnvID != wslEnvID || b.WorkspaceID != wsMetis.ID {
+		t.Fatalf("forked chat lost WSL binding: (%+v, %v)", b, ok)
+	}
+	waitUntil(t, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(modelCalls) >= 2
+	})
+
+	handled, _ := sh.handleLocalSlashCommand(srcSess, chatui.SendPayload{Text: "/new"})
+	if !handled {
+		t.Fatal("/new was not handled locally")
+	}
+	newTabID := sh.ActiveChatTabID()
+	newSess := sh.ChatSessionForTab(newTabID)
+	if newSess == nil || newSess.SessionID == srcSess.SessionID || newSess.SessionID == forkSess.SessionID {
+		t.Fatalf("expected fresh /new session, got %v", newSess)
+	}
+	if b, ok := sh.chatSessionBinding(newSess.SessionID); !ok || b.EnvID != wslEnvID || b.WorkspaceID != wsMetis.ID {
+		t.Fatalf("/new chat lost WSL binding: (%+v, %v)", b, ok)
+	}
+	waitUntil(t, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(modelCalls) >= 3
+	})
+
+	sh.chatActionsFor(srcSess, "").RefreshModels("pi", true)
+	waitUntil(t, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(modelCalls) >= 4
+	})
+
+	mu.Lock()
+	calls := append([]map[string]any(nil), modelCalls...)
+	mu.Unlock()
+	for i, c := range calls {
+		if c["env_id"] != wslEnvID || c["wsl_distro"] != "Ubuntu-24.04-F" {
+			t.Fatalf("model call[%d] probed wrong env: %+v", i, c)
+		}
+		if _, hasStamp := c["input_stamp"]; hasStamp {
+			t.Fatalf("model call[%d] sent deprecated synthetic input_stamp: %+v", i, c)
+		}
+	}
+	last := calls[len(calls)-1]
+	if force, _ := last["force_refresh"].(bool); !force {
+		t.Fatalf("manual refresh did not send force_refresh=true: %+v", last)
 	}
 }

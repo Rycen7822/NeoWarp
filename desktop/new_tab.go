@@ -146,6 +146,7 @@ func (sh *Shell) OpenBlankTab() string {
 
 	sh.activateBlankTabView(tabID)
 	sh.recordGroupContextAndScope(ctx)
+	sh.syncActiveContextFromCurrentTab(false)
 	sh.bumpTabs()
 	return tabID
 }
@@ -158,6 +159,7 @@ func (sh *Shell) ActivateBlankTab(tabID string) bool {
 		return false
 	}
 	sh.activateBlankTabView(tabID)
+	sh.syncActiveContextFromCurrentTab(false)
 	sh.bumpTabs()
 	return true
 }
@@ -218,6 +220,7 @@ func (sh *Shell) activateAdjacentAfterClose(removedIdx int) {
 	}
 	if sh.workspace != nil && len(sh.workspace.Tabs()) > 0 {
 		sh.reattachActiveTerminalTab()
+		sh.syncActiveContextFromCurrentTab(false)
 		sh.postUI(sh.focusActiveTerminal)
 		return
 	}
@@ -235,6 +238,7 @@ func (sh *Shell) activateAdjacentAfterClose(removedIdx int) {
 	}
 	if sh.SettingsOpen() {
 		sh.settingsState.Active.Set(true)
+		sh.syncActiveContextFromCurrentTab(false)
 	}
 }
 
@@ -426,7 +430,6 @@ func (sh *Shell) openAndActivateTerminalTab(
 	}
 	if binding.ProjectID != "" {
 		sh.setTerminalTabBinding(tab.ID, binding)
-		sh.syncActiveWorkspaceFromBinding(binding, "")
 	}
 	if replaceBlankID != "" {
 		sh.finishReplaceBlankTab(replaceBlankID, tab.ID)
@@ -440,6 +443,7 @@ func (sh *Shell) openAndActivateTerminalTab(
 	if sh.activeBlankTab != nil {
 		sh.activeBlankTab.Set("")
 	}
+	sh.syncActiveContextFromCurrentTab(false)
 	sh.syncActiveTabMetadata()
 	sh.bumpTabs()
 	sh.postUI(sh.focusActiveTerminal)
@@ -564,7 +568,7 @@ func (sh *Shell) LaunchChatForScope(scope string, replaceBlankID string) string 
 				EnvID:     firstNonEmptyString(gctx.EnvID, coreprojects.EnvLocalID),
 				Path:      gctx.WorkspaceDir,
 			}
-			env := rpcv1.Environment{ID: ws.EnvID, Kind: coreprojects.EnvKindLocal}
+			env := sh.resolveEnvironmentByID(ws.EnvID, ws.Path)
 			if sh.wb.projectsState != nil {
 				if p, ok := sh.wb.projectsState.ProjectByID(gctx.ProjectID); ok {
 					proj = p
@@ -575,6 +579,16 @@ func (sh *Shell) LaunchChatForScope(scope string, replaceBlankID string) string 
 						env = foundEnv
 					}
 				}
+			}
+			if env.Kind == coreprojects.EnvKindSSH {
+				if sh.wb.projectsState != nil {
+					sh.wb.projectsState.Notice.Set(sh.T(i18n.KeyShellSshWorkspacesUseTerminalCli))
+				}
+				if termID, err := sh.OpenTerminalTabForWorkspace(proj, ws, env, ""); err == nil && replaceBlankID != "" {
+					sh.finishReplaceBlankTab(replaceBlankID, termID)
+					sh.bumpTabs()
+				}
+				return ""
 			}
 			agent := sh.Settings().EffectiveChatDefaultAgent()
 			tabID = sh.OpenChatTabForWorkspace(proj, ws, env, agent, "", "", "")
@@ -815,13 +829,20 @@ func (sh *Shell) setTabGroupMembership(tabID, targetGroupID string) {
 		if !ok || isBotChatSessionID(entry.SessionID) {
 			return
 		}
+		prevEnvID := firstNonEmptyString(entry.EnvID, coreprojects.EnvLocalID)
+		if entry.EnvID == "" {
+			if b, found := sh.chatSessionBinding(entry.SessionID); found {
+				prevEnvID = firstNonEmptyString(b.EnvID, coreprojects.EnvLocalID)
+			}
+		}
+		nextEnvID := coreprojects.EnvLocalID
 		if cleanGroup == "" {
 			entries[idx].ProjectID = ""
+			entries[idx].WorkspaceID = ""
+			entries[idx].EnvID = ""
+			entries[idx].WorkspaceDir = ""
 			sh.chatTabs.Set(entries)
-			if b, found := sh.chatSessionBinding(entry.SessionID); found {
-				b.ProjectID = ""
-				sh.setChatSessionBinding(entry.SessionID, b)
-			}
+			sh.deleteChatSessionBinding(entry.SessionID)
 		} else {
 			b := sh.applyGroupToBinding(tabWorkspaceBinding{
 				ProjectID:    entries[idx].ProjectID,
@@ -835,18 +856,27 @@ func (sh *Shell) setTabGroupMembership(tabID, targetGroupID string) {
 			entries[idx].WorkspaceDir = b.WorkspaceDir
 			sh.chatTabs.Set(entries)
 			sh.setChatSessionBinding(entry.SessionID, b)
+			nextEnvID = firstNonEmptyString(b.EnvID, coreprojects.EnvLocalID)
+		}
+		sh.syncOpenChatsToSidebar()
+		if prevEnvID != nextEnvID {
+			if sess := sh.ChatSessionForTab(tabID); sess != nil {
+				if sess.EnvID != nil {
+					sess.EnvID.Set(nextEnvID)
+				}
+				sess.Models.Set(nil)
+				if sess.ModelsEnvID != nil {
+					sess.ModelsEnvID.Set("")
+				}
+				sh.fetchChatModelsAsync(sess, sess.AgentID.Peek(), false, false)
+			}
 		}
 
 	default:
 		b, ok := sh.terminalTabBinding(tabID)
 		if cleanGroup == "" {
 			if ok {
-				b.ProjectID = ""
-				if b.WorkspaceID == "" && b.WorkspaceDir == "" {
-					sh.deleteTerminalTabBinding(tabID)
-				} else {
-					sh.setTerminalTabBinding(tabID, b)
-				}
+				sh.deleteTerminalTabBinding(tabID)
 			}
 			return
 		}
@@ -938,6 +968,7 @@ func (sh *Shell) MoveTab(tabID string, targetIndex int, targetGroupID string) {
 	sh.tabOrder = next
 	sh.mu.Unlock()
 
+	sh.syncActiveContextFromCurrentTab(false)
 	sh.bumpTabs()
 }
 

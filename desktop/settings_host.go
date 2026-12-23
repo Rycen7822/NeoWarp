@@ -45,6 +45,7 @@ func (sh *Shell) OpenSettings() {
 	sh.settingsState.Open.Set(true)
 	sh.settingsState.Active.Set(true)
 	sh.newMenuOpen.Set(false)
+	sh.syncActiveContextFromCurrentTab(false)
 	sh.bumpTabs()
 }
 
@@ -65,6 +66,7 @@ func (sh *Shell) CloseSettings() {
 			return
 		}
 	}
+	sh.syncActiveContextFromCurrentTab(false)
 	sh.bumpTabs()
 	if hasTermTabs && sh.ActiveChatTabID() == "" && sh.ActiveBlankTabID() == "" {
 		sh.postUI(sh.focusActiveTerminal)

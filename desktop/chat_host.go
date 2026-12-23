@@ -3,6 +3,8 @@ package desktop
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -33,6 +35,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/platform/i18n"
 	"github.com/Rycen7822/NeoWarp/platform/ipc"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
+	termcontract "github.com/Rycen7822/NeoWarp/runtime/terminal"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
@@ -89,25 +92,67 @@ func (sh *Shell) ChatSessionForTab(tabID string) *chatui.SessionState {
 	return nil
 }
 
+type chatOpenOptions struct {
+	Binding    *tabWorkspaceBinding
+	AgentID    string
+	ModelID    string
+	ModelLabel string
+	Effort     string
+	FastMode   *bool
+	PermMode   string
+	PlanMode   *bool
+	SkipProbe  bool
+}
+
+func newDesktopChatSessionID(prefix string) string {
+	var raw [8]byte
+	_, _ = rand.Read(raw[:])
+	return fmt.Sprintf("%s-%s", prefix, hex.EncodeToString(raw[:]))
+}
+
+func normalizeChatPermissionMode(agentID string, mode chatui.PermissionMode) chatui.PermissionMode {
+	supported := chatui.SupportedPermissionModes(agentID)
+	if len(supported) == 0 {
+		return chatui.PermissionAsk
+	}
+	for _, m := range supported {
+		if m == mode {
+			return mode
+		}
+	}
+	return supported[0]
+}
+
 func (sh *Shell) OpenChatTab(title string) string {
+	return sh.openChatTabWithOptions(title, chatOpenOptions{})
+}
+
+func (sh *Shell) openChatTabWithOptions(title string, opts chatOpenOptions) string {
 	if sh.wb == nil || sh.wb.ade == nil {
 		return ""
 	}
-	seq := sh.chatSeq.Add(1)
-	sessID := fmt.Sprintf("chat-%d", seq)
+	sessID := newDesktopChatSessionID("chat")
 	tabID := chatTabPrefix + sessID
 	cleanTitle := strings.TrimSpace(title)
 	if cleanTitle == "" {
-		cleanTitle = fmt.Sprintf("%s %d", sh.tr.T(i18n.KeyChatTitle), seq)
+		cleanTitle = sh.tr.T(i18n.KeyChatTitle)
 	}
-	if sh.openConfiguredChatSession(sessID, cleanTitle) == nil {
+	if sh.openConfiguredChatSessionWithOptions(sessID, cleanTitle, opts) == nil {
 		return ""
 	}
 
+	entry := chatTabEntry{ID: tabID, SessionID: sessID, Title: cleanTitle}
+	if opts.Binding != nil {
+		entry.ProjectID = opts.Binding.ProjectID
+		entry.WorkspaceID = opts.Binding.WorkspaceID
+		entry.EnvID = opts.Binding.EnvID
+		entry.WorkspaceDir = opts.Binding.WorkspaceDir
+	}
 	cur := append([]chatTabEntry(nil), sh.chatTabs.Peek()...)
-	cur = append(cur, chatTabEntry{ID: tabID, SessionID: sessID, Title: cleanTitle})
+	cur = append(cur, entry)
 	sh.chatTabs.Set(cur)
-	sh.insertTabInOrder(tabID, "")
+	sh.syncOpenChatsToSidebar()
+	sh.insertTabInOrder(tabID, entry.ProjectID)
 	sh.ActivateChatTab(tabID)
 	return tabID
 }
@@ -134,16 +179,7 @@ func (sh *Shell) ActivateChatTab(tabID string) bool {
 	if sh.workspace != nil {
 		sh.workspace.DetachActiveTab()
 	}
-	if entry.WorkspaceID != "" {
-		sh.syncActiveWorkspaceFromBinding(tabWorkspaceBinding{
-			ProjectID:    entry.ProjectID,
-			WorkspaceID:  entry.WorkspaceID,
-			EnvID:        entry.EnvID,
-			WorkspaceDir: entry.WorkspaceDir,
-		}, entry.SessionID)
-	} else {
-		sh.clearProjectSidebarSelection()
-	}
+	sh.syncActiveContextFromCurrentTab(false)
 	if botID, _, isBot := sh.botForSessionID(entry.SessionID); isBot {
 		sh.syncBotHomeSelectionOnChatFocus(botID)
 	}
@@ -164,6 +200,7 @@ func (sh *Shell) leaveActiveChatTab() {
 	if wasNonTerm {
 		sh.reattachActiveTerminalTab()
 	}
+	sh.syncActiveContextFromCurrentTab(false)
 }
 
 func (sh *Shell) reattachActiveTerminalTab() {
@@ -190,6 +227,7 @@ func (sh *Shell) CloseChatTab(tabID string) bool {
 	next = append(next, entries[idx+1:]...)
 	removedOrderIdx := sh.removeTabFromOrder(tabID)
 	sh.chatTabs.Set(next)
+	sh.syncOpenChatsToSidebar()
 
 	wasActive := sh.activeChatTab.Peek() == tabID
 	if wasActive {
@@ -207,22 +245,66 @@ func (sh *Shell) CloseChatTab(tabID string) bool {
 	return true
 }
 
+func (sh *Shell) paneWorkspaceBinding(paneID string) (tabWorkspaceBinding, bool) {
+	if sh.workspace == nil {
+		return tabWorkspaceBinding{}, false
+	}
+	var ownerTabID string
+	for _, tab := range sh.workspace.Tabs() {
+		if found, _ := paneNodeContainsAndCount(tab.Root, paneID); found {
+			ownerTabID = tab.ID
+			break
+		}
+	}
+	if ownerTabID == "" {
+		ownerTabID = sh.workspace.ActiveTabID()
+	}
+	if ownerTabID != "" {
+		if b, ok := sh.terminalTabBinding(ownerTabID); ok && (b.WorkspaceID != "" || b.ProjectID != "" || b.EnvID != "") {
+			return b, true
+		}
+	}
+	if spec, ok := sh.workspace.ActivePaneLaunchSpec(); ok && spec.Host == termcontract.HostWSL && strings.TrimSpace(spec.WSLDistro) != "" {
+		return tabWorkspaceBinding{
+			EnvID:        coreprojects.WSLEnvID(spec.WSLDistro),
+			WorkspaceDir: strings.TrimSpace(sh.workspace.PaneCWD(paneID)),
+		}, true
+	}
+	return tabWorkspaceBinding{}, false
+}
+
 func (sh *Shell) ensureSplitChatSession(title string) *chatui.SessionState {
 	if sh.wb == nil || sh.wb.ade == nil {
 		return nil
 	}
+	var bindingPtr *tabWorkspaceBinding
+	if b, _, bound := sh.activeTabWorkspaceBinding(); bound {
+		cp := b
+		bindingPtr = &cp
+	} else if sh.workspace != nil {
+		if b, ok := sh.paneWorkspaceBinding(sh.workspace.ActivePaneID()); ok {
+			cp := b
+			bindingPtr = &cp
+		}
+	}
 	sh.mu.Lock()
 	sessID := sh.splitChatID
+	isNew := false
 	if sessID == "" {
-		sessID = fmt.Sprintf("split-chat-%d", sh.chatSeq.Add(1))
+		sessID = newDesktopChatSessionID("split-chat")
 		sh.splitChatID = sessID
+		isNew = true
 	}
 	sh.mu.Unlock()
 	cleanTitle := strings.TrimSpace(title)
 	if cleanTitle == "" {
 		cleanTitle = sh.tr.T(i18n.KeyChatTitle)
 	}
-	return sh.openConfiguredChatSession(sessID, cleanTitle)
+	opts := chatOpenOptions{}
+	if isNew && bindingPtr != nil {
+		opts.Binding = bindingPtr
+	}
+	return sh.openConfiguredChatSessionWithOptions(sessID, cleanTitle, opts)
 }
 
 func (sh *Shell) OpenSplitChat(title string) *chatui.SessionState {
@@ -243,6 +325,7 @@ func (sh *Shell) releaseSplitChatSession() {
 	sh.mu.Unlock()
 	if sessID != "" {
 		sh.releaseChatSessionIfUnused(sessID)
+		sh.deleteChatSessionBinding(sessID)
 	}
 }
 
@@ -300,8 +383,13 @@ func (sh *Shell) SetTerminalChatCover(paneID string, enabled bool) bool {
 	}
 
 	sh.leaveActiveChatTab()
-	sessID := "cover-" + cleanID
-	sess := sh.openConfiguredChatSession(sessID, sh.tr.T(i18n.KeyChatTitle))
+	sessID := newDesktopChatSessionID("cover")
+	var opts chatOpenOptions
+	if b, ok := sh.paneWorkspaceBinding(cleanID); ok {
+		cp := b
+		opts.Binding = &cp
+	}
+	sess := sh.openConfiguredChatSessionWithOptions(sessID, sh.tr.T(i18n.KeyChatTitle), opts)
 	if sess == nil {
 		return false
 	}
@@ -336,6 +424,20 @@ func (sh *Shell) SetTerminalChatCover(paneID string, enabled bool) bool {
 	}
 	ctrl.StartDiscovery(sh.lifeCtx, sh.workspace.PaneCWD(cleanID), sess.AgentID.Peek())
 	return true
+}
+
+func (sh *Shell) TerminalChatCoverSessionID(paneID string) string {
+	cleanID := strings.TrimSpace(paneID)
+	if cleanID == "" {
+		return ""
+	}
+	sh.mu.RLock()
+	sess := sh.paneCovers[cleanID]
+	sh.mu.RUnlock()
+	if sess == nil {
+		return ""
+	}
+	return sess.SessionID
 }
 
 func (sh *Shell) attachPaneTermBackTranscript(paneID, agent, transcriptPath string) error {
@@ -380,6 +482,7 @@ func (sh *Shell) releasePaneCoverSession(cleanID string, fallbackToCoverID bool)
 	}
 	if sessID != "" {
 		sh.releaseChatSessionIfUnused(sessID)
+		sh.deleteChatSessionBinding(sessID)
 	}
 }
 
@@ -420,6 +523,7 @@ func (sh *Shell) clearAllTerminalChatCovers() {
 	}
 	for _, sessID := range sessIDs {
 		sh.releaseChatSessionIfUnused(sessID)
+		sh.deleteChatSessionBinding(sessID)
 	}
 }
 
@@ -469,17 +573,55 @@ func (sh *Shell) configureSessionOpenUI(sess *chatui.SessionState, isBot bool) {
 }
 
 func (sh *Shell) openConfiguredChatSession(sessID, title string) *chatui.SessionState {
+	return sh.openConfiguredChatSessionWithOptions(sessID, title, chatOpenOptions{})
+}
+
+func (sh *Shell) openConfiguredChatSessionWithOptions(sessID, title string, opts chatOpenOptions) *chatui.SessionState {
 	isBot := isBotChatSessionID(sessID)
+	if opts.Binding != nil {
+		b := *opts.Binding
+		if b.ProjectID != "" || b.WorkspaceID != "" || b.EnvID != "" || b.WorkspaceDir != "" {
+			sh.setChatSessionBinding(sessID, b)
+		}
+	}
 	if existing := sh.wb.ade.ChatSession(sessID); existing != nil {
 		sh.configureSessionOpenUI(existing, isBot)
 		sh.bindChatSessionCallbacks(existing)
 		return existing
 	}
 	sess := sh.wb.ade.OpenChatSession(sessID, title)
+	if sess.EnvID != nil {
+		sess.EnvID.Set(sh.chatSessionEnvID(sess))
+	}
 	sh.configureSessionOpenUI(sess, isBot)
 	sh.applySettingsToChatSession(sess, sh.Settings())
+	if cleanAgent := chatui.CanonicalAgentID(opts.AgentID); cleanAgent != "" {
+		sess.AgentID.Set(cleanAgent)
+		sess.AgentLabel.Set(chatui.AgentDisplayName(cleanAgent))
+	}
+	if cleanModel := strings.TrimSpace(opts.ModelID); cleanModel != "" {
+		sess.ModelID.Set(cleanModel)
+		sess.ModelLabel.Set(firstNonEmptyString(opts.ModelLabel, cleanModel))
+	}
+	if cleanEffort := strings.TrimSpace(opts.Effort); cleanEffort != "" {
+		sess.Effort.Set(cleanEffort)
+	}
+	if opts.FastMode != nil {
+		sess.FastMode.Set(*opts.FastMode)
+	}
+	effAgent := sh.effectiveChatAgent(sess)
+	curPerm := sess.PermissionMode.Peek()
+	if parsed, ok := parsePermissionModeValue(opts.PermMode); ok {
+		curPerm = parsed
+	}
+	sess.PermissionMode.Set(normalizeChatPermissionMode(effAgent, curPerm))
+	if opts.PlanMode != nil {
+		sess.PlanMode.Set(*opts.PlanMode && chatAgentSupportsPlanMode(effAgent))
+	} else if !chatAgentSupportsPlanMode(effAgent) {
+		sess.PlanMode.Set(false)
+	}
 	sh.bindChatSessionCallbacks(sess)
-	if sh.wb.ade.DaemonConnected() && len(sess.Models.Peek()) == 0 && !sess.ModelsLoading.Peek() {
+	if !opts.SkipProbe && sh.wb.ade.DaemonConnected() && sh.chatModelsNeedFetch(sess, sess.AgentID.Peek()) {
 		sh.fetchChatModelsAsync(sess, sess.AgentID.Peek(), false, false)
 	}
 	return sess
@@ -1305,10 +1447,21 @@ func (sh *Shell) applySettingsToChatSession(sess *chatui.SessionState, st config
 		sess.AgentID.Set(agent)
 		sess.AgentLabel.Set(chatui.AgentDisplayName(agent))
 	}
+	effAgent := sh.effectiveChatAgent(sess)
+	sess.PermissionMode.Set(normalizeChatPermissionMode(effAgent, sess.PermissionMode.Peek()))
+	if !chatAgentSupportsPlanMode(effAgent) {
+		sess.PlanMode.Set(false)
+	}
 }
 
 func (sh *Shell) syncChatSessionsFromSettings(st config.Settings) {
-	if sh.wb == nil || sh.wb.ade == nil {
+	if sh.wb == nil {
+		return
+	}
+	if sh.wb.projectsState != nil && sh.wb.projectsState.DefaultAgent != nil {
+		sh.wb.projectsState.DefaultAgent.Set(st.EffectiveChatDefaultAgent())
+	}
+	if sh.wb.ade == nil {
 		return
 	}
 	sh.wb.ade.ForEachChatSession(func(sess *chatui.SessionState) {
@@ -1378,8 +1531,7 @@ func (sh *Shell) openChatModelPicker(sess *chatui.SessionState) {
 	if curAgent == "" {
 		curAgent = chatui.CanonicalAgentID(sh.effectiveChatAgent(sess))
 	}
-	modelsAgent := chatui.CanonicalAgentID(sess.ModelsAgent.Peek())
-	if (curAgent != "" && modelsAgent != curAgent) || (len(sess.Models.Peek()) == 0 && !sess.ModelsLoading.Peek()) {
+	if sh.chatModelsNeedFetch(sess, curAgent) {
 		sh.fetchChatModelsAsync(sess, curAgent, false, true)
 	}
 }
@@ -1537,6 +1689,8 @@ func (sh *Shell) chatActionsFor(sess *chatui.SessionState, coverPaneID string) c
 			prevModelLabel := strings.TrimSpace(sess.ModelLabel.Peek())
 			prevEffort := strings.TrimSpace(sess.Effort.Peek())
 			prevFast := sess.FastMode.Peek()
+			prevPerm := sess.PermissionMode.Peek()
+			prevPlanMode := sess.PlanMode.Peek()
 			loadedAgent := chatui.CanonicalAgentID(sess.ModelsAgent.Peek())
 			nextAgent := chatui.CanonicalAgentID(agentID)
 			agentChanged := nextAgent != "" && nextAgent != prevAgent
@@ -1571,7 +1725,12 @@ func (sh *Shell) chatActionsFor(sess *chatui.SessionState, coverPaneID string) c
 			}
 			trimmedEffort := strings.TrimSpace(effort)
 			if agentChanged {
-				sh.bumpChatLocalOptGen(sess, "agent", "model", "effort", "fast")
+				nextPerm := normalizeChatPermissionMode(nextAgent, prevPerm)
+				nextPlanMode := prevPlanMode && chatAgentSupportsPlanMode(nextAgent)
+				sess.PermissionMode.Set(nextPerm)
+				sess.PlanMode.Set(nextPlanMode)
+				sh.bumpChatLocalOptGen(sess, "agent", "model", "effort", "fast", "perm", "plan_mode")
+				sh.syncOpenChatsToSidebar()
 			} else {
 				var changed []string
 				if trimmedModel != prevModel {
@@ -1596,7 +1755,7 @@ func (sh *Shell) chatActionsFor(sess *chatui.SessionState, coverPaneID string) c
 				sess.Notice.Set("")
 				sh.fetchChatModelsAsync(sess, nextAgent, false, true)
 				sh.syncChatSessionAgentAsync(
-					sess, prevAgent, prevModel, prevModelLabel, prevEffort, prevFast,
+					sess, prevAgent, prevModel, prevModelLabel, prevEffort, prevFast, prevPerm, prevPlanMode,
 					nextAgent, trimmedModel, trimmedEffort, effectiveFast,
 				)
 				return
@@ -2708,13 +2867,32 @@ func (sh *Shell) forkChatFromRow(src *chatui.SessionState, rowID string) {
 		forkTitle += forkSuffix
 	}
 	var srcTabID string
+	var srcEntry chatTabEntry
 	if sh.chatTabs != nil {
 		for _, entry := range sh.chatTabs.Peek() {
 			if entry.SessionID == src.SessionID {
 				srcTabID = entry.ID
+				srcEntry = entry
 				break
 			}
 		}
+	}
+
+	srcAgent := chatui.CanonicalAgentID(src.AgentID.Peek())
+	srcModel := strings.TrimSpace(src.ModelID.Peek())
+	srcModelLabel := strings.TrimSpace(src.ModelLabel.Peek())
+	srcEffort := strings.TrimSpace(src.Effort.Peek())
+	srcFast := src.FastMode.Peek()
+	srcPerm := src.PermissionMode.Peek()
+	srcPlan := src.PlanMode.Peek()
+	forkOpts := chatOpenOptions{
+		AgentID:    srcAgent,
+		ModelID:    srcModel,
+		ModelLabel: srcModelLabel,
+		Effort:     srcEffort,
+		FastMode:   &srcFast,
+		PermMode:   string(srcPerm),
+		PlanMode:   &srcPlan,
 	}
 
 	var newTabID string
@@ -2726,7 +2904,7 @@ func (sh *Shell) forkChatFromRow(src *chatui.SessionState, rowID string) {
 		} else if bot, _ := sh.lookupBotChatNode(botID, ""); bot != nil && strings.TrimSpace(bot.Name) != "" {
 			botForkTitle = strings.TrimPrefix(botForkTitle, strings.TrimSpace(bot.Name)+" · ")
 		}
-		newChatID := fmt.Sprintf("fork-%x-%d", time.Now().UnixNano()&0xffff, sh.chatSeq.Add(1))
+		newChatID := newDesktopChatSessionID("fork")
 		newTabID = sh.openBotChatTab(botID, newChatID, botForkTitle, true, false)
 		if newTabID != "" {
 			botFork = &botForkTarget{
@@ -2737,7 +2915,26 @@ func (sh *Shell) forkChatFromRow(src *chatui.SessionState, rowID string) {
 			}
 		}
 	} else {
-		newTabID = sh.OpenChatTab(forkTitle)
+		binding, hasBinding := sh.chatSessionBinding(src.SessionID)
+		if !hasBinding && (srcEntry.WorkspaceID != "" || srcEntry.ProjectID != "" || srcEntry.EnvID != "" || srcEntry.WorkspaceDir != "") {
+			binding = tabWorkspaceBinding{
+				ProjectID:    srcEntry.ProjectID,
+				WorkspaceID:  srcEntry.WorkspaceID,
+				EnvID:        srcEntry.EnvID,
+				WorkspaceDir: srcEntry.WorkspaceDir,
+			}
+			hasBinding = true
+		}
+		if hasBinding && (binding.WorkspaceID != "" || binding.ProjectID != "") {
+			proj, ws, env := sh.resolveBindingTarget(binding)
+			newTabID = sh.openBoundChatTabWithOptions(newDesktopChatSessionID("chat"), forkTitle, proj, ws, env, forkOpts, false)
+		} else {
+			if hasBinding && (binding.EnvID != "" || binding.WorkspaceDir != "") {
+				cp := binding
+				forkOpts.Binding = &cp
+			}
+			newTabID = sh.openChatTabWithOptions(forkTitle, forkOpts)
+		}
 	}
 	if newTabID == "" {
 		return
@@ -2746,31 +2943,17 @@ func (sh *Shell) forkChatFromRow(src *chatui.SessionState, rowID string) {
 	if dst == nil {
 		return
 	}
-	if binding, ok := sh.chatSessionBinding(src.SessionID); ok {
-		sh.setChatSessionBinding(dst.SessionID, binding)
-		if sh.chatTabs != nil {
-			entries := slices.Clone(sh.chatTabs.Peek())
-			for i := range entries {
-				if entries[i].ID == newTabID {
-					entries[i].ProjectID = binding.ProjectID
-					entries[i].WorkspaceID = binding.WorkspaceID
-					entries[i].EnvID = binding.EnvID
-					entries[i].WorkspaceDir = binding.WorkspaceDir
-					break
-				}
-			}
-			sh.chatTabs.Set(entries)
-		}
-	}
 	dst.IsBotSession = src.IsBotSession
-	dst.AgentID.Set(chatui.CanonicalAgentID(src.AgentID.Peek()))
-	dst.AgentLabel.Set(src.AgentLabel.Peek())
-	dst.ModelID.Set(src.ModelID.Peek())
-	dst.ModelLabel.Set(src.ModelLabel.Peek())
-	dst.Effort.Set(src.Effort.Peek())
-	dst.FastMode.Set(src.FastMode.Peek())
-	dst.PermissionMode.Set(src.PermissionMode.Peek())
-	dst.PlanMode.Set(src.PlanMode.Peek())
+	if botFork != nil {
+		dst.AgentID.Set(srcAgent)
+		dst.AgentLabel.Set(src.AgentLabel.Peek())
+		dst.ModelID.Set(srcModel)
+		dst.ModelLabel.Set(firstNonEmptyString(srcModelLabel, srcModel))
+		dst.Effort.Set(srcEffort)
+		dst.FastMode.Set(srcFast)
+		dst.PermissionMode.Set(normalizeChatPermissionMode(sh.effectiveChatAgent(dst), srcPerm))
+		dst.PlanMode.Set(srcPlan && chatAgentSupportsPlanMode(sh.effectiveChatAgent(dst)))
+	}
 	sh.bumpChatLocalOptGen(dst, "agent", "model", "effort", "fast", "perm", "plan_mode")
 
 	for _, row := range src.Rows.Peek() {
@@ -2902,6 +3085,9 @@ func (sh *Shell) forkChatSessionDaemonAsync(
 			updateParams["title"] = title
 		}
 		_ = client.Call(ctx, rpcv1.MethodChatSessionUpdate, updateParams, nil)
+		if binding, ok := sh.chatSessionBinding(dst.SessionID); ok && binding.WorkspaceID != "" {
+			sh.scheduleProjectsCatalogRefresh()
+		}
 	}()
 }
 
