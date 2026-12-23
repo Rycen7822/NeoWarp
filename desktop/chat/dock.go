@@ -3025,7 +3025,7 @@ func renderModelPickerPopover(
 							Text:  effDisplay,
 							Style: s.Of(dynCT.sansStyle(dynCT.CaptionSize, s.Medium), s.TextColor(dynCT.StrongInk)),
 						},
-					}).Style(s.NoWrap(true), s.MinWidth(84), s.NoShrink(true))
+					}).Style(s.NoWrap(true), s.MinWidth(100), s.NoShrink(true))
 				})
 				renderEffortSlider(dynCT, efforts, state.Effort, spec.defaultEff, func(level string) {
 					if strings.TrimSpace(state.Effort.Peek()) == level {

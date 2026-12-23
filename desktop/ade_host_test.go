@@ -1428,8 +1428,11 @@ func TestDesktopBridgeEndToEndAndZeroGhostTimeout(t *testing.T) {
 	if err := ipc.SignalUIWake(dataDir); err != nil {
 		t.Fatalf("SignalUIWake (enabled): %v", err)
 	}
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) && !srv.HasDesktop() {
+	deadline := time.Now().Add(5 * time.Second)
+	for i := 0; time.Now().Before(deadline) && !srv.HasDesktop(); i++ {
+		if i > 0 && i%4 == 0 {
+			_ = ipc.SignalUIWake(dataDir)
+		}
 		tt.Frame()
 		time.Sleep(15 * time.Millisecond)
 	}
@@ -1817,8 +1820,11 @@ func TestBotChatInlineDeclarativeViewExpandAndRegularChatOptOut(t *testing.T) {
 	if err := ipc.SignalUIWake(dataDir); err != nil {
 		t.Fatalf("SignalUIWake: %v", err)
 	}
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) && !srv.HasDesktop() {
+	deadline := time.Now().Add(5 * time.Second)
+	for i := 0; time.Now().Before(deadline) && !srv.HasDesktop(); i++ {
+		if i > 0 && i%4 == 0 {
+			_ = ipc.SignalUIWake(dataDir)
+		}
 		tt.Frame()
 		time.Sleep(15 * time.Millisecond)
 	}

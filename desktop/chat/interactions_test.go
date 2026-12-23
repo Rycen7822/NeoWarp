@@ -814,7 +814,7 @@ func TestChatPopoversDismissFindAutoFocusPickerAndLightContrast(t *testing.T) {
 	if err := tt.Focus("Message input"); err != nil {
 		t.Fatalf("focus composer before Ctrl+F: %v", err)
 	}
-	tt.Key(ui.Ctrl, ui.KeyF)
+	tt.Key(ui.Cmd, ui.KeyF)
 	tt.Frame()
 	if !state.Find.Open.Peek() {
 		t.Fatal("expected Ctrl+F to open find bar")
@@ -1056,14 +1056,19 @@ func TestChatM2ReasoningEffortSliderSendAndHoverIgnore(t *testing.T) {
 	span := sr.W - 2*padX
 	assertThumbFrac := func(label string, wantFrac float32) {
 		t.Helper()
-		img := tt.Image()
-		gotX, found := findEffortThumbCenterX(img, sr)
-		if !found {
-			t.Fatalf("%s: could not locate rendered effort slider thumb in rect %+v", label, sr)
+		curSR, foundRect := tt.Find("Reasoning effort")
+		if !foundRect {
+			t.Fatalf("%s: Reasoning effort slider missing", label)
 		}
-		wantX := sr.X + padX + span*wantFrac
+		curSpan := curSR.W - 2*padX
+		img := tt.Image()
+		gotX, found := findEffortThumbCenterX(img, curSR)
+		if !found {
+			t.Fatalf("%s: could not locate rendered effort slider thumb in rect %+v", label, curSR)
+		}
+		wantX := curSR.X + padX + curSpan*wantFrac
 		if diff := math.Abs(float64(gotX - wantX)); diff > 4.0 {
-			t.Fatalf("%s: rendered thumb center X=%.1f, want %.1f (frac=%.2f, rect=%+v)", label, gotX, wantX, wantFrac, sr)
+			t.Fatalf("%s: rendered thumb center X=%.1f, want %.1f (frac=%.2f, rect=%+v)", label, gotX, wantX, wantFrac, curSR)
 		}
 	}
 	assertThumbFrac("initial high", 2.0/3.0)
@@ -1284,7 +1289,7 @@ func TestSolidBotHeaderLightboxOrderAndNarrowNoOverlap(t *testing.T) {
 	if err := tt.Focus("Native chat view"); err != nil {
 		t.Fatalf("focus Native chat view root: %v", err)
 	}
-	tt.Key(ui.Ctrl, ui.KeyF)
+	tt.Key(ui.Cmd, ui.KeyF)
 	tt.Frame()
 	if !state.Find.Open.Peek() {
 		t.Fatal("Ctrl+F on ChatView root must open FindBar")
@@ -2115,7 +2120,7 @@ func TestRailWorkRunAlignmentOutlineMemoAndTurnDiffStability(t *testing.T) {
 		t.Fatalf("ActiveOutlineID = %q, want u-3", got)
 	}
 	tt.Focus("Native chat view")
-	tt.Key(ui.Ctrl, ui.KeyF)
+	tt.Key(ui.Cmd, ui.KeyF)
 	tt.Frame()
 	if got := state.Find.AnchorRowID.Peek(); !strings.HasSuffix(got, "-3") {
 		t.Fatalf("Find AnchorRowID = %q, want turn-3 row", got)
@@ -3073,11 +3078,13 @@ func TestFindBarReopenRefreshesStaleAndCancelledResults(t *testing.T) {
 
 		state.ToggleFind(true)
 		tt.Frame()
-		for range 10 {
-			if state.Find.Result.Peek().Total == 1 {
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			if got := state.Find.Result.Peek(); got.Total == 1 && got.Phase == "complete" {
 				break
 			}
-			tt.Advance(10 * time.Millisecond)
+			tt.Frame()
+			time.Sleep(5 * time.Millisecond)
 		}
 		if got := state.Find.Result.Peek(); got.Total != 1 || got.Phase != "complete" {
 			t.Fatalf("expected cancelled Phase 2 find to recover on reopen, got %+v", got)
@@ -3190,7 +3197,7 @@ func TestFindBarCtrlFRefocusesWhenAlreadyOpen(t *testing.T) {
 	}
 	tt.Frame()
 
-	tt.Key(ui.Ctrl, ui.KeyF)
+	tt.Key(ui.Cmd, ui.KeyF)
 	tt.Frame()
 	tt.Type("hello")
 	tt.Frame()
@@ -3463,7 +3470,7 @@ func TestModalOverlayKeyboardIsolationAndEscapeDismissal(t *testing.T) {
 		state.OpenSubagent("w1")
 		tt.Frame()
 
-		tt.Key(ui.Ctrl, ui.KeyF)
+		tt.Key(ui.Cmd, ui.KeyF)
 		tt.Frame()
 		tt.Type("abc")
 		tt.Frame()
@@ -3506,7 +3513,7 @@ func TestModalOverlayKeyboardIsolationAndEscapeDismissal(t *testing.T) {
 		}, 0)
 		tt.Frame()
 
-		tt.Key(ui.Ctrl, ui.KeyF)
+		tt.Key(ui.Cmd, ui.KeyF)
 		tt.Frame()
 		if state.Find.Open.Peek() {
 			t.Fatal("expected Ctrl+F blocked while Lightbox is open")
@@ -3854,7 +3861,7 @@ func TestOverlayEscapeLayeringAndFocusPreservation(t *testing.T) {
 		if err := tt.Focus("Native chat view"); err != nil {
 			t.Fatalf("focus root: %v", err)
 		}
-		tt.Key(ui.Ctrl, ui.KeyF)
+		tt.Key(ui.Cmd, ui.KeyF)
 		tt.Frame()
 		if !state.Find.Open.Peek() {
 			t.Fatal("expected Ctrl+F to open Find")
@@ -3866,7 +3873,7 @@ func TestOverlayEscapeLayeringAndFocusPreservation(t *testing.T) {
 			t.Fatal("expected Escape to close Find")
 		}
 
-		tt.Key(ui.Ctrl, ui.KeyF)
+		tt.Key(ui.Cmd, ui.KeyF)
 		tt.Frame()
 		if !state.Find.Open.Peek() {
 			t.Fatal("expected second Ctrl+F to reopen Find without clicking pane")

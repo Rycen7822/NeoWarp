@@ -1577,14 +1577,16 @@ func TestBotD2FullWiringToolsSchedulesUpNextSkillsMemoryAndCLIHome(t *testing.T)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
+	dataDir := t.TempDir()
 	adp := &fakeChatAdapter{}
 	d, err := newDaemonWithOptions(
 		ctx,
-		Config{Stdio: true, DataDir: t.TempDir(), IdleTimeout: 0},
+		Config{Stdio: true, DataDir: dataDir, IdleTimeout: 0},
 		slog.New(slog.NewTextHandler(io.Discard, nil)),
 		cancel,
 		daemonOptions{
 			EnableLiveAdapters: true,
+			RelayConfig:        &relay.RelayConfig{Store: relay.NewCredentialStore(dataDir, testAGUIMemSealer{})},
 			AdapterFactory: func(_ string) (adapters.Adapter, error) {
 				return adp, nil
 			},

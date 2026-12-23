@@ -3068,6 +3068,12 @@ func TestChatWiringC3_DockHandoffRollbacksAndNeedsAttentionWorkers(t *testing.T)
 		t.Fatalf("click Agent claude: %v", err)
 	}
 	tt.Frame()
+	if !waitUntilFrame(tt, 2*time.Second, func() bool {
+		_, ok := tt.Find("Model Claude Sonnet 4")
+		return ok
+	}) {
+		t.Fatalf("Claude model choice did not appear after selecting Agent claude; texts=%v", tt.Texts())
+	}
 	if err := tt.Click("Model Claude Sonnet 4"); err != nil {
 		t.Fatalf("click Model Claude Sonnet 4: %v", err)
 	}

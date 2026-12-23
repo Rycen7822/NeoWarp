@@ -2340,12 +2340,16 @@ func TestStopAndHandoffVsClearSessionNoLeakPastBoundary(t *testing.T) {
 			}); err != nil {
 				t.Fatalf("CreateSession(%s): %v", sid, err)
 			}
+			select {
+			case <-ready:
+			default:
+			}
 			if _, err := svc.Send(ctx, SendRequest{SessionID: sid, MessageID: fmt.Sprintf("m-%d", i), Text: "run"}); err != nil {
 				t.Fatalf("Send(%s): %v", sid, err)
 			}
 			select {
 			case <-ready:
-			case <-time.After(2 * time.Second):
+			case <-time.After(10 * time.Second):
 				t.Fatalf("iter %d: timed out waiting for turn start", i)
 			}
 

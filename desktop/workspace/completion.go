@@ -992,7 +992,7 @@ func completeSSHHosts(prefix string, ctx warpCompletionContext) []WarpCompletion
 }
 
 func completeFilesystemItems(rawTok string, ctx warpCompletionContext, dirsOnly bool) []WarpCompletionItem {
-	isWSL := ctx.Spec.Host == terminal.HostWSL || strings.HasPrefix(strings.TrimSpace(ctx.CWD), "/")
+	isWSL := ctx.Spec.Host == terminal.HostWSL || (runtime.GOOS == "windows" && strings.HasPrefix(strings.TrimSpace(ctx.CWD), "/"))
 	sep := string(filepath.Separator)
 	if isWSL {
 		sep = "/"
