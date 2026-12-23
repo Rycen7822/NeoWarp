@@ -4685,3 +4685,39 @@ func TestPiSlashPickerHidesPlanUsesSkillPrefixAndAppliesLiveCommands(t *testing.
 		t.Fatalf("applyLiveSlashCommands did not refresh open slash picker: got %+v", got)
 	}
 }
+
+func TestAntigravityCommandToolSummaryRenderingAndActivityLabel(t *testing.T) {
+	item := journal.WireItem{
+		ItemID:         "tc-agy-1",
+		Kind:           journal.ItemKindToolCall,
+		ToolName:       "run_command",
+		LifecycleState: "running",
+		RawInput: json.RawMessage(
+			`{"command":"rg -n SvgText desktop/","toolSummary":"Search declarative SVG implementation"}`,
+		),
+	}
+	blk, ok := buildWireToolBlock(item)
+	if !ok {
+		t.Fatal("buildWireToolBlock returned false")
+	}
+	if blk.Summary != "Search declarative SVG implementation" {
+		t.Fatalf("blk.Summary = %q, want toolSummary", blk.Summary)
+	}
+	if blk.Command != "rg -n SvgText desktop/" {
+		t.Fatalf("blk.Command = %q, want full command preserved for drawer", blk.Command)
+	}
+
+	sh, err := NewShell(ShellConfig{DataDir: t.TempDir(), TerminalDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	lbl := sh.ADE().wireActivityLabel(journal.WireEvent{
+		TurnRunning: true,
+		Items:       []journal.WireItem{item},
+	})
+	if lbl != "Search declarative SVG implementation" {
+		t.Fatalf("wireActivityLabel = %q, want toolSummary", lbl)
+	}
+}

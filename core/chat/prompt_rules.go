@@ -384,7 +384,9 @@ func buildPromptFromInboundRequest(sessionID, epoch, turnID, projectKey string, 
 		Title:         firstNonEmpty(firstNonEmptyString(body, "title", "header"), firstNonEmptyString(tc, "title"), toolName),
 		Summary: firstNonEmpty(
 			firstNonEmptyString(body, "summary", "message", "reason", "decision_reason", "description"),
-			firstNonEmptyString(inMap, "description", "prompt"), warn,
+			firstNonEmptyString(inMap, "toolSummary", "tool_summary", "ToolSummary", "description", "prompt"),
+			firstNonEmptyString(fieldAs[map[string]any](tc, "rawInput"), "toolSummary", "tool_summary", "ToolSummary", "description"),
+			warn,
 		),
 		CommandPreview: firstNonEmpty(
 			firstNonEmptyString(body, "command_preview", "command", "cmd"),

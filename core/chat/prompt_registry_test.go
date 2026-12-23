@@ -2269,4 +2269,16 @@ func TestPiExtensionPromptRulesInputEditorAndConfirmNonAutoApprove(t *testing.T)
 	if cfmPrompt.Kind != PromptKindApproval || !cfmPrompt.RequiresUserInteraction || cfmPrompt.CanAutoApprove() {
 		t.Fatalf("Pi confirm dialog must never auto-approve under full-access, got %+v", cfmPrompt)
 	}
+
+	agyPrompt := buildPromptFromInboundRequest("s1", "e1", "t1", "/ws", adapters.InboundRequest{
+		RequestID: "r-agy",
+		Kind:      "permission",
+		Method:    "session/request_permission",
+		Payload: json.RawMessage(
+			`{"toolCall":{"toolCallId":"tc1","kind":"execute","title":"rg foo","rawInput":{"CommandLine":"rg foo","toolSummary":"Search foo"}}}`,
+		),
+	})
+	if agyPrompt.Summary != "Search foo" || agyPrompt.CommandPreview != "rg foo" {
+		t.Fatalf("agy permission prompt summary/command mismatch: %+v", agyPrompt)
+	}
 }

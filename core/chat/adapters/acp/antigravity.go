@@ -48,6 +48,8 @@ var (
 		"TargetContent":      "old_string",
 		"ReplacementContent": "new_string",
 		"ReplacementChunks":  "edits",
+		"ToolSummary":        "toolSummary",
+		"tool_summary":       "toolSummary",
 	}
 	agyEditEntryAliases = map[string]string{
 		"Target":             "old_string",
@@ -218,10 +220,14 @@ func NormalizeAntigravityToolUpdate(rawInput, rawOutput json.RawMessage) (json.R
 	if len(rawInput) > 0 && json.Unmarshal(rawInput, &inMap) == nil && inMap != nil {
 		cmd := firstString(inMap, "CommandLine", "command_line", "commandLine")
 		cwd := firstString(inMap, "Cwd", "WorkingDirectory", "working_dir", "workingDir", "cwd")
+		summary := firstString(inMap, "toolSummary", "tool_summary", "ToolSummary")
 		if cmd != "" {
 			norm := map[string]any{"command": cmd}
 			if cwd != "" {
 				norm["cwd"] = cwd
+			}
+			if summary != "" {
+				norm["toolSummary"] = summary
 			}
 			if b, err := json.Marshal(norm); err == nil {
 				outIn = b

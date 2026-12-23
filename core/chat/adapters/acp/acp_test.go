@@ -66,14 +66,23 @@ func TestAntigravityLaunchSpecEscapeNormalizeModelFoldAndRegistry(t *testing.T) 
 	}
 
 	normIn, normOut := NormalizeAntigravityToolUpdate(
-		json.RawMessage(`{"CommandLine":"git status","WorkingDirectory":"D:\\repo"}`),
+		json.RawMessage(`{"CommandLine":"git status","WorkingDirectory":"D:\\repo","toolSummary":"Git status check"}`),
 		json.RawMessage(`{"combinedOutput":"clean","exit_code":0}`),
 	)
-	if !strings.Contains(string(normIn), `"command":"git status"`) || !strings.Contains(string(normIn), `"cwd":"D:\\repo"`) {
+	if !strings.Contains(string(normIn), `"command":"git status"`) ||
+		!strings.Contains(string(normIn), `"cwd":"D:\\repo"`) ||
+		!strings.Contains(string(normIn), `"toolSummary":"Git status check"`) {
 		t.Fatalf("unexpected normalized input: %s", string(normIn))
 	}
 	if !strings.Contains(string(normOut), `"stdout":"clean"`) || !strings.Contains(string(normOut), `"exitCode":0`) {
 		t.Fatalf("unexpected normalized output: %s", string(normOut))
+	}
+	normAliasIn, _ := NormalizeAntigravityToolUpdate(
+		json.RawMessage(`{"Query":"openui","ToolSummary":"Search OpenUI"}`),
+		nil,
+	)
+	if !strings.Contains(string(normAliasIn), `"query":"openui"`) || !strings.Contains(string(normAliasIn), `"toolSummary":"Search OpenUI"`) {
+		t.Fatalf("unexpected aliased toolSummary input: %s", string(normAliasIn))
 	}
 
 	folded := FoldAntigravityModels([]RawModelEntry{

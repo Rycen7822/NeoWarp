@@ -344,7 +344,8 @@ func buildWireToolBlock(it journal.WireItem) (chatui.ToolBlock, bool) {
 			}
 			line = firstJSONInt(inMap, "line", "start_line", "StartLine")
 			summary = firstJSONString(
-				inMap, "description", "focus", "Focus", "toolSummary",
+				inMap, "toolSummary", "tool_summary", "ToolSummary",
+				"description", "focus", "Focus",
 				"title", "Title", "pattern", "Pattern", "query", "Query",
 				"url", "Url", "action", "Action", "prompt", "Prompt",
 			)
@@ -1312,7 +1313,7 @@ func (h *ADEHost) wireActivityLabel(ev journal.WireEvent) string {
 		it := ev.Items[i]
 		if it.Kind == journal.ItemKindToolCall {
 			if blk, ok := buildWireToolBlock(it); ok && blk.Status == chatui.ToolStatusRunning {
-				if lbl := firstNonEmptyString(blk.Path, blk.Command, blk.Name); lbl != "" {
+				if lbl := firstNonEmptyString(blk.Path, blk.Summary, blk.Command, blk.Name); lbl != "" {
 					return lbl
 				}
 			}
