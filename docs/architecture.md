@@ -56,3 +56,7 @@ tests/      Architecture guards (arch/), black-box integration suites (integrati
 - **`runtime/terminal`**: Shell integration scripts (`shell`, OSC 7/133), OpenSSH argv builder (`ssh`), and headless session manager/memory budgets/split tree (`session`).
 - **`runtime/wslbridge`**: Host/guest framed binary transport for WSL 2 operations.
 - **`platform/`**: `store` (SQLite WAL single-writer + read pool), `ipc` (Named Pipe / Unix socket / stdio NDJSON JSON-RPC), `config` (JSON settings/layout), `i18n` (EN/ZH catalogs), `pathguard` (containment/symlink/atomic write), `procutil` (OS job-object process-tree reaping & safe external open), `redact` (secret scrubbing), `diag` (crash minidump scrubbing), and `buildinfo` (release version ldflags leaf).
+
+## Engineering Invariants & ADRs
+
+Runtime, UI, session lifecycle, sidebar synchronization, and env-scoped model catalog invariants are documented in [docs/invariants.md](invariants.md) and [docs/adr/README.md](adr/README.md) (see [ADR 0006](adr/0006-native-chat-engine-invariants.md) for native chat engine and desktop UI invariants).

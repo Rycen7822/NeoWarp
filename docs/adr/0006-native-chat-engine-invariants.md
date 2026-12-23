@@ -44,8 +44,10 @@ browsers.
    - `ReconcileThreadGoal` withdraws a Thread Goal only on explicit provider
      rejection; timeout or `unknown` retains the goal pending reconciliation.
 
-4. **Fail-closed Path A ownership, `/fork`, and harness switching
-   (`core/chat/handoff/ownership.go`, `fork.go`, `harness_switch.go`)**
+4. **Fail-closed Path A ownership, `/fork`, truthful permissions, and
+   harness switching (`core/chat/handoff/ownership.go`, `fork.go`,
+   `harness_switch.go`, `core/chat/delivery/permission.go`,
+   `core/chat/journal/store.go`)**
    - Two-phase leases (`ReserveOwner` -> `ProveOwner`) bind fence tokens to
      PID + start-time identity (paralleling ADR 0003). Lease expiry alone
      never grants `VerdictExited`; `ReleaseOwner` clears `PossiblyWriting`
@@ -56,11 +58,24 @@ browsers.
    - `ExecuteFork` uses 3-tier fallback (`checkpoint -> tip -> portable`)
      with ancestor chaining and finished-turn boundary checks; `/btw` and
      `/side` drafts remain plain-text-only.
-   - `PrepareHarnessSwitch` requires no active turn, enforces non-widening
-     permissions, appends an idempotent `harnessSwitch` divider, and reverts
-     `A -> B -> A` to `A`'s original handle before acceptance; pending
-     handoff state clears via `CommitHarnessSwitch` only after the new CLI
-     accepts its first message.
+   - `chat_state.permission_mode` is explicitly persisted at `CreateSession`
+     via `InitialPermissionForProvider` (`pi` is always persisted as
+     `full-access`, never defaulted to `'ask'` and masked only on read).
+   - `PrepareHarnessSwitch` requires no active turn and distinguishes
+     populated vs. pristine sessions:
+     - Populated sessions (any active conversation item after
+       `context_boundary`, pending/accepted submission, active queue card,
+       or pending prompt) enforce fail-closed non-widening permissions,
+       append an idempotent `harnessSwitch` divider, and revert
+       `A -> B -> A` to `A`'s original handle before acceptance; pending
+       handoff state clears via `CommitHarnessSwitch` only after the new CLI
+       accepts its first message.
+     - Pristine sessions (0-turn or post-`/clear` empty) allow direct
+       `provider_kind` and `permission_mode` reconfiguration (including
+       switching into `pi`) without emitting a `harnessSwitch` divider or
+       setting `ContextRequired`.
+   - `agy` / `antigravity` canonicalization applies uniformly across live
+     adapters (`core/chat/live.go`), harness handoff, and catalog guards.
 
 5. **Non-destructive git checkpoints and 5-stage rewind
    (`core/chat/checkpoints/git_capture.go`, `git_restore.go`,
@@ -96,9 +111,9 @@ browsers.
      detection, a 2 MiB line cap, 40-message append batching, and Pi
      active-branch projection.
 
-8. **CLI adapter isolation and catalog probe admission
-   (`core/chat/adapters/acp/acp.go`, `codex/codex.go`,
-   `catalog/admission.go`)**
+8. **CLI adapter isolation, env-scoped model catalog, and probe admission
+   (`core/chat/adapters/acp/acp.go`, `codex/codex.go`, `pi/probe.go`,
+   `catalog/admission.go`, `catalog/types.go`, `catalog/service.go`)**
    - ACP `Initialize` disables client `fs` and `terminal` RPC capabilities
      so external CLIs cannot bypass host boundaries.
    - Codex spawns serialize per `CODEX_HOME` (`WithCodexHomeLock`) to avoid
@@ -107,6 +122,16 @@ browsers.
    - Catalog `Admission` acquires 2 per-account slots before 2 global
      startup slots and yields the global slot after `YieldAfter` so stalled
      accounts cannot starve sibling accounts.
+   - Model catalog scope keys (`<agent>` vs `wsl:<distro>::<agent>`) are
+     strictly env-scoped (`ListModels` falls back to `SessionID`'s persisted
+     binding when request env fields are omitted). Manual refresh uses
+     explicit `ForceRefresh` to bypass cache TTL without mutating
+     `input_stamp`. `agy` / `antigravity` canonicalization applies uniformly
+     across catalog guards (`KeepsRicherListing`, `ExpiresOnClock`), live
+     adapters, and handoff.
+   - Pi `enabledModels` marks `Preferred` entries for the default compact
+     picker list; active search queries (`query != ""`) always search across
+     the full env catalog and rank preferred matches first.
 
 9. **Zero-WebView shell and `!dev_automation` production guard
    (`desktop/mygo.go`, `shell.go`, `automation_prod.go`,
@@ -146,9 +171,31 @@ browsers.
       or overwrite each other, preserving chronological tool operation order
       without net-diff cancellation.
 
+12. **Desktop session identity, active-tab sidebar/Files reconciliation, and
+    env-scoped model freshness (`desktop/chat_host.go`, `chat_daemon.go`,
+    `projects_host.go`, `desktop/projects/state.go`, `desktop/chat/dock.go`)**
+    - All desktop-minted session IDs (`chat-*`, `split-chat-*`, `cover-*`)
+      use `crypto/rand` randomness rather than process-local counters so
+      restarts can never collide with or hijack persisted SQLite sessions.
+    - The active top-level tab (`Settings` / `Blank` / `Chat` / `Terminal`)
+      is the single source of truth for Projects sidebar selection and Files
+      sidebar host/root: unbound tabs clear all three active sidebar IDs
+      (`ActiveProjectID`, `ActiveWorkspaceID`, `ActiveChatSessionID`), and
+      unbound local terminals restore local Files host/root after WSL/SSH
+      tabs.
+    - Fresh unsent workspace chats appear immediately in Projects via a
+      key-stable open-tab draft overlay (`SetOpenChats`) deduplicated
+      against persisted `Catalog` rows (`agent:<wsID>:<sessID>`), and async
+      `ProjectCatalog` refreshes are generation-gated (`projectsCatalogSeq`).
+    - Chat open, fork, and rebind paths establish workspace/env bindings and
+      target agent/permission state before firing the first model probe, and
+      desktop model freshness keys on `(ModelsAgent, ModelsEnvID)`.
+
 ## Consequences
 
 - Chat crash recovery, ownership handoffs, and rewinds fail closed without
-  corrupting user worktrees or re-sending ambiguous turns.
-- Desktop UI surfaces stay strictly native, sandboxed, and resilient to
-  reactive remounts and asynchronous plugin updates.
+  corrupting user worktrees or re-sending ambiguous turns, while pristine
+  sessions reconfigure cleanly and restarts never collide on session IDs.
+- Desktop UI surfaces stay strictly native, sandboxed, env-scoped, and
+  resilient to reactive remounts, out-of-order catalog refreshes, and
+  asynchronous plugin updates.
