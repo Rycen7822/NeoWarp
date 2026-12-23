@@ -244,10 +244,9 @@ func (sh *Shell) renderWorkspaceBody(tokens kit.Tokens) {
 				mode := sh.mode.Get()
 				activeChat := sh.activeChatTab.Get()
 				activeBlank := sh.activeBlankTab.Get()
-				insp := sh.inspector.Get()
 				ui.Untrack(func() struct{} {
 					if activeBlank != "" {
-						if mode == ModeSplit && insp != PaneChat {
+						if mode == ModeSplit {
 							sh.renderMainSplit(tokens, func() { sh.renderBlankTabPane(tokens, activeBlank) })
 							return struct{}{}
 						}
@@ -255,7 +254,7 @@ func (sh *Shell) renderWorkspaceBody(tokens kit.Tokens) {
 						return struct{}{}
 					}
 					if activeChat != "" {
-						if mode == ModeSplit && insp != PaneChat {
+						if mode == ModeSplit {
 							sh.renderMainSplit(tokens, func() { sh.renderChatTabPane(tokens, activeChat) })
 							return struct{}{}
 						}

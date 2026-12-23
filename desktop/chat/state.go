@@ -508,8 +508,6 @@ type ChatActions interface {
 	LoadOlderHistory(cursor string, limit int)
 	OpenFile(path string, line int)
 	RunInTerminal(code, language string)
-	HandOff()
-	ContinueInTerminal()
 	SplitRight()
 	UpdateSettings(fontScale int, width ContentWidth)
 	SetPermissionMode(mode PermissionMode)
@@ -547,8 +545,6 @@ type CallbackActions struct {
 	OnLoadOlderHistory    func(cursor string, limit int)
 	OnOpenFile            func(path string, line int)
 	OnRunInTerminal       func(code, language string)
-	OnHandOff             func()
-	OnContinueInTerminal  func()
 	OnSplitRight          func()
 	OnUpdateSettings      func(fontScale int, width ContentWidth)
 	OnSetPermissionMode   func(PermissionMode)
@@ -609,18 +605,6 @@ func (a *CallbackActions) OpenFile(path string, line int) {
 func (a *CallbackActions) RunInTerminal(code, language string) {
 	if a != nil && a.OnRunInTerminal != nil {
 		a.OnRunInTerminal(code, language)
-	}
-}
-
-func (a *CallbackActions) HandOff() {
-	if a != nil && a.OnHandOff != nil {
-		a.OnHandOff()
-	}
-}
-
-func (a *CallbackActions) ContinueInTerminal() {
-	if a != nil && a.OnContinueInTerminal != nil {
-		a.OnContinueInTerminal()
 	}
 }
 

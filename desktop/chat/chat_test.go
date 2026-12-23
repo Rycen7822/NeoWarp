@@ -734,8 +734,8 @@ func TestRecoveryBannerQueueContextRingAndTerminalOverlay(t *testing.T) {
 	if !sentAll {
 		t.Fatal("expected SendAllQueued callback fired")
 	}
-	if err := tt.Click("Continue in terminal"); err != nil {
-		t.Fatalf("click Continue in terminal: %v", err)
+	if err := tt.Click("Close panel"); err != nil {
+		t.Fatalf("click Close panel: %v", err)
 	}
 	if !showedTerm {
 		t.Fatal("expected OnShowTerminal callback fired")

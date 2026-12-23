@@ -649,8 +649,8 @@ func (t *pathBCoverTarget) Act(ctx context.Context, raw json.RawMessage) (any, e
 		t.tester.Frame()
 		_ = t.tester.Focus("Message input")
 		t.tester.Frame()
-		if err := t.tester.Click("Continue in terminal"); err != nil {
-			return pathBReply{OK: false, Error: "click Continue in terminal: " + err.Error()}, nil
+		if err := t.tester.Click("Close panel"); err != nil {
+			return pathBReply{OK: false, Error: "click Close panel: " + err.Error()}, nil
 		}
 		t.tester.Frame()
 		t.tester.Type("xyz")

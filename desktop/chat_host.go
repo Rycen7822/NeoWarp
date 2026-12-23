@@ -312,7 +312,10 @@ func (sh *Shell) OpenSplitChat(title string) *chatui.SessionState {
 	if sess == nil {
 		return nil
 	}
-	sh.leaveActiveChatTab()
+	sh.settingsState.Active.Set(false)
+	if sh.ActiveChatTabID() == "" {
+		sh.leaveActiveChatTab()
+	}
 	sh.openInspectorPane(PaneChat)
 	sh.bumpTabs()
 	return sess
@@ -1551,22 +1554,12 @@ func (sh *Shell) chatActionsFor(sess *chatui.SessionState, coverPaneID string) c
 	var onSplitRight func()
 	if !isBot {
 		onSplitRight = func() {
-			sh.OpenSplitChat("")
-		}
-	}
-	var onContinueInTerminal func()
-	if !isBot {
-		onContinueInTerminal = func() {
-			if coverPaneID != "" {
-				sh.SetTerminalChatCover(coverPaneID, false)
-				sh.postUI(sh.focusActiveTerminal)
+			if sh.mode != nil && sh.mode.Peek() == ModeSplit &&
+				sh.inspector != nil && sh.inspector.Peek() == PaneChat {
+				sh.CloseSplitChat()
 				return
 			}
-			if sh.ActiveChatTabID() != "" {
-				sh.leaveActiveChatTab()
-				sh.bumpTabs()
-			}
-			sh.postUI(sh.focusActiveTerminal)
+			sh.OpenSplitChat("")
 		}
 	}
 	return &chatui.CallbackActions{
@@ -1611,8 +1604,7 @@ func (sh *Shell) chatActionsFor(sess *chatui.SessionState, coverPaneID string) c
 		OnRunInTerminal: func(code, _ string) {
 			sh.RunCommandInActivePane(code)
 		},
-		OnSplitRight:         onSplitRight,
-		OnContinueInTerminal: onContinueInTerminal,
+		OnSplitRight: onSplitRight,
 		OnUpdateSettings: func(fontScale int, width chatui.ContentWidth) {
 			sh.mutateChatSettings(func(st *config.Settings) {
 				st.ChatFontScale = chatui.ClampFontScale(fontScale)
@@ -1887,7 +1879,6 @@ func (sh *Shell) chatActionsFor(sess *chatui.SessionState, coverPaneID string) c
 			sh.handleBotOpenUIAction(sess, ev)
 		},
 		OnSwitchAgent: openAgentPicker,
-		OnHandOff:     openAgentPicker,
 	}
 }
 
@@ -3223,10 +3214,15 @@ func (sh *Shell) renderChatTabPane(tokens kit.Tokens, tabID string) {
 		return
 	}
 	sh.scheduleFlushPendingChatUI(sess)
+	splitActive := ui.NewMemo(func() bool {
+		return sh.mode != nil && sh.mode.Get() == ModeSplit &&
+			sh.inspector != nil && sh.inspector.Get() == PaneChat
+	})
 	chatui.ChatView(chatui.ChatViewProps{
-		Tokens:  tokens,
-		State:   sess,
-		Actions: sh.chatActionsFor(sess, ""),
+		Tokens:           tokens,
+		State:            sess,
+		Actions:          sh.chatActionsFor(sess, ""),
+		SplitRightActive: splitActive,
 	})
 }
 

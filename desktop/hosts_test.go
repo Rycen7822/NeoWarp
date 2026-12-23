@@ -1263,8 +1263,8 @@ func TestChatHostParitySendQueueSteerOptionsAttachmentsPickerAndShortcuts(t *tes
 			sh.chatSessionWorkspaceDir(botSess), botSess.PermissionMode.Peek())
 	}
 	botCB := sh.chatActionsFor(botSess, "").(*chatui.CallbackActions)
-	if botCB.OnSplitRight != nil || botCB.OnContinueInTerminal != nil {
-		t.Fatal("bot session must not wire OnSplitRight or OnContinueInTerminal")
+	if botCB.OnSplitRight != nil {
+		t.Fatal("bot session must not wire OnSplitRight")
 	}
 
 	origTermSize := sh.Settings().TerminalFont.Size
@@ -4513,12 +4513,12 @@ func TestChatWiringC6_StaleModelsAgentRefreshesOnSlashModelAndSwitchAgent(t *tes
 	sess.Models.Set(nil)
 	sess.ModelPickerOpen.Set(false)
 
-	actions.HandOff()
+	actions.SwitchAgent()
 	if !waitUntilFrame(tt, 2*time.Second, func() bool {
 		return countCodexRequests() > before && sess.ModelsAgent.Peek() == "codex" &&
 			!sess.ModelsLoading.Peek() && len(sess.Models.Peek()) == 1 && sess.Models.Peek()[0].ModelID == "gpt-5.4"
 	}) {
-		t.Fatalf("HandOff during cross-agent load did not refresh codex: open=%v agent=%q loading=%v models=%+v",
+		t.Fatalf("SwitchAgent during cross-agent load did not refresh codex: open=%v agent=%q loading=%v models=%+v",
 			sess.ModelPickerOpen.Peek(), sess.ModelsAgent.Peek(), sess.ModelsLoading.Peek(), sess.Models.Peek())
 	}
 }
@@ -5389,4 +5389,73 @@ func TestTransientAndLegacyPrunerNoticesRouteToBottomTrayNotTranscript(t *testin
 	if len(batch.trayNotices) != 1 || batch.trayNotices[0] != "pruner: context budget reached" {
 		t.Fatalf("expected legacy pruner notice extracted into trayNotices; got %+v", batch.trayNotices)
 	}
+}
+
+func TestChatHeaderSplitRightToggleAndCloseRestoreNormalChat(t *testing.T) {
+	loadGhosttyForTest(t)
+
+	sh, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		TerminalDir: t.TempDir(),
+		ConnFactory: pipeConnFactory,
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	tt := ui.NewTester(sh.View, 1280, 760)
+	defer tt.Close()
+	tt.Frame()
+
+	tabID := sh.OpenChatTab("Primary Chat")
+	if tabID == "" {
+		t.Fatal("OpenChatTab failed")
+	}
+	tt.Frame()
+
+	if _, ok := tt.Find("Hand off to agent"); ok {
+		t.Fatal("Chat header must not expose removed Hand off to agent button")
+	}
+	if _, ok := tt.Find("Continue in terminal"); ok {
+		t.Fatal("Chat header must not expose removed Continue in terminal button")
+	}
+	if err := tt.Click("Split Right"); err != nil {
+		t.Fatalf("click Split Right: %v", err)
+	}
+	tt.Frame()
+
+	if sh.ActiveChatTabID() != tabID {
+		t.Fatalf("Split Right must preserve active chat tab %q, got %q", tabID, sh.ActiveChatTabID())
+	}
+	if sh.Mode() != ModeSplit || sh.Inspector() != PaneChat || sh.SplitChatSession() == nil {
+		t.Fatalf("expected ModeSplit + PaneChat with split session; mode=%q insp=%q split=%v",
+			sh.Mode(), sh.Inspector(), sh.SplitChatSession() != nil)
+	}
+	if _, ok := tt.Find("Close panel"); !ok {
+		t.Fatal("expected Close panel button on right split chat pane")
+	}
+
+	if err := tt.Click("Split Right"); err != nil {
+		t.Fatalf("second click Split Right to restore: %v", err)
+	}
+	tt.Frame()
+	if sh.ActiveChatTabID() != tabID || sh.Mode() == ModeSplit || sh.SplitChatSession() != nil {
+		t.Fatalf("toggling Split Right off must restore normal chat tab %q; active=%q mode=%q split=%v",
+			tabID, sh.ActiveChatTabID(), sh.Mode(), sh.SplitChatSession() != nil)
+	}
+
+	if err := tt.Click("Split Right"); err != nil {
+		t.Fatalf("re-open Split Right: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Close panel"); err != nil {
+		t.Fatalf("click Close panel on split chat: %v", err)
+	}
+	tt.Frame()
+	if sh.ActiveChatTabID() != tabID || sh.Mode() == ModeSplit || sh.SplitChatSession() != nil {
+		t.Fatalf("Close panel on split chat must restore normal chat tab %q; active=%q mode=%q split=%v",
+			tabID, sh.ActiveChatTabID(), sh.Mode(), sh.SplitChatSession() != nil)
+	}
+	assertReactiveClean(t, tt)
 }

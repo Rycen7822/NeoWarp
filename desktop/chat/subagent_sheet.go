@@ -978,36 +978,6 @@ func RenderSubagentSheet(
 	})
 }
 
-type terminalCoverActions struct {
-	ChatActions
-	onShowTerminal func()
-}
-
-func (a *terminalCoverActions) ContinueInTerminal() {
-	if a.onShowTerminal != nil {
-		a.onShowTerminal()
-		return
-	}
-	if a.ChatActions != nil {
-		a.ChatActions.ContinueInTerminal()
-	}
-}
-
-func wrapTerminalCoverActions(actions ChatActions, onShowTerminal func()) ChatActions {
-	if onShowTerminal == nil {
-		return actions
-	}
-	if actions == nil {
-		return &CallbackActions{OnContinueInTerminal: onShowTerminal}
-	}
-	if cb, ok := actions.(*CallbackActions); ok {
-		cloned := *cb
-		cloned.OnContinueInTerminal = onShowTerminal
-		return &cloned
-	}
-	return &terminalCoverActions{ChatActions: actions, onShowTerminal: onShowTerminal}
-}
-
 type TerminalChatOverlayProps struct {
 	Tokens         kit.Tokens
 	State          *SessionState
@@ -1024,7 +994,6 @@ func TerminalChatOverlay(props TerminalChatOverlayProps) ui.Element {
 		scale = props.State.FontScale.Peek()
 	}
 	ct := resolveChatTokens(t, scale)
-	wrappedActions := wrapTerminalCoverActions(props.Actions, props.OnShowTerminal)
 
 	root := ui.Box().Role(ui.RoleRegion).Label("Terminal chat overlay").Style(
 		s.Width(s.Fill),
@@ -1035,7 +1004,8 @@ func TerminalChatOverlay(props TerminalChatOverlayProps) ui.Element {
 		ChatView(ChatViewProps{
 			Tokens:  t,
 			State:   props.State,
-			Actions: wrappedActions,
+			Actions: props.Actions,
+			OnClose: props.OnShowTerminal,
 		})
 	})
 	return root

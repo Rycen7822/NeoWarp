@@ -13,12 +13,13 @@ import (
 )
 
 type ChatViewProps struct {
-	Tokens       kit.Tokens
-	State        *SessionState
-	Actions      ChatActions
-	LoadImage    func(url string) (ui.ImageSource, error)
-	OnRowMounted func(id string)
-	OnClose      func()
+	Tokens           kit.Tokens
+	State            *SessionState
+	Actions          ChatActions
+	LoadImage        func(url string) (ui.ImageSource, error)
+	OnRowMounted     func(id string)
+	OnClose          func()
+	SplitRightActive ui.Reader[bool]
 }
 
 const (
@@ -295,7 +296,7 @@ func ChatView(props ChatViewProps) ui.Element {
 				return rootWidth.Get()
 			})
 			chatCol.Children(func() {
-				renderChatHeader(t, state, props.Actions, props.OnClose, chatColWidth)
+				renderChatHeader(t, state, props.Actions, props.OnClose, props.SplitRightActive, chatColWidth)
 
 				body := ui.Box().Style(
 					s.Width(s.Fill),
@@ -413,6 +414,7 @@ func renderChatHeader(
 	state *SessionState,
 	actions ChatActions,
 	onClose func(),
+	splitRightActive ui.Reader[bool],
 	containerWidth ui.Reader[float32],
 ) {
 	ct := resolveChatTokens(t, state.FontScale.Peek())
@@ -460,21 +462,31 @@ func renderChatHeader(
 					)
 				})
 			}
-			if chatActionAvailable(actions, func(cb *CallbackActions) bool { return cb.OnHandOff != nil }) {
-				chatGhostIconButton(ct, icons.Swap, "Hand off to agent", t.T(i18n.KeyChatHandOffToAgent), func() {
-					actions.HandOff()
-				})
-			}
 			ui.Show(notBot, func() {
-				if chatActionAvailable(actions, func(cb *CallbackActions) bool { return cb.OnContinueInTerminal != nil }) {
-					chatGhostIconButton(ct, icons.Terminal, "Continue in terminal", t.T(i18n.KeyCommonContinueInTerminal), func() {
-						actions.ContinueInTerminal()
-					})
-				}
 				if onClose == nil && chatActionAvailable(actions, func(cb *CallbackActions) bool { return cb.OnSplitRight != nil }) {
-					chatGhostIconButton(ct, icons.Split, "Split Right", t.T(i18n.KeySplitsVertical), func() {
-						actions.SplitRight()
-					})
+					splitBtn := chatGhostIconButton(
+						ct,
+						icons.Split,
+						"Split Right",
+						t.T(i18n.KeySplitsVertical),
+						func() {
+							actions.SplitRight()
+						},
+						s.Dynamic(func() s.Attr {
+							if splitRightActive != nil && splitRightActive.Get() {
+								return s.Of(s.Background(ct.HoverBG), s.TextColor(ct.StrongInk))
+							}
+							return s.Of()
+						}),
+					)
+					if splitRightActive != nil {
+						splitBtn.Tooltip(func() string {
+							if splitRightActive.Get() {
+								return t.T(i18n.KeyChatCloseSplitRight)
+							}
+							return t.T(i18n.KeySplitsVertical)
+						})
+					}
 				}
 			})
 

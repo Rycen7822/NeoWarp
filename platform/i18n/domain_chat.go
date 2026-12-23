@@ -69,7 +69,7 @@ const (
 	KeyChatFull                           Key = "chat.full"
 	KeyChatFullPaneWidth                  Key = "chat.full_pane_width"
 	KeyChatGoal                           Key = "chat.goal"
-	KeyChatHandOffToAgent                 Key = "chat.hand_off_to_agent"
+	KeyChatCloseSplitRight                Key = "chat.close_split_right"
 	KeyChatHideDetails                    Key = "chat.hide_details"
 	KeyChatImage                          Key = "chat.image"
 	KeyChatImagePreview                   Key = "chat.image_preview"
@@ -372,7 +372,7 @@ func init() {
 		KeyChatFull:                           {en: "Full", zh: "满宽"},
 		KeyChatFullPaneWidth:                  {en: "Full pane width", zh: "铺满面板宽度"},
 		KeyChatGoal:                           {en: "Goal", zh: "目标"},
-		KeyChatHandOffToAgent:                 {en: "Hand off to agent", zh: "转交给其他智能体"},
+		KeyChatCloseSplitRight:                {en: "Close split right", zh: "关闭右侧分屏"},
 		KeyChatHideDetails:                    {en: "Hide details", zh: "隐藏详情"},
 		KeyChatImage:                          {en: "Image", zh: "图片"},
 		KeyChatImagePreview:                   {en: "Image preview", zh: "图片预览"},

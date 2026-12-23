@@ -1839,15 +1839,15 @@ func TestChatAttachmentsUploadSendAndHandoffRPC(t *testing.T) {
 	}
 	mu.Unlock()
 
-	actions.HandOff()
+	actions.SwitchAgent()
 	if !sess.ModelPickerOpen.Peek() {
-		t.Fatal("expected HandOff to open ModelPickerOpen instead of blind agent cycle")
+		t.Fatal("expected SwitchAgent to open ModelPickerOpen instead of blind agent cycle")
 	}
 	mu.Lock()
 	blindCalled := handoffSessionID != ""
 	mu.Unlock()
 	if blindCalled {
-		t.Fatal("HandOff must not blindly fire chat.session.handoff before user picks an agent")
+		t.Fatal("SwitchAgent must not blindly fire chat.session.handoff before user picks an agent")
 	}
 	actions.SetModel("claude", "", "", false)
 	if !waitUntilFrame(tt, 3*time.Second, func() bool {

@@ -1220,9 +1220,7 @@ func TestSolidBotHeaderLightboxOrderAndNarrowNoOverlap(t *testing.T) {
 
 	lightboxRegisteredBeforeRow := false
 	actions := &CallbackActions{
-		OnHandOff:            func() {},
-		OnContinueInTerminal: func() {},
-		OnSplitRight:         func() {},
+		OnSplitRight: func() {},
 	}
 	tt := ui.NewTester(func() {
 		ChatView(ChatViewProps{
@@ -1261,8 +1259,8 @@ func TestSolidBotHeaderLightboxOrderAndNarrowNoOverlap(t *testing.T) {
 	if _, ok := tt.Find("Split Right"); ok {
 		t.Fatal("Bot chat header must hide duplicate Split Right toggle")
 	}
-	if _, ok := tt.Find("Hand off to agent"); !ok {
-		t.Fatal("Bot chat header must keep Hand off to agent")
+	if _, ok := tt.Find("Hand off to agent"); ok {
+		t.Fatal("Chat header must not render removed Hand off to agent button")
 	}
 	if _, ok := tt.Find("Chat settings"); !ok {
 		t.Fatal("Bot chat header must keep Chat settings")
@@ -2819,7 +2817,7 @@ func TestCanvasOpenUsesChatColumnWidthForRailAndHeader(t *testing.T) {
 		state.CanvasWidth.Set(420)
 		state.OpenCanvas("c1", "Preview", `root = Text("Hello")`)
 
-		actions := &CallbackActions{OnHandOff: func() {}}
+		actions := &CallbackActions{}
 		tt := ui.NewTester(func() {
 			ChatView(ChatViewProps{
 				Tokens:  testChatTokens(),

@@ -1125,8 +1125,8 @@ func TestShellNativeChatTabsSplitAndTerminalCover(t *testing.T) {
 	if _, ok := tt.Find("Terminal chat overlay"); !ok {
 		t.Fatal("expected TerminalChatOverlay rendered over terminal pane")
 	}
-	if _, ok := tt.Find("Continue in terminal"); !ok {
-		t.Fatal("expected unified chromeless header Continue in terminal button in TerminalChatOverlay")
+	if _, ok := tt.Find("Close panel"); !ok {
+		t.Fatal("expected unified chromeless header Close panel button in TerminalChatOverlay")
 	}
 
 	if !sh.handleTerminalKey(ui.Cmd|ui.Shift, ui.KeyJ) {
