@@ -432,13 +432,14 @@ func TestResolveLaunchWSLRoutingPathStrippingAndInvalidCWD(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolveLaunch WSL without CWD: %v", err)
 	}
-	if len(probeRes.Args) != 10 || probeRes.Args[6] != "neowarp-wsl" ||
-		probeRes.Args[7] != "pi" || probeRes.Args[8] != "--mode" || probeRes.Args[9] != "rpc" {
+	if len(probeRes.Args) != 12 || probeRes.Args[2] != "--cd" || probeRes.Args[3] != "~" ||
+		probeRes.Args[8] != "neowarp-wsl" || probeRes.Args[9] != "pi" ||
+		probeRes.Args[10] != "--mode" || probeRes.Args[11] != "rpc" {
 		t.Fatalf("unexpected WSL no-CWD args: %#v", probeRes.Args)
 	}
-	if strings.Contains(probeRes.Args[5], `cd "$1"`) ||
-		!strings.Contains(probeRes.Args[5], `/mnt/[A-Za-z]|/mnt/[A-Za-z]/*`) {
-		t.Fatalf("no-CWD WSL wrapper script unexpected: %q", probeRes.Args[5])
+	if strings.Contains(probeRes.Args[7], `cd "$1"`) ||
+		!strings.Contains(probeRes.Args[7], `/mnt/[A-Za-z]|/mnt/[A-Za-z]/*`) {
+		t.Fatalf("no-CWD WSL wrapper script unexpected: %q", probeRes.Args[7])
 	}
 
 	for _, badDir := range []string{`C:\repo`, `relative/path`, `\\wsl.localhost\Ubuntu\home\dev`} {
@@ -513,5 +514,36 @@ func TestResolveLaunchEnvPathPrependHostAndWSL(t *testing.T) {
 	}
 	if wslEnv, _ := EnvLookup(wslRes.Env, "WSLENV", true); !strings.Contains(wslEnv, EnvPathPrepend) || !strings.Contains(wslEnv, "VIRTUAL_ENV") {
 		t.Fatalf("WSLENV missing runtime vars: %q", wslEnv)
+	}
+
+	emptyCWDRes, err := resolveLaunch(LaunchSpec{
+		Program:   "pi",
+		Args:      []string{"--version"},
+		Dir:       "",
+		WSLDistro: "Ubuntu-24.04",
+		BaseEnv:   []string{`SystemRoot=C:\Windows`},
+	}, "windows", isFile, readFile)
+	if err != nil {
+		t.Fatalf("wsl empty cwd resolveLaunch: %v", err)
+	}
+	joinedEmpty := strings.Join(emptyCWDRes.Args, " ")
+	if !strings.Contains(joinedEmpty, "--cd ~ --exec") {
+		t.Fatalf("WSL empty cwd must pass --cd ~ to avoid /mnt/c/Windows, got args: %v", emptyCWDRes.Args)
+	}
+
+	ensureRes, err := resolveLaunch(LaunchSpec{
+		Program:   "pi",
+		Args:      []string{"--mode", "rpc"},
+		Dir:       "~/neowarp/bot/bot-abc",
+		EnsureDir: true,
+		WSLDistro: "Ubuntu-24.04",
+		BaseEnv:   []string{`SystemRoot=C:\Windows`},
+	}, "windows", isFile, readFile)
+	if err != nil {
+		t.Fatalf("wsl ensure dir resolveLaunch: %v", err)
+	}
+	joinedEnsure := strings.Join(ensureRes.Args, " ")
+	if !strings.Contains(joinedEnsure, `mkdir -p "$d"`) || !strings.Contains(joinedEnsure, "~/neowarp/bot/bot-abc") {
+		t.Fatalf("WSL ensure dir must expand ~ and mkdir -p: %v", ensureRes.Args)
 	}
 }

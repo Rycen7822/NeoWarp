@@ -303,8 +303,11 @@ func (a *shellDaemonBotActions) runCreateBot(
 		return
 	}
 
-	sessionWD := corebots.EffectiveWorkingDir(created.EnvID, created.WorkingDir, created.Folder)
+	sessionWD := corebots.EffectiveBotWorkingDir(created.EnvID, created.WorkingDir, created.ID, created.Folder)
 	if _, isWSL := corebots.ParseWSLDistro(created.EnvID); isWSL {
+		if strings.TrimSpace(created.WorkingDir) == "" && sessionWD != "" {
+			corebots.EnsureWSLBotWorkingDir(created.EnvID, sessionWD, corebots.RuntimeEnvDiscoveryOptions{})
+		}
 		if sessionWD == "" {
 			sessionWD = "."
 		}
@@ -1346,6 +1349,22 @@ func (a *shellDaemonBotActions) BrowseFolder(title string, onPicked func(path st
 	}()
 }
 
+func (a *shellDaemonBotActions) CopyText(text, label string) {
+	if a.sh == nil {
+		return
+	}
+	clean := strings.TrimSpace(text)
+	if clean == "" {
+		return
+	}
+	a.sh.copyToClipboard(clean)
+	lbl := strings.TrimSpace(label)
+	if lbl == "" {
+		lbl = clean
+	}
+	a.notifyBot(a.sh.Tf(i18n.KeyBotsCopiedLabel, lbl), kit.ToastInfo)
+}
+
 func (a *shellDaemonBotActions) OpenNeed(row botsui.NeedRow) {
 	if !a.ready() {
 		return
@@ -2336,6 +2355,7 @@ func buildBotSettingsData(b rpcv1.BotRecord, details daemonBotDetails) botsui.Bo
 	}
 	out := botsui.BotSettingsData{
 		BotID:                b.ID,
+		Folder:               b.Folder,
 		Name:                 b.Name,
 		Agent:                b.Agent,
 		Model:                b.Model,

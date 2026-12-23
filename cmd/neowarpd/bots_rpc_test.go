@@ -2780,4 +2780,39 @@ func TestDaemonBotWorkEnvLaunchWSLAndUpdateRestartsSession(t *testing.T) {
 	if secondCfg.Env["VIRTUAL_ENV"] != venvDir {
 		t.Fatalf("restarted VIRTUAL_ENV = %q, want %q", secondCfg.Env["VIRTUAL_ENV"], venvDir)
 	}
+
+	wslEnv := "wsl:NonexistentDistro999"
+	emptyWD := ""
+	emptyRT := ""
+	if err := cli.Call(ctx, rpcv1.MethodBotUpdate, rpcv1.BotUpdateParams{
+		BotID:      bot.ID,
+		EnvID:      &wslEnv,
+		WorkingDir: &emptyWD,
+		RuntimeEnv: &emptyRT,
+	}, &bot); err != nil {
+		t.Fatalf("bot.update(wsl-default): %v", err)
+	}
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionSend, map[string]any{
+		"session_id": sess.SessionID,
+		"message_id": "m-wsl-default-3",
+		"text":       "check default wsl bot dir",
+	}, nil); err != nil {
+		t.Fatalf("chat.session.send(3): %v", err)
+	}
+	waitUntil(t, 3*time.Second, "default WSL bot dir session opened", func() bool {
+		adp.mu.Lock()
+		defer adp.mu.Unlock()
+		return len(adp.configs) >= 3
+	})
+	adp.mu.Lock()
+	thirdCfg := adp.configs[2]
+	adp.mu.Unlock()
+	wantSuffix := "/neowarp/bot/" + bot.ID
+	if thirdCfg.WSLDistro != "NonexistentDistro999" || !strings.HasSuffix(thirdCfg.CWD, wantSuffix) || !thirdCfg.EnsureCWD {
+		t.Fatalf("default WSL launch = (distro=%q cwd=%q ensure=%v), want suffix %q + ensure=true",
+			thirdCfg.WSLDistro, thirdCfg.CWD, thirdCfg.EnsureCWD, wantSuffix)
+	}
+	if !strings.Contains(thirdCfg.Instructions, bot.ID) || !strings.Contains(thirdCfg.Instructions, thirdCfg.CWD) {
+		t.Fatalf("default WSL preamble must state bot ID and working dir, got: %s", thirdCfg.Instructions)
+	}
 }

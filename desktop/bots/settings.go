@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	corebots "github.com/Rycen7822/NeoWarp/core/bots"
 	chatui "github.com/Rycen7822/NeoWarp/desktop/chat"
 	"github.com/Rycen7822/NeoWarp/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/desktop/kit"
@@ -291,6 +292,7 @@ func isSettingsFailureNotice(kind, notice string) bool {
 
 func botSettingsScalarEqual(a, b BotSettingsData) bool {
 	return a.BotID == b.BotID &&
+		a.Folder == b.Folder &&
 		a.Name == b.Name &&
 		a.Agent == b.Agent &&
 		a.Model == b.Model &&
@@ -434,6 +436,42 @@ func settingsGroupCard(t kit.Tokens, heading string, content func()) {
 	})
 }
 
+func settingsCopyInfoRow(
+	t kit.Tokens,
+	mod *Module,
+	title, value, copyA11y string,
+	isLast bool,
+) {
+	p := t.Palette
+	subSize := max(kit.CompactFontSize(t.UIFont)-1, kit.MicroFontMinSize)
+	ui.Row().Style(
+		s.Width(s.Fill),
+		s.Align(s.Center),
+		s.Gap(10),
+		s.Padding(8, 10),
+	).Children(func() {
+		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+			ui.Text(title).Style(
+				kit.ApplyUIFont(t.UIFont),
+				s.FontSize(subSize),
+				s.TextColor(kit.Color(p.TextSub)),
+			)
+			ui.Text(value).TruncateStart().Style(
+				kit.ApplyTerminalFont(t.TerminalFont),
+				s.FontSize(kit.CompactFontSize(t.UIFont)),
+				s.TextColor(kit.Color(p.TextMain)),
+				s.NoWrap(true),
+			)
+		})
+		actionChip(t, t.T(i18n.KeyCommonCopy), copyA11y, chipNeutral, func() {
+			mod.actions().CopyText(value, title)
+		})
+	})
+	if !isLast {
+		botsRowDivider(t)
+	}
+}
+
 func renderSettingsRootPage(
 	t kit.Tokens,
 	mod *Module,
@@ -492,6 +530,30 @@ func renderSettingsRootPage(
 				})
 			})
 		})
+
+		if cleanID := strings.TrimSpace(data.BotID); cleanID != "" {
+			effWD := corebots.EffectiveBotWorkingDir(data.EnvID, data.WorkingDir, cleanID, data.Folder)
+			folder := strings.TrimSpace(data.Folder)
+			showFolder := folder != "" && !strings.EqualFold(folder, effWD)
+			settingsGroupCard(t, t.T(i18n.KeyBotsIdentityAndPaths), func() {
+				settingsCopyInfoRow(
+					t, mod, t.T(i18n.KeyBotsBotID), cleanID, "Copy Bot ID",
+					effWD == "" && !showFolder,
+				)
+				if effWD != "" {
+					settingsCopyInfoRow(
+						t, mod, t.T(i18n.KeyBotsEffectiveWorkingDir), effWD, "Copy working directory",
+						!showFolder,
+					)
+				}
+				if showFolder {
+					settingsCopyInfoRow(
+						t, mod, t.T(i18n.KeyBotsDataFolder), folder, "Copy bot data folder",
+						true,
+					)
+				}
+			})
+		}
 
 		settingsGroupCard(t, t.T(i18n.KeyBotsModelAccess), func() {
 			settingsRow(t, "Agent & Model", t.T(i18n.KeyBotsAgentModel), agentSummary, false, func() {
@@ -846,6 +908,8 @@ func renderSettingsEnvironmentPage(
 		renderBotWorkEnvFields(workEnvFieldsProps{
 			Tokens:        t,
 			Module:        mod,
+			BotID:         data.BotID,
+			BotFolder:     data.Folder,
 			EnvSig:        envSig,
 			WorkingDirSig: workingDirSig,
 			RuntimeEnvSig: runtimeEnvSig,

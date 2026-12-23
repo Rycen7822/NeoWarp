@@ -292,6 +292,7 @@ func (a *Adapter) Open(ctx context.Context, cfg adapters.SessionConfig) (adapter
 		Program:     cmdName,
 		Args:        launchArgs,
 		Dir:         processDir,
+		EnsureDir:   cfg.EnsureCWD,
 		WSLDistro:   wslDistro,
 		EnvOverlay:  env,
 		EnvToDelete: envToDelete,

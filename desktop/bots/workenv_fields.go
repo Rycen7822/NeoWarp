@@ -59,7 +59,11 @@ func workEnvSummary(t kit.Tokens, d BotSettingsData) string {
 			parts = append(parts, wd)
 		}
 	} else if _, isWSL := corebots.ParseWSLDistro(d.EnvID); isWSL {
-		parts = append(parts, t.T(i18n.KeyBotsDefaultWSLHome))
+		if bid := strings.TrimSpace(d.BotID); bid != "" {
+			parts = append(parts, "neowarp/bot/"+bid)
+		} else {
+			parts = append(parts, t.T(i18n.KeyBotsDefaultWSLHome))
+		}
 	} else {
 		parts = append(parts, t.T(i18n.KeyBotsDefaultFolder))
 	}
@@ -72,6 +76,8 @@ func workEnvSummary(t kit.Tokens, d BotSettingsData) string {
 type workEnvFieldsProps struct {
 	Tokens        kit.Tokens
 	Module        *Module
+	BotID         string
+	BotFolder     string
 	EnvSig        *ui.Signal[string]
 	WorkingDirSig *ui.Signal[string]
 	RuntimeEnvSig *ui.Signal[string]
@@ -161,7 +167,13 @@ func renderBotWorkEnvFields(props workEnvFieldsProps) {
 			_, isWSL := corebots.ParseWSLDistro(curEnv)
 			ph := t.T(i18n.KeyBotsWorkingDirLocalHint)
 			if isWSL {
-				ph = t.T(i18n.KeyBotsWorkingDirWSLHint)
+				if defWSL := corebots.DefaultWSLBotWorkingDir(
+					curEnv, props.BotID, corebots.RuntimeEnvDiscoveryOptions{},
+				); defWSL != "" {
+					ph = defWSL
+				} else {
+					ph = t.T(i18n.KeyBotsWorkingDirWSLHint)
+				}
 			}
 			ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
 				kit.FieldLabel(t, t.T(i18n.KeyBotsWorkingDir))
@@ -192,7 +204,21 @@ func renderBotWorkEnvFields(props workEnvFieldsProps) {
 									return
 								}
 								envNow := strings.TrimSpace(props.EnvSig.Peek())
-								if norm, err := corebots.NormalizeWorkingDir(envNow, clean); err == nil {
+								if uncDistro, guestPath, ok := corebots.ParseWSLUNCPath(clean); ok {
+									nextEnv := "wsl:" + uncDistro
+									if !strings.EqualFold(envNow, nextEnv) {
+										props.EnvSig.Set(nextEnv)
+										props.RuntimeEnvSig.Set("")
+										if props.CustomModeSig != nil {
+											props.CustomModeSig.Set(false)
+										}
+										if props.OnEnvChanged != nil {
+											props.OnEnvChanged(nextEnv)
+										}
+										envNow = nextEnv
+									}
+									clean = guestPath
+								} else if norm, err := corebots.NormalizeWorkingDir(envNow, clean); err == nil {
 									clean = norm
 								}
 								props.WorkingDirSig.Set(clean)
@@ -201,6 +227,29 @@ func renderBotWorkEnvFields(props workEnvFieldsProps) {
 						},
 					})
 				})
+				if strings.TrimSpace(props.BotID) != "" {
+					ui.Dynamic(func() {
+						effWD := corebots.EffectiveBotWorkingDir(
+							curEnv, props.WorkingDirSig.Get(), props.BotID, props.BotFolder,
+						)
+						if effWD == "" {
+							return
+						}
+						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+							ui.Text(t.T(i18n.KeyBotsEffectiveWorkingDir)+": "+effWD).TruncateStart().Style(
+								kit.ApplyTerminalFont(t.TerminalFont),
+								s.FontSize(subSize),
+								s.TextColor(kit.Color(p.TextSub)),
+								s.Grow(1),
+								s.MinWidth(0),
+								s.NoWrap(true),
+							)
+							actionChip(t, t.T(i18n.KeyCommonCopy), "Copy effective working directory", chipNeutral, func() {
+								mod.actions().CopyText(effWD, t.T(i18n.KeyBotsEffectiveWorkingDir))
+							})
+						})
+					})
+				}
 				if props.ShowDesc {
 					ui.Text(t.T(i18n.KeyBotsWorkingDirDesc)).Style(
 						kit.ApplyUIFont(t.UIFont), s.FontSize(subSize), s.TextColor(kit.Color(p.TextSub)),

@@ -170,6 +170,7 @@ type SessionConfig struct {
 	ExtraArgs        []string
 	CLIVersion       string
 	CWD              string
+	EnsureCWD        bool
 	WSLDistro        string
 	AdditionalDirs   []string
 	Env              map[string]string

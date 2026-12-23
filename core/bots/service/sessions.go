@@ -50,8 +50,11 @@ func (s *Service) CreateSession(ctx context.Context, params rpcv1.BotSessionCrea
 		}
 	}
 
-	wsDir := bots.EffectiveWorkingDir(bot.EnvID, bot.WorkingDir, bot.Folder)
+	wsDir := bots.EffectiveBotWorkingDir(bot.EnvID, bot.WorkingDir, bot.ID, bot.Folder)
 	if _, isWSL := bots.ParseWSLDistro(bot.EnvID); isWSL {
+		if strings.TrimSpace(bot.WorkingDir) == "" && wsDir != "" {
+			bots.EnsureWSLBotWorkingDir(bot.EnvID, wsDir, bots.RuntimeEnvDiscoveryOptions{})
+		}
 		if wsDir == "" {
 			wsDir = "."
 		}
@@ -652,7 +655,10 @@ func (s *Service) syncBotSessionsWorkEnv(ctx context.Context, bot bots.Bot, envC
 	if s == nil || s.db == nil || strings.TrimSpace(bot.ID) == "" {
 		return
 	}
-	wsDir := bots.EffectiveWorkingDir(bot.EnvID, bot.WorkingDir, bot.Folder)
+	wsDir := bots.EffectiveBotWorkingDir(bot.EnvID, bot.WorkingDir, bot.ID, bot.Folder)
+	if _, isWSL := bots.ParseWSLDistro(bot.EnvID); isWSL && strings.TrimSpace(bot.WorkingDir) == "" && wsDir != "" {
+		bots.EnsureWSLBotWorkingDir(bot.EnvID, wsDir, bots.RuntimeEnvDiscoveryOptions{})
+	}
 	if wsDir == "" {
 		wsDir = "."
 	}

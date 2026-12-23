@@ -360,6 +360,7 @@ func (a *Adapter) Open(ctx context.Context, cfg adapters.SessionConfig) (adapter
 		Program:     cmdName,
 		Args:        args,
 		Dir:         cfg.CWD,
+		EnsureDir:   cfg.EnsureCWD,
 		WSLDistro:   wslDistro,
 		EnvOverlay:  env,
 		EnvToDelete: cfg.EnvToDelete,

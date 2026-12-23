@@ -80,6 +80,7 @@ type LaunchSpec struct {
 	Program     string
 	Args        []string
 	Dir         string
+	EnsureDir   bool
 	WSLDistro   string
 	BaseEnv     []string
 	EnvOverlay  map[string]string
@@ -572,6 +573,7 @@ func resolveWSLLaunch(spec LaunchSpec, program string, args []string, baseEnv []
 	prep, err := PrepareWSLCommand(WSLSpec{
 		Distro:             strings.TrimSpace(spec.WSLDistro),
 		GuestCWD:           strings.TrimSpace(spec.Dir),
+		EnsureGuestCWD:     spec.EnsureDir,
 		Program:            program,
 		Args:               args,
 		Env:                spec.EnvOverlay,

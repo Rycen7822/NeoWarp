@@ -666,19 +666,35 @@ func (d *Daemon) resolveBotSessionLaunch(
 	if exe, err := os.Executable(); err == nil && strings.TrimSpace(exe) != "" {
 		botCLI = exe
 	}
+	wslDistro, isWSL := bots.ParseWSLDistro(bot.envID)
+	cwd := bots.EffectiveBotWorkingDir(bot.envID, bot.workingDir, bot.id, folder)
+	isDefaultWSLDir := isWSL && strings.TrimSpace(bot.workingDir) == "" && cwd != ""
+	if isDefaultWSLDir {
+		bots.EnsureWSLBotWorkingDir(bot.envID, cwd, bots.RuntimeEnvDiscoveryOptions{})
+	}
+	cliForBot := botCLI
+	if isWSL {
+		if wslCLI, ok := bots.ConvertWindowsPathToWSL(wslDistro, botCLI); ok {
+			cliForBot = wslCLI
+		}
+	}
+	isolatedWorkspace := isWSL ||
+		(strings.TrimSpace(bot.workingDir) != "" &&
+			(folder == "" || !strings.EqualFold(filepath.Clean(cwd), filepath.Clean(folder))))
 	instructions := bothome.BuildPreamble(bothome.PreambleInput{
-		Name:   bot.name,
-		Agent:  agent,
-		BotCLI: botCLI,
-		Soul:   soulText,
-		Memory: memText,
+		BotID:             bot.id,
+		Name:              bot.name,
+		Agent:             agent,
+		BotCLI:            cliForBot,
+		WorkingDir:        cwd,
+		IsolatedWorkspace: isolatedWorkspace,
+		Soul:              soulText,
+		Memory:            memText,
 	})
 	env := map[string]string{
-		"NEOWARP_BOT_CLI": botCLI,
+		"NEOWARP_BOT_CLI": cliForBot,
 		"NEOWARP_BOT_ID":  bot.id,
 	}
-	wslDistro, isWSL := bots.ParseWSLDistro(bot.envID)
-	cwd := bots.EffectiveWorkingDir(bot.envID, bot.workingDir, folder)
 	if rtEnv, pathPrepend := bots.ResolveRuntimeEnvOverlay(
 		bot.envID, cwd, bot.runtimeEnv, bots.RuntimeEnvDiscoveryOptions{},
 	); len(rtEnv) > 0 || len(pathPrepend) > 0 {
@@ -710,6 +726,7 @@ func (d *Daemon) resolveBotSessionLaunch(
 		WSLDistro:    wslDistro,
 		CWD:          cwd,
 		ClearCWD:     isWSL && cwd == "",
+		EnsureCWD:    isDefaultWSLDir,
 		AccountHome:  accountHome,
 		Instructions: instructions,
 		Env:          env,

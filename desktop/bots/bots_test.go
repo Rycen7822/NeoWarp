@@ -1521,6 +1521,7 @@ func TestBotWizardAndSettingsWorkEnvFlow(t *testing.T) {
 	var created CreateBotRequest
 	var saved BotSettingsData
 	var discovered []string
+	var copiedText string
 
 	mod := NewModule(&CallbackActions{
 		OnCreateBot: func(req CreateBotRequest) { created = req },
@@ -1529,6 +1530,12 @@ func TestBotWizardAndSettingsWorkEnvFlow(t *testing.T) {
 		},
 		OnDiscoverRuntimeEnvs: func(envID, wd string) {
 			discovered = append(discovered, envID+"|"+wd)
+		},
+		OnBrowseFolder: func(_ string, onPicked func(string)) {
+			onPicked(`\\wsl.localhost\Ubuntu-24.04\home\xu\auto-picked`)
+		},
+		OnCopyText: func(text, _ string) {
+			copiedText = text
 		},
 	})
 	mod.State.WorkEnvs.Set([]BotEnvOption{
@@ -1565,6 +1572,7 @@ func TestBotWizardAndSettingsWorkEnvFlow(t *testing.T) {
 	mod.State.SettingsPage.Set("root")
 	mod.State.Settings.Set(BotSettingsData{
 		BotID:      "bot-env",
+		Folder:     `D:\data\bots\ml-helper`,
 		Name:       "ML Helper",
 		Agent:      "pi",
 		EnvID:      "wsl:Ubuntu-24.04",
@@ -1577,6 +1585,17 @@ func TestBotWizardAndSettingsWorkEnvFlow(t *testing.T) {
 	}, 520, 860)
 	defer ttSet.Close()
 	ttSet.Frame()
+
+	if !ttSet.HasText("bot-env") {
+		t.Fatalf("settings root must display Bot ID, texts=%v", ttSet.Texts())
+	}
+	if err := ttSet.Click("Copy Bot ID"); err != nil {
+		t.Fatalf("click Copy Bot ID: %v", err)
+	}
+	ttSet.Frame()
+	if copiedText != "bot-env" {
+		t.Fatalf("Copy Bot ID copied %q, want bot-env", copiedText)
+	}
 
 	if err := ttSet.Click("Settings Working Environment"); err != nil {
 		t.Fatalf("open Working Environment settings page: %v", err)
@@ -1603,6 +1622,27 @@ func TestBotWizardAndSettingsWorkEnvFlow(t *testing.T) {
 	ttSet.Frame()
 	if saved.EnvID != "wsl:Ubuntu-24.04" || saved.WorkingDir != "/home/xu/proj" || saved.RuntimeEnv != "uv:/home/xu/proj/.venv" {
 		t.Fatalf("saved BotSettingsData work env = %+v", saved)
+	}
+
+	mod.State.SelectedBotID.Set("bot-auto-wsl")
+	mod.State.Settings.Set(BotSettingsData{
+		BotID: "bot-auto-wsl",
+		Name:  "Auto WSL",
+		Agent: "pi",
+		EnvID: "",
+	})
+	mod.State.SettingsPage.Set("environment")
+	ttSet.Frame()
+	if err := ttSet.Click("Browse bot working directory"); err != nil {
+		t.Fatalf("click Browse bot working directory: %v", err)
+	}
+	ttSet.Frame()
+	if err := ttSet.Click("Save bot working environment"); err != nil {
+		t.Fatalf("save after WSL UNC browse: %v", err)
+	}
+	ttSet.Frame()
+	if saved.EnvID != "wsl:Ubuntu-24.04" || saved.WorkingDir != "/home/xu/auto-picked" {
+		t.Fatalf("browsing WSL UNC must auto-select WSL env and POSIX path, got %+v", saved)
 	}
 	assertBotsReactiveClean(t, ttSet)
 }

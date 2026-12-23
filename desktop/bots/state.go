@@ -267,6 +267,7 @@ type BotModelOption struct {
 
 type BotSettingsData struct {
 	BotID                string
+	Folder               string
 	Name                 string
 	Agent                string
 	Model                string
@@ -542,6 +543,7 @@ type BotActions interface {
 	DiscoverRuntimeEnvs(envID, workingDir string)
 	RefreshImportSources(customPath string)
 	BrowseFolder(title string, onPicked func(path string))
+	CopyText(text, label string)
 }
 
 type CallbackActions struct {
@@ -594,6 +596,7 @@ type CallbackActions struct {
 	OnDiscoverRuntimeEnvs       func(envID, workingDir string)
 	OnRefreshImportSources      func(customPath string)
 	OnBrowseFolder              func(title string, onPicked func(path string))
+	OnCopyText                  func(text, label string)
 }
 
 func (a *CallbackActions) SelectBot(botID string) {
@@ -924,6 +927,12 @@ func (a *CallbackActions) RefreshImportSources(customPath string) {
 func (a *CallbackActions) BrowseFolder(title string, onPicked func(path string)) {
 	if a != nil && a.OnBrowseFolder != nil {
 		a.OnBrowseFolder(title, onPicked)
+	}
+}
+
+func (a *CallbackActions) CopyText(text, label string) {
+	if a != nil && a.OnCopyText != nil {
+		a.OnCopyText(text, label)
 	}
 }
 

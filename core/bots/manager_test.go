@@ -373,4 +373,30 @@ func TestManagerBotWorkEnvCRUDDiscoveryAndOverlay(t *testing.T) {
 	if updated.EnvID != "" || updated.WorkingDir != filepath.Clean(localWD) || updated.RuntimeEnv != "uv:.venv" {
 		t.Fatalf("updated work env = %+v", updated)
 	}
+
+	if got := DefaultWSLBotWorkingDir("wsl:Ubuntu-24.04", created.ID, opts); got != "/home/xu/neowarp/bot/"+created.ID {
+		t.Fatalf("DefaultWSLBotWorkingDir(wslRoot) = %q, want /home/xu/neowarp/bot/%s", got, created.ID)
+	}
+	EnsureWSLBotWorkingDir("wsl:Ubuntu-24.04", "/home/xu/neowarp/bot/"+created.ID, opts)
+	if info, err := os.Stat(filepath.Join(opts.WSLRoot, "home", "xu", "neowarp", "bot", created.ID)); err != nil || !info.IsDir() {
+		t.Fatalf("EnsureWSLBotWorkingDir did not create dir: err=%v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(opts.WSLRoot, "etc"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(opts.WSLRoot, "home", "alice"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(opts.WSLRoot, "etc", "wsl.conf"), []byte("[user]\ndefault=xu\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := DefaultWSLBotWorkingDir("wsl:Ubuntu-24.04", created.ID, opts); got != "/home/xu/neowarp/bot/"+created.ID {
+		t.Fatalf("DefaultWSLBotWorkingDir(wsl.conf) = %q, want /home/xu/neowarp/bot/%s", got, created.ID)
+	}
+	if got := DefaultWSLBotWorkingDir("wsl:NonexistentDistro999", created.ID, RuntimeEnvDiscoveryOptions{}); got != "~/neowarp/bot/"+created.ID {
+		t.Fatalf("DefaultWSLBotWorkingDir(fallback) = %q, want ~/neowarp/bot/%s", got, created.ID)
+	}
+	if d, gp, ok := ParseWSLUNCPath(`\\wsl.localhost\Ubuntu-24.04-F\home\xu\proj`); !ok || d != "Ubuntu-24.04-F" || gp != "/home/xu/proj" {
+		t.Fatalf("ParseWSLUNCPath = (%q, %q, %v)", d, gp, ok)
+	}
 }

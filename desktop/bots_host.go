@@ -607,7 +607,10 @@ func (sh *Shell) formatBotChatTabTitle(
 
 func botTabWorkspaceBinding(rec rpcv1.BotRecord) tabWorkspaceBinding {
 	envID := strings.TrimSpace(rec.EnvID)
-	wd := corebots.EffectiveWorkingDir(envID, rec.WorkingDir, rec.Folder)
+	wd := corebots.EffectiveBotWorkingDir(envID, rec.WorkingDir, rec.ID, rec.Folder)
+	if _, isWSL := corebots.ParseWSLDistro(envID); isWSL && strings.TrimSpace(rec.WorkingDir) == "" && wd != "" {
+		corebots.EnsureWSLBotWorkingDir(envID, wd, corebots.RuntimeEnvDiscoveryOptions{})
+	}
 	return tabWorkspaceBinding{
 		EnvID:        envID,
 		WorkspaceDir: wd,

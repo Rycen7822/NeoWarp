@@ -79,7 +79,7 @@ func NormalizeWorkingDir(envID, raw string) (string, error) {
 		return "", fmt.Errorf("%w: contains control characters", ErrInvalidWorkingDir)
 	}
 	if distro, isWSL := ParseWSLDistro(envID); isWSL {
-		if converted, ok := convertWindowsPathToWSL(distro, trimmed); ok {
+		if converted, ok := ConvertWindowsPathToWSL(distro, trimmed); ok {
 			trimmed = converted
 		}
 		if !strings.HasPrefix(trimmed, "/") {
@@ -128,13 +128,125 @@ func ParseRuntimeEnv(spec string) (kind, value string, ok bool) {
 }
 
 func EffectiveWorkingDir(envID, workingDir, fallbackFolder string) string {
+	return EffectiveBotWorkingDir(envID, workingDir, "", fallbackFolder)
+}
+
+func EffectiveBotWorkingDir(
+	envID, workingDir, botID, fallbackFolder string,
+	opts ...RuntimeEnvDiscoveryOptions,
+) string {
 	if clean := strings.TrimSpace(workingDir); clean != "" {
 		return clean
 	}
 	if _, isWSL := ParseWSLDistro(envID); isWSL {
-		return ""
+		var opt RuntimeEnvDiscoveryOptions
+		if len(opts) > 0 {
+			opt = opts[0]
+		}
+		return DefaultWSLBotWorkingDir(envID, botID, opt)
 	}
 	return strings.TrimSpace(fallbackFolder)
+}
+
+func DefaultWSLBotWorkingDir(envID, botID string, opts RuntimeEnvDiscoveryOptions) string {
+	distro, isWSL := ParseWSLDistro(envID)
+	if !isWSL {
+		return ""
+	}
+	cleanID := sanitizeBotDirToken(botID)
+	if cleanID == "" {
+		return ""
+	}
+	if homeDir := resolveDefaultWSLGuestHome(distro, opts.HomeDirs, opts.WSLRoot); homeDir != "" {
+		return path.Join(homeDir, "neowarp", "bot", cleanID)
+	}
+	return "~/neowarp/bot/" + cleanID
+}
+
+func EnsureWSLBotWorkingDir(envID, guestDir string, opts RuntimeEnvDiscoveryOptions) {
+	distro, isWSL := ParseWSLDistro(envID)
+	if !isWSL || !strings.HasPrefix(strings.TrimSpace(guestDir), "/") {
+		return
+	}
+	if hostPath := wslGuestToHostPath(distro, guestDir, opts.WSLRoot); hostPath != "" {
+		_ = os.MkdirAll(hostPath, 0o755)
+	}
+}
+
+func sanitizeBotDirToken(raw string) string {
+	clean := strings.TrimSpace(raw)
+	if clean == "" || clean == "." || clean == ".." {
+		return ""
+	}
+	for i := 0; i < len(clean); i++ {
+		c := clean[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+			c == '-' || c == '_' || c == '.' {
+			continue
+		}
+		return ""
+	}
+	return clean
+}
+
+func resolveDefaultWSLGuestHome(distro string, explicit []string, wslRoot string) string {
+	for _, h := range explicit {
+		clean := path.Clean(strings.TrimSpace(h))
+		if strings.HasPrefix(clean, "/") && clean != "/" {
+			return clean
+		}
+	}
+	if user := readWSLConfDefaultUser(distro, wslRoot); user != "" {
+		cand := "/home/" + user
+		if user == "root" {
+			cand = "/root"
+		}
+		if hostCand := wslGuestToHostPath(distro, cand, wslRoot); hostCand != "" {
+			if info, err := os.Stat(hostCand); err == nil && info.IsDir() {
+				return cand
+			}
+		}
+	}
+	homes := collectWSLGuestHomes(distro, "", nil, wslRoot)
+	if len(homes) == 0 {
+		return ""
+	}
+	sort.Strings(homes)
+	return homes[0]
+}
+
+func readWSLConfDefaultUser(distro, wslRoot string) string {
+	confPath := wslGuestToHostPath(distro, "/etc/wsl.conf", wslRoot)
+	if confPath == "" {
+		return ""
+	}
+	raw, err := os.ReadFile(confPath)
+	if err != nil {
+		return ""
+	}
+	inUser := false
+	for _, line := range strings.Split(string(raw), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") || strings.HasPrefix(trimmed, ";") {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
+			section := strings.ToLower(strings.TrimSpace(trimmed[1 : len(trimmed)-1]))
+			inUser = section == "user"
+			continue
+		}
+		if !inUser {
+			continue
+		}
+		k, v, ok := strings.Cut(trimmed, "=")
+		if !ok || !strings.EqualFold(strings.TrimSpace(k), "default") {
+			continue
+		}
+		if user := sanitizeBotDirToken(strings.Trim(strings.TrimSpace(v), `"'`)); user != "" {
+			return user
+		}
+	}
+	return ""
 }
 
 func DiscoverRuntimeEnvs(envID, workingDir string, opts RuntimeEnvDiscoveryOptions) []DiscoveredRuntimeEnv {
@@ -249,7 +361,7 @@ func resolveVenvTarget(workingDir, val string, isWSL bool, distro string) string
 		return ""
 	}
 	if isWSL {
-		if converted, ok := convertWindowsPathToWSL(distro, cleanVal); ok {
+		if converted, ok := ConvertWindowsPathToWSL(distro, cleanVal); ok {
 			cleanVal = converted
 		}
 		if strings.HasPrefix(cleanVal, "/") {
@@ -583,10 +695,10 @@ func wslGuestToHostPath(distro, guestPath, wslRoot string) string {
 	return base + `\` + strings.ReplaceAll(rel, "/", `\`)
 }
 
-func convertWindowsPathToWSL(distro, raw string) (string, bool) {
+func ParseWSLUNCPath(raw string) (distro, guestPath string, ok bool) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
-		return "", false
+		return "", "", false
 	}
 	norm := strings.ReplaceAll(trimmed, "/", `\`)
 	lower := strings.ToLower(norm)
@@ -597,21 +709,37 @@ func convertWindowsPathToWSL(distro, raw string) (string, bool) {
 		rest := norm[len(prefix):]
 		slash := strings.IndexByte(rest, '\\')
 		if slash < 0 {
-			if strings.EqualFold(rest, distro) {
-				return "/", true
+			cleanDistro := strings.TrimSpace(rest)
+			if cleanDistro == "" {
+				return "", "", false
 			}
-			return "", false
+			return cleanDistro, "/", true
 		}
-		candDistro := rest[:slash]
-		if !strings.EqualFold(candDistro, distro) {
-			return "", false
+		cleanDistro := strings.TrimSpace(rest[:slash])
+		if cleanDistro == "" {
+			return "", "", false
 		}
 		tail := strings.ReplaceAll(rest[slash:], `\`, "/")
 		if !strings.HasPrefix(tail, "/") {
 			tail = "/" + tail
 		}
-		return path.Clean(tail), true
+		return cleanDistro, path.Clean(tail), true
 	}
+	return "", "", false
+}
+
+func ConvertWindowsPathToWSL(distro, raw string) (string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", false
+	}
+	if uncDistro, guestPath, ok := ParseWSLUNCPath(trimmed); ok {
+		if distro == "" || strings.EqualFold(uncDistro, distro) {
+			return guestPath, true
+		}
+		return "", false
+	}
+	norm := strings.ReplaceAll(trimmed, "/", `\`)
 	if len(norm) >= 2 && norm[1] == ':' && ((norm[0] >= 'a' && norm[0] <= 'z') || (norm[0] >= 'A' && norm[0] <= 'Z')) {
 		drive := strings.ToLower(norm[:1])
 		tail := strings.ReplaceAll(norm[2:], `\`, "/")

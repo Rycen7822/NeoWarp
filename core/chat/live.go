@@ -772,6 +772,7 @@ func (s *Service) openOrGetLiveSession(
 	accountHome := strings.TrimSpace(in.Session.AccountHome)
 	var instructions string
 	var launchEnv map[string]string
+	ensureCWD := false
 	if s.opts.ResolveSessionLaunch != nil {
 		ov := s.opts.ResolveSessionLaunch(ctx, in.Session, wantProvider)
 		if cleanDistro := strings.TrimSpace(ov.WSLDistro); cleanDistro != "" {
@@ -779,6 +780,7 @@ func (s *Service) openOrGetLiveSession(
 		}
 		if cleanCWD := strings.TrimSpace(ov.CWD); cleanCWD != "" {
 			cwd = cleanCWD
+			ensureCWD = ov.EnsureCWD
 		} else if ov.ClearCWD {
 			cwd = ""
 		}
@@ -792,8 +794,9 @@ func (s *Service) openOrGetLiveSession(
 			launchEnv = ov.Env
 		}
 	}
-	if wslDistro != "" && cwd != "" && !strings.HasPrefix(cwd, "/") {
+	if wslDistro != "" && cwd != "" && !strings.HasPrefix(cwd, "/") && cwd != "~" && !strings.HasPrefix(cwd, "~/") {
 		cwd = ""
+		ensureCWD = false
 	}
 	cmd, env := liveSessionEndpointConfig(wantProvider, accountHome)
 	if len(launchEnv) > 0 {
@@ -821,6 +824,7 @@ func (s *Service) openOrGetLiveSession(
 	openCfg := adapters.SessionConfig{
 		Command:        cmd,
 		CWD:            cwd,
+		EnsureCWD:      ensureCWD,
 		WSLDistro:      wslDistro,
 		Env:            env,
 		Instructions:   instructions,

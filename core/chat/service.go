@@ -35,6 +35,7 @@ type SessionLaunchOverrides struct {
 	WSLDistro    string
 	CWD          string
 	ClearCWD     bool
+	EnsureCWD    bool
 	AccountHome  string
 	Instructions string
 	Env          map[string]string

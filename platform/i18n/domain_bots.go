@@ -273,6 +273,11 @@ const (
 	KeyBotsDefaultFolder             Key = "bots.default_folder"
 	KeyBotsDefaultWSLHome            Key = "bots.default_wsl_home"
 	KeyBotsWorkEnvRestartNote        Key = "bots.work_env_restart_note"
+	KeyBotsIdentityAndPaths          Key = "bots.identity_and_paths"
+	KeyBotsBotID                     Key = "bots.bot_id"
+	KeyBotsEffectiveWorkingDir       Key = "bots.effective_working_dir"
+	KeyBotsDataFolder                Key = "bots.data_folder"
+	KeyBotsCopiedLabel               Key = "bots.copied_label"
 )
 
 func init() {
@@ -560,7 +565,7 @@ func init() {
 		KeyBotsLocalLinux:          {en: "Local Linux", zh: "本地 Linux"},
 		KeyBotsWorkingDir:          {en: "Working directory", zh: "工作路径"},
 		KeyBotsWorkingDirLocalHint: {en: "Default bot folder (or enter local path)", zh: "默认 Bot 目录（或输入本地路径）"},
-		KeyBotsWorkingDirWSLHint:   {en: "Default WSL home (e.g. /home/user/project)", zh: "默认 WSL 主目录（如 /home/user/project）"},
+		KeyBotsWorkingDirWSLHint:   {en: "Default ~/neowarp/bot/<bot_id> (or enter WSL path)", zh: "默认 ~/neowarp/bot/<bot_id>（或输入 WSL 路径）"},
 		KeyBotsWorkingDirDesc: {
 			en: "Commands and file edits run here. SOUL.md, MEMORY.md, and skills remain in the bot's private folder.",
 			zh: "命令执行与文件修改在此目录进行；SOUL.md、MEMORY.md 与技能仍保存在 Bot 私有目录。",
@@ -576,10 +581,15 @@ func init() {
 		KeyBotsRuntimeEnvScan: {en: "Scan", zh: "扫描"},
 		KeyBotsSaveWorkEnv:    {en: "Save working environment", zh: "保存工作环境"},
 		KeyBotsDefaultFolder:  {en: "Default folder", zh: "默认目录"},
-		KeyBotsDefaultWSLHome: {en: "Default WSL home", zh: "WSL 主目录"},
+		KeyBotsDefaultWSLHome: {en: "~/neowarp/bot/<id>", zh: "~/neowarp/bot/<id>"},
 		KeyBotsWorkEnvRestartNote: {
 			en: "Changes take effect on the next message (existing idle agent process restarts automatically).",
 			zh: "保存后将在下一条消息生效（现有空闲智能体进程会自动以新环境重启）。",
 		},
+		KeyBotsIdentityAndPaths:    {en: "Identity & Paths", zh: "标识与路径"},
+		KeyBotsBotID:               {en: "Bot ID", zh: "Bot ID"},
+		KeyBotsEffectiveWorkingDir: {en: "Effective working directory", zh: "实际工作路径"},
+		KeyBotsDataFolder:          {en: "Bot data folder", zh: "Bot 数据目录"},
+		KeyBotsCopiedLabel:         {en: "Copied %s", zh: "已复制 %s"},
 	})
 }

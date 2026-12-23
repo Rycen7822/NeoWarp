@@ -18,6 +18,9 @@ const (
 		`if [ -n "${NEOWARP_PATH_PREPEND:-}" ]; then p="${NEOWARP_PATH_PREPEND}${p:+:$p}"; unset NEOWARP_PATH_PREPEND; fi; ` +
 		`PATH="$p"; export PATH; exec "$@"`
 	wslStripWindowsMountPathWithCWDScript = `cd "$1" || exit $?; shift; ` + wslStripWindowsMountPathScript
+	wslExpandGuestCWDPrefix               = `d="$1"; shift; case "$d" in "~") d="$HOME" ;; "~/"*) d="$HOME/${d#~/}" ;; esac; `
+	wslStripWindowsMountPathWithTildeCWD  = wslExpandGuestCWDPrefix + `cd "$d" || exit $?; ` + wslStripWindowsMountPathScript
+	wslStripWindowsMountPathEnsureCWD     = wslExpandGuestCWDPrefix + `mkdir -p "$d" || exit $?; cd "$d" || exit $?; ` + wslStripWindowsMountPathScript
 )
 
 var (
@@ -30,6 +33,7 @@ type WSLSpec struct {
 	Distro             string
 	User               string
 	GuestCWD           string
+	EnsureGuestCWD     bool
 	Program            string
 	Script             string
 	Shell              string
@@ -48,10 +52,20 @@ type PreparedWSL struct {
 	Spilled bool
 }
 
+func isValidWSLGuestCWD(p string) bool {
+	if p == "" {
+		return true
+	}
+	if strings.ContainsAny(p, "\x00\r\n") {
+		return false
+	}
+	return strings.HasPrefix(p, "/") || p == "~" || strings.HasPrefix(p, "~/")
+}
+
 // PrepareWSLCommand builds a wsl.exe launch with WSL_UTF8=1, stripped WSLENV,
 // host Dir=SystemRoot, guest cd via sh -c, and 30,000-char stdin spillover.
 func PrepareWSLCommand(spec WSLSpec, hostEnv []string) (PreparedWSL, error) {
-	if spec.GuestCWD != "" && !strings.HasPrefix(spec.GuestCWD, "/") {
+	if !isValidWSLGuestCWD(spec.GuestCWD) {
 		return PreparedWSL{}, ErrInvalidWSLCWD
 	}
 	if spec.Script == "" {
@@ -66,7 +80,7 @@ func PrepareWSLCommand(spec WSLSpec, hostEnv []string) (PreparedWSL, error) {
 
 	wslExe := winJoin(windowsSystemRoot(hostEnv), "System32", "wsl.exe")
 	argvForm := buildWSLGuestArgv(spec, false)
-	fullArgs := buildWSLExecArgs(spec.Distro, spec.User, argvForm)
+	fullArgs := buildWSLExecArgs(spec.Distro, spec.User, spec.GuestCWD, argvForm)
 	spilled := false
 	stdin := spec.Input
 
@@ -77,7 +91,7 @@ func PrepareWSLCommand(spec WSLSpec, hostEnv []string) (PreparedWSL, error) {
 		spilled = true
 		stdin = spec.Script
 		argvForm = buildWSLGuestArgv(spec, true)
-		fullArgs = buildWSLExecArgs(spec.Distro, spec.User, argvForm)
+		fullArgs = buildWSLExecArgs(spec.Distro, spec.User, spec.GuestCWD, argvForm)
 	}
 
 	return PreparedWSL{
@@ -145,10 +159,17 @@ func buildWSLGuestArgv(spec WSLSpec, viaStdin bool) []string {
 			cmd = append([]string{shell, "-c", spec.Script, "--"}, spec.Args...)
 		}
 	}
+	isTildeCWD := spec.GuestCWD == "~" || strings.HasPrefix(spec.GuestCWD, "~/")
 	if spec.StripWindowsMounts {
 		if spec.GuestCWD != "" {
+			script := wslStripWindowsMountPathWithCWDScript
+			if spec.EnsureGuestCWD {
+				script = wslStripWindowsMountPathEnsureCWD
+			} else if isTildeCWD {
+				script = wslStripWindowsMountPathWithTildeCWD
+			}
 			out := make([]string, 0, 5+len(cmd))
-			out = append(out, "sh", "-c", wslStripWindowsMountPathWithCWDScript, "neowarp-wsl", spec.GuestCWD)
+			out = append(out, "sh", "-c", script, "neowarp-wsl", spec.GuestCWD)
 			return append(out, cmd...)
 		}
 		out := make([]string, 0, 4+len(cmd))
@@ -158,19 +179,28 @@ func buildWSLGuestArgv(spec WSLSpec, viaStdin bool) []string {
 	if spec.GuestCWD == "" {
 		return cmd
 	}
+	script := `cd "$1" && shift && exec "$@"`
+	if spec.EnsureGuestCWD {
+		script = wslExpandGuestCWDPrefix + `mkdir -p "$d" && cd "$d" && exec "$@"`
+	} else if isTildeCWD {
+		script = wslExpandGuestCWDPrefix + `cd "$d" && exec "$@"`
+	}
 	out := make([]string, 0, 5+len(cmd))
-	out = append(out, "sh", "-c", `cd "$1" && shift && exec "$@"`, "neowarp-wsl", spec.GuestCWD)
+	out = append(out, "sh", "-c", script, "neowarp-wsl", spec.GuestCWD)
 	out = append(out, cmd...)
 	return out
 }
 
-func buildWSLExecArgs(distro, user string, guestArgv []string) []string {
+func buildWSLExecArgs(distro, user, guestCWD string, guestArgv []string) []string {
 	var args []string
 	if strings.TrimSpace(distro) != "" {
 		args = append(args, "-d", strings.TrimSpace(distro))
 	}
 	if strings.TrimSpace(user) != "" {
 		args = append(args, "-u", strings.TrimSpace(user))
+	}
+	if strings.TrimSpace(guestCWD) == "" {
+		args = append(args, "--cd", "~")
 	}
 	args = append(args, "--exec")
 	return append(args, guestArgv...)

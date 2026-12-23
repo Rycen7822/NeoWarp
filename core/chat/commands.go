@@ -104,7 +104,7 @@ func (s *Service) ListCommands(ctx context.Context, req ListCommandsRequest) (Li
 			}
 		}
 	}
-	if wslDistro != "" && cwd != "" && !strings.HasPrefix(cwd, "/") {
+	if wslDistro != "" && cwd != "" && !strings.HasPrefix(cwd, "/") && cwd != "~" && !strings.HasPrefix(cwd, "~/") {
 		cwd = ""
 	}
 	if cwd == "" && wslDistro == "" {

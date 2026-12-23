@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/Rycen7822/NeoWarp/core/bots"
 	"github.com/Rycen7822/NeoWarp/core/bots/control"
@@ -410,7 +411,10 @@ func (d *Daemon) runBotBackgroundTurn(ctx context.Context, req botsservice.BotTu
 	}
 	sessID := req.SessionID
 	if _, gerr := chatSvc.GetSession(ctx, sessID); gerr != nil {
-		wsDir := bots.EffectiveWorkingDir(req.Bot.EnvID, req.Bot.WorkingDir, req.Bot.Folder)
+		wsDir := bots.EffectiveBotWorkingDir(req.Bot.EnvID, req.Bot.WorkingDir, req.Bot.ID, req.Bot.Folder)
+		if _, isWSL := bots.ParseWSLDistro(req.Bot.EnvID); isWSL && strings.TrimSpace(req.Bot.WorkingDir) == "" && wsDir != "" {
+			bots.EnsureWSLBotWorkingDir(req.Bot.EnvID, wsDir, bots.RuntimeEnvDiscoveryOptions{})
+		}
 		if wsDir == "" {
 			if _, isWSL := bots.ParseWSLDistro(req.Bot.EnvID); isWSL {
 				wsDir = "."
