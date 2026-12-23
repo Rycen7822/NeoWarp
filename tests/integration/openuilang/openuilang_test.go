@@ -1,10 +1,12 @@
-package openuilang
+package openuilang_test
 
 import (
 	"errors"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/Rycen7822/NeoWarp/core/openuilang"
 )
 
 func TestStatementNames(t *testing.T) {
@@ -18,13 +20,13 @@ func TestStatementNames(t *testing.T) {
 		"chart = LineChart(feed.labels, [feed.columns.loss])\n" +
 		"```\n"
 
-	got := StatementNames(src)
+	got := openuilang.StatementNames(src)
 	want := []string{"root", "$tab", "feed", "title", "chart"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("StatementNames() = %v, want %v", got, want)
 	}
 
-	if empty := StatementNames("   \n// only comments\nnot valid syntax\n"); len(empty) != 0 {
+	if empty := openuilang.StatementNames("   \n// only comments\nnot valid syntax\n"); len(empty) != 0 {
 		t.Fatalf("expected empty StatementNames for invalid source, got %v", empty)
 	}
 }
@@ -35,18 +37,18 @@ func TestPrepareSourceFencedSingleQuotedDoubleQuote(t *testing.T) {
 		"# comment with one \" quote and don't break\n" +
 		"root = Text('single with one \" double')\n" +
 		"```\n"
-	got := PrepareSource(src)
+	got := openuilang.PrepareSource(src)
 	want := `root = Text('single with one " double')`
 	if got != want {
 		t.Fatalf("PrepareSource() = %q, want %q", got, want)
 	}
-	if !HasRoot(src) {
+	if !openuilang.HasRoot(src) {
 		t.Fatalf("HasRoot(%q) = false, want true", src)
 	}
 
 	multi := "```text\nIt's a plain note\n```\n```openui\nroot = Text('single with one \" double')\n```\n"
-	gotMulti := PrepareSource(multi)
-	if strings.Contains(gotMulti, "```") || !HasRoot(multi) {
+	gotMulti := openuilang.PrepareSource(multi)
+	if strings.Contains(gotMulti, "```") || !openuilang.HasRoot(multi) {
 		t.Fatalf("multi-fence PrepareSource leaked fence or lost root: %q", gotMulti)
 	}
 }
@@ -96,7 +98,7 @@ func TestHasRoot(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := HasRoot(tc.src); got != tc.want {
+			if got := openuilang.HasRoot(tc.src); got != tc.want {
 				t.Fatalf("HasRoot(%q) = %v, want %v", tc.src, got, tc.want)
 			}
 		})
@@ -120,7 +122,7 @@ func TestMergePatch(t *testing.T) {
 		"orphan = null",
 	}, "\n")
 
-	merged, names := MergePatch(base, patch)
+	merged, names := openuilang.MergePatch(base, patch)
 	wantNames := []string{"root", "$filter", "feed", "save", "title", "metric"}
 	if !slices.Equal(names, wantNames) {
 		t.Fatalf("MergePatch names = %v, want %v", names, wantNames)
@@ -140,7 +142,7 @@ func TestMergePatchChecked(t *testing.T) {
 	base := "root = Stack([title, note])\ntitle = Text(\"v1\")\nnote = Text(\"keep\")"
 
 	t.Run("incremental patch succeeds", func(t *testing.T) {
-		merged, names, err := MergePatchChecked(base, "title = Text(\"v2\")")
+		merged, names, err := openuilang.MergePatchChecked(base, "title = Text(\"v2\")")
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -153,7 +155,7 @@ func TestMergePatchChecked(t *testing.T) {
 	})
 
 	t.Run("delete non-root statement succeeds", func(t *testing.T) {
-		merged, names, err := MergePatchChecked(base, "root = Stack([title])\nnote = null")
+		merged, names, err := openuilang.MergePatchChecked(base, "root = Stack([title])\nnote = null")
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -166,7 +168,7 @@ func TestMergePatchChecked(t *testing.T) {
 	})
 
 	t.Run("create from empty base succeeds with root", func(t *testing.T) {
-		merged, names, err := MergePatchChecked("", "root = Text(\"fresh\")")
+		merged, names, err := openuilang.MergePatchChecked("", "root = Text(\"fresh\")")
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -177,8 +179,8 @@ func TestMergePatchChecked(t *testing.T) {
 
 	t.Run("fails closed on empty or comments-only patch", func(t *testing.T) {
 		for _, empty := range []string{"", "   \n# comment\n// line comment\n"} {
-			merged, names, err := MergePatchChecked(base, empty)
-			if !errors.Is(err, ErrEmptyPatch) {
+			merged, names, err := openuilang.MergePatchChecked(base, empty)
+			if !errors.Is(err, openuilang.ErrEmptyPatch) {
 				t.Fatalf("patch %q: err = %v, want ErrEmptyPatch", empty, err)
 			}
 			if merged != "" || names != nil {
@@ -199,8 +201,8 @@ func TestMergePatchChecked(t *testing.T) {
 			"cfg = {a: }",
 		}
 		for _, bad := range invalidPatches {
-			merged, names, err := MergePatchChecked(base, bad)
-			if !errors.Is(err, ErrInvalidPatch) {
+			merged, names, err := openuilang.MergePatchChecked(base, bad)
+			if !errors.Is(err, openuilang.ErrInvalidPatch) {
 				t.Fatalf("patch %q: err = %v, want ErrInvalidPatch", bad, err)
 			}
 			if merged != "" || names != nil {
@@ -210,7 +212,10 @@ func TestMergePatchChecked(t *testing.T) {
 	})
 
 	t.Run("delete and re-insert preserves single statement order", func(t *testing.T) {
-		merged, names, err := MergePatchChecked(base, "title = null\ntitle = Text(\"v3\")\n$tab = \"all\"\nfeed = Query(\"q\", {}, {}, 1)")
+		merged, names, err := openuilang.MergePatchChecked(
+			base,
+			"title = null\ntitle = Text(\"v3\")\n$tab = \"all\"\nfeed = Query(\"q\", {}, {}, 1)",
+		)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -235,8 +240,8 @@ func TestMergePatchChecked(t *testing.T) {
 			{base: base, patch: "root = Query(\"stream.parse\", {}, {}, 1)"},
 		}
 		for _, tc := range cases {
-			merged, names, err := MergePatchChecked(tc.base, tc.patch)
-			if !errors.Is(err, ErrMissingRoot) {
+			merged, names, err := openuilang.MergePatchChecked(tc.base, tc.patch)
+			if !errors.Is(err, openuilang.ErrMissingRoot) {
 				t.Fatalf("base=%q patch=%q: err = %v, want ErrMissingRoot", tc.base, tc.patch, err)
 			}
 			if merged != "" || names != nil {

@@ -1,4 +1,4 @@
-package dataview
+package desktop_ui_test
 
 import (
 	"bytes"
@@ -19,13 +19,14 @@ import (
 	"testing"
 
 	"github.com/Rycen7822/NeoWarp/desktop/declarative/chart"
+	"github.com/Rycen7822/NeoWarp/desktop/declarative/dataview"
 	"github.com/Rycen7822/NeoWarp/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/desktop/theme"
 	"github.com/Rycen7822/NeoWarp/platform/config"
 	"github.com/egoist/mygo/ui"
 )
 
-func testTokens(dark bool) kit.Tokens {
+func dataviewTestTokens(dark bool) kit.Tokens {
 	var th theme.Theme = theme.Campbell()
 	if !dark {
 		th = theme.Light()
@@ -33,7 +34,7 @@ func testTokens(dark bool) kit.Tokens {
 	return kit.TokensFromTheme(th, config.FontSpec{}, config.FontSpec{})
 }
 
-func assertReactiveClean(t *testing.T, tt *ui.Tester) {
+func dataviewAssertReactiveClean(t *testing.T, tt *ui.Tester) {
 	t.Helper()
 	if got := tt.Untracked(); len(got) > 0 {
 		t.Errorf("untracked reactive reads: %v", got)
@@ -50,7 +51,8 @@ func assertReactiveClean(t *testing.T, tt *ui.Tester) {
 }
 
 func TestNoForbiddenImportsOrHardcodedColorsAST(t *testing.T) {
-	entries, err := os.ReadDir(".")
+	dir := filepath.Join("..", "..", "..", "desktop", "declarative", "dataview")
+	entries, err := os.ReadDir(dir)
 	if err != nil {
 		t.Fatalf("readdir dataview: %v", err)
 	}
@@ -66,7 +68,7 @@ func TestNoForbiddenImportsOrHardcodedColorsAST(t *testing.T) {
 			continue
 		}
 		checked++
-		data, err := os.ReadFile(filepath.Join(".", name))
+		data, err := os.ReadFile(filepath.Join(dir, name))
 		if err != nil {
 			t.Fatalf("read %s: %v", name, err)
 		}
@@ -189,7 +191,7 @@ func TestParseAndRenderJupyterNotebook(t *testing.T) {
 		t.Fatalf("json.Marshal: %v", err)
 	}
 
-	nb, err := ParseNotebook(raw)
+	nb, err := dataview.ParseNotebook(raw)
 	if err != nil {
 		t.Fatalf("ParseNotebook: %v", err)
 	}
@@ -211,8 +213,8 @@ func TestParseAndRenderJupyterNotebook(t *testing.T) {
 	}
 
 	tt := ui.NewTester(func() {
-		NotebookView(NotebookProps{
-			Tokens:   testTokens(true),
+		dataview.NotebookView(dataview.NotebookProps{
+			Tokens:   dataviewTestTokens(true),
 			Notebook: nb,
 			Title:    "Experiment.ipynb",
 		})
@@ -226,16 +228,16 @@ func TestParseAndRenderJupyterNotebook(t *testing.T) {
 	if !tt.HasText("ValueError: bad input") || !tt.HasText("HTML output omitted") {
 		t.Fatal("expected error output and skipped-HTML notice")
 	}
-	assertReactiveClean(t, tt)
+	dataviewAssertReactiveClean(t, tt)
 
-	if _, err := ParseNotebook([]byte("{bad")); !errors.Is(err, ErrInvalidNotebook) {
+	if _, err := dataview.ParseNotebook([]byte("{bad")); !errors.Is(err, dataview.ErrInvalidNotebook) {
 		t.Fatalf("bad notebook err = %v, want ErrInvalidNotebook", err)
 	}
 }
 
 func TestParseDelimitedAutoChartTabularViewAndExporters(t *testing.T) {
 	csvSrc := "date,revenue,cost\n2026-01-01,120.5,80\n2026-01-02,150.0,90\n2026-01-03,180.25,95\n"
-	data, err := ParseDelimited(csvSrc, 100)
+	data, err := dataview.ParseDelimited(csvSrc, 100)
 	if err != nil {
 		t.Fatalf("ParseDelimited CSV: %v", err)
 	}
@@ -243,7 +245,7 @@ func TestParseDelimitedAutoChartTabularViewAndExporters(t *testing.T) {
 		t.Fatalf("unexpected CSV parse: delim=%q headers=%v rows=%d", data.Delimiter, data.Headers, len(data.Rows))
 	}
 
-	spec, ok := InferAutoChartSpec("Daily Revenue", data)
+	spec, ok := dataview.InferAutoChartSpec("Daily Revenue", data)
 	if !ok {
 		t.Fatal("expected InferAutoChartSpec to succeed for date + numeric CSV")
 	}
@@ -252,22 +254,22 @@ func TestParseDelimitedAutoChartTabularViewAndExporters(t *testing.T) {
 	}
 
 	tsvSrc := "module\terrors\nparser\t4\nlayout\t12\nrender\t2\n"
-	tsvData, err := ParseDelimited(tsvSrc, 10)
+	tsvData, err := dataview.ParseDelimited(tsvSrc, 10)
 	if err != nil {
 		t.Fatalf("ParseDelimited TSV: %v", err)
 	}
 	if tsvData.Delimiter != '\t' {
 		t.Fatalf("expected tab delimiter, got %q", tsvData.Delimiter)
 	}
-	barSpec, ok := InferAutoChartSpec("Errors", tsvData)
+	barSpec, ok := dataview.InferAutoChartSpec("Errors", tsvData)
 	if !ok || barSpec.Series[0].Kind != chart.SeriesBar {
 		t.Fatalf("expected Bar auto chart for categorical TSV, got ok=%v", ok)
 	}
 
 	var exportedCSV string
 	tt := ui.NewTester(func() {
-		TabularView(TabularProps{
-			Tokens:        testTokens(false),
+		dataview.TabularView(dataview.TabularProps{
+			Tokens:        dataviewTestTokens(false),
 			Title:         "Metrics",
 			Data:          data,
 			ShowAutoChart: true,
@@ -292,22 +294,22 @@ func TestParseDelimitedAutoChartTabularViewAndExporters(t *testing.T) {
 	if !strings.Contains(exportedCSV, "2026-01-03,180.25,95") {
 		t.Fatalf("unexpected exported CSV: %s", exportedCSV)
 	}
-	assertReactiveClean(t, tt)
+	dataviewAssertReactiveClean(t, tt)
 
-	md := ExportTabularMarkdown(data)
+	md := dataview.ExportTabularMarkdown(data)
 	if !strings.Contains(md, "| date | revenue | cost |") || !strings.Contains(md, "---:") {
 		t.Fatalf("unexpected Markdown table export:\n%s", md)
 	}
-	chartCSV := ExportChartCSV(spec)
+	chartCSV := dataview.ExportChartCSV(spec)
 	if !strings.Contains(chartCSV, "date,revenue,cost") || !strings.Contains(chartCSV, "2026-01-02,150,90") {
 		t.Fatalf("unexpected ExportChartCSV:\n%s", chartCSV)
 	}
 	svgRaw := `<svg width="80" height="40" viewBox="0 0 80 40"><script>x()</script><rect width="80" height="40" fill="currentColor"/></svg>`
-	svgBytes, err := ExportSVGBytes(svgRaw)
+	svgBytes, err := dataview.ExportSVGBytes(svgRaw)
 	if err != nil || strings.Contains(string(svgBytes), "<script") {
 		t.Fatalf("ExportSVGBytes failed: err=%v out=%s", err, string(svgBytes))
 	}
-	pngBytes, err := ExportSVGPNG(svgRaw, color.Black)
+	pngBytes, err := dataview.ExportSVGPNG(svgRaw, color.Black)
 	if err != nil || len(pngBytes) == 0 {
 		t.Fatalf("ExportSVGPNG failed: err=%v len=%d", err, len(pngBytes))
 	}
@@ -338,7 +340,7 @@ func TestInspectSQLiteReadOnlyAndView(t *testing.T) {
 		t.Fatalf("stat db: %v", err)
 	}
 
-	snap, err := InspectSQLite(dbPath, "metrics", 2)
+	snap, err := dataview.InspectSQLite(dbPath, "metrics", 2)
 	if err != nil {
 		t.Fatalf("InspectSQLite: %v", err)
 	}
@@ -357,17 +359,17 @@ func TestInspectSQLiteReadOnlyAndView(t *testing.T) {
 		t.Fatal("read-only InspectSQLite must not modify database file")
 	}
 
-	if _, err := InspectSQLite(dbPath, "nonexistent", 10); !errors.Is(err, ErrSQLiteTableNotFound) {
+	if _, err := dataview.InspectSQLite(dbPath, "nonexistent", 10); !errors.Is(err, dataview.ErrSQLiteTableNotFound) {
 		t.Fatalf("missing table err = %v, want ErrSQLiteTableNotFound", err)
 	}
-	if _, err := InspectSQLite(filepath.Join(t.TempDir(), "does_not_exist.db"), "", 10); !errors.Is(err, ErrInvalidSQLitePath) {
+	if _, err := dataview.InspectSQLite(filepath.Join(t.TempDir(), "does_not_exist.db"), "", 10); !errors.Is(err, dataview.ErrInvalidSQLitePath) {
 		t.Fatalf("missing path err = %v, want ErrInvalidSQLitePath", err)
 	}
 
 	var pickedTable string
 	tt := ui.NewTester(func() {
-		SQLiteView(SQLiteProps{
-			Tokens:        testTokens(true),
+		dataview.SQLiteView(dataview.SQLiteProps{
+			Tokens:        dataviewTestTokens(true),
 			Snapshot:      snap,
 			OnSelectTable: func(tbl string) { pickedTable = tbl },
 		})
@@ -384,5 +386,5 @@ func TestInspectSQLiteReadOnlyAndView(t *testing.T) {
 	if pickedTable != "notes" {
 		t.Fatalf("pickedTable = %q, want notes", pickedTable)
 	}
-	assertReactiveClean(t, tt)
+	dataviewAssertReactiveClean(t, tt)
 }

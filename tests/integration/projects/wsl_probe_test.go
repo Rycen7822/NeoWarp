@@ -1,4 +1,4 @@
-package projects
+package projects_test
 
 import (
 	"context"
@@ -7,6 +7,8 @@ import (
 	"sync"
 	"testing"
 	"unicode/utf16"
+
+	"github.com/Rycen7822/NeoWarp/core/projects"
 )
 
 func encodeUTF16LE(s string, withBOM bool) []byte {
@@ -57,7 +59,7 @@ func TestWSLProbeUTF16AndLocalizedFallback(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fake := &fakeProbeCmdRunner{outputs: map[string][]byte{"--list --verbose": tc.raw}}
-			p := NewWSLProbe("wsl.exe", fake)
+			p := projects.NewWSLProbe("wsl.exe", fake)
 
 			rows, err := p.ListDistros(context.Background())
 			if err != nil || len(rows) != 3 {
@@ -68,19 +70,19 @@ func TestWSLProbeUTF16AndLocalizedFallback(t *testing.T) {
 			}
 
 			st, err := p.DistroState(context.Background(), "ubuntu-22.04")
-			if err != nil || st != DistroRunning {
+			if err != nil || st != projects.DistroRunning {
 				t.Fatalf("Ubuntu-22.04 = (%q, %v), want running", st, err)
 			}
 			st, err = p.DistroState(context.Background(), "Debian")
-			if err != nil || st != DistroStopped {
+			if err != nil || st != projects.DistroStopped {
 				t.Fatalf("Debian = (%q, %v), want stopped", st, err)
 			}
 			st, err = p.DistroState(context.Background(), "My Distro")
-			if err != nil || st != DistroRunning {
+			if err != nil || st != projects.DistroRunning {
 				t.Fatalf("My Distro = (%q, %v), want running", st, err)
 			}
 			st, err = p.DistroState(context.Background(), "Missing")
-			if err != nil || st != DistroUnknown {
+			if err != nil || st != projects.DistroUnknown {
 				t.Fatalf("Missing = (%q, %v), want unknown", st, err)
 			}
 			for _, call := range fake.calls {
@@ -100,11 +102,11 @@ func TestWSLProbeUTF16AndLocalizedFallback(t *testing.T) {
 			"--list --quiet":           encodeUTF16LE("Ubuntu\r\nDebian\r\n", false),
 		},
 	}
-	pLoc := NewWSLProbe("wsl.exe", fakeLoc)
-	if st, err := pLoc.DistroState(context.Background(), "Ubuntu"); err != nil || st != DistroRunning {
+	pLoc := projects.NewWSLProbe("wsl.exe", fakeLoc)
+	if st, err := pLoc.DistroState(context.Background(), "Ubuntu"); err != nil || st != projects.DistroRunning {
 		t.Fatalf("localized Ubuntu = (%q, %v), want running", st, err)
 	}
-	if st, err := pLoc.DistroState(context.Background(), "Debian"); err != nil || st != DistroStopped {
+	if st, err := pLoc.DistroState(context.Background(), "Debian"); err != nil || st != projects.DistroStopped {
 		t.Fatalf("localized Debian = (%q, %v), want stopped", st, err)
 	}
 }

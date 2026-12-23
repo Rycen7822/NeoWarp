@@ -1,4 +1,4 @@
-package ssh
+package contracts_test
 
 import (
 	"errors"
@@ -7,10 +7,11 @@ import (
 	"testing"
 
 	"github.com/Rycen7822/NeoWarp/runtime/terminal"
+	"github.com/Rycen7822/NeoWarp/runtime/terminal/ssh"
 )
 
 func TestBuildCommandBasicAndStructuredOptions(t *testing.T) {
-	got, err := BuildCommand(terminal.SSHSpec{
+	got, err := ssh.BuildCommand(terminal.SSHSpec{
 		Host:         "prod.example.com",
 		User:         "deploy",
 		Port:         2222,
@@ -50,12 +51,12 @@ func TestBuildCommandBasicAndStructuredOptions(t *testing.T) {
 
 func TestBuildCommandWithOptionsAndRemoteDir(t *testing.T) {
 	t.Run("interactive RemoteDir forces -t and quotes safely", func(t *testing.T) {
-		got, err := BuildCommandWithOptions(
+		got, err := ssh.BuildCommandWithOptions(
 			terminal.SSHSpec{
 				Host:      "devbox",
 				RemoteDir: `/srv/o'brien/$(id); rm -rf /`,
 			},
-			Options{
+			ssh.Options{
 				ProxyJump:  "jump1,alice@[2001:db8::1]:2222",
 				ConfigFile: "/etc/ssh/dev_config",
 				SSHOptions: []string{"ForwardAgent=yes", "ConnectTimeout=10"},
@@ -81,7 +82,7 @@ func TestBuildCommandWithOptionsAndRemoteDir(t *testing.T) {
 	})
 
 	t.Run("tilde RemoteDir expands remote HOME safely", func(t *testing.T) {
-		got, err := BuildCommand(terminal.SSHSpec{
+		got, err := ssh.BuildCommand(terminal.SSHSpec{
 			Host:      "2001:db8::5",
 			RemoteDir: "~/my work/app",
 		})
@@ -96,12 +97,12 @@ func TestBuildCommandWithOptionsAndRemoteDir(t *testing.T) {
 	})
 
 	t.Run("discrete RemoteCommand tokens with ForceTTY", func(t *testing.T) {
-		got, err := BuildCommandWithOptions(
+		got, err := ssh.BuildCommandWithOptions(
 			terminal.SSHSpec{
 				SSHBinary: `C:\Windows\System32\OpenSSH\ssh.exe`,
 				Host:      "gpu-01",
 			},
-			Options{
+			ssh.Options{
 				ForceTTY:      true,
 				RemoteCommand: []string{"tmux", "attach", "-t", "main"},
 			},
@@ -122,12 +123,12 @@ func TestBuildCommandWithOptionsAndRemoteDir(t *testing.T) {
 	})
 
 	t.Run("RemoteDir combined with RemoteCommand quotes each token", func(t *testing.T) {
-		got, err := BuildCommandWithOptions(
+		got, err := ssh.BuildCommandWithOptions(
 			terminal.SSHSpec{
 				Host:      "buildbox",
 				RemoteDir: "/var/builds",
 			},
-			Options{
+			ssh.Options{
 				RemoteCommand: []string{"go", "test", "./..."},
 			},
 		)
@@ -146,166 +147,166 @@ func TestBuildCommandInjectionRejection(t *testing.T) {
 	tests := []struct {
 		name    string
 		spec    terminal.SSHSpec
-		opts    Options
+		opts    ssh.Options
 		wantErr error
 	}{
 		{
 			name:    "empty host",
 			spec:    terminal.SSHSpec{},
-			wantErr: ErrInvalidHost,
+			wantErr: ssh.ErrInvalidHost,
 		},
 		{
 			name:    "leading dash option injection in host",
 			spec:    terminal.SSHSpec{Host: "-oProxyCommand=calc.exe"},
-			wantErr: ErrInvalidHost,
+			wantErr: ssh.ErrInvalidHost,
 		},
 		{
 			name:    "shell metacharacter in host",
 			spec:    terminal.SSHSpec{Host: "example.com;rm -rf /"},
-			wantErr: ErrInvalidHost,
+			wantErr: ssh.ErrInvalidHost,
 		},
 		{
 			name:    "at-sign smuggling in host",
 			spec:    terminal.SSHSpec{Host: "alice@example.com"},
-			wantErr: ErrInvalidHost,
+			wantErr: ssh.ErrInvalidHost,
 		},
 		{
 			name:    "leading dash in user",
 			spec:    terminal.SSHSpec{Host: "example.com", User: "-oProxyCommand=id"},
-			wantErr: ErrInvalidUser,
+			wantErr: ssh.ErrInvalidUser,
 		},
 		{
 			name:    "shell injection in user",
 			spec:    terminal.SSHSpec{Host: "example.com", User: "alice$(id)"},
-			wantErr: ErrInvalidUser,
+			wantErr: ssh.ErrInvalidUser,
 		},
 		{
 			name:    "port out of range",
 			spec:    terminal.SSHSpec{Host: "example.com", Port: 70000},
-			wantErr: ErrInvalidPort,
+			wantErr: ssh.ErrInvalidPort,
 		},
 		{
 			name:    "negative port",
 			spec:    terminal.SSHSpec{Host: "example.com", Port: -22},
-			wantErr: ErrInvalidPort,
+			wantErr: ssh.ErrInvalidPort,
 		},
 		{
 			name:    "forbidden ProxyCommand in ExtraArgs",
 			spec:    terminal.SSHSpec{Host: "example.com", ExtraArgs: []string{"-o", "ProxyCommand=sh -c id"}},
-			wantErr: ErrForbiddenOption,
+			wantErr: ssh.ErrForbiddenOption,
 		},
 		{
 			name:    "forbidden attached ProxyCommand in ExtraArgs",
 			spec:    terminal.SSHSpec{Host: "example.com", ExtraArgs: []string{"-oProxyCommand=id"}},
-			wantErr: ErrForbiddenOption,
+			wantErr: ssh.ErrForbiddenOption,
 		},
 		{
 			name:    "forbidden LocalCommand space form",
 			spec:    terminal.SSHSpec{Host: "example.com", ExtraArgs: []string{"-o", "LocalCommand calc.exe"}},
-			wantErr: ErrForbiddenOption,
+			wantErr: ssh.ErrForbiddenOption,
 		},
 		{
 			name:    "forbidden PermitLocalCommand",
 			spec:    terminal.SSHSpec{Host: "example.com", ExtraArgs: []string{"-o", "PermitLocalCommand=yes"}},
-			wantErr: ErrForbiddenOption,
+			wantErr: ssh.ErrForbiddenOption,
 		},
 		{
 			name:    "forbidden RemoteCommand",
 			spec:    terminal.SSHSpec{Host: "example.com", ExtraArgs: []string{"-o", "RemoteCommand=id"}},
-			wantErr: ErrForbiddenOption,
+			wantErr: ssh.ErrForbiddenOption,
 		},
 		{
 			name:    "forbidden KnownHostsCommand",
 			spec:    terminal.SSHSpec{Host: "example.com", ExtraArgs: []string{"-o", "KnownHostsCommand=id"}},
-			wantErr: ErrForbiddenOption,
+			wantErr: ssh.ErrForbiddenOption,
 		},
 		{
 			name:    "forbidden Include directive",
 			spec:    terminal.SSHSpec{Host: "example.com", ExtraArgs: []string{"-o", "Include=/tmp/evil.conf"}},
-			wantErr: ErrForbiddenOption,
+			wantErr: ssh.ErrForbiddenOption,
 		},
 		{
 			name:    "forbidden PKCS11Provider",
 			spec:    terminal.SSHSpec{Host: "example.com"},
-			opts:    Options{SSHOptions: []string{"PKCS11Provider=/tmp/evil.so"}},
-			wantErr: ErrForbiddenOption,
+			opts:    ssh.Options{SSHOptions: []string{"PKCS11Provider=/tmp/evil.so"}},
+			wantErr: ssh.ErrForbiddenOption,
 		},
 		{
 			name:    "option injection nested inside ProxyJump",
 			spec:    terminal.SSHSpec{Host: "example.com", ExtraArgs: []string{"-J", "-oProxyCommand=id"}},
-			wantErr: ErrInvalidArg,
+			wantErr: ssh.ErrInvalidArg,
 		},
 		{
 			name:    "option injection nested inside -o ProxyJump",
 			spec:    terminal.SSHSpec{Host: "example.com", ExtraArgs: []string{"-o", "ProxyJump=-oProxyCommand=id"}},
-			wantErr: ErrInvalidArg,
+			wantErr: ssh.ErrInvalidArg,
 		},
 		{
 			name:    "positional target hijacking in ExtraArgs",
 			spec:    terminal.SSHSpec{Host: "example.com", ExtraArgs: []string{"attacker.invalid"}},
-			wantErr: ErrInvalidArg,
+			wantErr: ssh.ErrInvalidArg,
 		},
 		{
 			name:    "double dash terminator smuggling in ExtraArgs",
 			spec:    terminal.SSHSpec{Host: "example.com", ExtraArgs: []string{"--", "attacker.invalid"}},
-			wantErr: ErrInvalidArg,
+			wantErr: ssh.ErrInvalidArg,
 		},
 		{
 			name:    "dangling value flag in ExtraArgs",
 			spec:    terminal.SSHSpec{Host: "example.com", ExtraArgs: []string{"-J"}},
-			wantErr: ErrInvalidArg,
+			wantErr: ssh.ErrInvalidArg,
 		},
 		{
 			name:    "unsupported flag in ExtraArgs",
 			spec:    terminal.SSHSpec{Host: "example.com", ExtraArgs: []string{"-S", "/tmp/ctrl"}},
-			wantErr: ErrInvalidArg,
+			wantErr: ssh.ErrInvalidArg,
 		},
 		{
 			name:    "duplicate -p port in ExtraArgs",
 			spec:    terminal.SSHSpec{Host: "example.com", Port: 22, ExtraArgs: []string{"-p", "2222"}},
-			wantErr: ErrInvalidPort,
+			wantErr: ssh.ErrInvalidPort,
 		},
 		{
 			name:    "duplicate -l user in ExtraArgs",
 			spec:    terminal.SSHSpec{Host: "example.com", User: "alice", ExtraArgs: []string{"-l", "bob"}},
-			wantErr: ErrInvalidUser,
+			wantErr: ssh.ErrInvalidUser,
 		},
 		{
 			name:    "conflicting -t and -T",
 			spec:    terminal.SSHSpec{Host: "example.com", ExtraArgs: []string{"-t", "-T"}},
-			wantErr: ErrInvalidArg,
+			wantErr: ssh.ErrInvalidArg,
 		},
 		{
 			name:    "newline injection in RemoteDir",
 			spec:    terminal.SSHSpec{Host: "example.com", RemoteDir: "/tmp\nid"},
-			wantErr: ErrInvalidRemoteDir,
+			wantErr: ssh.ErrInvalidRemoteDir,
 		},
 		{
 			name:    "NUL injection in IdentityFile",
 			spec:    terminal.SSHSpec{Host: "example.com", IdentityFile: "/tmp/key\x00"},
-			wantErr: ErrInvalidPath,
+			wantErr: ssh.ErrInvalidPath,
 		},
 		{
 			name:    "leading dash in IdentityFile",
 			spec:    terminal.SSHSpec{Host: "example.com", IdentityFile: "-oProxyCommand=id"},
-			wantErr: ErrInvalidPath,
+			wantErr: ssh.ErrInvalidPath,
 		},
 		{
 			name:    "leading dash in SSHBinary",
 			spec:    terminal.SSHSpec{Host: "example.com", SSHBinary: "-evil"},
-			wantErr: ErrInvalidBinary,
+			wantErr: ssh.ErrInvalidBinary,
 		},
 		{
 			name:    "newline in RemoteCommand",
 			spec:    terminal.SSHSpec{Host: "example.com"},
-			opts:    Options{RemoteCommand: []string{"echo", "ok\nid"}},
-			wantErr: ErrInvalidArg,
+			opts:    ssh.Options{RemoteCommand: []string{"echo", "ok\nid"}},
+			wantErr: ssh.ErrInvalidArg,
 		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			argv, err := BuildCommandWithOptions(tc.spec, tc.opts)
+			argv, err := ssh.BuildCommandWithOptions(tc.spec, tc.opts)
 			if err == nil {
 				t.Fatalf("expected error %v, got argv %v", tc.wantErr, argv)
 			}

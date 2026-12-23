@@ -1,9 +1,10 @@
-package kit
+package desktop_ui_test
 
 import (
 	"math"
 	"testing"
 
+	"github.com/Rycen7822/NeoWarp/desktop/kit"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -13,7 +14,7 @@ func TestZoomPanCursorAnchoredZoomClampAndDragThreshold(t *testing.T) {
 		anchorX      float32 = 300
 		anchorY      float32 = 90
 	)
-	zp := NewZoomPan(ZoomPanConfig{})
+	zp := kit.NewZoomPan(kit.ZoomPanConfig{})
 
 	if zp.HandleScroll(ui.ScrollEvent{X: anchorX, Y: anchorY, DY: -40}, viewW, viewH, viewW, viewH) {
 		t.Fatal("plain wheel without Ctrl/Cmd must not be consumed")
@@ -61,7 +62,7 @@ func TestZoomPanCursorAnchoredZoomClampAndDragThreshold(t *testing.T) {
 	if afterPan.X == beforePan.X && afterPan.Y == beforePan.Y {
 		t.Fatalf("expected pan to change after drag, stayed %+v", afterPan)
 	}
-	maxX, maxY := ZoomPanLimits(afterPan.Scale, viewW, viewH, viewW, viewH, 0)
+	maxX, maxY := kit.ZoomPanLimits(afterPan.Scale, viewW, viewH, viewW, viewH, 0)
 	if math.Abs(float64(afterPan.X)) > float64(maxX)+0.01 || math.Abs(float64(afterPan.Y)) > float64(maxY)+0.01 {
 		t.Fatalf("pan %+v exceeded bounds (%v, %v)", afterPan, maxX, maxY)
 	}

@@ -1,4 +1,4 @@
-package home
+package bots_test
 
 import (
 	"errors"
@@ -9,22 +9,24 @@ import (
 	"sync"
 	"testing"
 	"unicode/utf8"
+
+	"github.com/Rycen7822/NeoWarp/core/bots/home"
 )
 
 func TestWidgetsCRUDConflictSafeEditsAndPersistence(t *testing.T) {
 	dir := t.TempDir()
 
-	initial, err := LoadWidgets(dir)
+	initial, err := home.LoadWidgets(dir)
 	if err != nil || len(initial) != 0 {
 		t.Fatalf("LoadWidgets(empty) = (%v, %v), want empty nil", initial, err)
 	}
 
-	deleted, err := DeleteWidget(dir, "missing")
+	deleted, err := home.DeleteWidget(dir, "missing")
 	if err != nil || deleted {
 		t.Fatalf("DeleteWidget(missing) = (%v, %v), want (false, nil)", deleted, err)
 	}
 
-	w1, err := UpsertWidget(dir, HomeWidgetRecord{
+	w1, err := home.UpsertWidget(dir, home.HomeWidgetRecord{
 		ID:           "deploy-board",
 		Title:        "Deploy Checklist",
 		Subtitle:     "Release v1.4",
@@ -42,12 +44,12 @@ func TestWidgetsCRUDConflictSafeEditsAndPersistence(t *testing.T) {
 	}
 
 	w1.State["env"] = "mutated-by-caller"
-	loaded, err := LoadWidgets(dir)
+	loaded, err := home.LoadWidgets(dir)
 	if err != nil || len(loaded) != 1 || loaded[0].State["env"] != "staging" {
 		t.Fatalf("LoadWidgets failed defensive isolation check: (%+v, %v)", loaded, err)
 	}
 
-	w2, err := UpsertWidget(dir, HomeWidgetRecord{
+	w2, err := home.UpsertWidget(dir, home.HomeWidgetRecord{
 		Title:        "Scratch Counter",
 		OpenUISource: "Card(Text(\"Counter\"))",
 		SurfaceID:    "surf-counter",
@@ -59,7 +61,7 @@ func TestWidgetsCRUDConflictSafeEditsAndPersistence(t *testing.T) {
 		t.Fatalf("UpsertWidget(w2 auto-ID) = (%+v, %v)", w2, err)
 	}
 
-	w2Refreshed, err := UpsertWidget(dir, HomeWidgetRecord{
+	w2Refreshed, err := home.UpsertWidget(dir, home.HomeWidgetRecord{
 		Title:        "Scratch Counter Updated",
 		OpenUISource: "Card(Text(\"Counter v2\"))",
 		SurfaceID:    "surf-counter",
@@ -71,7 +73,7 @@ func TestWidgetsCRUDConflictSafeEditsAndPersistence(t *testing.T) {
 		t.Fatalf("UpsertWidget by SurfaceID failed: (%+v, %v)", w2Refreshed, err)
 	}
 
-	wEmpty, err := UpsertWidget(dir, HomeWidgetRecord{
+	wEmpty, err := home.UpsertWidget(dir, home.HomeWidgetRecord{
 		ID:           "empty-state",
 		Title:        "Empty v1",
 		OpenUISource: "Card(Text(\"e\"))",
@@ -79,7 +81,7 @@ func TestWidgetsCRUDConflictSafeEditsAndPersistence(t *testing.T) {
 	if err != nil || wEmpty.Revision != 1 {
 		t.Fatalf("UpsertWidget(empty-state v1) = (%+v, %v)", wEmpty, err)
 	}
-	wEmpty2, err := UpsertWidget(dir, HomeWidgetRecord{
+	wEmpty2, err := home.UpsertWidget(dir, home.HomeWidgetRecord{
 		ID:           "empty-state",
 		Title:        "Empty v2",
 		OpenUISource: "Card(Text(\"e2\"))",
@@ -87,55 +89,55 @@ func TestWidgetsCRUDConflictSafeEditsAndPersistence(t *testing.T) {
 	if err != nil || wEmpty2.Revision != 2 {
 		t.Fatalf("UpsertWidget(empty-state v2) = (%+v, %v)", wEmpty2, err)
 	}
-	wEmptyEdit, err := ApplyWidgetEdit(dir, "empty-state", "flag", true, 1)
+	wEmptyEdit, err := home.ApplyWidgetEdit(dir, "empty-state", "flag", true, 1)
 	if err != nil || wEmptyEdit.Revision != 3 || wEmptyEdit.State["flag"] != true {
 		t.Fatalf("ApplyWidgetEdit(empty-state stale rev 1 merge) = (%+v, %v)", wEmptyEdit, err)
 	}
-	if ok, err := DeleteWidget(dir, "empty-state"); err != nil || !ok {
+	if ok, err := home.DeleteWidget(dir, "empty-state"); err != nil || !ok {
 		t.Fatalf("DeleteWidget(empty-state) = (%v, %v)", ok, err)
 	}
 
-	ordered, err := LoadWidgets(dir)
+	ordered, err := home.LoadWidgets(dir)
 	if err != nil || len(ordered) != 2 || ordered[0].ID != "deploy-board" || ordered[1].ID != w2.ID {
 		t.Fatalf("pinned widget must sort ahead of newer unpinned widget: %+v (%v)", ordered, err)
 	}
 
-	ed1, err := ApplyWidgetEdit(dir, "deploy-board", "retries", 3, 1)
+	ed1, err := home.ApplyWidgetEdit(dir, "deploy-board", "retries", 3, 1)
 	if err != nil || ed1.Revision != 2 || ed1.State["retries"] != float64(3) {
 		t.Fatalf("ApplyWidgetEdit(exact rev) = (%+v, %v)", ed1, err)
 	}
 
-	edMerge, err := ApplyWidgetEdit(dir, "deploy-board", "env", "prod", 1)
+	edMerge, err := home.ApplyWidgetEdit(dir, "deploy-board", "env", "prod", 1)
 	if err != nil || edMerge.Revision != 3 || edMerge.State["env"] != "prod" || edMerge.State["retries"] != float64(3) {
 		t.Fatalf("ApplyWidgetEdit(disjoint stale rev merge) = (%+v, %v)", edMerge, err)
 	}
 
-	if _, err := ApplyWidgetEdit(dir, "deploy-board", "retries", 99, 1); !errors.Is(err, ErrWidgetRevisionConflict) {
+	if _, err := home.ApplyWidgetEdit(dir, "deploy-board", "retries", 99, 1); !errors.Is(err, home.ErrWidgetRevisionConflict) {
 		t.Fatalf("ApplyWidgetEdit(conflicting field stale rev) err = %v, want ErrWidgetRevisionConflict", err)
 	}
-	if _, err := ApplyWidgetEdit(dir, "deploy-board", "env", "dev", 0); !errors.Is(err, ErrWidgetRevisionConflict) {
+	if _, err := home.ApplyWidgetEdit(dir, "deploy-board", "env", "dev", 0); !errors.Is(err, home.ErrWidgetRevisionConflict) {
 		t.Fatalf("ApplyWidgetEdit(zero rev) err = %v, want ErrWidgetRevisionConflict", err)
 	}
-	if _, err := ApplyWidgetEdit(dir, "deploy-board", "env", "dev", 99); !errors.Is(err, ErrWidgetRevisionConflict) {
+	if _, err := home.ApplyWidgetEdit(dir, "deploy-board", "env", "dev", 99); !errors.Is(err, home.ErrWidgetRevisionConflict) {
 		t.Fatalf("ApplyWidgetEdit(future rev) err = %v, want ErrWidgetRevisionConflict", err)
 	}
-	if _, err := ApplyWidgetEdit(dir, "unknown-id", "env", "dev", 1); !errors.Is(err, ErrWidgetNotFound) {
+	if _, err := home.ApplyWidgetEdit(dir, "unknown-id", "env", "dev", 1); !errors.Is(err, home.ErrWidgetNotFound) {
 		t.Fatalf("ApplyWidgetEdit(unknown) err = %v, want ErrWidgetNotFound", err)
 	}
-	if _, err := ApplyWidgetEdit(dir, "deploy-board", "   ", "dev", 3); !errors.Is(err, ErrInvalidWidgetField) {
+	if _, err := home.ApplyWidgetEdit(dir, "deploy-board", "   ", "dev", 3); !errors.Is(err, home.ErrInvalidWidgetField) {
 		t.Fatalf("ApplyWidgetEdit(empty field) err = %v, want ErrInvalidWidgetField", err)
 	}
 
-	reloaded, err := LoadWidgets(dir)
+	reloaded, err := home.LoadWidgets(dir)
 	if err != nil || reloaded[0].Revision != 3 || reloaded[0].State["retries"] != float64(3) {
 		t.Fatalf("conflicted edit mutated persisted state: %+v (%v)", reloaded, err)
 	}
 
-	okDel, err := DeleteWidget(dir, w2.ID)
+	okDel, err := home.DeleteWidget(dir, w2.ID)
 	if err != nil || !okDel {
 		t.Fatalf("DeleteWidget(w2) = (%v, %v), want (true, nil)", okDel, err)
 	}
-	afterDel, err := LoadWidgets(dir)
+	afterDel, err := home.LoadWidgets(dir)
 	if err != nil || len(afterDel) != 1 || afterDel[0].ID != "deploy-board" {
 		t.Fatalf("unexpected widgets after delete: (%+v, %v)", afterDel, err)
 	}
@@ -143,11 +145,11 @@ func TestWidgetsCRUDConflictSafeEditsAndPersistence(t *testing.T) {
 
 func TestWidgetsManualJSONFailClosedAndConcurrentEdits(t *testing.T) {
 	dir := t.TempDir()
-	path := filepath.Join(dir, WidgetsFileName)
+	path := filepath.Join(dir, home.WidgetsFileName)
 	if err := os.WriteFile(path, []byte("{corrupt"), 0o600); err != nil {
 		t.Fatalf("write corrupt widgets.json: %v", err)
 	}
-	if _, err := LoadWidgets(dir); err == nil {
+	if _, err := home.LoadWidgets(dir); err == nil {
 		t.Fatal("LoadWidgets must fail closed on corrupt JSON")
 	}
 
@@ -156,16 +158,16 @@ func TestWidgetsManualJSONFailClosedAndConcurrentEdits(t *testing.T) {
 	if err := os.WriteFile(path, []byte(manual), 0o600); err != nil {
 		t.Fatalf("write manual widgets.json: %v", err)
 	}
-	if _, err := ApplyWidgetEdit(dir, "m1", "b", 2, 1); !errors.Is(err, ErrWidgetRevisionConflict) {
+	if _, err := home.ApplyWidgetEdit(dir, "m1", "b", 2, 1); !errors.Is(err, home.ErrWidgetRevisionConflict) {
 		t.Fatalf("stale rev without field_revs must fail closed, got %v", err)
 	}
-	updated, err := ApplyWidgetEdit(dir, "m1", "b", 2, 2)
+	updated, err := home.ApplyWidgetEdit(dir, "m1", "b", 2, 2)
 	if err != nil || updated.Revision != 3 || updated.State["b"] != float64(2) {
 		t.Fatalf("exact rev on manual JSON failed: (%+v, %v)", updated, err)
 	}
 
 	concDir := t.TempDir()
-	seed, err := UpsertWidget(concDir, HomeWidgetRecord{
+	seed, err := home.UpsertWidget(concDir, home.HomeWidgetRecord{
 		ID:           "shared",
 		Title:        "Concurrent Widget",
 		OpenUISource: "Card(Text(\"c\"))",
@@ -182,7 +184,7 @@ func TestWidgetsManualJSONFailClosedAndConcurrentEdits(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			field := fmt.Sprintf("k%d", idx)
-			if _, e := ApplyWidgetEdit(concDir, "shared", field, idx, seed.Revision); e != nil {
+			if _, e := home.ApplyWidgetEdit(concDir, "shared", field, idx, seed.Revision); e != nil {
 				errCh <- e
 			}
 		}()
@@ -192,7 +194,7 @@ func TestWidgetsManualJSONFailClosedAndConcurrentEdits(t *testing.T) {
 	for e := range errCh {
 		t.Fatalf("concurrent disjoint ApplyWidgetEdit failed: %v", e)
 	}
-	got, err := LoadWidgets(concDir)
+	got, err := home.LoadWidgets(concDir)
 	if err != nil || len(got) != 1 || len(got[0].State) != 8 || got[0].Revision != 9 {
 		t.Fatalf("concurrent widget state mismatch: %+v (%v)", got, err)
 	}
@@ -201,15 +203,15 @@ func TestWidgetsManualJSONFailClosedAndConcurrentEdits(t *testing.T) {
 func TestTemplatesCRUDOrderingAndCorruptHandling(t *testing.T) {
 	dir := t.TempDir()
 
-	empty, err := LoadTemplates(dir)
+	empty, err := home.LoadTemplates(dir)
 	if err != nil || len(empty) != 0 {
 		t.Fatalf("LoadTemplates(empty) = (%v, %v), want nil", empty, err)
 	}
-	if ok, err := DeleteTemplate(dir, "none"); err != nil || ok {
+	if ok, err := home.DeleteTemplate(dir, "none"); err != nil || ok {
 		t.Fatalf("DeleteTemplate(missing) = (%v, %v), want (false, nil)", ok, err)
 	}
 
-	t1, err := SaveTemplate(dir, SavedTemplate{
+	t1, err := home.SaveTemplate(dir, home.SavedTemplate{
 		ID:              "kpi-grid",
 		Name:            "KPI Grid",
 		Description:     "Four executive metrics",
@@ -221,7 +223,7 @@ func TestTemplatesCRUDOrderingAndCorruptHandling(t *testing.T) {
 		t.Fatalf("SaveTemplate(t1) = (%+v, %v)", t1, err)
 	}
 
-	t2, err := SaveTemplate(dir, SavedTemplate{
+	t2, err := home.SaveTemplate(dir, home.SavedTemplate{
 		Name:         "Release Summary",
 		OpenUISource: "Card(Text(\"Release\"))",
 		UpdatedAt:    "2026-12-22T02:00:00Z",
@@ -230,7 +232,7 @@ func TestTemplatesCRUDOrderingAndCorruptHandling(t *testing.T) {
 		t.Fatalf("SaveTemplate(t2 auto-ID) = (%+v, %v)", t2, err)
 	}
 
-	t1Upd, err := SaveTemplate(dir, SavedTemplate{
+	t1Upd, err := home.SaveTemplate(dir, home.SavedTemplate{
 		ID:              "kpi-grid",
 		Name:            "KPI Grid v2",
 		Description:     "Updated description",
@@ -242,44 +244,44 @@ func TestTemplatesCRUDOrderingAndCorruptHandling(t *testing.T) {
 		t.Fatalf("SaveTemplate(update t1) = (%+v, %v)", t1Upd, err)
 	}
 
-	list, err := LoadTemplates(dir)
+	list, err := home.LoadTemplates(dir)
 	if err != nil || len(list) != 2 || list[0].ID != "kpi-grid" || list[1].ID != t2.ID {
 		t.Fatalf("unexpected template order: %+v (%v)", list, err)
 	}
 
-	ok, err := DeleteTemplate(dir, t2.ID)
+	ok, err := home.DeleteTemplate(dir, t2.ID)
 	if err != nil || !ok {
 		t.Fatalf("DeleteTemplate(t2) = (%v, %v), want (true, nil)", ok, err)
 	}
-	after, err := LoadTemplates(dir)
+	after, err := home.LoadTemplates(dir)
 	if err != nil || len(after) != 1 || after[0].ID != "kpi-grid" {
-		t.Fatalf("unexpected templates after delete: %+v (%v)", after, err)
+		t.Fatalf("unexpected templates after delete: (%+v, %v)", after, err)
 	}
 
-	if err := os.WriteFile(filepath.Join(dir, TemplatesFileName), []byte("{bad"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, home.TemplatesFileName), []byte("{bad"), 0o600); err != nil {
 		t.Fatalf("write corrupt templates.json: %v", err)
 	}
-	if _, err := LoadTemplates(dir); err == nil {
+	if _, err := home.LoadTemplates(dir); err == nil {
 		t.Fatal("LoadTemplates must fail closed on corrupt JSON")
 	}
 }
 
 func TestFormatWidgetModelContextCapAndTurnSyncIntegration(t *testing.T) {
-	dir, err := ReserveHome(t.TempDir(), "widget-bot")
+	dir, err := home.ReserveHome(t.TempDir(), "widget-bot")
 	if err != nil {
 		t.Fatalf("ReserveHome: %v", err)
 	}
-	cfg := BotConfig{ID: "bot-w", Slug: "widget-bot", Name: "WidgetBot", Agent: "codex"}
-	if err := WriteHome(dir, cfg, "# Soul\n\nTrack dashboards.\n"); err != nil {
+	cfg := home.BotConfig{ID: "bot-w", Slug: "widget-bot", Name: "WidgetBot", Agent: "codex"}
+	if err := home.WriteHome(dir, cfg, "# Soul\n\nTrack dashboards.\n"); err != nil {
 		t.Fatalf("WriteHome: %v", err)
 	}
 
-	if got := FormatWidgetModelContext(dir, 0); got != "" {
+	if got := home.FormatWidgetModelContext(dir, 0); got != "" {
 		t.Fatalf("expected empty context with no widgets, got %q", got)
 	}
 
 	for i := 0; i < 40; i++ {
-		if _, err := UpsertWidget(dir, HomeWidgetRecord{
+		if _, err := home.UpsertWidget(dir, home.HomeWidgetRecord{
 			ID:           fmt.Sprintf("w-%02d", i),
 			Title:        fmt.Sprintf("面板 %02d Dashboard $deploy >>>>", i),
 			Subtitle:     strings.Repeat("详情", 40),
@@ -296,25 +298,25 @@ func TestFormatWidgetModelContextCapAndTurnSyncIntegration(t *testing.T) {
 		}
 	}
 
-	ctxFull := FormatWidgetModelContext(dir, 999999)
-	if len(ctxFull) == 0 || len(ctxFull) > MaxWidgetModelContextBytes || !utf8.ValidString(ctxFull) {
+	ctxFull := home.FormatWidgetModelContext(dir, 999999)
+	if len(ctxFull) == 0 || len(ctxFull) > home.MaxWidgetModelContextBytes || !utf8.ValidString(ctxFull) {
 		t.Fatalf("FormatWidgetModelContext hard cap failed: len=%d validUTF8=%v", len(ctxFull), utf8.ValidString(ctxFull))
 	}
 	if !strings.Contains(ctxFull, "[pinned]") || !strings.Contains(ctxFull, "omitted") {
 		t.Fatalf("expected pinned header and omitted summary in capped context:\n%s", ctxFull)
 	}
 
-	ctxSmall := FormatWidgetModelContext(dir, 140)
+	ctxSmall := home.FormatWidgetModelContext(dir, 140)
 	if len(ctxSmall) == 0 || len(ctxSmall) > 140 || !utf8.ValidString(ctxSmall) {
 		t.Fatalf("FormatWidgetModelContext small cap failed: len=%d validUTF8=%v", len(ctxSmall), utf8.ValidString(ctxSmall))
 	}
 
-	freshState := TurnSyncState{
+	freshState := home.TurnSyncState{
 		BotName: "WidgetBot",
 		Agent:   "codex",
 		BotCLI:  "neowarpd",
 	}
-	freshUpd, err := BuildTurnContextUpdates(dir, freshState, 0, "", true)
+	freshUpd, err := home.BuildTurnContextUpdates(dir, freshState, 0, "", true)
 	if err != nil {
 		t.Fatalf("BuildTurnContextUpdates(fresh): %v", err)
 	}
@@ -327,15 +329,15 @@ func TestFormatWidgetModelContextCapAndTurnSyncIntegration(t *testing.T) {
 		t.Fatal("fresh turn must record WidgetsSHA256 baseline")
 	}
 
-	unchangedUpd, err := BuildTurnContextUpdates(dir, freshUpd.NextState, 0, "", true)
+	unchangedUpd, err := home.BuildTurnContextUpdates(dir, freshUpd.NextState, 0, "", true)
 	if err != nil || len(unchangedUpd.Notices) != 0 {
 		t.Fatalf("unchanged turn should emit zero notices, got (%+v, %v)", unchangedUpd.Notices, err)
 	}
 
-	if _, err := ApplyWidgetEdit(dir, "w-00", "progress", 99, 1); err != nil {
+	if _, err := home.ApplyWidgetEdit(dir, "w-00", "progress", 99, 1); err != nil {
 		t.Fatalf("ApplyWidgetEdit: %v", err)
 	}
-	editedUpd, err := BuildTurnContextUpdates(dir, unchangedUpd.NextState, 0, "", true)
+	editedUpd, err := home.BuildTurnContextUpdates(dir, unchangedUpd.NextState, 0, "", true)
 	if err != nil || len(editedUpd.Notices) != 1 {
 		t.Fatalf("edited widget turn should emit 1 widget notice, got (%+v, %v)", editedUpd.Notices, err)
 	}
@@ -347,12 +349,12 @@ func TestFormatWidgetModelContextCapAndTurnSyncIntegration(t *testing.T) {
 		t.Fatalf("unexpected widget ModelContext notice:\n%s", notice)
 	}
 
-	if _, err := ApplyWidgetEdit(dir, "w-00", "progress", 100, 2); err != nil {
+	if _, err := home.ApplyWidgetEdit(dir, "w-00", "progress", 100, 2); err != nil {
 		t.Fatalf("ApplyWidgetEdit(2): %v", err)
 	}
 	clearedState := editedUpd.NextState
 	clearedState.ContextCleared = true
-	clearedUpd, err := BuildTurnContextUpdates(dir, clearedState, 0, "", true)
+	clearedUpd, err := home.BuildTurnContextUpdates(dir, clearedState, 0, "", true)
 	if err != nil {
 		t.Fatalf("BuildTurnContextUpdates(ContextCleared): %v", err)
 	}
@@ -365,7 +367,7 @@ func TestFormatWidgetModelContextCapAndTurnSyncIntegration(t *testing.T) {
 		t.Fatal("NextState.ContextCleared must reset to false")
 	}
 
-	compactUpd, err := BuildTurnContextUpdates(dir, clearedUpd.NextState, 1, "", false)
+	compactUpd, err := home.BuildTurnContextUpdates(dir, clearedUpd.NextState, 1, "", false)
 	if err != nil || !compactUpd.ForcedFullResend {
 		t.Fatalf("compaction BuildTurnContextUpdates = (%+v, %v)", compactUpd, err)
 	}

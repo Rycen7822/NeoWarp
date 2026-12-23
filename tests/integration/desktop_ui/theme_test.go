@@ -1,4 +1,4 @@
-package theme
+package desktop_ui_test
 
 import (
 	"encoding/json"
@@ -10,12 +10,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Rycen7822/NeoWarp/desktop/theme"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
 func TestDefaultLayoutRulerInvariants(t *testing.T) {
-	r := DefaultLayoutRuler()
+	r := theme.DefaultLayoutRuler()
 	if r.TitleBarHeight != 42 || r.TabBarHeight != 42 || r.PanelHeaderHeight != 42 {
 		t.Fatalf("expected 42px chrome/header ruler, got title=%d tab=%d panel=%d",
 			r.TitleBarHeight, r.TabBarHeight, r.PanelHeaderHeight)
@@ -38,12 +39,12 @@ func TestDefaultLayoutRulerInvariants(t *testing.T) {
 }
 
 func TestCodexDiffPalettesMatchUITokens(t *testing.T) {
-	dark := DarkDiffPalette()
+	dark := theme.DarkDiffPalette()
 	if dark.AddedLine.Hex() != "#213A2B" || dark.AddedInline.Hex() != "#2F4B3A" ||
 		dark.RemovedLine.Hex() != "#4A221D" || dark.RemovedInline.Hex() != "#5E2D28" {
 		t.Fatalf("dark diff palette drift: %+v", dark)
 	}
-	light := LightDiffPalette()
+	light := theme.LightDiffPalette()
 	if light.AddedLine.Hex() != "#DAFBE1" || light.AddedInline.Hex() != "#ACEEBB" ||
 		light.RemovedLine.Hex() != "#FFEBE9" || light.RemovedInline.Hex() != "#FFCECB" {
 		t.Fatalf("light diff palette drift: %+v", light)
@@ -51,24 +52,24 @@ func TestCodexDiffPalettesMatchUITokens(t *testing.T) {
 }
 
 func TestThemeInputEffectiveCursorFallback(t *testing.T) {
-	accent := RGB(0x19, 0xAA, 0xD8)
-	explicit := RGB(0xFF, 0xFF, 0xFF)
+	accent := theme.RGB(0x19, 0xAA, 0xD8)
+	explicit := theme.RGB(0xFF, 0xFF, 0xFF)
 
-	inFallback := ThemeInput{Accent: accent}
+	inFallback := theme.ThemeInput{Accent: accent}
 	if got := inFallback.EffectiveCursor(); got != accent {
 		t.Fatalf("unset cursor must fall back to accent %s, got %s", accent.Hex(), got.Hex())
 	}
 
-	inExplicit := ThemeInput{Accent: accent, Cursor: explicit}
+	inExplicit := theme.ThemeInput{Accent: accent, Cursor: explicit}
 	if got := inExplicit.EffectiveCursor(); got != explicit {
 		t.Fatalf("explicit cursor must be preserved (%s), got %s", explicit.Hex(), got.Hex())
 	}
 }
 
 func TestAnsi16ArrayOrder(t *testing.T) {
-	a := Ansi16{
-		Normal: Ansi8{Black: RGB(1, 0, 0), White: RGB(8, 0, 0)},
-		Bright: Ansi8{Black: RGB(9, 0, 0), White: RGB(16, 0, 0)},
+	a := theme.Ansi16{
+		Normal: theme.Ansi8{Black: theme.RGB(1, 0, 0), White: theme.RGB(8, 0, 0)},
+		Bright: theme.Ansi8{Black: theme.RGB(9, 0, 0), White: theme.RGB(16, 0, 0)},
 	}
 	arr := a.Array()
 	if arr[0] != a.Normal.Black || arr[7] != a.Normal.White ||
@@ -78,13 +79,13 @@ func TestAnsi16ArrayOrder(t *testing.T) {
 }
 
 func TestEnhanceDarkUITextLiftsDarkAndPreservesLightAndRaw(t *testing.T) {
-	campbell := Campbell().Palette()
-	enhanced := EnhanceDarkUIText(campbell)
+	campbell := theme.Campbell().Palette()
+	enhanced := theme.EnhanceDarkUIText(campbell)
 	if enhanced.Raw.Foreground != campbell.Raw.Foreground || enhanced.Raw.Background != campbell.Raw.Background {
 		t.Fatalf("EnhanceDarkUIText mutated Raw palette: got %+v", enhanced.Raw)
 	}
-	if RelativeLuminance(Blend(enhanced.Raw.Background, enhanced.TextMain)) <=
-		RelativeLuminance(Blend(campbell.Raw.Background, campbell.TextMain)) {
+	if theme.RelativeLuminance(theme.Blend(enhanced.Raw.Background, enhanced.TextMain)) <=
+		theme.RelativeLuminance(theme.Blend(campbell.Raw.Background, campbell.TextMain)) {
 		t.Fatalf("expected dark TextMain to brighten: before=%s after=%s",
 			campbell.TextMain.Hex(), enhanced.TextMain.Hex())
 	}
@@ -92,8 +93,8 @@ func TestEnhanceDarkUITextLiftsDarkAndPreservesLightAndRaw(t *testing.T) {
 		t.Fatalf("expected dark TextSub/TextHint opacity to increase: sub=%d->%d hint=%d->%d",
 			campbell.TextSub.A, enhanced.TextSub.A, campbell.TextHint.A, enhanced.TextHint.A)
 	}
-	light := Light().Palette()
-	if got := EnhanceDarkUIText(light); got.TextMain != light.TextMain || got.TextSub != light.TextSub {
+	light := theme.Light().Palette()
+	if got := theme.EnhanceDarkUIText(light); got.TextMain != light.TextMain || got.TextSub != light.TextSub {
 		t.Fatalf("EnhanceDarkUIText must leave light themes unchanged")
 	}
 }
@@ -195,7 +196,7 @@ type fixtureSimpleGolden struct {
 
 func loadUITokensFixture(t *testing.T) uiTokensFixture {
 	t.Helper()
-	path := filepath.Join("..", "..", "fixtures", "ui-reference", "ui-tokens.json")
+	path := filepath.Join("..", "..", "..", "fixtures", "ui-reference", "ui-tokens.json")
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("read %s: %v", path, err)
@@ -207,7 +208,7 @@ func loadUITokensFixture(t *testing.T) uiTokensFixture {
 	return fx
 }
 
-func assertHex(t *testing.T, label string, got RGBA, want string) {
+func assertHex(t *testing.T, label string, got theme.RGBA, want string) {
 	t.Helper()
 	var gotHex string
 	if len(want) == 9 {
@@ -242,13 +243,13 @@ func fixtureFloat(t *testing.T, m map[string]any, key string) float32 {
 
 func TestOpacityToAlphaMatchesUITokens(t *testing.T) {
 	fx := loadUITokensFixture(t)
-	white := RGB(0xFF, 0xFF, 0xFF)
+	white := theme.RGB(0xFF, 0xFF, 0xFF)
 	for pctStr, want := range fx.ColorMath.OpacityToAlpha.OpaqueSamples {
 		pctInt, err := strconv.Atoi(pctStr)
 		if err != nil {
 			t.Fatalf("parse opacity key %q: %v", pctStr, err)
 		}
-		got := WithOpacity(white, uint8(pctInt))
+		got := theme.WithOpacity(white, uint8(pctInt))
 		if got.A != want.AlphaDec {
 			t.Errorf("WithOpacity(opaque, %d).A = %d, want %d", pctInt, got.A, want.AlphaDec)
 		}
@@ -256,46 +257,46 @@ func TestOpacityToAlphaMatchesUITokens(t *testing.T) {
 			t.Errorf("WithOpacity(opaque, %d) hex alpha = %s, want %s", pctInt, gotHex, want.AlphaHex)
 		}
 	}
-	if got := WithOpacity(white, 150); got.A != 255 {
+	if got := theme.WithOpacity(white, 150); got.A != 255 {
 		t.Fatalf("WithOpacity(>100).A = %d, want 255", got.A)
 	}
 }
 
 func TestBlendEdgeCasesAndFloat32CeilParity(t *testing.T) {
-	base := RGB(0x0C, 0x0C, 0x0C)
-	fg := RGB(0xCC, 0xCC, 0xCC)
+	base := theme.RGB(0x0C, 0x0C, 0x0C)
+	fg := theme.RGB(0xCC, 0xCC, 0xCC)
 
-	if got := Blend(RGBA{R: 1, G: 2, B: 3, A: 0}, fg); got != fg {
+	if got := theme.Blend(theme.RGBA{R: 1, G: 2, B: 3, A: 0}, fg); got != fg {
 		t.Fatalf("Blend(transparent base, fg) = %+v, want %+v", got, fg)
 	}
-	if got := Blend(base, fg); got != fg {
+	if got := theme.Blend(base, fg); got != fg {
 		t.Fatalf("Blend(base, opaque overlay) = %+v, want %+v", got, fg)
 	}
-	if got := Blend(base, RGBA{R: 255, G: 0, B: 0, A: 0}); got != base {
+	if got := theme.Blend(base, theme.RGBA{R: 255, G: 0, B: 0, A: 0}); got != base {
 		t.Fatalf("Blend(base, transparent overlay) = %+v, want %+v", got, base)
 	}
-	translucent := Blend(RGBA{R: 10, G: 20, B: 30, A: 100}, RGBA{R: 200, G: 210, B: 220, A: 200})
+	translucent := theme.Blend(theme.RGBA{R: 10, G: 20, B: 30, A: 100}, theme.RGBA{R: 200, G: 210, B: 220, A: 200})
 	if translucent.A != 150 {
 		t.Fatalf("Blend(translucent base).A = %d, want 150", translucent.A)
 	}
-	assertHex(t, "campbell neutral_6 f32 ceil parity", Blend(base, WithOpacity(fg, 60)), "#818181")
+	assertHex(t, "campbell neutral_6 f32 ceil parity", theme.Blend(base, theme.WithOpacity(fg, 60)), "#818181")
 }
 
 func TestBuiltinPresetsMatchUITokensPalettes(t *testing.T) {
 	fx := loadUITokensFixture(t)
-	if DefaultDarkThemeID != fx.Themes.DefaultDarkID ||
-		DefaultLightThemeID != fx.Themes.DefaultLightID ||
-		FallbackThemeID != fx.Themes.FallbackThemeID {
+	if theme.DefaultDarkThemeID != fx.Themes.DefaultDarkID ||
+		theme.DefaultLightThemeID != fx.Themes.DefaultLightID ||
+		theme.FallbackThemeID != fx.Themes.FallbackThemeID {
 		t.Fatalf("theme ID constants mismatch ui-tokens.json")
 	}
 
 	cases := []struct {
 		id    string
-		input ThemeInput
+		input theme.ThemeInput
 	}{
-		{CampbellThemeID, CampbellInput()},
-		{DarkThemeID, DarkInput()},
-		{LightThemeID, LightInput()},
+		{theme.CampbellThemeID, theme.CampbellInput()},
+		{theme.DarkThemeID, theme.DarkInput()},
+		{theme.LightThemeID, theme.LightInput()},
 	}
 
 	for _, tc := range cases {
@@ -332,7 +333,7 @@ func TestBuiltinPresetsMatchUITokensPalettes(t *testing.T) {
 	}
 }
 
-func checkANSI8(t *testing.T, label string, got Ansi8, want map[string]string) {
+func checkANSI8(t *testing.T, label string, got theme.Ansi8, want map[string]string) {
 	t.Helper()
 	assertHex(t, label+".black", got.Black, want["black"])
 	assertHex(t, label+".red", got.Red, want["red"])
@@ -347,7 +348,7 @@ func checkANSI8(t *testing.T, label string, got Ansi8, want map[string]string) {
 func TestCampbellGoldenVectorsExactMatch(t *testing.T) {
 	fx := loadUITokensFixture(t)
 	g := fx.PrecomputedGoldenVectors.Campbell
-	th := Campbell()
+	th := theme.Campbell()
 	p := th.Palette()
 
 	assertHex(t, "surface_1", p.Surface1, g.SurfacesAndNeutrals["surface_1"])
@@ -415,24 +416,48 @@ func TestCampbellGoldenVectorsExactMatch(t *testing.T) {
 	assertHex(t, "text_selection", p.TextSelection, "#76A7FA66")
 
 	wc := g.WCAGLuminanceContrast
-	assertFloatNear(t, "luminance_background", RelativeLuminance(p.Raw.Background), fixtureFloat(t, wc, "luminance_background"), 1e-5)
-	assertFloatNear(t, "luminance_foreground", RelativeLuminance(p.Raw.Foreground), fixtureFloat(t, wc, "luminance_foreground"), 1e-5)
-	assertFloatNear(t, "luminance_accent", RelativeLuminance(p.Raw.Accent), fixtureFloat(t, wc, "luminance_accent"), 1e-5)
-	assertFloatNear(t, "contrast_bg_vs_fg", ContrastRatio(p.Raw.Background, p.Raw.Foreground), fixtureFloat(t, wc, "contrast_bg_vs_fg"), 1e-3)
-	assertFloatNear(t, "contrast_surface_1_vs_fg", ContrastRatio(p.Surface1, p.Raw.Foreground), fixtureFloat(t, wc, "contrast_surface_1_vs_fg"), 1e-3)
-	assertFloatNear(t, "contrast_surface_2_vs_fg", ContrastRatio(p.Surface2, p.Raw.Foreground), fixtureFloat(t, wc, "contrast_surface_2_vs_fg"), 1e-3)
-	assertFloatNear(t, "contrast_surface_3_vs_fg", ContrastRatio(p.Surface3, p.Raw.Foreground), fixtureFloat(t, wc, "contrast_surface_3_vs_fg"), 1e-3)
-	assertFloatNear(t, "contrast_accent_vs_bg", ContrastRatio(p.Raw.Accent, p.Raw.Background), fixtureFloat(t, wc, "contrast_accent_vs_bg"), 1e-3)
-	assertFloatNear(t, "contrast_accent_vs_fg", ContrastRatio(p.Raw.Accent, p.Raw.Foreground), fixtureFloat(t, wc, "contrast_accent_vs_fg"), 1e-3)
-	assertFloatNear(t, "contrast_accent_vs_black", ContrastRatio(p.Raw.Accent, RGB(0, 0, 0)), fixtureFloat(t, wc, "contrast_accent_vs_black"), 1e-3)
+	assertFloatNear(t, "luminance_background", theme.RelativeLuminance(p.Raw.Background), fixtureFloat(t, wc, "luminance_background"), 1e-5)
+	assertFloatNear(t, "luminance_foreground", theme.RelativeLuminance(p.Raw.Foreground), fixtureFloat(t, wc, "luminance_foreground"), 1e-5)
+	assertFloatNear(t, "luminance_accent", theme.RelativeLuminance(p.Raw.Accent), fixtureFloat(t, wc, "luminance_accent"), 1e-5)
+	assertFloatNear(t, "contrast_bg_vs_fg", theme.ContrastRatio(p.Raw.Background, p.Raw.Foreground), fixtureFloat(t, wc, "contrast_bg_vs_fg"), 1e-3)
+	assertFloatNear(
+		t, "contrast_surface_1_vs_fg",
+		theme.ContrastRatio(p.Surface1, p.Raw.Foreground),
+		fixtureFloat(t, wc, "contrast_surface_1_vs_fg"), 1e-3,
+	)
+	assertFloatNear(
+		t, "contrast_surface_2_vs_fg",
+		theme.ContrastRatio(p.Surface2, p.Raw.Foreground),
+		fixtureFloat(t, wc, "contrast_surface_2_vs_fg"), 1e-3,
+	)
+	assertFloatNear(
+		t, "contrast_surface_3_vs_fg",
+		theme.ContrastRatio(p.Surface3, p.Raw.Foreground),
+		fixtureFloat(t, wc, "contrast_surface_3_vs_fg"), 1e-3,
+	)
+	assertFloatNear(
+		t, "contrast_accent_vs_bg",
+		theme.ContrastRatio(p.Raw.Accent, p.Raw.Background),
+		fixtureFloat(t, wc, "contrast_accent_vs_bg"), 1e-3,
+	)
+	assertFloatNear(
+		t, "contrast_accent_vs_fg",
+		theme.ContrastRatio(p.Raw.Accent, p.Raw.Foreground),
+		fixtureFloat(t, wc, "contrast_accent_vs_fg"), 1e-3,
+	)
+	assertFloatNear(
+		t, "contrast_accent_vs_black",
+		theme.ContrastRatio(p.Raw.Accent, theme.RGB(0, 0, 0)),
+		fixtureFloat(t, wc, "contrast_accent_vs_black"), 1e-3,
+	)
 	assertFloatNear(
 		t, "contrast_accent_vs_white",
-		ContrastRatio(p.Raw.Accent, RGB(255, 255, 255)),
+		theme.ContrastRatio(p.Raw.Accent, theme.RGB(255, 255, 255)),
 		fixtureFloat(t, wc, "contrast_accent_vs_white"), 1e-3,
 	)
 
-	pickOn := func(surface RGBA) RGBA {
-		return PickBestForegroundColor(surface, p.Raw.Background, p.Raw.Foreground, MinContrastText)
+	pickOn := func(surface theme.RGBA) theme.RGBA {
+		return theme.PickBestForegroundColor(surface, p.Raw.Background, p.Raw.Foreground, theme.MinContrastText)
 	}
 	assertHex(t, "on_background", pickOn(p.Raw.Background), g.PickedFontColors["on_background"])
 	assertHex(t, "on_surface_1", pickOn(p.Surface1), g.PickedFontColors["on_surface_1"])
@@ -445,12 +470,12 @@ func TestCampbellGoldenVectorsExactMatch(t *testing.T) {
 	assertHex(t, "text_hint", p.TextHint, g.TextRGBA["on_background"]["hint_40"])
 	assertHex(t, "text_disabled", p.TextDisabled, g.TextRGBA["on_background"]["disabled_20_ade_spec"])
 
-	assertHex(t, "on_surface_2.main", th.TextOn(p.Surface2, TextTierMain), g.TextRGBA["on_surface_2"]["active_ui_text_main_90"])
-	assertHex(t, "on_surface_2.sub", th.TextOn(p.Surface2, TextTierSub), g.TextRGBA["on_surface_2"]["nonactive_ui_text_sub_60"])
-	assertHex(t, "on_surface_2.hint", th.TextOn(p.Surface2, TextTierHint), g.TextRGBA["on_surface_2"]["hint_40"])
-	assertHex(t, "on_surface_2.disabled", th.TextOn(p.Surface2, TextTierDisabled), g.TextRGBA["on_surface_2"]["disabled_20_ade_spec"])
-	assertHex(t, "on_accent.main", th.TextOn(p.Raw.Accent, TextTierMain), g.TextRGBA["on_accent"]["active_highlighted_text_main_90"])
-	assertHex(t, "on_accent.sub", th.TextOn(p.Raw.Accent, TextTierSub), g.TextRGBA["on_accent"]["sub_60"])
+	assertHex(t, "on_surface_2.main", th.TextOn(p.Surface2, theme.TextTierMain), g.TextRGBA["on_surface_2"]["active_ui_text_main_90"])
+	assertHex(t, "on_surface_2.sub", th.TextOn(p.Surface2, theme.TextTierSub), g.TextRGBA["on_surface_2"]["nonactive_ui_text_sub_60"])
+	assertHex(t, "on_surface_2.hint", th.TextOn(p.Surface2, theme.TextTierHint), g.TextRGBA["on_surface_2"]["hint_40"])
+	assertHex(t, "on_surface_2.disabled", th.TextOn(p.Surface2, theme.TextTierDisabled), g.TextRGBA["on_surface_2"]["disabled_20_ade_spec"])
+	assertHex(t, "on_accent.main", th.TextOn(p.Raw.Accent, theme.TextTierMain), g.TextRGBA["on_accent"]["active_highlighted_text_main_90"])
+	assertHex(t, "on_accent.sub", th.TextOn(p.Raw.Accent, theme.TextTierSub), g.TextRGBA["on_accent"]["sub_60"])
 
 	addBadge, remBadge, repBadge := p.DiffBadgeColors()
 	assertHex(t, "diff_badge.add", addBadge, g.DiffBadgeColors["add"])
@@ -463,7 +488,7 @@ func TestCampbellGoldenVectorsExactMatch(t *testing.T) {
 
 	ansiSlots := []struct {
 		name string
-		col  RGBA
+		col  theme.RGBA
 	}{
 		{"black", p.Raw.ANSI.Normal.Black},
 		{"red", p.Raw.ANSI.Normal.Red},
@@ -482,22 +507,22 @@ func TestCampbellGoldenVectorsExactMatch(t *testing.T) {
 
 	shiftCases := []struct {
 		key         string
-		fg, bg      RGBA
+		fg, bg      theme.RGBA
 		minContrast float32
 	}{
-		{"fg_333333_on_0C0C0C_text_4_5", RGB(0x33, 0x33, 0x33), RGB(0x0C, 0x0C, 0x0C), MinContrastText},
-		{"fg_333333_on_0C0C0C_nontext_3_0", RGB(0x33, 0x33, 0x33), RGB(0x0C, 0x0C, 0x0C), MinContrastNonText},
-		{"fg_AAAAAA_on_FFFFFF_nontext_3_0", RGB(0xAA, 0xAA, 0xAA), RGB(0xFF, 0xFF, 0xFF), MinContrastNonText},
+		{"fg_333333_on_0C0C0C_text_4_5", theme.RGB(0x33, 0x33, 0x33), theme.RGB(0x0C, 0x0C, 0x0C), theme.MinContrastText},
+		{"fg_333333_on_0C0C0C_nontext_3_0", theme.RGB(0x33, 0x33, 0x33), theme.RGB(0x0C, 0x0C, 0x0C), theme.MinContrastNonText},
+		{"fg_AAAAAA_on_FFFFFF_nontext_3_0", theme.RGB(0xAA, 0xAA, 0xAA), theme.RGB(0xFF, 0xFF, 0xFF), theme.MinContrastNonText},
 	}
 	for _, sc := range shiftCases {
 		want := g.ContrastShiftTestCases[sc.key]
-		gotCol, gotStep := ContrastShift(sc.fg, sc.bg, sc.minContrast)
+		gotCol, gotStep := theme.ContrastShift(sc.fg, sc.bg, sc.minContrast)
 		assertHex(t, sc.key+".hex", gotCol, want.Hex)
 		if gotStep != want.OpacityStep {
 			t.Errorf("%s opacity_step = %d, want %d", sc.key, gotStep, want.OpacityStep)
 		}
-		assertFloatNear(t, sc.key+".contrast", ContrastRatio(gotCol, sc.bg), want.Contrast, 1e-3)
-		if viaHelper := ForegroundColorWithMinimumContrast(sc.fg, sc.bg, sc.minContrast); viaHelper != gotCol {
+		assertFloatNear(t, sc.key+".contrast", theme.ContrastRatio(gotCol, sc.bg), want.Contrast, 1e-3)
+		if viaHelper := theme.ForegroundColorWithMinimumContrast(sc.fg, sc.bg, sc.minContrast); viaHelper != gotCol {
 			t.Errorf("%s helper mismatch: %+v vs %+v", sc.key, viaHelper, gotCol)
 		}
 	}
@@ -508,12 +533,12 @@ func TestDarkAndLightGoldenVectorsExactMatch(t *testing.T) {
 
 	cases := []struct {
 		name      string
-		th        *ResolvedTheme
+		th        *theme.ResolvedTheme
 		golden    fixtureSimpleGolden
 		wantLight bool
 	}{
-		{"dark", Dark(), fx.PrecomputedGoldenVectors.Dark, false},
-		{"light", Light(), fx.PrecomputedGoldenVectors.Light, true},
+		{"dark", theme.Dark(), fx.PrecomputedGoldenVectors.Dark, false},
+		{"light", theme.Light(), fx.PrecomputedGoldenVectors.Light, true},
 	}
 
 	for _, tc := range cases {
@@ -536,19 +561,31 @@ func TestDarkAndLightGoldenVectorsExactMatch(t *testing.T) {
 			assertHex(t, "accent_button_click", p.AccentActive, g.Buttons["accent_button_click"])
 
 			wc := g.WCAGLuminanceContrast
-			assertFloatNear(t, "luminance_background", RelativeLuminance(p.Raw.Background), fixtureFloat(t, wc, "luminance_background"), 1e-5)
-			assertFloatNear(t, "luminance_foreground", RelativeLuminance(p.Raw.Foreground), fixtureFloat(t, wc, "luminance_foreground"), 1e-5)
-			assertFloatNear(t, "luminance_accent", RelativeLuminance(p.Raw.Accent), fixtureFloat(t, wc, "luminance_accent"), 1e-5)
-			assertFloatNear(t, "contrast_bg_vs_fg", ContrastRatio(p.Raw.Background, p.Raw.Foreground), fixtureFloat(t, wc, "contrast_bg_vs_fg"), 1e-3)
+			assertFloatNear(t, "luminance_background", theme.RelativeLuminance(p.Raw.Background), fixtureFloat(t, wc, "luminance_background"), 1e-5)
+			assertFloatNear(t, "luminance_foreground", theme.RelativeLuminance(p.Raw.Foreground), fixtureFloat(t, wc, "luminance_foreground"), 1e-5)
+			assertFloatNear(t, "luminance_accent", theme.RelativeLuminance(p.Raw.Accent), fixtureFloat(t, wc, "luminance_accent"), 1e-5)
+			assertFloatNear(
+				t, "contrast_bg_vs_fg",
+				theme.ContrastRatio(p.Raw.Background, p.Raw.Foreground),
+				fixtureFloat(t, wc, "contrast_bg_vs_fg"), 1e-3,
+			)
 			if _, has := wc["contrast_accent_vs_bg"]; has {
-				assertFloatNear(t, "contrast_accent_vs_bg", ContrastRatio(p.Raw.Accent, p.Raw.Background), fixtureFloat(t, wc, "contrast_accent_vs_bg"), 1e-3)
+				assertFloatNear(
+					t, "contrast_accent_vs_bg",
+					theme.ContrastRatio(p.Raw.Accent, p.Raw.Background),
+					fixtureFloat(t, wc, "contrast_accent_vs_bg"), 1e-3,
+				)
 			}
 			if _, has := wc["contrast_accent_vs_fg"]; has {
-				assertFloatNear(t, "contrast_accent_vs_fg", ContrastRatio(p.Raw.Accent, p.Raw.Foreground), fixtureFloat(t, wc, "contrast_accent_vs_fg"), 1e-3)
+				assertFloatNear(
+					t, "contrast_accent_vs_fg",
+					theme.ContrastRatio(p.Raw.Accent, p.Raw.Foreground),
+					fixtureFloat(t, wc, "contrast_accent_vs_fg"), 1e-3,
+				)
 			}
 
-			pickOn := func(surface RGBA) RGBA {
-				return PickBestForegroundColor(surface, p.Raw.Background, p.Raw.Foreground, MinContrastText)
+			pickOn := func(surface theme.RGBA) theme.RGBA {
+				return theme.PickBestForegroundColor(surface, p.Raw.Background, p.Raw.Foreground, theme.MinContrastText)
 			}
 			assertHex(t, "on_background", pickOn(p.Raw.Background), g.PickedFontColors["on_background"])
 			assertHex(t, "on_surface_2", pickOn(p.Surface2), g.PickedFontColors["on_surface_2"])
@@ -570,50 +607,50 @@ func TestDarkAndLightGoldenVectorsExactMatch(t *testing.T) {
 }
 
 func TestCodexDiffLuminanceThresholdAndFallbacks(t *testing.T) {
-	below := RGB(0xBB, 0xBB, 0xBB)
-	above := RGB(0xBC, 0xBC, 0xBC)
-	if RelativeLuminance(below) > DiffLightLuminanceThreshold {
-		t.Fatalf("expected #BBBBBB luminance <= 0.5, got %.6f", RelativeLuminance(below))
+	below := theme.RGB(0xBB, 0xBB, 0xBB)
+	above := theme.RGB(0xBC, 0xBC, 0xBC)
+	if theme.RelativeLuminance(below) > theme.DiffLightLuminanceThreshold {
+		t.Fatalf("expected #BBBBBB luminance <= 0.5, got %.6f", theme.RelativeLuminance(below))
 	}
-	if RelativeLuminance(above) <= DiffLightLuminanceThreshold {
-		t.Fatalf("expected #BCBCBC luminance > 0.5, got %.6f", RelativeLuminance(above))
+	if theme.RelativeLuminance(above) <= theme.DiffLightLuminanceThreshold {
+		t.Fatalf("expected #BCBCBC luminance > 0.5, got %.6f", theme.RelativeLuminance(above))
 	}
-	if got := SelectDiffPalette(below); got != DarkDiffPalette() {
+	if got := theme.SelectDiffPalette(below); got != theme.DarkDiffPalette() {
 		t.Fatalf("SelectDiffPalette(#BBBBBB) = %+v, want DarkDiffPalette", got)
 	}
-	if got := SelectDiffPalette(above); got != LightDiffPalette() {
+	if got := theme.SelectDiffPalette(above); got != theme.LightDiffPalette() {
 		t.Fatalf("SelectDiffPalette(#BCBCBC) = %+v, want LightDiffPalette", got)
 	}
 
-	midGray := RGB(0x76, 0x76, 0x76)
-	lowContrastA := RGB(0x70, 0x70, 0x70)
-	lowContrastB := RGB(0x80, 0x80, 0x80)
-	picked := PickBestForegroundColor(midGray, lowContrastA, lowContrastB, MinContrastText)
-	if picked != RGB(0x00, 0x00, 0x00) && picked != RGB(0xFF, 0xFF, 0xFF) {
+	midGray := theme.RGB(0x76, 0x76, 0x76)
+	lowContrastA := theme.RGB(0x70, 0x70, 0x70)
+	lowContrastB := theme.RGB(0x80, 0x80, 0x80)
+	picked := theme.PickBestForegroundColor(midGray, lowContrastA, lowContrastB, theme.MinContrastText)
+	if picked != theme.RGB(0x00, 0x00, 0x00) && picked != theme.RGB(0xFF, 0xFF, 0xFF) {
 		t.Fatalf("expected black/white fallback, got %s", picked.Hex())
 	}
 
-	if got := Darken(RGB(100, 100, 100)); got != RGB(48, 48, 48) {
+	if got := theme.Darken(theme.RGB(100, 100, 100)); got != theme.RGB(48, 48, 48) {
 		t.Fatalf("Darken(100) = %+v, want #303030", got)
 	}
-	if got := Lighten(RGB(100, 100, 100)); got != RGB(178, 178, 178) {
+	if got := theme.Lighten(theme.RGB(100, 100, 100)); got != theme.RGB(178, 178, 178) {
 		t.Fatalf("Lighten(100) = %+v, want #B2B2B2", got)
 	}
-	fadedLight := FadeIntoBackground(RGB(0x00, 0xC2, 0xFF), RGB(0xFF, 0xFF, 0xFF))
-	wantFadedLight := Blend(RGB(0x00, 0xC2, 0xFF), WithOpacity(RGB(0xFF, 0xFF, 0xFF), 85))
+	fadedLight := theme.FadeIntoBackground(theme.RGB(0x00, 0xC2, 0xFF), theme.RGB(0xFF, 0xFF, 0xFF))
+	wantFadedLight := theme.Blend(theme.RGB(0x00, 0xC2, 0xFF), theme.WithOpacity(theme.RGB(0xFF, 0xFF, 0xFF), 85))
 	if fadedLight != wantFadedLight {
 		t.Fatalf("FadeIntoBackground(light) = %s, want %s", fadedLight.Hex(), wantFadedLight.Hex())
 	}
 }
 
 func TestBuiltinLookupAndResolveFallback(t *testing.T) {
-	if len(Builtins()) != 3 || len(BuiltinIDs()) != 3 {
-		t.Fatalf("expected 3 built-in themes, got %d/%d", len(Builtins()), len(BuiltinIDs()))
+	if len(theme.Builtins()) != 3 || len(theme.BuiltinIDs()) != 3 {
+		t.Fatalf("expected 3 built-in themes, got %d/%d", len(theme.Builtins()), len(theme.BuiltinIDs()))
 	}
-	if def := Default(); def.ID() != DefaultDarkThemeID || def.IsLight() || def.Ruler() != DefaultLayoutRuler() {
+	if def := theme.Default(); def.ID() != theme.DefaultDarkThemeID || def.IsLight() || def.Ruler() != theme.DefaultLayoutRuler() {
 		t.Fatalf("unexpected Default() theme: id=%q light=%v", def.ID(), def.IsLight())
 	}
-	if d := DefaultDeriver().Derive(CampbellInput()); d != Campbell().Palette() {
+	if d := theme.DefaultDeriver().Derive(theme.CampbellInput()); d != theme.Campbell().Palette() {
 		t.Fatalf("DefaultDeriver().Derive mismatch")
 	}
 
@@ -622,23 +659,23 @@ func TestBuiltinLookupAndResolveFallback(t *testing.T) {
 		wantID string
 		wantOK bool
 	}{
-		{"windows_terminal_campbell", CampbellThemeID, true},
-		{"Windows-Terminal-Campbell", CampbellThemeID, true},
-		{"campbell", CampbellThemeID, true},
-		{"DARK", DarkThemeID, true},
-		{" light ", LightThemeID, true},
-		{"unknown_custom", CampbellThemeID, false},
-		{"", CampbellThemeID, false},
+		{"windows_terminal_campbell", theme.CampbellThemeID, true},
+		{"Windows-Terminal-Campbell", theme.CampbellThemeID, true},
+		{"campbell", theme.CampbellThemeID, true},
+		{"DARK", theme.DarkThemeID, true},
+		{" light ", theme.LightThemeID, true},
+		{"unknown_custom", theme.CampbellThemeID, false},
+		{"", theme.CampbellThemeID, false},
 	}
 	for _, tc := range cases {
-		in, ok := LookupBuiltin(tc.query)
+		in, ok := theme.LookupBuiltin(tc.query)
 		if ok != tc.wantOK {
 			t.Errorf("LookupBuiltin(%q) ok = %v, want %v", tc.query, ok, tc.wantOK)
 		}
 		if ok && in.ID != tc.wantID {
 			t.Errorf("LookupBuiltin(%q).ID = %q, want %q", tc.query, in.ID, tc.wantID)
 		}
-		resolved := ResolveBuiltin(tc.query)
+		resolved := theme.ResolveBuiltin(tc.query)
 		if resolved.ID() != tc.wantID {
 			t.Errorf("ResolveBuiltin(%q).ID() = %q, want %q", tc.query, resolved.ID(), tc.wantID)
 		}
@@ -679,14 +716,14 @@ terminal_colors:
     cyan: '#61D6D6'
     white: '#F2F2F2'
 `
-	res, err := ImportTheme([]byte(yamlWithUnsupported), "solar_solid.yaml")
+	res, err := theme.ImportTheme([]byte(yamlWithUnsupported), "solar_solid.yaml")
 	if err != nil {
 		t.Fatalf("ImportTheme(yaml) failed: %v", err)
 	}
 	if res.Input.Name != "Solar Solid" || res.Input.ID != "solar_solid" || res.Input.IsLight {
 		t.Fatalf("unexpected metadata: %+v", res.Input)
 	}
-	if res.Input.Cursor.A != 0 || res.Input.EffectiveCursor() != RGB(0x3B, 0x78, 0xFF) {
+	if res.Input.Cursor.A != 0 || res.Input.EffectiveCursor() != theme.RGB(0x3B, 0x78, 0xFF) {
 		t.Fatalf("expected null cursor to fall back to accent, got cursor=%+v eff=%s",
 			res.Input.Cursor, res.Input.EffectiveCursor().Hex())
 	}
@@ -718,7 +755,7 @@ terminal_colors:
 			}
 		}
 	}`
-	jsonRes, err := ImportTheme([]byte(jsonTheme), "paper.json")
+	jsonRes, err := theme.ImportTheme([]byte(jsonTheme), "paper.json")
 	if err != nil {
 		t.Fatalf("ImportTheme(json) failed: %v", err)
 	}
@@ -727,7 +764,7 @@ terminal_colors:
 	}
 	assertHex(t, "json simplified gradient accent", jsonRes.Input.Accent, "#00C2FF")
 	assertHex(t, "json light surface_2", jsonRes.Palette.Surface2, "#E7E7E7")
-	if jsonRes.Palette.Diff != LightDiffPalette() {
+	if jsonRes.Palette.Diff != theme.LightDiffPalette() {
 		t.Fatalf("expected light diff palette for Paper Light")
 	}
 	jsonWarns := strings.Join(jsonRes.Warnings, "\n")
@@ -739,7 +776,7 @@ terminal_colors:
 	if err := os.WriteFile(tmpFile, []byte(yamlWithUnsupported), 0o600); err != nil {
 		t.Fatalf("write temp theme: %v", err)
 	}
-	fileRes, err := ImportThemeFile(tmpFile)
+	fileRes, err := theme.ImportThemeFile(tmpFile)
 	if err != nil {
 		t.Fatalf("ImportThemeFile failed: %v", err)
 	}
@@ -747,10 +784,10 @@ terminal_colors:
 }
 
 func TestImportThemeRejectsInvalidOrMissingInputs(t *testing.T) {
-	if _, err := ImportThemeFile(""); !errors.Is(err, ErrInvalidTheme) {
+	if _, err := theme.ImportThemeFile(""); !errors.Is(err, theme.ErrInvalidTheme) {
 		t.Fatalf("empty path error = %v, want ErrInvalidTheme", err)
 	}
-	if _, err := ImportThemeFile(filepath.Join(t.TempDir(), "does-not-exist.yaml")); !errors.Is(err, ErrInvalidTheme) {
+	if _, err := theme.ImportThemeFile(filepath.Join(t.TempDir(), "does-not-exist.yaml")); !errors.Is(err, theme.ErrInvalidTheme) {
 		t.Fatalf("missing file error = %v, want ErrInvalidTheme", err)
 	}
 
@@ -776,7 +813,7 @@ func TestImportThemeRejectsInvalidOrMissingInputs(t *testing.T) {
 
 	for _, tc := range invalidCases {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := ImportTheme([]byte(tc.raw), tc.name+".yaml"); !errors.Is(err, ErrInvalidTheme) {
+			if _, err := theme.ImportTheme([]byte(tc.raw), tc.name+".yaml"); !errors.Is(err, theme.ErrInvalidTheme) {
 				t.Fatalf("ImportTheme(%s) err = %v, want ErrInvalidTheme", tc.name, err)
 			}
 		})
@@ -785,19 +822,19 @@ func TestImportThemeRejectsInvalidOrMissingInputs(t *testing.T) {
 
 func TestMyGoAdapterSynchronizesUIAndTerminalThemes(t *testing.T) {
 	for a := 0; a <= 255; a++ {
-		src := RGBA{R: 0x3B, G: 0x78, B: 0xFF, A: uint8(a)}
-		got := ToStyleColor(src)
+		src := theme.RGBA{R: 0x3B, G: 0x78, B: 0xFF, A: uint8(a)}
+		got := theme.ToStyleColor(src)
 		if got.R != src.R || got.G != src.G || got.B != src.B || got.A != src.A {
 			t.Fatalf("ToStyleColor(alpha=%d) = %+v, want %+v", a, got, src)
 		}
 	}
 
-	for _, in := range Builtins() {
+	for _, in := range theme.Builtins() {
 		t.Run(in.ID, func(t *testing.T) {
-			p := Derive(in)
-			ut := ToUITheme(p)
-			tt := ToTerminalTheme(p)
-			et := ToEditorTheme(p, ut)
+			p := theme.Derive(in)
+			ut := theme.ToUITheme(p)
+			tt := theme.ToTerminalTheme(p)
+			et := theme.ToEditorTheme(p, ut)
 
 			if ut.Background != tt.Background || ut.Background != et.Background {
 				t.Fatalf("background drift: ui=%+v term=%+v editor=%+v",
@@ -806,44 +843,44 @@ func TestMyGoAdapterSynchronizesUIAndTerminalThemes(t *testing.T) {
 			if ut.Dark != !in.IsLight {
 				t.Errorf("ut.Dark = %v, want %v", ut.Dark, !in.IsLight)
 			}
-			if ut.Surface != ToStyleColor(p.Surface1) ||
-				ut.SurfaceHover != ToStyleColor(p.Surface2) ||
-				ut.SurfacePressed != ToStyleColor(p.Surface3) {
+			if ut.Surface != theme.ToStyleColor(p.Surface1) ||
+				ut.SurfaceHover != theme.ToStyleColor(p.Surface2) ||
+				ut.SurfacePressed != theme.ToStyleColor(p.Surface3) {
 				t.Errorf("surface ramp mismatch in ui.Theme")
 			}
-			if ut.Border != ToStyleColor(p.Outline) || ut.BorderStrong != ToStyleColor(p.SplitPaneBorder) {
+			if ut.Border != theme.ToStyleColor(p.Outline) || ut.BorderStrong != theme.ToStyleColor(p.SplitPaneBorder) {
 				t.Errorf("border tokens mismatch in ui.Theme")
 			}
-			if ut.Text != ToStyleColor(p.TextMain) || ut.TextMuted != ToStyleColor(p.TextSub) {
+			if ut.Text != theme.ToStyleColor(p.TextMain) || ut.TextMuted != theme.ToStyleColor(p.TextSub) {
 				t.Errorf("text tokens mismatch in ui.Theme")
 			}
-			if ut.Accent != ToStyleColor(p.Raw.Accent) ||
-				ut.AccentHover != ToStyleColor(p.AccentHover) ||
-				ut.AccentPressed != ToStyleColor(p.AccentActive) ||
-				ut.AccentText != ToStyleColor(p.AccentText) {
+			if ut.Accent != theme.ToStyleColor(p.Raw.Accent) ||
+				ut.AccentHover != theme.ToStyleColor(p.AccentHover) ||
+				ut.AccentPressed != theme.ToStyleColor(p.AccentActive) ||
+				ut.AccentText != theme.ToStyleColor(p.AccentText) {
 				t.Errorf("accent tokens mismatch in ui.Theme")
 			}
-			if ut.Danger != ToStyleColor(p.StatusError) ||
-				ut.Warning != ToStyleColor(p.StatusWarning) ||
-				ut.Success != ToStyleColor(p.StatusGreen) {
+			if ut.Danger != theme.ToStyleColor(p.StatusError) ||
+				ut.Warning != theme.ToStyleColor(p.StatusWarning) ||
+				ut.Success != theme.ToStyleColor(p.StatusGreen) {
 				t.Errorf("status colors mismatch in ui.Theme")
 			}
-			if ut.Radius != float32(DefaultLayoutRuler().ControlRadius) {
-				t.Errorf("ut.Radius = %v, want %d", ut.Radius, DefaultLayoutRuler().ControlRadius)
+			if ut.Radius != float32(theme.DefaultLayoutRuler().ControlRadius) {
+				t.Errorf("ut.Radius = %v, want %d", ut.Radius, theme.DefaultLayoutRuler().ControlRadius)
 			}
 
-			if tt.Foreground != ToStyleColor(in.Foreground) {
+			if tt.Foreground != theme.ToStyleColor(in.Foreground) {
 				t.Errorf("terminal foreground = %+v, want %+v", tt.Foreground, in.Foreground)
 			}
-			if tt.Cursor != ToStyleColor(in.EffectiveCursor()) {
+			if tt.Cursor != theme.ToStyleColor(in.EffectiveCursor()) {
 				t.Errorf("terminal cursor = %+v, want %+v", tt.Cursor, in.EffectiveCursor())
 			}
-			if tt.Selection != ToStyleColor(p.TextSelection) {
+			if tt.Selection != theme.ToStyleColor(p.TextSelection) {
 				t.Errorf("terminal selection = %+v, want %+v", tt.Selection, p.TextSelection)
 			}
 			wantANSI := in.ANSI.Array()
 			for i := range wantANSI {
-				if tt.Palette[i] != ToStyleColor(wantANSI[i]) {
+				if tt.Palette[i] != theme.ToStyleColor(wantANSI[i]) {
 					t.Errorf("terminal ANSI[%d] = %+v, want %+v", i, tt.Palette[i], wantANSI[i])
 				}
 			}

@@ -1,4 +1,4 @@
-package icons
+package desktop_ui_test
 
 import (
 	"encoding/json"
@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Rycen7822/NeoWarp/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/desktop/theme"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -26,77 +27,77 @@ type iconSpecFixture struct {
 
 func TestEssentialIconsAndAliasesRegistered(t *testing.T) {
 	required := []string{
-		NeoWarp,
+		icons.NeoWarp,
 		"logo",
 		"neowarp-logo",
-		Terminal,
-		File,
-		FileCode,
-		Folder,
-		FolderOpen,
-		Git,
+		icons.Terminal,
+		icons.File,
+		icons.FileCode,
+		icons.Folder,
+		icons.FolderOpen,
+		icons.Git,
 		"git-branch",
-		GitDiff,
-		GitCommit,
-		Split,
+		icons.GitDiff,
+		icons.GitCommit,
+		icons.Split,
 		"split-horizontal",
-		SplitVertical,
-		Sidebar,
-		Close,
-		Plus,
-		Search,
-		Settings,
-		Project,
-		Agent,
+		icons.SplitVertical,
+		icons.Sidebar,
+		icons.Close,
+		icons.Plus,
+		icons.Search,
+		icons.Settings,
+		icons.Project,
+		icons.Agent,
 		"chevron",
-		ChevronRight,
-		ChevronDown,
-		ChevronLeft,
-		ChevronUp,
-		Play,
-		Stop,
-		Copy,
-		ExternalLink,
-		Check,
-		Warning,
-		Error,
-		Refresh,
-		ProviderCodex,
-		ProviderClaude,
-		ProviderPi,
-		ProviderHermes,
-		Pin,
+		icons.ChevronRight,
+		icons.ChevronDown,
+		icons.ChevronLeft,
+		icons.ChevronUp,
+		icons.Play,
+		icons.Stop,
+		icons.Copy,
+		icons.ExternalLink,
+		icons.Check,
+		icons.Warning,
+		icons.Error,
+		icons.Refresh,
+		icons.ProviderCodex,
+		icons.ProviderClaude,
+		icons.ProviderPi,
+		icons.ProviderHermes,
+		icons.Pin,
 	}
 
 	for _, name := range required {
-		svg, ok := Lookup(name)
+		svg, ok := icons.Lookup(name)
 		if !ok || svg == nil {
 			t.Errorf("Lookup(%q) = (%v, %v), want non-nil SVG", name, svg, ok)
 		}
-		raw, rawOK := RawSVG(name)
+		raw, rawOK := icons.RawSVG(name)
 		if !rawOK || raw == "" {
 			t.Errorf("RawSVG(%q) failed", name)
 		}
 	}
 
-	if Logo() == nil {
+	if icons.Logo() == nil {
 		t.Fatal("Logo() returned nil")
 	}
 
-	if svg, ok := Lookup("SPLIT_VERTICAL"); !ok || svg == nil {
+	if svg, ok := icons.Lookup("SPLIT_VERTICAL"); !ok || svg == nil {
 		t.Fatal("Lookup(\"SPLIT_VERTICAL\") should normalize case and underscores")
 	}
 
-	if svg, ok := Lookup("nonexistent-icon-xyz"); ok || svg != nil {
+	if svg, ok := icons.Lookup("nonexistent-icon-xyz"); ok || svg != nil {
 		t.Fatalf("expected unknown lookup to return (nil, false), got (%v, %v)", svg, ok)
 	}
-	if raw, ok := RawSVG("nonexistent-icon-xyz"); ok || raw != "" {
+	if raw, ok := icons.RawSVG("nonexistent-icon-xyz"); ok || raw != "" {
 		t.Fatalf("expected unknown RawSVG to return (\"\", false), got (%q, %v)", raw, ok)
 	}
 }
 
 func TestAllRegisteredSVGsMatchLinearSpecAndRasterize(t *testing.T) {
-	fxPath := filepath.Join("..", "..", "fixtures", "ui-reference", "ui-tokens.json")
+	fxPath := filepath.Join("..", "..", "..", "fixtures", "ui-reference", "ui-tokens.json")
 	fxBytes, err := os.ReadFile(fxPath)
 	if err != nil {
 		t.Fatalf("read %s: %v", fxPath, err)
@@ -105,24 +106,24 @@ func TestAllRegisteredSVGsMatchLinearSpecAndRasterize(t *testing.T) {
 	if err := json.Unmarshal(fxBytes, &fx); err != nil {
 		t.Fatalf("unmarshal %s: %v", fxPath, err)
 	}
-	if float32(StrokeWidthPX) != fx.Icons.ADELinearIconSpec.StrokeWidthPX ||
-		float32(StrokeWidthPX) != theme.IconStrokeWidthPX {
+	if float32(icons.StrokeWidthPX) != fx.Icons.ADELinearIconSpec.StrokeWidthPX ||
+		float32(icons.StrokeWidthPX) != theme.IconStrokeWidthPX {
 		t.Fatalf("StrokeWidthPX=%v mismatches fixture=%v / theme=%v",
-			StrokeWidthPX, fx.Icons.ADELinearIconSpec.StrokeWidthPX, theme.IconStrokeWidthPX)
+			icons.StrokeWidthPX, fx.Icons.ADELinearIconSpec.StrokeWidthPX, theme.IconStrokeWidthPX)
 	}
-	if GridSizePX != fx.Icons.ADELinearIconSpec.GridSizePX || GridSizePX != theme.IconGridSizePX {
+	if icons.GridSizePX != fx.Icons.ADELinearIconSpec.GridSizePX || icons.GridSizePX != theme.IconGridSizePX {
 		t.Fatalf("GridSizePX=%d mismatches fixture=%d / theme=%d",
-			GridSizePX, fx.Icons.ADELinearIconSpec.GridSizePX, theme.IconGridSizePX)
+			icons.GridSizePX, fx.Icons.ADELinearIconSpec.GridSizePX, theme.IconGridSizePX)
 	}
 
-	names := Names()
+	names := icons.Names()
 	if len(names) < 20 {
 		t.Fatalf("expected >= 20 canonical icons, got %d", len(names))
 	}
 
 	for _, name := range names {
 		t.Run(name, func(t *testing.T) {
-			raw, ok := RawSVG(name)
+			raw, ok := icons.RawSVG(name)
 			if !ok {
 				t.Fatalf("RawSVG(%q) missing", name)
 			}
@@ -140,9 +141,9 @@ func TestAllRegisteredSVGsMatchLinearSpecAndRasterize(t *testing.T) {
 			if err := xml.Unmarshal([]byte(raw), &root); err != nil {
 				t.Fatalf("xml.Unmarshal(%q): %v", name, err)
 			}
-			if root.ViewBox != ViewBox || root.Width != "16" || root.Height != "16" {
+			if root.ViewBox != icons.ViewBox || root.Width != "16" || root.Height != "16" {
 				t.Errorf("%s geometry = %sx%s viewBox=%q, want 16x16 %q",
-					name, root.Width, root.Height, root.ViewBox, ViewBox)
+					name, root.Width, root.Height, root.ViewBox, icons.ViewBox)
 			}
 			if root.Fill != "none" || root.Stroke != "currentColor" || root.StrokeWidth != "1.5" {
 				t.Errorf("%s stroke spec = fill:%q stroke:%q width:%q, want none/currentColor/1.5",
@@ -157,7 +158,7 @@ func TestAllRegisteredSVGsMatchLinearSpecAndRasterize(t *testing.T) {
 				t.Errorf("%s contains forbidden attribution marker", name)
 			}
 
-			svg, ok := Lookup(name)
+			svg, ok := icons.Lookup(name)
 			if !ok || svg == nil {
 				t.Fatalf("Lookup(%q) failed", name)
 			}
@@ -191,10 +192,10 @@ func TestRenderReturnsMyGoIconWithSizeAndTextColorInheritance(t *testing.T) {
 			style.Gap(8),
 			style.Padding(8),
 		).Children(func() {
-			Render(Terminal, 16).Label("sized-terminal")
-			Render(NeoWarp, 24).Label("sized-logo")
-			Render(Search, 0).Label("inherited-search")
-			Render("unknown-icon", 16).Label("missing-icon")
+			icons.Render(icons.Terminal, 16).Label("sized-terminal")
+			icons.Render(icons.NeoWarp, 24).Label("sized-logo")
+			icons.Render(icons.Search, 0).Label("inherited-search")
+			icons.Render("unknown-icon", 16).Label("missing-icon")
 		})
 	}, 200, 64)
 

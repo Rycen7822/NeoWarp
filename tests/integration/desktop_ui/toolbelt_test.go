@@ -1,4 +1,4 @@
-package toolbelt
+package desktop_ui_test
 
 import (
 	"os"
@@ -11,11 +11,12 @@ import (
 	"github.com/Rycen7822/NeoWarp/core/workspace"
 	"github.com/Rycen7822/NeoWarp/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/desktop/theme"
+	"github.com/Rycen7822/NeoWarp/desktop/toolbelt"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
-func testTokens() kit.Tokens {
+func toolbeltTestTokens() kit.Tokens {
 	pal := theme.DefaultDeriver().Derive(theme.CampbellInput())
 	return kit.ResolveTokens(kit.Tokens{
 		Palette: pal,
@@ -23,7 +24,7 @@ func testTokens() kit.Tokens {
 	})
 }
 
-func assertReactiveClean(t *testing.T, tt *ui.Tester) {
+func toolbeltAssertReactiveClean(t *testing.T, tt *ui.Tester) {
 	t.Helper()
 	if got := tt.Untracked(); len(got) > 0 {
 		t.Errorf("untracked reactive reads: %v", got)
@@ -40,7 +41,8 @@ func assertReactiveClean(t *testing.T, tt *ui.Tester) {
 }
 
 func TestNoHardcodedColorsInToolbeltSource(t *testing.T) {
-	entries, err := os.ReadDir(".")
+	dir := filepath.Join("..", "..", "..", "desktop", "toolbelt")
+	entries, err := os.ReadDir(dir)
 	if err != nil {
 		t.Fatalf("readdir toolbelt: %v", err)
 	}
@@ -52,7 +54,7 @@ func TestNoHardcodedColorsInToolbeltSource(t *testing.T) {
 			continue
 		}
 		checked++
-		data, err := os.ReadFile(filepath.Join(".", name))
+		data, err := os.ReadFile(filepath.Join(dir, name))
 		if err != nil {
 			t.Fatalf("read %s: %v", name, err)
 		}
@@ -70,8 +72,8 @@ func TestNoHardcodedColorsInToolbeltSource(t *testing.T) {
 }
 
 func TestToolbeltShowDraftSendAndReclaimInTester(t *testing.T) {
-	toks := testTokens()
-	st := NewState()
+	toks := toolbeltTestTokens()
+	st := toolbelt.NewState()
 	var sent []string
 	focusReturns := 0
 
@@ -84,7 +86,7 @@ func TestToolbeltShowDraftSendAndReclaimInTester(t *testing.T) {
 			).Children(func() {
 				ui.Text("PTY output")
 			})
-			Toolbelt(Props{
+			toolbelt.Toolbelt(toolbelt.Props{
 				Tokens:       toks,
 				State:        st,
 				BindShortcut: true,
@@ -228,13 +230,13 @@ func TestToolbeltShowDraftSendAndReclaimInTester(t *testing.T) {
 		t.Fatal("Hide Rich Input did not close drawer")
 	}
 
-	assertReactiveClean(t, tt)
+	toolbeltAssertReactiveClean(t, tt)
 }
 
 func TestToolbeltGitBranchAndDirtyStatusBar(t *testing.T) {
-	toks := testTokens()
-	st := NewState()
-	st.Activate(AgentSession{
+	toks := toolbeltTestTokens()
+	st := toolbelt.NewState()
+	st.Activate(toolbelt.AgentSession{
 		Active:   true,
 		Provider: domain.ProviderClaude,
 	})
@@ -244,7 +246,7 @@ func TestToolbeltGitBranchAndDirtyStatusBar(t *testing.T) {
 	reviewClicks := 0
 
 	tt := ui.NewTester(func() {
-		Toolbelt(Props{
+		toolbelt.Toolbelt(toolbelt.Props{
 			Tokens: toks,
 			State:  st,
 			OnOpenGitReview: func() {
@@ -286,5 +288,5 @@ func TestToolbeltGitBranchAndDirtyStatusBar(t *testing.T) {
 		t.Fatal("ClearGitStatus must unmount Git status bar")
 	}
 
-	assertReactiveClean(t, tt)
+	toolbeltAssertReactiveClean(t, tt)
 }
