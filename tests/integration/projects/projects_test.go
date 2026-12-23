@@ -497,3 +497,92 @@ func TestAddProjectCreateGuardsNestedGitAndExistingDir(t *testing.T) {
 		t.Fatalf("created = %+v, want git project at %q", created, wantPath)
 	}
 }
+
+func TestEnvFileOpCRUDAndContainmentGuards(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	db := openProjectsTestDB(t)
+	svc, err := projects.New(ctx, projects.Options{
+		DB:      db,
+		DataDir: filepath.Join(root, "data"),
+	})
+	if err != nil {
+		t.Fatalf("projects.New: %v", err)
+	}
+	projDir := filepath.Join(root, "workspace")
+	if err := os.MkdirAll(projDir, 0o755); err != nil {
+		t.Fatalf("mkdir workspace: %v", err)
+	}
+
+	subDir := filepath.Join(projDir, "docs")
+	if _, err := svc.EnvFileOp(ctx, rpcv1.EnvFileOpParams{
+		EnvID:    projects.EnvLocalID,
+		RootPath: projDir,
+		Op:       projects.FileOpCreateDir,
+		Path:     subDir,
+	}); err != nil {
+		t.Fatalf("EnvFileOp(create_dir): %v", err)
+	}
+	fileA := filepath.Join(subDir, "note.md")
+	if _, err := svc.EnvFileOp(ctx, rpcv1.EnvFileOpParams{
+		EnvID:    projects.EnvLocalID,
+		RootPath: projDir,
+		Op:       projects.FileOpCreateFile,
+		Path:     fileA,
+	}); err != nil {
+		t.Fatalf("EnvFileOp(create_file): %v", err)
+	}
+	if _, err := svc.EnvFileOp(ctx, rpcv1.EnvFileOpParams{
+		EnvID:    projects.EnvLocalID,
+		RootPath: projDir,
+		Op:       projects.FileOpCreateFile,
+		Path:     fileA,
+	}); !errors.Is(err, projects.ErrConflict) {
+		t.Fatalf("duplicate create_file err = %v, want ErrConflict", err)
+	}
+
+	fileB := filepath.Join(subDir, "guide.md")
+	if _, err := svc.EnvFileOp(ctx, rpcv1.EnvFileOpParams{
+		EnvID:    projects.EnvLocalID,
+		RootPath: projDir,
+		Op:       projects.FileOpRename,
+		Path:     fileA,
+		NewPath:  fileB,
+	}); err != nil {
+		t.Fatalf("EnvFileOp(rename): %v", err)
+	}
+	if _, err := os.Stat(fileB); err != nil {
+		t.Fatalf("renamed file missing: %v", err)
+	}
+
+	if _, err := svc.EnvFileOp(ctx, rpcv1.EnvFileOpParams{
+		EnvID:     projects.EnvLocalID,
+		RootPath:  projDir,
+		Op:        projects.FileOpDelete,
+		Path:      projDir,
+		Recursive: true,
+	}); !errors.Is(err, projects.ErrInvalidArgument) {
+		t.Fatalf("delete root err = %v, want ErrInvalidArgument", err)
+	}
+	if _, err := svc.EnvFileOp(ctx, rpcv1.EnvFileOpParams{
+		EnvID:    projects.EnvLocalID,
+		RootPath: projDir,
+		Op:       projects.FileOpCreateFile,
+		Path:     filepath.Join(root, "escape.txt"),
+	}); !errors.Is(err, projects.ErrInvalidArgument) {
+		t.Fatalf("escape create err = %v, want ErrInvalidArgument", err)
+	}
+
+	if _, err := svc.EnvFileOp(ctx, rpcv1.EnvFileOpParams{
+		EnvID:     projects.EnvLocalID,
+		RootPath:  projDir,
+		Op:        projects.FileOpDelete,
+		Path:      subDir,
+		Recursive: true,
+	}); err != nil {
+		t.Fatalf("EnvFileOp(delete dir): %v", err)
+	}
+	if _, err := os.Stat(subDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("deleted dir still exists: %v", err)
+	}
+}

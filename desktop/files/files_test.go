@@ -531,3 +531,140 @@ func TestOSDirReaderRejectsDirectWSLUNCScanAndPanelClickReachable(t *testing.T) 
 	}
 	assertReactiveClean(t, tt)
 }
+
+func TestFilesContextMenuCRUDFilterRevealAndOpenExternal(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "src"), 0o755); err != nil {
+		t.Fatalf("mkdir src: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "src", "app.go"), []byte("package main\n"), 0o644); err != nil {
+		t.Fatalf("write app.go: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "README.md"), []byte("# demo\n"), 0o644); err != nil {
+		t.Fatalf("write README.md: %v", err)
+	}
+
+	var copied, revealed, openedExt string
+	model := NewTreeModel(TreeConfig{
+		OnCopy: func(text string) error { copied = text; return nil },
+	})
+	if err := model.SetRoot(context.Background(), root); err != nil {
+		t.Fatalf("SetRoot: %v", err)
+	}
+	if err := model.SetExpanded(context.Background(), "src", true); err != nil {
+		t.Fatalf("SetExpanded(src): %v", err)
+	}
+
+	model.SetFilter("app")
+	filtered := model.VisibleRows()
+	if len(filtered) != 2 || filtered[0].Path != "src" || filtered[1].Path != "src/app.go" {
+		t.Fatalf("filtered rows = %+v, want [src, src/app.go]", filtered)
+	}
+	model.SetFilter("")
+
+	tokens := testTokens()
+	uiTheme := theme.ToUIThemeWithRuler(tokens.Palette, tokens.Ruler)
+	tt := ui.NewTester(func() {
+		ui.Themed(uiTheme).Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			Panel(PanelProps{
+				Tokens:             tokens,
+				Model:              model,
+				HideHeader:         true,
+				OnOpenExternal:     func(row VisibleRow) { openedExt = row.Path },
+				OnRevealInExplorer: func(row VisibleRow) { revealed = row.Path },
+			})
+		})
+	}, 420, 480)
+	defer tt.Close()
+	tt.Frame()
+
+	if err := tt.RightClick("README.md"); err != nil {
+		t.Fatalf("RightClick README.md: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Open with default app"); err != nil {
+		t.Fatalf("Click Open with default app: %v", err)
+	}
+	if openedExt != "README.md" {
+		t.Fatalf("openedExt = %q, want README.md", openedExt)
+	}
+
+	if err := tt.RightClick("README.md"); err != nil {
+		t.Fatalf("RightClick README.md for reveal: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Reveal in File Explorer"); err != nil {
+		t.Fatalf("Click Reveal in File Explorer: %v", err)
+	}
+	if revealed != "README.md" {
+		t.Fatalf("revealed = %q, want README.md", revealed)
+	}
+
+	if err := tt.RightClick("src"); err != nil {
+		t.Fatalf("RightClick src: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("New file..."); err != nil {
+		t.Fatalf("Click New file...: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("File or folder name"); err != nil {
+		t.Fatalf("focus File or folder name: %v", err)
+	}
+	tt.Type("util.go")
+	tt.Frame()
+	if err := tt.Click("Confirm create file"); err != nil {
+		t.Fatalf("Click Confirm create file: %v", err)
+	}
+	tt.Frame()
+	if _, err := os.Stat(filepath.Join(root, "src", "util.go")); err != nil {
+		t.Fatalf("created util.go missing: %v", err)
+	}
+
+	if err := tt.RightClick("util.go"); err != nil {
+		t.Fatalf("RightClick util.go: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Copy relative path"); err != nil {
+		t.Fatalf("Click Copy relative path: %v", err)
+	}
+	if copied != "src/util.go" {
+		t.Fatalf("copied relative path = %q, want src/util.go", copied)
+	}
+
+	if err := tt.RightClick("util.go"); err != nil {
+		t.Fatalf("RightClick util.go for rename: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Rename..."); err != nil {
+		t.Fatalf("Click Rename...: %v", err)
+	}
+	tt.Frame()
+	if _, err := model.Rename(context.Background(), "src/util.go", "helper.go"); err != nil {
+		t.Fatalf("Rename util.go -> helper.go: %v", err)
+	}
+	if err := tt.Click("Cancel file operation"); err != nil {
+		t.Fatalf("Cancel rename dialog: %v", err)
+	}
+	tt.Frame()
+	if _, err := os.Stat(filepath.Join(root, "src", "helper.go")); err != nil {
+		t.Fatalf("renamed helper.go missing: %v", err)
+	}
+
+	if err := tt.RightClick("helper.go"); err != nil {
+		t.Fatalf("RightClick helper.go for delete: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Delete..."); err != nil {
+		t.Fatalf("Click Delete...: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Confirm delete file"); err != nil {
+		t.Fatalf("Click Confirm delete file: %v", err)
+	}
+	tt.Frame()
+	if _, err := os.Stat(filepath.Join(root, "src", "helper.go")); !os.IsNotExist(err) {
+		t.Fatalf("deleted helper.go still exists: %v", err)
+	}
+	assertReactiveClean(t, tt)
+}

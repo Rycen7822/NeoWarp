@@ -759,6 +759,31 @@ func (sh *Shell) leftPaneSegTab(tokens kit.Tokens, a11yLabel, title, iconName st
 	})
 }
 
+func (sh *Shell) resolveFilesNativePath(row files.VisibleRow) (string, bool) {
+	if sh.wb == nil || sh.wb.filesModel == nil {
+		return "", false
+	}
+	raw := strings.TrimSpace(row.FullPath)
+	if raw == "" {
+		return "", false
+	}
+	host := sh.wb.filesModel.Host()
+	mapper := sh.wb.filesModel.Mapper()
+	switch host.Kind {
+	case workspace.HostRemote:
+		return "", false
+	case workspace.HostWSL:
+		if mapper != nil {
+			if mapped, err := mapper.ToNative(raw); err == nil && strings.TrimSpace(mapped) != "" {
+				return mapped, true
+			}
+		}
+		return "", false
+	default:
+		return raw, true
+	}
+}
+
 func (sh *Shell) renderFilesPanel(tokens kit.Tokens) {
 	files.Panel(files.PanelProps{
 		Tokens:     tokens,
@@ -794,9 +819,30 @@ func (sh *Shell) renderFilesPanel(tokens kit.Tokens) {
 				sh.openInspectorPane(PanePreview)
 			}
 		},
+		OnOpenExternal: func(row files.VisibleRow) {
+			nativePath, ok := sh.resolveFilesNativePath(row)
+			if !ok {
+				return
+			}
+			if sh.wb.onExternalOpen != nil {
+				_ = sh.wb.onExternalOpen(preview.ResolvedLink{
+					Raw:      row.FullPath,
+					HostPath: nativePath,
+				})
+				return
+			}
+			_ = preview.OpenWithOSDefault(nativePath)
+		},
+		OnRevealInExplorer: func(row files.VisibleRow) {
+			nativePath, ok := sh.resolveFilesNativePath(row)
+			if !ok {
+				return
+			}
+			_ = preview.RevealInFileManager(nativePath, row.IsDir)
+		},
 		OnCopyPath: func(formatted string) {
-			if sh.wb.onCopyText != nil {
-				_ = sh.wb.onCopyText(formatted)
+			if sh.wb.onCopyText == nil {
+				sh.copyToClipboard(formatted)
 			}
 		},
 	})

@@ -87,8 +87,30 @@ const (
 	KeyDeclarativeUncommittedChangesAreOwnedLocally       Key = "declarative.uncommitted_changes_are_owned_locally"
 	KeyDeclarativeVectorSvgArtifact                       Key = "declarative.vector_svg_artifact"
 	KeyDeclarativeWaitingForAPluginOr                     Key = "declarative.waiting_for_a_plugin_or"
+	KeyFilesClearFilter                                   Key = "files.clear_filter"
+	KeyFilesConfirmDelete                                 Key = "files.confirm_delete"
 	KeyFilesCopyPath2                                     Key = "files.copy_path_2"
+	KeyFilesCopyRelativePath                              Key = "files.copy_relative_path"
+	KeyFilesCreate                                        Key = "files.create"
+	KeyFilesDeleteEllipsis                                Key = "files.delete_ellipsis"
+	KeyFilesDeleteFileConfirmBody                         Key = "files.delete_file_confirm_body"
+	KeyFilesDeleteFolderConfirmBody                       Key = "files.delete_folder_confirm_body"
+	KeyFilesDeleteItemConfirmTitle                        Key = "files.delete_item_confirm_title"
+	KeyFilesFilterEllipsis                                Key = "files.filter_ellipsis"
+	KeyFilesFilterNoMatches                               Key = "files.filter_no_matches"
+	KeyFilesNamePlaceholder                               Key = "files.name_placeholder"
+	KeyFilesNewFileEllipsis                               Key = "files.new_file_ellipsis"
+	KeyFilesNewFileTitle                                  Key = "files.new_file_title"
+	KeyFilesNewFolderEllipsis                             Key = "files.new_folder_ellipsis"
+	KeyFilesNewFolderTitle                                Key = "files.new_folder_title"
+	KeyFilesOpenInPreview                                 Key = "files.open_in_preview"
+	KeyFilesOpenWithDefaultApp                            Key = "files.open_with_default_app"
+	KeyFilesRefresh                                       Key = "files.refresh"
 	KeyFilesRefreshFiles                                  Key = "files.refresh_files"
+	KeyFilesRename                                        Key = "files.rename"
+	KeyFilesRenameEllipsis                                Key = "files.rename_ellipsis"
+	KeyFilesRenameTitle                                   Key = "files.rename_title"
+	KeyFilesRevealInFileExplorer                          Key = "files.reveal_in_file_explorer"
 	KeyPreviewLoadingPreview                              Key = "preview.loading_preview"
 	KeyPreviewNoFileOpen                                  Key = "preview.no_file_open"
 	KeyPreviewOpenExternally                              Key = "preview.open_externally"
@@ -284,26 +306,54 @@ func init() {
 		KeyDeclarativeUncommittedChangesAreOwnedLocally:       {en: "Uncommitted changes are owned locally by Go", zh: "未提交更改由本地 Go 端保留"},
 		KeyDeclarativeVectorSvgArtifact:                       {en: "Vector SVG artifact", zh: "SVG 矢量图产物"},
 		KeyDeclarativeWaitingForAPluginOr:                     {en: "Waiting for a plugin or agent to open a declarative view.", zh: "等待插件或智能体打开声明式视图。"},
+		KeyFilesClearFilter:                                   {en: "Clear filter", zh: "清除筛选"},
+		KeyFilesConfirmDelete:                                 {en: "Delete", zh: "确认删除"},
 		KeyFilesCopyPath2:                                     {en: "Copy path", zh: "复制路径"},
-		KeyFilesRefreshFiles:                                  {en: "Refresh files", zh: "刷新文件"},
-		KeyPreviewLoadingPreview:                              {en: "Loading preview...", zh: "正在加载预览..."},
-		KeyPreviewNoFileOpen:                                  {en: "No file open", zh: "未打开文件"},
-		KeyPreviewOpenExternally:                              {en: "Open externally", zh: "在外部应用中打开"},
-		KeyPreviewReadOnlyTruncated:                           {en: "Read-only · Truncated", zh: "只读 · 已截断"},
-		KeyPreviewResetZoomTo100:                              {en: "Reset zoom to 100%", zh: "重置缩放为 100%"},
-		KeyPreviewSelectAFileToPreview:                        {en: "Select a file to preview", zh: "选择一个文件以预览"},
-		KeyPreviewToggleWordWrap:                              {en: "Toggle word wrap", zh: "切换自动换行"},
-		KeyPreviewUnableToPreviewFile:                         {en: "Unable to preview file", zh: "无法预览文件"},
-		KeyPreviewZoomIn:                                      {en: "Zoom in", zh: "放大"},
-		KeyPreviewZoomOut:                                     {en: "Zoom out", zh: "缩小"},
-		KeyReviewCapturedToolChangesPartialCoverage:           {en: "Captured tool changes · partial coverage", zh: "已捕获工具修改 · 部分覆盖"},
-		KeyReviewChanges:                                      {en: "Changes", zh: "变更"},
-		KeyReviewCompareHead:                                  {en: "Compare HEAD", zh: "对比 HEAD"},
-		KeyReviewCompareMergeBase:                             {en: "Compare Merge Base", zh: "对比合并基线"},
-		KeyReviewCopyRelativePath:                             {en: "Copy relative path", zh: "复制相对路径"},
-		KeyReviewExpandDUnmodifiedLines:                       {en: "Expand %d unmodified lines", zh: "展开 %d 行未修改代码"},
-		KeyReviewNoChangesAgainstS:                            {en: "No changes against %s", zh: "与 %s 相比无变更"},
-		KeyReviewNoTextualDiffToDisplay:                       {en: "No textual diff to display", zh: "无可显示的文本差异"},
+		KeyFilesCopyRelativePath:                              {en: "Copy relative path", zh: "复制相对路径"},
+		KeyFilesCreate:                                        {en: "Create", zh: "创建"},
+		KeyFilesDeleteEllipsis:                                {en: "Delete...", zh: "删除..."},
+		KeyFilesDeleteFileConfirmBody: {
+			en: "This permanently deletes the file from disk.",
+			zh: "此操作将从磁盘永久删除该文件。",
+		},
+		KeyFilesDeleteFolderConfirmBody: {
+			en: "This permanently deletes the folder and all of its contents from disk.",
+			zh: "此操作将从磁盘永久删除该文件夹及其全部内容。",
+		},
+		KeyFilesDeleteItemConfirmTitle:              {en: "Delete \"%s\"?", zh: "删除「%s」？"},
+		KeyFilesFilterEllipsis:                      {en: "Find / filter files...", zh: "查找 / 筛选文件..."},
+		KeyFilesFilterNoMatches:                     {en: "No matching files", zh: "没有匹配的文件"},
+		KeyFilesNamePlaceholder:                     {en: "Enter name...", zh: "输入名称..."},
+		KeyFilesNewFileEllipsis:                     {en: "New file...", zh: "新建文件..."},
+		KeyFilesNewFileTitle:                        {en: "New File", zh: "新建文件"},
+		KeyFilesNewFolderEllipsis:                   {en: "New folder...", zh: "新建文件夹..."},
+		KeyFilesNewFolderTitle:                      {en: "New Folder", zh: "新建文件夹"},
+		KeyFilesOpenInPreview:                       {en: "Open in preview", zh: "在右侧预览"},
+		KeyFilesOpenWithDefaultApp:                  {en: "Open with default app", zh: "使用默认应用打开"},
+		KeyFilesRefresh:                             {en: "Refresh", zh: "刷新"},
+		KeyFilesRefreshFiles:                        {en: "Refresh files", zh: "刷新文件"},
+		KeyFilesRename:                              {en: "Rename", zh: "重命名"},
+		KeyFilesRenameEllipsis:                      {en: "Rename...", zh: "重命名..."},
+		KeyFilesRenameTitle:                         {en: "Rename", zh: "重命名"},
+		KeyFilesRevealInFileExplorer:                {en: "Reveal in File Explorer", zh: "在文件资源管理器中打开"},
+		KeyPreviewLoadingPreview:                    {en: "Loading preview...", zh: "正在加载预览..."},
+		KeyPreviewNoFileOpen:                        {en: "No file open", zh: "未打开文件"},
+		KeyPreviewOpenExternally:                    {en: "Open externally", zh: "在外部应用中打开"},
+		KeyPreviewReadOnlyTruncated:                 {en: "Read-only · Truncated", zh: "只读 · 已截断"},
+		KeyPreviewResetZoomTo100:                    {en: "Reset zoom to 100%", zh: "重置缩放为 100%"},
+		KeyPreviewSelectAFileToPreview:              {en: "Select a file to preview", zh: "选择一个文件以预览"},
+		KeyPreviewToggleWordWrap:                    {en: "Toggle word wrap", zh: "切换自动换行"},
+		KeyPreviewUnableToPreviewFile:               {en: "Unable to preview file", zh: "无法预览文件"},
+		KeyPreviewZoomIn:                            {en: "Zoom in", zh: "放大"},
+		KeyPreviewZoomOut:                           {en: "Zoom out", zh: "缩小"},
+		KeyReviewCapturedToolChangesPartialCoverage: {en: "Captured tool changes · partial coverage", zh: "已捕获工具修改 · 部分覆盖"},
+		KeyReviewChanges:                            {en: "Changes", zh: "变更"},
+		KeyReviewCompareHead:                        {en: "Compare HEAD", zh: "对比 HEAD"},
+		KeyReviewCompareMergeBase:                   {en: "Compare Merge Base", zh: "对比合并基线"},
+		KeyReviewCopyRelativePath:                   {en: "Copy relative path", zh: "复制相对路径"},
+		KeyReviewExpandDUnmodifiedLines:             {en: "Expand %d unmodified lines", zh: "展开 %d 行未修改代码"},
+		KeyReviewNoChangesAgainstS:                  {en: "No changes against %s", zh: "与 %s 相比无变更"},
+		KeyReviewNoTextualDiffToDisplay:             {en: "No textual diff to display", zh: "无可显示的文本差异"},
 		KeyReviewNoToolDiffCapturedScript: {
 			en: "No tool diff captured; script and external edits may be absent",
 			zh: "未捕获到工具 Diff；脚本或外部修改可能未记录",

@@ -74,6 +74,7 @@ func (d *Daemon) registerProjectsMethods() {
 	d.server.Register(rpcv1.MethodEnvSSHDelete, rpcHandler(withProj, (*projects.Service).DeleteSSHEnvironment))
 	d.server.Register(rpcv1.MethodEnvSSHImportConfig, rpcOptHandler(withProj, (*projects.Service).ImportSSHConfig))
 	d.server.Register(rpcv1.MethodEnvBrowseDir, rpcOptHandler(withProj, (*projects.Service).BrowseDir))
+	d.server.Register(rpcv1.MethodEnvFileOp, rpcHandler(withProj, (*projects.Service).EnvFileOp))
 
 	d.server.Register(rpcv1.MethodProjectCatalog, rpcOptHandler(withProj, (*projects.Service).Catalog))
 	d.server.Register(rpcv1.MethodProjectInspect, rpcHandler(withProj, (*projects.Service).InspectProject))

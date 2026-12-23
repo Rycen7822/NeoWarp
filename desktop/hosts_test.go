@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -31,6 +32,7 @@ import (
 	wscontract "github.com/Rycen7822/NeoWarp/core/workspace"
 	botsui "github.com/Rycen7822/NeoWarp/desktop/bots"
 	chatui "github.com/Rycen7822/NeoWarp/desktop/chat"
+	"github.com/Rycen7822/NeoWarp/desktop/files"
 	"github.com/Rycen7822/NeoWarp/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/desktop/projects"
 	settingsui "github.com/Rycen7822/NeoWarp/desktop/settings"
@@ -4953,6 +4955,14 @@ func TestSelectingWSLProjectLoadsFilesViaDaemonBrowseDir(t *testing.T) {
 	tt.Frame()
 	if !tt.HasText("metis_core.ts") {
 		t.Fatalf("expanding WSL subfolder src did not load metis_core.ts: texts=%v", tt.Texts())
+	}
+
+	if runtime.GOOS == "windows" {
+		winPath, ok := sh.resolveFilesNativePath(files.VisibleRow{FullPath: metisRoot + "/README.md"})
+		wantWin := `\\wsl.localhost\Ubuntu-24.04-F\home\xu\project\harness\metis-pi\metis\README.md`
+		if !ok || !strings.EqualFold(winPath, wantWin) {
+			t.Fatalf("resolveFilesNativePath(WSL) = (%q, %v), want (%q, true)", winPath, ok, wantWin)
+		}
 	}
 
 	if err := tt.Click("Sidebar Workspace"); err != nil {

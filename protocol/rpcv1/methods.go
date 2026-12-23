@@ -172,6 +172,7 @@ const (
 	MethodEnvSSHDelete       = "env.ssh.delete"
 	MethodEnvSSHImportConfig = "env.ssh.importConfig"
 	MethodEnvBrowseDir       = "env.browseDir"
+	MethodEnvFileOp          = "env.fileOp"
 
 	MethodProjectCatalog = "project.catalog"
 	MethodProjectInspect = "project.inspect"

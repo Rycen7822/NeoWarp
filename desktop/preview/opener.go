@@ -54,3 +54,18 @@ func OpenWithOSDefault(nativePath string) error {
 	}
 	return procutil.ExecuteOpen(context.Background(), spec)
 }
+
+func BuildExternalRevealSpec(goos, nativePath string, isDir bool) (ExternalOpenSpec, error) {
+	if err := ValidateExternalOpenPath(nativePath); err != nil {
+		return ExternalOpenSpec{}, err
+	}
+	return procutil.BuildRevealSpec(goos, nativePath, isDir)
+}
+
+func RevealInFileManager(nativePath string, isDir bool) error {
+	spec, err := BuildExternalRevealSpec(runtime.GOOS, nativePath, isDir)
+	if err != nil {
+		return err
+	}
+	return procutil.ExecuteOpen(context.Background(), spec)
+}

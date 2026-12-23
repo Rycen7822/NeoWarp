@@ -143,6 +143,28 @@ func TestExecuteOpenRejectsInvalidSpecTarget(t *testing.T) {
 	}
 }
 
+func TestBuildRevealSpecAcrossPlatforms(t *testing.T) {
+	winFile, err := BuildRevealSpec("windows", `D:\dev\NeoWarp\README.md`, false)
+	if err != nil || winFile.Method != "explorer_select" || winFile.Command != "explorer.exe" {
+		t.Fatalf("BuildRevealSpec(windows, file) = (%+v, %v)", winFile, err)
+	}
+	winDir, err := BuildRevealSpec("windows", `\\wsl.localhost\Ubuntu-24.04-F\home\xu\proj`, true)
+	if err != nil || winDir.Method != "explorer" || winDir.Command != "explorer.exe" {
+		t.Fatalf("BuildRevealSpec(windows, wsl dir) = (%+v, %v)", winDir, err)
+	}
+	macFile, err := BuildRevealSpec("darwin", "/Users/dev/app/main.go", false)
+	if err != nil || macFile.Command != "open" || len(macFile.Args) != 3 || macFile.Args[0] != "-R" {
+		t.Fatalf("BuildRevealSpec(darwin, file) = (%+v, %v)", macFile, err)
+	}
+	linFile, err := BuildRevealSpec("linux", "/home/dev/app/main.go", false)
+	if err != nil || linFile.Command != "xdg-open" || linFile.Target != "/home/dev/app" {
+		t.Fatalf("BuildRevealSpec(linux, file) = (%+v, %v)", linFile, err)
+	}
+	if _, err := BuildRevealSpec("windows", `D:\dev\"bad.txt`, false); !errors.Is(err, ErrInvalidOpenTarget) {
+		t.Fatalf("BuildRevealSpec(quote) err = %v, want ErrInvalidOpenTarget", err)
+	}
+}
+
 var (
 	errFakeESRCH  = errors.New("fake ESRCH")
 	errFakeEPERM  = errors.New("fake EPERM")

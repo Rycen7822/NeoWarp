@@ -144,6 +144,20 @@ type EnvBrowseDirResult struct {
 	Entries []DirEntry `json:"entries"`
 }
 
+type EnvFileOpParams struct {
+	EnvID     string `json:"env_id"`
+	RootPath  string `json:"root_path"`
+	Op        string `json:"op"`
+	Path      string `json:"path"`
+	NewPath   string `json:"new_path,omitempty"`
+	Recursive bool   `json:"recursive,omitempty"`
+}
+
+type EnvFileOpResult struct {
+	EnvID string `json:"env_id"`
+	Path  string `json:"path"`
+}
+
 type ProjectCatalogParams struct {
 	IncludeHidden   bool `json:"include_hidden,omitempty"`
 	IncludeArchived bool `json:"include_archived,omitempty"`

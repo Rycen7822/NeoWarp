@@ -5,6 +5,8 @@ package procutil
 import (
 	"context"
 	"fmt"
+	"os/exec"
+	"strings"
 	"syscall"
 	"unsafe"
 )
@@ -16,7 +18,22 @@ var (
 	shellExecuteW = shell32DLL.NewProc("ShellExecuteW")
 )
 
-func executeOpen(_ context.Context, spec OpenSpec) error {
+func executeOpen(ctx context.Context, spec OpenSpec) error {
+	if spec.Method == "explorer" || spec.Method == "explorer_select" {
+		if strings.ContainsAny(spec.Target, "\"") {
+			return fmt.Errorf("%w: target contains quote character", ErrInvalidOpenTarget)
+		}
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		cmd := exec.CommandContext(ctx, "explorer.exe")
+		cmdLine := `explorer.exe "` + spec.Target + `"`
+		if spec.Method == "explorer_select" {
+			cmdLine = `explorer.exe /select,"` + spec.Target + `"`
+		}
+		cmd.SysProcAttr = &syscall.SysProcAttr{CmdLine: cmdLine}
+		return cmd.Start()
+	}
 	verbPtr, err := syscall.UTF16PtrFromString("open")
 	if err != nil {
 		return err

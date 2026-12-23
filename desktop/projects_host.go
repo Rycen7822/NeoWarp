@@ -1221,13 +1221,64 @@ func (sh *Shell) envBrowseDirReader(envID string) files.DirReader {
 	})
 }
 
+type daemonEnvFileOperator struct {
+	sh       *Shell
+	envID    string
+	rootPath string
+}
+
+func (o daemonEnvFileOperator) call(ctx context.Context, op, targetPath, newPath string, recursive bool) error {
+	if ctx == nil {
+		ctx = o.sh.lifecycleCtx()
+	}
+	callCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	client, err := o.sh.ensureProjectsDaemon(callCtx)
+	if err != nil {
+		return err
+	}
+	var res rpcv1.EnvFileOpResult
+	return client.Call(callCtx, rpcv1.MethodEnvFileOp, rpcv1.EnvFileOpParams{
+		EnvID:     o.envID,
+		RootPath:  o.rootPath,
+		Op:        op,
+		Path:      targetPath,
+		NewPath:   newPath,
+		Recursive: recursive,
+	}, &res)
+}
+
+func (o daemonEnvFileOperator) CreateFile(ctx context.Context, hostPath string) error {
+	return o.call(ctx, coreprojects.FileOpCreateFile, hostPath, "", false)
+}
+
+func (o daemonEnvFileOperator) CreateDir(ctx context.Context, hostPath string) error {
+	return o.call(ctx, coreprojects.FileOpCreateDir, hostPath, "", false)
+}
+
+func (o daemonEnvFileOperator) Rename(ctx context.Context, oldHostPath, newHostPath string) error {
+	return o.call(ctx, coreprojects.FileOpRename, oldHostPath, newHostPath, false)
+}
+
+func (o daemonEnvFileOperator) Delete(ctx context.Context, hostPath string, isDir bool) error {
+	return o.call(ctx, coreprojects.FileOpDelete, hostPath, "", isDir)
+}
+
+type workspaceFilesTarget struct {
+	host     wscontract.Host
+	mapper   wscontract.PathMapper
+	reader   files.DirReader
+	operator files.FileOperator
+	rootPath string
+}
+
 func (sh *Shell) resolveWorkspaceFilesTarget(
 	ws rpcv1.Workspace,
 	env rpcv1.Environment,
-) (wscontract.Host, wscontract.PathMapper, files.DirReader, string, bool) {
+) (workspaceFilesTarget, bool) {
 	rawPath := strings.TrimSpace(ws.Path)
 	if rawPath == "" {
-		return wscontract.Host{}, nil, nil, "", false
+		return workspaceFilesTarget{}, false
 	}
 	switch env.Kind {
 	case coreprojects.EnvKindWSL:
@@ -1241,7 +1292,7 @@ func (sh *Shell) resolveWorkspaceFilesTarget(
 			}
 		}
 		if distro == "" {
-			return wscontract.Host{}, nil, nil, "", false
+			return workspaceFilesTarget{}, false
 		}
 		envID := firstNonEmptyString(env.ID, ws.EnvID, coreprojects.WSLEnvID(distro))
 		host := wscontract.Host{Kind: wscontract.HostWSL, ID: wscontract.HostID(distro), Distro: distro}
@@ -1255,39 +1306,53 @@ func (sh *Shell) resolveWorkspaceFilesTarget(
 		if mapped, mErr := mapper.ToLinux(rawPath); mErr == nil {
 			linuxPath = mapped
 		}
-		return host, mapper, sh.envBrowseDirReader(envID), linuxPath, true
+		return workspaceFilesTarget{
+			host:     host,
+			mapper:   mapper,
+			reader:   sh.envBrowseDirReader(envID),
+			operator: daemonEnvFileOperator{sh: sh, envID: envID, rootPath: linuxPath},
+			rootPath: linuxPath,
+		}, true
 	case coreprojects.EnvKindSSH:
 		envID := firstNonEmptyString(env.ID, ws.EnvID)
 		if envID == "" {
-			return wscontract.Host{}, nil, nil, "", false
+			return workspaceFilesTarget{}, false
 		}
 		host := wscontract.Host{Kind: wscontract.HostRemote, ID: wscontract.HostID(envID)}
-		return host, wspath.DefaultPathMapper(host), sh.envBrowseDirReader(envID), rawPath, true
+		return workspaceFilesTarget{
+			host:     host,
+			mapper:   wspath.DefaultPathMapper(host),
+			reader:   sh.envBrowseDirReader(envID),
+			operator: daemonEnvFileOperator{sh: sh, envID: envID, rootPath: rawPath},
+			rootPath: rawPath,
+		}, true
 	default:
-		return sh.wb.host, sh.wb.mapper, files.OSDirReader{}, rawPath, true
+		return workspaceFilesTarget{
+			host:     sh.wb.host,
+			mapper:   sh.wb.mapper,
+			reader:   files.OSDirReader{},
+			operator: files.OSFileOperator{},
+			rootPath: rawPath,
+		}, true
 	}
 }
 
-func (sh *Shell) syncRemoteFilesRootAsync(
-	host wscontract.Host,
-	mapper wscontract.PathMapper,
-	reader files.DirReader,
-	rootPath string,
-) {
+func (sh *Shell) syncRemoteFilesRootAsync(target workspaceFilesTarget) {
 	if sh.wb == nil || sh.wb.filesModel == nil {
 		return
 	}
 	seq := sh.wb.filesSyncSeq.Add(1)
-	sh.wb.filesModel.SetHost(host, mapper, reader)
-	_ = sh.wb.filesModel.ApplyRootEntries(rootPath, nil)
-	normRoot, err := sh.wb.filesModel.NormalizeRoot(rootPath)
+	sh.wb.filesModel.SetHost(target.host, target.mapper, target.reader)
+	sh.wb.filesModel.SetOperator(target.operator)
+	_ = sh.wb.filesModel.ApplyRootEntries(target.rootPath, nil)
+	normRoot, err := sh.wb.filesModel.NormalizeRoot(target.rootPath)
 	if err != nil {
 		return
 	}
 	go func() {
 		ctx, cancel := context.WithTimeout(sh.lifecycleCtx(), 10*time.Second)
 		defer cancel()
-		entries, readErr := reader.ReadDir(ctx, normRoot)
+		entries, readErr := target.reader.ReadDir(ctx, normRoot)
 		if readErr != nil || sh.closed.Load() || sh.wb == nil || sh.wb.filesSyncSeq.Load() != seq {
 			return
 		}
@@ -1437,8 +1502,8 @@ func (sh *Shell) syncWorkspaceContextIfChanged(ws rpcv1.Workspace, env rpcv1.Env
 		sh.syncWorkspaceContext(ws, env)
 		return
 	}
-	host, _, _, targetDir, ok := sh.resolveWorkspaceFilesTarget(ws, env)
-	if ok && sameFilesTarget(sh.wb.filesModel.Host(), sh.wb.filesModel.Root(), host, targetDir) {
+	target, ok := sh.resolveWorkspaceFilesTarget(ws, env)
+	if ok && sameFilesTarget(sh.wb.filesModel.Host(), sh.wb.filesModel.Root(), target.host, target.rootPath) {
 		return
 	}
 	sh.syncWorkspaceContext(ws, env)
@@ -1539,8 +1604,8 @@ func (sh *Shell) syncWorkspaceContext(ws rpcv1.Workspace, env rpcv1.Environment)
 	}
 	switch env.Kind {
 	case coreprojects.EnvKindSSH:
-		if host, mapper, reader, targetDir, ok := sh.resolveWorkspaceFilesTarget(ws, env); ok {
-			sh.syncRemoteFilesRootAsync(host, mapper, reader, targetDir)
+		if target, ok := sh.resolveWorkspaceFilesTarget(ws, env); ok {
+			sh.syncRemoteFilesRootAsync(target)
 		}
 		if sh.wb.projectsState != nil {
 			sh.wb.projectsState.Notice.Set(
@@ -1548,8 +1613,8 @@ func (sh *Shell) syncWorkspaceContext(ws rpcv1.Workspace, env rpcv1.Environment)
 			)
 		}
 	case coreprojects.EnvKindWSL:
-		if host, mapper, reader, targetDir, ok := sh.resolveWorkspaceFilesTarget(ws, env); ok {
-			sh.syncRemoteFilesRootAsync(host, mapper, reader, targetDir)
+		if target, ok := sh.resolveWorkspaceFilesTarget(ws, env); ok {
+			sh.syncRemoteFilesRootAsync(target)
 		}
 	default:
 		_ = sh.SetWorkspaceRoot(context.Background(), ws.Path)

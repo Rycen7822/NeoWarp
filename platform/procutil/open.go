@@ -67,6 +67,57 @@ func BuildOpenSpec(goos, targetPath string) (OpenSpec, error) {
 	}
 }
 
+func BuildRevealSpec(goos, targetPath string, isDir bool) (OpenSpec, error) {
+	if err := validateOpenTarget(targetPath); err != nil {
+		return OpenSpec{}, err
+	}
+	if strings.ContainsAny(targetPath, "\"") {
+		return OpenSpec{}, fmt.Errorf("%w: target contains quote character", ErrInvalidOpenTarget)
+	}
+	if goos == "" {
+		goos = runtime.GOOS
+	}
+	switch goos {
+	case "windows":
+		if isDir {
+			return OpenSpec{
+				Method:  "explorer",
+				Command: "explorer.exe",
+				Args:    []string{targetPath},
+				Target:  targetPath,
+			}, nil
+		}
+		return OpenSpec{
+			Method:  "explorer_select",
+			Command: "explorer.exe",
+			Args:    []string{"/select," + targetPath},
+			Target:  targetPath,
+		}, nil
+	case "darwin":
+		return OpenSpec{
+			Method:  "argv",
+			Command: "open",
+			Args:    []string{"-R", "--", targetPath},
+			Target:  targetPath,
+		}, nil
+	default:
+		revealTarget := targetPath
+		if !isDir {
+			if idx := strings.LastIndexAny(strings.TrimRight(targetPath, "/"), "/"); idx > 0 {
+				revealTarget = targetPath[:idx]
+			} else if idx == 0 {
+				revealTarget = "/"
+			}
+		}
+		return OpenSpec{
+			Method:  "argv",
+			Command: "xdg-open",
+			Args:    []string{revealTarget},
+			Target:  revealTarget,
+		}, nil
+	}
+}
+
 // ExecuteOpen validates spec.Target and launches via ShellExecuteW (Windows) or direct argv exec.
 func ExecuteOpen(ctx context.Context, spec OpenSpec) error {
 	if ctx != nil {

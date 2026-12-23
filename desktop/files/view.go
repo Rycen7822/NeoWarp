@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/Rycen7822/NeoWarp/core/workspace"
 	"github.com/Rycen7822/NeoWarp/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/desktop/theme"
@@ -29,10 +30,12 @@ type PanelProps struct {
 	Overscan     int
 	HideHeader   bool
 
-	OnOpenFile   func(VisibleRow)
-	OnCopyPath   func(formatted string)
-	OnRefresh    func()
-	OnRowMounted func(VisibleRow)
+	OnOpenFile         func(VisibleRow)
+	OnOpenExternal     func(VisibleRow)
+	OnRevealInExplorer func(VisibleRow)
+	OnCopyPath         func(formatted string)
+	OnRefresh          func()
+	OnRowMounted       func(VisibleRow)
 }
 
 func Panel(props PanelProps) ui.Element {
@@ -60,6 +63,114 @@ func Panel(props PanelProps) ui.Element {
 	gapS := float32(r.ControlRadius)
 	gapM := float32(r.PanelRadius)
 	glyphSize := kit.IconSizeControl
+
+	modalSig := ui.NewSignalFunc[*fileOpModalState](nil, nil).OwnedWrite()
+	filterOpenSig := ui.NewSignal(model.FilterQuery() != "").OwnedWrite()
+	filterInputSig := ui.NewSignal(model.FilterQuery()).OwnedWrite()
+	ui.Watch(filterInputSig.Get, func(next, _ string) {
+		model.SetFilter(next)
+	})
+
+	openFilter := func() {
+		filterOpenSig.Set(true)
+	}
+	clearFilter := func() {
+		filterInputSig.Set("")
+		model.SetFilter("")
+		filterOpenSig.Set(false)
+	}
+	openModal := func(st *fileOpModalState) {
+		modalSig.Set(st)
+	}
+	doCopyPath := func(relPath string) {
+		formatted, err := model.CopyPath(relPath)
+		if err == nil && props.OnCopyPath != nil {
+			props.OnCopyPath(formatted)
+		}
+	}
+	doCopyRelPath := func(relPath string) {
+		formatted, err := model.CopyRelativePath(relPath)
+		if err == nil && props.OnCopyPath != nil {
+			props.OnCopyPath(formatted)
+		}
+	}
+	doRefreshDir := func(relDir string) {
+		model.RefreshDirAsync(relDir, currentUIPoster(), func(_ error) {
+			if props.OnRefresh != nil {
+				props.OnRefresh()
+			}
+		})
+	}
+	canOSOpen := func() bool {
+		return model.Host().Kind != workspace.HostRemote
+	}
+	buildContextMenu := func(row VisibleRow, isRoot bool) func(m *ui.Menu) {
+		return func(m *ui.Menu) {
+			kit.MenuMotion(m)
+			if !isRoot && !row.IsDir && props.OnOpenFile != nil {
+				m.Item(t.T(i18n.KeyFilesOpenInPreview)).OnClick(func() {
+					props.OnOpenFile(row)
+				})
+			}
+			if canOSOpen() {
+				if props.OnOpenExternal != nil {
+					m.Item(t.T(i18n.KeyFilesOpenWithDefaultApp)).OnClick(func() {
+						props.OnOpenExternal(row)
+					})
+				}
+				if props.OnRevealInExplorer != nil {
+					m.Item(t.T(i18n.KeyFilesRevealInFileExplorer)).OnClick(func() {
+						props.OnRevealInExplorer(row)
+					})
+				}
+			}
+			m.Separator()
+			targetParent := row.Path
+			if !isRoot && !row.IsDir {
+				targetParent = parentRel(row.Path)
+			}
+			m.Item(t.T(i18n.KeyFilesNewFileEllipsis)).OnClick(func() {
+				openModal(&fileOpModalState{Kind: fileOpNewFile, ParentRel: targetParent})
+			})
+			m.Item(t.T(i18n.KeyFilesNewFolderEllipsis)).OnClick(func() {
+				openModal(&fileOpModalState{Kind: fileOpNewFolder, ParentRel: targetParent})
+			})
+			m.Item(t.T(i18n.KeyFilesFilterEllipsis)).OnClick(openFilter)
+			if !isRoot {
+				m.Separator()
+				m.Item(t.T(i18n.KeyFilesRenameEllipsis)).OnClick(func() {
+					openModal(&fileOpModalState{
+						Kind:      fileOpRename,
+						ParentRel: parentRel(row.Path),
+						TargetRel: row.Path,
+						Name:      row.Name,
+						IsDir:     row.IsDir,
+					})
+				})
+				m.Item(t.T(i18n.KeyFilesDeleteEllipsis)).Danger().OnClick(func() {
+					openModal(&fileOpModalState{
+						Kind:      fileOpDelete,
+						ParentRel: parentRel(row.Path),
+						TargetRel: row.Path,
+						Name:      row.Name,
+						IsDir:     row.IsDir,
+					})
+				})
+			}
+			m.Separator()
+			m.Item(t.T(i18n.KeyFilesCopyPath2)).OnClick(func() {
+				doCopyPath(row.Path)
+			})
+			if !isRoot {
+				m.Item(t.T(i18n.KeyFilesCopyRelativePath)).OnClick(func() {
+					doCopyRelPath(row.Path)
+				})
+			}
+			m.Item(t.T(i18n.KeyFilesRefresh)).OnClick(func() {
+				doRefreshDir(targetParent)
+			})
+		}
+	}
 
 	root := ui.Column().Role(ui.RoleRegion).Label(title).Style(
 		s.Width(s.Fill),
@@ -116,6 +227,53 @@ func Panel(props PanelProps) ui.Element {
 		}
 
 		ui.Dynamic(func() {
+			if !filterOpenSig.Get() {
+				return
+			}
+			ui.Row().Style(
+				s.Width(s.Fill),
+				s.NoShrink(true),
+				s.Align(s.Center),
+				s.Gap(4),
+				s.Padding(gapM, gapM, 2, gapM),
+			).Children(func() {
+				in := ui.TextInput(filterInputSig).Placeholder(t.T(i18n.KeyFilesFilterPlaceholder))
+				in.Label("Filter files")
+				in.AutoFocus()
+				in.Style(
+					s.Grow(1),
+					s.MinWidth(0),
+					s.Height(28),
+					s.Padding(0, 8),
+					s.Radius(kit.RadiusSM),
+					s.Background(kit.Color(p.Surface2)),
+					s.BorderWidth(1),
+					s.BorderColor(kit.Color(p.Outline).Alpha(0.75)),
+					s.TextColor(kit.Color(p.TextMain)),
+					kit.ApplyUIFont(t.UIFont),
+					s.FontSize(kit.CompactFontSize(t.UIFont)),
+				)
+				in.OnTextKey(func(k ui.TextKey) bool {
+					if k.Mods == 0 && k.Key == ui.KeyEscape {
+						clearFilter()
+						return true
+					}
+					return false
+				})
+				kit.IconButton(kit.IconButtonProps{
+					Tokens:    t,
+					Label:     "Clear file filter",
+					Tooltip:   t.T(i18n.KeyFilesClearFilter),
+					Size:      kit.IconButtonCompact,
+					HoverBg:   p.ButtonHover,
+					PressedBg: p.ButtonActive,
+					OnClick:   clearFilter,
+					Content:   func() { icons.Render(icons.Close, kit.IconSizeMicro) },
+				})
+			})
+		})
+
+		ui.Dynamic(func() {
 			rootDir := strings.TrimSpace(model.rootSig.Get())
 			if rootDir == "" {
 				return
@@ -123,6 +281,14 @@ func Panel(props PanelProps) ui.Element {
 			rootName := baseNameForHost(rootDir, model.Host().Kind)
 			if rootName == "" || rootName == "." || rootName == "/" || rootName == string(filepath.Separator) {
 				rootName = rootDir
+			}
+			rootRow := VisibleRow{
+				Path:     "",
+				FullPath: rootDir,
+				Name:     rootName,
+				IsDir:    true,
+				Expanded: true,
+				Category: CategoryFolder,
 			}
 			selectedChild := model.selectedSig.Get()
 			hoverBg := kit.Color(p.TextMain).Alpha(0.05)
@@ -142,7 +308,7 @@ func Panel(props PanelProps) ui.Element {
 					s.NoShrink(true),
 					s.Padding(gapM, gapM, 2, gapM),
 				).Children(func() {
-					ui.Row().Role(ui.RoleTreeItem).Label(rootName).Style(
+					ui.Row().Role(ui.RoleTreeItem).Label(rootName).PopoverMenu(buildContextMenu(rootRow, true)).Style(
 						s.Width(s.Fill),
 						s.Height(rowH),
 						s.NoShrink(true),
@@ -186,7 +352,7 @@ func Panel(props PanelProps) ui.Element {
 				if props.OnRowMounted != nil {
 					props.OnRowMounted(row)
 				}
-				renderTreeRow(t, model, row, rowH, gapS, gapM, props.OnOpenFile)
+				renderTreeRow(t, model, row, rowH, gapS, gapM, props.OnOpenFile, buildContextMenu(row, false))
 			},
 		).
 			RowHeight(rowH).
@@ -220,11 +386,20 @@ func Panel(props PanelProps) ui.Element {
 			)
 
 		list.Role(ui.RoleTree)
+		renderFileOpModal(t, model, modalSig, props.OnOpenFile)
 	})
 
 	root.OnKey(func(k ui.KeyEvent) bool {
+		if k.Mods == ui.Ctrl && k.Key == ui.KeyF {
+			openFilter()
+			return true
+		}
 		if k.Mods != 0 {
 			return false
+		}
+		if k.Key == ui.KeyEscape && filterOpenSig.Peek() {
+			clearFilter()
+			return true
 		}
 		sel := model.selectedSig.Peek()
 		if sel == "" {
@@ -237,9 +412,32 @@ func Panel(props PanelProps) ui.Element {
 		case ui.KeyLeft:
 			_ = model.SetExpanded(context.Background(), sel, false)
 			return true
+		case ui.KeyF2:
+			if row, ok := model.RowByPath(sel); ok {
+				openModal(&fileOpModalState{
+					Kind:      fileOpRename,
+					ParentRel: parentRel(row.Path),
+					TargetRel: row.Path,
+					Name:      row.Name,
+					IsDir:     row.IsDir,
+				})
+				return true
+			}
+		case ui.KeyDelete:
+			if row, ok := model.RowByPath(sel); ok {
+				openModal(&fileOpModalState{
+					Kind:      fileOpDelete,
+					ParentRel: parentRel(row.Path),
+					TargetRel: row.Path,
+					Name:      row.Name,
+					IsDir:     row.IsDir,
+				})
+				return true
+			}
 		default:
 			return false
 		}
+		return false
 	})
 
 	return root
@@ -259,6 +457,7 @@ func renderTreeRow(
 	row VisibleRow,
 	rowH, gapS, gapM float32,
 	onOpen func(VisibleRow),
+	contextMenu func(*ui.Menu),
 ) {
 	p := t.Palette
 	indent := float32(row.Depth+1) * treeIndentDIP
@@ -279,7 +478,7 @@ func renderTreeRow(
 		weight = s.Regular
 	}
 
-	rowEl := ui.Row().Role(ui.RoleTreeItem).Style(
+	rowEl := ui.Row().Role(ui.RoleTreeItem).Label(row.Name).PopoverMenu(contextMenu).Style(
 		s.Width(s.Fill),
 		s.Height(rowH),
 		s.Align(s.Center),
