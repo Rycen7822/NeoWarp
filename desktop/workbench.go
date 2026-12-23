@@ -71,6 +71,10 @@ type workbench struct {
 	projectsCatalogSeq     atomic.Uint64
 	boardsHydrated         atomic.Bool
 	filesSyncSeq           atomic.Uint64
+	filesRefreshInFlight   atomic.Bool
+	filesPollMu            sync.Mutex
+	filesPollCancel        context.CancelFunc
+	filesPollInterval      time.Duration
 	gitRefreshMu           sync.Mutex
 	gitRefreshTimer        *time.Timer
 
@@ -298,6 +302,7 @@ func (sh *Shell) closeWorkbench() {
 	if sh.wb == nil {
 		return
 	}
+	sh.stopFilesAutoRefresh()
 	sh.wb.gitRefreshMu.Lock()
 	if sh.wb.gitRefreshTimer != nil {
 		sh.wb.gitRefreshTimer.Stop()
@@ -341,6 +346,7 @@ func (sh *Shell) selectLeftPane(pane LeftPane) bool {
 			sh.wb.botsCollapsed.Set(false)
 		}
 		sh.wb.leftPane.Set(LeftWorkspace)
+		sh.syncFilesAutoRefresh()
 		sh.maybeLoadProjectsCatalogAsync(false)
 		return true
 	case LeftProjects, LeftWorkspace:
@@ -348,18 +354,104 @@ func (sh *Shell) selectLeftPane(pane LeftPane) bool {
 			sh.wb.projectsState.SectionCollapsed.Set(false)
 		}
 		sh.wb.leftPane.Set(LeftWorkspace)
+		sh.syncFilesAutoRefresh()
 		sh.maybeLoadProjectsCatalogAsync(false)
 		return true
 	default:
+		seqBefore := sh.wb.filesSyncSeq.Load()
 		sh.syncFilesRootToActiveContext()
 		sh.wb.leftPane.Set(LeftFiles)
+		if sh.wb.filesSyncSeq.Load() == seqBefore {
+			sh.refreshFilesModelAsync()
+		}
+		sh.syncFilesAutoRefresh()
 		return true
 	}
+}
+
+func (sh *Shell) stopFilesAutoRefresh() {
+	if sh.wb == nil {
+		return
+	}
+	sh.wb.filesPollMu.Lock()
+	cancel := sh.wb.filesPollCancel
+	sh.wb.filesPollCancel = nil
+	sh.wb.filesPollMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (sh *Shell) syncFilesAutoRefresh() {
+	if sh.wb == nil || sh.wb.leftSidebar == nil || sh.wb.leftPane == nil || sh.wb.filesModel == nil {
+		return
+	}
+	want := !sh.closed.Load() && sh.wb.leftSidebar.IsOpen() && sh.wb.leftPane.Peek() == LeftFiles
+	if !want {
+		sh.stopFilesAutoRefresh()
+		return
+	}
+	sh.wb.filesPollMu.Lock()
+	if sh.wb.filesPollCancel != nil {
+		sh.wb.filesPollMu.Unlock()
+		return
+	}
+	pollCtx, cancel := context.WithCancel(sh.lifecycleCtx())
+	sh.wb.filesPollCancel = cancel
+	customInterval := sh.wb.filesPollInterval
+	sh.wb.filesPollMu.Unlock()
+
+	go func() {
+		interval := customInterval
+		if interval <= 0 {
+			interval = 2 * time.Second
+			if sh.wb != nil && sh.wb.filesModel != nil && sh.wb.filesModel.Host().Kind != workspace.HostLocal {
+				interval = 3 * time.Second
+			}
+		}
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-pollCtx.Done():
+				return
+			case <-ticker.C:
+				sh.refreshFilesModelAsync()
+			}
+		}
+	}()
+}
+
+func (sh *Shell) refreshFilesModelAsync() {
+	if sh.closed.Load() || sh.wb == nil || sh.wb.filesModel == nil {
+		return
+	}
+	if !sh.wb.filesRefreshInFlight.CompareAndSwap(false, true) {
+		return
+	}
+	seq := sh.wb.filesSyncSeq.Load()
+	model := sh.wb.filesModel
+	go func() {
+		defer sh.wb.filesRefreshInFlight.Store(false)
+		ctx, cancel := context.WithTimeout(sh.lifecycleCtx(), 8*time.Second)
+		defer cancel()
+		listings, err := model.ReadLoadedDirs(ctx)
+		if err != nil || len(listings) == 0 || sh.closed.Load() || sh.wb == nil || sh.wb.filesSyncSeq.Load() != seq {
+			return
+		}
+		sh.postUI(func() {
+			if sh.closed.Load() || sh.wb == nil || sh.wb.filesModel != model || sh.wb.filesSyncSeq.Load() != seq {
+				return
+			}
+			model.ApplyLoadedDirs(listings)
+		})
+	}()
 }
 
 func (sh *Shell) OpenLeftPane(pane LeftPane) {
 	if sh.selectLeftPane(pane) {
 		sh.wb.leftSidebar.SetOpen(true)
+		sh.syncFilesAutoRefresh()
 	}
 }
 
@@ -373,6 +465,7 @@ func (sh *Shell) ToggleLeftPane(pane LeftPane) {
 	}
 	if sh.wb.leftSidebar.IsOpen() && sh.wb.leftPane.Peek() == target {
 		sh.wb.leftSidebar.SetOpen(false)
+		sh.syncFilesAutoRefresh()
 		return
 	}
 	sh.OpenLeftPane(pane)
@@ -387,9 +480,13 @@ func (sh *Shell) ToggleSidebar() {
 	if next {
 		if sh.wb.leftPane != nil && sh.wb.leftPane.Peek() != LeftFiles {
 			sh.maybeLoadProjectsCatalogAsync(false)
+		} else {
+			sh.refreshFilesModelAsync()
 		}
+		sh.syncFilesAutoRefresh()
 		return
 	}
+	sh.syncFilesAutoRefresh()
 	sh.postUI(sh.focusActiveTerminal)
 }
 
@@ -665,6 +762,7 @@ func (sh *Shell) renderLeftSidebar(tokens kit.Tokens) {
 					ui.Spacer()
 					kit.CloseButton(tokens, "Close sidebar", kit.IconButtonStandard, func() {
 						sh.wb.leftSidebar.SetOpen(false)
+						sh.syncFilesAutoRefresh()
 					})
 				})
 

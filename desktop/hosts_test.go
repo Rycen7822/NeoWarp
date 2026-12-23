@@ -4864,6 +4864,7 @@ func TestSelectingWSLProjectLoadsFilesViaDaemonBrowseDir(t *testing.T) {
 	const metisRoot = "/home/xu/project/harness/metis-pi/metis"
 
 	srv := ipc.NewServer(ipc.ServerConfig{})
+	var metisDeleted atomic.Bool
 	var browsedMu sync.Mutex
 	var browsed []string
 	srv.Register(rpcv1.MethodEnvBrowseDir, func(_ context.Context, raw json.RawMessage) (any, error) {
@@ -4876,13 +4877,17 @@ func TestSelectingWSLProjectLoadsFilesViaDaemonBrowseDir(t *testing.T) {
 		browsedMu.Unlock()
 		switch req.Path {
 		case metisRoot:
+			entries := []rpcv1.DirEntry{
+				{Name: "src", Path: metisRoot + "/src", IsDir: true},
+				{Name: "README.md", Path: metisRoot + "/README.md", IsDir: false},
+			}
+			if !metisDeleted.Load() {
+				entries = append(entries, rpcv1.DirEntry{Name: "stale-dir", Path: metisRoot + "/stale-dir", IsDir: true})
+			}
 			return rpcv1.EnvBrowseDirResult{
-				EnvID: req.EnvID,
-				Path:  metisRoot,
-				Entries: []rpcv1.DirEntry{
-					{Name: "src", Path: metisRoot + "/src", IsDir: true},
-					{Name: "README.md", Path: metisRoot + "/README.md", IsDir: false},
-				},
+				EnvID:   req.EnvID,
+				Path:    metisRoot,
+				Entries: entries,
 			}, nil
 		case metisRoot + "/src":
 			return rpcv1.EnvBrowseDirResult{
@@ -4933,6 +4938,7 @@ func TestSelectingWSLProjectLoadsFilesViaDaemonBrowseDir(t *testing.T) {
 
 	tt := ui.NewTester(sh.View, 1280, 760)
 	defer tt.Close()
+	sh.wb.filesPollInterval = 40 * time.Millisecond
 	sh.OpenLeftPane(LeftWorkspace)
 	tt.Frame()
 
@@ -4943,10 +4949,17 @@ func TestSelectingWSLProjectLoadsFilesViaDaemonBrowseDir(t *testing.T) {
 		t.Fatalf("click Sidebar Files: %v", err)
 	}
 	if !waitUntilFrame(tt, 2*time.Second, func() bool {
-		return sh.wb.filesModel.Root() == metisRoot && tt.HasText("README.md") && tt.HasText("src")
+		return sh.wb.filesModel.Root() == metisRoot && tt.HasText("README.md") && tt.HasText("src") && tt.HasText("stale-dir")
 	}) {
 		t.Fatalf("WSL project metis files did not load in Files sidebar: root=%q texts=%v",
 			sh.wb.filesModel.Root(), tt.Texts())
+	}
+
+	metisDeleted.Store(true)
+	if !waitUntilFrame(tt, 2*time.Second, func() bool {
+		return !tt.HasText("stale-dir")
+	}) {
+		t.Fatalf("externally deleted WSL directory stale-dir did not auto-refresh away: texts=%v", tt.Texts())
 	}
 
 	if err := tt.Click("src"); err != nil {

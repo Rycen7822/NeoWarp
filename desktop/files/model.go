@@ -804,6 +804,89 @@ func (m *TreeModel) RefreshDir(ctx context.Context, relDir string) error {
 	return m.refreshDirs(ctx, []string{cleanRel(relDir)}, false)
 }
 
+func (m *TreeModel) ReadLoadedDirs(ctx context.Context) (map[string][]DirEntry, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	relDirs := m.loadedDirectories()
+	if len(relDirs) == 0 {
+		return nil, nil
+	}
+	type dirSnapshot struct {
+		rel      string
+		hostPath string
+	}
+	targets := make([]dirSnapshot, 0, len(relDirs))
+	m.mu.RLock()
+	reader := m.reader
+	for _, rel := range relDirs {
+		if node := m.byPath[rel]; node != nil && node.isDir {
+			targets = append(targets, dirSnapshot{rel: rel, hostPath: node.fullPath})
+		}
+	}
+	m.mu.RUnlock()
+	if len(targets) == 0 {
+		return nil, nil
+	}
+	listings := make(map[string][]DirEntry, len(targets))
+	var firstErr error
+	for _, target := range targets {
+		entries, err := reader.ReadDir(ctx, target.hostPath)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		listings[target.rel] = entries
+	}
+	return listings, firstErr
+}
+
+func (m *TreeModel) ApplyLoadedDirs(listings map[string][]DirEntry) bool {
+	if len(listings) == 0 {
+		return false
+	}
+	m.mu.Lock()
+	changed := false
+	for rel, entries := range listings {
+		node := m.byPath[rel]
+		if node == nil || !node.isDir {
+			continue
+		}
+		next := m.mergeChildNodes(node.path, node.fullPath, entries, node.children)
+		if !treeNodeSlicesEqual(node.children, next) {
+			node.children = next
+			changed = true
+		}
+		node.loaded = true
+	}
+	if !changed {
+		m.mu.Unlock()
+		return false
+	}
+	m.rebuildIndexAndFlatLocked()
+	if m.selected != "" && m.byPath[m.selected] == nil {
+		m.selected = ""
+	}
+	snap := m.snapshotLocked()
+	m.mu.Unlock()
+	m.publishSnapshot(snap)
+	return true
+}
+
+func treeNodeSlicesEqual(a, b []*treeNode) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].name != b[i].name || a[i].isDir != b[i].isDir {
+			return false
+		}
+	}
+	return true
+}
+
 func ValidateEntryName(name string, hostKind workspace.HostKind) (string, error) {
 	clean := strings.TrimSpace(name)
 	if clean == "" || clean == "." || clean == ".." {

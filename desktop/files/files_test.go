@@ -668,3 +668,45 @@ func TestFilesContextMenuCRUDFilterRevealAndOpenExternal(t *testing.T) {
 	}
 	assertReactiveClean(t, tt)
 }
+
+func TestReadAndApplyLoadedDirsDetectsExternalDeletionAndSkipsNoop(t *testing.T) {
+	root := t.TempDir()
+	metisDir := filepath.Join(root, "metis")
+	if err := os.MkdirAll(metisDir, 0o755); err != nil {
+		t.Fatalf("mkdir metis: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "README.md"), []byte("hi"), 0o644); err != nil {
+		t.Fatalf("write README: %v", err)
+	}
+
+	changes := 0
+	model := NewTreeModel(TreeConfig{
+		OnChange: func() { changes++ },
+	})
+	if err := model.SetRoot(context.Background(), root); err != nil {
+		t.Fatalf("SetRoot: %v", err)
+	}
+	changes = 0
+
+	listings, err := model.ReadLoadedDirs(context.Background())
+	if err != nil {
+		t.Fatalf("ReadLoadedDirs(noop): %v", err)
+	}
+	if model.ApplyLoadedDirs(listings) || changes != 0 {
+		t.Fatalf("expected unchanged directory listing to skip UI update; changes=%d", changes)
+	}
+
+	if err := os.RemoveAll(metisDir); err != nil {
+		t.Fatalf("remove external dir: %v", err)
+	}
+	listings, err = model.ReadLoadedDirs(context.Background())
+	if err != nil {
+		t.Fatalf("ReadLoadedDirs(after delete): %v", err)
+	}
+	if !model.ApplyLoadedDirs(listings) || changes != 1 {
+		t.Fatalf("expected external deletion to update tree once; changes=%d", changes)
+	}
+	if _, ok := model.RowByPath("metis"); ok {
+		t.Fatal("externally deleted metis directory still present in tree")
+	}
+}
