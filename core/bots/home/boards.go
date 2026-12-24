@@ -25,6 +25,8 @@ var (
 	ErrBoardNotFound = errors.New("bots/home: board not found")
 	// ErrBoardRevisionConflict indicates an expected revision conflicted with stored board state.
 	ErrBoardRevisionConflict = errors.New("bots/home: board revision conflict")
+	// ErrBoardOwnerLocked indicates another session attempted to modify a board owned by an active session.
+	ErrBoardOwnerLocked = errors.New("bots/home: board is owned by another active session")
 )
 
 // BoardRecord represents a long-lived pinned OpenUI board stored in <dataDir>/boards.json.
@@ -33,11 +35,13 @@ type BoardRecord struct {
 	Title          string         `json:"title"`
 	Subtitle       string         `json:"subtitle,omitempty"`
 	BotID          string         `json:"bot_id,omitempty"`
+	OwnerSessionID string         `json:"owner_session_id,omitempty"`
 	SourceCanvasID string         `json:"source_canvas_id,omitempty"`
 	TemplateID     string         `json:"template_id,omitempty"`
 	OpenUISource   string         `json:"openui_source"`
 	Revision       int64          `json:"revision"`
 	State          map[string]any `json:"state,omitempty"`
+	Feeds          []FeedSpec     `json:"feeds,omitempty"`
 	Collapsed      bool           `json:"collapsed,omitempty"`
 	Order          int            `json:"order"`
 	UpdatedAt      string         `json:"updated_at"`
@@ -125,9 +129,11 @@ func PinBoard(dataDir string, rec BoardRecord) (BoardRecord, error) {
 	rec.Title = strings.TrimSpace(rec.Title)
 	rec.Subtitle = strings.TrimSpace(rec.Subtitle)
 	rec.BotID = strings.TrimSpace(rec.BotID)
+	rec.OwnerSessionID = strings.TrimSpace(rec.OwnerSessionID)
 	rec.SourceCanvasID = strings.TrimSpace(rec.SourceCanvasID)
 	rec.TemplateID = strings.TrimSpace(rec.TemplateID)
 	rec.State = normState
+	rec.Feeds = CloneFeedSpecs(rec.Feeds)
 	if strings.TrimSpace(rec.UpdatedAt) == "" {
 		rec.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	}
@@ -161,6 +167,9 @@ func PinBoard(dataDir string, rec BoardRecord) (BoardRecord, error) {
 		if rec.BotID == "" {
 			rec.BotID = existing.BotID
 		}
+		if rec.OwnerSessionID == "" {
+			rec.OwnerSessionID = existing.OwnerSessionID
+		}
 		if rec.SourceCanvasID == "" {
 			rec.SourceCanvasID = existing.SourceCanvasID
 		}
@@ -169,6 +178,9 @@ func PinBoard(dataDir string, rec BoardRecord) (BoardRecord, error) {
 		}
 		if rec.State == nil {
 			rec.State = existing.State
+		}
+		if rec.Feeds == nil {
+			rec.Feeds = existing.Feeds
 		}
 		if rec.Order == 0 {
 			rec.Order = existing.Order
@@ -379,6 +391,42 @@ func UpdateBoardMeta(dataDir, id string, title *string, collapsed *bool, order *
 	return cloneBoardRecord(cur.BoardRecord), nil
 }
 
+// ClaimBoard transfers OwnerSessionID on a pinned board atomically.
+func ClaimBoard(dataDir, id, newOwnerSessionID string) (BoardRecord, error) {
+	if err := requireDir(dataDir, "data directory"); err != nil {
+		return BoardRecord{}, err
+	}
+	targetID := strings.TrimSpace(id)
+	if targetID == "" {
+		return BoardRecord{}, ErrBoardNotFound
+	}
+	path := filepath.Join(dataDir, BoardsFileName)
+	unlock := pathguard.LockPath(path)
+	defer unlock()
+
+	records, err := loadStoredBoardsUnlocked(path)
+	if err != nil {
+		return BoardRecord{}, err
+	}
+	idx := slices.IndexFunc(records, func(r storedBoardRecord) bool { return r.ID == targetID })
+	if idx < 0 {
+		return BoardRecord{}, fmt.Errorf("%w: %s", ErrBoardNotFound, targetID)
+	}
+	cur := records[idx]
+	cur.OwnerSessionID = strings.TrimSpace(newOwnerSessionID)
+	cur.Revision++
+	if cur.Revision < 1 {
+		cur.Revision = 1
+	}
+	cur.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
+	records[idx] = cur
+	sortStoredBoards(records)
+	if err := saveStoredBoardsUnlocked(dataDir, path, records); err != nil {
+		return BoardRecord{}, err
+	}
+	return cloneBoardRecord(cur.BoardRecord), nil
+}
+
 // UnpinBoard atomically removes a pinned board by ID from <dataDir>/boards.json.
 func UnpinBoard(dataDir, id string) (bool, error) {
 	if err := requireDir(dataDir, "data directory"); err != nil {
@@ -436,6 +484,7 @@ func sortStoredBoards(records []storedBoardRecord) {
 }
 
 func cloneBoardRecord(rec BoardRecord) BoardRecord {
+	rec.Feeds = CloneFeedSpecs(rec.Feeds)
 	if len(rec.State) == 0 {
 		rec.State = nil
 		return rec

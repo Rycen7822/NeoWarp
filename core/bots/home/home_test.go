@@ -959,3 +959,54 @@ func assertBalancedCodeFences(t *testing.T, name, doc string, requireFence bool)
 		t.Fatalf("%s has unbalanced markdown code fences: count=%d", name, fences)
 	}
 }
+
+func TestCanvasSessionIsolationAndBoardOwnership(t *testing.T) {
+	dir := t.TempDir()
+	srcA := `root = Text("A")`
+	srcB := `root = Text("B")`
+
+	recA, err := CreateCanvas(dir, CanvasRecord{
+		ID: "monitor", BotID: "bot-1", SessionID: "sess-a", Title: "A", OpenUISource: srcA,
+	}, "")
+	if err != nil || recA.ID != "monitor" {
+		t.Fatalf("CreateCanvas A = (%+v, %v)", recA, err)
+	}
+	recB, err := CreateCanvas(dir, CanvasRecord{
+		ID: "monitor", BotID: "bot-1", SessionID: "sess-b", Title: "B", OpenUISource: srcB,
+	}, "")
+	if err != nil || recB.ID == recA.ID || !strings.HasPrefix(recB.ID, "s:") {
+		t.Fatalf("CreateCanvas B should isolate under scoped id, got (%+v, %v)", recB, err)
+	}
+
+	gotA, _, err := GetCanvasForSession(dir, "sess-a", "monitor")
+	if err != nil || gotA.OpenUISource != srcA {
+		t.Fatalf("GetCanvasForSession A = (%+v, %v)", gotA, err)
+	}
+	gotB, _, err := GetCanvasForSession(dir, "sess-b", "monitor")
+	if err != nil || gotB.OpenUISource != srcB {
+		t.Fatalf("GetCanvasForSession B = (%+v, %v)", gotB, err)
+	}
+	onlyA, err := CreateCanvas(dir, CanvasRecord{
+		ID: "only-a", BotID: "bot-1", SessionID: "sess-a", Title: "OnlyA", OpenUISource: srcA,
+	}, "")
+	if err != nil {
+		t.Fatalf("CreateCanvas only-a: %v", err)
+	}
+	if _, err := PatchCanvasForSession(dir, "sess-b", onlyA.ID, `root = Text("hijack")`, "", 0); !errors.Is(err, ErrCrossSessionDeny) {
+		t.Fatalf("cross-session patch expected ErrCrossSessionDeny, got %v", err)
+	}
+	if _, err := DeleteCanvasForSession(dir, "sess-b", onlyA.ID); !errors.Is(err, ErrCrossSessionDeny) {
+		t.Fatalf("cross-session delete expected ErrCrossSessionDeny, got %v", err)
+	}
+
+	board, err := PinBoard(dir, BoardRecord{
+		Title: "Shared", BotID: "bot-1", OwnerSessionID: "sess-a", OpenUISource: srcA,
+	})
+	if err != nil || board.OwnerSessionID != "sess-a" {
+		t.Fatalf("PinBoard = (%+v, %v)", board, err)
+	}
+	claimed, err := ClaimBoard(dir, board.ID, "sess-b")
+	if err != nil || claimed.OwnerSessionID != "sess-b" || claimed.Revision != 2 {
+		t.Fatalf("ClaimBoard = (%+v, %v)", claimed, err)
+	}
+}

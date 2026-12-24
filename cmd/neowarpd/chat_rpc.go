@@ -681,19 +681,35 @@ func (d *Daemon) resolveBotSessionLaunch(
 	isolatedWorkspace := isWSL ||
 		(strings.TrimSpace(bot.workingDir) != "" &&
 			(folder == "" || !strings.EqualFold(filepath.Clean(cwd), filepath.Clean(folder))))
+	sessionDir, sessionTmp := bots.EnsureSessionScratchDir(
+		bot.envID, cwd, sessID, bots.RuntimeEnvDiscoveryOptions{},
+	)
 	instructions := bothome.BuildPreamble(bothome.PreambleInput{
 		BotID:             bot.id,
 		Name:              bot.name,
 		Agent:             agent,
 		BotCLI:            cliForBot,
 		WorkingDir:        cwd,
+		SessionID:         sessID,
+		SessionDir:        sessionDir,
 		IsolatedWorkspace: isolatedWorkspace,
 		Soul:              soulText,
 		Memory:            memText,
 	})
 	env := map[string]string{
-		"NEOWARP_BOT_CLI": cliForBot,
-		"NEOWARP_BOT_ID":  bot.id,
+		"NEOWARP_BOT_CLI":    cliForBot,
+		"NEOWARP_BOT_ID":     bot.id,
+		"NEOWARP_SESSION_ID": sessID,
+	}
+	if sessionDir != "" {
+		env["NEOWARP_SESSION_DIR"] = sessionDir
+	}
+	if sessionTmp != "" {
+		env["TMPDIR"] = sessionTmp
+		if !isWSL {
+			env["TEMP"] = sessionTmp
+			env["TMP"] = sessionTmp
+		}
 	}
 	if rtEnv, pathPrepend := bots.ResolveRuntimeEnvOverlay(
 		bot.envID, cwd, bot.runtimeEnv, bots.RuntimeEnvDiscoveryOptions{},

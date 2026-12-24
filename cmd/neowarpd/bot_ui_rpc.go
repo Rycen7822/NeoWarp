@@ -176,6 +176,7 @@ func (d *Daemon) registerBotUIMethods() {
 	d.registerActiveBot(rpcv1.MethodBoardPatch, d.handleBoardPatch)
 	d.registerActiveBot(rpcv1.MethodBoardEdit, d.handleBoardEdit)
 	d.registerActiveBot(rpcv1.MethodBoardUpdateMeta, d.handleBoardUpdateMeta)
+	d.registerActiveBot(rpcv1.MethodBoardClaim, d.handleBoardClaim)
 	d.registerActiveBot(rpcv1.MethodBoardUnpin, d.handleBoardUnpin)
 }
 
@@ -552,12 +553,16 @@ func mapBotUIErrorWithData(err error, data any) error {
 	case errors.Is(err, home.ErrInvalidWidgetField),
 		errors.Is(err, home.ErrInvalidWarehouseTemplate),
 		errors.Is(err, home.ErrInvalidCanvasPatch),
+		errors.Is(err, home.ErrInvalidFeedSpec),
 		errors.Is(err, home.ErrCanvasNoUndo),
 		errors.Is(err, openuilang.ErrEmptyPatch),
 		errors.Is(err, openuilang.ErrMissingRoot),
 		errors.Is(err, control.ErrInvalidSecretScope),
 		errors.Is(err, botsservice.ErrInvalidArgument):
 		return &rpcv1.Error{Code: rpcv1.CodeInvalidParams, Message: err.Error(), Data: rawData}
+	case errors.Is(err, home.ErrCrossSessionDeny),
+		errors.Is(err, home.ErrBoardOwnerLocked):
+		return &rpcv1.Error{Code: rpcv1.CodeCapabilityDenied, Message: err.Error(), Data: rawData}
 	case errors.Is(err, home.ErrWidgetRevisionConflict),
 		errors.Is(err, home.ErrCanvasRevisionConflict),
 		errors.Is(err, home.ErrBoardRevisionConflict):
@@ -921,7 +926,7 @@ func (d *Daemon) handleCanvasList(ctx context.Context, raw json.RawMessage) (any
 	if err != nil {
 		return nil, err
 	}
-	list, err := home.ListCanvases(folder)
+	list, err := home.ListCanvasesForSession(folder, params.SessionID)
 	if err != nil {
 		return nil, mapBotUIError(err)
 	}
@@ -948,7 +953,7 @@ func (d *Daemon) handleCanvasGet(ctx context.Context, raw json.RawMessage) (any,
 	if err != nil {
 		return nil, err
 	}
-	rec, names, err := home.GetCanvas(folder, id)
+	rec, names, err := home.GetCanvasForSession(folder, params.SessionID, id)
 	if err != nil {
 		return nil, mapBotUIError(err)
 	}
@@ -1044,7 +1049,7 @@ func (d *Daemon) handleCanvasPatch(ctx context.Context, raw json.RawMessage) (an
 	if err != nil {
 		return nil, err
 	}
-	updated, err := home.PatchCanvas(folder, id, params.Patch, params.Title, params.ExpectedRev)
+	updated, err := home.PatchCanvasForSession(folder, params.SessionID, id, params.Patch, params.Title, params.ExpectedRev)
 	if err != nil {
 		return nil, mapBotUIError(err)
 	}
@@ -1074,7 +1079,7 @@ func (d *Daemon) handleCanvasUndo(ctx context.Context, raw json.RawMessage) (any
 	if err != nil {
 		return nil, err
 	}
-	updated, err := home.UndoCanvas(folder, id)
+	updated, err := home.UndoCanvasForSession(folder, params.SessionID, id)
 	if err != nil {
 		return nil, mapBotUIError(err)
 	}
@@ -1103,8 +1108,11 @@ func (d *Daemon) handleCanvasDelete(ctx context.Context, raw json.RawMessage) (a
 	if err != nil {
 		return nil, err
 	}
-	ok, err := home.DeleteCanvas(folder, id)
+	ok, err := home.DeleteCanvasForSession(folder, params.SessionID, id)
 	if err != nil {
+		if errors.Is(err, home.ErrCanvasNotFound) {
+			return map[string]any{"ok": false, "id": id}, nil
+		}
 		return nil, mapBotUIError(err)
 	}
 	if ok {
@@ -1201,10 +1209,11 @@ func (d *Daemon) handleBoardPin(ctx context.Context, raw json.RawMessage) (any, 
 		}
 		botID = resolvedBot
 		canvasFolder = folder
-		rec, _, err := home.GetCanvas(folder, canvasID)
+		rec, _, err := home.GetCanvasForSession(folder, params.SessionID, canvasID)
 		if err != nil {
 			return nil, mapBotUIError(err)
 		}
+		canvasID = rec.ID
 		if strings.TrimSpace(source) == "" {
 			source = rec.OpenUISource
 		}
@@ -1256,10 +1265,18 @@ func (d *Daemon) handleBoardPin(ctx context.Context, raw json.RawMessage) (any, 
 	}
 	var collapsed bool
 	var order int
-	if boardID != "" && (params.Collapsed == nil || params.Order == nil) {
+	callerSessionID := strings.TrimSpace(params.SessionID)
+	if boardID != "" {
 		if existing, _, gerr := home.GetBoard(dataDir, boardID); gerr == nil {
-			collapsed = existing.Collapsed
-			order = existing.Order
+			if err := d.assertBoardMutationAllowed(ctx, existing, callerSessionID); err != nil {
+				return nil, mapBotUIError(err)
+			}
+			if params.Collapsed == nil {
+				collapsed = existing.Collapsed
+			}
+			if params.Order == nil {
+				order = existing.Order
+			}
 		}
 	}
 	if params.Collapsed != nil {
@@ -1273,6 +1290,7 @@ func (d *Daemon) handleBoardPin(ctx context.Context, raw json.RawMessage) (any, 
 		Title:          title,
 		Subtitle:       subtitle,
 		BotID:          botID,
+		OwnerSessionID: callerSessionID,
 		SourceCanvasID: canvasID,
 		TemplateID:     tplID,
 		OpenUISource:   source,
@@ -1293,10 +1311,11 @@ func (d *Daemon) handleBoardPin(ctx context.Context, raw json.RawMessage) (any, 
 	}, nil
 }
 
-func (d *Daemon) handleBoardPatch(_ context.Context, raw json.RawMessage) (any, error) {
+func (d *Daemon) handleBoardPatch(ctx context.Context, raw json.RawMessage) (any, error) {
 	var params struct {
 		ID          string `json:"id,omitempty"`
 		BoardID     string `json:"board_id,omitempty"`
+		SessionID   string `json:"session_id,omitempty"`
 		Patch       string `json:"patch"`
 		Title       string `json:"title,omitempty"`
 		ExpectedRev int64  `json:"expected_rev,omitempty"`
@@ -1312,6 +1331,15 @@ func (d *Daemon) handleBoardPatch(_ context.Context, raw json.RawMessage) (any, 
 	if err != nil {
 		return nil, mapBotUIError(err)
 	}
+	callerSessionID := strings.TrimSpace(params.SessionID)
+	if existing, _, gerr := home.GetBoard(dataDir, id); gerr == nil {
+		if err := d.assertBoardMutationAllowed(ctx, existing, callerSessionID); err != nil {
+			return nil, mapBotUIError(err)
+		}
+		if callerSessionID != "" && params.ExpectedRev <= 0 {
+			return nil, invalidParamsErr(errors.New("expected_rev > 0 is required for session board patches"))
+		}
+	}
 	updated, err := home.PatchBoard(dataDir, id, params.Patch, params.Title, params.ExpectedRev)
 	if err != nil {
 		return nil, mapBotUIError(err)
@@ -1321,6 +1349,89 @@ func (d *Daemon) handleBoardPatch(_ context.Context, raw json.RawMessage) (any, 
 		BoardRecord:    updated,
 		StatementNames: nonNilStrings(openuilang.StatementNames(updated.OpenUISource)),
 	}, nil
+}
+
+func (d *Daemon) handleBoardClaim(ctx context.Context, raw json.RawMessage) (any, error) {
+	var params struct {
+		ID        string `json:"id,omitempty"`
+		BoardID   string `json:"board_id,omitempty"`
+		SessionID string `json:"session_id,omitempty"`
+		Force     bool   `json:"force,omitempty"`
+	}
+	if err := json.Unmarshal(raw, &params); err != nil {
+		return nil, invalidParamsErr(err)
+	}
+	id := firstNonEmptyStr(params.ID, params.BoardID)
+	if id == "" {
+		return nil, invalidParamsErr(errors.New("id is required"))
+	}
+	dataDir, err := d.surfaceDataDir()
+	if err != nil {
+		return nil, mapBotUIError(err)
+	}
+	existing, _, err := home.GetBoard(dataDir, id)
+	if err != nil {
+		return nil, mapBotUIError(err)
+	}
+	newOwner := strings.TrimSpace(params.SessionID)
+	if !params.Force && strings.TrimSpace(existing.OwnerSessionID) != "" &&
+		strings.TrimSpace(existing.OwnerSessionID) != newOwner &&
+		d.isBotSessionActive(ctx, existing.OwnerSessionID) {
+		return nil, mapBotUIError(fmt.Errorf(
+			"%w: board %q is still owned by active session %q",
+			home.ErrBoardOwnerLocked, id, existing.OwnerSessionID,
+		))
+	}
+	updated, err := home.ClaimBoard(dataDir, id, newOwner)
+	if err != nil {
+		return nil, mapBotUIError(err)
+	}
+	d.pushDesktopBoardSync()
+	return boardGetResult{
+		BoardRecord:    updated,
+		StatementNames: nonNilStrings(openuilang.StatementNames(updated.OpenUISource)),
+	}, nil
+}
+
+func (d *Daemon) assertBoardMutationAllowed(ctx context.Context, board home.BoardRecord, callerSessionID string) error {
+	caller := strings.TrimSpace(callerSessionID)
+	owner := strings.TrimSpace(board.OwnerSessionID)
+	if caller == "" || owner == "" || caller == owner {
+		return nil
+	}
+	if d.isBotSessionActive(ctx, owner) {
+		return fmt.Errorf(
+			"%w: board %q is owned by session %q; clone into a new board or edit in the owner session",
+			home.ErrBoardOwnerLocked, board.ID, owner,
+		)
+	}
+	return fmt.Errorf(
+		"%w: board %q was owned by deleted session %q; human claim is required before session %q can edit",
+		home.ErrBoardOwnerLocked, board.ID, owner, caller,
+	)
+}
+
+func (d *Daemon) isBotSessionActive(ctx context.Context, sessionID string) bool {
+	clean := strings.TrimSpace(sessionID)
+	if clean == "" {
+		return false
+	}
+	db, err := d.ensureDB(ctx)
+	if err != nil || db == nil {
+		return true
+	}
+	var count int
+	err = db.QueryRowContext(
+		ctx,
+		`SELECT COUNT(1) FROM bot_sessions bs
+		 JOIN chat_sessions cs ON cs.id = bs.chat_session_id
+		 WHERE bs.chat_session_id = ? AND cs.closed_at IS NULL`,
+		clean,
+	).Scan(&count)
+	if err != nil {
+		return true
+	}
+	return count > 0
 }
 
 func (d *Daemon) handleBoardEdit(_ context.Context, raw json.RawMessage) (any, error) {
@@ -1379,8 +1490,9 @@ func (d *Daemon) handleBoardUpdateMeta(_ context.Context, raw json.RawMessage) (
 
 func (d *Daemon) handleBoardUnpin(ctx context.Context, raw json.RawMessage) (any, error) {
 	var params struct {
-		ID      string `json:"id,omitempty"`
-		BoardID string `json:"board_id,omitempty"`
+		ID        string `json:"id,omitempty"`
+		BoardID   string `json:"board_id,omitempty"`
+		SessionID string `json:"session_id,omitempty"`
 	}
 	if err := json.Unmarshal(raw, &params); err != nil {
 		return nil, invalidParamsErr(err)
@@ -1394,6 +1506,11 @@ func (d *Daemon) handleBoardUnpin(ctx context.Context, raw json.RawMessage) (any
 		return nil, mapBotUIError(err)
 	}
 	prevBoard, _, prevErr := home.GetBoard(dataDir, id)
+	if prevErr == nil {
+		if err := d.assertBoardMutationAllowed(ctx, prevBoard, params.SessionID); err != nil {
+			return nil, mapBotUIError(err)
+		}
+	}
 	ok, err := home.UnpinBoard(dataDir, id)
 	if err != nil {
 		return nil, mapBotUIError(err)

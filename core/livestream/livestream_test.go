@@ -2,6 +2,7 @@ package livestream
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -876,5 +877,71 @@ func TestStage2AuditAndTearRegressions(t *testing.T) {
 	d2 := tt.IngestSnapshot("step=1 loss=1.0", true)
 	if len(d1.Frames) != 1 || len(d2.Frames) != 0 {
 		t.Fatalf("trailing CR caused duplicate terminal frame: d1=%v d2=%v", d1.Frames, d2.Frames)
+	}
+}
+
+func TestSQLiteQueryROGlobMetricsAndGPUStats(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "metrics.db")
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	if _, err := db.Exec(`CREATE TABLE runs (step INTEGER, loss REAL); INSERT INTO runs VALUES (1, 0.9), (2, 0.4);`); err != nil {
+		t.Fatalf("seed sqlite: %v", err)
+	}
+	_ = db.Close()
+
+	reg := NewRegistry(Options{
+		IsWSLDistroRunning: func(_ context.Context, distro string) bool { return distro == "Ubuntu" },
+		WSLExec: func(_ context.Context, _ string, _ ...string) ([]byte, error) {
+			return []byte("0, RTX 4090, 92, 74, 18000, 24564, 68, 340.5\n"), nil
+		},
+	})
+	defer reg.Close()
+
+	res, err := reg.Execute(context.Background(), "sqlite.query_ro", map[string]any{
+		"path":  dbPath,
+		"query": "SELECT step, loss FROM runs ORDER BY step ASC",
+	}, nil)
+	if err != nil {
+		t.Fatalf("sqlite.query_ro: %v", err)
+	}
+	m := res.(map[string]any)
+	if m["row_count"] != 2.0 {
+		t.Fatalf("sqlite row_count = %v, want 2", m["row_count"])
+	}
+	if _, err := reg.Execute(context.Background(), "sqlite.query_ro", map[string]any{
+		"path":  dbPath,
+		"query": "DELETE FROM runs",
+	}, nil); !errors.Is(err, ErrReadOnlySQLViolation) {
+		t.Fatalf("write query expected ErrReadOnlySQLViolation, got %v", err)
+	}
+
+	_ = os.WriteFile(filepath.Join(dir, "r1.json"), []byte(`{"loss":0.8,"acc":0.6}`), 0o644)
+	_ = os.WriteFile(filepath.Join(dir, "r2.jsonl"), []byte("{\"loss\":0.5}\n{\"loss\":0.3,\"acc\":0.9}\n"), 0o644)
+	gres, err := reg.Execute(context.Background(), "glob.metrics", map[string]any{
+		"dir":     dir,
+		"pattern": "r*.json*",
+		"fields":  []string{"loss", "acc"},
+	}, nil)
+	if err != nil {
+		t.Fatalf("glob.metrics: %v", err)
+	}
+	gm := gres.(map[string]any)
+	if gm["file_count"] != 2.0 {
+		t.Fatalf("glob file_count = %v, want 2", gm["file_count"])
+	}
+
+	gpures, err := reg.Execute(context.Background(), "gpu.stats", map[string]any{"distro": "Ubuntu"}, nil)
+	if err != nil {
+		t.Fatalf("gpu.stats(wsl): %v", err)
+	}
+	gpum := gpures.(map[string]any)
+	if gpum["gpu_count"] != 1.0 {
+		t.Fatalf("gpu_count = %v, want 1", gpum["gpu_count"])
+	}
+	if _, err := reg.Execute(context.Background(), "gpu.stats", map[string]any{"distro": "StoppedDistro"}, nil); !errors.Is(err, ErrWSLDistroStopped) {
+		t.Fatalf("stopped wsl gpu.stats expected ErrWSLDistroStopped, got %v", err)
 	}
 }

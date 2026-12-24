@@ -412,3 +412,49 @@ func TestReapProcessTargetsEscalationSharedPGIDAndErrors(t *testing.T) {
 		}
 	})
 }
+
+func TestSealEnvAndJobLimits(t *testing.T) {
+	base := []string{
+		"PATH=/usr/bin",
+		"OPENAI_API_KEY=sk-secret",
+		"ANTHROPIC_API_KEY=sk-ant",
+		"MY_TOKEN=tok-1",
+		"APP_MODE=prod",
+	}
+	sealed := SealEnv(base, map[string]string{"TMPDIR": "/tmp/s1", "APP_MODE": "feed"})
+	joined := "\n" + reflect.ValueOf(sealed).String()
+	_ = joined
+	found := make(map[string]string, len(sealed))
+	for _, entry := range sealed {
+		for i := 0; i < len(entry); i++ {
+			if entry[i] == '=' {
+				found[entry[:i]] = entry[i+1:]
+				break
+			}
+		}
+	}
+	if _, ok := found["OPENAI_API_KEY"]; ok {
+		t.Fatal("OPENAI_API_KEY leaked through SealEnv")
+	}
+	if _, ok := found["ANTHROPIC_API_KEY"]; ok {
+		t.Fatal("ANTHROPIC_API_KEY leaked through SealEnv")
+	}
+	if _, ok := found["MY_TOKEN"]; ok {
+		t.Fatal("MY_TOKEN leaked through SealEnv")
+	}
+	if found["PATH"] != "/usr/bin" || found["TMPDIR"] != "/tmp/s1" || found["APP_MODE"] != "feed" {
+		t.Fatalf("unexpected sealed env: %+v", found)
+	}
+	job, err := NewJobWithLimits(JobLimits{
+		MemoryBytes:         128 << 20,
+		CPUPct:              10,
+		ActiveProcessLimit:  8,
+		BelowNormalPriority: true,
+	})
+	if err != nil {
+		t.Fatalf("NewJobWithLimits: %v", err)
+	}
+	if err := job.Close(); err != nil {
+		t.Fatalf("job.Close: %v", err)
+	}
+}

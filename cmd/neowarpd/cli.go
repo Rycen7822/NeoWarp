@@ -1937,7 +1937,8 @@ func buildBoardCall(sub string, args []string, target *cliTargetConfig, stderr i
 			"patch":          resolvedPatch,
 		}, nil
 	case "patch":
-		var id, patch, patchFile, title string
+		defaultSess := strings.TrimSpace(os.Getenv("NEOWARP_SESSION_ID"))
+		var id, patch, patchFile, title, sessID string
 		var expectedRev int64
 		if err := parseSubFlagsWithID(
 			"board patch", args, target, stderr, "id", "board id", &id,
@@ -1946,6 +1947,7 @@ func buildBoardCall(sub string, args []string, target *cliTargetConfig, stderr i
 				fs.StringVar(&patchFile, "patch-file", "", "path to UTF-8 OpenUI MergePatch file")
 				fs.StringVar(&title, "title", "", "updated board title")
 				fs.Int64Var(&expectedRev, "expected-rev", 0, "expected revision")
+				fs.StringVar(&sessID, "session", defaultSess, "session id")
 			},
 		); err != nil {
 			return "", nil, err
@@ -1962,20 +1964,51 @@ func buildBoardCall(sub string, args []string, target *cliTargetConfig, stderr i
 		}
 		return rpcv1.MethodBoardPatch, map[string]any{
 			"id":           id,
+			"session_id":   sessID,
 			"patch":        resolvedPatch,
 			"title":        title,
 			"expected_rev": expectedRev,
 		}, nil
+	case "claim":
+		defaultSess := strings.TrimSpace(os.Getenv("NEOWARP_SESSION_ID"))
+		var id, sessID string
+		var force bool
+		if err := parseSubFlagsWithID(
+			"board claim", args, target, stderr, "id", "board id", &id,
+			func(fs *flag.FlagSet) {
+				fs.StringVar(&sessID, "session", defaultSess, "new owner session id")
+				fs.BoolVar(&force, "force", false, "force claim even if previous owner exists")
+			},
+		); err != nil {
+			return "", nil, err
+		}
+		if strings.TrimSpace(id) == "" {
+			return "", nil, errors.New("board claim requires board id")
+		}
+		if force && isBotProcessEnv() {
+			return "", nil, errors.New("board claim --force is restricted to human operators")
+		}
+		return rpcv1.MethodBoardClaim, map[string]any{
+			"id":         id,
+			"session_id": sessID,
+			"force":      force,
+		}, nil
 	case "unpin":
-		var id string
-		if err := parseSubFlagsWithID("board unpin", args, target, stderr, "id", "board id", &id, nil); err != nil {
+		defaultSess := strings.TrimSpace(os.Getenv("NEOWARP_SESSION_ID"))
+		var id, sessID string
+		if err := parseSubFlagsWithID(
+			"board unpin", args, target, stderr, "id", "board id", &id,
+			func(fs *flag.FlagSet) {
+				fs.StringVar(&sessID, "session", defaultSess, "session id")
+			},
+		); err != nil {
 			return "", nil, err
 		}
 		if strings.TrimSpace(id) == "" {
 			return "", nil, errors.New("board unpin requires board id")
 		}
-		return rpcv1.MethodBoardUnpin, map[string]any{"id": id}, nil
+		return rpcv1.MethodBoardUnpin, map[string]any{"id": id, "session_id": sessID}, nil
 	default:
-		return "", nil, fmt.Errorf("unknown board subcommand %q (want list|get|pin|patch|unpin)", sub)
+		return "", nil, fmt.Errorf("unknown board subcommand %q (want list|get|pin|patch|claim|unpin)", sub)
 	}
 }

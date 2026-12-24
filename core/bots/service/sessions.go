@@ -339,6 +339,10 @@ func (s *Service) DeleteSession(ctx context.Context, params rpcv1.BotSessionDele
 	if err := tx.Commit(); err != nil {
 		return "", err
 	}
+	wsDir := bots.EffectiveBotWorkingDir(bot.EnvID, bot.WorkingDir, bot.ID, bot.Folder)
+	if wsDir != "" {
+		_ = bots.RemoveSessionScratchDir(bot.EnvID, wsDir, sessionID, bots.RuntimeEnvDiscoveryOptions{})
+	}
 	return sessionID, nil
 }
 

@@ -53,6 +53,7 @@ type TerminalReader interface {
 type Options struct {
 	Policy             Policy
 	IsWSLDistroRunning func(ctx context.Context, distro string) bool
+	WSLExec            func(ctx context.Context, distro string, args ...string) ([]byte, error)
 	Now                func() time.Time
 }
 
@@ -90,11 +91,15 @@ func NewRegistry(opts Options) *Registry {
 	if nowFn == nil {
 		nowFn = time.Now
 	}
+	wslExec := opts.WSLExec
+	if wslExec == nil {
+		wslExec = defaultWSLExec
+	}
 	return &Registry{
 		policy:        normalizePolicy(opts.Policy),
 		isWSLRunning:  opts.IsWSLDistroRunning,
 		nowFn:         nowFn,
-		wslExec:       defaultWSLExec,
+		wslExec:       wslExec,
 		httpTransport: newLoopbackTransport(),
 		entries:       make(map[string]*cachedEntry),
 	}
@@ -170,6 +175,12 @@ func (r *Registry) Execute(
 		return r.executeLocalHTTP(ctx, args, policy)
 	case "terminal.list":
 		return executeTerminalList(term), nil
+	case "sqlite.query_ro":
+		return r.executeSQLiteQueryRO(ctx, args)
+	case "glob.metrics":
+		return r.executeGlobMetrics(args)
+	case "gpu.stats":
+		return r.executeGPUStats(ctx, args, policy)
 	default:
 		return nil, fmt.Errorf("%w: %q", ErrToolNotAllowed, tool)
 	}

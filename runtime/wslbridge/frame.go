@@ -25,13 +25,16 @@ const (
 type FrameType uint8
 
 const (
-	FrameRPCReq  FrameType = 1
-	FrameRPCResp FrameType = 2
-	FrameMCPReq  FrameType = 3
-	FrameMCPResp FrameType = 4
-	FramePing    FrameType = 5
-	FramePong    FrameType = 6
-	FrameError   FrameType = 7
+	FrameRPCReq       FrameType = 1
+	FrameRPCResp      FrameType = 2
+	FrameMCPReq       FrameType = 3
+	FrameMCPResp      FrameType = 4
+	FramePing         FrameType = 5
+	FramePong         FrameType = 6
+	FrameError        FrameType = 7
+	FrameFeedCtrlReq  FrameType = 8
+	FrameFeedCtrlResp FrameType = 9
+	FrameFeedPush     FrameType = 10
 )
 
 var (
@@ -81,12 +84,34 @@ type ReadyInfo struct {
 	MCPURL     string `json:"mcp_url"`
 }
 
+type FeedCtrlRequest struct {
+	Op     string `json:"op"`
+	FeedID string `json:"feed_id,omitempty"`
+	Params []byte `json:"params,omitempty"`
+}
+
+type FeedCtrlResponse struct {
+	OK     bool   `json:"ok"`
+	Result []byte `json:"result,omitempty"`
+	Error  string `json:"error,omitempty"`
+}
+
+type FeedPushPayload struct {
+	FeedID string `json:"feed_id"`
+	Seq    uint64 `json:"seq,omitempty"`
+	Data   []byte `json:"data,omitempty"`
+}
+
 func isValidFrameType(t FrameType) bool {
-	return t >= FrameRPCReq && t <= FrameError
+	return t >= FrameRPCReq && t <= FrameFeedPush
 }
 
 func isResponseFrameType(t FrameType) bool {
-	return t == FrameRPCResp || t == FrameMCPResp || t == FramePong || t == FrameError
+	return t == FrameRPCResp || t == FrameMCPResp || t == FrameFeedCtrlResp || t == FramePong || t == FrameError
+}
+
+func isPushFrameType(t FrameType) bool {
+	return t == FrameFeedPush
 }
 
 func defaultResponseType(reqType FrameType) FrameType {
@@ -95,6 +120,8 @@ func defaultResponseType(reqType FrameType) FrameType {
 		return FrameRPCResp
 	case FrameMCPReq:
 		return FrameMCPResp
+	case FrameFeedCtrlReq:
+		return FrameFeedCtrlResp
 	case FramePing:
 		return FramePong
 	default:
@@ -195,6 +222,8 @@ func ReadFrame(r io.Reader, maxSize int) (Frame, error) {
 
 type FrameHandler func(ctx context.Context, req Frame) (Frame, error)
 
+type PushHandler func(frame Frame)
+
 // Mux multiplexes concurrent StreamID calls over one stdio stream.
 type Mux struct {
 	r             io.Reader
@@ -233,7 +262,7 @@ func (m *Mux) Call(ctx context.Context, frameType FrameType, payload []byte) (Fr
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if !isValidFrameType(frameType) || isResponseFrameType(frameType) {
+	if !isValidFrameType(frameType) || isResponseFrameType(frameType) || isPushFrameType(frameType) {
 		return Frame{}, fmt.Errorf("%w: %d", ErrInvalidFrameType, frameType)
 	}
 	if len(payload) > m.maxFrameSize {
@@ -300,9 +329,38 @@ func (m *Mux) Ping(ctx context.Context) error {
 	return err
 }
 
+func (m *Mux) SendPush(frameType FrameType, payload []byte) error {
+	if !isPushFrameType(frameType) {
+		return fmt.Errorf("%w: %d", ErrInvalidFrameType, frameType)
+	}
+	if len(payload) > m.maxFrameSize {
+		return fmt.Errorf("%w: %d > %d", ErrFrameTooLarge, len(payload), m.maxFrameSize)
+	}
+	m.mu.Lock()
+	closed := m.closed
+	err := m.closeErr
+	m.mu.Unlock()
+	if closed {
+		if err == nil {
+			err = ErrMuxClosed
+		}
+		return err
+	}
+	return m.writeFrame(Frame{
+		Version:  ProtocolVersion,
+		Type:     frameType,
+		StreamID: 0,
+		Payload:  payload,
+	})
+}
+
 // Serve reads frames, routing responses to waiting Calls and dispatching requests to handler.
 // Returns nil on clean EOF or ctx cancellation, and non-nil on protocol or I/O errors.
 func (m *Mux) Serve(ctx context.Context, handler FrameHandler) error {
+	return m.ServeWithPush(ctx, handler, nil)
+}
+
+func (m *Mux) ServeWithPush(ctx context.Context, handler FrameHandler, pushHandler PushHandler) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -335,6 +393,26 @@ func (m *Mux) Serve(ctx context.Context, handler FrameHandler) error {
 		}
 		if isResponseFrameType(frame.Type) {
 			m.deliverResponse(frame)
+			continue
+		}
+		if isPushFrameType(frame.Type) {
+			if pushHandler != nil {
+				select {
+				case sem <- struct{}{}:
+				case <-serveCtx.Done():
+					readErr = serveCtx.Err()
+					goto teardown
+				case <-m.closeCh:
+					readErr = ErrMuxClosed
+					goto teardown
+				}
+				wg.Add(1)
+				go func(f Frame) {
+					defer wg.Done()
+					defer func() { <-sem }()
+					pushHandler(f)
+				}(frame)
+			}
 			continue
 		}
 		select {

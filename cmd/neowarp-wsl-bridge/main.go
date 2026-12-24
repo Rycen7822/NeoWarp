@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Rycen7822/NeoWarp/platform/procutil"
 	"github.com/Rycen7822/NeoWarp/runtime/wslbridge"
 )
 
@@ -50,6 +51,7 @@ func runServe(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 2
 	}
 
+	_ = procutil.EnableChildSubreaper()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 

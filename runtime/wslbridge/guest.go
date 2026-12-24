@@ -22,13 +22,17 @@ const (
 	defaultMCPListenAddr = "127.0.0.1:0"
 )
 
+type FeedCtrlHandler func(ctx context.Context, req FeedCtrlRequest) (FeedCtrlResponse, error)
+
 type GuestConfig struct {
-	SocketPath    string
-	MCPListenAddr string
-	ReadyWriter   io.Writer
-	RPCListener   net.Listener
-	MCPListener   net.Listener
-	MaxFrameSize  int
+	SocketPath      string
+	MCPListenAddr   string
+	ReadyWriter     io.Writer
+	RPCListener     net.Listener
+	MCPListener     net.Listener
+	MaxFrameSize    int
+	FeedCtrlHandler FeedCtrlHandler
+	OnClose         func()
 }
 
 // GuestBridge bridges a 0600 Unix NDJSON RPC socket and 127.0.0.1 /ade/mcp endpoint over a stdio Mux.
@@ -80,6 +84,40 @@ func (g *GuestBridge) Close() error {
 	return g.mux.Close()
 }
 
+func (g *GuestBridge) PushFeed(payload FeedPushPayload) error {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return fmt.Errorf("wslbridge: encode feed push: %w", err)
+	}
+	return g.mux.SendPush(FrameFeedPush, raw)
+}
+
+func (g *GuestBridge) handleHostFrame(ctx context.Context, req Frame) (Frame, error) {
+	switch req.Type {
+	case FramePing:
+		return Frame{Type: FramePong, Payload: req.Payload}, nil
+	case FrameFeedCtrlReq:
+		if g.cfg.FeedCtrlHandler == nil {
+			return Frame{}, errors.New("feed control handler unavailable")
+		}
+		var ctrlReq FeedCtrlRequest
+		if err := json.Unmarshal(req.Payload, &ctrlReq); err != nil {
+			return Frame{}, fmt.Errorf("decode feed ctrl request: %w", err)
+		}
+		ctrlResp, err := g.cfg.FeedCtrlHandler(ctx, ctrlReq)
+		if err != nil {
+			return Frame{}, err
+		}
+		raw, err := json.Marshal(ctrlResp)
+		if err != nil {
+			return Frame{}, fmt.Errorf("encode feed ctrl response: %w", err)
+		}
+		return Frame{Type: FrameFeedCtrlResp, Payload: raw}, nil
+	default:
+		return Frame{}, fmt.Errorf("%w: %d", ErrInvalidFrameType, req.Type)
+	}
+}
+
 // Serve binds the Unix RPC socket and loopback MCP server, emits the ready JSON line, and runs until ctx/EOF.
 func (g *GuestBridge) Serve(ctx context.Context) error {
 	if ctx == nil {
@@ -119,7 +157,7 @@ func (g *GuestBridge) Serve(ctx context.Context) error {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		err := g.mux.Serve(runCtx, nil)
+		err := g.mux.Serve(runCtx, g.handleHostFrame)
 		muxErrCh <- err
 		cancel()
 	}()
@@ -147,6 +185,9 @@ func (g *GuestBridge) Serve(ctx context.Context) error {
 
 	<-runCtx.Done()
 
+	if g.cfg.OnClose != nil {
+		g.cfg.OnClose()
+	}
 	_ = rpcLn.Close()
 	_ = g.mux.Close()
 	_ = httpSrv.Close()

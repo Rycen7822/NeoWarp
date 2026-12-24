@@ -36,10 +36,13 @@ type RPCHandler func(ctx context.Context, reqPayload []byte) ([]byte, error)
 
 type MCPHandler func(ctx context.Context, req MCPRequestPayload) (MCPResponsePayload, error)
 
+type FeedPushHandler func(payload FeedPushPayload)
+
 type HostConfig struct {
-	RPCHandler   RPCHandler
-	MCPHandler   MCPHandler
-	MaxFrameSize int
+	RPCHandler      RPCHandler
+	MCPHandler      MCPHandler
+	FeedPushHandler FeedPushHandler
+	MaxFrameSize    int
 }
 
 // HostBridge forwards guest RPC and MCP frames over wsl.exe stdio to the host daemon and loopback MCP server.
@@ -56,7 +59,35 @@ func NewHostBridge(r io.Reader, w io.Writer, cfg HostConfig) *HostBridge {
 }
 
 func (h *HostBridge) Serve(ctx context.Context) error {
-	return h.mux.Serve(ctx, h.handleFrame)
+	var pushFn PushHandler
+	if h.cfg.FeedPushHandler != nil {
+		pushFn = func(f Frame) {
+			if f.Type != FrameFeedPush {
+				return
+			}
+			var payload FeedPushPayload
+			if err := json.Unmarshal(f.Payload, &payload); err == nil {
+				h.cfg.FeedPushHandler(payload)
+			}
+		}
+	}
+	return h.mux.ServeWithPush(ctx, h.handleFrame, pushFn)
+}
+
+func (h *HostBridge) CallFeedCtrl(ctx context.Context, req FeedCtrlRequest) (FeedCtrlResponse, error) {
+	raw, err := json.Marshal(req)
+	if err != nil {
+		return FeedCtrlResponse{}, fmt.Errorf("wslbridge: encode feed ctrl request: %w", err)
+	}
+	respFrame, err := h.mux.Call(ctx, FrameFeedCtrlReq, raw)
+	if err != nil {
+		return FeedCtrlResponse{}, err
+	}
+	var resp FeedCtrlResponse
+	if err := json.Unmarshal(respFrame.Payload, &resp); err != nil {
+		return FeedCtrlResponse{}, fmt.Errorf("wslbridge: decode feed ctrl response: %w", err)
+	}
+	return resp, nil
 }
 
 func (h *HostBridge) Ping(ctx context.Context) error {

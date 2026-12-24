@@ -2811,3 +2811,109 @@ func TestDaemonBotWorkEnvLaunchWSLAndUpdateRestartsSession(t *testing.T) {
 		t.Fatalf("default WSL preamble must state bot ID and working dir, got: %s", thirdCfg.Instructions)
 	}
 }
+
+func TestBotSessionLaunchEnvAndBoardOwnerLockRPC(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	adp := &fakeChatAdapter{}
+	d, err := newDaemonWithOptions(
+		ctx,
+		Config{Stdio: true, DataDir: t.TempDir(), IdleTimeout: 0},
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+		cancel,
+		daemonOptions{
+			EnableLiveAdapters: true,
+			AdapterFactory:     func(string) (adapters.Adapter, error) { return adp, nil },
+		},
+	)
+	if err != nil {
+		t.Fatalf("newDaemonWithOptions: %v", err)
+	}
+	defer d.Close()
+
+	cli := attachTestIPCClient(t, ctx, d, nil)
+
+	var bot rpcv1.BotRecord
+	if err := cli.Call(ctx, rpcv1.MethodBotCreate, rpcv1.BotCreateParams{
+		Slug: "iso-bot", Name: "IsoBot", Agent: "pi",
+	}, &bot); err != nil {
+		t.Fatalf("bot.create: %v", err)
+	}
+	var sessA, sessB rpcv1.BotSessionRecord
+	if err := cli.Call(ctx, rpcv1.MethodBotSessionCreate, rpcv1.BotSessionCreateParams{
+		BotID: bot.ID, ChatID: "chat-a", Title: "Session A",
+	}, &sessA); err != nil {
+		t.Fatalf("bot.session.create A: %v", err)
+	}
+	if err := cli.Call(ctx, rpcv1.MethodBotSessionCreate, rpcv1.BotSessionCreateParams{
+		BotID: bot.ID, ChatID: "chat-b", Title: "Session B",
+	}, &sessB); err != nil {
+		t.Fatalf("bot.session.create B: %v", err)
+	}
+
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionSend, map[string]any{
+		"session_id": sessA.SessionID,
+		"message_id": "m-iso-1",
+		"text":       "hello",
+	}, nil); err != nil {
+		t.Fatalf("chat.session.send: %v", err)
+	}
+	waitUntil(t, 3*time.Second, "iso bot session opened", func() bool {
+		adp.mu.Lock()
+		defer adp.mu.Unlock()
+		return len(adp.configs) >= 1
+	})
+	adp.mu.Lock()
+	cfg := adp.configs[0]
+	adp.mu.Unlock()
+	if cfg.Env["NEOWARP_SESSION_ID"] != sessA.SessionID || cfg.Env["NEOWARP_SESSION_DIR"] == "" || cfg.Env["TMPDIR"] == "" {
+		t.Fatalf("expected session isolation env vars, got %+v", cfg.Env)
+	}
+
+	var pinned boardGetResult
+	if err := cli.Call(ctx, rpcv1.MethodBoardPin, map[string]any{
+		"bot_id":        bot.ID,
+		"session_id":    sessA.SessionID,
+		"title":         "Owner Board",
+		"openui_source": `root = Text("v1")`,
+	}, &pinned); err != nil {
+		t.Fatalf("board.pin: %v", err)
+	}
+	if pinned.OwnerSessionID != sessA.SessionID {
+		t.Fatalf("OwnerSessionID = %q, want %q", pinned.OwnerSessionID, sessA.SessionID)
+	}
+	err = cli.Call(ctx, rpcv1.MethodBoardPatch, map[string]any{
+		"id":           pinned.ID,
+		"session_id":   sessB.SessionID,
+		"patch":        `root = Text("hijack")`,
+		"expected_rev": pinned.Revision,
+	}, nil)
+	assertRPCErrorCode(t, err, rpcv1.CodeCapabilityDenied)
+
+	err = cli.Call(ctx, rpcv1.MethodBoardPatch, map[string]any{
+		"id":         pinned.ID,
+		"session_id": sessA.SessionID,
+		"patch":      `root = Text("no-rev")`,
+	}, nil)
+	assertRPCErrorCode(t, err, rpcv1.CodeInvalidParams)
+
+	var patched boardGetResult
+	if err := cli.Call(ctx, rpcv1.MethodBoardPatch, map[string]any{
+		"id":           pinned.ID,
+		"session_id":   sessA.SessionID,
+		"patch":        `root = Text("v2")`,
+		"expected_rev": pinned.Revision,
+	}, &patched); err != nil {
+		t.Fatalf("owner board.patch: %v", err)
+	}
+	if patched.Revision != 2 {
+		t.Fatalf("patched rev = %d, want 2", patched.Revision)
+	}
+
+	err = cli.Call(ctx, rpcv1.MethodBoardClaim, map[string]any{
+		"id":         pinned.ID,
+		"session_id": sessB.SessionID,
+	}, nil)
+	assertRPCErrorCode(t, err, rpcv1.CodeCapabilityDenied)
+}

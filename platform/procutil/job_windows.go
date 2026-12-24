@@ -26,14 +26,27 @@ var (
 const (
 	jobObjectBasicAccountingInfoClass = 1
 	jobObjectExtendedLimitInfoClass   = 9
+	jobObjectCPURateControlInfoClass  = 15
+	jobObjectLimitActiveProcess       = 0x00000008
+	jobObjectLimitPriorityClass       = 0x00000020
+	jobObjectLimitJobMemory           = 0x00000200
 	jobObjectLimitBreakawayOK         = 0x00000800
 	jobObjectLimitSilentBreakawayOK   = 0x00001000
 	jobObjectLimitKillOnJobClose      = 0x00002000
 
-	winProcessTerminate        = 0x0001
-	winProcessSetQuota         = 0x0100
-	winProcessQueryLimitedInfo = 0x1000
+	jobObjectCPURateControlEnable  = 0x00000001
+	jobObjectCPURateControlHardCap = 0x00000004
+
+	winBelowNormalPriorityClass = 0x00004000
+	winProcessTerminate         = 0x0001
+	winProcessSetQuota          = 0x0100
+	winProcessQueryLimitedInfo  = 0x1000
 )
+
+type jobObjectCPURateControlInformation struct {
+	ControlFlags uint32
+	CPURate      uint32
+}
 
 type jobObjectBasicLimitInformation struct {
 	PerProcessUserTimeLimit int64
@@ -84,6 +97,10 @@ type Job struct {
 }
 
 func NewJob() (*Job, error) {
+	return NewJobWithLimits(JobLimits{})
+}
+
+func NewJobWithLimits(limits JobLimits) (*Job, error) {
 	h, _, err := procCreateJobObjectW.Call(0, 0)
 	if h == 0 {
 		return nil, fmt.Errorf("procutil: CreateJobObjectW: %w", err)
@@ -92,6 +109,18 @@ func NewJob() (*Job, error) {
 
 	var info jobObjectExtendedLimitInformation
 	info.BasicLimitInformation.LimitFlags = jobObjectLimitKillOnJobClose
+	if limits.MemoryBytes > 0 {
+		info.BasicLimitInformation.LimitFlags |= jobObjectLimitJobMemory
+		info.JobMemoryLimit = uintptr(limits.MemoryBytes)
+	}
+	if limits.ActiveProcessLimit > 0 {
+		info.BasicLimitInformation.LimitFlags |= jobObjectLimitActiveProcess
+		info.BasicLimitInformation.ActiveProcessLimit = limits.ActiveProcessLimit
+	}
+	if limits.BelowNormalPriority {
+		info.BasicLimitInformation.LimitFlags |= jobObjectLimitPriorityClass
+		info.BasicLimitInformation.PriorityClass = winBelowNormalPriorityClass
+	}
 	r, _, err := procSetInformationJobObject.Call(
 		uintptr(handle),
 		jobObjectExtendedLimitInfoClass,
@@ -100,7 +129,27 @@ func NewJob() (*Job, error) {
 	)
 	if r == 0 {
 		_ = syscall.CloseHandle(handle)
-		return nil, fmt.Errorf("procutil: SetInformationJobObject(KILL_ON_JOB_CLOSE): %w", err)
+		return nil, fmt.Errorf("procutil: SetInformationJobObject(limits): %w", err)
+	}
+	if limits.CPUPct > 0 {
+		pct := limits.CPUPct
+		if pct > 100 {
+			pct = 100
+		}
+		cpuInfo := jobObjectCPURateControlInformation{
+			ControlFlags: jobObjectCPURateControlEnable | jobObjectCPURateControlHardCap,
+			CPURate:      uint32(pct * 100),
+		}
+		r, _, cpuErr := procSetInformationJobObject.Call(
+			uintptr(handle),
+			jobObjectCPURateControlInfoClass,
+			uintptr(unsafe.Pointer(&cpuInfo)),
+			unsafe.Sizeof(cpuInfo),
+		)
+		if r == 0 {
+			_ = syscall.CloseHandle(handle)
+			return nil, fmt.Errorf("procutil: SetInformationJobObject(cpu): %w", cpuErr)
+		}
 	}
 	return &Job{handle: handle}, nil
 }
@@ -232,7 +281,7 @@ func StartInJob(cmd *exec.Cmd, opts JobStartOptions) (*JobProcess, error) {
 	ownsJob := job == nil
 	if ownsJob {
 		var err error
-		job, err = NewJob()
+		job, err = NewJobWithLimits(opts.Limits)
 		if err != nil {
 			return nil, err
 		}

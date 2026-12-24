@@ -21,6 +21,8 @@ type PreambleInput struct {
 	Agent             string
 	BotCLI            string
 	WorkingDir        string
+	SessionID         string
+	SessionDir        string
 	IsolatedWorkspace bool
 	Soul              string
 	Memory            string
@@ -128,6 +130,13 @@ func BuildPreamble(in PreambleInput) string {
 				"Create and edit working files, scripts, and outputs in your working directory; "+
 				"NeoWarp manages your SOUL.md, MEMORY.md, skills, and canvas/board state separately.",
 			in.Name, idPart, strings.TrimSpace(in.WorkingDir),
+		)
+	}
+	if strings.TrimSpace(in.SessionDir) != "" {
+		identityLine += fmt.Sprintf(
+			" Keep per-session helper/monitoring scripts and scratch files inside $NEOWARP_SESSION_DIR (%s) "+
+				"so concurrent sessions of the same bot never collide.",
+			strings.TrimSpace(in.SessionDir),
 		)
 	}
 	sections := []string{

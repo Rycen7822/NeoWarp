@@ -39,6 +39,10 @@ func defaultUnixReaperOps() unixReaperOps {
 }
 
 func NewJob() (*Job, error) {
+	return NewJobWithLimits(JobLimits{})
+}
+
+func NewJobWithLimits(_ JobLimits) (*Job, error) {
 	return &Job{
 		seen: make(map[processTarget]struct{}),
 		ops:  defaultUnixReaperOps(),
@@ -138,11 +142,15 @@ func StartInJob(cmd *exec.Cmd, opts JobStartOptions) (*JobProcess, error) {
 	}
 
 	PrepareProcessGroup(cmd)
+	applyLinuxPdeathsig(cmd)
 	if err := cmd.Start(); err != nil {
 		if ownsJob {
 			_ = job.Close()
 		}
 		return nil, err
+	}
+	if opts.Limits.BelowNormalPriority {
+		_ = syscall.Setpriority(syscall.PRIO_PROCESS, cmd.Process.Pid, 10)
 	}
 	if err := job.AssignProcess(cmd.Process.Pid); err != nil {
 		_ = cmd.Process.Kill()

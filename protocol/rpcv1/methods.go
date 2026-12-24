@@ -164,7 +164,23 @@ const (
 	MethodBoardPatch      = "board.patch"
 	MethodBoardEdit       = "board.edit"
 	MethodBoardUpdateMeta = "board.update_meta"
+	MethodBoardClaim      = "board.claim"
 	MethodBoardUnpin      = "board.unpin"
+
+	MethodFeedAttach       = "feed.attach"
+	MethodFeedDetach       = "feed.detach"
+	MethodFeedConsume      = "feed.consume"
+	MethodFeedList         = "feed.list"
+	MethodFeedStatus       = "feed.status"
+	MethodFeedRead         = "feed.read"
+	MethodFeedStart        = "feed.start"
+	MethodFeedStop         = "feed.stop"
+	MethodFeedRestart      = "feed.restart"
+	MethodFeedLeaseAcquire = "feed.lease.acquire"
+	MethodFeedLeaseRelease = "feed.lease.release"
+	MethodFeedSubscribe    = "feed.subscribe"
+	MethodFeedUnsubscribe  = "feed.unsubscribe"
+	MethodFeedEvent        = "feed.event"
 )
 
 const (

@@ -16,6 +16,10 @@ type Job struct {
 }
 
 func NewJob() (*Job, error) {
+	return NewJobWithLimits(JobLimits{})
+}
+
+func NewJobWithLimits(_ JobLimits) (*Job, error) {
 	return &Job{}, nil
 }
 

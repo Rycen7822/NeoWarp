@@ -1,6 +1,8 @@
 package bots
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -167,6 +169,105 @@ func EnsureWSLBotWorkingDir(envID, guestDir string, opts RuntimeEnvDiscoveryOpti
 	if hostPath := wslGuestToHostPath(distro, guestDir, opts.WSLRoot); hostPath != "" {
 		_ = os.MkdirAll(hostPath, 0o755)
 	}
+}
+
+func SanitizeSessionDirToken(sessionID string) string {
+	clean := strings.TrimSpace(sessionID)
+	if clean == "" {
+		return ""
+	}
+	var sb strings.Builder
+	sb.Grow(len(clean))
+	changed := false
+	for i := 0; i < len(clean); i++ {
+		c := clean[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' {
+			sb.WriteByte(c)
+		} else {
+			sb.WriteByte('_')
+			changed = true
+		}
+	}
+	token := strings.Trim(sb.String(), "_")
+	if token == "" || token == "." || token == ".." {
+		token = "sess"
+		changed = true
+	}
+	if len(token) > 48 {
+		token = token[:48]
+		changed = true
+	}
+	if changed {
+		sum := sha256.Sum256([]byte(clean))
+		token += "-" + hex.EncodeToString(sum[:])[:8]
+	}
+	return token
+}
+
+func SessionScratchDir(envID, workingDir, sessionID string) string {
+	ws := strings.TrimSpace(workingDir)
+	tok := SanitizeSessionDirToken(sessionID)
+	if ws == "" || tok == "" {
+		return ""
+	}
+	if _, isWSL := ParseWSLDistro(envID); isWSL {
+		if !strings.HasPrefix(ws, "/") {
+			return ""
+		}
+		return path.Join(path.Clean(ws), ".neowarp", "sessions", tok)
+	}
+	return filepath.Join(filepath.Clean(ws), ".neowarp", "sessions", tok)
+}
+
+func SessionTempDir(envID, workingDir, sessionID string) string {
+	base := SessionScratchDir(envID, workingDir, sessionID)
+	if base == "" {
+		return ""
+	}
+	if _, isWSL := ParseWSLDistro(envID); isWSL {
+		return path.Join(base, "tmp")
+	}
+	return filepath.Join(base, "tmp")
+}
+
+func EnsureSessionScratchDir(
+	envID, workingDir, sessionID string,
+	opts RuntimeEnvDiscoveryOptions,
+) (sessionDir, tmpDir string) {
+	sessionDir = SessionScratchDir(envID, workingDir, sessionID)
+	tmpDir = SessionTempDir(envID, workingDir, sessionID)
+	if sessionDir == "" || tmpDir == "" {
+		return "", ""
+	}
+	if distro, isWSL := ParseWSLDistro(envID); isWSL {
+		if hostTmp := wslGuestToHostPath(distro, tmpDir, opts.WSLRoot); hostTmp != "" {
+			_ = os.MkdirAll(hostTmp, 0o755)
+		}
+		return sessionDir, tmpDir
+	}
+	_ = os.MkdirAll(tmpDir, 0o755)
+	return sessionDir, tmpDir
+}
+
+func RemoveSessionScratchDir(
+	envID, workingDir, sessionID string,
+	opts RuntimeEnvDiscoveryOptions,
+) error {
+	sessionDir := SessionScratchDir(envID, workingDir, sessionID)
+	if sessionDir == "" {
+		return nil
+	}
+	target := sessionDir
+	if distro, isWSL := ParseWSLDistro(envID); isWSL {
+		target = wslGuestToHostPath(distro, sessionDir, opts.WSLRoot)
+		if target == "" {
+			return nil
+		}
+	}
+	if err := os.RemoveAll(target); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 func sanitizeBotDirToken(raw string) string {

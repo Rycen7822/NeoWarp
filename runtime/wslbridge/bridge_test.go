@@ -524,3 +524,65 @@ func TestBuildWSLBridgeCommandAndDistroGate(t *testing.T) {
 		t.Fatalf("gateSpawns=true on running distro: allow=%v err=%v, want true/nil", allow, err)
 	}
 }
+
+func TestFeedCtrlAndPushFrames(t *testing.T) {
+	hostToGuestR, hostToGuestW := io.Pipe()
+	guestToHostR, guestToHostW := io.Pipe()
+
+	pushCh := make(chan FeedPushPayload, 1)
+	onCloseCh := make(chan struct{}, 1)
+
+	host := NewHostBridge(guestToHostR, hostToGuestW, HostConfig{
+		FeedPushHandler: func(p FeedPushPayload) {
+			pushCh <- p
+		},
+	})
+	guest := NewGuestBridge(hostToGuestR, guestToHostW, GuestConfig{
+		RPCListener: newMemListener("rpc"),
+		MCPListener: newMemListener("mcp"),
+		ReadyWriter: io.Discard,
+		FeedCtrlHandler: func(_ context.Context, req FeedCtrlRequest) (FeedCtrlResponse, error) {
+			return FeedCtrlResponse{OK: true, Result: []byte(`{"op":"` + req.Op + `"}`)}, nil
+		},
+		OnClose: func() {
+			select {
+			case onCloseCh <- struct{}{}:
+			default:
+			}
+		},
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = host.Serve(ctx) }()
+	go func() { _ = guest.Serve(ctx) }()
+
+	select {
+	case <-guest.ReadyCh():
+	case <-time.After(2 * time.Second):
+		t.Fatal("guest bridge not ready")
+	}
+
+	resp, err := host.CallFeedCtrl(ctx, FeedCtrlRequest{Op: "status", FeedID: "s:a:mon"})
+	if err != nil || !resp.OK || string(resp.Result) != `{"op":"status"}` {
+		t.Fatalf("CallFeedCtrl = (%+v, %v)", resp, err)
+	}
+	if err := guest.PushFeed(FeedPushPayload{FeedID: "s:a:mon", Seq: 7, Data: []byte(`{"loss":0.2}`)}); err != nil {
+		t.Fatalf("PushFeed: %v", err)
+	}
+	select {
+	case got := <-pushCh:
+		if got.FeedID != "s:a:mon" || got.Seq != 7 {
+			t.Fatalf("unexpected push payload: %+v", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for feed push")
+	}
+
+	_ = host.Close()
+	select {
+	case <-onCloseCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("guest OnClose was not invoked after host close")
+	}
+}
