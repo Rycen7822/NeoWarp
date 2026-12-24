@@ -1,6 +1,7 @@
 package chat
 
 import (
+	"encoding/json"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -13,6 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	bothome "github.com/Rycen7822/NeoWarp/core/bots/home"
 	"github.com/Rycen7822/NeoWarp/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/desktop/theme"
@@ -1864,4 +1866,159 @@ func TestCompactingActivityLineShowsStatusAndLiveTimer(t *testing.T) {
 	if cPeak != 1 || oPeak != 0 || corePeak < 0.99 {
 		t.Fatalf("compactingPulseState(peak) = (%v, %v, %v), want (1, 0, 1)", cPeak, oPeak, corePeak)
 	}
+}
+
+func TestSessionHandoffSnapshotRoundTripAndNoSecretLeak(t *testing.T) {
+	st1 := NewSessionState("sess-1", "Handoff Test")
+	st1.Draft.Set("unfinished prompt draft")
+	st1.AddAttachment(Attachment{
+		ID:        "att-1",
+		Name:      "shot.png",
+		Path:      "D:/tmp/shot.png",
+		MimeType:  "image/png",
+		SizeBytes: 4,
+		RawPNG:    []byte{0x89, 0x50, 0x4e, 0x47},
+	})
+	st1.SetReplyTarget(&ReplyTarget{ID: "r1", MessageID: "m1", Author: RoleAssistant, Excerpt: "quoted"})
+	st1.SetSelectionQuote(&SelectionQuote{ID: "q1", SourcePath: "main.go", LineStart: 10, LineEnd: 12, Text: "return nil"})
+	st1.History.Push("first prompt")
+	st1.History.Push("second prompt")
+	st1.FollowingEnd.Set(false)
+	st1.ActiveOutlineID.Set("m2")
+	st1.UnreadAnchorRowID.Set("m3")
+	st1.ExpandedTurns.Add("turn-1")
+	st1.ExpandedToolRuns.Add("workrun:m2")
+	st1.SetDisclosureOpenManual("m2-reasoning", true)
+	st1.ActiveSubagentID.Set("sub-1")
+	st1.SelectedSidebarSubagent.Set("sub-2")
+	st1.Find.Open.Set(true)
+	st1.Find.Query.Set("needle")
+	st1.AgentID.Set("claude")
+	st1.ModelID.Set("claude-opus")
+	st1.ModelLabel.Set("Opus")
+	st1.Effort.Set("high")
+	st1.FastMode.Set(true)
+	st1.PermissionMode.Set(PermissionAuto)
+	st1.PlanMode.Set(true)
+	st1.ContentWidth.Set(ContentWidthWide)
+	st1.FontScale.Set(115)
+	st1.QueueFollowUps.Set(false)
+
+	st1.SetActiveSecret(&SecretRequest{
+		ID:          "sec-1",
+		Key:         "OPENAI_API_KEY",
+		Title:       "SUPER_SECRET_TOKEN_DO_NOT_SERIALIZE",
+		Description: "SECRET_DESC_999",
+		Placeholder: "sk-secret-value",
+	})
+
+	st1.SyncCanvas(bothome.CanvasRecord{
+		ID:           "canvas-1",
+		Title:        "Live Dashboard",
+		BoardID:      "board-9",
+		Revision:     3,
+		OpenUISource: `$count = 0` + "\n" + `root = TextContent($count)`,
+		State:        map[string]any{"count": 7.0},
+	}, true)
+	st1.CanvasWidth.Set(520)
+	st1.canvasRuntime("canvas-1").SetState("$count", 11.0)
+
+	row := NewMessageRow("m-openui", "t1", RoleAssistant, "inline widget", false)
+	st1.AppendRow(row)
+	row.openuiRuntime(0, nil).SetState("$tab", "logs")
+
+	snap := st1.ExportSessionSnapshot()
+	raw, err := json.Marshal(snap)
+	if err != nil {
+		t.Fatalf("marshal SessionHandoffSnapshot: %v", err)
+	}
+	rawStr := string(raw)
+	for _, forbidden := range []string{"SUPER_SECRET_TOKEN_DO_NOT_SERIALIZE", "OPENAI_API_KEY", "sk-secret-value", "ActiveSecret", "active_secret"} {
+		if strings.Contains(rawStr, forbidden) {
+			t.Fatalf("snapshot leaked secret marker %q: %s", forbidden, rawStr)
+		}
+	}
+
+	var decoded SessionHandoffSnapshot
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("unmarshal SessionHandoffSnapshot: %v", err)
+	}
+
+	st2 := NewSessionState("sess-1", "Handoff Test")
+	st2.ApplySessionSnapshot(decoded)
+
+	if st2.ActiveSecret.Peek() != nil {
+		t.Fatal("ActiveSecret must remain nil after ApplySessionSnapshot")
+	}
+	if st2.Draft.String() != "unfinished prompt draft" {
+		t.Fatalf("Draft = %q", st2.Draft.String())
+	}
+	if got := st2.Attachments.Peek(); len(got) != 1 || got[0].Path != "D:/tmp/shot.png" || len(got[0].RawPNG) != 4 {
+		t.Fatalf("Attachments = %+v", got)
+	}
+	if rt := st2.ReplyTarget.Peek(); rt == nil || rt.MessageID != "m1" {
+		t.Fatalf("ReplyTarget = %+v", rt)
+	}
+	if sq := st2.SelectionQuote.Peek(); sq == nil || sq.SourcePath != "main.go" {
+		t.Fatalf("SelectionQuote = %+v", sq)
+	}
+	if hist := st2.History.Snapshot(); len(hist) != 2 || hist[0] != "first prompt" || hist[1] != "second prompt" {
+		t.Fatalf("History = %v", hist)
+	}
+	if st2.FollowingEnd.Peek() || st2.ActiveOutlineID.Peek() != "m2" || st2.UnreadAnchorRowID.Peek() != "m3" {
+		t.Fatalf("scroll/anchor state mismatch: follow=%v outline=%q unread=%q",
+			st2.FollowingEnd.Peek(), st2.ActiveOutlineID.Peek(), st2.UnreadAnchorRowID.Peek())
+	}
+	if !st2.ExpandedTurns.PeekHas("turn-1") || !st2.ExpandedToolRuns.PeekHas("workrun:m2") || !st2.isDisclosureManuallyOpen("m2-reasoning") {
+		t.Fatal("folding state not restored")
+	}
+	if st2.ActiveSubagentID.Peek() != "sub-1" || st2.SelectedSidebarSubagent.Peek() != "sub-2" {
+		t.Fatalf("subagent selection mismatch: active=%q sidebar=%q", st2.ActiveSubagentID.Peek(), st2.SelectedSidebarSubagent.Peek())
+	}
+	if !st2.Find.Open.Peek() || st2.Find.Query.Peek() != "needle" {
+		t.Fatalf("find state mismatch: open=%v query=%q", st2.Find.Open.Peek(), st2.Find.Query.Peek())
+	}
+	if st2.AgentID.Peek() != "claude" || st2.ModelID.Peek() != "claude-opus" || st2.Effort.Peek() != "high" ||
+		!st2.FastMode.Peek() || st2.PermissionMode.Peek() != PermissionAuto || !st2.PlanMode.Peek() ||
+		st2.ContentWidth.Peek() != ContentWidthWide || st2.FontScale.Peek() != 115 || st2.QueueFollowUps.Peek() {
+		t.Fatal("unsent local session options not restored")
+	}
+	if !st2.CanvasOpen.Peek() || st2.CanvasID.Peek() != "canvas-1" || st2.CanvasBoardID.Peek() != "board-9" ||
+		st2.CanvasRevision.Peek() != 3 || st2.CanvasWidth.Peek() != 520 {
+		t.Fatal("canvas metadata not restored")
+	}
+	if got := st2.canvasRuntime("canvas-1").GetState("$count"); got != 11.0 {
+		t.Fatalf("canvasRuntime $count = %v, want 11", got)
+	}
+
+	row2 := st2.AppendRow(NewMessageRow("m-openui", "t1", RoleAssistant, "inline widget", false))
+	if got := row2.openuiRuntime(0, nil).GetState("$tab"); got != "logs" {
+		t.Fatalf("deferred inline openui $tab = %v, want logs", got)
+	}
+}
+
+func TestCanvasHydratesRecordStateInSyncAndRender(t *testing.T) {
+	st := NewSessionState("sess-canvas", "Canvas Hydration")
+	st.SyncCanvas(bothome.CanvasRecord{
+		ID:           "c-hyd",
+		Title:        "Metrics",
+		Revision:     2,
+		OpenUISource: `$label = "Default"` + "\n" + `root = Stack([TextContent($label)])`,
+		State:        map[string]any{"label": "HydratedAlpha"},
+	}, true)
+
+	if got := st.canvasRuntime("c-hyd").GetState("$label"); got != "HydratedAlpha" {
+		t.Fatalf("SyncCanvas did not hydrate rec.State into canvasRT: got %v", got)
+	}
+
+	tt := ui.NewTester(func() {
+		RenderCanvasPanel(testChatTokens(), st, &CallbackActions{})
+	}, 640, 480)
+	defer tt.Close()
+	tt.Frame()
+
+	if !tt.HasText("HydratedAlpha") {
+		t.Fatalf("RenderCanvasPanel did not render hydrated rec.State: texts=%v", tt.Texts())
+	}
+	assertReactiveClean(t, tt)
 }

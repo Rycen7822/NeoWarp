@@ -1,7 +1,10 @@
 package chat
 
 import (
+	"encoding/json"
 	"fmt"
+	"maps"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -961,38 +964,40 @@ type SessionState struct {
 	Picker  *PickerState
 	Find    *FindState
 
-	mu                sync.RWMutex
-	rows              []*MessageRow
-	rowByID           map[string]*MessageRow
-	canvasMu          sync.Mutex
-	canvasRT          *openui.Runtime
-	canvasRTID        string
-	notDrawnMu        sync.Mutex
-	notDrawnReported  map[string]string
-	patchFenceMu      sync.Mutex
-	patchFenceApplied map[string]bool
-	patchFenceLive    map[string]bool
-	disclosureMu      sync.Mutex
-	disclosureOpen    map[string]*ui.Signal[bool]
-	disclosureTouched map[string]bool
-	toolRunTouched    map[string]bool
-	toolScroll        map[string]*ui.ScrollState
-	reasoningStart    map[string]time.Time
-	reasoningDurMs    map[string]int64
-	reasoningLive     map[string]bool
-	reasoningScroll   map[string]*reasoningScrollEntry
-	codeWrapMu        sync.Mutex
-	codeWrap          map[string]*ui.Signal[bool]
-	promptMu          sync.Mutex
-	promptCard        *PromptCardState
-	promptEpoch       atomic.Uint64
-	unmountedMu       sync.Mutex
-	rowSeq            atomic.Int64
-	attachSeq         atomic.Uint64
-	uiCtx             kit.ContextBinder
-	listRef           atomic.Pointer[ui.ListElement[*MessageRow, string]]
-	listMountSeq      atomic.Uint64
-	mountSeq          atomic.Uint64
+	mu                  sync.RWMutex
+	rows                []*MessageRow
+	rowByID             map[string]*MessageRow
+	pendingInlineOpenUI map[string]map[int]openui.RuntimeSnapshot
+	canvasMu            sync.Mutex
+	canvasRT            *openui.Runtime
+	canvasRTID          string
+	canvasState         map[string]any
+	notDrawnMu          sync.Mutex
+	notDrawnReported    map[string]string
+	patchFenceMu        sync.Mutex
+	patchFenceApplied   map[string]bool
+	patchFenceLive      map[string]bool
+	disclosureMu        sync.Mutex
+	disclosureOpen      map[string]*ui.Signal[bool]
+	disclosureTouched   map[string]bool
+	toolRunTouched      map[string]bool
+	toolScroll          map[string]*ui.ScrollState
+	reasoningStart      map[string]time.Time
+	reasoningDurMs      map[string]int64
+	reasoningLive       map[string]bool
+	reasoningScroll     map[string]*reasoningScrollEntry
+	codeWrapMu          sync.Mutex
+	codeWrap            map[string]*ui.Signal[bool]
+	promptMu            sync.Mutex
+	promptCard          *PromptCardState
+	promptEpoch         atomic.Uint64
+	unmountedMu         sync.Mutex
+	rowSeq              atomic.Int64
+	attachSeq           atomic.Uint64
+	uiCtx               kit.ContextBinder
+	listRef             atomic.Pointer[ui.ListElement[*MessageRow, string]]
+	listMountSeq        atomic.Uint64
+	mountSeq            atomic.Uint64
 }
 
 func NewSessionState(sessionID, title string) *SessionState {
@@ -1690,8 +1695,16 @@ func (s *SessionState) AppendRow(row *MessageRow) *MessageRow {
 		isStreaming := row.Streaming.Peek()
 		s.rowByID[row.ID] = row
 		s.rows = append(s.rows, row)
+		var pendingInline map[int]openui.RuntimeSnapshot
+		if s.pendingInlineOpenUI != nil {
+			pendingInline = s.pendingInlineOpenUI[row.ID]
+			delete(s.pendingInlineOpenUI, row.ID)
+		}
 		next := slices.Clone(s.rows)
 		s.mu.Unlock()
+		if len(pendingInline) > 0 {
+			s.hydrateRowOpenUISnapshots(row, pendingInline)
+		}
 		if s.EnableOpenUI && isStreaming {
 			s.markPatchFenceLive(rowID, true)
 		}
@@ -1725,7 +1738,19 @@ func (s *SessionState) PrependHistory(older []*MessageRow, hasMore bool, nextCur
 		}
 		addedCount = len(added)
 		var next []*MessageRow
+		var pendingByRow map[*MessageRow]map[int]openui.RuntimeSnapshot
 		if addedCount > 0 {
+			if len(s.pendingInlineOpenUI) > 0 {
+				for _, r := range added {
+					if snapMap, ok := s.pendingInlineOpenUI[r.ID]; ok {
+						if pendingByRow == nil {
+							pendingByRow = make(map[*MessageRow]map[int]openui.RuntimeSnapshot)
+						}
+						pendingByRow[r] = snapMap
+						delete(s.pendingInlineOpenUI, r.ID)
+					}
+				}
+			}
 			merged := make([]*MessageRow, 0, addedCount+len(s.rows))
 			merged = append(merged, added...)
 			merged = append(merged, s.rows...)
@@ -1733,6 +1758,9 @@ func (s *SessionState) PrependHistory(older []*MessageRow, hasMore bool, nextCur
 			next = slices.Clone(s.rows)
 		}
 		s.mu.Unlock()
+		for r, snapMap := range pendingByRow {
+			s.hydrateRowOpenUISnapshots(r, snapMap)
+		}
 
 		if addedCount > 0 {
 			s.Rows.Set(next)
@@ -2288,6 +2316,7 @@ func (s *SessionState) OpenCanvas(surfaceID, title, src string) {
 		oldRT = s.canvasRT
 		s.canvasRT = nil
 		s.canvasRTID = sid
+		s.canvasState = nil
 		switched = true
 	}
 	s.canvasMu.Unlock()
@@ -2334,6 +2363,7 @@ func (s *SessionState) SyncCanvas(rec bothome.CanvasRecord, open bool) {
 	if sid == "" {
 		sid = "default"
 	}
+	normState := normalizeCanvasStateMap(rec.State)
 	var oldRT *openui.Runtime
 	s.canvasMu.Lock()
 	if s.canvasRTID != sid {
@@ -2341,9 +2371,13 @@ func (s *SessionState) SyncCanvas(rec bothome.CanvasRecord, open bool) {
 		s.canvasRT = nil
 		s.canvasRTID = sid
 	}
+	s.canvasState = normState
 	s.canvasMu.Unlock()
 	if oldRT != nil {
 		oldRT.CancelInFlight()
+	}
+	if len(normState) > 0 {
+		s.hydrateCanvasState(s.canvasRuntime(sid))
 	}
 	if s.CanvasID != nil {
 		s.CanvasID.Set(id)
@@ -2435,6 +2469,583 @@ func (s *SessionState) canvasRuntime(canvasOrSurfaceID string) *openui.Runtime {
 		oldRT.CancelInFlight()
 	}
 	return rt
+}
+
+func normalizeCanvasStateMap(state map[string]any) map[string]any {
+	if len(state) == 0 {
+		return nil
+	}
+	out := make(map[string]any, len(state))
+	for k, v := range state {
+		clean := strings.TrimSpace(k)
+		if clean == "" {
+			continue
+		}
+		if !strings.HasPrefix(clean, "$") {
+			clean = "$" + clean
+		}
+		out[clean] = v
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func (s *SessionState) canvasContextJSON() string {
+	if s == nil {
+		return ""
+	}
+	s.canvasMu.Lock()
+	st := maps.Clone(s.canvasState)
+	s.canvasMu.Unlock()
+	if len(st) == 0 {
+		return ""
+	}
+	raw, err := json.Marshal(st)
+	if err != nil {
+		return ""
+	}
+	return string(raw)
+}
+
+func (s *SessionState) hydrateCanvasState(rt *openui.Runtime) {
+	if s == nil || rt == nil {
+		return
+	}
+	s.canvasMu.Lock()
+	st := maps.Clone(s.canvasState)
+	s.canvasMu.Unlock()
+	if len(st) == 0 {
+		return
+	}
+	for _, k := range slices.Sorted(maps.Keys(st)) {
+		val := st[k]
+		if !reflect.DeepEqual(rt.GetState(k), val) {
+			rt.Signal(k).OwnedWrite().Set(val)
+		}
+	}
+}
+
+func (s *SessionState) hydrateRowOpenUISnapshots(row *MessageRow, snaps map[int]openui.RuntimeSnapshot) {
+	if s == nil || row == nil || len(snaps) == 0 {
+		return
+	}
+	handler := s.activeOpenUIToolHandler()
+	for slot, rtSnap := range snaps {
+		row.openuiRuntime(slot, handler).ImportRuntimeSnapshot(rtSnap)
+	}
+}
+
+// Snapshot returns a chronological copy of recorded prompt history entries.
+func (h *HistoryRing) Snapshot() []string {
+	if h == nil {
+		return nil
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.entries) == 0 {
+		return nil
+	}
+	return slices.Clone(h.entries)
+}
+
+// Restore replaces recorded prompt history entries while respecting ring capacity limits.
+func (h *HistoryRing) Restore(entries []string) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.entries = nil
+	h.totalBytes = 0
+	h.cursor = -1
+	h.savedDraft = ""
+	h.mu.Unlock()
+	for _, entry := range entries {
+		h.Push(entry)
+	}
+}
+
+// AttachmentSnapshot holds JSON-serializable attachment metadata and optional inline PNG bytes.
+type AttachmentSnapshot struct {
+	ID        string `json:"id,omitempty"`
+	Name      string `json:"name,omitempty"`
+	Path      string `json:"path,omitempty"`
+	MimeType  string `json:"mime_type,omitempty"`
+	SizeBytes int64  `json:"size_bytes,omitempty"`
+	RawPNG    []byte `json:"raw_png,omitempty"`
+}
+
+// SessionHandoffSnapshot captures transient per-session UI state for hot swap without secrets.
+type SessionHandoffSnapshot struct {
+	DraftText               string                                    `json:"draft_text,omitempty"`
+	Attachments             []AttachmentSnapshot                      `json:"attachments,omitempty"`
+	ReplyTarget             *ReplyTarget                              `json:"reply_target,omitempty"`
+	SelectionQuote          *SelectionQuote                           `json:"selection_quote,omitempty"`
+	History                 []string                                  `json:"history,omitempty"`
+	FollowingEnd            bool                                      `json:"following_end"`
+	ScrollY                 float32                                   `json:"scroll_y,omitempty"`
+	AnchorRowID             string                                    `json:"anchor_row_id,omitempty"`
+	UnreadAnchorRowID       string                                    `json:"unread_anchor_row_id,omitempty"`
+	ExpandedTurns           []string                                  `json:"expanded_turns,omitempty"`
+	ExpandedToolRuns        []string                                  `json:"expanded_tool_runs,omitempty"`
+	ManualDisclosures       map[string]bool                           `json:"manual_disclosures,omitempty"`
+	ManualToolRuns          []string                                  `json:"manual_tool_runs,omitempty"`
+	CodeWrap                map[string]bool                           `json:"code_wrap,omitempty"`
+	ActiveSubagentID        string                                    `json:"active_subagent_id,omitempty"`
+	SelectedSidebarSubagent string                                    `json:"selected_sidebar_subagent,omitempty"`
+	FindOpen                bool                                      `json:"find_open,omitempty"`
+	FindQuery               string                                    `json:"find_query,omitempty"`
+	AgentID                 string                                    `json:"agent_id,omitempty"`
+	AgentLabel              string                                    `json:"agent_label,omitempty"`
+	ModelID                 string                                    `json:"model_id,omitempty"`
+	ModelLabel              string                                    `json:"model_label,omitempty"`
+	Effort                  string                                    `json:"effort,omitempty"`
+	FastMode                bool                                      `json:"fast_mode,omitempty"`
+	PermissionMode          PermissionMode                            `json:"permission_mode,omitempty"`
+	PlanMode                bool                                      `json:"plan_mode,omitempty"`
+	ContentWidth            ContentWidth                              `json:"content_width,omitempty"`
+	FontScale               int                                       `json:"font_scale,omitempty"`
+	QueueFollowUps          bool                                      `json:"queue_follow_ups"`
+	CanvasOpen              bool                                      `json:"canvas_open,omitempty"`
+	CanvasID                string                                    `json:"canvas_id,omitempty"`
+	CanvasSurfaceID         string                                    `json:"canvas_surface_id,omitempty"`
+	CanvasTitle             string                                    `json:"canvas_title,omitempty"`
+	CanvasSource            string                                    `json:"canvas_source,omitempty"`
+	CanvasRevision          int64                                     `json:"canvas_revision,omitempty"`
+	CanvasBoardID           string                                    `json:"canvas_board_id,omitempty"`
+	CanvasCanUndo           bool                                      `json:"canvas_can_undo,omitempty"`
+	CanvasWidth             float32                                   `json:"canvas_width,omitempty"`
+	CanvasState             map[string]any                            `json:"canvas_state,omitempty"`
+	CanvasRuntime           *openui.RuntimeSnapshot                   `json:"canvas_runtime,omitempty"`
+	InlineOpenUI            map[string]map[int]openui.RuntimeSnapshot `json:"inline_openui,omitempty"`
+}
+
+// ExportSessionSnapshot captures transient composer, scroll, folding, Canvas, and OpenUI state (excluding ActiveSecret).
+func (s *SessionState) ExportSessionSnapshot() SessionHandoffSnapshot {
+	if s == nil {
+		return SessionHandoffSnapshot{}
+	}
+	snap := SessionHandoffSnapshot{
+		FollowingEnd:   true,
+		QueueFollowUps: true,
+	}
+	if s.Draft != nil {
+		snap.DraftText = s.Draft.String()
+	}
+	if s.Attachments != nil {
+		if atts := s.Attachments.Peek(); len(atts) > 0 {
+			snap.Attachments = make([]AttachmentSnapshot, len(atts))
+			for i, a := range atts {
+				snap.Attachments[i] = AttachmentSnapshot{
+					ID:        a.ID,
+					Name:      a.Name,
+					Path:      a.Path,
+					MimeType:  a.MimeType,
+					SizeBytes: a.SizeBytes,
+					RawPNG:    slices.Clone(a.RawPNG),
+				}
+			}
+		}
+	}
+	if s.ReplyTarget != nil {
+		if rt := s.ReplyTarget.Peek(); rt != nil {
+			cp := *rt
+			snap.ReplyTarget = &cp
+		}
+	}
+	if s.SelectionQuote != nil {
+		if sq := s.SelectionQuote.Peek(); sq != nil {
+			cp := *sq
+			snap.SelectionQuote = &cp
+		}
+	}
+	if s.History != nil {
+		snap.History = s.History.Snapshot()
+	}
+	if s.FollowingEnd != nil {
+		snap.FollowingEnd = s.FollowingEnd.Peek()
+	}
+	if s.Scroll != nil {
+		snap.ScrollY = ui.Untrack(func() float32 { return s.Scroll.Y() })
+	}
+	if s.ActiveOutlineID != nil && s.ActiveOutlineID.Peek() != "" {
+		snap.AnchorRowID = s.ActiveOutlineID.Peek()
+	} else if s.LandedRowID != nil && s.LandedRowID.Peek() != "" {
+		snap.AnchorRowID = s.LandedRowID.Peek()
+	}
+	if s.UnreadAnchorRowID != nil {
+		snap.UnreadAnchorRowID = s.UnreadAnchorRowID.Peek()
+	}
+	if s.ExpandedTurns != nil {
+		if keys := s.ExpandedTurns.PeekKeys(); len(keys) > 0 {
+			slices.Sort(keys)
+			snap.ExpandedTurns = keys
+		}
+	}
+	if s.ExpandedToolRuns != nil {
+		if keys := s.ExpandedToolRuns.PeekKeys(); len(keys) > 0 {
+			slices.Sort(keys)
+			snap.ExpandedToolRuns = keys
+		}
+	}
+
+	s.disclosureMu.Lock()
+	if len(s.disclosureTouched) > 0 {
+		snap.ManualDisclosures = make(map[string]bool, len(s.disclosureTouched))
+		for k, touched := range s.disclosureTouched {
+			if !touched {
+				continue
+			}
+			if sig := s.disclosureOpen[k]; sig != nil {
+				snap.ManualDisclosures[k] = sig.Peek()
+			}
+		}
+		if len(snap.ManualDisclosures) == 0 {
+			snap.ManualDisclosures = nil
+		}
+	}
+	if len(s.toolRunTouched) > 0 {
+		for k, touched := range s.toolRunTouched {
+			if touched {
+				snap.ManualToolRuns = append(snap.ManualToolRuns, k)
+			}
+		}
+		slices.Sort(snap.ManualToolRuns)
+	}
+	s.disclosureMu.Unlock()
+
+	s.codeWrapMu.Lock()
+	for k, sig := range s.codeWrap {
+		if sig != nil && sig.Peek() {
+			if snap.CodeWrap == nil {
+				snap.CodeWrap = make(map[string]bool)
+			}
+			snap.CodeWrap[k] = true
+		}
+	}
+	s.codeWrapMu.Unlock()
+
+	if s.ActiveSubagentID != nil {
+		snap.ActiveSubagentID = s.ActiveSubagentID.Peek()
+	}
+	if s.SelectedSidebarSubagent != nil {
+		snap.SelectedSidebarSubagent = s.SelectedSidebarSubagent.Peek()
+	}
+	if s.Find != nil {
+		if s.Find.Open != nil {
+			snap.FindOpen = s.Find.Open.Peek()
+		}
+		if s.Find.Query != nil {
+			snap.FindQuery = s.Find.Query.Peek()
+		}
+	}
+	if s.AgentID != nil {
+		snap.AgentID = s.AgentID.Peek()
+	}
+	if s.AgentLabel != nil {
+		snap.AgentLabel = s.AgentLabel.Peek()
+	}
+	if s.ModelID != nil {
+		snap.ModelID = s.ModelID.Peek()
+	}
+	if s.ModelLabel != nil {
+		snap.ModelLabel = s.ModelLabel.Peek()
+	}
+	if s.Effort != nil {
+		snap.Effort = s.Effort.Peek()
+	}
+	if s.FastMode != nil {
+		snap.FastMode = s.FastMode.Peek()
+	}
+	if s.PermissionMode != nil {
+		snap.PermissionMode = s.PermissionMode.Peek()
+	}
+	if s.PlanMode != nil {
+		snap.PlanMode = s.PlanMode.Peek()
+	}
+	if s.ContentWidth != nil {
+		snap.ContentWidth = s.ContentWidth.Peek()
+	}
+	if s.FontScale != nil {
+		snap.FontScale = s.FontScale.Peek()
+	}
+	if s.QueueFollowUps != nil {
+		snap.QueueFollowUps = s.QueueFollowUps.Peek()
+	}
+
+	if s.CanvasOpen != nil {
+		snap.CanvasOpen = s.CanvasOpen.Peek()
+	}
+	if s.CanvasID != nil {
+		snap.CanvasID = s.CanvasID.Peek()
+	}
+	if s.CanvasSurfaceID != nil {
+		snap.CanvasSurfaceID = s.CanvasSurfaceID.Peek()
+	}
+	if s.CanvasTitle != nil {
+		snap.CanvasTitle = s.CanvasTitle.Peek()
+	}
+	if s.CanvasSource != nil {
+		snap.CanvasSource = s.CanvasSource.Peek()
+	}
+	if s.CanvasRevision != nil {
+		snap.CanvasRevision = s.CanvasRevision.Peek()
+	}
+	if s.CanvasBoardID != nil {
+		snap.CanvasBoardID = s.CanvasBoardID.Peek()
+	}
+	if s.CanvasCanUndo != nil {
+		snap.CanvasCanUndo = s.CanvasCanUndo.Peek()
+	}
+	if s.CanvasWidth != nil {
+		snap.CanvasWidth = s.CanvasWidth.Peek()
+	}
+	s.canvasMu.Lock()
+	canvasRT := s.canvasRT
+	if len(s.canvasState) > 0 {
+		snap.CanvasState = maps.Clone(s.canvasState)
+	}
+	s.canvasMu.Unlock()
+	if canvasRT != nil {
+		rtSnap := canvasRT.ExportRuntimeSnapshot()
+		snap.CanvasRuntime = &rtSnap
+	}
+
+	s.mu.RLock()
+	rows := slices.Clone(s.rows)
+	var pendingCopy map[string]map[int]openui.RuntimeSnapshot
+	if len(s.pendingInlineOpenUI) > 0 {
+		pendingCopy = make(map[string]map[int]openui.RuntimeSnapshot, len(s.pendingInlineOpenUI))
+		for rowID, slots := range s.pendingInlineOpenUI {
+			pendingCopy[rowID] = maps.Clone(slots)
+		}
+	}
+	s.mu.RUnlock()
+
+	inline := make(map[string]map[int]openui.RuntimeSnapshot)
+	for rowID, slots := range pendingCopy {
+		if len(slots) > 0 {
+			inline[rowID] = slots
+		}
+	}
+	for _, r := range rows {
+		if r == nil || r.ID == "" {
+			continue
+		}
+		r.openuiMu.Lock()
+		if len(r.openuiRT) > 0 {
+			slotMap := make(map[int]openui.RuntimeSnapshot, len(r.openuiRT))
+			for slot, rt := range r.openuiRT {
+				if rt != nil {
+					slotMap[slot] = rt.ExportRuntimeSnapshot()
+				}
+			}
+			if len(slotMap) > 0 {
+				inline[r.ID] = slotMap
+			}
+		}
+		r.openuiMu.Unlock()
+	}
+	if len(inline) > 0 {
+		snap.InlineOpenUI = inline
+	}
+	return snap
+}
+
+// ApplySessionSnapshot restores transient composer, scroll, folding, Canvas, and OpenUI state onto s.
+func (s *SessionState) ApplySessionSnapshot(snap SessionHandoffSnapshot) {
+	if s == nil {
+		return
+	}
+	if s.Draft != nil {
+		s.Draft.Set(snap.DraftText)
+	}
+	if s.Attachments != nil {
+		if len(snap.Attachments) > 0 {
+			atts := make([]Attachment, len(snap.Attachments))
+			for i, a := range snap.Attachments {
+				atts[i] = Attachment{
+					ID:        a.ID,
+					Name:      a.Name,
+					Path:      a.Path,
+					MimeType:  a.MimeType,
+					SizeBytes: a.SizeBytes,
+					RawPNG:    slices.Clone(a.RawPNG),
+				}
+			}
+			s.Attachments.Set(atts)
+		} else {
+			s.Attachments.Set(nil)
+		}
+	}
+	if s.ReplyTarget != nil {
+		if snap.ReplyTarget != nil {
+			cp := *snap.ReplyTarget
+			s.ReplyTarget.Set(&cp)
+		} else {
+			s.ReplyTarget.Set(nil)
+		}
+	}
+	if s.SelectionQuote != nil {
+		if snap.SelectionQuote != nil {
+			cp := *snap.SelectionQuote
+			s.SelectionQuote.Set(&cp)
+		} else {
+			s.SelectionQuote.Set(nil)
+		}
+	}
+	if s.History != nil && len(snap.History) > 0 {
+		s.History.Restore(snap.History)
+	}
+	if s.FollowingEnd != nil {
+		s.FollowingEnd.Set(snap.FollowingEnd)
+	}
+	if s.Scroll != nil && !snap.FollowingEnd && snap.ScrollY > 0 {
+		s.Scroll.ScrollTo(0, snap.ScrollY)
+	}
+	if s.ActiveOutlineID != nil && snap.AnchorRowID != "" {
+		s.ActiveOutlineID.Set(snap.AnchorRowID)
+	}
+	if s.UnreadAnchorRowID != nil {
+		s.UnreadAnchorRowID.Set(snap.UnreadAnchorRowID)
+	}
+	if s.ExpandedTurns != nil {
+		for _, k := range snap.ExpandedTurns {
+			s.ExpandedTurns.Add(k)
+		}
+	}
+	if s.ExpandedToolRuns != nil {
+		for _, k := range snap.ExpandedToolRuns {
+			s.ExpandedToolRuns.Add(k)
+		}
+	}
+	for k, open := range snap.ManualDisclosures {
+		s.SetDisclosureOpenManual(k, open)
+	}
+	for _, k := range snap.ManualToolRuns {
+		s.markToolRunManual(k)
+	}
+	for k, wrapped := range snap.CodeWrap {
+		s.CodeWrapSignal(k).Set(wrapped)
+	}
+	if s.ActiveSubagentID != nil {
+		s.ActiveSubagentID.Set(snap.ActiveSubagentID)
+	}
+	if s.SelectedSidebarSubagent != nil {
+		s.SelectedSidebarSubagent.Set(snap.SelectedSidebarSubagent)
+	}
+	if s.Find != nil {
+		if s.Find.Query != nil {
+			s.Find.Query.Set(snap.FindQuery)
+		}
+		if s.Find.Open != nil {
+			s.Find.Open.Set(snap.FindOpen)
+		}
+	}
+	if s.AgentID != nil && snap.AgentID != "" {
+		s.AgentID.Set(snap.AgentID)
+	}
+	if s.AgentLabel != nil && snap.AgentLabel != "" {
+		s.AgentLabel.Set(snap.AgentLabel)
+	}
+	if s.ModelID != nil && snap.ModelID != "" {
+		s.ModelID.Set(snap.ModelID)
+	}
+	if s.ModelLabel != nil && snap.ModelLabel != "" {
+		s.ModelLabel.Set(snap.ModelLabel)
+	}
+	if s.Effort != nil && snap.Effort != "" {
+		s.Effort.Set(snap.Effort)
+	}
+	if s.FastMode != nil {
+		s.FastMode.Set(snap.FastMode)
+	}
+	if s.PermissionMode != nil && snap.PermissionMode != "" {
+		s.PermissionMode.Set(snap.PermissionMode)
+	}
+	if s.PlanMode != nil {
+		s.PlanMode.Set(snap.PlanMode)
+	}
+	if s.ContentWidth != nil && snap.ContentWidth != "" {
+		s.ContentWidth.Set(snap.ContentWidth)
+	}
+	if s.FontScale != nil && snap.FontScale > 0 {
+		s.FontScale.Set(ClampFontScale(snap.FontScale))
+	}
+	if s.QueueFollowUps != nil {
+		s.QueueFollowUps.Set(snap.QueueFollowUps)
+	}
+
+	if s.CanvasWidth != nil && snap.CanvasWidth > 0 {
+		s.CanvasWidth.Set(ClampCanvasWidth(snap.CanvasWidth))
+	}
+	if s.CanvasID != nil {
+		s.CanvasID.Set(snap.CanvasID)
+	}
+	if s.CanvasSurfaceID != nil {
+		s.CanvasSurfaceID.Set(snap.CanvasSurfaceID)
+	}
+	if s.CanvasTitle != nil {
+		s.CanvasTitle.Set(snap.CanvasTitle)
+	}
+	if s.CanvasSource != nil {
+		s.CanvasSource.Set(snap.CanvasSource)
+	}
+	if s.CanvasRevision != nil {
+		s.CanvasRevision.Set(snap.CanvasRevision)
+	}
+	if s.CanvasBoardID != nil {
+		s.CanvasBoardID.Set(snap.CanvasBoardID)
+	}
+	if s.CanvasCanUndo != nil {
+		s.CanvasCanUndo.Set(snap.CanvasCanUndo)
+	}
+	if s.CanvasOpen != nil {
+		s.CanvasOpen.Set(snap.CanvasOpen)
+	}
+	normCanvasState := normalizeCanvasStateMap(snap.CanvasState)
+	canvasKey := strings.TrimSpace(snap.CanvasID)
+	if canvasKey == "" {
+		canvasKey = strings.TrimSpace(snap.CanvasSurfaceID)
+	}
+	s.canvasMu.Lock()
+	s.canvasState = normCanvasState
+	s.canvasMu.Unlock()
+	if len(normCanvasState) > 0 || snap.CanvasRuntime != nil {
+		rt := s.canvasRuntime(canvasKey)
+		if len(normCanvasState) > 0 {
+			s.hydrateCanvasState(rt)
+		}
+		if snap.CanvasRuntime != nil {
+			rt.ImportRuntimeSnapshot(*snap.CanvasRuntime)
+		}
+	}
+
+	if len(snap.InlineOpenUI) > 0 {
+		var immediate map[*MessageRow]map[int]openui.RuntimeSnapshot
+		s.mu.Lock()
+		for rowID, slots := range snap.InlineOpenUI {
+			if rowID == "" || len(slots) == 0 {
+				continue
+			}
+			if row := s.rowByID[rowID]; row != nil {
+				if immediate == nil {
+					immediate = make(map[*MessageRow]map[int]openui.RuntimeSnapshot)
+				}
+				immediate[row] = maps.Clone(slots)
+			} else {
+				if s.pendingInlineOpenUI == nil {
+					s.pendingInlineOpenUI = make(map[string]map[int]openui.RuntimeSnapshot)
+				}
+				s.pendingInlineOpenUI[rowID] = maps.Clone(slots)
+			}
+		}
+		s.mu.Unlock()
+		for row, slots := range immediate {
+			s.hydrateRowOpenUISnapshots(row, slots)
+		}
+	}
 }
 
 func (s *SessionState) markPatchFenceLive(rowID string, live bool) (wasLive bool) {

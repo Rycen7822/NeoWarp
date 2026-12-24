@@ -5019,3 +5019,117 @@ func TestMemoizedReactivePollingPreservesUpdatesAndBoundsToolCalls(t *testing.T)
 	}
 	assertOpenUIReactiveClean(t, tt)
 }
+
+func TestRuntimeSnapshotRoundTrip(t *testing.T) {
+	lib := DefaultNeoWarpLibrary()
+	rt1 := NewRuntime(nil)
+	rt1.SetState("$filter", "gpu")
+	rt1.SetState("$limit", 25.0)
+	rt1.SetFormField("", "draftNote", "keep me", "textarea")
+	rt1.SetFormField("deployForm", "branch", "release/v2", "input")
+	rt1.SetLivePaused(true)
+
+	getOrCreateWidgetState(rt1, "s1:tabs", func() *ui.Signal[string] { return ui.NewSignal("metrics") })
+	getOrCreateWidgetState(rt1, "s2:open", func() *ui.Signal[bool] { return ui.NewSignal(true) })
+	getOrCreateWidgetState(rt1, "s3:idx", func() *ui.Signal[int] { return ui.NewSignal(2) })
+	getOrCreateWidgetState(rt1, "s4:tbl", func() *tableWidgetState {
+		return &tableWidgetState{
+			searchSig:    ui.NewSignal("err"),
+			sortSig:      ui.NewSignal(tableSortState{col: 1, dir: -1}),
+			pageSig:      ui.NewSignal(3),
+			chartModeSig: ui.NewSignal(true),
+		}
+	})
+	getOrCreateWidgetState(rt1, "s5:timer", func() *timerWidgetState {
+		return &timerWidgetState{
+			secSig:     ui.NewSignal(45),
+			runningSig: ui.NewSignal(true),
+		}
+	})
+	getOrCreateWidgetState(rt1, "s6:card", func() *flashcardWidgetState {
+		return &flashcardWidgetState{
+			flipped:  ui.NewSignal(true),
+			showHint: ui.NewSignal(true),
+		}
+	})
+
+	snap := rt1.ExportRuntimeSnapshot()
+	raw, err := json.Marshal(snap)
+	if err != nil {
+		t.Fatalf("marshal RuntimeSnapshot: %v", err)
+	}
+	var decoded RuntimeSnapshot
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("unmarshal RuntimeSnapshot: %v", err)
+	}
+
+	var calls atomic.Int32
+	rt2 := NewRuntime(func(tool string, args map[string]any) (any, error) {
+		calls.Add(1)
+		return map[string]any{"tool": tool, "filter": args["q"]}, nil
+	})
+	rt2.ImportRuntimeSnapshot(decoded)
+	if calls.Load() != 0 {
+		t.Fatalf("ImportRuntimeSnapshot without doc should not run queries, got %d", calls.Load())
+	}
+	if !rt2.LivePaused().Peek() {
+		t.Fatal("LivePaused not restored")
+	}
+	if got := rt2.GetState("$filter"); got != "gpu" {
+		t.Fatalf("$filter = %v, want gpu", got)
+	}
+	if got := rt2.GetState("$limit"); got != 25.0 {
+		t.Fatalf("$limit = %v, want 25", got)
+	}
+	if val, ok := rt2.ExistingFormFieldValue("", "draftNote"); !ok || val != "keep me" {
+		t.Fatalf("page field draftNote = (%v, %v), want (keep me, true)", val, ok)
+	}
+	if val, ok := rt2.ExistingFormFieldValue("deployForm", "branch"); !ok || val != "release/v2" {
+		t.Fatalf("named form field branch = (%v, %v), want (release/v2, true)", val, ok)
+	}
+
+	tabSig := getOrCreateWidgetState(rt2, "s1:tabs", func() *ui.Signal[string] { return ui.NewSignal("fallback") })
+	if tabSig.Peek() != "metrics" {
+		t.Fatalf("tab widget state = %q, want metrics", tabSig.Peek())
+	}
+	openSig := getOrCreateWidgetState(rt2, "s2:open", func() *ui.Signal[bool] { return ui.NewSignal(false) })
+	if !openSig.Peek() {
+		t.Fatal("bool widget state not restored")
+	}
+	idxSig := getOrCreateWidgetState(rt2, "s3:idx", func() *ui.Signal[int] { return ui.NewSignal(0) })
+	if idxSig.Peek() != 2 {
+		t.Fatalf("int widget state = %d, want 2", idxSig.Peek())
+	}
+	tbl := getOrCreateWidgetState(rt2, "s4:tbl", func() *tableWidgetState { return &tableWidgetState{} })
+	if tbl.searchSig.Peek() != "err" || tbl.sortSig.Peek() != (tableSortState{col: 1, dir: -1}) ||
+		tbl.pageSig.Peek() != 3 || !tbl.chartModeSig.Peek() {
+		t.Fatalf("table widget state mismatch: search=%q sort=%+v page=%d chart=%v",
+			tbl.searchSig.Peek(), tbl.sortSig.Peek(), tbl.pageSig.Peek(), tbl.chartModeSig.Peek())
+	}
+	tm := getOrCreateWidgetState(rt2, "s5:timer", func() *timerWidgetState { return &timerWidgetState{} })
+	if tm.secSig.Peek() != 45 || !tm.runningSig.Peek() {
+		t.Fatalf("timer widget state mismatch: sec=%d running=%v", tm.secSig.Peek(), tm.runningSig.Peek())
+	}
+	fc := getOrCreateWidgetState(rt2, "s6:card", func() *flashcardWidgetState { return &flashcardWidgetState{} })
+	if !fc.flipped.Peek() || !fc.showHint.Peek() {
+		t.Fatalf("flashcard widget state mismatch: flipped=%v hint=%v", fc.flipped.Peek(), fc.showHint.Peek())
+	}
+
+	doc := ParseBatch(lib, `
+$filter = "default-filter"
+q = Query("metrics.list", {q: $filter}, {})
+root = Stack([TextContent($filter)])
+`)
+	rt2.SyncDocument(doc)
+	if got := rt2.GetState("$filter"); got != "gpu" {
+		t.Fatalf("SyncDocument overwrote user-touched imported $filter: got %v, want gpu", got)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("SyncDocument query calls = %d, want 1", calls.Load())
+	}
+
+	rt2.ImportRuntimeSnapshot(RuntimeSnapshot{State: map[string]any{"$filter": "cpu"}})
+	if calls.Load() != 2 {
+		t.Fatalf("ImportRuntimeSnapshot with loaded doc should re-run query on state change, got %d calls", calls.Load())
+	}
+}

@@ -234,6 +234,36 @@ func (w *Workspace) uiFontSpec() config.FontSpec {
 	return uf
 }
 
+func (w *Workspace) exportPaneInput(paneID string) (draft string, history []string) {
+	if w == nil || paneID == "" {
+		return "", nil
+	}
+	w.inputMu.Lock()
+	st := w.paneInputs[paneID]
+	w.inputMu.Unlock()
+	if st == nil {
+		return "", nil
+	}
+	if st.ed != nil && st.ed.Buffer != nil {
+		draft = st.ed.Buffer.String()
+	}
+	history = st.historySnapshot()
+	return draft, history
+}
+
+func (w *Workspace) restorePaneInput(paneID, draft string, history []string) {
+	if w == nil || paneID == "" || (draft == "" && len(history) == 0) {
+		return
+	}
+	st := w.inputStateFor(paneID)
+	for _, cmd := range history {
+		st.recordHistory(cmd)
+	}
+	if draft != "" {
+		st.setEditorText(draft)
+	}
+}
+
 func (w *Workspace) prunePaneInputs(keep map[string]struct{}) {
 	var stale []*paneInputState
 	w.inputMu.Lock()

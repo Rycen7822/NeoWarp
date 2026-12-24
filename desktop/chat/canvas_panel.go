@@ -147,6 +147,11 @@ func RenderCanvasPanel(t kit.Tokens, state *SessionState, actions ChatActions) u
 					doc := openui.ParseBatch(chatOpenUILib(), src)
 					surfaceID := "canvas:" + runtimeKey
 					if doc != nil && doc.Root != nil {
+						if ctxJSON := state.canvasContextJSON(); ctxJSON != "" {
+							doc.ContextJSON = ctxJSON
+						}
+						rt := state.canvasRuntime(runtimeKey)
+						state.hydrateCanvasState(rt)
 						state.clearOpenUINotDrawn(surfaceID)
 						var livePolicy ui.Reader[openui.LivePolicy]
 						if state.EnableOpenUI {
@@ -155,7 +160,7 @@ func RenderCanvasPanel(t kit.Tokens, state *SessionState, actions ChatActions) u
 						openui.RenderDocument(openui.RenderProps{
 							Tokens:            st,
 							Doc:               doc,
-							Runtime:           state.canvasRuntime(runtimeKey),
+							Runtime:           rt,
 							HostPaused:        canvasPaused,
 							Policy:            livePolicy,
 							OnAction:          canvasOpenUIAction(actions, runtimeKey),

@@ -2,8 +2,10 @@ package workspace
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -317,6 +319,344 @@ func (w *Workspace) RestoreAndActivate(
 	activeIdx int,
 ) ([]terminal.TabState, error) {
 	return w.mgr.RestoreAndActivate(ctx, layouts, activeIdx)
+}
+
+// ActiveTerminalSummary describes a terminal pane with active foreground work.
+type ActiveTerminalSummary struct {
+	TabID      string `json:"tab_id"`
+	PaneID     string `json:"pane_id"`
+	Title      string `json:"title"`
+	RunningCmd bool   `json:"running_cmd"`
+	ChildProcs bool   `json:"child_procs"`
+	IsSSH      bool   `json:"is_ssh"`
+}
+
+// HasActiveTerminalWork reports panes running commands (OSC 133), child processes (Job > 1), or live SSH.
+func (w *Workspace) HasActiveTerminalWork() []ActiveTerminalSummary {
+	if w == nil || w.mgr == nil {
+		return nil
+	}
+	var out []ActiveTerminalSummary
+	for _, tab := range w.mgr.Tabs() {
+		visitLeaves(tab.Root, func(leaf *terminal.PaneNode) {
+			paneID := leaf.ID
+			ps, hasPS := w.mgr.PanePrompt(paneID)
+			runningCmd := hasPS && (ps.Running || ps.Phase == session.PromptPhaseRunning)
+			sess := w.SessionForPane(paneID)
+			var childProcs, isSSH bool
+			if sess != nil && !sess.Closed() {
+				if job := sess.Job(); job != nil {
+					if cnt, err := job.ActiveProcessCount(); err == nil && cnt > 1 {
+						childProcs = true
+					}
+				}
+				if sess.Spec().SSH != nil {
+					isSSH = true
+				}
+			}
+			if !runningCmd && !childProcs && !isSSH {
+				return
+			}
+			title := strings.TrimSpace(ps.Title)
+			if title == "" {
+				title = strings.TrimSpace(tab.Title)
+			}
+			if title == "" && sess != nil && sess.Spec().SSH != nil {
+				title = strings.TrimSpace(sess.Spec().SSH.Host)
+			}
+			if title == "" {
+				title = paneID
+			}
+			out = append(out, ActiveTerminalSummary{
+				TabID:      tab.ID,
+				PaneID:     paneID,
+				Title:      title,
+				RunningCmd: runningCmd,
+				ChildProcs: childProcs,
+				IsSSH:      isSSH,
+			})
+		})
+	}
+	return out
+}
+
+// PaneHandoffState captures per-pane launch specification and Warp input draft/history.
+type PaneHandoffState struct {
+	PaneID           string              `json:"pane_id"`
+	Title            string              `json:"title,omitempty"`
+	Host             terminal.HostTarget `json:"host,omitempty"`
+	WSLDistro        string              `json:"wsl_distro,omitempty"`
+	Shell            terminal.ShellKind  `json:"shell,omitempty"`
+	CWD              string              `json:"cwd,omitempty"`
+	Command          []string            `json:"command,omitempty"`
+	SSH              *terminal.SSHSpec   `json:"ssh,omitempty"`
+	ShellIntegration bool                `json:"shell_integration,omitempty"`
+	Draft            string              `json:"draft,omitempty"`
+	History          []string            `json:"history,omitempty"`
+}
+
+// TabHandoffState captures one terminal tab's full SplitTree JSON and per-pane metadata.
+type TabHandoffState struct {
+	ID           string                      `json:"id,omitempty"`
+	Title        string                      `json:"title,omitempty"`
+	ActivePaneID string                      `json:"active_pane_id,omitempty"`
+	SplitTree    json.RawMessage             `json:"split_tree,omitempty"`
+	Panes        map[string]PaneHandoffState `json:"panes,omitempty"`
+}
+
+// WorkspaceHandoffState captures the full terminal workspace layout and Warp input states for hot swap.
+type WorkspaceHandoffState struct {
+	ActiveTabIndex int               `json:"active_tab_index"`
+	ActiveTabID    string            `json:"active_tab_id,omitempty"`
+	InputMode      config.InputMode  `json:"input_mode,omitempty"`
+	Tabs           []TabHandoffState `json:"tabs,omitempty"`
+}
+
+// ExportHandoffState exports all tabs, SplitTree topologies, per-pane launch specs, and Warp input drafts/history.
+func (w *Workspace) ExportHandoffState() WorkspaceHandoffState {
+	if w == nil || w.mgr == nil {
+		return WorkspaceHandoffState{}
+	}
+	tabs := w.mgr.Tabs()
+	activeTabID := w.mgr.ActiveTabID()
+	out := WorkspaceHandoffState{
+		ActiveTabIndex: -1,
+		ActiveTabID:    activeTabID,
+		InputMode:      w.InputMode(),
+		Tabs:           make([]TabHandoffState, 0, len(tabs)),
+	}
+	for i, tab := range tabs {
+		if tab.ID == activeTabID {
+			out.ActiveTabIndex = i
+		}
+		ts := TabHandoffState{
+			ID:           tab.ID,
+			Title:        tab.Title,
+			ActivePaneID: tab.ActivePaneID,
+			Panes:        make(map[string]PaneHandoffState),
+		}
+		if tree, err := session.NewSplitTreeFromRoot(tab.Root, tab.ActivePaneID); err == nil && !tree.IsEmpty() {
+			if raw, err := tree.MarshalJSON(); err == nil {
+				ts.SplitTree = raw
+			}
+		}
+		visitLeaves(tab.Root, func(leaf *terminal.PaneNode) {
+			spec, _ := w.mgr.PaneLaunchSpec(leaf.ID)
+			ps, _ := w.mgr.PanePrompt(leaf.ID)
+			cwd := w.livePaneCWD(leaf.ID)
+			if cwd == "" {
+				cwd = spec.CWD
+			}
+			draft, hist := w.exportPaneInput(leaf.ID)
+			var sshCopy *terminal.SSHSpec
+			if spec.SSH != nil {
+				cp := *spec.SSH
+				cp.ExtraArgs = slices.Clone(spec.SSH.ExtraArgs)
+				sshCopy = &cp
+			}
+			ts.Panes[leaf.ID] = PaneHandoffState{
+				PaneID:           leaf.ID,
+				Title:            ps.Title,
+				Host:             spec.Host,
+				WSLDistro:        spec.WSLDistro,
+				Shell:            spec.Shell,
+				CWD:              cwd,
+				Command:          slices.Clone(spec.Command),
+				SSH:              sshCopy,
+				ShellIntegration: spec.ShellIntegration,
+				Draft:            draft,
+				History:          hist,
+			}
+		})
+		out.Tabs = append(out.Tabs, ts)
+	}
+	return out
+}
+
+// RestoreHandoffState rebuilds all tabs, SplitTree topologies, per-pane launch specs, and Warp inputs.
+func (w *Workspace) RestoreHandoffState(state WorkspaceHandoffState) error {
+	if w == nil || w.mgr == nil {
+		return nil
+	}
+	if state.InputMode.Valid() {
+		w.inputMode.Set(state.InputMode)
+	}
+	if len(state.Tabs) == 0 {
+		return nil
+	}
+	if len(w.mgr.Tabs()) > 0 {
+		w.prunePaneInputs(nil)
+		w.prunePaneCovers(nil)
+		_ = w.mgr.CloseAll()
+	}
+
+	type restoredTab struct {
+		origID       string
+		liveTabID    string
+		activePaneID string
+	}
+	restored := make([]restoredTab, 0, len(state.Tabs))
+
+	for _, tabSnap := range state.Tabs {
+		var tree session.SplitTree
+		if len(tabSnap.SplitTree) > 0 {
+			if err := json.Unmarshal(tabSnap.SplitTree, &tree); err != nil {
+				return fmt.Errorf("workspace: unmarshal split tree for tab %q: %w", tabSnap.ID, err)
+			}
+		}
+		root := tree.Root()
+		if root == nil {
+			var fallback PaneHandoffState
+			for _, ps := range tabSnap.Panes {
+				fallback = ps
+				break
+			}
+			spec := launchSpecFromPaneHandoff(fallback)
+			created, err := w.mgr.OpenBackgroundTab(spec, tabSnap.Title)
+			if err != nil {
+				return err
+			}
+			w.restorePaneInput(created.ActivePaneID, fallback.Draft, fallback.History)
+			restored = append(restored, restoredTab{
+				origID:       tabSnap.ID,
+				liveTabID:    created.ID,
+				activePaneID: created.ActivePaneID,
+			})
+			continue
+		}
+
+		firstOrig := leftmostLeafNode(root)
+		firstState := tabSnap.Panes[firstOrig.ID]
+		created, err := w.mgr.OpenBackgroundTab(launchSpecFromPaneHandoff(firstState), tabSnap.Title)
+		if err != nil {
+			return err
+		}
+		origToLive := make(map[string]string, len(tabSnap.Panes))
+		if err := w.replaySplitSubtree(root, created.ActivePaneID, tabSnap.Panes, origToLive); err != nil {
+			return err
+		}
+		for origID, liveID := range origToLive {
+			if ps, ok := tabSnap.Panes[origID]; ok {
+				w.restorePaneInput(liveID, ps.Draft, ps.History)
+			}
+		}
+		origActive := tabSnap.ActivePaneID
+		if origActive == "" {
+			origActive = tree.ActivePaneID()
+		}
+		liveActive := origToLive[origActive]
+		if liveActive == "" {
+			liveActive = created.ActivePaneID
+		}
+		restored = append(restored, restoredTab{
+			origID:       tabSnap.ID,
+			liveTabID:    created.ID,
+			activePaneID: liveActive,
+		})
+	}
+
+	if len(restored) == 0 {
+		return nil
+	}
+	targetIdx := -1
+	if state.ActiveTabID != "" {
+		for i, rt := range restored {
+			if rt.origID == state.ActiveTabID {
+				targetIdx = i
+				break
+			}
+		}
+	}
+	if targetIdx < 0 {
+		if state.ActiveTabIndex >= 0 && state.ActiveTabIndex < len(restored) {
+			targetIdx = state.ActiveTabIndex
+		} else {
+			targetIdx = 0
+		}
+	}
+	active := restored[targetIdx]
+	if err := w.mgr.SelectTabContext(context.Background(), active.liveTabID); err != nil {
+		return err
+	}
+	if active.activePaneID != "" {
+		if err := w.mgr.FocusPane(active.activePaneID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (w *Workspace) replaySplitSubtree(
+	origNode *terminal.PaneNode,
+	targetLivePaneID string,
+	panes map[string]PaneHandoffState,
+	origToLive map[string]string,
+) error {
+	if origNode == nil {
+		return nil
+	}
+	if origNode.IsLeaf() {
+		origToLive[origNode.ID] = targetLivePaneID
+		return nil
+	}
+	secondFirst := leftmostLeafNode(origNode.Second)
+	var secondSpec terminal.SessionLaunchSpec
+	if secondFirst != nil {
+		secondSpec = launchSpecFromPaneHandoff(panes[secondFirst.ID])
+	}
+	updated, err := w.mgr.SplitPane(context.Background(), targetLivePaneID, origNode.Direction, secondSpec)
+	if err != nil {
+		return err
+	}
+	splitNode := findSplitNodeWithFirstLeaf(updated.Root, targetLivePaneID)
+	if splitNode == nil || splitNode.Second == nil {
+		return fmt.Errorf("workspace: split node not found for pane %q", targetLivePaneID)
+	}
+	if err := w.ResizeSplit(splitNode.ID, origNode.Ratio); err != nil {
+		return err
+	}
+	if err := w.replaySplitSubtree(origNode.First, targetLivePaneID, panes, origToLive); err != nil {
+		return err
+	}
+	return w.replaySplitSubtree(origNode.Second, splitNode.Second.ID, panes, origToLive)
+}
+
+func launchSpecFromPaneHandoff(p PaneHandoffState) terminal.SessionLaunchSpec {
+	var sshCopy *terminal.SSHSpec
+	if p.SSH != nil {
+		cp := *p.SSH
+		cp.ExtraArgs = slices.Clone(p.SSH.ExtraArgs)
+		sshCopy = &cp
+	}
+	return terminal.SessionLaunchSpec{
+		Host:             p.Host,
+		WSLDistro:        p.WSLDistro,
+		Shell:            p.Shell,
+		CWD:              p.CWD,
+		Command:          slices.Clone(p.Command),
+		SSH:              sshCopy,
+		ShellIntegration: p.ShellIntegration,
+	}
+}
+
+func leftmostLeafNode(n *terminal.PaneNode) *terminal.PaneNode {
+	for n != nil && !n.IsLeaf() {
+		n = n.First
+	}
+	return n
+}
+
+func findSplitNodeWithFirstLeaf(n *terminal.PaneNode, leafID string) *terminal.PaneNode {
+	if n == nil || n.IsLeaf() {
+		return nil
+	}
+	if n.First != nil && n.First.IsLeaf() && n.First.ID == leafID {
+		return n
+	}
+	if found := findSplitNodeWithFirstLeaf(n.First, leafID); found != nil {
+		return found
+	}
+	return findSplitNodeWithFirstLeaf(n.Second, leafID)
 }
 
 func (w *Workspace) ExportLayout() []config.TabLayout { return w.mgr.ExportLayout() }

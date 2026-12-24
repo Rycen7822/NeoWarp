@@ -2,6 +2,7 @@ package boards
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"go/parser"
 	gotoken "go/token"
@@ -762,4 +763,104 @@ func TestBoardFeedStatusAndVisibilityLease(t *testing.T) {
 		t.Fatalf("expected visibility false when dock closed, got %v", visEvents)
 	}
 	assertBoardsReactiveClean(t, tt)
+}
+
+func TestDockStateHoistedSnapshotAndLeaseReacquire(t *testing.T) {
+	toks := testBoardTokens(config.LocaleEN)
+	openSig := ui.NewSignal(true)
+	boardsSig := ui.NewSignalFunc([]bothome.BoardRecord{
+		{
+			ID:           "b-live",
+			Title:        "Live Board",
+			Revision:     1,
+			OpenUISource: `$filter = "all"` + "\n" + `root = Stack([TextContent($filter)])`,
+			Feeds:        []bothome.FeedSpec{{ID: "feed-1"}},
+		},
+		{
+			ID:           "b-collapsed",
+			Title:        "Collapsed Board",
+			Revision:     1,
+			Collapsed:    true,
+			OpenUISource: `$filter = "none"` + "\n" + `root = Stack([TextContent($filter)])`,
+			Feeds:        []bothome.FeedSpec{{ID: "feed-2"}},
+		},
+	}, nil)
+
+	var acquired []string
+	ds1 := NewDockState()
+	tt1 := ui.NewTester(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			RenderBoardDock(BoardDockProps{
+				Tokens: toks,
+				State:  ds1,
+				Open:   openSig,
+				Boards: boardsSig,
+				OnBoardVisibleChange: func(board bothome.BoardRecord, visible bool) {
+					if visible {
+						acquired = append(acquired, board.ID)
+					}
+				},
+			})
+		})
+	}, 960, 720)
+	defer tt1.Close()
+	tt1.Frame()
+
+	ds1.viewMode.Set(boardViewFocused)
+	ds1.activeBoardID.Set("b-live")
+	tt1.Frame()
+	if entry := ds1.runtimes["b-live"]; entry == nil || entry.rt == nil {
+		t.Fatal("expected hoisted runtime for b-live")
+	} else {
+		entry.rt.SetState("$filter", "errors-only")
+	}
+
+	acquired = nil
+	ds1.ReacquireVisibleFeedLeases()
+	if !slices.Equal(acquired, []string{"b-live"}) {
+		t.Fatalf("ReacquireVisibleFeedLeases = %v, want [b-live]", acquired)
+	}
+
+	openSig.Set(false)
+	acquired = nil
+	ds1.ReacquireVisibleFeedLeases()
+	if len(acquired) != 0 {
+		t.Fatalf("closed dock should not reacquire leases, got %v", acquired)
+	}
+	openSig.Set(true)
+
+	snap := ds1.ExportSnapshot()
+	raw, err := json.Marshal(snap)
+	if err != nil {
+		t.Fatalf("marshal DockSnapshot: %v", err)
+	}
+	var decoded DockSnapshot
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("unmarshal DockSnapshot: %v", err)
+	}
+
+	ds2 := NewDockState()
+	ds2.ImportSnapshot(decoded)
+
+	tt2 := ui.NewTester(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			RenderBoardDock(BoardDockProps{
+				Tokens: toks,
+				State:  ds2,
+				Open:   openSig,
+				Boards: boardsSig,
+			})
+		})
+	}, 960, 720)
+	defer tt2.Close()
+	tt2.Frame()
+
+	if ds2.viewMode.Peek() != boardViewFocused || ds2.activeBoardID.Peek() != "b-live" {
+		t.Fatalf("restored dock view state = (%q, %q), want (focused, b-live)", ds2.viewMode.Peek(), ds2.activeBoardID.Peek())
+	}
+	if !tt2.HasText("errors-only") {
+		t.Fatalf("restored board runtime $filter not rendered, texts=%v", tt2.Texts())
+	}
+	assertBoardsReactiveClean(t, tt1)
+	assertBoardsReactiveClean(t, tt2)
 }

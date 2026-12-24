@@ -945,3 +945,209 @@ func TestSQLiteQueryROGlobMetricsAndGPUStats(t *testing.T) {
 		t.Fatalf("stopped wsl gpu.stats expected ErrWSLDistroStopped, got %v", err)
 	}
 }
+
+func TestRegistrySnapshotRoundTripAndCaps(t *testing.T) {
+	now := time.Date(2026, 4, 10, 12, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "train.log")
+	if err := os.WriteFile(logPath, []byte("step=1 loss=1.5\nstep=2 loss=1.2\n"), 0o644); err != nil {
+		t.Fatalf("write log: %v", err)
+	}
+
+	reg1 := NewRegistry(Options{
+		Policy: Policy{DefaultMaxPoints: 5, IdleSlowdownSec: 30},
+		Now:    clock,
+	})
+	defer reg1.Close()
+
+	res1, err := reg1.Execute(context.Background(), "stream.parse", map[string]any{
+		"source":        "file",
+		"path":          logPath,
+		"format":        "kv",
+		"alert_pattern": "ERROR",
+	}, nil)
+	if err != nil {
+		t.Fatalf("stream.parse file 1: %v", err)
+	}
+	if got := res1.(map[string]any)["matched_points"]; got != 2.0 {
+		t.Fatalf("matched_points = %v, want 2", got)
+	}
+
+	term := &stubTerminalReader{
+		order: []string{"p1"},
+		panes: map[string]stubPane{
+			"p1": {
+				info: TerminalPaneInfo{PaneID: "p1", Title: "train", Running: true, Active: true},
+				text: "step=1 acc=0.5\nstep=2 acc=0.7\n",
+			},
+		},
+	}
+	if _, err := reg1.Execute(context.Background(), "stream.parse", map[string]any{
+		"source":  "terminal",
+		"pane_id": "p1",
+		"format":  "kv",
+	}, term); err != nil {
+		t.Fatalf("stream.parse term 1: %v", err)
+	}
+
+	procEntry := newProcessTracker()
+	procEntry.lastPID = 4242
+	procEntry.lastNam = "worker"
+	procEntry.prevCPU[4242] = cpuPrevSample{cpuTime: 250 * time.Millisecond, at: now}
+	for i := range 12 {
+		procEntry.appendHistory(procHistoryPoint{
+			label:  fmt.Sprintf("00:00:%02d", i),
+			cpuPct: float64(i),
+			rssMB:  128.5,
+		})
+	}
+	if _, _, err := reg1.insertEntry("proc|4242|worker|false", &cachedEntry{proc: procEntry}); err != nil {
+		t.Fatalf("insert proc: %v", err)
+	}
+
+	httpSB := newSeriesBuffer("__ts", nil, "", nil)
+	for i := range 15 {
+		httpSB.AddPoint(map[string]any{"__ts": fmt.Sprintf("t%d", i), "qps": float64(i * 10)}, now.Add(time.Duration(i)*time.Second))
+	}
+	for i := range 140 {
+		httpSB.AppendTail([]string{fmt.Sprintf("tail-%d", i)})
+	}
+	for i := range 70 {
+		httpSB.AddAlert(i+1, fmt.Sprintf("ERROR %d", i))
+	}
+	if _, _, err := reg1.insertEntry("http\x00http://127.0.0.1:9000\x00json\x00", &cachedEntry{httpSeries: httpSB}); err != nil {
+		t.Fatalf("insert http: %v", err)
+	}
+
+	for i := range 40 {
+		now = now.Add(time.Millisecond)
+		sb := newSeriesBuffer("step", nil, "", nil)
+		sb.AddPoint(map[string]any{"step": float64(i), "v": float64(i)}, now)
+		if _, _, err := reg1.insertEntry(fmt.Sprintf("http\x00extra-%02d", i), &cachedEntry{httpSeries: sb}); err != nil {
+			t.Fatalf("insert extra %d: %v", i, err)
+		}
+	}
+
+	snap := reg1.ExportSnapshot()
+	if len(snap.Entries) != maxCachedEntries {
+		t.Fatalf("exported entries = %d, want cap %d", len(snap.Entries), maxCachedEntries)
+	}
+
+	raw, err := json.Marshal(snap)
+	if err != nil {
+		t.Fatalf("marshal snapshot: %v", err)
+	}
+	var decoded RegistrySnapshot
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("unmarshal snapshot: %v", err)
+	}
+
+	regCap := NewRegistry(Options{
+		Policy: Policy{DefaultMaxPoints: 5, IdleSlowdownSec: 30},
+		Now:    clock,
+	})
+	defer regCap.Close()
+	regCap.ImportSnapshot(decoded)
+	regCap.mu.Lock()
+	gotCount := len(regCap.entries)
+	regCap.mu.Unlock()
+	if gotCount != maxCachedEntries {
+		t.Fatalf("imported entries = %d, want %d", gotCount, maxCachedEntries)
+	}
+
+	regClean := NewRegistry(Options{
+		Policy: Policy{DefaultMaxPoints: 5, IdleSlowdownSec: 30},
+		Now:    clock,
+	})
+	defer regClean.Close()
+
+	regSmall := NewRegistry(Options{
+		Policy: Policy{DefaultMaxPoints: 5, IdleSlowdownSec: 30},
+		Now:    clock,
+	})
+	defer regSmall.Close()
+	if _, err := regSmall.Execute(context.Background(), "stream.parse", map[string]any{
+		"source":        "file",
+		"path":          logPath,
+		"format":        "kv",
+		"alert_pattern": "ERROR",
+	}, nil); err != nil {
+		t.Fatalf("regSmall file: %v", err)
+	}
+	if _, err := regSmall.Execute(context.Background(), "stream.parse", map[string]any{
+		"source":  "terminal",
+		"pane_id": "p1",
+		"format":  "kv",
+	}, term); err != nil {
+		t.Fatalf("regSmall term: %v", err)
+	}
+	_, _, _ = regSmall.insertEntry("proc|4242|worker|false", &cachedEntry{proc: procEntry})
+	_, _, _ = regSmall.insertEntry("http\x00http://127.0.0.1:9000\x00json\x00", &cachedEntry{httpSeries: httpSB})
+
+	smallSnap := regSmall.ExportSnapshot()
+	smallRaw, err := json.Marshal(smallSnap)
+	if err != nil {
+		t.Fatalf("marshal smallSnap: %v", err)
+	}
+	var smallDecoded RegistrySnapshot
+	if err := json.Unmarshal(smallRaw, &smallDecoded); err != nil {
+		t.Fatalf("unmarshal smallSnap: %v", err)
+	}
+	for _, ent := range smallDecoded.Entries {
+		if ent.HTTPSeries != nil {
+			if len(ent.HTTPSeries.Points) != 5 {
+				t.Fatalf("http points = %d, want 5", len(ent.HTTPSeries.Points))
+			}
+			if len(ent.HTTPSeries.Tail) != maxTailCapacity {
+				t.Fatalf("http tail = %d, want %d", len(ent.HTTPSeries.Tail), maxTailCapacity)
+			}
+			if len(ent.HTTPSeries.Alerts) != maxAlertsRetained {
+				t.Fatalf("http alerts = %d, want %d", len(ent.HTTPSeries.Alerts), maxAlertsRetained)
+			}
+		}
+		if ent.Proc != nil && len(ent.Proc.History) != 5 {
+			t.Fatalf("proc history = %d, want 5", len(ent.Proc.History))
+		}
+	}
+
+	regClean.ImportSnapshot(smallDecoded)
+
+	f, err := os.OpenFile(logPath, os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Fatalf("open append: %v", err)
+	}
+	_, _ = f.WriteString("step=3 loss=0.9\n")
+	_ = f.Close()
+
+	res2, err := regClean.Execute(context.Background(), "stream.parse", map[string]any{
+		"source":        "file",
+		"path":          logPath,
+		"format":        "kv",
+		"alert_pattern": "ERROR",
+	}, nil)
+	if err != nil {
+		t.Fatalf("stream.parse file 2: %v", err)
+	}
+	m2 := res2.(map[string]any)
+	if m2["matched_points"] != 3.0 {
+		t.Fatalf("post-import file matched_points = %v, want 3", m2["matched_points"])
+	}
+
+	term.panes["p1"] = stubPane{
+		info: term.panes["p1"].info,
+		text: "step=1 acc=0.5\nstep=2 acc=0.7\nstep=3 acc=0.85\n",
+	}
+	tres2, err := regClean.Execute(context.Background(), "stream.parse", map[string]any{
+		"source":  "terminal",
+		"pane_id": "p1",
+		"format":  "kv",
+	}, term)
+	if err != nil {
+		t.Fatalf("stream.parse term 2: %v", err)
+	}
+	if tres2.(map[string]any)["matched_points"] != 3.0 {
+		t.Fatalf("post-import term matched_points = %v, want 3", tres2.(map[string]any)["matched_points"])
+	}
+}

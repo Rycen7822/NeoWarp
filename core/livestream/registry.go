@@ -78,11 +78,14 @@ type cachedEntry struct {
 }
 
 type streamState struct {
-	parser     *lineParser
-	series     *seriesBuffer
-	fileTailer *fileTailer
-	termTailer *TerminalTailer
-	lastDataAt time.Time
+	format       string
+	pattern      string
+	alertPattern string
+	parser       *lineParser
+	series       *seriesBuffer
+	fileTailer   *fileTailer
+	termTailer   *TerminalTailer
+	lastDataAt   time.Time
 }
 
 // NewRegistry creates a Registry using opts.
@@ -403,8 +406,11 @@ func (r *Registry) executeStreamParse(
 		return nil, err
 	}
 	st := &streamState{
-		parser: lp,
-		series: newSeriesBuffer(xField, fields, progCurrent, progTotal),
+		format:       format,
+		pattern:      pattern,
+		alertPattern: alertPattern,
+		parser:       lp,
+		series:       newSeriesBuffer(xField, fields, progCurrent, progTotal),
 	}
 	now := r.now()
 	var initialSnap map[string]any

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -2127,5 +2128,190 @@ func TestWarpInputCompletionSwitcherHighlightRegressions(t *testing.T) {
 	}
 	if kindAt("git") != editor.TokenFunction || kindAt("status") != editor.TokenProperty {
 		t.Fatalf("quoted env assign highlight: git=%v status=%v", kindAt("git"), kindAt("status"))
+	}
+}
+
+func TestHasActiveTerminalWorkGuard(t *testing.T) {
+	loadGhostty(t)
+	w := New(Config{ConnFactory: pipeConnFactory})
+	defer func() { _ = w.Close() }()
+
+	tab1, err := w.OpenTabWithTitle(context.Background(), terminal.SessionLaunchSpec{
+		Host:  terminal.HostLocal,
+		Shell: terminal.ShellPwsh,
+		CWD:   "D:/proj",
+	}, "local-idle")
+	if err != nil {
+		t.Fatalf("OpenTab local: %v", err)
+	}
+	if _, err := w.OpenBackgroundTab(terminal.SessionLaunchSpec{
+		Host: terminal.HostLocal,
+		SSH:  &terminal.SSHSpec{Host: "dormant.example.com"},
+	}, "dormant-ssh"); err != nil {
+		t.Fatalf("OpenBackgroundTab ssh: %v", err)
+	}
+	if got := w.HasActiveTerminalWork(); len(got) != 0 {
+		t.Fatalf("idle local + dormant ssh should have no active work, got %+v", got)
+	}
+
+	w.HandleOSC133(tab1.ActivePaneID, terminal.OSC133Event{Kind: terminal.OSC133CommandExecuted})
+	got := w.HasActiveTerminalWork()
+	if len(got) != 1 || got[0].PaneID != tab1.ActivePaneID || !got[0].RunningCmd || got[0].IsSSH {
+		t.Fatalf("OSC133 running active work = %+v", got)
+	}
+
+	exitZero := 0
+	w.HandleOSC133(tab1.ActivePaneID, terminal.OSC133Event{Kind: terminal.OSC133CommandFinished, ExitCode: &exitZero})
+	if got := w.HasActiveTerminalWork(); len(got) != 0 {
+		t.Fatalf("after command finished expected empty active work, got %+v", got)
+	}
+
+	sshTab, err := w.OpenTabWithTitle(context.Background(), terminal.SessionLaunchSpec{
+		Host: terminal.HostLocal,
+		SSH:  &terminal.SSHSpec{Host: "prod.example.com", User: "ops", Port: 2222},
+	}, "prod-ssh")
+	if err != nil {
+		t.Fatalf("OpenTab ssh: %v", err)
+	}
+	got = w.HasActiveTerminalWork()
+	if len(got) != 1 || got[0].PaneID != sshTab.ActivePaneID || !got[0].IsSSH || got[0].Title != "prod-ssh" {
+		t.Fatalf("live ssh active work = %+v", got)
+	}
+}
+
+func TestWorkspaceHandoffStateSplitTreeSSHWarpRoundTrip(t *testing.T) {
+	loadGhostty(t)
+	w1 := New(Config{ConnFactory: pipeConnFactory})
+	defer func() { _ = w1.Close() }()
+
+	tab1, err := w1.OpenTabWithTitle(context.Background(), terminal.SessionLaunchSpec{
+		Host:             terminal.HostLocal,
+		Shell:            terminal.ShellPwsh,
+		CWD:              "D:/repo/a",
+		ShellIntegration: true,
+	}, "Dev Split")
+	if err != nil {
+		t.Fatalf("OpenTab 1: %v", err)
+	}
+	paneA := tab1.ActivePaneID
+
+	tab1, err = w1.SplitPane(context.Background(), paneA, terminal.SplitHorizontal, terminal.SessionLaunchSpec{
+		Host:      terminal.HostWSL,
+		WSLDistro: "Ubuntu",
+		Shell:     terminal.ShellBash,
+		CWD:       "/home/dev/work",
+	})
+	if err != nil {
+		t.Fatalf("SplitPane H: %v", err)
+	}
+	paneB := tab1.ActivePaneID
+	splitH := tab1.Root.ID
+	if err := w1.ResizeSplit(splitH, 0.35); err != nil {
+		t.Fatalf("ResizeSplit H: %v", err)
+	}
+
+	tab1, err = w1.SplitPane(context.Background(), paneB, terminal.SplitVertical, terminal.SessionLaunchSpec{
+		Host: terminal.HostLocal,
+		SSH: &terminal.SSHSpec{
+			Host:      "prod.example.com",
+			User:      "deploy",
+			Port:      2222,
+			RemoteDir: "/srv/app",
+			ExtraArgs: []string{"-A"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("SplitPane V: %v", err)
+	}
+	paneC := tab1.ActivePaneID
+	splitV := tab1.Root.Second.ID
+	if err := w1.ResizeSplit(splitV, 0.72); err != nil {
+		t.Fatalf("ResizeSplit V: %v", err)
+	}
+
+	if err := w1.FocusPane(paneB); err != nil {
+		t.Fatalf("FocusPane B: %v", err)
+	}
+	w1.restorePaneInput(paneB, "git status --short", []string{"ls -la", "go test ./..."})
+	w1.restorePaneInput(paneC, "htop", []string{"uptime"})
+
+	if _, err := w1.OpenBackgroundTab(terminal.SessionLaunchSpec{
+		Host:      terminal.HostWSL,
+		WSLDistro: "Debian",
+		Shell:     terminal.ShellZsh,
+		CWD:       "/var/log",
+	}, "Logs Dormant"); err != nil {
+		t.Fatalf("OpenBackgroundTab: %v", err)
+	}
+
+	exported := w1.ExportHandoffState()
+	raw, err := json.Marshal(exported)
+	if err != nil {
+		t.Fatalf("marshal WorkspaceHandoffState: %v", err)
+	}
+	var decoded WorkspaceHandoffState
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("unmarshal WorkspaceHandoffState: %v", err)
+	}
+
+	w2 := New(Config{ConnFactory: pipeConnFactory})
+	defer func() { _ = w2.Close() }()
+	if err := w2.RestoreHandoffState(decoded); err != nil {
+		t.Fatalf("RestoreHandoffState: %v", err)
+	}
+
+	tabs := w2.Tabs()
+	if len(tabs) != 2 {
+		t.Fatalf("restored tabs = %d, want 2", len(tabs))
+	}
+	if w2.CreatedTerminalCount() != 3 {
+		t.Fatalf("CreatedTerminalCount = %d, want 3 (tab 2 must stay dormant)", w2.CreatedTerminalCount())
+	}
+	if !w2.Manager().IsTabDormant(tabs[1].ID) {
+		t.Fatal("tab 2 should remain dormant after RestoreHandoffState")
+	}
+
+	rtab := tabs[0]
+	if rtab.Title != "Dev Split" || w2.ActiveTabID() != rtab.ID {
+		t.Fatalf("active tab mismatch: title=%q active=%q", rtab.Title, w2.ActiveTabID())
+	}
+	if rtab.Root == nil || rtab.Root.Direction != terminal.SplitHorizontal || rtab.Root.Ratio != 0.35 {
+		t.Fatalf("root split mismatch: %+v", rtab.Root)
+	}
+	if rtab.Root.First == nil || !rtab.Root.First.IsLeaf() {
+		t.Fatalf("expected leaf on root.First: %+v", rtab.Root.First)
+	}
+	rightSplit := rtab.Root.Second
+	if rightSplit == nil || rightSplit.Direction != terminal.SplitVertical || rightSplit.Ratio != 0.72 {
+		t.Fatalf("right split mismatch: %+v", rightSplit)
+	}
+	newA := rtab.Root.First.ID
+	newB := rightSplit.First.ID
+	newC := rightSplit.Second.ID
+
+	if rtab.ActivePaneID != newB {
+		t.Fatalf("ActivePaneID = %q, want %q (pane B)", rtab.ActivePaneID, newB)
+	}
+	specA, okA := w2.PaneLaunchSpec(newA)
+	specB, okB := w2.PaneLaunchSpec(newB)
+	specC, okC := w2.PaneLaunchSpec(newC)
+	if !okA || specA.Host != terminal.HostLocal || specA.Shell != terminal.ShellPwsh || specA.CWD != "D:/repo/a" {
+		t.Fatalf("pane A spec mismatch: ok=%v spec=%+v", okA, specA)
+	}
+	if !okB || specB.Host != terminal.HostWSL || specB.WSLDistro != "Ubuntu" || specB.Shell != terminal.ShellBash || specB.CWD != "/home/dev/work" {
+		t.Fatalf("pane B spec mismatch: ok=%v spec=%+v", okB, specB)
+	}
+	if !okC || specC.SSH == nil || specC.SSH.Host != "prod.example.com" || specC.SSH.User != "deploy" ||
+		specC.SSH.Port != 2222 || specC.SSH.RemoteDir != "/srv/app" || !reflect.DeepEqual(specC.SSH.ExtraArgs, []string{"-A"}) {
+		t.Fatalf("pane C SSH spec mismatch: ok=%v spec=%+v", okC, specC)
+	}
+
+	draftB, histB := w2.exportPaneInput(newB)
+	if draftB != "git status --short" || !reflect.DeepEqual(histB, []string{"ls -la", "go test ./..."}) {
+		t.Fatalf("pane B input mismatch: draft=%q hist=%v", draftB, histB)
+	}
+	draftC, histC := w2.exportPaneInput(newC)
+	if draftC != "htop" || !reflect.DeepEqual(histC, []string{"uptime"}) {
+		t.Fatalf("pane C input mismatch: draft=%q hist=%v", draftC, histC)
 	}
 }

@@ -683,6 +683,480 @@ func (rt *Runtime) FormStateSnapshot(formName string) map[string]any {
 	return out
 }
 
+// RuntimeSnapshot captures JSON-serializable interactive state for an OpenUI Runtime.
+type RuntimeSnapshot struct {
+	State        map[string]any                       `json:"state,omitempty"`
+	FormState    map[string]any                       `json:"form_state,omitempty"`
+	NamedForms   map[string]map[string]FormFieldValue `json:"named_forms,omitempty"`
+	WidgetStates map[string]any                       `json:"widget_states,omitempty"`
+	LivePaused   bool                                 `json:"live_paused,omitempty"`
+}
+
+// ExportRuntimeSnapshot exports $state signals, form fields, widget states, and pause status.
+func (rt *Runtime) ExportRuntimeSnapshot() RuntimeSnapshot {
+	if rt == nil {
+		return RuntimeSnapshot{}
+	}
+	formSnap := rt.FormStateSnapshot("")
+	rt.mu.RLock()
+	state := make(map[string]any, len(rt.signals))
+	for k, sig := range rt.signals {
+		if sig != nil {
+			state[k] = cloneSnapshotValue(sig.Peek())
+		}
+	}
+	var namedForms map[string]map[string]FormFieldValue
+	if len(rt.formFields) > 0 {
+		namedForms = make(map[string]map[string]FormFieldValue, len(rt.formFields))
+		for fn, fields := range rt.formFields {
+			if len(fields) == 0 {
+				continue
+			}
+			cp := make(map[string]FormFieldValue, len(fields))
+			for k, fv := range fields {
+				cp[k] = FormFieldValue{
+					Value:         cloneSnapshotValue(fv.Value),
+					ComponentType: fv.ComponentType,
+				}
+			}
+			namedForms[fn] = cp
+		}
+	}
+	var widgets map[string]any
+	if len(rt.widgetStates) > 0 {
+		widgets = make(map[string]any, len(rt.widgetStates))
+		for k, raw := range rt.widgetStates {
+			if encoded, ok := encodeWidgetState(raw); ok {
+				widgets[k] = encoded
+			}
+		}
+	}
+	paused := rt.livePaused != nil && rt.livePaused.Peek()
+	rt.mu.RUnlock()
+
+	var cleanFormState map[string]any
+	if len(formSnap) > 0 {
+		cleanFormState = make(map[string]any, len(formSnap))
+		for k, v := range formSnap {
+			cleanFormState[k] = cloneSnapshotValue(v)
+		}
+	}
+	if len(state) == 0 {
+		state = nil
+	}
+	if len(namedForms) == 0 {
+		namedForms = nil
+	}
+	if len(widgets) == 0 {
+		widgets = nil
+	}
+	return RuntimeSnapshot{
+		State:        state,
+		FormState:    cleanFormState,
+		NamedForms:   namedForms,
+		WidgetStates: widgets,
+		LivePaused:   paused,
+	}
+}
+
+// ImportRuntimeSnapshot restores $state signals (marking them user-touched), form fields, widget states, and pause status.
+func (rt *Runtime) ImportRuntimeSnapshot(snap RuntimeSnapshot) {
+	if rt == nil {
+		return
+	}
+	type sigUpdate struct {
+		sig *ui.Signal[any]
+		val any
+	}
+	var updates []sigUpdate
+	stateChanged := false
+
+	rt.mu.Lock()
+	for k, v := range snap.State {
+		cloned := cloneSnapshotValue(v)
+		rt.userTouched[k] = true
+		sig, exists := rt.signals[k]
+		if !exists {
+			rt.signals[k] = ui.NewSignalFunc[any](cloned, nil)
+			stateChanged = true
+			continue
+		}
+		if !reflect.DeepEqual(sig.Peek(), cloned) {
+			updates = append(updates, sigUpdate{sig: sig, val: cloned})
+			stateChanged = true
+		}
+	}
+
+	namedFieldKeys := make(map[string]bool)
+	for fn, fields := range snap.NamedForms {
+		if fn == "" || len(fields) == 0 {
+			continue
+		}
+		if rt.formFields[fn] == nil {
+			rt.formFields[fn] = make(map[string]FormFieldValue, len(fields))
+		}
+		for k, fv := range fields {
+			if strings.TrimSpace(k) == "" {
+				continue
+			}
+			ct := fv.ComponentType
+			if ct == "" {
+				ct = "input"
+			}
+			rt.formFields[fn][k] = FormFieldValue{
+				Value:         cloneSnapshotValue(fv.Value),
+				ComponentType: ct,
+			}
+			namedFieldKeys[k] = true
+		}
+	}
+
+	for k, raw := range snap.FormState {
+		if strings.TrimSpace(k) == "" || strings.HasPrefix(k, "$") {
+			continue
+		}
+		if namedFieldKeys[k] {
+			continue
+		}
+		m, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		val, hasVal := m["value"]
+		if !hasVal {
+			continue
+		}
+		ct, _ := m["componentType"].(string)
+		if ct == "" {
+			ct = "input"
+		}
+		rt.pageFields[k] = FormFieldValue{
+			Value:         cloneSnapshotValue(val),
+			ComponentType: ct,
+		}
+	}
+
+	if len(snap.WidgetStates) > 0 {
+		if rt.widgetStates == nil {
+			rt.widgetStates = make(map[string]any, len(snap.WidgetStates))
+		}
+		for k, raw := range snap.WidgetStates {
+			applyWidgetStateSnapshotLocked(rt, k, raw)
+		}
+	}
+
+	hasQueries := rt.doc != nil && !rt.doc.Streaming && len(rt.doc.Queries) > 0
+	mounted := rt.mounted
+	rt.mu.Unlock()
+
+	for _, u := range updates {
+		rt.evalSeq.Add(1)
+		if mounted {
+			u.sig.Set(u.val)
+		} else {
+			u.sig.OwnedWrite().Set(u.val)
+		}
+	}
+	if rt.livePaused != nil && rt.livePaused.Peek() != snap.LivePaused {
+		if mounted {
+			rt.livePaused.Set(snap.LivePaused)
+		} else {
+			rt.livePaused.OwnedWrite().Set(snap.LivePaused)
+		}
+	}
+	if mounted {
+		rt.bumpRevision()
+	} else {
+		rt.evalSeq.Add(1)
+		rt.rev.OwnedWrite().Set(rt.rev.Peek() + 1)
+	}
+	if stateChanged && hasQueries {
+		rt.runQueriesForInteraction()
+	}
+}
+
+func cloneSnapshotValue(v any) any {
+	switch x := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for k, val := range x {
+			out[k] = cloneSnapshotValue(val)
+		}
+		return out
+	case []any:
+		out := make([]any, len(x))
+		for i, item := range x {
+			out[i] = cloneSnapshotValue(item)
+		}
+		return out
+	case []string:
+		return slices.Clone(x)
+	case map[string]string:
+		return maps.Clone(x)
+	case map[string]float64:
+		return maps.Clone(x)
+	default:
+		return v
+	}
+}
+
+func encodeWidgetState(raw any) (any, bool) {
+	switch w := raw.(type) {
+	case *ui.Signal[string]:
+		if w == nil {
+			return nil, false
+		}
+		return map[string]any{"kind": "string", "value": w.Peek()}, true
+	case *ui.Signal[bool]:
+		if w == nil {
+			return nil, false
+		}
+		return map[string]any{"kind": "bool", "value": w.Peek()}, true
+	case *ui.Signal[int]:
+		if w == nil {
+			return nil, false
+		}
+		return map[string]any{"kind": "int", "value": w.Peek()}, true
+	case *tableWidgetState:
+		if w == nil {
+			return nil, false
+		}
+		sortSt := tableSortState{}
+		if w.sortSig != nil {
+			sortSt = w.sortSig.Peek()
+		}
+		return map[string]any{
+			"kind":       "table",
+			"search":     peekStringSig(w.searchSig),
+			"sort_col":   sortSt.col,
+			"sort_dir":   sortSt.dir,
+			"page":       peekIntSig(w.pageSig),
+			"chart_mode": peekBoolSig(w.chartModeSig),
+		}, true
+	case *editableTableWidgetState:
+		if w == nil {
+			return nil, false
+		}
+		draft := make([]any, 0, len(w.draft))
+		for _, row := range w.draft {
+			cp := make(map[string]any, len(row))
+			for k, v := range row {
+				cp[k] = v
+			}
+			draft = append(draft, cp)
+		}
+		return map[string]any{
+			"kind":          "editable_table",
+			"dirty":         w.dirty,
+			"draft":         draft,
+			"last_seed_sig": w.lastSeedSig,
+		}, true
+	case *timerWidgetState:
+		if w == nil {
+			return nil, false
+		}
+		return map[string]any{
+			"kind":    "timer",
+			"sec":     peekIntSig(w.secSig),
+			"running": peekBoolSig(w.runningSig),
+		}, true
+	case *flashcardWidgetState:
+		if w == nil {
+			return nil, false
+		}
+		return map[string]any{
+			"kind":      "flashcard",
+			"flipped":   peekBoolSig(w.flipped),
+			"show_hint": peekBoolSig(w.showHint),
+		}, true
+	case map[string]float64:
+		cp := make(map[string]any, len(w))
+		for k, v := range w {
+			cp[k] = v
+		}
+		return map[string]any{"kind": "float_map", "value": cp}, true
+	case string, bool, int, int64, float64, map[string]any, []any:
+		return cloneSnapshotValue(w), true
+	default:
+		return nil, false
+	}
+}
+
+func applyWidgetStateSnapshotLocked(rt *Runtime, key string, raw any) {
+	m, ok := raw.(map[string]any)
+	if !ok {
+		rt.widgetStates[key] = cloneSnapshotValue(raw)
+		return
+	}
+	kind, _ := m["kind"].(string)
+	switch kind {
+	case "string":
+		val, _ := m["value"].(string)
+		if existing, ok := rt.widgetStates[key].(*ui.Signal[string]); ok && existing != nil {
+			existing.Set(val)
+		} else {
+			rt.widgetStates[key] = ui.NewSignal(val)
+		}
+	case "bool":
+		val, _ := m["value"].(bool)
+		if existing, ok := rt.widgetStates[key].(*ui.Signal[bool]); ok && existing != nil {
+			existing.Set(val)
+		} else {
+			rt.widgetStates[key] = ui.NewSignal(val)
+		}
+	case "int":
+		val := snapshotInt(m["value"])
+		if existing, ok := rt.widgetStates[key].(*ui.Signal[int]); ok && existing != nil {
+			existing.Set(val)
+		} else {
+			rt.widgetStates[key] = ui.NewSignal(val)
+		}
+	case "table":
+		search, _ := m["search"].(string)
+		sortSt := tableSortState{
+			col: snapshotInt(m["sort_col"]),
+			dir: snapshotInt(m["sort_dir"]),
+		}
+		page := snapshotInt(m["page"])
+		chartMode, _ := m["chart_mode"].(bool)
+		if existing, ok := rt.widgetStates[key].(*tableWidgetState); ok && existing != nil {
+			if existing.searchSig != nil {
+				existing.searchSig.Set(search)
+			}
+			if existing.sortSig != nil {
+				existing.sortSig.Set(sortSt)
+			}
+			if existing.pageSig != nil {
+				existing.pageSig.Set(page)
+			}
+			if existing.chartModeSig != nil {
+				existing.chartModeSig.Set(chartMode)
+			}
+		} else {
+			rt.widgetStates[key] = &tableWidgetState{
+				searchSig:    ui.NewSignal(search),
+				sortSig:      ui.NewSignal(sortSt),
+				pageSig:      ui.NewSignal(page),
+				chartModeSig: ui.NewSignal(chartMode),
+			}
+		}
+	case "editable_table":
+		dirty, _ := m["dirty"].(bool)
+		lastSeed, _ := m["last_seed_sig"].(string)
+		var draft []map[string]string
+		if rawRows, ok := m["draft"].([]any); ok {
+			draft = make([]map[string]string, 0, len(rawRows))
+			for _, item := range rawRows {
+				if rowMap, ok := item.(map[string]any); ok {
+					row := make(map[string]string, len(rowMap))
+					for rk, rv := range rowMap {
+						if s, ok := rv.(string); ok {
+							row[rk] = s
+						}
+					}
+					draft = append(draft, row)
+				}
+			}
+		}
+		if existing, ok := rt.widgetStates[key].(*editableTableWidgetState); ok && existing != nil {
+			existing.dirty = dirty
+			existing.draft = draft
+			existing.lastSeedSig = lastSeed
+		} else {
+			rt.widgetStates[key] = &editableTableWidgetState{
+				dirty:       dirty,
+				draft:       draft,
+				lastSeedSig: lastSeed,
+				resetRev:    ui.NewSignal[uint64](0),
+			}
+		}
+	case "timer":
+		sec := snapshotInt(m["sec"])
+		running, _ := m["running"].(bool)
+		if existing, ok := rt.widgetStates[key].(*timerWidgetState); ok && existing != nil {
+			if existing.secSig != nil {
+				existing.secSig.Set(sec)
+			}
+			if existing.runningSig != nil {
+				existing.runningSig.Set(running)
+			}
+		} else {
+			rt.widgetStates[key] = &timerWidgetState{
+				secSig:     ui.NewSignal(sec),
+				runningSig: ui.NewSignal(running),
+			}
+		}
+	case "flashcard":
+		flipped, _ := m["flipped"].(bool)
+		showHint, _ := m["show_hint"].(bool)
+		if existing, ok := rt.widgetStates[key].(*flashcardWidgetState); ok && existing != nil {
+			if existing.flipped != nil {
+				existing.flipped.Set(flipped)
+			}
+			if existing.showHint != nil {
+				existing.showHint.Set(showHint)
+			}
+		} else {
+			rt.widgetStates[key] = &flashcardWidgetState{
+				flipped:  ui.NewSignal(flipped),
+				showHint: ui.NewSignal(showHint),
+			}
+		}
+	case "float_map":
+		out := make(map[string]float64)
+		if fm, ok := m["value"].(map[string]any); ok {
+			for fk, fv := range fm {
+				switch n := fv.(type) {
+				case float64:
+					out[fk] = n
+				case int:
+					out[fk] = float64(n)
+				}
+			}
+		}
+		rt.widgetStates[key] = out
+	default:
+		rt.widgetStates[key] = cloneSnapshotValue(raw)
+	}
+}
+
+func peekStringSig(sig *ui.Signal[string]) string {
+	if sig == nil {
+		return ""
+	}
+	return sig.Peek()
+}
+
+func peekIntSig(sig *ui.Signal[int]) int {
+	if sig == nil {
+		return 0
+	}
+	return sig.Peek()
+}
+
+func peekBoolSig(sig *ui.Signal[bool]) bool {
+	if sig == nil {
+		return false
+	}
+	return sig.Peek()
+}
+
+func snapshotInt(v any) int {
+	switch n := v.(type) {
+	case int:
+		return n
+	case int64:
+		return int(n)
+	case float64:
+		return int(n)
+	case json.Number:
+		i, _ := n.Int64()
+		return int(i)
+	default:
+		return 0
+	}
+}
+
 // ToolCalls returns recorded host tool calls, deduplicating consecutive identical calls per OpenUI 1.0.
 func (rt *Runtime) ToolCalls() []ToolCallRecord {
 	rt.mu.RLock()
@@ -737,8 +1211,15 @@ func (rt *Runtime) applyDocumentDefaults(doc *Document, skipIfSame bool) ([]pend
 			}
 		}
 	}
+	var ctxState map[string]any
+	if strings.TrimSpace(doc.ContextJSON) != "" {
+		ctxState = extractContextStateMap(doc.ContextJSON)
+	}
 	for k, def := range doc.StateDefaults {
 		rt.defaults[k] = def
+		if _, overridden := ctxState[k]; overridden {
+			continue
+		}
 		sig, exists := rt.signals[k]
 		if !exists {
 			rt.signals[k] = ui.NewSignalFunc[any](def, nil)
@@ -748,19 +1229,17 @@ func (rt *Runtime) applyDocumentDefaults(doc *Document, skipIfSame bool) ([]pend
 			updates = append(updates, pendingDefault{sig: sig, val: def})
 		}
 	}
-	if strings.TrimSpace(doc.ContextJSON) != "" {
-		for k, val := range extractContextStateMap(doc.ContextJSON) {
-			if rt.userTouched[k] {
-				continue
-			}
-			sig, exists := rt.signals[k]
-			if !exists {
-				rt.signals[k] = ui.NewSignalFunc[any](val, nil)
-				continue
-			}
-			if !reflect.DeepEqual(sig.Peek(), val) {
-				updates = append(updates, pendingDefault{sig: sig, val: val})
-			}
+	for k, val := range ctxState {
+		if rt.userTouched[k] {
+			continue
+		}
+		sig, exists := rt.signals[k]
+		if !exists {
+			rt.signals[k] = ui.NewSignalFunc[any](val, nil)
+			continue
+		}
+		if !reflect.DeepEqual(sig.Peek(), val) {
+			updates = append(updates, pendingDefault{sig: sig, val: val})
 		}
 	}
 	rt.mu.Unlock()

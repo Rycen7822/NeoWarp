@@ -49,6 +49,7 @@ func ClampBoardDockWidth(w float32) float32 {
 // BoardDockProps configures the global collapsible right-sidebar Board dock and warehouse modals.
 type BoardDockProps struct {
 	Tokens               kit.Tokens
+	State                *DockState
 	Open                 *ui.Signal[bool]
 	Width                *ui.Signal[float32]
 	Boards               *ui.Signal[[]bothome.BoardRecord]
@@ -95,6 +96,252 @@ type boardHeaderView struct {
 	feedState string
 }
 
+// DockSnapshot captures JSON-serializable Board dock UI and OpenUI runtime state.
+type DockSnapshot struct {
+	ViewMode      string                            `json:"view_mode,omitempty"`
+	ActiveBoardID string                            `json:"active_board_id,omitempty"`
+	ScrollY       float32                           `json:"scroll_y,omitempty"`
+	BoardStates   map[string]openui.RuntimeSnapshot `json:"board_states,omitempty"`
+}
+
+// DockState hoists Board dock view state and per-board OpenUI runtimes across remounts and hot swaps.
+type DockState struct {
+	mu             sync.Mutex
+	viewMode       *ui.Signal[string]
+	activeBoardID  *ui.Signal[string]
+	scroll         *ui.ScrollState
+	runtimes       map[string]*boardRuntimeEntry
+	pendingSnaps   map[string]openui.RuntimeSnapshot
+	mountSeq       uint64
+	openSig        *ui.Signal[bool]
+	boardsSig      *ui.Signal[[]bothome.BoardRecord]
+	windowPaused   ui.Reader[bool]
+	onBoardVisible func(board bothome.BoardRecord, visible bool)
+}
+
+// NewDockState creates an initialized DockState suitable for hoisting in Shell.
+func NewDockState() *DockState {
+	return &DockState{
+		viewMode:      ui.NewSignal(boardViewStacked),
+		activeBoardID: ui.NewSignal(""),
+		scroll:        ui.NewScrollState(),
+		runtimes:      make(map[string]*boardRuntimeEntry),
+		pendingSnaps:  make(map[string]openui.RuntimeSnapshot),
+	}
+}
+
+// ExportSnapshot exports dock view mode, active board, scroll position, and per-board OpenUI runtime state.
+func (d *DockState) ExportSnapshot() DockSnapshot {
+	if d == nil {
+		return DockSnapshot{}
+	}
+	snap := DockSnapshot{ViewMode: boardViewStacked}
+	if d.viewMode != nil {
+		if m := d.viewMode.Peek(); m == boardViewFocused || m == boardViewStacked {
+			snap.ViewMode = m
+		}
+	}
+	if d.activeBoardID != nil {
+		snap.ActiveBoardID = d.activeBoardID.Peek()
+	}
+	if d.scroll != nil {
+		snap.ScrollY = ui.Untrack(func() float32 { return d.scroll.Y() })
+	}
+	d.mu.Lock()
+	var states map[string]openui.RuntimeSnapshot
+	if len(d.pendingSnaps) > 0 || len(d.runtimes) > 0 {
+		states = make(map[string]openui.RuntimeSnapshot, len(d.pendingSnaps)+len(d.runtimes))
+		for id, rtSnap := range d.pendingSnaps {
+			states[id] = rtSnap
+		}
+		for id, entry := range d.runtimes {
+			if entry != nil && entry.rt != nil {
+				states[id] = entry.rt.ExportRuntimeSnapshot()
+			}
+		}
+	}
+	d.mu.Unlock()
+	if len(states) > 0 {
+		snap.BoardStates = states
+	}
+	return snap
+}
+
+// ImportSnapshot restores dock view mode, active board, scroll offset, and per-board OpenUI runtime state.
+func (d *DockState) ImportSnapshot(snap DockSnapshot) {
+	if d == nil {
+		return
+	}
+	mode := boardViewStacked
+	if snap.ViewMode == boardViewFocused {
+		mode = boardViewFocused
+	}
+	if d.viewMode != nil {
+		d.viewMode.Set(mode)
+	}
+	if d.activeBoardID != nil {
+		d.activeBoardID.Set(snap.ActiveBoardID)
+	}
+	if d.scroll != nil && snap.ScrollY > 0 {
+		d.scroll.ScrollTo(0, snap.ScrollY)
+	}
+	if len(snap.BoardStates) == 0 {
+		return
+	}
+	d.mu.Lock()
+	if d.runtimes == nil {
+		d.runtimes = make(map[string]*boardRuntimeEntry)
+	}
+	if d.pendingSnaps == nil {
+		d.pendingSnaps = make(map[string]openui.RuntimeSnapshot)
+	}
+	var toApply []struct {
+		entry *boardRuntimeEntry
+		snap  openui.RuntimeSnapshot
+	}
+	for id, rtSnap := range snap.BoardStates {
+		if id == "" {
+			continue
+		}
+		if entry := d.runtimes[id]; entry != nil && entry.rt != nil {
+			toApply = append(toApply, struct {
+				entry *boardRuntimeEntry
+				snap  openui.RuntimeSnapshot
+			}{entry: entry, snap: rtSnap})
+			delete(d.pendingSnaps, id)
+		} else {
+			d.pendingSnaps[id] = rtSnap
+		}
+	}
+	d.mu.Unlock()
+	for _, item := range toApply {
+		item.entry.rt.ImportRuntimeSnapshot(item.snap)
+		item.entry.lastState = item.entry.rt.StateSnapshot()
+	}
+}
+
+// ReacquireVisibleFeedLeases re-notifies visible non-collapsed boards with feeds to acquire daemon leases.
+func (d *DockState) ReacquireVisibleFeedLeases() {
+	if d == nil {
+		return
+	}
+	d.mu.Lock()
+	openSig := d.openSig
+	boardsSig := d.boardsSig
+	windowPaused := d.windowPaused
+	onVisible := d.onBoardVisible
+	d.mu.Unlock()
+	if onVisible == nil || boardsSig == nil {
+		return
+	}
+	if openSig != nil && !openSig.Peek() {
+		return
+	}
+	if windowPaused != nil && ui.Untrack(func() bool { return windowPaused.Get() }) {
+		return
+	}
+	boards := boardsSig.Peek()
+	if len(boards) == 0 {
+		return
+	}
+	mode := boardViewStacked
+	if d.viewMode != nil {
+		mode = d.viewMode.Peek()
+	}
+	activeID := ""
+	if d.activeBoardID != nil {
+		activeID = d.activeBoardID.Peek()
+	}
+	if mode == boardViewFocused && len(boards) > 1 {
+		targetID := effectiveActiveBoardID(boards, activeID)
+		for _, rec := range boards {
+			if rec.ID == targetID {
+				if !rec.Collapsed && len(rec.Feeds) > 0 {
+					onVisible(rec, true)
+				}
+				return
+			}
+		}
+		return
+	}
+	for _, rec := range boards {
+		if !rec.Collapsed && len(rec.Feeds) > 0 {
+			onVisible(rec, true)
+		}
+	}
+}
+
+func (d *DockState) bindMount(
+	openSig *ui.Signal[bool],
+	boardsSig *ui.Signal[[]bothome.BoardRecord],
+	windowPaused ui.Reader[bool],
+	onVisible func(board bothome.BoardRecord, visible bool),
+) uint64 {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.mountSeq++
+	d.openSig = openSig
+	d.boardsSig = boardsSig
+	d.windowPaused = windowPaused
+	d.onBoardVisible = onVisible
+	return d.mountSeq
+}
+
+func (d *DockState) releaseMount(mountID uint64, clearRuntimes bool) {
+	d.mu.Lock()
+	active := d.mountSeq == mountID
+	var rts []*openui.Runtime
+	if active || clearRuntimes {
+		for _, entry := range d.runtimes {
+			if entry != nil && entry.rt != nil {
+				rts = append(rts, entry.rt)
+			}
+		}
+		if clearRuntimes {
+			clear(d.runtimes)
+			clear(d.pendingSnaps)
+		}
+	}
+	d.mu.Unlock()
+	for _, rt := range rts {
+		rt.CancelInFlight()
+	}
+}
+
+func (d *DockState) ensureRuntime(
+	toolHandler openui.ToolHandlerCtx,
+	rec bothome.BoardRecord,
+) *boardRuntimeEntry {
+	d.mu.Lock()
+	if d.runtimes == nil {
+		d.runtimes = make(map[string]*boardRuntimeEntry)
+	}
+	entry := ensureBoardRuntime(d.runtimes, toolHandler, rec)
+	pending, hasPending := d.pendingSnaps[rec.ID]
+	if hasPending {
+		delete(d.pendingSnaps, rec.ID)
+	}
+	d.mu.Unlock()
+	if hasPending && entry != nil && entry.rt != nil {
+		entry.rt.ImportRuntimeSnapshot(pending)
+		entry.lastState = entry.rt.StateSnapshot()
+	}
+	return entry
+}
+
+func (d *DockState) pruneRuntimes(active []bothome.BoardRecord) {
+	d.mu.Lock()
+	pruneBoardRuntimes(d.runtimes, active)
+	d.mu.Unlock()
+}
+
+func (d *DockState) hasRuntime(boardID string) bool {
+	d.mu.Lock()
+	_, exists := d.runtimes[boardID]
+	d.mu.Unlock()
+	return exists
+}
+
 // RenderBoardDock mounts the collapsible, drag-resizable global right Board sidebar and its dialogs.
 func RenderBoardDock(props BoardDockProps) ui.Element {
 	return renderBoardDockInner(props, false)
@@ -129,29 +376,30 @@ func renderBoardDockInner(props BoardDockProps, embedded bool) ui.Element {
 		warehouseSig = ui.NewSignalFunc[[]bothome.WarehouseSummary](nil, nil)
 	}
 
-	viewModeSig := ui.NewSignal(boardViewStacked)
-	activeBoardIDSig := ui.NewSignal("")
+	hoisted := props.State != nil
+	dockState := props.State
+	if dockState == nil {
+		dockState = NewDockState()
+	}
+	mountID := dockState.bindMount(openSig, boardsSig, props.WindowPaused, props.OnBoardVisibleChange)
+
+	viewModeSig := dockState.viewMode
+	activeBoardIDSig := dockState.activeBoardID
 	pickerOpenSig := ui.NewSignal(false)
 	saveOpenSig := ui.NewSignal(false)
 	saveDraftSig := ui.NewSignalFunc(SaveWarehouseDraft{}, nil)
 
-	runtimes := make(map[string]*boardRuntimeEntry)
 	ui.Effect(func() {
 		boards := boardsSig.Get()
-		pruneBoardRuntimes(runtimes, boards)
+		dockState.pruneRuntimes(boards)
 		for _, rec := range boards {
-			if _, exists := runtimes[rec.ID]; exists {
-				ensureBoardRuntime(runtimes, props.ToolHandler, rec)
+			if dockState.hasRuntime(rec.ID) {
+				dockState.ensureRuntime(props.ToolHandler, rec)
 			}
 		}
 	})
 	ui.OnCleanup(func() {
-		for _, entry := range runtimes {
-			if entry != nil && entry.rt != nil {
-				entry.rt.CancelInFlight()
-			}
-		}
-		clear(runtimes)
+		dockState.releaseMount(mountID, !hoisted)
 	})
 
 	visibleIDs := ui.NewMemoFunc(func() []string {
@@ -203,7 +451,7 @@ func renderBoardDockInner(props BoardDockProps, embedded bool) ui.Element {
 				renderBoardDockHeader(t, sep, boardsSig, viewModeSig, openPicker, closeDock)
 			}
 
-			ui.Column().Label("Board dock body").Style(
+			ui.Column().Label("Board dock body").TrackScroll(dockState.scroll).Style(
 				s.Width(s.Fill),
 				s.Grow(1),
 				s.MinHeight(0),
@@ -228,7 +476,7 @@ func renderBoardDockInner(props BoardDockProps, embedded bool) ui.Element {
 				ui.Show(hasVisibleBoards, func() {
 					ui.For(visibleIDs, func(id string) string { return id }, func(boardID string) {
 						renderBoardCardSlot(
-							t, sep, props, runtimes, openSig, boardsSig,
+							t, sep, props, dockState, openSig, boardsSig,
 							viewModeSig, activeBoardIDSig, boardID, openSaveDialog,
 						)
 					})
@@ -671,7 +919,7 @@ func renderBoardCardSlot(
 	t kit.Tokens,
 	sep float32,
 	props BoardDockProps,
-	runtimes map[string]*boardRuntimeEntry,
+	dockState *DockState,
 	openSig *ui.Signal[bool],
 	boardsSig *ui.Signal[[]bothome.BoardRecord],
 	viewModeSig *ui.Signal[string],
@@ -888,7 +1136,7 @@ func renderBoardCardSlot(
 			if !ok {
 				return
 			}
-			entry := ensureBoardRuntime(runtimes, props.ToolHandler, rec)
+			entry := dockState.ensureRuntime(props.ToolHandler, rec)
 
 			ui.Box().Style(
 				s.Width(s.Fill),
