@@ -3,6 +3,7 @@ package desktop
 import (
 	"context"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -834,6 +835,12 @@ func (sh *Shell) DeactivateAllOptional(ctx context.Context) error {
 	if sh.rightBoardOpen != nil {
 		sh.rightBoardOpen.Set(false)
 	}
+	if sh.rightBoardExpanded != nil {
+		sh.rightBoardExpanded.Set(false)
+	}
+	if sh.rightBoardExpandPrompt != nil {
+		sh.rightBoardExpandPrompt.Set(false)
+	}
 	sh.syncGitReviewAutoRefresh()
 	if sh.warehouseDialogOpen != nil {
 		sh.warehouseDialogOpen.Set(false)
@@ -1610,11 +1617,23 @@ func (sh *Shell) RightPane() RightPane {
 	return sh.wb.rightPane.Peek()
 }
 
+func (sh *Shell) RightSidebarExpanded() bool {
+	return sh != nil && sh.rightBoardExpanded != nil && sh.rightBoardExpanded.Peek()
+}
+
 func (sh *Shell) SetRightSidebarOpen(open bool) {
 	if sh == nil || sh.rightBoardOpen == nil {
 		return
 	}
 	sh.rightBoardOpen.Set(open)
+	if !open {
+		if sh.rightBoardExpanded != nil {
+			sh.rightBoardExpanded.Set(false)
+		}
+		if sh.rightBoardExpandPrompt != nil {
+			sh.rightBoardExpandPrompt.Set(false)
+		}
+	}
 	sh.mutateSettingsQuiet(func(s *config.Settings) {
 		s.Layout.RightBoardOpen = open
 	})
@@ -1694,7 +1713,44 @@ func (sh *Shell) ToggleRightBoard() {
 
 type rightPaneIndicatorMatch struct{}
 
-func (sh *Shell) renderRightSidebar(tokens kit.Tokens) {
+const (
+	rightSidebarMaxRatio            float32 = 0.70
+	rightSidebarExpandPullThreshold float32 = 8
+	rightSidebarEdgeBtnWidth        float32 = 24
+	rightSidebarEdgeBtnHeight       float32 = 44
+	rightSidebarSplitZoneHeight     float32 = 140
+	rightSidebarSplitZoneIdleWidth  float32 = 14
+	rightSidebarSplitZoneHoverWidth float32 = 34
+)
+
+func rightSidebarMaxNormalWidth(availW float32) float32 {
+	if availW <= 0 {
+		return 0
+	}
+	capW := float32(math.Round(float64(availW * rightSidebarMaxRatio)))
+	minW := min(boards.MinBoardDockWidthPX, availW)
+	if capW < minW {
+		capW = minW
+	}
+	if capW > availW {
+		capW = availW
+	}
+	return capW
+}
+
+func clampRightSidebarWidth(w, availW float32) float32 {
+	if w <= 0 {
+		w = boards.DefaultBoardDockWidthPX
+	}
+	if availW <= 0 {
+		return max(w, boards.MinBoardDockWidthPX)
+	}
+	minW := min(boards.MinBoardDockWidthPX, availW)
+	maxW := rightSidebarMaxNormalWidth(availW)
+	return min(max(w, minW), maxW)
+}
+
+func (sh *Shell) renderRightSidebar(tokens kit.Tokens, hostSize ui.Reader[ui.Size]) {
 	if sh == nil || sh.wb == nil || sh.rightBoardOpen == nil {
 		return
 	}
@@ -1713,54 +1769,254 @@ func (sh *Shell) renderRightSidebar(tokens kit.Tokens) {
 		var dragging bool
 		var startScreenX float32
 		var startWidth float32
+		dividerHovered := ui.NewSignal(false)
+		splitZoneHovered := ui.NewSignal(false)
+		draggingSig := ui.NewSignal(false)
+
+		isExpanded := ui.NewMemo(func() bool {
+			return sh.rightBoardExpanded != nil && sh.rightBoardExpanded.Get()
+		})
+		notExpanded := ui.NewMemo(func() bool {
+			return !isExpanded.Get()
+		})
+		showExpandBtn := ui.NewMemo(func() bool {
+			if isExpanded.Get() || sh.rightBoardExpandPrompt == nil || !sh.rightBoardExpandPrompt.Get() {
+				return false
+			}
+			availW := float32(0)
+			if hostSize != nil {
+				availW = hostSize.Get().Width
+			}
+			if availW <= 0 {
+				return false
+			}
+			maxW := rightSidebarMaxNormalWidth(availW)
+			if maxW >= availW-4 {
+				return false
+			}
+			curW := boards.DefaultBoardDockWidthPX
+			if sh.rightBoardWidth != nil {
+				curW = clampRightSidebarWidth(sh.rightBoardWidth.Get(), availW)
+			}
+			return curW >= maxW-2
+		})
+
+		availWidthPeek := func() float32 {
+			if hostSize == nil {
+				return 0
+			}
+			return hostSize.Peek().Width
+		}
 
 		ui.Row().Role(ui.RoleRegion).Label(sh.T(i18n.KeyShellRightSidebar)).Style(
 			s.Dynamic(func() s.Attr {
+				if isExpanded.Get() {
+					return s.Of(
+						s.Position(s.Absolute),
+						s.Top(0),
+						s.Bottom(0),
+						s.Left(0),
+						s.Right(0),
+						s.ZIndex(36),
+					)
+				}
+				availW := float32(0)
+				if hostSize != nil {
+					availW = hostSize.Get().Width
+				}
 				w := boards.DefaultBoardDockWidthPX
 				if sh.rightBoardWidth != nil {
-					w = boards.ClampBoardDockWidth(sh.rightBoardWidth.Get())
+					w = clampRightSidebarWidth(sh.rightBoardWidth.Get(), availW)
 				}
-				return s.Width(w)
+				return s.Of(
+					s.Position(s.Relative),
+					s.Width(w),
+					s.NoShrink(true),
+					s.ZIndex(12),
+				)
 			}),
 			s.Height(s.Fill),
 			s.MinHeight(0),
-			s.NoShrink(true),
 			s.Background(kit.Color(p.Raw.Background)),
-			s.Overflow(s.Clip),
+			s.Overflow(s.Visible),
 		).Children(func() {
-			divider := ui.Box().Role(ui.RoleSplitter).Label("Resize right sidebar").Style(
-				s.Width(5),
+			dividerHost := ui.Box().Style(
+				s.Dynamic(func() s.Attr {
+					col := p.Outline
+					if dividerHovered.Get() || draggingSig.Get() || splitZoneHovered.Get() {
+						col = p.UIAccentFill()
+					}
+					return s.BorderColor(kit.Color(col))
+				}),
+				s.Position(s.Relative),
+				s.ZIndex(8),
+				s.Width(sep),
 				s.Height(s.Fill),
 				s.NoShrink(true),
-				s.Cursor(s.CursorResizeEW),
 				s.BorderWidth(0, 0, 0, sep),
-				s.BorderColor(kit.Color(p.Outline)),
-				s.Hover(s.BorderColor(kit.AccentFill(p))),
+				s.Overflow(s.Visible),
 			)
-			divider.OnPointer(func(ev ui.PointerEvent) {
-				switch ev.Kind {
-				case ui.PointerPress:
-					if ev.Button != 0 {
-						return
-					}
-					if ev.Clicks == 2 {
-						sh.persistRightSidebarWidth(boards.DefaultBoardDockWidthPX)
-						return
-					}
-					dragging = true
-					startScreenX = ev.Window.X
-					startWidth = boards.ClampBoardDockWidth(sh.rightBoardWidth.Peek())
-				case ui.PointerMove:
-					if dragging && sh.rightBoardWidth != nil {
-						delta := startScreenX - ev.Window.X
-						sh.rightBoardWidth.Set(boards.ClampBoardDockWidth(startWidth + delta))
-					}
-				case ui.PointerRelease, ui.PointerCancel:
-					if dragging {
-						dragging = false
-						sh.persistRightSidebarWidth(boards.ClampBoardDockWidth(sh.rightBoardWidth.Peek()))
-					}
-				}
+			dividerSize := dividerHost.Size()
+			edgePillStyle := func() s.Attr {
+				return s.Of(
+					s.Width(rightSidebarEdgeBtnWidth),
+					s.Height(rightSidebarEdgeBtnHeight),
+					s.Align(s.Center),
+					s.Justify(s.Center),
+					s.Radius(kit.RadiusMD),
+					s.Background(kit.Color(p.Surface2)),
+					s.TextColor(kit.Color(p.TextMain)),
+					s.BorderWidth(sep),
+					s.BorderColor(kit.PopoverBorder(p)),
+					kit.PopoverShadow(p),
+					s.Cursor(s.CursorPointer),
+					s.Hover(
+						s.Background(kit.Color(p.Surface3)),
+						s.BorderColor(kit.AccentFill(p)),
+					),
+					s.Pressed(s.Scale(0.96)),
+				)
+			}
+
+			dividerHost.Children(func() {
+				ui.Show(notExpanded, func() {
+					grip := ui.Box().Role(ui.RoleSplitter).Label("Resize right sidebar").Style(
+						s.Position(s.Absolute),
+						s.Top(0),
+						s.Bottom(0),
+						s.Left(-4),
+						s.Width(9),
+						s.ZIndex(2),
+						s.Cursor(s.CursorResizeEW),
+					)
+					grip.OnHover(func(in bool) { dividerHovered.Set(in) })
+					grip.OnPointer(func(ev ui.PointerEvent) {
+						switch ev.Kind {
+						case ui.PointerPress:
+							if ev.Button != 0 {
+								return
+							}
+							if ev.Clicks == 2 {
+								if sh.rightBoardExpandPrompt != nil {
+									sh.rightBoardExpandPrompt.Set(false)
+								}
+								sh.persistRightSidebarWidth(boards.DefaultBoardDockWidthPX, availWidthPeek())
+								return
+							}
+							dragging = true
+							draggingSig.Set(true)
+							startScreenX = ev.Window.X
+							startWidth = clampRightSidebarWidth(sh.rightBoardWidth.Peek(), availWidthPeek())
+						case ui.PointerMove:
+							if !dragging || sh.rightBoardWidth == nil {
+								return
+							}
+							availW := availWidthPeek()
+							desired := startWidth + (startScreenX - ev.Window.X)
+							sh.rightBoardWidth.Set(clampRightSidebarWidth(desired, availW))
+							if sh.rightBoardExpandPrompt != nil && availW > 0 {
+								maxW := rightSidebarMaxNormalWidth(availW)
+								if desired >= maxW+rightSidebarExpandPullThreshold {
+									sh.rightBoardExpandPrompt.Set(true)
+								} else if desired < maxW-4 {
+									sh.rightBoardExpandPrompt.Set(false)
+								}
+							}
+						case ui.PointerRelease, ui.PointerCancel:
+							if dragging {
+								dragging = false
+								draggingSig.Set(false)
+								sh.persistRightSidebarWidth(sh.rightBoardWidth.Peek(), availWidthPeek())
+							}
+						}
+					})
+				})
+
+				ui.Show(showExpandBtn, func() {
+					expandLabel := sh.T(i18n.KeyShellRightSidebarExpandFull)
+					btn := ui.Box().Role(ui.RoleButton).Label(expandLabel).Tooltip(expandLabel).Style(
+						s.Dynamic(func() s.Attr {
+							top := max((dividerSize.Get().Height-rightSidebarEdgeBtnHeight)/2, 0)
+							return s.Top(top)
+						}),
+						s.Position(s.Absolute),
+						s.Left(-(rightSidebarEdgeBtnWidth-sep)/2),
+						s.ZIndex(6),
+						edgePillStyle(),
+					)
+					btn.OnClick(func() {
+						dividerHovered.Set(false)
+						splitZoneHovered.Set(false)
+						if sh.rightBoardExpandPrompt != nil {
+							sh.rightBoardExpandPrompt.Set(false)
+						}
+						if sh.rightBoardExpanded != nil {
+							sh.rightBoardExpanded.Set(true)
+						}
+					})
+					btn.Children(func() {
+						icons.Render(icons.ChevronLeft, 14)
+					})
+				})
+
+				ui.Show(isExpanded, func() {
+					splitLabel := sh.T(i18n.KeyShellRightSidebarSplitBack)
+					zone := ui.Box().Label("Right sidebar split edge").Style(
+						s.Dynamic(func() s.Attr {
+							h := dividerSize.Get().Height
+							zoneH := rightSidebarSplitZoneHeight
+							if h > 0 && h < zoneH {
+								zoneH = h
+							}
+							top := max((h-zoneH)/2, 0)
+							w := rightSidebarSplitZoneIdleWidth
+							if splitZoneHovered.Get() {
+								w = rightSidebarSplitZoneHoverWidth
+							}
+							return s.Of(s.Top(top), s.Height(zoneH), s.Width(w))
+						}),
+						s.Position(s.Absolute),
+						s.Left(0),
+						s.ZIndex(6),
+						s.Align(s.Start),
+						s.Justify(s.Center),
+						s.Padding(0, 0, 0, 3),
+						s.Background(s.Transparent),
+					)
+					zone.OnHover(func(in bool) { splitZoneHovered.Set(in) })
+					zone.Children(func() {
+						ui.Show(splitZoneHovered, func() {
+							btn := ui.Box().Role(ui.RoleButton).Label(splitLabel).Tooltip(splitLabel).Style(
+								edgePillStyle(),
+							)
+							btn.OnClick(func() {
+								splitZoneHovered.Set(false)
+								if sh.rightBoardExpandPrompt != nil {
+									sh.rightBoardExpandPrompt.Set(false)
+								}
+								if sh.rightBoardExpanded != nil {
+									sh.rightBoardExpanded.Set(false)
+								}
+								availW := availWidthPeek()
+								targetW := rightSidebarMaxNormalWidth(availW)
+								if targetW <= 0 {
+									targetW = boards.DefaultBoardDockWidthPX
+								}
+								sh.persistRightSidebarWidth(targetW, availW)
+							})
+							btn.Children(func() {
+								icons.Render(icons.Split, 14)
+							})
+						}, func() {
+							ui.Box().Style(
+								s.Width(2),
+								s.Height(28),
+								s.Radius(1),
+								s.Background(kit.Color(p.Outline)),
+							)
+						})
+					})
+				})
 			})
 
 			ui.Column().Style(
@@ -1823,8 +2079,8 @@ func (sh *Shell) renderRightSidebar(tokens kit.Tokens) {
 	})
 }
 
-func (sh *Shell) persistRightSidebarWidth(width float32) {
-	clamped := boards.ClampBoardDockWidth(width)
+func (sh *Shell) persistRightSidebarWidth(width, availW float32) {
+	clamped := clampRightSidebarWidth(width, availW)
 	if sh.rightBoardWidth != nil {
 		sh.rightBoardWidth.Set(clamped)
 	}

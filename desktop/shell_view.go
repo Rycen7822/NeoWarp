@@ -233,51 +233,62 @@ func (sh *Shell) renderWorkspaceBody(tokens kit.Tokens) {
 		if sh.wb != nil {
 			sh.renderLeftSidebar(tokens)
 		}
-		ui.Box().Style(
+		contentHost := ui.Row().Style(
+			s.Position(s.Relative),
 			s.Grow(1),
 			s.Height(s.Fill),
 			s.MinWidth(0),
 			s.MinHeight(0),
 			s.Background(s.Palette.Background),
-		).Children(func() {
-			ui.Dynamic(func() {
-				mode := sh.mode.Get()
-				activeChat := sh.activeChatTab.Get()
-				activeBlank := sh.activeBlankTab.Get()
-				ui.Untrack(func() struct{} {
-					if activeBlank != "" {
-						if mode == ModeSplit {
-							sh.renderMainSplit(tokens, func() { sh.renderBlankTabPane(tokens, activeBlank) })
+		)
+		contentHostSize := contentHost.Size()
+		contentHost.Children(func() {
+			ui.Box().Style(
+				s.Grow(1),
+				s.Height(s.Fill),
+				s.MinWidth(0),
+				s.MinHeight(0),
+				s.Background(s.Palette.Background),
+			).Children(func() {
+				ui.Dynamic(func() {
+					mode := sh.mode.Get()
+					activeChat := sh.activeChatTab.Get()
+					activeBlank := sh.activeBlankTab.Get()
+					ui.Untrack(func() struct{} {
+						if activeBlank != "" {
+							if mode == ModeSplit {
+								sh.renderMainSplit(tokens, func() { sh.renderBlankTabPane(tokens, activeBlank) })
+								return struct{}{}
+							}
+							sh.renderBlankTabPane(tokens, activeBlank)
 							return struct{}{}
 						}
-						sh.renderBlankTabPane(tokens, activeBlank)
-						return struct{}{}
-					}
-					if activeChat != "" {
-						if mode == ModeSplit {
-							sh.renderMainSplit(tokens, func() { sh.renderChatTabPane(tokens, activeChat) })
+						if activeChat != "" {
+							if mode == ModeSplit {
+								sh.renderMainSplit(tokens, func() { sh.renderChatTabPane(tokens, activeChat) })
+								return struct{}{}
+							}
+							sh.renderChatTabPane(tokens, activeChat)
 							return struct{}{}
 						}
-						sh.renderChatTabPane(tokens, activeChat)
+						switch mode {
+						case ModeTerminal:
+							sh.renderTerminalPane(tokens)
+						case ModeEditor:
+							sh.renderEditorPane()
+						case ModeDiff:
+							sh.renderDiffPane()
+						default:
+							sh.renderMainSplit(tokens, func() { sh.renderTerminalPane(tokens) })
+						}
 						return struct{}{}
-					}
-					switch mode {
-					case ModeTerminal:
-						sh.renderTerminalPane(tokens)
-					case ModeEditor:
-						sh.renderEditorPane()
-					case ModeDiff:
-						sh.renderDiffPane()
-					default:
-						sh.renderMainSplit(tokens, func() { sh.renderTerminalPane(tokens) })
-					}
-					return struct{}{}
+					})
 				})
 			})
+			if sh.wb != nil {
+				sh.renderRightSidebar(tokens, contentHostSize)
+			}
 		})
-		if sh.wb != nil {
-			sh.renderRightSidebar(tokens)
-		}
 	})
 }
 

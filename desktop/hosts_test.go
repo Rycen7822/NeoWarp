@@ -5929,3 +5929,164 @@ func TestSubagentWireRoutingAndClickOpensRightSidebarChatView(t *testing.T) {
 	}
 	assertReactiveClean(t, tt)
 }
+
+func TestRightSidebarAdaptive70PercentExpandAndSplit(t *testing.T) {
+	loadGhosttyForTest(t)
+
+	dir := t.TempDir()
+	st := config.DefaultSettings()
+	st.Locale = "en"
+	st.Layout.SidebarOpen = false
+	st.Layout.RightBoardOpen = true
+	st.Layout.RightBoardWidth = 380
+
+	sh, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		Settings:    &st,
+		TerminalDir: dir,
+		ConnFactory: pipeConnFactory,
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	tt := ui.NewTester(sh.View, 1600, 800)
+	defer tt.Close()
+	tt.Frame()
+	tt.Frame()
+
+	rightRect, ok := tt.Find("Right Sidebar")
+	if !ok {
+		t.Fatal("Right Sidebar not found")
+	}
+	if rightRect.W != 380 {
+		t.Fatalf("initial right sidebar width = %.1f, want 380", rightRect.W)
+	}
+
+	splitter, ok := tt.Find("Resize right sidebar")
+	if !ok {
+		t.Fatal("Resize right sidebar handle not found")
+	}
+	if _, ok := tt.Find("Expand right sidebar to full width"); ok {
+		t.Fatal("expand button must not be visible before dragging past 70%")
+	}
+
+	startPt := splitter.Center()
+	tt.Press(startPt, 0)
+	tt.MoveTo(ui.Point{X: startPt.X - 780, Y: startPt.Y})
+	tt.Frame()
+	tt.Release(ui.Point{X: startPt.X - 780, Y: startPt.Y})
+	tt.Frame()
+
+	rightRect, _ = tt.Find("Right Sidebar")
+	if rightRect.W < 1118 || rightRect.W > 1122 {
+		t.Fatalf("right sidebar width capped at 70%% of 1600 = %.1f, want ~1120", rightRect.W)
+	}
+	expandBtn, ok := tt.Find("Expand right sidebar to full width")
+	if !ok {
+		t.Fatal("expected expand button after pulling left past 70%")
+	}
+	rightMidY := rightRect.Y + rightRect.H/2
+	btnMidY := expandBtn.Y + expandBtn.H/2
+	if btnMidY < rightMidY-4 || btnMidY > rightMidY+4 {
+		t.Fatalf("expand button vertical center = %.1f, want near %.1f", btnMidY, rightMidY)
+	}
+	if expandBtn.X+expandBtn.W/2 < rightRect.X-3 || expandBtn.X+expandBtn.W/2 > rightRect.X+3 {
+		t.Fatalf("expand button horizontal center = %.1f, want straddling left border %.1f",
+			expandBtn.X+expandBtn.W/2, rightRect.X)
+	}
+
+	splitter, _ = tt.Find("Resize right sidebar")
+	dragBackStart := ui.Point{X: splitter.Center().X, Y: rightRect.Y + 40}
+	tt.Press(dragBackStart, 0)
+	tt.MoveTo(ui.Point{X: dragBackStart.X + 80, Y: dragBackStart.Y})
+	tt.Frame()
+	tt.Release(ui.Point{X: dragBackStart.X + 80, Y: dragBackStart.Y})
+	tt.Frame()
+	if _, ok := tt.Find("Expand right sidebar to full width"); ok {
+		t.Fatal("expand button must hide after dragging back below 70%")
+	}
+
+	splitter, _ = tt.Find("Resize right sidebar")
+	pullAgain := ui.Point{X: splitter.Center().X, Y: rightRect.Y + 40}
+	tt.Press(pullAgain, 0)
+	tt.MoveTo(ui.Point{X: pullAgain.X - 160, Y: pullAgain.Y})
+	tt.Frame()
+	tt.Release(ui.Point{X: pullAgain.X - 160, Y: pullAgain.Y})
+	tt.Frame()
+
+	if err := tt.Click("Expand right sidebar to full width"); err != nil {
+		t.Fatalf("Click expand button: %v", err)
+	}
+	tt.Frame()
+	if !sh.RightSidebarExpanded() {
+		t.Fatal("expected RightSidebarExpanded() == true after clicking expand button")
+	}
+	rightRect, _ = tt.Find("Right Sidebar")
+	if rightRect.X > 1 || rightRect.W < 1598 {
+		t.Fatalf("expanded right sidebar (left closed) rect = %+v, want flush [0, 1600]", rightRect)
+	}
+	if _, ok := tt.Find("Split right sidebar back to 70%"); ok {
+		t.Fatal("split button must stay hidden until hovering the middle of the left border")
+	}
+
+	sh.ToggleSidebar()
+	tt.Frame()
+	tt.Frame()
+	leftRect, ok := tt.Find("Workbench sidebar")
+	if !ok {
+		t.Fatal("Workbench sidebar not found after toggling open")
+	}
+	rightRect, _ = tt.Find("Right Sidebar")
+	wantLeftEdge := leftRect.X + leftRect.W
+	if rightRect.X < wantLeftEdge-1 || rightRect.X > wantLeftEdge+1 {
+		t.Fatalf("expanded right sidebar X = %.1f, want flush with left sidebar %.1f", rightRect.X, wantLeftEdge)
+	}
+	if rightRect.W < 1600-wantLeftEdge-1 || rightRect.W > 1600-wantLeftEdge+1 {
+		t.Fatalf("expanded right sidebar W = %.1f, want %.1f", rightRect.W, 1600-wantLeftEdge)
+	}
+
+	tt.MoveTo(ui.Point{X: rightRect.X + 4, Y: rightRect.Y + 40})
+	tt.Frame()
+	if _, ok := tt.Find("Split right sidebar back to 70%"); ok {
+		t.Fatal("hovering top of left border must not show split button")
+	}
+
+	splitEdge, ok := tt.Find("Right sidebar split edge")
+	if !ok {
+		t.Fatal("Right sidebar split edge hover zone not found")
+	}
+	tt.MoveTo(splitEdge.Center())
+	tt.Frame()
+	splitBtn, ok := tt.Find("Split right sidebar back to 70%")
+	if !ok {
+		t.Fatal("expected split button when hovering middle of left border in expanded mode")
+	}
+	tt.ClickAt(splitBtn.Center())
+	tt.Frame()
+	tt.Frame()
+
+	if sh.RightSidebarExpanded() {
+		t.Fatal("expected RightSidebarExpanded() == false after clicking split button")
+	}
+	availW := 1600 - wantLeftEdge
+	want70 := rightSidebarMaxNormalWidth(availW)
+	rightRect, _ = tt.Find("Right Sidebar")
+	if rightRect.W < want70-2 || rightRect.W > want70+2 {
+		t.Fatalf("split-back right sidebar width = %.1f, want 70%% of %.1f (~%.1f)", rightRect.W, availW, want70)
+	}
+
+	tt.Resize(1000, 800)
+	tt.Frame()
+	tt.Frame()
+	leftRect, _ = tt.Find("Workbench sidebar")
+	availSmall := 1000 - (leftRect.X + leftRect.W)
+	wantSmall70 := rightSidebarMaxNormalWidth(availSmall)
+	rightRect, _ = tt.Find("Right Sidebar")
+	if rightRect.W < wantSmall70-2 || rightRect.W > wantSmall70+2 {
+		t.Fatalf("resized right sidebar width = %.1f, want 70%% of %.1f (~%.1f)", rightRect.W, availSmall, wantSmall70)
+	}
+
+	assertReactiveClean(t, tt)
+}

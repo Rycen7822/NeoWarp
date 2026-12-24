@@ -177,6 +177,8 @@ type Shell struct {
 
 	rightBoardOpen           *ui.Signal[bool]
 	rightBoardWidth          *ui.Signal[float32]
+	rightBoardExpanded       *ui.Signal[bool]
+	rightBoardExpandPrompt   *ui.Signal[bool]
 	boardsSig                *ui.Signal[[]bothome.BoardRecord]
 	feedStatesSig            *ui.Signal[map[string]string]
 	feedStatesMu             sync.Mutex
@@ -367,7 +369,9 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 		liveUIPolicy:             ui.NewSignal(livePolicyFromSettings(settings)),
 		windowPaused:             ui.NewSignal(false),
 		rightBoardOpen:           ui.NewSignal(savedLayout.RightBoardOpen),
-		rightBoardWidth:          ui.NewSignal(boards.ClampBoardDockWidth(float32(savedLayout.RightBoardWidth))),
+		rightBoardWidth:          ui.NewSignal(clampRightSidebarWidth(float32(savedLayout.RightBoardWidth), 0)),
+		rightBoardExpanded:       ui.NewSignal(false),
+		rightBoardExpandPrompt:   ui.NewSignal(false),
 		boardsSig:                ui.NewSignalFunc[[]bothome.BoardRecord](nil, nil),
 		feedStatesSig:            ui.NewSignalFunc[map[string]string](nil, nil),
 		feedStatesCache:          make(map[string]string),
@@ -1023,7 +1027,7 @@ func (sh *Shell) saveLayoutSnapshot(ctx context.Context) {
 		layout.RightBoardOpen = sh.rightBoardOpen.Peek()
 	}
 	if sh.rightBoardWidth != nil {
-		layout.RightBoardWidth = int(boards.ClampBoardDockWidth(sh.rightBoardWidth.Peek()))
+		layout.RightBoardWidth = int(clampRightSidebarWidth(sh.rightBoardWidth.Peek(), 0))
 	}
 	sh.mu.Lock()
 	sh.settings.Layout = layout

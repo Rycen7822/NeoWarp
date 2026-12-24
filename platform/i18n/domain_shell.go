@@ -109,6 +109,8 @@ const (
 	KeyShellRightTabDiff                    Key = "shell.right_tab_diff"
 	KeyShellRightTabBoard                   Key = "shell.right_tab_board"
 	KeyShellRightTabSubagent                Key = "shell.right_tab_subagent"
+	KeyShellRightSidebarExpandFull          Key = "shell.right_sidebar_expand_full"
+	KeyShellRightSidebarSplitBack           Key = "shell.right_sidebar_split_back"
 )
 
 func init() {
@@ -230,14 +232,16 @@ func init() {
 			en: "Enable Agent Self-Control plugin in Settings → ADE & Plugins.",
 			zh: "请在设置 → ADE 与插件中启用 Agent 自控插件。",
 		},
-		KeyShellStatusPillTitle:    {en: "Agent status", zh: "智能体状态"},
-		KeyShellStatusProgress:     {en: "Progress: %d%%", zh: "进度：%d%%"},
-		KeyShellToastNotifications: {en: "Notifications", zh: "通知"},
-		KeyShellToastOpenTarget:    {en: "Jump to tab", zh: "切换到目标标签"},
-		KeyShellToggleRightSidebar: {en: "Toggle Right Sidebar", zh: "切换右侧边栏"},
-		KeyShellRightSidebar:       {en: "Right Sidebar", zh: "右侧边栏"},
-		KeyShellRightTabDiff:       {en: "Diff", zh: "变更"},
-		KeyShellRightTabBoard:      {en: "Board", zh: "展板"},
-		KeyShellRightTabSubagent:   {en: "Subagent", zh: "子代理"},
+		KeyShellStatusPillTitle:        {en: "Agent status", zh: "智能体状态"},
+		KeyShellStatusProgress:         {en: "Progress: %d%%", zh: "进度：%d%%"},
+		KeyShellToastNotifications:     {en: "Notifications", zh: "通知"},
+		KeyShellToastOpenTarget:        {en: "Jump to tab", zh: "切换到目标标签"},
+		KeyShellToggleRightSidebar:     {en: "Toggle Right Sidebar", zh: "切换右侧边栏"},
+		KeyShellRightSidebar:           {en: "Right Sidebar", zh: "右侧边栏"},
+		KeyShellRightTabDiff:           {en: "Diff", zh: "变更"},
+		KeyShellRightTabBoard:          {en: "Board", zh: "展板"},
+		KeyShellRightTabSubagent:       {en: "Subagent", zh: "子代理"},
+		KeyShellRightSidebarExpandFull: {en: "Expand right sidebar to full width", zh: "扩展至贴合左侧边栏"},
+		KeyShellRightSidebarSplitBack:  {en: "Split right sidebar back to 70%", zh: "分拆回 70% 宽度"},
 	})
 }
