@@ -178,6 +178,9 @@ type Shell struct {
 	rightBoardOpen           *ui.Signal[bool]
 	rightBoardWidth          *ui.Signal[float32]
 	boardsSig                *ui.Signal[[]bothome.BoardRecord]
+	feedStatesSig            *ui.Signal[map[string]string]
+	feedStatesMu             sync.Mutex
+	feedStatesCache          map[string]string
 	boardsSyncSeq            atomic.Uint64
 	canvasSyncSeq            atomic.Uint64
 	warehouseSyncSeq         atomic.Uint64
@@ -366,6 +369,8 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 		rightBoardOpen:           ui.NewSignal(savedLayout.RightBoardOpen),
 		rightBoardWidth:          ui.NewSignal(boards.ClampBoardDockWidth(float32(savedLayout.RightBoardWidth))),
 		boardsSig:                ui.NewSignalFunc[[]bothome.BoardRecord](nil, nil),
+		feedStatesSig:            ui.NewSignalFunc[map[string]string](nil, nil),
+		feedStatesCache:          make(map[string]string),
 		warehouseSig:             ui.NewSignalFunc[[]bothome.WarehouseSummary](nil, nil),
 		warehouseDialogOpen:      ui.NewSignal(false),
 		warehouseDialogBotID:     ui.NewSignal(""),

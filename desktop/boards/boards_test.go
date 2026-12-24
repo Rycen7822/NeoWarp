@@ -705,3 +705,61 @@ func TestBoardsNoHardcodedColorsASTAndZhLocaleNoJiqiren(t *testing.T) {
 
 	assertBoardsReactiveClean(t, tt)
 }
+
+func TestBoardFeedStatusAndVisibilityLease(t *testing.T) {
+	openSig := ui.NewSignal(true)
+	boardsSig := ui.NewSignalFunc([]bothome.BoardRecord{
+		{
+			ID:           "board-feed-1",
+			Title:        "Live Feed Card",
+			OpenUISource: `root = Text("ok")`,
+			Revision:     1,
+			Feeds: []bothome.FeedSpec{
+				{ID: "b:board-feed-1:mon", Slug: "mon", Mode: "rpc", Command: []string{"python3", "m.py"}},
+			},
+		},
+	}, nil)
+	feedStatesSig := ui.NewSignalFunc(map[string]string{
+		"b:board-feed-1:mon": "running",
+	}, nil)
+
+	var visEvents []bool
+	var toggleEvents []bool
+	tt := ui.NewTester(func() {
+		toks := testBoardTokens(config.LocaleZhCN)
+		ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			RenderBoardDock(BoardDockProps{
+				Tokens:     toks,
+				Open:       openSig,
+				Boards:     boardsSig,
+				FeedStates: feedStatesSig,
+				OnBoardVisibleChange: func(_ bothome.BoardRecord, visible bool) {
+					visEvents = append(visEvents, visible)
+				},
+				OnFeedToggle: func(_ bothome.BoardRecord, start bool) {
+					toggleEvents = append(toggleEvents, start)
+				},
+			})
+		})
+	}, 960, 720)
+	defer tt.Close()
+	tt.Frame()
+
+	if !tt.HasText("运行中") {
+		t.Fatalf("expected running feed pill in zh-CN, texts=%v", tt.Texts())
+	}
+	if err := tt.Click("停止数据源"); err != nil {
+		t.Fatalf("click stop feed button: %v", err)
+	}
+	tt.Frame()
+	if len(toggleEvents) != 1 || toggleEvents[0] != false {
+		t.Fatalf("toggleEvents = %v, want [false]", toggleEvents)
+	}
+
+	openSig.Set(false)
+	tt.Frame()
+	if len(visEvents) == 0 || visEvents[len(visEvents)-1] != false {
+		t.Fatalf("expected visibility false when dock closed, got %v", visEvents)
+	}
+	assertBoardsReactiveClean(t, tt)
+}

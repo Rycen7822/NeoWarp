@@ -799,3 +799,95 @@ func (h *ADEHost) UpdateBoardMeta(ctx context.Context, req BoardUpdateMetaReques
 func (h *ADEHost) UnpinBoard(ctx context.Context, id string) (bool, error) {
 	return adeBotUICall(h, ctx, func(c *BotUIRPCClient) (bool, error) { return c.UnpinBoard(ctx, id) })
 }
+
+func (h *ADEHost) ensureFeedDaemonClient(ctx context.Context) (*ipc.Client, error) {
+	if h == nil {
+		return nil, errBotUIHostNil
+	}
+	if cli := h.DaemonClient(); cli != nil {
+		return cli, nil
+	}
+	return h.EnsureDaemonRunning(ctx, nil)
+}
+
+func (h *ADEHost) FeedRead(ctx context.Context, feedID string, metrics []string) (map[string]any, error) {
+	cli, err := h.ensureFeedDaemonClient(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var res map[string]any
+	if err := cli.Call(ctx, rpcv1.MethodFeedRead, map[string]any{
+		"feed_id": strings.TrimSpace(feedID),
+		"metrics": metrics,
+	}, &res); err != nil {
+		return nil, err
+	}
+	return res, nil
+}
+
+func (h *ADEHost) FeedLeaseAcquire(ctx context.Context, ownerID, feedID string) (string, error) {
+	cli, err := h.ensureFeedDaemonClient(ctx)
+	if err != nil {
+		return "", err
+	}
+	var res struct {
+		State string `json:"state"`
+	}
+	if err := cli.Call(ctx, rpcv1.MethodFeedLeaseAcquire, map[string]any{
+		"feed_id":    strings.TrimSpace(feedID),
+		"client_id":  "desktop",
+		"lease_kind": "owner",
+		"owner_id":   strings.TrimSpace(ownerID),
+	}, &res); err != nil {
+		return "", err
+	}
+	return res.State, nil
+}
+
+func (h *ADEHost) FeedLeaseRelease(ctx context.Context, ownerID, feedID string, immediate bool) error {
+	if h == nil {
+		return nil
+	}
+	cli := h.DaemonClient()
+	if cli == nil {
+		return nil
+	}
+	return cli.Call(ctx, rpcv1.MethodFeedLeaseRelease, map[string]any{
+		"feed_id":    strings.TrimSpace(feedID),
+		"client_id":  "desktop",
+		"lease_kind": "owner",
+		"owner_id":   strings.TrimSpace(ownerID),
+		"immediate":  immediate,
+	}, nil)
+}
+
+func (h *ADEHost) FeedStart(ctx context.Context, ownerID, feedID string) (string, error) {
+	cli, err := h.ensureFeedDaemonClient(ctx)
+	if err != nil {
+		return "", err
+	}
+	var res struct {
+		State string `json:"state"`
+	}
+	if err := cli.Call(ctx, rpcv1.MethodFeedStart, map[string]any{
+		"feed_id":   strings.TrimSpace(feedID),
+		"client_id": "desktop",
+		"owner_id":  strings.TrimSpace(ownerID),
+	}, &res); err != nil {
+		return "", err
+	}
+	return res.State, nil
+}
+
+func (h *ADEHost) FeedStop(ctx context.Context, feedID string) error {
+	if h == nil {
+		return nil
+	}
+	cli := h.DaemonClient()
+	if cli == nil {
+		return nil
+	}
+	return cli.Call(ctx, rpcv1.MethodFeedStop, map[string]any{
+		"feed_id": strings.TrimSpace(feedID),
+	}, nil)
+}

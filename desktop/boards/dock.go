@@ -48,24 +48,27 @@ func ClampBoardDockWidth(w float32) float32 {
 
 // BoardDockProps configures the global collapsible right-sidebar Board dock and warehouse modals.
 type BoardDockProps struct {
-	Tokens            kit.Tokens
-	Open              *ui.Signal[bool]
-	Width             *ui.Signal[float32]
-	Boards            *ui.Signal[[]bothome.BoardRecord]
-	Warehouse         *ui.Signal[[]bothome.WarehouseSummary]
-	ToolHandler       openui.ToolHandlerCtx
-	LivePolicy        ui.Reader[openui.LivePolicy]
-	WindowPaused      ui.Reader[bool]
-	OnClose           func()
-	OnResizeEnd       func(width float32)
-	OnToggleCollapse  func(boardID string, collapsed bool)
-	OnEditInCanvas    func(board bothome.BoardRecord)
-	OnUnpin           func(boardID string)
-	OnBoardAction     func(board bothome.BoardRecord, ev openui.ActionEvent)
-	OnBoardEdit       func(boardID, fieldKey string, value any, expectedRev int64)
-	OnOpenWarehouse   func(templateID string, pinDirectly bool)
-	OnSaveWarehouse   func(id, name, desc string, tags []string, openuiSource string)
-	OnDeleteWarehouse func(templateID string)
+	Tokens               kit.Tokens
+	Open                 *ui.Signal[bool]
+	Width                *ui.Signal[float32]
+	Boards               *ui.Signal[[]bothome.BoardRecord]
+	FeedStates           *ui.Signal[map[string]string]
+	Warehouse            *ui.Signal[[]bothome.WarehouseSummary]
+	ToolHandler          openui.ToolHandlerCtx
+	LivePolicy           ui.Reader[openui.LivePolicy]
+	WindowPaused         ui.Reader[bool]
+	OnClose              func()
+	OnResizeEnd          func(width float32)
+	OnToggleCollapse     func(boardID string, collapsed bool)
+	OnBoardVisibleChange func(board bothome.BoardRecord, visible bool)
+	OnFeedToggle         func(board bothome.BoardRecord, start bool)
+	OnEditInCanvas       func(board bothome.BoardRecord)
+	OnUnpin              func(boardID string)
+	OnBoardAction        func(board bothome.BoardRecord, ev openui.ActionEvent)
+	OnBoardEdit          func(boardID, fieldKey string, value any, expectedRev int64)
+	OnOpenWarehouse      func(templateID string, pinDirectly bool)
+	OnSaveWarehouse      func(id, name, desc string, tags []string, openuiSource string)
+	OnDeleteWarehouse    func(templateID string)
 }
 
 type boardRuntimeEntry struct {
@@ -88,6 +91,8 @@ type boardHeaderView struct {
 	title     string
 	subtitle  string
 	collapsed bool
+	hasFeeds  bool
+	feedState string
 }
 
 // RenderBoardDock mounts the collapsible, drag-resizable global right Board sidebar and its dialogs.
@@ -689,11 +694,17 @@ func renderBoardCardSlot(
 		if !ok {
 			return boardHeaderView{missing: true}
 		}
+		var stateMap map[string]string
+		if props.FeedStates != nil {
+			stateMap = props.FeedStates.Get()
+		}
 		return boardHeaderView{
 			id:        rec.ID,
 			title:     boardDisplayTitle(t, rec),
 			subtitle:  strings.TrimSpace(rec.Subtitle),
 			collapsed: rec.Collapsed,
+			hasFeeds:  len(rec.Feeds) > 0,
+			feedState: aggregateBoardFeedState(rec.Feeds, stateMap),
 		}
 	})
 
@@ -727,6 +738,22 @@ func renderBoardCardSlot(
 		}
 		return rec.Collapsed
 	})
+
+	if props.OnBoardVisibleChange != nil {
+		ui.Watch(
+			func() bool { return hostPaused.Get() },
+			func(paused, _ bool) {
+				if rec, ok := lookupBoard(boardsSig.Peek()); ok && len(rec.Feeds) > 0 {
+					props.OnBoardVisibleChange(rec, !paused)
+				}
+			},
+		)
+		ui.OnCleanup(func() {
+			if rec, ok := lookupBoard(boardsSig.Peek()); ok && len(rec.Feeds) > 0 {
+				props.OnBoardVisibleChange(rec, false)
+			}
+		})
+	}
 
 	card := ui.Column().Role(ui.RoleGroup).Label("Board "+boardID).Style(
 		s.Width(s.Fill),
@@ -796,6 +823,15 @@ func renderBoardCardSlot(
 				})
 
 				ui.Row().Style(s.Align(s.Center), s.Gap(2), s.NoShrink(true)).Children(func() {
+					if hv.hasFeeds {
+						renderBoardFeedControls(t, hv.feedState, func(start bool) {
+							if props.OnFeedToggle != nil {
+								if rec, ok := lookupBoard(boardsSig.Peek()); ok {
+									props.OnFeedToggle(rec, start)
+								}
+							}
+						})
+					}
 					kit.IconButton(kit.IconButtonProps{
 						Tokens:   t,
 						Label:    t.T(i18n.KeyBoardEditInCanvas),
@@ -1049,4 +1085,89 @@ func formatBoardContextJSON(state map[string]any) string {
 		return ""
 	}
 	return string(raw)
+}
+
+func aggregateBoardFeedState(specs []bothome.FeedSpec, stateMap map[string]string) string {
+	if len(specs) == 0 {
+		return ""
+	}
+	best := "stopped"
+	for _, f := range specs {
+		st := strings.TrimSpace(stateMap[f.ID])
+		switch st {
+		case "error":
+			return "error"
+		case "wsl_stopped":
+			best = "wsl_stopped"
+		case "running", "starting":
+			if best != "wsl_stopped" {
+				best = "running"
+			}
+		case "idle_grace":
+			if best == "stopped" {
+				best = "idle_grace"
+			}
+		}
+	}
+	return best
+}
+
+func renderBoardFeedControls(t kit.Tokens, state string, onToggle func(start bool)) {
+	p := t.Palette
+	dotColor := kit.Color(p.TextSub)
+	label := t.T(i18n.KeyBoardFeedIdle)
+	isRunning := false
+	switch state {
+	case "running", "starting":
+		dotColor = kit.Color(p.StatusGreen)
+		label = t.T(i18n.KeyBoardFeedRunning)
+		isRunning = true
+	case "wsl_stopped":
+		dotColor = kit.Color(p.StatusWarning)
+		label = t.T(i18n.KeyBoardFeedWSLStopped)
+	case "error":
+		dotColor = kit.Color(p.StatusError)
+		label = t.T(i18n.KeyBoardFeedError)
+	}
+	ui.Row().Role(ui.RoleStatus).Label(label).Tooltip(label).Style(
+		s.Align(s.Center),
+		s.Gap(4),
+		s.Padding(2, 6),
+		s.Radius(kit.RadiusXS),
+		s.Background(kit.Color(p.Surface2)),
+		s.NoShrink(true),
+	).Children(func() {
+		ui.Box().Style(
+			s.Width(6),
+			s.Height(6),
+			s.Radius(3),
+			s.Background(dotColor),
+			s.NoShrink(true),
+		)
+		ui.Text(label).Style(
+			kit.ApplyUIFont(t.UIFont),
+			s.FontSize(max(kit.CompactFontSize(t.UIFont)-2, kit.MicroFontMinSize)),
+			s.TextColor(kit.Color(p.TextSub)),
+			s.NoWrap(true),
+		)
+	})
+	toggleIcon := icons.Play
+	toggleLabel := t.T(i18n.KeyBoardFeedStart)
+	if isRunning {
+		toggleIcon = icons.Stop
+		toggleLabel = t.T(i18n.KeyBoardFeedStop)
+	}
+	kit.IconButton(kit.IconButtonProps{
+		Tokens:   t,
+		Label:    toggleLabel,
+		Tooltip:  toggleLabel,
+		Size:     kit.IconButtonCompact,
+		Icon:     toggleIcon,
+		IconSize: 12,
+		OnClick: func() {
+			if onToggle != nil {
+				onToggle(!isRunning)
+			}
+		},
+	})
 }

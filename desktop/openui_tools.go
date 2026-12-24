@@ -2,9 +2,12 @@ package desktop
 
 import (
 	"context"
+	"maps"
 	"strings"
 	"sync/atomic"
+	"time"
 
+	bothome "github.com/Rycen7822/NeoWarp/core/bots/home"
 	"github.com/Rycen7822/NeoWarp/core/livestream"
 	coreprojects "github.com/Rycen7822/NeoWarp/core/projects"
 	"github.com/Rycen7822/NeoWarp/desktop/chat/openui"
@@ -146,12 +149,116 @@ func (sh *Shell) openUIToolHandler() openui.ToolHandlerCtx {
 		if ctx != nil && ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
+		if strings.TrimSpace(tool) == "feed.read" {
+			return sh.executeManagedFeedRead(ctx, args)
+		}
 		reg := sh.ensureLivestreamRegistry()
 		if reg == nil {
 			return nil, livestream.ErrRegistryClosed
 		}
 		return reg.Execute(ctx, tool, args, sh.livestreamTerminalReader())
 	}
+}
+
+func (sh *Shell) executeManagedFeedRead(ctx context.Context, args map[string]any) (any, error) {
+	if sh == nil || sh.wb == nil || sh.wb.ade == nil {
+		return nil, livestream.ErrRegistryClosed
+	}
+	rawID, _ := args["id"].(string)
+	if strings.TrimSpace(rawID) == "" {
+		rawID, _ = args["feed_id"].(string)
+	}
+	feedID := strings.TrimSpace(rawID)
+	if feedID == "" {
+		return nil, livestream.ErrToolNotAllowed
+	}
+	var metrics []string
+	switch v := args["metrics"].(type) {
+	case []string:
+		metrics = v
+	case []any:
+		for _, item := range v {
+			if s, ok := item.(string); ok {
+				metrics = append(metrics, s)
+			}
+		}
+	}
+	res, err := sh.wb.ade.FeedRead(ctx, feedID, metrics)
+	if err == nil && res != nil {
+		if st, ok := res["status"].(string); ok && st != "" {
+			sh.updateFeedState(feedID, st)
+		}
+	}
+	return res, err
+}
+
+func (sh *Shell) updateFeedState(feedID, state string) {
+	if sh == nil || strings.TrimSpace(feedID) == "" || strings.TrimSpace(state) == "" {
+		return
+	}
+	sh.feedStatesMu.Lock()
+	if sh.feedStatesCache == nil {
+		sh.feedStatesCache = make(map[string]string)
+	}
+	if sh.feedStatesCache[feedID] == state {
+		sh.feedStatesMu.Unlock()
+		return
+	}
+	sh.feedStatesCache[feedID] = state
+	snap := maps.Clone(sh.feedStatesCache)
+	sh.feedStatesMu.Unlock()
+
+	if sh.feedStatesSig != nil && !sh.closed.Load() {
+		sh.postUI(func() {
+			if !sh.closed.Load() && sh.feedStatesSig != nil {
+				sh.feedStatesSig.Set(snap)
+			}
+		})
+	}
+}
+
+func (sh *Shell) syncBoardFeedLeasesAsync(board bothome.BoardRecord, visible bool) {
+	if sh == nil || sh.wb == nil || sh.wb.ade == nil || len(board.Feeds) == 0 || sh.closed.Load() {
+		return
+	}
+	boardID := strings.TrimSpace(board.ID)
+	feedList := bothome.CloneFeedSpecs(board.Feeds)
+	go func() {
+		ctx, cancel := context.WithTimeout(sh.lifeCtx, 5*time.Second)
+		defer cancel()
+		for _, f := range feedList {
+			if visible {
+				if st, err := sh.wb.ade.FeedLeaseAcquire(ctx, boardID, f.ID); err == nil && st != "" {
+					sh.updateFeedState(f.ID, st)
+				}
+			} else {
+				_ = sh.wb.ade.FeedLeaseRelease(ctx, boardID, f.ID, false)
+				sh.updateFeedState(f.ID, "idle_grace")
+			}
+		}
+	}()
+}
+
+func (sh *Shell) toggleBoardFeedsAsync(board bothome.BoardRecord, start bool) {
+	if sh == nil || sh.wb == nil || sh.wb.ade == nil || len(board.Feeds) == 0 || sh.closed.Load() {
+		return
+	}
+	boardID := strings.TrimSpace(board.ID)
+	feedList := bothome.CloneFeedSpecs(board.Feeds)
+	go func() {
+		ctx, cancel := context.WithTimeout(sh.lifeCtx, 5*time.Second)
+		defer cancel()
+		for _, f := range feedList {
+			if start {
+				if st, err := sh.wb.ade.FeedStart(ctx, boardID, f.ID); err == nil && st != "" {
+					sh.updateFeedState(f.ID, st)
+				}
+			} else {
+				_ = sh.wb.ade.FeedStop(ctx, f.ID)
+				sh.updateFeedState(f.ID, "stopped")
+			}
+		}
+	}()
 }
 
 func (sh *Shell) livestreamTerminalReader() livestream.TerminalReader {

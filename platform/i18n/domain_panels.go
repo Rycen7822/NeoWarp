@@ -203,6 +203,12 @@ const (
 	KeyBoardUnpin                   Key = "board.unpin"
 	KeyBoardViewStacked             Key = "board.view_stacked"
 	KeyBoardViewFocused             Key = "board.view_focused"
+	KeyBoardFeedRunning             Key = "board.feed_running"
+	KeyBoardFeedIdle                Key = "board.feed_idle"
+	KeyBoardFeedWSLStopped          Key = "board.feed_wsl_stopped"
+	KeyBoardFeedError               Key = "board.feed_error"
+	KeyBoardFeedStart               Key = "board.feed_start"
+	KeyBoardFeedStop                Key = "board.feed_stop"
 	KeyBoardCollapse                Key = "board.collapse"
 	KeyBoardExpand                  Key = "board.expand"
 	KeyWarehouseTitle               Key = "warehouse.title"
@@ -467,6 +473,12 @@ func init() {
 		KeyBoardUnpin:          {en: "Unpin", zh: "取消固定"},
 		KeyBoardViewStacked:    {en: "Stacked", zh: "堆叠"},
 		KeyBoardViewFocused:    {en: "Focused", zh: "单卡"},
+		KeyBoardFeedRunning:    {en: "Running", zh: "运行中"},
+		KeyBoardFeedIdle:       {en: "Idle", zh: "已休眠"},
+		KeyBoardFeedWSLStopped: {en: "WSL stopped", zh: "WSL 未启动"},
+		KeyBoardFeedError:      {en: "Error", zh: "异常"},
+		KeyBoardFeedStart:      {en: "Start feed", zh: "启动数据源"},
+		KeyBoardFeedStop:       {en: "Stop feed", zh: "停止数据源"},
 		KeyBoardCollapse:       {en: "Collapse", zh: "折叠"},
 		KeyBoardExpand:         {en: "Expand", zh: "展开"},
 		KeyWarehouseTitle:      {en: "Warehouse", zh: "模板仓库"},

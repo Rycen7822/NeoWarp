@@ -1852,12 +1852,19 @@ func (sh *Shell) renderEmbeddedBoardPane(tokens kit.Tokens) {
 		Tokens:       tokens,
 		Open:         sh.rightBoardOpen,
 		Boards:       sh.boardsSig,
+		FeedStates:   sh.feedStatesSig,
 		Warehouse:    sh.warehouseSig,
 		ToolHandler:  sh.openUIToolHandler(),
 		LivePolicy:   sh.liveUIPolicySignal(),
 		WindowPaused: sh.isWindowPaused(),
 		OnToggleCollapse: func(boardID string, collapsed bool) {
 			sh.toggleBoardCollapsedAsync(boardID, collapsed)
+		},
+		OnBoardVisibleChange: func(board bothome.BoardRecord, visible bool) {
+			sh.syncBoardFeedLeasesAsync(board, visible)
+		},
+		OnFeedToggle: func(board bothome.BoardRecord, start bool) {
+			sh.toggleBoardFeedsAsync(board, start)
 		},
 		OnEditInCanvas: func(board bothome.BoardRecord) {
 			sh.editBoardInCanvas(board)

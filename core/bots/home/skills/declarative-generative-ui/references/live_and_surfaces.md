@@ -4,7 +4,7 @@
 
 Syntax: `m = Query(toolName, argsObject, fallbackValue, refreshSeconds?)`
 
-Queries execute off the UI thread with zero LLM re-invocation and strictly allowlist 4 read-only tools (arbitrary shell execution is forbidden). Polling obeys Settings (**ADE & Plugins → Bots → Live Monitoring**: min refresh default `1s`, max points `240`, idle slowdown `30s`, auto-pause on inactive tabs / collapsed Boards / finished commands, loopback HTTP toggle).
+Queries execute off the UI thread with zero LLM re-invocation and allowlist read-only live tools (`stream.parse`, `process.stats`, `http.get_local`, `terminal.list`, `sqlite.query_ro`, `glob.metrics`, `gpu.stats`, and `feed.read`). Arbitrary inline shell commands inside OpenUI documents are forbidden. Polling obeys Settings (**ADE & Plugins → Bots → Live Monitoring**: min refresh default `1s`, max points `240`, idle slowdown `30s`, auto-pause on inactive tabs / collapsed Boards / finished commands, loopback HTTP toggle).
 
 Workflow: inspect 5–20 sample lines of the user's log or terminal output first, verify extraction fields, then bind `m.labels` / `m.columns.<field>` / `m.latest.<field>` / `m.progress.pct` / `m.alerts` / `m.tail` to native widgets.
 
@@ -27,11 +27,44 @@ Workflow: inspect 5–20 sample lines of the user's log or terminal output first
 - Preprocessing: automatically strips ANSI CSI/OSC/SGR escapes, splits `\r` carriage-return frames (`tqdm`, `rich`, `ffmpeg`), and coerces numeric/unit tokens (`"1.2e-4"`, `"91.4%"`, `"18.4GB"`).
 - Return payload: `{status: "live"|"idle"|"finished", source_label, updated_at, bytes_read, lines_seen, matched_points, latest: {<field>: val}, labels: [...], columns: {<field>: [...]}, series: [{...}], stats: {<field>: {min, max, avg, delta, rate_per_sec}}, progress: {current, total, pct, rate_per_sec, eta_seconds}, alerts: [{line, text}], alert_count, tail: [...]}`.
 
-### 1.2 Companion Live Tools
+### 1.2 Companion Live Tools & Managed RPC Feeds
 
 - `process.stats`: args `{pid?: int, name?: string, include_children?: bool}` -> `{status: "live"|"exited", pid, name, cpu_pct, rss_mb, private_mb, uptime_seconds, children, history: {labels, cpu_pct, rss_mb}}`.
-- `http.get_local`: args `{url: "http://127.0.0.1:8000/metrics", format?: "json"|"prometheus", metrics?: []string}` -> `{status, url, status_code, format, updated_at, metrics, latest, labels, columns, ...}`. Loopback-only (`127.0.0.1`/`::1`/`localhost` pre-DNS + post-DNS `IsLoopback()` verified, redirects forbidden, 2s timeout, 512 KiB cap, zero ambient auth headers; controlled by Settings loopback HTTP toggle).
+- `sqlite.query_ro`: args `{path: "runs/metrics.db", query: "SELECT step, loss FROM runs ORDER BY step", max_rows?: 50}` -> read-only SQLite query (`mode=ro`, `SELECT`/`WITH`/`PRAGMA table_info` only, <= 200 rows, zero child processes).
+- `glob.metrics`: args `{dir: "runs", pattern?: "*.json", max_files?: 20, fields?: ["loss", "acc"]}` -> aggregates latest JSON/JSONL files in a local directory into `{items, labels, columns, latest}`.
+- `gpu.stats`: args `{distro?: "Ubuntu"}` -> runs bounded `nvidia-smi` (local or running WSL 2 distro; never wakes stopped WSL distros) returning `{gpu_count, gpus, latest, labels, columns}`.
+- `http.get_local`: args `{url: "http://127.0.0.1:8000/metrics", format?: "json"|"prometheus", metrics?: []string}` -> for **existing external services** (vLLM, Prometheus, TensorBoard). **NEVER spawn `nohup` / background HTTP servers** just to feed a Canvas or Board; use Managed RPC Feeds below instead.
 - `terminal.list`: args `{}` -> `{panes: [{pane_id, title, cwd, running, active}]}`.
+- `feed.read`: args `{id: "<feed-id>", metrics?: []string}` -> reads NeoWarp-managed zero-port stdio JSON-RPC (`mode: "rpc"`) or one-shot pull (`mode: "pull"`) collectors supervised by `neowarpd` with automatic lifecycle cleanup (Canvas feeds are ephemeral and stop when closed; Pinned Board feeds freeze scripts into immutable bundles and auto-hibernate when collapsed).
+
+#### Managed RPC Feed Workflow (Zero-Port, Session-Isolated)
+
+1. Write custom collector scripts inside `$NEOWARP_SESSION_DIR` (never collide with sibling sessions in the same bot) using minimal stdio NDJSON JSON-RPC 2.0 (no HTTP server, no port):
+
+```python
+import json, sys, time
+print(json.dumps({"jsonrpc": "2.0", "method": "feed.ready", "params": {"protocol": 1}}), flush=True)
+seq = 0
+for line in sys.stdin:
+    req = json.loads(line)
+    if req.get("method") == "feed.shutdown":
+        print(json.dumps({"jsonrpc": "2.0", "id": req.get("id"), "result": {"ok": True}}), flush=True)
+        break
+    if req.get("method") == "feed.poll":
+        seq += 1
+        print(json.dumps({"jsonrpc": "2.0", "id": req.get("id"), "result": {"seq": seq, "status": "live", "metrics": {"loss": 0.12}}}), flush=True)
+```
+
+2. Attach to your session Canvas, optionally consume another session's feed read-only, and pin to Board (which automatically clones & freezes scripts into an immutable content-addressed bundle):
+
+```sh
+$NEOWARP_BOT_CLI feed attach --canvas mon --id mon --mode rpc --interval-ms 2000 -- python3 "$NEOWARP_SESSION_DIR/monitor.py"
+$NEOWARP_BOT_CLI feed list --all
+$NEOWARP_BOT_CLI feed consume --canvas compare --from s:<other-session>:mon
+$NEOWARP_BOT_CLI board pin --canvas compare
+```
+
+3. Pinned Boards live in the shared right sidebar; only the owning session may `board patch` them (always pass `--expected-rev <n>`). Other sessions can read them or clone into a new Canvas/Board.
 
 ### 1.3 Live Monitoring Copy-Paste Recipes
 
