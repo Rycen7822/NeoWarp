@@ -1504,7 +1504,18 @@ func (h *ADEHost) resubscribeOpenChatSessionsAsync(client *ipc.Client) {
 			if client.Closed() || ctx.Err() != nil {
 				return
 			}
-			_ = client.Call(ctx, rpcv1.MethodChatSubscribe, map[string]any{"session_id": id}, nil)
+			sess := h.ChatSession(id)
+			startGen := h.chatLiveEventGen(sess)
+			h.mu.Lock()
+			delete(h.chatDecoders, id)
+			h.mu.Unlock()
+			var subRes chatSubscribeResponse
+			if err := client.Call(ctx, rpcv1.MethodChatSubscribe, map[string]any{
+				"session_id":            id,
+				"include_live_snapshot": true,
+			}, &subRes); err == nil && subRes.LiveSnapshot != nil && sess != nil && h.chatLiveEventGen(sess) == startGen {
+				h.applyWireEventToChatSession(sess, *subRes.LiveSnapshot)
+			}
 		}
 	}()
 }
@@ -1530,61 +1541,111 @@ func (h *ADEHost) resyncChatSessionFromHistoryAtGen(
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	h.mu.Lock()
-	delete(h.chatDecoders, sessID)
-	h.mu.Unlock()
-	_ = client.Call(ctx, rpcv1.MethodChatSubscribe, map[string]any{"session_id": sessID}, nil)
+	const maxCalibrationAttempts = 2
+	var (
+		subRes       chatSubscribeResponse
+		page         chatHistoryPage
+		hasPage      bool
+		attemptGen   = startLiveGen
+		afterSubGen  uint64
+		liveAdvanced bool
+	)
 
-	var page chatHistoryPage
-	if err := client.Call(ctx, rpcv1.MethodChatHistoryPage, map[string]any{
-		"session_id": sessID,
-		"limit":      defaultChatHistoryPageLimit,
-	}, &page); err != nil {
-		return
-	}
-	if len(page.Items) == 0 && page.LatestTurn == nil {
-		return
-	}
-	if pendingChatUI.isClosed(sess) || h.ChatSession(sessID) != sess || h.chatLiveEventGen(sess) > startLiveGen {
-		return
-	}
-	batch := mapHistoryPageToBatch(page, true)
-	update := func() {
-		if pendingChatUI.isClosed(sess) || h.ChatSession(sessID) != sess || h.chatLiveEventGen(sess) > startLiveGen {
+	for attempt := 0; attempt < maxCalibrationAttempts; attempt++ {
+		if pendingChatUI.isClosed(sess) || h.ChatSession(sessID) != sess || client.Closed() {
 			return
 		}
-		for _, tid := range batch.settledTurns {
-			sess.SettledTurns.Add(tid)
+		if attempt > 0 {
+			attemptGen = h.chatLiveEventGen(sess)
 		}
-		for _, row := range batch.rows {
-			if existing := sess.Row(row.ID); existing != nil {
-				if row.DurationMs > 0 {
-					existing.DurationMs = row.DurationMs
-				}
-				if !row.CreatedAt.IsZero() {
-					existing.CreatedAt = row.CreatedAt
-				}
-				if !row.CompletedAt.IsZero() {
-					existing.CompletedAt = row.CompletedAt
-				}
-				if incTools := row.Tools.Peek(); len(incTools) > 0 {
-					if prevTools := existing.Tools.Peek(); len(prevTools) > 0 {
-						row.SetTools(mergeExistingToolBlocks(prevTools, incTools))
+		h.mu.Lock()
+		delete(h.chatDecoders, sessID)
+		h.mu.Unlock()
+
+		subRes = chatSubscribeResponse{}
+		_ = client.Call(ctx, rpcv1.MethodChatSubscribe, map[string]any{
+			"session_id":            sessID,
+			"include_live_snapshot": true,
+		}, &subRes)
+		afterSubGen = h.chatLiveEventGen(sess)
+
+		page = chatHistoryPage{}
+		hasPage = client.Call(ctx, rpcv1.MethodChatHistoryPage, map[string]any{
+			"session_id": sessID,
+			"limit":      defaultChatHistoryPageLimit,
+		}, &page) == nil
+
+		curGen := h.chatLiveEventGen(sess)
+		liveAdvanced = curGen > attemptGen
+		if curGen > afterSubGen && attempt+1 < maxCalibrationAttempts {
+			continue
+		}
+		break
+	}
+
+	if pendingChatUI.isClosed(sess) || h.ChatSession(sessID) != sess {
+		return
+	}
+	hasHistory := hasPage && (len(page.Items) > 0 || page.LatestTurn != nil)
+	if !hasHistory && subRes.LiveSnapshot == nil {
+		return
+	}
+
+	var batch mappedHistoryBatch
+	if hasHistory {
+		batch = mapHistoryPageToBatch(page, true)
+	}
+	update := func() {
+		if pendingChatUI.isClosed(sess) || h.ChatSession(sessID) != sess {
+			return
+		}
+		liveMoved := liveAdvanced || h.chatLiveEventGen(sess) > startLiveGen
+		if hasHistory {
+			for _, tid := range batch.settledTurns {
+				sess.SettledTurns.Add(tid)
+			}
+			for _, row := range batch.rows {
+				if existing := sess.Row(row.ID); existing != nil {
+					if liveMoved {
+						continue
+					}
+					if row.DurationMs > 0 {
+						existing.DurationMs = row.DurationMs
+					}
+					if !row.CreatedAt.IsZero() {
+						existing.CreatedAt = row.CreatedAt
+					}
+					if !row.CompletedAt.IsZero() {
+						existing.CompletedAt = row.CompletedAt
+					}
+					if incTools := row.Tools.Peek(); len(incTools) > 0 {
+						if prevTools := existing.Tools.Peek(); len(prevTools) > 0 {
+							row.SetTools(mergeExistingToolBlocks(prevTools, incTools))
+						}
 					}
 				}
+				applied := sess.AppendRow(row)
+				if applied != nil && !row.Streaming.Peek() {
+					applied.MarkDone()
+				}
 			}
-			applied := sess.AppendRow(row)
-			if applied != nil && !row.Streaming.Peek() {
-				applied.MarkDone()
+			reconcileHistoryTurnSummaries(sess, batch.settledMeta)
+			applyHistorySubagentsToSession(sess, batch)
+			for _, note := range batch.trayNotices {
+				sess.PushTrayNotice("", note)
+			}
+			if batch.pendingPrompt != nil && !liveMoved {
+				sess.ActivePrompt.Set(batch.pendingPrompt)
 			}
 		}
-		reconcileHistoryTurnSummaries(sess, batch.settledMeta)
-		applyHistorySubagentsToSession(sess, batch)
-		for _, note := range batch.trayNotices {
-			sess.PushTrayNotice("", note)
-		}
-		if batch.pendingPrompt != nil {
-			sess.ActivePrompt.Set(batch.pendingPrompt)
+		if subRes.LiveSnapshot != nil && h.chatLiveEventGen(sess) == attemptGen {
+			p := h.prepareWireEvent(*subRes.LiveSnapshot)
+			h.recordChatLiveWireFields(sess, p)
+			h.bumpChatLiveEventGen(sess)
+			applyPreparedWireEventUI(sess, p)
+			if strings.TrimSpace(subRes.LiveSnapshot.CommandsJSON) != "" {
+				h.notifyChatCommandsUI(sess, subRes.LiveSnapshot.CommandsJSON)
+			}
 		}
 	}
 	h.applyChatSessionUpdate(sess, update)
@@ -1952,6 +2013,7 @@ func (h *ADEHost) scheduleChatEventDrain(
 	worktreeDirty := false
 	for _, ev := range enqueued {
 		p := h.prepareWireEvent(ev)
+		h.recordChatLiveWireFields(sess, p)
 		if p.promptEvent {
 			promptEvent = true
 		}
@@ -1999,8 +2061,9 @@ func (h *ADEHost) applyWireEventToChatSession(sess *chatui.SessionState, ev jour
 	if sess != nil && pendingChatUI.isClosed(sess) {
 		return
 	}
-	h.bumpChatLiveEventGen(sess)
 	p := h.prepareWireEvent(ev)
+	h.recordChatLiveWireFields(sess, p)
+	h.bumpChatLiveEventGen(sess)
 	h.applyChatSessionUpdate(sess, func() {
 		if applyPreparedWireEventUI(sess, p) {
 			h.syncChatQueueAndPauseAsync(sess)

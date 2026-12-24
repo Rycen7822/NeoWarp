@@ -1,0 +1,355 @@
+//go:build windows
+
+package desktop
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"sync"
+	"time"
+	"unsafe"
+
+	"github.com/Rycen7822/NeoWarp/platform/ipc"
+	"github.com/egoist/mygo"
+	"golang.org/x/sys/windows"
+)
+
+const (
+	winSWHide          = 0
+	winSWShowNormal    = 1
+	winSWShowMinimized = 2
+	winSWShowMaximized = 3
+	winSWShowNoAct     = 4
+	winSWShowMinNoAct  = 7
+
+	winSWPNoSize        = 0x0001
+	winSWPNoMove        = 0x0002
+	winSWPNoZOrder      = 0x0004
+	winSWPNoActivate    = 0x0010
+	winSWPNoOwnerZOrder = 0x0200
+)
+
+type winPoint struct {
+	X int32
+	Y int32
+}
+
+type winRect struct {
+	Left   int32
+	Top    int32
+	Right  int32
+	Bottom int32
+}
+
+type winWindowPlacement struct {
+	Length         uint32
+	Flags          uint32
+	ShowCmd        uint32
+	MinPosition    winPoint
+	MaxPosition    winPoint
+	NormalPosition winRect
+}
+
+var (
+	swapUser32DLL             = windows.NewLazySystemDLL("user32.dll")
+	procGetWindowPlacement    = swapUser32DLL.NewProc("GetWindowPlacement")
+	procSetWindowPlacement    = swapUser32DLL.NewProc("SetWindowPlacement")
+	procGetWindowRect         = swapUser32DLL.NewProc("GetWindowRect")
+	procSetWindowPos          = swapUser32DLL.NewProc("SetWindowPos")
+	procAllowSetForegroundWin = swapUser32DLL.NewProc("AllowSetForegroundWindow")
+	swapDwmapiDLL             = windows.NewLazySystemDLL("dwmapi.dll")
+	procDwmFlush              = swapDwmapiDLL.NewProc("DwmFlush")
+)
+
+type winSwapListener struct {
+	ln        *ipc.NamedPipeListener
+	addr      string
+	acceptCh  chan swapAcceptResult
+	closeOnce sync.Once
+	closed    chan struct{}
+}
+
+type swapAcceptResult struct {
+	conn net.Conn
+	err  error
+}
+
+func newSwapListener() (swapListener, error) {
+	var raw [6]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return nil, fmt.Errorf("swap: rand pipe suffix: %w", err)
+	}
+	addr := fmt.Sprintf(`\\.\pipe\neowarp-swap-%d-%s`, os.Getpid(), hex.EncodeToString(raw[:]))
+	ln, err := ipc.ListenNamedPipe(addr)
+	if err != nil {
+		return nil, err
+	}
+	w := &winSwapListener{
+		ln:       ln,
+		addr:     addr,
+		acceptCh: make(chan swapAcceptResult, 1),
+		closed:   make(chan struct{}),
+	}
+	go w.acceptLoop()
+	return w, nil
+}
+
+func (w *winSwapListener) acceptLoop() {
+	defer close(w.acceptCh)
+	for {
+		conn, err := w.ln.Accept()
+		select {
+		case w.acceptCh <- swapAcceptResult{conn: conn, err: err}:
+		case <-w.closed:
+			if conn != nil {
+				_ = conn.Close()
+			}
+			return
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
+func (w *winSwapListener) Address() string {
+	if w == nil {
+		return ""
+	}
+	return w.addr
+}
+
+func (w *winSwapListener) Accept(ctx context.Context) (net.Conn, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-w.closed:
+		return nil, net.ErrClosed
+	case res, ok := <-w.acceptCh:
+		if !ok {
+			return nil, net.ErrClosed
+		}
+		return res.conn, res.err
+	}
+}
+
+func (w *winSwapListener) Close() error {
+	var err error
+	w.closeOnce.Do(func() {
+		close(w.closed)
+		if w.ln != nil {
+			err = w.ln.Close()
+		}
+	})
+	return err
+}
+
+func dialSwapEndpoint(ctx context.Context, addr string) (net.Conn, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	for {
+		conn, err := ipc.DialNamedPipe(ctx, addr)
+		if err == nil {
+			return conn, nil
+		}
+		if !errors.Is(err, windows.ERROR_FILE_NOT_FOUND) && !errors.Is(err, windows.ERROR_PIPE_BUSY) {
+			return nil, err
+		}
+		timer := time.NewTimer(25 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
+	}
+}
+
+func captureNativeWindowSnapshot(win *mygo.Window) swapWindowSnapshot {
+	var snap swapWindowSnapshot
+	if win == nil || win.IsDestroyed() {
+		return snap
+	}
+	b := win.Bounds()
+	snap.DIPX = b.X
+	snap.DIPY = b.Y
+	snap.DIPW = b.Width
+	snap.DIPH = b.Height
+	snap.Maximized = win.IsMaximized()
+	snap.Minimized = win.IsMinimized()
+	snap.FullScreen = win.IsFullScreen()
+	snap.Focused = win.IsFocused()
+
+	hwnd := win.NativeHandle()
+	if hwnd == 0 {
+		return snap
+	}
+	var rc winRect
+	if r1, _, _ := procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&rc))); r1 != 0 {
+		snap.PhysRect = &swapPhysRect{Left: rc.Left, Top: rc.Top, Right: rc.Right, Bottom: rc.Bottom}
+	}
+	wp := winWindowPlacement{Length: uint32(unsafe.Sizeof(winWindowPlacement{}))}
+	if r1, _, _ := procGetWindowPlacement.Call(hwnd, uintptr(unsafe.Pointer(&wp))); r1 != 0 {
+		snap.NormalRect = &swapPhysRect{
+			Left:   wp.NormalPosition.Left,
+			Top:    wp.NormalPosition.Top,
+			Right:  wp.NormalPosition.Right,
+			Bottom: wp.NormalPosition.Bottom,
+		}
+		if wp.ShowCmd == winSWShowMaximized {
+			snap.Maximized = true
+		} else if wp.ShowCmd == winSWShowMinimized || wp.ShowCmd == winSWShowMinNoAct {
+			snap.Minimized = true
+		}
+	}
+	return snap
+}
+
+func applyNativeWindowSnapshot(win *mygo.Window, snap swapWindowSnapshot, _ uintptr) {
+	if win == nil || win.IsDestroyed() {
+		return
+	}
+	hwnd := win.NativeHandle()
+	if hwnd == 0 {
+		return
+	}
+	if snap.Maximized && snap.NormalRect != nil {
+		wp := winWindowPlacement{
+			Length:  uint32(unsafe.Sizeof(winWindowPlacement{})),
+			ShowCmd: winSWHide,
+			NormalPosition: winRect{
+				Left:   snap.NormalRect.Left,
+				Top:    snap.NormalRect.Top,
+				Right:  snap.NormalRect.Right,
+				Bottom: snap.NormalRect.Bottom,
+			},
+		}
+		_, _, _ = procSetWindowPlacement.Call(hwnd, uintptr(unsafe.Pointer(&wp)))
+		return
+	}
+	if snap.PhysRect != nil && !snap.Maximized && !snap.Minimized {
+		w := snap.PhysRect.Right - snap.PhysRect.Left
+		h := snap.PhysRect.Bottom - snap.PhysRect.Top
+		if w > 0 && h > 0 {
+			flags := uintptr(winSWPNoZOrder | winSWPNoActivate | winSWPNoOwnerZOrder)
+			_, _, _ = procSetWindowPos.Call(
+				hwnd, 0,
+				uintptr(int32(snap.PhysRect.Left)),
+				uintptr(int32(snap.PhysRect.Top)),
+				uintptr(w), uintptr(h), flags,
+			)
+		}
+	}
+}
+
+func showSwappedWindow(win *mygo.Window, snap swapWindowSnapshot, v1HWND uintptr) {
+	if win == nil || win.IsDestroyed() {
+		return
+	}
+	if snap.Minimized {
+		win.Minimize()
+		return
+	}
+	hwnd := win.NativeHandle()
+	if snap.Maximized {
+		if hwnd != 0 && snap.NormalRect != nil {
+			showCmd := uint32(winSWShowMaximized)
+			wp := winWindowPlacement{
+				Length:  uint32(unsafe.Sizeof(winWindowPlacement{})),
+				ShowCmd: showCmd,
+				NormalPosition: winRect{
+					Left:   snap.NormalRect.Left,
+					Top:    snap.NormalRect.Top,
+					Right:  snap.NormalRect.Right,
+					Bottom: snap.NormalRect.Bottom,
+				},
+			}
+			_, _, _ = procSetWindowPlacement.Call(hwnd, uintptr(unsafe.Pointer(&wp)))
+		}
+		if snap.Focused {
+			win.Show()
+		} else {
+			if hwnd != 0 && v1HWND != 0 {
+				flags := uintptr(winSWPNoMove | winSWPNoSize | winSWPNoActivate | winSWPNoOwnerZOrder)
+				_, _, _ = procSetWindowPos.Call(hwnd, v1HWND, 0, 0, 0, 0, flags)
+			}
+			win.ShowInactive()
+		}
+		return
+	}
+	if snap.Focused {
+		if hwnd != 0 && snap.PhysRect != nil {
+			w := snap.PhysRect.Right - snap.PhysRect.Left
+			h := snap.PhysRect.Bottom - snap.PhysRect.Top
+			if w > 0 && h > 0 {
+				flags := uintptr(winSWPNoZOrder | winSWPNoActivate | winSWPNoOwnerZOrder)
+				_, _, _ = procSetWindowPos.Call(
+					hwnd, 0,
+					uintptr(int32(snap.PhysRect.Left)),
+					uintptr(int32(snap.PhysRect.Top)),
+					uintptr(w), uintptr(h), flags,
+				)
+			}
+		}
+		win.Show()
+		return
+	}
+	if hwnd != 0 && v1HWND != 0 {
+		if snap.PhysRect != nil {
+			w := snap.PhysRect.Right - snap.PhysRect.Left
+			h := snap.PhysRect.Bottom - snap.PhysRect.Top
+			if w > 0 && h > 0 {
+				flags := uintptr(winSWPNoActivate | winSWPNoOwnerZOrder)
+				_, _, _ = procSetWindowPos.Call(
+					hwnd, v1HWND,
+					uintptr(int32(snap.PhysRect.Left)),
+					uintptr(int32(snap.PhysRect.Top)),
+					uintptr(w), uintptr(h), flags,
+				)
+			}
+		} else {
+			flags := uintptr(winSWPNoMove | winSWPNoSize | winSWPNoActivate | winSWPNoOwnerZOrder)
+			_, _, _ = procSetWindowPos.Call(hwnd, v1HWND, 0, 0, 0, 0, flags)
+		}
+	}
+	win.ShowInactive()
+}
+
+func allowForegroundForPID(pid int) {
+	if pid <= 0 {
+		return
+	}
+	_, _, _ = procAllowSetForegroundWin.Call(uintptr(uint32(pid)))
+}
+
+func waitSwapVisualSettle() {
+	start := time.Now()
+	ok := true
+	for range 2 {
+		hr, _, _ := procDwmFlush.Call()
+		if hr != 0 {
+			ok = false
+			break
+		}
+	}
+	if !ok || time.Since(start) < 8*time.Millisecond {
+		time.Sleep(32 * time.Millisecond)
+	}
+}
+
+func shimExecutableName() string {
+	return "neowarp.exe"
+}
+
+func daemonExecutableName() string {
+	return "neowarpd.exe"
+}

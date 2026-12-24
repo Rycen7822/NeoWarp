@@ -21,6 +21,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Rycen7822/NeoWarp/core/bots/control"
+	bothome "github.com/Rycen7822/NeoWarp/core/bots/home"
 	"github.com/Rycen7822/NeoWarp/core/chat/journal"
 	"github.com/Rycen7822/NeoWarp/core/scheduler/policy"
 	"github.com/Rycen7822/NeoWarp/desktop/approvals"
@@ -1114,17 +1115,22 @@ func TestADEHostStreamDecoderMismatchAndCrashReset(t *testing.T) {
 	})
 	_ = srv.NotifyTopic("chat:c1", rpcv1.MethodChatEvent, map[string]any{"session_id": "c1", "event": ev2})
 	waitRowText := func(want string) string {
+		readText := func() string {
+			ade.chatApplyMu.Lock()
+			defer ade.chatApplyMu.Unlock()
+			if r := sess.Row("m1"); r != nil {
+				return r.Text.Peek()
+			}
+			return ""
+		}
 		deadline := time.Now().Add(2 * time.Second)
 		for time.Now().Before(deadline) {
-			if r := sess.Row("m1"); r != nil && r.Text.Peek() == want {
+			if got := readText(); got == want {
 				return want
 			}
 			time.Sleep(10 * time.Millisecond)
 		}
-		if r := sess.Row("m1"); r != nil {
-			return r.Text.Peek()
-		}
-		return ""
+		return readText()
 	}
 	if got := waitRowText("Hello world"); got != "Hello world" {
 		t.Fatalf("row m1 text = %q, want %q", got, "Hello world")
@@ -1930,4 +1936,263 @@ func TestBotChatInlineDeclarativeViewExpandAndRegularChatOptOut(t *testing.T) {
 	}
 	tt.Frame()
 	assertReactiveClean(t, tt)
+}
+
+func TestADEHostClientIDHelloPrepareForHotSwapAndFeedRouting(t *testing.T) {
+	loadGhosttyForTest(t)
+
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	wantVer := "0.9.9-test"
+	wantHash := strings.Repeat("a", 64)
+
+	var shutdownCalls atomic.Int32
+	var suspendCalls atomic.Int32
+	var subTopicsMu sync.Mutex
+	subTopics := make(map[string]int)
+
+	srv := ipc.NewServer(ipc.ServerConfig{
+		Version:    wantVer,
+		BinaryHash: wantHash,
+		Features:   []string{"hot-swap"},
+	})
+	srv.Register(rpcv1.MethodDaemonShutdown, func(_ context.Context, _ json.RawMessage) (any, error) {
+		shutdownCalls.Add(1)
+		return map[string]any{"ok": true}, nil
+	})
+	srv.Register(rpcv1.MethodBotRuntimeSuspend, func(_ context.Context, _ json.RawMessage) (any, error) {
+		suspendCalls.Add(1)
+		return map[string]any{"ok": true}, nil
+	})
+	srv.Register(rpcv1.MethodDesktopRegister, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"ok": true}, nil
+	})
+	srv.Register(rpcv1.MethodEventSubscribe, func(callCtx context.Context, raw json.RawMessage) (any, error) {
+		var p struct {
+			Topic string `json:"topic"`
+		}
+		_ = json.Unmarshal(raw, &p)
+		subTopicsMu.Lock()
+		subTopics[p.Topic]++
+		subTopicsMu.Unlock()
+		_ = srv.SubscribeConn(callCtx, p.Topic)
+		return map[string]any{"ok": true}, nil
+	})
+	srv.Register(rpcv1.MethodBoardList, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"boards": []bothome.BoardRecord{}}, nil
+	})
+	srv.Register(rpcv1.MethodWarehouseList, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"templates": []bothome.WarehouseSummary{}}, nil
+	})
+
+	var procClosed atomic.Bool
+	fakeProc := newFakeDaemonProc(func() { procClosed.Store(true) })
+
+	sh, err := NewShell(ShellConfig{
+		DataDir:     dataDir,
+		ConnFactory: pipeConnFactory,
+		DaemonSpawner: func(_ context.Context, _ string, _ ipc.Endpoint) (io.Closer, error) {
+			return fakeProc, nil
+		},
+		DaemonDialer: func(_ context.Context, _ ipc.Endpoint, cfg ipc.ClientConfig) (*ipc.Client, error) {
+			cSide, sSide := net.Pipe()
+			go func() {
+				_ = srv.ServeConn(ctx, sSide)
+			}()
+			return ipc.NewClient(cSide, cfg), nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	cid := sh.ADE().ClientID()
+	if !strings.HasPrefix(cid, "desktop-") {
+		t.Fatalf("ClientID = %q, want desktop-<pid>-<rand4>", cid)
+	}
+	if gotBridge := sh.DesktopBridge().HostID(); gotBridge != cid {
+		t.Fatalf("DesktopBridge.HostID() = %q, want shared ClientID %q", gotBridge, cid)
+	}
+	ade2, err := NewADEHost(ADEHostConfig{DataDir: dataDir})
+	if err != nil {
+		t.Fatalf("NewADEHost 2: %v", err)
+	}
+	defer func() { _ = ade2.Close(ctx) }()
+	if ade2.ClientID() == cid {
+		t.Fatalf("expected unique ClientIDs across ADEHost instances, both got %q", cid)
+	}
+
+	tt := ui.NewTester(sh.View, 1280, 720)
+	tt.Frame()
+
+	sh.ADE().EnableBots(nil)
+	ep := ipc.Endpoint{Kind: ipc.TransportNamedPipe, Address: `\\.\pipe\neowarp-wp3-hello-test`}
+	if _, err := sh.ADE().EnsureDaemonRunning(ctx, &ep); err != nil {
+		t.Fatalf("EnsureDaemonRunning: %v", err)
+	}
+	if sh.ADE().DaemonVersion() != wantVer || sh.ADE().DaemonBinaryHash() != wantHash {
+		t.Fatalf("Hello metadata mismatch: version=%q hash=%q", sh.ADE().DaemonVersion(), sh.ADE().DaemonBinaryHash())
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		subTopicsMu.Lock()
+		ok := subTopics["approval"] > 0 && subTopics["feed"] > 0
+		subTopicsMu.Unlock()
+		if ok {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	subTopicsMu.Lock()
+	gotApprovalSub, gotFeedSub := subTopics["approval"], subTopics["feed"]
+	subTopicsMu.Unlock()
+	if gotApprovalSub == 0 || gotFeedSub == 0 {
+		t.Fatalf("expected approval & feed subscriptions on connect, got approval=%d feed=%d", gotApprovalSub, gotFeedSub)
+	}
+
+	if _, err := srv.PublishEvent("feed", rpcv1.MethodFeedEvent, map[string]any{
+		"feed_id": "feed-gpu-1",
+		"state":   "running",
+	}); err != nil {
+		t.Fatalf("PublishEvent(feed): %v", err)
+	}
+
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		if states := sh.feedStatesSig.Peek(); states["feed-gpu-1"] == "running" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := sh.feedStatesSig.Peek()["feed-gpu-1"]; got != "running" {
+		t.Fatalf("feedStatesSig[feed-gpu-1] = %q, want running", got)
+	}
+
+	if sh.IsClosingForHotSwap() {
+		t.Fatal("IsClosingForHotSwap should be false before CloseForHotSwap")
+	}
+	sh.ADE().PrepareForHotSwap()
+	if !sh.ADE().IsDrainingForSwap() {
+		t.Fatal("expected IsDrainingForSwap=true after PrepareForHotSwap")
+	}
+	if sh.ADE().DaemonConnected() {
+		t.Fatal("expected IPC client detached after PrepareForHotSwap")
+	}
+	if shutdownCalls.Load() != 0 || suspendCalls.Load() != 0 || procClosed.Load() {
+		t.Fatalf("PrepareForHotSwap must not stop daemon/bots: shutdown=%d suspend=%d procClosed=%v",
+			shutdownCalls.Load(), suspendCalls.Load(), procClosed.Load())
+	}
+}
+
+func TestADEHostAutoReconnectBackoffAndWakeFastPath(t *testing.T) {
+	loadGhosttyForTest(t)
+
+	ctx := context.Background()
+	dataDir := t.TempDir()
+
+	var registerCount atomic.Int32
+	var historyHydrateCount atomic.Int32
+	var dialCount atomic.Int32
+	var serverOnline atomic.Bool
+	serverOnline.Store(true)
+
+	var srvConnMu sync.Mutex
+	var activeSrvConn net.Conn
+
+	srv := ipc.NewServer(ipc.ServerConfig{
+		Version:    "1.0.0",
+		BinaryHash: strings.Repeat("b", 64),
+	})
+	srv.Register(rpcv1.MethodDesktopRegister, func(_ context.Context, _ json.RawMessage) (any, error) {
+		registerCount.Add(1)
+		return map[string]any{"ok": true}, nil
+	})
+	srv.Register(rpcv1.MethodEventSubscribe, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"ok": true}, nil
+	})
+	srv.Register(rpcv1.MethodBoardList, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"boards": []bothome.BoardRecord{}}, nil
+	})
+	srv.Register(rpcv1.MethodWarehouseList, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"templates": []bothome.WarehouseSummary{}}, nil
+	})
+	srv.Register(rpcv1.MethodChatSubscribe, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"ok": true}, nil
+	})
+	srv.Register(rpcv1.MethodChatHistoryPage, func(_ context.Context, _ json.RawMessage) (any, error) {
+		historyHydrateCount.Add(1)
+		return map[string]any{"items": []any{}}, nil
+	})
+
+	sh, err := NewShell(ShellConfig{
+		DataDir:     dataDir,
+		ConnFactory: pipeConnFactory,
+		DaemonSpawner: func(_ context.Context, _ string, _ ipc.Endpoint) (io.Closer, error) {
+			return newFakeDaemonProc(nil), nil
+		},
+		DaemonDialer: func(_ context.Context, _ ipc.Endpoint, cfg ipc.ClientConfig) (*ipc.Client, error) {
+			dialCount.Add(1)
+			if !serverOnline.Load() {
+				return nil, errors.New("daemon offline")
+			}
+			cSide, sSide := net.Pipe()
+			srvConnMu.Lock()
+			activeSrvConn = sSide
+			srvConnMu.Unlock()
+			go func() {
+				_ = srv.ServeConn(ctx, sSide)
+			}()
+			return ipc.NewClient(cSide, cfg), nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	sh.ADE().mu.Lock()
+	sh.ADE().reconnectBaseBackoff = 50 * time.Millisecond
+	sh.ADE().reconnectMaxBackoff = 200 * time.Millisecond
+	sh.ADE().mu.Unlock()
+
+	tabID := sh.OpenChatTab("Reconnect Chat")
+	if tabID == "" {
+		t.Fatal("OpenChatTab failed")
+	}
+
+	ep := ipc.Endpoint{Kind: ipc.TransportNamedPipe, Address: `\\.\pipe\neowarp-wp3-reconnect-test`}
+	if _, err := sh.ADE().ConnectDaemon(ctx, &ep); err != nil {
+		t.Fatalf("ConnectDaemon: %v", err)
+	}
+
+	waitCond := func(desc string, pred func() bool) {
+		t.Helper()
+		dl := time.Now().Add(3 * time.Second)
+		for time.Now().Before(dl) {
+			if pred() {
+				return
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for %s", desc)
+	}
+	waitCond("initial DesktopBridge register", func() bool { return registerCount.Load() >= 1 })
+
+	serverOnline.Store(false)
+	srvConnMu.Lock()
+	if activeSrvConn != nil {
+		_ = activeSrvConn.Close()
+	}
+	srvConnMu.Unlock()
+
+	waitCond("disconnect detected", func() bool { return !sh.ADE().DaemonConnected() })
+	serverOnline.Store(true)
+	sh.ADE().TriggerReconnectWake()
+
+	waitCond("auto-reconnect restored connection", func() bool { return sh.ADE().DaemonConnected() })
+	waitCond("DesktopBridge re-registered", func() bool { return registerCount.Load() >= 2 })
+	waitCond("open Chat re-hydrated after reconnect", func() bool { return historyHydrateCount.Load() >= 1 })
 }

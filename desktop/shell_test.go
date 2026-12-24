@@ -1,11 +1,13 @@
 package desktop
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,11 +15,13 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/Rycen7822/NeoWarp/core/domain"
 	wscontract "github.com/Rycen7822/NeoWarp/core/workspace"
+	chatui "github.com/Rycen7822/NeoWarp/desktop/chat"
 	"github.com/Rycen7822/NeoWarp/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/desktop/preview"
 	"github.com/Rycen7822/NeoWarp/desktop/review"
@@ -27,6 +31,8 @@ import (
 	"github.com/Rycen7822/NeoWarp/platform/config"
 	"github.com/Rycen7822/NeoWarp/platform/diag"
 	"github.com/Rycen7822/NeoWarp/platform/i18n"
+	"github.com/Rycen7822/NeoWarp/platform/ipc"
+	"github.com/Rycen7822/NeoWarp/platform/sxs"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 	termcontract "github.com/Rycen7822/NeoWarp/runtime/terminal"
 	"github.com/egoist/mygo"
@@ -2119,5 +2125,417 @@ func TestZeroWebViewStartupInvariant(t *testing.T) {
 	}
 	if err := CheckZeroWebView(func() bool { return false }); err != nil {
 		t.Fatalf("CheckZeroWebView(false) = %v, want nil", err)
+	}
+}
+
+func stageFakeSxSVersion(t *testing.T, appRoot, ver string) sxs.CurrentPointer {
+	t.Helper()
+	verDir := filepath.Join(appRoot, sxs.VersionsDirName, ver)
+	if err := os.MkdirAll(verDir, 0o755); err != nil {
+		t.Fatalf("mkdir %s: %v", verDir, err)
+	}
+	if err := os.WriteFile(filepath.Join(verDir, sxs.DefaultTargetExe), []byte("exe-"+ver), 0o755); err != nil {
+		t.Fatalf("write exe: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(verDir, sxs.DefaultGhosttyVTDLL), []byte("dll-"+ver), 0o644); err != nil {
+		t.Fatalf("write dll: %v", err)
+	}
+	ptr, err := sxs.SwitchVersion(appRoot, ver, sxs.SwitchOptions{})
+	if err != nil {
+		t.Fatalf("SwitchVersion(%s): %v", ver, err)
+	}
+	return ptr
+}
+
+func TestHotUpdateControllerWatchVerifyPoisonAndRollback(t *testing.T) {
+	loadGhosttyForTest(t)
+
+	appRoot := t.TempDir()
+	stageFakeSxSVersion(t, appRoot, "1.0.0")
+	stageFakeSxSVersion(t, appRoot, "1.1.0")
+
+	sh, err := NewShell(ShellConfig{
+		AppVersion:  "1.0.0",
+		DataDir:     t.TempDir(),
+		ConnFactory: pipeConnFactory,
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	hc := sh.HotUpdate()
+	hc.mu.Lock()
+	hc.appRoot = appRoot
+	hc.activeVersion = "1.0.0"
+	hc.activeExeHashed = true
+	hc.activeExeHash = strings.Repeat("1", 64)
+	hc.swapTimeout = 600 * time.Millisecond
+	hc.visualSettleFn = func() {}
+	hc.rollbackRunner = func(string) error { return nil }
+	hc.mu.Unlock()
+
+	avail, err := hc.CheckNow()
+	if err != nil || !avail {
+		t.Fatalf("CheckNow() = (%v, %v), want (true, nil)", avail, err)
+	}
+	if ok, ver := hc.UpdateAvailable(); !ok || ver != "1.1.0" {
+		t.Fatalf("UpdateAvailable() = (%v, %q), want (true, 1.1.0)", ok, ver)
+	}
+
+	tt := ui.NewTester(sh.View, 1280, 720)
+	tt.Frame()
+
+	hc.mu.Lock()
+	hc.spawnChild = func(_ string, _ []string) (<-chan swapChildExit, error) {
+		ch := make(chan swapChildExit, 1)
+		ch <- swapChildExit{code: 1}
+		close(ch)
+		return ch, nil
+	}
+	hc.mu.Unlock()
+
+	hc.StartHotSwap()
+	dl := time.Now().Add(3 * time.Second)
+	for time.Now().Before(dl) {
+		if hc.IsVersionFailed("1.1.0") && !sh.ADE().IsDrainingForSwap() {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !hc.IsVersionFailed("1.1.0") {
+		t.Fatal("expected failed version 1.1.0 recorded in failedVersions after early exit")
+	}
+	if sh.ADE().IsDrainingForSwap() {
+		t.Fatal("expected drainingForSwap cleared on rollback")
+	}
+	if avail2, _ := hc.CheckNow(); avail2 {
+		t.Fatal("poison-version guard must suppress retrying failed version 1.1.0")
+	}
+
+	stageFakeSxSVersion(t, appRoot, "1.2.0")
+	avail3, err := hc.CheckNow()
+	if err != nil || !avail3 {
+		t.Fatalf("CheckNow(1.2.0) = (%v, %v), want (true, nil)", avail3, err)
+	}
+
+	chatTabID := sh.OpenChatTab("Swap Chat")
+	sess := sh.ChatSessionForTab(chatTabID)
+	sess.Draft.Set("unsent draft text")
+	sess.SetActiveSecret(&chatui.SecretRequest{Key: "API_KEY", Title: "API Key"})
+	sh.SetRightBoardOpen(true)
+
+	var closedForSwap atomic.Bool
+	var receivedManifest HotSwapManifest
+	var rejectedBadToken atomic.Bool
+
+	hc.mu.Lock()
+	hc.swapTimeout = 5 * time.Second
+	hc.closeForSwapFn = func() error {
+		closedForSwap.Store(true)
+		sh.closingForHotSwap.Store(true)
+		return nil
+	}
+	hc.spawnChild = func(_ string, env []string) (<-chan swapChildExit, error) {
+		var pipeAddr, token string
+		for _, kv := range env {
+			if v, ok := strings.CutPrefix(kv, EnvSwapPipe+"="); ok {
+				pipeAddr = v
+			} else if v, ok := strings.CutPrefix(kv, EnvSwapToken+"="); ok {
+				token = v
+			}
+		}
+		go func() {
+			badConn, derr := dialSwapEndpoint(context.Background(), pipeAddr)
+			if derr == nil {
+				_ = writeSwapJSONLine(badConn, swapAuthRequest{Token: "wrong-token", PID: 123})
+				var dummy swapManifestEnvelope
+				if readSwapJSONLine(bufio.NewReader(badConn), &dummy) != nil {
+					rejectedBadToken.Store(true)
+				}
+				_ = badConn.Close()
+			}
+			conn, derr := dialSwapEndpoint(context.Background(), pipeAddr)
+			if derr != nil {
+				return
+			}
+			defer func() { _ = conn.Close() }()
+			_ = writeSwapJSONLine(conn, swapAuthRequest{Token: token, PID: os.Getpid()})
+			var envMsg swapManifestEnvelope
+			if readSwapJSONLine(bufio.NewReaderSize(conn, 64<<10), &envMsg) == nil && envMsg.OK {
+				receivedManifest = envMsg.Manifest
+				_ = writeSwapJSONLine(conn, swapReadyAck{OK: true, PID: os.Getpid()})
+			}
+		}()
+		ch := make(chan swapChildExit, 1)
+		ch <- swapChildExit{code: 0}
+		close(ch)
+		return ch, nil
+	}
+	hc.mu.Unlock()
+
+	hc.StartHotSwap()
+	dl = time.Now().Add(4 * time.Second)
+	for time.Now().Before(dl) {
+		if closedForSwap.Load() {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !closedForSwap.Load() || !sh.IsClosingForHotSwap() {
+		t.Fatal("expected CloseForHotSwap invoked after valid v2 Ready ACK")
+	}
+	if !rejectedBadToken.Load() {
+		t.Fatal("expected spoofed swap token connection to be rejected")
+	}
+	rawManifest, err := json.Marshal(receivedManifest)
+	if err != nil {
+		t.Fatalf("marshal received manifest: %v", err)
+	}
+	if strings.Contains(string(rawManifest), "API_KEY") {
+		t.Fatal("HotSwapManifest must never serialize ActiveSecret")
+	}
+	if gotDraft := receivedManifest.ChatSessions[sess.SessionID].DraftText; gotDraft != "unsent draft text" {
+		t.Fatalf("manifest chat draft = %q, want %q", gotDraft, "unsent draft text")
+	}
+	if !receivedManifest.RightOpen || receivedManifest.RightPane != RightBoard {
+		t.Fatalf("manifest right board state not preserved: open=%v pane=%q",
+			receivedManifest.RightOpen, receivedManifest.RightPane)
+	}
+
+	gotEnv := buildSwapChildEnv([]string{"PATH=C:\\bin"}, "pipe-1", "tok-1", 42, 99, `D:\custom-data`)
+	foundDataDir := ""
+	for _, kv := range gotEnv {
+		if v, ok := strings.CutPrefix(kv, config.EnvDataDir+"="); ok {
+			foundDataDir = v
+		}
+	}
+	if foundDataDir != `D:\custom-data` {
+		t.Fatalf("buildSwapChildEnv did not propagate %s: got %q", config.EnvDataDir, foundDataDir)
+	}
+
+	shCoverSrc, err := NewShell(ShellConfig{
+		AppVersion:  "1.0.0",
+		DataDir:     t.TempDir(),
+		ConnFactory: pipeConnFactory,
+	})
+	if err != nil {
+		t.Fatalf("NewShell cover src: %v", err)
+	}
+	defer func() { _ = shCoverSrc.Close() }()
+	srcPane := shCoverSrc.workspace.ActivePaneID()
+	if !shCoverSrc.SetTerminalChatCover(srcPane, true) {
+		t.Fatal("SetTerminalChatCover(true) failed")
+	}
+	coverSessID := shCoverSrc.TerminalChatCoverSessionID(srcPane)
+	if coverSess := shCoverSrc.ADE().ChatSession(coverSessID); coverSess != nil {
+		coverSess.Draft.Set("cover draft")
+	}
+	shCoverSrc.SetRightBoardOpen(true)
+	coverManifest := shCoverSrc.captureHotSwapManifest()
+
+	shCoverDst, err := NewShell(ShellConfig{
+		AppVersion:   "1.2.0",
+		DataDir:      t.TempDir(),
+		ConnFactory:  pipeConnFactory,
+		incomingSwap: &incomingHotSwap{manifest: coverManifest},
+	})
+	if err != nil {
+		t.Fatalf("NewShell cover dst: %v", err)
+	}
+	defer func() { _ = shCoverDst.Close() }()
+	dstPane := shCoverDst.workspace.ActivePaneID()
+	if !shCoverDst.HasTerminalChatCover(dstPane) {
+		t.Fatal("expected PaneCover restored onto destination pane")
+	}
+	restoredCoverSessID := shCoverDst.TerminalChatCoverSessionID(dstPane)
+	if restoredCoverSessID != coverSessID {
+		t.Fatalf("restored cover session = %q, want %q", restoredCoverSessID, coverSessID)
+	}
+	if s := shCoverDst.ADE().ChatSession(restoredCoverSessID); s == nil || s.Draft.String() != "cover draft" {
+		t.Fatalf("expected restored cover draft preserved, got %v", s)
+	}
+	if !shCoverDst.wb.boardsHydrated.Load() || !shCoverDst.ADE().HasDaemonDemand() {
+		t.Fatalf("expected RightBoard activation hydrated=%v demand=%v",
+			shCoverDst.wb.boardsHydrated.Load(), shCoverDst.ADE().HasDaemonDemand())
+	}
+
+	t.Setenv(EnvSwapPipe, `\\.\pipe\neowarp-swap-nonexistent-dead-pipe-test`)
+	t.Setenv(EnvSwapToken, "dead-token")
+	badCtx, badCancel := context.WithTimeout(context.Background(), 120*time.Millisecond)
+	defer badCancel()
+	if _, err := acceptIncomingHotSwap(badCtx); err == nil {
+		t.Fatal("expected acceptIncomingHotSwap to return error for dead v1 pipe")
+	}
+}
+
+func TestHotUpdateTerminalActivityGuardAndDaemonLazyUpgrade(t *testing.T) {
+	loadGhosttyForTest(t)
+
+	sh, err := NewShell(ShellConfig{
+		AppVersion:  "1.0.0",
+		DataDir:     t.TempDir(),
+		ConnFactory: pipeConnFactory,
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	winOpts, err := MainWindowOptions(&Shell{
+		tr:       sh.tr,
+		tokens:   sh.tokens,
+		settings: sh.settings,
+		incomingSwap: &incomingHotSwap{manifest: HotSwapManifest{Window: swapWindowSnapshot{
+			DIPX: 0, DIPY: 0, DIPW: 1111, DIPH: 777, Maximized: true,
+		}}},
+	})
+	if err != nil {
+		t.Fatalf("MainWindowOptions(swap): %v", err)
+	}
+	if !winOpts.Hidden || !winOpts.Maximized || winOpts.Position == nil ||
+		winOpts.Position.X != 0 || winOpts.Position.Y != 0 || winOpts.Width != 1111 || winOpts.Height != 777 {
+		t.Fatalf("unexpected swap MainWindowOptions: %+v", winOpts)
+	}
+
+	paneID := sh.workspace.ActivePaneID()
+	sh.workspace.HandleOSC133(paneID, termcontract.OSC133Event{Kind: termcontract.OSC133CommandExecuted})
+	hc := sh.HotUpdate()
+	hc.setPendingTarget(&sxs.ResolvedTarget{Version: "2.0.0"})
+
+	tt := ui.NewTester(sh.View, 1280, 720)
+	tt.Frame()
+	if !tt.HasText(sh.T(i18n.KeyShellHotUpdateAvailable)) {
+		t.Fatal("expected titlebar hot-update pill rendered when updateAvailable=true")
+	}
+
+	hc.TriggerHotSwap()
+	tt.Frame()
+	if !hc.terminalGuardOpen.Peek() {
+		t.Fatal("expected Terminal Activity Guard modal open when terminal command is running")
+	}
+	if !tt.HasText(sh.T(i18n.KeyShellHotUpdateGuardConfirm)) || !tt.HasText(sh.T(i18n.KeyShellHotUpdateGuardLater)) {
+		t.Fatal("expected Terminal Activity Guard modal buttons rendered")
+	}
+	hc.terminalGuardOpen.Set(false)
+	tt.Frame()
+
+	ctx := context.Background()
+	var busyTurns atomic.Int32
+	busyTurns.Store(2)
+	var drainCalls atomic.Int32
+	var curHash atomic.Value
+	oldHash := strings.Repeat("1", 64)
+	newHash := strings.Repeat("2", 64)
+	curHash.Store(oldHash)
+
+	var srvConnMu sync.Mutex
+	var activeSrvConn net.Conn
+	newSrv := func() *ipc.Server {
+		s := ipc.NewServer(ipc.ServerConfig{
+			Version:    "1.0.0",
+			BinaryHash: curHash.Load().(string),
+		})
+		s.Register(rpcv1.MethodDesktopRegister, func(_ context.Context, _ json.RawMessage) (any, error) {
+			return map[string]any{"ok": true}, nil
+		})
+		s.Register(rpcv1.MethodEventSubscribe, func(_ context.Context, _ json.RawMessage) (any, error) {
+			return map[string]any{"ok": true}, nil
+		})
+		s.Register(rpcv1.MethodBoardList, func(_ context.Context, _ json.RawMessage) (any, error) {
+			return map[string]any{"boards": []any{}}, nil
+		})
+		s.Register(rpcv1.MethodWarehouseList, func(_ context.Context, _ json.RawMessage) (any, error) {
+			return map[string]any{"templates": []any{}}, nil
+		})
+		s.Register(rpcv1.MethodDaemonStatus, func(_ context.Context, _ json.RawMessage) (any, error) {
+			return rpcv1.DaemonStatusResult{
+				BinaryHash:      curHash.Load().(string),
+				ActiveChatTurns: int(busyTurns.Load()),
+			}, nil
+		})
+		s.Register(rpcv1.MethodDaemonDrain, func(_ context.Context, _ json.RawMessage) (any, error) {
+			drainCalls.Add(1)
+			curHash.Store(newHash)
+			go func() {
+				time.Sleep(15 * time.Millisecond)
+				srvConnMu.Lock()
+				if activeSrvConn != nil {
+					_ = activeSrvConn.Close()
+				}
+				srvConnMu.Unlock()
+			}()
+			return rpcv1.DaemonDrainResult{DrainedCleanly: true, WriterLockReleased: true}, nil
+		})
+		return s
+	}
+
+	sh2, err := NewShell(ShellConfig{
+		AppVersion:  "1.0.0",
+		DataDir:     t.TempDir(),
+		ConnFactory: pipeConnFactory,
+		DaemonSpawner: func(_ context.Context, _ string, _ ipc.Endpoint) (io.Closer, error) {
+			return newFakeDaemonProc(nil), nil
+		},
+		DaemonDialer: func(_ context.Context, _ ipc.Endpoint, cfg ipc.ClientConfig) (*ipc.Client, error) {
+			cSide, sSide := net.Pipe()
+			srvConnMu.Lock()
+			activeSrvConn = sSide
+			srvConnMu.Unlock()
+			srvInst := newSrv()
+			go func() {
+				_ = srvInst.ServeConn(ctx, sSide)
+			}()
+			return ipc.NewClient(cSide, cfg), nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewShell 2: %v", err)
+	}
+	defer func() { _ = sh2.Close() }()
+
+	hc2 := sh2.HotUpdate()
+	hc2.mu.Lock()
+	hc2.daemonPollGap = 40 * time.Millisecond
+	hc2.stagedDaemonHash = func() (string, error) { return newHash, nil }
+	hc2.mu.Unlock()
+
+	tt2 := ui.NewTester(sh2.View, 1280, 720)
+	tt2.Frame()
+
+	sh2.ADE().ActivateProjects()
+	ep := ipc.Endpoint{Kind: ipc.TransportNamedPipe, Address: `\\.\pipe\neowarp-wp3-daemon-upgrade`}
+	if _, err := sh2.ADE().ConnectDaemon(ctx, &ep); err != nil {
+		t.Fatalf("ConnectDaemon: %v", err)
+	}
+
+	dl := time.Now().Add(3 * time.Second)
+	for time.Now().Before(dl) {
+		tt2.Frame()
+		if hc2.daemonUpgradePending.Peek() {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !hc2.daemonUpgradePending.Peek() || drainCalls.Load() != 0 {
+		t.Fatalf("expected busy daemon upgrade deferred with badge: pending=%v drains=%d",
+			hc2.daemonUpgradePending.Peek(), drainCalls.Load())
+	}
+	if !tt2.HasText(sh2.T(i18n.KeyShellDaemonUpgradePending)) {
+		t.Fatal("expected titlebar daemon-upgrade pending badge rendered")
+	}
+
+	busyTurns.Store(0)
+	dl = time.Now().Add(4 * time.Second)
+	for time.Now().Before(dl) {
+		tt2.Frame()
+		if drainCalls.Load() >= 1 && sh2.ADE().DaemonBinaryHash() == newHash && !hc2.daemonUpgradePending.Peek() {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if drainCalls.Load() < 1 || sh2.ADE().DaemonBinaryHash() != newHash || hc2.daemonUpgradePending.Peek() {
+		t.Fatalf("expected auto-drain & reconnect to new daemon once idle: drains=%d hash=%q pending=%v",
+			drainCalls.Load(), sh2.ADE().DaemonBinaryHash(), hc2.daemonUpgradePending.Peek())
 	}
 }

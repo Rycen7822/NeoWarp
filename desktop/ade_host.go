@@ -2,12 +2,18 @@ package desktop
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"os"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/Rycen7822/NeoWarp/core/chat/journal"
 	"github.com/Rycen7822/NeoWarp/core/scheduler/policy"
@@ -76,12 +82,14 @@ type ADEDiagnostics struct {
 type ADEHost struct {
 	mu            sync.Mutex
 	cfg           ADEHostConfig
+	clientID      string
 	dataDir       string
 	workspaceRoot string
 	tokens        kit.Tokens
 	closed        bool
 	deactivateGen uint64
 	daemonGen     uint64
+	drainingSwap  atomic.Bool
 
 	declHost *declarative.DeclarativeHost
 
@@ -103,6 +111,7 @@ type ADEHost struct {
 	onChatCommands      func(sess *chatui.SessionState, commandsJSON string)
 	onChatFileChange    func(sessionID string)
 	projectsActive      bool
+	boardsActive        bool
 	botsMod             *botsui.Module
 	botsEnabled         bool
 	botsDaemonSuspended bool
@@ -112,27 +121,66 @@ type ADEHost struct {
 	botsSuspendMu       sync.Mutex
 	keepDaemonAlive     bool
 
-	daemonClient       *ipc.Client
-	daemonProc         io.Closer
-	daemonFlight       *daemonStartFlight
-	onDaemonConnect    func(*ipc.Client)
-	onDaemonDisconnect func()
-	onDaemonRequest    func(ctx context.Context, method string, params json.RawMessage) (any, error)
-	origDaemonRequest  func(ctx context.Context, method string, params json.RawMessage) (any, error)
+	daemonClient         *ipc.Client
+	daemonProc           io.Closer
+	daemonFlight         *daemonStartFlight
+	daemonVersion        string
+	daemonBinaryHash     string
+	lastDaemonEndpoint   *ipc.Endpoint
+	hasConnectedOnce     bool
+	onDaemonConnect      func(*ipc.Client)
+	onDaemonDisconnect   func()
+	onDaemonReconnect    func(*ipc.Client)
+	onDaemonHello        func(version, binaryHash string)
+	onFeedEvent          func(feedID, state string)
+	onDaemonRequest      func(ctx context.Context, method string, params json.RawMessage) (any, error)
+	origDaemonRequest    func(ctx context.Context, method string, params json.RawMessage) (any, error)
+	reconnectMu          sync.Mutex
+	reconnectGen         uint64
+	reconnectCancel      context.CancelFunc
+	reconnectWakeCh      chan struct{}
+	reconnectRunning     atomic.Bool
+	reconnectBaseBackoff time.Duration
+	reconnectMaxBackoff  time.Duration
+}
+
+func newDesktopClientID() string {
+	var raw [2]byte
+	_, _ = rand.Read(raw[:])
+	return fmt.Sprintf("desktop-%d-%s", os.Getpid(), hex.EncodeToString(raw[:]))
 }
 
 func NewADEHost(cfg ADEHostConfig) (*ADEHost, error) {
 	h := &ADEHost{
-		cfg:               cfg,
-		dataDir:           strings.TrimSpace(cfg.DataDir),
-		workspaceRoot:     strings.TrimSpace(cfg.WorkspaceRoot),
-		tokens:            cfg.Tokens,
-		policyEngine:      cfg.PolicyEngine,
-		keepDaemonAlive:   cfg.BotsKeepDaemonAlive,
-		origDaemonRequest: cfg.DaemonClientConfig.OnRequest,
+		cfg:                  cfg,
+		clientID:             newDesktopClientID(),
+		dataDir:              strings.TrimSpace(cfg.DataDir),
+		workspaceRoot:        strings.TrimSpace(cfg.WorkspaceRoot),
+		tokens:               cfg.Tokens,
+		policyEngine:         cfg.PolicyEngine,
+		keepDaemonAlive:      cfg.BotsKeepDaemonAlive,
+		origDaemonRequest:    cfg.DaemonClientConfig.OnRequest,
+		reconnectWakeCh:      make(chan struct{}, 1),
+		reconnectBaseBackoff: time.Second,
+		reconnectMaxBackoff:  15 * time.Second,
 	}
 	h.cfg.DaemonClientConfig.OnRequest = h.dispatchDaemonRequest
 	return h, nil
+}
+
+// ClientID returns this desktop instance's unique client identifier for daemon lease and bridge ownership.
+func (h *ADEHost) ClientID() string {
+	if h == nil {
+		return "desktop"
+	}
+	h.mu.Lock()
+	id := h.clientID
+	if id == "" {
+		id = newDesktopClientID()
+		h.clientID = id
+	}
+	h.mu.Unlock()
+	return id
 }
 
 func (h *ADEHost) DeclarativeHost() *declarative.DeclarativeHost {
@@ -383,6 +431,28 @@ func (h *ADEHost) ActivateProjects() {
 	h.mu.Unlock()
 }
 
+// SetBoardsActive marks managed board surfaces as active daemon consumers for reconnect.
+func (h *ADEHost) SetBoardsActive(active bool) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	if !h.closed {
+		h.boardsActive = active
+	}
+	h.mu.Unlock()
+}
+
+// HasDaemonDemand reports whether any ADE consumer currently expects neowarpd connectivity.
+func (h *ADEHost) HasDaemonDemand() bool {
+	if h == nil {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return !h.closed && h.daemonDemandActiveLocked()
+}
+
 func (h *ADEHost) SetChatLifecycleHook(fn func(sessionID string)) {
 	h.mu.Lock()
 	h.onChatLifecycle = fn
@@ -407,6 +477,60 @@ func (h *ADEHost) SetDaemonLifecycleHooks(onConnect func(*ipc.Client), onDisconn
 	h.onDaemonConnect = onConnect
 	h.onDaemonDisconnect = onDisconnect
 	h.mu.Unlock()
+}
+
+// SetDaemonReconnectHook registers a callback invoked after a post-disconnect daemon reconnection.
+func (h *ADEHost) SetDaemonReconnectHook(fn func(*ipc.Client)) {
+	h.mu.Lock()
+	h.onDaemonReconnect = fn
+	h.mu.Unlock()
+}
+
+// SetDaemonHelloHook registers a callback invoked when rpc.hello returns daemon version and hash.
+func (h *ADEHost) SetDaemonHelloHook(fn func(version, binaryHash string)) {
+	h.mu.Lock()
+	h.onDaemonHello = fn
+	h.mu.Unlock()
+}
+
+// SetFeedEventHook registers a callback invoked for incoming daemon feed state notifications.
+func (h *ADEHost) SetFeedEventHook(fn func(feedID, state string)) {
+	h.mu.Lock()
+	h.onFeedEvent = fn
+	h.mu.Unlock()
+}
+
+func (h *ADEHost) notifyDaemonReconnected(client *ipc.Client) {
+	if client == nil {
+		return
+	}
+	h.mu.Lock()
+	fn := h.onDaemonReconnect
+	h.mu.Unlock()
+	if fn != nil {
+		fn(client)
+	}
+}
+
+func (h *ADEHost) notifyDaemonHello(version, binaryHash string) {
+	h.mu.Lock()
+	fn := h.onDaemonHello
+	h.mu.Unlock()
+	if fn != nil {
+		fn(version, binaryHash)
+	}
+}
+
+func (h *ADEHost) notifyFeedEvent(feedID, state string) {
+	if strings.TrimSpace(feedID) == "" || strings.TrimSpace(state) == "" {
+		return
+	}
+	h.mu.Lock()
+	fn := h.onFeedEvent
+	h.mu.Unlock()
+	if fn != nil {
+		fn(feedID, state)
+	}
 }
 
 func (h *ADEHost) SetDaemonRequestHandler(
@@ -591,6 +715,7 @@ func (h *ADEHost) deactivateAll(ctx context.Context, respectKeepDaemonAlive bool
 		ctx = context.Background()
 	}
 
+	h.stopDaemonReconnect()
 	h.mu.Lock()
 	h.deactivateGen++
 	h.botsToggleGen++
@@ -603,8 +728,10 @@ func (h *ADEHost) deactivateAll(ctx context.Context, respectKeepDaemonAlive bool
 	h.botsMod = nil
 	h.botsEnabled = false
 	h.projectsActive = false
+	h.boardsActive = false
 	h.clearChatMapsLocked()
-	keepAlive := respectKeepDaemonAlive && h.keepDaemonAlive && wasBots
+	drainingSwap := h.drainingSwap.Load()
+	keepAlive := drainingSwap || (respectKeepDaemonAlive && h.keepDaemonAlive && wasBots)
 	client, proc := h.detachDaemonLocked(keepAlive)
 	h.mu.Unlock()
 
@@ -620,7 +747,13 @@ func (h *ADEHost) deactivateAll(ctx context.Context, respectKeepDaemonAlive bool
 		botsMod.Suspend()
 	}
 
-	if err := closeDetachedDaemon(ctx, client, proc); err != nil {
+	if drainingSwap {
+		if client != nil {
+			if err := client.Close(); err != nil {
+				errs = append(errs, err)
+			}
+		}
+	} else if err := closeDetachedDaemon(ctx, client, proc); err != nil {
 		errs = append(errs, err)
 	}
 	if client != nil {

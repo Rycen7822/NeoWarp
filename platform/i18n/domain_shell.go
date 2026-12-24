@@ -111,6 +111,20 @@ const (
 	KeyShellRightTabSubagent                Key = "shell.right_tab_subagent"
 	KeyShellRightSidebarExpandFull          Key = "shell.right_sidebar_expand_full"
 	KeyShellRightSidebarSplitBack           Key = "shell.right_sidebar_split_back"
+	KeyShellHotUpdateAvailable              Key = "shell.hot_update_available"
+	KeyShellHotUpdateTooltip                Key = "shell.hot_update_tooltip"
+	KeyShellHotUpdateSwapping               Key = "shell.hot_update_swapping"
+	KeyShellHotUpdateFailedTitle            Key = "shell.hot_update_failed_title"
+	KeyShellHotUpdateFailedMessage          Key = "shell.hot_update_failed_message"
+	KeyShellHotUpdateGuardTitle             Key = "shell.hot_update_guard_title"
+	KeyShellHotUpdateGuardSummary           Key = "shell.hot_update_guard_summary"
+	KeyShellHotUpdateGuardConfirm           Key = "shell.hot_update_guard_confirm"
+	KeyShellHotUpdateGuardLater             Key = "shell.hot_update_guard_later"
+	KeyShellDaemonUpgradePending            Key = "shell.daemon_upgrade_pending"
+	KeyShellDaemonUpgradeTooltip            Key = "shell.daemon_upgrade_tooltip"
+	KeyShellDaemonUpgradeConfirmTitle       Key = "shell.daemon_upgrade_confirm_title"
+	KeyShellDaemonUpgradeConfirmBody        Key = "shell.daemon_upgrade_confirm_body"
+	KeyShellDaemonUpgradeForceNow           Key = "shell.daemon_upgrade_force_now"
 )
 
 func init() {
@@ -243,5 +257,37 @@ func init() {
 		KeyShellRightTabSubagent:       {en: "Subagent", zh: "子代理"},
 		KeyShellRightSidebarExpandFull: {en: "Expand right sidebar to full width", zh: "扩展至贴合左侧边栏"},
 		KeyShellRightSidebarSplitBack:  {en: "Split right sidebar back to 70%", zh: "分拆回 70% 宽度"},
+		KeyShellHotUpdateAvailable:     {en: "Update Ready", zh: "发现新版本 · 热更新"},
+		KeyShellHotUpdateTooltip:       {en: "Hot swap to version %s", zh: "热更新至版本 %s"},
+		KeyShellHotUpdateSwapping:      {en: "Updating…", zh: "正在热更新…"},
+		KeyShellHotUpdateFailedTitle:   {en: "Hot update failed", zh: "热更新失败"},
+		KeyShellHotUpdateFailedMessage: {
+			en: "Rolled back safely to current version: %s",
+			zh: "已安全保持当前版本：%s",
+		},
+		KeyShellHotUpdateGuardTitle: {
+			en: "Active terminal sessions detected",
+			zh: "检测到活跃终端会话",
+		},
+		KeyShellHotUpdateGuardSummary: {
+			en: "%d active terminal or SSH session(s) will be restarted if you hot swap now.",
+			zh: "当前有 %d 个活跃终端或 SSH 会话，现在热更新将中断并重启这些终端。",
+		},
+		KeyShellHotUpdateGuardConfirm: {en: "Hot swap anyway", zh: "仍然热切"},
+		KeyShellHotUpdateGuardLater:   {en: "Later", zh: "稍后"},
+		KeyShellDaemonUpgradePending:  {en: "Engine update pending", zh: "后台引擎待热切"},
+		KeyShellDaemonUpgradeTooltip: {
+			en: "Waiting for %d active background task(s) before switching neowarpd. Click to switch now.",
+			zh: "等待 %d 个活跃后台任务结束后自动切换 neowarpd，点击可立即切换。",
+		},
+		KeyShellDaemonUpgradeConfirmTitle: {
+			en: "Switch background engine now?",
+			zh: "立即切换后台引擎？",
+		},
+		KeyShellDaemonUpgradeConfirmBody: {
+			en: "%d active AI task(s) are still running in neowarpd. Switching now will interrupt them; otherwise it switches automatically once idle.",
+			zh: "后台引擎中仍有 %d 个活跃 AI 任务正在运行。立即切换会中断这些任务；若稍后，任务空闲后将自动无感切换。",
+		},
+		KeyShellDaemonUpgradeForceNow: {en: "Switch now", zh: "立即切换"},
 	})
 }

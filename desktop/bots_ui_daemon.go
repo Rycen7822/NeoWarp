@@ -839,10 +839,20 @@ func (h *ADEHost) callFeedStateRPC(ctx context.Context, method string, payload m
 	return res.State, nil
 }
 
+func (h *ADEHost) feedClientID() string {
+	if h == nil {
+		return "desktop"
+	}
+	if id := strings.TrimSpace(h.ClientID()); id != "" {
+		return id
+	}
+	return "desktop"
+}
+
 func (h *ADEHost) FeedLeaseAcquire(ctx context.Context, ownerID, feedID string) (string, error) {
 	return h.callFeedStateRPC(ctx, rpcv1.MethodFeedLeaseAcquire, map[string]any{
 		"feed_id":    strings.TrimSpace(feedID),
-		"client_id":  "desktop",
+		"client_id":  h.feedClientID(),
 		"lease_kind": "owner",
 		"owner_id":   strings.TrimSpace(ownerID),
 	})
@@ -855,7 +865,7 @@ func (h *ADEHost) FeedLeaseRelease(ctx context.Context, ownerID, feedID string, 
 	if cli := h.DaemonClient(); cli != nil {
 		return cli.Call(ctx, rpcv1.MethodFeedLeaseRelease, map[string]any{
 			"feed_id":    strings.TrimSpace(feedID),
-			"client_id":  "desktop",
+			"client_id":  h.feedClientID(),
 			"lease_kind": "owner",
 			"owner_id":   strings.TrimSpace(ownerID),
 			"immediate":  immediate,
@@ -867,7 +877,7 @@ func (h *ADEHost) FeedLeaseRelease(ctx context.Context, ownerID, feedID string, 
 func (h *ADEHost) FeedStart(ctx context.Context, ownerID, feedID string) (string, error) {
 	return h.callFeedStateRPC(ctx, rpcv1.MethodFeedStart, map[string]any{
 		"feed_id":   strings.TrimSpace(feedID),
-		"client_id": "desktop",
+		"client_id": h.feedClientID(),
 		"owner_id":  strings.TrimSpace(ownerID),
 	})
 }

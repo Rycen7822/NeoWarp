@@ -221,6 +221,9 @@ func (sh *Shell) syncBoardFeedLeasesAsync(board bothome.BoardRecord, visible boo
 	if sh == nil || sh.wb == nil || sh.wb.ade == nil || len(board.Feeds) == 0 || sh.closed.Load() {
 		return
 	}
+	if !visible && sh.IsClosingForHotSwap() {
+		return
+	}
 	boardID := strings.TrimSpace(board.ID)
 	feedList := bothome.CloneFeedSpecs(board.Feeds)
 	go func() {
@@ -232,6 +235,9 @@ func (sh *Shell) syncBoardFeedLeasesAsync(board bothome.BoardRecord, visible boo
 					sh.updateFeedState(f.ID, st)
 				}
 			} else {
+				if sh.IsClosingForHotSwap() {
+					return
+				}
 				_ = sh.wb.ade.FeedLeaseRelease(ctx, boardID, f.ID, false)
 				sh.updateFeedState(f.ID, "idle_grace")
 			}

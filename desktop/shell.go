@@ -100,6 +100,8 @@ type ShellConfig struct {
 	DaemonSpawner        DaemonSpawnFunc
 	DaemonClientConfig   ipc.ClientConfig
 	BotsActions          botsui.BotActions
+
+	incomingSwap *incomingHotSwap
 }
 
 // Shell owns the reactive UI state, terminal workspace, theme/kit tokens, and config.
@@ -179,6 +181,7 @@ type Shell struct {
 	rightBoardWidth          *ui.Signal[float32]
 	rightBoardExpanded       *ui.Signal[bool]
 	rightBoardExpandPrompt   *ui.Signal[bool]
+	boardDockState           *boards.DockState
 	boardsSig                *ui.Signal[[]bothome.BoardRecord]
 	feedStatesSig            *ui.Signal[map[string]string]
 	feedStatesMu             sync.Mutex
@@ -209,19 +212,24 @@ type Shell struct {
 	hasPendingWindowPaused   bool
 	pendingSurfaceFns        []func()
 
-	win          *mygo.Window
-	lifeCtx      context.Context
-	lifeCancel   context.CancelFunc
-	wakeDone     chan struct{}
-	wakeConnect  atomic.Bool
-	closed       atomic.Bool
-	closeOnce    sync.Once
-	closeErr     error
-	forceClose   atomic.Bool
-	unsubOSTheme func()
-	unsubWinLife []func()
-	reclaimMu    sync.Mutex
-	reclaimTimer *time.Timer
+	win               *mygo.Window
+	lifeCtx           context.Context
+	lifeCancel        context.CancelFunc
+	wakeMu            sync.Mutex
+	wakeCancel        context.CancelFunc
+	wakeDone          chan struct{}
+	wakeConnect       atomic.Bool
+	hotUpdate         *HotUpdateController
+	incomingSwap      *incomingHotSwap
+	closingForHotSwap atomic.Bool
+	closed            atomic.Bool
+	closeOnce         sync.Once
+	closeErr          error
+	forceClose        atomic.Bool
+	unsubOSTheme      func()
+	unsubWinLife      []func()
+	reclaimMu         sync.Mutex
+	reclaimTimer      *time.Timer
 }
 
 const memoryReclaimDebounce = 2 * time.Second
@@ -372,7 +380,9 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 		rightBoardWidth:          ui.NewSignal(clampRightSidebarWidth(float32(savedLayout.RightBoardWidth), 0)),
 		rightBoardExpanded:       ui.NewSignal(false),
 		rightBoardExpandPrompt:   ui.NewSignal(false),
+		boardDockState:           boards.NewDockState(),
 		boardsSig:                ui.NewSignalFunc[[]bothome.BoardRecord](nil, nil),
+		incomingSwap:             cfg.incomingSwap,
 		feedStatesSig:            ui.NewSignalFunc[map[string]string](nil, nil),
 		feedStatesCache:          make(map[string]string),
 		warehouseSig:             ui.NewSignalFunc[[]bothome.WarehouseSummary](nil, nil),
@@ -391,7 +401,11 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 		return nil, err
 	}
 	sh.syncSanitizerSettings()
-	sh.startUIWakeListener()
+	sh.hotUpdate = newHotUpdateController(sh)
+	if sh.incomingSwap == nil {
+		sh.startUIWakeListener()
+		sh.hotUpdate.Start()
+	}
 
 	connFactory := cfg.ConnFactory
 	if connFactory == nil && cfg.TerminalConn != nil {
@@ -497,6 +511,10 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 	sh.syncWorkspaceEnvSeal()
 
 	restored := false
+	if sh.incomingSwap != nil {
+		sh.applyHotSwapManifest(ctx, sh.incomingSwap.manifest)
+		return sh, nil
+	}
 	if hasSavedLayout && settings.RestoreSessionEnabled() {
 		if _, err := sh.workspace.RestoreAndActivate(ctx, savedLayout.Tabs, savedLayout.ActiveTab); err == nil {
 			restored = true
@@ -895,6 +913,49 @@ func detectDefaultLocalShell() termcontract.ShellKind {
 	}
 }
 
+// IsClosingForHotSwap reports whether this Shell is exiting as v1 during an overlap hot swap.
+func (sh *Shell) IsClosingForHotSwap() bool {
+	return sh != nil && sh.closingForHotSwap.Load()
+}
+
+// HotUpdate returns the Shell's HotUpdateController.
+func (sh *Shell) HotUpdate() *HotUpdateController {
+	if sh == nil {
+		return nil
+	}
+	return sh.hotUpdate
+}
+
+// BoardDockState returns the hoisted Board dock state shared across remounts and hot swaps.
+func (sh *Shell) BoardDockState() *boards.DockState {
+	if sh == nil {
+		return nil
+	}
+	return sh.boardDockState
+}
+
+// CloseForHotSwap exits v1 cleanly after v2 is shown without shutting down neowarpd, suspending bots, or overwriting layout.
+func (sh *Shell) CloseForHotSwap() error {
+	if sh == nil {
+		return nil
+	}
+	sh.closingForHotSwap.Store(true)
+	sh.forceClose.Store(true)
+	if sh.wb != nil && sh.wb.ade != nil {
+		sh.wb.ade.PrepareForHotSwap()
+	}
+	if sh.bridge != nil {
+		sh.bridge.CloseForHotSwap()
+	}
+	sh.mu.RLock()
+	win := sh.win
+	sh.mu.RUnlock()
+	if win != nil && !win.IsDestroyed() {
+		win.Destroy()
+	}
+	return sh.Close()
+}
+
 // Close persists workspace layout and releases tabs, FFI handles, Job Objects, and budgets.
 func (sh *Shell) Close() error {
 	if sh == nil {
@@ -902,6 +963,12 @@ func (sh *Shell) Close() error {
 	}
 	sh.closed.Store(true)
 	sh.closeOnce.Do(func() {
+		if sh.hotUpdate != nil {
+			sh.hotUpdate.Stop()
+		}
+		if sh.incomingSwap != nil {
+			_ = sh.incomingSwap.Close()
+		}
 		sh.stopMemoryReclaim()
 		sh.closeLivestreamRegistry()
 		sh.clearPendingSurfaceUI()
@@ -909,7 +976,11 @@ func (sh *Shell) Close() error {
 			sh.toasts.Close()
 		}
 		if sh.bridge != nil {
-			sh.bridge.Close()
+			if sh.closingForHotSwap.Load() {
+				sh.bridge.CloseForHotSwap()
+			} else {
+				sh.bridge.Close()
+			}
 		}
 		if sh.lifeCancel != nil {
 			sh.lifeCancel()
@@ -929,7 +1000,7 @@ func (sh *Shell) Close() error {
 				off()
 			}
 		}
-		if sh.store != nil && sh.workspace != nil {
+		if sh.store != nil && sh.workspace != nil && !sh.closingForHotSwap.Load() {
 			sh.saveLayoutSnapshot(context.Background())
 		}
 		sh.clearAllTerminalChatCovers()
@@ -951,36 +1022,94 @@ func (sh *Shell) StatusPills() *kit.StatusPillStore { return sh.statusPills }
 func (sh *Shell) DesktopBridge() *DesktopBridge { return sh.bridge }
 
 func (sh *Shell) startUIWakeListener() {
+	sh.startUIWakeListenerMode(false)
+}
+
+func (sh *Shell) startUIWakeListenerWithRetry() {
+	sh.startUIWakeListenerMode(true)
+}
+
+func (sh *Shell) startUIWakeListenerMode(retryBusy bool) {
 	dataDir := strings.TrimSpace(sh.cfg.DataDir)
 	if dataDir == "" || sh.closed.Load() {
 		return
 	}
+	sh.wakeMu.Lock()
+	if sh.wakeDone != nil || sh.closed.Load() {
+		sh.wakeMu.Unlock()
+		return
+	}
+	parent := sh.lifeCtx
+	if parent == nil {
+		parent = context.Background()
+	}
+	wakeCtx, wakeCancel := context.WithCancel(parent)
 	done := make(chan struct{})
+	sh.wakeCancel = wakeCancel
 	sh.wakeDone = done
-	wakeCtx := sh.lifeCtx
+	sh.wakeMu.Unlock()
+
 	go func() {
 		defer close(done)
-		_ = ipc.WaitUIWake(wakeCtx, dataDir, sh.handleUIWakeSignal)
+		defer wakeCancel()
+		if !retryBusy {
+			_ = ipc.WaitUIWake(wakeCtx, dataDir, sh.handleUIWakeSignal)
+			return
+		}
+		for attempt := range 25 {
+			err := ipc.WaitUIWake(wakeCtx, dataDir, sh.handleUIWakeSignal)
+			if err == nil || wakeCtx.Err() != nil || !errors.Is(err, ipc.ErrInstanceAlreadyRunning) {
+				break
+			}
+			t := time.NewTimer(time.Duration(40+attempt*10) * time.Millisecond)
+			select {
+			case <-wakeCtx.Done():
+				t.Stop()
+				return
+			case <-t.C:
+			}
+		}
+		if wakeCtx.Err() == nil {
+			sh.handleUIWakeSignal()
+		}
 	}()
 }
 
-func (sh *Shell) waitUIWakeListener() {
-	if sh.wakeDone != nil {
-		<-sh.wakeDone
+func (sh *Shell) stopUIWakeListener() {
+	sh.wakeMu.Lock()
+	cancel := sh.wakeCancel
+	done := sh.wakeDone
+	sh.wakeCancel = nil
+	sh.wakeDone = nil
+	sh.wakeMu.Unlock()
+	if cancel != nil {
+		cancel()
 	}
+	if done != nil {
+		<-done
+	}
+}
+
+func (sh *Shell) waitUIWakeListener() {
+	sh.stopUIWakeListener()
 }
 
 func (sh *Shell) handleUIWakeSignal() {
 	if sh.closed.Load() || sh.wb == nil || sh.wb.ade == nil {
 		return
 	}
+	if sh.wb.ade.IsDrainingForSwap() {
+		return
+	}
 	st := sh.Settings()
-	if !st.BotsEnabled && !st.AgentSelfControlPluginEnabled {
+	hasDemand := sh.wb.ade.HasDaemonDemand() || st.BotsEnabled || st.AgentSelfControlPluginEnabled
+	if !hasDemand {
 		return
 	}
 	if sh.wb.ade.DaemonConnected() {
 		return
 	}
+	sh.wb.ade.TriggerReconnectWake()
 	if !sh.wakeConnect.CompareAndSwap(false, true) {
 		return
 	}
@@ -1001,10 +1130,16 @@ func (sh *Shell) saveLayoutSnapshot(ctx context.Context) {
 	win := sh.win
 	sh.mu.RUnlock()
 
-	if win != nil && !win.IsDestroyed() && !win.IsMaximized() && !win.IsMinimized() {
-		if w, h := win.Size(); w >= 640 && h >= 420 {
-			layout.Width = w
-			layout.Height = h
+	if win != nil && !win.IsDestroyed() {
+		layout.Maximized = win.IsMaximized()
+		if !layout.Maximized && !win.IsMinimized() {
+			b := win.Bounds()
+			if b.Width >= 640 && b.Height >= 420 {
+				layout.X = b.X
+				layout.Y = b.Y
+				layout.Width = b.Width
+				layout.Height = b.Height
+			}
 		}
 	}
 
@@ -1688,7 +1823,7 @@ func MainWindowOptions(sh *Shell) (mygo.WindowOptions, error) {
 		w = max(int(float32(customCols)*cellW)+32, 640)
 		h = max(int(float32(customRows)*cellH)+kit.WindowTitleBarHeight(ruler)+48, 420)
 	}
-	return mygo.WindowOptions{
+	opts := mygo.WindowOptions{
 		Title:           sh.tr.T(i18n.KeyAppName),
 		Width:           w,
 		Height:          h,
@@ -1699,7 +1834,25 @@ func MainWindowOptions(sh *Shell) (mygo.WindowOptions, error) {
 		TitleBarStyle:   mygo.TitleBarHidden,
 		TitleBarHeight:  kit.WindowTitleBarHeight(ruler),
 		Content:         NewWindowContent(sh.View),
-	}, nil
+	}
+	if sh.incomingSwap != nil {
+		sw := sh.incomingSwap.manifest.Window
+		opts.Hidden = true
+		if sw.DIPW >= 640 {
+			opts.Width = sw.DIPW
+		}
+		if sw.DIPH >= 420 {
+			opts.Height = sw.DIPH
+		}
+		opts.Position = &mygo.Point{X: sw.DIPX, Y: sw.DIPY}
+		opts.Maximized = sw.Maximized
+		return opts, nil
+	}
+	opts.Maximized = layout.Maximized
+	if layout.X != 0 || layout.Y != 0 {
+		opts.Position = &mygo.Point{X: layout.X, Y: layout.Y}
+	}
+	return opts, nil
 }
 
 // AttachWindow binds the OS window for appearance, opacity, OS theme sync, and close confirmation.
@@ -1854,13 +2007,26 @@ func Run(cfg ShellConfig) error {
 	if err := terminal.Load(); err != nil {
 		return fmt.Errorf("load libghostty-vt: %w", err)
 	}
+	if hasIncomingHotSwapEnv() {
+		incoming, err := acceptIncomingHotSwap(context.Background())
+		if err != nil {
+			return err
+		}
+		cfg.incomingSwap = incoming
+	}
 	sh, err := NewShell(cfg)
 	if err != nil {
+		if cfg.incomingSwap != nil {
+			_ = cfg.incomingSwap.SendReadyAck(false, err.Error())
+		}
 		return err
 	}
 	applyGraphicsBackendRuntime(sh.Settings())
 	winOpts, err := MainWindowOptions(sh)
 	if err != nil {
+		if cfg.incomingSwap != nil {
+			_ = cfg.incomingSwap.SendReadyAck(false, err.Error())
+		}
 		_ = sh.Close()
 		return err
 	}
@@ -1868,6 +2034,7 @@ func Run(cfg ShellConfig) error {
 	mygo.App.WhenReady(func() {
 		win := mygo.NewWindow(winOpts)
 		sh.AttachWindow(win)
+		sh.finishIncomingSwapOnWindow(win)
 		win.OnClosed(func() {
 			_ = sh.Close()
 		})

@@ -150,8 +150,17 @@ type chatOptGens struct {
 	goal     uint64
 }
 
+type chatLiveFieldGens struct {
+	busy       uint64
+	usage      uint64
+	plan       uint64
+	queuePause uint64
+	prompt     uint64
+}
+
 type chatSessionSyncMeta struct {
 	liveGen        uint64
+	liveFields     chatLiveFieldGens
 	queueSeq       uint64
 	opts           chatOptGens
 	hasOlderCached bool
@@ -232,15 +241,42 @@ func (h *ADEHost) bumpChatLocalOptGen(sess *chatui.SessionState, fields ...strin
 	h.chatSyncMu.Unlock()
 }
 
-func (h *ADEHost) snapshotChatSyncMeta(sess *chatui.SessionState) (uint64, chatOptGens) {
+func (h *ADEHost) recordChatLiveWireFields(sess *chatui.SessionState, p preparedWireEvent) {
 	if h == nil || sess == nil {
-		return 0, chatOptGens{}
+		return
 	}
 	h.chatSyncMu.Lock()
 	m := h.getChatSyncMetaLocked(sess)
-	liveGen, opts := m.liveGen, m.opts
+	m.liveFields.busy++
+	if p.usage != nil {
+		m.liveFields.usage++
+	}
+	if p.hasPlan {
+		m.liveFields.plan++
+	}
+	if p.pauseReason != "" || p.lifecycleChanged {
+		m.liveFields.queuePause++
+	}
+	if p.promptEvent {
+		m.liveFields.prompt++
+	}
 	h.chatSyncMu.Unlock()
+}
+
+func (h *ADEHost) snapshotChatSyncMeta(sess *chatui.SessionState) (uint64, chatOptGens) {
+	liveGen, _, opts := h.snapshotChatSyncMetaWithFields(sess)
 	return liveGen, opts
+}
+
+func (h *ADEHost) snapshotChatSyncMetaWithFields(sess *chatui.SessionState) (uint64, chatLiveFieldGens, chatOptGens) {
+	if h == nil || sess == nil {
+		return 0, chatLiveFieldGens{}, chatOptGens{}
+	}
+	h.chatSyncMu.Lock()
+	m := h.getChatSyncMetaLocked(sess)
+	liveGen, fields, opts := m.liveGen, m.liveFields, m.opts
+	h.chatSyncMu.Unlock()
+	return liveGen, fields, opts
 }
 
 func (h *ADEHost) cacheChatHistoryCursor(sess *chatui.SessionState, hasOlder bool, cursor string) {
@@ -345,6 +381,13 @@ func (sh *Shell) snapshotChatSyncMeta(sess *chatui.SessionState) (uint64, chatOp
 		return ade.snapshotChatSyncMeta(sess)
 	}
 	return 0, chatOptGens{}
+}
+
+func (sh *Shell) snapshotChatSyncMetaWithFields(sess *chatui.SessionState) (uint64, chatLiveFieldGens, chatOptGens) {
+	if ade := sh.chatSyncADE(); ade != nil {
+		return ade.snapshotChatSyncMetaWithFields(sess)
+	}
+	return 0, chatLiveFieldGens{}, chatOptGens{}
 }
 
 func (sh *Shell) cacheChatHistoryCursor(sess *chatui.SessionState, hasOlder bool, cursor string) {
@@ -495,6 +538,7 @@ type wireSessionSnapshot struct {
 		ThreadGoalJSON   string `json:"thread_goal_json"`
 	} `json:"state"`
 	Busy             bool            `json:"busy"`
+	Compacting       bool            `json:"compacting,omitempty"`
 	ActiveTurnItemID string          `json:"active_turn_item_id"`
 	PermissionMode   string          `json:"permission_mode"`
 	Model            string          `json:"model"`
@@ -596,6 +640,10 @@ func parsePermissionModeValue(raw string) (chatui.PermissionMode, bool) {
 	}
 }
 
+type chatSubscribeResponse struct {
+	LiveSnapshot *journal.WireEvent `json:"live_snapshot,omitempty"`
+}
+
 func (sh *Shell) subscribeChatSessionAsync(sess *chatui.SessionState) {
 	if sess == nil || sh.wb == nil || sh.wb.ade == nil {
 		return
@@ -607,7 +655,14 @@ func (sh *Shell) subscribeChatSessionAsync(sess *chatui.SessionState) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_ = client.Call(ctx, rpcv1.MethodChatSubscribe, map[string]any{"session_id": sess.SessionID}, nil)
+		startLiveGen := sh.wb.ade.chatLiveEventGen(sess)
+		var subRes chatSubscribeResponse
+		if err := client.Call(ctx, rpcv1.MethodChatSubscribe, map[string]any{
+			"session_id":            sess.SessionID,
+			"include_live_snapshot": true,
+		}, &subRes); err == nil && subRes.LiveSnapshot != nil && sh.wb.ade.chatLiveEventGen(sess) == startLiveGen {
+			sh.wb.ade.applyWireEventToChatSession(sess, *subRes.LiveSnapshot)
+		}
 	}()
 }
 
@@ -637,9 +692,13 @@ func (sh *Shell) hydrateChatHistoryForBotAsync(sess *chatui.SessionState, botID 
 	defer cancel()
 
 	waitChatForkSync(ctx, sess.SessionID)
-	startLiveGen, startOpts := sh.snapshotChatSyncMeta(sess)
+	startLiveGen, startLiveFields, startOpts := sh.snapshotChatSyncMetaWithFields(sess)
 	startQueueSeq := sh.chatQueueSeq(sess)
-	_ = client.Call(ctx, rpcv1.MethodChatSubscribe, map[string]any{"session_id": sess.SessionID}, nil)
+	var subRes chatSubscribeResponse
+	_ = client.Call(ctx, rpcv1.MethodChatSubscribe, map[string]any{
+		"session_id":            sess.SessionID,
+		"include_live_snapshot": true,
+	}, &subRes)
 
 	var botRec *rpcv1.BotRecord
 	cleanBotID := strings.TrimSpace(botID)
@@ -711,8 +770,12 @@ func (sh *Shell) hydrateChatHistoryForBotAsync(sess *chatui.SessionState, botID 
 	}
 
 	sh.postChatUI(sess, func() {
-		curLiveGen, curOpts := sh.snapshotChatSyncMeta(sess)
-		liveAdvanced := curLiveGen > startLiveGen
+		curLiveGen, curLiveFields, curOpts := sh.snapshotChatSyncMetaWithFields(sess)
+		liveSawBusy := curLiveFields.busy > startLiveFields.busy
+		liveSawUsage := curLiveFields.usage > startLiveFields.usage
+		liveSawPlan := curLiveFields.plan > startLiveFields.plan
+		liveSawQueuePause := curLiveFields.queuePause > startLiveFields.queuePause
+		liveSawPrompt := curLiveFields.prompt > startLiveFields.prompt
 		if botRec != nil {
 			if curOpts.perm == startOpts.perm {
 				if perm, ok := parsePermissionModeValue(botRec.PermissionMode); ok {
@@ -777,8 +840,13 @@ func (sh *Shell) hydrateChatHistoryForBotAsync(sess *chatui.SessionState, botID 
 				planOn := snap.PlanMode || strings.EqualFold(strings.TrimSpace(snap.State.InteractionMode), "plan")
 				sess.PlanMode.Set(planOn)
 			}
-			if !liveAdvanced {
+			if !liveSawBusy {
 				sess.Busy.Set(snap.Busy || strings.TrimSpace(snap.ActiveTurnItemID) != "")
+				if snap.Compacting {
+					sess.SetCompacting(true)
+				}
+			}
+			if !liveSawUsage {
 				usageRaw := strings.TrimSpace(string(snap.ContextUsage))
 				if usageRaw == "" || usageRaw == "null" {
 					usageRaw = snap.State.ContextUsageJSON
@@ -786,6 +854,8 @@ func (sh *Shell) hydrateChatHistoryForBotAsync(sess *chatui.SessionState, botID 
 				if u := parseWireContextUsage(usageRaw); u != nil {
 					sess.ContextUsage.Set(u)
 				}
+			}
+			if !liveSawPlan {
 				if steps, ok := parseWirePlanSteps(string(snap.PlanSteps)); ok {
 					sess.PlanSteps.Set(steps)
 				}
@@ -804,7 +874,7 @@ func (sh *Shell) hydrateChatHistoryForBotAsync(sess *chatui.SessionState, botID 
 					sess.ThreadGoal.Set(goalText)
 				}
 			}
-			if !liveAdvanced && sh.chatQueueSeq(sess) == startQueueSeq {
+			if !liveSawQueuePause && sh.chatQueueSeq(sess) == startQueueSeq {
 				if qp, ok := parseQueuePauseSnapshot(snap.QueuePause, snap.State.QueuePauseJSON); ok {
 					sess.QueuePause.Set(qp)
 				}
@@ -832,8 +902,17 @@ func (sh *Shell) hydrateChatHistoryForBotAsync(sess *chatui.SessionState, botID 
 				}
 			}
 		}
-		if pendingPrompt != nil && !liveAdvanced {
+		if pendingPrompt != nil && !liveSawPrompt {
 			sess.ActivePrompt.Set(pendingPrompt)
+		}
+		if subRes.LiveSnapshot != nil && curLiveGen == startLiveGen {
+			p := sh.wb.ade.prepareWireEvent(*subRes.LiveSnapshot)
+			sh.wb.ade.recordChatLiveWireFields(sess, p)
+			sh.wb.ade.bumpChatLiveEventGen(sess)
+			applyPreparedWireEventUI(sess, p)
+			if strings.TrimSpace(subRes.LiveSnapshot.CommandsJSON) != "" {
+				sh.wb.ade.notifyChatCommandsUI(sess, subRes.LiveSnapshot.CommandsJSON)
+			}
 		}
 		if hasQueue && sh.chatQueueSeq(sess) == startQueueSeq {
 			sess.Queue.Set(queueItems)

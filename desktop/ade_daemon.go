@@ -17,6 +17,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/core/chat/journal"
 	"github.com/Rycen7822/NeoWarp/desktop/approvals"
 	chatui "github.com/Rycen7822/NeoWarp/desktop/chat"
+	"github.com/Rycen7822/NeoWarp/platform/buildinfo"
 	"github.com/Rycen7822/NeoWarp/platform/ipc"
 	"github.com/Rycen7822/NeoWarp/platform/procutil"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
@@ -38,16 +39,80 @@ func (h *ADEHost) ConnectDaemon(ctx context.Context, ep *ipc.Endpoint) (*ipc.Cli
 }
 
 func (h *ADEHost) daemonDemandActiveLocked() bool {
-	return h.botsEnabled || len(h.chatSessions) > 0 || h.projectsActive
+	return h.botsEnabled || len(h.chatSessions) > 0 || h.projectsActive || h.boardsActive
 }
 
 func (h *ADEHost) clearDaemonClientStateLocked() {
 	h.daemonClient = nil
+	h.daemonVersion = ""
+	h.daemonBinaryHash = ""
 	h.chatDecoders = nil
 	h.botsDaemonSuspended = false
 	h.botsSuspendSynced = false
 	h.botsSuspendedGen = 0
 	h.clearADEWireAuxLocked()
+}
+
+// DaemonVersion returns the version string reported by neowarpd during rpc.hello.
+func (h *ADEHost) DaemonVersion() string {
+	if h == nil {
+		return ""
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.daemonVersion
+}
+
+// DaemonBinaryHash returns the SHA-256 hex digest reported by neowarpd during rpc.hello.
+func (h *ADEHost) DaemonBinaryHash() string {
+	if h == nil {
+		return ""
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.daemonBinaryHash
+}
+
+// SetDrainingForSwap toggles the hot-swap drain guard that suppresses reconnects and bridge registration.
+func (h *ADEHost) SetDrainingForSwap(draining bool) {
+	if h == nil {
+		return
+	}
+	h.drainingSwap.Store(draining)
+	if draining {
+		h.stopDaemonReconnect()
+		return
+	}
+	h.mu.Lock()
+	needReconnect := !h.closed && h.daemonDemandActiveLocked() && h.liveDaemonClientLocked() == nil
+	h.mu.Unlock()
+	if needReconnect {
+		h.startDaemonReconnect()
+	}
+}
+
+// IsDrainingForSwap reports whether ADEHost is draining for a desktop hot swap.
+func (h *ADEHost) IsDrainingForSwap() bool {
+	return h != nil && h.drainingSwap.Load()
+}
+
+// PrepareForHotSwap detaches the local IPC client without shutting down neowarpd, suspending bots, or killing daemonProc.
+func (h *ADEHost) PrepareForHotSwap() {
+	if h == nil {
+		return
+	}
+	h.drainingSwap.Store(true)
+	h.stopDaemonReconnect()
+	h.mu.Lock()
+	flightCancel := h.cancelDaemonFlightLocked()
+	client, _ := h.detachDaemonLocked(true)
+	h.mu.Unlock()
+	if flightCancel != nil {
+		flightCancel()
+	}
+	if client != nil {
+		_ = client.Close()
+	}
 }
 
 func (h *ADEHost) liveDaemonClientLocked() *ipc.Client {
@@ -82,10 +147,13 @@ func (h *ADEHost) watchDaemonClient(client *ipc.Client) {
 	go func() {
 		<-doneCh
 		h.mu.Lock()
-		if h.daemonClient == client {
+		wasCurrent := h.daemonClient == client
+		if wasCurrent {
 			h.clearDaemonClientStateLocked()
 		}
 		stillConnected := h.liveDaemonClientLocked() != nil
+		shouldReconnect := wasCurrent && !stillConnected && !h.closed &&
+			!h.drainingSwap.Load() && h.daemonDemandActiveLocked()
 		appState := h.approvalsState
 		h.mu.Unlock()
 		if !stillConnected {
@@ -94,6 +162,138 @@ func (h *ADEHost) watchDaemonClient(client *ipc.Client) {
 			}
 			h.settleAllChatSessionsOnDisconnect()
 			h.notifyDaemonDisconnected()
+			if shouldReconnect {
+				h.startDaemonReconnect()
+			}
+		}
+	}()
+}
+
+// TriggerReconnectWake signals the auto-reconnect loop to attempt immediate reconnection.
+func (h *ADEHost) TriggerReconnectWake() {
+	if h == nil || h.reconnectWakeCh == nil {
+		return
+	}
+	select {
+	case h.reconnectWakeCh <- struct{}{}:
+	default:
+	}
+}
+
+func (h *ADEHost) stopDaemonReconnect() {
+	if h == nil {
+		return
+	}
+	h.reconnectMu.Lock()
+	h.reconnectGen++
+	cancel := h.reconnectCancel
+	h.reconnectCancel = nil
+	h.reconnectRunning.Store(false)
+	h.reconnectMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+// ReconnectDaemon re-establishes the daemon connection using the last known endpoint if available.
+func (h *ADEHost) ReconnectDaemon(ctx context.Context) (*ipc.Client, error) {
+	if h == nil {
+		return nil, ipc.ErrClientClosed
+	}
+	h.mu.Lock()
+	var epCopy *ipc.Endpoint
+	if h.lastDaemonEndpoint != nil {
+		ep := *h.lastDaemonEndpoint
+		epCopy = &ep
+	}
+	h.mu.Unlock()
+	return h.EnsureDaemonRunning(ctx, epCopy)
+}
+
+func (h *ADEHost) startDaemonReconnect() {
+	if h == nil || h.drainingSwap.Load() {
+		return
+	}
+	h.mu.Lock()
+	if h.closed || !h.daemonDemandActiveLocked() || h.liveDaemonClientLocked() != nil {
+		h.mu.Unlock()
+		return
+	}
+	base := h.reconnectBaseBackoff
+	if base <= 0 {
+		base = time.Second
+	}
+	maxBackoff := h.reconnectMaxBackoff
+	if maxBackoff <= 0 {
+		maxBackoff = 15 * time.Second
+	}
+	var epCopy *ipc.Endpoint
+	if h.lastDaemonEndpoint != nil {
+		ep := *h.lastDaemonEndpoint
+		epCopy = &ep
+	}
+	h.mu.Unlock()
+
+	h.reconnectMu.Lock()
+	if h.reconnectCancel != nil {
+		h.reconnectMu.Unlock()
+		return
+	}
+	h.reconnectGen++
+	myGen := h.reconnectGen
+	rCtx, cancel := context.WithCancel(context.Background())
+	h.reconnectCancel = cancel
+	h.reconnectRunning.Store(true)
+	h.reconnectMu.Unlock()
+
+	go func() {
+		defer func() {
+			h.reconnectMu.Lock()
+			if h.reconnectGen == myGen {
+				h.reconnectCancel = nil
+				h.reconnectRunning.Store(false)
+			}
+			h.reconnectMu.Unlock()
+			cancel()
+		}()
+		backoff := base
+		for {
+			timer := time.NewTimer(backoff)
+			select {
+			case <-rCtx.Done():
+				timer.Stop()
+				return
+			case <-h.reconnectWakeCh:
+				timer.Stop()
+				backoff = base
+			case <-timer.C:
+				backoff *= 2
+				if backoff > maxBackoff {
+					backoff = maxBackoff
+				}
+			}
+			if rCtx.Err() != nil || h.drainingSwap.Load() {
+				return
+			}
+			h.mu.Lock()
+			stop := h.closed || !h.daemonDemandActiveLocked() || h.liveDaemonClientLocked() != nil
+			if !stop && h.lastDaemonEndpoint != nil {
+				ep := *h.lastDaemonEndpoint
+				epCopy = &ep
+			}
+			h.mu.Unlock()
+			if stop {
+				return
+			}
+			attemptCtx, attemptCancel := context.WithTimeout(rCtx, 5*time.Second)
+			_, err := h.EnsureDaemonRunning(attemptCtx, epCopy)
+			attemptCancel()
+			if err == nil {
+				return
+			}
+			if errors.Is(err, ErrDeactivated) || errors.Is(err, ipc.ErrClientClosed) {
+				return
+			}
 		}
 	}()
 }
@@ -101,6 +301,9 @@ func (h *ADEHost) watchDaemonClient(client *ipc.Client) {
 func (h *ADEHost) daemonFlightErrLocked(deactGen, daemonGen uint64, requireDemand bool) error {
 	if h.closed {
 		return ipc.ErrClientClosed
+	}
+	if h.drainingSwap.Load() {
+		return ErrDeactivated
 	}
 	if h.deactivateGen != deactGen || h.daemonGen != daemonGen {
 		return ErrDeactivated
@@ -142,6 +345,10 @@ func (h *ADEHost) connectDaemonWithGen(
 		ctx = context.Background()
 	}
 	h.mu.Lock()
+	if h.drainingSwap.Load() {
+		h.mu.Unlock()
+		return nil, ErrDeactivated
+	}
 	if hasExpected {
 		if err := h.daemonFlightErrLocked(expectedDeactGen, expectedDaemonGen, true); err != nil {
 			h.mu.Unlock()
@@ -205,14 +412,49 @@ func (h *ADEHost) connectDaemonWithGen(
 		_ = client.Close()
 		return existing, nil
 	}
+	h.mu.Unlock()
+
+	helloCtx, helloCancel := boundedRPCCtx(ctx, 2*time.Second)
+	helloRes, helloErr := client.Hello(helloCtx, "neowarp-desktop", buildinfo.Version)
+	helloCancel()
+	if client.Closed() {
+		_ = client.Close()
+		return nil, ipc.ErrClientClosed
+	}
+
+	h.mu.Lock()
+	if err := h.daemonFlightErrLocked(gen, dGen, hasExpected); err != nil {
+		h.mu.Unlock()
+		_ = client.Close()
+		return nil, err
+	}
+	if existing := h.liveDaemonClientLocked(); existing != nil {
+		h.mu.Unlock()
+		_ = client.Close()
+		return existing, nil
+	}
 	h.clearDaemonClientStateLocked()
 	h.daemonClient = client
+	if ep != nil {
+		epCopy := *ep
+		h.lastDaemonEndpoint = &epCopy
+	}
+	var daemonVer, daemonHash string
+	if helloErr == nil {
+		daemonVer = strings.TrimSpace(helloRes.Version)
+		daemonHash = strings.TrimSpace(helloRes.BinaryHash)
+		h.daemonVersion = daemonVer
+		h.daemonBinaryHash = daemonHash
+	}
+	isReconnect := h.hasConnectedOnce
+	h.hasConnectedOnce = true
 	var appState *approvals.State
 	if h.approvalsActive {
 		appState = h.approvalsState
 	}
 	wsRoot := h.workspaceRoot
 	h.mu.Unlock()
+	h.stopDaemonReconnect()
 	if appState != nil {
 		appState.SetDaemonClient(client, wsRoot)
 		go func() {
@@ -220,7 +462,13 @@ func (h *ADEHost) connectDaemonWithGen(
 		}()
 	}
 	h.notifyDaemonConnected(client)
+	if helloErr == nil && (daemonVer != "" || daemonHash != "") {
+		h.notifyDaemonHello(daemonVer, daemonHash)
+	}
 	h.resubscribeOpenChatSessionsAsync(client)
+	if isReconnect {
+		h.notifyDaemonReconnected(client)
+	}
 	h.watchDaemonClient(client)
 	return client, nil
 }
@@ -475,13 +723,16 @@ func (h *ADEHost) watchSpawnedDaemonLocked(proc io.Closer) {
 		h.mu.Lock()
 		var staleClient *ipc.Client
 		var appState *approvals.State
-		if h.daemonProc == proc {
+		wasCurrent := h.daemonProc == proc
+		if wasCurrent {
 			h.daemonProc = nil
 			staleClient = h.daemonClient
 			h.clearDaemonClientStateLocked()
 			appState = h.approvalsState
 		}
 		stillConnected := h.liveDaemonClientLocked() != nil
+		shouldReconnect := wasCurrent && !stillConnected && !h.closed &&
+			!h.drainingSwap.Load() && h.daemonDemandActiveLocked()
 		h.mu.Unlock()
 		if staleClient != nil {
 			_ = staleClient.Close()
@@ -491,6 +742,9 @@ func (h *ADEHost) watchSpawnedDaemonLocked(proc io.Closer) {
 				}
 				h.settleAllChatSessionsOnDisconnect()
 				h.notifyDaemonDisconnected()
+				if shouldReconnect {
+					h.startDaemonReconnect()
+				}
 			}
 		}
 	}()
@@ -573,7 +827,7 @@ func resolveDaemonBinary() (string, error) {
 }
 
 func (h *ADEHost) stopIdleDaemonLocked(removed bool) func() {
-	if !removed || h.botsEnabled || h.botsMod != nil || h.projectsActive {
+	if !removed || h.botsEnabled || h.botsMod != nil || h.projectsActive || h.boardsActive {
 		return nil
 	}
 	flightCancel := h.cancelDaemonFlightLocked()
@@ -717,9 +971,37 @@ func (h *ADEHost) handleDaemonNotification(method string, params json.RawMessage
 		h.handleChatEventNotification(params)
 		return
 	}
+	if method == rpcv1.MethodFeedEvent {
+		h.handleFeedEventPayload(params)
+		return
+	}
 	if method == rpcv1.MethodEventNotify {
+		var env ipc.EventEnvelope
+		if json.Unmarshal(params, &env) == nil {
+			topic := strings.TrimSpace(env.Topic)
+			if topic == "feed" || env.Type == rpcv1.MethodFeedEvent {
+				h.handleFeedEventPayload(env.Payload)
+				return
+			}
+		}
 		h.refreshApprovalsFromDaemonAsync()
 		return
+	}
+}
+
+func (h *ADEHost) handleFeedEventPayload(raw json.RawMessage) {
+	if len(raw) == 0 {
+		return
+	}
+	var ev struct {
+		FeedID string `json:"feed_id"`
+		State  string `json:"state"`
+	}
+	if json.Unmarshal(raw, &ev) != nil {
+		return
+	}
+	if strings.TrimSpace(ev.FeedID) != "" && strings.TrimSpace(ev.State) != "" {
+		h.notifyFeedEvent(ev.FeedID, ev.State)
 	}
 }
 

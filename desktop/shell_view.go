@@ -127,6 +127,7 @@ func (sh *Shell) renderShellRoot() {
 
 		sh.renderCommandPalette(tokens)
 		sh.renderConfirmCloseDialog(tokens)
+		sh.renderHotUpdateDialogs(tokens)
 		sh.renderNewBotWizardOverlay(tokens)
 		sh.renderWarehouseDialogsOverlay(tokens)
 	})
@@ -439,6 +440,7 @@ func (sh *Shell) renderTitleBar(tokens kit.Tokens) {
 		},
 		OnMoveTab: sh.MoveTab,
 		Trailing: func() {
+			sh.renderTitleHotUpdateActions(tokens)
 			if sh.wb != nil {
 				sh.renderTitleGitReviewButton(tokens)
 				sh.renderTitleBoardButton(tokens)
@@ -567,6 +569,178 @@ func (sh *Shell) renderTitleBoardButton(tokens kit.Tokens) {
 					})
 				}
 				return struct{}{}
+			})
+		})
+	})
+}
+
+func (sh *Shell) renderTitleHotUpdateActions(tokens kit.Tokens) {
+	if sh == nil || sh.hotUpdate == nil {
+		return
+	}
+	hc := sh.hotUpdate
+	r := tokens.Ruler
+	iconSz := kit.IconSizeMicro
+
+	ui.Show(hc.updateAvailable.Get, func() {
+		ui.Dynamic(func() {
+			ver := hc.availableVersion.Get()
+			swapping := hc.swapInFlightSig.Get()
+			ui.Untrack(func() struct{} {
+				lbl := sh.T(i18n.KeyShellHotUpdateAvailable)
+				if swapping {
+					lbl = sh.T(i18n.KeyShellHotUpdateSwapping)
+				}
+				tip := sh.Tf(i18n.KeyShellHotUpdateTooltip, ver)
+				ui.ButtonBase().Label(lbl).Tooltip(tip).OnClick(func() {
+					if swapping {
+						return
+					}
+					sh.newMenuOpen.Set(false)
+					hc.TriggerHotSwap()
+				}).Style(
+					titleBarActionStyle(tokens, swapping, s.Height(float32(r.IconButtonSize)), s.Padding(0, 4), s.Gap(4)),
+				).Children(func() {
+					kit.Badge(kit.BadgeProps{
+						Tokens: tokens,
+						Text:   lbl,
+						Tone:   kit.BadgeAccent,
+						RenderIcon: func() {
+							icons.Render(icons.Zap, iconSz)
+						},
+					})
+				})
+				return struct{}{}
+			})
+		})
+	})
+
+	ui.Show(hc.daemonUpgradePending.Get, func() {
+		ui.Dynamic(func() {
+			busy := hc.daemonUpgradeBusyCount.Get()
+			ui.Untrack(func() struct{} {
+				lbl := sh.T(i18n.KeyShellDaemonUpgradePending)
+				tip := sh.Tf(i18n.KeyShellDaemonUpgradeTooltip, busy)
+				ui.ButtonBase().Label(lbl).Tooltip(tip).OnClick(func() {
+					sh.newMenuOpen.Set(false)
+					hc.TriggerDaemonUpgrade(false)
+				}).Style(
+					titleBarActionStyle(tokens, false, s.Height(float32(r.IconButtonSize)), s.Padding(0, 4), s.Gap(4)),
+				).Children(func() {
+					kit.Badge(kit.BadgeProps{
+						Tokens: tokens,
+						Text:   lbl,
+						Tone:   kit.BadgeWarning,
+						RenderIcon: func() {
+							icons.Render(icons.Refresh, iconSz)
+						},
+					})
+				})
+				return struct{}{}
+			})
+		})
+	})
+}
+
+func (sh *Shell) renderHotUpdateDialogs(tokens kit.Tokens) {
+	if sh == nil || sh.hotUpdate == nil {
+		return
+	}
+	hc := sh.hotUpdate
+	p := tokens.Palette
+
+	ui.DialogBase(hc.terminalGuardOpen, func(backdrop, panel ui.Element) {
+		kit.StyleDialog(tokens, backdrop, panel, sh.T(i18n.KeyShellHotUpdateGuardTitle), 420)
+		closeDlg := func() {
+			hc.terminalGuardOpen.Set(false)
+			sh.postUI(sh.focusActiveTerminal)
+		}
+		kit.DialogHeader(
+			tokens,
+			icons.Warning,
+			sh.T(i18n.KeyShellHotUpdateGuardTitle),
+			sh.T(i18n.KeyShellCloseDialog),
+			closeDlg,
+		)
+		ui.Dynamic(func() {
+			items := hc.terminalGuardItems.Get()
+			ui.Untrack(func() struct{} {
+				ui.Column().Style(s.Gap(6), s.Width(s.Fill)).Children(func() {
+					ui.Text(sh.Tf(i18n.KeyShellHotUpdateGuardSummary, len(items))).Style(
+						kit.ApplyUIFont(tokens.UIFont),
+						s.TextColor(kit.Color(p.TextSub)),
+					)
+					limit := min(len(items), 5)
+					for i := range limit {
+						it := items[i]
+						ui.Text("• "+it.Title).Style(
+							kit.MonoMicroAttrs(tokens, it.Title),
+							s.TextColor(kit.Color(p.TextMain)),
+							s.SingleLine(true),
+						)
+					}
+				})
+				return struct{}{}
+			})
+		})
+		kit.DialogFooter(tokens, nil, func() {
+			kit.Button(kit.ButtonProps{
+				Tokens:  tokens,
+				Text:    sh.T(i18n.KeyShellHotUpdateGuardLater),
+				Label:   sh.T(i18n.KeyShellHotUpdateGuardLater),
+				Variant: kit.ButtonGhost,
+				OnClick: closeDlg,
+			})
+			kit.Button(kit.ButtonProps{
+				Tokens:  tokens,
+				Text:    sh.T(i18n.KeyShellHotUpdateGuardConfirm),
+				Label:   sh.T(i18n.KeyShellHotUpdateGuardConfirm),
+				Variant: kit.ButtonDanger,
+				OnClick: func() {
+					hc.StartHotSwap()
+				},
+			})
+		})
+	})
+
+	ui.DialogBase(hc.daemonConfirmOpen, func(backdrop, panel ui.Element) {
+		kit.StyleDialog(tokens, backdrop, panel, sh.T(i18n.KeyShellDaemonUpgradeConfirmTitle), 420)
+		closeDlg := func() {
+			hc.daemonConfirmOpen.Set(false)
+		}
+		kit.DialogHeader(
+			tokens,
+			icons.Warning,
+			sh.T(i18n.KeyShellDaemonUpgradeConfirmTitle),
+			sh.T(i18n.KeyShellCloseDialog),
+			closeDlg,
+		)
+		ui.Dynamic(func() {
+			busy := hc.daemonUpgradeBusyCount.Get()
+			ui.Untrack(func() struct{} {
+				ui.Text(sh.Tf(i18n.KeyShellDaemonUpgradeConfirmBody, busy)).Style(
+					kit.ApplyUIFont(tokens.UIFont),
+					s.TextColor(kit.Color(p.TextSub)),
+				)
+				return struct{}{}
+			})
+		})
+		kit.DialogFooter(tokens, nil, func() {
+			kit.Button(kit.ButtonProps{
+				Tokens:  tokens,
+				Text:    sh.T(i18n.KeyShellHotUpdateGuardLater),
+				Label:   sh.T(i18n.KeyShellHotUpdateGuardLater),
+				Variant: kit.ButtonGhost,
+				OnClick: closeDlg,
+			})
+			kit.Button(kit.ButtonProps{
+				Tokens:  tokens,
+				Text:    sh.T(i18n.KeyShellDaemonUpgradeForceNow),
+				Label:   sh.T(i18n.KeyShellDaemonUpgradeForceNow),
+				Variant: kit.ButtonDanger,
+				OnClick: func() {
+					hc.TriggerDaemonUpgrade(true)
+				},
 			})
 		})
 	})

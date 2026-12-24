@@ -1,0 +1,1727 @@
+package desktop
+
+import (
+	"bufio"
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/Rycen7822/NeoWarp/core/livestream"
+	"github.com/Rycen7822/NeoWarp/desktop/boards"
+	chatui "github.com/Rycen7822/NeoWarp/desktop/chat"
+	"github.com/Rycen7822/NeoWarp/desktop/kit"
+	"github.com/Rycen7822/NeoWarp/desktop/review"
+	"github.com/Rycen7822/NeoWarp/desktop/workspace"
+	"github.com/Rycen7822/NeoWarp/platform/buildinfo"
+	"github.com/Rycen7822/NeoWarp/platform/config"
+	"github.com/Rycen7822/NeoWarp/platform/i18n"
+	"github.com/Rycen7822/NeoWarp/platform/ipc"
+	"github.com/Rycen7822/NeoWarp/platform/procutil"
+	"github.com/Rycen7822/NeoWarp/platform/sxs"
+	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
+	"github.com/Rycen7822/NeoWarp/protocol/viewsv1"
+	"github.com/Rycen7822/NeoWarp/runtime/terminal/session"
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+)
+
+const (
+	EnvAppRoot       = "NEOWARP_ADE_APP_ROOT"
+	EnvActiveVersion = "NEOWARP_ADE_ACTIVE_VERSION"
+	EnvSwapPipe      = "NEOWARP_SWAP_PIPE"
+	EnvSwapToken     = "NEOWARP_SWAP_TOKEN"
+	EnvSwapV1PID     = "NEOWARP_SWAP_V1_PID"
+	EnvSwapV1HWND    = "NEOWARP_SWAP_V1_HWND"
+
+	hotSwapSchemaVersion       = 1
+	defaultHotUpdatePollPeriod = 1500 * time.Millisecond
+	defaultHotUpdateDebounce   = 300 * time.Millisecond
+	defaultPointerReadRetryGap = 50 * time.Millisecond
+	pointerReadMaxAttempts     = 3
+	defaultHotSwapTimeout      = 15 * time.Second
+	defaultDaemonPollPeriod    = 5 * time.Second
+	maxSwapFrameBytes          = 32 << 20
+)
+
+type swapListener interface {
+	Address() string
+	Accept(ctx context.Context) (net.Conn, error)
+	Close() error
+}
+
+type swapPhysRect struct {
+	Left   int32 `json:"left"`
+	Top    int32 `json:"top"`
+	Right  int32 `json:"right"`
+	Bottom int32 `json:"bottom"`
+}
+
+type swapWindowSnapshot struct {
+	DIPX           int           `json:"dip_x"`
+	DIPY           int           `json:"dip_y"`
+	DIPW           int           `json:"dip_w"`
+	DIPH           int           `json:"dip_h"`
+	PhysRect       *swapPhysRect `json:"phys_rect,omitempty"`
+	NormalRect     *swapPhysRect `json:"normal_rect,omitempty"`
+	Maximized      bool          `json:"maximized,omitempty"`
+	Minimized      bool          `json:"minimized,omitempty"`
+	FullScreen     bool          `json:"fullscreen,omitempty"`
+	Focused        bool          `json:"focused,omitempty"`
+	SettingsActive bool          `json:"settings_active,omitempty"`
+	UIZoom         float32       `json:"ui_zoom,omitempty"`
+}
+
+type swapChatTabEntry struct {
+	ID           string `json:"id"`
+	SessionID    string `json:"session_id"`
+	Title        string `json:"title,omitempty"`
+	ProjectID    string `json:"project_id,omitempty"`
+	WorkspaceID  string `json:"workspace_id,omitempty"`
+	EnvID        string `json:"env_id,omitempty"`
+	WorkspaceDir string `json:"workspace_dir,omitempty"`
+}
+
+type swapBlankTabEntry struct {
+	ID           string `json:"id"`
+	Title        string `json:"title,omitempty"`
+	ProjectID    string `json:"project_id,omitempty"`
+	WorkspaceID  string `json:"workspace_id,omitempty"`
+	EnvID        string `json:"env_id,omitempty"`
+	WorkspaceDir string `json:"workspace_dir,omitempty"`
+}
+
+// HotSwapManifest transfers transient UI, workspace, board, chat, and livestream state from v1 to v2.
+type HotSwapManifest struct {
+	SchemaVersion int `json:"schema_version"`
+
+	Window swapWindowSnapshot `json:"window"`
+
+	TabOrder            []string                       `json:"tab_order,omitempty"`
+	ChatTabs            []swapChatTabEntry             `json:"chat_tabs,omitempty"`
+	BlankTabs           []swapBlankTabEntry            `json:"blank_tabs,omitempty"`
+	ActiveChatTab       string                         `json:"active_chat_tab,omitempty"`
+	ActiveBlankTab      string                         `json:"active_blank_tab,omitempty"`
+	ActiveTerminalTabID string                         `json:"active_terminal_tab_id,omitempty"`
+	NewTabScope         string                         `json:"new_tab_scope,omitempty"`
+	TabWorkspace        map[string]tabWorkspaceBinding `json:"tab_workspace,omitempty"`
+	ChatBindings        map[string]tabWorkspaceBinding `json:"chat_bindings,omitempty"`
+	SplitChatID         string                         `json:"split_chat_id,omitempty"`
+	PaneCovers          map[string]string              `json:"pane_covers,omitempty"`
+
+	Workspace workspace.WorkspaceHandoffState `json:"workspace"`
+
+	ViewMode      ViewMode              `json:"view_mode,omitempty"`
+	InspectorPane InspectorPane         `json:"inspector_pane,omitempty"`
+	SplitPercent  float32               `json:"split_percent,omitempty"`
+	InspectorURI  string                `json:"inspector_uri,omitempty"`
+	DiffCompare   review.ComparisonMode `json:"diff_compare,omitempty"`
+	DiffBaseRef   string                `json:"diff_base_ref,omitempty"`
+
+	LeftOpen         bool                  `json:"left_open,omitempty"`
+	LeftWidth        float32               `json:"left_width,omitempty"`
+	LeftPane         LeftPane              `json:"left_pane,omitempty"`
+	BotsCollapsed    bool                  `json:"bots_collapsed,omitempty"`
+	BotsSplitPercent float32               `json:"bots_split_percent,omitempty"`
+	SelectedBotID    string                `json:"selected_bot_id,omitempty"`
+	RightOpen        bool                  `json:"right_open,omitempty"`
+	RightWidth       float32               `json:"right_width,omitempty"`
+	RightExpanded    bool                  `json:"right_expanded,omitempty"`
+	RightPane        RightPane             `json:"right_pane,omitempty"`
+	BoardDock        boards.DockSnapshot   `json:"board_dock,omitempty"`
+	DeclarativeView  *viewsv1.ViewEnvelope `json:"declarative_view,omitempty"`
+
+	ChatSessions map[string]chatui.SessionHandoffSnapshot `json:"chat_sessions,omitempty"`
+	Livestream   livestream.RegistrySnapshot              `json:"livestream,omitempty"`
+}
+
+type swapAuthRequest struct {
+	Token string `json:"token"`
+	PID   int    `json:"pid"`
+}
+
+type swapManifestEnvelope struct {
+	OK       bool            `json:"ok"`
+	Error    string          `json:"error,omitempty"`
+	Manifest HotSwapManifest `json:"manifest"`
+}
+
+type swapReadyAck struct {
+	OK    bool   `json:"ok"`
+	PID   int    `json:"pid"`
+	Error string `json:"error,omitempty"`
+}
+
+type incomingHotSwap struct {
+	conn     net.Conn
+	manifest HotSwapManifest
+	v1PID    int
+	v1HWND   uintptr
+	ackOnce  sync.Once
+}
+
+func readSwapJSONLine(r *bufio.Reader, out any) error {
+	line, err := readBoundedLine(r, maxSwapFrameBytes)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(line, out)
+}
+
+func readBoundedLine(r *bufio.Reader, limit int) ([]byte, error) {
+	var buf []byte
+	for {
+		chunk, isPrefix, err := r.ReadLine()
+		if err != nil {
+			return nil, err
+		}
+		if len(buf)+len(chunk) > limit {
+			return nil, fmt.Errorf("swap: frame exceeds %d bytes", limit)
+		}
+		buf = append(buf, chunk...)
+		if !isPrefix {
+			return buf, nil
+		}
+	}
+}
+
+func writeSwapJSONLine(w io.Writer, v any) error {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	raw = append(raw, '\n')
+	_, err = w.Write(raw)
+	return err
+}
+
+func hasIncomingHotSwapEnv() bool {
+	return strings.TrimSpace(os.Getenv(EnvSwapPipe)) != "" &&
+		strings.TrimSpace(os.Getenv(EnvSwapToken)) != ""
+}
+
+func acceptIncomingHotSwap(ctx context.Context) (*incomingHotSwap, error) {
+	addr := strings.TrimSpace(os.Getenv(EnvSwapPipe))
+	token := strings.TrimSpace(os.Getenv(EnvSwapToken))
+	if addr == "" || token == "" {
+		return nil, nil
+	}
+	v1PID, _ := strconv.Atoi(strings.TrimSpace(os.Getenv(EnvSwapV1PID)))
+	v1HWNDVal, _ := strconv.ParseUint(strings.TrimSpace(os.Getenv(EnvSwapV1HWND)), 10, 64)
+	_ = os.Unsetenv(EnvSwapPipe)
+	_ = os.Unsetenv(EnvSwapToken)
+	_ = os.Unsetenv(EnvSwapV1PID)
+	_ = os.Unsetenv(EnvSwapV1HWND)
+
+	dialCtx, cancel := boundedRPCCtx(ctx, 10*time.Second)
+	defer cancel()
+	conn, err := dialSwapEndpoint(dialCtx, addr)
+	if err != nil {
+		return nil, fmt.Errorf("swap: dial v1 endpoint: %w", err)
+	}
+	_ = conn.SetDeadline(time.Now().Add(defaultHotSwapTimeout))
+	if err := writeSwapJSONLine(conn, swapAuthRequest{Token: token, PID: os.Getpid()}); err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("swap: send auth: %w", err)
+	}
+	var env swapManifestEnvelope
+	if err := readSwapJSONLine(bufio.NewReaderSize(conn, 64<<10), &env); err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("swap: read manifest: %w", err)
+	}
+	if !env.OK {
+		_ = conn.Close()
+		return nil, fmt.Errorf("swap: rejected by v1: %s", env.Error)
+	}
+	return &incomingHotSwap{
+		conn:     conn,
+		manifest: env.Manifest,
+		v1PID:    v1PID,
+		v1HWND:   uintptr(v1HWNDVal),
+	}, nil
+}
+
+func (s *incomingHotSwap) SendReadyAck(ok bool, errMsg string) error {
+	if s == nil || s.conn == nil {
+		return nil
+	}
+	var sendErr error
+	s.ackOnce.Do(func() {
+		_ = s.conn.SetWriteDeadline(time.Now().Add(3 * time.Second))
+		sendErr = writeSwapJSONLine(s.conn, swapReadyAck{
+			OK:    ok,
+			PID:   os.Getpid(),
+			Error: errMsg,
+		})
+		_ = s.conn.Close()
+	})
+	return sendErr
+}
+
+func (s *incomingHotSwap) Close() error {
+	if s == nil || s.conn == nil {
+		return nil
+	}
+	var err error
+	s.ackOnce.Do(func() {
+		err = s.conn.Close()
+	})
+	return err
+}
+
+type swapChildExit struct {
+	code int
+	err  error
+}
+
+type swapChildSpawnFunc func(appRoot string, env []string) (<-chan swapChildExit, error)
+
+// HotUpdateController manages SxS current.json watching, overlap GUI hot swaps, and lazy neowarpd upgrades.
+type HotUpdateController struct {
+	sh *Shell
+
+	mu               sync.Mutex
+	appRoot          string
+	activeVersion    string
+	activeExeHash    string
+	activeExeHashed  bool
+	started          bool
+	stopped          bool
+	cancel           context.CancelFunc
+	doneCh           chan struct{}
+	lastModTime      time.Time
+	lastSize         int64
+	hasLastStat      bool
+	pendingTarget    *sxs.ResolvedTarget
+	failedVersions   map[string]bool
+	swapInFlight     bool
+	recheckAfterSwap bool
+
+	pollPeriod     time.Duration
+	debouncePeriod time.Duration
+	retryGap       time.Duration
+	swapTimeout    time.Duration
+	daemonPollGap  time.Duration
+
+	spawnChild       swapChildSpawnFunc
+	rollbackRunner   func(appRoot string) error
+	stagedDaemonHash func() (string, error)
+	visualSettleFn   func()
+	closeForSwapFn   func() error
+
+	daemonMu          sync.Mutex
+	daemonPollCancel  context.CancelFunc
+	daemonUpgradeBusy atomic.Int32
+	daemonUpgrading   atomic.Bool
+	stagedHashPath    string
+	stagedHashMod     time.Time
+	stagedHashSize    int64
+	stagedHashValue   string
+
+	updateAvailable        *ui.Signal[bool]
+	availableVersion       *ui.Signal[string]
+	swapInFlightSig        *ui.Signal[bool]
+	daemonUpgradePending   *ui.Signal[bool]
+	daemonUpgradeBusyCount *ui.Signal[int]
+	terminalGuardOpen      *ui.Signal[bool]
+	terminalGuardItems     *ui.Signal[[]workspace.ActiveTerminalSummary]
+	daemonConfirmOpen      *ui.Signal[bool]
+}
+
+func newHotUpdateController(sh *Shell) *HotUpdateController {
+	appRoot := strings.TrimSpace(os.Getenv(EnvAppRoot))
+	activeVer := firstNonEmptyString(
+		strings.TrimSpace(os.Getenv(EnvActiveVersion)),
+		sh.cfg.AppVersion,
+		buildinfo.Version,
+	)
+	return &HotUpdateController{
+		sh:                     sh,
+		appRoot:                appRoot,
+		activeVersion:          activeVer,
+		failedVersions:         make(map[string]bool),
+		pollPeriod:             defaultHotUpdatePollPeriod,
+		debouncePeriod:         defaultHotUpdateDebounce,
+		retryGap:               defaultPointerReadRetryGap,
+		swapTimeout:            defaultHotSwapTimeout,
+		daemonPollGap:          defaultDaemonPollPeriod,
+		updateAvailable:        ui.NewSignal(false),
+		availableVersion:       ui.NewSignal(""),
+		swapInFlightSig:        ui.NewSignal(false),
+		daemonUpgradePending:   ui.NewSignal(false),
+		daemonUpgradeBusyCount: ui.NewSignal(0),
+		terminalGuardOpen:      ui.NewSignal(false),
+		terminalGuardItems:     ui.NewSignalFunc[[]workspace.ActiveTerminalSummary](nil, nil),
+		daemonConfirmOpen:      ui.NewSignal(false),
+	}
+}
+
+// Start activates current.json watching only when NEOWARP_ADE_APP_ROOT is configured.
+func (hc *HotUpdateController) Start() {
+	if hc == nil {
+		return
+	}
+	hc.mu.Lock()
+	if hc.started || hc.stopped || strings.TrimSpace(hc.appRoot) == "" {
+		hc.mu.Unlock()
+		return
+	}
+	parent := context.Background()
+	if hc.sh != nil && hc.sh.lifeCtx != nil {
+		parent = hc.sh.lifeCtx
+	}
+	ctx, cancel := context.WithCancel(parent)
+	done := make(chan struct{})
+	hc.started = true
+	hc.cancel = cancel
+	hc.doneCh = done
+	hc.mu.Unlock()
+
+	go func() {
+		defer close(done)
+		hc.watchLoop(ctx)
+	}()
+}
+
+// Stop terminates current.json watching and any background daemon-upgrade polling.
+func (hc *HotUpdateController) Stop() {
+	if hc == nil {
+		return
+	}
+	hc.stopDaemonUpgradePoll()
+	hc.mu.Lock()
+	hc.stopped = true
+	cancel := hc.cancel
+	done := hc.doneCh
+	hc.cancel = nil
+	hc.doneCh = nil
+	hc.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if done != nil {
+		<-done
+	}
+}
+
+// UpdateAvailable reports whether a verified newer version is ready to hot swap.
+func (hc *HotUpdateController) UpdateAvailable() (bool, string) {
+	if hc == nil {
+		return false, ""
+	}
+	hc.mu.Lock()
+	defer hc.mu.Unlock()
+	if hc.pendingTarget == nil {
+		return false, ""
+	}
+	return true, hc.pendingTarget.Version
+}
+
+// IsVersionFailed reports whether version is marked poisoned by a prior failed swap.
+func (hc *HotUpdateController) IsVersionFailed(version string) bool {
+	if hc == nil {
+		return false
+	}
+	hc.mu.Lock()
+	defer hc.mu.Unlock()
+	return hc.failedVersions[strings.TrimSpace(version)]
+}
+
+func (hc *HotUpdateController) watchLoop(ctx context.Context) {
+	_, _ = hc.CheckNow()
+	hc.mu.Lock()
+	period := hc.pollPeriod
+	debounce := hc.debouncePeriod
+	appRoot := hc.appRoot
+	hc.mu.Unlock()
+	if period <= 0 {
+		period = defaultHotUpdatePollPeriod
+	}
+	ptrPath := filepath.Join(appRoot, sxs.PointerFileName)
+	ticker := time.NewTicker(period)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			info, err := os.Stat(ptrPath)
+			if err != nil {
+				continue
+			}
+			hc.mu.Lock()
+			changed := !hc.hasLastStat || !info.ModTime().Equal(hc.lastModTime) || info.Size() != hc.lastSize
+			if changed {
+				hc.lastModTime = info.ModTime()
+				hc.lastSize = info.Size()
+				hc.hasLastStat = true
+			}
+			hc.mu.Unlock()
+			if !changed {
+				continue
+			}
+			if debounce > 0 {
+				t := time.NewTimer(debounce)
+				select {
+				case <-ctx.Done():
+					t.Stop()
+					return
+				case <-t.C:
+				}
+			}
+			_, _ = hc.CheckNow()
+		}
+	}
+}
+
+func (hc *HotUpdateController) readCurrentPointerWithRetry(appRoot string) (sxs.CurrentPointer, error) {
+	hc.mu.Lock()
+	gap := hc.retryGap
+	hc.mu.Unlock()
+	if gap <= 0 {
+		gap = defaultPointerReadRetryGap
+	}
+	var lastErr error
+	for attempt := range pointerReadMaxAttempts {
+		ptr, err := sxs.ReadCurrentPointer(appRoot)
+		if err == nil {
+			return ptr, nil
+		}
+		lastErr = err
+		if attempt+1 < pointerReadMaxAttempts {
+			time.Sleep(gap)
+		}
+	}
+	return sxs.CurrentPointer{}, lastErr
+}
+
+func (hc *HotUpdateController) currentExeHashLocked() string {
+	if hc.activeExeHashed {
+		return hc.activeExeHash
+	}
+	hc.activeExeHashed = true
+	if exe, err := os.Executable(); err == nil {
+		if digest, herr := sxs.FileSHA256(exe); herr == nil {
+			hc.activeExeHash = digest
+		}
+	}
+	return hc.activeExeHash
+}
+
+// CheckNow inspects current.json with retry and SHA-256 verification and updates hot-update availability.
+func (hc *HotUpdateController) CheckNow() (bool, error) {
+	if hc == nil {
+		return false, nil
+	}
+	hc.mu.Lock()
+	appRoot := strings.TrimSpace(hc.appRoot)
+	if appRoot == "" || hc.stopped {
+		hc.mu.Unlock()
+		return false, nil
+	}
+	if hc.swapInFlight {
+		hc.recheckAfterSwap = true
+		hc.mu.Unlock()
+		return false, nil
+	}
+	activeVer := hc.activeVersion
+	activeHash := hc.currentExeHashLocked()
+	hc.mu.Unlock()
+
+	ptr, err := hc.readCurrentPointerWithRetry(appRoot)
+	if err != nil {
+		return false, err
+	}
+	if ptr.Version == activeVer && (activeHash == "" || strings.EqualFold(ptr.TargetExeSHA256, activeHash)) {
+		hc.setPendingTarget(nil)
+		return false, nil
+	}
+
+	hc.mu.Lock()
+	poisoned := hc.failedVersions[ptr.Version]
+	hc.mu.Unlock()
+	if poisoned {
+		hc.setPendingTarget(nil)
+		return false, nil
+	}
+
+	resolved, err := sxs.ResolveAndVerify(appRoot, ptr)
+	if err != nil {
+		return false, err
+	}
+	hc.setPendingTarget(&resolved)
+	return true, nil
+}
+
+func (hc *HotUpdateController) setPendingTarget(target *sxs.ResolvedTarget) {
+	hc.mu.Lock()
+	hc.pendingTarget = target
+	hc.mu.Unlock()
+
+	avail := target != nil
+	ver := ""
+	if target != nil {
+		ver = target.Version
+	}
+	if hc.sh != nil {
+		hc.sh.postSurfaceUI(func() {
+			if hc.availableVersion != nil {
+				hc.availableVersion.Set(ver)
+			}
+			if hc.updateAvailable != nil {
+				hc.updateAvailable.Set(avail)
+			}
+		})
+	}
+}
+
+// TriggerHotSwap enforces the Terminal Activity Guard on the UI thread before initiating an overlap swap.
+func (hc *HotUpdateController) TriggerHotSwap() {
+	if hc == nil || hc.sh == nil {
+		return
+	}
+	hc.mu.Lock()
+	hasTarget := hc.pendingTarget != nil
+	inFlight := hc.swapInFlight
+	hc.mu.Unlock()
+	if !hasTarget || inFlight {
+		return
+	}
+	if hc.sh.workspace != nil {
+		active := hc.sh.workspace.HasActiveTerminalWork()
+		if len(active) > 0 {
+			if hc.terminalGuardItems != nil {
+				hc.terminalGuardItems.Set(active)
+			}
+			if hc.terminalGuardOpen != nil {
+				hc.terminalGuardOpen.Set(true)
+			}
+			return
+		}
+	}
+	hc.StartHotSwap()
+}
+
+// StartHotSwap initiates an authenticated overlap swap to the verified target version.
+func (hc *HotUpdateController) StartHotSwap() {
+	if hc == nil || hc.sh == nil {
+		return
+	}
+	hc.mu.Lock()
+	if hc.swapInFlight || hc.pendingTarget == nil || hc.stopped {
+		hc.mu.Unlock()
+		return
+	}
+	target := *hc.pendingTarget
+	appRoot := hc.appRoot
+	activeVer := hc.activeVersion
+	timeout := hc.swapTimeout
+	spawnFn := hc.spawnChild
+	rollbackFn := hc.rollbackRunner
+	settleFn := hc.visualSettleFn
+	closeSwapFn := hc.closeForSwapFn
+	hc.swapInFlight = true
+	hc.mu.Unlock()
+
+	if timeout <= 0 {
+		timeout = defaultHotSwapTimeout
+	}
+	if hc.terminalGuardOpen != nil {
+		hc.terminalGuardOpen.Set(false)
+	}
+	if hc.swapInFlightSig != nil {
+		hc.swapInFlightSig.Set(true)
+	}
+
+	manifest := hc.sh.captureHotSwapManifest()
+	hc.sh.saveLayoutSnapshot(context.Background())
+
+	var v1HWND uintptr
+	hc.sh.mu.RLock()
+	if hc.sh.win != nil && !hc.sh.win.IsDestroyed() {
+		v1HWND = hc.sh.win.NativeHandle()
+	}
+	hc.sh.mu.RUnlock()
+
+	go hc.runHotSwap(target, appRoot, activeVer, manifest, v1HWND, timeout, spawnFn, rollbackFn, settleFn, closeSwapFn)
+}
+
+func (hc *HotUpdateController) runHotSwap(
+	target sxs.ResolvedTarget,
+	appRoot, activeVer string,
+	manifest HotSwapManifest,
+	v1HWND uintptr,
+	timeout time.Duration,
+	spawnFn swapChildSpawnFunc,
+	rollbackFn func(string) error,
+	settleFn func(),
+	closeSwapFn func() error,
+) {
+	if hc.sh.wb != nil && hc.sh.wb.ade != nil {
+		hc.sh.wb.ade.SetDrainingForSwap(true)
+	}
+	hc.sh.stopUIWakeListener()
+
+	rollback := func(reason string) {
+		hc.mu.Lock()
+		hc.failedVersions[target.Version] = true
+		hc.swapInFlight = false
+		hc.pendingTarget = nil
+		needRecheck := hc.recheckAfterSwap
+		hc.recheckAfterSwap = false
+		hc.mu.Unlock()
+
+		if hc.sh.wb != nil && hc.sh.wb.ade != nil {
+			hc.sh.wb.ade.SetDrainingForSwap(false)
+		}
+		hc.sh.startUIWakeListener()
+
+		if target.Pointer.PreviousVersion != "" && target.Pointer.PreviousVersion == activeVer && appRoot != "" {
+			if rollbackFn != nil {
+				_ = rollbackFn(appRoot)
+			} else {
+				_ = defaultShimRollback(appRoot)
+			}
+		}
+
+		hc.sh.postSurfaceUI(func() {
+			if hc.swapInFlightSig != nil {
+				hc.swapInFlightSig.Set(false)
+			}
+			if hc.updateAvailable != nil {
+				hc.updateAvailable.Set(false)
+			}
+			if hc.availableVersion != nil {
+				hc.availableVersion.Set("")
+			}
+			if hc.sh.toasts != nil {
+				hc.sh.toasts.Push(kit.ToastItem{
+					Tone:    kit.ToastError,
+					Title:   hc.sh.T(i18n.KeyShellHotUpdateFailedTitle),
+					Message: hc.sh.Tf(i18n.KeyShellHotUpdateFailedMessage, reason),
+				})
+			}
+		})
+		if needRecheck {
+			_, _ = hc.CheckNow()
+		}
+	}
+
+	ln, err := newSwapListener()
+	if err != nil {
+		rollback(err.Error())
+		return
+	}
+	defer func() { _ = ln.Close() }()
+
+	token, err := randomHexToken(32)
+	if err != nil {
+		rollback(err.Error())
+		return
+	}
+
+	childEnv := buildSwapChildEnv(
+		os.Environ(), ln.Address(), token, os.Getpid(), v1HWND, strings.TrimSpace(hc.sh.cfg.DataDir),
+	)
+	if spawnFn == nil {
+		spawnFn = defaultSpawnSwapChild
+	}
+	exitCh, err := spawnFn(appRoot, childEnv)
+	if err != nil {
+		rollback(err.Error())
+		return
+	}
+
+	swapCtx, swapCancel := context.WithTimeout(context.Background(), timeout)
+	defer swapCancel()
+
+	ackErr := serveSwapHandshake(swapCtx, ln, token, manifest, exitCh)
+	if ackErr != nil {
+		rollback(ackErr.Error())
+		return
+	}
+
+	if settleFn != nil {
+		settleFn()
+	} else {
+		waitSwapVisualSettle()
+	}
+
+	if closeSwapFn != nil {
+		_ = closeSwapFn()
+		return
+	}
+	_ = hc.sh.CloseForHotSwap()
+}
+
+func serveSwapHandshake(
+	ctx context.Context,
+	ln swapListener,
+	expectedToken string,
+	manifest HotSwapManifest,
+	exitCh <-chan swapChildExit,
+) error {
+	childFailedCh := make(chan error, 1)
+	if exitCh != nil {
+		go func() {
+			select {
+			case ex, ok := <-exitCh:
+				if !ok {
+					return
+				}
+				if ex.err != nil {
+					childFailedCh <- fmt.Errorf("v2 exited early: %w", ex.err)
+				} else if ex.code != 0 {
+					childFailedCh <- fmt.Errorf("v2 exited early with code %d", ex.code)
+				}
+			case <-ctx.Done():
+			}
+		}()
+	}
+
+	for {
+		acceptCh := make(chan struct {
+			conn net.Conn
+			err  error
+		}, 1)
+		go func() {
+			c, err := ln.Accept(ctx)
+			acceptCh <- struct {
+				conn net.Conn
+				err  error
+			}{conn: c, err: err}
+		}()
+
+		var conn net.Conn
+		select {
+		case err := <-childFailedCh:
+			return err
+		case <-ctx.Done():
+			return fmt.Errorf("timed out waiting for v2 ready ack")
+		case res := <-acceptCh:
+			if res.err != nil {
+				return fmt.Errorf("accept swap connection: %w", res.err)
+			}
+			conn = res.conn
+		}
+
+		if deadline, ok := ctx.Deadline(); ok {
+			_ = conn.SetDeadline(deadline)
+		}
+		reader := bufio.NewReaderSize(conn, 64<<10)
+		var auth swapAuthRequest
+		if err := readSwapJSONLine(reader, &auth); err != nil {
+			_ = conn.Close()
+			continue
+		}
+		if subtle.ConstantTimeCompare([]byte(auth.Token), []byte(expectedToken)) != 1 {
+			_ = conn.Close()
+			continue
+		}
+
+		if manifest.Window.Focused && auth.PID > 0 {
+			allowForegroundForPID(auth.PID)
+		}
+		if err := writeSwapJSONLine(conn, swapManifestEnvelope{OK: true, Manifest: manifest}); err != nil {
+			_ = conn.Close()
+			return fmt.Errorf("send swap manifest: %w", err)
+		}
+
+		ackCh := make(chan struct {
+			ack swapReadyAck
+			err error
+		}, 1)
+		go func() {
+			var ack swapReadyAck
+			err := readSwapJSONLine(reader, &ack)
+			ackCh <- struct {
+				ack swapReadyAck
+				err error
+			}{ack: ack, err: err}
+		}()
+
+		select {
+		case <-ctx.Done():
+			_ = conn.Close()
+			return fmt.Errorf("timed out waiting for v2 ready ack")
+		case err := <-childFailedCh:
+			_ = conn.Close()
+			return err
+		case res := <-ackCh:
+			_ = conn.Close()
+			if res.err != nil {
+				return fmt.Errorf("v2 disconnected before ready ack: %w", res.err)
+			}
+			if !res.ack.OK {
+				return fmt.Errorf("v2 reported startup failure: %s", firstNonEmptyString(res.ack.Error, "unknown"))
+			}
+			return nil
+		}
+	}
+}
+
+func randomHexToken(numBytes int) (string, error) {
+	raw := make([]byte, numBytes)
+	if _, err := rand.Read(raw); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(raw), nil
+}
+
+func buildSwapChildEnv(base []string, pipeAddr, token string, v1PID int, v1HWND uintptr, dataDir string) []string {
+	cleanDataDir := strings.TrimSpace(dataDir)
+	out := make([]string, 0, len(base)+5)
+	for _, entry := range base {
+		k, _, _ := strings.Cut(entry, "=")
+		if strings.EqualFold(k, EnvSwapPipe) ||
+			strings.EqualFold(k, EnvSwapToken) ||
+			strings.EqualFold(k, EnvSwapV1PID) ||
+			strings.EqualFold(k, EnvSwapV1HWND) ||
+			(cleanDataDir != "" && strings.EqualFold(k, config.EnvDataDir)) {
+			continue
+		}
+		out = append(out, entry)
+	}
+	out = append(out,
+		EnvSwapPipe+"="+pipeAddr,
+		EnvSwapToken+"="+token,
+		EnvSwapV1PID+"="+strconv.Itoa(v1PID),
+		EnvSwapV1HWND+"="+strconv.FormatUint(uint64(v1HWND), 10),
+	)
+	if cleanDataDir != "" {
+		out = append(out, config.EnvDataDir+"="+cleanDataDir)
+	}
+	return out
+}
+
+func defaultSpawnSwapChild(appRoot string, env []string) (<-chan swapChildExit, error) {
+	shimPath := filepath.Join(appRoot, shimExecutableName())
+	cmd := exec.Command(shimPath, "--shim-detach")
+	cmd.Env = env
+	procutil.HideWindow(cmd)
+	if err := cmd.Start(); err != nil {
+		return nil, fmt.Errorf("launch shim %s: %w", shimPath, err)
+	}
+	ch := make(chan swapChildExit, 1)
+	go func() {
+		err := cmd.Wait()
+		code := 0
+		if cmd.ProcessState != nil {
+			code = cmd.ProcessState.ExitCode()
+		}
+		ch <- swapChildExit{code: code, err: err}
+		close(ch)
+	}()
+	return ch, nil
+}
+
+func defaultShimRollback(appRoot string) error {
+	shimPath := filepath.Join(appRoot, shimExecutableName())
+	cmd := exec.Command(shimPath, "--shim-rollback", "--app-root", appRoot)
+	procutil.HideWindow(cmd)
+	return cmd.Run()
+}
+
+// OnDaemonHello compares the connected neowarpd binary hash against the staged neowarpd binary.
+func (hc *HotUpdateController) OnDaemonHello(_, daemonHash string) {
+	if hc == nil || hc.sh == nil {
+		return
+	}
+	cleanDaemonHash := strings.ToLower(strings.TrimSpace(daemonHash))
+	if cleanDaemonHash == "" {
+		return
+	}
+	go hc.evaluateDaemonBinaryMismatch(cleanDaemonHash)
+}
+
+func (hc *HotUpdateController) computeStagedDaemonHash() (string, error) {
+	hc.mu.Lock()
+	override := hc.stagedDaemonHash
+	hc.mu.Unlock()
+	if override != nil {
+		return override()
+	}
+	bin, err := resolveDaemonBinary()
+	if err != nil {
+		return "", err
+	}
+	info, err := os.Stat(bin)
+	if err != nil {
+		return "", err
+	}
+	hc.daemonMu.Lock()
+	if hc.stagedHashPath == bin && hc.stagedHashSize == info.Size() && hc.stagedHashMod.Equal(info.ModTime()) && hc.stagedHashValue != "" {
+		val := hc.stagedHashValue
+		hc.daemonMu.Unlock()
+		return val, nil
+	}
+	hc.daemonMu.Unlock()
+
+	digest, err := sxs.FileSHA256(bin)
+	if err != nil {
+		return "", err
+	}
+	hc.daemonMu.Lock()
+	hc.stagedHashPath = bin
+	hc.stagedHashMod = info.ModTime()
+	hc.stagedHashSize = info.Size()
+	hc.stagedHashValue = digest
+	hc.daemonMu.Unlock()
+	return digest, nil
+}
+
+func (hc *HotUpdateController) evaluateDaemonBinaryMismatch(daemonHash string) {
+	stagedHash, err := hc.computeStagedDaemonHash()
+	if err != nil || strings.TrimSpace(stagedHash) == "" {
+		return
+	}
+	if strings.EqualFold(daemonHash, stagedHash) {
+		hc.clearDaemonUpgradePending()
+		return
+	}
+	busy, err := hc.queryDaemonBusyCount()
+	if err != nil {
+		return
+	}
+	if busy == 0 {
+		hc.drainAndUpgradeDaemon(false)
+		return
+	}
+	hc.setDaemonUpgradePending(busy)
+	hc.startDaemonUpgradePoll()
+}
+
+func (hc *HotUpdateController) queryDaemonBusyCount() (int, error) {
+	if hc == nil || hc.sh == nil || hc.sh.wb == nil || hc.sh.wb.ade == nil {
+		return 0, ipc.ErrClientClosed
+	}
+	client := hc.sh.wb.ade.DaemonClient()
+	if client == nil || client.Closed() {
+		return 0, ipc.ErrClientClosed
+	}
+	ctx, cancel := context.WithTimeout(hc.sh.lifecycleCtx(), 3*time.Second)
+	defer cancel()
+	var st rpcv1.DaemonStatusResult
+	if err := client.Call(ctx, rpcv1.MethodDaemonStatus, nil, &st); err != nil {
+		return 0, err
+	}
+	return st.ActiveChatTurns + st.ActiveOrchWorkers + st.PendingPrompts, nil
+}
+
+func (hc *HotUpdateController) setDaemonUpgradePending(busy int) {
+	hc.daemonUpgradeBusy.Store(int32(busy))
+	if hc.sh != nil {
+		hc.sh.postSurfaceUI(func() {
+			if hc.daemonUpgradeBusyCount != nil {
+				hc.daemonUpgradeBusyCount.Set(busy)
+			}
+			if hc.daemonUpgradePending != nil {
+				hc.daemonUpgradePending.Set(true)
+			}
+		})
+	}
+}
+
+func (hc *HotUpdateController) clearDaemonUpgradePending() {
+	hc.stopDaemonUpgradePoll()
+	hc.daemonUpgradeBusy.Store(0)
+	if hc.sh != nil {
+		hc.sh.postSurfaceUI(func() {
+			if hc.daemonUpgradeBusyCount != nil {
+				hc.daemonUpgradeBusyCount.Set(0)
+			}
+			if hc.daemonUpgradePending != nil {
+				hc.daemonUpgradePending.Set(false)
+			}
+			if hc.daemonConfirmOpen != nil {
+				hc.daemonConfirmOpen.Set(false)
+			}
+		})
+	}
+}
+
+func (hc *HotUpdateController) stopDaemonUpgradePoll() {
+	if hc == nil {
+		return
+	}
+	hc.daemonMu.Lock()
+	cancel := hc.daemonPollCancel
+	hc.daemonPollCancel = nil
+	hc.daemonMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (hc *HotUpdateController) startDaemonUpgradePoll() {
+	hc.daemonMu.Lock()
+	if hc.daemonPollCancel != nil {
+		hc.daemonMu.Unlock()
+		return
+	}
+	ctx, cancel := context.WithCancel(hc.sh.lifecycleCtx())
+	hc.daemonPollCancel = cancel
+	hc.daemonMu.Unlock()
+
+	hc.mu.Lock()
+	period := hc.daemonPollGap
+	hc.mu.Unlock()
+	if period <= 0 {
+		period = defaultDaemonPollPeriod
+	}
+
+	go func() {
+		defer func() {
+			hc.daemonMu.Lock()
+			hc.daemonPollCancel = nil
+			hc.daemonMu.Unlock()
+			cancel()
+		}()
+		ticker := time.NewTicker(period)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if hc.sh == nil || hc.sh.closed.Load() {
+					return
+				}
+				daemonHash := ""
+				if hc.sh.wb != nil && hc.sh.wb.ade != nil {
+					daemonHash = hc.sh.wb.ade.DaemonBinaryHash()
+				}
+				if daemonHash == "" {
+					continue
+				}
+				stagedHash, err := hc.computeStagedDaemonHash()
+				if err != nil || strings.EqualFold(daemonHash, stagedHash) {
+					hc.clearDaemonUpgradePending()
+					return
+				}
+				busy, err := hc.queryDaemonBusyCount()
+				if err != nil {
+					continue
+				}
+				if busy == 0 {
+					hc.drainAndUpgradeDaemon(false)
+					return
+				}
+				hc.setDaemonUpgradePending(busy)
+			}
+		}
+	}()
+}
+
+// TriggerDaemonUpgrade handles user click on the daemon-upgrade titlebar badge.
+func (hc *HotUpdateController) TriggerDaemonUpgrade(force bool) {
+	if hc == nil || hc.sh == nil {
+		return
+	}
+	if !force && hc.daemonUpgradeBusy.Load() > 0 {
+		if hc.daemonConfirmOpen != nil {
+			hc.daemonConfirmOpen.Set(true)
+		}
+		return
+	}
+	if hc.daemonConfirmOpen != nil {
+		hc.daemonConfirmOpen.Set(false)
+	}
+	go hc.drainAndUpgradeDaemon(force)
+}
+
+func (hc *HotUpdateController) drainAndUpgradeDaemon(force bool) {
+	if hc == nil || hc.sh == nil || hc.sh.wb == nil || hc.sh.wb.ade == nil {
+		return
+	}
+	if !hc.daemonUpgrading.CompareAndSwap(false, true) {
+		return
+	}
+	defer hc.daemonUpgrading.Store(false)
+
+	ade := hc.sh.wb.ade
+	client := ade.DaemonClient()
+	if client == nil || client.Closed() {
+		return
+	}
+
+	mode := "graceful"
+	if force {
+		mode = "force"
+	}
+	ctx, cancel := context.WithTimeout(hc.sh.lifecycleCtx(), 6*time.Second)
+	defer cancel()
+
+	var res rpcv1.DaemonDrainResult
+	err := client.Call(ctx, rpcv1.MethodDaemonDrain, rpcv1.DaemonDrainParams{
+		TimeoutMs: 5000,
+		Mode:      mode,
+		Force:     force,
+		Wait:      true,
+	}, &res)
+	if err != nil && !errors.Is(err, ipc.ErrClientClosed) {
+		return
+	}
+	if res.Busy && !force {
+		busy := res.ActiveChatTurns + res.ActiveOrchWorkers + res.PendingPrompts
+		if busy <= 0 {
+			busy = 1
+		}
+		hc.setDaemonUpgradePending(busy)
+		hc.startDaemonUpgradePoll()
+		return
+	}
+
+	select {
+	case <-client.Done():
+	case <-time.After(3 * time.Second):
+	case <-ctx.Done():
+		return
+	}
+
+	reconnCtx, reconnCancel := context.WithTimeout(hc.sh.lifecycleCtx(), 8*time.Second)
+	defer reconnCancel()
+	if _, err := ade.ReconnectDaemon(reconnCtx); err == nil {
+		hc.clearDaemonUpgradePending()
+	} else {
+		ade.TriggerReconnectWake()
+	}
+}
+
+func (sh *Shell) captureHotSwapManifest() HotSwapManifest {
+	m := HotSwapManifest{
+		SchemaVersion: hotSwapSchemaVersion,
+	}
+	sh.mu.RLock()
+	win := sh.win
+	m.TabOrder = slices.Clone(sh.tabOrder)
+	m.SplitChatID = sh.splitChatID
+	m.InspectorURI = sh.inspectorURI
+	if len(sh.tabWorkspace) > 0 {
+		m.TabWorkspace = maps.Clone(sh.tabWorkspace)
+	}
+	if len(sh.chatBindings) > 0 {
+		m.ChatBindings = maps.Clone(sh.chatBindings)
+	}
+	if len(sh.paneCovers) > 0 {
+		m.PaneCovers = make(map[string]string, len(sh.paneCovers))
+		for paneID, sess := range sh.paneCovers {
+			if sess != nil && sess.SessionID != "" {
+				m.PaneCovers[paneID] = sess.SessionID
+			}
+		}
+	}
+	sh.mu.RUnlock()
+
+	m.Window = captureNativeWindowSnapshot(win)
+	if sh.settingsState != nil {
+		m.Window.SettingsActive = sh.settingsState.IsVisible()
+	}
+	if sh.uiZoomSig != nil {
+		m.Window.UIZoom = sh.uiZoomSig.Peek()
+	}
+	if sh.mode != nil {
+		m.ViewMode = sh.mode.Peek()
+	}
+	if sh.inspector != nil {
+		m.InspectorPane = sh.inspector.Peek()
+	}
+	if sh.splitPercent != nil {
+		m.SplitPercent = sh.splitPercent.Peek()
+	}
+	if sh.newTabScope != nil {
+		m.NewTabScope = sh.newTabScope.Peek()
+	}
+	if sh.activeChatTab != nil {
+		m.ActiveChatTab = sh.activeChatTab.Peek()
+	}
+	if sh.activeBlankTab != nil {
+		m.ActiveBlankTab = sh.activeBlankTab.Peek()
+	}
+	if sh.chatTabs != nil {
+		entries := sh.chatTabs.Peek()
+		m.ChatTabs = make([]swapChatTabEntry, len(entries))
+		for i, e := range entries {
+			m.ChatTabs[i] = swapChatTabEntry{
+				ID:           e.ID,
+				SessionID:    e.SessionID,
+				Title:        e.Title,
+				ProjectID:    e.ProjectID,
+				WorkspaceID:  e.WorkspaceID,
+				EnvID:        e.EnvID,
+				WorkspaceDir: e.WorkspaceDir,
+			}
+		}
+	}
+	if sh.blankTabs != nil {
+		entries := sh.blankTabs.Peek()
+		m.BlankTabs = make([]swapBlankTabEntry, len(entries))
+		for i, e := range entries {
+			m.BlankTabs[i] = swapBlankTabEntry{
+				ID:           e.ID,
+				Title:        e.Title,
+				ProjectID:    e.ProjectID,
+				WorkspaceID:  e.WorkspaceID,
+				EnvID:        e.EnvID,
+				WorkspaceDir: e.WorkspaceDir,
+			}
+		}
+	}
+	if sh.workspace != nil {
+		m.ActiveTerminalTabID = sh.workspace.ActiveTabID()
+		m.Workspace = sh.workspace.ExportHandoffState()
+	}
+	if sh.wb != nil {
+		if sh.wb.leftSidebar != nil {
+			m.LeftOpen = sh.wb.leftSidebar.IsOpen()
+			m.LeftWidth = sh.wb.leftSidebar.CurrentWidth()
+		}
+		if sh.wb.leftPane != nil {
+			m.LeftPane = sh.wb.leftPane.Peek()
+		}
+		if sh.wb.botsCollapsed != nil {
+			m.BotsCollapsed = sh.wb.botsCollapsed.Peek()
+		}
+		if sh.wb.botsSplitPercent != nil {
+			m.BotsSplitPercent = sh.wb.botsSplitPercent.Peek()
+		}
+		if sh.wb.rightPane != nil {
+			m.RightPane = sh.wb.rightPane.Peek()
+		}
+		if sh.wb.reviewState != nil {
+			m.DiffCompare = sh.wb.reviewState.ComparisonMode()
+			m.DiffBaseRef = sh.wb.reviewState.BaseRef()
+		}
+		if sh.wb.ade != nil {
+			if mod := sh.wb.ade.BotsModule(); mod != nil && mod.State != nil && mod.State.SelectedBotID != nil {
+				m.SelectedBotID = mod.State.SelectedBotID.Peek()
+			}
+			if sh.wb.ade.declHost != nil && sh.wb.ade.declHost.Active() {
+				env := sh.wb.ade.declHost.Controller().Envelope()
+				if env.ViewID != "" {
+					m.DeclarativeView = &env
+				}
+			}
+			ids := sh.wb.ade.ChatSessionIDs()
+			if len(ids) > 0 {
+				m.ChatSessions = make(map[string]chatui.SessionHandoffSnapshot, len(ids))
+				for _, id := range ids {
+					if sess := sh.wb.ade.ChatSession(id); sess != nil {
+						m.ChatSessions[id] = sess.ExportSessionSnapshot()
+					}
+				}
+			}
+		}
+	}
+	if sh.rightBoardOpen != nil {
+		m.RightOpen = sh.rightBoardOpen.Peek()
+	}
+	if sh.rightBoardWidth != nil {
+		m.RightWidth = sh.rightBoardWidth.Peek()
+	}
+	if sh.rightBoardExpanded != nil {
+		m.RightExpanded = sh.rightBoardExpanded.Peek()
+	}
+	if sh.boardDockState != nil {
+		m.BoardDock = sh.boardDockState.ExportSnapshot()
+	}
+	sh.livestreamMu.Lock()
+	if sh.livestreamReg != nil {
+		m.Livestream = sh.livestreamReg.ExportSnapshot()
+	}
+	sh.livestreamMu.Unlock()
+	return m
+}
+
+func (sh *Shell) applyHotSwapManifest(ctx context.Context, m HotSwapManifest) {
+	if sh == nil {
+		return
+	}
+	if len(m.Livestream.Entries) > 0 {
+		if reg := sh.ensureLivestreamRegistry(); reg != nil {
+			reg.ImportSnapshot(m.Livestream)
+		}
+	}
+
+	origToLiveTab := make(map[string]string, len(m.Workspace.Tabs))
+	origToLivePane := make(map[string]string)
+	if sh.workspace != nil && len(m.Workspace.Tabs) > 0 {
+		if err := sh.workspace.RestoreHandoffState(m.Workspace); err == nil {
+			liveTabs := sh.workspace.Tabs()
+			for i := 0; i < len(m.Workspace.Tabs) && i < len(liveTabs); i++ {
+				tabSnap := m.Workspace.Tabs[i]
+				if tabSnap.ID != "" {
+					origToLiveTab[tabSnap.ID] = liveTabs[i].ID
+				}
+				var origPaneIDs []string
+				if len(tabSnap.SplitTree) > 0 {
+					var tree session.SplitTree
+					if json.Unmarshal(tabSnap.SplitTree, &tree) == nil && tree.Root() != nil {
+						origPaneIDs = collectPaneIDs(tree.Root())
+					}
+				}
+				if len(origPaneIDs) == 0 && len(tabSnap.Panes) == 1 {
+					for pid := range tabSnap.Panes {
+						origPaneIDs = append(origPaneIDs, pid)
+					}
+				}
+				livePaneIDs := collectPaneIDs(liveTabs[i].Root)
+				for j := 0; j < len(origPaneIDs) && j < len(livePaneIDs); j++ {
+					origToLivePane[origPaneIDs[j]] = livePaneIDs[j]
+				}
+			}
+		}
+	}
+
+	if sh.workspace != nil && len(sh.workspace.Tabs()) == 0 && len(m.ChatTabs) == 0 && len(m.BlankTabs) == 0 {
+		_, _ = sh.workspace.OpenTab(ctx, sh.defaultLaunchSpec())
+	}
+
+	sh.mu.Lock()
+	if len(m.TabWorkspace) > 0 {
+		sh.tabWorkspace = make(map[string]tabWorkspaceBinding, len(m.TabWorkspace))
+		for origID, b := range m.TabWorkspace {
+			if liveID, ok := origToLiveTab[origID]; ok {
+				sh.tabWorkspace[liveID] = b
+			} else {
+				sh.tabWorkspace[origID] = b
+			}
+		}
+	}
+	if len(m.ChatBindings) > 0 {
+		sh.chatBindings = maps.Clone(m.ChatBindings)
+	}
+	if len(m.TabOrder) > 0 {
+		remapped := make([]string, 0, len(m.TabOrder))
+		for _, id := range m.TabOrder {
+			if liveID, ok := origToLiveTab[id]; ok {
+				remapped = append(remapped, liveID)
+			} else {
+				remapped = append(remapped, id)
+			}
+		}
+		sh.tabOrder = remapped
+	}
+	if m.InspectorURI != "" {
+		sh.inspectorURI = m.InspectorURI
+	}
+	sh.mu.Unlock()
+
+	if sh.wb != nil && sh.wb.ade != nil {
+		if len(m.ChatTabs) > 0 && sh.chatTabs != nil {
+			entries := make([]chatTabEntry, 0, len(m.ChatTabs))
+			for _, ct := range m.ChatTabs {
+				var binding *tabWorkspaceBinding
+				if ct.ProjectID != "" || ct.WorkspaceID != "" || ct.EnvID != "" || ct.WorkspaceDir != "" {
+					b := tabWorkspaceBinding{
+						ProjectID:    ct.ProjectID,
+						WorkspaceID:  ct.WorkspaceID,
+						EnvID:        ct.EnvID,
+						WorkspaceDir: ct.WorkspaceDir,
+					}
+					binding = &b
+				}
+				opts := chatOpenOptions{Binding: binding, SkipProbe: true}
+				if snap, ok := m.ChatSessions[ct.SessionID]; ok {
+					fast := snap.FastMode
+					plan := snap.PlanMode
+					opts.AgentID = snap.AgentID
+					opts.ModelID = snap.ModelID
+					opts.ModelLabel = snap.ModelLabel
+					opts.Effort = snap.Effort
+					opts.FastMode = &fast
+					opts.PermMode = string(snap.PermissionMode)
+					opts.PlanMode = &plan
+				}
+				sess := sh.openConfiguredChatSessionWithOptions(ct.SessionID, ct.Title, opts)
+				if sess != nil {
+					if snap, ok := m.ChatSessions[ct.SessionID]; ok {
+						sess.ApplySessionSnapshot(snap)
+					}
+				}
+				entries = append(entries, chatTabEntry{
+					ID:           ct.ID,
+					SessionID:    ct.SessionID,
+					Title:        ct.Title,
+					ProjectID:    ct.ProjectID,
+					WorkspaceID:  ct.WorkspaceID,
+					EnvID:        ct.EnvID,
+					WorkspaceDir: ct.WorkspaceDir,
+				})
+			}
+			sh.chatTabs.Set(entries)
+		}
+		if m.SplitChatID != "" {
+			sess := sh.openConfiguredChatSessionWithOptions(m.SplitChatID, sh.T(i18n.KeyChatTitle), chatOpenOptions{SkipProbe: true})
+			if sess != nil {
+				if snap, ok := m.ChatSessions[m.SplitChatID]; ok {
+					sess.ApplySessionSnapshot(snap)
+				}
+				sh.mu.Lock()
+				sh.splitChatID = m.SplitChatID
+				sh.mu.Unlock()
+			}
+		}
+		if m.DeclarativeView != nil && m.DeclarativeView.ViewID != "" {
+			_ = sh.wb.ade.DeclarativeHost().ApplyEnvelope(*m.DeclarativeView)
+		}
+		if len(m.PaneCovers) > 0 && sh.workspace != nil {
+			for origPaneID, sessID := range m.PaneCovers {
+				livePaneID := origToLivePane[origPaneID]
+				if livePaneID == "" || strings.TrimSpace(sessID) == "" {
+					continue
+				}
+				var snapPtr *chatui.SessionHandoffSnapshot
+				if snap, ok := m.ChatSessions[sessID]; ok {
+					cp := snap
+					snapPtr = &cp
+				}
+				sh.restorePaneCover(livePaneID, sessID, snapPtr)
+			}
+		}
+	}
+
+	if len(m.BlankTabs) > 0 && sh.blankTabs != nil {
+		entries := make([]blankTabEntry, len(m.BlankTabs))
+		for i, bt := range m.BlankTabs {
+			entries[i] = blankTabEntry{
+				ID:           bt.ID,
+				Title:        bt.Title,
+				ProjectID:    bt.ProjectID,
+				WorkspaceID:  bt.WorkspaceID,
+				EnvID:        bt.EnvID,
+				WorkspaceDir: bt.WorkspaceDir,
+			}
+		}
+		sh.blankTabs.Set(entries)
+	}
+
+	if m.NewTabScope != "" && sh.newTabScope != nil {
+		sh.newTabScope.Set(m.NewTabScope)
+	}
+	if m.SplitPercent > 0 && sh.splitPercent != nil {
+		sh.splitPercent.Set(m.SplitPercent)
+	}
+	if m.InspectorPane != "" && sh.inspector != nil {
+		sh.inspector.Set(m.InspectorPane)
+	}
+	if m.ViewMode != "" && sh.mode != nil {
+		sh.mode.Set(m.ViewMode)
+	}
+	if m.Window.UIZoom > 0 && sh.uiZoomSig != nil {
+		sh.uiZoomSig.Set(m.Window.UIZoom)
+	}
+
+	if sh.wb != nil {
+		if sh.wb.leftSidebar != nil {
+			sh.wb.leftSidebar.SetOpen(m.LeftOpen)
+			if m.LeftWidth > 0 && sh.wb.leftSidebar.Width != nil {
+				sh.wb.leftSidebar.Width.Set(m.LeftWidth)
+			}
+		}
+		if m.LeftPane != "" && sh.wb.leftPane != nil {
+			sh.wb.leftPane.Set(m.LeftPane)
+		}
+		if sh.wb.botsCollapsed != nil {
+			sh.wb.botsCollapsed.Set(m.BotsCollapsed)
+		}
+		if m.BotsSplitPercent > 0 && sh.wb.botsSplitPercent != nil {
+			sh.wb.botsSplitPercent.Set(m.BotsSplitPercent)
+		}
+		if sh.wb.rightPane != nil && m.RightPane != "" {
+			sh.wb.rightPane.Set(m.RightPane)
+		}
+		if sh.wb.reviewState != nil && (m.DiffCompare != "" || m.DiffBaseRef != "") {
+			sh.wb.reviewState.SetComparisonMode(m.DiffCompare, m.DiffBaseRef)
+		}
+		if m.SelectedBotID != "" && sh.BotsEnabled() {
+			if mod := sh.ensureBotsModule(); mod != nil && mod.State != nil && mod.State.SelectedBotID != nil {
+				mod.State.SelectedBotID.Set(m.SelectedBotID)
+			}
+		}
+	}
+
+	if sh.boardDockState != nil {
+		sh.boardDockState.ImportSnapshot(m.BoardDock)
+	}
+	if sh.rightBoardWidth != nil && m.RightWidth > 0 {
+		sh.rightBoardWidth.Set(clampRightSidebarWidth(m.RightWidth, 0))
+	}
+	if sh.rightBoardOpen != nil {
+		sh.rightBoardOpen.Set(m.RightOpen)
+	}
+	if sh.rightBoardExpanded != nil {
+		sh.rightBoardExpanded.Set(m.RightExpanded)
+	}
+	if m.RightOpen {
+		sh.activateRightPaneEffects(sh.RightPane())
+	}
+	sh.syncGitReviewAutoRefresh()
+
+	if m.Window.SettingsActive && sh.settingsState != nil {
+		sh.OpenSettings()
+	} else if m.ActiveChatTab != "" {
+		sh.ActivateChatTab(m.ActiveChatTab)
+	} else if m.ActiveBlankTab != "" {
+		sh.ActivateBlankTab(m.ActiveBlankTab)
+	} else if m.ActiveTerminalTabID != "" {
+		if liveID, ok := origToLiveTab[m.ActiveTerminalTabID]; ok {
+			_ = sh.SelectTab(liveID)
+		}
+	}
+
+	sh.bumpTabs()
+	sh.syncActiveTabMetadata()
+
+	if sh.wb != nil && sh.wb.ade != nil && sh.wb.ade.HasDaemonDemand() {
+		wantBoardLeases := m.RightOpen && sh.RightPane() == RightBoard
+		go func() {
+			connCtx, cancel := context.WithTimeout(sh.lifecycleCtx(), 5*time.Second)
+			defer cancel()
+			if client, err := sh.wb.ade.ConnectDaemon(connCtx, nil); err == nil && client != nil {
+				sh.refreshBoardsAndWarehouseOnConnect(client)
+				if wantBoardLeases && sh.boardDockState != nil {
+					sh.postSurfaceUI(func() {
+						if !sh.closed.Load() && sh.boardDockState != nil {
+							sh.boardDockState.ReacquireVisibleFeedLeases()
+						}
+					})
+				}
+				sh.rehydrateOpenChatSessionsOnReconnect()
+			}
+		}()
+	}
+}
+
+func (sh *Shell) restorePaneCover(livePaneID, sessID string, snap *chatui.SessionHandoffSnapshot) {
+	if sh == nil || sh.workspace == nil || sh.wb == nil || sh.wb.ade == nil {
+		return
+	}
+	opts := chatOpenOptions{SkipProbe: true}
+	if b, ok := sh.paneWorkspaceBinding(livePaneID); ok {
+		cp := b
+		opts.Binding = &cp
+	}
+	if snap != nil {
+		fast := snap.FastMode
+		plan := snap.PlanMode
+		opts.AgentID = snap.AgentID
+		opts.ModelID = snap.ModelID
+		opts.ModelLabel = snap.ModelLabel
+		opts.Effort = snap.Effort
+		opts.FastMode = &fast
+		opts.PermMode = string(snap.PermissionMode)
+		opts.PlanMode = &plan
+	}
+	sess := sh.openConfiguredChatSessionWithOptions(sessID, sh.tr.T(i18n.KeyChatTitle), opts)
+	if sess == nil {
+		return
+	}
+	if snap != nil {
+		sess.ApplySessionSnapshot(*snap)
+	}
+	sh.mu.Lock()
+	if sh.paneCovers == nil {
+		sh.paneCovers = make(map[string]*chatui.SessionState)
+	}
+	sh.paneCovers[livePaneID] = sess
+	sh.mu.Unlock()
+
+	termLabel := sh.paneCoverLabel(livePaneID)
+	if !sh.workspace.SetPaneCover(livePaneID, func() ui.Element {
+		sh.scheduleFlushPendingChatUI(sess)
+		return chatui.TerminalChatOverlay(chatui.TerminalChatOverlayProps{
+			Tokens:        sh.Tokens(),
+			State:         sess,
+			Actions:       sh.chatActionsFor(sess, livePaneID),
+			TerminalLabel: termLabel,
+			OnShowTerminal: func() {
+				sh.SetTerminalChatCover(livePaneID, false)
+				sh.postUI(sh.focusActiveTerminal)
+			},
+		})
+	}) {
+		sh.releasePaneCoverSession(livePaneID, false)
+	}
+}
+
+func (sh *Shell) rehydrateOpenChatSessionsOnReconnect() {
+	if sh == nil || sh.closed.Load() || sh.wb == nil || sh.wb.ade == nil {
+		return
+	}
+	sh.wb.ade.ForEachChatSession(func(sess *chatui.SessionState) {
+		if sess != nil {
+			go sh.hydrateChatHistoryAsync(sess)
+		}
+	})
+}
+
+func (sh *Shell) handleDaemonReconnect(_ *ipc.Client) {
+	if sh == nil || sh.closed.Load() {
+		return
+	}
+	if sh.boardDockState != nil {
+		sh.postUI(func() {
+			if !sh.closed.Load() && sh.boardDockState != nil {
+				sh.boardDockState.ReacquireVisibleFeedLeases()
+			}
+		})
+	}
+	sh.rehydrateOpenChatSessionsOnReconnect()
+}
+
+func (sh *Shell) finishIncomingSwapOnWindow(win *mygo.Window) {
+	if sh == nil || win == nil || sh.incomingSwap == nil {
+		return
+	}
+	swap := sh.incomingSwap
+	applyNativeWindowSnapshot(win, swap.manifest.Window, swap.v1HWND)
+
+	var doneOnce sync.Once
+	complete := func() {
+		doneOnce.Do(func() {
+			showSwappedWindow(win, swap.manifest.Window, swap.v1HWND)
+			_ = swap.SendReadyAck(true, "")
+			sh.startUIWakeListenerWithRetry()
+			if sh.hotUpdate != nil {
+				sh.hotUpdate.Start()
+			}
+			if sh.boardDockState != nil && sh.RightSidebarOpen() && sh.RightPane() == RightBoard {
+				sh.postUI(func() {
+					if !sh.closed.Load() && sh.boardDockState != nil {
+						sh.boardDockState.ReacquireVisibleFeedLeases()
+					}
+				})
+			}
+		})
+	}
+
+	win.OnReadyToShow(complete)
+	go func() {
+		timer := time.NewTimer(5 * time.Second)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+			if !sh.closed.Load() {
+				sh.postUI(complete)
+			}
+		case <-sh.lifeCtx.Done():
+		}
+	}()
+}

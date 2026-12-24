@@ -241,6 +241,13 @@ func (sh *Shell) initWorkbench(ctx context.Context) error {
 	adeHost.SetChatFileChangeHook(func(_ string) {
 		sh.scheduleGitReviewRefresh(100 * time.Millisecond)
 	})
+	adeHost.SetFeedEventHook(sh.updateFeedState)
+	adeHost.SetDaemonReconnectHook(sh.handleDaemonReconnect)
+	adeHost.SetDaemonHelloHook(func(version, binaryHash string) {
+		if sh.hotUpdate != nil {
+			sh.hotUpdate.OnDaemonHello(version, binaryHash)
+		}
+	})
 	if repoRoot != "" {
 		_ = wb.filesModel.SetRoot(ctx, repoRoot)
 	}
@@ -1684,6 +1691,9 @@ func (sh *Shell) activateRightPaneEffects(pane RightPane) {
 		sh.livestreamSuspended.Store(false)
 		if sh.wb != nil {
 			sh.wb.boardsHydrated.Store(true)
+			if sh.wb.ade != nil {
+				sh.wb.ade.SetBoardsActive(true)
+			}
 		}
 		sh.refreshBoardsAsync()
 		sh.refreshWarehouseAsync("")
@@ -2107,6 +2117,7 @@ func (sh *Shell) rightPaneSegTab(tokens kit.Tokens, a11yLabel, title, iconName s
 func (sh *Shell) renderEmbeddedBoardPane(tokens kit.Tokens) {
 	boards.RenderBoardPanel(boards.BoardDockProps{
 		Tokens:       tokens,
+		State:        sh.boardDockState,
 		Open:         sh.rightBoardOpen,
 		Boards:       sh.boardsSig,
 		FeedStates:   sh.feedStatesSig,

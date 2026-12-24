@@ -54,9 +54,13 @@ var bridgeCapabilities = []string{
 }
 
 func newDesktopBridge(sh *Shell) *DesktopBridge {
+	hostID := fmt.Sprintf("desktop-%d", os.Getpid())
+	if sh != nil && sh.wb != nil && sh.wb.ade != nil {
+		hostID = sh.wb.ade.ClientID()
+	}
 	b := &DesktopBridge{
 		sh:        sh,
-		hostID:    fmt.Sprintf("neowarp-desktop-%d", os.Getpid()),
+		hostID:    hostID,
 		uiTimeout: defaultBridgeUITimeout,
 	}
 	if sh != nil && sh.wb != nil && sh.wb.ade != nil {
@@ -117,6 +121,9 @@ func (b *DesktopBridge) onDaemonConnect(client *ipc.Client) {
 	if b == nil || client == nil || client.Closed() {
 		return
 	}
+	if b.sh != nil && b.sh.wb != nil && b.sh.wb.ade != nil && b.sh.wb.ade.IsDrainingForSwap() {
+		return
+	}
 	b.mu.Lock()
 	if b.closed || b.client == client {
 		b.mu.Unlock()
@@ -149,6 +156,7 @@ func (b *DesktopBridge) onDaemonConnect(client *ipc.Client) {
 			return
 		}
 		_ = client.Call(regCtx, rpcv1.MethodEventSubscribe, map[string]any{"topic": "approval"}, nil)
+		_ = client.Call(regCtx, rpcv1.MethodEventSubscribe, map[string]any{"topic": "feed"}, nil)
 		b.mu.Lock()
 		stillActive := b.client == client && !b.closed
 		if stillActive {
@@ -166,6 +174,24 @@ func (b *DesktopBridge) onDaemonDisconnect() {
 		return
 	}
 	b.mu.Lock()
+	cancel, _, _ := b.detachClientLocked()
+	b.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+// CloseForHotSwap detaches the bridge without sending desktop.unregister so v2 keeps bridge ownership.
+func (b *DesktopBridge) CloseForHotSwap() {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		return
+	}
+	b.closed = true
 	cancel, _, _ := b.detachClientLocked()
 	b.mu.Unlock()
 	if cancel != nil {
@@ -294,6 +320,12 @@ func (b *DesktopBridge) handleRequest(ctx context.Context, method string, params
 func (b *DesktopBridge) handleEventNotify(raw json.RawMessage) (any, error) {
 	ev, _ := decodeObj(raw, "event.notify")
 	topic, evType := ev.str("topic"), ev.str("type", "event_type")
+	if (topic == "feed" || evType == rpcv1.MethodFeedEvent) && b.sh.wb != nil && b.sh.wb.ade != nil {
+		if payload := ev.raw("payload"); len(payload) > 0 {
+			b.sh.wb.ade.handleFeedEventPayload(payload)
+		}
+		return map[string]any{"ok": true}, nil
+	}
 	if (topic == "" || topic == "approval" || strings.HasPrefix(evType, "approval.") || strings.HasPrefix(evType, "chat.prompt.")) &&
 		b.sh.wb != nil && b.sh.wb.ade != nil {
 		b.sh.wb.ade.refreshApprovalsFromDaemonAsync()

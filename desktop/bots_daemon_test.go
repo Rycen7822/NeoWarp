@@ -20,6 +20,7 @@ import (
 
 	"github.com/Rycen7822/NeoWarp/core/bots/control"
 	"github.com/Rycen7822/NeoWarp/core/bots/home"
+	"github.com/Rycen7822/NeoWarp/core/chat/journal"
 	"github.com/Rycen7822/NeoWarp/core/scheduler/policy"
 	botsui "github.com/Rycen7822/NeoWarp/desktop/bots"
 	chatui "github.com/Rycen7822/NeoWarp/desktop/chat"
@@ -2706,5 +2707,390 @@ func TestBotsC6_LookNowAndOpenSettingsClearLoadingOnDaemonFailure(t *testing.T) 
 	}) {
 		t.Fatalf("OpenBotSettings with fallback bot stayed loading: selected=%q loading=%v spawns=%d",
 			mod.State.SelectedBotID.Peek(), mod.State.SettingsLoading.Peek(), spawnAttempts.Load())
+	}
+}
+
+func TestHydratePerFieldLiveSeenMetadataAndIncludeLiveSnapshot(t *testing.T) {
+	loadGhosttyForTest(t)
+
+	var (
+		mu              sync.Mutex
+		subIncludeSnaps []bool
+		injectUsageLive atomic.Bool
+		returnLiveSnap  atomic.Bool
+	)
+	var sessRef atomic.Pointer[chatui.SessionState]
+	var adeRef atomic.Pointer[ADEHost]
+
+	srv := ipc.NewServer(ipc.ServerConfig{ServerName: "wp2-hydrate-test"})
+	srv.Register(rpcv1.MethodChatSubscribe, func(_ context.Context, raw json.RawMessage) (any, error) {
+		var p rpcv1.ChatSubscribeParams
+		_ = json.Unmarshal(raw, &p)
+		mu.Lock()
+		subIncludeSnaps = append(subIncludeSnaps, p.IncludeLiveSnapshot)
+		mu.Unlock()
+		resp := map[string]any{"ok": true}
+		if returnLiveSnap.Load() && p.IncludeLiveSnapshot {
+			compacting := true
+			resp["live_snapshot"] = &journal.WireEvent{
+				Type:        journal.WireEventSnapshot,
+				TurnRunning: true,
+				Compacting:  &compacting,
+				Items: []journal.WireItem{
+					{
+						ItemID:         "m-live",
+						TurnItemID:     "turn-2",
+						Kind:           journal.ItemKindMessage,
+						Role:           "assistant",
+						LifecycleState: "running",
+						Text:           "streaming answer",
+					},
+					{
+						ItemID:         "tool-live",
+						TurnItemID:     "turn-2",
+						Kind:           journal.ItemKindToolCall,
+						ToolName:       "run_command",
+						LifecycleState: "running",
+						OutputHead:     "building...",
+					},
+				},
+			}
+		}
+		return resp, nil
+	})
+	srv.Register(rpcv1.MethodChatSessionGet, func(_ context.Context, _ json.RawMessage) (any, error) {
+		if s, ade := sessRef.Load(), adeRef.Load(); s != nil && ade != nil && !returnLiveSnap.Load() {
+			ev := journal.WireEvent{
+				Type:        journal.WireEventBatch,
+				TurnRunning: true,
+				Items: []journal.WireItem{{
+					ItemID:         "m-delta",
+					TurnItemID:     "turn-1",
+					Kind:           journal.ItemKindMessage,
+					Role:           "assistant",
+					LifecycleState: "running",
+					Text:           "mid-hydration delta",
+				}},
+			}
+			if injectUsageLive.Load() {
+				ev.ContextUsageJSON = `{"used_tokens":9999,"window_tokens":100000}`
+			}
+			ade.applyWireEventToChatSession(s, ev)
+		}
+		return map[string]any{
+			"session":       map[string]any{"id": "s-hyd", "provider_kind": "codex"},
+			"busy":          false,
+			"context_usage": map[string]any{"used_tokens": 1234, "window_tokens": 100000},
+			"plan_steps":    []map[string]any{{"title": "Step A", "status": "in_progress"}},
+			"queue_pause":   map[string]any{"paused": true, "reason": "failed"},
+		}, nil
+	})
+	srv.Register(rpcv1.MethodChatHistoryPage, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{
+			"has_more_before": false,
+			"before_sequence": 0,
+			"items": []map[string]any{{
+				"item_id":         "m-old",
+				"turn_item_id":    "turn-1",
+				"kind":            "message",
+				"role":            "user",
+				"lifecycle_state": "completed",
+				"payload_json":    `{"text":"earlier question"}`,
+			}},
+		}, nil
+	})
+	srv.Register(rpcv1.MethodChatPromptList, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{
+			"prompts": []map[string]any{{
+				"prompt_id": "pr-1",
+				"kind":      "approval",
+				"status":    "pending",
+				"title":     "Approve tool",
+			}},
+		}, nil
+	})
+	srv.Register(rpcv1.MethodChatQueueList, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"queue_revision": "r1", "cards": []any{}}, nil
+	})
+
+	sh, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		TerminalDir: t.TempDir(),
+		ConnFactory: pipeConnFactory,
+		InitialMode: ModeTerminal,
+		DaemonDialer: func(_ context.Context, _ ipc.Endpoint, cfg ipc.ClientConfig) (*ipc.Client, error) {
+			sConn, cConn := net.Pipe()
+			go func() { _ = srv.ServeConn(context.Background(), sConn) }()
+			return ipc.NewClient(cConn, cfg), nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+	sh.wb.ade.EnableBots(nil)
+	if _, err := sh.wb.ade.EnsureDaemonRunning(context.Background(), nil); err != nil {
+		t.Fatalf("EnsureDaemonRunning: %v", err)
+	}
+	adeRef.Store(sh.wb.ade)
+
+	tt := ui.NewTester(sh.View, 960, 720)
+	defer tt.Close()
+	tt.Frame()
+
+	sess1 := sh.wb.ade.OpenChatSession("s-hyd", "Hydrate")
+	sessRef.Store(sess1)
+	sh.hydrateChatHistoryForBotAsync(sess1, "")
+	tt.Frame()
+
+	if !sess1.Busy.Peek() {
+		t.Fatal("mid-hydration live text delta Busy=true should not be overwritten by stale snap.Busy=false")
+	}
+	if u := sess1.ContextUsage.Peek(); u == nil || u.UsedTokens != 1234 {
+		t.Fatalf("ContextUsage discarded by text delta: got %+v, want UsedTokens=1234", u)
+	}
+	if steps := sess1.PlanSteps.Peek(); len(steps) != 1 || steps[0].Title != "Step A" {
+		t.Fatalf("PlanSteps discarded by text delta: got %+v", steps)
+	}
+	if qp := sess1.QueuePause.Peek(); !qp.Paused || qp.Reason != "failed" {
+		t.Fatalf("QueuePause discarded by text delta: got %+v", qp)
+	}
+	if pr := sess1.ActivePrompt.Peek(); pr == nil || pr.ID != "pr-1" {
+		t.Fatalf("ActivePrompt discarded by text delta: got %+v", pr)
+	}
+
+	injectUsageLive.Store(true)
+	sess2 := sh.wb.ade.OpenChatSession("s-hyd-2", "Hydrate 2")
+	sessRef.Store(sess2)
+	sh.hydrateChatHistoryForBotAsync(sess2, "")
+	tt.Frame()
+	if u := sess2.ContextUsage.Peek(); u == nil || u.UsedTokens != 9999 {
+		t.Fatalf("live ContextUsage overwritten by stale snap: got %+v, want UsedTokens=9999", u)
+	}
+
+	injectUsageLive.Store(false)
+	returnLiveSnap.Store(true)
+	sess3 := sh.wb.ade.OpenChatSession("s-hyd-snap", "Hydrate Snap")
+	sessRef.Store(sess3)
+	sh.hydrateChatHistoryForBotAsync(sess3, "")
+	tt.Frame()
+
+	rows := sess3.Rows.Peek()
+	if len(rows) < 3 || rows[0].ID != "m-old" || rows[1].ID != "m-live" || rows[2].ID != "tool-live" {
+		ids := make([]string, 0, len(rows))
+		for _, r := range rows {
+			ids = append(ids, r.ID)
+		}
+		t.Fatalf("expected history row before live snapshot rows, got %v", ids)
+	}
+	if !sess3.Compacting.Peek() || !sess3.Busy.Peek() {
+		t.Fatalf("expected live_snapshot compacting=true busy=true, got compacting=%v busy=%v",
+			sess3.Compacting.Peek(), sess3.Busy.Peek())
+	}
+
+	mu.Lock()
+	gotSubs := slices.Clone(subIncludeSnaps)
+	mu.Unlock()
+	if len(gotSubs) != 3 || !gotSubs[0] || !gotSubs[1] || !gotSubs[2] {
+		t.Fatalf("chat.subscribe include_live_snapshot flags = %v, want all true", gotSubs)
+	}
+}
+
+func TestResyncRecalibratesWithLiveSnapshotWhenLiveGenAdvances(t *testing.T) {
+	var (
+		mu              sync.Mutex
+		subIncludeSnaps []bool
+		pageCalls       int
+	)
+	srv := ipc.NewServer(ipc.ServerConfig{ServerName: "wp2-resync-test"})
+	ade, err := NewADEHost(ADEHostConfig{
+		DataDir:       t.TempDir(),
+		WorkspaceRoot: t.TempDir(),
+		DaemonDialer: func(_ context.Context, _ ipc.Endpoint, cfg ipc.ClientConfig) (*ipc.Client, error) {
+			sConn, cConn := net.Pipe()
+			go func() { _ = srv.ServeConn(context.Background(), sConn) }()
+			return ipc.NewClient(cConn, cfg), nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewADEHost: %v", err)
+	}
+	defer func() { _ = ade.Close(context.Background()) }()
+	sess := ade.OpenChatSession("s-resync", "Resync")
+	srv.Register(rpcv1.MethodChatSubscribe, func(_ context.Context, raw json.RawMessage) (any, error) {
+		var p rpcv1.ChatSubscribeParams
+		_ = json.Unmarshal(raw, &p)
+		mu.Lock()
+		subIncludeSnaps = append(subIncludeSnaps, p.IncludeLiveSnapshot)
+		callNum := len(subIncludeSnaps)
+		mu.Unlock()
+		resp := map[string]any{"ok": true}
+		if callNum >= 2 && p.IncludeLiveSnapshot {
+			resp["live_snapshot"] = &journal.WireEvent{
+				Type:        journal.WireEventSnapshot,
+				TurnRunning: true,
+				Items: []journal.WireItem{{
+					ItemID:         "m-cal",
+					TurnItemID:     "turn-cal",
+					Kind:           journal.ItemKindMessage,
+					Role:           "assistant",
+					LifecycleState: "running",
+					Text:           "calibrated text",
+				}},
+			}
+		}
+		return resp, nil
+	})
+	srv.Register(rpcv1.MethodChatHistoryPage, func(_ context.Context, _ json.RawMessage) (any, error) {
+		mu.Lock()
+		pageCalls++
+		n := pageCalls
+		mu.Unlock()
+		if n == 1 {
+			ade.bumpChatLiveEventGen(sess)
+		}
+		return map[string]any{
+			"has_more_before": false,
+			"items": []map[string]any{{
+				"item_id":         "m-hist",
+				"turn_item_id":    "turn-0",
+				"kind":            "message",
+				"role":            "user",
+				"lifecycle_state": "completed",
+				"payload_json":    `{"text":"hi"}`,
+			}},
+		}, nil
+	})
+
+	cli, err := ade.EnsureDaemonRunning(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("EnsureDaemonRunning: %v", err)
+	}
+
+	startGen := ade.chatLiveEventGen(sess)
+	ade.resyncChatSessionFromHistoryAtGen("s-resync", sess, cli, startGen)
+
+	mu.Lock()
+	gotSubs := slices.Clone(subIncludeSnaps)
+	mu.Unlock()
+	if len(gotSubs) < 2 || !gotSubs[0] || !gotSubs[1] {
+		t.Fatalf("expected resync retry with include_live_snapshot=true, got %v", gotSubs)
+	}
+	if r := sess.Row("m-cal"); r == nil || r.Text.Peek() != "calibrated text" {
+		t.Fatalf("calibration snapshot row missing after resync: %+v", r)
+	}
+	if r := sess.Row("m-hist"); r == nil {
+		t.Fatal("history row missing after resync")
+	}
+}
+
+func TestFeedClientIDAndHotSwapLeaseReleaseSkip(t *testing.T) {
+	loadGhosttyForTest(t)
+
+	type feedCall struct {
+		method   string
+		clientID string
+		feedID   string
+	}
+	var (
+		mu    sync.Mutex
+		calls []feedCall
+	)
+	recordCall := func(method string, raw json.RawMessage) (any, error) {
+		var p struct {
+			ClientID string `json:"client_id"`
+			FeedID   string `json:"feed_id"`
+		}
+		_ = json.Unmarshal(raw, &p)
+		mu.Lock()
+		calls = append(calls, feedCall{method: method, clientID: p.ClientID, feedID: p.FeedID})
+		mu.Unlock()
+		return map[string]any{"state": "running"}, nil
+	}
+
+	srv := ipc.NewServer(ipc.ServerConfig{ServerName: "wp2-feed-client-test"})
+	srv.Register(rpcv1.MethodFeedLeaseAcquire, func(_ context.Context, raw json.RawMessage) (any, error) {
+		return recordCall(rpcv1.MethodFeedLeaseAcquire, raw)
+	})
+	srv.Register(rpcv1.MethodFeedLeaseRelease, func(_ context.Context, raw json.RawMessage) (any, error) {
+		return recordCall(rpcv1.MethodFeedLeaseRelease, raw)
+	})
+	srv.Register(rpcv1.MethodFeedStart, func(_ context.Context, raw json.RawMessage) (any, error) {
+		return recordCall(rpcv1.MethodFeedStart, raw)
+	})
+
+	sh, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		TerminalDir: t.TempDir(),
+		ConnFactory: pipeConnFactory,
+		InitialMode: ModeTerminal,
+		DaemonDialer: func(_ context.Context, _ ipc.Endpoint, cfg ipc.ClientConfig) (*ipc.Client, error) {
+			sConn, cConn := net.Pipe()
+			go func() { _ = srv.ServeConn(context.Background(), sConn) }()
+			return ipc.NewClient(cConn, cfg), nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+	sh.wb.ade.EnableBots(nil)
+	if _, err := sh.wb.ade.EnsureDaemonRunning(context.Background(), nil); err != nil {
+		t.Fatalf("EnsureDaemonRunning: %v", err)
+	}
+
+	wantCID := sh.wb.ade.ClientID()
+	if !strings.HasPrefix(wantCID, "desktop-") || wantCID == "desktop" {
+		t.Fatalf("unexpected ADEHost.ClientID() = %q", wantCID)
+	}
+
+	ctx := context.Background()
+	if _, err := sh.wb.ade.FeedLeaseAcquire(ctx, "board-1", "feed-1"); err != nil {
+		t.Fatalf("FeedLeaseAcquire: %v", err)
+	}
+	if _, err := sh.wb.ade.FeedStart(ctx, "board-1", "feed-1"); err != nil {
+		t.Fatalf("FeedStart: %v", err)
+	}
+
+	board := home.BoardRecord{
+		ID:    "board-1",
+		Feeds: []home.FeedSpec{{ID: "feed-1"}},
+	}
+	sh.closingForHotSwap.Store(true)
+	sh.syncBoardFeedLeasesAsync(board, false)
+	time.Sleep(80 * time.Millisecond)
+
+	mu.Lock()
+	gotDuringSwap := slices.Clone(calls)
+	mu.Unlock()
+	for _, c := range gotDuringSwap {
+		if c.method == rpcv1.MethodFeedLeaseRelease {
+			t.Fatalf("FeedLeaseRelease must be skipped when IsClosingForHotSwap is true: %+v", gotDuringSwap)
+		}
+	}
+
+	sh.closingForHotSwap.Store(false)
+	sh.syncBoardFeedLeasesAsync(board, false)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		n := len(calls)
+		mu.Unlock()
+		if n >= 3 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	mu.Lock()
+	finalCalls := slices.Clone(calls)
+	mu.Unlock()
+	if len(finalCalls) != 3 {
+		t.Fatalf("expected 3 feed calls (acquire, start, release), got %+v", finalCalls)
+	}
+	for _, c := range finalCalls {
+		if c.clientID != wantCID {
+			t.Fatalf("feed RPC %s sent client_id=%q, want %q", c.method, c.clientID, wantCID)
+		}
 	}
 }
