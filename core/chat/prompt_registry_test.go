@@ -998,6 +998,69 @@ func TestEventUsageNoticeStructuredToolPayloadAndDeltaCompression(t *testing.T) 
 		t.Fatalf("session-only totals must not fabricate per-request cacheHitPct: %+v", sOnly)
 	}
 
+	if _, err := svc.CreateSession(ctx, CreateSessionRequest{
+		ID:           "s-multiturn-no-instr",
+		WorkspaceDir: t.TempDir(),
+		ProviderKind: "pi",
+	}); err != nil {
+		t.Fatalf("CreateSession(s-multiturn-no-instr): %v", err)
+	}
+	for i := 1; i <= 2; i++ {
+		if _, err := db.ExecContext(ctx, `
+			INSERT INTO chat_items (
+				session_id, epoch, sequence, ordinal, item_id, turn_item_id, kind, role, lifecycle_state, payload_json, created_at, updated_at
+			) VALUES (?, 0, ?, ?, ?, ?, 'message', 'user', 'completed', ?, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`,
+			"s-multiturn-no-instr", i*2-1, i*2-1, fmt.Sprintf("u-%d", i), fmt.Sprintf("t-%d", i), `{"text":"hello"}`,
+		); err != nil {
+			t.Fatalf("seed user item: %v", err)
+		}
+		if _, err := db.ExecContext(ctx, `
+			INSERT INTO chat_items (
+				session_id, epoch, sequence, ordinal, item_id, turn_item_id, kind, role, lifecycle_state, payload_json, created_at, updated_at
+			) VALUES (?, 0, ?, ?, ?, ?, 'tool-call', 'tool', 'completed', ?, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`,
+			"s-multiturn-no-instr", i*2, i*2, fmt.Sprintf("tc-%d", i), fmt.Sprintf("t-%d", i), `{"output":"`+strings.Repeat("x", 8000)+`"}`,
+		); err != nil {
+			t.Fatalf("seed tool-call item: %v", err)
+		}
+	}
+	rawNoInstr := svc.applyAndPersistLiveUsage(ctx, "s-multiturn-no-instr", nil, &adapters.TokenUsage{
+		InputTokens: 2000, CacheReadTokens: 210000, OutputTokens: 500, TotalTokens: 212500, ContextWindow: 1048576,
+	})
+	var noInstrUsage adapters.TokenUsage
+	if err := json.Unmarshal([]byte(rawNoInstr), &noInstrUsage); err != nil {
+		t.Fatalf("unmarshal multi-turn usage: %v", err)
+	}
+	if noInstrUsage.InstructionsTokens != 0 || noInstrUsage.ConversationTokens != 212500 {
+		t.Fatalf("multi-turn session without native instructions must not fabricate 4K/64K guess, got %+v", noInstrUsage)
+	}
+
+	if _, err := db.ExecContext(ctx, `UPDATE chat_state SET context_usage_json = ? WHERE session_id = ?`,
+		`{"total_tokens":271513,"context_window":1048576,"instructions_tokens":4000,"conversation_tokens":267513}`,
+		"s-multiturn-no-instr",
+	); err != nil {
+		t.Fatalf("seed stale instructions_tokens: %v", err)
+	}
+	rawHealed := svc.applyAndPersistLiveUsage(ctx, "s-multiturn-no-instr", nil, &adapters.TokenUsage{
+		InstructionsTokens: 8650, ContextWindow: 1048576,
+	})
+	var healedUsage adapters.TokenUsage
+	if err := json.Unmarshal([]byte(rawHealed), &healedUsage); err != nil {
+		t.Fatalf("unmarshal healed usage: %v", err)
+	}
+	if healedUsage.TotalTokens != 271513 || healedUsage.InstructionsTokens != 8650 || healedUsage.ConversationTokens != 262863 {
+		t.Fatalf("authoritative instructions_tokens must override stale 4000 and preserve total, got %+v", healedUsage)
+	}
+	rawReset := svc.applyAndPersistLiveUsage(ctx, "s-multiturn-no-instr", nil, &adapters.TokenUsage{
+		TotalTokens: 120000, InstructionsTokens: 9100, ContextWindow: 1048576, ResetContext: true,
+	})
+	var resetUsage adapters.TokenUsage
+	if err := json.Unmarshal([]byte(rawReset), &resetUsage); err != nil {
+		t.Fatalf("unmarshal reset usage: %v", err)
+	}
+	if resetUsage.InstructionsTokens != 9100 || resetUsage.ConversationTokens != 110900 {
+		t.Fatalf("resetCtx must prefer fresh adapter instructions_tokens over cached value, got %+v", resetUsage)
+	}
+
 	dec := chatjournal.NewTextAppendDecoder(chatjournal.TextAppendCaps{
 		TextAppend:       true,
 		ToolOutputAppend: true,

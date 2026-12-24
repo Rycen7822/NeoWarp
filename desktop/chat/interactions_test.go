@@ -4886,9 +4886,18 @@ func TestComposerShowsProviderAndContextUsageFromModelCatalog(t *testing.T) {
 	}
 
 	state.AppendRow(NewMessageRow("u-est", "t-est", RoleUser, strings.Repeat("hello world ", 200), false))
+	toolRow := NewMessageRow("tc-est", "t-est", RoleTool, "", false)
+	toolRow.Tools.Set([]ToolBlock{{ID: "tb1", Name: "bash", Output: strings.Repeat("z", 12000)}})
+	state.AppendRow(toolRow)
 	instr, conv, free := resolveContextBreakdown(state, &ContextUsage{UsedTokens: 350000, WindowTokens: 1000000}, 350000, 1000000)
-	if instr <= 0 || conv <= 0 || instr+conv != 350000 || free != 650000 {
-		t.Fatalf("fallback breakdown = (%d, %d, %d), want instr>0 conv>0 sum=350000 free=650000", instr, conv, free)
+	if instr != 0 || conv != 350000 || free != 650000 {
+		t.Fatalf("unknown-instructions breakdown = (%d, %d, %d), want (0, 350000, 650000)", instr, conv, free)
+	}
+	state.ContextUsage.Set(&ContextUsage{UsedTokens: 350000, WindowTokens: 1000000})
+	tt.Frame()
+	unknownTexts := strings.Join(tt.Texts(), "\n")
+	if !strings.Contains(unknownTexts, "—") || !strings.Contains(unknownTexts, "350K") {
+		t.Fatalf("unknown instructions popover should display '—' and 350K conversation, texts=%s", unknownTexts)
 	}
 }
 

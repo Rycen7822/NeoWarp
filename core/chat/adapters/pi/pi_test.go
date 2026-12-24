@@ -1014,6 +1014,41 @@ func TestPiSessionEnrichesUsageWithModelContextWindow(t *testing.T) {
 		tu.OutputSpeedKind != "calibrated" {
 		t.Fatalf("metis:telemetry usage = %+v", tu)
 	}
+	gotMu.Unlock()
+
+	ctxLine, _ := json.Marshal(map[string]any{
+		"type":       "extension_ui_request",
+		"method":     "setStatus",
+		"statusKey":  "neowarp:context",
+		"statusText": `{"instructionsTokens":9240,"systemTokens":6800,"toolsTokens":2440,"toolCount":9}`,
+	})
+	sess.handleRawLine(ctxLine)
+	sess.handleRawLine(ctxLine)
+	sess.handleRawLine([]byte(
+		`{"type":"message_end","message":{"role":"assistant","stopReason":"stop",` +
+			`"usage":{"input":1000,"cacheRead":49000,"output":500}}}`,
+	))
+
+	gotMu.Lock()
+	if len(gotUsages) != 5 {
+		t.Fatalf("expected 1 deduplicated neowarp:context + 1 message_end usage (total 5), got %d", len(gotUsages))
+	}
+	if gotUsages[3].InstructionsTokens != 9240 || gotUsages[3].ContextWindow != 1048576 {
+		t.Fatalf("neowarp:context usage = %+v, want instructions=9240 window=1048576", gotUsages[3])
+	}
+	if gotUsages[4].InstructionsTokens != 9240 || gotUsages[4].TotalTokens != 50500 {
+		t.Fatalf("post-context message_end usage = %+v, want instructions=9240 total=50500", gotUsages[4])
+	}
+	if got := piGuestPath(`D:\dev\NeoWarp\.work\tmp\ext.mjs`, "Ubuntu-24.04-F"); got != "/mnt/d/dev/NeoWarp/.work/tmp/ext.mjs" {
+		t.Fatalf("piGuestPath(WSL) = %q", got)
+	}
+	if got := piGuestPath(`D:\dev\NeoWarp\.work\tmp\ext.mjs`, ""); got != `D:\dev\NeoWarp\.work\tmp\ext.mjs` {
+		t.Fatalf("piGuestPath(native) = %q", got)
+	}
+	extArgs, err := buildLaunchArgs(adapters.SessionConfig{CLIVersion: "1.10.0"}, "/mnt/d/p.md", "/mnt/d/ext.mjs", "", "")
+	if err != nil || !strings.Contains(strings.Join(extArgs, " "), "-e /mnt/d/ext.mjs --append-system-prompt /mnt/d/p.md") {
+		t.Fatalf("buildLaunchArgs with telemetry ext = (%v, %v)", extArgs, err)
+	}
 }
 
 func TestPiSlashCommandsHandledTurnDecorationsDialogsCustomAndCompact(t *testing.T) {

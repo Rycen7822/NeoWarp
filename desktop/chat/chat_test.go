@@ -1850,14 +1850,6 @@ func TestCompactingActivityLineShowsStatusAndLiveTimer(t *testing.T) {
 		t.Fatalf("compacting status must clear after SetCompacting(false), texts=%v", tt.Texts())
 	}
 
-	r1 := NewMessageRow("m-old", "t1", RoleUser, strings.Repeat("x", 4000), false)
-	cmp := NewMessageRow("cmp-1", "t1", RoleSystem, "Context compacted", false)
-	cmp.NoticeKind = "compaction"
-	r2 := NewMessageRow("m-new", "t2", RoleUser, strings.Repeat("y", 40), false)
-	if est := estimateRowsConversationTokens([]*MessageRow{r1, cmp, r2}); est > 50 {
-		t.Fatalf("estimateRowsConversationTokens did not reset at NoticeKind=compaction: got %d", est)
-	}
-
 	c0, o0, core0 := compactingPulseState(0)
 	cPeak, oPeak, corePeak := compactingPulseState(compactingPulseDurMS * 0.49)
 	if c0 != 0 || o0 < 0.44 || core0 != 0 {

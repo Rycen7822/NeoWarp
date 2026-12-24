@@ -169,6 +169,10 @@ func normalizeRealPath(p string) string {
 }
 
 func BuildLaunchArgs(cfg adapters.SessionConfig, instructionsFile, sessionFlag, sessionTarget string) ([]string, error) {
+	return buildLaunchArgs(cfg, instructionsFile, "", sessionFlag, sessionTarget)
+}
+
+func buildLaunchArgs(cfg adapters.SessionConfig, instructionsFile, telemetryExtFile, sessionFlag, sessionTarget string) ([]string, error) {
 	if cfg.PermissionMode != "" && cfg.PermissionMode != adapters.PermissionFullAccess {
 		return nil, ErrFullAccessOnly
 	}
@@ -194,10 +198,13 @@ func BuildLaunchArgs(cfg adapters.SessionConfig, instructionsFile, sessionFlag, 
 		}
 	}
 
-	args := make([]string, 0, len(cfg.PrefixArgs)+len(cfg.ExtraArgs)+12)
+	args := make([]string, 0, len(cfg.PrefixArgs)+len(cfg.ExtraArgs)+14)
 	args = append(args, cfg.PrefixArgs...)
 	args = append(args, "--mode", "rpc")
 	args = append(args, cfg.ExtraArgs...)
+	if telemetryExtFile != "" {
+		args = append(args, "-e", telemetryExtFile)
+	}
 	if instructionsFile != "" {
 		args = append(args, "--append-system-prompt", instructionsFile)
 	}
@@ -278,6 +285,7 @@ type Session struct {
 	proc       *procutil.JobProcess
 	cfg        adapters.SessionConfig
 	tempPrompt string
+	tempExt    string
 	ctx        context.Context
 	cancel     context.CancelFunc
 	nextCmdID  atomic.Int64
@@ -287,6 +295,7 @@ type Session struct {
 	mu                  sync.Mutex
 	sessionID           string
 	contextWindow       int64
+	instructionsTokens  int64
 	messageCount        int
 	postCompactEstimate int64
 	lastMsgUsageKey     string
@@ -305,6 +314,7 @@ func (a *Adapter) Open(ctx context.Context, cfg adapters.SessionConfig) (adapter
 
 	var (
 		tempPrompt string
+		tempExt    string
 		piped      *procspawn.PipedProcess
 		committed  bool
 	)
@@ -318,6 +328,9 @@ func (a *Adapter) Open(ctx context.Context, cfg adapters.SessionConfig) (adapter
 		if tempPrompt != "" {
 			_ = os.Remove(tempPrompt)
 		}
+		if tempExt != "" {
+			_ = os.Remove(tempExt)
+		}
 	}()
 
 	if strings.TrimSpace(cfg.Instructions) != "" {
@@ -330,6 +343,14 @@ func (a *Adapter) Open(ctx context.Context, cfg adapters.SessionConfig) (adapter
 		_ = f.Close()
 		if writeErr != nil {
 			return nil, writeErr
+		}
+	}
+	if extFile, err := os.CreateTemp("", "neowarp-pi-ctx-*.mjs"); err == nil {
+		if _, werr := extFile.WriteString(piContextTelemetryExtensionJS); werr == nil && extFile.Close() == nil {
+			tempExt = extFile.Name()
+		} else {
+			_ = extFile.Close()
+			_ = os.Remove(extFile.Name())
 		}
 	}
 
@@ -351,7 +372,13 @@ func (a *Adapter) Open(ctx context.Context, cfg adapters.SessionConfig) (adapter
 		}
 	}
 
-	args, err := BuildLaunchArgs(cfg, tempPrompt, sessionFlag, sessionTarget)
+	args, err := buildLaunchArgs(
+		cfg,
+		piGuestPath(tempPrompt, wslDistro),
+		piGuestPath(tempExt, wslDistro),
+		sessionFlag,
+		sessionTarget,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -379,6 +406,7 @@ func (a *Adapter) Open(ctx context.Context, cfg adapters.SessionConfig) (adapter
 	if err != nil {
 		return nil, err
 	}
+	sess.tempExt = tempExt
 	committed = true
 	return sess, nil
 }
@@ -743,6 +771,11 @@ func (s *Session) enrichPiUsage(usage *adapters.TokenUsage) *adapters.TokenUsage
 	} else if s.contextWindow > 0 {
 		usage.ContextWindow = s.contextWindow
 	}
+	if usage.InstructionsTokens > 0 {
+		s.instructionsTokens = usage.InstructionsTokens
+	} else if s.instructionsTokens > 0 {
+		usage.InstructionsTokens = s.instructionsTokens
+	}
 	s.mu.Unlock()
 	return usage
 }
@@ -810,6 +843,9 @@ func (s *Session) Close(_ context.Context) error {
 	procspawn.StopProcess(s.proc)
 	if s.tempPrompt != "" {
 		_ = os.Remove(s.tempPrompt)
+	}
+	if s.tempExt != "" {
+		_ = os.Remove(s.tempExt)
 	}
 	return err
 }
@@ -916,6 +952,24 @@ func (s *Session) handleRawLine(line []byte) bool {
 								Kind:      adapters.EventUsage,
 								SessionID: s.SessionID(),
 								Usage:     enriched,
+							})
+						}
+					}
+				} else if statusKey == "neowarp:context" && strings.TrimSpace(statusText) != "" {
+					if instr := parsePiContextInstructionsTokens(statusText); instr > 0 {
+						s.mu.Lock()
+						changed := s.instructionsTokens != instr
+						s.instructionsTokens = instr
+						ctxWin := s.contextWindow
+						s.mu.Unlock()
+						if changed {
+							s.cfg.OnEvent(adapters.SessionEvent{
+								Kind:      adapters.EventUsage,
+								SessionID: s.SessionID(),
+								Usage: &adapters.TokenUsage{
+									InstructionsTokens: instr,
+									ContextWindow:      ctxWin,
+								},
 							})
 						}
 					}
@@ -1746,3 +1800,81 @@ func splitProviderModel(raw string) (string, string) {
 	}
 	return "", raw
 }
+
+func piGuestPath(hostPath, wslDistro string) string {
+	clean := strings.TrimSpace(hostPath)
+	if clean == "" || strings.TrimSpace(wslDistro) == "" {
+		return clean
+	}
+	if len(clean) >= 2 && clean[1] == ':' && ((clean[0] >= 'A' && clean[0] <= 'Z') || (clean[0] >= 'a' && clean[0] <= 'z')) {
+		drive := strings.ToLower(clean[:1])
+		rest := strings.ReplaceAll(clean[2:], "\\", "/")
+		if rest != "" && !strings.HasPrefix(rest, "/") {
+			rest = "/" + rest
+		}
+		return "/mnt/" + drive + rest
+	}
+	return clean
+}
+
+func parsePiContextInstructionsTokens(raw string) int64 {
+	var snap struct {
+		InstructionsTokens float64 `json:"instructionsTokens"`
+	}
+	if json.Unmarshal([]byte(raw), &snap) != nil || snap.InstructionsTokens <= 0 {
+		return 0
+	}
+	return int64(snap.InstructionsTokens)
+}
+
+const piContextTelemetryExtensionJS = `export default function neowarpContextTelemetry(pi) {
+  let lastSig = "";
+  const est = (s) => (typeof s === "string" && s.length > 0 ? Math.ceil(Buffer.byteLength(s, "utf8") / 4) : 0);
+  const emit = (ctx, wireTools) => {
+    try {
+      const sp = typeof ctx?.getSystemPrompt === "function" ? ctx.getSystemPrompt() : "";
+      const systemTokens = est(sp);
+      let toolsTokens = 0;
+      let toolCount = 0;
+      if (Array.isArray(wireTools)) {
+        toolCount = wireTools.length;
+        if (wireTools.length > 0) {
+          toolsTokens = est(JSON.stringify(wireTools)) + wireTools.length * 12;
+        }
+      } else if (typeof pi.getAllTools === "function" && typeof pi.getActiveTools === "function") {
+        const active = new Set(pi.getActiveTools());
+        for (const t of pi.getAllTools()) {
+          if (!t || !active.has(t.name)) continue;
+          toolCount++;
+          toolsTokens += est(JSON.stringify({
+            name: t.name || "",
+            description: t.description || "",
+            parameters: t.parameters || {},
+          })) + 12;
+        }
+      }
+      const instructionsTokens = systemTokens + toolsTokens;
+      if (instructionsTokens <= 0) return;
+      const sig = instructionsTokens + ":" + systemTokens + ":" + toolsTokens + ":" + toolCount;
+      if (sig === lastSig) return;
+      lastSig = sig;
+      ctx?.ui?.setStatus?.("neowarp:context", JSON.stringify({
+        instructionsTokens,
+        systemTokens,
+        toolsTokens,
+        toolCount,
+      }));
+    } catch {}
+  };
+  pi.on("session_start", (_ev, ctx) => emit(ctx));
+  pi.on("mcp_servers_change", (_ev, ctx) => emit(ctx));
+  pi.on("model_select", (_ev, ctx) => emit(ctx));
+  pi.on("before_agent_start", (_ev, ctx) => emit(ctx));
+  if (typeof pi.onProviderRequestPrepared === "function") {
+    pi.onProviderRequestPrepared((ev, ctx) => {
+      const wt = Array.isArray(ev?.payload?.tools) ? ev.payload.tools : undefined;
+      emit(ctx, wt);
+    });
+  }
+}
+`

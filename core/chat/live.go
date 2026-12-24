@@ -1780,6 +1780,11 @@ func (s *Service) applyAndPersistLiveUsage(
 			if merged.ContextWindow <= 0 && prevPersisted.ContextWindow > 0 {
 				merged.ContextWindow = prevPersisted.ContextWindow
 			}
+			if !resetCtx && merged.TotalTokens <= 0 && prevPersisted.TotalTokens > 0 &&
+				merged.InputTokens == 0 && merged.OutputTokens == 0 &&
+				merged.CacheReadTokens == 0 && merged.CacheWriteTokens == 0 {
+				merged.TotalTokens = prevPersisted.TotalTokens
+			}
 			if cachedInstr <= 0 && prevPersisted.InstructionsTokens > 0 {
 				cachedInstr = prevPersisted.InstructionsTokens
 			}
@@ -1799,10 +1804,19 @@ func (s *Service) applyAndPersistLiveUsage(
 		merged.OutputTokens = 0
 		merged.CacheReadTokens = 0
 		merged.CacheWriteTokens = 0
+		effectiveInstr := merged.InstructionsTokens
+		if effectiveInstr > 0 && turn != nil && turn.entry != nil {
+			s.liveMu.Lock()
+			turn.entry.instructionsTokens = effectiveInstr
+			s.liveMu.Unlock()
+		}
+		if effectiveInstr <= 0 {
+			effectiveInstr = cachedInstr
+		}
 		if merged.TotalTokens > 0 {
-			if cachedInstr > 0 && cachedInstr < merged.TotalTokens {
-				merged.InstructionsTokens = cachedInstr
-				merged.ConversationTokens = merged.TotalTokens - cachedInstr
+			if effectiveInstr > 0 {
+				merged.InstructionsTokens = min(effectiveInstr, merged.TotalTokens)
+				merged.ConversationTokens = max(merged.TotalTokens-merged.InstructionsTokens, 0)
 			} else {
 				merged.InstructionsTokens = 0
 				merged.ConversationTokens = merged.TotalTokens
@@ -1871,12 +1885,12 @@ func (s *Service) populateUsageBreakdown(
 		total = usage.InputTokens + usage.OutputTokens + usage.CacheReadTokens + usage.CacheWriteTokens
 	}
 	if total <= 0 {
+		if usage.InstructionsTokens > 0 {
+			return usage.InstructionsTokens
+		}
 		return cachedInstr
 	}
 	instr := usage.InstructionsTokens
-	if instr <= 0 && usage.ConversationTokens > 0 && total > usage.ConversationTokens {
-		instr = total - usage.ConversationTokens
-	}
 	if instr <= 0 {
 		instr = cachedInstr
 	}
@@ -1892,14 +1906,14 @@ func (s *Service) populateUsageBreakdown(
 		}
 	}
 	if instr <= 0 {
-		convEst, itemCount := s.estimateSessionConversationTokens(ctx, sessionID)
-		if itemCount <= 2 {
-			promptUsed := max(total-usage.OutputTokens, 0)
-			if promptUsed > convEst {
-				instr = promptUsed - convEst
+		if turn1ConvEst, ok := s.estimateTurn1BaselineConvTokens(ctx, sessionID); ok {
+			promptUsed := usage.InputTokens + usage.CacheReadTokens + usage.CacheWriteTokens
+			if promptUsed <= 0 {
+				promptUsed = max(total-usage.OutputTokens, 0)
 			}
-		} else if total > convEst {
-			instr = min(max(total-convEst, min(total, 4000)), min(total, 64000))
+			if promptUsed > turn1ConvEst {
+				instr = promptUsed - turn1ConvEst
+			}
 		}
 	}
 	if instr > total {
@@ -1910,27 +1924,45 @@ func (s *Service) populateUsageBreakdown(
 		usage.ConversationTokens = max(total-instr, 0)
 		return instr
 	}
+	usage.InstructionsTokens = 0
+	usage.ConversationTokens = total
 	return cachedInstr
 }
 
-func (s *Service) estimateSessionConversationTokens(ctx context.Context, sessionID string) (tokens int64, itemCount int) {
+func (s *Service) estimateTurn1BaselineConvTokens(ctx context.Context, sessionID string) (int64, bool) {
 	if s.db == nil {
-		return 0, 0
+		return 0, false
 	}
-	var bytesTotal int64
+	var userCount, assistantCount, toolCount int
+	var userBytes, toolBytes int64
 	err := s.db.QueryRowContext(ctx, `
-		SELECT COUNT(*), COALESCE(SUM(LENGTH(i.payload_json)), 0)
+		SELECT
+			COALESCE(SUM(CASE WHEN i.kind = 'message' AND i.role = 'user' THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN i.kind = 'message' AND i.role = 'assistant' THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN i.kind = 'tool-call' THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN i.kind = 'message' AND i.role = 'user' THEN LENGTH(i.payload_json) ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN i.kind = 'tool-call' THEN LENGTH(i.payload_json) ELSE 0 END), 0)
 		FROM chat_items i
 		JOIN chat_state st ON st.session_id = i.session_id AND st.epoch = i.epoch
 		WHERE i.session_id = ?
 		  AND i.sequence > st.context_boundary
-		  AND i.kind IN ('message', 'tool', 'reasoning')`,
+		  AND i.kind IN ('message', 'tool-call')`,
 		sessionID,
-	).Scan(&itemCount, &bytesTotal)
-	if err != nil || bytesTotal <= 0 {
-		return 0, itemCount
+	).Scan(&userCount, &assistantCount, &toolCount, &userBytes, &toolBytes)
+	if err != nil {
+		return 0, false
 	}
-	return max(bytesTotal/4, 1), itemCount
+	if userCount != 1 || assistantCount > 1 {
+		return 0, false
+	}
+	if toolCount > 1 || (toolCount == 1 && toolBytes > 1024) {
+		return 0, false
+	}
+	totalBytes := userBytes + toolBytes
+	if totalBytes <= 0 {
+		return 0, true
+	}
+	return max(totalBytes/4, 1), true
 }
 
 func (s *Service) handleLivePlanEvent(

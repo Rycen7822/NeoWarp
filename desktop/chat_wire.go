@@ -1085,10 +1085,10 @@ func parseWireContextUsage(raw string) *chatui.ContextUsage {
 	}
 	instr := min(max(int(p.InstructionsTokens), 0), used)
 	conv := min(max(int(p.ConversationTokens), 0), used)
-	if instr > 0 && conv == 0 && used > instr {
-		conv = used - instr
-	} else if conv > 0 && instr == 0 && used > conv {
-		instr = used - conv
+	if instr > 0 {
+		conv = max(used-instr, 0)
+	} else if conv == 0 {
+		conv = used
 	}
 	inTok := int(p.SessionInputTokens)
 	if inTok <= 0 {

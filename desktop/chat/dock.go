@@ -3311,37 +3311,8 @@ func formatCacheHitRate(pct float64) string {
 	return strings.Replace(fmt.Sprintf("%.1f%%", pct), ".0%", "%", 1)
 }
 
-func estimateRowsConversationTokens(rows []*MessageRow) int {
-	start := 0
-	for i := len(rows) - 1; i >= 0; i-- {
-		r := rows[i]
-		if r != nil && r.Role == RoleSystem && (r.NoticeKind == "cleared" || r.NoticeKind == "compaction") {
-			start = i + 1
-			break
-		}
-	}
-	totalBytes := 0
-	for _, r := range rows[start:] {
-		if r == nil || r.Role == RoleSystem {
-			continue
-		}
-		if r.Text != nil {
-			totalBytes += len(r.Text.Peek())
-		}
-		if r.Tools != nil {
-			for _, tb := range r.Tools.Peek() {
-				totalBytes += len(tb.Name) + len(tb.Summary) + len(tb.Command) + len(tb.Output) + len(tb.DiffPatch)
-			}
-		}
-	}
-	if totalBytes <= 0 {
-		return 0
-	}
-	return max(totalBytes/4, 1)
-}
-
 func resolveContextBreakdown(
-	state *SessionState,
+	_ *SessionState,
 	usage *ContextUsage,
 	usedTokens, windowTokens int,
 ) (instr, conv, free int) {
@@ -3349,33 +3320,11 @@ func resolveContextBreakdown(
 	if usedTokens <= 0 {
 		return 0, 0, free
 	}
-	if usage != nil && (usage.InstructionsTokens > 0 || usage.ConversationTokens > 0) {
-		instr = min(max(usage.InstructionsTokens, 0), usedTokens)
-		conv = min(max(usage.ConversationTokens, 0), usedTokens)
-		if instr > 0 && conv == 0 {
-			conv = usedTokens - instr
-		} else if conv > 0 && instr == 0 {
-			instr = usedTokens - conv
-		} else if instr+conv != usedTokens {
-			conv = max(usedTokens-instr, 0)
-		}
-		return instr, conv, free
+	if usage != nil && usage.InstructionsTokens > 0 {
+		instr = min(usage.InstructionsTokens, usedTokens)
+		return instr, max(usedTokens-instr, 0), free
 	}
-	var rows []*MessageRow
-	if state != nil && state.Rows != nil {
-		rows = state.Rows.Peek()
-	}
-	convEst := estimateRowsConversationTokens(rows)
-	if convEst <= 0 {
-		return usedTokens, 0, free
-	}
-	if usedTokens > convEst {
-		instr = min(max(usedTokens-convEst, min(usedTokens, 4000)), min(usedTokens, 64000))
-	} else {
-		instr = min(max(usedTokens/10, min(usedTokens, 4000)), min(usedTokens, 32000))
-	}
-	conv = max(usedTokens-instr, 0)
-	return instr, conv, free
+	return 0, usedTokens, free
 }
 
 func renderContextUsageRing(t kit.Tokens, c *ui.Context, state *SessionState, isCompact *ui.Memo[bool]) {
@@ -3585,7 +3534,7 @@ func renderContextUsageRing(t kit.Tokens, c *ui.Context, state *SessionState, is
 				}
 			})
 
-			renderLegendRow := func(dotColor s.Color, hollow bool, label string, tokens int) {
+			renderLegendRow := func(dotColor s.Color, hollow bool, label, value string) {
 				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
 					dotStyles := []s.Attr{s.Size(7), s.Radius(3.5), s.NoShrink(true)}
 					if hollow {
@@ -3600,17 +3549,21 @@ func renderContextUsageRing(t kit.Tokens, c *ui.Context, state *SessionState, is
 						s.Grow(1),
 						s.MinWidth(0),
 					)
-					ui.Text(formatTokenCount(tokens)).Style(
+					ui.Text(value).Style(
 						ct.tabularSansStyle(ct.CaptionSize, s.Medium),
 						s.TextColor(ct.StrongInk),
 					)
 				})
 			}
 
+			instrValue := formatTokenCount(instrTokens)
+			if usedTokens > 0 && instrTokens <= 0 {
+				instrValue = "—"
+			}
 			ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-				renderLegendRow(instrBarColor, false, t.T(i18n.KeyChatContextInstructionsTools), instrTokens)
-				renderLegendRow(convBarColor, false, t.T(i18n.KeyChatContextConversation), convTokens)
-				renderLegendRow(freeDotColor, true, t.T(i18n.KeyChatContextFree), freeTokens)
+				renderLegendRow(instrBarColor, false, t.T(i18n.KeyChatContextInstructionsTools), instrValue)
+				renderLegendRow(convBarColor, false, t.T(i18n.KeyChatContextConversation), formatTokenCount(convTokens))
+				renderLegendRow(freeDotColor, true, t.T(i18n.KeyChatContextFree), formatTokenCount(freeTokens))
 			})
 
 			type metricRow struct {
