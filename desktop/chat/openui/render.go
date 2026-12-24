@@ -241,6 +241,8 @@ type renderCtx struct {
 	sourceText        string
 	surfaceID         string
 	depsCache         map[Expr]reactiveDeps
+	evalCache         *evalContext
+	evalCacheRev      uint64
 	scopePath         string
 	scopeOcc          map[string]int
 	widgetOcc         map[string]int
@@ -770,28 +772,211 @@ func (rc *renderCtx) renderReactiveExpr(expr Expr, stmtID, formName string, loca
 	if deps.empty() {
 		return false
 	}
-	rc.renderDynamicDeps(deps, func() {
-		rc.renderDynamicValue(rc.evalLive(expr, stmtID, locals), formName)
+	scope := rc.nextScope("dyn")
+	valMemo := ui.NewMemoFunc(func() any {
+		rc.trackDeps(deps)
+		return rc.evalLive(expr, stmtID, locals)
+	}, sameOpenUIValue)
+	ui.Dynamic(func() {
+		val := valMemo.Get()
+		rc.runScopedPass(scope, func() {
+			rc.renderDynamicValue(val, formName)
+		})
 	})
 	return true
+}
+
+func (rc *renderCtx) renderMemoComponent(node *ComponentNode, renderStatic func(*ComponentNode)) bool {
+	if node == nil || node.rawExpr == nil {
+		return false
+	}
+	deps := rc.depsFor(node.rawExpr)
+	if deps.empty() {
+		return false
+	}
+	call, stmtID, locals := node.rawExpr, node.StatementID, node.locals
+	scope := rc.nextScope("dyn")
+	nodeMemo := ui.NewMemoFunc(func() *ComponentNode {
+		rc.trackDeps(deps)
+		return rc.evalComponentLive(call, stmtID, locals)
+	}, sameComponentNode)
+	ui.Dynamic(func() {
+		fresh := nodeMemo.Get()
+		if fresh == nil {
+			return
+		}
+		rc.runScopedPass(scope, func() {
+			renderStatic(fresh)
+		})
+	})
+	return true
+}
+
+func (rc *renderCtx) liveEvalContext(locals map[string]any) *evalContext {
+	if len(locals) > 0 || rc.rt == nil {
+		return newDocEvalContext(rc.doc, rc.rt, rc.doc.Streaming, locals)
+	}
+	curRev := rc.rt.evalSeq.Load()
+	ev := rc.evalCache
+	if ev == nil || ev.stmts == nil {
+		ev = newDocEvalContext(rc.doc, rc.rt, rc.doc.Streaming, nil)
+		rc.evalCache = ev
+		rc.evalCacheRev = curRev
+	} else if rc.evalCacheRev != curRev {
+		clear(ev.memo)
+		clear(ev.visiting)
+		clear(ev.unresolved)
+		ev.errors = ev.errors[:0]
+		rc.evalCacheRev = curRev
+	}
+	ev.depth = 0
+	ev.steps = 0
+	ev.eachIters = 0
+	ev.stringBytes = 0
+	ev.budgetExceeded = false
+	return ev
 }
 
 func (rc *renderCtx) evalLive(expr Expr, stmtID string, locals map[string]any) any {
 	if rc.doc == nil || expr == nil {
 		return nil
 	}
-	return newDocEvalContext(rc.doc, rc.rt, rc.doc.Streaming, locals).evalExpr(expr, stmtID, true)
+	return rc.liveEvalContext(locals).evalExpr(expr, stmtID, true)
 }
 
 func (rc *renderCtx) evalComponentLive(call *CallExpr, stmtID string, locals map[string]any) *ComponentNode {
 	if rc.doc == nil || call == nil {
 		return nil
 	}
-	ev := newDocEvalContext(rc.doc, rc.rt, rc.doc.Streaming, locals)
+	ev := rc.liveEvalContext(locals)
 	if cn, ok := ev.evalComponentCall(call, stmtID, true).(*ComponentNode); ok {
 		return cn
 	}
 	return nil
+}
+
+func sameComponentNode(a, b *ComponentNode) bool {
+	return sameComponentNodeDepth(a, b, 0)
+}
+
+func sameComponentNodeDepth(a, b *ComponentNode, depth int) bool {
+	if a == b {
+		return true
+	}
+	if a == nil || b == nil || depth > 32 {
+		return false
+	}
+	if a.Type != b.Type || a.StatementID != b.StatementID || a.rawExpr != b.rawExpr {
+		return false
+	}
+	return sameMapAnyDepth(a.Props, b.Props, depth+1) && sameMapAnyDepth(a.locals, b.locals, depth+1)
+}
+
+func sameOpenUIValue(a, b any) bool {
+	return sameOpenUIValueDepth(a, b, 0)
+}
+
+func sameOpenUIValueDepth(a, b any, depth int) bool {
+	if depth > 32 {
+		return false
+	}
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	switch x := a.(type) {
+	case string:
+		y, ok := b.(string)
+		return ok && x == y
+	case bool:
+		y, ok := b.(bool)
+		return ok && x == y
+	case int:
+		y, ok := b.(int)
+		return ok && x == y
+	case int64:
+		y, ok := b.(int64)
+		return ok && x == y
+	case float64:
+		y, ok := b.(float64)
+		return ok && (x == y || (x != x && y != y))
+	case float32:
+		y, ok := b.(float32)
+		return ok && (x == y || (x != x && y != y))
+	case omittedValue:
+		_, ok := b.(omittedValue)
+		return ok
+	case BindingRef:
+		y, ok := b.(BindingRef)
+		return ok && x == y
+	case *ComponentNode:
+		y, ok := b.(*ComponentNode)
+		return ok && sameComponentNodeDepth(x, y, depth+1)
+	case ActionPlan:
+		y, ok := b.(ActionPlan)
+		if !ok || len(x.Actions) != len(y.Actions) {
+			return false
+		}
+		for i := range x.Actions {
+			xa, ya := x.Actions[i], y.Actions[i]
+			if xa.Action != ya.Action ||
+				!slices.Equal(xa.RawExprs, ya.RawExprs) ||
+				!sameAnySliceDepth(xa.Args, ya.Args, depth+1) ||
+				!sameMapAnyDepth(xa.locals, ya.locals, depth+1) {
+				return false
+			}
+		}
+		return true
+	case []any:
+		y, ok := b.([]any)
+		return ok && sameAnySliceDepth(x, y, depth+1)
+	case []*ComponentNode:
+		y, ok := b.([]*ComponentNode)
+		if !ok || len(x) != len(y) {
+			return false
+		}
+		for i := range x {
+			if !sameComponentNodeDepth(x[i], y[i], depth+1) {
+				return false
+			}
+		}
+		return true
+	case []string:
+		y, ok := b.([]string)
+		return ok && slices.Equal(x, y)
+	case []float64:
+		y, ok := b.([]float64)
+		return ok && slices.Equal(x, y)
+	case map[string]any:
+		y, ok := b.(map[string]any)
+		return ok && sameMapAnyDepth(x, y, depth+1)
+	default:
+		return false
+	}
+}
+
+func sameAnySliceDepth(a, b []any, depth int) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if !sameOpenUIValueDepth(a[i], b[i], depth+1) {
+			return false
+		}
+	}
+	return true
+}
+
+func sameMapAnyDepth(a, b map[string]any, depth int) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, va := range a {
+		vb, ok := b[k]
+		if !ok || !sameOpenUIValueDepth(va, vb, depth+1) {
+			return false
+		}
+	}
+	return true
 }
 
 func (rc *renderCtx) propExpr(node *ComponentNode, propName string) Expr {
@@ -1009,16 +1194,10 @@ func (rc *renderCtx) renderNode(node *ComponentNode, formName string) {
 }
 
 func (rc *renderCtx) renderReactiveLeaf(node *ComponentNode, formName string) {
-	if node.rawExpr != nil {
-		if deps := rc.depsFor(node.rawExpr); !deps.empty() {
-			call, stmtID, locals := node.rawExpr, node.StatementID, node.locals
-			rc.renderDynamicDeps(deps, func() {
-				if fresh := rc.evalComponentLive(call, stmtID, locals); fresh != nil {
-					rc.renderLeafStatic(fresh, formName)
-				}
-			})
-			return
-		}
+	if rc.renderMemoComponent(node, func(fresh *ComponentNode) {
+		rc.renderLeafStatic(fresh, formName)
+	}) {
+		return
 	}
 	rc.renderLeafStatic(node, formName)
 }
@@ -1406,10 +1585,17 @@ func (rc *renderCtx) renderGridNode(node *ComponentNode, formName string) {
 	if rawChExpr != nil {
 		if deps := rc.depsFor(rawChExpr); !deps.empty() {
 			stmtID, locals := node.StatementID, node.locals
-			rc.renderDynamicDeps(deps, func() {
-				children := toNodeSlice(rc.evalLive(rawChExpr, stmtID, locals))
-				rc.renderGridCells(len(children), cols, gap, func(idx int) {
-					rc.renderNodeSafe(children[idx], formName)
+			scope := rc.nextScope("dyn")
+			chMemo := ui.NewMemoFunc(func() any {
+				rc.trackDeps(deps)
+				return rc.evalLive(rawChExpr, stmtID, locals)
+			}, sameOpenUIValue)
+			ui.Dynamic(func() {
+				children := toNodeSlice(chMemo.Get())
+				rc.runScopedPass(scope, func() {
+					rc.renderGridCells(len(children), cols, gap, func(idx int) {
+						rc.renderNodeSafe(children[idx], formName)
+					})
 				})
 			})
 			return

@@ -1132,16 +1132,8 @@ func (rc *renderCtx) renderSourceNoteNode(node *ComponentNode, formName string) 
 }
 
 func (rc *renderCtx) renderSmartKPINode(node *ComponentNode) {
-	if node.rawExpr != nil {
-		if deps := rc.depsFor(node.rawExpr); !deps.empty() {
-			call, stmtID, locals := node.rawExpr, node.StatementID, node.locals
-			rc.renderDynamicDeps(deps, func() {
-				if fresh := rc.evalComponentLive(call, stmtID, locals); fresh != nil {
-					rc.renderSmartKPIStatic(fresh)
-				}
-			})
-			return
-		}
+	if rc.renderMemoComponent(node, rc.renderSmartKPIStatic) {
+		return
 	}
 	rc.renderSmartKPIStatic(node)
 }

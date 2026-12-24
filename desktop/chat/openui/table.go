@@ -166,13 +166,17 @@ func (rc *renderCtx) renderTableNode(node *ComponentNode) {
 
 	searchable := toBool(node.Props["searchable"])
 	call, stmtID, locals := node.rawExpr, node.StatementID, node.locals
-	evalTable := func() (*ComponentNode, []*ComponentNode, [][]any, []float64, []float32, int, bool, chart.ChartSpec, bool) {
-		curNode := node
-		if !deps.empty() && call != nil {
+	var tableNodeMemo ui.Reader[*ComponentNode]
+	if !deps.empty() && call != nil {
+		tableNodeMemo = ui.NewMemoFunc(func() *ComponentNode {
+			rc.trackDeps(deps)
 			if fresh := rc.evalComponentLive(call, stmtID, locals); fresh != nil {
-				curNode = fresh
+				return fresh
 			}
-		}
+			return node
+		}, sameComponentNode)
+	}
+	evalTableNode := func(curNode *ComponentNode) (*ComponentNode, []*ComponentNode, [][]any, []float64, []float32, int, bool, chart.ChartSpec, bool) {
 		cols := toNodeSlice(curNode.Props["columns"])
 		rowCount := 0
 		colData := make([][]any, len(cols))
@@ -217,7 +221,13 @@ func (rc *renderCtx) renderTableNode(node *ComponentNode) {
 		return curNode, cols, colData, colMax, weights, rowCount, showTotals, autoSpec, canChart
 	}
 
-	_, initEvalCols, _, _, _, _, _, _, initCanChart := evalTable()
+	initNode := node
+	if !deps.empty() && call != nil {
+		if fresh := rc.evalComponentLive(call, stmtID, locals); fresh != nil {
+			initNode = fresh
+		}
+	}
+	_, initEvalCols, _, _, _, _, _, _, initCanChart := evalTableNode(initNode)
 	canChartSig := ui.NewSignal(initCanChart)
 	hasColsSig := ui.NewSignal(len(initEvalCols) > 0)
 
@@ -250,10 +260,11 @@ func (rc *renderCtx) renderTableNode(node *ComponentNode) {
 
 		ui.Dynamic(func() {
 			rc.runScopedPass(tableKey+"/body", func() {
-				if !deps.empty() {
-					rc.trackDeps(deps)
+				cur := node
+				if tableNodeMemo != nil {
+					cur = tableNodeMemo.Get()
 				}
-				curNode, cols, colData, colMax, weights, rowCount, showTotals, autoSpec, canChart := evalTable()
+				curNode, cols, colData, colMax, weights, rowCount, showTotals, autoSpec, canChart := evalTableNode(cur)
 				if hasCols := len(cols) > 0; hasColsSig.Peek() != hasCols {
 					hasColsSig.OwnedWrite().Set(hasCols)
 				}

@@ -1633,6 +1633,7 @@ func (sh *Shell) SetRightSidebarOpen(open bool) {
 		if sh.rightBoardExpandPrompt != nil {
 			sh.rightBoardExpandPrompt.Set(false)
 		}
+		sh.scheduleMemoryReclaim()
 	}
 	sh.mutateSettingsQuiet(func(s *config.Settings) {
 		s.Layout.RightBoardOpen = open

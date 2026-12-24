@@ -4946,3 +4946,76 @@ func TestPivotCellBudgetAndChunkOverflowSafety(t *testing.T) {
 		t.Fatalf("empty @Chunk got %#v, want []", emptyChunk)
 	}
 }
+
+func TestMemoizedReactivePollingPreservesUpdatesAndBoundsToolCalls(t *testing.T) {
+	lib := DefaultNeoWarpLibrary()
+	src := strings.Join([]string{
+		`m = Query("feed.read", {id: "b:test:mon"}, {status: "live", data: {clock: "00:00", score: 1, alert: false, items: ["a"], rows: ["r1"]}}, 1)`,
+		`d = @Default(m.data, {})`,
+		`clock_txt = Text("T=" + @Default(d.clock, "--"))`,
+		`kpi = KPI("Score", @Default(d.score, 0))`,
+		`flag = @Default(d.alert, false) ? Alert("Warn", "High temp", "warning") : Text("OK")`,
+		`grid = Grid(@Each(@Default(d.items, []), "it", Badge(it, "info")), 2, "sm")`,
+		`tbl = Table([Col("Name", @Default(d.rows, []), "text", false)], false, 10, null, false, false, "Rows")`,
+		`root = Card("Live", [clock_txt, kpi, flag, grid, tbl])`,
+	}, "\n")
+
+	var step atomic.Int32
+	rt := NewRuntime(func(tool string, args map[string]any) (any, error) {
+		n := step.Add(1)
+		if n <= 2 {
+			return map[string]any{
+				"status": "live",
+				"data": map[string]any{
+					"clock": fmt.Sprintf("00:0%d", n),
+					"score": 10,
+					"alert": false,
+					"items": []any{"gpu0"},
+					"rows":  []any{"run-1"},
+				},
+			}, nil
+		}
+		return map[string]any{
+			"status": "live",
+			"data": map[string]any{
+				"clock": "00:09",
+				"score": 42,
+				"alert": true,
+				"items": []any{"gpu0", "gpu1"},
+				"rows":  []any{"run-1", "run-2"},
+			},
+		}, nil
+	})
+	doc := ParseBatch(lib, src)
+	rt.SyncDocument(doc)
+
+	tt := ui.NewTester(func() {
+		RenderDocument(RenderProps{Tokens: testOpenUITokens(), Doc: doc, Runtime: rt})
+	}, 720, 640)
+	defer tt.Close()
+
+	waitForCondition(t, 2*time.Second, tt.Frame, func() bool {
+		return tt.HasText("T=00:01") && tt.HasText("10") && tt.HasText("gpu0") && tt.HasText("run-1")
+	}, "initial poll render")
+
+	rt.RefreshQuery("m")
+	tt.Frame()
+	if !tt.HasText("T=00:02") || !tt.HasText("10") || !tt.HasText("OK") || !tt.HasText("gpu0") || !tt.HasText("run-1") {
+		t.Fatalf("partial clock-only tick lost memoized content: texts=%v", tt.Texts())
+	}
+
+	rt.RefreshQuery("m")
+	tt.Frame()
+	if !tt.HasText("T=00:09") || !tt.HasText("42") || !tt.HasText("High temp") ||
+		!tt.HasText("gpu1") || !tt.HasText("run-2") {
+		t.Fatalf("changed props failed to invalidate memoized widgets: texts=%v", tt.Texts())
+	}
+
+	for i := range maxToolCallRecords + 40 {
+		rt.recordToolCall("feed.read", map[string]any{"n": i % 2})
+	}
+	if got := len(rt.ToolCalls()); got > maxToolCallRecords {
+		t.Fatalf("ToolCalls grew beyond cap: got %d, want <= %d", got, maxToolCallRecords)
+	}
+	assertOpenUIReactiveClean(t, tt)
+}

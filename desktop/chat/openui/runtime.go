@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -73,6 +74,7 @@ type Runtime struct {
 	docRev           *ui.Signal[uint64]
 	queryRev         *ui.Signal[uint64]
 	livePaused       *ui.Signal[bool]
+	evalSeq          atomic.Uint64
 }
 
 func wrapToolHandler(fn ToolHandler) ToolHandlerCtx {
@@ -440,6 +442,7 @@ func (rt *Runtime) SetState(stateVar string, val any) {
 	rt.mu.Lock()
 	rt.userTouched[stateVar] = true
 	rt.mu.Unlock()
+	rt.evalSeq.Add(1)
 	sig.Set(val)
 	rt.bumpRevision()
 	rt.runQueriesForInteraction()
@@ -484,6 +487,7 @@ func (rt *Runtime) ResetState(vars ...string) {
 			}
 		}
 		rt.mu.Unlock()
+		rt.evalSeq.Add(1)
 		rt.Signal(name).Set(def)
 	}
 	rt.bumpRevision()
@@ -775,6 +779,7 @@ func (rt *Runtime) bindDocumentQuiet(doc *Document) {
 	if !ok {
 		return
 	}
+	rt.evalSeq.Add(1)
 	for _, u := range updates {
 		u.sig.OwnedWrite().Set(u.val)
 	}
@@ -786,9 +791,11 @@ func (rt *Runtime) SyncDocument(doc *Document) {
 		return
 	}
 	updates, _ := rt.applyDocumentDefaults(doc, false)
+	rt.evalSeq.Add(1)
 	for _, u := range updates {
 		u.sig.Set(u.val)
 	}
+	rt.evalSeq.Add(1)
 	rt.docRev.Set(rt.docRev.Peek() + 1)
 	rt.bumpRevision()
 	if !doc.Streaming && !rt.hasMountedView() {
@@ -865,13 +872,17 @@ func (rt *Runtime) EvaluateCurrent() *Document {
 }
 
 func (rt *Runtime) bumpRevision() {
+	rt.evalSeq.Add(1)
 	rt.rev.Set(rt.rev.Peek() + 1)
 }
 
 func (rt *Runtime) bumpQueryRevision() {
+	rt.evalSeq.Add(1)
 	rt.queryRev.Set(rt.queryRev.Peek() + 1)
 	rt.bumpRevision()
 }
+
+const maxToolCallRecords = 256
 
 func (rt *Runtime) recordToolCallLocked(tool string, args map[string]any) {
 	rec := ToolCallRecord{Tool: tool, Args: args}
@@ -880,6 +891,11 @@ func (rt *Runtime) recordToolCallLocked(tool string, args map[string]any) {
 		if last.Tool == rec.Tool && fmt.Sprintf("%v", last.Args) == fmt.Sprintf("%v", rec.Args) {
 			return
 		}
+	}
+	if len(rt.toolCalls) >= maxToolCallRecords {
+		copy(rt.toolCalls, rt.toolCalls[1:])
+		rt.toolCalls[len(rt.toolCalls)-1] = rec
+		return
 	}
 	rt.toolCalls = append(rt.toolCalls, rec)
 }
@@ -2322,6 +2338,7 @@ func (rt *Runtime) ApplyOpenUIContext(rawOrJSON string) bool {
 		return false
 	}
 	for _, k := range slices.Sorted(maps.Keys(stateMap)) {
+		rt.evalSeq.Add(1)
 		rt.Signal(k).Set(stateMap[k])
 		rt.mu.Lock()
 		rt.userTouched[k] = true
