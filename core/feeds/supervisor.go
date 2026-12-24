@@ -510,6 +510,21 @@ func (s *Supervisor) ActiveWorkerCount() int {
 	return n
 }
 
+func (s *Supervisor) Stats() (activeWorkers, activeLeases int) {
+	if s == nil {
+		return 0, 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, w := range s.workers {
+		if w.rpc != nil || w.cancelPoll != nil || w.graceTimer != nil ||
+			w.state == StateRunning || w.state == StateIdleGrace {
+			activeWorkers++
+		}
+	}
+	return activeWorkers, len(s.leases)
+}
+
 func (s *Supervisor) Close() {
 	s.mu.Lock()
 	if s.closed {

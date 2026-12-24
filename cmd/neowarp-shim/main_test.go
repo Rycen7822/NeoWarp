@@ -1,12 +1,14 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"go/parser"
 	"go/token"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -83,38 +85,48 @@ func createVersionFixture(
 }
 
 func TestShimImportsStdlibOnly(t *testing.T) {
-	entries, err := os.ReadDir(".")
-	if err != nil {
-		t.Fatalf("read cmd/neowarp-shim dir: %v", err)
-	}
-	fset := token.NewFileSet()
-	checked := 0
-	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".go") ||
-			strings.HasSuffix(entry.Name(), "_test.go") {
-			continue
-		}
-		file, err := parser.ParseFile(fset, entry.Name(), nil, parser.ImportsOnly)
+	const allowedSXSImport = "github.com/Rycen7822/NeoWarp/platform/sxs"
+	checkDir := func(dir string, allowSXS bool) {
+		t.Helper()
+		entries, err := os.ReadDir(dir)
 		if err != nil {
-			t.Fatalf("parse %s: %v", entry.Name(), err)
+			t.Fatalf("read %s dir: %v", dir, err)
 		}
-		checked++
-		for _, imp := range file.Imports {
-			path := strings.Trim(imp.Path.Value, `"`)
-			if strings.Contains(path, ".") {
-				t.Errorf("%s imports non-stdlib package %q (must be stdlib-only)", entry.Name(), path)
+		fset := token.NewFileSet()
+		checked := 0
+		for _, entry := range entries {
+			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".go") ||
+				strings.HasSuffix(entry.Name(), "_test.go") {
+				continue
 			}
-			lower := strings.ToLower(path)
-			for _, bad := range []string{"mygo", "terminal", "webview", "webkit"} {
-				if strings.Contains(lower, bad) {
-					t.Errorf("%s imports forbidden package %q", entry.Name(), path)
+			fullPath := filepath.Join(dir, entry.Name())
+			file, err := parser.ParseFile(fset, fullPath, nil, parser.ImportsOnly)
+			if err != nil {
+				t.Fatalf("parse %s: %v", fullPath, err)
+			}
+			checked++
+			for _, imp := range file.Imports {
+				path := strings.Trim(imp.Path.Value, `"`)
+				if strings.Contains(path, ".") {
+					if !allowSXS || path != allowedSXSImport {
+						t.Errorf("%s imports non-stdlib package %q (must be stdlib-only)", fullPath, path)
+					}
+				}
+				lower := strings.ToLower(path)
+				for _, bad := range []string{"mygo", "terminal", "webview", "webkit"} {
+					if strings.Contains(lower, bad) {
+						t.Errorf("%s imports forbidden package %q", fullPath, path)
+					}
 				}
 			}
 		}
+		if checked == 0 {
+			t.Fatalf("checked zero source files in %s", dir)
+		}
 	}
-	if checked == 0 {
-		t.Fatal("checked zero source files")
-	}
+
+	checkDir(".", true)
+	checkDir(filepath.Join("..", "..", "platform", "sxs"), false)
 }
 
 func TestVersionResolutionAndSafeChildEnv(t *testing.T) {
@@ -619,6 +631,163 @@ func TestDrainHandoffHook(t *testing.T) {
 		})
 		if code == 0 {
 			t.Fatal("expected non-zero exit code for traversal --target-version")
+		}
+	})
+}
+
+func TestDrainHandoffWireProtocolAndDeferredBusy(t *testing.T) {
+	runExchange := func(
+		t *testing.T,
+		opts DrainHandoffOptions,
+		drainReply map[string]any,
+	) (DrainHandoffResult, map[string]any, map[string]any, error) {
+		t.Helper()
+		clientConn, serverConn := net.Pipe()
+		defer clientConn.Close()
+		defer serverConn.Close()
+
+		var gotHelloParams map[string]any
+		var gotDrainParams map[string]any
+		srvDone := make(chan error, 1)
+
+		go func() {
+			defer close(srvDone)
+			r := bufio.NewReader(serverConn)
+
+			line1, err := r.ReadBytes('\n')
+			if err != nil {
+				srvDone <- err
+				return
+			}
+			var req1 struct {
+				ID     int            `json:"id"`
+				Method string         `json:"method"`
+				Params map[string]any `json:"params"`
+			}
+			if err := json.Unmarshal(line1, &req1); err != nil {
+				srvDone <- err
+				return
+			}
+			if req1.Method != "rpc.hello" {
+				srvDone <- errors.New("expected rpc.hello first")
+				return
+			}
+			gotHelloParams = req1.Params
+			helloResp, _ := json.Marshal(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req1.ID,
+				"result":  map[string]any{"apiVersion": "1", "server": "neowarpd"},
+			})
+			if _, err := serverConn.Write(append(helloResp, '\n')); err != nil {
+				srvDone <- err
+				return
+			}
+
+			line2, err := r.ReadBytes('\n')
+			if err != nil {
+				srvDone <- err
+				return
+			}
+			var req2 struct {
+				ID     int            `json:"id"`
+				Method string         `json:"method"`
+				Params map[string]any `json:"params"`
+			}
+			if err := json.Unmarshal(line2, &req2); err != nil {
+				srvDone <- err
+				return
+			}
+			if req2.Method != "daemon.drain" {
+				srvDone <- errors.New("expected daemon.drain second")
+				return
+			}
+			gotDrainParams = req2.Params
+			drainResp, _ := json.Marshal(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req2.ID,
+				"result":  drainReply,
+			})
+			if _, err := serverConn.Write(append(drainResp, '\n')); err != nil {
+				srvDone <- err
+				return
+			}
+		}()
+
+		baseRes := DrainHandoffResult{
+			Protocol:      drainHandoffProtocol,
+			AppRoot:       opts.AppRoot,
+			TargetVersion: opts.TargetVersion,
+			PipeName:      DefaultDaemonPipeName,
+		}
+		res, err := requestDrainOverStream(clientConn, opts, baseRes)
+		if srvErr := <-srvDone; srvErr != nil {
+			t.Fatalf("mock daemon server error: %v", srvErr)
+		}
+		return res, gotHelloParams, gotDrainParams, err
+	}
+
+	t.Run("sends camelCase apiVersion and returns deferred_busy when active work exists", func(t *testing.T) {
+		res, helloParams, drainParams, err := runExchange(t, DrainHandoffOptions{
+			TargetVersion: "1.0.0-alpha.2",
+			Timeout:       3 * time.Second,
+		}, map[string]any{
+			"drained_cleanly":     false,
+			"busy":                true,
+			"active_chat_turns":   2,
+			"active_orch_workers": 1,
+			"pending_prompts":     3,
+		})
+		if err != nil {
+			t.Fatalf("expected nil error on deferred_busy, got %v", err)
+		}
+		if helloParams["apiVersion"] != "1" {
+			t.Fatalf("rpc.hello apiVersion = %v, want 1", helloParams["apiVersion"])
+		}
+		if _, hasSnake := helloParams["api_version"]; hasSnake {
+			t.Fatalf("rpc.hello must not send snake_case api_version: %+v", helloParams)
+		}
+		if drainParams["mode"] != "graceful" {
+			t.Fatalf("daemon.drain mode = %v, want graceful", drainParams["mode"])
+		}
+		if res.Status != "deferred_busy" || !res.Busy {
+			t.Fatalf("unexpected deferred_busy result: %+v", res)
+		}
+		if res.ActiveChatTurns != 2 || res.ActiveOrchWorkers != 1 || res.PendingPrompts != 3 {
+			t.Fatalf("active counts mismatch: %+v", res)
+		}
+	})
+
+	t.Run("force drain sends force flag and drains cleanly", func(t *testing.T) {
+		res, _, drainParams, err := runExchange(t, DrainHandoffOptions{
+			TargetVersion: "1.0.0-alpha.2",
+			Timeout:       2 * time.Second,
+			Force:         true,
+		}, map[string]any{
+			"drained_cleanly":      true,
+			"writer_lock_released": true,
+		})
+		if err != nil {
+			t.Fatalf("force drain failed: %v", err)
+		}
+		if drainParams["force"] != true || drainParams["mode"] != "force" {
+			t.Fatalf("unexpected force drain params: %+v", drainParams)
+		}
+		if res.Status != "drained" {
+			t.Fatalf("status = %q, want drained", res.Status)
+		}
+	})
+
+	t.Run("force drain rejects unconfirmed busy response", func(t *testing.T) {
+		_, _, _, err := runExchange(t, DrainHandoffOptions{
+			TargetVersion: "1.0.0-alpha.2",
+			Timeout:       2 * time.Second,
+			Force:         true,
+		}, map[string]any{
+			"drained_cleanly": false,
+			"busy":            true,
+		})
+		if err == nil {
+			t.Fatal("expected error when force drain is not confirmed")
 		}
 	})
 }

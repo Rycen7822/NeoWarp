@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -28,15 +29,20 @@ type DrainHandoffOptions struct {
 	TargetVersion string
 	PipeName      string
 	Timeout       time.Duration
+	Force         bool
 }
 
 type DrainHandoffResult struct {
-	Protocol      string `json:"protocol"`
-	Status        string `json:"status"`
-	AppRoot       string `json:"app_root,omitempty"`
-	TargetVersion string `json:"target_version,omitempty"`
-	PipeName      string `json:"pipe_name"`
-	Message       string `json:"message"`
+	Protocol          string `json:"protocol"`
+	Status            string `json:"status"`
+	AppRoot           string `json:"app_root,omitempty"`
+	TargetVersion     string `json:"target_version,omitempty"`
+	PipeName          string `json:"pipe_name"`
+	Busy              bool   `json:"busy,omitempty"`
+	ActiveChatTurns   int    `json:"active_chat_turns,omitempty"`
+	ActiveOrchWorkers int    `json:"active_orch_workers,omitempty"`
+	PendingPrompts    int    `json:"pending_prompts,omitempty"`
+	Message           string `json:"message"`
 }
 
 // DrainNotifier asks a running neowarpd instance to stop claiming jobs and release its SQLite writer lock.
@@ -65,6 +71,10 @@ type daemonDrainReport struct {
 	DrainedCleanly     bool   `json:"drained_cleanly"`
 	WriterLockReleased bool   `json:"writer_lock_released"`
 	Drained            bool   `json:"drained"`
+	Busy               bool   `json:"busy,omitempty"`
+	ActiveChatTurns    int    `json:"active_chat_turns,omitempty"`
+	ActiveOrchWorkers  int    `json:"active_orch_workers,omitempty"`
+	PendingPrompts     int    `json:"pending_prompts,omitempty"`
 	Message            string `json:"message,omitempty"`
 }
 
@@ -108,11 +118,19 @@ func (PipeDrainNotifier) RequestDrain(
 		}
 	}()
 
-	reader := bufio.NewReader(f)
-	if _, err := callPipeRPC(f, reader, 1, "rpc.hello", map[string]any{
-		"api_version": "1.0",
-		"client":      "neowarp-shim",
-		"version":     opts.TargetVersion,
+	return requestDrainOverStream(f, opts, res)
+}
+
+func requestDrainOverStream(
+	rw io.ReadWriter,
+	opts DrainHandoffOptions,
+	res DrainHandoffResult,
+) (DrainHandoffResult, error) {
+	reader := bufio.NewReader(rw)
+	if _, err := callPipeRPC(rw, reader, 1, "rpc.hello", map[string]any{
+		"apiVersion": "1",
+		"client":     "neowarp-shim",
+		"version":    opts.TargetVersion,
 	}); err != nil {
 		return res, fmt.Errorf("daemon hello failed: %w", err)
 	}
@@ -121,15 +139,37 @@ func (PipeDrainNotifier) RequestDrain(
 	if timeoutMs <= 0 {
 		timeoutMs = defaultDrainTimeout.Milliseconds()
 	}
-	rawResult, err := callPipeRPC(f, reader, 2, "daemon.drain", map[string]any{
+	drainParams := map[string]any{
 		"timeout_ms": timeoutMs,
-	})
+	}
+	if opts.Force {
+		drainParams["force"] = true
+		drainParams["mode"] = "force"
+	} else {
+		drainParams["mode"] = "graceful"
+	}
+	rawResult, err := callPipeRPC(rw, reader, 2, "daemon.drain", drainParams)
 	if err != nil {
 		return res, fmt.Errorf("daemon drain failed: %w", err)
 	}
 	var rep daemonDrainReport
 	if err := json.Unmarshal(rawResult, &rep); err != nil {
 		return res, fmt.Errorf("parse drain response: %w", err)
+	}
+	if rep.Busy && !opts.Force {
+		res.Status = "deferred_busy"
+		res.Busy = true
+		res.ActiveChatTurns = rep.ActiveChatTurns
+		res.ActiveOrchWorkers = rep.ActiveOrchWorkers
+		res.PendingPrompts = rep.PendingPrompts
+		res.Message = rep.Message
+		if res.Message == "" {
+			res.Message = fmt.Sprintf(
+				"neowarpd busy (chat_turns=%d, orch_workers=%d, pending_prompts=%d); drain deferred",
+				rep.ActiveChatTurns, rep.ActiveOrchWorkers, rep.PendingPrompts,
+			)
+		}
+		return res, nil
 	}
 	if !rep.DrainedCleanly && !rep.WriterLockReleased && !rep.Drained {
 		return res, errors.New("daemon did not confirm drain handoff completion")
@@ -144,7 +184,7 @@ func (PipeDrainNotifier) RequestDrain(
 }
 
 func callPipeRPC(
-	f *os.File,
+	w io.Writer,
 	reader *bufio.Reader,
 	id int,
 	method string,
@@ -160,7 +200,7 @@ func callPipeRPC(
 		return nil, fmt.Errorf("marshal %s: %w", method, err)
 	}
 	payload = append(payload, '\n')
-	if _, err := f.Write(payload); err != nil {
+	if _, err := w.Write(payload); err != nil {
 		return nil, fmt.Errorf("write %s: %w", method, err)
 	}
 	line, err := reader.ReadBytes('\n')

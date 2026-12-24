@@ -232,3 +232,111 @@ func TestSupervisorConcurrentLeasesAndCoW(t *testing.T) {
 		t.Fatalf("expected 0 active workers after release, got %d", sup.ActiveWorkerCount())
 	}
 }
+
+func TestSupervisorStatsAndMultiClientLeaseRefCount(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sup := NewSupervisor(SupervisorOptions{
+		DataDir:     t.TempDir(),
+		CanvasGrace: 120 * time.Millisecond,
+		BoardGrace:  120 * time.Millisecond,
+	})
+	defer sup.Close()
+
+	evCh := make(chan Event, 16)
+	unsub := sup.Subscribe(func(ev Event) {
+		select {
+		case evCh <- ev:
+		default:
+		}
+	})
+	defer unsub()
+
+	spec := bothome.FeedSpec{
+		ID:         bothome.ScopedBoardKey("board-hot", "metrics"),
+		Slug:       "metrics",
+		Mode:       bothome.FeedModeRPC,
+		Command:    []string{exe, "-test.run=^TestHelperFeedWorkerProcess$"},
+		IntervalMS: 5000,
+		EnvVars:    map[string]string{"NEOWARP_TEST_FEED_HELPER": "rpc", "NEOWARP_TEST_FEED_TAG": "hot"},
+	}
+	if _, err := sup.Register("bot-1", ScopeBoard, "board-hot", spec); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	ctx := context.Background()
+
+	st1, err := sup.AcquireLease(ctx, "desktop-1-aaaa", LeaseOwner, "board-hot", spec.ID)
+	if err != nil {
+		t.Fatalf("AcquireLease v1: %v", err)
+	}
+	w, l := sup.Stats()
+	if w != 1 || l != 1 {
+		t.Fatalf("Stats after v1 acquire = (%d, %d), want (1, 1)", w, l)
+	}
+
+	deadline := time.After(3 * time.Second)
+	for {
+		select {
+		case ev := <-evCh:
+			if ev.Type == "snapshot" && ev.FeedID == spec.ID && ev.Snapshot != nil && ev.Snapshot.Seq >= 1 {
+				goto ready
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for initial RPC feed snapshot")
+		}
+	}
+ready:
+	stRunning, err := sup.Status(spec.ID)
+	if err != nil || stRunning.PID == 0 {
+		t.Fatalf("Status after ready = (%+v, %v), want non-zero PID", stRunning, err)
+	}
+	origPID := stRunning.PID
+	_ = st1
+
+	if _, err := sup.AcquireLease(ctx, "desktop-2-bbbb", LeaseOwner, "board-hot", spec.ID); err != nil {
+		t.Fatalf("AcquireLease v2: %v", err)
+	}
+	w, l = sup.Stats()
+	if w != 1 || l != 2 {
+		t.Fatalf("Stats after v2 acquire = (%d, %d), want (1, 2)", w, l)
+	}
+
+	sup.ReleaseClient("desktop-1-aaaa", false)
+	w, l = sup.Stats()
+	if w != 1 || l != 1 {
+		t.Fatalf("Stats after v1 release = (%d, %d), want (1, 1)", w, l)
+	}
+	stAfterV1, err := sup.Status(spec.ID)
+	if err != nil || stAfterV1.State != StateRunning || stAfterV1.PID != origPID {
+		t.Fatalf("worker must stay running with same PID after v1 release: got %+v (origPID=%d, err=%v)",
+			stAfterV1, origPID, err)
+	}
+	snap, err := sup.Read(ctx, spec.ID, nil)
+	if err != nil || snap.Seq == 0 || snap.Metrics["tag"] != "hot" {
+		t.Fatalf("v2 Frame-1 cached Read failed: snap=%+v err=%v", snap, err)
+	}
+
+	sup.ReleaseClient("desktop-2-bbbb", false)
+	w, l = sup.Stats()
+	if w != 1 || l != 0 {
+		t.Fatalf("Stats during grace window = (%d, %d), want (1, 0)", w, l)
+	}
+	stGrace, err := sup.Status(spec.ID)
+	if err != nil || stGrace.State != StateIdleGrace {
+		t.Fatalf("expected idle_grace after last non-immediate release, got %+v err=%v", stGrace, err)
+	}
+
+	stopDeadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(stopDeadline) {
+		w, l = sup.Stats()
+		if w == 0 && l == 0 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if w != 0 || l != 0 {
+		t.Fatalf("Stats after grace expiry = (%d, %d), want (0, 0)", w, l)
+	}
+}

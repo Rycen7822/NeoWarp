@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -66,10 +68,31 @@ type CheckReport struct {
 	SchemaVersion int    `json:"schema_version"`
 }
 
-type DrainReport struct {
-	DrainedCleanly     bool `json:"drained_cleanly"`
-	ParkedTasks        int  `json:"parked_tasks"`
-	WriterLockReleased bool `json:"writer_lock_released"`
+type DrainReport = rpcv1.DaemonDrainResult
+
+var (
+	exeHashOnce sync.Once
+	exeHashVal  string
+)
+
+func executableSHA256() string {
+	exeHashOnce.Do(func() {
+		exe, err := os.Executable()
+		if err != nil || strings.TrimSpace(exe) == "" {
+			return
+		}
+		f, err := os.Open(exe)
+		if err != nil {
+			return
+		}
+		defer func() { _ = f.Close() }()
+		h := sha256.New()
+		if _, err := io.Copy(h, f); err != nil {
+			return
+		}
+		exeHashVal = hex.EncodeToString(h.Sum(nil))
+	})
+	return exeHashVal
 }
 
 type daemonOptions struct {
@@ -92,6 +115,7 @@ type Daemon struct {
 	cfg               Config
 	opts              daemonOptions
 	logger            *slog.Logger
+	binaryHash        string
 	dbPath            string
 	db                *store.Store
 	redactor          *redact.Pipeline
@@ -113,6 +137,10 @@ type Daemon struct {
 	projectsSvc       *projects.Service
 	feedSup           *feeds.Supervisor
 	feedUnsub         func()
+	feedConnMu        sync.Mutex
+	connFeedClients   map[*ipc.Conn]map[string]struct{}
+	chatSubMu         sync.Mutex
+	connChatSubs      map[*ipc.Conn]map[string]func()
 	botsSuspended     atomic.Bool
 	keepAlive         atomic.Bool
 	autoApproveUI     atomic.Bool
@@ -251,20 +279,26 @@ func newDaemonWithOptions(
 	}
 
 	d := &Daemon{
-		cfg:         cfg,
-		opts:        opts,
-		logger:      logger,
-		dbPath:      db.Path(),
-		db:          db,
-		redactor:    redactor,
-		redactAudit: redact.NewAuditAggregator(),
-		policy:      pol,
-		cancelFn:    cancel,
+		cfg:             cfg,
+		opts:            opts,
+		logger:          logger,
+		binaryHash:      executableSHA256(),
+		dbPath:          db.Path(),
+		db:              db,
+		redactor:        redactor,
+		redactAudit:     redact.NewAuditAggregator(),
+		policy:          pol,
+		cancelFn:        cancel,
+		connFeedClients: make(map[*ipc.Conn]map[string]struct{}),
+		connChatSubs:    make(map[*ipc.Conn]map[string]func()),
 	}
 	d.keepAlive.Store(cfg.KeepAlive)
 
 	d.server = ipc.NewServer(ipc.ServerConfig{
 		ServerName:         "neowarpd",
+		Version:            version,
+		BinaryHash:         d.binaryHash,
+		Features:           []string{"hot-update-v1", "chat-live-snapshot", "feed-lease-disconnect"},
 		MaxMessageBytes:    rpcv1.MaxControlMessageBytes,
 		MaxConcurrentCalls: rpcv1.MaxConcurrentRequests,
 		DefaultCallTimeout: 30 * time.Minute,
@@ -274,11 +308,9 @@ func newDaemonWithOptions(
 				n = 0
 			}
 			d.attachedClients.Store(int64(n))
-			if n == 0 {
-				d.onZeroClientsReleaseFeeds()
-			}
 			d.refreshIdleTimer()
 		},
+		OnDisconnect: d.onClientDisconnect,
 	})
 	d.initControlPlane(ctx)
 	d.registerMethods()
@@ -313,6 +345,65 @@ func (d *Daemon) stopIdleTimerLocked() {
 	}
 }
 
+func (d *Daemon) onClientDisconnect(conn *ipc.Conn) {
+	d.releaseFeedClientsForConn(conn)
+	d.releaseChatSubsForConn(conn)
+}
+
+type daemonWorkStats struct {
+	chatTurns   int
+	subagents   int
+	orchWorkers int
+	prompts     int
+	feedWorkers int
+	feedLeases  int
+}
+
+func (s daemonWorkStats) activeAITasks() int {
+	return s.chatTurns + s.orchWorkers + s.prompts
+}
+
+var activeOrchWorkerStates = []control.WorkerState{
+	control.WorkerStateStarting,
+	control.WorkerStateReady,
+	control.WorkerStateStartUnknown,
+	control.WorkerStateStopping,
+}
+
+func (d *Daemon) collectWorkStats(ctx context.Context) daemonWorkStats {
+	var st daemonWorkStats
+	d.svcMu.Lock()
+	chatSvc := d.chatSvc
+	botsSvc := d.botsSvc
+	feedSup := d.feedSup
+	d.svcMu.Unlock()
+
+	if chatSvc != nil {
+		st.chatTurns, st.subagents, st.prompts = chatSvc.ActiveWorkStats()
+	}
+	if d.policy != nil {
+		st.prompts += len(d.policy.PendingApprovals())
+	}
+	if botsSvc != nil {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		if workers, err := botsSvc.WorkerList(ctx, botsservice.OrchWorkerListRequest{
+			States: activeOrchWorkerStates,
+		}); err == nil {
+			st.orchWorkers = len(workers)
+		}
+	}
+	if feedSup != nil {
+		st.feedWorkers, st.feedLeases = feedSup.Stats()
+	}
+	return st
+}
+
+func (d *Daemon) hasActiveBackgroundWork(ctx context.Context) bool {
+	return d.collectWorkStats(ctx).activeAITasks() > 0
+}
+
 func (d *Daemon) onIdleTimerFired(gen uint64) {
 	d.idleMu.Lock()
 	if d.closed || d.idleGen != gen || d.keepAlive.Load() || d.attachedClients.Load() > 0 {
@@ -320,6 +411,31 @@ func (d *Daemon) onIdleTimerFired(gen uint64) {
 		return
 	}
 	d.idleTimer = nil
+	timeout := d.cfg.IdleTimeout
+	d.idleMu.Unlock()
+
+	checkCtx, checkCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	busy := d.hasActiveBackgroundWork(checkCtx)
+	checkCancel()
+	if busy {
+		d.idleMu.Lock()
+		if !d.closed && d.idleGen == gen && !d.keepAlive.Load() &&
+			d.attachedClients.Load() == 0 && timeout > 0 {
+			d.idleGen++
+			nextGen := d.idleGen
+			d.idleTimer = time.AfterFunc(timeout, func() {
+				d.onIdleTimerFired(nextGen)
+			})
+		}
+		d.idleMu.Unlock()
+		return
+	}
+
+	d.idleMu.Lock()
+	if d.closed || d.idleGen != gen || d.keepAlive.Load() || d.attachedClients.Load() > 0 {
+		d.idleMu.Unlock()
+		return
+	}
 	cancel := d.cancelFn
 	d.idleMu.Unlock()
 
@@ -417,20 +533,28 @@ func (d *Daemon) handleDaemonStatus(ctx context.Context, _ json.RawMessage) (any
 			schemaVer = ver
 		}
 	}
+	ws := d.collectWorkStats(ctx)
 	return rpcv1.DaemonStatusResult{
-		PID:           os.Getpid(),
-		SchemaVersion: schemaVer,
-		Draining:      d.draining.Load(),
-		ActiveTasks:   0,
-		ActiveLeases:  0,
-		DataDir:       d.cfg.DataDir,
+		PID:               os.Getpid(),
+		SchemaVersion:     schemaVer,
+		Draining:          d.draining.Load(),
+		ActiveTasks:       ws.activeAITasks(),
+		ActiveLeases:      ws.feedLeases,
+		DataDir:           d.cfg.DataDir,
+		Version:           version,
+		BinaryHash:        d.binaryHash,
+		ActiveChatTurns:   ws.chatTurns,
+		ActiveSubagents:   ws.subagents,
+		ActiveOrchWorkers: ws.orchWorkers,
+		PendingPrompts:    ws.prompts,
+		ActiveFeedWorkers: ws.feedWorkers,
+		ActiveFeedLeases:  ws.feedLeases,
+		AttachedClients:   int(d.attachedClients.Load()),
 	}, nil
 }
 
 func (d *Daemon) handleDaemonDrain(ctx context.Context, raw json.RawMessage) (any, error) {
-	var params struct {
-		TimeoutMs int64 `json:"timeout_ms,omitempty"`
-	}
+	var params rpcv1.DaemonDrainParams
 	if err := decodeOptionalParams(raw, &params); err != nil {
 		return nil, err
 	}
@@ -438,12 +562,51 @@ func (d *Daemon) handleDaemonDrain(ctx context.Context, raw json.RawMessage) (an
 	if params.TimeoutMs > 0 {
 		timeout = time.Duration(params.TimeoutMs) * time.Millisecond
 	}
+	isForce := params.Force || strings.EqualFold(strings.TrimSpace(params.Mode), "force")
+	if !isForce {
+		ws := d.collectWorkStats(ctx)
+		if ws.activeAITasks() > 0 {
+			if !params.Wait || timeout <= 0 {
+				return rpcv1.DaemonDrainResult{
+					DrainedCleanly:    false,
+					Busy:              true,
+					ActiveChatTurns:   ws.chatTurns,
+					ActiveOrchWorkers: ws.orchWorkers,
+					PendingPrompts:    ws.prompts,
+					Message:           "daemon has active AI work; retry later or use force drain",
+				}, nil
+			}
+			waitCtx, waitCancel := context.WithTimeout(ctx, timeout)
+			defer waitCancel()
+			ticker := time.NewTicker(25 * time.Millisecond)
+			defer ticker.Stop()
+			for ws.activeAITasks() > 0 {
+				select {
+				case <-waitCtx.Done():
+					if ctx.Err() != nil {
+						return nil, ctx.Err()
+					}
+					return rpcv1.DaemonDrainResult{
+						DrainedCleanly:    false,
+						Busy:              true,
+						ActiveChatTurns:   ws.chatTurns,
+						ActiveOrchWorkers: ws.orchWorkers,
+						PendingPrompts:    ws.prompts,
+						Message:           "timed out waiting for active AI work to finish",
+					}, nil
+				case <-ticker.C:
+					ws = d.collectWorkStats(waitCtx)
+				}
+			}
+		}
+	}
+
 	d.draining.Store(true)
 	d.closeLazyServices()
 	dctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	rep := DrainReport{DrainedCleanly: true}
+	rep := rpcv1.DaemonDrainResult{DrainedCleanly: true}
 	if d.db != nil {
 		if _, err := d.db.CheckpointTruncate(dctx); err != nil && !errors.Is(err, store.ErrClosed) {
 			return rep, err

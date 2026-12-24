@@ -2552,3 +2552,122 @@ func TestChatResubscribeResetsEncoderAndSessionClearRPC(t *testing.T) {
 		t.Fatal("missing clear wire event")
 	}
 }
+
+func TestChatSubscribeIncludeLiveSnapshotOverRPC(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var onEvent func(adapters.SessionEvent)
+	turnReady := make(chan struct{}, 1)
+	d, err := newDaemonWithOptions(
+		ctx,
+		Config{Stdio: true, DataDir: t.TempDir(), IdleTimeout: 0},
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+		cancel,
+		daemonOptions{
+			EnableLiveAdapters: true,
+			AdapterFactory: func(string) (adapters.Adapter, error) {
+				return &daemonTestAdapter{
+					openFn: func(_ context.Context, cfg adapters.SessionConfig) (adapters.LiveSession, error) {
+						onEvent = cfg.OnEvent
+						return &daemonTestLiveSession{
+							id: "rpc-snap",
+							sendFn: func(_ context.Context, _ adapters.PromptRequest) error {
+								cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnStarted, TurnID: "t-rpc-snap"})
+								select {
+								case turnReady <- struct{}{}:
+								default:
+								}
+								return nil
+							},
+						}, nil
+					},
+				}, nil
+			},
+		},
+	)
+	if err != nil {
+		t.Fatalf("newDaemonWithOptions: %v", err)
+	}
+	defer d.Close()
+
+	cli1 := attachTestIPCClient(t, ctx, d, nil)
+	if err := cli1.Call(ctx, rpcv1.MethodChatSessionCreate, map[string]any{
+		"id": "s-rpc-snap", "workspace_dir": t.TempDir(), "provider_kind": "codex",
+	}, nil); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if err := cli1.Call(ctx, rpcv1.MethodChatSessionSend, map[string]any{
+		"session_id": "s-rpc-snap", "message_id": "m-1", "text": "go",
+	}, nil); err != nil {
+		t.Fatalf("send: %v", err)
+	}
+	<-turnReady
+
+	onEvent(adapters.SessionEvent{Kind: adapters.EventTextDelta, TurnID: "t-rpc-snap", Delta: "Mid-turn "})
+	onEvent(adapters.SessionEvent{Kind: adapters.EventCompactionStart})
+	d.FlushChatStream("s-rpc-snap")
+
+	type chatNotif struct {
+		SessionID string                `json:"session_id"`
+		Event     chatjournal.WireEvent `json:"event"`
+	}
+	evCh := make(chan chatNotif, 16)
+	cli2 := attachTestIPCClient(t, ctx, d, func(method string, params json.RawMessage) {
+		if method != rpcv1.MethodChatEvent {
+			return
+		}
+		var n chatNotif
+		if json.Unmarshal(params, &n) == nil {
+			evCh <- n
+		}
+	})
+
+	var subResp struct {
+		OK           bool                   `json:"ok"`
+		LiveSnapshot *chatjournal.WireEvent `json:"live_snapshot"`
+	}
+	if err := cli2.Call(ctx, rpcv1.MethodChatSubscribe, rpcv1.ChatSubscribeParams{
+		SessionID:           "s-rpc-snap",
+		IncludeLiveSnapshot: true,
+	}, &subResp); err != nil {
+		t.Fatalf("chat.subscribe with snapshot: %v", err)
+	}
+	if !subResp.OK || subResp.LiveSnapshot == nil || subResp.LiveSnapshot.Type != chatjournal.WireEventSnapshot {
+		t.Fatalf("expected live_snapshot in subscribe response, got %+v", subResp)
+	}
+
+	onEvent(adapters.SessionEvent{Kind: adapters.EventTextDelta, TurnID: "t-rpc-snap", Delta: "catchup!"})
+	d.FlushChatStream("s-rpc-snap")
+	onEvent(adapters.SessionEvent{Kind: adapters.EventTurnCompleted, TurnID: "t-rpc-snap"})
+
+	dec := chatjournal.NewTextAppendDecoder(chatjournal.TextAppendCaps{TextAppend: true, ToolOutputAppend: true})
+	sawSnapshot := false
+	gotFull := false
+	timeout := time.After(3 * time.Second)
+	for !gotFull {
+		select {
+		case n := <-evCh:
+			decoded, derr := dec.Decode(n.Event)
+			if derr != nil {
+				t.Fatalf("Decode chat.event failed (%v): %+v", derr, n.Event)
+			}
+			if decoded.Type == chatjournal.WireEventSnapshot {
+				sawSnapshot = true
+				if decoded.Compacting == nil || !*decoded.Compacting {
+					t.Fatalf("expected compacting=true on snapshot notification, got %+v", decoded.Compacting)
+				}
+			}
+			for _, it := range decoded.Items {
+				if it.Kind == chatjournal.ItemKindMessage && it.Role == "assistant" && it.Text == "Mid-turn catchup!" {
+					gotFull = true
+				}
+			}
+		case <-timeout:
+			t.Fatalf("timed out waiting for reconstructed mid-turn text (sawSnapshot=%v)", sawSnapshot)
+		}
+	}
+	if !sawSnapshot {
+		t.Fatal("did not receive WireEventSnapshot notification as first frame")
+	}
+}

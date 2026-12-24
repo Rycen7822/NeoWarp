@@ -95,6 +95,7 @@ type liveTurnState struct {
 	tools              map[string]*liveToolState
 	speed              streamSpeedTracker
 	lastUsage          *adapters.TokenUsage
+	compacting         bool
 	active             bool
 	finished           bool
 	completed          bool
@@ -369,6 +370,225 @@ func (s *Service) activeLiveTurnInfo(sessionID string) (string, bool) {
 	running := turn.active && !turn.finished
 	turn.mu.Unlock()
 	return tid, running
+}
+
+func (s *Service) isLiveTurnCompacting(sessionID string) bool {
+	s.liveMu.Lock()
+	turn := s.liveTurns[sessionID]
+	s.liveMu.Unlock()
+	if turn == nil {
+		return false
+	}
+	turn.mu.Lock()
+	comp := turn.compacting && !turn.finished
+	turn.mu.Unlock()
+	return comp
+}
+
+func isSubagentToolName(name string) bool {
+	low := strings.ToLower(strings.TrimSpace(name))
+	return low == "subagent" || low == "agent" || low == "delegate" ||
+		strings.HasPrefix(low, "subagents_") || strings.Contains(low, "subagent")
+}
+
+func (s *Service) ActiveWorkStats() (chatTurns, subagents, pendingPrompts int) {
+	if s == nil {
+		return 0, 0, 0
+	}
+	type turnPair struct {
+		sid  string
+		turn *liveTurnState
+	}
+	activeSessions := make(map[string]struct{})
+	s.liveMu.Lock()
+	for sid, handles := range s.activeDispatches {
+		if s.isSessionClosedLocked(sid) {
+			continue
+		}
+		gen := s.dispatchGen[sid]
+		for _, hGen := range handles {
+			if hGen == gen {
+				activeSessions[sid] = struct{}{}
+				break
+			}
+		}
+	}
+	turns := make([]turnPair, 0, len(s.liveTurns))
+	for sid, turn := range s.liveTurns {
+		if turn != nil && !s.isSessionClosedLocked(sid) {
+			turns = append(turns, turnPair{sid: sid, turn: turn})
+		}
+	}
+	s.liveMu.Unlock()
+
+	for _, tp := range turns {
+		tp.turn.mu.Lock()
+		if (tp.turn.active && !tp.turn.finished) || tp.turn.compacting {
+			activeSessions[tp.sid] = struct{}{}
+		}
+		if !tp.turn.finished {
+			runningSubs := make(map[string]struct{})
+			for _, ts := range tp.turn.tools {
+				if ts == nil || (ts.lifecycle != "" && ts.lifecycle != "running") {
+					continue
+				}
+				if ts.producerAgentID != "" {
+					key := ts.producerParentRef
+					if key == "" {
+						key = ts.producerAgentID
+					}
+					runningSubs[key] = struct{}{}
+				} else if isSubagentToolName(ts.toolName) {
+					runningSubs[ts.itemID] = struct{}{}
+				}
+			}
+			for prodID, seg := range tp.turn.activeText {
+				if prodID != "" && seg != nil && (seg.lifecycle == "" || seg.lifecycle == "running") {
+					key := seg.producerParentRef
+					if key == "" {
+						key = prodID
+					}
+					runningSubs[key] = struct{}{}
+				}
+			}
+			subagents += len(runningSubs)
+		}
+		tp.turn.mu.Unlock()
+	}
+
+	if s.prompts != nil {
+		pendingPrompts = len(s.prompts.ListPending(""))
+	}
+	return len(activeSessions), subagents, pendingPrompts
+}
+
+func buildLiveTurnSnapshotLocked(
+	turn *liveTurnState,
+	fallbackEpoch, fallbackUsageJSON string,
+	planSteps []adapters.PlanStep,
+	commands []adapters.SlashCommand,
+) chatjournal.WireEvent {
+	epoch := turn.epoch
+	if epoch == "" {
+		epoch = fallbackEpoch
+	}
+	compacting := turn.compacting
+	usageJSON := fallbackUsageJSON
+	if turn.lastUsage != nil {
+		if raw, err := json.Marshal(turn.lastUsage); err == nil {
+			usageJSON = string(raw)
+		}
+	}
+	var planJSON string
+	if len(planSteps) > 0 {
+		if raw, err := json.Marshal(planSteps); err == nil {
+			planJSON = string(raw)
+		}
+	}
+	var commandsJSON string
+	if len(commands) > 0 {
+		if raw, err := json.Marshal(commands); err == nil {
+			commandsJSON = string(raw)
+		}
+	}
+	items := make([]chatjournal.WireItem, 0, len(turn.order))
+	for _, ent := range turn.order {
+		if ent.segment != nil {
+			seg := ent.segment
+			if seg.persisted {
+				continue
+			}
+			text := seg.buf.String()
+			if strings.TrimSpace(text) == "" {
+				continue
+			}
+			lc := seg.lifecycle
+			if lc == "" {
+				lc = "running"
+			}
+			items = append(items, chatjournal.WireItem{
+				ItemID:            seg.itemID,
+				Kind:              chatjournal.ItemKindMessage,
+				Role:              seg.role,
+				ProducerAgentID:   seg.producerAgentID,
+				ProducerParentRef: seg.producerParentRef,
+				TurnItemID:        turn.turnID,
+				LifecycleState:    lc,
+				Text:              text,
+				CreatedAt:         chatjournal.FormatTime(seg.startedAt),
+				UpdatedAt:         chatjournal.FormatTime(seg.completedAt),
+			})
+			continue
+		}
+		if ent.tool != nil {
+			ts := ent.tool
+			if ts.persisted {
+				continue
+			}
+			outText := ts.output.String()
+			if outText == "" {
+				outText = extractRawOutputText(ts.rawOutput)
+			}
+			lc := ts.lifecycle
+			if lc == "" {
+				lc = "running"
+			}
+			durMs := durationMillis(ts.startedAt, ts.completedAt)
+			var exitCode *int
+			if ts.exitCode != nil {
+				c := *ts.exitCode
+				exitCode = &c
+			}
+			payloadJSON := encodeToolPayload(toolPayloadInput{
+				toolName:   ts.toolName,
+				rawInput:   ts.rawInput,
+				rawOutput:  ts.rawOutput,
+				output:     outText,
+				filePath:   ts.filePath,
+				diffPatch:  ts.diffPatch,
+				added:      ts.added,
+				removed:    ts.removed,
+				exitCode:   exitCode,
+				isError:    ts.isError,
+				lifecycle:  lc,
+				durationMs: durMs,
+			})
+			items = append(items, chatjournal.WireItem{
+				ItemID:            ts.itemID,
+				Kind:              chatjournal.ItemKindToolCall,
+				Role:              "tool",
+				ProducerAgentID:   ts.producerAgentID,
+				ProducerParentRef: ts.producerParentRef,
+				TurnItemID:        turn.turnID,
+				LifecycleState:    lc,
+				Text:              ts.toolName,
+				OutputHead:        outText,
+				ToolName:          ts.toolName,
+				RawInput:          bytes.Clone(ts.rawInput),
+				RawOutput:         bytes.Clone(ts.rawOutput),
+				FilePath:          ts.filePath,
+				DiffPatch:         ts.diffPatch,
+				Added:             ts.added,
+				Removed:           ts.removed,
+				ExitCode:          exitCode,
+				IsError:           ts.isError,
+				DurationMs:        durMs,
+				PayloadJSON:       payloadJSON,
+				CreatedAt:         chatjournal.FormatTime(ts.startedAt),
+				UpdatedAt:         chatjournal.FormatTime(ts.completedAt),
+			})
+		}
+	}
+	return chatjournal.WireEvent{
+		Type:             chatjournal.WireEventSnapshot,
+		Epoch:            epoch,
+		Items:            items,
+		TurnRunning:      turn.active && !turn.finished,
+		Compacting:       &compacting,
+		ContextUsageJSON: usageJSON,
+		PlanJSON:         planJSON,
+		CommandsJSON:     commandsJSON,
+	}
 }
 
 func (s *Service) currentLiveTurn(sessionID string) *liveTurnState {
@@ -1119,6 +1339,7 @@ func (s *Service) handleLiveTurnStarted(ctx context.Context, sessionID string, t
 		}
 		turn.userMessageID = ""
 		turn.finished = false
+		turn.compacting = false
 		s.liveMu.Lock()
 		turn.completed = false
 		s.liveMu.Unlock()
@@ -1762,6 +1983,7 @@ func (s *Service) handleLiveCompactionStartEvent(
 		return
 	}
 	turn.mu.Lock()
+	turn.compacting = true
 	epoch := turn.epoch
 	running := turn.active && !turn.finished
 	turnClearGen := turn.clearGen
@@ -1795,6 +2017,7 @@ func (s *Service) handleLiveCompactionEvent(
 	}
 	s.sealProducerTextSegmentUnderToolEmitMu(ctx, sessionID, turn, "")
 	turn.mu.Lock()
+	turn.compacting = false
 	tid := turn.turnID
 	epoch := turn.epoch
 	running := turn.active && !turn.finished
@@ -2292,6 +2515,7 @@ func (s *Service) finalizeLiveTurn(
 	}
 	turn.finished = true
 	turn.active = false
+	turn.compacting = false
 	if outcome == "cancelled" {
 		turn.stopped = true
 	}

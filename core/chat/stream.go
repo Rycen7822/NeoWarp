@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 
@@ -185,6 +186,78 @@ func (s *Service) SubscribeWire(
 		emit:    emit,
 	}
 	st.emitMu.Unlock()
+}
+
+func (s *Service) SubscribeWireWithSnapshot(
+	sessionID, subscriberID string,
+	emit func(chatjournal.WireEvent),
+) (func(), *chatjournal.WireEvent) {
+	cleanSess := strings.TrimSpace(sessionID)
+	cleanSub := strings.TrimSpace(subscriberID)
+	if s == nil || cleanSess == "" || cleanSub == "" || emit == nil {
+		return func() {}, nil
+	}
+	var fallbackEpoch, fallbackUsageJSON string
+	if s.journal != nil {
+		if js, err := s.journal.GetState(context.Background(), cleanSess); err == nil {
+			fallbackEpoch = js.Epoch
+			fallbackUsageJSON = strings.TrimSpace(js.ContextUsageJSON)
+		}
+	}
+	st := s.getOrCreateStream(cleanSess, fallbackEpoch)
+
+	var snap *chatjournal.WireEvent
+	for {
+		turn := s.currentLiveTurn(cleanSess)
+		if turn != nil {
+			turn.mu.Lock()
+		}
+		st.emitMu.Lock()
+		s.liveMu.Lock()
+		curTurn := s.liveTurns[cleanSess]
+		if curTurn != turn {
+			s.liveMu.Unlock()
+			st.emitMu.Unlock()
+			if turn != nil {
+				turn.mu.Unlock()
+			}
+			continue
+		}
+		planSteps := slices.Clone(s.sessionPlans[cleanSess])
+		commands := slices.Clone(s.sessionCommands[cleanSess])
+		s.liveMu.Unlock()
+
+		sub := &wireSubscriber{
+			id:      cleanSub,
+			encoder: newDefaultTextAppendEncoder(),
+			emit: func(ev chatjournal.WireEvent) bool {
+				emit(ev)
+				return true
+			},
+		}
+		st.subscribers[cleanSub] = sub
+
+		var hasSnap bool
+		var encoded chatjournal.WireEvent
+		if turn != nil && ((turn.active && !turn.finished) || turn.compacting) {
+			rawSnap := buildLiveTurnSnapshotLocked(turn, fallbackEpoch, fallbackUsageJSON, planSteps, commands)
+			encoded = sub.encoder.Encode(rawSnap)
+			hasSnap = true
+			snapCopy := encoded
+			snap = &snapCopy
+		}
+		if turn != nil {
+			turn.mu.Unlock()
+		}
+		if hasSnap {
+			emit(encoded)
+		}
+		st.emitMu.Unlock()
+		break
+	}
+	return func() {
+		s.UnsubscribeWire(cleanSess, cleanSub)
+	}, snap
 }
 
 func (s *Service) UnsubscribeWire(sessionID, subscriberID string) {

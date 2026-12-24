@@ -15,6 +15,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/core/bots/home"
 	"github.com/Rycen7822/NeoWarp/core/feeds"
 	"github.com/Rycen7822/NeoWarp/core/projects"
+	"github.com/Rycen7822/NeoWarp/platform/ipc"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
 
@@ -75,12 +76,59 @@ func (d *Daemon) closeFeedSupervisor() {
 	}
 }
 
-func (d *Daemon) onZeroClientsReleaseFeeds() {
+func (d *Daemon) trackFeedClientConn(ctx context.Context, clientID string) {
+	conn, ok := ipc.ConnFromContext(ctx)
+	if !ok || conn == nil {
+		return
+	}
+	clean := strings.TrimSpace(clientID)
+	if clean == "" {
+		return
+	}
+	d.feedConnMu.Lock()
+	if d.connFeedClients == nil {
+		d.connFeedClients = make(map[*ipc.Conn]map[string]struct{})
+	}
+	clients := d.connFeedClients[conn]
+	if clients == nil {
+		clients = make(map[string]struct{})
+		d.connFeedClients[conn] = clients
+	}
+	clients[clean] = struct{}{}
+	d.feedConnMu.Unlock()
+}
+
+func (d *Daemon) releaseFeedClientsForConn(conn *ipc.Conn) {
+	if conn == nil {
+		return
+	}
+	d.feedConnMu.Lock()
+	clients := d.connFeedClients[conn]
+	delete(d.connFeedClients, conn)
+	var toRelease []string
+	for cid := range clients {
+		stillTracked := false
+		for _, other := range d.connFeedClients {
+			if _, ok := other[cid]; ok {
+				stillTracked = true
+				break
+			}
+		}
+		if !stillTracked {
+			toRelease = append(toRelease, cid)
+		}
+	}
+	d.feedConnMu.Unlock()
+	if len(toRelease) == 0 {
+		return
+	}
 	sup := d.currentFeedSupervisor()
 	if sup == nil {
 		return
 	}
-	sup.ReleaseClient("desktop", true)
+	for _, cid := range toRelease {
+		sup.ReleaseClient(cid, false)
+	}
 }
 
 func (d *Daemon) releaseSessionFeeds(sessionID string) {
@@ -399,6 +447,7 @@ func (d *Daemon) handleFeedStart(ctx context.Context, raw json.RawMessage) (any,
 	}
 	clientID := firstNonEmptyStr(params.ClientID, "desktop")
 	ownerID := firstNonEmptyStr(params.OwnerID, params.SessionID, "manual")
+	d.trackFeedClientConn(ctx, clientID)
 	st, err := d.ensureFeedSupervisor().AcquireLease(ctx, clientID, feeds.LeaseOwner, ownerID, target)
 	if err != nil {
 		return nil, mapFeedError(err)
@@ -426,7 +475,10 @@ func (d *Daemon) handleFeedRestart(ctx context.Context, raw json.RawMessage) (an
 	if err := sup.StopFeed(target, params.SessionID); err != nil {
 		return nil, mapFeedError(err)
 	}
-	st, err := sup.AcquireLease(ctx, "desktop", feeds.LeaseOwner, firstNonEmptyStr(params.SessionID, "manual"), target)
+	clientID := firstNonEmptyStr(params.ClientID, "desktop")
+	ownerID := firstNonEmptyStr(params.OwnerID, params.SessionID, "manual")
+	d.trackFeedClientConn(ctx, clientID)
+	st, err := sup.AcquireLease(ctx, clientID, feeds.LeaseOwner, ownerID, target)
 	if err != nil {
 		return nil, mapFeedError(err)
 	}
@@ -446,9 +498,11 @@ func (d *Daemon) handleFeedLeaseAcquire(ctx context.Context, raw json.RawMessage
 	if strings.TrimSpace(params.FeedID) == "" {
 		return nil, invalidParamsErr(errors.New("feed_id is required"))
 	}
+	clientID := firstNonEmptyStr(params.ClientID, "desktop")
+	d.trackFeedClientConn(ctx, clientID)
 	st, err := d.ensureFeedSupervisor().AcquireLease(
 		ctx,
-		firstNonEmptyStr(params.ClientID, "desktop"),
+		clientID,
 		firstNonEmptyStr(params.LeaseKind, feeds.LeaseOwner),
 		firstNonEmptyStr(params.OwnerID, "desktop"),
 		params.FeedID,
@@ -459,7 +513,7 @@ func (d *Daemon) handleFeedLeaseAcquire(ctx context.Context, raw json.RawMessage
 	return st, nil
 }
 
-func (d *Daemon) handleFeedLeaseRelease(_ context.Context, raw json.RawMessage) (any, error) {
+func (d *Daemon) handleFeedLeaseRelease(ctx context.Context, raw json.RawMessage) (any, error) {
 	var params struct {
 		FeedID    string `json:"feed_id"`
 		ClientID  string `json:"client_id,omitempty"`
@@ -470,9 +524,11 @@ func (d *Daemon) handleFeedLeaseRelease(_ context.Context, raw json.RawMessage) 
 	if err := json.Unmarshal(raw, &params); err != nil {
 		return nil, invalidParamsErr(err)
 	}
+	clientID := firstNonEmptyStr(params.ClientID, "desktop")
+	d.trackFeedClientConn(ctx, clientID)
 	if sup := d.currentFeedSupervisor(); sup != nil {
 		sup.ReleaseLease(
-			firstNonEmptyStr(params.ClientID, "desktop"),
+			clientID,
 			firstNonEmptyStr(params.LeaseKind, feeds.LeaseOwner),
 			firstNonEmptyStr(params.OwnerID, "desktop"),
 			params.FeedID,

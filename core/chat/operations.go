@@ -41,6 +41,7 @@ type SessionSnapshot struct {
 	Session          chatjournal.Session  `json:"session"`
 	State            chatjournal.State    `json:"state"`
 	Busy             bool                 `json:"busy"`
+	Compacting       bool                 `json:"compacting,omitempty"`
 	ActiveTurnItemID string               `json:"active_turn_item_id,omitempty"`
 	PermissionMode   string               `json:"permission_mode,omitempty"`
 	Model            string               `json:"model,omitempty"`
@@ -444,6 +445,7 @@ func (s *Service) loadSessionSnapshot(ctx context.Context, sessionID string) (Se
 		Session:          sess,
 		State:            state,
 		Busy:             busy,
+		Compacting:       s.isLiveTurnCompacting(sessionID),
 		ActiveTurnItemID: activeTurn,
 		PermissionMode:   permMode,
 		Model:            model,

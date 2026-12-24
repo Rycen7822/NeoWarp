@@ -223,10 +223,13 @@ type HelloParams struct {
 }
 
 type HelloResult struct {
-	APIVersion      string `json:"apiVersion"`
-	Server          string `json:"server"`
-	PID             int    `json:"pid"`
-	MaxMessageBytes int    `json:"maxMessageBytes"`
+	APIVersion      string   `json:"apiVersion"`
+	Server          string   `json:"server"`
+	PID             int      `json:"pid"`
+	MaxMessageBytes int      `json:"maxMessageBytes"`
+	Version         string   `json:"version,omitempty"`
+	BinaryHash      string   `json:"binaryHash,omitempty"`
+	Features        []string `json:"features,omitempty"`
 }
 
 type CancelRequestParams struct {
@@ -234,10 +237,42 @@ type CancelRequestParams struct {
 }
 
 type DaemonStatusResult struct {
-	PID           int    `json:"pid"`
-	SchemaVersion int    `json:"schemaVersion"`
-	Draining      bool   `json:"draining"`
-	ActiveTasks   int    `json:"activeTasks"`
-	ActiveLeases  int    `json:"activeLeases"`
-	DataDir       string `json:"dataDir,omitempty"`
+	PID               int    `json:"pid"`
+	SchemaVersion     int    `json:"schemaVersion"`
+	Draining          bool   `json:"draining"`
+	ActiveTasks       int    `json:"activeTasks"`
+	ActiveLeases      int    `json:"activeLeases"`
+	DataDir           string `json:"dataDir,omitempty"`
+	Version           string `json:"version,omitempty"`
+	BinaryHash        string `json:"binaryHash,omitempty"`
+	ActiveChatTurns   int    `json:"activeChatTurns"`
+	ActiveSubagents   int    `json:"activeSubagents"`
+	ActiveOrchWorkers int    `json:"activeOrchWorkers"`
+	PendingPrompts    int    `json:"pendingPrompts"`
+	ActiveFeedWorkers int    `json:"activeFeedWorkers"`
+	ActiveFeedLeases  int    `json:"activeFeedLeases"`
+	AttachedClients   int    `json:"attachedClients"`
+}
+
+type DaemonDrainParams struct {
+	TimeoutMs int64  `json:"timeout_ms,omitempty"`
+	Mode      string `json:"mode,omitempty"`
+	Force     bool   `json:"force,omitempty"`
+	Wait      bool   `json:"wait,omitempty"`
+}
+
+type DaemonDrainResult struct {
+	DrainedCleanly     bool   `json:"drained_cleanly"`
+	ParkedTasks        int    `json:"parked_tasks,omitempty"`
+	WriterLockReleased bool   `json:"writer_lock_released"`
+	Busy               bool   `json:"busy,omitempty"`
+	ActiveChatTurns    int    `json:"active_chat_turns,omitempty"`
+	ActiveOrchWorkers  int    `json:"active_orch_workers,omitempty"`
+	PendingPrompts     int    `json:"pending_prompts,omitempty"`
+	Message            string `json:"message,omitempty"`
+}
+
+type ChatSubscribeParams struct {
+	SessionID           string `json:"session_id"`
+	IncludeLiveSnapshot bool   `json:"include_live_snapshot,omitempty"`
 }

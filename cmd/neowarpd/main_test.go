@@ -15,6 +15,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Rycen7822/NeoWarp/core/bots/home"
+	"github.com/Rycen7822/NeoWarp/core/chat/adapters"
+	"github.com/Rycen7822/NeoWarp/core/chat/catalog"
+	"github.com/Rycen7822/NeoWarp/core/feeds"
 	"github.com/Rycen7822/NeoWarp/platform/ipc"
 	"github.com/Rycen7822/NeoWarp/platform/redact"
 	"github.com/Rycen7822/NeoWarp/platform/store"
@@ -624,5 +628,242 @@ func TestProjectRemoveClosesWorkspaceChatSessions(t *testing.T) {
 	}
 	if claimStatus != "closed" || closedAt == "" {
 		t.Fatalf("project.remove must close workspace chat sessions: status=%q closed_at=%q", claimStatus, closedAt)
+	}
+}
+
+type daemonTestAdapter struct {
+	openFn func(context.Context, adapters.SessionConfig) (adapters.LiveSession, error)
+}
+
+func (a *daemonTestAdapter) Kind() string { return "codex" }
+func (a *daemonTestAdapter) Descriptor() rpcv1.AgentDescriptor {
+	return rpcv1.AgentDescriptor{AdapterID: "codex", Provider: "codex"}
+}
+func (a *daemonTestAdapter) ProbeModels(context.Context, catalog.Scope) (catalog.ProbeResult, error) {
+	return catalog.ProbeResult{}, nil
+}
+func (a *daemonTestAdapter) Open(ctx context.Context, cfg adapters.SessionConfig) (adapters.LiveSession, error) {
+	return a.openFn(ctx, cfg)
+}
+
+type daemonTestLiveSession struct {
+	id     string
+	sendFn func(context.Context, adapters.PromptRequest) error
+}
+
+func (s *daemonTestLiveSession) SessionID() string { return s.id }
+func (s *daemonTestLiveSession) Send(ctx context.Context, req adapters.PromptRequest) error {
+	if s.sendFn != nil {
+		return s.sendFn(ctx, req)
+	}
+	return nil
+}
+func (s *daemonTestLiveSession) Interrupt(context.Context) error                { return nil }
+func (s *daemonTestLiveSession) SetModel(context.Context, string, string) error { return nil }
+func (s *daemonTestLiveSession) SetPermissionMode(context.Context, adapters.PermissionMode) error {
+	return nil
+}
+func (s *daemonTestLiveSession) Close(context.Context) error { return nil }
+
+func TestDaemonHelloStatusActiveWorkDrainSafetyAndIdleGuard(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var onEvent func(adapters.SessionEvent)
+	turnReady := make(chan struct{}, 1)
+	d, err := newDaemonWithOptions(
+		ctx,
+		Config{Stdio: true, DataDir: t.TempDir(), IdleTimeout: 100 * time.Millisecond},
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+		cancel,
+		daemonOptions{
+			EnableLiveAdapters: true,
+			AdapterFactory: func(string) (adapters.Adapter, error) {
+				return &daemonTestAdapter{
+					openFn: func(_ context.Context, cfg adapters.SessionConfig) (adapters.LiveSession, error) {
+						onEvent = cfg.OnEvent
+						return &daemonTestLiveSession{
+							id: "busy-turn",
+							sendFn: func(_ context.Context, _ adapters.PromptRequest) error {
+								cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnStarted, TurnID: "t-busy-1"})
+								select {
+								case turnReady <- struct{}{}:
+								default:
+								}
+								return nil
+							},
+						}, nil
+					},
+				}, nil
+			},
+		},
+	)
+	if err != nil {
+		t.Fatalf("newDaemonWithOptions: %v", err)
+	}
+	defer d.Close()
+
+	cli := attachTestIPCClient(t, ctx, d, nil)
+	hello, err := cli.Hello(ctx, "desktop-v2", "1.0")
+	if err != nil {
+		t.Fatalf("Hello: %v", err)
+	}
+	if hello.Version != version || len(hello.BinaryHash) != 64 || len(hello.Features) == 0 {
+		t.Fatalf("unexpected hello metadata: %+v", hello)
+	}
+
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionCreate, map[string]any{
+		"id": "s-busy", "workspace_dir": t.TempDir(), "provider_kind": "codex",
+	}, nil); err != nil {
+		t.Fatalf("chat.session.create: %v", err)
+	}
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionSend, map[string]any{
+		"session_id": "s-busy", "message_id": "m-busy-1", "text": "hold turn",
+	}, nil); err != nil {
+		t.Fatalf("chat.session.send: %v", err)
+	}
+	<-turnReady
+
+	var st rpcv1.DaemonStatusResult
+	if err := cli.Call(ctx, rpcv1.MethodDaemonStatus, nil, &st); err != nil {
+		t.Fatalf("daemon.status: %v", err)
+	}
+	if st.Version != version || st.BinaryHash != hello.BinaryHash ||
+		st.ActiveChatTurns != 1 || st.ActiveTasks != 1 || st.AttachedClients != 1 {
+		t.Fatalf("unexpected busy daemon.status: %+v", st)
+	}
+
+	var drainBusy rpcv1.DaemonDrainResult
+	if err := cli.Call(ctx, rpcv1.MethodDaemonDrain, rpcv1.DaemonDrainParams{TimeoutMs: 500}, &drainBusy); err != nil {
+		t.Fatalf("non-force daemon.drain: %v", err)
+	}
+	if drainBusy.DrainedCleanly || !drainBusy.Busy || drainBusy.ActiveChatTurns != 1 || drainBusy.WriterLockReleased {
+		t.Fatalf("non-force drain must report busy without draining: %+v", drainBusy)
+	}
+	if d.draining.Load() || d.chatSvc == nil {
+		t.Fatal("non-force busy drain mutated draining state or closed chatSvc")
+	}
+
+	var drainWaitTimeout rpcv1.DaemonDrainResult
+	if err := cli.Call(ctx, rpcv1.MethodDaemonDrain, rpcv1.DaemonDrainParams{
+		TimeoutMs: 120,
+		Wait:      true,
+	}, &drainWaitTimeout); err != nil {
+		t.Fatalf("wait daemon.drain timeout: %v", err)
+	}
+	if drainWaitTimeout.DrainedCleanly || !drainWaitTimeout.Busy {
+		t.Fatalf("wait drain should time out busy, got %+v", drainWaitTimeout)
+	}
+
+	_ = cli.Close()
+	select {
+	case <-ctx.Done():
+		t.Fatal("daemon exited on idle timer while active chat turn was still running")
+	case <-time.After(260 * time.Millisecond):
+	}
+
+	cli2 := attachTestIPCClient(t, ctx, d, nil)
+	defer cli2.Close()
+
+	waitDrainDone := make(chan rpcv1.DaemonDrainResult, 1)
+	go func() {
+		var rep rpcv1.DaemonDrainResult
+		_ = cli2.Call(ctx, rpcv1.MethodDaemonDrain, rpcv1.DaemonDrainParams{
+			TimeoutMs: 2000,
+			Wait:      true,
+		}, &rep)
+		waitDrainDone <- rep
+	}()
+	time.Sleep(60 * time.Millisecond)
+	onEvent(adapters.SessionEvent{Kind: adapters.EventTurnCompleted, TurnID: "t-busy-1"})
+
+	select {
+	case rep := <-waitDrainDone:
+		if !rep.DrainedCleanly || rep.Busy || !rep.WriterLockReleased {
+			t.Fatalf("wait drain after turn completion failed: %+v", rep)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("wait drain did not complete after active turn finished")
+	}
+}
+
+func TestFeedConnScopedDisconnectLeaseCleanup(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	d, err := newDaemonWithOptions(
+		ctx,
+		Config{Stdio: true, DataDir: t.TempDir(), IdleTimeout: 0},
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+		cancel,
+		daemonOptions{},
+	)
+	if err != nil {
+		t.Fatalf("newDaemonWithOptions: %v", err)
+	}
+	defer d.Close()
+
+	sup := d.ensureFeedSupervisor()
+	spec := home.FeedSpec{
+		ID:         home.ScopedBoardKey("board-disc", "stat"),
+		Slug:       "stat",
+		Mode:       home.FeedModePull,
+		Command:    []string{"cmd", "/c", "echo", "{}"},
+		IntervalMS: 60000,
+	}
+	if _, err := sup.Register("bot-1", feeds.ScopeBoard, "board-disc", spec); err != nil {
+		t.Fatalf("Register feed: %v", err)
+	}
+
+	cli1 := attachTestIPCClient(t, ctx, d, nil)
+	cli2 := attachTestIPCClient(t, ctx, d, nil)
+
+	if err := cli1.Call(ctx, rpcv1.MethodFeedLeaseAcquire, map[string]any{
+		"feed_id": spec.ID, "client_id": "desktop-1-a1", "owner_id": "board-disc",
+	}, nil); err != nil {
+		t.Fatalf("cli1 feed.lease.acquire: %v", err)
+	}
+	if err := cli2.Call(ctx, rpcv1.MethodFeedLeaseAcquire, map[string]any{
+		"feed_id": spec.ID, "client_id": "desktop-2-b2", "owner_id": "board-disc",
+	}, nil); err != nil {
+		t.Fatalf("cli2 feed.lease.acquire: %v", err)
+	}
+
+	var st rpcv1.DaemonStatusResult
+	if err := cli2.Call(ctx, rpcv1.MethodDaemonStatus, nil, &st); err != nil {
+		t.Fatalf("daemon.status: %v", err)
+	}
+	if st.ActiveFeedLeases != 2 || st.ActiveFeedWorkers != 1 || st.AttachedClients != 2 {
+		t.Fatalf("unexpected feed stats with 2 clients: %+v", st)
+	}
+
+	_ = cli1.Close()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if err := cli2.Call(ctx, rpcv1.MethodDaemonStatus, nil, &st); err == nil && st.ActiveFeedLeases == 1 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if st.ActiveFeedLeases != 1 || st.ActiveFeedWorkers != 1 {
+		t.Fatalf("disconnecting cli1 must release only cli1 leases: %+v", st)
+	}
+
+	_ = cli2.Close()
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		_, l := sup.Stats()
+		if l == 0 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	w, l := sup.Stats()
+	if l != 0 || w != 1 {
+		t.Fatalf("after cli2 disconnect, expected leases=0 and worker=1 in grace window, got (w=%d, l=%d)", w, l)
+	}
+	fst, err := sup.Status(spec.ID)
+	if err != nil || fst.State != feeds.StateIdleGrace {
+		t.Fatalf("expected feed in idle_grace after disconnect, got (%+v, %v)", fst, err)
 	}
 }

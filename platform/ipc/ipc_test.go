@@ -1786,3 +1786,49 @@ func TestReverseRPCOverLocalTransport(t *testing.T) {
 		t.Fatal("Serve did not exit")
 	}
 }
+
+func TestHelloReturnsVersionBinaryHashAndFeatures(t *testing.T) {
+	features := []string{"hot-update-v1", "chat-live-snapshot"}
+	srv := NewServer(ServerConfig{
+		ServerName: "neowarpd",
+		Version:    "1.2.3",
+		BinaryHash: "deadbeef01234567",
+		Features:   features,
+	})
+	features[0] = "mutated"
+
+	srvSide, cliSide := newInMemoryStreamPair()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- srv.ServeConn(ctx, srvSide) }()
+
+	cli := NewClient(cliSide, ClientConfig{})
+	defer cli.Close()
+
+	hello, err := cli.Hello(ctx, "desktop", "1.2.3")
+	if err != nil {
+		t.Fatalf("Hello: %v", err)
+	}
+	if hello.Version != "1.2.3" || hello.BinaryHash != "deadbeef01234567" {
+		t.Fatalf("unexpected hello metadata: %+v", hello)
+	}
+	if len(hello.Features) != 2 || hello.Features[0] != "hot-update-v1" || hello.Features[1] != "chat-live-snapshot" {
+		t.Fatalf("unexpected features: %+v", hello.Features)
+	}
+	hello.Features[1] = "client-mutated"
+	hello2, err := cli.Hello(ctx, "desktop", "1.2.3")
+	if err != nil {
+		t.Fatalf("Hello 2: %v", err)
+	}
+	if hello2.Features[1] != "chat-live-snapshot" {
+		t.Fatalf("Hello exposed mutable features slice: %+v", hello2.Features)
+	}
+
+	_ = cli.Close()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("ServeConn did not exit")
+	}
+}

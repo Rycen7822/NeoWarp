@@ -294,11 +294,58 @@ func (d *Daemon) handleChatQueueResume(ctx context.Context, raw json.RawMessage)
 	})
 }
 
-func (d *Daemon) handleChatSubscribe(ctx context.Context, raw json.RawMessage) (any, error) {
-	sessionID, err := decodeSessionID(raw)
-	if err != nil {
-		return nil, err
+func (d *Daemon) trackChatSubForConn(conn *ipc.Conn, subTopic string, unsub func()) {
+	if conn == nil || subTopic == "" || unsub == nil {
+		return
 	}
+	d.chatSubMu.Lock()
+	if d.connChatSubs == nil {
+		d.connChatSubs = make(map[*ipc.Conn]map[string]func())
+	}
+	subs := d.connChatSubs[conn]
+	if subs == nil {
+		subs = make(map[string]func())
+		d.connChatSubs[conn] = subs
+	}
+	subs[subTopic] = unsub
+	d.chatSubMu.Unlock()
+}
+
+func (d *Daemon) untrackChatSubForConn(conn *ipc.Conn, subTopic string) {
+	if conn == nil || subTopic == "" {
+		return
+	}
+	d.chatSubMu.Lock()
+	if subs := d.connChatSubs[conn]; subs != nil {
+		delete(subs, subTopic)
+		if len(subs) == 0 {
+			delete(d.connChatSubs, conn)
+		}
+	}
+	d.chatSubMu.Unlock()
+}
+
+func (d *Daemon) releaseChatSubsForConn(conn *ipc.Conn) {
+	if conn == nil {
+		return
+	}
+	d.chatSubMu.Lock()
+	subs := d.connChatSubs[conn]
+	delete(d.connChatSubs, conn)
+	d.chatSubMu.Unlock()
+	for _, unsub := range subs {
+		if unsub != nil {
+			unsub()
+		}
+	}
+}
+
+func (d *Daemon) handleChatSubscribe(ctx context.Context, raw json.RawMessage) (any, error) {
+	var params rpcv1.ChatSubscribeParams
+	if err := json.Unmarshal(raw, &params); err != nil || strings.TrimSpace(params.SessionID) == "" {
+		return nil, invalidParamsErr(errors.New("session_id is required"))
+	}
+	sessionID := params.SessionID
 	return d.withChatService(ctx, func(svc *chat.Service) (any, error) {
 		state, err := svc.GetState(ctx, sessionID)
 		if err != nil {
@@ -323,17 +370,35 @@ func (d *Daemon) handleChatSubscribe(ctx context.Context, raw json.RawMessage) (
 			}
 			return nil, err
 		}
-		svc.SubscribeWire(sessionID, subTopic, func(event chatjournal.WireEvent) bool {
-			if d.server == nil || d.server.TopicSubscribers(subTopic) == 0 {
-				return false
-			}
-			_ = d.server.NotifyTopic(subTopic, rpcv1.MethodChatEvent, map[string]any{
-				"session_id": sessionID,
-				"event":      event,
+		var liveSnap *chatjournal.WireEvent
+		if params.IncludeLiveSnapshot {
+			unsub, snap := svc.SubscribeWireWithSnapshot(sessionID, subTopic, func(event chatjournal.WireEvent) {
+				if d.server == nil || d.server.TopicSubscribers(subTopic) == 0 {
+					return
+				}
+				_ = d.server.NotifyTopic(subTopic, rpcv1.MethodChatEvent, map[string]any{
+					"session_id": sessionID,
+					"event":      event,
+				})
 			})
-			return true
-		})
-		return map[string]any{
+			d.trackChatSubForConn(conn, subTopic, unsub)
+			liveSnap = snap
+		} else {
+			svc.SubscribeWire(sessionID, subTopic, func(event chatjournal.WireEvent) bool {
+				if d.server == nil || d.server.TopicSubscribers(subTopic) == 0 {
+					return false
+				}
+				_ = d.server.NotifyTopic(subTopic, rpcv1.MethodChatEvent, map[string]any{
+					"session_id": sessionID,
+					"event":      event,
+				})
+				return true
+			})
+			d.trackChatSubForConn(conn, subTopic, func() {
+				svc.UnsubscribeWire(sessionID, subTopic)
+			})
+		}
+		resp := map[string]any{
 			"ok":                 true,
 			"session_id":         sessionID,
 			"topic":              topic,
@@ -341,7 +406,11 @@ func (d *Daemon) handleChatSubscribe(ctx context.Context, raw json.RawMessage) (
 			"last_sequence":      state.LastSequence,
 			"text_append":        true,
 			"tool_output_append": true,
-		}, nil
+		}
+		if liveSnap != nil {
+			resp["live_snapshot"] = liveSnap
+		}
+		return resp, nil
 	})
 }
 
@@ -356,6 +425,7 @@ func (d *Daemon) handleChatUnsubscribe(ctx context.Context, raw json.RawMessage)
 	}
 	topic := chatTopic(sessionID)
 	subTopic := chatSubscriberTopic(sessionID, conn)
+	d.untrackChatSubForConn(conn, subTopic)
 	if err := d.server.UnsubscribeConn(ctx, topic); err != nil {
 		if errors.Is(err, ipc.ErrNoConnInContext) {
 			return nil, invalidParamsErr(err)

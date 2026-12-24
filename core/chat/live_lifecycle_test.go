@@ -3344,3 +3344,247 @@ func TestInitialPermissionNoAskDowngradeAndForceRefreshModels(t *testing.T) {
 		t.Fatalf("ListModels after ForceRefresh must hit cache: (%+v, %v) calls=%d", m3, err, probeCalls.Load())
 	}
 }
+
+func TestSubscribeWireWithSnapshotMidTurnAndActiveWorkStats(t *testing.T) {
+	ctx := context.Background()
+	db := openChatTestDB(t)
+	var onEvent func(adapters.SessionEvent)
+	var onInbound func(context.Context, adapters.InboundRequest) (adapters.InboundDecision, error)
+	turnReady := make(chan struct{}, 1)
+
+	svc, err := NewService(ServiceOptions{
+		DB:                 db,
+		AttachmentsDir:     filepath.Join(t.TempDir(), "att"),
+		EnableLiveAdapters: true,
+		AdapterFactory: func(string) (adapters.Adapter, error) {
+			return &coldOpenAdapter{
+				openFn: func(_ context.Context, cfg adapters.SessionConfig) (adapters.LiveSession, error) {
+					onEvent = cfg.OnEvent
+					onInbound = cfg.OnInboundRequest
+					return &syncInterruptRevertSession{
+						id: "snap-sess",
+						onSend: func(_ context.Context, _ adapters.PromptRequest) error {
+							cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnStarted, TurnID: "turn-snap-1"})
+							select {
+							case turnReady <- struct{}{}:
+							default:
+							}
+							return nil
+						},
+					}, nil
+				},
+			}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	t.Cleanup(svc.Close)
+
+	if _, err := svc.CreateSession(ctx, CreateSessionRequest{
+		ID: "s-snap", WorkspaceDir: t.TempDir(), ProviderKind: "codex",
+	}); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if _, err := svc.Send(ctx, SendRequest{SessionID: "s-snap", MessageID: "m-snap-1", Text: "work"}); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	<-turnReady
+
+	onEvent(adapters.SessionEvent{
+		Kind:     adapters.EventCommands,
+		Commands: []adapters.SlashCommand{{Name: "compact", Description: "Compact context"}},
+	})
+	onEvent(adapters.SessionEvent{
+		Kind: adapters.EventPlan,
+		Plan: []adapters.PlanStep{{Content: "Inspect state", Status: "in_progress"}},
+	})
+	onEvent(adapters.SessionEvent{
+		Kind:  adapters.EventUsage,
+		Usage: &adapters.TokenUsage{InputTokens: 100, OutputTokens: 50, TotalTokens: 150, ContextWindow: 1000},
+	})
+	onEvent(adapters.SessionEvent{
+		Kind:     adapters.EventToolStart,
+		TurnID:   "turn-snap-1",
+		ItemID:   "tool-sub-1",
+		ToolName: "subagent",
+		Delta:    "booting worker\n",
+	})
+	onEvent(adapters.SessionEvent{
+		Kind:              adapters.EventToolStart,
+		TurnID:            "turn-snap-1",
+		ItemID:            "tool-child-1",
+		ToolName:          "shell",
+		ProducerAgentID:   "sub-worker-1",
+		ProducerParentRef: "tool-sub-1",
+		Delta:             "running child cmd\n",
+	})
+	onEvent(adapters.SessionEvent{
+		Kind:              adapters.EventTextDelta,
+		TurnID:            "turn-snap-1",
+		ItemID:            "sub-asst-1",
+		ProducerAgentID:   "sub-worker-1",
+		ProducerParentRef: "tool-sub-1",
+		Delta:             "subagent partial ",
+	})
+	onEvent(adapters.SessionEvent{
+		Kind:   adapters.EventTextDelta,
+		TurnID: "turn-snap-1",
+		Delta:  "Hello ",
+	})
+	onEvent(adapters.SessionEvent{
+		Kind: adapters.EventCompactionStart,
+	})
+
+	promptDone := make(chan struct{})
+	go func() {
+		defer close(promptDone)
+		_, _ = onInbound(ctx, adapters.InboundRequest{
+			RequestID: "req-snap-1",
+			Kind:      "permission",
+			ToolName:  "bash",
+			Payload:   json.RawMessage(`{"toolName":"bash","command":"ls"}`),
+		})
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if ps, _ := svc.ListPrompts(ctx, "s-snap"); len(ps) == 1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	turns, subs, prompts := svc.ActiveWorkStats()
+	if turns != 1 || subs != 1 || prompts != 1 {
+		t.Fatalf("ActiveWorkStats mid-turn = (turns=%d, subs=%d, prompts=%d), want (1, 1, 1)", turns, subs, prompts)
+	}
+	sessSnap, err := svc.GetSession(ctx, "s-snap")
+	if err != nil || !sessSnap.Busy || !sessSnap.Compacting {
+		t.Fatalf("GetSession mid-turn = (busy=%v, compacting=%v, err=%v), want (true, true, nil)",
+			sessSnap.Busy, sessSnap.Compacting, err)
+	}
+
+	var evMu sync.Mutex
+	var received []chatjournal.WireEvent
+	unsub, liveSnap := svc.SubscribeWireWithSnapshot("s-snap", "v2-sub", func(ev chatjournal.WireEvent) {
+		evMu.Lock()
+		received = append(received, ev)
+		evMu.Unlock()
+	})
+	defer unsub()
+
+	if liveSnap == nil {
+		t.Fatal("SubscribeWireWithSnapshot returned nil snapshot during active turn")
+	}
+	if liveSnap.Type != chatjournal.WireEventSnapshot || !liveSnap.TurnRunning {
+		t.Fatalf("unexpected snapshot header: %+v", liveSnap)
+	}
+	if liveSnap.Compacting == nil || !*liveSnap.Compacting {
+		t.Fatalf("snapshot missing compacting=true: %+v", liveSnap.Compacting)
+	}
+	if liveSnap.ContextUsageJSON == "" || liveSnap.PlanJSON == "" || liveSnap.CommandsJSON == "" {
+		t.Fatalf("snapshot missing metadata: usage=%q plan=%q cmds=%q",
+			liveSnap.ContextUsageJSON, liveSnap.PlanJSON, liveSnap.CommandsJSON)
+	}
+
+	var mainAsstID string
+	sawSubTool := false
+	sawChildTool := false
+	sawSubText := false
+	for _, it := range liveSnap.Items {
+		switch {
+		case it.ItemID == "tool-sub-1" && it.Kind == chatjournal.ItemKindToolCall && it.OutputHead == "booting worker\n":
+			sawSubTool = true
+		case it.ItemID == "tool-child-1" && it.ProducerAgentID == "sub-worker-1" &&
+			it.ProducerParentRef == "tool-sub-1" && it.OutputHead == "running child cmd\n":
+			sawChildTool = true
+		case it.ItemID == "sub-asst-1" && it.ProducerAgentID == "sub-worker-1" && it.Text == "subagent partial ":
+			sawSubText = true
+		case it.Kind == chatjournal.ItemKindMessage && it.Role == "assistant" && it.ProducerAgentID == "" && it.Text == "Hello ":
+			mainAsstID = it.ItemID
+		}
+	}
+	if !sawSubTool || !sawChildTool || !sawSubText || mainAsstID == "" {
+		t.Fatalf("snapshot missing live items: subTool=%v childTool=%v subText=%v mainAsst=%q items=%+v",
+			sawSubTool, sawChildTool, sawSubText, mainAsstID, liveSnap.Items)
+	}
+
+	onEvent(adapters.SessionEvent{Kind: adapters.EventTextDelta, TurnID: "turn-snap-1", Delta: "world!"})
+	onEvent(adapters.SessionEvent{
+		Kind: adapters.EventToolUpdate, TurnID: "turn-snap-1", ItemID: "tool-sub-1",
+		ToolName: "subagent", Delta: "step 2\n",
+	})
+	svc.FlushStream("s-snap")
+	onEvent(adapters.SessionEvent{Kind: adapters.EventCompaction, Detail: "Compacted"})
+	onEvent(adapters.SessionEvent{
+		Kind: adapters.EventToolEnd, TurnID: "turn-snap-1", ItemID: "tool-child-1",
+		ToolName: "shell", ProducerAgentID: "sub-worker-1", ProducerParentRef: "tool-sub-1",
+	})
+	onEvent(adapters.SessionEvent{
+		Kind: adapters.EventToolEnd, TurnID: "turn-snap-1", ItemID: "tool-sub-1",
+		ToolName: "subagent",
+	})
+	onEvent(adapters.SessionEvent{Kind: adapters.EventTurnCompleted, TurnID: "turn-snap-1"})
+
+	ps, _ := svc.ListPrompts(ctx, "s-snap")
+	if len(ps) == 1 {
+		if _, err := svc.ResolvePrompt(ctx, PromptResolveRequest{
+			SessionID: "s-snap", PromptID: ps[0].PromptID, Decision: "allow", Scope: PromptScopeOnce,
+		}); err != nil {
+			t.Fatalf("ResolvePrompt: %v", err)
+		}
+	}
+	<-promptDone
+
+	evMu.Lock()
+	frames := append([]chatjournal.WireEvent(nil), received...)
+	evMu.Unlock()
+	if len(frames) < 2 || frames[0].Type != chatjournal.WireEventSnapshot {
+		t.Fatalf("expected snapshot as first frame followed by batches, got %d frames: %+v", len(frames), frames)
+	}
+
+	dec := chatjournal.NewTextAppendDecoder(chatjournal.TextAppendCaps{TextAppend: true, ToolOutputAppend: true})
+	var finalMainText string
+	var finalSubOut string
+	sawTextAppend := false
+	sawCompactingCleared := false
+	for i, fr := range frames {
+		for _, it := range fr.Items {
+			if it.ItemID == mainAsstID && it.TextAppend != nil {
+				sawTextAppend = true
+			}
+		}
+		decoded, derr := dec.Decode(fr)
+		if derr != nil {
+			t.Fatalf("frame %d Decode failed (%v): %+v", i, derr, fr)
+		}
+		if decoded.Compacting != nil && !*decoded.Compacting {
+			sawCompactingCleared = true
+		}
+		for _, it := range decoded.Items {
+			if it.ItemID == mainAsstID {
+				finalMainText = it.Text
+			}
+			if it.ItemID == "tool-sub-1" {
+				finalSubOut = it.OutputHead
+			}
+		}
+	}
+	if !sawTextAppend {
+		t.Fatal("expected incremental TextAppend delta after seeded snapshot")
+	}
+	if finalMainText != "Hello world!" {
+		t.Fatalf("reconstructed assistant text = %q, want %q", finalMainText, "Hello world!")
+	}
+	if finalSubOut != "booting worker\nstep 2\n" {
+		t.Fatalf("reconstructed tool output = %q, want %q", finalSubOut, "booting worker\nstep 2\n")
+	}
+	if !sawCompactingCleared {
+		t.Fatal("expected compacting=false wire event after compaction completion")
+	}
+
+	turns, subs, prompts = svc.ActiveWorkStats()
+	if turns != 0 || subs != 0 || prompts != 0 {
+		t.Fatalf("ActiveWorkStats after completion = (%d, %d, %d), want (0, 0, 0)", turns, subs, prompts)
+	}
+}

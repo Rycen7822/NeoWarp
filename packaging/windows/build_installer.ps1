@@ -32,11 +32,18 @@ param(
 
     [switch]$PortableZip,
 
+    [switch]$HotStage,
+
     [switch]$SkipCompile
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+
+$ps51UtilityModule = 'C:\Windows\System32\WindowsPowerShell\v1.0\Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psm1'
+if ($PSVersionTable.PSVersion.Major -le 5 -and (Test-Path -LiteralPath $ps51UtilityModule -PathType Leaf)) {
+    Import-Module $ps51UtilityModule -Force -ErrorAction Stop
+}
 
 function Assert-SafeVersion {
     param([string]$Value)
@@ -200,6 +207,53 @@ function Resolve-IsccExecutable {
         return $localTool
     }
     throw "ISCC.exe not found on PATH or at $localTool"
+}
+
+function Resolve-HotStageVersion {
+    param(
+        [string]$RequestedVersion,
+        [string]$TargetDir
+    )
+    if ([string]::IsNullOrWhiteSpace($TargetDir)) {
+        return $RequestedVersion
+    }
+    $runningVer = ''
+    $ptrPath = Join-Path $TargetDir 'current.json'
+    if (Test-Path -LiteralPath $ptrPath -PathType Leaf) {
+        try {
+            $ptrDoc = Get-Content -LiteralPath $ptrPath -Raw | ConvertFrom-Json
+            if ($null -ne $ptrDoc -and $null -ne $ptrDoc.version) {
+                $runningVer = [string]$ptrDoc.version
+            }
+        } catch {
+            $runningVer = ''
+        }
+    }
+    $versionsRoot = Join-Path $TargetDir 'versions'
+    $dstDir = Join-Path $versionsRoot $RequestedVersion
+    if (($RequestedVersion -ine $runningVer) -and -not (Test-Path -LiteralPath $dstDir)) {
+        return $RequestedVersion
+    }
+
+    $baseVer = $RequestedVersion
+    $plusIdx = $baseVer.IndexOf('+')
+    if ($plusIdx -gt 0) {
+        $baseVer = $baseVer.Substring(0, $plusIdx)
+    }
+    $stamp = [DateTime]::UtcNow.ToString('yyyyMMddHHmmss')
+    $candidate = "$baseVer+$stamp"
+    $suffix = 0
+    while (($candidate -ieq $runningVer) -or (Test-Path -LiteralPath (Join-Path $versionsRoot $candidate))) {
+        $suffix++
+        $candidate = "$baseVer+$stamp.$suffix"
+    }
+    Write-Host ("HotStage: target version '{0}' is active/existing; staging unique version '{1}'." -f `
+        $RequestedVersion, $candidate)
+    return $candidate
+}
+
+if ($HotStage -and -not [string]::IsNullOrWhiteSpace($PortableDir)) {
+    $Version = Resolve-HotStageVersion -RequestedVersion $Version -TargetDir $PortableDir
 }
 
 Assert-SafeVersion -Value $Version
@@ -423,30 +477,195 @@ function Write-PortableLauncherCmd {
     [System.IO.File]::WriteAllText($cmdPath, (($cmdLines -join "`r`n") + "`r`n"), $utf8NoBom)
 }
 
+function Sync-FileHotSafe {
+    param(
+        [string]$SourcePath,
+        [string]$DestPath
+    )
+    $srcHash = Get-LowerSha256 -FilePath $SourcePath
+    if (Test-Path -LiteralPath $DestPath -PathType Leaf) {
+        $dstHash = Get-LowerSha256 -FilePath $DestPath
+        if ($srcHash -eq $dstHash) {
+            return $false
+        }
+        $oldPath = $DestPath + '.old'
+        if (Test-Path -LiteralPath $oldPath -PathType Leaf) {
+            try {
+                Remove-Item -LiteralPath $oldPath -Force -ErrorAction Stop
+            } catch {
+                $oldPath = "{0}.old.{1}" -f $DestPath, $PID
+            }
+        }
+        Move-Item -LiteralPath $DestPath -Destination $oldPath -Force
+    }
+    Copy-Item -LiteralPath $SourcePath -Destination $DestPath -Force
+    return $true
+}
+
+function Assert-StagedVersionHashes {
+    param([string]$VersionDir)
+    $sumsFile = Join-Path $VersionDir 'SHA256SUMS.txt'
+    if (-not (Test-Path -LiteralPath $sumsFile -PathType Leaf)) {
+        throw "HotStage verification failed: missing SHA256SUMS.txt in $VersionDir"
+    }
+    $lines = [System.IO.File]::ReadAllLines($sumsFile)
+    $verified = 0
+    foreach ($rawLine in $lines) {
+        $line = $rawLine.Trim()
+        if ([string]::IsNullOrWhiteSpace($line) -or $line.StartsWith('#')) {
+            continue
+        }
+        if ($line -notmatch '^([0-9a-fA-F]{64})\s+\*?(.+)$') {
+            throw "HotStage verification failed: malformed SHA256SUMS.txt entry: $line"
+        }
+        $wantHash = $Matches[1].ToLowerInvariant()
+        $relPath = $Matches[2].Trim()
+        $fullPath = Join-Path $VersionDir ($relPath.Replace('/', '\'))
+        if (-not (Test-Path -LiteralPath $fullPath -PathType Leaf)) {
+            throw "HotStage verification failed: missing staged file $relPath"
+        }
+        $gotHash = Get-LowerSha256 -FilePath $fullPath
+        if ($gotHash -ne $wantHash) {
+            throw ("HotStage verification failed: hash mismatch for {0} (got {1}, want {2})" -f `
+                $relPath, $gotHash, $wantHash)
+        }
+        $verified++
+    }
+    if ($verified -eq 0) {
+        throw "HotStage verification failed: SHA256SUMS.txt contained zero entries"
+    }
+}
+
+function Sync-SystemSkillsSafe {
+    param(
+        [string]$DataDir,
+        [string]$SystemSkillsSrc,
+        [switch]$HotMode
+    )
+    $skillsRoot = Join-Path $DataDir 'skills'
+    $portableSysDir = Join-Path $skillsRoot '.system'
+    $srcMarkerPath = Join-Path $SystemSkillsSrc '.neowarp-system-skills.marker'
+    $dstMarkerPath = Join-Path $portableSysDir '.neowarp-system-skills.marker'
+
+    if ($HotMode -and (Test-Path -LiteralPath $srcMarkerPath -PathType Leaf) -and
+        (Test-Path -LiteralPath $dstMarkerPath -PathType Leaf)) {
+        $srcMarker = ([System.IO.File]::ReadAllText($srcMarkerPath)).Trim()
+        $dstMarker = ([System.IO.File]::ReadAllText($dstMarkerPath)).Trim()
+        if ($srcMarker -eq $dstMarker -and -not [string]::IsNullOrWhiteSpace($srcMarker)) {
+            Write-Host ("HotStage: system skills marker unchanged ({0}); skipping update." -f $srcMarker)
+            return
+        }
+    }
+
+    if (-not $HotMode) {
+        Remove-TreeSafe -Root $portableSysDir
+        New-Item -ItemType Directory -Path $portableSysDir -Force | Out-Null
+        Copy-Item -Path (Join-Path $SystemSkillsSrc '*') -Destination $portableSysDir -Recurse -Force
+        return
+    }
+
+    New-Item -ItemType Directory -Path $skillsRoot -Force | Out-Null
+    $tmpSysDir = Join-Path $skillsRoot ".system.tmp-$PID"
+    $bakSysDir = Join-Path $skillsRoot ".system.old-$PID"
+    Remove-TreeSafe -Root $tmpSysDir
+    Remove-TreeSafe -Root $bakSysDir
+    New-Item -ItemType Directory -Path $tmpSysDir -Force | Out-Null
+    try {
+        Copy-Item -Path (Join-Path $SystemSkillsSrc '*') -Destination $tmpSysDir -Recurse -Force
+        $hadExisting = Test-Path -LiteralPath $portableSysDir -PathType Container
+        if ($hadExisting) {
+            Move-Item -LiteralPath $portableSysDir -Destination $bakSysDir -Force
+        }
+        try {
+            Move-Item -LiteralPath $tmpSysDir -Destination $portableSysDir -Force
+        } catch {
+            if ($hadExisting -and (Test-Path -LiteralPath $bakSysDir -PathType Container) -and
+                -not (Test-Path -LiteralPath $portableSysDir)) {
+                Move-Item -LiteralPath $bakSysDir -Destination $portableSysDir -Force
+            }
+            throw
+        }
+        if (Test-Path -LiteralPath $bakSysDir -PathType Container) {
+            try {
+                Remove-TreeSafe -Root $bakSysDir
+            } catch {
+                Write-Host ("HotStage: deferred cleanup of {0} ({1})" -f $bakSysDir, $_.Exception.Message)
+            }
+        }
+    } finally {
+        if (Test-Path -LiteralPath $tmpSysDir) {
+            Remove-TreeSafe -Root $tmpSysDir
+        }
+    }
+}
+
 function Sync-PortableTarget {
     param(
         [string]$TargetDir,
         [string]$StageRoot,
         [string]$Ver,
-        [string]$SystemSkillsSrc
+        [string]$SystemSkillsSrc,
+        [switch]$HotMode
     )
     New-Item -ItemType Directory -Path $TargetDir -Force | Out-Null
     $resolvedTarget = (Resolve-Path -LiteralPath $TargetDir).ProviderPath
     $versionsRoot = Join-Path $resolvedTarget 'versions'
+    New-Item -ItemType Directory -Path $versionsRoot -Force | Out-Null
     $dstVerDir = Join-Path $versionsRoot $Ver
-    New-Item -ItemType Directory -Path $dstVerDir -Force | Out-Null
+    $targetShim = Join-Path $resolvedTarget 'neowarp.exe'
+    $dataDir = Join-Path $resolvedTarget 'data'
 
-    Copy-Item -LiteralPath (Join-Path $StageRoot 'neowarp.exe') -Destination (Join-Path $resolvedTarget 'neowarp.exe') -Force
+    if ($HotMode) {
+        if (Test-Path -LiteralPath $dstVerDir) {
+            throw "HotStage refuses to overwrite existing version directory: $dstVerDir"
+        }
+        $shimUpdated = Sync-FileHotSafe -SourcePath (Join-Path $StageRoot 'neowarp.exe') -DestPath $targetShim
+        if (-not $shimUpdated) {
+            Write-Host "HotStage: shim neowarp.exe SHA-256 unchanged; skipping replacement."
+        }
+        [void](Sync-FileHotSafe -SourcePath (Join-Path $StageRoot 'icon.ico') `
+            -DestPath (Join-Path $resolvedTarget 'icon.ico'))
+
+        $stageVerDir = Join-Path $versionsRoot ".stage-$Ver-$PID"
+        Remove-TreeSafe -Root $stageVerDir
+        New-Item -ItemType Directory -Path $stageVerDir -Force | Out-Null
+        try {
+            Copy-Item -Path (Join-Path $StageRoot "versions\$Ver\*") -Destination $stageVerDir -Recurse -Force
+            Assert-StagedVersionHashes -VersionDir $stageVerDir
+            Rename-Item -LiteralPath $stageVerDir -NewName $Ver
+        } catch {
+            if (Test-Path -LiteralPath $stageVerDir) {
+                Remove-TreeSafe -Root $stageVerDir
+            }
+            throw
+        }
+
+        Write-PortableLauncherCmd -TargetDir $resolvedTarget
+        Sync-SystemSkillsSafe -DataDir $dataDir -SystemSkillsSrc $SystemSkillsSrc -HotMode
+
+        $switchOut = (& $targetShim "--shim-switch-version=$Ver" --app-root $resolvedTarget | Out-String).Trim()
+        if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($switchOut)) {
+            throw "HotStage --shim-switch-version failed (exit=$LASTEXITCODE): $switchOut"
+        }
+        Write-Host "HotStage switched version: $switchOut"
+
+        $gcOut = (& $targetShim --shim-gc --app-root $resolvedTarget | Out-String).Trim()
+        if ($LASTEXITCODE -ne 0) {
+            throw "HotStage --shim-gc failed (exit=$LASTEXITCODE): $gcOut"
+        }
+        if (-not [string]::IsNullOrWhiteSpace($gcOut)) {
+            Write-Host "HotStage GC: $gcOut"
+        }
+        return $resolvedTarget
+    }
+
+    New-Item -ItemType Directory -Path $dstVerDir -Force | Out-Null
+    Copy-Item -LiteralPath (Join-Path $StageRoot 'neowarp.exe') -Destination $targetShim -Force
     Copy-Item -LiteralPath (Join-Path $StageRoot 'icon.ico') -Destination (Join-Path $resolvedTarget 'icon.ico') -Force
     Copy-Item -Path (Join-Path $StageRoot "versions\$Ver\*") -Destination $dstVerDir -Recurse -Force
     Copy-Item -LiteralPath (Join-Path $StageRoot 'current.json') -Destination (Join-Path $resolvedTarget 'current.json') -Force
     Write-PortableLauncherCmd -TargetDir $resolvedTarget
-
-    $dataDir = Join-Path $resolvedTarget 'data'
-    $portableSysDir = Join-Path $dataDir 'skills\.system'
-    Remove-TreeSafe -Root $portableSysDir
-    New-Item -ItemType Directory -Path $portableSysDir -Force | Out-Null
-    Copy-Item -Path (Join-Path $SystemSkillsSrc '*') -Destination $portableSysDir -Recurse -Force
+    Sync-SystemSkillsSafe -DataDir $dataDir -SystemSkillsSrc $SystemSkillsSrc
 
     if (Test-Path -LiteralPath $versionsRoot -PathType Container) {
         Get-ChildItem -LiteralPath $versionsRoot -Directory | Where-Object { $_.Name -ne $Ver } | ForEach-Object {
@@ -458,7 +677,7 @@ function Sync-PortableTarget {
 
 if (-not [string]::IsNullOrWhiteSpace($PortableDir)) {
     $deployedPortable = Sync-PortableTarget -TargetDir $PortableDir -StageRoot $resolvedStageDir `
-        -Ver $Version -SystemSkillsSrc $systemSkillsOutDir
+        -Ver $Version -SystemSkillsSrc $systemSkillsOutDir -HotMode:$HotStage
     if ($Arch -eq 'x64') {
         $prevDataDir = $env:NEOWARP_ADE_DATA_DIR
         try {

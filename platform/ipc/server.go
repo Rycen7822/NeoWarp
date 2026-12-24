@@ -66,6 +66,9 @@ const (
 
 type ServerConfig struct {
 	ServerName         string
+	Version            string
+	BinaryHash         string
+	Features           []string
 	MaxMessageBytes    int
 	MaxConcurrentCalls int
 	DefaultCallTimeout time.Duration
@@ -99,6 +102,9 @@ func (c ServerConfig) withDefaults() ServerConfig {
 	}
 	if c.WriteTimeout <= 0 {
 		c.WriteTimeout = defaultWriteTimeout
+	}
+	if len(c.Features) > 0 {
+		c.Features = append([]string(nil), c.Features...)
 	}
 	if c.Logger == nil {
 		c.Logger = slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -869,11 +875,18 @@ func (s *Server) handleHello(_ context.Context, raw json.RawMessage) (any, error
 			Message: fmt.Sprintf("unsupported apiVersion %q, want %q", params.APIVersion, rpcv1.APIVersion),
 		}
 	}
+	var features []string
+	if len(s.cfg.Features) > 0 {
+		features = append([]string(nil), s.cfg.Features...)
+	}
 	return rpcv1.HelloResult{
 		APIVersion:      rpcv1.APIVersion,
 		Server:          s.cfg.ServerName,
 		PID:             os.Getpid(),
 		MaxMessageBytes: s.cfg.MaxMessageBytes,
+		Version:         s.cfg.Version,
+		BinaryHash:      s.cfg.BinaryHash,
+		Features:        features,
 	}, nil
 }
 
