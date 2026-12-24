@@ -2870,6 +2870,12 @@ func TestBotSessionLaunchEnvAndBoardOwnerLockRPC(t *testing.T) {
 	if cfg.Env["NEOWARP_SESSION_ID"] != sessA.SessionID || cfg.Env["NEOWARP_SESSION_DIR"] == "" || cfg.Env["TMPDIR"] == "" {
 		t.Fatalf("expected session isolation env vars, got %+v", cfg.Env)
 	}
+	if cfg.Env["NEOWARP_OPENUI_SKILL_DIR"] == "" || len(cfg.SkillDirs) == 0 {
+		t.Fatalf("expected built-in OpenUI skill dir passed to bot session, env=%+v skillDirs=%v", cfg.Env, cfg.SkillDirs)
+	}
+	if !strings.Contains(cfg.Instructions, cfg.Env["NEOWARP_OPENUI_SKILL_DIR"]) {
+		t.Fatalf("expected resolved OpenUI skill dir %q in bot instructions", cfg.Env["NEOWARP_OPENUI_SKILL_DIR"])
+	}
 
 	var pinned boardGetResult
 	if err := cli.Call(ctx, rpcv1.MethodBoardPin, map[string]any{

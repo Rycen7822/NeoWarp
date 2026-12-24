@@ -998,6 +998,7 @@ func (s *Service) openOrGetLiveSession(
 	accountHome := strings.TrimSpace(in.Session.AccountHome)
 	var instructions string
 	var launchEnv map[string]string
+	var skillDirs []string
 	ensureCWD := false
 	if s.opts.ResolveSessionLaunch != nil {
 		ov := s.opts.ResolveSessionLaunch(ctx, in.Session, wantProvider)
@@ -1016,6 +1017,9 @@ func (s *Service) openOrGetLiveSession(
 		}
 		if len(ov.Env) > 0 {
 			launchEnv = ov.Env
+		}
+		if len(ov.SkillDirs) > 0 {
+			skillDirs = append([]string(nil), ov.SkillDirs...)
 		}
 	}
 	if wslDistro != "" && cwd != "" && !strings.HasPrefix(cwd, "/") && cwd != "~" && !strings.HasPrefix(cwd, "~/") {
@@ -1052,6 +1056,7 @@ func (s *Service) openOrGetLiveSession(
 		WSLDistro:      wslDistro,
 		Env:            env,
 		Instructions:   instructions,
+		SkillDirs:      skillDirs,
 		SessionID:      savedPID,
 		AccountHome:    accountHome,
 		PermissionMode: initialPerm,

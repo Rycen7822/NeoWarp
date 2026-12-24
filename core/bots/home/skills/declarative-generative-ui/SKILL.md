@@ -36,7 +36,7 @@ Read **only** the specific reference file needed for your current task:
 | Interactive `Diagram`/`FlowGraph`, all 10 SVG primitives, SVG geometry/pitfall rules & MyGo support matrix, LaTeX `Math` | `references/diagrams_svg_math.md` |
 | Layout, overlays (`Modal`/`Popover`), controls, forms, BI widgets, `Table`/`EditableTable`, `SourceNote` | `references/widgets_forms_tables.md` |
 | All 60 pure standard-library `@Functions` (List, Math, Text, Date, Analytics) | `references/functions.md` |
-| Live read-only `Query(...)` telemetry (`stream.parse`, `process.stats`, `http.get_local`) & Warehouse/Canvas/Board CLI + `MergePatch` | `references/live_and_surfaces.md` |
+| Live read-only `Query(...)` telemetry (`stream.parse`, `process.stats`, `http.get_local`, Managed RPC `feed.read` protocol/limits/WSL/freeze) & Warehouse/Canvas/Board/Feed CLI + `MergePatch` | `references/live_and_surfaces.md` |
 
 ## Minimal Working Example
 

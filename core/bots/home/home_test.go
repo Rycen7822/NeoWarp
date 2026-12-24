@@ -140,6 +140,9 @@ func TestPreambleOrderFenceCodexEscapeAndAntigravityRule(t *testing.T) {
 		"neowarpd canvas undo <id>",
 		"neowarpd board pin --canvas <id>",
 		"neowarpd board patch <id>",
+		"neowarpd feed attach --canvas <id> --id <slug> -- <cmd...>",
+		"neowarpd feed read <id>",
+		"neowarpd feed list --all",
 	} {
 		if !strings.Contains(toolsSection, want) {
 			t.Fatalf("preamble Tools section missing %q", want)
@@ -875,6 +878,17 @@ func TestOpenUIGuideConciseReferenceHandbookAndWriteHome(t *testing.T) {
 		"board patch <id>",
 		"MergePatch",
 		"stmtName = null",
+		"feed.read",
+		"feed.ready",
+		"feed.poll",
+		"feed.shutdown",
+		"512 KiB",
+		"--memory-mb",
+		"--script-dir",
+		"b:<board_id>:<slug>",
+		"feed-bundles",
+		"activation: \"visible\"",
+		"m.status == \"running\"",
 	} {
 		if !strings.Contains(combined, want) {
 			t.Fatalf("OpenUI skill docs missing %q", want)

@@ -10,7 +10,7 @@ const (
 	// MemoryIndexLineCap bounds how many lines of MEMORY.md load into the preamble.
 	MemoryIndexLineCap = 200
 	// RulesVersion identifies the current NeoWarp bot tools/rules preamble revision.
-	RulesVersion = "v3"
+	RulesVersion = "v4"
 	// QuietMarker is the silent-turn sentinel token.
 	QuietMarker = "NO_REPLY"
 )
@@ -23,6 +23,7 @@ type PreambleInput struct {
 	WorkingDir        string
 	SessionID         string
 	SessionDir        string
+	SystemSkillRoot   string
 	IsolatedWorkspace bool
 	Soul              string
 	Memory            string
@@ -145,7 +146,7 @@ func BuildPreamble(in PreambleInput) string {
 		"## SOUL.md\n\n" + soul,
 		BotNameLine(in.Name),
 		"## MEMORY.md\n\n" + QuotedMemory(in.Agent, in.Memory, MemoryIndexLineCap),
-		buildRulesSection(cli, in.Agent, in.IsolatedWorkspace),
+		buildRulesSection(cli, in.Agent, in.IsolatedWorkspace, in.SystemSkillRoot),
 	}
 	return strings.Join(sections, "\n\n")
 }
@@ -155,7 +156,7 @@ func RulesBlock(cli, agent string) string {
 	if strings.TrimSpace(cli) == "" {
 		cli = "$NEOWARP_BOT_CLI"
 	}
-	return buildToolsSection(cli) + "\n\n" + buildRulesSection(cli, agent, false)
+	return buildToolsSection(cli) + "\n\n" + buildRulesSection(cli, agent, false, "")
 }
 
 func buildToolsSection(cli string) string {
@@ -181,11 +182,16 @@ func buildToolsSection(cli string) string {
 				"`%s canvas undo <id>`, `%s board pin --canvas <id>`, `%s board patch <id>`.",
 			cli, cli, cli, cli, cli,
 		),
+		fmt.Sprintf(
+			"- Manage zero-port RPC/pull data feeds for Canvas & Board (`feed.read`, auto-frozen on pin): "+
+				"`%s feed attach --canvas <id> --id <slug> -- <cmd...>`, `%s feed read <id>`, `%s feed list --all`.",
+			cli, cli, cli,
+		),
 	}
 	return strings.Join(lines, "\n")
 }
 
-func buildRulesSection(cli, agent string, isolatedWorkspace bool) string {
+func buildRulesSection(cli, agent string, isolatedWorkspace bool, systemSkillRoot string) string {
 	homeRule := "- Your home holds notes and skills (`skills/<name>/SKILL.md`), never cloned repositories or git worktrees."
 	if isolatedWorkspace {
 		homeRule = "- Keep project files, scripts, and outputs inside your working directory; " +
@@ -211,5 +217,19 @@ func buildRulesSection(cli, agent string, isolatedWorkspace bool) string {
 		)
 	}
 	lines = append(lines, "", OpenUIGuide())
+	if root := strings.TrimSpace(systemSkillRoot); root != "" {
+		sep := "/"
+		if strings.Contains(root, `\`) && !strings.HasPrefix(root, "/") {
+			sep = `\`
+		}
+		trimmed := strings.TrimRight(root, `/\`)
+		lines = append(
+			lines,
+			fmt.Sprintf(
+				"Resolved `%s` skill directory for this session: `%s` (entry: `%s%sSKILL.md`, live/feed spec: `%s%sreferences%slive_and_surfaces.md`).",
+				OpenUISkillName, trimmed, trimmed, sep, trimmed, sep, sep,
+			),
+		)
+	}
 	return strings.Join(lines, "\n")
 }

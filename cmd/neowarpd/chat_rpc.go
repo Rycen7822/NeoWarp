@@ -754,6 +754,11 @@ func (d *Daemon) resolveBotSessionLaunch(
 	sessionDir, sessionTmp := bots.EnsureSessionScratchDir(
 		bot.envID, cwd, sessID, bots.RuntimeEnvDiscoveryOptions{},
 	)
+	dataDir, _ := d.surfaceDataDir()
+	if dataDir != "" {
+		_, _ = bothome.InstallSystemSkills(dataDir)
+	}
+	skillDirs, openUISkillDir := resolveBotSkillDirs(dataDir, folder, wslDistro, isWSL)
 	instructions := bothome.BuildPreamble(bothome.PreambleInput{
 		BotID:             bot.id,
 		Name:              bot.name,
@@ -762,6 +767,7 @@ func (d *Daemon) resolveBotSessionLaunch(
 		WorkingDir:        cwd,
 		SessionID:         sessID,
 		SessionDir:        sessionDir,
+		SystemSkillRoot:   openUISkillDir,
 		IsolatedWorkspace: isolatedWorkspace,
 		Soul:              soulText,
 		Memory:            memText,
@@ -770,6 +776,9 @@ func (d *Daemon) resolveBotSessionLaunch(
 		"NEOWARP_BOT_CLI":    cliForBot,
 		"NEOWARP_BOT_ID":     bot.id,
 		"NEOWARP_SESSION_ID": sessID,
+	}
+	if openUISkillDir != "" {
+		env["NEOWARP_OPENUI_SKILL_DIR"] = openUISkillDir
 	}
 	if sessionDir != "" {
 		env["NEOWARP_SESSION_DIR"] = sessionDir
@@ -815,7 +824,57 @@ func (d *Daemon) resolveBotSessionLaunch(
 		AccountHome:  accountHome,
 		Instructions: instructions,
 		Env:          env,
+		SkillDirs:    skillDirs,
 	}
+}
+
+func resolveBotSkillDirs(dataDir, botFolder, wslDistro string, isWSL bool) ([]string, string) {
+	seen := make(map[string]struct{})
+	var rawDirs []string
+	addDir := func(dir string) {
+		clean := strings.TrimSpace(dir)
+		if clean == "" {
+			return
+		}
+		name := filepath.Base(clean)
+		if _, dup := seen[name]; dup {
+			return
+		}
+		seen[name] = struct{}{}
+		rawDirs = append(rawDirs, clean)
+	}
+	if botFolder != "" {
+		if own, err := bothome.BotOwnSkillFolders(botFolder); err == nil {
+			for _, dir := range own {
+				addDir(dir)
+			}
+		}
+	}
+	var sysDirs []string
+	if dataDir != "" {
+		sysDirs, _ = bothome.SystemSkillFolders(dataDir)
+	}
+	if len(sysDirs) == 0 && botFolder != "" {
+		sysDirs, _ = bothome.SystemSkillFolders(botFolder)
+	}
+	for _, dir := range sysDirs {
+		addDir(dir)
+	}
+	out := make([]string, 0, len(rawDirs))
+	openUISkillDir := ""
+	for _, dir := range rawDirs {
+		resolved := dir
+		if isWSL {
+			if wslPath, ok := bots.ConvertWindowsPathToWSL(wslDistro, dir); ok {
+				resolved = wslPath
+			}
+		}
+		out = append(out, resolved)
+		if filepath.Base(dir) == bothome.OpenUISkillName && openUISkillDir == "" {
+			openUISkillDir = resolved
+		}
+	}
+	return out, openUISkillDir
 }
 
 func (d *Daemon) resolveBotAGUICredentials(ctx context.Context, bot botLaunchRow) (endpoint, authHeader, authToken string) {

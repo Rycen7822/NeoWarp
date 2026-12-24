@@ -37,36 +37,150 @@ Workflow: inspect 5–20 sample lines of the user's log or terminal output first
 - `terminal.list`: args `{}` -> `{panes: [{pane_id, title, cwd, running, active}]}`.
 - `feed.read`: args `{id: "<feed-id>", metrics?: []string}` -> reads NeoWarp-managed zero-port stdio JSON-RPC (`mode: "rpc"`) or one-shot pull (`mode: "pull"`) collectors supervised by `neowarpd` with automatic lifecycle cleanup (Canvas feeds are ephemeral and stop when closed; Pinned Board feeds freeze scripts into immutable bundles and auto-hibernate when collapsed).
 
-#### Managed RPC Feed Workflow (Zero-Port, Session-Isolated)
+### 1.3 Managed RPC Feeds (`feed.read` & `$NEOWARP_BOT_CLI feed`)
 
-1. Write custom collector scripts inside `$NEOWARP_SESSION_DIR` (never collide with sibling sessions in the same bot) using minimal stdio NDJSON JSON-RPC 2.0 (no HTTP server, no port):
+Use Managed RPC Feeds whenever a Canvas or Board needs custom Python/Node/Go data aggregation (combining logs, SSH/GPU probes, JSON files, or APIs) instead of spawning detached background HTTP servers.
+
+#### Protocol & Hard Limits (`mode: "rpc"` vs `mode: "pull"`)
+
+- **Transport (`mode: "rpc"`)**: line-delimited NDJSON JSON-RPC 2.0 over `stdin`/`stdout` (one JSON object per `\n`-terminated line; write all diagnostic logs to `stderr`, last 64 lines captured). Never bind TCP/HTTP ports or spawn detached daemons (`nohup`/double-fork).
+- **Startup handshake**: emit `{"jsonrpc":"2.0","method":"feed.ready","params":{"protocol":1}}` on `stdout` as soon as initial state is ready. Supervisor waits up to **`3s`** for `feed.ready` (or first `feed.push`) before issuing the first `feed.poll`.
+- **Poll request**: `{"jsonrpc":"2.0","id":<n>,"method":"feed.poll","params":{"since_seq":<uint64>}}`
+  - **Hard poll timeout**: **`2s`** per poll. Any slow I/O (SSH, HTTP, `nvidia-smi`, large directory scans) MUST run in **in-process daemon threads** (`threading.Thread(..., daemon=True)`) that refresh an in-memory snapshot; `feed.poll` must immediately return the cached snapshot (`<100ms`).
+  - **Max single frame size**: **`512 KiB`** (`524288` bytes; keep serialized JSON lines under ~500 KiB).
+  - **Response**: `{"jsonrpc":"2.0","id":<n>,"result":{"seq":<uint64>,"status":"live","data":{...},"metrics":{...}}}` (both `data` and `metrics` are optional; see mapping rules below).
+  - **Optional push**: workers may also proactively send `{"jsonrpc":"2.0","method":"feed.push","params":{"seq":<uint64>,"status":"live","data":{...},"metrics":{...}}}`.
+- **Shutdown**: handle `{"jsonrpc":"2.0","id":0,"method":"feed.shutdown","params":{}}` by replying `{"jsonrpc":"2.0","id":0,"result":{"ok":true}}` and exiting with code `0` within **`200ms`** (also exit cleanly on `stdin` EOF / `BrokenPipeError`). After `200ms`, NeoWarp forcibly terminates the entire process tree via OS Job Object / process group.
+- **One-shot mode (`mode: "pull"`)**: runs the command every `interval_ms` with the same **`2s`** timeout and **`512 KiB`** output cap; prints a single JSON object (last non-empty stdout line) as either `{status, metrics, data}` or a plain JSON object (copied to both `metrics` and `data`).
+
+#### `feed.read` Snapshot Shape & OpenUI Binding
+
+```openui
+m = Query("feed.read", {id: "s:<session>:<slug>"}, {status: "stopped", data: {}, latest: {}, labels: [], columns: {}}, 3)
+is_live = m.status == "running" || m.status == "live"
+```
+
+`feed.read` returns:
+
+```json
+{
+  "feed_id": "b:<board_id>:<slug>",
+  "seq": 12,
+  "status": "running",
+  "data": { "...": "verbatim result.data from feed.poll" },
+  "metrics": { "gpu_util": 98 },
+  "latest": { "gpu_util": 98 },
+  "labels": ["03:37:59"],
+  "columns": { "gpu_util": [98] },
+  "updated_at": "03:37:59",
+  "error": ""
+}
+```
+
+- **`m.data.*`**: receives `result.data` verbatim (supports arbitrarily nested objects/arrays for KPIs, tables, logs, tabs).
+- **`m.metrics` / `m.latest`**: receives `result.metrics`; if `result.metrics` is omitted and `result.data` is a JSON object, Supervisor copies `result.data` into `metrics` and `latest`. Optional `metrics: ["k1", "k2"]` in `Query("feed.read", ...)` filters returned `metrics`/`latest`/`columns` keys.
+- **Auto time-series (`m.labels` & `m.columns.<key>`)**: Supervisor appends `"HH:MM:SS"` to `labels` and records **top-level numeric keys** of `metrics` (or top-level numeric keys of `data` when `metrics` is omitted) into `columns.<key>` (ring buffer up to **`240`** points). Nested numbers such as `data.hw.gpu` are NOT auto-extracted into `m.columns` unless also emitted as top-level numeric keys in `metrics` or `data`.
+- **`m.status` lifecycle values**: `"running"` | `"starting"` | `"stopped"` | `"idle_grace"` | `"wsl_stopped"` | `"error"`. **Pitfall**: for a healthy managed feed, top-level `m.status` is **`"running"`** (NOT `"live"` like `http.get_local`). Always check `m.status == "running"` (or `m.status == "running" || m.status == "live"`) for live status badges.
+
+#### Resource Quotas & Supervisor Defaults
+
+| Setting / Limit | Default | Hard Cap / Range | Notes |
+|---|---|---|---|
+| `--interval-ms` | `2000` | `250..300000` | Poll interval in milliseconds |
+| `--memory-mb` | `128` | `<= 512` | Job Object memory cap; raise to `256`–`512` for heavier Python scripts |
+| `--cpu-pct` | `10` | `<= 25` | Hard CPU percentage cap |
+| Active child processes | `8` | `16` max | Per-worker Job Object limit; avoid deep subprocess fan-out |
+| Active workers (global) | `4` | `8` max | LRU evicts ephemeral Canvas workers first; active Boards stay alive |
+| Idle grace period | `15s` Canvas / `60s` Board | — | Enters `idle_grace` when last lease releases, then terminates tree |
+| Frozen Board bundle | `<= 1 MiB` / file | `<= 16 MiB`, `<= 256` files | Skips `__pycache__`, `tmp`, `.git`, `node_modules`, `.venv` |
+
+#### Collector Template (Background Precompute + Instant `feed.poll`)
+
+Write scripts inside `$NEOWARP_SESSION_DIR` (e.g. `$NEOWARP_SESSION_DIR/my-feed/collector.py`) so sibling sessions never collide:
 
 ```python
-import json, sys, time
-print(json.dumps({"jsonrpc": "2.0", "method": "feed.ready", "params": {"protocol": 1}}), flush=True)
+import json, os, sys, threading
+
+_STOP = threading.Event()
+_LOCK = threading.Lock()
+_LATEST = {"data": {}, "metrics": {}}
+
+def _collect_once() -> tuple[dict, dict]:
+    # Put SSH / HTTP / nvidia-smi / log scans here (never block feed.poll)
+    return {"summary": "ok"}, {"gpu_util": 85.0}
+
+def _bg_loop() -> None:
+    while not _STOP.is_set():
+        try:
+            data, metrics = _collect_once()
+            with _LOCK:
+                _LATEST["data"], _LATEST["metrics"] = data, metrics
+        except Exception as exc:
+            sys.stderr.write(f"[collect] {exc}\n"); sys.stderr.flush()
+        _STOP.wait(2.5)
+
+def _emit(obj: dict) -> None:
+    sys.stdout.write(json.dumps(obj, ensure_ascii=False, separators=(",", ":")) + "\n")
+    sys.stdout.flush()
+
+data, metrics = _collect_once()
+with _LOCK:
+    _LATEST["data"], _LATEST["metrics"] = data, metrics
+_emit({"jsonrpc": "2.0", "method": "feed.ready", "params": {"protocol": 1}})
+threading.Thread(target=_bg_loop, daemon=True).start()
+
 seq = 0
-for line in sys.stdin:
+for raw in sys.stdin:
+    line = raw.strip()
+    if not line:
+        continue
     req = json.loads(line)
-    if req.get("method") == "feed.shutdown":
-        print(json.dumps({"jsonrpc": "2.0", "id": req.get("id"), "result": {"ok": True}}), flush=True)
-        break
-    if req.get("method") == "feed.poll":
+    method, rid = req.get("method"), req.get("id")
+    if method == "feed.shutdown":
+        _STOP.set()
+        _emit({"jsonrpc": "2.0", "id": rid, "result": {"ok": True}})
+        os._exit(0)
+    if method == "feed.poll":
         seq += 1
-        print(json.dumps({"jsonrpc": "2.0", "id": req.get("id"), "result": {"seq": seq, "status": "live", "metrics": {"loss": 0.12}}}), flush=True)
+        with _LOCK:
+            snap = {"seq": seq, "status": "live", "data": _LATEST["data"], "metrics": _LATEST["metrics"]}
+        _emit({"jsonrpc": "2.0", "id": rid, "result": snap})
+_STOP.set()
+os._exit(0)
 ```
 
-2. Attach to your session Canvas, optionally consume another session's feed read-only, and pin to Board (which automatically clones & freezes scripts into an immutable content-addressed bundle):
+#### `$NEOWARP_BOT_CLI feed` Commands & WSL2 Execution Rules
 
 ```sh
-$NEOWARP_BOT_CLI feed attach --canvas mon --id mon --mode rpc --interval-ms 2000 -- python3 "$NEOWARP_SESSION_DIR/monitor.py"
-$NEOWARP_BOT_CLI feed list --all
-$NEOWARP_BOT_CLI feed consume --canvas compare --from s:<other-session>:mon
-$NEOWARP_BOT_CLI board pin --canvas compare
+# Attach to Canvas (returns scoped ID s:<session-token>:<slug>; --start=true by default)
+$NEOWARP_BOT_CLI feed attach --canvas mon --id mon --mode rpc \
+  --env wsl:Ubuntu-24.04 --script-dir "$NEOWARP_SESSION_DIR/my-feed" \
+  --interval-ms 3000 --memory-mb 256 --cpu-pct 20 \
+  -- /usr/bin/python3 -B "$NEOWARP_SESSION_DIR/my-feed/collector.py"
+
+# Inspect, test, borrow read-only, or remove
+$NEOWARP_BOT_CLI feed list [--all]
+$NEOWARP_BOT_CLI feed status <feed-id>
+$NEOWARP_BOT_CLI feed read <feed-id>
+$NEOWARP_BOT_CLI feed start <feed-id> | stop <feed-id> | restart <feed-id>
+$NEOWARP_BOT_CLI feed consume --canvas compare --from s:<other-session>:<slug>
+$NEOWARP_BOT_CLI feed detach --canvas mon --id mon
 ```
 
-3. Pinned Boards live in the shared right sidebar; only the owning session may `board patch` them (always pass `--expected-rev <n>`). Other sessions can read them or clone into a new Canvas/Board.
+- **All `feed attach` flags**: `--canvas <id>`, `--id <slug>`, `--mode rpc|pull`, `--env <env-id>` (e.g. `local` or `wsl:<Distro>`), `--working-dir <dir>`, `--script-dir <dir>`, `--runtime-env <rt>`, `--interval-ms <n>`, `--memory-mb <n>`, `--cpu-pct <n>`, `--start=true|false`, `-- <command...>`.
+- **WSL2 execution caveat**: `neowarpd` launches WSL workers via `wsl.exe -d <Distro> [--cd <working_dir>] --exec <command...>` (**non-login shell** — `.bashrc`/`.zshrc`/conda PATH are NOT sourced). Always specify the absolute interpreter path (e.g. `/usr/bin/python3 -B` or `/home/<user>/miniconda3/envs/<env>/bin/python -B`). Worker env is sealed (only `NEOWARP_FEED_ID` and `NEOWARP_SESSION_ID` are injected; host env vars do not auto-forward via `WSLENV`). Stopped WSL distros are never woken (`status: "wsl_stopped"`).
 
-### 1.3 Live Monitoring Copy-Paste Recipes
+#### `board pin` Freeze, ID Rewriting & Lease Lifecycle
+
+- **Immutable Bundle Freeze**: `$NEOWARP_BOT_CLI board pin --canvas <canvas-id> [--board <existing-board-id>] [--title <t>]` snapshots `--script-dir` (or `--working-dir` if unset) into content-addressed `<dataDir>/feed-bundles/<sha256>/`, rewrites `command`/`script_dir`/`working_dir` paths (converting Windows paths to `/mnt/<drive>/...` for WSL2), and automatically rewrites `feed.read` IDs in `openui_source` from `s:<session>:<slug>` or `<slug>` to **`b:<board_id>:<slug>`**. Unpinned Boards GC unreferenced bundles automatically.
+- **Ownership & CAS**: pinned Boards live in the shared right sidebar; only the owning session may `board patch` (always pass `--expected-rev <n>`) or overwrite via `board pin --board <id>`. Legacy Boards without an owner can be updated or claimed via `$NEOWARP_BOT_CLI board claim <board-id>`.
+- **Visible-Lease Activation (`activation: "visible"`)**: `feed.read` on an RPC feed **only reads cached snapshots and never auto-starts the worker**. Canvas feeds start on `feed attach --start=true`; pinned Board feeds start automatically when the Board card is visible in Desktop (including across NeoWarp restarts when the right Board sidebar is open) and hibernate when collapsed/hidden.
+- **Standard 3-Step Verification (no custom Go probes needed)**:
+  1. Pipe `{"jsonrpc":"2.0","id":1,"method":"feed.poll","params":{"since_seq":0}}` + `feed.shutdown` into your script locally; verify `feed.ready`, `<2s` reply, `<500 KiB` frame, and exit code `0`.
+  2. Attach to Canvas and check `$NEOWARP_BOT_CLI feed read <s-feed-id>` (for a newly pinned Board while its card is hidden, temporarily run `feed start <b-feed-id>` -> `feed read <b-feed-id>` -> `feed stop <b-feed-id>` so no manual lease blocks auto-hibernation).
+  3. Apply UI via `canvas patch` / `board pin` — NeoWarp's daemon already runs fail-closed OpenUI parsing and `root` validation on every write.
+
+### 1.4 Live Monitoring Copy-Paste Recipes
 
 PyTorch / HuggingFace training log (`format: "regex"`, alerts, progress, tail):
 

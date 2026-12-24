@@ -38,6 +38,7 @@ type SessionLaunchOverrides struct {
 	AccountHome  string
 	Instructions string
 	Env          map[string]string
+	SkillDirs    []string
 }
 
 type ModelProbeOverrides struct {
