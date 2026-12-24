@@ -233,6 +233,8 @@ func (sh *Shell) syncBoardFeedLeasesAsync(board bothome.BoardRecord, visible boo
 			if visible {
 				if st, err := sh.wb.ade.FeedLeaseAcquire(ctx, boardID, f.ID); err == nil && st != "" {
 					sh.updateFeedState(f.ID, st)
+				} else if err != nil && strings.Contains(strings.ToLower(err.Error()), "wsl distro is not running") {
+					sh.updateFeedState(f.ID, "wsl_stopped")
 				}
 			} else {
 				if sh.IsClosingForHotSwap() {

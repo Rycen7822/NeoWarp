@@ -667,8 +667,19 @@ func (s *Supervisor) runWorkerLoop(ctx context.Context, specHash string, spec bo
 	s.mu.Unlock()
 	s.broadcastState(specHash, StateRunning, "", nil)
 
-	if frame, perr := rpc.Poll(ctx, 0); perr == nil {
-		s.onWorkerFrame(specHash, frame)
+	readyWait := time.NewTimer(3 * time.Second)
+	select {
+	case <-rpc.Ready():
+	case <-rpc.Done():
+	case <-ctx.Done():
+	case <-readyWait.C:
+	}
+	readyWait.Stop()
+
+	if ctx.Err() == nil {
+		if frame, perr := rpc.Poll(ctx, 0); perr == nil {
+			s.onWorkerFrame(specHash, frame)
+		}
 	}
 
 	ticker := time.NewTicker(interval)

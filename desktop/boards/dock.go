@@ -988,17 +988,23 @@ func renderBoardCardSlot(
 	})
 
 	if props.OnBoardVisibleChange != nil {
-		ui.Watch(
-			func() bool { return hostPaused.Get() },
-			func(paused, _ bool) {
-				if rec, ok := lookupBoard(boardsSig.Peek()); ok && len(rec.Feeds) > 0 {
-					props.OnBoardVisibleChange(rec, !paused)
-				}
-			},
-		)
-		ui.OnCleanup(func() {
+		visibleActive := false
+		ui.Effect(func() {
+			visible := !hostPaused.Get()
+			if visible == visibleActive {
+				return
+			}
+			visibleActive = visible
 			if rec, ok := lookupBoard(boardsSig.Peek()); ok && len(rec.Feeds) > 0 {
-				props.OnBoardVisibleChange(rec, false)
+				props.OnBoardVisibleChange(rec, visible)
+			}
+		})
+		ui.OnCleanup(func() {
+			if visibleActive {
+				visibleActive = false
+				if rec, ok := lookupBoard(boardsSig.Peek()); ok && len(rec.Feeds) > 0 {
+					props.OnBoardVisibleChange(rec, false)
+				}
 			}
 		})
 	}

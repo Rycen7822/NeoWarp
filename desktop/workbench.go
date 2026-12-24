@@ -2478,6 +2478,12 @@ func (sh *Shell) refreshBoardsAndWarehouseOnConnect(client *ipc.Client) {
 		defer cancel()
 		if list, err := rpcCli.ListBoards(ctx); err == nil {
 			sh.postBoardsSnapshotUI(list, boardSeq, deactGen)
+			sh.postUI(func() {
+				if !sh.closed.Load() && sh.boardDockState != nil &&
+					!sh.livestreamSuspended.Load() && sh.surfaceDeactGen.Load() == deactGen {
+					sh.boardDockState.ReacquireVisibleFeedLeases()
+				}
+			})
 		}
 		if tpls, err := rpcCli.ListWarehouse(ctx, "", "", ""); err == nil {
 			sh.postWarehouseSnapshotUI(tpls, whSeq, deactGen)

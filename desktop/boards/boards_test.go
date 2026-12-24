@@ -746,6 +746,9 @@ func TestBoardFeedStatusAndVisibilityLease(t *testing.T) {
 	defer tt.Close()
 	tt.Frame()
 
+	if !slices.Equal(visEvents, []bool{true}) {
+		t.Fatalf("expected initial visible mount to acquire feed lease [true], got %v", visEvents)
+	}
 	if !tt.HasText("运行中") {
 		t.Fatalf("expected running feed pill in zh-CN, texts=%v", tt.Texts())
 	}
@@ -759,8 +762,13 @@ func TestBoardFeedStatusAndVisibilityLease(t *testing.T) {
 
 	openSig.Set(false)
 	tt.Frame()
-	if len(visEvents) == 0 || visEvents[len(visEvents)-1] != false {
-		t.Fatalf("expected visibility false when dock closed, got %v", visEvents)
+	if !slices.Equal(visEvents, []bool{true, false}) {
+		t.Fatalf("expected visibility [true false] when dock closed, got %v", visEvents)
+	}
+	openSig.Set(true)
+	tt.Frame()
+	if !slices.Equal(visEvents, []bool{true, false, true}) {
+		t.Fatalf("expected visibility [true false true] when dock reopened, got %v", visEvents)
 	}
 	assertBoardsReactiveClean(t, tt)
 }

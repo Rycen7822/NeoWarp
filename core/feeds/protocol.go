@@ -206,6 +206,10 @@ func (w *stdioRPCWorker) Done() <-chan struct{} {
 	return w.doneCh
 }
 
+func (w *stdioRPCWorker) Ready() <-chan struct{} {
+	return w.readyCh
+}
+
 func (w *stdioRPCWorker) LastStderr() string {
 	w.stderrMu.Lock()
 	defer w.stderrMu.Unlock()
