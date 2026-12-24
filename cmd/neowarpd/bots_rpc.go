@@ -543,6 +543,7 @@ func (d *Daemon) closeBotSessionRuntime(ctx context.Context, sessionID string) {
 	if d.mcpSrv != nil {
 		d.mcpSrv.RevokeSession(sessionID)
 	}
+	d.releaseSessionFeeds(sessionID)
 	d.clearBotSessionSecrets(sessionID)
 }
 

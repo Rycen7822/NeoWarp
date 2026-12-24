@@ -1,0 +1,234 @@
+package feeds
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	bothome "github.com/Rycen7822/NeoWarp/core/bots/home"
+)
+
+func TestHelperFeedWorkerProcess(t *testing.T) {
+	mode := os.Getenv("NEOWARP_TEST_FEED_HELPER")
+	if mode == "" {
+		return
+	}
+	if mode == "pull" {
+		fmt.Println(`{"status":"live","metrics":{"loss":0.25,"step":4}}`)
+		os.Exit(0)
+	}
+	tag := os.Getenv("NEOWARP_TEST_FEED_TAG")
+	sc := bufio.NewScanner(os.Stdin)
+	w := bufio.NewWriter(os.Stdout)
+	_, _ = fmt.Fprintf(w, "{\"jsonrpc\":\"2.0\",\"method\":\"feed.ready\",\"params\":{\"protocol\":1}}\n")
+	_, _ = fmt.Fprintf(
+		w,
+		"{\"jsonrpc\":\"2.0\",\"method\":\"feed.push\",\"params\":{\"seq\":1,\"status\":\"live\",\"metrics\":{\"loss\":0.5,\"tag\":%q}}}\n",
+		tag,
+	)
+	_ = w.Flush()
+
+	seq := 1
+	for sc.Scan() {
+		var req struct {
+			ID     int64  `json:"id"`
+			Method string `json:"method"`
+		}
+		if json.Unmarshal(sc.Bytes(), &req) != nil {
+			continue
+		}
+		switch req.Method {
+		case "feed.poll":
+			seq++
+			_, _ = fmt.Fprintf(
+				w,
+				"{\"jsonrpc\":\"2.0\",\"id\":%d,\"result\":{\"seq\":%d,\"status\":\"live\",\"metrics\":{\"loss\":0.2,\"tag\":%q}}}\n",
+				req.ID, seq, tag,
+			)
+			_ = w.Flush()
+		case "feed.shutdown":
+			_, _ = fmt.Fprintf(w, "{\"jsonrpc\":\"2.0\",\"id\":%d,\"result\":{\"ok\":true}}\n", req.ID)
+			_ = w.Flush()
+			os.Exit(0)
+		}
+	}
+	os.Exit(0)
+}
+
+func TestBundleStoreSnapshotDedupRewriteAndGC(t *testing.T) {
+	root := t.TempDir()
+	srcDir := filepath.Join(root, "sess-a")
+	_ = os.MkdirAll(filepath.Join(srcDir, "__pycache__"), 0o755)
+	_ = os.WriteFile(filepath.Join(srcDir, "helper.py"), []byte("V=1\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(srcDir, "monitor.py"), []byte("import helper\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(srcDir, "__pycache__", "skip.pyc"), []byte("x"), 0o644)
+
+	store := NewBundleStore(filepath.Join(root, "data"))
+	h1, b1, r1, err := store.SnapshotPath(srcDir)
+	if err != nil || r1 || h1 == "" {
+		t.Fatalf("first snapshot = (%q, %q, %v, %v)", h1, b1, r1, err)
+	}
+	h2, b2, r2, err := store.SnapshotPath(srcDir)
+	if err != nil || !r2 || h1 != h2 || b1 != b2 {
+		t.Fatalf("dedup snapshot = (%q, %q, %v, %v)", h2, b2, r2, err)
+	}
+	if _, err := os.Stat(filepath.Join(b1, "__pycache__")); !os.IsNotExist(err) {
+		t.Fatal("__pycache__ must be excluded from bundle")
+	}
+
+	_ = os.RemoveAll(srcDir)
+	if _, err := os.Stat(filepath.Join(b1, "helper.py")); err != nil {
+		t.Fatalf("bundle helper.py missing after source deletion: %v", err)
+	}
+	cmd := RewriteCommandForBundle([]string{"python3", filepath.Join(srcDir, "monitor.py")}, srcDir, b1, false)
+	if cmd[1] != filepath.Join(b1, "monitor.py") {
+		t.Fatalf("RewriteCommandForBundle = %+v", cmd)
+	}
+	rewritten := RewriteOpenUIFeedID(`m = Query("feed.read", {id: "s:a:mon"}, {}, 2)`, "s:a:mon", "b:board-1:mon")
+	if !strings.Contains(rewritten, `id: "b:board-1:mon"`) {
+		t.Fatalf("RewriteOpenUIFeedID = %s", rewritten)
+	}
+
+	n, err := store.GC(map[string]struct{}{})
+	if err != nil || n != 1 {
+		t.Fatalf("GC = (%d, %v), want (1, nil)", n, err)
+	}
+}
+
+func TestSupervisorRPCWorkerConsumerIsolationAndPull(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sup := NewSupervisor(SupervisorOptions{
+		DataDir:     t.TempDir(),
+		CanvasGrace: 50 * time.Millisecond,
+		BoardGrace:  50 * time.Millisecond,
+	})
+	defer sup.Close()
+
+	evCh := make(chan Event, 16)
+	unsub := sup.Subscribe(func(ev Event) {
+		select {
+		case evCh <- ev:
+		default:
+		}
+	})
+	defer unsub()
+
+	specA := bothome.FeedSpec{
+		ID:             bothome.ScopedSessionKey("sess-a", "mon"),
+		Slug:           "mon",
+		OwnerSessionID: "sess-a",
+		Mode:           bothome.FeedModeRPC,
+		Command:        []string{exe, "-test.run=^TestHelperFeedWorkerProcess$"},
+		IntervalMS:     5000,
+		EnvVars:        map[string]string{"NEOWARP_TEST_FEED_HELPER": "rpc", "NEOWARP_TEST_FEED_TAG": "A"},
+	}
+	if _, err := sup.Register("bot-1", ScopeCanvas, "c1", specA); err != nil {
+		t.Fatalf("Register A: %v", err)
+	}
+	ctx := context.Background()
+	if _, err := sup.AcquireLease(ctx, "desktop", LeaseOwner, "sess-a", specA.ID); err != nil {
+		t.Fatalf("AcquireLease owner A: %v", err)
+	}
+	if _, err := sup.AcquireLease(ctx, "desktop", LeaseConsumer, "sess-b", specA.ID); err != nil {
+		t.Fatalf("AcquireLease consumer B: %v", err)
+	}
+	if sup.ActiveWorkerCount() != 1 {
+		t.Fatalf("expected 1 shared worker, got %d", sup.ActiveWorkerCount())
+	}
+
+	deadline := time.After(3 * time.Second)
+	gotSnap := false
+	for !gotSnap {
+		select {
+		case ev := <-evCh:
+			if ev.Type == "snapshot" && ev.FeedID == specA.ID && ev.Snapshot != nil && ev.Snapshot.Seq >= 1 {
+				gotSnap = true
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for RPC feed snapshot")
+		}
+	}
+
+	if err := sup.StopFeed(specA.ID, "sess-c"); !errors.Is(err, ErrFeedAccessDenied) {
+		t.Fatalf("unrelated session StopFeed expected ErrFeedAccessDenied, got %v", err)
+	}
+	if err := sup.StopFeed(specA.ID, "sess-b"); err != nil {
+		t.Fatalf("consumer sess-b StopFeed should release only its own lease, got %v", err)
+	}
+	if sup.ActiveWorkerCount() != 1 {
+		t.Fatalf("owner worker must stay alive after consumer detach, active=%d", sup.ActiveWorkerCount())
+	}
+
+	sup.ReleaseSession("sess-a")
+	if sup.ActiveWorkerCount() != 0 {
+		t.Fatalf("expected 0 active workers after owner session release, got %d", sup.ActiveWorkerCount())
+	}
+
+	pullSpec := bothome.FeedSpec{
+		ID:             bothome.ScopedSessionKey("sess-a", "oneshot"),
+		Slug:           "oneshot",
+		OwnerSessionID: "sess-a",
+		Mode:           bothome.FeedModePull,
+		Command:        []string{exe, "-test.run=^TestHelperFeedWorkerProcess$"},
+		EnvVars:        map[string]string{"NEOWARP_TEST_FEED_HELPER": "pull"},
+	}
+	if _, err := sup.Register("bot-1", ScopeCanvas, "c2", pullSpec); err != nil {
+		t.Fatalf("Register pull: %v", err)
+	}
+	snap, err := sup.Read(ctx, pullSpec.ID, nil)
+	if err != nil || snap.Metrics["loss"] != 0.25 {
+		t.Fatalf("pull Read = (%+v, %v)", snap, err)
+	}
+}
+
+func TestSupervisorConcurrentLeasesAndCoW(t *testing.T) {
+	sup := NewSupervisor(SupervisorOptions{
+		DataDir:          t.TempDir(),
+		MaxActiveWorkers: 4,
+		CanvasGrace:      20 * time.Millisecond,
+		BoardGrace:       40 * time.Millisecond,
+		IsWSLDistroAlive: func(_ context.Context, _ string) bool { return false },
+	})
+	defer sup.Close()
+
+	spec := bothome.FeedSpec{
+		ID:             bothome.ScopedSessionKey("sess-a", "wslmon"),
+		Slug:           "wslmon",
+		OwnerSessionID: "sess-a",
+		Mode:           bothome.FeedModeRPC,
+		EnvID:          "wsl:StoppedDistro",
+		Command:        []string{"python3", "mon.py"},
+	}
+	if _, err := sup.Register("bot-1", ScopeCanvas, "c1", spec); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	done := make(chan struct{}, 8)
+	for i := range 8 {
+		go func(idx int) {
+			defer func() { done <- struct{}{} }()
+			owner := fmt.Sprintf("sess-%d", idx)
+			for range 20 {
+				_, _ = sup.AcquireLease(context.Background(), "desktop", LeaseConsumer, owner, spec.ID)
+				_ = sup.List("bot-1", owner, true)
+				sup.ReleaseLease("desktop", LeaseConsumer, owner, spec.ID, true)
+			}
+		}(i)
+	}
+	for range 8 {
+		<-done
+	}
+	sup.ReleaseClient("desktop", true)
+	if sup.ActiveWorkerCount() != 0 {
+		t.Fatalf("expected 0 active workers after release, got %d", sup.ActiveWorkerCount())
+	}
+}

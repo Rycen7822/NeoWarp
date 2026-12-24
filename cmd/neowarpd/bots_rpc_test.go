@@ -2917,3 +2917,133 @@ func TestBotSessionLaunchEnvAndBoardOwnerLockRPC(t *testing.T) {
 	}, nil)
 	assertRPCErrorCode(t, err, rpcv1.CodeCapabilityDenied)
 }
+
+func TestFeedAttachConsumePinCloneAndUnpinGCRPC(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	dataDir := t.TempDir()
+	d, err := newDaemonWithOptions(
+		ctx,
+		Config{Stdio: true, DataDir: dataDir, IdleTimeout: 0},
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+		cancel,
+		daemonOptions{},
+	)
+	if err != nil {
+		t.Fatalf("newDaemonWithOptions: %v", err)
+	}
+	defer d.Close()
+
+	cli := attachTestIPCClient(t, ctx, d, nil)
+
+	var bot rpcv1.BotRecord
+	if err := cli.Call(ctx, rpcv1.MethodBotCreate, rpcv1.BotCreateParams{
+		Slug: "feed-bot", Name: "FeedBot", Agent: "pi",
+	}, &bot); err != nil {
+		t.Fatalf("bot.create: %v", err)
+	}
+	var sessA, sessB rpcv1.BotSessionRecord
+	if err := cli.Call(ctx, rpcv1.MethodBotSessionCreate, rpcv1.BotSessionCreateParams{
+		BotID: bot.ID, ChatID: "fa", Title: "A",
+	}, &sessA); err != nil {
+		t.Fatalf("session A: %v", err)
+	}
+	if err := cli.Call(ctx, rpcv1.MethodBotSessionCreate, rpcv1.BotSessionCreateParams{
+		BotID: bot.ID, ChatID: "fb", Title: "B",
+	}, &sessB); err != nil {
+		t.Fatalf("session B: %v", err)
+	}
+
+	scriptDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(scriptDir, "helper.py"), []byte("VAL=42\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	scriptPath := filepath.Join(scriptDir, "mon.py")
+	if err := os.WriteFile(scriptPath, []byte("import helper\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var canvasA canvasGetResult
+	if err := cli.Call(ctx, rpcv1.MethodCanvasCreate, map[string]any{
+		"id":            "mon",
+		"bot_id":        bot.ID,
+		"session_id":    sessA.SessionID,
+		"title":         "Monitor A",
+		"openui_source": `m = Query("feed.read", {id: "mon"}, {}, 2)` + "\n" + `root = Text("A")`,
+	}, &canvasA); err != nil {
+		t.Fatalf("canvas A create: %v", err)
+	}
+
+	var attached struct {
+		Feed home.FeedSpec `json:"feed"`
+	}
+	startFalse := false
+	if err := cli.Call(ctx, rpcv1.MethodFeedAttach, map[string]any{
+		"id":         "mon",
+		"canvas_id":  canvasA.ID,
+		"bot_id":     bot.ID,
+		"session_id": sessA.SessionID,
+		"mode":       "pull",
+		"script_dir": scriptDir,
+		"command":    []string{"python3", scriptPath},
+		"start":      &startFalse,
+	}, &attached); err != nil {
+		t.Fatalf("feed.attach: %v", err)
+	}
+
+	var canvasB canvasGetResult
+	if err := cli.Call(ctx, rpcv1.MethodCanvasCreate, map[string]any{
+		"id":            "mon",
+		"bot_id":        bot.ID,
+		"session_id":    sessB.SessionID,
+		"title":         "Monitor B",
+		"openui_source": `m = Query("feed.read", {id: "` + attached.Feed.ID + `"}, {}, 2)` + "\n" + `root = Text("B")`,
+	}, &canvasB); err != nil {
+		t.Fatalf("canvas B create: %v", err)
+	}
+	if canvasB.ID == canvasA.ID {
+		t.Fatalf("expected isolated canvas ID for session B, both got %q", canvasA.ID)
+	}
+
+	if err := cli.Call(ctx, rpcv1.MethodFeedConsume, map[string]any{
+		"canvas_id":  canvasB.ID,
+		"from_feed":  attached.Feed.ID,
+		"bot_id":     bot.ID,
+		"session_id": sessB.SessionID,
+	}, nil); err != nil {
+		t.Fatalf("feed.consume: %v", err)
+	}
+
+	var pinned boardGetResult
+	if err := cli.Call(ctx, rpcv1.MethodBoardPin, map[string]any{
+		"bot_id":     bot.ID,
+		"session_id": sessB.SessionID,
+		"canvas_id":  canvasB.ID,
+		"title":      "Cloned Board",
+	}, &pinned); err != nil {
+		t.Fatalf("board.pin(cross-session clone): %v", err)
+	}
+	if len(pinned.Feeds) != 1 || pinned.Feeds[0].BundleHash == "" || pinned.Feeds[0].ClonedFrom != attached.Feed.ID {
+		t.Fatalf("expected cloned frozen feed on board, got %+v", pinned.Feeds)
+	}
+	if !strings.Contains(pinned.OpenUISource, `id: "`+pinned.Feeds[0].ID+`"`) {
+		t.Fatalf("expected board OpenUISource rewritten to %q, got %s", pinned.Feeds[0].ID, pinned.OpenUISource)
+	}
+
+	_ = os.RemoveAll(scriptDir)
+	bundleDir := filepath.Join(dataDir, "feed-bundles", pinned.Feeds[0].BundleHash)
+	if _, err := os.Stat(filepath.Join(bundleDir, "helper.py")); err != nil {
+		t.Fatalf("frozen bundle missing helper.py after source delete: %v", err)
+	}
+
+	if err := cli.Call(ctx, rpcv1.MethodBoardUnpin, map[string]any{
+		"id":         pinned.ID,
+		"session_id": sessB.SessionID,
+	}, nil); err != nil {
+		t.Fatalf("board.unpin: %v", err)
+	}
+	if _, err := os.Stat(bundleDir); !os.IsNotExist(err) {
+		t.Fatalf("expected unreferenced bundle dir %s to be GC'd", bundleDir)
+	}
+}

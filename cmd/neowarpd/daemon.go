@@ -24,6 +24,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/core/chat/catalog"
 	"github.com/Rycen7822/NeoWarp/core/chat/checkpoints"
 	"github.com/Rycen7822/NeoWarp/core/controlspec"
+	"github.com/Rycen7822/NeoWarp/core/feeds"
 	"github.com/Rycen7822/NeoWarp/core/mcpserver"
 	"github.com/Rycen7822/NeoWarp/core/projects"
 	"github.com/Rycen7822/NeoWarp/core/scheduler/policy"
@@ -110,6 +111,8 @@ type Daemon struct {
 	chatSvc           *chat.Service
 	botsSvc           *botsservice.Service
 	projectsSvc       *projects.Service
+	feedSup           *feeds.Supervisor
+	feedUnsub         func()
 	botsSuspended     atomic.Bool
 	keepAlive         atomic.Bool
 	autoApproveUI     atomic.Bool
@@ -271,6 +274,9 @@ func newDaemonWithOptions(
 				n = 0
 			}
 			d.attachedClients.Store(int64(n))
+			if n == 0 {
+				d.onZeroClientsReleaseFeeds()
+			}
 			d.refreshIdleTimer()
 		},
 	})
@@ -340,6 +346,7 @@ func (d *Daemon) closeLazyServices() {
 	if botsSvc != nil {
 		botsSvc.Close()
 	}
+	d.closeFeedSupervisor()
 }
 
 func (d *Daemon) policyEngine() *policy.Engine {
@@ -400,6 +407,7 @@ func (d *Daemon) registerMethods() {
 	d.registerBotsMethods()
 	d.registerProjectsMethods()
 	d.registerControlMethods()
+	d.registerFeedMethods()
 }
 
 func (d *Daemon) handleDaemonStatus(ctx context.Context, _ json.RawMessage) (any, error) {

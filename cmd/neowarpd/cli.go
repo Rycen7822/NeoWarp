@@ -74,7 +74,7 @@ func isControlPlaneSubcommand(args []string) bool {
 		}
 		switch arg {
 		case "bot", "worker", "orchestration", "file",
-			"warehouse", "canvas", "board",
+			"warehouse", "canvas", "board", "feed",
 			"terminal", "tab", "view", "ui", "workspace", "chat", "approval",
 			"agent-context", "skills", "daemon":
 			return true
@@ -525,6 +525,8 @@ func buildControlPlaneCall(
 		return buildCanvasCall(args[0], args[1:], target, stderr)
 	case "board":
 		return buildBoardCall(args[0], args[1:], target, stderr)
+	case "feed":
+		return buildFeedCall(args[0], args[1:], target, stderr)
 	case "terminal", "tab", "view", "ui", "workspace", "chat", "approval", "daemon":
 		return buildControlSpecCall(append([]string{domainCmd}, args...), target, stderr)
 	default:
@@ -2010,5 +2012,126 @@ func buildBoardCall(sub string, args []string, target *cliTargetConfig, stderr i
 		return rpcv1.MethodBoardUnpin, map[string]any{"id": id, "session_id": sessID}, nil
 	default:
 		return "", nil, fmt.Errorf("unknown board subcommand %q (want list|get|pin|patch|claim|unpin)", sub)
+	}
+}
+
+func buildFeedCall(sub string, args []string, target *cliTargetConfig, stderr io.Writer) (string, any, error) {
+	defaultBot := strings.TrimSpace(os.Getenv("NEOWARP_BOT_ID"))
+	defaultSess := strings.TrimSpace(os.Getenv("NEOWARP_SESSION_ID"))
+	switch sub {
+	case "attach":
+		var id, canvasID, botID, sessID, mode, envID, wd, scriptDir, rtEnv string
+		var intervalMS, memMB, cpuPct int
+		var startNow bool
+		pos, err := parseSubFlags("feed attach", args, target, stderr, func(fs *flag.FlagSet) {
+			fs.StringVar(&id, "id", "", "feed slug")
+			fs.StringVar(&canvasID, "canvas", "", "target canvas id")
+			fs.StringVar(&botID, "bot", defaultBot, "bot id")
+			fs.StringVar(&sessID, "session", defaultSess, "session id")
+			fs.StringVar(&mode, "mode", "rpc", "feed mode (rpc|pull)")
+			fs.StringVar(&envID, "env", "", "execution environment")
+			fs.StringVar(&wd, "working-dir", "", "working directory")
+			fs.StringVar(&scriptDir, "script-dir", "", "source script directory")
+			fs.StringVar(&rtEnv, "runtime-env", "", "runtime environment")
+			fs.IntVar(&intervalMS, "interval-ms", 2000, "poll interval in ms")
+			fs.IntVar(&memMB, "memory-mb", 128, "memory limit in MB")
+			fs.IntVar(&cpuPct, "cpu-pct", 10, "CPU limit percent")
+			fs.BoolVar(&startNow, "start", true, "start immediately")
+		})
+		if err != nil {
+			return "", nil, err
+		}
+		if strings.TrimSpace(canvasID) == "" || strings.TrimSpace(id) == "" || len(pos) == 0 {
+			return "", nil, errors.New("feed attach requires --canvas, --id, and -- <command...>")
+		}
+		return rpcv1.MethodFeedAttach, map[string]any{
+			"id":          id,
+			"canvas_id":   canvasID,
+			"bot_id":      botID,
+			"session_id":  sessID,
+			"mode":        mode,
+			"env_id":      envID,
+			"working_dir": wd,
+			"script_dir":  scriptDir,
+			"runtime_env": rtEnv,
+			"command":     pos,
+			"interval_ms": intervalMS,
+			"memory_mb":   memMB,
+			"cpu_pct":     cpuPct,
+			"start":       startNow,
+		}, nil
+	case "consume":
+		var canvasID, fromFeed, botID, sessID string
+		if _, err := parseSubFlags("feed consume", args, target, stderr, func(fs *flag.FlagSet) {
+			fs.StringVar(&canvasID, "canvas", "", "target canvas id")
+			fs.StringVar(&fromFeed, "from", "", "source feed id")
+			fs.StringVar(&botID, "bot", defaultBot, "bot id")
+			fs.StringVar(&sessID, "session", defaultSess, "session id")
+		}); err != nil {
+			return "", nil, err
+		}
+		if strings.TrimSpace(canvasID) == "" || strings.TrimSpace(fromFeed) == "" {
+			return "", nil, errors.New("feed consume requires --canvas and --from")
+		}
+		return rpcv1.MethodFeedConsume, map[string]any{
+			"canvas_id":  canvasID,
+			"from_feed":  fromFeed,
+			"bot_id":     botID,
+			"session_id": sessID,
+		}, nil
+	case "detach":
+		var canvasID, feedID, botID, sessID string
+		if _, err := parseSubFlags("feed detach", args, target, stderr, func(fs *flag.FlagSet) {
+			fs.StringVar(&canvasID, "canvas", "", "target canvas id")
+			fs.StringVar(&feedID, "id", "", "feed id or slug")
+			fs.StringVar(&botID, "bot", defaultBot, "bot id")
+			fs.StringVar(&sessID, "session", defaultSess, "session id")
+		}); err != nil {
+			return "", nil, err
+		}
+		if strings.TrimSpace(canvasID) == "" || strings.TrimSpace(feedID) == "" {
+			return "", nil, errors.New("feed detach requires --canvas and --id")
+		}
+		return rpcv1.MethodFeedDetach, map[string]any{
+			"canvas_id":  canvasID,
+			"feed_id":    feedID,
+			"bot_id":     botID,
+			"session_id": sessID,
+		}, nil
+	case "list":
+		var botID, sessID string
+		var allBot bool
+		if _, err := parseSubFlags("feed list", args, target, stderr, func(fs *flag.FlagSet) {
+			fs.StringVar(&botID, "bot", defaultBot, "bot id")
+			fs.StringVar(&sessID, "session", defaultSess, "session id")
+			fs.BoolVar(&allBot, "all", false, "include other sessions' feeds in this bot (read-only)")
+		}); err != nil {
+			return "", nil, err
+		}
+		return rpcv1.MethodFeedList, map[string]any{
+			"bot_id":             botID,
+			"session_id":         sessID,
+			"include_bot_shared": allBot,
+		}, nil
+	case "status", "read", "start", "stop", "restart":
+		var id, sessID string
+		if err := parseSubFlagsWithID("feed "+sub, args, target, stderr, "id", "feed id", &id, func(fs *flag.FlagSet) {
+			fs.StringVar(&sessID, "session", defaultSess, "session id")
+		}); err != nil {
+			return "", nil, err
+		}
+		if strings.TrimSpace(id) == "" {
+			return "", nil, fmt.Errorf("feed %s requires feed id", sub)
+		}
+		methodMap := map[string]string{
+			"status":  rpcv1.MethodFeedStatus,
+			"read":    rpcv1.MethodFeedRead,
+			"start":   rpcv1.MethodFeedStart,
+			"stop":    rpcv1.MethodFeedStop,
+			"restart": rpcv1.MethodFeedRestart,
+		}
+		return methodMap[sub], map[string]any{"id": id, "session_id": sessID}, nil
+	default:
+		return "", nil, fmt.Errorf("unknown feed subcommand %q (want attach|consume|detach|list|status|read|start|stop|restart)", sub)
 	}
 }

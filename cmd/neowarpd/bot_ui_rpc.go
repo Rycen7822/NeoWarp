@@ -16,6 +16,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/core/bots/control"
 	"github.com/Rycen7822/NeoWarp/core/bots/home"
 	botsservice "github.com/Rycen7822/NeoWarp/core/bots/service"
+	"github.com/Rycen7822/NeoWarp/core/feeds"
 	"github.com/Rycen7822/NeoWarp/core/openuilang"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
@@ -1201,6 +1202,8 @@ func (d *Daemon) handleBoardPin(ctx context.Context, raw json.RawMessage) (any, 
 	tplID := strings.TrimSpace(params.TemplateID)
 	state := params.State
 	canvasFolder := ""
+	var srcCanvasRec home.CanvasRecord
+	hasSrcCanvas := false
 
 	if canvasID != "" {
 		resolvedBot, folder, err := d.resolveCanvasBotHome(ctx, botID, params.SessionID, true)
@@ -1214,6 +1217,8 @@ func (d *Daemon) handleBoardPin(ctx context.Context, raw json.RawMessage) (any, 
 			return nil, mapBotUIError(err)
 		}
 		canvasID = rec.ID
+		srcCanvasRec = rec
+		hasSrcCanvas = true
 		if strings.TrimSpace(source) == "" {
 			source = rec.OpenUISource
 		}
@@ -1285,6 +1290,18 @@ func (d *Daemon) handleBoardPin(ctx context.Context, raw json.RawMessage) (any, 
 	if params.Order != nil {
 		order = *params.Order
 	}
+	var boardFeeds []home.FeedSpec
+	if hasSrcCanvas && (len(srcCanvasRec.Feeds) > 0 || len(srcCanvasRec.ConsumedFeeds) > 0) {
+		if boardID == "" {
+			boardID = generateBoardID()
+		}
+		rewritten, clonedFeeds, ferr := d.cloneFeedsForBoardPin(dataDir, botID, canvasFolder, boardID, srcCanvasRec, source)
+		if ferr != nil {
+			return nil, mapFeedError(ferr)
+		}
+		source = rewritten
+		boardFeeds = clonedFeeds
+	}
 	saved, err := home.PinBoard(dataDir, home.BoardRecord{
 		ID:             boardID,
 		Title:          title,
@@ -1295,11 +1312,18 @@ func (d *Daemon) handleBoardPin(ctx context.Context, raw json.RawMessage) (any, 
 		TemplateID:     tplID,
 		OpenUISource:   source,
 		State:          state,
+		Feeds:          boardFeeds,
 		Collapsed:      collapsed,
 		Order:          order,
 	})
 	if err != nil {
 		return nil, mapBotUIError(err)
+	}
+	if len(saved.Feeds) > 0 {
+		sup := d.ensureFeedSupervisor()
+		for _, f := range saved.Feeds {
+			_, _ = sup.Register(saved.BotID, feeds.ScopeBoard, saved.ID, f)
+		}
 	}
 	if canvasID != "" && canvasFolder != "" {
 		_ = home.SetCanvasBoardID(canvasFolder, canvasID, saved.ID)
@@ -1516,6 +1540,7 @@ func (d *Daemon) handleBoardUnpin(ctx context.Context, raw json.RawMessage) (any
 		return nil, mapBotUIError(err)
 	}
 	if ok {
+		d.onBoardUnpinnedFeeds(id, dataDir)
 		if prevErr == nil {
 			srcCanvas := strings.TrimSpace(prevBoard.SourceCanvasID)
 			botID := strings.TrimSpace(prevBoard.BotID)

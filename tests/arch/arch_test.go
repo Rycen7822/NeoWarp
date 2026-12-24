@@ -73,6 +73,7 @@ func architectureRules() []boundaryRule {
 				modulePrefix + "/core/projects",
 				modulePrefix + "/core/openuilang",
 				modulePrefix + "/core/livestream",
+				modulePrefix + "/core/feeds",
 			},
 			Forbid: forbiddenSpec{
 				Prefix: []string{
