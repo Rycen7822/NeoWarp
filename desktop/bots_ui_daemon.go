@@ -825,7 +825,7 @@ func (h *ADEHost) FeedRead(ctx context.Context, feedID string, metrics []string)
 	return res, nil
 }
 
-func (h *ADEHost) FeedLeaseAcquire(ctx context.Context, ownerID, feedID string) (string, error) {
+func (h *ADEHost) callFeedStateRPC(ctx context.Context, method string, payload map[string]any) (string, error) {
 	cli, err := h.ensureFeedDaemonClient(ctx)
 	if err != nil {
 		return "", err
@@ -833,61 +833,53 @@ func (h *ADEHost) FeedLeaseAcquire(ctx context.Context, ownerID, feedID string) 
 	var res struct {
 		State string `json:"state"`
 	}
-	if err := cli.Call(ctx, rpcv1.MethodFeedLeaseAcquire, map[string]any{
+	if err := cli.Call(ctx, method, payload, &res); err != nil {
+		return "", err
+	}
+	return res.State, nil
+}
+
+func (h *ADEHost) FeedLeaseAcquire(ctx context.Context, ownerID, feedID string) (string, error) {
+	return h.callFeedStateRPC(ctx, rpcv1.MethodFeedLeaseAcquire, map[string]any{
 		"feed_id":    strings.TrimSpace(feedID),
 		"client_id":  "desktop",
 		"lease_kind": "owner",
 		"owner_id":   strings.TrimSpace(ownerID),
-	}, &res); err != nil {
-		return "", err
-	}
-	return res.State, nil
+	})
 }
 
 func (h *ADEHost) FeedLeaseRelease(ctx context.Context, ownerID, feedID string, immediate bool) error {
 	if h == nil {
 		return nil
 	}
-	cli := h.DaemonClient()
-	if cli == nil {
-		return nil
+	if cli := h.DaemonClient(); cli != nil {
+		return cli.Call(ctx, rpcv1.MethodFeedLeaseRelease, map[string]any{
+			"feed_id":    strings.TrimSpace(feedID),
+			"client_id":  "desktop",
+			"lease_kind": "owner",
+			"owner_id":   strings.TrimSpace(ownerID),
+			"immediate":  immediate,
+		}, nil)
 	}
-	return cli.Call(ctx, rpcv1.MethodFeedLeaseRelease, map[string]any{
-		"feed_id":    strings.TrimSpace(feedID),
-		"client_id":  "desktop",
-		"lease_kind": "owner",
-		"owner_id":   strings.TrimSpace(ownerID),
-		"immediate":  immediate,
-	}, nil)
+	return nil
 }
 
 func (h *ADEHost) FeedStart(ctx context.Context, ownerID, feedID string) (string, error) {
-	cli, err := h.ensureFeedDaemonClient(ctx)
-	if err != nil {
-		return "", err
-	}
-	var res struct {
-		State string `json:"state"`
-	}
-	if err := cli.Call(ctx, rpcv1.MethodFeedStart, map[string]any{
+	return h.callFeedStateRPC(ctx, rpcv1.MethodFeedStart, map[string]any{
 		"feed_id":   strings.TrimSpace(feedID),
 		"client_id": "desktop",
 		"owner_id":  strings.TrimSpace(ownerID),
-	}, &res); err != nil {
-		return "", err
-	}
-	return res.State, nil
+	})
 }
 
 func (h *ADEHost) FeedStop(ctx context.Context, feedID string) error {
 	if h == nil {
 		return nil
 	}
-	cli := h.DaemonClient()
-	if cli == nil {
-		return nil
+	if cli := h.DaemonClient(); cli != nil {
+		return cli.Call(ctx, rpcv1.MethodFeedStop, map[string]any{
+			"feed_id": strings.TrimSpace(feedID),
+		}, nil)
 	}
-	return cli.Call(ctx, rpcv1.MethodFeedStop, map[string]any{
-		"feed_id": strings.TrimSpace(feedID),
-	}, nil)
+	return nil
 }

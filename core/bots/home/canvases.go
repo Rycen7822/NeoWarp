@@ -534,98 +534,14 @@ func DeleteCanvasForSession(homeDir, callerSessionID, id string) (bool, error) {
 	return true, nil
 }
 
-func UpsertCanvasFeed(homeDir, callerSessionID, canvasID string, spec FeedSpec) (CanvasRecord, error) {
-	norm, err := NormalizeFeedSpec(spec)
-	if err != nil {
-		return CanvasRecord{}, err
-	}
-	if err := requireDir(homeDir, "home directory"); err != nil {
-		return CanvasRecord{}, err
-	}
-	targetID := strings.TrimSpace(canvasID)
-	if targetID == "" {
-		return CanvasRecord{}, ErrCanvasNotFound
-	}
-	path := filepath.Join(homeDir, CanvasesFileName)
-	unlock := pathguard.LockPath(path)
-	defer unlock()
-
-	records, err := loadCanvasesUnlocked(path)
-	if err != nil {
-		return CanvasRecord{}, err
-	}
-	idx := slices.IndexFunc(records, func(r CanvasRecord) bool { return r.ID == targetID })
-	if idx < 0 {
-		return CanvasRecord{}, fmt.Errorf("%w: %s", ErrCanvasNotFound, targetID)
-	}
-	cur := records[idx]
-	if err := assertCanvasOwner(cur, callerSessionID); err != nil {
-		return CanvasRecord{}, err
-	}
-	replaced := false
-	for i := range cur.Feeds {
-		if cur.Feeds[i].ID == norm.ID || cur.Feeds[i].Slug == norm.Slug {
-			cur.Feeds[i] = norm
-			replaced = true
-			break
-		}
-	}
-	if !replaced {
-		cur.Feeds = append(cur.Feeds, norm)
-	}
-	cur.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
-	records[idx] = cloneCanvasRecord(cur)
-	if err := saveCanvasesUnlocked(homeDir, path, records); err != nil {
-		return CanvasRecord{}, err
-	}
-	return cloneCanvasRecord(cur), nil
-}
-
-func AddCanvasConsumedFeed(homeDir, callerSessionID, canvasID, feedID string) (CanvasRecord, error) {
-	cleanFeed := strings.TrimSpace(feedID)
-	if cleanFeed == "" {
-		return CanvasRecord{}, ErrInvalidFeedSpec
-	}
-	if err := requireDir(homeDir, "home directory"); err != nil {
-		return CanvasRecord{}, err
-	}
-	targetID := strings.TrimSpace(canvasID)
-	if targetID == "" {
-		return CanvasRecord{}, ErrCanvasNotFound
-	}
-	path := filepath.Join(homeDir, CanvasesFileName)
-	unlock := pathguard.LockPath(path)
-	defer unlock()
-
-	records, err := loadCanvasesUnlocked(path)
-	if err != nil {
-		return CanvasRecord{}, err
-	}
-	idx := slices.IndexFunc(records, func(r CanvasRecord) bool { return r.ID == targetID })
-	if idx < 0 {
-		return CanvasRecord{}, fmt.Errorf("%w: %s", ErrCanvasNotFound, targetID)
-	}
-	cur := records[idx]
-	if err := assertCanvasOwner(cur, callerSessionID); err != nil {
-		return CanvasRecord{}, err
-	}
-	if !slices.Contains(cur.ConsumedFeeds, cleanFeed) {
-		cur.ConsumedFeeds = append(cur.ConsumedFeeds, cleanFeed)
-	}
-	cur.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
-	records[idx] = cloneCanvasRecord(cur)
-	if err := saveCanvasesUnlocked(homeDir, path, records); err != nil {
-		return CanvasRecord{}, err
-	}
-	return cloneCanvasRecord(cur), nil
-}
-
-func RemoveCanvasFeed(homeDir, callerSessionID, canvasID, feedIDOrSlug string) (CanvasRecord, bool, error) {
+func mutateCanvasForSession(
+	homeDir, callerSessionID, canvasID string,
+	mutate func(cur *CanvasRecord) (bool, error),
+) (CanvasRecord, bool, error) {
 	if err := requireDir(homeDir, "home directory"); err != nil {
 		return CanvasRecord{}, false, err
 	}
 	targetID := strings.TrimSpace(canvasID)
-	cleanFeed := strings.TrimSpace(feedIDOrSlug)
 	if targetID == "" {
 		return CanvasRecord{}, false, ErrCanvasNotFound
 	}
@@ -642,26 +558,11 @@ func RemoveCanvasFeed(homeDir, callerSessionID, canvasID, feedIDOrSlug string) (
 		return CanvasRecord{}, false, err
 	}
 	cur := records[idx]
-	removed := false
-	nextFeeds := cur.Feeds[:0]
-	for _, f := range cur.Feeds {
-		if f.ID == cleanFeed || f.Slug == cleanFeed {
-			removed = true
-			continue
-		}
-		nextFeeds = append(nextFeeds, f)
+	changed, err := mutate(&cur)
+	if err != nil {
+		return CanvasRecord{}, false, err
 	}
-	cur.Feeds = nextFeeds
-	nextConsumed := cur.ConsumedFeeds[:0]
-	for _, cid := range cur.ConsumedFeeds {
-		if cid == cleanFeed {
-			removed = true
-			continue
-		}
-		nextConsumed = append(nextConsumed, cid)
-	}
-	cur.ConsumedFeeds = nextConsumed
-	if !removed {
+	if !changed {
 		return cloneCanvasRecord(cur), false, nil
 	}
 	cur.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
@@ -670,6 +571,64 @@ func RemoveCanvasFeed(homeDir, callerSessionID, canvasID, feedIDOrSlug string) (
 		return CanvasRecord{}, false, err
 	}
 	return cloneCanvasRecord(cur), true, nil
+}
+
+func UpsertCanvasFeed(homeDir, callerSessionID, canvasID string, spec FeedSpec) (CanvasRecord, error) {
+	norm, err := NormalizeFeedSpec(spec)
+	if err != nil {
+		return CanvasRecord{}, err
+	}
+	rec, _, err := mutateCanvasForSession(homeDir, callerSessionID, canvasID, func(cur *CanvasRecord) (bool, error) {
+		for i := range cur.Feeds {
+			if cur.Feeds[i].ID == norm.ID || cur.Feeds[i].Slug == norm.Slug {
+				cur.Feeds[i] = norm
+				return true, nil
+			}
+		}
+		cur.Feeds = append(cur.Feeds, norm)
+		return true, nil
+	})
+	return rec, err
+}
+
+func AddCanvasConsumedFeed(homeDir, callerSessionID, canvasID, feedID string) (CanvasRecord, error) {
+	cleanFeed := strings.TrimSpace(feedID)
+	if cleanFeed == "" {
+		return CanvasRecord{}, ErrInvalidFeedSpec
+	}
+	rec, _, err := mutateCanvasForSession(homeDir, callerSessionID, canvasID, func(cur *CanvasRecord) (bool, error) {
+		if !slices.Contains(cur.ConsumedFeeds, cleanFeed) {
+			cur.ConsumedFeeds = append(cur.ConsumedFeeds, cleanFeed)
+		}
+		return true, nil
+	})
+	return rec, err
+}
+
+func RemoveCanvasFeed(homeDir, callerSessionID, canvasID, feedIDOrSlug string) (CanvasRecord, bool, error) {
+	cleanFeed := strings.TrimSpace(feedIDOrSlug)
+	return mutateCanvasForSession(homeDir, callerSessionID, canvasID, func(cur *CanvasRecord) (bool, error) {
+		removed := false
+		nextFeeds := cur.Feeds[:0]
+		for _, f := range cur.Feeds {
+			if f.ID == cleanFeed || f.Slug == cleanFeed {
+				removed = true
+				continue
+			}
+			nextFeeds = append(nextFeeds, f)
+		}
+		cur.Feeds = nextFeeds
+		nextConsumed := cur.ConsumedFeeds[:0]
+		for _, cid := range cur.ConsumedFeeds {
+			if cid == cleanFeed {
+				removed = true
+				continue
+			}
+			nextConsumed = append(nextConsumed, cid)
+		}
+		cur.ConsumedFeeds = nextConsumed
+		return removed, nil
+	})
 }
 
 func loadCanvasesUnlocked(path string) ([]CanvasRecord, error) {

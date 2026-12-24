@@ -422,8 +422,6 @@ func TestSealEnvAndJobLimits(t *testing.T) {
 		"APP_MODE=prod",
 	}
 	sealed := SealEnv(base, map[string]string{"TMPDIR": "/tmp/s1", "APP_MODE": "feed"})
-	joined := "\n" + reflect.ValueOf(sealed).String()
-	_ = joined
 	found := make(map[string]string, len(sealed))
 	for _, entry := range sealed {
 		for i := 0; i < len(entry); i++ {

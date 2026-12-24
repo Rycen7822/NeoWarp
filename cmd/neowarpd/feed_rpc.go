@@ -347,18 +347,31 @@ func (d *Daemon) handleFeedList(ctx context.Context, raw json.RawMessage) (any, 
 	return map[string]any{"feeds": list}, nil
 }
 
-func (d *Daemon) handleFeedStatus(_ context.Context, raw json.RawMessage) (any, error) {
-	var params struct {
-		ID        string `json:"id,omitempty"`
-		FeedID    string `json:"feed_id,omitempty"`
-		SessionID string `json:"session_id,omitempty"`
-	}
+type feedTargetParams struct {
+	ID        string   `json:"id,omitempty"`
+	FeedID    string   `json:"feed_id,omitempty"`
+	ClientID  string   `json:"client_id,omitempty"`
+	OwnerID   string   `json:"owner_id,omitempty"`
+	SessionID string   `json:"session_id,omitempty"`
+	Metrics   []string `json:"metrics,omitempty"`
+}
+
+func (d *Daemon) decodeFeedTarget(raw json.RawMessage) (feedTargetParams, string, error) {
+	var params feedTargetParams
 	if err := json.Unmarshal(raw, &params); err != nil {
-		return nil, invalidParamsErr(err)
+		return params, "", invalidParamsErr(err)
 	}
 	target := d.resolveFeedIDForCaller(firstNonEmptyStr(params.ID, params.FeedID), params.SessionID)
 	if target == "" {
-		return nil, invalidParamsErr(errors.New("feed id is required"))
+		return params, "", invalidParamsErr(errors.New("feed id is required"))
+	}
+	return params, target, nil
+}
+
+func (d *Daemon) handleFeedStatus(_ context.Context, raw json.RawMessage) (any, error) {
+	_, target, err := d.decodeFeedTarget(raw)
+	if err != nil {
+		return nil, err
 	}
 	st, err := d.ensureFeedSupervisor().Status(target)
 	if err != nil {
@@ -368,18 +381,9 @@ func (d *Daemon) handleFeedStatus(_ context.Context, raw json.RawMessage) (any, 
 }
 
 func (d *Daemon) handleFeedRead(ctx context.Context, raw json.RawMessage) (any, error) {
-	var params struct {
-		ID        string   `json:"id,omitempty"`
-		FeedID    string   `json:"feed_id,omitempty"`
-		SessionID string   `json:"session_id,omitempty"`
-		Metrics   []string `json:"metrics,omitempty"`
-	}
-	if err := json.Unmarshal(raw, &params); err != nil {
-		return nil, invalidParamsErr(err)
-	}
-	target := d.resolveFeedIDForCaller(firstNonEmptyStr(params.ID, params.FeedID), params.SessionID)
-	if target == "" {
-		return nil, invalidParamsErr(errors.New("feed id is required"))
+	params, target, err := d.decodeFeedTarget(raw)
+	if err != nil {
+		return nil, err
 	}
 	snap, err := d.ensureFeedSupervisor().Read(ctx, target, params.Metrics)
 	if err != nil {
@@ -389,19 +393,9 @@ func (d *Daemon) handleFeedRead(ctx context.Context, raw json.RawMessage) (any, 
 }
 
 func (d *Daemon) handleFeedStart(ctx context.Context, raw json.RawMessage) (any, error) {
-	var params struct {
-		ID        string `json:"id,omitempty"`
-		FeedID    string `json:"feed_id,omitempty"`
-		ClientID  string `json:"client_id,omitempty"`
-		OwnerID   string `json:"owner_id,omitempty"`
-		SessionID string `json:"session_id,omitempty"`
-	}
-	if err := json.Unmarshal(raw, &params); err != nil {
-		return nil, invalidParamsErr(err)
-	}
-	target := d.resolveFeedIDForCaller(firstNonEmptyStr(params.ID, params.FeedID), params.SessionID)
-	if target == "" {
-		return nil, invalidParamsErr(errors.New("feed id is required"))
+	params, target, err := d.decodeFeedTarget(raw)
+	if err != nil {
+		return nil, err
 	}
 	clientID := firstNonEmptyStr(params.ClientID, "desktop")
 	ownerID := firstNonEmptyStr(params.OwnerID, params.SessionID, "manual")
@@ -413,17 +407,9 @@ func (d *Daemon) handleFeedStart(ctx context.Context, raw json.RawMessage) (any,
 }
 
 func (d *Daemon) handleFeedStop(_ context.Context, raw json.RawMessage) (any, error) {
-	var params struct {
-		ID        string `json:"id,omitempty"`
-		FeedID    string `json:"feed_id,omitempty"`
-		SessionID string `json:"session_id,omitempty"`
-	}
-	if err := json.Unmarshal(raw, &params); err != nil {
-		return nil, invalidParamsErr(err)
-	}
-	target := d.resolveFeedIDForCaller(firstNonEmptyStr(params.ID, params.FeedID), params.SessionID)
-	if target == "" {
-		return nil, invalidParamsErr(errors.New("feed id is required"))
+	params, target, err := d.decodeFeedTarget(raw)
+	if err != nil {
+		return nil, err
 	}
 	if err := d.ensureFeedSupervisor().StopFeed(target, params.SessionID); err != nil {
 		return nil, mapFeedError(err)
@@ -432,17 +418,9 @@ func (d *Daemon) handleFeedStop(_ context.Context, raw json.RawMessage) (any, er
 }
 
 func (d *Daemon) handleFeedRestart(ctx context.Context, raw json.RawMessage) (any, error) {
-	var params struct {
-		ID        string `json:"id,omitempty"`
-		FeedID    string `json:"feed_id,omitempty"`
-		SessionID string `json:"session_id,omitempty"`
-	}
-	if err := json.Unmarshal(raw, &params); err != nil {
-		return nil, invalidParamsErr(err)
-	}
-	target := d.resolveFeedIDForCaller(firstNonEmptyStr(params.ID, params.FeedID), params.SessionID)
-	if target == "" {
-		return nil, invalidParamsErr(errors.New("feed id is required"))
+	params, target, err := d.decodeFeedTarget(raw)
+	if err != nil {
+		return nil, err
 	}
 	sup := d.ensureFeedSupervisor()
 	if err := sup.StopFeed(target, params.SessionID); err != nil {
@@ -504,15 +482,15 @@ func (d *Daemon) handleFeedLeaseRelease(_ context.Context, raw json.RawMessage) 
 	return map[string]any{"ok": true}, nil
 }
 
-func (d *Daemon) handleFeedSubscribe(ctx context.Context, raw json.RawMessage) (any, error) {
+var feedTopicPayload = json.RawMessage(`{"topics":["feed"]}`)
+
+func (d *Daemon) handleFeedSubscribe(ctx context.Context, _ json.RawMessage) (any, error) {
 	_ = d.ensureFeedSupervisor()
-	subRaw, _ := json.Marshal(map[string]any{"topics": []string{"feed"}})
-	return d.handleEventSubscribe(ctx, subRaw)
+	return d.handleEventSubscribe(ctx, feedTopicPayload)
 }
 
-func (d *Daemon) handleFeedUnsubscribe(ctx context.Context, raw json.RawMessage) (any, error) {
-	unsubRaw, _ := json.Marshal(map[string]any{"topics": []string{"feed"}})
-	return d.handleEventUnsubscribe(ctx, unsubRaw)
+func (d *Daemon) handleFeedUnsubscribe(ctx context.Context, _ json.RawMessage) (any, error) {
+	return d.handleEventUnsubscribe(ctx, feedTopicPayload)
 }
 
 func (d *Daemon) resolveFeedIDForCaller(rawID, sessionID string) string {
