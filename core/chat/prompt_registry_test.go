@@ -962,13 +962,36 @@ func TestEventUsageNoticeStructuredToolPayloadAndDeltaCompression(t *testing.T) 
 		t.Fatalf("expected persisted session totals and cache hit pct, got %+v", gotUsage)
 	}
 
-	var sp streamSpeedTracker
+	var sp adapters.StreamSpeedTracker
 	t0 := time.Now()
-	sp.observeDelta(t0, strings.Repeat("a", 40))
-	sp.observeDelta(t0.Add(250*time.Millisecond), strings.Repeat("b", 100))
-	sp.observeDelta(t0.Add(500*time.Millisecond), strings.Repeat("c", 100))
-	if tps, kind := sp.estimate(50, false); kind != "calibrated" || tps < 80 || tps > 90 {
-		t.Fatalf("calibrated streamSpeedTracker = (%.2f, %q)", tps, kind)
+	sp.ObserveDelta(t0, "text", strings.Repeat("a", 40))
+	sp.ObserveDelta(t0.Add(250*time.Millisecond), "text", strings.Repeat("b", 100))
+	sp.ObserveDelta(t0.Add(500*time.Millisecond), "text", strings.Repeat("c", 100))
+	if tps, kind := sp.Estimate(50, false); kind != "calibrated" || tps < 80 || tps > 90 {
+		t.Fatalf("calibrated StreamSpeedTracker = (%.2f, %q)", tps, kind)
+	}
+	sp.ObserveDelta(t0.Add(2000*time.Millisecond), "thinking", strings.Repeat("t", 40))
+	sp.ObserveDelta(t0.Add(2250*time.Millisecond), "thinking", strings.Repeat("t", 100))
+	sp.ObserveDelta(t0.Add(2500*time.Millisecond), "thinking", strings.Repeat("t", 100))
+	if tps, kind := sp.Estimate(100, false); kind != "calibrated" || tps < 80 || tps > 90 {
+		t.Fatalf("thinking->text phase break must exclude 1.5s gap, got (%.2f, %q)", tps, kind)
+	}
+	sp.MarkStepBoundary()
+	if tps, _ := sp.Estimate(100, false); tps < 80 {
+		t.Fatalf("MarkStepBoundary must keep step 1 readable until next step delta, got %.2f", tps)
+	}
+	sp.ObserveDelta(t0.Add(10*time.Second), "text", strings.Repeat("x", 40))
+	sp.ObserveDelta(t0.Add(10500*time.Millisecond), "text", strings.Repeat("y", 160))
+	sp.ObserveDelta(t0.Add(11*time.Second), "text", strings.Repeat("z", 200))
+	if tps, kind := sp.Estimate(100, false); kind != "calibrated" || tps < 85 || tps > 95 {
+		t.Fatalf("post-tool step speed must reset prior step duration, got (%.2f, %q)", tps, kind)
+	}
+	var zhSP adapters.StreamSpeedTracker
+	zhSP.ObserveDelta(t0, "text", strings.Repeat("中", 20))
+	zhSP.ObserveDelta(t0.Add(500*time.Millisecond), "text", strings.Repeat("文", 40))
+	zhSP.ObserveDelta(t0.Add(1000*time.Millisecond), "text", strings.Repeat("字", 40))
+	if tps, kind := zhSP.Estimate(0, true); kind != "live" || tps < 55 || tps > 65 {
+		t.Fatalf("CJK live speed must use UTF-8 byte estimate (~60 tok/s), got (%.2f, %q)", tps, kind)
 	}
 	var ledger sessionUsageLedger
 	u1 := adapters.TokenUsage{InputTokens: 1000, CacheReadTokens: 9000, OutputTokens: 200}

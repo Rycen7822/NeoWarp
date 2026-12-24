@@ -3,77 +3,9 @@ package chat
 import (
 	"math"
 	"strings"
-	"time"
-	"unicode/utf8"
 
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters"
 )
-
-const (
-	minSpeedWindowMs       = 100.0
-	charsPerEstimatedToken = 4.0
-	maxSpeedBatchGap       = 2 * time.Second
-)
-
-type streamSpeedTracker struct {
-	chars      int
-	timedChars int
-	durationMs float64
-	lastAt     time.Time
-	timedBatch bool
-}
-
-func (t *streamSpeedTracker) observeDelta(now time.Time, delta string) {
-	n := utf8.RuneCountInString(delta)
-	if n <= 0 {
-		return
-	}
-	if !t.lastAt.IsZero() {
-		gap := now.Sub(t.lastAt)
-		if gap > 0 && gap <= maxSpeedBatchGap {
-			t.durationMs += float64(gap) / float64(time.Millisecond)
-			t.timedBatch = true
-		} else if gap > maxSpeedBatchGap {
-			t.timedBatch = false
-		}
-	}
-	t.lastAt = now
-	t.chars += n
-	if t.timedBatch {
-		t.timedChars += n
-	}
-}
-
-func (t *streamSpeedTracker) breakWindow() {
-	t.lastAt = time.Time{}
-	t.timedBatch = false
-}
-
-func (t *streamSpeedTracker) estimate(outputTokens int64, live bool) (float64, string) {
-	if t.durationMs < minSpeedWindowMs || t.timedChars <= 0 || t.timedChars*2 < t.chars {
-		return 0, ""
-	}
-	secs := t.durationMs / 1000.0
-	if secs <= 0 {
-		return 0, ""
-	}
-	if !live && outputTokens > 0 && t.chars > 0 {
-		scaled := float64(outputTokens) * float64(t.timedChars) / float64(t.chars)
-		tps := scaled / secs
-		if isFinitePositive(tps) {
-			return tps, "calibrated"
-		}
-	}
-	estTokens := float64(t.timedChars) / charsPerEstimatedToken
-	tps := estTokens / secs
-	if !isFinitePositive(tps) {
-		return 0, ""
-	}
-	if live {
-		return tps, "live"
-	}
-	return tps, "estimated"
-}
 
 type usageTotals struct {
 	input      int64

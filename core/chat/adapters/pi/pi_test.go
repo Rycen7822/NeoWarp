@@ -1049,6 +1049,46 @@ func TestPiSessionEnrichesUsageWithModelContextWindow(t *testing.T) {
 	if err != nil || !strings.Contains(strings.Join(extArgs, " "), "-e /mnt/d/ext.mjs --append-system-prompt /mnt/d/p.md") {
 		t.Fatalf("buildLaunchArgs with telemetry ext = (%v, %v)", extArgs, err)
 	}
+	gotMu.Unlock()
+
+	curTime := time.Date(2026, 12, 25, 2, 0, 0, 0, time.UTC)
+	sess.nowFn = func() time.Time { return curTime }
+	sess.handleRawLine([]byte(`{"type":"message_start","message":{"role":"assistant"}}`))
+	sess.handleRawLine([]byte(`{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","delta":"` + strings.Repeat("a", 40) + `"}}`))
+	curTime = curTime.Add(500 * time.Millisecond)
+	sess.handleRawLine([]byte(`{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","delta":"` + strings.Repeat("b", 200) + `"}}`))
+	sess.handleRawLine([]byte(`{"type":"message_update","assistantMessageEvent":{"type":"thinking_end"}}`))
+	curTime = curTime.Add(1500 * time.Millisecond)
+	sess.handleRawLine([]byte(`{"type":"message_update","assistantMessageEvent":{"type":"toolcall_start"}}`))
+	sess.handleRawLine([]byte(`{"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"` + strings.Repeat("c", 40) + `"}}`))
+	curTime = curTime.Add(500 * time.Millisecond)
+	sess.handleRawLine([]byte(`{"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"` + strings.Repeat("d", 200) + `"}}`))
+	sess.handleRawLine([]byte(
+		`{"type":"message_end","message":{"role":"assistant","stopReason":"toolUse","usage":{"input":1000,"output":100}}}`,
+	))
+	curTime = curTime.Add(10 * time.Second)
+	sess.handleRawLine([]byte(`{"type":"message_start","message":{"role":"assistant"}}`))
+	sess.handleRawLine([]byte(`{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"` + strings.Repeat("e", 40) + `"}}`))
+	curTime = curTime.Add(500 * time.Millisecond)
+	sess.handleRawLine([]byte(`{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"` + strings.Repeat("f", 200) + `"}}`))
+	curTime = curTime.Add(500 * time.Millisecond)
+	sess.handleRawLine([]byte(`{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"` + strings.Repeat("g", 200) + `"}}`))
+	sess.handleRawLine([]byte(
+		`{"type":"message_end","message":{"role":"assistant","stopReason":"stop","usage":{"input":1200,"output":100}}}`,
+	))
+
+	gotMu.Lock()
+	if len(gotUsages) != 7 {
+		t.Fatalf("expected 7 usage events after 2 timed messages, got %d", len(gotUsages))
+	}
+	step1 := gotUsages[5]
+	step2 := gotUsages[6]
+	if step1.OutputSpeedKind != "calibrated" || step1.OutputTokensPerSec < 80 || step1.OutputTokensPerSec > 90 {
+		t.Fatalf("step 1 (thinking+toolcall with 1.5s break) speed = (%.2f, %q), want ~83 tok/s", step1.OutputTokensPerSec, step1.OutputSpeedKind)
+	}
+	if step2.OutputSpeedKind != "calibrated" || step2.OutputTokensPerSec < 85 || step2.OutputTokensPerSec > 95 {
+		t.Fatalf("step 2 must reset prior step duration, got (%.2f, %q), want ~91 tok/s", step2.OutputTokensPerSec, step2.OutputSpeedKind)
+	}
 }
 
 func TestPiSlashCommandsHandledTurnDecorationsDialogsCustomAndCompact(t *testing.T) {

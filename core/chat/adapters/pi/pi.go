@@ -302,6 +302,8 @@ type Session struct {
 	lastTelSig          string
 	turnActive          bool
 	toolPartial         map[string]string
+	msgSpeed            adapters.StreamSpeedTracker
+	nowFn               func() time.Time
 	subTail             *piSubagentTailer
 }
 
@@ -987,22 +989,54 @@ func (s *Session) handleRawLine(line []byte) bool {
 	switch head.Type {
 	case "agent_start", "turn_start":
 		s.emitTurnStartedOnce()
+	case "message_start":
+		var startMsg struct {
+			Role string `json:"role"`
+		}
+		if len(head.Message) > 0 && json.Unmarshal(head.Message, &startMsg) == nil &&
+			strings.EqualFold(strings.TrimSpace(startMsg.Role), "assistant") {
+			s.mu.Lock()
+			s.msgSpeed.Reset()
+			s.mu.Unlock()
+		}
 	case "message_update":
 		s.emitTurnStartedOnce()
-		if head.AssistantMessageEvent != nil && head.AssistantMessageEvent.Delta != "" {
-			switch head.AssistantMessageEvent.Type {
+		if head.AssistantMessageEvent != nil {
+			evType := head.AssistantMessageEvent.Type
+			delta := head.AssistantMessageEvent.Delta
+			switch evType {
+			case "start", "text_start", "text_end", "thinking_start", "thinking_end", "toolcall_start", "toolcall_end":
+				s.mu.Lock()
+				s.msgSpeed.BreakWindow()
+				s.mu.Unlock()
 			case "text_delta":
-				s.cfg.OnEvent(adapters.SessionEvent{
-					Kind:      adapters.EventTextDelta,
-					SessionID: s.SessionID(),
-					Delta:     head.AssistantMessageEvent.Delta,
-				})
+				if delta != "" {
+					s.mu.Lock()
+					s.msgSpeed.ObserveDelta(s.now(), "text", delta)
+					s.mu.Unlock()
+					s.cfg.OnEvent(adapters.SessionEvent{
+						Kind:      adapters.EventTextDelta,
+						SessionID: s.SessionID(),
+						Delta:     delta,
+					})
+				}
 			case "thinking_delta":
-				s.cfg.OnEvent(adapters.SessionEvent{
-					Kind:      adapters.EventThinkingDelta,
-					SessionID: s.SessionID(),
-					Delta:     head.AssistantMessageEvent.Delta,
-				})
+				if delta != "" {
+					s.mu.Lock()
+					s.msgSpeed.ObserveDelta(s.now(), "thinking", delta)
+					s.mu.Unlock()
+					s.cfg.OnEvent(adapters.SessionEvent{
+						Kind:      adapters.EventThinkingDelta,
+						SessionID: s.SessionID(),
+						Delta:     delta,
+					})
+				}
+			case "toolcall_delta":
+				if delta != "" {
+					s.mu.Lock()
+					s.msgSpeed.ObserveDelta(s.now(), "toolcall", delta)
+					s.mu.Unlock()
+				}
 			}
 		}
 	case "message_end":
@@ -1030,6 +1064,7 @@ func (s *Session) handleRawLine(line []byte) bool {
 					})
 				}
 			}
+			isAssistant := strings.EqualFold(strings.TrimSpace(msg.Role), "assistant")
 			if usage := s.enrichPiUsage(parsePiUsage(msg.Usage)); usage != nil {
 				usageKey := piMessageUsageKey(msg.Provider, msg.ResponseID, msg.ID, msg.Timestamp)
 				if usageKey == "" {
@@ -1037,6 +1072,16 @@ func (s *Session) handleRawLine(line []byte) bool {
 				}
 				usage.UsageKey = usageKey
 				s.mu.Lock()
+				if isAssistant {
+					stopReason := strings.TrimSpace(msg.StopReason)
+					if stopReason == "" || stopReason == "stop" || stopReason == "length" || stopReason == "toolUse" {
+						if tps, kind := s.msgSpeed.Estimate(usage.OutputTokens, false); tps > 0 {
+							usage.OutputTokensPerSec = tps
+							usage.OutputSpeedKind = kind
+						}
+					}
+					s.msgSpeed.Reset()
+				}
 				s.messageCount++
 				s.postCompactEstimate = 0
 				s.lastMsgUsageKey = usageKey
@@ -1046,6 +1091,10 @@ func (s *Session) handleRawLine(line []byte) bool {
 					SessionID: s.SessionID(),
 					Usage:     usage,
 				})
+			} else if isAssistant {
+				s.mu.Lock()
+				s.msgSpeed.Reset()
+				s.mu.Unlock()
 			}
 			errText := strings.TrimSpace(msg.ErrorMessage)
 			if errText == "" {
@@ -1792,6 +1841,13 @@ func (s *Session) handleExtensionDialog(id, method string, raw json.RawMessage) 
 		resp["value"] = dec.OptionID
 	}
 	_ = s.peer.SendRaw(resp)
+}
+
+func (s *Session) now() time.Time {
+	if s.nowFn != nil {
+		return s.nowFn()
+	}
+	return time.Now()
 }
 
 func splitProviderModel(raw string) (string, string) {

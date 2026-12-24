@@ -93,7 +93,7 @@ type liveTurnState struct {
 	order              []liveTurnOrderEntry
 	activeText         map[string]*liveTextSegment
 	tools              map[string]*liveToolState
-	speed              streamSpeedTracker
+	speed              adapters.StreamSpeedTracker
 	lastUsage          *adapters.TokenUsage
 	compacting         bool
 	active             bool
@@ -1253,7 +1253,7 @@ func (s *Service) handleLiveAdapterEvent(
 	case adapters.EventTextDelta:
 		if strings.TrimSpace(ev.ProducerAgentID) == "" && ev.Delta != "" {
 			turn.mu.Lock()
-			turn.speed.observeDelta(time.Now(), ev.Delta)
+			turn.speed.ObserveDelta(time.Now(), "text", ev.Delta)
 			turn.mu.Unlock()
 		}
 		s.handleLiveTextDelta(ctx, sessionID, turn, ev.ItemID, ev.Delta, false, ev.ProducerAgentID, ev.ProducerParentRef)
@@ -1261,7 +1261,7 @@ func (s *Service) handleLiveAdapterEvent(
 	case adapters.EventThinkingDelta:
 		if strings.TrimSpace(ev.ProducerAgentID) == "" && ev.Delta != "" {
 			turn.mu.Lock()
-			turn.speed.observeDelta(time.Now(), ev.Delta)
+			turn.speed.ObserveDelta(time.Now(), "thinking", ev.Delta)
 			turn.mu.Unlock()
 		}
 		s.handleLiveTextDelta(ctx, sessionID, turn, ev.ItemID, ev.Delta, true, ev.ProducerAgentID, ev.ProducerParentRef)
@@ -1269,7 +1269,7 @@ func (s *Service) handleLiveAdapterEvent(
 	case adapters.EventToolStart, adapters.EventToolUpdate, adapters.EventToolEnd:
 		if ev.Kind == adapters.EventToolStart && strings.TrimSpace(ev.ProducerAgentID) == "" {
 			turn.mu.Lock()
-			turn.speed.breakWindow()
+			turn.speed.MarkStepBoundary()
 			turn.mu.Unlock()
 		}
 		s.handleLiveToolEvent(ctx, sessionID, turn, ev)
@@ -1729,7 +1729,7 @@ func (s *Service) applyAndPersistLiveUsage(
 		turnID = turn.turnID
 		liveRunning = turn.active && !turn.finished
 		if !resetCtx {
-			estTPS, estKind = turn.speed.estimate(merged.OutputTokens, liveRunning && merged.OutputTokens <= 0)
+			estTPS, estKind = turn.speed.Estimate(merged.OutputTokens, liveRunning && merged.OutputTokens <= 0)
 		}
 		turn.mu.Unlock()
 	}
@@ -2480,7 +2480,7 @@ func (s *Service) completeLiveTurn(ctx context.Context, sessionID string, turn *
 		if lastU != nil {
 			outTok = lastU.OutputTokens
 		}
-		tps, kind := turn.speed.estimate(outTok, false)
+		tps, kind := turn.speed.Estimate(outTok, false)
 		turn.mu.Unlock()
 		if isFinitePositive(tps) && lastU != nil &&
 			(!isFinitePositive(lastU.OutputTokensPerSec) || lastU.OutputSpeedKind == "live") {
