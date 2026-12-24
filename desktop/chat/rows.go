@@ -3297,9 +3297,36 @@ func renderReactiveToolOutputDrawer(
 		}
 		return outputDisplaySpec{shown: preview, truncated: true}
 	})
-	hasFind := ui.NewMemo(func() bool {
-		return activeFindQuery(state) != ""
-	})
+	var (
+		cachedCmdKey   string
+		cachedCmdSpans []ui.Span
+		outCache       toolOutputHighlightCache
+	)
+	cmdSpansMemo := ui.NewMemoFunc(func() []ui.Span {
+		ct := resolveChatTokens(t, state.FontScale.Get())
+		cmd := cmdMemo.Get()
+		findQ := activeFindQuery(state)
+		key := fmt.Sprintf("%d\x00%t\x00%s\x00%s", ct.FontScale, ct.IsLight, findQ, cmd)
+		if cachedCmdSpans != nil && key == cachedCmdKey {
+			return cachedCmdSpans
+		}
+		spans := highlightShellCommandSpans(ct, cmd, true)
+		if findQ != "" {
+			spans = applyFindHighlightToSpans(spans, findQ, ct.FindMatchBG)
+		}
+		cachedCmdKey = key
+		cachedCmdSpans = spans
+		return spans
+	}, sameSpanSlicePtr)
+	outSpansMemo := ui.NewMemoFunc(func() []ui.Span {
+		ct := resolveChatTokens(t, state.FontScale.Get())
+		disp := outDisplay.Get()
+		spans := outCache.build(ct, disp.shown, isErrorMemo.Get())
+		if findQ := activeFindQuery(state); findQ != "" {
+			return applyFindHighlightToSpans(spans, findQ, ct.FindMatchBG)
+		}
+		return spans
+	}, sameSpanSlicePtr)
 	showMoreBtn := ui.NewMemo(func() bool {
 		return outDisplay.Get().truncated
 	})
@@ -3345,7 +3372,11 @@ func renderReactiveToolOutputDrawer(
 						ui.Box().Style(s.TextColor(icCol), s.Padding(2, 0, 0, 0), s.NoShrink(true)).Children(func() {
 							icons.Render(icons.Terminal, 12)
 						})
-						ui.Text("$ "+tr.command).Style(
+						cmdSpans := highlightShellCommandSpans(ct, tr.command, true)
+						if findQ := activeFindQuery(state); findQ != "" {
+							cmdSpans = applyFindHighlightToSpans(cmdSpans, findQ, ct.FindMatchBG)
+						}
+						ui.Spans(cmdSpans).Style(
 							s.Grow(1),
 							s.MinWidth(0),
 							ct.monoStyle(ct.CodeSize),
@@ -3387,50 +3418,27 @@ func renderReactiveToolOutputDrawer(
 			})
 		})
 		ui.Show(hasCmd, func() {
-			ui.Show(hasFind, func() {
-				ui.Dynamic(func() {
+			ui.Spans(cmdSpansMemo).Style(
+				s.Width(s.Fill),
+				s.TextColor(baseCT.StrongInk),
+				s.Dynamic(func() s.Attr {
 					ct := resolveChatTokens(t, state.FontScale.Get())
-					findQ := activeFindQuery(state)
-					cmdStyle := s.Of(ct.monoStyle(ct.CodeSize), s.TextColor(ct.StrongInk), s.Width(s.Fill))
-					renderFindHighlightedText("$ "+cmdMemo.Get(), findQ, cmdStyle, ct.FindMatchBG)
-				})
-			}, func() {
-				ui.Text(func() string { return "$ " + cmdMemo.Get() }).Style(
-					s.Width(s.Fill),
-					s.TextColor(baseCT.StrongInk),
-					s.Dynamic(func() s.Attr {
-						ct := resolveChatTokens(t, state.FontScale.Get())
-						return ct.monoStyle(ct.CodeSize)
-					}),
-				)
-			})
+					return ct.monoStyle(ct.CodeSize)
+				}),
+			)
 		})
 		ui.Show(hasOut, func() {
-			ui.Show(hasFind, func() {
-				ui.Dynamic(func() {
+			ui.Spans(outSpansMemo).Style(
+				s.Width(s.Fill),
+				s.Dynamic(func() s.Attr {
 					ct := resolveChatTokens(t, state.FontScale.Get())
-					disp := outDisplay.Get()
 					outInk := ct.MutedInk
 					if isErrorMemo.Get() {
 						outInk = ct.ErrorInk
 					}
-					findQ := activeFindQuery(state)
-					outStyle := s.Of(ct.monoStyle(ct.CodeSize), s.TextColor(outInk), s.Width(s.Fill))
-					renderFindHighlightedText(disp.shown, findQ, outStyle, ct.FindMatchBG)
-				})
-			}, func() {
-				ui.Text(func() string { return outDisplay.Get().shown }).Style(
-					s.Width(s.Fill),
-					s.Dynamic(func() s.Attr {
-						ct := resolveChatTokens(t, state.FontScale.Get())
-						outInk := ct.MutedInk
-						if isErrorMemo.Get() {
-							outInk = ct.ErrorInk
-						}
-						return s.Of(ct.monoStyle(ct.CodeSize), s.TextColor(outInk))
-					}),
-				)
-			})
+					return s.Of(ct.monoStyle(ct.CodeSize), s.TextColor(outInk))
+				}),
+			)
 			ui.Show(showMoreBtn, func() {
 				ui.Dynamic(func() {
 					ct := resolveChatTokens(t, state.FontScale.Get())

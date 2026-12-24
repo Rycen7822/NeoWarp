@@ -570,7 +570,7 @@ func renderApprovalPromptCard(
 							s.BorderColor(ct.HairlineSubtle),
 							s.Padding(7, 10),
 						).Children(func() {
-							ui.Text(req.CommandPreview).Style(cmdAttrs...)
+							ui.Spans(highlightShellCommandSpans(ct, req.CommandPreview, false)).Style(cmdAttrs...)
 						})
 					})
 				}

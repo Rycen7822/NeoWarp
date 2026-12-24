@@ -19,6 +19,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/desktop/theme"
 	"github.com/Rycen7822/NeoWarp/platform/config"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 )
@@ -2011,6 +2012,139 @@ func TestCanvasHydratesRecordStateInSyncAndRender(t *testing.T) {
 
 	if !tt.HasText("HydratedAlpha") {
 		t.Fatalf("RenderCanvasPanel did not render hydrated rec.State: texts=%v", tt.Texts())
+	}
+	assertReactiveClean(t, tt)
+}
+
+func TestCommandAndOutputSyntaxHighlighting(t *testing.T) {
+	ct := resolveChatTokens(testChatTokens(), 100)
+	pal := resolveCommandHighlightPalette(ct)
+
+	joinSpans := func(spans []ui.Span) string {
+		var b strings.Builder
+		for _, sp := range spans {
+			b.WriteString(sp.Text)
+		}
+		return b.String()
+	}
+	findSpan := func(spans []ui.Span, needle string) (ui.Span, bool) {
+		for _, sp := range spans {
+			if strings.Contains(sp.Text, needle) {
+				return sp, true
+			}
+		}
+		return ui.Span{}, false
+	}
+
+	cmd := `FOO=1 git log --oneline -n 5 | rg "hello $USER" # check`
+	cmdSpans := highlightShellCommandSpans(ct, cmd, true)
+	if got := joinSpans(cmdSpans); got != "$ "+cmd {
+		t.Fatalf("highlightShellCommandSpans text = %q, want %q", got, "$ "+cmd)
+	}
+	wantCmdTokens := []struct {
+		needle    string
+		wantColor s.Color
+		composite bool
+	}{
+		{"$ ", pal.prompt, true},
+		{"FOO", pal.varCol, false},
+		{"git", pal.cmd, false},
+		{"--oneline", pal.flag, false},
+		{"5", pal.num, false},
+		{"|", pal.op, false},
+		{"rg", pal.cmd, false},
+		{"$USER", pal.varCol, false},
+		{"# check", pal.comment, true},
+	}
+	for _, tc := range wantCmdTokens {
+		sp, ok := findSpan(cmdSpans, tc.needle)
+		if !ok {
+			t.Fatalf("token %q missing from spans: %+v", tc.needle, cmdSpans)
+		}
+		if tc.composite {
+			if sp.Style == (s.Attr{}) || sp.Style == s.TextColor(pal.arg) {
+				t.Fatalf("token %q expected composite styled attr, got %+v", tc.needle, sp.Style)
+			}
+		} else if sp.Style != s.TextColor(tc.wantColor) {
+			t.Fatalf("token %q span = %+v, want color %+v", tc.needle, sp, tc.wantColor)
+		}
+	}
+
+	var cache toolOutputHighlightCache
+	ansiIn := "\x1b]0;evil-title\x07\x1b[1;32mPASS\x1b[0m \x1b[38;2;220;80;80merr\x1b[0m\u202ehidden"
+	ansiSpans := cache.build(ct, ansiIn, false)
+	if got := joinSpans(ansiSpans); got != "PASS errhidden" {
+		t.Fatalf("ANSI sanitized output = %q, want %q", got, "PASS errhidden")
+	}
+	if sp, ok := findSpan(ansiSpans, "PASS"); !ok || sp.Style == s.TextColor(ct.MutedInk) {
+		t.Fatalf("ANSI PASS span lost SGR color/bold: %+v", sp)
+	}
+
+	diffIn := "diff --git a/a.go b/a.go\n@@ -1,2 +1,2 @@\n-old\n+new"
+	diffSpans := cache.build(ct, diffIn, false)
+	if detectToolOutputMode(diffIn) != toolOutputDiff || joinSpans(diffSpans) != diffIn {
+		t.Fatalf("diff mode or text mismatch: mode=%v text=%q", detectToolOutputMode(diffIn), joinSpans(diffSpans))
+	}
+	if spAdd, ok := findSpan(diffSpans, "+new"); !ok || spAdd.Style != s.TextColor(ct.SuccessInk) {
+		t.Fatalf("diff added line style = (%+v, %v), want SuccessInk", spAdd, ok)
+	}
+	if spDel, ok := findSpan(diffSpans, "-old"); !ok || spDel.Style != s.TextColor(ct.ErrorInk) {
+		t.Fatalf("diff deleted line style = (%+v, %v), want ErrorInk", spDel, ok)
+	}
+
+	jsonIn := "{\"ok\": true, \"count\": 42}"
+	jsonSpans := cache.build(ct, jsonIn, false)
+	if detectToolOutputMode(jsonIn) != toolOutputJSON || joinSpans(jsonSpans) != jsonIn {
+		t.Fatalf("json mode or text mismatch: mode=%v text=%q", detectToolOutputMode(jsonIn), joinSpans(jsonSpans))
+	}
+	if spNum, ok := findSpan(jsonSpans, "42"); !ok || spNum.Style != s.TextColor(pal.num) {
+		t.Fatalf("json number style = (%+v, %v), want num color", spNum, ok)
+	}
+
+	semIn := "core/chat/live.go:42: WARN slow query\n--- PASS: TestFoo (0.01s)\n--- FAIL: TestBar (0.02s)"
+	semSpans := cache.build(ct, semIn, false)
+	if spLoc, ok := findSpan(semSpans, "core/chat/live.go:42:"); !ok || spLoc.Style != s.TextColor(pal.link) {
+		t.Fatalf("semantic path:line style = (%+v, %v), want link color", spLoc, ok)
+	}
+	if spWarn, ok := findSpan(semSpans, "WARN"); !ok || spWarn.Style == s.TextColor(ct.MutedInk) {
+		t.Fatalf("semantic WARN style = (%+v, %v), want distinct warn style", spWarn, ok)
+	}
+	if spPass, ok := findSpan(semSpans, "--- PASS:"); !ok || spPass.Style != s.TextColor(pal.success) {
+		t.Fatalf("semantic PASS line style = (%+v, %v), want success", spPass, ok)
+	}
+	if spFail, ok := findSpan(semSpans, "--- FAIL:"); !ok || spFail.Style != s.TextColor(pal.errCol) {
+		t.Fatalf("semantic FAIL line style = (%+v, %v), want error", spFail, ok)
+	}
+
+	findOverlaid := applyFindHighlightToSpans(cmdSpans, "git", ct.FindMatchBG)
+	if joinSpans(findOverlaid) != "$ "+cmd {
+		t.Fatalf("applyFindHighlightToSpans mutated text: %q", joinSpans(findOverlaid))
+	}
+	if spGit, ok := findSpan(findOverlaid, "git"); !ok || spGit.Style == s.TextColor(pal.cmd) {
+		t.Fatalf("applyFindHighlightToSpans did not overlay FindMatchBG on git span: %+v", spGit)
+	}
+
+	st := NewSessionState("sess-cmd-hl", "Cmd Highlight")
+	row := NewMessageRow("r-cmd", "t1", RoleTool, "", false)
+	row.Done.Set(true)
+	cmdBlk := ToolBlock{
+		ID:      "tb-cmd",
+		Kind:    "command",
+		Name:    "bash",
+		Command: cmd,
+		Output:  semIn,
+		Status:  ToolStatusDone,
+	}
+	row.Tools.Set([]ToolBlock{cmdBlk})
+	st.AppendRow(row)
+	st.SetDisclosureOpenManual(toolBlockDisclosureKey(row, cmdBlk), true)
+	tt := ui.NewTester(func() {
+		ChatView(ChatViewProps{Tokens: testChatTokens(), State: st})
+	}, 820, 640)
+	defer tt.Close()
+	tt.Frame()
+	if !tt.HasText("$ "+cmd) || !tt.HasText("TestFoo") {
+		t.Fatalf("expanded command drawer missing highlighted command/output text: %v", tt.Texts())
 	}
 	assertReactiveClean(t, tt)
 }
