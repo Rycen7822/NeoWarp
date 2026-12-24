@@ -3094,3 +3094,117 @@ func TestFeedClientIDAndHotSwapLeaseReleaseSkip(t *testing.T) {
 		}
 	}
 }
+
+func TestColdStartPersistedRightBoardSpawnsDaemonAndAcquiresFeedLease(t *testing.T) {
+	loadGhosttyForTest(t)
+
+	dataDir := t.TempDir()
+	store, err := config.NewFileStore(dataDir)
+	if err != nil {
+		t.Fatalf("NewFileStore: %v", err)
+	}
+	st := config.DefaultSettings()
+	st.BotsEnabled = false
+	st.Layout.SidebarOpen = false
+	st.Layout.RightBoardOpen = true
+	st.Layout.RightBoardWidth = 420
+	if err := store.Save(context.Background(), st); err != nil {
+		t.Fatalf("store.Save: %v", err)
+	}
+
+	boardRec := home.BoardRecord{
+		ID:    "board-cold-1",
+		Title: "Cold Start Monitor",
+		OpenUISource: `m = Query("feed.read", {id: "b:board-cold-1:demo"}, {status: "stopped", data: {val: "WAITING"}}, 3)
+root = Stack([Text(@Default(m.data.val, "WAITING"))])`,
+		Revision: 1,
+		Feeds: []home.FeedSpec{{
+			ID:      "b:board-cold-1:demo",
+			Slug:    "demo",
+			Mode:    home.FeedModeRPC,
+			Command: []string{"python3", "demo.py"},
+		}},
+	}
+	if _, err := home.PinBoard(dataDir, boardRec); err != nil {
+		t.Fatalf("PinBoard: %v", err)
+	}
+
+	var (
+		spawnCount  atomic.Int32
+		leaseCount  atomic.Int32
+		readCount   atomic.Int32
+		daemonUp    atomic.Bool
+		lastLeaseID atomic.Value
+	)
+
+	srv := ipc.NewServer(ipc.ServerConfig{ServerName: "cold-start-board-feed-test"})
+	srv.Register(rpcv1.MethodDesktopRegister, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"ok": true}, nil
+	})
+	srv.Register(rpcv1.MethodEventSubscribe, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"ok": true}, nil
+	})
+	srv.Register(rpcv1.MethodBoardList, func(_ context.Context, _ json.RawMessage) (any, error) {
+		list, _ := home.LoadBoards(dataDir)
+		return map[string]any{"boards": list}, nil
+	})
+	srv.Register(rpcv1.MethodWarehouseList, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"templates": []home.WarehouseSummary{}}, nil
+	})
+	srv.Register(rpcv1.MethodFeedLeaseAcquire, func(_ context.Context, raw json.RawMessage) (any, error) {
+		var p struct {
+			FeedID string `json:"feed_id"`
+		}
+		_ = json.Unmarshal(raw, &p)
+		lastLeaseID.Store(p.FeedID)
+		leaseCount.Add(1)
+		return map[string]any{"state": "running"}, nil
+	})
+	srv.Register(rpcv1.MethodFeedRead, func(_ context.Context, _ json.RawMessage) (any, error) {
+		readCount.Add(1)
+		return map[string]any{
+			"feed_id": "b:board-cold-1:demo",
+			"status":  "running",
+			"seq":     1,
+			"data":    map[string]any{"val": "COLD-LIVE-OK"},
+		}, nil
+	})
+
+	sh, err := NewShell(ShellConfig{
+		DataDir:     dataDir,
+		TerminalDir: t.TempDir(),
+		ConfigStore: store,
+		ConnFactory: pipeConnFactory,
+		InitialMode: ModeTerminal,
+		DaemonSpawner: func(_ context.Context, _ string, _ ipc.Endpoint) (io.Closer, error) {
+			spawnCount.Add(1)
+			daemonUp.Store(true)
+			return io.NopCloser(strings.NewReader("")), nil
+		},
+		DaemonDialer: func(_ context.Context, _ ipc.Endpoint, cfg ipc.ClientConfig) (*ipc.Client, error) {
+			if !daemonUp.Load() {
+				return nil, errors.New("daemon not started yet")
+			}
+			sConn, cConn := net.Pipe()
+			go func() { _ = srv.ServeConn(context.Background(), sConn) }()
+			return ipc.NewClient(cConn, cfg), nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	tt := ui.NewTester(sh.View, 1280, 800)
+	defer tt.Close()
+
+	if !waitUntilFrame(tt, 3*time.Second, func() bool {
+		return spawnCount.Load() >= 1 && leaseCount.Load() >= 1 && readCount.Load() >= 1 && tt.HasText("COLD-LIVE-OK")
+	}) {
+		t.Fatalf("cold-start persisted board did not spawn daemon/feed: spawns=%d leases=%d reads=%d texts=%v",
+			spawnCount.Load(), leaseCount.Load(), readCount.Load(), tt.Texts())
+	}
+	if got, _ := lastLeaseID.Load().(string); got != "b:board-cold-1:demo" {
+		t.Fatalf("acquired feed_id = %q, want b:board-cold-1:demo", got)
+	}
+}

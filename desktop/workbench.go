@@ -1766,6 +1766,9 @@ func (sh *Shell) renderRightSidebar(tokens kit.Tokens, hostSize ui.Reader[ui.Siz
 		return
 	}
 	if sh.rightBoardOpen.Peek() && sh.RightPane() == RightBoard && sh.wb.boardsHydrated.CompareAndSwap(false, true) {
+		if sh.wb.ade != nil {
+			sh.wb.ade.SetBoardsActive(true)
+		}
 		sh.refreshBoardsAsync()
 		sh.refreshWarehouseAsync("")
 	}

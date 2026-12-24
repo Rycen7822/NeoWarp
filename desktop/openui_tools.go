@@ -221,13 +221,19 @@ func (sh *Shell) syncBoardFeedLeasesAsync(board bothome.BoardRecord, visible boo
 	if sh == nil || sh.wb == nil || sh.wb.ade == nil || len(board.Feeds) == 0 || sh.closed.Load() {
 		return
 	}
+	if visible && sh.livestreamSuspended.Load() {
+		return
+	}
 	if !visible && sh.IsClosingForHotSwap() {
 		return
+	}
+	if visible {
+		sh.wb.ade.SetBoardsActive(true)
 	}
 	boardID := strings.TrimSpace(board.ID)
 	feedList := bothome.CloneFeedSpecs(board.Feeds)
 	go func() {
-		ctx, cancel := context.WithTimeout(sh.lifeCtx, 5*time.Second)
+		ctx, cancel := context.WithTimeout(sh.lifeCtx, 15*time.Second)
 		defer cancel()
 		for _, f := range feedList {
 			if visible {
@@ -251,10 +257,16 @@ func (sh *Shell) toggleBoardFeedsAsync(board bothome.BoardRecord, start bool) {
 	if sh == nil || sh.wb == nil || sh.wb.ade == nil || len(board.Feeds) == 0 || sh.closed.Load() {
 		return
 	}
+	if start {
+		if sh.livestreamSuspended.Load() {
+			return
+		}
+		sh.wb.ade.SetBoardsActive(true)
+	}
 	boardID := strings.TrimSpace(board.ID)
 	feedList := bothome.CloneFeedSpecs(board.Feeds)
 	go func() {
-		ctx, cancel := context.WithTimeout(sh.lifeCtx, 5*time.Second)
+		ctx, cancel := context.WithTimeout(sh.lifeCtx, 15*time.Second)
 		defer cancel()
 		for _, f := range feedList {
 			if start {
