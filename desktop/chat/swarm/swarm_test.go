@@ -151,4 +151,44 @@ func TestSwarmPanelRendersTabsAndOpensWorkerDetail(t *testing.T) {
 	if st.SelectedWorker.Peek() != "" {
 		t.Fatalf("expected SelectedWorker cleared after CloseWorker")
 	}
+
+	st.ActiveTab.Set(TabGraph)
+	st.GraphMode.Set(GraphHive)
+	tt.Frame()
+
+	st.GraphMode.Set(GraphMentions)
+	st.GraphHideInactive.Set(false)
+	st.GraphExpandAll.Set(true)
+	st.GraphSeq.Set(3)
+	st.GraphLive.Set(false)
+	tt.Frame()
+
+	snap := sampleSwarmSnapshot()
+	hive := swarmcore.BuildHiveGraph(snap, 3)
+	hl := computeHiveLayout(hive)
+	if len(hl.cells) != 3 {
+		t.Fatalf("hive layout cells = %d, want 3", len(hl.cells))
+	}
+	if hit, ok := hl.hitTestMember(hl.cells[0].cx, hl.cells[0].cy); !ok || hit != "coordinator" {
+		t.Fatalf("hive coordinator hit = (%q, %v), want coordinator", hit, ok)
+	}
+
+	mg := swarmcore.BuildMentionsGraph(snap, swarmcore.GraphOptions{MaxSeq: 4, ExpandAll: true})
+	ml := computeMentionsLayout(mg)
+	if len(ml.nodes) != 5 || len(ml.edges) == 0 {
+		t.Fatalf("mentions layout nodes=%d edges=%d", len(ml.nodes), len(ml.edges))
+	}
+	if hit, ok := ml.hitTestNode(ml.nodes[0].cx, ml.nodes[0].cy); !ok || hit != ml.nodes[0].node.Name {
+		t.Fatalf("mentions hit = (%q, %v), want %q", hit, ok, ml.nodes[0].node.Name)
+	}
+	svg := ExportMentionsSVG(mg, kit.ResolveTokensOrDefault(kit.Tokens{}).Palette)
+	if len(svg) < 60 || svg[:4] != "<svg" {
+		t.Fatalf("unexpected exported SVG: %.60s", svg)
+	}
+	if got := tt.Untracked(); len(got) > 0 {
+		t.Errorf("untracked reactive reads: %v", got)
+	}
+	if got := tt.OwnedWrites(); len(got) > 0 {
+		t.Errorf("owned reactive writes: %v", got)
+	}
 }

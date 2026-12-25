@@ -108,6 +108,9 @@ func renderBoardToolbar(t kit.Tokens, st *PanelState, sep float32) {
 				kit.ApplyUIFont(t.UIFont),
 				s.FontSize(kit.CompactFontSize(t.UIFont)),
 				s.TextColor(kit.Color(p.TextMain)),
+				s.Background(s.Transparent),
+				s.BorderWidth(0),
+				s.Padding(0),
 				s.Grow(1),
 				s.MinWidth(0),
 			)
