@@ -46,6 +46,7 @@ type QueryDef struct {
 	ToolExpr       Expr
 	ArgsExpr       Expr
 	DefaultExpr    Expr
+	RefreshExpr    Expr
 	RefreshSeconds float64
 }
 

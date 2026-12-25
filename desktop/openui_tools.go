@@ -423,8 +423,9 @@ func (sh *Shell) waitForWokenFeedSnapshot(
 	prevSeq float64,
 	prevStatus string,
 ) (map[string]any, error) {
-	deadline := time.Now().Add(2500 * time.Millisecond)
+	deadline := time.Now().Add(4000 * time.Millisecond)
 	var latest map[string]any
+	refreshSent := false
 	for {
 		if sh.closed.Load() || sh.livestreamSuspended.Load() {
 			return latest, nil
@@ -432,7 +433,7 @@ func (sh *Shell) waitForWokenFeedSnapshot(
 		if _, vis := sh.visibleBoardIDForFeed(feedID); !vis {
 			return latest, nil
 		}
-		snap, err := sh.wb.ade.FeedReadWithOptions(ctx, feedID, metrics, true)
+		snap, err := sh.wb.ade.FeedReadWithOptions(ctx, feedID, metrics, false)
 		if err != nil {
 			return latest, err
 		}
@@ -443,8 +444,17 @@ func (sh *Shell) waitForWokenFeedSnapshot(
 		}
 		if st == "running" {
 			seq := feedSnapshotSeq(snap)
-			if seq > prevSeq || (prevStatus != "running" && seq > 0) {
+			if seq > 0 && seq != prevSeq {
 				return latest, nil
+			}
+			if !refreshSent {
+				refreshSent = true
+				if fresh, ferr := sh.wb.ade.FeedReadWithOptions(ctx, feedID, metrics, true); ferr == nil && fresh != nil {
+					latest = fresh
+					if fseq := feedSnapshotSeq(fresh); fseq > 0 && fseq != prevSeq {
+						return latest, nil
+					}
+				}
 			}
 		}
 		if time.Now().After(deadline) {

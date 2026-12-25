@@ -167,6 +167,8 @@ type stdioRPCWorker struct {
 	pushCh    chan workerFrame
 	onPush    func(workerFrame)
 	stderr    *stderrRing
+	exitErrMu sync.Mutex
+	exitErr   string
 }
 
 func startFeedJob(
@@ -307,11 +309,57 @@ func (w *stdioRPCWorker) Ready() <-chan struct{} {
 	return w.readyCh
 }
 
+func (w *stdioRPCWorker) IsReady() bool {
+	if w == nil {
+		return false
+	}
+	select {
+	case <-w.readyCh:
+		return true
+	default:
+		return false
+	}
+}
+
 func (w *stdioRPCWorker) LastStderr() string {
 	if w == nil {
 		return ""
 	}
 	return w.stderr.String()
+}
+
+func (w *stdioRPCWorker) ExitReason() string {
+	if w == nil {
+		return "worker exited unexpectedly"
+	}
+	if msg := strings.TrimSpace(w.stderr.String()); msg != "" {
+		return msg
+	}
+	w.exitErrMu.Lock()
+	reason := strings.TrimSpace(w.exitErr)
+	w.exitErrMu.Unlock()
+	if reason != "" {
+		return reason
+	}
+	return "worker exited unexpectedly"
+}
+
+func (w *stdioRPCWorker) recordExitReason(readErr, waitErr error) {
+	parts := make([]string, 0, 2)
+	if readErr != nil && !errors.Is(readErr, io.EOF) {
+		parts = append(parts, "stdout read error: "+readErr.Error())
+	}
+	if waitErr != nil {
+		parts = append(parts, "worker exited: "+waitErr.Error())
+	}
+	if len(parts) == 0 {
+		return
+	}
+	w.exitErrMu.Lock()
+	if w.exitErr == "" {
+		w.exitErr = strings.Join(parts, "; ")
+	}
+	w.exitErrMu.Unlock()
 }
 
 func (w *stdioRPCWorker) pushLoop() {
@@ -345,24 +393,26 @@ func (w *stdioRPCWorker) enqueuePush(frame workerFrame) {
 }
 
 func (w *stdioRPCWorker) readLoop(r io.Reader) {
+	var readErr error
 	defer func() {
 		w.closed.Store(true)
 		w.failPending()
 		close(w.pushCh)
-		waitDone := make(chan struct{})
+		waitDone := make(chan error, 1)
 		go func() {
-			_ = w.jp.Wait()
-			close(waitDone)
+			waitDone <- w.jp.Wait()
 		}()
+		var waitErr error
 		timer := time.NewTimer(gracefulShutdownWait)
 		select {
-		case <-waitDone:
+		case waitErr = <-waitDone:
 			timer.Stop()
 		case <-timer.C:
 			_ = w.jp.Terminate()
 			_ = w.stdin.Close()
-			<-waitDone
+			waitErr = <-waitDone
 		}
+		w.recordExitReason(readErr, waitErr)
 		_ = w.jp.Close()
 		close(w.doneCh)
 	}()
@@ -377,6 +427,7 @@ func (w *stdioRPCWorker) readLoop(r io.Reader) {
 			continue
 		}
 		if err != nil {
+			readErr = err
 			return
 		}
 	}

@@ -123,6 +123,7 @@ func newEvalContext(
 					qd.DefaultExpr = call.Args[2]
 				}
 				if len(call.Args) >= 4 {
+					qd.RefreshExpr = call.Args[3]
 					qd.RefreshSeconds = toNumber(ev.evalExpr(call.Args[3], name, false))
 				}
 				ev.queries[name] = qd

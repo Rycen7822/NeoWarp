@@ -5327,3 +5327,32 @@ func TestOpenUISurfaceNestingPressableUnwrapAndClickableCard(t *testing.T) {
 		tt.Close()
 	}
 }
+
+func TestDynamicQueryRefreshExprPausesAndResumes(t *testing.T) {
+	lib := DefaultNeoWarpLibrary()
+	src := strings.Join([]string{
+		`$paused = false`,
+		`m = Query("feed.read", {id: "b:1:demo"}, {status: "running"}, $paused ? 0 : 2)`,
+		`root = Text(m.status)`,
+	}, "\n")
+	doc := ParseBatch(lib, src)
+	if len(doc.Errors) != 0 {
+		t.Fatalf("parse errors: %+v", doc.Errors)
+	}
+	rt := NewRuntime(nil)
+	rt.bindDocumentQuiet(doc)
+	if sec, ok := rt.EffectiveRefreshSeconds("m", DefaultLivePolicy()); !ok || sec != 2 {
+		t.Fatalf("unpaused EffectiveRefreshSeconds = (%d, %v), want (2, true)", sec, ok)
+	}
+	rt.SetState("$paused", true)
+	if sec, ok := rt.EffectiveRefreshSeconds("m", DefaultLivePolicy()); ok || sec != 0 {
+		t.Fatalf("paused EffectiveRefreshSeconds = (%d, %v), want (0, false)", sec, ok)
+	}
+	if sched := rt.RefreshScheduleSeconds(); len(sched) != 0 {
+		t.Fatalf("paused RefreshScheduleSeconds = %v, want empty", sched)
+	}
+	rt.SetState("$paused", false)
+	if sec, ok := rt.EffectiveRefreshSeconds("m", DefaultLivePolicy()); !ok || sec != 2 {
+		t.Fatalf("resumed EffectiveRefreshSeconds = (%d, %v), want (2, true)", sec, ok)
+	}
+}

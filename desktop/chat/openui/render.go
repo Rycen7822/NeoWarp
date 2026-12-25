@@ -770,6 +770,15 @@ func RenderDocument(props RenderProps) ui.Element {
 				syncTimers(lastPolicy)
 			},
 		)
+		ui.Watch(
+			func() uint64 { return rt.Revision().Get() },
+			func(_, _ uint64) {
+				if disposed.Load() || lastPaused || !rt.hasDynamicRefreshExpr() {
+					return
+				}
+				syncTimers(lastPolicy)
+			},
+		)
 		ui.Dynamic(func() {
 			_ = rt.DocRevision().Get()
 			doc := rt.evaluateForRender()

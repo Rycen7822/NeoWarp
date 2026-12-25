@@ -1771,8 +1771,43 @@ func (rt *Runtime) hasToolHandler() bool {
 	return ok
 }
 
+func isPositiveRefresh(sec float64) bool {
+	return sec > 0 && !math.IsNaN(sec) && !math.IsInf(sec, 0)
+}
+
 func isPollingQuery(qd *QueryDef) bool {
-	return qd != nil && qd.RefreshSeconds > 0 && !math.IsNaN(qd.RefreshSeconds) && !math.IsInf(qd.RefreshSeconds, 0)
+	return qd != nil && isPositiveRefresh(qd.RefreshSeconds)
+}
+
+func (rt *Runtime) evalQueryRefreshSeconds(doc *Document, id string, qd *QueryDef) float64 {
+	if qd == nil {
+		return 0
+	}
+	if qd.RefreshExpr != nil && doc != nil && rt != nil {
+		ev := newDocEvalContext(doc, rt, false, nil)
+		return toNumber(ev.evalExpr(qd.RefreshExpr, id, false))
+	}
+	return qd.RefreshSeconds
+}
+
+func (rt *Runtime) hasDynamicRefreshExpr() bool {
+	if rt == nil {
+		return false
+	}
+	rt.mu.RLock()
+	doc := rt.doc
+	rt.mu.RUnlock()
+	if doc == nil {
+		return false
+	}
+	for _, qd := range doc.Queries {
+		if qd != nil && qd.RefreshExpr != nil {
+			if _, isLit := qd.RefreshExpr.(*LiteralExpr); !isLit {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func orderedPollingQueryIDs(doc *Document) []string {
@@ -1799,13 +1834,12 @@ func orderedPollingQueryIDs(doc *Document) []string {
 	return out
 }
 
-func (rt *Runtime) effectiveRefreshSecondsLocked(id string, p LivePolicy, recordCapDiag bool) (int, bool) {
+func (rt *Runtime) effectiveRefreshSecondsLocked(id string, rawRefresh float64, p LivePolicy, recordCapDiag bool) (int, bool) {
 	doc := rt.doc
 	if doc == nil || len(doc.Queries) == 0 {
 		return 0, false
 	}
-	qd := doc.Queries[id]
-	if !isPollingQuery(qd) {
+	if !isPositiveRefresh(rawRefresh) {
 		return 0, false
 	}
 	pollingIDs := orderedPollingQueryIDs(doc)
@@ -1844,7 +1878,7 @@ func (rt *Runtime) effectiveRefreshSecondsLocked(id string, p LivePolicy, record
 	if p.AutoPauseInactive && status == "finished" {
 		return 0, false
 	}
-	rawSec := min(qd.RefreshSeconds, 86400)
+	rawSec := min(rawRefresh, 86400)
 	base := max(int(math.Ceil(rawSec)), p.MinRefreshSeconds)
 	sec := base
 	if errCount > 0 {
@@ -1878,9 +1912,17 @@ func (rt *Runtime) EffectiveRefreshSeconds(id string, policy LivePolicy) (int, b
 		return 0, false
 	}
 	p := policy.Normalize()
+	rt.mu.RLock()
+	doc := rt.doc
+	var qd *QueryDef
+	if doc != nil {
+		qd = doc.Queries[id]
+	}
+	rt.mu.RUnlock()
+	rawRefresh := rt.evalQueryRefreshSeconds(doc, id, qd)
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
-	return rt.effectiveRefreshSecondsLocked(id, p, true)
+	return rt.effectiveRefreshSecondsLocked(id, rawRefresh, p, true)
 }
 
 // LiveSummary aggregates status, active cadence, error count, and last update for polling queries.
@@ -1891,13 +1933,20 @@ func (rt *Runtime) LiveSummary(policy LivePolicy) LiveQuerySummary {
 	p := policy.Normalize()
 	paused := rt.isLivePaused()
 	rt.mu.RLock()
-	defer rt.mu.RUnlock()
-
-	pollingIDs := orderedPollingQueryIDs(rt.doc)
+	doc := rt.doc
+	rt.mu.RUnlock()
+	pollingIDs := orderedPollingQueryIDs(doc)
 	if len(pollingIDs) == 0 {
 		return LiveQuerySummary{Status: "idle", Paused: paused}
 	}
 	limit := min(len(pollingIDs), p.MaxPollingQueries)
+	rawSecs := make([]float64, limit)
+	for i, id := range pollingIDs[:limit] {
+		rawSecs[i] = rt.evalQueryRefreshSeconds(doc, id, doc.Queries[id])
+	}
+	rt.mu.RLock()
+	defer rt.mu.RUnlock()
+
 	var (
 		intervalSec int
 		activeCount int
@@ -1910,8 +1959,8 @@ func (rt *Runtime) LiveSummary(policy LivePolicy) LiveQuerySummary {
 		hasError    bool
 		allFinished = limit > 0
 	)
-	for _, id := range pollingIDs[:limit] {
-		if secs, ok := rt.effectiveRefreshSecondsLocked(id, p, false); ok {
+	for i, id := range pollingIDs[:limit] {
+		if secs, ok := rt.effectiveRefreshSecondsLocked(id, rawSecs[i], p, false); ok {
 			activeCount++
 			if intervalSec == 0 || secs < intervalSec {
 				intervalSec = secs
@@ -2376,10 +2425,11 @@ func (rt *Runtime) RefreshScheduleSeconds() map[string]float64 {
 		return out
 	}
 	for id, qd := range doc.Queries {
-		if !isPollingQuery(qd) {
+		sec := rt.evalQueryRefreshSeconds(doc, id, qd)
+		if !isPositiveRefresh(sec) {
 			continue
 		}
-		out[id] = qd.RefreshSeconds
+		out[id] = sec
 	}
 	return out
 }

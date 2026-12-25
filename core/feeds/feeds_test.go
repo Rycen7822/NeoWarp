@@ -24,6 +24,53 @@ func TestHelperFeedWorkerProcess(t *testing.T) {
 		fmt.Println(`{"status":"live","metrics":{"loss":0.25,"step":4}}`)
 		os.Exit(0)
 	}
+	if mode == "crash_after_first_poll" {
+		marker := os.Getenv("NEOWARP_TEST_CRASH_MARKER")
+		shouldCrash := false
+		if marker != "" {
+			if _, err := os.Stat(marker); os.IsNotExist(err) {
+				_ = os.WriteFile(marker, []byte("1"), 0o644)
+				shouldCrash = true
+			}
+		}
+		sc := bufio.NewScanner(os.Stdin)
+		w := bufio.NewWriter(os.Stdout)
+		_, _ = fmt.Fprintf(w, "{\"jsonrpc\":\"2.0\",\"method\":\"feed.ready\",\"params\":{\"protocol\":1}}\n")
+		_, _ = fmt.Fprintf(
+			w,
+			"{\"jsonrpc\":\"2.0\",\"method\":\"feed.push\",\"params\":{\"seq\":1,\"status\":\"live\",\"metrics\":{\"loss\":0.5,\"tag\":%q}}}\n",
+			os.Getenv("NEOWARP_TEST_FEED_TAG"),
+		)
+		_ = w.Flush()
+		seq := 1
+		for sc.Scan() {
+			var req struct {
+				ID     int64  `json:"id"`
+				Method string `json:"method"`
+			}
+			if json.Unmarshal(sc.Bytes(), &req) != nil {
+				continue
+			}
+			switch req.Method {
+			case "feed.poll":
+				if shouldCrash {
+					os.Exit(7)
+				}
+				seq++
+				_, _ = fmt.Fprintf(
+					w,
+					"{\"jsonrpc\":\"2.0\",\"id\":%d,\"result\":{\"seq\":%d,\"status\":\"live\",\"metrics\":{\"loss\":0.2}}}\n",
+					req.ID, seq,
+				)
+				_ = w.Flush()
+			case "feed.shutdown":
+				_, _ = fmt.Fprintf(w, "{\"jsonrpc\":\"2.0\",\"id\":%d,\"result\":{\"ok\":true}}\n", req.ID)
+				_ = w.Flush()
+				os.Exit(0)
+			}
+		}
+		os.Exit(0)
+	}
 	tag := os.Getenv("NEOWARP_TEST_FEED_TAG")
 	sc := bufio.NewScanner(os.Stdin)
 	w := bufio.NewWriter(os.Stdout)
@@ -497,5 +544,74 @@ func TestReadBoundedLineReportsOversizedFrameAndContinues(t *testing.T) {
 	line2, err2 := readBoundedLine(br, 32)
 	if err2 != nil || string(line2) != `{"ok":true}` {
 		t.Fatalf("line2 = (%q, %v), want ({ok:true}, nil)", string(line2), err2)
+	}
+}
+
+func TestSupervisorAutoRestartsHealthyRPCWorkerAfterUnexpectedExit(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(t.TempDir(), "crashed_once")
+	sup := NewSupervisor(SupervisorOptions{
+		DataDir:          t.TempDir(),
+		CanvasGrace:      50 * time.Millisecond,
+		BoardGrace:       50 * time.Millisecond,
+		AutoRestartDelay: 80 * time.Millisecond,
+	})
+	defer sup.Close()
+
+	evCh := make(chan Event, 64)
+	unsub := sup.Subscribe(func(ev Event) {
+		select {
+		case evCh <- ev:
+		default:
+		}
+	})
+	defer unsub()
+
+	spec := bothome.FeedSpec{
+		ID:         bothome.ScopedBoardKey("board-recover", "live"),
+		Slug:       "live",
+		Mode:       bothome.FeedModeRPC,
+		Command:    []string{exe, "-test.run=^TestHelperFeedWorkerProcess$"},
+		IntervalMS: 120,
+		EnvVars: map[string]string{
+			"NEOWARP_TEST_FEED_HELPER":  "crash_after_first_poll",
+			"NEOWARP_TEST_CRASH_MARKER": marker,
+		},
+	}
+	if _, err := sup.Register("bot-1", ScopeBoard, "board-recover", spec); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	if _, err := sup.AcquireLease(context.Background(), "desktop-1", LeaseOwner, "board-recover", spec.ID); err != nil {
+		t.Fatalf("AcquireLease: %v", err)
+	}
+
+	sawErrorWithExitCode := false
+	recoveredRunning := false
+	deadline := time.After(5 * time.Second)
+	for !recoveredRunning {
+		select {
+		case ev := <-evCh:
+			if ev.FeedID != spec.ID {
+				continue
+			}
+			if ev.State == StateError {
+				if !strings.Contains(ev.Error, "exit status 7") {
+					t.Fatalf("unexpected crash error = %q, want exit status 7", ev.Error)
+				}
+				sawErrorWithExitCode = true
+			}
+			if sawErrorWithExitCode && ev.State == StateRunning {
+				snap, err := sup.Read(context.Background(), spec.ID, nil)
+				if err == nil && snap.Status == StateRunning && snap.Seq >= 2 {
+					recoveredRunning = true
+				}
+			}
+		case <-deadline:
+			st, _ := sup.Status(spec.ID)
+			t.Fatalf("timed out waiting for auto-restart recovery (sawErr=%v status=%+v)", sawErrorWithExitCode, st)
+		}
 	}
 }

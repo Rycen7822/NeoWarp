@@ -36,6 +36,10 @@ const (
 	DefaultMaxSeriesPoints   = 240
 	DefaultCanvasGrace       = 15 * time.Second
 	DefaultBoardGrace        = 60 * time.Second
+	DefaultAutoRestartDelay  = 3 * time.Second
+	maxAutoRestartDelay      = 30 * time.Second
+	maxAutoRestarts          = 4
+	healthyStableWindow      = 30 * time.Second
 	maxConsecutivePollErrors = 3
 )
 
@@ -68,6 +72,7 @@ type SupervisorOptions struct {
 	MaxActiveWorkers int
 	CanvasGrace      time.Duration
 	BoardGrace       time.Duration
+	AutoRestartDelay time.Duration
 	IsWSLDistroAlive func(context.Context, string) bool
 	Now              func() time.Time
 }
@@ -93,24 +98,29 @@ type leaseEntry struct {
 }
 
 type managedWorker struct {
-	specHash     string
-	spec         bothome.FeedSpec
-	state        string
-	rpc          *stdioRPCWorker
-	leases       map[string]leaseEntry
-	lastActive   time.Time
-	graceTimer   *time.Timer
-	graceGen     uint64
-	runGen       uint64
-	cancelPoll   context.CancelFunc
-	lastErr      string
-	pollErrCount int
-	lastSeq      uint64
-	updatedAt    time.Time
-	latest       map[string]any
-	latestData   any
-	labels       []any
-	columns      map[string][]any
+	specHash         string
+	spec             bothome.FeedSpec
+	state            string
+	rpc              *stdioRPCWorker
+	leases           map[string]leaseEntry
+	lastActive       time.Time
+	startedAt        time.Time
+	graceTimer       *time.Timer
+	graceGen         uint64
+	restartTimer     *time.Timer
+	restartGen       uint64
+	autoRestartCount int
+	framesInRun      uint64
+	runGen           uint64
+	cancelPoll       context.CancelFunc
+	lastErr          string
+	pollErrCount     int
+	lastSeq          uint64
+	updatedAt        time.Time
+	latest           map[string]any
+	latestData       any
+	labels           []any
+	columns          map[string][]any
 }
 
 type stateNotice struct {
@@ -146,6 +156,9 @@ func NewSupervisor(opts SupervisorOptions) *Supervisor {
 	}
 	if opts.BoardGrace <= 0 {
 		opts.BoardGrace = DefaultBoardGrace
+	}
+	if opts.AutoRestartDelay == 0 {
+		opts.AutoRestartDelay = DefaultAutoRestartDelay
 	}
 	nowFn := opts.Now
 	if nowFn == nil {
@@ -505,6 +518,16 @@ func (s *Supervisor) readFeed(ctx context.Context, feedID string, metricsFilter 
 		seq := w.lastSeq
 		specHash := rec.SpecHash
 		s.mu.Unlock()
+		if !rpc.IsReady() {
+			readyTimer := time.NewTimer(3 * time.Second)
+			select {
+			case <-rpc.Ready():
+			case <-rpc.Done():
+			case <-ctx.Done():
+			case <-readyTimer.C:
+			}
+			readyTimer.Stop()
+		}
 		frame, perr := rpc.Poll(ctx, seq)
 		if perr == nil {
 			s.onWorkerFrameForRun(specHash, runGen, frame)
@@ -676,6 +699,7 @@ func (s *Supervisor) Close() {
 	for _, w := range s.workers {
 		w.runGen++
 		w.graceGen++
+		clearRestartTimerLocked(w)
 		if w.graceTimer != nil {
 			w.graceTimer.Stop()
 			w.graceTimer = nil
@@ -767,7 +791,7 @@ func (s *Supervisor) pruneWorkerIfOrphanedLocked(specHash string) {
 	if !ok {
 		return
 	}
-	if len(w.leases) > 0 || isWorkerLiveLocked(w) || w.graceTimer != nil {
+	if len(w.leases) > 0 || isWorkerLiveLocked(w) || w.graceTimer != nil || w.restartTimer != nil {
 		return
 	}
 	if len(s.feedIDsForSpecHashLocked(specHash)) == 0 {
@@ -783,8 +807,18 @@ func clearGraceTimerLocked(w *managedWorker) {
 	}
 }
 
+func clearRestartTimerLocked(w *managedWorker) {
+	if w.restartTimer != nil {
+		w.restartTimer.Stop()
+		w.restartTimer = nil
+	}
+	w.restartGen++
+}
+
 func (s *Supervisor) ensureWorkerRunningLocked(w *managedWorker, notices *[]stateNotice) []*stdioRPCWorker {
 	clearGraceTimerLocked(w)
+	clearRestartTimerLocked(w)
+	w.autoRestartCount = 0
 	w.lastActive = s.nowFn()
 	if isWorkerLiveLocked(w) {
 		if w.state == StateIdleGrace {
@@ -824,13 +858,65 @@ func feedErrorState(err error) string {
 }
 
 func (s *Supervisor) startWorkerLocked(w *managedWorker) {
+	clearRestartTimerLocked(w)
 	w.runGen++
 	runGen := w.runGen
+	w.startedAt = s.nowFn()
+	w.framesInRun = 0
 	ctx, cancel := context.WithCancel(context.Background())
 	w.cancelPoll = cancel
 	spec := w.spec
 	specHash := w.specHash
 	go s.runWorkerLoop(ctx, specHash, spec, w, runGen)
+}
+
+func (s *Supervisor) scheduleAutoRestartLocked(w *managedWorker) {
+	if s.closed || s.opts.AutoRestartDelay <= 0 || w == nil ||
+		w.spec.Mode != bothome.FeedModeRPC || w.state != StateError ||
+		len(w.leases) == 0 || w.framesInRun == 0 {
+		return
+	}
+	if !w.startedAt.IsZero() && s.nowFn().Sub(w.startedAt) >= healthyStableWindow {
+		w.autoRestartCount = 0
+	}
+	if w.autoRestartCount >= maxAutoRestarts {
+		return
+	}
+	shift := min(w.autoRestartCount, 4)
+	delay := s.opts.AutoRestartDelay << shift
+	if delay > maxAutoRestartDelay {
+		delay = maxAutoRestartDelay
+	}
+	w.autoRestartCount++
+	clearRestartTimerLocked(w)
+	rGen := w.restartGen
+	specHash := w.specHash
+	w.restartTimer = time.AfterFunc(delay, func() {
+		s.mu.Lock()
+		cur, exists := s.workers[specHash]
+		if s.closed || !exists || cur != w || cur.restartGen != rGen ||
+			len(cur.leases) == 0 || cur.state != StateError || isWorkerLiveLocked(cur) {
+			s.mu.Unlock()
+			return
+		}
+		cur.restartTimer = nil
+		var notices []stateNotice
+		evictedRPCs, evictedNotices := s.evictIfOverBudgetLocked(cur.specHash)
+		notices = append(notices, evictedNotices...)
+		cur.state = StateStarting
+		cur.pollErrCount = 0
+		cur.lastErr = ""
+		cur.lastActive = s.nowFn()
+		s.startWorkerLocked(cur)
+		notices = append(notices, stateNotice{
+			specHash: cur.specHash,
+			feedIDs:  s.feedIDsForSpecHashLocked(cur.specHash),
+			state:    StateStarting,
+		})
+		s.mu.Unlock()
+		closeRPCWorkers(evictedRPCs)
+		s.broadcastNotices(notices)
+	})
 }
 
 func (s *Supervisor) runWorkerLoop(ctx context.Context, specHash string, spec bothome.FeedSpec, w *managedWorker, runGen uint64) {
@@ -887,15 +973,7 @@ func (s *Supervisor) runWorkerLoop(ctx context.Context, specHash string, spec bo
 	}
 	w.rpc = rpc
 	w.lastErr = ""
-	broadcastRunning := false
-	if len(w.leases) > 0 || w.graceTimer == nil {
-		w.state = StateRunning
-		broadcastRunning = true
-	}
 	s.mu.Unlock()
-	if broadcastRunning {
-		s.broadcastState(specHash, StateRunning, "", nil)
-	}
 
 	readyWait := time.NewTimer(3 * time.Second)
 	select {
@@ -906,7 +984,19 @@ func (s *Supervisor) runWorkerLoop(ctx context.Context, specHash string, spec bo
 	}
 	readyWait.Stop()
 
-	if ctx.Err() == nil {
+	if ctx.Err() == nil && !rpc.closed.Load() {
+		s.mu.Lock()
+		broadcastRunning := false
+		if cur, ok := s.workers[specHash]; ok && cur == w && w.runGen == runGen && w.rpc == rpc && w.state == StateStarting {
+			if len(w.leases) > 0 || w.graceTimer == nil {
+				w.state = StateRunning
+				broadcastRunning = true
+			}
+		}
+		s.mu.Unlock()
+		if broadcastRunning {
+			s.broadcastState(specHash, StateRunning, "", nil)
+		}
 		if frame, perr := rpc.Poll(ctx, 0); perr == nil {
 			s.onWorkerFrameForRun(specHash, runGen, frame)
 		} else if s.recordPollError(ctx, specHash, w, rpc, runGen, perr) {
@@ -933,9 +1023,10 @@ func (s *Supervisor) runWorkerLoop(ctx context.Context, specHash string, spec bo
 				w.cancelPoll = nil
 				if w.state != StateStopped {
 					w.state = StateError
-					w.lastErr = firstNonEmpty(rpc.LastStderr(), "worker exited unexpectedly")
+					w.lastErr = rpc.ExitReason()
 					errMsg = w.lastErr
 					shouldBroadcast = true
+					s.scheduleAutoRestartLocked(w)
 				}
 				s.pruneWorkerIfOrphanedLocked(specHash)
 			}
@@ -985,6 +1076,7 @@ func (s *Supervisor) recordPollError(
 		w.state = StateError
 		w.rpc = nil
 		w.cancelPoll = nil
+		s.scheduleAutoRestartLocked(w)
 		s.pruneWorkerIfOrphanedLocked(specHash)
 	}
 	s.mu.Unlock()
@@ -1042,6 +1134,7 @@ func (s *Supervisor) onWorkerFrameForRun(specHash string, runGen uint64, frame w
 	}
 	w.pollErrCount = 0
 	w.lastErr = ""
+	w.framesInRun++
 	if len(w.leases) > 0 || w.graceTimer == nil {
 		w.state = StateRunning
 	}
@@ -1193,6 +1286,7 @@ func (s *Supervisor) detachLeaseLocked(leaseKey string, immediate bool) (*stdioR
 	}
 	feedIDs := s.feedIDsForSpecHashLocked(w.specHash)
 	if !isWorkerLiveLocked(w) {
+		clearRestartTimerLocked(w)
 		if w.graceTimer != nil {
 			w.graceTimer.Stop()
 			w.graceTimer = nil
@@ -1248,6 +1342,7 @@ func (s *Supervisor) detachLeaseLocked(leaseKey string, immediate bool) (*stdioR
 func (s *Supervisor) stopWorkerLocked(w *managedWorker) *stdioRPCWorker {
 	w.runGen++
 	w.graceGen++
+	clearRestartTimerLocked(w)
 	if w.graceTimer != nil {
 		w.graceTimer.Stop()
 		w.graceTimer = nil
