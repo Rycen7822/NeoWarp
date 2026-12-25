@@ -536,6 +536,50 @@ func deriveActivityLine(t kit.Tokens, state *SessionState) string {
 	return t.T(i18n.KeyChatWorking)
 }
 
+func isActiveTurnSearching(state *SessionState) bool {
+	if state == nil {
+		return false
+	}
+	rows := state.Rows.Get()
+	if len(rows) == 0 {
+		return false
+	}
+	activeTurn := ""
+	if rows[len(rows)-1] != nil {
+		activeTurn = rows[len(rows)-1].TurnID
+	}
+	for i := len(rows) - 1; i >= 0; i-- {
+		r := rows[i]
+		if r == nil {
+			continue
+		}
+		if r.Role == RoleUser {
+			break
+		}
+		if activeTurn != "" && r.TurnID != "" && r.TurnID != activeTurn {
+			break
+		}
+		if r.Role == RoleReasoning && r.Streaming.Get() {
+			return false
+		}
+		tools := r.Tools.Get()
+		for j := len(tools) - 1; j >= 0; j-- {
+			tb := tools[j]
+			if tb.Status != ToolStatusRunning && !tb.ActiveThinking {
+				continue
+			}
+			if isReasoningBlock(tb) {
+				return false
+			}
+			if tr := parseThenRunBlock(tb); tr.active && tr.status == "running" && tr.command != "" {
+				return false
+			}
+			return toolBlockIcon(tb) == icons.Search
+		}
+	}
+	return false
+}
+
 func renderInStreamActivityLine(t kit.Tokens, state *SessionState, activityText ui.Reader[string]) {
 	if activityText == nil {
 		activityText = ui.NewMemo(func() string {
@@ -560,6 +604,9 @@ func renderInStreamActivityLine(t kit.Tokens, state *SessionState, activityText 
 	isCompactingPeek := func() bool {
 		return state != nil && state.Compacting != nil && state.Compacting.Peek()
 	}
+	activeSearch := ui.NewMemo(func() bool {
+		return isActiveTurnSearching(state)
+	})
 	ui.Show(func() bool { return activityText.Get() != "" }, func() {
 		c := ui.Current()
 		nowFn := func() time.Time {
@@ -638,6 +685,8 @@ func renderInStreamActivityLine(t kit.Tokens, state *SessionState, activityText 
 				renderStepIconSlot(rct, func() {
 					if isCompacting() {
 						renderCompactingLoader(compactingLoaderSize(rct), rct)
+					} else if activeSearch.Get() {
+						renderSearchLensIcon(searchLensSize(rct), rct, true, s.Color{})
 					} else {
 						renderActivityMatrixLoader(activityMatrixSize(rct), rct)
 					}

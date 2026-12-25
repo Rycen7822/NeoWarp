@@ -1959,10 +1959,11 @@ func TestThinkingBrainIconKeyframesAndLiveStaticRendering(t *testing.T) {
 		sct := resolveChatTokens(toks, scale)
 		slot := stepRowIconSlotSize(sct)
 		if stepRowIconSize(sct) > slot || thinkingBrainSize(sct) > slot ||
-			activityMatrixSize(sct) > slot || compactingLoaderSize(sct) > slot {
-			t.Fatalf("scale=%d icon sizes exceed shared slot %v (std=%v brain=%v matrix=%v compact=%v)",
+			searchLensSize(sct) > slot || activityMatrixSize(sct) > slot ||
+			compactingLoaderSize(sct) > slot {
+			t.Fatalf("scale=%d icon sizes exceed shared slot %v (std=%v brain=%v search=%v matrix=%v compact=%v)",
 				scale, slot, stepRowIconSize(sct), thinkingBrainSize(sct),
-				activityMatrixSize(sct), compactingLoaderSize(sct))
+				searchLensSize(sct), activityMatrixSize(sct), compactingLoaderSize(sct))
 		}
 	}
 
@@ -2004,6 +2005,115 @@ func TestThinkingBrainIconKeyframesAndLiveStaticRendering(t *testing.T) {
 	if readRect.X != wantThoughtTextX {
 		t.Fatalf("Read X=%v != Thought text X=%v (trigger.X=%v indent=%v)",
 			readRect.X, wantThoughtTextX, thoughtTrig.X, stepRowTextIndent(ct))
+	}
+}
+
+func TestSearchLensIconKeyframesAndLiveStaticRendering(t *testing.T) {
+	stTop := searchLensStateAt(0)
+	if stTop.scanDY > -6.99 || stTop.ringAngle != 0 || stTop.collarAlpha != 0 {
+		t.Fatalf("searchLensStateAt(0) = %+v, want top scan and resting collar", stTop)
+	}
+	stBot := searchLensStateAt(searchLensScanMS * 0.5)
+	if stBot.scanDY < 6.99 {
+		t.Fatalf("searchLensStateAt(mid) scanDY = %v, want +7", stBot.scanDY)
+	}
+	stRing := searchLensStateAt(searchLensRingMS * 0.5)
+	if stRing.ringAngle < 3.1 || stRing.ringAngle > 3.2 {
+		t.Fatalf("searchLensStateAt(ring half) angle = %v, want ~pi", stRing.ringAngle)
+	}
+	for i, begin := range searchLensDotBeginsMS {
+		peak := searchLensStateAt(begin + searchLensScanMS*0.14)
+		if peak.dotAlphas[i] < 0.99 {
+			t.Fatalf("dot[%d] peak alpha = %v, want 1", i, peak.dotAlphas[i])
+		}
+		rest := searchLensStateAt(begin + searchLensScanMS*0.70)
+		if rest.dotAlphas[i] < 0.24 || rest.dotAlphas[i] > 0.26 {
+			t.Fatalf("dot[%d] rest alpha = %v, want 0.25", i, rest.dotAlphas[i])
+		}
+	}
+	collarPeak := searchLensStateAt(1100 + searchLensScanMS*0.15)
+	if collarPeak.collarAlpha < 0.99 {
+		t.Fatalf("collar peak alpha = %v, want 1", collarPeak.collarAlpha)
+	}
+
+	toks := testChatTokens()
+	ct := resolveChatTokens(toks, DefaultFontScale)
+	liveSig := ui.NewSignal(true)
+	tt := ui.NewTester(func() {
+		ui.Box().Style(s.Background(ct.CanvasBG), s.Padding(4)).Children(func() {
+			ui.Dynamic(func() {
+				renderSearchLensIcon(searchLensSize(ct), ct, liveSig.Get(), s.Color{})
+			})
+		})
+	}, 48, 48)
+	defer tt.Close()
+
+	diffCount := func(a, b *image.RGBA) int {
+		n := 0
+		for i := 0; i < len(a.Pix) && i < len(b.Pix); i += 4 {
+			if a.Pix[i] != b.Pix[i] || a.Pix[i+1] != b.Pix[i+1] || a.Pix[i+2] != b.Pix[i+2] {
+				n++
+			}
+		}
+		return n
+	}
+
+	tt.Frame()
+	imgA := tt.Image()
+	tt.Advance(600 * time.Millisecond)
+	tt.Frame()
+	imgB := tt.Image()
+	if diffCount(imgA, imgB) == 0 {
+		t.Fatal("expected live search lens icon pixels to animate across phases")
+	}
+
+	liveSig.Set(false)
+	tt.Frame()
+	staticA := tt.Image()
+	tt.Advance(600 * time.Millisecond)
+	tt.Frame()
+	staticB := tt.Image()
+	if diffCount(staticA, staticB) != 0 {
+		t.Fatal("expected settled search lens icon pixels to remain static")
+	}
+
+	st := NewSessionState("search-live", "Search")
+	st.Busy.Set(true)
+	row := NewMessageRow("m1", "t1", RoleAssistant, "", false)
+	row.Tools.Set([]ToolBlock{
+		{ID: "s1", Kind: "tool", Name: "grep_search", Summary: "renderSearchLensIcon", Status: ToolStatusRunning},
+	})
+	st.Rows.Set([]*MessageRow{row})
+
+	rowTT := ui.NewTester(func() {
+		ChatView(ChatViewProps{Tokens: toks, State: st})
+	}, 520, 260)
+	defer rowTT.Close()
+	rowTT.Frame()
+	liveFrame1 := rowTT.Image()
+	rowTT.Advance(500 * time.Millisecond)
+	rowTT.Frame()
+	liveFrame2 := rowTT.Image()
+	if diffCount(liveFrame1, liveFrame2) == 0 {
+		t.Fatal("expected running search tool row to animate")
+	}
+
+	row.Tools.Set([]ToolBlock{
+		{ID: "s1", Kind: "tool", Name: "grep_search", Summary: "renderSearchLensIcon", Output: "hit", Status: ToolStatusDone},
+	})
+	row.Done.Set(true)
+	row.Text.Set("found")
+	st.Busy.Set(false)
+	st.SettledTurns.Add("t1")
+	rowTT.Frame()
+	rowTT.Advance(500 * time.Millisecond)
+	rowTT.Frame()
+	doneFrame1 := rowTT.Image()
+	rowTT.Advance(500 * time.Millisecond)
+	rowTT.Frame()
+	doneFrame2 := rowTT.Image()
+	if diffCount(doneFrame1, doneFrame2) != 0 {
+		t.Fatal("expected completed search tool row to remain static")
 	}
 }
 

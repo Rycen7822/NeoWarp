@@ -1,6 +1,7 @@
 package chat
 
 import (
+	"math"
 	"sync"
 
 	s "github.com/egoist/mygo/style"
@@ -517,6 +518,10 @@ func thinkingBrainSize(ct chatTokens) float32 {
 	return stepRowIconSize(ct) + 1
 }
 
+func searchLensSize(ct chatTokens) float32 {
+	return stepRowIconSlotSize(ct)
+}
+
 func evalLinearKeyframes(phase float64, times, values []float64) float32 {
 	if len(times) == 0 || len(values) == 0 {
 		return 0
@@ -752,6 +757,209 @@ func renderThinkingBrainIcon(size float32, ct chatTokens, live bool) {
 			var core ui.Path
 			core.Circle(ox+32*sc, oy+29*sc, anim.coreR*sc)
 			p.FillPath(&core, ink.Alpha(anim.coreAlpha))
+		}
+	})
+}
+
+const (
+	searchLensScanMS = 2400.0
+	searchLensRingMS = 3200.0
+	searchLensFPS    = float32(30)
+)
+
+var searchLensFineLines = [16][4]float32{
+	{43.2, 28, 44.8, 28},
+	{41.16, 35.6, 42.55, 36.4},
+	{35.6, 41.16, 36.4, 42.55},
+	{28, 43.2, 28, 44.8},
+	{20.4, 41.16, 19.6, 42.55},
+	{14.84, 35.6, 13.45, 36.4},
+	{12.8, 28, 11.2, 28},
+	{14.84, 20.4, 13.45, 19.6},
+	{20.4, 14.84, 19.6, 13.45},
+	{28, 12.8, 28, 11.2},
+	{35.6, 14.84, 36.4, 13.45},
+	{41.16, 20.4, 42.55, 19.6},
+	{28, 16, 28, 19},
+	{28, 37, 28, 40},
+	{16, 28, 19, 28},
+	{37, 28, 40, 28},
+}
+
+var searchLensInnerLines = [4][4]float32{
+	{42.2, 45.8, 45.8, 42.2},
+	{20, 23, 35, 23},
+	{19, 28, 37, 28},
+	{21, 33, 33, 33},
+}
+
+var searchLensDots = [3][2]float32{
+	{33, 23},
+	{25, 28},
+	{31, 33},
+}
+
+var searchLensDotBeginsMS = [3]float64{200, 550, 900}
+
+type searchLensAnimState struct {
+	scanDY      float32
+	ringAngle   float64
+	dotAlphas   [3]float32
+	collarAlpha float32
+}
+
+func loopedPhase(elapsedMS, beginMS, durMS float64) float64 {
+	p := math.Mod(elapsedMS-beginMS, durMS) / durMS
+	if p < 0 {
+		p += 1
+	}
+	return p
+}
+
+func searchLensStateAt(elapsedMS float64) searchLensAnimState {
+	scanPhase := loopedPhase(elapsedMS, 0, searchLensScanMS)
+	var scanDY float32
+	if scanPhase < 0.5 {
+		e := cubicBezierEase(0.4, 0, 0.2, 1, scanPhase/0.5)
+		scanDY = float32(-7 + 14*e)
+	} else {
+		e := cubicBezierEase(0.4, 0, 0.2, 1, (scanPhase-0.5)/0.5)
+		scanDY = float32(7 - 14*e)
+	}
+
+	ringAngle := loopedPhase(elapsedMS, 0, searchLensRingMS) * 2 * math.Pi
+
+	dotTimes := []float64{0, 0.14, 0.34, 1}
+	dotVals := []float64{0.25, 1, 0.25, 0.25}
+	var dotAlphas [3]float32
+	for i, begin := range searchLensDotBeginsMS {
+		dotAlphas[i] = evalLinearKeyframes(loopedPhase(elapsedMS, begin, searchLensScanMS), dotTimes, dotVals)
+	}
+
+	collarPhase := loopedPhase(elapsedMS, 1100, searchLensScanMS)
+	collarAlpha := evalLinearKeyframes(collarPhase, []float64{0, 0.15, 0.38, 1}, []float64{0, 1, 0, 0})
+
+	return searchLensAnimState{
+		scanDY:      scanDY,
+		ringAngle:   ringAngle,
+		dotAlphas:   dotAlphas,
+		collarAlpha: collarAlpha,
+	}
+}
+
+func buildCircularArcPath(cx, cy, r float32, startRad, sweepRad float64) ui.Path {
+	var path ui.Path
+	path.Cap(ui.RoundCap).Join(ui.RoundJoin)
+	a0 := startRad
+	a1 := startRad + sweepRad
+	cos0, sin0 := math.Cos(a0), math.Sin(a0)
+	cos1, sin1 := math.Cos(a1), math.Sin(a1)
+	k := (4.0 / 3.0) * math.Tan(sweepRad/4.0)
+	rf := float64(r)
+	x0 := float64(cx) + rf*cos0
+	y0 := float64(cy) + rf*sin0
+	x1 := float64(cx) + rf*cos1
+	y1 := float64(cy) + rf*sin1
+	path.MoveTo(float32(x0), float32(y0))
+	path.CubeTo(
+		float32(x0-k*rf*sin0), float32(y0+k*rf*cos0),
+		float32(x1+k*rf*sin1), float32(y1-k*rf*cos1),
+		float32(x1), float32(y1),
+	)
+	return path
+}
+
+func searchLensInk(ct chatTokens, live, hovered bool, override s.Color) s.Color {
+	if override.A > 0 {
+		return override
+	}
+	if live || hovered {
+		return ct.StrongInk
+	}
+	return ct.BodyInk
+}
+
+func renderSearchLensIcon(size float32, ct chatTokens, live bool, override s.Color) {
+	ui.Box().Style(s.Size(size), s.NoShrink(true)).Draw(func(p *ui.Painter, r ui.Rect) {
+		side := min(r.W, r.H)
+		if side <= 2 {
+			return
+		}
+		sc := side / 64.0
+		ox := r.X + (r.W-side)/2
+		oy := r.Y + (r.H-side)/2
+		px := func(x float32) float32 { return ox + x*sc }
+		py := func(y float32) float32 { return oy + y*sc }
+
+		ink := searchLensInk(ct, live, p.Hovered(), override)
+
+		var outer ui.Path
+		outer.Cap(ui.RoundCap).Join(ui.RoundJoin)
+		outer.Circle(px(28), py(28), 17*sc)
+		outer.MoveTo(px(40.5), py(40.5))
+		outer.LineTo(px(54), py(54))
+		p.StrokePath(&outer, 2.4*sc, ink.Alpha(0.74))
+
+		var inner ui.Path
+		inner.Cap(ui.RoundCap).Join(ui.RoundJoin)
+		inner.Circle(px(28), py(28), 13.5*sc)
+		for _, ln := range searchLensInnerLines {
+			inner.MoveTo(px(ln[0]), py(ln[1]))
+			inner.LineTo(px(ln[2]), py(ln[3]))
+		}
+		p.StrokePath(&inner, 1.45*sc, ink.Alpha(0.42))
+
+		var fine ui.Path
+		fine.Cap(ui.RoundCap).Join(ui.RoundJoin)
+		for _, ln := range searchLensFineLines {
+			fine.MoveTo(px(ln[0]), py(ln[1]))
+			fine.LineTo(px(ln[2]), py(ln[3]))
+		}
+		p.StrokePath(&fine, 0.95*sc, ink.Alpha(0.42))
+
+		animate := live && !p.ReduceMotion()
+		anim := searchLensAnimState{dotAlphas: [3]float32{0.25, 0.25, 0.25}}
+		if animate {
+			p.AnimationFrameRate(searchLensFPS)
+			anim = searchLensStateAt(float64(p.Now().UnixMilli()))
+		}
+
+		if animate {
+			scanY := py(28 + anim.scanDY)
+			var beamGlow ui.Path
+			beamGlow.Cap(ui.RoundCap)
+			beamGlow.MoveTo(px(18.5), scanY)
+			beamGlow.LineTo(px(37.5), scanY)
+			p.StrokePath(&beamGlow, 4.0*sc, ink.Alpha(0.30))
+
+			var beamCore ui.Path
+			beamCore.Cap(ui.RoundCap)
+			beamCore.MoveTo(px(19), scanY)
+			beamCore.LineTo(px(37), scanY)
+			p.StrokePath(&beamCore, 1.75*sc, ink)
+
+			glowArc := buildCircularArcPath(px(28), py(28), 17*sc, anim.ringAngle, 0.24*2*math.Pi)
+			p.StrokePath(&glowArc, 4.0*sc, ink.Alpha(0.30))
+
+			coreArc := buildCircularArcPath(px(28), py(28), 17*sc, anim.ringAngle, 0.16*2*math.Pi)
+			p.StrokePath(&coreArc, 1.8*sc, ink)
+		}
+
+		for i, pt := range searchLensDots {
+			if anim.dotAlphas[i] <= 0.005 {
+				continue
+			}
+			var dot ui.Path
+			dot.Circle(px(pt[0]), py(pt[1]), 1.6*sc)
+			p.FillPath(&dot, ink.Alpha(anim.dotAlphas[i]))
+		}
+
+		if animate && anim.collarAlpha > 0.005 {
+			var collar ui.Path
+			collar.Cap(ui.RoundCap)
+			collar.MoveTo(px(42.2), py(45.8))
+			collar.LineTo(px(45.8), py(42.2))
+			p.StrokePath(&collar, 2.0*sc, ink.Alpha(anim.collarAlpha))
 		}
 	})
 }

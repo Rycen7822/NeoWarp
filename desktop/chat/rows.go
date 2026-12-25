@@ -1377,17 +1377,24 @@ func renderStepGroupHeaderContent(
 		ct := resolveChatTokens(t, state.FontScale.Get())
 		if ic.live {
 			renderStepIconSlot(ct, func() {
+				if ic.icon == icons.Search {
+					renderSearchLensIcon(searchLensSize(ct), ct, true, s.Color{})
+					return
+				}
 				renderActivityMatrixLoader(activityMatrixSize(ct), ct)
 			})
 			return
 		}
 		if ic.icon != "" {
 			renderStepIconSlot(ct, func() {
-				if ic.icon == icons.Lightbulb {
+				switch ic.icon {
+				case icons.Lightbulb:
 					renderThinkingBrainIcon(thinkingBrainSize(ct), ct, false)
-					return
+				case icons.Search:
+					renderSearchLensIcon(searchLensSize(ct), ct, false, s.Color{})
+				default:
+					icons.Render(ic.icon, stepRowIconSize(ct))
 				}
-				icons.Render(ic.icon, stepRowIconSize(ct))
 			})
 		}
 	})
@@ -2955,6 +2962,16 @@ func renderSingleToolBlock(
 			ct := resolveChatTokens(t, state.FontScale.Get())
 			live := h.mutationLive
 			renderStepIconSlot(ct, func() {
+				if h.iconName == icons.Search {
+					var override s.Color
+					if h.status == ToolStatusFailed {
+						override = ct.ErrorInk
+					} else if h.status == ToolStatusInterrupted {
+						override = ct.WarnIcon
+					}
+					renderSearchLensIcon(searchLensSize(ct), ct, live, override)
+					return
+				}
 				icons.Render(h.iconName, stepRowIconSize(ct))
 			}, s.TextColor(toolBlockIconColor(ct, h.status)))
 			labelRow := ui.Row().Style(
