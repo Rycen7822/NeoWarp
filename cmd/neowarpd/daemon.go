@@ -143,6 +143,9 @@ type Daemon struct {
 	connFeedLeases    map[*ipc.Conn]map[connFeedLease]struct{}
 	chatSubMu         sync.Mutex
 	connChatSubs      map[*ipc.Conn]map[string]func()
+	swarmMu           sync.Mutex
+	swarmWatchers     map[string]*swarmWatchEntry
+	connSwarmWatches  map[*ipc.Conn]map[string]struct{}
 	botsSuspended     atomic.Bool
 	keepAlive         atomic.Bool
 	autoApproveUI     atomic.Bool
@@ -350,6 +353,7 @@ func (d *Daemon) stopIdleTimerLocked() {
 func (d *Daemon) onClientDisconnect(conn *ipc.Conn) {
 	d.releaseFeedClientsForConn(conn)
 	d.releaseChatSubsForConn(conn)
+	d.releaseSwarmWatchesForConn(conn)
 }
 
 type daemonWorkStats struct {
@@ -464,6 +468,7 @@ func (d *Daemon) closeLazyServices() {
 	if botsSvc != nil {
 		botsSvc.Close()
 	}
+	d.closeSwarmWatchers()
 	d.closeFeedSupervisor()
 }
 

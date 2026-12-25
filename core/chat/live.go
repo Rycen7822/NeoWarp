@@ -2181,6 +2181,9 @@ func (s *Service) handleLiveNoticeEvent(
 }
 
 func (s *Service) handleLiveToolEvent(ctx context.Context, sessionID string, turn *liveTurnState, ev adapters.SessionEvent) {
+	if strings.EqualFold(strings.TrimSpace(ev.ToolName), "swarm") && s.opts.OnSwarmToolObserved != nil {
+		go s.opts.OnSwarmToolObserved(sessionID)
+	}
 	itemID := strings.TrimSpace(ev.ItemID)
 	if itemID == "" {
 		itemID = newChatID("tool")

@@ -27,6 +27,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/core/chat/delivery"
 	"github.com/Rycen7822/NeoWarp/core/chat/handoff"
 	chatjournal "github.com/Rycen7822/NeoWarp/core/chat/journal"
+	"github.com/Rycen7822/NeoWarp/core/chat/swarm"
 	"github.com/Rycen7822/NeoWarp/core/mcpserver"
 	"github.com/Rycen7822/NeoWarp/platform/ipc"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
@@ -2705,4 +2706,107 @@ func TestResolveSessionMCPServersScopesAntigravityNames(t *testing.T) {
 		t.Fatalf("expected stable scoped %s<8hex> name across antigravity/agy, got %q vs %q",
 			wantPrefix, s1[0].Name, s2[0].Name)
 	}
+}
+
+func TestChatSwarmRPCGetWatchTranscriptAndDisconnectCleanup(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	dataDir := t.TempDir()
+	geminiDir := filepath.Join(t.TempDir(), "gemini-home")
+	appDataRoot := filepath.Join(geminiDir, "antigravity-cli")
+	provSID := "agy-swarm-rpc-1"
+	swarmDir := filepath.Join(appDataRoot, "brain", provSID, ".system_generated", "swarm")
+	workerLogDir := filepath.Join(appDataRoot, "brain", "worker-conv-1", ".system_generated", "logs")
+	if err := os.MkdirAll(swarmDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(workerLogDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(swarmDir, "swarm.json"),
+		[]byte(`{"version":1,"backend":"local","swarm_id":"agy-swarm-rpc-1","created_at":"2026-12-25T10:00:00Z"}`), 0o600)
+	membersJSON := `{"title":"RPC Smoke Swarm","members":{` +
+		`"coordinator":{"conversation_id":"agy-swarm-rpc-1","role":"coordinator","phase":"RUNNING","wake_mode":"mentions","model":"gemini-4-neon-high"},` +
+		`"worker-a":{"conversation_id":"worker-conv-1","role":"worker","phase":"RUNNING","wake_mode":"working","model":"gemini-4-neon-high"}}}`
+	_ = os.WriteFile(filepath.Join(swarmDir, "members.json"), []byte(membersJSON), 0o600)
+	_ = os.WriteFile(filepath.Join(swarmDir, "board.jsonl"),
+		[]byte(`{"seq":1,"agent":"coordinator","text":"@worker-a Implement RPC","time":"2026-12-25 18:00:01","kind":"brief"}`+"\n"), 0o600)
+	workerLine := `{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE",` +
+		`"model":"gemini-4-neon-high","content":"Working on RPC"}` + "\n"
+	_ = os.WriteFile(filepath.Join(workerLogDir, "transcript.jsonl"), []byte(workerLine), 0o600)
+
+	d, err := newDaemonWithOptions(
+		ctx,
+		Config{Stdio: true, DataDir: dataDir, IdleTimeout: 0},
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+		cancel,
+		daemonOptions{EnableLiveAdapters: false},
+	)
+	if err != nil {
+		t.Fatalf("newDaemonWithOptions: %v", err)
+	}
+	defer d.Close()
+
+	cli := attachTestIPCClient(t, ctx, d, nil)
+
+	var created struct {
+		Session chatjournal.Session `json:"session"`
+	}
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionCreate, map[string]any{
+		"id":                  "chat-swarm-rpc",
+		"workspace_dir":       dataDir,
+		"provider_kind":       "antigravity",
+		"provider_session_id": provSID,
+		"account_home":        geminiDir,
+	}, &created); err != nil {
+		t.Fatalf("chat.session.create: %v", err)
+	}
+	sessID := created.Session.ID
+
+	var got swarm.Snapshot
+	if err := cli.Call(ctx, rpcv1.MethodChatSwarmGet, map[string]any{"session_id": sessID}, &got); err != nil {
+		t.Fatalf("chat.swarm.get: %v", err)
+	}
+	if !got.HasSwarm || got.Title != "RPC Smoke Swarm" || got.TotalPosts != 1 {
+		t.Fatalf("unexpected chat.swarm.get snapshot: %+v", got)
+	}
+
+	var watched swarm.Snapshot
+	if err := cli.Call(ctx, rpcv1.MethodChatSwarmWatch, map[string]any{"session_id": sessID}, &watched); err != nil {
+		t.Fatalf("chat.swarm.watch: %v", err)
+	}
+	if !watched.HasSwarm {
+		t.Fatalf("expected chat.swarm.watch to return HasSwarm=true")
+	}
+
+	var page swarm.WorkerTranscriptPage
+	if err := cli.Call(ctx, rpcv1.MethodChatSwarmWorkerTranscript, map[string]any{
+		"session_id": sessID,
+		"worker_id":  "worker-a",
+	}, &page); err != nil {
+		t.Fatalf("chat.swarm.worker.transcript: %v", err)
+	}
+	if page.WorkerName != "worker-a" || len(page.Items) != 1 || page.Items[0].Text != "Working on RPC" {
+		t.Fatalf("unexpected worker transcript: %+v", page)
+	}
+
+	if err := cli.Call(ctx, rpcv1.MethodChatSwarmWorkerTranscript, map[string]any{
+		"session_id": sessID,
+		"worker_id":  "../outside-conv",
+	}, &page); err == nil {
+		t.Fatal("expected unknown/escaped worker_id to fail")
+	}
+
+	_ = cli.Close()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		d.swarmMu.Lock()
+		n := len(d.swarmWatchers)
+		d.swarmMu.Unlock()
+		if n == 0 {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("expected swarm watcher to be released after IPC client disconnect")
 }

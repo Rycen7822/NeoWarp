@@ -79,6 +79,10 @@ func (d *Daemon) ensureChatService(ctx context.Context) (*chat.Service, error) {
 			if d.mcpSrv != nil {
 				d.mcpSrv.RevokeSession(sessionID)
 			}
+			d.stopSwarmWatcher(sessionID)
+		},
+		OnSwarmToolObserved: func(sessionID string) {
+			d.onSwarmToolObserved(sessionID)
 		},
 	})
 	if err != nil {
@@ -154,6 +158,10 @@ func (d *Daemon) registerChatMethods() {
 	d.server.Register(rpcv1.MethodChatPromptCancel, d.handleChatPromptCancel)
 	d.server.Register(rpcv1.MethodChatPermissionRulesList, d.handleChatPermissionRulesList)
 	d.server.Register(rpcv1.MethodChatPermissionRuleRevoke, d.handleChatPermissionRuleRevoke)
+	d.server.Register(rpcv1.MethodChatSwarmGet, d.handleChatSwarmGet)
+	d.server.Register(rpcv1.MethodChatSwarmWatch, d.handleChatSwarmWatch)
+	d.server.Register(rpcv1.MethodChatSwarmUnwatch, d.handleChatSwarmUnwatch)
+	d.server.Register(rpcv1.MethodChatSwarmWorkerTranscript, d.handleChatSwarmWorkerTranscript)
 }
 
 // PublishChatDelta appends streaming text for a chat item into the session's

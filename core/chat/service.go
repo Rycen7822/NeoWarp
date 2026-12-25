@@ -60,6 +60,7 @@ type ServiceOptions struct {
 	ResolveModelProbe    func(ctx context.Context, req ListModelsRequest) ModelProbeOverrides
 	ResolveMCPServers    func(ctx context.Context, sess chatjournal.Session, provider string) []adapters.MCPServerSpec
 	OnSessionClosed      func(sessionID string)
+	OnSwarmToolObserved  func(sessionID string)
 	EmitWireEvent        func(sessionID string, event chatjournal.WireEvent)
 }
 
