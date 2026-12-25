@@ -48,6 +48,7 @@ type LaunchSpec struct {
 	IgnoreTerminalCommand  bool
 	AbsoluteMCPCommands    bool
 	BotToolsUnsupported    bool
+	ToolFreeUnsupported    bool
 	KeepsEverySession      bool
 	SupportsResumeMethod   bool
 	PrivateTempDir         bool
@@ -55,14 +56,14 @@ type LaunchSpec struct {
 
 var registrySpecs = []LaunchSpec{
 	{
-		Agent:          "antigravity",
-		Command:        "agy",
-		BaseArgs:       []string{"acp"},
-		FullAccessFlag: AgySkipPermissionsFlag,
-		AddDirFlag:     "--add-dir",
-		MinVersion:     AntigravityMinVersion,
-		AccountHomeEnv: "GEMINI_DIR",
-		Env:            map[string]string{"AGY_CLI_DISABLE_AUTO_UPDATE": "true"},
+		Agent:               "antigravity",
+		Command:             "agy",
+		BaseArgs:            []string{"acp"},
+		FullAccessFlag:      AgySkipPermissionsFlag,
+		AddDirFlag:          "--add-dir",
+		MinVersion:          AntigravityMinVersion,
+		AccountHomeEnv:      "GEMINI_DIR",
+		ToolFreeUnsupported: true,
 		ClientCapabilities: map[string]any{
 			"elicitation": map[string]any{"form": map[string]any{}},
 		},
@@ -77,7 +78,8 @@ var registrySpecs = []LaunchSpec{
 		Compaction:             true,
 		CompactionUsageIsStale: true,
 		WithheldCommands:       []string{"logout"},
-		ModelDiscovery:         ModelDiscoverySession,
+		ModelDiscovery:         ModelDiscoveryCommand,
+		ModelListingArgs:       []string{"models"},
 		Instructions: InstructionSpec{
 			Strategy:        InstructionSessionMeta,
 			EachStart:       false,

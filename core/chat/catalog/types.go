@@ -13,11 +13,13 @@ const (
 	DefaultPersistenceTTL = 6 * time.Hour
 	MaxPersistedEntries   = 256
 	// ExpiringListingTTL forces clock re-probing for volatile CLI catalogs (15 minutes).
-	ExpiringListingTTL    = 15 * time.Minute
-	MinFailureBackoff     = 30 * time.Second
-	MaxFailureBackoff     = 15 * time.Minute
-	AccountAdmissionSlots = 2
-	GlobalStartupSlots    = 2
+	ExpiringListingTTL = 15 * time.Minute
+	// AntigravityExpiringListingTTL uses a calmer 1-hour clock refresh for agy models.
+	AntigravityExpiringListingTTL = time.Hour
+	MinFailureBackoff             = 30 * time.Second
+	MaxFailureBackoff             = 15 * time.Minute
+	AccountAdmissionSlots         = 2
+	GlobalStartupSlots            = 2
 	// DefaultStartupYieldAfter releases a stalled probe's global startup slot.
 	DefaultStartupYieldAfter = 5 * time.Second
 )
@@ -113,15 +115,23 @@ func canonicalCatalogAgent(agentKind string) string {
 	return kind
 }
 
-// ExpiresOnClock reports whether agentKind's model listing can change remotely
-// without modifying local files and therefore requires 15-minute clock expiry.
-func ExpiresOnClock(agentKind string) bool {
+// ExpiringListingTTLFor returns the clock-based refresh TTL for agentKind, or 0
+// when the catalog only invalidates on InputStamp / persistence TTL.
+func ExpiringListingTTLFor(agentKind string) time.Duration {
 	switch canonicalCatalogAgent(agentKind) {
-	case "codex", "pi", "opencode", "opencode2", "agui", "antigravity":
-		return true
+	case "antigravity":
+		return AntigravityExpiringListingTTL
+	case "codex", "pi", "opencode", "opencode2", "agui":
+		return ExpiringListingTTL
 	default:
-		return false
+		return 0
 	}
+}
+
+// ExpiresOnClock reports whether agentKind's model listing can change remotely
+// without modifying local files and therefore requires periodic clock expiry.
+func ExpiresOnClock(agentKind string) bool {
+	return ExpiringListingTTLFor(agentKind) > 0
 }
 
 // KeepsRicherListing reports whether agentKind preserves a richer prior model

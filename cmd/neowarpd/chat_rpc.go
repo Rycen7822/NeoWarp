@@ -13,6 +13,7 @@ import (
 
 	"github.com/Rycen7822/NeoWarp/core/bots"
 	bothome "github.com/Rycen7822/NeoWarp/core/bots/home"
+	"github.com/Rycen7822/NeoWarp/core/bots/relay"
 	"github.com/Rycen7822/NeoWarp/core/chat"
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters"
 	"github.com/Rycen7822/NeoWarp/core/chat/attachments"
@@ -592,6 +593,10 @@ func (d *Daemon) resolveSessionMCPServers(
 		if botSvc, err := d.ensureBotsService(ctx); err == nil && botSvc != nil {
 			specs = append(specs, botSvc.ResolveBotMCPServers(ctx, botID, provider)...)
 		}
+	}
+	if len(specs) > 0 && (strings.EqualFold(strings.TrimSpace(provider), "antigravity") ||
+		strings.EqualFold(strings.TrimSpace(provider), "agy")) {
+		specs = relay.BuildACPMCPServers(provider, specs, botID)
 	}
 	return specs
 }

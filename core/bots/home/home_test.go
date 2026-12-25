@@ -150,8 +150,9 @@ func TestPreambleOrderFenceCodexEscapeAndAntigravityRule(t *testing.T) {
 	}
 
 	pAgy := BuildPreamble(PreambleInput{Name: "Helper", Agent: "antigravity", BotCLI: "neowarpd"})
-	if !strings.Contains(pAgy, "<cli_overrides>") {
-		t.Fatalf("expected Antigravity <cli_overrides> override rule in preamble")
+	if !strings.Contains(pAgy, "native Items and Needs-you decision cards") ||
+		strings.Contains(pAgy, "Ignore `<cli_overrides>`") {
+		t.Fatalf("unexpected Antigravity UI rule in preamble:\n%s", pAgy)
 	}
 }
 

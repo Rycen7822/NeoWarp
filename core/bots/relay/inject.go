@@ -645,6 +645,9 @@ func extractLoopbackRelayPath(rawURL string) (string, bool) {
 		return "", false
 	}
 	pathAndQuery := u.RequestURI()
+	if pathAndQuery == "/ade/mcp" {
+		return pathAndQuery, true
+	}
 	if _, ok := ParseRelayPath(pathAndQuery); !ok {
 		return "", false
 	}

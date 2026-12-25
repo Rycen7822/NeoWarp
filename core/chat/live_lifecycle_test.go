@@ -3588,3 +3588,35 @@ func TestSubscribeWireWithSnapshotMidTurnAndActiveWorkStats(t *testing.T) {
 		t.Fatalf("ActiveWorkStats after completion = (%d, %d, %d), want (0, 0, 0)", turns, subs, prompts)
 	}
 }
+
+func TestListCommandsAntigravityCanonicalScopeAndNoColdProbe(t *testing.T) {
+	ctx := context.Background()
+	db := openChatTestDB(t)
+	var factoryCalls atomic.Int32
+	svc, err := NewService(ServiceOptions{
+		DB:             db,
+		AttachmentsDir: t.TempDir(),
+		AdapterFactory: func(_ string) (adapters.Adapter, error) {
+			factoryCalls.Add(1)
+			return &coldOpenAdapter{}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	t.Cleanup(svc.Close)
+
+	ws := t.TempDir()
+	res, err := svc.ListCommands(ctx, ListCommandsRequest{ProviderKind: "agy", WorkspaceDir: ws})
+	if err != nil || len(res.Commands) != 0 || factoryCalls.Load() != 0 {
+		t.Fatalf("cold agy ListCommands must not spawn adapter: res=%+v err=%v calls=%d",
+			res, err, factoryCalls.Load())
+	}
+
+	scopeKey := commandScopeCacheKey("antigravity", "", ws, "")
+	svc.storeSessionAndScopeCommands("", scopeKey, []adapters.SlashCommand{{Name: "review"}}, true)
+	cached, err := svc.ListCommands(ctx, ListCommandsRequest{ProviderKind: "agy", WorkspaceDir: ws})
+	if err != nil || !cached.Cached || !cached.FromAgent || len(cached.Commands) != 1 || cached.Commands[0].Name != "review" {
+		t.Fatalf("agy alias must hit antigravity cached commands: res=%+v err=%v", cached, err)
+	}
+}

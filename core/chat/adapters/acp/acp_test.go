@@ -18,6 +18,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters"
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters/jsonlrpc"
 	"github.com/Rycen7822/NeoWarp/core/chat/catalog"
+	"github.com/Rycen7822/NeoWarp/platform/buildinfo"
 )
 
 type pipeCloser struct {
@@ -35,11 +36,21 @@ func TestAntigravityLaunchSpecEscapeNormalizeModelFoldAndRegistry(t *testing.T) 
 		t.Fatalf("expected 22 declarative ACP CLI specs, got %d", len(AllSpecs()))
 	}
 	spec, ok := LookupSpec("agy")
-	if !ok || spec.Agent != "antigravity" || spec.FullAccessFlag != "--dangerously-skip-permissions" {
+	if !ok || spec.Agent != "antigravity" || spec.FullAccessFlag != "--dangerously-skip-permissions" ||
+		spec.ModelDiscovery != ModelDiscoveryCommand || !slices.Equal(spec.ModelListingArgs, []string{"models"}) ||
+		!spec.ToolFreeUnsupported || spec.Env["AGY_CLI_DISABLE_AUTO_UPDATE"] != "" {
 		t.Fatalf("unexpected antigravity spec: %+v ok=%v", spec, ok)
+	}
+	if (&Adapter{Agent: "antigravity"}).Descriptor().Capabilities.ToolFreeMode {
+		t.Fatal("antigravity Descriptor must report ToolFreeMode=false")
 	}
 	if AntigravityProbeTimeout("windows") != 15*time.Second {
 		t.Fatalf("Windows cold probe timeout = %v, want 15s", AntigravityProbeTimeout("windows"))
+	}
+
+	dirOnlyArgs := BuildLaunchArgs(spec, adapters.SessionConfig{AccountHome: `D:\gemini`})
+	if !slices.Equal(dirOnlyArgs, []string{"acp", "--gemini-dir", `D:\gemini`}) {
+		t.Fatalf("gemini-dir-only agy args = %v, want [acp --gemini-dir D:\\gemini]", dirOnlyArgs)
 	}
 
 	args := BuildLaunchArgs(spec, adapters.SessionConfig{
@@ -107,8 +118,9 @@ func TestACPClientCapabilityDenialSecurityWarningAndToolFreeKill(t *testing.T) {
 	s2cR, s2cW := io.Pipe()
 
 	var initCaps map[string]any
+	var initClientInfo map[string]any
 	var cancelSeen atomic.Bool
-	var deletedSession atomic.Bool
+	var closeCalls []string
 	var mu sync.Mutex
 
 	srv := jsonlrpc.NewPeer(c2sR, s2cW, pipeCloser{r: c2sR, w: s2cW}, jsonlrpc.Config{
@@ -124,6 +136,7 @@ func TestACPClientCapabilityDenialSecurityWarningAndToolFreeKill(t *testing.T) {
 			case "initialize":
 				mu.Lock()
 				initCaps, _ = p["clientCapabilities"].(map[string]any)
+				initClientInfo, _ = p["clientInfo"].(map[string]any)
 				mu.Unlock()
 				return map[string]any{
 					"protocolVersion": 1,
@@ -140,8 +153,15 @@ func TestACPClientCapabilityDenialSecurityWarningAndToolFreeKill(t *testing.T) {
 						},
 					},
 				}, nil
+			case "session/close":
+				mu.Lock()
+				closeCalls = append(closeCalls, method)
+				mu.Unlock()
+				return nil, &jsonlrpc.RPCError{Code: CodeMethodNotFound, Message: "not supported"}
 			case "session/delete":
-				deletedSession.Store(true)
+				mu.Lock()
+				closeCalls = append(closeCalls, method)
+				mu.Unlock()
 				return map[string]any{}, nil
 			case "session/prompt":
 				<-reqCtx.Done()
@@ -172,9 +192,13 @@ func TestACPClientCapabilityDenialSecurityWarningAndToolFreeKill(t *testing.T) {
 	mu.Lock()
 	fsCap, _ := initCaps["fs"].(map[string]any)
 	termCap := initCaps["terminal"]
+	clientVer, _ := initClientInfo["version"].(string)
 	mu.Unlock()
 	if fsCap["readTextFile"] != false || fsCap["writeTextFile"] != false || termCap != false {
 		t.Fatalf("ACP initialize must disable fs/terminal, got %+v", initCaps)
+	}
+	if clientVer == "" || clientVer == "0.0.0" || clientVer != buildinfo.Version {
+		t.Fatalf("ACP initialize clientInfo.version = %q, want %q", clientVer, buildinfo.Version)
 	}
 
 	var fsErr *jsonlrpc.RPCError
@@ -217,19 +241,36 @@ func TestACPClientCapabilityDenialSecurityWarningAndToolFreeKill(t *testing.T) {
 	}
 
 	probeRes, err := ProbeWithPeer(ctx, sess.peer, spec, `D:\repo`)
-	if err != nil || len(probeRes.Models) != 1 || probeRes.DefaultModel != "gemini-3-pro" || !deletedSession.Load() {
-		t.Fatalf("ProbeWithPeer = (%+v, %v) deleted=%v", probeRes, err, deletedSession.Load())
+	mu.Lock()
+	gotCloseCalls := append([]string(nil), closeCalls...)
+	mu.Unlock()
+	if err != nil || len(probeRes.Models) != 1 || probeRes.DefaultModel != "gemini-3-pro" ||
+		!slices.Equal(gotCloseCalls, []string{"session/close", "session/delete"}) {
+		t.Fatalf("ProbeWithPeer = (%+v, %v) closeCalls=%v", probeRes, err, gotCloseCalls)
 	}
 
+	if _, err := (&Adapter{Agent: "antigravity"}).Open(ctx, adapters.SessionConfig{
+		CWD:          t.TempDir(),
+		ReadOnlyMode: adapters.ReadOnlyToolFree,
+	}); !errors.Is(err, ErrReadOnlyUnsupported) {
+		t.Fatalf("antigravity Adapter.Open with ReadOnlyToolFree must fail closed, got %v", err)
+	}
+	agyTFR, agyTFW := io.Pipe()
+	defer func() { _ = agyTFR.Close(); _ = agyTFW.Close() }()
+	if _, err := OpenWithStream(ctx, agyTFR, agyTFW, nil, spec, adapters.SessionConfig{
+		CWD:          t.TempDir(),
+		ReadOnlyMode: adapters.ReadOnlyToolFree,
+	}, ""); !errors.Is(err, ErrReadOnlyUnsupported) {
+		t.Fatalf("antigravity OpenWithStream with ReadOnlyToolFree must fail closed, got %v", err)
+	}
+
+	copilotSpec, _ := LookupSpec("copilot")
 	tfC2SR, tfC2SW := io.Pipe()
 	tfS2CR, tfS2CW := io.Pipe()
 	tfSrv := jsonlrpc.NewPeer(tfC2SR, tfS2CW, pipeCloser{r: tfC2SR, w: tfS2CW}, jsonlrpc.Config{
 		OnRequest: func(_ context.Context, _ json.RawMessage, method string, _ json.RawMessage) (any, *jsonlrpc.RPCError) {
 			if method == "initialize" {
-				return map[string]any{
-					"protocolVersion": 1,
-					"agentInfo":       map[string]any{"name": AntigravityServerName, "version": "1.6.0"},
-				}, nil
+				return map[string]any{"protocolVersion": 1}, nil
 			}
 			return map[string]any{"sessionId": "s-tf"}, nil
 		},
@@ -237,7 +278,7 @@ func TestACPClientCapabilityDenialSecurityWarningAndToolFreeKill(t *testing.T) {
 	defer func() { _ = tfSrv.Close() }()
 
 	tfErrSeen := make(chan struct{}, 1)
-	tfSess, err := OpenWithStream(ctx, tfS2CR, tfC2SW, nil, spec, adapters.SessionConfig{
+	tfSess, err := OpenWithStream(ctx, tfS2CR, tfC2SW, nil, copilotSpec, adapters.SessionConfig{
 		CWD:            t.TempDir(),
 		PermissionMode: adapters.PermissionFullAccess,
 		ReadOnlyMode:   adapters.ReadOnlyToolFree,
@@ -1792,5 +1833,108 @@ func TestACPSubagentTailerParsesLocalTranscriptJSONL(t *testing.T) {
 	if events[0].Kind != adapters.EventThinkingDelta || events[1].Kind != adapters.EventToolStart ||
 		events[2].Kind != adapters.EventToolEnd || events[3].Kind != adapters.EventTextDelta {
 		t.Fatalf("unexpected event kinds: %+v", events)
+	}
+}
+
+func TestAntigravityCommandModelsProbeLockAndSkippedColdCommandProbe(t *testing.T) {
+	tsv := strings.Join([]string{
+		"Fetching available models...",
+		"gemini-4-neon-high\tGemini Neon (High)",
+		"gemini-4-neon-xhigh\tGemini Neon (XHigh)",
+		"gemini-4-neon-low\tGemini Neon (Low)",
+		"gemini-pro-orchestrator-neon\tOrchestrator (Neon)",
+		"claude-sonnet-5-5-medium\tClaude Sonnet 5.5 (Medium)",
+		"claude-sonnet-5-5-high\tClaude Sonnet 5.5 (High)",
+	}, "\n")
+	parsed, err := ParseCommandModelListing("antigravity", tsv)
+	if err != nil {
+		t.Fatalf("ParseCommandModelListing(antigravity): %v", err)
+	}
+	if len(parsed.Models) != 3 {
+		t.Fatalf("expected 3 folded Antigravity models, got %d: %+v", len(parsed.Models), parsed.Models)
+	}
+	if parsed.Models[0].ID != "gemini-4-neon" || parsed.Models[0].DisplayName != "Gemini Neon" ||
+		!slices.Equal(parsed.Models[0].Efforts, []string{"low", "high", "xhigh"}) {
+		t.Fatalf("unexpected neon entry: %+v", parsed.Models[0])
+	}
+	if parsed.Models[1].ID != "gemini-pro-orchestrator-neon" || parsed.Models[1].DisplayName != "Orchestrator (Neon)" {
+		t.Fatalf("unexpected orchestrator entry: %+v", parsed.Models[1])
+	}
+	if parsed.Models[2].ID != "claude-sonnet-5-5" || !slices.Equal(parsed.Models[2].Efforts, []string{"medium", "high"}) {
+		t.Fatalf("unexpected claude entry: %+v", parsed.Models[2])
+	}
+
+	dir := t.TempDir()
+	var okCmd, signedOutCmd string
+	if runtime.GOOS == "windows" {
+		okCmd = filepath.Join(dir, "fake-agy-ok.cmd")
+		okScript := "@echo off\r\necho Fetching available models... 1>&2\r\n" +
+			"echo gemini-4-neon-low\tGemini Neon (Low)\r\necho gemini-4-neon-high\tGemini Neon (High)\r\n"
+		if err := os.WriteFile(okCmd, []byte(okScript), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		signedOutCmd = filepath.Join(dir, "fake-agy-auth.cmd")
+		authScript := "@echo off\r\necho Not signed in. Run agy login. 1>&2\r\nexit /b 1\r\n"
+		if err := os.WriteFile(signedOutCmd, []byte(authScript), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		okCmd = filepath.Join(dir, "fake-agy-ok.sh")
+		okScript := "#!/bin/sh\necho 'Fetching available models...' >&2\n" +
+			"printf 'gemini-4-neon-low\\tGemini Neon (Low)\\ngemini-4-neon-high\\tGemini Neon (High)\\n'\n"
+		if err := os.WriteFile(okCmd, []byte(okScript), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		signedOutCmd = filepath.Join(dir, "fake-agy-auth.sh")
+		authScript := "#!/bin/sh\necho 'Not signed in. Run agy login.' >&2\nexit 1\n"
+		if err := os.WriteFile(signedOutCmd, []byte(authScript), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	res, err := (&Adapter{Agent: "antigravity", Command: okCmd}).ProbeModels(context.Background(), catalog.Scope{})
+	if err != nil || len(res.Models) != 1 || res.Models[0].ID != "gemini-4-neon" {
+		t.Fatalf("antigravity command ProbeModels = (%+v, %v)", res, err)
+	}
+	unavailRes, unavailErr := (&Adapter{Agent: "antigravity", Command: signedOutCmd}).ProbeModels(context.Background(), catalog.Scope{})
+	if !errors.Is(unavailErr, catalog.ErrProbeUnavailable) || unavailRes.UnavailableReason != "signedOut" {
+		t.Fatalf("signed-out agy models must return ErrProbeUnavailable(signedOut), got (%+v, %v)", unavailRes, unavailErr)
+	}
+
+	cmds, err := (&Adapter{Agent: "antigravity", Command: "definitely-nonexistent-agy-binary"}).ProbeCommands(
+		context.Background(), adapters.CommandScope{CWD: dir},
+	)
+	if err != nil || len(cmds) != 0 {
+		t.Fatalf("antigravity ProbeCommands must skip cold process launch, got (%+v, %v)", cmds, err)
+	}
+
+	lockHome := t.TempDir()
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	secondEntered := make(chan struct{})
+	go func() {
+		_ = WithAntigravityHomeLock(lockHome, func() error {
+			close(entered)
+			<-release
+			return nil
+		})
+	}()
+	<-entered
+	go func() {
+		_ = WithAntigravityHomeLock(lockHome, func() error {
+			close(secondEntered)
+			return nil
+		})
+	}()
+	select {
+	case <-secondEntered:
+		t.Fatal("WithAntigravityHomeLock failed to serialize concurrent callers on same home")
+	case <-time.After(40 * time.Millisecond):
+	}
+	close(release)
+	select {
+	case <-secondEntered:
+	case <-time.After(time.Second):
+		t.Fatal("second WithAntigravityHomeLock did not unblock after release")
 	}
 }

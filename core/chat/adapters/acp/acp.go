@@ -18,6 +18,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters"
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters/jsonlrpc"
 	"github.com/Rycen7822/NeoWarp/core/chat/procspawn"
+	"github.com/Rycen7822/NeoWarp/platform/buildinfo"
 	"github.com/Rycen7822/NeoWarp/platform/procutil"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
@@ -98,7 +99,7 @@ func (a *Adapter) Descriptor() rpcv1.AgentDescriptor {
 			PlanMode:         false,
 			RewindMode:       false,
 			ReadOnlyGate:     false,
-			ToolFreeMode:     true,
+			ToolFreeMode:     !spec.ToolFreeUnsupported,
 			MCPInjection:     !spec.BotToolsUnsupported,
 		},
 	}
@@ -190,6 +191,13 @@ func ShouldDeliverInstructionsOnLaunch(spec LaunchSpec, cfg adapters.SessionConf
 	return strings.TrimSpace(cfg.SessionID) == "" || spec.Instructions.EachStart
 }
 
+func acpClientVersion() string {
+	if v := strings.TrimSpace(buildinfo.Version); v != "" {
+		return v
+	}
+	return "1.0.0"
+}
+
 // Initialize runs the ACP initialize handshake, strictly disabling client fs and terminal RPCs.
 func Initialize(ctx context.Context, peer *jsonlrpc.Peer, spec LaunchSpec) (map[string]any, error) {
 	caps := map[string]any{
@@ -206,7 +214,7 @@ func Initialize(ctx context.Context, peer *jsonlrpc.Peer, spec LaunchSpec) (map[
 		"clientCapabilities": caps,
 		"clientInfo": map[string]any{
 			"name":    "neowarp",
-			"version": "0.0.0",
+			"version": acpClientVersion(),
 		},
 	}, &resp)
 	if err != nil {
@@ -226,6 +234,9 @@ func (a *Adapter) Open(ctx context.Context, cfg adapters.SessionConfig) (adapter
 	spec, err := a.Spec()
 	if err != nil {
 		return nil, err
+	}
+	if cfg.ReadOnlyMode == adapters.ReadOnlyToolFree && spec.ToolFreeUnsupported {
+		return nil, ErrReadOnlyUnsupported
 	}
 	cmdName := adapters.ResolveCommand(cfg.Command, spec.Command)
 
@@ -288,20 +299,29 @@ func (a *Adapter) Open(ctx context.Context, cfg adapters.SessionConfig) (adapter
 		launchArgs = append(launchArgs, instLaunch.Args...)
 	}
 
-	piped, err = procspawn.StartPiped(ctx, procspawn.LaunchSpec{
-		Program:     cmdName,
-		Args:        launchArgs,
-		Dir:         processDir,
-		EnsureDir:   cfg.EnsureCWD,
-		WSLDistro:   wslDistro,
-		EnvOverlay:  env,
-		EnvToDelete: envToDelete,
-	})
-	if err != nil {
-		return nil, err
+	var sess *Session
+	openFn := func() error {
+		var serr error
+		piped, serr = procspawn.StartPiped(ctx, procspawn.LaunchSpec{
+			Program:     cmdName,
+			Args:        launchArgs,
+			Dir:         processDir,
+			EnsureDir:   cfg.EnsureCWD,
+			WSLDistro:   wslDistro,
+			EnvOverlay:  env,
+			EnvToDelete: envToDelete,
+		})
+		if serr != nil {
+			return serr
+		}
+		sess, serr = OpenWithStream(ctx, piped.Stdout, piped.Stdin, piped.Process, spec, cfg, tempDir)
+		return serr
 	}
-
-	sess, err := OpenWithStream(ctx, piped.Stdout, piped.Stdin, piped.Process, spec, cfg, tempDir)
+	if spec.Agent == "antigravity" {
+		err = WithAntigravityHomeLock(cfg.AccountHome, openFn)
+	} else {
+		err = openFn()
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -325,7 +345,8 @@ func OpenWithStream(
 	cfg adapters.SessionConfig,
 	tempDir string,
 ) (*Session, error) {
-	if cfg.ReadOnlyMode == adapters.ReadOnlyLookAround {
+	if cfg.ReadOnlyMode == adapters.ReadOnlyLookAround ||
+		(cfg.ReadOnlyMode == adapters.ReadOnlyToolFree && spec.ToolFreeUnsupported) {
 		return nil, ErrReadOnlyUnsupported
 	}
 	toolFree := cfg.ReadOnlyMode == adapters.ReadOnlyToolFree

@@ -210,8 +210,8 @@ func buildRulesSection(cli, agent string, isolatedWorkspace bool, systemSkillRoo
 	if strings.EqualFold(agent, "antigravity") || strings.EqualFold(agent, "agy") {
 		lines = append(lines,
 			fmt.Sprintf(
-				"- Ignore `<cli_overrides>` for NeoWarp's UI: NeoWarp Items and Needs-you decision cards exist "+
-					"natively and take precedence; use `%s bot item set <n> --status needs-you ...` for owner decisions.",
+				"- In NeoWarp sessions, native Items and Needs-you decision cards are available for owner "+
+					"decisions via `%s bot item set <n> --status needs-you ...`.",
 				cli,
 			),
 		)

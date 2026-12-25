@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters"
@@ -28,8 +29,9 @@ var (
 		"none": true, "off": true, "minimal": true, "low": true, "medium": true,
 		"high": true, "xhigh": true, "max": true,
 	}
-	reWinDrivePrefix = regexp.MustCompile(`^[A-Za-z]:[\\/]`)
-	reAgyParenLabel  = regexp.MustCompile(`\s*\(([^()]+)\)$`)
+	reWinDrivePrefix         = regexp.MustCompile(`^[A-Za-z]:[\\/]`)
+	reAgyParenLabel          = regexp.MustCompile(`\s*\(([^()]+)\)$`)
+	defaultAntigravityHomeMu sync.Mutex
 
 	agyKeyAliases = map[string]string{
 		"Path":               "file_path",
@@ -91,15 +93,46 @@ func IsCompatibleAntigravityServer(initResp map[string]any) bool {
 	return adapters.CompareVersions(ver, AntigravityMinVersion) >= 0
 }
 
-// AntigravitySessionStoreArgs returns both --gemini-dir and --app-data-dir when
-// session isolation is configured so agy joins --app-data-dir beneath --gemini-dir.
+// WithAntigravityHomeLock serializes cold spawns and probes targeting the same
+// GEMINI_DIR to prevent concurrent OAuth token refresh races.
+func WithAntigravityHomeLock(home string, fn func() error) error {
+	key := strings.TrimSpace(home)
+	if key == "" {
+		key = defaultAntigravityHome()
+	}
+	if key == "" {
+		defaultAntigravityHomeMu.Lock()
+		defer defaultAntigravityHomeMu.Unlock()
+		return fn()
+	}
+	unlock := pathguard.LockPath(key)
+	defer unlock()
+	return fn()
+}
+
+func defaultAntigravityHome() string {
+	if env := strings.TrimSpace(os.Getenv("GEMINI_DIR")); env != "" {
+		return env
+	}
+	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+		return filepath.Join(home, ".gemini")
+	}
+	return ""
+}
+
+// AntigravitySessionStoreArgs returns --gemini-dir (and optional --app-data-dir)
+// when session store isolation is configured.
 func AntigravitySessionStoreArgs(geminiDir, appDataDir string) []string {
 	g := strings.TrimSpace(geminiDir)
 	a := strings.TrimSpace(appDataDir)
-	if g == "" || a == "" {
+	if g == "" {
 		return nil
 	}
-	return []string{"--gemini-dir", g, "--app-data-dir", a}
+	args := []string{"--gemini-dir", g}
+	if a != "" {
+		args = append(args, "--app-data-dir", a)
+	}
+	return args
 }
 
 func IsWindowsWSLUncPath(p, goos string) bool {

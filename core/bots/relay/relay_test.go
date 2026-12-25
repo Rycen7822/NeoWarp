@@ -1016,6 +1016,19 @@ func TestFourAdapterInjectionNoProxyAndRedaction(t *testing.T) {
 		t.Fatalf("non-Antigravity ACP server name should stay unchanged, got %q", plainACP[0].Name)
 	}
 
+	adeA := BuildACPMCPServers("antigravity", []adapters.MCPServerSpec{{
+		Name: "neowarp", URL: "http://127.0.0.1:41234/ade/mcp",
+		Headers: map[string]string{"Authorization": "Bearer tok-a"},
+	}}, "bot-1")
+	adeB := BuildACPMCPServers("antigravity", []adapters.MCPServerSpec{{
+		Name: "neowarp", URL: "http://127.0.0.1:52345/ade/mcp",
+		Headers: map[string]string{"Authorization": "Bearer tok-b"},
+	}}, "bot-1")
+	if adeA[0].Name != adeB[0].Name || !strings.HasPrefix(adeA[0].Name, "neowarp_") {
+		t.Fatalf("Antigravity /ade/mcp name must stay stable across port/token changes: %q vs %q",
+			adeA[0].Name, adeB[0].Name)
+	}
+
 	chunks := EncodeStdioTargetEnv("hello-世界-payload", 8)
 	var reassembled strings.Builder
 	for _, c := range chunks {

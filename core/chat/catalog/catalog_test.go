@@ -684,8 +684,9 @@ func TestForceRefreshPreservesInputStampAndAgyCanonicalization(t *testing.T) {
 	if !KeepsRicherListing("agy") || !KeepsRicherListing("antigravity") {
 		t.Fatal("KeepsRicherListing must match both agy and antigravity")
 	}
-	if !ExpiresOnClock("agy") || !ExpiresOnClock("antigravity") {
-		t.Fatal("ExpiresOnClock must match both agy and antigravity")
+	if !ExpiresOnClock("agy") || !ExpiresOnClock("antigravity") ||
+		ExpiringListingTTLFor("agy") != AntigravityExpiringListingTTL {
+		t.Fatalf("agy must use %v clock TTL, got %v", AntigravityExpiringListingTTL, ExpiringListingTTLFor("agy"))
 	}
 
 	calls := 0
@@ -716,7 +717,12 @@ func TestForceRefreshPreservesInputStampAndAgyCanonicalization(t *testing.T) {
 	}
 
 	now = now.Add(ExpiringListingTTL + time.Second)
+	if _, err := svc.GetOrProbe(ctx, baseScope, probe); err != nil || calls != 2 {
+		t.Fatalf("agy must stay cached past 15m default TTL, calls=%d err=%v", calls, err)
+	}
+
+	now = now.Add(AntigravityExpiringListingTTL)
 	if _, err := svc.GetOrProbe(ctx, baseScope, probe); err != nil || calls != 3 {
-		t.Fatalf("agy must expire after 15m clock TTL, calls=%d err=%v", calls, err)
+		t.Fatalf("agy must expire after 1h Antigravity clock TTL, calls=%d err=%v", calls, err)
 	}
 }

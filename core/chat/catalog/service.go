@@ -460,7 +460,7 @@ func (s *Service) entryFresh(entry Entry, wantStamp string, now time.Time) bool 
 	if entry.Status == StatusError || entry.Status == StatusUnavailable {
 		return !entry.RetryAfter.IsZero() && now.Before(entry.RetryAfter)
 	}
-	if ExpiresOnClock(entry.AgentKind) && age >= ExpiringListingTTL {
+	if ttl := ExpiringListingTTLFor(entry.AgentKind); ttl > 0 && age >= ttl {
 		return false
 	}
 	return true

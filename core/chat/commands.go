@@ -61,7 +61,7 @@ type CompactSessionResult struct {
 }
 
 func commandScopeCacheKey(providerKind, wslDistro, cwd, accountKey string) string {
-	return strings.ToLower(strings.TrimSpace(providerKind)) + "\x00" +
+	return CanonicalProvider(providerKind) + "\x00" +
 		strings.TrimSpace(wslDistro) + "\x00" +
 		strings.TrimSpace(cwd) + "\x00" +
 		strings.TrimSpace(accountKey)
@@ -140,6 +140,10 @@ func (s *Service) ListCommands(ctx context.Context, req ListCommandsRequest) (Li
 		if ent, ok := s.getCachedCommands(scopeKey); ok {
 			return ListCommandsResult{Commands: ent.commands, FromAgent: ent.fromAgent, Cached: true}, nil
 		}
+	}
+
+	if CanonicalProvider(providerKind) == "antigravity" {
+		return ListCommandsResult{}, nil
 	}
 
 	adp, err := s.resolveAdapter(providerKind)

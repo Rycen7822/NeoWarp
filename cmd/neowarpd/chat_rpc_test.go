@@ -27,6 +27,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/core/chat/delivery"
 	"github.com/Rycen7822/NeoWarp/core/chat/handoff"
 	chatjournal "github.com/Rycen7822/NeoWarp/core/chat/journal"
+	"github.com/Rycen7822/NeoWarp/core/mcpserver"
 	"github.com/Rycen7822/NeoWarp/platform/ipc"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
@@ -2669,5 +2670,39 @@ func TestChatSubscribeIncludeLiveSnapshotOverRPC(t *testing.T) {
 	}
 	if !sawSnapshot {
 		t.Fatal("did not receive WireEventSnapshot notification as first frame")
+	}
+}
+
+func TestResolveSessionMCPServersScopesAntigravityNames(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	dataDir := t.TempDir()
+	d, err := newDaemonWithOptions(
+		ctx,
+		Config{Stdio: true, DataDir: dataDir, IdleTimeout: 0},
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+		cancel,
+		daemonOptions{EnableLiveAdapters: true},
+	)
+	if err != nil {
+		t.Fatalf("newDaemonWithOptions: %v", err)
+	}
+	defer d.Close()
+
+	d.mcpSrv.SetPolicy(true, false)
+	db, err := d.ensureDB(ctx)
+	if err != nil {
+		t.Fatalf("ensureDB: %v", err)
+	}
+	sess := chatjournal.Session{ID: "chat-agy-mcp", ProviderKind: "antigravity"}
+	s1 := d.resolveSessionMCPServers(ctx, db, sess, "antigravity")
+	s2 := d.resolveSessionMCPServers(ctx, db, sess, "agy")
+	if len(s1) != 1 || len(s2) != 1 {
+		t.Fatalf("expected 1 ADE MCP spec for antigravity/agy, got %+v / %+v", s1, s2)
+	}
+	wantPrefix := mcpserver.DefaultServerName + "_"
+	if !strings.HasPrefix(s1[0].Name, wantPrefix) || s1[0].Name != s2[0].Name {
+		t.Fatalf("expected stable scoped %s<8hex> name across antigravity/agy, got %q vs %q",
+			wantPrefix, s1[0].Name, s2[0].Name)
 	}
 }
