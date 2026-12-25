@@ -48,54 +48,62 @@ type formValidatorEntry struct {
 	fn func() bool
 }
 
+type querySlot struct {
+	result           any
+	loaded           bool
+	failed           bool
+	loading          bool
+	hasError         bool
+	errDiag          Diagnostic
+	lastArg          string
+	defSig           string
+	inFlight         bool
+	inFlightSig      string
+	inFlightUser     bool
+	needsRefetch     bool
+	needsRefetchUser bool
+	done             []func(bool)
+	refetchDone      []func(bool)
+	epoch            uint64
+	cancel           context.CancelFunc
+	status           string
+	updatedAt        string
+	updatedTime      time.Time
+	errCount         int
+	idleSince        time.Time
+}
+
 type Runtime struct {
-	mu               sync.RWMutex
-	headlessPostMu   sync.Mutex
-	doc              *Document
-	signals          map[string]*ui.Signal[any]
-	defaults         map[string]any
-	userTouched      map[string]bool
-	formFields       map[string]map[string]FormFieldValue
-	pageFields       map[string]FormFieldValue
-	formBindings     map[string]map[string]string
-	pageBindings     map[string]string
-	formValidators   map[string]map[string]*formValidatorEntry
-	queryResults     map[string]any
-	queryLoaded      map[string]bool
-	queryFailed      map[string]bool
-	queryLoading     map[string]bool
-	queryErrors      map[string]Diagnostic
-	queryLastArg     map[string]string
-	inFlight         map[string]bool
-	inFlightSig      map[string]string
-	needsRefetch     map[string]bool
-	needsRefetchUser map[string]bool
-	queryDone        map[string][]func(bool)
-	queryRefetchDone map[string][]func(bool)
-	queryEpoch       map[string]uint64
-	globalEpoch      uint64
-	activeMount      uint64
-	mounted          bool
-	mountPostUI      func(fn, onDrop func())
-	queryCancel      map[string]context.CancelFunc
-	mutCancel        map[uint64]context.CancelFunc
-	nextMutSeq       uint64
-	queryStatus      map[string]string
-	queryUpdatedAt   map[string]string
-	queryUpdatedTime map[string]time.Time
-	queryErrCount    map[string]int
-	queryIdleSince   map[string]time.Time
-	mutResults       map[string]mutationResult
-	widgetStates     map[string]any
-	sourceText       string
-	tools            ToolHandlerCtx
-	policy           LivePolicy
-	toolCalls        []ToolCallRecord
-	rev              *ui.Signal[uint64]
-	docRev           *ui.Signal[uint64]
-	queryRev         *ui.Signal[uint64]
-	livePaused       *ui.Signal[bool]
-	evalSeq          atomic.Uint64
+	mu             sync.RWMutex
+	headlessPostMu sync.Mutex
+	doc            *Document
+	signals        map[string]*ui.Signal[any]
+	defaults       map[string]any
+	userTouched    map[string]bool
+	formFields     map[string]map[string]FormFieldValue
+	pageFields     map[string]FormFieldValue
+	formBindings   map[string]map[string]string
+	pageBindings   map[string]string
+	formValidators map[string]map[string]*formValidatorEntry
+	queries        map[string]*querySlot
+	nextQueryEpoch uint64
+	globalEpoch    uint64
+	activeMount    uint64
+	mounted        bool
+	mountPostUI    func(fn, onDrop func())
+	mutCancel      map[uint64]context.CancelFunc
+	nextMutSeq     uint64
+	mutResults     map[string]mutationResult
+	widgetStates   map[string]any
+	sourceText     string
+	tools          ToolHandlerCtx
+	policy         LivePolicy
+	toolCalls      []ToolCallRecord
+	rev            *ui.Signal[uint64]
+	docRev         *ui.Signal[uint64]
+	queryRev       *ui.Signal[uint64]
+	livePaused     *ui.Signal[bool]
+	evalSeq        atomic.Uint64
 }
 
 func wrapToolHandler(fn ToolHandler) ToolHandlerCtx {
@@ -113,43 +121,71 @@ func NewRuntime(tools ToolHandler) *Runtime {
 
 func NewRuntimeCtx(tools ToolHandlerCtx) *Runtime {
 	return &Runtime{
-		signals:          make(map[string]*ui.Signal[any]),
-		defaults:         make(map[string]any),
-		userTouched:      make(map[string]bool),
-		formFields:       make(map[string]map[string]FormFieldValue),
-		pageFields:       make(map[string]FormFieldValue),
-		formBindings:     make(map[string]map[string]string),
-		pageBindings:     make(map[string]string),
-		formValidators:   make(map[string]map[string]*formValidatorEntry),
-		queryResults:     make(map[string]any),
-		queryLoaded:      make(map[string]bool),
-		queryFailed:      make(map[string]bool),
-		queryLoading:     make(map[string]bool),
-		queryErrors:      make(map[string]Diagnostic),
-		queryLastArg:     make(map[string]string),
-		inFlight:         make(map[string]bool),
-		inFlightSig:      make(map[string]string),
-		needsRefetch:     make(map[string]bool),
-		needsRefetchUser: make(map[string]bool),
-		queryDone:        make(map[string][]func(bool)),
-		queryRefetchDone: make(map[string][]func(bool)),
-		queryEpoch:       make(map[string]uint64),
-		queryCancel:      make(map[string]context.CancelFunc),
-		mutCancel:        make(map[uint64]context.CancelFunc),
-		queryStatus:      make(map[string]string),
-		queryUpdatedAt:   make(map[string]string),
-		queryUpdatedTime: make(map[string]time.Time),
-		queryErrCount:    make(map[string]int),
-		queryIdleSince:   make(map[string]time.Time),
-		mutResults:       make(map[string]mutationResult),
-		widgetStates:     make(map[string]any),
-		tools:            tools,
-		policy:           DefaultLivePolicy(),
-		rev:              ui.NewSignal[uint64](1),
-		docRev:           ui.NewSignal[uint64](1),
-		queryRev:         ui.NewSignal[uint64](1),
-		livePaused:       ui.NewSignal(false),
+		signals:        make(map[string]*ui.Signal[any]),
+		defaults:       make(map[string]any),
+		userTouched:    make(map[string]bool),
+		formFields:     make(map[string]map[string]FormFieldValue),
+		pageFields:     make(map[string]FormFieldValue),
+		formBindings:   make(map[string]map[string]string),
+		pageBindings:   make(map[string]string),
+		formValidators: make(map[string]map[string]*formValidatorEntry),
+		queries:        make(map[string]*querySlot),
+		mutCancel:      make(map[uint64]context.CancelFunc),
+		mutResults:     make(map[string]mutationResult),
+		widgetStates:   make(map[string]any),
+		tools:          tools,
+		policy:         DefaultLivePolicy(),
+		rev:            ui.NewSignal[uint64](1),
+		docRev:         ui.NewSignal[uint64](1),
+		queryRev:       ui.NewSignal[uint64](1),
+		livePaused:     ui.NewSignal(false),
 	}
+}
+
+func (rt *Runtime) isLivePaused() bool {
+	return rt != nil && rt.livePaused != nil && rt.livePaused.Peek()
+}
+
+func (rt *Runtime) querySlotLocked(id string) *querySlot {
+	if rt.queries == nil {
+		rt.queries = make(map[string]*querySlot)
+	}
+	slot := rt.queries[id]
+	if slot == nil {
+		slot = &querySlot{}
+		rt.queries[id] = slot
+	}
+	return slot
+}
+
+func (rt *Runtime) bumpQueryEpochLocked(slot *querySlot) uint64 {
+	rt.nextQueryEpoch++
+	slot.epoch = rt.nextQueryEpoch
+	return slot.epoch
+}
+
+func (rt *Runtime) clearInFlightLocked(slot *querySlot) (context.CancelFunc, []func(bool)) {
+	if slot == nil {
+		return nil, nil
+	}
+	rt.bumpQueryEpochLocked(slot)
+	cancel := slot.cancel
+	var cbs []func(bool)
+	if len(slot.done) > 0 || len(slot.refetchDone) > 0 {
+		cbs = make([]func(bool), 0, len(slot.done)+len(slot.refetchDone))
+		cbs = append(cbs, slot.done...)
+		cbs = append(cbs, slot.refetchDone...)
+	}
+	slot.cancel = nil
+	slot.inFlight = false
+	slot.inFlightSig = ""
+	slot.inFlightUser = false
+	slot.needsRefetch = false
+	slot.needsRefetchUser = false
+	slot.done = nil
+	slot.refetchDone = nil
+	slot.loading = false
+	return cancel, cbs
 }
 
 func (rt *Runtime) SetToolHandler(fn ToolHandler) {
@@ -201,13 +237,15 @@ func (rt *Runtime) CancelInFlight() {
 	}
 	rt.mu.Lock()
 	rt.globalEpoch++
-	for id := range rt.queryEpoch {
-		rt.queryEpoch[id]++
-	}
-	cancels := make([]context.CancelFunc, 0, len(rt.queryCancel)+len(rt.mutCancel))
-	for _, fn := range rt.queryCancel {
-		if fn != nil {
-			cancels = append(cancels, fn)
+	cancels := make([]context.CancelFunc, 0, len(rt.queries)+len(rt.mutCancel))
+	var cancelledDone []func(bool)
+	for _, slot := range rt.queries {
+		cancel, cbs := rt.clearInFlightLocked(slot)
+		if cancel != nil {
+			cancels = append(cancels, cancel)
+		}
+		if len(cbs) > 0 {
+			cancelledDone = append(cancelledDone, cbs...)
 		}
 	}
 	for _, fn := range rt.mutCancel {
@@ -215,22 +253,7 @@ func (rt *Runtime) CancelInFlight() {
 			cancels = append(cancels, fn)
 		}
 	}
-	var cancelledDone []func(bool)
-	for _, cbs := range rt.queryDone {
-		cancelledDone = append(cancelledDone, cbs...)
-	}
-	for _, cbs := range rt.queryRefetchDone {
-		cancelledDone = append(cancelledDone, cbs...)
-	}
-	clear(rt.queryCancel)
 	clear(rt.mutCancel)
-	clear(rt.inFlight)
-	clear(rt.inFlightSig)
-	clear(rt.needsRefetch)
-	clear(rt.needsRefetchUser)
-	clear(rt.queryDone)
-	clear(rt.queryRefetchDone)
-	clear(rt.queryLoading)
 	rt.mu.Unlock()
 	for _, fn := range cancels {
 		fn()
@@ -325,13 +348,13 @@ func (rt *Runtime) dispatchUI(fallbackPost func(func()), fn func(), onDrop func(
 		livePost(fn, onDrop)
 		return
 	}
-	if !mounted && wasMounted && fallbackPost != nil {
+	if !mounted && wasMounted {
 		if onDrop != nil {
 			onDrop()
 		}
 		return
 	}
-	if fallbackPost != nil && !wasMounted {
+	if fallbackPost != nil {
 		fallbackPost(fn)
 		return
 	}
@@ -859,17 +882,18 @@ func (rt *Runtime) ImportRuntimeSnapshot(snap RuntimeSnapshot) {
 		}
 	}
 
+	var widgetUpdates []func()
+	mounted := rt.mounted
 	if len(snap.WidgetStates) > 0 {
 		if rt.widgetStates == nil {
 			rt.widgetStates = make(map[string]any, len(snap.WidgetStates))
 		}
 		for k, raw := range snap.WidgetStates {
-			applyWidgetStateSnapshotLocked(rt, k, raw)
+			widgetUpdates = append(widgetUpdates, applyWidgetStateSnapshotLocked(rt, k, raw, mounted)...)
 		}
 	}
 
 	hasQueries := rt.doc != nil && !rt.doc.Streaming && len(rt.doc.Queries) > 0
-	mounted := rt.mounted
 	rt.mu.Unlock()
 
 	for _, u := range updates {
@@ -879,6 +903,9 @@ func (rt *Runtime) ImportRuntimeSnapshot(snap RuntimeSnapshot) {
 		} else {
 			u.sig.OwnedWrite().Set(u.val)
 		}
+	}
+	for _, fn := range widgetUpdates {
+		fn()
 	}
 	if rt.livePaused != nil && rt.livePaused.Peek() != snap.LivePaused {
 		if mounted {
@@ -1005,32 +1032,43 @@ func encodeWidgetState(raw any) (any, bool) {
 	}
 }
 
-func applyWidgetStateSnapshotLocked(rt *Runtime, key string, raw any) {
+func setSigDeferred[T any](sig *ui.Signal[T], val T, mounted bool) func() {
+	return func() {
+		if mounted {
+			sig.Set(val)
+		} else {
+			sig.OwnedWrite().Set(val)
+		}
+	}
+}
+
+func applyWidgetStateSnapshotLocked(rt *Runtime, key string, raw any, mounted bool) []func() {
 	m, ok := raw.(map[string]any)
 	if !ok {
 		rt.widgetStates[key] = cloneSnapshotValue(raw)
-		return
+		return nil
 	}
+	var deferred []func()
 	kind, _ := m["kind"].(string)
 	switch kind {
 	case "string":
 		val, _ := m["value"].(string)
 		if existing, ok := rt.widgetStates[key].(*ui.Signal[string]); ok && existing != nil {
-			existing.Set(val)
+			deferred = append(deferred, setSigDeferred(existing, val, mounted))
 		} else {
 			rt.widgetStates[key] = ui.NewSignal(val)
 		}
 	case "bool":
 		val, _ := m["value"].(bool)
 		if existing, ok := rt.widgetStates[key].(*ui.Signal[bool]); ok && existing != nil {
-			existing.Set(val)
+			deferred = append(deferred, setSigDeferred(existing, val, mounted))
 		} else {
 			rt.widgetStates[key] = ui.NewSignal(val)
 		}
 	case "int":
 		val := snapshotInt(m["value"])
 		if existing, ok := rt.widgetStates[key].(*ui.Signal[int]); ok && existing != nil {
-			existing.Set(val)
+			deferred = append(deferred, setSigDeferred(existing, val, mounted))
 		} else {
 			rt.widgetStates[key] = ui.NewSignal(val)
 		}
@@ -1044,16 +1082,16 @@ func applyWidgetStateSnapshotLocked(rt *Runtime, key string, raw any) {
 		chartMode, _ := m["chart_mode"].(bool)
 		if existing, ok := rt.widgetStates[key].(*tableWidgetState); ok && existing != nil {
 			if existing.searchSig != nil {
-				existing.searchSig.Set(search)
+				deferred = append(deferred, setSigDeferred(existing.searchSig, search, mounted))
 			}
 			if existing.sortSig != nil {
-				existing.sortSig.Set(sortSt)
+				deferred = append(deferred, setSigDeferred(existing.sortSig, sortSt, mounted))
 			}
 			if existing.pageSig != nil {
-				existing.pageSig.Set(page)
+				deferred = append(deferred, setSigDeferred(existing.pageSig, page, mounted))
 			}
 			if existing.chartModeSig != nil {
-				existing.chartModeSig.Set(chartMode)
+				deferred = append(deferred, setSigDeferred(existing.chartModeSig, chartMode, mounted))
 			}
 		} else {
 			rt.widgetStates[key] = &tableWidgetState{
@@ -1098,10 +1136,10 @@ func applyWidgetStateSnapshotLocked(rt *Runtime, key string, raw any) {
 		running, _ := m["running"].(bool)
 		if existing, ok := rt.widgetStates[key].(*timerWidgetState); ok && existing != nil {
 			if existing.secSig != nil {
-				existing.secSig.Set(sec)
+				deferred = append(deferred, setSigDeferred(existing.secSig, sec, mounted))
 			}
 			if existing.runningSig != nil {
-				existing.runningSig.Set(running)
+				deferred = append(deferred, setSigDeferred(existing.runningSig, running, mounted))
 			}
 		} else {
 			rt.widgetStates[key] = &timerWidgetState{
@@ -1114,10 +1152,10 @@ func applyWidgetStateSnapshotLocked(rt *Runtime, key string, raw any) {
 		showHint, _ := m["show_hint"].(bool)
 		if existing, ok := rt.widgetStates[key].(*flashcardWidgetState); ok && existing != nil {
 			if existing.flipped != nil {
-				existing.flipped.Set(flipped)
+				deferred = append(deferred, setSigDeferred(existing.flipped, flipped, mounted))
 			}
 			if existing.showHint != nil {
-				existing.showHint.Set(showHint)
+				deferred = append(deferred, setSigDeferred(existing.showHint, showHint, mounted))
 			}
 		} else {
 			rt.widgetStates[key] = &flashcardWidgetState{
@@ -1141,6 +1179,7 @@ func applyWidgetStateSnapshotLocked(rt *Runtime, key string, raw any) {
 	default:
 		rt.widgetStates[key] = cloneSnapshotValue(raw)
 	}
+	return deferred
 }
 
 func peekStringSig(sig *ui.Signal[string]) string {
@@ -1195,6 +1234,106 @@ type pendingDefault struct {
 	val any
 }
 
+func writeExprSignature(b *strings.Builder, ex Expr) {
+	if ex == nil {
+		b.WriteString("nil")
+		return
+	}
+	switch x := ex.(type) {
+	case *openuilang.LiteralExpr:
+		fmt.Fprintf(b, "L(%T:%v)", x.Value, x.Value)
+	case *openuilang.RefExpr:
+		b.WriteString("R(")
+		b.WriteString(x.Name)
+		b.WriteByte(')')
+	case *openuilang.ArrayExpr:
+		b.WriteByte('[')
+		for i, el := range x.Elements {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			writeExprSignature(b, el)
+		}
+		b.WriteByte(']')
+	case *openuilang.ObjectExpr:
+		b.WriteByte('{')
+		for i, ent := range x.Entries {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			b.WriteString(ent.Key)
+			b.WriteByte(':')
+			writeExprSignature(b, ent.Value)
+		}
+		b.WriteByte('}')
+	case *openuilang.CallExpr:
+		if x.IsFunc {
+			b.WriteByte('@')
+		}
+		b.WriteString(x.Name)
+		b.WriteByte('(')
+		for i, arg := range x.Args {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			writeExprSignature(b, arg)
+		}
+		b.WriteByte(')')
+	case *openuilang.UnaryExpr:
+		b.WriteString("U(")
+		b.WriteString(x.Op)
+		b.WriteByte(',')
+		writeExprSignature(b, x.Operand)
+		b.WriteByte(')')
+	case *openuilang.BinaryExpr:
+		b.WriteString("B(")
+		b.WriteString(x.Op)
+		b.WriteByte(',')
+		writeExprSignature(b, x.Left)
+		b.WriteByte(',')
+		writeExprSignature(b, x.Right)
+		b.WriteByte(')')
+	case *openuilang.TernaryExpr:
+		b.WriteString("T(")
+		writeExprSignature(b, x.Cond)
+		b.WriteByte(',')
+		writeExprSignature(b, x.Then)
+		b.WriteByte(',')
+		writeExprSignature(b, x.Else)
+		b.WriteByte(')')
+	case *openuilang.MemberExpr:
+		writeExprSignature(b, x.Target)
+		b.WriteByte('.')
+		b.WriteString(x.Field)
+	case *openuilang.IndexExpr:
+		writeExprSignature(b, x.Target)
+		b.WriteByte('[')
+		writeExprSignature(b, x.Index)
+		b.WriteByte(']')
+	case *openuilang.BindAssignExpr:
+		b.WriteString("BA(")
+		b.WriteString(x.Name)
+		b.WriteByte(',')
+		writeExprSignature(b, x.Value)
+		b.WriteByte(')')
+	default:
+		fmt.Fprintf(b, "%T", ex)
+	}
+}
+
+func queryDefSignature(qd *QueryDef) string {
+	if qd == nil {
+		return ""
+	}
+	var b strings.Builder
+	writeExprSignature(&b, qd.ToolExpr)
+	b.WriteByte('|')
+	writeExprSignature(&b, qd.ArgsExpr)
+	b.WriteByte('|')
+	fmt.Fprintf(&b, "%g", qd.RefreshSeconds)
+	return b.String()
+}
+
 func (rt *Runtime) applyDocumentDefaults(doc *Document, skipIfSame bool) ([]pendingDefault, bool) {
 	var updates []pendingDefault
 	var staleCancels []context.CancelFunc
@@ -1206,26 +1345,17 @@ func (rt *Runtime) applyDocumentDefaults(doc *Document, skipIfSame bool) ([]pend
 	}
 	rt.doc = doc
 	if !doc.Streaming {
-		for id, cancel := range rt.queryCancel {
-			if doc.Queries[id] == nil {
-				rt.queryEpoch[id]++
-				delete(rt.queryCancel, id)
-				delete(rt.inFlight, id)
-				delete(rt.inFlightSig, id)
-				delete(rt.needsRefetch, id)
-				delete(rt.queryLoading, id)
-				staleDone = append(staleDone, rt.queryDone[id]...)
-				staleDone = append(staleDone, rt.queryRefetchDone[id]...)
-				delete(rt.queryDone, id)
-				delete(rt.queryRefetchDone, id)
+		for id, slot := range rt.queries {
+			qd := doc.Queries[id]
+			if qd == nil || (slot.defSig != "" && slot.defSig != queryDefSignature(qd)) {
+				cancel, cbs := rt.clearInFlightLocked(slot)
 				if cancel != nil {
 					staleCancels = append(staleCancels, cancel)
 				}
-			}
-		}
-		for id := range rt.queryErrors {
-			if doc.Queries[id] == nil {
-				delete(rt.queryErrors, id)
+				if len(cbs) > 0 {
+					staleDone = append(staleDone, cbs...)
+				}
+				delete(rt.queries, id)
 			}
 		}
 		for k := range rt.widgetStates {
@@ -1311,8 +1441,13 @@ func (rt *Runtime) docMatchesLiveState(doc *Document) bool {
 	}
 	rt.mu.RLock()
 	defer rt.mu.RUnlock()
-	if len(rt.userTouched) > 0 || len(rt.queryLoaded) > 0 || len(rt.mutResults) > 0 {
+	if len(rt.userTouched) > 0 || len(rt.mutResults) > 0 {
 		return false
+	}
+	for _, slot := range rt.queries {
+		if slot.loaded {
+			return false
+		}
 	}
 	if len(rt.signals) > len(doc.StateDefaults) {
 		return false
@@ -1450,7 +1585,7 @@ func inspectLiveResult(res any) (status, updatedAt string) {
 			status = "finished"
 		case "idle":
 			status = "idle"
-		case "stopped", "idle_grace", "paused":
+		case "stopped", "idle_grace", "paused", "stale":
 			status = "stopped"
 		case "error", "wsl_stopped":
 			status = "error"
@@ -1465,13 +1600,15 @@ func inspectLiveResult(res any) (status, updatedAt string) {
 }
 
 func (rt *Runtime) applyQueryOutcomeLocked(name, toolName, sig string, res any, err error) bool {
-	rt.queryLastArg[name] = sig
+	slot := rt.querySlotLocked(name)
+	slot.lastArg = sig
 	if err != nil {
-		rt.queryFailed[name] = true
-		rt.queryErrCount[name]++
-		rt.queryStatus[name] = "error"
-		delete(rt.queryIdleSince, name)
-		rt.queryErrors[name] = Diagnostic{
+		slot.failed = true
+		slot.errCount++
+		slot.status = "error"
+		slot.idleSince = time.Time{}
+		slot.hasError = true
+		slot.errDiag = Diagnostic{
 			Source:      "query",
 			Code:        "tool-error",
 			StatementID: name,
@@ -1482,20 +1619,21 @@ func (rt *Runtime) applyQueryOutcomeLocked(name, toolName, sig string, res any, 
 		return false
 	}
 	now := nowFunc()
-	rt.queryResults[name] = res
-	rt.queryLoaded[name] = true
-	rt.queryFailed[name] = false
-	rt.queryErrCount[name] = 0
+	slot.result = res
+	slot.loaded = true
+	slot.failed = false
 	status, updatedAt := inspectLiveResult(res)
-	rt.queryStatus[name] = status
+	slot.status = status
 	if status == "error" {
+		slot.errCount++
 		errMsg := "query reported error status"
 		if m, ok := res.(map[string]any); ok {
 			if rawErr, ok := m["error"].(string); ok && strings.TrimSpace(rawErr) != "" {
 				errMsg = strings.TrimSpace(rawErr)
 			}
 		}
-		rt.queryErrors[name] = Diagnostic{
+		slot.hasError = true
+		slot.errDiag = Diagnostic{
 			Source:      "query",
 			Code:        "tool-error",
 			StatementID: name,
@@ -1504,19 +1642,21 @@ func (rt *Runtime) applyQueryOutcomeLocked(name, toolName, sig string, res any, 
 			Message:     errMsg,
 		}
 	} else {
-		delete(rt.queryErrors, name)
+		slot.errCount = 0
+		slot.hasError = false
+		slot.errDiag = Diagnostic{}
 	}
 	if updatedAt == "" {
 		updatedAt = now.Format("15:04:05")
 	}
-	rt.queryUpdatedAt[name] = updatedAt
-	rt.queryUpdatedTime[name] = now
+	slot.updatedAt = updatedAt
+	slot.updatedTime = now
 	if status == "idle" {
-		if _, exists := rt.queryIdleSince[name]; !exists {
-			rt.queryIdleSince[name] = now
+		if slot.idleSince.IsZero() {
+			slot.idleSince = now
 		}
 	} else {
-		delete(rt.queryIdleSince, name)
+		slot.idleSince = time.Time{}
 	}
 	return true
 }
@@ -1526,29 +1666,19 @@ func evalToolTarget(doc *Document, rt *Runtime, id string, toolExpr, argsExpr Ex
 	return toStringJS(ev.evalExpr(toolExpr, id, false)), toMapAny(ev.evalExpr(argsExpr, id, false))
 }
 
-func (rt *Runtime) execQuery(doc *Document, tools ToolHandlerCtx, name string, qd *QueryDef, force bool) (executed, succeeded bool) {
+func (rt *Runtime) execQuery(doc *Document, tools ToolHandlerCtx, name string, qd *QueryDef, force, userForced bool) (executed, succeeded bool) {
 	toolName, argsMap := evalToolTarget(doc, rt, name, qd.ToolExpr, qd.ArgsExpr)
 	sig := toolName + ":" + fmt.Sprintf("%v", argsMap)
+	defSig := queryDefSignature(qd)
 	rt.mu.Lock()
+	slot := rt.querySlotLocked(name)
 	if !force {
-		prevSig := rt.queryLastArg[name]
-		if (rt.queryLoaded[name] || rt.queryFailed[name]) && prevSig == sig {
-			if !rt.inFlight[name] || rt.inFlightSig[name] == sig {
+		if (slot.loaded || slot.failed) && slot.lastArg == sig {
+			if !slot.inFlight || slot.inFlightSig == sig {
 				rt.mu.Unlock()
 				return false, false
 			}
-			staleCancel := rt.queryCancel[name]
-			delete(rt.queryCancel, name)
-			delete(rt.inFlight, name)
-			delete(rt.inFlightSig, name)
-			delete(rt.needsRefetch, name)
-			delete(rt.queryLoading, name)
-			var staleDone []func(bool)
-			staleDone = append(staleDone, rt.queryDone[name]...)
-			staleDone = append(staleDone, rt.queryRefetchDone[name]...)
-			delete(rt.queryDone, name)
-			delete(rt.queryRefetchDone, name)
-			rt.queryEpoch[name]++
+			staleCancel, staleDone := rt.clearInFlightLocked(slot)
 			rt.mu.Unlock()
 			if staleCancel != nil {
 				staleCancel()
@@ -1557,35 +1687,34 @@ func (rt *Runtime) execQuery(doc *Document, tools ToolHandlerCtx, name string, q
 			return false, false
 		}
 	}
-	prevCancel := rt.queryCancel[name]
-	delete(rt.queryCancel, name)
-	delete(rt.inFlight, name)
-	delete(rt.inFlightSig, name)
-	delete(rt.needsRefetch, name)
-	var staleDone []func(bool)
-	staleDone = append(staleDone, rt.queryDone[name]...)
-	staleDone = append(staleDone, rt.queryRefetchDone[name]...)
-	delete(rt.queryDone, name)
-	delete(rt.queryRefetchDone, name)
-	rt.queryEpoch[name]++
-	epoch := rt.queryEpoch[name]
+	prevCancel, staleDone := rt.clearInFlightLocked(slot)
+	epoch := slot.epoch
 	gEpoch := rt.globalEpoch
-	rt.queryLoading[name] = true
+	slot.defSig = defSig
+	slot.loading = true
 	rt.recordToolCallLocked(toolName, argsMap)
 	rt.mu.Unlock()
 	if prevCancel != nil {
 		prevCancel()
 	}
 	fireDoneCallbacks(staleDone, false)
-	ctx, cancel := context.WithTimeout(context.Background(), queryExecTimeout)
+	execTimeout := queryExecTimeout
+	if userForced {
+		execTimeout = forcedQueryExecTimeout
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), execTimeout)
+	if userForced {
+		ctx = WithForcedRefresh(ctx)
+	}
 	res, err := tools(ctx, toolName, cloneToolArgs(argsMap))
 	cancel()
 	rt.mu.Lock()
-	if rt.globalEpoch != gEpoch || rt.queryEpoch[name] != epoch {
+	cur := rt.queries[name]
+	if rt.globalEpoch != gEpoch || cur == nil || cur.epoch != epoch {
 		rt.mu.Unlock()
 		return false, false
 	}
-	delete(rt.queryLoading, name)
+	cur.loading = false
 	succeeded = rt.applyQueryOutcomeLocked(name, toolName, sig, res, err)
 	rt.mu.Unlock()
 	return true, succeeded
@@ -1596,7 +1725,8 @@ func (rt *Runtime) isQueryInFlight(id string) bool {
 		return false
 	}
 	rt.mu.RLock()
-	active := rt.inFlight[id]
+	slot := rt.queries[id]
+	active := slot != nil && slot.inFlight
 	rt.mu.RUnlock()
 	return active
 }
@@ -1606,7 +1736,10 @@ func (rt *Runtime) queryEpochOf(id string) uint64 {
 		return 0
 	}
 	rt.mu.RLock()
-	ep := rt.queryEpoch[id]
+	var ep uint64
+	if slot := rt.queries[id]; slot != nil {
+		ep = slot.epoch
+	}
 	rt.mu.RUnlock()
 	return ep
 }
@@ -1682,7 +1815,9 @@ func (rt *Runtime) effectiveRefreshSecondsLocked(id string, p LivePolicy, record
 	}
 	if rank >= p.MaxPollingQueries {
 		if recordCapDiag {
-			rt.queryErrors[id] = Diagnostic{
+			slot := rt.querySlotLocked(id)
+			slot.hasError = true
+			slot.errDiag = Diagnostic{
 				Source:      "query",
 				Code:        "polling-limit-exceeded",
 				StatementID: id,
@@ -1693,30 +1828,40 @@ func (rt *Runtime) effectiveRefreshSecondsLocked(id string, p LivePolicy, record
 		}
 		return 0, false
 	}
-	if recordCapDiag && rt.queryErrors[id].Code == "polling-limit-exceeded" {
-		delete(rt.queryErrors, id)
+	slot := rt.queries[id]
+	if recordCapDiag && slot != nil && slot.hasError && slot.errDiag.Code == "polling-limit-exceeded" {
+		slot.hasError = false
+		slot.errDiag = Diagnostic{}
 	}
-	if p.AutoPauseInactive && rt.queryStatus[id] == "finished" {
+	status := ""
+	errCount := 0
+	var idleSince time.Time
+	if slot != nil {
+		status = slot.status
+		errCount = slot.errCount
+		idleSince = slot.idleSince
+	}
+	if p.AutoPauseInactive && status == "finished" {
 		return 0, false
 	}
 	rawSec := min(qd.RefreshSeconds, 86400)
 	base := max(int(math.Ceil(rawSec)), p.MinRefreshSeconds)
 	sec := base
-	if errCount := rt.queryErrCount[id]; errCount > 0 {
+	if errCount > 0 {
 		capSec := max(maxBackoffSeconds, base)
 		backed := base * (1 << min(errCount, 6))
 		if backed > capSec {
 			backed = capSec
 		}
 		sec = backed
-	} else if rt.queryStatus[id] == "stopped" && p.IdleSlowdownSeconds > 0 {
+	} else if status == "stopped" && p.IdleSlowdownSeconds > 0 {
 		if slow := max(15, base*4); slow > sec {
 			sec = slow
 		}
-	} else if rt.queryStatus[id] == "idle" && p.IdleSlowdownSeconds > 0 {
+	} else if status == "idle" && p.IdleSlowdownSeconds > 0 {
 		slow := max(5, base*2)
-		if since, ok := rt.queryIdleSince[id]; ok {
-			if nowFunc().Sub(since) >= time.Duration(p.IdleSlowdownSeconds)*time.Second {
+		if !idleSince.IsZero() {
+			if nowFunc().Sub(idleSince) >= time.Duration(p.IdleSlowdownSeconds)*time.Second {
 				slow = max(15, base*4)
 			}
 		}
@@ -1744,7 +1889,7 @@ func (rt *Runtime) LiveSummary(policy LivePolicy) LiveQuerySummary {
 		return LiveQuerySummary{Status: "idle"}
 	}
 	p := policy.Normalize()
-	paused := rt.livePaused != nil && rt.livePaused.Peek()
+	paused := rt.isLivePaused()
 	rt.mu.RLock()
 	defer rt.mu.RUnlock()
 
@@ -1772,12 +1917,25 @@ func (rt *Runtime) LiveSummary(policy LivePolicy) LiveQuerySummary {
 				intervalSec = secs
 			}
 		}
-		if rt.queryFailed[id] || rt.queryErrCount[id] > 0 || rt.queryStatus[id] == "error" {
+		slot := rt.queries[id]
+		status := ""
+		failed := false
+		errCnt := 0
+		updatedAt := ""
+		var updatedTime time.Time
+		if slot != nil {
+			status = slot.status
+			failed = slot.failed
+			errCnt = slot.errCount
+			updatedAt = slot.updatedAt
+			updatedTime = slot.updatedTime
+		}
+		if failed || errCnt > 0 || status == "error" {
 			hasError = true
 			allFinished = false
-			errorCount += max(rt.queryErrCount[id], 1)
+			errorCount += max(errCnt, 1)
 		} else {
-			switch rt.queryStatus[id] {
+			switch status {
 			case "finished":
 			case "idle":
 				hasIdle = true
@@ -1785,16 +1943,17 @@ func (rt *Runtime) LiveSummary(policy LivePolicy) LiveQuerySummary {
 			case "stopped":
 				hasStopped = true
 				allFinished = false
+			case "":
+				allFinished = false
 			default:
 				hasLive = true
 				allFinished = false
 			}
 		}
-		if ts := rt.queryUpdatedAt[id]; ts != "" {
-			t := rt.queryUpdatedTime[id]
-			if lastUpdated == "" || !t.Before(lastTime) {
-				lastUpdated = ts
-				lastTime = t
+		if updatedAt != "" {
+			if lastUpdated == "" || !updatedTime.Before(lastTime) {
+				lastUpdated = updatedAt
+				lastTime = updatedTime
 			}
 		}
 	}
@@ -1813,12 +1972,14 @@ func (rt *Runtime) LiveSummary(policy LivePolicy) LiveQuerySummary {
 		summary.Status = "error"
 	case allFinished:
 		summary.Status = "finished"
-	case !hasLive && !hasIdle && hasStopped:
-		summary.Status = "stopped"
-	case !hasLive && hasIdle:
-		summary.Status = "idle"
-	default:
+	case hasLive:
 		summary.Status = "live"
+	case hasIdle:
+		summary.Status = "idle"
+	case hasStopped:
+		summary.Status = "stopped"
+	default:
+		summary.Status = "idle"
 	}
 	return summary
 }
@@ -1846,6 +2007,7 @@ func (rt *Runtime) launchQueryAsyncWithDone(
 ) bool {
 	toolName, argsMap := evalToolTarget(doc, rt, id, qd.ToolExpr, qd.ArgsExpr)
 	sig := toolName + ":" + fmt.Sprintf("%v", argsMap)
+	defSig := queryDefSignature(qd)
 	clonedArgs := cloneToolArgs(argsMap)
 
 	var nonNilDone []func(bool)
@@ -1855,64 +2017,59 @@ func (rt *Runtime) launchQueryAsyncWithDone(
 		}
 	}
 
+	var supersededCancel context.CancelFunc
+	var supersededDone []func(bool)
+
 	rt.mu.Lock()
+	slot := rt.querySlotLocked(id)
 	if !force {
-		prevSig := rt.queryLastArg[id]
-		if (rt.queryLoaded[id] || rt.queryFailed[id]) && prevSig == sig {
-			var staleCancel context.CancelFunc
-			var staleDone []func(bool)
+		if (slot.loaded || slot.failed) && slot.lastArg == sig {
 			cancelledStale := false
-			if rt.inFlight[id] && rt.inFlightSig[id] != sig {
+			if slot.inFlight && slot.inFlightSig != sig {
 				cancelledStale = true
-				rt.queryEpoch[id]++
-				staleCancel = rt.queryCancel[id]
-				delete(rt.queryCancel, id)
-				delete(rt.inFlight, id)
-				delete(rt.inFlightSig, id)
-				delete(rt.needsRefetch, id)
-				delete(rt.needsRefetchUser, id)
-				delete(rt.queryLoading, id)
-				staleDone = append(staleDone, rt.queryDone[id]...)
-				staleDone = append(staleDone, rt.queryRefetchDone[id]...)
-				delete(rt.queryDone, id)
-				delete(rt.queryRefetchDone, id)
+				supersededCancel, supersededDone = rt.clearInFlightLocked(slot)
 			}
 			rt.mu.Unlock()
-			if staleCancel != nil {
-				staleCancel()
+			if supersededCancel != nil {
+				supersededCancel()
 			}
-			fireDoneCallbacks(staleDone, false)
+			fireDoneCallbacks(supersededDone, false)
 			if cancelledStale {
 				rt.bumpQueryRevision()
 			}
 			return false
 		}
 	}
-	if rt.inFlight[id] {
-		if force || rt.inFlightSig[id] != sig {
-			rt.needsRefetch[id] = true
-			if userForced {
-				rt.needsRefetchUser[id] = true
+	if slot.inFlight {
+		if slot.inFlightSig != sig || (userForced && !slot.inFlightUser) {
+			supersededCancel, supersededDone = rt.clearInFlightLocked(slot)
+		} else {
+			if force && (!slot.inFlightUser || userForced) {
+				slot.needsRefetch = true
+				if userForced {
+					slot.needsRefetchUser = true
+				}
+				if len(nonNilDone) > 0 {
+					slot.refetchDone = append(slot.refetchDone, nonNilDone...)
+				}
+			} else if len(nonNilDone) > 0 {
+				slot.done = append(slot.done, nonNilDone...)
 			}
-			if len(nonNilDone) > 0 {
-				rt.queryRefetchDone[id] = append(rt.queryRefetchDone[id], nonNilDone...)
-			}
-		} else if len(nonNilDone) > 0 {
-			rt.queryDone[id] = append(rt.queryDone[id], nonNilDone...)
+			rt.mu.Unlock()
+			return true
 		}
-		rt.mu.Unlock()
-		return true
 	}
-	rt.inFlight[id] = true
-	rt.inFlightSig[id] = sig
-	rt.queryLoading[id] = true
-	delete(rt.needsRefetch, id)
-	delete(rt.needsRefetchUser, id)
+	slot.defSig = defSig
+	slot.inFlight = true
+	slot.inFlightSig = sig
+	slot.inFlightUser = userForced
+	slot.loading = true
+	slot.needsRefetch = false
+	slot.needsRefetchUser = false
 	if len(nonNilDone) > 0 {
-		rt.queryDone[id] = append(rt.queryDone[id], nonNilDone...)
+		slot.done = append(slot.done, nonNilDone...)
 	}
-	rt.queryEpoch[id]++
-	epoch := rt.queryEpoch[id]
+	epoch := rt.bumpQueryEpochLocked(slot)
 	gEpoch := rt.globalEpoch
 	execTimeout := queryExecTimeout
 	if userForced {
@@ -1922,9 +2079,14 @@ func (rt *Runtime) launchQueryAsyncWithDone(
 	if userForced {
 		ctx = WithForcedRefresh(ctx)
 	}
-	rt.queryCancel[id] = cancel
+	slot.cancel = cancel
 	rt.recordToolCallLocked(toolName, argsMap)
 	rt.mu.Unlock()
+
+	if supersededCancel != nil {
+		supersededCancel()
+	}
+	fireDoneCallbacks(supersededDone, false)
 
 	go func() {
 		defer cancel()
@@ -1932,23 +2094,25 @@ func (rt *Runtime) launchQueryAsyncWithDone(
 
 		uiCommit := func() ([]func(bool), bool) {
 			rt.mu.Lock()
-			if rt.globalEpoch != gEpoch || rt.queryEpoch[id] != epoch {
+			cur := rt.queries[id]
+			if rt.globalEpoch != gEpoch || cur == nil || cur.epoch != epoch {
 				rt.mu.Unlock()
 				return nil, false
 			}
-			delete(rt.inFlight, id)
-			delete(rt.inFlightSig, id)
-			delete(rt.queryLoading, id)
-			delete(rt.queryCancel, id)
-			doneCallbacks := rt.queryDone[id]
-			delete(rt.queryDone, id)
-			refetch := rt.needsRefetch[id]
-			delete(rt.needsRefetch, id)
-			refetchUser := rt.needsRefetchUser[id]
-			delete(rt.needsRefetchUser, id)
-			refetchDone := rt.queryRefetchDone[id]
-			delete(rt.queryRefetchDone, id)
-			if rt.doc == nil || rt.doc.Queries[id] == nil {
+			cur.inFlight = false
+			cur.inFlightSig = ""
+			cur.inFlightUser = false
+			cur.loading = false
+			cur.cancel = nil
+			doneCallbacks := cur.done
+			cur.done = nil
+			refetch := cur.needsRefetch
+			cur.needsRefetch = false
+			refetchUser := cur.needsRefetchUser
+			cur.needsRefetchUser = false
+			refetchDone := cur.refetchDone
+			cur.refetchDone = nil
+			if rt.doc == nil || rt.doc.Streaming || rt.doc.Queries[id] == nil {
 				rt.mu.Unlock()
 				return append(doneCallbacks, refetchDone...), false
 			}
@@ -1956,7 +2120,7 @@ func (rt *Runtime) launchQueryAsyncWithDone(
 			rt.mu.Unlock()
 
 			if succeeded {
-				rt.triggerDependentsAsync(id, postUI)
+				rt.triggerDependentsAsync(id, userForced, postUI)
 			}
 			if refetch {
 				if !rt.refreshQueryAsyncWithDone(id, refetchUser, postUI, refetchDone...) {
@@ -1968,19 +2132,21 @@ func (rt *Runtime) launchQueryAsyncWithDone(
 		}
 		dropCommit := func() {
 			rt.mu.Lock()
-			if rt.globalEpoch != gEpoch || rt.queryEpoch[id] != epoch {
+			cur := rt.queries[id]
+			if rt.globalEpoch != gEpoch || cur == nil || cur.epoch != epoch {
 				rt.mu.Unlock()
 				return
 			}
-			delete(rt.inFlight, id)
-			delete(rt.inFlightSig, id)
-			delete(rt.queryLoading, id)
-			delete(rt.queryCancel, id)
-			doneCallbacks := append(rt.queryDone[id], rt.queryRefetchDone[id]...)
-			delete(rt.queryDone, id)
-			delete(rt.queryRefetchDone, id)
-			delete(rt.needsRefetch, id)
-			delete(rt.needsRefetchUser, id)
+			cur.inFlight = false
+			cur.inFlightSig = ""
+			cur.inFlightUser = false
+			cur.loading = false
+			cur.cancel = nil
+			doneCallbacks := append(cur.done, cur.refetchDone...)
+			cur.done = nil
+			cur.refetchDone = nil
+			cur.needsRefetch = false
+			cur.needsRefetchUser = false
 			rt.mu.Unlock()
 			fireDoneCallbacks(doneCallbacks, false)
 		}
@@ -1992,7 +2158,7 @@ func (rt *Runtime) launchQueryAsyncWithDone(
 	return true
 }
 
-func (rt *Runtime) triggerDependentsAsync(parentID string, postUI func(func())) {
+func (rt *Runtime) triggerDependentsAsync(parentID string, userForced bool, postUI func(func())) {
 	if rt == nil || parentID == "" {
 		return
 	}
@@ -2013,7 +2179,7 @@ func (rt *Runtime) triggerDependentsAsync(parentID string, postUI func(func())) 
 			continue
 		}
 		if qd := doc.Queries[childID]; qd != nil {
-			rt.launchQueryAsync(doc, tools, childID, qd, true, postUI)
+			rt.launchQueryAsyncWithDone(doc, tools, childID, qd, true, userForced, postUI)
 		}
 	}
 }
@@ -2054,12 +2220,11 @@ func (rt *Runtime) RefreshActivePollingAsync(postUI func(func())) {
 	rt.refreshPollingNowAsync(postUI, false)
 }
 
-func (rt *Runtime) refreshActivePollingAsync(postUI func(func())) {
-	rt.refreshPollingNowAsync(postUI, false)
-}
-
 func (rt *Runtime) refreshPollingNowAsync(postUI func(func()), includeFinished bool) {
 	if rt == nil {
+		return
+	}
+	if !includeFinished && rt.isLivePaused() {
 		return
 	}
 	rt.mu.RLock()
@@ -2080,12 +2245,13 @@ func (rt *Runtime) refreshPollingNowAsync(postUI func(func()), includeFinished b
 	targetSet := make(map[string]bool, len(pollingIDs))
 	rt.mu.Lock()
 	for _, id := range pollingIDs {
-		if !includeFinished && p.AutoPauseInactive && rt.queryStatus[id] == "finished" {
+		slot := rt.queries[id]
+		if !includeFinished && p.AutoPauseInactive && slot != nil && slot.status == "finished" {
 			continue
 		}
 		targetSet[id] = true
-		if includeFinished {
-			rt.queryErrCount[id] = 0
+		if includeFinished && slot != nil {
+			slot.errCount = 0
 		}
 	}
 	rt.mu.Unlock()
@@ -2118,6 +2284,7 @@ func (rt *Runtime) runQueriesIfNeededAsync(postUI func(func())) {
 	if rt == nil {
 		return
 	}
+	paused := rt.isLivePaused()
 	rt.mu.RLock()
 	doc := rt.doc
 	tools := rt.tools
@@ -2128,7 +2295,7 @@ func (rt *Runtime) runQueriesIfNeededAsync(postUI func(func())) {
 	order, depsByQuery := topoOrderQueries(doc)
 	for _, id := range order {
 		qd := doc.Queries[id]
-		if qd == nil || rt.queryBlockedByDep(id, depsByQuery[id], nil) {
+		if qd == nil || (paused && isPollingQuery(qd)) || rt.queryBlockedByDep(id, depsByQuery[id], nil) {
 			continue
 		}
 		rt.launchQueryAsync(doc, tools, id, qd, false, postUI)
@@ -2142,12 +2309,12 @@ func (rt *Runtime) QueryLoading() []string {
 	}
 	rt.mu.RLock()
 	defer rt.mu.RUnlock()
-	if len(rt.queryLoading) == 0 {
+	if len(rt.queries) == 0 {
 		return nil
 	}
-	out := make([]string, 0, len(rt.queryLoading))
-	for id, active := range rt.queryLoading {
-		if active {
+	var out []string
+	for id, slot := range rt.queries {
+		if slot != nil && slot.loading {
 			out = append(out, id)
 		}
 	}
@@ -2161,9 +2328,11 @@ func (rt *Runtime) QueryErrors() map[string]Diagnostic {
 	}
 	rt.mu.RLock()
 	defer rt.mu.RUnlock()
-	out := make(map[string]Diagnostic, len(rt.queryErrors))
-	for id, diag := range rt.queryErrors {
-		out[id] = diag
+	out := make(map[string]Diagnostic)
+	for id, slot := range rt.queries {
+		if slot != nil && slot.hasError {
+			out[id] = slot.errDiag
+		}
 	}
 	return out
 }
@@ -2174,13 +2343,22 @@ func (rt *Runtime) QueryErrorList() []Diagnostic {
 	}
 	rt.mu.RLock()
 	defer rt.mu.RUnlock()
-	if len(rt.queryErrors) == 0 {
+	if len(rt.queries) == 0 {
 		return nil
 	}
-	ids := slices.Sorted(maps.Keys(rt.queryErrors))
+	var ids []string
+	for id, slot := range rt.queries {
+		if slot != nil && slot.hasError {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	slices.Sort(ids)
 	out := make([]Diagnostic, 0, len(ids))
 	for _, id := range ids {
-		out = append(out, rt.queryErrors[id])
+		out = append(out, rt.queries[id].errDiag)
 	}
 	return out
 }
@@ -2222,7 +2400,7 @@ func (rt *Runtime) RefreshQuery(id string) bool {
 	if !ok || qd == nil || rt.queryBlockedByDep(id, collectQueryDeps(doc, qd), nil) {
 		return false
 	}
-	ran, succeeded := rt.execQuery(doc, tools, id, qd, true)
+	ran, succeeded := rt.execQuery(doc, tools, id, qd, true, true)
 	if ran {
 		rt.bumpQueryRevision()
 	}
@@ -2265,7 +2443,7 @@ func (rt *Runtime) RefreshDueQueries(ids ...string) bool {
 			continue
 		}
 		if qd := doc.Queries[id]; qd != nil {
-			ran, _ := rt.execQuery(doc, tools, id, qd, true)
+			ran, _ := rt.execQuery(doc, tools, id, qd, true, false)
 			if ran {
 				anyRan = true
 			}
@@ -2278,6 +2456,7 @@ func (rt *Runtime) RefreshDueQueries(ids ...string) bool {
 }
 
 func (rt *Runtime) runQueriesIfNeeded() {
+	paused := rt.isLivePaused()
 	rt.mu.RLock()
 	doc := rt.doc
 	tools := rt.tools
@@ -2290,16 +2469,17 @@ func (rt *Runtime) runQueriesIfNeeded() {
 	anyChanged := false
 	for _, name := range order {
 		qd := doc.Queries[name]
-		if qd == nil || rt.queryBlockedByDep(name, depsByQuery[name], blocked) {
+		if qd == nil || (paused && isPollingQuery(qd)) || rt.queryBlockedByDep(name, depsByQuery[name], blocked) {
 			blocked[name] = true
 			continue
 		}
-		ran, _ := rt.execQuery(doc, tools, name, qd, false)
+		ran, _ := rt.execQuery(doc, tools, name, qd, false, false)
 		if ran {
 			anyChanged = true
 		}
 		rt.mu.RLock()
-		ready := rt.queryLoaded[name] && !rt.queryFailed[name]
+		slot := rt.queries[name]
+		ready := slot != nil && slot.loaded && !slot.failed
 		rt.mu.RUnlock()
 		if !ready {
 			blocked[name] = true
@@ -2396,7 +2576,8 @@ func (rt *Runtime) queryBlockedByDep(queryID string, deps []string, blocked map[
 			return true
 		}
 		rt.mu.RLock()
-		ok := rt.queryLoaded[dep] && !rt.queryFailed[dep]
+		slot := rt.queries[dep]
+		ok := slot != nil && slot.loaded && !slot.failed
 		rt.mu.RUnlock()
 		if !ok {
 			return true
@@ -2667,7 +2848,7 @@ func (rt *Runtime) runStatementTarget(target string) bool {
 		if tools == nil {
 			return true
 		}
-		rt.execQuery(doc, tools, target, qd, true)
+		rt.execQuery(doc, tools, target, qd, true, true)
 		rt.bumpQueryRevision()
 		return true
 	}

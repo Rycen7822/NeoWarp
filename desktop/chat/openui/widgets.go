@@ -1512,7 +1512,8 @@ func (rc *renderCtx) renderLiveStatusStrip() {
 			hostPaused = rc.hostPaused.Get()
 		}
 		summary := rc.rt.LiveSummary(curPolicy)
-		if userPaused || (curPolicy.AutoPauseInactive && hostPaused) {
+		effPaused := userPaused || (curPolicy.AutoPauseInactive && hostPaused)
+		if effPaused {
 			summary.Status = "paused"
 			summary.Paused = true
 		}
@@ -1567,14 +1568,16 @@ func (rc *renderCtx) renderLiveStatusStrip() {
 				ui.Box().Style(s.Size(6), s.Radius(3), s.NoShrink(true), s.Background(dotCol))
 				kit.TabularText(statusText, ot.sansAttrs(ot.microSize, s.Medium, textCol, s.NoWrap(true))...)
 			})
-			kit.Button(kit.ButtonProps{
-				Tokens:  t,
-				Text:    pauseText,
-				Icon:    pauseIcon,
-				Variant: kit.ButtonGhost,
-				Compact: true,
-				OnClick: func() { rc.rt.SetLivePaused(!rc.rt.LivePaused().Peek()) },
-			})
+			if !effPaused || userPaused {
+				kit.Button(kit.ButtonProps{
+					Tokens:  t,
+					Text:    pauseText,
+					Icon:    pauseIcon,
+					Variant: kit.ButtonGhost,
+					Compact: true,
+					OnClick: func() { rc.rt.SetLivePaused(!rc.rt.LivePaused().Peek()) },
+				})
+			}
 			kit.Button(kit.ButtonProps{
 				Tokens:  t,
 				Text:    t.T(i18n.KeyChatOpenuiRefreshNow),

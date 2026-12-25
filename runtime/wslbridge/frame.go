@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"net"
 	"sync"
 	"sync/atomic"
 )
@@ -19,6 +21,7 @@ const (
 
 	frameHeaderSize      = 14
 	defaultMaxConcurrent = 64
+	defaultPushQueueSize = 128
 	maxErrorPayloadBytes = 4096
 )
 
@@ -209,6 +212,9 @@ func ReadFrame(r io.Reader, maxSize int) (Frame, error) {
 	if payloadLen > 0 {
 		payload = make([]byte, payloadLen)
 		if _, err := io.ReadFull(r, payload); err != nil {
+			if errors.Is(err, io.EOF) {
+				return Frame{}, io.ErrUnexpectedEOF
+			}
 			return Frame{}, err
 		}
 	}
@@ -224,6 +230,103 @@ type FrameHandler func(ctx context.Context, req Frame) (Frame, error)
 
 type PushHandler func(frame Frame)
 
+type pushQueue struct {
+	mu     sync.Mutex
+	buf    []Frame
+	head   int
+	count  int
+	closed bool
+	notify chan struct{}
+}
+
+func newPushQueue(capacity int) *pushQueue {
+	return &pushQueue{
+		buf:    make([]Frame, capacity),
+		notify: make(chan struct{}, 1),
+	}
+}
+
+func (q *pushQueue) enqueue(f Frame) {
+	q.mu.Lock()
+	if q.closed {
+		q.mu.Unlock()
+		return
+	}
+	if q.count == len(q.buf) {
+		q.buf[q.head] = f
+		q.head = (q.head + 1) % len(q.buf)
+	} else {
+		tail := (q.head + q.count) % len(q.buf)
+		q.buf[tail] = f
+		q.count++
+	}
+	q.mu.Unlock()
+	select {
+	case q.notify <- struct{}{}:
+	default:
+	}
+}
+
+func (q *pushQueue) pop() (Frame, bool) {
+	for {
+		q.mu.Lock()
+		if q.closed {
+			q.mu.Unlock()
+			return Frame{}, false
+		}
+		if q.count > 0 {
+			f := q.buf[q.head]
+			q.buf[q.head] = Frame{}
+			q.head = (q.head + 1) % len(q.buf)
+			q.count--
+			q.mu.Unlock()
+			return f, true
+		}
+		q.mu.Unlock()
+		<-q.notify
+	}
+}
+
+func (q *pushQueue) close() {
+	q.mu.Lock()
+	if q.closed {
+		q.mu.Unlock()
+		return
+	}
+	q.closed = true
+	clear(q.buf)
+	q.head = 0
+	q.count = 0
+	q.mu.Unlock()
+	select {
+	case q.notify <- struct{}{}:
+	default:
+	}
+}
+
+func isClosedErr(err error) bool {
+	return errors.Is(err, io.ErrClosedPipe) ||
+		errors.Is(err, fs.ErrClosed) ||
+		errors.Is(err, net.ErrClosed) ||
+		errors.Is(err, ErrMuxClosed)
+}
+
+func isFrameValidationErr(err error) bool {
+	return errors.Is(err, ErrFrameTooLarge) ||
+		errors.Is(err, ErrInvalidFrameType) ||
+		errors.Is(err, ErrUnsupportedVersion)
+}
+
+func validateCallResponse(want FrameType, resp Frame) (Frame, error) {
+	if resp.Type == FrameError {
+		return Frame{}, &RemoteError{Message: string(resp.Payload)}
+	}
+	if resp.Type != want {
+		return Frame{}, fmt.Errorf("%w: got %d want %d", ErrInvalidFrameType, resp.Type, want)
+	}
+	return resp, nil
+}
+
 // Mux multiplexes concurrent StreamID calls over one stdio stream.
 type Mux struct {
 	r             io.Reader
@@ -231,14 +334,16 @@ type Mux struct {
 	maxFrameSize  int
 	maxConcurrent int
 
-	writeMu sync.Mutex
+	writeSem    chan struct{}
+	closeIOOnce sync.Once
 
-	mu       sync.Mutex
-	closed   bool
-	closeCh  chan struct{}
-	closeErr error
-	pending  map[uint64]chan Frame
-	nextID   atomic.Uint64
+	mu           sync.Mutex
+	closed       bool
+	closedByUser bool
+	closeCh      chan struct{}
+	closeErr     error
+	pending      map[uint64]chan Frame
+	nextID       atomic.Uint64
 }
 
 func NewMux(r io.Reader, w io.Writer) *Mux {
@@ -252,6 +357,7 @@ func NewMuxWithLimit(r io.Reader, w io.Writer, maxFrameSize int) *Mux {
 		w:             w,
 		maxFrameSize:  normalizeMaxFrameSize(maxFrameSize),
 		maxConcurrent: defaultMaxConcurrent,
+		writeSem:      make(chan struct{}, 1),
 		closeCh:       make(chan struct{}),
 		pending:       make(map[uint64]chan Frame),
 	}
@@ -262,6 +368,9 @@ func (m *Mux) Call(ctx context.Context, frameType FrameType, payload []byte) (Fr
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if err := ctx.Err(); err != nil {
+		return Frame{}, err
+	}
 	if !isValidFrameType(frameType) || isResponseFrameType(frameType) || isPushFrameType(frameType) {
 		return Frame{}, fmt.Errorf("%w: %d", ErrInvalidFrameType, frameType)
 	}
@@ -269,6 +378,7 @@ func (m *Mux) Call(ctx context.Context, frameType FrameType, payload []byte) (Fr
 		return Frame{}, fmt.Errorf("%w: %d > %d", ErrFrameTooLarge, len(payload), m.maxFrameSize)
 	}
 
+	wantRespType := defaultResponseType(frameType)
 	streamID := m.nextID.Add(1)
 	respCh := make(chan Frame, 1)
 
@@ -290,34 +400,29 @@ func (m *Mux) Call(ctx context.Context, frameType FrameType, payload []byte) (Fr
 		StreamID: streamID,
 		Payload:  payload,
 	}
-	if err := m.writeFrame(req); err != nil {
+	if err := m.writeFrameContext(ctx, req); err != nil {
+		if m.isClosed() {
+			select {
+			case resp := <-respCh:
+				return validateCallResponse(wantRespType, resp)
+			default:
+			}
+		}
 		m.deletePending(streamID)
 		return Frame{}, err
 	}
 
 	select {
 	case resp := <-respCh:
-		if resp.Type == FrameError {
-			return Frame{}, &RemoteError{Message: string(resp.Payload)}
-		}
-		return resp, nil
+		return validateCallResponse(wantRespType, resp)
 	case <-m.closeCh:
 		select {
 		case resp := <-respCh:
-			if resp.Type == FrameError {
-				return Frame{}, &RemoteError{Message: string(resp.Payload)}
-			}
-			return resp, nil
+			return validateCallResponse(wantRespType, resp)
 		default:
 		}
 		m.deletePending(streamID)
-		m.mu.Lock()
-		err := m.closeErr
-		m.mu.Unlock()
-		if err == nil {
-			err = ErrMuxClosed
-		}
-		return Frame{}, err
+		return Frame{}, m.closedErr()
 	case <-ctx.Done():
 		m.deletePending(streamID)
 		return Frame{}, ctx.Err()
@@ -336,15 +441,8 @@ func (m *Mux) SendPush(frameType FrameType, payload []byte) error {
 	if len(payload) > m.maxFrameSize {
 		return fmt.Errorf("%w: %d > %d", ErrFrameTooLarge, len(payload), m.maxFrameSize)
 	}
-	m.mu.Lock()
-	closed := m.closed
-	err := m.closeErr
-	m.mu.Unlock()
-	if closed {
-		if err == nil {
-			err = ErrMuxClosed
-		}
-		return err
+	if m.isClosed() {
+		return m.closedErr()
 	}
 	return m.writeFrame(Frame{
 		Version:  ProtocolVersion,
@@ -367,17 +465,30 @@ func (m *Mux) ServeWithPush(ctx context.Context, handler FrameHandler, pushHandl
 	serveCtx, cancelServe := context.WithCancel(ctx)
 	defer cancelServe()
 
+	var pushQ *pushQueue
+	if pushHandler != nil {
+		pushQ = newPushQueue(defaultPushQueueSize)
+		go func() {
+			for {
+				f, ok := pushQ.pop()
+				if !ok {
+					return
+				}
+				pushHandler(f)
+			}
+		}()
+	}
+
 	watchDone := make(chan struct{})
 	go func() {
 		defer close(watchDone)
 		select {
 		case <-serveCtx.Done():
 			m.failAll(serveCtx.Err())
-			if c, ok := m.r.(io.Closer); ok {
-				_ = c.Close()
-			}
+			_ = m.closeTransport()
 		case <-m.closeCh:
 			cancelServe()
+			_ = m.closeTransport()
 		}
 	}()
 
@@ -396,22 +507,8 @@ func (m *Mux) ServeWithPush(ctx context.Context, handler FrameHandler, pushHandl
 			continue
 		}
 		if isPushFrameType(frame.Type) {
-			if pushHandler != nil {
-				select {
-				case sem <- struct{}{}:
-				case <-serveCtx.Done():
-					readErr = serveCtx.Err()
-					goto teardown
-				case <-m.closeCh:
-					readErr = ErrMuxClosed
-					goto teardown
-				}
-				wg.Add(1)
-				go func(f Frame) {
-					defer wg.Done()
-					defer func() { <-sem }()
-					pushHandler(f)
-				}(frame)
+			if pushQ != nil {
+				pushQ.enqueue(frame)
 			}
 			continue
 		}
@@ -433,11 +530,15 @@ func (m *Mux) ServeWithPush(ctx context.Context, handler FrameHandler, pushHandl
 	}
 
 teardown:
+	if pushQ != nil {
+		pushQ.close()
+	}
 	if errors.Is(readErr, io.EOF) {
 		m.failAll(ErrMuxClosed)
 	} else {
 		m.failAll(readErr)
 	}
+	_ = m.closeTransport()
 	cancelServe()
 	<-watchDone
 	wg.Wait()
@@ -448,7 +549,7 @@ teardown:
 	if ctx.Err() != nil {
 		return nil
 	}
-	if m.isClosedByUser() && errors.Is(readErr, io.ErrClosedPipe) {
+	if m.isClosedByUser() && isClosedErr(readErr) {
 		return nil
 	}
 	return readErr
@@ -456,18 +557,27 @@ teardown:
 
 // Close fails pending calls and closes r/w when they implement io.Closer.
 func (m *Mux) Close() error {
+	m.mu.Lock()
+	m.closedByUser = true
+	m.mu.Unlock()
 	m.failAll(ErrMuxClosed)
+	return m.closeTransport()
+}
+
+func (m *Mux) closeTransport() error {
 	var firstErr error
-	if c, ok := m.w.(io.Closer); ok {
-		if err := c.Close(); err != nil && firstErr == nil {
-			firstErr = err
+	m.closeIOOnce.Do(func() {
+		if c, ok := m.w.(io.Closer); ok {
+			if err := c.Close(); err != nil && firstErr == nil {
+				firstErr = err
+			}
 		}
-	}
-	if c, ok := m.r.(io.Closer); ok {
-		if err := c.Close(); err != nil && firstErr == nil {
-			firstErr = err
+		if c, ok := m.r.(io.Closer); ok {
+			if err := c.Close(); err != nil && firstErr == nil {
+				firstErr = err
+			}
 		}
-	}
+	})
 	return firstErr
 }
 
@@ -487,7 +597,12 @@ func (m *Mux) dispatchRequest(ctx context.Context, req Frame, handler FrameHandl
 	}
 	resp, err := handler(ctx, req)
 	if err != nil {
-		m.sendError(req.StreamID, err.Error())
+		if ctx.Err() == nil {
+			m.sendError(req.StreamID, err.Error())
+		}
+		return
+	}
+	if ctx.Err() != nil {
 		return
 	}
 	resp.Version = ProtocolVersion
@@ -500,7 +615,7 @@ func (m *Mux) dispatchRequest(ctx context.Context, req Frame, handler FrameHandl
 		return
 	}
 	if err := m.writeFrame(resp); err != nil {
-		if errors.Is(err, ErrFrameTooLarge) || errors.Is(err, ErrInvalidFrameType) || errors.Is(err, ErrUnsupportedVersion) {
+		if isFrameValidationErr(err) {
 			m.sendError(req.StreamID, err.Error())
 		}
 	}
@@ -519,10 +634,49 @@ func (m *Mux) sendError(streamID uint64, message string) {
 	})
 }
 
+func (m *Mux) writeFrameLocked(f Frame) error {
+	if m.isClosed() {
+		return m.closedErr()
+	}
+	err := WriteFrame(m.w, f, m.maxFrameSize)
+	if err != nil && !isFrameValidationErr(err) {
+		m.failAll(fmt.Errorf("%w: %w", ErrMuxClosed, err))
+		_ = m.closeTransport()
+	}
+	return err
+}
+
 func (m *Mux) writeFrame(f Frame) error {
-	m.writeMu.Lock()
-	defer m.writeMu.Unlock()
-	return WriteFrame(m.w, f, m.maxFrameSize)
+	m.writeSem <- struct{}{}
+	defer func() { <-m.writeSem }()
+	return m.writeFrameLocked(f)
+}
+
+func (m *Mux) writeFrameContext(ctx context.Context, f Frame) error {
+	select {
+	case m.writeSem <- struct{}{}:
+	case <-m.closeCh:
+		return m.closedErr()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	if ctx.Done() == nil {
+		defer func() { <-m.writeSem }()
+		return m.writeFrameLocked(f)
+	}
+	done := make(chan error, 1)
+	go func() {
+		defer func() { <-m.writeSem }()
+		done <- m.writeFrameLocked(f)
+	}()
+	select {
+	case err := <-done:
+		return err
+	case <-m.closeCh:
+		return m.closedErr()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func (m *Mux) deliverResponse(f Frame) {
@@ -561,8 +715,24 @@ func (m *Mux) failAll(err error) {
 	m.mu.Unlock()
 }
 
+func (m *Mux) isClosed() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.closed
+}
+
+func (m *Mux) closedErr() error {
+	m.mu.Lock()
+	err := m.closeErr
+	m.mu.Unlock()
+	if err == nil {
+		return ErrMuxClosed
+	}
+	return err
+}
+
 func (m *Mux) isClosedByUser() bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.closed && errors.Is(m.closeErr, ErrMuxClosed)
+	return m.closedByUser
 }

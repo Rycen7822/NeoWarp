@@ -2045,24 +2045,37 @@ func TestOpenUIAsyncSingleflightAndNeedsRefetch(t *testing.T) {
 	})
 	rt.bindDocumentQuiet(doc)
 
-	rt.RefreshQueryAsync("q", nil)
+	uiCh := make(chan func(), 8)
+	postUI := func(fn func()) { uiCh <- fn }
+	drainUI := func() {
+		for {
+			select {
+			case fn := <-uiCh:
+				fn()
+			default:
+				return
+			}
+		}
+	}
+
+	rt.RefreshQueryAsync("q", postUI)
 	select {
 	case <-firstStarted:
 	case <-time.After(time.Second):
 		t.Fatal("first async query did not start")
 	}
 
-	rt.RefreshQueryAsync("q", nil)
-	rt.RefreshQueryAsync("q", nil)
-	rt.RefreshQueryAsync("q", nil)
+	rt.RefreshQueryAsync("q", postUI)
+	rt.RefreshQueryAsync("q", postUI)
+	rt.RefreshQueryAsync("q", postUI)
 
 	if got := calls.Load(); got != 1 {
 		t.Fatalf("expected singleflight to hold concurrent refreshes at 1 call, got %d", got)
 	}
 
 	close(releaseFirst)
-	waitForCondition(t, 2*time.Second, nil, func() bool {
-		return calls.Load() == 2 && !rt.isQueryInFlight("q")
+	waitForCondition(t, 2*time.Second, drainUI, func() bool {
+		return calls.Load() == 2 && !rt.isQueryInFlight("q") && rt.QueryRevision().Peek() >= 3
 	}, "coalesced needsRefetch execution")
 
 	if maxC := maxConcurrent.Load(); maxC != 1 {

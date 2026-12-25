@@ -872,19 +872,34 @@ func (h *ADEHost) FeedLeaseAcquire(ctx context.Context, ownerID, feedID string) 
 }
 
 func (h *ADEHost) FeedLeaseRelease(ctx context.Context, ownerID, feedID string, immediate bool) error {
-	if h == nil {
+	_, err := h.FeedLeaseReleaseState(ctx, ownerID, feedID, immediate)
+	if errors.Is(err, errBotUIClientNil) {
 		return nil
 	}
-	if cli := h.DaemonClient(); cli != nil {
-		return cli.Call(ctx, rpcv1.MethodFeedLeaseRelease, map[string]any{
-			"feed_id":    strings.TrimSpace(feedID),
-			"client_id":  h.feedClientID(),
-			"lease_kind": "owner",
-			"owner_id":   strings.TrimSpace(ownerID),
-			"immediate":  immediate,
-		}, nil)
+	return err
+}
+
+func (h *ADEHost) FeedLeaseReleaseState(ctx context.Context, ownerID, feedID string, immediate bool) (string, error) {
+	if h == nil {
+		return "", errBotUIHostNil
 	}
-	return nil
+	cli := h.DaemonClient()
+	if cli == nil {
+		return "", errBotUIClientNil
+	}
+	var res struct {
+		State string `json:"state"`
+	}
+	if err := cli.Call(ctx, rpcv1.MethodFeedLeaseRelease, map[string]any{
+		"feed_id":    strings.TrimSpace(feedID),
+		"client_id":  h.feedClientID(),
+		"lease_kind": "owner",
+		"owner_id":   strings.TrimSpace(ownerID),
+		"immediate":  immediate,
+	}, &res); err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(res.State), nil
 }
 
 func (h *ADEHost) FeedStart(ctx context.Context, ownerID, feedID string) (string, error) {
@@ -897,12 +912,13 @@ func (h *ADEHost) FeedStart(ctx context.Context, ownerID, feedID string) (string
 
 func (h *ADEHost) FeedStop(ctx context.Context, feedID string) error {
 	if h == nil {
-		return nil
+		return errBotUIHostNil
 	}
-	if cli := h.DaemonClient(); cli != nil {
-		return cli.Call(ctx, rpcv1.MethodFeedStop, map[string]any{
-			"feed_id": strings.TrimSpace(feedID),
-		}, nil)
+	cli := h.DaemonClient()
+	if cli == nil {
+		return errBotUIClientNil
 	}
-	return nil
+	return cli.Call(ctx, rpcv1.MethodFeedStop, map[string]any{
+		"feed_id": strings.TrimSpace(feedID),
+	}, nil)
 }

@@ -23,6 +23,8 @@ import (
 const (
 	maxFeedFrameBytes    = 512 * 1024
 	maxStderrLines       = 64
+	maxStderrLineBytes   = 4096
+	pushQueueCapacity    = 64
 	defaultPollTimeout   = 2 * time.Second
 	gracefulShutdownWait = 200 * time.Millisecond
 )
@@ -77,21 +79,118 @@ type workerFrame struct {
 	Data    any            `json:"data,omitempty"`
 }
 
+type stderrRing struct {
+	mu      sync.Mutex
+	lines   []string
+	partial bytes.Buffer
+}
+
+func (r *stderrRing) Write(p []byte) (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	rem := p
+	for len(rem) > 0 {
+		nl := bytes.IndexByte(rem, '\n')
+		var chunk []byte
+		if nl >= 0 {
+			chunk = rem[:nl]
+			rem = rem[nl+1:]
+		} else {
+			chunk = rem
+			rem = nil
+		}
+		if capLeft := maxStderrLineBytes - r.partial.Len(); capLeft > 0 {
+			if len(chunk) > capLeft {
+				_, _ = r.partial.Write(chunk[:capLeft])
+			} else {
+				_, _ = r.partial.Write(chunk)
+			}
+		}
+		if nl >= 0 {
+			r.appendLineLocked(r.partial.String())
+			r.partial.Reset()
+		}
+	}
+	return len(p), nil
+}
+
+func (r *stderrRing) AppendLine(line string) {
+	r.mu.Lock()
+	r.appendLineLocked(line)
+	r.mu.Unlock()
+}
+
+func (r *stderrRing) appendLineLocked(line string) {
+	line = strings.TrimSpace(line)
+	if line == "" {
+		return
+	}
+	if len(line) > maxStderrLineBytes {
+		line = line[:maxStderrLineBytes]
+	}
+	if len(r.lines) >= maxStderrLines {
+		copy(r.lines, r.lines[1:])
+		r.lines = r.lines[:len(r.lines)-1]
+	}
+	r.lines = append(r.lines, line)
+}
+
+func (r *stderrRing) String() string {
+	if r == nil {
+		return ""
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	tail := strings.TrimSpace(r.partial.String())
+	if tail == "" {
+		return strings.Join(r.lines, "\n")
+	}
+	if len(r.lines) == 0 {
+		return tail
+	}
+	return strings.Join(r.lines, "\n") + "\n" + tail
+}
+
 type stdioRPCWorker struct {
-	spec     bothome.FeedSpec
-	jp       *procutil.JobProcess
-	stdin    io.WriteCloser
-	writeMu  sync.Mutex
-	pendingM sync.Mutex
-	pending  map[int64]chan rpcEnvelope
-	nextID   atomic.Int64
-	closed   atomic.Bool
-	doneCh   chan struct{}
-	readyCh  chan struct{}
-	readyOne sync.Once
-	onPush   func(workerFrame)
-	stderrMu sync.Mutex
-	stderr   []string
+	spec      bothome.FeedSpec
+	jp        *procutil.JobProcess
+	stdin     io.WriteCloser
+	writeMu   sync.Mutex
+	pendingM  sync.Mutex
+	pending   map[int64]chan rpcEnvelope
+	nextID    atomic.Int64
+	closed    atomic.Bool
+	closeOnce sync.Once
+	doneCh    chan struct{}
+	readyCh   chan struct{}
+	readyOne  sync.Once
+	pushCh    chan workerFrame
+	onPush    func(workerFrame)
+	stderr    *stderrRing
+}
+
+func startFeedJob(
+	ctx context.Context,
+	spec bothome.FeedSpec,
+	isWSLRunning func(context.Context, string) bool,
+	configure func(*exec.Cmd) error,
+) (*procutil.JobProcess, error) {
+	cmd, err := buildFeedExecCommand(ctx, spec, isWSLRunning)
+	if err != nil {
+		return nil, err
+	}
+	if configure != nil {
+		if err := configure(cmd); err != nil {
+			return nil, err
+		}
+	}
+	limits := procutil.JobLimits{
+		MemoryBytes:         uint64(spec.MemoryMB) << 20,
+		CPUPct:              spec.CPUPct,
+		ActiveProcessLimit:  bothome.DefaultFeedActiveProcs,
+		BelowNormalPriority: true,
+	}
+	return procutil.StartInJob(cmd, procutil.JobStartOptions{Limits: limits})
 }
 
 func startStdioRPCWorker(
@@ -100,30 +199,25 @@ func startStdioRPCWorker(
 	isWSLRunning func(context.Context, string) bool,
 	onPush func(workerFrame),
 ) (*stdioRPCWorker, error) {
-	cmd, err := buildFeedExecCommand(ctx, spec, isWSLRunning)
-	if err != nil {
-		return nil, err
+	if ctx == nil {
+		ctx = context.Background()
 	}
-	inPipe, err := cmd.StdinPipe()
-	if err != nil {
-		return nil, fmt.Errorf("feeds: stdin pipe: %w", err)
-	}
-	outPipe, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, fmt.Errorf("feeds: stdout pipe: %w", err)
-	}
-	errPipe, err := cmd.StderrPipe()
-	if err != nil {
-		return nil, fmt.Errorf("feeds: stderr pipe: %w", err)
-	}
-
-	limits := procutil.JobLimits{
-		MemoryBytes:         uint64(spec.MemoryMB) << 20,
-		CPUPct:              spec.CPUPct,
-		ActiveProcessLimit:  bothome.DefaultFeedActiveProcs,
-		BelowNormalPriority: true,
-	}
-	jp, err := procutil.StartInJob(cmd, procutil.JobStartOptions{Limits: limits})
+	stderr := &stderrRing{}
+	var inPipe io.WriteCloser
+	var outPipe io.ReadCloser
+	jp, err := startFeedJob(ctx, spec, isWSLRunning, func(cmd *exec.Cmd) error {
+		var perr error
+		inPipe, perr = cmd.StdinPipe()
+		if perr != nil {
+			return fmt.Errorf("feeds: stdin pipe: %w", perr)
+		}
+		outPipe, perr = cmd.StdoutPipe()
+		if perr != nil {
+			return fmt.Errorf("feeds: stdout pipe: %w", perr)
+		}
+		cmd.Stderr = stderr
+		return nil
+	})
 	if err != nil {
 		return nil, fmt.Errorf("feeds: start worker: %w", err)
 	}
@@ -135,9 +229,11 @@ func startStdioRPCWorker(
 		pending: make(map[int64]chan rpcEnvelope),
 		doneCh:  make(chan struct{}),
 		readyCh: make(chan struct{}),
+		pushCh:  make(chan workerFrame, pushQueueCapacity),
 		onPush:  onPush,
+		stderr:  stderr,
 	}
-	go w.drainStderr(errPipe)
+	go w.pushLoop()
 	go w.readLoop(outPipe)
 	return w, nil
 }
@@ -212,30 +308,39 @@ func (w *stdioRPCWorker) Ready() <-chan struct{} {
 }
 
 func (w *stdioRPCWorker) LastStderr() string {
-	w.stderrMu.Lock()
-	defer w.stderrMu.Unlock()
-	return strings.Join(w.stderr, "\n")
+	if w == nil {
+		return ""
+	}
+	return w.stderr.String()
 }
 
-func (w *stdioRPCWorker) appendStderr(line string) {
-	line = strings.TrimSpace(line)
-	if line == "" {
+func (w *stdioRPCWorker) pushLoop() {
+	for frame := range w.pushCh {
+		if w.closed.Load() {
+			return
+		}
+		if w.onPush != nil {
+			w.onPush(frame)
+		}
+	}
+}
+
+func (w *stdioRPCWorker) enqueuePush(frame workerFrame) {
+	if w.onPush == nil || w.closed.Load() {
 		return
 	}
-	w.stderrMu.Lock()
-	if len(w.stderr) >= maxStderrLines {
-		copy(w.stderr, w.stderr[1:])
-		w.stderr = w.stderr[:len(w.stderr)-1]
+	select {
+	case w.pushCh <- frame:
+		return
+	default:
 	}
-	w.stderr = append(w.stderr, line)
-	w.stderrMu.Unlock()
-}
-
-func (w *stdioRPCWorker) drainStderr(r io.Reader) {
-	sc := bufio.NewScanner(r)
-	sc.Buffer(make([]byte, 0, 4096), 64*1024)
-	for sc.Scan() {
-		w.appendStderr(sc.Text())
+	select {
+	case <-w.pushCh:
+	default:
+	}
+	select {
+	case w.pushCh <- frame:
+	default:
 	}
 }
 
@@ -243,7 +348,21 @@ func (w *stdioRPCWorker) readLoop(r io.Reader) {
 	defer func() {
 		w.closed.Store(true)
 		w.failPending()
-		_ = w.jp.Wait()
+		close(w.pushCh)
+		waitDone := make(chan struct{})
+		go func() {
+			_ = w.jp.Wait()
+			close(waitDone)
+		}()
+		timer := time.NewTimer(gracefulShutdownWait)
+		select {
+		case <-waitDone:
+			timer.Stop()
+		case <-timer.C:
+			_ = w.jp.Terminate()
+			_ = w.stdin.Close()
+			<-waitDone
+		}
 		_ = w.jp.Close()
 		close(w.doneCh)
 	}()
@@ -254,7 +373,7 @@ func (w *stdioRPCWorker) readLoop(r io.Reader) {
 			w.handleLine(line)
 		}
 		if errors.Is(err, ErrFrameTooLarge) {
-			w.appendStderr(err.Error())
+			w.stderr.AppendLine(err.Error())
 			continue
 		}
 		if err != nil {
@@ -264,13 +383,20 @@ func (w *stdioRPCWorker) readLoop(r io.Reader) {
 }
 
 func readBoundedLine(br *bufio.Reader, maxBytes int) ([]byte, error) {
+	drainCap := max(maxBytes*4, 64*1024)
 	var buf bytes.Buffer
 	for {
 		chunk, isPrefix, err := br.ReadLine()
 		if len(chunk) > 0 {
 			if buf.Len()+len(chunk) > maxBytes {
-				for isPrefix && err == nil {
-					_, isPrefix, err = br.ReadLine()
+				drained := buf.Len() + len(chunk)
+				for isPrefix && err == nil && drained <= drainCap {
+					var extra []byte
+					extra, isPrefix, err = br.ReadLine()
+					drained += len(extra)
+				}
+				if drained > drainCap && isPrefix {
+					return nil, fmt.Errorf("feeds: unbounded frame without newline: %w", io.ErrUnexpectedEOF)
 				}
 				if err != nil {
 					return nil, err
@@ -316,14 +442,14 @@ func (w *stdioRPCWorker) handleLine(line []byte) {
 		if w.onPush != nil && len(env.Params) > 0 {
 			var frame workerFrame
 			if json.Unmarshal(env.Params, &frame) == nil {
-				w.onPush(frame)
+				w.enqueuePush(frame)
 			}
 		}
 	}
 }
 
 func (w *stdioRPCWorker) Poll(ctx context.Context, sinceSeq uint64) (workerFrame, error) {
-	if w.closed.Load() {
+	if w == nil || w.closed.Load() {
 		return workerFrame{}, ErrWorkerClosed
 	}
 	if ctx == nil {
@@ -364,7 +490,11 @@ func (w *stdioRPCWorker) Poll(ctx context.Context, sinceSeq uint64) (workerFrame
 			return workerFrame{}, ErrWorkerClosed
 		}
 		if env.Error != nil {
-			return workerFrame{}, errors.New(env.Error.Message)
+			msg := strings.TrimSpace(env.Error.Message)
+			if msg == "" {
+				return workerFrame{}, fmt.Errorf("feeds: poll rpc error %d", env.Error.Code)
+			}
+			return workerFrame{}, errors.New(msg)
 		}
 		var frame workerFrame
 		if len(env.Result) > 0 {
@@ -386,23 +516,30 @@ func (w *stdioRPCWorker) Poll(ctx context.Context, sinceSeq uint64) (workerFrame
 }
 
 func (w *stdioRPCWorker) Close() {
-	if !w.closed.CompareAndSwap(false, true) {
-		<-w.doneCh
+	if w == nil {
 		return
 	}
-	reqLine := []byte(`{"jsonrpc":"2.0","id":0,"method":"feed.shutdown","params":{}}` + "\n")
-	w.writeMu.Lock()
-	_, _ = w.stdin.Write(reqLine)
-	_ = w.stdin.Close()
-	w.writeMu.Unlock()
-
-	select {
-	case <-w.doneCh:
-		return
-	case <-time.After(gracefulShutdownWait):
-		_ = w.jp.Terminate()
-		<-w.doneCh
-	}
+	w.closed.Store(true)
+	w.failPending()
+	w.closeOnce.Do(func() {
+		go func() {
+			reqLine := []byte(`{"jsonrpc":"2.0","id":0,"method":"feed.shutdown","params":{}}` + "\n")
+			w.writeMu.Lock()
+			_, _ = w.stdin.Write(reqLine)
+			_ = w.stdin.Close()
+			w.writeMu.Unlock()
+		}()
+		timer := time.NewTimer(gracefulShutdownWait)
+		defer timer.Stop()
+		select {
+		case <-w.doneCh:
+			return
+		case <-timer.C:
+			_ = w.jp.Terminate()
+			_ = w.stdin.Close()
+		}
+	})
+	<-w.doneCh
 }
 
 func (w *stdioRPCWorker) removePending(id int64) {
@@ -425,22 +562,20 @@ func runPullOnce(
 	spec bothome.FeedSpec,
 	isWSLRunning func(context.Context, string) bool,
 ) (workerFrame, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	runCtx, cancel := context.WithTimeout(ctx, defaultPollTimeout)
 	defer cancel()
-	cmd, err := buildFeedExecCommand(runCtx, spec, isWSLRunning)
-	if err != nil {
-		return workerFrame{}, err
-	}
+
 	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &limitedBuf{buf: &stdout, max: maxFeedFrameBytes}
-	cmd.Stderr = &limitedBuf{buf: &stderr, max: 4096}
-	limits := procutil.JobLimits{
-		MemoryBytes:         uint64(spec.MemoryMB) << 20,
-		CPUPct:              spec.CPUPct,
-		ActiveProcessLimit:  bothome.DefaultFeedActiveProcs,
-		BelowNormalPriority: true,
-	}
-	jp, err := procutil.StartInJob(cmd, procutil.JobStartOptions{Limits: limits})
+	stdoutBuf := &limitedBuf{buf: &stdout, max: maxFeedFrameBytes}
+	stderrBuf := &limitedBuf{buf: &stderr, max: 4096}
+	jp, err := startFeedJob(runCtx, spec, isWSLRunning, func(cmd *exec.Cmd) error {
+		cmd.Stdout = stdoutBuf
+		cmd.Stderr = stderrBuf
+		return nil
+	})
 	if err != nil {
 		return workerFrame{}, fmt.Errorf("feeds: start pull: %w", err)
 	}
@@ -461,38 +596,81 @@ func runPullOnce(
 	case <-runCtx.Done():
 		_ = jp.Terminate()
 		<-done
+		_ = jp.Close()
+		if ctx.Err() != nil {
+			return workerFrame{}, ctx.Err()
+		}
 		return workerFrame{}, ErrPollTimeout
+	}
+	if stdoutBuf.overflow {
+		return workerFrame{}, ErrFrameTooLarge
 	}
 	raw := bytes.TrimSpace(stdout.Bytes())
 	if len(raw) == 0 {
 		return workerFrame{}, errors.New("feeds: pull produced empty stdout")
 	}
+	frame, err := decodePullFrame(raw)
+	if err != nil {
+		return workerFrame{}, err
+	}
+	return frame, nil
+}
+
+func decodePullFrame(raw []byte) (workerFrame, error) {
+	if frame, ok := tryDecodePullObject(raw); ok {
+		return frame, nil
+	}
 	if nl := bytes.LastIndexByte(raw, '\n'); nl >= 0 {
-		raw = bytes.TrimSpace(raw[nl+1:])
+		last := bytes.TrimSpace(raw[nl+1:])
+		if len(last) > 0 {
+			if frame, ok := tryDecodePullObject(last); ok {
+				return frame, nil
+			}
+			var probe workerFrame
+			if err := json.Unmarshal(last, &probe); err != nil {
+				return workerFrame{}, fmt.Errorf("feeds: decode pull json: %w", err)
+			}
+		}
+	}
+	var probe workerFrame
+	if err := json.Unmarshal(raw, &probe); err != nil {
+		return workerFrame{}, fmt.Errorf("feeds: decode pull json: %w", err)
+	}
+	return probe, nil
+}
+
+func tryDecodePullObject(raw []byte) (workerFrame, bool) {
+	var generic map[string]any
+	if err := json.Unmarshal(raw, &generic); err != nil || generic == nil {
+		return workerFrame{}, false
 	}
 	var frame workerFrame
 	if err := json.Unmarshal(raw, &frame); err != nil {
-		var generic map[string]any
-		if gerr := json.Unmarshal(raw, &generic); gerr != nil {
-			return workerFrame{}, fmt.Errorf("feeds: decode pull json: %w", err)
-		}
-		frame = workerFrame{Status: "live", Metrics: generic, Data: generic}
+		return workerFrame{Status: "live", Metrics: generic, Data: generic}, true
+	}
+	hasKnown := frame.Seq != 0 || frame.TS != "" || frame.Status != "" || frame.Metrics != nil || frame.Data != nil
+	if !hasKnown && len(generic) > 0 {
+		return workerFrame{Status: "live", Metrics: generic, Data: generic}, true
 	}
 	if frame.Metrics == nil {
 		if m, ok := frame.Data.(map[string]any); ok {
 			frame.Metrics = m
 		}
 	}
-	return frame, nil
+	return frame, true
 }
 
 type limitedBuf struct {
-	buf *bytes.Buffer
-	max int
+	buf      *bytes.Buffer
+	max      int
+	overflow bool
 }
 
 func (l *limitedBuf) Write(p []byte) (int, error) {
 	rem := l.max - l.buf.Len()
+	if len(p) > rem {
+		l.overflow = true
+	}
 	if rem > 0 {
 		if len(p) > rem {
 			_, _ = l.buf.Write(p[:rem])

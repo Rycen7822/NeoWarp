@@ -137,8 +137,10 @@ type Daemon struct {
 	projectsSvc       *projects.Service
 	feedSup           *feeds.Supervisor
 	feedUnsub         func()
+	feedStateReset    func(string)
+	feedBundleMu      sync.Mutex
 	feedConnMu        sync.Mutex
-	connFeedClients   map[*ipc.Conn]map[string]struct{}
+	connFeedLeases    map[*ipc.Conn]map[connFeedLease]struct{}
 	chatSubMu         sync.Mutex
 	connChatSubs      map[*ipc.Conn]map[string]func()
 	botsSuspended     atomic.Bool
@@ -279,18 +281,18 @@ func newDaemonWithOptions(
 	}
 
 	d := &Daemon{
-		cfg:             cfg,
-		opts:            opts,
-		logger:          logger,
-		binaryHash:      executableSHA256(),
-		dbPath:          db.Path(),
-		db:              db,
-		redactor:        redactor,
-		redactAudit:     redact.NewAuditAggregator(),
-		policy:          pol,
-		cancelFn:        cancel,
-		connFeedClients: make(map[*ipc.Conn]map[string]struct{}),
-		connChatSubs:    make(map[*ipc.Conn]map[string]func()),
+		cfg:            cfg,
+		opts:           opts,
+		logger:         logger,
+		binaryHash:     executableSHA256(),
+		dbPath:         db.Path(),
+		db:             db,
+		redactor:       redactor,
+		redactAudit:    redact.NewAuditAggregator(),
+		policy:         pol,
+		cancelFn:       cancel,
+		connFeedLeases: make(map[*ipc.Conn]map[connFeedLease]struct{}),
+		connChatSubs:   make(map[*ipc.Conn]map[string]func()),
 	}
 	d.keepAlive.Store(cfg.KeepAlive)
 

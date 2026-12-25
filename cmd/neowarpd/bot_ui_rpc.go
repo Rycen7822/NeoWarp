@@ -16,7 +16,6 @@ import (
 	"github.com/Rycen7822/NeoWarp/core/bots/control"
 	"github.com/Rycen7822/NeoWarp/core/bots/home"
 	botsservice "github.com/Rycen7822/NeoWarp/core/bots/service"
-	"github.com/Rycen7822/NeoWarp/core/feeds"
 	"github.com/Rycen7822/NeoWarp/core/openuilang"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
@@ -1109,6 +1108,7 @@ func (d *Daemon) handleCanvasDelete(ctx context.Context, raw json.RawMessage) (a
 	if err != nil {
 		return nil, err
 	}
+	prevCanvas, _, prevErr := home.GetCanvasForSession(folder, params.SessionID, id)
 	ok, err := home.DeleteCanvasForSession(folder, params.SessionID, id)
 	if err != nil {
 		if errors.Is(err, home.ErrCanvasNotFound) {
@@ -1117,6 +1117,9 @@ func (d *Daemon) handleCanvasDelete(ctx context.Context, raw json.RawMessage) (a
 		return nil, mapBotUIError(err)
 	}
 	if ok {
+		if prevErr == nil {
+			d.onCanvasDeletedFeeds(prevCanvas, params.SessionID)
+		}
 		d.notifyDesktopCanvasSync(nil, id, botID, params.SessionID, false)
 	}
 	return map[string]any{"ok": ok, "id": id}, nil
@@ -1270,12 +1273,16 @@ func (d *Daemon) handleBoardPin(ctx context.Context, raw json.RawMessage) (any, 
 	}
 	var collapsed bool
 	var order int
+	var prevFeeds []home.FeedSpec
 	callerSessionID := strings.TrimSpace(params.SessionID)
+	d.feedBundleMu.Lock()
 	if boardID != "" {
 		if existing, _, gerr := home.GetBoard(dataDir, boardID); gerr == nil {
 			if err := d.assertBoardMutationAllowed(ctx, existing, callerSessionID); err != nil {
+				d.feedBundleMu.Unlock()
 				return nil, mapBotUIError(err)
 			}
+			prevFeeds = existing.Feeds
 			if params.Collapsed == nil {
 				collapsed = existing.Collapsed
 			}
@@ -1291,16 +1298,27 @@ func (d *Daemon) handleBoardPin(ctx context.Context, raw json.RawMessage) (any, 
 		order = *params.Order
 	}
 	var boardFeeds []home.FeedSpec
-	if hasSrcCanvas && (len(srcCanvasRec.Feeds) > 0 || len(srcCanvasRec.ConsumedFeeds) > 0) {
-		if boardID == "" {
-			boardID = generateBoardID()
+	if hasSrcCanvas {
+		if len(srcCanvasRec.Feeds) > 0 || len(srcCanvasRec.ConsumedFeeds) > 0 {
+			if boardID == "" {
+				boardID = generateBoardID()
+			}
+			sup, serr := d.requireFeedSupervisor()
+			if serr != nil {
+				d.feedBundleMu.Unlock()
+				return nil, serr
+			}
+			rewritten, clonedFeeds, ferr := d.cloneFeedsForBoardPin(sup, dataDir, botID, canvasFolder, boardID, srcCanvasRec, source)
+			if ferr != nil {
+				d.gcUnreferencedFeedBundlesLocked(dataDir)
+				d.feedBundleMu.Unlock()
+				return nil, mapFeedError(ferr)
+			}
+			source = rewritten
+			boardFeeds = clonedFeeds
+		} else {
+			boardFeeds = []home.FeedSpec{}
 		}
-		rewritten, clonedFeeds, ferr := d.cloneFeedsForBoardPin(dataDir, botID, canvasFolder, boardID, srcCanvasRec, source)
-		if ferr != nil {
-			return nil, mapFeedError(ferr)
-		}
-		source = rewritten
-		boardFeeds = clonedFeeds
 	}
 	saved, err := home.PinBoard(dataDir, home.BoardRecord{
 		ID:             boardID,
@@ -1317,14 +1335,14 @@ func (d *Daemon) handleBoardPin(ctx context.Context, raw json.RawMessage) (any, 
 		Order:          order,
 	})
 	if err != nil {
+		if len(boardFeeds) > 0 {
+			d.gcUnreferencedFeedBundlesLocked(dataDir)
+		}
+		d.feedBundleMu.Unlock()
 		return nil, mapBotUIError(err)
 	}
-	if len(saved.Feeds) > 0 {
-		sup := d.ensureFeedSupervisor()
-		for _, f := range saved.Feeds {
-			_, _ = sup.Register(saved.BotID, feeds.ScopeBoard, saved.ID, f)
-		}
-	}
+	d.syncBoardFeedsAfterPinLocked(saved, prevFeeds, dataDir)
+	d.feedBundleMu.Unlock()
 	if canvasID != "" && canvasFolder != "" {
 		_ = home.SetCanvasBoardID(canvasFolder, canvasID, saved.ID)
 	}
@@ -1529,18 +1547,24 @@ func (d *Daemon) handleBoardUnpin(ctx context.Context, raw json.RawMessage) (any
 	if err != nil {
 		return nil, mapBotUIError(err)
 	}
+	d.feedBundleMu.Lock()
 	prevBoard, _, prevErr := home.GetBoard(dataDir, id)
 	if prevErr == nil {
 		if err := d.assertBoardMutationAllowed(ctx, prevBoard, params.SessionID); err != nil {
+			d.feedBundleMu.Unlock()
 			return nil, mapBotUIError(err)
 		}
 	}
 	ok, err := home.UnpinBoard(dataDir, id)
 	if err != nil {
+		d.feedBundleMu.Unlock()
 		return nil, mapBotUIError(err)
 	}
 	if ok {
-		d.onBoardUnpinnedFeeds(id, dataDir)
+		d.onBoardUnpinnedFeedsLocked(id, prevBoard.Feeds, dataDir)
+	}
+	d.feedBundleMu.Unlock()
+	if ok {
 		if prevErr == nil {
 			srcCanvas := strings.TrimSpace(prevBoard.SourceCanvasID)
 			botID := strings.TrimSpace(prevBoard.BotID)

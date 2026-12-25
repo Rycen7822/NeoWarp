@@ -100,6 +100,8 @@ type managedWorker struct {
 	leases       map[string]leaseEntry
 	lastActive   time.Time
 	graceTimer   *time.Timer
+	graceGen     uint64
+	runGen       uint64
 	cancelPoll   context.CancelFunc
 	lastErr      string
 	pollErrCount int
@@ -113,7 +115,9 @@ type managedWorker struct {
 
 type stateNotice struct {
 	specHash string
+	feedIDs  []string
 	state    string
+	errMsg   string
 }
 
 type Supervisor struct {
@@ -214,14 +218,19 @@ func (s *Supervisor) Register(botID, scope, surfaceID string, spec bothome.FeedS
 		return bothome.FeedSpec{}, err
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.closed {
+		s.mu.Unlock()
 		return bothome.FeedSpec{}, ErrSupervisorClosed
 	}
 	if prev, ok := s.feeds[norm.ID]; ok {
-		if prev.Scope == ScopeCanvas && norm.OwnerSessionID != "" &&
-			prev.Spec.OwnerSessionID != "" && prev.Spec.OwnerSessionID != norm.OwnerSessionID {
-			return bothome.FeedSpec{}, fmt.Errorf("%w: feed %q belongs to session %q", ErrFeedAccessDenied, norm.ID, prev.Spec.OwnerSessionID)
+		if prev.Scope == ScopeCanvas && prev.Spec.OwnerSessionID != "" {
+			if scope != ScopeCanvas || norm.OwnerSessionID == "" || prev.Spec.OwnerSessionID != norm.OwnerSessionID {
+				s.mu.Unlock()
+				return bothome.FeedSpec{}, fmt.Errorf(
+					"%w: feed %q belongs to session %q",
+					ErrFeedAccessDenied, norm.ID, prev.Spec.OwnerSessionID,
+				)
+			}
 		}
 	}
 	hash := ComputeSpecHash(norm)
@@ -238,9 +247,15 @@ func (s *Supervisor) Register(botID, scope, surfaceID string, spec bothome.FeedS
 	}
 	prev, existed := s.feeds[norm.ID]
 	s.feeds[norm.ID] = rec
+	var stopped []*stdioRPCWorker
+	var notices []stateNotice
 	if existed && prev.SpecHash != hash {
-		s.migrateOwnerLeasesLocked(norm.ID, prev.SpecHash, hash, norm)
+		stopped, notices = s.migrateFeedLeasesLocked(norm.ID, prev.SpecHash, hash, norm, scope != ScopeBoard)
+		s.pruneWorkerIfOrphanedLocked(prev.SpecHash)
 	}
+	s.mu.Unlock()
+	closeRPCWorkers(stopped)
+	s.broadcastNotices(notices)
 	return norm, nil
 }
 
@@ -266,10 +281,11 @@ func (s *Supervisor) Unregister(feedID, callerSessionID string) error {
 		s.mu.Unlock()
 		return fmt.Errorf("%w: feed %q is owned by %q", ErrFeedAccessDenied, feedID, rec.Spec.OwnerSessionID)
 	}
-	delete(s.feeds, rec.Spec.ID)
 	stopped, notices := s.detachMatchingLeasesLocked(func(l leaseEntry) (bool, bool) {
-		return l.FeedID == rec.Spec.ID && l.OwnerKind == LeaseOwner, true
+		return l.FeedID == rec.Spec.ID, true
 	})
+	delete(s.feeds, rec.Spec.ID)
+	s.pruneWorkerIfOrphanedLocked(rec.SpecHash)
 	s.mu.Unlock()
 	closeRPCWorkers(stopped)
 	s.broadcastNotices(notices)
@@ -280,6 +296,7 @@ func (s *Supervisor) AcquireLease(
 	ctx context.Context,
 	clientID, leaseKind, ownerID, feedID string,
 ) (StatusRecord, error) {
+	leaseKind = strings.TrimSpace(leaseKind)
 	if leaseKind == "" {
 		leaseKind = LeaseOwner
 	}
@@ -295,11 +312,12 @@ func (s *Supervisor) AcquireLease(
 		s.mu.Unlock()
 		return StatusRecord{}, fmt.Errorf("%w: %s", ErrFeedNotFound, feedID)
 	}
+	var stopped []*stdioRPCWorker
 	var notices []stateNotice
 	if prevLease, existed := s.leases[key]; existed && prevLease.SpecHash != rec.SpecHash {
 		oldRPC, n := s.detachLeaseLocked(key, false)
 		if oldRPC != nil {
-			go oldRPC.Close()
+			stopped = append(stopped, oldRPC)
 		}
 		if n.specHash != "" {
 			notices = append(notices, n)
@@ -318,33 +336,18 @@ func (s *Supervisor) AcquireLease(
 	s.leases[key] = entry
 
 	w := s.getOrCreateWorkerLocked(rec.SpecHash, rec.Spec, StateStarting)
-	if w.graceTimer != nil {
-		w.graceTimer.Stop()
-		w.graceTimer = nil
-	}
 	w.leases[key] = entry
-	w.lastActive = s.nowFn()
-	if w.state == StateIdleGrace && (w.rpc != nil || w.cancelPoll != nil) {
-		w.state = StateRunning
-		notices = append(notices, stateNotice{specHash: rec.SpecHash, state: StateRunning})
-	}
-	needStart := w.state == StateStopped || w.state == StateStarting ||
-		w.state == StateError || w.state == StateWSLStopped || w.state == StateIdleGrace
-	if needStart && w.rpc == nil && w.cancelPoll == nil {
-		if evicted := s.evictIfOverBudgetLocked(rec.SpecHash); evicted.specHash != "" {
-			notices = append(notices, evicted)
-		}
-		w.state = StateStarting
-		w.pollErrCount = 0
-		s.startWorkerLocked(w)
-	}
+	evictedRPCs := s.ensureWorkerRunningLocked(w, &notices)
+	stopped = append(stopped, evictedRPCs...)
 	status := s.statusLocked(rec, w)
 	s.mu.Unlock()
+	closeRPCWorkers(stopped)
 	s.broadcastNotices(notices)
 	return status, nil
 }
 
 func (s *Supervisor) ReleaseLease(clientID, leaseKind, ownerID, feedID string, immediate bool) {
+	leaseKind = strings.TrimSpace(leaseKind)
 	if leaseKind == "" {
 		leaseKind = LeaseOwner
 	}
@@ -356,7 +359,7 @@ func (s *Supervisor) ReleaseLease(clientID, leaseKind, ownerID, feedID string, i
 		rpc.Close()
 	}
 	if notice.specHash != "" {
-		s.broadcastState(notice.specHash, notice.state, "", nil)
+		s.broadcastNotices([]stateNotice{notice})
 	}
 }
 
@@ -380,14 +383,23 @@ func (s *Supervisor) ReleaseSession(sessionID string) {
 		return
 	}
 	s.mu.Lock()
+	var feedIDs []string
+	var hashes []string
 	for id, rec := range s.feeds {
 		if rec.Scope == ScopeCanvas && rec.Spec.OwnerSessionID == clean {
-			delete(s.feeds, id)
+			feedIDs = append(feedIDs, id)
+			hashes = append(hashes, rec.SpecHash)
 		}
 	}
 	stopped, notices := s.detachMatchingLeasesLocked(func(l leaseEntry) (bool, bool) {
-		return l.OwnerID == clean, true
+		return l.OwnerID == clean || slices.Contains(feedIDs, l.FeedID), true
 	})
+	for _, id := range feedIDs {
+		delete(s.feeds, id)
+	}
+	for _, h := range hashes {
+		s.pruneWorkerIfOrphanedLocked(h)
+	}
 	s.mu.Unlock()
 	closeRPCWorkers(stopped)
 	s.broadcastNotices(notices)
@@ -400,15 +412,22 @@ func (s *Supervisor) RemoveBoard(boardID string) {
 	}
 	s.mu.Lock()
 	var feedIDs []string
+	var hashes []string
 	for id, rec := range s.feeds {
 		if rec.Scope == ScopeBoard && rec.BoardID == clean {
 			feedIDs = append(feedIDs, id)
-			delete(s.feeds, id)
+			hashes = append(hashes, rec.SpecHash)
 		}
 	}
 	stopped, notices := s.detachMatchingLeasesLocked(func(l leaseEntry) (bool, bool) {
 		return l.OwnerID == clean || slices.Contains(feedIDs, l.FeedID), true
 	})
+	for _, id := range feedIDs {
+		delete(s.feeds, id)
+	}
+	for _, h := range hashes {
+		s.pruneWorkerIfOrphanedLocked(h)
+	}
 	s.mu.Unlock()
 	closeRPCWorkers(stopped)
 	s.broadcastNotices(notices)
@@ -441,8 +460,16 @@ func (s *Supervisor) StopFeed(feedID, callerSessionID string) error {
 		return nil
 	}
 	stopped, notices := s.detachMatchingLeasesLocked(func(l leaseEntry) (bool, bool) {
-		return l.FeedID == clean && (caller == "" || l.OwnerKind == LeaseOwner), true
+		return l.FeedID == clean, true
 	})
+	if w, exists := s.workers[rec.SpecHash]; exists && len(w.leases) == 0 &&
+		(isWorkerLiveLocked(w) || w.graceTimer != nil || w.state != StateStopped) {
+		feedIDs := s.feedIDsForSpecHashLocked(rec.SpecHash)
+		if rpc := s.stopWorkerLocked(w); rpc != nil {
+			stopped = append(stopped, rpc)
+		}
+		notices = append(notices, stateNotice{specHash: rec.SpecHash, feedIDs: feedIDs, state: StateStopped})
+	}
 	s.mu.Unlock()
 	closeRPCWorkers(stopped)
 	s.broadcastNotices(notices)
@@ -460,6 +487,10 @@ func (s *Supervisor) Refresh(ctx context.Context, feedID string, metricsFilter [
 func (s *Supervisor) readFeed(ctx context.Context, feedID string, metricsFilter []string, refresh bool) (Snapshot, error) {
 	clean := strings.TrimSpace(feedID)
 	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return Snapshot{}, ErrSupervisorClosed
+	}
 	rec, ok := s.feeds[clean]
 	if !ok {
 		s.mu.Unlock()
@@ -470,13 +501,18 @@ func (s *Supervisor) readFeed(ctx context.Context, feedID string, metricsFilter 
 	spec := rec.Spec
 	if refresh && mode == bothome.FeedModeRPC && hasW && w.rpc != nil && !w.rpc.closed.Load() {
 		rpc := w.rpc
+		runGen := w.runGen
 		seq := w.lastSeq
 		specHash := rec.SpecHash
 		s.mu.Unlock()
 		frame, perr := rpc.Poll(ctx, seq)
 		if perr == nil {
-			s.onWorkerFrame(specHash, frame)
+			s.onWorkerFrameForRun(specHash, runGen, frame)
 			s.mu.Lock()
+			if s.closed {
+				s.mu.Unlock()
+				return Snapshot{}, ErrSupervisorClosed
+			}
 			if cur, exists := s.workers[specHash]; exists {
 				snap := buildSnapshotLocked(clean, cur, metricsFilter)
 				s.mu.Unlock()
@@ -485,8 +521,14 @@ func (s *Supervisor) readFeed(ctx context.Context, feedID string, metricsFilter 
 			s.mu.Unlock()
 		} else {
 			s.mu.Lock()
+			if s.closed {
+				s.mu.Unlock()
+				return Snapshot{}, ErrSupervisorClosed
+			}
 			if cur, exists := s.workers[specHash]; exists {
-				cur.lastErr = firstNonEmpty(perr.Error(), rpc.LastStderr())
+				if cur.rpc == rpc && cur.runGen == runGen && cur.state != StateStopped {
+					cur.lastErr = firstNonEmpty(perr.Error(), rpc.LastStderr())
+				}
 				snap := buildSnapshotLocked(clean, cur, metricsFilter)
 				s.mu.Unlock()
 				return snap, nil
@@ -516,7 +558,11 @@ func (s *Supervisor) readFeed(ctx context.Context, feedID string, metricsFilter 
 		if err != nil {
 			state := feedErrorState(err)
 			s.mu.Lock()
-			if cur, exists := s.workers[rec.SpecHash]; exists {
+			if s.closed {
+				s.mu.Unlock()
+				return Snapshot{}, ErrSupervisorClosed
+			}
+			if cur, exists := s.workers[rec.SpecHash]; exists && cur.state != StateStopped {
 				cur.state = state
 				cur.lastErr = err.Error()
 			}
@@ -529,7 +575,24 @@ func (s *Supervisor) readFeed(ctx context.Context, feedID string, metricsFilter 
 			}, err
 		}
 		s.mu.Lock()
-		w := s.getOrCreateWorkerLocked(rec.SpecHash, spec, StateRunning)
+		if s.closed {
+			s.mu.Unlock()
+			return Snapshot{}, ErrSupervisorClosed
+		}
+		if _, stillRegistered := s.feeds[clean]; !stillRegistered {
+			s.mu.Unlock()
+			return Snapshot{}, fmt.Errorf("%w: %s", ErrFeedNotFound, clean)
+		}
+		w := s.getOrCreateWorkerLocked(rec.SpecHash, spec, StateStopped)
+		w.pollErrCount = 0
+		w.lastErr = ""
+		if w.state == StateError || w.state == StateWSLStopped {
+			if isWorkerLiveLocked(w) {
+				w.state = StateRunning
+			} else {
+				w.state = StateStopped
+			}
+		}
 		s.ingestFrameLocked(w, frame)
 		snap := buildSnapshotLocked(clean, w, metricsFilter)
 		s.mu.Unlock()
@@ -611,6 +674,8 @@ func (s *Supervisor) Close() {
 	var rpcs []*stdioRPCWorker
 	var cancels []context.CancelFunc
 	for _, w := range s.workers {
+		w.runGen++
+		w.graceGen++
 		if w.graceTimer != nil {
 			w.graceTimer.Stop()
 			w.graceTimer = nil
@@ -625,6 +690,7 @@ func (s *Supervisor) Close() {
 		}
 		w.state = StateStopped
 	}
+	clear(s.feeds)
 	clear(s.leases)
 	clear(s.workers)
 	clear(s.subs)
@@ -681,10 +747,67 @@ func (s *Supervisor) detachMatchingLeasesLocked(match func(leaseEntry) (bool, bo
 
 func (s *Supervisor) broadcastNotices(notices []stateNotice) {
 	for _, n := range notices {
-		if n.specHash != "" && n.state != "" {
-			s.broadcastState(n.specHash, n.state, "", nil)
+		if n.state == "" {
+			continue
+		}
+		if len(n.feedIDs) > 0 {
+			s.broadcastStateForFeeds(n.feedIDs, n.state, n.errMsg, nil)
+		} else if n.specHash != "" {
+			s.broadcastState(n.specHash, n.state, n.errMsg, nil)
 		}
 	}
+}
+
+func isWorkerLiveLocked(w *managedWorker) bool {
+	return w != nil && (w.rpc != nil || w.cancelPoll != nil)
+}
+
+func (s *Supervisor) pruneWorkerIfOrphanedLocked(specHash string) {
+	w, ok := s.workers[specHash]
+	if !ok {
+		return
+	}
+	if len(w.leases) > 0 || isWorkerLiveLocked(w) || w.graceTimer != nil {
+		return
+	}
+	if len(s.feedIDsForSpecHashLocked(specHash)) == 0 {
+		delete(s.workers, specHash)
+	}
+}
+
+func clearGraceTimerLocked(w *managedWorker) {
+	if w.graceTimer != nil {
+		w.graceTimer.Stop()
+		w.graceTimer = nil
+		w.graceGen++
+	}
+}
+
+func (s *Supervisor) ensureWorkerRunningLocked(w *managedWorker, notices *[]stateNotice) []*stdioRPCWorker {
+	clearGraceTimerLocked(w)
+	w.lastActive = s.nowFn()
+	if isWorkerLiveLocked(w) {
+		if w.state == StateIdleGrace {
+			if w.spec.Mode == bothome.FeedModeRPC && w.rpc == nil {
+				w.state = StateStarting
+			} else {
+				w.state = StateRunning
+			}
+			*notices = append(*notices, stateNotice{
+				specHash: w.specHash,
+				feedIDs:  s.feedIDsForSpecHashLocked(w.specHash),
+				state:    w.state,
+			})
+		}
+		return nil
+	}
+	evictedRPCs, evictedNotices := s.evictIfOverBudgetLocked(w.specHash)
+	*notices = append(*notices, evictedNotices...)
+	w.state = StateStarting
+	w.pollErrCount = 0
+	w.lastErr = ""
+	s.startWorkerLocked(w)
+	return evictedRPCs
 }
 
 func closeRPCWorkers(workers []*stdioRPCWorker) {
@@ -701,21 +824,23 @@ func feedErrorState(err error) string {
 }
 
 func (s *Supervisor) startWorkerLocked(w *managedWorker) {
+	w.runGen++
+	runGen := w.runGen
 	ctx, cancel := context.WithCancel(context.Background())
 	w.cancelPoll = cancel
 	spec := w.spec
 	specHash := w.specHash
-	go s.runWorkerLoop(ctx, specHash, spec, w)
+	go s.runWorkerLoop(ctx, specHash, spec, w, runGen)
 }
 
-func (s *Supervisor) runWorkerLoop(ctx context.Context, specHash string, spec bothome.FeedSpec, w *managedWorker) {
+func (s *Supervisor) runWorkerLoop(ctx context.Context, specHash string, spec bothome.FeedSpec, w *managedWorker, runGen uint64) {
 	interval := time.Duration(spec.IntervalMS) * time.Millisecond
 	if interval <= 0 {
 		interval = time.Duration(bothome.DefaultFeedIntervalMS) * time.Millisecond
 	}
 
 	if spec.Mode == bothome.FeedModePull {
-		s.runPullTick(ctx, specHash, spec, w)
+		s.runPullTick(ctx, specHash, spec, w, runGen)
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for {
@@ -723,38 +848,54 @@ func (s *Supervisor) runWorkerLoop(ctx context.Context, specHash string, spec bo
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				s.runPullTick(ctx, specHash, spec, w)
+				s.runPullTick(ctx, specHash, spec, w, runGen)
 			}
 		}
 	}
 
 	rpc, err := startStdioRPCWorker(ctx, spec, s.isWSLRunning, func(frame workerFrame) {
-		s.onWorkerFrame(specHash, frame)
+		s.onWorkerFrameForRun(specHash, runGen, frame)
 	})
 	if err != nil {
+		if ctx.Err() != nil {
+			return
+		}
 		state := feedErrorState(err)
 		s.mu.Lock()
-		if cur, ok := s.workers[specHash]; ok && cur == w {
+		shouldBroadcast := false
+		if cur, ok := s.workers[specHash]; ok && cur == w && w.runGen == runGen && w.state != StateStopped {
+			w.runGen++
+			clearGraceTimerLocked(w)
 			w.state = state
 			w.lastErr = err.Error()
 			w.cancelPoll = nil
+			s.pruneWorkerIfOrphanedLocked(specHash)
+			shouldBroadcast = true
 		}
 		s.mu.Unlock()
-		s.broadcastState(specHash, state, err.Error(), nil)
+		if shouldBroadcast {
+			s.broadcastState(specHash, state, err.Error(), nil)
+		}
 		return
 	}
 
 	s.mu.Lock()
-	if s.closed || s.workers[specHash] != w || ctx.Err() != nil {
+	if s.closed || s.workers[specHash] != w || w.runGen != runGen || ctx.Err() != nil {
 		s.mu.Unlock()
 		rpc.Close()
 		return
 	}
 	w.rpc = rpc
-	w.state = StateRunning
 	w.lastErr = ""
+	broadcastRunning := false
+	if len(w.leases) > 0 || w.graceTimer == nil {
+		w.state = StateRunning
+		broadcastRunning = true
+	}
 	s.mu.Unlock()
-	s.broadcastState(specHash, StateRunning, "", nil)
+	if broadcastRunning {
+		s.broadcastState(specHash, StateRunning, "", nil)
+	}
 
 	readyWait := time.NewTimer(3 * time.Second)
 	select {
@@ -767,8 +908,8 @@ func (s *Supervisor) runWorkerLoop(ctx context.Context, specHash string, spec bo
 
 	if ctx.Err() == nil {
 		if frame, perr := rpc.Poll(ctx, 0); perr == nil {
-			s.onWorkerFrame(specHash, frame)
-		} else if s.recordPollError(ctx, specHash, w, rpc, perr) {
+			s.onWorkerFrameForRun(specHash, runGen, frame)
+		} else if s.recordPollError(ctx, specHash, w, rpc, runGen, perr) {
 			rpc.Close()
 			return
 		}
@@ -785,7 +926,9 @@ func (s *Supervisor) runWorkerLoop(ctx context.Context, specHash string, spec bo
 			s.mu.Lock()
 			shouldBroadcast := false
 			errMsg := ""
-			if cur, ok := s.workers[specHash]; ok && cur == w {
+			if cur, ok := s.workers[specHash]; ok && cur == w && w.runGen == runGen && w.rpc == rpc {
+				w.runGen++
+				clearGraceTimerLocked(w)
 				w.rpc = nil
 				w.cancelPoll = nil
 				if w.state != StateStopped {
@@ -794,6 +937,7 @@ func (s *Supervisor) runWorkerLoop(ctx context.Context, specHash string, spec bo
 					errMsg = w.lastErr
 					shouldBroadcast = true
 				}
+				s.pruneWorkerIfOrphanedLocked(specHash)
 			}
 			s.mu.Unlock()
 			if shouldBroadcast {
@@ -805,8 +949,8 @@ func (s *Supervisor) runWorkerLoop(ctx context.Context, specHash string, spec bo
 			seq := w.lastSeq
 			s.mu.Unlock()
 			if frame, perr := rpc.Poll(ctx, seq); perr == nil {
-				s.onWorkerFrame(specHash, frame)
-			} else if s.recordPollError(ctx, specHash, w, rpc, perr) {
+				s.onWorkerFrameForRun(specHash, runGen, frame)
+			} else if s.recordPollError(ctx, specHash, w, rpc, runGen, perr) {
 				rpc.Close()
 				return
 			}
@@ -819,6 +963,7 @@ func (s *Supervisor) recordPollError(
 	specHash string,
 	w *managedWorker,
 	rpc *stdioRPCWorker,
+	runGen uint64,
 	perr error,
 ) bool {
 	if perr == nil || ctx.Err() != nil || rpc.closed.Load() {
@@ -827,7 +972,7 @@ func (s *Supervisor) recordPollError(
 	errMsg := firstNonEmpty(perr.Error(), rpc.LastStderr())
 	s.mu.Lock()
 	cur, ok := s.workers[specHash]
-	if !ok || cur != w || w.state == StateStopped {
+	if !ok || cur != w || w.runGen != runGen || w.rpc != rpc || w.state == StateStopped {
 		s.mu.Unlock()
 		return false
 	}
@@ -835,9 +980,12 @@ func (s *Supervisor) recordPollError(
 	w.lastErr = errMsg
 	abort := w.pollErrCount >= maxConsecutivePollErrors
 	if abort {
+		w.runGen++
+		clearGraceTimerLocked(w)
 		w.state = StateError
 		w.rpc = nil
 		w.cancelPoll = nil
+		s.pruneWorkerIfOrphanedLocked(specHash)
 	}
 	s.mu.Unlock()
 	if abort {
@@ -846,26 +994,49 @@ func (s *Supervisor) recordPollError(
 	return abort
 }
 
-func (s *Supervisor) runPullTick(ctx context.Context, specHash string, spec bothome.FeedSpec, w *managedWorker) {
+func (s *Supervisor) runPullTick(ctx context.Context, specHash string, spec bothome.FeedSpec, w *managedWorker, runGen uint64) {
 	frame, err := runPullOnce(ctx, spec, s.isWSLRunning)
+	if ctx.Err() != nil {
+		return
+	}
 	if err != nil {
 		state := feedErrorState(err)
 		s.mu.Lock()
-		if cur, ok := s.workers[specHash]; ok && cur == w {
+		shouldBroadcast := false
+		if cur, ok := s.workers[specHash]; ok && cur == w && w.runGen == runGen && w.state != StateStopped {
 			w.state = state
 			w.lastErr = err.Error()
+			shouldBroadcast = true
 		}
 		s.mu.Unlock()
-		s.broadcastState(specHash, state, err.Error(), nil)
+		if shouldBroadcast {
+			s.broadcastState(specHash, state, err.Error(), nil)
+		}
 		return
 	}
-	s.onWorkerFrame(specHash, frame)
+	s.onWorkerFrameForRun(specHash, runGen, frame)
 }
 
 func (s *Supervisor) onWorkerFrame(specHash string, frame workerFrame) {
+	s.onWorkerFrameForRun(specHash, 0, frame)
+}
+
+func (s *Supervisor) onWorkerFrameForRun(specHash string, runGen uint64, frame workerFrame) {
 	s.mu.Lock()
 	w, ok := s.workers[specHash]
-	if !ok || w.state == StateStopped {
+	if !ok || s.closed || w.state == StateStopped {
+		s.mu.Unlock()
+		return
+	}
+	if runGen != 0 && w.runGen != runGen {
+		s.mu.Unlock()
+		return
+	}
+	if !isWorkerLiveLocked(w) {
+		s.mu.Unlock()
+		return
+	}
+	if w.spec.Mode != bothome.FeedModePull && (w.state == StateError || w.state == StateWSLStopped) {
 		s.mu.Unlock()
 		return
 	}
@@ -912,6 +1083,24 @@ func (s *Supervisor) broadcastState(specHash, state, errMsg string, snap *Snapsh
 	}
 }
 
+func (s *Supervisor) broadcastStateForFeeds(feedIDs []string, state, errMsg string, snap *Snapshot) {
+	if len(feedIDs) == 0 {
+		return
+	}
+	s.mu.Lock()
+	subs := make([]func(Event), 0, len(s.subs))
+	for _, fn := range s.subs {
+		subs = append(subs, fn)
+	}
+	s.mu.Unlock()
+	for _, id := range feedIDs {
+		ev := Event{Type: "state", FeedID: id, State: state, Snapshot: snap, Error: errMsg}
+		for _, fn := range subs {
+			fn(ev)
+		}
+	}
+}
+
 func (s *Supervisor) ingestFrameLocked(w *managedWorker, frame workerFrame) {
 	now := s.nowFn()
 	if frame.Seq > w.lastSeq {
@@ -938,33 +1127,54 @@ func (s *Supervisor) ingestFrameLocked(w *managedWorker, frame workerFrame) {
 		excess := len(w.labels) - DefaultMaxSeriesPoints
 		w.labels = append([]any(nil), w.labels[excess:]...)
 		for k, col := range w.columns {
-			if len(col) > excess {
-				w.columns[k] = append([]any(nil), col[excess:]...)
+			if len(col) > DefaultMaxSeriesPoints {
+				colExcess := len(col) - DefaultMaxSeriesPoints
+				w.columns[k] = append([]any(nil), col[colExcess:]...)
 			}
 		}
 	}
 }
 
-func (s *Supervisor) migrateOwnerLeasesLocked(feedID, oldHash, newHash string, newSpec bothome.FeedSpec) {
-	var ownerKeys []string
+func (s *Supervisor) migrateFeedLeasesLocked(
+	feedID, oldHash, newHash string,
+	newSpec bothome.FeedSpec,
+	ephemeral bool,
+) ([]*stdioRPCWorker, []stateNotice) {
+	var keys []string
 	for k, l := range s.leases {
-		if l.FeedID == feedID && l.OwnerKind == LeaseOwner && l.SpecHash == oldHash {
-			ownerKeys = append(ownerKeys, k)
+		if l.FeedID == feedID && l.SpecHash == oldHash {
+			keys = append(keys, k)
 		}
 	}
-	for _, k := range ownerKeys {
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	sort.Strings(keys)
+	var stopped []*stdioRPCWorker
+	var notices []stateNotice
+	var migrated []leaseEntry
+	for _, k := range keys {
 		l := s.leases[k]
-		if oldRPC, _ := s.detachLeaseLocked(k, true); oldRPC != nil {
-			go oldRPC.Close()
+		if oldRPC, n := s.detachLeaseLocked(k, true); oldRPC != nil || n.specHash != "" {
+			if oldRPC != nil {
+				stopped = append(stopped, oldRPC)
+			}
+			if n.specHash != "" {
+				notices = append(notices, n)
+			}
 		}
 		l.SpecHash = newHash
-		s.leases[k] = l
-		w := s.getOrCreateWorkerLocked(newHash, newSpec, StateStarting)
-		w.leases[k] = l
-		if w.rpc == nil && w.cancelPoll == nil {
-			s.startWorkerLocked(w)
-		}
+		l.Ephemeral = ephemeral
+		migrated = append(migrated, l)
 	}
+	w := s.getOrCreateWorkerLocked(newHash, newSpec, StateStarting)
+	for _, l := range migrated {
+		s.leases[l.Key] = l
+		w.leases[l.Key] = l
+	}
+	evictedRPCs := s.ensureWorkerRunningLocked(w, &notices)
+	stopped = append(stopped, evictedRPCs...)
+	return stopped, notices
 }
 
 func (s *Supervisor) detachLeaseLocked(leaseKey string, immediate bool) (*stdioRPCWorker, stateNotice) {
@@ -981,22 +1191,47 @@ func (s *Supervisor) detachLeaseLocked(leaseKey string, immediate bool) (*stdioR
 	if len(w.leases) > 0 {
 		return nil, stateNotice{}
 	}
+	feedIDs := s.feedIDsForSpecHashLocked(w.specHash)
+	if !isWorkerLiveLocked(w) {
+		if w.graceTimer != nil {
+			w.graceTimer.Stop()
+			w.graceTimer = nil
+			w.graceGen++
+		}
+		if immediate && w.state != StateStopped {
+			w.state = StateStopped
+			s.pruneWorkerIfOrphanedLocked(w.specHash)
+			return nil, stateNotice{specHash: w.specHash, feedIDs: feedIDs, state: StateStopped}
+		}
+		s.pruneWorkerIfOrphanedLocked(w.specHash)
+		return nil, stateNotice{}
+	}
 	if immediate {
-		return s.stopWorkerLocked(w), stateNotice{specHash: w.specHash, state: StateStopped}
+		rpc := s.stopWorkerLocked(w)
+		s.pruneWorkerIfOrphanedLocked(w.specHash)
+		return rpc, stateNotice{specHash: w.specHash, feedIDs: feedIDs, state: StateStopped}
 	}
 	grace := s.opts.BoardGrace
 	if l.Ephemeral {
 		grace = s.opts.CanvasGrace
 	}
+	if w.graceTimer != nil {
+		w.graceTimer.Stop()
+	}
+	w.graceGen++
+	gen := w.graceGen
 	w.state = StateIdleGrace
 	specHash := w.specHash
 	w.graceTimer = time.AfterFunc(grace, func() {
 		s.mu.Lock()
 		cur, exists := s.workers[specHash]
 		var rpc *stdioRPCWorker
+		var stoppedFeedIDs []string
 		stopped := false
-		if exists && cur == w && len(cur.leases) == 0 {
+		if exists && cur == w && cur.graceGen == gen && len(cur.leases) == 0 && cur.state == StateIdleGrace {
+			stoppedFeedIDs = s.feedIDsForSpecHashLocked(specHash)
 			rpc = s.stopWorkerLocked(cur)
+			s.pruneWorkerIfOrphanedLocked(specHash)
 			stopped = true
 		}
 		s.mu.Unlock()
@@ -1004,13 +1239,15 @@ func (s *Supervisor) detachLeaseLocked(leaseKey string, immediate bool) (*stdioR
 			rpc.Close()
 		}
 		if stopped {
-			s.broadcastState(specHash, StateStopped, "", nil)
+			s.broadcastStateForFeeds(stoppedFeedIDs, StateStopped, "", nil)
 		}
 	})
-	return nil, stateNotice{specHash: specHash, state: StateIdleGrace}
+	return nil, stateNotice{specHash: specHash, feedIDs: feedIDs, state: StateIdleGrace}
 }
 
 func (s *Supervisor) stopWorkerLocked(w *managedWorker) *stdioRPCWorker {
+	w.runGen++
+	w.graceGen++
 	if w.graceTimer != nil {
 		w.graceTimer.Stop()
 		w.graceTimer = nil
@@ -1025,32 +1262,54 @@ func (s *Supervisor) stopWorkerLocked(w *managedWorker) *stdioRPCWorker {
 	return rpc
 }
 
-func (s *Supervisor) evictIfOverBudgetLocked(keepSpecHash string) stateNotice {
-	active := 0
-	var victim *managedWorker
-	for hash, w := range s.workers {
-		if hash == keepSpecHash || (w.rpc == nil && w.cancelPoll == nil) {
-			continue
+func workerEvictionTierLocked(w *managedWorker) int {
+	if len(w.leases) == 0 {
+		return 0
+	}
+	for _, l := range w.leases {
+		if !l.Ephemeral {
+			return 2
 		}
-		active++
-		allEphemeral := true
-		for _, l := range w.leases {
-			if !l.Ephemeral {
-				allEphemeral = false
-				break
+	}
+	return 1
+}
+
+func (s *Supervisor) evictIfOverBudgetLocked(keepSpecHash string) ([]*stdioRPCWorker, []stateNotice) {
+	var stopped []*stdioRPCWorker
+	var notices []stateNotice
+	for {
+		active := 0
+		var victim *managedWorker
+		victimTier := 3
+		for hash, w := range s.workers {
+			if hash == keepSpecHash || !isWorkerLiveLocked(w) {
+				continue
+			}
+			active++
+			tier := workerEvictionTierLocked(w)
+			better := victim == nil || tier < victimTier ||
+				(tier == victimTier && (w.lastActive.Before(victim.lastActive) ||
+					(w.lastActive.Equal(victim.lastActive) && w.specHash < victim.specHash)))
+			if better {
+				victim = w
+				victimTier = tier
 			}
 		}
-		if allEphemeral && (victim == nil || w.lastActive.Before(victim.lastActive)) {
-			victim = w
+		if active < s.opts.MaxActiveWorkers || victim == nil {
+			break
 		}
-	}
-	if active >= s.opts.MaxActiveWorkers && victim != nil {
+		feedIDs := s.feedIDsForSpecHashLocked(victim.specHash)
+		for k := range victim.leases {
+			delete(s.leases, k)
+		}
+		clear(victim.leases)
 		if rpc := s.stopWorkerLocked(victim); rpc != nil {
-			go rpc.Close()
+			stopped = append(stopped, rpc)
 		}
-		return stateNotice{specHash: victim.specHash, state: StateStopped}
+		s.pruneWorkerIfOrphanedLocked(victim.specHash)
+		notices = append(notices, stateNotice{specHash: victim.specHash, feedIDs: feedIDs, state: StateStopped})
 	}
-	return stateNotice{}
+	return stopped, notices
 }
 
 func (s *Supervisor) feedIDsForSpecHashLocked(specHash string) []string {
@@ -1093,20 +1352,31 @@ func (s *Supervisor) statusLocked(rec registeredFeed, w *managedWorker) StatusRe
 }
 
 func buildSnapshotLocked(feedID string, w *managedWorker, metricsFilter []string) Snapshot {
-	metrics := maps.Clone(w.latest)
-	if len(metricsFilter) > 0 && len(metrics) > 0 {
-		filtered := make(map[string]any, len(metricsFilter))
+	var filterSet map[string]struct{}
+	if len(metricsFilter) > 0 {
+		filterSet = make(map[string]struct{}, len(metricsFilter))
 		for _, k := range metricsFilter {
-			if v, ok := metrics[strings.TrimSpace(k)]; ok {
-				filtered[strings.TrimSpace(k)] = v
+			if clean := strings.TrimSpace(k); clean != "" {
+				filterSet[clean] = struct{}{}
+			}
+		}
+	}
+	metrics := maps.Clone(w.latest)
+	if len(filterSet) > 0 && len(metrics) > 0 {
+		filtered := make(map[string]any, len(filterSet))
+		for k := range filterSet {
+			if v, ok := metrics[k]; ok {
+				filtered[k] = v
 			}
 		}
 		metrics = filtered
 	}
 	cols := make(map[string]any, len(w.columns))
 	for k, vals := range w.columns {
-		if len(metricsFilter) > 0 && !slices.Contains(metricsFilter, k) {
-			continue
+		if len(filterSet) > 0 {
+			if _, ok := filterSet[k]; !ok {
+				continue
+			}
 		}
 		cols[k] = slices.Clone(vals)
 	}

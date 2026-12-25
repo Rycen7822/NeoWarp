@@ -186,6 +186,7 @@ type Shell struct {
 	feedStatesSig            *ui.Signal[map[string]string]
 	feedStatesMu             sync.Mutex
 	feedStatesCache          map[string]string
+	feedStatesSeq            atomic.Uint64
 	feedLeaseMu              sync.Mutex
 	feedLeaseEntries         map[string]*feedLeaseSyncEntry
 	boardsSyncSeq            atomic.Uint64

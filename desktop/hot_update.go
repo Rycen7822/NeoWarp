@@ -1590,19 +1590,11 @@ func (sh *Shell) applyHotSwapManifest(ctx context.Context, m HotSwapManifest) {
 	sh.syncActiveTabMetadata()
 
 	if sh.wb != nil && sh.wb.ade != nil && sh.wb.ade.HasDaemonDemand() {
-		wantBoardLeases := m.RightOpen && sh.RightPane() == RightBoard
 		go func() {
 			connCtx, cancel := context.WithTimeout(sh.lifecycleCtx(), 5*time.Second)
 			defer cancel()
 			if client, err := sh.wb.ade.ConnectDaemon(connCtx, nil); err == nil && client != nil {
 				sh.refreshBoardsAndWarehouseOnConnect(client)
-				if wantBoardLeases && sh.boardDockState != nil {
-					sh.postSurfaceUI(func() {
-						if !sh.closed.Load() && sh.boardDockState != nil {
-							sh.boardDockState.ReacquireVisibleFeedLeases()
-						}
-					})
-				}
 				sh.rehydrateOpenChatSessionsOnReconnect()
 			}
 		}()
@@ -1676,9 +1668,11 @@ func (sh *Shell) handleDaemonReconnect(_ *ipc.Client) {
 	if sh == nil || sh.closed.Load() {
 		return
 	}
+	sh.clearFeedStatesCache()
 	if sh.boardDockState != nil {
 		sh.postUI(func() {
-			if !sh.closed.Load() && sh.boardDockState != nil {
+			if !sh.closed.Load() && sh.boardDockState != nil &&
+				!sh.livestreamSuspended.Load() && sh.RightSidebarOpen() && sh.RightPane() == RightBoard {
 				sh.boardDockState.ReacquireVisibleFeedLeases()
 			}
 		})

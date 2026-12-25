@@ -185,14 +185,15 @@ func (g *GuestBridge) Serve(ctx context.Context) error {
 
 	<-runCtx.Done()
 
-	if g.cfg.OnClose != nil {
-		g.cfg.OnClose()
-	}
 	_ = rpcLn.Close()
 	_ = g.mux.Close()
 	_ = httpSrv.Close()
 
 	wg.Wait()
+
+	if g.cfg.OnClose != nil {
+		g.cfg.OnClose()
+	}
 
 	select {
 	case err := <-muxErrCh:

@@ -243,6 +243,14 @@ func main() {
 		runChildWorkerMode(os.Args[2])
 		return
 	}
+	if len(os.Args) >= 3 && os.Args[1] == "--feed-worker" {
+		tag := "t"
+		if len(os.Args) >= 4 {
+			tag = os.Args[3]
+		}
+		runFeedWorkerMode(os.Args[2], tag)
+		return
+	}
 	scanner := bufio.NewScanner(os.Stdin)
 	scanner.Buffer(make([]byte, 0, 64*1024), 32*1024*1024)
 	enc := json.NewEncoder(os.Stdout)

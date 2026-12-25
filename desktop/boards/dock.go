@@ -58,6 +58,7 @@ type BoardDockProps struct {
 	ToolHandler          openui.ToolHandlerCtx
 	LivePolicy           ui.Reader[openui.LivePolicy]
 	WindowPaused         ui.Reader[bool]
+	PostUI               func(func())
 	OnClose              func()
 	OnResizeEnd          func(width float32)
 	OnToggleCollapse     func(boardID string, collapsed bool)
@@ -115,10 +116,12 @@ type DockState struct {
 	visibleTokens  map[string]map[uint64]struct{}
 	nextVisToken   uint64
 	mountSeq       uint64
+	mounted        bool
 	openSig        *ui.Signal[bool]
 	boardsSig      *ui.Signal[[]bothome.BoardRecord]
 	windowPaused   ui.Reader[bool]
 	onBoardVisible func(board bothome.BoardRecord, visible bool)
+	postUI         func(func())
 }
 
 // NewDockState creates an initialized DockState suitable for hoisting in Shell.
@@ -219,7 +222,10 @@ func (d *DockState) ImportSnapshot(snap DockSnapshot) {
 	d.mu.Unlock()
 	for _, item := range toApply {
 		item.entry.rt.ImportRuntimeSnapshot(item.snap)
-		item.entry.lastState = item.entry.rt.StateSnapshot()
+		stateSnap := item.entry.rt.StateSnapshot()
+		d.mu.Lock()
+		item.entry.lastState = stateSnap
+		d.mu.Unlock()
 	}
 }
 
@@ -229,12 +235,13 @@ func (d *DockState) ReacquireVisibleFeedLeases() {
 		return
 	}
 	d.mu.Lock()
+	mounted := d.mounted
 	openSig := d.openSig
 	boardsSig := d.boardsSig
 	windowPaused := d.windowPaused
 	onVisible := d.onBoardVisible
 	d.mu.Unlock()
-	if onVisible == nil || boardsSig == nil {
+	if !mounted || onVisible == nil || boardsSig == nil {
 		return
 	}
 	if openSig != nil && !openSig.Peek() {
@@ -284,15 +291,16 @@ func (d *DockState) RefreshBoard(boardID string, forced bool) {
 	if entry := d.runtimes[strings.TrimSpace(boardID)]; entry != nil {
 		rt = entry.rt
 	}
+	postUI := d.postUI
 	d.mu.Unlock()
 	if rt == nil {
 		return
 	}
 	if forced {
-		rt.RefreshAllNowAsync(nil)
+		rt.RefreshAllNowAsync(postUI)
 		return
 	}
-	rt.RefreshActivePollingAsync(nil)
+	rt.RefreshActivePollingAsync(postUI)
 }
 
 func (d *DockState) allocVisibleToken() uint64 {
@@ -339,20 +347,26 @@ func (d *DockState) bindMount(
 	boardsSig *ui.Signal[[]bothome.BoardRecord],
 	windowPaused ui.Reader[bool],
 	onVisible func(board bothome.BoardRecord, visible bool),
+	postUI func(func()),
 ) uint64 {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.mountSeq++
+	d.mounted = true
 	d.openSig = openSig
 	d.boardsSig = boardsSig
 	d.windowPaused = windowPaused
 	d.onBoardVisible = onVisible
+	d.postUI = postUI
 	return d.mountSeq
 }
 
 func (d *DockState) releaseMount(mountID uint64, clearRuntimes bool) {
 	d.mu.Lock()
 	active := d.mountSeq == mountID
+	if active {
+		d.mounted = false
+	}
 	var rts []*openui.Runtime
 	if active || clearRuntimes {
 		for _, entry := range d.runtimes {
@@ -387,7 +401,10 @@ func (d *DockState) ensureRuntime(
 	d.mu.Unlock()
 	if hasPending && entry != nil && entry.rt != nil {
 		entry.rt.ImportRuntimeSnapshot(pending)
-		entry.lastState = entry.rt.StateSnapshot()
+		stateSnap := entry.rt.StateSnapshot()
+		d.mu.Lock()
+		entry.lastState = stateSnap
+		d.mu.Unlock()
 	}
 	return entry
 }
@@ -444,7 +461,7 @@ func renderBoardDockInner(props BoardDockProps, embedded bool) ui.Element {
 	if dockState == nil {
 		dockState = NewDockState()
 	}
-	mountID := dockState.bindMount(openSig, boardsSig, props.WindowPaused, props.OnBoardVisibleChange)
+	mountID := dockState.bindMount(openSig, boardsSig, props.WindowPaused, props.OnBoardVisibleChange, props.PostUI)
 
 	viewModeSig := dockState.viewMode
 	activeBoardIDSig := dockState.activeBoardID
@@ -1051,30 +1068,72 @@ func renderBoardCardSlot(
 	})
 
 	if props.OnBoardVisibleChange != nil {
+		feedSigMemo := ui.NewMemo(func() string {
+			rec, ok := lookupBoard(boardsSig.Get())
+			if !ok {
+				return ""
+			}
+			return boardFeedIDsKey(rec.Feeds)
+		})
 		visTok := dockState.allocVisibleToken()
 		visibleActive := false
-		ui.Effect(func() {
-			visible := !hostPaused.Get()
-			if visible == visibleActive {
+		var lastRec bothome.BoardRecord
+		lastFeedsKey := ""
+		releaseVisible := func() {
+			if !visibleActive {
 				return
 			}
-			visibleActive = visible
-			if notify, nowVis := dockState.setCardVisible(boardID, visTok, visible); notify {
-				if rec, ok := lookupBoard(boardsSig.Peek()); ok && len(rec.Feeds) > 0 {
+			visibleActive = false
+			rec := lastRec
+			if cur, ok := lookupBoard(boardsSig.Peek()); ok {
+				rec = cur
+			}
+			lastRec = bothome.BoardRecord{}
+			lastFeedsKey = ""
+			if notify, nowVis := dockState.setCardVisible(boardID, visTok, false); notify && len(rec.Feeds) > 0 {
+				props.OnBoardVisibleChange(rec, nowVis)
+			}
+		}
+		ui.Effect(func() {
+			visible := !hostPaused.Get()
+			feedsKey := feedSigMemo.Get()
+			if !visible {
+				releaseVisible()
+				return
+			}
+			rec, ok := lookupBoard(boardsSig.Peek())
+			if !ok {
+				releaseVisible()
+				return
+			}
+			if !visibleActive {
+				visibleActive = true
+				lastRec = rec
+				lastFeedsKey = feedsKey
+				if notify, nowVis := dockState.setCardVisible(boardID, visTok, true); notify && len(rec.Feeds) > 0 {
 					props.OnBoardVisibleChange(rec, nowVis)
 				}
+				return
 			}
-		})
-		ui.OnCleanup(func() {
-			if visibleActive {
-				visibleActive = false
-				if notify, nowVis := dockState.setCardVisible(boardID, visTok, false); notify {
-					if rec, ok := lookupBoard(boardsSig.Peek()); ok && len(rec.Feeds) > 0 {
-						props.OnBoardVisibleChange(rec, nowVis)
-					}
+			if feedsKey != lastFeedsKey {
+				prevRec := lastRec
+				lastRec = rec
+				lastFeedsKey = feedsKey
+				if removed := diffBoardFeeds(prevRec.Feeds, rec.Feeds); len(removed) > 0 {
+					dropRec := prevRec
+					dropRec.Feeds = removed
+					props.OnBoardVisibleChange(dropRec, false)
 				}
+				if added := diffBoardFeeds(rec.Feeds, prevRec.Feeds); len(added) > 0 {
+					addRec := rec
+					addRec.Feeds = added
+					props.OnBoardVisibleChange(addRec, true)
+				}
+				return
 			}
+			lastRec = rec
 		})
+		ui.OnCleanup(releaseVisible)
 	}
 
 	card := ui.Column().Role(ui.RoleGroup).Label("Board "+boardID).Style(
@@ -1145,10 +1204,10 @@ func renderBoardCardSlot(
 				})
 
 				ui.Row().Style(s.Align(s.Center), s.Gap(2), s.NoShrink(true)).Children(func() {
-					if hv.hasFeeds {
+					if hv.hasFeeds && !hv.collapsed {
 						renderBoardFeedControls(t, hv.feedState, func(start bool) {
 							if props.OnFeedToggle != nil {
-								if rec, ok := lookupBoard(boardsSig.Peek()); ok {
+								if rec, ok := lookupBoard(boardsSig.Peek()); ok && !rec.Collapsed {
 									props.OnFeedToggle(rec, start)
 								}
 							}
@@ -1241,25 +1300,39 @@ func renderBoardCardSlot(
 						func() uint64 { return entry.rt.Revision().Get() },
 						func(_, prev uint64) {
 							snap := entry.rt.StateSnapshot()
+							dockState.mu.Lock()
 							if prev == 0 || entry.lastState == nil {
 								entry.lastState = snap
+								dockState.mu.Unlock()
 								return
 							}
-							cur, ok := lookupBoard(boardsSig.Peek())
-							if !ok {
-								cur = rec
+							type stateEdit struct {
+								key string
+								val any
 							}
+							var edits []stateEdit
 							for _, k := range slices.Sorted(maps.Keys(snap)) {
 								val := snap[k]
 								if prevVal, existed := entry.lastState[k]; existed && reflect.DeepEqual(prevVal, val) {
 									continue
 								}
 								entry.lastState[k] = val
-								fieldKey := strings.TrimPrefix(k, "$")
-								if _, hadDollar := cur.State[k]; hadDollar {
-									fieldKey = k
+								edits = append(edits, stateEdit{key: k, val: val})
+							}
+							dockState.mu.Unlock()
+							if len(edits) == 0 {
+								return
+							}
+							cur, ok := lookupBoard(boardsSig.Peek())
+							if !ok {
+								cur = rec
+							}
+							for _, ed := range edits {
+								fieldKey := strings.TrimPrefix(ed.key, "$")
+								if _, hadDollar := cur.State[ed.key]; hadDollar {
+									fieldKey = ed.key
 								}
-								props.OnBoardEdit(boardID, fieldKey, val, cur.Revision)
+								props.OnBoardEdit(boardID, fieldKey, ed.val, cur.Revision)
 							}
 						},
 					)
@@ -1267,6 +1340,43 @@ func renderBoardCardSlot(
 			})
 		})
 	})
+}
+
+func boardFeedIDsKey(specs []bothome.FeedSpec) string {
+	if len(specs) == 0 {
+		return ""
+	}
+	ids := make([]string, 0, len(specs))
+	for _, f := range specs {
+		if id := strings.TrimSpace(f.ID); id != "" {
+			ids = append(ids, id)
+		}
+	}
+	slices.Sort(ids)
+	return strings.Join(ids, "\x00")
+}
+
+func diffBoardFeeds(src, exclude []bothome.FeedSpec) []bothome.FeedSpec {
+	if len(src) == 0 {
+		return nil
+	}
+	skip := make(map[string]struct{}, len(exclude))
+	for _, f := range exclude {
+		if id := strings.TrimSpace(f.ID); id != "" {
+			skip[id] = struct{}{}
+		}
+	}
+	var out []bothome.FeedSpec
+	for _, f := range src {
+		id := strings.TrimSpace(f.ID)
+		if id == "" {
+			continue
+		}
+		if _, found := skip[id]; !found {
+			out = append(out, f)
+		}
+	}
+	return out
 }
 
 func boardDisplayTitle(t kit.Tokens, board bothome.BoardRecord) string {

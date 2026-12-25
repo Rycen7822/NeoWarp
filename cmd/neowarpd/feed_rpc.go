@@ -7,8 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -20,9 +22,19 @@ import (
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
 
+type connFeedLease struct {
+	clientID  string
+	leaseKind string
+	ownerID   string
+	feedID    string
+}
+
 func (d *Daemon) ensureFeedSupervisor() *feeds.Supervisor {
 	d.svcMu.Lock()
 	defer d.svcMu.Unlock()
+	if d.svcDraining || d.draining.Load() {
+		return nil
+	}
 	if d.feedSup != nil {
 		return d.feedSup
 	}
@@ -37,18 +49,33 @@ func (d *Daemon) ensureFeedSupervisor() *feeds.Supervisor {
 	})
 	var pubMu sync.Mutex
 	lastStateKey := make(map[string]string)
+	d.feedStateReset = func(feedID string) {
+		clean := strings.TrimSpace(feedID)
+		if clean == "" {
+			return
+		}
+		pubMu.Lock()
+		delete(lastStateKey, clean)
+		pubMu.Unlock()
+	}
 	d.feedUnsub = sup.Subscribe(func(ev feeds.Event) {
 		if d.server == nil || d.draining.Load() || strings.TrimSpace(ev.FeedID) == "" || strings.TrimSpace(ev.State) == "" {
 			return
 		}
-		stateKey := ev.State + "\x00" + ev.Error
 		pubMu.Lock()
-		if lastStateKey[ev.FeedID] == stateKey {
-			pubMu.Unlock()
-			return
+		defer pubMu.Unlock()
+		if ev.State == feeds.StateStopped && ev.Error == "" {
+			if _, had := lastStateKey[ev.FeedID]; !had {
+				return
+			}
+			delete(lastStateKey, ev.FeedID)
+		} else {
+			stateKey := ev.State + "\x00" + ev.Error
+			if lastStateKey[ev.FeedID] == stateKey {
+				return
+			}
+			lastStateKey[ev.FeedID] = stateKey
 		}
-		lastStateKey[ev.FeedID] = stateKey
-		pubMu.Unlock()
 		wireEv := feeds.Event{
 			Type:   "state",
 			FeedID: ev.FeedID,
@@ -56,7 +83,7 @@ func (d *Daemon) ensureFeedSupervisor() *feeds.Supervisor {
 			Error:  ev.Error,
 		}
 		if raw, err := json.Marshal(wireEv); err == nil {
-			_, _ = d.server.PublishEvent("feed", rpcv1.MethodFeedEvent, raw)
+			_, _ = d.server.PublishEvent("feed", rpcv1.MethodFeedEvent, json.RawMessage(raw))
 		}
 	})
 	if dataDir != "" {
@@ -72,10 +99,27 @@ func (d *Daemon) ensureFeedSupervisor() *feeds.Supervisor {
 	return sup
 }
 
+func (d *Daemon) requireFeedSupervisor() (*feeds.Supervisor, error) {
+	sup := d.ensureFeedSupervisor()
+	if sup == nil {
+		return nil, &rpcv1.Error{Code: rpcv1.CodePluginDraining, Message: errDraining.Error()}
+	}
+	return sup, nil
+}
+
 func (d *Daemon) currentFeedSupervisor() *feeds.Supervisor {
 	d.svcMu.Lock()
 	defer d.svcMu.Unlock()
 	return d.feedSup
+}
+
+func (d *Daemon) resetFeedEventState(feedID string) {
+	d.svcMu.Lock()
+	fn := d.feedStateReset
+	d.svcMu.Unlock()
+	if fn != nil {
+		fn(feedID)
+	}
 }
 
 func (d *Daemon) closeFeedSupervisor() {
@@ -84,6 +128,7 @@ func (d *Daemon) closeFeedSupervisor() {
 	unsub := d.feedUnsub
 	d.feedSup = nil
 	d.feedUnsub = nil
+	d.feedStateReset = nil
 	d.svcMu.Unlock()
 	if unsub != nil {
 		unsub()
@@ -91,27 +136,54 @@ func (d *Daemon) closeFeedSupervisor() {
 	if sup != nil {
 		sup.Close()
 	}
+	d.feedConnMu.Lock()
+	clear(d.connFeedLeases)
+	d.feedConnMu.Unlock()
 }
 
-func (d *Daemon) trackFeedClientConn(ctx context.Context, clientID string) {
-	conn, ok := ipc.ConnFromContext(ctx)
-	if !ok || conn == nil {
-		return
+func normalizeConnFeedLease(clientID, leaseKind, ownerID, feedID string) connFeedLease {
+	lk := strings.TrimSpace(leaseKind)
+	if lk == "" {
+		lk = feeds.LeaseOwner
 	}
-	clean := strings.TrimSpace(clientID)
-	if clean == "" {
+	return connFeedLease{
+		clientID:  strings.TrimSpace(clientID),
+		leaseKind: lk,
+		ownerID:   strings.TrimSpace(ownerID),
+		feedID:    strings.TrimSpace(feedID),
+	}
+}
+
+func (d *Daemon) trackFeedConnLease(ctx context.Context, lease connFeedLease) {
+	conn, ok := ipc.ConnFromContext(ctx)
+	if !ok || conn == nil || lease.clientID == "" || lease.feedID == "" {
 		return
 	}
 	d.feedConnMu.Lock()
-	if d.connFeedClients == nil {
-		d.connFeedClients = make(map[*ipc.Conn]map[string]struct{})
+	if d.connFeedLeases == nil {
+		d.connFeedLeases = make(map[*ipc.Conn]map[connFeedLease]struct{})
 	}
-	clients := d.connFeedClients[conn]
-	if clients == nil {
-		clients = make(map[string]struct{})
-		d.connFeedClients[conn] = clients
+	leases := d.connFeedLeases[conn]
+	if leases == nil {
+		leases = make(map[connFeedLease]struct{})
+		d.connFeedLeases[conn] = leases
 	}
-	clients[clean] = struct{}{}
+	leases[lease] = struct{}{}
+	d.feedConnMu.Unlock()
+}
+
+func (d *Daemon) untrackFeedConnLease(ctx context.Context, lease connFeedLease) {
+	conn, ok := ipc.ConnFromContext(ctx)
+	if !ok || conn == nil || lease.clientID == "" || lease.feedID == "" {
+		return
+	}
+	d.feedConnMu.Lock()
+	if leases := d.connFeedLeases[conn]; leases != nil {
+		delete(leases, lease)
+		if len(leases) == 0 {
+			delete(d.connFeedLeases, conn)
+		}
+	}
 	d.feedConnMu.Unlock()
 }
 
@@ -120,19 +192,19 @@ func (d *Daemon) releaseFeedClientsForConn(conn *ipc.Conn) {
 		return
 	}
 	d.feedConnMu.Lock()
-	clients := d.connFeedClients[conn]
-	delete(d.connFeedClients, conn)
-	var toRelease []string
-	for cid := range clients {
-		stillTracked := false
-		for _, other := range d.connFeedClients {
-			if _, ok := other[cid]; ok {
-				stillTracked = true
+	leases := d.connFeedLeases[conn]
+	delete(d.connFeedLeases, conn)
+	var toRelease []connFeedLease
+	for l := range leases {
+		stillHeld := false
+		for _, other := range d.connFeedLeases {
+			if _, ok := other[l]; ok {
+				stillHeld = true
 				break
 			}
 		}
-		if !stillTracked {
-			toRelease = append(toRelease, cid)
+		if !stillHeld {
+			toRelease = append(toRelease, l)
 		}
 	}
 	d.feedConnMu.Unlock()
@@ -143,26 +215,94 @@ func (d *Daemon) releaseFeedClientsForConn(conn *ipc.Conn) {
 	if sup == nil {
 		return
 	}
-	for _, cid := range toRelease {
-		sup.ReleaseClient(cid, false)
+	for _, l := range toRelease {
+		sup.ReleaseLease(l.clientID, l.leaseKind, l.ownerID, l.feedID, false)
 	}
 }
 
 func (d *Daemon) releaseSessionFeeds(sessionID string) {
-	if sup := d.currentFeedSupervisor(); sup != nil {
-		sup.ReleaseSession(sessionID)
+	sup := d.currentFeedSupervisor()
+	if sup == nil {
+		return
+	}
+	clean := strings.TrimSpace(sessionID)
+	if clean == "" {
+		return
+	}
+	var ownedIDs []string
+	for _, st := range sup.List("", clean, false) {
+		if st.Scope == feeds.ScopeCanvas && st.OwnerSessionID == clean {
+			ownedIDs = append(ownedIDs, st.ID)
+		}
+	}
+	sup.ReleaseSession(clean)
+	for _, id := range ownedIDs {
+		d.resetFeedEventState(id)
 	}
 }
 
-func (d *Daemon) onBoardUnpinnedFeeds(boardID, dataDir string) {
+func (d *Daemon) onCanvasDeletedFeeds(canvas home.CanvasRecord, callerSessionID string) {
 	sup := d.currentFeedSupervisor()
-	if sup != nil {
+	if sup == nil {
+		return
+	}
+	sessID := firstNonEmptyStr(callerSessionID, canvas.SessionID)
+	for _, f := range canvas.Feeds {
+		if err := sup.Unregister(f.ID, sessID); err == nil {
+			d.resetFeedEventState(f.ID)
+		}
+	}
+	ownerID := firstNonEmptyStr(sessID, canvas.ID)
+	for _, cid := range canvas.ConsumedFeeds {
+		sup.ReleaseLease("session", feeds.LeaseConsumer, ownerID, cid, true)
+	}
+}
+
+func (d *Daemon) feedBundleStore(dataDir string) *feeds.BundleStore {
+	if sup := d.currentFeedSupervisor(); sup != nil {
+		if b := sup.Bundles(); b != nil {
+			return b
+		}
+	}
+	return feeds.NewBundleStore(dataDir)
+}
+
+func (d *Daemon) syncBoardFeedsAfterPinLocked(saved home.BoardRecord, prevFeeds []home.FeedSpec, dataDir string) {
+	newIDs := make(map[string]struct{}, len(saved.Feeds))
+	for _, f := range saved.Feeds {
+		newIDs[f.ID] = struct{}{}
+	}
+	if sup := d.currentFeedSupervisor(); sup != nil {
+		for _, oldF := range prevFeeds {
+			if _, keep := newIDs[oldF.ID]; !keep {
+				_ = sup.Unregister(oldF.ID, "")
+				d.resetFeedEventState(oldF.ID)
+			}
+		}
+	}
+	if len(saved.Feeds) > 0 {
+		if sup, err := d.requireFeedSupervisor(); err == nil {
+			for _, f := range saved.Feeds {
+				_, _ = sup.Register(saved.BotID, feeds.ScopeBoard, saved.ID, f)
+			}
+		}
+	}
+	if len(prevFeeds) > 0 {
+		d.gcUnreferencedFeedBundlesLocked(dataDir)
+	}
+}
+
+func (d *Daemon) onBoardUnpinnedFeedsLocked(boardID string, prevFeeds []home.FeedSpec, dataDir string) {
+	if sup := d.currentFeedSupervisor(); sup != nil {
 		sup.RemoveBoard(boardID)
 	}
-	d.gcUnreferencedFeedBundles(dataDir)
+	for _, f := range prevFeeds {
+		d.resetFeedEventState(f.ID)
+	}
+	d.gcUnreferencedFeedBundlesLocked(dataDir)
 }
 
-func (d *Daemon) gcUnreferencedFeedBundles(dataDir string) {
+func (d *Daemon) gcUnreferencedFeedBundlesLocked(dataDir string) {
 	if strings.TrimSpace(dataDir) == "" {
 		return
 	}
@@ -178,7 +318,7 @@ func (d *Daemon) gcUnreferencedFeedBundles(dataDir string) {
 			}
 		}
 	}
-	_, _ = feeds.NewBundleStore(dataDir).GC(refs)
+	_, _ = d.feedBundleStore(dataDir).GC(refs)
 }
 
 func (d *Daemon) registerFeedMethods() {
@@ -206,6 +346,8 @@ func mapFeedError(err error) error {
 		return &rpcv1.Error{Code: rpcv1.CodeNotFound, Message: err.Error()}
 	case errors.Is(err, feeds.ErrFeedAccessDenied):
 		return &rpcv1.Error{Code: rpcv1.CodeCapabilityDenied, Message: err.Error()}
+	case errors.Is(err, feeds.ErrSupervisorClosed):
+		return &rpcv1.Error{Code: rpcv1.CodePluginDraining, Message: err.Error()}
 	case errors.Is(err, home.ErrInvalidFeedSpec),
 		errors.Is(err, feeds.ErrBundleSourceMissing),
 		errors.Is(err, feeds.ErrBundleTooLarge):
@@ -296,12 +438,14 @@ func (d *Daemon) handleFeedAttach(ctx context.Context, raw json.RawMessage) (any
 	if err != nil {
 		return nil, mapFeedError(err)
 	}
+	sup, err := d.requireFeedSupervisor()
+	if err != nil {
+		return nil, err
+	}
 	canvasRec, err := home.UpsertCanvasFeed(folder, sessID, canvasID, normSpec)
 	if err != nil {
 		return nil, mapFeedError(err)
 	}
-
-	sup := d.ensureFeedSupervisor()
 	if _, err := sup.Register(botID, feeds.ScopeCanvas, canvasRec.ID, normSpec); err != nil {
 		return nil, mapFeedError(err)
 	}
@@ -337,7 +481,10 @@ func (d *Daemon) handleFeedConsume(ctx context.Context, raw json.RawMessage) (an
 	if err != nil {
 		return nil, err
 	}
-	sup := d.ensureFeedSupervisor()
+	sup, err := d.requireFeedSupervisor()
+	if err != nil {
+		return nil, err
+	}
 	srcSpec, err := d.resolveFeedSpecForBot(sup, folder, botID, fromFeed)
 	if err != nil {
 		return nil, mapFeedError(err)
@@ -376,18 +523,47 @@ func (d *Daemon) handleFeedDetach(ctx context.Context, raw json.RawMessage) (any
 	if err != nil {
 		return nil, err
 	}
-	resolvedFeed := d.resolveFeedIDForCaller(params.FeedID, sessID)
-	canvasRec, removed, err := home.RemoveCanvasFeed(folder, sessID, params.CanvasID, resolvedFeed)
+	prevCanvas, _, gerr := home.GetCanvasForSession(folder, sessID, params.CanvasID)
+	if gerr != nil {
+		return nil, mapFeedError(gerr)
+	}
+	resolvedFeed := d.resolveFeedIDForCaller(d.currentFeedSupervisor(), params.FeedID, sessID)
+	cleanRaw := strings.TrimSpace(params.FeedID)
+	ownedID := ""
+	for _, f := range prevCanvas.Feeds {
+		if f.ID == resolvedFeed || f.Slug == resolvedFeed || f.ID == cleanRaw || f.Slug == cleanRaw {
+			ownedID = f.ID
+			break
+		}
+	}
+	consumedID := ""
+	for _, cid := range prevCanvas.ConsumedFeeds {
+		if cid == resolvedFeed || cid == cleanRaw {
+			consumedID = cid
+			break
+		}
+	}
+	removeKey := firstNonEmptyStr(ownedID, consumedID, resolvedFeed)
+	canvasRec, removed, err := home.RemoveCanvasFeed(folder, sessID, params.CanvasID, removeKey)
 	if err != nil {
 		return nil, mapFeedError(err)
 	}
-	if sup := d.currentFeedSupervisor(); sup != nil {
-		if uerr := sup.Unregister(resolvedFeed, sessID); uerr != nil && !errors.Is(uerr, feeds.ErrFeedAccessDenied) {
-			return nil, mapFeedError(uerr)
+	if removed {
+		if sup := d.currentFeedSupervisor(); sup != nil {
+			if ownedID != "" {
+				if kind, _, _, _ := home.ParseScopedKey(ownedID); kind != "b" {
+					if uerr := sup.Unregister(ownedID, sessID); uerr != nil && !errors.Is(uerr, feeds.ErrFeedAccessDenied) {
+						return nil, mapFeedError(uerr)
+					}
+					d.resetFeedEventState(ownedID)
+				}
+			}
+			if consumedID != "" {
+				sup.ReleaseLease("session", feeds.LeaseConsumer, firstNonEmptyStr(sessID, canvasRec.ID), consumedID, true)
+			}
 		}
-		sup.ReleaseLease("session", feeds.LeaseConsumer, firstNonEmptyStr(sessID, canvasRec.ID), resolvedFeed, true)
 	}
-	return map[string]any{"ok": removed, "feed_id": resolvedFeed, "canvas_id": canvasRec.ID}, nil
+	return map[string]any{"ok": removed, "feed_id": removeKey, "canvas_id": canvasRec.ID}, nil
 }
 
 func (d *Daemon) handleFeedList(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -399,7 +575,10 @@ func (d *Daemon) handleFeedList(ctx context.Context, raw json.RawMessage) (any, 
 	if err := decodeOptionalParams(raw, &params); err != nil {
 		return nil, err
 	}
-	sup := d.ensureFeedSupervisor()
+	sup, err := d.requireFeedSupervisor()
+	if err != nil {
+		return nil, err
+	}
 	if strings.TrimSpace(params.BotID) != "" {
 		if _, folder, err := d.resolveOptionalBotHome(ctx, params.BotID); err == nil && folder != "" {
 			d.hydrateBotCanvasFeeds(sup, params.BotID, folder)
@@ -415,11 +594,14 @@ func (d *Daemon) handleFeedList(ctx context.Context, raw json.RawMessage) (any, 
 type feedTargetParams struct {
 	ID        string   `json:"id,omitempty"`
 	FeedID    string   `json:"feed_id,omitempty"`
+	BotID     string   `json:"bot_id,omitempty"`
 	ClientID  string   `json:"client_id,omitempty"`
+	LeaseKind string   `json:"lease_kind,omitempty"`
 	OwnerID   string   `json:"owner_id,omitempty"`
 	SessionID string   `json:"session_id,omitempty"`
 	Metrics   []string `json:"metrics,omitempty"`
 	Refresh   bool     `json:"refresh,omitempty"`
+	Immediate bool     `json:"immediate,omitempty"`
 }
 
 func (d *Daemon) decodeFeedTarget(raw json.RawMessage) (feedTargetParams, string, error) {
@@ -427,19 +609,67 @@ func (d *Daemon) decodeFeedTarget(raw json.RawMessage) (feedTargetParams, string
 	if err := json.Unmarshal(raw, &params); err != nil {
 		return params, "", invalidParamsErr(err)
 	}
-	target := d.resolveFeedIDForCaller(firstNonEmptyStr(params.ID, params.FeedID), params.SessionID)
-	if target == "" {
+	rawTarget := firstNonEmptyStr(params.ID, params.FeedID)
+	if rawTarget == "" {
 		return params, "", invalidParamsErr(errors.New("feed id is required"))
 	}
-	return params, target, nil
+	return params, rawTarget, nil
 }
 
-func (d *Daemon) handleFeedStatus(_ context.Context, raw json.RawMessage) (any, error) {
-	_, target, err := d.decodeFeedTarget(raw)
+func (d *Daemon) resolveTargetWithHydration(
+	ctx context.Context,
+	sup *feeds.Supervisor,
+	rawID, botID, sessionID string,
+) string {
+	resolved := d.resolveFeedIDForCaller(sup, rawID, sessionID)
+	if _, _, ok := sup.Lookup(resolved); ok {
+		return resolved
+	}
+	if kind, _, _, scoped := home.ParseScopedKey(resolved); scoped && kind == "b" {
+		return resolved
+	}
+	if strings.TrimSpace(botID) != "" || strings.TrimSpace(sessionID) != "" {
+		if rBot, folder, err := d.resolveCanvasBotHome(ctx, botID, sessionID, false); err == nil && folder != "" {
+			d.hydrateBotCanvasFeeds(sup, rBot, folder)
+			resolved = d.resolveFeedIDForCaller(sup, rawID, sessionID)
+			if _, _, ok := sup.Lookup(resolved); ok {
+				return resolved
+			}
+		}
+	}
+	for bID, folder := range d.listBotHomeDirsForPrompts() {
+		d.hydrateBotCanvasFeeds(sup, bID, folder)
+	}
+	return d.resolveFeedIDForCaller(sup, rawID, sessionID)
+}
+
+func (d *Daemon) acquireTrackedLease(
+	ctx context.Context,
+	sup *feeds.Supervisor,
+	clientID, leaseKind, ownerID, feedID string,
+	bindConn bool,
+) (feeds.StatusRecord, error) {
+	st, err := sup.AcquireLease(ctx, clientID, leaseKind, ownerID, feedID)
+	if err != nil {
+		return feeds.StatusRecord{}, mapFeedError(err)
+	}
+	if bindConn {
+		d.trackFeedConnLease(ctx, normalizeConnFeedLease(clientID, leaseKind, ownerID, feedID))
+	}
+	return st, nil
+}
+
+func (d *Daemon) handleFeedStatus(ctx context.Context, raw json.RawMessage) (any, error) {
+	params, rawTarget, err := d.decodeFeedTarget(raw)
 	if err != nil {
 		return nil, err
 	}
-	st, err := d.ensureFeedSupervisor().Status(target)
+	sup, err := d.requireFeedSupervisor()
+	if err != nil {
+		return nil, err
+	}
+	target := d.resolveTargetWithHydration(ctx, sup, rawTarget, params.BotID, params.SessionID)
+	st, err := sup.Status(target)
 	if err != nil {
 		return nil, mapFeedError(err)
 	}
@@ -447,11 +677,15 @@ func (d *Daemon) handleFeedStatus(_ context.Context, raw json.RawMessage) (any, 
 }
 
 func (d *Daemon) handleFeedRead(ctx context.Context, raw json.RawMessage) (any, error) {
-	params, target, err := d.decodeFeedTarget(raw)
+	params, rawTarget, err := d.decodeFeedTarget(raw)
 	if err != nil {
 		return nil, err
 	}
-	sup := d.ensureFeedSupervisor()
+	sup, err := d.requireFeedSupervisor()
+	if err != nil {
+		return nil, err
+	}
+	target := d.resolveTargetWithHydration(ctx, sup, rawTarget, params.BotID, params.SessionID)
 	var snap feeds.Snapshot
 	if params.Refresh {
 		snap, err = sup.Refresh(ctx, target, params.Metrics)
@@ -464,108 +698,118 @@ func (d *Daemon) handleFeedRead(ctx context.Context, raw json.RawMessage) (any, 
 	return snap, nil
 }
 
-func (d *Daemon) handleFeedStart(ctx context.Context, raw json.RawMessage) (any, error) {
-	params, target, err := d.decodeFeedTarget(raw)
-	if err != nil {
-		return nil, err
+func (d *Daemon) assertSessionCanOwnFeed(sup *feeds.Supervisor, target, sessionID string) error {
+	sess := strings.TrimSpace(sessionID)
+	if sess == "" {
+		return nil
 	}
-	clientID := firstNonEmptyStr(params.ClientID, "desktop")
-	ownerID := firstNonEmptyStr(params.OwnerID, params.SessionID, "manual")
-	d.trackFeedClientConn(ctx, clientID)
-	st, err := d.ensureFeedSupervisor().AcquireLease(ctx, clientID, feeds.LeaseOwner, ownerID, target)
-	if err != nil {
-		return nil, mapFeedError(err)
+	spec, _, ok := sup.Lookup(target)
+	if ok && spec.OwnerSessionID != "" && spec.OwnerSessionID != sess {
+		return mapFeedError(fmt.Errorf("%w: feed %q is owned by %q", feeds.ErrFeedAccessDenied, target, spec.OwnerSessionID))
 	}
-	return st, nil
+	return nil
 }
 
-func (d *Daemon) handleFeedStop(_ context.Context, raw json.RawMessage) (any, error) {
-	params, target, err := d.decodeFeedTarget(raw)
+func (d *Daemon) handleFeedStart(ctx context.Context, raw json.RawMessage) (any, error) {
+	params, rawTarget, err := d.decodeFeedTarget(raw)
 	if err != nil {
 		return nil, err
 	}
-	if err := d.ensureFeedSupervisor().StopFeed(target, params.SessionID); err != nil {
+	sup, err := d.requireFeedSupervisor()
+	if err != nil {
+		return nil, err
+	}
+	target := d.resolveTargetWithHydration(ctx, sup, rawTarget, params.BotID, params.SessionID)
+	if err := d.assertSessionCanOwnFeed(sup, target, params.SessionID); err != nil {
+		return nil, err
+	}
+	explicitClient := strings.TrimSpace(params.ClientID)
+	clientID := firstNonEmptyStr(explicitClient, "manual")
+	ownerID := firstNonEmptyStr(params.OwnerID, params.SessionID, "manual")
+	return d.acquireTrackedLease(ctx, sup, clientID, feeds.LeaseOwner, ownerID, target, explicitClient != "")
+}
+
+func (d *Daemon) handleFeedStop(ctx context.Context, raw json.RawMessage) (any, error) {
+	params, rawTarget, err := d.decodeFeedTarget(raw)
+	if err != nil {
+		return nil, err
+	}
+	sup, err := d.requireFeedSupervisor()
+	if err != nil {
+		return nil, err
+	}
+	target := d.resolveTargetWithHydration(ctx, sup, rawTarget, params.BotID, params.SessionID)
+	if err := sup.StopFeed(target, params.SessionID); err != nil {
 		return nil, mapFeedError(err)
 	}
 	return map[string]any{"ok": true, "id": target}, nil
 }
 
 func (d *Daemon) handleFeedRestart(ctx context.Context, raw json.RawMessage) (any, error) {
-	params, target, err := d.decodeFeedTarget(raw)
+	params, rawTarget, err := d.decodeFeedTarget(raw)
 	if err != nil {
 		return nil, err
 	}
-	sup := d.ensureFeedSupervisor()
+	sup, err := d.requireFeedSupervisor()
+	if err != nil {
+		return nil, err
+	}
+	target := d.resolveTargetWithHydration(ctx, sup, rawTarget, params.BotID, params.SessionID)
+	if err := d.assertSessionCanOwnFeed(sup, target, params.SessionID); err != nil {
+		return nil, err
+	}
 	if err := sup.StopFeed(target, params.SessionID); err != nil {
 		return nil, mapFeedError(err)
 	}
-	clientID := firstNonEmptyStr(params.ClientID, "desktop")
+	explicitClient := strings.TrimSpace(params.ClientID)
+	clientID := firstNonEmptyStr(explicitClient, "manual")
 	ownerID := firstNonEmptyStr(params.OwnerID, params.SessionID, "manual")
-	d.trackFeedClientConn(ctx, clientID)
-	st, err := sup.AcquireLease(ctx, clientID, feeds.LeaseOwner, ownerID, target)
-	if err != nil {
-		return nil, mapFeedError(err)
-	}
-	return st, nil
+	return d.acquireTrackedLease(ctx, sup, clientID, feeds.LeaseOwner, ownerID, target, explicitClient != "")
 }
 
 func (d *Daemon) handleFeedLeaseAcquire(ctx context.Context, raw json.RawMessage) (any, error) {
-	var params struct {
-		FeedID    string `json:"feed_id"`
-		ClientID  string `json:"client_id,omitempty"`
-		LeaseKind string `json:"lease_kind,omitempty"`
-		OwnerID   string `json:"owner_id,omitempty"`
-	}
-	if err := json.Unmarshal(raw, &params); err != nil {
-		return nil, invalidParamsErr(err)
-	}
-	if strings.TrimSpace(params.FeedID) == "" {
-		return nil, invalidParamsErr(errors.New("feed_id is required"))
-	}
-	clientID := firstNonEmptyStr(params.ClientID, "desktop")
-	d.trackFeedClientConn(ctx, clientID)
-	st, err := d.ensureFeedSupervisor().AcquireLease(
-		ctx,
-		clientID,
-		firstNonEmptyStr(params.LeaseKind, feeds.LeaseOwner),
-		firstNonEmptyStr(params.OwnerID, "desktop"),
-		params.FeedID,
-	)
+	params, rawTarget, err := d.decodeFeedTarget(raw)
 	if err != nil {
-		return nil, mapFeedError(err)
+		return nil, err
 	}
-	return st, nil
+	sup, err := d.requireFeedSupervisor()
+	if err != nil {
+		return nil, err
+	}
+	target := d.resolveTargetWithHydration(ctx, sup, rawTarget, params.BotID, params.SessionID)
+	clientID := firstNonEmptyStr(params.ClientID, "desktop")
+	leaseKind := firstNonEmptyStr(params.LeaseKind, feeds.LeaseOwner)
+	ownerID := firstNonEmptyStr(params.OwnerID, "desktop")
+	return d.acquireTrackedLease(ctx, sup, clientID, leaseKind, ownerID, target, true)
 }
 
 func (d *Daemon) handleFeedLeaseRelease(ctx context.Context, raw json.RawMessage) (any, error) {
-	var params struct {
-		FeedID    string `json:"feed_id"`
-		ClientID  string `json:"client_id,omitempty"`
-		LeaseKind string `json:"lease_kind,omitempty"`
-		OwnerID   string `json:"owner_id,omitempty"`
-		Immediate bool   `json:"immediate,omitempty"`
-	}
-	if err := json.Unmarshal(raw, &params); err != nil {
-		return nil, invalidParamsErr(err)
+	params, rawTarget, err := d.decodeFeedTarget(raw)
+	if err != nil {
+		return nil, err
 	}
 	clientID := firstNonEmptyStr(params.ClientID, "desktop")
-	d.trackFeedClientConn(ctx, clientID)
+	leaseKind := firstNonEmptyStr(params.LeaseKind, feeds.LeaseOwner)
+	ownerID := firstNonEmptyStr(params.OwnerID, "desktop")
+	target := rawTarget
+	resp := map[string]any{"ok": true}
 	if sup := d.currentFeedSupervisor(); sup != nil {
-		sup.ReleaseLease(
-			clientID,
-			firstNonEmptyStr(params.LeaseKind, feeds.LeaseOwner),
-			firstNonEmptyStr(params.OwnerID, "desktop"),
-			params.FeedID,
-			params.Immediate,
-		)
+		target = d.resolveFeedIDForCaller(sup, rawTarget, params.SessionID)
+		sup.ReleaseLease(clientID, leaseKind, ownerID, target, params.Immediate)
+		if st, serr := sup.Status(target); serr == nil {
+			resp["state"] = st.State
+		}
 	}
-	return map[string]any{"ok": true}, nil
+	d.untrackFeedConnLease(ctx, normalizeConnFeedLease(clientID, leaseKind, ownerID, target))
+	return resp, nil
 }
 
 var feedTopicPayload = json.RawMessage(`{"topics":["feed"]}`)
 
 func (d *Daemon) handleFeedSubscribe(ctx context.Context, _ json.RawMessage) (any, error) {
-	_ = d.ensureFeedSupervisor()
+	if _, err := d.requireFeedSupervisor(); err != nil {
+		return nil, err
+	}
 	return d.handleEventSubscribe(ctx, feedTopicPayload)
 }
 
@@ -573,7 +817,7 @@ func (d *Daemon) handleFeedUnsubscribe(ctx context.Context, _ json.RawMessage) (
 	return d.handleEventUnsubscribe(ctx, feedTopicPayload)
 }
 
-func (d *Daemon) resolveFeedIDForCaller(rawID, sessionID string) string {
+func (d *Daemon) resolveFeedIDForCaller(sup *feeds.Supervisor, rawID, sessionID string) string {
 	clean := strings.TrimSpace(rawID)
 	if clean == "" {
 		return ""
@@ -583,7 +827,7 @@ func (d *Daemon) resolveFeedIDForCaller(rawID, sessionID string) string {
 	}
 	if sess := strings.TrimSpace(sessionID); sess != "" {
 		cand := home.ScopedSessionKey(sess, clean)
-		if sup := d.currentFeedSupervisor(); sup != nil {
+		if sup != nil {
 			if _, _, ok := sup.Lookup(cand); ok {
 				return cand
 			}
@@ -622,7 +866,26 @@ func (d *Daemon) hydrateBotCanvasFeeds(sup *feeds.Supervisor, botID, botHome str
 	}
 }
 
+func uniqueBoardFeedSlug(base string, used map[string]struct{}) string {
+	clean := strings.TrimSpace(base)
+	if clean == "" {
+		clean = "feed"
+	}
+	if _, taken := used[clean]; !taken {
+		used[clean] = struct{}{}
+		return clean
+	}
+	for n := 2; ; n++ {
+		cand := clean + "-" + strconv.Itoa(n)
+		if _, taken := used[cand]; !taken {
+			used[cand] = struct{}{}
+			return cand
+		}
+	}
+}
+
 func (d *Daemon) cloneFeedsForBoardPin(
+	sup *feeds.Supervisor,
 	dataDir, botID, botHome, boardID string,
 	canvas home.CanvasRecord,
 	openUISource string,
@@ -630,15 +893,21 @@ func (d *Daemon) cloneFeedsForBoardPin(
 	if len(canvas.Feeds) == 0 && len(canvas.ConsumedFeeds) == 0 {
 		return openUISource, nil, nil
 	}
-	sup := d.ensureFeedSupervisor()
-	bundles := feeds.NewBundleStore(dataDir)
+	bundles := sup.Bundles()
+	if bundles == nil {
+		bundles = d.feedBundleStore(dataDir)
+	}
 
-	var srcSpecs []home.FeedSpec
+	type srcEntry struct {
+		spec  home.FeedSpec
+		owned bool
+	}
+	var srcEntries []srcEntry
 	seen := make(map[string]struct{})
 	for _, f := range canvas.Feeds {
 		if _, dup := seen[f.ID]; !dup {
 			seen[f.ID] = struct{}{}
-			srcSpecs = append(srcSpecs, f)
+			srcEntries = append(srcEntries, srcEntry{spec: f, owned: true})
 		}
 	}
 	for _, consumedID := range canvas.ConsumedFeeds {
@@ -650,18 +919,23 @@ func (d *Daemon) cloneFeedsForBoardPin(
 			return "", nil, err
 		}
 		seen[consumedID] = struct{}{}
-		srcSpecs = append(srcSpecs, src)
+		srcEntries = append(srcEntries, srcEntry{spec: src, owned: false})
 	}
 
 	rewrittenSrc := openUISource
-	clonedSpecs := make([]home.FeedSpec, 0, len(srcSpecs))
-	for _, src := range srcSpecs {
-		cloned, err := freezeFeedSpecForBoard(bundles, boardID, src)
+	clonedSpecs := make([]home.FeedSpec, 0, len(srcEntries))
+	usedSlugs := make(map[string]struct{}, len(srcEntries))
+	for _, entry := range srcEntries {
+		src := entry.spec
+		boardSlug := uniqueBoardFeedSlug(src.Slug, usedSlugs)
+		cloned, err := freezeFeedSpecForBoard(bundles, boardID, boardSlug, src)
 		if err != nil {
 			return "", nil, err
 		}
 		rewrittenSrc = feeds.RewriteOpenUIFeedID(rewrittenSrc, src.ID, cloned.ID)
-		rewrittenSrc = feeds.RewriteOpenUIFeedID(rewrittenSrc, src.Slug, cloned.ID)
+		if entry.owned || boardSlug == src.Slug {
+			rewrittenSrc = feeds.RewriteOpenUIFeedID(rewrittenSrc, src.Slug, cloned.ID)
+		}
 		clonedSpecs = append(clonedSpecs, cloned)
 	}
 	return rewrittenSrc, clonedSpecs, nil
@@ -669,16 +943,22 @@ func (d *Daemon) cloneFeedsForBoardPin(
 
 func freezeFeedSpecForBoard(
 	bundles *feeds.BundleStore,
-	boardID string,
+	boardID, boardSlug string,
 	src home.FeedSpec,
 ) (home.FeedSpec, error) {
 	cloned := src
 	cloned.ClonedFrom = src.ID
-	cloned.ID = home.ScopedBoardKey(boardID, src.Slug)
+	cloned.Slug = boardSlug
+	cloned.ID = home.ScopedBoardKey(boardID, boardSlug)
 	cloned.Command = slices.Clone(src.Command)
 
-	if src.BundleHash != "" && bundles.BundlePath(src.BundleHash) != "" {
-		return home.NormalizeFeedSpec(cloned)
+	if src.BundleHash != "" {
+		if bp := bundles.BundlePath(src.BundleHash); bp != "" {
+			if info, err := os.Stat(bp); err == nil && info.IsDir() {
+				return home.NormalizeFeedSpec(cloned)
+			}
+		}
+		cloned.BundleHash = ""
 	}
 
 	_, isWSL := bots.ParseWSLDistro(src.EnvID)

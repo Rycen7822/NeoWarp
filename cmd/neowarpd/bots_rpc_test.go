@@ -28,6 +28,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/core/chat/checkpoints"
 	chatjournal "github.com/Rycen7822/NeoWarp/core/chat/journal"
 	"github.com/Rycen7822/NeoWarp/core/controlspec"
+	"github.com/Rycen7822/NeoWarp/core/feeds"
 	"github.com/Rycen7822/NeoWarp/core/mcpserver"
 	"github.com/Rycen7822/NeoWarp/core/scheduler/policy"
 	"github.com/Rycen7822/NeoWarp/platform/ipc"
@@ -3051,5 +3052,120 @@ func TestFeedAttachConsumePinCloneAndUnpinGCRPC(t *testing.T) {
 	}
 	if _, err := os.Stat(bundleDir); !os.IsNotExist(err) {
 		t.Fatalf("expected unreferenced bundle dir %s to be GC'd", bundleDir)
+	}
+}
+
+func TestFeedCLIFlagsManualStartAndZeroFeedRepin(t *testing.T) {
+	var stderr strings.Builder
+	target := cliTargetConfig{}
+	m, rawParams, err := buildFeedCall("read", []string{"--id", "mon", "--refresh", "true", "--metrics", "cpu,mem"}, &target, &stderr)
+	if err != nil {
+		t.Fatalf("buildFeedCall(read): %v", err)
+	}
+	if m != rpcv1.MethodFeedRead {
+		t.Fatalf("method = %q, want %q", m, rpcv1.MethodFeedRead)
+	}
+	pm := rawParams.(map[string]any)
+	if pm["refresh"] != true {
+		t.Fatalf("expected refresh=true, got %+v", pm)
+	}
+	if metrics, ok := pm["metrics"].([]string); !ok || len(metrics) != 2 || metrics[0] != "cpu" || metrics[1] != "mem" {
+		t.Fatalf("unexpected metrics filter: %#v", pm["metrics"])
+	}
+
+	_, attachParams, err := buildFeedCall("attach", []string{"--canvas", "c1", "--id", "f1", "--start", "false", "--", "echo", "hi"}, &target, &stderr)
+	if err != nil {
+		t.Fatalf("buildFeedCall(attach --start false): %v", err)
+	}
+	am := attachParams.(map[string]any)
+	if am["start"] != false {
+		t.Fatalf("expected start=false, got %#v", am["start"])
+	}
+	if cmd, ok := am["command"].([]string); !ok || len(cmd) != 2 || cmd[0] != "echo" || cmd[1] != "hi" {
+		t.Fatalf("expected command=[echo hi], got %#v", am["command"])
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	dataDir := t.TempDir()
+	d, err := newDaemonWithOptions(ctx, Config{Stdio: true, DataDir: dataDir, IdleTimeout: 0}, nil, cancel, daemonOptions{})
+	if err != nil {
+		t.Fatalf("newDaemonWithOptions: %v", err)
+	}
+	defer d.Close()
+
+	admin := attachTestIPCClient(t, ctx, d, nil)
+	var bot struct {
+		ID string `json:"id"`
+	}
+	if err := admin.Call(ctx, rpcv1.MethodBotCreate, map[string]any{"slug": "fbot", "name": "F", "agent": "codex"}, &bot); err != nil {
+		t.Fatalf("bot.create: %v", err)
+	}
+	var sess struct {
+		SessionID string `json:"session_id"`
+	}
+	if err := admin.Call(ctx, rpcv1.MethodBotSessionCreate, map[string]any{"bot_id": bot.ID, "title": "S"}, &sess); err != nil {
+		t.Fatalf("bot.session.create: %v", err)
+	}
+	if err := admin.Call(ctx, rpcv1.MethodCanvasCreate, map[string]any{
+		"id": "cv1", "bot_id": bot.ID, "session_id": sess.SessionID,
+		"openui_source": `m = Query("feed.read", {id: "mon"}, {}, 2)` + "\n" + `root = Text("X")`,
+	}, nil); err != nil {
+		t.Fatalf("canvas.create: %v", err)
+	}
+	scriptDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(scriptDir, "s.txt"), []byte("1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	startFalse := false
+	var attached struct {
+		Feed home.FeedSpec `json:"feed"`
+	}
+	if err := admin.Call(ctx, rpcv1.MethodFeedAttach, map[string]any{
+		"id": "mon", "canvas_id": "cv1", "bot_id": bot.ID, "session_id": sess.SessionID,
+		"mode": "pull", "script_dir": scriptDir, "command": []string{"echo", "{}"}, "start": &startFalse,
+	}, &attached); err != nil {
+		t.Fatalf("feed.attach: %v", err)
+	}
+
+	shortCLI := attachTestIPCClient(t, ctx, d, nil)
+	if err := shortCLI.Call(ctx, rpcv1.MethodFeedStart, map[string]any{"id": attached.Feed.ID, "session_id": sess.SessionID}, nil); err != nil {
+		t.Fatalf("feed.start: %v", err)
+	}
+	_ = shortCLI.Close()
+	time.Sleep(50 * time.Millisecond)
+	var st feeds.StatusRecord
+	if err := admin.Call(ctx, rpcv1.MethodFeedStatus, map[string]any{"id": attached.Feed.ID}, &st); err != nil {
+		t.Fatalf("feed.status: %v", err)
+	}
+	if st.LeaseCount != 1 {
+		t.Fatalf("CLI feed.start without client_id should survive disconnect, got LeaseCount=%d", st.LeaseCount)
+	}
+
+	var pinned boardGetResult
+	if err := admin.Call(ctx, rpcv1.MethodBoardPin, map[string]any{
+		"id": "b1", "bot_id": bot.ID, "session_id": sess.SessionID, "canvas_id": "cv1",
+	}, &pinned); err != nil {
+		t.Fatalf("board.pin: %v", err)
+	}
+	if len(pinned.Feeds) != 1 {
+		t.Fatalf("expected 1 pinned feed, got %+v", pinned.Feeds)
+	}
+	if err := admin.Call(ctx, rpcv1.MethodFeedDetach, map[string]any{
+		"canvas_id": "cv1", "feed_id": attached.Feed.ID, "bot_id": bot.ID, "session_id": sess.SessionID,
+	}, nil); err != nil {
+		t.Fatalf("feed.detach: %v", err)
+	}
+	var repinned boardGetResult
+	if err := admin.Call(ctx, rpcv1.MethodBoardPin, map[string]any{
+		"id": "b1", "bot_id": bot.ID, "session_id": sess.SessionID, "canvas_id": "cv1",
+	}, &repinned); err != nil {
+		t.Fatalf("board.pin(0-feed repin): %v", err)
+	}
+	if len(repinned.Feeds) != 0 {
+		t.Fatalf("expected 0 feeds after re-pinning 0-feed canvas, got %+v", repinned.Feeds)
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, "feed-bundles", pinned.Feeds[0].BundleHash)); !os.IsNotExist(err) {
+		t.Fatalf("expected old bundle GC'd after 0-feed re-pin")
 	}
 }

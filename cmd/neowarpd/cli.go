@@ -275,7 +275,7 @@ func reorderFlagsBeforePositionals(fs *flag.FlagSet, args []string) []string {
 					continue
 				}
 			}
-			if name == "open" && !hasEq && i+1 < len(args) {
+			if (name == "open" || name == "start" || name == "refresh") && !hasEq && i+1 < len(args) {
 				if strings.EqualFold(args[i+1], "true") || strings.EqualFold(args[i+1], "false") {
 					flags = append(flags, arg+"="+strings.ToLower(args[i+1]))
 					i++
@@ -2114,9 +2114,14 @@ func buildFeedCall(sub string, args []string, target *cliTargetConfig, stderr io
 			"include_bot_shared": allBot,
 		}, nil
 	case "status", "read", "start", "stop", "restart":
-		var id, sessID string
+		var id, sessID, metricsCSV string
+		var refresh bool
 		if err := parseSubFlagsWithID("feed "+sub, args, target, stderr, "id", "feed id", &id, func(fs *flag.FlagSet) {
 			fs.StringVar(&sessID, "session", defaultSess, "session id")
+			if sub == "read" {
+				fs.BoolVar(&refresh, "refresh", false, "force immediate feed poll")
+				fs.StringVar(&metricsCSV, "metrics", "", "comma-separated metric keys filter")
+			}
 		}); err != nil {
 			return "", nil, err
 		}
@@ -2130,7 +2135,16 @@ func buildFeedCall(sub string, args []string, target *cliTargetConfig, stderr io
 			"stop":    rpcv1.MethodFeedStop,
 			"restart": rpcv1.MethodFeedRestart,
 		}
-		return methodMap[sub], map[string]any{"id": id, "session_id": sessID}, nil
+		payload := map[string]any{"id": id, "session_id": sessID}
+		if sub == "read" {
+			if refresh {
+				payload["refresh"] = true
+			}
+			if metrics := parseCLITags(metricsCSV); len(metrics) > 0 {
+				payload["metrics"] = metrics
+			}
+		}
+		return methodMap[sub], payload, nil
 	default:
 		return "", nil, fmt.Errorf("unknown feed subcommand %q (want attach|consume|detach|list|status|read|start|stop|restart)", sub)
 	}

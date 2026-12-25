@@ -990,8 +990,16 @@ func (d *Daemon) dispatchSurfaceOp(
 	} else if caller.BotID != "" && firstArgString(params, "bot_id", "botId") == "" {
 		params["bot_id"] = caller.BotID
 	}
-	if caller.SessionID != "" && firstArgString(params, "session_id", "sessionId") == "" {
-		params["session_id"] = caller.SessionID
+	if caller.SessionID != "" {
+		if caller.Preset == controlspec.PresetBot || caller.Preset == controlspec.PresetOrchestrator {
+			if explicit := firstArgString(params, "session_id", "sessionId"); explicit != "" && explicit != caller.SessionID {
+				return nil, capDeniedErr("bot caller cannot access another session's surfaces")
+			}
+			delete(params, "sessionId")
+			params["session_id"] = caller.SessionID
+		} else if firstArgString(params, "session_id", "sessionId") == "" {
+			params["session_id"] = caller.SessionID
+		}
 	}
 	raw, err := json.Marshal(params)
 	if err != nil {

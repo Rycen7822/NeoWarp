@@ -574,7 +574,8 @@ func RenderDocument(props RenderProps) ui.Element {
 		rt.detachMount(mountID)
 	})
 
-	syncTimers := func(policy LivePolicy) {
+	var syncTimers func(policy LivePolicy)
+	syncTimers = func(policy LivePolicy) {
 		if disposed.Load() || c == nil || lastPaused || !rt.hasToolHandler() {
 			stopTimers()
 			return
@@ -619,10 +620,19 @@ func RenderDocument(props RenderProps) ui.Element {
 				if disposed.Load() || lastPaused {
 					return
 				}
+				if rt.isQueryInFlight(id) {
+					return
+				}
+				if entry.epoch != rt.queryEpochOf(id) {
+					syncTimers(lastPolicy)
+					return
+				}
 				if _, ok := rt.EffectiveRefreshSeconds(id, lastPolicy); !ok {
 					return
 				}
-				rt.RefreshQueryAsync(id, postUI)
+				if !rt.refreshQueryAsyncWithDone(id, false, postUI) {
+					syncTimers(lastPolicy)
+				}
 			})
 			timers[id] = entry
 		}
@@ -671,7 +681,7 @@ func RenderDocument(props RenderProps) ui.Element {
 					wasPaused = true
 				} else if wasPaused {
 					wasPaused = false
-					rt.refreshActivePollingAsync(postUI)
+					rt.RefreshActivePollingAsync(postUI)
 					rt.runQueriesIfNeededAsync(postUI)
 					syncTimers(cur.policy)
 				} else {

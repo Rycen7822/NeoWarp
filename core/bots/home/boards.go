@@ -126,6 +126,7 @@ func PinBoard(dataDir string, rec BoardRecord) (BoardRecord, error) {
 		return BoardRecord{}, fmt.Errorf("bots/home: normalize board state: %w", err)
 	}
 
+	replaceFeeds := rec.Feeds != nil
 	rec.Title = strings.TrimSpace(rec.Title)
 	rec.Subtitle = strings.TrimSpace(rec.Subtitle)
 	rec.BotID = strings.TrimSpace(rec.BotID)
@@ -179,7 +180,7 @@ func PinBoard(dataDir string, rec BoardRecord) (BoardRecord, error) {
 		if rec.State == nil {
 			rec.State = existing.State
 		}
-		if rec.Feeds == nil {
+		if !replaceFeeds {
 			rec.Feeds = existing.Feeds
 		}
 		if rec.Order == 0 {

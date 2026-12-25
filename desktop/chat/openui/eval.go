@@ -326,8 +326,8 @@ func (e *evalContext) evalStatement(name string, valuePos bool) any {
 	if st.Kind == StmtQuery {
 		if e.rt != nil {
 			e.rt.mu.RLock()
-			if e.rt.queryLoaded[name] {
-				res := e.rt.queryResults[name]
+			if slot := e.rt.queries[name]; slot != nil && slot.loaded {
+				res := slot.result
 				e.rt.mu.RUnlock()
 				return res
 			}

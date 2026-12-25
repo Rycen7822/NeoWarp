@@ -859,6 +859,8 @@ func (sh *Shell) DeactivateAllOptional(ctx context.Context) error {
 	if sh.boardsSig != nil {
 		sh.boardsSig.Set(nil)
 	}
+	sh.clearFeedLeaseEntries()
+	sh.clearFeedStatesCache()
 	sh.warehouseSyncSeq.Add(1)
 	if sh.warehouseSig != nil {
 		sh.warehouseSig.Set(nil)
@@ -2128,6 +2130,7 @@ func (sh *Shell) renderEmbeddedBoardPane(tokens kit.Tokens) {
 		ToolHandler:  sh.openUIToolHandler(),
 		LivePolicy:   sh.liveUIPolicySignal(),
 		WindowPaused: sh.isWindowPaused(),
+		PostUI:       sh.postUI,
 		OnToggleCollapse: func(boardID string, collapsed bool) {
 			sh.toggleBoardCollapsedAsync(boardID, collapsed)
 		},
@@ -2483,7 +2486,8 @@ func (sh *Shell) refreshBoardsAndWarehouseOnConnect(client *ipc.Client) {
 			sh.postBoardsSnapshotUI(list, boardSeq, deactGen)
 			sh.postUI(func() {
 				if !sh.closed.Load() && sh.boardDockState != nil &&
-					!sh.livestreamSuspended.Load() && sh.surfaceDeactGen.Load() == deactGen {
+					!sh.livestreamSuspended.Load() && sh.surfaceDeactGen.Load() == deactGen &&
+					sh.RightSidebarOpen() && sh.RightPane() == RightBoard {
 					sh.boardDockState.ReacquireVisibleFeedLeases()
 				}
 			})
@@ -2747,6 +2751,7 @@ func (sh *Shell) unpinBoardAsync(boardID string) {
 				sh.boardsSyncSeq.Add(1)
 				sh.boardsSig.Set(next)
 			}
+			sh.pruneFeedLeaseEntriesForBoard(cleanID)
 			sh.clearCanvasBoardLinkUI(cleanID)
 		})
 	}()
