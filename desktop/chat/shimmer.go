@@ -4,6 +4,7 @@ import (
 	"math"
 	"sync"
 
+	"github.com/Rycen7822/NeoWarp/desktop/icons"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/shader"
@@ -522,6 +523,23 @@ func searchLensSize(ct chatTokens) float32 {
 	return stepRowIconSlotSize(ct)
 }
 
+func commandTerminalSize(ct chatTokens) float32 {
+	return stepRowIconSize(ct) + 1
+}
+
+func renderStepToolIcon(iconName string, ct chatTokens, live bool, override s.Color) {
+	switch iconName {
+	case icons.Lightbulb:
+		renderThinkingBrainIcon(thinkingBrainSize(ct), ct, live)
+	case icons.Search:
+		renderSearchLensIcon(searchLensSize(ct), ct, live, override)
+	case icons.Terminal:
+		renderCommandTerminalIcon(commandTerminalSize(ct), ct, live, override)
+	default:
+		icons.Render(iconName, stepRowIconSize(ct))
+	}
+}
+
 func evalLinearKeyframes(phase float64, times, values []float64) float32 {
 	if len(times) == 0 || len(values) == 0 {
 		return 0
@@ -869,7 +887,7 @@ func buildCircularArcPath(cx, cy, r float32, startRad, sweepRad float64) ui.Path
 	return path
 }
 
-func searchLensInk(ct chatTokens, live, hovered bool, override s.Color) s.Color {
+func stepCustomIconInk(ct chatTokens, live, hovered bool, override s.Color) s.Color {
 	if override.A > 0 {
 		return override
 	}
@@ -891,7 +909,7 @@ func renderSearchLensIcon(size float32, ct chatTokens, live bool, override s.Col
 		px := func(x float32) float32 { return ox + x*sc }
 		py := func(y float32) float32 { return oy + y*sc }
 
-		ink := searchLensInk(ct, live, p.Hovered(), override)
+		ink := stepCustomIconInk(ct, live, p.Hovered(), override)
 
 		var outer ui.Path
 		outer.Cap(ui.RoundCap).Join(ui.RoundJoin)
@@ -960,6 +978,166 @@ func renderSearchLensIcon(size float32, ct chatTokens, live bool, override s.Col
 			collar.MoveTo(px(42.2), py(45.8))
 			collar.LineTo(px(45.8), py(42.2))
 			p.StrokePath(&collar, 2.0*sc, ink.Alpha(anim.collarAlpha))
+		}
+	})
+}
+
+const (
+	cmdTerminalCycleMS = 2400.0
+	cmdTerminalFPS     = float32(30)
+)
+
+type cmdTerminalPulseState struct {
+	glowFrom, glowTo float32
+	coreFrom, coreTo float32
+	glowAlpha        float32
+	coreAlpha        float32
+}
+
+type cmdTerminalAnimState struct {
+	prompt          cmdTerminalPulseState
+	cursorX2        float32
+	cursorGlowAlpha float32
+	cursorCoreAlpha float32
+	out1            cmdTerminalPulseState
+	out2            cmdTerminalPulseState
+}
+
+func evalCmdTerminalPulse(
+	elapsedMS, beginMS float64,
+	glowStart, glowDash, coreStart, coreDash float32,
+) cmdTerminalPulseState {
+	phase := loopedPhase(elapsedMS, beginMS, cmdTerminalCycleMS)
+	e := float32(cubicBezierEase(0.4, 0, 0.2, 1, phase))
+	glowOff := glowStart + (-105-glowStart)*e
+	coreOff := coreStart + (-105-coreStart)*e
+	gFrom, gTo := thinkingBrainPulseTrim(glowOff, glowDash)
+	cFrom, cTo := thinkingBrainPulseTrim(coreOff, coreDash)
+	return cmdTerminalPulseState{
+		glowFrom:  gFrom,
+		glowTo:    gTo,
+		coreFrom:  cFrom,
+		coreTo:    cTo,
+		glowAlpha: evalLinearKeyframes(phase, []float64{0, 0.15, 0.75, 1}, []float64{0, 0.34, 0.34, 0}),
+		coreAlpha: evalLinearKeyframes(phase, []float64{0, 0.13, 0.73, 1}, []float64{0, 1, 1, 0}),
+	}
+}
+
+func cmdTerminalStateAt(elapsedMS float64) cmdTerminalAnimState {
+	cursorPhase := loopedPhase(elapsedMS, 320, cmdTerminalCycleMS)
+	return cmdTerminalAnimState{
+		prompt:          evalCmdTerminalPulse(elapsedMS, 0, 48, 44, 36, 32),
+		cursorX2:        evalLinearKeyframes(cursorPhase, []float64{0, 0.35, 1}, []float64{35, 43, 35}),
+		cursorGlowAlpha: evalLinearKeyframes(cursorPhase, []float64{0, 0.18, 0.48, 1}, []float64{0, 0.34, 0, 0}),
+		cursorCoreAlpha: evalLinearKeyframes(cursorPhase, []float64{0, 0.15, 0.45, 1}, []float64{0, 1, 0, 0}),
+		out1:            evalCmdTerminalPulse(elapsedMS, 720, 38, 34, 28, 24),
+		out2:            evalCmdTerminalPulse(elapsedMS, 1050, 40, 36, 30, 26),
+	}
+}
+
+func strokeTrimmedLine(p *ui.Painter, x0, y0, x1, y1, from, to, width float32, col s.Color) {
+	if to <= from+0.001 {
+		return
+	}
+	var path ui.Path
+	path.Cap(ui.RoundCap)
+	path.MoveTo(x0+(x1-x0)*from, y0+(y1-y0)*from)
+	path.LineTo(x0+(x1-x0)*to, y0+(y1-y0)*to)
+	p.StrokePath(&path, width, col)
+}
+
+func renderCommandTerminalIcon(size float32, ct chatTokens, live bool, override s.Color) {
+	ui.Box().Style(s.Size(size), s.NoShrink(true)).Draw(func(p *ui.Painter, r ui.Rect) {
+		side := min(r.W, r.H)
+		if side <= 2 {
+			return
+		}
+		sc := side / 64.0
+		ox := r.X + (r.W-side)/2
+		oy := r.Y + (r.H-side)/2
+		px := func(x float32) float32 { return ox + x*sc }
+		py := func(y float32) float32 { return oy + y*sc }
+
+		ink := stepCustomIconInk(ct, live, p.Hovered(), override)
+
+		var outer ui.Path
+		outer.Cap(ui.RoundCap).Join(ui.RoundJoin)
+		outer.MoveTo(px(12), py(9))
+		outer.LineTo(px(52), py(9))
+		outer.LineTo(px(56), py(13))
+		outer.LineTo(px(56), py(51))
+		outer.LineTo(px(52), py(55))
+		outer.LineTo(px(12), py(55))
+		outer.LineTo(px(8), py(51))
+		outer.LineTo(px(8), py(13))
+		outer.Close()
+		outer.MoveTo(px(17), py(24))
+		outer.LineTo(px(24), py(30))
+		outer.LineTo(px(17), py(36))
+		outer.MoveTo(px(29), py(35))
+		outer.LineTo(px(41), py(35))
+		p.StrokePath(&outer, 2.4*sc, ink.Alpha(0.74))
+
+		var outputs ui.Path
+		outputs.Cap(ui.RoundCap)
+		outputs.MoveTo(px(17), py(44))
+		outputs.LineTo(px(45), py(44))
+		outputs.MoveTo(px(17), py(50))
+		outputs.LineTo(px(36), py(50))
+		p.StrokePath(&outputs, 1.4*sc, ink.Alpha(0.38))
+
+		var bar ui.Path
+		bar.Cap(ui.RoundCap)
+		bar.MoveTo(px(8), py(17))
+		bar.LineTo(px(56), py(17))
+		p.StrokePath(&bar, 1.15*sc, ink.Alpha(0.38))
+
+		for _, cx := range [3]float32{14, 19, 24} {
+			var dot ui.Path
+			dot.Circle(px(cx), py(13), 1.2*sc)
+			p.FillPath(&dot, ink.Alpha(0.38))
+		}
+
+		if !live || p.ReduceMotion() {
+			return
+		}
+		p.AnimationFrameRate(cmdTerminalFPS)
+		anim := cmdTerminalStateAt(float64(p.Now().UnixMilli()))
+
+		strokePrompt := func(from, to, w, alpha float32) {
+			if alpha <= 0.005 || to <= from+0.001 {
+				return
+			}
+			var path ui.Path
+			path.Cap(ui.RoundCap).Join(ui.RoundJoin)
+			path.MoveTo(px(17), py(24))
+			path.LineTo(px(24), py(30))
+			path.LineTo(px(17), py(36))
+			path.Trim(from, to)
+			p.StrokePath(&path, w*sc, ink.Alpha(alpha))
+		}
+		strokePrompt(anim.prompt.glowFrom, anim.prompt.glowTo, 4.8, anim.prompt.glowAlpha)
+		strokePrompt(anim.prompt.coreFrom, anim.prompt.coreTo, 2.2, anim.prompt.coreAlpha)
+
+		if anim.cursorGlowAlpha > 0.005 {
+			strokeTrimmedLine(p, px(29), py(35), px(anim.cursorX2), py(35), 0, 1, 4.8*sc, ink.Alpha(anim.cursorGlowAlpha))
+		}
+		if anim.cursorCoreAlpha > 0.005 {
+			strokeTrimmedLine(p, px(29), py(35), px(anim.cursorX2), py(35), 0, 1, 2.2*sc, ink.Alpha(anim.cursorCoreAlpha))
+		}
+
+		if anim.out1.glowAlpha > 0.005 {
+			strokeTrimmedLine(p, px(17), py(44), px(45), py(44), anim.out1.glowFrom, anim.out1.glowTo, 4.8*sc, ink.Alpha(anim.out1.glowAlpha))
+		}
+		if anim.out1.coreAlpha > 0.005 {
+			strokeTrimmedLine(p, px(17), py(44), px(45), py(44), anim.out1.coreFrom, anim.out1.coreTo, 2.0*sc, ink.Alpha(anim.out1.coreAlpha))
+		}
+
+		if anim.out2.glowAlpha > 0.005 {
+			strokeTrimmedLine(p, px(17), py(50), px(36), py(50), anim.out2.glowFrom, anim.out2.glowTo, 4.8*sc, ink.Alpha(anim.out2.glowAlpha))
+		}
+		if anim.out2.coreAlpha > 0.005 {
+			strokeTrimmedLine(p, px(17), py(50), px(36), py(50), anim.out2.coreFrom, anim.out2.coreTo, 2.0*sc, ink.Alpha(anim.out2.coreAlpha))
 		}
 	})
 }

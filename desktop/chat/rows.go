@@ -1377,8 +1377,8 @@ func renderStepGroupHeaderContent(
 		ct := resolveChatTokens(t, state.FontScale.Get())
 		if ic.live {
 			renderStepIconSlot(ct, func() {
-				if ic.icon == icons.Search {
-					renderSearchLensIcon(searchLensSize(ct), ct, true, s.Color{})
+				if ic.icon == icons.Search || ic.icon == icons.Terminal {
+					renderStepToolIcon(ic.icon, ct, true, s.Color{})
 					return
 				}
 				renderActivityMatrixLoader(activityMatrixSize(ct), ct)
@@ -1387,14 +1387,7 @@ func renderStepGroupHeaderContent(
 		}
 		if ic.icon != "" {
 			renderStepIconSlot(ct, func() {
-				switch ic.icon {
-				case icons.Lightbulb:
-					renderThinkingBrainIcon(thinkingBrainSize(ct), ct, false)
-				case icons.Search:
-					renderSearchLensIcon(searchLensSize(ct), ct, false, s.Color{})
-				default:
-					icons.Render(ic.icon, stepRowIconSize(ct))
-				}
+				renderStepToolIcon(ic.icon, ct, false, s.Color{})
 			})
 		}
 	})
@@ -2962,17 +2955,13 @@ func renderSingleToolBlock(
 			ct := resolveChatTokens(t, state.FontScale.Get())
 			live := h.mutationLive
 			renderStepIconSlot(ct, func() {
-				if h.iconName == icons.Search {
-					var override s.Color
-					if h.status == ToolStatusFailed {
-						override = ct.ErrorInk
-					} else if h.status == ToolStatusInterrupted {
-						override = ct.WarnIcon
-					}
-					renderSearchLensIcon(searchLensSize(ct), ct, live, override)
-					return
+				var override s.Color
+				if h.status == ToolStatusFailed {
+					override = ct.ErrorInk
+				} else if h.status == ToolStatusInterrupted {
+					override = ct.WarnIcon
 				}
-				icons.Render(h.iconName, stepRowIconSize(ct))
+				renderStepToolIcon(h.iconName, ct, live, override)
 			}, s.TextColor(toolBlockIconColor(ct, h.status)))
 			labelRow := ui.Row().Style(
 				s.Align(s.Center),
@@ -3056,9 +3045,11 @@ func renderSingleToolBlock(
 			}
 			row.Children(func() {
 				ui.Text("\u00b7").Style(ct.sansStyle(ct.BodySize, s.Regular), s.TextColor(ct.HintInk), s.NoShrink(true))
-				ui.Box().Style(s.TextColor(iconInk), s.NoShrink(true)).Children(func() {
-					icons.Render(icons.Terminal, 12)
-				})
+				var override s.Color
+				if tr.status == "failed" || tr.status == "timed_out" {
+					override = iconInk
+				}
+				renderCommandTerminalIcon(14, ct, live, override)
 				cmdText := tr.cmd
 				if live {
 					cmdText = strings.TrimSpace(t.T(i18n.KeyChatVerbRunning) + " " + tr.cmd)

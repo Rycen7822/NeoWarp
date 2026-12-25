@@ -536,13 +536,13 @@ func deriveActivityLine(t kit.Tokens, state *SessionState) string {
 	return t.T(i18n.KeyChatWorking)
 }
 
-func isActiveTurnSearching(state *SessionState) bool {
+func activeTurnToolIcon(state *SessionState) string {
 	if state == nil {
-		return false
+		return ""
 	}
 	rows := state.Rows.Get()
 	if len(rows) == 0 {
-		return false
+		return ""
 	}
 	activeTurn := ""
 	if rows[len(rows)-1] != nil {
@@ -560,7 +560,7 @@ func isActiveTurnSearching(state *SessionState) bool {
 			break
 		}
 		if r.Role == RoleReasoning && r.Streaming.Get() {
-			return false
+			return ""
 		}
 		tools := r.Tools.Get()
 		for j := len(tools) - 1; j >= 0; j-- {
@@ -569,15 +569,15 @@ func isActiveTurnSearching(state *SessionState) bool {
 				continue
 			}
 			if isReasoningBlock(tb) {
-				return false
+				return ""
 			}
 			if tr := parseThenRunBlock(tb); tr.active && tr.status == "running" && tr.command != "" {
-				return false
+				return icons.Terminal
 			}
-			return toolBlockIcon(tb) == icons.Search
+			return toolBlockIcon(tb)
 		}
 	}
-	return false
+	return ""
 }
 
 func renderInStreamActivityLine(t kit.Tokens, state *SessionState, activityText ui.Reader[string]) {
@@ -604,8 +604,8 @@ func renderInStreamActivityLine(t kit.Tokens, state *SessionState, activityText 
 	isCompactingPeek := func() bool {
 		return state != nil && state.Compacting != nil && state.Compacting.Peek()
 	}
-	activeSearch := ui.NewMemo(func() bool {
-		return isActiveTurnSearching(state)
+	activeToolIcon := ui.NewMemo(func() string {
+		return activeTurnToolIcon(state)
 	})
 	ui.Show(func() bool { return activityText.Get() != "" }, func() {
 		c := ui.Current()
@@ -685,8 +685,8 @@ func renderInStreamActivityLine(t kit.Tokens, state *SessionState, activityText 
 				renderStepIconSlot(rct, func() {
 					if isCompacting() {
 						renderCompactingLoader(compactingLoaderSize(rct), rct)
-					} else if activeSearch.Get() {
-						renderSearchLensIcon(searchLensSize(rct), rct, true, s.Color{})
+					} else if ic := activeToolIcon.Get(); ic == icons.Search || ic == icons.Terminal {
+						renderStepToolIcon(ic, rct, true, s.Color{})
 					} else {
 						renderActivityMatrixLoader(activityMatrixSize(rct), rct)
 					}

@@ -1959,11 +1959,12 @@ func TestThinkingBrainIconKeyframesAndLiveStaticRendering(t *testing.T) {
 		sct := resolveChatTokens(toks, scale)
 		slot := stepRowIconSlotSize(sct)
 		if stepRowIconSize(sct) > slot || thinkingBrainSize(sct) > slot ||
-			searchLensSize(sct) > slot || activityMatrixSize(sct) > slot ||
-			compactingLoaderSize(sct) > slot {
-			t.Fatalf("scale=%d icon sizes exceed shared slot %v (std=%v brain=%v search=%v matrix=%v compact=%v)",
+			searchLensSize(sct) > slot || commandTerminalSize(sct) > slot ||
+			activityMatrixSize(sct) > slot || compactingLoaderSize(sct) > slot {
+			t.Fatalf("scale=%d icon sizes exceed shared slot %v (std=%v brain=%v search=%v term=%v matrix=%v compact=%v)",
 				scale, slot, stepRowIconSize(sct), thinkingBrainSize(sct),
-				searchLensSize(sct), activityMatrixSize(sct), compactingLoaderSize(sct))
+				searchLensSize(sct), commandTerminalSize(sct),
+				activityMatrixSize(sct), compactingLoaderSize(sct))
 		}
 	}
 
@@ -2114,6 +2115,111 @@ func TestSearchLensIconKeyframesAndLiveStaticRendering(t *testing.T) {
 	doneFrame2 := rowTT.Image()
 	if diffCount(doneFrame1, doneFrame2) != 0 {
 		t.Fatal("expected completed search tool row to remain static")
+	}
+}
+
+func TestCommandTerminalIconKeyframesAndLiveStaticRendering(t *testing.T) {
+	stPrompt := cmdTerminalStateAt(cmdTerminalCycleMS * 0.30)
+	if stPrompt.prompt.coreAlpha < 0.99 || stPrompt.prompt.coreTo <= stPrompt.prompt.coreFrom ||
+		stPrompt.prompt.glowAlpha < 0.30 || stPrompt.prompt.glowTo <= stPrompt.prompt.glowFrom {
+		t.Fatalf("cmdTerminalStateAt(prompt) = %+v, want active prompt pulse", stPrompt.prompt)
+	}
+	stCurPeak := cmdTerminalStateAt(320 + cmdTerminalCycleMS*0.15)
+	if stCurPeak.cursorCoreAlpha < 0.99 || stCurPeak.cursorX2 <= 35 {
+		t.Fatalf("cmdTerminalStateAt(cursor peak) = (%v, %v), want active stretching cursor",
+			stCurPeak.cursorCoreAlpha, stCurPeak.cursorX2)
+	}
+	stCurWide := cmdTerminalStateAt(320 + cmdTerminalCycleMS*0.35)
+	if stCurWide.cursorX2 < 42.9 {
+		t.Fatalf("cmdTerminalStateAt(cursor max) x2 = %v, want 43", stCurWide.cursorX2)
+	}
+	stOut1 := cmdTerminalStateAt(720 + cmdTerminalCycleMS*0.30)
+	if stOut1.out1.coreAlpha < 0.99 || stOut1.out1.coreTo <= stOut1.out1.coreFrom {
+		t.Fatalf("cmdTerminalStateAt(out1) = %+v, want active out1 pulse", stOut1.out1)
+	}
+	stOut2 := cmdTerminalStateAt(1050 + cmdTerminalCycleMS*0.30)
+	if stOut2.out2.coreAlpha < 0.99 || stOut2.out2.coreTo <= stOut2.out2.coreFrom {
+		t.Fatalf("cmdTerminalStateAt(out2) = %+v, want active out2 pulse", stOut2.out2)
+	}
+
+	toks := testChatTokens()
+	ct := resolveChatTokens(toks, DefaultFontScale)
+	liveSig := ui.NewSignal(true)
+	tt := ui.NewTester(func() {
+		ui.Box().Style(s.Background(ct.CanvasBG), s.Padding(4)).Children(func() {
+			ui.Dynamic(func() {
+				renderCommandTerminalIcon(commandTerminalSize(ct), ct, liveSig.Get(), s.Color{})
+			})
+		})
+	}, 48, 48)
+	defer tt.Close()
+
+	diffCount := func(a, b *image.RGBA) int {
+		n := 0
+		for i := 0; i < len(a.Pix) && i < len(b.Pix); i += 4 {
+			if a.Pix[i] != b.Pix[i] || a.Pix[i+1] != b.Pix[i+1] || a.Pix[i+2] != b.Pix[i+2] {
+				n++
+			}
+		}
+		return n
+	}
+
+	tt.Frame()
+	imgA := tt.Image()
+	tt.Advance(500 * time.Millisecond)
+	tt.Frame()
+	imgB := tt.Image()
+	if diffCount(imgA, imgB) == 0 {
+		t.Fatal("expected live command terminal icon pixels to animate across phases")
+	}
+
+	liveSig.Set(false)
+	tt.Frame()
+	staticA := tt.Image()
+	tt.Advance(500 * time.Millisecond)
+	tt.Frame()
+	staticB := tt.Image()
+	if diffCount(staticA, staticB) != 0 {
+		t.Fatal("expected settled command terminal icon pixels to remain static")
+	}
+
+	st := NewSessionState("cmd-live", "Command")
+	st.Busy.Set(true)
+	row := NewMessageRow("m1", "t1", RoleAssistant, "", false)
+	row.Tools.Set([]ToolBlock{
+		{ID: "c1", Kind: "tool", Name: "run_command", Summary: "go test ./...", Command: "go test ./...", Status: ToolStatusRunning},
+	})
+	st.Rows.Set([]*MessageRow{row})
+
+	rowTT := ui.NewTester(func() {
+		ChatView(ChatViewProps{Tokens: toks, State: st})
+	}, 520, 260)
+	defer rowTT.Close()
+	rowTT.Frame()
+	liveFrame1 := rowTT.Image()
+	rowTT.Advance(500 * time.Millisecond)
+	rowTT.Frame()
+	liveFrame2 := rowTT.Image()
+	if diffCount(liveFrame1, liveFrame2) == 0 {
+		t.Fatal("expected running command tool row to animate")
+	}
+
+	row.Tools.Set([]ToolBlock{
+		{ID: "c1", Kind: "tool", Name: "run_command", Summary: "go test ./...", Command: "go test ./...", Output: "ok", Status: ToolStatusDone},
+	})
+	row.Done.Set(true)
+	row.Text.Set("ok")
+	st.Busy.Set(false)
+	st.SettledTurns.Add("t1")
+	rowTT.Frame()
+	rowTT.Advance(500 * time.Millisecond)
+	rowTT.Frame()
+	doneFrame1 := rowTT.Image()
+	rowTT.Advance(500 * time.Millisecond)
+	rowTT.Frame()
+	doneFrame2 := rowTT.Image()
+	if diffCount(doneFrame1, doneFrame2) != 0 {
+		t.Fatal("expected completed command tool row to remain static")
 	}
 }
 
