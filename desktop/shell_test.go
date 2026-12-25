@@ -2539,3 +2539,77 @@ func TestHotUpdateTerminalActivityGuardAndDaemonLazyUpgrade(t *testing.T) {
 			drainCalls.Load(), sh2.ADE().DaemonBinaryHash(), hc2.daemonUpgradePending.Peek())
 	}
 }
+
+func TestShellPaneSwarmAttachAndCleanup(t *testing.T) {
+	sh := &Shell{
+		swarmHintRev: ui.NewSignal[uint64](0),
+	}
+	sh.lifeCtx, sh.lifeCancel = context.WithCancel(context.Background())
+	defer sh.lifeCancel()
+
+	tt := ui.NewTester(func() {
+		sh.uiCtx.Bind(ui.Current())
+	}, 200, 100)
+	tt.Frame()
+
+	root := t.TempDir()
+	sid := "cli-swarm-1"
+	swarmDir := filepath.Join(root, "brain", sid, ".system_generated", "swarm")
+	coordLogDir := filepath.Join(root, "brain", sid, ".system_generated", "logs")
+	workerLogDir := filepath.Join(root, "brain", "cli-worker-1", ".system_generated", "logs")
+	for _, d := range []string{swarmDir, coordLogDir, workerLogDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = os.WriteFile(filepath.Join(swarmDir, "swarm.json"),
+		[]byte(`{"version":1,"backend":"local","swarm_id":"cli-swarm-1","created_at":"2026-12-25T10:00:00Z"}`), 0o600)
+	cliMembersJSON := `{"title":"CLI Swarm","members":{` +
+		`"coordinator":{"conversation_id":"cli-swarm-1","role":"coordinator","phase":"RUNNING","wake_mode":"mentions"},` +
+		`"worker-a":{"conversation_id":"cli-worker-1","role":"worker","phase":"RUNNING","wake_mode":"working","model":"gemini-4-neon-high"}}}`
+	_ = os.WriteFile(filepath.Join(swarmDir, "members.json"), []byte(cliMembersJSON), 0o600)
+	_ = os.WriteFile(filepath.Join(swarmDir, "board.jsonl"),
+		[]byte(`{"seq":1,"agent":"coordinator","text":"@worker-a build","time":"2026-12-25 18:00:01","kind":"brief"}`+"\n"), 0o600)
+	_ = os.WriteFile(filepath.Join(workerLogDir, "transcript.jsonl"),
+		[]byte(`{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","content":"CLI worker reply"}`+"\n"), 0o600)
+
+	trPath := filepath.Join(coordLogDir, "transcript.jsonl")
+	sh.attachPaneSwarmFromTranscript("pane-42", trPath)
+	defer sh.closeAllPaneSwarms()
+
+	st := sh.swarmStateIfExists(paneSwarmKey("pane-42"))
+	if st == nil {
+		t.Fatal("expected pane swarm PanelState to be created")
+	}
+	dl := time.Now().Add(2 * time.Second)
+	for time.Now().Before(dl) {
+		tt.Frame()
+		if st.Snapshot.Peek().HasSwarm {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if snap := st.Snapshot.Peek(); !snap.HasSwarm || snap.Title != "CLI Swarm" {
+		t.Fatalf("unexpected pane swarm snapshot: %+v", snap)
+	}
+
+	st.SelectedWorker.Set("worker-a")
+	sh.fetchPaneSwarmWorkerTranscriptAsync("pane-42", "worker-a")
+	dl = time.Now().Add(2 * time.Second)
+	for time.Now().Before(dl) {
+		tt.Frame()
+		if len(st.WorkerTranscript.Peek().Items) > 0 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	page := st.WorkerTranscript.Peek()
+	if page.WorkerName != "worker-a" || len(page.Items) != 1 || page.Items[0].Text != "CLI worker reply" {
+		t.Fatalf("unexpected pane worker transcript: %+v", page)
+	}
+
+	sh.stopPaneSwarm("pane-42")
+	if sh.swarmStateIfExists(paneSwarmKey("pane-42")) != nil {
+		t.Fatal("expected pane swarm state removed after stopPaneSwarm")
+	}
+}

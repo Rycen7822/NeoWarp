@@ -188,6 +188,9 @@ type Shell struct {
 	swarmStates              map[string]*swarmui.PanelState
 	swarmWatched             map[string]bool
 	swarmWorkerGen           map[string]uint64
+	swarmAutoOpened          map[string]bool
+	paneSwarmWatchers        map[string]*paneSwarmEntry
+	swarmHintRev             *ui.Signal[uint64]
 	feedStatesSig            *ui.Signal[map[string]string]
 	feedStatesMu             sync.Mutex
 	feedStatesCache          map[string]string
@@ -390,6 +393,7 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 		rightBoardExpandPrompt:   ui.NewSignal(false),
 		boardDockState:           boards.NewDockState(),
 		boardsSig:                ui.NewSignalFunc[[]bothome.BoardRecord](nil, nil),
+		swarmHintRev:             ui.NewSignal[uint64](0),
 		incomingSwap:             cfg.incomingSwap,
 		feedStatesSig:            ui.NewSignalFunc[map[string]string](nil, nil),
 		feedStatesCache:          make(map[string]string),
@@ -487,15 +491,17 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 		OnCopyPath: func(path string) {
 			sh.copyToClipboard(path)
 		},
-		OnCommandSubmitted: func(_, cmd, cwd string) {
+		OnCommandSubmitted: func(paneID, cmd, cwd string) {
 			if sh.wb != nil && sh.wb.toolbeltState != nil {
 				sh.wb.toolbeltState.DetectCommand(cmd, domain.ShellKind(""), domain.Host{}, cwd)
 			}
+			sh.onTerminalCommandSubmitted(paneID, cmd, cwd)
 		},
 		OnCommandFinished: func(paneID string) {
 			if sh.wb != nil && sh.wb.toolbeltState != nil && sh.wb.toolbeltState.IsAgentActive() {
 				sh.wb.toolbeltState.Deactivate()
 			}
+			sh.onTerminalCommandFinished(paneID)
 			if sh.wb != nil && sh.usesLiveLocalWorkspace() && sh.workspace != nil {
 				cwd := strings.TrimSpace(sh.workspace.ActivePaneCWD())
 				spec, _ := sh.workspace.ActivePaneLaunchSpec()
@@ -1013,6 +1019,7 @@ func (sh *Shell) Close() error {
 			sh.saveLayoutSnapshot(context.Background())
 		}
 		sh.clearAllTerminalChatCovers()
+		sh.closeAllPaneSwarms()
 		sh.sessionCanvasMu.Lock()
 		clear(sh.sessionCanvas)
 		sh.sessionCanvasMu.Unlock()
@@ -1531,6 +1538,7 @@ func (sh *Shell) closeTerminalPane(paneID string, focusTerminal bool) error {
 	if err := sh.workspace.ClosePane(paneID); err != nil {
 		return err
 	}
+	sh.stopPaneSwarm(paneID)
 	sh.syncActiveTabMetadata()
 	sh.bumpTabs()
 	if focusTerminal {

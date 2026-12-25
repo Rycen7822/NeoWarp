@@ -2810,3 +2810,113 @@ func TestChatSwarmRPCGetWatchTranscriptAndDisconnectCleanup(t *testing.T) {
 	}
 	t.Fatal("expected swarm watcher to be released after IPC client disconnect")
 }
+
+func TestChatSwarmPendingWatchPromotesOnProviderBindAndToolObserved(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	dataDir := t.TempDir()
+	geminiDir := filepath.Join(t.TempDir(), "gemini-home")
+	appDataRoot := filepath.Join(geminiDir, "antigravity-cli")
+	provSID := "agy-swarm-late-bind"
+	swarmDir := filepath.Join(appDataRoot, "brain", provSID, ".system_generated", "swarm")
+	if err := os.MkdirAll(swarmDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(swarmDir, "swarm.json"),
+		[]byte(`{"version":1,"backend":"local","swarm_id":"agy-swarm-late-bind","created_at":"2026-12-25T10:00:00Z"}`), 0o600)
+	lateMembersJSON := `{"title":"Late Bind Swarm","members":{` +
+		`"coordinator":{"conversation_id":"agy-swarm-late-bind","role":"coordinator","phase":"RUNNING","wake_mode":"mentions"},` +
+		`"w1":{"conversation_id":"w1-conv","role":"worker","phase":"RUNNING","wake_mode":"working"}}}`
+	_ = os.WriteFile(filepath.Join(swarmDir, "members.json"), []byte(lateMembersJSON), 0o600)
+	_ = os.WriteFile(filepath.Join(swarmDir, "board.jsonl"),
+		[]byte(`{"seq":1,"agent":"coordinator","text":"@w1 start","time":"2026-12-25 18:00:01","kind":"brief"}`+"\n"), 0o600)
+
+	d, err := newDaemonWithOptions(
+		ctx,
+		Config{Stdio: true, DataDir: dataDir, IdleTimeout: 0},
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+		cancel,
+		daemonOptions{EnableLiveAdapters: false},
+	)
+	if err != nil {
+		t.Fatalf("newDaemonWithOptions: %v", err)
+	}
+	defer d.Close()
+
+	evCh := make(chan swarm.Snapshot, 8)
+	cli := attachTestIPCClient(t, ctx, d, func(method string, params json.RawMessage) {
+		if method != rpcv1.MethodEventNotify {
+			return
+		}
+		var env ipc.EventEnvelope
+		if json.Unmarshal(params, &env) != nil || env.Topic != "swarm" {
+			return
+		}
+		var body struct {
+			SessionID string         `json:"session_id"`
+			Snapshot  swarm.Snapshot `json:"snapshot"`
+		}
+		if json.Unmarshal(env.Payload, &body) == nil && body.Snapshot.HasSwarm {
+			select {
+			case evCh <- body.Snapshot:
+			default:
+			}
+		}
+	})
+	if err := cli.Call(ctx, rpcv1.MethodEventSubscribe, map[string]any{"topic": "swarm"}, nil); err != nil {
+		t.Fatalf("event.subscribe swarm: %v", err)
+	}
+
+	var created struct {
+		Session chatjournal.Session `json:"session"`
+	}
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionCreate, map[string]any{
+		"id":            "chat-swarm-late",
+		"workspace_dir": dataDir,
+		"provider_kind": "antigravity",
+		"account_home":  geminiDir,
+	}, &created); err != nil {
+		t.Fatalf("chat.session.create: %v", err)
+	}
+	sessID := created.Session.ID
+
+	var early swarm.Snapshot
+	if err := cli.Call(ctx, rpcv1.MethodChatSwarmWatch, map[string]any{"session_id": sessID}, &early); err != nil {
+		t.Fatalf("early chat.swarm.watch: %v", err)
+	}
+	if early.HasSwarm {
+		t.Fatalf("expected early watch before provider_session_id to return HasSwarm=false")
+	}
+
+	db, err := d.ensureDB(ctx)
+	if err != nil {
+		t.Fatalf("ensureDB: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE chat_sessions SET provider_session_id = ? WHERE id = ?`, provSID, sessID); err != nil {
+		t.Fatalf("bind provider_session_id: %v", err)
+	}
+	d.onProviderSessionBound(sessID)
+
+	select {
+	case snap := <-evCh:
+		if !snap.HasSwarm || snap.Title != "Late Bind Swarm" {
+			t.Fatalf("unexpected promoted snapshot: %+v", snap)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for promoted swarm event after provider_session_id bind")
+	}
+
+	_ = cli.Close()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		d.swarmMu.Lock()
+		nW := len(d.swarmWatchers)
+		nP := len(d.pendingSwarmConns)
+		d.swarmMu.Unlock()
+		if nW == 0 && nP == 0 {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("expected watchers and pending watches to be empty after disconnect")
+}

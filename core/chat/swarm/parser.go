@@ -63,6 +63,9 @@ func ResolveAppDataRoots(geminiDir, appDataDir, userHome string) []string {
 	a := strings.TrimSpace(appDataDir)
 	if a != "" && filepath.IsAbs(a) {
 		add(a)
+		if g == "" && strings.TrimSpace(userHome) == "" {
+			return roots
+		}
 	}
 	if g != "" {
 		if a != "" && !filepath.IsAbs(a) {
@@ -91,25 +94,19 @@ func ResolveAppDataRoots(geminiDir, appDataDir, userHome string) []string {
 	return roots
 }
 
-// ResolveSwarmDir locates a session's read-only .system_generated/swarm
-// directory while enforcing path containment and WSL stopped-distro guards.
-func ResolveSwarmDir(ctx context.Context, opts ResolveOptions) (swarmDir, appDataRoot string, ok bool, err error) {
-	sid := strings.TrimSpace(opts.ProviderSessionID)
-	if !isSafeIDSegment(sid) {
-		return "", "", false, nil
-	}
+func resolveCandidateAppDataRoots(ctx context.Context, opts ResolveOptions) []string {
 	var candidates []string
 	if distro := strings.TrimSpace(opts.WSLDistro); distro != "" {
 		if opts.WSLChecker == nil {
-			return "", "", false, nil
+			return nil
 		}
 		running, rerr := opts.WSLChecker.IsDistroRunning(ctx, distro)
 		if rerr != nil || !running {
-			return "", "", false, nil
+			return nil
 		}
 		wslHome := strings.TrimSpace(opts.WSLHome)
 		if wslHome == "" {
-			return "", "", false, nil
+			return nil
 		}
 		prefix := `\\wsl.localhost\` + distro
 		toUNC := func(posix string) string {
@@ -126,9 +123,19 @@ func ResolveSwarmDir(ctx context.Context, opts ResolveOptions) (swarmDir, appDat
 			toUNC(strings.TrimRight(wslHome, "/")+"/.gemini/antigravity-cli"),
 			toUNC(strings.TrimRight(wslHome, "/")+"/.gemini/antigravity"),
 		)
-	} else {
-		candidates = ResolveAppDataRoots(opts.AccountHome, opts.AppDataDir, opts.UserHome)
+		return candidates
 	}
+	return ResolveAppDataRoots(opts.AccountHome, opts.AppDataDir, opts.UserHome)
+}
+
+// ResolveSwarmDir locates a session's read-only .system_generated/swarm
+// directory while enforcing path containment and WSL stopped-distro guards.
+func ResolveSwarmDir(ctx context.Context, opts ResolveOptions) (swarmDir, appDataRoot string, ok bool, err error) {
+	sid := strings.TrimSpace(opts.ProviderSessionID)
+	if !isSafeIDSegment(sid) {
+		return "", "", false, nil
+	}
+	candidates := resolveCandidateAppDataRoots(ctx, opts)
 
 	for _, root := range candidates {
 		brainRoot := filepath.Clean(filepath.Join(root, "brain"))

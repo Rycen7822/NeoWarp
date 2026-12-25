@@ -1158,6 +1158,9 @@ func (s *Service) updateProviderSessionID(ctx context.Context, sessionID, pid st
 		 WHERE id = ? AND closed_at IS NULL AND claim_status != 'closed'`,
 		pid, chatjournal.FormatTime(time.Now().UTC()), sessionID,
 	)
+	if strings.TrimSpace(pid) != "" && s.opts.OnProviderSessionBound != nil {
+		go s.opts.OnProviderSessionBound(sessionID, strings.TrimSpace(pid))
+	}
 }
 
 func (s *Service) currentLivePermissionMode(
@@ -2180,8 +2183,20 @@ func (s *Service) handleLiveNoticeEvent(
 	}}, running)
 }
 
+func isSwarmToolName(name string) bool {
+	low := strings.ToLower(strings.TrimSpace(name))
+	if low == "" {
+		return false
+	}
+	switch low {
+	case "swarm", "post_message", "read_board", "swarm_wait":
+		return true
+	}
+	return strings.Contains(low, "swarm")
+}
+
 func (s *Service) handleLiveToolEvent(ctx context.Context, sessionID string, turn *liveTurnState, ev adapters.SessionEvent) {
-	if strings.EqualFold(strings.TrimSpace(ev.ToolName), "swarm") && s.opts.OnSwarmToolObserved != nil {
+	if isSwarmToolName(ev.ToolName) && s.opts.OnSwarmToolObserved != nil {
 		go s.opts.OnSwarmToolObserved(sessionID)
 	}
 	itemID := strings.TrimSpace(ev.ItemID)

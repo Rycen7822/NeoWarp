@@ -184,6 +184,7 @@ func (sh *Shell) ActivateChatTab(tabID string) bool {
 		sh.syncBotHomeSelectionOnChatFocus(botID)
 	}
 	sh.syncBotHomeOpenIndicators()
+	sh.ensureSwarmWatchIfAntigravity(entry.SessionID)
 	sh.bumpTabs()
 	return true
 }

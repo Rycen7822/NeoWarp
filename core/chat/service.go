@@ -49,19 +49,20 @@ type ModelProbeOverrides struct {
 }
 
 type ServiceOptions struct {
-	DB                   *sql.DB
-	AttachmentsDir       string
-	RepoRoot             string
-	EnableLiveAdapters   bool
-	AdapterFactory       func(providerKind string) (adapters.Adapter, error)
-	CatalogProbe         catalog.Probe
-	RevertProvider       func(ctx context.Context, rec checkpoints.RewindRecord) (checkpoints.RewindProviderOutcome, error)
-	ResolveSessionLaunch func(ctx context.Context, sess chatjournal.Session, providerKind string) SessionLaunchOverrides
-	ResolveModelProbe    func(ctx context.Context, req ListModelsRequest) ModelProbeOverrides
-	ResolveMCPServers    func(ctx context.Context, sess chatjournal.Session, provider string) []adapters.MCPServerSpec
-	OnSessionClosed      func(sessionID string)
-	OnSwarmToolObserved  func(sessionID string)
-	EmitWireEvent        func(sessionID string, event chatjournal.WireEvent)
+	DB                     *sql.DB
+	AttachmentsDir         string
+	RepoRoot               string
+	EnableLiveAdapters     bool
+	AdapterFactory         func(providerKind string) (adapters.Adapter, error)
+	CatalogProbe           catalog.Probe
+	RevertProvider         func(ctx context.Context, rec checkpoints.RewindRecord) (checkpoints.RewindProviderOutcome, error)
+	ResolveSessionLaunch   func(ctx context.Context, sess chatjournal.Session, providerKind string) SessionLaunchOverrides
+	ResolveModelProbe      func(ctx context.Context, req ListModelsRequest) ModelProbeOverrides
+	ResolveMCPServers      func(ctx context.Context, sess chatjournal.Session, provider string) []adapters.MCPServerSpec
+	OnSessionClosed        func(sessionID string)
+	OnSwarmToolObserved    func(sessionID string)
+	OnProviderSessionBound func(sessionID, providerSessionID string)
+	EmitWireEvent          func(sessionID string, event chatjournal.WireEvent)
 }
 
 // Service owns headless chat session state, streaming coalescers, attachment

@@ -185,6 +185,9 @@ func (c *paneTermBackController) AttachTranscript(ctx context.Context, transcrip
 		c.active.Store(false)
 		return err
 	}
+	if resolvedAgent == "antigravity" && c.sh != nil {
+		c.sh.attachPaneSwarmFromTranscript(c.paneID, cleanPath)
+	}
 	return nil
 }
 

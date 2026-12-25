@@ -84,6 +84,9 @@ func (d *Daemon) ensureChatService(ctx context.Context) (*chat.Service, error) {
 		OnSwarmToolObserved: func(sessionID string) {
 			d.onSwarmToolObserved(sessionID)
 		},
+		OnProviderSessionBound: func(sessionID, _ string) {
+			d.onProviderSessionBound(sessionID)
+		},
 	})
 	if err != nil {
 		return nil, err

@@ -2063,7 +2063,7 @@ func (sh *Shell) renderRightSidebar(tokens kit.Tokens, hostSize ui.Reader[ui.Siz
 					).Children(func() {
 						sh.rightPaneSegTab(tokens, "Right Sidebar Diff", sh.T(i18n.KeyShellRightTabDiff), icons.GitDiff, RightDiff)
 						sh.rightPaneSegTab(tokens, "Right Sidebar Board", sh.T(i18n.KeyShellRightTabBoard), icons.Pin, RightBoard)
-						sh.rightPaneSegTab(tokens, "Right Sidebar Subagent", sh.T(i18n.KeyShellRightTabSubagent), icons.Agent, RightSubagent)
+						sh.rightSubagentOrSwarmTab(tokens)
 					})
 					ui.Spacer()
 					kit.CloseButton(tokens, "Close right sidebar", kit.IconButtonStandard, func() {
@@ -2163,6 +2163,43 @@ func (sh *Shell) renderEmbeddedBoardPane(tokens kit.Tokens) {
 	})
 }
 
+func (sh *Shell) rightSubagentOrSwarmTab(tokens kit.Tokens) {
+	ui.Dynamic(func() {
+		if sh.activeChatTab != nil {
+			_ = sh.activeChatTab.Get()
+		}
+		if sh.activeTabRev != nil {
+			_ = sh.activeTabRev.Get()
+		}
+		if sh.swarmHintRev != nil {
+			_ = sh.swarmHintRev.Get()
+		}
+		var st *swarmui.PanelState
+		ui.Untrack(func() struct{} {
+			sess, paneID := sh.activeSwarmContext()
+			if sess != nil {
+				st = sh.swarmStateIfExists(sess.SessionID)
+			} else if paneID != "" {
+				st = sh.swarmStateIfExists(paneSwarmKey(paneID))
+			}
+			return struct{}{}
+		})
+		title := sh.T(i18n.KeyShellRightTabSubagent)
+		a11y := "Right Sidebar Subagent"
+		if st != nil {
+			snap := st.Snapshot.Get()
+			if snap.HasSwarm {
+				title = sh.T(i18n.KeyChatSwarmTitle)
+				if snap.ActiveCount > 0 {
+					title = fmt.Sprintf("%s %d", title, snap.ActiveCount)
+				}
+				a11y = "Right Sidebar Swarm"
+			}
+		}
+		sh.rightPaneSegTab(tokens, a11y, title, icons.Agent, RightSubagent)
+	})
+}
+
 func (sh *Shell) renderSubagentSidebarPane(tokens kit.Tokens) {
 	ui.Dynamic(func() {
 		tabID := ""
@@ -2201,6 +2238,28 @@ func (sh *Shell) renderSubagentSidebarPane(tokens kit.Tokens) {
 					})
 				})
 				return struct{}{}
+			}
+			if sh.workspace != nil {
+				if paneID := strings.TrimSpace(sh.workspace.ActivePaneID()); paneID != "" {
+					sh.ensurePaneSwarmDiscoveryAsync(paneID)
+					st := sh.swarmStateFor(paneSwarmKey(paneID))
+					ui.Dynamic(func() {
+						if st != nil && st.Snapshot.Get().HasSwarm {
+							swarmui.RenderPanel(swarmui.PanelProps{
+								Tokens:  tokens,
+								State:   st,
+								Actions: sh.paneSwarmPanelActions(paneID),
+							})
+							return
+						}
+						chatui.RenderSubagentPanel(chatui.SubagentPanelProps{
+							Tokens:  tokens,
+							State:   nil,
+							Actions: actions,
+						})
+					})
+					return struct{}{}
+				}
 			}
 			chatui.RenderSubagentPanel(chatui.SubagentPanelProps{
 				Tokens:  tokens,

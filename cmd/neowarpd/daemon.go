@@ -145,6 +145,7 @@ type Daemon struct {
 	connChatSubs      map[*ipc.Conn]map[string]func()
 	swarmMu           sync.Mutex
 	swarmWatchers     map[string]*swarmWatchEntry
+	pendingSwarmConns map[string]map[*ipc.Conn]struct{}
 	connSwarmWatches  map[*ipc.Conn]map[string]struct{}
 	botsSuspended     atomic.Bool
 	keepAlive         atomic.Bool

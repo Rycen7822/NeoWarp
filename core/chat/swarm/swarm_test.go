@@ -317,3 +317,64 @@ func TestWatcherDetectsAppendAndStopsCleanly(t *testing.T) {
 		}
 	}
 }
+
+func TestExtractSwarmRefAndWorkspaceDiscovery(t *testing.T) {
+	root, sid := writeSwarmFixture(t, true)
+	trPath := filepath.Join(root, "brain", sid, ".system_generated", "logs", "transcript.jsonl")
+	gotRoot, gotSID, ok := ExtractSwarmRefFromTranscriptPath(trPath)
+	if !ok || gotRoot != root || gotSID != sid {
+		t.Fatalf("ExtractSwarmRef = (%q, %q, %v), want (%q, %q, true)", gotRoot, gotSID, ok, root, sid)
+	}
+	if _, _, bad := ExtractSwarmRefFromTranscriptPath(filepath.Join(root, "brain", "..", ".system_generated", "logs", "transcript.jsonl")); bad {
+		t.Fatal("expected traversal transcript path to be rejected")
+	}
+
+	gotRoot, gotSID, ok = DiscoverActiveSwarmForWorkspace(context.Background(), WorkspaceDiscoverOptions{
+		WorkspaceDir: `D:\work\8eda`,
+		AppDataDir:   root,
+	})
+	if !ok || gotRoot != root || gotSID != sid {
+		t.Fatalf("DiscoverActiveSwarmForWorkspace matched = (%q, %q, %v), want (%q, %q, true)", gotRoot, gotSID, ok, root, sid)
+	}
+
+	if _, _, ok := DiscoverActiveSwarmForWorkspace(context.Background(), WorkspaceDiscoverOptions{
+		WorkspaceDir: `D:\other\project`,
+		AppDataDir:   root,
+	}); ok {
+		t.Fatal("expected unmatched workspace without fallback to return false")
+	}
+
+	gotRoot, gotSID, ok = DiscoverActiveSwarmForWorkspace(context.Background(), WorkspaceDiscoverOptions{
+		WorkspaceDir:      `D:\other\project`,
+		AppDataDir:        root,
+		AllowFallbackLive: true,
+	})
+	if !ok || gotRoot != root || gotSID != sid {
+		t.Fatalf("DiscoverActiveSwarmForWorkspace fallback live = (%q, %q, %v), want match", gotRoot, gotSID, ok)
+	}
+
+	if _, _, ok := DiscoverActiveSwarmForWorkspace(context.Background(), WorkspaceDiscoverOptions{
+		WorkspaceDir: "/home/u/repo",
+		WSLDistro:    "Ubuntu",
+		WSLHome:      "/home/u",
+		WSLChecker:   fakeWSLChecker{running: false},
+	}); ok {
+		t.Fatal("expected stopped WSL distro to never probe discovery")
+	}
+
+	for _, tc := range []struct {
+		cmd  string
+		want bool
+	}{
+		{"agy", true},
+		{"GEMINI_DIR=/tmp/g agy --model foo", true},
+		{"C:\\tools\\agy.exe /swarm", true},
+		{"wsl -d Ubuntu agy", true},
+		{"git status", false},
+		{"echo strategy", false},
+	} {
+		if got := IsAgyCLICommand(tc.cmd); got != tc.want {
+			t.Errorf("IsAgyCLICommand(%q) = %v, want %v", tc.cmd, got, tc.want)
+		}
+	}
+}
