@@ -48,10 +48,25 @@ func BuildHiveGraph(snap Snapshot, maxSeq int) HiveGraph {
 	if maxSeq <= 0 || maxSeq > totalSeq {
 		maxSeq = totalSeq
 	}
+	isLiveHead := maxSeq >= totalSeq
+
+	seenAtSeq := make(map[string]bool)
+	doneAtSeq := make(map[string]bool)
 	var lastPost Post
+	var recentPosts []Post
 	for _, p := range snap.Posts {
-		if p.Seq <= maxSeq {
-			lastPost = p
+		if p.Seq > maxSeq {
+			break
+		}
+		lastPost = p
+		recentPosts = append(recentPosts, p)
+		seenAtSeq[p.Agent] = true
+		for _, r := range p.Recipients {
+			seenAtSeq[r] = true
+		}
+		low := strings.ToLower(p.Text)
+		if strings.Contains(low, "[landed]") || strings.Contains(low, "[done]") {
+			doneAtSeq[p.Agent] = true
 		}
 	}
 
@@ -61,41 +76,39 @@ func BuildHiveGraph(snap Snapshot, maxSeq int) HiveGraph {
 	}
 
 	memberCell := map[string]string{"coordinator": "coordinator"}
-	var coordProgress float32
-	if snap.TasksTotal > 0 {
-		coordProgress = float32(snap.TasksDone) / float32(snap.TasksTotal)
-	}
-	cells := []HiveCell{{
-		ID:            "coordinator",
-		Title:         "Coordinator",
-		IsCoordinator: true,
-		Done:          snap.TasksDone,
-		Total:         snap.TasksTotal,
-		Progress:      coordProgress,
-		JustSent:      lastPost.Seq > 0 && strings.EqualFold(lastPost.Agent, "coordinator"),
-	}}
-
 	const maxVisibleDots = 5
+	var threadCells []HiveCell
+	totalDone, totalTasks := 0, 0
 	for _, th := range snap.Threads {
-		var prog float32
-		if th.Total > 0 {
-			prog = float32(th.Done) / float32(th.Total)
-		}
 		cell := HiveCell{
-			ID:       th.ID,
-			Title:    th.Title,
-			IsOther:  th.IsOther,
-			Done:     th.Done,
-			Total:    th.Total,
-			Progress: prog,
+			ID:      th.ID,
+			Title:   th.Title,
+			IsOther: th.IsOther,
 		}
+		cellDone, cellTotal := 0, 0
 		for _, t := range th.Tasks {
+			if !isLiveHead && len(seenAtSeq) > 0 && !seenAtSeq[t.Member] {
+				continue
+			}
+			cellTotal++
 			memberCell[t.Member] = th.ID
 			grp := GroupActive
 			if m, ok := memberByName[t.Member]; ok {
 				grp = m.Group
 			} else if t.Status == "done" {
 				grp = GroupRetired
+			}
+			taskDone := t.Status == "done"
+			if !isLiveHead {
+				taskDone = doneAtSeq[t.Member]
+				if taskDone {
+					grp = GroupRetired
+				} else if grp == GroupRetired {
+					grp = GroupActive
+				}
+			}
+			if taskDone {
+				cellDone++
 			}
 			justAct := lastPost.Seq > 0 && strings.EqualFold(lastPost.Agent, t.Member)
 			if justAct {
@@ -111,37 +124,123 @@ func BuildHiveGraph(snap Snapshot, maxSeq int) HiveGraph {
 				cell.OverflowCount++
 			}
 		}
-		cells = append(cells, cell)
+		if cellTotal == 0 {
+			continue
+		}
+		if isLiveHead {
+			cell.Done = th.Done
+			cell.Total = th.Total
+		} else {
+			cell.Done = cellDone
+			cell.Total = cellTotal
+		}
+		if cell.Total > 0 {
+			cell.Progress = float32(cell.Done) / float32(cell.Total)
+		}
+		totalDone += cell.Done
+		totalTasks += cell.Total
+		threadCells = append(threadCells, cell)
+	}
+
+	coordDone, coordTotal := totalDone, totalTasks
+	if isLiveHead && snap.TasksTotal > 0 {
+		coordDone = snap.TasksDone
+		coordTotal = snap.TasksTotal
+	}
+	var coordProgress float32
+	if coordTotal > 0 {
+		coordProgress = float32(coordDone) / float32(coordTotal)
+	}
+	cells := make([]HiveCell, 0, 1+len(threadCells))
+	cells = append(cells, HiveCell{
+		ID:            "coordinator",
+		Title:         "Coordinator",
+		IsCoordinator: true,
+		Done:          coordDone,
+		Total:         coordTotal,
+		Progress:      coordProgress,
+		JustSent:      lastPost.Seq > 0 && strings.EqualFold(lastPost.Agent, "coordinator"),
+	})
+	cells = append(cells, threadCells...)
+
+	var messageEdges []HiveMessageEdge
+	if lastPost.Seq > 0 {
+		seenMsg := make(map[string]bool)
+		addMsgEdge := func(p Post) {
+			fc := memberCell[p.Agent]
+			if fc == "" {
+				return
+			}
+			for _, target := range p.Recipients {
+				tc := memberCell[target]
+				if tc == "" || fc == tc {
+					continue
+				}
+				key := p.Agent + "->" + target
+				if seenMsg[key] {
+					continue
+				}
+				seenMsg[key] = true
+				messageEdges = append(messageEdges, HiveMessageEdge{
+					FromCellID: fc,
+					ToCellID:   tc,
+					FromMember: p.Agent,
+					ToMember:   target,
+				})
+			}
+		}
+		addMsgEdge(lastPost)
+		for i := len(recentPosts) - 2; i >= 0 && len(messageEdges) < 4; i-- {
+			prev := recentPosts[i]
+			if prev.Agent != lastPost.Agent {
+				break
+			}
+			if lastPost.UnixSec > 0 && prev.UnixSec > 0 && lastPost.UnixSec-prev.UnixSec > 10 {
+				break
+			}
+			addMsgEdge(prev)
+		}
 	}
 
 	var waitEdges []HiveWaitEdge
-	if lastPost.Seq > 0 {
-		fromCell := memberCell[lastPost.Agent]
-		seenPair := make(map[string]bool)
-		for _, target := range lastPost.Recipients {
-			toCell := memberCell[target]
-			if fromCell == "" || toCell == "" || fromCell == toCell {
+	seenWait := make(map[string]bool)
+	for _, m := range snap.Members {
+		if !m.InReview {
+			continue
+		}
+		fc := memberCell[m.Name]
+		if fc == "" {
+			continue
+		}
+		for i := len(recentPosts) - 1; i >= 0; i-- {
+			p := recentPosts[i]
+			if p.Agent != m.Name || len(p.Recipients) == 0 {
 				continue
 			}
-			key := fromCell + "->" + toCell
-			if seenPair[key] {
-				continue
+			target := p.Recipients[0]
+			tc := memberCell[target]
+			if tc != "" && tc != fc {
+				key := fc + "->" + tc
+				if !seenWait[key] {
+					seenWait[key] = true
+					waitEdges = append(waitEdges, HiveWaitEdge{
+						FromCellID: fc,
+						ToCellID:   tc,
+						FromMember: m.Name,
+						ToMember:   target,
+					})
+				}
 			}
-			seenPair[key] = true
-			waitEdges = append(waitEdges, HiveWaitEdge{
-				FromCellID: fromCell,
-				ToCellID:   toCell,
-				FromMember: lastPost.Agent,
-				ToMember:   target,
-			})
+			break
 		}
 	}
 
 	return HiveGraph{
-		Seq:       maxSeq,
-		TotalSeq:  totalSeq,
-		Cells:     cells,
-		WaitEdges: waitEdges,
+		Seq:          maxSeq,
+		TotalSeq:     totalSeq,
+		Cells:        cells,
+		MessageEdges: messageEdges,
+		WaitEdges:    waitEdges,
 	}
 }
 

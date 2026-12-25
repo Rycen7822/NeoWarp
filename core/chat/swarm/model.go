@@ -131,6 +131,13 @@ type HiveCell struct {
 	OverflowCount int             `json:"overflow_count,omitempty"`
 }
 
+type HiveMessageEdge struct {
+	FromCellID string `json:"from_cell_id"`
+	ToCellID   string `json:"to_cell_id"`
+	FromMember string `json:"from_member"`
+	ToMember   string `json:"to_member"`
+}
+
 type HiveWaitEdge struct {
 	FromCellID string `json:"from_cell_id"`
 	ToCellID   string `json:"to_cell_id"`
@@ -139,10 +146,11 @@ type HiveWaitEdge struct {
 }
 
 type HiveGraph struct {
-	Seq       int            `json:"seq"`
-	TotalSeq  int            `json:"total_seq"`
-	Cells     []HiveCell     `json:"cells"`
-	WaitEdges []HiveWaitEdge `json:"wait_edges,omitempty"`
+	Seq          int               `json:"seq"`
+	TotalSeq     int               `json:"total_seq"`
+	Cells        []HiveCell        `json:"cells"`
+	MessageEdges []HiveMessageEdge `json:"message_edges,omitempty"`
+	WaitEdges    []HiveWaitEdge    `json:"wait_edges,omitempty"`
 }
 
 type MentionNode struct {

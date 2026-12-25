@@ -165,9 +165,9 @@ func renderRetiredSection(t kit.Tokens, st *PanelState, retired []swarmcore.Memb
 		ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
 			ui.Dynamic(func() {
 				if st.RetiredExpanded.Get() {
-					icons.Render(icons.ChevronDown, 12)
+					icons.Render(icons.ChevronUp, 12)
 				} else {
-					icons.Render(icons.ChevronRight, 12)
+					icons.Render(icons.ChevronDown, 12)
 				}
 			})
 		})

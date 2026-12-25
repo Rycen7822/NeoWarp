@@ -377,7 +377,7 @@ func buildMembers(
 		if ri != rj {
 			return ri < rj
 		}
-		if out[i].Group == GroupRetired && out[i].LastPostSeq != out[j].LastPostSeq {
+		if (out[i].Group == GroupStandingBy || out[i].Group == GroupRetired) && out[i].LastPostSeq != out[j].LastPostSeq {
 			return out[i].LastPostSeq > out[j].LastPostSeq
 		}
 		return out[i].Name < out[j].Name

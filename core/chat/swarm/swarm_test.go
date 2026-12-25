@@ -186,11 +186,19 @@ func TestGraphHiveAndMentionsReplay(t *testing.T) {
 	}
 
 	hive := BuildHiveGraph(snap, 3)
-	if hive.Seq != 3 || len(hive.Cells) != 3 {
-		t.Fatalf("unexpected hive graph: %+v", hive)
+	if hive.Seq != 3 || len(hive.Cells) != 2 {
+		t.Fatalf("unexpected hive graph at seq=3: %+v", hive)
 	}
 	if !hive.Cells[1].JustSent {
 		t.Fatalf("expected Wave 3 cell JustSent at seq=3, got %+v", hive.Cells[1])
+	}
+	hiveFull := BuildHiveGraph(snap, 5)
+	if hiveFull.Seq != 5 || len(hiveFull.Cells) != 3 {
+		t.Fatalf("unexpected hive graph at full seq=5: %+v", hiveFull)
+	}
+	hiveDispatch := BuildHiveGraph(snap, 2)
+	if len(hiveDispatch.MessageEdges) == 0 || hiveDispatch.MessageEdges[0].FromMember != "coordinator" {
+		t.Fatalf("expected coordinator message edge at seq=2, got %+v", hiveDispatch.MessageEdges)
 	}
 
 	mAll := BuildMentionsGraph(snap, GraphOptions{MaxSeq: 5, HideInactive: false, ExpandAll: true})

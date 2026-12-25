@@ -166,11 +166,49 @@ func TestSwarmPanelRendersTabsAndOpensWorkerDetail(t *testing.T) {
 	snap := sampleSwarmSnapshot()
 	hive := swarmcore.BuildHiveGraph(snap, 3)
 	hl := computeHiveLayout(hive)
-	if len(hl.cells) != 3 {
-		t.Fatalf("hive layout cells = %d, want 3", len(hl.cells))
+	if len(hl.cells) != 2 {
+		t.Fatalf("hive layout cells at seq=3 = %d, want 2 (timeline growth)", len(hl.cells))
 	}
-	if hit, ok := hl.hitTestMember(hl.cells[0].cx, hl.cells[0].cy); !ok || hit != "coordinator" {
+	hiveFull := swarmcore.BuildHiveGraph(snap, 4)
+	hlFull := computeHiveLayout(hiveFull)
+	if len(hlFull.cells) != 3 {
+		t.Fatalf("hive layout cells at full seq = %d, want 3", len(hlFull.cells))
+	}
+	if hit, ok := hlFull.hitTestMember(hlFull.cells[0].cx, hlFull.cells[0].cy); !ok || hit != "coordinator" {
 		t.Fatalf("hive coordinator hit = (%q, %v), want coordinator", hit, ok)
+	}
+
+	for _, nThreads := range []int{1, 2, 3, 4, 5, 6, 7, 10} {
+		g := swarmcore.HiveGraph{
+			Cells: []swarmcore.HiveCell{{ID: "coordinator", IsCoordinator: true}},
+		}
+		for i := 0; i < nThreads; i++ {
+			g.Cells = append(g.Cells, swarmcore.HiveCell{
+				ID:    "t-" + string(rune('a'+i)),
+				Title: "Thread",
+				Members: []swarmcore.HiveMemberDot{
+					{Name: "m1", Group: swarmcore.GroupActive},
+					{Name: "m2", Group: swarmcore.GroupActive},
+					{Name: "m3", Group: swarmcore.GroupActive},
+				},
+			})
+		}
+		ly := computeHiveLayout(g)
+		if len(ly.cells) != nThreads+1 {
+			t.Fatalf("nThreads=%d: got %d cells", nThreads, len(ly.cells))
+		}
+		for a := 0; a < len(ly.cells); a++ {
+			for b := a + 1; b < len(ly.cells); b++ {
+				dx := ly.cells[a].cx - ly.cells[b].cx
+				dy := ly.cells[a].cy - ly.cells[b].cy
+				if dx*dx+dy*dy < 150*150 {
+					t.Fatalf("nThreads=%d: hexes %d and %d overlap (dist2=%.1f)", nThreads, a, b, dx*dx+dy*dy)
+				}
+			}
+		}
+		if len(ly.cells[1].dots) != 3 || ly.cells[1].dots[0].cy != ly.cells[1].dots[1].cy || ly.cells[1].dots[2].cy <= ly.cells[1].dots[0].cy {
+			t.Fatalf("expected 3-member hex to use 2+1 triangle layout: %+v", ly.cells[1].dots)
+		}
 	}
 
 	mg := swarmcore.BuildMentionsGraph(snap, swarmcore.GraphOptions{MaxSeq: 4, ExpandAll: true})

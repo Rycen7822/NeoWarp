@@ -6,11 +6,14 @@ import (
 	"sync/atomic"
 
 	swarmcore "github.com/Rycen7822/NeoWarp/core/chat/swarm"
+	"github.com/Rycen7822/NeoWarp/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/platform/i18n"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
+
+type hiveAxial struct{ q, r int }
 
 type hiveHexHit struct {
 	cellID string
@@ -26,39 +29,67 @@ type hiveDotHit struct {
 }
 
 type hiveLayout struct {
-	width  float32
-	height float32
-	cells  []hiveHexHit
-	cellBy map[string]hiveHexHit
+	width     float32
+	height    float32
+	cells     []hiveHexHit
+	cellBy    map[string]hiveHexHit
+	memberPos map[string][2]float32
+}
+
+func hiveAxialSlots(surrounding int) []hiveAxial {
+	if surrounding <= 0 {
+		return nil
+	}
+	switch surrounding {
+	case 1:
+		return []hiveAxial{{0, -1}}
+	case 2:
+		return []hiveAxial{{-1, 0}, {1, -1}}
+	case 3:
+		return []hiveAxial{{0, -1}, {-1, 1}, {1, 0}}
+	case 4:
+		return []hiveAxial{{-1, 0}, {1, -1}, {-1, 1}, {1, 0}}
+	case 5:
+		return []hiveAxial{{0, -1}, {1, -1}, {-1, 0}, {-1, 1}, {1, 0}}
+	}
+	out := make([]hiveAxial, 0, surrounding)
+	dirs := [6]hiveAxial{{1, 0}, {0, 1}, {-1, 1}, {-1, 0}, {0, -1}, {1, -1}}
+	for ring := 1; len(out) < surrounding; ring++ {
+		q, r := 0, -ring
+		for side := 0; side < 6 && len(out) < surrounding; side++ {
+			for step := 0; step < ring && len(out) < surrounding; step++ {
+				out = append(out, hiveAxial{q, r})
+				q += dirs[side].q
+				r += dirs[side].r
+			}
+		}
+	}
+	return out
 }
 
 func computeHiveLayout(g swarmcore.HiveGraph) hiveLayout {
 	const hexR float32 = 88
 	const gap float32 = 10
-	ring1Dist := hexR*float32(math.Sqrt(3)) + gap
-	ring1Angles := []float64{-90, 150, 30, -30, -150, 90}
+	sqrt3 := float32(math.Sqrt(3))
+	ringDist := hexR*sqrt3 + gap
+	surrounding := max(0, len(g.Cells)-1)
+	slots := hiveAxialSlots(surrounding)
 
 	raw := make([]hiveHexHit, 0, len(g.Cells))
+	slotIdx := 0
 	for i, c := range g.Cells {
 		var cx, cy float32
 		if i == 0 || c.IsCoordinator {
 			cx, cy = 0, 0
 		} else {
-			idx := i - 1
-			if idx < len(ring1Angles) {
-				rad := ring1Angles[idx] * math.Pi / 180
-				cx = ring1Dist * float32(math.Cos(rad))
-				cy = ring1Dist * float32(math.Sin(rad))
-			} else {
-				ring2Idx := idx - len(ring1Angles)
-				ang := float64(ring2Idx)*(360.0/12.0)*math.Pi/180 - math.Pi/2
-				cx = ring1Dist * 2 * float32(math.Cos(ang))
-				cy = ring1Dist * 2 * float32(math.Sin(ang))
-			}
+			ax := slots[slotIdx]
+			slotIdx++
+			cx = ringDist * (sqrt3 / 2) * float32(ax.q)
+			cy = ringDist * (float32(ax.r) + float32(ax.q)/2)
 		}
 		h := hiveHexHit{cellID: c.ID, cx: cx, cy: cy, radius: hexR}
 		if !c.IsCoordinator && len(c.Members) > 0 {
-			h.dots = layoutHiveDots(cx, cy+12, c.Members, c.OverflowCount > 0)
+			h.dots = layoutHiveDots(cx, cy+10, c.Members, c.OverflowCount > 0)
 		}
 		raw = append(raw, h)
 	}
@@ -75,34 +106,56 @@ func computeHiveLayout(g swarmcore.HiveGraph) hiveLayout {
 	shiftX := -minX + pad
 	shiftY := -minY + pad
 	byID := make(map[string]hiveHexHit, len(raw))
+	memberPos := make(map[string][2]float32)
 	for i := range raw {
 		raw[i].cx += shiftX
 		raw[i].cy += shiftY
+		if raw[i].cellID == "coordinator" {
+			memberPos["coordinator"] = [2]float32{raw[i].cx, raw[i].cy - 16}
+		}
 		for j := range raw[i].dots {
 			raw[i].dots[j].cx += shiftX
 			raw[i].dots[j].cy += shiftY
+			memberPos[raw[i].dots[j].name] = [2]float32{raw[i].dots[j].cx, raw[i].dots[j].cy}
 		}
 		byID[raw[i].cellID] = raw[i]
 	}
 	return hiveLayout{
-		width:  maxX - minX + pad*2,
-		height: maxY - minY + pad*2,
-		cells:  raw,
-		cellBy: byID,
+		width:     maxX - minX + pad*2,
+		height:    maxY - minY + pad*2,
+		cells:     raw,
+		cellBy:    byID,
+		memberPos: memberPos,
 	}
 }
 
 func layoutHiveDots(cx, cy float32, members []swarmcore.HiveMemberDot, hasOverflow bool) []hiveDotHit {
 	const dotSize float32 = 22
-	const dx float32 = 48
 	const dy float32 = 38
 	n := len(members)
 	out := make([]hiveDotHit, 0, n)
-	topCount := min(n, 3)
-	botCount := n - topCount
+
+	var topCount, botCount int
+	var dx float32 = 48
+	switch n {
+	case 1, 2:
+		topCount, botCount = n, 0
+		dx = 52
+	case 3:
+		topCount, botCount = 2, 1
+		dx = 52
+	case 4:
+		topCount, botCount = 2, 2
+		dx = 50
+	default:
+		topCount = 3
+		botCount = n - 3
+		dx = 44
+	}
+
 	topY := cy
 	if botCount > 0 {
-		topY = cy - 13
+		topY = cy - 12
 	}
 	for i := 0; i < topCount; i++ {
 		off := (float32(i) - float32(topCount-1)/2) * dx
@@ -110,7 +163,7 @@ func layoutHiveDots(cx, cy float32, members []swarmcore.HiveMemberDot, hasOverfl
 	}
 	botShift := float32(0)
 	if hasOverflow && botCount > 0 {
-		botShift = -16
+		botShift = -14
 	}
 	for i := 0; i < botCount; i++ {
 		off := (float32(i)-float32(botCount-1)/2)*dx + botShift
@@ -137,13 +190,30 @@ func (l hiveLayout) hitTestMember(x, y float32) (string, bool) {
 	return "", false
 }
 
+func (l hiveLayout) memberAnchor(member, cellID string) (float32, float32, bool) {
+	if pos, ok := l.memberPos[member]; ok {
+		return pos[0], pos[1], true
+	}
+	if h, ok := l.cellBy[cellID]; ok {
+		return h.cx, h.cy, true
+	}
+	return 0, 0, false
+}
+
 func renderHiveCanvas(t kit.Tokens, st *PanelState, actions Actions) {
+	p := t.Palette
 	zp := kit.NewZoomPan(kit.ZoomPanConfig{})
-	var scaleBits, offXBits, offYBits atomic.Uint32
+	var scaleBits, offXBits, offYBits, baseWBits, baseHBits, viewWBits, viewHBits atomic.Uint32
 	scaleBits.Store(math.Float32bits(1))
 	var lastX, lastY float32
 	var hasPtr bool
 
+	canvasDims := func() (float32, float32, float32, float32) {
+		return math.Float32frombits(baseWBits.Load()),
+			math.Float32frombits(baseHBits.Load()),
+			math.Float32frombits(viewWBits.Load()),
+			math.Float32frombits(viewHBits.Load())
+	}
 	toLayout := func(px, py float32) (float32, float32) {
 		sc := math.Float32frombits(scaleBits.Load())
 		if sc <= 0 {
@@ -153,59 +223,122 @@ func renderHiveCanvas(t kit.Tokens, st *PanelState, actions Actions) {
 			(py - math.Float32frombits(offYBits.Load())) / sc
 	}
 
-	canvas := ui.Box().Role(ui.RoleRegion).Label("Swarm hive graph").Style(
+	ui.Box().Style(
+		s.Position(s.Relative),
 		s.Width(s.Fill),
 		s.Height(s.Fill),
-		s.Cursor(s.CursorPointer),
-	)
-	canvas.OnPointer(func(ev ui.PointerEvent) {
-		if ev.Kind == ui.PointerPress || ev.Kind == ui.PointerMove {
-			lastX, lastY = ev.X, ev.Y
-			hasPtr = true
-		}
-	})
-	canvas.OnClick(func() {
-		if zp.ConsumeClickSuppression() || !hasPtr {
-			return
-		}
-		snap := st.Snapshot.Peek()
-		g := swarmcore.BuildHiveGraph(snap, st.GraphSeq.Peek())
-		layout := computeHiveLayout(g)
-		lx, ly := toLayout(lastX, lastY)
-		if member, ok := layout.hitTestMember(lx, ly); ok {
-			selectWorkerAction(st, actions, member)
-		}
-	})
+		s.Overflow(s.Clip),
+	).Children(func() {
+		canvas := ui.Box().Role(ui.RoleRegion).Label("Swarm hive graph").Style(
+			s.Width(s.Fill),
+			s.Height(s.Fill),
+			s.Cursor(s.CursorPointer),
+		)
+		canvas.OnScroll(func(ev ui.ScrollEvent) bool {
+			bw, bh, vw, vh := canvasDims()
+			return zp.HandleScroll(ev, bw, bh, vw, vh)
+		})
+		canvas.OnPinch(func(pinch ui.Pinch) {
+			bw, bh, vw, vh := canvasDims()
+			zp.HandlePinch(pinch, bw, bh, vw, vh)
+		})
+		canvas.OnPointer(func(ev ui.PointerEvent) {
+			bw, bh, vw, vh := canvasDims()
+			zp.HandlePointer(ev, bw, bh, vw, vh)
+			if !zp.Dragging.Peek() && (ev.Kind == ui.PointerPress || ev.Kind == ui.PointerMove) {
+				lastX, lastY = ev.X, ev.Y
+				hasPtr = true
+			}
+		})
+		canvas.OnClick(func() {
+			if zp.ConsumeClickSuppression() || !hasPtr {
+				return
+			}
+			snap := st.Snapshot.Peek()
+			g := swarmcore.BuildHiveGraph(snap, st.GraphSeq.Peek())
+			layout := computeHiveLayout(g)
+			lx, ly := toLayout(lastX, lastY)
+			if member, ok := layout.hitTestMember(lx, ly); ok {
+				selectWorkerAction(st, actions, member)
+			}
+		})
 
-	canvas.Draw(func(pa *ui.Painter, box ui.Rect) {
-		snap := st.Snapshot.Peek()
-		g := swarmcore.BuildHiveGraph(snap, st.GraphSeq.Peek())
-		layout := computeHiveLayout(g)
-		v := zp.State.Peek()
-		userSc := v.Scale
-		if userSc <= 0 {
-			userSc = 1
-		}
-		baseSc := min(float32(1.05), min(box.W/max(layout.width, 1), box.H/max(layout.height, 1)))
-		if baseSc <= 0 {
-			baseSc = 1
-		}
-		sc := baseSc * userSc
-		offX := (box.W-layout.width*sc)/2 + v.X
-		offY := (box.H-layout.height*sc)/2 + v.Y
-		scaleBits.Store(math.Float32bits(sc))
-		offXBits.Store(math.Float32bits(offX))
-		offYBits.Store(math.Float32bits(offY))
+		canvas.Draw(func(pa *ui.Painter, box ui.Rect) {
+			snap := st.Snapshot.Peek()
+			g := swarmcore.BuildHiveGraph(snap, st.GraphSeq.Peek())
+			layout := computeHiveLayout(g)
+			v := zp.State.Peek()
+			userSc := v.Scale
+			if userSc <= 0 {
+				userSc = 1
+			}
+			baseSc := min(float32(1.05), min(box.W/max(layout.width, 1), box.H/max(layout.height, 1)))
+			if baseSc <= 0 {
+				baseSc = 1
+			}
+			sc := baseSc * userSc
+			baseW := layout.width * baseSc
+			baseH := layout.height * baseSc
+			offX := (box.W-layout.width*sc)/2 + v.X
+			offY := (box.H-layout.height*sc)/2 + v.Y
+			scaleBits.Store(math.Float32bits(sc))
+			offXBits.Store(math.Float32bits(offX))
+			offYBits.Store(math.Float32bits(offY))
+			baseWBits.Store(math.Float32bits(baseW))
+			baseHBits.Store(math.Float32bits(baseH))
+			viewWBits.Store(math.Float32bits(box.W))
+			viewHBits.Store(math.Float32bits(box.H))
 
-		m := ui.Matrix{A: sc, D: sc, X: box.X + offX, Y: box.Y + offY}
-		pa.Transform(m, func() {
-			paintHiveScene(pa, t, g, layout)
+			m := ui.Matrix{A: sc, D: sc, X: box.X + offX, Y: box.Y + offY}
+			pa.Transform(m, func() {
+				paintHiveScene(pa, t, g, layout)
+			})
+		})
+
+		ui.Watch(func() uint64 { return st.Snapshot.Get().Revision }, func(_, _ uint64) { canvas.Repaint() })
+		ui.Watch(st.GraphSeq.Get, func(_, _ int) { canvas.Repaint() })
+		ui.Watch(zp.State.Get, func(_, _ kit.ZoomPanValue) { canvas.Repaint() })
+
+		ui.Row().Style(
+			s.Position(s.Absolute),
+			s.Top(8),
+			s.Right(12),
+			s.Align(s.Center),
+			s.Gap(2),
+			s.Padding(2, 4),
+			s.Radius(kit.RadiusSM),
+			s.Background(kit.Color(p.Raw.Background).Alpha(0.75)),
+		).Children(func() {
+			renderHiveZoomBtn(t, "Zoom out", icons.Minus, func() {
+				bw, bh, vw, vh := canvasDims()
+				zp.ZoomAt(0.8, vw/2, vh/2, bw, bh, vw, vh)
+			})
+			renderHiveZoomBtn(t, "Zoom in", icons.Plus, func() {
+				bw, bh, vw, vh := canvasDims()
+				zp.ZoomAt(1.25, vw/2, vh/2, bw, bh, vw, vh)
+			})
+			renderHiveZoomBtn(t, "Fit graph", icons.ExpandAll, func() {
+				zp.Reset()
+			})
 		})
 	})
+}
 
-	ui.Watch(func() uint64 { return st.Snapshot.Get().Revision }, func(_, _ uint64) { canvas.Repaint() })
-	ui.Watch(st.GraphSeq.Get, func(_, _ int) { canvas.Repaint() })
-	ui.Watch(zp.State.Get, func(_, _ kit.ZoomPanValue) { canvas.Repaint() })
+func renderHiveZoomBtn(t kit.Tokens, label, iconName string, onClick func()) {
+	p := t.Palette
+	ui.ButtonBase().Label(label).OnClick(onClick).Style(
+		s.Width(24),
+		s.Height(24),
+		s.Align(s.Center),
+		s.Justify(s.Center),
+		s.Radius(kit.RadiusSM),
+		s.Background(s.Transparent),
+		s.TextColor(kit.Color(p.TextSub)),
+		s.Cursor(s.CursorPointer),
+		s.Hover(s.Background(kit.Color(p.Surface2)), s.TextColor(kit.Color(p.TextMain))),
+	).Children(func() {
+		icons.Render(iconName, 13)
+	})
 }
 
 func paintHiveScene(pa *ui.Painter, t kit.Tokens, g swarmcore.HiveGraph, layout hiveLayout) {
@@ -262,33 +395,66 @@ func paintHiveScene(pa *ui.Painter, t kit.Tokens, g swarmcore.HiveGraph, layout 
 				9.5, s.FontWeight(s.Regular), kit.Color(p.TextSub))
 		}
 		if cell.OverflowCount > 0 {
-			paintCenteredLabel(pa, t, fmt.Sprintf("+%d", cell.OverflowCount), h.cx+h.radius*0.46, h.cy+34, 34,
+			overflowX := h.cx + h.radius*0.44
+			overflowY := h.cy + 34
+			if len(h.dots) == 3 {
+				overflowX = h.cx + h.radius*0.34
+				overflowY = h.cy + 36
+			}
+			paintCenteredLabel(pa, t, fmt.Sprintf("+%d", cell.OverflowCount), overflowX, overflowY, 38,
 				kit.MicroFontMinSize, s.FontWeight(s.Medium), kit.Color(p.TextSub))
 		}
 	}
 
-	warnCol := kit.Color(p.StatusWarning.Solid())
-	for _, we := range g.WaitEdges {
-		fromH, okF := layout.cellBy[we.FromCellID]
-		toH, okT := layout.cellBy[we.ToCellID]
-		if !okF || !okT {
+	msgCol := kit.Color(p.StatusWarning.Solid()).Alpha(0.88)
+	for idx, me := range g.MessageEdges {
+		sx, sy, okS := layout.memberAnchor(me.FromMember, me.FromCellID)
+		ex, ey, okE := layout.memberAnchor(me.ToMember, me.ToCellID)
+		if !okS || !okE {
 			continue
 		}
-		dx, dy := toH.cx-fromH.cx, toH.cy-fromH.cy
-		dist := float32(math.Hypot(float64(dx), float64(dy)))
-		if dist < 1 {
-			continue
-		}
-		ux, uy := dx/dist, dy/dist
-		sx, sy := fromH.cx+ux*(fromH.radius*0.86), fromH.cy+uy*(fromH.radius*0.86)
-		ex, ey := toH.cx-ux*(toH.radius*0.92), toH.cy-uy*(toH.radius*0.92)
-		var ep ui.Path
-		ep.MoveTo(sx, sy)
-		ep.LineTo(ex, ey)
-		ep.Dash(0, 5, 4)
-		pa.StrokePath(&ep, 1.8, warnCol)
-		paintArrowHead(pa, sx, sy, ex, ey, 7, warnCol)
+		paintHiveCurvedArc(pa, sx, sy, ex, ey, idx, false, msgCol)
 	}
+
+	waitCol := kit.Color(p.StatusWarning.Solid())
+	for idx, we := range g.WaitEdges {
+		sx, sy, okS := layout.memberAnchor(we.FromMember, we.FromCellID)
+		ex, ey, okE := layout.memberAnchor(we.ToMember, we.ToCellID)
+		if !okS || !okE {
+			continue
+		}
+		paintHiveCurvedArc(pa, sx, sy, ex, ey, idx+1, true, waitCol)
+	}
+}
+
+func paintHiveCurvedArc(pa *ui.Painter, sx, sy, ex, ey float32, idx int, dashed bool, col s.Color) {
+	dx, dy := ex-sx, ey-sy
+	dist := float32(math.Hypot(float64(dx), float64(dy)))
+	if dist < 24 {
+		return
+	}
+	ux, uy := dx/dist, dy/dist
+	startPad := float32(18)
+	endPad := float32(16)
+	x0, y0 := sx+ux*startPad, sy+uy*startPad
+	x1, y1 := ex-ux*endPad, ey-uy*endPad
+
+	mx, my := (x0+x1)/2, (y0+y1)/2
+	px, py := -uy, ux
+	bend := min(float32(34), dist*0.18)
+	if idx%2 == 1 {
+		bend = -bend
+	}
+	cx, cy := mx+px*bend, my+py*bend
+
+	var ep ui.Path
+	ep.MoveTo(x0, y0)
+	ep.QuadTo(cx, cy, x1, y1)
+	if dashed {
+		ep.Dash(0, 5, 4)
+	}
+	pa.StrokePath(&ep, 1.6, col)
+	paintArrowHead(pa, cx, cy, x1, y1, 6.5, col)
 }
 
 func flatTopHexVertices(cx, cy, r float32) [6][2]float32 {
