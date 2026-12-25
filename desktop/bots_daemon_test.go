@@ -3208,3 +3208,142 @@ root = Stack([Text(@Default(m.data.val, "WAITING"))])`,
 		t.Fatalf("acquired feed_id = %q, want b:board-cold-1:demo", got)
 	}
 }
+
+func TestFeedLeaseSerializationAndManualRefreshWakesStoppedVisibleBoard(t *testing.T) {
+	var (
+		mu             sync.Mutex
+		order          []string
+		feedRunning    bool
+		seq            int
+		sawRefresh     bool
+		releaseStarted = make(chan struct{}, 1)
+	)
+	srv := ipc.NewServer(ipc.ServerConfig{ServerName: "feed-lease-serial-wake-test"})
+	srv.Register(rpcv1.MethodFeedLeaseRelease, func(_ context.Context, _ json.RawMessage) (any, error) {
+		select {
+		case releaseStarted <- struct{}{}:
+		default:
+		}
+		time.Sleep(60 * time.Millisecond)
+		mu.Lock()
+		feedRunning = false
+		order = append(order, "release")
+		mu.Unlock()
+		return map[string]any{"ok": true}, nil
+	})
+	srv.Register(rpcv1.MethodFeedLeaseAcquire, func(_ context.Context, _ json.RawMessage) (any, error) {
+		mu.Lock()
+		feedRunning = true
+		seq++
+		order = append(order, "acquire")
+		mu.Unlock()
+		return map[string]any{"state": "running"}, nil
+	})
+	srv.Register(rpcv1.MethodFeedRead, func(_ context.Context, raw json.RawMessage) (any, error) {
+		var p struct {
+			Refresh bool `json:"refresh"`
+		}
+		_ = json.Unmarshal(raw, &p)
+		mu.Lock()
+		defer mu.Unlock()
+		if p.Refresh {
+			sawRefresh = true
+		}
+		if !feedRunning {
+			return map[string]any{
+				"feed_id":    "b:board-ser:mon",
+				"status":     "stopped",
+				"seq":        seq,
+				"updated_at": "16:48:25",
+			}, nil
+		}
+		if p.Refresh {
+			seq++
+		}
+		return map[string]any{
+			"feed_id":    "b:board-ser:mon",
+			"status":     "running",
+			"seq":        seq,
+			"updated_at": "16:53:10",
+		}, nil
+	})
+
+	sh, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		TerminalDir: t.TempDir(),
+		ConnFactory: pipeConnFactory,
+		InitialMode: ModeTerminal,
+		DaemonDialer: func(_ context.Context, _ ipc.Endpoint, cfg ipc.ClientConfig) (*ipc.Client, error) {
+			sConn, cConn := net.Pipe()
+			go func() { _ = srv.ServeConn(context.Background(), sConn) }()
+			return ipc.NewClient(cConn, cfg), nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+	sh.wb.ade.EnableBots(nil)
+	if _, err := sh.wb.ade.EnsureDaemonRunning(context.Background(), nil); err != nil {
+		t.Fatalf("EnsureDaemonRunning: %v", err)
+	}
+
+	board := home.BoardRecord{
+		ID:    "board-ser",
+		Feeds: []home.FeedSpec{{ID: "b:board-ser:mon"}},
+	}
+	sh.syncBoardFeedLeasesAsync(board, false)
+	select {
+	case <-releaseStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for FeedLeaseRelease to start")
+	}
+	sh.syncBoardFeedLeasesAsync(board, true)
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		done := len(order) >= 2
+		mu.Unlock()
+		if done {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	mu.Lock()
+	gotOrder := slices.Clone(order)
+	mu.Unlock()
+	if !slices.Equal(gotOrder, []string{"release", "acquire"}) {
+		t.Fatalf("serialized lease order = %v, want [release acquire]", gotOrder)
+	}
+
+	mu.Lock()
+	feedRunning = false
+	mu.Unlock()
+
+	resBG, err := sh.executeManagedFeedRead(context.Background(), map[string]any{"id": "b:board-ser:mon"})
+	if err != nil {
+		t.Fatalf("background executeManagedFeedRead: %v", err)
+	}
+	if got := resBG.(map[string]any)["status"]; got != "stopped" {
+		t.Fatalf("background feed.read status = %v, want stopped", got)
+	}
+
+	resForced, err := sh.executeManagedFeedRead(
+		openui.WithForcedRefresh(context.Background()),
+		map[string]any{"id": "b:board-ser:mon"},
+	)
+	if err != nil {
+		t.Fatalf("forced executeManagedFeedRead: %v", err)
+	}
+	mForced := resForced.(map[string]any)
+	if mForced["status"] != "running" || mForced["updated_at"] != "16:53:10" {
+		t.Fatalf("forced feed.read = %+v, want status=running updated_at=16:53:10", mForced)
+	}
+	mu.Lock()
+	gotRefresh := sawRefresh
+	mu.Unlock()
+	if !gotRefresh {
+		t.Fatal("expected forced feed.read to send refresh=true to daemon")
+	}
+}

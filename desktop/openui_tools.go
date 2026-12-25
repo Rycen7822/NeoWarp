@@ -160,6 +160,63 @@ func (sh *Shell) openUIToolHandler() openui.ToolHandlerCtx {
 	}
 }
 
+type feedLeaseAction uint8
+
+const (
+	feedLeaseAcquire feedLeaseAction = iota + 1
+	feedLeaseRelease
+	feedLeaseManualStart
+	feedLeaseManualStop
+)
+
+type feedLeaseSyncEntry struct {
+	boardID       string
+	feedID        string
+	action        feedLeaseAction
+	visible       bool
+	manualStopped bool
+	gen           uint64
+	running       bool
+}
+
+func feedLeaseKey(boardID, feedID string) string {
+	return strings.TrimSpace(boardID) + "\x00" + strings.TrimSpace(feedID)
+}
+
+func (sh *Shell) visibleBoardIDForFeed(feedID string) (string, bool) {
+	clean := strings.TrimSpace(feedID)
+	if sh == nil || clean == "" {
+		return "", false
+	}
+	sh.feedLeaseMu.Lock()
+	defer sh.feedLeaseMu.Unlock()
+	for _, entry := range sh.feedLeaseEntries {
+		if entry != nil && entry.feedID == clean && entry.visible {
+			return entry.boardID, true
+		}
+	}
+	return "", false
+}
+
+func (sh *Shell) markFeedLeaseActive(boardID, feedID string) {
+	if sh == nil {
+		return
+	}
+	key := feedLeaseKey(boardID, feedID)
+	sh.feedLeaseMu.Lock()
+	if sh.feedLeaseEntries == nil {
+		sh.feedLeaseEntries = make(map[string]*feedLeaseSyncEntry)
+	}
+	entry := sh.feedLeaseEntries[key]
+	if entry == nil {
+		entry = &feedLeaseSyncEntry{boardID: strings.TrimSpace(boardID), feedID: strings.TrimSpace(feedID)}
+		sh.feedLeaseEntries[key] = entry
+	}
+	entry.visible = true
+	entry.manualStopped = false
+	sh.feedLeaseMu.Unlock()
+}
+
 func (sh *Shell) executeManagedFeedRead(ctx context.Context, args map[string]any) (any, error) {
 	if sh == nil || sh.wb == nil || sh.wb.ade == nil {
 		return nil, livestream.ErrRegistryClosed
@@ -183,13 +240,86 @@ func (sh *Shell) executeManagedFeedRead(ctx context.Context, args map[string]any
 			}
 		}
 	}
-	res, err := sh.wb.ade.FeedRead(ctx, feedID, metrics)
+	forced := openui.IsForcedRefresh(ctx)
+	res, err := sh.wb.ade.FeedReadWithOptions(ctx, feedID, metrics, forced)
+	if forced && err == nil && res != nil && !sh.closed.Load() && !sh.livestreamSuspended.Load() {
+		st, _ := res["status"].(string)
+		if st == "stopped" || st == "idle_grace" || st == "error" {
+			if boardID, ok := sh.visibleBoardIDForFeed(feedID); ok {
+				prevSeq := feedSnapshotSeq(res)
+				sh.wb.ade.SetBoardsActive(true)
+				if acqState, acqErr := sh.wb.ade.FeedLeaseAcquire(ctx, boardID, feedID); acqErr == nil {
+					sh.markFeedLeaseActive(boardID, feedID)
+					if acqState != "" {
+						sh.updateFeedState(feedID, acqState)
+					}
+					if fresh, ferr := sh.waitForWokenFeedSnapshot(ctx, feedID, metrics, prevSeq); ferr == nil && fresh != nil {
+						res = fresh
+					}
+				} else if strings.Contains(strings.ToLower(acqErr.Error()), "wsl distro is not running") {
+					sh.updateFeedState(feedID, "wsl_stopped")
+				}
+			}
+		}
+	}
 	if err == nil && res != nil {
 		if st, ok := res["status"].(string); ok && st != "" {
 			sh.updateFeedState(feedID, st)
 		}
 	}
 	return res, err
+}
+
+func feedSnapshotSeq(res map[string]any) float64 {
+	if res == nil {
+		return 0
+	}
+	switch v := res["seq"].(type) {
+	case float64:
+		return v
+	case int:
+		return float64(v)
+	case int64:
+		return float64(v)
+	case uint64:
+		return float64(v)
+	default:
+		return 0
+	}
+}
+
+func (sh *Shell) waitForWokenFeedSnapshot(
+	ctx context.Context,
+	feedID string,
+	metrics []string,
+	prevSeq float64,
+) (map[string]any, error) {
+	deadline := time.Now().Add(2500 * time.Millisecond)
+	var latest map[string]any
+	for {
+		snap, err := sh.wb.ade.FeedReadWithOptions(ctx, feedID, metrics, true)
+		if err != nil {
+			return latest, err
+		}
+		latest = snap
+		st, _ := snap["status"].(string)
+		if st == "error" || st == "wsl_stopped" {
+			return latest, nil
+		}
+		if st == "running" && feedSnapshotSeq(snap) > prevSeq {
+			return latest, nil
+		}
+		if time.Now().After(deadline) {
+			return latest, nil
+		}
+		timer := time.NewTimer(120 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return latest, ctx.Err()
+		case <-timer.C:
+		}
+	}
 }
 
 func (sh *Shell) updateFeedState(feedID, state string) {
@@ -200,7 +330,8 @@ func (sh *Shell) updateFeedState(feedID, state string) {
 	if sh.feedStatesCache == nil {
 		sh.feedStatesCache = make(map[string]string)
 	}
-	if sh.feedStatesCache[feedID] == state {
+	prevState := sh.feedStatesCache[feedID]
+	if prevState == state {
 		sh.feedStatesMu.Unlock()
 		return
 	}
@@ -215,6 +346,138 @@ func (sh *Shell) updateFeedState(feedID, state string) {
 			}
 		})
 	}
+	if state == "running" && prevState != "running" && sh.boardDockState != nil && !sh.closed.Load() {
+		if boardID, ok := sh.visibleBoardIDForFeed(feedID); ok {
+			sh.postUI(func() {
+				if !sh.closed.Load() && sh.boardDockState != nil {
+					sh.boardDockState.RefreshBoard(boardID, false)
+				}
+			})
+		}
+	}
+}
+
+func (sh *Shell) enqueueFeedLeaseAction(boardID, feedID string, action feedLeaseAction) {
+	cleanBoard := strings.TrimSpace(boardID)
+	cleanFeed := strings.TrimSpace(feedID)
+	if sh == nil || cleanBoard == "" || cleanFeed == "" {
+		return
+	}
+	key := feedLeaseKey(cleanBoard, cleanFeed)
+	sh.feedLeaseMu.Lock()
+	if sh.feedLeaseEntries == nil {
+		sh.feedLeaseEntries = make(map[string]*feedLeaseSyncEntry)
+	}
+	entry := sh.feedLeaseEntries[key]
+	if entry == nil {
+		entry = &feedLeaseSyncEntry{boardID: cleanBoard, feedID: cleanFeed}
+		sh.feedLeaseEntries[key] = entry
+	}
+	switch action {
+	case feedLeaseAcquire:
+		entry.visible = true
+		if entry.manualStopped {
+			sh.feedLeaseMu.Unlock()
+			return
+		}
+	case feedLeaseRelease:
+		entry.visible = false
+	case feedLeaseManualStart:
+		entry.manualStopped = false
+	case feedLeaseManualStop:
+		entry.manualStopped = true
+	}
+	entry.action = action
+	entry.gen++
+	shouldStart := !entry.running
+	if shouldStart {
+		entry.running = true
+	}
+	sh.feedLeaseMu.Unlock()
+
+	if shouldStart {
+		go sh.drainFeedLeaseEntry(entry)
+	}
+}
+
+func (sh *Shell) drainFeedLeaseEntry(entry *feedLeaseSyncEntry) {
+	for {
+		sh.feedLeaseMu.Lock()
+		if sh.closed.Load() {
+			entry.running = false
+			sh.feedLeaseMu.Unlock()
+			return
+		}
+		act := entry.action
+		gen := entry.gen
+		boardID := entry.boardID
+		feedID := entry.feedID
+		sh.feedLeaseMu.Unlock()
+
+		ctx, cancel := context.WithTimeout(sh.lifeCtx, 15*time.Second)
+		switch act {
+		case feedLeaseAcquire:
+			if !sh.livestreamSuspended.Load() {
+				if st, err := sh.wb.ade.FeedLeaseAcquire(ctx, boardID, feedID); err == nil && st != "" {
+					if sh.isFeedLeaseGenCurrent(entry, gen) {
+						sh.updateFeedState(feedID, st)
+					}
+				} else if err != nil && strings.Contains(strings.ToLower(err.Error()), "wsl distro is not running") {
+					if sh.isFeedLeaseGenCurrent(entry, gen) {
+						sh.updateFeedState(feedID, "wsl_stopped")
+					}
+				}
+			}
+		case feedLeaseRelease:
+			if !sh.IsClosingForHotSwap() {
+				_ = sh.wb.ade.FeedLeaseRelease(ctx, boardID, feedID, false)
+				if sh.isFeedLeaseGenCurrent(entry, gen) {
+					sh.updateFeedState(feedID, "idle_grace")
+				}
+			}
+		case feedLeaseManualStart:
+			if !sh.livestreamSuspended.Load() {
+				if st, err := sh.wb.ade.FeedStart(ctx, boardID, feedID); err == nil && st != "" {
+					if sh.isFeedLeaseGenCurrent(entry, gen) {
+						sh.updateFeedState(feedID, st)
+						if sh.boardDockState != nil && !sh.closed.Load() {
+							bid := boardID
+							sh.postUI(func() {
+								if !sh.closed.Load() && sh.boardDockState != nil {
+									sh.boardDockState.RefreshBoard(bid, true)
+								}
+							})
+						}
+					}
+				} else if err != nil && strings.Contains(strings.ToLower(err.Error()), "wsl distro is not running") {
+					if sh.isFeedLeaseGenCurrent(entry, gen) {
+						sh.updateFeedState(feedID, "wsl_stopped")
+					}
+				}
+			}
+		case feedLeaseManualStop:
+			_ = sh.wb.ade.FeedStop(ctx, feedID)
+			if sh.isFeedLeaseGenCurrent(entry, gen) {
+				sh.updateFeedState(feedID, "stopped")
+			}
+		}
+		cancel()
+
+		sh.feedLeaseMu.Lock()
+		if entry.gen == gen || sh.closed.Load() {
+			entry.running = false
+			sh.feedLeaseMu.Unlock()
+			return
+		}
+		sh.feedLeaseMu.Unlock()
+	}
+}
+
+func (sh *Shell) isFeedLeaseGenCurrent(entry *feedLeaseSyncEntry, gen uint64) bool {
+	sh.feedLeaseMu.Lock()
+	ok := entry.gen == gen
+	sh.feedLeaseMu.Unlock()
+	return ok
 }
 
 func (sh *Shell) syncBoardFeedLeasesAsync(board bothome.BoardRecord, visible bool) {
@@ -231,26 +494,13 @@ func (sh *Shell) syncBoardFeedLeasesAsync(board bothome.BoardRecord, visible boo
 		sh.wb.ade.SetBoardsActive(true)
 	}
 	boardID := strings.TrimSpace(board.ID)
-	feedList := bothome.CloneFeedSpecs(board.Feeds)
-	go func() {
-		ctx, cancel := context.WithTimeout(sh.lifeCtx, 15*time.Second)
-		defer cancel()
-		for _, f := range feedList {
-			if visible {
-				if st, err := sh.wb.ade.FeedLeaseAcquire(ctx, boardID, f.ID); err == nil && st != "" {
-					sh.updateFeedState(f.ID, st)
-				} else if err != nil && strings.Contains(strings.ToLower(err.Error()), "wsl distro is not running") {
-					sh.updateFeedState(f.ID, "wsl_stopped")
-				}
-			} else {
-				if sh.IsClosingForHotSwap() {
-					return
-				}
-				_ = sh.wb.ade.FeedLeaseRelease(ctx, boardID, f.ID, false)
-				sh.updateFeedState(f.ID, "idle_grace")
-			}
-		}
-	}()
+	action := feedLeaseRelease
+	if visible {
+		action = feedLeaseAcquire
+	}
+	for _, f := range bothome.CloneFeedSpecs(board.Feeds) {
+		sh.enqueueFeedLeaseAction(boardID, f.ID, action)
+	}
 }
 
 func (sh *Shell) toggleBoardFeedsAsync(board bothome.BoardRecord, start bool) {
@@ -264,21 +514,13 @@ func (sh *Shell) toggleBoardFeedsAsync(board bothome.BoardRecord, start bool) {
 		sh.wb.ade.SetBoardsActive(true)
 	}
 	boardID := strings.TrimSpace(board.ID)
-	feedList := bothome.CloneFeedSpecs(board.Feeds)
-	go func() {
-		ctx, cancel := context.WithTimeout(sh.lifeCtx, 15*time.Second)
-		defer cancel()
-		for _, f := range feedList {
-			if start {
-				if st, err := sh.wb.ade.FeedStart(ctx, boardID, f.ID); err == nil && st != "" {
-					sh.updateFeedState(f.ID, st)
-				}
-			} else {
-				_ = sh.wb.ade.FeedStop(ctx, f.ID)
-				sh.updateFeedState(f.ID, "stopped")
-			}
-		}
-	}()
+	action := feedLeaseManualStop
+	if start {
+		action = feedLeaseManualStart
+	}
+	for _, f := range bothome.CloneFeedSpecs(board.Feeds) {
+		sh.enqueueFeedLeaseAction(boardID, f.ID, action)
+	}
 }
 
 func (sh *Shell) livestreamTerminalReader() livestream.TerminalReader {

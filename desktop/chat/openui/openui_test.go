@@ -5133,3 +5133,118 @@ root = Stack([TextContent($filter)])
 		t.Fatalf("ImportRuntimeSnapshot with loaded doc should re-run query on state change, got %d calls", calls.Load())
 	}
 }
+
+func TestLiveStatusStripAndForcedRefreshContextForManagedFeeds(t *testing.T) {
+	lib := DefaultNeoWarpLibrary()
+	src := `m = Query("feed.read", {id: "b:test:mon"}, {status: "stopped", data: {v: 0}}, 3)
+btn = Button("ManualRun", Action([@Run(m)]))
+root = Stack([btn, Text(@Default(m.status, "none"))])`
+	doc := ParseBatch(lib, src)
+
+	var (
+		mu          sync.Mutex
+		forcedFlags []bool
+		curStatus   = "stopped"
+		curUpdated  = "16:48:25"
+	)
+	rt := NewRuntimeCtx(func(ctx context.Context, _ string, _ map[string]any) (any, error) {
+		mu.Lock()
+		forcedFlags = append(forcedFlags, IsForcedRefresh(ctx))
+		st := curStatus
+		ts := curUpdated
+		mu.Unlock()
+		return map[string]any{
+			"status":     st,
+			"updated_at": ts,
+			"data":       map[string]any{"v": 1},
+		}, nil
+	})
+	rt.SyncDocument(doc)
+
+	if sum := rt.LiveSummary(DefaultLivePolicy()); sum.Status != "stopped" || sum.LastUpdated != "16:48:25" {
+		t.Fatalf("stopped feed LiveSummary = %+v, want status=stopped updated=16:48:25", sum)
+	}
+
+	tt := ui.NewTester(func() {
+		RenderDocument(RenderProps{
+			Tokens:  testOpenUITokens(),
+			Doc:     doc,
+			Runtime: rt,
+			Policy:  ui.NewSignal(DefaultLivePolicy()),
+		})
+	}, 900, 600)
+	defer tt.Close()
+	tt.Frame()
+
+	if !tt.HasText("Idle · 16:48:25") {
+		t.Fatalf("expected stopped feed status strip 'Idle · 16:48:25', texts=%v", tt.Texts())
+	}
+	if tt.HasText("Live · 3s") {
+		t.Fatalf("stopped feed must not show 'Live · 3s', texts=%v", tt.Texts())
+	}
+
+	mu.Lock()
+	forcedFlags = nil
+	curStatus = "error"
+	mu.Unlock()
+	if err := tt.Click("Refresh"); err != nil {
+		t.Fatalf("click Refresh: %v", err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		if rt.LiveSummary(DefaultLivePolicy()).Status == "error" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if sum := rt.LiveSummary(DefaultLivePolicy()); sum.Status != "error" {
+		t.Fatalf("error feed LiveSummary = %+v, want status=error", sum)
+	}
+	mu.Lock()
+	if len(forcedFlags) == 0 || !forcedFlags[len(forcedFlags)-1] {
+		mu.Unlock()
+		t.Fatalf("toolbar Refresh must pass IsForcedRefresh=true, got %v", forcedFlags)
+	}
+	forcedFlags = nil
+	curStatus = "running"
+	mu.Unlock()
+
+	if err := tt.Click("ManualRun"); err != nil {
+		t.Fatalf("click ManualRun: %v", err)
+	}
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		if rt.LiveSummary(DefaultLivePolicy()).Status == "live" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	mu.Lock()
+	if len(forcedFlags) == 0 || !forcedFlags[len(forcedFlags)-1] {
+		mu.Unlock()
+		t.Fatalf("@Run(query) must pass IsForcedRefresh=true, got %v", forcedFlags)
+	}
+	forcedFlags = nil
+	mu.Unlock()
+
+	rt.RefreshActivePollingAsync(nil)
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		mu.Lock()
+		n := len(forcedFlags)
+		mu.Unlock()
+		if n > 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	mu.Lock()
+	if len(forcedFlags) == 0 || forcedFlags[0] {
+		mu.Unlock()
+		t.Fatalf("RefreshActivePollingAsync must pass IsForcedRefresh=false, got %v", forcedFlags)
+	}
+	mu.Unlock()
+}

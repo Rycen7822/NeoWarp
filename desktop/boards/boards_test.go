@@ -872,3 +872,63 @@ func TestDockStateHoistedSnapshotAndLeaseReacquire(t *testing.T) {
 	assertBoardsReactiveClean(t, tt1)
 	assertBoardsReactiveClean(t, tt2)
 }
+
+func TestBoardCardRemountMountBeforeCleanupPreservesFeedLease(t *testing.T) {
+	openSig := ui.NewSignal(true)
+	remountSig := ui.NewSignal(0)
+	boardsSig := ui.NewSignalFunc([]bothome.BoardRecord{
+		{
+			ID:           "board-remount-1",
+			Title:        "Remount Monitor",
+			OpenUISource: `root = Text("live")`,
+			Revision:     1,
+			Feeds: []bothome.FeedSpec{
+				{ID: "b:board-remount-1:mon", Slug: "mon", Mode: "rpc", Command: []string{"python3", "m.py"}},
+			},
+		},
+	}, nil)
+	ds := NewDockState()
+	var visEvents []bool
+
+	tt := ui.NewTester(func() {
+		toks := testBoardTokens(config.LocaleZhCN)
+		ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			ui.Dynamic(func() {
+				_ = remountSig.Get()
+				ui.Untrack(func() struct{} {
+					RenderBoardPanel(BoardDockProps{
+						Tokens: toks,
+						State:  ds,
+						Open:   openSig,
+						Boards: boardsSig,
+						OnBoardVisibleChange: func(_ bothome.BoardRecord, visible bool) {
+							visEvents = append(visEvents, visible)
+						},
+					})
+					return struct{}{}
+				})
+			})
+		})
+	}, 960, 720)
+	defer tt.Close()
+	tt.Frame()
+
+	if !slices.Equal(visEvents, []bool{true}) {
+		t.Fatalf("initial visEvents = %v, want [true]", visEvents)
+	}
+
+	remountSig.Set(1)
+	tt.Frame()
+	remountSig.Set(2)
+	tt.Frame()
+	if !slices.Equal(visEvents, []bool{true}) {
+		t.Fatalf("remount emitted spurious lease visibility transitions: %v, want [true]", visEvents)
+	}
+
+	openSig.Set(false)
+	tt.Frame()
+	if !slices.Equal(visEvents, []bool{true, false}) {
+		t.Fatalf("closing dock visEvents = %v, want [true false]", visEvents)
+	}
+	assertBoardsReactiveClean(t, tt)
+}

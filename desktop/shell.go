@@ -186,6 +186,8 @@ type Shell struct {
 	feedStatesSig            *ui.Signal[map[string]string]
 	feedStatesMu             sync.Mutex
 	feedStatesCache          map[string]string
+	feedLeaseMu              sync.Mutex
+	feedLeaseEntries         map[string]*feedLeaseSyncEntry
 	boardsSyncSeq            atomic.Uint64
 	canvasSyncSeq            atomic.Uint64
 	warehouseSyncSeq         atomic.Uint64
@@ -385,6 +387,7 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 		incomingSwap:             cfg.incomingSwap,
 		feedStatesSig:            ui.NewSignalFunc[map[string]string](nil, nil),
 		feedStatesCache:          make(map[string]string),
+		feedLeaseEntries:         make(map[string]*feedLeaseSyncEntry),
 		warehouseSig:             ui.NewSignalFunc[[]bothome.WarehouseSummary](nil, nil),
 		warehouseDialogOpen:      ui.NewSignal(false),
 		warehouseDialogBotID:     ui.NewSignal(""),

@@ -811,15 +811,28 @@ func (h *ADEHost) ensureFeedDaemonClient(ctx context.Context) (*ipc.Client, erro
 }
 
 func (h *ADEHost) FeedRead(ctx context.Context, feedID string, metrics []string) (map[string]any, error) {
+	return h.FeedReadWithOptions(ctx, feedID, metrics, false)
+}
+
+func (h *ADEHost) FeedReadWithOptions(
+	ctx context.Context,
+	feedID string,
+	metrics []string,
+	refresh bool,
+) (map[string]any, error) {
 	cli, err := h.ensureFeedDaemonClient(ctx)
 	if err != nil {
 		return nil, err
 	}
-	var res map[string]any
-	if err := cli.Call(ctx, rpcv1.MethodFeedRead, map[string]any{
+	payload := map[string]any{
 		"feed_id": strings.TrimSpace(feedID),
 		"metrics": metrics,
-	}, &res); err != nil {
+	}
+	if refresh {
+		payload["refresh"] = true
+	}
+	var res map[string]any
+	if err := cli.Call(ctx, rpcv1.MethodFeedRead, payload, &res); err != nil {
 		return nil, err
 	}
 	return res, nil

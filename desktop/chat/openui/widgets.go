@@ -1524,6 +1524,9 @@ func (rc *renderCtx) renderLiveStatusStrip() {
 		case "paused":
 			dotCol = ot.mutedInk
 			statusLabel = t.T(i18n.KeyChatOpenuiPaused)
+		case "stopped":
+			dotCol = ot.mutedInk
+			statusLabel = t.T(i18n.KeyBoardFeedIdle)
 		case "finished":
 			dotCol = ot.infoInk
 			statusLabel = t.T(i18n.KeyChatOpenuiFinished)
@@ -1537,7 +1540,7 @@ func (rc *renderCtx) renderLiveStatusStrip() {
 		}
 
 		parts := []string{statusLabel}
-		if summary.IntervalSec > 0 && summary.Status != "paused" && summary.Status != "finished" {
+		if summary.IntervalSec > 0 && summary.Status != "paused" && summary.Status != "finished" && summary.Status != "stopped" {
 			parts = append(parts, fmt.Sprintf("%ds", summary.IntervalSec))
 		}
 		if summary.LastUpdated != "" {

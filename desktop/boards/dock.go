@@ -112,6 +112,8 @@ type DockState struct {
 	scroll         *ui.ScrollState
 	runtimes       map[string]*boardRuntimeEntry
 	pendingSnaps   map[string]openui.RuntimeSnapshot
+	visibleTokens  map[string]map[uint64]struct{}
+	nextVisToken   uint64
 	mountSeq       uint64
 	openSig        *ui.Signal[bool]
 	boardsSig      *ui.Signal[[]bothome.BoardRecord]
@@ -127,6 +129,7 @@ func NewDockState() *DockState {
 		scroll:        ui.NewScrollState(),
 		runtimes:      make(map[string]*boardRuntimeEntry),
 		pendingSnaps:  make(map[string]openui.RuntimeSnapshot),
+		visibleTokens: make(map[string]map[uint64]struct{}),
 	}
 }
 
@@ -269,6 +272,66 @@ func (d *DockState) ReacquireVisibleFeedLeases() {
 			onVisible(rec, true)
 		}
 	}
+}
+
+// RefreshBoard triggers a refresh on boardID's OpenUI runtime (must run on UI thread).
+func (d *DockState) RefreshBoard(boardID string, forced bool) {
+	if d == nil || strings.TrimSpace(boardID) == "" {
+		return
+	}
+	d.mu.Lock()
+	var rt *openui.Runtime
+	if entry := d.runtimes[strings.TrimSpace(boardID)]; entry != nil {
+		rt = entry.rt
+	}
+	d.mu.Unlock()
+	if rt == nil {
+		return
+	}
+	if forced {
+		rt.RefreshAllNowAsync(nil)
+		return
+	}
+	rt.RefreshActivePollingAsync(nil)
+}
+
+func (d *DockState) allocVisibleToken() uint64 {
+	if d == nil {
+		return 0
+	}
+	d.mu.Lock()
+	d.nextVisToken++
+	tok := d.nextVisToken
+	d.mu.Unlock()
+	return tok
+}
+
+func (d *DockState) setCardVisible(boardID string, tok uint64, visible bool) (notify bool, nowVisible bool) {
+	if d == nil || tok == 0 || strings.TrimSpace(boardID) == "" {
+		return false, false
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.visibleTokens == nil {
+		d.visibleTokens = make(map[string]map[uint64]struct{})
+	}
+	set := d.visibleTokens[boardID]
+	prev := len(set)
+	if visible {
+		if set == nil {
+			set = make(map[uint64]struct{})
+			d.visibleTokens[boardID] = set
+		}
+		set[tok] = struct{}{}
+		return prev == 0 && len(set) > 0, true
+	}
+	if set != nil {
+		delete(set, tok)
+		if len(set) == 0 {
+			delete(d.visibleTokens, boardID)
+		}
+	}
+	return prev > 0 && len(d.visibleTokens[boardID]) == 0, false
 }
 
 func (d *DockState) bindMount(
@@ -988,6 +1051,7 @@ func renderBoardCardSlot(
 	})
 
 	if props.OnBoardVisibleChange != nil {
+		visTok := dockState.allocVisibleToken()
 		visibleActive := false
 		ui.Effect(func() {
 			visible := !hostPaused.Get()
@@ -995,15 +1059,19 @@ func renderBoardCardSlot(
 				return
 			}
 			visibleActive = visible
-			if rec, ok := lookupBoard(boardsSig.Peek()); ok && len(rec.Feeds) > 0 {
-				props.OnBoardVisibleChange(rec, visible)
+			if notify, nowVis := dockState.setCardVisible(boardID, visTok, visible); notify {
+				if rec, ok := lookupBoard(boardsSig.Peek()); ok && len(rec.Feeds) > 0 {
+					props.OnBoardVisibleChange(rec, nowVis)
+				}
 			}
 		})
 		ui.OnCleanup(func() {
 			if visibleActive {
 				visibleActive = false
-				if rec, ok := lookupBoard(boardsSig.Peek()); ok && len(rec.Feeds) > 0 {
-					props.OnBoardVisibleChange(rec, false)
+				if notify, nowVis := dockState.setCardVisible(boardID, visTok, false); notify {
+					if rec, ok := lookupBoard(boardsSig.Peek()); ok && len(rec.Feeds) > 0 {
+						props.OnBoardVisibleChange(rec, nowVis)
+					}
 				}
 			}
 		})

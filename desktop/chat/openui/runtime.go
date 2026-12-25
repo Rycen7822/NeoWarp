@@ -20,9 +20,29 @@ import (
 )
 
 const (
-	queryExecTimeout  = 5 * time.Second
-	maxBackoffSeconds = 30
+	queryExecTimeout       = 5 * time.Second
+	forcedQueryExecTimeout = 8 * time.Second
+	maxBackoffSeconds      = 30
 )
+
+type forcedRefreshCtxKey struct{}
+
+// WithForcedRefresh marks a query context as a user-initiated manual refresh.
+func WithForcedRefresh(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, forcedRefreshCtxKey{}, true)
+}
+
+// IsForcedRefresh reports whether ctx originated from a manual user refresh action.
+func IsForcedRefresh(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(forcedRefreshCtxKey{}).(bool)
+	return v
+}
 
 type formValidatorEntry struct {
 	fn func() bool
@@ -49,6 +69,7 @@ type Runtime struct {
 	inFlight         map[string]bool
 	inFlightSig      map[string]string
 	needsRefetch     map[string]bool
+	needsRefetchUser map[string]bool
 	queryDone        map[string][]func(bool)
 	queryRefetchDone map[string][]func(bool)
 	queryEpoch       map[string]uint64
@@ -109,6 +130,7 @@ func NewRuntimeCtx(tools ToolHandlerCtx) *Runtime {
 		inFlight:         make(map[string]bool),
 		inFlightSig:      make(map[string]string),
 		needsRefetch:     make(map[string]bool),
+		needsRefetchUser: make(map[string]bool),
 		queryDone:        make(map[string][]func(bool)),
 		queryRefetchDone: make(map[string][]func(bool)),
 		queryEpoch:       make(map[string]uint64),
@@ -205,6 +227,7 @@ func (rt *Runtime) CancelInFlight() {
 	clear(rt.inFlight)
 	clear(rt.inFlightSig)
 	clear(rt.needsRefetch)
+	clear(rt.needsRefetchUser)
 	clear(rt.queryDone)
 	clear(rt.queryRefetchDone)
 	clear(rt.queryLoading)
@@ -1427,7 +1450,11 @@ func inspectLiveResult(res any) (status, updatedAt string) {
 			status = "finished"
 		case "idle":
 			status = "idle"
-		case "live":
+		case "stopped", "idle_grace", "paused":
+			status = "stopped"
+		case "error", "wsl_stopped":
+			status = "error"
+		case "live", "running", "starting":
 			status = "live"
 		}
 	}
@@ -1459,9 +1486,26 @@ func (rt *Runtime) applyQueryOutcomeLocked(name, toolName, sig string, res any, 
 	rt.queryLoaded[name] = true
 	rt.queryFailed[name] = false
 	rt.queryErrCount[name] = 0
-	delete(rt.queryErrors, name)
 	status, updatedAt := inspectLiveResult(res)
 	rt.queryStatus[name] = status
+	if status == "error" {
+		errMsg := "query reported error status"
+		if m, ok := res.(map[string]any); ok {
+			if rawErr, ok := m["error"].(string); ok && strings.TrimSpace(rawErr) != "" {
+				errMsg = strings.TrimSpace(rawErr)
+			}
+		}
+		rt.queryErrors[name] = Diagnostic{
+			Source:      "query",
+			Code:        "tool-error",
+			StatementID: name,
+			Component:   "Query",
+			ToolName:    toolName,
+			Message:     errMsg,
+		}
+	} else {
+		delete(rt.queryErrors, name)
+	}
 	if updatedAt == "" {
 		updatedAt = now.Format("15:04:05")
 	}
@@ -1665,6 +1709,10 @@ func (rt *Runtime) effectiveRefreshSecondsLocked(id string, p LivePolicy, record
 			backed = capSec
 		}
 		sec = backed
+	} else if rt.queryStatus[id] == "stopped" && p.IdleSlowdownSeconds > 0 {
+		if slow := max(15, base*4); slow > sec {
+			sec = slow
+		}
 	} else if rt.queryStatus[id] == "idle" && p.IdleSlowdownSeconds > 0 {
 		slow := max(5, base*2)
 		if since, ok := rt.queryIdleSince[id]; ok {
@@ -1713,6 +1761,7 @@ func (rt *Runtime) LiveSummary(policy LivePolicy) LiveQuerySummary {
 		lastTime    time.Time
 		hasLive     bool
 		hasIdle     bool
+		hasStopped  bool
 		hasError    bool
 		allFinished = limit > 0
 	)
@@ -1723,7 +1772,7 @@ func (rt *Runtime) LiveSummary(policy LivePolicy) LiveQuerySummary {
 				intervalSec = secs
 			}
 		}
-		if rt.queryFailed[id] || rt.queryErrCount[id] > 0 {
+		if rt.queryFailed[id] || rt.queryErrCount[id] > 0 || rt.queryStatus[id] == "error" {
 			hasError = true
 			allFinished = false
 			errorCount += max(rt.queryErrCount[id], 1)
@@ -1732,6 +1781,9 @@ func (rt *Runtime) LiveSummary(policy LivePolicy) LiveQuerySummary {
 			case "finished":
 			case "idle":
 				hasIdle = true
+				allFinished = false
+			case "stopped":
+				hasStopped = true
 				allFinished = false
 			default:
 				hasLive = true
@@ -1761,6 +1813,8 @@ func (rt *Runtime) LiveSummary(policy LivePolicy) LiveQuerySummary {
 		summary.Status = "error"
 	case allFinished:
 		summary.Status = "finished"
+	case !hasLive && !hasIdle && hasStopped:
+		summary.Status = "stopped"
 	case !hasLive && hasIdle:
 		summary.Status = "idle"
 	default:
@@ -1777,7 +1831,7 @@ func (rt *Runtime) launchQueryAsync(
 	force bool,
 	postUI func(func()),
 ) bool {
-	return rt.launchQueryAsyncWithDone(doc, tools, id, qd, force, postUI)
+	return rt.launchQueryAsyncWithDone(doc, tools, id, qd, force, false, postUI)
 }
 
 func (rt *Runtime) launchQueryAsyncWithDone(
@@ -1786,6 +1840,7 @@ func (rt *Runtime) launchQueryAsyncWithDone(
 	id string,
 	qd *QueryDef,
 	force bool,
+	userForced bool,
 	postUI func(func()),
 	onDone ...func(bool),
 ) bool {
@@ -1815,6 +1870,7 @@ func (rt *Runtime) launchQueryAsyncWithDone(
 				delete(rt.inFlight, id)
 				delete(rt.inFlightSig, id)
 				delete(rt.needsRefetch, id)
+				delete(rt.needsRefetchUser, id)
 				delete(rt.queryLoading, id)
 				staleDone = append(staleDone, rt.queryDone[id]...)
 				staleDone = append(staleDone, rt.queryRefetchDone[id]...)
@@ -1835,6 +1891,9 @@ func (rt *Runtime) launchQueryAsyncWithDone(
 	if rt.inFlight[id] {
 		if force || rt.inFlightSig[id] != sig {
 			rt.needsRefetch[id] = true
+			if userForced {
+				rt.needsRefetchUser[id] = true
+			}
 			if len(nonNilDone) > 0 {
 				rt.queryRefetchDone[id] = append(rt.queryRefetchDone[id], nonNilDone...)
 			}
@@ -1848,13 +1907,21 @@ func (rt *Runtime) launchQueryAsyncWithDone(
 	rt.inFlightSig[id] = sig
 	rt.queryLoading[id] = true
 	delete(rt.needsRefetch, id)
+	delete(rt.needsRefetchUser, id)
 	if len(nonNilDone) > 0 {
 		rt.queryDone[id] = append(rt.queryDone[id], nonNilDone...)
 	}
 	rt.queryEpoch[id]++
 	epoch := rt.queryEpoch[id]
 	gEpoch := rt.globalEpoch
-	ctx, cancel := context.WithTimeout(context.Background(), queryExecTimeout)
+	execTimeout := queryExecTimeout
+	if userForced {
+		execTimeout = forcedQueryExecTimeout
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), execTimeout)
+	if userForced {
+		ctx = WithForcedRefresh(ctx)
+	}
 	rt.queryCancel[id] = cancel
 	rt.recordToolCallLocked(toolName, argsMap)
 	rt.mu.Unlock()
@@ -1877,6 +1944,8 @@ func (rt *Runtime) launchQueryAsyncWithDone(
 			delete(rt.queryDone, id)
 			refetch := rt.needsRefetch[id]
 			delete(rt.needsRefetch, id)
+			refetchUser := rt.needsRefetchUser[id]
+			delete(rt.needsRefetchUser, id)
 			refetchDone := rt.queryRefetchDone[id]
 			delete(rt.queryRefetchDone, id)
 			if rt.doc == nil || rt.doc.Queries[id] == nil {
@@ -1890,7 +1959,7 @@ func (rt *Runtime) launchQueryAsyncWithDone(
 				rt.triggerDependentsAsync(id, postUI)
 			}
 			if refetch {
-				if !rt.refreshQueryAsyncWithDone(id, postUI, refetchDone...) {
+				if !rt.refreshQueryAsyncWithDone(id, refetchUser, postUI, refetchDone...) {
 					fireDoneCallbacks(refetchDone, false)
 				}
 			}
@@ -1911,6 +1980,7 @@ func (rt *Runtime) launchQueryAsyncWithDone(
 			delete(rt.queryDone, id)
 			delete(rt.queryRefetchDone, id)
 			delete(rt.needsRefetch, id)
+			delete(rt.needsRefetchUser, id)
 			rt.mu.Unlock()
 			fireDoneCallbacks(doneCallbacks, false)
 		}
@@ -1950,10 +2020,10 @@ func (rt *Runtime) triggerDependentsAsync(parentID string, postUI func(func())) 
 
 // RefreshQueryAsync executes query id off the UI thread with singleflight and epoch protection.
 func (rt *Runtime) RefreshQueryAsync(id string, postUI func(func())) {
-	rt.refreshQueryAsyncWithDone(id, postUI)
+	rt.refreshQueryAsyncWithDone(id, false, postUI)
 }
 
-func (rt *Runtime) refreshQueryAsyncWithDone(id string, postUI func(func()), onDone ...func(bool)) bool {
+func (rt *Runtime) refreshQueryAsyncWithDone(id string, userForced bool, postUI func(func()), onDone ...func(bool)) bool {
 	if rt == nil || id == "" {
 		return false
 	}
@@ -1971,12 +2041,17 @@ func (rt *Runtime) refreshQueryAsyncWithDone(id string, postUI func(func()), onD
 	if rt.queryBlockedByDep(id, collectQueryDeps(doc, qd), nil) {
 		return false
 	}
-	return rt.launchQueryAsyncWithDone(doc, tools, id, qd, true, postUI, onDone...)
+	return rt.launchQueryAsyncWithDone(doc, tools, id, qd, true, userForced, postUI, onDone...)
 }
 
 // RefreshAllNowAsync resets error backoff and refreshes polling queries off the UI thread.
 func (rt *Runtime) RefreshAllNowAsync(postUI func(func())) {
 	rt.refreshPollingNowAsync(postUI, true)
+}
+
+// RefreshActivePollingAsync refreshes active non-finished polling queries without setting the user-forced flag.
+func (rt *Runtime) RefreshActivePollingAsync(postUI func(func())) {
+	rt.refreshPollingNowAsync(postUI, false)
 }
 
 func (rt *Runtime) refreshActivePollingAsync(postUI func(func())) {
@@ -2034,7 +2109,7 @@ func (rt *Runtime) refreshPollingNowAsync(postUI func(func()), includeFinished b
 			continue
 		}
 		if qd := doc.Queries[id]; qd != nil {
-			rt.launchQueryAsync(doc, tools, id, qd, true, postUI)
+			rt.launchQueryAsyncWithDone(doc, tools, id, qd, true, includeFinished, postUI)
 		}
 	}
 }
@@ -2506,7 +2581,7 @@ func (rt *Runtime) runStatementTargetAsync(target string, postUI func(func()), d
 			}
 			return
 		}
-		if !rt.launchQueryAsyncWithDone(doc, tools, target, qd, true, postUI, done) && done != nil {
+		if !rt.launchQueryAsyncWithDone(doc, tools, target, qd, true, true, postUI, done) && done != nil {
 			done(false)
 		}
 		return

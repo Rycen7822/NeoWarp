@@ -31,6 +31,7 @@ var (
 	ErrWSLDistroStopped = errors.New("feeds: wsl distro is not running")
 	ErrWorkerClosed     = errors.New("feeds: worker closed")
 	ErrPollTimeout      = errors.New("feeds: poll timed out")
+	ErrFrameTooLarge    = errors.New("feeds: worker frame exceeded 512 KiB limit")
 )
 
 type Snapshot struct {
@@ -216,21 +217,25 @@ func (w *stdioRPCWorker) LastStderr() string {
 	return strings.Join(w.stderr, "\n")
 }
 
+func (w *stdioRPCWorker) appendStderr(line string) {
+	line = strings.TrimSpace(line)
+	if line == "" {
+		return
+	}
+	w.stderrMu.Lock()
+	if len(w.stderr) >= maxStderrLines {
+		copy(w.stderr, w.stderr[1:])
+		w.stderr = w.stderr[:len(w.stderr)-1]
+	}
+	w.stderr = append(w.stderr, line)
+	w.stderrMu.Unlock()
+}
+
 func (w *stdioRPCWorker) drainStderr(r io.Reader) {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 4096), 64*1024)
 	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" {
-			continue
-		}
-		w.stderrMu.Lock()
-		if len(w.stderr) >= maxStderrLines {
-			copy(w.stderr, w.stderr[1:])
-			w.stderr = w.stderr[:len(w.stderr)-1]
-		}
-		w.stderr = append(w.stderr, line)
-		w.stderrMu.Unlock()
+		w.appendStderr(sc.Text())
 	}
 }
 
@@ -248,6 +253,10 @@ func (w *stdioRPCWorker) readLoop(r io.Reader) {
 		if len(line) > 0 {
 			w.handleLine(line)
 		}
+		if errors.Is(err, ErrFrameTooLarge) {
+			w.appendStderr(err.Error())
+			continue
+		}
 		if err != nil {
 			return
 		}
@@ -263,7 +272,10 @@ func readBoundedLine(br *bufio.Reader, maxBytes int) ([]byte, error) {
 				for isPrefix && err == nil {
 					_, isPrefix, err = br.ReadLine()
 				}
-				return nil, err
+				if err != nil {
+					return nil, err
+				}
+				return nil, ErrFrameTooLarge
 			}
 			buf.Write(chunk)
 		}

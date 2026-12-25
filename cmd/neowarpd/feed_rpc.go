@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/Rycen7822/NeoWarp/core/bots"
 	"github.com/Rycen7822/NeoWarp/core/bots/home"
@@ -34,11 +35,27 @@ func (d *Daemon) ensureFeedSupervisor() *feeds.Supervisor {
 			return err == nil && state == projects.DistroRunning
 		},
 	})
+	var pubMu sync.Mutex
+	lastStateKey := make(map[string]string)
 	d.feedUnsub = sup.Subscribe(func(ev feeds.Event) {
-		if d.server == nil || d.draining.Load() {
+		if d.server == nil || d.draining.Load() || strings.TrimSpace(ev.FeedID) == "" || strings.TrimSpace(ev.State) == "" {
 			return
 		}
-		if raw, err := json.Marshal(ev); err == nil {
+		stateKey := ev.State + "\x00" + ev.Error
+		pubMu.Lock()
+		if lastStateKey[ev.FeedID] == stateKey {
+			pubMu.Unlock()
+			return
+		}
+		lastStateKey[ev.FeedID] = stateKey
+		pubMu.Unlock()
+		wireEv := feeds.Event{
+			Type:   "state",
+			FeedID: ev.FeedID,
+			State:  ev.State,
+			Error:  ev.Error,
+		}
+		if raw, err := json.Marshal(wireEv); err == nil {
 			_, _ = d.server.PublishEvent("feed", rpcv1.MethodFeedEvent, raw)
 		}
 	})
@@ -402,6 +419,7 @@ type feedTargetParams struct {
 	OwnerID   string   `json:"owner_id,omitempty"`
 	SessionID string   `json:"session_id,omitempty"`
 	Metrics   []string `json:"metrics,omitempty"`
+	Refresh   bool     `json:"refresh,omitempty"`
 }
 
 func (d *Daemon) decodeFeedTarget(raw json.RawMessage) (feedTargetParams, string, error) {
@@ -433,7 +451,13 @@ func (d *Daemon) handleFeedRead(ctx context.Context, raw json.RawMessage) (any, 
 	if err != nil {
 		return nil, err
 	}
-	snap, err := d.ensureFeedSupervisor().Read(ctx, target, params.Metrics)
+	sup := d.ensureFeedSupervisor()
+	var snap feeds.Snapshot
+	if params.Refresh {
+		snap, err = sup.Refresh(ctx, target, params.Metrics)
+	} else {
+		snap, err = sup.Read(ctx, target, params.Metrics)
+	}
 	if err != nil {
 		return nil, mapFeedError(err)
 	}

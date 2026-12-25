@@ -46,6 +46,15 @@ func TestHelperFeedWorkerProcess(t *testing.T) {
 		}
 		switch req.Method {
 		case "feed.poll":
+			if mode == "poll_fail" {
+				_, _ = fmt.Fprintf(
+					w,
+					"{\"jsonrpc\":\"2.0\",\"id\":%d,\"error\":{\"code\":-32000,\"message\":\"poll failed\"}}\n",
+					req.ID,
+				)
+				_ = w.Flush()
+				continue
+			}
 			seq++
 			_, _ = fmt.Fprintf(
 				w,
@@ -338,5 +347,155 @@ ready:
 	}
 	if w != 0 || l != 0 {
 		t.Fatalf("Stats after grace expiry = (%d, %d), want (0, 0)", w, l)
+	}
+}
+
+func TestSupervisorIdleGraceRecoveryRefreshAndGraceStopBroadcast(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sup := NewSupervisor(SupervisorOptions{
+		DataDir:     t.TempDir(),
+		CanvasGrace: 180 * time.Millisecond,
+		BoardGrace:  180 * time.Millisecond,
+	})
+	defer sup.Close()
+
+	evCh := make(chan Event, 32)
+	unsub := sup.Subscribe(func(ev Event) {
+		select {
+		case evCh <- ev:
+		default:
+		}
+	})
+	defer unsub()
+
+	spec := bothome.FeedSpec{
+		ID:         bothome.ScopedBoardKey("board-rec", "mon"),
+		Slug:       "mon",
+		Mode:       bothome.FeedModeRPC,
+		Command:    []string{exe, "-test.run=^TestHelperFeedWorkerProcess$"},
+		IntervalMS: 5000,
+		EnvVars:    map[string]string{"NEOWARP_TEST_FEED_HELPER": "rpc", "NEOWARP_TEST_FEED_TAG": "rec"},
+	}
+	if _, err := sup.Register("bot-1", ScopeBoard, "board-rec", spec); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	ctx := context.Background()
+	if _, err := sup.AcquireLease(ctx, "desktop-1", LeaseOwner, "board-rec", spec.ID); err != nil {
+		t.Fatalf("AcquireLease: %v", err)
+	}
+
+	waitForEvent := func(wantType, wantState string) Event {
+		t.Helper()
+		deadline := time.After(3 * time.Second)
+		for {
+			select {
+			case ev := <-evCh:
+				if ev.FeedID == spec.ID && (wantType == "" || ev.Type == wantType) &&
+					(wantState == "" || ev.State == wantState) {
+					return ev
+				}
+			case <-deadline:
+				t.Fatalf("timed out waiting for event type=%q state=%q", wantType, wantState)
+			}
+		}
+	}
+	waitForEvent("snapshot", StateRunning)
+
+	sup.ReleaseLease("desktop-1", LeaseOwner, "board-rec", spec.ID, false)
+	waitForEvent("state", StateIdleGrace)
+	sup.onWorkerFrame(ComputeSpecHash(spec), workerFrame{Seq: 99, Metrics: map[string]any{"loss": 0.1}})
+	if st, err := sup.Status(spec.ID); err != nil || st.State != StateIdleGrace {
+		t.Fatalf("frame during idle_grace must keep idle_grace, got %+v err=%v", st, err)
+	}
+
+	stReacq, err := sup.AcquireLease(ctx, "desktop-1", LeaseOwner, "board-rec", spec.ID)
+	if err != nil || stReacq.State != StateRunning {
+		t.Fatalf("AcquireLease from idle_grace = (%+v, %v), want running", stReacq, err)
+	}
+	waitForEvent("state", StateRunning)
+
+	cached, err := sup.Read(ctx, spec.ID, nil)
+	if err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+	refreshed, err := sup.Refresh(ctx, spec.ID, nil)
+	if err != nil || refreshed.Seq <= cached.Seq {
+		t.Fatalf("Refresh did not advance seq: cached=%d refreshed=%+v err=%v", cached.Seq, refreshed, err)
+	}
+
+	sup.ReleaseLease("desktop-1", LeaseOwner, "board-rec", spec.ID, false)
+	waitForEvent("state", StateIdleGrace)
+	waitForEvent("state", StateStopped)
+	if st, err := sup.Status(spec.ID); err != nil || st.State != StateStopped {
+		t.Fatalf("Status after grace expiry = (%+v, %v), want stopped", st, err)
+	}
+}
+
+func TestSupervisorConsecutivePollErrorsSurfaceErrorState(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sup := NewSupervisor(SupervisorOptions{
+		DataDir:     t.TempDir(),
+		CanvasGrace: 50 * time.Millisecond,
+		BoardGrace:  50 * time.Millisecond,
+	})
+	defer sup.Close()
+
+	evCh := make(chan Event, 32)
+	unsub := sup.Subscribe(func(ev Event) {
+		select {
+		case evCh <- ev:
+		default:
+		}
+	})
+	defer unsub()
+
+	spec := bothome.FeedSpec{
+		ID:         bothome.ScopedBoardKey("board-err", "broken"),
+		Slug:       "broken",
+		Mode:       bothome.FeedModeRPC,
+		Command:    []string{exe, "-test.run=^TestHelperFeedWorkerProcess$"},
+		IntervalMS: 250,
+		EnvVars:    map[string]string{"NEOWARP_TEST_FEED_HELPER": "poll_fail"},
+	}
+	if _, err := sup.Register("bot-1", ScopeBoard, "board-err", spec); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	if _, err := sup.AcquireLease(context.Background(), "desktop-1", LeaseOwner, "board-err", spec.ID); err != nil {
+		t.Fatalf("AcquireLease: %v", err)
+	}
+
+	deadline := time.After(4 * time.Second)
+	for {
+		select {
+		case ev := <-evCh:
+			if ev.FeedID == spec.ID && ev.State == StateError && strings.Contains(ev.Error, "poll failed") {
+				if st, err := sup.Status(spec.ID); err != nil || st.State != StateError {
+					t.Fatalf("Status = (%+v, %v), want error", st, err)
+				}
+				return
+			}
+		case <-deadline:
+			st, _ := sup.Status(spec.ID)
+			t.Fatalf("timed out waiting for error state after repeated poll failures (status=%+v)", st)
+		}
+	}
+}
+
+func TestReadBoundedLineReportsOversizedFrameAndContinues(t *testing.T) {
+	in := strings.Repeat("a", 64) + "\n{\"ok\":true}\n"
+	br := bufio.NewReaderSize(strings.NewReader(in), 16)
+	line1, err1 := readBoundedLine(br, 32)
+	if !errors.Is(err1, ErrFrameTooLarge) || len(line1) != 0 {
+		t.Fatalf("line1 = (%q, %v), want (empty, ErrFrameTooLarge)", string(line1), err1)
+	}
+	line2, err2 := readBoundedLine(br, 32)
+	if err2 != nil || string(line2) != `{"ok":true}` {
+		t.Fatalf("line2 = (%q, %v), want ({ok:true}, nil)", string(line2), err2)
 	}
 }
