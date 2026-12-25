@@ -1082,7 +1082,10 @@ func renderStreamingReasoningRow(
 				state.SetDisclosureOpenManual(key, next)
 			}).Children(func() {
 				ui.Box().Style(s.NoShrink(true)).Children(func() {
-					icons.Render(icons.Lightbulb, 14)
+					ui.Dynamic(func() {
+						rct := resolveChatTokens(t, state.FontScale.Get())
+						renderThinkingBrainIcon(thinkingBrainSize(rct), rct, isLive())
+					})
 				})
 				headingEl := ui.Text(heading).Style(
 					s.Dynamic(func() s.Attr {
@@ -1375,6 +1378,11 @@ func renderStepGroupHeaderContent(
 				return
 			}
 			if ic.icon != "" {
+				if ic.icon == icons.Lightbulb {
+					ct := resolveChatTokens(t, state.FontScale.Get())
+					renderThinkingBrainIcon(thinkingBrainSize(ct), ct, false)
+					return
+				}
 				icons.Render(ic.icon, 14)
 			}
 		})
@@ -2038,7 +2046,10 @@ func renderReasoningBlock(
 				state.SetDisclosureOpenManual(openKey, !open.Peek())
 			}).Children(func() {
 				ui.Box().Style(s.NoShrink(true)).Children(func() {
-					icons.Render(icons.Lightbulb, 14)
+					ui.Dynamic(func() {
+						rct := resolveChatTokens(t, state.FontScale.Get())
+						renderThinkingBrainIcon(thinkingBrainSize(rct), rct, isLive())
+					})
 				})
 				headingEl := ui.Text(heading).Style(
 					s.Dynamic(func() s.Attr {
@@ -2099,7 +2110,12 @@ func renderReasoningBlock(
 				s.Padding(2, 0),
 				s.TextColor(baseCT.MutedInk),
 			).Children(func() {
-				icons.Render(icons.Lightbulb, 14)
+				ui.Box().Style(s.NoShrink(true)).Children(func() {
+					ui.Dynamic(func() {
+						ct := resolveChatTokens(t, state.FontScale.Get())
+						renderThinkingBrainIcon(thinkingBrainSize(ct), ct, isLive())
+					})
+				})
 				headingEl := ui.Text(heading).Style(
 					s.Dynamic(func() s.Attr {
 						ct := resolveChatTokens(t, state.FontScale.Get())

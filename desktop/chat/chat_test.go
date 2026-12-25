@@ -6,6 +6,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"image"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -1858,6 +1859,100 @@ func TestCompactingActivityLineShowsStatusAndLiveTimer(t *testing.T) {
 	}
 	if cPeak != 1 || oPeak != 0 || corePeak < 0.99 {
 		t.Fatalf("compactingPulseState(peak) = (%v, %v, %v), want (1, 0, 1)", cPeak, oPeak, corePeak)
+	}
+}
+
+func TestThinkingBrainIconKeyframesAndLiveStaticRendering(t *testing.T) {
+	st0 := thinkingBrainStateAt(0)
+	if st0.rimGlowAlpha != 0 || st0.rimSharpAlpha != 0 || st0.haloAlpha != 0 || st0.coreAlpha < 0.27 || st0.coreAlpha > 0.29 {
+		t.Fatalf("thinkingBrainStateAt(0) = %+v, want resting alphas", st0)
+	}
+	stCore := thinkingBrainStateAt(thinkingBrainCycleMS * 0.08)
+	if stCore.haloAlpha < 0.30 || stCore.coreAlpha < 0.90 || stCore.coreR <= 1.2 {
+		t.Fatalf("thinkingBrainStateAt(core peak) = %+v, want active core pulse", stCore)
+	}
+	stWave := thinkingBrainStateAt(thinkingBrainCycleMS * 0.30)
+	if stWave.rimGlowAlpha < 0.35 || stWave.rimSharpAlpha < 0.99 {
+		t.Fatalf("thinkingBrainStateAt(wave) rim = (%v, %v), want active rim wash", stWave.rimGlowAlpha, stWave.rimSharpAlpha)
+	}
+	for i, tier := range stWave.tiers {
+		if tier.coreAlpha < 0.99 || tier.coreTo <= tier.coreFrom || tier.glowAlpha < 0.30 || tier.glowTo <= tier.glowFrom {
+			t.Fatalf("thinkingBrainStateAt(wave) tier[%d] = %+v, want active pulse trim", i, tier)
+		}
+	}
+	stRest := thinkingBrainStateAt(thinkingBrainCycleMS * 0.80)
+	if stRest.rimGlowAlpha != 0 || stRest.rimSharpAlpha != 0 || stRest.tiers[0].coreAlpha != 0 {
+		t.Fatalf("thinkingBrainStateAt(rest) = %+v, want dormant wave/pulses", stRest)
+	}
+
+	toks := testChatTokens()
+	ct := resolveChatTokens(toks, DefaultFontScale)
+	g := buildBrainRimWashGradient(
+		ct.StrongInk,
+		stWave.rimY1, stWave.rimY2, stWave.rimSharpAlpha,
+		thinkingBrainMinY-1.175, thinkingBrainMaxY+1.175,
+	)
+	if len(g.Stops) < 3 || g.Stops[0].At != 0 || g.Stops[len(g.Stops)-1].At != 1 {
+		t.Fatalf("rim wash gradient stops invalid: %+v", g.Stops)
+	}
+	for i := 1; i < len(g.Stops); i++ {
+		if g.Stops[i].At < g.Stops[i-1].At {
+			t.Fatalf("rim wash gradient stops out of order: %+v", g.Stops)
+		}
+	}
+
+	liveSig := ui.NewSignal(true)
+	var ctx *ui.Context
+	tt := ui.NewTester(func() {
+		ctx = ui.Current()
+		ui.Box().Style(s.Background(ct.CanvasBG), s.Padding(4)).Children(func() {
+			ui.Dynamic(func() {
+				renderThinkingBrainIcon(thinkingBrainSize(ct), ct, liveSig.Get())
+			})
+		})
+	}, 48, 48)
+	defer tt.Close()
+
+	advanceToPhase := func(targetMS int64) {
+		cur := ctx.Now().UnixMilli() % int64(thinkingBrainCycleMS)
+		if cur < 0 {
+			cur += int64(thinkingBrainCycleMS)
+		}
+		d := targetMS - cur
+		if d <= 0 {
+			d += int64(thinkingBrainCycleMS)
+		}
+		tt.Advance(time.Duration(d) * time.Millisecond)
+		tt.Frame()
+	}
+
+	tt.Frame()
+	advanceToPhase(0)
+	imgA := tt.Image()
+	advanceToPhase(780)
+	imgB := tt.Image()
+
+	diffCount := func(a, b *image.RGBA) int {
+		n := 0
+		for i := 0; i < len(a.Pix) && i < len(b.Pix); i += 4 {
+			if a.Pix[i] != b.Pix[i] || a.Pix[i+1] != b.Pix[i+1] || a.Pix[i+2] != b.Pix[i+2] {
+				n++
+			}
+		}
+		return n
+	}
+	if diffCount(imgA, imgB) == 0 {
+		t.Fatal("expected live thinking brain icon pixels to animate across phases")
+	}
+
+	liveSig.Set(false)
+	tt.Frame()
+	staticA := tt.Image()
+	tt.Advance(780 * time.Millisecond)
+	tt.Frame()
+	staticB := tt.Image()
+	if diffCount(staticA, staticB) != 0 {
+		t.Fatal("expected settled thinking brain icon pixels to remain static")
 	}
 }
 

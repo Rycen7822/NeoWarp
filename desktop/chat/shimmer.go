@@ -371,3 +371,361 @@ func renderActivityMatrixLoader(size float32, ct chatTokens) {
 		}
 	})
 }
+
+const (
+	thinkingBrainCycleMS = 2600.0
+	thinkingBrainFPS     = float32(30)
+	thinkingBrainMinY    = float32(9.625)
+	thinkingBrainMaxY    = float32(55.8)
+)
+
+type brainCurve struct {
+	x0, y0 float32
+	segs   [][6]float32
+}
+
+var brainRimCurves = []brainCurve{
+	{
+		x0: 25.5, y0: 44.2,
+		segs: [][6]float32{
+			{29.5, 45.6, 35.8, 45.2, 40.6, 43.2},
+			{43.4, 42.0, 45.2, 40.2, 45.6, 38.2},
+			{44.5, 37.8, 43.4, 37.5, 42.6, 36.8},
+			{45.2, 37.6, 48.6, 38.2, 51.8, 37.0},
+			{55.6, 35.5, 58.2, 31.8, 58.4, 27.2},
+			{58.6, 22.8, 56.6, 18.6, 53.0, 15.8},
+			{51.6, 14.7, 50.4, 14.5, 49.4, 13.8},
+			{47.6, 12.2, 44.6, 10.6, 41.2, 10.2},
+			{39.4, 10.0, 38.2, 10.6, 37.2, 10.2},
+			{35.0, 9.4, 32.0, 9.4, 29.8, 10.4},
+			{28.2, 10.0, 25.4, 10.2, 23.0, 11.4},
+			{21.2, 12.3, 20.0, 12.6, 18.6, 13.2},
+			{15.2, 14.6, 12.0, 17.2, 9.8, 20.8},
+			{8.8, 22.4, 8.2, 23.6, 7.4, 25.4},
+			{6.2, 28.4, 6.6, 32.4, 8.8, 35.4},
+			{10.4, 37.4, 12.6, 38.4, 15.2, 38.6},
+		},
+	},
+	{
+		x0: 12.2, y0: 38.0,
+		segs: [][6]float32{
+			{10.4, 41.4, 11.4, 46.2, 14.8, 49.0},
+			{17.8, 51.4, 22.4, 51.6, 25.6, 49.4},
+			{27.2, 48.2, 27.8, 46.4, 27.2, 44.4},
+		},
+	},
+	{
+		x0: 26.6, y0: 45.2,
+		segs: [][6]float32{
+			{26.8, 48.6, 26.4, 52.2, 26.8, 55.8},
+		},
+	},
+	{
+		x0: 33.6, y0: 44.6,
+		segs: [][6]float32{
+			{34.4, 46.6, 33.8, 48.8, 32.0, 50.2},
+			{30.8, 51.4, 30.6, 53.6, 30.6, 55.8},
+		},
+	},
+}
+
+var brainGyriCurves = []brainCurve{
+	{x0: 34.5, y0: 28.5, segs: [][6]float32{{33.2, 24.0, 34.4, 20.0, 32.6, 16.4}, {31.4, 14.0, 31.8, 11.8, 31.2, 10.6}}},
+	{x0: 32.0, y0: 29.2, segs: [][6]float32{{35.6, 31.2, 39.2, 33.4, 42.6, 36.4}}},
+	{x0: 32.0, y0: 29.2, segs: [][6]float32{{28.2, 28.0, 24.8, 27.6, 22.0, 29.0}, {20.4, 29.8, 19.8, 27.8, 20.6, 25.8}}},
+	{x0: 34.2, y0: 26.8, segs: [][6]float32{{38.8, 25.2, 43.2, 26.6, 47.6, 25.0}, {50.8, 23.8, 53.2, 25.4, 54.4, 27.6}}},
+	{x0: 33.2, y0: 20.6, segs: [][6]float32{{37.4, 18.8, 41.8, 19.6, 45.6, 17.6}, {48.0, 16.4, 49.6, 17.4, 50.2, 19.4}}},
+	{x0: 33.0, y0: 32.4, segs: [][6]float32{{36.8, 34.8, 40.2, 36.2, 43.4, 39.2}, {41.2, 40.8, 37.2, 41.6, 32.6, 41.0}}},
+	{x0: 31.0, y0: 26.8, segs: [][6]float32{{27.2, 23.6, 24.4, 20.2, 21.4, 17.8}, {18.8, 15.8, 15.8, 17.2, 14.4, 19.8}}},
+	{x0: 29.4, y0: 29.4, segs: [][6]float32{{24.6, 31.4, 19.4, 31.6, 14.8, 30.2}, {11.8, 29.2, 10.4, 31.4, 11.2, 33.8}}},
+	{x0: 30.0, y0: 32.8, segs: [][6]float32{{27.4, 36.2, 24.2, 38.8, 19.4, 41.2}, {16.6, 42.6, 14.6, 44.2, 13.6, 45.8}}},
+}
+
+var brainFineCurves = []brainCurve{
+	{x0: 38.2, y0: 19.2, segs: [][6]float32{{39.4, 16.2, 38.4, 13.6, 40.2, 12.2}}},
+	{x0: 44.2, y0: 25.6, segs: [][6]float32{{45.2, 22.8, 47.6, 21.8, 49.8, 22.4}}},
+	{x0: 41.8, y0: 31.6, segs: [][6]float32{{45.4, 31.0, 48.8, 32.6, 52.0, 31.2}}},
+	{x0: 25.8, y0: 21.4, segs: [][6]float32{{25.6, 17.6, 27.6, 14.6, 26.4, 12.2}}},
+	{x0: 18.6, y0: 23.6, segs: [][6]float32{{15.2, 22.8, 13.0, 24.6, 10.6, 24.4}}},
+	{x0: 28.6, y0: 36.8, segs: [][6]float32{{31.8, 38.0, 35.6, 38.2, 39.2, 37.0}}},
+	{x0: 27.2, y0: 39.2, segs: [][6]float32{{25.0, 41.6, 23.2, 43.2, 21.4, 43.8}}},
+	{x0: 12.6, y0: 40.4, segs: [][6]float32{{16.0, 41.6, 21.0, 41.6, 25.4, 40.2}}},
+	{x0: 12.0, y0: 43.0, segs: [][6]float32{{15.8, 44.4, 21.4, 44.4, 26.4, 42.6}}},
+	{x0: 12.6, y0: 45.6, segs: [][6]float32{{16.2, 47.0, 21.4, 47.0, 26.2, 45.2}}},
+	{x0: 14.4, y0: 48.0, segs: [][6]float32{{17.6, 49.2, 21.6, 49.2, 25.0, 47.6}}},
+	{x0: 17.2, y0: 49.8, segs: [][6]float32{{19.4, 50.4, 21.8, 50.2, 23.4, 49.4}}},
+}
+
+var brainRimWashBaseStops = [5][2]float32{
+	{0.00, 0.00},
+	{0.35, 0.72},
+	{0.55, 1.00},
+	{0.78, 0.45},
+	{1.00, 0.00},
+}
+
+type thinkingBrainPulseTier struct {
+	glowFrom, glowTo float32
+	coreFrom, coreTo float32
+	glowAlpha        float32
+	coreAlpha        float32
+}
+
+type thinkingBrainAnimState struct {
+	rimY1, rimY2     float32
+	rimGlowAlpha     float32
+	rimSharpAlpha    float32
+	tiers            [3]thinkingBrainPulseTier
+	haloR, haloAlpha float32
+	coreR, coreAlpha float32
+}
+
+func thinkingBrainSize(ct chatTokens) float32 {
+	sz := ct.BodySize + 2
+	if sz < 16 {
+		return 16
+	}
+	if sz > 20 {
+		return 20
+	}
+	return sz
+}
+
+func evalLinearKeyframes(phase float64, times, values []float64) float32 {
+	if len(times) == 0 || len(values) == 0 {
+		return 0
+	}
+	if phase <= times[0] {
+		return float32(values[0])
+	}
+	last := len(times) - 1
+	if phase >= times[last] {
+		return float32(values[last])
+	}
+	for i := 0; i < last; i++ {
+		if phase <= times[i+1] {
+			span := times[i+1] - times[i]
+			if span <= 0 {
+				return float32(values[i+1])
+			}
+			u := (phase - times[i]) / span
+			return float32(values[i] + (values[i+1]-values[i])*u)
+		}
+	}
+	return float32(values[last])
+}
+
+func thinkingBrainPulseTrim(offset, dashLen float32) (float32, float32) {
+	from := max(float32(0), -offset/100.0)
+	to := min(float32(1), (-offset+dashLen)/100.0)
+	if to <= from+0.001 {
+		return 0, 0
+	}
+	return from, to
+}
+
+func thinkingBrainStateAt(elapsedMS float64) thinkingBrainAnimState {
+	phase := elapsedMS / thinkingBrainCycleMS
+	phase -= float64(int64(phase))
+	if phase < 0 {
+		phase += 1
+	}
+
+	var st thinkingBrainAnimState
+
+	switch {
+	case phase <= 0.14:
+		st.rimY1 = -28
+	case phase >= 0.64:
+		st.rimY1 = 56
+	default:
+		e := cubicBezierEase(0.38, 0, 0.22, 1, (phase-0.14)/0.50)
+		st.rimY1 = float32(-28 + 84*e)
+	}
+	st.rimY2 = st.rimY1 + 36
+
+	rimAlphaTimes := []float64{0, 0.14, 0.19, 0.58, 0.64, 1}
+	st.rimGlowAlpha = evalLinearKeyframes(phase, rimAlphaTimes, []float64{0, 0, 0.36, 0.36, 0, 0})
+	st.rimSharpAlpha = evalLinearKeyframes(phase, rimAlphaTimes, []float64{0, 0, 1, 1, 0, 0})
+
+	for tier := range 3 {
+		start := 0.04 + float64(tier)*0.03
+		end := start + 0.44
+		var e float64
+		switch {
+		case phase <= start:
+			e = 0
+		case phase >= end:
+			e = 1
+		default:
+			e = cubicBezierEase(0.38, 0, 0.2, 1, (phase-start)/0.44)
+		}
+		glowOff := float32(28 - 133*e)
+		coreOff := float32(24 - 129*e)
+		gFrom, gTo := thinkingBrainPulseTrim(glowOff, 24)
+		cFrom, cTo := thinkingBrainPulseTrim(coreOff, 18)
+
+		opTimes := []float64{0, start, start + 0.06, start + 0.33, end, 1}
+		st.tiers[tier] = thinkingBrainPulseTier{
+			glowFrom:  gFrom,
+			glowTo:    gTo,
+			coreFrom:  cFrom,
+			coreTo:    cTo,
+			glowAlpha: evalLinearKeyframes(phase, opTimes, []float64{0, 0, 0.32, 0.32, 0, 0}),
+			coreAlpha: evalLinearKeyframes(phase, opTimes, []float64{0, 0, 1, 1, 0, 0}),
+		}
+	}
+
+	st.haloR = evalLinearKeyframes(phase, []float64{0, 0.14, 0.30, 1}, []float64{1.6, 5.2, 1.6, 1.6})
+	st.haloAlpha = evalLinearKeyframes(phase, []float64{0, 0.08, 0.28, 1}, []float64{0, 0.32, 0, 0})
+	st.coreR = evalLinearKeyframes(phase, []float64{0, 0.10, 0.28, 1}, []float64{1.2, 2.3, 1.2, 1.2})
+	st.coreAlpha = evalLinearKeyframes(phase, []float64{0, 0.07, 0.28, 1}, []float64{0.28, 1, 0.28, 0.28})
+	return st
+}
+
+func sampleBrainRimWashAlpha(y, y1, y2 float32) float32 {
+	if y <= y1 || y >= y2 || y2 <= y1 {
+		return 0
+	}
+	u := (y - y1) / (y2 - y1)
+	for i := 0; i < len(brainRimWashBaseStops)-1; i++ {
+		a0, v0 := brainRimWashBaseStops[i][0], brainRimWashBaseStops[i][1]
+		a1, v1 := brainRimWashBaseStops[i+1][0], brainRimWashBaseStops[i+1][1]
+		if u <= a1 {
+			if a1 <= a0 {
+				return v1
+			}
+			return v0 + (v1-v0)*((u-a0)/(a1-a0))
+		}
+	}
+	return 0
+}
+
+func buildBrainRimWashGradient(ink s.Color, y1, y2, groupAlpha, yTop, yBot float32) ui.LinearGradient {
+	span := yBot - yTop
+	if span <= 0 {
+		span = 1
+	}
+	stops := make([]ui.GradientStop, 0, 7)
+	stops = append(stops, ui.GradientStop{
+		Color: ink.Alpha(sampleBrainRimWashAlpha(yTop, y1, y2) * groupAlpha),
+		At:    0,
+	})
+	for _, st := range brainRimWashBaseStops {
+		sy := y1 + st[0]*(y2-y1)
+		if sy > yTop+0.001 && sy < yBot-0.001 {
+			stops = append(stops, ui.GradientStop{
+				Color: ink.Alpha(st[1] * groupAlpha),
+				At:    (sy - yTop) / span,
+			})
+		}
+	}
+	stops = append(stops, ui.GradientStop{
+		Color: ink.Alpha(sampleBrainRimWashAlpha(yBot, y1, y2) * groupAlpha),
+		At:    1,
+	})
+	return ui.LinearGradient{Angle: 180, Stops: stops}
+}
+
+func appendBrainCurve(path *ui.Path, c brainCurve, ox, oy, sc float32) {
+	path.MoveTo(ox+c.x0*sc, oy+c.y0*sc)
+	for _, seg := range c.segs {
+		path.CubeTo(
+			ox+seg[0]*sc, oy+seg[1]*sc,
+			ox+seg[2]*sc, oy+seg[3]*sc,
+			ox+seg[4]*sc, oy+seg[5]*sc,
+		)
+	}
+}
+
+func buildBrainCurvesPath(curves []brainCurve, ox, oy, sc float32) ui.Path {
+	var path ui.Path
+	path.Cap(ui.RoundCap).Join(ui.RoundJoin)
+	for _, c := range curves {
+		appendBrainCurve(&path, c, ox, oy, sc)
+	}
+	return path
+}
+
+func renderThinkingBrainIcon(size float32, ct chatTokens, live bool) {
+	ui.Box().Style(s.Size(size), s.NoShrink(true)).Draw(func(p *ui.Painter, r ui.Rect) {
+		side := min(r.W, r.H)
+		if side <= 2 {
+			return
+		}
+		sc := side / 64.0
+		ox := r.X + (r.W-side)/2
+		oy := r.Y + (r.H-side)/2
+
+		ink := ct.BodyInk
+		if live || p.Hovered() {
+			ink = ct.StrongInk
+		}
+
+		rimPath := buildBrainCurvesPath(brainRimCurves, ox, oy, sc)
+		p.StrokePath(&rimPath, 2.05*sc, ink.Alpha(0.72))
+
+		var anim thinkingBrainAnimState
+		animate := live && !p.ReduceMotion()
+		if animate {
+			p.AnimationFrameRate(thinkingBrainFPS)
+			anim = thinkingBrainStateAt(float64(p.Now().UnixMilli()))
+		} else {
+			anim = thinkingBrainAnimState{
+				coreR:     1.2,
+				coreAlpha: 0.28,
+			}
+		}
+
+		if animate && anim.rimGlowAlpha > 0.005 {
+			g := buildBrainRimWashGradient(
+				ink, anim.rimY1, anim.rimY2, anim.rimGlowAlpha,
+				thinkingBrainMinY-2.5, thinkingBrainMaxY+2.5,
+			)
+			p.StrokePathGradient(&rimPath, 5.0*sc, g)
+		}
+		if animate && anim.rimSharpAlpha > 0.005 {
+			g := buildBrainRimWashGradient(
+				ink, anim.rimY1, anim.rimY2, anim.rimSharpAlpha,
+				thinkingBrainMinY-1.175, thinkingBrainMaxY+1.175,
+			)
+			p.StrokePathGradient(&rimPath, 2.35*sc, g)
+		}
+
+		gyriPath := buildBrainCurvesPath(brainGyriCurves, ox, oy, sc)
+		p.StrokePath(&gyriPath, 1.4*sc, ink.Alpha(0.40))
+
+		finePath := buildBrainCurvesPath(brainFineCurves, ox, oy, sc)
+		p.StrokePath(&finePath, 0.95*sc, ink.Alpha(0.46))
+
+		if animate {
+			var pulsePath ui.Path
+			for i, curve := range brainGyriCurves {
+				tier := anim.tiers[i%3]
+				if tier.glowAlpha > 0.005 && tier.glowTo > tier.glowFrom {
+					pulsePath.Reset().Cap(ui.RoundCap).Join(ui.RoundJoin)
+					appendBrainCurve(&pulsePath, curve, ox, oy, sc)
+					pulsePath.Trim(tier.glowFrom, tier.glowTo)
+					p.StrokePath(&pulsePath, 4.1*sc, ink.Alpha(tier.glowAlpha))
+				}
+				if tier.coreAlpha > 0.005 && tier.coreTo > tier.coreFrom {
+					pulsePath.Reset().Cap(ui.RoundCap).Join(ui.RoundJoin)
+					appendBrainCurve(&pulsePath, curve, ox, oy, sc)
+					pulsePath.Trim(tier.coreFrom, tier.coreTo)
+					p.StrokePath(&pulsePath, 1.6*sc, ink.Alpha(tier.coreAlpha))
+				}
+			}
+		}
+
+		if animate && anim.haloAlpha > 0.005 {
+			var halo ui.Path
+			halo.Circle(ox+32*sc, oy+29*sc, anim.haloR*sc)
+			p.FillPath(&halo, ink.Alpha(anim.haloAlpha))
+		}
+		if anim.coreAlpha > 0.005 {
+			var core ui.Path
+			core.Circle(ox+32*sc, oy+29*sc, anim.coreR*sc)
+			p.FillPath(&core, ink.Alpha(anim.coreAlpha))
+		}
+	})
+}
