@@ -1879,6 +1879,10 @@ func (sh *Shell) chatActionsFor(sess *chatui.SessionState, coverPaneID string) c
 			sh.OpenRightSidebar(RightSubagent)
 			return true
 		},
+		OnOpenSwarmPanel: func() bool {
+			sh.openSwarmPanel()
+			return true
+		},
 		OnSearchHistory: func(query, anchorID string) []chatui.FindMatch {
 			return sh.searchChatHistory(sess, query, anchorID)
 		},

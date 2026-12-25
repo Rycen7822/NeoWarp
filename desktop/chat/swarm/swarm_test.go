@@ -1,0 +1,154 @@
+package swarm
+
+import (
+	"testing"
+
+	swarmcore "github.com/Rycen7822/NeoWarp/core/chat/swarm"
+	"github.com/Rycen7822/NeoWarp/desktop/kit"
+	"github.com/egoist/mygo/ui"
+)
+
+func sampleSwarmSnapshot() swarmcore.Snapshot {
+	return swarmcore.Snapshot{
+		HasSwarm:        true,
+		Revision:        3,
+		Version:         1,
+		SwarmID:         "swarm-ui-test",
+		Title:           "Pure Go Super-Swarm Refactor",
+		Status:          swarmcore.StatusLive,
+		HasPlan:         true,
+		Goal:            swarmcore.Goal{Title: "Pure Go v2", Line: "Clean-room rewrite with parity."},
+		TasksDone:       2,
+		TasksTotal:      4,
+		InReviewCount:   1,
+		OpenThreads:     1,
+		ActiveCount:     1,
+		StandingByCount: 1,
+		RetiredCount:    2,
+		TotalPosts:      4,
+		DurationSec:     3665,
+		AllMentionPosts: 1,
+		Threads: []swarmcore.Thread{
+			{
+				ID:        "t-wave3",
+				Title:     "Wave 3 Finish",
+				Goal:      "Land embedded WebUI.",
+				Status:    "moving",
+				Done:      0,
+				Total:     2,
+				NowAction: "Read server.go",
+				Tasks: []swarmcore.TaskItem{
+					{Member: "w3-web", Title: "Build WebUI", Status: "running", InReview: true, CurrentAction: "Read server.go"},
+					{Member: "merge-shepherd", Title: "Merge worktrees", Status: "standing_by"},
+				},
+			},
+			{
+				ID:      "other",
+				Title:   "Other",
+				Status:  "done",
+				Done:    2,
+				Total:   2,
+				IsOther: true,
+				Tasks: []swarmcore.TaskItem{
+					{Member: "old-a", Title: "Core schema", Status: "done"},
+					{Member: "old-b", Title: "CLI flags", Status: "done"},
+				},
+			},
+		},
+		Members: []swarmcore.Member{
+			{
+				Name: "coordinator", ConversationID: "c-0", Role: "coordinator",
+				Group: swarmcore.GroupCoordinator, Model: "gemini-4-neon-xhigh",
+				LastPostSeq: 4, LastReadSeq: 2, LastPostPreview: "Assigned wave 3",
+			},
+			{
+				Name: "w3-web", ConversationID: "c-1", Role: "worker",
+				Group: swarmcore.GroupActive, Model: "gemini-4-neon-high",
+				WorkspaceMode: "share", WorkspacePath: "…/8eda/swarm-w3-web",
+				TaskTitle: "Build WebUI", CurrentAction: "Read server.go",
+				InReview: true, LastPostSeq: 3,
+			},
+			{
+				Name: "merge-shepherd", ConversationID: "c-2", Role: "worker",
+				Group: swarmcore.GroupStandingBy, Model: "gemini-4-neon-high",
+				TaskTitle: "Merge worktrees", LastPostSeq: 2, LastPostPreview: "[landed] core",
+			},
+			{
+				Name: "old-a", ConversationID: "c-3", Role: "worker",
+				Group: swarmcore.GroupRetired, Model: "gemini-4-neon-high",
+				TaskTitle: "Core schema", LastPostSeq: 1,
+			},
+			{
+				Name: "old-b", ConversationID: "c-4", Role: "worker",
+				Group: swarmcore.GroupRetired, Model: "gemini-4-neon-high",
+				TaskTitle: "CLI flags", LastPostSeq: 1,
+			},
+		},
+		Posts: []swarmcore.Post{
+			{
+				Seq: 1, Agent: "coordinator", Recipients: []string{"w3-web"},
+				Text: "@w3-web Build WebUI", Time: "2026-12-25 18:00:00", Kind: "brief",
+			},
+			{
+				Seq: 2, Agent: "merge-shepherd", Recipients: []string{"coordinator"},
+				Text: "@coordinator [landed] core", Time: "2026-12-25 18:30:00",
+			},
+			{
+				Seq: 3, Agent: "w3-web", Recipients: []string{"merge-shepherd"},
+				Text: "@merge-shepherd [ready] tests=PASS", Time: "2026-12-25 18:45:00",
+			},
+			{
+				Seq: 4, Agent: "coordinator", Recipients: []string{"merge-shepherd"},
+				Text: "@merge-shepherd @all ship it", Time: "2026-12-25 19:01:05", HasAllMention: true,
+			},
+		},
+	}
+}
+
+func TestSwarmPanelRendersTabsAndOpensWorkerDetail(t *testing.T) {
+	st := NewPanelState("sess-1")
+	st.ApplySnapshot(sampleSwarmSnapshot())
+	selected := ""
+
+	tt := ui.NewTester(func() {
+		RenderPanel(PanelProps{
+			Tokens: kit.ResolveTokensOrDefault(kit.Tokens{}),
+			State:  st,
+			Actions: Actions{
+				OnSelectWorker: func(name string) { selected = name },
+			},
+		})
+	}, 420, 760)
+	tt.Frame()
+
+	st.ActiveTab.Set(TabBoard)
+	tt.Frame()
+
+	st.ActiveTab.Set(TabMembers)
+	st.RetiredExpanded.Set(true)
+	tt.Frame()
+
+	selectWorkerAction(st, Actions{OnSelectWorker: func(name string) { selected = name }}, "w3-web")
+	st.WorkerTranscript.Set(swarmcore.WorkerTranscriptPage{
+		WorkerID:   "c-1",
+		WorkerName: "w3-web",
+		Model:      "gemini-4-neon-high",
+		Items: []swarmcore.WorkerStepItem{
+			{StepIndex: 0, Kind: "assignment", Text: "Build WebUI"},
+			{StepIndex: 1, Kind: "thinking", Thinking: "Checking handlers"},
+			{StepIndex: 1, Kind: "tool_call", ToolName: "read_file", ToolInput: `{"Path":"server.go"}`},
+			{StepIndex: 2, Kind: "tool_result", ToolOutput: "package server"},
+			{StepIndex: 3, Kind: "message", Text: "Done."},
+		},
+	})
+	tt.Frame()
+
+	if selected != "w3-web" {
+		t.Fatalf("selected worker = %q, want w3-web", selected)
+	}
+	st.CloseWorker()
+	tt.Frame()
+	if st.SelectedWorker.Peek() != "" {
+		t.Fatalf("expected SelectedWorker cleared after CloseWorker")
+	}
+}

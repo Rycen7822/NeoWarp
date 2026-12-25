@@ -157,6 +157,7 @@ func (b *DesktopBridge) onDaemonConnect(client *ipc.Client) {
 		}
 		_ = client.Call(regCtx, rpcv1.MethodEventSubscribe, map[string]any{"topic": "approval"}, nil)
 		_ = client.Call(regCtx, rpcv1.MethodEventSubscribe, map[string]any{"topic": "feed"}, nil)
+		_ = client.Call(regCtx, rpcv1.MethodEventSubscribe, map[string]any{"topic": "swarm"}, nil)
 		b.mu.Lock()
 		stillActive := b.client == client && !b.closed
 		if stillActive {
@@ -323,6 +324,12 @@ func (b *DesktopBridge) handleEventNotify(raw json.RawMessage) (any, error) {
 	if (topic == "feed" || evType == rpcv1.MethodFeedEvent) && b.sh.wb != nil && b.sh.wb.ade != nil {
 		if payload := ev.raw("payload"); len(payload) > 0 {
 			b.sh.wb.ade.handleFeedEventPayload(payload)
+		}
+		return map[string]any{"ok": true}, nil
+	}
+	if (topic == "swarm" || evType == rpcv1.MethodChatSwarmEvent) && b.sh.wb != nil && b.sh.wb.ade != nil {
+		if payload := ev.raw("payload"); len(payload) > 0 {
+			b.sh.wb.ade.handleSwarmEventPayload(payload)
 		}
 		return map[string]any{"ok": true}, nil
 	}

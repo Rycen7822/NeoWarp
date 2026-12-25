@@ -547,6 +547,7 @@ type ChatActions interface {
 	StopWorker(workerID string)
 	StopAllWorkers()
 	OpenSubagentPanel(workerID string) bool
+	OpenSwarmPanel() bool
 	ResumeRecovery(sessionIDs []string)
 	OpenRecoverySession(sessionID string)
 	DismissRecovery()
@@ -585,6 +586,7 @@ type CallbackActions struct {
 	OnStopWorker          func(workerID string)
 	OnStopAllWorkers      func()
 	OnOpenSubagentPanel   func(workerID string) bool
+	OnOpenSwarmPanel      func() bool
 	OnResumeRecovery      func(sessionIDs []string)
 	OnOpenRecoverySession func(sessionID string)
 	OnDismissRecovery     func()
@@ -762,6 +764,13 @@ func (a *CallbackActions) StopAllWorkers() {
 func (a *CallbackActions) OpenSubagentPanel(workerID string) bool {
 	if a != nil && a.OnOpenSubagentPanel != nil {
 		return a.OnOpenSubagentPanel(workerID)
+	}
+	return false
+}
+
+func (a *CallbackActions) OpenSwarmPanel() bool {
+	if a != nil && a.OnOpenSwarmPanel != nil {
+		return a.OnOpenSwarmPanel()
 	}
 	return false
 }

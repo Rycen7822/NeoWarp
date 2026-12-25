@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Rycen7822/NeoWarp/core/chat/journal"
+	swarmcore "github.com/Rycen7822/NeoWarp/core/chat/swarm"
 	"github.com/Rycen7822/NeoWarp/desktop/approvals"
 	chatui "github.com/Rycen7822/NeoWarp/desktop/chat"
 	"github.com/Rycen7822/NeoWarp/platform/buildinfo"
@@ -975,6 +976,10 @@ func (h *ADEHost) handleDaemonNotification(method string, params json.RawMessage
 		h.handleFeedEventPayload(params)
 		return
 	}
+	if method == rpcv1.MethodChatSwarmEvent {
+		h.handleSwarmEventPayload(params)
+		return
+	}
 	if method == rpcv1.MethodEventNotify {
 		var env ipc.EventEnvelope
 		if json.Unmarshal(params, &env) == nil {
@@ -983,10 +988,28 @@ func (h *ADEHost) handleDaemonNotification(method string, params json.RawMessage
 				h.handleFeedEventPayload(env.Payload)
 				return
 			}
+			if topic == "swarm" || env.Type == rpcv1.MethodChatSwarmEvent {
+				h.handleSwarmEventPayload(env.Payload)
+				return
+			}
 		}
 		h.refreshApprovalsFromDaemonAsync()
 		return
 	}
+}
+
+func (h *ADEHost) handleSwarmEventPayload(raw json.RawMessage) {
+	if len(raw) == 0 {
+		return
+	}
+	var ev struct {
+		SessionID string             `json:"session_id"`
+		Snapshot  swarmcore.Snapshot `json:"snapshot"`
+	}
+	if json.Unmarshal(raw, &ev) != nil || strings.TrimSpace(ev.SessionID) == "" {
+		return
+	}
+	h.notifySwarmEvent(ev.SessionID, ev.Snapshot)
 }
 
 func (h *ADEHost) handleFeedEventPayload(raw json.RawMessage) {

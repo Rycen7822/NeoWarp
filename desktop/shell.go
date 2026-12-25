@@ -24,6 +24,7 @@ import (
 	botsui "github.com/Rycen7822/NeoWarp/desktop/bots"
 	chatui "github.com/Rycen7822/NeoWarp/desktop/chat"
 	"github.com/Rycen7822/NeoWarp/desktop/chat/openui"
+	swarmui "github.com/Rycen7822/NeoWarp/desktop/chat/swarm"
 	"github.com/Rycen7822/NeoWarp/desktop/declarative"
 	"github.com/Rycen7822/NeoWarp/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/desktop/preview"
@@ -183,6 +184,10 @@ type Shell struct {
 	rightBoardExpandPrompt   *ui.Signal[bool]
 	boardDockState           *boards.DockState
 	boardsSig                *ui.Signal[[]bothome.BoardRecord]
+	swarmMu                  sync.Mutex
+	swarmStates              map[string]*swarmui.PanelState
+	swarmWatched             map[string]bool
+	swarmWorkerGen           map[string]uint64
 	feedStatesSig            *ui.Signal[map[string]string]
 	feedStatesMu             sync.Mutex
 	feedStatesCache          map[string]string
@@ -1727,6 +1732,7 @@ var shellShortcuts = []shellShortcut{
 	{ui.Cmd, ui.Key0, func(sh *Shell) { sh.stepActiveFontSize(0, 0, true) }},
 	{ui.Cmd | ui.Shift, ui.KeyJ, func(sh *Shell) { sh.ToggleTerminalChatCover() }},
 	{ui.Cmd | ui.Shift, ui.KeyN, func(sh *Shell) { sh.OpenNewWorkspaceDialog("", "") }},
+	{ui.Alt, ui.KeyS, func(sh *Shell) { sh.openSwarmPanel() }},
 }
 
 func (sh *Shell) handleTerminalKey(mods ui.Modifiers, key ui.Key) bool {

@@ -19,6 +19,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/desktop/boards"
 	chatui "github.com/Rycen7822/NeoWarp/desktop/chat"
 	"github.com/Rycen7822/NeoWarp/desktop/chat/openui"
+	swarmui "github.com/Rycen7822/NeoWarp/desktop/chat/swarm"
 	"github.com/Rycen7822/NeoWarp/desktop/declarative"
 	"github.com/Rycen7822/NeoWarp/desktop/files"
 	"github.com/Rycen7822/NeoWarp/desktop/icons"
@@ -242,6 +243,7 @@ func (sh *Shell) initWorkbench(ctx context.Context) error {
 		sh.scheduleGitReviewRefresh(100 * time.Millisecond)
 	})
 	adeHost.SetFeedEventHook(sh.updateFeedState)
+	adeHost.SetSwarmEventHook(sh.handleSwarmEvent)
 	adeHost.SetDaemonReconnectHook(sh.handleDaemonReconnect)
 	adeHost.SetDaemonHelloHook(func(version, binaryHash string) {
 		if sh.hotUpdate != nil {
@@ -2181,6 +2183,24 @@ func (sh *Shell) renderSubagentSidebarPane(tokens kit.Tokens) {
 			var actions chatui.ChatActions
 			if sess != nil {
 				actions = sh.chatActionsFor(sess, "")
+				sh.ensureSwarmWatchAsync(sess.SessionID)
+				st := sh.swarmStateFor(sess.SessionID)
+				ui.Dynamic(func() {
+					if st != nil && st.Snapshot.Get().HasSwarm {
+						swarmui.RenderPanel(swarmui.PanelProps{
+							Tokens:  tokens,
+							State:   st,
+							Actions: sh.swarmPanelActions(sess.SessionID),
+						})
+						return
+					}
+					chatui.RenderSubagentPanel(chatui.SubagentPanelProps{
+						Tokens:  tokens,
+						State:   sess,
+						Actions: actions,
+					})
+				})
+				return struct{}{}
 			}
 			chatui.RenderSubagentPanel(chatui.SubagentPanelProps{
 				Tokens:  tokens,

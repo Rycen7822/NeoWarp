@@ -319,6 +319,65 @@ const (
 	KeyChatTrayClearNotifications     Key = "chat.tray_clear_notifications"
 	KeyChatTrayExpandNotifications    Key = "chat.tray_expand_notifications"
 	KeyChatTrayCollapseNotifications  Key = "chat.tray_collapse_notifications"
+	KeyChatSwarmTitle                 Key = "chat.swarm_title"
+	KeyChatSwarmTabOverview           Key = "chat.swarm_tab_overview"
+	KeyChatSwarmTabBoard              Key = "chat.swarm_tab_board"
+	KeyChatSwarmTabMembers            Key = "chat.swarm_tab_members"
+	KeyChatSwarmTabGraph              Key = "chat.swarm_tab_graph"
+	KeyChatSwarmStatusLive            Key = "chat.swarm_status_live"
+	KeyChatSwarmStatusIdle            Key = "chat.swarm_status_idle"
+	KeyChatSwarmStatusDone            Key = "chat.swarm_status_done"
+	KeyChatSwarmGoal                  Key = "chat.swarm_goal"
+	KeyChatSwarmRunning               Key = "chat.swarm_running"
+	KeyChatSwarmInReview              Key = "chat.swarm_in_review"
+	KeyChatSwarmTasksDoneFmt          Key = "chat.swarm_tasks_done_fmt"
+	KeyChatSwarmInReviewCountFmt      Key = "chat.swarm_in_review_count_fmt"
+	KeyChatSwarmThreadsOpenFmt        Key = "chat.swarm_threads_open_fmt"
+	KeyChatSwarmThreads               Key = "chat.swarm_threads"
+	KeyChatSwarmThreadMoving          Key = "chat.swarm_thread_moving"
+	KeyChatSwarmThreadDone            Key = "chat.swarm_thread_done"
+	KeyChatSwarmNowPrefix             Key = "chat.swarm_now_prefix"
+	KeyChatSwarmTheTeam               Key = "chat.swarm_the_team"
+	KeyChatSwarmCoordinator           Key = "chat.swarm_coordinator"
+	KeyChatSwarmAll                   Key = "chat.swarm_all"
+	KeyChatSwarmSearchPosts           Key = "chat.swarm_search_posts"
+	KeyChatSwarmSearchMembers         Key = "chat.swarm_search_members"
+	KeyChatSwarmFilterTitle           Key = "chat.swarm_filter_title"
+	KeyChatSwarmFilterAll             Key = "chat.swarm_filter_all"
+	KeyChatSwarmFilterBriefsOnly      Key = "chat.swarm_filter_briefs_only"
+	KeyChatSwarmFilterClear           Key = "chat.swarm_filter_clear"
+	KeyChatSwarmFollow                Key = "chat.swarm_follow"
+	KeyChatSwarmNewDivider            Key = "chat.swarm_new_divider"
+	KeyChatSwarmShowMore              Key = "chat.swarm_show_more"
+	KeyChatSwarmShowLess              Key = "chat.swarm_show_less"
+	KeyChatSwarmGroupActive           Key = "chat.swarm_group_active"
+	KeyChatSwarmGroupStandingBy       Key = "chat.swarm_group_standing_by"
+	KeyChatSwarmGroupRetired          Key = "chat.swarm_group_retired"
+	KeyChatSwarmWorking               Key = "chat.swarm_working"
+	KeyChatSwarmReadOnlyHint          Key = "chat.swarm_read_only_hint"
+	KeyChatSwarmBackToSwarm           Key = "chat.swarm_back_to_swarm"
+	KeyChatSwarmNoPosts               Key = "chat.swarm_no_posts"
+	KeyChatSwarmNoMatchingMembers     Key = "chat.swarm_no_matching_members"
+	KeyChatSwarmLoadingTranscript     Key = "chat.swarm_loading_transcript"
+	KeyChatSwarmEmptyTranscript       Key = "chat.swarm_empty_transcript"
+	KeyChatSwarmAssignment            Key = "chat.swarm_assignment"
+	KeyChatSwarmGraphHive             Key = "chat.swarm_graph_hive"
+	KeyChatSwarmGraphMentions         Key = "chat.swarm_graph_mentions"
+	KeyChatSwarmGraphPostsOverFmt     Key = "chat.swarm_graph_posts_over_fmt"
+	KeyChatSwarmGraphEvenPacing       Key = "chat.swarm_graph_even_pacing"
+	KeyChatSwarmGraphRealTime         Key = "chat.swarm_graph_real_time"
+	KeyChatSwarmGraphHideInactive     Key = "chat.swarm_graph_hide_inactive"
+	KeyChatSwarmGraphExpandAll        Key = "chat.swarm_graph_expand_all"
+	KeyChatSwarmGraphExportSVG        Key = "chat.swarm_graph_export_svg"
+	KeyChatSwarmLegendTasksDone       Key = "chat.swarm_legend_tasks_done"
+	KeyChatSwarmLegendJustSent        Key = "chat.swarm_legend_just_sent"
+	KeyChatSwarmLegendWaitingOn       Key = "chat.swarm_legend_waiting_on"
+	KeyChatSwarmLegendMentionWidth    Key = "chat.swarm_legend_mention_width"
+	KeyChatSwarmLegendViaAll          Key = "chat.swarm_legend_via_all"
+	KeyChatSwarmLegendNoMention       Key = "chat.swarm_legend_no_mention"
+	KeyChatSwarmLegendAllPostsFmt     Key = "chat.swarm_legend_all_posts_fmt"
+	KeyChatSwarmDoneCountFmt          Key = "chat.swarm_done_count_fmt"
+	KeyChatSwarmOpenBoardPillFmt      Key = "chat.swarm_open_board_pill_fmt"
 )
 
 func init() {
@@ -648,5 +707,64 @@ func init() {
 		KeyChatTrayClearNotifications:     {en: "Clear notifications", zh: "清空通知"},
 		KeyChatTrayExpandNotifications:    {en: "Expand notifications", zh: "展开通知"},
 		KeyChatTrayCollapseNotifications:  {en: "Collapse notifications", zh: "收起通知"},
+		KeyChatSwarmTitle:                 {en: "Swarm", zh: "蜂群"},
+		KeyChatSwarmTabOverview:           {en: "Overview", zh: "概览"},
+		KeyChatSwarmTabBoard:              {en: "Board", zh: "消息板"},
+		KeyChatSwarmTabMembers:            {en: "Members", zh: "成员"},
+		KeyChatSwarmTabGraph:              {en: "Graph", zh: "关系图"},
+		KeyChatSwarmStatusLive:            {en: "Live", zh: "实时"},
+		KeyChatSwarmStatusIdle:            {en: "Idle", zh: "待命"},
+		KeyChatSwarmStatusDone:            {en: "Done", zh: "已完成"},
+		KeyChatSwarmGoal:                  {en: "GOAL", zh: "目标"},
+		KeyChatSwarmRunning:               {en: "Running", zh: "运行中"},
+		KeyChatSwarmInReview:              {en: "In review", zh: "审核中"},
+		KeyChatSwarmTasksDoneFmt:          {en: "%d of %d tasks done", zh: "已完成 %d / %d 项任务"},
+		KeyChatSwarmInReviewCountFmt:      {en: "%d in review", zh: "%d 项审核中"},
+		KeyChatSwarmThreadsOpenFmt:        {en: "%d threads open", zh: "%d 个线程进行中"},
+		KeyChatSwarmThreads:               {en: "Threads", zh: "工作线程"},
+		KeyChatSwarmThreadMoving:          {en: "Moving", zh: "推进中"},
+		KeyChatSwarmThreadDone:            {en: "Done", zh: "已完成"},
+		KeyChatSwarmNowPrefix:             {en: "Now", zh: "当前"},
+		KeyChatSwarmTheTeam:               {en: "The team", zh: "团队成员"},
+		KeyChatSwarmCoordinator:           {en: "Coordinator", zh: "协调器"},
+		KeyChatSwarmAll:                   {en: "All", zh: "全部"},
+		KeyChatSwarmSearchPosts:           {en: "Search", zh: "搜索消息..."},
+		KeyChatSwarmSearchMembers:         {en: "Search members", zh: "搜索成员..."},
+		KeyChatSwarmFilterTitle:           {en: "Filter board", zh: "筛选消息板"},
+		KeyChatSwarmFilterAll:             {en: "All members", zh: "全部成员"},
+		KeyChatSwarmFilterBriefsOnly:      {en: "Briefs only", zh: "仅看任务简报"},
+		KeyChatSwarmFilterClear:           {en: "Clear", zh: "清除"},
+		KeyChatSwarmFollow:                {en: "Follow", zh: "跟随"},
+		KeyChatSwarmNewDivider:            {en: "New", zh: "新消息"},
+		KeyChatSwarmShowMore:              {en: "Show more", zh: "展开全文"},
+		KeyChatSwarmShowLess:              {en: "Show less", zh: "收起"},
+		KeyChatSwarmGroupActive:           {en: "ACTIVE", zh: "活跃中"},
+		KeyChatSwarmGroupStandingBy:       {en: "STANDING BY", zh: "待命中"},
+		KeyChatSwarmGroupRetired:          {en: "RETIRED", zh: "已退役"},
+		KeyChatSwarmWorking:               {en: "Working", zh: "运行中"},
+		KeyChatSwarmReadOnlyHint:          {en: "Read-only mirror", zh: "只读视图"},
+		KeyChatSwarmBackToSwarm:           {en: "Back to Swarm", zh: "返回蜂群"},
+		KeyChatSwarmNoPosts:               {en: "No board posts yet", zh: "暂无消息板帖子"},
+		KeyChatSwarmNoMatchingMembers:     {en: "No matching members", zh: "无匹配成员"},
+		KeyChatSwarmLoadingTranscript:     {en: "Loading worker transcript…", zh: "正在加载子代理日志…"},
+		KeyChatSwarmEmptyTranscript:       {en: "No recorded steps yet", zh: "暂无步骤记录"},
+		KeyChatSwarmAssignment:            {en: "Assignment", zh: "任务简报"},
+		KeyChatSwarmGraphHive:             {en: "Hive", zh: "蜂巢"},
+		KeyChatSwarmGraphMentions:         {en: "Mentions", zh: "提及图"},
+		KeyChatSwarmGraphPostsOverFmt:     {en: "%d posts over %s", zh: "%d 条消息 · 历时 %s"},
+		KeyChatSwarmGraphEvenPacing:       {en: "Even pacing", zh: "匀速回放"},
+		KeyChatSwarmGraphRealTime:         {en: "Real time", zh: "真实节奏"},
+		KeyChatSwarmGraphHideInactive:     {en: "Hide inactive", zh: "隐藏已退役"},
+		KeyChatSwarmGraphExpandAll:        {en: "Expand @all", zh: "展开 @all"},
+		KeyChatSwarmGraphExportSVG:        {en: "Export SVG", zh: "导出 SVG"},
+		KeyChatSwarmLegendTasksDone:       {en: "Tasks done", zh: "已完成任务"},
+		KeyChatSwarmLegendJustSent:        {en: "Message just sent", zh: "刚刚发帖"},
+		KeyChatSwarmLegendWaitingOn:       {en: "Waiting on", zh: "等待回复"},
+		KeyChatSwarmLegendMentionWidth:    {en: "@mention, width = count", zh: "@提及，线宽 = 次数"},
+		KeyChatSwarmLegendViaAll:          {en: "via @all", zh: "经由 @all"},
+		KeyChatSwarmLegendNoMention:       {en: "posted with no mention", zh: "发帖未提及成员"},
+		KeyChatSwarmLegendAllPostsFmt:     {en: "%d @all posts, drawn by Expand @all", zh: "%d 条 @all 帖子（开启展开 @all 显示）"},
+		KeyChatSwarmDoneCountFmt:          {en: "%d of %d done", zh: "已完成 %d / %d"},
+		KeyChatSwarmOpenBoardPillFmt:      {en: "Swarm · %d active · #%d", zh: "蜂群 · %d 运行中 · #%d"},
 	})
 }

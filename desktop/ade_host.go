@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Rycen7822/NeoWarp/core/chat/journal"
+	swarmcore "github.com/Rycen7822/NeoWarp/core/chat/swarm"
 	"github.com/Rycen7822/NeoWarp/core/scheduler/policy"
 	"github.com/Rycen7822/NeoWarp/desktop/approvals"
 	botsui "github.com/Rycen7822/NeoWarp/desktop/bots"
@@ -133,6 +134,7 @@ type ADEHost struct {
 	onDaemonReconnect    func(*ipc.Client)
 	onDaemonHello        func(version, binaryHash string)
 	onFeedEvent          func(feedID, state string)
+	onSwarmEvent         func(sessionID string, snap swarmcore.Snapshot)
 	onDaemonRequest      func(ctx context.Context, method string, params json.RawMessage) (any, error)
 	origDaemonRequest    func(ctx context.Context, method string, params json.RawMessage) (any, error)
 	reconnectMu          sync.Mutex
@@ -500,6 +502,13 @@ func (h *ADEHost) SetFeedEventHook(fn func(feedID, state string)) {
 	h.mu.Unlock()
 }
 
+// SetSwarmEventHook registers a callback invoked for incoming daemon swarm snapshot notifications.
+func (h *ADEHost) SetSwarmEventHook(fn func(sessionID string, snap swarmcore.Snapshot)) {
+	h.mu.Lock()
+	h.onSwarmEvent = fn
+	h.mu.Unlock()
+}
+
 func (h *ADEHost) notifyDaemonReconnected(client *ipc.Client) {
 	if client == nil {
 		return
@@ -530,6 +539,18 @@ func (h *ADEHost) notifyFeedEvent(feedID, state string) {
 	h.mu.Unlock()
 	if fn != nil {
 		fn(feedID, state)
+	}
+}
+
+func (h *ADEHost) notifySwarmEvent(sessionID string, snap swarmcore.Snapshot) {
+	if strings.TrimSpace(sessionID) == "" {
+		return
+	}
+	h.mu.Lock()
+	fn := h.onSwarmEvent
+	h.mu.Unlock()
+	if fn != nil {
+		fn(sessionID, snap)
 	}
 }
 

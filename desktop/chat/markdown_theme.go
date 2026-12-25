@@ -172,6 +172,12 @@ func chatMarkdownCodeLink(code string) (string, bool) {
 
 func chatMarkdownOnLink(actions ChatActions) func(string) {
 	return func(dest string) {
+		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(dest)), "sidecar://swarm/") {
+			if actions != nil {
+				actions.OpenSwarmPanel()
+			}
+			return
+		}
 		if strings.HasPrefix(dest, "neowarp-file:") {
 			rest := strings.TrimPrefix(dest, "neowarp-file:")
 			p, ln, ok := DetectInlineCodePath(rest)
