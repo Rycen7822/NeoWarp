@@ -255,12 +255,145 @@ func DecodeAntigravityRecord(rec map[string]any) (string, *ChatMessage) {
 		}
 		return recordID, meta.textMsg(ChatRoleUser, text)
 	}
-	if source == "MODEL" && typ == "PLANNER_RESPONSE" && strings.TrimSpace(content) != "" {
-		out := meta.textMsg(ChatRoleAssistant, content)
-		out.Model = trimStr(rec["model"])
-		return recordID, out
+	if source == "MODEL" && typ == "PLANNER_RESPONSE" {
+		return decodeAntigravityPlannerRecord(rec, step, recordID, meta)
+	}
+	if source == "MODEL" && typ == "GENERIC" {
+		return decodeAntigravityGenericRecord(rec, step, recordID, meta)
 	}
 	return "", nil
+}
+
+func decodeAntigravityPlannerRecord(rec map[string]any, step, recordID string, meta transcriptMeta) (string, *ChatMessage) {
+	content := asString(rec["content"])
+	thinking := strings.TrimSpace(asString(rec["thinking"]))
+	rawCalls := asSlice(rec["tool_calls"])
+
+	var blocks []ChatBlock
+	if strings.TrimSpace(content) != "" {
+		blocks = append(blocks, ChatBlock{Type: ChatBlockText, Text: content})
+	}
+	if thinking != "" {
+		blocks = append(blocks, ChatBlock{Type: ChatBlockText, Text: thinking, Presentation: "thinking"})
+	}
+	for i, item := range rawCalls {
+		cm, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		name := trimStr(cm["name"])
+		if name == "" {
+			continue
+		}
+		blocks = append(blocks, ChatBlock{
+			Type:   ChatBlockToolCall,
+			Name:   name,
+			Input:  normalizeAntigravityToolArgs(cm["args"]),
+			CallID: step + ":" + strconv.Itoa(i),
+		})
+	}
+	if len(blocks) == 0 {
+		return "", nil
+	}
+	role := ChatRoleAssistant
+	if len(blocks) == 1 && blocks[0].Presentation == "thinking" {
+		role = ChatRoleReasoning
+	}
+	out := meta.msg(role, blocks...)
+	out.Model = trimStr(rec["model"])
+	if usage := parseAntigravityUsage(rec); usage != nil {
+		out.Usage = usage
+	}
+	return recordID, out
+}
+
+func decodeAntigravityGenericRecord(rec map[string]any, step, recordID string, meta transcriptMeta) (string, *ChatMessage) {
+	raw := asString(rec["content"])
+	body := stripAntigravityGenericHeader(raw)
+	status := strings.ToUpper(trimStr(rec["status"]))
+	exitCode, hasExit := parseAntigravityInt(rec["exit_code"])
+	isErr := status == "ERROR" || status == "FAILED" || (hasExit && exitCode != 0)
+	if strings.TrimSpace(body) == "" && !hasExit && !isErr {
+		return "", nil
+	}
+	blk := ChatBlock{
+		Type:    ChatBlockToolResult,
+		CallID:  step,
+		Output:  body,
+		IsError: isErr,
+	}
+	if status != "" {
+		blk.Presentation = strings.ToLower(status)
+	}
+	return recordID, meta.msg(ChatRoleTool, blk)
+}
+
+func normalizeAntigravityToolArgs(raw any) any {
+	m, ok := raw.(map[string]any)
+	if !ok {
+		return raw
+	}
+	out := make(map[string]any, len(m))
+	for k, v := range m {
+		if s, ok := v.(string); ok {
+			var decoded any
+			trimmed := strings.TrimSpace(s)
+			if len(trimmed) >= 2 && ((trimmed[0] == '"' && trimmed[len(trimmed)-1] == '"') ||
+				(trimmed[0] == '{' && trimmed[len(trimmed)-1] == '}') ||
+				(trimmed[0] == '[' && trimmed[len(trimmed)-1] == ']')) {
+				if json.Unmarshal([]byte(trimmed), &decoded) == nil {
+					out[k] = decoded
+					continue
+				}
+			}
+		}
+		out[k] = v
+	}
+	return out
+}
+
+func stripAntigravityGenericHeader(raw string) string {
+	s := strings.ReplaceAll(raw, "\r\n", "\n")
+	for _, prefix := range []string{"Created At: ", "Completed At: "} {
+		if strings.HasPrefix(s, prefix) {
+			if nl := strings.IndexByte(s, '\n'); nl >= 0 {
+				s = s[nl+1:]
+			}
+		}
+	}
+	return strings.TrimSpace(s)
+}
+
+func parseAntigravityUsage(rec map[string]any) *ChatTokenUsage {
+	inTok, _ := parseAntigravityInt(rec["input_tokens"])
+	cacheRead, _ := parseAntigravityInt(rec["cache_read_tokens"])
+	cacheWrite, _ := parseAntigravityInt(rec["cache_write_tokens"])
+	outTok, _ := parseAntigravityInt(rec["output_tokens"])
+	if inTok <= 0 && cacheRead <= 0 && cacheWrite <= 0 && outTok <= 0 {
+		return nil
+	}
+	return &ChatTokenUsage{
+		InputTokens:              int64(inTok),
+		CacheCreationInputTokens: int64(cacheWrite),
+		CacheReadInputTokens:     int64(cacheRead),
+		OutputTokens:             int64(outTok),
+	}
+}
+
+func parseAntigravityInt(v any) (int, bool) {
+	switch tv := v.(type) {
+	case float64:
+		return int(tv), true
+	case int:
+		return tv, true
+	case int64:
+		return int(tv), true
+	case string:
+		n, err := strconv.Atoi(strings.TrimSpace(tv))
+		return n, err == nil
+	default:
+		return 0, false
+	}
 }
 
 // HasAntigravityTruncatedField reports whether rec's truncated_fields list names field.
@@ -363,7 +496,10 @@ func NewAntigravityLineDecoderForFile(transcriptPath string) LineDecoder {
 			return nil
 		}
 		_, msg := DecodeAntigravityRecord(rec)
-		if !HasAntigravityTruncatedField(rec, "content") {
+		needsFull := HasAntigravityTruncatedField(rec, "content") ||
+			HasAntigravityTruncatedField(rec, "tool_calls") ||
+			HasAntigravityTruncatedField(rec, "thinking")
+		if !needsFull {
 			return msg
 		}
 		if msg == nil && trimStr(rec["type"]) == "SYSTEM_MESSAGE" {

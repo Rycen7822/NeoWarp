@@ -1,0 +1,911 @@
+package swarm
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/Rycen7822/NeoWarp/core/workspace/sessions"
+	"github.com/Rycen7822/NeoWarp/platform/pathguard"
+)
+
+const (
+	maxSwarmJSONBytes      = 8 << 20
+	maxBoardLineBytes      = 4 << 20
+	defaultTranscriptLimit = 200
+)
+
+var reMentionToken = regexp.MustCompile(`(?:^|[^A-Za-z0-9_./-])@([a-zA-Z0-9][a-zA-Z0-9_-]{0,23})`)
+
+type WSLRunningChecker interface {
+	IsDistroRunning(ctx context.Context, distro string) (bool, error)
+}
+
+type ResolveOptions struct {
+	ProviderSessionID string
+	AccountHome       string
+	AppDataDir        string
+	UserHome          string
+	WSLDistro         string
+	WSLHome           string
+	WSLChecker        WSLRunningChecker
+}
+
+// ResolveAppDataRoots returns candidate Antigravity appData directories in
+// priority order (explicit override -> antigravity-cli -> antigravity).
+func ResolveAppDataRoots(geminiDir, appDataDir, userHome string) []string {
+	var roots []string
+	add := func(p string) {
+		clean := filepath.Clean(strings.TrimSpace(p))
+		if clean == "" || clean == "." {
+			return
+		}
+		for _, prev := range roots {
+			if strings.EqualFold(prev, clean) {
+				return
+			}
+		}
+		roots = append(roots, clean)
+	}
+	g := strings.TrimSpace(geminiDir)
+	a := strings.TrimSpace(appDataDir)
+	if a != "" && filepath.IsAbs(a) {
+		add(a)
+	}
+	if g != "" {
+		if a != "" && !filepath.IsAbs(a) {
+			add(filepath.Join(g, a))
+		}
+		add(filepath.Join(g, "antigravity-cli"))
+		add(filepath.Join(g, "antigravity"))
+	}
+	if envDir := strings.TrimSpace(os.Getenv("GEMINI_DIR")); envDir != "" && g == "" {
+		add(filepath.Join(envDir, "antigravity-cli"))
+		add(filepath.Join(envDir, "antigravity"))
+	}
+	home := strings.TrimSpace(userHome)
+	if home == "" {
+		if h, err := os.UserHomeDir(); err == nil {
+			home = h
+		}
+	}
+	if home != "" {
+		if a != "" && !filepath.IsAbs(a) {
+			add(filepath.Join(home, ".gemini", a))
+		}
+		add(filepath.Join(home, ".gemini", "antigravity-cli"))
+		add(filepath.Join(home, ".gemini", "antigravity"))
+	}
+	return roots
+}
+
+// ResolveSwarmDir locates a session's read-only .system_generated/swarm
+// directory while enforcing path containment and WSL stopped-distro guards.
+func ResolveSwarmDir(ctx context.Context, opts ResolveOptions) (swarmDir, appDataRoot string, ok bool, err error) {
+	sid := strings.TrimSpace(opts.ProviderSessionID)
+	if !isSafeIDSegment(sid) {
+		return "", "", false, nil
+	}
+	var candidates []string
+	if distro := strings.TrimSpace(opts.WSLDistro); distro != "" {
+		if opts.WSLChecker == nil {
+			return "", "", false, nil
+		}
+		running, rerr := opts.WSLChecker.IsDistroRunning(ctx, distro)
+		if rerr != nil || !running {
+			return "", "", false, nil
+		}
+		wslHome := strings.TrimSpace(opts.WSLHome)
+		if wslHome == "" {
+			return "", "", false, nil
+		}
+		prefix := `\\wsl.localhost\` + distro
+		toUNC := func(posix string) string {
+			return prefix + strings.ReplaceAll(posix, "/", `\`)
+		}
+		if g := strings.TrimSpace(opts.AccountHome); g != "" {
+			if strings.HasPrefix(g, "/") {
+				candidates = append(candidates, toUNC(g+"/antigravity-cli"), toUNC(g+"/antigravity"))
+			} else {
+				candidates = append(candidates, filepath.Join(g, "antigravity-cli"), filepath.Join(g, "antigravity"))
+			}
+		}
+		candidates = append(candidates,
+			toUNC(strings.TrimRight(wslHome, "/")+"/.gemini/antigravity-cli"),
+			toUNC(strings.TrimRight(wslHome, "/")+"/.gemini/antigravity"),
+		)
+	} else {
+		candidates = ResolveAppDataRoots(opts.AccountHome, opts.AppDataDir, opts.UserHome)
+	}
+
+	for _, root := range candidates {
+		brainRoot := filepath.Clean(filepath.Join(root, "brain"))
+		dir := filepath.Clean(filepath.Join(brainRoot, sid, ".system_generated", "swarm"))
+		if !pathguard.IsStrictlyWithinRoot(brainRoot, dir) {
+			continue
+		}
+		metaFile := filepath.Join(dir, "swarm.json")
+		if info, serr := os.Lstat(metaFile); serr == nil && info.Mode().IsRegular() {
+			return dir, root, true, nil
+		}
+	}
+	return "", "", false, nil
+}
+
+type diskSwarmMeta struct {
+	Version   int    `json:"version"`
+	Backend   string `json:"backend"`
+	SwarmID   string `json:"swarm_id"`
+	CreatedAt string `json:"created_at"`
+}
+
+type diskMemberRecord struct {
+	ConversationID     string `json:"conversation_id"`
+	Role               string `json:"role"`
+	DesiredState       string `json:"desired_state"`
+	DesiredModel       string `json:"desired_model"`
+	AppliedModel       string `json:"applied_model"`
+	WorkspaceMode      string `json:"workspace_mode"`
+	Phase              string `json:"phase"`
+	WakeMode           string `json:"wake_mode"`
+	WaitSince          int    `json:"wait_since"`
+	LastReadSeq        int    `json:"last_read_seq"`
+	LastNudgedSeq      int    `json:"last_nudged_seq"`
+	LastParkBlockedSeq int    `json:"last_park_blocked_seq"`
+	Killed             bool   `json:"killed"`
+	Model              string `json:"model"`
+}
+
+type diskMembersFile struct {
+	Title   string                      `json:"title"`
+	Members map[string]diskMemberRecord `json:"members"`
+}
+
+type diskPlanThread struct {
+	ID    string   `json:"id"`
+	Title string   `json:"title"`
+	Goal  string   `json:"goal"`
+	Tasks []string `json:"tasks"`
+}
+
+type diskPlanFile struct {
+	Goal    Goal              `json:"goal"`
+	Tasks   map[string]string `json:"tasks"`
+	Threads []diskPlanThread  `json:"threads"`
+}
+
+type diskBoardPost struct {
+	Seq       int    `json:"seq"`
+	Agent     string `json:"agent"`
+	Text      string `json:"text"`
+	Time      string `json:"time"`
+	Kind      string `json:"kind"`
+	RequestID string `json:"request_id"`
+}
+
+type diskSubagentMeta struct {
+	ConversationID string   `json:"conversationId"`
+	State          string   `json:"state"`
+	SpawnStepIndex int      `json:"spawnStepIndex"`
+	WorkspaceUris  []string `json:"workspaceUris"`
+}
+
+// ReadSnapshot performs a strictly read-only snapshot load of a local Swarm directory.
+func ReadSnapshot(appDataRoot, providerSessionID string, rev uint64) (Snapshot, error) {
+	sid := strings.TrimSpace(providerSessionID)
+	root := strings.TrimSpace(appDataRoot)
+	if root == "" || !isSafeIDSegment(sid) {
+		return Snapshot{}, nil
+	}
+	brainRoot := filepath.Clean(filepath.Join(root, "brain"))
+	sessionDir := filepath.Clean(filepath.Join(brainRoot, sid))
+	swarmDir := filepath.Join(sessionDir, ".system_generated", "swarm")
+	if !pathguard.IsStrictlyWithinRoot(brainRoot, swarmDir) {
+		return Snapshot{}, errors.New("swarm: session path escapes brain root")
+	}
+
+	var meta diskSwarmMeta
+	if err := readRegularJSON(filepath.Join(swarmDir, "swarm.json"), &meta); err != nil {
+		if os.IsNotExist(err) {
+			return Snapshot{}, nil
+		}
+		return Snapshot{}, err
+	}
+
+	snap := Snapshot{
+		HasSwarm:  true,
+		Revision:  rev,
+		Version:   meta.Version,
+		SwarmID:   firstNonEmpty(meta.SwarmID, sid),
+		CreatedAt: meta.CreatedAt,
+		UpdatedAt: time.Now().UTC().Format(time.RFC3339),
+	}
+	if meta.Version > 1 {
+		snap.SchemaWarning = "newer swarm artifact version detected"
+	}
+
+	var membersFile diskMembersFile
+	_ = readRegularJSON(filepath.Join(swarmDir, "members.json"), &membersFile)
+	snap.Title = strings.TrimSpace(membersFile.Title)
+
+	var planFile diskPlanFile
+	if err := readRegularJSON(filepath.Join(swarmDir, "plan.json"), &planFile); err == nil {
+		if strings.TrimSpace(planFile.Goal.Title) != "" || len(planFile.Threads) > 0 || len(planFile.Tasks) > 0 {
+			snap.HasPlan = true
+		}
+	}
+
+	subMeta := readSubagentMetadataMap(filepath.Join(sessionDir, ".system_generated", "subagents"))
+	knownNames := make(map[string]bool, len(membersFile.Members)+1)
+	knownNames["coordinator"] = true
+	for name := range membersFile.Members {
+		knownNames[strings.ToLower(strings.TrimSpace(name))] = true
+	}
+
+	posts := readBoardPosts(filepath.Join(swarmDir, "board.jsonl"), knownNames)
+	snap.Posts = posts
+	snap.TotalPosts = len(posts)
+	snap.DurationSec = computeBoardDurationSec(posts, meta.CreatedAt)
+	for _, p := range posts {
+		if p.HasAllMention {
+			snap.AllMentionPosts++
+		}
+	}
+
+	briefByMember := make(map[string]string)
+	lastPostByMember := make(map[string]Post)
+	for _, p := range posts {
+		lastPostByMember[p.Agent] = p
+		if strings.EqualFold(p.Kind, "brief") && len(p.Recipients) > 0 {
+			target := p.Recipients[0]
+			if _, exists := briefByMember[target]; !exists {
+				briefByMember[target] = summarizeBrief(p.Text, target)
+			}
+		}
+	}
+
+	members := buildMembers(membersFile.Members, planFile.Tasks, briefByMember, lastPostByMember, subMeta, root)
+	snap.Members = members
+	for _, m := range members {
+		switch m.Group {
+		case GroupActive:
+			snap.ActiveCount++
+		case GroupStandingBy:
+			snap.StandingByCount++
+		case GroupRetired:
+			snap.RetiredCount++
+		}
+		if m.InReview {
+			snap.InReviewCount++
+		}
+	}
+	snap.Status = deriveSwarmStatus(snap.ActiveCount, snap.StandingByCount, snap.RetiredCount)
+
+	if snap.HasPlan && strings.TrimSpace(planFile.Goal.Title) != "" {
+		snap.Goal = planFile.Goal
+	} else {
+		snap.Goal = Goal{
+			Title: firstNonEmpty(snap.Title, "Swarm"),
+			Line:  synthesizeGoalLine(posts),
+		}
+	}
+
+	threads, doneTasks, totalTasks, openThreads := buildThreads(members, planFile, snap.HasPlan)
+	snap.Threads = threads
+	snap.TasksDone = doneTasks
+	snap.TasksTotal = totalTasks
+	snap.OpenThreads = openThreads
+	if snap.Title == "" {
+		snap.Title = firstNonEmpty(snap.Goal.Title, "Swarm")
+	}
+	return snap, nil
+}
+
+func buildMembers(
+	raw map[string]diskMemberRecord,
+	planTasks map[string]string,
+	briefByMember map[string]string,
+	lastPostByMember map[string]Post,
+	subMeta map[string]diskSubagentMeta,
+	appDataRoot string,
+) []Member {
+	out := make([]Member, 0, len(raw))
+	for name, rec := range raw {
+		group := classifyMemberGroup(name, rec)
+		model := firstNonEmpty(rec.AppliedModel, rec.Model, rec.DesiredModel)
+		wsMode := strings.TrimSpace(rec.WorkspaceMode)
+		wsPath := ""
+		spawnStep := 0
+		if sm, ok := subMeta[rec.ConversationID]; ok {
+			spawnStep = sm.SpawnStepIndex
+			if (wsMode == "share" || wsMode == "branch") && len(sm.WorkspaceUris) > 0 {
+				wsPath = shortenWorkspaceURI(sm.WorkspaceUris[0])
+			}
+		}
+		taskTitle := strings.TrimSpace(planTasks[name])
+		if taskTitle == "" {
+			taskTitle = briefByMember[name]
+		}
+		lp := lastPostByMember[name]
+		curAction := ""
+		if group == GroupActive && rec.ConversationID != "" {
+			curAction = ReadWorkerLatestActivity(appDataRoot, rec.ConversationID)
+		}
+		inReview := detectMemberInReview(group, lp)
+		out = append(out, Member{
+			Name:            name,
+			ConversationID:  rec.ConversationID,
+			Role:            rec.Role,
+			Group:           group,
+			Phase:           rec.Phase,
+			WakeMode:        rec.WakeMode,
+			Killed:          rec.Killed,
+			Model:           model,
+			WorkspaceMode:   wsMode,
+			WorkspacePath:   wsPath,
+			TaskTitle:       taskTitle,
+			CurrentAction:   curAction,
+			InReview:        inReview,
+			LastPostSeq:     lp.Seq,
+			LastPostPreview: firstLinePreview(lp.Text, 120),
+			LastReadSeq:     rec.LastReadSeq,
+			WaitSince:       rec.WaitSince,
+			SpawnStepIndex:  spawnStep,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		ri, rj := memberGroupRank(out[i].Group), memberGroupRank(out[j].Group)
+		if ri != rj {
+			return ri < rj
+		}
+		if out[i].Group == GroupRetired && out[i].LastPostSeq != out[j].LastPostSeq {
+			return out[i].LastPostSeq > out[j].LastPostSeq
+		}
+		return out[i].Name < out[j].Name
+	})
+	return out
+}
+
+func classifyMemberGroup(name string, rec diskMemberRecord) MemberGroup {
+	if strings.EqualFold(name, "coordinator") || strings.EqualFold(rec.Role, "coordinator") {
+		return GroupCoordinator
+	}
+	if rec.Killed || strings.EqualFold(rec.Phase, "KILLED") || strings.EqualFold(rec.DesiredState, "KILLED") {
+		return GroupRetired
+	}
+	if strings.EqualFold(rec.WakeMode, "working") {
+		return GroupActive
+	}
+	return GroupStandingBy
+}
+
+func memberGroupRank(g MemberGroup) int {
+	switch g {
+	case GroupCoordinator:
+		return 0
+	case GroupActive:
+		return 1
+	case GroupStandingBy:
+		return 2
+	default:
+		return 3
+	}
+}
+
+func detectMemberInReview(group MemberGroup, lastPost Post) bool {
+	if group != GroupActive && group != GroupStandingBy {
+		return false
+	}
+	if lastPost.Seq == 0 {
+		return false
+	}
+	low := strings.ToLower(lastPost.Text)
+	if strings.Contains(low, "[landed]") || strings.Contains(low, "[done]") {
+		return false
+	}
+	if strings.Contains(low, "[ready]") || strings.Contains(low, "in review") {
+		return true
+	}
+	for _, r := range lastPost.Recipients {
+		rl := strings.ToLower(r)
+		if strings.Contains(rl, "verifier") || strings.Contains(rl, "shepherd") || strings.Contains(rl, "review") {
+			return true
+		}
+	}
+	return false
+}
+
+func deriveSwarmStatus(active, standing, retired int) Status {
+	if active > 0 {
+		return StatusLive
+	}
+	if standing > 0 {
+		return StatusIdle
+	}
+	if retired > 0 {
+		return StatusDone
+	}
+	return StatusIdle
+}
+
+func buildThreads(members []Member, plan diskPlanFile, hasPlan bool) ([]Thread, int, int, int) {
+	byName := make(map[string]Member, len(members))
+	var workers []Member
+	for _, m := range members {
+		byName[m.Name] = m
+		if m.Group != GroupCoordinator {
+			workers = append(workers, m)
+		}
+	}
+
+	assigned := make(map[string]bool)
+	var threads []Thread
+	if hasPlan && len(plan.Threads) > 0 {
+		for _, pt := range plan.Threads {
+			th := Thread{
+				ID:    firstNonEmpty(pt.ID, pt.Title),
+				Title: firstNonEmpty(pt.Title, pt.ID),
+				Goal:  strings.TrimSpace(pt.Goal),
+			}
+			for _, mName := range pt.Tasks {
+				m, ok := byName[mName]
+				if !ok || m.Group == GroupCoordinator {
+					continue
+				}
+				assigned[mName] = true
+				item := memberToTaskItem(m)
+				th.Tasks = append(th.Tasks, item)
+				th.Total++
+				if m.Group == GroupRetired {
+					th.Done++
+				}
+				if th.NowAction == "" && m.CurrentAction != "" {
+					th.NowAction = m.CurrentAction
+				}
+			}
+			if th.Total > 0 {
+				th.Status = threadStatus(th.Done, th.Total)
+				threads = append(threads, th)
+			}
+		}
+	}
+
+	var activeUnassigned, retiredUnassigned []Member
+	for _, m := range workers {
+		if assigned[m.Name] {
+			continue
+		}
+		if m.Group == GroupRetired {
+			retiredUnassigned = append(retiredUnassigned, m)
+		} else {
+			activeUnassigned = append(activeUnassigned, m)
+		}
+	}
+
+	if len(activeUnassigned) > 0 {
+		th := Thread{
+			ID:     "active-work",
+			Title:  "Active Work",
+			Status: "moving",
+		}
+		for _, m := range activeUnassigned {
+			th.Tasks = append(th.Tasks, memberToTaskItem(m))
+			th.Total++
+			if th.NowAction == "" && m.CurrentAction != "" {
+				th.NowAction = m.CurrentAction
+			}
+		}
+		threads = append(threads, th)
+	}
+
+	if len(retiredUnassigned) > 0 {
+		th := Thread{
+			ID:      "other",
+			Title:   "Other",
+			Status:  "done",
+			Done:    len(retiredUnassigned),
+			Total:   len(retiredUnassigned),
+			IsOther: true,
+		}
+		for _, m := range retiredUnassigned {
+			th.Tasks = append(th.Tasks, memberToTaskItem(m))
+		}
+		threads = append(threads, th)
+	}
+
+	totalDone, totalAll, openThreads := 0, 0, 0
+	for _, th := range threads {
+		totalDone += th.Done
+		totalAll += th.Total
+		if th.Done < th.Total {
+			openThreads++
+		}
+	}
+	return threads, totalDone, totalAll, openThreads
+}
+
+func memberToTaskItem(m Member) TaskItem {
+	st := "running"
+	switch m.Group {
+	case GroupRetired:
+		st = "done"
+	case GroupStandingBy:
+		st = "standing_by"
+	}
+	return TaskItem{
+		Member:        m.Name,
+		Title:         firstNonEmpty(m.TaskTitle, m.Name),
+		Status:        st,
+		InReview:      m.InReview,
+		CurrentAction: firstNonEmpty(m.CurrentAction, m.LastPostPreview),
+		Model:         m.Model,
+	}
+}
+
+func threadStatus(done, total int) string {
+	if total > 0 && done >= total {
+		return "done"
+	}
+	return "moving"
+}
+
+func readBoardPosts(path string, knownMembers map[string]bool) []Post {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return nil
+	}
+
+	var out []Post
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 32<<10), maxBoardLineBytes)
+	for sc.Scan() {
+		line := bytes.TrimSpace(sc.Bytes())
+		if len(line) == 0 {
+			continue
+		}
+		var raw diskBoardPost
+		if json.Unmarshal(line, &raw) != nil {
+			continue
+		}
+		recips, hasAll := ParseMentions(raw.Text, knownMembers)
+		out = append(out, Post{
+			Seq:           raw.Seq,
+			Agent:         strings.TrimSpace(raw.Agent),
+			Recipients:    recips,
+			Text:          raw.Text,
+			Time:          strings.TrimSpace(raw.Time),
+			UnixSec:       parseBoardTimestamp(raw.Time),
+			Kind:          strings.TrimSpace(raw.Kind),
+			RequestID:     strings.TrimSpace(raw.RequestID),
+			HasAllMention: hasAll,
+			HasNoMention:  len(recips) == 0 && !hasAll,
+		})
+	}
+	return out
+}
+
+func readSubagentMetadataMap(dir string) map[string]diskSubagentMeta {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	out := make(map[string]diskSubagentMeta, len(entries))
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(strings.ToLower(e.Name()), ".json") {
+			continue
+		}
+		var sm diskSubagentMeta
+		if readRegularJSON(filepath.Join(dir, e.Name()), &sm) == nil && sm.ConversationID != "" {
+			out[sm.ConversationID] = sm
+		}
+	}
+	return out
+}
+
+func readRegularJSON(path string, dst any) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return errors.New("swarm: refusing non-regular file")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	data, err := io.ReadAll(io.LimitReader(f, maxSwarmJSONBytes))
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(data, dst)
+}
+
+// ReadWorkerTranscript reads and decodes a worker's transcript.jsonl (resolving
+// truncated fields from sibling transcript_full.jsonl) in read-only mode.
+func ReadWorkerTranscript(appDataRoot, workerConvID string, afterStep, limit int) (WorkerTranscriptPage, error) {
+	page := WorkerTranscriptPage{WorkerID: strings.TrimSpace(workerConvID)}
+	path, ok := resolveWorkerTranscriptFile(appDataRoot, page.WorkerID)
+	if !ok {
+		return page, nil
+	}
+	if limit <= 0 || limit > 1000 {
+		limit = defaultTranscriptLimit
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return page, err
+	}
+	defer func() { _ = f.Close() }()
+
+	decoder := sessions.NewAntigravityLineDecoderForFile(path)
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 64<<10), maxBoardLineBytes)
+
+	var allItems []WorkerStepItem
+	lastStep := -1
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" {
+			continue
+		}
+		var hdr struct {
+			StepIndex int    `json:"step_index"`
+			Source    string `json:"source"`
+			Type      string `json:"type"`
+			Status    string `json:"status"`
+			Content   string `json:"content"`
+			ExitCode  *int   `json:"exit_code"`
+		}
+		if json.Unmarshal([]byte(line), &hdr) != nil {
+			continue
+		}
+		if hdr.StepIndex > lastStep {
+			lastStep = hdr.StepIndex
+		}
+		if hdr.StepIndex == 0 && hdr.Type == "SYSTEM_MESSAGE" {
+			if brief := extractWorkerAssignment(hdr.Content); brief != "" {
+				allItems = append(allItems, WorkerStepItem{
+					StepIndex: 0,
+					Kind:      "assignment",
+					Role:      "system",
+					Text:      brief,
+					Status:    strings.ToLower(hdr.Status),
+				})
+			}
+			continue
+		}
+		msg := decoder(line, "step")
+		if msg == nil {
+			continue
+		}
+		if msg.Model != "" && page.Model == "" {
+			page.Model = msg.Model
+		}
+		if msg.Usage != nil {
+			page.Usage.InputTokens += msg.Usage.InputTokens
+			page.Usage.CacheReadTokens += msg.Usage.CacheReadInputTokens
+			page.Usage.OutputTokens += msg.Usage.OutputTokens
+		}
+		for _, blk := range msg.Blocks {
+			item := WorkerStepItem{
+				StepIndex:   hdr.StepIndex,
+				Role:        string(msg.Role),
+				TimestampMs: msg.TimestampMs,
+				Model:       msg.Model,
+				Status:      strings.ToLower(hdr.Status),
+			}
+			switch blk.Type {
+			case sessions.ChatBlockText:
+				if blk.Presentation == "thinking" {
+					item.Kind = "thinking"
+					item.Thinking = blk.Text
+				} else {
+					item.Kind = "message"
+					item.Text = blk.Text
+				}
+			case sessions.ChatBlockToolCall:
+				item.Kind = "tool_call"
+				item.ToolName = blk.Name
+				if blk.Input != nil {
+					if b, merr := json.Marshal(blk.Input); merr == nil {
+						item.ToolInput = string(b)
+					}
+				}
+			case sessions.ChatBlockToolResult:
+				item.Kind = "tool_result"
+				item.ToolOutput = blk.Output
+				item.IsError = blk.IsError
+				item.ExitCode = hdr.ExitCode
+			default:
+				continue
+			}
+			allItems = append(allItems, item)
+		}
+	}
+
+	page.TotalSteps = len(allItems)
+	page.LastStepIndex = lastStep
+	var filtered []WorkerStepItem
+	for _, it := range allItems {
+		if afterStep >= 0 && it.StepIndex <= afterStep {
+			continue
+		}
+		filtered = append(filtered, it)
+	}
+	if len(filtered) > limit {
+		page.HasMore = true
+		filtered = filtered[len(filtered)-limit:]
+	}
+	page.Items = filtered
+	return page, nil
+}
+
+func extractWorkerAssignment(content string) string {
+	const marker = "content="
+	idx := strings.Index(content, marker)
+	if idx < 0 {
+		return ""
+	}
+	body := content[idx+len(marker):]
+	if end := strings.Index(body, "</SYSTEM_MESSAGE>"); end >= 0 {
+		body = body[:end]
+	}
+	return strings.TrimSpace(body)
+}
+
+func summarizeBrief(text, target string) string {
+	s := strings.TrimSpace(text)
+	prefix := "@" + target
+	if len(s) >= len(prefix) && strings.EqualFold(s[:len(prefix)], prefix) {
+		s = strings.TrimSpace(s[len(prefix):])
+	}
+	return firstLinePreview(s, 120)
+}
+
+func synthesizeGoalLine(posts []Post) string {
+	for _, p := range posts {
+		if strings.EqualFold(p.Agent, "coordinator") {
+			return firstLinePreview(p.Text, 140)
+		}
+	}
+	return ""
+}
+
+func firstLinePreview(s string, maxRunes int) string {
+	return truncateRunes(firstLine(s), maxRunes)
+}
+
+func shortenWorkspaceURI(raw string) string {
+	s := strings.TrimSpace(raw)
+	if strings.HasPrefix(strings.ToLower(s), "file://") {
+		if u, err := url.Parse(s); err == nil {
+			p, err := url.PathUnescape(u.Path)
+			if err != nil {
+				p = u.Path
+			}
+			if runtime.GOOS == "windows" && len(p) >= 3 && p[0] == '/' && p[2] == ':' {
+				p = p[1:]
+			}
+			s = p
+		}
+	}
+	s = strings.ReplaceAll(s, `\`, "/")
+	parts := strings.Split(strings.Trim(s, "/"), "/")
+	if len(parts) <= 2 {
+		return s
+	}
+	return "…/" + parts[len(parts)-2] + "/" + parts[len(parts)-1]
+}
+
+func parseBoardTimestamp(raw string) int64 {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 0
+	}
+	for _, layout := range []string{time.RFC3339, "2006-01-02 15:04:05", "2006-01-02T15:04:05"} {
+		if t, err := time.ParseInLocation(layout, s, time.Local); err == nil {
+			return t.Unix()
+		}
+	}
+	return 0
+}
+
+func computeBoardDurationSec(posts []Post, createdAt string) int64 {
+	var first, last int64
+	if created := parseBoardTimestamp(createdAt); created > 0 {
+		first = created
+	}
+	for _, p := range posts {
+		if p.UnixSec <= 0 {
+			continue
+		}
+		if first == 0 || p.UnixSec < first {
+			first = p.UnixSec
+		}
+		if p.UnixSec > last {
+			last = p.UnixSec
+		}
+	}
+	if first > 0 && last >= first {
+		return last - first
+	}
+	return 0
+}
+
+func isSafeIDSegment(id string) bool {
+	if id == "" || id == "." || id == ".." {
+		return false
+	}
+	for _, r := range id {
+		if r < 0x20 || r == 0x7f || r == '/' || r == '\\' || r == ':' {
+			return false
+		}
+	}
+	return strings.TrimRight(id, ". ") == id
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if t := strings.TrimSpace(v); t != "" {
+			return t
+		}
+	}
+	return ""
+}
+
+// FormatBoardPostTime renders HH:MM from a board post timestamp.
+func FormatBoardPostTime(raw string) string {
+	s := strings.TrimSpace(raw)
+	if len(s) >= 16 {
+		if t, err := time.ParseInLocation("2006-01-02 15:04:05", s, time.Local); err == nil {
+			return t.Format("15:04")
+		}
+		if t, err := time.Parse(time.RFC3339, s); err == nil {
+			return t.Local().Format("15:04")
+		}
+	}
+	return s
+}
+
+// FormatDurationCompact renders durations like "558h 02m", "14m 22s", or "45s".
+func FormatDurationCompact(sec int64) string {
+	if sec < 0 {
+		sec = 0
+	}
+	h := sec / 3600
+	m := (sec % 3600) / 60
+	s := sec % 60
+	if h > 0 {
+		return strconv.FormatInt(h, 10) + "h " + pad2(m) + "m"
+	}
+	if m > 0 {
+		return strconv.FormatInt(m, 10) + "m " + pad2(s) + "s"
+	}
+	return strconv.FormatInt(s, 10) + "s"
+}
+
+func pad2(v int64) string {
+	if v < 10 {
+		return "0" + strconv.FormatInt(v, 10)
+	}
+	return strconv.FormatInt(v, 10)
+}

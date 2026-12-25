@@ -88,6 +88,30 @@ func TestAntigravityDecoderAndDiscovery(t *testing.T) {
 		t.Fatalf("expected nil for SYSTEM_MESSAGE, got %+v", sys)
 	}
 
+	toolCallLine := `{"step_index":6,"source":"MODEL","type":"PLANNER_RESPONSE","model":"gemini-4-neon-high",` +
+		`"input_tokens":1200,"cache_read_tokens":800,"output_tokens":95,"thinking":"Check file first",` +
+		`"tool_calls":[{"name":"read_file","args":{"Path":"\"d:\\\\dev\\\\server.go\""}}]}`
+	tcMsg := DecodeAntigravityLine(toolCallLine, "fb")
+	if tcMsg == nil || tcMsg.Role != ChatRoleAssistant || len(tcMsg.Blocks) != 2 {
+		t.Fatalf("agy planner tool_calls msg = %+v", tcMsg)
+	}
+	if tcMsg.Blocks[0].Presentation != "thinking" || tcMsg.Blocks[0].Text != "Check file first" {
+		t.Fatalf("expected thinking block, got %+v", tcMsg.Blocks[0])
+	}
+	if tcMsg.Blocks[1].Type != ChatBlockToolCall || tcMsg.Blocks[1].Name != "read_file" {
+		t.Fatalf("expected read_file tool call block, got %+v", tcMsg.Blocks[1])
+	}
+	if tcMsg.Usage == nil || tcMsg.Usage.InputTokens != 1200 || tcMsg.Usage.CacheReadInputTokens != 800 || tcMsg.Usage.OutputTokens != 95 {
+		t.Fatalf("unexpected usage: %+v", tcMsg.Usage)
+	}
+
+	genericLine := `{"step_index":7,"source":"MODEL","type":"GENERIC","status":"DONE","exit_code":1,` +
+		`"content":"Created At: 2026-12-25T17:41:46+08:00\nCompleted At: 2026-12-25T17:41:50+08:00\nboom failed"}`
+	genMsg := DecodeAntigravityLine(genericLine, "fb")
+	if genMsg == nil || genMsg.Role != ChatRoleTool || len(genMsg.Blocks) != 1 || !genMsg.Blocks[0].IsError || genMsg.Blocks[0].Output != "boom failed" {
+		t.Fatalf("agy generic msg = %+v", genMsg)
+	}
+
 	root := t.TempDir()
 	logsDir := filepath.Join(root, "brain", "conv-42", ".system_generated", "logs")
 	if err := os.MkdirAll(logsDir, 0o755); err != nil {

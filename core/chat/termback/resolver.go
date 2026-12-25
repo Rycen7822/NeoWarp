@@ -186,12 +186,19 @@ func resolveInWSLDistro(ctx context.Context, family, distro string, opts Resolve
 
 func resolveLocalProviderPath(family string, opts ResolveOptions) (string, error) {
 	if family == "antigravity" {
-		root := strings.TrimSpace(opts.AntigravityRootDir)
-		if root == "" && opts.Home != "" {
-			root = filepath.Join(opts.Home, ".gemini", "antigravity")
+		if root := strings.TrimSpace(opts.AntigravityRootDir); root != "" {
+			if p, ok := sessions.DiscoverAntigravityTranscript(root, opts.SessionID); ok {
+				return p, nil
+			}
+			return "", nil
 		}
-		if p, ok := sessions.DiscoverAntigravityTranscript(root, opts.SessionID); ok {
-			return p, nil
+		if opts.Home != "" {
+			for _, sub := range []string{"antigravity-cli", "antigravity"} {
+				root := filepath.Join(opts.Home, ".gemini", sub)
+				if p, ok := sessions.DiscoverAntigravityTranscript(root, opts.SessionID); ok {
+					return p, nil
+				}
+			}
 		}
 		return "", nil
 	}

@@ -1,0 +1,319 @@
+package swarm
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+func writeSwarmFixture(t *testing.T, withPlan bool) (appDataRoot, sessionID string) {
+	t.Helper()
+	appDataRoot = t.TempDir()
+	sessionID = "sess-swarm-1"
+	swarmDir := filepath.Join(appDataRoot, "brain", sessionID, ".system_generated", "swarm")
+	subDir := filepath.Join(appDataRoot, "brain", sessionID, ".system_generated", "subagents")
+	if err := os.MkdirAll(swarmDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	writeFile := func(p, body string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	writeFile(filepath.Join(swarmDir, "swarm.json"),
+		`{"version":1,"backend":"local","swarm_id":"sess-swarm-1","created_at":"2026-12-25T10:00:00Z"}`)
+
+	writeFile(filepath.Join(swarmDir, "members.json"), `{
+  "title": "Pure Go Super-Swarm",
+  "members": {
+    "coordinator": {
+      "conversation_id": "sess-swarm-1",
+      "role": "coordinator",
+      "phase": "RUNNING",
+      "wake_mode": "mentions",
+      "last_read_seq": 3,
+      "killed": false,
+      "model": "gemini-4-neon-xhigh"
+    },
+    "w3-web": {
+      "conversation_id": "conv-w3-web",
+      "role": "worker",
+      "phase": "RUNNING",
+      "wake_mode": "working",
+      "workspace_mode": "share",
+      "last_read_seq": 4,
+      "killed": false,
+      "applied_model": "gemini-4-neon-high"
+    },
+    "merge-shepherd": {
+      "conversation_id": "conv-merge",
+      "role": "worker",
+      "phase": "RUNNING",
+      "wake_mode": "mentions",
+      "workspace_mode": "inherit",
+      "last_read_seq": 4,
+      "killed": false,
+      "applied_model": "gemini-4-neon-high"
+    },
+    "old-worker": {
+      "conversation_id": "conv-old",
+      "role": "worker",
+      "phase": "KILLED",
+      "wake_mode": "working",
+      "killed": true,
+      "applied_model": "gemini-4-neon-high"
+    }
+  }
+}`)
+
+	if withPlan {
+		writeFile(filepath.Join(swarmDir, "plan.json"), `{
+  "goal": {"title": "EverTrace Pure Go", "line": "Clean-room rewrite with full parity."},
+  "tasks": {
+    "w3-web": "Build embedded net/http WebUI",
+    "merge-shepherd": "Merge green worktrees",
+    "old-worker": "Bootstrap core schema"
+  },
+  "threads": [
+    {"id": "t-wave3", "title": "Wave 3 Finish", "goal": "Land embedded WebUI.", "tasks": ["w3-web", "merge-shepherd"]}
+  ]
+}`)
+	}
+
+	boardLines := strings.Join([]string{
+		`{"seq":1,"agent":"coordinator","text":"@w3-web Build embedded net/http WebUI and tests.","time":"2026-12-25 18:00:05","kind":"brief"}`,
+		`{"seq":2,"agent":"coordinator","text":"@merge-shepherd Merge green worktrees.","time":"2026-12-25 18:00:10","kind":"brief"}`,
+		`{"seq":3,"agent":"w3-web","text":"@merge-shepherd [ready] branch=swarm-w3-web tests=PASS","time":"2026-12-25 18:05:10"}`,
+		`{"seq":4,"agent":"merge-shepherd","text":"@coordinator @all Status broadcast from merge","time":"2026-12-25 18:06:10"}`,
+		`{"seq":5,"agent":"old-worker","text":"Final note without any mention","time":"2026-12-25 18:07:10"}`,
+	}, "\n") + "\n"
+	writeFile(filepath.Join(swarmDir, "board.jsonl"), boardLines)
+
+	writeFile(filepath.Join(subDir, "conv-w3-web.json"),
+		`{"conversationId":"conv-w3-web","state":"SUBAGENT_STATE_ALIVE","spawnStepIndex":12,`+
+			`"workspaceUris":["file:///D:/work/8eda/swarm-w3-web-f962"]}`)
+
+	workerLog := filepath.Join(appDataRoot, "brain", "conv-w3-web", ".system_generated", "logs", "transcript.jsonl")
+	workerLines := strings.Join([]string{
+		`{"step_index":0,"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE",` +
+			`"content":"<SYSTEM_MESSAGE>\n[Message] content=Build embedded WebUI\n</SYSTEM_MESSAGE>"}`,
+		`{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","model":"gemini-4-neon-high",` +
+			`"input_tokens":5000,"cache_read_tokens":2000,"output_tokens":120,"thinking":"Inspecting server",` +
+			`"tool_calls":[{"name":"read_file","args":{"Path":"\"D:\\\\repo\\\\server.go\""}}]}`,
+		`{"step_index":2,"source":"MODEL","type":"GENERIC","status":"DONE","exit_code":0,` +
+			`"content":"Created At: 2026-12-25T18:01:00+08:00\nCompleted At: 2026-12-25T18:01:01+08:00\npackage server"}`,
+		`{"step_index":3,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","model":"gemini-4-neon-high",` +
+			`"content":"Finished reading server.go"}`,
+	}, "\n") + "\n"
+	writeFile(workerLog, workerLines)
+
+	return appDataRoot, sessionID
+}
+
+func TestReadSnapshotWithAndWithoutPlanAndWorkerTranscript(t *testing.T) {
+	appDataRoot, sid := writeSwarmFixture(t, true)
+
+	snap, err := ReadSnapshot(appDataRoot, sid, 7)
+	if err != nil {
+		t.Fatalf("ReadSnapshot error: %v", err)
+	}
+	if !snap.HasSwarm || !snap.HasPlan || snap.Revision != 7 || snap.Status != StatusLive {
+		t.Fatalf("unexpected snapshot header: %+v", snap)
+	}
+	if snap.ActiveCount != 1 || snap.StandingByCount != 1 || snap.RetiredCount != 1 {
+		t.Fatalf("unexpected member counts: active=%d standing=%d retired=%d",
+			snap.ActiveCount, snap.StandingByCount, snap.RetiredCount)
+	}
+	if snap.TasksDone != 1 || snap.TasksTotal != 3 || snap.InReviewCount != 1 || snap.OpenThreads != 1 {
+		t.Fatalf("unexpected task stats: done=%d total=%d review=%d open=%d",
+			snap.TasksDone, snap.TasksTotal, snap.InReviewCount, snap.OpenThreads)
+	}
+	if snap.AllMentionPosts != 1 || snap.TotalPosts != 5 {
+		t.Fatalf("unexpected board counts: posts=%d all=%d", snap.TotalPosts, snap.AllMentionPosts)
+	}
+
+	var w3 *Member
+	for i := range snap.Members {
+		if snap.Members[i].Name == "w3-web" {
+			w3 = &snap.Members[i]
+		}
+	}
+	if w3 == nil || w3.CurrentAction != "Read server.go" || !w3.InReview || !strings.Contains(w3.WorkspacePath, "swarm-w3-web-f962") {
+		t.Fatalf("unexpected w3-web member: %+v", w3)
+	}
+
+	page, err := ReadWorkerTranscript(appDataRoot, "conv-w3-web", -1, 50)
+	if err != nil {
+		t.Fatalf("ReadWorkerTranscript error: %v", err)
+	}
+	if len(page.Items) != 5 || page.Usage.InputTokens != 5000 || page.Usage.OutputTokens != 120 {
+		t.Fatalf("unexpected worker transcript page: %+v", page)
+	}
+	if page.Items[0].Kind != "assignment" || page.Items[1].Kind != "thinking" ||
+		page.Items[2].Kind != "tool_call" || page.Items[3].Kind != "tool_result" || page.Items[4].Kind != "message" {
+		t.Fatalf("unexpected transcript step kinds: %+v", page.Items)
+	}
+
+	noPlanRoot, noPlanSID := writeSwarmFixture(t, false)
+	fbSnap, err := ReadSnapshot(noPlanRoot, noPlanSID, 1)
+	if err != nil {
+		t.Fatalf("ReadSnapshot without plan error: %v", err)
+	}
+	if fbSnap.HasPlan || fbSnap.Goal.Title != "Pure Go Super-Swarm" || len(fbSnap.Threads) != 2 {
+		t.Fatalf("unexpected synthesized fallback snapshot: hasPlan=%v goal=%+v threads=%+v",
+			fbSnap.HasPlan, fbSnap.Goal, fbSnap.Threads)
+	}
+}
+
+func TestGraphHiveAndMentionsReplay(t *testing.T) {
+	appDataRoot, sid := writeSwarmFixture(t, true)
+	snap, err := ReadSnapshot(appDataRoot, sid, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	hive := BuildHiveGraph(snap, 3)
+	if hive.Seq != 3 || len(hive.Cells) != 3 {
+		t.Fatalf("unexpected hive graph: %+v", hive)
+	}
+	if !hive.Cells[1].JustSent {
+		t.Fatalf("expected Wave 3 cell JustSent at seq=3, got %+v", hive.Cells[1])
+	}
+
+	mAll := BuildMentionsGraph(snap, GraphOptions{MaxSeq: 5, HideInactive: false, ExpandAll: true})
+	if mAll.AllMentionPosts != 1 || len(mAll.Nodes) != 4 {
+		t.Fatalf("unexpected mentions graph: %+v", mAll)
+	}
+	foundNoMention := false
+	for _, n := range mAll.Nodes {
+		if n.Name == "old-worker" && n.NoMentionPost {
+			foundNoMention = true
+		}
+	}
+	if !foundNoMention {
+		t.Fatalf("expected old-worker NoMentionPost=true, got %+v", mAll.Nodes)
+	}
+	foundViaAll := false
+	for _, e := range mAll.Edges {
+		if e.ViaAll && e.From == "merge-shepherd" {
+			foundViaAll = true
+		}
+	}
+	if !foundViaAll {
+		t.Fatalf("expected ExpandAll to generate via_all edges, got %+v", mAll.Edges)
+	}
+
+	mActiveOnly := BuildMentionsGraph(snap, GraphOptions{MaxSeq: 5, HideInactive: true, ExpandAll: false})
+	if len(mActiveOnly.Nodes) != 3 {
+		t.Fatalf("HideInactive expected 3 nodes, got %d", len(mActiveOnly.Nodes))
+	}
+}
+
+func TestResolveSwarmDirRejectsEscapesAndStoppedWSL(t *testing.T) {
+	root, sid := writeSwarmFixture(t, false)
+	for _, bad := range []string{"../x", `..\x`, "a/b", "", "."} {
+		if _, _, ok, _ := ResolveSwarmDir(context.Background(), ResolveOptions{
+			ProviderSessionID: bad,
+			AppDataDir:        root,
+		}); ok {
+			t.Fatalf("expected bad session id %q to be rejected", bad)
+		}
+	}
+
+	dir, appRoot, ok, err := ResolveSwarmDir(context.Background(), ResolveOptions{
+		ProviderSessionID: sid,
+		AppDataDir:        root,
+	})
+	if err != nil || !ok || appRoot != root || !strings.HasSuffix(dir, "swarm") {
+		t.Fatalf("ResolveSwarmDir valid = (%q, %q, %v, %v)", dir, appRoot, ok, err)
+	}
+
+	if _, _, ok, _ := ResolveSwarmDir(context.Background(), ResolveOptions{
+		ProviderSessionID: sid,
+		WSLDistro:         "Ubuntu",
+		WSLHome:           "/home/u",
+		WSLChecker:        fakeWSLChecker{running: false},
+	}); ok {
+		t.Fatalf("expected stopped WSL distro to never probe path")
+	}
+}
+
+type fakeWSLChecker struct{ running bool }
+
+func (f fakeWSLChecker) IsDistroRunning(context.Context, string) (bool, error) {
+	return f.running, nil
+}
+
+func TestWatcherDetectsAppendAndStopsCleanly(t *testing.T) {
+	root, sid := writeSwarmFixture(t, false)
+	var mu sync.Mutex
+	var seen []Snapshot
+	gotCh := make(chan Snapshot, 8)
+
+	w := NewWatcher(WatcherConfig{
+		Resolve: ResolveOptions{
+			ProviderSessionID: sid,
+			AppDataDir:        root,
+		},
+		PollInterval: 30 * time.Millisecond,
+		OnSnapshot: func(s Snapshot) {
+			mu.Lock()
+			seen = append(seen, s)
+			mu.Unlock()
+			select {
+			case gotCh <- s:
+			default:
+			}
+		},
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	w.Start(ctx)
+	defer w.Stop()
+
+	select {
+	case first := <-gotCh:
+		if first.TotalPosts != 5 {
+			t.Fatalf("first snapshot TotalPosts = %d, want 5", first.TotalPosts)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for initial swarm snapshot")
+	}
+
+	boardPath := filepath.Join(root, "brain", sid, ".system_generated", "swarm", "board.jsonl")
+	f, err := os.OpenFile(boardPath, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = f.WriteString(`{"seq":6,"agent":"w3-web","text":"@coordinator [done] all green","time":"2026-12-25 18:10:00"}` + "\n")
+	_ = f.Close()
+	w.Nudge()
+
+	deadline := time.After(2 * time.Second)
+	for {
+		select {
+		case s := <-gotCh:
+			if s.TotalPosts == 6 && s.Revision >= 2 {
+				return
+			}
+		case <-deadline:
+			mu.Lock()
+			n := len(seen)
+			mu.Unlock()
+			t.Fatalf("timed out waiting for appended post snapshot (seen=%d)", n)
+		}
+	}
+}
