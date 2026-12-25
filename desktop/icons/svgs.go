@@ -102,9 +102,9 @@ var canonicalSVGs = map[string]string{
 	),
 
 	Terminal: linearSVG(
-		`<rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2"/>` +
-			`<path d="M4.5 6.25L6.75 8.25L4.5 10.25"/>` +
-			`<line x1="8.25" y1="10.25" x2="11.5" y2="10.25"/>`,
+		`<rect x="2" y="2.75" width="12" height="10.5" rx="2"/>` +
+			`<path d="M4.75 6.25L7 8.25L4.75 10.25"/>` +
+			`<line x1="8.5" y1="10.25" x2="11.25" y2="10.25"/>`,
 	),
 
 	File: linearSVG(
@@ -141,9 +141,9 @@ var canonicalSVGs = map[string]string{
 	),
 
 	GitDiff: linearSVG(
-		`<path d="M8 2.5V9.5"/>` +
-			`<path d="M4.5 6H11.5"/>` +
-			`<path d="M4.5 12.75H11.5"/>`,
+		`<path d="M8 2.75V9.75"/>` +
+			`<path d="M4 6.25H12"/>` +
+			`<path d="M4 13H12"/>`,
 	),
 
 	GitCommit: linearSVG(
@@ -214,11 +214,11 @@ var canonicalSVGs = map[string]string{
 	),
 
 	Agent: linearSVG(
-		`<rect x="2.5" y="5" width="11" height="8.5" rx="2.25"/>` +
-			`<path d="M8 2.5V5"/>` +
-			`<circle cx="8" cy="2" r="0.75"/>` +
-			`<line x1="6" y1="8.75" x2="6" y2="9.75"/>` +
-			`<line x1="10" y1="8.75" x2="10" y2="9.75"/>`,
+		`<rect x="2.5" y="5.5" width="11" height="8.25" rx="2.25"/>` +
+			`<path d="M8 3.25V5.5"/>` +
+			`<circle cx="8" cy="2.5" r="0.75"/>` +
+			`<line x1="6" y1="9.1" x2="6" y2="10.1"/>` +
+			`<line x1="10" y1="9.1" x2="10" y2="10.1"/>`,
 	),
 
 	ChevronRight: linearSVG(`<path d="M5 3L11 8L5 13"/>`),
@@ -247,9 +247,9 @@ var canonicalSVGs = map[string]string{
 	Check: linearSVG(`<path d="M3 8.5L6.5 12L13 4.5"/>`),
 
 	Warning: linearSVG(
-		`<path d="M8 2.25L14 13H2L8 2.25Z"/>` +
-			`<line x1="8" y1="6.5" x2="8" y2="9.25"/>` +
-			`<line x1="8" y1="11.25" x2="8" y2="11.35"/>`,
+		`<path d="M8 2.6L14 13.35H2L8 2.6Z"/>` +
+			`<line x1="8" y1="6.85" x2="8" y2="9.6"/>` +
+			`<line x1="8" y1="11.6" x2="8" y2="11.7"/>`,
 	),
 
 	Error: linearSVG(
@@ -270,10 +270,10 @@ var canonicalSVGs = map[string]string{
 	),
 
 	WordWrap: linearSVG(
-		`<path d="M2.5 4.25H13.5"/>` +
-			`<path d="M2.5 8H11C12.38 8 13.5 9.12 13.5 10.5C13.5 11.88 12.38 13 11 13H8.5"/>` +
-			`<path d="M10 11.25L8.25 13L10 14.5"/>` +
-			`<path d="M2.5 12.25H5.5"/>`,
+		`<path d="M2.5 3H13.5"/>` +
+			`<path d="M2.5 6.75H11C12.38 6.75 13.5 7.87 13.5 9.25C13.5 10.63 12.38 11.75 11 11.75H8.5"/>` +
+			`<path d="M10 10L8.25 11.75L10 13.25"/>` +
+			`<path d="M2.5 11H5.5"/>`,
 	),
 
 	MoreVertical: linearSVG(
@@ -289,8 +289,8 @@ var canonicalSVGs = map[string]string{
 	),
 
 	ExpandAll: linearSVG(
-		`<path d="M4.5 6.5L8 3.5L11.5 6.5"/>` +
-			`<path d="M4.5 9.5L8 12.5L11.5 9.5"/>`,
+		`<path d="M4.25 6L8 2.5L11.75 6"/>` +
+			`<path d="M4.25 10L8 13.5L11.75 10"/>`,
 	),
 
 	CodeFile: linearSVG(
@@ -325,13 +325,13 @@ var canonicalSVGs = map[string]string{
 	),
 
 	ProviderPi: linearSVG(
-		`<path d="M3 4.25H13"/><path d="M5.75 4.25V12.5"/>` +
-			`<path d="M10.25 4.25V11C10.25 12 11 12.5 12 12.5"/>`,
+		`<path d="M2.75 3.75H13.25"/><path d="M5.75 3.75V12.5"/>` +
+			`<path d="M10.25 3.75V10.75C10.25 11.85 11 12.5 12 12.5"/>`,
 	),
 
 	ProviderHermes: linearSVG(
-		`<path d="M3.5 3V13"/><path d="M12.5 3V13"/>` +
-			`<path d="M3.5 8H12.5"/><path d="M5.75 5.25L8 3.25L10.25 5.25"/>`,
+		`<path d="M3 2.5V13.5"/><path d="M13 2.5V13.5"/>` +
+			`<path d="M3 8H13"/><path d="M5.5 5.25L8 3L10.5 5.25"/>`,
 	),
 
 	ProviderAntigravity: linearSVG(
@@ -345,28 +345,28 @@ var canonicalSVGs = map[string]string{
 	),
 
 	ArrowUp: linearSVG(
-		`<line x1="8" y1="13" x2="8" y2="3.5"/>` +
-			`<path d="M4.25 7.25L8 3.5L11.75 7.25"/>`,
+		`<line x1="8" y1="12.75" x2="8" y2="3.25"/>` +
+			`<path d="M4.25 7L8 3.25L11.75 7"/>`,
 	),
 
 	ArrowDown: linearSVG(
-		`<line x1="8" y1="3" x2="8" y2="12.5"/>` +
-			`<path d="M4.25 8.75L8 12.5L11.75 8.75"/>`,
+		`<line x1="8" y1="3.25" x2="8" y2="12.75"/>` +
+			`<path d="M4.25 9L8 12.75L11.75 9"/>`,
 	),
 
 	ArrowRight: linearSVG(
-		`<line x1="3" y1="8" x2="12.5" y2="8"/>` +
-			`<path d="M8.75 4.25L12.5 8L8.75 11.75"/>`,
+		`<line x1="3.25" y1="8" x2="12.75" y2="8"/>` +
+			`<path d="M9 4.25L12.75 8L9 11.75"/>`,
 	),
 
 	ArrowUpRight: linearSVG(
-		`<path d="M4.5 11.5L11.5 4.5"/>` +
-			`<path d="M5.75 4.5H11.5V10.25"/>`,
+		`<path d="M3.75 12.25L12.25 3.75"/>` +
+			`<path d="M5.5 3.75H12.25V10.5"/>`,
 	),
 
 	Reply: linearSVG(
-		`<path d="M6.5 4.25L2.75 8L6.5 11.75"/>` +
-			`<path d="M2.75 8H9.5C11.71 8 13.25 9.54 13.25 11.75V12.5"/>`,
+		`<path d="M6.5 3.85L2.75 7.6L6.5 11.35"/>` +
+			`<path d="M2.75 7.6H9.5C11.71 7.6 13.25 9.14 13.25 11.35V12.1"/>`,
 	),
 
 	GitFork: linearSVG(
@@ -378,11 +378,11 @@ var canonicalSVGs = map[string]string{
 	),
 
 	Brain: linearSVG(
-		`<path d="M8 3.5V12.5"/>` +
-			`<path d="M8 4.25C7.25 2.75 4.75 2.75 4.25 4.5C2.75 5 2.5 7.25 3.75 8.25` +
-			`C2.75 9.5 3.5 12 5.5 12.25C6.5 12.5 7.5 12 8 11.25"/>` +
-			`<path d="M8 4.25C8.75 2.75 11.25 2.75 11.75 4.5C13.25 5 13.5 7.25 12.25 8.25` +
-			`C13.25 9.5 12.5 12 10.5 12.25C9.5 12.5 8.5 12 8 11.25"/>`,
+		`<path d="M8 3.75V12.75"/>` +
+			`<path d="M8 4.5C7.25 3 4.75 3 4.25 4.75C2.75 5.25 2.5 7.5 3.75 8.5` +
+			`C2.75 9.75 3.5 12.25 5.5 12.5C6.5 12.75 7.5 12.25 8 11.5"/>` +
+			`<path d="M8 4.5C8.75 3 11.25 3 11.75 4.75C13.25 5.25 13.5 7.5 12.25 8.5` +
+			`C13.25 9.75 12.5 12.25 10.5 12.5C9.5 12.75 8.5 12.25 8 11.5"/>`,
 	),
 
 	Lightbulb: linearSVG(
@@ -425,9 +425,9 @@ var canonicalSVGs = map[string]string{
 	),
 
 	Eye: linearSVG(
-		`<path d="M2 8C3.6 5.25 5.6 4 8 4C10.4 4 12.4 5.25 14 8` +
-			`C12.4 10.75 10.4 12 8 12C5.6 12 3.6 10.75 2 8Z"/>` +
-			`<circle cx="8" cy="8" r="1.75"/>`,
+		`<path d="M1.75 8C3.35 4.8 5.5 3.25 8 3.25C10.5 3.25 12.65 4.8 14.25 8` +
+			`C12.65 11.2 10.5 12.75 8 12.75C5.5 12.75 3.35 11.2 1.75 8Z"/>` +
+			`<circle cx="8" cy="8" r="2"/>`,
 	),
 
 	Zap: linearSVG(`<path d="M9 2L3.5 9H8L7 14L12.5 7H8L9 2Z"/>`),
@@ -452,16 +452,16 @@ var canonicalSVGs = map[string]string{
 	),
 
 	AlertTriangle: linearSVG(
-		`<path d="M8 2.25L14 13H2L8 2.25Z"/>` +
-			`<line x1="8" y1="6.5" x2="8" y2="9.25"/>` +
-			`<line x1="8" y1="11.25" x2="8" y2="11.35"/>`,
+		`<path d="M8 2.6L14 13.35H2L8 2.6Z"/>` +
+			`<line x1="8" y1="6.85" x2="8" y2="9.6"/>` +
+			`<line x1="8" y1="11.6" x2="8" y2="11.7"/>`,
 	),
 
 	Paperclip: linearSVG(
-		`<path d="M12.25 7.5L7.35 12.4C6.15 13.6 4.2 13.6 3 12.4` +
-			`C1.8 11.2 1.8 9.25 3 8.05L8.25 2.8C9.05 2 10.35 2 11.15 2.8` +
-			`C11.95 3.6 11.95 4.9 11.15 5.7L6.25 10.6C5.85 11 5.2 11 4.8 10.6` +
-			`C4.4 10.2 4.4 9.55 4.8 9.15L9.25 4.7"/>`,
+		`<path d="M13.1 7.75L8.2 12.65C7 13.85 5.05 13.85 3.85 12.65` +
+			`C2.65 11.45 2.65 9.5 3.85 8.3L9.1 3.05C9.9 2.25 11.2 2.25 12 3.05` +
+			`C12.8 3.85 12.8 5.15 12 5.95L7.1 10.85C6.7 11.25 6.05 11.25 5.65 10.85` +
+			`C5.25 10.45 5.25 9.8 5.65 9.4L10.1 4.95"/>`,
 	),
 
 	MoreHorizontal: linearSVG(
@@ -482,9 +482,9 @@ var canonicalSVGs = map[string]string{
 	),
 
 	Wrench: linearSVG(
-		`<path d="M10.2 2.6A3.25 3.25 0 0 0 6.3 6.8L2.9 10.2A1.4 1.4 0 0 0 4.9 12.2` +
-			`L8.3 8.8A3.25 3.25 0 0 0 12.5 4.9L10.7 6.7L9.3 5.3L11.1 3.5` +
-			`A3.2 3.2 0 0 0 10.2 2.6Z"/>`,
+		`<path d="M10.7 2.8A3.4 3.4 0 0 0 6.6 7.2L3 10.8A1.45 1.45 0 0 0 5.05 12.85` +
+			`L8.65 9.25A3.4 3.4 0 0 0 13.05 5.15L11.2 7L9.75 5.55L11.6 3.7` +
+			`A3.35 3.35 0 0 0 10.7 2.8Z"/>`,
 	),
 
 	Image: linearSVG(
@@ -493,7 +493,7 @@ var canonicalSVGs = map[string]string{
 			`<path d="M2.5 11.25L6.25 8L9 10.5L11 8.75L13.5 11"/>`,
 	),
 
-	Circle: linearSVG(`<circle cx="8" cy="8" r="5.25"/>`),
+	Circle: linearSVG(`<circle cx="8" cy="8" r="5.75"/>`),
 
 	CheckCircle: linearSVG(
 		`<circle cx="8" cy="8" r="5.75"/>` +

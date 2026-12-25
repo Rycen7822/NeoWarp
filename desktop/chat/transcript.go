@@ -628,18 +628,20 @@ func renderInStreamActivityLine(t kit.Tokens, state *SessionState, activityText 
 		ui.Row().Role(ui.RoleStatus).Label("Turn activity").Style(
 			s.Width(s.Fill),
 			s.Align(s.Center),
-			s.Gap(8),
+			s.Gap(stepRowIconGap),
 			s.Padding(6, 0, 8, 0),
 			s.NoShrink(true),
 			activityLineMotion,
 		).Children(func() {
 			ui.Dynamic(func() {
 				rct := resolveChatTokens(t, state.FontScale.Get())
-				if isCompacting() {
-					renderCompactingLoader(compactingLoaderSize(rct), rct)
-				} else {
-					renderActivityMatrixLoader(activityMatrixSize(rct), rct)
-				}
+				renderStepIconSlot(rct, func() {
+					if isCompacting() {
+						renderCompactingLoader(compactingLoaderSize(rct), rct)
+					} else {
+						renderActivityMatrixLoader(activityMatrixSize(rct), rct)
+					}
+				})
 			})
 			actEl := ui.Text(activityText.Get).Style(
 				s.Dynamic(func() s.Attr {

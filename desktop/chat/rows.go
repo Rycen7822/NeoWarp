@@ -1081,9 +1081,9 @@ func renderStreamingReasoningRow(
 				next := !open.Peek()
 				state.SetDisclosureOpenManual(key, next)
 			}).Children(func() {
-				ui.Box().Style(s.NoShrink(true)).Children(func() {
-					ui.Dynamic(func() {
-						rct := resolveChatTokens(t, state.FontScale.Get())
+				ui.Dynamic(func() {
+					rct := resolveChatTokens(t, state.FontScale.Get())
+					renderStepIconSlot(rct, func() {
 						renderThinkingBrainIcon(thinkingBrainSize(rct), rct, isLive())
 					})
 				})
@@ -1108,7 +1108,10 @@ func renderStreamingReasoningRow(
 				)
 				ui.Box().TrackScroll(previewScroll).Style(
 					s.Width(s.Fill),
-					s.Padding(4, 0, 0, 22),
+					s.Dynamic(func() s.Attr {
+						rct := resolveChatTokens(t, state.FontScale.Get())
+						return s.Padding(4, 0, 0, stepRowTextIndent(rct))
+					}),
 					s.Dynamic(func() s.Attr {
 						if isLive() {
 							return s.MaxHeight(ReasoningLiveMaxHeightPX)
@@ -1145,7 +1148,7 @@ func quietDisclosureTriggerAttrs(ct chatTokens) []s.Attr {
 		s.MinHeight(24),
 		s.Align(s.Center),
 		s.AlignSelf(s.Start),
-		s.Gap(6),
+		s.Gap(stepRowIconGap),
 		s.Padding(2, 0),
 		s.Radius(ChatRadiusSM),
 		s.Background(s.Transparent),
@@ -1318,7 +1321,7 @@ func stepGroupTriggerAttrs(ct chatTokens) []s.Attr {
 		s.MinWidth(0),
 		s.MinHeight(24),
 		s.Align(s.Center),
-		s.Gap(6),
+		s.Gap(stepRowIconGap),
 		s.Padding(2, 0),
 		s.Radius(ChatRadiusSM),
 		s.Background(s.Transparent),
@@ -1369,23 +1372,24 @@ func renderStepGroupHeaderContent(
 		return outcomeBadgeSpec{failed: h.failed, interrupted: h.interrupted, live: h.live}
 	})
 
-	ui.Box().Style(s.NoShrink(true)).Children(func() {
-		ui.Dynamic(func() {
-			ic := iconMemo.Get()
-			if ic.live {
-				ct := resolveChatTokens(t, state.FontScale.Get())
+	ui.Dynamic(func() {
+		ic := iconMemo.Get()
+		ct := resolveChatTokens(t, state.FontScale.Get())
+		if ic.live {
+			renderStepIconSlot(ct, func() {
 				renderActivityMatrixLoader(activityMatrixSize(ct), ct)
-				return
-			}
-			if ic.icon != "" {
+			})
+			return
+		}
+		if ic.icon != "" {
+			renderStepIconSlot(ct, func() {
 				if ic.icon == icons.Lightbulb {
-					ct := resolveChatTokens(t, state.FontScale.Get())
 					renderThinkingBrainIcon(thinkingBrainSize(ct), ct, false)
 					return
 				}
-				icons.Render(ic.icon, 14)
-			}
-		})
+				icons.Render(ic.icon, stepRowIconSize(ct))
+			})
+		}
 	})
 	primaryEl := ui.Text(primaryText).Style(
 		s.Dynamic(func() s.Attr {
@@ -1567,7 +1571,7 @@ func renderCrossRowWorkRun(
 	co.Panel(func(panel ui.Element) {
 		panelAttrs := []s.Attr{
 			s.Width(s.Fill),
-			s.Padding(2, 0, 2, 7),
+			s.Padding(2, 0, 2, 8),
 		}
 		if skipInitialEnter {
 			skipInitialEnter = false
@@ -1590,7 +1594,7 @@ func renderCrossRowWorkRun(
 		)
 		ui.Column().TrackScroll(workScroll).Style(
 			s.Width(s.Fill),
-			s.Padding(2, 0, 2, 13),
+			s.Padding(2, 0, 2, 12),
 			s.BorderWidth(0, 0, 0, baseCT.BorderWidth),
 			s.BorderColor(baseCT.HairlineSubtle),
 			s.Gap(4),
@@ -1774,7 +1778,7 @@ func renderGroupedToolRun(
 	co.Panel(func(panel ui.Element) {
 		panelAttrs := []s.Attr{
 			s.Width(s.Fill),
-			s.Padding(2, 0, 2, 7),
+			s.Padding(2, 0, 2, 8),
 		}
 		if skipInitialEnter {
 			skipInitialEnter = false
@@ -1797,7 +1801,7 @@ func renderGroupedToolRun(
 		)
 		ui.Column().TrackScroll(toolScroll).Style(
 			s.Width(s.Fill),
-			s.Padding(2, 0, 2, 13),
+			s.Padding(2, 0, 2, 12),
 			s.BorderWidth(0, 0, 0, baseCT.BorderWidth),
 			s.BorderColor(baseCT.HairlineSubtle),
 			s.Gap(4),
@@ -2045,9 +2049,9 @@ func renderReasoningBlock(
 				state.HoldPlace()
 				state.SetDisclosureOpenManual(openKey, !open.Peek())
 			}).Children(func() {
-				ui.Box().Style(s.NoShrink(true)).Children(func() {
-					ui.Dynamic(func() {
-						rct := resolveChatTokens(t, state.FontScale.Get())
+				ui.Dynamic(func() {
+					rct := resolveChatTokens(t, state.FontScale.Get())
+					renderStepIconSlot(rct, func() {
 						renderThinkingBrainIcon(thinkingBrainSize(rct), rct, isLive())
 					})
 				})
@@ -2073,7 +2077,10 @@ func renderReasoningBlock(
 				previewScroll := bindReasoningAutoScroll(state, openKey, open, isLive, isLivePeek, bodySig.Get)
 				ui.Box().TrackScroll(previewScroll).Style(
 					s.Width(s.Fill),
-					s.Padding(4, 0, 0, 22),
+					s.Dynamic(func() s.Attr {
+						rct := resolveChatTokens(t, state.FontScale.Get())
+						return s.Padding(4, 0, 0, stepRowTextIndent(rct))
+					}),
 					s.Dynamic(func() s.Attr {
 						if isLive() {
 							return s.MaxHeight(ReasoningLiveMaxHeightPX)
@@ -2106,13 +2113,13 @@ func renderReasoningBlock(
 			ui.Row().Style(
 				s.MinHeight(24),
 				s.Align(s.Center),
-				s.Gap(6),
+				s.Gap(stepRowIconGap),
 				s.Padding(2, 0),
 				s.TextColor(baseCT.MutedInk),
 			).Children(func() {
-				ui.Box().Style(s.NoShrink(true)).Children(func() {
-					ui.Dynamic(func() {
-						ct := resolveChatTokens(t, state.FontScale.Get())
+				ui.Dynamic(func() {
+					ct := resolveChatTokens(t, state.FontScale.Get())
+					renderStepIconSlot(ct, func() {
 						renderThinkingBrainIcon(thinkingBrainSize(ct), ct, isLive())
 					})
 				})
@@ -2947,9 +2954,9 @@ func renderSingleToolBlock(
 			}
 			ct := resolveChatTokens(t, state.FontScale.Get())
 			live := h.mutationLive
-			ui.Box().Style(s.TextColor(toolBlockIconColor(ct, h.status)), s.NoShrink(true)).Children(func() {
-				icons.Render(h.iconName, 14)
-			})
+			renderStepIconSlot(ct, func() {
+				icons.Render(h.iconName, stepRowIconSize(ct))
+			}, s.TextColor(toolBlockIconColor(ct, h.status)))
 			labelRow := ui.Row().Style(
 				s.Align(s.Center),
 				s.Gap(6),
@@ -3099,7 +3106,7 @@ func renderSingleToolBlock(
 				co.Trigger.Label(triggerLabel).Style(
 					s.MinHeight(24),
 					s.Align(s.Center),
-					s.Gap(6),
+					s.Gap(stepRowIconGap),
 					s.Radius(ChatRadiusSM),
 					s.Background(s.Transparent),
 					s.Cursor(s.CursorPointer),
@@ -3133,7 +3140,14 @@ func renderSingleToolBlock(
 				})
 			})
 			co.Panel(func(panel ui.Element) {
-				panelAttrs := []s.Attr{s.Width(s.Fill), s.Padding(4, 0, 4, 20), s.Gap(6)}
+				panelAttrs := []s.Attr{
+					s.Width(s.Fill),
+					s.Dynamic(func() s.Attr {
+						ct := resolveChatTokens(t, state.FontScale.Get())
+						return s.Padding(4, 0, 4, stepRowTextIndent(ct))
+					}),
+					s.Gap(6),
+				}
 				if skipInitialEnter {
 					skipInitialEnter = false
 				} else {
@@ -3149,7 +3163,7 @@ func renderSingleToolBlock(
 					s.MinWidth(0),
 					s.MinHeight(26),
 					s.Align(s.Center),
-					s.Gap(6),
+					s.Gap(stepRowIconGap),
 					s.Padding(2, 0),
 					s.Overflow(s.Clip),
 				).Children(func() {
@@ -3202,7 +3216,7 @@ func renderViewedImageThumb(ct chatTokens, state *SessionState, imgPath string) 
 		}()
 	}
 
-	ui.Row().Style(s.Padding(4, 0, 4, 20)).Children(func() {
+	ui.Row().Style(s.Padding(4, 0, 4, stepRowTextIndent(ct))).Children(func() {
 		thumb := ui.Column().Role(ui.RoleButton).Label("Preview "+title).Tooltip(imgPath).Focusable().Style(
 			s.Size(80),
 			s.Radius(ChatRadiusMD),

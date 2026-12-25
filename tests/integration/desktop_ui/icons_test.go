@@ -174,6 +174,22 @@ func TestAllRegisteredSVGsMatchLinearSpecAndRasterize(t *testing.T) {
 			if countNonZeroAlpha(img) == 0 {
 				t.Errorf("%s rasterized to an empty 16x16 bitmap", name)
 			}
+
+			hi := svg.Image(64, 64, color.NRGBA{R: 0xCC, G: 0xCC, B: 0xCC, A: 0xFF})
+			minX, minY, maxX, maxY := 64, 64, -1, -1
+			for y := 0; y < 64; y++ {
+				for x := 0; x < 64; x++ {
+					if hi.RGBAAt(x, y).A > 16 {
+						minX, maxX = min(minX, x), max(maxX, x)
+						minY, maxY = min(minY, y), max(maxY, y)
+					}
+				}
+			}
+			cx := float64(minX+maxX+1) * 16.0 / 128.0
+			cy := float64(minY+maxY+1) * 16.0 / 128.0
+			if cx < 7.0 || cx > 9.0 || cy < 7.0 || cy > 9.0 {
+				t.Errorf("%s optical center = (%.2f, %.2f), want within [7.0, 9.0]", name, cx, cy)
+			}
 		})
 	}
 }

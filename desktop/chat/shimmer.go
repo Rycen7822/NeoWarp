@@ -480,15 +480,41 @@ type thinkingBrainAnimState struct {
 	coreR, coreAlpha float32
 }
 
-func thinkingBrainSize(ct chatTokens) float32 {
-	sz := ct.BodySize + 2
-	if sz < 16 {
-		return 16
+const stepRowIconGap = float32(5)
+
+func stepRowIconSize(ct chatTokens) float32 {
+	sz := ct.BodySize
+	if sz < 12 {
+		return 12
 	}
-	if sz > 20 {
-		return 20
+	if sz > 18 {
+		return 18
 	}
 	return sz
+}
+
+func stepRowIconSlotSize(ct chatTokens) float32 {
+	return stepRowIconSize(ct) + 2
+}
+
+func stepRowTextIndent(ct chatTokens) float32 {
+	return stepRowIconSlotSize(ct) + stepRowIconGap
+}
+
+func renderStepIconSlot(ct chatTokens, content func(), extra ...s.Attr) {
+	attrs := make([]s.Attr, 0, 4+len(extra))
+	attrs = append(attrs,
+		s.Size(stepRowIconSlotSize(ct)),
+		s.Align(s.Center),
+		s.Justify(s.Center),
+		s.NoShrink(true),
+	)
+	attrs = append(attrs, extra...)
+	ui.Box().Style(attrs...).Children(content)
+}
+
+func thinkingBrainSize(ct chatTokens) float32 {
+	return stepRowIconSize(ct) + 1
 }
 
 func evalLinearKeyframes(phase float64, times, values []float64) float32 {

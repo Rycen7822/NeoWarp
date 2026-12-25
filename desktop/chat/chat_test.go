@@ -1954,6 +1954,57 @@ func TestThinkingBrainIconKeyframesAndLiveStaticRendering(t *testing.T) {
 	if diffCount(staticA, staticB) != 0 {
 		t.Fatal("expected settled thinking brain icon pixels to remain static")
 	}
+
+	for _, scale := range []int{MinFontScale, DefaultFontScale, MaxFontScale} {
+		sct := resolveChatTokens(toks, scale)
+		slot := stepRowIconSlotSize(sct)
+		if stepRowIconSize(sct) > slot || thinkingBrainSize(sct) > slot ||
+			activityMatrixSize(sct) > slot || compactingLoaderSize(sct) > slot {
+			t.Fatalf("scale=%d icon sizes exceed shared slot %v (std=%v brain=%v matrix=%v compact=%v)",
+				scale, slot, stepRowIconSize(sct), thinkingBrainSize(sct),
+				activityMatrixSize(sct), compactingLoaderSize(sct))
+		}
+	}
+
+	st := NewSessionState("align-test", "Align")
+	row := NewMessageRow("m1", "t1", RoleAssistant, "", true)
+	row.Tools.Set([]ToolBlock{
+		{ID: "b1", Kind: "tool", Name: "read_file", Summary: "a.go", Path: "a.go", Output: "ok", Status: ToolStatusDone},
+		{ID: "b2", Kind: "tool", Name: "run_command", Summary: "echo hi", Command: "echo hi", Output: "hi", Status: ToolStatusDone},
+		{ID: "b3", Kind: "thinking", Name: "thinking", Output: "reason", DurationMs: 4000, Status: ToolStatusDone},
+	})
+	row.Text.Set("done")
+	st.Rows.Set([]*MessageRow{row})
+	st.SettledTurns.Add("t1")
+	st.ExpandedToolRuns.Add("m1:seg:0")
+
+	alignTT := ui.NewTester(func() {
+		ChatView(ChatViewProps{Tokens: toks, State: st})
+	}, 640, 420)
+	defer alignTT.Close()
+	alignTT.Frame()
+	if !alignTT.HasText("Thought") {
+		if err := alignTT.Click("Tool run 1 thought \u00b7 Read 1 file \u00b7 Ran 1 command"); err != nil {
+			t.Fatalf("expand step group: %v (texts=%v)", err, alignTT.Texts())
+		}
+		alignTT.Frame()
+		alignTT.Advance(400 * time.Millisecond)
+		alignTT.Frame()
+	}
+	readRect, okR := alignTT.Find("Read")
+	ranRect, okC := alignTT.Find("Ran")
+	thoughtTrig, okT := alignTT.Find("Thought")
+	if !okR || !okC || !okT {
+		t.Fatalf("expected Read/Ran/Thought step rows, got ok=(%v,%v,%v) texts=%v", okR, okC, okT, alignTT.Texts())
+	}
+	if readRect.X != ranRect.X {
+		t.Fatalf("Read X=%v != Ran X=%v", readRect.X, ranRect.X)
+	}
+	wantThoughtTextX := thoughtTrig.X + stepRowTextIndent(ct)
+	if readRect.X != wantThoughtTextX {
+		t.Fatalf("Read X=%v != Thought text X=%v (trigger.X=%v indent=%v)",
+			readRect.X, wantThoughtTextX, thoughtTrig.X, stepRowTextIndent(ct))
+	}
 }
 
 func TestSessionHandoffSnapshotRoundTripAndNoSecretLeak(t *testing.T) {
