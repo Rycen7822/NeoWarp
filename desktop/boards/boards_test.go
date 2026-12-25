@@ -315,16 +315,6 @@ func TestBoardDockPinnedModesPauseCollapseActionsAndResize(t *testing.T) {
 				OnResizeEnd: func(w float32) {
 					resizedWidths = append(resizedWidths, w)
 				},
-				OnToggleCollapse: func(boardID string, collapsed bool) {
-					cur := slices.Clone(boardsSig.Peek())
-					for i := range cur {
-						if cur[i].ID == boardID {
-							cur[i].Collapsed = collapsed
-							cur[i].Revision++
-						}
-					}
-					boardsSig.Set(cur)
-				},
 				OnEditInCanvas: func(board bothome.BoardRecord) {
 					editCanvasBoard = board
 				},
@@ -359,10 +349,21 @@ func TestBoardDockPinnedModesPauseCollapseActionsAndResize(t *testing.T) {
 	}, 1024, 760)
 	defer tt.Close()
 
+	tt.Frame()
+	if !tt.HasText("Train Board") || !tt.HasText("Metrics Board") {
+		t.Fatalf("expected Gallery to list both showcase cards, texts=%v", tt.Texts())
+	}
+	if tt.HasText("TrainTick:") || tt.HasText("SvcHits:") || tt.Timers() != 0 {
+		t.Fatalf("Gallery view must not mount full OpenUI pages or start polling timers=%d, texts=%v", tt.Timers(), tt.Texts())
+	}
+
+	if err := tt.Click("Train Board"); err != nil {
+		t.Fatalf("open Train Board from gallery: %v", err)
+	}
 	waitForBoardCond(t, 2*time.Second, tt.Frame, func() bool {
-		return trainCalls.Load() >= 1 && svcCalls.Load() >= 1 &&
-			tt.HasText("TrainTick:1 Env:staging") && tt.HasText("SvcHits:10") && tt.Timers() == 2
-	}, "both stacked live boards polling")
+		return trainCalls.Load() >= 1 &&
+			tt.HasText("TrainTick:1 Env:staging") && !tt.HasText("SvcHits:") && tt.Timers() == 1
+	}, "opened Train Board detail polling")
 
 	if err := tt.Click("Prod"); err != nil {
 		t.Fatalf("click Prod segment: %v", err)
@@ -411,67 +412,44 @@ func TestBoardDockPinnedModesPauseCollapseActionsAndResize(t *testing.T) {
 	reordered[0], reordered[1] = reordered[1], reordered[0]
 	boardsSig.Set(reordered)
 	tt.Frame()
-	if !tt.HasText("PatchedOk") || !tt.HasText("TrainTick:1 Env:prod") || !tt.HasText("SvcHits:10") || tt.Timers() != 2 {
-		t.Fatalf("expected board reorder to preserve live runtimes and timers=%d, texts=%v", tt.Timers(), tt.Texts())
+	if !tt.HasText("PatchedOk") || !tt.HasText("TrainTick:1 Env:prod") || tt.Timers() != 1 {
+		t.Fatalf("expected board reorder to preserve detail runtime and timers=%d, texts=%v", tt.Timers(), tt.Texts())
 	}
 	restored := slices.Clone(boardsSig.Peek())
 	restored[0], restored[1] = restored[1], restored[0]
 	boardsSig.Set(restored)
 	tt.Frame()
 
-	if err := tt.Click("Collapse"); err != nil {
-		t.Fatalf("click Collapse on first board: %v", err)
+	if err := tt.Click("Back to gallery"); err != nil {
+		t.Fatalf("click Back to gallery: %v", err)
 	}
 	tt.MoveTo(ui.Point{X: 2, Y: 2})
 	tt.Frame()
-	if tt.HasText("TrainTick:1 Env:prod") {
-		t.Fatalf("collapsed board body should be hidden, texts=%v", tt.Texts())
+	if tt.HasText("TrainTick:1 Env:prod") || !tt.HasText("Train Board v2") || !tt.HasText("Metrics Board") {
+		t.Fatalf("returning to gallery should hide detail body and show showcase cards, texts=%v", tt.Texts())
 	}
-	if tt.Timers() != 1 {
+	if tt.Timers() != 0 {
 		next, ok := tt.NextTimer()
-		t.Fatalf("expected only 1 active timer after collapsing b-train, got %d (next=%v ok=%v)", tt.Timers(), next, ok)
+		t.Fatalf("expected 0 active timers in gallery, got %d (next=%v ok=%v)", tt.Timers(), next, ok)
 	}
-	trainBeforePause := trainCalls.Load()
+	trainBeforeGallery := trainCalls.Load()
 	tt.Advance(6 * time.Second)
 	tt.Frame()
-	if trainCalls.Load() != trainBeforePause {
-		t.Fatalf("collapsed board must not poll: before=%d after=%d", trainBeforePause, trainCalls.Load())
-	}
-
-	if err := tt.Click("Expand"); err != nil {
-		t.Fatalf("click Expand on first board: %v", err)
-	}
-	tt.MoveTo(ui.Point{X: 2, Y: 2})
-	waitForBoardCond(t, 2*time.Second, tt.Frame, func() bool {
-		return tt.HasText("Train Board v2") && tt.Timers() == 2
-	}, fmt.Sprintf("expanded board resumes timer (timers=%d texts=%v)", tt.Timers(), tt.Texts()))
-
-	if err := tt.Click("Focused"); err != nil {
-		t.Fatalf("switch to Focused view mode: %v", err)
-	}
-	tt.MoveTo(ui.Point{X: 2, Y: 2})
-	tt.Frame()
-	if tt.Timers() != 1 || tt.HasText("SvcHits:") {
-		t.Fatalf("expected Focused mode to unmount unfocused board (timers=%d), texts=%v", tt.Timers(), tt.Texts())
-	}
-	svcBeforeUnfocused := svcCalls.Load()
-	tt.Advance(6 * time.Second)
-	tt.Frame()
-	if svcCalls.Load() != svcBeforeUnfocused {
-		t.Fatalf("unfocused board in Focused mode must not poll: before=%d after=%d", svcBeforeUnfocused, svcCalls.Load())
+	if trainCalls.Load() != trainBeforeGallery {
+		t.Fatalf("board must not poll while in gallery: before=%d after=%d", trainBeforeGallery, trainCalls.Load())
 	}
 
 	if err := tt.Click("Metrics Board"); err != nil {
-		t.Fatalf("select Metrics Board tab in Focused mode: %v", err)
+		t.Fatalf("open Metrics Board from gallery: %v", err)
 	}
 	waitForBoardCond(t, 2*time.Second, tt.Frame, func() bool {
-		return tt.HasText("SvcHits:") && tt.Timers() == 1
-	}, "focused Metrics Board active")
-	trainWhileUnfocused := trainCalls.Load()
+		return svcCalls.Load() >= 1 && tt.HasText("SvcHits:10") && !tt.HasText("PatchedOk") && tt.Timers() == 1
+	}, "opened Metrics Board detail active")
+	trainWhileOtherOpen := trainCalls.Load()
 	tt.Advance(4 * time.Second)
 	tt.Frame()
-	if trainCalls.Load() != trainWhileUnfocused {
-		t.Fatalf("unfocused Train Board must not poll: before=%d after=%d", trainWhileUnfocused, trainCalls.Load())
+	if trainCalls.Load() != trainWhileOtherOpen {
+		t.Fatalf("non-active Train Board must not poll: before=%d after=%d", trainWhileOtherOpen, trainCalls.Load())
 	}
 
 	windowPausedSig.Set(true)
@@ -746,29 +724,51 @@ func TestBoardFeedStatusAndVisibilityLease(t *testing.T) {
 	defer tt.Close()
 	tt.Frame()
 
-	if !slices.Equal(visEvents, []bool{true}) {
-		t.Fatalf("expected initial visible mount to acquire feed lease [true], got %v", visEvents)
+	if len(visEvents) != 0 {
+		t.Fatalf("expected Gallery view not to acquire feed leases initially, got %v", visEvents)
 	}
 	if !tt.HasText("运行中") {
-		t.Fatalf("expected running feed pill in zh-CN, texts=%v", tt.Texts())
+		t.Fatalf("expected running feed pill on gallery card in zh-CN, texts=%v", tt.Texts())
+	}
+	if err := tt.Click("Live Feed Card"); err != nil {
+		t.Fatalf("open Live Feed Card from gallery: %v", err)
+	}
+	tt.Frame()
+	if !slices.Equal(visEvents, []bool{true}) {
+		t.Fatalf("expected opening detail view to acquire feed lease [true], got %v", visEvents)
 	}
 	if err := tt.Click("停止数据源"); err != nil {
-		t.Fatalf("click stop feed button: %v", err)
+		t.Fatalf("click stop feed button in detail toolbar: %v", err)
 	}
 	tt.Frame()
 	if len(toggleEvents) != 1 || toggleEvents[0] != false {
 		t.Fatalf("toggleEvents = %v, want [false]", toggleEvents)
 	}
 
-	openSig.Set(false)
+	if err := tt.Click("返回展板"); err != nil {
+		t.Fatalf("click back to gallery in zh-CN: %v", err)
+	}
 	tt.Frame()
 	if !slices.Equal(visEvents, []bool{true, false}) {
-		t.Fatalf("expected visibility [true false] when dock closed, got %v", visEvents)
+		t.Fatalf("expected returning to gallery to release lease [true false], got %v", visEvents)
+	}
+	if err := tt.Click("Live Feed Card"); err != nil {
+		t.Fatalf("reopen Live Feed Card: %v", err)
+	}
+	tt.Frame()
+	if !slices.Equal(visEvents, []bool{true, false, true}) {
+		t.Fatalf("expected reopening card to acquire lease [true false true], got %v", visEvents)
+	}
+
+	openSig.Set(false)
+	tt.Frame()
+	if !slices.Equal(visEvents, []bool{true, false, true, false}) {
+		t.Fatalf("expected visibility [true false true false] when dock closed, got %v", visEvents)
 	}
 	openSig.Set(true)
 	tt.Frame()
-	if !slices.Equal(visEvents, []bool{true, false, true}) {
-		t.Fatalf("expected visibility [true false true] when dock reopened, got %v", visEvents)
+	if !slices.Equal(visEvents, []bool{true, false, true, false, true}) {
+		t.Fatalf("expected visibility [true false true false true] when dock reopened, got %v", visEvents)
 	}
 	assertBoardsReactiveClean(t, tt)
 }
@@ -785,10 +785,9 @@ func TestDockStateHoistedSnapshotAndLeaseReacquire(t *testing.T) {
 			Feeds:        []bothome.FeedSpec{{ID: "feed-1"}},
 		},
 		{
-			ID:           "b-collapsed",
-			Title:        "Collapsed Board",
+			ID:           "b-other",
+			Title:        "Other Board",
 			Revision:     1,
-			Collapsed:    true,
 			OpenUISource: `$filter = "none"` + "\n" + `root = Stack([TextContent($filter)])`,
 			Feeds:        []bothome.FeedSpec{{ID: "feed-2"}},
 		},
@@ -814,8 +813,13 @@ func TestDockStateHoistedSnapshotAndLeaseReacquire(t *testing.T) {
 	defer tt1.Close()
 	tt1.Frame()
 
-	ds1.viewMode.Set(boardViewFocused)
-	ds1.activeBoardID.Set("b-live")
+	acquired = nil
+	ds1.ReacquireVisibleFeedLeases()
+	if len(acquired) != 0 {
+		t.Fatalf("Gallery mode should not reacquire leases, got %v", acquired)
+	}
+
+	ds1.OpenBoard("b-live")
 	tt1.Frame()
 	if entry := ds1.runtimes["b-live"]; entry == nil || entry.rt == nil {
 		t.Fatal("expected hoisted runtime for b-live")
@@ -863,8 +867,8 @@ func TestDockStateHoistedSnapshotAndLeaseReacquire(t *testing.T) {
 	defer tt2.Close()
 	tt2.Frame()
 
-	if ds2.viewMode.Peek() != boardViewFocused || ds2.activeBoardID.Peek() != "b-live" {
-		t.Fatalf("restored dock view state = (%q, %q), want (focused, b-live)", ds2.viewMode.Peek(), ds2.activeBoardID.Peek())
+	if ds2.viewMode.Peek() != boardViewDetail || ds2.activeBoardID.Peek() != "b-live" {
+		t.Fatalf("restored dock view state = (%q, %q), want (detail, b-live)", ds2.viewMode.Peek(), ds2.activeBoardID.Peek())
 	}
 	if !tt2.HasText("errors-only") {
 		t.Fatalf("restored board runtime $filter not rendered, texts=%v", tt2.Texts())
@@ -888,6 +892,7 @@ func TestBoardCardRemountMountBeforeCleanupPreservesFeedLease(t *testing.T) {
 		},
 	}, nil)
 	ds := NewDockState()
+	ds.OpenBoard("board-remount-1")
 	var visEvents []bool
 
 	tt := ui.NewTester(func() {

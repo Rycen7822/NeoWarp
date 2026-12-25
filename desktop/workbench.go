@@ -2131,9 +2131,6 @@ func (sh *Shell) renderEmbeddedBoardPane(tokens kit.Tokens) {
 		LivePolicy:   sh.liveUIPolicySignal(),
 		WindowPaused: sh.isWindowPaused(),
 		PostUI:       sh.postUI,
-		OnToggleCollapse: func(boardID string, collapsed bool) {
-			sh.toggleBoardCollapsedAsync(boardID, collapsed)
-		},
 		OnBoardVisibleChange: func(board bothome.BoardRecord, visible bool) {
 			sh.syncBoardFeedLeasesAsync(board, visible)
 		},
@@ -2662,42 +2659,6 @@ func (sh *Shell) pruneCanvasBoardLinksUI(liveBoards []bothome.BoardRecord) {
 			}
 		}
 	})
-}
-
-func (sh *Shell) toggleBoardCollapsedAsync(boardID string, collapsed bool) {
-	cleanID := strings.TrimSpace(boardID)
-	if sh == nil || cleanID == "" || sh.boardsSig == nil {
-		return
-	}
-	cur := sh.boardsSig.Peek()
-	next := slices.Clone(cur)
-	for i := range next {
-		if next[i].ID == cleanID {
-			next[i].Collapsed = collapsed
-		}
-	}
-	sh.boardsSyncSeq.Add(1)
-	sh.boardsSig.Set(next)
-	if !sh.hasSurfaceDaemon() {
-		return
-	}
-	deactGen := sh.surfaceDeactGen.Load()
-	go func() {
-		ctx, cancel := sh.surfaceRPCCtx(10 * time.Second)
-		defer cancel()
-		c := collapsed
-		updated, err := sh.wb.ade.UpdateBoardMeta(ctx, BoardUpdateMetaRequest{ID: cleanID, Collapsed: &c})
-		if sh.surfaceDeactGen.Load() != deactGen {
-			return
-		}
-		if err != nil {
-			sh.refreshBoardsForGenAsync(deactGen)
-			return
-		}
-		sh.postSurfaceUIForGen(deactGen, func() {
-			sh.upsertBoardRecordUI(updated)
-		})
-	}()
 }
 
 func (sh *Shell) editBoardStateAsync(boardID, fieldKey string, value any, expectedRev int64) {

@@ -6,9 +6,8 @@ type DockFeedVisAct =
   | { op: "set_pane"; pane: "board" | "diff" }
   | { op: "remount" }
   | { op: "set_window_paused"; paused: boolean }
-  | { op: "set_view_mode"; mode: "stacked" | "focused" }
+  | { op: "set_view_mode"; mode: "gallery" | "detail" }
   | { op: "select_active_board"; boardId: "b1" | "b2" | "b3" }
-  | { op: "toggle_collapse"; boardId: "b1" | "b2" | "b3"; collapsed: boolean }
   | { op: "pin_board"; boardId: "b1" | "b2" | "b3"; withFeed: boolean }
   | { op: "unpin_board"; boardId: "b1" | "b2" | "b3" }
   | { op: "attach_feed"; boardId: "b1" | "b2" | "b3" }
@@ -58,13 +57,14 @@ export const dockFeedVisibilityTest = test<
   id: "dock-feed-visibility-refcount",
   description:
     "Verify DockState visibleTokens refcounting across ui.Dynamic remounts, pane switches, " +
-    "unpin, feed attach, collapse, focused mode, and ReacquireVisibleFeedLeases",
+    "unpin, feed attach, gallery/detail navigation, and ReacquireVisibleFeedLeases",
   maxSteps: 14,
   concurrency: 3,
   cover: {
     "pane:board": 50,
     "pane:diff": 20,
-    "mode:focused": 20,
+    "mode:detail": 20,
+    "mode:gallery": 20,
   },
   hosts: { dock: dockFeedVisHost },
   state: () => ({}),
@@ -81,12 +81,12 @@ export const dockFeedVisibilityTest = test<
       choice<DockFeedVisAct>(
         {
           op: "set_view_mode",
-          mode: s.viewMode === "focused" ? "stacked" : "focused",
+          mode: s.viewMode === "detail" ? "gallery" : "detail",
         },
-        3,
+        4,
       ),
-      choice<DockFeedVisAct>({ op: "select_active_board", boardId: "b1" }, 2),
-      choice<DockFeedVisAct>({ op: "select_active_board", boardId: "b2" }, 2),
+      choice<DockFeedVisAct>({ op: "select_active_board", boardId: "b1" }, 3),
+      choice<DockFeedVisAct>({ op: "select_active_board", boardId: "b2" }, 3),
       choice<DockFeedVisAct>({ op: "reacquire_visible_leases" }, 4),
       choice<DockFeedVisAct>({ op: "snapshot_roundtrip" }, 1),
     ];
@@ -94,12 +94,6 @@ export const dockFeedVisibilityTest = test<
     for (const id of ["b1", "b2", "b3"] as const) {
       const b = byId.get(id);
       if (b) {
-        out.push(
-          choice<DockFeedVisAct>(
-            { op: "toggle_collapse", boardId: id, collapsed: !b.collapsed },
-            3,
-          ),
-        );
         out.push(choice<DockFeedVisAct>({ op: "unpin_board", boardId: id }, 3));
         if (!b.hasFeed) {
           out.push(choice<DockFeedVisAct>({ op: "attach_feed", boardId: id }, 4));
@@ -133,7 +127,8 @@ export const dockFeedVisibilityTest = test<
   check(w) {
     const s = w.snapshots.dock;
     w.collect(`pane:${s.pane}`);
-    if (s.viewMode === "focused") w.collect("mode:focused");
+    if (s.viewMode === "detail") w.collect("mode:detail");
+    if (s.viewMode === "gallery") w.collect("mode:gallery");
     assert(
       s.ownedWrites === 0 &&
         s.untracked === 0 &&

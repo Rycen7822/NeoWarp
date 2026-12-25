@@ -1168,8 +1168,19 @@ func (t *liveShellTarget) opBoardSyncPinCollapseEdit(ctx context.Context) liveSh
 		t.shell.SetRightBoardOpen(true)
 		t.tester.Frame()
 	})
+	if !t.waitUI(2*time.Second, func() bool { return t.tester.HasText("Live GPU Board") }) {
+		return liveShellReply{OK: false, Error: "Right Board Gallery did not render Live GPU Board"}
+	}
+	var clickErr error
+	t.withUI(func() {
+		clickErr = t.tester.Click("Live GPU Board")
+		t.tester.Frame()
+	})
+	if clickErr != nil {
+		return liveShellReply{OK: false, Error: "click Live GPU Board card: " + clickErr.Error()}
+	}
 	if !t.waitUI(2*time.Second, func() bool { return t.tester.HasText("BOARD-PATCHED-V2") }) {
-		return liveShellReply{OK: false, Error: "Right Board Dock did not render BOARD-PATCHED-V2"}
+		return liveShellReply{OK: false, Error: "Right Board Detail did not render BOARD-PATCHED-V2"}
 	}
 
 	livePolled := !loopbackOn
@@ -1179,21 +1190,18 @@ func (t *liveShellTarget) opBoardSyncPinCollapseEdit(ctx context.Context) liveSh
 		})
 	}
 
-	collapseLabel := t.shell.T(i18n.KeyBoardCollapse)
-	expandLabel := t.shell.T(i18n.KeyBoardExpand)
-	var clickErr error
+	backLabel := t.shell.T(i18n.KeyBoardBackToGallery)
 	t.withUI(func() {
-		clickErr = t.tester.Click(collapseLabel)
+		clickErr = t.tester.Click(backLabel)
 		t.tester.Frame()
 	})
 	if clickErr != nil {
-		return liveShellReply{OK: false, Error: "click Collapse: " + clickErr.Error()}
+		return liveShellReply{OK: false, Error: "click Back to gallery: " + clickErr.Error()}
 	}
 	if !t.waitUI(2*time.Second, func() bool {
-		_, ok := t.tester.Find(expandLabel)
-		return ok && !t.tester.HasText("BOARD-PATCHED-V2")
+		return t.tester.HasText("Live GPU Board") && !t.tester.HasText("BOARD-PATCHED-V2")
 	}) {
-		return liveShellReply{OK: false, Error: "board card did not collapse"}
+		return liveShellReply{OK: false, Error: "board did not return to gallery"}
 	}
 	time.Sleep(25 * time.Millisecond)
 	t.withUI(func() { t.tester.Frame() })
@@ -1208,14 +1216,14 @@ func (t *liveShellTarget) opBoardSyncPinCollapseEdit(ctx context.Context) liveSh
 	collapsedPolls := t.httpPolls.Load() - pollsCollapsedStart
 
 	t.withUI(func() {
-		clickErr = t.tester.Click(expandLabel)
+		clickErr = t.tester.Click("Live GPU Board")
 		t.tester.Frame()
 	})
 	if clickErr != nil {
-		return liveShellReply{OK: false, Error: "click Expand: " + clickErr.Error()}
+		return liveShellReply{OK: false, Error: "reopen Live GPU Board card: " + clickErr.Error()}
 	}
 	if !t.waitUI(2*time.Second, func() bool { return t.tester.HasText("BOARD-PATCHED-V2") }) {
-		return liveShellReply{OK: false, Error: "board card did not expand"}
+		return liveShellReply{OK: false, Error: "board detail did not reopen"}
 	}
 
 	t.withUI(func() {

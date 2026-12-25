@@ -26,8 +26,8 @@ const (
 	// MaxBoardDockWidthPX is the maximum resizable width for the right Board dock.
 	MaxBoardDockWidthPX float32 = 680
 
-	boardViewStacked = "stacked"
-	boardViewFocused = "focused"
+	boardViewGallery = "gallery"
+	boardViewDetail  = "detail"
 )
 
 var boardOpenUILib = sync.OnceValue(openui.DefaultNeoWarpLibrary)
@@ -61,7 +61,6 @@ type BoardDockProps struct {
 	PostUI               func(func())
 	OnClose              func()
 	OnResizeEnd          func(width float32)
-	OnToggleCollapse     func(boardID string, collapsed bool)
 	OnBoardVisibleChange func(board bothome.BoardRecord, visible bool)
 	OnFeedToggle         func(board bothome.BoardRecord, start bool)
 	OnEditInCanvas       func(board bothome.BoardRecord)
@@ -82,19 +81,18 @@ type boardRuntimeEntry struct {
 }
 
 type boardBodyKey struct {
-	missing   bool
-	collapsed bool
-	source    string
+	missing bool
+	source  string
 }
 
-type boardHeaderView struct {
-	missing   bool
-	id        string
-	title     string
-	subtitle  string
-	collapsed bool
-	hasFeeds  bool
-	feedState string
+type boardCardView struct {
+	missing     bool
+	id          string
+	title       string
+	subtitle    string
+	feedSummary string
+	hasFeeds    bool
+	feedState   string
 }
 
 // DockSnapshot captures JSON-serializable Board dock UI and OpenUI runtime state.
@@ -110,6 +108,7 @@ type DockState struct {
 	mu             sync.Mutex
 	viewMode       *ui.Signal[string]
 	activeBoardID  *ui.Signal[string]
+	galleryScroll  *ui.ScrollState
 	scroll         *ui.ScrollState
 	runtimes       map[string]*boardRuntimeEntry
 	pendingSnaps   map[string]openui.RuntimeSnapshot
@@ -127,8 +126,9 @@ type DockState struct {
 // NewDockState creates an initialized DockState suitable for hoisting in Shell.
 func NewDockState() *DockState {
 	return &DockState{
-		viewMode:      ui.NewSignal(boardViewStacked),
+		viewMode:      ui.NewSignal(boardViewGallery),
 		activeBoardID: ui.NewSignal(""),
+		galleryScroll: ui.NewScrollState(),
 		scroll:        ui.NewScrollState(),
 		runtimes:      make(map[string]*boardRuntimeEntry),
 		pendingSnaps:  make(map[string]openui.RuntimeSnapshot),
@@ -136,22 +136,72 @@ func NewDockState() *DockState {
 	}
 }
 
+// OpenBoard switches the Board dock to the full-bleed detail view for boardID.
+func (d *DockState) OpenBoard(boardID string) {
+	if d == nil {
+		return
+	}
+	clean := strings.TrimSpace(boardID)
+	if clean == "" {
+		d.BackToGallery()
+		return
+	}
+	if d.activeBoardID != nil {
+		d.activeBoardID.Set(clean)
+	}
+	if d.viewMode != nil {
+		d.viewMode.Set(boardViewDetail)
+	}
+	if d.scroll != nil {
+		d.scroll.ScrollTo(0, 0)
+	}
+}
+
+// BackToGallery returns the Board dock from full-bleed detail view to the gallery.
+func (d *DockState) BackToGallery() {
+	if d == nil {
+		return
+	}
+	if d.viewMode != nil {
+		d.viewMode.Set(boardViewGallery)
+	}
+	if d.activeBoardID != nil {
+		d.activeBoardID.Set("")
+	}
+}
+
+// ActiveBoardID returns the currently opened detail board ID, or empty when in gallery view.
+func (d *DockState) ActiveBoardID() string {
+	if d == nil || d.viewMode == nil || d.activeBoardID == nil {
+		return ""
+	}
+	if d.viewMode.Peek() != boardViewDetail {
+		return ""
+	}
+	return strings.TrimSpace(d.activeBoardID.Peek())
+}
+
 // ExportSnapshot exports dock view mode, active board, scroll position, and per-board OpenUI runtime state.
 func (d *DockState) ExportSnapshot() DockSnapshot {
 	if d == nil {
 		return DockSnapshot{}
 	}
-	snap := DockSnapshot{ViewMode: boardViewStacked}
-	if d.viewMode != nil {
-		if m := d.viewMode.Peek(); m == boardViewFocused || m == boardViewStacked {
-			snap.ViewMode = m
-		}
+	snap := DockSnapshot{ViewMode: boardViewGallery}
+	if d.viewMode != nil && d.viewMode.Peek() == boardViewDetail {
+		snap.ViewMode = boardViewDetail
 	}
-	if d.activeBoardID != nil {
-		snap.ActiveBoardID = d.activeBoardID.Peek()
+	if d.activeBoardID != nil && snap.ViewMode == boardViewDetail {
+		snap.ActiveBoardID = strings.TrimSpace(d.activeBoardID.Peek())
 	}
-	if d.scroll != nil {
-		snap.ScrollY = ui.Untrack(func() float32 { return d.scroll.Y() })
+	if snap.ViewMode == boardViewDetail && snap.ActiveBoardID == "" {
+		snap.ViewMode = boardViewGallery
+	}
+	activeScroll := d.galleryScroll
+	if snap.ViewMode == boardViewDetail {
+		activeScroll = d.scroll
+	}
+	if activeScroll != nil {
+		snap.ScrollY = ui.Untrack(func() float32 { return activeScroll.Y() })
 	}
 	d.mu.Lock()
 	var states map[string]openui.RuntimeSnapshot
@@ -178,18 +228,25 @@ func (d *DockState) ImportSnapshot(snap DockSnapshot) {
 	if d == nil {
 		return
 	}
-	mode := boardViewStacked
-	if snap.ViewMode == boardViewFocused {
-		mode = boardViewFocused
+	activeID := strings.TrimSpace(snap.ActiveBoardID)
+	mode := boardViewGallery
+	if (snap.ViewMode == boardViewDetail || snap.ViewMode == "focused") && activeID != "" {
+		mode = boardViewDetail
+	} else {
+		activeID = ""
+	}
+	if d.activeBoardID != nil {
+		d.activeBoardID.Set(activeID)
 	}
 	if d.viewMode != nil {
 		d.viewMode.Set(mode)
 	}
-	if d.activeBoardID != nil {
-		d.activeBoardID.Set(snap.ActiveBoardID)
-	}
-	if d.scroll != nil && snap.ScrollY > 0 {
-		d.scroll.ScrollTo(0, snap.ScrollY)
+	if snap.ScrollY > 0 {
+		if mode == boardViewDetail && d.scroll != nil {
+			d.scroll.ScrollTo(0, snap.ScrollY)
+		} else if mode == boardViewGallery && d.galleryScroll != nil {
+			d.galleryScroll.ScrollTo(0, snap.ScrollY)
+		}
 	}
 	if len(snap.BoardStates) == 0 {
 		return
@@ -229,7 +286,7 @@ func (d *DockState) ImportSnapshot(snap DockSnapshot) {
 	}
 }
 
-// ReacquireVisibleFeedLeases re-notifies visible non-collapsed boards with feeds to acquire daemon leases.
+// ReacquireVisibleFeedLeases re-notifies the currently opened full-bleed board with feeds to acquire daemon leases.
 func (d *DockState) ReacquireVisibleFeedLeases() {
 	if d == nil {
 		return
@@ -250,33 +307,16 @@ func (d *DockState) ReacquireVisibleFeedLeases() {
 	if windowPaused != nil && ui.Untrack(func() bool { return windowPaused.Get() }) {
 		return
 	}
-	boards := boardsSig.Peek()
-	if len(boards) == 0 {
+	activeID := d.ActiveBoardID()
+	if activeID == "" {
 		return
 	}
-	mode := boardViewStacked
-	if d.viewMode != nil {
-		mode = d.viewMode.Peek()
-	}
-	activeID := ""
-	if d.activeBoardID != nil {
-		activeID = d.activeBoardID.Peek()
-	}
-	if mode == boardViewFocused && len(boards) > 1 {
-		targetID := effectiveActiveBoardID(boards, activeID)
-		for _, rec := range boards {
-			if rec.ID == targetID {
-				if !rec.Collapsed && len(rec.Feeds) > 0 {
-					onVisible(rec, true)
-				}
-				return
+	for _, rec := range boardsSig.Peek() {
+		if rec.ID == activeID {
+			if len(rec.Feeds) > 0 {
+				onVisible(rec, true)
 			}
-		}
-		return
-	}
-	for _, rec := range boards {
-		if !rec.Collapsed && len(rec.Feeds) > 0 {
-			onVisible(rec, true)
+			return
 		}
 	}
 }
@@ -482,13 +522,10 @@ func renderBoardDockInner(props BoardDockProps, embedded bool) ui.Element {
 		dockState.releaseMount(mountID, !hoisted)
 	})
 
-	visibleIDs := ui.NewMemoFunc(func() []string {
+	galleryIDs := ui.NewMemoFunc(func() []string {
 		boards := boardsSig.Get()
 		if len(boards) == 0 {
 			return nil
-		}
-		if viewModeSig.Get() == boardViewFocused && len(boards) > 1 {
-			return []string{effectiveActiveBoardID(boards, activeBoardIDSig.Get())}
 		}
 		ids := make([]string, len(boards))
 		for i, b := range boards {
@@ -496,6 +533,26 @@ func renderBoardDockInner(props BoardDockProps, embedded bool) ui.Element {
 		}
 		return ids
 	}, slices.Equal)
+
+	detailIDs := ui.NewMemoFunc(func() []string {
+		if viewModeSig.Get() != boardViewDetail {
+			return nil
+		}
+		target := strings.TrimSpace(activeBoardIDSig.Get())
+		if target == "" {
+			return nil
+		}
+		for _, b := range boardsSig.Get() {
+			if b.ID == target {
+				return []string{target}
+			}
+		}
+		return nil
+	}, slices.Equal)
+
+	inDetail := ui.NewMemo(func() bool {
+		return len(detailIDs.Get()) > 0
+	})
 
 	openPicker := func() {
 		pickerOpenSig.Set(true)
@@ -525,43 +582,46 @@ func renderBoardDockInner(props BoardDockProps, embedded bool) ui.Element {
 			s.MinHeight(0),
 			s.Overflow(s.Clip),
 		).Children(func() {
-			if embedded {
-				renderBoardEmbeddedToolbar(t, sep, boardsSig, viewModeSig, openPicker)
-			} else {
-				renderBoardDockHeader(t, sep, boardsSig, viewModeSig, openPicker, closeDock)
-			}
-
-			ui.Column().Label("Board dock body").TrackScroll(dockState.scroll).Style(
-				s.Width(s.Fill),
-				s.Grow(1),
-				s.MinHeight(0),
-				s.Overflow(s.Scroll),
-				s.Padding(10),
-				s.Gap(10),
-			).Children(func() {
-				ui.Dynamic(func() {
-					boards := boardsSig.Get()
-					if len(boards) <= 1 || viewModeSig.Get() != boardViewFocused {
-						return
-					}
-					activeID := effectiveActiveBoardID(boards, activeBoardIDSig.Get())
-					renderFocusedTabStrip(t, sep, boards, activeID, func(id string) {
-						activeBoardIDSig.Set(id)
-					})
+			ui.Show(inDetail, func() {
+				ui.For(detailIDs, func(id string) string { return id }, func(boardID string) {
+					renderBoardDetailView(
+						t, sep, embedded, props, dockState, openSig, boardsSig,
+						boardID, openSaveDialog, closeDock,
+					)
 				})
-
-				hasVisibleBoards := ui.NewMemo(func() bool {
-					return len(visibleIDs.Get()) > 0
-				})
-				ui.Show(hasVisibleBoards, func() {
-					ui.For(visibleIDs, func(id string) string { return id }, func(boardID string) {
-						renderBoardCardSlot(
-							t, sep, props, dockState, openSig, boardsSig,
-							viewModeSig, activeBoardIDSig, boardID, openSaveDialog,
-						)
+			}, func() {
+				if embedded {
+					renderBoardGalleryToolbar(t, sep, boardsSig, openPicker)
+				} else {
+					renderBoardDockHeader(t, sep, boardsSig, openPicker, closeDock)
+				}
+				ui.Column().Label("Board gallery body").TrackScroll(dockState.galleryScroll).Style(
+					s.Width(s.Fill),
+					s.Grow(1),
+					s.MinHeight(0),
+					s.Overflow(s.Scroll),
+					s.Padding(12),
+					s.Gap(10),
+				).Children(func() {
+					hasBoards := ui.NewMemo(func() bool {
+						return len(galleryIDs.Get()) > 0
 					})
-				}, func() {
-					renderBoardEmptyState(t, openPicker)
+					ui.Show(hasBoards, func() {
+						ui.Row().Role(ui.RoleList).Label("Board gallery").Style(
+							s.Width(s.Fill),
+							s.Wrap(true),
+							s.Align(s.Start),
+							s.Gap(10),
+						).Children(func() {
+							ui.For(galleryIDs, func(id string) string { return id }, func(boardID string) {
+								renderBoardGalleryCard(
+									t, sep, props, dockState, boardsSig, boardID, openSaveDialog,
+								)
+							})
+						})
+					}, func() {
+						renderBoardEmptyState(t, openPicker)
+					})
 				})
 			})
 		})
@@ -690,20 +750,10 @@ func renderBoardCountBadge(t kit.Tokens, boardsSig *ui.Signal[[]bothome.BoardRec
 	})
 }
 
-func renderBoardModeToggleIfMulti(t kit.Tokens, sep float32, boardsSig *ui.Signal[[]bothome.BoardRecord], viewModeSig *ui.Signal[string]) {
-	ui.Dynamic(func() {
-		if len(boardsSig.Get()) <= 1 {
-			return
-		}
-		renderBoardViewModeToggle(t, sep, viewModeSig)
-	})
-}
-
-func renderBoardEmbeddedToolbar(
+func renderBoardGalleryToolbar(
 	t kit.Tokens,
 	sep float32,
 	boardsSig *ui.Signal[[]bothome.BoardRecord],
-	viewModeSig *ui.Signal[string],
 	onOpenWarehouse func(),
 ) {
 	p := t.Palette
@@ -719,7 +769,6 @@ func renderBoardEmbeddedToolbar(
 		s.Overflow(s.Clip),
 	).Children(func() {
 		renderBoardCountBadge(t, boardsSig)
-		renderBoardModeToggleIfMulti(t, sep, boardsSig, viewModeSig)
 		ui.Spacer()
 		renderCompactHeaderGhostButton(
 			t,
@@ -735,7 +784,6 @@ func renderBoardDockHeader(
 	t kit.Tokens,
 	sep float32,
 	boardsSig *ui.Signal[[]bothome.BoardRecord],
-	viewModeSig *ui.Signal[string],
 	onOpenWarehouse func(),
 	onClose func(),
 ) {
@@ -765,7 +813,6 @@ func renderBoardDockHeader(
 		)
 		renderBoardCountBadge(t, boardsSig)
 		ui.Spacer()
-		renderBoardModeToggleIfMulti(t, sep, boardsSig, viewModeSig)
 		renderCompactHeaderGhostButton(
 			t,
 			icons.Inbox,
@@ -782,78 +829,6 @@ func renderBoardDockHeader(
 			IconSize: kit.IconSizeMicro,
 			OnClick:  onClose,
 		})
-	})
-}
-
-func renderBoardViewModeToggle(t kit.Tokens, sep float32, viewModeSig *ui.Signal[string]) {
-	p := t.Palette
-	curMode := viewModeSig.Get()
-	track := ui.Row().Role(ui.RoleTabList).Label("Board view mode").Style(
-		s.Align(s.Center),
-		s.Gap(2),
-		s.Padding(2),
-		s.Radius(kit.RadiusMD),
-		s.Background(kit.Color(p.TextMain).Alpha(0.06)),
-		s.BorderWidth(sep),
-		s.BorderColor(kit.Color(p.Outline).Alpha(0.65)),
-		s.NoShrink(true),
-	)
-	track.Children(func() {
-		options := []struct {
-			id    string
-			label string
-		}{
-			{id: boardViewStacked, label: t.T(i18n.KeyBoardViewStacked)},
-			{id: boardViewFocused, label: t.T(i18n.KeyBoardViewFocused)},
-		}
-		for _, opt := range options {
-			item := opt
-			active := curMode == item.id
-			bg := s.Transparent
-			fg := kit.Color(p.TextSub)
-			weight := s.Regular
-			if active {
-				if p.Raw.IsLight {
-					bg = kit.ControlThumb(p)
-				} else {
-					bg = kit.Color(p.Surface3)
-				}
-				fg = kit.Color(p.TextMain)
-				weight = s.Medium
-			}
-			attrs := []s.Attr{
-				s.MinHeight(22),
-				s.Align(s.Center),
-				s.Justify(s.Center),
-				s.Padding(2, 6),
-				s.Radius(kit.RadiusXS),
-				s.Background(bg),
-				s.TextColor(fg),
-				s.NoShrink(true),
-				s.Cursor(s.CursorPointer),
-				kit.HoverColorMotion(),
-				kit.FocusRingShadow(t),
-			}
-			if !active {
-				attrs = append(attrs, s.Hover(
-					s.Background(kit.Color(p.Surface2)),
-					s.TextColor(kit.Color(p.TextMain)),
-				))
-			}
-			tab := ui.Row().Role(ui.RoleTab).Label(item.label).AccessSelected(active).Focusable().Style(attrs...)
-			tab.OnClick(func() {
-				viewModeSig.Set(item.id)
-			})
-			tab.Children(func() {
-				ui.Text(item.label).Style(
-					kit.ApplyUIFont(t.UIFont),
-					s.FontSize(max(kit.CompactFontSize(t.UIFont)-1, kit.MicroFontMinSize)),
-					s.FontWeight(weight),
-					s.TextColor(fg),
-					s.NoWrap(true),
-				)
-			})
-		}
 	})
 }
 
@@ -922,129 +897,234 @@ func renderBoardEmptyState(t kit.Tokens, onOpenWarehouse func()) {
 	})
 }
 
-func renderFocusedTabStrip(
-	t kit.Tokens,
-	sep float32,
-	boards []bothome.BoardRecord,
-	activeID string,
-	onSelect func(id string),
-) {
-	p := t.Palette
-	strip := ui.Row().Role(ui.RoleTabList).Label("Pinned boards").Style(
-		s.Width(s.Fill),
-		s.Wrap(true),
-		s.Align(s.Center),
-		s.Gap(4),
-		s.Padding(0, 0, 8, 0),
-		s.BorderWidth(0, 0, sep, 0),
-		s.BorderColor(kit.Color(p.Outline)),
-		s.NoShrink(true),
-	)
-	strip.Children(func() {
-		for _, rec := range boards {
-			b := rec
-			active := b.ID == activeID
-			title := boardDisplayTitle(t, b)
-			bg := s.Transparent
-			border := kit.Color(p.Outline).Alpha(0.55)
-			fg := kit.Color(p.TextSub)
-			weight := s.Regular
-			if active {
-				bg = kit.Color(p.Surface2)
-				border = kit.Color(p.Outline)
-				fg = kit.Color(p.TextMain)
-				weight = s.Medium
-			}
-			attrs := []s.Attr{
-				s.MinHeight(26),
-				s.MaxWidth(180),
-				s.Align(s.Center),
-				s.Padding(3, 8),
-				s.Radius(kit.RadiusSM),
-				s.Background(bg),
-				s.BorderWidth(sep),
-				s.BorderColor(border),
-				s.TextColor(fg),
-				s.Cursor(s.CursorPointer),
-				s.NoShrink(true),
-				kit.HoverColorMotion(),
-				kit.FocusRing(t),
-			}
-			if !active {
-				attrs = append(attrs, s.Hover(
-					s.Background(kit.Color(p.Surface1)),
-					s.TextColor(kit.Color(p.TextMain)),
-				))
-			}
-			tab := ui.Row().Role(ui.RoleTab).Label(title).AccessSelected(active).Focusable().Style(attrs...)
-			tab.OnClick(func() {
-				if onSelect != nil {
-					onSelect(b.ID)
-				}
-			})
-			tab.Children(func() {
-				ui.Text(title).Style(
-					kit.ApplyUIFont(t.UIFont),
-					s.FontSize(max(kit.CompactFontSize(t.UIFont)-1, kit.MicroFontMinSize)),
-					s.FontWeight(weight),
-					s.TextColor(fg),
-					s.SingleLine(true),
-				)
-			})
+func lookupBoardRecord(list []bothome.BoardRecord, boardID string) (bothome.BoardRecord, bool) {
+	for _, b := range list {
+		if b.ID == boardID {
+			return b, true
 		}
-	})
+	}
+	return bothome.BoardRecord{}, false
 }
 
-func renderBoardCardSlot(
+func boardCardViewFor(t kit.Tokens, rec bothome.BoardRecord, stateMap map[string]string) boardCardView {
+	return boardCardView{
+		id:          rec.ID,
+		title:       boardDisplayTitle(t, rec),
+		subtitle:    strings.TrimSpace(rec.Subtitle),
+		feedSummary: boardFeedSummaryText(rec.Feeds),
+		hasFeeds:    len(rec.Feeds) > 0,
+		feedState:   aggregateBoardFeedState(rec.Feeds, stateMap),
+	}
+}
+
+func boardFeedSummaryText(specs []bothome.FeedSpec) string {
+	if len(specs) == 0 {
+		return ""
+	}
+	first := strings.TrimSpace(specs[0].Slug)
+	if first == "" {
+		first = strings.TrimSpace(specs[0].ID)
+	}
+	if len(specs) == 1 {
+		return first
+	}
+	return first + " +" + strconv.Itoa(len(specs)-1)
+}
+
+func renderBoardGalleryCard(
 	t kit.Tokens,
 	sep float32,
 	props BoardDockProps,
 	dockState *DockState,
-	openSig *ui.Signal[bool],
 	boardsSig *ui.Signal[[]bothome.BoardRecord],
-	viewModeSig *ui.Signal[string],
-	activeBoardIDSig *ui.Signal[string],
 	boardID string,
 	onSave func(bothome.BoardRecord),
 ) {
 	p := t.Palette
-	lookupBoard := func(list []bothome.BoardRecord) (bothome.BoardRecord, bool) {
-		for _, b := range list {
-			if b.ID == boardID {
-				return b, true
-			}
-		}
-		return bothome.BoardRecord{}, false
-	}
-
-	headerMemo := ui.NewMemo(func() boardHeaderView {
-		rec, ok := lookupBoard(boardsSig.Get())
+	cardMemo := ui.NewMemo(func() boardCardView {
+		rec, ok := lookupBoardRecord(boardsSig.Get(), boardID)
 		if !ok {
-			return boardHeaderView{missing: true}
+			return boardCardView{missing: true}
 		}
 		var stateMap map[string]string
 		if props.FeedStates != nil {
 			stateMap = props.FeedStates.Get()
 		}
-		return boardHeaderView{
-			id:        rec.ID,
-			title:     boardDisplayTitle(t, rec),
-			subtitle:  strings.TrimSpace(rec.Subtitle),
-			collapsed: rec.Collapsed,
-			hasFeeds:  len(rec.Feeds) > 0,
-			feedState: aggregateBoardFeedState(rec.Feeds, stateMap),
+		return boardCardViewFor(t, rec, stateMap)
+	})
+
+	ui.Column().Role(ui.RoleListItem).Label("Board card "+boardID).Style(
+		s.Grow(1),
+		s.Basis(s.Percent(31)),
+		s.MinWidth(260),
+		s.MaxWidth(460),
+		s.Radius(kit.RadiusMD),
+		s.Background(kit.Color(p.Surface1)),
+		s.BorderWidth(sep),
+		s.BorderColor(kit.Color(p.Outline)),
+		s.Overflow(s.Clip),
+	).Children(func() {
+		ui.Dynamic(func() {
+			cv := cardMemo.Get()
+			if cv.missing {
+				return
+			}
+			mainBtn := ui.Column().Role(ui.RoleButton).Label(cv.title).Focusable().Style(
+				s.Width(s.Fill),
+				s.Padding(12, 14),
+				s.Gap(6),
+				s.Cursor(s.CursorPointer),
+				s.Hover(s.Background(kit.Color(p.Surface2))),
+				s.Pressed(s.Background(kit.Color(p.Surface3))),
+				kit.HoverColorMotion(),
+				kit.FocusRing(t),
+			)
+			mainBtn.OnClick(func() {
+				dockState.OpenBoard(boardID)
+			})
+			mainBtn.Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+					ui.Text(cv.title).Style(
+						kit.ApplyUIFont(t.UIFont),
+						s.FontSize(t.UIFont.Size),
+						s.FontWeight(s.Semibold),
+						s.TextColor(kit.Color(p.TextMain)),
+						s.Grow(1),
+						s.MinWidth(0),
+						s.SingleLine(true),
+						s.Ellipsis("\u2026"),
+					)
+					if cv.hasFeeds {
+						renderBoardFeedStatusPill(t, cv.feedState)
+					}
+					ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
+						icons.Render(icons.ChevronRight, 13)
+					})
+				})
+				desc := cv.subtitle
+				descColor := kit.Color(p.TextSub)
+				if desc == "" && cv.feedSummary != "" {
+					desc = cv.feedSummary
+				}
+				if desc == "" {
+					desc = t.T(i18n.KeyBoardInteractiveView)
+					descColor = kit.Color(p.TextHint)
+				}
+				ui.Text(desc).Style(
+					kit.ApplyUIFont(t.UIFont),
+					s.FontSize(max(kit.CompactFontSize(t.UIFont)-1, kit.MicroFontMinSize)),
+					s.TextColor(descColor),
+					s.SingleLine(true),
+					s.Ellipsis("\u2026"),
+				)
+			})
+
+			ui.Row().Style(
+				s.Width(s.Fill),
+				s.Align(s.Center),
+				s.Gap(2),
+				s.Padding(4, 8, 4, 14),
+				s.BorderWidth(sep, 0, 0, 0),
+				s.BorderColor(kit.Color(p.Outline).Alpha(0.55)),
+			).Children(func() {
+				if cv.subtitle != "" && cv.feedSummary != "" {
+					ui.Text(cv.feedSummary).Style(
+						kit.MonoMicroAttrs(t, cv.feedSummary),
+						s.TextColor(kit.Color(p.TextHint)),
+						s.SingleLine(true),
+						s.Ellipsis("\u2026"),
+					)
+				}
+				ui.Spacer()
+				renderBoardActionButtons(t, props, boardsSig, boardID, onSave)
+			})
+		})
+	})
+}
+
+func renderBoardActionButtons(
+	t kit.Tokens,
+	props BoardDockProps,
+	boardsSig *ui.Signal[[]bothome.BoardRecord],
+	boardID string,
+	onSave func(bothome.BoardRecord),
+) {
+	kit.IconButton(kit.IconButtonProps{
+		Tokens:   t,
+		Label:    t.T(i18n.KeyBoardEditInCanvas),
+		Tooltip:  t.T(i18n.KeyBoardEditInCanvas),
+		Size:     kit.IconButtonCompact,
+		Icon:     icons.FileEdit,
+		IconSize: 13,
+		OnClick: func() {
+			if props.OnEditInCanvas != nil {
+				if rec, ok := lookupBoardRecord(boardsSig.Peek(), boardID); ok {
+					props.OnEditInCanvas(rec)
+				}
+			}
+		},
+	})
+	kit.IconButton(kit.IconButtonProps{
+		Tokens:   t,
+		Label:    t.T(i18n.KeyChatCanvasSaveWarehouse),
+		Tooltip:  t.T(i18n.KeyChatCanvasSaveWarehouse),
+		Size:     kit.IconButtonCompact,
+		Icon:     icons.Download,
+		IconSize: 13,
+		OnClick: func() {
+			if onSave != nil {
+				if rec, ok := lookupBoardRecord(boardsSig.Peek(), boardID); ok {
+					onSave(rec)
+				}
+			}
+		},
+	})
+	kit.IconButton(kit.IconButtonProps{
+		Tokens:   t,
+		Label:    t.T(i18n.KeyBoardUnpin),
+		Tooltip:  t.T(i18n.KeyBoardUnpin),
+		Size:     kit.IconButtonCompact,
+		Icon:     icons.Trash,
+		IconSize: 13,
+		OnClick: func() {
+			if props.OnUnpin != nil {
+				props.OnUnpin(boardID)
+			}
+		},
+	})
+}
+
+func renderBoardDetailView(
+	t kit.Tokens,
+	sep float32,
+	embedded bool,
+	props BoardDockProps,
+	dockState *DockState,
+	openSig *ui.Signal[bool],
+	boardsSig *ui.Signal[[]bothome.BoardRecord],
+	boardID string,
+	onSave func(bothome.BoardRecord),
+	onClose func(),
+) {
+	p := t.Palette
+	headerMemo := ui.NewMemo(func() boardCardView {
+		rec, ok := lookupBoardRecord(boardsSig.Get(), boardID)
+		if !ok {
+			return boardCardView{missing: true}
 		}
+		var stateMap map[string]string
+		if props.FeedStates != nil {
+			stateMap = props.FeedStates.Get()
+		}
+		return boardCardViewFor(t, rec, stateMap)
 	})
 
 	bodyKeyMemo := ui.NewMemo(func() boardBodyKey {
-		rec, ok := lookupBoard(boardsSig.Get())
+		rec, ok := lookupBoardRecord(boardsSig.Get(), boardID)
 		if !ok {
-			return boardBodyKey{missing: true, collapsed: true}
+			return boardBodyKey{missing: true}
 		}
-		if rec.Collapsed {
-			return boardBodyKey{collapsed: true}
-		}
-		return boardBodyKey{collapsed: false, source: rec.OpenUISource}
+		return boardBodyKey{source: rec.OpenUISource}
 	})
 
 	hostPaused := ui.NewMemo(func() bool {
@@ -1054,22 +1134,13 @@ func renderBoardCardSlot(
 		if props.WindowPaused != nil && props.WindowPaused.Get() {
 			return true
 		}
-		curBoards := boardsSig.Get()
-		if viewModeSig.Get() == boardViewFocused && len(curBoards) > 1 {
-			if effectiveActiveBoardID(curBoards, activeBoardIDSig.Get()) != boardID {
-				return true
-			}
-		}
-		rec, ok := lookupBoard(curBoards)
-		if !ok {
-			return true
-		}
-		return rec.Collapsed
+		_, ok := lookupBoardRecord(boardsSig.Get(), boardID)
+		return !ok
 	})
 
 	if props.OnBoardVisibleChange != nil {
 		feedSigMemo := ui.NewMemo(func() string {
-			rec, ok := lookupBoard(boardsSig.Get())
+			rec, ok := lookupBoardRecord(boardsSig.Get(), boardID)
 			if !ok {
 				return ""
 			}
@@ -1085,7 +1156,7 @@ func renderBoardCardSlot(
 			}
 			visibleActive = false
 			rec := lastRec
-			if cur, ok := lookupBoard(boardsSig.Peek()); ok {
+			if cur, ok := lookupBoardRecord(boardsSig.Peek(), boardID); ok {
 				rec = cur
 			}
 			lastRec = bothome.BoardRecord{}
@@ -1101,7 +1172,7 @@ func renderBoardCardSlot(
 				releaseVisible()
 				return
 			}
-			rec, ok := lookupBoard(boardsSig.Peek())
+			rec, ok := lookupBoardRecord(boardsSig.Peek(), boardID)
 			if !ok {
 				releaseVisible()
 				return
@@ -1136,62 +1207,46 @@ func renderBoardCardSlot(
 		ui.OnCleanup(releaseVisible)
 	}
 
-	card := ui.Column().Role(ui.RoleGroup).Label("Board "+boardID).Style(
+	barH := float32(34)
+	barBG := kit.Color(p.Raw.Background)
+	if !embedded {
+		barH = kit.HeaderHeight(t.Ruler)
+		barBG = kit.Color(p.Surface1)
+	}
+
+	ui.Column().Role(ui.RoleGroup).Label("Board "+boardID).Style(
+		s.Grow(1),
 		s.Width(s.Fill),
-		s.Radius(kit.RadiusMD),
-		s.Background(kit.Color(p.Surface1)),
-		s.BorderWidth(sep),
-		s.BorderColor(kit.Color(p.Outline)),
+		s.MinWidth(0),
+		s.Height(s.Fill),
+		s.MinHeight(0),
 		s.Overflow(s.Clip),
-		s.NoShrink(true),
-	)
-	card.Children(func() {
+	).Children(func() {
 		ui.Dynamic(func() {
 			hv := headerMemo.Get()
 			if hv.missing {
 				return
 			}
-			headerBorderBottom := sep
-			if hv.collapsed {
-				headerBorderBottom = 0
-			}
-			ui.Row().Style(
+			ui.Row().Role(ui.RoleToolbar).Label("Board detail toolbar").Style(
 				s.Width(s.Fill),
-				s.Align(s.Center),
-				s.Gap(4),
-				s.Padding(6, 6, 6, 6),
-				s.Background(kit.Color(p.Surface1)),
-				s.BorderWidth(0, 0, headerBorderBottom, 0),
-				s.BorderColor(kit.Color(p.Outline)),
+				s.Height(barH),
 				s.NoShrink(true),
+				s.Align(s.Center),
+				s.Gap(6),
+				s.Padding(0, 10),
+				s.Background(barBG),
+				s.BorderWidth(0, 0, sep, 0),
+				s.BorderColor(kit.Color(p.Outline)),
+				s.Overflow(s.Clip),
 			).Children(func() {
-				toggleIcon := icons.ChevronDown
-				toggleLabel := t.T(i18n.KeyBoardCollapse)
-				if hv.collapsed {
-					toggleIcon = icons.ChevronRight
-					toggleLabel = t.T(i18n.KeyBoardExpand)
-				}
-				kit.IconButton(kit.IconButtonProps{
-					Tokens:   t,
-					Label:    toggleLabel,
-					Tooltip:  toggleLabel,
-					Size:     kit.IconButtonCompact,
-					Icon:     toggleIcon,
-					IconSize: kit.IconSizeMicro,
-					OnClick: func() {
-						if props.OnToggleCollapse != nil {
-							props.OnToggleCollapse(boardID, !hv.collapsed)
-						}
-					},
-				})
-
-				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
+				ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(8)).Children(func() {
 					ui.Text(hv.title).Style(
 						kit.ApplyUIFont(t.UIFont),
 						s.FontSize(kit.CompactFontSize(t.UIFont)),
 						s.FontWeight(s.Semibold),
 						s.TextColor(kit.Color(p.TextMain)),
 						s.SingleLine(true),
+						s.Ellipsis("\u2026"),
 					)
 					if hv.subtitle != "" {
 						ui.Text(hv.subtitle).Style(
@@ -1199,83 +1254,69 @@ func renderBoardCardSlot(
 							s.FontSize(max(kit.CompactFontSize(t.UIFont)-1, kit.MicroFontMinSize)),
 							s.TextColor(kit.Color(p.TextSub)),
 							s.SingleLine(true),
+							s.Ellipsis("\u2026"),
 						)
 					}
 				})
 
-				ui.Row().Style(s.Align(s.Center), s.Gap(2), s.NoShrink(true)).Children(func() {
-					if hv.hasFeeds && !hv.collapsed {
+				ui.Row().Style(s.Align(s.Center), s.Gap(4), s.NoShrink(true)).Children(func() {
+					if hv.hasFeeds {
 						renderBoardFeedControls(t, hv.feedState, func(start bool) {
 							if props.OnFeedToggle != nil {
-								if rec, ok := lookupBoard(boardsSig.Peek()); ok && !rec.Collapsed {
+								if rec, ok := lookupBoardRecord(boardsSig.Peek(), boardID); ok {
 									props.OnFeedToggle(rec, start)
 								}
 							}
 						})
 					}
-					kit.IconButton(kit.IconButtonProps{
-						Tokens:   t,
-						Label:    t.T(i18n.KeyBoardEditInCanvas),
-						Tooltip:  t.T(i18n.KeyBoardEditInCanvas),
-						Size:     kit.IconButtonCompact,
-						Icon:     icons.FileEdit,
-						IconSize: 13,
-						OnClick: func() {
-							if props.OnEditInCanvas != nil {
-								if rec, ok := lookupBoard(boardsSig.Peek()); ok {
-									props.OnEditInCanvas(rec)
-								}
-							}
-						},
-					})
-					kit.IconButton(kit.IconButtonProps{
-						Tokens:   t,
-						Label:    t.T(i18n.KeyChatCanvasSaveWarehouse),
-						Tooltip:  t.T(i18n.KeyChatCanvasSaveWarehouse),
-						Size:     kit.IconButtonCompact,
-						Icon:     icons.Download,
-						IconSize: 13,
-						OnClick: func() {
-							if onSave != nil {
-								if rec, ok := lookupBoard(boardsSig.Peek()); ok {
-									onSave(rec)
-								}
-							}
-						},
-					})
-					kit.IconButton(kit.IconButtonProps{
-						Tokens:   t,
-						Label:    t.T(i18n.KeyBoardUnpin),
-						Tooltip:  t.T(i18n.KeyBoardUnpin),
-						Size:     kit.IconButtonCompact,
-						Icon:     icons.Close,
-						IconSize: 13,
-						OnClick: func() {
-							if props.OnUnpin != nil {
-								props.OnUnpin(boardID)
-							}
-						},
-					})
+					renderBoardActionButtons(t, props, boardsSig, boardID, onSave)
+					ui.Box().Style(
+						s.Width(sep),
+						s.Height(14),
+						s.Background(kit.Color(p.Outline)),
+						s.NoShrink(true),
+					)
+					renderCompactHeaderGhostButton(
+						t,
+						icons.ChevronLeft,
+						t.T(i18n.KeyBoardBackToGallery),
+						t.T(i18n.KeyBoardBackToGallery),
+						dockState.BackToGallery,
+					)
+					if !embedded {
+						kit.IconButton(kit.IconButtonProps{
+							Tokens:   t,
+							Label:    t.T(i18n.KeyCommonClose),
+							Tooltip:  t.T(i18n.KeyCommonClose),
+							Size:     kit.IconButtonCompact,
+							Icon:     icons.Close,
+							IconSize: kit.IconSizeMicro,
+							OnClick:  onClose,
+						})
+					}
 				})
 			})
 		})
 
-		ui.Dynamic(func() {
-			bk := bodyKeyMemo.Get()
-			if bk.missing || bk.collapsed {
-				return
-			}
-			rec, ok := lookupBoard(boardsSig.Peek())
-			if !ok {
-				return
-			}
-			entry := dockState.ensureRuntime(props.ToolHandler, rec)
+		ui.Column().Label("Board detail body").TrackScroll(dockState.scroll).Style(
+			s.Width(s.Fill),
+			s.Grow(1),
+			s.MinHeight(0),
+			s.Overflow(s.Scroll),
+			s.Padding(10, 12),
+			s.Background(kit.Color(p.Raw.Background)),
+		).Children(func() {
+			ui.Dynamic(func() {
+				bk := bodyKeyMemo.Get()
+				if bk.missing {
+					return
+				}
+				rec, ok := lookupBoardRecord(boardsSig.Peek(), boardID)
+				if !ok {
+					return
+				}
+				entry := dockState.ensureRuntime(props.ToolHandler, rec)
 
-			ui.Box().Style(
-				s.Width(s.Fill),
-				s.Padding(10),
-				s.Background(kit.Color(p.Raw.Background)),
-			).Children(func() {
 				openui.RenderDocument(openui.RenderProps{
 					Tokens:     t,
 					Doc:        entry.doc,
@@ -1284,7 +1325,7 @@ func renderBoardCardSlot(
 					Policy:     props.LivePolicy,
 					OnAction: func(ev openui.ActionEvent) {
 						if props.OnBoardAction != nil {
-							cur, ok := lookupBoard(boardsSig.Peek())
+							cur, ok := lookupBoardRecord(boardsSig.Peek(), boardID)
 							if !ok {
 								cur = rec
 							}
@@ -1324,7 +1365,7 @@ func renderBoardCardSlot(
 							if len(edits) == 0 {
 								return
 							}
-							cur, ok := lookupBoard(boardsSig.Peek())
+							cur, ok := lookupBoardRecord(boardsSig.Peek(), boardID)
 							if !ok {
 								cur = rec
 							}
@@ -1388,20 +1429,6 @@ func boardDisplayTitle(t kit.Tokens, board bothome.BoardRecord) string {
 		return id
 	}
 	return t.T(i18n.KeyBoardTitle)
-}
-
-func effectiveActiveBoardID(boards []bothome.BoardRecord, activeID string) string {
-	if len(boards) == 0 {
-		return ""
-	}
-	if activeID != "" {
-		for _, b := range boards {
-			if b.ID == activeID {
-				return activeID
-			}
-		}
-	}
-	return boards[0].ID
 }
 
 func pruneBoardRuntimes(runtimes map[string]*boardRuntimeEntry, active []bothome.BoardRecord) {
@@ -1545,7 +1572,7 @@ func aggregateBoardFeedState(specs []bothome.FeedSpec, stateMap map[string]strin
 	return best
 }
 
-func renderBoardFeedControls(t kit.Tokens, state string, onToggle func(start bool)) {
+func renderBoardFeedStatusPill(t kit.Tokens, state string) bool {
 	p := t.Palette
 	dotColor := kit.Color(p.TextSub)
 	label := t.T(i18n.KeyBoardFeedIdle)
@@ -1584,6 +1611,11 @@ func renderBoardFeedControls(t kit.Tokens, state string, onToggle func(start boo
 			s.NoWrap(true),
 		)
 	})
+	return isRunning
+}
+
+func renderBoardFeedControls(t kit.Tokens, state string, onToggle func(start bool)) {
+	isRunning := renderBoardFeedStatusPill(t, state)
 	toggleIcon := icons.Play
 	toggleLabel := t.T(i18n.KeyBoardFeedStart)
 	if isRunning {

@@ -194,14 +194,20 @@ func (t *dockFeedVisTarget) Act(_ context.Context, raw json.RawMessage) (any, er
 		t.windowPausedSig.Set(a.Paused)
 		t.tester.Frame()
 	case "set_view_mode":
-		snap := t.dockState.ExportSnapshot()
-		snap.ViewMode = a.Mode
-		t.dockState.ImportSnapshot(snap)
+		if a.Mode == "detail" {
+			target := t.dockState.ActiveBoardID()
+			if target == "" {
+				if list := t.boardsSig.Peek(); len(list) > 0 {
+					target = list[0].ID
+				}
+			}
+			t.dockState.OpenBoard(target)
+		} else {
+			t.dockState.BackToGallery()
+		}
 		t.tester.Frame()
 	case "select_active_board":
-		snap := t.dockState.ExportSnapshot()
-		snap.ActiveBoardID = a.BoardID
-		t.dockState.ImportSnapshot(snap)
+		t.dockState.OpenBoard(a.BoardID)
 		t.tester.Frame()
 	case "toggle_collapse":
 		cur := slices.Clone(t.boardsSig.Peek())
@@ -287,24 +293,13 @@ func (t *dockFeedVisTarget) expectedVisibleLocked() map[string]bool {
 		return out
 	}
 	snap := t.dockState.ExportSnapshot()
-	if snap.ViewMode == "focused" && len(list) > 1 {
-		targetID := list[0].ID
-		for _, b := range list {
-			if b.ID == snap.ActiveBoardID {
-				targetID = b.ID
-				break
-			}
-		}
-		for _, b := range list {
-			if b.ID == targetID && !b.Collapsed && len(b.Feeds) > 0 {
-				out[b.ID] = true
-			}
-		}
+	if snap.ViewMode != "detail" || snap.ActiveBoardID == "" {
 		return out
 	}
 	for _, b := range list {
-		if !b.Collapsed && len(b.Feeds) > 0 {
+		if b.ID == snap.ActiveBoardID && len(b.Feeds) > 0 {
 			out[b.ID] = true
+			break
 		}
 	}
 	return out

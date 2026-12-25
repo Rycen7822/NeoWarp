@@ -1623,9 +1623,17 @@ root = Stack([Text("Phase Two"), Text("Tag: " + $tag)])`
 		t.Fatalf("Click(Board toggle): %v", err)
 	}
 	if !waitUntilFrame(tt, 2*time.Second, func() bool {
+		return tt.HasText("GPU Monitor")
+	}) {
+		t.Fatalf("Right Board Gallery not visible while Terminal tab is active, texts=%v", tt.Texts())
+	}
+	if err := tt.Click("GPU Monitor"); err != nil {
+		t.Fatalf("Click(GPU Monitor gallery card): %v", err)
+	}
+	if !waitUntilFrame(tt, 2*time.Second, func() bool {
 		return tt.HasText("GPU Monitor") && tt.HasText("GPU Util 98%")
 	}) {
-		t.Fatalf("Right Board Dock not visible while Terminal tab is active, texts=%v", tt.Texts())
+		t.Fatalf("Right Board Detail not visible after clicking gallery card, texts=%v", tt.Texts())
 	}
 	if !sh.Settings().Layout.RightBoardOpen {
 		t.Fatal("expected RightBoardOpen persisted in Settings.Layout")
@@ -2036,8 +2044,14 @@ func TestDeactivateAllOptionalClosesBoardDockAndShellCloseIdempotent(t *testing.
 	tt := ui.NewTester(sh.View, 1280, 760)
 	defer tt.Close()
 
+	if !waitUntilFrame(tt, 2*time.Second, func() bool { return tt.HasText("Live Board") }) {
+		t.Fatalf("expected restored Right Board Gallery visible, texts=%v", tt.Texts())
+	}
+	if err := tt.Click("Live Board"); err != nil {
+		t.Fatalf("click Live Board showcase card: %v", err)
+	}
 	if !waitUntilFrame(tt, 2*time.Second, func() bool { return tt.HasText("LIVE-BOARD-ACTIVE") }) {
-		t.Fatalf("expected restored Right Board Dock visible, texts=%v", tt.Texts())
+		t.Fatalf("expected opened Right Board Detail visible, texts=%v", tt.Texts())
 	}
 
 	toolHandler := sh.openUIToolHandler()
@@ -5777,8 +5791,8 @@ func TestUnifiedRightSidebarTitlebarToggleAndThreeTabs(t *testing.T) {
 	if sh.RightPane() != RightBoard {
 		t.Fatalf("RightPane = %q, want %q", sh.RightPane(), RightBoard)
 	}
-	if _, ok := tt.Find("Board dock body"); !ok {
-		t.Fatal("expected Board dock body in Board tab")
+	if _, ok := tt.Find("Board gallery body"); !ok {
+		t.Fatal("expected Board gallery body in Board tab")
 	}
 
 	if err := tt.Click("Right Sidebar Subagent"); err != nil {

@@ -3199,9 +3199,17 @@ root = Stack([Text(@Default(m.data.val, "WAITING"))])`,
 	defer tt.Close()
 
 	if !waitUntilFrame(tt, 3*time.Second, func() bool {
+		return tt.HasText("Cold Start Monitor")
+	}) {
+		t.Fatalf("cold-start persisted board did not render in gallery: texts=%v", tt.Texts())
+	}
+	if err := tt.Click("Cold Start Monitor"); err != nil {
+		t.Fatalf("click Cold Start Monitor showcase card: %v", err)
+	}
+	if !waitUntilFrame(tt, 3*time.Second, func() bool {
 		return spawnCount.Load() >= 1 && leaseCount.Load() >= 1 && readCount.Load() >= 1 && tt.HasText("COLD-LIVE-OK")
 	}) {
-		t.Fatalf("cold-start persisted board did not spawn daemon/feed: spawns=%d leases=%d reads=%d texts=%v",
+		t.Fatalf("opened cold-start board did not spawn daemon/acquire feed lease: spawns=%d leases=%d reads=%d texts=%v",
 			spawnCount.Load(), leaseCount.Load(), readCount.Load(), tt.Texts())
 	}
 	if got, _ := lastLeaseID.Load().(string); got != "b:board-cold-1:demo" {
