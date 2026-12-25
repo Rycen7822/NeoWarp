@@ -256,6 +256,7 @@ type Props struct {
 	State          *DiagramState
 	Label          string
 	Labels         Labels
+	Frameless      bool
 	OnNodeClick    func(nodeID string)
 	OnOpenLightbox func(title string, doc *ui.SVG, rawPNG []byte, w, h float32)
 }
@@ -306,6 +307,15 @@ func View(props Props) ui.Element {
 		state.mu.Unlock()
 		colors := ResolveDiagramColors(t.Palette)
 		sep := float32(t.Ruler.PanelSeparatorWidth)
+		if props.Frameless {
+			return s.Of(
+				s.Width(s.Fill),
+				s.Gap(8),
+				s.Padding(8, 10),
+				s.Radius(kit.RadiusSM),
+				s.Background(kit.Color(colors.CanvasBg)),
+			)
+		}
 		return s.Of(
 			s.Width(s.Fill),
 			s.Gap(10),
@@ -481,17 +491,14 @@ func renderCanvas(
 	resetZoomLabel string,
 	onNodeClick func(nodeID string),
 ) {
-	sep := float32(t.Ruler.PanelSeparatorWidth)
 	zp := kit.NewZoomPan(kit.ZoomPanConfig{})
 	viewport := ui.Column().Style(
 		s.Position(s.Relative),
 		s.Width(s.Fill),
 		s.Align(s.Center),
 		s.Overflow(s.Clip),
-		s.Radius(kit.RadiusMD),
+		s.Radius(kit.RadiusSM),
 		s.Background(kit.Color(layout.Colors.CanvasBg)),
-		s.BorderWidth(sep),
-		s.BorderColor(kit.Color(layout.Colors.Border)),
 	)
 
 	var scaleBits atomic.Uint32

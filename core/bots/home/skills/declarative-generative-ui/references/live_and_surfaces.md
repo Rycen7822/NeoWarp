@@ -196,7 +196,8 @@ prog = Progress(@Default(m.progress.pct, 0), 100, "Training progress")
 alertBox = m.alert_count > 0 ? Alert("Stream Alerts", @Join(m.alerts, "\n", "text"), "warning") : Text("No alerts", "muted")
 chart = LineChart(m.labels, [Series("Loss", m.columns.loss)], "Loss Curve")
 logs = Code(@Join(m.tail, "\n"), "text")
-root = Card("Training Monitor", [kpis, prog, alertBox, chart, logs], m.updated_at)
+hdr = Header("Training Monitor", m.updated_at)
+root = Column([hdr, kpis, prog, alertBox, chart, logs], "md")
 ```
 
 `tqdm` `\r` progress bar from a running NeoWarp terminal pane (`source: "terminal"` + `pane_id`):
@@ -208,7 +209,7 @@ tq = Query("stream.parse", {
   pattern: "(?P<pct>\\d+)%\\|[^|]*\\|\\s*(?P<step>\\d+)/(?P<total>\\d+).*loss[=:]\\s*(?P<loss>[0-9.eE+-]+)",
   x_field: "step", progress_current: "step", progress_total: "total"
 }, {labels: [], columns: {loss: []}, progress: {pct: 0}, tail: []}, 1)
-root = Card("tqdm Live", [Progress(@Default(tq.progress.pct, 0), 100, "Progress"), Sparkline(tq.columns.loss, "accent", 48), Code(@Join(tq.tail, "\n"), "text")])
+root = Column([Header("tqdm Live"), Progress(@Default(tq.progress.pct, 0), 100, "Progress"), Sparkline(tq.columns.loss, "accent", 48), Code(@Join(tq.tail, "\n"), "text")], "sm")
 ```
 
 JSONL (`format: "jsonl"`), CSV (`format: "csv"`), and running WSL 2 file (`distro`):
@@ -217,11 +218,12 @@ JSONL (`format: "jsonl"`), CSV (`format: "csv"`), and running WSL 2 file (`distr
 j = Query("stream.parse", {source: "file", path: "logs/metrics.jsonl", format: "jsonl", x_field: "step", fields: ["loss", "acc"]}, {labels: [], columns: {loss: [], acc: []}}, 2)
 c = Query("stream.parse", {source: "file", path: "bench.csv", format: "csv", x_field: "iter", fields: ["p50_ms", "p99_ms"]}, {labels: [], columns: {p50_ms: [], p99_ms: []}}, 2)
 wsl = Query("stream.parse", {source: "file", distro: "Ubuntu", path: "/home/dev/train.log", format: "kv", x_field: "step"}, {labels: [], columns: {loss: []}, tail: []}, 2)
-root = Card("Structured & WSL Streams", [
+root = Column([
+  Header("Structured & WSL Streams"),
   AreaChart(j.labels, [Series("Loss", j.columns.loss), Series("Acc", j.columns.acc)], "JSONL"),
   LineChart(c.labels, [Series("p50", c.columns.p50_ms), Series("p99", c.columns.p99_ms)], "CSV (ms)"),
   Sparkline(wsl.columns.loss, "info", 40)
-])
+], "md")
 ```
 
 Companion OS process stats (`process.stats`) and local Prometheus/JSON (`http.get_local`):
@@ -229,7 +231,7 @@ Companion OS process stats (`process.stats`) and local Prometheus/JSON (`http.ge
 ```openui
 proc = Query("process.stats", {name: "python", include_children: true}, {cpu_pct: 0, rss_mb: 0, history: {labels: [], cpu_pct: [], rss_mb: []}}, 2)
 svc = Query("http.get_local", {url: "http://127.0.0.1:8000/metrics", format: "prometheus", metrics: ["http_requests_total", "request_latency_ms"]}, {}, 2)
-root = Card("Host & Service Telemetry", [Row([Gauge("CPU", @Default(proc.cpu_pct, 0), 100, "%"), KPI("RSS (MB)", @Format(@Default(proc.rss_mb, 0), "number", 0))]), Sparkline(proc.history.rss_mb, "accent", 40)])
+root = Column([Header("Host & Service Telemetry"), Row([Gauge("CPU", @Default(proc.cpu_pct, 0), 100, "%"), KPI("RSS (MB)", @Format(@Default(proc.rss_mb, 0), "number", 0))]), Sparkline(proc.history.rss_mb, "accent", 40)], "sm")
 ```
 
 ## 2. Warehouse, Canvas & Board (Iterative Editing & MergePatch)
@@ -267,7 +269,8 @@ $NEOWARP_BOT_CLI canvas create --title "LLM Run" --from-warehouse live-train-mon
 $NEOWARP_BOT_CLI canvas patch <canvas-id> --patch '
 lrChart = null
 lossChart = AreaChart(m.labels, [Series("Loss", m.columns.loss)], "Smoothed Loss")
-root = Card("LLM Run", [kpis, prog, lossChart, logs])
+hdr = Header("LLM Run", m.updated_at)
+root = Column([hdr, kpis, prog, lossChart, logs], "md")
 '
 $NEOWARP_BOT_CLI board pin --canvas <canvas-id>
 ```

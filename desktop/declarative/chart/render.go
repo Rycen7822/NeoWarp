@@ -333,8 +333,9 @@ func (cs *ChartState) bumpHover() {
 }
 
 type Props struct {
-	State *ChartState
-	Label string
+	State     *ChartState
+	Label     string
+	Frameless bool
 }
 
 func View(props Props) ui.Element {
@@ -354,10 +355,19 @@ func View(props Props) ui.Element {
 		state.mu.Unlock()
 		r := t.Ruler
 		colors := ResolveChartColors(t.Palette)
+		if props.Frameless {
+			return s.Of(
+				s.Width(s.Fill),
+				s.Gap(8),
+				s.Padding(10, 12),
+				s.Radius(kit.RadiusSM),
+				s.Background(kit.Color(colors.EmbeddedBackground)),
+			)
+		}
 		return s.Of(
 			s.Width(s.Fill),
 			s.Gap(10),
-			s.Padding(14),
+			s.Padding(12, 14),
 			s.Radius(kit.RadiusMD),
 			s.Background(kit.Color(colors.Background)),
 			s.BorderWidth(float32(r.PanelSeparatorWidth)),
@@ -390,7 +400,7 @@ func View(props Props) ui.Element {
 				renderArtifactFallbackCard(t, layout, bmp, svgDoc)
 				return
 			}
-			renderNativePlot(state, t, layout)
+			renderNativePlot(state, t, layout, props.Frameless)
 		})
 	})
 
@@ -705,19 +715,17 @@ func mapPointerToLayout(px, py, liveW float32, layout ChartLayout) (float32, flo
 	return plot.X + (px-plot.X)/scaleX, py
 }
 
-func renderNativePlot(state *ChartState, t kit.Tokens, layout ChartLayout) {
-	r := t.Ruler
-	sep := float32(r.PanelSeparatorWidth)
+func renderNativePlot(state *ChartState, t kit.Tokens, layout ChartLayout, frameless bool) {
+	if frameless {
+		layout.Colors.PlotBackground = layout.Colors.EmbeddedBackground
+	}
 	var paintWidthBits atomic.Uint32
 	paintWidthBits.Store(math.Float32bits(layout.Width))
 
 	canvasBox := ui.Box().Label(layout.Title+" Canvas").Style(
 		s.Width(s.Fill),
 		s.Height(layout.Height),
-		s.Background(kit.Color(layout.Colors.PlotBackground)),
-		s.BorderWidth(sep),
-		s.BorderColor(kit.Color(layout.Colors.Border)),
-		s.Radius(kit.RadiusMD),
+		s.Background(s.Transparent),
 		s.Overflow(s.Clip),
 	)
 
@@ -781,7 +789,7 @@ func renderNativePlot(state *ChartState, t kit.Tokens, layout ChartLayout) {
 			s.Padding(6, 10),
 			s.Radius(kit.RadiusMD),
 			s.Background(kit.Color(layout.Colors.TooltipBg)),
-			s.BorderWidth(sep),
+			s.BorderWidth(float32(t.Ruler.PanelSeparatorWidth)),
 			s.BorderColor(kit.Color(layout.Colors.TooltipBorder)),
 			kit.PopoverShadow(t.Palette),
 			s.Gap(2),
@@ -1223,9 +1231,13 @@ func paintCartesianChrome(
 	for _, tk := range layout.YAxis.Ticks {
 		p.Line(ox+plot.X, oy+tk.Pos, ox+plot.X+plotW, oy+tk.Pos, 1, gridCol)
 	}
-	for _, tk := range layout.XAxis.Ticks {
-		px := mapPaintX(tk.Pos)
-		p.Line(px, oy+plot.Y, px, oy+plot.Y+plot.H, 1, gridCol)
+	showXGrid := len(layout.Gantt) > 0 || len(layout.Intervals) > 0 ||
+		(!layout.XAxis.Categorical && len(layout.Lines) == 0 && len(layout.Bars) == 0 && len(layout.Areas) == 0)
+	if showXGrid {
+		for _, tk := range layout.XAxis.Ticks {
+			px := mapPaintX(tk.Pos)
+			p.Line(px, oy+plot.Y, px, oy+plot.Y+plot.H, 1, gridCol)
+		}
 	}
 
 	for _, band := range layout.BaselineBands {

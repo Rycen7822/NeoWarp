@@ -263,6 +263,7 @@ func renderPinnedWidgetCard(
 			HostPaused: props.OpenUIHostPaused,
 			Policy:     props.OpenUILivePolicy,
 			OnAction:   onAction,
+			Embedded:   true,
 		})
 
 		if props.OnWidgetEdit != nil {

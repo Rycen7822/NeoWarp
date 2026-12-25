@@ -792,6 +792,7 @@ func TestOpenUIGuideConciseReferenceHandbookAndWriteHome(t *testing.T) {
 		"name = null",
 		"board pin --canvas <id>",
 		"skills/.system/declarative-generative-ui/SKILL.md",
+		"skills/.system/declarative-generative-ui/references/design_craft.md",
 		"skills/.system/declarative-generative-ui/references/charts.md",
 		"skills/.system/declarative-generative-ui/references/diagrams_svg_math.md",
 		"skills/.system/declarative-generative-ui/references/widgets_forms_tables.md",
@@ -810,6 +811,7 @@ func TestOpenUIGuideConciseReferenceHandbookAndWriteHome(t *testing.T) {
 	files := OpenUISkillFiles()
 	wantFiles := []string{
 		"SKILL.md",
+		"references/design_craft.md",
 		"references/charts.md",
 		"references/diagrams_svg_math.md",
 		"references/widgets_forms_tables.md",
@@ -833,6 +835,9 @@ func TestOpenUIGuideConciseReferenceHandbookAndWriteHome(t *testing.T) {
 	for _, want := range []string{
 		"name: declarative-generative-ui",
 		"Use when replying in chat",
+		"Use space, not boxes",
+		"Never wrap `Card` inside `Pressable`",
+		"State honesty",
 		"RadialChart(labels, values?, title?)",
 		"SingleStackedBarChart(items, title?, values?)",
 		"ChecksRing(items, size?, label?)",

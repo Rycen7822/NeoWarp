@@ -23,7 +23,7 @@ g = Diagram("Request Flow", [
 ], [DiagramEdge("ui", "api", "IPC"), DiagramEdge("api", "db", "SQL", "dashed")], "LR", [
   DiagramGroup("client", "Client", "accent"), DiagramGroup("core", "Daemon", "info")
 ])
-root = Card("Architecture", [g, Text("Selected: " + $sel)])
+root = Column([Header("Architecture"), g, Text("Selected: " + $sel, "muted")], "sm")
 ```
 
 ## 2. Custom Vector SVG & Safety Rules

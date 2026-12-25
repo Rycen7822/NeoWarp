@@ -344,6 +344,7 @@ func (rc *renderCtx) renderSVGNode(node *ComponentNode) {
 		Label:            "OpenUI SVG " + title,
 		MaxPreviewHeight: maxH,
 		Streaming:        rc.doc != nil && rc.doc.Streaming,
+		Frameless:        rc.surfaceDepth > 0,
 		Labels:           rc.svgViewLabels(),
 		OnOpenLightbox:   rc.onPreviewLightbox,
 	})

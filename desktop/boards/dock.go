@@ -1293,6 +1293,7 @@ func renderBoardCardSlot(
 					},
 					SourceText: rec.OpenUISource,
 					SurfaceID:  "board:" + boardID,
+					Embedded:   true,
 				})
 
 				if props.OnBoardEdit != nil {

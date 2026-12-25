@@ -42,6 +42,7 @@ type Props struct {
 	MaxPreviewHeight  float32
 	Streaming         bool
 	InitialShowSource bool
+	Frameless         bool
 	Labels            Labels
 	OnCopy            func(source string)
 	OnOpenLightbox    func(title string, doc *ui.SVG, rawPNG []byte, w, h float32)
@@ -82,10 +83,7 @@ func resolveLabels(in Labels) Labels {
 }
 
 func surfaceColors(p theme.DerivedPalette) (cardBg, canvasBg theme.RGBA) {
-	if p.Raw.IsLight {
-		return p.Surface1, p.Raw.Background.Solid()
-	}
-	return p.Surface3, p.Surface2
+	return p.Surface1, p.Raw.Background.Solid()
 }
 
 func View(props Props) ui.Element {
@@ -162,7 +160,7 @@ func View(props Props) ui.Element {
 		dimBadge = fmt.Sprintf("SVG · %dx%d", int(math.Round(float64(prep.Width))), int(math.Round(float64(prep.Height))))
 	}
 
-	root := ui.Column().Label(rootLabel).Style(
+	rootAttrs := []s.Attr{
 		s.Width(s.Fill),
 		s.Gap(8),
 		s.Padding(12),
@@ -170,7 +168,17 @@ func View(props Props) ui.Element {
 		s.Background(kit.Color(cardBg)),
 		s.BorderWidth(sep),
 		s.BorderColor(kit.Color(p.Outline)),
-	)
+	}
+	if props.Frameless {
+		rootAttrs = []s.Attr{
+			s.Width(s.Fill),
+			s.Gap(8),
+			s.Padding(8, 10),
+			s.Radius(kit.RadiusSM),
+			s.Background(kit.Color(canvasBg)),
+		}
+	}
+	root := ui.Column().Label(rootLabel).Style(rootAttrs...)
 
 	root.Children(func() {
 		ui.Row().Style(
@@ -339,17 +347,14 @@ func renderSVGPreview(
 	onLightbox func(),
 ) {
 	p := t.Palette
-	sep := float32(t.Ruler.PanelSeparatorWidth)
 	dispW, dispH := computePreviewDimensions(prep.Width, prep.Height, defaultMaxPreviewWidth, maxPreviewH)
 	zp := kit.NewZoomPan(kit.ZoomPanConfig{})
 
 	shell := ui.Box().Style(
 		s.Position(s.Relative),
 		s.Width(s.Fill),
-		s.Radius(kit.RadiusMD),
+		s.Radius(kit.RadiusSM),
 		s.Background(kit.Color(canvasBg)),
-		s.BorderWidth(sep),
-		s.BorderColor(kit.Color(p.Outline)),
 		s.Overflow(s.Clip),
 	)
 	shell.Children(func() {
@@ -431,16 +436,13 @@ func renderSVGPreview(
 
 func renderSourceCodeBox(t kit.Tokens, canvasBg theme.RGBA, source string) {
 	p := t.Palette
-	sep := float32(t.Ruler.PanelSeparatorWidth)
 	ui.Box().Label("SVG Source").Style(
 		s.Width(s.Fill),
 		s.MaxHeight(defaultMaxPreviewHeight),
 		s.Overflow(s.Scroll),
 		s.Padding(10),
-		s.Radius(kit.RadiusMD),
+		s.Radius(kit.RadiusSM),
 		s.Background(kit.Color(canvasBg)),
-		s.BorderWidth(sep),
-		s.BorderColor(kit.Color(p.Outline)),
 	).Children(func() {
 		ui.Box().Style(s.Width(s.Fill), s.Overflow(s.ScrollX)).Children(func() {
 			ui.Text(source).Style(

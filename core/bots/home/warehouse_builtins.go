@@ -90,7 +90,8 @@ var builtinLiveTrainMonitorSource = strings.Join([]string{
 	`lossChart = LineChart(m.labels, [Series("Loss", m.columns.loss)], "Loss Curve")`,
 	`lrChart = LineChart(m.labels, [Series("LR", m.columns.lr)], "Learning Rate")`,
 	`logs = Code(@Join(m.tail, "\n"), "text")`,
-	`root = Card("Training Monitor", [kpis, prog, alertBox, lossChart, lrChart, logs], m.updated_at)`,
+	`hdr = Header("Training Monitor", m.updated_at)`,
+	`root = Column([hdr, kpis, prog, alertBox, lossChart, lrChart, logs], "md")`,
 }, "\n")
 
 var builtinLiveLogWatchSource = strings.Join([]string{
@@ -129,7 +130,8 @@ var builtinLiveLogWatchSource = strings.Join([]string{
 	`cpuSpark = Sparkline(proc.history.cpu_pct, "accent", 44)`,
 	`alertBox = m.alert_count > 0 ? Alert("Log Alerts", @Join(m.alerts, "\n", "text"), "warning") : Text("No warnings or errors", "muted")`,
 	`tail = Code(@Join(m.tail, "\n"), "text")`,
-	`root = Card("Live Log Watch", [kpis, cpuSpark, alertBox, tail], m.updated_at)`,
+	`hdr = Header("Live Log Watch", m.updated_at)`,
+	`root = Column([hdr, kpis, cpuSpark, alertBox, tail], "md")`,
 }, "\n")
 
 var builtinServiceMetricsSource = strings.Join([]string{
@@ -161,7 +163,8 @@ var builtinServiceMetricsSource = strings.Join([]string{
 	`])`,
 	`latencyChart = LineChart(svc.labels, [Series("Latency (ms)", svc.columns.request_latency_ms)], "Request Latency")`,
 	`memoryChart = LineChart(proc.history.labels, [Series("RSS (MB)", proc.history.rss_mb)], "Process Memory")`,
-	`root = Card("Service Metrics", [summary, latencyChart, memoryChart], svc.updated_at)`,
+	`hdr = Header("Service Metrics", svc.updated_at)`,
+	`root = Column([hdr, summary, latencyChart, memoryChart], "md")`,
 }, "\n")
 
 var builtinArchitectureExplorerSource = strings.Join([]string{
@@ -193,7 +196,8 @@ var builtinArchitectureExplorerSource = strings.Join([]string{
 	`  Button("Inspect in Chat", Action([@ToAssistant("Explain the " + $selected + " layer in detail")]), "primary"),`,
 	`  Button("Reset Focus", Action([@Set($selected, "api")]), "secondary")`,
 	`])`,
-	`root = Card("Architecture Explorer", [graph, detail, actions], "Click any node to drill down")`,
+	`hdr = Header("Architecture Explorer", "Click any node to drill down")`,
+	`root = Column([hdr, graph, detail, actions], "md")`,
 }, "\n")
 
 var builtinReleaseGateSource = strings.Join([]string{
@@ -219,5 +223,6 @@ var builtinReleaseGateSource = strings.Join([]string{
 	`  Button("Approve Release", Action([@ToAssistant("Proceed with release to " + $env)]), "primary"),`,
 	`  Button("Inspect Diff", Action([@OpenDiff("")]), "secondary")`,
 	`])`,
-	`root = Card("Release Gate", [envPicker, kpis, checksTable, pipeline, actions], "Release readiness overview")`,
+	`hdr = Header("Release Gate", "Release readiness overview")`,
+	`root = Column([hdr, envPicker, kpis, checksTable, pipeline, actions], "md")`,
 }, "\n")

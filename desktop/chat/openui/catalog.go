@@ -470,7 +470,8 @@ func DefaultNeoWarpLibrary() *LibrarySpec {
 	add("Box", optArr("children", anyChild), optNum("padding"), optStr("bg"), optBool("border"), optNum("radius"),
 		enumProp("direction", "row", "column"), optGap("gap"))
 	add("Spacer", optNum("size"))
-	add("Card", reqStr("title"), optArr("children", anyChild), optStr("subtitle"))
+	add("Card", reqStr("title"), optArr("children", anyChild), optStr("subtitle"),
+		enumProp("variant", "default", "subtle", "flat"), actionSlot("action"))
 	add("Header", reqStr("title"), optStr("subtitle"))
 	add("Tabs", reqArr("items", anyChild), bindStr("value"))
 	add("TabItem", reqStr("value"), reqStr("label"), optArr("children", anyChild))
@@ -613,7 +614,8 @@ func DefaultNeoWarpLibrary() *LibrarySpec {
 	add("OptionCards", reqStr("name"), reqArr("items", nil), bindAny("value"), optBool("multi"), optStr("label"))
 	add("CheckBoxGroup", reqStr("name"), reqArr("items", nil), bindAny("value"), optStr("label"))
 	add("SwitchGroup", reqStr("name"), reqArr("items", nil), bindAny("value"), optStr("label"))
-	add("Pressable", reqArr("children", anyChild), actionSlot("action"), optBool("selected"), optStr("label"))
+	add("Pressable", reqArr("children", anyChild), actionSlot("action"), optBool("selected"), optStr("label"),
+		enumProp("variant", "default", "plain"))
 	add("Icon", reqStr("name"), optNum("size"), optStr("tone"))
 	add("IconButton", reqStr("icon"), reqStr("label"), actionSlot("action"), optStr("variant"))
 

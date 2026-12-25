@@ -4,12 +4,15 @@ Every component accepts positional args OR `{prop: value}` named props (containe
 
 ## 1. Layout & Overlays
 
-- `Stack(children, direction?, gap?)` — `direction`: `row` | `column`; `gap`: number or `xs` | `sm` | `md` | `lg`
+Prefer flat `Column` + `Header` + `Divider` + spacing (`gap: "sm"|"md"`) over nested `Card` frames (see `references/design_craft.md`).
+
+- `Stack(children, direction?, gap?)` — `direction`: `row` | `column`; `gap`: number or `xs` | `sm` | `md` | `lg` | `xl` (4/8/12/16/24px)
 - `Row(children, gap?)`, `Column(children, gap?)`
-- `Grid(children, columns?, gap?)` — auto-wraps to fewer columns in narrow sidebars/panes
+- `Grid(children, columns?, gap?)` — auto-wraps to fewer columns in narrow sidebars/panes (keep <=4 columns for readable cards)
 - `Box(children?, padding?, bg?, border?, radius?, direction?, gap?)` — `bg`: `card` | `surface` | `subtle` | `muted` | `header`; `direction`: `row` | `column`
 - `Spacer(size?)`
-- `Card(title, children?, subtitle?)`, `Header(title, subtitle?)`, `Divider(label?)`
+- `Card(title, children?, subtitle?, variant?, action?)` — `variant`: `default` | `subtle` | `flat`; pass `action` for a clickable card instead of `Pressable([Card(...)])`
+- `Header(title, subtitle?)`, `Divider(label?)`
 - `Tabs(items, $value?)`, `TabItem(value, label, children?)`
 - `Collapsible(title, children?, $open?)`, `Details(summary, children?, $open?)`
 - `Accordion(items)` + `AccordionItem(title, children?, $open?)`
@@ -45,7 +48,7 @@ Every component accepts positional args OR `{prop: value}` named props (containe
 - `Chips(name, items, $value?, multi?, label?)`
 - `OptionCards(name, items, $value?, multi?, label?)`
 - `CheckBoxGroup(name, items, $value?, label?)`, `SwitchGroup(name, items, $value?, label?)`
-- `Pressable(children, action?, selected?, label?)`
+- `Pressable(children, action?, selected?, label?, variant?)` — `variant`: `default` | `plain`; wrap `Column`/`Row` directly (never `Pressable([Card(...)])`)
 - `Icon(name, size?, tone?)` — aliases: `alert`/`warn`/`warning`, `ok`/`success`, `fail`/`x`, `bot`, `code`, plus built-in icon names
 - `IconButton(icon, label, action?, variant?)` — `variant`: `primary` | `secondary` | `danger` | `ghost`
 

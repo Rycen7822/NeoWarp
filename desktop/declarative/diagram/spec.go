@@ -223,11 +223,6 @@ func ResolveDiagramColors(p theme.DerivedPalette) DiagramColors {
 	cardBg := p.Surface1
 	canvasBg := p.Raw.Background.Solid()
 	labelBg := p.Surface2
-	if !p.Raw.IsLight {
-		cardBg = p.Surface3
-		canvasBg = p.Surface2
-		labelBg = p.Surface3
-	}
 	accent := p.UIAccentFill()
 	edgeDefault := p.Neutral5.Solid()
 	if !p.Raw.IsLight {

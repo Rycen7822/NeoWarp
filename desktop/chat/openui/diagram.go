@@ -163,6 +163,7 @@ func (rc *renderCtx) renderDiagramNode(node *ComponentNode, formName string) {
 		SummaryFmt:  t.T(i18n.KeyDeclarativeDiagramNodesEdges),
 	}
 
+	frameless := rc.surfaceDepth > 0
 	ui.Show(
 		func() bool { return errSig.Get() != "" },
 		func() { renderErrorBadge(t, errSig.Peek()) },
@@ -171,6 +172,7 @@ func (rc *renderCtx) renderDiagramNode(node *ComponentNode, formName string) {
 				State:          ds,
 				Label:          "OpenUI diagram " + title,
 				Labels:         labels,
+				Frameless:      frameless,
 				OnNodeClick:    onNodeClick,
 				OnOpenLightbox: onLightbox,
 			})

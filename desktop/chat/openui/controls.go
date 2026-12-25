@@ -665,7 +665,10 @@ func (rc *renderCtx) renderSegmentedControlNode(node *ComponentNode, formName st
 			}
 		}
 		ui.Row().Role(ui.RoleGroup).Label(groupLabel).Style(
-			openuiSurfaceAttrs(ot, ot.subtleFill, ot.hairlineSubtle, openuiRadiusControl, s.Padding(2), s.Gap(2), s.Wrap(true))...,
+			openuiSurfaceAttrs(
+				ot, ot.subtleFill, ot.hairlineSubtle, openuiRadiusControl,
+				s.AlignSelf(s.Start), s.Padding(2), s.Gap(2), s.Wrap(true),
+			)...,
 		).Children(func() {
 			for _, opt := range list {
 				if !rc.claimRenderNode() {
@@ -874,8 +877,9 @@ func (rc *renderCtx) renderChoiceNode(node *ComponentNode, formName string) {
 		}
 	}
 
+	choiceDepth := rc.surfaceDepth + 1
 	ui.Column().Role(ui.RoleGroup).Label("Choice " + name).Style(
-		openuiCardAttrs(ot, ot.cardBG, s.Width(s.Fill), s.Padding(10), s.Gap(8))...,
+		rc.nestedSurfaceAttrs(s.Width(s.Fill), s.Padding(10), s.Gap(8))...,
 	).Children(func() {
 		if lbl := propString(node, "label"); lbl != "" {
 			ui.Text(lbl).Style(ot.sansAttrs(ot.bodySize, s.Semibold, ot.strongInk)...)
@@ -883,7 +887,7 @@ func (rc *renderCtx) renderChoiceNode(node *ComponentNode, formName string) {
 		choiceCollapsedScope := choiceKey + "/collapsed"
 		choiceExpandedScope := choiceKey + "/expanded"
 		ui.Show(func() bool { return collapsedSig.Get() && curSig.Get() != "" }, func() {
-			rc.runScopedPass(choiceCollapsedScope, func() {
+			rc.runScopedPassAt(choiceCollapsedScope, choiceDepth, func() {
 				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
 					ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
 						ui.Box().Style(s.TextColor(ot.successInk)).Children(func() {
@@ -903,7 +907,7 @@ func (rc *renderCtx) renderChoiceNode(node *ComponentNode, formName string) {
 				})
 			})
 		}, func() {
-			rc.runScopedPass(choiceExpandedScope, func() {
+			rc.runScopedPassAt(choiceExpandedScope, choiceDepth, func() {
 				ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
 					if itemsExpr != nil && !itemsDeps.empty() {
 						rc.renderDynamicDeps(itemsDeps, func() {
@@ -1295,6 +1299,19 @@ func (rc *renderCtx) renderMultiToggleGroupNode(node *ComponentNode, formName st
 	})
 }
 
+func (rc *renderCtx) pressableSingleChildType(node *ComponentNode) string {
+	if children := toNodeSlice(node.Props["children"]); len(children) == 1 && children[0] != nil {
+		return children[0].Type
+	}
+	chExpr := unwrapRefToArray(rc.doc, rc.propExpr(node, "children"))
+	if arr, ok := chExpr.(*ArrayExpr); ok && len(arr.Elements) == 1 {
+		if call, ok := arr.Elements[0].(*CallExpr); ok && !call.IsFunc {
+			return call.Name
+		}
+	}
+	return ""
+}
+
 func (rc *renderCtx) renderPressableNode(node *ComponentNode, formName string) {
 	ot := rc.ot
 	staticSel := toBool(resolveBoundVal(rc.rt, node.Props["selected"]))
@@ -1316,23 +1333,79 @@ func (rc *renderCtx) renderPressableNode(node *ComponentNode, formName string) {
 	if label == "" {
 		label = "Pressable"
 	}
-	el := ui.Box().Role(ui.RoleButton).Label(label).Focusable().Style(
-		s.Radius(openuiRadiusCard),
-		s.BorderWidth(ot.borderW),
-		s.Width(s.Fill),
-		s.Padding(8, 10),
-		s.Cursor(s.CursorPointer),
-		s.Hover(s.Background(ot.hoverBG)),
-		s.Pressed(s.Scale(0.99)),
-		kit.ButtonPressMotion(),
-		ot.focusRingAttr(),
-		s.Dynamic(func() s.Attr {
-			if isSelected() {
-				return s.Of(s.Background(ot.subtleFill), s.BorderColor(ot.primaryFill))
-			}
-			return s.Of(s.Background(ot.cardBG), s.BorderColor(ot.hairlineSubtle))
-		}),
-	)
+	variant := strings.ToLower(strings.TrimSpace(propString(node, "variant")))
+	singleType := rc.pressableSingleChildType(node)
+	unwrapCard := variant != "plain" && singleType == "Card"
+	passthroughTile := variant != "plain" && (singleType == "KPI" || singleType == "Stat" || singleType == "Metric" || singleType == "Goal")
+	nested := rc.surfaceDepth > 0
+	rad := openuiRadiusCard
+	if nested {
+		rad = openuiRadiusNested
+	}
+
+	var styleAttrs []s.Attr
+	switch {
+	case variant == "plain":
+		styleAttrs = []s.Attr{
+			s.Radius(rad),
+			s.Width(s.Fill),
+			s.Cursor(s.CursorPointer),
+			s.Pressed(s.Scale(0.99)),
+			kit.ButtonPressMotion(),
+			ot.focusRingAttr(),
+			s.Dynamic(func() s.Attr {
+				if isSelected() {
+					return s.Background(ot.subtleFill)
+				}
+				return s.Of(s.Background(s.Transparent), s.Hover(s.Background(ot.hoverBG)))
+			}),
+		}
+	case passthroughTile:
+		styleAttrs = []s.Attr{
+			s.Radius(rad),
+			s.BorderWidth(ot.borderW),
+			s.Width(s.Fill),
+			s.Cursor(s.CursorPointer),
+			s.Pressed(s.Scale(0.99)),
+			kit.ButtonPressMotion(),
+			ot.focusRingAttr(),
+			s.Dynamic(func() s.Attr {
+				if isSelected() {
+					return s.BorderColor(ot.primaryFill)
+				}
+				return s.Of(s.BorderColor(s.Transparent), s.Hover(s.BorderColor(ot.hairlineDefault)))
+			}),
+		}
+	default:
+		restBG := ot.cardBG
+		restBorder := ot.hairlineSubtle
+		if nested {
+			restBG = ot.nestedBG
+			restBorder = s.Transparent
+		}
+		styleAttrs = []s.Attr{
+			s.Radius(rad),
+			s.BorderWidth(ot.borderW),
+			s.Width(s.Fill),
+			s.Padding(10, 12),
+			s.Cursor(s.CursorPointer),
+			s.Pressed(s.Scale(0.99)),
+			kit.ButtonPressMotion(),
+			ot.focusRingAttr(),
+			s.Dynamic(func() s.Attr {
+				if isSelected() {
+					return s.Of(s.Background(ot.subtleFill), s.BorderColor(ot.primaryFill))
+				}
+				return s.Of(
+					s.Background(restBG),
+					s.BorderColor(restBorder),
+					s.Hover(s.Background(ot.hoverBG), s.BorderColor(ot.hairlineDefault)),
+				)
+			}),
+		}
+	}
+
+	el := ui.Box().Role(ui.RoleButton).Label(label).Focusable().Style(styleAttrs...)
 	el.OnClick(func() {
 		if plan, ok := node.Props["action"].(*ActionPlan); ok && plan != nil {
 			if planRequiresValidation(plan) && !rc.rt.ValidateForm(formName) {
@@ -1342,7 +1415,24 @@ func (rc *renderCtx) renderPressableNode(node *ComponentNode, formName string) {
 		}
 	})
 	el.Children(func() {
-		rc.renderChildrenProp(node, "children", formName, false)
+		switch {
+		case unwrapCard:
+			prevSuppress := rc.suppressCardFrame
+			prevBump := rc.suppressCardBump
+			rc.suppressCardFrame = true
+			rc.suppressCardBump = true
+			defer func() {
+				rc.suppressCardFrame = prevSuppress
+				rc.suppressCardBump = prevBump
+			}()
+			rc.renderChildrenProp(node, "children", formName, false)
+		case variant == "plain" || passthroughTile:
+			rc.renderChildrenProp(node, "children", formName, false)
+		default:
+			rc.withSurfaceDepth(rc.surfaceDepth+1, func() {
+				rc.renderChildrenProp(node, "children", formName, false)
+			})
+		}
 	})
 }
 

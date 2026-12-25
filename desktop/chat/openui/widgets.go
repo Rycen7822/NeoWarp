@@ -128,19 +128,30 @@ func (rc *renderCtx) renderBoxNode(node *ComponentNode, formName string) {
 	if dir == s.Horizontal {
 		attrs = append(attrs, s.Wrap(true), s.Align(s.Center))
 	}
+	hasSurface := false
 	switch strings.ToLower(strings.TrimSpace(propString(node, "bg"))) {
 	case "card", "surface":
 		attrs = append(attrs, s.Background(ot.cardBG))
+		hasSurface = true
 	case "subtle", "muted":
 		attrs = append(attrs, s.Background(ot.subtleFill))
+		hasSurface = true
 	case "header":
 		attrs = append(attrs, s.Background(ot.headerBG))
+		hasSurface = true
 	}
 	if toBool(node.Props["border"]) {
 		attrs = append(attrs, s.BorderWidth(ot.borderW), s.BorderColor(ot.hairlineSubtle))
+		hasSurface = true
+	}
+	childDepth := rc.surfaceDepth
+	if hasSurface {
+		childDepth++
 	}
 	ui.Box().Style(attrs...).Children(func() {
-		rc.renderChildrenProp(node, "children", formName, dir == s.Horizontal)
+		rc.withSurfaceDepth(childDepth, func() {
+			rc.renderChildrenProp(node, "children", formName, dir == s.Horizontal)
+		})
 	})
 }
 
@@ -319,7 +330,7 @@ func (rc *renderCtx) renderKeyValueNode(node *ComponentNode) {
 	if len(items) == 0 {
 		return
 	}
-	ui.Column().Style(openuiCardAttrs(ot, ot.cardBG, s.Width(s.Fill), s.Overflow(s.Clip), s.Padding(8, 12), s.Gap(6))...).Children(func() {
+	ui.Column().Style(rc.nestedSurfaceAttrs(s.Width(s.Fill), s.Overflow(s.Clip), s.Padding(8, 12), s.Gap(6))...).Children(func() {
 		for i, el := range items {
 			if !rc.claimRenderNode() {
 				break
@@ -483,8 +494,9 @@ func (rc *renderCtx) renderTreeNode(node *ComponentNode) {
 			})
 			if len(kids) > 0 {
 				childScope := fmt.Sprintf("%s/node:%d:%s", parentScope, idx, id)
+				treeDepth := rc.surfaceDepth
 				ui.Show(openSig, func() {
-					rc.runScopedPass(childScope, func() {
+					rc.runScopedPassAt(childScope, treeDepth, func() {
 						renderLevel(kids, depth+1, childScope)
 					})
 				})
@@ -566,7 +578,7 @@ func (rc *renderCtx) renderRelativeTimeNode(node *ComponentNode) {
 func (rc *renderCtx) renderEmptyStateNode(node *ComponentNode, formName string) {
 	ot := rc.ot
 	ui.Column().Style(
-		openuiCardAttrs(ot, ot.subtleFill, s.Width(s.Fill), s.Padding(16), s.Align(s.Center), s.Gap(6))...,
+		rc.nestedSurfaceAttrs(s.Width(s.Fill), s.Padding(16), s.Align(s.Center), s.Gap(6))...,
 	).Children(func() {
 		ui.Text(propString(node, "title")).Style(ot.sansAttrs(ot.bodySize, s.Semibold, ot.strongInk)...)
 		if msg := propString(node, "message"); msg != "" {
@@ -703,12 +715,13 @@ func (rc *renderCtx) renderCarouselNode(node *ComponentNode, formName string) {
 		return ui.NewSignal(0)
 	})
 	n := len(items)
+	slideDepth := rc.surfaceDepth + 1
 	ui.Column().Role(ui.RoleGroup).Label("Carousel").Style(
-		openuiCardAttrs(ot, ot.cardBG, s.Width(s.Fill), s.Padding(10), s.Gap(8))...,
+		rc.nestedSurfaceAttrs(s.Width(s.Fill), s.Padding(10), s.Gap(8))...,
 	).Children(func() {
 		ui.Dynamic(func() {
 			cur := min(max(idxSig.Get(), 0), n-1)
-			rc.runScopedPass(fmt.Sprintf("%s/slide:%d", carouselKey, cur), func() {
+			rc.runScopedPassAt(fmt.Sprintf("%s/slide:%d", carouselKey, cur), slideDepth, func() {
 				rc.renderNodeSafe(items[cur], formName)
 			})
 		})
@@ -764,7 +777,7 @@ func (rc *renderCtx) renderModalNode(node *ComponentNode, formName string) {
 	modalScope := rc.widgetKey(node, title) + "/modal"
 	openSig, writeOpen := bindPropSignal(rc.rt, node.Props["open"], toBool)
 	ui.Dialog(openSig, func(panel ui.Element) {
-		rc.runScopedPass(modalScope, func() {
+		rc.runScopedPassAt(modalScope, 1, func() {
 			panel.Style(openuiCardAttrs(ot, ot.cardBG, s.MinWidth(320), s.MaxWidth(560), s.Padding(14), s.Gap(10))...)
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
 				ui.Text(title).Style(ot.sansAttrs(ot.bodySize+1, s.Semibold, ot.strongInk)...)
@@ -802,7 +815,7 @@ func (rc *renderCtx) renderPopoverNode(node *ComponentNode, formName string) {
 		}
 	})
 	ui.Popover(anchor, openSig, func(panel ui.Element) {
-		rc.runScopedPass(popoverScope, func() {
+		rc.runScopedPassAt(popoverScope, 1, func() {
 			panel.Style(openuiCardAttrs(ot, ot.cardBG, s.Padding(10), s.Gap(6), s.MinWidth(200))...)
 			rc.renderChildrenProp(node, "children", formName, false)
 		})
@@ -824,7 +837,7 @@ func (rc *renderCtx) renderDetailsNode(node *ComponentNode, formName string) {
 	}
 
 	ui.Column().Role(ui.RoleGroup).Label("Details " + summary).Style(
-		openuiCardAttrs(ot, ot.cardBG, s.Width(s.Fill), s.Padding(8, 10), s.Gap(4))...,
+		rc.nestedSurfaceAttrs(s.Width(s.Fill), s.Padding(8, 10), s.Gap(4))...,
 	).Children(func() {
 		trig := ui.Row().Role(ui.RoleButton).Label(summary).Focusable().Style(
 			s.Width(s.Fill), s.Align(s.Center), s.Gap(6), s.Padding(2, 4),
@@ -861,7 +874,9 @@ func (rc *renderCtx) renderDetailsNode(node *ComponentNode, formName string) {
 				return s.Of(s.Height(0), s.Overflow(s.Clip), s.Padding(0), s.Opacity(0))
 			}),
 		).Children(func() {
-			rc.renderChildrenProp(node, "children", formName, false)
+			rc.withSurfaceDepth(rc.surfaceDepth+1, func() {
+				rc.renderChildrenProp(node, "children", formName, false)
+			})
 		})
 	})
 }
@@ -1020,7 +1035,7 @@ func (rc *renderCtx) renderTimerNode(node *ComponentNode) {
 	}
 
 	ui.Row().Role(ui.RoleTimer).Label(label).Style(
-		openuiCardAttrs(ot, ot.cardBG, s.Padding(8, 12), s.Align(s.Center), s.Gap(10))...,
+		rc.nestedSurfaceAttrs(s.Padding(8, 12), s.Align(s.Center), s.Gap(10))...,
 	).Children(func() {
 		if label != "" {
 			ui.Text(label).Style(ot.sansAttrs(ot.captionSize, s.Medium, ot.mutedInk)...)
@@ -1062,7 +1077,7 @@ func (rc *renderCtx) renderFlashcardNode(node *ComponentNode) {
 	showHint := fcState.showHint
 
 	card := ui.Column().Role(ui.RoleButton).Label("Flashcard").Focusable().Style(
-		openuiCardAttrs(ot, ot.cardBG, s.Width(s.Fill), s.Padding(14), s.Gap(6), s.Cursor(s.CursorPointer), ot.focusRingAttr())...,
+		rc.nestedSurfaceAttrs(s.Width(s.Fill), s.Padding(14), s.Gap(6), s.Cursor(s.CursorPointer), ot.focusRingAttr())...,
 	)
 	card.OnClick(func() { flipped.Set(!flipped.Peek()) })
 	card.Children(func() {
@@ -1210,7 +1225,7 @@ func (rc *renderCtx) renderSmartKPIStatic(node *ComponentNode) {
 	}
 
 	ui.Column().Role(ui.RoleGroup).Style(
-		openuiCardAttrs(ot, ot.cardBG, s.Width(s.Fill), s.MinWidth(0), s.Overflow(s.Clip), s.Padding(10, 12), s.Gap(4))...,
+		rc.nestedSurfaceAttrs(s.Width(s.Fill), s.MinWidth(0), s.Overflow(s.Clip), s.Padding(10, 12), s.Gap(4))...,
 	).Children(func() {
 		ui.Text(propString(node, "label")).Style(
 			ot.sansAttrs(ot.captionSize, s.Medium, ot.mutedInk, s.SingleLine(true), s.Ellipsis("\u2026"))...,
@@ -1269,7 +1284,7 @@ func (rc *renderCtx) renderGoalNode(node *ComponentNode) {
 	}
 
 	ui.Column().Role(ui.RoleGroup).Label("Goal " + label).Style(
-		openuiCardAttrs(ot, ot.cardBG, s.Width(s.Fill), s.Padding(10, 12), s.Gap(6))...,
+		rc.nestedSurfaceAttrs(s.Width(s.Fill), s.Padding(10, 12), s.Gap(6))...,
 	).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
 			ui.Text(label).Style(ot.sansAttrs(ot.captionSize, s.Medium, ot.mutedInk)...)
@@ -1401,7 +1416,7 @@ func (rc *renderCtx) renderBreakdownStatic(node *ComponentNode, formName string,
 	}
 
 	ui.Column().Role(ui.RoleGroup).Label("Breakdown " + title).Style(
-		openuiCardAttrs(ot, ot.cardBG, s.Width(s.Fill), s.Padding(12), s.Gap(8))...,
+		rc.nestedSurfaceAttrs(s.Width(s.Fill), s.Padding(12), s.Gap(8))...,
 	).Children(func() {
 		if title != "" {
 			ui.Text(title).Style(ot.sansAttrs(ot.bodySize, s.Semibold, ot.strongInk)...)
@@ -1458,10 +1473,19 @@ func (rc *renderCtx) renderBreakdownStatic(node *ComponentNode, formName string,
 
 func (rc *renderCtx) renderFilterBarNode(node *ComponentNode, formName string) {
 	ot := rc.ot
-	attrs := openuiSurfaceAttrs(
-		ot, ot.subtleFill, ot.hairlineSubtle, openuiRadiusCard,
-		s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Padding(8, 10), s.Gap(8),
-	)
+	var attrs []s.Attr
+	if rc.surfaceDepth > 0 {
+		attrs = []s.Attr{
+			s.Radius(openuiRadiusNested),
+			s.Background(ot.nestedBG),
+			s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Padding(8, 10), s.Gap(8),
+		}
+	} else {
+		attrs = openuiSurfaceAttrs(
+			ot, ot.subtleFill, ot.hairlineSubtle, openuiRadiusCard,
+			s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Padding(8, 10), s.Gap(8),
+		)
+	}
 	ui.Row().Role(ui.RoleGroup).Label("FilterBar").Style(attrs...).Children(func() {
 		rc.renderChildrenProp(node, "filters", formName, true)
 	})
@@ -1492,7 +1516,9 @@ func (rc *renderCtx) renderWireframeNode(node *ComponentNode, formName string) {
 			ui.Text(headerTitle).Style(ot.sansAttrs(ot.microSize, s.Medium, ot.mutedInk, s.SingleLine(true))...)
 		})
 		ui.Column().Style(s.Width(s.Fill), s.Padding(12), s.Gap(8)).Children(func() {
-			rc.renderChildrenProp(node, "children", formName, false)
+			rc.withSurfaceDepth(rc.surfaceDepth+1, func() {
+				rc.renderChildrenProp(node, "children", formName, false)
+			})
 		})
 	})
 }

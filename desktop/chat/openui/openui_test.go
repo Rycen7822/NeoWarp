@@ -5261,3 +5261,69 @@ root = Stack([btn, Text(@Default(m.status, "none"))])`
 	}
 	mu.Unlock()
 }
+
+func TestOpenUISurfaceNestingPressableUnwrapAndClickableCard(t *testing.T) {
+	lib := DefaultNeoWarpLibrary()
+	src := strings.Join([]string{
+		`$picked = "none"`,
+		`$count = 1`,
+		`tile = Pressable([Card("Run 01", [Badge("OK", "success"), Text("count=" + $count, "muted")])], ` +
+			`Action([@Set($picked, "run-01")]), $picked == "run-01", "Run 01 Tile")`,
+		`direct = Card("Direct Click", [Text("Tap me")], "Subtitle", "subtle", Action([@Set($picked, "direct")]))`,
+		`flatCard = Card("Flat Section", [KPI("Latency", $count, null, null, "neutral", "number", null, "ms")], "", "flat")`,
+		`deep = Card("Outer", [Card("Inner", [Card("Deepest", [Text("leaf")])])])`,
+		`ch = LineChart(["T1", "T2"], [Series("Loss", [10, 5])], "Loss")`,
+		`logs = Code("line1\nline2", "log")`,
+		`root = Card("Board Root", [tile, direct, flatCard, deep, ch, logs])`,
+	}, "\n")
+	doc := ParseBatch(lib, src)
+	if len(doc.Errors) != 0 {
+		t.Fatalf("parse errors: %+v", doc.Errors)
+	}
+	for _, dark := range []bool{true, false} {
+		th := theme.Campbell()
+		if !dark {
+			th = theme.Light()
+		}
+		toks := kit.ResolveTokensOrDefault(kit.Tokens{Palette: th.Palette()})
+		rt := NewRuntime(nil)
+		tt := ui.NewTester(func() {
+			RenderDocument(RenderProps{
+				Tokens:   toks,
+				Doc:      doc,
+				Runtime:  rt,
+				Embedded: true,
+			})
+		}, 900, 1200)
+		tt.Frame()
+		if !tt.HasText("Board Root") || !tt.HasText("Run 01") || !tt.HasText("Direct Click") || !tt.HasText("Deepest") {
+			tt.Close()
+			t.Fatalf("dark=%v missing expected nested card texts: %v", dark, tt.Texts())
+		}
+		if err := tt.Click("Run 01 Tile"); err != nil {
+			tt.Close()
+			t.Fatalf("dark=%v click unwrapped Pressable([Card]): %v", dark, err)
+		}
+		tt.Frame()
+		if got := rt.GetState("$picked"); got != "run-01" {
+			tt.Close()
+			t.Fatalf("dark=%v picked after Pressable click = %v, want run-01", dark, got)
+		}
+		if err := tt.Click("Card Direct Click"); err != nil {
+			tt.Close()
+			t.Fatalf("dark=%v click Card with action: %v", dark, err)
+		}
+		tt.Frame()
+		if got := rt.GetState("$picked"); got != "direct" {
+			tt.Close()
+			t.Fatalf("dark=%v picked after Card click = %v, want direct", dark, got)
+		}
+		rt.SetState("$count", 42)
+		tt.Frame()
+		if !tt.HasText("count=42") || !tt.HasText("42 ms") {
+			tt.Close()
+			t.Fatalf("dark=%v reactive update inside nested cards failed, texts=%v", dark, tt.Texts())
+		}
+		tt.Close()
+	}
+}

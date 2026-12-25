@@ -1248,3 +1248,45 @@ func TestMultiSeriesLegendToggleAndDistributionQuartiles(t *testing.T) {
 		t.Fatalf("expected computed median 30, got err=%v dist=%+v", err, dl.Distributions)
 	}
 }
+
+func TestChartFramelessDarkAndLightRenderCleanly(t *testing.T) {
+	spec := ChartSpec{
+		ID:    "frameless-line",
+		Title: "Throughput",
+		XAxis: AxisSpec{Label: "Time", Scale: AxisLinear, Categories: []string{"T1", "T2", "T3"}},
+		YAxis: AxisSpec{Label: "Rate", Scale: AxisLinear},
+		Series: []ChartSeries{{
+			ID:    "s1",
+			Label: "calls/min",
+			Kind:  SeriesLine,
+			Points: []ChartPoint{
+				{X: 0, Y: f64Ptr(120), Label: "T1"},
+				{X: 1, Y: f64Ptr(240), Label: "T2"},
+				{X: 2, Y: f64Ptr(180), Label: "T3"},
+			},
+		}},
+	}
+	for _, dark := range []bool{true, false} {
+		toks := testTokens(dark)
+		colors := ResolveChartColors(toks.Palette)
+		if colors.Background == colors.EmbeddedBackground {
+			t.Fatalf("dark=%v expected distinct Background vs EmbeddedBackground", dark)
+		}
+		st := NewChartState(toks)
+		if err := st.SetSpec(spec, LayoutOptions{}); err != nil {
+			t.Fatalf("dark=%v SetSpec: %v", dark, err)
+		}
+		tt := ui.NewTester(func() {
+			View(Props{State: st, Label: "Frameless chart", Frameless: true})
+		}, 560, 320)
+		tt.Frame()
+		assertReactiveClean(t, tt)
+		if !tt.HasText("Throughput") || !tt.HasText("calls/min") {
+			tt.Close()
+			st.Close()
+			t.Fatalf("dark=%v missing chart title/legend in frameless mode, texts=%v", dark, tt.Texts())
+		}
+		tt.Close()
+		st.Close()
+	}
+}

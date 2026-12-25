@@ -8,23 +8,24 @@ import (
 )
 
 type ChartColors struct {
-	Background     theme.RGBA
-	PlotBackground theme.RGBA
-	Border         theme.RGBA
-	GridLine       theme.RGBA
-	AxisLine       theme.RGBA
-	TitleText      theme.RGBA
-	SubText        theme.RGBA
-	TickText       theme.RGBA
-	BaselineLine   theme.RGBA
-	BaselineMuted  theme.RGBA
-	BaselineBand   theme.RGBA
-	Crosshair      theme.RGBA
-	TooltipBg      theme.RGBA
-	TooltipBorder  theme.RGBA
-	TooltipText    theme.RGBA
-	WarningBadge   theme.RGBA
-	TrackFill      theme.RGBA
+	Background         theme.RGBA
+	EmbeddedBackground theme.RGBA
+	PlotBackground     theme.RGBA
+	Border             theme.RGBA
+	GridLine           theme.RGBA
+	AxisLine           theme.RGBA
+	TitleText          theme.RGBA
+	SubText            theme.RGBA
+	TickText           theme.RGBA
+	BaselineLine       theme.RGBA
+	BaselineMuted      theme.RGBA
+	BaselineBand       theme.RGBA
+	Crosshair          theme.RGBA
+	TooltipBg          theme.RGBA
+	TooltipBorder      theme.RGBA
+	TooltipText        theme.RGBA
+	WarningBadge       theme.RGBA
+	TrackFill          theme.RGBA
 }
 
 func resolvePalette(p theme.DerivedPalette) theme.DerivedPalette {
@@ -37,29 +38,31 @@ func resolvePalette(p theme.DerivedPalette) theme.DerivedPalette {
 func ResolveChartColors(p theme.DerivedPalette) ChartColors {
 	p = resolvePalette(p)
 	cardBG := p.Surface1
-	plotBG := p.Raw.Background.Solid()
+	embeddedBG := p.Raw.Background.Solid()
+	gridAlpha := uint8(65)
 	if !p.Raw.IsLight {
-		cardBG = p.Surface3
-		plotBG = p.Surface2
+		embeddedBG = p.Surface2
+		gridAlpha = 55
 	}
 	return ChartColors{
-		Background:     cardBG,
-		PlotBackground: plotBG,
-		Border:         p.Outline,
-		GridLine:       p.Outline,
-		AxisLine:       p.SplitPaneBorder,
-		TitleText:      p.TextMain,
-		SubText:        p.TextSub,
-		TickText:       p.TextSub,
-		BaselineLine:   p.StatusWarning,
-		BaselineMuted:  p.Neutral6,
-		BaselineBand:   theme.WithOpacity(p.StatusWarning, 18),
-		Crosshair:      p.Neutral5,
-		TooltipBg:      p.Surface3,
-		TooltipBorder:  p.SplitPaneBorder,
-		TooltipText:    p.TextMain,
-		WarningBadge:   p.StatusWarning,
-		TrackFill:      theme.WithOpacity(p.Outline, 65),
+		Background:         cardBG,
+		EmbeddedBackground: embeddedBG,
+		PlotBackground:     cardBG,
+		Border:             p.Outline,
+		GridLine:           theme.WithOpacity(p.Outline, gridAlpha),
+		AxisLine:           p.SplitPaneBorder,
+		TitleText:          p.TextMain,
+		SubText:            p.TextSub,
+		TickText:           p.TextSub,
+		BaselineLine:       p.StatusWarning,
+		BaselineMuted:      p.Neutral6,
+		BaselineBand:       theme.WithOpacity(p.StatusWarning, 18),
+		Crosshair:          p.Neutral5,
+		TooltipBg:          p.Surface3,
+		TooltipBorder:      p.SplitPaneBorder,
+		TooltipText:        p.TextMain,
+		WarningBadge:       p.StatusWarning,
+		TrackFill:          theme.WithOpacity(p.Outline, 65),
 	}
 }
 

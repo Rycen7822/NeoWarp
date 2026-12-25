@@ -24,6 +24,7 @@ import (
 
 const (
 	openuiRadiusCard    float32 = kit.RadiusMD
+	openuiRadiusNested  float32 = kit.RadiusSM
 	openuiRadiusControl float32 = kit.RadiusSM
 	openuiRadiusInput   float32 = kit.RadiusMD
 	openuiDiffMaxH      float32 = 288
@@ -38,6 +39,8 @@ type openuiTokens struct {
 	microSize       float32
 	codeSize        float32
 	cardBG          s.Color
+	nestedBG        s.Color
+	wellBG          s.Color
 	headerBG        s.Color
 	inputBG         s.Color
 	subtleFill      s.Color
@@ -51,6 +54,7 @@ type openuiTokens struct {
 	strongInk       s.Color
 	mutedInk        s.Color
 	hintInk         s.Color
+	hairlineFaint   s.Color
 	hairlineSubtle  s.Color
 	hairlineDefault s.Color
 	focusRing       s.Color
@@ -94,26 +98,33 @@ func resolveOpenUITokens(tokens kit.Tokens) openuiTokens {
 	fgRGBA := pickRGBA(p.TextMain, pickRGBA(p.Raw.Foreground, defaultFg))
 	fg := kit.Color(fgRGBA)
 
-	var cardRGBA, inputRGBA, secondaryRGBA, secondaryHoverRGBA, primaryHoverRGBA theme.RGBA
+	var cardRGBA, nestedRGBA, wellRGBA, inputRGBA, secondaryRGBA, secondaryHoverRGBA, primaryHoverRGBA theme.RGBA
+	var worstInkSurface theme.RGBA
 	var headerAlpha, subtleAlpha, hoverAlpha, errTintAlpha float32
 	if p.Raw.IsLight {
 		cardRGBA = pickRGBA(p.Surface1, theme.Blend(bg, theme.WithOpacity(fgRGBA, 2)))
+		nestedRGBA = bg
+		wellRGBA = pickRGBA(p.Surface2, theme.Blend(cardRGBA, theme.WithOpacity(fgRGBA, 4)))
+		worstInkSurface = wellRGBA
 		inputRGBA = bg
 		secondaryRGBA = pickRGBA(p.Surface2, theme.Blend(cardRGBA, theme.WithOpacity(fgRGBA, 4)))
 		secondaryHoverRGBA = pickRGBA(p.ButtonHover, theme.Blend(secondaryRGBA, theme.WithOpacity(fgRGBA, 6)))
 		primaryHoverRGBA = theme.Blend(fgRGBA, theme.WithOpacity(bg, 14))
 		headerAlpha, subtleAlpha, hoverAlpha, errTintAlpha = 0.03, 0.04, 0.05, 0.08
 	} else {
-		cardRGBA = pickRGBA(p.Surface2, pickRGBA(p.Surface1, theme.Blend(bg, theme.WithOpacity(fgRGBA, 4))))
+		cardRGBA = pickRGBA(p.Surface1, theme.Blend(bg, theme.WithOpacity(fgRGBA, 4)))
+		nestedRGBA = pickRGBA(p.Surface2, theme.Blend(cardRGBA, theme.WithOpacity(fgRGBA, 5)))
+		wellRGBA = bg
+		worstInkSurface = nestedRGBA
 		inputRGBA = pickRGBA(p.Surface1, bg)
-		secondaryRGBA = pickRGBA(p.Surface3, theme.Blend(cardRGBA, theme.WithOpacity(fgRGBA, 6)))
+		secondaryRGBA = pickRGBA(p.Surface3, theme.Blend(nestedRGBA, theme.WithOpacity(fgRGBA, 6)))
 		secondaryHoverRGBA = pickRGBA(p.ButtonHover, theme.Blend(secondaryRGBA, theme.WithOpacity(fgRGBA, 8)))
 		primaryHoverRGBA = theme.Blend(fgRGBA, theme.WithOpacity(theme.RGBA{R: 0xFF, G: 0xFF, B: 0xFF, A: 255}, 18))
 		headerAlpha, subtleAlpha, hoverAlpha, errTintAlpha = 0.04, 0.05, 0.07, 0.10
 	}
 	primaryOnFillRGBA := theme.PickBestForegroundColor(fgRGBA, bg, fgRGBA, theme.MinContrastText)
 	legible := func(c theme.RGBA) s.Color {
-		return kit.Color(theme.ForegroundColorWithMinimumContrast(c, cardRGBA, theme.MinContrastText))
+		return kit.Color(theme.ForegroundColorWithMinimumContrast(c, worstInkSurface, theme.MinContrastText))
 	}
 
 	rawMuted := pickRGBA(p.TextSub, theme.Blend(fgRGBA, theme.WithOpacity(cardRGBA, 38)))
@@ -127,19 +138,21 @@ func resolveOpenUITokens(tokens kit.Tokens) openuiTokens {
 
 	hairlineDefault := fg.Alpha(0.10)
 	hairlineSubtle := fg.Alpha(0.08)
+	hairlineFaint := fg.Alpha(0.04)
 	if p.Outline.A > 0 {
 		ol := kit.Color(p.Outline)
 		hairlineDefault = ol
 		hairlineSubtle = ol.Alpha(0.65)
+		hairlineFaint = ol.Alpha(0.35)
 	}
 	focusCol := fg.Alpha(0.45)
 	if acc := p.UIAccentFill(); acc.A > 0 {
 		focusCol = kit.Color(acc).Alpha(0.55)
 	}
 	errTintAlphaU8 := uint8(errTintAlpha*255 + 0.5)
-	errInkRGBA := theme.ForegroundColorWithMinimumContrast(rawErr, cardRGBA, theme.MinContrastText)
+	errInkRGBA := theme.ForegroundColorWithMinimumContrast(rawErr, worstInkSurface, theme.MinContrastText)
 	for range 4 {
-		blended := theme.Blend(cardRGBA, theme.RGBA{R: errInkRGBA.R, G: errInkRGBA.G, B: errInkRGBA.B, A: errTintAlphaU8})
+		blended := theme.Blend(worstInkSurface, theme.RGBA{R: errInkRGBA.R, G: errInkRGBA.G, B: errInkRGBA.B, A: errTintAlphaU8})
 		if theme.ContrastRatio(errInkRGBA, blended) >= theme.MinContrastText {
 			break
 		}
@@ -155,6 +168,8 @@ func resolveOpenUITokens(tokens kit.Tokens) openuiTokens {
 		microSize:       microSize,
 		codeSize:        codeSize,
 		cardBG:          kit.Color(cardRGBA),
+		nestedBG:        kit.Color(nestedRGBA),
+		wellBG:          kit.Color(wellRGBA),
 		headerBG:        fg.Alpha(headerAlpha),
 		inputBG:         kit.Color(inputRGBA),
 		subtleFill:      fg.Alpha(subtleAlpha),
@@ -168,6 +183,7 @@ func resolveOpenUITokens(tokens kit.Tokens) openuiTokens {
 		strongInk:       legible(fgRGBA),
 		mutedInk:        legible(rawMuted),
 		hintInk:         legible(rawHint),
+		hairlineFaint:   hairlineFaint,
 		hairlineSubtle:  hairlineSubtle,
 		hairlineDefault: hairlineDefault,
 		focusRing:       focusCol,
@@ -211,6 +227,7 @@ type RenderProps struct {
 	OnReportNotDrawn  func(diagnostics []Diagnostic)
 	SourceText        string
 	SurfaceID         string
+	Embedded          bool
 }
 
 type reactiveDeps struct {
@@ -240,6 +257,10 @@ type renderCtx struct {
 	onOpenCanvas      func(surfaceID, title, openuiSource string)
 	sourceText        string
 	surfaceID         string
+	embedded          bool
+	surfaceDepth      int
+	suppressCardFrame bool
+	suppressCardBump  bool
 	depsCache         map[Expr]reactiveDeps
 	evalCache         *evalContext
 	evalCacheRev      uint64
@@ -464,19 +485,32 @@ func (rc *renderCtx) depsFor(expr Expr) reactiveDeps {
 }
 
 func (rc *renderCtx) runPass(fn func()) {
-	rc.runScopedPass(rc.scopePath, fn)
+	rc.runScopedPassAt(rc.scopePath, rc.surfaceDepth, fn)
 }
 
 func (rc *renderCtx) runScopedPass(scope string, fn func()) {
+	rc.runScopedPassAt(scope, rc.surfaceDepth, fn)
+}
+
+func (rc *renderCtx) runScopedPassAt(scope string, depth int, fn func()) {
 	prevScope := rc.scopePath
+	prevDepth := rc.surfaceDepth
+	prevSuppress := rc.suppressCardFrame
+	prevSuppressBump := rc.suppressCardBump
 	prevWidgetOcc := rc.widgetOcc
 	prevScopeOcc := rc.scopeOcc
 	rc.scopePath = scope
+	rc.surfaceDepth = depth
+	rc.suppressCardFrame = false
+	rc.suppressCardBump = false
 	rc.widgetOcc = nil
 	rc.scopeOcc = nil
 	if rc.active {
 		defer func() {
 			rc.scopePath = prevScope
+			rc.surfaceDepth = prevDepth
+			rc.suppressCardFrame = prevSuppress
+			rc.suppressCardBump = prevSuppressBump
 			rc.widgetOcc = prevWidgetOcc
 			rc.scopeOcc = prevScopeOcc
 		}()
@@ -489,10 +523,38 @@ func (rc *renderCtx) runScopedPass(scope string, fn func()) {
 	defer func() {
 		rc.active = false
 		rc.scopePath = prevScope
+		rc.surfaceDepth = prevDepth
+		rc.suppressCardFrame = prevSuppress
+		rc.suppressCardBump = prevSuppressBump
 		rc.widgetOcc = prevWidgetOcc
 		rc.scopeOcc = prevScopeOcc
 	}()
 	fn()
+}
+
+func (rc *renderCtx) withSurfaceDepth(depth int, fn func()) {
+	prev := rc.surfaceDepth
+	rc.surfaceDepth = depth
+	defer func() { rc.surfaceDepth = prev }()
+	fn()
+}
+
+func (rc *renderCtx) nestedSurfaceAttrs(extra ...s.Attr) []s.Attr {
+	if rc.surfaceDepth == 0 {
+		return openuiCardAttrs(rc.ot, rc.ot.cardBG, extra...)
+	}
+	attrs := make([]s.Attr, 0, 2+len(extra))
+	attrs = append(attrs, s.Radius(openuiRadiusNested), s.Background(rc.ot.nestedBG))
+	return append(attrs, extra...)
+}
+
+func (rc *renderCtx) recessedWellAttrs(extra ...s.Attr) []s.Attr {
+	if rc.surfaceDepth == 0 {
+		return openuiCardAttrs(rc.ot, rc.ot.cardBG, extra...)
+	}
+	attrs := make([]s.Attr, 0, 2+len(extra))
+	attrs = append(attrs, s.Radius(openuiRadiusNested), s.Background(rc.ot.wellBG))
+	return append(attrs, extra...)
 }
 
 func (rc *renderCtx) claimRenderNode() bool {
@@ -730,6 +792,7 @@ func RenderDocument(props RenderProps) ui.Element {
 				onOpenCanvas:      props.OnOpenCanvas,
 				sourceText:        props.SourceText,
 				surfaceID:         props.SurfaceID,
+				embedded:          props.Embedded,
 			}
 			rc.renderRoot()
 			if rc.mdOpts != nil {
@@ -753,6 +816,10 @@ func (rc *renderCtx) renderRoot() {
 			}
 		}
 		if rc.doc.Root != nil {
+			if rc.embedded && rc.doc.Root.Type == "Card" && propString(rc.doc.Root, "variant") == "" {
+				rc.suppressCardFrame = true
+				rc.suppressCardBump = false
+			}
 			rc.renderNodeSafe(rc.doc.Root, "")
 		}
 	})
@@ -769,8 +836,9 @@ func (rc *renderCtx) trackDeps(deps reactiveDeps) {
 
 func (rc *renderCtx) renderDynamicDeps(deps reactiveDeps, fn func()) {
 	scope := rc.nextScope("dyn")
+	depth := rc.surfaceDepth
 	ui.Dynamic(func() {
-		rc.runScopedPass(scope, func() {
+		rc.runScopedPassAt(scope, depth, func() {
 			rc.trackDeps(deps)
 			fn()
 		})
@@ -783,13 +851,14 @@ func (rc *renderCtx) renderReactiveExpr(expr Expr, stmtID, formName string, loca
 		return false
 	}
 	scope := rc.nextScope("dyn")
+	depth := rc.surfaceDepth
 	valMemo := ui.NewMemoFunc(func() any {
 		rc.trackDeps(deps)
 		return rc.evalLive(expr, stmtID, locals)
 	}, sameOpenUIValue)
 	ui.Dynamic(func() {
 		val := valMemo.Get()
-		rc.runScopedPass(scope, func() {
+		rc.runScopedPassAt(scope, depth, func() {
 			rc.renderDynamicValue(val, formName)
 		})
 	})
@@ -806,6 +875,7 @@ func (rc *renderCtx) renderMemoComponent(node *ComponentNode, renderStatic func(
 	}
 	call, stmtID, locals := node.rawExpr, node.StatementID, node.locals
 	scope := rc.nextScope("dyn")
+	depth := rc.surfaceDepth
 	nodeMemo := ui.NewMemoFunc(func() *ComponentNode {
 		rc.trackDeps(deps)
 		return rc.evalComponentLive(call, stmtID, locals)
@@ -815,7 +885,7 @@ func (rc *renderCtx) renderMemoComponent(node *ComponentNode, renderStatic func(
 		if fresh == nil {
 			return
 		}
-		rc.runScopedPass(scope, func() {
+		rc.runScopedPassAt(scope, depth, func() {
 			renderStatic(fresh)
 		})
 	})
@@ -1098,13 +1168,7 @@ func (rc *renderCtx) renderNode(node *ComponentNode, formName string) {
 		rc.renderGridNode(node, formName)
 
 	case "Card":
-		ui.Column().Role(ui.RoleGroup).Label("Card " + propString(node, "title")).Style(
-			openuiCardAttrs(ot, ot.cardBG, s.Width(s.Fill), s.Padding(12), s.Gap(8))...,
-		).Children(func() {
-			rc.optionalReactiveText(node, "title", ot.sansAttrs(ot.bodySize, s.Semibold, ot.strongInk)...)
-			rc.optionalReactiveText(node, "subtitle", ot.sansAttrs(ot.captionSize, s.Regular, ot.mutedInk)...)
-			rc.renderChildrenProp(node, "children", formName, false)
-		})
+		rc.renderCardNode(node, formName)
 
 	case "Header":
 		ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
@@ -1151,7 +1215,7 @@ func (rc *renderCtx) renderNode(node *ComponentNode, formName string) {
 
 	case "Metric":
 		ui.Column().Role(ui.RoleGroup).Style(
-			openuiCardAttrs(ot, ot.cardBG, s.Width(s.Fill), s.MinWidth(0), s.Overflow(s.Clip), s.Padding(10, 12), s.Gap(4))...,
+			rc.nestedSurfaceAttrs(s.Width(s.Fill), s.MinWidth(0), s.Overflow(s.Clip), s.Padding(10, 12), s.Gap(4))...,
 		).Children(func() {
 			rc.reactiveSectionLabel(node, "label", propString(node, "label"), s.SingleLine(true), s.Ellipsis("\u2026"))
 			rc.reactiveTabularText(
@@ -1201,6 +1265,92 @@ func (rc *renderCtx) renderNode(node *ComponentNode, formName string) {
 		}
 		rc.renderReactiveLeaf(node, formName)
 	}
+}
+
+func (rc *renderCtx) renderCardNode(node *ComponentNode, formName string) {
+	ot := rc.ot
+	suppress := rc.suppressCardFrame
+	suppressBump := rc.suppressCardBump
+	rc.suppressCardFrame = false
+	rc.suppressCardBump = false
+
+	plan, hasAction := node.Props["action"].(*ActionPlan)
+	hasAction = hasAction && plan != nil
+	variant := strings.ToLower(strings.TrimSpace(propString(node, "variant")))
+	title := propString(node, "title")
+
+	var attrs []s.Attr
+	childDepth := rc.surfaceDepth + 1
+	switch {
+	case suppress:
+		gap := float32(6)
+		if !suppressBump {
+			gap = 10
+			childDepth = rc.surfaceDepth
+		} else {
+			childDepth = max(rc.surfaceDepth, 1)
+		}
+		attrs = []s.Attr{s.Width(s.Fill), s.Gap(gap)}
+	case variant == "flat":
+		attrs = []s.Attr{s.Width(s.Fill), s.Gap(8)}
+		childDepth = rc.surfaceDepth
+	case variant == "subtle" || (variant == "" && rc.surfaceDepth == 1):
+		attrs = []s.Attr{
+			s.Radius(openuiRadiusNested),
+			s.Background(ot.nestedBG),
+			s.Width(s.Fill),
+			s.Padding(10, 12),
+			s.Gap(6),
+		}
+	case variant == "" && rc.surfaceDepth >= 2:
+		attrs = []s.Attr{
+			s.Width(s.Fill),
+			s.Padding(8, 0, 0, 0),
+			s.BorderWidth(ot.borderW, 0, 0, 0),
+			s.BorderColor(ot.hairlineFaint),
+			s.Gap(6),
+		}
+	default:
+		attrs = openuiCardAttrs(ot, ot.cardBG, s.Width(s.Fill), s.Padding(12, 14), s.Gap(8))
+	}
+
+	role := ui.RoleGroup
+	if hasAction && !suppress {
+		role = ui.RoleButton
+		if variant == "subtle" || (variant == "" && rc.surfaceDepth == 1) {
+			attrs = append(attrs,
+				s.BorderWidth(ot.borderW),
+				s.BorderColor(s.Transparent),
+				s.Hover(s.Background(ot.hoverBG), s.BorderColor(ot.hairlineDefault)),
+			)
+		} else {
+			attrs = append(attrs, s.Hover(s.Background(ot.hoverBG)))
+		}
+		attrs = append(attrs,
+			s.Cursor(s.CursorPointer),
+			s.Pressed(s.Scale(0.99)),
+			kit.ButtonPressMotion(),
+			ot.focusRingAttr(),
+		)
+	}
+
+	col := ui.Column().Role(role).Label("Card " + title)
+	if hasAction && !suppress {
+		col.Focusable()
+		col.OnClick(func() {
+			if planRequiresValidation(plan) && !rc.rt.ValidateForm(formName) {
+				return
+			}
+			rc.rt.DispatchAction(plan, formName, rc.onAction)
+		})
+	}
+	col.Style(attrs...).Children(func() {
+		rc.optionalReactiveText(node, "title", ot.sansAttrs(ot.bodySize, s.Semibold, ot.strongInk)...)
+		rc.optionalReactiveText(node, "subtitle", ot.sansAttrs(ot.captionSize, s.Regular, ot.mutedInk)...)
+		rc.withSurfaceDepth(childDepth, func() {
+			rc.renderChildrenProp(node, "children", formName, false)
+		})
+	})
 }
 
 func (rc *renderCtx) renderReactiveLeaf(node *ComponentNode, formName string) {
@@ -1290,7 +1440,7 @@ func (rc *renderCtx) renderLeafStatic(node *ComponentNode, formName string) {
 		rc.renderCodeNode(node)
 
 	case "Diff":
-		renderDiffNode(ot, node)
+		rc.renderDiffNode(node)
 
 	case "Svg":
 		rc.renderSVGNode(node)
@@ -1596,13 +1746,14 @@ func (rc *renderCtx) renderGridNode(node *ComponentNode, formName string) {
 		if deps := rc.depsFor(rawChExpr); !deps.empty() {
 			stmtID, locals := node.StatementID, node.locals
 			scope := rc.nextScope("dyn")
+			depth := rc.surfaceDepth
 			chMemo := ui.NewMemoFunc(func() any {
 				rc.trackDeps(deps)
 				return rc.evalLive(rawChExpr, stmtID, locals)
 			}, sameOpenUIValue)
 			ui.Dynamic(func() {
 				children := toNodeSlice(chMemo.Get())
-				rc.runScopedPass(scope, func() {
+				rc.runScopedPassAt(scope, depth, func() {
 					rc.renderGridCells(len(children), cols, gap, func(idx int) {
 						rc.renderNodeSafe(children[idx], formName)
 					})
@@ -1676,6 +1827,7 @@ func (rc *renderCtx) renderCollapsibleNode(node *ComponentNode, formName string)
 		)
 	})
 	panelScope := key + "/panel"
+	panelDepth := rc.surfaceDepth
 	co.Panel(func(panel ui.Element) {
 		panelAttrs := []s.Attr{
 			s.Width(s.Fill),
@@ -1694,7 +1846,7 @@ func (rc *renderCtx) renderCollapsibleNode(node *ComponentNode, formName string)
 			s.BorderColor(ot.hairlineSubtle),
 			s.Gap(6),
 		).Children(func() {
-			rc.runScopedPass(panelScope, func() {
+			rc.runScopedPassAt(panelScope, panelDepth, func() {
 				rc.renderChildrenProp(node, "children", formName, false)
 			})
 		})
@@ -1746,9 +1898,10 @@ func (rc *renderCtx) renderTabsNode(node *ComponentNode, formName string) {
 				)
 			}
 		})
+		tabDepth := rc.surfaceDepth
 		ui.Dynamic(func() {
 			cur := active.Get()
-			rc.runScopedPass(key+"/tab:"+cur, func() {
+			rc.runScopedPassAt(key+"/tab:"+cur, tabDepth, func() {
 				for i, it := range items {
 					if propString(it, "value") == cur {
 						rc.renderChildrenProp(it, "children", formName, false)
@@ -1825,7 +1978,7 @@ func (rc *renderCtx) renderCodeNode(node *ComponentNode) {
 	}
 
 	ui.Column().Role(ui.RoleGroup).Label("OpenUI code " + lang).Style(
-		openuiCardAttrs(ot, ot.cardBG, s.Width(s.Fill), s.Overflow(s.Clip))...,
+		rc.recessedWellAttrs(s.Width(s.Fill), s.Overflow(s.Clip))...,
 	).Children(func() {
 		ui.Row().Style(
 			s.Width(s.Fill),
@@ -1914,12 +2067,17 @@ func (rc *renderCtx) renderListNode(node *ComponentNode, formName string) {
 	})
 }
 
-func renderDiffNode(ot openuiTokens, node *ComponentNode) {
+func (rc *renderCtx) renderDiffNode(node *ComponentNode) {
+	ot := rc.ot
 	t := ot.t
 	path := propString(node, "path")
 	patch := propString(node, "patch")
+	editorBG := ot.cardBG
+	if rc.surfaceDepth > 0 {
+		editorBG = ot.wellBG
+	}
 	box := ui.Column().Label("OpenUI diff " + path).Style(
-		openuiCardAttrs(ot, ot.cardBG, s.Width(s.Fill), s.Overflow(s.Clip))...,
+		rc.recessedWellAttrs(s.Width(s.Fill), s.Overflow(s.Clip))...,
 	)
 	box.Children(func() {
 		if path != "" {
@@ -1938,7 +2096,7 @@ func renderDiffNode(ot openuiTokens, node *ComponentNode) {
 			normPatch := normalizeDiffPatch(path, patch)
 			if files, err := editor.ParsePatch(normPatch); err == nil && len(files) > 0 {
 				et := declarative.BuildDiffEditorTheme(t)
-				et.Background = ot.cardBG
+				et.Background = editorBG
 				et.Text = ot.bodyInk
 				et.LineNumber = ot.hintInk
 				et.Added = ot.diffAddSolid
@@ -2459,13 +2617,13 @@ func propGapFloat32(node *ComponentNode, key string, def float32) float32 {
 		case "xs":
 			return 4
 		case "sm":
-			return 6
+			return 8
 		case "md":
-			return 10
+			return 12
 		case "lg":
-			return 14
+			return 16
 		case "xl":
-			return 18
+			return 24
 		}
 	}
 	return def

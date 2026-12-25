@@ -26,12 +26,21 @@ Use fenced ```` ```openui ```` blocks (OpenUI Lang 1.0) in Bot replies, Canvas w
   - `@Set($var, value)` / `@Reset($var)`
 - **State persistence**: append a trailing `]]>openui:context` JSON block when state must survive reloads.
 
+## Visual Craft & Anti-Nesting Rules
+
+- **Use space, not boxes**: keep at most one structural card frame per visual group. Never nest `Card` inside `Card` just to title a subgroup (use `Header`, `Text(..., "heading")`, `Divider`, `Column`, or `Card` `variant: "flat"|"subtle"`).
+- **Flat roots for Boards & Widgets**: Pinned Boards and Home Widgets already have a framed outer shell — start with `root = Column([Header(...), ...], "md")` instead of wrapping everything in `Card`.
+- **Never wrap `Card` in `Pressable`**: use `Card({title, children, variant: "subtle", action: Action(...)})` for clickable cards, or `Pressable([Column([...])], Action(...))`.
+- **Match density to sidebars**: for 10+ status cells or experiment runs, use `StatusTimeline`, `Heatmap`, or a sortable `Table` instead of dozens of tiny cards in `Grid(..., 13)`.
+- **Honest states & plain labels**: distinguish pending/stale/unavailable (`"—"`, `null` chart gaps, explicit status text) from `0`; use `Icon(...)`/`Badge(...)` instead of emojis; pair status colors with text; name actions in 2–4 direct words.
+
 ## On-Demand Reference Map
 
 Read **only** the specific reference file needed for your current task:
 
 | Need | Reference File |
 |---|---|
+| Visual craft, anti-nesting, dashboard layout, chart selection & UX self-check | `references/design_craft.md` |
 | 22 vector charts, `Series`/`Slice`, confidence bands, `null` gaps | `references/charts.md` |
 | Interactive `Diagram`/`FlowGraph`, all 10 SVG primitives, SVG geometry/pitfall rules & MyGo support matrix, LaTeX `Math` | `references/diagrams_svg_math.md` |
 | Layout, overlays (`Modal`/`Popover`), controls, forms, BI widgets, `Table`/`EditableTable`, `SourceNote` | `references/widgets_forms_tables.md` |
@@ -42,7 +51,8 @@ Read **only** the specific reference file needed for your current task:
 
 ```openui
 $view = "donut"
+hdr = Header("Codebase Split", "Share by layer")
 toggle = SegmentedControl([SelectItem("donut", "Donut"), SelectItem("pie", "Pie"), SelectItem("bar", "Bar")], $view)
-chart = Chart("Module Share", $view, ["Core", "Desktop", "CLI"], [Series("LOC", [48, 34, 18])])
-root = Card("Codebase Split", [toggle, chart])
+chart = Chart("Module Share (%)", $view, ["Core", "Desktop", "CLI"], [Series("LOC", [48, 34, 18])])
+root = Column([hdr, toggle, chart], "sm")
 ```

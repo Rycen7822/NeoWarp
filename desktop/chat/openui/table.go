@@ -258,8 +258,9 @@ func (rc *renderCtx) renderTableNode(node *ComponentNode) {
 			})
 		}
 
+		tableDepth := rc.surfaceDepth
 		ui.Dynamic(func() {
-			rc.runScopedPass(tableKey+"/body", func() {
+			rc.runScopedPassAt(tableKey+"/body", tableDepth, func() {
 				cur := node
 				if tableNodeMemo != nil {
 					cur = tableNodeMemo.Get()
@@ -328,12 +329,22 @@ func (rc *renderCtx) renderTableNode(node *ComponentNode) {
 				}
 
 				renderGrid := func() {
-					tableAttrs := []s.Attr{
-						s.Width(s.Fill),
-						s.Radius(openuiRadiusCard),
-						s.BorderWidth(ot.borderW),
-						s.BorderColor(ot.hairlineSubtle),
-						s.Overflow(s.Clip),
+					var tableAttrs []s.Attr
+					if rc.surfaceDepth > 0 {
+						tableAttrs = []s.Attr{
+							s.Width(s.Fill),
+							s.Radius(openuiRadiusNested),
+							s.Background(ot.nestedBG),
+							s.Overflow(s.Clip),
+						}
+					} else {
+						tableAttrs = []s.Attr{
+							s.Width(s.Fill),
+							s.Radius(openuiRadiusCard),
+							s.BorderWidth(ot.borderW),
+							s.BorderColor(ot.hairlineSubtle),
+							s.Overflow(s.Clip),
+						}
 					}
 					if needScrollX {
 						tableAttrs = append(tableAttrs, s.MinWidth(s.Percent(100)))
@@ -660,10 +671,11 @@ func (rc *renderCtx) renderEditableTableNode(node *ComponentNode, formName strin
 		return
 	}
 	scope := rc.nextScope("editable_table")
+	tableDepth := rc.surfaceDepth
 	colNames := extractStringList(asAnySlice(node.Props["columns"]))
 	rawRows := asAnySlice(node.Props["rows"])
 	ui.Dynamic(func() {
-		rc.runScopedPass(scope, func() {
+		rc.runScopedPassAt(scope, tableDepth, func() {
 			_ = wState.resetRev.Get()
 			rc.renderEditableTableStatic(wState, name, colNames, rawRows, formName)
 		})
@@ -758,7 +770,7 @@ func (rc *renderCtx) renderEditableTableStatic(
 	}
 
 	ui.Column().Role(ui.RoleTable).Label("EditableTable " + name).Style(
-		openuiCardAttrs(ot, ot.cardBG, s.Width(s.Fill), s.Padding(8), s.Gap(6))...,
+		rc.nestedSurfaceAttrs(s.Width(s.Fill), s.Padding(8), s.Gap(6))...,
 	).Children(func() {
 		ui.Row().Role(ui.RoleRow).Style(
 			s.Width(s.Fill), s.Padding(6, 8), s.Gap(8), s.Background(ot.headerBG), s.Radius(openuiRadiusControl),

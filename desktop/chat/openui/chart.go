@@ -61,6 +61,7 @@ func (rc *renderCtx) resolveChartTypeRaw(node *ComponentNode) string {
 
 func (rc *renderCtx) mountChartSpec(title string, spec chart.ChartSpec) {
 	t := rc.t
+	frameless := rc.surfaceDepth > 0
 	cs := chart.NewChartState(t)
 	errSig := ui.NewSignal("")
 	specSig := ui.NewSignal(&spec)
@@ -72,7 +73,7 @@ func (rc *renderCtx) mountChartSpec(title string, spec chart.ChartSpec) {
 	ui.Show(
 		func() bool { return errSig.Get() != "" },
 		func() { renderErrorBadge(t, errSig.Peek()) },
-		func() { chart.View(chart.Props{State: cs, Label: "OpenUI chart " + title}) },
+		func() { chart.View(chart.Props{State: cs, Label: "OpenUI chart " + title, Frameless: frameless}) },
 	)
 }
 
