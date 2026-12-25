@@ -23,6 +23,66 @@ type swarmWatchEntry struct {
 	conns             map[*ipc.Conn]struct{}
 }
 
+func (e *swarmWatchEntry) stop() {
+	if e == nil {
+		return
+	}
+	if e.cancel != nil {
+		e.cancel()
+	}
+	if e.watcher != nil {
+		e.watcher.Stop()
+	}
+}
+
+func (d *Daemon) readSwarmSnapshot(ctx context.Context, opts swarm.ResolveOptions) (string, swarm.Snapshot, bool) {
+	_, appRoot, ok, err := swarm.ResolveSwarmDir(ctx, opts)
+	if err != nil || !ok {
+		return "", swarm.Snapshot{}, false
+	}
+	snap, err := swarm.ReadSnapshot(appRoot, opts.ProviderSessionID, 1)
+	if err != nil || !snap.HasSwarm {
+		return "", swarm.Snapshot{}, false
+	}
+	return appRoot, snap, true
+}
+
+func (d *Daemon) recordConnWatchLocked(conn *ipc.Conn, sessionID string) {
+	if conn == nil {
+		return
+	}
+	if d.connSwarmWatches == nil {
+		d.connSwarmWatches = make(map[*ipc.Conn]map[string]struct{})
+	}
+	set := d.connSwarmWatches[conn]
+	if set == nil {
+		set = make(map[string]struct{})
+		d.connSwarmWatches[conn] = set
+	}
+	set[sessionID] = struct{}{}
+}
+
+func (d *Daemon) removeConnWatchLocked(conn *ipc.Conn, sessionID string) {
+	if conn == nil {
+		return
+	}
+	if set := d.connSwarmWatches[conn]; set != nil {
+		delete(set, sessionID)
+		if len(set) == 0 {
+			delete(d.connSwarmWatches, conn)
+		}
+	}
+}
+
+func (d *Daemon) removePendingConnLocked(sessionID string, conn *ipc.Conn) {
+	if pset := d.pendingSwarmConns[sessionID]; pset != nil {
+		delete(pset, conn)
+		if len(pset) == 0 {
+			delete(d.pendingSwarmConns, sessionID)
+		}
+	}
+}
+
 type daemonWSLChecker struct {
 	probe *projects.WSLProbe
 }
@@ -85,15 +145,10 @@ func (d *Daemon) handleChatSwarmGet(ctx context.Context, raw json.RawMessage) (a
 	if !isAgy || !hasPID {
 		return swarm.Snapshot{HasSwarm: false}, nil
 	}
-	_, appRoot, ok, rerr := swarm.ResolveSwarmDir(ctx, opts)
-	if rerr != nil || !ok {
-		return swarm.Snapshot{HasSwarm: false}, nil
+	if _, snap, ok := d.readSwarmSnapshot(ctx, opts); ok {
+		return snap, nil
 	}
-	snap, serr := swarm.ReadSnapshot(appRoot, opts.ProviderSessionID, 1)
-	if serr != nil {
-		return swarm.Snapshot{HasSwarm: false}, nil
-	}
-	return snap, nil
+	return swarm.Snapshot{HasSwarm: false}, nil
 }
 
 func (d *Daemon) startOrAttachSwarmWatcher(sessionID string, opts swarm.ResolveOptions, conn *ipc.Conn) *swarm.Watcher {
@@ -140,20 +195,12 @@ func (d *Daemon) startOrAttachSwarmWatcher(sessionID string, opts swarm.ResolveO
 	}
 	if conn != nil {
 		entry.conns[conn] = struct{}{}
-		set := d.connSwarmWatches[conn]
-		if set == nil {
-			set = make(map[string]struct{})
-			d.connSwarmWatches[conn] = set
-		}
-		set[sessionID] = struct{}{}
+		d.recordConnWatchLocked(conn, sessionID)
 	}
 	watcher := entry.watcher
 	d.swarmMu.Unlock()
 
-	if oldEntry != nil {
-		oldEntry.cancel()
-		oldEntry.watcher.Stop()
-	}
+	oldEntry.stop()
 	return watcher
 }
 
@@ -184,21 +231,13 @@ func (d *Daemon) handleChatSwarmWatch(ctx context.Context, raw json.RawMessage) 
 			if d.pendingSwarmConns == nil {
 				d.pendingSwarmConns = make(map[string]map[*ipc.Conn]struct{})
 			}
-			if d.connSwarmWatches == nil {
-				d.connSwarmWatches = make(map[*ipc.Conn]map[string]struct{})
-			}
 			pset := d.pendingSwarmConns[sessionID]
 			if pset == nil {
 				pset = make(map[*ipc.Conn]struct{})
 				d.pendingSwarmConns[sessionID] = pset
 			}
 			pset[conn] = struct{}{}
-			cset := d.connSwarmWatches[conn]
-			if cset == nil {
-				cset = make(map[string]struct{})
-				d.connSwarmWatches[conn] = cset
-			}
-			cset[sessionID] = struct{}{}
+			d.recordConnWatchLocked(conn, sessionID)
 			d.swarmMu.Unlock()
 		}
 		return swarm.Snapshot{HasSwarm: false}, nil
@@ -209,10 +248,8 @@ func (d *Daemon) handleChatSwarmWatch(ctx context.Context, raw json.RawMessage) 
 	if cur := watcher.Latest(); cur.HasSwarm {
 		return cur, nil
 	}
-	if _, appRoot, ok, rerr := swarm.ResolveSwarmDir(ctx, opts); rerr == nil && ok {
-		if snap, serr := swarm.ReadSnapshot(appRoot, opts.ProviderSessionID, 1); serr == nil && snap.HasSwarm {
-			return snap, nil
-		}
+	if _, snap, ok := d.readSwarmSnapshot(ctx, opts); ok {
+		return snap, nil
 	}
 	return swarm.Snapshot{HasSwarm: false}, nil
 }
@@ -236,25 +273,12 @@ func (d *Daemon) handleChatSwarmUnwatch(ctx context.Context, raw json.RawMessage
 		}
 	}
 	if conn != nil {
-		if pset := d.pendingSwarmConns[sessionID]; pset != nil {
-			delete(pset, conn)
-			if len(pset) == 0 {
-				delete(d.pendingSwarmConns, sessionID)
-			}
-		}
-		if set := d.connSwarmWatches[conn]; set != nil {
-			delete(set, sessionID)
-			if len(set) == 0 {
-				delete(d.connSwarmWatches, conn)
-			}
-		}
+		d.removePendingConnLocked(sessionID, conn)
+		d.removeConnWatchLocked(conn, sessionID)
 	}
 	d.swarmMu.Unlock()
 
-	if toStop != nil {
-		toStop.cancel()
-		toStop.watcher.Stop()
-	}
+	toStop.stop()
 	return map[string]any{"ok": true, "session_id": sessionID}, nil
 }
 
@@ -281,12 +305,8 @@ func (d *Daemon) handleChatSwarmWorkerTranscript(ctx context.Context, raw json.R
 	if !isAgy || !hasPID {
 		return swarm.WorkerTranscriptPage{WorkerID: workerID}, nil
 	}
-	_, appRoot, ok, rerr := swarm.ResolveSwarmDir(ctx, opts)
-	if rerr != nil || !ok {
-		return swarm.WorkerTranscriptPage{WorkerID: workerID}, nil
-	}
-	snap, serr := swarm.ReadSnapshot(appRoot, opts.ProviderSessionID, 1)
-	if serr != nil || !snap.HasSwarm {
+	appRoot, snap, ok := d.readSwarmSnapshot(ctx, opts)
+	if !ok {
 		return swarm.WorkerTranscriptPage{WorkerID: workerID}, nil
 	}
 	var matched *swarm.Member
@@ -377,32 +397,17 @@ func (d *Daemon) stopSwarmWatcher(sessionID string) {
 	d.swarmMu.Lock()
 	entry := d.swarmWatchers[sessionID]
 	delete(d.swarmWatchers, sessionID)
-	if pending := d.pendingSwarmConns[sessionID]; len(pending) > 0 {
-		for conn := range pending {
-			if set := d.connSwarmWatches[conn]; set != nil {
-				delete(set, sessionID)
-				if len(set) == 0 {
-					delete(d.connSwarmWatches, conn)
-				}
-			}
-		}
-		delete(d.pendingSwarmConns, sessionID)
+	for conn := range d.pendingSwarmConns[sessionID] {
+		d.removeConnWatchLocked(conn, sessionID)
 	}
+	delete(d.pendingSwarmConns, sessionID)
 	if entry != nil {
 		for conn := range entry.conns {
-			if set := d.connSwarmWatches[conn]; set != nil {
-				delete(set, sessionID)
-				if len(set) == 0 {
-					delete(d.connSwarmWatches, conn)
-				}
-			}
+			d.removeConnWatchLocked(conn, sessionID)
 		}
 	}
 	d.swarmMu.Unlock()
-	if entry != nil {
-		entry.cancel()
-		entry.watcher.Stop()
-	}
+	entry.stop()
 }
 
 func (d *Daemon) releaseSwarmWatchesForConn(conn *ipc.Conn) {
@@ -414,12 +419,7 @@ func (d *Daemon) releaseSwarmWatchesForConn(conn *ipc.Conn) {
 	set := d.connSwarmWatches[conn]
 	delete(d.connSwarmWatches, conn)
 	for sid := range set {
-		if pset := d.pendingSwarmConns[sid]; pset != nil {
-			delete(pset, conn)
-			if len(pset) == 0 {
-				delete(d.pendingSwarmConns, sid)
-			}
-		}
+		d.removePendingConnLocked(sid, conn)
 		if entry := d.swarmWatchers[sid]; entry != nil {
 			delete(entry.conns, conn)
 			if len(entry.conns) == 0 {
@@ -430,8 +430,7 @@ func (d *Daemon) releaseSwarmWatchesForConn(conn *ipc.Conn) {
 	}
 	d.swarmMu.Unlock()
 	for _, entry := range toStop {
-		entry.cancel()
-		entry.watcher.Stop()
+		entry.stop()
 	}
 }
 
@@ -446,8 +445,7 @@ func (d *Daemon) closeSwarmWatchers() {
 	clear(d.connSwarmWatches)
 	d.swarmMu.Unlock()
 	for _, entry := range toStop {
-		entry.cancel()
-		entry.watcher.Stop()
+		entry.stop()
 	}
 }
 

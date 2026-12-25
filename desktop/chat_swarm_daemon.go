@@ -24,6 +24,21 @@ type paneSwarmEntry struct {
 	agyCmdSeen        bool
 }
 
+func (e *paneSwarmEntry) stop() {
+	if e == nil {
+		return
+	}
+	if e.discoverCancel != nil {
+		e.discoverCancel()
+	}
+	if e.cancel != nil {
+		e.cancel()
+	}
+	if e.watcher != nil {
+		e.watcher.Stop()
+	}
+}
+
 func paneSwarmKey(paneID string) string {
 	id := strings.TrimSpace(paneID)
 	if id == "" {
@@ -197,6 +212,43 @@ func (sh *Shell) ensureSwarmWatchAsync(sessionID string) {
 	}()
 }
 
+func (sh *Shell) beginSwarmWorkerLoad(key, worker string, st *swarmui.PanelState) uint64 {
+	sh.swarmMu.Lock()
+	if sh.swarmWorkerGen == nil {
+		sh.swarmWorkerGen = make(map[string]uint64)
+	}
+	sh.swarmWorkerGen[key]++
+	gen := sh.swarmWorkerGen[key]
+	sh.swarmMu.Unlock()
+	sh.postUI(func() {
+		if strings.EqualFold(st.SelectedWorker.Peek(), worker) {
+			st.WorkerLoading.Set(true)
+		}
+	})
+	return gen
+}
+
+func (sh *Shell) finishSwarmWorkerLoad(
+	key, worker string,
+	gen uint64,
+	st *swarmui.PanelState,
+	page swarmcore.WorkerTranscriptPage,
+	err error,
+) {
+	sh.swarmMu.Lock()
+	stale := sh.swarmWorkerGen[key] != gen
+	sh.swarmMu.Unlock()
+	if stale {
+		return
+	}
+	sh.postUI(func() {
+		st.WorkerLoading.Set(false)
+		if err == nil && strings.EqualFold(st.SelectedWorker.Peek(), worker) {
+			st.WorkerTranscript.Set(page)
+		}
+	})
+}
+
 func (sh *Shell) fetchSwarmWorkerTranscriptAsync(sessionID, memberName string) {
 	sid := strings.TrimSpace(sessionID)
 	worker := strings.TrimSpace(memberName)
@@ -207,20 +259,7 @@ func (sh *Shell) fetchSwarmWorkerTranscriptAsync(sessionID, memberName string) {
 	if st == nil {
 		return
 	}
-	sh.swarmMu.Lock()
-	if sh.swarmWorkerGen == nil {
-		sh.swarmWorkerGen = make(map[string]uint64)
-	}
-	sh.swarmWorkerGen[sid]++
-	gen := sh.swarmWorkerGen[sid]
-	sh.swarmMu.Unlock()
-
-	sh.postUI(func() {
-		if strings.EqualFold(st.SelectedWorker.Peek(), worker) {
-			st.WorkerLoading.Set(true)
-		}
-	})
-
+	gen := sh.beginSwarmWorkerLoad(sid, worker, st)
 	go func() {
 		client := sh.wb.ade.DaemonClient()
 		if client == nil {
@@ -236,70 +275,41 @@ func (sh *Shell) fetchSwarmWorkerTranscriptAsync(sessionID, memberName string) {
 			"after_step": -1,
 			"limit":      250,
 		}, &page)
-
-		sh.swarmMu.Lock()
-		stale := sh.swarmWorkerGen[sid] != gen
-		sh.swarmMu.Unlock()
-		if stale {
-			return
-		}
-		sh.postUI(func() {
-			st.WorkerLoading.Set(false)
-			if err == nil && strings.EqualFold(st.SelectedWorker.Peek(), worker) {
-				st.WorkerTranscript.Set(page)
-			}
-		})
+		sh.finishSwarmWorkerLoad(sid, worker, gen, st, page, err)
 	}()
+}
+
+func (sh *Shell) buildSwarmPanelActions(fetchWorker func(string)) swarmui.Actions {
+	return swarmui.Actions{
+		OnSelectWorker:  fetchWorker,
+		OnRefreshWorker: fetchWorker,
+		OnExportSVG: func(svgContent string) {
+			if strings.TrimSpace(svgContent) != "" {
+				sh.copyToClipboard(svgContent)
+			}
+		},
+		OnOpenURL: func(dest string) {
+			if ui.SafeToOpen(dest) {
+				if c := ui.Current(); c != nil {
+					c.OpenURL(dest)
+				}
+			}
+		},
+	}
 }
 
 func (sh *Shell) swarmPanelActions(sessionID string) swarmui.Actions {
 	sid := strings.TrimSpace(sessionID)
-	return swarmui.Actions{
-		OnSelectWorker: func(memberName string) {
-			sh.fetchSwarmWorkerTranscriptAsync(sid, memberName)
-		},
-		OnRefreshWorker: func(memberName string) {
-			sh.fetchSwarmWorkerTranscriptAsync(sid, memberName)
-		},
-		OnExportSVG: func(svgContent string) {
-			if strings.TrimSpace(svgContent) == "" {
-				return
-			}
-			sh.copyToClipboard(svgContent)
-		},
-		OnOpenURL: func(dest string) {
-			if ui.SafeToOpen(dest) {
-				if c := ui.Current(); c != nil {
-					c.OpenURL(dest)
-				}
-			}
-		},
-	}
+	return sh.buildSwarmPanelActions(func(memberName string) {
+		sh.fetchSwarmWorkerTranscriptAsync(sid, memberName)
+	})
 }
 
 func (sh *Shell) paneSwarmPanelActions(paneID string) swarmui.Actions {
 	pid := strings.TrimSpace(paneID)
-	return swarmui.Actions{
-		OnSelectWorker: func(memberName string) {
-			sh.fetchPaneSwarmWorkerTranscriptAsync(pid, memberName)
-		},
-		OnRefreshWorker: func(memberName string) {
-			sh.fetchPaneSwarmWorkerTranscriptAsync(pid, memberName)
-		},
-		OnExportSVG: func(svgContent string) {
-			if strings.TrimSpace(svgContent) == "" {
-				return
-			}
-			sh.copyToClipboard(svgContent)
-		},
-		OnOpenURL: func(dest string) {
-			if ui.SafeToOpen(dest) {
-				if c := ui.Current(); c != nil {
-					c.OpenURL(dest)
-				}
-			}
-		},
-	}
+	return sh.buildSwarmPanelActions(func(memberName string) {
+		sh.fetchPaneSwarmWorkerTranscriptAsync(pid, memberName)
+	})
 }
 
 func (sh *Shell) activeSwarmContext() (sess *chatui.SessionState, paneID string) {
@@ -348,10 +358,7 @@ func (sh *Shell) attachPaneSwarmWatcher(paneID, appDataRoot, providerSessionID s
 		resolveOpts.AppDataDir = appDataRoot
 	}
 
-	var prevWatcher *swarmcore.Watcher
-	var prevCancel context.CancelFunc
-	var prevDiscoverCancel context.CancelFunc
-
+	var prevEntry *paneSwarmEntry
 	sh.swarmMu.Lock()
 	if sh.paneSwarmWatchers == nil {
 		sh.paneSwarmWatchers = make(map[string]*paneSwarmEntry)
@@ -366,9 +373,7 @@ func (sh *Shell) attachPaneSwarmWatcher(paneID, appDataRoot, providerSessionID s
 	agySeen := false
 	if entry != nil {
 		agySeen = entry.agyCmdSeen
-		prevWatcher = entry.watcher
-		prevCancel = entry.cancel
-		prevDiscoverCancel = entry.discoverCancel
+		prevEntry = entry
 	}
 	parentCtx := sh.lifeCtx
 	if parentCtx == nil {
@@ -405,15 +410,7 @@ func (sh *Shell) attachPaneSwarmWatcher(paneID, appDataRoot, providerSessionID s
 	}
 	sh.swarmMu.Unlock()
 
-	if prevDiscoverCancel != nil {
-		prevDiscoverCancel()
-	}
-	if prevCancel != nil {
-		prevCancel()
-	}
-	if prevWatcher != nil {
-		prevWatcher.Stop()
-	}
+	prevEntry.stop()
 	w.Start(wctx)
 	w.Nudge()
 }
@@ -454,6 +451,22 @@ func (sh *Shell) buildPaneSwarmDiscoverOptions(paneID, cwd string, allowFallback
 	return opts
 }
 
+func (sh *Shell) probeAndAttachPaneSwarm(ctx context.Context, paneID, cwd string, allowFallback bool) bool {
+	opts := sh.buildPaneSwarmDiscoverOptions(paneID, cwd, allowFallback)
+	root, sid, ok := swarmcore.DiscoverActiveSwarmForWorkspace(ctx, opts)
+	if !ok {
+		return false
+	}
+	sh.attachPaneSwarmWatcher(paneID, root, sid, swarmcore.ResolveOptions{
+		ProviderSessionID: sid,
+		AppDataDir:        root,
+		WSLDistro:         opts.WSLDistro,
+		WSLHome:           opts.WSLHome,
+		WSLChecker:        opts.WSLChecker,
+	})
+	return true
+}
+
 func (sh *Shell) onTerminalCommandSubmitted(paneID, cmd, cwd string) {
 	if sh == nil || sh.closed.Load() || !swarmcore.IsAgyCLICommand(cmd) {
 		return
@@ -490,22 +503,7 @@ func (sh *Shell) onTerminalCommandSubmitted(paneID, cmd, cwd string) {
 
 	go func() {
 		defer dcancel()
-		probe := func() bool {
-			opts := sh.buildPaneSwarmDiscoverOptions(pid, cwd, true)
-			root, sid, ok := swarmcore.DiscoverActiveSwarmForWorkspace(dctx, opts)
-			if !ok {
-				return false
-			}
-			sh.attachPaneSwarmWatcher(pid, root, sid, swarmcore.ResolveOptions{
-				ProviderSessionID: sid,
-				AppDataDir:        root,
-				WSLDistro:         opts.WSLDistro,
-				WSLHome:           opts.WSLHome,
-				WSLChecker:        opts.WSLChecker,
-			})
-			return true
-		}
-		if probe() {
+		if sh.probeAndAttachPaneSwarm(dctx, pid, cwd, true) {
 			return
 		}
 		ticker := time.NewTicker(2 * time.Second)
@@ -515,7 +513,7 @@ func (sh *Shell) onTerminalCommandSubmitted(paneID, cmd, cwd string) {
 			case <-dctx.Done():
 				return
 			case <-ticker.C:
-				if probe() {
+				if sh.probeAndAttachPaneSwarm(dctx, pid, cwd, true) {
 					return
 				}
 			}
@@ -560,18 +558,7 @@ func (sh *Shell) ensurePaneSwarmDiscoveryAsync(paneID string) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		opts := sh.buildPaneSwarmDiscoverOptions(pid, "", agySeen)
-		root, sid, ok := swarmcore.DiscoverActiveSwarmForWorkspace(ctx, opts)
-		if !ok {
-			return
-		}
-		sh.attachPaneSwarmWatcher(pid, root, sid, swarmcore.ResolveOptions{
-			ProviderSessionID: sid,
-			AppDataDir:        root,
-			WSLDistro:         opts.WSLDistro,
-			WSLHome:           opts.WSLHome,
-			WSLChecker:        opts.WSLChecker,
-		})
+		sh.probeAndAttachPaneSwarm(ctx, pid, "", agySeen)
 	}()
 }
 
@@ -587,27 +574,16 @@ func (sh *Shell) fetchPaneSwarmWorkerTranscriptAsync(paneID, memberName string) 
 		return
 	}
 	sh.swarmMu.Lock()
-	entry := sh.paneSwarmWatchers[key]
 	appRoot := ""
-	if entry != nil {
+	if entry := sh.paneSwarmWatchers[key]; entry != nil {
 		appRoot = entry.appDataRoot
 	}
-	if sh.swarmWorkerGen == nil {
-		sh.swarmWorkerGen = make(map[string]uint64)
-	}
-	sh.swarmWorkerGen[key]++
-	gen := sh.swarmWorkerGen[key]
 	sh.swarmMu.Unlock()
-
 	if appRoot == "" {
 		return
 	}
-	sh.postUI(func() {
-		if strings.EqualFold(st.SelectedWorker.Peek(), worker) {
-			st.WorkerLoading.Set(true)
-		}
-	})
 
+	gen := sh.beginSwarmWorkerLoad(key, worker, st)
 	snap := st.Snapshot.Peek()
 	var matched *swarmcore.Member
 	for i := range snap.Members {
@@ -632,18 +608,7 @@ func (sh *Shell) fetchPaneSwarmWorkerTranscriptAsync(paneID, memberName string) 
 		if page.Model == "" {
 			page.Model = mCopy.Model
 		}
-		sh.swarmMu.Lock()
-		stale := sh.swarmWorkerGen[key] != gen
-		sh.swarmMu.Unlock()
-		if stale {
-			return
-		}
-		sh.postUI(func() {
-			st.WorkerLoading.Set(false)
-			if err == nil && strings.EqualFold(st.SelectedWorker.Peek(), worker) {
-				st.WorkerTranscript.Set(page)
-			}
-		})
+		sh.finishSwarmWorkerLoad(key, worker, gen, st, page, err)
 	}()
 }
 
@@ -658,17 +623,7 @@ func (sh *Shell) stopPaneSwarm(paneID string) {
 	delete(sh.swarmStates, key)
 	delete(sh.swarmAutoOpened, key)
 	sh.swarmMu.Unlock()
-	if entry != nil {
-		if entry.discoverCancel != nil {
-			entry.discoverCancel()
-		}
-		if entry.cancel != nil {
-			entry.cancel()
-		}
-		if entry.watcher != nil {
-			entry.watcher.Stop()
-		}
-	}
+	entry.stop()
 }
 
 func (sh *Shell) closeAllPaneSwarms() {
@@ -683,15 +638,7 @@ func (sh *Shell) closeAllPaneSwarms() {
 	}
 	sh.swarmMu.Unlock()
 	for _, e := range entries {
-		if e.discoverCancel != nil {
-			e.discoverCancel()
-		}
-		if e.cancel != nil {
-			e.cancel()
-		}
-		if e.watcher != nil {
-			e.watcher.Stop()
-		}
+		e.stop()
 	}
 }
 

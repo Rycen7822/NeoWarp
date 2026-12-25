@@ -3,7 +3,6 @@ package swarm
 import (
 	"context"
 	"io"
-	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -233,18 +232,9 @@ func swarmMatchesWorkspace(sessionDir, targetNorm string) bool {
 }
 
 func normalizeWorkspaceComparePath(raw string) string {
-	s := strings.TrimSpace(raw)
+	s := decodeFileURI(raw)
 	if s == "" {
 		return ""
-	}
-	if strings.HasPrefix(strings.ToLower(s), "file://") {
-		if u, err := url.Parse(s); err == nil {
-			p, perr := url.PathUnescape(u.Path)
-			if perr != nil {
-				p = u.Path
-			}
-			s = p
-		}
 	}
 	s = strings.ReplaceAll(s, `\`, "/")
 	if strings.HasPrefix(strings.ToLower(s), "//wsl.localhost/") || strings.HasPrefix(strings.ToLower(s), "//wsl$/") {

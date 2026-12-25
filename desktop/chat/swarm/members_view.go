@@ -23,31 +23,7 @@ func renderMembersTab(t kit.Tokens, st *PanelState, actions Actions) {
 			s.BorderWidth(0, 0, sep, 0),
 			s.BorderColor(kit.Color(p.Outline)),
 		).Children(func() {
-			ui.Row().Style(
-				s.Width(s.Fill),
-				s.Height(28),
-				s.Align(s.Center),
-				s.Gap(6),
-				s.Padding(0, 8),
-				s.Radius(kit.RadiusSM),
-				s.Background(kit.Color(p.Surface1)),
-				s.BorderWidth(1),
-				s.BorderColor(kit.Color(p.Outline)),
-			).Children(func() {
-				ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
-					icons.Render(icons.Search, 13)
-				})
-				ui.TextInput(st.MembersQuery).Placeholder(t.T(i18n.KeyChatSwarmSearchMembers)).Style(
-					kit.ApplyUIFont(t.UIFont),
-					s.FontSize(kit.CompactFontSize(t.UIFont)),
-					s.TextColor(kit.Color(p.TextMain)),
-					s.Background(s.Transparent),
-					s.BorderWidth(0),
-					s.Padding(0),
-					s.Grow(1),
-					s.MinWidth(0),
-				)
-			})
+			renderSwarmSearchInput(t, st.MembersQuery, t.T(i18n.KeyChatSwarmSearchMembers), false)
 		})
 
 		scroll := ui.Column().TrackScroll(st.MembersScroll).Style(

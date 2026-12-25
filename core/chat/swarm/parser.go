@@ -801,7 +801,7 @@ func firstLinePreview(s string, maxRunes int) string {
 	return truncateRunes(firstLine(s), maxRunes)
 }
 
-func shortenWorkspaceURI(raw string) string {
+func decodeFileURI(raw string) string {
 	s := strings.TrimSpace(raw)
 	if strings.HasPrefix(strings.ToLower(s), "file://") {
 		if u, err := url.Parse(s); err == nil {
@@ -809,11 +809,16 @@ func shortenWorkspaceURI(raw string) string {
 			if err != nil {
 				p = u.Path
 			}
-			if runtime.GOOS == "windows" && len(p) >= 3 && p[0] == '/' && p[2] == ':' {
-				p = p[1:]
-			}
 			s = p
 		}
+	}
+	return s
+}
+
+func shortenWorkspaceURI(raw string) string {
+	s := decodeFileURI(raw)
+	if runtime.GOOS == "windows" && len(s) >= 3 && s[0] == '/' && s[2] == ':' {
+		s = s[1:]
 	}
 	s = strings.ReplaceAll(s, `\`, "/")
 	parts := strings.Split(strings.Trim(s, "/"), "/")

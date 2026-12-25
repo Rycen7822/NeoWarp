@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	swarmcore "github.com/Rycen7822/NeoWarp/core/chat/swarm"
+	"github.com/Rycen7822/NeoWarp/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/platform/i18n"
 	s "github.com/egoist/mygo/style"
@@ -204,4 +205,38 @@ func selectWorkerAction(st *PanelState, actions Actions, name string) {
 	if actions.OnSelectWorker != nil {
 		actions.OnSelectWorker(name)
 	}
+}
+
+func renderSwarmSearchInput(t kit.Tokens, query *ui.Signal[string], placeholder string, grow bool) {
+	p := t.Palette
+	attrs := []s.Attr{
+		s.Height(28),
+		s.Align(s.Center),
+		s.Gap(6),
+		s.Padding(0, 8),
+		s.Radius(kit.RadiusSM),
+		s.Background(kit.Color(p.Surface1)),
+		s.BorderWidth(1),
+		s.BorderColor(kit.Color(p.Outline)),
+	}
+	if grow {
+		attrs = append(attrs, s.Grow(1), s.MinWidth(0))
+	} else {
+		attrs = append(attrs, s.Width(s.Fill))
+	}
+	ui.Row().Style(attrs...).Children(func() {
+		ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
+			icons.Render(icons.Search, 13)
+		})
+		ui.TextInput(query).Placeholder(placeholder).Style(
+			kit.ApplyUIFont(t.UIFont),
+			s.FontSize(kit.CompactFontSize(t.UIFont)),
+			s.TextColor(kit.Color(p.TextMain)),
+			s.Background(s.Transparent),
+			s.BorderWidth(0),
+			s.Padding(0),
+			s.Grow(1),
+			s.MinWidth(0),
+		)
+	})
 }

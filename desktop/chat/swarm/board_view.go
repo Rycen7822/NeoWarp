@@ -89,32 +89,7 @@ func renderBoardToolbar(t kit.Tokens, st *PanelState, sep float32) {
 		s.BorderWidth(0, 0, sep, 0),
 		s.BorderColor(kit.Color(p.Outline)),
 	).Children(func() {
-		ui.Row().Style(
-			s.Grow(1),
-			s.MinWidth(0),
-			s.Height(28),
-			s.Align(s.Center),
-			s.Gap(6),
-			s.Padding(0, 8),
-			s.Radius(kit.RadiusSM),
-			s.Background(kit.Color(p.Surface1)),
-			s.BorderWidth(1),
-			s.BorderColor(kit.Color(p.Outline)),
-		).Children(func() {
-			ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
-				icons.Render(icons.Search, 13)
-			})
-			ui.TextInput(st.BoardQuery).Placeholder(t.T(i18n.KeyChatSwarmSearchPosts)).Style(
-				kit.ApplyUIFont(t.UIFont),
-				s.FontSize(kit.CompactFontSize(t.UIFont)),
-				s.TextColor(kit.Color(p.TextMain)),
-				s.Background(s.Transparent),
-				s.BorderWidth(0),
-				s.Padding(0),
-				s.Grow(1),
-				s.MinWidth(0),
-			)
-		})
+		renderSwarmSearchInput(t, st.BoardQuery, t.T(i18n.KeyChatSwarmSearchPosts), true)
 
 		filterBtn := ui.Row().Role(ui.RoleButton).Label(t.T(i18n.KeyChatSwarmFilterTitle)).Focusable().KeepFocus().Style(
 			s.Height(28),
