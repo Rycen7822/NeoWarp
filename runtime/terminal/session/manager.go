@@ -33,18 +33,19 @@ const (
 )
 
 type PanePromptState struct {
-	PaneID       string              `json:"pane_id"`
-	SessionID    string              `json:"session_id"`
-	Phase        PromptPhase         `json:"phase"`
-	PromptCount  int                 `json:"prompt_count"`
-	CommandCount int                 `json:"command_count"`
-	Running      bool                `json:"running"`
-	LastExitCode *int                `json:"last_exit_code,omitempty"`
-	LastMarker   terminal.OSC133Kind `json:"last_marker,omitempty"`
-	LastMarkerAt time.Time           `json:"last_marker_at,omitempty"`
-	CWD          string              `json:"cwd,omitempty"`
-	Title        string              `json:"title,omitempty"`
-	Dormant      bool                `json:"dormant"`
+	PaneID        string              `json:"pane_id"`
+	SessionID     string              `json:"session_id"`
+	Phase         PromptPhase         `json:"phase"`
+	PromptCount   int                 `json:"prompt_count"`
+	CommandCount  int                 `json:"command_count"`
+	FinishedCount int                 `json:"finished_count"`
+	Running       bool                `json:"running"`
+	LastExitCode  *int                `json:"last_exit_code,omitempty"`
+	LastMarker    terminal.OSC133Kind `json:"last_marker,omitempty"`
+	LastMarkerAt  time.Time           `json:"last_marker_at,omitempty"`
+	CWD           string              `json:"cwd,omitempty"`
+	Title         string              `json:"title,omitempty"`
+	Dormant       bool                `json:"dormant"`
 }
 
 type ChangeKind int
@@ -756,12 +757,12 @@ func (m *TabManager) CloseTab(tabID string) error {
 				if closeErr == nil {
 					closeErr = err
 				}
-				return closeErr
+				break
 			}
 			m.mu.RLock()
 			if m.activeID != "" || len(m.tabs) == 0 {
 				m.mu.RUnlock()
-				return closeErr
+				break
 			}
 			pick := nextIdx
 			if pick >= len(m.tabs) {
@@ -1261,6 +1262,7 @@ func (m *TabManager) applyOSC133Locked(pane *paneRecord, ev terminal.OSC133Event
 	case terminal.OSC133CommandFinished:
 		pane.prompt.Phase = PromptPhaseFinished
 		pane.prompt.Running = false
+		pane.prompt.FinishedCount++
 		if ev.ExitCode != nil {
 			code := *ev.ExitCode
 			pane.prompt.LastExitCode = &code

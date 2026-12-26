@@ -63,6 +63,9 @@ func discoverCondaEnvs(
 	env PaneEnvInfo,
 	liveEnv map[string]string,
 ) ([]string, bool) {
+	if spec.SSH != nil {
+		return nil, false
+	}
 	key := condaCacheKey{
 		isWSL:       spec.Host == terminal.HostWSL,
 		distro:      strings.ToLower(strings.TrimSpace(spec.WSLDistro)),
@@ -99,6 +102,9 @@ func discoverCondaEnvsUncached(
 	env PaneEnvInfo,
 	liveEnv map[string]string,
 ) ([]string, bool) {
+	if spec.SSH != nil {
+		return nil, false
+	}
 	var envDirs []string
 	var envTxtPath string
 	isWSL := spec.Host == terminal.HostWSL
@@ -249,6 +255,9 @@ func discoverNodeVersions(
 	env PaneEnvInfo,
 	liveEnv map[string]string,
 ) nodeEnvCatalog {
+	if spec.SSH != nil {
+		return nodeEnvCatalog{}
+	}
 	key := nodeCacheKey{
 		isWSL:     spec.Host == terminal.HostWSL,
 		distro:    strings.ToLower(strings.TrimSpace(spec.WSLDistro)),
@@ -292,6 +301,9 @@ func discoverNodeVersionsUncached(
 	env PaneEnvInfo,
 	liveEnv map[string]string,
 ) nodeEnvCatalog {
+	if spec.SSH != nil {
+		return nodeEnvCatalog{}
+	}
 	isWSL := spec.Host == terminal.HostWSL
 	type mgrRoot struct {
 		manager string

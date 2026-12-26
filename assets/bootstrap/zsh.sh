@@ -15,6 +15,10 @@ __neowarp_env_last_b64=""
 __neowarp_fzf_tab_disabled=0
 __neowarp_comp_hooks_installed=0
 __neowarp_comp_override=0
+__neowarp_prompt_saved=0
+__neowarp_zle_widgets_bound=0
+__neowarp_has_orig_line_init=0
+__neowarp_has_orig_accept_line=0
 
 __neowarp_urlencode_path() {
     local LC_ALL=C
@@ -366,8 +370,135 @@ __neowarp_handle_comp() {
     fi
 }
 
+__neowarp_save_shell_prompt() {
+    if (( __neowarp_prompt_saved )); then
+        return 0
+    fi
+    __neowarp_orig_prompt="${PROMPT:-}"
+    __neowarp_orig_ps1="${PS1:-}"
+    __neowarp_orig_rprompt="${RPROMPT:-}"
+    __neowarp_orig_rps1="${RPS1:-}"
+    __neowarp_orig_prompt2="${PROMPT2:-}"
+    __neowarp_orig_ps2="${PS2:-}"
+    __neowarp_orig_prompt_eol_mark="${PROMPT_EOL_MARK:-}"
+    __neowarp_prompt_saved=1
+}
+
+__neowarp_enter_warp_mode() {
+    __neowarp_save_shell_prompt
+    export NEOWARP_INPUT_MODE="warp"
+    __neowarp_teardown_external_prompts
+    __neowarp_wrap_prompt
+    __neowarp_install_comp_hooks
+}
+
+__neowarp_enter_shell_mode() {
+    export NEOWARP_INPUT_MODE="shell"
+    if (( __neowarp_fzf_tab_disabled )) && (( $+functions[enable-fzf-tab] )); then
+        enable-fzf-tab 2>/dev/null || true
+        __neowarp_fzf_tab_disabled=0
+        __neowarp_comp_hooks_installed=0
+    fi
+    if (( __neowarp_prompt_saved )); then
+        PROMPT="$__neowarp_orig_prompt"
+        PS1="$__neowarp_orig_ps1"
+        RPROMPT="$__neowarp_orig_rprompt"
+        RPS1="$__neowarp_orig_rps1"
+        PROMPT2="$__neowarp_orig_prompt2"
+        PS2="$__neowarp_orig_ps2"
+        PROMPT_EOL_MARK="$__neowarp_orig_prompt_eol_mark"
+    fi
+    if (( $+functions[prompt_powerlevel9k_setup] )); then
+        prompt_powerlevel9k_setup 2>/dev/null || true
+    fi
+}
+
+__neowarp_bind_zle_widgets() {
+    if (( __neowarp_zle_widgets_bound )); then
+        return 0
+    fi
+    if zle -A zle-line-init __neowarp_orig_zle_line_init 2>/dev/null; then
+        __neowarp_has_orig_line_init=1
+    fi
+    zle -N zle-line-init __neowarp_zle_line_init 2>/dev/null || true
+    if zle -A accept-line __neowarp_orig_accept_line 2>/dev/null; then
+        __neowarp_has_orig_accept_line=1
+    fi
+    zle -N accept-line __neowarp_accept_line 2>/dev/null || true
+    __neowarp_zle_widgets_bound=1
+}
+
+__neowarp_accept_line() {
+    local raw="$BUFFER" trimmed="" rest="" req_id="" b64_line="" b64_branch="" b64_cmd="" branch="" cmd=""
+    if [[ "$raw" == NW_COMP:* ]]; then
+        rest="${raw#NW_COMP:}"
+        req_id="${rest%%:*}"
+        b64_line="${rest#*:}"
+        __neowarp_enter_warp_mode
+        __neowarp_handle_comp "$req_id" "$b64_line"
+        BUFFER=""
+        CURSOR=0
+        printf '\r\033[2K\033[?25l' >/dev/tty
+        zle .accept-line
+        return 0
+    fi
+    trimmed="${raw#"${raw%%[![:space:]]*}"}"
+    trimmed="${trimmed%"${trimmed##*[![:space:]]}"}"
+    if [[ "$trimmed" == "NW_MODE:warp" ]]; then
+        __neowarp_enter_warp_mode
+        BUFFER=""
+        CURSOR=0
+        printf '\r\033[2K\033[?25l' >/dev/tty
+        zle .accept-line
+        return 0
+    fi
+    if [[ "$trimmed" == "NW_MODE:shell" ]]; then
+        __neowarp_enter_shell_mode
+        BUFFER=""
+        CURSOR=0
+        printf '\r\033[2K\033[?25h' >/dev/tty
+        zle .accept-line
+        return 0
+    fi
+    if [[ "$raw" == NW_V1:* ]]; then
+        rest="${raw#NW_V1:}"
+        b64_branch="${rest%%:*}"
+        b64_cmd="${rest#*:}"
+        branch="$(__neowarp_decode_b64 "$b64_branch")"
+        cmd="$(__neowarp_decode_b64 "$b64_cmd")"
+        __neowarp_enter_warp_mode
+        if [[ -z "${cmd//[[:space:]]/}" ]]; then
+            BUFFER=""
+            CURSOR=0
+            printf '\r\033[2K\033[?25l' >/dev/tty
+            zle .accept-line
+            return 0
+        fi
+        printf '\r\033[2K' >/dev/tty
+        zle -I
+        __neowarp_write_block_header "$cmd" "$branch"
+        BUFFER="$cmd"
+        CURSOR=${#BUFFER}
+        if (( $+functions[_zsh_highlight] )); then
+            _zsh_highlight 2>/dev/null || true
+        fi
+        zle .accept-line
+        return 0
+    fi
+    if (( __neowarp_has_orig_accept_line )); then
+        zle __neowarp_orig_accept_line "$@"
+    else
+        zle .accept-line "$@"
+    fi
+}
+
 __neowarp_zle_line_init() {
-    [[ "${NEOWARP_INPUT_MODE:-}" == "warp" ]] || return 0
+    if [[ "${NEOWARP_INPUT_MODE:-}" != "warp" ]]; then
+        if (( __neowarp_has_orig_line_init )); then
+            zle __neowarp_orig_zle_line_init "$@"
+        fi
+        return 0
+    fi
     local raw="" trimmed="" cmd="" branch="" rest="" b64_branch="" b64_cmd="" req_id="" b64_line=""
     while [[ "${NEOWARP_INPUT_MODE:-}" == "warp" ]]; do
         if ! IFS= read -r -s raw </dev/tty; then
@@ -386,23 +517,14 @@ __neowarp_zle_line_init() {
         trimmed="${raw#"${raw%%[![:space:]]*}"}"
         trimmed="${trimmed%"${trimmed##*[![:space:]]}"}"
         if [[ "$trimmed" == "NW_MODE:shell" ]]; then
-            export NEOWARP_INPUT_MODE="shell"
-            if (( __neowarp_fzf_tab_disabled )) && (( $+functions[enable-fzf-tab] )); then
-                enable-fzf-tab 2>/dev/null || true
-                __neowarp_fzf_tab_disabled=0
-                __neowarp_comp_hooks_installed=0
-            fi
-            if (( $+functions[prompt_powerlevel9k_setup] )); then
-                prompt_powerlevel9k_setup 2>/dev/null || true
-            fi
+            __neowarp_enter_shell_mode
             printf '\033[?25h' >/dev/tty
             BUFFER=""
             zle .accept-line
             return 0
         fi
         if [[ "$trimmed" == "NW_MODE:warp" ]]; then
-            export NEOWARP_INPUT_MODE="warp"
-            __neowarp_install_comp_hooks
+            __neowarp_enter_warp_mode
             printf '\033[?25l' >/dev/tty
             continue
         fi
@@ -458,11 +580,9 @@ __neowarp_chpwd() {
     __neowarp_emit_osc7
 }
 
+__neowarp_bind_zle_widgets
 if [[ "${NEOWARP_INPUT_MODE:-}" == "warp" ]]; then
-    __neowarp_teardown_external_prompts
-    __neowarp_wrap_prompt
-    __neowarp_install_comp_hooks
-    zle -N zle-line-init __neowarp_zle_line_init 2>/dev/null || true
+    __neowarp_enter_warp_mode
     printf '\033[?25l'
 fi
 

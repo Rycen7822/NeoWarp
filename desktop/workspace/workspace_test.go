@@ -23,6 +23,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
+	"github.com/Rycen7822/NeoWarp/assets/bootstrap"
 	"github.com/Rycen7822/NeoWarp/desktop/theme"
 	"github.com/Rycen7822/NeoWarp/platform/config"
 	"github.com/Rycen7822/NeoWarp/runtime/terminal"
@@ -1073,7 +1074,7 @@ func TestWorkspace100RoundsTabOpenHideCloseZeroNativeHandleLeak(t *testing.T) {
 	loadGhostty(t)
 	base := mygoterm.NativeHandleStats()
 
-	ws := New(Config{ConnFactory: pipeConnFactory})
+	ws := New(Config{InputMode: config.InputModeShell, ConnFactory: pipeConnFactory})
 	defer func() { _ = ws.Close() }()
 
 	tt := ui.NewTester(ws.View, 480, 240)
@@ -1644,13 +1645,28 @@ func TestWarpCommandCompletionGhostAndPopup(t *testing.T) {
 		t.Fatalf("after Right accept = %q, want %q", got, "conda activate test")
 	}
 
+	waitCond := func(msg string, fn func() bool) {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			tt.Frame()
+			if fn() {
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		tt.Frame()
+		if !fn() {
+			t.Fatal(msg)
+		}
+	}
+
 	st.setEditorText("conda activate ")
 	tt.Frame()
 	tt.Key(0, ui.KeyTab)
-	tt.Frame()
-	if !st.compOpen.Peek() {
-		t.Fatal("expected completion popover open for 'conda activate '")
-	}
+	waitCond("expected completion popover open for 'conda activate '", func() bool {
+		return st.compOpen.Peek()
+	})
 	if !tt.HasText("test") || !tt.HasText("ml") || !tt.HasText("base") {
 		t.Fatalf("expected conda envs in popover, texts=%v", tt.Texts())
 	}
@@ -1668,27 +1684,24 @@ func TestWarpCommandCompletionGhostAndPopup(t *testing.T) {
 	st.setEditorText("git checkout fe")
 	tt.Frame()
 	tt.Key(0, ui.KeyTab)
-	tt.Frame()
-	if got := st.ed.Buffer.String(); got != "git checkout feat-completion " {
-		t.Fatalf("git branch completion = %q, want %q", got, "git checkout feat-completion ")
-	}
+	waitCond("git branch completion did not apply", func() bool {
+		return st.ed.Buffer.String() == "git checkout feat-completion "
+	})
 
 	st.setEditorText("cd ~/pr")
 	tt.Frame()
 	tt.Key(0, ui.KeyTab)
-	tt.Frame()
 	wantCD := "cd ~/projects" + string(filepath.Separator)
-	if got := st.ed.Buffer.String(); got != wantCD {
-		t.Fatalf("cd ~/pr completion = %q, want %q", got, wantCD)
-	}
+	waitCond("cd ~/pr completion did not apply", func() bool {
+		return st.ed.Buffer.String() == wantCD
+	})
 
 	st.setEditorText("git ")
 	tt.Frame()
 	tt.Key(0, ui.KeyTab)
-	tt.Frame()
-	if !st.compOpen.Peek() {
-		t.Fatal("expected completion popover open for 'git '")
-	}
+	waitCond("expected completion popover open for 'git '", func() bool {
+		return st.compOpen.Peek()
+	})
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
 	if st.compOpen.Peek() {
@@ -1874,7 +1887,14 @@ func TestWarpCommandSyntaxHighlightAndNativeCompletionPriority(t *testing.T) {
 		ReplaceLength: 0,
 		Candidates:    nil,
 	})
-	tt.Frame()
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		if st.compOpen.Peek() {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 	if !st.compOpen.Peek() {
 		t.Fatal("expected NeoWarp fallback popover open when native shell returned 0 matches")
 	}
@@ -2313,5 +2333,445 @@ func TestWorkspaceHandoffStateSplitTreeSSHWarpRoundTrip(t *testing.T) {
 	draftC, histC := w2.exportPaneInput(newC)
 	if draftC != "htop" || !reflect.DeepEqual(histC, []string{"uptime"}) {
 		t.Fatalf("pane C input mismatch: draft=%q hist=%v", draftC, histC)
+	}
+}
+
+func TestWorkspaceFocusCASSurvivesDynamicRemount(t *testing.T) {
+	loadGhostty(t)
+	ws := New(Config{InputMode: config.InputModeWarp, ConnFactory: pipeConnFactory})
+	defer func() { _ = ws.Close() }()
+
+	tab, err := ws.OpenTab(context.Background(), terminal.SessionLaunchSpec{Host: terminal.HostLocal})
+	if err != nil {
+		t.Fatalf("OpenTab: %v", err)
+	}
+	p1 := tab.ActivePaneID
+	tt := ui.NewTester(ws.View, 900, 540)
+	defer tt.Close()
+	tt.Frame()
+
+	st1 := ws.inputStateFor(p1)
+	if st1.focusTerm == nil || st1.focusInput == nil {
+		t.Fatalf("initial mount missing focus callbacks: term=%v input=%v", st1.focusTerm != nil, st1.focusInput != nil)
+	}
+
+	if _, err := ws.SplitPane(context.Background(), p1, terminal.SplitHorizontal, terminal.SessionLaunchSpec{}); err != nil {
+		t.Fatalf("SplitPane: %v", err)
+	}
+	tt.Frame()
+	if st1.focusTerm == nil || st1.focusInput == nil {
+		t.Fatalf("surviving pane lost focus callbacks after SplitPane remount: term=%v input=%v",
+			st1.focusTerm != nil, st1.focusInput != nil)
+	}
+
+	ws.SetTheme(theme.Campbell())
+	tt.Frame()
+	if st1.focusTerm == nil || st1.focusInput == nil {
+		t.Fatalf("surviving pane lost focus callbacks after theme remount: term=%v input=%v",
+			st1.focusTerm != nil, st1.focusInput != nil)
+	}
+
+	if !ws.SetPaneCover(p1, func() ui.Element { return ui.Box() }) {
+		t.Fatal("SetPaneCover returned false")
+	}
+	tt.Frame()
+	if st1.focusTerm != nil || st1.focusInput != nil {
+		t.Fatalf("covered pane must clear focus callbacks: term=%v input=%v",
+			st1.focusTerm != nil, st1.focusInput != nil)
+	}
+	ws.ClearPaneCover(p1)
+	tt.Frame()
+	if st1.focusTerm == nil || st1.focusInput == nil {
+		t.Fatalf("uncovered pane must restore focus callbacks: term=%v input=%v",
+			st1.focusTerm != nil, st1.focusInput != nil)
+	}
+	assertReactiveClean(t, tt)
+}
+
+func TestWorkspaceSetInputModeGuardsZshAndSSH(t *testing.T) {
+	loadGhostty(t)
+	conns := map[string]*testPipeConn{}
+	var connMu sync.Mutex
+	ws := New(Config{
+		InputMode: config.InputModeShell,
+		ConnFactory: func(_ context.Context, spec terminal.SessionLaunchSpec) (io.ReadWriteCloser, error) {
+			c := newTestPipeConn()
+			connMu.Lock()
+			conns[spec.SessionID] = c
+			connMu.Unlock()
+			return c, nil
+		},
+	})
+	defer func() { _ = ws.Close() }()
+
+	pwshUnboot, err := ws.OpenTab(context.Background(), terminal.SessionLaunchSpec{
+		Host:             terminal.HostLocal,
+		Shell:            terminal.ShellPwsh,
+		ShellIntegration: true,
+	})
+	if err != nil {
+		t.Fatalf("OpenTab pwsh: %v", err)
+	}
+	sshTab, err := ws.OpenTab(context.Background(), terminal.SessionLaunchSpec{
+		Host:             terminal.HostLocal,
+		Shell:            terminal.ShellPwsh,
+		SSH:              &terminal.SSHSpec{Host: "prod.example.com"},
+		ShellIntegration: true,
+	})
+	if err != nil {
+		t.Fatalf("OpenTab ssh: %v", err)
+	}
+	zshTab, err := ws.OpenTab(context.Background(), terminal.SessionLaunchSpec{
+		Host:             terminal.HostWSL,
+		WSLDistro:        "Ubuntu",
+		Shell:            terminal.ShellZsh,
+		ShellIntegration: true,
+	})
+	if err != nil {
+		t.Fatalf("OpenTab zsh: %v", err)
+	}
+
+	ws.HandleOSC133(sshTab.ActivePaneID, terminal.OSC133Event{Kind: terminal.OSC133PromptStart})
+	ws.HandleOSC133(zshTab.ActivePaneID, terminal.OSC133Event{Kind: terminal.OSC133PromptStart})
+	ws.HandleEnv(zshTab.ActivePaneID, map[string]string{"NEOWARP_SHELL": "zsh"})
+
+	ws.SetInputMode(config.InputModeWarp)
+
+	connFor := func(paneID string) *testPipeConn {
+		sess := ws.SessionForPane(paneID)
+		connMu.Lock()
+		defer connMu.Unlock()
+		return conns[sess.ID()]
+	}
+	waitSubstr := func(c *testPipeConn, sub string) bool {
+		deadline := time.Now().Add(time.Second)
+		for time.Now().Before(deadline) {
+			if strings.Contains(c.writtenString(), sub) {
+				return true
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		return strings.Contains(c.writtenString(), sub)
+	}
+
+	if !waitSubstr(connFor(zshTab.ActivePaneID), "NW_MODE:warp\r") {
+		t.Fatalf("bootstrapped zsh did not receive NW_MODE:warp, got %q", connFor(zshTab.ActivePaneID).writtenString())
+	}
+	if got := connFor(pwshUnboot.ActivePaneID).writtenString(); strings.Contains(got, "NW_MODE:") {
+		t.Fatalf("unbootstrapped pwsh (PromptCount=0) leaked mode frame: %q", got)
+	}
+	if got := connFor(sshTab.ActivePaneID).writtenString(); strings.Contains(got, "NW_MODE:") {
+		t.Fatalf("SSH pane leaked mode frame: %q", got)
+	}
+
+	if _, ok := ws.nativeCompletionShell(sshTab.ActivePaneID); ok {
+		t.Fatal("nativeCompletionShell must return false for SSH panes")
+	}
+	if !ws.SubmitCommand(sshTab.ActivePaneID, "ls -la") {
+		t.Fatal("SubmitCommand(ssh) returned false")
+	}
+	if !waitSubstr(connFor(sshTab.ActivePaneID), "ls -la\r") {
+		t.Fatalf("SSH submit missing plain command: %q", connFor(sshTab.ActivePaneID).writtenString())
+	}
+	if got := connFor(sshTab.ActivePaneID).writtenString(); strings.Contains(got, "NW_V1:") {
+		t.Fatalf("SSH submit leaked NW_V1 frame: %q", got)
+	}
+
+	rawZsh, err := bootstrap.Scripts.ReadFile("zsh.sh")
+	if err != nil {
+		t.Fatalf("read zsh.sh: %v", err)
+	}
+	zshSrc := string(rawZsh)
+	for _, needle := range []string{
+		"__neowarp_bind_zle_widgets",
+		"zle -N accept-line __neowarp_accept_line",
+		"__neowarp_enter_warp_mode",
+		"__neowarp_enter_shell_mode",
+		`[[ "$trimmed" == "NW_MODE:warp" ]]`,
+		`[[ "$trimmed" == "NW_MODE:shell" ]]`,
+	} {
+		if !strings.Contains(zshSrc, needle) {
+			t.Fatalf("zsh.sh missing %q", needle)
+		}
+	}
+}
+
+func TestWorkspaceOnCommandFinishedEdgeCounter(t *testing.T) {
+	loadGhostty(t)
+	var finished []string
+	ws := New(Config{
+		InputMode:   config.InputModeWarp,
+		ConnFactory: pipeConnFactory,
+		OnCommandFinished: func(paneID string) {
+			finished = append(finished, paneID)
+		},
+	})
+	defer func() { _ = ws.Close() }()
+
+	tab, err := ws.OpenTab(context.Background(), terminal.SessionLaunchSpec{Host: terminal.HostLocal})
+	if err != nil {
+		t.Fatalf("OpenTab: %v", err)
+	}
+	p := tab.ActivePaneID
+	exit0 := 0
+
+	ws.HandleOSC133(p, terminal.OSC133Event{Kind: terminal.OSC133CommandExecuted})
+	ws.HandleOSC133(p, terminal.OSC133Event{Kind: terminal.OSC133CommandFinished, ExitCode: &exit0})
+	ws.HandleOSC133(p, terminal.OSC133Event{Kind: terminal.OSC133PromptStart})
+	ws.HandleOSC133(p, terminal.OSC133Event{Kind: terminal.OSC133CommandStart})
+	ws.syncPaneRuntimeStates()
+	if len(finished) != 1 || finished[0] != p {
+		t.Fatalf("OnCommandFinished after coalesced D+A+B = %v, want [%s]", finished, p)
+	}
+
+	ws.HandleOSC7(p, terminal.OSC7Event{Path: "/tmp/a"})
+	ws.syncPaneRuntimeStates()
+	ws.syncPaneRuntimeStates()
+	if len(finished) != 1 {
+		t.Fatalf("OnCommandFinished double-fired on unrelated metadata: %v", finished)
+	}
+
+	ws.HandleOSC133(p, terminal.OSC133Event{Kind: terminal.OSC133CommandFinished, ExitCode: &exit0})
+	ws.syncPaneRuntimeStates()
+	ws.HandleEnv(p, map[string]string{"HOME": "/tmp"})
+	ws.syncPaneRuntimeStates()
+	if len(finished) != 2 {
+		t.Fatalf("OnCommandFinished after single D while staying in Finished phase = %v, want len 2", finished)
+	}
+}
+
+func TestWorkspaceClosePaneAndTabNotifyAndPruneOnError(t *testing.T) {
+	loadGhostty(t)
+	var closedPanes []string
+	var clearedCovers []string
+	failNext := false
+	ws := New(Config{
+		InputMode: config.InputModeWarp,
+		ConnFactory: func(_ context.Context, _ terminal.SessionLaunchSpec) (io.ReadWriteCloser, error) {
+			if failNext {
+				return nil, errors.New("dormant conn boom")
+			}
+			return newTestPipeConn(), nil
+		},
+		OnPaneClosed: func(paneID string) {
+			closedPanes = append(closedPanes, paneID)
+		},
+		OnPaneCoverCleared: func(paneID string) {
+			clearedCovers = append(clearedCovers, paneID)
+		},
+	})
+	defer func() { _ = ws.Close() }()
+
+	tabA, err := ws.OpenTab(context.Background(), terminal.SessionLaunchSpec{Host: terminal.HostLocal})
+	if err != nil {
+		t.Fatalf("OpenTab A: %v", err)
+	}
+	p1 := tabA.ActivePaneID
+	splitTab, err := ws.SplitPane(context.Background(), p1, terminal.SplitHorizontal, terminal.SessionLaunchSpec{})
+	if err != nil {
+		t.Fatalf("SplitPane: %v", err)
+	}
+	p2 := splitTab.ActivePaneID
+	if _, err := ws.OpenBackgroundTab(terminal.SessionLaunchSpec{Host: terminal.HostLocal}, "Dormant"); err != nil {
+		t.Fatalf("OpenBackgroundTab: %v", err)
+	}
+
+	ws.SetPaneCover(p2, func() ui.Element { return ui.Box() })
+	if err := ws.ClosePane(p2); err != nil {
+		t.Fatalf("ClosePane(p2): %v", err)
+	}
+	if !reflect.DeepEqual(closedPanes, []string{p2}) || !reflect.DeepEqual(clearedCovers, []string{p2}) {
+		t.Fatalf("after ClosePane(p2): closed=%v covers=%v", closedPanes, clearedCovers)
+	}
+
+	ws.SetPaneCover(p1, func() ui.Element { return ui.Box() })
+	_ = ws.inputStateFor(p1)
+	failNext = true
+	if err := ws.CloseTab(tabA.ID); err == nil {
+		t.Fatal("expected CloseTab error when dormant next tab fails")
+	}
+	if !reflect.DeepEqual(closedPanes, []string{p2, p1}) {
+		t.Fatalf("OnPaneClosed after CloseTab error = %v, want [%s %s]", closedPanes, p2, p1)
+	}
+	if !reflect.DeepEqual(clearedCovers, []string{p2, p1}) {
+		t.Fatalf("OnPaneCoverCleared after CloseTab error = %v, want [%s %s]", clearedCovers, p2, p1)
+	}
+	ws.inputMu.Lock()
+	_, leaked := ws.paneInputs[p1]
+	ws.inputMu.Unlock()
+	if leaked {
+		t.Fatalf("paneInputs leaked %q after CloseTab error", p1)
+	}
+}
+
+func TestWarpAsyncCompletionNonBlockingAndCancellation(t *testing.T) {
+	loadGhostty(t)
+	ws := New(Config{InputMode: config.InputModeWarp, ConnFactory: pipeConnFactory})
+	defer func() { _ = ws.Close() }()
+
+	tab, err := ws.OpenTab(context.Background(), terminal.SessionLaunchSpec{Host: terminal.HostLocal})
+	if err != nil {
+		t.Fatalf("OpenTab: %v", err)
+	}
+	paneID := tab.ActivePaneID
+	st := ws.inputStateFor(paneID)
+
+	started1 := make(chan struct{})
+	release1 := make(chan struct{})
+	release2 := make(chan struct{})
+	var callMu sync.Mutex
+	calls := 0
+	ws.compComputeFn = func(ctx warpCompletionContext) warpCompletionResult {
+		callMu.Lock()
+		calls++
+		n := calls
+		callMu.Unlock()
+		if n == 1 {
+			close(started1)
+			<-release1
+			return warpCompletionResult{
+				TokenStart: 0,
+				TokenEnd:   len(ctx.Input),
+				Items: []WarpCompletionItem{
+					{Label: "stale-one", InsertText: "stale-one", Kind: "cmd"},
+					{Label: "stale-two", InsertText: "stale-two", Kind: "cmd"},
+				},
+			}
+		}
+		<-release2
+		return warpCompletionResult{
+			TokenStart: 0,
+			TokenEnd:   len(ctx.Input),
+			Items: []WarpCompletionItem{
+				{Label: "fresh-one", InsertText: "fresh-one", Kind: "cmd"},
+				{Label: "fresh-two", InsertText: "fresh-two", Kind: "cmd"},
+			},
+		}
+	}
+
+	tt := ui.NewTester(ws.View, 900, 540)
+	defer tt.Close()
+	tt.Frame()
+
+	st.setEditorText("gi")
+	tt.Frame()
+	keyDone := make(chan struct{})
+	go func() {
+		tt.Key(0, ui.KeyTab)
+		close(keyDone)
+	}()
+	select {
+	case <-keyDone:
+	case <-time.After(time.Second):
+		t.Fatal("Tab blocked UI thread while completion scan was pending")
+	}
+	select {
+	case <-started1:
+	case <-time.After(time.Second):
+		t.Fatal("async completion worker did not start")
+	}
+
+	st.setEditorText("git")
+	tt.Frame()
+	tt.Key(0, ui.KeyTab)
+
+	close(release1)
+	time.Sleep(25 * time.Millisecond)
+	tt.Frame()
+	if st.compOpen.Peek() {
+		t.Fatalf("stale completion opened popover: %+v", st.compItems.Peek())
+	}
+
+	close(release2)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		if st.compOpen.Peek() {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !st.compOpen.Peek() {
+		t.Fatal("fresh async completion did not open popover")
+	}
+	items := st.compItems.Peek()
+	if len(items) != 2 || items[0].Label != "fresh-one" {
+		t.Fatalf("unexpected fresh completion items: %+v", items)
+	}
+}
+
+func TestWarpSSHSkipsLocalEnvDiscoveryAndSwitchers(t *testing.T) {
+	loadGhostty(t)
+	tmpHome := t.TempDir()
+	for _, d := range []string{
+		filepath.Join(tmpHome, "miniconda3", "envs", "local-ml"),
+		filepath.Join(tmpHome, ".nvm", "versions", "node", "v22.12.0"),
+	} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", d, err)
+		}
+	}
+
+	sshSpec := terminal.SessionLaunchSpec{
+		Host: terminal.HostLocal,
+		SSH:  &terminal.SSHSpec{Host: "remote.example.com", User: "ops"},
+	}
+	if envs, ok := discoverCondaEnvs(sshSpec, PaneEnvInfo{Home: tmpHome}, nil); ok || len(envs) != 0 {
+		t.Fatalf("discoverCondaEnvs(ssh) = (%v, %v), want (nil, false)", envs, ok)
+	}
+	if cat := discoverNodeVersions(sshSpec, PaneEnvInfo{Home: tmpHome}, nil); len(cat.Versions) != 0 {
+		t.Fatalf("discoverNodeVersions(ssh) = %+v, want empty", cat)
+	}
+	if comp := completeCondaEnvs("", warpCompletionContext{Spec: sshSpec, Env: PaneEnvInfo{Home: tmpHome}}); len(comp) != 0 {
+		t.Fatalf("completeCondaEnvs(ssh) = %+v, want empty", comp)
+	}
+
+	var conn *testPipeConn
+	ws := New(Config{
+		InputMode: config.InputModeWarp,
+		ConnFactory: func(_ context.Context, _ terminal.SessionLaunchSpec) (io.ReadWriteCloser, error) {
+			conn = newTestPipeConn()
+			return conn, nil
+		},
+	})
+	defer func() { _ = ws.Close() }()
+
+	tab, err := ws.OpenTab(context.Background(), sshSpec)
+	if err != nil {
+		t.Fatalf("OpenTab(ssh): %v", err)
+	}
+	paneID := tab.ActivePaneID
+	ws.HandleEnv(paneID, map[string]string{"HOME": tmpHome})
+	ws.syncPaneRuntimeStates()
+
+	st := ws.inputStateFor(paneID)
+	if st.condaHasAvail.Peek() || st.nodeHasAvail.Peek() {
+		t.Fatalf("SSH pane exposed local env catalogs: conda=%v node=%v",
+			st.condaHasAvail.Peek(), st.nodeHasAvail.Peek())
+	}
+
+	ws.HandleEnv(paneID, map[string]string{
+		"HOME":              tmpHome,
+		"CONDA_DEFAULT_ENV": "remote-py",
+		"NVM_BIN":           "/home/ops/.nvm/versions/node/v20.11.0/bin",
+	})
+	ws.syncPaneRuntimeStates()
+
+	tt := ui.NewTester(ws.View, 1000, 640)
+	defer tt.Close()
+	tt.Frame()
+
+	tt.Click("Python environment " + paneID)
+	tt.Frame()
+	if st.condaMenuOpen.Peek() {
+		t.Fatal("SSH pane must not open local conda switcher popover")
+	}
+	tt.Click("Node version " + paneID)
+	tt.Frame()
+	if st.nodeMenuOpen.Peek() {
+		t.Fatal("SSH pane must not open local node switcher popover")
+	}
+	if got := conn.writtenString(); got != "" {
+		t.Fatalf("SSH pane emitted unexpected switch command: %q", got)
 	}
 }

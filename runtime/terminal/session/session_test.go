@@ -1237,3 +1237,64 @@ func TestTabManagerPaneLiveEnvAndLaunchSpec(t *testing.T) {
 		t.Fatal("expected false PaneLaunchSpec for missing pane")
 	}
 }
+
+func TestTabManagerFinishedCountAndCloseTabActivationErrorNotifies(t *testing.T) {
+	ctx := context.Background()
+	var structureEvents atomic.Int32
+	failNext := false
+	mgr := NewTabManager(
+		func(_ context.Context, spec terminal.SessionLaunchSpec) (terminal.SessionHandle, error) {
+			if failNext {
+				return nil, errors.New("dormant activation boom")
+			}
+			return &fakeHandle{id: spec.SessionID, spec: spec}, nil
+		},
+		WithChangeListener(func(kind ChangeKind) {
+			if kind == ChangeStructure {
+				structureEvents.Add(1)
+			}
+		}),
+	)
+	defer func() { _ = mgr.CloseAll() }()
+
+	tabA, err := mgr.OpenTab(ctx, terminal.SessionLaunchSpec{Host: terminal.HostLocal, CWD: "/a"})
+	if err != nil {
+		t.Fatalf("OpenTab A: %v", err)
+	}
+	pA := tabA.ActivePaneID
+	exit0 := 0
+	exit2 := 2
+	mgr.HandleOSC133(pA, terminal.OSC133Event{Kind: terminal.OSC133CommandExecuted})
+	mgr.HandleOSC133(pA, terminal.OSC133Event{Kind: terminal.OSC133CommandFinished, ExitCode: &exit0})
+	mgr.HandleOSC133(pA, terminal.OSC133Event{Kind: terminal.OSC133PromptStart})
+	mgr.HandleOSC133(pA, terminal.OSC133Event{Kind: terminal.OSC133CommandStart})
+	ps, ok := mgr.PanePrompt(pA)
+	if !ok || ps.Phase != PromptPhaseInput || ps.FinishedCount != 1 {
+		t.Fatalf("after 133;D+A+B prompt state = %+v, want phase=input finished_count=1", ps)
+	}
+	mgr.HandleOSC133(pA, terminal.OSC133Event{Kind: terminal.OSC133CommandExecuted})
+	mgr.HandleOSC133(pA, terminal.OSC133Event{Kind: terminal.OSC133CommandFinished, ExitCode: &exit2})
+	ps, _ = mgr.PanePrompt(pA)
+	if ps.FinishedCount != 2 || ps.LastExitCode == nil || *ps.LastExitCode != 2 {
+		t.Fatalf("after second 133;D prompt state = %+v, want finished_count=2 exit=2", ps)
+	}
+
+	if _, err := mgr.OpenBackgroundTab(terminal.SessionLaunchSpec{Host: terminal.HostLocal, CWD: "/b"}, "B"); err != nil {
+		t.Fatalf("OpenBackgroundTab B: %v", err)
+	}
+	beforeStruct := structureEvents.Load()
+	failNext = true
+	if err := mgr.CloseTab(tabA.ID); err == nil {
+		t.Fatal("expected CloseTab to return dormant activation error")
+	}
+	if structureEvents.Load() <= beforeStruct {
+		t.Fatalf("CloseTab did not emit ChangeStructure on dormant activation failure (before=%d after=%d)",
+			beforeStruct, structureEvents.Load())
+	}
+	if mgr.ActiveTabID() != "" {
+		t.Fatalf("ActiveTabID = %q after failed next-tab activation, want empty", mgr.ActiveTabID())
+	}
+	if _, exists := mgr.Tab(tabA.ID); exists {
+		t.Fatalf("closed tab %q still indexed after CloseTab", tabA.ID)
+	}
+}

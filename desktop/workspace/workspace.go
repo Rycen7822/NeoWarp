@@ -138,6 +138,8 @@ type Config struct {
 	OnCommandFinished func(paneID string)
 	// OnPaneCoverCleared notifies the shell when closing a pane or tab removes an active pane cover.
 	OnPaneCoverCleared func(paneID string)
+	// OnPaneClosed notifies the shell whenever closing a pane or tab removes a terminal pane.
+	OnPaneClosed func(paneID string)
 	// PostUI optionally supplies a persistent UI-thread poster when Workspace is unmounted.
 	PostUI       func(func()) bool
 	TerminalFont mygoterm.Font
@@ -188,6 +190,7 @@ type Workspace struct {
 	pendingUI      []func()
 	startTime      time.Time
 	closed         atomic.Bool
+	compComputeFn  func(warpCompletionContext) warpCompletionResult
 
 	createdCount atomic.Int64
 }
@@ -485,9 +488,11 @@ func (w *Workspace) RestoreHandoffState(state WorkspaceHandoffState) error {
 		return nil
 	}
 	if len(w.mgr.Tabs()) > 0 {
+		closedPanes := w.allPaneIDs()
 		w.prunePaneInputs(nil)
 		w.prunePaneCovers(nil)
 		_ = w.mgr.CloseAll()
+		w.notifyClosedPanes(closedPanes, nil)
 	}
 
 	type restoredTab struct {
@@ -670,13 +675,13 @@ func (w *Workspace) SelectTabContext(ctx context.Context, tabID string) error {
 
 // CloseTab closes tabID, releases its native handles, Job Object, and scrollback budget.
 func (w *Workspace) CloseTab(tabID string) error {
-	if err := w.mgr.CloseTab(tabID); err != nil {
-		return err
-	}
+	candidates := w.tabPaneIDs(tabID)
+	err := w.mgr.CloseTab(tabID)
 	keep := w.collectLivePaneIDs()
 	w.prunePaneCovers(keep)
 	w.prunePaneInputs(keep)
-	return nil
+	w.notifyClosedPanes(candidates, keep)
+	return err
 }
 
 func (w *Workspace) UndoCloseTab(ctx context.Context) (terminal.TabState, error) {
@@ -815,13 +820,17 @@ func (w *Workspace) SetInputMode(mode config.InputMode) {
 	}
 	w.forEachLiveSession(func(paneID string, sess *TerminalSession, term *mygoterm.Terminal) {
 		spec := sess.Spec()
+		if !spec.ShellIntegration || spec.SSH != nil {
+			return
+		}
 		shellName := strings.TrimSpace(w.mgr.PaneLiveEnv(paneID)["NEOWARP_SHELL"])
 		supportsLiveToggle := shellName == "pwsh" || shellName == "zsh" ||
 			(shellName == "" && spec.Shell == terminal.ShellPwsh)
-		if spec.ShellIntegration && supportsLiveToggle {
-			if ps, ok := w.mgr.PanePrompt(paneID); !ok || ps.Phase != session.PromptPhaseRunning {
-				term.Send(sentinel)
-			}
+		if !supportsLiveToggle {
+			return
+		}
+		if ps, ok := w.mgr.PanePrompt(paneID); ok && ps.PromptCount > 0 && ps.Phase != session.PromptPhaseRunning {
+			term.Send(sentinel)
 		}
 	})
 	w.FocusActivePane()
@@ -935,12 +944,16 @@ func (w *Workspace) ResizeSplit(nodeID string, ratio float32) error {
 
 // ClosePane closes paneID, promotes its sibling, and releases native handles, job, and budget.
 func (w *Workspace) ClosePane(paneID string) error {
-	if err := w.mgr.ClosePane(paneID); err != nil {
-		return err
+	var candidates []string
+	if w.HasLivePane(paneID) {
+		candidates = []string{paneID}
 	}
-	w.deletePaneCover(paneID)
-	w.prunePaneInputs(w.collectLivePaneIDs())
-	return nil
+	err := w.mgr.ClosePane(paneID)
+	keep := w.collectLivePaneIDs()
+	w.prunePaneCovers(keep)
+	w.prunePaneInputs(keep)
+	w.notifyClosedPanes(candidates, keep)
+	return err
 }
 
 func (w *Workspace) HasLivePane(paneID string) bool {
@@ -1055,6 +1068,39 @@ func (w *Workspace) collectLivePaneIDs() map[string]struct{} {
 	return keep
 }
 
+func (w *Workspace) tabPaneIDs(tabID string) []string {
+	tab, ok := w.mgr.Tab(tabID)
+	if !ok || tab.Root == nil {
+		return nil
+	}
+	var ids []string
+	visitLeaves(tab.Root, func(leaf *terminal.PaneNode) {
+		ids = append(ids, leaf.ID)
+	})
+	return ids
+}
+
+func (w *Workspace) allPaneIDs() []string {
+	var ids []string
+	for _, tab := range w.mgr.Tabs() {
+		visitLeaves(tab.Root, func(leaf *terminal.PaneNode) {
+			ids = append(ids, leaf.ID)
+		})
+	}
+	return ids
+}
+
+func (w *Workspace) notifyClosedPanes(candidates []string, keep map[string]struct{}) {
+	if w.cfg.OnPaneClosed == nil || len(candidates) == 0 {
+		return
+	}
+	for _, id := range candidates {
+		if _, alive := keep[id]; !alive {
+			w.cfg.OnPaneClosed(id)
+		}
+	}
+}
+
 func (w *Workspace) HandleOSC133(paneOrSessionID string, ev terminal.OSC133Event) bool {
 	return w.mgr.HandleOSC133(paneOrSessionID, ev)
 }
@@ -1152,9 +1198,12 @@ func (w *Workspace) Close() error {
 		w.overlayTimer = nil
 	}
 	w.overlayTimerMu.Unlock()
+	closedPanes := w.allPaneIDs()
 	w.prunePaneInputs(nil)
 	w.prunePaneCovers(nil)
-	return w.mgr.CloseAll()
+	err := w.mgr.CloseAll()
+	w.notifyClosedPanes(closedPanes, nil)
+	return err
 }
 
 func (w *Workspace) createSession(

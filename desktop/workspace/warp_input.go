@@ -117,9 +117,34 @@ type paneInputState struct {
 	compPendingShell    string
 	compTimer           *time.Timer
 	ghostFull           string
+	lastFinishedCount   int
 
-	focusInput func()
-	focusTerm  func()
+	focusInput    func()
+	focusInputGen uint64
+	focusTerm     func()
+	focusTermGen  uint64
+}
+
+func (st *paneInputState) bindFocusTerm(fn func()) func() {
+	st.focusTermGen++
+	gen := st.focusTermGen
+	st.focusTerm = fn
+	return func() {
+		if st.focusTermGen == gen {
+			st.focusTerm = nil
+		}
+	}
+}
+
+func (st *paneInputState) bindFocusInput(fn func()) func() {
+	st.focusInputGen++
+	gen := st.focusInputGen
+	st.focusInput = fn
+	return func() {
+		if st.focusInputGen == gen {
+			st.focusInput = nil
+		}
+	}
 }
 
 func (w *Workspace) inputStateFor(paneID string) *paneInputState {
@@ -366,6 +391,7 @@ func (st *paneInputState) resetHistoryCursor() {
 func (st *paneInputState) dispose() {
 	st.mu.Lock()
 	st.closed = true
+	st.compReqSeq++
 	st.stopHideTimerLocked()
 	st.cancelPendingCompLocked()
 	cancel, _ := st.resetPendingSendLocked()
@@ -599,6 +625,7 @@ func (w *Workspace) SubmitCommand(paneID, cmd string) bool {
 		(shellName == "" && spec.Shell == terminal.ShellPwsh)
 	useWarpFrame := w.InputMode() == config.InputModeWarp &&
 		spec.ShellIntegration &&
+		spec.SSH == nil &&
 		supportsFrame &&
 		hasPS && ps.PromptCount > 0
 
@@ -759,6 +786,15 @@ func (w *Workspace) syncPaneRuntimeStates() {
 			w.setPaneAltScreen(paneID, st, term != nil && term.AltScreen())
 			return
 		}
+		if ps.FinishedCount > st.lastFinishedCount {
+			delta := ps.FinishedCount - st.lastFinishedCount
+			st.lastFinishedCount = ps.FinishedCount
+			if w.cfg.OnCommandFinished != nil {
+				for range delta {
+					w.cfg.OnCommandFinished(paneID)
+				}
+			}
+		}
 		switch ps.Phase {
 		case session.PromptPhaseRunning:
 			term := w.TerminalForPane(paneID)
@@ -771,9 +807,6 @@ func (w *Workspace) syncPaneRuntimeStates() {
 			}
 		case session.PromptPhasePrompt, session.PromptPhaseInput, session.PromptPhaseFinished:
 			st.stopHideTimer()
-			if ps.Phase == session.PromptPhaseFinished && w.cfg.OnCommandFinished != nil {
-				w.cfg.OnCommandFinished(paneID)
-			}
 			changed := false
 			if st.altScreen.Peek() {
 				st.altScreen.Set(false)
@@ -1033,9 +1066,9 @@ func (w *Workspace) buildCompletionContext(st *paneInputState) warpCompletionCon
 		Input:          st.ed.Buffer.String(),
 		Caret:          st.ed.Cursor(),
 		CWD:            w.livePaneCWD(st.paneID),
-		Spec:           spec,
+		Spec:           spec.Clone(),
 		Env:            env,
-		LiveEnv:        liveEnv,
+		LiveEnv:        maps.Clone(liveEnv),
 		SessionHistory: st.historySnapshot(),
 		History:        persist,
 		PathCmd:        pathCmds,
@@ -1051,7 +1084,7 @@ func (w *Workspace) nativeCompletionShell(paneID string) (string, bool) {
 		return "", false
 	}
 	spec := sess.Spec()
-	if !spec.ShellIntegration {
+	if !spec.ShellIntegration || spec.SSH != nil {
 		return "", false
 	}
 	ps, hasPS := w.mgr.PanePrompt(paneID)
@@ -1110,8 +1143,72 @@ func (w *Workspace) triggerCompletions(st *paneInputState, explicit bool) {
 		}
 	}
 
-	res := computeWarpCompletions(w.buildCompletionContext(st))
-	w.applyCompletionResult(st, res, explicit, "neowarp", false)
+	w.startAsyncBuiltinCompletion(st, explicit, false)
+}
+
+func (w *Workspace) startAsyncBuiltinCompletion(st *paneInputState, explicit, isRefresh bool) {
+	if st == nil || st.ed == nil || st.ed.Buffer == nil || w.closed.Load() {
+		return
+	}
+	compCtx := w.buildCompletionContext(st)
+	st.mu.Lock()
+	if st.closed {
+		st.mu.Unlock()
+		return
+	}
+	st.cancelPendingCompLocked()
+	st.compReqSeq++
+	reqID := st.compReqSeq
+	st.mu.Unlock()
+
+	computeFn := w.compComputeFn
+	if computeFn == nil {
+		computeFn = computeWarpCompletions
+	}
+	go func() {
+		res := computeFn(compCtx)
+		w.postUI(func() {
+			if !w.isActiveCompRequest(st, reqID, compCtx.Input, compCtx.Caret) {
+				return
+			}
+			if isRefresh {
+				w.applyRefreshCompletionResult(st, res)
+				return
+			}
+			w.applyCompletionResult(st, res, explicit, "neowarp", false)
+		})
+	}()
+}
+
+func (w *Workspace) isActiveCompRequest(st *paneInputState, reqID uint64, wantInput string, wantCaret int) bool {
+	if st == nil || st.ed == nil || st.ed.Buffer == nil || w.closed.Load() {
+		return false
+	}
+	st.mu.Lock()
+	ok := !st.closed && st.compReqSeq == reqID
+	st.mu.Unlock()
+	if !ok {
+		return false
+	}
+	return st.ed.Buffer.String() == wantInput && st.ed.Cursor() == wantCaret
+}
+
+func (w *Workspace) applyRefreshCompletionResult(st *paneInputState, res warpCompletionResult) {
+	if st == nil || st.compOpen == nil || !st.compOpen.Peek() {
+		return
+	}
+	if len(res.Items) == 0 {
+		st.closeCompletions()
+		w.updateGhostSuggestion(st)
+		return
+	}
+	st.compTokStart = res.TokenStart
+	st.compTokEnd = res.TokenEnd
+	st.compQuote = res.Quote
+	st.compItems.Set(res.Items)
+	if sel := st.compSelected.Peek(); sel >= len(res.Items) {
+		st.compSelected.Set(0)
+	}
 }
 
 type pendingCompRequest struct {
@@ -1149,8 +1246,7 @@ func (w *Workspace) fallbackNativeCompletionTimeout(st *paneInputState, reqID ui
 	if !ok {
 		return
 	}
-	res := computeWarpCompletions(w.buildCompletionContext(st))
-	w.applyCompletionResult(st, res, req.explicit, "neowarp", false)
+	w.startAsyncBuiltinCompletion(st, req.explicit, false)
 }
 
 // HandleNativeCompletion applies an OSC 1337;NeoWarpComp response from a live shell.
@@ -1176,8 +1272,7 @@ func (w *Workspace) HandleNativeCompletion(paneOrSessionID string, resp terminal
 			w.applyCompletionResult(st, nativeRes, req.explicit, req.shellName, true)
 			return
 		}
-		fallbackRes := computeWarpCompletions(w.buildCompletionContext(st))
-		w.applyCompletionResult(st, fallbackRes, req.explicit, "neowarp", false)
+		w.startAsyncBuiltinCompletion(st, req.explicit, false)
 	})
 }
 
@@ -1236,12 +1331,8 @@ func (w *Workspace) applyCompletionResult(
 			st.ed.Buffer.Reset(next)
 			st.ed.Select(newCaret, newCaret)
 			st.syncLineCount()
-			if fromNative {
-				res.TokenEnd = newCaret
-				res.Items = filterCompletionItems(res.Items, lcpBody)
-			} else {
-				res = computeWarpCompletions(w.buildCompletionContext(st))
-			}
+			res.TokenEnd = newCaret
+			res.Items = filterCompletionItems(res.Items, lcpBody)
 			if len(res.Items) == 1 {
 				st.compTokStart = res.TokenStart
 				st.compTokEnd = res.TokenEnd
@@ -1294,19 +1385,7 @@ func (w *Workspace) refreshOpenCompletions(st *paneInputState) {
 		}
 		return
 	}
-	res := computeWarpCompletions(w.buildCompletionContext(st))
-	if len(res.Items) == 0 {
-		st.closeCompletions()
-		w.updateGhostSuggestion(st)
-		return
-	}
-	st.compTokStart = res.TokenStart
-	st.compTokEnd = res.TokenEnd
-	st.compQuote = res.Quote
-	st.compItems.Set(res.Items)
-	if sel := st.compSelected.Peek(); sel >= len(res.Items) {
-		st.compSelected.Set(0)
-	}
+	w.startAsyncBuiltinCompletion(st, false, true)
 }
 
 func (w *Workspace) stepCompletionSelection(st *paneInputState, delta int) {
@@ -1518,7 +1597,7 @@ func (w *Workspace) renderWarpInputDock(
 					s.MinWidth(0),
 					s.MinHeight(0),
 				)
-				st.focusInput = func() { edView.Focus() }
+				ui.OnCleanup(st.bindFocusInput(func() { edView.Focus() }))
 				if w.activePaneID() == paneID {
 					edView.Focus()
 					w.postUI(func() {
@@ -1527,9 +1606,6 @@ func (w *Workspace) renderWarpInputDock(
 						}
 					})
 				}
-				ui.OnCleanup(func() {
-					st.focusInput = nil
-				})
 			})
 			w.renderWarpCompletionPopover(editorBox, paneID, st, toks, popSide)
 		})
@@ -1723,6 +1799,35 @@ func (w *Workspace) refreshPaneEnvCatalogs(st *paneInputState) {
 	if st == nil {
 		return
 	}
+	spec, env, liveEnv := w.paneSpecAndEnv(st.paneID)
+	if spec.SSH != nil {
+		st.mu.Lock()
+		st.envScanBusy = false
+		st.envScanSeeded = true
+		st.mu.Unlock()
+		if st.envScanBusySig != nil && st.envScanBusySig.Peek() {
+			st.envScanBusySig.Set(false)
+		}
+		if st.condaChoices != nil && len(st.condaChoices.Peek()) > 0 {
+			st.condaChoices.Set(nil)
+		}
+		if st.condaHasAvail != nil && st.condaHasAvail.Peek() {
+			st.condaHasAvail.Set(false)
+		}
+		if st.condaMenuOpen != nil && st.condaMenuOpen.Peek() {
+			st.condaMenuOpen.Set(false)
+		}
+		if st.nodeChoices != nil && (st.nodeChoices.Peek().Manager != "" || len(st.nodeChoices.Peek().Versions) > 0) {
+			st.nodeChoices.Set(nodeEnvCatalog{})
+		}
+		if st.nodeHasAvail != nil && st.nodeHasAvail.Peek() {
+			st.nodeHasAvail.Set(false)
+		}
+		if st.nodeMenuOpen != nil && st.nodeMenuOpen.Peek() {
+			st.nodeMenuOpen.Set(false)
+		}
+		return
+	}
 	st.mu.Lock()
 	if st.closed || st.envScanBusy {
 		st.mu.Unlock()
@@ -1740,7 +1845,6 @@ func (w *Workspace) refreshPaneEnvCatalogs(st *paneInputState) {
 		})
 	}
 
-	spec, env, liveEnv := w.paneSpecAndEnv(st.paneID)
 	envCopy := maps.Clone(liveEnv)
 	go func() {
 		condaList, condaOK := discoverCondaEnvs(spec, env, envCopy)
@@ -1818,7 +1922,14 @@ func (w *Workspace) renderWarpPromptChips(
 	if effectiveBranch == "" {
 		effectiveBranch = strings.TrimSpace(env.GitBranch)
 	}
+	isSSH := false
+	if sess := w.SessionForPane(paneID); sess != nil && sess.Spec().SSH != nil {
+		isSSH = true
+	}
 	toggleEnvMenu := func(target, other *ui.Signal[bool]) {
+		if isSSH {
+			return
+		}
 		st.closeCompletions()
 		if other != nil && other.Peek() {
 			other.Set(false)
@@ -1841,19 +1952,25 @@ func (w *Workspace) renderWarpPromptChips(
 		).
 		Children(func() {
 			pyName := strings.TrimSpace(env.PythonEnv)
-			if pyName != "" || hasConda {
+			if pyName != "" || (!isSSH && hasConda) {
 				chipText := pyName
 				tip := toks.T(i18n.KeyWorkspaceSwitchCondaTip)
 				if chipText == "" {
 					chipText = "conda"
-				} else {
+				} else if !isSSH {
 					tip = tip + " (" + chipText + ")"
+				} else {
+					tip = chipText
+				}
+				var onPyClick func()
+				if !isSSH {
+					onPyClick = func() { toggleEnvMenu(st.condaMenuOpen, st.nodeMenuOpen) }
 				}
 				pyBtn := w.renderChipButton(
 					"Python environment "+paneID,
 					tip,
 					toks, pyTone.bg, pyTone.hover, pyTone.press,
-					func() { toggleEnvMenu(st.condaMenuOpen, st.nodeMenuOpen) },
+					onPyClick,
 					func() {
 						ui.Box().Style(s.TextColor(ToStyleColor(pyTone.fg)), s.NoShrink(true)).Children(func() {
 							icons.Render(icons.Terminal, iconSz)
@@ -1863,28 +1980,38 @@ func (w *Workspace) renderWarpPromptChips(
 							s.TextColor(ToStyleColor(pyTone.fg)),
 							s.NoWrap(true),
 						)
-						ui.Box().Style(s.TextColor(ToStyleColor(pyTone.fg)), s.NoShrink(true)).Children(func() {
-							icons.Render(icons.ChevronDown, 13)
-						})
+						if !isSSH {
+							ui.Box().Style(s.TextColor(ToStyleColor(pyTone.fg)), s.NoShrink(true)).Children(func() {
+								icons.Render(icons.ChevronDown, 13)
+							})
+						}
 					},
 				)
-				w.renderCondaSwitcherPopover(pyBtn, paneID, st, toks, popSide)
+				if !isSSH {
+					w.renderCondaSwitcherPopover(pyBtn, paneID, st, toks, popSide)
+				}
 			}
 
 			nodeVer := strings.TrimSpace(env.NodeVersion)
-			if nodeVer != "" || hasNode {
+			if nodeVer != "" || (!isSSH && hasNode) {
 				chipText := nodeVer
 				tip := toks.T(i18n.KeyWorkspaceSwitchNodeNpmTip)
 				if chipText == "" {
 					chipText = "node"
-				} else {
+				} else if !isSSH {
 					tip = tip + " (" + chipText + ")"
+				} else {
+					tip = chipText
+				}
+				var onNodeClick func()
+				if !isSSH {
+					onNodeClick = func() { toggleEnvMenu(st.nodeMenuOpen, st.condaMenuOpen) }
 				}
 				nodeBtn := w.renderChipButton(
 					"Node version "+paneID,
 					tip,
 					toks, greenTone.bg, greenTone.hover, greenTone.press,
-					func() { toggleEnvMenu(st.nodeMenuOpen, st.condaMenuOpen) },
+					onNodeClick,
 					func() {
 						ui.Text("JS").Style(
 							kit.MonoMicroAttrs(toks, "JS"),
@@ -1897,12 +2024,16 @@ func (w *Workspace) renderWarpPromptChips(
 							s.TextColor(ToStyleColor(greenTone.fg)),
 							s.NoWrap(true),
 						)
-						ui.Box().Style(s.TextColor(ToStyleColor(greenTone.fg)), s.NoShrink(true)).Children(func() {
-							icons.Render(icons.ChevronDown, 13)
-						})
+						if !isSSH {
+							ui.Box().Style(s.TextColor(ToStyleColor(greenTone.fg)), s.NoShrink(true)).Children(func() {
+								icons.Render(icons.ChevronDown, 13)
+							})
+						}
 					},
 				)
-				w.renderNodeSwitcherPopover(nodeBtn, paneID, st, toks, popSide)
+				if !isSSH {
+					w.renderNodeSwitcherPopover(nodeBtn, paneID, st, toks, popSide)
+				}
 			}
 
 			if strings.TrimSpace(cwd) != "" {
@@ -2141,13 +2272,23 @@ func (w *Workspace) renderCondaSwitcherPopover(
 				empty = scanningText
 			}
 			isWSL := false
+			isSSH := false
 			shellKind := terminal.ShellUnknown
 			if sess := w.SessionForPane(paneID); sess != nil {
 				spec := sess.Spec()
+				isSSH = spec.SSH != nil
 				isWSL = spec.Host == terminal.HostWSL
 				shellKind = spec.Shell
 				if live := strings.TrimSpace(w.mgr.PaneLiveEnv(paneID)["NEOWARP_SHELL"]); live != "" {
 					shellKind = terminal.ShellKind(strings.ToLower(live))
+				}
+			}
+			if isSSH {
+				return warpEnvSwitcherView{
+					header:      title,
+					emptyText:   emptyText,
+					matchActive: func(item, cur string) bool { return item == cur },
+					commandFor:  func(string) string { return "" },
 				}
 			}
 			return warpEnvSwitcherView{
@@ -2190,8 +2331,19 @@ func (w *Workspace) renderNodeSwitcherPopover(
 			}
 			header := toks.Tf(i18n.KeyWorkspaceNodeHeader, mgr)
 			isWSL := false
+			isSSH := false
 			if sess := w.SessionForPane(paneID); sess != nil {
-				isWSL = sess.Spec().Host == terminal.HostWSL
+				spec := sess.Spec()
+				isSSH = spec.SSH != nil
+				isWSL = spec.Host == terminal.HostWSL
+			}
+			if isSSH {
+				return warpEnvSwitcherView{
+					header:      header,
+					emptyText:   emptyText,
+					matchActive: strings.EqualFold,
+					commandFor:  func(string) string { return "" },
+				}
 			}
 			empty := emptyText
 			if len(cat.Versions) == 0 && st.envScanBusySig != nil && st.envScanBusySig.Get() {

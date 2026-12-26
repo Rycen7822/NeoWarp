@@ -804,6 +804,9 @@ func filterSubcmdSpecs(specs []subcmdSpec, prefix, kind string) []WarpCompletion
 }
 
 func completeCondaEnvs(prefix string, ctx warpCompletionContext) []WarpCompletionItem {
+	if ctx.Spec.SSH != nil {
+		return nil
+	}
 	names, ok := discoverCondaEnvs(ctx.Spec, ctx.Env, ctx.LiveEnv)
 	if !ok {
 		names = []string{"base"}

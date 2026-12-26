@@ -245,11 +245,7 @@ func (w *Workspace) renderLeafPane(
 					s.MinWidth(0),
 					s.MinHeight(0),
 				)
-				focusTermFn := func() { tv.Focus() }
-				inputState.focusTerm = focusTermFn
-				ui.OnCleanup(func() {
-					inputState.focusTerm = nil
-				})
+				ui.OnCleanup(inputState.bindFocusTerm(func() { tv.Focus() }))
 			})
 		}
 		if !inputTop {
