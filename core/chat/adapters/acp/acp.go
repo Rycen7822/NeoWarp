@@ -114,31 +114,32 @@ type acpTurnTracker struct {
 }
 
 type Session struct {
-	spec             LaunchSpec
-	peer             *jsonlrpc.Peer
-	proc             *procutil.JobProcess
-	cfg              adapters.SessionConfig
-	toolFree         bool
-	tempDir          string
-	releaseInst      func()
-	loss             adapters.LossGuard
-	loading          atomic.Bool
-	permMu           sync.Mutex
-	mu               sync.Mutex
-	sessionID        string
-	mode             adapters.PermissionMode
-	model            string
-	effort           string
-	thoughtConfigID  string
-	currentWireModel string
-	contextWindow    int64
-	rawModels        []RawModelEntry
-	commands         []adapters.SlashCommand
-	toolCalls        map[string]*acpToolCache
-	inFlightPrompts  int
-	turn             acpTurnTracker
-	subTail          *acpSubagentTailer
-	closedOnce       sync.Once
+	spec               LaunchSpec
+	peer               *jsonlrpc.Peer
+	proc               *procutil.JobProcess
+	cfg                adapters.SessionConfig
+	toolFree           bool
+	tempDir            string
+	releaseInst        func()
+	loss               adapters.LossGuard
+	loading            atomic.Bool
+	permMu             sync.Mutex
+	mu                 sync.Mutex
+	sessionID          string
+	mode               adapters.PermissionMode
+	model              string
+	effort             string
+	thoughtConfigID    string
+	currentWireModel   string
+	contextWindow      int64
+	everSawUsageUpdate bool
+	rawModels          []RawModelEntry
+	commands           []adapters.SlashCommand
+	toolCalls          map[string]*acpToolCache
+	inFlightPrompts    int
+	turn               acpTurnTracker
+	subTail            *acpSubagentTailer
+	closedOnce         sync.Once
 }
 
 func BuildLaunchArgs(spec LaunchSpec, cfg adapters.SessionConfig) []string {
@@ -590,7 +591,7 @@ func (s *Session) Send(ctx context.Context, req adapters.PromptRequest) error {
 	if req.Text != "" {
 		blocks = append(blocks, map[string]any{"type": "text", "text": req.Text})
 	}
-	isCompact := s.spec.Compaction && !req.Steer && isCompactPromptText(req.Text)
+	isCompact := s.spec.Compaction && !req.Steer && adapters.IsCompactCommand(req.Text)
 	sessID := s.SessionID()
 	s.mu.Lock()
 	s.inFlightPrompts++
@@ -686,18 +687,35 @@ func (s *Session) Send(ctx context.Context, req adapters.PromptRequest) error {
 	return nil
 }
 
+func isACPDisjointInputAgent(agent string) bool {
+	switch agent {
+	case "antigravity", "opencode", "opencode2", "kilo", "mimo-code":
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *Session) emitPromptResponseUsage(
 	sessID, stopReason string,
 	isCompact bool,
 	turnSnap acpTurnTracker,
 	rawUsage *acpUsagePayload,
 ) {
+	s.mu.Lock()
+	everSawUsage := s.everSawUsageUpdate
+	s.mu.Unlock()
 	var respUsage *adapters.TokenUsage
 	if rawUsage != nil {
-		respUsage = s.enrichACPUsage(buildUsageFromACP(acpUpdatePayload{Usage: rawUsage}))
+		respUsage = s.enrichACPUsage(buildUsageFromACP(acpUpdatePayload{Usage: rawUsage}, isACPDisjointInputAgent(s.spec.Agent)))
 		if respUsage != nil {
 			respUsage.TurnCumulative = true
-			if turnSnap.sawContextUpdate || turnSnap.hadTools {
+			preserveCtx := turnSnap.sawContextUpdate
+			if !preserveCtx && turnSnap.hadTools {
+				preserveCtx = s.spec.Agent == "antigravity" || everSawUsage ||
+					(respUsage.ContextWindow > 0 && respUsage.TotalTokens > respUsage.ContextWindow)
+			}
+			if preserveCtx {
 				respUsage.TotalTokens = 0
 				respUsage.PreserveContext = true
 			}
@@ -706,7 +724,7 @@ func (s *Session) emitPromptResponseUsage(
 	if isCompact && !isCancelledStopReason(stopReason) {
 		if !turnSnap.sawCompactionEnd {
 			compUsage := respUsage
-			if compUsage != nil && s.spec.CompactionUsageIsStale {
+			if compUsage != nil {
 				compUsage.TotalTokens = 0
 				compUsage.PreserveContext = false
 				compUsage.ResetContext = true
@@ -719,7 +737,7 @@ func (s *Session) emitPromptResponseUsage(
 			})
 			return
 		}
-		if respUsage != nil && s.spec.CompactionUsageIsStale {
+		if respUsage != nil {
 			respUsage.TotalTokens = 0
 			respUsage.PreserveContext = true
 		}
@@ -731,14 +749,6 @@ func (s *Session) emitPromptResponseUsage(
 			Usage:     respUsage,
 		})
 	}
-}
-
-func isCompactPromptText(text string) bool {
-	clean := strings.TrimSpace(text)
-	if clean == "/compact" {
-		return true
-	}
-	return strings.HasPrefix(clean, "/compact ") || strings.HasPrefix(clean, "/compact\t") || strings.HasPrefix(clean, "/compact\n")
 }
 
 func isCancelledStopReason(reason string) bool {
@@ -792,9 +802,7 @@ func (s *Session) SetModel(ctx context.Context, model, effort string) error {
 		refreshedThought := extractACPThoughtConfig(setResp)
 		s.mu.Lock()
 		s.currentWireModel = wireModel
-		if win := findACPModelContextWindow(s.rawModels, wireModel); win > 0 {
-			s.contextWindow = win
-		}
+		s.contextWindow = findACPModelContextWindow(s.rawModels, wireModel)
 		if refreshedThought.ConfigID != "" {
 			s.thoughtConfigID = refreshedThought.ConfigID
 			thoughtCfgID = refreshedThought.ConfigID
@@ -962,12 +970,13 @@ func (s *Session) handleNotification(method string, params json.RawMessage) {
 		s.mu.Unlock()
 		s.handleToolUpdate(u, parsed)
 	case "usage_update":
-		if u.Used > 0 {
+		if u.Used != nil {
 			s.mu.Lock()
 			s.turn.sawContextUpdate = true
+			s.everSawUsageUpdate = true
 			s.mu.Unlock()
 		}
-		if usage := s.enrichACPUsage(buildUsageFromACP(u)); usage != nil {
+		if usage := s.enrichACPUsage(buildUsageFromACP(u, isACPDisjointInputAgent(s.spec.Agent))); usage != nil {
 			s.emit(adapters.SessionEvent{
 				Kind:      adapters.EventUsage,
 				SessionID: s.SessionID(),
@@ -987,6 +996,15 @@ func (s *Session) handleNotification(method string, params json.RawMessage) {
 				Kind:      adapters.EventCompactionStart,
 				SessionID: s.SessionID(),
 				ItemID:    u.CompactionID,
+			})
+		} else if status == "failed" || status == "cancelled" || status == "canceled" || status == "error" {
+			s.emit(adapters.SessionEvent{
+				Kind:       adapters.EventCompaction,
+				SessionID:  s.SessionID(),
+				ItemID:     u.CompactionID,
+				IsError:    true,
+				StopReason: status,
+				Detail:     strings.TrimSpace(u.Error),
 			})
 		} else if status == "" || status == "completed" || status == "done" {
 			s.mu.Lock()

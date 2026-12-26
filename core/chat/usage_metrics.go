@@ -15,16 +15,19 @@ type usageTotals struct {
 }
 
 type sessionUsageLedger struct {
-	seeded       bool
-	base         usageTotals
-	confirmed    map[string]usageTotals
-	keyTurn      map[string]string
-	anonSeq      uint64
-	lastAnonKey  string
-	lastAnonTurn string
-	lastAnon     usageTotals
-	lastHit      float64
-	hasHit       bool
+	seeded        bool
+	base          usageTotals
+	nativeLast    usageTotals
+	hasNativeLast bool
+	nativeOffset  usageTotals
+	confirmed     map[string]usageTotals
+	keyTurn       map[string]string
+	anonSeq       uint64
+	lastAnonKey   string
+	lastAnonTurn  string
+	lastAnon      usageTotals
+	lastHit       float64
+	hasHit        bool
 }
 
 func (l *sessionUsageLedger) seedFromPersisted(prev adapters.TokenUsage) {
@@ -68,12 +71,22 @@ func (l *sessionUsageLedger) apply(turnID string, u *adapters.TokenUsage) {
 	hasNativeSession := u.SessionInputTokens > 0 || u.SessionCacheReadTokens > 0 ||
 		u.SessionCacheWriteTokens > 0 || u.SessionOutputTokens > 0
 	if hasNativeSession {
-		l.base = usageTotals{
+		native := usageTotals{
 			input:      max(u.SessionInputTokens, 0),
 			cacheRead:  max(u.SessionCacheReadTokens, 0),
 			cacheWrite: max(u.SessionCacheWriteTokens, 0),
 			output:     max(u.SessionOutputTokens, 0),
 		}
+		if !l.hasNativeLast {
+			if usageTotalsRegressed(l.base, native) {
+				l.nativeOffset = l.base
+			}
+			l.hasNativeLast = true
+		} else if usageTotalsRegressed(l.nativeLast, native) {
+			l.nativeOffset = addUsageTotals(l.nativeOffset, l.nativeLast)
+		}
+		l.nativeLast = native
+		l.base = addUsageTotals(l.nativeOffset, native)
 		clear(l.confirmed)
 		clear(l.keyTurn)
 		l.lastAnonKey = ""
@@ -169,6 +182,22 @@ func (l *sessionUsageLedger) apply(turnID string, u *adapters.TokenUsage) {
 	if l.hasHit {
 		u.CacheHitPct = l.lastHit
 		u.HasCacheHitPct = true
+	}
+}
+
+func usageTotalsRegressed(prev, cur usageTotals) bool {
+	return cur.input < prev.input ||
+		cur.cacheRead < prev.cacheRead ||
+		cur.cacheWrite < prev.cacheWrite ||
+		cur.output < prev.output
+}
+
+func addUsageTotals(a, b usageTotals) usageTotals {
+	return usageTotals{
+		input:      a.input + b.input,
+		cacheRead:  a.cacheRead + b.cacheRead,
+		cacheWrite: a.cacheWrite + b.cacheWrite,
+		output:     a.output + b.output,
 	}
 }
 

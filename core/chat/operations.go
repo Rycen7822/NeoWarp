@@ -523,6 +523,10 @@ func (s *Service) UpdateSessionOptions(
 				}
 			} else {
 				s.liveMu.Lock()
+				if req.Model != nil && entry.model != nextOpts.Model {
+					entry.contextWindow = 0
+					entry.instructionsTokens = 0
+				}
 				entry.model = nextOpts.Model
 				entry.effort = nextOpts.Effort
 				s.liveMu.Unlock()
@@ -591,6 +595,7 @@ func (s *Service) UpdateSessionOptions(
 		}
 		if req.Model != nil || req.Effort != nil || req.Fast != nil {
 			mergedOpts := s.loadSessionOptions(ctx, sessID)
+			modelChanged := req.Model != nil && mergedOpts.Model != strings.TrimSpace(*req.Model)
 			if req.Model != nil {
 				mergedOpts.Model = strings.TrimSpace(*req.Model)
 			}
@@ -602,6 +607,23 @@ func (s *Service) UpdateSessionOptions(
 			}
 			if err := s.saveSessionOptions(ctx, sessID, mergedOpts); err != nil {
 				return err
+			}
+			if modelChanged {
+				var prevUsageRaw string
+				if s.db.QueryRowContext(ctx,
+					`SELECT context_usage_json FROM chat_state WHERE session_id = ?`, sessID,
+				).Scan(&prevUsageRaw) == nil && strings.TrimSpace(prevUsageRaw) != "" {
+					var prevUsage adapters.TokenUsage
+					if json.Unmarshal([]byte(prevUsageRaw), &prevUsage) == nil && prevUsage.ContextWindow > 0 {
+						prevUsage.ContextWindow = 0
+						if updatedRaw, merr := json.Marshal(&prevUsage); merr == nil {
+							_, _ = s.db.ExecContext(ctx,
+								`UPDATE chat_state SET context_usage_json = ?, last_activity_at = ? WHERE session_id = ?`,
+								string(updatedRaw), now, sessID,
+							)
+						}
+					}
+				}
 			}
 		}
 		var lerr error
@@ -936,6 +958,12 @@ func (s *Service) RewindSession(ctx context.Context, req RewindRequest) (checkpo
 		s.cancelLiveDispatches(req.SessionID, false)
 		s.liveMu.Lock()
 		delete(s.liveTurns, req.SessionID)
+		if entry := s.liveSessions[req.SessionID]; entry != nil {
+			entry.instructionsTokens = 0
+			entry.usageLedger = sessionUsageLedger{}
+			entry.lastOutputTPS = 0
+			entry.lastSpeedKind = ""
+		}
 		s.liveMu.Unlock()
 		if s.prompts != nil {
 			settled = s.prompts.CancelSession(req.SessionID, "session rewound")

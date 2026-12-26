@@ -3586,12 +3586,18 @@ func renderContextUsageRing(t kit.Tokens, c *ui.Context, state *SessionState, is
 						})
 					}
 				}
-				if usage.InputTokens > 0 || usage.CacheReadTokens > 0 || usage.OutputTokens > 0 {
+				if usage.InputTokens > 0 || usage.CacheReadTokens > 0 || usage.CacheWriteTokens > 0 || usage.OutputTokens > 0 {
+					metrics = append(metrics, metricRow{
+						label: t.T(i18n.KeyChatContextInputTokens),
+						value: formatTokenCount(usage.InputTokens),
+					})
+					if usage.CacheWriteTokens > 0 {
+						metrics = append(metrics, metricRow{
+							label: t.T(i18n.KeyChatContextCacheWrite),
+							value: formatTokenCount(usage.CacheWriteTokens),
+						})
+					}
 					metrics = append(metrics,
-						metricRow{
-							label: t.T(i18n.KeyChatContextInputTokens),
-							value: formatTokenCount(usage.InputTokens),
-						},
 						metricRow{
 							label: t.T(i18n.KeyChatContextCachedInput),
 							value: formatTokenCount(usage.CacheReadTokens),

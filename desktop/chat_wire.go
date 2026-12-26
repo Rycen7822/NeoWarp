@@ -1052,6 +1052,7 @@ func parseWireContextUsage(raw string) *chatui.ContextUsage {
 		Size                    int     `json:"size"`
 		Percentage              float32 `json:"percentage"`
 		Critical                bool    `json:"critical"`
+		ContextReset            bool    `json:"context_reset"`
 	}
 	if json.Unmarshal([]byte(clean), &p) != nil {
 		return nil
@@ -1080,16 +1081,6 @@ func parseWireContextUsage(raw string) *chatui.ContextUsage {
 	if pct > 100 {
 		pct = 100
 	}
-	if used <= 0 && window <= 0 && pct <= 0 {
-		return nil
-	}
-	instr := min(max(int(p.InstructionsTokens), 0), used)
-	conv := min(max(int(p.ConversationTokens), 0), used)
-	if instr > 0 {
-		conv = max(used-instr, 0)
-	} else if conv == 0 {
-		conv = used
-	}
 	inTok := int(p.SessionInputTokens)
 	if inTok <= 0 {
 		inTok = int(p.InputTokens)
@@ -1105,6 +1096,17 @@ func parseWireContextUsage(raw string) *chatui.ContextUsage {
 	outTok := int(p.SessionOutputTokens)
 	if outTok <= 0 {
 		outTok = int(p.OutputTokens)
+	}
+	if used <= 0 && window <= 0 && pct <= 0 && !p.ContextReset &&
+		inTok <= 0 && crTok <= 0 && cwTok <= 0 && outTok <= 0 {
+		return nil
+	}
+	instr := min(max(int(p.InstructionsTokens), 0), used)
+	conv := min(max(int(p.ConversationTokens), 0), used)
+	if instr > 0 {
+		conv = max(used-instr, 0)
+	} else if conv == 0 {
+		conv = used
 	}
 	hasHit := p.HasCacheHitPct && p.CacheHitPct >= 0 && p.CacheHitPct <= 100
 	hitPct := p.CacheHitPct

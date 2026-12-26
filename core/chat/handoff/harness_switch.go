@@ -223,7 +223,7 @@ func PrepareHarnessSwitch(
 			return HarnessSwitchResult{}, err
 		}
 		if _, err := tx.ExecContext(ctx, `
-			UPDATE chat_state SET permission_mode = ?, last_activity_at = ? WHERE session_id = ?`,
+			UPDATE chat_state SET permission_mode = ?, context_usage_json = '', last_activity_at = ? WHERE session_id = ?`,
 			string(effectivePerm), nowRaw, req.SessionID,
 		); err != nil {
 			return HarnessSwitchResult{}, err
@@ -262,7 +262,7 @@ func PrepareHarnessSwitch(
 			return HarnessSwitchResult{}, err
 		}
 		if _, err := tx.ExecContext(ctx, `
-			UPDATE chat_state SET permission_mode = ?, last_activity_at = ? WHERE session_id = ?`,
+			UPDATE chat_state SET permission_mode = ?, context_usage_json = '', last_activity_at = ? WHERE session_id = ?`,
 			string(effectivePerm), nowRaw, req.SessionID,
 		); err != nil {
 			return HarnessSwitchResult{}, err
@@ -371,7 +371,7 @@ func PrepareHarnessSwitch(
 	}
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE chat_state
-		SET permission_mode = ?, last_sequence = MAX(last_sequence, ?), last_activity_at = ?
+		SET permission_mode = ?, context_usage_json = '', last_sequence = MAX(last_sequence, ?), last_activity_at = ?
 		WHERE session_id = ?`,
 		string(effectivePerm), nextSeq, nowRaw, req.SessionID,
 	); err != nil {

@@ -1724,6 +1724,7 @@ func (sh *Shell) chatActionsFor(sess *chatui.SessionState, coverPaneID string) c
 			}
 			trimmedModel := strings.TrimSpace(modelID)
 			effectiveFast := fast
+			selectedCtxWin := 0
 			if trimmedModel != "" {
 				sess.ModelID.Set(trimmedModel)
 				lbl := trimmedModel
@@ -1735,6 +1736,9 @@ func (sh *Shell) chatActionsFor(sess *chatui.SessionState, coverPaneID string) c
 						}
 						if !mc.SupportsFast {
 							effectiveFast = false
+						}
+						if mc.ContextWindow > 0 {
+							selectedCtxWin = mc.ContextWindow
 						}
 						break
 					}
@@ -1787,6 +1791,21 @@ func (sh *Shell) chatActionsFor(sess *chatui.SessionState, coverPaneID string) c
 			if nextAgent != "" && loadedAgent != "" && nextAgent != loadedAgent {
 				sh.fetchChatModelsAsync(sess, nextAgent, false, false)
 			}
+			var prevUsage *chatui.ContextUsage
+			if !agentChanged && trimmedModel != prevModel && sess.ContextUsage != nil {
+				if cur := sess.ContextUsage.Peek(); cur != nil {
+					cpPrev := *cur
+					prevUsage = &cpPrev
+					cpNext := *cur
+					cpNext.WindowTokens = selectedCtxWin
+					cpNext.Percentage = 0
+					if selectedCtxWin > 0 && cpNext.UsedTokens > 0 {
+						cpNext.Percentage = min(float32(cpNext.UsedTokens)*100/float32(selectedCtxWin), 100)
+					}
+					cpNext.Critical = cpNext.Percentage >= 85
+					sess.ContextUsage.Set(&cpNext)
+				}
+			}
 			sh.updateChatSessionOptionsAsync(sess, map[string]any{
 				"model":  trimmedModel,
 				"effort": trimmedEffort,
@@ -1796,6 +1815,9 @@ func (sh *Shell) chatActionsFor(sess *chatui.SessionState, coverPaneID string) c
 				sess.ModelLabel.Set(firstNonEmptyString(prevModelLabel, "Default"))
 				sess.Effort.Set(prevEffort)
 				sess.FastMode.Set(prevFast)
+				if prevUsage != nil && sess.ContextUsage != nil {
+					sess.ContextUsage.Set(prevUsage)
+				}
 			})
 		},
 		OnRefreshModels: func(agentID string, force bool) {
@@ -3258,6 +3280,9 @@ func (sh *Shell) rewindChatSessionWithModeAsync(
 			}
 			if sess.ActivePrompt != nil {
 				sess.ActivePrompt.Set(nil)
+			}
+			if sess.ContextUsage != nil {
+				sess.ContextUsage.Set(nil)
 			}
 			if sess.QueuePause != nil {
 				sess.QueuePause.Set(chatui.QueuePauseState{})

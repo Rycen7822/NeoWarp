@@ -956,3 +956,74 @@ func TestBuildCodexInputWSLImagePaths(t *testing.T) {
 		}
 	}
 }
+
+func TestCodexSubagentUsageFilterCompactionLifecycleAndCacheWrite(t *testing.T) {
+	var events []adapters.SessionEvent
+	sess := &Session{
+		id:                     "th-main",
+		compactionBeforeTokens: make(map[string]int64),
+		cfg: adapters.SessionConfig{
+			OnEvent: func(ev adapters.SessionEvent) {
+				events = append(events, ev)
+			},
+		},
+	}
+
+	sess.handleNotification("thread/tokenUsage/updated", json.RawMessage(`{
+		"threadId": "th-main",
+		"tokenUsage": {
+			"last": {"inputTokens": 20000, "cachedInputTokens": 12000, "cacheWriteInputTokens": 3000, "outputTokens": 400, "totalTokens": 20400},
+			"total": {"inputTokens": 60000, "cachedInputTokens": 40000, "cacheWriteInputTokens": 5000, "outputTokens": 1200},
+			"modelContextWindow": 258400
+		}
+	}`))
+	sess.handleNotification("thread/tokenUsage/updated", json.RawMessage(`{
+		"threadId": "th-subagent-1",
+		"tokenUsage": {
+			"last": {"inputTokens": 500, "cachedInputTokens": 0, "outputTokens": 20, "totalTokens": 520},
+			"total": {"inputTokens": 500, "cachedInputTokens": 0, "outputTokens": 20},
+			"modelContextWindow": 258400
+		}
+	}`))
+	sess.handleNotification("turn/completed", json.RawMessage(`{"threadId":"th-subagent-1","turn":{"id":"t-sub","status":"completed"}}`))
+
+	if len(events) != 1 || events[0].Kind != adapters.EventUsage || events[0].Usage == nil {
+		t.Fatalf("expected only main thread usage event (subagent filtered), got %+v", events)
+	}
+	u := events[0].Usage
+	if u.InputTokens != 5000 || u.CacheReadTokens != 12000 || u.CacheWriteTokens != 3000 ||
+		u.SessionInputTokens != 15000 || u.SessionCacheReadTokens != 40000 || u.SessionCacheWriteTokens != 5000 {
+		t.Fatalf("cacheWriteInputTokens must be parsed and deducted from input: %+v", u)
+	}
+
+	sess.handleNotification("item/started", json.RawMessage(`{"threadId":"th-main","item":{"type":"contextCompaction","id":"cmp-1"}}`))
+	sess.handleNotification("thread/tokenUsage/updated", json.RawMessage(`{
+		"threadId": "th-main",
+		"tokenUsage": {
+			"last": {"inputTokens": 4200, "cachedInputTokens": 0, "outputTokens": 0, "totalTokens": 4200},
+			"total": {"inputTokens": 4200, "cachedInputTokens": 0, "outputTokens": 0},
+			"modelContextWindow": 258400
+		}
+	}`))
+	sess.handleNotification("item/completed", json.RawMessage(
+		`{"threadId":"th-main","item":{"type":"contextCompaction","id":"cmp-1","status":"completed"}}`,
+	))
+
+	if len(events) != 4 || events[1].Kind != adapters.EventCompactionStart || events[3].Kind != adapters.EventCompaction {
+		t.Fatalf("expected CompactionStart + usage + Compaction, got %+v", events)
+	}
+	if events[3].Usage == nil || !events[3].Usage.ResetContext ||
+		events[3].Usage.TotalTokens != 4200 || events[3].Usage.ContextWindow != 258400 {
+		t.Fatalf("completed contextCompaction must retain post-compaction TotalTokens=4200, got %+v", events[3].Usage)
+	}
+
+	sess.handleNotification("item/started", json.RawMessage(
+		`{"threadId":"th-main","item":{"type":"contextCompaction","id":"cmp-2"}}`,
+	))
+	sess.handleNotification("item/completed", json.RawMessage(
+		`{"threadId":"th-main","item":{"type":"contextCompaction","id":"cmp-2","status":"failed","error":"busy"}}`,
+	))
+	if len(events) != 6 || events[5].Kind != adapters.EventCompaction || !events[5].IsError || events[5].StopReason != "failed" {
+		t.Fatalf("failed contextCompaction must emit error EventCompaction, got %+v", events)
+	}
+}

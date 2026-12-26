@@ -56,6 +56,7 @@ type CompactSessionRequest struct {
 type CompactSessionResult struct {
 	Supported      bool   `json:"supported"`
 	Compacted      bool   `json:"compacted"`
+	InProgress     bool   `json:"in_progress,omitempty"`
 	FallbackPrompt bool   `json:"fallback_prompt,omitempty"`
 	Detail         string `json:"detail,omitempty"`
 }
@@ -382,5 +383,9 @@ func (s *Service) CompactSession(ctx context.Context, req CompactSessionRequest)
 		}
 		return CompactSessionResult{}, err
 	}
-	return CompactSessionResult{Supported: true, Compacted: true}, nil
+	return CompactSessionResult{
+		Supported:  true,
+		Compacted:  true,
+		InProgress: s.isLiveTurnCompacting(sessID),
+	}, nil
 }

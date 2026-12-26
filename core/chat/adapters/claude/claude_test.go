@@ -891,3 +891,89 @@ func TestClaudeSystemInitParsesSlashCommandsAndSkills(t *testing.T) {
 		t.Fatalf("expected 1 EventCommands, got %+v", gotEvents)
 	}
 }
+
+func TestClaudeCompactionDeltaMergeModelWindowDowngradeAndIterations(t *testing.T) {
+	var events []adapters.SessionEvent
+	sess := &Session{
+		sessionID:     "cl-audit",
+		activeModel:   "claude-sonnet-4-6",
+		contextWindow: 1000000,
+		cfg: adapters.SessionConfig{
+			OnEvent: func(ev adapters.SessionEvent) {
+				events = append(events, ev)
+			},
+		},
+	}
+
+	sess.handleRawLine([]byte(
+		`{"type":"stream_event","event":{"type":"message_start","message":{"id":"m1","model":"claude-sonnet-4-6",` +
+			`"usage":{"input_tokens":500,"cache_read_input_tokens":40000,"cache_creation_input_tokens":5000,"output_tokens":5}}}}`,
+	))
+	sess.handleRawLine([]byte(
+		`{"type":"stream_event","event":{"type":"message_delta","usage":{"input_tokens":500,"output_tokens":300}}}`,
+	))
+	sess.handleRawLine([]byte(
+		`{"type":"result","subtype":"success","usage":{"input_tokens":500,"output_tokens":300},` +
+			`"modelUsage":{"claude-opus-4-6":{"contextWindow":1000000},"claude-sonnet-4-6":{"contextWindow":200000}}}`,
+	))
+
+	var usages []*adapters.TokenUsage
+	for _, ev := range events {
+		if ev.Kind == adapters.EventUsage && ev.Usage != nil {
+			usages = append(usages, ev.Usage)
+		}
+	}
+	if len(usages) != 3 {
+		t.Fatalf("expected 3 usage events, got %d (%+v)", len(usages), usages)
+	}
+	if usages[1].CacheReadTokens != 40000 || usages[1].CacheWriteTokens != 5000 || usages[1].TotalTokens != 45800 {
+		t.Fatalf("message_delta with non-zero input_tokens must retain cache tokens: %+v", usages[1])
+	}
+	if usages[2].ContextWindow != 200000 {
+		t.Fatalf("result must resolve activeModel contextWindow=200000 instead of max 1M: %+v", usages[2])
+	}
+
+	events = nil
+	sess.handleRawLine([]byte(`{"type":"system","subtype":"status","status":"compacting","uuid":"cmp-u1"}`))
+	sess.handleRawLine([]byte(
+		`{"type":"system","subtype":"compact_boundary","uuid":"cmp-u2",` +
+			`"compact_metadata":{"trigger":"manual","pre_tokens":180000,"post_tokens":14200}}`,
+	))
+	sess.handleRawLine([]byte(
+		`{"type":"result","subtype":"success","usage":{"input_tokens":180000,"output_tokens":2200}}`,
+	))
+
+	var sawCompStart, sawCompEnd, sawBillingPreserve bool
+	for _, ev := range events {
+		switch ev.Kind {
+		case adapters.EventCompactionStart:
+			sawCompStart = true
+		case adapters.EventCompaction:
+			if ev.Usage != nil && ev.Usage.ResetContext && ev.Usage.TotalTokens == 14200 && ev.Usage.ContextWindow == 200000 {
+				sawCompEnd = true
+			}
+		case adapters.EventUsage:
+			if ev.Usage != nil && ev.Usage.PreserveContext && ev.Usage.TurnCumulative &&
+				ev.Usage.TotalTokens == 0 && ev.Usage.InputTokens == 180000 {
+				sawBillingPreserve = true
+			}
+		}
+	}
+	if !sawCompStart || !sawCompEnd || !sawBillingPreserve {
+		t.Fatalf("claude compaction lifecycle mismatch: start=%v end=%v preserve=%v events=%+v",
+			sawCompStart, sawCompEnd, sawBillingPreserve, events)
+	}
+
+	iterUsage := parseClaudeUsage(json.RawMessage(`{
+		"input_tokens": 90000,
+		"cache_read_input_tokens": 200000,
+		"output_tokens": 1200,
+		"iterations": [
+			{"type":"message","input_tokens":45000,"cache_read_input_tokens":100000,"output_tokens":500},
+			{"type":"message","input_tokens":45000,"cache_read_input_tokens":100000,"output_tokens":700}
+		]
+	}`), 200000)
+	if iterUsage == nil || iterUsage.TotalTokens != 145700 || iterUsage.InputTokens != 90000 {
+		t.Fatalf("iterations must compute context occupancy from last message iteration, got %+v", iterUsage)
+	}
+}

@@ -79,7 +79,8 @@ type acpUpdatePayload struct {
 	PlanID            string                `json:"planId"`
 	CompactionID      string                `json:"compactionId"`
 	Summary           string                `json:"summary"`
-	Used              int64                 `json:"used"`
+	Error             string                `json:"error"`
+	Used              *int64                `json:"used"`
 	Size              int64                 `json:"size"`
 	Usage             *acpUsagePayload      `json:"usage"`
 	AvailableCommands []acpAvailableCommand `json:"availableCommands"`
@@ -204,26 +205,27 @@ func buildPlanSteps(u acpUpdatePayload) []adapters.PlanStep {
 	return steps
 }
 
-func buildUsageFromACP(u acpUpdatePayload) *adapters.TokenUsage {
+func buildUsageFromACP(u acpUpdatePayload, disjointInput bool) *adapters.TokenUsage {
 	var usage adapters.TokenUsage
 	if u.Usage != nil {
-		usage.InputTokens = u.Usage.InputTokens
-		usage.OutputTokens = u.Usage.OutputTokens
-		usage.CacheReadTokens = u.Usage.CachedReadTokens
-		if usage.CacheReadTokens == 0 {
-			usage.CacheReadTokens = u.Usage.CacheReadTokens
+		cacheRead := u.Usage.CachedReadTokens
+		if cacheRead == 0 {
+			cacheRead = u.Usage.CacheReadTokens
 		}
-		usage.CacheWriteTokens = u.Usage.CachedWriteTokens
-		if usage.CacheWriteTokens == 0 {
-			usage.CacheWriteTokens = u.Usage.CacheWriteTokens
+		cacheWrite := u.Usage.CachedWriteTokens
+		if cacheWrite == 0 {
+			cacheWrite = u.Usage.CacheWriteTokens
 		}
-		usage.TotalTokens = u.Usage.TotalTokens
-		if u.Usage.ThoughtTokens > 0 {
-			base := usage.InputTokens + usage.OutputTokens + usage.CacheReadTokens + usage.CacheWriteTokens
-			if usage.TotalTokens == 0 || base+u.Usage.ThoughtTokens == usage.TotalTokens {
-				usage.OutputTokens += u.Usage.ThoughtTokens
-			}
-		}
+		normIn, normOut, normTot := adapters.NormalizeUsageCounts(
+			u.Usage.InputTokens, u.Usage.OutputTokens,
+			cacheRead, cacheWrite, u.Usage.ThoughtTokens, u.Usage.TotalTokens,
+			disjointInput,
+		)
+		usage.InputTokens = normIn
+		usage.OutputTokens = normOut
+		usage.CacheReadTokens = max(cacheRead, 0)
+		usage.CacheWriteTokens = max(cacheWrite, 0)
+		usage.TotalTokens = normTot
 		usage.ContextWindow = u.Usage.ContextWindow
 		if u.Usage.InstructionsTokens > 0 {
 			usage.InstructionsTokens = u.Usage.InstructionsTokens
@@ -234,16 +236,20 @@ func buildUsageFromACP(u acpUpdatePayload) *adapters.TokenUsage {
 			usage.ConversationTokens = u.Usage.ConversationTokens
 		}
 	}
-	if u.Used > 0 && usage.TotalTokens == 0 {
-		usage.TotalTokens = u.Used
+	if u.Used != nil {
+		if *u.Used > 0 && usage.TotalTokens == 0 {
+			usage.TotalTokens = *u.Used
+		} else if *u.Used == 0 && usage.TotalTokens == 0 {
+			usage.AuthoritativeContext = true
+		}
 	}
 	if u.Size > 0 && usage.ContextWindow == 0 {
 		usage.ContextWindow = u.Size
 	}
-	if usage.TotalTokens == 0 {
+	if usage.TotalTokens == 0 && !usage.AuthoritativeContext {
 		usage.TotalTokens = usage.InputTokens + usage.OutputTokens + usage.CacheReadTokens + usage.CacheWriteTokens
 	}
-	if usage.TotalTokens <= 0 && usage.ContextWindow <= 0 {
+	if usage.TotalTokens <= 0 && usage.ContextWindow <= 0 && !usage.AuthoritativeContext {
 		return nil
 	}
 	return &usage

@@ -1331,7 +1331,7 @@ func (s *Service) handleLiveAdapterEvent(
 		s.handleLiveCompactionStartEvent(ctx, sessionID, turn)
 
 	case adapters.EventCompaction:
-		s.handleLiveCompactionEvent(ctx, sessionID, turn, ev.Detail, ev.Usage)
+		s.handleLiveCompactionEvent(ctx, sessionID, turn, ev)
 
 	case adapters.EventNotice:
 		s.handleLiveNoticeEvent(ctx, sessionID, turn, ev.Detail, ev.NoticeLevel, ev.Transient)
@@ -1385,6 +1385,9 @@ func (s *Service) handleLiveTurnStarted(ctx context.Context, sessionID string, t
 			staleIDs = append(staleIDs, ent.itemID)
 		}
 		turn.userMessageID = ""
+		if newTID == "" {
+			turn.turnID = ""
+		}
 		turn.finished = false
 		turn.compacting = false
 		s.liveMu.Lock()
@@ -1755,8 +1758,8 @@ func estimateSpeedForUsage(
 	return speed.Estimate(outputTokens, live)
 }
 
-func shouldCarryPersistedTotal(resetCtx, preserveCtx bool, merged, prev adapters.TokenUsage) bool {
-	if resetCtx || prev.TotalTokens <= 0 {
+func shouldCarryPersistedTotal(resetCtx, authCtx, preserveCtx bool, merged, prev adapters.TokenUsage) bool {
+	if resetCtx || authCtx || prev.TotalTokens <= 0 {
 		return false
 	}
 	if preserveCtx {
@@ -1778,6 +1781,7 @@ func (s *Service) applyAndPersistLiveUsage(
 	}
 	merged := *usage
 	resetCtx := merged.ResetContext
+	authCtx := merged.AuthoritativeContext
 	preserveCtx := merged.PreserveContext
 	turnCum := merged.TurnCumulative
 	var prevPersisted adapters.TokenUsage
@@ -1826,7 +1830,7 @@ func (s *Service) applyAndPersistLiveUsage(
 		} else if turn.entry.contextWindow > 0 {
 			merged.ContextWindow = turn.entry.contextWindow
 		}
-		if hasPrevPersisted && shouldCarryPersistedTotal(resetCtx, preserveCtx, merged, prevPersisted) {
+		if hasPrevPersisted && shouldCarryPersistedTotal(resetCtx, authCtx, preserveCtx, merged, prevPersisted) {
 			merged.TotalTokens = prevPersisted.TotalTokens
 		}
 		cachedInstr = turn.entry.instructionsTokens
@@ -1851,7 +1855,7 @@ func (s *Service) applyAndPersistLiveUsage(
 			if merged.ContextWindow <= 0 && prevPersisted.ContextWindow > 0 {
 				merged.ContextWindow = prevPersisted.ContextWindow
 			}
-			if shouldCarryPersistedTotal(resetCtx, preserveCtx, merged, prevPersisted) {
+			if shouldCarryPersistedTotal(resetCtx, authCtx, preserveCtx, merged, prevPersisted) {
 				merged.TotalTokens = prevPersisted.TotalTokens
 			}
 			if cachedInstr <= 0 && prevPersisted.InstructionsTokens > 0 {
@@ -1869,6 +1873,7 @@ func (s *Service) applyAndPersistLiveUsage(
 		}
 	}
 	if resetCtx {
+		merged.ContextReset = true
 		merged.InputTokens = 0
 		merged.OutputTokens = 0
 		merged.CacheReadTokens = 0
@@ -1894,10 +1899,10 @@ func (s *Service) applyAndPersistLiveUsage(
 			merged.InstructionsTokens = 0
 			merged.ConversationTokens = 0
 		}
-		if merged.ContextWindow <= 0 && merged.TotalTokens <= 0 &&
-			merged.SessionInputTokens <= 0 && merged.SessionOutputTokens <= 0 && merged.SessionCacheReadTokens <= 0 {
-			return ""
-		}
+	} else if authCtx && merged.TotalTokens <= 0 {
+		merged.ContextReset = true
+		merged.InstructionsTokens = 0
+		merged.ConversationTokens = 0
 	} else if preserveCtx && merged.TotalTokens <= 0 {
 		merged.InputTokens = 0
 		merged.OutputTokens = 0
@@ -2009,26 +2014,31 @@ func (s *Service) estimateTurn1BaselineConvTokens(ctx context.Context, sessionID
 	if s.db == nil {
 		return 0, false
 	}
-	var userCount, assistantCount, toolCount int
+	var userCount, assistantCount, toolCount, specialStatusCount, attachCount int
 	var userBytes, toolBytes int64
 	err := s.db.QueryRowContext(ctx, `
 		SELECT
 			COALESCE(SUM(CASE WHEN i.kind = 'message' AND i.role = 'user' THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN i.kind = 'message' AND i.role = 'assistant' THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN i.kind = 'tool-call' THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN i.kind = 'status' AND (
+				i.payload_json LIKE '%"harness-switched"%' OR i.payload_json LIKE '%"compaction"%'
+			) THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN i.kind = 'message' AND i.role = 'user'
+				AND i.payload_json LIKE '%"attachments":[{%' THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN i.kind = 'message' AND i.role = 'user' THEN LENGTH(i.payload_json) ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN i.kind = 'tool-call' THEN LENGTH(i.payload_json) ELSE 0 END), 0)
 		FROM chat_items i
 		JOIN chat_state st ON st.session_id = i.session_id AND st.epoch = i.epoch
 		WHERE i.session_id = ?
 		  AND i.sequence > st.context_boundary
-		  AND i.kind IN ('message', 'tool-call')`,
+		  AND i.kind IN ('message', 'tool-call', 'status')`,
 		sessionID,
-	).Scan(&userCount, &assistantCount, &toolCount, &userBytes, &toolBytes)
+	).Scan(&userCount, &assistantCount, &toolCount, &specialStatusCount, &attachCount, &userBytes, &toolBytes)
 	if err != nil {
 		return 0, false
 	}
-	if userCount != 1 || assistantCount > 1 {
+	if userCount != 1 || assistantCount > 1 || specialStatusCount > 0 || attachCount > 0 {
 		return 0, false
 	}
 	if toolCount > 1 || (toolCount == 1 && toolBytes > 1024) {
@@ -2108,16 +2118,50 @@ func (s *Service) handleLiveCompactionStartEvent(
 	})
 }
 
+func isCancelledCompactionReason(reason string) bool {
+	switch strings.ToLower(strings.TrimSpace(reason)) {
+	case "cancelled", "canceled", "aborted", "interrupted", "stopped", "failed":
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *Service) handleLiveCompactionEvent(
 	ctx context.Context,
 	sessionID string,
 	turn *liveTurnState,
-	detail string,
-	usage *adapters.TokenUsage,
+	ev adapters.SessionEvent,
 ) {
 	if ctx.Err() != nil || s.isSessionClosed(sessionID) {
 		return
 	}
+	if ev.IsError || isCancelledCompactionReason(ev.StopReason) {
+		turn.mu.Lock()
+		turn.compacting = false
+		epoch := turn.epoch
+		running := turn.active && !turn.finished
+		turnClearGen := turn.clearGen
+		turn.mu.Unlock()
+		if ctx.Err() != nil || s.isSessionClosed(sessionID) || s.sessionClearGen(sessionID) != turnClearGen {
+			return
+		}
+		compacting := false
+		wire := chatjournal.WireEvent{
+			Type:        chatjournal.WireEventBatch,
+			Epoch:       epoch,
+			TurnRunning: running,
+			Compacting:  &compacting,
+		}
+		if note := strings.TrimSpace(ev.Detail); note != "" {
+			wire.NoticeText = note
+			wire.NoticeLevel = "warning"
+		}
+		s.emitWireEventAtClearGen(sessionID, turnClearGen, wire)
+		return
+	}
+	detail := ev.Detail
+	usage := ev.Usage
 	turn.toolEmitMu.Lock()
 	defer turn.toolEmitMu.Unlock()
 	if ctx.Err() != nil || s.isSessionClosed(sessionID) {
@@ -2567,6 +2611,8 @@ func (s *Service) completeLiveTurn(ctx context.Context, sessionID string, turn *
 	if turn != nil {
 		turn.mu.Lock()
 		lastU := turn.lastUsage
+		epoch := turn.epoch
+		turnClearGen := turn.clearGen
 		var outTok int64
 		var turnCum bool
 		if lastU != nil {
@@ -2580,7 +2626,21 @@ func (s *Service) completeLiveTurn(ctx context.Context, sessionID string, turn *
 			updated := *lastU
 			updated.OutputTokensPerSec = tps
 			updated.OutputSpeedKind = kind
-			s.handleLiveUsageEvent(ctx, sessionID, turn, &updated)
+			if turn.entry != nil {
+				s.liveMu.Lock()
+				turn.entry.lastOutputTPS = tps
+				turn.entry.lastSpeedKind = kind
+				s.liveMu.Unlock()
+			}
+			if usageJSON := s.persistMergedUsage(ctx, sessionID, turn, updated); usageJSON != "" &&
+				ctx.Err() == nil && !s.isSessionClosed(sessionID) && s.sessionClearGen(sessionID) == turnClearGen {
+				s.emitWireEventAtClearGen(sessionID, turnClearGen, chatjournal.WireEvent{
+					Type:             chatjournal.WireEventBatch,
+					Epoch:            epoch,
+					TurnRunning:      true,
+					ContextUsageJSON: usageJSON,
+				})
+			}
 		}
 	}
 	turn.mu.Lock()

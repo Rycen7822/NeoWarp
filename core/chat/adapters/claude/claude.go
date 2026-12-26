@@ -350,18 +350,24 @@ type Session struct {
 	loss          adapters.LossGuard
 	permMu        sync.Mutex
 
-	mu            sync.Mutex
-	sessionID     string
-	mode          adapters.PermissionMode
-	effort        string
-	contextWindow int64
-	lastStepUsage *adapters.TokenUsage
-	inbound       map[string]*inboundCancel
-	turnActive    bool
-	turnID        string
-	mainScope     claudeStreamScope
-	subScopes     map[string]*claudeStreamScope
-	commands      []adapters.SlashCommand
+	mu                sync.Mutex
+	sessionID         string
+	mode              adapters.PermissionMode
+	activeModel       string
+	effort            string
+	contextWindow     int64
+	lastStepUsage     *adapters.TokenUsage
+	compacting        bool
+	compactedInTurn   bool
+	compactPromptTurn bool
+	turnHadTools      bool
+	msgSpeed          adapters.StreamSpeedTracker
+	inbound           map[string]*inboundCancel
+	turnActive        bool
+	turnID            string
+	mainScope         claudeStreamScope
+	subScopes         map[string]*claudeStreamScope
+	commands          []adapters.SlashCommand
 }
 
 func (sc *claudeStreamScope) ensureMaps() {
@@ -480,6 +486,7 @@ func OpenWithStream(
 		sessionCancel: sessCancel,
 		sessionID:     cfg.SessionID,
 		mode:          mode,
+		activeModel:   strings.TrimSpace(cfg.Model),
 		effort:        strings.TrimSpace(cfg.Effort),
 		contextWindow: claudeContextWindowHint(cfg.Model),
 		pending:       jsonlrpc.NewPendingTable[controlReply](),
@@ -623,11 +630,23 @@ func (s *Session) Send(_ context.Context, req adapters.PromptRequest) error {
 	if err != nil {
 		return err
 	}
+	isCompact := !req.Steer && adapters.IsCompactCommand(req.Text)
 	if err := mapClaudeTransportErr(s.peer.SendRaw(msg)); err != nil {
 		return err
 	}
 	if !req.Steer {
-		s.ensureTurnStarted("")
+		tid := s.ensureTurnStarted("")
+		if isCompact {
+			s.mu.Lock()
+			s.compactPromptTurn = true
+			s.compacting = true
+			s.mu.Unlock()
+			s.emit(adapters.SessionEvent{
+				Kind:      adapters.EventCompactionStart,
+				SessionID: s.SessionID(),
+				TurnID:    tid,
+			})
+		}
 	}
 	return nil
 }
@@ -645,6 +664,7 @@ func (s *Session) SetModel(ctx context.Context, model, effort string) error {
 			return err
 		}
 		s.mu.Lock()
+		s.activeModel = trimmedModel
 		s.contextWindow = claudeContextWindowHint(trimmedModel)
 		s.mu.Unlock()
 	}
@@ -747,6 +767,7 @@ func (s *Session) currentTurnID() string {
 func (s *Session) handleRawLine(line []byte) bool {
 	var env struct {
 		Type                  string          `json:"type"`
+		UUID                  string          `json:"uuid"`
 		SessionID             string          `json:"session_id"`
 		ParentToolUseID       string          `json:"parent_tool_use_id"`
 		RequestID             string          `json:"request_id"`
@@ -755,6 +776,8 @@ func (s *Session) handleRawLine(line []byte) bool {
 		Event                 json.RawMessage `json:"event"`
 		Message               json.RawMessage `json:"message"`
 		Subtype               string          `json:"subtype"`
+		Status                string          `json:"status"`
+		Model                 string          `json:"model"`
 		IsError               bool            `json:"is_error"`
 		Result                string          `json:"result"`
 		Errors                []string        `json:"errors"`
@@ -762,7 +785,12 @@ func (s *Session) handleRawLine(line []byte) bool {
 		SlashCommands         []string        `json:"slash_commands"`
 		Skills                []string        `json:"skills"`
 		TerminalSlashCommands []string        `json:"terminal_slash_commands"`
-		ModelUsage            map[string]struct {
+		CompactMetadata       *struct {
+			Trigger    string `json:"trigger"`
+			PreTokens  int64  `json:"pre_tokens"`
+			PostTokens int64  `json:"post_tokens"`
+		} `json:"compact_metadata"`
+		ModelUsage map[string]struct {
 			ContextWindow int64 `json:"contextWindow"`
 		} `json:"modelUsage"`
 	}
@@ -779,18 +807,113 @@ func (s *Session) handleRawLine(line []byte) bool {
 
 	switch env.Type {
 	case "system":
-		if strings.EqualFold(strings.TrimSpace(env.Subtype), "init") &&
-			(len(env.SlashCommands) > 0 || len(env.Skills) > 0) {
-			cmds := buildClaudeSlashCommands(env.SlashCommands, env.Skills, env.TerminalSlashCommands)
+		sub := strings.ToLower(strings.TrimSpace(env.Subtype))
+		switch sub {
+		case "init":
+			if m := strings.TrimSpace(env.Model); m != "" {
+				s.mu.Lock()
+				if s.activeModel == "" {
+					s.activeModel = m
+				}
+				if s.contextWindow <= 0 {
+					s.contextWindow = claudeContextWindowHint(m)
+				}
+				s.mu.Unlock()
+			}
+			if len(env.SlashCommands) > 0 || len(env.Skills) > 0 {
+				cmds := buildClaudeSlashCommands(env.SlashCommands, env.Skills, env.TerminalSlashCommands)
+				s.mu.Lock()
+				s.commands = cmds
+				s.mu.Unlock()
+				s.emit(adapters.SessionEvent{
+					Kind:      adapters.EventCommands,
+					SessionID: s.SessionID(),
+					Commands:  slices.Clone(cmds),
+				})
+			}
+		case "status":
+			stLow := strings.ToLower(strings.TrimSpace(env.Status))
+			if stLow == "compacting" {
+				s.mu.Lock()
+				already := s.compacting
+				s.compacting = true
+				tid := s.turnID
+				s.mu.Unlock()
+				if !already {
+					s.emit(adapters.SessionEvent{
+						Kind:      adapters.EventCompactionStart,
+						SessionID: s.SessionID(),
+						TurnID:    tid,
+						ItemID:    env.UUID,
+					})
+				}
+			} else if stLow == "" {
+				s.mu.Lock()
+				wasComp := s.compacting
+				s.compacting = false
+				tid := s.turnID
+				s.mu.Unlock()
+				if wasComp {
+					s.emit(adapters.SessionEvent{
+						Kind:       adapters.EventCompaction,
+						SessionID:  s.SessionID(),
+						TurnID:     tid,
+						ItemID:     env.UUID,
+						IsError:    true,
+						StopReason: "cancelled",
+					})
+				}
+			}
+		case "compact_boundary":
 			s.mu.Lock()
-			s.commands = cmds
+			s.compacting = false
+			s.compactedInTurn = true
+			s.lastStepUsage = nil
+			ctxWin := s.contextWindow
+			tid := s.turnID
 			s.mu.Unlock()
+			var preTok, postTok int64
+			if env.CompactMetadata != nil {
+				preTok = max(env.CompactMetadata.PreTokens, 0)
+				postTok = max(env.CompactMetadata.PostTokens, 0)
+			}
+			detail := "Context compacted"
+			if preTok > 0 && postTok > 0 {
+				detail = fmt.Sprintf("Context compacted (%s → %s tokens)",
+					formatClaudeCompactTokens(preTok), formatClaudeCompactTokens(postTok))
+			} else if preTok > 0 {
+				detail = fmt.Sprintf("Context compacted (%s tokens)", formatClaudeCompactTokens(preTok))
+			}
 			s.emit(adapters.SessionEvent{
-				Kind:      adapters.EventCommands,
+				Kind:      adapters.EventCompaction,
 				SessionID: s.SessionID(),
-				Commands:  slices.Clone(cmds),
+				TurnID:    tid,
+				ItemID:    env.UUID,
+				Detail:    detail,
+				Usage: &adapters.TokenUsage{
+					TotalTokens:   postTok,
+					ContextWindow: ctxWin,
+					ResetContext:  true,
+				},
 			})
 		}
+	case "conversation_reset":
+		s.mu.Lock()
+		s.lastStepUsage = nil
+		s.compacting = false
+		ctxWin := s.contextWindow
+		tid := s.turnID
+		s.mu.Unlock()
+		s.emit(adapters.SessionEvent{
+			Kind:      adapters.EventUsage,
+			SessionID: s.SessionID(),
+			TurnID:    tid,
+			Usage: &adapters.TokenUsage{
+				TotalTokens:   0,
+				ContextWindow: ctxWin,
+				ResetContext:  true,
+			},
+		})
 	case "control_response":
 		var resp struct {
 			Subtype   string          `json:"subtype"`
@@ -837,49 +960,96 @@ func (s *Session) handleRawLine(line []byte) bool {
 		if strings.TrimSpace(env.ParentToolUseID) != "" {
 			return true
 		}
-		var ctxWin int64
-		for _, mu := range env.ModelUsage {
-			if mu.ContextWindow > ctxWin {
-				ctxWin = mu.ContextWindow
-			}
-		}
 		s.mu.Lock()
 		turnID := s.turnID
+		activeModel := s.activeModel
+		ctxWin := resolveClaudeModelContextWindow(env.ModelUsage, activeModel)
 		if ctxWin > 0 {
 			s.contextWindow = ctxWin
 		} else {
 			ctxWin = s.contextWindow
 		}
 		stepUsage := s.lastStepUsage
+		wasCompacting := s.compacting
+		wasCompacted := s.compactedInTurn
+		wasCompactPrompt := s.compactPromptTurn
+		hadTools := s.turnHadTools
 		s.lastStepUsage = nil
+		s.compacting = false
+		s.compactedInTurn = false
+		s.compactPromptTurn = false
+		s.turnHadTools = false
+		s.msgSpeed.Reset()
 		s.turnActive = false
 		s.turnID = ""
 		s.mainScope.reset(true)
 		clear(s.subScopes)
 		s.mu.Unlock()
 
-		var usage *adapters.TokenUsage
-		if stepUsage != nil {
-			cp := *stepUsage
-			if ctxWin > cp.ContextWindow {
-				cp.ContextWindow = ctxWin
+		isErr := env.IsError || strings.HasPrefix(strings.ToLower(env.Subtype), "error")
+		if wasCompactPrompt && !wasCompacted {
+			if isErr {
+				s.emit(adapters.SessionEvent{
+					Kind:       adapters.EventCompaction,
+					SessionID:  s.SessionID(),
+					TurnID:     turnID,
+					IsError:    true,
+					StopReason: env.Subtype,
+				})
+			} else {
+				compUsage := parseClaudeUsage(env.Usage, ctxWin)
+				if compUsage == nil {
+					compUsage = &adapters.TokenUsage{ContextWindow: ctxWin}
+				}
+				compUsage.TotalTokens = 0
+				compUsage.ResetContext = true
+				compUsage.TurnCumulative = true
+				s.emit(adapters.SessionEvent{
+					Kind:      adapters.EventCompaction,
+					SessionID: s.SessionID(),
+					TurnID:    turnID,
+					Detail:    "Context compacted",
+					Usage:     compUsage,
+				})
 			}
-			usage = &cp
 		} else {
-			usage = parseClaudeUsage(env.Usage, ctxWin)
-		}
-		if usage != nil {
-			if usage.UsageKey == "" && turnID != "" {
-				usage.UsageKey = "claude-result:" + turnID
+			if wasCompacting {
+				s.emit(adapters.SessionEvent{
+					Kind:       adapters.EventCompaction,
+					SessionID:  s.SessionID(),
+					TurnID:     turnID,
+					IsError:    true,
+					StopReason: "cancelled",
+				})
 			}
-			s.emit(adapters.SessionEvent{
-				Kind:      adapters.EventUsage,
-				SessionID: s.SessionID(),
-				TurnID:    turnID,
-				Usage:     usage,
-			})
+			var usage *adapters.TokenUsage
+			if stepUsage != nil {
+				cp := *stepUsage
+				if ctxWin > 0 {
+					cp.ContextWindow = ctxWin
+				}
+				usage = &cp
+			} else if parsed := parseClaudeUsage(env.Usage, ctxWin); parsed != nil {
+				parsed.TurnCumulative = true
+				if wasCompacted || hadTools {
+					parsed.TotalTokens = 0
+					parsed.PreserveContext = true
+				}
+				usage = parsed
+			}
+			if usage != nil {
+				if usage.UsageKey == "" && turnID != "" && !usage.TurnCumulative {
+					usage.UsageKey = "claude-result:" + turnID
+				}
+				s.emit(adapters.SessionEvent{
+					Kind:      adapters.EventUsage,
+					SessionID: s.SessionID(),
+					TurnID:    turnID,
+					Usage:     usage,
+				})
+			}
 		}
-		if env.IsError || strings.HasPrefix(strings.ToLower(env.Subtype), "error") {
+		if isErr {
 			detail := strings.TrimSpace(env.Result)
 			if detail == "" && len(env.Errors) > 0 {
 				detail = strings.TrimSpace(strings.Join(env.Errors, "; "))
@@ -918,6 +1088,7 @@ func (s *Session) handleStreamEvent(raw json.RawMessage, parentID string) {
 		Index   int    `json:"index"`
 		Message struct {
 			ID    string          `json:"id"`
+			Model string          `json:"model"`
 			Usage json.RawMessage `json:"usage"`
 		} `json:"message"`
 		ContentBlock struct {
@@ -954,6 +1125,12 @@ func (s *Session) handleStreamEvent(raw json.RawMessage, parentID string) {
 		sc.currentMsgID = strings.TrimSpace(ev.Message.ID)
 		sc.streamedText = false
 		sc.streamedThinking = false
+		if !isSub {
+			s.msgSpeed.Reset()
+			if m := strings.TrimSpace(ev.Message.Model); m != "" {
+				s.activeModel = m
+			}
+		}
 		ctxWin := s.contextWindow
 		s.mu.Unlock()
 		if !isSub {
@@ -973,6 +1150,9 @@ func (s *Session) handleStreamEvent(raw json.RawMessage, parentID string) {
 	case "content_block_start":
 		if !isSub {
 			tid = s.ensureTurnStarted("")
+			s.mu.Lock()
+			s.msgSpeed.BreakWindow()
+			s.mu.Unlock()
 		}
 		if ev.ContentBlock.Type == "tool_use" && ev.ContentBlock.ID != "" {
 			s.mu.Lock()
@@ -984,6 +1164,9 @@ func (s *Session) handleStreamEvent(raw json.RawMessage, parentID string) {
 			}
 			sc.emittedTools[ev.ContentBlock.ID] = true
 			sc.toolNames[ev.ContentBlock.ID] = ev.ContentBlock.Name
+			if !isSub {
+				s.turnHadTools = true
+			}
 			s.mu.Unlock()
 
 			rawIn := nonEmptyClaudeJSON(ev.ContentBlock.Input)
@@ -1009,6 +1192,9 @@ func (s *Session) handleStreamEvent(raw json.RawMessage, parentID string) {
 				sc := s.scopeLocked(parentID)
 				sc.streamedText = true
 				msgID := sc.currentMsgID
+				if !isSub {
+					s.msgSpeed.ObserveDelta(time.Now(), "text", ev.Delta.Text)
+				}
 				s.mu.Unlock()
 				s.emit(adapters.SessionEvent{
 					Kind:            adapters.EventTextDelta,
@@ -1025,6 +1211,9 @@ func (s *Session) handleStreamEvent(raw json.RawMessage, parentID string) {
 				sc := s.scopeLocked(parentID)
 				sc.streamedThinking = true
 				msgID := sc.currentMsgID
+				if !isSub {
+					s.msgSpeed.ObserveDelta(time.Now(), "thinking", ev.Delta.Thinking)
+				}
 				s.mu.Unlock()
 				s.emit(adapters.SessionEvent{
 					Kind:            adapters.EventThinkingDelta,
@@ -1038,6 +1227,9 @@ func (s *Session) handleStreamEvent(raw json.RawMessage, parentID string) {
 		case "input_json_delta":
 			if ev.Delta.PartialJSON != "" {
 				s.mu.Lock()
+				if !isSub {
+					s.msgSpeed.ObserveDelta(time.Now(), "toolcall", ev.Delta.PartialJSON)
+				}
 				if blk := s.scopeLocked(parentID).streamBlocks[ev.Index]; blk != nil {
 					blk.inputJSON.WriteString(ev.Delta.PartialJSON)
 				}
@@ -1046,6 +1238,9 @@ func (s *Session) handleStreamEvent(raw json.RawMessage, parentID string) {
 		}
 	case "content_block_stop":
 		s.mu.Lock()
+		if !isSub {
+			s.msgSpeed.BreakWindow()
+		}
 		sc := s.scopeLocked(parentID)
 		blk := sc.streamBlocks[ev.Index]
 		delete(sc.streamBlocks, ev.Index)
@@ -1075,19 +1270,18 @@ func (s *Session) handleStreamEvent(raw json.RawMessage, parentID string) {
 		ctxWin := s.contextWindow
 		prevStep := s.lastStepUsage
 		curMsgID := s.scopeLocked(parentID).currentMsgID
-		s.mu.Unlock()
-		if usage := parseClaudeUsage(ev.Usage, ctxWin); usage != nil {
-			if prevStep != nil && usage.InputTokens == 0 && usage.CacheReadTokens == 0 && usage.CacheWriteTokens == 0 {
-				merged := *prevStep
-				if usage.OutputTokens > merged.OutputTokens {
-					merged.OutputTokens = usage.OutputTokens
-				}
-				merged.TotalTokens = merged.InputTokens + merged.OutputTokens + merged.CacheReadTokens + merged.CacheWriteTokens
-				if usage.ContextWindow > merged.ContextWindow {
-					merged.ContextWindow = usage.ContextWindow
-				}
-				usage = &merged
+		if prevStep != nil && curMsgID != "" && prevStep.UsageKey != "" && prevStep.UsageKey != "claude-msg:"+curMsgID {
+			prevStep = nil
+		}
+		usage := mergeClaudeDeltaUsage(prevStep, ev.Usage, ctxWin)
+		if usage != nil && usage.OutputTokens > 0 {
+			if tps, kind := s.msgSpeed.Estimate(usage.OutputTokens, false); tps > 0 {
+				usage.OutputTokensPerSec = tps
+				usage.OutputSpeedKind = kind
 			}
+		}
+		s.mu.Unlock()
+		if usage != nil {
 			if usage.UsageKey == "" && curMsgID != "" {
 				usage.UsageKey = "claude-msg:" + curMsgID
 			}
@@ -1108,6 +1302,7 @@ func (s *Session) handleAssistantMessage(raw json.RawMessage, parentID string) {
 	}
 	var msg struct {
 		ID      string            `json:"id"`
+		Model   string            `json:"model"`
 		Content []json.RawMessage `json:"content"`
 		Usage   json.RawMessage   `json:"usage"`
 	}
@@ -1122,6 +1317,9 @@ func (s *Session) handleAssistantMessage(raw json.RawMessage, parentID string) {
 	msgID := strings.TrimSpace(msg.ID)
 	s.mu.Lock()
 	sc := s.scopeLocked(parentID)
+	if !isSub && strings.TrimSpace(msg.Model) != "" {
+		s.activeModel = strings.TrimSpace(msg.Model)
+	}
 	if msgID != "" && sc.currentMsgID != "" && sc.currentMsgID != msgID {
 		sc.streamedText = false
 		sc.streamedThinking = false
@@ -1154,6 +1352,9 @@ func (s *Session) handleAssistantMessage(raw json.RawMessage, parentID string) {
 			sc.emittedTools[blk.ID] = true
 			if blk.Name != "" {
 				sc.toolNames[blk.ID] = blk.Name
+			}
+			if !isSub {
+				s.turnHadTools = true
 			}
 			s.mu.Unlock()
 
@@ -1210,8 +1411,15 @@ func (s *Session) handleAssistantMessage(raw json.RawMessage, parentID string) {
 	}
 	s.mu.Lock()
 	ctxWin := s.contextWindow
+	usage := parseClaudeUsage(msg.Usage, ctxWin)
+	if usage != nil && usage.OutputTokens > 0 {
+		if tps, kind := s.msgSpeed.Estimate(usage.OutputTokens, false); tps > 0 {
+			usage.OutputTokensPerSec = tps
+			usage.OutputSpeedKind = kind
+		}
+	}
 	s.mu.Unlock()
-	if usage := parseClaudeUsage(msg.Usage, ctxWin); usage != nil {
+	if usage != nil {
 		if effectiveMsgID != "" {
 			usage.UsageKey = "claude-msg:" + effectiveMsgID
 		}
@@ -1231,13 +1439,64 @@ func (s *Session) recordClaudeStepUsage(usage *adapters.TokenUsage) {
 	}
 	cp := *usage
 	s.mu.Lock()
-	if cp.ContextWindow > s.contextWindow {
+	if cp.ContextWindow > 0 {
 		s.contextWindow = cp.ContextWindow
-	} else if s.contextWindow > cp.ContextWindow {
+	} else if s.contextWindow > 0 {
 		cp.ContextWindow = s.contextWindow
 	}
 	s.lastStepUsage = &cp
 	s.mu.Unlock()
+}
+
+func resolveClaudeModelContextWindow(
+	modelUsage map[string]struct {
+		ContextWindow int64 `json:"contextWindow"`
+	},
+	activeModel string,
+) int64 {
+	if len(modelUsage) == 0 {
+		return 0
+	}
+	target := strings.TrimSpace(activeModel)
+	if target != "" {
+		if entry, ok := modelUsage[target]; ok && entry.ContextWindow > 0 {
+			return entry.ContextWindow
+		}
+		trimmed := strings.TrimSuffix(strings.TrimSuffix(target, "[1m]"), "[1M]")
+		for name, entry := range modelUsage {
+			if entry.ContextWindow <= 0 {
+				continue
+			}
+			if strings.EqualFold(name, target) || strings.EqualFold(name, trimmed) {
+				return entry.ContextWindow
+			}
+		}
+	}
+	if len(modelUsage) == 1 {
+		for _, entry := range modelUsage {
+			if entry.ContextWindow > 0 {
+				return entry.ContextWindow
+			}
+		}
+	}
+	var best int64
+	for _, entry := range modelUsage {
+		if entry.ContextWindow > best {
+			best = entry.ContextWindow
+		}
+	}
+	return best
+}
+
+func formatClaudeCompactTokens(n int64) string {
+	switch {
+	case n >= 1_000_000:
+		return fmt.Sprintf("%.1fM", float64(n)/1_000_000)
+	case n >= 1_000:
+		return fmt.Sprintf("%.1fk", float64(n)/1_000)
+	default:
+		return strconv.FormatInt(n, 10)
+	}
 }
 
 func claudeContextWindowHint(model string) int64 {
@@ -1295,36 +1554,110 @@ func (s *Session) handleUserMessage(raw json.RawMessage, parentID string) {
 	}
 }
 
+type claudeUsageIteration struct {
+	Type                     string `json:"type"`
+	InputTokens              int64  `json:"input_tokens"`
+	OutputTokens             int64  `json:"output_tokens"`
+	CacheReadInputTokens     int64  `json:"cache_read_input_tokens"`
+	CacheCreationInputTokens int64  `json:"cache_creation_input_tokens"`
+}
+
+func claudeContextOccupancyFromIterations(iters []claudeUsageIteration) (int64, bool) {
+	for i := len(iters) - 1; i >= 0; i-- {
+		if iters[i].Type != "message" {
+			continue
+		}
+		tot := max(iters[i].InputTokens, 0) +
+			max(iters[i].OutputTokens, 0) +
+			max(iters[i].CacheReadInputTokens, 0) +
+			max(iters[i].CacheCreationInputTokens, 0)
+		if tot > 0 {
+			return tot, true
+		}
+	}
+	return 0, false
+}
+
 func parseClaudeUsage(raw json.RawMessage, contextWindow int64) *adapters.TokenUsage {
 	if len(bytes.TrimSpace(raw)) == 0 {
 		return nil
 	}
 	var u struct {
-		InputTokens              int64 `json:"input_tokens"`
-		OutputTokens             int64 `json:"output_tokens"`
-		CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
-		CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
-		ContextWindow            int64 `json:"context_window"`
+		InputTokens              int64                  `json:"input_tokens"`
+		OutputTokens             int64                  `json:"output_tokens"`
+		CacheReadInputTokens     int64                  `json:"cache_read_input_tokens"`
+		CacheCreationInputTokens int64                  `json:"cache_creation_input_tokens"`
+		ContextWindow            int64                  `json:"context_window"`
+		Iterations               []claudeUsageIteration `json:"iterations"`
 	}
 	if json.Unmarshal(raw, &u) != nil {
 		return nil
 	}
-	total := u.InputTokens + u.OutputTokens + u.CacheReadInputTokens + u.CacheCreationInputTokens
+	total := max(u.InputTokens, 0) + max(u.OutputTokens, 0) + max(u.CacheReadInputTokens, 0) + max(u.CacheCreationInputTokens, 0)
+	if iterTotal, ok := claudeContextOccupancyFromIterations(u.Iterations); ok {
+		total = iterTotal
+	}
 	win := u.ContextWindow
-	if contextWindow > win {
+	if win <= 0 && contextWindow > 0 {
 		win = contextWindow
 	}
 	if total <= 0 && win <= 0 {
 		return nil
 	}
 	return &adapters.TokenUsage{
-		InputTokens:      u.InputTokens,
-		OutputTokens:     u.OutputTokens,
-		CacheReadTokens:  u.CacheReadInputTokens,
-		CacheWriteTokens: u.CacheCreationInputTokens,
+		InputTokens:      max(u.InputTokens, 0),
+		OutputTokens:     max(u.OutputTokens, 0),
+		CacheReadTokens:  max(u.CacheReadInputTokens, 0),
+		CacheWriteTokens: max(u.CacheCreationInputTokens, 0),
 		TotalTokens:      total,
 		ContextWindow:    win,
 	}
+}
+
+func mergeClaudeDeltaUsage(prev *adapters.TokenUsage, raw json.RawMessage, contextWindow int64) *adapters.TokenUsage {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return nil
+	}
+	var d struct {
+		InputTokens              *int64                 `json:"input_tokens"`
+		OutputTokens             *int64                 `json:"output_tokens"`
+		CacheReadInputTokens     *int64                 `json:"cache_read_input_tokens"`
+		CacheCreationInputTokens *int64                 `json:"cache_creation_input_tokens"`
+		ContextWindow            *int64                 `json:"context_window"`
+		Iterations               []claudeUsageIteration `json:"iterations"`
+	}
+	if json.Unmarshal(raw, &d) != nil {
+		return nil
+	}
+	var merged adapters.TokenUsage
+	if prev != nil {
+		merged = *prev
+	}
+	if d.InputTokens != nil {
+		merged.InputTokens = max(*d.InputTokens, 0)
+	}
+	if d.CacheReadInputTokens != nil {
+		merged.CacheReadTokens = max(*d.CacheReadInputTokens, 0)
+	}
+	if d.CacheCreationInputTokens != nil {
+		merged.CacheWriteTokens = max(*d.CacheCreationInputTokens, 0)
+	}
+	if d.OutputTokens != nil && *d.OutputTokens >= 0 {
+		merged.OutputTokens = max(*d.OutputTokens, merged.OutputTokens)
+	}
+	if d.ContextWindow != nil && *d.ContextWindow > 0 {
+		merged.ContextWindow = *d.ContextWindow
+	} else if merged.ContextWindow <= 0 && contextWindow > 0 {
+		merged.ContextWindow = contextWindow
+	}
+	merged.TotalTokens = merged.InputTokens + merged.OutputTokens + merged.CacheReadTokens + merged.CacheWriteTokens
+	if iterTotal, ok := claudeContextOccupancyFromIterations(d.Iterations); ok {
+		merged.TotalTokens = iterTotal
+	}
+	if merged.TotalTokens <= 0 && merged.ContextWindow <= 0 {
+		return nil
+	}
+	return &merged
 }
 
 func nonEmptyClaudeJSON(raw json.RawMessage) json.RawMessage {

@@ -2322,3 +2322,81 @@ func TestACPTurnCumulativeUsagePreservesContextAndCompactLifecycle(t *testing.T)
 		t.Fatalf("stale compaction usage must reset TotalTokens while keeping billing tokens: %+v", compUsage)
 	}
 }
+
+func TestACPInclusiveCacheZeroResetNonAgyCompactAndVerboseModelWindow(t *testing.T) {
+	incl := buildUsageFromACP(acpUpdatePayload{
+		Usage: &acpUsagePayload{
+			InputTokens:       2453,
+			OutputTokens:      4,
+			TotalTokens:       2457,
+			CachedReadTokens:  512,
+			CachedWriteTokens: 32,
+			ThoughtTokens:     3,
+		},
+	}, false)
+	if incl == nil || incl.InputTokens != 1909 || incl.CacheReadTokens != 512 ||
+		incl.CacheWriteTokens != 32 || incl.OutputTokens != 4 || incl.TotalTokens != 2457 {
+		t.Fatalf("standard inclusive ACP usage mismatch: %+v", incl)
+	}
+
+	oc := buildUsageFromACP(acpUpdatePayload{
+		Usage: &acpUsagePayload{
+			InputTokens:       1000,
+			OutputTokens:      200,
+			ThoughtTokens:     50,
+			CachedReadTokens:  8000,
+			CachedWriteTokens: 500,
+			TotalTokens:       9750,
+		},
+	}, true)
+	if oc == nil || oc.InputTokens != 1000 || oc.OutputTokens != 250 || oc.CacheReadTokens != 8000 || oc.TotalTokens != 9750 {
+		t.Fatalf("disjoint OpenCode ACP usage mismatch: %+v", oc)
+	}
+
+	zero := int64(0)
+	resetU := buildUsageFromACP(acpUpdatePayload{Used: &zero, Size: 200000}, false)
+	if resetU == nil || !resetU.AuthoritativeContext || resetU.TotalTokens != 0 || resetU.ContextWindow != 200000 {
+		t.Fatalf("explicit used=0 must produce AuthoritativeContext reset: %+v", resetU)
+	}
+
+	spec, _ := LookupSpec("opencode")
+	var evs []adapters.SessionEvent
+	sess := &Session{
+		spec:          spec,
+		sessionID:     "oc-1",
+		contextWindow: 200000,
+		cfg: adapters.SessionConfig{
+			OnEvent: func(ev adapters.SessionEvent) { evs = append(evs, ev) },
+		},
+	}
+	sess.emitPromptResponseUsage("oc-1", "end_turn", true, acpTurnTracker{}, &acpUsagePayload{
+		InputTokens: 150000, OutputTokens: 2000, TotalTokens: 152000,
+	})
+	if len(evs) != 1 || evs[0].Kind != adapters.EventCompaction || evs[0].Usage == nil ||
+		!evs[0].Usage.ResetContext || evs[0].Usage.TotalTokens != 0 {
+		t.Fatalf("non-AGY ACP /compact must reset stale compaction TotalTokens: %+v", evs)
+	}
+
+	evs = nil
+	sess.emitPromptResponseUsage("oc-1", "end_turn", false, acpTurnTracker{hadTools: true}, &acpUsagePayload{
+		InputTokens: 12000, OutputTokens: 300, TotalTokens: 12300,
+	})
+	if len(evs) != 1 || evs[0].Kind != adapters.EventUsage || evs[0].Usage == nil || evs[0].Usage.TotalTokens != 12300 {
+		t.Fatalf("non-usage_update ACP agent with tools must retain TotalTokens=12300: %+v", evs)
+	}
+
+	evs = nil
+	sess.handleNotification("session/update", json.RawMessage(`{
+		"sessionId": "oc-1",
+		"update": {"sessionUpdate":"compaction_update","compactionId":"c-fail","status":"failed","error":"nothing to compact"}
+	}`))
+	if len(evs) != 1 || evs[0].Kind != adapters.EventCompaction || !evs[0].IsError || evs[0].Detail != "nothing to compact" {
+		t.Fatalf("failed compaction_update must emit error EventCompaction: %+v", evs)
+	}
+
+	verboseOut := "anthropic/claude-sonnet-4-6\n{\n  \"limit\": { \"context\": 200000 }\n}\n"
+	listed, err := ParseCommandModelListing("opencode", verboseOut)
+	if err != nil || len(listed.Models) != 1 || listed.Models[0].ContextWindow != 200000 {
+		t.Fatalf("opencode models --verbose must parse limit.context=200000: res=%+v err=%v", listed, err)
+	}
+}

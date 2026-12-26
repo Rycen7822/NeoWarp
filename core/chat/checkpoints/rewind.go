@@ -486,7 +486,7 @@ func (o *RewindOrchestrator) commitAtomicEpochCut(
 			UPDATE chat_state
 			SET epoch = ?, last_sequence = ?, context_boundary = MIN(context_boundary, ?),
 			    queue_pause_json = '', queue_revision = queue_revision + 1,
-			    active_turn_item_id = '', last_activity_at = ?
+			    active_turn_item_id = '', context_usage_json = '', last_activity_at = ?
 			WHERE session_id = ? AND epoch = ?`,
 			newEpoch, maxSeq, maxSeq, nowRaw, rec.SessionID, rec.ExpectedEpoch,
 		)

@@ -1570,3 +1570,58 @@ func TestPiSubagentTailerWaitsForDelayedFileAndStopsOnIdleOrCancel(t *testing.T)
 		t.Fatal("expected runTail to stop cleanly on context cancel")
 	}
 }
+
+func TestPiResumeStatsPreservesCacheStaleGuardAgentEndDedupAndAbortedCompaction(t *testing.T) {
+	var events []adapters.SessionEvent
+	sess := &Session{
+		sessionID:     "pi-audit",
+		contextWindow: 200000,
+		cfg: adapters.SessionConfig{
+			OnEvent: func(ev adapters.SessionEvent) {
+				events = append(events, ev)
+			},
+		},
+	}
+
+	tok := int64(42000)
+	var stats piSessionStats
+	stats.Tokens.Input = 1000
+	stats.Tokens.CacheRead = 40000
+	stats.Tokens.Output = 1000
+	stats.ContextUsage = &struct {
+		Tokens        *int64 `json:"tokens"`
+		ContextWindow int64  `json:"contextWindow"`
+	}{Tokens: &tok, ContextWindow: 200000}
+	resumed := sess.buildStatsUsage(stats, true)
+	if resumed == nil || !resumed.AuthoritativeContext || resumed.ResetContext || resumed.TotalTokens != 42000 {
+		t.Fatalf("normal resume stats must set AuthoritativeContext without ResetContext: %+v", resumed)
+	}
+
+	sess.handleRawLine([]byte(`{"type":"turn_start"}`))
+	sess.handleRawLine([]byte(
+		`{"type":"message_end","message":{"id":"m1","role":"assistant","stopReason":"stop",` +
+			`"usage":{"input":500,"cacheRead":9000,"output":200,"totalTokens":9700}}}`,
+	))
+	sess.handleRawLine([]byte(
+		`{"type":"agent_end","usage":{"input":500,"cacheRead":9000,"output":200,"totalTokens":9700}}`,
+	))
+
+	usageCount := 0
+	for _, ev := range events {
+		if ev.Kind == adapters.EventUsage {
+			usageCount++
+		}
+	}
+	if usageCount != 1 {
+		t.Fatalf("agent_end must not double-emit usage after message_end, got %d usage events (%+v)", usageCount, events)
+	}
+
+	events = nil
+	sess.handleRawLine([]byte(`{"type":"compaction_end","aborted":true}`))
+	sess.handleRawLine([]byte(`{"type":"compaction_end","errorMessage":"context too short"}`))
+	if len(events) != 2 ||
+		events[0].Kind != adapters.EventCompaction || !events[0].IsError || events[0].StopReason != "aborted" ||
+		events[1].Kind != adapters.EventCompaction || !events[1].IsError || events[1].Detail != "context too short" {
+		t.Fatalf("aborted/failed compaction_end must emit error EventCompaction: %+v", events)
+	}
+}

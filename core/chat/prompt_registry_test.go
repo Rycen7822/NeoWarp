@@ -2450,3 +2450,100 @@ func TestPiExtensionPromptRulesInputEditorAndConfirmNonAutoApprove(t *testing.T)
 		t.Fatalf("agy permission prompt summary/command mismatch: %+v", agyPrompt)
 	}
 }
+
+func TestUsageLedgerNativeRegressionSpeedRatioGuardAndLifecycleResets(t *testing.T) {
+	var ledger sessionUsageLedger
+	u1 := adapters.TokenUsage{
+		SessionInputTokens: 10000, SessionCacheReadTokens: 40000, SessionOutputTokens: 2000,
+	}
+	ledger.apply("t1", &u1)
+	u2 := adapters.TokenUsage{
+		SessionInputTokens: 1500, SessionCacheReadTokens: 3000, SessionOutputTokens: 400,
+	}
+	ledger.apply("t2", &u2)
+	if u2.SessionInputTokens != 11500 || u2.SessionCacheReadTokens != 43000 || u2.SessionOutputTokens != 2400 {
+		t.Fatalf("regressed native session totals must accumulate monotonically: %+v", u2)
+	}
+	u3 := adapters.TokenUsage{
+		SessionInputTokens: 2500, SessionCacheReadTokens: 7000, SessionOutputTokens: 900,
+	}
+	ledger.apply("t3", &u3)
+	if u3.SessionInputTokens != 12500 || u3.SessionCacheReadTokens != 47000 || u3.SessionOutputTokens != 2900 {
+		t.Fatalf("post-regression monotonic growth mismatch: %+v", u3)
+	}
+
+	var sp adapters.StreamSpeedTracker
+	t0 := time.Now()
+	sp.ObserveDelta(t0, "text", strings.Repeat("a", 20))
+	sp.ObserveDelta(t0.Add(200*time.Millisecond), "text", strings.Repeat("b", 20))
+	if tps, kind := sp.Estimate(4000, false); kind == "calibrated" || tps > 500 {
+		t.Fatalf("unstreamed tool/reasoning bulk output must not produce inflated calibrated speed: (%.2f, %q)", tps, kind)
+	}
+
+	ctx := context.Background()
+	db := openChatTestDB(t)
+	var wireMu sync.Mutex
+	var wires []chatjournal.WireEvent
+	svc, err := NewService(ServiceOptions{
+		DB:             db,
+		AttachmentsDir: filepath.Join(t.TempDir(), "att"),
+		EmitWireEvent: func(_ string, ev chatjournal.WireEvent) {
+			wireMu.Lock()
+			wires = append(wires, ev)
+			wireMu.Unlock()
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	t.Cleanup(svc.Close)
+
+	if _, err := svc.CreateSession(ctx, CreateSessionRequest{
+		ID:           "s-reset",
+		WorkspaceDir: t.TempDir(),
+		ProviderKind: "claude",
+	}); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	turn := svc.getLiveTurn("s-reset", "epoch-0")
+	svc.applyAndPersistLiveUsage(ctx, "s-reset", turn, &adapters.TokenUsage{
+		InputTokens: 1000, CacheReadTokens: 50000, OutputTokens: 500, TotalTokens: 51500, ContextWindow: 1000000,
+	})
+	svc.handleLiveCompactionStartEvent(ctx, "s-reset", turn)
+	svc.handleLiveCompactionEvent(ctx, "s-reset", turn, adapters.SessionEvent{
+		Kind:       adapters.EventCompaction,
+		IsError:    true,
+		StopReason: "failed",
+		Detail:     "compaction aborted",
+	})
+	if svc.isLiveTurnCompacting("s-reset") {
+		t.Fatal("failed compaction event must clear compacting state")
+	}
+	snap, err := svc.GetSession(ctx, "s-reset")
+	if err != nil || snap.ContextUsage == nil || snap.ContextUsage.TotalTokens != 51500 {
+		t.Fatalf("failed compaction must preserve existing ContextUsage, got %+v err=%v", snap.ContextUsage, err)
+	}
+
+	newModel := "claude-sonnet-4-6"
+	if _, err := svc.UpdateSessionOptions(ctx, UpdateSessionOptionsRequest{
+		SessionID: "s-reset",
+		Model:     &newModel,
+	}); err != nil {
+		t.Fatalf("UpdateSessionOptions: %v", err)
+	}
+	snapAfterModel, err := svc.GetSession(ctx, "s-reset")
+	if err != nil || snapAfterModel.ContextUsage == nil || snapAfterModel.ContextUsage.ContextWindow != 0 {
+		t.Fatalf("model switch must clear stale 1M context_window, got %+v err=%v", snapAfterModel.ContextUsage, err)
+	}
+
+	if _, err := svc.HandoffSession(ctx, HandoffRequest{
+		SessionID:   "s-reset",
+		TargetAgent: "codex",
+	}); err != nil {
+		t.Fatalf("HandoffSession: %v", err)
+	}
+	snapAfterHandoff, err := svc.GetSession(ctx, "s-reset")
+	if err != nil || snapAfterHandoff.ContextUsage != nil {
+		t.Fatalf("harness switch must clear stale ContextUsage, got %+v err=%v", snapAfterHandoff.ContextUsage, err)
+	}
+}

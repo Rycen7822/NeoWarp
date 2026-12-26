@@ -391,21 +391,23 @@ func (a *Adapter) Descriptor() rpcv1.AgentDescriptor {
 }
 
 type Session struct {
-	peer          *jsonlrpc.Peer
-	proc          *procutil.JobProcess
-	cfg           adapters.SessionConfig
-	goos          string
-	threadCfg     map[string]any
-	loss          adapters.LossGuard
-	mu            sync.Mutex
-	permMu        sync.Mutex
-	id            string
-	turnID        string
-	mode          adapters.PermissionMode
-	model         string
-	effort        string
-	streamedItems map[string]bool
-	subPoller     *codexSubagentPoller
+	peer                   *jsonlrpc.Peer
+	proc                   *procutil.JobProcess
+	cfg                    adapters.SessionConfig
+	goos                   string
+	threadCfg              map[string]any
+	loss                   adapters.LossGuard
+	mu                     sync.Mutex
+	permMu                 sync.Mutex
+	id                     string
+	turnID                 string
+	mode                   adapters.PermissionMode
+	model                  string
+	effort                 string
+	streamedItems          map[string]bool
+	lastContextUsage       *adapters.TokenUsage
+	compactionBeforeTokens map[string]int64
+	subPoller              *codexSubagentPoller
 }
 
 // Open spawns a dedicated Codex app-server process (never pooled on Windows),
@@ -474,13 +476,14 @@ func OpenWithStream(
 		mode = adapters.PermissionAsk
 	}
 	s := &Session{
-		proc:          proc,
-		cfg:           cfg,
-		goos:          goos,
-		mode:          mode,
-		model:         cfg.Model,
-		effort:        cfg.Effort,
-		streamedItems: make(map[string]bool),
+		proc:                   proc,
+		cfg:                    cfg,
+		goos:                   goos,
+		mode:                   mode,
+		model:                  cfg.Model,
+		effort:                 cfg.Effort,
+		streamedItems:          make(map[string]bool),
+		compactionBeforeTokens: make(map[string]int64),
 	}
 	s.subPoller = newCodexSubagentPoller(s)
 	s.peer = jsonlrpc.NewPeerPaused(r, w, jsonlrpc.StreamCloser(r, w), jsonlrpc.Config{
@@ -793,7 +796,16 @@ func (s *Session) Compact(ctx context.Context, _ string) error {
 	if strings.TrimSpace(threadID) == "" {
 		return errors.New("codex: no active thread to compact")
 	}
-	return mapCodexTransportErr(s.peer.Call(ctx, "thread/compact/start", map[string]any{"threadId": threadID}, nil))
+	if err := mapCodexTransportErr(s.peer.Call(ctx, "thread/compact/start", map[string]any{"threadId": threadID}, nil)); err != nil {
+		return err
+	}
+	if s.cfg.OnEvent != nil {
+		s.cfg.OnEvent(adapters.SessionEvent{
+			Kind:      adapters.EventCompactionStart,
+			SessionID: threadID,
+		})
+	}
+	return nil
 }
 
 func (s *Session) ListCommands(ctx context.Context) ([]adapters.SlashCommand, error) {
@@ -910,6 +922,16 @@ func (s *Session) handleNotification(method string, params json.RawMessage) {
 	str := func(k string) string {
 		v, _ := payload[k].(string)
 		return v
+	}
+	notifThreadID := strings.TrimSpace(str("threadId"))
+	if notifThreadID == "" {
+		if th, ok := payload["thread"].(map[string]any); ok {
+			notifThreadID, _ = th["id"].(string)
+			notifThreadID = strings.TrimSpace(notifThreadID)
+		}
+	}
+	if mainID := s.SessionID(); notifThreadID != "" && mainID != "" && notifThreadID != mainID {
+		return
 	}
 	emit := func(ev adapters.SessionEvent) {
 		if s.cfg.OnEvent != nil {
@@ -1071,6 +1093,24 @@ func (s *Session) handleNotification(method string, params json.RawMessage) {
 			if s.subPoller != nil {
 				s.subPoller.observeCollabItem(payload)
 			}
+			return
+		}
+		if itemID, ok := parseCodexCompactionItem(payload); ok {
+			s.mu.Lock()
+			if s.compactionBeforeTokens == nil {
+				s.compactionBeforeTokens = make(map[string]int64)
+			}
+			var before int64
+			if s.lastContextUsage != nil {
+				before = s.lastContextUsage.TotalTokens
+			}
+			s.compactionBeforeTokens[itemID] = before
+			s.mu.Unlock()
+			emit(adapters.SessionEvent{
+				Kind:      adapters.EventCompactionStart,
+				SessionID: s.SessionID(),
+				ItemID:    itemID,
+			})
 		}
 	case "item/completed":
 		if itemID, toolName, ok := parseCodexToolItem(payload); ok {
@@ -1086,6 +1126,10 @@ func (s *Session) handleNotification(method string, params json.RawMessage) {
 		s.emitCodexCompletedFallback(payload, emit)
 	case "thread/tokenUsage/updated":
 		if usage := extractCodexTokenUsage(params); usage != nil {
+			cp := *usage
+			s.mu.Lock()
+			s.lastContextUsage = &cp
+			s.mu.Unlock()
 			emit(adapters.SessionEvent{
 				Kind:      adapters.EventUsage,
 				SessionID: s.SessionID(),
@@ -1131,10 +1175,42 @@ func (s *Session) emitCodexCompletedFallback(payload map[string]any, emit func(a
 			})
 		}
 	case "contextCompaction":
+		status, _ := item["status"].(string)
+		statusLow := strings.ToLower(strings.TrimSpace(status))
+		errMsg := extractCodexErrorMessage(item["error"])
+		s.mu.Lock()
+		before, hadBefore := s.compactionBeforeTokens[itemID]
+		delete(s.compactionBeforeTokens, itemID)
+		latest := s.lastContextUsage
+		s.mu.Unlock()
+		if errMsg != "" || statusLow == "failed" || statusLow == "cancelled" ||
+			statusLow == "canceled" || statusLow == "interrupted" || statusLow == "stopped" {
+			detail := errMsg
+			if detail == "" && statusLow == "failed" {
+				detail = "Context compaction failed"
+			}
+			emit(adapters.SessionEvent{
+				Kind:       adapters.EventCompaction,
+				SessionID:  s.SessionID(),
+				ItemID:     itemID,
+				IsError:    true,
+				StopReason: statusLow,
+				Detail:     detail,
+			})
+			return
+		}
+		compUsage := &adapters.TokenUsage{ResetContext: true}
+		if latest != nil {
+			compUsage.ContextWindow = latest.ContextWindow
+			if latest.TotalTokens > 0 && (!hadBefore || before <= 0 || latest.TotalTokens != before) {
+				compUsage.TotalTokens = latest.TotalTokens
+			}
+		}
 		emit(adapters.SessionEvent{
 			Kind:      adapters.EventCompaction,
 			SessionID: s.SessionID(),
 			ItemID:    itemID,
+			Usage:     compUsage,
 		})
 	}
 }
@@ -1408,15 +1484,33 @@ func parseCodexToolItem(payload map[string]any) (itemID, toolName string, isTool
 	return strings.TrimSpace(id), strings.TrimSpace(toolName), true
 }
 
+func parseCodexCompactionItem(payload map[string]any) (string, bool) {
+	item, ok := payload["item"].(map[string]any)
+	if !ok {
+		return "", false
+	}
+	typ, _ := item["type"].(string)
+	if typ != "contextCompaction" {
+		return "", false
+	}
+	id, _ := item["id"].(string)
+	if strings.TrimSpace(id) == "" {
+		id, _ = payload["itemId"].(string)
+	}
+	return strings.TrimSpace(id), true
+}
+
 type codexTokenCounts struct {
-	InputTokens       int64 `json:"inputTokens"`
-	InputTokensSnake  int64 `json:"input_tokens"`
-	OutputTokens      int64 `json:"outputTokens"`
-	OutputTokensSnake int64 `json:"output_tokens"`
-	CachedInputTokens int64 `json:"cachedInputTokens"`
-	CachedInputSnake  int64 `json:"cached_input_tokens"`
-	TotalTokens       int64 `json:"totalTokens"`
-	TotalTokensSnake  int64 `json:"total_tokens"`
+	InputTokens           int64 `json:"inputTokens"`
+	InputTokensSnake      int64 `json:"input_tokens"`
+	OutputTokens          int64 `json:"outputTokens"`
+	OutputTokensSnake     int64 `json:"output_tokens"`
+	CachedInputTokens     int64 `json:"cachedInputTokens"`
+	CachedInputSnake      int64 `json:"cached_input_tokens"`
+	CacheWriteInputTokens int64 `json:"cacheWriteInputTokens"`
+	CacheWriteInputSnake  int64 `json:"cache_write_input_tokens"`
+	TotalTokens           int64 `json:"totalTokens"`
+	TotalTokensSnake      int64 `json:"total_tokens"`
 }
 
 func extractCodexTokenUsage(params json.RawMessage) *adapters.TokenUsage {
@@ -1435,31 +1529,35 @@ func extractCodexTokenUsage(params json.RawMessage) *adapters.TokenUsage {
 	rawIn := max(last.InputTokens, last.InputTokensSnake)
 	out := max(last.OutputTokens, last.OutputTokensSnake)
 	cached := max(last.CachedInputTokens, last.CachedInputSnake)
-	uncachedIn := max(rawIn-cached, 0)
+	cacheWrite := max(last.CacheWriteInputTokens, last.CacheWriteInputSnake)
+	uncachedIn := max(rawIn-cached-cacheWrite, 0)
 	total := max(last.TotalTokens, last.TotalTokensSnake)
 	if total <= 0 {
-		total = uncachedIn + cached + out
+		total = uncachedIn + cached + cacheWrite + out
 	}
 
 	tot := msg.TokenUsage.Total
 	totRawIn := max(tot.InputTokens, tot.InputTokensSnake)
 	totOut := max(tot.OutputTokens, tot.OutputTokensSnake)
 	totCached := max(tot.CachedInputTokens, tot.CachedInputSnake)
-	totUncachedIn := max(totRawIn-totCached, 0)
+	totCacheWrite := max(tot.CacheWriteInputTokens, tot.CacheWriteInputSnake)
+	totUncachedIn := max(totRawIn-totCached-totCacheWrite, 0)
 
 	win := max(msg.TokenUsage.ModelContextWindow, msg.TokenUsage.ModelContextSnake)
-	if total <= 0 && win <= 0 && totRawIn <= 0 && totOut <= 0 && totCached <= 0 {
+	if total <= 0 && win <= 0 && totRawIn <= 0 && totOut <= 0 && totCached <= 0 && totCacheWrite <= 0 {
 		return nil
 	}
 	return &adapters.TokenUsage{
-		InputTokens:            uncachedIn,
-		OutputTokens:           out,
-		CacheReadTokens:        cached,
-		TotalTokens:            total,
-		ContextWindow:          win,
-		SessionInputTokens:     totUncachedIn,
-		SessionCacheReadTokens: totCached,
-		SessionOutputTokens:    totOut,
+		InputTokens:             uncachedIn,
+		OutputTokens:            out,
+		CacheReadTokens:         cached,
+		CacheWriteTokens:        cacheWrite,
+		TotalTokens:             total,
+		ContextWindow:           win,
+		SessionInputTokens:      totUncachedIn,
+		SessionCacheReadTokens:  totCached,
+		SessionCacheWriteTokens: totCacheWrite,
+		SessionOutputTokens:     totOut,
 	}
 }
 

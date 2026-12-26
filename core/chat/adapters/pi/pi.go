@@ -301,6 +301,8 @@ type Session struct {
 	postCompactEstimate int64
 	lastMsgUsageKey     string
 	lastTelSig          string
+	usageSeq            uint64
+	turnSawUsage        bool
 	turnActive          bool
 	toolPartial         map[string]string
 	msgSpeed            adapters.StreamSpeedTracker
@@ -569,6 +571,9 @@ func (s *Session) syncSessionStatsAsync(allowNullContextReset bool) {
 	if s == nil || s.cfg.OnEvent == nil {
 		return
 	}
+	s.mu.Lock()
+	startSeq := s.usageSeq
+	s.mu.Unlock()
 	go func() {
 		baseCtx := s.ctx
 		if baseCtx == nil {
@@ -578,6 +583,12 @@ func (s *Session) syncSessionStatsAsync(allowNullContextReset bool) {
 		defer cancel()
 		var stats piSessionStats
 		if err := s.Command(ctx, "get_session_stats", nil, &stats); err != nil {
+			return
+		}
+		s.mu.Lock()
+		stale := s.usageSeq != startSeq
+		s.mu.Unlock()
+		if stale {
 			return
 		}
 		usage := s.buildStatsUsage(stats, allowNullContextReset)
@@ -615,7 +626,10 @@ func (s *Session) buildStatsUsage(stats piSessionStats, allowNullContextReset bo
 		}
 		if stats.ContextUsage.Tokens != nil && *stats.ContextUsage.Tokens > 0 {
 			u.TotalTokens = *stats.ContextUsage.Tokens
-			u.ResetContext = true
+			u.AuthoritativeContext = true
+			if postCompact > 0 {
+				u.ResetContext = true
+			}
 			hasAny = true
 		} else if postCompact > 0 {
 			u.TotalTokens = postCompact
@@ -874,6 +888,7 @@ func (s *Session) emitTurnStartedOnce() {
 		return
 	}
 	s.turnActive = true
+	s.turnSawUsage = false
 	s.mu.Unlock()
 	s.cfg.OnEvent(adapters.SessionEvent{
 		Kind:      adapters.EventTurnStarted,
@@ -1086,6 +1101,8 @@ func (s *Session) handleRawLine(line []byte) bool {
 				s.messageCount++
 				s.postCompactEstimate = 0
 				s.lastMsgUsageKey = usageKey
+				s.usageSeq++
+				s.turnSawUsage = true
 				s.mu.Unlock()
 				s.cfg.OnEvent(adapters.SessionEvent{
 					Kind:      adapters.EventUsage,
@@ -1132,6 +1149,8 @@ func (s *Session) handleRawLine(line []byte) bool {
 			s.mu.Lock()
 			usageKey := s.lastMsgUsageKey
 			s.postCompactEstimate = 0
+			s.usageSeq++
+			s.turnSawUsage = true
 			s.mu.Unlock()
 			if usageKey != "" {
 				usage.UsageKey = usageKey
@@ -1210,6 +1229,12 @@ func (s *Session) handleRawLine(line []byte) bool {
 		})
 	case "compaction_end", "auto_compaction_end":
 		if head.Aborted {
+			s.cfg.OnEvent(adapters.SessionEvent{
+				Kind:       adapters.EventCompaction,
+				SessionID:  s.SessionID(),
+				IsError:    true,
+				StopReason: "aborted",
+			})
 			return true
 		}
 		var compRes struct {
@@ -1223,9 +1248,11 @@ func (s *Session) handleRawLine(line []byte) bool {
 			json.Unmarshal(head.Result, &compRes) == nil
 		if !hasResult && strings.TrimSpace(head.ErrorMessage) != "" {
 			s.cfg.OnEvent(adapters.SessionEvent{
-				Kind:      adapters.EventNotice,
-				SessionID: s.SessionID(),
-				Detail:    strings.TrimSpace(head.ErrorMessage),
+				Kind:       adapters.EventCompaction,
+				SessionID:  s.SessionID(),
+				IsError:    true,
+				StopReason: "failed",
+				Detail:     strings.TrimSpace(head.ErrorMessage),
 			})
 			return true
 		}
@@ -1256,6 +1283,7 @@ func (s *Session) handleRawLine(line []byte) bool {
 
 		s.mu.Lock()
 		s.postCompactEstimate = max(afterTokens, 0)
+		s.usageSeq++
 		hasMsgs := s.messageCount > 0
 		s.mu.Unlock()
 
@@ -1301,15 +1329,20 @@ func (s *Session) handleRawLine(line []byte) bool {
 			return true
 		}
 		s.mu.Lock()
+		sawUsage := s.turnSawUsage
+		s.turnSawUsage = false
 		s.turnActive = false
 		clear(s.toolPartial)
 		s.mu.Unlock()
-		if usage := s.enrichPiUsage(parsePiUsage(head.Usage)); usage != nil {
-			s.cfg.OnEvent(adapters.SessionEvent{
-				Kind:      adapters.EventUsage,
-				SessionID: s.SessionID(),
-				Usage:     usage,
-			})
+		if !sawUsage {
+			if usage := s.enrichPiUsage(parsePiUsage(head.Usage)); usage != nil {
+				usage.TurnCumulative = true
+				s.cfg.OnEvent(adapters.SessionEvent{
+					Kind:      adapters.EventUsage,
+					SessionID: s.SessionID(),
+					Usage:     usage,
+				})
+			}
 		}
 		s.cfg.OnEvent(adapters.SessionEvent{
 			Kind:      adapters.EventTurnCompleted,

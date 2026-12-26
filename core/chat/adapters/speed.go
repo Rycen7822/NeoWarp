@@ -6,9 +6,10 @@ import (
 )
 
 const (
-	minSpeedWindowMs       = 100.0
-	bytesPerEstimatedToken = 4.0
-	maxSpeedBatchGap       = 2 * time.Second
+	minSpeedWindowMs               = 100.0
+	bytesPerEstimatedToken         = 4.0
+	maxCalibratedTokensPerEstToken = 6.0
+	maxSpeedBatchGap               = 2 * time.Second
 )
 
 type speedWindow struct {
@@ -55,10 +56,13 @@ func (w *speedWindow) estimate(outputTokens int64, live bool) (float64, string) 
 		return 0, ""
 	}
 	if !live && outputTokens > 0 && w.bytes > 0 {
-		scaled := float64(outputTokens) * float64(w.timedBytes) / float64(w.bytes)
-		tps := scaled / secs
-		if !math.IsNaN(tps) && !math.IsInf(tps, 0) && tps > 0 {
-			return tps, "calibrated"
+		estAllTokens := float64(w.bytes) / bytesPerEstimatedToken
+		if float64(outputTokens) <= estAllTokens*maxCalibratedTokensPerEstToken {
+			scaled := float64(outputTokens) * float64(w.timedBytes) / float64(w.bytes)
+			tps := scaled / secs
+			if !math.IsNaN(tps) && !math.IsInf(tps, 0) && tps > 0 {
+				return tps, "calibrated"
+			}
 		}
 	}
 	estTokens := float64(w.timedBytes) / bytesPerEstimatedToken

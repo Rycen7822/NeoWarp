@@ -115,8 +115,10 @@ type TokenUsage struct {
 	OutputSpeedKind         string  `json:"output_speed_kind,omitempty"`
 	UsageKey                string  `json:"usage_key,omitempty"`
 	ResetContext            bool    `json:"reset_context,omitempty"`
+	ContextReset            bool    `json:"context_reset,omitempty"`
 	Stale                   bool    `json:"stale,omitempty"`
 	PreserveContext         bool    `json:"-"`
+	AuthoritativeContext    bool    `json:"-"`
 	TurnCumulative          bool    `json:"-"`
 }
 
@@ -242,6 +244,66 @@ func ResolveCommand(candidates ...string) string {
 		}
 	}
 	return ""
+}
+
+func IsCompactCommand(text string) bool {
+	clean := strings.TrimSpace(text)
+	if clean == "/compact" {
+		return true
+	}
+	return strings.HasPrefix(clean, "/compact ") ||
+		strings.HasPrefix(clean, "/compact\t") ||
+		strings.HasPrefix(clean, "/compact\n")
+}
+
+func NormalizeUsageCounts(
+	in, out, cacheRead, cacheWrite, thought, total int64,
+	disjointDefault bool,
+) (normIn, normOut, normTotal int64) {
+	in = max(in, 0)
+	out = max(out, 0)
+	cacheRead = max(cacheRead, 0)
+	cacheWrite = max(cacheWrite, 0)
+	thought = max(thought, 0)
+	total = max(total, 0)
+
+	normOut = out
+	if thought > 0 {
+		if total > 0 {
+			if in+out+thought == total || in+cacheRead+cacheWrite+out+thought == total {
+				normOut = out + thought
+			}
+		} else {
+			normOut = out + thought
+		}
+	}
+
+	normIn = in
+	cacheSum := cacheRead + cacheWrite
+	if cacheSum > 0 && in >= cacheSum {
+		if total > 0 {
+			inclDiff := absInt64((in + normOut) - total)
+			disjDiff := absInt64((in + cacheSum + normOut) - total)
+			if inclDiff < disjDiff {
+				normIn = in - cacheSum
+			}
+		} else if !disjointDefault {
+			normIn = in - cacheSum
+		}
+	}
+
+	normTotal = total
+	if normTotal == 0 {
+		normTotal = normIn + cacheRead + cacheWrite + normOut
+	}
+	return normIn, normOut, normTotal
+}
+
+func absInt64(v int64) int64 {
+	if v < 0 {
+		return -v
+	}
+	return v
 }
 
 // LossGuard coordinates intentional session shutdown against one-shot

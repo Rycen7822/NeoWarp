@@ -524,17 +524,42 @@ func ParseCommandModelListing(agent, stdout string) (catalog.ProbeResult, error)
 		return catalog.ProbeResult{Models: models, DefaultModel: defModel}, nil
 
 	default:
-		seen := make(map[string]bool)
+		seen := make(map[string]int)
 		var models []catalog.ModelInfo
-		for _, rawLine := range strings.Split(strings.ReplaceAll(stdout, "\r\n", "\n"), "\n") {
-			line := strings.TrimSpace(reANSIEscape.ReplaceAllString(rawLine, ""))
-			if line == "" || strings.HasPrefix(line, "{") || strings.HasPrefix(line, "}") ||
-				strings.HasPrefix(line, `"`) || strings.ContainsAny(line, " \t") {
+		lines := strings.Split(strings.ReplaceAll(stdout, "\r\n", "\n"), "\n")
+		for i := 0; i < len(lines); i++ {
+			line := strings.TrimSpace(reANSIEscape.ReplaceAllString(lines[i], ""))
+			if line == "" {
 				continue
 			}
-			if strings.ContainsRune(line, '/') && !seen[line] {
-				seen[line] = true
-				models = append(models, catalog.ModelInfo{ID: line, DisplayName: line})
+			if strings.HasPrefix(line, "{") {
+				if len(models) == 0 {
+					continue
+				}
+				var jb strings.Builder
+				depth := 0
+				for ; i < len(lines); i++ {
+					part := reANSIEscape.ReplaceAllString(lines[i], "")
+					jb.WriteString(part)
+					jb.WriteByte('\n')
+					depth += strings.Count(part, "{") - strings.Count(part, "}")
+					if depth <= 0 {
+						break
+					}
+				}
+				if win := parseVerboseModelContextWindow(jb.String()); win > 0 && models[len(models)-1].ContextWindow <= 0 {
+					models[len(models)-1].ContextWindow = win
+				}
+				continue
+			}
+			if strings.HasPrefix(line, "}") || strings.HasPrefix(line, `"`) || strings.ContainsAny(line, " \t") {
+				continue
+			}
+			if strings.ContainsRune(line, '/') {
+				if _, exists := seen[line]; !exists {
+					seen[line] = len(models)
+					models = append(models, catalog.ModelInfo{ID: line, DisplayName: line})
+				}
 			}
 		}
 		if len(models) == 0 {
@@ -542,6 +567,30 @@ func ParseCommandModelListing(agent, stdout string) (catalog.ProbeResult, error)
 		}
 		return catalog.ProbeResult{Models: models}, nil
 	}
+}
+
+func parseVerboseModelContextWindow(rawJSON string) int {
+	var doc struct {
+		ContextWindow    int `json:"contextWindow"`
+		ContextWindowSnk int `json:"context_window"`
+		MaxContextTokens int `json:"maxContextTokens"`
+		Limit            *struct {
+			Context int `json:"context"`
+		} `json:"limit"`
+	}
+	if json.Unmarshal([]byte(rawJSON), &doc) != nil {
+		return 0
+	}
+	if doc.Limit != nil && doc.Limit.Context > 0 {
+		return doc.Limit.Context
+	}
+	if doc.ContextWindow > 0 {
+		return doc.ContextWindow
+	}
+	if doc.ContextWindowSnk > 0 {
+		return doc.ContextWindowSnk
+	}
+	return doc.MaxContextTokens
 }
 
 type acpThoughtConfig struct {
@@ -723,8 +772,9 @@ func extractACPModels(resp map[string]any) ([]RawModelEntry, string) {
 								if sm, ok := sub.(map[string]any); ok {
 									id, _ := sm["value"].(string)
 									name, _ := sm["name"].(string)
+									ctxWin, _ := firstInt(sm, "contextWindow", "context_window", "maxContextTokens")
 									if id != "" {
-										raw = append(raw, RawModelEntry{ID: id, Name: name})
+										raw = append(raw, RawModelEntry{ID: id, Name: name, ContextWindow: ctxWin})
 									}
 								}
 							}
@@ -732,8 +782,9 @@ func extractACPModels(resp map[string]any) ([]RawModelEntry, string) {
 						}
 						id, _ := o["value"].(string)
 						name, _ := o["name"].(string)
+						ctxWin, _ := firstInt(o, "contextWindow", "context_window", "maxContextTokens")
 						if id != "" {
-							raw = append(raw, RawModelEntry{ID: id, Name: name})
+							raw = append(raw, RawModelEntry{ID: id, Name: name, ContextWindow: ctxWin})
 						}
 					}
 				}

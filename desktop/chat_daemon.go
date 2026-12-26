@@ -1332,6 +1332,7 @@ func (sh *Shell) compactChatSessionAsync(sess *chatui.SessionState, instructions
 		var res struct {
 			Supported      bool   `json:"supported"`
 			Compacted      bool   `json:"compacted"`
+			InProgress     bool   `json:"in_progress"`
 			FallbackPrompt bool   `json:"fallback_prompt"`
 			Detail         string `json:"detail"`
 		}
@@ -1353,7 +1354,9 @@ func (sh *Shell) compactChatSessionAsync(sess *chatui.SessionState, instructions
 			sh.postChatUI(sess, func() { sh.sendChatPayloadWithLocal(sess, fallbackPayload, false) })
 			return
 		}
-		sh.postChatUI(sess, func() { sess.SetCompacting(false) })
+		if !res.InProgress {
+			sh.postChatUI(sess, func() { sess.SetCompacting(false) })
+		}
 		if !res.Compacted && strings.TrimSpace(res.Detail) != "" {
 			sh.setChatNotice(sess, strings.TrimSpace(res.Detail))
 		}
@@ -2342,6 +2345,9 @@ func (sh *Shell) syncChatSessionAgentAsync(
 		if !isAntigravityAgent(targetAgent) {
 			sh.releaseChatSwarm(sess.SessionID)
 		}
+		if sess.ContextUsage != nil {
+			sess.ContextUsage.Set(nil)
+		}
 		return
 	}
 	_, startOpts := sh.snapshotChatSyncMeta(sess)
@@ -2402,6 +2408,12 @@ func (sh *Shell) syncChatSessionAgentAsync(
 		if !isAntigravityAgent(targetAgent) {
 			sh.releaseChatSwarm(sess.SessionID)
 		}
+		sh.postChatUI(sess, func() {
+			_, curOpts := sh.snapshotChatSyncMeta(sess)
+			if curOpts.agent == startOpts.agent && sess.ContextUsage != nil {
+				sess.ContextUsage.Set(nil)
+			}
+		})
 		if effRaw, ok := res["effective_mode"].(string); ok {
 			if effPerm, valid := parsePermissionModeValue(effRaw); valid {
 				sh.postChatUI(sess, func() {

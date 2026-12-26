@@ -37,6 +37,7 @@ const (
 	KeyChatContextOutputSpeed             Key = "chat.context_output_speed"
 	KeyChatContextCacheHitRate            Key = "chat.context_cache_hit_rate"
 	KeyChatContextInputTokens             Key = "chat.context_input_tokens"
+	KeyChatContextCacheWrite              Key = "chat.context_cache_write"
 	KeyChatContextCachedInput             Key = "chat.context_cached_input"
 	KeyChatContextOutputTokens            Key = "chat.context_output_tokens"
 	KeyChatContextCleared                 Key = "chat.context_cleared"
@@ -422,6 +423,7 @@ func init() {
 		KeyChatContextOutputSpeed:             {en: "Output speed", zh: "输出速度"},
 		KeyChatContextCacheHitRate:            {en: "Cache hit rate", zh: "缓存命中率"},
 		KeyChatContextInputTokens:             {en: "Input tokens", zh: "输入 Token"},
+		KeyChatContextCacheWrite:              {en: "Cache write", zh: "缓存写入"},
 		KeyChatContextCachedInput:             {en: "Cached input", zh: "缓存输入"},
 		KeyChatContextOutputTokens:            {en: "Output tokens", zh: "输出 Token"},
 		KeyChatContextCleared:                 {en: "Context cleared", zh: "已清空上下文"},

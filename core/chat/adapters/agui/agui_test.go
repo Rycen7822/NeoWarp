@@ -740,3 +740,47 @@ func TestAGUISubagentToolCallsExcludedFromTopLevelAssistantMessages(t *testing.T
 		t.Fatalf("subagent-only turn should not append empty assistant message: %+v", allMsgs)
 	}
 }
+
+func TestAGUIUsageMultiStepContextAndCacheNormalization(t *testing.T) {
+	multi := extractUsage(map[string]any{
+		"usage": []any{
+			map[string]any{
+				"input_tokens":                float64(200),
+				"cache_read_input_tokens":     float64(40000),
+				"cache_creation_input_tokens": float64(5000),
+				"output_tokens":               float64(300),
+				"instructionsTokens":          float64(8000),
+				"contextWindow":               float64(200000),
+			},
+			map[string]any{
+				"input_tokens":                float64(300),
+				"cache_read_input_tokens":     float64(46000),
+				"cache_creation_input_tokens": float64(1000),
+				"output_tokens":               float64(500),
+				"instructionsTokens":          float64(8000),
+				"contextWindow":               float64(200000),
+			},
+		},
+	}, "run-multi", true)
+	if multi == nil || !multi.TurnCumulative || multi.UsageKey != "agui-run:run-multi" {
+		t.Fatalf("multi-step AG-UI usage metadata mismatch: %+v", multi)
+	}
+	if multi.InputTokens != 500 || multi.CacheReadTokens != 86000 || multi.CacheWriteTokens != 6000 || multi.OutputTokens != 800 {
+		t.Fatalf("multi-step AG-UI billing sum mismatch: %+v", multi)
+	}
+	if multi.TotalTokens != 47800 || multi.InstructionsTokens != 8000 || multi.ContextWindow != 200000 {
+		t.Fatalf("multi-step AG-UI context occupancy must reflect last step only (47800, instr=8000), got %+v", multi)
+	}
+
+	openai := extractUsage(map[string]any{
+		"usage": map[string]any{
+			"promptTokens":          float64(10000),
+			"completionTokens":      float64(200),
+			"prompt_tokens_details": map[string]any{"cached_tokens": float64(8000)},
+		},
+	}, "run-oai", true)
+	if openai == nil || openai.InputTokens != 2000 || openai.CacheReadTokens != 8000 ||
+		openai.OutputTokens != 200 || openai.TotalTokens != 10200 {
+		t.Fatalf("OpenAI inclusive AG-UI usage normalization mismatch: %+v", openai)
+	}
+}

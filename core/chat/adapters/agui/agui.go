@@ -457,12 +457,13 @@ func (s *Session) executeSingleRun(ctx context.Context, turnID string, emitTurnS
 		return nil, fmt.Errorf("agui: HTTP %d", resp.StatusCode)
 	}
 
-	return s.consumeSSE(ctx, resp.Body, threadID, turnID, emitTurnStart)
+	return s.consumeSSE(ctx, resp.Body, threadID, turnID, runID, emitTurnStart)
 }
 
 type sseRunState struct {
 	threadID          string
 	turnID            string
+	runID             string
 	emitTurnStart     bool
 	turnStarted       bool
 	authToken         string
@@ -645,7 +646,7 @@ func (st *sseRunState) applyEvent(ev map[string]any) error {
 		return errors.New("agui: " + msg)
 	case "RUN_FINISHED":
 		st.finishedSeen = true
-		if usage := extractUsage(ev); usage != nil {
+		if usage := extractUsage(ev, st.runID, st.emitTurnStart); usage != nil {
 			st.emit(adapters.SessionEvent{
 				Kind:      adapters.EventUsage,
 				SessionID: st.threadID,
@@ -667,13 +668,14 @@ func (s *Session) emit(ev adapters.SessionEvent) {
 func (s *Session) consumeSSE(
 	ctx context.Context,
 	r io.Reader,
-	threadID, turnID string,
+	threadID, turnID, runID string,
 	emitTurnStart bool,
 ) ([]ToolCall, error) {
 	reader := bufio.NewReaderSize(r, 16*1024)
 	st := &sseRunState{
 		threadID:        threadID,
 		turnID:          turnID,
+		runID:           runID,
 		emitTurnStart:   emitTurnStart,
 		authToken:       s.authToken,
 		emit:            s.emit,
@@ -996,52 +998,96 @@ func extractPendingToolCallIDs(ev map[string]any) []string {
 	return out
 }
 
-func extractUsage(ev map[string]any) *adapters.TokenUsage {
+func extractUsage(ev map[string]any, runID string, firstRound bool) *adapters.TokenUsage {
 	rawUsage, exists := ev["usage"]
 	if !exists || rawUsage == nil {
 		return nil
 	}
-	var in, out, cacheRead, cacheWrite, win, instr, conv int64
-	addEntry := func(m map[string]any) {
-		in += int64Field(m, "inputTokens", "promptTokens", "input_tokens")
-		out += int64Field(m, "outputTokens", "completionTokens", "output_tokens")
-		cacheRead += int64Field(m, "cacheReadTokens", "cache_read_tokens")
-		cacheWrite += int64Field(m, "cacheWriteTokens", "cache_write_tokens")
-		if v := int64Field(m, "instructionsTokens", "instructions_tokens"); v > 0 {
-			instr += v
-		} else {
-			instr += int64Field(m, "systemTokens", "system_tokens") + int64Field(m, "toolsTokens", "tools_tokens")
-		}
-		conv += int64Field(m, "conversationTokens", "conversation_tokens")
-		if w := int64Field(m, "contextWindow", "context_window", "modelContextWindow", "maxContextTokens"); w > win {
-			win = w
-		}
-	}
+	var entries []map[string]any
 	switch u := rawUsage.(type) {
 	case map[string]any:
-		addEntry(u)
+		entries = append(entries, u)
 	case []any:
 		for _, item := range u {
 			if m, ok := item.(map[string]any); ok {
-				addEntry(m)
+				entries = append(entries, m)
 			}
 		}
 	default:
 		return nil
 	}
-	if in == 0 && out == 0 && cacheRead == 0 && cacheWrite == 0 && win == 0 {
+	var sumIn, sumOut, sumCacheRead, sumCacheWrite int64
+	var lastTotal, lastInstr, lastConv, win int64
+	validSteps := 0
+	for _, m := range entries {
+		rawIn := int64Field(m, "inputTokens", "promptTokens", "input_tokens")
+		rawOut := int64Field(m, "outputTokens", "completionTokens", "output_tokens")
+		thought := int64Field(m, "thoughtTokens", "reasoningTokens", "reasoning_tokens")
+		cacheRead := int64Field(m,
+			"cachedReadTokens", "cacheReadTokens", "cache_read_tokens",
+			"cache_read_input_tokens", "cachedInputTokens", "cached_input_tokens",
+			"cachedTokens", "cached_tokens",
+		)
+		fromPromptDetails := false
+		if cacheRead == 0 {
+			if det, ok := m["prompt_tokens_details"].(map[string]any); ok {
+				cacheRead = int64Field(det, "cached_tokens", "cachedTokens")
+				fromPromptDetails = cacheRead > 0
+			} else if det, ok := m["input_tokens_details"].(map[string]any); ok {
+				cacheRead = int64Field(det, "cached_tokens", "cachedTokens")
+				fromPromptDetails = cacheRead > 0
+			}
+		}
+		cacheWrite := int64Field(m,
+			"cachedWriteTokens", "cacheWriteTokens", "cache_write_tokens",
+			"cache_creation_input_tokens", "cacheWriteInputTokens",
+		)
+		rawTotal := int64Field(m, "totalTokens", "total_tokens")
+		if w := int64Field(m, "contextWindow", "context_window", "modelContextWindow", "maxContextTokens"); w > win {
+			win = w
+		}
+		if rawIn <= 0 && rawOut <= 0 && cacheRead <= 0 && cacheWrite <= 0 && rawTotal <= 0 && thought <= 0 {
+			continue
+		}
+		validSteps++
+		disjointDefault := !fromPromptDetails && int64Field(m, "promptTokens") == 0
+		normIn, normOut, normTotal := adapters.NormalizeUsageCounts(
+			rawIn, rawOut, cacheRead, cacheWrite, thought, rawTotal, disjointDefault,
+		)
+		sumIn += normIn
+		sumOut += normOut
+		sumCacheRead += max(cacheRead, 0)
+		sumCacheWrite += max(cacheWrite, 0)
+		lastTotal = normTotal
+		if v := int64Field(m, "instructionsTokens", "instructions_tokens"); v > 0 {
+			lastInstr = v
+		} else if s := int64Field(m, "systemTokens", "system_tokens") + int64Field(m, "toolsTokens", "tools_tokens"); s > 0 {
+			lastInstr = s
+		}
+		if c := int64Field(m, "conversationTokens", "conversation_tokens"); c > 0 {
+			lastConv = c
+		}
+	}
+	if validSteps == 0 && win == 0 {
 		return nil
 	}
-	return &adapters.TokenUsage{
-		InputTokens:        in,
-		OutputTokens:       out,
-		CacheReadTokens:    cacheRead,
-		CacheWriteTokens:   cacheWrite,
-		TotalTokens:        in + out,
+	usage := &adapters.TokenUsage{
+		InputTokens:        sumIn,
+		OutputTokens:       sumOut,
+		CacheReadTokens:    sumCacheRead,
+		CacheWriteTokens:   sumCacheWrite,
+		TotalTokens:        lastTotal,
 		ContextWindow:      win,
-		InstructionsTokens: instr,
-		ConversationTokens: conv,
+		InstructionsTokens: lastInstr,
+		ConversationTokens: lastConv,
 	}
+	if runID != "" {
+		usage.UsageKey = "agui-run:" + runID
+	}
+	if validSteps > 1 && firstRound {
+		usage.TurnCumulative = true
+	}
+	return usage
 }
 
 func int64Field(m map[string]any, keys ...string) int64 {
