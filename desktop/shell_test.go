@@ -2397,6 +2397,20 @@ func TestHotUpdateTerminalActivityGuardAndDaemonLazyUpgrade(t *testing.T) {
 		winOpts.Position.X != 0 || winOpts.Position.Y != 0 || winOpts.Width != 1111 || winOpts.Height != 777 {
 		t.Fatalf("unexpected swap MainWindowOptions: %+v", winOpts)
 	}
+	fsWinOpts, err := MainWindowOptions(&Shell{
+		tr:       sh.tr,
+		tokens:   sh.tokens,
+		settings: sh.settings,
+		incomingSwap: &incomingHotSwap{manifest: HotSwapManifest{Window: swapWindowSnapshot{
+			DIPX: 0, DIPY: 0, DIPW: 1111, DIPH: 777, Maximized: true, FullScreen: true,
+		}}},
+	})
+	if err != nil {
+		t.Fatalf("MainWindowOptions(swap fullscreen): %v", err)
+	}
+	if !fsWinOpts.Hidden || fsWinOpts.Maximized {
+		t.Fatalf("fullscreen swap MainWindowOptions must not set Maximized: %+v", fsWinOpts)
+	}
 
 	paneID := sh.workspace.ActivePaneID()
 	sh.workspace.HandleOSC133(paneID, termcontract.OSC133Event{Kind: termcontract.OSC133CommandExecuted})
@@ -2797,5 +2811,294 @@ func TestCloseTabCoverClearAndChatReleaseCleanupSwarmWatchers(t *testing.T) {
 	sh.swarmMu.Unlock()
 	if stillWatched {
 		t.Fatal("CloseChatTab leaked swarmWatched entry")
+	}
+}
+
+func TestSplitPaneInheritsTargetWSLSSHAndCWD(t *testing.T) {
+	ctx := context.Background()
+	var (
+		mu    sync.Mutex
+		specs []termcontract.SessionLaunchSpec
+	)
+	sh, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		TerminalDir: t.TempDir(),
+		ConnFactory: func(fctx context.Context, spec termcontract.SessionLaunchSpec) (io.ReadWriteCloser, error) {
+			mu.Lock()
+			specs = append(specs, spec.Clone())
+			mu.Unlock()
+			return pipeConnFactory(fctx, spec)
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	wslTab, err := sh.Workspace().OpenTab(ctx, termcontract.SessionLaunchSpec{
+		Host:      termcontract.HostWSL,
+		WSLDistro: "Ubuntu-24.04",
+		Shell:     termcontract.ShellZsh,
+		CWD:       "/home/dev/app",
+	})
+	if err != nil {
+		t.Fatalf("OpenTab(WSL): %v", err)
+	}
+	if _, err := sh.SplitActivePane(ctx, termcontract.SplitVertical); err != nil {
+		t.Fatalf("SplitActivePane(WSL): %v", err)
+	}
+	mu.Lock()
+	wslSplit := specs[len(specs)-1]
+	mu.Unlock()
+	if wslSplit.Host != termcontract.HostWSL || wslSplit.WSLDistro != "Ubuntu-24.04" ||
+		wslSplit.Shell != termcontract.ShellZsh || wslSplit.CWD != "/home/dev/app" {
+		t.Fatalf("WSL split did not inherit target spec: %+v", wslSplit)
+	}
+
+	sshTab, err := sh.Workspace().OpenTab(ctx, termcontract.SessionLaunchSpec{
+		Host: termcontract.HostLocal,
+		SSH: &termcontract.SSHSpec{
+			Host:      "prod.example",
+			User:      "ops",
+			Port:      2222,
+			RemoteDir: "/srv/app",
+		},
+	})
+	if err != nil {
+		t.Fatalf("OpenTab(SSH): %v", err)
+	}
+	if _, err := sh.SplitActivePane(ctx, termcontract.SplitHorizontal); err != nil {
+		t.Fatalf("SplitActivePane(SSH): %v", err)
+	}
+	mu.Lock()
+	sshSplit := specs[len(specs)-1]
+	mu.Unlock()
+	if sshSplit.SSH == nil || sshSplit.SSH.Host != "prod.example" ||
+		sshSplit.SSH.User != "ops" || sshSplit.SSH.RemoteDir != "/srv/app" {
+		t.Fatalf("SSH split did not inherit target SSH spec: %+v", sshSplit)
+	}
+
+	if _, err := sh.splitPaneByID(ctx, wslTab.ActivePaneID, termcontract.SplitHorizontal); err != nil {
+		t.Fatalf("splitPaneByID(inactive WSL): %v", err)
+	}
+	mu.Lock()
+	inactiveWSLSplit := specs[len(specs)-1]
+	mu.Unlock()
+	if inactiveWSLSplit.Host != termcontract.HostWSL || inactiveWSLSplit.WSLDistro != "Ubuntu-24.04" ||
+		inactiveWSLSplit.CWD != "/home/dev/app" {
+		t.Fatalf("inactive pane split did not inherit target pane spec: %+v (sshTab=%s)", inactiveWSLSplit, sshTab.ID)
+	}
+}
+
+func TestMultiPaneFindIsolationAndFocusSync(t *testing.T) {
+	loadGhosttyForTest(t)
+	ctx := context.Background()
+	sh, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		TerminalDir: t.TempDir(),
+		ConnFactory: pipeConnFactory,
+		InitialMode: ModeTerminal,
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	tt := ui.NewTester(sh.View, 1200, 600)
+	defer tt.Close()
+	tt.Frame()
+
+	pane1 := sh.Workspace().ActivePaneID()
+	tab, err := sh.SplitActivePane(ctx, termcontract.SplitHorizontal)
+	if err != nil {
+		t.Fatalf("SplitActivePane: %v", err)
+	}
+	pane2 := tab.ActivePaneID
+	tt.Frame()
+
+	sess1 := sh.Workspace().SessionForPane(pane1)
+	sess2 := sh.Workspace().SessionForPane(pane2)
+	if sess1 == nil || sess2 == nil {
+		t.Fatalf("expected live sessions for both panes: sess1=%v sess2=%v", sess1, sess2)
+	}
+	sess1.Terminal().Feed([]byte("alpha needle line\r\n"))
+	sess2.Terminal().Feed([]byte("beta other line\r\n"))
+
+	if err := sh.Workspace().FocusPane(pane1); err != nil {
+		t.Fatalf("FocusPane(pane1): %v", err)
+	}
+	tt.Frame()
+	sh.OpenFind()
+	sh.SetFindQuery("needle")
+	for range 40 {
+		tt.Frame()
+		if st := sess1.Terminal().SearchStatus(); !st.Searching && st.Total == 1 {
+			break
+		}
+	}
+	if st := sess1.Terminal().SearchStatus(); st.Total != 1 {
+		t.Fatalf("pane1 SearchStatus = %+v, want Total=1", st)
+	}
+
+	if err := sh.Workspace().FocusPane(pane2); err != nil {
+		t.Fatalf("FocusPane(pane2): %v", err)
+	}
+	for range 20 {
+		tt.Frame()
+		if !sess2.Terminal().SearchStatus().Searching {
+			break
+		}
+	}
+	if st1 := sess1.Terminal().SearchStatus(); st1 != (terminal.SearchStatus{}) {
+		t.Fatalf("pane1 SearchStatus leaked after focus moved to pane2: %+v", st1)
+	}
+	if match := sh.findState.Match.Peek(); match.Total != 0 {
+		t.Fatalf("pane2 match count = %+v, want 0", match)
+	}
+
+	sh.HandleSearchStatusForSession(sess1.ID(), terminal.SearchStatus{Text: "needle", Total: 99, Selected: 1})
+	if match := sh.findState.Match.Peek(); match.Total != 0 {
+		t.Fatalf("stale pane1 OnSearch overwrote pane2 match counter: %+v", match)
+	}
+
+	sess2.Terminal().Feed([]byte("second needle in pane2\r\n"))
+	sh.SetFindQuery("needle")
+	for range 40 {
+		tt.Frame()
+		if st := sess2.Terminal().SearchStatus(); !st.Searching && st.Total == 1 {
+			break
+		}
+	}
+	if st := sess2.Terminal().SearchStatus(); st.Total != 1 {
+		t.Fatalf("pane2 SearchStatus = %+v, want Total=1", st)
+	}
+
+	chatTabID := sh.OpenChatTab("Find Switch Chat")
+	tt.Frame()
+	if st2 := sess2.Terminal().SearchStatus(); st2 != (terminal.SearchStatus{}) {
+		t.Fatalf("switching to chat tab %q leaked pane2 SearchStatus: %+v", chatTabID, st2)
+	}
+
+	if err := sh.SelectTab(tab.ID); err != nil {
+		t.Fatalf("SelectTab(terminal): %v", err)
+	}
+	for range 40 {
+		tt.Frame()
+		if st := sess2.Terminal().SearchStatus(); !st.Searching && st.Total == 1 {
+			break
+		}
+	}
+	blankID := sh.OpenBlankTab()
+	tt.Frame()
+	if st2 := sess2.Terminal().SearchStatus(); st2 != (terminal.SearchStatus{}) {
+		t.Fatalf("switching to blank tab %q leaked pane2 SearchStatus: %+v", blankID, st2)
+	}
+}
+
+type failingCloseConn struct {
+	*pipeConn
+	failClose atomic.Bool
+}
+
+func (c *failingCloseConn) Close() error {
+	_ = c.pipeConn.Close()
+	if c.failClose.Load() {
+		return errors.New("simulated handle close failure")
+	}
+	return nil
+}
+
+func TestCloseTabAndPaneCleanupAfterPartialRemovalError(t *testing.T) {
+	ctx := context.Background()
+	var (
+		mu    sync.Mutex
+		conns []*failingCloseConn
+	)
+	sh, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		TerminalDir: t.TempDir(),
+		ConnFactory: func(_ context.Context, _ termcontract.SessionLaunchSpec) (io.ReadWriteCloser, error) {
+			c := &failingCloseConn{pipeConn: newPipeConn()}
+			mu.Lock()
+			conns = append(conns, c)
+			mu.Unlock()
+			return c, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	tab1ID := sh.Workspace().ActiveTabID()
+	tab2, err := sh.NewTab(ctx)
+	if err != nil {
+		t.Fatalf("NewTab: %v", err)
+	}
+	sh.setTerminalTabBinding(tab2.ID, tabWorkspaceBinding{
+		ProjectID:    "proj-1",
+		WorkspaceID:  "ws-1",
+		WorkspaceDir: t.TempDir(),
+	})
+
+	mu.Lock()
+	tab2Conn := conns[len(conns)-1]
+	mu.Unlock()
+	tab2Conn.failClose.Store(true)
+
+	beforeRev := sh.tabsRev.Peek()
+	if err := sh.CloseTab(tab2.ID); err == nil {
+		t.Fatal("expected CloseTab to surface handle close error")
+	}
+	if _, ok := sh.terminalTabBinding(tab2.ID); ok {
+		t.Fatal("CloseTab left stale terminalTabBinding after TabManager removed tab2")
+	}
+	sh.mu.RLock()
+	inOrder := false
+	for _, id := range sh.tabOrder {
+		if id == tab2.ID {
+			inOrder = true
+			break
+		}
+	}
+	sh.mu.RUnlock()
+	if inOrder {
+		t.Fatal("CloseTab left ghost tab2 entry in sh.tabOrder")
+	}
+	if sh.tabsRev.Peek() == beforeRev {
+		t.Fatal("CloseTab did not bump tabsRev after partial-error removal")
+	}
+
+	splitTab, err := sh.SplitActivePane(ctx, termcontract.SplitVertical)
+	if err != nil {
+		t.Fatalf("SplitActivePane: %v", err)
+	}
+	pane2ID := splitTab.ActivePaneID
+	mu.Lock()
+	pane2Conn := conns[len(conns)-1]
+	mu.Unlock()
+	pane2Conn.failClose.Store(true)
+
+	beforePaneRev := sh.tabsRev.Peek()
+	if err := sh.closeTerminalPane(pane2ID, true); err == nil {
+		t.Fatal("expected closeTerminalPane to surface handle close error")
+	}
+	if sh.Workspace().HasLivePane(pane2ID) {
+		t.Fatal("expected pane2 removed from Workspace")
+	}
+	if sh.tabsRev.Peek() == beforePaneRev {
+		t.Fatal("closeTerminalPane did not bump tabsRev after partial-error removal")
+	}
+
+	mu.Lock()
+	tab1Conn := conns[0]
+	mu.Unlock()
+	tab1Conn.failClose.Store(true)
+	if err := sh.CloseTab(tab1ID); err == nil {
+		t.Fatal("expected CloseTab(last tab) to surface handle close error")
+	}
+	if sh.ActiveBlankTabID() == "" || len(sh.blankTabs.Peek()) == 0 {
+		t.Fatalf("closing last terminal tab with close error did not create fallback blank tab: active=%q count=%d",
+			sh.ActiveBlankTabID(), len(sh.blankTabs.Peek()))
 	}
 }

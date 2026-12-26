@@ -180,6 +180,7 @@ func (sh *Shell) ActivateChatTab(tabID string) bool {
 		sh.workspace.DetachActiveTab()
 	}
 	sh.syncActiveContextFromCurrentTab(false)
+	sh.syncFindActivePane()
 	if botID, _, isBot := sh.botForSessionID(entry.SessionID); isBot {
 		sh.syncBotHomeSelectionOnChatFocus(botID)
 	}
@@ -202,6 +203,7 @@ func (sh *Shell) leaveActiveChatTab() {
 		sh.reattachActiveTerminalTab()
 	}
 	sh.syncActiveContextFromCurrentTab(false)
+	sh.syncFindActivePane()
 }
 
 func (sh *Shell) reattachActiveTerminalTab() {
@@ -3241,7 +3243,20 @@ func (sh *Shell) rewindChatSessionWithModeAsync(
 			return
 		}
 		sh.postChatUI(sess, func() {
-			sess.RemoveRowsAfter(messageID, false)
+			sess.RemoveRowsAfter(messageID, true)
+			if sess.Busy != nil {
+				sess.Busy.Set(false)
+			}
+			if sess.ActivityLine != nil {
+				sess.ActivityLine.Set("")
+			}
+			if sess.ActivePrompt != nil {
+				sess.ActivePrompt.Set(nil)
+			}
+			if sess.QueuePause != nil {
+				sess.QueuePause.Set(chatui.QueuePauseState{})
+			}
+			sh.syncOpenChatsToSidebar()
 		})
 	}()
 }

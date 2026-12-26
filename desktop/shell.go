@@ -459,14 +459,15 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 		OnKey: func(_ string, mods ui.Modifiers, key ui.Key) bool {
 			return sh.handleTerminalKey(mods, key)
 		},
-		OnSearch: func(_ string, status terminal.SearchStatus) {
-			sh.HandleSearchStatus(status)
+		OnSearch: func(sessionID string, status terminal.SearchStatus) {
+			sh.HandleSearchStatusForSession(sessionID, status)
 		},
 		OnMetadataChange: func() {
 			sh.syncActiveTabMetadata()
 		},
 		OnFocusChange: func(_ string) {
 			sh.syncActiveTabMetadata()
+			sh.syncFindActivePane()
 		},
 		OnClickCWD: func(paneID, cwd string) {
 			if sh.wb == nil {
@@ -692,6 +693,8 @@ func (sh *Shell) syncActiveTabMetadataMode(bumpTabList bool) {
 			} else {
 				if spec.Host == termcontract.HostWSL && strings.TrimSpace(spec.WSLDistro) != "" {
 					sh.resetEmptyWSLContext(spec.WSLDistro)
+				} else if spec.SSH != nil {
+					sh.resetEmptySSHContext(spec.SSH.Host)
 				}
 				if tab.ActivePaneID != "" {
 					sh.workspace.SetPaneGitInfo(tab.ActivePaneID, workspace.PaneGitInfo{})
@@ -1349,6 +1352,7 @@ func (sh *Shell) SetMode(mode ViewMode) {
 	if sh.workspace != nil && mode != ModeSplit && mode != ModeTerminal {
 		sh.workspace.DetachActiveTab()
 	}
+	sh.syncFindActivePane()
 	sh.syncGitReviewAutoRefresh()
 	sh.syncBotHomeOpenIndicators()
 }
@@ -1482,6 +1486,7 @@ func (sh *Shell) NewTab(ctx context.Context) (termcontract.TabState, error) {
 	sh.insertTabInOrder(tab.ID, "")
 	sh.syncActiveContextFromCurrentTab(false)
 	sh.syncActiveTabMetadata()
+	sh.syncFindActivePane()
 	sh.postUI(sh.focusActiveTerminal)
 	return tab, nil
 }
@@ -1502,8 +1507,16 @@ func (sh *Shell) SelectTab(tabID string) error {
 	}
 	sh.syncActiveContextFromCurrentTab(false)
 	sh.syncActiveTabMetadataMode(false)
+	sh.syncFindActivePane()
 	sh.postUI(sh.focusActiveTerminal)
 	return nil
+}
+
+func (sh *Shell) syncFindActivePane() {
+	if sh == nil || sh.mode == nil || sh.findState == nil {
+		return
+	}
+	sh.SyncFindActivePane()
 }
 
 func collectPaneLeafIDs(n *termcontract.PaneNode, out *[]string) {
@@ -1520,24 +1533,12 @@ func collectPaneLeafIDs(n *termcontract.PaneNode, out *[]string) {
 	collectPaneLeafIDs(n.Second, out)
 }
 
-func (sh *Shell) CloseTab(tabID string) error {
-	if sh.workspace == nil {
-		return fmt.Errorf("desktop: workspace unavailable")
-	}
-	var closedPaneIDs []string
-	if tab, ok := sh.workspace.Manager().Tab(tabID); ok {
-		collectPaneLeafIDs(tab.Root, &closedPaneIDs)
-	}
-	if err := sh.workspace.CloseTab(tabID); err != nil {
-		return err
-	}
-	for _, pid := range closedPaneIDs {
-		sh.stopPaneSwarm(pid)
-	}
+func (sh *Shell) finishRemovedTerminalTab(tabID string, focusTerminal bool) {
 	sh.deleteTerminalTabBinding(tabID)
 	sh.removeTabFromOrder(tabID)
 	sh.scheduleMemoryReclaim()
 	sh.syncActiveTabMetadata()
+	sh.syncFindActivePane()
 	if len(sh.workspace.Tabs()) == 0 {
 		if !sh.SettingsActive() && sh.ActiveChatTabID() == "" && sh.ActiveBlankTabID() == "" {
 			if sh.chatTabs != nil && len(sh.chatTabs.Peek()) > 0 {
@@ -1547,19 +1548,43 @@ func (sh *Shell) CloseTab(tabID string) error {
 			} else if sh.SettingsOpen() {
 				sh.settingsState.Active.Set(true)
 			} else if sh.ensureBlankTabIfEmpty() {
-				return nil
+				return
 			}
 		}
 		sh.syncActiveContextFromCurrentTab(false)
 		sh.bumpTabs()
-		return nil
+		return
 	}
 	sh.syncActiveContextFromCurrentTab(false)
 	sh.bumpTabs()
-	if !sh.SettingsActive() && sh.ActiveChatTabID() == "" && sh.ActiveBlankTabID() == "" {
+	if focusTerminal && !sh.SettingsActive() && sh.ActiveChatTabID() == "" && sh.ActiveBlankTabID() == "" {
 		sh.postUI(sh.focusActiveTerminal)
 	}
-	return nil
+}
+
+func (sh *Shell) CloseTab(tabID string) error {
+	if sh.workspace == nil {
+		return fmt.Errorf("desktop: workspace unavailable")
+	}
+	var closedPaneIDs []string
+	tab, existedBefore := sh.workspace.Manager().Tab(tabID)
+	if existedBefore {
+		collectPaneLeafIDs(tab.Root, &closedPaneIDs)
+	}
+	closeErr := sh.workspace.CloseTab(tabID)
+	if closeErr != nil {
+		if !existedBefore {
+			return closeErr
+		}
+		if _, stillExists := sh.workspace.Manager().Tab(tabID); stillExists {
+			return closeErr
+		}
+	}
+	for _, pid := range closedPaneIDs {
+		sh.stopPaneSwarm(pid)
+	}
+	sh.finishRemovedTerminalTab(tabID, true)
+	return closeErr
 }
 
 func (sh *Shell) UndoCloseTab(ctx context.Context) (termcontract.TabState, error) {
@@ -1580,6 +1605,7 @@ func (sh *Shell) UndoCloseTab(ctx context.Context) (termcontract.TabState, error
 	sh.insertTabInOrder(tab.ID, "")
 	sh.syncActiveContextFromCurrentTab(false)
 	sh.syncActiveTabMetadata()
+	sh.syncFindActivePane()
 	sh.postUI(sh.focusActiveTerminal)
 	return tab, nil
 }
@@ -1616,11 +1642,12 @@ func (sh *Shell) splitPaneByID(
 	if sh.workspace == nil {
 		return termcontract.TabState{}, fmt.Errorf("desktop: workspace unavailable")
 	}
-	updated, err := sh.workspace.SplitPane(ctx, paneID, dir, sh.defaultLaunchSpec())
+	updated, err := sh.workspace.SplitPane(ctx, paneID, dir, termcontract.SessionLaunchSpec{})
 	if err != nil {
 		return termcontract.TabState{}, err
 	}
 	sh.syncActiveTabMetadata()
+	sh.syncFindActivePane()
 	return updated, nil
 }
 
@@ -1640,24 +1667,36 @@ func (sh *Shell) closeTerminalPane(paneID string, focusTerminal bool) error {
 	if sh.workspace == nil {
 		return fmt.Errorf("desktop: workspace unavailable")
 	}
+	var ownerTabID string
 	for _, tab := range sh.workspace.Tabs() {
 		if found, leaves := paneNodeContainsAndCount(tab.Root, paneID); found {
 			if leaves <= 1 {
 				return sh.CloseTab(tab.ID)
 			}
+			ownerTabID = tab.ID
 			break
 		}
 	}
-	if err := sh.workspace.ClosePane(paneID); err != nil {
-		return err
+	closeErr := sh.workspace.ClosePane(paneID)
+	if closeErr != nil {
+		if ownerTabID == "" || sh.workspace.HasLivePane(paneID) {
+			return closeErr
+		}
 	}
 	sh.stopPaneSwarm(paneID)
+	if ownerTabID != "" {
+		if _, stillExists := sh.workspace.Manager().Tab(ownerTabID); !stillExists {
+			sh.finishRemovedTerminalTab(ownerTabID, focusTerminal)
+			return closeErr
+		}
+	}
 	sh.syncActiveTabMetadata()
+	sh.syncFindActivePane()
 	sh.bumpTabs()
 	if focusTerminal {
 		sh.postUI(sh.focusActiveTerminal)
 	}
-	return nil
+	return closeErr
 }
 
 func (sh *Shell) CloseActivePane() error {
@@ -1976,7 +2015,7 @@ func MainWindowOptions(sh *Shell) (mygo.WindowOptions, error) {
 			opts.Height = sw.DIPH
 		}
 		opts.Position = &mygo.Point{X: sw.DIPX, Y: sw.DIPY}
-		opts.Maximized = sw.Maximized
+		opts.Maximized = sw.Maximized && !sw.FullScreen
 		return opts, nil
 	}
 	opts.Maximized = layout.Maximized

@@ -730,16 +730,30 @@ func TestShellOnResolvePromptRollbackBotOnlyOpenUIAndConversationRewind(t *testi
 		t.Fatalf("expected rollback on error: prompt=%+v notice=%q", sess.ActivePrompt.Peek(), sess.Notice.Peek())
 	}
 
+	sess.AppendRow(chatui.NewMessageRow("u0", "t0", chatui.RoleUser, "keep", false))
 	sess.AppendRow(chatui.NewMessageRow("u1", "t1", chatui.RoleUser, "first", false))
 	sess.AppendRow(chatui.NewMessageRow("a1", "t1", chatui.RoleAssistant, "reply", false))
+	sess.Busy.Set(true)
+	sess.ActivityLine.Set("Streaming...")
+	sess.ActivePrompt.Set(&chatui.PromptRequest{ID: "prm-mid-turn", Kind: "approval", Title: "Mid-turn"})
+	sess.QueuePause.Set(chatui.QueuePauseState{Paused: true, Reason: "failed"})
 	actions.RewindToMessage("u1")
 	if !waitUntilFrame(tt, 2*time.Second, func() bool {
 		mu.Lock()
 		n := len(rewindCalls)
 		mu.Unlock()
-		return n == 1 && len(sess.Rows.Peek()) == 1
+		return n == 1 && len(sess.Rows.Peek()) == 1 && !sess.Busy.Peek()
 	}) {
-		t.Fatalf("conversation-only rewind did not settle: rows=%d", len(sess.Rows.Peek()))
+		t.Fatalf("conversation-only rewind did not settle: rows=%d busy=%v",
+			len(sess.Rows.Peek()), sess.Busy.Peek())
+	}
+	if rows := sess.Rows.Peek(); len(rows) != 1 || rows[0].ID != "u0" {
+		t.Fatalf("expected rewind to remove target u1 and keep u0, got %+v", rows)
+	}
+	if sess.Busy.Peek() || sess.ActivityLine.Peek() != "" ||
+		sess.ActivePrompt.Peek() != nil || sess.QueuePause.Peek().Paused {
+		t.Fatalf("expected mid-turn state cleared on rewind: busy=%v activity=%q prompt=%v pause=%+v",
+			sess.Busy.Peek(), sess.ActivityLine.Peek(), sess.ActivePrompt.Peek(), sess.QueuePause.Peek())
 	}
 	mu.Lock()
 	if rewindCalls[0]["files"] != false || rewindCalls[0]["restore_files"] != false {
@@ -6737,5 +6751,274 @@ func TestWindowPausedAtomicMirrorPausesReviewPollerSafely(t *testing.T) {
 	}
 	if !waitUntilFrame(tt, 2*time.Second, func() bool { return gitSvc.callCount() > pausedCount }) {
 		t.Fatal("git poller did not resume after unpausing window")
+	}
+}
+
+func TestEmptyWSLResetInPlaceAndUnboundSSHLocalRoundTrip(t *testing.T) {
+	loadGhosttyForTest(t)
+
+	localDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(localDir, "local.go"), []byte("package main\n"), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	gitSvc := &scriptedGitService{
+		status: wscontract.RepoStatus{Branch: "main"},
+	}
+	sh, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		TerminalDir: localDir,
+		ConnFactory: pipeConnFactory,
+		GitService:  gitSvc,
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	sh.wb.filesPollInterval = 25 * time.Millisecond
+	tt := ui.NewTester(sh.View, 1280, 760)
+	defer tt.Close()
+	tt.Frame()
+
+	origModel := sh.wb.filesModel
+	localTabID := sh.Workspace().ActiveTabID()
+	sh.OpenLeftPane(LeftFiles)
+	tt.Frame()
+	if sh.wb.filesModel.Host().Kind != wscontract.HostLocal || sh.wb.filesModel.Root() == "" {
+		t.Fatalf("expected local filesModel populated before switch, host=%+v root=%q",
+			sh.wb.filesModel.Host(), sh.wb.filesModel.Root())
+	}
+
+	envWSL := rpcv1.Environment{
+		ID:        "wsl:Ubuntu-24.04",
+		Kind:      coreprojects.EnvKindWSL,
+		Label:     "Ubuntu-24.04",
+		WSLDistro: "Ubuntu-24.04",
+	}
+	envSSH := rpcv1.Environment{
+		ID:    "ssh:prod",
+		Kind:  coreprojects.EnvKindSSH,
+		Label: "prod",
+		SSHConfig: &rpcv1.SSHConfig{
+			Host: "prod.example",
+			User: "ops",
+		},
+	}
+	sh.ProjectsState().SetCatalog(rpcv1.CatalogSnapshot{
+		Environments: []rpcv1.Environment{
+			{ID: coreprojects.EnvLocalID, Kind: coreprojects.EnvKindLocal, Label: "Local"},
+			envWSL,
+			envSSH,
+		},
+		Projects: []rpcv1.Project{
+			{ID: "proj-local", DisplayName: "LocalProj"},
+		},
+		Workspaces: []rpcv1.Workspace{
+			{ID: "ws-local", ProjectID: "proj-local", EnvID: coreprojects.EnvLocalID, Path: localDir, IsMain: true},
+		},
+	})
+
+	if _, err := sh.LaunchEnvTab(envWSL, newTabScopeStandalone, ""); err != nil {
+		t.Fatalf("LaunchEnvTab(WSL): %v", err)
+	}
+	tt.Frame()
+	if sh.wb.filesModel != origModel {
+		t.Fatal("resetEmptyWSLContext replaced filesModel pointer instead of clearing in-place")
+	}
+	if sh.wb.filesModel.Host().Kind != wscontract.HostWSL || sh.wb.filesModel.Root() != "" || len(sh.wb.filesModel.VisibleRows()) != 0 {
+		t.Fatalf("unexpected filesModel after empty WSL switch: host=%+v root=%q rows=%d",
+			sh.wb.filesModel.Host(), sh.wb.filesModel.Root(), len(sh.wb.filesModel.VisibleRows()))
+	}
+
+	if err := sh.SelectTab(localTabID); err != nil {
+		t.Fatalf("SelectTab(local after WSL): %v", err)
+	}
+	tt.Frame()
+	revHost, _ := sh.activeReviewGitService()
+	if sh.wb.filesModel.Host().Kind != wscontract.HostLocal ||
+		!sameFilesTarget(sh.wb.filesModel.Host(), sh.wb.filesModel.Root(), sh.wb.host, localDir) {
+		t.Fatalf("local filesModel not restored after WSL: host=%+v root=%q",
+			sh.wb.filesModel.Host(), sh.wb.filesModel.Root())
+	}
+	if revHost.Kind != wscontract.HostLocal ||
+		!sameFilesTarget(revHost, sh.wb.reviewState.RepoRoot(), sh.wb.host, localDir) {
+		t.Fatalf("local review target not restored after WSL: host=%+v root=%q",
+			revHost, sh.wb.reviewState.RepoRoot())
+	}
+
+	if _, err := sh.LaunchEnvTab(envSSH, newTabScopeStandalone, ""); err != nil {
+		t.Fatalf("LaunchEnvTab(SSH): %v", err)
+	}
+	tt.Frame()
+	if sh.wb.filesModel != origModel {
+		t.Fatal("unbound SSH switch replaced filesModel pointer instead of clearing in-place")
+	}
+	if sh.wb.filesModel.Host().Kind != wscontract.HostRemote ||
+		sh.wb.filesModel.Root() != "" || len(sh.wb.filesModel.VisibleRows()) != 0 {
+		t.Fatalf("unbound SSH tab left stale filesModel: host=%+v root=%q rows=%d",
+			sh.wb.filesModel.Host(), sh.wb.filesModel.Root(), len(sh.wb.filesModel.VisibleRows()))
+	}
+	revHost, _ = sh.activeReviewGitService()
+	if revHost.Kind != wscontract.HostRemote || sh.wb.reviewState.RepoRoot() != "" {
+		t.Fatalf("unbound SSH tab did not clear review target: host=%+v root=%q",
+			revHost, sh.wb.reviewState.RepoRoot())
+	}
+
+	if err := sh.SelectTab(localTabID); err != nil {
+		t.Fatalf("SelectTab(local after SSH): %v", err)
+	}
+	tt.Frame()
+	revHost, _ = sh.activeReviewGitService()
+	if sh.wb.filesModel.Host().Kind != wscontract.HostLocal ||
+		!sameFilesTarget(sh.wb.filesModel.Host(), sh.wb.filesModel.Root(), sh.wb.host, localDir) {
+		t.Fatalf("local filesModel not restored after SSH: host=%+v root=%q",
+			sh.wb.filesModel.Host(), sh.wb.filesModel.Root())
+	}
+	if revHost.Kind != wscontract.HostLocal ||
+		!sameFilesTarget(revHost, sh.wb.reviewState.RepoRoot(), sh.wb.host, localDir) {
+		t.Fatalf("local review target not restored after SSH: host=%+v root=%q",
+			revHost, sh.wb.reviewState.RepoRoot())
+	}
+
+	sh.clearReviewTarget(wscontract.Host{Kind: wscontract.HostRemote, ID: "ssh:prod"})
+	wsLocal := rpcv1.Workspace{ID: "ws-local", ProjectID: "proj-local", EnvID: coreprojects.EnvLocalID, Path: localDir}
+	envLocal := rpcv1.Environment{ID: coreprojects.EnvLocalID, Kind: coreprojects.EnvKindLocal}
+	sh.syncWorkspaceContextIfChanged(wsLocal, envLocal)
+	revHost, _ = sh.activeReviewGitService()
+	if revHost.Kind != wscontract.HostLocal ||
+		!sameFilesTarget(revHost, sh.wb.reviewState.RepoRoot(), sh.wb.host, localDir) {
+		t.Fatalf("bound local workspace did not restore review target: host=%+v root=%q",
+			revHost, sh.wb.reviewState.RepoRoot())
+	}
+
+	sh.clearReviewTarget(wscontract.Host{Kind: wscontract.HostRemote, ID: "ssh:prod"})
+	sh.syncUnboundActiveTerminalFiles(localTabID)
+	revHost, _ = sh.activeReviewGitService()
+	if revHost.Kind != wscontract.HostLocal ||
+		!sameFilesTarget(revHost, sh.wb.reviewState.RepoRoot(), sh.wb.host, localDir) {
+		t.Fatalf("unbound local tab did not restore review target when filesModel matched: host=%+v root=%q",
+			revHost, sh.wb.reviewState.RepoRoot())
+	}
+}
+
+func TestFilesAutoRefreshAppliesPartialListingAndReviewRefreshIsAsync(t *testing.T) {
+	loadGhosttyForTest(t)
+
+	rootDir := t.TempDir()
+	subDir := filepath.Join(rootDir, "gone")
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(rootDir, "keep.txt"), []byte("keep"), 0o600); err != nil {
+		t.Fatalf("WriteFile keep: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(subDir, "inside.txt"), []byte("inside"), 0o600); err != nil {
+		t.Fatalf("WriteFile inside: %v", err)
+	}
+
+	gitSvc := &gatedSwitchGitService{
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+		branches: map[string]string{
+			rootDir: "initial-branch",
+		},
+	}
+	sh, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		TerminalDir: rootDir,
+		ConnFactory: pipeConnFactory,
+		GitService:  gitSvc,
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	tt := ui.NewTester(sh.View, 1280, 760)
+	defer tt.Close()
+	tt.Frame()
+
+	var partialErr atomic.Bool
+	reader := files.DirReaderFunc(func(_ context.Context, hostDir string) ([]files.DirEntry, error) {
+		if strings.EqualFold(filepath.Clean(hostDir), filepath.Clean(rootDir)) {
+			if partialErr.Load() {
+				return []files.DirEntry{
+					{Name: "keep.txt", IsDir: false},
+					{Name: "fresh.txt", IsDir: false},
+				}, nil
+			}
+			return []files.DirEntry{
+				{Name: "gone", IsDir: true},
+				{Name: "keep.txt", IsDir: false},
+			}, nil
+		}
+		if partialErr.Load() {
+			return nil, errors.New("permission denied")
+		}
+		return []files.DirEntry{{Name: "inside.txt", IsDir: false}}, nil
+	})
+	sh.wb.filesModel.SetHost(sh.wb.host, sh.wb.mapper, reader)
+	if err := sh.wb.filesModel.SetRoot(context.Background(), rootDir); err != nil {
+		t.Fatalf("SetRoot: %v", err)
+	}
+	if _, err := sh.wb.filesModel.ToggleExpand(context.Background(), "gone"); err != nil {
+		t.Fatalf("ToggleExpand(gone): %v", err)
+	}
+	partialErr.Store(true)
+	sh.refreshFilesModelAsync()
+	if !waitUntilFrame(tt, 2*time.Second, func() bool {
+		hasFresh := false
+		hasGone := false
+		for _, row := range sh.wb.filesModel.VisibleRows() {
+			if row.Name == "fresh.txt" {
+				hasFresh = true
+			}
+			if row.Name == "gone" {
+				hasGone = true
+			}
+		}
+		return hasFresh && !hasGone
+	}) {
+		t.Fatalf("refreshFilesModelAsync did not apply partial listing: rows=%+v", sh.wb.filesModel.VisibleRows())
+	}
+
+	sh.ToggleGitReview()
+	tt.Frame()
+	if !waitUntilFrame(tt, 2*time.Second, func() bool {
+		return sh.ReviewState().RepoStatus().Branch == "initial-branch"
+	}) {
+		t.Fatalf("initial review branch not loaded: %+v", sh.ReviewState().RepoStatus())
+	}
+	sh.stopGitReviewAutoRefresh()
+
+	gitSvc.mu.Lock()
+	gitSvc.blockDir = rootDir
+	gitSvc.branches[rootDir] = "refreshed-branch"
+	gitSvc.mu.Unlock()
+
+	clickDone := make(chan error, 1)
+	go func() {
+		clickDone <- tt.Click("Refresh changes")
+	}()
+	select {
+	case cerr := <-clickDone:
+		if cerr != nil {
+			t.Fatalf("click Refresh changes: %v", cerr)
+		}
+	case <-time.After(1 * time.Second):
+		close(gitSvc.release)
+		t.Fatal("clicking Review Refresh blocked the UI thread while git Status was in flight")
+	}
+	select {
+	case <-gitSvc.started:
+	case <-time.After(2 * time.Second):
+		close(gitSvc.release)
+		t.Fatal("timed out waiting for async Review Refresh to start")
+	}
+	close(gitSvc.release)
+	if !waitUntilFrame(tt, 2*time.Second, func() bool {
+		return sh.ReviewState().RepoStatus().Branch == "refreshed-branch"
+	}) {
+		t.Fatalf("async Review Refresh did not apply refreshed-branch: %+v", sh.ReviewState().RepoStatus())
 	}
 }

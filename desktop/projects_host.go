@@ -1426,6 +1426,7 @@ func (sh *Shell) activeTabWorkspaceBinding() (tabWorkspaceBinding, string, bool)
 }
 
 func (sh *Shell) syncActiveContextFromCurrentTab(byPointer bool) {
+	sh.syncFindActivePane()
 	if sh.wb == nil {
 		return
 	}
@@ -1469,7 +1470,14 @@ func (sh *Shell) syncUnboundActiveTerminalFiles(activeID string) {
 	}
 	if hostDir, ok := resolvePaneGitDir(spec, cwd); ok {
 		curHost := sh.wb.filesModel.Host()
-		if curHost.Kind != wscontract.HostLocal || !sameFilesTarget(curHost, sh.wb.filesModel.Root(), sh.wb.host, hostDir) {
+		filesSynced := curHost.Kind == wscontract.HostLocal &&
+			sameFilesTarget(curHost, sh.wb.filesModel.Root(), sh.wb.host, hostDir)
+		reviewSynced := true
+		if sh.wb.reviewState != nil {
+			revHost, _ := sh.activeReviewGitService()
+			reviewSynced = sameFilesTarget(revHost, sh.wb.reviewState.RepoRoot(), sh.wb.host, hostDir)
+		}
+		if !filesSynced || !reviewSynced {
 			_ = sh.SetWorkspaceRoot(context.Background(), hostDir)
 			if sh.usesLiveLocalWorkspace() {
 				sh.refreshGitAsync(hostDir, sh.workspace.ActivePaneID())
@@ -1486,10 +1494,56 @@ func (sh *Shell) syncUnboundActiveTerminalFiles(activeID string) {
 		return
 	}
 	if spec.SSH != nil {
-		sh.clearReviewTarget(wscontract.Host{
-			Kind: wscontract.HostRemote,
-			ID:   wscontract.HostID("ssh:" + strings.TrimSpace(spec.SSH.Host)),
+		sh.resetEmptySSHContext(spec.SSH.Host)
+	}
+}
+
+var errUnboundRemoteFileOp = errors.New("desktop: remote file operations unavailable for unbound session")
+
+type noopRemoteFileOperator struct{}
+
+func (noopRemoteFileOperator) CreateFile(context.Context, string) error {
+	return errUnboundRemoteFileOp
+}
+
+func (noopRemoteFileOperator) CreateDir(context.Context, string) error {
+	return errUnboundRemoteFileOp
+}
+
+func (noopRemoteFileOperator) Rename(context.Context, string, string) error {
+	return errUnboundRemoteFileOp
+}
+
+func (noopRemoteFileOperator) Delete(context.Context, string, bool) error {
+	return errUnboundRemoteFileOp
+}
+
+func (sh *Shell) resetEmptySSHContext(sshHost string) {
+	host := wscontract.Host{
+		Kind: wscontract.HostRemote,
+		ID:   wscontract.HostID("ssh:" + strings.TrimSpace(sshHost)),
+	}
+	sh.resetEmptyRemoteContext(host)
+}
+
+func (sh *Shell) resetEmptyRemoteContext(host wscontract.Host) {
+	if sh.wb == nil {
+		return
+	}
+	if host.Kind == "" {
+		host.Kind = wscontract.HostRemote
+	}
+	sh.clearReviewTarget(host)
+	if sh.wb.filesModel != nil {
+		if sh.wb.filesModel.Host() == host && strings.TrimSpace(sh.wb.filesModel.Root()) == "" {
+			return
+		}
+		sh.wb.filesSyncSeq.Add(1)
+		reader := files.DirReaderFunc(func(context.Context, string) ([]files.DirEntry, error) {
+			return nil, errUnboundRemoteFileOp
 		})
+		sh.wb.filesModel.Clear(host, wspath.DefaultPathMapper(host), reader)
+		sh.wb.filesModel.SetOperator(noopRemoteFileOperator{})
 	}
 }
 
@@ -1515,17 +1569,8 @@ func (sh *Shell) resetEmptyWSLContext(distro string) {
 			return
 		}
 		sh.wb.filesSyncSeq.Add(1)
-		_ = sh.wb.filesModel.Close()
-		sh.wb.filesModel = files.NewTreeModel(files.TreeConfig{
-			Host:     host,
-			Mapper:   mapper,
-			Reader:   sh.envBrowseDirReader(envID),
-			Operator: daemonEnvFileOperator{sh: sh, envID: envID},
-			OnCopy:   sh.wb.onCopyText,
-		})
-		if sh.wb.filesModelRev != nil {
-			sh.wb.filesModelRev.Set(sh.wb.filesModelRev.Peek() + 1)
-		}
+		sh.wb.filesModel.Clear(host, mapper, sh.envBrowseDirReader(envID))
+		sh.wb.filesModel.SetOperator(daemonEnvFileOperator{sh: sh, envID: envID})
 	}
 }
 
@@ -1556,13 +1601,12 @@ func (sh *Shell) isWorkspaceContextSynced(target workspaceFilesTarget, env rpcv1
 	if !sameFilesTarget(sh.wb.filesModel.Host(), sh.wb.filesModel.Root(), target.host, target.rootPath) {
 		return false
 	}
-	if env.Kind == coreprojects.EnvKindWSL && sh.wb.reviewState != nil {
+	if sh.wb.reviewState != nil {
 		revHost, _ := sh.activeReviewGitService()
+		if env.Kind == coreprojects.EnvKindSSH {
+			return revHost.Kind == wscontract.HostRemote && strings.TrimSpace(sh.wb.reviewState.RepoRoot()) == ""
+		}
 		return sameFilesTarget(revHost, sh.wb.reviewState.RepoRoot(), target.host, target.rootPath)
-	}
-	if env.Kind == coreprojects.EnvKindSSH && sh.wb.reviewState != nil {
-		revHost, _ := sh.activeReviewGitService()
-		return revHost.Kind == wscontract.HostRemote && strings.TrimSpace(sh.wb.reviewState.RepoRoot()) == ""
 	}
 	return true
 }
@@ -1695,7 +1739,7 @@ func (sh *Shell) syncWorkspaceContext(ws rpcv1.Workspace, env rpcv1.Environment)
 			sh.clearReviewTarget(target.host)
 		} else {
 			envID := firstNonEmptyString(env.ID, ws.EnvID)
-			sh.clearReviewTarget(wscontract.Host{Kind: wscontract.HostRemote, ID: wscontract.HostID(envID)})
+			sh.resetEmptyRemoteContext(wscontract.Host{Kind: wscontract.HostRemote, ID: wscontract.HostID(envID)})
 		}
 		if sh.wb.projectsState != nil {
 			sh.wb.projectsState.Notice.Set(

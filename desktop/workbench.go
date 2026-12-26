@@ -83,7 +83,6 @@ type workbench struct {
 	projectsCatalogSeq     atomic.Uint64
 	boardsHydrated         atomic.Bool
 	filesSyncSeq           atomic.Uint64
-	filesModelRev          *ui.Signal[uint64]
 	filesRefreshInFlight   atomic.Bool
 	filesPollMu            sync.Mutex
 	filesPollCancel        context.CancelFunc
@@ -168,7 +167,6 @@ func (sh *Shell) initWorkbench(ctx context.Context) error {
 		rightPane:        ui.NewSignal(initialRightPane),
 		botsCollapsed:    ui.NewSignal(false),
 		botsSplitPercent: ui.NewSignal[float32](38),
-		filesModelRev:    ui.NewSignal[uint64](1),
 		projectsState:    projects.NewState(),
 		toolbeltState:    toolbelt.NewState(),
 		onExternalOpen:   sh.cfg.ExternalOpener,
@@ -798,8 +796,8 @@ func (sh *Shell) refreshFilesModelAsync() {
 		defer sh.wb.filesRefreshInFlight.Store(false)
 		ctx, cancel := context.WithTimeout(sh.lifecycleCtx(), 8*time.Second)
 		defer cancel()
-		listings, err := model.ReadLoadedDirs(ctx)
-		if err != nil || len(listings) == 0 || sh.closed.Load() || sh.wb == nil || sh.wb.filesSyncSeq.Load() != seq {
+		listings, _ := model.ReadLoadedDirs(ctx)
+		if ctx.Err() != nil || len(listings) == 0 || sh.closed.Load() || sh.wb == nil || sh.wb.filesSyncSeq.Load() != seq {
 			return
 		}
 		sh.postUI(func() {
@@ -1187,9 +1185,6 @@ func (sh *Shell) renderLeftSidebar(tokens kit.Tokens) {
 					ui.Dynamic(func() {
 						pane := sh.wb.leftPane.Get()
 						botsOn := sh.botsEnabledSig != nil && sh.botsEnabledSig.Get()
-						if pane == LeftFiles && sh.wb.filesModelRev != nil {
-							_ = sh.wb.filesModelRev.Get()
-						}
 						ui.Untrack(func() struct{} {
 							if pane == LeftFiles {
 								sh.renderFilesPanel(tokens)
@@ -1674,8 +1669,12 @@ func (sh *Shell) renderReviewPane(embedded bool) {
 		Label:    sh.tr.T(i18n.KeyGitReviewTitle),
 		Embedded: embedded,
 		OnRefresh: func(mode review.ViewMode) {
-			if mode == review.ViewWorktreeTruth {
-				_ = sh.RefreshGitReview(context.Background())
+			if mode == review.ViewWorktreeTruth && sh.wb != nil && sh.wb.reviewState != nil {
+				if root := strings.TrimSpace(sh.wb.reviewState.RepoRoot()); root != "" {
+					sh.runGitRefresh(root, "", true)
+				} else {
+					sh.syncGitStatusUI("")
+				}
 			}
 		},
 		OnCopyPath: func(relPath string) {
