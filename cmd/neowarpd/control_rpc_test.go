@@ -1158,6 +1158,18 @@ func TestBotOrchestrationControlExecuteLookups(t *testing.T) {
 		{name: "worker_id", args: map[string]any{"worker_id": worker.DispatchID, "subject": "ping1", "message": "hello"}},
 		{name: "target_session_id", args: map[string]any{"target_session_id": workerSess.SessionID, "subject": "ping2", "message": "hello"}},
 		{name: "dispatch_handle", args: map[string]any{"to_handle": wantHandle, "subject": "ping3", "message": "hello"}},
+		{
+			name: "explicit_run_id_with_worker_id",
+			args: map[string]any{"run_id": run.ID, "worker_id": worker.DispatchID, "subject": "ping4", "message": "hello"},
+		},
+		{
+			name: "explicit_run_id_with_target_session_id",
+			args: map[string]any{"run_id": run.ID, "target_session_id": workerSess.SessionID, "subject": "ping5", "message": "hello"},
+		},
+		{
+			name: "explicit_run_id_with_dispatch_handle",
+			args: map[string]any{"run_id": run.ID, "to_handle": wantHandle, "subject": "ping6", "message": "hello"},
+		},
 	} {
 		var msg control.Message
 		if err := cli.Call(ctx, rpcv1.MethodControlExecute, controlExecuteParams{
@@ -1166,7 +1178,7 @@ func TestBotOrchestrationControlExecuteLookups(t *testing.T) {
 			SessionID: coordSess.SessionID,
 			Arguments: tc.args,
 		}, &msg); err != nil {
-			t.Fatalf("bot.orchestration.send(%s) without run_id: %v", tc.name, err)
+			t.Fatalf("bot.orchestration.send(%s): %v", tc.name, err)
 		}
 		if msg.RunID != run.ID || msg.ToHandle != wantHandle {
 			t.Fatalf("bot.orchestration.send(%s) = (run=%q to=%q), want (run=%q to=%q)",
@@ -1174,26 +1186,78 @@ func TestBotOrchestrationControlExecuteLookups(t *testing.T) {
 		}
 	}
 
-	err := cli.Call(ctx, rpcv1.MethodControlExecute, controlExecuteParams{
-		Operation: "bot.orchestration.send",
-		Preset:    string(controlspec.PresetOrchestrator),
-		SessionID: workerSess.SessionID,
-		Arguments: map[string]any{"target_session_id": workerSess.SessionID, "subject": "self", "message": "nope"},
-	}, nil)
-	assertRPCErrorCode(t, err, rpcv1.CodeCapabilityDenied)
-	if !strings.Contains(err.Error(), "caller's own session") {
-		t.Fatalf("expected self-send denial for target_session_id, got %v", err)
-	}
-
-	err = cli.Call(ctx, rpcv1.MethodControlExecute, controlExecuteParams{
-		Operation: "bot.orchestration.send",
+	var run2 control.Run
+	if err := cli.Call(ctx, rpcv1.MethodControlExecute, controlExecuteParams{
+		Operation: "bot.orchestration.run_create",
 		Preset:    string(controlspec.PresetOrchestrator),
 		BotID:     bot.ID,
-		WorkerID:  worker.DispatchID,
-		Arguments: map[string]any{"worker_id": worker.DispatchID, "subject": "self", "message": "nope"},
-	}, nil)
-	assertRPCErrorCode(t, err, rpcv1.CodeCapabilityDenied)
-	if !strings.Contains(err.Error(), "caller's own worker") {
-		t.Fatalf("expected self-send denial for worker_id, got %v", err)
+		SessionID: coordSess.SessionID,
+		Arguments: map[string]any{"goal": "run scoping check"},
+	}, &run2); err != nil || run2.ID == "" {
+		t.Fatalf("bot.orchestration.run_create(run2): run=%+v err=%v", run2, err)
+	}
+	var crossMsg control.Message
+	if err := cli.Call(ctx, rpcv1.MethodControlExecute, controlExecuteParams{
+		Operation: "bot.orchestration.send",
+		Preset:    string(controlspec.PresetOrchestrator),
+		SessionID: coordSess.SessionID,
+		Arguments: map[string]any{"run_id": run2.ID, "worker_id": worker.DispatchID, "subject": "scoped", "message": "hi"},
+	}, &crossMsg); err != nil {
+		t.Fatalf("bot.orchestration.send(cross run): %v", err)
+	}
+	if crossMsg.RunID != run2.ID || crossMsg.ToHandle != worker.DispatchID {
+		t.Fatalf("explicit run_id lookup must stay scoped to run2: got (run=%q to=%q), want (run=%q to=%q)",
+			crossMsg.RunID, crossMsg.ToHandle, run2.ID, worker.DispatchID)
+	}
+
+	for _, tc := range []struct {
+		name      string
+		sessionID string
+		workerID  string
+		args      map[string]any
+	}{
+		{
+			name:      "session_to_own_session_no_run_id",
+			sessionID: workerSess.SessionID,
+			args:      map[string]any{"target_session_id": workerSess.SessionID, "subject": "self", "message": "nope"},
+		},
+		{
+			name:      "session_to_own_session_with_run_id",
+			sessionID: workerSess.SessionID,
+			args:      map[string]any{"run_id": run.ID, "target_session_id": workerSess.SessionID, "subject": "self", "message": "nope"},
+		},
+		{
+			name:      "session_to_own_worker_with_run_id",
+			sessionID: workerSess.SessionID,
+			args:      map[string]any{"run_id": run.ID, "worker_id": worker.DispatchID, "subject": "self", "message": "nope"},
+		},
+		{
+			name:     "worker_to_own_worker_no_run_id",
+			workerID: worker.DispatchID,
+			args:     map[string]any{"worker_id": worker.DispatchID, "subject": "self", "message": "nope"},
+		},
+		{
+			name:     "worker_to_own_worker_with_run_id",
+			workerID: worker.DispatchID,
+			args:     map[string]any{"run_id": run.ID, "worker_id": worker.DispatchID, "subject": "self", "message": "nope"},
+		},
+		{
+			name:     "worker_to_own_session_with_run_id",
+			workerID: worker.DispatchID,
+			args:     map[string]any{"run_id": run.ID, "target_session_id": workerSess.SessionID, "subject": "self", "message": "nope"},
+		},
+	} {
+		err := cli.Call(ctx, rpcv1.MethodControlExecute, controlExecuteParams{
+			Operation: "bot.orchestration.send",
+			Preset:    string(controlspec.PresetOrchestrator),
+			BotID:     bot.ID,
+			SessionID: tc.sessionID,
+			WorkerID:  tc.workerID,
+			Arguments: tc.args,
+		}, nil)
+		assertRPCErrorCode(t, err, rpcv1.CodeCapabilityDenied)
+		if !strings.Contains(err.Error(), "caller's own") {
+			t.Fatalf("expected self-send denial for %s, got %v", tc.name, err)
+		}
 	}
 }

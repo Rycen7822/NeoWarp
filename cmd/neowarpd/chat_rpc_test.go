@@ -3147,3 +3147,188 @@ func TestChatSwarmToolObservedAndProviderBindNoOrphanWatchers(t *testing.T) {
 	}
 	t.Fatal("expected watcher started via onProviderSessionBound to stop on client disconnect")
 }
+
+func TestChatSwarmUnsubscribeClearAndHandoffCleanup(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	dataDir := t.TempDir()
+	geminiDir := filepath.Join(t.TempDir(), "gemini-home")
+	seedSwarm := func(provSID, title string) {
+		swarmDir := filepath.Join(geminiDir, "antigravity-cli", "brain", provSID, ".system_generated", "swarm")
+		if err := os.MkdirAll(swarmDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.WriteFile(filepath.Join(swarmDir, "swarm.json"),
+			[]byte(`{"version":1,"backend":"local","swarm_id":"`+provSID+`","created_at":"2026-12-25T10:00:00Z"}`), 0o600)
+		_ = os.WriteFile(filepath.Join(swarmDir, "members.json"),
+			[]byte(`{"title":"`+title+`","members":{"coordinator":{"conversation_id":"`+provSID+`","role":"coordinator","phase":"RUNNING"}}}`),
+			0o600)
+		_ = os.WriteFile(filepath.Join(swarmDir, "board.jsonl"),
+			[]byte(`{"seq":1,"agent":"coordinator","text":"ready","time":"2026-12-25 18:00:01","kind":"message"}`+"\n"), 0o600)
+	}
+	seedSwarm("agy-unsub-swarm", "Unsub Swarm")
+	seedSwarm("agy-clear-swarm", "Clear Swarm")
+	seedSwarm("agy-handoff-swarm", "Handoff Swarm")
+
+	d, err := newDaemonWithOptions(
+		ctx,
+		Config{Stdio: true, DataDir: dataDir, IdleTimeout: 0},
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+		cancel,
+		daemonOptions{EnableLiveAdapters: false},
+	)
+	if err != nil {
+		t.Fatalf("newDaemonWithOptions: %v", err)
+	}
+	defer d.Close()
+
+	cli1 := attachTestIPCClient(t, ctx, d, nil)
+	cli2 := attachTestIPCClient(t, ctx, d, nil)
+
+	createSess := func(id, provSID string) string {
+		var created struct {
+			Session chatjournal.Session `json:"session"`
+		}
+		if err := cli1.Call(ctx, rpcv1.MethodChatSessionCreate, map[string]any{
+			"id":                  id,
+			"workspace_dir":       dataDir,
+			"provider_kind":       "antigravity",
+			"provider_session_id": provSID,
+			"account_home":        geminiDir,
+		}, &created); err != nil {
+			t.Fatalf("chat.session.create(%s): %v", id, err)
+		}
+		return created.Session.ID
+	}
+
+	unsubSID := createSess("chat-swarm-unsub", "agy-unsub-swarm")
+	if err := cli1.Call(ctx, rpcv1.MethodChatSubscribe, map[string]any{"session_id": unsubSID}, nil); err != nil {
+		t.Fatalf("cli1 chat.subscribe: %v", err)
+	}
+	if err := cli2.Call(ctx, rpcv1.MethodChatSubscribe, map[string]any{"session_id": unsubSID}, nil); err != nil {
+		t.Fatalf("cli2 chat.subscribe: %v", err)
+	}
+	d.onSwarmToolObserved(unsubSID)
+	d.swarmMu.Lock()
+	entry := d.swarmWatchers[unsubSID]
+	connsBefore := 0
+	if entry != nil {
+		connsBefore = len(entry.conns)
+	}
+	d.swarmMu.Unlock()
+	if connsBefore != 2 {
+		t.Fatalf("expected 2 promoted conns, got %d", connsBefore)
+	}
+	if err := cli1.Call(ctx, rpcv1.MethodChatUnsubscribe, map[string]any{"session_id": unsubSID}, nil); err != nil {
+		t.Fatalf("cli1 chat.unsubscribe: %v", err)
+	}
+	d.swarmMu.Lock()
+	entryAfter1 := d.swarmWatchers[unsubSID]
+	connsAfter1 := 0
+	if entryAfter1 != nil {
+		connsAfter1 = len(entryAfter1.conns)
+	}
+	d.swarmMu.Unlock()
+	if connsAfter1 != 1 {
+		t.Fatalf("expected 1 remaining conn after cli1 unsubscribe, got %d", connsAfter1)
+	}
+	if err := cli2.Call(ctx, rpcv1.MethodChatUnsubscribe, map[string]any{"session_id": unsubSID}, nil); err != nil {
+		t.Fatalf("cli2 chat.unsubscribe: %v", err)
+	}
+	d.swarmMu.Lock()
+	unsubWatchers := len(d.swarmWatchers)
+	unsubPending := len(d.pendingSwarmConns)
+	unsubConnWatches := len(d.connSwarmWatches)
+	d.swarmMu.Unlock()
+	if unsubWatchers != 0 || unsubPending != 0 || unsubConnWatches != 0 {
+		t.Fatalf("promoted swarm watcher leaked after chat.unsubscribe: watchers=%d pending=%d connWatches=%d",
+			unsubWatchers, unsubPending, unsubConnWatches)
+	}
+
+	pendingSID := createSess("chat-swarm-pending-unsub", "")
+	if err := cli1.Call(ctx, rpcv1.MethodChatSwarmWatch, map[string]any{"session_id": pendingSID}, nil); err != nil {
+		t.Fatalf("chat.swarm.watch(pending): %v", err)
+	}
+	if err := cli1.Call(ctx, rpcv1.MethodChatUnsubscribe, map[string]any{"session_id": pendingSID}, nil); err != nil {
+		t.Fatalf("chat.unsubscribe(pending): %v", err)
+	}
+	d.swarmMu.Lock()
+	pendingLeft := len(d.pendingSwarmConns[pendingSID])
+	connWatchesLeft := len(d.connSwarmWatches)
+	d.swarmMu.Unlock()
+	if pendingLeft != 0 || connWatchesLeft != 0 {
+		t.Fatalf("pending swarm conn leaked after chat.unsubscribe: pending=%d connWatches=%d", pendingLeft, connWatchesLeft)
+	}
+
+	clearSID := createSess("chat-swarm-clear", "agy-clear-swarm")
+	var watchSnap swarm.Snapshot
+	if err := cli1.Call(ctx, rpcv1.MethodChatSwarmWatch, map[string]any{"session_id": clearSID}, &watchSnap); err != nil {
+		t.Fatalf("chat.swarm.watch(clear): %v", err)
+	}
+	if !watchSnap.HasSwarm {
+		t.Fatalf("expected active swarm snapshot before clear, got %+v", watchSnap)
+	}
+	if err := cli1.Call(ctx, rpcv1.MethodChatSessionClear, map[string]any{"session_id": clearSID}, nil); err != nil {
+		t.Fatalf("chat.session.clear: %v", err)
+	}
+	d.swarmMu.Lock()
+	clearWatcher := d.swarmWatchers[clearSID]
+	clearPending := len(d.pendingSwarmConns[clearSID])
+	clearConnWatches := len(d.connSwarmWatches)
+	d.swarmMu.Unlock()
+	if clearWatcher != nil || clearPending != 0 || clearConnWatches != 0 {
+		t.Fatalf("swarm watcher not stopped on chat.session.clear: watcher=%v pending=%d connWatches=%d",
+			clearWatcher != nil, clearPending, clearConnWatches)
+	}
+	var afterClearSnap swarm.Snapshot
+	if err := cli1.Call(ctx, rpcv1.MethodChatSwarmGet, map[string]any{"session_id": clearSID}, &afterClearSnap); err != nil {
+		t.Fatalf("chat.swarm.get(after clear): %v", err)
+	}
+	if afterClearSnap.HasSwarm {
+		t.Fatalf("expected HasSwarm=false after clear, got %+v", afterClearSnap)
+	}
+
+	handoffSID := createSess("chat-swarm-handoff", "agy-handoff-swarm")
+	var handoffWatchSnap swarm.Snapshot
+	if err := cli1.Call(ctx, rpcv1.MethodChatSwarmWatch, map[string]any{"session_id": handoffSID}, &handoffWatchSnap); err != nil {
+		t.Fatalf("chat.swarm.watch(handoff): %v", err)
+	}
+	if !handoffWatchSnap.HasSwarm {
+		t.Fatalf("expected active swarm snapshot before handoff, got %+v", handoffWatchSnap)
+	}
+	if err := cli1.Call(ctx, rpcv1.MethodChatSessionHandoff, map[string]any{
+		"session_id":   handoffSID,
+		"target_agent": "antigravity",
+		"target_model": "gemini-3-pro",
+	}, nil); err != nil {
+		t.Fatalf("chat.session.handoff(same agent): %v", err)
+	}
+	d.swarmMu.Lock()
+	sameAgentWatcher := d.swarmWatchers[handoffSID]
+	d.swarmMu.Unlock()
+	if sameAgentWatcher == nil {
+		t.Fatal("same-provider antigravity handoff must keep active swarm watcher")
+	}
+	if err := cli1.Call(ctx, rpcv1.MethodChatSessionHandoff, map[string]any{
+		"session_id":   handoffSID,
+		"target_agent": "claude",
+	}, nil); err != nil {
+		t.Fatalf("chat.session.handoff(claude): %v", err)
+	}
+	d.swarmMu.Lock()
+	handoffWatcher := d.swarmWatchers[handoffSID]
+	handoffPending := len(d.pendingSwarmConns[handoffSID])
+	handoffConnWatches := len(d.connSwarmWatches)
+	d.swarmMu.Unlock()
+	if handoffWatcher != nil || handoffPending != 0 || handoffConnWatches != 0 {
+		t.Fatalf("swarm watcher not stopped on handoff away from antigravity: watcher=%v pending=%d connWatches=%d",
+			handoffWatcher != nil, handoffPending, handoffConnWatches)
+	}
+	var afterHandoffSnap swarm.Snapshot
+	if err := cli1.Call(ctx, rpcv1.MethodChatSwarmGet, map[string]any{"session_id": handoffSID}, &afterHandoffSnap); err != nil {
+		t.Fatalf("chat.swarm.get(after handoff): %v", err)
+	}
+	if afterHandoffSnap.HasSwarm {
+		t.Fatalf("expected HasSwarm=false after handoff to claude, got %+v", afterHandoffSnap)
+	}
+}

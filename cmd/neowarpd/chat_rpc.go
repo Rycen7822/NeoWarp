@@ -140,7 +140,7 @@ func (d *Daemon) registerChatMethods() {
 	d.server.Register(rpcv1.MethodChatSessionStop, d.handleChatSessionStop)
 	d.server.Register(rpcv1.MethodChatSessionRewind, rpcHandler(withChat, (*chat.Service).RewindSession))
 	d.server.Register(rpcv1.MethodChatSessionFork, rpcHandler(withChat, (*chat.Service).ForkSession))
-	d.server.Register(rpcv1.MethodChatSessionHandoff, rpcHandler(withChat, (*chat.Service).HandoffSession))
+	d.server.Register(rpcv1.MethodChatSessionHandoff, d.handleChatSessionHandoff)
 	d.server.Register(rpcv1.MethodChatSessionClear, d.handleChatSessionClear)
 	d.server.Register(rpcv1.MethodChatSessionCompact, rpcHandler(withChat, (*chat.Service).CompactSession))
 	d.server.Register(rpcv1.MethodChatHistoryPage, rpcHandler(withChat, (*chat.Service).HistoryPage))
@@ -244,13 +244,35 @@ func (d *Daemon) handleChatSessionStop(ctx context.Context, raw json.RawMessage)
 	})
 }
 
+func (d *Daemon) handleChatSessionHandoff(ctx context.Context, raw json.RawMessage) (any, error) {
+	params, err := decodeParams[chat.HandoffRequest](raw)
+	if err != nil {
+		return nil, err
+	}
+	return d.withChatService(ctx, func(svc *chat.Service) (any, error) {
+		res, err := svc.HandoffSession(ctx, params)
+		if err != nil {
+			return nil, err
+		}
+		if chat.CanonicalProvider(res.TargetAgent) != "antigravity" {
+			d.stopSwarmWatcher(res.SessionID)
+		}
+		return res, nil
+	})
+}
+
 func (d *Daemon) handleChatSessionClear(ctx context.Context, raw json.RawMessage) (any, error) {
 	sessionID, err := decodeSessionID(raw)
 	if err != nil {
 		return nil, err
 	}
 	return d.withChatService(ctx, func(svc *chat.Service) (any, error) {
-		return svc.ClearSession(ctx, sessionID)
+		res, err := svc.ClearSession(ctx, sessionID)
+		if err != nil {
+			return nil, err
+		}
+		d.stopSwarmWatcher(res.SessionID)
+		return res, nil
 	})
 }
 
@@ -451,6 +473,7 @@ func (d *Daemon) handleChatUnsubscribe(ctx context.Context, raw json.RawMessage)
 	if svc != nil {
 		svc.UnsubscribeWire(sessionID, subTopic)
 	}
+	d.detachSwarmWatchForConn(sessionID, conn)
 	return map[string]any{"ok": true, "session_id": sessionID, "topic": topic}, nil
 }
 

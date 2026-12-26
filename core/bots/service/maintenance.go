@@ -371,6 +371,9 @@ func (s *Service) ApproveSkillProposal(ctx context.Context, proposalID string) (
 	if err != nil {
 		return SkillProposalApproveResult{}, err
 	}
+	if _, err := s.manager.SyncSkills(ctx, bot.ID, ""); err != nil {
+		return SkillProposalApproveResult{}, err
+	}
 	res := SkillProposalApproveResult{Proposal: updated}
 	if updated.Operation != maintenance.SkillOpRemove {
 		res.SkillPath = filepath.Join(bot.Folder, "skills", updated.SkillName, "SKILL.md")

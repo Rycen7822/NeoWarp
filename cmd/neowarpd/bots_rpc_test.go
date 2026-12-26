@@ -3532,3 +3532,95 @@ func TestBotUpdatePartialCLIHomeOverridesAndAGUICredentials(t *testing.T) {
 		t.Fatalf("changing AG-UI endpoint without new token must delete previous token: %+v", switchedEP)
 	}
 }
+
+func TestApproveSkillProposalSyncsManagedSkillDirs(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	dataDir := t.TempDir()
+	d, err := newDaemonWithOptions(
+		ctx,
+		Config{Stdio: true, DataDir: dataDir, IdleTimeout: 0},
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+		cancel,
+		daemonOptions{EnableLiveAdapters: false},
+	)
+	if err != nil {
+		t.Fatalf("newDaemonWithOptions: %v", err)
+	}
+	defer d.Close()
+
+	cli := attachTestIPCClient(t, ctx, d, nil)
+	var bot bots.Bot
+	if err := cli.Call(ctx, rpcv1.MethodBotCreate, map[string]any{
+		"slug":  "agy-skill-sync",
+		"name":  "Agy Skill Sync",
+		"agent": "antigravity",
+	}, &bot); err != nil {
+		t.Fatalf("bot.create: %v", err)
+	}
+
+	skillName := "sync-verify"
+	managedPaths := []string{
+		filepath.Join(bot.Folder, "skills", skillName, "SKILL.md"),
+		filepath.Join(bot.Folder, ".claude", "skills", skillName, "SKILL.md"),
+		filepath.Join(bot.Folder, ".agents", "skills", skillName, "SKILL.md"),
+	}
+
+	addProp, err := d.botsSvc.Proposals().DraftProposal(ctx, maintenance.DraftSkillProposalRequest{
+		BotID:     bot.ID,
+		SkillName: skillName,
+		Operation: maintenance.SkillOpAdd,
+		Summary:   "Initial sync skill",
+		ContentMD: "# Sync Verify\n\nInitial version.\n",
+	})
+	if err != nil {
+		t.Fatalf("DraftProposal(add): %v", err)
+	}
+	if err := cli.Call(ctx, rpcv1.MethodBotSkillProposalApprove, map[string]any{"proposal_id": addProp.ID}, nil); err != nil {
+		t.Fatalf("bot.skill.proposal.approve(add): %v", err)
+	}
+	for _, p := range managedPaths {
+		raw, rerr := os.ReadFile(p)
+		if rerr != nil || !bytes.Contains(raw, []byte("Initial version.")) {
+			t.Fatalf("after add expected synced skill at %s, err=%v raw=%q", p, rerr, string(raw))
+		}
+	}
+
+	updProp, err := d.botsSvc.Proposals().DraftProposal(ctx, maintenance.DraftSkillProposalRequest{
+		BotID:     bot.ID,
+		SkillName: skillName,
+		Operation: maintenance.SkillOpUpdate,
+		Summary:   "Updated sync skill",
+		ContentMD: "# Sync Verify\n\nUpdated version.\n",
+	})
+	if err != nil {
+		t.Fatalf("DraftProposal(update): %v", err)
+	}
+	if err := cli.Call(ctx, rpcv1.MethodBotSkillProposalApprove, map[string]any{"proposal_id": updProp.ID}, nil); err != nil {
+		t.Fatalf("bot.skill.proposal.approve(update): %v", err)
+	}
+	for _, p := range managedPaths {
+		raw, rerr := os.ReadFile(p)
+		if rerr != nil || !bytes.Contains(raw, []byte("Updated version.")) {
+			t.Fatalf("after update expected synced skill at %s, err=%v raw=%q", p, rerr, string(raw))
+		}
+	}
+
+	remProp, err := d.botsSvc.Proposals().DraftProposal(ctx, maintenance.DraftSkillProposalRequest{
+		BotID:     bot.ID,
+		SkillName: skillName,
+		Operation: maintenance.SkillOpRemove,
+		Summary:   "Remove sync skill",
+	})
+	if err != nil {
+		t.Fatalf("DraftProposal(remove): %v", err)
+	}
+	if err := cli.Call(ctx, rpcv1.MethodBotSkillProposalApprove, map[string]any{"proposal_id": remProp.ID}, nil); err != nil {
+		t.Fatalf("bot.skill.proposal.approve(remove): %v", err)
+	}
+	for _, p := range managedPaths {
+		if _, serr := os.Stat(p); !errors.Is(serr, os.ErrNotExist) {
+			t.Fatalf("after remove expected skill pruned from %s, stat err=%v", p, serr)
+		}
+	}
+}

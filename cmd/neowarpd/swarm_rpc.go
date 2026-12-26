@@ -437,12 +437,7 @@ func (d *Daemon) handleChatSwarmWatch(ctx context.Context, raw json.RawMessage) 
 	return swarm.Snapshot{HasSwarm: false}, nil
 }
 
-func (d *Daemon) handleChatSwarmUnwatch(ctx context.Context, raw json.RawMessage) (any, error) {
-	sessionID, err := decodeSessionID(raw)
-	if err != nil {
-		return nil, err
-	}
-	conn, _ := ipc.ConnFromContext(ctx)
+func (d *Daemon) detachSwarmWatchForConn(sessionID string, conn *ipc.Conn) {
 	var toStop *swarmWatchEntry
 
 	d.swarmMu.Lock()
@@ -462,6 +457,15 @@ func (d *Daemon) handleChatSwarmUnwatch(ctx context.Context, raw json.RawMessage
 	d.swarmMu.Unlock()
 
 	toStop.stop()
+}
+
+func (d *Daemon) handleChatSwarmUnwatch(ctx context.Context, raw json.RawMessage) (any, error) {
+	sessionID, err := decodeSessionID(raw)
+	if err != nil {
+		return nil, err
+	}
+	conn, _ := ipc.ConnFromContext(ctx)
+	d.detachSwarmWatchForConn(sessionID, conn)
 	return map[string]any{"ok": true, "session_id": sessionID}, nil
 }
 
