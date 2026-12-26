@@ -1,6 +1,8 @@
 package swarm
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 
 	swarmcore "github.com/Rycen7822/NeoWarp/core/chat/swarm"
@@ -223,6 +225,248 @@ func TestSwarmPanelRendersTabsAndOpensWorkerDetail(t *testing.T) {
 	if len(svg) < 60 || svg[:4] != "<svg" {
 		t.Fatalf("unexpected exported SVG: %.60s", svg)
 	}
+	if got := tt.Untracked(); len(got) > 0 {
+		t.Errorf("untracked reactive reads: %v", got)
+	}
+	if got := tt.OwnedWrites(); len(got) > 0 {
+		t.Errorf("owned reactive writes: %v", got)
+	}
+}
+
+func TestOpenWorkerClearsOnSwitchAndPreservesSameWorker(t *testing.T) {
+	st := NewPanelState("sess-worker-switch")
+	st.ApplySnapshot(sampleSwarmSnapshot())
+
+	pageA := swarmcore.WorkerTranscriptPage{
+		WorkerID:   "c-1",
+		WorkerName: "w3-web",
+		Model:      "gemini-4-neon-high",
+		Items: []swarmcore.WorkerStepItem{
+			{StepIndex: 1, Kind: "message", Text: "Worker A output marker"},
+		},
+	}
+
+	tt := ui.NewTester(func() {
+		RenderPanel(PanelProps{
+			Tokens: kit.ResolveTokensOrDefault(kit.Tokens{}),
+			State:  st,
+		})
+	}, 420, 640)
+
+	st.OpenWorker("w3-web")
+	st.WorkerTranscript.Set(pageA)
+	st.WorkerError.Set("temporary warning")
+	tt.Frame()
+
+	st.OpenWorker("w3-web")
+	if got := st.WorkerTranscript.Peek(); len(got.Items) != 1 || got.WorkerName != "w3-web" {
+		t.Fatalf("expected reopening same active worker to preserve transcript, got %+v", got)
+	}
+	if got := st.WorkerError.Peek(); got != "temporary warning" {
+		t.Fatalf("expected reopening same active worker to preserve error, got %q", got)
+	}
+
+	st.CloseWorker()
+	st.OpenWorker("w3-web")
+	if got := st.WorkerTranscript.Peek(); len(got.Items) != 1 || got.WorkerName != "w3-web" {
+		t.Fatalf("expected reopening same worker after close to preserve transcript, got %+v", got)
+	}
+	if got := st.WorkerError.Peek(); got != "temporary warning" {
+		t.Fatalf("expected reopening same worker after close to preserve error, got %q", got)
+	}
+
+	st.WorkerError.Set("")
+	tt.Frame()
+	if !tt.HasText("Worker A output marker") {
+		t.Fatalf("expected worker A transcript text rendered")
+	}
+
+	st.OpenWorker("merge-shepherd")
+	if got := st.WorkerTranscript.Peek(); len(got.Items) != 0 || got.WorkerName != "" {
+		t.Fatalf("expected switching worker to clear WorkerTranscript, got %+v", got)
+	}
+	if got := st.WorkerError.Peek(); got != "" {
+		t.Fatalf("expected switching worker to clear WorkerError, got %q", got)
+	}
+	st.WorkerError.Set("transcript load failed")
+	tt.Frame()
+	if tt.HasText("Worker A output marker") {
+		t.Fatalf("stale transcript from previous worker must not remain visible after switch/error")
+	}
+	if !tt.HasText("transcript load failed") {
+		t.Fatalf("expected WorkerError text rendered after load failure")
+	}
+
+	st.CloseWorker()
+	st.OpenWorker("old-a")
+	if got := st.WorkerError.Peek(); got != "" {
+		t.Fatalf("expected switching worker after close to clear WorkerError, got %q", got)
+	}
+
+	if got := tt.Untracked(); len(got) > 0 {
+		t.Errorf("untracked reactive reads: %v", got)
+	}
+	if got := tt.OwnedWrites(); len(got) > 0 {
+		t.Errorf("owned reactive writes: %v", got)
+	}
+}
+
+func TestBoardAutoFollowPausesOnScrollUpAndShowMoreDoesNotYank(t *testing.T) {
+	st := NewPanelState("sess-board-scroll")
+	snap := sampleSwarmSnapshot()
+	snap.Posts = nil
+	longBody := strings.Repeat("Detailed board update line for testing scroll stability. ", 12) + "EXPANDED_TAIL_MARKER"
+	for i := 1; i <= 12; i++ {
+		body := fmt.Sprintf("Board post number %d with enough text to occupy vertical space in the viewport.", i)
+		if i == 2 || i == 11 {
+			body = longBody
+		}
+		snap.Posts = append(snap.Posts, swarmcore.Post{
+			Seq:   i,
+			Agent: "w3-web",
+			Text:  body,
+			Time:  fmt.Sprintf("2026-12-25 18:%02d:00", i),
+		})
+	}
+	snap.TotalPosts = len(snap.Posts)
+	st.ApplySnapshot(snap)
+	st.ActiveTab.Set(TabBoard)
+
+	tt := ui.NewTester(func() {
+		RenderPanel(PanelProps{
+			Tokens: kit.ResolveTokensOrDefault(kit.Tokens{}),
+			State:  st,
+		})
+	}, 420, 360)
+	tt.Frame()
+	tt.Frame()
+
+	maxY := st.BoardScroll.MaxY()
+	if maxY <= 120 {
+		t.Fatalf("expected scrollable board overflow, got maxY=%.1f", maxY)
+	}
+	if y := st.BoardScroll.Y(); y < maxY-1 {
+		t.Fatalf("expected initial BoardFollow to scroll to bottom: y=%.1f maxY=%.1f", y, maxY)
+	}
+	if !st.BoardFollow.Peek() {
+		t.Fatal("expected BoardFollow initially true")
+	}
+
+	tt.Scroll(ui.Point{X: 200, Y: 220}, 0, -140)
+	tt.Frame()
+	if st.BoardFollow.Peek() {
+		t.Fatalf("expected scrolling up to pause BoardFollow (y=%.1f maxY=%.1f)", st.BoardScroll.Y(), st.BoardScroll.MaxY())
+	}
+	scrolledUpY := st.BoardScroll.Y()
+
+	snap.Revision++
+	snap.Posts = append(snap.Posts, swarmcore.Post{
+		Seq:   13,
+		Agent: "coordinator",
+		Text:  "New live post while scrolled up",
+		Time:  "2026-12-25 18:13:00",
+	})
+	snap.TotalPosts = len(snap.Posts)
+	st.ApplySnapshot(snap)
+	tt.Frame()
+	tt.Frame()
+	if gotY := st.BoardScroll.Y(); gotY > scrolledUpY+1 || gotY < scrolledUpY-1 {
+		t.Fatalf("new post yanked scrolled-up board: got y=%.1f, want ~%.1f", gotY, scrolledUpY)
+	}
+	if st.BoardFollow.Peek() {
+		t.Fatal("expected BoardFollow to remain paused while scrolled up")
+	}
+
+	tt.Scroll(ui.Point{X: 200, Y: 220}, 0, 2000)
+	tt.Frame()
+	if !st.BoardFollow.Peek() {
+		t.Fatalf("expected scrolling back to bottom to resume BoardFollow (y=%.1f maxY=%.1f)", st.BoardScroll.Y(), st.BoardScroll.MaxY())
+	}
+
+	yBeforeExpand := st.BoardScroll.Y()
+	if err := tt.Click("Toggle post #11"); err != nil {
+		t.Fatalf("click Toggle post #11: %v", err)
+	}
+	tt.Frame()
+	if !st.ExpandedPosts.Peek()[11] {
+		t.Fatal("expected post #11 expanded after clicking Show more")
+	}
+	if !tt.HasText("EXPANDED_TAIL_MARKER") {
+		t.Fatal("expected expanded post tail text to render")
+	}
+	if gotY := st.BoardScroll.Y(); gotY > yBeforeExpand+1 || gotY < yBeforeExpand-1 {
+		t.Fatalf("expanding Show more yanked scroll: got y=%.1f, want ~%.1f (maxY=%.1f)", gotY, yBeforeExpand, st.BoardScroll.MaxY())
+	}
+
+	if got := tt.Untracked(); len(got) > 0 {
+		t.Errorf("untracked reactive reads: %v", got)
+	}
+	if got := tt.OwnedWrites(); len(got) > 0 {
+		t.Errorf("owned reactive writes: %v", got)
+	}
+}
+
+func TestBoardBriefsOnlyCheckboxUpdatesImmediatelyInPopover(t *testing.T) {
+	st := NewPanelState("sess-board-briefs")
+	st.ApplySnapshot(sampleSwarmSnapshot())
+	st.ActiveTab.Set(TabBoard)
+
+	tt := ui.NewTester(func() {
+		RenderPanel(PanelProps{
+			Tokens: kit.ResolveTokensOrDefault(kit.Tokens{}),
+			State:  st,
+		})
+	}, 420, 640)
+	tt.Frame()
+
+	if err := tt.Click("Filter board"); err != nil {
+		t.Fatalf("open filter popover: %v", err)
+	}
+	tt.Frame()
+	if !st.BoardFilterOpen.Peek() {
+		t.Fatal("expected filter popover open")
+	}
+	if tt.Checked("Briefs only") {
+		t.Fatal("expected Briefs only initially unchecked")
+	}
+	if _, ok := tt.Find("Briefs only checkmark"); ok {
+		t.Fatal("expected Briefs only checkmark hidden initially")
+	}
+
+	if err := tt.Click("Briefs only"); err != nil {
+		t.Fatalf("toggle Briefs only on: %v", err)
+	}
+	tt.Frame()
+	if !st.BoardFilterOpen.Peek() {
+		t.Fatal("expected filter popover to stay open after toggling Briefs only")
+	}
+	if !st.BoardBriefOnly.Peek() {
+		t.Fatal("expected BoardBriefOnly true after click")
+	}
+	if !tt.Checked("Briefs only") {
+		t.Fatal("expected Briefs only checked immediately without reopening popover")
+	}
+	if _, ok := tt.Find("Briefs only checkmark"); !ok {
+		t.Fatal("expected Briefs only checkmark visible immediately without reopening popover")
+	}
+	if tt.HasText("ship it") {
+		t.Fatal("expected non-brief post hidden when Briefs only is enabled")
+	}
+
+	if err := tt.Click("Briefs only"); err != nil {
+		t.Fatalf("toggle Briefs only off: %v", err)
+	}
+	tt.Frame()
+	if st.BoardBriefOnly.Peek() {
+		t.Fatal("expected BoardBriefOnly false after second click")
+	}
+	if tt.Checked("Briefs only") {
+		t.Fatal("expected Briefs only unchecked immediately")
+	}
+	if _, ok := tt.Find("Briefs only checkmark"); ok {
+		t.Fatal("expected Briefs only checkmark hidden immediately after toggling off")
+	}
+
 	if got := tt.Untracked(); len(got) > 0 {
 		t.Errorf("untracked reactive reads: %v", got)
 	}

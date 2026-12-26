@@ -41,6 +41,8 @@ type PanelState struct {
 	SelectedWorker   *ui.Signal[string]
 	WorkerTranscript *ui.Signal[swarmcore.WorkerTranscriptPage]
 	WorkerLoading    *ui.Signal[bool]
+	WorkerError      *ui.Signal[string]
+	lastWorker       string
 
 	BoardQuery       *ui.Signal[string]
 	BoardFilterActor *ui.Signal[string]
@@ -77,8 +79,9 @@ func NewPanelState(sessionID string) *PanelState {
 		Snapshot:          ui.NewSignalFunc(swarmcore.Snapshot{}, sameSnapshotSummaryAndRev),
 		ActiveTab:         ui.NewSignal(TabOverview),
 		SelectedWorker:    ui.NewSignal(""),
-		WorkerTranscript:  ui.NewSignalFunc(swarmcore.WorkerTranscriptPage{}, nil),
+		WorkerTranscript:  ui.NewSignalFunc(swarmcore.WorkerTranscriptPage{}, sameWorkerTranscriptPage),
 		WorkerLoading:     ui.NewSignal(false),
+		WorkerError:       ui.NewSignal(""),
 		BoardQuery:        ui.NewSignal(""),
 		BoardFilterActor:  ui.NewSignal(""),
 		BoardBriefOnly:    ui.NewSignal(false),
@@ -145,6 +148,71 @@ func (st *PanelState) ApplySnapshot(snap swarmcore.Snapshot) {
 	}
 }
 
+func sameWorkerStepItem(a, b swarmcore.WorkerStepItem) bool {
+	if a.StepIndex != b.StepIndex ||
+		a.Kind != b.Kind ||
+		a.Role != b.Role ||
+		a.TimestampMs != b.TimestampMs ||
+		a.Model != b.Model ||
+		a.Thinking != b.Thinking ||
+		a.Text != b.Text ||
+		a.ToolName != b.ToolName ||
+		a.ToolInput != b.ToolInput ||
+		a.ToolOutput != b.ToolOutput ||
+		a.IsError != b.IsError ||
+		a.Status != b.Status {
+		return false
+	}
+	if (a.ExitCode == nil) != (b.ExitCode == nil) {
+		return false
+	}
+	if a.ExitCode != nil && *a.ExitCode != *b.ExitCode {
+		return false
+	}
+	return true
+}
+
+func sameWorkerTranscriptPage(a, b swarmcore.WorkerTranscriptPage) bool {
+	return a.WorkerID == b.WorkerID &&
+		a.WorkerName == b.WorkerName &&
+		a.Model == b.Model &&
+		a.Status == b.Status &&
+		a.WorkspaceMode == b.WorkspaceMode &&
+		a.WorkspacePath == b.WorkspacePath &&
+		a.TotalSteps == b.TotalSteps &&
+		a.LastStepIndex == b.LastStepIndex &&
+		a.HasMore == b.HasMore &&
+		a.Usage == b.Usage &&
+		slices.EqualFunc(a.Items, b.Items, sameWorkerStepItem)
+}
+
+func matchesWorkerPage(page swarmcore.WorkerTranscriptPage, memberName string) bool {
+	clean := strings.TrimSpace(memberName)
+	if clean == "" {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(page.WorkerName), clean) ||
+		(page.WorkerID != "" && strings.EqualFold(strings.TrimSpace(page.WorkerID), clean))
+}
+
+func (st *PanelState) MatchesWorkerTranscript(memberName string) bool {
+	if st == nil || st.WorkerTranscript == nil {
+		return false
+	}
+	return matchesWorkerPage(st.WorkerTranscript.Peek(), memberName)
+}
+
+func (st *PanelState) HasTranscriptFor(memberName string) bool {
+	if st == nil || st.WorkerTranscript == nil {
+		return false
+	}
+	page := st.WorkerTranscript.Peek()
+	if !matchesWorkerPage(page, memberName) {
+		return false
+	}
+	return len(page.Items) > 0 || strings.TrimSpace(page.WorkerID) != ""
+}
+
 func (st *PanelState) OpenWorker(memberName string) {
 	if st == nil {
 		return
@@ -153,6 +221,26 @@ func (st *PanelState) OpenWorker(memberName string) {
 	if clean == "" {
 		return
 	}
+	prev := ""
+	if st.SelectedWorker != nil {
+		prev = strings.TrimSpace(st.SelectedWorker.Peek())
+	}
+	sameWorker := strings.EqualFold(prev, clean)
+	if !sameWorker && prev == "" {
+		sameWorker = strings.EqualFold(st.lastWorker, clean) || st.MatchesWorkerTranscript(clean)
+	}
+	if !sameWorker {
+		if st.WorkerTranscript != nil {
+			st.WorkerTranscript.Set(swarmcore.WorkerTranscriptPage{})
+		}
+		if st.WorkerError != nil {
+			st.WorkerError.Set("")
+		}
+		if st.WorkerScroll != nil {
+			st.WorkerScroll.ScrollTo(0, 0)
+		}
+	}
+	st.lastWorker = clean
 	st.SelectedWorker.Set(clean)
 }
 

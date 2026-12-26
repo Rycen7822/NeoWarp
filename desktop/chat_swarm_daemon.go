@@ -2,13 +2,16 @@ package desktop
 
 import (
 	"context"
+	"errors"
 	"os"
 	"strings"
 	"time"
 
 	swarmcore "github.com/Rycen7822/NeoWarp/core/chat/swarm"
+	wspath "github.com/Rycen7822/NeoWarp/core/workspace/path"
 	chatui "github.com/Rycen7822/NeoWarp/desktop/chat"
 	swarmui "github.com/Rycen7822/NeoWarp/desktop/chat/swarm"
+	"github.com/Rycen7822/NeoWarp/platform/ipc"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 	"github.com/egoist/mygo/ui"
 )
@@ -147,7 +150,7 @@ func (sh *Shell) handleSwarmEvent(sessionID string, snap swarmcore.Snapshot) {
 		sh.bumpSwarmHint()
 		sh.maybeAutoOpenSwarmSidebarOnUI(sid, snap)
 		if worker := strings.TrimSpace(st.SelectedWorker.Peek()); worker != "" {
-			sh.fetchSwarmWorkerTranscriptAsync(sid, worker)
+			sh.fetchSwarmWorkerTranscript(sid, worker, false)
 		}
 	})
 }
@@ -202,6 +205,15 @@ func (sh *Shell) ensureSwarmWatchAsync(sessionID string) {
 			sh.swarmMu.Unlock()
 			return
 		}
+		sh.swarmMu.Lock()
+		stillWatched := sh.swarmWatched[sid]
+		sh.swarmMu.Unlock()
+		if !stillWatched {
+			uctx, ucancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer ucancel()
+			_ = client.Call(uctx, rpcv1.MethodChatSwarmUnwatch, map[string]any{"session_id": sid}, nil)
+			return
+		}
 		if snap.HasSwarm && st != nil {
 			sh.postUI(func() {
 				st.ApplySnapshot(snap)
@@ -212,7 +224,32 @@ func (sh *Shell) ensureSwarmWatchAsync(sessionID string) {
 	}()
 }
 
-func (sh *Shell) beginSwarmWorkerLoad(key, worker string, st *swarmui.PanelState) uint64 {
+func (sh *Shell) releaseChatSwarm(sessionID string) {
+	sid := strings.TrimSpace(sessionID)
+	if sh == nil || sid == "" {
+		return
+	}
+	sh.swarmMu.Lock()
+	wasWatched := sh.swarmWatched[sid]
+	delete(sh.swarmStates, sid)
+	delete(sh.swarmWatched, sid)
+	delete(sh.swarmWorkerGen, sid)
+	delete(sh.swarmAutoOpened, sid)
+	sh.swarmMu.Unlock()
+
+	if !wasWatched || sh.wb == nil || sh.wb.ade == nil {
+		return
+	}
+	if client := sh.wb.ade.DaemonClient(); client != nil && !client.Closed() {
+		go func(id string, cli *ipc.Client) {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			_ = cli.Call(ctx, rpcv1.MethodChatSwarmUnwatch, map[string]any{"session_id": id}, nil)
+		}(sid, client)
+	}
+}
+
+func (sh *Shell) beginSwarmWorkerLoad(key, worker string, st *swarmui.PanelState, showLoading bool) uint64 {
 	sh.swarmMu.Lock()
 	if sh.swarmWorkerGen == nil {
 		sh.swarmWorkerGen = make(map[string]uint64)
@@ -221,8 +258,22 @@ func (sh *Shell) beginSwarmWorkerLoad(key, worker string, st *swarmui.PanelState
 	gen := sh.swarmWorkerGen[key]
 	sh.swarmMu.Unlock()
 	sh.postUI(func() {
-		if strings.EqualFold(st.SelectedWorker.Peek(), worker) {
-			st.WorkerLoading.Set(true)
+		if !strings.EqualFold(strings.TrimSpace(st.SelectedWorker.Peek()), worker) {
+			return
+		}
+		if !st.MatchesWorkerTranscript(worker) {
+			st.WorkerTranscript.Set(swarmcore.WorkerTranscriptPage{})
+			if st.WorkerError != nil {
+				st.WorkerError.Set("")
+			}
+		}
+		if showLoading {
+			if st.WorkerError != nil {
+				st.WorkerError.Set("")
+			}
+			if !st.HasTranscriptFor(worker) {
+				st.WorkerLoading.Set(true)
+			}
 		}
 	})
 	return gen
@@ -234,6 +285,7 @@ func (sh *Shell) finishSwarmWorkerLoad(
 	st *swarmui.PanelState,
 	page swarmcore.WorkerTranscriptPage,
 	err error,
+	showLoading bool,
 ) {
 	sh.swarmMu.Lock()
 	stale := sh.swarmWorkerGen[key] != gen
@@ -242,14 +294,38 @@ func (sh *Shell) finishSwarmWorkerLoad(
 		return
 	}
 	sh.postUI(func() {
+		sh.swarmMu.Lock()
+		stillCurrent := sh.swarmWorkerGen[key] == gen
+		sh.swarmMu.Unlock()
+		if !stillCurrent || !strings.EqualFold(strings.TrimSpace(st.SelectedWorker.Peek()), worker) {
+			return
+		}
 		st.WorkerLoading.Set(false)
-		if err == nil && strings.EqualFold(st.SelectedWorker.Peek(), worker) {
+		if err == nil {
+			if st.WorkerError != nil {
+				st.WorkerError.Set("")
+			}
 			st.WorkerTranscript.Set(page)
+			return
+		}
+		if !st.HasTranscriptFor(worker) {
+			st.WorkerTranscript.Set(swarmcore.WorkerTranscriptPage{})
+			if st.WorkerError != nil {
+				st.WorkerError.Set(err.Error())
+			}
+			return
+		}
+		if showLoading && st.WorkerError != nil {
+			st.WorkerError.Set(err.Error())
 		}
 	})
 }
 
 func (sh *Shell) fetchSwarmWorkerTranscriptAsync(sessionID, memberName string) {
+	sh.fetchSwarmWorkerTranscript(sessionID, memberName, true)
+}
+
+func (sh *Shell) fetchSwarmWorkerTranscript(sessionID, memberName string, showLoading bool) {
 	sid := strings.TrimSpace(sessionID)
 	worker := strings.TrimSpace(memberName)
 	if sh == nil || sid == "" || worker == "" || sh.wb == nil || sh.wb.ade == nil {
@@ -259,11 +335,11 @@ func (sh *Shell) fetchSwarmWorkerTranscriptAsync(sessionID, memberName string) {
 	if st == nil {
 		return
 	}
-	gen := sh.beginSwarmWorkerLoad(sid, worker, st)
+	gen := sh.beginSwarmWorkerLoad(sid, worker, st, showLoading)
 	go func() {
 		client := sh.wb.ade.DaemonClient()
 		if client == nil {
-			sh.postUI(func() { st.WorkerLoading.Set(false) })
+			sh.finishSwarmWorkerLoad(sid, worker, gen, st, swarmcore.WorkerTranscriptPage{}, errors.New("daemon unavailable"), showLoading)
 			return
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
@@ -275,7 +351,7 @@ func (sh *Shell) fetchSwarmWorkerTranscriptAsync(sessionID, memberName string) {
 			"after_step": -1,
 			"limit":      250,
 		}, &page)
-		sh.finishSwarmWorkerLoad(sid, worker, gen, st, page, err)
+		sh.finishSwarmWorkerLoad(sid, worker, gen, st, page, err, showLoading)
 	}()
 }
 
@@ -334,15 +410,66 @@ func (sh *Shell) activeSwarmContext() (sess *chatui.SessionState, paneID string)
 	return nil, ""
 }
 
+func (sh *Shell) wslDistroChecker() swarmcore.WSLRunningChecker {
+	return termBackWSLCheckerFactory()
+}
+
+func inferWSLHomeFromLinuxPath(linuxPath string) string {
+	p := strings.TrimSpace(linuxPath)
+	if p == "" {
+		return ""
+	}
+	if idx := strings.Index(p, "/.gemini/"); idx > 0 {
+		return strings.TrimRight(p[:idx], "/")
+	}
+	if strings.HasSuffix(p, "/.gemini") && len(p) > len("/.gemini") {
+		return strings.TrimRight(strings.TrimSuffix(p, "/.gemini"), "/")
+	}
+	if strings.HasPrefix(p, "/home/") {
+		parts := strings.Split(strings.TrimPrefix(p, "/"), "/")
+		if len(parts) >= 2 && parts[1] != "" {
+			return "/" + parts[0] + "/" + parts[1]
+		}
+	}
+	if p == "/root" || strings.HasPrefix(p, "/root/") {
+		return "/root"
+	}
+	return ""
+}
+
+func resolvePaneWSLHome(workspaceDir string, liveEnv, specEnv map[string]string) string {
+	for _, envMap := range []map[string]string{liveEnv, specEnv} {
+		if h := strings.TrimRight(strings.TrimSpace(envMap["HOME"]), "/"); strings.HasPrefix(h, "/") && h != "" {
+			return h
+		}
+	}
+	if u, ok := wspath.ParseWSLUNC(workspaceDir); ok {
+		if h := inferWSLHomeFromLinuxPath(u.LinuxPath); h != "" {
+			return h
+		}
+	}
+	return inferWSLHomeFromLinuxPath(workspaceDir)
+}
+
 func (sh *Shell) attachPaneSwarmFromTranscript(paneID, transcriptPath string) {
 	root, sid, ok := swarmcore.ExtractSwarmRefFromTranscriptPath(transcriptPath)
 	if !ok {
 		return
 	}
-	sh.attachPaneSwarmWatcher(paneID, root, sid, swarmcore.ResolveOptions{
+	resolveOpts := swarmcore.ResolveOptions{
 		ProviderSessionID: sid,
 		AppDataDir:        root,
-	})
+	}
+	if u, isWSL := wspath.ParseWSLUNC(root); isWSL && u.Distro != "" {
+		resolveOpts.WSLDistro = u.Distro
+		resolveOpts.WSLChecker = sh.wslDistroChecker()
+		resolveOpts.WSLHome = inferWSLHomeFromLinuxPath(u.LinuxPath)
+	} else if u, isWSL := wspath.ParseWSLUNC(transcriptPath); isWSL && u.Distro != "" {
+		resolveOpts.WSLDistro = u.Distro
+		resolveOpts.WSLChecker = sh.wslDistroChecker()
+		resolveOpts.WSLHome = inferWSLHomeFromLinuxPath(u.LinuxPath)
+	}
+	sh.attachPaneSwarmWatcher(paneID, root, sid, resolveOpts)
 }
 
 func (sh *Shell) attachPaneSwarmWatcher(paneID, appDataRoot, providerSessionID string, resolveOpts swarmcore.ResolveOptions) {
@@ -396,7 +523,7 @@ func (sh *Shell) attachPaneSwarmWatcher(paneID, appDataRoot, providerSessionID s
 				sh.bumpSwarmHint()
 				sh.maybeAutoOpenSwarmSidebarOnUI(key, snap)
 				if worker := strings.TrimSpace(st.SelectedWorker.Peek()); worker != "" {
-					sh.fetchPaneSwarmWorkerTranscriptAsync(pid, worker)
+					sh.fetchPaneSwarmWorkerTranscript(pid, worker, false)
 				}
 			})
 		},
@@ -434,18 +561,16 @@ func (sh *Shell) buildPaneSwarmDiscoverOptions(paneID, cwd string, allowFallback
 		return opts
 	}
 	spec := paneSess.Spec()
+	liveEnv := sh.workspace.PaneLiveEnv(paneID)
+	envMap := parseEnvSlice(spec.Env)
 	if wsl := strings.TrimSpace(spec.WSLDistro); wsl != "" {
 		opts.WSLDistro = wsl
-		opts.WSLChecker = termBackWSLCheckerFactory()
-		if strings.HasPrefix(opts.WorkspaceDir, "/home/") {
-			parts := strings.Split(strings.TrimPrefix(opts.WorkspaceDir, "/"), "/")
-			if len(parts) >= 2 {
-				opts.WSLHome = "/" + parts[0] + "/" + parts[1]
-			}
-		}
+		opts.WSLChecker = sh.wslDistroChecker()
+		opts.WSLHome = resolvePaneWSLHome(opts.WorkspaceDir, liveEnv, envMap)
 	}
-	envMap := parseEnvSlice(spec.Env)
-	if g := strings.TrimSpace(envMap["GEMINI_DIR"]); g != "" {
+	if g := strings.TrimSpace(liveEnv["GEMINI_DIR"]); g != "" {
+		opts.AccountHome = g
+	} else if g := strings.TrimSpace(envMap["GEMINI_DIR"]); g != "" {
 		opts.AccountHome = g
 	}
 	return opts
@@ -563,6 +688,10 @@ func (sh *Shell) ensurePaneSwarmDiscoveryAsync(paneID string) {
 }
 
 func (sh *Shell) fetchPaneSwarmWorkerTranscriptAsync(paneID, memberName string) {
+	sh.fetchPaneSwarmWorkerTranscript(paneID, memberName, true)
+}
+
+func (sh *Shell) fetchPaneSwarmWorkerTranscript(paneID, memberName string, showLoading bool) {
 	pid := strings.TrimSpace(paneID)
 	key := paneSwarmKey(pid)
 	worker := strings.TrimSpace(memberName)
@@ -580,10 +709,20 @@ func (sh *Shell) fetchPaneSwarmWorkerTranscriptAsync(paneID, memberName string) 
 	}
 	sh.swarmMu.Unlock()
 	if appRoot == "" {
+		if showLoading {
+			sh.postUI(func() {
+				if strings.EqualFold(strings.TrimSpace(st.SelectedWorker.Peek()), worker) {
+					st.WorkerLoading.Set(false)
+					if !st.MatchesWorkerTranscript(worker) {
+						st.WorkerTranscript.Set(swarmcore.WorkerTranscriptPage{})
+					}
+				}
+			})
+		}
 		return
 	}
 
-	gen := sh.beginSwarmWorkerLoad(key, worker, st)
+	gen := sh.beginSwarmWorkerLoad(key, worker, st, showLoading)
 	snap := st.Snapshot.Peek()
 	var matched *swarmcore.Member
 	for i := range snap.Members {
@@ -594,7 +733,7 @@ func (sh *Shell) fetchPaneSwarmWorkerTranscriptAsync(paneID, memberName string) 
 		}
 	}
 	if matched == nil || matched.ConversationID == "" {
-		sh.postUI(func() { st.WorkerLoading.Set(false) })
+		sh.finishSwarmWorkerLoad(key, worker, gen, st, swarmcore.WorkerTranscriptPage{WorkerName: worker}, nil, showLoading)
 		return
 	}
 	mCopy := *matched
@@ -608,7 +747,7 @@ func (sh *Shell) fetchPaneSwarmWorkerTranscriptAsync(paneID, memberName string) 
 		if page.Model == "" {
 			page.Model = mCopy.Model
 		}
-		sh.finishSwarmWorkerLoad(key, worker, gen, st, page, err)
+		sh.finishSwarmWorkerLoad(key, worker, gen, st, page, err, showLoading)
 	}()
 }
 
@@ -621,6 +760,7 @@ func (sh *Shell) stopPaneSwarm(paneID string) {
 	entry := sh.paneSwarmWatchers[key]
 	delete(sh.paneSwarmWatchers, key)
 	delete(sh.swarmStates, key)
+	delete(sh.swarmWorkerGen, key)
 	delete(sh.swarmAutoOpened, key)
 	sh.swarmMu.Unlock()
 	entry.stop()

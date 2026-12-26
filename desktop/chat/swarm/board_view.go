@@ -28,6 +28,7 @@ func renderBoardTab(t kit.Tokens, st *PanelState, actions Actions) {
 		s.MinHeight(0),
 	).Children(func() {
 		renderBoardToolbar(t, st, sep)
+		bindBoardAutoScroll(st)
 
 		scroll := ui.Column().TrackScroll(st.BoardScroll).Style(
 			s.Width(s.Fill),
@@ -37,6 +38,8 @@ func renderBoardTab(t kit.Tokens, st *PanelState, actions Actions) {
 			s.Padding(8, 12, 14, 12),
 			s.Gap(12),
 		)
+		lastCount := -1
+		lastSeq := -1
 		scroll.Children(func() {
 			ui.Dynamic(func() {
 				snap := st.Snapshot.Get()
@@ -46,6 +49,8 @@ func renderBoardTab(t kit.Tokens, st *PanelState, actions Actions) {
 				posts := filterBoardPosts(snap.Posts, query, actor, briefOnly)
 
 				if len(posts) == 0 {
+					lastCount = 0
+					lastSeq = 0
 					ui.Box().Style(s.Width(s.Fill), s.Padding(24, 12), s.Align(s.Center)).Children(func() {
 						ui.Text(t.T(i18n.KeyChatSwarmNoPosts)).Style(
 							kit.ApplyUIFont(t.UIFont),
@@ -70,11 +75,39 @@ func renderBoardTab(t kit.Tokens, st *PanelState, actions Actions) {
 					}
 					renderBoardPostRow(t, st, post, memberGroups[post.Agent], mdOpts, actions)
 				}
-				if st.BoardFollow.Peek() {
+				curCount := len(posts)
+				curSeq := posts[curCount-1].Seq
+				changed := lastCount < 0 || curCount != lastCount || curSeq != lastSeq
+				lastCount = curCount
+				lastSeq = curSeq
+				if changed && st.BoardFollow.Peek() {
 					st.BoardScroll.ScrollTo(0, math.MaxFloat32)
 				}
 			})
 		})
+	})
+}
+
+func bindBoardAutoScroll(st *PanelState) {
+	if st == nil || st.BoardScroll == nil || st.BoardFollow == nil {
+		return
+	}
+	scroll := st.BoardScroll
+	prevY := ui.Untrack(scroll.Y)
+	ui.Watch(func() [2]float32 {
+		return [2]float32{scroll.Y(), scroll.MaxY()}
+	}, func(cur, _ [2]float32) {
+		y, maxY := cur[0], cur[1]
+		if maxY > 0 {
+			if y < prevY-1 && maxY-y > 1 {
+				if st.BoardFollow.Peek() {
+					st.BoardFollow.Set(false)
+				}
+			} else if !st.BoardFollow.Peek() && ((y > prevY+1 && maxY-y <= 16) || (y > prevY && maxY-y <= 1)) {
+				st.BoardFollow.Set(true)
+			}
+		}
+		prevY = y
 	})
 }
 
@@ -152,20 +185,19 @@ func renderBoardToolbar(t kit.Tokens, st *PanelState, sep float32) {
 					)
 				})
 			})
-			renderFilterOptionRow(t, t.T(i18n.KeyChatSwarmFilterBriefsOnly), st.BoardBriefOnly.Get(), func() {
+			renderFilterOptionRow(t, t.T(i18n.KeyChatSwarmFilterBriefsOnly), func() bool { return st.BoardBriefOnly.Get() }, func() {
 				st.BoardBriefOnly.Set(!st.BoardBriefOnly.Peek())
 			})
-			renderFilterOptionRow(t, t.T(i18n.KeyChatSwarmFilterAll), st.BoardFilterActor.Get() == "", func() {
+			renderFilterOptionRow(t, t.T(i18n.KeyChatSwarmFilterAll), func() bool { return st.BoardFilterActor.Get() == "" }, func() {
 				st.BoardFilterActor.Set("")
 				st.BoardFilterOpen.Set(false)
 			})
 			ui.Column().Style(s.Width(s.Fill), s.MaxHeight(200), s.Overflow(s.Scroll), s.Gap(2)).Children(func() {
 				ui.Dynamic(func() {
 					snap := st.Snapshot.Get()
-					curActor := st.BoardFilterActor.Get()
 					for _, m := range snap.Members {
 						name := m.Name
-						renderFilterOptionRow(t, "@"+name, strings.EqualFold(curActor, name), func() {
+						renderFilterOptionRow(t, "@"+name, func() bool { return strings.EqualFold(st.BoardFilterActor.Get(), name) }, func() {
 							st.BoardFilterActor.Set(name)
 							st.BoardFilterOpen.Set(false)
 						})
@@ -192,7 +224,13 @@ func renderBoardToolbar(t kit.Tokens, st *PanelState, sep float32) {
 				return s.Of(s.Background(s.Transparent), s.TextColor(kit.Color(p.TextSub)))
 			}),
 		)
-		followBtn.OnClick(func() { st.BoardFollow.Set(!st.BoardFollow.Peek()) })
+		followBtn.OnClick(func() {
+			next := !st.BoardFollow.Peek()
+			st.BoardFollow.Set(next)
+			if next && st.BoardScroll != nil {
+				st.BoardScroll.ScrollTo(0, math.MaxFloat32)
+			}
+		})
 		followBtn.Children(func() {
 			ui.Text(t.T(i18n.KeyChatSwarmFollow)).Style(
 				kit.ApplyUIFont(t.UIFont),
@@ -204,7 +242,7 @@ func renderBoardToolbar(t kit.Tokens, st *PanelState, sep float32) {
 	})
 }
 
-func renderFilterOptionRow(t kit.Tokens, label string, active bool, onClick func()) {
+func renderFilterOptionRow(t kit.Tokens, label string, active func() bool, onClick func()) {
 	p := t.Palette
 	row := ui.Row().Role(ui.RoleButton).Label(label).Focusable().Style(
 		s.Width(s.Fill),
@@ -215,6 +253,9 @@ func renderFilterOptionRow(t kit.Tokens, label string, active bool, onClick func
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(kit.Color(p.Surface2))),
 	)
+	if active != nil {
+		row.Checked(active)
+	}
 	row.OnClick(onClick)
 	row.Children(func() {
 		ui.Text(label).Style(
@@ -226,11 +267,16 @@ func renderFilterOptionRow(t kit.Tokens, label string, active bool, onClick func
 			s.SingleLine(true),
 			s.Ellipsis("…"),
 		)
-		if active {
-			ui.Box().Style(s.TextColor(kit.Color(p.UIAccentFill().Solid())), s.NoShrink(true)).Children(func() {
-				icons.Render(icons.Check, 12)
-			})
-		}
+		ui.Dynamic(func() {
+			if active != nil && active() {
+				ui.Box().Label(label+" checkmark").Style(
+					s.TextColor(kit.Color(p.UIAccentFill().Solid())),
+					s.NoShrink(true),
+				).Children(func() {
+					icons.Render(icons.Check, 12)
+				})
+			}
+		})
 	})
 }
 
@@ -315,31 +361,38 @@ func renderBoardPostRow(
 
 			runes := []rune(post.Text)
 			longPost := len(runes) > boardPostPreviewRunes
-			expanded := st.IsPostExpanded(post.Seq)
-			body := post.Text
-			if longPost && !expanded {
-				body = string(runes[:boardPostPreviewRunes]) + "…"
-			}
-			markdown.View(body, mdOpts).Style(s.Width(s.Fill))
-
-			if longPost {
-				toggle := ui.Box().Role(ui.RoleButton).Label("Toggle post body").Focusable().Style(
-					s.AlignSelf(s.Start),
-					s.Padding(1, 0),
-					s.Cursor(s.CursorPointer),
-				)
-				toggle.OnClick(func() { st.TogglePostExpanded(post.Seq) })
-				toggle.Children(func() {
-					lbl := t.T(i18n.KeyChatSwarmShowMore)
+			if !longPost {
+				markdown.View(post.Text, mdOpts).Style(s.Width(s.Fill))
+			} else {
+				postSeq := post.Seq
+				postText := post.Text
+				previewText := string(runes[:boardPostPreviewRunes]) + "…"
+				ui.Dynamic(func() {
+					expanded := st.IsPostExpanded(postSeq)
+					body := previewText
 					if expanded {
-						lbl = t.T(i18n.KeyChatSwarmShowLess)
+						body = postText
 					}
-					ui.Text(lbl).Style(
-						kit.ApplyUIFont(t.UIFont),
-						s.FontSize(kit.MicroFontMinSize),
-						s.FontWeight(s.Medium),
-						s.TextColor(kit.Color(p.UIAccentFill().Solid())),
+					markdown.View(body, mdOpts).Style(s.Width(s.Fill))
+
+					toggle := ui.Box().Role(ui.RoleButton).Label(fmt.Sprintf("Toggle post #%d", postSeq)).Focusable().Style(
+						s.AlignSelf(s.Start),
+						s.Padding(1, 0),
+						s.Cursor(s.CursorPointer),
 					)
+					toggle.OnClick(func() { st.TogglePostExpanded(postSeq) })
+					toggle.Children(func() {
+						lbl := t.T(i18n.KeyChatSwarmShowMore)
+						if expanded {
+							lbl = t.T(i18n.KeyChatSwarmShowLess)
+						}
+						ui.Text(lbl).Style(
+							kit.ApplyUIFont(t.UIFont),
+							s.FontSize(kit.MicroFontMinSize),
+							s.FontWeight(s.Medium),
+							s.TextColor(kit.Color(p.UIAccentFill().Solid())),
+						)
+					})
 				})
 			}
 		})

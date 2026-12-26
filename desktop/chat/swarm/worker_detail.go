@@ -46,6 +46,9 @@ func renderWorkerDetailView(t kit.Tokens, st *PanelState, workerName string, act
 				snap := st.Snapshot.Get()
 				m, _ := findMember(snap, workerName)
 				page := st.WorkerTranscript.Get()
+				if !matchesWorkerPage(page, workerName) && (m.ConversationID == "" || !strings.EqualFold(page.WorkerID, m.ConversationID)) {
+					page = swarmcore.WorkerTranscriptPage{}
+				}
 				renderAvatarBox(t, firstNonEmptyStr(m.Name, workerName), m.Group, 24, true)
 				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
 					ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
@@ -120,6 +123,16 @@ func renderWorkerDetailView(t kit.Tokens, st *PanelState, workerName string, act
 						s.TextColor(kit.Color(p.TextSub)),
 					)
 					return
+				}
+				if st.WorkerError != nil {
+					if errMsg := strings.TrimSpace(st.WorkerError.Get()); errMsg != "" {
+						ui.Text(errMsg).Style(
+							kit.ApplyUIFont(t.UIFont),
+							s.FontSize(kit.CompactFontSize(t.UIFont)),
+							s.TextColor(kit.Color(p.StatusError.Solid())),
+						)
+						return
+					}
 				}
 				page := st.WorkerTranscript.Get()
 				if len(page.Items) == 0 {
