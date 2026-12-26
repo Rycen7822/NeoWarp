@@ -950,8 +950,11 @@ func (d *Daemon) dispatchBotOrchOp(ctx context.Context, caller mcpserver.CallerI
 			CoordinatorSessionID: caller.SessionID, RequestID: mutID,
 		})
 	case "bot.orchestration.worker_start":
+		if botID == "" && runID != "" {
+			botID = d.querySingleString(ctx, `SELECT bot_id FROM bot_orchestration_runs WHERE id = ? LIMIT 1`, runID)
+		}
 		out, cerr = svc.WorkerStart(ctx, botsservice.OrchWorkerStartRequest{
-			RunID: runID, BotID: firstNonEmptyStr(botID, d.querySingleString(ctx, `SELECT bot_id FROM bot_runs WHERE id = ? LIMIT 1`, runID)),
+			RunID: runID, BotID: botID,
 			Agent: firstNonEmptyStr(firstArgString(args, "agent"), "codex"), Spec: firstArgString(args, "prompt", "spec"), RequestID: mutID,
 		})
 	case "bot.orchestration.worker_list":
@@ -963,14 +966,16 @@ func (d *Daemon) dispatchBotOrchOp(ctx context.Context, caller mcpserver.CallerI
 			DispatchID: firstArgString(args, "worker_id", "dispatch_id"), Limit: argInt(args, "limit"),
 		})
 	case "bot.orchestration.send":
-		to := firstArgString(args, "worker_id", "target_session_id", "to_handle")
+		rawTo := firstArgString(args, "worker_id", "target_session_id", "to_handle")
+		to := rawTo
 		if runID == "" && to != "" {
 			runID, to = d.lookupWorkerRunAndHandle(ctx, to)
 		}
 		from := firstNonEmptyStr(caller.WorkerID, caller.SessionID, "coordinator")
 		if to != "" && (to == from ||
-			(caller.SessionID != "" && to == caller.SessionID) ||
-			(caller.WorkerID != "" && to == caller.WorkerID)) {
+			(caller.SessionID != "" && (to == caller.SessionID || rawTo == caller.SessionID)) ||
+			(caller.WorkerID != "" && (to == caller.WorkerID || rawTo == caller.WorkerID ||
+				strings.TrimPrefix(to, control.DispatchHandlePrefix) == strings.TrimPrefix(caller.WorkerID, control.DispatchHandlePrefix)))) {
 			return nil, capDeniedErr("cannot send bot.orchestration.send to caller's own session or worker")
 		}
 		out, cerr = svc.OrchSend(ctx, botsservice.OrchSendRequest{
@@ -1109,17 +1114,23 @@ func (d *Daemon) lookupWorkspacePath(ctx context.Context, workspaceID string) st
 
 func (d *Daemon) lookupWorkerRunAndHandle(ctx context.Context, workerOrHandle string) (string, string) {
 	db := d.currentLazyDB()
-	if db == nil || strings.TrimSpace(workerOrHandle) == "" {
+	trimmed := strings.TrimSpace(workerOrHandle)
+	if db == nil || trimmed == "" {
 		return "", workerOrHandle
 	}
-	var runID, handle string
+	lookupID := strings.TrimPrefix(trimmed, control.DispatchHandlePrefix)
+	var runID, dispatchID string
 	if db.QueryRowContext(
-		ctx, `SELECT run_id, handle FROM bot_worker_dispatches WHERE dispatch_id = ? OR chat_session_id = ? LIMIT 1`,
-		workerOrHandle, workerOrHandle,
-	).Scan(&runID, &handle) != nil {
+		ctx, `SELECT run_id, dispatch_id FROM bot_worker_dispatches WHERE dispatch_id = ? OR chat_session_id = ? LIMIT 1`,
+		lookupID, trimmed,
+	).Scan(&runID, &dispatchID) != nil {
 		return "", workerOrHandle
 	}
-	return strings.TrimSpace(runID), firstNonEmptyStr(handle, workerOrHandle)
+	handle := workerOrHandle
+	if id := strings.TrimSpace(dispatchID); id != "" {
+		handle = control.DispatchHandlePrefix + id
+	}
+	return strings.TrimSpace(runID), handle
 }
 
 func mapControlApprovalDecision(dec string) (string, chat.PromptScope) {

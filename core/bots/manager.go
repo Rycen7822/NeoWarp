@@ -353,8 +353,8 @@ func (m *Manager) Update(ctx context.Context, botID string, req UpdateRequest) (
 	if req.AllowWorkerApprovals != nil {
 		bot.AllowWorkerApprovals = *req.AllowWorkerApprovals
 	}
-	if req.ReplaceCLIOverrides {
-		bot.CLIHomeOverrides = cloneStringMap(req.CLIHomeOverrides)
+	if req.ReplaceCLIOverrides || len(req.CLIHomeOverrides) > 0 {
+		bot.CLIHomeOverrides = MergeCLIHomeOverrides(bot.CLIHomeOverrides, req.CLIHomeOverrides, req.ReplaceCLIOverrides)
 	}
 	if req.Paused != nil {
 		bot.Paused = *req.Paused
@@ -546,6 +546,30 @@ func boolToInt(v bool) int {
 		return 1
 	}
 	return 0
+}
+
+func MergeCLIHomeOverrides(prev, next map[string]string, replace bool) map[string]string {
+	if !replace && len(next) == 0 {
+		return cloneStringMap(prev)
+	}
+	merged := make(map[string]string, len(prev)+len(next))
+	if !replace {
+		for k, v := range prev {
+			merged[k] = v
+		}
+	}
+	for k, v := range next {
+		clean := strings.TrimSpace(v)
+		if clean == "" {
+			delete(merged, k)
+		} else {
+			merged[k] = clean
+		}
+	}
+	if len(merged) == 0 {
+		return nil
+	}
+	return merged
 }
 
 func cloneStringMap(in map[string]string) map[string]string {

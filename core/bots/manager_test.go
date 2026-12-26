@@ -3,6 +3,7 @@ package bots
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -398,5 +399,93 @@ func TestManagerBotWorkEnvCRUDDiscoveryAndOverlay(t *testing.T) {
 	}
 	if d, gp, ok := ParseWSLUNCPath(`\\wsl.localhost\Ubuntu-24.04-F\home\xu\proj`); !ok || d != "Ubuntu-24.04-F" || gp != "/home/xu/proj" {
 		t.Fatalf("ParseWSLUNCPath = (%q, %q, %v)", d, gp, ok)
+	}
+}
+
+func TestManagerUpdatePartialAndReplaceCLIHomeOverrides(t *testing.T) {
+	ctx := context.Background()
+	db := openBotsManagerTestDB(t)
+	now := time.Date(2026, 12, 26, 18, 0, 0, 0, time.UTC)
+	mgr := NewManager(db, filepath.Join(t.TempDir(), "bots"), func() time.Time { return now })
+
+	created, err := mgr.Create(ctx, CreateRequest{
+		Slug:  "overrides-bot",
+		Name:  "Overrides Bot",
+		Agent: "codex",
+		CLIHomeOverrides: map[string]string{
+			"codex": "/c1",
+			"agui":  "https://old.example/agui",
+		},
+	})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	readBotJSONOverrides := func(folder string) map[string]string {
+		t.Helper()
+		raw, rerr := os.ReadFile(filepath.Join(folder, "bot.json"))
+		if rerr != nil {
+			t.Fatalf("read bot.json: %v", rerr)
+		}
+		var cfg home.BotConfig
+		if uerr := json.Unmarshal(raw, &cfg); uerr != nil {
+			t.Fatalf("unmarshal bot.json: %v", uerr)
+		}
+		return cfg.CLIHomeOverrides
+	}
+
+	updated, err := mgr.Update(ctx, created.ID, UpdateRequest{
+		CLIHomeOverrides: map[string]string{
+			"agui": "  https://new.example/agui  ",
+			"pi":   "/p1",
+		},
+	})
+	if err != nil {
+		t.Fatalf("Update(partial merge): %v", err)
+	}
+	for label, got := range map[string]map[string]string{
+		"returned": updated.CLIHomeOverrides,
+		"bot.json": readBotJSONOverrides(created.Folder),
+	} {
+		if got["codex"] != "/c1" || got["agui"] != "https://new.example/agui" || got["pi"] != "/p1" || len(got) != 3 {
+			t.Fatalf("%s CLIHomeOverrides = %+v", label, got)
+		}
+	}
+	reloaded, err := mgr.Get(ctx, created.ID)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if reloaded.CLIHomeOverrides["codex"] != "/c1" || reloaded.CLIHomeOverrides["agui"] != "https://new.example/agui" ||
+		reloaded.CLIHomeOverrides["pi"] != "/p1" {
+		t.Fatalf("reloaded CLIHomeOverrides = %+v", reloaded.CLIHomeOverrides)
+	}
+
+	removed, err := mgr.Update(ctx, created.ID, UpdateRequest{
+		CLIHomeOverrides: map[string]string{"pi": "   "},
+	})
+	if err != nil {
+		t.Fatalf("Update(partial remove): %v", err)
+	}
+	if _, exists := removed.CLIHomeOverrides["pi"]; exists ||
+		removed.CLIHomeOverrides["codex"] != "/c1" || removed.CLIHomeOverrides["agui"] != "https://new.example/agui" {
+		t.Fatalf("after partial remove CLIHomeOverrides = %+v", removed.CLIHomeOverrides)
+	}
+
+	sameName := "Overrides Bot"
+	unchanged, err := mgr.Update(ctx, created.ID, UpdateRequest{Name: &sameName})
+	if err != nil {
+		t.Fatalf("Update(no overrides): %v", err)
+	}
+	if unchanged.CLIHomeOverrides["codex"] != "/c1" || unchanged.CLIHomeOverrides["agui"] != "https://new.example/agui" {
+		t.Fatalf("update without overrides must preserve existing map: %+v", unchanged.CLIHomeOverrides)
+	}
+
+	cleared, err := mgr.Update(ctx, created.ID, UpdateRequest{ReplaceCLIOverrides: true})
+	if err != nil {
+		t.Fatalf("Update(replace empty): %v", err)
+	}
+	if len(cleared.CLIHomeOverrides) != 0 || len(readBotJSONOverrides(created.Folder)) != 0 {
+		t.Fatalf("replace with empty map must clear overrides: returned=%+v disk=%+v",
+			cleared.CLIHomeOverrides, readBotJSONOverrides(created.Folder))
 	}
 }

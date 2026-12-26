@@ -55,24 +55,6 @@ func validateAGUIOverrides(agent string, overrides map[string]string) error {
 	return nil
 }
 
-func mergeOverridesForValidation(prev, next map[string]string, replace bool) map[string]string {
-	merged := make(map[string]string, len(prev)+len(next))
-	if !replace {
-		for k, v := range prev {
-			merged[k] = v
-		}
-	}
-	for k, v := range next {
-		clean := strings.TrimSpace(v)
-		if clean == "" {
-			delete(merged, k)
-		} else {
-			merged[k] = clean
-		}
-	}
-	return merged
-}
-
 func effectiveAGUIAuthHeader(overrides map[string]string) string {
 	if hdr := strings.TrimSpace(overrides[AGUIAuthHeaderOverrideKey]); hdr != "" {
 		return hdr

@@ -1117,10 +1117,14 @@ func (d *Daemon) handleCanvasDelete(ctx context.Context, raw json.RawMessage) (a
 		return nil, mapBotUIError(err)
 	}
 	if ok {
+		deletedID := id
+		sessionID := params.SessionID
 		if prevErr == nil {
 			d.onCanvasDeletedFeeds(prevCanvas, params.SessionID)
+			deletedID = firstNonEmptyStr(prevCanvas.ID, id)
+			sessionID = firstNonEmptyStr(prevCanvas.SessionID, params.SessionID)
 		}
-		d.notifyDesktopCanvasSync(nil, id, botID, params.SessionID, false)
+		d.notifyDesktopCanvasSync(nil, deletedID, botID, sessionID, false)
 	}
 	return map[string]any{"ok": ok, "id": id}, nil
 }

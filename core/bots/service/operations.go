@@ -342,7 +342,7 @@ func (s *Service) UpdateBot(ctx context.Context, params rpcv1.BotUpdateParams) (
 	if params.Agent != nil {
 		nextAgent = strings.TrimSpace(*params.Agent)
 	}
-	mergedOverrides := mergeOverridesForValidation(prev.CLIHomeOverrides, params.CLIHomeOverrides, params.ReplaceCLIOverrides)
+	mergedOverrides := bots.MergeCLIHomeOverrides(prev.CLIHomeOverrides, params.CLIHomeOverrides, params.ReplaceCLIOverrides)
 	if err := validateAGUIOverrides(nextAgent, mergedOverrides); err != nil {
 		return bots.Bot{}, err
 	}
@@ -374,6 +374,7 @@ func (s *Service) UpdateBot(ctx context.Context, params rpcv1.BotUpdateParams) (
 	if err != nil {
 		return bots.Bot{}, err
 	}
+	nextEndpoint = strings.TrimSpace(updated.CLIHomeOverrides[AGUIEndpointOverrideKey])
 	switch {
 	case params.ClearAGUIAuthToken:
 		s.deleteAGUICredential(updated.Folder)

@@ -1091,3 +1091,109 @@ func TestCrossProjectAndExternalConfirmationSingleApprovalFlow(t *testing.T) {
 			cardErr, cardText, termSendCount.Load())
 	}
 }
+
+func TestBotOrchestrationControlExecuteLookups(t *testing.T) {
+	ctx, d := newWiringTestDaemon(t)
+	cli := attachTestIPCClient(t, ctx, d, nil)
+
+	var bot struct {
+		ID     string `json:"id"`
+		Folder string `json:"folder"`
+	}
+	if err := cli.Call(ctx, rpcv1.MethodBotCreate, map[string]any{
+		"slug": "orch-lookup-bot", "name": "Orch Lookup", "agent": "codex",
+	}, &bot); err != nil {
+		t.Fatalf("bot.create: %v", err)
+	}
+
+	var coordSess rpcv1.BotSessionRecord
+	if err := cli.Call(ctx, rpcv1.MethodBotSessionCreate, rpcv1.BotSessionCreateParams{
+		BotID: bot.ID, ChatID: "coord", WorkspaceDir: bot.Folder, IsHome: true,
+	}, &coordSess); err != nil {
+		t.Fatalf("bot.session.create(coord): %v", err)
+	}
+
+	var run control.Run
+	if err := cli.Call(ctx, rpcv1.MethodControlExecute, controlExecuteParams{
+		Operation: "bot.orchestration.run_create",
+		Preset:    string(controlspec.PresetOrchestrator),
+		BotID:     bot.ID,
+		SessionID: coordSess.SessionID,
+		Arguments: map[string]any{"goal": "lookup regression"},
+	}, &run); err != nil || run.ID == "" {
+		t.Fatalf("bot.orchestration.run_create: run=%+v err=%v", run, err)
+	}
+
+	var worker control.WorkerDispatch
+	if err := cli.Call(ctx, rpcv1.MethodControlExecute, controlExecuteParams{
+		Operation: "bot.orchestration.worker_start",
+		Preset:    string(controlspec.PresetOrchestrator),
+		SessionID: coordSess.SessionID,
+		Arguments: map[string]any{"run_id": run.ID, "agent": "codex", "prompt": "run checks"},
+	}, &worker); err != nil {
+		t.Fatalf("bot.orchestration.worker_start without bot_id: %v", err)
+	}
+	if worker.DispatchID == "" || worker.BotID != bot.ID || worker.RunID != run.ID {
+		t.Fatalf("unexpected worker dispatch: %+v", worker)
+	}
+
+	var workerSess rpcv1.BotSessionRecord
+	if err := cli.Call(ctx, rpcv1.MethodBotSessionCreate, rpcv1.BotSessionCreateParams{
+		BotID: bot.ID, ChatID: "worker", WorkspaceDir: bot.Folder,
+	}, &workerSess); err != nil {
+		t.Fatalf("bot.session.create(worker): %v", err)
+	}
+	if _, err := d.currentLazyDB().ExecContext(
+		ctx, `UPDATE bot_worker_dispatches SET chat_session_id = ? WHERE dispatch_id = ?`,
+		workerSess.SessionID, worker.DispatchID,
+	); err != nil {
+		t.Fatalf("bind worker chat_session_id: %v", err)
+	}
+
+	wantHandle := control.DispatchHandlePrefix + worker.DispatchID
+	for _, tc := range []struct {
+		name string
+		args map[string]any
+	}{
+		{name: "worker_id", args: map[string]any{"worker_id": worker.DispatchID, "subject": "ping1", "message": "hello"}},
+		{name: "target_session_id", args: map[string]any{"target_session_id": workerSess.SessionID, "subject": "ping2", "message": "hello"}},
+		{name: "dispatch_handle", args: map[string]any{"to_handle": wantHandle, "subject": "ping3", "message": "hello"}},
+	} {
+		var msg control.Message
+		if err := cli.Call(ctx, rpcv1.MethodControlExecute, controlExecuteParams{
+			Operation: "bot.orchestration.send",
+			Preset:    string(controlspec.PresetOrchestrator),
+			SessionID: coordSess.SessionID,
+			Arguments: tc.args,
+		}, &msg); err != nil {
+			t.Fatalf("bot.orchestration.send(%s) without run_id: %v", tc.name, err)
+		}
+		if msg.RunID != run.ID || msg.ToHandle != wantHandle {
+			t.Fatalf("bot.orchestration.send(%s) = (run=%q to=%q), want (run=%q to=%q)",
+				tc.name, msg.RunID, msg.ToHandle, run.ID, wantHandle)
+		}
+	}
+
+	err := cli.Call(ctx, rpcv1.MethodControlExecute, controlExecuteParams{
+		Operation: "bot.orchestration.send",
+		Preset:    string(controlspec.PresetOrchestrator),
+		SessionID: workerSess.SessionID,
+		Arguments: map[string]any{"target_session_id": workerSess.SessionID, "subject": "self", "message": "nope"},
+	}, nil)
+	assertRPCErrorCode(t, err, rpcv1.CodeCapabilityDenied)
+	if !strings.Contains(err.Error(), "caller's own session") {
+		t.Fatalf("expected self-send denial for target_session_id, got %v", err)
+	}
+
+	err = cli.Call(ctx, rpcv1.MethodControlExecute, controlExecuteParams{
+		Operation: "bot.orchestration.send",
+		Preset:    string(controlspec.PresetOrchestrator),
+		BotID:     bot.ID,
+		WorkerID:  worker.DispatchID,
+		Arguments: map[string]any{"worker_id": worker.DispatchID, "subject": "self", "message": "nope"},
+	}, nil)
+	assertRPCErrorCode(t, err, rpcv1.CodeCapabilityDenied)
+	if !strings.Contains(err.Error(), "caller's own worker") {
+		t.Fatalf("expected self-send denial for worker_id, got %v", err)
+	}
+}

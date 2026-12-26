@@ -3369,3 +3369,166 @@ func TestBoardFeedOwnershipClaimAndWarehouseCanvasIsolationRPC(t *testing.T) {
 		t.Fatalf("new owner sessC feed.stop failed: %v", err)
 	}
 }
+
+func TestCanvasDeleteSyncsCanonicalSessionScopedID(t *testing.T) {
+	ctx, d := newWiringTestDaemon(t)
+	canvasSyncCh := make(chan map[string]any, 8)
+	desktopCli := attachTestDesktopClient(t, ctx, d, func(_ context.Context, method string, raw json.RawMessage) (any, error) {
+		if method == rpcv1.MethodDesktopCanvasSync {
+			var payload map[string]any
+			if json.Unmarshal(raw, &payload) == nil {
+				canvasSyncCh <- payload
+			}
+		}
+		return map[string]any{"ok": true}, nil
+	}, nil)
+	if err := desktopCli.Call(ctx, rpcv1.MethodDesktopRegister, map[string]any{"host_id": "desktop-canvas-del"}, nil); err != nil {
+		t.Fatalf("desktop.register: %v", err)
+	}
+	cli := attachTestIPCClient(t, ctx, d, nil)
+
+	var bot bots.Bot
+	if err := cli.Call(ctx, rpcv1.MethodBotCreate, map[string]any{
+		"slug": "canvas-del-bot", "name": "Canvas Del", "agent": "codex",
+	}, &bot); err != nil {
+		t.Fatalf("bot.create: %v", err)
+	}
+
+	sessionA := "sess-canvas-del-a"
+	sessionB := "sess-canvas-del-b"
+	var createdA canvasGetResult
+	if err := cli.Call(ctx, rpcv1.MethodCanvasCreate, map[string]any{
+		"id":            "train-run-1",
+		"bot_id":        bot.ID,
+		"session_id":    sessionA,
+		"title":         "Train Run A",
+		"openui_source": `root = TextContent("ok-a")`,
+	}, &createdA); err != nil {
+		t.Fatalf("canvas.create(sessionA): %v", err)
+	}
+	select {
+	case <-canvasSyncCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for canvas.create(sessionA) desktop sync")
+	}
+
+	var createdB canvasGetResult
+	if err := cli.Call(ctx, rpcv1.MethodCanvasCreate, map[string]any{
+		"id":            "train-run-1",
+		"bot_id":        bot.ID,
+		"session_id":    sessionB,
+		"title":         "Train Run B",
+		"openui_source": `root = TextContent("ok-b")`,
+	}, &createdB); err != nil {
+		t.Fatalf("canvas.create(sessionB): %v", err)
+	}
+	if !strings.HasPrefix(createdB.ID, "s:") || createdB.ID == "train-run-1" {
+		t.Fatalf("expected session-scoped canonical canvas ID for sessionB, got %q", createdB.ID)
+	}
+	select {
+	case <-canvasSyncCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for canvas.create(sessionB) desktop sync")
+	}
+
+	var delRes map[string]any
+	if err := cli.Call(ctx, rpcv1.MethodCanvasDelete, map[string]any{
+		"id":         "train-run-1",
+		"bot_id":     bot.ID,
+		"session_id": sessionB,
+	}, &delRes); err != nil || delRes["ok"] != true {
+		t.Fatalf("canvas.delete: res=%+v err=%v", delRes, err)
+	}
+	select {
+	case syncDel := <-canvasSyncCh:
+		if syncDel["deleted_id"] != createdB.ID || syncDel["session_id"] != sessionB || syncDel["open"] != false {
+			t.Fatalf("canvas.delete desktop sync = %+v, want deleted_id=%q session_id=%q open=false",
+				syncDel, createdB.ID, sessionB)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for canvas.delete desktop sync")
+	}
+}
+
+func TestBotUpdatePartialCLIHomeOverridesAndAGUICredentials(t *testing.T) {
+	ctx, d := newWiringTestDaemon(t)
+	cli := attachTestIPCClient(t, ctx, d, nil)
+
+	customCodex := filepath.Join(t.TempDir(), "codex-home")
+	var created rpcv1.BotRecord
+	if err := cli.Call(ctx, rpcv1.MethodBotCreate, rpcv1.BotCreateParams{
+		Slug:             "partial-agui-bot",
+		Name:             "Partial AGUI",
+		Agent:            "codex",
+		CLIHomeOverrides: map[string]string{"codex": customCodex},
+	}, &created); err != nil {
+		t.Fatalf("bot.create: %v", err)
+	}
+
+	aguiAgent := "agui"
+	var updated rpcv1.BotRecord
+	if err := cli.Call(ctx, rpcv1.MethodBotUpdate, rpcv1.BotUpdateParams{
+		BotID: created.ID,
+		Agent: &aguiAgent,
+		CLIHomeOverrides: map[string]string{
+			"agui":             "https://agui-1.example/run",
+			"agui_auth_header": "X-Custom-Key",
+		},
+		AGUIAuthToken: "secret-tok-1",
+	}, &updated); err != nil {
+		t.Fatalf("bot.update(partial agui): %v", err)
+	}
+	if updated.Agent != "agui" || !updated.AGUIHasAuthToken {
+		t.Fatalf("unexpected updated bot: %+v", updated)
+	}
+	if updated.CLIHomeOverrides["codex"] != customCodex ||
+		updated.CLIHomeOverrides["agui"] != "https://agui-1.example/run" ||
+		updated.CLIHomeOverrides["agui_auth_header"] != "X-Custom-Key" {
+		t.Fatalf("partial CLIHomeOverrides not persisted: %+v", updated.CLIHomeOverrides)
+	}
+
+	gotBot, err := d.botsSvc.GetBot(ctx, created.ID)
+	if err != nil {
+		t.Fatalf("GetBot: %v", err)
+	}
+	ep, hdr, tok := d.botsSvc.ResolveAGUICredentials(gotBot)
+	if ep != "https://agui-1.example/run" || hdr != "X-Custom-Key" || tok != "secret-tok-1" {
+		t.Fatalf("ResolveAGUICredentials = (%q, %q, %q)", ep, hdr, tok)
+	}
+
+	var clearedHdr rpcv1.BotRecord
+	if err := cli.Call(ctx, rpcv1.MethodBotUpdate, rpcv1.BotUpdateParams{
+		BotID:            created.ID,
+		CLIHomeOverrides: map[string]string{"agui_auth_header": ""},
+	}, &clearedHdr); err != nil {
+		t.Fatalf("bot.update(clear auth header): %v", err)
+	}
+	if _, exists := clearedHdr.CLIHomeOverrides["agui_auth_header"]; exists {
+		t.Fatalf("expected agui_auth_header removed, got %+v", clearedHdr.CLIHomeOverrides)
+	}
+	if clearedHdr.CLIHomeOverrides["codex"] != customCodex || clearedHdr.CLIHomeOverrides["agui"] != "https://agui-1.example/run" {
+		t.Fatalf("clearing one override must preserve others: %+v", clearedHdr.CLIHomeOverrides)
+	}
+	gotBot, err = d.botsSvc.GetBot(ctx, created.ID)
+	if err != nil {
+		t.Fatalf("GetBot after header clear: %v", err)
+	}
+	ep, _, tok = d.botsSvc.ResolveAGUICredentials(gotBot)
+	if ep != "https://agui-1.example/run" || tok != "secret-tok-1" {
+		t.Fatalf("ResolveAGUICredentials after header clear = (%q, %q)", ep, tok)
+	}
+
+	var switchedEP rpcv1.BotRecord
+	if err := cli.Call(ctx, rpcv1.MethodBotUpdate, rpcv1.BotUpdateParams{
+		BotID:            created.ID,
+		CLIHomeOverrides: map[string]string{"agui": "https://agui-2.example/run"},
+	}, &switchedEP); err != nil {
+		t.Fatalf("bot.update(switch endpoint): %v", err)
+	}
+	if switchedEP.CLIHomeOverrides["codex"] != customCodex || switchedEP.CLIHomeOverrides["agui"] != "https://agui-2.example/run" {
+		t.Fatalf("switched endpoint overrides mismatch: %+v", switchedEP.CLIHomeOverrides)
+	}
+	if switchedEP.AGUIHasAuthToken {
+		t.Fatalf("changing AG-UI endpoint without new token must delete previous token: %+v", switchedEP)
+	}
+}
