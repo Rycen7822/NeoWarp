@@ -648,7 +648,7 @@ func (sh *Shell) subscribeChatSessionAsync(sess *chatui.SessionState) {
 	if sess == nil || sh.wb == nil || sh.wb.ade == nil {
 		return
 	}
-	client := sh.wb.ade.DaemonClient()
+	client := sh.wb.ade.DaemonClientForSession(sess.SessionID)
 	if client == nil {
 		return
 	}
@@ -677,7 +677,7 @@ func (sh *Shell) hydrateChatHistoryForBotAsync(sess *chatui.SessionState, botID 
 	if sess == nil || sh.wb == nil || sh.wb.ade == nil {
 		return
 	}
-	client := sh.wb.ade.DaemonClient()
+	client := sh.wb.ade.DaemonClientForSession(sess.SessionID)
 	if client == nil {
 		return
 	}
@@ -1494,10 +1494,14 @@ func (sh *Shell) dispatchChatPayloadAsync(
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
-	client, err := sh.wb.ade.EnsureDaemonRunning(ctx, nil)
-	if err != nil {
-		sh.failChatSendWithRestore(sess, msgID, optimisticAppended, payload, sh.T(i18n.KeyShellDaemonUnavailable)+err.Error())
-		return
+	client := sh.wb.ade.DrainingClientForSession(sess.SessionID)
+	if client == nil {
+		var err error
+		client, err = sh.wb.ade.EnsureDaemonRunning(ctx, nil)
+		if err != nil {
+			sh.failChatSendWithRestore(sess, msgID, optimisticAppended, payload, sh.T(i18n.KeyShellDaemonUnavailable)+err.Error())
+			return
+		}
 	}
 
 	waitChatForkSync(ctx, sess.SessionID)
@@ -2100,7 +2104,7 @@ func (sh *Shell) stopChatSessionAsync(sess *chatui.SessionState) {
 		})
 	}
 	go func() {
-		client := sh.wb.ade.DaemonClient()
+		client := sh.wb.ade.DaemonClientForSession(sess.SessionID)
 		if client == nil {
 			return
 		}

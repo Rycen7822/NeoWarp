@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -9,6 +10,8 @@ import (
 	"os"
 	"os/signal"
 	"runtime/debug"
+	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -40,6 +43,7 @@ func parseFlags(args []string, stderr io.Writer) (Config, error) {
 	fs.StringVar(&cfg.Pipe, "pipe", "", "Windows named pipe path override")
 	fs.StringVar(&cfg.Socket, "socket", "", "Unix domain socket path override")
 	fs.StringVar(&cfg.DataDir, "data-dir", "", "persistent daemon data directory")
+	fs.StringVar(&cfg.Role, "role", RoleAll, "daemon service role: all, tools, or runtime")
 	fs.DurationVar(&cfg.IdleTimeout, "idle-timeout", 30*time.Second, "auto-exit timeout when idle (0 disables)")
 	fs.BoolVar(&cfg.KeepAlive, "keep-alive", false, "suppress idle auto-exit until disabled via RPC")
 	fs.BoolVar(&cfg.Check, "check", false, "run headless self-check and exit")
@@ -47,6 +51,11 @@ func parseFlags(args []string, stderr io.Writer) (Config, error) {
 	if err := fs.Parse(args); err != nil {
 		return Config{}, err
 	}
+	normRole, err := normalizeRole(cfg.Role)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.Role = normRole
 	return cfg, nil
 }
 
@@ -102,12 +111,28 @@ func runDaemonWithOptions(
 	}
 	cfg.DataDir = dataDir
 
+	role, err := normalizeRole(cfg.Role)
+	if err != nil {
+		return err
+	}
+	cfg.Role = role
+
+	var lock ipc.InstanceLock
+	var lockOnce sync.Once
+	releaseLock := func() {
+		lockOnce.Do(func() {
+			if lock != nil {
+				_ = lock.Release()
+				lock = nil
+			}
+		})
+	}
 	if !cfg.Stdio {
-		lock, err := ipc.AcquireInstanceLock(cfg.DataDir)
+		lock, err = acquireRoleInstanceLock(cfg.DataDir, cfg.Role)
 		if err != nil {
 			return err
 		}
-		defer func() { _ = lock.Release() }()
+		defer releaseLock()
 	}
 
 	pipeline, err := redact.NewPipeline(opts.RedactConfig)
@@ -143,27 +168,74 @@ func runDaemonWithOptions(
 	if err != nil {
 		return err
 	}
-	ln, err := ipc.Listen(ep)
+	ln, err := listenPrimaryWithRetry(ctx, ep)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = ln.Close() }()
+	var lnOnce sync.Once
+	closePrimaryLn := func() {
+		lnOnce.Do(func() { _ = ln.Close() })
+	}
+	defer closePrimaryLn()
+
+	leaseRole := leaseRoleForDaemonRole(d.cfg.Role)
 	leasePath, _ := ipc.WriteHostLease(d.cfg.DataDir, ipc.HostLease{
-		Role:            "neowarpd",
+		Role:            leaseRole,
 		Version:         effectiveDaemonVersion(),
 		BinaryHash:      d.binaryHash,
 		EndpointKind:    string(ep.Kind),
 		EndpointAddress: ep.Address,
 	})
-	defer ipc.RemoveHostLease(leasePath)
-	_ = ipc.SignalUIWake(d.cfg.DataDir)
+	defer func() {
+		if strings.TrimSpace(leasePath) != "" {
+			ipc.RemoveHostLease(leasePath)
+		}
+	}()
+	d.setRuntimeHooks(releaseLock, closePrimaryLn, func(drainEP ipc.Endpoint) {
+		if lp, lerr := ipc.WriteHostLease(d.cfg.DataDir, ipc.HostLease{
+			Role:            leaseRole,
+			Version:         effectiveDaemonVersion(),
+			BinaryHash:      d.binaryHash,
+			EndpointKind:    string(drainEP.Kind),
+			EndpointAddress: drainEP.Address,
+			Draining:        true,
+		}); lerr == nil {
+			leasePath = lp
+		}
+	})
+	if d.cfg.Role != RoleTools {
+		_ = ipc.SignalUIWake(d.cfg.DataDir)
+	}
 
 	logger.Info(
 		"neowarpd listening",
+		"role", d.cfg.Role,
 		"transport", ep.Kind,
 		"address", ep.Address,
 		"data_dir", d.cfg.DataDir,
 		"db_path", d.dbPath,
 	)
-	return d.server.Serve(ctx, ln)
+	serveErr := d.server.Serve(ctx, ln)
+	d.waitHandoffDrain()
+	return serveErr
+}
+
+func listenPrimaryWithRetry(ctx context.Context, ep ipc.Endpoint) (ipc.Listener, error) {
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		ln, err := ipc.Listen(ep)
+		if err == nil || !errors.Is(err, ipc.ErrInstanceAlreadyRunning) {
+			return ln, err
+		}
+		if time.Now().After(deadline) || ctx.Err() != nil {
+			return nil, err
+		}
+		t := time.NewTimer(25 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return nil, ctx.Err()
+		case <-t.C:
+		}
+	}
 }

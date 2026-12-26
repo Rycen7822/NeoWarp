@@ -130,7 +130,7 @@ func decodeSessionEpoch(raw json.RawMessage) (string, string, error) {
 
 func (d *Daemon) registerChatMethods() {
 	withChat := d.withChatService
-	d.server.Register(rpcv1.MethodChatSessionCreate, rpcHandler(withChat, (*chat.Service).CreateSession))
+	d.server.Register(rpcv1.MethodChatSessionCreate, d.handleChatSessionCreate)
 	d.server.Register(rpcv1.MethodChatSessionList, rpcOptWrapHandler(withChat, "sessions", (*chat.Service).ListSessions))
 	d.server.Register(rpcv1.MethodChatSessionGet, d.handleChatSessionGet)
 	d.server.Register(rpcv1.MethodChatSessionUpdate, rpcHandler(withChat, (*chat.Service).UpdateSessionOptions))
@@ -218,11 +218,27 @@ func (d *Daemon) handleChatSessionClose(ctx context.Context, raw json.RawMessage
 	})
 }
 
+func (d *Daemon) handleChatSessionCreate(ctx context.Context, raw json.RawMessage) (any, error) {
+	if d.isHandoffDraining() {
+		return nil, &rpcv1.Error{Code: rpcv1.CodePluginDraining, Message: errDraining.Error()}
+	}
+	params, err := decodeParams[chat.CreateSessionRequest](raw)
+	if err != nil {
+		return nil, err
+	}
+	return d.withChatService(ctx, func(svc *chat.Service) (any, error) {
+		return svc.CreateSession(ctx, params)
+	})
+}
+
 func (d *Daemon) chatSendHandler(forceSteer bool) ipc.HandlerFunc {
 	return func(ctx context.Context, raw json.RawMessage) (any, error) {
 		params, err := decodeParams[chat.SendRequest](raw)
 		if err != nil {
 			return nil, err
+		}
+		if d.isHandoffDraining() && !d.isHandoffSession(params.SessionID) {
+			return nil, &rpcv1.Error{Code: rpcv1.CodePluginDraining, Message: errDraining.Error()}
 		}
 		params.ForceSteer = forceSteer
 		return d.withChatService(ctx, func(svc *chat.Service) (any, error) {

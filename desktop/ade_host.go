@@ -122,28 +122,30 @@ type ADEHost struct {
 	botsSuspendMu       sync.Mutex
 	keepDaemonAlive     bool
 
-	daemonClient         *ipc.Client
-	daemonProc           io.Closer
-	daemonFlight         *daemonStartFlight
-	daemonVersion        string
-	daemonBinaryHash     string
-	lastDaemonEndpoint   *ipc.Endpoint
-	hasConnectedOnce     bool
-	onDaemonConnect      func(*ipc.Client)
-	onDaemonDisconnect   func()
-	onDaemonReconnect    func(*ipc.Client)
-	onDaemonHello        func(version, binaryHash string)
-	onFeedEvent          func(feedID, state string)
-	onSwarmEvent         func(sessionID string, snap swarmcore.Snapshot)
-	onDaemonRequest      func(ctx context.Context, method string, params json.RawMessage) (any, error)
-	origDaemonRequest    func(ctx context.Context, method string, params json.RawMessage) (any, error)
-	reconnectMu          sync.Mutex
-	reconnectGen         uint64
-	reconnectCancel      context.CancelFunc
-	reconnectWakeCh      chan struct{}
-	reconnectRunning     atomic.Bool
-	reconnectBaseBackoff time.Duration
-	reconnectMaxBackoff  time.Duration
+	daemonClient          *ipc.Client
+	daemonProc            io.Closer
+	daemonFlight          *daemonStartFlight
+	daemonVersion         string
+	daemonBinaryHash      string
+	daemonSupportsHandoff bool
+	drainingClients       map[string]*ipc.Client
+	lastDaemonEndpoint    *ipc.Endpoint
+	hasConnectedOnce      bool
+	onDaemonConnect       func(*ipc.Client)
+	onDaemonDisconnect    func()
+	onDaemonReconnect     func(*ipc.Client)
+	onDaemonHello         func(version, binaryHash string)
+	onFeedEvent           func(feedID, state string)
+	onSwarmEvent          func(sessionID string, snap swarmcore.Snapshot)
+	onDaemonRequest       func(ctx context.Context, method string, params json.RawMessage) (any, error)
+	origDaemonRequest     func(ctx context.Context, method string, params json.RawMessage) (any, error)
+	reconnectMu           sync.Mutex
+	reconnectGen          uint64
+	reconnectCancel       context.CancelFunc
+	reconnectWakeCh       chan struct{}
+	reconnectRunning      atomic.Bool
+	reconnectBaseBackoff  time.Duration
+	reconnectMaxBackoff   time.Duration
 }
 
 func newDesktopClientID() string {
@@ -754,6 +756,7 @@ func (h *ADEHost) deactivateAll(ctx context.Context, respectKeepDaemonAlive bool
 	drainingSwap := h.drainingSwap.Load()
 	keepAlive := drainingSwap || (respectKeepDaemonAlive && h.keepDaemonAlive && wasBots)
 	client, proc := h.detachDaemonLocked(keepAlive)
+	drainClients := h.detachDrainingClientsLocked()
 	h.mu.Unlock()
 
 	if flightCancel != nil {
@@ -761,6 +764,11 @@ func (h *ADEHost) deactivateAll(ctx context.Context, respectKeepDaemonAlive bool
 	}
 
 	var errs []error
+	for _, dc := range drainClients {
+		if dc != nil {
+			_ = dc.Close()
+		}
+	}
 	if wasBots && !keepAlive {
 		_ = suspendDaemonBots(ctx, client, true)
 	}

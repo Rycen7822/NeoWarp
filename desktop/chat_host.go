@@ -1383,7 +1383,7 @@ func (sh *Shell) handleSessionCancelSecret(sess *chatui.SessionState, key string
 			}
 			return
 		}
-		client := sh.wb.ade.DaemonClient()
+		client := sh.wb.ade.DaemonClientForSession(sess.SessionID)
 		if client == nil || cleanKey == "" {
 			return
 		}
@@ -3208,7 +3208,7 @@ func (sh *Shell) resolveChatPromptAsync(sess *chatui.SessionState, res chatui.Pr
 			rollback(sh.T(i18n.KeyShellNeowarpdUnavailable))
 			return
 		}
-		client := sh.wb.ade.DaemonClient()
+		client := sh.wb.ade.DaemonClientForSession(sess.SessionID)
 		if client == nil {
 			rollback(sh.T(i18n.KeyShellNeowarpdUnavailable))
 			return

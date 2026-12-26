@@ -1004,8 +1004,84 @@ func (hc *HotUpdateController) evaluateDaemonBinaryMismatch(daemonHash string) {
 		hc.drainAndUpgradeDaemon(false)
 		return
 	}
+	if hc.sh != nil && hc.sh.wb != nil && hc.sh.wb.ade != nil && hc.sh.wb.ade.DaemonSupportsHandoff() {
+		if hc.handoffAndUpgradeDaemon() {
+			return
+		}
+	}
 	hc.setDaemonUpgradePending(busy)
 	hc.startDaemonUpgradePoll()
+}
+
+func (hc *HotUpdateController) handoffAndUpgradeDaemon() bool {
+	if hc == nil || hc.sh == nil || hc.sh.wb == nil || hc.sh.wb.ade == nil {
+		return false
+	}
+	if !hc.daemonUpgrading.CompareAndSwap(false, true) {
+		return false
+	}
+	defer hc.daemonUpgrading.Store(false)
+
+	ade := hc.sh.wb.ade
+	oldClient := ade.DaemonClient()
+	if oldClient == nil || oldClient.Closed() {
+		return false
+	}
+
+	ctx, cancel := context.WithTimeout(hc.sh.lifecycleCtx(), 6*time.Second)
+	defer cancel()
+
+	var res rpcv1.DaemonDrainResult
+	err := oldClient.Call(ctx, rpcv1.MethodDaemonDrain, rpcv1.DaemonDrainParams{
+		TimeoutMs: 5000,
+		Mode:      "handoff",
+		Wait:      false,
+	}, &res)
+	if err != nil {
+		return false
+	}
+	if res.DrainedCleanly {
+		select {
+		case <-oldClient.Done():
+		case <-time.After(3 * time.Second):
+		case <-ctx.Done():
+			return false
+		}
+		reconnCtx, reconnCancel := context.WithTimeout(hc.sh.lifecycleCtx(), 8*time.Second)
+		defer reconnCancel()
+		if _, rerr := ade.ReconnectDaemon(reconnCtx); rerr == nil {
+			hc.clearDaemonUpgradePending()
+			return true
+		}
+		return false
+	}
+	if !res.HandoffAccepted || strings.TrimSpace(res.DrainingEndpointAddress) == "" {
+		return false
+	}
+
+	drainEP := ipc.Endpoint{
+		Kind:    ipc.TransportKind(res.DrainingEndpointKind),
+		Address: strings.TrimSpace(res.DrainingEndpointAddress),
+	}
+	if len(res.DrainingSessionIDs) > 0 {
+		attachCtx, attachCancel := context.WithTimeout(hc.sh.lifecycleCtx(), 4*time.Second)
+		_, attachErr := ade.AttachDrainingDaemon(attachCtx, drainEP, res.DrainingSessionIDs)
+		attachCancel()
+		if attachErr != nil {
+			return false
+		}
+	}
+
+	ade.DetachPrimaryClientForHandoff(oldClient)
+
+	reconnCtx, reconnCancel := context.WithTimeout(hc.sh.lifecycleCtx(), 8*time.Second)
+	defer reconnCancel()
+	if _, rerr := ade.ReconnectDaemon(reconnCtx); rerr == nil {
+		hc.clearDaemonUpgradePending()
+		return true
+	}
+	ade.TriggerReconnectWake()
+	return false
 }
 
 func (hc *HotUpdateController) queryDaemonBusyCount() (int, error) {

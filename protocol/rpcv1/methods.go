@@ -250,6 +250,7 @@ type DaemonStatusResult struct {
 	DataDir           string `json:"dataDir,omitempty"`
 	Version           string `json:"version,omitempty"`
 	BinaryHash        string `json:"binaryHash,omitempty"`
+	Role              string `json:"role,omitempty"`
 	ActiveChatTurns   int    `json:"activeChatTurns"`
 	ActiveSubagents   int    `json:"activeSubagents"`
 	ActiveOrchWorkers int    `json:"activeOrchWorkers"`
@@ -267,14 +268,18 @@ type DaemonDrainParams struct {
 }
 
 type DaemonDrainResult struct {
-	DrainedCleanly     bool   `json:"drained_cleanly"`
-	ParkedTasks        int    `json:"parked_tasks,omitempty"`
-	WriterLockReleased bool   `json:"writer_lock_released"`
-	Busy               bool   `json:"busy,omitempty"`
-	ActiveChatTurns    int    `json:"active_chat_turns,omitempty"`
-	ActiveOrchWorkers  int    `json:"active_orch_workers,omitempty"`
-	PendingPrompts     int    `json:"pending_prompts,omitempty"`
-	Message            string `json:"message,omitempty"`
+	DrainedCleanly          bool     `json:"drained_cleanly"`
+	ParkedTasks             int      `json:"parked_tasks,omitempty"`
+	WriterLockReleased      bool     `json:"writer_lock_released"`
+	Busy                    bool     `json:"busy,omitempty"`
+	ActiveChatTurns         int      `json:"active_chat_turns,omitempty"`
+	ActiveOrchWorkers       int      `json:"active_orch_workers,omitempty"`
+	PendingPrompts          int      `json:"pending_prompts,omitempty"`
+	HandoffAccepted         bool     `json:"handoff_accepted,omitempty"`
+	DrainingSessionIDs      []string `json:"draining_session_ids,omitempty"`
+	DrainingEndpointKind    string   `json:"draining_endpoint_kind,omitempty"`
+	DrainingEndpointAddress string   `json:"draining_endpoint_address,omitempty"`
+	Message                 string   `json:"message,omitempty"`
 }
 
 type ChatSubscribeParams struct {

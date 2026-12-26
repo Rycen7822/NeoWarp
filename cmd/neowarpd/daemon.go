@@ -38,7 +38,43 @@ import (
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
 
-const defaultDBFilename = "automation.db"
+const (
+	defaultDBFilename = "automation.db"
+	RoleAll           = "all"
+	RoleTools         = "tools"
+	RoleRuntime       = "runtime"
+)
+
+func normalizeRole(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", RoleAll:
+		return RoleAll, nil
+	case RoleTools:
+		return RoleTools, nil
+	case RoleRuntime:
+		return RoleRuntime, nil
+	default:
+		return "", fmt.Errorf("neowarpd: invalid role %q (expected all, tools, or runtime)", raw)
+	}
+}
+
+func leaseRoleForDaemonRole(role string) string {
+	switch role {
+	case RoleTools:
+		return "tools"
+	case RoleRuntime:
+		return "runtime"
+	default:
+		return "neowarpd"
+	}
+}
+
+func acquireRoleInstanceLock(dataDir, role string) (ipc.InstanceLock, error) {
+	if role == RoleTools {
+		return ipc.AcquireNamedInstanceLock(dataDir, "tools")
+	}
+	return ipc.AcquireInstanceLock(dataDir)
+}
 
 var (
 	version     = buildinfo.Version
@@ -58,6 +94,7 @@ type Config struct {
 	Pipe        string
 	Socket      string
 	DataDir     string
+	Role        string
 	IdleTimeout time.Duration
 	KeepAlive   bool
 	Check       bool
@@ -67,6 +104,7 @@ type Config struct {
 type CheckReport struct {
 	OK            bool   `json:"ok"`
 	Version       string `json:"version"`
+	Role          string `json:"role,omitempty"`
 	GOOS          string `json:"goos"`
 	DataDir       string `json:"data_dir"`
 	EndpointKind  string `json:"endpoint_kind"`
@@ -119,49 +157,58 @@ type daemonOptions struct {
 // Daemon wires the headless SQLite store, policy engine, redaction pipeline,
 // and lazy Chat/Bots/Projects services to the local JSON-RPC 2.0 server.
 type Daemon struct {
-	cfg               Config
-	opts              daemonOptions
-	logger            *slog.Logger
-	binaryHash        string
-	dbPath            string
-	db                *store.Store
-	redactor          *redact.Pipeline
-	redactAudit       *redact.AuditAggregator
-	policy            *policy.Engine
-	server            *ipc.Server
-	cancelFn          context.CancelFunc
-	draining          atomic.Bool
-	attachedClients   atomic.Int64
-	idleMu            sync.Mutex
-	idleTimer         *time.Timer
-	idleGen           uint64
-	closed            bool
-	svcMu             sync.Mutex
-	svcDraining       bool
-	lazyDB            *sql.DB
-	chatSvc           *chat.Service
-	botsSvc           *botsservice.Service
-	projectsSvc       *projects.Service
-	feedSup           *feeds.Supervisor
-	feedUnsub         func()
-	feedStateReset    func(string)
-	feedBundleMu      sync.Mutex
-	feedConnMu        sync.Mutex
-	connFeedLeases    map[*ipc.Conn]map[connFeedLease]struct{}
-	chatSubMu         sync.Mutex
-	connChatSubs      map[*ipc.Conn]map[string]func()
-	swarmMu           sync.Mutex
-	swarmWatchers     map[string]*swarmWatchEntry
-	pendingSwarmConns map[string]map[*ipc.Conn]struct{}
-	connSwarmWatches  map[*ipc.Conn]map[string]struct{}
-	botsSuspended     atomic.Bool
-	keepAlive         atomic.Bool
-	autoApproveUI     atomic.Bool
-	mcpSrv            *mcpserver.Server
-	receipts          *controlspec.MemoryReceiptStore
-	controlMu         sync.Mutex
-	externalToken     string
-	consumedApprovals map[string]struct{}
+	cfg                  Config
+	opts                 daemonOptions
+	logger               *slog.Logger
+	binaryHash           string
+	dbPath               string
+	db                   *store.Store
+	redactor             *redact.Pipeline
+	redactAudit          *redact.AuditAggregator
+	policy               *policy.Engine
+	server               *ipc.Server
+	serveCtx             context.Context
+	cancelFn             context.CancelFunc
+	draining             atomic.Bool
+	handoffDraining      atomic.Bool
+	handoffMu            sync.Mutex
+	handoffEP            ipc.Endpoint
+	handoffDone          chan struct{}
+	handoffSessions      map[string]struct{}
+	releasePrimaryLock   func()
+	closePrimaryListener func()
+	updateLeaseDraining  func(ipc.Endpoint)
+	attachedClients      atomic.Int64
+	idleMu               sync.Mutex
+	idleTimer            *time.Timer
+	idleGen              uint64
+	closed               bool
+	svcMu                sync.Mutex
+	svcDraining          bool
+	lazyDB               *sql.DB
+	chatSvc              *chat.Service
+	botsSvc              *botsservice.Service
+	projectsSvc          *projects.Service
+	feedSup              *feeds.Supervisor
+	feedUnsub            func()
+	feedStateReset       func(string)
+	feedBundleMu         sync.Mutex
+	feedConnMu           sync.Mutex
+	connFeedLeases       map[*ipc.Conn]map[connFeedLease]struct{}
+	chatSubMu            sync.Mutex
+	connChatSubs         map[*ipc.Conn]map[string]func()
+	swarmMu              sync.Mutex
+	swarmWatchers        map[string]*swarmWatchEntry
+	pendingSwarmConns    map[string]map[*ipc.Conn]struct{}
+	connSwarmWatches     map[*ipc.Conn]map[string]struct{}
+	botsSuspended        atomic.Bool
+	keepAlive            atomic.Bool
+	autoApproveUI        atomic.Bool
+	mcpSrv               *mcpserver.Server
+	receipts             *controlspec.MemoryReceiptStore
+	controlMu            sync.Mutex
+	externalToken        string
+	consumedApprovals    map[string]struct{}
 }
 
 func newRedactedLogger(
@@ -204,6 +251,9 @@ func resolveEndpoint(cfg Config, dataDir string) (ipc.Endpoint, error) {
 	if cfg.Socket != "" {
 		return ipc.Endpoint{Kind: ipc.TransportUnixSocket, Address: cfg.Socket}, nil
 	}
+	if strings.EqualFold(strings.TrimSpace(cfg.Role), RoleTools) {
+		return ipc.NamedEndpoint(dataDir, "tools")
+	}
 	return ipc.DefaultEndpoint(dataDir)
 }
 
@@ -232,9 +282,15 @@ func runCheck(cfg Config, stdout io.Writer) error {
 		return fmt.Errorf("policy engine check: %w", err)
 	}
 
+	role, err := normalizeRole(cfg.Role)
+	if err != nil {
+		return err
+	}
+	cfg.Role = role
 	rep := CheckReport{
 		OK:            true,
 		Version:       effectiveDaemonVersion(),
+		Role:          role,
 		GOOS:          runtime.GOOS,
 		DataDir:       dataDir,
 		EndpointKind:  string(ep.Kind),
@@ -261,6 +317,11 @@ func newDaemonWithOptions(
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	role, err := normalizeRole(cfg.Role)
+	if err != nil {
+		return nil, err
+	}
+	cfg.Role = role
 	dataDir, err := resolveDataDir(cfg.DataDir)
 	if err != nil {
 		return nil, err
@@ -301,6 +362,7 @@ func newDaemonWithOptions(
 		redactor:       redactor,
 		redactAudit:    redact.NewAuditAggregator(),
 		policy:         pol,
+		serveCtx:       ctx,
 		cancelFn:       cancel,
 		connFeedLeases: make(map[*ipc.Conn]map[connFeedLease]struct{}),
 		connChatSubs:   make(map[*ipc.Conn]map[string]func()),
@@ -311,7 +373,7 @@ func newDaemonWithOptions(
 		ServerName:         "neowarpd",
 		Version:            effectiveDaemonVersion(),
 		BinaryHash:         d.binaryHash,
-		Features:           []string{"hot-update-v1", "chat-live-snapshot", "feed-lease-disconnect"},
+		Features:           []string{"hot-update-v1", "chat-live-snapshot", "feed-lease-disconnect", "side-by-side-handoff"},
 		MaxMessageBytes:    rpcv1.MaxControlMessageBytes,
 		MaxConcurrentCalls: rpcv1.MaxConcurrentRequests,
 		DefaultCallTimeout: 30 * time.Minute,
@@ -532,13 +594,189 @@ func (d *Daemon) registerMethods() {
 	d.server.Register(rpcv1.MethodEventUnsubscribe, d.handleEventUnsubscribe)
 	d.server.Register(rpcv1.MethodDesktopRegister, d.handleDesktopRegister)
 	d.server.Register(rpcv1.MethodDesktopUnregister, d.handleDesktopUnregister)
-	d.server.Register(rpcv1.MethodApprovalList, d.handleApprovalList)
-	d.server.Register(rpcv1.MethodApprovalResolve, d.handleApprovalResolve)
-	d.registerChatMethods()
-	d.registerBotsMethods()
-	d.registerProjectsMethods()
-	d.registerControlMethods()
-	d.registerFeedMethods()
+	switch d.cfg.Role {
+	case RoleTools:
+		d.registerProjectsMethods()
+		d.registerBotUIMethods()
+		d.registerFeedMethods()
+	case RoleRuntime:
+		d.server.Register(rpcv1.MethodApprovalList, d.handleApprovalList)
+		d.server.Register(rpcv1.MethodApprovalResolve, d.handleApprovalResolve)
+		d.registerChatMethods()
+		d.registerBotsMethods()
+		d.registerControlMethods()
+	default:
+		d.server.Register(rpcv1.MethodApprovalList, d.handleApprovalList)
+		d.server.Register(rpcv1.MethodApprovalResolve, d.handleApprovalResolve)
+		d.registerChatMethods()
+		d.registerBotsMethods()
+		d.registerProjectsMethods()
+		d.registerControlMethods()
+		d.registerFeedMethods()
+	}
+}
+
+func (d *Daemon) setRuntimeHooks(releaseLock, closePrimaryLn func(), updateLease func(ipc.Endpoint)) {
+	d.handoffMu.Lock()
+	d.releasePrimaryLock = releaseLock
+	d.closePrimaryListener = closePrimaryLn
+	d.updateLeaseDraining = updateLease
+	d.handoffMu.Unlock()
+}
+
+func (d *Daemon) waitHandoffDrain() {
+	d.handoffMu.Lock()
+	done := d.handoffDone
+	d.handoffMu.Unlock()
+	if done != nil {
+		<-done
+	}
+}
+
+func (d *Daemon) isHandoffDraining() bool {
+	return d != nil && d.handoffDraining.Load()
+}
+
+func (d *Daemon) isHandoffSession(sessionID string) bool {
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return false
+	}
+	d.handoffMu.Lock()
+	defer d.handoffMu.Unlock()
+	_, ok := d.handoffSessions[sid]
+	return ok
+}
+
+func (d *Daemon) activeChatSessionIDs() []string {
+	d.svcMu.Lock()
+	chatSvc := d.chatSvc
+	d.svcMu.Unlock()
+	if chatSvc == nil {
+		return nil
+	}
+	return chatSvc.ActiveSessionIDs()
+}
+
+func (d *Daemon) beginHandoffDrain(ws daemonWorkStats) (rpcv1.DaemonDrainResult, error) {
+	d.handoffMu.Lock()
+	if d.handoffDraining.Load() {
+		ep := d.handoffEP
+		d.handoffMu.Unlock()
+		return rpcv1.DaemonDrainResult{
+			DrainedCleanly:          false,
+			Busy:                    true,
+			ActiveChatTurns:         ws.chatTurns,
+			ActiveOrchWorkers:       ws.orchWorkers,
+			PendingPrompts:          ws.prompts,
+			HandoffAccepted:         true,
+			DrainingSessionIDs:      d.activeChatSessionIDs(),
+			DrainingEndpointKind:    string(ep.Kind),
+			DrainingEndpointAddress: ep.Address,
+			Message:                 "daemon already draining in side-by-side handoff mode",
+		}, nil
+	}
+
+	drainEP, err := ipc.NamedEndpoint(d.cfg.DataDir, fmt.Sprintf("ade-drain-%d", os.Getpid()))
+	if err != nil {
+		d.handoffMu.Unlock()
+		return rpcv1.DaemonDrainResult{}, err
+	}
+	drainLn, err := ipc.Listen(drainEP)
+	if err != nil {
+		d.handoffMu.Unlock()
+		return rpcv1.DaemonDrainResult{}, err
+	}
+
+	sids := d.activeChatSessionIDs()
+	sessMap := make(map[string]struct{}, len(sids))
+	for _, sid := range sids {
+		sessMap[sid] = struct{}{}
+	}
+	done := make(chan struct{})
+	d.handoffEP = drainEP
+	d.handoffDone = done
+	d.handoffSessions = sessMap
+	d.handoffDraining.Store(true)
+	releaseLock := d.releasePrimaryLock
+	closePrimary := d.closePrimaryListener
+	updateLease := d.updateLeaseDraining
+	serveCtx := d.serveCtx
+	if serveCtx == nil {
+		serveCtx = context.Background()
+	}
+	d.handoffMu.Unlock()
+
+	d.botsSuspended.Store(true)
+	d.closeFeedSupervisor()
+	if ws.orchWorkers == 0 {
+		d.svcMu.Lock()
+		botsSvc := d.botsSvc
+		d.botsSvc = nil
+		d.svcMu.Unlock()
+		if botsSvc != nil {
+			botsSvc.Close()
+		}
+	}
+
+	go func() {
+		defer close(done)
+		_ = d.server.Serve(serveCtx, drainLn)
+	}()
+
+	if updateLease != nil {
+		updateLease(drainEP)
+	}
+	if closePrimary != nil {
+		closePrimary()
+	}
+	if releaseLock != nil {
+		releaseLock()
+	}
+	go d.watchHandoffCompletion(serveCtx)
+
+	return rpcv1.DaemonDrainResult{
+		DrainedCleanly:          false,
+		Busy:                    true,
+		ActiveChatTurns:         ws.chatTurns,
+		ActiveOrchWorkers:       ws.orchWorkers,
+		PendingPrompts:          ws.prompts,
+		HandoffAccepted:         true,
+		DrainingSessionIDs:      sids,
+		DrainingEndpointKind:    string(drainEP.Kind),
+		DrainingEndpointAddress: drainEP.Address,
+		Message:                 "daemon entered side-by-side handoff drain; primary endpoint released",
+	}, nil
+}
+
+func (d *Daemon) watchHandoffCompletion(ctx context.Context) {
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			checkCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+			ws := d.collectWorkStats(checkCtx)
+			cancel()
+			if ws.activeAITasks() > 0 {
+				continue
+			}
+			t := time.NewTimer(200 * time.Millisecond)
+			select {
+			case <-ctx.Done():
+				t.Stop()
+				return
+			case <-t.C:
+			}
+			d.draining.Store(true)
+			if d.cancelFn != nil {
+				d.cancelFn()
+			}
+			return
+		}
+	}
 }
 
 func (d *Daemon) handleDaemonStatus(ctx context.Context, _ json.RawMessage) (any, error) {
@@ -552,12 +790,13 @@ func (d *Daemon) handleDaemonStatus(ctx context.Context, _ json.RawMessage) (any
 	return rpcv1.DaemonStatusResult{
 		PID:               os.Getpid(),
 		SchemaVersion:     schemaVer,
-		Draining:          d.draining.Load(),
+		Draining:          d.draining.Load() || d.handoffDraining.Load(),
 		ActiveTasks:       ws.activeAITasks(),
 		ActiveLeases:      ws.feedLeases,
 		DataDir:           d.cfg.DataDir,
-		Version:           version,
+		Version:           effectiveDaemonVersion(),
 		BinaryHash:        d.binaryHash,
+		Role:              d.cfg.Role,
 		ActiveChatTurns:   ws.chatTurns,
 		ActiveSubagents:   ws.subagents,
 		ActiveOrchWorkers: ws.orchWorkers,
@@ -577,10 +816,15 @@ func (d *Daemon) handleDaemonDrain(ctx context.Context, raw json.RawMessage) (an
 	if params.TimeoutMs > 0 {
 		timeout = time.Duration(params.TimeoutMs) * time.Millisecond
 	}
-	isForce := params.Force || strings.EqualFold(strings.TrimSpace(params.Mode), "force")
+	mode := strings.ToLower(strings.TrimSpace(params.Mode))
+	isForce := params.Force || mode == "force"
+	isHandoff := mode == "handoff" && !isForce
 	if !isForce {
 		ws := d.collectWorkStats(ctx)
 		if ws.activeAITasks() > 0 {
+			if isHandoff {
+				return d.beginHandoffDrain(ws)
+			}
 			if !params.Wait || timeout <= 0 {
 				return rpcv1.DaemonDrainResult{
 					DrainedCleanly:    false,

@@ -394,15 +394,15 @@ func isSubagentToolName(name string) bool {
 		strings.HasPrefix(low, "subagents_") || strings.Contains(low, "subagent")
 }
 
-func (s *Service) ActiveWorkStats() (chatTurns, subagents, pendingPrompts int) {
+func (s *Service) activeWorkSnapshot() (activeSessions map[string]struct{}, subagents, pendingPrompts int) {
 	if s == nil {
-		return 0, 0, 0
+		return nil, 0, 0
 	}
 	type turnPair struct {
 		sid  string
 		turn *liveTurnState
 	}
-	activeSessions := make(map[string]struct{})
+	activeSessions = make(map[string]struct{})
 	s.liveMu.Lock()
 	for sid, handles := range s.activeDispatches {
 		if s.isSessionClosedLocked(sid) {
@@ -460,9 +460,33 @@ func (s *Service) ActiveWorkStats() (chatTurns, subagents, pendingPrompts int) {
 	}
 
 	if s.prompts != nil {
-		pendingPrompts = len(s.prompts.ListPending(""))
+		pending := s.prompts.ListPending("")
+		pendingPrompts = len(pending)
+		for _, pr := range pending {
+			if sid := strings.TrimSpace(pr.SessionID); sid != "" {
+				activeSessions[sid] = struct{}{}
+			}
+		}
 	}
-	return len(activeSessions), subagents, pendingPrompts
+	return activeSessions, subagents, pendingPrompts
+}
+
+func (s *Service) ActiveWorkStats() (chatTurns, subagents, pendingPrompts int) {
+	sessions, subs, prompts := s.activeWorkSnapshot()
+	return len(sessions), subs, prompts
+}
+
+func (s *Service) ActiveSessionIDs() []string {
+	sessions, _, _ := s.activeWorkSnapshot()
+	if len(sessions) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(sessions))
+	for sid := range sessions {
+		out = append(out, sid)
+	}
+	slices.Sort(out)
+	return out
 }
 
 func buildLiveTurnSnapshotLocked(

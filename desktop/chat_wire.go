@@ -1482,6 +1482,9 @@ func settleChatSessionStreamingRows(sess *chatui.SessionState, interrupted bool)
 
 func (h *ADEHost) settleAllChatSessionsOnDisconnect() {
 	h.ForEachChatSession(func(sess *chatui.SessionState) {
+		if h.IsSessionDraining(sess.SessionID) {
+			return
+		}
 		h.applyChatSessionUpdate(sess, func() {
 			sess.SetCompacting(false)
 			settleChatSessionStreamingRows(sess, true)
@@ -1497,12 +1500,22 @@ func (h *ADEHost) resubscribeOpenChatSessionsAsync(client *ipc.Client) {
 	if len(ids) == 0 {
 		return
 	}
+	h.resubscribeSessionListAsync(client, ids)
+}
+
+func (h *ADEHost) resubscribeSessionListAsync(client *ipc.Client, ids []string) {
+	if client == nil || client.Closed() || len(ids) == 0 {
+		return
+	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		for _, id := range ids {
 			if client.Closed() || ctx.Err() != nil {
 				return
+			}
+			if h.IsSessionDraining(id) {
+				continue
 			}
 			sess := h.ChatSession(id)
 			startGen := h.chatLiveEventGen(sess)

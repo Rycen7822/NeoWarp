@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -47,11 +48,268 @@ func (h *ADEHost) clearDaemonClientStateLocked() {
 	h.daemonClient = nil
 	h.daemonVersion = ""
 	h.daemonBinaryHash = ""
+	h.daemonSupportsHandoff = false
 	h.chatDecoders = nil
 	h.botsDaemonSuspended = false
 	h.botsSuspendSynced = false
 	h.botsSuspendedGen = 0
 	h.clearADEWireAuxLocked()
+}
+
+func (h *ADEHost) detachDrainingClientsLocked() []*ipc.Client {
+	if len(h.drainingClients) == 0 {
+		return nil
+	}
+	seen := make(map[*ipc.Client]struct{}, len(h.drainingClients))
+	out := make([]*ipc.Client, 0, len(h.drainingClients))
+	for _, c := range h.drainingClients {
+		if c == nil {
+			continue
+		}
+		if _, dup := seen[c]; !dup {
+			seen[c] = struct{}{}
+			out = append(out, c)
+		}
+	}
+	clear(h.drainingClients)
+	return out
+}
+
+func (h *ADEHost) DaemonSupportsHandoff() bool {
+	if h == nil {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.liveDaemonClientLocked() != nil && h.daemonSupportsHandoff
+}
+
+func (h *ADEHost) DrainingClientForSession(sessionID string) *ipc.Client {
+	if h == nil {
+		return nil
+	}
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return nil
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.drainingClientForSessionLocked(sid)
+}
+
+func (h *ADEHost) drainingClientForSessionLocked(sid string) *ipc.Client {
+	if sid == "" || h.drainingClients == nil {
+		return nil
+	}
+	dc := h.drainingClients[sid]
+	if dc == nil {
+		return nil
+	}
+	if dc.Closed() {
+		delete(h.drainingClients, sid)
+		return nil
+	}
+	return dc
+}
+
+func (h *ADEHost) clientForChatSessionLocked(sid string) *ipc.Client {
+	if dc := h.drainingClientForSessionLocked(sid); dc != nil {
+		return dc
+	}
+	return h.liveDaemonClientLocked()
+}
+
+func (h *ADEHost) DaemonClientForSession(sessionID string) *ipc.Client {
+	if h == nil {
+		return nil
+	}
+	sid := strings.TrimSpace(sessionID)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.clientForChatSessionLocked(sid)
+}
+
+func (h *ADEHost) IsSessionDraining(sessionID string) bool {
+	return h.DrainingClientForSession(sessionID) != nil
+}
+
+func (h *ADEHost) DrainingSessionCount() int {
+	if h == nil {
+		return 0
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	n := 0
+	for sid, c := range h.drainingClients {
+		if c == nil || c.Closed() {
+			delete(h.drainingClients, sid)
+			continue
+		}
+		n++
+	}
+	return n
+}
+
+func (h *ADEHost) AttachDrainingDaemon(
+	ctx context.Context,
+	ep ipc.Endpoint,
+	sessionIDs []string,
+) (*ipc.Client, error) {
+	if h == nil {
+		return nil, ipc.ErrClientClosed
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		return nil, ipc.ErrClientClosed
+	}
+	dialer := h.cfg.DaemonDialer
+	clientCfg := h.cfg.DaemonClientConfig
+	h.mu.Unlock()
+
+	origNotif := clientCfg.OnNotification
+	clientCfg.OnNotification = func(method string, params json.RawMessage) {
+		if origNotif != nil {
+			origNotif(method, params)
+		}
+		h.handleDaemonNotification(method, params)
+	}
+	if dialer == nil {
+		dialer = ipc.Dial
+	}
+	drainCli, err := dialer(ctx, ep, clientCfg)
+	if err != nil {
+		return nil, err
+	}
+	if drainCli.Closed() {
+		_ = drainCli.Close()
+		return nil, ipc.ErrClientClosed
+	}
+
+	pinned := make([]string, 0, len(sessionIDs))
+	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		_ = drainCli.Close()
+		return nil, ipc.ErrClientClosed
+	}
+	if h.drainingClients == nil {
+		h.drainingClients = make(map[string]*ipc.Client)
+	}
+	for _, raw := range sessionIDs {
+		sid := strings.TrimSpace(raw)
+		if sid == "" {
+			continue
+		}
+		h.drainingClients[sid] = drainCli
+		delete(h.chatDecoders, sid)
+		pinned = append(pinned, sid)
+	}
+	h.mu.Unlock()
+
+	if len(pinned) == 0 {
+		_ = drainCli.Close()
+		return nil, nil
+	}
+
+	subCtx, cancel := boundedRPCCtx(ctx, 4*time.Second)
+	for _, sid := range pinned {
+		var subRes chatSubscribeResponse
+		if err := drainCli.Call(subCtx, rpcv1.MethodChatSubscribe, map[string]any{
+			"session_id":            sid,
+			"include_live_snapshot": true,
+		}, &subRes); err == nil && subRes.LiveSnapshot != nil {
+			if sess := h.ChatSession(sid); sess != nil {
+				h.applyWireEventToChatSession(sess, *subRes.LiveSnapshot)
+			}
+			if !subRes.LiveSnapshot.TurnRunning {
+				h.UnpinDrainingSession(sid)
+			}
+		}
+	}
+	cancel()
+
+	go func() {
+		<-drainCli.Done()
+		var unpinned []string
+		h.mu.Lock()
+		for sid, c := range h.drainingClients {
+			if c == drainCli {
+				delete(h.drainingClients, sid)
+				delete(h.chatDecoders, sid)
+				unpinned = append(unpinned, sid)
+			}
+		}
+		primary := h.liveDaemonClientLocked()
+		h.mu.Unlock()
+		if primary != nil && len(unpinned) > 0 {
+			h.resubscribeSessionListAsync(primary, unpinned)
+		}
+	}()
+
+	return drainCli, nil
+}
+
+func (h *ADEHost) UnpinDrainingSession(sessionID string) {
+	if h == nil {
+		return
+	}
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return
+	}
+	h.mu.Lock()
+	if h.drainingClients == nil {
+		h.mu.Unlock()
+		return
+	}
+	dc := h.drainingClients[sid]
+	if dc == nil {
+		h.mu.Unlock()
+		return
+	}
+	delete(h.drainingClients, sid)
+	delete(h.chatDecoders, sid)
+	stillUsed := false
+	for _, other := range h.drainingClients {
+		if other == dc {
+			stillUsed = true
+			break
+		}
+	}
+	primary := h.liveDaemonClientLocked()
+	h.mu.Unlock()
+
+	if primary != nil {
+		h.resubscribeSessionListAsync(primary, []string{sid})
+	}
+	if !stillUsed {
+		_ = dc.Close()
+	}
+}
+
+func (h *ADEHost) DetachPrimaryClientForHandoff(oldClient *ipc.Client) {
+	if h == nil || oldClient == nil {
+		return
+	}
+	h.mu.Lock()
+	flightCancel := h.cancelDaemonFlightLocked()
+	var detached *ipc.Client
+	if h.daemonClient == oldClient {
+		detached, _ = h.detachDaemonLocked(true)
+	}
+	h.mu.Unlock()
+	if flightCancel != nil {
+		flightCancel()
+	}
+	if detached != nil {
+		_ = detached.Close()
+	} else {
+		_ = oldClient.Close()
+	}
 }
 
 // DaemonVersion returns the version string reported by neowarpd during rpc.hello.
@@ -107,12 +365,18 @@ func (h *ADEHost) PrepareForHotSwap() {
 	h.mu.Lock()
 	flightCancel := h.cancelDaemonFlightLocked()
 	client, _ := h.detachDaemonLocked(true)
+	drainClients := h.detachDrainingClientsLocked()
 	h.mu.Unlock()
 	if flightCancel != nil {
 		flightCancel()
 	}
 	if client != nil {
 		_ = client.Close()
+	}
+	for _, dc := range drainClients {
+		if dc != nil {
+			_ = dc.Close()
+		}
 	}
 }
 
@@ -446,6 +710,7 @@ func (h *ADEHost) connectDaemonWithGen(
 		daemonHash = strings.TrimSpace(helloRes.BinaryHash)
 		h.daemonVersion = daemonVer
 		h.daemonBinaryHash = daemonHash
+		h.daemonSupportsHandoff = slices.Contains(helloRes.Features, "side-by-side-handoff")
 	}
 	isReconnect := h.hasConnectedOnce
 	h.hasConnectedOnce = true
@@ -1278,7 +1543,7 @@ func (h *ADEHost) handleChatEventNotification(params json.RawMessage) {
 	decoded, err := dec.Decode(msg.Event)
 	if err != nil {
 		delete(h.chatDecoders, sessID)
-		client := h.liveDaemonClientLocked()
+		client := h.clientForChatSessionLocked(sessID)
 		shouldResync := client != nil && !h.chatResyncInFlight[sessID] && h.allowChatResyncAttemptLocked(sessID)
 		if shouldResync {
 			if h.chatResyncInFlight == nil {
@@ -1301,9 +1566,13 @@ func (h *ADEHost) handleChatEventNotification(params json.RawMessage) {
 	batch = append(batch, pendingEarly...)
 	batch = append(batch, decoded)
 	enqueued := h.enqueueChatEventsLocked(sessID, sess, batch...)
+	shouldUnpin := !decoded.TurnRunning && h.drainingClientForSessionLocked(sessID) != nil
 	h.mu.Unlock()
 	h.resetChatResyncThrottle(sessID)
 	if enqueued {
 		h.scheduleChatEventDrain(sessID, sess, batch)
+	}
+	if shouldUnpin {
+		go h.UnpinDrainingSession(sessID)
 	}
 }

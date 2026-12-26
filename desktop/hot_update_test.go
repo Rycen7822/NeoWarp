@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Rycen7822/NeoWarp/core/chat/journal"
 	"github.com/Rycen7822/NeoWarp/platform/ipc"
 	"github.com/Rycen7822/NeoWarp/platform/sxs"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
@@ -506,4 +507,196 @@ func TestTriggerHotSwapSkipsGuardForHostedPTYAndGuardsUnhostedPTY(t *testing.T) 
 			t.Fatal("unhosted PTY running command must open terminal activity guard")
 		}
 	})
+}
+
+func TestHotUpdateSideBySideHandoffUpgradesDaemonMidTurnWithoutInterruptingStream(t *testing.T) {
+	loadGhosttyForTest(t)
+	ctx := context.Background()
+
+	oldHash := strings.Repeat("a", 64)
+	newHash := strings.Repeat("b", 64)
+	primaryEP := ipc.Endpoint{Kind: ipc.TransportNamedPipe, Address: `\\.\pipe\neowarp-ho-primary`}
+	drainEP := ipc.Endpoint{Kind: ipc.TransportNamedPipe, Address: `\\.\pipe\neowarp-ho-drain`}
+
+	var curPrimaryHash atomic.Value
+	curPrimaryHash.Store(oldHash)
+
+	drainSrv := ipc.NewServer(ipc.ServerConfig{
+		Version:    "1.0.0",
+		BinaryHash: oldHash,
+		Features:   []string{"side-by-side-handoff"},
+	})
+	var drainSubReady atomic.Bool
+	var drainConnMu sync.Mutex
+	var drainSubConn *ipc.Conn
+	drainSrv.Register(rpcv1.MethodChatSubscribe, func(callCtx context.Context, _ json.RawMessage) (any, error) {
+		drainConnMu.Lock()
+		drainSubConn, _ = ipc.ConnFromContext(callCtx)
+		drainConnMu.Unlock()
+		drainSubReady.Store(true)
+		return map[string]any{
+			"ok": true,
+			"live_snapshot": journal.WireEvent{
+				Epoch:       "ep-1",
+				TurnRunning: true,
+			},
+		}, nil
+	})
+	var stopSentToDrain atomic.Bool
+	drainSrv.Register(rpcv1.MethodChatSessionStop, func(_ context.Context, _ json.RawMessage) (any, error) {
+		stopSentToDrain.Store(true)
+		return map[string]any{"ok": true}, nil
+	})
+
+	newPrimarySrv := func() *ipc.Server {
+		h := curPrimaryHash.Load().(string)
+		s := ipc.NewServer(ipc.ServerConfig{
+			Version:    "1.0.0",
+			BinaryHash: h,
+			Features:   []string{"side-by-side-handoff"},
+		})
+		s.Register(rpcv1.MethodDesktopRegister, func(_ context.Context, _ json.RawMessage) (any, error) {
+			return map[string]any{"ok": true}, nil
+		})
+		s.Register(rpcv1.MethodEventSubscribe, func(_ context.Context, _ json.RawMessage) (any, error) {
+			return map[string]any{"ok": true}, nil
+		})
+		s.Register(rpcv1.MethodBoardList, func(_ context.Context, _ json.RawMessage) (any, error) {
+			return map[string]any{"boards": []any{}}, nil
+		})
+		s.Register(rpcv1.MethodWarehouseList, func(_ context.Context, _ json.RawMessage) (any, error) {
+			return map[string]any{"templates": []any{}}, nil
+		})
+		s.Register(rpcv1.MethodChatSubscribe, func(_ context.Context, _ json.RawMessage) (any, error) {
+			return map[string]any{"ok": true}, nil
+		})
+		s.Register(rpcv1.MethodDaemonStatus, func(_ context.Context, _ json.RawMessage) (any, error) {
+			turns := 0
+			if curPrimaryHash.Load().(string) == oldHash {
+				turns = 1
+			}
+			return rpcv1.DaemonStatusResult{
+				BinaryHash:      curPrimaryHash.Load().(string),
+				ActiveChatTurns: turns,
+			}, nil
+		})
+		s.Register(rpcv1.MethodDaemonDrain, func(_ context.Context, raw json.RawMessage) (any, error) {
+			var p rpcv1.DaemonDrainParams
+			_ = json.Unmarshal(raw, &p)
+			if p.Mode != "handoff" {
+				return rpcv1.DaemonDrainResult{Busy: true, ActiveChatTurns: 1}, nil
+			}
+			curPrimaryHash.Store(newHash)
+			return rpcv1.DaemonDrainResult{
+				DrainedCleanly:          false,
+				Busy:                    true,
+				ActiveChatTurns:         1,
+				HandoffAccepted:         true,
+				DrainingSessionIDs:      []string{"sess-live"},
+				DrainingEndpointKind:    string(drainEP.Kind),
+				DrainingEndpointAddress: drainEP.Address,
+			}, nil
+		})
+		return s
+	}
+
+	sh, err := NewShell(ShellConfig{
+		AppVersion:  "1.0.0",
+		DataDir:     t.TempDir(),
+		ConnFactory: pipeConnFactory,
+		DaemonSpawner: func(_ context.Context, _ string, _ ipc.Endpoint) (io.Closer, error) {
+			return newFakeDaemonProc(nil), nil
+		},
+		DaemonDialer: func(_ context.Context, ep ipc.Endpoint, cfg ipc.ClientConfig) (*ipc.Client, error) {
+			cSide, sSide := net.Pipe()
+			if ep.Address == drainEP.Address {
+				go func() { _ = drainSrv.ServeConn(ctx, sSide) }()
+				return ipc.NewClient(cSide, cfg), nil
+			}
+			srv := newPrimarySrv()
+			go func() { _ = srv.ServeConn(ctx, sSide) }()
+			return ipc.NewClient(cSide, cfg), nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	hc := sh.HotUpdate()
+	hc.mu.Lock()
+	hc.stagedDaemonHash = func() (string, error) { return newHash, nil }
+	hc.mu.Unlock()
+
+	tt := ui.NewTester(sh.View, 1280, 720)
+	tt.Frame()
+
+	ade := sh.ADE()
+	ade.OpenChatSession("sess-live", "Live Turn")
+	ade.ActivateProjects()
+	if _, err := ade.ConnectDaemon(ctx, &primaryEP); err != nil {
+		t.Fatalf("ConnectDaemon: %v", err)
+	}
+
+	dl := time.Now().Add(4 * time.Second)
+	for time.Now().Before(dl) {
+		tt.Frame()
+		if ade.DaemonBinaryHash() == newHash && ade.IsSessionDraining("sess-live") {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if ade.DaemonBinaryHash() != newHash {
+		t.Fatalf("expected immediate primary daemon upgrade to %q, got %q", newHash, ade.DaemonBinaryHash())
+	}
+	if hc.daemonUpgradePending.Peek() {
+		t.Fatal("side-by-side handoff should clear daemonUpgradePending immediately")
+	}
+	if !ade.IsSessionDraining("sess-live") || !drainSubReady.Load() {
+		t.Fatalf("expected sess-live pinned on draining daemon (draining=%v sub=%v)",
+			ade.IsSessionDraining("sess-live"), drainSubReady.Load())
+	}
+	if ade.DaemonClientForSession("sess-live") == ade.DaemonClient() {
+		t.Fatal("DaemonClientForSession(sess-live) must route to draining client while pinned")
+	}
+	if ade.DaemonClientForSession("sess-other") != ade.DaemonClient() {
+		t.Fatal("DaemonClientForSession(sess-other) must route to new primary client")
+	}
+
+	if err := ade.DaemonClientForSession("sess-live").Call(
+		ctx, rpcv1.MethodChatSessionStop, map[string]any{"session_id": "sess-live"}, nil,
+	); err != nil {
+		t.Fatalf("stop on draining session: %v", err)
+	}
+	if !stopSentToDrain.Load() {
+		t.Fatal("expected stop RPC to reach draining daemon")
+	}
+
+	drainConnMu.Lock()
+	subConn := drainSubConn
+	drainConnMu.Unlock()
+	if err := drainSrv.NotifyConn(subConn, rpcv1.MethodChatEvent, map[string]any{
+		"session_id": "sess-live",
+		"event": journal.WireEvent{
+			Epoch:       "ep-1",
+			TurnRunning: false,
+		},
+	}); err != nil {
+		t.Fatalf("NotifyConn chat.event: %v", err)
+	}
+	dl = time.Now().Add(3 * time.Second)
+	for time.Now().Before(dl) {
+		tt.Frame()
+		if !ade.IsSessionDraining("sess-live") && ade.DrainingSessionCount() == 0 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if ade.IsSessionDraining("sess-live") || ade.DrainingSessionCount() != 0 {
+		t.Fatalf("expected sess-live to auto-unpin after !TurnRunning (draining=%v count=%d)",
+			ade.IsSessionDraining("sess-live"), ade.DrainingSessionCount())
+	}
+	if ade.DaemonClientForSession("sess-live") != ade.DaemonClient() {
+		t.Fatal("after unpin, DaemonClientForSession(sess-live) must route to new primary daemon")
+	}
 }
