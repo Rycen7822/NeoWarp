@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	coreprojects "github.com/Rycen7822/NeoWarp/core/projects"
+	wscontract "github.com/Rycen7822/NeoWarp/core/workspace"
 	"github.com/Rycen7822/NeoWarp/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/desktop/projects"
@@ -43,6 +45,7 @@ type newTabGroupContext struct {
 	WorkspaceDir string
 	Host         termcontract.HostTarget
 	WSLDistro    string
+	IsSSH        bool
 	LiveEnv      map[string]string
 	FromTerminal bool
 	HasGroup     bool
@@ -287,6 +290,9 @@ func (sh *Shell) groupContextFromActiveTerminal() newTabGroupContext {
 			if spec.WSLDistro != "" {
 				ctx.WSLDistro = spec.WSLDistro
 			}
+			if spec.SSH != nil {
+				ctx.IsSSH = true
+			}
 			if ctx.WorkspaceDir == "" && strings.TrimSpace(spec.CWD) != "" {
 				ctx.WorkspaceDir = strings.TrimSpace(spec.CWD)
 			}
@@ -336,6 +342,8 @@ func (sh *Shell) groupContextFromBinding(b tabWorkspaceBinding, fromTerminal boo
 				if env.Kind == coreprojects.EnvKindWSL {
 					ctx.Host = termcontract.HostWSL
 					ctx.WSLDistro = env.WSLDistro
+				} else if env.Kind == coreprojects.EnvKindSSH {
+					ctx.IsSSH = true
 				}
 			}
 		}
@@ -450,6 +458,39 @@ func (sh *Shell) openAndActivateTerminalTab(
 	return tab.ID, nil
 }
 
+func isLocalUsableDir(raw string) bool {
+	dir := strings.TrimSpace(raw)
+	if dir == "" || dir == "~" || strings.HasPrefix(dir, "~/") {
+		return false
+	}
+	if runtime.GOOS == "windows" && wscontract.ClassifyPath(dir) == wscontract.PathLinux {
+		return false
+	}
+	return true
+}
+
+func (sh *Shell) isForeignGroupContextForLocal(gctx newTabGroupContext) bool {
+	if gctx.Host == termcontract.HostWSL || strings.TrimSpace(gctx.WSLDistro) != "" || gctx.IsSSH {
+		return true
+	}
+	envID := strings.TrimSpace(gctx.EnvID)
+	if envID != "" {
+		if _, isWSL := coreprojects.ParseWSLEnvID(envID); isWSL {
+			return true
+		}
+		if strings.HasPrefix(strings.ToLower(envID), "ssh:") {
+			return true
+		}
+		if env := sh.resolveEnvironmentByID(envID, gctx.WorkspaceDir); env.Kind != coreprojects.EnvKindLocal {
+			return true
+		}
+	}
+	if dir := strings.TrimSpace(gctx.WorkspaceDir); dir != "" && !isLocalUsableDir(dir) {
+		return true
+	}
+	return false
+}
+
 func (sh *Shell) LaunchProfileTab(
 	profile LocalShellProfile,
 	scope string,
@@ -468,15 +509,23 @@ func (sh *Shell) LaunchProfileTab(
 	var binding tabWorkspaceBinding
 	if effScope == newTabScopeGroup {
 		gctx := sh.resolveNewTabGroupContext()
-		cwd := firstNonEmptyString(gctx.WorkspaceDir, sh.activeCWD.Peek(), resolveInitialDir(sh.cfg.TerminalDir))
-		spec.CWD = cwd
-		spec.Env = inheritedLocalEnvSlice(cwd, gctx)
-		if gctx.ProjectID != "" {
-			binding = tabWorkspaceBinding{
-				ProjectID:    gctx.ProjectID,
-				WorkspaceID:  gctx.WorkspaceID,
-				EnvID:        firstNonEmptyString(gctx.EnvID, coreprojects.EnvLocalID),
-				WorkspaceDir: cwd,
+		if sh.isForeignGroupContextForLocal(gctx) {
+			spec.CWD = firstNonEmptyString(standaloneHomeDir(sh.Settings()), resolveInitialDir(sh.cfg.TerminalDir))
+		} else {
+			activeCWD := strings.TrimSpace(sh.activeCWD.Peek())
+			if !isLocalUsableDir(activeCWD) {
+				activeCWD = ""
+			}
+			cwd := firstNonEmptyString(gctx.WorkspaceDir, activeCWD, resolveInitialDir(sh.cfg.TerminalDir))
+			spec.CWD = cwd
+			spec.Env = inheritedLocalEnvSlice(cwd, gctx)
+			if gctx.ProjectID != "" {
+				binding = tabWorkspaceBinding{
+					ProjectID:    gctx.ProjectID,
+					WorkspaceID:  gctx.WorkspaceID,
+					EnvID:        firstNonEmptyString(gctx.EnvID, coreprojects.EnvLocalID),
+					WorkspaceDir: cwd,
+				}
 			}
 		}
 	} else {

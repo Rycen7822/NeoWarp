@@ -6187,3 +6187,555 @@ func TestRightSidebarAdaptive70PercentExpandAndSplit(t *testing.T) {
 
 	assertReactiveClean(t, tt)
 }
+
+type resolvingGitService struct {
+	topRoot string
+	status  wscontract.RepoStatus
+	diffs   []wscontract.FileDiff
+}
+
+func (g *resolvingGitService) ResolveRepoRoot(_ context.Context, _ string) (string, error) {
+	return g.topRoot, nil
+}
+
+func (g *resolvingGitService) Status(_ context.Context, _ string) (wscontract.RepoStatus, error) {
+	return g.status, nil
+}
+
+func (g *resolvingGitService) DiffWorktree(_ context.Context, _ string) ([]wscontract.FileDiff, error) {
+	return g.diffs, nil
+}
+
+func (g *resolvingGitService) MergeBase(_ context.Context, _, _ string) (string, error) {
+	return "", nil
+}
+
+func (g *resolvingGitService) DiffMergeBase(_ context.Context, _, _ string) ([]wscontract.FileDiff, error) {
+	return g.diffs, nil
+}
+
+func (g *resolvingGitService) ShowBlob(_ context.Context, _, _ string) ([]byte, error) {
+	return nil, nil
+}
+
+func TestReviewOpenFileUsesResolvedSubdirTopLevelRoot(t *testing.T) {
+	loadGhosttyForTest(t)
+
+	topDir := t.TempDir()
+	subDir := filepath.Join(topDir, "desktop")
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	targetFile := filepath.Join(subDir, "sample.go")
+	if err := os.WriteFile(targetFile, []byte("package desktop\n"), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	gitSvc := &resolvingGitService{
+		topRoot: topDir,
+		status: wscontract.RepoStatus{
+			Branch:  "main",
+			Entries: []wscontract.StatusEntry{{Path: "desktop/sample.go", Worktree: 'M'}},
+		},
+		diffs: []wscontract.FileDiff{{
+			Path:      "desktop/sample.go",
+			Additions: 1,
+			Patch:     "--- a/desktop/sample.go\n+++ b/desktop/sample.go\n@@ -1 +1,2 @@\n package desktop\n+// hi\n",
+		}},
+	}
+
+	sh, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		TerminalDir: subDir,
+		ConnFactory: pipeConnFactory,
+		GitService:  gitSvc,
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	tt := ui.NewTester(sh.View, 1280, 760)
+	defer tt.Close()
+	tt.Frame()
+
+	sh.ToggleGitReview()
+	tt.Frame()
+	if !waitUntilFrame(tt, 2*time.Second, func() bool {
+		return len(sh.ReviewState().WorktreeCards()) == 1
+	}) {
+		t.Fatal("review cards did not load")
+	}
+	if got := sh.ReviewState().EffectiveRepoRoot(); !strings.EqualFold(filepath.Clean(got), filepath.Clean(topDir)) {
+		t.Fatalf("EffectiveRepoRoot() = %q, want %q", got, topDir)
+	}
+
+	if err := tt.Click("Open file desktop/sample.go"); err != nil {
+		t.Fatalf("click Open file desktop/sample.go: %v", err)
+	}
+	tt.Frame()
+	gotLink := sh.PreviewState().CurrentLink()
+	if !strings.EqualFold(filepath.Clean(gotLink.NativePath), filepath.Clean(targetFile)) {
+		t.Fatalf("PreviewState opened %q, want %q", gotLink.NativePath, targetFile)
+	}
+	if sh.PreviewState().Mode() != preview.ModeText {
+		t.Fatalf("PreviewState().Mode() = %v, want ModeText", sh.PreviewState().Mode())
+	}
+}
+
+func TestSSHWorkspaceClearsReviewTargetAndBlocksRemoteOpenAndOSC7(t *testing.T) {
+	loadGhosttyForTest(t)
+
+	localDir := t.TempDir()
+	extCalls := 0
+	gitSvc := &scriptedGitService{
+		status: wscontract.RepoStatus{Branch: "main"},
+	}
+	sh, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		TerminalDir: localDir,
+		ConnFactory: pipeConnFactory,
+		GitService:  gitSvc,
+		ExternalOpener: func(_ preview.ResolvedLink) error {
+			extCalls++
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	sh.wb.gitPollInterval = 40 * time.Millisecond
+	tt := ui.NewTester(sh.View, 1280, 760)
+	defer tt.Close()
+	tt.Frame()
+
+	sh.ToggleGitReview()
+	tt.Frame()
+	sh.wb.gitPollMu.Lock()
+	pollerRunning := sh.wb.gitPollCancel != nil
+	sh.wb.gitPollMu.Unlock()
+	if !pollerRunning {
+		t.Fatal("expected git poller running on local repo before SSH switch")
+	}
+
+	envSSH := rpcv1.Environment{
+		ID:    "ssh:prod",
+		Kind:  coreprojects.EnvKindSSH,
+		Label: "prod",
+		SSHConfig: &rpcv1.SSHConfig{
+			Host: "prod.example",
+			User: "ops",
+		},
+	}
+	wsSSH := rpcv1.Workspace{
+		ID:    "ws-ssh",
+		EnvID: envSSH.ID,
+		Path:  "/srv/app",
+	}
+	sh.syncWorkspaceContext(wsSSH, envSSH)
+	tt.Frame()
+
+	if got := sh.ReviewState().RepoRoot(); got != "" {
+		t.Fatalf("reviewState.RepoRoot() after SSH switch = %q, want empty", got)
+	}
+	revHost, revSvc := sh.activeReviewGitService()
+	if revHost.Kind != wscontract.HostRemote || revSvc != nil {
+		t.Fatalf("activeReviewGitService() = (%+v, %v), want (HostRemote, nil)", revHost, revSvc)
+	}
+	sh.wb.gitPollMu.Lock()
+	stillPolling := sh.wb.gitPollCancel != nil
+	sh.wb.gitPollMu.Unlock()
+	if stillPolling {
+		t.Fatal("git poller must stop after switching to SSH workspace")
+	}
+
+	sshSpec := termcontract.SessionLaunchSpec{
+		Host: termcontract.HostLocal,
+		SSH:  &termcontract.SSHSpec{Host: "prod.example"},
+	}
+	for _, remotePath := range []string{"/etc/hosts", "/mnt/d/repo", "~", "relative"} {
+		if dir, ok := resolvePaneGitDir(sshSpec, remotePath); ok {
+			t.Fatalf("resolvePaneGitDir(sshSpec, %q) = (%q, true), want (\"\", false)", remotePath, dir)
+		}
+	}
+
+	remoteLink := preview.ResolvedLink{
+		Raw:      "/etc/hosts",
+		Host:     wscontract.Host{Kind: wscontract.HostRemote, ID: "ssh:prod"},
+		HostPath: "/etc/hosts",
+	}
+	if err := sh.openLinkExternal(remoteLink); !errors.Is(err, preview.ErrRemoteNotLocal) {
+		t.Fatalf("openLinkExternal(HostRemote) err = %v, want ErrRemoteNotLocal", err)
+	}
+	if extCalls != 0 {
+		t.Fatalf("ExternalOpener called %d times for HostRemote link, want 0", extCalls)
+	}
+}
+
+func TestUnexpandedTildeWSLTabClearsStaleRepoAndPopulatesOnOSC7(t *testing.T) {
+	loadGhosttyForTest(t)
+
+	localDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(localDir, "local.txt"), []byte("local"), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	const distro = "Ubuntu-24.04"
+	const wslEnvID = "wsl:" + distro
+
+	gitSvc := &scriptedGitService{
+		status: wscontract.RepoStatus{Branch: "main"},
+	}
+	sh, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		TerminalDir: localDir,
+		ConnFactory: pipeConnFactory,
+		GitService:  gitSvc,
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	sh.wb.gitPollInterval = 40 * time.Millisecond
+	tt := ui.NewTester(sh.View, 1280, 760)
+	defer tt.Close()
+	tt.Frame()
+
+	sh.ToggleGitReview()
+	tt.Frame()
+	if sh.wb.filesModel.Root() == "" || len(sh.wb.filesModel.VisibleRows()) == 0 {
+		t.Fatalf("expected populated local filesModel before WSL switch, root=%q rows=%d",
+			sh.wb.filesModel.Root(), len(sh.wb.filesModel.VisibleRows()))
+	}
+
+	envWSL := rpcv1.Environment{
+		ID:        wslEnvID,
+		Kind:      coreprojects.EnvKindWSL,
+		Label:     distro,
+		WSLDistro: distro,
+	}
+	sh.ProjectsState().SetCatalog(rpcv1.CatalogSnapshot{
+		Environments: []rpcv1.Environment{
+			{ID: coreprojects.EnvLocalID, Kind: coreprojects.EnvKindLocal, Label: "Local"},
+			envWSL,
+		},
+	})
+
+	if _, err := sh.LaunchEnvTab(envWSL, newTabScopeStandalone, ""); err != nil {
+		t.Fatalf("LaunchEnvTab(WSL): %v", err)
+	}
+	tt.Frame()
+
+	if got := sh.wb.reviewState.RepoRoot(); got != "" {
+		t.Fatalf("reviewState.RepoRoot() on unexpanded-tilde WSL tab = %q, want empty", got)
+	}
+	sh.wb.gitPollMu.Lock()
+	polling := sh.wb.gitPollCancel != nil
+	sh.wb.gitPollMu.Unlock()
+	if polling {
+		t.Fatal("git poller must stop when switching to unexpanded-tilde WSL tab")
+	}
+	if sh.wb.filesModel.Host().Kind != wscontract.HostWSL || sh.wb.filesModel.Host().Distro != distro {
+		t.Fatalf("filesModel host = %+v, want HostWSL(%s)", sh.wb.filesModel.Host(), distro)
+	}
+	if got := sh.wb.filesModel.Root(); got != "" {
+		t.Fatalf("filesModel.Root() on unexpanded-tilde WSL tab = %q, want empty", got)
+	}
+	if rows := sh.wb.filesModel.VisibleRows(); len(rows) != 0 {
+		t.Fatalf("filesModel.VisibleRows() on unexpanded-tilde WSL tab = %d, want 0", len(rows))
+	}
+
+	paneID := sh.Workspace().ActivePaneID()
+	sh.Workspace().HandleOSC7(paneID, termcontract.OSC7Event{Path: "/home/xu/repo"})
+	sh.syncActiveTabMetadata()
+	if got := sh.wb.reviewState.RepoRoot(); got != "/home/xu/repo" {
+		t.Fatalf("after OSC 7: reviewState.RepoRoot() = %q, want /home/xu/repo", got)
+	}
+	if got := sh.wb.filesModel.Root(); got != "/home/xu/repo" {
+		t.Fatalf("after OSC 7: filesModel.Root() = %q, want /home/xu/repo", got)
+	}
+}
+
+func TestLaunchProfileTabInGroupScopeSkipsForeignWSLandSSHContext(t *testing.T) {
+	localDir := t.TempDir()
+	var (
+		mu    sync.Mutex
+		specs []termcontract.SessionLaunchSpec
+	)
+	sh, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		TerminalDir: localDir,
+		ConnFactory: func(fctx context.Context, spec termcontract.SessionLaunchSpec) (io.ReadWriteCloser, error) {
+			mu.Lock()
+			specs = append(specs, spec)
+			mu.Unlock()
+			return pipeConnFactory(fctx, spec)
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	envWSL := rpcv1.Environment{
+		ID:        "wsl:Ubuntu-24.04",
+		Kind:      coreprojects.EnvKindWSL,
+		Label:     "Ubuntu-24.04",
+		WSLDistro: "Ubuntu-24.04",
+	}
+	envSSH := rpcv1.Environment{
+		ID:    "ssh:prod",
+		Kind:  coreprojects.EnvKindSSH,
+		Label: "prod",
+		SSHConfig: &rpcv1.SSHConfig{
+			Host: "prod.example",
+			User: "ops",
+		},
+	}
+	sh.ProjectsState().SetCatalog(rpcv1.CatalogSnapshot{
+		Environments: []rpcv1.Environment{
+			{ID: coreprojects.EnvLocalID, Kind: coreprojects.EnvKindLocal, Label: "Local"},
+			envWSL,
+			envSSH,
+		},
+		Projects: []rpcv1.Project{
+			{ID: "proj-remote", DisplayName: "RemoteProj"},
+		},
+		Workspaces: []rpcv1.Workspace{
+			{ID: "ws-wsl", ProjectID: "proj-remote", EnvID: envWSL.ID, Path: "/home/xu/repo"},
+			{ID: "ws-ssh", ProjectID: "proj-remote", EnvID: envSSH.ID, Path: "/srv/app"},
+		},
+	})
+
+	profile := LocalShellProfile{Kind: termcontract.ShellPwsh}
+
+	wslTabID, err := sh.openAndActivateTerminalTab(
+		termcontract.SessionLaunchSpec{Host: termcontract.HostWSL, WSLDistro: "Ubuntu-24.04", CWD: "/home/xu/repo"},
+		tabWorkspaceBinding{ProjectID: "proj-remote", WorkspaceID: "ws-wsl", EnvID: envWSL.ID, WorkspaceDir: "/home/xu/repo"},
+		"",
+	)
+	if err != nil {
+		t.Fatalf("open WSL tab: %v", err)
+	}
+	_ = wslTabID
+
+	localFromWSL, err := sh.LaunchProfileTab(profile, newTabScopeGroup, "")
+	if err != nil {
+		t.Fatalf("LaunchProfileTab from WSL group: %v", err)
+	}
+	mu.Lock()
+	wslLaunched := specs[len(specs)-1]
+	mu.Unlock()
+	if wslLaunched.CWD == "/home/xu/repo" || strings.HasPrefix(wslLaunched.CWD, "~") {
+		t.Fatalf("local tab from WSL group copied foreign CWD %q", wslLaunched.CWD)
+	}
+	if b, ok := sh.terminalTabBinding(localFromWSL); ok && (b.EnvID == envWSL.ID || b.WorkspaceDir == "/home/xu/repo") {
+		t.Fatalf("local tab from WSL group copied foreign binding %+v", b)
+	}
+
+	_, err = sh.openAndActivateTerminalTab(
+		termcontract.SessionLaunchSpec{Host: termcontract.HostLocal, SSH: &termcontract.SSHSpec{Host: "prod.example", RemoteDir: "/srv/app"}},
+		tabWorkspaceBinding{ProjectID: "proj-remote", WorkspaceID: "ws-ssh", EnvID: envSSH.ID, WorkspaceDir: "/srv/app"},
+		"",
+	)
+	if err != nil {
+		t.Fatalf("open SSH tab: %v", err)
+	}
+
+	localFromSSH, err := sh.LaunchProfileTab(profile, newTabScopeGroup, "")
+	if err != nil {
+		t.Fatalf("LaunchProfileTab from SSH group: %v", err)
+	}
+	mu.Lock()
+	sshLaunched := specs[len(specs)-1]
+	mu.Unlock()
+	if sshLaunched.CWD == "/srv/app" {
+		t.Fatalf("local tab from SSH group copied foreign CWD %q", sshLaunched.CWD)
+	}
+	if b, ok := sh.terminalTabBinding(localFromSSH); ok && (b.EnvID == envSSH.ID || b.WorkspaceDir == "/srv/app") {
+		t.Fatalf("local tab from SSH group copied foreign binding %+v", b)
+	}
+}
+
+type gatedSwitchGitService struct {
+	mu       sync.Mutex
+	calls    []string
+	blockDir string
+	started  chan struct{}
+	release  chan struct{}
+	branches map[string]string
+}
+
+func (g *gatedSwitchGitService) Status(ctx context.Context, root string) (wscontract.RepoStatus, error) {
+	g.mu.Lock()
+	g.calls = append(g.calls, root)
+	shouldBlock := g.blockDir != "" && root == g.blockDir
+	started := g.started
+	release := g.release
+	branch := g.branches[root]
+	if shouldBlock {
+		g.blockDir = ""
+	}
+	g.mu.Unlock()
+
+	if shouldBlock {
+		close(started)
+		select {
+		case <-release:
+		case <-ctx.Done():
+			return wscontract.RepoStatus{}, ctx.Err()
+		}
+	}
+	return wscontract.RepoStatus{Branch: branch}, nil
+}
+
+func (g *gatedSwitchGitService) DiffWorktree(_ context.Context, _ string) ([]wscontract.FileDiff, error) {
+	return nil, nil
+}
+
+func (g *gatedSwitchGitService) MergeBase(_ context.Context, _, _ string) (string, error) {
+	return "", nil
+}
+
+func (g *gatedSwitchGitService) DiffMergeBase(_ context.Context, _, _ string) ([]wscontract.FileDiff, error) {
+	return nil, nil
+}
+
+func (g *gatedSwitchGitService) ShowBlob(_ context.Context, _, _ string) ([]byte, error) {
+	return nil, nil
+}
+
+func (g *gatedSwitchGitService) recordedCalls() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return append([]string(nil), g.calls...)
+}
+
+func TestGitRefreshCancelsDebounceTimerAndPreservesDirtyPaneIDOnSwitch(t *testing.T) {
+	loadGhosttyForTest(t)
+
+	dirA := t.TempDir()
+	dirB := t.TempDir()
+	gitSvc := &gatedSwitchGitService{
+		blockDir: dirA,
+		started:  make(chan struct{}),
+		release:  make(chan struct{}),
+		branches: map[string]string{
+			dirA: "branch-a",
+			dirB: "branch-b",
+		},
+	}
+
+	sh, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		TerminalDir: dirA,
+		ConnFactory: pipeConnFactory,
+		GitService:  gitSvc,
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	tt := ui.NewTester(sh.View, 1280, 760)
+	defer tt.Close()
+	tt.Frame()
+
+	tabA := sh.Workspace().ActiveTabID()
+	paneA := sh.Workspace().ActivePaneID()
+	tabB, err := sh.NewTab(context.Background())
+	if err != nil {
+		t.Fatalf("NewTab: %v", err)
+	}
+	paneB := tabB.ActivePaneID
+
+	sh.applyReviewTarget(sh.wb.host, gitSvc, dirA, true)
+	sh.refreshGitWithDelay(dirA, paneA, 40*time.Millisecond)
+	sh.applyReviewTarget(sh.wb.host, gitSvc, dirB, true)
+	time.Sleep(80 * time.Millisecond)
+	for _, c := range gitSvc.recordedCalls() {
+		if c == dirA {
+			t.Fatalf("cancelled debounce timer still invoked git service on stale dirA %q", dirA)
+		}
+	}
+
+	sh.applyReviewTarget(sh.wb.host, gitSvc, dirA, true)
+	sh.runGitRefresh(dirA, paneA, false)
+	select {
+	case <-gitSvc.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for in-flight dirA git refresh to start")
+	}
+
+	sh.applyReviewTarget(sh.wb.host, gitSvc, dirB, true)
+	sh.runGitRefresh(dirB, paneB, false)
+	close(gitSvc.release)
+
+	if !waitUntilFrame(tt, 2*time.Second, func() bool {
+		return sh.ReviewState().RepoStatus().Branch == "branch-b"
+	}) {
+		t.Fatalf("dirty follow-up did not apply branch-b: status=%+v", sh.ReviewState().RepoStatus())
+	}
+	tt.Frame()
+	if !tt.HasText("branch-b") {
+		t.Fatalf("expected paneB footer to render branch-b, texts=%v", tt.Texts())
+	}
+	if err := sh.Workspace().SelectTab(tabA); err != nil {
+		t.Fatalf("SelectTab(tabA): %v", err)
+	}
+	tt.Frame()
+	if tt.HasText("branch-b") {
+		t.Fatalf("paneA was corrupted with paneB's branch-b, texts=%v", tt.Texts())
+	}
+}
+
+func TestWindowPausedAtomicMirrorPausesReviewPollerSafely(t *testing.T) {
+	loadGhosttyForTest(t)
+
+	gitSvc := &scriptedGitService{
+		status: wscontract.RepoStatus{Branch: "main"},
+	}
+	sh, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		TerminalDir: t.TempDir(),
+		ConnFactory: pipeConnFactory,
+		GitService:  gitSvc,
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	sh.wb.gitPollInterval = 25 * time.Millisecond
+	tt := ui.NewTester(sh.View, 1280, 760)
+	defer tt.Close()
+	tt.Frame()
+
+	sh.ToggleGitReview()
+	tt.Frame()
+	if !waitUntilFrame(tt, 2*time.Second, func() bool { return gitSvc.callCount() >= 1 }) {
+		t.Fatal("initial review refresh did not run")
+	}
+
+	sh.postWindowPausedUI(true)
+	if !sh.windowPausedAtomic.Load() {
+		t.Fatal("windowPausedAtomic must immediately reflect true")
+	}
+	tt.Frame()
+	pausedCount := gitSvc.callCount()
+	time.Sleep(80 * time.Millisecond)
+	tt.Frame()
+	if got := gitSvc.callCount(); got != pausedCount {
+		t.Fatalf("git poller ran while windowPausedAtomic was true: before=%d after=%d", pausedCount, got)
+	}
+
+	sh.postWindowPausedUI(false)
+	if sh.windowPausedAtomic.Load() {
+		t.Fatal("windowPausedAtomic must immediately reflect false")
+	}
+	if !waitUntilFrame(tt, 2*time.Second, func() bool { return gitSvc.callCount() > pausedCount }) {
+		t.Fatal("git poller did not resume after unpausing window")
+	}
+}

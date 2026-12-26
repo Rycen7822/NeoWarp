@@ -177,6 +177,7 @@ type Shell struct {
 	surfaceDeactGen     atomic.Uint64
 	liveUIPolicy        *ui.Signal[openui.LivePolicy]
 	windowPaused        *ui.Signal[bool]
+	windowPausedAtomic  atomic.Bool
 
 	rightBoardOpen           *ui.Signal[bool]
 	rightBoardWidth          *ui.Signal[float32]
@@ -503,6 +504,7 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 		OnPaneCoverCleared: func(paneID string) {
 			sh.handlePaneCoverCleared(paneID)
 		},
+		OnPaneClosed: sh.stopPaneSwarm,
 		PostUI:       sh.uiCtx.Post,
 		TerminalFont: kit.ToTerminalFont(tb.tokens.TerminalFont),
 		UIFont:       tb.tokens.UIFont,
@@ -687,8 +689,13 @@ func (sh *Shell) syncActiveTabMetadataMode(bumpTabList bool) {
 				}
 			} else if distro, linuxDir, ok := resolvePaneWSLDir(spec, cwd, sh.workspace.PaneLiveEnv(tab.ActivePaneID)); ok {
 				sh.syncWSLPaneWorkspace(distro, linuxDir, tab.ActivePaneID, false)
-			} else if tab.ActivePaneID != "" {
-				sh.workspace.SetPaneGitInfo(tab.ActivePaneID, workspace.PaneGitInfo{})
+			} else {
+				if spec.Host == termcontract.HostWSL && strings.TrimSpace(spec.WSLDistro) != "" {
+					sh.resetEmptyWSLContext(spec.WSLDistro)
+				}
+				if tab.ActivePaneID != "" {
+					sh.workspace.SetPaneGitInfo(tab.ActivePaneID, workspace.PaneGitInfo{})
+				}
 			}
 		}
 	} else if sh.wb != nil && tab.ActivePaneID != "" {
@@ -709,6 +716,9 @@ func (sh *Shell) syncActiveTabMetadataMode(bumpTabList bool) {
 }
 
 func resolvePaneGitDir(spec termcontract.SessionLaunchSpec, cwd string) (string, bool) {
+	if spec.SSH != nil {
+		return "", false
+	}
 	clean := strings.TrimSpace(cwd)
 	if clean == "" {
 		return "", false
@@ -1331,7 +1341,7 @@ func (sh *Shell) SetMode(mode ViewMode) {
 		sh.releaseSplitChatSession()
 		if wasSplitPreview {
 			if sh.wb != nil && sh.wb.previewState != nil {
-				sh.wb.previewState.ClosePreview()
+				sh.wb.previewState.ClearPreview()
 			}
 			sh.scheduleMemoryReclaim()
 		}
@@ -1356,7 +1366,7 @@ func (sh *Shell) SetInspector(pane InspectorPane) {
 	}
 	if prev == PanePreview && pane != PanePreview {
 		if sh.wb != nil && sh.wb.previewState != nil {
-			sh.wb.previewState.ClosePreview()
+			sh.wb.previewState.ClearPreview()
 		}
 		sh.scheduleMemoryReclaim()
 	}
@@ -1496,12 +1506,33 @@ func (sh *Shell) SelectTab(tabID string) error {
 	return nil
 }
 
+func collectPaneLeafIDs(n *termcontract.PaneNode, out *[]string) {
+	if n == nil {
+		return
+	}
+	if n.IsLeaf() {
+		if id := strings.TrimSpace(n.ID); id != "" {
+			*out = append(*out, id)
+		}
+		return
+	}
+	collectPaneLeafIDs(n.First, out)
+	collectPaneLeafIDs(n.Second, out)
+}
+
 func (sh *Shell) CloseTab(tabID string) error {
 	if sh.workspace == nil {
 		return fmt.Errorf("desktop: workspace unavailable")
 	}
+	var closedPaneIDs []string
+	if tab, ok := sh.workspace.Manager().Tab(tabID); ok {
+		collectPaneLeafIDs(tab.Root, &closedPaneIDs)
+	}
 	if err := sh.workspace.CloseTab(tabID); err != nil {
 		return err
+	}
+	for _, pid := range closedPaneIDs {
+		sh.stopPaneSwarm(pid)
 	}
 	sh.deleteTerminalTabBinding(tabID)
 	sh.removeTabFromOrder(tabID)

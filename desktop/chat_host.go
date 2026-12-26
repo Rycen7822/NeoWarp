@@ -470,6 +470,24 @@ func (sh *Shell) ActivePaneHasChatCover() bool {
 	return sh.HasTerminalChatCover(sh.workspace.ActivePaneID())
 }
 
+func (sh *Shell) stopPaneSwarmOnCoverClear(cleanID string) {
+	if cleanID == "" {
+		return
+	}
+	if sh.workspace == nil || !sh.workspace.HasLivePane(cleanID) {
+		sh.stopPaneSwarm(cleanID)
+		return
+	}
+	key := paneSwarmKey(cleanID)
+	sh.swarmMu.Lock()
+	entry := sh.paneSwarmWatchers[key]
+	coverOnly := entry != nil && !entry.agyCmdSeen
+	sh.swarmMu.Unlock()
+	if coverOnly {
+		sh.stopPaneSwarm(cleanID)
+	}
+}
+
 func (sh *Shell) releasePaneCoverSession(cleanID string, fallbackToCoverID bool) {
 	if ctrl := sh.takePaneTermBack(cleanID); ctrl != nil {
 		ctrl.Close()
@@ -488,6 +506,7 @@ func (sh *Shell) releasePaneCoverSession(cleanID string, fallbackToCoverID bool)
 		sh.releaseChatSessionIfUnused(sessID)
 		sh.deleteChatSessionBinding(sessID)
 	}
+	sh.stopPaneSwarmOnCoverClear(cleanID)
 }
 
 func (sh *Shell) handlePaneCoverCleared(paneID string) {
@@ -524,6 +543,9 @@ func (sh *Shell) clearAllTerminalChatCovers() {
 		for _, paneID := range paneIDs {
 			sh.workspace.ClearPaneCover(paneID)
 		}
+	}
+	for _, paneID := range paneIDs {
+		sh.stopPaneSwarmOnCoverClear(paneID)
 	}
 	for _, sessID := range sessIDs {
 		sh.releaseChatSessionIfUnused(sessID)
@@ -1501,6 +1523,7 @@ func (sh *Shell) releaseChatSessionIfUnused(sessID string) {
 	if sess := sh.wb.ade.ChatSession(sessID); sess != nil {
 		pendingChatUI.close(sess)
 	}
+	sh.releaseChatSwarm(sessID)
 	sh.deleteCanvasGens(sessID)
 	if client := sh.wb.ade.DaemonClient(); client != nil && !client.Closed() {
 		go func(id string, cli *ipc.Client) {

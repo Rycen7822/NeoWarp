@@ -1975,7 +1975,19 @@ func (h *ADEHost) notifyChatCommandsUI(sess *chatui.SessionState, commandsJSON s
 	}
 }
 
-func (h *ADEHost) notifyWireEventSideEffects(sess *chatui.SessionState, promptEvent, lifecycleChanged, worktreeDirty bool) {
+func (h *ADEHost) notifyChatFileChangeUI(sess *chatui.SessionState) {
+	if sess == nil {
+		return
+	}
+	h.mu.Lock()
+	fileHook := h.onChatFileChange
+	h.mu.Unlock()
+	if fileHook != nil {
+		fileHook(sess.SessionID)
+	}
+}
+
+func (h *ADEHost) notifyWireEventSideEffects(sess *chatui.SessionState, promptEvent, lifecycleChanged bool) {
 	if promptEvent {
 		h.refreshApprovalsFromDaemonAsync()
 	}
@@ -1990,14 +2002,6 @@ func (h *ADEHost) notifyWireEventSideEffects(sess *chatui.SessionState, promptEv
 			hook(sess.SessionID)
 		}
 	}
-	if worktreeDirty {
-		h.mu.Lock()
-		fileHook := h.onChatFileChange
-		h.mu.Unlock()
-		if fileHook != nil {
-			fileHook(sess.SessionID)
-		}
-	}
 }
 
 func (h *ADEHost) scheduleChatEventDrain(
@@ -2010,7 +2014,6 @@ func (h *ADEHost) scheduleChatEventDrain(
 	}
 	promptEvent := false
 	lifecycleChanged := false
-	worktreeDirty := false
 	for _, ev := range enqueued {
 		p := h.prepareWireEvent(ev)
 		h.recordChatLiveWireFields(sess, p)
@@ -2019,9 +2022,6 @@ func (h *ADEHost) scheduleChatEventDrain(
 		}
 		if p.lifecycleChanged {
 			lifecycleChanged = true
-		}
-		if p.worktreeDirty {
-			worktreeDirty = true
 		}
 	}
 	h.applyChatSessionUpdate(sess, func() {
@@ -2038,23 +2038,31 @@ func (h *ADEHost) scheduleChatEventDrain(
 		delete(h.chatPendingEvents, sessID)
 		h.mu.Unlock()
 		needQueueSync := false
+		worktreeDirty := false
 		latestCommandsJSON := ""
 		for _, ev := range batch {
 			if strings.TrimSpace(ev.CommandsJSON) != "" {
 				latestCommandsJSON = ev.CommandsJSON
 			}
-			if applyPreparedWireEventUI(sess, h.prepareWireEvent(ev)) {
+			p := h.prepareWireEvent(ev)
+			if p.worktreeDirty {
+				worktreeDirty = true
+			}
+			if applyPreparedWireEventUI(sess, p) {
 				needQueueSync = true
 			}
 		}
 		if latestCommandsJSON != "" {
 			h.notifyChatCommandsUI(sess, latestCommandsJSON)
 		}
+		if worktreeDirty {
+			h.notifyChatFileChangeUI(sess)
+		}
 		if needQueueSync {
 			h.syncChatQueueAndPauseAsync(sess)
 		}
 	})
-	h.notifyWireEventSideEffects(sess, promptEvent, lifecycleChanged, worktreeDirty)
+	h.notifyWireEventSideEffects(sess, promptEvent, lifecycleChanged)
 }
 
 func (h *ADEHost) applyWireEventToChatSession(sess *chatui.SessionState, ev journal.WireEvent) {
@@ -2071,6 +2079,9 @@ func (h *ADEHost) applyWireEventToChatSession(sess *chatui.SessionState, ev jour
 		if strings.TrimSpace(ev.CommandsJSON) != "" {
 			h.notifyChatCommandsUI(sess, ev.CommandsJSON)
 		}
+		if p.worktreeDirty {
+			h.notifyChatFileChangeUI(sess)
+		}
 	})
-	h.notifyWireEventSideEffects(sess, p.promptEvent, p.lifecycleChanged, p.worktreeDirty)
+	h.notifyWireEventSideEffects(sess, p.promptEvent, p.lifecycleChanged)
 }

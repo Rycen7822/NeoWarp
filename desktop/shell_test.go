@@ -2613,3 +2613,189 @@ func TestShellPaneSwarmAttachAndCleanup(t *testing.T) {
 		t.Fatal("expected pane swarm state removed after stopPaneSwarm")
 	}
 }
+
+func TestLeavingPreviewViaSetModeOrSetInspectorDoesNotClobberMode(t *testing.T) {
+	dir := t.TempDir()
+	sample := filepath.Join(dir, "hello.txt")
+	if err := os.WriteFile(sample, []byte("hello preview\n"), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	sh, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		TerminalDir: dir,
+		ConnFactory: pipeConnFactory,
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	if err := sh.OpenPreviewPath(context.Background(), sample, dir); err != nil {
+		t.Fatalf("OpenPreviewPath: %v", err)
+	}
+	if sh.Mode() != ModeSplit || sh.Inspector() != PanePreview {
+		t.Fatalf("after OpenPreviewPath: mode=%v inspector=%v, want ModeSplit/PanePreview", sh.Mode(), sh.Inspector())
+	}
+
+	sh.SetInspector(PaneEditor)
+	if sh.Mode() != ModeSplit || sh.Inspector() != PaneEditor {
+		t.Fatalf("SetInspector(PaneEditor) clobbered state: mode=%v inspector=%v, want ModeSplit/PaneEditor", sh.Mode(), sh.Inspector())
+	}
+	if sh.PreviewState().Mode() != preview.ModeEmpty {
+		t.Fatalf("PreviewState().Mode() = %v after leaving PanePreview, want ModeEmpty", sh.PreviewState().Mode())
+	}
+
+	if err := sh.OpenPreviewPath(context.Background(), sample, dir); err != nil {
+		t.Fatalf("second OpenPreviewPath: %v", err)
+	}
+	sh.SetMode(ModeEditor)
+	if sh.Mode() != ModeEditor {
+		t.Fatalf("SetMode(ModeEditor) clobbered mode to %v, want ModeEditor", sh.Mode())
+	}
+	if sh.PreviewState().Mode() != preview.ModeEmpty {
+		t.Fatalf("PreviewState().Mode() = %v after SetMode(ModeEditor), want ModeEmpty", sh.PreviewState().Mode())
+	}
+}
+
+func TestCloseTabCoverClearAndChatReleaseCleanupSwarmWatchers(t *testing.T) {
+	srv := ipc.NewServer(ipc.ServerConfig{ServerName: "swarm-cleanup-test"})
+	defer srv.CloseConnections()
+
+	unwatchedCh := make(chan string, 4)
+	srv.Register(rpcv1.MethodChatSwarmUnwatch, func(_ context.Context, raw json.RawMessage) (any, error) {
+		var req struct {
+			SessionID string `json:"session_id"`
+		}
+		_ = json.Unmarshal(raw, &req)
+		unwatchedCh <- req.SessionID
+		return map[string]any{"ok": true}, nil
+	})
+	srv.Register(rpcv1.MethodChatUnsubscribe, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"ok": true}, nil
+	})
+
+	sh, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		TerminalDir: t.TempDir(),
+		ConnFactory: pipeConnFactory,
+		DaemonDialer: func(_ context.Context, _ ipc.Endpoint, cfg ipc.ClientConfig) (*ipc.Client, error) {
+			c1, c2 := net.Pipe()
+			go func() { _ = srv.ServeConn(context.Background(), c2) }()
+			return ipc.NewClient(c1, cfg), nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	if _, err := sh.ADE().ConnectDaemon(context.Background(), nil); err != nil {
+		t.Fatalf("ConnectDaemon: %v", err)
+	}
+
+	appData := t.TempDir()
+	coordDir := filepath.Join(appData, "brain", "cleanup-swarm-1")
+	swarmDir := filepath.Join(coordDir, ".swarm")
+	logDir := filepath.Join(coordDir, ".system_generated", "logs")
+	for _, d := range []string{swarmDir, logDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = os.WriteFile(filepath.Join(swarmDir, "swarm.json"),
+		[]byte(`{"version":1,"backend":"local","swarm_id":"cleanup-swarm-1","created_at":"2026-12-25T10:00:00Z"}`), 0o600)
+	_ = os.WriteFile(filepath.Join(swarmDir, "members.json"),
+		[]byte(`{"title":"Cleanup Swarm","members":{"coordinator":{"conversation_id":"cleanup-swarm-1","role":"coordinator","phase":"RUNNING"}}}`), 0o600)
+	trPath := filepath.Join(logDir, "transcript.jsonl")
+	_ = os.WriteFile(trPath, []byte(`{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","content":"ok"}`+"\n"), 0o600)
+
+	tab2, err := sh.NewTab(context.Background())
+	if err != nil {
+		t.Fatalf("NewTab: %v", err)
+	}
+	pane2 := tab2.ActivePaneID
+	sh.attachPaneSwarmFromTranscript(pane2, trPath)
+	if sh.swarmStateIfExists(paneSwarmKey(pane2)) == nil {
+		t.Fatal("expected pane2 swarm state before CloseTab")
+	}
+	if err := sh.CloseTab(tab2.ID); err != nil {
+		t.Fatalf("CloseTab: %v", err)
+	}
+	if sh.swarmStateIfExists(paneSwarmKey(pane2)) != nil {
+		t.Fatal("CloseTab leaked pane swarm state")
+	}
+
+	tab3, err := sh.NewTab(context.Background())
+	if err != nil {
+		t.Fatalf("NewTab 3: %v", err)
+	}
+	pane3 := tab3.ActivePaneID
+	if !sh.SetTerminalChatCover(pane3, true) {
+		t.Fatal("SetTerminalChatCover(true) returned false")
+	}
+	sh.attachPaneSwarmFromTranscript(pane3, trPath)
+	if sh.swarmStateIfExists(paneSwarmKey(pane3)) == nil {
+		t.Fatal("expected pane3 cover-attached swarm state")
+	}
+	sh.SetTerminalChatCover(pane3, false)
+	if sh.swarmStateIfExists(paneSwarmKey(pane3)) != nil {
+		t.Fatal("clearing cover-only TermBack cover leaked pane swarm state")
+	}
+
+	sh.swarmMu.Lock()
+	sh.paneSwarmWatchers[paneSwarmKey(pane3)] = &paneSwarmEntry{agyCmdSeen: true}
+	sh.swarmMu.Unlock()
+	sh.attachPaneSwarmFromTranscript(pane3, trPath)
+	if !sh.SetTerminalChatCover(pane3, true) {
+		t.Fatal("second SetTerminalChatCover(true) returned false")
+	}
+	sh.SetTerminalChatCover(pane3, false)
+	if sh.swarmStateIfExists(paneSwarmKey(pane3)) == nil {
+		t.Fatal("clearing cover on live pane with active agy command should preserve pane swarm watcher")
+	}
+	if err := sh.CloseTab(tab3.ID); err != nil {
+		t.Fatalf("CloseTab(tab3): %v", err)
+	}
+	if sh.swarmStateIfExists(paneSwarmKey(pane3)) != nil {
+		t.Fatal("CloseTab(tab3) leaked live agy pane swarm state")
+	}
+
+	chatTabID := sh.OpenChatTab("Swarm Chat")
+	_ = sh.OpenChatTab("Keep Alive Chat")
+	if _, err := sh.ADE().ConnectDaemon(context.Background(), nil); err != nil {
+		t.Fatalf("ConnectDaemon before CloseChatTab: %v", err)
+	}
+	sess := sh.ChatSessionForTab(chatTabID)
+	if sess == nil {
+		t.Fatal("expected chat session")
+	}
+	sessID := sess.SessionID
+	_ = sh.swarmStateFor(sessID)
+	sh.swarmMu.Lock()
+	if sh.swarmWatched == nil {
+		sh.swarmWatched = make(map[string]bool)
+	}
+	sh.swarmWatched[sessID] = true
+	sh.swarmMu.Unlock()
+
+	if !sh.CloseChatTab(chatTabID) {
+		t.Fatal("CloseChatTab returned false")
+	}
+	select {
+	case gotID := <-unwatchedCh:
+		if gotID != sessID {
+			t.Fatalf("chat.swarm.unwatch session_id = %q, want %q", gotID, sessID)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for chat.swarm.unwatch RPC on CloseChatTab")
+	}
+	if sh.swarmStateIfExists(sessID) != nil {
+		t.Fatal("CloseChatTab leaked chat swarm state")
+	}
+	sh.swarmMu.Lock()
+	stillWatched := sh.swarmWatched[sessID]
+	sh.swarmMu.Unlock()
+	if stillWatched {
+		t.Fatal("CloseChatTab leaked swarmWatched entry")
+	}
+}

@@ -530,3 +530,100 @@ func TestPanelRenderEndToEndWithRealGitRepoAndEditorDiffView(t *testing.T) {
 
 	assertReactiveClean(t, tt)
 }
+
+type fakeSubdirGitService struct {
+	topRoot string
+	status  workspace.RepoStatus
+	diffs   []workspace.FileDiff
+	err     error
+}
+
+func (f *fakeSubdirGitService) ResolveRepoRoot(_ context.Context, _ string) (string, error) {
+	return f.topRoot, f.err
+}
+
+func (f *fakeSubdirGitService) Status(_ context.Context, _ string) (workspace.RepoStatus, error) {
+	if f.err != nil {
+		return workspace.RepoStatus{}, f.err
+	}
+	return f.status, nil
+}
+
+func (f *fakeSubdirGitService) DiffWorktree(_ context.Context, _ string) ([]workspace.FileDiff, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	return f.diffs, nil
+}
+
+func (f *fakeSubdirGitService) MergeBase(_ context.Context, _, _ string) (string, error) {
+	return "", nil
+}
+
+func (f *fakeSubdirGitService) DiffMergeBase(_ context.Context, _, _ string) ([]workspace.FileDiff, error) {
+	return f.diffs, f.err
+}
+
+func (f *fakeSubdirGitService) ShowBlob(_ context.Context, _, _ string) ([]byte, error) {
+	return nil, nil
+}
+
+func TestFetchAndApplyWorktreeSnapshotResolvesSubdirTopLevel(t *testing.T) {
+	const subdir = "/workspace/repo/desktop/sub"
+	const topRoot = "/workspace/repo"
+	svc := &fakeSubdirGitService{
+		topRoot: topRoot,
+		status: workspace.RepoStatus{
+			Branch:  "main",
+			Entries: []workspace.StatusEntry{{Path: "desktop/sub/a.go", Worktree: 'M'}},
+		},
+		diffs: []workspace.FileDiff{{
+			Path:      "desktop/sub/a.go",
+			Additions: 1,
+			Patch:     "--- a/desktop/sub/a.go\n+++ b/desktop/sub/a.go\n@@ -1 +1,2 @@\n a\n+b\n",
+		}},
+	}
+
+	st := NewPanelState(subdir, campbellTokens(), git.DefaultSizeLimits())
+	if got := st.EffectiveRepoRoot(); got != subdir {
+		t.Fatalf("initial EffectiveRepoRoot() = %q, want %q", got, subdir)
+	}
+
+	statusSnap := FetchWorktreeStatusOnly(context.Background(), subdir, svc)
+	if statusSnap.ResolvedRoot != topRoot {
+		t.Fatalf("FetchWorktreeStatusOnly ResolvedRoot = %q, want %q", statusSnap.ResolvedRoot, topRoot)
+	}
+	if !st.ApplyWorktreeSnapshot(statusSnap) {
+		t.Fatal("expected status snapshot to apply")
+	}
+	if st.RepoRoot() != subdir {
+		t.Fatalf("RepoRoot() mutated to %q, want %q", st.RepoRoot(), subdir)
+	}
+	if st.EffectiveRepoRoot() != topRoot {
+		t.Fatalf("EffectiveRepoRoot() = %q, want %q", st.EffectiveRepoRoot(), topRoot)
+	}
+
+	fullSnap := FetchWorktreeSnapshot(context.Background(), subdir, CompareHead, "", svc)
+	if fullSnap.ResolvedRoot != topRoot {
+		t.Fatalf("FetchWorktreeSnapshot ResolvedRoot = %q, want %q", fullSnap.ResolvedRoot, topRoot)
+	}
+	if !st.ApplyWorktreeSnapshot(fullSnap) {
+		t.Fatal("expected full snapshot to apply")
+	}
+	if st.EffectiveRepoRoot() != topRoot {
+		t.Fatalf("EffectiveRepoRoot() after full snapshot = %q, want %q", st.EffectiveRepoRoot(), topRoot)
+	}
+
+	st.SetRepoRoot("/workspace/other")
+	if st.EffectiveRepoRoot() != "/workspace/other" {
+		t.Fatalf("EffectiveRepoRoot() after SetRepoRoot = %q, want /workspace/other", st.EffectiveRepoRoot())
+	}
+
+	st.SetRepoRoot(subdir)
+	if err := st.LoadWorktree(context.Background(), svc); err != nil {
+		t.Fatalf("LoadWorktree: %v", err)
+	}
+	if st.EffectiveRepoRoot() != topRoot {
+		t.Fatalf("EffectiveRepoRoot() after LoadWorktree = %q, want %q", st.EffectiveRepoRoot(), topRoot)
+	}
+}

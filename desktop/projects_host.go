@@ -1479,6 +1479,53 @@ func (sh *Shell) syncUnboundActiveTerminalFiles(activeID string) {
 	}
 	if distro, linuxDir, ok := resolvePaneWSLDir(spec, cwd, sh.workspace.PaneLiveEnv(sh.workspace.ActivePaneID())); ok {
 		sh.syncWSLPaneWorkspace(distro, linuxDir, sh.workspace.ActivePaneID(), false)
+		return
+	}
+	if spec.Host == termcontract.HostWSL && strings.TrimSpace(spec.WSLDistro) != "" {
+		sh.resetEmptyWSLContext(spec.WSLDistro)
+		return
+	}
+	if spec.SSH != nil {
+		sh.clearReviewTarget(wscontract.Host{
+			Kind: wscontract.HostRemote,
+			ID:   wscontract.HostID("ssh:" + strings.TrimSpace(spec.SSH.Host)),
+		})
+	}
+}
+
+func (sh *Shell) resetEmptyWSLContext(distro string) {
+	if sh.wb == nil {
+		return
+	}
+	cleanDistro := strings.TrimSpace(distro)
+	if cleanDistro == "" {
+		return
+	}
+	envID := coreprojects.WSLEnvID(cleanDistro)
+	host := wscontract.Host{Kind: wscontract.HostWSL, ID: wscontract.HostID(cleanDistro), Distro: cleanDistro}
+	var mapper wscontract.PathMapper
+	if m, err := wspath.NewMapperForOS(host, runtime.GOOS); err == nil {
+		mapper = m
+	} else {
+		mapper = wspath.DefaultPathMapper(host)
+	}
+	sh.clearReviewTarget(host)
+	if sh.wb.filesModel != nil {
+		if sh.wb.filesModel.Host() == host && strings.TrimSpace(sh.wb.filesModel.Root()) == "" {
+			return
+		}
+		sh.wb.filesSyncSeq.Add(1)
+		_ = sh.wb.filesModel.Close()
+		sh.wb.filesModel = files.NewTreeModel(files.TreeConfig{
+			Host:     host,
+			Mapper:   mapper,
+			Reader:   sh.envBrowseDirReader(envID),
+			Operator: daemonEnvFileOperator{sh: sh, envID: envID},
+			OnCopy:   sh.wb.onCopyText,
+		})
+		if sh.wb.filesModelRev != nil {
+			sh.wb.filesModelRev.Set(sh.wb.filesModelRev.Peek() + 1)
+		}
 	}
 }
 
@@ -1512,6 +1559,10 @@ func (sh *Shell) isWorkspaceContextSynced(target workspaceFilesTarget, env rpcv1
 	if env.Kind == coreprojects.EnvKindWSL && sh.wb.reviewState != nil {
 		revHost, _ := sh.activeReviewGitService()
 		return sameFilesTarget(revHost, sh.wb.reviewState.RepoRoot(), target.host, target.rootPath)
+	}
+	if env.Kind == coreprojects.EnvKindSSH && sh.wb.reviewState != nil {
+		revHost, _ := sh.activeReviewGitService()
+		return revHost.Kind == wscontract.HostRemote && strings.TrimSpace(sh.wb.reviewState.RepoRoot()) == ""
 	}
 	return true
 }
@@ -1641,6 +1692,10 @@ func (sh *Shell) syncWorkspaceContext(ws rpcv1.Workspace, env rpcv1.Environment)
 	case coreprojects.EnvKindSSH:
 		if target, ok := sh.resolveWorkspaceFilesTarget(ws, env); ok {
 			sh.syncRemoteFilesRootAsync(target)
+			sh.clearReviewTarget(target.host)
+		} else {
+			envID := firstNonEmptyString(env.ID, ws.EnvID)
+			sh.clearReviewTarget(wscontract.Host{Kind: wscontract.HostRemote, ID: wscontract.HostID(envID)})
 		}
 		if sh.wb.projectsState != nil {
 			sh.wb.projectsState.Notice.Set(
@@ -1651,6 +1706,12 @@ func (sh *Shell) syncWorkspaceContext(ws rpcv1.Workspace, env rpcv1.Environment)
 		if target, ok := sh.resolveWorkspaceFilesTarget(ws, env); ok {
 			sh.syncRemoteFilesRootAsync(target)
 			sh.setReviewTarget(target.host, target.rootPath)
+		} else {
+			distro := env.WSLDistro
+			if distro == "" {
+				distro, _ = coreprojects.ParseWSLEnvID(ws.EnvID)
+			}
+			sh.resetEmptyWSLContext(distro)
 		}
 	default:
 		_ = sh.SetWorkspaceRoot(context.Background(), ws.Path)

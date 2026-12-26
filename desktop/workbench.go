@@ -83,6 +83,7 @@ type workbench struct {
 	projectsCatalogSeq     atomic.Uint64
 	boardsHydrated         atomic.Bool
 	filesSyncSeq           atomic.Uint64
+	filesModelRev          *ui.Signal[uint64]
 	filesRefreshInFlight   atomic.Bool
 	filesPollMu            sync.Mutex
 	filesPollCancel        context.CancelFunc
@@ -91,10 +92,12 @@ type workbench struct {
 	reviewHost             workspace.Host
 	reviewGitSvc           workspace.GitService
 	gitRefreshSeq          atomic.Uint64
-	gitRefreshInFlight     atomic.Bool
-	gitRefreshDirty        atomic.Bool
-	gitRefreshDirtyFull    atomic.Bool
 	gitRefreshMu           sync.Mutex
+	gitRefreshInFlight     bool
+	gitRefreshDirty        bool
+	gitRefreshDirtyFull    bool
+	gitRefreshDirtyPaneID  string
+	gitRefreshDirtySeq     uint64
 	gitRefreshTimer        *time.Timer
 	gitPollMu              sync.Mutex
 	gitPollCancel          context.CancelFunc
@@ -165,6 +168,7 @@ func (sh *Shell) initWorkbench(ctx context.Context) error {
 		rightPane:        ui.NewSignal(initialRightPane),
 		botsCollapsed:    ui.NewSignal(false),
 		botsSplitPercent: ui.NewSignal[float32](38),
+		filesModelRev:    ui.NewSignal[uint64](1),
 		projectsState:    projects.NewState(),
 		toolbeltState:    toolbelt.NewState(),
 		onExternalOpen:   sh.cfg.ExternalOpener,
@@ -199,9 +203,9 @@ func (sh *Shell) initWorkbench(ctx context.Context) error {
 			return sh.openLinkExternal(link)
 		},
 		OnReveal: func(link preview.ResolvedLink) error {
-			target := link.NativePath
-			if target == "" {
-				target = link.HostPath
+			target, err := preview.ResolveLocalPath(link)
+			if err != nil {
+				return err
 			}
 			return preview.RevealInFileManager(target, false)
 		},
@@ -240,7 +244,9 @@ func (sh *Shell) initWorkbench(ctx context.Context) error {
 		sh.applyLiveSlashCommands(sess, commandsJSON)
 	})
 	adeHost.SetChatFileChangeHook(func(_ string) {
-		sh.scheduleGitReviewRefresh(100 * time.Millisecond)
+		sh.postUI(func() {
+			sh.scheduleGitReviewRefresh(100 * time.Millisecond)
+		})
 	})
 	adeHost.SetFeedEventHook(sh.updateFeedState)
 	adeHost.SetSwarmEventHook(sh.handleSwarmEvent)
@@ -271,24 +277,69 @@ func (sh *Shell) activeReviewGitService() (workspace.Host, workspace.GitService)
 	h := sh.wb.reviewHost
 	svc := sh.wb.reviewGitSvc
 	sh.wb.reviewMu.RUnlock()
-	if svc == nil {
-		svc = sh.wb.gitService
-	}
 	if h.Kind == "" {
 		h = sh.wb.host
+	}
+	if svc == nil && h.Kind == workspace.HostLocal {
+		svc = sh.wb.gitService
 	}
 	return h, svc
 }
 
 func (sh *Shell) openLinkExternal(link preview.ResolvedLink) error {
+	target, err := preview.ResolveLocalPath(link)
+	if err != nil {
+		return err
+	}
 	if sh.wb != nil && sh.wb.onExternalOpen != nil {
 		return sh.wb.onExternalOpen(link)
 	}
-	target := link.NativePath
-	if target == "" {
-		target = link.HostPath
-	}
 	return preview.OpenWithOSDefault(target)
+}
+
+func (sh *Shell) resetGitRefreshSchedulerLocked() {
+	if sh.wb.gitRefreshTimer != nil {
+		sh.wb.gitRefreshTimer.Stop()
+		sh.wb.gitRefreshTimer = nil
+	}
+	sh.wb.gitRefreshDirty = false
+	sh.wb.gitRefreshDirtyFull = false
+	sh.wb.gitRefreshDirtyPaneID = ""
+	sh.wb.gitRefreshDirtySeq = 0
+}
+
+func (sh *Shell) clearReviewTarget(host workspace.Host) {
+	if sh.wb == nil {
+		return
+	}
+	if host.Kind == "" {
+		host = sh.wb.host
+	}
+	var svc workspace.GitService
+	if host.Kind == workspace.HostLocal {
+		svc = sh.wb.gitService
+	}
+	sh.wb.reviewMu.Lock()
+	changed := sh.wb.reviewHost != host || sh.wb.reviewGitSvc != svc ||
+		(sh.wb.reviewState != nil && strings.TrimSpace(sh.wb.reviewState.RepoRoot()) != "")
+	sh.wb.reviewHost = host
+	sh.wb.reviewGitSvc = svc
+	sh.wb.reviewMu.Unlock()
+
+	sh.wb.gitRefreshSeq.Add(1)
+	sh.wb.gitRefreshMu.Lock()
+	sh.resetGitRefreshSchedulerLocked()
+	sh.wb.gitRefreshMu.Unlock()
+	sh.stopGitReviewAutoRefresh()
+	if sh.wb.reviewState != nil {
+		sh.wb.reviewState.SetRepoRoot("")
+	}
+	if sh.wb.toolbeltState != nil {
+		sh.wb.toolbeltState.SetGitStatus(workspace.RepoStatus{})
+	}
+	if changed && sh.gitDiffRev != nil {
+		sh.gitDiffRev.Set(sh.gitDiffRev.Peek() + 1)
+	}
 }
 
 func (sh *Shell) applyReviewTarget(host workspace.Host, svc workspace.GitService, clean string, forceReset bool) {
@@ -299,6 +350,9 @@ func (sh *Shell) applyReviewTarget(host workspace.Host, svc workspace.GitService
 	sh.wb.reviewMu.Unlock()
 	if forceReset || !same {
 		sh.wb.gitRefreshSeq.Add(1)
+		sh.wb.gitRefreshMu.Lock()
+		sh.resetGitRefreshSchedulerLocked()
+		sh.wb.gitRefreshMu.Unlock()
 		sh.wb.reviewState.SetRepoRoot(clean)
 		if !forceReset && sh.gitDiffRev != nil {
 			sh.gitDiffRev.Set(sh.gitDiffRev.Peek() + 1)
@@ -368,12 +422,14 @@ func (sh *Shell) refreshGitWithDelay(targetDir, paneID string, delay time.Durati
 		delay = gitRefreshDebounce
 	}
 	comp, baseRef, fullDiff := sh.snapshotGitRefreshParams(false)
+	expectedSeq := wb.gitRefreshSeq.Load()
+	_, gitSvc := sh.activeReviewGitService()
 	wb.gitRefreshMu.Lock()
 	if wb.gitRefreshTimer != nil {
 		wb.gitRefreshTimer.Stop()
 	}
 	wb.gitRefreshTimer = time.AfterFunc(delay, func() {
-		sh.startGitRefresh(targetDir, paneID, comp, baseRef, fullDiff)
+		sh.startGitRefresh(targetDir, paneID, expectedSeq, gitSvc, comp, baseRef, fullDiff)
 	})
 	wb.gitRefreshMu.Unlock()
 }
@@ -383,7 +439,9 @@ func (sh *Shell) runGitRefresh(targetDir, paneID string, forceFull bool) {
 		return
 	}
 	comp, baseRef, fullDiff := sh.snapshotGitRefreshParams(forceFull)
-	sh.startGitRefresh(targetDir, paneID, comp, baseRef, fullDiff)
+	expectedSeq := sh.wb.gitRefreshSeq.Load()
+	_, gitSvc := sh.activeReviewGitService()
+	sh.startGitRefresh(targetDir, paneID, expectedSeq, gitSvc, comp, baseRef, fullDiff)
 }
 
 func (sh *Shell) isGitReviewVisible() bool {
@@ -406,41 +464,73 @@ func (sh *Shell) snapshotGitRefreshParams(forceFull bool) (review.ComparisonMode
 	return comp, baseRef, fullDiff
 }
 
-func (sh *Shell) startGitRefresh(targetDir, paneID string, comp review.ComparisonMode, baseRef string, fullDiff bool) {
+func (sh *Shell) startGitRefresh(
+	targetDir, paneID string,
+	expectedSeq uint64,
+	gitSvc workspace.GitService,
+	comp review.ComparisonMode,
+	baseRef string,
+	fullDiff bool,
+) {
 	if sh.closed.Load() || sh.wb == nil || strings.TrimSpace(targetDir) == "" {
 		return
 	}
 	wb := sh.wb
-	if !wb.gitRefreshInFlight.CompareAndSwap(false, true) {
-		wb.gitRefreshDirty.Store(true)
-		if fullDiff {
-			wb.gitRefreshDirtyFull.Store(true)
-		}
+	wb.gitRefreshMu.Lock()
+	if wb.gitRefreshSeq.Load() != expectedSeq {
+		wb.gitRefreshMu.Unlock()
 		return
 	}
-	seq := wb.gitRefreshSeq.Load()
+	if wb.gitRefreshInFlight {
+		if wb.gitRefreshDirtySeq != expectedSeq {
+			wb.gitRefreshDirtyFull = false
+			wb.gitRefreshDirtyPaneID = ""
+		}
+		wb.gitRefreshDirty = true
+		if fullDiff {
+			wb.gitRefreshDirtyFull = true
+		}
+		if paneID != "" {
+			wb.gitRefreshDirtyPaneID = paneID
+		}
+		wb.gitRefreshDirtySeq = expectedSeq
+		wb.gitRefreshMu.Unlock()
+		return
+	}
+	wb.gitRefreshInFlight = true
+	wb.gitRefreshMu.Unlock()
+
 	revState := wb.reviewState
-	_, gitSvc := sh.activeReviewGitService()
 	ctx := sh.lifeCtx
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	go func() {
 		defer func() {
-			wb.gitRefreshInFlight.Store(false)
-			if wb.gitRefreshDirty.Swap(false) && !sh.closed.Load() && sh.wb == wb {
-				force := wb.gitRefreshDirtyFull.Swap(false)
+			wb.gitRefreshMu.Lock()
+			wb.gitRefreshInFlight = false
+			dirty := wb.gitRefreshDirty
+			force := wb.gitRefreshDirtyFull
+			nextPaneID := wb.gitRefreshDirtyPaneID
+			dirtySeq := wb.gitRefreshDirtySeq
+			wb.gitRefreshDirty = false
+			wb.gitRefreshDirtyFull = false
+			wb.gitRefreshDirtyPaneID = ""
+			wb.gitRefreshDirtySeq = 0
+			wb.gitRefreshMu.Unlock()
+
+			if dirty && !sh.closed.Load() && sh.wb == wb && wb.gitRefreshSeq.Load() == dirtySeq {
 				sh.postUI(func() {
-					if sh.closed.Load() || sh.wb == nil || sh.wb.reviewState == nil {
+					if sh.closed.Load() || sh.wb == nil || sh.wb.reviewState == nil || wb.gitRefreshSeq.Load() != dirtySeq {
 						return
 					}
 					if root := strings.TrimSpace(sh.wb.reviewState.RepoRoot()); root != "" {
-						sh.runGitRefresh(root, paneID, force)
+						sh.runGitRefresh(root, nextPaneID, force)
 					}
 				})
 			}
 		}()
-		if ctx.Err() != nil || sh.closed.Load() || gitSvc == nil {
+		if ctx.Err() != nil || sh.closed.Load() || gitSvc == nil || wb.gitRefreshSeq.Load() != expectedSeq {
 			return
 		}
 		var snap review.WorktreeSnapshot
@@ -449,11 +539,11 @@ func (sh *Shell) startGitRefresh(targetDir, paneID string, comp review.Compariso
 		} else {
 			snap = review.FetchWorktreeStatusOnly(ctx, targetDir, gitSvc)
 		}
-		if ctx.Err() != nil || sh.closed.Load() || wb.gitRefreshSeq.Load() != seq {
+		if ctx.Err() != nil || sh.closed.Load() || wb.gitRefreshSeq.Load() != expectedSeq {
 			return
 		}
 		sh.postUI(func() {
-			if sh.closed.Load() || sh.wb == nil || sh.wb.reviewState != revState || wb.gitRefreshSeq.Load() != seq {
+			if sh.closed.Load() || sh.wb == nil || sh.wb.reviewState != revState || wb.gitRefreshSeq.Load() != expectedSeq {
 				return
 			}
 			if !revState.ApplyWorktreeSnapshot(snap) {
@@ -519,7 +609,7 @@ func (sh *Shell) syncGitReviewAutoRefresh() {
 				if sh.closed.Load() || sh.wb == nil {
 					return
 				}
-				if sh.windowPaused != nil && sh.windowPaused.Peek() {
+				if sh.windowPausedAtomic.Load() {
 					continue
 				}
 				sh.postUI(func() {
@@ -583,7 +673,7 @@ func (sh *Shell) closeWorkbench() {
 	}
 	sh.wb.gitRefreshMu.Unlock()
 	if sh.wb.previewState != nil {
-		sh.wb.previewState.ClosePreview()
+		sh.wb.previewState.ClearPreview()
 	}
 	if sh.wb.filesModel != nil {
 		_ = sh.wb.filesModel.Close()
@@ -804,9 +894,13 @@ func (sh *Shell) DeactivateAllOptional(ctx context.Context) error {
 	sh.clearAllTerminalChatCovers()
 	wasChat := sh.ActiveChatTabID() != ""
 	var removedChatIDs []string
+	var removedSessionIDs []string
 	if sh.chatTabs != nil {
 		for _, entry := range sh.chatTabs.Peek() {
 			removedChatIDs = append(removedChatIDs, entry.ID)
+			if entry.SessionID != "" {
+				removedSessionIDs = append(removedSessionIDs, entry.SessionID)
+			}
 		}
 	}
 	if sh.activeChatTab != nil {
@@ -819,8 +913,15 @@ func (sh *Shell) DeactivateAllOptional(ctx context.Context) error {
 		sh.removeTabFromOrder(id)
 	}
 	sh.mu.Lock()
+	prevSplitChatID := sh.splitChatID
 	sh.splitChatID = ""
 	sh.mu.Unlock()
+	for _, sid := range removedSessionIDs {
+		sh.releaseChatSwarm(sid)
+	}
+	if prevSplitChatID != "" {
+		sh.releaseChatSwarm(prevSplitChatID)
+	}
 	if wasChat {
 		if sh.workspace != nil && len(sh.workspace.Tabs()) > 0 {
 			sh.reattachActiveTerminalTab()
@@ -1004,6 +1105,13 @@ func (sh *Shell) HandleTerminalLink(
 }
 
 func (sh *Shell) RefreshGitReview(ctx context.Context) error {
+	if sh.wb == nil || sh.wb.reviewState == nil {
+		return nil
+	}
+	if strings.TrimSpace(sh.wb.reviewState.RepoRoot()) == "" {
+		sh.syncGitStatusUI("")
+		return nil
+	}
 	_, svc := sh.activeReviewGitService()
 	err := sh.wb.reviewState.LoadWorktree(ctx, svc)
 	sh.syncGitStatusUI("")
@@ -1079,6 +1187,9 @@ func (sh *Shell) renderLeftSidebar(tokens kit.Tokens) {
 					ui.Dynamic(func() {
 						pane := sh.wb.leftPane.Get()
 						botsOn := sh.botsEnabledSig != nil && sh.botsEnabledSig.Get()
+						if pane == LeftFiles && sh.wb.filesModelRev != nil {
+							_ = sh.wb.filesModelRev.Get()
+						}
 						ui.Untrack(func() struct{} {
 							if pane == LeftFiles {
 								sh.renderFilesPanel(tokens)
@@ -1572,7 +1683,7 @@ func (sh *Shell) renderReviewPane(embedded bool) {
 		},
 		OnOpenFile: func(relPath string) {
 			host, _ := sh.activeReviewGitService()
-			_ = sh.OpenPreviewPathForHost(context.Background(), relPath, sh.wb.reviewState.RepoRoot(), host, nil, true)
+			_ = sh.OpenPreviewPathForHost(context.Background(), relPath, sh.wb.reviewState.EffectiveRepoRoot(), host, nil, true)
 		},
 		OnClose: func() {
 			if embedded {
@@ -2379,6 +2490,7 @@ func (sh *Shell) flushPendingSurfaceUI() {
 	sh.pendingSurfaceMu.Unlock()
 
 	if hasWinPaused && sh.windowPaused != nil && !sh.closed.Load() {
+		sh.windowPausedAtomic.Store(winPaused)
 		sh.windowPaused.Set(winPaused)
 	}
 	if hasPol && sh.liveUIPolicy != nil && !sh.closed.Load() && sh.livePolicySeq.Load() == polSeq {
@@ -2465,8 +2577,10 @@ func (sh *Shell) postWindowPausedUI(paused bool) {
 	if sh == nil || sh.closed.Load() || sh.windowPaused == nil {
 		return
 	}
+	sh.windowPausedAtomic.Store(paused)
 	if sh.uiCtx.Post(func() {
 		if !sh.closed.Load() && sh.windowPaused != nil {
+			sh.windowPausedAtomic.Store(paused)
 			sh.windowPaused.Set(paused)
 		}
 	}) {

@@ -80,6 +80,7 @@ func (c *reviewCard) snapshot() CardItem {
 
 type worktreeStore struct {
 	status         workspace.RepoStatus
+	resolvedRoot   string
 	baseRef        string
 	cards          []*reviewCard
 	errMsg         string
@@ -137,6 +138,13 @@ func (st *PanelState) bump() {
 
 func (st *PanelState) RepoRoot() string { return st.repoRoot }
 
+func (st *PanelState) EffectiveRepoRoot() string {
+	if resolved := strings.TrimSpace(st.worktree.resolvedRoot); resolved != "" {
+		return resolved
+	}
+	return strings.TrimSpace(st.repoRoot)
+}
+
 // SetRepoRoot updates the tracked repo root and clears worktree cards without affecting tool edits.
 func (st *PanelState) SetRepoRoot(root string) {
 	clean := strings.TrimSpace(root)
@@ -145,6 +153,7 @@ func (st *PanelState) SetRepoRoot(root string) {
 	}
 	st.repoRoot = clean
 	st.worktree.status = workspace.RepoStatus{}
+	st.worktree.resolvedRoot = ""
 	st.worktree.cards = nil
 	st.worktree.errMsg = ""
 	st.worktree.lastDiffs = nil
@@ -155,11 +164,27 @@ func (st *PanelState) SetRepoRoot(root string) {
 
 // WorktreeSnapshot carries an off-UI-thread Git fetch result for ApplyWorktreeSnapshot.
 type WorktreeSnapshot struct {
-	RepoRoot   string
-	Status     workspace.RepoStatus
-	Diffs      []workspace.FileDiff
-	StatusOnly bool
-	Err        error
+	RepoRoot     string
+	ResolvedRoot string
+	Status       workspace.RepoStatus
+	Diffs        []workspace.FileDiff
+	StatusOnly   bool
+	Err          error
+}
+
+func resolveEffectiveRepoRoot(ctx context.Context, repoRoot string, svc workspace.GitService) string {
+	clean := strings.TrimSpace(repoRoot)
+	if clean == "" || svc == nil {
+		return clean
+	}
+	if resolver, ok := svc.(git.RepoRootResolver); ok {
+		if top, err := resolver.ResolveRepoRoot(ctx, clean); err == nil {
+			if top = strings.TrimSpace(top); top != "" {
+				return top
+			}
+		}
+	}
+	return clean
 }
 
 func FetchWorktreeStatusOnly(
@@ -182,6 +207,7 @@ func FetchWorktreeStatusOnly(
 		return snap
 	}
 	snap.Status = status
+	snap.ResolvedRoot = resolveEffectiveRepoRoot(ctx, snap.RepoRoot, svc)
 	return snap
 }
 
@@ -212,6 +238,7 @@ func FetchWorktreeSnapshot(
 		return snap
 	}
 	snap.Status = status
+	snap.ResolvedRoot = resolveEffectiveRepoRoot(ctx, snap.RepoRoot, svc)
 	if comp == CompareHead && len(status.Entries) == 0 {
 		return snap
 	}
@@ -248,6 +275,7 @@ func (st *PanelState) ApplyWorktreeSnapshot(snap WorktreeSnapshot) bool {
 			return false
 		}
 		st.worktree.status = workspace.RepoStatus{}
+		st.worktree.resolvedRoot = ""
 		st.worktree.cards = nil
 		st.worktree.lastDiffs = nil
 		st.worktree.hasApplied = true
@@ -255,12 +283,15 @@ func (st *PanelState) ApplyWorktreeSnapshot(snap WorktreeSnapshot) bool {
 		st.SetWorktreeError(snap.Err)
 		return true
 	}
-	sameStatus := st.worktree.hasApplied && st.worktree.errMsg == "" && repoStatusEqual(st.worktree.status, snap.Status)
+	resolved := strings.TrimSpace(snap.ResolvedRoot)
+	sameStatus := st.worktree.hasApplied && st.worktree.errMsg == "" &&
+		st.worktree.resolvedRoot == resolved && repoStatusEqual(st.worktree.status, snap.Status)
 	if snap.StatusOnly {
 		if sameStatus {
 			return false
 		}
 		st.worktree.status = snap.Status
+		st.worktree.resolvedRoot = resolved
 		st.worktree.errMsg = ""
 		st.worktree.hasApplied = true
 		st.worktree.lastStatusOnly = true
@@ -270,6 +301,7 @@ func (st *PanelState) ApplyWorktreeSnapshot(snap WorktreeSnapshot) bool {
 		return false
 	}
 	st.worktree.status = snap.Status
+	st.worktree.resolvedRoot = resolved
 	st.worktree.lastDiffs = append([]workspace.FileDiff(nil), snap.Diffs...)
 	st.worktree.hasApplied = true
 	st.worktree.lastStatusOnly = false
@@ -440,10 +472,12 @@ func (st *PanelState) LoadWorktree(ctx context.Context, svc workspace.GitService
 	}
 	status, err := svc.Status(ctx, st.repoRoot)
 	if err != nil {
+		st.worktree.resolvedRoot = ""
 		st.SetWorktreeError(err)
 		return err
 	}
 	st.worktree.status = status
+	st.worktree.resolvedRoot = resolveEffectiveRepoRoot(ctx, st.repoRoot, svc)
 
 	diffs, err := fetchWorktreeDiffs(ctx, svc, st.repoRoot, st.compMode.Peek(), st.worktree.baseRef)
 	if err != nil {
