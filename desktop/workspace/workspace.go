@@ -832,10 +832,7 @@ func (w *Workspace) SetInputMode(mode config.InputMode) {
 		shellName := strings.TrimSpace(w.mgr.PaneLiveEnv(paneID)["NEOWARP_SHELL"])
 		supportsLiveToggle := shellName == "pwsh" || shellName == "zsh" ||
 			shellName == "bash" || shellName == "fish" ||
-			(shellName == "" && (spec.Shell == terminal.ShellPwsh ||
-				spec.Shell == terminal.ShellZsh ||
-				spec.Shell == terminal.ShellBash ||
-				spec.Shell == terminal.ShellFish))
+			(shellName == "" && spec.Shell == terminal.ShellPwsh)
 		if !supportsLiveToggle {
 			return
 		}

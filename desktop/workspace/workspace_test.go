@@ -3071,3 +3071,107 @@ func TestWarpInputPostEditSyncOnCommandsAndShortcuts(t *testing.T) {
 		}
 	}
 }
+
+func TestWorkspaceSetInputModeRequiresConfirmedShellForUnixShells(t *testing.T) {
+	loadGhostty(t)
+	var connMu sync.Mutex
+	conns := make(map[string]*testPipeConn)
+	ws := New(Config{
+		InputMode: config.InputModeWarp,
+		ConnFactory: func(_ context.Context, spec terminal.SessionLaunchSpec) (io.ReadWriteCloser, error) {
+			c := newTestPipeConn()
+			connMu.Lock()
+			conns[spec.SessionID] = c
+			connMu.Unlock()
+			return c, nil
+		},
+	})
+	defer func() { _ = ws.Close() }()
+
+	pwshTab, err := ws.OpenTab(context.Background(), terminal.SessionLaunchSpec{
+		Host:             terminal.HostLocal,
+		Shell:            terminal.ShellPwsh,
+		ShellIntegration: true,
+	})
+	if err != nil {
+		t.Fatalf("OpenTab pwsh: %v", err)
+	}
+	type unixCase struct {
+		name      string
+		shell     terminal.ShellKind
+		host      terminal.HostTarget
+		wslDistro string
+		paneID    string
+	}
+	unixCases := []unixCase{
+		{name: "zsh", shell: terminal.ShellZsh, host: terminal.HostWSL, wslDistro: "Ubuntu"},
+		{name: "bash", shell: terminal.ShellBash, host: terminal.HostWSL, wslDistro: "Ubuntu"},
+		{name: "fish", shell: terminal.ShellFish, host: terminal.HostLocal},
+	}
+	for i := range unixCases {
+		tab, err := ws.OpenTab(context.Background(), terminal.SessionLaunchSpec{
+			Host:             unixCases[i].host,
+			WSLDistro:        unixCases[i].wslDistro,
+			Shell:            unixCases[i].shell,
+			ShellIntegration: true,
+		})
+		if err != nil {
+			t.Fatalf("OpenTab %s: %v", unixCases[i].name, err)
+		}
+		unixCases[i].paneID = tab.ActivePaneID
+		ws.HandleOSC133(tab.ActivePaneID, terminal.OSC133Event{Kind: terminal.OSC133PromptStart})
+	}
+	ws.HandleOSC133(pwshTab.ActivePaneID, terminal.OSC133Event{Kind: terminal.OSC133PromptStart})
+
+	connFor := func(paneID string) *testPipeConn {
+		sess := ws.SessionForPane(paneID)
+		connMu.Lock()
+		defer connMu.Unlock()
+		return conns[sess.ID()]
+	}
+	waitSubstr := func(c *testPipeConn, sub string) bool {
+		deadline := time.Now().Add(time.Second)
+		for time.Now().Before(deadline) {
+			if strings.Contains(c.writtenString(), sub) {
+				return true
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		return strings.Contains(c.writtenString(), sub)
+	}
+
+	ws.SetInputMode(config.InputModeShell)
+	if !waitSubstr(connFor(pwshTab.ActivePaneID), "NW_MODE:shell\r") {
+		t.Fatalf("pwsh pane missed NW_MODE:shell: %q", connFor(pwshTab.ActivePaneID).writtenString())
+	}
+	ws.SetInputMode(config.InputModeWarp)
+	if !waitSubstr(connFor(pwshTab.ActivePaneID), "NW_MODE:warp\r") {
+		t.Fatalf("pwsh pane missed NW_MODE:warp: %q", connFor(pwshTab.ActivePaneID).writtenString())
+	}
+	for _, tc := range unixCases {
+		if got := connFor(tc.paneID).writtenString(); strings.Contains(got, "NW_MODE:") {
+			t.Fatalf("unconfirmed %s pane with PromptCount>0 leaked mode frame: %q", tc.name, got)
+		}
+	}
+
+	for _, tc := range unixCases {
+		ws.HandleEnv(tc.paneID, map[string]string{"NEOWARP_SHELL": tc.name})
+	}
+	ws.SetInputMode(config.InputModeShell)
+	for _, tc := range unixCases {
+		if !waitSubstr(connFor(tc.paneID), "NW_MODE:shell\r") {
+			t.Fatalf("confirmed %s pane missed NW_MODE:shell: %q", tc.name, connFor(tc.paneID).writtenString())
+		}
+		got := connFor(tc.paneID).writtenString()
+		if strings.Count(got, "NW_MODE:shell\r") != 1 || strings.Contains(got, "NW_MODE:warp") {
+			t.Fatalf("confirmed %s pane saw pre-confirmation mode leak: %q", tc.name, got)
+		}
+	}
+
+	ws.SetInputMode(config.InputModeWarp)
+	for _, tc := range unixCases {
+		if !waitSubstr(connFor(tc.paneID), "NW_MODE:warp\r") {
+			t.Fatalf("confirmed %s pane missed NW_MODE:warp: %q", tc.name, connFor(tc.paneID).writtenString())
+		}
+	}
+}
