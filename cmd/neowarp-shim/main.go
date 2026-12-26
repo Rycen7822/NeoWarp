@@ -299,8 +299,12 @@ func detectPortableDataDir(appRoot string) string {
 	if strings.TrimSpace(appRoot) == "" {
 		return ""
 	}
-	dir, err := evalExistingDir(filepath.Join(appRoot, portableDataDirName))
-	if err != nil || !isSubpathStrict(appRoot, dir) {
+	realRoot, err := evalExistingPath(appRoot)
+	if err != nil {
+		return ""
+	}
+	dir, err := evalExistingDir(filepath.Join(realRoot, portableDataDirName))
+	if err != nil || !isSubpathStrict(realRoot, dir) {
 		return ""
 	}
 	return dir

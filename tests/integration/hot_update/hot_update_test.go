@@ -138,9 +138,17 @@ func newHotUpdateDaemonHarness(
 	openFn func(context.Context, adapters.SessionConfig) (adapters.LiveSession, error),
 ) *hotUpdateDaemonHarness {
 	t.Helper()
+	return newHotUpdateDaemonHarnessAt(t, t.TempDir(), openFn)
+}
+
+func newHotUpdateDaemonHarnessAt(
+	t *testing.T,
+	dataDir string,
+	openFn func(context.Context, adapters.SessionConfig) (adapters.LiveSession, error),
+) *hotUpdateDaemonHarness {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 
-	dataDir := t.TempDir()
 	st, err := store.Open(ctx, store.OpenOptions{
 		Path: filepath.Join(dataDir, "automation.db"),
 	})
@@ -1155,5 +1163,42 @@ func TestSXSSwitchRollbackAndShimDrainHandoffDeferredBusy(t *testing.T) {
 	drainedDoc := runShimDrain()
 	if drainedDoc["status"] != "drained" {
 		t.Fatalf("expected shim drained result after turn completed, got %+v", drainedDoc)
+	}
+
+	portableRoot := t.TempDir()
+	portableDataDir := filepath.Join(portableRoot, "data")
+	if err := os.MkdirAll(portableDataDir, 0o755); err != nil {
+		t.Fatalf("mkdir portable data: %v", err)
+	}
+	portableHarness := newHotUpdateDaemonHarnessAt(t, portableDataDir, nil)
+
+	portableCmd := exec.Command(
+		shimBin,
+		"--drain-handoff",
+		"--app-root", portableRoot,
+		"--target-version", "2.0.0",
+		"--timeout", "3s",
+	)
+	var cleanEnv []string
+	for _, kv := range os.Environ() {
+		if k, _, ok := strings.Cut(kv, "="); ok && strings.EqualFold(k, "NEOWARP_ADE_DATA_DIR") {
+			continue
+		}
+		cleanEnv = append(cleanEnv, kv)
+	}
+	portableCmd.Env = cleanEnv
+	portableOut, err := portableCmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("portable neowarp-shim --drain-handoff failed: %v\n%s", err, string(portableOut))
+	}
+	var portableDoc map[string]any
+	if err := json.Unmarshal(portableOut, &portableDoc); err != nil {
+		t.Fatalf("parse portable shim drain output %q: %v", string(portableOut), err)
+	}
+	if portableDoc["status"] != "drained" {
+		t.Fatalf("expected portable shim status=drained, got %+v", portableDoc)
+	}
+	if portableDoc["pipe_name"] != portableHarness.ep.Address {
+		t.Fatalf("portable pipe_name = %v, want %q", portableDoc["pipe_name"], portableHarness.ep.Address)
 	}
 }

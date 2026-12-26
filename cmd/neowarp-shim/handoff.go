@@ -78,6 +78,11 @@ type daemonDrainReport struct {
 	Message            string `json:"message,omitempty"`
 }
 
+type drainPipeConn interface {
+	io.ReadWriteCloser
+	SetDeadline(time.Time) error
+}
+
 // PipeDrainNotifier implements DrainNotifier over the neowarpd IPC pipe using only stdlib.
 // It returns status "noop" when neowarpd is not running.
 type PipeDrainNotifier struct{}
@@ -86,7 +91,7 @@ func (PipeDrainNotifier) RequestDrain(
 	ctx context.Context,
 	opts DrainHandoffOptions,
 ) (DrainHandoffResult, error) {
-	pipeName := resolveDaemonPipeName(opts.PipeName)
+	pipeName := resolveDaemonPipeName(opts.PipeName, opts.AppRoot)
 	res := DrainHandoffResult{
 		Protocol:      drainHandoffProtocol,
 		AppRoot:       opts.AppRoot,
@@ -94,7 +99,7 @@ func (PipeDrainNotifier) RequestDrain(
 		PipeName:      pipeName,
 	}
 
-	f, err := os.OpenFile(pipeName, os.O_RDWR, 0)
+	conn, err := openDrainPipe(ctx, pipeName)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			res.Status = "noop"
@@ -103,22 +108,31 @@ func (PipeDrainNotifier) RequestDrain(
 		}
 		return res, fmt.Errorf("open daemon pipe %s: %w", pipeName, err)
 	}
-	defer f.Close()
+	defer conn.Close()
 
 	if deadline, ok := ctx.Deadline(); ok {
-		_ = f.SetDeadline(deadline)
+		_ = conn.SetDeadline(deadline)
 	}
 	stopWatch := make(chan struct{})
-	defer close(stopWatch)
+	watchDone := make(chan struct{})
 	go func() {
+		defer close(watchDone)
 		select {
 		case <-ctx.Done():
-			_ = f.Close()
+			_ = conn.Close()
 		case <-stopWatch:
 		}
 	}()
+	defer func() {
+		close(stopWatch)
+		<-watchDone
+	}()
 
-	return requestDrainOverStream(f, opts, res)
+	out, err := requestDrainOverStream(conn, opts, res)
+	if err != nil && ctx.Err() != nil {
+		return out, fmt.Errorf("%w: %v", ctx.Err(), err)
+	}
+	return out, err
 }
 
 func requestDrainOverStream(
@@ -217,12 +231,15 @@ func callPipeRPC(
 	return resp.Result, nil
 }
 
-func resolveDaemonPipeName(explicitPipe string) string {
+func resolveDaemonPipeName(explicitPipe, appRoot string) string {
 	trimmed := strings.TrimSpace(explicitPipe)
 	if trimmed != "" && trimmed != DefaultDaemonPipeName {
 		return trimmed
 	}
-	dataDir := strings.TrimSpace(os.Getenv("NEOWARP_ADE_DATA_DIR"))
+	dataDir := strings.TrimSpace(os.Getenv(envDataDir))
+	if dataDir == "" {
+		dataDir = detectPortableDataDir(appRoot)
+	}
 	if dataDir == "" {
 		base, err := os.UserConfigDir()
 		if err != nil || base == "" {

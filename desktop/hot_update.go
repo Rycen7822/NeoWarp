@@ -326,6 +326,7 @@ type HotUpdateController struct {
 
 	daemonMu          sync.Mutex
 	daemonPollCancel  context.CancelFunc
+	daemonPollGen     uint64
 	daemonUpgradeBusy atomic.Int32
 	daemonUpgrading   atomic.Bool
 	stagedHashPath    string
@@ -1070,12 +1071,17 @@ func (hc *HotUpdateController) stopDaemonUpgradePoll() {
 }
 
 func (hc *HotUpdateController) startDaemonUpgradePoll() {
+	if hc == nil || hc.sh == nil || hc.sh.closed.Load() {
+		return
+	}
 	hc.daemonMu.Lock()
 	if hc.daemonPollCancel != nil {
 		hc.daemonMu.Unlock()
 		return
 	}
 	ctx, cancel := context.WithCancel(hc.sh.lifecycleCtx())
+	hc.daemonPollGen++
+	gen := hc.daemonPollGen
 	hc.daemonPollCancel = cancel
 	hc.daemonMu.Unlock()
 
@@ -1089,7 +1095,9 @@ func (hc *HotUpdateController) startDaemonUpgradePoll() {
 	go func() {
 		defer func() {
 			hc.daemonMu.Lock()
-			hc.daemonPollCancel = nil
+			if hc.daemonPollGen == gen {
+				hc.daemonPollCancel = nil
+			}
 			hc.daemonMu.Unlock()
 			cancel()
 		}()
@@ -1120,8 +1128,10 @@ func (hc *HotUpdateController) startDaemonUpgradePoll() {
 					continue
 				}
 				if busy == 0 {
-					hc.drainAndUpgradeDaemon(false)
-					return
+					if hc.drainAndUpgradeDaemon(false) || ctx.Err() != nil {
+						return
+					}
+					continue
 				}
 				hc.setDaemonUpgradePending(busy)
 			}
@@ -1146,19 +1156,26 @@ func (hc *HotUpdateController) TriggerDaemonUpgrade(force bool) {
 	go hc.drainAndUpgradeDaemon(force)
 }
 
-func (hc *HotUpdateController) drainAndUpgradeDaemon(force bool) {
+func (hc *HotUpdateController) drainAndUpgradeDaemon(force bool) bool {
 	if hc == nil || hc.sh == nil || hc.sh.wb == nil || hc.sh.wb.ade == nil {
-		return
+		return false
 	}
 	if !hc.daemonUpgrading.CompareAndSwap(false, true) {
-		return
+		return false
 	}
 	defer hc.daemonUpgrading.Store(false)
+
+	rearmPoll := func() {
+		if hc.sh != nil && !hc.sh.closed.Load() && hc.sh.lifecycleCtx().Err() == nil {
+			hc.startDaemonUpgradePoll()
+		}
+	}
 
 	ade := hc.sh.wb.ade
 	client := ade.DaemonClient()
 	if client == nil || client.Closed() {
-		return
+		rearmPoll()
+		return false
 	}
 
 	mode := "graceful"
@@ -1176,7 +1193,8 @@ func (hc *HotUpdateController) drainAndUpgradeDaemon(force bool) {
 		Wait:      true,
 	}, &res)
 	if err != nil && !errors.Is(err, ipc.ErrClientClosed) {
-		return
+		rearmPoll()
+		return false
 	}
 	if res.Busy && !force {
 		busy := res.ActiveChatTurns + res.ActiveOrchWorkers + res.PendingPrompts
@@ -1184,24 +1202,27 @@ func (hc *HotUpdateController) drainAndUpgradeDaemon(force bool) {
 			busy = 1
 		}
 		hc.setDaemonUpgradePending(busy)
-		hc.startDaemonUpgradePoll()
-		return
+		rearmPoll()
+		return false
 	}
 
 	select {
 	case <-client.Done():
 	case <-time.After(3 * time.Second):
 	case <-ctx.Done():
-		return
+		rearmPoll()
+		return false
 	}
 
 	reconnCtx, reconnCancel := context.WithTimeout(hc.sh.lifecycleCtx(), 8*time.Second)
 	defer reconnCancel()
 	if _, err := ade.ReconnectDaemon(reconnCtx); err == nil {
 		hc.clearDaemonUpgradePending()
-	} else {
-		ade.TriggerReconnectWake()
+		return true
 	}
+	ade.TriggerReconnectWake()
+	rearmPoll()
+	return false
 }
 
 func (sh *Shell) captureHotSwapManifest() HotSwapManifest {

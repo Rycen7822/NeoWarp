@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"go/parser"
@@ -633,6 +635,58 @@ func TestDrainHandoffHook(t *testing.T) {
 			t.Fatal("expected non-zero exit code for traversal --target-version")
 		}
 	})
+}
+
+func TestResolveDaemonPipeNamePortableDataDir(t *testing.T) {
+	expectedPipeForDir := func(t *testing.T, dir string) string {
+		t.Helper()
+		abs, err := filepath.Abs(dir)
+		if err != nil {
+			t.Fatalf("filepath.Abs(%s): %v", dir, err)
+		}
+		clean := filepath.Clean(abs)
+		if runtime.GOOS == "windows" {
+			clean = strings.ToLower(clean)
+		}
+		sum := sha256.Sum256([]byte(clean))
+		return daemonPipePrefix + hex.EncodeToString(sum[:8])
+	}
+
+	portableRoot := t.TempDir()
+	portableData := filepath.Join(portableRoot, portableDataDirName)
+	if err := os.MkdirAll(portableData, 0o755); err != nil {
+		t.Fatalf("mkdir portable data: %v", err)
+	}
+	realPortableData, err := evalExistingPath(portableData)
+	if err != nil {
+		t.Fatalf("evalExistingPath: %v", err)
+	}
+	wantPortablePipe := expectedPipeForDir(t, realPortableData)
+
+	t.Setenv(envDataDir, "")
+	if got := resolveDaemonPipeName(DefaultDaemonPipeName, portableRoot); got != wantPortablePipe {
+		t.Fatalf("portable pipe = %q, want %q", got, wantPortablePipe)
+	}
+	if got := resolveDaemonPipeName("", portableRoot); got != wantPortablePipe {
+		t.Fatalf("portable pipe (empty explicit) = %q, want %q", got, wantPortablePipe)
+	}
+
+	explicitPipe := `\\.\pipe\neowarp-explicit-override`
+	if got := resolveDaemonPipeName(explicitPipe, portableRoot); got != explicitPipe {
+		t.Fatalf("explicit pipe override = %q, want %q", got, explicitPipe)
+	}
+
+	nonPortableRoot := t.TempDir()
+	if got := resolveDaemonPipeName(DefaultDaemonPipeName, nonPortableRoot); got == wantPortablePipe {
+		t.Fatalf("non-portable root unexpectedly resolved to portable pipe %q", got)
+	}
+
+	envOverrideDir := filepath.Join(t.TempDir(), "custom-data")
+	t.Setenv(envDataDir, envOverrideDir)
+	wantEnvPipe := expectedPipeForDir(t, envOverrideDir)
+	if got := resolveDaemonPipeName(DefaultDaemonPipeName, portableRoot); got != wantEnvPipe {
+		t.Fatalf("env override pipe = %q, want %q", got, wantEnvPipe)
+	}
 }
 
 func TestDrainHandoffWireProtocolAndDeferredBusy(t *testing.T) {
