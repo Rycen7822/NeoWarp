@@ -837,7 +837,8 @@ func (sh *Shell) hydrateChatHistoryForBotAsync(sess *chatui.SessionState, botID 
 				sess.FastMode.Set(snap.Fast)
 			}
 			if curOpts.planMode == startOpts.planMode {
-				planOn := snap.PlanMode || strings.EqualFold(strings.TrimSpace(snap.State.InteractionMode), "plan")
+				planOn := (snap.PlanMode || strings.EqualFold(strings.TrimSpace(snap.State.InteractionMode), "plan")) &&
+					chatAgentSupportsPlanMode(sh.effectiveChatAgent(sess))
 				sess.PlanMode.Set(planOn)
 			}
 			if !liveSawBusy {

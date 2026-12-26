@@ -1407,7 +1407,7 @@ func renderComposerCard(
 		renderComposerToolbar(t, c, state, actions, submitDraft, &modelPickerKeyFn)
 	})
 
-	RenderPickerOverlay(t, composerBox, state.Picker, func(item PickerItem) {
+	RenderPickerOverlay(t, composerBox, state.Picker, state.FontScale, func(item PickerItem) {
 		if ta == nil {
 			return
 		}

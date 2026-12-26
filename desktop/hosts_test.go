@@ -1151,9 +1151,9 @@ func TestChatHostParitySendQueueSteerOptionsAttachmentsPickerAndShortcuts(t *tes
 		t.Fatalf("hydration did not complete: hydrating=%v agent=%q rows=%d",
 			sess.Hydrating.Peek(), sess.AgentID.Peek(), len(sess.Rows.Peek()))
 	}
-	if sess.PermissionMode.Peek() != chatui.PermissionAuto || !sess.PlanMode.Peek() ||
+	if sess.PermissionMode.Peek() != chatui.PermissionAuto || sess.PlanMode.Peek() ||
 		len(sess.PlanSteps.Peek()) != 1 || !sess.QueuePause.Peek().Paused {
-		t.Fatalf("hydration missed snapshot state: perm=%q plan=%v steps=%+v pause=%+v",
+		t.Fatalf("hydration snapshot state mismatch (agy must not enable PlanMode): perm=%q plan=%v steps=%+v pause=%+v",
 			sess.PermissionMode.Peek(), sess.PlanMode.Peek(), sess.PlanSteps.Peek(), sess.QueuePause.Peek())
 	}
 	mu.Lock()
@@ -1238,10 +1238,25 @@ func TestChatHostParitySendQueueSteerOptionsAttachmentsPickerAndShortcuts(t *tes
 	}
 
 	sess.PlanMode.Set(false)
+	actions.Send(chatui.SendPayload{Text: "/plan build feature", Mode: chatui.DeliverySend})
+	if sess.PlanMode.Peek() {
+		t.Fatal("agy must pass /plan through instead of toggling local PlanMode")
+	}
+	if !waitUntilFrame(tt, 2*time.Second, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(sendTexts) >= 2 && sendTexts[len(sendTexts)-1] == "/plan build feature"
+	}) {
+		t.Fatalf("expected /plan build feature passed verbatim to agy, got sendTexts=%v", sendTexts)
+	}
+
+	sess.AgentID.Set("claude")
 	actions.Send(chatui.SendPayload{Text: "/plan", Mode: chatui.DeliverySend})
 	if !sess.PlanMode.Peek() {
-		t.Fatal("expected /plan to toggle PlanMode=true")
+		t.Fatal("expected /plan to toggle PlanMode=true on claude")
 	}
+	sess.AgentID.Set("agy")
+	sess.PlanMode.Set(false)
 	slashItems := actions.QueryPicker(chatui.PickerSlash, "")
 	foundSkillDesc := false
 	for _, it := range slashItems {
@@ -4798,6 +4813,49 @@ func TestPiSlashPickerHidesPlanUsesSkillPrefixAndAppliesLiveCommands(t *testing.
 	}
 	if !sawGoal {
 		t.Fatalf("live agy commands must share across agy/antigravity alias sibling tabs: %+v", sibItems)
+	}
+
+	agySess.Picker.Mode.Set(chatui.PickerSlash)
+	agySess.Picker.Query.Set("goal")
+	agySess.Picker.SelectedIndex.Set(9)
+	agySess.Picker.Open.Set(true)
+	sh.applyLiveSlashCommands(agySess, `[{"name":"goal","description":"Run goal"}]`)
+	if gotIdx := agySess.Picker.SelectedIndex.Peek(); gotIdx != 0 {
+		t.Fatalf("applyLiveSlashCommands must clamp out-of-range SelectedIndex to 0, got %d", gotIdx)
+	}
+
+	cursorSess := chatui.NewSessionState("s-cursor-slash", "Cursor Slash")
+	cursorSess.AgentID.Set("cursor")
+	for _, it := range sh.buildSlashPickerItems(cursorSess, wsDir) {
+		if it.Label == "/plan" || it.Label == "/compact" {
+			t.Fatalf("cursor slash picker must not advertise unsupported %s command", it.Label)
+		}
+	}
+
+	claudeSkillDir := filepath.Join(wsDir, ".claude", "skills", "ship-check")
+	if err := os.MkdirAll(claudeSkillDir, 0o755); err != nil {
+		t.Fatalf("mkdir claude skill: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(claudeSkillDir, "SKILL.md"),
+		[]byte("---\nname: ship-check\ndescription: Verify release readiness\n---\n"), 0o644); err != nil {
+		t.Fatalf("write claude skill: %v", err)
+	}
+	claudeSess := chatui.NewSessionState("s-claude-slash", "Claude Slash")
+	claudeSess.AgentID.Set("claude")
+	var sawClaudeSkill, sawClaudePlan, sawClaudeCompact bool
+	for _, it := range sh.buildSlashPickerItems(claudeSess, wsDir) {
+		switch it.Label {
+		case "/ship-check":
+			sawClaudeSkill = true
+		case "/plan":
+			sawClaudePlan = true
+		case "/compact":
+			sawClaudeCompact = true
+		}
+	}
+	if !sawClaudeSkill || !sawClaudePlan || !sawClaudeCompact {
+		t.Fatalf("claude slash picker missing expected entries: skill=%v plan=%v compact=%v",
+			sawClaudeSkill, sawClaudePlan, sawClaudeCompact)
 	}
 
 	kind, body, _, meta := mapWireStatusPresentation(journal.WireItem{

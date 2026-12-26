@@ -296,15 +296,26 @@ func RenderPickerOverlay(
 	t kit.Tokens,
 	composerBox ui.Element,
 	picker *PickerState,
+	fontScale ui.Reader[int],
 	onAccept func(item PickerItem),
 ) {
 	if picker == nil {
 		return
 	}
-	ct := resolveChatTokens(t, DefaultFontScale)
+	resolveCT := func() chatTokens {
+		scale := DefaultFontScale
+		if fontScale != nil {
+			scale = fontScale.Get()
+		}
+		return resolveChatTokens(t, scale)
+	}
 	sel := ui.NewSelector[int](picker.SelectedIndex)
 
 	ui.Show(picker.Open, func() {
+		ctPeek := resolveChatTokens(t, DefaultFontScale)
+		if fontScale != nil {
+			ctPeek = resolveChatTokens(t, ui.Untrack(fontScale.Get))
+		}
 		ui.AttachTo(composerBox, ui.Placement{
 			Side:       ui.SideTop,
 			Align:      s.Start,
@@ -313,7 +324,7 @@ func RenderPickerOverlay(
 		}, func(panel ui.Element) {
 			panel.Role(ui.RoleListBox).Label("Composer suggestions").KeepFocus().
 				OnPressOutside(func() { picker.Close() }).
-				Style(append(ct.popoverCardStyle(0, 0), s.Padding(4))...)
+				Style(append(ctPeek.popoverCardStyle(0, 0), s.Padding(4))...)
 			ui.Column().Style(
 				s.Width(s.Fill),
 				s.MaxHeight(288),
@@ -321,6 +332,7 @@ func RenderPickerOverlay(
 				s.Gap(1),
 			).Children(func() {
 				ui.Dynamic(func() {
+					ct := resolveCT()
 					mode := picker.Mode.Get()
 					items := picker.Items.Get()
 					if len(items) == 0 {

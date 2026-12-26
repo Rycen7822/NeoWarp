@@ -2307,9 +2307,36 @@ func canonicalSlashAgentID(agentID string) string {
 	switch norm := strings.ToLower(strings.TrimSpace(agentID)); norm {
 	case "agy", "antigravity":
 		return "antigravity"
+	case "auggie":
+		return "aug"
+	case "mimo":
+		return "mimo-code"
 	default:
 		return norm
 	}
+}
+
+func agentLocalSkillDirs(canonAgent, wsRoot, homeDir string) []string {
+	var dirs []string
+	switch canonAgent {
+	case "antigravity":
+		dirs = append(dirs, antigravityLocalSkillDirs(homeDir)...)
+	case "claude":
+		if wsRoot != "" {
+			dirs = append(dirs, filepath.Join(wsRoot, ".claude", "skills"))
+		}
+		if homeDir != "" {
+			dirs = append(dirs, filepath.Join(homeDir, ".claude", "skills"))
+		}
+	case "codex":
+		if wsRoot != "" {
+			dirs = append(dirs, filepath.Join(wsRoot, ".codex", "skills"))
+		}
+		if homeDir != "" {
+			dirs = append(dirs, filepath.Join(homeDir, ".codex", "skills"))
+		}
+	}
+	return dirs
 }
 
 func antigravityLocalSkillDirs(homeDir string) []string {
@@ -2405,7 +2432,34 @@ func slashCommandScopeKey(sessionID, agentID, wslDistro, wsRoot string) string {
 }
 
 func chatAgentSupportsPlanMode(agentID string) bool {
-	return !strings.EqualFold(strings.TrimSpace(agentID), "pi")
+	switch canonicalSlashAgentID(agentID) {
+	case "codex", "claude":
+		return true
+	default:
+		return false
+	}
+}
+
+func chatAgentSupportsCompaction(agentID string) bool {
+	switch canonicalSlashAgentID(agentID) {
+	case "agui", "cursor", "kiro", "aug", "gemini", "cline", "dsh", "qoder-cn":
+		return false
+	default:
+		return true
+	}
+}
+
+func (sh *Shell) refreshOpenSlashPicker(sess *chatui.SessionState, wsRoot string) {
+	if sess == nil || sess.Picker == nil || sess.Picker.Mode.Peek() != chatui.PickerSlash {
+		return
+	}
+	q := sess.Picker.Query.Peek()
+	filtered := chatui.FilterPickerItems(chatui.PickerSlash, q, sh.buildSlashPickerItems(sess, wsRoot))
+	sess.Picker.Items.Set(filtered)
+	if idx := sess.Picker.SelectedIndex.Peek(); len(filtered) == 0 || idx >= len(filtered) {
+		sess.Picker.SelectedIndex.Set(0)
+	}
+	sess.Picker.Open.Set(len(filtered) > 0 || strings.TrimSpace(q) != "")
 }
 
 func (sh *Shell) chatSessionWSLDistro(sess *chatui.SessionState) string {
@@ -2469,12 +2523,25 @@ func (sh *Shell) applyLiveSlashCommands(sess *chatui.SessionState, commandsJSON 
 	}
 	idx.mu.Unlock()
 
-	if sess.Picker != nil && sess.Picker.Mode.Peek() == chatui.PickerSlash {
-		q := sess.Picker.Query.Peek()
-		filtered := chatui.FilterPickerItems(chatui.PickerSlash, q, sh.buildSlashPickerItems(sess, wsRoot))
-		sess.Picker.Items.Set(filtered)
-		sess.Picker.Open.Set(len(filtered) > 0 || strings.TrimSpace(q) != "")
+	sh.refreshOpenSlashPicker(sess, wsRoot)
+}
+
+func (idx *slashCommandIndex) lookupSharedLocked(
+	sharedKey, key string,
+	now time.Time,
+	enforceTTL bool,
+) ([]slashWireCommand, bool, bool) {
+	if sharedKey == key {
+		return nil, false, false
 	}
+	shared := idx.entries[sharedKey]
+	if shared == nil || len(shared.commands) == 0 {
+		return nil, false, false
+	}
+	if enforceTTL && now.Sub(shared.updatedAt) >= slashCommandCacheTTL {
+		return nil, false, false
+	}
+	return slices.Clone(shared.commands), shared.fromAgent, true
 }
 
 func (sh *Shell) queryCachedSlashCommands(
@@ -2514,14 +2581,9 @@ func (sh *Shell) queryCachedSlashCommands(
 				idx.mu.Unlock()
 				return cmds, fromAgent
 			}
-			if sharedKey != key {
-				if shared := idx.entries[sharedKey]; shared != nil && len(shared.commands) > 0 &&
-					now.Sub(shared.updatedAt) < slashCommandCacheTTL {
-					cmds := slices.Clone(shared.commands)
-					fromAgent := shared.fromAgent
-					idx.mu.Unlock()
-					return cmds, fromAgent
-				}
+			if cmds, fromAgent, hit := idx.lookupSharedLocked(sharedKey, key, now, true); hit {
+				idx.mu.Unlock()
+				return cmds, fromAgent
 			}
 			cmds := slices.Clone(ent.commands)
 			fromAgent := ent.fromAgent
@@ -2536,13 +2598,9 @@ func (sh *Shell) queryCachedSlashCommands(
 			idx.mu.Unlock()
 			return cmds, fromAgent
 		}
-		if sharedKey != key {
-			if shared := idx.entries[sharedKey]; shared != nil && len(shared.commands) > 0 {
-				cmds := slices.Clone(shared.commands)
-				fromAgent := shared.fromAgent
-				idx.mu.Unlock()
-				return cmds, fromAgent
-			}
+		if cmds, fromAgent, hit := idx.lookupSharedLocked(sharedKey, key, now, false); hit {
+			idx.mu.Unlock()
+			return cmds, fromAgent
 		}
 		idx.mu.Unlock()
 		return nil, false
@@ -2553,10 +2611,10 @@ func (sh *Shell) queryCachedSlashCommands(
 	}
 	staleCmds := slices.Clone(ent.commands)
 	staleFromAgent := ent.fromAgent
-	if len(staleCmds) == 0 && sharedKey != key {
-		if shared := idx.entries[sharedKey]; shared != nil && len(shared.commands) > 0 {
-			staleCmds = slices.Clone(shared.commands)
-			staleFromAgent = shared.fromAgent
+	if len(staleCmds) == 0 {
+		if cmds, fromAgent, hit := idx.lookupSharedLocked(sharedKey, key, now, false); hit {
+			staleCmds = cmds
+			staleFromAgent = fromAgent
 		}
 	}
 	needFetch := !ent.fetching
@@ -2616,13 +2674,7 @@ func (sh *Shell) queryCachedSlashCommands(
 				}
 				target := w
 				sh.postChatUI(target, func() {
-					if target.Picker.Mode.Peek() == chatui.PickerSlash {
-						q := target.Picker.Query.Peek()
-						curWS := sh.chatSessionWorkspaceDir(target)
-						filtered := chatui.FilterPickerItems(chatui.PickerSlash, q, sh.buildSlashPickerItems(target, curWS))
-						target.Picker.Items.Set(filtered)
-						target.Picker.Open.Set(len(filtered) > 0 || strings.TrimSpace(q) != "")
-					}
+					sh.refreshOpenSlashPicker(target, sh.chatSessionWorkspaceDir(target))
 				})
 			}
 		}()
@@ -2643,11 +2695,13 @@ func (sh *Shell) buildSlashPickerItems(sess *chatui.SessionState, wsRoot string)
 			Detail: sh.T(i18n.KeyShellDraftAnImplementationPlan), InsertText: "/plan",
 		})
 	}
-	items = append(items,
-		chatui.PickerItem{
+	if chatAgentSupportsCompaction(agentID) {
+		items = append(items, chatui.PickerItem{
 			ID: "cmd-compact", Kind: "command", Label: "/compact",
 			Detail: sh.T(i18n.KeyShellSummarizeConversationContext), InsertText: "/compact",
-		},
+		})
+	}
+	items = append(items,
 		chatui.PickerItem{
 			ID: "cmd-new", Kind: "command", Label: "/new",
 			Detail: sh.T(i18n.KeyChatNewChat), InsertText: "/new",
@@ -2727,9 +2781,7 @@ func (sh *Shell) buildSlashPickerItems(sess *chatui.SessionState, wsRoot string)
 		if strings.TrimSpace(homeDir) != "" {
 			skillDirs = append(skillDirs, filepath.Join(homeDir, ".agents", "skills"))
 		}
-		if canonicalSlashAgentID(agentID) == "antigravity" {
-			skillDirs = append(skillDirs, antigravityLocalSkillDirs(homeDir)...)
-		}
+		skillDirs = append(skillDirs, agentLocalSkillDirs(canonicalSlashAgentID(agentID), scanRoot, homeDir)...)
 	}
 	skillPrefix := "/"
 	if agentID == "pi" {
