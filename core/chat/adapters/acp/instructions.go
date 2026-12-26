@@ -6,11 +6,14 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"unicode/utf8"
 
+	wspath "github.com/Rycen7822/NeoWarp/core/workspace/path"
 	"github.com/Rycen7822/NeoWarp/platform/pathguard"
 )
 
@@ -109,12 +112,27 @@ func BuildSessionMetaForInstructions(
 	}
 }
 
+var acpWSLDistroRootFunc = func(distro string) string {
+	return `\\wsl.localhost\` + distro
+}
+
 // PrepareInstructionLaunch materializes any launch-time files, args, or env
 // variables required to deliver standing instructions for spec.
 func PrepareInstructionLaunch(
 	spec LaunchSpec,
 	scratchDir, cwd, text string,
 	env map[string]string,
+) (*InstructionLaunch, error) {
+	return PrepareInstructionLaunchForWSL(spec, scratchDir, cwd, text, env, "")
+}
+
+// PrepareInstructionLaunchForWSL materializes standing instructions for spec,
+// translating scratch and workspace paths across the host/WSL boundary when wslDistro is set.
+func PrepareInstructionLaunchForWSL(
+	spec LaunchSpec,
+	scratchDir, cwd, text string,
+	env map[string]string,
+	wslDistro string,
 ) (*InstructionLaunch, error) {
 	if strings.TrimSpace(text) == "" {
 		return nil, nil
@@ -126,6 +144,7 @@ func PrepareInstructionLaunch(
 	if inst.Strategy == InstructionSessionMeta {
 		return &InstructionLaunch{}, nil
 	}
+	distro := strings.TrimSpace(wslDistro)
 
 	switch inst.Strategy {
 	case InstructionArgFileEq:
@@ -133,8 +152,9 @@ func PrepareInstructionLaunch(
 		if err != nil {
 			return nil, err
 		}
+		guestPath := acpGuestPath(filePath, distro)
 		return &InstructionLaunch{
-			Args:    []string{inst.Target + "=" + filePath},
+			Args:    []string{inst.Target + "=" + guestPath},
 			Release: release,
 		}, nil
 
@@ -143,8 +163,9 @@ func PrepareInstructionLaunch(
 		if err != nil {
 			return nil, err
 		}
+		guestPath := acpGuestPath(filePath, distro)
 		return &InstructionLaunch{
-			Args:    []string{inst.Target, filePath},
+			Args:    []string{inst.Target, guestPath},
 			Release: release,
 		}, nil
 
@@ -153,7 +174,8 @@ func PrepareInstructionLaunch(
 		if err != nil {
 			return nil, err
 		}
-		merged, err := mergeInlineConfigInstructions(lookupEnvValue(env, inst.Target), filePath)
+		guestPath := acpGuestPath(filePath, distro)
+		merged, err := mergeInlineConfigInstructions(lookupEnvValue(env, inst.Target, distro), guestPath)
 		if err != nil {
 			release()
 			return nil, err
@@ -168,7 +190,8 @@ func PrepareInstructionLaunch(
 		if err != nil {
 			return nil, err
 		}
-		if strings.ContainsRune(dir, ',') {
+		guestDir := acpGuestPath(dir, distro)
+		if strings.ContainsRune(guestDir, ',') {
 			release()
 			return nil, fmt.Errorf("%w: instruction directory contains comma", ErrInstructionsUnsupported)
 		}
@@ -182,9 +205,9 @@ func PrepareInstructionLaunch(
 			release()
 			return nil, err
 		}
-		val := dir
-		if inherited := strings.TrimSpace(lookupEnvValue(env, inst.Target)); inherited != "" {
-			val = inherited + "," + dir
+		val := guestDir
+		if inherited := strings.TrimSpace(lookupEnvValue(env, inst.Target, distro)); inherited != "" {
+			val = inherited + "," + guestDir
 		}
 		return &InstructionLaunch{
 			Env:     map[string]string{inst.Target: val},
@@ -192,7 +215,7 @@ func PrepareInstructionLaunch(
 		}, nil
 
 	case InstructionWorkspaceFile:
-		target, err := resolveWorkspaceInstructionTarget(cwd, inst.Target)
+		target, err := resolveWorkspaceInstructionTarget(cwd, inst.Target, distro)
 		if err != nil {
 			return nil, err
 		}
@@ -218,7 +241,7 @@ func PrepareInstructionLaunch(
 		return &InstructionLaunch{Env: extra}, nil
 
 	case InstructionAroundSessionOpen:
-		target, err := resolveWorkspaceInstructionTarget(cwd, inst.Target)
+		target, err := resolveWorkspaceInstructionTarget(cwd, inst.Target, distro)
 		if err != nil {
 			return nil, err
 		}
@@ -240,6 +263,8 @@ func PrepareInstructionLaunch(
 		}
 		pluginPath := filepath.Join(dir, "neowarp-instructions.mjs")
 		patchPath := filepath.Join(dir, "neowarp-instructions.patch.json")
+		guestPluginPath := acpGuestPath(pluginPath, distro)
+		guestPatchPath := acpGuestPath(patchPath, distro)
 		encodedText, err := json.Marshal(text)
 		if err != nil {
 			release()
@@ -253,7 +278,7 @@ func PrepareInstructionLaunch(
 		patchBytes, err := json.Marshal([]map[string]any{
 			{
 				"insert": []map[string]any{
-					{"id": "neowarp-instructions", "name": pluginPath},
+					{"id": "neowarp-instructions", "name": guestPluginPath},
 				},
 			},
 		})
@@ -270,7 +295,7 @@ func PrepareInstructionLaunch(
 			return nil, err
 		}
 		return &InstructionLaunch{
-			Args:    []string{inst.Target, patchPath},
+			Args:    []string{inst.Target, guestPatchPath},
 			Release: release,
 		}, nil
 
@@ -279,8 +304,38 @@ func PrepareInstructionLaunch(
 	}
 }
 
-func resolveWorkspaceInstructionTarget(cwd, relTarget string) (string, error) {
-	root, err := pathguard.ResolveRootDir(cwd, "acp workspace cwd")
+func acpGuestPath(hostPath, wslDistro string) string {
+	clean := strings.TrimSpace(hostPath)
+	distro := strings.TrimSpace(wslDistro)
+	if clean == "" || distro == "" {
+		return clean
+	}
+	if u, ok := wspath.ParseWSLUNC(clean); ok && strings.EqualFold(u.Distro, distro) {
+		return u.LinuxPath
+	}
+	stripped := pathguard.StripWinExtendedPrefix(clean)
+	if len(stripped) >= 2 && stripped[1] == ':' &&
+		((stripped[0] >= 'A' && stripped[0] <= 'Z') || (stripped[0] >= 'a' && stripped[0] <= 'z')) {
+		drive := strings.ToLower(stripped[:1])
+		rest := strings.ReplaceAll(stripped[2:], `\`, "/")
+		if rest != "" && !strings.HasPrefix(rest, "/") {
+			rest = "/" + rest
+		}
+		return path.Clean("/mnt/" + drive + rest)
+	}
+	return clean
+}
+
+func resolveWorkspaceInstructionTarget(cwd, relTarget, wslDistro string) (string, error) {
+	var (
+		root string
+		err  error
+	)
+	if wslDistro != "" {
+		root, err = resolveWSLWorkspaceHostRoot(cwd, wslDistro)
+	} else {
+		root, err = pathguard.ResolveRootDir(cwd, "acp workspace cwd")
+	}
 	if err != nil {
 		return "", err
 	}
@@ -292,6 +347,86 @@ func resolveWorkspaceInstructionTarget(cwd, relTarget string) (string, error) {
 		return "", err
 	}
 	return target, nil
+}
+
+func resolveWSLWorkspaceHostRoot(cwd, wslDistro string) (string, error) {
+	distro := strings.TrimSpace(wslDistro)
+	if distro == "" || strings.ContainsAny(distro, `/\:`+"\x00\r\n") || distro == "." || distro == ".." {
+		return "", fmt.Errorf("%w: invalid wsl distro %q", pathguard.ErrInvalidRoot, wslDistro)
+	}
+	trimmed := strings.TrimSpace(cwd)
+	if trimmed == "" {
+		return "", fmt.Errorf("%w: acp workspace cwd is required", pathguard.ErrInvalidRoot)
+	}
+	if strings.ContainsAny(trimmed, "\x00\r\n") {
+		return "", fmt.Errorf("%w: acp workspace cwd contains control characters", pathguard.ErrTraversal)
+	}
+	for _, seg := range strings.Split(strings.ReplaceAll(trimmed, `\`, "/"), "/") {
+		if seg == ".." {
+			return "", fmt.Errorf("%w: acp workspace cwd %q contains traversal", pathguard.ErrTraversal, cwd)
+		}
+	}
+
+	linuxCWD := ""
+	if u, ok := wspath.ParseWSLUNC(trimmed); ok {
+		if !strings.EqualFold(u.Distro, distro) {
+			return "", fmt.Errorf("%w: acp workspace cwd %q belongs to another wsl distro", pathguard.ErrTraversal, cwd)
+		}
+		linuxCWD = u.LinuxPath
+	} else if strings.HasPrefix(trimmed, "/") {
+		linuxCWD = path.Clean(trimmed)
+	} else {
+		return "", fmt.Errorf("%w: wsl acp workspace cwd %q must be a POSIX path", pathguard.ErrInvalidRoot, cwd)
+	}
+	if linuxCWD == "" || linuxCWD == "/" {
+		return "", fmt.Errorf("%w: wsl acp workspace cwd %q cannot be root", pathguard.ErrInvalidRoot, cwd)
+	}
+
+	if runtime.GOOS == "windows" {
+		if hostMount, ok := wslMountPathToWindows(linuxCWD); ok {
+			return pathguard.ResolveRootDir(hostMount, "acp workspace cwd")
+		}
+	}
+
+	wslRoot := filepath.Clean(acpWSLDistroRootFunc(distro))
+	rel := strings.TrimPrefix(linuxCWD, "/")
+	hostDir := filepath.Clean(filepath.Join(wslRoot, filepath.FromSlash(rel)))
+	if !pathguard.IsStrictlyWithinRoot(wslRoot, hostDir) {
+		return "", fmt.Errorf("%w: wsl acp workspace cwd %q escapes distro root", pathguard.ErrTraversal, cwd)
+	}
+	if resolved, err := pathguard.ResolveRootDir(hostDir, "acp workspace cwd"); err == nil {
+		return resolved, nil
+	} else if !wspath.IsWSLUNC(hostDir) {
+		return "", err
+	}
+	info, lerr := os.Lstat(hostDir)
+	if lerr != nil {
+		return "", fmt.Errorf("%w: stat acp workspace cwd %q: %w", pathguard.ErrInvalidRoot, cwd, lerr)
+	}
+	if pathguard.IsSymlinkOrReparsePoint(info) {
+		return "", fmt.Errorf("%w: acp workspace cwd %q is a symlink", pathguard.ErrTraversal, cwd)
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("%w: acp workspace cwd %q must be a directory", pathguard.ErrInvalidRoot, cwd)
+	}
+	return hostDir, nil
+}
+
+func wslMountPathToWindows(linuxPath string) (string, bool) {
+	if !strings.HasPrefix(linuxPath, "/mnt/") || len(linuxPath) < 6 {
+		return "", false
+	}
+	b := linuxPath[5]
+	if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')) {
+		return "", false
+	}
+	if len(linuxPath) == 6 {
+		return strings.ToUpper(string(b)) + `:\`, true
+	}
+	if linuxPath[6] != '/' {
+		return "", false
+	}
+	return strings.ToUpper(string(b)) + ":" + filepath.FromSlash(linuxPath[6:]), true
 }
 
 func createScratchInstructionDir(base string) (string, func(), error) {
@@ -315,9 +450,12 @@ func writeScratchInstructionFile(base, name, text string) (string, func(), error
 	return target, release, nil
 }
 
-func lookupEnvValue(env map[string]string, key string) string {
+func lookupEnvValue(env map[string]string, key, wslDistro string) string {
 	if v, ok := env[key]; ok {
 		return v
+	}
+	if strings.TrimSpace(wslDistro) != "" {
+		return ""
 	}
 	if v, ok := os.LookupEnv(key); ok {
 		return v

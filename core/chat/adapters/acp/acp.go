@@ -281,7 +281,7 @@ func (a *Adapter) Open(ctx context.Context, cfg adapters.SessionConfig) (adapter
 	env, envToDelete := BuildLaunchEnv(spec, cfg)
 
 	if ShouldDeliverInstructionsOnLaunch(spec, cfg) {
-		instLaunch, err = PrepareInstructionLaunch(spec, "", sessionCWD, cfg.Instructions, env)
+		instLaunch, err = PrepareInstructionLaunchForWSL(spec, "", sessionCWD, cfg.Instructions, env, wslDistro)
 		if err != nil {
 			return nil, err
 		}

@@ -118,7 +118,7 @@ func DiscoverActiveSwarmForWorkspace(ctx context.Context, opts WorkspaceDiscover
 			}
 			sessDir := filepath.Clean(filepath.Join(brainRoot, sid))
 			swarmDir := filepath.Join(sessDir, ".system_generated", "swarm")
-			if !pathguard.IsStrictlyWithinRoot(brainRoot, swarmDir) {
+			if !pathguard.IsStrictlyWithinRoot(brainRoot, swarmDir) || hasSymlinkComponent(brainRoot, swarmDir) {
 				continue
 			}
 			mtime, exists := latestSwarmArtifactMtime(swarmDir)
@@ -282,7 +282,7 @@ func IsAgyCLICommand(cmd string) bool {
 		}
 		if strings.HasPrefix(clean, "-") {
 			switch strings.ToLower(clean) {
-			case "-d", "--distribution", "-u", "--user", "--cd", "-e", "--exec":
+			case "-d", "--distribution", "-u", "--user", "--cd":
 				skipNext = true
 			}
 			continue

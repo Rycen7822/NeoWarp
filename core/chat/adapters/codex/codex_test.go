@@ -922,3 +922,37 @@ func TestExtractCodexTokenUsageUncachedAndTotals(t *testing.T) {
 		t.Fatalf("session totals = %+v, want in=8000 cached=42000 out=3200 win=200000", u)
 	}
 }
+
+func TestBuildCodexInputWSLImagePaths(t *testing.T) {
+	req := adapters.PromptRequest{
+		Text: "inspect these",
+		Parts: []adapters.ContentPart{
+			{Type: "image", FilePath: `D:\attachments\shot.png`},
+			{Type: "image", FilePath: `\\?\C:\Users\u\clip.png`},
+			{Type: "image", FilePath: `\\wsl.localhost\Ubuntu\tmp\in_wsl.png`},
+			{Type: "image", FilePath: "/home/u/already.png"},
+			{Type: "text", Text: "note"},
+		},
+	}
+
+	localItems := buildCodexInput(req, "")
+	if len(localItems) != 6 || localItems[0]["type"] != "localImage" || localItems[0]["path"] != `D:\attachments\shot.png` {
+		t.Fatalf("non-WSL buildCodexInput = %+v", localItems)
+	}
+
+	wslItems := buildCodexInput(req, "Ubuntu")
+	wantPaths := []string{
+		"/mnt/d/attachments/shot.png",
+		"/mnt/c/Users/u/clip.png",
+		"/tmp/in_wsl.png",
+		"/home/u/already.png",
+	}
+	if len(wslItems) != 6 {
+		t.Fatalf("WSL buildCodexInput len = %d, want 6: %+v", len(wslItems), wslItems)
+	}
+	for i, want := range wantPaths {
+		if wslItems[i]["type"] != "localImage" || wslItems[i]["path"] != want {
+			t.Fatalf("WSL item[%d] = %+v, want localImage path %q", i, wslItems[i], want)
+		}
+	}
+}

@@ -15,6 +15,7 @@ import (
 const (
 	piSubagentPollInterval = 400 * time.Millisecond
 	piSubagentIdleTicks    = 150
+	piSubagentMissingTicks = 20
 	piSubagentMaxLineBytes = 4 << 20
 )
 
@@ -24,12 +25,13 @@ type piSubagentTarget struct {
 }
 
 type piSubagentTailer struct {
-	watcher     *adapters.SubagentWatcher
-	wslDistro   string
-	agentDir    string
-	sessionIDFn func() string
-	emit        func(adapters.SessionEvent)
-	pollEvery   time.Duration
+	watcher      *adapters.SubagentWatcher
+	wslDistro    string
+	agentDir     string
+	sessionIDFn  func() string
+	emit         func(adapters.SessionEvent)
+	pollEvery    time.Duration
+	missingTicks int
 }
 
 func newPiSubagentTailer(
@@ -92,6 +94,10 @@ func (t *piSubagentTailer) runTail(ctx context.Context, agentID, rawSessionFile 
 	if interval <= 0 {
 		interval = piSubagentPollInterval
 	}
+	missingLimit := t.missingTicks
+	if missingLimit <= 0 {
+		missingLimit = piSubagentMissingTicks
+	}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
@@ -107,7 +113,8 @@ func (t *piSubagentTailer) runTail(ctx context.Context, agentID, rawSessionFile 
 			resolvedPath = t.resolveSessionPath(agentID, rawSessionFile)
 		}
 		if resolvedPath == "" {
-			return false
+			idleTicks++
+			return idleTicks < missingLimit
 		}
 		progressed := t.readNewLines(resolvedPath, state)
 		if progressed {
@@ -118,7 +125,9 @@ func (t *piSubagentTailer) runTail(ctx context.Context, agentID, rawSessionFile 
 		return idleTicks < piSubagentIdleTicks
 	}
 
-	step()
+	if !step() {
+		return
+	}
 	for {
 		select {
 		case <-ctx.Done():

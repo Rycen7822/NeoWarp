@@ -2920,3 +2920,86 @@ func TestChatSwarmPendingWatchPromotesOnProviderBindAndToolObserved(t *testing.T
 	}
 	t.Fatal("expected watchers and pending watches to be empty after disconnect")
 }
+
+type fakeDaemonWSLChecker struct{ running bool }
+
+func (f fakeDaemonWSLChecker) IsDistroRunning(context.Context, string) (bool, error) {
+	return f.running, nil
+}
+
+func TestResolveSwarmOptionsForWSLNonHomeWorkspaces(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	dataDir := t.TempDir()
+
+	prevCheckerFn := swarmWSLCheckerFactory
+	prevQueryFn := swarmWSLHomeQueryFunc
+	t.Cleanup(func() {
+		swarmWSLCheckerFactory = prevCheckerFn
+		swarmWSLHomeQueryFunc = prevQueryFn
+	})
+
+	d, err := newDaemonWithOptions(
+		ctx,
+		Config{Stdio: true, DataDir: dataDir, IdleTimeout: 0},
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+		cancel,
+		daemonOptions{EnableLiveAdapters: false},
+	)
+	if err != nil {
+		t.Fatalf("newDaemonWithOptions: %v", err)
+	}
+	defer d.Close()
+
+	cli := attachTestIPCClient(t, ctx, d, nil)
+	createSess := func(id, wsDir, acctHome string) string {
+		t.Helper()
+		var created struct {
+			Session chatjournal.Session `json:"session"`
+		}
+		if err := cli.Call(ctx, rpcv1.MethodChatSessionCreate, map[string]any{
+			"id":                  id,
+			"env_id":              "wsl:Ubuntu",
+			"workspace_dir":       wsDir,
+			"provider_kind":       "antigravity",
+			"provider_session_id": "pid-" + id,
+			"account_home":        acctHome,
+		}, &created); err != nil {
+			t.Fatalf("chat.session.create(%s): %v", id, err)
+		}
+		return created.Session.ID
+	}
+
+	queried := 0
+	swarmWSLCheckerFactory = func() swarm.WSLRunningChecker { return fakeDaemonWSLChecker{running: true} }
+	swarmWSLHomeQueryFunc = func(context.Context, string) string {
+		queried++
+		return "/home/wsluser"
+	}
+
+	rootSID := createSess("wsl-root", "/root/project", "")
+	opts, isAgy, hasPID, err := d.resolveSwarmOptionsForSession(ctx, rootSID)
+	if err != nil || !isAgy || !hasPID || opts.WSLDistro != "Ubuntu" || opts.WSLHome != "/root" || queried != 0 {
+		t.Fatalf("/root workspace resolve = (%+v, %v, %v, %v) queried=%d", opts, isAgy, hasPID, err, queried)
+	}
+
+	acctSID := createSess("wsl-acct", "/workspace/repo", "/home/carol/.gemini")
+	opts, isAgy, hasPID, err = d.resolveSwarmOptionsForSession(ctx, acctSID)
+	if err != nil || !isAgy || !hasPID || opts.WSLHome != "/home/carol" || opts.AccountHome != "/home/carol/.gemini" || queried != 0 {
+		t.Fatalf("account_home derive resolve = (%+v, %v, %v, %v) queried=%d", opts, isAgy, hasPID, err, queried)
+	}
+
+	mntSID := createSess("wsl-mnt", "/mnt/d/dev/repo", "")
+	opts, isAgy, hasPID, err = d.resolveSwarmOptionsForSession(ctx, mntSID)
+	if err != nil || !isAgy || !hasPID || opts.WSLHome != "/home/wsluser" || queried != 1 {
+		t.Fatalf("/mnt/d running WSL resolve = (%+v, %v, %v, %v) queried=%d", opts, isAgy, hasPID, err, queried)
+	}
+
+	swarmWSLCheckerFactory = func() swarm.WSLRunningChecker { return fakeDaemonWSLChecker{running: false} }
+	stoppedSID := createSess("wsl-stopped", "/mnt/d/dev/other", "")
+	opts, isAgy, hasPID, err = d.resolveSwarmOptionsForSession(ctx, stoppedSID)
+	if err != nil || !isAgy || !hasPID || opts.WSLHome != "" || opts.WSLChecker == nil || queried != 1 {
+		t.Fatalf("stopped WSL resolve must not invoke wsl home query: (%+v, %v, %v, %v) queried=%d",
+			opts, isAgy, hasPID, err, queried)
+	}
+}

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"path"
 	"regexp"
 	"runtime"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters"
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters/jsonlrpc"
 	"github.com/Rycen7822/NeoWarp/core/chat/procspawn"
+	wspath "github.com/Rycen7822/NeoWarp/core/workspace/path"
 	"github.com/Rycen7822/NeoWarp/platform/pathguard"
 	"github.com/Rycen7822/NeoWarp/platform/procutil"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
@@ -700,7 +702,7 @@ func (s *Session) Send(ctx context.Context, req adapters.PromptRequest) error {
 		effort = req.Effort
 	}
 
-	input := buildCodexInput(req)
+	input := buildCodexInput(req, s.cfg.WSLDistro)
 	if req.Steer && activeTurn != "" {
 		err := s.peer.Call(ctx, "turn/steer", map[string]any{
 			"threadId":       threadID,
@@ -1521,11 +1523,14 @@ func (s *Session) handleServerRequest(
 	return declineServerRequest(method, "unsupported server request: "+method)
 }
 
-func buildCodexInput(req adapters.PromptRequest) []map[string]any {
+func buildCodexInput(req adapters.PromptRequest, wslDistro string) []map[string]any {
 	var items []map[string]any
 	for _, p := range req.Parts {
 		if p.Type == "image" && p.FilePath != "" {
-			items = append(items, map[string]any{"type": "localImage", "path": p.FilePath})
+			items = append(items, map[string]any{
+				"type": "localImage",
+				"path": codexGuestPath(p.FilePath, wslDistro),
+			})
 		} else if p.Text != "" {
 			items = append(items, map[string]any{"type": "text", "text": p.Text})
 		}
@@ -1534,4 +1539,29 @@ func buildCodexInput(req adapters.PromptRequest) []map[string]any {
 		items = append(items, map[string]any{"type": "text", "text": req.Text})
 	}
 	return items
+}
+
+func codexGuestPath(hostPath, wslDistro string) string {
+	distro := strings.TrimSpace(wslDistro)
+	if distro == "" {
+		return hostPath
+	}
+	clean := strings.TrimSpace(hostPath)
+	if clean == "" {
+		return clean
+	}
+	if u, ok := wspath.ParseWSLUNC(clean); ok && strings.EqualFold(u.Distro, distro) {
+		return u.LinuxPath
+	}
+	stripped := pathguard.StripWinExtendedPrefix(clean)
+	if len(stripped) >= 2 && stripped[1] == ':' &&
+		((stripped[0] >= 'A' && stripped[0] <= 'Z') || (stripped[0] >= 'a' && stripped[0] <= 'z')) {
+		drive := strings.ToLower(stripped[:1])
+		rest := strings.ReplaceAll(stripped[2:], `\`, "/")
+		if rest != "" && !strings.HasPrefix(rest, "/") {
+			rest = "/" + rest
+		}
+		return path.Clean("/mnt/" + drive + rest)
+	}
+	return clean
 }

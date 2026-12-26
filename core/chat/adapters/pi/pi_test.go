@@ -1498,3 +1498,74 @@ func TestPiCompactionLifecycleAndSessionStatsHydration(t *testing.T) {
 			sawStart, sawCompact, sawStatsReset, sawStatsPostCompact, events)
 	}
 }
+
+func TestPiSubagentTailerWaitsForDelayedFileAndStopsOnIdleOrCancel(t *testing.T) {
+	dir := t.TempDir()
+	delayedPath := filepath.Join(dir, "delayed-subagent.jsonl")
+
+	evCh := make(chan adapters.SessionEvent, 8)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	tailer := newPiSubagentTailer(ctx, adapters.SessionConfig{}, func() string { return "parent-delay" }, func(ev adapters.SessionEvent) {
+		select {
+		case evCh <- ev:
+		default:
+		}
+	})
+	tailer.pollEvery = 15 * time.Millisecond
+	tailer.missingTicks = 20
+	defer tailer.stopAll()
+
+	innerText, _ := json.Marshal(map[string]any{"agent_id": "pi_sub_delayed", "session_file": delayedPath})
+	rawOut, _ := json.Marshal(map[string]any{
+		"content": []map[string]any{{"type": "text", "text": string(innerText)}},
+	})
+	tailer.observeTool("subagents_spawn_agent", nil, rawOut)
+
+	time.Sleep(60 * time.Millisecond)
+	line := `{"type":"message","id":"m1","message":{"role":"assistant","content":[{"type":"text","text":"Delayed ready."}]}}` + "\n"
+	if err := os.WriteFile(delayedPath, []byte(line), 0o600); err != nil {
+		t.Fatalf("WriteFile delayed jsonl: %v", err)
+	}
+
+	select {
+	case ev := <-evCh:
+		if ev.Kind != adapters.EventTextDelta || ev.ProducerAgentID != "pi_sub_delayed" || ev.Delta != "Delayed ready." {
+			t.Fatalf("unexpected delayed subagent event: %+v", ev)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for delayed Pi subagent jsonl event")
+	}
+
+	idleDone := make(chan struct{})
+	go func() {
+		defer close(idleDone)
+		idleTailer := newPiSubagentTailer(context.Background(), adapters.SessionConfig{}, nil, func(adapters.SessionEvent) {})
+		idleTailer.pollEvery = 5 * time.Millisecond
+		idleTailer.missingTicks = 4
+		idleTailer.runTail(context.Background(), "pi_missing", filepath.Join(dir, "never-created.jsonl"))
+	}()
+	select {
+	case <-idleDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected runTail to stop cleanly after missing-file idle timeout")
+	}
+
+	cancelCtx, cancelWait := context.WithCancel(context.Background())
+	cancelDone := make(chan struct{})
+	go func() {
+		defer close(cancelDone)
+		cTailer := newPiSubagentTailer(cancelCtx, adapters.SessionConfig{}, nil, func(adapters.SessionEvent) {})
+		cTailer.pollEvery = 50 * time.Millisecond
+		cTailer.missingTicks = 100
+		cTailer.runTail(cancelCtx, "pi_cancel", filepath.Join(dir, "still-missing.jsonl"))
+	}()
+	time.Sleep(20 * time.Millisecond)
+	cancelWait()
+	select {
+	case <-cancelDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected runTail to stop cleanly on context cancel")
+	}
+}

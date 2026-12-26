@@ -1,18 +1,25 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
+	"path"
+	"runtime"
 	"strings"
 	"time"
 
 	"github.com/Rycen7822/NeoWarp/core/bots"
 	"github.com/Rycen7822/NeoWarp/core/chat"
+	"github.com/Rycen7822/NeoWarp/core/chat/procspawn"
 	"github.com/Rycen7822/NeoWarp/core/chat/swarm"
 	"github.com/Rycen7822/NeoWarp/core/projects"
+	wspath "github.com/Rycen7822/NeoWarp/core/workspace/path"
 	"github.com/Rycen7822/NeoWarp/platform/ipc"
+	"github.com/Rycen7822/NeoWarp/platform/procutil"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
 
@@ -95,6 +102,13 @@ func (c daemonWSLChecker) IsDistroRunning(ctx context.Context, distro string) (b
 	return err == nil && state == projects.DistroRunning, err
 }
 
+var (
+	swarmWSLCheckerFactory = func() swarm.WSLRunningChecker {
+		return daemonWSLChecker{probe: projects.NewWSLProbe("", nil)}
+	}
+	swarmWSLHomeQueryFunc = queryRunningWSLHome
+)
+
 func (d *Daemon) resolveSwarmOptionsForSession(ctx context.Context, sessionID string) (swarm.ResolveOptions, bool, bool, error) {
 	svc, err := d.ensureChatService(ctx)
 	if err != nil {
@@ -117,20 +131,122 @@ func (d *Daemon) resolveSwarmOptionsForSession(ctx context.Context, sessionID st
 		ProviderSessionID: pid,
 		AccountHome:       strings.TrimSpace(sess.AccountHome),
 	}
-	if h, herr := os.UserHomeDir(); herr == nil {
-		opts.UserHome = h
-	}
 	if distro, isWSL := bots.ParseWSLDistro(sess.EnvID); isWSL {
 		opts.WSLDistro = distro
-		opts.WSLChecker = daemonWSLChecker{probe: projects.NewWSLProbe("", nil)}
-		if dir := strings.TrimSpace(sess.WorkspaceDir); strings.HasPrefix(dir, "/home/") {
-			parts := strings.Split(strings.TrimPrefix(dir, "/"), "/")
-			if len(parts) >= 2 {
-				opts.WSLHome = "/" + parts[0] + "/" + parts[1]
-			}
-		}
+		opts.WSLChecker = swarmWSLCheckerFactory()
+		opts.WSLHome = resolveWSLHomeForSession(ctx, distro, opts.WSLChecker, sess.WorkspaceDir, sess.AccountHome)
+	} else if h, herr := os.UserHomeDir(); herr == nil {
+		opts.UserHome = h
 	}
 	return opts, true, true, nil
+}
+
+func resolveWSLHomeForSession(
+	ctx context.Context,
+	distro string,
+	checker swarm.WSLRunningChecker,
+	workspaceDir, accountHome string,
+) string {
+	if home := inferWSLHomeFromPath(distro, workspaceDir); home != "" {
+		return home
+	}
+	if home := inferWSLHomeFromPath(distro, accountHome); home != "" {
+		return home
+	}
+	if checker == nil {
+		return ""
+	}
+	running, err := checker.IsDistroRunning(ctx, distro)
+	if err != nil || !running {
+		return ""
+	}
+	return sanitizeWSLPosixHome(swarmWSLHomeQueryFunc(ctx, distro))
+}
+
+func inferWSLHomeFromPath(distro, raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || strings.ContainsAny(trimmed, "\x00\r\n") {
+		return ""
+	}
+	linuxPath := ""
+	if u, ok := wspath.ParseWSLUNC(trimmed); ok {
+		if !strings.EqualFold(u.Distro, distro) {
+			return ""
+		}
+		linuxPath = u.LinuxPath
+	} else if strings.HasPrefix(trimmed, "/") {
+		for _, seg := range strings.Split(trimmed, "/") {
+			if seg == ".." {
+				return ""
+			}
+		}
+		linuxPath = path.Clean(trimmed)
+	} else {
+		return ""
+	}
+	if linuxPath == "/root" || strings.HasPrefix(linuxPath, "/root/") {
+		return "/root"
+	}
+	if strings.HasPrefix(linuxPath, "/home/") {
+		rest := strings.TrimPrefix(linuxPath, "/home/")
+		user := rest
+		if slash := strings.IndexByte(rest, '/'); slash >= 0 {
+			user = rest[:slash]
+		}
+		if user != "" && user != "." && user != ".." {
+			return "/home/" + user
+		}
+	}
+	return ""
+}
+
+func sanitizeWSLPosixHome(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if !strings.HasPrefix(trimmed, "/") || strings.ContainsAny(trimmed, "\x00\r\n") {
+		return ""
+	}
+	for _, seg := range strings.Split(trimmed, "/") {
+		if seg == ".." {
+			return ""
+		}
+	}
+	cleaned := path.Clean(trimmed)
+	if cleaned == "/" {
+		return ""
+	}
+	return cleaned
+}
+
+func queryRunningWSLHome(ctx context.Context, distro string) string {
+	if runtime.GOOS != "windows" || strings.TrimSpace(distro) == "" {
+		return ""
+	}
+	qctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	prepared, err := procspawn.PrepareWSLCommand(procspawn.WSLSpec{
+		Distro: distro,
+		Script: `printf '%s' "$HOME"`,
+	}, os.Environ())
+	if err != nil {
+		return ""
+	}
+	cmd := exec.CommandContext(qctx, prepared.Program, prepared.Args...)
+	procutil.HideWindow(cmd)
+	if prepared.HostDir != "" {
+		cmd.Dir = prepared.HostDir
+	}
+	if len(prepared.HostEnv) > 0 {
+		cmd.Env = prepared.HostEnv
+	}
+	if prepared.Stdin != "" {
+		cmd.Stdin = strings.NewReader(prepared.Stdin)
+	}
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	if err := cmd.Run(); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(out.String())
 }
 
 func (d *Daemon) handleChatSwarmGet(ctx context.Context, raw json.RawMessage) (any, error) {

@@ -1938,3 +1938,150 @@ func TestAntigravityCommandModelsProbeLockAndSkippedColdCommandProbe(t *testing.
 		t.Fatal("second WithAntigravityHomeLock did not unblock after release")
 	}
 }
+
+func TestPrepareInstructionLaunchForWSL(t *testing.T) {
+	for _, tc := range []struct {
+		host   string
+		distro string
+		want   string
+	}{
+		{`C:\Users\u\Temp\inst\instructions.md`, "Ubuntu", "/mnt/c/Users/u/Temp/inst/instructions.md"},
+		{`D:/work/foo/bar.md`, "Ubuntu", "/mnt/d/work/foo/bar.md"},
+		{`\\?\D:\work\baz.md`, "Ubuntu", "/mnt/d/work/baz.md"},
+		{`\\wsl.localhost\Ubuntu\tmp\x.md`, "Ubuntu", "/tmp/x.md"},
+		{"/tmp/already.md", "Ubuntu", "/tmp/already.md"},
+		{`C:\Users\u\keep.md`, "", `C:\Users\u\keep.md`},
+	} {
+		if got := acpGuestPath(tc.host, tc.distro); got != tc.want {
+			t.Errorf("acpGuestPath(%q, %q) = %q, want %q", tc.host, tc.distro, got, tc.want)
+		}
+	}
+
+	scratch := t.TempDir()
+	checkGuestPath := func(label, p string) {
+		t.Helper()
+		if !strings.HasPrefix(p, "/") {
+			t.Fatalf("%s guest path %q must be POSIX", label, p)
+		}
+		if runtime.GOOS == "windows" && !strings.HasPrefix(p, "/mnt/") {
+			t.Fatalf("%s guest path %q must be translated to /mnt/<drive>/... on Windows", label, p)
+		}
+		if strings.Contains(p, `\`) {
+			t.Fatalf("%s guest path %q must not contain backslashes", label, p)
+		}
+	}
+
+	ompSpec, _ := LookupSpec("omp")
+	ompLaunch, err := PrepareInstructionLaunchForWSL(ompSpec, scratch, "/home/alice/repo", "omp wsl rules", nil, "Ubuntu")
+	if err != nil || len(ompLaunch.Args) != 1 || !strings.HasPrefix(ompLaunch.Args[0], "--append-system-prompt=") {
+		t.Fatalf("omp WSL launch = (%+v, %v)", ompLaunch, err)
+	}
+	checkGuestPath("omp", strings.TrimPrefix(ompLaunch.Args[0], "--append-system-prompt="))
+	ompLaunch.Release()
+
+	droidSpec, _ := LookupSpec("droid")
+	droidLaunch, err := PrepareInstructionLaunchForWSL(droidSpec, scratch, "/home/alice/repo", "droid wsl rules", nil, "Ubuntu")
+	if err != nil || len(droidLaunch.Args) != 2 || droidLaunch.Args[0] != "--append-system-prompt-file" {
+		t.Fatalf("droid WSL launch = (%+v, %v)", droidLaunch, err)
+	}
+	checkGuestPath("droid", droidLaunch.Args[1])
+	droidLaunch.Release()
+
+	t.Setenv("OPENCODE_CONFIG_CONTENT", `{"instructions":["C:\\host-only.md"]}`)
+	ocSpec, _ := LookupSpec("opencode")
+	ocLaunch, err := PrepareInstructionLaunchForWSL(ocSpec, scratch, "/home/alice/repo", "oc wsl rules", nil, "Ubuntu")
+	if err != nil {
+		t.Fatalf("opencode WSL launch: %v", err)
+	}
+	var ocDoc struct {
+		Instructions []string `json:"instructions"`
+	}
+	if err := json.Unmarshal([]byte(ocLaunch.Env["OPENCODE_CONFIG_CONTENT"]), &ocDoc); err != nil || len(ocDoc.Instructions) != 1 {
+		t.Fatalf("opencode WSL config = %q err=%v", ocLaunch.Env["OPENCODE_CONFIG_CONTENT"], err)
+	}
+	checkGuestPath("opencode", ocDoc.Instructions[0])
+	ocLaunch.Release()
+
+	t.Setenv("COPILOT_CUSTOM_INSTRUCTIONS_DIRS", `C:\host-copilot`)
+	copSpec, _ := LookupSpec("copilot")
+	copLaunch, err := PrepareInstructionLaunchForWSL(copSpec, scratch, "/home/alice/repo", "cop wsl rules", nil, "Ubuntu")
+	if err != nil {
+		t.Fatalf("copilot WSL launch: %v", err)
+	}
+	checkGuestPath("copilot", copLaunch.Env["COPILOT_CUSTOM_INSTRUCTIONS_DIRS"])
+	copLaunch.Release()
+
+	dshSpec, _ := LookupSpec("dsh")
+	dshLaunch, err := PrepareInstructionLaunchForWSL(dshSpec, scratch, "/home/alice/repo", "dsh wsl rules", nil, "Ubuntu")
+	if err != nil || len(dshLaunch.Args) != 2 || dshLaunch.Args[0] != "--patch" {
+		t.Fatalf("dsh WSL launch = (%+v, %v)", dshLaunch, err)
+	}
+	checkGuestPath("dsh patch arg", dshLaunch.Args[1])
+	patchHost := filepath.Join(scratch, filepath.Base(filepath.Dir(dshLaunch.Args[1])), "neowarp-instructions.patch.json")
+	patchRaw, err := os.ReadFile(patchHost)
+	if err != nil {
+		t.Fatalf("read dsh patch file: %v", err)
+	}
+	var patchDocs []struct {
+		Insert []struct {
+			Name string `json:"name"`
+		} `json:"insert"`
+	}
+	if err := json.Unmarshal(patchRaw, &patchDocs); err != nil || len(patchDocs) != 1 || len(patchDocs[0].Insert) != 1 {
+		t.Fatalf("unexpected dsh patch json: %s", string(patchRaw))
+	}
+	checkGuestPath("dsh plugin entry", patchDocs[0].Insert[0].Name)
+	dshLaunch.Release()
+
+	fakeWSLRoot := t.TempDir()
+	prevWSLRootFn := acpWSLDistroRootFunc
+	acpWSLDistroRootFunc = func(string) string { return fakeWSLRoot }
+	t.Cleanup(func() { acpWSLDistroRootFunc = prevWSLRootFn })
+
+	repoDir := filepath.Join(fakeWSLRoot, "home", "alice", "repo")
+	if err := os.MkdirAll(repoDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	gemSpec, _ := LookupSpec("gemini")
+	gemLaunch, err := PrepareInstructionLaunchForWSL(gemSpec, scratch, "/home/alice/repo", "gemini wsl rules", nil, "Ubuntu")
+	if err != nil || gemLaunch.Env["GEMINI_CLI_TRUST_WORKSPACE"] != "true" {
+		t.Fatalf("gemini WSL workspace launch = (%+v, %v)", gemLaunch, err)
+	}
+	gemRaw, err := os.ReadFile(filepath.Join(repoDir, "GEMINI.md"))
+	if err != nil || !strings.Contains(string(gemRaw), "gemini wsl rules") {
+		t.Fatalf("expected GEMINI.md in WSL repo, err=%v raw=%q", err, string(gemRaw))
+	}
+
+	curSpec, _ := LookupSpec("cursor")
+	curLaunch, err := PrepareInstructionLaunchForWSL(curSpec, scratch, "/home/alice/repo", "cursor wsl rules", nil, "Ubuntu")
+	if err != nil || curLaunch.Release == nil {
+		t.Fatalf("cursor WSL around-session-open launch = (%+v, %v)", curLaunch, err)
+	}
+	curRule := filepath.Join(repoDir, ".cursor", "rules", "neowarp-opening.mdc")
+	if _, err := os.Stat(curRule); err != nil {
+		t.Fatalf("expected cursor WSL opening rule: %v", err)
+	}
+	curLaunch.Release()
+	if _, err := os.Stat(curRule); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected cursor WSL opening rule removed on release: %v", err)
+	}
+
+	if runtime.GOOS == "windows" {
+		mntHostDir := t.TempDir()
+		mntPosix := acpGuestPath(mntHostDir, "Ubuntu")
+		if _, err := PrepareInstructionLaunchForWSL(gemSpec, scratch, mntPosix, "mnt wsl rules", nil, "Ubuntu"); err != nil {
+			t.Fatalf("gemini WSL /mnt/<drive> workspace launch: %v", err)
+		}
+		if raw, err := os.ReadFile(filepath.Join(mntHostDir, "GEMINI.md")); err != nil || !strings.Contains(string(raw), "mnt wsl rules") {
+			t.Fatalf("expected GEMINI.md in /mnt/<drive> repo, err=%v raw=%q", err, string(raw))
+		}
+	}
+
+	if _, err := PrepareInstructionLaunchForWSL(gemSpec, scratch, "/home/alice/../etc", "bad", nil, "Ubuntu"); err == nil {
+		t.Fatal("expected traversal WSL cwd to be rejected")
+	}
+	if _, err := PrepareInstructionLaunchForWSL(gemSpec, scratch, `\\wsl.localhost\Debian\home\alice\repo`, "bad", nil, "Ubuntu"); err == nil {
+		t.Fatal("expected cross-distro WSL UNC cwd to be rejected")
+	}
+}

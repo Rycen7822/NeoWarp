@@ -378,11 +378,127 @@ func TestExtractSwarmRefAndWorkspaceDiscovery(t *testing.T) {
 		{"GEMINI_DIR=/tmp/g agy --model foo", true},
 		{"C:\\tools\\agy.exe /swarm", true},
 		{"wsl -d Ubuntu agy", true},
+		{"wsl -e agy", true},
+		{"wsl -d Ubuntu --exec agy", true},
+		{"wsl -d Ubuntu -u alice --exec agy /swarm", true},
+		{"wsl -e env FOO=1 agy", true},
+		{"wsl -e git status", false},
 		{"git status", false},
 		{"echo strategy", false},
 	} {
 		if got := IsAgyCLICommand(tc.cmd); got != tc.want {
 			t.Errorf("IsAgyCLICommand(%q) = %v, want %v", tc.cmd, got, tc.want)
 		}
+	}
+}
+
+func TestResolveSwarmDirWSLNonHomeAppDataAccountHomeAndFallback(t *testing.T) {
+	fakeWSLRoot := t.TempDir()
+	prevRootFn := wslDistroRootFunc
+	wslDistroRootFunc = func(string) string { return fakeWSLRoot }
+	t.Cleanup(func() { wslDistroRootFunc = prevRootFn })
+
+	writeMiniSwarm := func(appDataRoot, sid string) {
+		t.Helper()
+		swarmDir := filepath.Join(appDataRoot, "brain", sid, ".system_generated", "swarm")
+		if err := os.MkdirAll(swarmDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(swarmDir, "swarm.json"), []byte(`{"version":1}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	customAppData := filepath.Join(fakeWSLRoot, "opt", "custom-agy")
+	writeMiniSwarm(customAppData, "sid-appdata")
+
+	acctAppData := filepath.Join(fakeWSLRoot, "workspace", ".gemini", "antigravity-cli")
+	writeMiniSwarm(acctAppData, "sid-acct")
+
+	aliceAppData := filepath.Join(fakeWSLRoot, "home", "alice", ".gemini", "antigravity-cli")
+	writeMiniSwarm(aliceAppData, "sid-alice")
+
+	rootAppData := filepath.Join(fakeWSLRoot, "root", ".gemini", "antigravity")
+	writeMiniSwarm(rootAppData, "sid-root")
+
+	ctx := context.Background()
+	running := fakeWSLChecker{running: true}
+	stopped := fakeWSLChecker{running: false}
+
+	if _, _, ok, _ := ResolveSwarmDir(ctx, ResolveOptions{
+		ProviderSessionID: "sid-appdata",
+		WSLDistro:         "Ubuntu",
+		AppDataDir:        "/opt/custom-agy",
+		WSLChecker:        stopped,
+	}); ok {
+		t.Fatal("stopped WSL distro must reject even with explicit AppDataDir")
+	}
+	if _, _, ok, _ := ResolveSwarmDir(ctx, ResolveOptions{
+		ProviderSessionID: "sid-appdata",
+		WSLDistro:         "Ubuntu",
+		AppDataDir:        "/opt/custom-agy",
+	}); ok {
+		t.Fatal("nil WSLChecker must reject WSL resolution")
+	}
+
+	if _, gotRoot, ok, err := ResolveSwarmDir(ctx, ResolveOptions{
+		ProviderSessionID: "sid-appdata",
+		WSLDistro:         "Ubuntu",
+		AppDataDir:        "/opt/custom-agy",
+		WSLChecker:        running,
+	}); err != nil || !ok || gotRoot != customAppData {
+		t.Fatalf("explicit POSIX AppDataDir = (%q, %v, %v), want (%q, true, nil)", gotRoot, ok, err, customAppData)
+	}
+
+	if _, gotRoot, ok, err := ResolveSwarmDir(ctx, ResolveOptions{
+		ProviderSessionID: "sid-appdata",
+		WSLDistro:         "Ubuntu",
+		AppDataDir:        `\\wsl.localhost\Ubuntu\opt\custom-agy`,
+		WSLChecker:        running,
+	}); err != nil || !ok || gotRoot != customAppData {
+		t.Fatalf("explicit matching UNC AppDataDir = (%q, %v, %v), want (%q, true, nil)", gotRoot, ok, err, customAppData)
+	}
+
+	if _, _, ok, _ := ResolveSwarmDir(ctx, ResolveOptions{
+		ProviderSessionID: "sid-appdata",
+		WSLDistro:         "Ubuntu",
+		AppDataDir:        `\\wsl.localhost\Debian\opt\custom-agy`,
+		WSLChecker:        running,
+	}); ok {
+		t.Fatal("mismatched WSL distro UNC AppDataDir must be rejected")
+	}
+
+	if _, gotRoot, ok, err := ResolveSwarmDir(ctx, ResolveOptions{
+		ProviderSessionID: "sid-acct",
+		WSLDistro:         "Ubuntu",
+		AccountHome:       "/workspace/.gemini",
+		WSLChecker:        running,
+	}); err != nil || !ok || gotRoot != acctAppData {
+		t.Fatalf("explicit AccountHome without WSLHome = (%q, %v, %v), want (%q, true, nil)", gotRoot, ok, err, acctAppData)
+	}
+
+	if _, gotRoot, ok, err := ResolveSwarmDir(ctx, ResolveOptions{
+		ProviderSessionID: "sid-alice",
+		WSLDistro:         "Ubuntu",
+		WSLChecker:        running,
+	}); err != nil || !ok || gotRoot != aliceAppData {
+		t.Fatalf("fallback /home/<user> without WSLHome = (%q, %v, %v), want (%q, true, nil)", gotRoot, ok, err, aliceAppData)
+	}
+
+	if _, gotRoot, ok, err := ResolveSwarmDir(ctx, ResolveOptions{
+		ProviderSessionID: "sid-root",
+		WSLDistro:         "Ubuntu",
+		WSLChecker:        running,
+	}); err != nil || !ok || gotRoot != rootAppData {
+		t.Fatalf("fallback /root without WSLHome = (%q, %v, %v), want (%q, true, nil)", gotRoot, ok, err, rootAppData)
+	}
+
+	if _, _, ok, _ := ResolveSwarmDir(ctx, ResolveOptions{
+		ProviderSessionID: "sid-appdata",
+		WSLDistro:         "Ubuntu",
+		AppDataDir:        "/opt/../opt/custom-agy",
+		WSLChecker:        running,
+	}); ok {
+		t.Fatal("traversal AppDataDir must be rejected")
 	}
 }

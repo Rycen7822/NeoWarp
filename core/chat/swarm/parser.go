@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -17,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	wspath "github.com/Rycen7822/NeoWarp/core/workspace/path"
 	"github.com/Rycen7822/NeoWarp/core/workspace/sessions"
 	"github.com/Rycen7822/NeoWarp/platform/pathguard"
 )
@@ -94,38 +96,218 @@ func ResolveAppDataRoots(geminiDir, appDataDir, userHome string) []string {
 	return roots
 }
 
+var wslDistroRootFunc = func(distro string) string {
+	return `\\wsl.localhost\` + distro
+}
+
 func resolveCandidateAppDataRoots(ctx context.Context, opts ResolveOptions) []string {
-	var candidates []string
 	if distro := strings.TrimSpace(opts.WSLDistro); distro != "" {
-		if opts.WSLChecker == nil {
-			return nil
-		}
-		running, rerr := opts.WSLChecker.IsDistroRunning(ctx, distro)
-		if rerr != nil || !running {
-			return nil
-		}
-		wslHome := strings.TrimSpace(opts.WSLHome)
-		if wslHome == "" {
-			return nil
-		}
-		prefix := `\\wsl.localhost\` + distro
-		toUNC := func(posix string) string {
-			return prefix + strings.ReplaceAll(posix, "/", `\`)
-		}
-		if g := strings.TrimSpace(opts.AccountHome); g != "" {
-			if strings.HasPrefix(g, "/") {
-				candidates = append(candidates, toUNC(g+"/antigravity-cli"), toUNC(g+"/antigravity"))
-			} else {
-				candidates = append(candidates, filepath.Join(g, "antigravity-cli"), filepath.Join(g, "antigravity"))
-			}
-		}
-		candidates = append(candidates,
-			toUNC(strings.TrimRight(wslHome, "/")+"/.gemini/antigravity-cli"),
-			toUNC(strings.TrimRight(wslHome, "/")+"/.gemini/antigravity"),
-		)
-		return candidates
+		return resolveWSLCandidateAppDataRoots(ctx, distro, opts)
 	}
 	return ResolveAppDataRoots(opts.AccountHome, opts.AppDataDir, opts.UserHome)
+}
+
+func resolveWSLCandidateAppDataRoots(ctx context.Context, distro string, opts ResolveOptions) []string {
+	if !isSafeIDSegment(distro) || opts.WSLChecker == nil {
+		return nil
+	}
+	running, rerr := opts.WSLChecker.IsDistroRunning(ctx, distro)
+	if rerr != nil || !running {
+		return nil
+	}
+	wslRoot := filepath.Clean(wslDistroRootFunc(distro))
+	if wslRoot == "" || wslRoot == "." {
+		return nil
+	}
+
+	var candidates []string
+	add := func(p string) {
+		clean := filepath.Clean(strings.TrimSpace(p))
+		if clean == "" || clean == "." {
+			return
+		}
+		for _, prev := range candidates {
+			if strings.EqualFold(prev, clean) {
+				return
+			}
+		}
+		candidates = append(candidates, clean)
+	}
+	addSafeSubdir := func(base, rel string) {
+		if base == "" || !isSafeRelativePath(rel) {
+			return
+		}
+		joined := filepath.Clean(filepath.Join(base, filepath.FromSlash(rel)))
+		if !pathguard.IsStrictlyWithinRoot(base, joined) {
+			return
+		}
+		add(joined)
+	}
+
+	a := strings.TrimSpace(opts.AppDataDir)
+	g := strings.TrimSpace(opts.AccountHome)
+	h := strings.TrimSpace(opts.WSLHome)
+
+	relAppData := ""
+	if a != "" {
+		if isWSLOrAbsPath(a) {
+			if mapped, ok := mapWSLPathToHost(wslRoot, distro, a); ok {
+				add(mapped)
+			}
+			if g == "" && h == "" {
+				return candidates
+			}
+		} else if isSafeRelativePath(a) {
+			relAppData = a
+		}
+	}
+
+	if g != "" {
+		if mappedG, ok := mapWSLPathToHost(wslRoot, distro, g); ok {
+			if relAppData != "" {
+				addSafeSubdir(mappedG, relAppData)
+			}
+			addSafeSubdir(mappedG, "antigravity-cli")
+			addSafeSubdir(mappedG, "antigravity")
+		}
+	}
+
+	addHome := func(homeHostDir string) {
+		if info, err := os.Lstat(homeHostDir); err == nil && pathguard.IsSymlinkOrReparsePoint(info) {
+			return
+		}
+		gemDir := filepath.Clean(filepath.Join(homeHostDir, ".gemini"))
+		if !pathguard.IsStrictlyWithinRoot(homeHostDir, gemDir) {
+			return
+		}
+		if relAppData != "" {
+			addSafeSubdir(gemDir, relAppData)
+		}
+		addSafeSubdir(gemDir, "antigravity-cli")
+		addSafeSubdir(gemDir, "antigravity")
+	}
+
+	if h != "" {
+		if mappedH, ok := mapWSLPathToHost(wslRoot, distro, h); ok {
+			addHome(mappedH)
+		}
+		return candidates
+	}
+
+	homeBase := filepath.Clean(filepath.Join(wslRoot, "home"))
+	if pathguard.IsStrictlyWithinRoot(wslRoot, homeBase) {
+		if info, err := os.Lstat(homeBase); err == nil && info.IsDir() && !pathguard.IsSymlinkOrReparsePoint(info) {
+			if entries, rerr := os.ReadDir(homeBase); rerr == nil {
+				for _, ent := range entries {
+					if !ent.IsDir() || ent.Type()&os.ModeSymlink != 0 || !isSafeIDSegment(ent.Name()) {
+						continue
+					}
+					userHome := filepath.Clean(filepath.Join(homeBase, ent.Name()))
+					if !pathguard.IsStrictlyWithinRoot(homeBase, userHome) {
+						continue
+					}
+					addHome(userHome)
+				}
+			}
+		}
+	}
+	rootHome := filepath.Clean(filepath.Join(wslRoot, "root"))
+	if pathguard.IsStrictlyWithinRoot(wslRoot, rootHome) {
+		if info, err := os.Lstat(rootHome); err == nil && info.IsDir() && !pathguard.IsSymlinkOrReparsePoint(info) {
+			addHome(rootHome)
+		}
+	}
+	return candidates
+}
+
+func isWSLOrAbsPath(raw string) bool {
+	return strings.HasPrefix(raw, "/") || filepath.IsAbs(raw) || wspath.IsWSLUNC(raw)
+}
+
+func hasPathTraversalOrCtrl(raw string) bool {
+	if raw == "" || strings.ContainsAny(raw, "\x00\r\n") {
+		return true
+	}
+	norm := strings.ReplaceAll(raw, `\`, "/")
+	for _, seg := range strings.Split(norm, "/") {
+		if seg == ".." {
+			return true
+		}
+	}
+	return false
+}
+
+func isSafeRelativePath(rel string) bool {
+	trimmed := strings.TrimSpace(rel)
+	if trimmed == "" || isWSLOrAbsPath(trimmed) || hasPathTraversalOrCtrl(trimmed) {
+		return false
+	}
+	norm := strings.ReplaceAll(trimmed, `\`, "/")
+	for _, seg := range strings.Split(norm, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return false
+		}
+	}
+	return true
+}
+
+func mapWSLPathToHost(wslRoot, distro, raw string) (string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if hasPathTraversalOrCtrl(trimmed) {
+		return "", false
+	}
+	if u, ok := wspath.ParseWSLUNC(trimmed); ok {
+		if !strings.EqualFold(u.Distro, distro) {
+			return "", false
+		}
+		return joinWSLPosixUnderRoot(wslRoot, u.LinuxPath)
+	}
+	if wspath.IsWSLUNC(trimmed) {
+		return "", false
+	}
+	if strings.HasPrefix(trimmed, "/") {
+		return joinWSLPosixUnderRoot(wslRoot, trimmed)
+	}
+	if filepath.IsAbs(trimmed) {
+		return filepath.Clean(trimmed), true
+	}
+	return "", false
+}
+
+func joinWSLPosixUnderRoot(wslRoot, posixPath string) (string, bool) {
+	cleaned := path.Clean(posixPath)
+	if !strings.HasPrefix(cleaned, "/") || cleaned == "/" {
+		return "", false
+	}
+	rel := strings.TrimPrefix(cleaned, "/")
+	cand := filepath.Clean(filepath.Join(wslRoot, filepath.FromSlash(rel)))
+	if !pathguard.IsStrictlyWithinRoot(wslRoot, cand) {
+		return "", false
+	}
+	return cand, true
+}
+
+func hasSymlinkComponent(base, target string) bool {
+	info, err := os.Lstat(base)
+	if err != nil || pathguard.IsSymlinkOrReparsePoint(info) {
+		return true
+	}
+	rel, err := filepath.Rel(base, target)
+	if err != nil {
+		return true
+	}
+	cur := base
+	for _, seg := range strings.Split(filepath.ToSlash(rel), "/") {
+		if seg == "" || seg == "." {
+			continue
+		}
+		cur = filepath.Join(cur, seg)
+		fi, lerr := os.Lstat(cur)
+		if lerr != nil || pathguard.IsSymlinkOrReparsePoint(fi) {
+			return true
+		}
+	}
+	return false
 }
 
 // ResolveSwarmDir locates a session's read-only .system_generated/swarm
@@ -141,6 +323,9 @@ func ResolveSwarmDir(ctx context.Context, opts ResolveOptions) (swarmDir, appDat
 		brainRoot := filepath.Clean(filepath.Join(root, "brain"))
 		dir := filepath.Clean(filepath.Join(brainRoot, sid, ".system_generated", "swarm"))
 		if !pathguard.IsStrictlyWithinRoot(brainRoot, dir) {
+			continue
+		}
+		if hasSymlinkComponent(brainRoot, dir) {
 			continue
 		}
 		metaFile := filepath.Join(dir, "swarm.json")
