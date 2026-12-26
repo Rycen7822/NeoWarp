@@ -14,6 +14,8 @@ import (
 
 	"github.com/Rycen7822/NeoWarp/platform/ipc"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
+	termcontract "github.com/Rycen7822/NeoWarp/runtime/terminal"
+	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -169,5 +171,236 @@ func TestHotUpdateDaemonUpgradePollerRetriesOnBusyTOCTOUAndTransientError(t *tes
 				)
 			}
 		})
+	}
+}
+
+type fakeSwapTargetWindow struct {
+	visible      bool
+	maximized    bool
+	fullscreen   bool
+	minimized    bool
+	showCalls    int
+	showInact    int
+	maximizeCall int
+	unmaxCall    int
+	fsCalls      []bool
+}
+
+func (f *fakeSwapTargetWindow) IsDestroyed() bool     { return false }
+func (f *fakeSwapTargetWindow) NativeHandle() uintptr { return 0 }
+func (f *fakeSwapTargetWindow) IsVisible() bool       { return f.visible }
+func (f *fakeSwapTargetWindow) IsMaximized() bool     { return f.maximized }
+func (f *fakeSwapTargetWindow) IsFullScreen() bool    { return f.fullscreen }
+func (f *fakeSwapTargetWindow) Minimize()             { f.minimized = true }
+func (f *fakeSwapTargetWindow) Maximize()             { f.maximized = true; f.maximizeCall++ }
+func (f *fakeSwapTargetWindow) Unmaximize()           { f.maximized = false; f.unmaxCall++ }
+func (f *fakeSwapTargetWindow) SetFullScreen(v bool) {
+	f.fullscreen = v
+	f.fsCalls = append(f.fsCalls, v)
+}
+func (f *fakeSwapTargetWindow) Show()         { f.visible = true; f.showCalls++ }
+func (f *fakeSwapTargetWindow) ShowInactive() { f.visible = true; f.showInact++ }
+
+func TestShowSwappedWindowRestoresFullScreenAndAvoidsUnfocusedMaximizeFocusSteal(t *testing.T) {
+	t.Run("fullscreen_focused", func(t *testing.T) {
+		w := &fakeSwapTargetWindow{maximized: true}
+		showSwappedWindowTarget(w, swapWindowSnapshot{FullScreen: true, Focused: true}, 0)
+		if !w.fullscreen || w.showCalls != 1 || w.showInact != 0 {
+			t.Fatalf("fullscreen focused state = %+v", w)
+		}
+	})
+
+	t.Run("fullscreen_unfocused", func(t *testing.T) {
+		w := &fakeSwapTargetWindow{}
+		showSwappedWindowTarget(w, swapWindowSnapshot{FullScreen: true, Focused: false}, 0)
+		if !w.fullscreen || w.showCalls != 0 || w.showInact != 1 {
+			t.Fatalf("fullscreen unfocused must not steal focus: %+v", w)
+		}
+	})
+
+	t.Run("maximized_unfocused", func(t *testing.T) {
+		w := &fakeSwapTargetWindow{}
+		showSwappedWindowTarget(w, swapWindowSnapshot{
+			Maximized:  true,
+			Focused:    false,
+			NormalRect: &swapPhysRect{Left: 100, Top: 100, Right: 900, Bottom: 700},
+		}, 0)
+		if !w.maximized || w.showCalls != 0 || w.showInact != 1 {
+			t.Fatalf("maximized unfocused must maximize without stealing focus: %+v", w)
+		}
+	})
+}
+
+func TestFindBarIsolatesMultiPaneSearchAndIgnoresStaleCallbacks(t *testing.T) {
+	loadGhosttyForTest(t)
+	ctx := context.Background()
+	sh, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		ConnFactory: pipeConnFactory,
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	tt := ui.NewTester(sh.View, 1280, 720)
+	tt.Frame()
+
+	pane1 := sh.Workspace().ActivePaneID()
+	tab, err := sh.Workspace().SplitPane(ctx, pane1, termcontract.SplitHorizontal, termcontract.SessionLaunchSpec{})
+	if err != nil {
+		t.Fatalf("SplitPane: %v", err)
+	}
+	pane2 := tab.ActivePaneID
+	if pane2 == pane1 {
+		t.Fatalf("expected new split pane, got same %q", pane1)
+	}
+	if err := sh.Workspace().FocusPane(pane1); err != nil {
+		t.Fatalf("FocusPane(pane1): %v", err)
+	}
+
+	sess1 := sh.Workspace().SessionForPane(pane1)
+	sess2 := sh.Workspace().SessionForPane(pane2)
+	term1 := sess1.Terminal()
+	term2 := sess2.Terminal()
+	term1.Feed([]byte("alpha needle one\r\nalpha needle two\r\n"))
+	term2.Feed([]byte("beta needle only\r\n"))
+	tt.Frame()
+
+	sh.OpenFind()
+	sh.SetFindQuery("needle")
+	for range 40 {
+		tt.Frame()
+		if st := term1.SearchStatus(); !st.Searching && st.Total == 2 {
+			break
+		}
+	}
+	if st := term1.SearchStatus(); st.Total != 2 {
+		t.Fatalf("pane1 SearchStatus = %+v, want Total=2", st)
+	}
+
+	sh.HandleSearchStatusForSession(sess2.ID(), terminal.SearchStatus{Text: "needle", Total: 99, Selected: 99})
+	if m := sh.findState.Match.Peek(); m.Total == 99 {
+		t.Fatalf("stale callback from inactive pane2 contaminated Match: %+v", m)
+	}
+
+	if err := sh.Workspace().FocusPane(pane2); err != nil {
+		t.Fatalf("FocusPane(pane2): %v", err)
+	}
+	sh.HandleSearchStatusForSession(sess1.ID(), terminal.SearchStatus{Text: "needle", Total: 77, Selected: 77})
+	if m := sh.findState.Match.Peek(); m.Total == 77 {
+		t.Fatalf("callback from previous pane1 contaminated active pane2 Match: %+v", m)
+	}
+
+	sh.CloseFind()
+	if st := term1.SearchStatus(); st != (terminal.SearchStatus{}) {
+		t.Fatalf("CloseFind while focused on pane2 leaked pane1 search: %+v", st)
+	}
+	sh.HandleSearchStatusForSession(sess1.ID(), terminal.SearchStatus{Text: "needle", Total: 5, Selected: 1})
+	if m := sh.findState.Match.Peek(); m.Total != 0 {
+		t.Fatalf("callback while Find closed updated Match: %+v", m)
+	}
+
+	if err := sh.Workspace().FocusPane(pane1); err != nil {
+		t.Fatalf("FocusPane(pane1): %v", err)
+	}
+	sh.OpenFind()
+	sh.SetFindQuery("needle")
+	for range 40 {
+		tt.Frame()
+		if st := term1.SearchStatus(); !st.Searching && st.Total == 2 {
+			break
+		}
+	}
+	if err := sh.Workspace().FocusPane(pane2); err != nil {
+		t.Fatalf("FocusPane(pane2): %v", err)
+	}
+	sh.SyncFindActivePane()
+	if st := term1.SearchStatus(); st != (terminal.SearchStatus{}) {
+		t.Fatalf("SyncFindActivePane did not end previous pane1 search: %+v", st)
+	}
+	for range 40 {
+		tt.Frame()
+		if st := term2.SearchStatus(); !st.Searching && st.Total == 1 {
+			break
+		}
+	}
+	if st := term2.SearchStatus(); st.Total != 1 {
+		t.Fatalf("SyncFindActivePane did not migrate search to pane2: %+v", st)
+	}
+	sh.CloseFind()
+}
+
+func TestBridgeTerminalSplitInheritsTargetPaneSpec(t *testing.T) {
+	loadGhosttyForTest(t)
+	ctx := context.Background()
+
+	var mu sync.Mutex
+	var specs []termcontract.SessionLaunchSpec
+	capturingFactory := func(ctx context.Context, spec termcontract.SessionLaunchSpec) (io.ReadWriteCloser, error) {
+		mu.Lock()
+		specs = append(specs, spec.Clone())
+		mu.Unlock()
+		return pipeConnFactory(ctx, spec)
+	}
+
+	sh, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		ConnFactory: capturingFactory,
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	wslSpec := termcontract.SessionLaunchSpec{
+		Host:      termcontract.HostWSL,
+		WSLDistro: "Ubuntu-24.04",
+		Shell:     termcontract.ShellBash,
+		CWD:       "/home/dev/project",
+	}
+	tab, err := sh.Workspace().OpenTab(ctx, wslSpec)
+	if err != nil {
+		t.Fatalf("OpenTab(wsl): %v", err)
+	}
+	targetPane := tab.ActivePaneID
+
+	bridge := &DesktopBridge{sh: sh}
+	resAny, err := bridge.execTerminalSplit(ctx, rawObj{
+		"pane_id":   json.RawMessage(`"` + targetPane + `"`),
+		"direction": json.RawMessage(`"horizontal"`),
+		"focus":     json.RawMessage(`false`),
+	})
+	if err != nil {
+		t.Fatalf("execTerminalSplit: %v", err)
+	}
+	resMap, _ := resAny.(map[string]any)
+	if resMap["pane_id"] == "" || resMap["pane_id"] == targetPane {
+		t.Fatalf("unexpected split result: %+v", resMap)
+	}
+
+	mu.Lock()
+	got := specs[len(specs)-1]
+	mu.Unlock()
+	if got.Host != termcontract.HostWSL || got.WSLDistro != "Ubuntu-24.04" ||
+		got.Shell != termcontract.ShellBash || got.CWD != "/home/dev/project" {
+		t.Fatalf("terminal.split did not inherit target pane spec: got %+v", got)
+	}
+
+	_, err = bridge.execTerminalSplit(ctx, rawObj{
+		"pane_id":   json.RawMessage(`"` + targetPane + `"`),
+		"direction": json.RawMessage(`"vertical"`),
+		"cwd":       json.RawMessage(`"/home/dev/override"`),
+		"focus":     json.RawMessage(`false`),
+	})
+	if err != nil {
+		t.Fatalf("execTerminalSplit with cwd override: %v", err)
+	}
+	mu.Lock()
+	gotOverride := specs[len(specs)-1]
+	mu.Unlock()
+	if gotOverride.Host != termcontract.HostWSL || gotOverride.WSLDistro != "Ubuntu-24.04" ||
+		gotOverride.Shell != termcontract.ShellBash || gotOverride.CWD != "/home/dev/override" {
+		t.Fatalf("terminal.split with cwd override lost inheritance: got %+v", gotOverride)
 	}
 }

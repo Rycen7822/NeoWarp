@@ -264,6 +264,16 @@ func fetchWorktreeDiffs(
 	return svc.DiffWorktree(ctx, repoRoot)
 }
 
+func (st *PanelState) clearWorktreeOnError(err error, statusOnly bool) {
+	st.worktree.status = workspace.RepoStatus{}
+	st.worktree.resolvedRoot = ""
+	st.worktree.cards = nil
+	st.worktree.lastDiffs = nil
+	st.worktree.hasApplied = true
+	st.worktree.lastStatusOnly = statusOnly
+	st.SetWorktreeError(err)
+}
+
 // ApplyWorktreeSnapshot applies snap on the UI thread, returning false if RepoRoot is stale or unchanged.
 func (st *PanelState) ApplyWorktreeSnapshot(snap WorktreeSnapshot) bool {
 	if strings.TrimSpace(snap.RepoRoot) != strings.TrimSpace(st.repoRoot) {
@@ -274,20 +284,17 @@ func (st *PanelState) ApplyWorktreeSnapshot(snap WorktreeSnapshot) bool {
 		if st.worktree.hasApplied && st.worktree.errMsg == errText && len(st.worktree.cards) == 0 {
 			return false
 		}
-		st.worktree.status = workspace.RepoStatus{}
-		st.worktree.resolvedRoot = ""
-		st.worktree.cards = nil
-		st.worktree.lastDiffs = nil
-		st.worktree.hasApplied = true
-		st.worktree.lastStatusOnly = snap.StatusOnly
-		st.SetWorktreeError(snap.Err)
+		st.clearWorktreeOnError(snap.Err, snap.StatusOnly)
 		return true
 	}
 	resolved := strings.TrimSpace(snap.ResolvedRoot)
 	sameStatus := st.worktree.hasApplied && st.worktree.errMsg == "" &&
 		st.worktree.resolvedRoot == resolved && repoStatusEqual(st.worktree.status, snap.Status)
 	if snap.StatusOnly {
-		if sameStatus {
+		entriesChanged := !statusEntriesEqual(st.worktree.status.Entries, snap.Status.Entries)
+		staleCards := (len(snap.Status.Entries) == 0 || entriesChanged) &&
+			(len(st.worktree.cards) > 0 || len(st.worktree.lastDiffs) > 0)
+		if sameStatus && !staleCards {
 			return false
 		}
 		st.worktree.status = snap.Status
@@ -295,6 +302,13 @@ func (st *PanelState) ApplyWorktreeSnapshot(snap WorktreeSnapshot) bool {
 		st.worktree.errMsg = ""
 		st.worktree.hasApplied = true
 		st.worktree.lastStatusOnly = true
+		if len(snap.Status.Entries) == 0 || entriesChanged {
+			st.worktree.cards = nil
+			st.worktree.lastDiffs = nil
+			if staleCards {
+				st.bump()
+			}
+		}
 		return true
 	}
 	if sameStatus && !st.worktree.lastStatusOnly && fileDiffsEqual(st.worktree.lastDiffs, snap.Diffs) {
@@ -309,17 +323,23 @@ func (st *PanelState) ApplyWorktreeSnapshot(snap WorktreeSnapshot) bool {
 	return true
 }
 
-func repoStatusEqual(a, b workspace.RepoStatus) bool {
-	if a.Branch != b.Branch || a.Upstream != b.Upstream || a.Ahead != b.Ahead || a.Behind != b.Behind ||
-		len(a.Entries) != len(b.Entries) {
+func statusEntriesEqual(a, b []workspace.StatusEntry) bool {
+	if len(a) != len(b) {
 		return false
 	}
-	for i := range a.Entries {
-		if a.Entries[i] != b.Entries[i] {
+	for i := range a {
+		if a[i] != b[i] {
 			return false
 		}
 	}
 	return true
+}
+
+func repoStatusEqual(a, b workspace.RepoStatus) bool {
+	if a.Branch != b.Branch || a.Upstream != b.Upstream || a.Ahead != b.Ahead || a.Behind != b.Behind {
+		return false
+	}
+	return statusEntriesEqual(a.Entries, b.Entries)
 }
 
 func fileDiffsEqual(a, b []workspace.FileDiff) bool {
@@ -472,18 +492,20 @@ func (st *PanelState) LoadWorktree(ctx context.Context, svc workspace.GitService
 	}
 	status, err := svc.Status(ctx, st.repoRoot)
 	if err != nil {
-		st.worktree.resolvedRoot = ""
-		st.SetWorktreeError(err)
+		st.clearWorktreeOnError(err, false)
+		return err
+	}
+	resolved := resolveEffectiveRepoRoot(ctx, st.repoRoot, svc)
+	diffs, err := fetchWorktreeDiffs(ctx, svc, st.repoRoot, st.compMode.Peek(), st.worktree.baseRef)
+	if err != nil {
+		st.clearWorktreeOnError(err, false)
 		return err
 	}
 	st.worktree.status = status
-	st.worktree.resolvedRoot = resolveEffectiveRepoRoot(ctx, st.repoRoot, svc)
-
-	diffs, err := fetchWorktreeDiffs(ctx, svc, st.repoRoot, st.compMode.Peek(), st.worktree.baseRef)
-	if err != nil {
-		st.SetWorktreeError(err)
-		return err
-	}
+	st.worktree.resolvedRoot = resolved
+	st.worktree.lastDiffs = append([]workspace.FileDiff(nil), diffs...)
+	st.worktree.hasApplied = true
+	st.worktree.lastStatusOnly = false
 	st.SetWorktreeDiffs(diffs)
 	return nil
 }

@@ -3,6 +3,7 @@ package review
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -625,5 +626,169 @@ func TestFetchAndApplyWorktreeSnapshotResolvesSubdirTopLevel(t *testing.T) {
 	}
 	if st.EffectiveRepoRoot() != topRoot {
 		t.Fatalf("EffectiveRepoRoot() after LoadWorktree = %q, want %q", st.EffectiveRepoRoot(), topRoot)
+	}
+}
+
+type fakeSplitErrGitService struct {
+	topRoot   string
+	status    workspace.RepoStatus
+	diffs     []workspace.FileDiff
+	statusErr error
+	diffErr   error
+}
+
+func (f *fakeSplitErrGitService) ResolveRepoRoot(_ context.Context, _ string) (string, error) {
+	return f.topRoot, nil
+}
+
+func (f *fakeSplitErrGitService) Status(_ context.Context, _ string) (workspace.RepoStatus, error) {
+	if f.statusErr != nil {
+		return workspace.RepoStatus{}, f.statusErr
+	}
+	return f.status, nil
+}
+
+func (f *fakeSplitErrGitService) DiffWorktree(_ context.Context, _ string) ([]workspace.FileDiff, error) {
+	if f.diffErr != nil {
+		return nil, f.diffErr
+	}
+	return f.diffs, nil
+}
+
+func (f *fakeSplitErrGitService) MergeBase(_ context.Context, _, _ string) (string, error) {
+	return "", nil
+}
+
+func (f *fakeSplitErrGitService) DiffMergeBase(_ context.Context, _, _ string) ([]workspace.FileDiff, error) {
+	if f.diffErr != nil {
+		return nil, f.diffErr
+	}
+	return f.diffs, nil
+}
+
+func (f *fakeSplitErrGitService) ShowBlob(_ context.Context, _, _ string) ([]byte, error) {
+	return nil, nil
+}
+
+func TestApplyWorktreeSnapshotStatusOnlyClearsStaleCardsOnCleanOrChangedEntries(t *testing.T) {
+	const root = "/workspace/repo"
+	st := NewPanelState(root, campbellTokens(), git.DefaultSizeLimits())
+	dirtyStatus := workspace.RepoStatus{
+		Branch: "main",
+		Entries: []workspace.StatusEntry{
+			{Path: "a.go", Worktree: 'M'},
+			{Path: "b.go", Worktree: 'M'},
+		},
+	}
+	dirtyDiffs := []workspace.FileDiff{
+		{Path: "a.go", Additions: 30, Deletions: 10, Patch: "--- a/a.go\n+++ b/a.go\n@@ -1 +1 @@\n-old\n+new\n"},
+		{Path: "b.go", Additions: 20, Deletions: 10, Patch: "--- a/b.go\n+++ b/b.go\n@@ -1 +1 @@\n-old\n+new\n"},
+	}
+
+	if !st.ApplyWorktreeSnapshot(WorktreeSnapshot{RepoRoot: root, Status: dirtyStatus, Diffs: dirtyDiffs}) {
+		t.Fatal("expected initial full snapshot to apply")
+	}
+	if count, add, del := st.ActiveTotals(); count != 2 || add != 50 || del != 20 {
+		t.Fatalf("initial totals = (%d, %d, %d), want (2, 50, 20)", count, add, del)
+	}
+
+	if st.ApplyWorktreeSnapshot(WorktreeSnapshot{RepoRoot: root, Status: dirtyStatus, StatusOnly: true}) {
+		t.Fatal("identical status-only snapshot should be a no-op")
+	}
+	if count, add, del := st.ActiveTotals(); count != 2 || add != 50 || del != 20 {
+		t.Fatalf("unchanged status-only mutated totals = (%d, %d, %d)", count, add, del)
+	}
+
+	changedStatus := workspace.RepoStatus{
+		Branch:  "main",
+		Entries: []workspace.StatusEntry{{Path: "c.go", Worktree: 'M'}},
+	}
+	revBefore := st.revision.Peek()
+	if !st.ApplyWorktreeSnapshot(WorktreeSnapshot{RepoRoot: root, Status: changedStatus, StatusOnly: true}) {
+		t.Fatal("status-only snapshot with changed entries should apply")
+	}
+	if len(st.WorktreeCards()) != 0 || len(st.worktree.lastDiffs) != 0 {
+		t.Fatalf("changed status-only left stale cards=%d lastDiffs=%d", len(st.WorktreeCards()), len(st.worktree.lastDiffs))
+	}
+	if st.revision.Peek() <= revBefore {
+		t.Fatal("expected revision bump when stale cards cleared")
+	}
+
+	newDiffs := []workspace.FileDiff{
+		{Path: "c.go", Additions: 5, Deletions: 1, Patch: "--- a/c.go\n+++ b/c.go\n@@ -1 +1 @@\n-x\n+y\n"},
+	}
+	if !st.ApplyWorktreeSnapshot(WorktreeSnapshot{RepoRoot: root, Status: changedStatus, Diffs: newDiffs}) {
+		t.Fatal("full snapshot after status-only must not be skipped")
+	}
+	if count, add, del := st.ActiveTotals(); count != 1 || add != 5 || del != 1 {
+		t.Fatalf("repopulated totals = (%d, %d, %d), want (1, 5, 1)", count, add, del)
+	}
+
+	cleanStatus := workspace.RepoStatus{Branch: "main"}
+	if !st.ApplyWorktreeSnapshot(WorktreeSnapshot{RepoRoot: root, Status: cleanStatus, StatusOnly: true}) {
+		t.Fatal("clean status-only snapshot should apply")
+	}
+	if len(st.WorktreeCards()) != 0 || len(st.worktree.lastDiffs) != 0 {
+		t.Fatalf("clean status-only left stale cards=%d lastDiffs=%d", len(st.WorktreeCards()), len(st.worktree.lastDiffs))
+	}
+	if count, add, del := st.ActiveTotals(); count != 0 || add != 0 || del != 0 {
+		t.Fatalf("clean totals = (%d, %d, %d), want (0, 0, 0)", count, add, del)
+	}
+	if st.ApplyWorktreeSnapshot(WorktreeSnapshot{RepoRoot: root, Status: cleanStatus, StatusOnly: true}) {
+		t.Fatal("repeated clean status-only snapshot should be a no-op")
+	}
+}
+
+func TestLoadWorktreeClearsStaleStateOnErrorAndSyncsAppliedMetadata(t *testing.T) {
+	const root = "/workspace/repo"
+	svc := &fakeSplitErrGitService{
+		topRoot: root,
+		status: workspace.RepoStatus{
+			Branch:  "main",
+			Entries: []workspace.StatusEntry{{Path: "a.go", Worktree: 'M'}},
+		},
+		diffs: []workspace.FileDiff{{
+			Path:      "a.go",
+			Additions: 4,
+			Deletions: 2,
+			Patch:     "--- a/a.go\n+++ b/a.go\n@@ -1 +1 @@\n-old\n+new\n",
+		}},
+	}
+	st := NewPanelState(root, campbellTokens(), git.DefaultSizeLimits())
+	if err := st.LoadWorktree(context.Background(), svc); err != nil {
+		t.Fatalf("LoadWorktree: %v", err)
+	}
+	if !st.worktree.hasApplied || st.worktree.lastStatusOnly || len(st.worktree.lastDiffs) != 1 {
+		t.Fatalf("LoadWorktree metadata = hasApplied:%v lastStatusOnly:%v lastDiffs:%d",
+			st.worktree.hasApplied, st.worktree.lastStatusOnly, len(st.worktree.lastDiffs))
+	}
+	if st.ApplyWorktreeSnapshot(WorktreeSnapshot{RepoRoot: root, ResolvedRoot: root, Status: svc.status, Diffs: svc.diffs}) {
+		t.Fatal("identical ApplyWorktreeSnapshot after LoadWorktree should be a no-op")
+	}
+
+	svc.statusErr = errors.New("not a git repository")
+	if err := st.LoadWorktree(context.Background(), svc); err == nil {
+		t.Fatal("expected status error")
+	}
+	if len(st.WorktreeCards()) != 0 || len(st.worktree.lastDiffs) != 0 ||
+		st.RepoStatus().Branch != "" || len(st.RepoStatus().Entries) != 0 ||
+		st.worktree.resolvedRoot != "" || !strings.Contains(st.worktree.errMsg, "not a git repository") {
+		t.Fatalf("status error left stale state: cards=%d diffs=%d status=%+v resolved=%q err=%q",
+			len(st.WorktreeCards()), len(st.worktree.lastDiffs), st.RepoStatus(), st.worktree.resolvedRoot, st.worktree.errMsg)
+	}
+
+	svc.statusErr = nil
+	if err := st.LoadWorktree(context.Background(), svc); err != nil {
+		t.Fatalf("LoadWorktree recovery: %v", err)
+	}
+	svc.diffErr = errors.New("diff failed")
+	if err := st.LoadWorktree(context.Background(), svc); err == nil {
+		t.Fatal("expected diff error")
+	}
+	if len(st.WorktreeCards()) != 0 || len(st.worktree.lastDiffs) != 0 ||
+		st.RepoStatus().Branch != "" || len(st.RepoStatus().Entries) != 0 ||
+		st.worktree.resolvedRoot != "" || !strings.Contains(st.worktree.errMsg, "diff failed") {
+		t.Fatalf("diff error left stale state: cards=%d diffs=%d status=%+v resolved=%q err=%q",
+			len(st.WorktreeCards()), len(st.worktree.lastDiffs), st.RepoStatus(), st.worktree.resolvedRoot, st.worktree.errMsg)
 	}
 }

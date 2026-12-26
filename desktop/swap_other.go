@@ -141,14 +141,46 @@ func captureNativeWindowSnapshot(win *mygo.Window) swapWindowSnapshot {
 	return snap
 }
 
+type swapTargetWindow interface {
+	IsDestroyed() bool
+	NativeHandle() uintptr
+	IsVisible() bool
+	IsMaximized() bool
+	IsFullScreen() bool
+	Minimize()
+	Maximize()
+	Unmaximize()
+	SetFullScreen(bool)
+	Show()
+	ShowInactive()
+}
+
 func applyNativeWindowSnapshot(_ *mygo.Window, _ swapWindowSnapshot, _ uintptr) {}
 
-func showSwappedWindow(win *mygo.Window, snap swapWindowSnapshot, _ uintptr) {
+func showSwappedWindow(win *mygo.Window, snap swapWindowSnapshot, v1HWND uintptr) {
+	if win == nil {
+		return
+	}
+	showSwappedWindowTarget(win, snap, v1HWND)
+}
+
+func showSwappedWindowTarget(win swapTargetWindow, snap swapWindowSnapshot, _ uintptr) {
 	if win == nil || win.IsDestroyed() {
 		return
 	}
 	if snap.Minimized {
 		win.Minimize()
+		return
+	}
+	if snap.FullScreen {
+		if snap.Focused {
+			win.Show()
+		} else {
+			win.ShowInactive()
+		}
+		if !win.IsFullScreen() {
+			win.SetFullScreen(true)
+		}
 		return
 	}
 	if snap.Maximized {

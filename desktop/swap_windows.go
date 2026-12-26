@@ -214,7 +214,28 @@ func captureNativeWindowSnapshot(win *mygo.Window) swapWindowSnapshot {
 	return snap
 }
 
-func applyNativeWindowSnapshot(win *mygo.Window, snap swapWindowSnapshot, _ uintptr) {
+type swapTargetWindow interface {
+	IsDestroyed() bool
+	NativeHandle() uintptr
+	IsVisible() bool
+	IsMaximized() bool
+	IsFullScreen() bool
+	Minimize()
+	Maximize()
+	Unmaximize()
+	SetFullScreen(bool)
+	Show()
+	ShowInactive()
+}
+
+func applyNativeWindowSnapshot(win *mygo.Window, snap swapWindowSnapshot, v1HWND uintptr) {
+	if win == nil {
+		return
+	}
+	applyNativeWindowSnapshotTarget(win, snap, v1HWND)
+}
+
+func applyNativeWindowSnapshotTarget(win swapTargetWindow, snap swapWindowSnapshot, _ uintptr) {
 	if win == nil || win.IsDestroyed() {
 		return
 	}
@@ -222,7 +243,7 @@ func applyNativeWindowSnapshot(win *mygo.Window, snap swapWindowSnapshot, _ uint
 	if hwnd == 0 {
 		return
 	}
-	if snap.Maximized && snap.NormalRect != nil {
+	if snap.Maximized && !snap.FullScreen && snap.NormalRect != nil {
 		wp := winWindowPlacement{
 			Length:  uint32(unsafe.Sizeof(winWindowPlacement{})),
 			ShowCmd: winSWHide,
@@ -236,7 +257,7 @@ func applyNativeWindowSnapshot(win *mygo.Window, snap swapWindowSnapshot, _ uint
 		_, _, _ = procSetWindowPlacement.Call(hwnd, uintptr(unsafe.Pointer(&wp)))
 		return
 	}
-	if snap.PhysRect != nil && !snap.Maximized && !snap.Minimized {
+	if snap.PhysRect != nil && (!snap.Maximized || snap.FullScreen) && !snap.Minimized {
 		w := snap.PhysRect.Right - snap.PhysRect.Left
 		h := snap.PhysRect.Bottom - snap.PhysRect.Top
 		if w > 0 && h > 0 {
@@ -252,6 +273,13 @@ func applyNativeWindowSnapshot(win *mygo.Window, snap swapWindowSnapshot, _ uint
 }
 
 func showSwappedWindow(win *mygo.Window, snap swapWindowSnapshot, v1HWND uintptr) {
+	if win == nil {
+		return
+	}
+	showSwappedWindowTarget(win, snap, v1HWND)
+}
+
+func showSwappedWindowTarget(win swapTargetWindow, snap swapWindowSnapshot, v1HWND uintptr) {
 	if win == nil || win.IsDestroyed() {
 		return
 	}
@@ -260,12 +288,46 @@ func showSwappedWindow(win *mygo.Window, snap swapWindowSnapshot, v1HWND uintptr
 		return
 	}
 	hwnd := win.NativeHandle()
+	if snap.FullScreen {
+		if win.IsMaximized() {
+			win.Unmaximize()
+		}
+		if !win.IsFullScreen() {
+			win.SetFullScreen(true)
+		}
+		if snap.Focused {
+			win.Show()
+			return
+		}
+		orderSwappedBehindV1(hwnd, v1HWND)
+		win.ShowInactive()
+		orderSwappedBehindV1(hwnd, v1HWND)
+		return
+	}
 	if snap.Maximized {
-		if hwnd != 0 && snap.NormalRect != nil {
-			showCmd := uint32(winSWShowMaximized)
+		if snap.Focused {
+			if hwnd != 0 && snap.NormalRect != nil {
+				wp := winWindowPlacement{
+					Length:  uint32(unsafe.Sizeof(winWindowPlacement{})),
+					ShowCmd: winSWShowMaximized,
+					NormalPosition: winRect{
+						Left:   snap.NormalRect.Left,
+						Top:    snap.NormalRect.Top,
+						Right:  snap.NormalRect.Right,
+						Bottom: snap.NormalRect.Bottom,
+					},
+				}
+				_, _, _ = procSetWindowPlacement.Call(hwnd, uintptr(unsafe.Pointer(&wp)))
+			} else {
+				win.Maximize()
+			}
+			win.Show()
+			return
+		}
+		if hwnd != 0 && snap.NormalRect != nil && !win.IsVisible() {
 			wp := winWindowPlacement{
 				Length:  uint32(unsafe.Sizeof(winWindowPlacement{})),
-				ShowCmd: showCmd,
+				ShowCmd: winSWHide,
 				NormalPosition: winRect{
 					Left:   snap.NormalRect.Left,
 					Top:    snap.NormalRect.Top,
@@ -275,15 +337,12 @@ func showSwappedWindow(win *mygo.Window, snap swapWindowSnapshot, v1HWND uintptr
 			}
 			_, _, _ = procSetWindowPlacement.Call(hwnd, uintptr(unsafe.Pointer(&wp)))
 		}
-		if snap.Focused {
-			win.Show()
-		} else {
-			if hwnd != 0 && v1HWND != 0 {
-				flags := uintptr(winSWPNoMove | winSWPNoSize | winSWPNoActivate | winSWPNoOwnerZOrder)
-				_, _, _ = procSetWindowPos.Call(hwnd, v1HWND, 0, 0, 0, 0, flags)
-			}
-			win.ShowInactive()
+		if !win.IsVisible() && !win.IsMaximized() {
+			win.Maximize()
 		}
+		orderSwappedBehindV1(hwnd, v1HWND)
+		win.ShowInactive()
+		orderSwappedBehindV1(hwnd, v1HWND)
 		return
 	}
 	if snap.Focused {
@@ -317,11 +376,18 @@ func showSwappedWindow(win *mygo.Window, snap swapWindowSnapshot, v1HWND uintptr
 				)
 			}
 		} else {
-			flags := uintptr(winSWPNoMove | winSWPNoSize | winSWPNoActivate | winSWPNoOwnerZOrder)
-			_, _, _ = procSetWindowPos.Call(hwnd, v1HWND, 0, 0, 0, 0, flags)
+			orderSwappedBehindV1(hwnd, v1HWND)
 		}
 	}
 	win.ShowInactive()
+}
+
+func orderSwappedBehindV1(hwnd, v1HWND uintptr) {
+	if hwnd == 0 || v1HWND == 0 {
+		return
+	}
+	flags := uintptr(winSWPNoMove | winSWPNoSize | winSWPNoActivate | winSWPNoOwnerZOrder)
+	_, _, _ = procSetWindowPos.Call(hwnd, v1HWND, 0, 0, 0, 0, flags)
 }
 
 func allowForegroundForPID(pid int) {

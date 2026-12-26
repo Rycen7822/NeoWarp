@@ -444,7 +444,7 @@ func (b *DesktopBridge) execTerminalSplit(ctx context.Context, args rawObj) (any
 				before[pid] = struct{}{}
 			}
 		}
-		spec := b.sh.defaultLaunchSpec()
+		var spec termcontract.SessionLaunchSpec
 		if cwd != "" {
 			spec.CWD = cwd
 		}
