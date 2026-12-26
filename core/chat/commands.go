@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters"
+	"github.com/Rycen7822/NeoWarp/core/chat/adapters/acp"
 	"github.com/Rycen7822/NeoWarp/core/chat/delivery"
 	chatjournal "github.com/Rycen7822/NeoWarp/core/chat/journal"
 )
@@ -444,7 +445,14 @@ func (s *Service) CompactSession(ctx context.Context, req CompactSessionRequest)
 	if err != nil {
 		return CompactSessionResult{}, err
 	}
-	provider := strings.ToLower(strings.TrimSpace(sess.ProviderKind))
+	provider := CanonicalProvider(sess.ProviderKind)
+	if !providerSupportsCompaction(provider) {
+		return CompactSessionResult{
+			Supported: false,
+			Compacted: false,
+			Detail:    "Compaction is not supported by this agent",
+		}, nil
+	}
 	live, entry := s.currentLiveSession(sessID)
 	if live == nil {
 		if !s.liveAdaptersEnabled() || (provider != "pi" && provider != "codex") {
@@ -501,4 +509,18 @@ func (s *Service) CompactSession(ctx context.Context, req CompactSessionRequest)
 		Compacted:  true,
 		InProgress: s.isLiveTurnCompacting(sessID),
 	}, nil
+}
+
+func providerSupportsCompaction(provider string) bool {
+	switch CanonicalProvider(provider) {
+	case "pi", "codex", "claude":
+		return true
+	case "agui":
+		return false
+	default:
+		if spec, ok := acp.LookupSpec(provider); ok {
+			return spec.Compaction
+		}
+		return true
+	}
 }

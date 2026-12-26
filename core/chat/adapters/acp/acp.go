@@ -592,10 +592,14 @@ func (s *Session) Send(ctx context.Context, req adapters.PromptRequest) error {
 			blocks = append(blocks, map[string]any{"type": "text", "text": txt})
 		}
 	}
-	if req.Text != "" {
-		blocks = append(blocks, map[string]any{"type": "text", "text": req.Text})
-	}
 	isCompact := s.spec.Compaction && !req.Steer && adapters.IsCompactCommand(req.Text)
+	if req.Text != "" {
+		txt := req.Text
+		if isCompact && !s.spec.CompactionInstructions {
+			txt = "/compact"
+		}
+		blocks = append(blocks, map[string]any{"type": "text", "text": txt})
+	}
 	sessID := s.SessionID()
 	s.mu.Lock()
 	s.inFlightPrompts++
@@ -746,7 +750,7 @@ func (s *Session) emitPromptResponseUsage(
 			s.emit(adapters.SessionEvent{
 				Kind:      adapters.EventCompaction,
 				SessionID: sessID,
-				Detail:    formatACPCompactionDetail(turnSnap.preCompactTokens, afterTokens),
+				Detail:    adapters.FormatCompactionDetail(turnSnap.preCompactTokens, afterTokens),
 				Usage:     compUsage,
 			})
 			return
@@ -767,28 +771,6 @@ func (s *Session) emitPromptResponseUsage(
 			SessionID: sessID,
 			Usage:     respUsage,
 		})
-	}
-}
-
-func formatACPCompactionDetail(before, after int64) string {
-	if before > 0 && after > 0 {
-		return fmt.Sprintf("Context compacted (%s → %s tokens)",
-			formatACPCompactTokens(before), formatACPCompactTokens(after))
-	}
-	if before > 0 {
-		return fmt.Sprintf("Context compacted (%s tokens)", formatACPCompactTokens(before))
-	}
-	return "Context compacted"
-}
-
-func formatACPCompactTokens(n int64) string {
-	switch {
-	case n >= 1_000_000:
-		return fmt.Sprintf("%.1fM", float64(n)/1_000_000)
-	case n >= 1_000:
-		return fmt.Sprintf("%.1fk", float64(n)/1_000)
-	default:
-		return fmt.Sprintf("%d", n)
 	}
 }
 
@@ -1088,7 +1070,7 @@ func (s *Session) handleNotification(method string, params json.RawMessage) {
 			s.mu.Unlock()
 			detail := strings.TrimSpace(u.Summary)
 			if detail == "" {
-				detail = formatACPCompactionDetail(preTok, afterTok)
+				detail = adapters.FormatCompactionDetail(preTok, afterTok)
 			}
 			s.emit(adapters.SessionEvent{
 				Kind:      adapters.EventCompaction,

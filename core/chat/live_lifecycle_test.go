@@ -3701,6 +3701,18 @@ func TestListCommandsAntigravityCanonicalScopeAndNoColdProbe(t *testing.T) {
 		t.Fatalf("persisted agy commands must fallback across workspaces without cold probe: res=%+v err=%v calls=%d",
 			fallback, err, coldCalls.Load())
 	}
+
+	if _, err := svcRestart.CreateSession(ctx, CreateSessionRequest{
+		ID:           "s-no-compact-cursor",
+		WorkspaceDir: ws,
+		ProviderKind: "cursor",
+	}); err != nil {
+		t.Fatalf("CreateSession(cursor): %v", err)
+	}
+	noCmp, err := svcRestart.CompactSession(ctx, CompactSessionRequest{SessionID: "s-no-compact-cursor"})
+	if err != nil || noCmp.Supported || noCmp.FallbackPrompt {
+		t.Fatalf("cursor (Compaction=false) must report Supported=false without FallbackPrompt: res=%+v err=%v", noCmp, err)
+	}
 }
 
 type openCommandsScriptAdapter struct {

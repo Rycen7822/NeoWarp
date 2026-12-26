@@ -699,7 +699,11 @@ func (s *Session) Send(ctx context.Context, req adapters.PromptRequest) error {
 	if len(textParts) > 0 {
 		prefix := strings.Join(textParts, "\n")
 		if strings.TrimSpace(msgText) != "" {
-			msgText = prefix + "\n\n" + msgText
+			if adapters.IsSlashCommand(msgText) {
+				msgText = msgText + "\n\n" + prefix
+			} else {
+				msgText = prefix + "\n\n" + msgText
+			}
 		} else {
 			msgText = prefix
 		}
@@ -1258,13 +1262,7 @@ func (s *Session) handleRawLine(line []byte) bool {
 		}
 		detail := ""
 		if hasResult && compRes.TokensBefore > 0 {
-			if compRes.EstimatedTokensAfter > 0 {
-				detail = fmt.Sprintf("Context compacted (%s → %s tokens)",
-					formatCompactTokenCount(compRes.TokensBefore),
-					formatCompactTokenCount(compRes.EstimatedTokensAfter))
-			} else {
-				detail = fmt.Sprintf("Context compacted (%s tokens)", formatCompactTokenCount(compRes.TokensBefore))
-			}
+			detail = adapters.FormatCompactionDetail(compRes.TokensBefore, compRes.EstimatedTokensAfter)
 		}
 		afterTokens := compRes.EstimatedTokensAfter
 		if afterTokens <= 0 && strings.TrimSpace(compRes.Summary) != "" {
@@ -1782,17 +1780,6 @@ func extractPiNotifyMessage(raw json.RawMessage, notifyType string) string {
 		}
 	}
 	return msg
-}
-
-func formatCompactTokenCount(n int64) string {
-	switch {
-	case n >= 1_000_000:
-		return fmt.Sprintf("%.1fM", float64(n)/1_000_000)
-	case n >= 1_000:
-		return fmt.Sprintf("%.1fk", float64(n)/1_000)
-	default:
-		return strconv.FormatInt(n, 10)
-	}
 }
 
 func extractPiDialogValue(dec adapters.InboundDecision) string {

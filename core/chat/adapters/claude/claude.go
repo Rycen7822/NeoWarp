@@ -250,7 +250,11 @@ func BuildUserMessage(req adapters.PromptRequest, sessionID string) (map[string]
 		}
 	}
 	if req.Text != "" {
-		texts = append(texts, req.Text)
+		if adapters.IsSlashCommand(req.Text) && len(texts) > 0 {
+			texts = append([]string{req.Text}, texts...)
+		} else {
+			texts = append(texts, req.Text)
+		}
 	}
 
 	content := make([]map[string]any, 0, len(images)+1)
@@ -353,6 +357,7 @@ type Session struct {
 	mu                sync.Mutex
 	sessionID         string
 	mode              adapters.PermissionMode
+	planMode          bool
 	activeModel       string
 	effort            string
 	contextWindow     int64
@@ -625,10 +630,19 @@ func decodeControlReply(subtype string, rep controlReply) (json.RawMessage, erro
 }
 
 // Send writes a formatted Claude user NDJSON message (enforcing image ordering and blocking /clear).
-func (s *Session) Send(_ context.Context, req adapters.PromptRequest) error {
+func (s *Session) Send(ctx context.Context, req adapters.PromptRequest) error {
 	msg, err := BuildUserMessage(req, s.SessionID())
 	if err != nil {
 		return err
+	}
+	if !req.Steer && s.cfg.ReadOnlyMode == adapters.ReadOnlyNone {
+		wantPlan := s.cfg.PlanMode
+		if req.PlanMode != nil {
+			wantPlan = *req.PlanMode
+		}
+		if err := s.syncPlanMode(ctx, wantPlan); err != nil {
+			return err
+		}
 	}
 	isCompact := !req.Steer && adapters.IsCompactCommand(req.Text)
 	if err := mapClaudeTransportErr(s.peer.SendRaw(msg)); err != nil {
@@ -648,6 +662,29 @@ func (s *Session) Send(_ context.Context, req adapters.PromptRequest) error {
 			})
 		}
 	}
+	return nil
+}
+
+func (s *Session) syncPlanMode(ctx context.Context, wantPlan bool) error {
+	s.permMu.Lock()
+	defer s.permMu.Unlock()
+	s.mu.Lock()
+	curPlan := s.planMode
+	curMode := s.mode
+	s.mu.Unlock()
+	if wantPlan == curPlan {
+		return nil
+	}
+	wireMode := mapClaudeMode(curMode)
+	if wantPlan {
+		wireMode = "plan"
+	}
+	if _, err := s.ControlRequest(ctx, "set_permission_mode", map[string]any{"mode": wireMode}); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.planMode = wantPlan
+	s.mu.Unlock()
 	return nil
 }
 
@@ -695,8 +732,13 @@ func (s *Session) SetPermissionMode(ctx context.Context, mode adapters.Permissio
 	}
 	s.permMu.Lock()
 	defer s.permMu.Unlock()
-	if _, err := s.ControlRequest(ctx, "set_permission_mode", map[string]any{"mode": mapClaudeMode(mode)}); err != nil {
-		return err
+	s.mu.Lock()
+	inPlan := s.planMode
+	s.mu.Unlock()
+	if !inPlan {
+		if _, err := s.ControlRequest(ctx, "set_permission_mode", map[string]any{"mode": mapClaudeMode(mode)}); err != nil {
+			return err
+		}
 	}
 	s.mu.Lock()
 	s.mode = mode
@@ -777,6 +819,8 @@ func (s *Session) handleRawLine(line []byte) bool {
 		Message               json.RawMessage `json:"message"`
 		Subtype               string          `json:"subtype"`
 		Status                string          `json:"status"`
+		CompactResult         string          `json:"compact_result"`
+		CompactError          string          `json:"compact_error"`
 		Model                 string          `json:"model"`
 		IsError               bool            `json:"is_error"`
 		Result                string          `json:"result"`
@@ -848,12 +892,29 @@ func (s *Session) handleRawLine(line []byte) bool {
 					})
 				}
 			} else if stLow == "" {
+				resLow := strings.ToLower(strings.TrimSpace(env.CompactResult))
+				compErr := strings.TrimSpace(env.CompactError)
 				s.mu.Lock()
 				wasComp := s.compacting
-				s.compacting = false
+				isCompactTurn := s.compactPromptTurn
 				tid := s.turnID
+				if resLow == "failed" || compErr != "" {
+					s.compacting = false
+				} else if resLow != "success" && !isCompactTurn {
+					s.compacting = false
+				}
 				s.mu.Unlock()
-				if wasComp {
+				if wasComp && (resLow == "failed" || compErr != "") {
+					s.emit(adapters.SessionEvent{
+						Kind:       adapters.EventCompaction,
+						SessionID:  s.SessionID(),
+						TurnID:     tid,
+						ItemID:     env.UUID,
+						IsError:    true,
+						StopReason: "failed",
+						Detail:     compErr,
+					})
+				} else if wasComp && resLow != "success" && !isCompactTurn {
 					s.emit(adapters.SessionEvent{
 						Kind:       adapters.EventCompaction,
 						SessionID:  s.SessionID(),
@@ -877,19 +938,12 @@ func (s *Session) handleRawLine(line []byte) bool {
 				preTok = max(env.CompactMetadata.PreTokens, 0)
 				postTok = max(env.CompactMetadata.PostTokens, 0)
 			}
-			detail := "Context compacted"
-			if preTok > 0 && postTok > 0 {
-				detail = fmt.Sprintf("Context compacted (%s → %s tokens)",
-					formatClaudeCompactTokens(preTok), formatClaudeCompactTokens(postTok))
-			} else if preTok > 0 {
-				detail = fmt.Sprintf("Context compacted (%s tokens)", formatClaudeCompactTokens(preTok))
-			}
 			s.emit(adapters.SessionEvent{
 				Kind:      adapters.EventCompaction,
 				SessionID: s.SessionID(),
 				TurnID:    tid,
 				ItemID:    env.UUID,
-				Detail:    detail,
+				Detail:    adapters.FormatCompactionDetail(preTok, postTok),
 				Usage: &adapters.TokenUsage{
 					TotalTokens:   postTok,
 					ContextWindow: ctxWin,
@@ -1488,17 +1542,6 @@ func resolveClaudeModelContextWindow(
 	return best
 }
 
-func formatClaudeCompactTokens(n int64) string {
-	switch {
-	case n >= 1_000_000:
-		return fmt.Sprintf("%.1fM", float64(n)/1_000_000)
-	case n >= 1_000:
-		return fmt.Sprintf("%.1fk", float64(n)/1_000)
-	default:
-		return strconv.FormatInt(n, 10)
-	}
-}
-
 func claudeContextWindowHint(model string) int64 {
 	if strings.HasSuffix(strings.ToLower(strings.TrimSpace(model)), "[1m]") {
 		return 1_000_000
@@ -1506,18 +1549,64 @@ func claudeContextWindowHint(model string) int64 {
 	return 0
 }
 
+func extractClaudeLocalCommandOutput(raw string) string {
+	for _, tag := range [][2]string{
+		{"<local-command-stdout>", "</local-command-stdout>"},
+		{"<local-command-stderr>", "</local-command-stderr>"},
+	} {
+		start := strings.Index(raw, tag[0])
+		if start < 0 {
+			continue
+		}
+		rest := raw[start+len(tag[0]):]
+		end := strings.Index(rest, tag[1])
+		if end < 0 {
+			continue
+		}
+		if out := strings.TrimSpace(rest[:end]); out != "" {
+			return out
+		}
+	}
+	return ""
+}
+
 func (s *Session) handleUserMessage(raw json.RawMessage, parentID string) {
 	if s.cfg.OnEvent == nil || len(bytes.TrimSpace(raw)) == 0 {
 		return
 	}
-	var msg struct {
-		Content []json.RawMessage `json:"content"`
+	var env struct {
+		Content json.RawMessage `json:"content"`
 	}
-	if json.Unmarshal(raw, &msg) != nil {
+	if json.Unmarshal(raw, &env) != nil || len(bytes.TrimSpace(env.Content)) == 0 {
+		return
+	}
+	var strContent string
+	if json.Unmarshal(env.Content, &strContent) == nil {
+		if parentID == "" {
+			if out := extractClaudeLocalCommandOutput(strContent); out != "" {
+				s.mu.Lock()
+				isComp := s.compactedInTurn || s.compactPromptTurn
+				s.mu.Unlock()
+				if isComp && strings.EqualFold(strings.TrimRight(out, "."), "compacted") {
+					return
+				}
+				tid := s.ensureTurnStarted("")
+				s.emit(adapters.SessionEvent{
+					Kind:      adapters.EventTextDelta,
+					SessionID: s.SessionID(),
+					TurnID:    tid,
+					Delta:     out,
+				})
+			}
+		}
+		return
+	}
+	var blocks []json.RawMessage
+	if json.Unmarshal(env.Content, &blocks) != nil {
 		return
 	}
 	tid := s.currentTurnID()
-	for _, rawBlk := range msg.Content {
+	for _, rawBlk := range blocks {
 		var blk struct {
 			Type      string          `json:"type"`
 			ToolUseID string          `json:"tool_use_id"`
@@ -1853,7 +1942,11 @@ func (s *Session) handleCanUseTool(
 		return
 	}
 	if head.ToolName == "ExitPlanMode" {
-		targetMode := mapClaudeMode(mode)
+		s.mu.Lock()
+		s.planMode = false
+		curMode := s.mode
+		s.mu.Unlock()
+		targetMode := mapClaudeMode(curMode)
 		go func() {
 			_, _ = s.ControlRequest(context.Background(), "set_permission_mode", map[string]any{"mode": targetMode})
 		}()

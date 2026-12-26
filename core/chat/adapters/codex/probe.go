@@ -292,7 +292,21 @@ func (a *Adapter) ProbeCommands(ctx context.Context, scope adapters.CommandScope
 	return listCodexSkills(ctx, peer, scope.CWD)
 }
 
+type codexSkillRef struct {
+	Name string
+	Path string
+}
+
 func listCodexSkills(ctx context.Context, peer *jsonlrpc.Peer, cwd string) ([]adapters.SlashCommand, error) {
+	cmds, _, err := listCodexSkillsWithPaths(ctx, peer, cwd)
+	return cmds, err
+}
+
+func listCodexSkillsWithPaths(
+	ctx context.Context,
+	peer *jsonlrpc.Peer,
+	cwd string,
+) ([]adapters.SlashCommand, map[string]codexSkillRef, error) {
 	params := map[string]any{}
 	if clean := strings.TrimSpace(cwd); clean != "" {
 		params["cwds"] = []string{clean}
@@ -302,21 +316,24 @@ func listCodexSkills(ctx context.Context, peer *jsonlrpc.Peer, cwd string) ([]ad
 			Skills []struct {
 				Name        string `json:"name"`
 				Description string `json:"description"`
+				Path        string `json:"path"`
 				Enabled     *bool  `json:"enabled"`
 			} `json:"skills"`
 		} `json:"data"`
 		Skills []struct {
 			Name        string `json:"name"`
 			Description string `json:"description"`
+			Path        string `json:"path"`
 			Enabled     *bool  `json:"enabled"`
 		} `json:"skills"`
 	}
 	if err := peer.Call(ctx, "skills/list", params, &resp); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	seen := make(map[string]bool)
+	refs := make(map[string]codexSkillRef)
 	var out []adapters.SlashCommand
-	appendSkill := func(name, desc string, enabled *bool) {
+	appendSkill := func(name, desc, path string, enabled *bool) {
 		if enabled != nil && !*enabled {
 			return
 		}
@@ -330,6 +347,9 @@ func listCodexSkills(ctx context.Context, peer *jsonlrpc.Peer, cwd string) ([]ad
 			return
 		}
 		seen[key] = true
+		if p := strings.TrimSpace(path); p != "" {
+			refs[key] = codexSkillRef{Name: clean, Path: p}
+		}
 		out = append(out, adapters.SlashCommand{
 			Name:        clean,
 			Description: strings.TrimSpace(desc),
@@ -338,11 +358,11 @@ func listCodexSkills(ctx context.Context, peer *jsonlrpc.Peer, cwd string) ([]ad
 	}
 	for _, entry := range resp.Data {
 		for _, sk := range entry.Skills {
-			appendSkill(sk.Name, sk.Description, sk.Enabled)
+			appendSkill(sk.Name, sk.Description, sk.Path, sk.Enabled)
 		}
 	}
 	for _, sk := range resp.Skills {
-		appendSkill(sk.Name, sk.Description, sk.Enabled)
+		appendSkill(sk.Name, sk.Description, sk.Path, sk.Enabled)
 	}
-	return out, nil
+	return out, refs, nil
 }

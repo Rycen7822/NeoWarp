@@ -1624,4 +1624,50 @@ func TestPiResumeStatsPreservesCacheStaleGuardAgentEndDedupAndAbortedCompaction(
 		events[1].Kind != adapters.EventCompaction || !events[1].IsError || events[1].Detail != "context too short" {
 		t.Fatalf("aborted/failed compaction_end must emit error EventCompaction: %+v", events)
 	}
+
+	c2sR, c2sW := io.Pipe()
+	s2cR, s2cW := io.Pipe()
+	defer func() { _ = c2sR.Close(); _ = c2sW.Close(); _ = s2cR.Close(); _ = s2cW.Close() }()
+	gotMsgCh := make(chan string, 1)
+	go func() {
+		sc := bufio.NewScanner(c2sR)
+		enc := json.NewEncoder(s2cW)
+		for sc.Scan() {
+			var req map[string]any
+			if json.Unmarshal(sc.Bytes(), &req) != nil {
+				continue
+			}
+			switch req["type"] {
+			case "get_state":
+				_ = enc.Encode(map[string]any{
+					"id": req["id"], "type": "response", "command": "get_state", "success": true,
+					"data": map[string]any{"sessionId": "pi-slash-att", "isCompacting": false},
+				})
+			case "prompt":
+				msg, _ := req["message"].(string)
+				gotMsgCh <- msg
+				_ = enc.Encode(map[string]any{
+					"id": req["id"], "type": "response", "command": "prompt", "success": true,
+					"data": map[string]any{"disposition": "handled"},
+				})
+			}
+		}
+	}()
+	piSess := &Session{pending: jsonlrpc.NewPendingTable[piResponse]()}
+	piSess.peer = jsonlrpc.NewPeerPaused(s2cR, c2sW, jsonlrpc.StreamCloser(s2cR, c2sW), jsonlrpc.Config{
+		OnRawLine: piSess.handleRawLine,
+		OnClose:   piSess.onPeerClose,
+	})
+	piSess.peer.Start()
+	defer func() { _ = piSess.Close(context.Background()) }()
+	if err := piSess.Send(context.Background(), adapters.PromptRequest{
+		Text:  "/skill:code-review check",
+		Parts: []adapters.ContentPart{{Type: "text", Text: "[attachment: app.log] /tmp/app.log"}},
+	}); err != nil {
+		t.Fatalf("pi Send slash+attachment: %v", err)
+	}
+	gotMsg := <-gotMsgCh
+	if !strings.HasPrefix(gotMsg, "/skill:code-review check\n\n[attachment: app.log]") {
+		t.Fatalf("pi slash command must stay at message start ahead of attachment text, got %q", gotMsg)
+	}
 }

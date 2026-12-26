@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"sync"
@@ -254,6 +255,37 @@ func IsCompactCommand(text string) bool {
 	return strings.HasPrefix(clean, "/compact ") ||
 		strings.HasPrefix(clean, "/compact\t") ||
 		strings.HasPrefix(clean, "/compact\n")
+}
+
+func IsSlashCommand(text string) bool {
+	fields := strings.Fields(strings.TrimSpace(text))
+	if len(fields) == 0 {
+		return false
+	}
+	tok := fields[0]
+	return len(tok) > 1 && tok[0] == '/' && !strings.ContainsRune(tok[1:], '/')
+}
+
+func FormatCompactTokenCount(n int64) string {
+	switch {
+	case n >= 1_000_000:
+		return fmt.Sprintf("%.1fM", float64(n)/1_000_000)
+	case n >= 1_000:
+		return fmt.Sprintf("%.1fk", float64(n)/1_000)
+	default:
+		return strconv.FormatInt(n, 10)
+	}
+}
+
+func FormatCompactionDetail(before, after int64) string {
+	if before > 0 && after > 0 {
+		return fmt.Sprintf("Context compacted (%s → %s tokens)",
+			FormatCompactTokenCount(before), FormatCompactTokenCount(after))
+	}
+	if before > 0 {
+		return fmt.Sprintf("Context compacted (%s tokens)", FormatCompactTokenCount(before))
+	}
+	return "Context compacted"
 }
 
 func NormalizeUsageCounts(

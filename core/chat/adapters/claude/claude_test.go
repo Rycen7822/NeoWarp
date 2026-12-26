@@ -1,6 +1,7 @@
 package claude
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -936,8 +937,14 @@ func TestClaudeCompactionDeltaMergeModelWindowDowngradeAndIterations(t *testing.
 	events = nil
 	sess.handleRawLine([]byte(`{"type":"system","subtype":"status","status":"compacting","uuid":"cmp-u1"}`))
 	sess.handleRawLine([]byte(
+		`{"type":"system","subtype":"status","status":null,"compact_result":"success","uuid":"cmp-u1b"}`,
+	))
+	sess.handleRawLine([]byte(
 		`{"type":"system","subtype":"compact_boundary","uuid":"cmp-u2",` +
 			`"compact_metadata":{"trigger":"manual","pre_tokens":180000,"post_tokens":14200}}`,
+	))
+	sess.handleRawLine([]byte(
+		`{"type":"user","isReplay":true,"message":{"role":"user","content":"<local-command-stdout>Compacted</local-command-stdout>"}}`,
 	))
 	sess.handleRawLine([]byte(
 		`{"type":"result","subtype":"success","usage":{"input_tokens":180000,"output_tokens":2200}}`,
@@ -949,9 +956,14 @@ func TestClaudeCompactionDeltaMergeModelWindowDowngradeAndIterations(t *testing.
 		case adapters.EventCompactionStart:
 			sawCompStart = true
 		case adapters.EventCompaction:
+			if ev.IsError {
+				t.Fatalf("status=null with compact_result=success must not emit premature error compaction: %+v", ev)
+			}
 			if ev.Usage != nil && ev.Usage.ResetContext && ev.Usage.TotalTokens == 14200 && ev.Usage.ContextWindow == 200000 {
 				sawCompEnd = true
 			}
+		case adapters.EventTextDelta:
+			t.Fatalf("redundant Compacted local-command-stdout must be suppressed during compact turn: %+v", ev)
 		case adapters.EventUsage:
 			if ev.Usage != nil && ev.Usage.PreserveContext && ev.Usage.TurnCumulative &&
 				ev.Usage.TotalTokens == 0 && ev.Usage.InputTokens == 180000 {
@@ -962,6 +974,41 @@ func TestClaudeCompactionDeltaMergeModelWindowDowngradeAndIterations(t *testing.
 	if !sawCompStart || !sawCompEnd || !sawBillingPreserve {
 		t.Fatalf("claude compaction lifecycle mismatch: start=%v end=%v preserve=%v events=%+v",
 			sawCompStart, sawCompEnd, sawBillingPreserve, events)
+	}
+
+	events = nil
+	sess.handleRawLine([]byte(`{"type":"system","subtype":"status","status":"compacting","uuid":"cmp-f1"}`))
+	sess.handleRawLine([]byte(
+		`{"type":"system","subtype":"status","status":null,"compact_result":"failed","compact_error":"aborted","uuid":"cmp-f2"}`,
+	))
+	if len(events) != 2 || events[1].Kind != adapters.EventCompaction || !events[1].IsError || events[1].Detail != "aborted" {
+		t.Fatalf("failed compact_result must surface compact_error: %+v", events)
+	}
+
+	events = nil
+	sess.handleRawLine([]byte(
+		`{"type":"user","isReplay":true,"message":{"role":"user","content":"<local-command-stdout>Total cost: $0.12</local-command-stdout>"}}`,
+	))
+	var sawCostOut bool
+	for _, ev := range events {
+		if ev.Kind == adapters.EventTextDelta && ev.Delta == "Total cost: $0.12" {
+			sawCostOut = true
+		}
+	}
+	if !sawCostOut {
+		t.Fatalf("local-command-stdout for /cost must emit EventTextDelta: %+v", events)
+	}
+
+	slashMsg, err := BuildUserMessage(adapters.PromptRequest{
+		Text:  "/review check this",
+		Parts: []adapters.ContentPart{{Type: "text", Text: "[attachment: a.go] /tmp/a.go"}},
+	}, "s-slash")
+	if err != nil {
+		t.Fatalf("BuildUserMessage(slash+part): %v", err)
+	}
+	contentBlks := slashMsg["message"].(map[string]any)["content"].([]map[string]any)
+	if len(contentBlks) != 1 || !strings.HasPrefix(contentBlks[0]["text"].(string), "/review check this\n") {
+		t.Fatalf("slash command must precede attachment text in BuildUserMessage: %+v", contentBlks)
 	}
 
 	iterUsage := parseClaudeUsage(json.RawMessage(`{
@@ -975,5 +1022,55 @@ func TestClaudeCompactionDeltaMergeModelWindowDowngradeAndIterations(t *testing.
 	}`), 200000)
 	if iterUsage == nil || iterUsage.TotalTokens != 145700 || iterUsage.InputTokens != 90000 {
 		t.Fatalf("iterations must compute context occupancy from last message iteration, got %+v", iterUsage)
+	}
+
+	c2sR, c2sW := io.Pipe()
+	s2cR, s2cW := io.Pipe()
+	defer func() { _ = c2sR.Close(); _ = c2sW.Close(); _ = s2cR.Close(); _ = s2cW.Close() }()
+	var permModes []string
+	var permMu sync.Mutex
+	go func() {
+		sc := bufio.NewScanner(c2sR)
+		enc := json.NewEncoder(s2cW)
+		for sc.Scan() {
+			var frame map[string]any
+			if json.Unmarshal(sc.Bytes(), &frame) != nil {
+				continue
+			}
+			if frame["type"] == "control_request" {
+				reqID, _ := frame["request_id"].(string)
+				reqObj, _ := frame["request"].(map[string]any)
+				if reqObj["subtype"] == "set_permission_mode" {
+					mode, _ := reqObj["mode"].(string)
+					permMu.Lock()
+					permModes = append(permModes, mode)
+					permMu.Unlock()
+				}
+				_ = enc.Encode(map[string]any{
+					"type":     "control_response",
+					"response": map[string]any{"subtype": "success", "request_id": reqID, "response": map[string]any{}},
+				})
+			}
+		}
+	}()
+	planSess, err := OpenWithStream(context.Background(), s2cR, c2sW, nil, adapters.SessionConfig{
+		PermissionMode: adapters.PermissionAcceptEdits,
+	})
+	if err != nil {
+		t.Fatalf("OpenWithStream(plan): %v", err)
+	}
+	defer func() { _ = planSess.Close(context.Background()) }()
+	on, off := true, false
+	if err := planSess.Send(context.Background(), adapters.PromptRequest{Text: "plan this", PlanMode: &on}); err != nil {
+		t.Fatalf("Send(PlanMode=true): %v", err)
+	}
+	if err := planSess.Send(context.Background(), adapters.PromptRequest{Text: "execute", PlanMode: &off}); err != nil {
+		t.Fatalf("Send(PlanMode=false): %v", err)
+	}
+	permMu.Lock()
+	gotModes := append([]string(nil), permModes...)
+	permMu.Unlock()
+	if len(gotModes) != 2 || gotModes[0] != "plan" || gotModes[1] != "acceptEdits" {
+		t.Fatalf("claude PlanMode sync modes = %v, want [plan acceptEdits]", gotModes)
 	}
 }

@@ -208,13 +208,13 @@ func parseACPAvailableCommands(raw []acpAvailableCommand, withheld []string) []a
 }
 
 // ProbeCommands opens a short-lived ACP session in scope.CWD to capture
-// available_commands_update notifications (skipped for antigravity to avoid empty sessions).
+// available_commands_update notifications (skipped when the agent retains sessions).
 func (a *Adapter) ProbeCommands(ctx context.Context, scope adapters.CommandScope) ([]adapters.SlashCommand, error) {
 	spec, err := a.Spec()
 	if err != nil {
 		return nil, err
 	}
-	if spec.Agent == "antigravity" {
+	if spec.Agent == "antigravity" || spec.KeepsEverySession {
 		return nil, nil
 	}
 	wslDistro := strings.TrimSpace(scope.WSLDistro)

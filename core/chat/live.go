@@ -789,11 +789,14 @@ func (s *Service) runLiveDispatch(in liveDispatchInput, gen uint64) (*liveTurnSt
 	needsHandoffContext := handoff.NeedsHarnessSwitchContext(in.Session.ProviderHandoffJSON)
 	contextInjected := false
 	promptText := in.Text
+	var handoffPart string
 	if !in.Steer && !adapters.IsCompactCommand(in.Text) && (sessionReplaced || needsHandoffContext) {
 		if pack, perr := handoff.BuildHarnessSwitchContextPack(ctx, s.db, sessID, in.MessageID); perr == nil {
 			contextInjected = true
 			if strings.TrimSpace(pack.Text) != "" {
-				if strings.TrimSpace(promptText) != "" {
+				if adapters.IsSlashCommand(promptText) {
+					handoffPart = pack.Text
+				} else if strings.TrimSpace(promptText) != "" {
 					promptText = pack.Text + "\n\n" + promptText
 				} else {
 					promptText = pack.Text
@@ -808,9 +811,13 @@ func (s *Service) runLiveDispatch(in liveDispatchInput, gen uint64) (*liveTurnSt
 	if entry != nil && strings.TrimSpace(entry.wslDistro) != "" {
 		wslDistro = strings.TrimSpace(entry.wslDistro)
 	}
+	reqParts := attachmentsToContentParts(in.Attachments, wslDistro)
+	if handoffPart != "" {
+		reqParts = append([]adapters.ContentPart{{Type: "text", Text: handoffPart}}, reqParts...)
+	}
 	promptReq := adapters.PromptRequest{
 		Text:     promptText,
-		Parts:    attachmentsToContentParts(in.Attachments, wslDistro),
+		Parts:    reqParts,
 		Model:    strings.TrimSpace(in.Model),
 		Effort:   strings.TrimSpace(in.Effort),
 		Fast:     in.Fast,
@@ -832,12 +839,17 @@ func (s *Service) runLiveDispatch(in liveDispatchInput, gen uint64) (*liveTurnSt
 			}
 			if retryDistro != wslDistro {
 				promptReq.Parts = attachmentsToContentParts(in.Attachments, retryDistro)
+				if handoffPart != "" {
+					promptReq.Parts = append([]adapters.ContentPart{{Type: "text", Text: handoffPart}}, promptReq.Parts...)
+				}
 			}
 			if !adapters.IsCompactCommand(in.Text) && (retryReplaced || needsHandoffContext) && !contextInjected {
 				if pack, perr := handoff.BuildHarnessSwitchContextPack(ctx, s.db, sessID, in.MessageID); perr == nil {
 					contextInjected = true
 					if strings.TrimSpace(pack.Text) != "" {
-						if strings.TrimSpace(promptReq.Text) != "" {
+						if adapters.IsSlashCommand(promptReq.Text) {
+							promptReq.Parts = append([]adapters.ContentPart{{Type: "text", Text: pack.Text}}, promptReq.Parts...)
+						} else if strings.TrimSpace(promptReq.Text) != "" {
 							promptReq.Text = pack.Text + "\n\n" + promptReq.Text
 						} else {
 							promptReq.Text = pack.Text
@@ -2177,6 +2189,9 @@ func (s *Service) handleLiveCompactionEvent(
 	turn.mu.Lock()
 	turn.compacting = false
 	tid := turn.turnID
+	if turn.finished || !turn.active {
+		tid = ""
+	}
 	epoch := turn.epoch
 	running := turn.active && !turn.finished
 	turnClearGen := turn.clearGen

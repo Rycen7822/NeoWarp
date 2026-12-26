@@ -1013,8 +1013,24 @@ func TestCodexSubagentUsageFilterCompactionLifecycleAndCacheWrite(t *testing.T) 
 		t.Fatalf("expected CompactionStart + usage + Compaction, got %+v", events)
 	}
 	if events[3].Usage == nil || !events[3].Usage.ResetContext ||
-		events[3].Usage.TotalTokens != 4200 || events[3].Usage.ContextWindow != 258400 {
-		t.Fatalf("completed contextCompaction must retain post-compaction TotalTokens=4200, got %+v", events[3].Usage)
+		events[3].Usage.TotalTokens != 4200 || events[3].Usage.ContextWindow != 258400 ||
+		events[3].Detail != "Context compacted (20.4k → 4.2k tokens)" {
+		t.Fatalf("completed contextCompaction must retain post-compaction TotalTokens=4200 and detail, got %+v", events[3])
+	}
+
+	skillItems := buildCodexInputWithSkills(
+		adapters.PromptRequest{Text: "/code-review check auth.go"},
+		"",
+		map[string]codexSkillRef{
+			"code-review": {Name: "code-review", Path: "/repo/.agents/skills/code-review/SKILL.md"},
+		},
+	)
+	if len(skillItems) != 2 ||
+		skillItems[0]["text"] != "$code-review check auth.go" ||
+		skillItems[1]["type"] != "skill" ||
+		skillItems[1]["name"] != "code-review" ||
+		skillItems[1]["path"] != "/repo/.agents/skills/code-review/SKILL.md" {
+		t.Fatalf("codex leading /skill must rewrite to $skill and attach structured skill item: %+v", skillItems)
 	}
 
 	sess.handleNotification("item/started", json.RawMessage(

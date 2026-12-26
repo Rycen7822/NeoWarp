@@ -407,6 +407,7 @@ type Session struct {
 	streamedItems          map[string]bool
 	lastContextUsage       *adapters.TokenUsage
 	compactionBeforeTokens map[string]int64
+	skillRefs              map[string]codexSkillRef
 	subPoller              *codexSubagentPoller
 }
 
@@ -704,7 +705,10 @@ func (s *Session) Send(ctx context.Context, req adapters.PromptRequest) error {
 		effort = req.Effort
 	}
 
-	input := buildCodexInput(req, s.cfg.WSLDistro)
+	s.mu.Lock()
+	skills := maps.Clone(s.skillRefs)
+	s.mu.Unlock()
+	input := buildCodexInputWithSkills(req, s.cfg.WSLDistro, skills)
 	if req.Steer && activeTurn != "" {
 		err := s.peer.Call(ctx, "turn/steer", map[string]any{
 			"threadId":       threadID,
@@ -809,7 +813,13 @@ func (s *Session) Compact(ctx context.Context, _ string) error {
 }
 
 func (s *Session) ListCommands(ctx context.Context) ([]adapters.SlashCommand, error) {
-	return listCodexSkills(ctx, s.peer, s.cfg.CWD)
+	cmds, refs, err := listCodexSkillsWithPaths(ctx, s.peer, s.cfg.CWD)
+	if err == nil && len(refs) > 0 {
+		s.mu.Lock()
+		s.skillRefs = refs
+		s.mu.Unlock()
+	}
+	return cmds, err
 }
 
 func mapCodexTransportErr(err error) error {
@@ -1210,6 +1220,7 @@ func (s *Session) emitCodexCompletedFallback(payload map[string]any, emit func(a
 			Kind:      adapters.EventCompaction,
 			SessionID: s.SessionID(),
 			ItemID:    itemID,
+			Detail:    adapters.FormatCompactionDetail(before, compUsage.TotalTokens),
 			Usage:     compUsage,
 		})
 	}
@@ -1621,6 +1632,14 @@ func (s *Session) handleServerRequest(
 }
 
 func buildCodexInput(req adapters.PromptRequest, wslDistro string) []map[string]any {
+	return buildCodexInputWithSkills(req, wslDistro, nil)
+}
+
+func buildCodexInputWithSkills(
+	req adapters.PromptRequest,
+	wslDistro string,
+	skills map[string]codexSkillRef,
+) []map[string]any {
 	var items []map[string]any
 	for _, p := range req.Parts {
 		if p.Type == "image" && p.FilePath != "" {
@@ -1632,8 +1651,46 @@ func buildCodexInput(req adapters.PromptRequest, wslDistro string) []map[string]
 			items = append(items, map[string]any{"type": "text", "text": p.Text})
 		}
 	}
-	if req.Text != "" {
-		items = append(items, map[string]any{"type": "text", "text": req.Text})
+	text := req.Text
+	var matchedSkills []codexSkillRef
+	if text != "" && len(skills) > 0 {
+		seenSkill := make(map[string]bool)
+		trimmed := strings.TrimSpace(text)
+		fields := strings.Fields(trimmed)
+		if len(fields) > 0 && len(fields[0]) > 1 && fields[0][0] == '/' && !strings.ContainsRune(fields[0][1:], '/') {
+			key := strings.ToLower(fields[0][1:])
+			if ref, ok := skills[key]; ok {
+				idx := strings.Index(text, fields[0])
+				if idx >= 0 {
+					text = text[:idx] + "$" + ref.Name + text[idx+len(fields[0]):]
+				}
+				seenSkill[key] = true
+				matchedSkills = append(matchedSkills, ref)
+			}
+		}
+		for _, tok := range strings.Fields(text) {
+			if len(tok) <= 1 || tok[0] != '$' {
+				continue
+			}
+			key := strings.ToLower(strings.TrimRight(tok[1:], ".,;:!?)]}\""))
+			if seenSkill[key] {
+				continue
+			}
+			if ref, ok := skills[key]; ok {
+				seenSkill[key] = true
+				matchedSkills = append(matchedSkills, ref)
+			}
+		}
+	}
+	if text != "" {
+		items = append(items, map[string]any{"type": "text", "text": text})
+	}
+	for _, ref := range matchedSkills {
+		items = append(items, map[string]any{
+			"type": "skill",
+			"name": ref.Name,
+			"path": ref.Path,
+		})
 	}
 	return items
 }

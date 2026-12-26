@@ -2300,7 +2300,7 @@ func TestACPTurnCumulativeUsagePreservesContextAndCompactLifecycle(t *testing.T)
 		t.Fatalf("final resp.Usage must preserve context and parse cachedReadTokens: %+v", final)
 	}
 
-	if err := sess.Send(ctx, adapters.PromptRequest{Text: "/compact"}); err != nil {
+	if err := sess.Send(ctx, adapters.PromptRequest{Text: "/compact keep tests"}); err != nil {
 		t.Fatalf("Send /compact: %v", err)
 	}
 
@@ -2446,5 +2446,14 @@ func TestACPInclusiveCacheZeroResetNonAgyCompactAndVerboseModelWindow(t *testing
 	listed, err := ParseCommandModelListing("opencode", verboseOut)
 	if err != nil || len(listed.Models) != 1 || listed.Models[0].ContextWindow != 200000 {
 		t.Fatalf("opencode models --verbose must parse limit.context=200000: res=%+v err=%v", listed, err)
+	}
+
+	for _, kept := range []string{"copilot", "cursor", "gemini", "droid", "qwen-code"} {
+		cmds, perr := (&Adapter{Agent: kept, Command: "definitely-nonexistent-acp-bin"}).ProbeCommands(
+			context.Background(), adapters.CommandScope{CWD: t.TempDir()},
+		)
+		if perr != nil || len(cmds) != 0 {
+			t.Fatalf("KeepsEverySession agent %q must skip cold ProbeCommands, got (%+v, %v)", kept, cmds, perr)
+		}
 	}
 }
