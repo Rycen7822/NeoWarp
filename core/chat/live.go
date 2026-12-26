@@ -1720,6 +1720,29 @@ func (s *Service) handleLiveUsageEvent(
 	})
 }
 
+func estimateSpeedForUsage(
+	speed *adapters.StreamSpeedTracker,
+	outputTokens int64,
+	live, turnCumulative bool,
+) (float64, string) {
+	if turnCumulative {
+		return speed.EstimateTurn(outputTokens, live)
+	}
+	return speed.Estimate(outputTokens, live)
+}
+
+func shouldCarryPersistedTotal(resetCtx, preserveCtx bool, merged, prev adapters.TokenUsage) bool {
+	if resetCtx || prev.TotalTokens <= 0 {
+		return false
+	}
+	if preserveCtx {
+		return true
+	}
+	return merged.TotalTokens <= 0 &&
+		merged.InputTokens == 0 && merged.OutputTokens == 0 &&
+		merged.CacheReadTokens == 0 && merged.CacheWriteTokens == 0
+}
+
 func (s *Service) applyAndPersistLiveUsage(
 	ctx context.Context,
 	sessionID string,
@@ -1755,11 +1778,7 @@ func (s *Service) applyAndPersistLiveUsage(
 		turnID = turn.turnID
 		liveRunning = turn.active && !turn.finished
 		if !resetCtx {
-			if turnCum {
-				estTPS, estKind = turn.speed.EstimateTurn(merged.OutputTokens, liveRunning && merged.OutputTokens <= 0)
-			} else {
-				estTPS, estKind = turn.speed.Estimate(merged.OutputTokens, liveRunning && merged.OutputTokens <= 0)
-			}
+			estTPS, estKind = estimateSpeedForUsage(&turn.speed, merged.OutputTokens, liveRunning && merged.OutputTokens <= 0, turnCum)
 		}
 		turn.mu.Unlock()
 	}
@@ -1783,10 +1802,7 @@ func (s *Service) applyAndPersistLiveUsage(
 		} else if turn.entry.contextWindow > 0 {
 			merged.ContextWindow = turn.entry.contextWindow
 		}
-		if !resetCtx && hasPrevPersisted && prevPersisted.TotalTokens > 0 &&
-			(preserveCtx || (merged.TotalTokens <= 0 &&
-				merged.InputTokens == 0 && merged.OutputTokens == 0 &&
-				merged.CacheReadTokens == 0 && merged.CacheWriteTokens == 0)) {
+		if hasPrevPersisted && shouldCarryPersistedTotal(resetCtx, preserveCtx, merged, prevPersisted) {
 			merged.TotalTokens = prevPersisted.TotalTokens
 		}
 		cachedInstr = turn.entry.instructionsTokens
@@ -1811,10 +1827,7 @@ func (s *Service) applyAndPersistLiveUsage(
 			if merged.ContextWindow <= 0 && prevPersisted.ContextWindow > 0 {
 				merged.ContextWindow = prevPersisted.ContextWindow
 			}
-			if !resetCtx && prevPersisted.TotalTokens > 0 &&
-				(preserveCtx || (merged.TotalTokens <= 0 &&
-					merged.InputTokens == 0 && merged.OutputTokens == 0 &&
-					merged.CacheReadTokens == 0 && merged.CacheWriteTokens == 0)) {
+			if shouldCarryPersistedTotal(resetCtx, preserveCtx, merged, prevPersisted) {
 				merged.TotalTokens = prevPersisted.TotalTokens
 			}
 			if cachedInstr <= 0 && prevPersisted.InstructionsTokens > 0 {
@@ -2536,13 +2549,7 @@ func (s *Service) completeLiveTurn(ctx context.Context, sessionID string, turn *
 			outTok = lastU.OutputTokens
 			turnCum = lastU.TurnCumulative
 		}
-		var tps float64
-		var kind string
-		if turnCum {
-			tps, kind = turn.speed.EstimateTurn(outTok, false)
-		} else {
-			tps, kind = turn.speed.Estimate(outTok, false)
-		}
+		tps, kind := estimateSpeedForUsage(&turn.speed, outTok, false, turnCum)
 		turn.mu.Unlock()
 		if isFinitePositive(tps) && lastU != nil &&
 			(!isFinitePositive(lastU.OutputTokensPerSec) || lastU.OutputSpeedKind == "live") {

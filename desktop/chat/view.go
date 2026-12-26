@@ -612,146 +612,46 @@ func renderSettingsPopover(
 			})
 		})
 
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
-			ui.Text(t.T(i18n.KeyChatWidth)).Style(
-				s.Dynamic(func() s.Attr {
-					rct := resolveChatTokens(t, state.FontScale.Get())
-					return rct.sansStyle(rct.CaptionSize, s.Medium)
-				}),
-				s.TextColor(ct.MutedInk),
-			)
+		renderPopoverSettingRow(t, state, ct, t.T(i18n.KeyChatWidth), func() {
 			renderWidthSelector(t, state, actions)
 		})
-
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
-			ui.Text(t.T(i18n.KeyChatExpand)).Style(
-				s.Dynamic(func() s.Attr {
-					rct := resolveChatTokens(t, state.FontScale.Get())
-					return rct.sansStyle(rct.CaptionSize, s.Medium)
-				}),
-				s.TextColor(ct.MutedInk),
-			)
+		renderPopoverSettingRow(t, state, ct, t.T(i18n.KeyChatExpand), func() {
 			renderExpandHeightSelector(t, state, actions)
 		})
 	}, ui.Placement{Side: ui.SideBottom, Align: s.End, Offset: 4})
 }
 
-func renderWidthSelector(t kit.Tokens, state *SessionState, actions ChatActions) {
-	ct := resolveChatTokens(t, state.FontScale.Peek())
-	options := []struct {
-		id    ContentWidth
-		a11y  string
-		label string
-		tip   string
-	}{
-		{ContentWidthDefault, "Comfortable", t.T(i18n.KeyChatComfortable), t.T(i18n.KeyChatComfortableReadingWidth)},
-		{ContentWidthWide, "Wide", t.T(i18n.KeyChatWide), t.T(i18n.KeyChatWideReadingWidth)},
-		{ContentWidthFull, "Full", t.T(i18n.KeyChatFull), t.T(i18n.KeyChatFullPaneWidth)},
-	}
-
-	ui.Row().Role(ui.RoleRadioGroup).Label("Transcript width").Style(
-		s.Align(s.Center),
-		s.Gap(2),
-		s.Padding(2),
-		s.Radius(ChatRadiusMD),
-		s.Background(ct.SubtleFill),
-		s.BorderWidth(ct.BorderWidth),
-		s.BorderColor(ct.HairlineSubtle),
-	).Children(func() {
-		for _, opt := range options {
-			choice := opt
-			btn := ui.Row().Role(ui.RoleRadio).Label(choice.a11y).Tooltip(choice.tip).
-				AccessSelected(func() bool { return state.ContentWidth.Get() == choice.id }).
-				Focusable().KeepFocus().
-				Style(
-					s.Position(s.Relative),
-					s.Height(24),
-					s.Padding(0, 8),
-					s.Align(s.Center),
-					s.Justify(s.Center),
-					s.Radius(ChatRadiusXS),
-					s.Cursor(s.CursorPointer),
-					kit.HoverColorMotion(),
-					ct.focusRingAttr(),
-					s.Dynamic(func() s.Attr {
-						if state.ContentWidth.Get() == choice.id {
-							return s.Of(
-								s.Background(s.Transparent),
-								s.TextColor(ct.StrongInk),
-							)
-						}
-						return s.Of(
-							s.Background(s.Transparent),
-							s.TextColor(ct.MutedInk),
-							s.Hover(s.Background(ct.HoverBG), s.TextColor(ct.StrongInk)),
-						)
-					}),
-				)
-			btn.OnClick(func() {
-				state.ContentWidth.Set(choice.id)
-				if actions != nil {
-					actions.UpdateSettings(state.FontScale.Peek(), choice.id)
-				}
-			})
-			btn.Children(func() {
-				ui.Show(func() bool { return state.ContentWidth.Get() == choice.id }, func() {
-					ui.Box().IgnoreInput(true).Style(
-						s.Position(s.Absolute),
-						s.Insets(0),
-						s.Radius(ChatRadiusXS),
-						s.Background(ct.ActiveBG),
-						kit.MatchedSlide(chatWidthSegMatch{}),
-					)
-				})
-				ui.Text(choice.label).Style(
-					s.Dynamic(func() s.Attr {
-						rct := resolveChatTokens(t, state.FontScale.Get())
-						w := s.Regular
-						if state.ContentWidth.Get() == choice.id {
-							w = s.Medium
-						}
-						return rct.sansStyle(rct.CaptionSize, w)
-					}),
-					s.NoWrap(true),
-				)
-			})
-		}
+func renderPopoverSettingRow(t kit.Tokens, state *SessionState, ct chatTokens, label string, renderControl func()) {
+	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+		ui.Text(label).Style(
+			s.Dynamic(func() s.Attr {
+				rct := resolveChatTokens(t, state.FontScale.Get())
+				return rct.sansStyle(rct.CaptionSize, s.Medium)
+			}),
+			s.TextColor(ct.MutedInk),
+		)
+		renderControl()
 	})
 }
 
-type chatWidthSegMatch struct{}
+type popoverSegmentedOption[T comparable] struct {
+	id    T
+	a11y  string
+	label string
+	tip   string
+}
 
-type chatExpandSegMatch struct{}
-
-func renderExpandHeightSelector(t kit.Tokens, state *SessionState, actions ChatActions) {
+func renderPopoverSegmentedSelector[T comparable](
+	t kit.Tokens,
+	state *SessionState,
+	groupLabel string,
+	matchKey any,
+	current func() T,
+	onSelect func(T),
+	options []popoverSegmentedOption[T],
+) {
 	ct := resolveChatTokens(t, state.FontScale.Peek())
-	options := []struct {
-		id    ExpandHeight
-		a11y  string
-		label string
-		tip   string
-	}{
-		{
-			ExpandHeightCompact,
-			"Small expand height",
-			t.T(i18n.KeySettingsChatExpandCompact),
-			t.T(i18n.KeyChatExpandCompactTip),
-		},
-		{
-			ExpandHeightLarge,
-			"Large expand height",
-			t.T(i18n.KeySettingsChatExpandLarge),
-			t.T(i18n.KeyChatExpandLargeTip),
-		},
-		{
-			ExpandHeightFull,
-			"Full expand height",
-			t.T(i18n.KeySettingsChatExpandFull),
-			t.T(i18n.KeyChatExpandFullTip),
-		},
-	}
-
-	ui.Row().Role(ui.RoleRadioGroup).Label("Expanded panel height").Style(
+	ui.Row().Role(ui.RoleRadioGroup).Label(groupLabel).Style(
 		s.Align(s.Center),
 		s.Gap(2),
 		s.Padding(2),
@@ -762,9 +662,7 @@ func renderExpandHeightSelector(t kit.Tokens, state *SessionState, actions ChatA
 	).Children(func() {
 		for _, opt := range options {
 			choice := opt
-			isSelected := func() bool {
-				return NormalizeExpandHeight(state.ExpandHeight.Get()) == choice.id
-			}
+			isSelected := func() bool { return current() == choice.id }
 			btn := ui.Row().Role(ui.RoleRadio).Label(choice.a11y).Tooltip(choice.tip).
 				AccessSelected(isSelected).
 				Focusable().KeepFocus().
@@ -780,10 +678,7 @@ func renderExpandHeightSelector(t kit.Tokens, state *SessionState, actions ChatA
 					ct.focusRingAttr(),
 					s.Dynamic(func() s.Attr {
 						if isSelected() {
-							return s.Of(
-								s.Background(s.Transparent),
-								s.TextColor(ct.StrongInk),
-							)
+							return s.Of(s.Background(s.Transparent), s.TextColor(ct.StrongInk))
 						}
 						return s.Of(
 							s.Background(s.Transparent),
@@ -792,12 +687,7 @@ func renderExpandHeightSelector(t kit.Tokens, state *SessionState, actions ChatA
 						)
 					}),
 				)
-			btn.OnClick(func() {
-				state.ExpandHeight.Set(choice.id)
-				if actions != nil {
-					actions.SetExpandHeight(choice.id)
-				}
-			})
+			btn.OnClick(func() { onSelect(choice.id) })
 			btn.Children(func() {
 				ui.Show(isSelected, func() {
 					ui.Box().IgnoreInput(true).Style(
@@ -805,7 +695,7 @@ func renderExpandHeightSelector(t kit.Tokens, state *SessionState, actions ChatA
 						s.Insets(0),
 						s.Radius(ChatRadiusXS),
 						s.Background(ct.ActiveBG),
-						kit.MatchedSlide(chatExpandSegMatch{}),
+						kit.MatchedSlide(matchKey),
 					)
 				})
 				ui.Text(choice.label).Style(
@@ -822,6 +712,52 @@ func renderExpandHeightSelector(t kit.Tokens, state *SessionState, actions ChatA
 			})
 		}
 	})
+}
+
+func renderWidthSelector(t kit.Tokens, state *SessionState, actions ChatActions) {
+	renderPopoverSegmentedSelector(
+		t,
+		state,
+		"Transcript width",
+		chatWidthSegMatch{},
+		state.ContentWidth.Get,
+		func(id ContentWidth) {
+			state.ContentWidth.Set(id)
+			if actions != nil {
+				actions.UpdateSettings(state.FontScale.Peek(), id)
+			}
+		},
+		[]popoverSegmentedOption[ContentWidth]{
+			{ContentWidthDefault, "Comfortable", t.T(i18n.KeyChatComfortable), t.T(i18n.KeyChatComfortableReadingWidth)},
+			{ContentWidthWide, "Wide", t.T(i18n.KeyChatWide), t.T(i18n.KeyChatWideReadingWidth)},
+			{ContentWidthFull, "Full", t.T(i18n.KeyChatFull), t.T(i18n.KeyChatFullPaneWidth)},
+		},
+	)
+}
+
+type chatWidthSegMatch struct{}
+
+type chatExpandSegMatch struct{}
+
+func renderExpandHeightSelector(t kit.Tokens, state *SessionState, actions ChatActions) {
+	renderPopoverSegmentedSelector(
+		t,
+		state,
+		"Expanded panel height",
+		chatExpandSegMatch{},
+		func() ExpandHeight { return NormalizeExpandHeight(state.ExpandHeight.Get()) },
+		func(id ExpandHeight) {
+			state.ExpandHeight.Set(id)
+			if actions != nil {
+				actions.SetExpandHeight(id)
+			}
+		},
+		[]popoverSegmentedOption[ExpandHeight]{
+			{ExpandHeightCompact, "Small expand height", t.T(i18n.KeySettingsChatExpandCompact), t.T(i18n.KeyChatExpandCompactTip)},
+			{ExpandHeightLarge, "Large expand height", t.T(i18n.KeySettingsChatExpandLarge), t.T(i18n.KeyChatExpandLargeTip)},
+			{ExpandHeightFull, "Full expand height", t.T(i18n.KeySettingsChatExpandFull), t.T(i18n.KeyChatExpandFullTip)},
+		},
+	)
 }
 
 func renderBotHomePill(t kit.Tokens, state *SessionState, containerWidth ui.Reader[float32]) {

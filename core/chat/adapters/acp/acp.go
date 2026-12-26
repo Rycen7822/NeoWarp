@@ -105,36 +105,40 @@ func (a *Adapter) Descriptor() rpcv1.AgentDescriptor {
 	}
 }
 
+type acpTurnTracker struct {
+	hadSuccess       bool
+	successReason    string
+	sawContextUpdate bool
+	hadTools         bool
+	sawCompactionEnd bool
+}
+
 type Session struct {
-	spec                 LaunchSpec
-	peer                 *jsonlrpc.Peer
-	proc                 *procutil.JobProcess
-	cfg                  adapters.SessionConfig
-	toolFree             bool
-	tempDir              string
-	releaseInst          func()
-	loss                 adapters.LossGuard
-	loading              atomic.Bool
-	permMu               sync.Mutex
-	mu                   sync.Mutex
-	sessionID            string
-	mode                 adapters.PermissionMode
-	model                string
-	effort               string
-	thoughtConfigID      string
-	currentWireModel     string
-	contextWindow        int64
-	rawModels            []RawModelEntry
-	commands             []adapters.SlashCommand
-	toolCalls            map[string]*acpToolCache
-	inFlightPrompts      int
-	turnHadSuccess       bool
-	turnSuccessReason    string
-	turnSawContextUpdate bool
-	turnHadTools         bool
-	turnSawCompactionEnd bool
-	subTail              *acpSubagentTailer
-	closedOnce           sync.Once
+	spec             LaunchSpec
+	peer             *jsonlrpc.Peer
+	proc             *procutil.JobProcess
+	cfg              adapters.SessionConfig
+	toolFree         bool
+	tempDir          string
+	releaseInst      func()
+	loss             adapters.LossGuard
+	loading          atomic.Bool
+	permMu           sync.Mutex
+	mu               sync.Mutex
+	sessionID        string
+	mode             adapters.PermissionMode
+	model            string
+	effort           string
+	thoughtConfigID  string
+	currentWireModel string
+	contextWindow    int64
+	rawModels        []RawModelEntry
+	commands         []adapters.SlashCommand
+	toolCalls        map[string]*acpToolCache
+	inFlightPrompts  int
+	turn             acpTurnTracker
+	subTail          *acpSubagentTailer
+	closedOnce       sync.Once
 }
 
 func BuildLaunchArgs(spec LaunchSpec, cfg adapters.SessionConfig) []string {
@@ -592,11 +596,7 @@ func (s *Session) Send(ctx context.Context, req adapters.PromptRequest) error {
 	s.inFlightPrompts++
 	firstPrompt := s.inFlightPrompts == 1
 	if firstPrompt {
-		s.turnHadSuccess = false
-		s.turnSuccessReason = ""
-		s.turnSawContextUpdate = false
-		s.turnHadTools = false
-		s.turnSawCompactionEnd = false
+		s.turn = acpTurnTracker{}
 	}
 	s.mu.Unlock()
 	if firstPrompt {
@@ -625,68 +625,18 @@ func (s *Session) Send(ctx context.Context, req adapters.PromptRequest) error {
 	}
 	remaining := s.inFlightPrompts
 	if err == nil && !isCancelledStopReason(resp.StopReason) {
-		s.turnHadSuccess = true
+		s.turn.hadSuccess = true
 		if reason := strings.TrimSpace(resp.StopReason); reason != "" {
-			s.turnSuccessReason = reason
+			s.turn.successReason = reason
 		}
 	}
-	hadSuccess := s.turnHadSuccess
-	successReason := s.turnSuccessReason
-	sawContextUpdate := s.turnSawContextUpdate
-	hadTools := s.turnHadTools
-	sawCompactionEnd := s.turnSawCompactionEnd
+	turnSnap := s.turn
 	if remaining == 0 {
-		s.turnHadSuccess = false
-		s.turnSuccessReason = ""
-		s.turnSawContextUpdate = false
-		s.turnHadTools = false
-		s.turnSawCompactionEnd = false
+		s.turn = acpTurnTracker{}
 	}
 	s.mu.Unlock()
 	if err == nil {
-		var respUsage *adapters.TokenUsage
-		if resp.Usage != nil {
-			respUsage = s.enrichACPUsage(buildUsageFromACP(acpUpdatePayload{Usage: resp.Usage}))
-			if respUsage != nil {
-				respUsage.TurnCumulative = true
-				if sawContextUpdate || hadTools {
-					respUsage.TotalTokens = 0
-					respUsage.PreserveContext = true
-				}
-			}
-		}
-		if isCompact && !isCancelledStopReason(resp.StopReason) {
-			if !sawCompactionEnd {
-				compUsage := respUsage
-				if compUsage != nil && s.spec.CompactionUsageIsStale {
-					compUsage.TotalTokens = 0
-					compUsage.PreserveContext = false
-					compUsage.ResetContext = true
-				}
-				s.emit(adapters.SessionEvent{
-					Kind:      adapters.EventCompaction,
-					SessionID: sessID,
-					Detail:    "Context compacted",
-					Usage:     compUsage,
-				})
-			} else if respUsage != nil {
-				if s.spec.CompactionUsageIsStale {
-					respUsage.TotalTokens = 0
-					respUsage.PreserveContext = true
-				}
-				s.emit(adapters.SessionEvent{
-					Kind:      adapters.EventUsage,
-					SessionID: sessID,
-					Usage:     respUsage,
-				})
-			}
-		} else if respUsage != nil {
-			s.emit(adapters.SessionEvent{
-				Kind:      adapters.EventUsage,
-				SessionID: sessID,
-				Usage:     respUsage,
-			})
-		}
+		s.emitPromptResponseUsage(sessID, resp.StopReason, isCompact, turnSnap, resp.Usage)
 	}
 	if err != nil {
 		sessionLost := s.spec.Agent == "antigravity" && IsAntigravitySessionLost(err.Error(), sessID)
@@ -694,9 +644,9 @@ func (s *Session) Send(ctx context.Context, req adapters.PromptRequest) error {
 			s.emitSessionLost(err.Error())
 		}
 		classified := classifyACPError(err)
-		if remaining == 0 && (req.Steer || hadSuccess) {
-			if hadSuccess {
-				reason := successReason
+		if remaining == 0 && (req.Steer || turnSnap.hadSuccess) {
+			if turnSnap.hadSuccess {
+				reason := turnSnap.successReason
 				if reason == "" {
 					reason = "end_turn"
 				}
@@ -714,15 +664,15 @@ func (s *Session) Send(ctx context.Context, req adapters.PromptRequest) error {
 				})
 			}
 		}
-		if !req.Steer && !sessionLost && (remaining > 0 || hadSuccess) {
+		if !req.Steer && !sessionLost && (remaining > 0 || turnSnap.hadSuccess) {
 			return nil
 		}
 		return classified
 	}
 	if remaining == 0 {
 		stopReason := resp.StopReason
-		if hadSuccess && isCancelledStopReason(stopReason) {
-			stopReason = successReason
+		if turnSnap.hadSuccess && isCancelledStopReason(stopReason) {
+			stopReason = turnSnap.successReason
 			if stopReason == "" {
 				stopReason = "end_turn"
 			}
@@ -734,6 +684,53 @@ func (s *Session) Send(ctx context.Context, req adapters.PromptRequest) error {
 		})
 	}
 	return nil
+}
+
+func (s *Session) emitPromptResponseUsage(
+	sessID, stopReason string,
+	isCompact bool,
+	turnSnap acpTurnTracker,
+	rawUsage *acpUsagePayload,
+) {
+	var respUsage *adapters.TokenUsage
+	if rawUsage != nil {
+		respUsage = s.enrichACPUsage(buildUsageFromACP(acpUpdatePayload{Usage: rawUsage}))
+		if respUsage != nil {
+			respUsage.TurnCumulative = true
+			if turnSnap.sawContextUpdate || turnSnap.hadTools {
+				respUsage.TotalTokens = 0
+				respUsage.PreserveContext = true
+			}
+		}
+	}
+	if isCompact && !isCancelledStopReason(stopReason) {
+		if !turnSnap.sawCompactionEnd {
+			compUsage := respUsage
+			if compUsage != nil && s.spec.CompactionUsageIsStale {
+				compUsage.TotalTokens = 0
+				compUsage.PreserveContext = false
+				compUsage.ResetContext = true
+			}
+			s.emit(adapters.SessionEvent{
+				Kind:      adapters.EventCompaction,
+				SessionID: sessID,
+				Detail:    "Context compacted",
+				Usage:     compUsage,
+			})
+			return
+		}
+		if respUsage != nil && s.spec.CompactionUsageIsStale {
+			respUsage.TotalTokens = 0
+			respUsage.PreserveContext = true
+		}
+	}
+	if respUsage != nil {
+		s.emit(adapters.SessionEvent{
+			Kind:      adapters.EventUsage,
+			SessionID: sessID,
+			Usage:     respUsage,
+		})
+	}
 }
 
 func isCompactPromptText(text string) bool {
@@ -961,13 +958,13 @@ func (s *Session) handleNotification(method string, params json.RawMessage) {
 		}
 	case "tool_call", "tool_call_update":
 		s.mu.Lock()
-		s.turnHadTools = true
+		s.turn.hadTools = true
 		s.mu.Unlock()
 		s.handleToolUpdate(u, parsed)
 	case "usage_update":
 		if u.Used > 0 {
 			s.mu.Lock()
-			s.turnSawContextUpdate = true
+			s.turn.sawContextUpdate = true
 			s.mu.Unlock()
 		}
 		if usage := s.enrichACPUsage(buildUsageFromACP(u)); usage != nil {
@@ -993,7 +990,7 @@ func (s *Session) handleNotification(method string, params json.RawMessage) {
 			})
 		} else if status == "" || status == "completed" || status == "done" {
 			s.mu.Lock()
-			s.turnSawCompactionEnd = true
+			s.turn.sawCompactionEnd = true
 			s.mu.Unlock()
 			s.emit(adapters.SessionEvent{
 				Kind:      adapters.EventCompaction,
