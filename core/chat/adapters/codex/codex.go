@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"path"
 	"regexp"
 	"runtime"
 	"strings"
@@ -1529,7 +1528,7 @@ func buildCodexInput(req adapters.PromptRequest, wslDistro string) []map[string]
 		if p.Type == "image" && p.FilePath != "" {
 			items = append(items, map[string]any{
 				"type": "localImage",
-				"path": codexGuestPath(p.FilePath, wslDistro),
+				"path": wspath.ToWSLGuestPath(p.FilePath, wslDistro),
 			})
 		} else if p.Text != "" {
 			items = append(items, map[string]any{"type": "text", "text": p.Text})
@@ -1539,29 +1538,4 @@ func buildCodexInput(req adapters.PromptRequest, wslDistro string) []map[string]
 		items = append(items, map[string]any{"type": "text", "text": req.Text})
 	}
 	return items
-}
-
-func codexGuestPath(hostPath, wslDistro string) string {
-	distro := strings.TrimSpace(wslDistro)
-	if distro == "" {
-		return hostPath
-	}
-	clean := strings.TrimSpace(hostPath)
-	if clean == "" {
-		return clean
-	}
-	if u, ok := wspath.ParseWSLUNC(clean); ok && strings.EqualFold(u.Distro, distro) {
-		return u.LinuxPath
-	}
-	stripped := pathguard.StripWinExtendedPrefix(clean)
-	if len(stripped) >= 2 && stripped[1] == ':' &&
-		((stripped[0] >= 'A' && stripped[0] <= 'Z') || (stripped[0] >= 'a' && stripped[0] <= 'z')) {
-		drive := strings.ToLower(stripped[:1])
-		rest := strings.ReplaceAll(stripped[2:], `\`, "/")
-		if rest != "" && !strings.HasPrefix(rest, "/") {
-			rest = "/" + rest
-		}
-		return path.Clean("/mnt/" + drive + rest)
-	}
-	return clean
 }

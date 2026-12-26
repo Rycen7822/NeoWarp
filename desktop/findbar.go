@@ -1,8 +1,6 @@
 package desktop
 
 import (
-	"runtime"
-	"sync"
 	"weak"
 
 	"github.com/Rycen7822/NeoWarp/desktop/icons"
@@ -11,36 +9,14 @@ import (
 	"github.com/egoist/mygo/plugins/terminal"
 )
 
-type findSearchOwner struct {
-	sessionID string
-	term      weak.Pointer[terminal.Terminal]
-}
-
-var (
-	findOwnersMu sync.Mutex
-	findOwners   = make(map[weak.Pointer[Shell]]*findSearchOwner)
-)
-
-func cleanupFindOwner(wp weak.Pointer[Shell]) {
-	findOwnersMu.Lock()
-	delete(findOwners, wp)
-	findOwnersMu.Unlock()
-}
-
 func (sh *Shell) getFindOwner() (string, *terminal.Terminal) {
 	if sh == nil {
 		return "", nil
 	}
-	wp := weak.Make(sh)
-	findOwnersMu.Lock()
-	owner := findOwners[wp]
-	var sid string
-	var term *terminal.Terminal
-	if owner != nil {
-		sid = owner.sessionID
-		term = owner.term.Value()
-	}
-	findOwnersMu.Unlock()
+	sh.findOwnerMu.Lock()
+	sid := sh.findOwnerSessionID
+	term := sh.findOwnerTerm.Value()
+	sh.findOwnerMu.Unlock()
 	return sid, term
 }
 
@@ -48,43 +24,26 @@ func (sh *Shell) setFindOwner(sessionID string, term *terminal.Terminal) {
 	if sh == nil {
 		return
 	}
-	wp := weak.Make(sh)
-	findOwnersMu.Lock()
-	owner := findOwners[wp]
-	created := false
-	if owner == nil {
-		owner = &findSearchOwner{}
-		findOwners[wp] = owner
-		created = true
-	}
-	owner.sessionID = sessionID
+	sh.findOwnerMu.Lock()
+	sh.findOwnerSessionID = sessionID
 	if term != nil {
-		owner.term = weak.Make(term)
+		sh.findOwnerTerm = weak.Make(term)
 	} else {
-		owner.term = weak.Pointer[terminal.Terminal]{}
+		sh.findOwnerTerm = weak.Pointer[terminal.Terminal]{}
 	}
-	findOwnersMu.Unlock()
-	if created {
-		runtime.AddCleanup(sh, cleanupFindOwner, wp)
-	}
+	sh.findOwnerMu.Unlock()
 }
 
 func (sh *Shell) clearFindOwner() (string, *terminal.Terminal) {
 	if sh == nil {
 		return "", nil
 	}
-	wp := weak.Make(sh)
-	findOwnersMu.Lock()
-	owner := findOwners[wp]
-	var sid string
-	var term *terminal.Terminal
-	if owner != nil {
-		sid = owner.sessionID
-		term = owner.term.Value()
-		owner.sessionID = ""
-		owner.term = weak.Pointer[terminal.Terminal]{}
-	}
-	findOwnersMu.Unlock()
+	sh.findOwnerMu.Lock()
+	sid := sh.findOwnerSessionID
+	term := sh.findOwnerTerm.Value()
+	sh.findOwnerSessionID = ""
+	sh.findOwnerTerm = weak.Pointer[terminal.Terminal]{}
+	sh.findOwnerMu.Unlock()
 	return sid, term
 }
 

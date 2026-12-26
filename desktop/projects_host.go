@@ -1527,30 +1527,16 @@ func (sh *Shell) resetEmptySSHContext(sshHost string) {
 }
 
 func (sh *Shell) resetEmptyRemoteContext(host wscontract.Host) {
-	if sh.wb == nil {
-		return
-	}
 	if host.Kind == "" {
 		host.Kind = wscontract.HostRemote
 	}
-	sh.clearReviewTarget(host)
-	if sh.wb.filesModel != nil {
-		if sh.wb.filesModel.Host() == host && strings.TrimSpace(sh.wb.filesModel.Root()) == "" {
-			return
-		}
-		sh.wb.filesSyncSeq.Add(1)
-		reader := files.DirReaderFunc(func(context.Context, string) ([]files.DirEntry, error) {
-			return nil, errUnboundRemoteFileOp
-		})
-		sh.wb.filesModel.Clear(host, wspath.DefaultPathMapper(host), reader)
-		sh.wb.filesModel.SetOperator(noopRemoteFileOperator{})
-	}
+	reader := files.DirReaderFunc(func(context.Context, string) ([]files.DirEntry, error) {
+		return nil, errUnboundRemoteFileOp
+	})
+	sh.resetEmptyFilesHost(host, wspath.DefaultPathMapper(host), reader, noopRemoteFileOperator{})
 }
 
 func (sh *Shell) resetEmptyWSLContext(distro string) {
-	if sh.wb == nil {
-		return
-	}
 	cleanDistro := strings.TrimSpace(distro)
 	if cleanDistro == "" {
 		return
@@ -1563,15 +1549,28 @@ func (sh *Shell) resetEmptyWSLContext(distro string) {
 	} else {
 		mapper = wspath.DefaultPathMapper(host)
 	}
-	sh.clearReviewTarget(host)
-	if sh.wb.filesModel != nil {
-		if sh.wb.filesModel.Host() == host && strings.TrimSpace(sh.wb.filesModel.Root()) == "" {
-			return
-		}
-		sh.wb.filesSyncSeq.Add(1)
-		sh.wb.filesModel.Clear(host, mapper, sh.envBrowseDirReader(envID))
-		sh.wb.filesModel.SetOperator(daemonEnvFileOperator{sh: sh, envID: envID})
+	sh.resetEmptyFilesHost(host, mapper, sh.envBrowseDirReader(envID), daemonEnvFileOperator{sh: sh, envID: envID})
+}
+
+func (sh *Shell) resetEmptyFilesHost(
+	host wscontract.Host,
+	mapper wscontract.PathMapper,
+	reader files.DirReader,
+	op files.FileOperator,
+) {
+	if sh.wb == nil {
+		return
 	}
+	sh.clearReviewTarget(host)
+	if sh.wb.filesModel == nil {
+		return
+	}
+	if sh.wb.filesModel.Host() == host && strings.TrimSpace(sh.wb.filesModel.Root()) == "" {
+		return
+	}
+	sh.wb.filesSyncSeq.Add(1)
+	sh.wb.filesModel.Clear(host, mapper, reader)
+	sh.wb.filesModel.SetOperator(op)
 }
 
 func (sh *Shell) syncWSLPaneWorkspace(distro, linuxDir, paneID string, refreshIfUnchanged bool) {

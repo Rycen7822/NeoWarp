@@ -29,7 +29,6 @@ import (
 	"github.com/Rycen7822/NeoWarp/core/chat/handoff"
 	chatjournal "github.com/Rycen7822/NeoWarp/core/chat/journal"
 	wspath "github.com/Rycen7822/NeoWarp/core/workspace/path"
-	"github.com/Rycen7822/NeoWarp/platform/pathguard"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
 
@@ -3341,31 +3340,6 @@ func liveSessionEndpointConfig(providerKind, accountHome string) (string, map[st
 	return cmd, env
 }
 
-func attachmentGuestPath(hostPath, wslDistro string) string {
-	clean := strings.TrimSpace(hostPath)
-	distro := strings.TrimSpace(wslDistro)
-	if clean == "" || distro == "" {
-		return clean
-	}
-	if u, ok := wspath.ParseWSLUNC(clean); ok {
-		if strings.EqualFold(u.Distro, distro) {
-			return u.LinuxPath
-		}
-		return clean
-	}
-	stripped := pathguard.StripWinExtendedPrefix(clean)
-	if len(stripped) >= 2 && stripped[1] == ':' &&
-		((stripped[0] >= 'A' && stripped[0] <= 'Z') || (stripped[0] >= 'a' && stripped[0] <= 'z')) {
-		drive := strings.ToLower(stripped[:1])
-		rest := strings.ReplaceAll(stripped[2:], `\`, "/")
-		if rest != "" && !strings.HasPrefix(rest, "/") {
-			rest = "/" + rest
-		}
-		return path.Clean("/mnt/" + drive + rest)
-	}
-	return clean
-}
-
 func attachmentsToContentParts(atts []rpcv1.ChatAttachmentRef, wslDistro string) []adapters.ContentPart {
 	if len(atts) == 0 {
 		return nil
@@ -3390,7 +3364,7 @@ func attachmentsToContentParts(atts []rpcv1.ChatAttachmentRef, wslDistro string)
 			})
 			continue
 		}
-		displayPath := attachmentGuestPath(p, wslDistro)
+		displayPath := wspath.ToWSLGuestPath(p, wslDistro)
 		name := strings.TrimSpace(att.Name)
 		if name == "" {
 			if strings.TrimSpace(wslDistro) != "" && strings.HasPrefix(displayPath, "/") {

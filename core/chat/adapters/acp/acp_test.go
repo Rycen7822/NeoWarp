@@ -18,6 +18,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters"
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters/jsonlrpc"
 	"github.com/Rycen7822/NeoWarp/core/chat/catalog"
+	wspath "github.com/Rycen7822/NeoWarp/core/workspace/path"
 	"github.com/Rycen7822/NeoWarp/platform/buildinfo"
 )
 
@@ -1952,8 +1953,8 @@ func TestPrepareInstructionLaunchForWSL(t *testing.T) {
 		{"/tmp/already.md", "Ubuntu", "/tmp/already.md"},
 		{`C:\Users\u\keep.md`, "", `C:\Users\u\keep.md`},
 	} {
-		if got := acpGuestPath(tc.host, tc.distro); got != tc.want {
-			t.Errorf("acpGuestPath(%q, %q) = %q, want %q", tc.host, tc.distro, got, tc.want)
+		if got := wspath.ToWSLGuestPath(tc.host, tc.distro); got != tc.want {
+			t.Errorf("ToWSLGuestPath(%q, %q) = %q, want %q", tc.host, tc.distro, got, tc.want)
 		}
 	}
 
@@ -2069,7 +2070,7 @@ func TestPrepareInstructionLaunchForWSL(t *testing.T) {
 
 	if runtime.GOOS == "windows" {
 		mntHostDir := t.TempDir()
-		mntPosix := acpGuestPath(mntHostDir, "Ubuntu")
+		mntPosix := wspath.ToWSLGuestPath(mntHostDir, "Ubuntu")
 		if _, err := PrepareInstructionLaunchForWSL(gemSpec, scratch, mntPosix, "mnt wsl rules", nil, "Ubuntu"); err != nil {
 			t.Fatalf("gemini WSL /mnt/<drive> workspace launch: %v", err)
 		}

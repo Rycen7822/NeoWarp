@@ -19,6 +19,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters"
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters/jsonlrpc"
 	"github.com/Rycen7822/NeoWarp/core/chat/catalog"
+	wspath "github.com/Rycen7822/NeoWarp/core/workspace/path"
 )
 
 type pipeCloser struct {
@@ -1039,11 +1040,11 @@ func TestPiSessionEnrichesUsageWithModelContextWindow(t *testing.T) {
 	if gotUsages[4].InstructionsTokens != 9240 || gotUsages[4].TotalTokens != 50500 {
 		t.Fatalf("post-context message_end usage = %+v, want instructions=9240 total=50500", gotUsages[4])
 	}
-	if got := piGuestPath(`D:\dev\NeoWarp\.work\tmp\ext.mjs`, "Ubuntu-24.04-F"); got != "/mnt/d/dev/NeoWarp/.work/tmp/ext.mjs" {
-		t.Fatalf("piGuestPath(WSL) = %q", got)
+	if got := wspath.ToWSLGuestPath(`D:\dev\NeoWarp\.work\tmp\ext.mjs`, "Ubuntu-24.04-F"); got != "/mnt/d/dev/NeoWarp/.work/tmp/ext.mjs" {
+		t.Fatalf("ToWSLGuestPath(WSL) = %q", got)
 	}
-	if got := piGuestPath(`D:\dev\NeoWarp\.work\tmp\ext.mjs`, ""); got != `D:\dev\NeoWarp\.work\tmp\ext.mjs` {
-		t.Fatalf("piGuestPath(native) = %q", got)
+	if got := wspath.ToWSLGuestPath(`D:\dev\NeoWarp\.work\tmp\ext.mjs`, ""); got != `D:\dev\NeoWarp\.work\tmp\ext.mjs` {
+		t.Fatalf("ToWSLGuestPath(native) = %q", got)
 	}
 	extArgs, err := buildLaunchArgs(adapters.SessionConfig{CLIVersion: "1.10.0"}, "/mnt/d/p.md", "/mnt/d/ext.mjs", "", "")
 	if err != nil || !strings.Contains(strings.Join(extArgs, " "), "-e /mnt/d/ext.mjs --append-system-prompt /mnt/d/p.md") {

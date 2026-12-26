@@ -152,7 +152,7 @@ func PrepareInstructionLaunchForWSL(
 		if err != nil {
 			return nil, err
 		}
-		guestPath := acpGuestPath(filePath, distro)
+		guestPath := wspath.ToWSLGuestPath(filePath, distro)
 		return &InstructionLaunch{
 			Args:    []string{inst.Target + "=" + guestPath},
 			Release: release,
@@ -163,7 +163,7 @@ func PrepareInstructionLaunchForWSL(
 		if err != nil {
 			return nil, err
 		}
-		guestPath := acpGuestPath(filePath, distro)
+		guestPath := wspath.ToWSLGuestPath(filePath, distro)
 		return &InstructionLaunch{
 			Args:    []string{inst.Target, guestPath},
 			Release: release,
@@ -174,7 +174,7 @@ func PrepareInstructionLaunchForWSL(
 		if err != nil {
 			return nil, err
 		}
-		guestPath := acpGuestPath(filePath, distro)
+		guestPath := wspath.ToWSLGuestPath(filePath, distro)
 		merged, err := mergeInlineConfigInstructions(lookupEnvValue(env, inst.Target, distro), guestPath)
 		if err != nil {
 			release()
@@ -190,7 +190,7 @@ func PrepareInstructionLaunchForWSL(
 		if err != nil {
 			return nil, err
 		}
-		guestDir := acpGuestPath(dir, distro)
+		guestDir := wspath.ToWSLGuestPath(dir, distro)
 		if strings.ContainsRune(guestDir, ',') {
 			release()
 			return nil, fmt.Errorf("%w: instruction directory contains comma", ErrInstructionsUnsupported)
@@ -263,8 +263,8 @@ func PrepareInstructionLaunchForWSL(
 		}
 		pluginPath := filepath.Join(dir, "neowarp-instructions.mjs")
 		patchPath := filepath.Join(dir, "neowarp-instructions.patch.json")
-		guestPluginPath := acpGuestPath(pluginPath, distro)
-		guestPatchPath := acpGuestPath(patchPath, distro)
+		guestPluginPath := wspath.ToWSLGuestPath(pluginPath, distro)
+		guestPatchPath := wspath.ToWSLGuestPath(patchPath, distro)
 		encodedText, err := json.Marshal(text)
 		if err != nil {
 			release()
@@ -302,28 +302,6 @@ func PrepareInstructionLaunchForWSL(
 	default:
 		return nil, fmt.Errorf("%w: unknown strategy %q", ErrInstructionsUnsupported, inst.Strategy)
 	}
-}
-
-func acpGuestPath(hostPath, wslDistro string) string {
-	clean := strings.TrimSpace(hostPath)
-	distro := strings.TrimSpace(wslDistro)
-	if clean == "" || distro == "" {
-		return clean
-	}
-	if u, ok := wspath.ParseWSLUNC(clean); ok && strings.EqualFold(u.Distro, distro) {
-		return u.LinuxPath
-	}
-	stripped := pathguard.StripWinExtendedPrefix(clean)
-	if len(stripped) >= 2 && stripped[1] == ':' &&
-		((stripped[0] >= 'A' && stripped[0] <= 'Z') || (stripped[0] >= 'a' && stripped[0] <= 'z')) {
-		drive := strings.ToLower(stripped[:1])
-		rest := strings.ReplaceAll(stripped[2:], `\`, "/")
-		if rest != "" && !strings.HasPrefix(rest, "/") {
-			rest = "/" + rest
-		}
-		return path.Clean("/mnt/" + drive + rest)
-	}
-	return clean
 }
 
 func resolveWorkspaceInstructionTarget(cwd, relTarget, wslDistro string) (string, error) {

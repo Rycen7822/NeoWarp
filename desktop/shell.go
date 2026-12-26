@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"weak"
 
 	bothome "github.com/Rycen7822/NeoWarp/core/bots/home"
 	"github.com/Rycen7822/NeoWarp/core/domain"
@@ -136,40 +137,43 @@ type Shell struct {
 	uiZoomSig    *ui.Signal[float32]
 	motionSig    *ui.Signal[ui.MotionSetting]
 
-	findState         *kit.FindBarState
-	paletteState      *kit.CommandPaletteState
-	newMenuOpen       *ui.Signal[bool]
-	settingsState     *settingsui.State
-	confirmCloseOpen  *ui.Signal[bool]
-	gitDiffRev        *ui.Signal[uint64]
-	activeCWD         *ui.Signal[string]
-	chatTabs          *ui.Signal[[]chatTabEntry]
-	activeChatTab     *ui.Signal[string]
-	blankTabs         *ui.Signal[[]blankTabEntry]
-	activeBlankTab    *ui.Signal[string]
-	newTabScope       *ui.Signal[string]
-	splitChatID       string
-	tabWorkspace      map[string]tabWorkspaceBinding
-	chatBindings      map[string]tabWorkspaceBinding
-	tabOrder          []string
-	lastGroupCtx      newTabGroupContext
-	botsEnabledSig    *ui.Signal[bool]
-	botsRev           *ui.Signal[uint64]
-	blankSeq          atomic.Uint64
-	paneCovers        map[string]*chatui.SessionState
-	termBackMu        sync.Mutex
-	termBack          map[string]*paneTermBackController
-	botMetaMu         sync.RWMutex
-	botMeta           map[string]rpcv1.BotRecord
-	sessionCanvasMu   sync.Mutex
-	sessionCanvas     map[string]*sessionCanvasGens
-	fileIndex         workspaceFileIndex
-	slashIndex        slashCommandIndex
-	uiCtx             kit.ContextBinder
-	toasts            *kit.ToastHost
-	statusPills       *kit.StatusPillStore
-	bridge            *DesktopBridge
-	selfControlSyncMu sync.Mutex
+	findState          *kit.FindBarState
+	findOwnerMu        sync.Mutex
+	findOwnerSessionID string
+	findOwnerTerm      weak.Pointer[terminal.Terminal]
+	paletteState       *kit.CommandPaletteState
+	newMenuOpen        *ui.Signal[bool]
+	settingsState      *settingsui.State
+	confirmCloseOpen   *ui.Signal[bool]
+	gitDiffRev         *ui.Signal[uint64]
+	activeCWD          *ui.Signal[string]
+	chatTabs           *ui.Signal[[]chatTabEntry]
+	activeChatTab      *ui.Signal[string]
+	blankTabs          *ui.Signal[[]blankTabEntry]
+	activeBlankTab     *ui.Signal[string]
+	newTabScope        *ui.Signal[string]
+	splitChatID        string
+	tabWorkspace       map[string]tabWorkspaceBinding
+	chatBindings       map[string]tabWorkspaceBinding
+	tabOrder           []string
+	lastGroupCtx       newTabGroupContext
+	botsEnabledSig     *ui.Signal[bool]
+	botsRev            *ui.Signal[uint64]
+	blankSeq           atomic.Uint64
+	paneCovers         map[string]*chatui.SessionState
+	termBackMu         sync.Mutex
+	termBack           map[string]*paneTermBackController
+	botMetaMu          sync.RWMutex
+	botMeta            map[string]rpcv1.BotRecord
+	sessionCanvasMu    sync.Mutex
+	sessionCanvas      map[string]*sessionCanvasGens
+	fileIndex          workspaceFileIndex
+	slashIndex         slashCommandIndex
+	uiCtx              kit.ContextBinder
+	toasts             *kit.ToastHost
+	statusPills        *kit.StatusPillStore
+	bridge             *DesktopBridge
+	selfControlSyncMu  sync.Mutex
 
 	livestreamMu        sync.Mutex
 	livestreamReg       *livestream.Registry

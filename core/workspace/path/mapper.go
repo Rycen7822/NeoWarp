@@ -338,6 +338,30 @@ func isWSLHost(host string) bool {
 	return strings.EqualFold(h, "wsl.localhost") || strings.EqualFold(h, "wsl$")
 }
 
+func ToWSLGuestPath(hostPath, wslDistro string) string {
+	distro := strings.TrimSpace(wslDistro)
+	if distro == "" {
+		return hostPath
+	}
+	clean := strings.TrimSpace(hostPath)
+	if clean == "" {
+		return clean
+	}
+	if u, ok := ParseWSLUNC(clean); ok && strings.EqualFold(u.Distro, distro) {
+		return u.LinuxPath
+	}
+	stripped := pathguard.StripWinExtendedPrefix(clean)
+	if len(stripped) >= 2 && stripped[1] == ':' && isASCIILetter(stripped[0]) {
+		drive := strings.ToLower(stripped[:1])
+		rest := strings.ReplaceAll(stripped[2:], `\`, "/")
+		if rest != "" && !strings.HasPrefix(rest, "/") {
+			rest = "/" + rest
+		}
+		return path.Clean("/mnt/" + drive + rest)
+	}
+	return clean
+}
+
 func leadingPathSegment(slashPath string) string {
 	if i := strings.IndexByte(slashPath, '/'); i >= 0 {
 		return slashPath[:i]

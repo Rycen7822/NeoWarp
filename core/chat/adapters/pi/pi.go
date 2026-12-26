@@ -24,6 +24,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters"
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters/jsonlrpc"
 	"github.com/Rycen7822/NeoWarp/core/chat/procspawn"
+	wspath "github.com/Rycen7822/NeoWarp/core/workspace/path"
 	"github.com/Rycen7822/NeoWarp/platform/procutil"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
@@ -376,8 +377,8 @@ func (a *Adapter) Open(ctx context.Context, cfg adapters.SessionConfig) (adapter
 
 	args, err := buildLaunchArgs(
 		cfg,
-		piGuestPath(tempPrompt, wslDistro),
-		piGuestPath(tempExt, wslDistro),
+		wspath.ToWSLGuestPath(tempPrompt, wslDistro),
+		wspath.ToWSLGuestPath(tempExt, wslDistro),
 		sessionFlag,
 		sessionTarget,
 	)
@@ -1855,22 +1856,6 @@ func splitProviderModel(raw string) (string, string) {
 		return raw[:idx], raw[idx+1:]
 	}
 	return "", raw
-}
-
-func piGuestPath(hostPath, wslDistro string) string {
-	clean := strings.TrimSpace(hostPath)
-	if clean == "" || strings.TrimSpace(wslDistro) == "" {
-		return clean
-	}
-	if len(clean) >= 2 && clean[1] == ':' && ((clean[0] >= 'A' && clean[0] <= 'Z') || (clean[0] >= 'a' && clean[0] <= 'z')) {
-		drive := strings.ToLower(clean[:1])
-		rest := strings.ReplaceAll(clean[2:], "\\", "/")
-		if rest != "" && !strings.HasPrefix(rest, "/") {
-			rest = "/" + rest
-		}
-		return "/mnt/" + drive + rest
-	}
-	return clean
 }
 
 func parsePiContextInstructionsTokens(raw string) int64 {
