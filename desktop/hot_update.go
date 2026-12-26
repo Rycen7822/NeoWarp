@@ -605,7 +605,7 @@ func (hc *HotUpdateController) TriggerHotSwap() {
 		return
 	}
 	if hc.sh.workspace != nil {
-		active := hc.sh.workspace.HasActiveTerminalWork()
+		active := hc.sh.workspace.HasInterruptibleTerminalWork()
 		if len(active) > 0 {
 			if hc.terminalGuardItems != nil {
 				hc.terminalGuardItems.Set(active)

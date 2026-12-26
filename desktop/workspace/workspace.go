@@ -19,8 +19,10 @@ import (
 	"github.com/Rycen7822/NeoWarp/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/desktop/theme"
 	"github.com/Rycen7822/NeoWarp/platform/config"
+	"github.com/Rycen7822/NeoWarp/platform/ipc"
 	"github.com/Rycen7822/NeoWarp/platform/procutil"
 	"github.com/Rycen7822/NeoWarp/runtime/terminal"
+	"github.com/Rycen7822/NeoWarp/runtime/terminal/ptyhost"
 	"github.com/Rycen7822/NeoWarp/runtime/terminal/session"
 )
 
@@ -116,6 +118,7 @@ type Config struct {
 	ShowPromptIndicator *bool
 	// ConnFactory overrides local PTY + Job creation with a custom io.ReadWriteCloser transport.
 	ConnFactory func(ctx context.Context, spec terminal.SessionLaunchSpec) (io.ReadWriteCloser, error)
+	PTYHost     *ptyhost.Manager
 	// OSCParserFactory builds a per-session OSCStreamParser feeding OSC 7/133/Title into TabManager.
 	OSCParserFactory func() terminal.OSCStreamParser
 	// OnKey intercepts terminal key presses before default keybinds.
@@ -326,12 +329,13 @@ func (w *Workspace) RestoreAndActivate(
 
 // ActiveTerminalSummary describes a terminal pane with active foreground work.
 type ActiveTerminalSummary struct {
-	TabID      string `json:"tab_id"`
-	PaneID     string `json:"pane_id"`
-	Title      string `json:"title"`
-	RunningCmd bool   `json:"running_cmd"`
-	ChildProcs bool   `json:"child_procs"`
-	IsSSH      bool   `json:"is_ssh"`
+	TabID           string `json:"tab_id"`
+	PaneID          string `json:"pane_id"`
+	Title           string `json:"title"`
+	RunningCmd      bool   `json:"running_cmd"`
+	ChildProcs      bool   `json:"child_procs"`
+	IsSSH           bool   `json:"is_ssh"`
+	SurvivesHotSwap bool   `json:"survives_hot_swap,omitempty"`
 }
 
 // HasActiveTerminalWork reports panes running commands (OSC 133), child processes (Job > 1), or live SSH.
@@ -346,12 +350,11 @@ func (w *Workspace) HasActiveTerminalWork() []ActiveTerminalSummary {
 			ps, hasPS := w.mgr.PanePrompt(paneID)
 			runningCmd := hasPS && (ps.Running || ps.Phase == session.PromptPhaseRunning)
 			sess := w.SessionForPane(paneID)
-			var childProcs, isSSH bool
+			var childProcs, isSSH, survives bool
 			if sess != nil && !sess.Closed() {
-				if job := sess.Job(); job != nil {
-					if cnt, err := job.ActiveProcessCount(); err == nil && cnt > 1 {
-						childProcs = true
-					}
+				survives = sess.SurvivesHotSwap()
+				if cnt, err := sess.ActiveProcessCount(); err == nil && cnt > 1 {
+					childProcs = true
 				}
 				if sess.Spec().SSH != nil {
 					isSSH = true
@@ -371,31 +374,47 @@ func (w *Workspace) HasActiveTerminalWork() []ActiveTerminalSummary {
 				title = paneID
 			}
 			out = append(out, ActiveTerminalSummary{
-				TabID:      tab.ID,
-				PaneID:     paneID,
-				Title:      title,
-				RunningCmd: runningCmd,
-				ChildProcs: childProcs,
-				IsSSH:      isSSH,
+				TabID:           tab.ID,
+				PaneID:          paneID,
+				Title:           title,
+				RunningCmd:      runningCmd,
+				ChildProcs:      childProcs,
+				IsSSH:           isSSH,
+				SurvivesHotSwap: survives,
 			})
 		})
 	}
 	return out
 }
 
+func (w *Workspace) HasInterruptibleTerminalWork() []ActiveTerminalSummary {
+	all := w.HasActiveTerminalWork()
+	if len(all) == 0 {
+		return nil
+	}
+	var out []ActiveTerminalSummary
+	for _, item := range all {
+		if !item.SurvivesHotSwap {
+			out = append(out, item)
+		}
+	}
+	return out
+}
+
 // PaneHandoffState captures per-pane launch specification and Warp input draft/history.
 type PaneHandoffState struct {
-	PaneID           string              `json:"pane_id"`
-	Title            string              `json:"title,omitempty"`
-	Host             terminal.HostTarget `json:"host,omitempty"`
-	WSLDistro        string              `json:"wsl_distro,omitempty"`
-	Shell            terminal.ShellKind  `json:"shell,omitempty"`
-	CWD              string              `json:"cwd,omitempty"`
-	Command          []string            `json:"command,omitempty"`
-	SSH              *terminal.SSHSpec   `json:"ssh,omitempty"`
-	ShellIntegration bool                `json:"shell_integration,omitempty"`
-	Draft            string              `json:"draft,omitempty"`
-	History          []string            `json:"history,omitempty"`
+	PaneID           string                  `json:"pane_id"`
+	Title            string                  `json:"title,omitempty"`
+	Host             terminal.HostTarget     `json:"host,omitempty"`
+	WSLDistro        string                  `json:"wsl_distro,omitempty"`
+	Shell            terminal.ShellKind      `json:"shell,omitempty"`
+	CWD              string                  `json:"cwd,omitempty"`
+	Command          []string                `json:"command,omitempty"`
+	SSH              *terminal.SSHSpec       `json:"ssh,omitempty"`
+	ShellIntegration bool                    `json:"shell_integration,omitempty"`
+	Draft            string                  `json:"draft,omitempty"`
+	History          []string                `json:"history,omitempty"`
+	PTYHost          *terminal.PTYHostAttach `json:"pty_host,omitempty"`
 }
 
 // TabHandoffState captures one terminal tab's full SplitTree JSON and per-pane metadata.
@@ -459,6 +478,18 @@ func (w *Workspace) ExportHandoffState() WorkspaceHandoffState {
 				cp.ExtraArgs = slices.Clone(spec.SSH.ExtraArgs)
 				sshCopy = &cp
 			}
+			var ptyAttach *terminal.PTYHostAttach
+			if sess := w.SessionForPane(leaf.ID); sess != nil && sess.SurvivesHotSwap() {
+				if ref, ok := sess.HostRef(); ok {
+					ptyAttach = &terminal.PTYHostAttach{
+						EndpointKind:    string(ref.Endpoint.Kind),
+						EndpointAddress: ref.Endpoint.Address,
+						SessionID:       ref.SessionID,
+						ProtocolVersion: ref.ProtocolVersion,
+						BinaryHash:      ref.BinaryHash,
+					}
+				}
+			}
 			ts.Panes[leaf.ID] = PaneHandoffState{
 				PaneID:           leaf.ID,
 				Title:            ps.Title,
@@ -471,6 +502,7 @@ func (w *Workspace) ExportHandoffState() WorkspaceHandoffState {
 				ShellIntegration: spec.ShellIntegration,
 				Draft:            draft,
 				History:          hist,
+				PTYHost:          ptyAttach,
 			}
 		})
 		out.Tabs = append(out.Tabs, ts)
@@ -501,10 +533,18 @@ func (w *Workspace) RestoreHandoffState(state WorkspaceHandoffState) error {
 		origID       string
 		liveTabID    string
 		activePaneID string
+		hasHostedRef bool
 	}
 	restored := make([]restoredTab, 0, len(state.Tabs))
 
 	for _, tabSnap := range state.Tabs {
+		tabHasHosted := false
+		for _, ps := range tabSnap.Panes {
+			if ps.PTYHost != nil && ps.PTYHost.SessionID != "" {
+				tabHasHosted = true
+				break
+			}
+		}
 		var tree session.SplitTree
 		if len(tabSnap.SplitTree) > 0 {
 			if err := json.Unmarshal(tabSnap.SplitTree, &tree); err != nil {
@@ -528,6 +568,7 @@ func (w *Workspace) RestoreHandoffState(state WorkspaceHandoffState) error {
 				origID:       tabSnap.ID,
 				liveTabID:    created.ID,
 				activePaneID: created.ActivePaneID,
+				hasHostedRef: tabHasHosted,
 			})
 			continue
 		}
@@ -563,6 +604,7 @@ func (w *Workspace) RestoreHandoffState(state WorkspaceHandoffState) error {
 			origID:       tabSnap.ID,
 			liveTabID:    created.ID,
 			activePaneID: liveActive,
+			hasHostedRef: tabHasHosted,
 		})
 	}
 
@@ -583,6 +625,11 @@ func (w *Workspace) RestoreHandoffState(state WorkspaceHandoffState) error {
 			targetIdx = state.ActiveTabIndex
 		} else {
 			targetIdx = 0
+		}
+	}
+	for i, rt := range restored {
+		if i != targetIdx && rt.hasHostedRef {
+			_ = w.mgr.SelectTabContext(context.Background(), rt.liveTabID)
 		}
 	}
 	active := restored[targetIdx]
@@ -639,6 +686,11 @@ func launchSpecFromPaneHandoff(p PaneHandoffState) terminal.SessionLaunchSpec {
 		cp.ExtraArgs = slices.Clone(p.SSH.ExtraArgs)
 		sshCopy = &cp
 	}
+	var ptyCopy *terminal.PTYHostAttach
+	if p.PTYHost != nil && p.PTYHost.SessionID != "" {
+		cp := *p.PTYHost
+		ptyCopy = &cp
+	}
 	return terminal.SessionLaunchSpec{
 		Host:             p.Host,
 		WSLDistro:        p.WSLDistro,
@@ -647,6 +699,7 @@ func launchSpecFromPaneHandoff(p PaneHandoffState) terminal.SessionLaunchSpec {
 		Command:          slices.Clone(p.Command),
 		SSH:              sshCopy,
 		ShellIntegration: p.ShellIntegration,
+		PTYHostAttach:    ptyCopy,
 	}
 }
 
@@ -1196,6 +1249,28 @@ func (w *Workspace) DetachActiveTab() {
 	w.mgr.DetachActiveTab()
 }
 
+func (w *Workspace) DetachForHotSwap() error {
+	if w == nil {
+		return nil
+	}
+	w.closed.Store(true)
+	w.overlayTimerMu.Lock()
+	if w.overlayTimer != nil {
+		w.overlayTimer.Stop()
+		w.overlayTimer = nil
+	}
+	w.overlayTimerMu.Unlock()
+	closedPanes := w.allPaneIDs()
+	w.forEachLiveSession(func(_ string, sess *TerminalSession, _ *mygoterm.Terminal) {
+		_ = sess.Detach()
+	})
+	w.prunePaneInputs(nil)
+	w.prunePaneCovers(nil)
+	err := w.mgr.CloseAll()
+	w.notifyClosedPanes(closedPanes, nil)
+	return err
+}
+
 // Close shuts down all tabs/sessions, releasing native handles, foreground jobs, and budgets.
 func (w *Workspace) Close() error {
 	w.closed.Store(true)
@@ -1213,21 +1288,66 @@ func (w *Workspace) Close() error {
 	return err
 }
 
+func hostRefFromAttach(a terminal.PTYHostAttach) ptyhost.HostRef {
+	return ptyhost.HostRef{
+		Endpoint: ipc.Endpoint{
+			Kind:    ipc.TransportKind(a.EndpointKind),
+			Address: a.EndpointAddress,
+		},
+		SessionID:       a.SessionID,
+		ProtocolVersion: a.ProtocolVersion,
+		BinaryHash:      a.BinaryHash,
+	}
+}
+
+func (w *Workspace) startHostedPTY(
+	ctx context.Context,
+	spec terminal.SessionLaunchSpec,
+	hooks terminal.ShellIntegrationHooks,
+) (*ptyhost.MirrorConn, error) {
+	path, args, err := resolveShellCommand(spec.Command)
+	if err != nil {
+		return nil, err
+	}
+	cmdArgv := append([]string{path}, args[1:]...)
+	dir := resolveForegroundPTYDir(spec.CWD)
+	cols, rows := spec.Cols, spec.Rows
+	if cols <= 0 {
+		cols = 80
+	}
+	if rows <= 0 {
+		rows = 24
+	}
+	conptyDLL := spec.ConPTY.DLLPath
+	if spec.ConPTY.Mode == terminal.ConPTYModeSystem {
+		conptyDLL = "kernel32.dll"
+	}
+	scrollback := spec.Budget.PerTerminalScrollbackBytes
+	if scrollback <= 0 {
+		scrollback = w.budget.Config().PerTerminalScrollbackBytes
+	}
+	mc, _, err := w.cfg.PTYHost.CreateAndAttach(ctx, ptyhost.CreateParams{
+		SessionID:       spec.SessionID,
+		Command:         cmdArgv,
+		CWD:             dir,
+		Env:             mergeTerminalEnv(spec.Env),
+		Cols:            cols,
+		Rows:            rows,
+		CellWidth:       8,
+		CellHeight:      16,
+		ConPTYDLL:       conptyDLL,
+		ScrollbackBytes: scrollback,
+	}, hooks)
+	if err != nil {
+		return nil, err
+	}
+	return mc, nil
+}
+
 func (w *Workspace) createSession(
 	ctx context.Context,
 	spec terminal.SessionLaunchSpec,
 ) (terminal.SessionHandle, error) {
-	if w.cfg.PrepareSpec != nil {
-		prepared, err := w.cfg.PrepareSpec(ctx, spec)
-		if err != nil {
-			return nil, err
-		}
-		spec = prepared
-	}
-	var parser terminal.OSCStreamParser
-	if w.cfg.OSCParserFactory != nil {
-		parser = w.cfg.OSCParserFactory()
-	}
 	sid := spec.SessionID
 	hooks := terminal.ShellIntegrationHooks{
 		OnOSC7: func(ev terminal.OSC7Event) {
@@ -1251,22 +1371,64 @@ func (w *Workspace) createSession(
 
 	var conn io.ReadWriteCloser
 	var job *procutil.Job
-	if w.cfg.ConnFactory != nil {
-		rawConn, err := w.cfg.ConnFactory(ctx, spec)
-		if err != nil {
-			return nil, fmt.Errorf("workspace: custom conn factory: %w", err)
+	var hosted hostedPTYConn
+
+	if w.cfg.ConnFactory == nil && w.cfg.PTYHost != nil && spec.PTYHostAttach != nil {
+		cols, rows := spec.Cols, spec.Rows
+		if cols <= 0 {
+			cols = 80
 		}
-		if rawConn == nil {
-			return nil, fmt.Errorf("workspace: custom conn factory returned nil")
+		if rows <= 0 {
+			rows = 24
 		}
-		conn = wrapConnWithOSC(rawConn, parser, hooks)
-	} else {
-		ptyConn, ptyJob, err := startForegroundPTY(spec, parser, hooks)
-		if err != nil {
-			return nil, err
+		if mc, _, err := w.cfg.PTYHost.AttachExisting(ctx, hostRefFromAttach(*spec.PTYHostAttach), cols, rows, hooks); err == nil {
+			conn = mc
+			hosted = mc
 		}
-		conn = ptyConn
-		job = ptyJob
+		spec.PTYHostAttach = nil
+	}
+
+	if conn == nil {
+		if w.cfg.PrepareSpec != nil {
+			prepared, err := w.cfg.PrepareSpec(ctx, spec)
+			if err != nil {
+				return nil, err
+			}
+			spec = prepared
+		}
+		var parser terminal.OSCStreamParser
+		if w.cfg.OSCParserFactory != nil {
+			parser = w.cfg.OSCParserFactory()
+		}
+		if w.cfg.ConnFactory != nil {
+			rawConn, err := w.cfg.ConnFactory(ctx, spec)
+			if err != nil {
+				return nil, fmt.Errorf("workspace: custom conn factory: %w", err)
+			}
+			if rawConn == nil {
+				return nil, fmt.Errorf("workspace: custom conn factory returned nil")
+			}
+			conn = wrapConnWithOSC(rawConn, parser, hooks)
+		} else if w.cfg.PTYHost != nil && w.cfg.PTYHost.Available() {
+			if mc, err := w.startHostedPTY(ctx, spec, hooks); err == nil {
+				conn = mc
+				hosted = mc
+			} else {
+				ptyConn, ptyJob, ferr := startForegroundPTY(spec, parser, hooks)
+				if ferr != nil {
+					return nil, ferr
+				}
+				conn = ptyConn
+				job = ptyJob
+			}
+		} else {
+			ptyConn, ptyJob, err := startForegroundPTY(spec, parser, hooks)
+			if err != nil {
+				return nil, err
+			}
+			conn = ptyConn
+			job = ptyJob
+		}
 	}
 
 	w.mu.RLock()
@@ -1350,6 +1512,9 @@ func (w *Workspace) createSession(
 		return nil, fmt.Errorf("workspace: create native terminal: %w", err)
 	}
 	w.createdCount.Add(1)
+	if hosted != nil {
+		return NewHostedTerminalSession(sid, spec, term, hosted), nil
+	}
 	return NewTerminalSession(sid, spec, term, job), nil
 }
 

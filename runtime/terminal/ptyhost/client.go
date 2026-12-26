@@ -364,6 +364,10 @@ func (m *MirrorConn) Close() error {
 
 func (m *MirrorConn) Pid() int { return m.pid }
 
+func (m *MirrorConn) Alive() bool {
+	return m != nil && !m.client.Closed() && !m.detached.Load() && !m.exited.Load()
+}
+
 func (m *MirrorConn) ActiveProcessCount() (uint32, error) {
 	if m.client.Closed() {
 		return 0, ipc.ErrClientClosed

@@ -1622,6 +1622,7 @@ func buildClosedTabRecordLocked(tab *tabRecord, closedAt time.Time) terminal.Clo
 	var spec terminal.SessionLaunchSpec
 	if p := activePaneLocked(tab); p != nil {
 		spec = p.spec.Clone()
+		spec.PTYHostAttach = nil
 		if p.cwd != "" {
 			spec.CWD = p.cwd
 		}

@@ -38,6 +38,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/platform/ipc"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 	termcontract "github.com/Rycen7822/NeoWarp/runtime/terminal"
+	"github.com/Rycen7822/NeoWarp/runtime/terminal/ptyhost"
 	"github.com/Rycen7822/NeoWarp/runtime/terminal/session"
 	termshell "github.com/Rycen7822/NeoWarp/runtime/terminal/shell"
 	termssh "github.com/Rycen7822/NeoWarp/runtime/terminal/ssh"
@@ -89,6 +90,7 @@ type ShellConfig struct {
 
 	TerminalConn    io.ReadWriteCloser
 	ConnFactory     func(ctx context.Context, spec termcontract.SessionLaunchSpec) (io.ReadWriteCloser, error)
+	PTYHost         *ptyhost.Manager
 	TerminalCommand []string
 	TerminalDir     string
 	InitialMode     ViewMode
@@ -123,6 +125,8 @@ type Shell struct {
 	tr            *i18n.Translator
 
 	workspace    *workspace.Workspace
+	ptyHost      *ptyhost.Manager
+	ownsPTYHost  bool
 	wb           *workbench
 	editorState  *editor.State
 	diffState    *editor.DiffState
@@ -439,6 +443,16 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 		}
 	}
 
+	if cfg.PTYHost != nil {
+		sh.ptyHost = cfg.PTYHost
+	} else if connFactory == nil {
+		sh.ptyHost = ptyhost.NewManager(ptyhost.ManagerConfig{
+			DataDir:   resolveDataDir(cfg.DataDir),
+			ConPTYDLL: strings.TrimSpace(os.Getenv("NEOWARP_CONPTY_DLL")),
+		})
+		sh.ownsPTYHost = true
+	}
+
 	showPromptInd := cfg.ShowPromptIndicator
 	if showPromptInd == nil {
 		off := false
@@ -453,6 +467,7 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 		ShowPromptIndicator: showPromptInd,
 		InputMode:           settings.EffectiveInputMode(),
 		ConnFactory:         connFactory,
+		PTYHost:             sh.ptyHost,
 		PrepareSpec:         sh.prepareWorkspaceSpec,
 		ToolbeltActive: func() bool {
 			return sh.wb != nil && sh.wb.toolbeltState.Agent.Get().Active
@@ -1132,7 +1147,14 @@ func (sh *Shell) Close() error {
 		sh.sessionCanvasMu.Unlock()
 		sh.closeWorkbench()
 		if sh.workspace != nil {
-			sh.closeErr = sh.workspace.Close()
+			if sh.closingForHotSwap.Load() {
+				sh.closeErr = sh.workspace.DetachForHotSwap()
+			} else {
+				sh.closeErr = sh.workspace.Close()
+			}
+		}
+		if sh.ownsPTYHost && sh.ptyHost != nil {
+			sh.ptyHost.Close()
 		}
 	})
 	return sh.closeErr

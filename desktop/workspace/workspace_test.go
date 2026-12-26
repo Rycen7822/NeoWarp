@@ -26,7 +26,10 @@ import (
 	"github.com/Rycen7822/NeoWarp/assets/bootstrap"
 	"github.com/Rycen7822/NeoWarp/desktop/theme"
 	"github.com/Rycen7822/NeoWarp/platform/config"
+	"github.com/Rycen7822/NeoWarp/platform/ipc"
+	"github.com/Rycen7822/NeoWarp/platform/procutil"
 	"github.com/Rycen7822/NeoWarp/runtime/terminal"
+	"github.com/Rycen7822/NeoWarp/runtime/terminal/ptyhost"
 	"github.com/Rycen7822/NeoWarp/runtime/terminal/session"
 	"github.com/Rycen7822/NeoWarp/runtime/terminal/shell"
 )
@@ -3174,4 +3177,171 @@ func TestWorkspaceSetInputModeRequiresConfirmedShellForUnixShells(t *testing.T) 
 			t.Fatalf("confirmed %s pane missed NW_MODE:warp: %q", tc.name, connFor(tc.paneID).writtenString())
 		}
 	}
+}
+
+func TestWorkspaceHostedPTYHotSwapPreservesLiveShellAndBackgroundTab(t *testing.T) {
+	loadGhostty(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	ep, err := ipc.NamedEndpoint(t.TempDir(), "pty-ws-swap")
+	if err != nil {
+		t.Fatalf("NamedEndpoint: %v", err)
+	}
+	ln, err := ipc.Listen(ep)
+	if err != nil {
+		t.Fatalf("ipc.Listen: %v", err)
+	}
+	srv := ptyhost.NewServer(ptyhost.ServerConfig{
+		Version:      "test",
+		BinaryHash:   strings.Repeat("c", 64),
+		GraceTimeout: 10 * time.Second,
+		IdleTimeout:  time.Minute,
+	})
+	defer srv.Close()
+	srvDone := make(chan struct{})
+	go func() {
+		defer close(srvDone)
+		_ = srv.IPCServer().Serve(ctx, ln)
+	}()
+	defer func() {
+		cancel()
+		_ = ln.Close()
+		<-srvDone
+	}()
+
+	shellCmd := []string{"/bin/sh"}
+	if runtime.GOOS == "windows" {
+		shellCmd = []string{"cmd.exe"}
+	}
+
+	mgr1 := ptyhost.NewManager(ptyhost.ManagerConfig{DefaultEndpoint: &ep})
+	defer mgr1.Close()
+	w1 := New(Config{PTYHost: mgr1})
+
+	tab1, err := w1.OpenTabWithTitle(ctx, terminal.SessionLaunchSpec{
+		Host:    terminal.HostLocal,
+		Command: shellCmd,
+		CWD:     t.TempDir(),
+	}, "bg-live")
+	if err != nil {
+		t.Fatalf("OpenTab 1: %v", err)
+	}
+	tab2, err := w1.OpenTabWithTitle(ctx, terminal.SessionLaunchSpec{
+		Host:    terminal.HostLocal,
+		Command: shellCmd,
+		CWD:     t.TempDir(),
+	}, "fg-live")
+	if err != nil {
+		t.Fatalf("OpenTab 2: %v", err)
+	}
+	if _, err := w1.OpenBackgroundTab(terminal.SessionLaunchSpec{
+		Host:    terminal.HostLocal,
+		Command: shellCmd,
+		CWD:     t.TempDir(),
+	}, "dormant-tab"); err != nil {
+		t.Fatalf("OpenBackgroundTab: %v", err)
+	}
+
+	sess1 := w1.SessionForPane(tab1.ActivePaneID)
+	sess2 := w1.SessionForPane(tab2.ActivePaneID)
+	ref1, ok1 := sess1.HostRef()
+	ref2, ok2 := sess2.HostRef()
+	if !ok1 || !ok2 {
+		t.Fatalf("expected hosted refs: ok1=%v ok2=%v", ok1, ok2)
+	}
+
+	w1.HandleOSC133(tab2.ActivePaneID, terminal.OSC133Event{Kind: terminal.OSC133CommandExecuted})
+	if active := w1.HasActiveTerminalWork(); len(active) != 1 || !active[0].SurvivesHotSwap {
+		t.Fatalf("HasActiveTerminalWork = %+v, want 1 surviving hosted pane", active)
+	}
+	if interruptible := w1.HasInterruptibleTerminalWork(); len(interruptible) != 0 {
+		t.Fatalf("HasInterruptibleTerminalWork = %+v, want empty for hosted pane", interruptible)
+	}
+
+	cliCheck, err := ptyhost.Dial(ctx, ep)
+	if err != nil {
+		t.Fatalf("ptyhost.Dial: %v", err)
+	}
+	defer func() { _ = cliCheck.Close() }()
+	st1, err := cliCheck.Status(ctx, ref1.SessionID)
+	if err != nil || st1.PID <= 0 {
+		t.Fatalf("Status(ref1): st=%+v err=%v", st1, err)
+	}
+	st2, err := cliCheck.Status(ctx, ref2.SessionID)
+	if err != nil || st2.PID <= 0 {
+		t.Fatalf("Status(ref2): st=%+v err=%v", st2, err)
+	}
+
+	if err := w1.WritePaneInput(tab2.ActivePaneID, "echo BEFORE_WS_SWAP\r"); err != nil {
+		t.Fatalf("WritePaneInput before swap: %v", err)
+	}
+	waitTermContains := func(term *mygoterm.Terminal, needle string) {
+		t.Helper()
+		dl := time.Now().Add(5 * time.Second)
+		for time.Now().Before(dl) {
+			if strings.Contains(term.Text(), needle) {
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		t.Fatalf("terminal text never contained %q; got %q", needle, term.Text())
+	}
+	waitTermContains(sess2.Terminal(), "BEFORE_WS_SWAP")
+
+	raw, err := json.Marshal(w1.ExportHandoffState())
+	if err != nil {
+		t.Fatalf("Marshal handoff: %v", err)
+	}
+	var decoded WorkspaceHandoffState
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("Unmarshal handoff: %v", err)
+	}
+
+	mgr2 := ptyhost.NewManager(ptyhost.ManagerConfig{DefaultEndpoint: &ep})
+	defer mgr2.Close()
+	w2 := New(Config{PTYHost: mgr2})
+	if err := w2.RestoreHandoffState(decoded); err != nil {
+		t.Fatalf("RestoreHandoffState: %v", err)
+	}
+	if err := w1.DetachForHotSwap(); err != nil {
+		t.Fatalf("w1.DetachForHotSwap: %v", err)
+	}
+	mgr1.Close()
+
+	tabs2 := w2.Tabs()
+	if len(tabs2) != 3 {
+		t.Fatalf("w2 tabs = %d, want 3", len(tabs2))
+	}
+	if !w2.Manager().IsTabDormant(tabs2[2].ID) {
+		t.Fatal("tab 3 should stay dormant across hot swap")
+	}
+	rRef1, rOK1 := w2.SessionForPane(tabs2[0].ActivePaneID).HostRef()
+	rRef2, rOK2 := w2.SessionForPane(tabs2[1].ActivePaneID).HostRef()
+	if !rOK1 || rRef1.SessionID != ref1.SessionID || !rOK2 || rRef2.SessionID != ref2.SessionID {
+		t.Fatalf("reattached refs mismatch: got (%v,%q) (%v,%q), want %q & %q",
+			rOK1, rRef1.SessionID, rOK2, rRef2.SessionID, ref1.SessionID, ref2.SessionID)
+	}
+	if !procutil.IsProcessAlive(st1.PID) || !procutil.IsProcessAlive(st2.PID) {
+		t.Fatalf("expected shell PIDs %d and %d to stay alive after v1 detach", st1.PID, st2.PID)
+	}
+
+	if err := w2.WritePaneInput(tabs2[1].ActivePaneID, "echo AFTER_WS_SWAP\r"); err != nil {
+		t.Fatalf("WritePaneInput after swap: %v", err)
+	}
+	waitTermContains(w2.TerminalForPane(tabs2[1].ActivePaneID), "AFTER_WS_SWAP")
+
+	if err := w2.Close(); err != nil {
+		t.Fatalf("w2.Close: %v", err)
+	}
+	dl := time.Now().Add(5 * time.Second)
+	for time.Now().Before(dl) {
+		list, lerr := cliCheck.List(ctx)
+		if lerr == nil && len(list.Sessions) == 0 {
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	list, _ := cliCheck.List(ctx)
+	t.Fatalf("expected normal w2.Close to reap hosted sessions, still have %+v", list.Sessions)
 }

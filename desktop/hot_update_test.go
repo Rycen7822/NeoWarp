@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -13,8 +14,10 @@ import (
 	"time"
 
 	"github.com/Rycen7822/NeoWarp/platform/ipc"
+	"github.com/Rycen7822/NeoWarp/platform/sxs"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 	termcontract "github.com/Rycen7822/NeoWarp/runtime/terminal"
+	"github.com/Rycen7822/NeoWarp/runtime/terminal/ptyhost"
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
 )
@@ -403,4 +406,104 @@ func TestBridgeTerminalSplitInheritsTargetPaneSpec(t *testing.T) {
 		gotOverride.Shell != termcontract.ShellBash || gotOverride.CWD != "/home/dev/override" {
 		t.Fatalf("terminal.split with cwd override lost inheritance: got %+v", gotOverride)
 	}
+}
+
+func TestTriggerHotSwapSkipsGuardForHostedPTYAndGuardsUnhostedPTY(t *testing.T) {
+	loadGhosttyForTest(t)
+
+	t.Run("hosted_pty_bypasses_guard", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		ep, err := ipc.NamedEndpoint(t.TempDir(), "pty-shell-guard")
+		if err != nil {
+			t.Fatalf("NamedEndpoint: %v", err)
+		}
+		ln, err := ipc.Listen(ep)
+		if err != nil {
+			t.Fatalf("ipc.Listen: %v", err)
+		}
+		srv := ptyhost.NewServer(ptyhost.ServerConfig{
+			Version:      "test",
+			BinaryHash:   strings.Repeat("d", 64),
+			GraceTimeout: 5 * time.Second,
+			IdleTimeout:  time.Minute,
+		})
+		defer srv.Close()
+		srvDone := make(chan struct{})
+		go func() {
+			defer close(srvDone)
+			_ = srv.IPCServer().Serve(ctx, ln)
+		}()
+		defer func() {
+			cancel()
+			_ = ln.Close()
+			<-srvDone
+		}()
+
+		shellCmd := []string{"/bin/sh"}
+		if runtime.GOOS == "windows" {
+			shellCmd = []string{"cmd.exe"}
+		}
+		mgr := ptyhost.NewManager(ptyhost.ManagerConfig{DefaultEndpoint: &ep})
+		defer mgr.Close()
+		sh, err := NewShell(ShellConfig{
+			DataDir:         t.TempDir(),
+			PTYHost:         mgr,
+			TerminalCommand: shellCmd,
+			TerminalDir:     t.TempDir(),
+		})
+		if err != nil {
+			t.Fatalf("NewShell: %v", err)
+		}
+		defer func() { _ = sh.Close() }()
+
+		paneID := sh.Workspace().ActivePaneID()
+		sh.Workspace().HandleOSC133(paneID, termcontract.OSC133Event{Kind: termcontract.OSC133CommandExecuted})
+
+		var spawned atomic.Bool
+		hc := sh.HotUpdate()
+		hc.mu.Lock()
+		hc.pendingTarget = &sxs.ResolvedTarget{Version: "2.0.0"}
+		hc.spawnChild = func(_ string, _ []string) (<-chan swapChildExit, error) {
+			spawned.Store(true)
+			return nil, errors.New("stop-after-spawn")
+		}
+		hc.mu.Unlock()
+
+		hc.TriggerHotSwap()
+		if hc.terminalGuardOpen.Peek() {
+			t.Fatal("hosted PTY running command should NOT open terminal activity guard")
+		}
+		dl := time.Now().Add(2 * time.Second)
+		for time.Now().Before(dl) && !spawned.Load() {
+			time.Sleep(10 * time.Millisecond)
+		}
+		if !spawned.Load() {
+			t.Fatal("expected TriggerHotSwap to proceed immediately for hosted PTY")
+		}
+	})
+
+	t.Run("unhosted_pty_opens_guard", func(t *testing.T) {
+		sh, err := NewShell(ShellConfig{
+			DataDir:     t.TempDir(),
+			ConnFactory: pipeConnFactory,
+		})
+		if err != nil {
+			t.Fatalf("NewShell: %v", err)
+		}
+		defer func() { _ = sh.Close() }()
+
+		paneID := sh.Workspace().ActivePaneID()
+		sh.Workspace().HandleOSC133(paneID, termcontract.OSC133Event{Kind: termcontract.OSC133CommandExecuted})
+
+		hc := sh.HotUpdate()
+		hc.mu.Lock()
+		hc.pendingTarget = &sxs.ResolvedTarget{Version: "2.0.0"}
+		hc.mu.Unlock()
+
+		hc.TriggerHotSwap()
+		if !hc.terminalGuardOpen.Peek() {
+			t.Fatal("unhosted PTY running command must open terminal activity guard")
+		}
+	})
 }

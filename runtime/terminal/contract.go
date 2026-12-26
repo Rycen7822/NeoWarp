@@ -164,20 +164,29 @@ type SSHSpec struct {
 	SSHBinary    string   `json:"ssh_binary,omitempty"`
 }
 
+type PTYHostAttach struct {
+	EndpointKind    string `json:"endpoint_kind,omitempty"`
+	EndpointAddress string `json:"endpoint_address,omitempty"`
+	SessionID       string `json:"session_id,omitempty"`
+	ProtocolVersion int    `json:"protocol_version,omitempty"`
+	BinaryHash      string `json:"binary_hash,omitempty"`
+}
+
 type SessionLaunchSpec struct {
-	SessionID        string       `json:"session_id,omitempty"`
-	Host             HostTarget   `json:"host"`
-	WSLDistro        string       `json:"wsl_distro,omitempty"`
-	Shell            ShellKind    `json:"shell,omitempty"`
-	Command          []string     `json:"command,omitempty"`
-	CWD              string       `json:"cwd,omitempty"`
-	Env              []string     `json:"env,omitempty"`
-	SSH              *SSHSpec     `json:"ssh,omitempty"`
-	ConPTY           ConPTYConfig `json:"conpty,omitempty"`
-	Budget           BudgetConfig `json:"budget,omitempty"`
-	ShellIntegration bool         `json:"shell_integration"`
-	Cols             int          `json:"cols,omitempty"`
-	Rows             int          `json:"rows,omitempty"`
+	SessionID        string         `json:"session_id,omitempty"`
+	Host             HostTarget     `json:"host"`
+	WSLDistro        string         `json:"wsl_distro,omitempty"`
+	Shell            ShellKind      `json:"shell,omitempty"`
+	Command          []string       `json:"command,omitempty"`
+	CWD              string         `json:"cwd,omitempty"`
+	Env              []string       `json:"env,omitempty"`
+	SSH              *SSHSpec       `json:"ssh,omitempty"`
+	ConPTY           ConPTYConfig   `json:"conpty,omitempty"`
+	Budget           BudgetConfig   `json:"budget,omitempty"`
+	ShellIntegration bool           `json:"shell_integration"`
+	Cols             int            `json:"cols,omitempty"`
+	Rows             int            `json:"rows,omitempty"`
+	PTYHostAttach    *PTYHostAttach `json:"-"`
 }
 
 func (s SessionLaunchSpec) Clone() SessionLaunchSpec {
@@ -187,6 +196,10 @@ func (s SessionLaunchSpec) Clone() SessionLaunchSpec {
 		sshCopy := *s.SSH
 		sshCopy.ExtraArgs = slices.Clone(s.SSH.ExtraArgs)
 		s.SSH = &sshCopy
+	}
+	if s.PTYHostAttach != nil {
+		cp := *s.PTYHostAttach
+		s.PTYHostAttach = &cp
 	}
 	return s
 }

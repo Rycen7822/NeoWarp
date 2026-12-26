@@ -7,15 +7,24 @@ import (
 
 	"github.com/Rycen7822/NeoWarp/platform/procutil"
 	"github.com/Rycen7822/NeoWarp/runtime/terminal"
+	"github.com/Rycen7822/NeoWarp/runtime/terminal/ptyhost"
 )
+
+type hostedPTYConn interface {
+	Detach() error
+	ActiveProcessCount() (uint32, error)
+	HostRef() ptyhost.HostRef
+	Alive() bool
+}
 
 // TerminalSession wraps a native MyGo Terminal and optional foreground procutil.Job.
 // Hiding calls DetachView synchronously; closing releases FFI handles and reaps the job.
 type TerminalSession struct {
-	id   string
-	spec terminal.SessionLaunchSpec
-	term *mygoterm.Terminal
-	job  *procutil.Job
+	id     string
+	spec   terminal.SessionLaunchSpec
+	term   *mygoterm.Terminal
+	job    *procutil.Job
+	hosted hostedPTYConn
 
 	mu           sync.Mutex
 	scrollbackMu sync.Mutex
@@ -40,6 +49,20 @@ func NewTerminalSession(
 	}
 }
 
+func NewHostedTerminalSession(
+	id string,
+	spec terminal.SessionLaunchSpec,
+	term *mygoterm.Terminal,
+	hosted hostedPTYConn,
+) *TerminalSession {
+	return &TerminalSession{
+		id:     id,
+		spec:   spec,
+		term:   term,
+		hosted: hosted,
+	}
+}
+
 func (s *TerminalSession) ID() string { return s.id }
 
 func (s *TerminalSession) Spec() terminal.SessionLaunchSpec { return s.spec }
@@ -48,6 +71,61 @@ func (s *TerminalSession) Terminal() *mygoterm.Terminal { return s.term }
 
 // Job returns the foreground procutil.Job owning child processes, or nil for external transports.
 func (s *TerminalSession) Job() *procutil.Job { return s.job }
+
+func (s *TerminalSession) HostRef() (ptyhost.HostRef, bool) {
+	if s == nil {
+		return ptyhost.HostRef{}, false
+	}
+	s.mu.Lock()
+	hosted := s.hosted
+	closed := s.closed
+	s.mu.Unlock()
+	if closed || hosted == nil {
+		return ptyhost.HostRef{}, false
+	}
+	ref := hosted.HostRef()
+	if ref.SessionID == "" || ref.Endpoint.Address == "" {
+		return ptyhost.HostRef{}, false
+	}
+	return ref, true
+}
+
+func (s *TerminalSession) SurvivesHotSwap() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	closed := s.closed
+	hosted := s.hosted
+	s.mu.Unlock()
+	if closed || hosted == nil {
+		return false
+	}
+	ref := hosted.HostRef()
+	return ref.SessionID != "" && ref.Endpoint.Address != "" &&
+		ref.ProtocolVersion == ptyhost.ProtocolVersion && hosted.Alive()
+}
+
+func (s *TerminalSession) ActiveProcessCount() (uint32, error) {
+	if s == nil {
+		return 0, nil
+	}
+	s.mu.Lock()
+	closed := s.closed
+	job := s.job
+	hosted := s.hosted
+	s.mu.Unlock()
+	if closed {
+		return 0, nil
+	}
+	if job != nil {
+		return job.ActiveProcessCount()
+	}
+	if hosted != nil {
+		return hosted.ActiveProcessCount()
+	}
+	return 0, nil
+}
 
 func (s *TerminalSession) Diagnostics() mygoterm.Diagnostics {
 	if s.term == nil {
@@ -128,6 +206,40 @@ func (s *TerminalSession) Resize(cols, rows int) error {
 	}
 	term.Resize(cols, rows)
 	return nil
+}
+
+func (s *TerminalSession) Detach() error {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return nil
+	}
+	s.closed = true
+	s.visible = false
+	s.focused = false
+	term := s.term
+	job := s.job
+	hosted := s.hosted
+	s.mu.Unlock()
+
+	var detachErr, termErr, jobErr error
+	if hosted != nil {
+		detachErr = hosted.Detach()
+	}
+	if term != nil {
+		term.DetachView()
+		termErr = term.Close()
+	}
+	if job != nil {
+		jobErr = job.Close()
+	}
+	if detachErr != nil {
+		return detachErr
+	}
+	if termErr != nil {
+		return termErr
+	}
+	return jobErr
 }
 
 // Close detaches any view, closes the Terminal (releasing FFI handles), and reaps the foreground job.

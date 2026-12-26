@@ -301,17 +301,20 @@ New-Item -ItemType Directory -Path $systemSkillsOutDir -Force | Out-Null
 
 $shimExe = Join-Path $resolvedStageDir 'neowarp.exe'
 $appExe = Join-Path $verDir 'neowarp.exe'
+$ptyExe = Join-Path $verDir 'neowarp-pty.exe'
 $daemonExe = Join-Path $verDir 'neowarpd.exe'
 
 Invoke-GoBuild -RepoRoot $repoRoot -Package './cmd/neowarp-shim' `
     -OutFile $shimExe -TargetGOOS 'windows' -TargetGOARCH $goArch -BuildTags 'mygo_nowebview' -GuiSubsystem
 Invoke-GoBuild -RepoRoot $repoRoot -Package './cmd/neowarp' `
     -OutFile $appExe -TargetGOOS 'windows' -TargetGOARCH $goArch -BuildTags 'mygo_nowebview,mygo_noinspector' -GuiSubsystem
+Invoke-GoBuild -RepoRoot $repoRoot -Package './cmd/neowarp-pty' `
+    -OutFile $ptyExe -TargetGOOS 'windows' -TargetGOARCH $goArch -BuildTags 'mygo_nowebview' -SkipVersionLdflag
 Invoke-GoBuild -RepoRoot $repoRoot -Package './cmd/neowarpd' `
     -OutFile $daemonExe -TargetGOOS 'windows' -TargetGOARCH $goArch -BuildTags 'mygo_nowebview' -SkipVersionLdflag
 
 $noWebViewScript = Join-Path $repoRoot 'scripts\ci\check_no_webview.ps1'
-foreach ($winBin in @($shimExe, $appExe, $daemonExe)) {
+foreach ($winBin in @($shimExe, $appExe, $ptyExe, $daemonExe)) {
     & $noWebViewScript -BinaryPath $winBin
     if ($LASTEXITCODE -ne 0) {
         throw "check_no_webview.ps1 failed for $winBin"
@@ -700,11 +703,16 @@ if (-not [string]::IsNullOrWhiteSpace($PortableDir)) {
             if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($pChk)) {
                 throw "Portable -check failed: $pChk"
             }
+            $pPty = (& (Join-Path $deployedPortable "versions\$Version\neowarp-pty.exe") -check | Out-String).Trim()
+            if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($pPty)) {
+                throw "Portable neowarp-pty -check failed: $pPty"
+            }
             $pDaemon = (& (Join-Path $deployedPortable "versions\$Version\neowarpd.exe") -check | Out-String).Trim()
             if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($pDaemon)) {
                 throw "Portable neowarpd -check failed: $pDaemon"
             }
             Write-Host "Portable verified ($deployedPortable): $pVer"
+            Write-Host "Portable neowarp-pty -check: $pPty"
             Write-Host "Portable neowarpd -check: $pDaemon"
         } finally {
             $env:NEOWARP_ADE_DATA_DIR = $prevDataDir
