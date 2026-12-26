@@ -626,3 +626,117 @@ func TestAGUISetModelDefaultClearsPreviousModel(t *testing.T) {
 		t.Fatalf("forwardedProps.model after SetModel(\"\", \"\") = %q, want empty", gotModel)
 	}
 }
+
+func TestAGUISubagentToolCallsExcludedFromTopLevelAssistantMessages(t *testing.T) {
+	var round int
+	var secondTurnMessages []Message
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		round++
+		var body struct {
+			Messages []Message `json:"messages"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		switch round {
+		case 1:
+			writeSSEEvent(w, map[string]any{"type": "RUN_STARTED"})
+			writeSSEEvent(w, map[string]any{"type": "TOOL_CALL_START", "toolCallId": "tc-top", "toolCallName": "delegate"})
+			writeSSEEvent(w, map[string]any{"type": "TOOL_CALL_ARGS", "toolCallId": "tc-top", "delta": `{"task":"inspect"}`})
+			writeSSEEvent(w, map[string]any{"type": "TOOL_CALL_END", "toolCallId": "tc-top"})
+			writeSSEEvent(w, map[string]any{
+				"type":            "TOOL_CALL_START",
+				"toolCallId":      "tc-sub-1",
+				"toolCallName":    "read_file",
+				"producerAgentId": "worker-1",
+			})
+			writeSSEEvent(w, map[string]any{"type": "TOOL_CALL_ARGS", "toolCallId": "tc-sub-1", "delta": `{"path":"a.go"}`})
+			writeSSEEvent(w, map[string]any{
+				"type":            "TOOL_CALL_RESULT",
+				"toolCallId":      "tc-sub-1",
+				"producerAgentId": "worker-1",
+				"content":         "package a",
+			})
+			writeSSEEvent(w, map[string]any{"type": "TOOL_CALL_START", "toolCallId": "tc-sub-2", "toolCallName": "grep"})
+			writeSSEEvent(w, map[string]any{
+				"type":             "TOOL_CALL_RESULT",
+				"toolCallId":       "tc-sub-2",
+				"parentToolCallId": "tc-top",
+				"content":          "match",
+			})
+			writeSSEEvent(w, map[string]any{"type": "TOOL_CALL_RESULT", "toolCallId": "tc-top", "content": "subagent done"})
+			writeSSEEvent(w, map[string]any{"type": "TEXT_MESSAGE_CONTENT", "messageId": "m1", "delta": "all set"})
+			writeSSEEvent(w, map[string]any{"type": "RUN_FINISHED"})
+		case 2:
+			secondTurnMessages = body.Messages
+			writeSSEEvent(w, map[string]any{"type": "RUN_STARTED"})
+			writeSSEEvent(w, map[string]any{
+				"type":            "TOOL_CALL_START",
+				"toolCallId":      "tc-sub-only",
+				"toolCallName":    "read_file",
+				"producerAgentId": "worker-2",
+			})
+			writeSSEEvent(w, map[string]any{
+				"type":            "TOOL_CALL_RESULT",
+				"toolCallId":      "tc-sub-only",
+				"producerAgentId": "worker-2",
+				"content":         "ignored in top history",
+			})
+			writeSSEEvent(w, map[string]any{"type": "RUN_FINISHED"})
+		}
+	}))
+	defer srv.Close()
+
+	var subStarts int
+	adp := &Adapter{Endpoint: srv.URL}
+	sess, err := adp.Open(context.Background(), adapters.SessionConfig{
+		OnEvent: func(ev adapters.SessionEvent) {
+			if ev.Kind == adapters.EventToolStart && ev.ProducerAgentID != "" {
+				subStarts++
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = sess.Close(context.Background()) }()
+
+	if err := sess.Send(context.Background(), adapters.PromptRequest{Text: "first"}); err != nil {
+		t.Fatalf("Send 1: %v", err)
+	}
+	if err := sess.Send(context.Background(), adapters.PromptRequest{Text: "second"}); err != nil {
+		t.Fatalf("Send 2: %v", err)
+	}
+
+	if subStarts != 2 {
+		t.Fatalf("expected 2 subagent EventToolStart emissions, got %d", subStarts)
+	}
+	toolResults := make(map[string]bool)
+	for _, m := range secondTurnMessages {
+		if m.Role == "tool" {
+			toolResults[m.ToolCallID] = true
+		}
+	}
+	var topCalls []string
+	for _, m := range secondTurnMessages {
+		if m.Role != "assistant" {
+			continue
+		}
+		for _, tc := range m.ToolCalls {
+			topCalls = append(topCalls, tc.ID)
+			if !toolResults[tc.ID] {
+				t.Fatalf("assistant toolCall %q has no matching role=tool message in %+v", tc.ID, secondTurnMessages)
+			}
+		}
+	}
+	if len(topCalls) != 1 || topCalls[0] != "tc-top" {
+		t.Fatalf("top-level assistant toolCalls = %v, want [tc-top]", topCalls)
+	}
+
+	allMsgs := sess.(*Session).Messages()
+	if len(allMsgs) != 4 || allMsgs[3].Role != "user" {
+		t.Fatalf("subagent-only turn should not append empty assistant message: %+v", allMsgs)
+	}
+}

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -27,6 +28,8 @@ import (
 	"github.com/Rycen7822/NeoWarp/core/chat/delivery"
 	"github.com/Rycen7822/NeoWarp/core/chat/handoff"
 	chatjournal "github.com/Rycen7822/NeoWarp/core/chat/journal"
+	wspath "github.com/Rycen7822/NeoWarp/core/workspace/path"
+	"github.com/Rycen7822/NeoWarp/platform/pathguard"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
 
@@ -105,6 +108,7 @@ type liveTurnState struct {
 type liveSessionEntry struct {
 	session            adapters.LiveSession
 	providerKind       string
+	wslDistro          string
 	perm               adapters.PermissionMode
 	model              string
 	effort             string
@@ -777,9 +781,13 @@ func (s *Service) runLiveDispatch(in liveDispatchInput, gen uint64) (*liveTurnSt
 	if ctx.Err() != nil || s.isDispatchStale(sessID, gen) {
 		return nil, nil, ""
 	}
+	wslDistro := resolveWSLDistro(in.Session.EnvID, "")
+	if entry != nil && strings.TrimSpace(entry.wslDistro) != "" {
+		wslDistro = strings.TrimSpace(entry.wslDistro)
+	}
 	promptReq := adapters.PromptRequest{
 		Text:     promptText,
-		Parts:    attachmentsToContentParts(in.Attachments),
+		Parts:    attachmentsToContentParts(in.Attachments, wslDistro),
 		Model:    strings.TrimSpace(in.Model),
 		Effort:   strings.TrimSpace(in.Effort),
 		Fast:     in.Fast,
@@ -795,6 +803,13 @@ func (s *Service) runLiveDispatch(in liveDispatchInput, gen uint64) (*liveTurnSt
 		} else {
 			live = retryLive
 			entry = retryEntry
+			retryDistro := resolveWSLDistro(in.Session.EnvID, "")
+			if entry != nil && strings.TrimSpace(entry.wslDistro) != "" {
+				retryDistro = strings.TrimSpace(entry.wslDistro)
+			}
+			if retryDistro != wslDistro {
+				promptReq.Parts = attachmentsToContentParts(in.Attachments, retryDistro)
+			}
 			if (retryReplaced || needsHandoffContext) && !contextInjected {
 				if pack, perr := handoff.BuildHarnessSwitchContextPack(ctx, s.db, sessID, in.MessageID); perr == nil {
 					contextInjected = true
@@ -1044,6 +1059,7 @@ func (s *Service) openOrGetLiveSession(
 	projectKey := projectKeyForSession(in.Session)
 	entry := &liveSessionEntry{
 		providerKind: wantProvider,
+		wslDistro:    wslDistro,
 		perm:         initialPerm,
 		model:        strings.TrimSpace(in.Model),
 		effort:       strings.TrimSpace(in.Effort),
@@ -3325,7 +3341,32 @@ func liveSessionEndpointConfig(providerKind, accountHome string) (string, map[st
 	return cmd, env
 }
 
-func attachmentsToContentParts(atts []rpcv1.ChatAttachmentRef) []adapters.ContentPart {
+func attachmentGuestPath(hostPath, wslDistro string) string {
+	clean := strings.TrimSpace(hostPath)
+	distro := strings.TrimSpace(wslDistro)
+	if clean == "" || distro == "" {
+		return clean
+	}
+	if u, ok := wspath.ParseWSLUNC(clean); ok {
+		if strings.EqualFold(u.Distro, distro) {
+			return u.LinuxPath
+		}
+		return clean
+	}
+	stripped := pathguard.StripWinExtendedPrefix(clean)
+	if len(stripped) >= 2 && stripped[1] == ':' &&
+		((stripped[0] >= 'A' && stripped[0] <= 'Z') || (stripped[0] >= 'a' && stripped[0] <= 'z')) {
+		drive := strings.ToLower(stripped[:1])
+		rest := strings.ReplaceAll(stripped[2:], `\`, "/")
+		if rest != "" && !strings.HasPrefix(rest, "/") {
+			rest = "/" + rest
+		}
+		return path.Clean("/mnt/" + drive + rest)
+	}
+	return clean
+}
+
+func attachmentsToContentParts(atts []rpcv1.ChatAttachmentRef, wslDistro string) []adapters.ContentPart {
 	if len(atts) == 0 {
 		return nil
 	}
@@ -3349,15 +3390,20 @@ func attachmentsToContentParts(atts []rpcv1.ChatAttachmentRef) []adapters.Conten
 			})
 			continue
 		}
+		displayPath := attachmentGuestPath(p, wslDistro)
 		name := strings.TrimSpace(att.Name)
 		if name == "" {
-			name = filepath.Base(p)
+			if strings.TrimSpace(wslDistro) != "" && strings.HasPrefix(displayPath, "/") {
+				name = path.Base(displayPath)
+			} else {
+				name = filepath.Base(p)
+			}
 		}
 		parts = append(parts, adapters.ContentPart{
 			Type:     "file",
-			Text:     fmt.Sprintf("[attachment: %s] %s", name, p),
+			Text:     fmt.Sprintf("[attachment: %s] %s", name, displayPath),
 			MIMEType: mt,
-			FilePath: p,
+			FilePath: displayPath,
 		})
 	}
 	if len(parts) == 0 {

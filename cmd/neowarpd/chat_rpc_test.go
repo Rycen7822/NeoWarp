@@ -3003,3 +3003,147 @@ func TestResolveSwarmOptionsForWSLNonHomeWorkspaces(t *testing.T) {
 			opts, isAgy, hasPID, err, queried)
 	}
 }
+
+func TestChatSwarmToolObservedAndProviderBindNoOrphanWatchers(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	dataDir := t.TempDir()
+	geminiDir := filepath.Join(t.TempDir(), "gemini-home")
+	provSID := "agy-swarm-no-orphan"
+	swarmDir := filepath.Join(geminiDir, "antigravity-cli", "brain", provSID, ".system_generated", "swarm")
+	if err := os.MkdirAll(swarmDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(swarmDir, "swarm.json"),
+		[]byte(`{"version":1,"backend":"local","swarm_id":"agy-swarm-no-orphan","created_at":"2026-12-25T10:00:00Z"}`), 0o600)
+	_ = os.WriteFile(filepath.Join(swarmDir, "members.json"),
+		[]byte(`{"title":"No Orphan Swarm","members":{"coordinator":{"conversation_id":"agy-swarm-no-orphan","role":"coordinator","phase":"RUNNING"}}}`),
+		0o600)
+	_ = os.WriteFile(filepath.Join(swarmDir, "board.jsonl"),
+		[]byte(`{"seq":1,"agent":"coordinator","text":"ready","time":"2026-12-25 18:00:01","kind":"message"}`+"\n"), 0o600)
+
+	d, err := newDaemonWithOptions(
+		ctx,
+		Config{Stdio: true, DataDir: dataDir, IdleTimeout: 0},
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+		cancel,
+		daemonOptions{EnableLiveAdapters: false},
+	)
+	if err != nil {
+		t.Fatalf("newDaemonWithOptions: %v", err)
+	}
+	defer d.Close()
+
+	evCh := make(chan swarm.Snapshot, 8)
+	cli := attachTestIPCClient(t, ctx, d, func(method string, params json.RawMessage) {
+		if method != rpcv1.MethodEventNotify {
+			return
+		}
+		var env ipc.EventEnvelope
+		if json.Unmarshal(params, &env) != nil || env.Topic != "swarm" {
+			return
+		}
+		var body struct {
+			SessionID string         `json:"session_id"`
+			Snapshot  swarm.Snapshot `json:"snapshot"`
+		}
+		if json.Unmarshal(env.Payload, &body) == nil && body.Snapshot.HasSwarm {
+			select {
+			case evCh <- body.Snapshot:
+			default:
+			}
+		}
+	})
+	if err := cli.Call(ctx, rpcv1.MethodEventSubscribe, map[string]any{"topic": "swarm"}, nil); err != nil {
+		t.Fatalf("event.subscribe swarm: %v", err)
+	}
+
+	var created struct {
+		Session chatjournal.Session `json:"session"`
+	}
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionCreate, map[string]any{
+		"id":                  "chat-swarm-orphan-check",
+		"workspace_dir":       dataDir,
+		"provider_kind":       "antigravity",
+		"provider_session_id": provSID,
+		"account_home":        geminiDir,
+	}, &created); err != nil {
+		t.Fatalf("chat.session.create: %v", err)
+	}
+	sessID := created.Session.ID
+
+	d.onSwarmToolObserved(sessID)
+	d.onProviderSessionBound(sessID)
+	d.swarmMu.Lock()
+	orphanCount := len(d.swarmWatchers)
+	d.swarmMu.Unlock()
+	if orphanCount != 0 {
+		t.Fatalf("expected 0 watchers when no client watches or subscribes to session, got %d", orphanCount)
+	}
+
+	if err := cli.Call(ctx, rpcv1.MethodChatSubscribe, map[string]any{"session_id": sessID}, nil); err != nil {
+		t.Fatalf("chat.subscribe: %v", err)
+	}
+	d.onSwarmToolObserved(sessID)
+
+	select {
+	case snap := <-evCh:
+		if !snap.HasSwarm || snap.Title != "No Orphan Swarm" {
+			t.Fatalf("unexpected swarm snapshot: %+v", snap)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for swarm event for active chat subscriber")
+	}
+
+	d.swarmMu.Lock()
+	entry := d.swarmWatchers[sessID]
+	connCount := 0
+	if entry != nil {
+		connCount = len(entry.conns)
+	}
+	d.swarmMu.Unlock()
+	if connCount != 1 {
+		t.Fatalf("expected watcher attached to 1 active conn, got %d", connCount)
+	}
+
+	if err := cli.Call(ctx, rpcv1.MethodChatSwarmUnwatch, map[string]any{"session_id": sessID}, nil); err != nil {
+		t.Fatalf("chat.swarm.unwatch: %v", err)
+	}
+	if err := cli.Call(ctx, rpcv1.MethodChatUnsubscribe, map[string]any{"session_id": sessID}, nil); err != nil {
+		t.Fatalf("chat.unsubscribe: %v", err)
+	}
+
+	d.onSwarmToolObserved(sessID)
+	d.onProviderSessionBound(sessID)
+	d.swarmMu.Lock()
+	afterCloseCount := len(d.swarmWatchers)
+	d.swarmMu.Unlock()
+	if afterCloseCount != 0 {
+		t.Fatalf("expected 0 watchers after unwatch+unsubscribe, got %d", afterCloseCount)
+	}
+
+	if err := cli.Call(ctx, rpcv1.MethodChatSubscribe, map[string]any{"session_id": sessID}, nil); err != nil {
+		t.Fatalf("chat.subscribe 2: %v", err)
+	}
+	d.onProviderSessionBound(sessID)
+	d.swarmMu.Lock()
+	boundCount := len(d.swarmWatchers)
+	d.swarmMu.Unlock()
+	if boundCount != 1 {
+		t.Fatalf("expected 1 watcher after provider bind with active chat subscriber, got %d", boundCount)
+	}
+
+	_ = cli.Close()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		d.swarmMu.Lock()
+		nW := len(d.swarmWatchers)
+		nC := len(d.connSwarmWatches)
+		d.swarmMu.Unlock()
+		if nW == 0 && nC == 0 {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("expected watcher started via onProviderSessionBound to stop on client disconnect")
+}

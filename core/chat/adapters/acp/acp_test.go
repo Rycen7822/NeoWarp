@@ -1799,7 +1799,7 @@ func TestACPSubagentTailerParsesLocalTranscriptJSONL(t *testing.T) {
 
 	var mu sync.Mutex
 	var events []adapters.SessionEvent
-	tailer := newACPSubagentTailer(func() string { return "acp-1" }, func(ev adapters.SessionEvent) {
+	tailer := newACPSubagentTailer("", func() string { return "acp-1" }, func(ev adapters.SessionEvent) {
 		mu.Lock()
 		events = append(events, ev)
 		mu.Unlock()
@@ -2083,5 +2083,90 @@ func TestPrepareInstructionLaunchForWSL(t *testing.T) {
 	}
 	if _, err := PrepareInstructionLaunchForWSL(gemSpec, scratch, `\\wsl.localhost\Debian\home\alice\repo`, "bad", nil, "Ubuntu"); err == nil {
 		t.Fatal("expected cross-distro WSL UNC cwd to be rejected")
+	}
+}
+
+func TestACPSubagentTailerWSLPathTranslationAndGuards(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		cases := []struct {
+			raw    string
+			distro string
+			want   string
+		}{
+			{"file:///home/alice/.gemini/transcript.jsonl", "Ubuntu", `\\wsl.localhost\Ubuntu\home\alice\.gemini\transcript.jsonl`},
+			{"file:///home/alice/my%20dir/100%2520.jsonl", "Ubuntu", `\\wsl.localhost\Ubuntu\home\alice\my dir\100%20.jsonl`},
+			{"/home/alice/.gemini/transcript.jsonl", "Ubuntu", `\\wsl.localhost\Ubuntu\home\alice\.gemini\transcript.jsonl`},
+			{"/mnt/d/work/transcript.jsonl", "Ubuntu", `D:\work\transcript.jsonl`},
+			{"file://wsl.localhost/Ubuntu/home/alice/transcript.jsonl", "Ubuntu", `\\wsl.localhost\Ubuntu\home\alice\transcript.jsonl`},
+			{"file:///home/alice/../etc/passwd", "Ubuntu", ""},
+			{"/home/alice/../etc/passwd", "Ubuntu", ""},
+			{"file://evil.example/home/alice/transcript.jsonl", "Ubuntu", ""},
+			{`\\wsl.localhost\Debian\home\alice\transcript.jsonl`, "Ubuntu", ""},
+		}
+		for _, tc := range cases {
+			if got := decodeLocalFileURI(tc.raw, tc.distro); got != tc.want {
+				t.Errorf("decodeLocalFileURI(%q, %q) = %q, want %q", tc.raw, tc.distro, got, tc.want)
+			}
+		}
+	}
+
+	fakeWSLRoot := t.TempDir()
+	prevWSLRootFn := acpWSLDistroRootFunc
+	acpWSLDistroRootFunc = func(string) string { return fakeWSLRoot }
+	t.Cleanup(func() { acpWSLDistroRootFunc = prevWSLRootFn })
+
+	subDir := filepath.Join(fakeWSLRoot, "home", "alice", ".gemini")
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	logFile := filepath.Join(subDir, "transcript.jsonl")
+	lines := strings.Join([]string{
+		`{"type":"thinking","id":"th1","text":"WSL trace"}`,
+		`{"type":"assistant_message","role":"assistant","id":"m1","text":"WSL answer"}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(logFile, []byte(lines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, payload := range []map[string]any{
+		{"logAbsoluteUri": "file:///home/alice/.gemini/transcript.jsonl"},
+		{"transcriptPath": "/home/alice/.gemini/transcript.jsonl"},
+	} {
+		var mu sync.Mutex
+		var events []adapters.SessionEvent
+		tailer := newACPSubagentTailer("Ubuntu", func() string { return "acp-wsl" }, func(ev adapters.SessionEvent) {
+			mu.Lock()
+			events = append(events, ev)
+			mu.Unlock()
+		})
+		rawOut, _ := json.Marshal(payload)
+		tailer.observeTool("call-wsl-sub", "invoke_subagent", rawOut)
+
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			mu.Lock()
+			n := len(events)
+			mu.Unlock()
+			if n >= 2 {
+				break
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		tailer.stopAll()
+
+		mu.Lock()
+		n := len(events)
+		mu.Unlock()
+		if n != 2 {
+			t.Fatalf("payload %v produced %d events, want 2", payload, n)
+		}
+	}
+
+	linkPath := filepath.Join(subDir, "link.jsonl")
+	if err := os.Symlink(logFile, linkPath); err == nil {
+		rawOut, _ := json.Marshal(map[string]any{"transcriptPath": "/home/alice/.gemini/link.jsonl"})
+		if got := extractACPLogFilePath(rawOut, "Ubuntu"); got != "" {
+			t.Fatalf("symlinked WSL transcript must be rejected, got %q", got)
+		}
 	}
 }

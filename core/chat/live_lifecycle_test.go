@@ -3620,3 +3620,85 @@ func TestListCommandsAntigravityCanonicalScopeAndNoColdProbe(t *testing.T) {
 		t.Fatalf("agy alias must hit antigravity cached commands: res=%+v err=%v", cached, err)
 	}
 }
+
+func TestLiveWSLNonImageAttachmentPathsTranslated(t *testing.T) {
+	parts := attachmentsToContentParts([]rpcv1.ChatAttachmentRef{
+		{Path: `D:\dev\NeoWarp\data\attachments\report.pdf`, Name: "report.pdf", MimeType: "application/pdf"},
+		{Path: `\\?\C:\Users\me\notes.txt`, MimeType: "text/plain"},
+		{Path: `\\wsl.localhost\Ubuntu-24.04\home\me\main.go`, Name: "main.go", MimeType: "text/plain"},
+		{Path: `\\wsl.localhost\Debian\home\me\other.go`, Name: "other.go", MimeType: "text/plain"},
+	}, "Ubuntu-24.04")
+	if len(parts) != 4 {
+		t.Fatalf("expected 4 parts, got %d", len(parts))
+	}
+	wantTexts := []string{
+		"[attachment: report.pdf] /mnt/d/dev/NeoWarp/data/attachments/report.pdf",
+		"[attachment: notes.txt] /mnt/c/Users/me/notes.txt",
+		"[attachment: main.go] /home/me/main.go",
+		`[attachment: other.go] \\wsl.localhost\Debian\home\me\other.go`,
+	}
+	for i, want := range wantTexts {
+		if parts[i].Text != want {
+			t.Fatalf("parts[%d].Text = %q, want %q", i, parts[i].Text, want)
+		}
+	}
+
+	hostParts := attachmentsToContentParts([]rpcv1.ChatAttachmentRef{
+		{Path: `D:\dev\NeoWarp\data\attachments\report.pdf`, Name: "report.pdf", MimeType: "application/pdf"},
+	}, "")
+	if len(hostParts) != 1 || hostParts[0].Text != `[attachment: report.pdf] D:\dev\NeoWarp\data\attachments\report.pdf` {
+		t.Fatalf("host session should keep Windows path verbatim, got %+v", hostParts)
+	}
+
+	ctx := context.Background()
+	db := openChatTestDB(t)
+	gotPartsCh := make(chan []adapters.ContentPart, 2)
+	svc, err := NewService(ServiceOptions{
+		DB:                 db,
+		AttachmentsDir:     filepath.Join(t.TempDir(), "att"),
+		EnableLiveAdapters: true,
+		AdapterFactory: func(string) (adapters.Adapter, error) {
+			return &lifecycleScriptAdapter{
+				sendFn: func(_ context.Context, cfg adapters.SessionConfig, req adapters.PromptRequest) error {
+					gotPartsCh <- slices.Clone(req.Parts)
+					cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnStarted, TurnID: "t-wsl-att"})
+					cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnCompleted, TurnID: "t-wsl-att"})
+					return nil
+				},
+			}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	t.Cleanup(svc.Close)
+
+	if _, err := svc.CreateSession(ctx, CreateSessionRequest{
+		ID:           "s-wsl-att",
+		EnvID:        "wsl:Ubuntu-24.04",
+		WorkspaceDir: "/home/me/repo",
+		ProviderKind: "claude",
+	}); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if _, err := svc.Send(ctx, SendRequest{
+		SessionID: "s-wsl-att",
+		MessageID: "m-wsl-att",
+		Text:      "read attached log",
+		Attachments: []rpcv1.ChatAttachmentRef{
+			{Path: `D:\attachments\app.log`, Name: "app.log", MimeType: "text/plain"},
+		},
+	}); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+
+	select {
+	case got := <-gotPartsCh:
+		if len(got) != 1 || got[0].Text != "[attachment: app.log] /mnt/d/attachments/app.log" ||
+			got[0].FilePath != "/mnt/d/attachments/app.log" {
+			t.Fatalf("dispatched WSL attachment parts = %+v", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for WSL attachment dispatch")
+	}
+}

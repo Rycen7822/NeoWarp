@@ -5,12 +5,15 @@ import (
 	"encoding/json"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
 
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters"
+	wspath "github.com/Rycen7822/NeoWarp/core/workspace/path"
+	"github.com/Rycen7822/NeoWarp/platform/pathguard"
 )
 
 const (
@@ -21,13 +24,19 @@ const (
 
 type acpSubagentTailer struct {
 	watcher     *adapters.SubagentWatcher
+	wslDistro   string
 	sessionIDFn func() string
 	emit        func(adapters.SessionEvent)
 }
 
-func newACPSubagentTailer(sessionIDFn func() string, emit func(adapters.SessionEvent)) *acpSubagentTailer {
+func newACPSubagentTailer(
+	wslDistro string,
+	sessionIDFn func() string,
+	emit func(adapters.SessionEvent),
+) *acpSubagentTailer {
 	return &acpSubagentTailer{
 		watcher:     adapters.NewSubagentWatcher(context.Background()),
+		wslDistro:   strings.TrimSpace(wslDistro),
 		sessionIDFn: sessionIDFn,
 		emit:        emit,
 	}
@@ -47,7 +56,7 @@ func (t *acpSubagentTailer) observeTool(toolCallID, toolName string, rawOut json
 	if !strings.Contains(low, "subagent") && low != "delegate" && low != "agent" {
 		return
 	}
-	logPath := extractACPLogFilePath(rawOut)
+	logPath := extractACPLogFilePath(rawOut, t.wslDistro)
 	if logPath == "" {
 		return
 	}
@@ -156,15 +165,21 @@ func (t *acpSubagentTailer) parseTranscriptLine(agentID string, idx int, line []
 	}
 }
 
-func extractACPLogFilePath(raw json.RawMessage) string {
+func extractACPLogFilePath(raw json.RawMessage, wslDistro string) string {
 	var found string
 	adapters.WalkJSONMaps(raw, 5, func(tv map[string]any) bool {
 		if rawURI := adapters.FirstStringField(tv, "logAbsoluteUri", "log_absolute_uri", "transcriptPath", "transcript_path"); rawURI != "" {
-			if local := decodeLocalFileURI(rawURI); local != "" {
-				if info, err := os.Stat(local); err == nil && !info.IsDir() {
-					found = local
-					return false
-				}
+			local, checkRoot := resolveACPLogFilePath(rawURI, wslDistro)
+			if local == "" {
+				return true
+			}
+			if checkRoot != "" && ensureNoSymlinkPath(checkRoot, local) != nil {
+				return true
+			}
+			info, err := os.Lstat(local)
+			if err == nil && !pathguard.IsSymlinkOrReparsePoint(info) && info.Mode().IsRegular() {
+				found = local
+				return false
 			}
 		}
 		return true
@@ -172,27 +187,98 @@ func extractACPLogFilePath(raw json.RawMessage) string {
 	return found
 }
 
-func decodeLocalFileURI(raw string) string {
+func decodeLocalFileURI(raw, wslDistro string) string {
+	local, _ := resolveACPLogFilePath(raw, wslDistro)
+	return local
+}
+
+func resolveACPLogFilePath(raw, wslDistro string) (string, string) {
 	s := strings.TrimSpace(raw)
-	if s == "" {
-		return ""
+	if s == "" || strings.ContainsAny(s, "\x00\r\n") {
+		return "", ""
 	}
+	distro := strings.TrimSpace(wslDistro)
 	if strings.HasPrefix(strings.ToLower(s), "file://") {
 		u, err := url.Parse(s)
 		if err != nil {
-			return ""
+			return "", ""
 		}
-		p, err := url.PathUnescape(u.Path)
-		if err != nil {
-			p = u.Path
+		p := u.Path
+		if strings.ContainsAny(p, "\x00\r\n") {
+			return "", ""
+		}
+		if u.Host != "" && !strings.EqualFold(u.Host, "localhost") {
+			if strings.EqualFold(u.Host, "wsl.localhost") || strings.EqualFold(u.Host, "wsl$") {
+				unc := `\\` + u.Host + filepath.FromSlash(p)
+				return resolveACPWSLUNCPath(unc, distro)
+			}
+			return "", ""
 		}
 		if runtime.GOOS == "windows" && len(p) >= 3 && p[0] == '/' && p[2] == ':' {
-			p = p[1:]
+			return filepath.Clean(filepath.FromSlash(p[1:])), ""
 		}
-		return filepath.FromSlash(p)
+		if distro != "" && strings.HasPrefix(p, "/") {
+			return mapACPWSLPosixPath(p, distro)
+		}
+		local := filepath.FromSlash(p)
+		if !filepath.IsAbs(local) {
+			return "", ""
+		}
+		return filepath.Clean(local), ""
+	}
+	if distro != "" {
+		if wspath.IsWSLUNC(s) {
+			return resolveACPWSLUNCPath(s, distro)
+		}
+		if strings.HasPrefix(s, "/") {
+			return mapACPWSLPosixPath(s, distro)
+		}
 	}
 	if filepath.IsAbs(s) {
-		return s
+		return filepath.Clean(s), ""
 	}
-	return ""
+	return "", ""
+}
+
+func resolveACPWSLUNCPath(raw, distro string) (string, string) {
+	if distro == "" {
+		return "", ""
+	}
+	u, ok := wspath.ParseWSLUNC(raw)
+	if !ok || !strings.EqualFold(u.Distro, distro) {
+		return "", ""
+	}
+	return mapACPWSLPosixPath(u.LinuxPath, distro)
+}
+
+func mapACPWSLPosixPath(posixPath, wslDistro string) (string, string) {
+	distro := strings.TrimSpace(wslDistro)
+	if distro == "" || strings.ContainsAny(distro, `/\:`+"\x00\r\n") || distro == "." || distro == ".." {
+		return "", ""
+	}
+	trimmed := strings.TrimSpace(posixPath)
+	if !strings.HasPrefix(trimmed, "/") || strings.ContainsAny(trimmed, "\x00\r\n") {
+		return "", ""
+	}
+	for _, seg := range strings.Split(strings.ReplaceAll(trimmed, `\`, "/"), "/") {
+		if seg == ".." {
+			return "", ""
+		}
+	}
+	cleaned := path.Clean(trimmed)
+	if cleaned == "" || cleaned == "/" {
+		return "", ""
+	}
+	if runtime.GOOS == "windows" {
+		if hostMount, ok := wslMountPathToWindows(cleaned); ok {
+			return filepath.Clean(hostMount), ""
+		}
+	}
+	wslRoot := filepath.Clean(acpWSLDistroRootFunc(distro))
+	rel := strings.TrimPrefix(cleaned, "/")
+	target := filepath.Clean(filepath.Join(wslRoot, filepath.FromSlash(rel)))
+	if !pathguard.IsStrictlyWithinRoot(wslRoot, target) {
+		return "", ""
+	}
+	return target, wslRoot
 }

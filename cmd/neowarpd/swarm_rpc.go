@@ -267,9 +267,48 @@ func (d *Daemon) handleChatSwarmGet(ctx context.Context, raw json.RawMessage) (a
 	return swarm.Snapshot{HasSwarm: false}, nil
 }
 
-func (d *Daemon) startOrAttachSwarmWatcher(sessionID string, opts swarm.ResolveOptions, conn *ipc.Conn) *swarm.Watcher {
-	var oldEntry *swarmWatchEntry
+func (d *Daemon) chatSubscribersForSessionLocked(sessionID string) []*ipc.Conn {
+	var out []*ipc.Conn
+	for conn, subs := range d.connChatSubs {
+		if conn == nil {
+			continue
+		}
+		if _, ok := subs[chatSubscriberTopic(sessionID, conn)]; ok {
+			out = append(out, conn)
+		}
+	}
+	return out
+}
+
+func (d *Daemon) hasInterestedSwarmConns(sessionID string) bool {
+	d.chatSubMu.Lock()
 	d.swarmMu.Lock()
+	interested := len(d.pendingSwarmConns[sessionID]) > 0 ||
+		(d.swarmWatchers[sessionID] != nil && len(d.swarmWatchers[sessionID].conns) > 0) ||
+		len(d.chatSubscribersForSessionLocked(sessionID)) > 0
+	d.swarmMu.Unlock()
+	d.chatSubMu.Unlock()
+	return interested
+}
+
+func (d *Daemon) startOrAttachSwarmWatcher(
+	sessionID string,
+	opts swarm.ResolveOptions,
+	conn *ipc.Conn,
+	includeChatSubs bool,
+) *swarm.Watcher {
+	var oldEntry *swarmWatchEntry
+	if includeChatSubs {
+		d.chatSubMu.Lock()
+	}
+	d.swarmMu.Lock()
+	if d.draining.Load() {
+		d.swarmMu.Unlock()
+		if includeChatSubs {
+			d.chatSubMu.Unlock()
+		}
+		return nil
+	}
 	if d.swarmWatchers == nil {
 		d.swarmWatchers = make(map[string]*swarmWatchEntry)
 	}
@@ -277,6 +316,24 @@ func (d *Daemon) startOrAttachSwarmWatcher(sessionID string, opts swarm.ResolveO
 		d.connSwarmWatches = make(map[*ipc.Conn]map[string]struct{})
 	}
 	entry := d.swarmWatchers[sessionID]
+	pending := d.pendingSwarmConns[sessionID]
+	var chatSubs []*ipc.Conn
+	if includeChatSubs && conn == nil && (entry == nil || len(entry.conns) == 0) && len(pending) == 0 {
+		chatSubs = d.chatSubscribersForSessionLocked(sessionID)
+	}
+	hasExistingConns := entry != nil && len(entry.conns) > 0
+	if conn == nil && !hasExistingConns && len(pending) == 0 && len(chatSubs) == 0 {
+		if entry != nil {
+			oldEntry = entry
+			delete(d.swarmWatchers, sessionID)
+		}
+		d.swarmMu.Unlock()
+		if includeChatSubs {
+			d.chatSubMu.Unlock()
+		}
+		oldEntry.stop()
+		return nil
+	}
 	if entry != nil && entry.providerSessionID != opts.ProviderSessionID {
 		oldEntry = entry
 		entry = nil
@@ -298,16 +355,22 @@ func (d *Daemon) startOrAttachSwarmWatcher(sessionID string, opts swarm.ResolveO
 		if oldEntry != nil {
 			for c := range oldEntry.conns {
 				entry.conns[c] = struct{}{}
+				d.recordConnWatchLocked(c, sessionID)
 			}
-		}
-		if pending := d.pendingSwarmConns[sessionID]; len(pending) > 0 {
-			for c := range pending {
-				entry.conns[c] = struct{}{}
-			}
-			delete(d.pendingSwarmConns, sessionID)
 		}
 		d.swarmWatchers[sessionID] = entry
 		w.Start(wctx)
+	}
+	if len(pending) > 0 {
+		for c := range pending {
+			entry.conns[c] = struct{}{}
+			d.recordConnWatchLocked(c, sessionID)
+		}
+		delete(d.pendingSwarmConns, sessionID)
+	}
+	for _, c := range chatSubs {
+		entry.conns[c] = struct{}{}
+		d.recordConnWatchLocked(c, sessionID)
 	}
 	if conn != nil {
 		entry.conns[conn] = struct{}{}
@@ -315,6 +378,9 @@ func (d *Daemon) startOrAttachSwarmWatcher(sessionID string, opts swarm.ResolveO
 	}
 	watcher := entry.watcher
 	d.swarmMu.Unlock()
+	if includeChatSubs {
+		d.chatSubMu.Unlock()
+	}
 
 	oldEntry.stop()
 	return watcher
@@ -359,10 +425,11 @@ func (d *Daemon) handleChatSwarmWatch(ctx context.Context, raw json.RawMessage) 
 		return swarm.Snapshot{HasSwarm: false}, nil
 	}
 
-	watcher := d.startOrAttachSwarmWatcher(sessionID, opts, conn)
-	watcher.Nudge()
-	if cur := watcher.Latest(); cur.HasSwarm {
-		return cur, nil
+	if watcher := d.startOrAttachSwarmWatcher(sessionID, opts, conn, false); watcher != nil {
+		watcher.Nudge()
+		if cur := watcher.Latest(); cur.HasSwarm {
+			return cur, nil
+		}
 	}
 	if _, snap, ok := d.readSwarmSnapshot(ctx, opts); ok {
 		return snap, nil
@@ -476,37 +543,48 @@ func (d *Daemon) onSwarmToolObserved(sessionID string) {
 		entry.watcher.Nudge()
 		return
 	}
+	if !d.hasInterestedSwarmConns(sessionID) {
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	opts, isAgy, hasPID, err := d.resolveSwarmOptionsForSession(ctx, sessionID)
 	if err != nil || !isAgy || !hasPID {
 		return
 	}
-	watcher := d.startOrAttachSwarmWatcher(sessionID, opts, nil)
-	watcher.Nudge()
+	if watcher := d.startOrAttachSwarmWatcher(sessionID, opts, nil, true); watcher != nil {
+		watcher.Nudge()
+	}
 }
 
 func (d *Daemon) onProviderSessionBound(sessionID string) {
 	if d == nil || d.draining.Load() {
 		return
 	}
+	d.chatSubMu.Lock()
+	d.swarmMu.Lock()
+	hasPending := len(d.pendingSwarmConns[sessionID]) > 0
+	existing := d.swarmWatchers[sessionID]
+	hasChatSubs := len(d.chatSubscribersForSessionLocked(sessionID)) > 0
+	d.swarmMu.Unlock()
+	d.chatSubMu.Unlock()
+	if !hasPending && existing == nil && !hasChatSubs {
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	opts, isAgy, hasPID, err := d.resolveSwarmOptionsForSession(ctx, sessionID)
 	if err != nil || !isAgy || !hasPID {
 		return
 	}
-	d.swarmMu.Lock()
-	hasPending := len(d.pendingSwarmConns[sessionID]) > 0
-	existing := d.swarmWatchers[sessionID]
-	d.swarmMu.Unlock()
 	if !hasPending && existing == nil {
 		if _, _, ok, rerr := swarm.ResolveSwarmDir(ctx, opts); rerr != nil || !ok {
 			return
 		}
 	}
-	watcher := d.startOrAttachSwarmWatcher(sessionID, opts, nil)
-	watcher.Nudge()
+	if watcher := d.startOrAttachSwarmWatcher(sessionID, opts, nil, true); watcher != nil {
+		watcher.Nudge()
+	}
 }
 
 func (d *Daemon) stopSwarmWatcher(sessionID string) {

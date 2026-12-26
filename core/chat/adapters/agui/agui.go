@@ -612,6 +612,9 @@ func (st *sseRunState) applyEvent(ev map[string]any) error {
 				name = tc.Name
 			}
 			effProd := firstNonEmpty(prodID, st.toolProducer[tcID])
+			if effProd != "" {
+				st.toolProducer[tcID] = effProd
+			}
 			st.emit(adapters.SessionEvent{
 				Kind:            adapters.EventToolEnd,
 				SessionID:       st.threadID,
@@ -707,7 +710,7 @@ func (s *Session) consumeSSE(
 	for _, id := range st.toolOrder {
 		st.flushToolArgs(id)
 	}
-	s.recordAssistantTurn(st.assistantID, st.textBuilder.String(), st.toolOrder, st.toolByID)
+	s.recordAssistantTurn(st.assistantID, st.textBuilder.String(), st.toolOrder, st.toolByID, st.toolProducer)
 	for _, msg := range st.serverToolResults {
 		s.appendMessage(msg)
 	}
@@ -736,15 +739,17 @@ func (s *Session) consumeSSE(
 	return pending, nil
 }
 
-func (s *Session) recordAssistantTurn(assistantID, text string, toolOrder []string, toolByID map[string]*ToolCall) {
-	if text == "" && len(toolOrder) == 0 {
-		return
-	}
-	if assistantID == "" {
-		assistantID = "asst-" + randomID()
-	}
+func (s *Session) recordAssistantTurn(
+	assistantID, text string,
+	toolOrder []string,
+	toolByID map[string]*ToolCall,
+	toolProducer map[string]string,
+) {
 	var calls []wireToolCall
 	for _, id := range toolOrder {
+		if strings.TrimSpace(toolProducer[id]) != "" {
+			continue
+		}
 		tc := toolByID[id]
 		if tc == nil {
 			continue
@@ -757,6 +762,12 @@ func (s *Session) recordAssistantTurn(assistantID, text string, toolOrder []stri
 				Arguments: tc.Arguments,
 			},
 		})
+	}
+	if text == "" && len(calls) == 0 {
+		return
+	}
+	if assistantID == "" {
+		assistantID = "asst-" + randomID()
 	}
 	s.appendMessage(Message{
 		ID:        assistantID,

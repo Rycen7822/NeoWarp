@@ -363,7 +363,7 @@ func OpenWithStream(
 		mode:      mode,
 		toolCalls: make(map[string]*acpToolCache),
 	}
-	s.subTail = newACPSubagentTailer(s.SessionID, s.emit)
+	s.subTail = newACPSubagentTailer(cfg.WSLDistro, s.SessionID, s.emit)
 	s.peer = jsonlrpc.NewPeerPaused(r, w, jsonlrpc.StreamCloser(r, w), jsonlrpc.Config{
 		OnNotification: s.handleNotification,
 		OnRequest:      s.handleClientRequest,
