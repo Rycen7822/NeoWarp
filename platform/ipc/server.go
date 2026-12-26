@@ -826,6 +826,18 @@ func (s *Server) BroadcastNotification(method string, params any) error {
 	return nil
 }
 
+func (s *Server) NotifyConn(sc *Conn, method string, params any) error {
+	if sc == nil || sc.isClosed() {
+		return ErrClientClosed
+	}
+	frame, err := s.encodeNotification(method, params)
+	if err != nil {
+		return err
+	}
+	s.enqueueNotification(sc, frame)
+	return nil
+}
+
 func (s *Server) CloseConnections() {
 	for _, c := range s.snapshotConns() {
 		c.close()
