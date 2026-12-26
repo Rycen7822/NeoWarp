@@ -400,11 +400,12 @@ type PaneHandoffState struct {
 
 // TabHandoffState captures one terminal tab's full SplitTree JSON and per-pane metadata.
 type TabHandoffState struct {
-	ID           string                      `json:"id,omitempty"`
-	Title        string                      `json:"title,omitempty"`
-	ActivePaneID string                      `json:"active_pane_id,omitempty"`
-	SplitTree    json.RawMessage             `json:"split_tree,omitempty"`
-	Panes        map[string]PaneHandoffState `json:"panes,omitempty"`
+	ID            string                      `json:"id,omitempty"`
+	Title         string                      `json:"title,omitempty"`
+	ExplicitTitle bool                        `json:"explicit_title,omitempty"`
+	ActivePaneID  string                      `json:"active_pane_id,omitempty"`
+	SplitTree     json.RawMessage             `json:"split_tree,omitempty"`
+	Panes         map[string]PaneHandoffState `json:"panes,omitempty"`
 }
 
 // WorkspaceHandoffState captures the full terminal workspace layout and Warp input states for hot swap.
@@ -433,10 +434,11 @@ func (w *Workspace) ExportHandoffState() WorkspaceHandoffState {
 			out.ActiveTabIndex = i
 		}
 		ts := TabHandoffState{
-			ID:           tab.ID,
-			Title:        tab.Title,
-			ActivePaneID: tab.ActivePaneID,
-			Panes:        make(map[string]PaneHandoffState),
+			ID:            tab.ID,
+			Title:         tab.Title,
+			ExplicitTitle: w.mgr.IsTabTitleExplicit(tab.ID),
+			ActivePaneID:  tab.ActivePaneID,
+			Panes:         make(map[string]PaneHandoffState),
 		}
 		if tree, err := session.NewSplitTreeFromRoot(tab.Root, tab.ActivePaneID); err == nil && !tree.IsEmpty() {
 			if raw, err := tree.MarshalJSON(); err == nil {
@@ -517,7 +519,7 @@ func (w *Workspace) RestoreHandoffState(state WorkspaceHandoffState) error {
 				break
 			}
 			spec := launchSpecFromPaneHandoff(fallback)
-			created, err := w.mgr.OpenBackgroundTab(spec, tabSnap.Title)
+			created, err := w.mgr.OpenBackgroundTabWithExplicit(spec, tabSnap.Title, tabSnap.ExplicitTitle)
 			if err != nil {
 				return err
 			}
@@ -532,7 +534,11 @@ func (w *Workspace) RestoreHandoffState(state WorkspaceHandoffState) error {
 
 		firstOrig := leftmostLeafNode(root)
 		firstState := tabSnap.Panes[firstOrig.ID]
-		created, err := w.mgr.OpenBackgroundTab(launchSpecFromPaneHandoff(firstState), tabSnap.Title)
+		created, err := w.mgr.OpenBackgroundTabWithExplicit(
+			launchSpecFromPaneHandoff(firstState),
+			tabSnap.Title,
+			tabSnap.ExplicitTitle,
+		)
 		if err != nil {
 			return err
 		}
@@ -825,7 +831,11 @@ func (w *Workspace) SetInputMode(mode config.InputMode) {
 		}
 		shellName := strings.TrimSpace(w.mgr.PaneLiveEnv(paneID)["NEOWARP_SHELL"])
 		supportsLiveToggle := shellName == "pwsh" || shellName == "zsh" ||
-			(shellName == "" && spec.Shell == terminal.ShellPwsh)
+			shellName == "bash" || shellName == "fish" ||
+			(shellName == "" && (spec.Shell == terminal.ShellPwsh ||
+				spec.Shell == terminal.ShellZsh ||
+				spec.Shell == terminal.ShellBash ||
+				spec.Shell == terminal.ShellFish))
 		if !supportsLiveToggle {
 			return
 		}

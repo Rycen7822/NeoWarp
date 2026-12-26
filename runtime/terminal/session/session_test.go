@@ -1298,3 +1298,224 @@ func TestTabManagerFinishedCountAndCloseTabActivationErrorNotifies(t *testing.T)
 		t.Fatalf("closed tab %q still indexed after CloseTab", tabA.ID)
 	}
 }
+
+func TestSplitPaneInheritsSSHCommandWSLGITBashCMDAndTargetCWD(t *testing.T) {
+	ctx := context.Background()
+	ff := newFakeFactory()
+	mgr := NewTabManager(ff.make)
+	defer func() { _ = mgr.CloseAll() }()
+
+	sshTab, err := mgr.OpenTab(ctx, terminal.SessionLaunchSpec{
+		Host: terminal.HostLocal,
+		SSH: &terminal.SSHSpec{
+			Host:      "prod.example.com",
+			User:      "ops",
+			Port:      2222,
+			RemoteDir: "/srv/app",
+			ExtraArgs: []string{"-A", "-o", "ServerAliveInterval=30"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("OpenTab ssh: %v", err)
+	}
+	sshSplit, err := mgr.SplitPane(ctx, sshTab.ActivePaneID, terminal.SplitHorizontal, terminal.SessionLaunchSpec{})
+	if err != nil {
+		t.Fatalf("SplitPane ssh: %v", err)
+	}
+	sshChild, ok := mgr.PaneLaunchSpec(sshSplit.ActivePaneID)
+	if !ok || sshChild.SSH == nil || sshChild.SSH.Host != "prod.example.com" ||
+		sshChild.SSH.User != "ops" || sshChild.SSH.Port != 2222 || sshChild.SSH.RemoteDir != "/srv/app" ||
+		len(sshChild.SSH.ExtraArgs) != 3 || sshChild.SSH.ExtraArgs[0] != "-A" {
+		t.Fatalf("SSH split did not inherit SSHSpec: ok=%v spec=%+v", ok, sshChild)
+	}
+	sshChild.SSH.ExtraArgs[0] = "-MUTATED"
+	sshParent, _ := mgr.PaneLaunchSpec(sshTab.ActivePaneID)
+	if sshParent.SSH.ExtraArgs[0] != "-A" {
+		t.Fatalf("SSH split aliased parent ExtraArgs: %+v", sshParent.SSH.ExtraArgs)
+	}
+	explicitLocal, err := mgr.SplitPane(ctx, sshTab.ActivePaneID, terminal.SplitVertical, terminal.SessionLaunchSpec{
+		Host:  terminal.HostLocal,
+		Shell: terminal.ShellPwsh,
+	})
+	if err != nil {
+		t.Fatalf("SplitPane ssh with explicit local override: %v", err)
+	}
+	localChild, _ := mgr.PaneLaunchSpec(explicitLocal.ActivePaneID)
+	if localChild.SSH != nil || localChild.Shell != terminal.ShellPwsh {
+		t.Fatalf("explicit local split wrongly inherited SSH: %+v", localChild)
+	}
+
+	wslTab, err := mgr.OpenTab(ctx, terminal.SessionLaunchSpec{
+		Host:      terminal.HostWSL,
+		WSLDistro: "Ubuntu-24.04",
+		Shell:     terminal.ShellBash,
+		CWD:       "/home/dev",
+	})
+	if err != nil {
+		t.Fatalf("OpenTab wsl: %v", err)
+	}
+	wslPane1 := wslTab.ActivePaneID
+	mgr.HandleOSC7(wslPane1, terminal.OSC7Event{Path: "/home/dev/project-a"})
+	wslSplit, err := mgr.SplitPane(ctx, wslPane1, terminal.SplitHorizontal, terminal.SessionLaunchSpec{})
+	if err != nil {
+		t.Fatalf("SplitPane wsl: %v", err)
+	}
+	wslPane2 := wslSplit.ActivePaneID
+	wslSpec2, _ := mgr.PaneLaunchSpec(wslPane2)
+	if wslSpec2.Host != terminal.HostWSL || wslSpec2.WSLDistro != "Ubuntu-24.04" ||
+		wslSpec2.Shell != terminal.ShellBash || wslSpec2.CWD != "/home/dev/project-a" {
+		t.Fatalf("WSL split mismatch: %+v", wslSpec2)
+	}
+	mgr.HandleOSC7(wslPane2, terminal.OSC7Event{Path: "/home/dev/project-b"})
+	inactiveSplit, err := mgr.SplitPane(ctx, wslPane1, terminal.SplitVertical, terminal.SessionLaunchSpec{})
+	if err != nil {
+		t.Fatalf("SplitPane inactive wslPane1: %v", err)
+	}
+	inactiveChild, _ := mgr.PaneLaunchSpec(inactiveSplit.ActivePaneID)
+	if inactiveChild.Host != terminal.HostWSL || inactiveChild.WSLDistro != "Ubuntu-24.04" ||
+		inactiveChild.CWD != "/home/dev/project-a" {
+		t.Fatalf("inactive pane split did not inherit target pane CWD: %+v", inactiveChild)
+	}
+	overrideSplit, err := mgr.SplitPane(ctx, wslPane1, terminal.SplitHorizontal, terminal.SessionLaunchSpec{
+		CWD: "/tmp/custom",
+	})
+	if err != nil {
+		t.Fatalf("SplitPane override CWD: %v", err)
+	}
+	overrideChild, _ := mgr.PaneLaunchSpec(overrideSplit.ActivePaneID)
+	if overrideChild.Host != terminal.HostWSL || overrideChild.WSLDistro != "Ubuntu-24.04" ||
+		overrideChild.Shell != terminal.ShellBash || overrideChild.CWD != "/tmp/custom" {
+		t.Fatalf("override-CWD split mismatch: %+v", overrideChild)
+	}
+
+	gitBashTab, err := mgr.OpenTab(ctx, terminal.SessionLaunchSpec{
+		Host:    terminal.HostLocal,
+		Shell:   terminal.ShellBash,
+		Command: []string{`C:\Git\bin\bash.exe`, "--login", "-i"},
+		CWD:     `D:\repo`,
+	})
+	if err != nil {
+		t.Fatalf("OpenTab git bash: %v", err)
+	}
+	gbSplit, err := mgr.SplitPane(ctx, gitBashTab.ActivePaneID, terminal.SplitHorizontal, terminal.SessionLaunchSpec{})
+	if err != nil {
+		t.Fatalf("SplitPane git bash: %v", err)
+	}
+	gbChild, _ := mgr.PaneLaunchSpec(gbSplit.ActivePaneID)
+	if gbChild.Shell != terminal.ShellBash || len(gbChild.Command) != 3 ||
+		gbChild.Command[0] != `C:\Git\bin\bash.exe` || gbChild.CWD != `D:\repo` {
+		t.Fatalf("Git Bash split mismatch: %+v", gbChild)
+	}
+	gbChild.Command[0] = "MUTATED"
+	gbParent, _ := mgr.PaneLaunchSpec(gitBashTab.ActivePaneID)
+	if gbParent.Command[0] != `C:\Git\bin\bash.exe` {
+		t.Fatalf("Git Bash split aliased parent Command: %+v", gbParent.Command)
+	}
+
+	cmdTab, err := mgr.OpenTab(ctx, terminal.SessionLaunchSpec{
+		Host:    terminal.HostLocal,
+		Shell:   terminal.ShellCmd,
+		Command: []string{`C:\Windows\System32\cmd.exe`},
+		CWD:     `D:\cmd`,
+	})
+	if err != nil {
+		t.Fatalf("OpenTab cmd: %v", err)
+	}
+	cmdSplit, err := mgr.SplitPane(ctx, cmdTab.ActivePaneID, terminal.SplitVertical, terminal.SessionLaunchSpec{})
+	if err != nil {
+		t.Fatalf("SplitPane cmd: %v", err)
+	}
+	cmdChild, _ := mgr.PaneLaunchSpec(cmdSplit.ActivePaneID)
+	if cmdChild.Shell != terminal.ShellCmd || len(cmdChild.Command) != 1 ||
+		cmdChild.Command[0] != `C:\Windows\System32\cmd.exe` || cmdChild.CWD != `D:\cmd` {
+		t.Fatalf("CMD split mismatch: %+v", cmdChild)
+	}
+}
+
+func TestRestoredAndUndoCloseTabsKeepDynamicTitlesUnlessExplicit(t *testing.T) {
+	ctx := context.Background()
+	ff := newFakeFactory()
+	mgr := NewTabManager(ff.make)
+	defer func() { _ = mgr.CloseAll() }()
+
+	restored, err := mgr.RestoreTabs([]config.TabLayout{{
+		Title: "old-dir",
+		Host:  string(terminal.HostLocal),
+		Shell: string(terminal.ShellBash),
+		CWD:   "/work/old-dir",
+	}})
+	if err != nil || len(restored) != 1 {
+		t.Fatalf("RestoreTabs: (%+v, %v)", restored, err)
+	}
+	if restored[0].Title != "old-dir" || mgr.IsTabTitleExplicit(restored[0].ID) {
+		t.Fatalf("restored tab should keep display title with explicit=false: title=%q explicit=%v",
+			restored[0].Title, mgr.IsTabTitleExplicit(restored[0].ID))
+	}
+	if err := mgr.SelectTab(restored[0].ID); err != nil {
+		t.Fatalf("SelectTab restored: %v", err)
+	}
+	mgr.HandleOSC7(restored[0].ActivePaneID, terminal.OSC7Event{Path: "/work/new-dir"})
+	got, _ := mgr.Tab(restored[0].ID)
+	if got.Title != "new-dir" {
+		t.Fatalf("restored tab title did not update on OSC 7: got %q, want new-dir", got.Title)
+	}
+	mgr.HandleTitle(restored[0].ActivePaneID, "nvim main.go")
+	got, _ = mgr.Tab(restored[0].ID)
+	if got.Title != "nvim main.go" {
+		t.Fatalf("restored tab title did not update on OSC 0/2: got %q, want nvim main.go", got.Title)
+	}
+
+	autoTab, err := mgr.OpenTab(ctx, terminal.SessionLaunchSpec{Host: terminal.HostLocal, CWD: "/work/alpha"})
+	if err != nil {
+		t.Fatalf("OpenTab auto: %v", err)
+	}
+	if mgr.IsTabTitleExplicit(autoTab.ID) {
+		t.Fatal("OpenTab auto title must not be explicit")
+	}
+	if err := mgr.CloseTab(autoTab.ID); err != nil {
+		t.Fatalf("CloseTab auto: %v", err)
+	}
+	reopenedAuto, err := mgr.UndoCloseTab(ctx)
+	if err != nil {
+		t.Fatalf("UndoCloseTab auto: %v", err)
+	}
+	if reopenedAuto.Title != "alpha" || mgr.IsTabTitleExplicit(reopenedAuto.ID) {
+		t.Fatalf("UndoCloseTab auto froze explicit title: title=%q explicit=%v",
+			reopenedAuto.Title, mgr.IsTabTitleExplicit(reopenedAuto.ID))
+	}
+	mgr.HandleOSC7(reopenedAuto.ActivePaneID, terminal.OSC7Event{Path: "/work/beta"})
+	got, _ = mgr.Tab(reopenedAuto.ID)
+	if got.Title != "beta" {
+		t.Fatalf("UndoCloseTab auto did not update on OSC 7: got %q, want beta", got.Title)
+	}
+	mgr.HandleTitle(reopenedAuto.ActivePaneID, "htop")
+	got, _ = mgr.Tab(reopenedAuto.ID)
+	if got.Title != "htop" {
+		t.Fatalf("UndoCloseTab auto did not update on OSC 0/2: got %q, want htop", got.Title)
+	}
+
+	pinnedTab, err := mgr.OpenTabWithTitle(ctx, terminal.SessionLaunchSpec{Host: terminal.HostLocal, CWD: "/work/a"}, "Pinned")
+	if err != nil {
+		t.Fatalf("OpenTabWithTitle pinned: %v", err)
+	}
+	if !mgr.IsTabTitleExplicit(pinnedTab.ID) {
+		t.Fatal("OpenTabWithTitle must mark title explicit")
+	}
+	if err := mgr.CloseTab(pinnedTab.ID); err != nil {
+		t.Fatalf("CloseTab pinned: %v", err)
+	}
+	reopenedPinned, err := mgr.UndoCloseTab(ctx)
+	if err != nil {
+		t.Fatalf("UndoCloseTab pinned: %v", err)
+	}
+	if reopenedPinned.Title != "Pinned" || !mgr.IsTabTitleExplicit(reopenedPinned.ID) {
+		t.Fatalf("UndoCloseTab pinned lost explicit flag: title=%q explicit=%v",
+			reopenedPinned.Title, mgr.IsTabTitleExplicit(reopenedPinned.ID))
+	}
+	mgr.HandleOSC7(reopenedPinned.ActivePaneID, terminal.OSC7Event{Path: "/work/other"})
+	mgr.HandleTitle(reopenedPinned.ActivePaneID, "ignored")
+	got, _ = mgr.Tab(reopenedPinned.ID)
+	if got.Title != "Pinned" {
+		t.Fatalf("explicitly titled tab changed after UndoCloseTab: got %q, want Pinned", got.Title)
+	}
+}

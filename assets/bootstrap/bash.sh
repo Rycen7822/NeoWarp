@@ -17,6 +17,9 @@ __neowarp_block_count=0
 __neowarp_last_exit=0
 __neowarp_env_last_payload=""
 __neowarp_env_last_b64=""
+__neowarp_prompt_saved=0
+__neowarp_orig_ps1=""
+__neowarp_warp_ps1='\[\033[?25l\033]133;A\007\033]133;B\007\]'
 
 __neowarp_urlencode_path() {
     local LC_ALL=C
@@ -124,12 +127,33 @@ __neowarp_emit_env() {
     fi
 }
 
+__neowarp_save_shell_ps1() {
+    if [[ "${__neowarp_prompt_saved:-0}" == "1" ]]; then
+        return 0
+    fi
+    if [[ "${PS1:-}" != "$__neowarp_warp_ps1" ]]; then
+        __neowarp_orig_ps1="${PS1:-}"
+        __neowarp_prompt_saved=1
+    fi
+}
+
 __neowarp_wrap_ps1() {
     if [[ "${NEOWARP_INPUT_MODE:-}" == "warp" ]]; then
-        PS1='\[\033[?25l\033]133;A\007\033]133;B\007\]'
+        if [[ "${PS1:-}" != "$__neowarp_warp_ps1" ]]; then
+            __neowarp_orig_ps1="${PS1:-}"
+            __neowarp_prompt_saved=1
+        fi
+        PS1="$__neowarp_warp_ps1"
         return 0
     fi
     local current="${PS1:-}"
+    if [[ "$current" == "$__neowarp_warp_ps1" ]]; then
+        if [[ "${__neowarp_prompt_saved:-0}" == "1" ]]; then
+            current="$__neowarp_orig_ps1"
+        else
+            current='\u@\h:\w\$ '
+        fi
+    fi
     if [[ "$current" != *']133;A'* ]]; then
         current='\[\033]133;A\007\]'"$current"
     fi
@@ -137,6 +161,52 @@ __neowarp_wrap_ps1() {
         current="$current"'\[\033]133;B\007\]'
     fi
     PS1="$current"
+}
+
+__neowarp_drop_mode_history() {
+    local last
+    last="$(HISTTIMEFORMAT='' history 1 2>/dev/null || true)"
+    case "$last" in
+        *NW_MODE:warp|*NW_MODE:shell)
+            local num="${last#"${last%%[! ]*}"}"
+            num="${num%% *}"
+            if [[ "$num" =~ ^[0-9]+$ ]]; then
+                history -d "$num" 2>/dev/null || true
+            fi
+            ;;
+    esac
+}
+
+__neowarp_enter_warp_mode() {
+    __neowarp_save_shell_ps1
+    export NEOWARP_INPUT_MODE="warp"
+    __neowarp_wrap_ps1
+}
+
+__neowarp_enter_shell_mode() {
+    export NEOWARP_INPUT_MODE="shell"
+    if [[ "${__neowarp_prompt_saved:-0}" == "1" ]]; then
+        PS1="$__neowarp_orig_ps1"
+    elif [[ "${PS1:-}" == "$__neowarp_warp_ps1" ]]; then
+        PS1='\u@\h:\w\$ '
+    fi
+    __neowarp_wrap_ps1
+}
+
+NW_MODE:warp() {
+    local rc=$?
+    __neowarp_drop_mode_history
+    __neowarp_enter_warp_mode
+    printf '\033[1A\033[2K\r\033[?25l'
+    return "$rc"
+}
+
+NW_MODE:shell() {
+    local rc=$?
+    __neowarp_drop_mode_history
+    __neowarp_enter_shell_mode
+    printf '\033[1A\033[2K\r\033[?25h'
+    return "$rc"
 }
 
 __neowarp_precmd_start() {
@@ -164,6 +234,10 @@ __neowarp_debug_trap() {
     fi
     case "${BASH_COMMAND:-}" in
         __neowarp_precmd_start*|__neowarp_precmd_end*)
+            return "$rc"
+            ;;
+        NW_MODE:warp|NW_MODE:shell|NW_MODE:warp[[:space:]]*|NW_MODE:shell[[:space:]]*)
+            __neowarp_cmd_ready=0
             return "$rc"
             ;;
     esac
@@ -307,6 +381,6 @@ __neowarp_install_debug_trap() {
 __neowarp_install_prompt_command
 __neowarp_install_debug_trap
 if [[ "${NEOWARP_INPUT_MODE:-}" == "warp" ]]; then
-    __neowarp_wrap_ps1
+    __neowarp_enter_warp_mode
     printf '\033[?25l'
 fi

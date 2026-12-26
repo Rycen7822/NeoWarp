@@ -8,11 +8,16 @@ import (
 
 const DefaultMaxUndo = 20
 
+type undoEntry struct {
+	rec           terminal.ClosedTabRecord
+	explicitTitle bool
+}
+
 // UndoCloseStack stores a bounded LIFO history of closed tabs.
 type UndoCloseStack struct {
 	mu      sync.Mutex
 	maxSize int
-	items   []terminal.ClosedTabRecord
+	items   []undoEntry
 }
 
 func NewUndoCloseStack(maxSize int) *UndoCloseStack {
@@ -21,34 +26,46 @@ func NewUndoCloseStack(maxSize int) *UndoCloseStack {
 	}
 	return &UndoCloseStack{
 		maxSize: maxSize,
-		items:   make([]terminal.ClosedTabRecord, 0, maxSize),
+		items:   make([]undoEntry, 0, maxSize),
 	}
 }
 
 // Push adds rec on top, dropping the oldest entry when at capacity.
 func (s *UndoCloseStack) Push(rec terminal.ClosedTabRecord) {
-	cloned := cloneClosedTabRecord(rec)
+	s.pushWithExplicit(rec, false)
+}
+
+func (s *UndoCloseStack) pushWithExplicit(rec terminal.ClosedTabRecord, explicitTitle bool) {
+	entry := undoEntry{
+		rec:           cloneClosedTabRecord(rec),
+		explicitTitle: explicitTitle,
+	}
 	s.mu.Lock()
 	if len(s.items) >= s.maxSize {
 		copy(s.items, s.items[1:])
-		s.items[len(s.items)-1] = cloned
+		s.items[len(s.items)-1] = entry
 	} else {
-		s.items = append(s.items, cloned)
+		s.items = append(s.items, entry)
 	}
 	s.mu.Unlock()
 }
 
 func (s *UndoCloseStack) Pop() (terminal.ClosedTabRecord, bool) {
+	rec, _, ok := s.popWithExplicit()
+	return rec, ok
+}
+
+func (s *UndoCloseStack) popWithExplicit() (terminal.ClosedTabRecord, bool, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if len(s.items) == 0 {
-		return terminal.ClosedTabRecord{}, false
+		return terminal.ClosedTabRecord{}, false, false
 	}
 	idx := len(s.items) - 1
-	rec := s.items[idx]
-	s.items[idx] = terminal.ClosedTabRecord{}
+	entry := s.items[idx]
+	s.items[idx] = undoEntry{}
 	s.items = s.items[:idx]
-	return cloneClosedTabRecord(rec), true
+	return cloneClosedTabRecord(entry.rec), entry.explicitTitle, true
 }
 
 func (s *UndoCloseStack) Peek() (terminal.ClosedTabRecord, bool) {
@@ -57,7 +74,7 @@ func (s *UndoCloseStack) Peek() (terminal.ClosedTabRecord, bool) {
 	if len(s.items) == 0 {
 		return terminal.ClosedTabRecord{}, false
 	}
-	return cloneClosedTabRecord(s.items[len(s.items)-1]), true
+	return cloneClosedTabRecord(s.items[len(s.items)-1].rec), true
 }
 
 func (s *UndoCloseStack) Len() int {
@@ -100,8 +117,8 @@ func (s *UndoCloseStack) Records() []terminal.ClosedTabRecord {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out := make([]terminal.ClosedTabRecord, len(s.items))
-	for i, rec := range s.items {
-		out[i] = cloneClosedTabRecord(rec)
+	for i, entry := range s.items {
+		out[i] = cloneClosedTabRecord(entry.rec)
 	}
 	return out
 }

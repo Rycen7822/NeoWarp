@@ -839,6 +839,13 @@ func (w *Workspace) handlePaneInputEvent(st *paneInputState, ev editor.InputEven
 		w.schedulePostEditSync(st)
 		return false
 	}
+	if ev.Kind == editor.InputCommand {
+		switch ev.Text {
+		case "paste", "pasteAndMatchStyle", "cut", "undo", "redo", "delete":
+			w.schedulePostEditSync(st)
+		}
+		return false
+	}
 	if ev.Kind != editor.InputKeyDown {
 		return false
 	}
@@ -1006,6 +1013,20 @@ func (w *Workspace) handlePaneInputEvent(st *paneInputState, ev editor.InputEven
 				}
 			}
 			return true
+		}
+		if ev.Mods == ui.Ctrl || ev.Mods == ui.Cmd {
+			w.schedulePostEditSync(st)
+		}
+
+	case ui.KeyX, ui.KeyY:
+		if ev.Mods == ui.Ctrl || ev.Mods == ui.Cmd {
+			w.schedulePostEditSync(st)
+		}
+
+	case ui.KeyZ:
+		if ev.Mods == ui.Ctrl || ev.Mods == ui.Cmd ||
+			ev.Mods == (ui.Ctrl|ui.Shift) || ev.Mods == (ui.Cmd|ui.Shift) {
+			w.schedulePostEditSync(st)
 		}
 
 	case ui.KeyBackspace, ui.KeyDelete:

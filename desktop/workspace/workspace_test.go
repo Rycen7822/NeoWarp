@@ -2775,3 +2775,299 @@ func TestWarpSSHSkipsLocalEnvDiscoveryAndSwitchers(t *testing.T) {
 		t.Fatalf("SSH pane emitted unexpected switch command: %q", got)
 	}
 }
+
+func TestWorkspaceSetInputModeNotifiesBashAndFishSafely(t *testing.T) {
+	loadGhostty(t)
+	var connMu sync.Mutex
+	conns := make(map[string]*testPipeConn)
+	ws := New(Config{
+		InputMode: config.InputModeWarp,
+		ConnFactory: func(_ context.Context, spec terminal.SessionLaunchSpec) (io.ReadWriteCloser, error) {
+			c := newTestPipeConn()
+			connMu.Lock()
+			conns[spec.SessionID] = c
+			connMu.Unlock()
+			return c, nil
+		},
+	})
+	defer func() { _ = ws.Close() }()
+
+	bashReady, err := ws.OpenTab(context.Background(), terminal.SessionLaunchSpec{
+		Host:             terminal.HostWSL,
+		WSLDistro:        "Ubuntu",
+		Shell:            terminal.ShellBash,
+		ShellIntegration: true,
+	})
+	if err != nil {
+		t.Fatalf("OpenTab bashReady: %v", err)
+	}
+	fishReady, err := ws.OpenTab(context.Background(), terminal.SessionLaunchSpec{
+		Host:             terminal.HostWSL,
+		WSLDistro:        "Ubuntu",
+		Shell:            terminal.ShellFish,
+		ShellIntegration: true,
+	})
+	if err != nil {
+		t.Fatalf("OpenTab fishReady: %v", err)
+	}
+	bashUnboot, err := ws.OpenTab(context.Background(), terminal.SessionLaunchSpec{
+		Host:             terminal.HostLocal,
+		Shell:            terminal.ShellBash,
+		ShellIntegration: true,
+	})
+	if err != nil {
+		t.Fatalf("OpenTab bashUnboot: %v", err)
+	}
+	sshTab, err := ws.OpenTab(context.Background(), terminal.SessionLaunchSpec{
+		Host:             terminal.HostLocal,
+		Shell:            terminal.ShellBash,
+		SSH:              &terminal.SSHSpec{Host: "prod.example.com"},
+		ShellIntegration: true,
+	})
+	if err != nil {
+		t.Fatalf("OpenTab sshTab: %v", err)
+	}
+	cmdTab, err := ws.OpenTab(context.Background(), terminal.SessionLaunchSpec{
+		Host:             terminal.HostLocal,
+		Shell:            terminal.ShellCmd,
+		ShellIntegration: true,
+	})
+	if err != nil {
+		t.Fatalf("OpenTab cmdTab: %v", err)
+	}
+
+	ws.HandleOSC133(bashReady.ActivePaneID, terminal.OSC133Event{Kind: terminal.OSC133PromptStart})
+	ws.HandleEnv(bashReady.ActivePaneID, map[string]string{"NEOWARP_SHELL": "bash"})
+	ws.HandleOSC133(fishReady.ActivePaneID, terminal.OSC133Event{Kind: terminal.OSC133PromptStart})
+	ws.HandleEnv(fishReady.ActivePaneID, map[string]string{"NEOWARP_SHELL": "fish"})
+	ws.HandleOSC133(sshTab.ActivePaneID, terminal.OSC133Event{Kind: terminal.OSC133PromptStart})
+	ws.HandleEnv(sshTab.ActivePaneID, map[string]string{"NEOWARP_SHELL": "bash"})
+	ws.HandleOSC133(cmdTab.ActivePaneID, terminal.OSC133Event{Kind: terminal.OSC133PromptStart})
+
+	connFor := func(paneID string) *testPipeConn {
+		sess := ws.SessionForPane(paneID)
+		connMu.Lock()
+		defer connMu.Unlock()
+		return conns[sess.ID()]
+	}
+	waitSubstr := func(c *testPipeConn, sub string) bool {
+		deadline := time.Now().Add(time.Second)
+		for time.Now().Before(deadline) {
+			if strings.Contains(c.writtenString(), sub) {
+				return true
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		return strings.Contains(c.writtenString(), sub)
+	}
+
+	ws.SetInputMode(config.InputModeShell)
+	if !waitSubstr(connFor(bashReady.ActivePaneID), "NW_MODE:shell\r") {
+		t.Fatalf("bash pane missed NW_MODE:shell: %q", connFor(bashReady.ActivePaneID).writtenString())
+	}
+	if !waitSubstr(connFor(fishReady.ActivePaneID), "NW_MODE:shell\r") {
+		t.Fatalf("fish pane missed NW_MODE:shell: %q", connFor(fishReady.ActivePaneID).writtenString())
+	}
+	for name, pid := range map[string]string{
+		"bashUnboot": bashUnboot.ActivePaneID,
+		"ssh":        sshTab.ActivePaneID,
+		"cmd":        cmdTab.ActivePaneID,
+	} {
+		if got := connFor(pid).writtenString(); strings.Contains(got, "NW_MODE:") {
+			t.Fatalf("%s pane unexpectedly received mode sentinel: %q", name, got)
+		}
+	}
+
+	ws.SetInputMode(config.InputModeWarp)
+	if !waitSubstr(connFor(bashReady.ActivePaneID), "NW_MODE:warp\r") {
+		t.Fatalf("bash pane missed NW_MODE:warp: %q", connFor(bashReady.ActivePaneID).writtenString())
+	}
+	if !waitSubstr(connFor(fishReady.ActivePaneID), "NW_MODE:warp\r") {
+		t.Fatalf("fish pane missed NW_MODE:warp: %q", connFor(fishReady.ActivePaneID).writtenString())
+	}
+
+	rawBash, err := bootstrap.Scripts.ReadFile("bash.sh")
+	if err != nil {
+		t.Fatalf("read bash.sh: %v", err)
+	}
+	bashSrc := string(rawBash)
+	for _, needle := range []string{
+		"__neowarp_orig_ps1",
+		"__neowarp_enter_warp_mode",
+		"__neowarp_enter_shell_mode",
+		"NW_MODE:warp()",
+		"NW_MODE:shell()",
+		`\033[1A\033[2K\r\033[?25h`,
+		`\033[1A\033[2K\r\033[?25l`,
+		`"${PROMPT_COMMAND[@]}"`,
+	} {
+		if !strings.Contains(bashSrc, needle) {
+			t.Fatalf("bash.sh missing %q", needle)
+		}
+	}
+
+	rawFish, err := bootstrap.Scripts.ReadFile("fish.fish")
+	if err != nil {
+		t.Fatalf("read fish.fish: %v", err)
+	}
+	fishSrc := string(rawFish)
+	for _, needle := range []string{
+		"function NW_MODE:warp",
+		"function NW_MODE:shell",
+		"__neowarp_enter_warp_mode",
+		"__neowarp_enter_shell_mode",
+		`\033[1A\033[2K\r\033[?25h`,
+		`\033[1A\033[2K\r\033[?25l`,
+		"__neowarp_original_fish_prompt",
+		"__neowarp_original_fish_right_prompt",
+	} {
+		if !strings.Contains(fishSrc, needle) {
+			t.Fatalf("fish.fish missing %q", needle)
+		}
+	}
+}
+
+func TestWorkspaceHandoffPreservesExplicitVsAutoTitle(t *testing.T) {
+	loadGhostty(t)
+	w1 := New(Config{ConnFactory: pipeConnFactory})
+	defer func() { _ = w1.Close() }()
+
+	autoTab, err := w1.OpenTab(context.Background(), terminal.SessionLaunchSpec{
+		Host:  terminal.HostLocal,
+		Shell: terminal.ShellBash,
+		CWD:   "/work/alpha",
+	})
+	if err != nil {
+		t.Fatalf("OpenTab auto: %v", err)
+	}
+	pinnedTab, err := w1.OpenTabWithTitle(context.Background(), terminal.SessionLaunchSpec{
+		Host:  terminal.HostLocal,
+		Shell: terminal.ShellPwsh,
+		CWD:   "/work/prod",
+	}, "Pinned Prod")
+	if err != nil {
+		t.Fatalf("OpenTabWithTitle pinned: %v", err)
+	}
+	if err := w1.SelectTab(autoTab.ID); err != nil {
+		t.Fatalf("SelectTab auto: %v", err)
+	}
+
+	raw, err := json.Marshal(w1.ExportHandoffState())
+	if err != nil {
+		t.Fatalf("marshal handoff: %v", err)
+	}
+	var decoded WorkspaceHandoffState
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("unmarshal handoff: %v", err)
+	}
+
+	w2 := New(Config{ConnFactory: pipeConnFactory})
+	defer func() { _ = w2.Close() }()
+	if err := w2.RestoreHandoffState(decoded); err != nil {
+		t.Fatalf("RestoreHandoffState: %v", err)
+	}
+
+	tabs := w2.Tabs()
+	if len(tabs) != 2 {
+		t.Fatalf("restored tabs = %d, want 2", len(tabs))
+	}
+	if tabs[0].Title != "alpha" || w2.Manager().IsTabTitleExplicit(tabs[0].ID) {
+		t.Fatalf("restored auto tab froze title: title=%q explicit=%v",
+			tabs[0].Title, w2.Manager().IsTabTitleExplicit(tabs[0].ID))
+	}
+	if tabs[1].Title != "Pinned Prod" || !w2.Manager().IsTabTitleExplicit(tabs[1].ID) {
+		t.Fatalf("restored explicit tab lost explicit flag: title=%q explicit=%v",
+			tabs[1].Title, w2.Manager().IsTabTitleExplicit(tabs[1].ID))
+	}
+
+	w2.HandleOSC7(tabs[0].ActivePaneID, terminal.OSC7Event{Path: "/work/beta"})
+	got0, _ := w2.Manager().Tab(tabs[0].ID)
+	if got0.Title != "beta" {
+		t.Fatalf("restored auto tab did not update on OSC 7: got %q, want beta", got0.Title)
+	}
+	w2.Manager().HandleTitle(tabs[0].ActivePaneID, "nvim README.md")
+	got0, _ = w2.Manager().Tab(tabs[0].ID)
+	if got0.Title != "nvim README.md" {
+		t.Fatalf("restored auto tab did not update on OSC 0/2: got %q, want nvim README.md", got0.Title)
+	}
+
+	if err := w2.SelectTab(tabs[1].ID); err != nil {
+		t.Fatalf("SelectTab pinned: %v", err)
+	}
+	tabs = w2.Tabs()
+	w2.HandleOSC7(tabs[1].ActivePaneID, terminal.OSC7Event{Path: "/work/other"})
+	w2.Manager().HandleTitle(tabs[1].ActivePaneID, "ignored")
+	got1, _ := w2.Manager().Tab(tabs[1].ID)
+	if got1.Title != "Pinned Prod" || pinnedTab.Title != "Pinned Prod" {
+		t.Fatalf("restored explicit tab title mutated: got %q, want Pinned Prod", got1.Title)
+	}
+}
+
+func TestWarpInputPostEditSyncOnCommandsAndShortcuts(t *testing.T) {
+	loadGhostty(t)
+	ws := New(Config{InputMode: config.InputModeWarp, ConnFactory: pipeConnFactory})
+	defer func() { _ = ws.Close() }()
+
+	tab, err := ws.OpenTab(context.Background(), terminal.SessionLaunchSpec{Host: terminal.HostLocal})
+	if err != nil {
+		t.Fatalf("OpenTab: %v", err)
+	}
+	paneID := tab.ActivePaneID
+	tt := ui.NewTester(ws.View, 900, 540)
+	defer tt.Close()
+	tt.Frame()
+
+	st := ws.inputStateFor(paneID)
+
+	for _, cmdName := range []string{"paste", "pasteAndMatchStyle", "cut", "undo", "redo"} {
+		st.ed.Buffer.Reset("echo a")
+		st.linesSig.Set(1)
+		st.ghostFull = "echo alpha"
+		st.ed.SetSuggestion(st.ed.Buffer.Len(), "lpha")
+		if ws.handlePaneInputEvent(st, editor.InputEvent{Kind: editor.InputCommand, Text: cmdName}) {
+			t.Fatalf("InputCommand(%q) must not be swallowed before native editor dispatch", cmdName)
+		}
+		st.ed.Buffer.Reset("line1\nline2\nline3")
+		tt.Frame()
+		if st.linesSig.Peek() != 3 {
+			t.Fatalf("InputCommand(%q) linesSig = %d, want 3", cmdName, st.linesSig.Peek())
+		}
+		if st.ghostFull != "" {
+			t.Fatalf("InputCommand(%q) left stale ghost %q", cmdName, st.ghostFull)
+		}
+	}
+
+	shortcutCases := []struct {
+		name string
+		mods ui.Modifiers
+		key  ui.Key
+	}{
+		{name: "Ctrl+V", mods: ui.Ctrl, key: ui.KeyV},
+		{name: "Cmd+V", mods: ui.Cmd, key: ui.KeyV},
+		{name: "Ctrl+Z", mods: ui.Ctrl, key: ui.KeyZ},
+		{name: "Cmd+Z", mods: ui.Cmd, key: ui.KeyZ},
+		{name: "Ctrl+Shift+Z", mods: ui.Ctrl | ui.Shift, key: ui.KeyZ},
+		{name: "Cmd+Shift+Z", mods: ui.Cmd | ui.Shift, key: ui.KeyZ},
+		{name: "Ctrl+Y", mods: ui.Ctrl, key: ui.KeyY},
+		{name: "Cmd+Y", mods: ui.Cmd, key: ui.KeyY},
+		{name: "Ctrl+X", mods: ui.Ctrl, key: ui.KeyX},
+		{name: "Cmd+X", mods: ui.Cmd, key: ui.KeyX},
+	}
+	for _, tc := range shortcutCases {
+		st.ed.Buffer.Reset("echo a")
+		st.linesSig.Set(1)
+		st.ghostFull = "echo alpha"
+		st.ed.SetSuggestion(st.ed.Buffer.Len(), "lpha")
+		if ws.handlePaneInputEvent(st, editor.InputEvent{Kind: editor.InputKeyDown, Mods: tc.mods, Key: tc.key}) {
+			t.Fatalf("%s must not be swallowed before native editor dispatch", tc.name)
+		}
+		st.ed.Buffer.Reset("first\nsecond")
+		tt.Frame()
+		if st.linesSig.Peek() != 2 {
+			t.Fatalf("%s linesSig = %d, want 2", tc.name, st.linesSig.Peek())
+		}
+		if st.ghostFull != "" {
+			t.Fatalf("%s left stale ghost %q", tc.name, st.ghostFull)
+		}
+	}
+}

@@ -127,6 +127,13 @@ function __neowarp_on_pwd --on-variable PWD
 end
 
 function __neowarp_on_preexec --on-event fish_preexec
+    set -l cmd ""
+    if set -q argv[1]
+        set cmd (string trim -- "$argv[1]")
+    end
+    if test "$cmd" = "NW_MODE:warp"; or test "$cmd" = "NW_MODE:shell"
+        return
+    end
     set -g __neowarp_cmd_executed 1
     if test "$NEOWARP_INPUT_MODE" = "warp"
         printf '\033[?25h'
@@ -146,6 +153,28 @@ function __neowarp_set_status --argument-names code
     return $code
 end
 
+function __neowarp_enter_warp_mode
+    set -gx NEOWARP_INPUT_MODE warp
+end
+
+function __neowarp_enter_shell_mode
+    set -gx NEOWARP_INPUT_MODE shell
+end
+
+function NW_MODE:warp
+    set -l last_status $status
+    __neowarp_enter_warp_mode
+    printf '\033[1A\033[2K\r\033[?25l'
+    return $last_status
+end
+
+function NW_MODE:shell
+    set -l last_status $status
+    __neowarp_enter_shell_mode
+    printf '\033[1A\033[2K\r\033[?25h'
+    return $last_status
+end
+
 if functions -q fish_prompt; and not functions -q __neowarp_original_fish_prompt
     functions -c fish_prompt __neowarp_original_fish_prompt
     function fish_prompt
@@ -158,6 +187,18 @@ if functions -q fish_prompt; and not functions -q __neowarp_original_fish_prompt
         __neowarp_set_status $last_status
         __neowarp_original_fish_prompt
         printf '\033]133;B\007'
+    end
+end
+
+if functions -q fish_right_prompt; and not functions -q __neowarp_original_fish_right_prompt
+    functions -c fish_right_prompt __neowarp_original_fish_right_prompt
+    function fish_right_prompt
+        set -l last_status $status
+        if test "$NEOWARP_INPUT_MODE" = "warp"
+            return
+        end
+        __neowarp_set_status $last_status
+        __neowarp_original_fish_right_prompt
     end
 end
 

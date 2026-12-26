@@ -7,6 +7,7 @@ import (
 	"maps"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -274,6 +275,13 @@ func (m *TabManager) IsTabDormant(tabID string) bool {
 	return ok && m.isTabDormantLocked(tab)
 }
 
+func (m *TabManager) IsTabTitleExplicit(tabID string) bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	tab, ok := m.tabIndex[tabID]
+	return ok && tab.explicit
+}
+
 func (m *TabManager) SessionHandle(paneID string) (terminal.SessionHandle, bool) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -366,6 +374,15 @@ func (m *TabManager) OpenTabWithTitle(
 	spec terminal.SessionLaunchSpec,
 	title string,
 ) (terminal.TabState, error) {
+	return m.openTab(ctx, spec, title, strings.TrimSpace(title) != "")
+}
+
+func (m *TabManager) openTab(
+	ctx context.Context,
+	spec terminal.SessionLaunchSpec,
+	title string,
+	explicit bool,
+) (terminal.TabState, error) {
 	norm := m.normalizeSpec(spec)
 	tabID := m.nextID("tab")
 	paneID := m.nextID("pane")
@@ -379,7 +396,7 @@ func (m *TabManager) OpenTabWithTitle(
 		return terminal.TabState{}, err
 	}
 
-	tab := newTabRecord(tabID, paneID, grantedSpec, title, handle)
+	tab := newTabRecord(tabID, paneID, grantedSpec, title, explicit, handle)
 
 	m.visMu.Lock()
 	m.mu.Lock()
@@ -417,10 +434,18 @@ func (m *TabManager) OpenTabWithTitle(
 
 // OpenBackgroundTab adds a dormant tab without budget or SessionFactory until first SelectTab.
 func (m *TabManager) OpenBackgroundTab(spec terminal.SessionLaunchSpec, title string) (terminal.TabState, error) {
+	return m.OpenBackgroundTabWithExplicit(spec, title, strings.TrimSpace(title) != "")
+}
+
+func (m *TabManager) OpenBackgroundTabWithExplicit(
+	spec terminal.SessionLaunchSpec,
+	title string,
+	explicit bool,
+) (terminal.TabState, error) {
 	norm := m.normalizeSpec(spec)
 	tabID := m.nextID("tab")
 	paneID := m.nextID("pane")
-	tab := newTabRecord(tabID, paneID, norm, title, nil)
+	tab := newTabRecord(tabID, paneID, norm, title, explicit, nil)
 	tab.visible = false
 
 	m.mu.Lock()
@@ -450,7 +475,7 @@ func (m *TabManager) RestoreTabs(layouts []config.TabLayout) ([]terminal.TabStat
 		}
 		tabID := m.nextID("tab")
 		paneID := m.nextID("pane")
-		tab := newTabRecord(tabID, paneID, spec, layout.Title, nil)
+		tab := newTabRecord(tabID, paneID, spec, layout.Title, false, nil)
 		tab.visible = false
 		prepared = append(prepared, tab)
 	}
@@ -694,6 +719,7 @@ func (m *TabManager) CloseTab(tabID string) error {
 	var toClose []paneHandlePair
 	var nextActiveID string
 	var closedRecord terminal.ClosedTabRecord
+	var closedExplicit bool
 
 	m.visMu.Lock()
 	m.mu.Lock()
@@ -718,6 +744,7 @@ func (m *TabManager) CloseTab(tabID string) error {
 	}
 
 	closedRecord = buildClosedTabRecordLocked(tab, m.now())
+	closedExplicit = tab.explicit
 	toClose = collectPaneHandlesLocked(tab)
 	tab.visible = false
 	m.setTabProtectedLocked(tab, false)
@@ -742,7 +769,7 @@ func (m *TabManager) CloseTab(tabID string) error {
 	m.visMu.Unlock()
 
 	if recordUndo {
-		m.undo.Push(closedRecord)
+		m.undo.pushWithExplicit(closedRecord, closedExplicit)
 	}
 
 	closeErr := m.closePaneHandles(toClose)
@@ -789,15 +816,15 @@ func (m *TabManager) UndoCloseTab(ctx context.Context) (terminal.TabState, error
 	if !enabled {
 		return terminal.TabState{}, ErrUndoStackEmpty
 	}
-	rec, ok := m.undo.Pop()
+	rec, explicitTitle, ok := m.undo.popWithExplicit()
 	if !ok {
 		return terminal.TabState{}, ErrUndoStackEmpty
 	}
 	spec := rec.Spec.Clone()
 	spec.SessionID = ""
-	tab, err := m.OpenTabWithTitle(ctx, spec, rec.Title)
+	tab, err := m.openTab(ctx, spec, rec.Title, explicitTitle)
 	if err != nil {
-		m.undo.Push(rec)
+		m.undo.pushWithExplicit(rec, explicitTitle)
 		return terminal.TabState{}, err
 	}
 	return tab, nil
@@ -1484,11 +1511,12 @@ func newTabRecord(
 	tabID, paneID string,
 	spec terminal.SessionLaunchSpec,
 	title string,
+	explicit bool,
 	handle terminal.SessionHandle,
 ) *tabRecord {
-	explicit := strings.TrimSpace(title) != ""
-	if !explicit {
+	if strings.TrimSpace(title) == "" {
 		title = defaultTitleForSpec(spec)
+		explicit = false
 	}
 	pane := newPaneRecord(paneID, spec, handle)
 	return &tabRecord{
@@ -1526,16 +1554,34 @@ func inheritLaunchSpec(
 	parent *paneRecord,
 ) terminal.SessionLaunchSpec {
 	out := spec.Clone()
+	explicitTarget := out.Host.Valid() ||
+		out.WSLDistro != "" ||
+		out.SSH != nil ||
+		out.Shell.Valid() ||
+		len(out.Command) > 0
 	if !out.Host.Valid() {
-		out.Host = parent.spec.Host
+		if out.WSLDistro != "" {
+			out.Host = terminal.HostWSL
+		} else {
+			out.Host = parent.spec.Host
+		}
 	}
-	if out.WSLDistro == "" && out.Host == terminal.HostWSL {
+	if out.SSH == nil && !explicitTarget && parent.spec.SSH != nil {
+		sshCopy := *parent.spec.SSH
+		sshCopy.ExtraArgs = slices.Clone(parent.spec.SSH.ExtraArgs)
+		out.SSH = &sshCopy
+	}
+	if out.WSLDistro == "" && out.Host == terminal.HostWSL && out.SSH == nil {
 		out.WSLDistro = parent.spec.WSLDistro
 	}
-	if !out.Shell.Valid() {
+	if !out.Shell.Valid() && out.SSH == nil && len(out.Command) == 0 && out.Host == parent.spec.Host {
 		out.Shell = parent.spec.Shell
 	}
-	if out.CWD == "" {
+	if len(out.Command) == 0 && !explicitTarget && len(parent.spec.Command) > 0 {
+		out.Command = slices.Clone(parent.spec.Command)
+	}
+	if out.CWD == "" && (!explicitTarget ||
+		(out.Host == parent.spec.Host && out.WSLDistro == parent.spec.WSLDistro && out.SSH == nil)) {
 		if parent.cwd != "" {
 			out.CWD = parent.cwd
 		} else {
