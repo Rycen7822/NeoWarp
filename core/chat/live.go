@@ -383,7 +383,7 @@ func (s *Service) isLiveTurnCompacting(sessionID string) bool {
 		return false
 	}
 	turn.mu.Lock()
-	comp := turn.compacting && !turn.finished
+	comp := turn.compacting
 	turn.mu.Unlock()
 	return comp
 }

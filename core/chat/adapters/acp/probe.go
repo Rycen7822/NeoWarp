@@ -197,6 +197,9 @@ func parseACPAvailableCommands(raw []acpAvailableCommand, withheld []string) []a
 				source = strings.ToLower(strings.TrimSpace(c.Meta.CommandCategory))
 			}
 		}
+		if source == "command" && strings.HasPrefix(key, "skill:") && len(key) > len("skill:") {
+			source = "skill"
+		}
 		out = append(out, adapters.SlashCommand{
 			Name:         name,
 			Description:  strings.TrimSpace(c.Description),

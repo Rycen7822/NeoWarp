@@ -823,7 +823,7 @@ func TestACPAuditRegressionsTurnLifecyclePermSlashMarkersFoldAndEOF(t *testing.T
 		t.Fatalf("Send: %v", err)
 	}
 	promptMu.Lock()
-	if len(gotPrompts) != 2 || gotPrompts[0] != "/\u200binjected context" || gotPrompts[1] != "/compact" {
+	if len(gotPrompts) != 2 || gotPrompts[0] != "/compact" || gotPrompts[1] != "/\u200binjected context" {
 		t.Fatalf("unexpected Antigravity prompt escaping: %q", gotPrompts)
 	}
 	promptMu.Unlock()
@@ -2204,7 +2204,7 @@ func TestACPTurnCumulativeUsagePreservesContextAndCompactLifecycle(t *testing.T)
 				_ = json.Unmarshal(params, &p)
 				txt := ""
 				if len(p.Prompt) > 0 {
-					txt = p.Prompt[len(p.Prompt)-1].Text
+					txt = p.Prompt[0].Text
 				}
 				if txt == "/compact" {
 					_ = srv.Notify("session/update", map[string]any{
@@ -2300,7 +2300,10 @@ func TestACPTurnCumulativeUsagePreservesContextAndCompactLifecycle(t *testing.T)
 		t.Fatalf("final resp.Usage must preserve context and parse cachedReadTokens: %+v", final)
 	}
 
-	if err := sess.Send(ctx, adapters.PromptRequest{Text: "/compact keep tests"}); err != nil {
+	if err := sess.Send(ctx, adapters.PromptRequest{
+		Text:  "/compact keep tests",
+		Parts: []adapters.ContentPart{{Type: "text", Text: "context note"}},
+	}); err != nil {
 		t.Fatalf("Send /compact: %v", err)
 	}
 
@@ -2421,12 +2424,50 @@ func TestACPInclusiveCacheZeroResetNonAgyCompactAndVerboseModelWindow(t *testing
 	}
 
 	evs = nil
+	sess.turn = acpTurnTracker{isCompacting: true, preCompactTokens: 90000, lastContextTokens: 18000}
 	sess.handleNotification("session/update", json.RawMessage(`{
 		"sessionId": "oc-1",
 		"update": {"sessionUpdate":"compaction_update","compactionId":"c-ok","status":"complete"}
 	}`))
-	if len(evs) != 1 || evs[0].Kind != adapters.EventCompaction || evs[0].IsError || evs[0].Detail != "Context compacted" {
-		t.Fatalf("status=complete compaction_update must emit EventCompaction: %+v", evs)
+	if len(evs) != 1 || evs[0].Kind != adapters.EventCompaction || evs[0].IsError ||
+		evs[0].Detail != "Context compacted (90.0k → 18.0k tokens)" ||
+		evs[0].Usage == nil || evs[0].Usage.TotalTokens != 18000 || evs[0].Usage.ContextWindow != 200000 {
+		t.Fatalf("status=complete compaction_update must emit EventCompaction with enriched post-compaction Usage: %+v", evs)
+	}
+
+	evs = nil
+	sess.handleNotification("session/update", json.RawMessage(`{
+		"sessionId": "oc-1",
+		"update": {
+			"sessionUpdate": "session_info_update",
+			"_meta": {"opencode/compaction": {"status":"failed","messageId":"m-cmp","reason":"manual","error":{"type":"aborted","message":"stop"}}}
+		}
+	}`))
+	if len(evs) != 1 || evs[0].Kind != adapters.EventCompaction || !evs[0].IsError || evs[0].StopReason != "cancelled" {
+		t.Fatalf("opencode session_info_update aborted compaction must emit cancelled EventCompaction: %+v", evs)
+	}
+	if !sess.turn.sawCompactionEnd {
+		t.Fatal("failed/cancelled compaction update must mark sawCompactionEnd to prevent bogus completion fallback")
+	}
+
+	evs = nil
+	sess.emitPromptResponseUsage("oc-1", "cancelled", true, acpTurnTracker{}, nil)
+	if len(evs) != 1 || evs[0].Kind != adapters.EventCompaction || !evs[0].IsError || evs[0].StopReason != "cancelled" {
+		t.Fatalf("cancelled /compact prompt response must emit cancelled EventCompaction: %+v", evs)
+	}
+
+	hermesSpec, ok := LookupSpec("hermes")
+	if !ok || hermesSpec.CompactCommand != "/compress" || !isACPCompactCommand(hermesSpec, "/compact keep tests") ||
+		rewriteACPCompactPrompt(hermesSpec, "/compact keep tests") != "/compress keep tests" {
+		t.Fatalf("hermes compact rewrite mismatch: spec=%+v rewritten=%q",
+			hermesSpec, rewriteACPCompactPrompt(hermesSpec, "/compact keep tests"))
+	}
+	qwenSpec, ok := LookupSpec("qwen-code")
+	if !ok || qwenSpec.CompactCommand != "/compress" || len(qwenSpec.WithheldCommands) == 0 {
+		t.Fatalf("qwen-code spec missing CompactCommand/WithheldCommands: %+v", qwenSpec)
+	}
+	if grokSpec, ok := LookupSpec("grok"); !ok || !grokSpec.CompactionUsageIsStale {
+		t.Fatalf("grok spec must set CompactionUsageIsStale=true: %+v", grokSpec)
 	}
 
 	parsedCmds := parseACPAvailableCommands([]acpAvailableCommand{
@@ -2437,9 +2478,11 @@ func TestACPInclusiveCacheZeroResetNonAgyCompactAndVerboseModelWindow(t *testing
 				CommandCategory string `json:"command_category"`
 			}{CommandCategory: "skill"},
 		},
-	}, nil)
-	if len(parsedCmds) != 1 || parsedCmds[0].Name != "swarm" || parsedCmds[0].Source != "skill" {
-		t.Fatalf("parseACPAvailableCommands must preserve _meta.command_category=skill: %+v", parsedCmds)
+		{Name: "skill:review", Description: "Code review skill"},
+		{Name: "clear", Description: "Clear session"},
+	}, qwenSpec.WithheldCommands)
+	if len(parsedCmds) != 2 || parsedCmds[0].Source != "skill" || parsedCmds[1].Name != "skill:review" || parsedCmds[1].Source != "skill" {
+		t.Fatalf("parseACPAvailableCommands must classify _meta/skill: and filter withheld commands: %+v", parsedCmds)
 	}
 
 	verboseOut := "anthropic/claude-sonnet-4-6\n{\n  \"limit\": { \"context\": 200000 }\n}\n"

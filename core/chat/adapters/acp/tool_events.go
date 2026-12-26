@@ -17,8 +17,19 @@ const (
 	diffContextLines    = 3
 )
 
+type acpOpenCodeCompaction struct {
+	Status    string `json:"status"`
+	MessageID string `json:"messageId"`
+	Reason    string `json:"reason"`
+	Error     *struct {
+		Type    string `json:"type"`
+		Message string `json:"message"`
+	} `json:"error"`
+}
+
 type acpMeta struct {
-	IsReplay bool `json:"isReplay"`
+	IsReplay           bool                   `json:"isReplay"`
+	OpenCodeCompaction *acpOpenCodeCompaction `json:"opencode/compaction"`
 }
 
 type acpLocation struct {

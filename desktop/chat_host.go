@@ -1660,6 +1660,9 @@ func (sh *Shell) chatActionsFor(sess *chatui.SessionState, coverPaneID string) c
 			if sess == nil {
 				return
 			}
+			if on && !chatAgentSupportsPlanMode(sh.effectiveChatAgent(sess)) {
+				return
+			}
 			prev := sess.PlanMode.Peek()
 			sh.bumpChatLocalOptGen(sess, "plan_mode")
 			sess.PlanMode.Set(on)

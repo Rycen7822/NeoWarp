@@ -3713,6 +3713,13 @@ func TestListCommandsAntigravityCanonicalScopeAndNoColdProbe(t *testing.T) {
 	if err != nil || noCmp.Supported || noCmp.FallbackPrompt {
 		t.Fatalf("cursor (Compaction=false) must report Supported=false without FallbackPrompt: res=%+v err=%v", noCmp, err)
 	}
+
+	svcRestart.liveMu.Lock()
+	svcRestart.liveTurns["s-between-turn-compact"] = &liveTurnState{finished: true, compacting: true}
+	svcRestart.liveMu.Unlock()
+	if !svcRestart.isLiveTurnCompacting("s-between-turn-compact") {
+		t.Fatal("between-turn compaction (finished=true, compacting=true) must report isLiveTurnCompacting=true")
+	}
 }
 
 type openCommandsScriptAdapter struct {

@@ -38,6 +38,7 @@ type LaunchSpec struct {
 	Compaction             bool
 	CompactionInstructions bool
 	CompactionUsageIsStale bool
+	CompactCommand         string
 	HistoryCatchUp         string
 	AuthMethods            []string
 	WithheldCommands       []string
@@ -90,16 +91,17 @@ var registrySpecs = []LaunchSpec{
 		PrivateTempDir:       true,
 	},
 	{
-		Agent:               "grok",
-		Command:             "grok",
-		BaseArgs:            []string{"agent", "stdio"},
-		FullAccessFlag:      "--always-approve",
-		FullAccessBeforeArg: "stdio",
-		AccountHomeEnv:      "GROK_HOME",
-		HistoryCatchUp:      "prompt-id",
-		AuthMethods:         []string{"xai.api_key", "cached_token"},
-		Compaction:          true,
-		ModelDiscovery:      ModelDiscoveryInitialize,
+		Agent:                  "grok",
+		Command:                "grok",
+		BaseArgs:               []string{"agent", "stdio"},
+		FullAccessFlag:         "--always-approve",
+		FullAccessBeforeArg:    "stdio",
+		AccountHomeEnv:         "GROK_HOME",
+		HistoryCatchUp:         "prompt-id",
+		AuthMethods:            []string{"xai.api_key", "cached_token"},
+		Compaction:             true,
+		CompactionUsageIsStale: true,
+		ModelDiscovery:         ModelDiscoveryInitialize,
 		Instructions: InstructionSpec{
 			Strategy:  InstructionSessionMeta,
 			EachStart: false,
@@ -173,6 +175,7 @@ var registrySpecs = []LaunchSpec{
 		FullAccessAnswersReqs:  true,
 		Compaction:             true,
 		CompactionInstructions: true,
+		WithheldCommands:       []string{"allow-all", "permissions", "autopilot"},
 		KeepsEverySession:      true,
 		PrivateTempDir:         true,
 		ModelDiscovery:         ModelDiscoverySession,
@@ -231,6 +234,8 @@ var registrySpecs = []LaunchSpec{
 		FullAccessAnswersReqs:  true,
 		Compaction:             true,
 		CompactionInstructions: true,
+		CompactCommand:         "/compress",
+		WithheldCommands:       []string{"compress", "reset"},
 		KeepsEverySession:      true,
 		PrivateTempDir:         true,
 		ModelDiscovery:         ModelDiscoverySession,
@@ -267,8 +272,9 @@ var registrySpecs = []LaunchSpec{
 			adapters.PermissionAuto:       "smart_approve",
 			adapters.PermissionFullAccess: "auto",
 		},
-		Compaction:     true,
-		ModelDiscovery: ModelDiscoverySession,
+		Compaction:       true,
+		WithheldCommands: []string{"clear"},
+		ModelDiscovery:   ModelDiscoverySession,
 		Instructions: InstructionSpec{
 			Strategy:  InstructionWorkspaceFile,
 			EachStart: true,
@@ -381,6 +387,8 @@ var registrySpecs = []LaunchSpec{
 		},
 		Compaction:             true,
 		CompactionInstructions: true,
+		CompactCommand:         "/compress",
+		WithheldCommands:       []string{"compress", "clear", "reset", "new"},
 		KeepsEverySession:      true,
 		ModelDiscovery:         ModelDiscoveryCommand,
 		ModelListingArgs:       []string{"--list-models"},
@@ -422,6 +430,7 @@ var registrySpecs = []LaunchSpec{
 		},
 		BotToolsUnsupported: true,
 		Compaction:          true,
+		WithheldCommands:    []string{"ask", "plan", "code", "smart", "bypass", "login", "logout"},
 		ModelDiscovery:      ModelDiscoverySession,
 		Instructions: InstructionSpec{
 			Strategy:  InstructionWorkspaceFile,
@@ -443,6 +452,7 @@ var registrySpecs = []LaunchSpec{
 		},
 		Compaction:             true,
 		CompactionInstructions: true,
+		WithheldCommands:       []string{"clear", "new", "fork", "branch"},
 		KeepsEverySession:      true,
 		ModelDiscovery:         ModelDiscoveryUnavailable,
 		ModelUnavailableReason: "CodeBuddy lists its models only inside a session it cannot delete",

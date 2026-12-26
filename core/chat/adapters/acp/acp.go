@@ -576,7 +576,20 @@ func (s *Session) Send(ctx context.Context, req adapters.PromptRequest) error {
 		}
 	}
 
+	isCompact := s.spec.Compaction && !req.Steer && isACPCompactCommand(s.spec, req.Text)
+	var promptBlock map[string]any
+	if req.Text != "" {
+		txt := req.Text
+		if isCompact {
+			txt = rewriteACPCompactPrompt(s.spec, txt)
+		}
+		promptBlock = map[string]any{"type": "text", "text": txt}
+	}
 	blocks := make([]map[string]any, 0, len(req.Parts)+1)
+	if promptBlock != nil && adapters.IsSlashCommand(req.Text) {
+		blocks = append(blocks, promptBlock)
+		promptBlock = nil
+	}
 	for _, p := range req.Parts {
 		if p.Type == "image" && p.Data != "" {
 			blocks = append(blocks, map[string]any{
@@ -592,13 +605,8 @@ func (s *Session) Send(ctx context.Context, req adapters.PromptRequest) error {
 			blocks = append(blocks, map[string]any{"type": "text", "text": txt})
 		}
 	}
-	isCompact := s.spec.Compaction && !req.Steer && adapters.IsCompactCommand(req.Text)
-	if req.Text != "" {
-		txt := req.Text
-		if isCompact && !s.spec.CompactionInstructions {
-			txt = "/compact"
-		}
-		blocks = append(blocks, map[string]any{"type": "text", "text": txt})
+	if promptBlock != nil {
+		blocks = append(blocks, promptBlock)
 	}
 	sessID := s.SessionID()
 	s.mu.Lock()
@@ -732,7 +740,18 @@ func (s *Session) emitPromptResponseUsage(
 			}
 		}
 	}
-	if isCompact && !isCancelledStopReason(stopReason) {
+	if isCompact {
+		if isCancelledStopReason(stopReason) {
+			if !turnSnap.sawCompactionEnd {
+				s.emit(adapters.SessionEvent{
+					Kind:       adapters.EventCompaction,
+					SessionID:  sessID,
+					IsError:    true,
+					StopReason: "cancelled",
+				})
+			}
+			return
+		}
 		if !turnSnap.sawCompactionEnd {
 			var afterTokens int64
 			if !s.spec.CompactionUsageIsStale && turnSnap.sawContextUpdate && turnSnap.lastContextTokens > 0 {
@@ -742,11 +761,12 @@ func (s *Session) emitPromptResponseUsage(
 			s.lastContextTokens = afterTokens
 			s.mu.Unlock()
 			compUsage := respUsage
-			if compUsage != nil {
-				compUsage.TotalTokens = afterTokens
-				compUsage.PreserveContext = false
-				compUsage.ResetContext = true
+			if compUsage == nil {
+				compUsage = s.enrichACPUsage(&adapters.TokenUsage{})
 			}
+			compUsage.TotalTokens = afterTokens
+			compUsage.PreserveContext = false
+			compUsage.ResetContext = true
 			s.emit(adapters.SessionEvent{
 				Kind:      adapters.EventCompaction,
 				SessionID: sessID,
@@ -1031,55 +1051,107 @@ func (s *Session) handleNotification(method string, params json.RawMessage) {
 			Plan:      buildPlanSteps(u),
 		})
 	case "compaction_update":
-		status := strings.ToLower(strings.TrimSpace(u.Status))
-		switch status {
-		case "started", "in_progress", "running":
-			s.mu.Lock()
-			s.turn.isCompacting = true
-			if s.turn.preCompactTokens == 0 {
-				s.turn.preCompactTokens = s.lastContextTokens
+		s.handleACPCompactionUpdate(u.CompactionID, u.Status, u.Summary, u.Error)
+	case "session_info_update":
+		if oc := u.Meta.OpenCodeCompaction; oc != nil && strings.EqualFold(strings.TrimSpace(oc.Reason), "manual") {
+			status := strings.ToLower(strings.TrimSpace(oc.Status))
+			errMsg := ""
+			if status == "failed" && oc.Error != nil {
+				errType := strings.ToLower(strings.TrimSpace(oc.Error.Type))
+				if errType == "aborted" || errType == "compaction.interrupted" {
+					status = "cancelled"
+				} else if !(errType == "compaction.failed" && strings.Contains(oc.Error.Message, "\n")) {
+					errMsg = strings.TrimSpace(oc.Error.Message)
+				}
 			}
-			s.mu.Unlock()
-			s.emit(adapters.SessionEvent{
-				Kind:      adapters.EventCompactionStart,
-				SessionID: s.SessionID(),
-				ItemID:    u.CompactionID,
-			})
-		case "failed", "cancelled", "canceled", "error":
-			s.mu.Lock()
-			s.turn.isCompacting = false
-			s.mu.Unlock()
-			s.emit(adapters.SessionEvent{
-				Kind:       adapters.EventCompaction,
-				SessionID:  s.SessionID(),
-				ItemID:     u.CompactionID,
-				IsError:    true,
-				StopReason: status,
-				Detail:     strings.TrimSpace(u.Error),
-			})
-		case "", "completed", "complete", "done", "succeeded", "finished":
-			s.mu.Lock()
-			s.turn.sawCompactionEnd = true
-			s.turn.isCompacting = false
-			preTok := s.turn.preCompactTokens
-			afterTok := int64(0)
-			if !s.spec.CompactionUsageIsStale && s.turn.lastContextTokens > 0 {
-				afterTok = s.turn.lastContextTokens
-			}
-			s.lastContextTokens = afterTok
-			s.mu.Unlock()
-			detail := strings.TrimSpace(u.Summary)
-			if detail == "" {
-				detail = adapters.FormatCompactionDetail(preTok, afterTok)
-			}
-			s.emit(adapters.SessionEvent{
-				Kind:      adapters.EventCompaction,
-				SessionID: s.SessionID(),
-				ItemID:    u.CompactionID,
-				Detail:    detail,
-			})
+			s.handleACPCompactionUpdate(oc.MessageID, status, "", errMsg)
 		}
 	}
+}
+
+func (s *Session) handleACPCompactionUpdate(compID, rawStatus, summary, errMsg string) {
+	status := strings.ToLower(strings.TrimSpace(rawStatus))
+	switch status {
+	case "started", "in_progress", "running":
+		s.mu.Lock()
+		s.turn.isCompacting = true
+		if s.turn.preCompactTokens == 0 {
+			s.turn.preCompactTokens = s.lastContextTokens
+		}
+		s.mu.Unlock()
+		s.emit(adapters.SessionEvent{
+			Kind:      adapters.EventCompactionStart,
+			SessionID: s.SessionID(),
+			ItemID:    compID,
+		})
+	case "failed", "cancelled", "canceled", "error":
+		s.mu.Lock()
+		s.turn.sawCompactionEnd = true
+		s.turn.isCompacting = false
+		s.mu.Unlock()
+		s.emit(adapters.SessionEvent{
+			Kind:       adapters.EventCompaction,
+			SessionID:  s.SessionID(),
+			ItemID:     compID,
+			IsError:    true,
+			StopReason: status,
+			Detail:     strings.TrimSpace(errMsg),
+		})
+	case "", "completed", "complete", "done", "succeeded", "finished":
+		s.mu.Lock()
+		s.turn.sawCompactionEnd = true
+		s.turn.isCompacting = false
+		preTok := s.turn.preCompactTokens
+		afterTok := int64(0)
+		if !s.spec.CompactionUsageIsStale && s.turn.lastContextTokens > 0 {
+			afterTok = s.turn.lastContextTokens
+		}
+		s.lastContextTokens = afterTok
+		s.mu.Unlock()
+		detail := strings.TrimSpace(summary)
+		if detail == "" {
+			detail = adapters.FormatCompactionDetail(preTok, afterTok)
+		}
+		s.emit(adapters.SessionEvent{
+			Kind:      adapters.EventCompaction,
+			SessionID: s.SessionID(),
+			ItemID:    compID,
+			Detail:    detail,
+			Usage:     s.enrichACPUsage(&adapters.TokenUsage{TotalTokens: afterTok, ResetContext: true}),
+		})
+	}
+}
+
+func isACPCompactCommand(spec LaunchSpec, text string) bool {
+	if adapters.IsCompactCommand(text) {
+		return true
+	}
+	cmd := strings.ToLower(strings.TrimSpace(spec.CompactCommand))
+	if cmd == "" {
+		return false
+	}
+	fields := strings.Fields(strings.TrimSpace(text))
+	return len(fields) > 0 && strings.ToLower(fields[0]) == cmd
+}
+
+func rewriteACPCompactPrompt(spec LaunchSpec, text string) string {
+	cmd := strings.TrimSpace(spec.CompactCommand)
+	if cmd == "" {
+		cmd = "/compact"
+	}
+	if !spec.CompactionInstructions {
+		return cmd
+	}
+	trimmed := strings.TrimSpace(text)
+	fields := strings.Fields(trimmed)
+	if len(fields) == 0 {
+		return cmd
+	}
+	rest := strings.TrimSpace(strings.TrimPrefix(trimmed, fields[0]))
+	if rest == "" {
+		return cmd
+	}
+	return cmd + " " + rest
 }
 
 func findACPModelContextWindow(raw []RawModelEntry, modelID string) int64 {
