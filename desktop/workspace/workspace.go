@@ -1305,11 +1305,14 @@ func (w *Workspace) startHostedPTY(
 	spec terminal.SessionLaunchSpec,
 	hooks terminal.ShellIntegrationHooks,
 ) (*ptyhost.MirrorConn, error) {
-	path, args, err := resolveShellCommand(spec.Command)
-	if err != nil {
-		return nil, err
+	var cmdArgv []string
+	if len(spec.Command) > 0 {
+		path, args, err := resolveShellCommand(spec.Command)
+		if err != nil {
+			return nil, err
+		}
+		cmdArgv = append([]string{path}, args[1:]...)
 	}
-	cmdArgv := append([]string{path}, args[1:]...)
 	dir := resolveForegroundPTYDir(spec.CWD)
 	cols, rows := spec.Cols, spec.Rows
 	if cols <= 0 {
@@ -1331,6 +1334,10 @@ func (w *Workspace) startHostedPTY(
 		Command:         cmdArgv,
 		CWD:             dir,
 		Env:             mergeTerminalEnv(spec.Env),
+		Host:            string(spec.Host),
+		WSLDistro:       spec.WSLDistro,
+		Shell:           string(spec.Shell),
+		IsSSH:           spec.SSH != nil,
 		Cols:            cols,
 		Rows:            rows,
 		CellWidth:       8,

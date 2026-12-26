@@ -209,6 +209,16 @@ func (s *TerminalSession) Resize(cols, rows int) error {
 }
 
 func (s *TerminalSession) Detach() error {
+	return s.closeWithMode(true)
+}
+
+// Close detaches any view, closes the Terminal (releasing FFI handles), and reaps the foreground job.
+// Safe to call multiple times.
+func (s *TerminalSession) Close() error {
+	return s.closeWithMode(false)
+}
+
+func (s *TerminalSession) closeWithMode(detach bool) error {
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -223,7 +233,7 @@ func (s *TerminalSession) Detach() error {
 	s.mu.Unlock()
 
 	var detachErr, termErr, jobErr error
-	if hosted != nil {
+	if detach && hosted != nil {
 		detachErr = hosted.Detach()
 	}
 	if term != nil {
@@ -235,35 +245,6 @@ func (s *TerminalSession) Detach() error {
 	}
 	if detachErr != nil {
 		return detachErr
-	}
-	if termErr != nil {
-		return termErr
-	}
-	return jobErr
-}
-
-// Close detaches any view, closes the Terminal (releasing FFI handles), and reaps the foreground job.
-// Safe to call multiple times.
-func (s *TerminalSession) Close() error {
-	s.mu.Lock()
-	if s.closed {
-		s.mu.Unlock()
-		return nil
-	}
-	s.closed = true
-	s.visible = false
-	s.focused = false
-	term := s.term
-	job := s.job
-	s.mu.Unlock()
-
-	var termErr, jobErr error
-	if term != nil {
-		term.DetachView()
-		termErr = term.Close()
-	}
-	if job != nil {
-		jobErr = job.Close()
 	}
 	if termErr != nil {
 		return termErr

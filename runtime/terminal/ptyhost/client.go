@@ -125,6 +125,8 @@ func (c *Client) Create(ctx context.Context, p CreateParams) (CreateResult, erro
 	return res, err
 }
 
+const maxMirrorQueueBytes = 16 << 20
+
 func (c *Client) Attach(
 	ctx context.Context,
 	p AttachParams,
@@ -137,7 +139,7 @@ func (c *Client) Attach(
 		pr:        pr,
 		pw:        pw,
 		hooks:     hooks,
-		frameCh:   make(chan []byte, 512),
+		frameWake: make(chan struct{}, 1),
 		stopCh:    make(chan struct{}),
 		exitCode:  -1,
 	}
@@ -191,7 +193,10 @@ type MirrorConn struct {
 	hooksMu sync.RWMutex
 	hooks   terminal.ShellIntegrationHooks
 
-	frameCh    chan []byte
+	frameMu    sync.Mutex
+	frameQueue [][]byte
+	frameBytes int
+	frameWake  chan struct{}
 	stopCh     chan struct{}
 	closeLocal sync.Once
 	closeOnce  sync.Once
@@ -234,16 +239,30 @@ func (m *MirrorConn) applyAttachSnapshot(res AttachResult) {
 func (m *MirrorConn) runWriter() {
 	defer func() { _ = m.pw.Close() }()
 	for {
+		for {
+			m.frameMu.Lock()
+			if len(m.frameQueue) == 0 {
+				m.frameMu.Unlock()
+				break
+			}
+			batch := m.frameQueue
+			m.frameQueue = nil
+			m.frameBytes = 0
+			m.frameMu.Unlock()
+
+			for _, data := range batch {
+				if len(data) == 0 {
+					continue
+				}
+				if _, err := m.pw.Write(data); err != nil {
+					return
+				}
+			}
+		}
 		select {
 		case <-m.stopCh:
 			return
-		case data := <-m.frameCh:
-			if len(data) == 0 {
-				continue
-			}
-			if _, err := m.pw.Write(data); err != nil {
-				return
-			}
+		case <-m.frameWake:
 		}
 	}
 }
@@ -252,10 +271,24 @@ func (m *MirrorConn) pushFrame(fn FrameNotification) {
 	if len(fn.Payload) == 0 {
 		return
 	}
-	cp := append([]byte(nil), fn.Payload...)
 	select {
-	case m.frameCh <- cp:
 	case <-m.stopCh:
+		return
+	default:
+	}
+	cp := append([]byte(nil), fn.Payload...)
+	m.frameMu.Lock()
+	m.frameQueue = append(m.frameQueue, cp)
+	m.frameBytes += len(cp)
+	for m.frameBytes > maxMirrorQueueBytes && len(m.frameQueue) > 1 {
+		m.frameBytes -= len(m.frameQueue[0])
+		m.frameQueue[0] = nil
+		m.frameQueue = m.frameQueue[1:]
+	}
+	m.frameMu.Unlock()
+	select {
+	case m.frameWake <- struct{}{}:
+	default:
 	}
 }
 

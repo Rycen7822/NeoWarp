@@ -3,6 +3,7 @@ package ptyhost
 import (
 	"bytes"
 	"context"
+	"io"
 	"runtime"
 	"strings"
 	"sync"
@@ -244,5 +245,41 @@ func TestPTYHostOrphanGraceReapsDisconnectedSessionAndIdleExits(t *testing.T) {
 	}
 	if !idleFired.Load() {
 		t.Fatal("expected idle exit callback after last session reaped")
+	}
+}
+
+func TestMirrorConnPushFrameNeverBlocksUnderStalledReaderFlood(t *testing.T) {
+	pr, pw := io.Pipe()
+	defer func() { _ = pr.Close() }()
+	mc := &MirrorConn{
+		pr:        pr,
+		pw:        pw,
+		frameWake: make(chan struct{}, 1),
+		stopCh:    make(chan struct{}),
+		exitCode:  -1,
+	}
+	defer mc.closeLocalReader()
+
+	payload := make([]byte, 32<<10)
+	for i := range payload {
+		payload[i] = 'X'
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < 1000; i++ {
+			mc.pushFrame(FrameNotification{Payload: payload})
+		}
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("pushFrame blocked under stalled reader flood")
+	}
+	mc.frameMu.Lock()
+	queuedBytes := mc.frameBytes
+	mc.frameMu.Unlock()
+	if queuedBytes > maxMirrorQueueBytes {
+		t.Fatalf("queuedBytes = %d, exceeds cap %d", queuedBytes, maxMirrorQueueBytes)
 	}
 }

@@ -179,6 +179,7 @@ func runDaemonWithOptions(
 	defer closePrimaryLn()
 
 	leaseRole := leaseRoleForDaemonRole(d.cfg.Role)
+	var leaseMu sync.Mutex
 	leasePath, _ := ipc.WriteHostLease(d.cfg.DataDir, ipc.HostLease{
 		Role:            leaseRole,
 		Version:         effectiveDaemonVersion(),
@@ -187,8 +188,11 @@ func runDaemonWithOptions(
 		EndpointAddress: ep.Address,
 	})
 	defer func() {
-		if strings.TrimSpace(leasePath) != "" {
-			ipc.RemoveHostLease(leasePath)
+		leaseMu.Lock()
+		lp := leasePath
+		leaseMu.Unlock()
+		if strings.TrimSpace(lp) != "" {
+			ipc.RemoveHostLease(lp)
 		}
 	}()
 	d.setRuntimeHooks(releaseLock, closePrimaryLn, func(drainEP ipc.Endpoint) {
@@ -200,7 +204,9 @@ func runDaemonWithOptions(
 			EndpointAddress: drainEP.Address,
 			Draining:        true,
 		}); lerr == nil {
+			leaseMu.Lock()
 			leasePath = lp
+			leaseMu.Unlock()
 		}
 	})
 	if d.cfg.Role != RoleTools {
