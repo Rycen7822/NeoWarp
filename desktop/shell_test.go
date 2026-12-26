@@ -23,6 +23,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/core/domain"
 	wscontract "github.com/Rycen7822/NeoWarp/core/workspace"
 	chatui "github.com/Rycen7822/NeoWarp/desktop/chat"
+	swarmui "github.com/Rycen7822/NeoWarp/desktop/chat/swarm"
 	"github.com/Rycen7822/NeoWarp/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/desktop/preview"
 	"github.com/Rycen7822/NeoWarp/desktop/review"
@@ -3279,5 +3280,233 @@ func TestChatSwarmClearedOnClearAndHarnessSwitchAndGuardedInSidebar(t *testing.T
 		return hasWidget("Right Sidebar Swarm") && hasWidget("Terminal Pane Swarm")
 	}) {
 		t.Fatal("terminal pane Swarm state should still render Right Sidebar Swarm and panel")
+	}
+}
+
+func TestSubagentSidebarMemoAvoidsRemountOnLiveSwarmTicks(t *testing.T) {
+	loadGhosttyForTest(t)
+
+	sh, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		TerminalDir: t.TempDir(),
+		ConnFactory: pipeConnFactory,
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	tt := ui.NewTester(sh.View, 1280, 760)
+	defer tt.Close()
+	tt.Frame()
+
+	termTabID := sh.Workspace().ActiveTabID()
+	paneID := sh.Workspace().ActivePaneID()
+
+	agyTabID := sh.OpenChatTab("Agy Live Swarm")
+	agySess := sh.ChatSessionForTab(agyTabID)
+	if agySess == nil {
+		t.Fatal("expected Antigravity chat session")
+	}
+	agySess.AgentID.Set("agy")
+	sh.OpenRightSidebar(RightSubagent)
+	tt.Frame()
+
+	hasWidget := func(label string) bool {
+		_, ok := tt.Find(label)
+		return ok
+	}
+	if !hasWidget("Right Sidebar Subagent") || hasWidget("Right Sidebar Swarm") {
+		t.Fatal("expected initial Subagent sidebar before Swarm becomes active")
+	}
+
+	makeSnap := func(rev uint64, title string, active int, posts int) swarmcore.Snapshot {
+		list := make([]swarmcore.Post, 0, posts)
+		for i := 1; i <= posts; i++ {
+			list = append(list, swarmcore.Post{
+				Seq:   i,
+				Agent: "worker-1",
+				Text:  "progress update",
+			})
+		}
+		return swarmcore.Snapshot{
+			HasSwarm:    true,
+			Revision:    rev,
+			Status:      swarmcore.StatusLive,
+			Title:       title,
+			ActiveCount: active,
+			TotalPosts:  posts,
+			Members: []swarmcore.Member{
+				{Name: "coordinator", Group: swarmcore.GroupCoordinator},
+				{Name: "worker-1", Group: swarmcore.GroupActive},
+			},
+			Posts: list,
+		}
+	}
+
+	agySt := sh.swarmStateFor(agySess.SessionID)
+	agySt.Snapshot.Set(makeSnap(1, "Live Swarm", 2, 12))
+	sh.bumpSwarmHint()
+	tt.Frame()
+
+	if !hasWidget("Right Sidebar Swarm") || !hasWidget("Live Swarm") {
+		t.Fatal("expected Swarm panel after HasSwarm transitioned false -> true")
+	}
+
+	agySt.GraphSpeed.Set(0.5)
+	agySt.ActiveTab.Set(swarmui.TabGraph)
+	tt.Frame()
+	if err := tt.Click("Play or pause replay"); err != nil {
+		t.Fatalf("Click(Play or pause replay): %v", err)
+	}
+	tt.Frame()
+	if !agySt.GraphPlaying.Peek() {
+		t.Fatal("expected Graph replay to start before live Swarm ticks")
+	}
+	if err := tt.Focus("Play or pause replay"); err != nil {
+		t.Fatalf("Focus(Play or pause replay): %v", err)
+	}
+	tt.Frame()
+	if !tt.Focused("Play or pause replay") {
+		t.Fatal("expected Play or pause replay button to hold focus")
+	}
+
+	for rev := uint64(2); rev <= 4; rev++ {
+		agySt.Snapshot.Set(makeSnap(rev, "Live Swarm Tick", 2, 12+int(rev)))
+		sh.bumpSwarmHint()
+		tt.Frame()
+		if !agySt.GraphPlaying.Peek() {
+			t.Fatalf("live Swarm tick rev=%d unmounted Graph tab and stopped playback", rev)
+		}
+		if !tt.Focused("Play or pause replay") {
+			t.Fatalf("live Swarm tick rev=%d remounted Swarm panel and dropped focus", rev)
+		}
+	}
+	if !hasWidget("Live Swarm Tick") {
+		t.Fatal("expected in-place Swarm header update without remounting panel")
+	}
+
+	agySt.ActiveTab.Set(swarmui.TabBoard)
+	tt.Frame()
+	searchLabel := sh.T(i18n.KeyChatSwarmSearchPosts)
+	if err := tt.Click(searchLabel); err != nil {
+		t.Fatalf("Click(Board search input): %v", err)
+	}
+	tt.Type("abc")
+	tt.Frame()
+	if got := agySt.BoardQuery.Peek(); got != "abc" {
+		t.Fatalf("BoardQuery before tick = %q, want %q", got, "abc")
+	}
+	agySt.Snapshot.Set(makeSnap(5, "Live Swarm Tick", 2, 17))
+	sh.bumpSwarmHint()
+	tt.Frame()
+	tt.Type("def")
+	tt.Frame()
+	if got := agySt.BoardQuery.Peek(); got != "abcdef" {
+		t.Fatalf("BoardQuery after live Swarm tick = %q, want %q (search focus lost due to remount)", got, "abcdef")
+	}
+
+	claudeTabID := sh.OpenChatTab("Claude Chat")
+	claudeSess := sh.ChatSessionForTab(claudeTabID)
+	if claudeSess == nil {
+		t.Fatal("expected Claude chat session")
+	}
+	claudeSess.AgentID.Set("claude")
+	claudeSess.Workers.Set([]chatui.WorkerEntry{
+		{ID: "worker-claude-1", Name: "Researcher", Status: "running"},
+	})
+	tt.Frame()
+
+	if !hasWidget("Right Sidebar Subagent") || !hasWidget("Stop all subagents") {
+		t.Fatal("expected Claude Subagent panel with Stop all subagents button")
+	}
+	if err := tt.Focus("Stop all subagents"); err != nil {
+		t.Fatalf("Focus(Stop all subagents): %v", err)
+	}
+	tt.Frame()
+	if !tt.Focused("Stop all subagents") {
+		t.Fatal("expected Stop all subagents button to hold focus before background Swarm ticks")
+	}
+	for rev := uint64(6); rev <= 8; rev++ {
+		agySt.Snapshot.Set(makeSnap(rev, "Background Swarm Tick", 2, 18+int(rev)))
+		sh.bumpSwarmHint()
+		tt.Frame()
+		if !tt.Focused("Stop all subagents") {
+			t.Fatalf("background Antigravity Swarm tick rev=%d remounted Claude Subagent panel", rev)
+		}
+	}
+	if err := tt.Focus("Right Sidebar Subagent"); err != nil {
+		t.Fatalf("Focus(Right Sidebar Subagent): %v", err)
+	}
+	tt.Frame()
+	agySt.Snapshot.Set(makeSnap(9, "Background Swarm Tick", 2, 27))
+	sh.bumpSwarmHint()
+	tt.Frame()
+	if !tt.Focused("Right Sidebar Subagent") {
+		t.Fatal("background Antigravity Swarm tick remounted Right Sidebar Subagent tab button")
+	}
+
+	if !sh.ActivateChatTab(agyTabID) {
+		t.Fatalf("ActivateChatTab(%q) returned false", agyTabID)
+	}
+	tt.Frame()
+	if !hasWidget("Right Sidebar Swarm") || !hasWidget("Background Swarm Tick") {
+		t.Fatal("expected Swarm panel after switching back to Antigravity tab")
+	}
+
+	agySt.Snapshot.Set(swarmcore.Snapshot{HasSwarm: false, Revision: 10})
+	tt.Frame()
+	if !hasWidget("Right Sidebar Subagent") || hasWidget("Right Sidebar Swarm") || hasWidget("Background Swarm Tick") {
+		t.Fatal("expected HasSwarm true -> false to switch cleanly back to Subagent panel")
+	}
+
+	agySt.Snapshot.Set(makeSnap(11, "Swarm Resumed", 1, 12))
+	tt.Frame()
+	if !hasWidget("Right Sidebar Swarm") || !hasWidget("Swarm Resumed") {
+		t.Fatal("expected HasSwarm false -> true to switch cleanly to Swarm panel")
+	}
+
+	agySess.AgentID.Set("claude")
+	tt.Frame()
+	if !hasWidget("Right Sidebar Subagent") || hasWidget("Right Sidebar Swarm") || hasWidget("Swarm Resumed") {
+		t.Fatal("expected harness switch away from Antigravity to switch cleanly to Subagent panel")
+	}
+
+	agySess.AgentID.Set("agy")
+	tt.Frame()
+	if !hasWidget("Right Sidebar Swarm") || !hasWidget("Swarm Resumed") {
+		t.Fatal("expected harness switch back to Antigravity to restore Swarm panel")
+	}
+
+	if err := sh.SelectTab(termTabID); err != nil {
+		t.Fatalf("SelectTab(term): %v", err)
+	}
+	paneSt := sh.swarmStateFor(paneSwarmKey(paneID))
+	paneSt.Snapshot.Set(makeSnap(1, "Pane Swarm", 1, 12))
+	sh.bumpSwarmHint()
+	tt.Frame()
+	if !hasWidget("Right Sidebar Swarm") || !hasWidget("Pane Swarm") {
+		t.Fatal("expected terminal pane Swarm panel")
+	}
+	paneSt.GraphSpeed.Set(0.5)
+	paneSt.ActiveTab.Set(swarmui.TabGraph)
+	tt.Frame()
+	if err := tt.Click("Play or pause replay"); err != nil {
+		t.Fatalf("Click(Play or pause replay on pane): %v", err)
+	}
+	tt.Frame()
+	if !paneSt.GraphPlaying.Peek() {
+		t.Fatal("expected terminal pane Swarm Graph replay to start")
+	}
+	paneSt.Snapshot.Set(makeSnap(2, "Pane Swarm Tick", 1, 14))
+	sh.bumpSwarmHint()
+	tt.Frame()
+	if !paneSt.GraphPlaying.Peek() {
+		t.Fatal("live terminal pane Swarm tick unmounted Graph tab and stopped playback")
+	}
+	paneSt.Snapshot.Set(swarmcore.Snapshot{HasSwarm: false, Revision: 3})
+	tt.Frame()
+	if !hasWidget("Right Sidebar Subagent") || hasWidget("Right Sidebar Swarm") {
+		t.Fatal("expected terminal pane HasSwarm true -> false to restore Subagent panel")
 	}
 }

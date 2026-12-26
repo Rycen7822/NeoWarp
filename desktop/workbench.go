@@ -2276,38 +2276,69 @@ func (sh *Shell) renderEmbeddedBoardPane(tokens kit.Tokens) {
 	})
 }
 
+type rightSwarmTabState struct {
+	a11y  string
+	title string
+}
+
+type subagentSidebarContext struct {
+	chatSess  *chatui.SessionState
+	sessionID string
+	paneID    string
+}
+
+type subagentSidebarTarget struct {
+	chatSess   *chatui.SessionState
+	sessionID  string
+	paneID     string
+	swarmState *swarmui.PanelState
+}
+
+func (sh *Shell) activeSidebarSwarmContext() subagentSidebarContext {
+	if sh.activeChatTab != nil {
+		_ = sh.activeChatTab.Get()
+	}
+	if sh.activeTabRev != nil {
+		_ = sh.activeTabRev.Get()
+	}
+	var sess *chatui.SessionState
+	var paneID string
+	ui.Untrack(func() struct{} {
+		sess, paneID = sh.activeSwarmContext()
+		return struct{}{}
+	})
+	if sess != nil {
+		return subagentSidebarContext{chatSess: sess, sessionID: sess.SessionID}
+	}
+	return subagentSidebarContext{paneID: paneID}
+}
+
+func (sh *Shell) swarmStateForSidebarContext(ctx subagentSidebarContext) *swarmui.PanelState {
+	if sh.swarmHintRev != nil {
+		_ = sh.swarmHintRev.Get()
+	}
+	if ctx.chatSess != nil {
+		agentRaw := ""
+		if ctx.chatSess.AgentID != nil {
+			agentRaw = ctx.chatSess.AgentID.Get()
+		}
+		if sh.isChatAgentAntigravity(ctx.chatSess, agentRaw) {
+			return sh.swarmStateIfExists(ctx.sessionID)
+		}
+		return nil
+	}
+	if ctx.paneID != "" {
+		return sh.swarmStateIfExists(paneSwarmKey(ctx.paneID))
+	}
+	return nil
+}
+
 func (sh *Shell) rightSubagentOrSwarmTab(tokens kit.Tokens) {
-	ui.Dynamic(func() {
-		if sh.activeChatTab != nil {
-			_ = sh.activeChatTab.Get()
-		}
-		if sh.activeTabRev != nil {
-			_ = sh.activeTabRev.Get()
-		}
-		if sh.swarmHintRev != nil {
-			_ = sh.swarmHintRev.Get()
-		}
-		var sess *chatui.SessionState
-		var paneID string
-		ui.Untrack(func() struct{} {
-			sess, paneID = sh.activeSwarmContext()
-			return struct{}{}
-		})
-		var st *swarmui.PanelState
-		if sess != nil {
-			agentRaw := ""
-			if sess.AgentID != nil {
-				agentRaw = sess.AgentID.Get()
-			}
-			if sh.isChatAgentAntigravity(sess, agentRaw) {
-				st = sh.swarmStateIfExists(sess.SessionID)
-			}
-		} else if paneID != "" {
-			st = sh.swarmStateIfExists(paneSwarmKey(paneID))
-		}
+	tabState := ui.NewMemo(func() rightSwarmTabState {
+		st := sh.swarmStateForSidebarContext(sh.activeSidebarSwarmContext())
 		title := sh.T(i18n.KeyShellRightTabSubagent)
 		a11y := "Right Sidebar Subagent"
-		if st != nil {
+		if st != nil && st.Snapshot != nil {
 			snap := st.Snapshot.Get()
 			if snap.HasSwarm {
 				title = sh.T(i18n.KeyChatSwarmTitle)
@@ -2317,88 +2348,78 @@ func (sh *Shell) rightSubagentOrSwarmTab(tokens kit.Tokens) {
 				a11y = "Right Sidebar Swarm"
 			}
 		}
-		sh.rightPaneSegTab(tokens, a11y, title, icons.Agent, RightSubagent)
+		return rightSwarmTabState{a11y: a11y, title: title}
+	})
+	ui.Dynamic(func() {
+		state := tabState.Get()
+		ui.Untrack(func() struct{} {
+			sh.rightPaneSegTab(tokens, state.a11y, state.title, icons.Agent, RightSubagent)
+			return struct{}{}
+		})
 	})
 }
 
 func (sh *Shell) renderSubagentSidebarPane(tokens kit.Tokens) {
+	ctxMemo := ui.NewMemo(sh.activeSidebarSwarmContext)
+	ui.Watch(ctxMemo.Get, func(cur, _ subagentSidebarContext) {
+		if cur.chatSess != nil {
+			sh.ensureSwarmWatchIfAntigravity(cur.sessionID)
+		} else if cur.paneID != "" {
+			sh.ensurePaneSwarmDiscoveryAsync(cur.paneID)
+		}
+	})
+	targetMemo := ui.NewMemo(func() subagentSidebarTarget {
+		ctx := ctxMemo.Get()
+		st := sh.swarmStateForSidebarContext(ctx)
+		var activeSwarm *swarmui.PanelState
+		if st != nil && st.Snapshot != nil && st.Snapshot.Get().HasSwarm {
+			activeSwarm = st
+		}
+		if ctx.chatSess != nil {
+			return subagentSidebarTarget{
+				chatSess:   ctx.chatSess,
+				sessionID:  ctx.sessionID,
+				swarmState: activeSwarm,
+			}
+		}
+		if ctx.paneID != "" && activeSwarm != nil {
+			return subagentSidebarTarget{
+				paneID:     ctx.paneID,
+				swarmState: activeSwarm,
+			}
+		}
+		return subagentSidebarTarget{}
+	})
 	ui.Dynamic(func() {
-		tabID := ""
-		if sh.activeChatTab != nil {
-			tabID = sh.activeChatTab.Get()
-		}
-		if sh.activeTabRev != nil {
-			_ = sh.activeTabRev.Get()
-		}
+		target := targetMemo.Get()
 		ui.Untrack(func() struct{} {
-			var sess *chatui.SessionState
-			if tabID != "" {
-				sess = sh.ChatSessionForTab(tabID)
-			}
-			if sess == nil {
-				sess = sh.SplitChatSession()
-			}
-			var actions chatui.ChatActions
-			if sess != nil {
-				actions = sh.chatActionsFor(sess, "")
-				sh.ensureSwarmWatchIfAntigravity(sess.SessionID)
-				ui.Dynamic(func() {
-					if sh.swarmHintRev != nil {
-						_ = sh.swarmHintRev.Get()
-					}
-					agentRaw := ""
-					if sess.AgentID != nil {
-						agentRaw = sess.AgentID.Get()
-					}
-					var st *swarmui.PanelState
-					if sh.isChatAgentAntigravity(sess, agentRaw) {
-						st = sh.swarmStateIfExists(sess.SessionID)
-					}
-					if st != nil && st.Snapshot.Get().HasSwarm {
-						swarmui.RenderPanel(swarmui.PanelProps{
-							Tokens:  tokens,
-							State:   st,
-							Actions: sh.swarmPanelActions(sess.SessionID),
-						})
-						return
-					}
-					chatui.RenderSubagentPanel(chatui.SubagentPanelProps{
+			if target.chatSess != nil {
+				if target.swarmState != nil {
+					swarmui.RenderPanel(swarmui.PanelProps{
 						Tokens:  tokens,
-						State:   sess,
-						Actions: actions,
-					})
-				})
-				return struct{}{}
-			}
-			if sh.workspace != nil {
-				if paneID := strings.TrimSpace(sh.workspace.ActivePaneID()); paneID != "" {
-					sh.ensurePaneSwarmDiscoveryAsync(paneID)
-					ui.Dynamic(func() {
-						if sh.swarmHintRev != nil {
-							_ = sh.swarmHintRev.Get()
-						}
-						st := sh.swarmStateIfExists(paneSwarmKey(paneID))
-						if st != nil && st.Snapshot.Get().HasSwarm {
-							swarmui.RenderPanel(swarmui.PanelProps{
-								Tokens:  tokens,
-								State:   st,
-								Actions: sh.paneSwarmPanelActions(paneID),
-							})
-							return
-						}
-						chatui.RenderSubagentPanel(chatui.SubagentPanelProps{
-							Tokens:  tokens,
-							State:   nil,
-							Actions: actions,
-						})
+						State:   target.swarmState,
+						Actions: sh.swarmPanelActions(target.sessionID),
 					})
 					return struct{}{}
 				}
+				chatui.RenderSubagentPanel(chatui.SubagentPanelProps{
+					Tokens:  tokens,
+					State:   target.chatSess,
+					Actions: sh.chatActionsFor(target.chatSess, ""),
+				})
+				return struct{}{}
+			}
+			if target.paneID != "" && target.swarmState != nil {
+				swarmui.RenderPanel(swarmui.PanelProps{
+					Tokens:  tokens,
+					State:   target.swarmState,
+					Actions: sh.paneSwarmPanelActions(target.paneID),
+				})
+				return struct{}{}
 			}
 			chatui.RenderSubagentPanel(chatui.SubagentPanelProps{
-				Tokens:  tokens,
-				State:   sess,
-				Actions: actions,
+				Tokens: tokens,
+				State:  nil,
 			})
 			return struct{}{}
 		})
