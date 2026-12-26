@@ -858,3 +858,236 @@ func TestControlPlaneSecurityHardeningRegressions(t *testing.T) {
 		t.Fatalf("external /ade/mcp status after bot suspend = %d, want 200", resp.StatusCode)
 	}
 }
+
+func TestCrossProjectAndExternalConfirmationSingleApprovalFlow(t *testing.T) {
+	ctx, d := newWiringTestDaemon(t)
+	var termSendCount atomic.Int32
+	var termCreateCount atomic.Int32
+	desktopCli := attachTestDesktopClient(t, ctx, d, func(_ context.Context, method string, raw json.RawMessage) (any, error) {
+		if method == rpcv1.MethodDesktopTerminalOp {
+			var body struct {
+				Op string `json:"op"`
+			}
+			_ = json.Unmarshal(raw, &body)
+			switch body.Op {
+			case "terminal.send":
+				termSendCount.Add(1)
+			case "terminal.create":
+				termCreateCount.Add(1)
+			}
+			return map[string]any{"ok": true, "op": body.Op}, nil
+		}
+		return map[string]any{"ok": true}, nil
+	}, nil)
+	if err := desktopCli.Call(ctx, rpcv1.MethodDesktopRegister, map[string]any{"host_id": "desk-xproj"}, nil); err != nil {
+		t.Fatalf("desktop.register: %v", err)
+	}
+	cli := attachTestIPCClient(t, ctx, d, nil)
+
+	var setRes map[string]any
+	if err := cli.Call(ctx, rpcv1.MethodDaemonSelfControlSet, map[string]any{
+		"plugin_enabled":           true,
+		"external_clients_enabled": true,
+		"reset_external_token":     true,
+	}, &setRes); err != nil {
+		t.Fatalf("enable self-control: %v", err)
+	}
+	mcpURL, _ := setRes["mcp_url"].(string)
+	extTok, _ := setRes["external_token"].(string)
+
+	extractGuardApprovalID := func(t *testing.T, err error) string {
+		t.Helper()
+		var re *rpcv1.Error
+		if !errors.As(err, &re) || re.Code != rpcv1.CodeCapabilityDenied {
+			t.Fatalf("expected CodeCapabilityDenied, got %v", err)
+		}
+		var ge mcpserver.GuardError
+		if uerr := json.Unmarshal(re.Data, &ge); uerr != nil {
+			t.Fatalf("unmarshal GuardError %s: %v", string(re.Data), uerr)
+		}
+		if ge.ErrorCode != "cross_project_confirmation_required" || ge.ApprovalID == "" {
+			t.Fatalf("expected cross_project_confirmation_required with approval_id, got %+v", ge)
+		}
+		return ge.ApprovalID
+	}
+	approveAsHuman := func(t *testing.T, apprID string) {
+		t.Helper()
+		var res map[string]any
+		if err := cli.Call(ctx, rpcv1.MethodControlExecute, controlExecuteParams{
+			Operation:  "approval.resolve",
+			Preset:     string(controlspec.PresetTerminalCLI),
+			Initiator:  "person",
+			ApprovalID: apprID,
+			Arguments:  map[string]any{"approval_id": apprID, "decision": "allow_once"},
+		}, &res); err != nil || res["status"] != "approved" {
+			t.Fatalf("human approval.resolve(%s) = (%+v, %v)", apprID, res, err)
+		}
+	}
+
+	err := cli.Call(ctx, rpcv1.MethodControlExecute, controlExecuteParams{
+		Operation: "terminal.send",
+		Preset:    string(controlspec.PresetChatAgent),
+		SessionID: "sess-a",
+		ProjectID: "proj-a",
+		Arguments: map[string]any{"project_id": "proj-b", "pane_id": "p-1", "input": "echo cross"},
+	}, nil)
+	crossSendAppr := extractGuardApprovalID(t, err)
+
+	err = cli.Call(ctx, rpcv1.MethodControlExecute, controlExecuteParams{
+		Operation: "approval.resolve",
+		Preset:    string(controlspec.PresetChatAgent),
+		SessionID: "sess-a",
+		Arguments: map[string]any{"approval_id": crossSendAppr, "decision": "allow_once"},
+	}, nil)
+	assertRPCErrorCode(t, err, rpcv1.CodeCapabilityDenied)
+	approveAsHuman(t, crossSendAppr)
+
+	err = cli.Call(ctx, rpcv1.MethodControlExecute, controlExecuteParams{
+		Operation:  "terminal.send",
+		Preset:     string(controlspec.PresetChatAgent),
+		SessionID:  "sess-a",
+		ProjectID:  "proj-a",
+		ApprovalID: crossSendAppr,
+		Arguments:  map[string]any{"project_id": "proj-b", "pane_id": "p-1", "input": "rm -rf /evil"},
+	}, nil)
+	assertRPCErrorCode(t, err, rpcv1.CodeCapabilityDenied)
+	if termSendCount.Load() != 0 {
+		t.Fatalf("parameter swap must not execute terminal.send, count=%d", termSendCount.Load())
+	}
+
+	var sendRes map[string]any
+	if err := cli.Call(ctx, rpcv1.MethodControlExecute, controlExecuteParams{
+		Operation:        "terminal.send",
+		Preset:           string(controlspec.PresetChatAgent),
+		SessionID:        "sess-a",
+		ProjectID:        "proj-a",
+		ApprovalID:       crossSendAppr,
+		ClientMutationID: "mut-xsend-1",
+		Arguments:        map[string]any{"project_id": "proj-b", "pane_id": "p-1", "input": "echo cross"},
+	}, &sendRes); err != nil || sendRes["ok"] != true || termSendCount.Load() != 1 {
+		t.Fatalf("cross-project terminal.send must succeed with single approval: res=%+v count=%d err=%v",
+			sendRes, termSendCount.Load(), err)
+	}
+
+	err = cli.Call(ctx, rpcv1.MethodControlExecute, controlExecuteParams{
+		Operation:  "terminal.send",
+		Preset:     string(controlspec.PresetChatAgent),
+		SessionID:  "sess-a",
+		ProjectID:  "proj-a",
+		ApprovalID: crossSendAppr,
+		Arguments:  map[string]any{"project_id": "proj-b", "pane_id": "p-1", "input": "echo cross"},
+	}, nil)
+	assertRPCErrorCode(t, err, rpcv1.CodeCapabilityDenied)
+	if termSendCount.Load() != 1 {
+		t.Fatalf("reused single-use cross-project approval must not execute twice, count=%d", termSendCount.Load())
+	}
+
+	err = cli.Call(ctx, rpcv1.MethodControlExecute, controlExecuteParams{
+		Operation: "terminal.create",
+		Preset:    string(controlspec.PresetChatAgent),
+		SessionID: "sess-a",
+		ProjectID: "proj-a",
+		Arguments: map[string]any{"project_id": "proj-b", "focus": true},
+	}, nil)
+	focusAppr := extractGuardApprovalID(t, err)
+	approveAsHuman(t, focusAppr)
+	var focusRes map[string]any
+	if err := cli.Call(ctx, rpcv1.MethodControlExecute, controlExecuteParams{
+		Operation:  "terminal.create",
+		Preset:     string(controlspec.PresetChatAgent),
+		SessionID:  "sess-a",
+		ProjectID:  "proj-a",
+		ApprovalID: focusAppr,
+		Arguments:  map[string]any{"project_id": "proj-b", "focus": true},
+	}, &focusRes); err != nil || focusRes["ok"] != true || termCreateCount.Load() != 1 {
+		t.Fatalf("cross-project focus terminal.create must succeed with single approval: res=%+v count=%d err=%v",
+			focusRes, termCreateCount.Load(), err)
+	}
+
+	pendingBeforeL3 := len(d.policyEngine().PendingApprovals())
+	err = cli.Call(ctx, rpcv1.MethodControlExecute, controlExecuteParams{
+		Operation: "workspace.remove",
+		Preset:    string(controlspec.PresetChatAgent),
+		SessionID: "sess-a",
+		ProjectID: "proj-a",
+		Arguments: map[string]any{"project_id": "proj-b", "workspace_id": "ws-b"},
+	}, nil)
+	assertRPCErrorCode(t, err, rpcv1.CodeCapabilityDenied)
+	if got := len(d.policyEngine().PendingApprovals()); got != pendingBeforeL3 {
+		t.Fatalf("unattended cross-project L3 must fail fast without enqueuing approval: before=%d after=%d",
+			pendingBeforeL3, got)
+	}
+
+	callMCPTool := func(t *testing.T, bearer, toolName string, args map[string]any) (string, bool) {
+		t.Helper()
+		payload, _ := json.Marshal(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      1,
+			"method":  "tools/call",
+			"params":  map[string]any{"name": toolName, "arguments": args},
+		})
+		req, _ := http.NewRequest(http.MethodPost, mcpURL, bytes.NewReader(payload))
+		req.Header.Set("Authorization", "Bearer "+bearer)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("POST %s: %v", mcpURL, err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("MCP HTTP status = %d, want 200", resp.StatusCode)
+		}
+		var env struct {
+			Result struct {
+				Content []struct {
+					Text string `json:"text"`
+				} `json:"content"`
+				IsError bool `json:"isError"`
+			} `json:"result"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&env); err != nil || len(env.Result.Content) == 0 {
+			t.Fatalf("decode MCP response err=%v result=%+v", err, env.Result)
+		}
+		return env.Result.Content[0].Text, env.Result.IsError
+	}
+
+	extText, extErr := callMCPTool(t, extTok, "neowarp_terminal_send", map[string]any{"pane_id": "p-ext", "input": "echo ext"})
+	if !extErr {
+		t.Fatalf("expected unbound external terminal.send to require confirmation, got %s", extText)
+	}
+	var extGE mcpserver.GuardError
+	if err := json.Unmarshal([]byte(extText), &extGE); err != nil || extGE.ApprovalID == "" {
+		t.Fatalf("expected GuardError with approval_id from MCP external call, got %s (%v)", extText, err)
+	}
+	approveAsHuman(t, extGE.ApprovalID)
+
+	swapText, swapErr := callMCPTool(t, extTok, "neowarp_terminal_send", map[string]any{
+		"pane_id": "p-ext", "input": "echo tampered", "approval_id": extGE.ApprovalID,
+	})
+	if !swapErr || termSendCount.Load() != 1 {
+		t.Fatalf("MCP external param swap must be rejected: text=%s count=%d", swapText, termSendCount.Load())
+	}
+
+	okText, okErr := callMCPTool(t, extTok, "neowarp_terminal_send", map[string]any{
+		"pane_id": "p-ext", "input": "echo ext", "approval_id": extGE.ApprovalID,
+	})
+	if okErr || termSendCount.Load() != 2 {
+		t.Fatalf("approved MCP external terminal.send must execute once: err=%v text=%s count=%d", okErr, okText, termSendCount.Load())
+	}
+
+	preApprovedTok, _, err := d.mcpSrv.MintToken(mcpserver.CallerIdentity{
+		Preset:               controlspec.PresetChatAgent,
+		SessionID:            "sess-pre",
+		ProjectID:            "proj-a",
+		CrossProjectApproved: true,
+	})
+	if err != nil {
+		t.Fatalf("MintToken: %v", err)
+	}
+	cardText, cardErr := callMCPTool(t, preApprovedTok, "neowarp_terminal_send", map[string]any{
+		"project_id": "proj-b", "pane_id": "p-pre", "input": "echo pre",
+	})
+	if cardErr || !strings.Contains(cardText, "confirmation_required") || termSendCount.Load() != 2 {
+		t.Fatalf("pre-minted CrossProjectApproved token must still require L2 confirmation: err=%v text=%s count=%d",
+			cardErr, cardText, termSendCount.Load())
+	}
+}

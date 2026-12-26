@@ -850,7 +850,7 @@ func (d *Daemon) handleWarehouseSave(ctx context.Context, raw json.RawMessage) (
 		if err != nil {
 			return nil, err
 		}
-		rec, _, err := home.GetCanvas(botHome, fromCanvas)
+		rec, _, err := home.GetCanvasForSession(botHome, params.SessionID, fromCanvas)
 		if err != nil {
 			return nil, mapBotUIError(err)
 		}
@@ -1274,6 +1274,7 @@ func (d *Daemon) handleBoardPin(ctx context.Context, raw json.RawMessage) (any, 
 	var collapsed bool
 	var order int
 	var prevFeeds []home.FeedSpec
+	var existingOwnerSessionID string
 	callerSessionID := strings.TrimSpace(params.SessionID)
 	d.feedBundleMu.Lock()
 	if boardID != "" {
@@ -1282,6 +1283,7 @@ func (d *Daemon) handleBoardPin(ctx context.Context, raw json.RawMessage) (any, 
 				d.feedBundleMu.Unlock()
 				return nil, mapBotUIError(err)
 			}
+			existingOwnerSessionID = strings.TrimSpace(existing.OwnerSessionID)
 			prevFeeds = existing.Feeds
 			if params.Collapsed == nil {
 				collapsed = existing.Collapsed
@@ -1291,6 +1293,7 @@ func (d *Daemon) handleBoardPin(ctx context.Context, raw json.RawMessage) (any, 
 			}
 		}
 	}
+	boardOwnerSessionID := firstNonEmptyStr(callerSessionID, existingOwnerSessionID)
 	if params.Collapsed != nil {
 		collapsed = *params.Collapsed
 	}
@@ -1308,7 +1311,9 @@ func (d *Daemon) handleBoardPin(ctx context.Context, raw json.RawMessage) (any, 
 				d.feedBundleMu.Unlock()
 				return nil, serr
 			}
-			rewritten, clonedFeeds, ferr := d.cloneFeedsForBoardPin(sup, dataDir, botID, canvasFolder, boardID, srcCanvasRec, source)
+			rewritten, clonedFeeds, ferr := d.cloneFeedsForBoardPin(
+				sup, dataDir, botID, canvasFolder, boardID, boardOwnerSessionID, srcCanvasRec, source,
+			)
 			if ferr != nil {
 				d.gcUnreferencedFeedBundlesLocked(dataDir)
 				d.feedBundleMu.Unlock()
@@ -1411,14 +1416,17 @@ func (d *Daemon) handleBoardClaim(ctx context.Context, raw json.RawMessage) (any
 	if err != nil {
 		return nil, mapBotUIError(err)
 	}
+	d.feedBundleMu.Lock()
 	existing, _, err := home.GetBoard(dataDir, id)
 	if err != nil {
+		d.feedBundleMu.Unlock()
 		return nil, mapBotUIError(err)
 	}
 	newOwner := strings.TrimSpace(params.SessionID)
 	if !params.Force && strings.TrimSpace(existing.OwnerSessionID) != "" &&
 		strings.TrimSpace(existing.OwnerSessionID) != newOwner &&
 		d.isBotSessionActive(ctx, existing.OwnerSessionID) {
+		d.feedBundleMu.Unlock()
 		return nil, mapBotUIError(fmt.Errorf(
 			"%w: board %q is still owned by active session %q",
 			home.ErrBoardOwnerLocked, id, existing.OwnerSessionID,
@@ -1426,8 +1434,11 @@ func (d *Daemon) handleBoardClaim(ctx context.Context, raw json.RawMessage) (any
 	}
 	updated, err := home.ClaimBoard(dataDir, id, newOwner)
 	if err != nil {
+		d.feedBundleMu.Unlock()
 		return nil, mapBotUIError(err)
 	}
+	d.syncBoardFeedsAfterClaimLocked(updated)
+	d.feedBundleMu.Unlock()
 	d.pushDesktopBoardSync()
 	return boardGetResult{
 		BoardRecord:    updated,

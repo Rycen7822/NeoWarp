@@ -3169,3 +3169,203 @@ func TestFeedCLIFlagsManualStartAndZeroFeedRepin(t *testing.T) {
 		t.Fatalf("expected old bundle GC'd after 0-feed re-pin")
 	}
 }
+
+func TestBoardFeedOwnershipClaimAndWarehouseCanvasIsolationRPC(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	d, err := newDaemonWithOptions(
+		ctx,
+		Config{Stdio: true, DataDir: t.TempDir(), IdleTimeout: 0},
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+		cancel,
+		daemonOptions{},
+	)
+	if err != nil {
+		t.Fatalf("newDaemonWithOptions: %v", err)
+	}
+	defer d.Close()
+
+	cli := attachTestIPCClient(t, ctx, d, nil)
+
+	var bot rpcv1.BotRecord
+	if err := cli.Call(ctx, rpcv1.MethodBotCreate, rpcv1.BotCreateParams{
+		Slug: "own-bot", Name: "OwnBot", Agent: "pi",
+	}, &bot); err != nil {
+		t.Fatalf("bot.create: %v", err)
+	}
+	var sessA, sessB, sessC rpcv1.BotSessionRecord
+	for _, item := range []struct {
+		chatID string
+		title  string
+		dst    *rpcv1.BotSessionRecord
+	}{
+		{"own-a", "A", &sessA},
+		{"own-b", "B", &sessB},
+		{"own-c", "C", &sessC},
+	} {
+		if err := cli.Call(ctx, rpcv1.MethodBotSessionCreate, rpcv1.BotSessionCreateParams{
+			BotID: bot.ID, ChatID: item.chatID, Title: item.title,
+		}, item.dst); err != nil {
+			t.Fatalf("bot.session.create %s: %v", item.title, err)
+		}
+	}
+
+	scriptDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(scriptDir, "mon.txt"), []byte("1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var canvasA, canvasB, privateA canvasGetResult
+	if err := cli.Call(ctx, rpcv1.MethodCanvasCreate, map[string]any{
+		"id":            "shared-slug",
+		"bot_id":        bot.ID,
+		"session_id":    sessA.SessionID,
+		"title":         "Title A",
+		"subtitle":      "Sub A",
+		"openui_source": `m = Query("feed.read", {id: "mon"}, {}, 2)` + "\n" + `root = Text("Private A")`,
+	}, &canvasA); err != nil {
+		t.Fatalf("canvas A create: %v", err)
+	}
+	if err := cli.Call(ctx, rpcv1.MethodCanvasCreate, map[string]any{
+		"id":            "only-a",
+		"bot_id":        bot.ID,
+		"session_id":    sessA.SessionID,
+		"title":         "Secret A",
+		"subtitle":      "Only A",
+		"openui_source": `root = Text("Top Secret A")`,
+	}, &privateA); err != nil {
+		t.Fatalf("privateA create: %v", err)
+	}
+
+	var attached struct {
+		Feed home.FeedSpec `json:"feed"`
+	}
+	startFalse := false
+	if err := cli.Call(ctx, rpcv1.MethodFeedAttach, map[string]any{
+		"id":         "mon",
+		"canvas_id":  canvasA.ID,
+		"bot_id":     bot.ID,
+		"session_id": sessA.SessionID,
+		"mode":       "pull",
+		"script_dir": scriptDir,
+		"command":    []string{"echo", "{}"},
+		"start":      &startFalse,
+	}, &attached); err != nil {
+		t.Fatalf("feed.attach: %v", err)
+	}
+
+	if err := cli.Call(ctx, rpcv1.MethodCanvasCreate, map[string]any{
+		"id":            "shared-slug",
+		"bot_id":        bot.ID,
+		"session_id":    sessB.SessionID,
+		"title":         "Title B",
+		"subtitle":      "Sub B",
+		"openui_source": `m = Query("feed.read", {id: "` + attached.Feed.ID + `"}, {}, 2)` + "\n" + `root = Text("Canvas B")`,
+	}, &canvasB); err != nil {
+		t.Fatalf("canvas B create: %v", err)
+	}
+	if !strings.HasPrefix(canvasB.ID, "s:") {
+		t.Fatalf("expected scoped canvas ID for sessB, got %q", canvasB.ID)
+	}
+
+	err = cli.Call(ctx, rpcv1.MethodWarehouseSave, map[string]any{
+		"id":             "leak-attempt",
+		"bot_id":         bot.ID,
+		"session_id":     sessB.SessionID,
+		"from_canvas_id": privateA.ID,
+	}, nil)
+	assertRPCErrorCode(t, err, rpcv1.CodeCapabilityDenied)
+
+	err = cli.Call(ctx, rpcv1.MethodWarehouseSave, map[string]any{
+		"id":             "leak-scoped",
+		"bot_id":         bot.ID,
+		"session_id":     sessA.SessionID,
+		"from_canvas_id": canvasB.ID,
+	}, nil)
+	assertRPCErrorCode(t, err, rpcv1.CodeCapabilityDenied)
+
+	var savedB home.WarehouseTemplate
+	if err := cli.Call(ctx, rpcv1.MethodWarehouseSave, map[string]any{
+		"id":             "tpl-b",
+		"bot_id":         bot.ID,
+		"session_id":     sessB.SessionID,
+		"from_canvas_id": "shared-slug",
+	}, &savedB); err != nil {
+		t.Fatalf("warehouse.save own scoped slug failed: %v", err)
+	}
+	if savedB.Name != "Title B" || !strings.Contains(savedB.OpenUISource, "Canvas B") {
+		t.Fatalf("warehouse.save resolved wrong canvas for sessB: %+v", savedB)
+	}
+
+	if err := cli.Call(ctx, rpcv1.MethodFeedConsume, map[string]any{
+		"canvas_id":  canvasB.ID,
+		"from_feed":  attached.Feed.ID,
+		"bot_id":     bot.ID,
+		"session_id": sessB.SessionID,
+	}, nil); err != nil {
+		t.Fatalf("feed.consume: %v", err)
+	}
+
+	var pinned boardGetResult
+	if err := cli.Call(ctx, rpcv1.MethodBoardPin, map[string]any{
+		"bot_id":     bot.ID,
+		"session_id": sessB.SessionID,
+		"canvas_id":  canvasB.ID,
+		"title":      "Board B",
+	}, &pinned); err != nil {
+		t.Fatalf("board.pin: %v", err)
+	}
+	if len(pinned.Feeds) != 1 || pinned.Feeds[0].OwnerSessionID != sessB.SessionID {
+		t.Fatalf("frozen board feed OwnerSessionID = %+v, want %q", pinned.Feeds, sessB.SessionID)
+	}
+	boardFeedID := pinned.Feeds[0].ID
+
+	var st feeds.StatusRecord
+	if err := cli.Call(ctx, rpcv1.MethodFeedStatus, map[string]any{"id": boardFeedID}, &st); err != nil {
+		t.Fatalf("feed.status: %v", err)
+	}
+	if st.OwnerSessionID != sessB.SessionID {
+		t.Fatalf("feed.status OwnerSessionID = %q, want %q", st.OwnerSessionID, sessB.SessionID)
+	}
+
+	for _, method := range []string{rpcv1.MethodFeedStart, rpcv1.MethodFeedStop, rpcv1.MethodFeedRestart} {
+		err = cli.Call(ctx, method, map[string]any{"id": boardFeedID, "session_id": sessA.SessionID}, nil)
+		assertRPCErrorCode(t, err, rpcv1.CodeCapabilityDenied)
+	}
+	if err := cli.Call(ctx, rpcv1.MethodFeedStart, map[string]any{"id": boardFeedID, "session_id": sessB.SessionID}, nil); err != nil {
+		t.Fatalf("board owner sessB feed.start failed: %v", err)
+	}
+	if err := cli.Call(ctx, rpcv1.MethodFeedRestart, map[string]any{"id": boardFeedID, "session_id": sessB.SessionID}, nil); err != nil {
+		t.Fatalf("board owner sessB feed.restart failed: %v", err)
+	}
+
+	var claimed boardGetResult
+	if err := cli.Call(ctx, rpcv1.MethodBoardClaim, map[string]any{
+		"id":         pinned.ID,
+		"session_id": sessC.SessionID,
+		"force":      true,
+	}, &claimed); err != nil {
+		t.Fatalf("board.claim(force): %v", err)
+	}
+	if len(claimed.Feeds) != 1 || claimed.Feeds[0].OwnerSessionID != sessC.SessionID {
+		t.Fatalf("claimed board feed OwnerSessionID = %+v, want %q", claimed.Feeds, sessC.SessionID)
+	}
+	if err := cli.Call(ctx, rpcv1.MethodFeedStatus, map[string]any{"id": boardFeedID}, &st); err != nil {
+		t.Fatalf("feed.status after claim: %v", err)
+	}
+	if st.OwnerSessionID != sessC.SessionID {
+		t.Fatalf("feed.status after claim OwnerSessionID = %q, want %q", st.OwnerSessionID, sessC.SessionID)
+	}
+
+	for _, method := range []string{rpcv1.MethodFeedStart, rpcv1.MethodFeedStop, rpcv1.MethodFeedRestart} {
+		err = cli.Call(ctx, method, map[string]any{"id": boardFeedID, "session_id": sessB.SessionID}, nil)
+		assertRPCErrorCode(t, err, rpcv1.CodeCapabilityDenied)
+	}
+	if err := cli.Call(ctx, rpcv1.MethodFeedRestart, map[string]any{"id": boardFeedID, "session_id": sessC.SessionID}, nil); err != nil {
+		t.Fatalf("new owner sessC feed.restart failed: %v", err)
+	}
+	if err := cli.Call(ctx, rpcv1.MethodFeedStop, map[string]any{"id": boardFeedID, "session_id": sessC.SessionID}, nil); err != nil {
+		t.Fatalf("new owner sessC feed.stop failed: %v", err)
+	}
+}

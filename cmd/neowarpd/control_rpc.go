@@ -384,7 +384,7 @@ func (d *Daemon) handleControlExecute(ctx context.Context, raw json.RawMessage) 
 			if !errors.As(err, &ge) || !errors.Is(err, mcpserver.ErrCrossProjectConfirmationRequired) {
 				return nil, capDeniedErr(err.Error())
 			}
-			approved, aerr := d.authorizeCrossProjectWithApproval(ctx, caller, op, ge, approvalID)
+			approved, aerr := d.authorizeCrossProjectWithApproval(ctx, caller, op, args, ge, approvalID)
 			if aerr != nil {
 				return nil, aerr
 			}
@@ -393,6 +393,7 @@ func (d *Daemon) handleControlExecute(ctx context.Context, raw json.RawMessage) 
 				return nil, &rpcv1.Error{Code: rpcv1.CodeCapabilityDenied, Message: ge.Message, Data: rawGE}
 			}
 			caller.CrossProjectApproved = true
+			caller.CrossProjectAuthVerified = true
 		}
 	}
 	return d.executeWithReceipt(ctx, caller, op, args, approvalID)
@@ -538,7 +539,7 @@ func (d *Daemon) dispatchControlOpWithApproval(
 	if err := d.checkCallerAndOp(caller.Preset, op); err != nil {
 		return nil, err
 	}
-	if op.EffectiveRequiresConfirm(args) {
+	if op.EffectiveRequiresConfirm(args) && !caller.CrossProjectAuthVerified {
 		if card, err := d.enforceControlConfirmation(ctx, caller, op, args, approvalID); err != nil || card != nil {
 			return card, err
 		}
@@ -634,20 +635,45 @@ func (d *Daemon) enforceControlConfirmation(
 func (d *Daemon) authorizeCrossProject(
 	ctx context.Context, caller mcpserver.CallerIdentity, op controlspec.Operation, args map[string]any, ge *mcpserver.GuardError,
 ) (bool, error) {
-	return d.authorizeCrossProjectWithApproval(ctx, caller, op, ge, firstArgString(args, "approval_id"))
+	return d.authorizeCrossProjectWithApproval(ctx, caller, op, args, ge, firstArgString(args, "approval_id"))
 }
 
 func (d *Daemon) authorizeCrossProjectWithApproval(
-	ctx context.Context, caller mcpserver.CallerIdentity, op controlspec.Operation, ge *mcpserver.GuardError, approvalID string,
+	ctx context.Context, caller mcpserver.CallerIdentity, op controlspec.Operation,
+	args map[string]any, ge *mcpserver.GuardError, approvalID string,
 ) (bool, error) {
 	if op.Name == "approval.resolve" {
 		return false, nil
 	}
-	digest := fmt.Sprintf("cross:%s:%s:%s", op.Name, ge.TargetProjectID, ge.TargetWorkspaceID)
+	initKind := parseControlInitiator(caller)
+	needsConfirm := op.EffectiveRequiresConfirm(args)
+	if needsConfirm && op.Risk == controlspec.RiskL3 && initKind.IsUnattended() {
+		return false, capDeniedErr(control.ErrUnattendedL3Blocked.Error())
+	}
+	fp, err := controlspec.ComputeFingerprint(op.Name, args)
+	if err != nil {
+		return false, err
+	}
+	targetProj, targetWS, msg := "", "", "cross-project access requires explicit human confirmation"
+	if ge != nil {
+		targetProj, targetWS, msg = ge.TargetProjectID, ge.TargetWorkspaceID, ge.Message
+	}
+	digest := fmt.Sprintf("cross:%s:%s:%s:%s", op.Name, targetProj, targetWS, fp)
 	if d.hasApprovedDigestGrant(caller, op.Name, digest, approvalID, false) {
 		return true, nil
 	}
-	d.enqueuePolicyApproval(ctx, caller, parseControlInitiator(caller), op.Name, digest, policy.ActionPostComment, ge.Message)
+	action := policy.ActionPostComment
+	if needsConfirm && op.Risk == controlspec.RiskL3 {
+		action = policy.ActionDeleteExternalAsset
+	}
+	summary := msg
+	if needsConfirm {
+		summary = fmt.Sprintf("%s; confirm %s (%s)", msg, op.Name, op.Summary)
+	}
+	reqID := d.enqueuePolicyApproval(ctx, caller, initKind, op.Name, digest, action, summary)
+	if ge != nil {
+		ge.ApprovalID = reqID
+	}
 	return false, nil
 }
 

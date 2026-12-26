@@ -27,17 +27,18 @@ var (
 
 // CallerIdentity binds a minted Bearer token to a verified NeoWarp caller scope.
 type CallerIdentity struct {
-	TokenID              string             `json:"token_id,omitempty"`
-	Preset               controlspec.Preset `json:"preset"`
-	Initiator            string             `json:"initiator,omitempty"`
-	SessionID            string             `json:"session_id,omitempty"`
-	BotID                string             `json:"bot_id,omitempty"`
-	WorkerID             string             `json:"worker_id,omitempty"`
-	ProjectID            string             `json:"project_id,omitempty"`
-	WorkspaceID          string             `json:"workspace_id,omitempty"`
-	TabID                string             `json:"tab_id,omitempty"`
-	PaneID               string             `json:"pane_id,omitempty"`
-	CrossProjectApproved bool               `json:"-"`
+	TokenID                  string             `json:"token_id,omitempty"`
+	Preset                   controlspec.Preset `json:"preset"`
+	Initiator                string             `json:"initiator,omitempty"`
+	SessionID                string             `json:"session_id,omitempty"`
+	BotID                    string             `json:"bot_id,omitempty"`
+	WorkerID                 string             `json:"worker_id,omitempty"`
+	ProjectID                string             `json:"project_id,omitempty"`
+	WorkspaceID              string             `json:"workspace_id,omitempty"`
+	TabID                    string             `json:"tab_id,omitempty"`
+	PaneID                   string             `json:"pane_id,omitempty"`
+	CrossProjectApproved     bool               `json:"-"`
+	CrossProjectAuthVerified bool               `json:"-"`
 }
 
 func (c CallerIdentity) receiptCallerKey() string {
@@ -125,6 +126,7 @@ func (r *tokenRegistry) mint(identity CallerIdentity) (string, string, error) {
 	}
 	stored := identity
 	stored.TokenID = tokenID
+	stored.CrossProjectAuthVerified = false
 	r.entries[tokenID] = &tokenEntry{
 		id:        tokenID,
 		hash:      digest,

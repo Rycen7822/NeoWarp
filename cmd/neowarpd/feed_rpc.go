@@ -90,6 +90,7 @@ func (d *Daemon) ensureFeedSupervisor() *feeds.Supervisor {
 		if boards, err := home.LoadBoards(dataDir); err == nil {
 			for _, b := range boards {
 				for _, f := range b.Feeds {
+					f.OwnerSessionID = strings.TrimSpace(b.OwnerSessionID)
 					_, _ = sup.Register(b.BotID, feeds.ScopeBoard, b.ID, f)
 				}
 			}
@@ -289,6 +290,18 @@ func (d *Daemon) syncBoardFeedsAfterPinLocked(saved home.BoardRecord, prevFeeds 
 	}
 	if len(prevFeeds) > 0 {
 		d.gcUnreferencedFeedBundlesLocked(dataDir)
+	}
+}
+
+func (d *Daemon) syncBoardFeedsAfterClaimLocked(saved home.BoardRecord) {
+	if len(saved.Feeds) == 0 {
+		return
+	}
+	if sup := d.currentFeedSupervisor(); sup != nil {
+		for _, f := range saved.Feeds {
+			f.OwnerSessionID = strings.TrimSpace(saved.OwnerSessionID)
+			_, _ = sup.Register(saved.BotID, feeds.ScopeBoard, saved.ID, f)
+		}
 	}
 }
 
@@ -886,7 +899,7 @@ func uniqueBoardFeedSlug(base string, used map[string]struct{}) string {
 
 func (d *Daemon) cloneFeedsForBoardPin(
 	sup *feeds.Supervisor,
-	dataDir, botID, botHome, boardID string,
+	dataDir, botID, botHome, boardID, ownerSessionID string,
 	canvas home.CanvasRecord,
 	openUISource string,
 ) (string, []home.FeedSpec, error) {
@@ -928,7 +941,7 @@ func (d *Daemon) cloneFeedsForBoardPin(
 	for _, entry := range srcEntries {
 		src := entry.spec
 		boardSlug := uniqueBoardFeedSlug(src.Slug, usedSlugs)
-		cloned, err := freezeFeedSpecForBoard(bundles, boardID, boardSlug, src)
+		cloned, err := freezeFeedSpecForBoard(bundles, boardID, boardSlug, ownerSessionID, src)
 		if err != nil {
 			return "", nil, err
 		}
@@ -943,13 +956,14 @@ func (d *Daemon) cloneFeedsForBoardPin(
 
 func freezeFeedSpecForBoard(
 	bundles *feeds.BundleStore,
-	boardID, boardSlug string,
+	boardID, boardSlug, ownerSessionID string,
 	src home.FeedSpec,
 ) (home.FeedSpec, error) {
 	cloned := src
 	cloned.ClonedFrom = src.ID
 	cloned.Slug = boardSlug
 	cloned.ID = home.ScopedBoardKey(boardID, boardSlug)
+	cloned.OwnerSessionID = strings.TrimSpace(ownerSessionID)
 	cloned.Command = slices.Clone(src.Command)
 
 	if src.BundleHash != "" {

@@ -24,6 +24,10 @@ func TestHelperFeedWorkerProcess(t *testing.T) {
 		fmt.Println(`{"status":"live","metrics":{"loss":0.25,"step":4}}`)
 		os.Exit(0)
 	}
+	if mode == "pull_session" {
+		fmt.Printf("{\"status\":\"live\",\"metrics\":{\"session\":%q}}\n", os.Getenv("NEOWARP_SESSION_ID"))
+		os.Exit(0)
+	}
 	if mode == "crash_after_first_poll" {
 		marker := os.Getenv("NEOWARP_TEST_CRASH_MARKER")
 		shouldCrash := false
@@ -613,5 +617,61 @@ func TestSupervisorAutoRestartsHealthyRPCWorkerAfterUnexpectedExit(t *testing.T)
 			st, _ := sup.Status(spec.ID)
 			t.Fatalf("timed out waiting for auto-restart recovery (sawErr=%v status=%+v)", sawErrorWithExitCode, st)
 		}
+	}
+}
+
+func TestSupervisorBoardFeedOwnershipTransferMigratesWorkerEnv(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sup := NewSupervisor(SupervisorOptions{
+		DataDir:     t.TempDir(),
+		CanvasGrace: 50 * time.Millisecond,
+		BoardGrace:  50 * time.Millisecond,
+	})
+	defer sup.Close()
+
+	specA := bothome.FeedSpec{
+		ID:             bothome.ScopedBoardKey("board-own", "mon"),
+		Slug:           "mon",
+		OwnerSessionID: "sess-a",
+		Mode:           bothome.FeedModePull,
+		Command:        []string{exe, "-test.run=^TestHelperFeedWorkerProcess$"},
+		IntervalMS:     5000,
+		EnvVars:        map[string]string{"NEOWARP_TEST_FEED_HELPER": "pull_session"},
+	}
+	specB := specA
+	specB.OwnerSessionID = "sess-b"
+	if ComputeSpecHash(specA) == ComputeSpecHash(specB) {
+		t.Fatalf("ComputeSpecHash must distinguish OwnerSessionID for worker env isolation")
+	}
+	if _, err := sup.Register("bot-1", ScopeBoard, "board-own", specA); err != nil {
+		t.Fatalf("Register A: %v", err)
+	}
+	ctx := context.Background()
+	snapA, err := sup.Refresh(ctx, specA.ID, nil)
+	if err != nil || snapA.Metrics["session"] != "sess-a" {
+		t.Fatalf("Refresh under sess-a = (%+v, %v)", snapA, err)
+	}
+	if _, err := sup.AcquireLease(ctx, "desktop", LeaseOwner, "board-own", specA.ID); err != nil {
+		t.Fatalf("AcquireLease: %v", err)
+	}
+	if _, err := sup.Register("bot-1", ScopeBoard, "board-own", specB); err != nil {
+		t.Fatalf("Register B: %v", err)
+	}
+	gotSpec, _, ok := sup.Lookup(specA.ID)
+	if !ok || gotSpec.OwnerSessionID != "sess-b" {
+		t.Fatalf("Lookup after ownership transfer = (%+v, %v)", gotSpec, ok)
+	}
+	snapB, err := sup.Refresh(ctx, specA.ID, nil)
+	if err != nil || snapB.Metrics["session"] != "sess-b" {
+		t.Fatalf("Refresh after transfer to sess-b = (%+v, %v)", snapB, err)
+	}
+	if err := sup.StopFeed(specA.ID, "sess-a"); !errors.Is(err, ErrFeedAccessDenied) {
+		t.Fatalf("previous owner sess-a StopFeed expected ErrFeedAccessDenied, got %v", err)
+	}
+	if err := sup.StopFeed(specA.ID, "sess-b"); err != nil {
+		t.Fatalf("new owner sess-b StopFeed failed: %v", err)
 	}
 }

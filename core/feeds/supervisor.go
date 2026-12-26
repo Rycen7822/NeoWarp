@@ -189,21 +189,23 @@ func (s *Supervisor) Bundles() *BundleStore {
 
 func ComputeSpecHash(spec bothome.FeedSpec) string {
 	raw, _ := json.Marshal(struct {
-		Mode       string            `json:"m"`
-		EnvID      string            `json:"e"`
-		WorkingDir string            `json:"w"`
-		BundleHash string            `json:"b"`
-		RuntimeEnv string            `json:"r"`
-		Command    []string          `json:"c"`
-		EnvVars    map[string]string `json:"v,omitempty"`
+		OwnerSessionID string            `json:"o,omitempty"`
+		Mode           string            `json:"m"`
+		EnvID          string            `json:"e"`
+		WorkingDir     string            `json:"w"`
+		BundleHash     string            `json:"b"`
+		RuntimeEnv     string            `json:"r"`
+		Command        []string          `json:"c"`
+		EnvVars        map[string]string `json:"v,omitempty"`
 	}{
-		Mode:       spec.Mode,
-		EnvID:      spec.EnvID,
-		WorkingDir: spec.WorkingDir,
-		BundleHash: spec.BundleHash,
-		RuntimeEnv: spec.RuntimeEnv,
-		Command:    spec.Command,
-		EnvVars:    spec.EnvVars,
+		OwnerSessionID: strings.TrimSpace(spec.OwnerSessionID),
+		Mode:           spec.Mode,
+		EnvID:          spec.EnvID,
+		WorkingDir:     spec.WorkingDir,
+		BundleHash:     spec.BundleHash,
+		RuntimeEnv:     spec.RuntimeEnv,
+		Command:        spec.Command,
+		EnvVars:        spec.EnvVars,
 	})
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])[:16]

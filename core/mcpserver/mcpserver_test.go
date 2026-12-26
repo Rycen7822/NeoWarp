@@ -308,6 +308,7 @@ func TestD4AntiRecursionAndCrossProjectGuard(t *testing.T) {
 	var authCalls atomic.Int32
 	var allowCrossProject atomic.Bool
 
+	var lastDispatchedCaller atomic.Value
 	srv := New(Config{
 		PluginEnabled:   true,
 		ExternalEnabled: true,
@@ -329,13 +330,14 @@ func TestD4AntiRecursionAndCrossProjectGuard(t *testing.T) {
 		},
 		Dispatcher: DispatchFunc(func(
 			_ context.Context,
-			_ CallerIdentity,
+			caller CallerIdentity,
 			op controlspec.Operation,
 			args map[string]any,
 		) (any, error) {
 			if _, exists := args["cross_project_approved"]; exists {
 				t.Errorf("untrusted client cross_project_approved must be stripped before dispatcher")
 			}
+			lastDispatchedCaller.Store(caller)
 			calls.Add(1)
 			return map[string]any{"ok": true, "op": op.Name}, nil
 		}),
@@ -449,14 +451,18 @@ func TestD4AntiRecursionAndCrossProjectGuard(t *testing.T) {
 		t.Fatalf("expected server CrossProjectAuthorizer approval to dispatch once, res=%+v calls=%d auth=%d",
 			hookApprovedRes, calls.Load(), authCalls.Load())
 	}
+	if got, _ := lastDispatchedCaller.Load().(CallerIdentity); !got.CrossProjectApproved || !got.CrossProjectAuthVerified {
+		t.Fatalf("CrossProjectAuthorizer approval must propagate trusted flags to dispatcher, got %+v", got)
+	}
 
 	allowCrossProject.Store(false)
 	serverApprovedTok, _, err := srv.MintToken(CallerIdentity{
-		Preset:               controlspec.PresetBot,
-		SessionID:            "sess-admin",
-		ProjectID:            "proj-a",
-		WorkspaceID:          "ws-a",
-		CrossProjectApproved: true,
+		Preset:                   controlspec.PresetBot,
+		SessionID:                "sess-admin",
+		ProjectID:                "proj-a",
+		WorkspaceID:              "ws-a",
+		CrossProjectApproved:     true,
+		CrossProjectAuthVerified: true,
 	})
 	if err != nil {
 		t.Fatalf("mint server-approved bot: %v", err)
@@ -476,6 +482,9 @@ func TestD4AntiRecursionAndCrossProjectGuard(t *testing.T) {
 	trustedRes := decodeToolCallResult(t, trustedRec)
 	if trustedRes.IsError || calls.Load() != 2 {
 		t.Fatalf("expected CallerIdentity.CrossProjectApproved to dispatch, res=%+v calls=%d", trustedRes, calls.Load())
+	}
+	if got, _ := lastDispatchedCaller.Load().(CallerIdentity); !got.CrossProjectApproved || got.CrossProjectAuthVerified {
+		t.Fatalf("pre-minted token must keep CrossProjectAuthVerified=false, got %+v", got)
 	}
 
 	trustedSelfRec := postMCP(t, srv, "127.0.0.1:43123", "", serverApprovedTok, map[string]any{

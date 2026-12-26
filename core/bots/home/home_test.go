@@ -1020,13 +1020,33 @@ func TestCanvasSessionIsolationAndBoardOwnership(t *testing.T) {
 	}
 
 	board, err := PinBoard(dir, BoardRecord{
-		Title: "Shared", BotID: "bot-1", OwnerSessionID: "sess-a", OpenUISource: srcA,
+		Title:          "Shared",
+		BotID:          "bot-1",
+		OwnerSessionID: "sess-a",
+		OpenUISource:   srcA,
+		Feeds: []FeedSpec{{
+			ID:             ScopedBoardKey("board-1", "mon"),
+			Slug:           "mon",
+			OwnerSessionID: "sess-stale",
+			Mode:           FeedModePull,
+			Command:        []string{"echo", "{}"},
+		}},
 	})
 	if err != nil || board.OwnerSessionID != "sess-a" {
 		t.Fatalf("PinBoard = (%+v, %v)", board, err)
 	}
+	if len(board.Feeds) != 1 || board.Feeds[0].OwnerSessionID != "sess-a" {
+		t.Fatalf("PinBoard must normalize feed OwnerSessionID to board owner, got %+v", board.Feeds)
+	}
 	claimed, err := ClaimBoard(dir, board.ID, "sess-b")
 	if err != nil || claimed.OwnerSessionID != "sess-b" || claimed.Revision != 2 {
 		t.Fatalf("ClaimBoard = (%+v, %v)", claimed, err)
+	}
+	if len(claimed.Feeds) != 1 || claimed.Feeds[0].OwnerSessionID != "sess-b" {
+		t.Fatalf("ClaimBoard must propagate OwnerSessionID to frozen feeds, got %+v", claimed.Feeds)
+	}
+	reloaded, _, err := GetBoard(dir, board.ID)
+	if err != nil || len(reloaded.Feeds) != 1 || reloaded.Feeds[0].OwnerSessionID != "sess-b" {
+		t.Fatalf("reloaded board feeds after claim = (%+v, %v)", reloaded.Feeds, err)
 	}
 }

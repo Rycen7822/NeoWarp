@@ -181,7 +181,10 @@ func PinBoard(dataDir string, rec BoardRecord) (BoardRecord, error) {
 			rec.State = existing.State
 		}
 		if !replaceFeeds {
-			rec.Feeds = existing.Feeds
+			rec.Feeds = CloneFeedSpecs(existing.Feeds)
+		}
+		for i := range rec.Feeds {
+			rec.Feeds[i].OwnerSessionID = rec.OwnerSessionID
 		}
 		if rec.Order == 0 {
 			rec.Order = existing.Order
@@ -197,6 +200,9 @@ func PinBoard(dataDir string, rec BoardRecord) (BoardRecord, error) {
 	} else {
 		if rec.ID == "" {
 			rec.ID = newShortID("board")
+		}
+		for i := range rec.Feeds {
+			rec.Feeds[i].OwnerSessionID = rec.OwnerSessionID
 		}
 		rec.Revision = 1
 		fieldRevs := make(map[string]int64, len(rec.State))
@@ -415,6 +421,9 @@ func ClaimBoard(dataDir, id, newOwnerSessionID string) (BoardRecord, error) {
 	}
 	cur := records[idx]
 	cur.OwnerSessionID = strings.TrimSpace(newOwnerSessionID)
+	for i := range cur.Feeds {
+		cur.Feeds[i].OwnerSessionID = cur.OwnerSessionID
+	}
 	cur.Revision++
 	if cur.Revision < 1 {
 		cur.Revision = 1

@@ -375,7 +375,7 @@ func (s *Server) handleToolsCall(
 	}
 	delete(args, "cross_project_approved")
 
-	if rejected, ok := s.enforceScope(ctx, caller, op, args); !ok {
+	if rejected, ok := s.enforceScope(ctx, &caller, op, args); !ok {
 		writeRPC(w, rpcResponse{JSONRPC: "2.0", ID: id, Result: rejected})
 		return
 	}
@@ -525,11 +525,11 @@ func isConfirmationRequiredPayload(out any, text string) bool {
 
 func (s *Server) enforceScope(
 	ctx context.Context,
-	caller CallerIdentity,
+	caller *CallerIdentity,
 	op controlspec.Operation,
 	args map[string]any,
 ) (mcpToolCallResult, bool) {
-	err := ValidateDispatchScope(caller, op, args)
+	err := ValidateDispatchScope(*caller, op, args)
 	if err == nil {
 		return mcpToolCallResult{}, true
 	}
@@ -538,11 +538,13 @@ func (s *Server) enforceScope(
 		return toolErrorMap("scope_denied", err.Error()), false
 	}
 	if errors.Is(err, ErrCrossProjectConfirmationRequired) && s.crossProjectAuth != nil {
-		approved, authErr := s.crossProjectAuth(ctx, caller, op, args, ge)
+		approved, authErr := s.crossProjectAuth(ctx, *caller, op, args, ge)
 		if authErr != nil {
 			return toolErrorMap("cross_project_authorization_error", authErr.Error()), false
 		}
 		if approved {
+			caller.CrossProjectApproved = true
+			caller.CrossProjectAuthVerified = true
 			return mcpToolCallResult{}, true
 		}
 	}

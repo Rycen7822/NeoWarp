@@ -33,6 +33,7 @@ type GuardError struct {
 	Cause                error  `json:"-"`
 	ErrorCode            string `json:"error_code"`
 	ConfirmationRequired bool   `json:"confirmation_required,omitempty"`
+	ApprovalID           string `json:"approval_id,omitempty"`
 	Operation            string `json:"operation"`
 	CallerProjectID      string `json:"caller_project_id,omitempty"`
 	CallerWorkspaceID    string `json:"caller_workspace_id,omitempty"`
