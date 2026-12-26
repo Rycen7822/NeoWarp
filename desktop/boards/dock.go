@@ -433,18 +433,26 @@ func (d *DockState) ensureRuntime(
 	if d.runtimes == nil {
 		d.runtimes = make(map[string]*boardRuntimeEntry)
 	}
-	entry := ensureBoardRuntime(d.runtimes, toolHandler, rec)
+	entry, sourceChanged, hydrateState := ensureBoardRuntimeLocked(d.runtimes, toolHandler, rec)
 	pending, hasPending := d.pendingSnaps[rec.ID]
 	if hasPending {
 		delete(d.pendingSnaps, rec.ID)
 	}
 	d.mu.Unlock()
-	if hasPending && entry != nil && entry.rt != nil {
-		entry.rt.ImportRuntimeSnapshot(pending)
-		stateSnap := entry.rt.StateSnapshot()
-		d.mu.Lock()
-		entry.lastState = stateSnap
-		d.mu.Unlock()
+	if entry != nil && entry.rt != nil {
+		if sourceChanged {
+			entry.rt.CancelInFlight()
+		}
+		if len(hydrateState) > 0 {
+			hydrateBoardState(d, entry, hydrateState)
+		}
+		if hasPending {
+			entry.rt.ImportRuntimeSnapshot(pending)
+			stateSnap := entry.rt.StateSnapshot()
+			d.mu.Lock()
+			entry.lastState = stateSnap
+			d.mu.Unlock()
+		}
 	}
 	return entry
 }
@@ -1449,11 +1457,11 @@ func pruneBoardRuntimes(runtimes map[string]*boardRuntimeEntry, active []bothome
 	}
 }
 
-func ensureBoardRuntime(
+func ensureBoardRuntimeLocked(
 	runtimes map[string]*boardRuntimeEntry,
 	toolHandler openui.ToolHandlerCtx,
 	rec bothome.BoardRecord,
-) *boardRuntimeEntry {
+) (entry *boardRuntimeEntry, sourceChanged bool, hydrateState map[string]any) {
 	entry, ok := runtimes[rec.ID]
 	if !ok {
 		doc := parseBoardDocument(rec)
@@ -1464,24 +1472,23 @@ func ensureBoardRuntime(
 			doc:        doc,
 		}
 		runtimes[rec.ID] = entry
-		return entry
+		return entry, false, nil
 	}
 	entry.rt.SetToolHandlerCtx(toolHandler)
-	sourceChanged := rec.OpenUISource != entry.lastSource || entry.doc == nil
+	sourceChanged = rec.OpenUISource != entry.lastSource || entry.doc == nil
 	revChanged := rec.Revision != entry.lastRev
 	if sourceChanged {
-		entry.rt.CancelInFlight()
 		entry.doc = parseBoardDocument(rec)
 		entry.lastSource = rec.OpenUISource
 	}
 	if revChanged {
 		entry.lastRev = rec.Revision
-		hydrateBoardState(entry, rec.State)
+		hydrateState = rec.State
 		if entry.doc != nil {
 			entry.doc.ContextJSON = formatBoardContextJSON(rec.State)
 		}
 	}
-	return entry
+	return entry, sourceChanged, hydrateState
 }
 
 func parseBoardDocument(rec bothome.BoardRecord) *openui.Document {
@@ -1494,24 +1501,46 @@ func parseBoardDocument(rec bothome.BoardRecord) *openui.Document {
 	return doc
 }
 
-func hydrateBoardState(entry *boardRuntimeEntry, state map[string]any) {
-	if entry == nil || entry.rt == nil || len(state) == 0 {
-		return
+func normalizeBoardStateMap(state map[string]any) map[string]any {
+	if len(state) == 0 {
+		return nil
 	}
-	if entry.lastState == nil {
-		entry.lastState = entry.rt.StateSnapshot()
-	}
+	out := make(map[string]any, len(state))
 	for _, rawKey := range slices.Sorted(maps.Keys(state)) {
 		normKey := normalizeBoardStateKey(rawKey)
 		if normKey == "" {
 			continue
 		}
-		val := state[rawKey]
-		if !reflect.DeepEqual(entry.rt.GetState(normKey), val) {
-			entry.rt.Signal(normKey).OwnedWrite().Set(val)
-		}
-		entry.lastState[normKey] = val
+		out[normKey] = state[rawKey]
 	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func hydrateBoardState(d *DockState, entry *boardRuntimeEntry, state map[string]any) {
+	if entry == nil || entry.rt == nil || len(state) == 0 {
+		return
+	}
+	norm := normalizeBoardStateMap(state)
+	if len(norm) == 0 {
+		return
+	}
+	snap := entry.rt.StateSnapshot()
+	if d != nil {
+		d.mu.Lock()
+	}
+	if entry.lastState == nil {
+		entry.lastState = snap
+	}
+	for k, val := range norm {
+		entry.lastState[k] = val
+	}
+	if d != nil {
+		d.mu.Unlock()
+	}
+	entry.rt.SyncState(norm)
 }
 
 func normalizeBoardStateKey(key string) string {

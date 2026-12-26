@@ -937,3 +937,100 @@ func TestBoardCardRemountMountBeforeCleanupPreservesFeedLease(t *testing.T) {
 	}
 	assertBoardsReactiveClean(t, tt)
 }
+
+func TestBoardRemoteStateEditInvalidatesDerivedAndTriggersQueries(t *testing.T) {
+	toks := testBoardTokens(config.LocaleEN)
+	openSig := ui.NewSignal(true)
+	src := strings.Join([]string{
+		`$status = "running"`,
+		`$filter = "all"`,
+		`$live = false`,
+		`lbl = "Status: " + $status`,
+		`q = Query("feed.read", {filter: $filter}, {status: "live", v: 0}, $live ? 2 : 0)`,
+		`root = Stack([Text(lbl), Text("Filter:" + $filter + " V:" + q.v)])`,
+	}, "\n")
+	boardsSig := ui.NewSignalFunc([]bothome.BoardRecord{
+		{
+			ID:           "b-remote",
+			Title:        "Remote State Board",
+			OpenUISource: src,
+			Revision:     1,
+			State:        map[string]any{"status": "running", "filter": "all", "live": false},
+		},
+	}, nil)
+
+	var mu sync.Mutex
+	var filters []string
+	var editEchoes int
+	toolHandler := func(_ context.Context, _ string, args map[string]any) (any, error) {
+		mu.Lock()
+		f, _ := args["filter"].(string)
+		filters = append(filters, f)
+		n := len(filters)
+		mu.Unlock()
+		return map[string]any{"status": "live", "v": n}, nil
+	}
+
+	ds := NewDockState()
+	ds.OpenBoard("b-remote")
+	tt := ui.NewTester(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			RenderBoardDock(BoardDockProps{
+				Tokens:      toks,
+				State:       ds,
+				Open:        openSig,
+				Boards:      boardsSig,
+				ToolHandler: toolHandler,
+				OnBoardEdit: func(_, _ string, _ any, _ int64) {
+					mu.Lock()
+					editEchoes++
+					mu.Unlock()
+				},
+			})
+		})
+	}, 960, 720)
+	defer tt.Close()
+
+	waitForBoardCond(t, 2*time.Second, tt.Frame, func() bool {
+		return tt.HasText("Status: running") && tt.HasText("Filter:all V:1")
+	}, "initial board detail render")
+	if tt.Timers() != 0 {
+		t.Fatalf("expected 0 timers before remote live toggle, got %d", tt.Timers())
+	}
+
+	sameState := slices.Clone(boardsSig.Peek())
+	sameState[0].Title = "Remote State Board v2"
+	sameState[0].Revision = 2
+	boardsSig.Set(sameState)
+	tt.Frame()
+	mu.Lock()
+	sameCount := len(filters)
+	sameEchoes := editEchoes
+	mu.Unlock()
+	if sameCount != 1 || sameEchoes != 0 || tt.Timers() != 0 {
+		t.Fatalf("unchanged remote state must not rerun queries/echo/timers: calls=%d echoes=%d timers=%d",
+			sameCount, sameEchoes, tt.Timers())
+	}
+
+	remoteEdit := slices.Clone(boardsSig.Peek())
+	remoteEdit[0].Revision = 3
+	remoteEdit[0].State = map[string]any{"status": "done", "filter": "errors", "live": true}
+	boardsSig.Set(remoteEdit)
+
+	waitForBoardCond(t, 2*time.Second, tt.Frame, func() bool {
+		return tt.HasText("Status: done") && tt.HasText("Filter:errors V:2") &&
+			tt.Timers() == 1 && tt.HasText("Pause")
+	}, "remote board.edit derived text, dependent query, and dynamic timer")
+
+	mu.Lock()
+	gotFilters := slices.Clone(filters)
+	gotEchoes := editEchoes
+	mu.Unlock()
+	if !slices.Equal(gotFilters, []string{"all", "errors"}) {
+		t.Fatalf("query filters after remote edit = %v, want [all errors]", gotFilters)
+	}
+	if gotEchoes != 0 {
+		t.Fatalf("remote board.edit must not echo OnBoardEdit, got %d echoes", gotEchoes)
+	}
+	assertBoardsReactiveClean(t, tt)
+}

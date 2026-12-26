@@ -2,8 +2,10 @@ package openui
 
 import (
 	"fmt"
+	"maps"
 	"math"
 	"net/url"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -1523,11 +1525,37 @@ func (rc *renderCtx) renderWireframeNode(node *ComponentNode, formName string) {
 	})
 }
 
-func (rc *renderCtx) renderLiveStatusStrip() {
+func (rc *renderCtx) refreshExprDeps(doc *Document) reactiveDeps {
+	if doc == nil || len(doc.Queries) == 0 {
+		return reactiveDeps{}
+	}
+	varSet := make(map[string]bool)
+	hasQM := false
+	for _, qd := range doc.Queries {
+		if qd == nil || qd.RefreshExpr == nil {
+			continue
+		}
+		d := rc.depsFor(qd.RefreshExpr)
+		for _, v := range d.vars {
+			varSet[v] = true
+		}
+		if d.hasQueryOrMut {
+			hasQM = true
+		}
+	}
+	var vars []string
+	if len(varSet) > 0 {
+		vars = slices.Sorted(maps.Keys(varSet))
+	}
+	return reactiveDeps{vars: vars, hasQueryOrMut: hasQM}
+}
+
+func (rc *renderCtx) renderLiveStatusStrip(refreshDeps reactiveDeps) {
 	t := rc.t
 	ot := rc.ot
 	ui.Dynamic(func() {
 		_ = rc.rt.QueryRevision().Get()
+		rc.trackDeps(refreshDeps)
 		userPaused := rc.rt.LivePaused().Get()
 		curPolicy := rc.rt.Policy()
 		if rc.policy != nil {
@@ -1624,12 +1652,13 @@ func (rc *renderCtx) renderDocumentToolbar(doc *Document) {
 	ot := rc.ot
 	prov := TraceDataSources(doc)
 	rootProv := prov[doc.EntryName]
-	hasLive := len(rc.rt.RefreshScheduleSeconds()) > 0
+	refreshDeps := rc.refreshExprDeps(doc)
 	hasSources := len(rootProv.Queries) > 0 || len(rootProv.StateVars) > 0 || len(rootProv.Formulas) > 0
 	hasCanvas := rc.onOpenCanvas != nil && strings.TrimSpace(rc.currentSourceText()) != ""
 	hasAnnotate := rc.onQuoteAnnotate != nil
 	hasRight := hasSources || hasCanvas || hasAnnotate
-	if !hasLive && !hasRight {
+	staticLive := refreshDeps.empty() && len(rc.rt.RefreshScheduleSeconds()) > 0
+	if refreshDeps.empty() && !staticLive && !hasRight {
 		return
 	}
 
@@ -1637,93 +1666,128 @@ func (rc *renderCtx) renderDocumentToolbar(doc *Document) {
 	annotateOpen := ui.NewSignal(false)
 	noteSig := ui.NewSignal("")
 
-	justify := s.End
-	if hasLive {
-		justify = s.SpaceBetween
-	}
-	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(justify), s.Wrap(true), s.Gap(6)).Children(func() {
-		if hasLive {
-			rc.renderLiveStatusStrip()
+	renderRight := func() {
+		if !hasRight {
+			return
 		}
-		if hasRight {
-			ui.Row().Style(s.Align(s.Center), s.Wrap(true), s.Gap(6)).Children(func() {
-				if hasSources {
-					anchor := kit.Button(kit.ButtonProps{
-						Tokens:  t,
-						Text:    t.T(i18n.KeyChatOpenuiInspectSources),
-						Icon:    icons.Info,
-						Variant: kit.ButtonGhost,
-						Compact: true,
-						OnClick: func() { sourcesOpen.Set(!sourcesOpen.Peek()) },
-					})
-					ui.Popover(anchor, sourcesOpen, func(panel ui.Element) {
-						panel.Style(openuiCardAttrs(ot, ot.cardBG, s.Padding(10), s.Gap(6), s.MinWidth(240), s.MaxWidth(380))...)
-						ui.Text(t.T(i18n.KeyChatOpenuiInspectSources)).Style(ot.sansAttrs(ot.uiSize, s.Semibold, ot.strongInk)...)
-						if len(rootProv.Queries) > 0 {
-							ui.Text("Queries: " + strings.Join(rootProv.Queries, ", ")).Style(ot.sansAttrs(ot.captionSize, s.Regular, ot.bodyInk)...)
-						}
-						if len(rootProv.StateVars) > 0 {
-							ui.Text("State: " + strings.Join(rootProv.StateVars, ", ")).Style(ot.sansAttrs(ot.captionSize, s.Regular, ot.bodyInk)...)
-						}
-						if len(rootProv.Formulas) > 0 {
-							ui.Text("Formulas: " + strings.Join(rootProv.Formulas, ", ")).Style(ot.sansAttrs(ot.captionSize, s.Regular, ot.mutedInk)...)
-						}
-					})
-				}
-				if hasAnnotate {
-					anchor := kit.Button(kit.ButtonProps{
-						Tokens:  t,
-						Text:    t.T(i18n.KeyChatOpenuiQuoteAnnotate),
-						Icon:    icons.Reply,
-						Variant: kit.ButtonGhost,
-						Compact: true,
-						OnClick: func() { annotateOpen.Set(!annotateOpen.Peek()) },
-					})
-					ui.Popover(anchor, annotateOpen, func(panel ui.Element) {
-						panel.Style(openuiCardAttrs(ot, ot.cardBG, s.Padding(10), s.Gap(6), s.MinWidth(260))...)
-						in := ui.TextInput(noteSig).Placeholder(t.T(i18n.KeyChatOpenuiAddNote)).Label("Annotate note")
-						in.Style(openuiSurfaceAttrs(
-							ot, ot.inputBG, ot.hairlineDefault, openuiRadiusInput,
-							kit.ApplyUIFont(t.UIFont), s.FontSize(ot.captionSize), s.Width(s.Fill), s.Padding(5, 8), s.TextColor(ot.bodyInk),
-						)...)
-						kit.Button(kit.ButtonProps{
-							Tokens:  t,
-							Text:    t.T(i18n.KeyChatOpenuiQuoteAnnotate),
-							Variant: kit.ButtonPrimary,
-							Compact: true,
-							OnClick: func() {
-								anchorID := rc.surfaceID
-								if anchorID == "" {
-									anchorID = doc.EntryName
-								}
-								snippet := doc.EntryName
-								if doc.Root != nil {
-									snippet = doc.Root.Type
-								}
-								rc.onQuoteAnnotate(anchorID, snippet, strings.TrimSpace(noteSig.Peek()))
-								noteSig.Set("")
-								annotateOpen.Set(false)
-							},
-						})
-					})
-				}
-				if hasCanvas {
+		ui.Row().Style(s.Align(s.Center), s.Wrap(true), s.Gap(6)).Children(func() {
+			if hasSources {
+				anchor := kit.Button(kit.ButtonProps{
+					Tokens:  t,
+					Text:    t.T(i18n.KeyChatOpenuiInspectSources),
+					Icon:    icons.Info,
+					Variant: kit.ButtonGhost,
+					Compact: true,
+					OnClick: func() { sourcesOpen.Set(!sourcesOpen.Peek()) },
+				})
+				ui.Popover(anchor, sourcesOpen, func(panel ui.Element) {
+					panel.Style(openuiCardAttrs(ot, ot.cardBG, s.Padding(10), s.Gap(6), s.MinWidth(240), s.MaxWidth(380))...)
+					ui.Text(t.T(i18n.KeyChatOpenuiInspectSources)).Style(ot.sansAttrs(ot.uiSize, s.Semibold, ot.strongInk)...)
+					if len(rootProv.Queries) > 0 {
+						ui.Text("Queries: " + strings.Join(rootProv.Queries, ", ")).Style(ot.sansAttrs(ot.captionSize, s.Regular, ot.bodyInk)...)
+					}
+					if len(rootProv.StateVars) > 0 {
+						ui.Text("State: " + strings.Join(rootProv.StateVars, ", ")).Style(ot.sansAttrs(ot.captionSize, s.Regular, ot.bodyInk)...)
+					}
+					if len(rootProv.Formulas) > 0 {
+						ui.Text("Formulas: " + strings.Join(rootProv.Formulas, ", ")).Style(ot.sansAttrs(ot.captionSize, s.Regular, ot.mutedInk)...)
+					}
+				})
+			}
+			if hasAnnotate {
+				anchor := kit.Button(kit.ButtonProps{
+					Tokens:  t,
+					Text:    t.T(i18n.KeyChatOpenuiQuoteAnnotate),
+					Icon:    icons.Reply,
+					Variant: kit.ButtonGhost,
+					Compact: true,
+					OnClick: func() { annotateOpen.Set(!annotateOpen.Peek()) },
+				})
+				ui.Popover(anchor, annotateOpen, func(panel ui.Element) {
+					panel.Style(openuiCardAttrs(ot, ot.cardBG, s.Padding(10), s.Gap(6), s.MinWidth(260))...)
+					in := ui.TextInput(noteSig).Placeholder(t.T(i18n.KeyChatOpenuiAddNote)).Label("Annotate note")
+					in.Style(openuiSurfaceAttrs(
+						ot, ot.inputBG, ot.hairlineDefault, openuiRadiusInput,
+						kit.ApplyUIFont(t.UIFont), s.FontSize(ot.captionSize), s.Width(s.Fill), s.Padding(5, 8), s.TextColor(ot.bodyInk),
+					)...)
 					kit.Button(kit.ButtonProps{
 						Tokens:  t,
-						Text:    t.T(i18n.KeyChatCanvasOpen),
-						Icon:    icons.ExpandAll,
-						Variant: kit.ButtonGhost,
+						Text:    t.T(i18n.KeyChatOpenuiQuoteAnnotate),
+						Variant: kit.ButtonPrimary,
 						Compact: true,
 						OnClick: func() {
-							sid := rc.surfaceID
-							if sid == "" {
-								sid = "openui-canvas"
+							anchorID := rc.surfaceID
+							if anchorID == "" {
+								anchorID = doc.EntryName
 							}
-							rc.onOpenCanvas(sid, t.T(i18n.KeyChatCanvasTitle), rc.currentSourceText())
+							snippet := doc.EntryName
+							if doc.Root != nil {
+								snippet = doc.Root.Type
+							}
+							rc.onQuoteAnnotate(anchorID, snippet, strings.TrimSpace(noteSig.Peek()))
+							noteSig.Set("")
+							annotateOpen.Set(false)
 						},
 					})
-				}
-			})
+				})
+			}
+			if hasCanvas {
+				kit.Button(kit.ButtonProps{
+					Tokens:  t,
+					Text:    t.T(i18n.KeyChatCanvasOpen),
+					Icon:    icons.ExpandAll,
+					Variant: kit.ButtonGhost,
+					Compact: true,
+					OnClick: func() {
+						sid := rc.surfaceID
+						if sid == "" {
+							sid = "openui-canvas"
+						}
+						rc.onOpenCanvas(sid, t.T(i18n.KeyChatCanvasTitle), rc.currentSourceText())
+					},
+				})
+			}
+		})
+	}
+
+	if refreshDeps.empty() {
+		justify := s.End
+		if staticLive {
+			justify = s.SpaceBetween
 		}
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(justify), s.Wrap(true), s.Gap(6)).Children(func() {
+			if staticLive {
+				rc.renderLiveStatusStrip(refreshDeps)
+			}
+			renderRight()
+		})
+		return
+	}
+
+	hasLiveMemo := ui.NewMemo(func() bool {
+		rc.trackDeps(refreshDeps)
+		return len(rc.rt.RefreshScheduleSeconds()) > 0
+	})
+	if !hasRight {
+		ui.Show(hasLiveMemo, func() {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Wrap(true), s.Gap(6)).Children(func() {
+				rc.renderLiveStatusStrip(refreshDeps)
+			})
+		})
+		return
+	}
+	ui.Row().Style(
+		s.Width(s.Fill), s.Align(s.Center), s.Wrap(true), s.Gap(6),
+		s.Dynamic(func() s.Attr {
+			if hasLiveMemo.Get() {
+				return s.Justify(s.SpaceBetween)
+			}
+			return s.Justify(s.End)
+		}),
+	).Children(func() {
+		ui.Show(hasLiveMemo, func() {
+			rc.renderLiveStatusStrip(refreshDeps)
+		})
+		renderRight()
 	})
 }

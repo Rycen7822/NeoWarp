@@ -5356,3 +5356,233 @@ func TestDynamicQueryRefreshExprPausesAndResumes(t *testing.T) {
 		t.Fatalf("resumed EffectiveRefreshSeconds = (%d, %v), want (2, true)", sec, ok)
 	}
 }
+
+func TestDynamicQueryRefreshExprDirectStateAndStartFromZero(t *testing.T) {
+	lib := DefaultNeoWarpLibrary()
+	directSrc := strings.Join([]string{
+		`$interval = 2`,
+		`q = Query("feed.read", {}, {status: "live", v: 0}, $interval)`,
+		`root = Text("v=" + q.v)`,
+	}, "\n")
+	directDoc := ParseBatch(lib, directSrc)
+	if len(directDoc.Errors) != 0 {
+		t.Fatalf("parse errors: %+v", directDoc.Errors)
+	}
+	if directDoc.Queries["q"] == nil || directDoc.Queries["q"].RefreshSeconds != 2 {
+		t.Fatalf("initial RefreshSeconds = %v, want 2", directDoc.Queries["q"])
+	}
+	directRT := NewRuntime(nil)
+	directRT.bindDocumentQuiet(directDoc)
+	if sec, ok := directRT.EffectiveRefreshSeconds("q", DefaultLivePolicy()); !ok || sec != 2 {
+		t.Fatalf("direct EffectiveRefreshSeconds = (%d, %v), want (2, true)", sec, ok)
+	}
+	if sum := directRT.LiveSummary(DefaultLivePolicy()); sum.ActiveCount != 1 || sum.IntervalSec != 2 {
+		t.Fatalf("direct LiveSummary = %+v, want ActiveCount=1 IntervalSec=2", sum)
+	}
+	directRT.SetState("$interval", 5)
+	if sec, ok := directRT.EffectiveRefreshSeconds("q", DefaultLivePolicy()); !ok || sec != 5 {
+		t.Fatalf("updated EffectiveRefreshSeconds = (%d, %v), want (5, true)", sec, ok)
+	}
+	directRT.SetState("$interval", 0)
+	if sec, ok := directRT.EffectiveRefreshSeconds("q", DefaultLivePolicy()); ok || sec != 0 {
+		t.Fatalf("zero EffectiveRefreshSeconds = (%d, %v), want (0, false)", sec, ok)
+	}
+	if sum := directRT.LiveSummary(DefaultLivePolicy()); sum.ActiveCount != 0 {
+		t.Fatalf("zero LiveSummary = %+v, want ActiveCount=0", sum)
+	}
+
+	dynSrc := strings.Join([]string{
+		`$live = false`,
+		`$interval = 2`,
+		`q = Query("feed.read", {}, {status: "live", v: 0}, $live ? $interval : 0)`,
+		`root = Text("v=" + q.v)`,
+	}, "\n")
+	dynDoc := ParseBatch(lib, dynSrc)
+	if len(dynDoc.Errors) != 0 {
+		t.Fatalf("parse dynSrc errors: %+v", dynDoc.Errors)
+	}
+	var calls atomic.Int32
+	rt := NewRuntimeCtx(func(_ context.Context, _ string, _ map[string]any) (any, error) {
+		n := calls.Add(1)
+		return map[string]any{"status": "live", "v": n}, nil
+	})
+	toks := kit.ResolveTokensOrDefault(kit.Tokens{Palette: theme.Campbell().Palette()})
+	tt := ui.NewTester(func() {
+		RenderDocument(RenderProps{
+			Tokens:  toks,
+			Doc:     dynDoc,
+			Runtime: rt,
+		})
+	}, 900, 600)
+	defer tt.Close()
+
+	waitCond := func(cond func() bool, desc string) {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			tt.Frame()
+			if cond() {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("timed out waiting for %s (calls=%d timers=%d texts=%v)", desc, calls.Load(), tt.Timers(), tt.Texts())
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+
+	waitCond(func() bool { return calls.Load() == 1 && tt.HasText("v=1") }, "initial one-shot query load")
+	if tt.Timers() != 0 {
+		t.Fatalf("expected 0 timers when refresh starts at 0, got %d", tt.Timers())
+	}
+	if tt.HasText("Pause") || tt.HasText("Refresh") {
+		t.Fatalf("expected live toolbar hidden while refresh=0, texts=%v", tt.Texts())
+	}
+	rt.RefreshActivePollingAsync(nil)
+	tt.Frame()
+	if calls.Load() != 1 {
+		t.Fatalf("RefreshActivePollingAsync must skip query when refresh=0, calls=%d", calls.Load())
+	}
+
+	rt.SetState("$live", true)
+	waitCond(func() bool {
+		return tt.Timers() == 1 && tt.HasText("Pause") && tt.HasText("Refresh") && tt.HasText("Live · 2s")
+	}, "dynamic live toolbar and 2s timer after toggling $live=true")
+	if sec, ok := rt.EffectiveRefreshSeconds("q", DefaultLivePolicy()); !ok || sec != 2 {
+		t.Fatalf("enabled EffectiveRefreshSeconds = (%d, %v), want (2, true)", sec, ok)
+	}
+	if sum := rt.LiveSummary(DefaultLivePolicy()); sum.ActiveCount != 1 || sum.IntervalSec != 2 {
+		t.Fatalf("enabled LiveSummary = %+v, want ActiveCount=1 IntervalSec=2", sum)
+	}
+
+	tt.Advance(2 * time.Second)
+	waitCond(func() bool { return calls.Load() >= 2 && tt.HasText("v=2") }, "dynamic polling tick at 2s")
+
+	rt.SetState("$interval", 5)
+	waitCond(func() bool { return tt.HasText("Live · 5s") }, "live status strip update to 5s")
+	if sec, ok := rt.EffectiveRefreshSeconds("q", DefaultLivePolicy()); !ok || sec != 5 {
+		t.Fatalf("5s EffectiveRefreshSeconds = (%d, %v), want (5, true)", sec, ok)
+	}
+
+	beforeActive := calls.Load()
+	rt.RefreshActivePollingAsync(nil)
+	waitCond(func() bool { return calls.Load() > beforeActive }, "RefreshActivePollingAsync while dynamic polling active")
+
+	rt.SetState("$live", false)
+	waitCond(func() bool {
+		return tt.Timers() == 0 && !tt.HasText("Pause") && !tt.HasText("Refresh")
+	}, "timer stop and live toolbar hide after toggling $live=false")
+	assertOpenUIReactiveClean(t, tt)
+
+	noRightSrc := strings.Join([]string{
+		`$live = false`,
+		`q = Query("feed.read", {}, {status: "live"}, $live ? 2 : 0)`,
+		`root = Text("static")`,
+	}, "\n")
+	noRightDoc := ParseBatch(lib, noRightSrc)
+	if len(noRightDoc.Errors) != 0 {
+		t.Fatalf("parse noRightSrc errors: %+v", noRightDoc.Errors)
+	}
+	noRightRT := NewRuntimeCtx(func(_ context.Context, _ string, _ map[string]any) (any, error) {
+		return map[string]any{"status": "live"}, nil
+	})
+	ttNoRight := ui.NewTester(func() {
+		RenderDocument(RenderProps{
+			Tokens:  toks,
+			Doc:     noRightDoc,
+			Runtime: noRightRT,
+		})
+	}, 900, 600)
+	defer ttNoRight.Close()
+	ttNoRight.Frame()
+	if ttNoRight.HasText("Pause") || ttNoRight.Timers() != 0 {
+		t.Fatalf("no-right doc started with live UI or timer: timers=%d texts=%v", ttNoRight.Timers(), ttNoRight.Texts())
+	}
+	noRightRT.SetState("$live", true)
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		ttNoRight.Frame()
+		if ttNoRight.Timers() == 1 && ttNoRight.HasText("Pause") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for toolbar to appear without right controls: timers=%d texts=%v",
+				ttNoRight.Timers(), ttNoRight.Texts())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	assertOpenUIReactiveClean(t, ttNoRight)
+}
+
+func TestRuntimeSyncStateInvalidatesDerivedMemoAndRerunsQueries(t *testing.T) {
+	lib := DefaultNeoWarpLibrary()
+	src := strings.Join([]string{
+		`$status = "running"`,
+		`$filter = "all"`,
+		`lbl = "Status: " + $status`,
+		`q = Query("items.list", {filter: $filter}, {n: 0})`,
+		`root = Stack([Text(lbl), Text("n=" + q.n)])`,
+	}, "\n")
+	doc := ParseBatch(lib, src)
+	if len(doc.Errors) != 0 {
+		t.Fatalf("parse errors: %+v", doc.Errors)
+	}
+	var mu sync.Mutex
+	var filters []string
+	rt := NewRuntimeCtx(func(_ context.Context, _ string, args map[string]any) (any, error) {
+		mu.Lock()
+		f, _ := args["filter"].(string)
+		filters = append(filters, f)
+		n := len(filters)
+		mu.Unlock()
+		return map[string]any{"n": n}, nil
+	})
+	toks := kit.ResolveTokensOrDefault(kit.Tokens{Palette: theme.Campbell().Palette()})
+	tt := ui.NewTester(func() {
+		RenderDocument(RenderProps{
+			Tokens:  toks,
+			Doc:     doc,
+			Runtime: rt,
+		})
+	}, 900, 600)
+	defer tt.Close()
+
+	waitCond := func(cond func() bool, desc string) {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			tt.Frame()
+			if cond() {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("timed out waiting for %s (texts=%v)", desc, tt.Texts())
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+
+	waitCond(func() bool { return tt.HasText("Status: running") && tt.HasText("n=1") }, "initial derived label and query")
+
+	revBefore := rt.Revision().Peek()
+	if changed := rt.SyncState(map[string]any{"$status": "running", "$filter": "all"}); changed {
+		t.Fatal("SyncState with unchanged values must return false")
+	}
+	tt.Frame()
+	if rt.Revision().Peek() != revBefore {
+		t.Fatalf("unchanged SyncState bumped Revision from %d to %d", revBefore, rt.Revision().Peek())
+	}
+
+	if changed := rt.SyncState(map[string]any{"$status": "done", "$filter": "errors"}); !changed {
+		t.Fatal("SyncState with changed values must return true")
+	}
+	waitCond(func() bool { return tt.HasText("Status: done") && tt.HasText("n=2") }, "updated derived label and dependent query")
+
+	mu.Lock()
+	gotFilters := slices.Clone(filters)
+	mu.Unlock()
+	if !slices.Equal(gotFilters, []string{"all", "errors"}) {
+		t.Fatalf("query filters = %v, want [all errors]", gotFilters)
+	}
+	assertOpenUIReactiveClean(t, tt)
+}

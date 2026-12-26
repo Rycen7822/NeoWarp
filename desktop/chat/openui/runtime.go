@@ -494,6 +494,60 @@ func (rt *Runtime) SetState(stateVar string, val any) {
 	rt.runQueriesForInteraction()
 }
 
+// SyncState applies external $state updates on the UI thread, invalidating eval memo and re-running queries if changed.
+func (rt *Runtime) SyncState(values map[string]any) bool {
+	if rt == nil || len(values) == 0 {
+		return false
+	}
+	type sigUpdate struct {
+		sig *ui.Signal[any]
+		val any
+	}
+	var updates []sigUpdate
+	changed := false
+
+	rt.mu.Lock()
+	for _, k := range slices.Sorted(maps.Keys(values)) {
+		if !strings.HasPrefix(k, "$") || len(k) < 2 {
+			continue
+		}
+		val := cloneSnapshotValue(values[k])
+		sig, exists := rt.signals[k]
+		if !exists {
+			rt.signals[k] = ui.NewSignalFunc[any](val, nil)
+			changed = true
+			continue
+		}
+		if !reflect.DeepEqual(sig.Peek(), val) {
+			updates = append(updates, sigUpdate{sig: sig, val: val})
+			changed = true
+		}
+	}
+	mounted := rt.mounted
+	wasMounted := rt.activeMount > 0
+	hasQueries := rt.doc != nil && !rt.doc.Streaming && len(rt.doc.Queries) > 0
+	rt.mu.Unlock()
+
+	if !changed {
+		return false
+	}
+	rt.evalSeq.Add(1)
+	for _, u := range updates {
+		rt.evalSeq.Add(1)
+		u.sig.OwnedWrite().Set(u.val)
+	}
+	rt.rev.OwnedWrite().Set(rt.rev.Peek() + 1)
+	if hasQueries {
+		if mounted {
+			_, postUI := rt.mountAsyncState()
+			rt.runQueriesIfNeededAsync(postUI)
+		} else if !wasMounted {
+			rt.runQueriesIfNeeded()
+		}
+	}
+	return true
+}
+
 func (rt *Runtime) runQueriesForInteraction() {
 	if mounted, postUI := rt.mountAsyncState(); mounted {
 		rt.runQueriesIfNeededAsync(postUI)
@@ -1330,7 +1384,11 @@ func queryDefSignature(qd *QueryDef) string {
 	b.WriteByte('|')
 	writeExprSignature(&b, qd.ArgsExpr)
 	b.WriteByte('|')
-	fmt.Fprintf(&b, "%g", qd.RefreshSeconds)
+	if qd.RefreshExpr != nil {
+		writeExprSignature(&b, qd.RefreshExpr)
+	} else {
+		fmt.Fprintf(&b, "%g", qd.RefreshSeconds)
+	}
 	return b.String()
 }
 
@@ -1775,10 +1833,6 @@ func isPositiveRefresh(sec float64) bool {
 	return sec > 0 && !math.IsNaN(sec) && !math.IsInf(sec, 0)
 }
 
-func isPollingQuery(qd *QueryDef) bool {
-	return qd != nil && isPositiveRefresh(qd.RefreshSeconds)
-}
-
 func (rt *Runtime) evalQueryRefreshSeconds(doc *Document, id string, qd *QueryDef) float64 {
 	if qd == nil {
 		return 0
@@ -1788,6 +1842,10 @@ func (rt *Runtime) evalQueryRefreshSeconds(doc *Document, id string, qd *QueryDe
 		return toNumber(ev.evalExpr(qd.RefreshExpr, id, false))
 	}
 	return qd.RefreshSeconds
+}
+
+func (rt *Runtime) isPollingQuery(doc *Document, id string, qd *QueryDef) bool {
+	return isPositiveRefresh(rt.evalQueryRefreshSeconds(doc, id, qd))
 }
 
 func (rt *Runtime) hasDynamicRefreshExpr() bool {
@@ -1810,39 +1868,63 @@ func (rt *Runtime) hasDynamicRefreshExpr() bool {
 	return false
 }
 
-func orderedPollingQueryIDs(doc *Document) []string {
+func (rt *Runtime) orderedPollingQueryIDs(doc *Document) ([]string, map[string]float64) {
 	if doc == nil || len(doc.Queries) == 0 {
-		return nil
+		return nil, nil
 	}
 	seen := make(map[string]bool, len(doc.Queries))
 	out := make([]string, 0, len(doc.Queries))
+	raw := make(map[string]float64, len(doc.Queries))
+	add := func(id string) {
+		qd := doc.Queries[id]
+		if qd == nil {
+			return
+		}
+		sec := rt.evalQueryRefreshSeconds(doc, id, qd)
+		if !isPositiveRefresh(sec) {
+			return
+		}
+		out = append(out, id)
+		raw[id] = sec
+	}
 	for _, id := range doc.Order {
-		if !isPollingQuery(doc.Queries[id]) {
+		if doc.Queries[id] == nil {
 			continue
 		}
 		seen[id] = true
-		out = append(out, id)
+		add(id)
 	}
 	if len(seen) < len(doc.Queries) {
 		for _, id := range slices.Sorted(maps.Keys(doc.Queries)) {
-			if seen[id] || !isPollingQuery(doc.Queries[id]) {
+			if seen[id] {
 				continue
 			}
-			out = append(out, id)
+			add(id)
 		}
 	}
-	return out
+	return out, raw
 }
 
-func (rt *Runtime) effectiveRefreshSecondsLocked(id string, rawRefresh float64, p LivePolicy, recordCapDiag bool) (int, bool) {
+func (rt *Runtime) effectiveRefreshSecondsLocked(
+	id string,
+	rawRefresh float64,
+	pollingIDs []string,
+	p LivePolicy,
+	recordCapDiag bool,
+) (int, bool) {
 	doc := rt.doc
 	if doc == nil || len(doc.Queries) == 0 {
 		return 0, false
 	}
 	if !isPositiveRefresh(rawRefresh) {
+		if recordCapDiag {
+			if slot := rt.queries[id]; slot != nil && slot.hasError && slot.errDiag.Code == "polling-limit-exceeded" {
+				slot.hasError = false
+				slot.errDiag = Diagnostic{}
+			}
+		}
 		return 0, false
 	}
-	pollingIDs := orderedPollingQueryIDs(doc)
 	rank := slices.Index(pollingIDs, id)
 	if rank < 0 {
 		return 0, false
@@ -1914,15 +1996,18 @@ func (rt *Runtime) EffectiveRefreshSeconds(id string, policy LivePolicy) (int, b
 	p := policy.Normalize()
 	rt.mu.RLock()
 	doc := rt.doc
-	var qd *QueryDef
-	if doc != nil {
-		qd = doc.Queries[id]
-	}
 	rt.mu.RUnlock()
-	rawRefresh := rt.evalQueryRefreshSeconds(doc, id, qd)
+	if doc == nil {
+		return 0, false
+	}
+	pollingIDs, rawSecs := rt.orderedPollingQueryIDs(doc)
+	rawRefresh := rawSecs[id]
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
-	return rt.effectiveRefreshSecondsLocked(id, rawRefresh, p, true)
+	if rt.doc != doc {
+		return 0, false
+	}
+	return rt.effectiveRefreshSecondsLocked(id, rawRefresh, pollingIDs, p, true)
 }
 
 // LiveSummary aggregates status, active cadence, error count, and last update for polling queries.
@@ -1935,17 +2020,16 @@ func (rt *Runtime) LiveSummary(policy LivePolicy) LiveQuerySummary {
 	rt.mu.RLock()
 	doc := rt.doc
 	rt.mu.RUnlock()
-	pollingIDs := orderedPollingQueryIDs(doc)
+	pollingIDs, rawSecs := rt.orderedPollingQueryIDs(doc)
 	if len(pollingIDs) == 0 {
 		return LiveQuerySummary{Status: "idle", Paused: paused}
 	}
 	limit := min(len(pollingIDs), p.MaxPollingQueries)
-	rawSecs := make([]float64, limit)
-	for i, id := range pollingIDs[:limit] {
-		rawSecs[i] = rt.evalQueryRefreshSeconds(doc, id, doc.Queries[id])
-	}
 	rt.mu.RLock()
 	defer rt.mu.RUnlock()
+	if rt.doc != doc {
+		return LiveQuerySummary{Status: "idle", Paused: paused}
+	}
 
 	var (
 		intervalSec int
@@ -1959,8 +2043,8 @@ func (rt *Runtime) LiveSummary(policy LivePolicy) LiveQuerySummary {
 		hasError    bool
 		allFinished = limit > 0
 	)
-	for i, id := range pollingIDs[:limit] {
-		if secs, ok := rt.effectiveRefreshSecondsLocked(id, rawSecs[i], p, false); ok {
+	for _, id := range pollingIDs[:limit] {
+		if secs, ok := rt.effectiveRefreshSecondsLocked(id, rawSecs[id], pollingIDs, p, false); ok {
 			activeCount++
 			if intervalSec == 0 || secs < intervalSec {
 				intervalSec = secs
@@ -2284,7 +2368,7 @@ func (rt *Runtime) refreshPollingNowAsync(postUI func(func()), includeFinished b
 	if doc == nil || doc.Streaming || tools == nil || len(doc.Queries) == 0 {
 		return
 	}
-	pollingIDs := orderedPollingQueryIDs(doc)
+	pollingIDs, _ := rt.orderedPollingQueryIDs(doc)
 	if len(pollingIDs) == 0 {
 		return
 	}
@@ -2344,7 +2428,7 @@ func (rt *Runtime) runQueriesIfNeededAsync(postUI func(func())) {
 	order, depsByQuery := topoOrderQueries(doc)
 	for _, id := range order {
 		qd := doc.Queries[id]
-		if qd == nil || (paused && isPollingQuery(qd)) || rt.queryBlockedByDep(id, depsByQuery[id], nil) {
+		if qd == nil || (paused && rt.isPollingQuery(doc, id, qd)) || rt.queryBlockedByDep(id, depsByQuery[id], nil) {
 			continue
 		}
 		rt.launchQueryAsync(doc, tools, id, qd, false, postUI)
@@ -2472,7 +2556,7 @@ func (rt *Runtime) RefreshDueQueries(ids ...string) bool {
 	target := make(map[string]bool)
 	if len(ids) == 0 {
 		for id, qd := range doc.Queries {
-			if isPollingQuery(qd) {
+			if rt.isPollingQuery(doc, id, qd) {
 				target[id] = true
 			}
 		}
@@ -2519,7 +2603,7 @@ func (rt *Runtime) runQueriesIfNeeded() {
 	anyChanged := false
 	for _, name := range order {
 		qd := doc.Queries[name]
-		if qd == nil || (paused && isPollingQuery(qd)) || rt.queryBlockedByDep(name, depsByQuery[name], blocked) {
+		if qd == nil || (paused && rt.isPollingQuery(doc, name, qd)) || rt.queryBlockedByDep(name, depsByQuery[name], blocked) {
 			blocked[name] = true
 			continue
 		}

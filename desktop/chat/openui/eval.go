@@ -102,6 +102,7 @@ func newEvalContext(
 		mutations:     make(map[string]*MutationDef),
 	}
 	hasState := false
+	hasQueryRefresh := false
 	for _, name := range order {
 		st := stmts[name]
 		if st == nil {
@@ -124,7 +125,7 @@ func newEvalContext(
 				}
 				if len(call.Args) >= 4 {
 					qd.RefreshExpr = call.Args[3]
-					qd.RefreshSeconds = toNumber(ev.evalExpr(call.Args[3], name, false))
+					hasQueryRefresh = true
 				}
 				ev.queries[name] = qd
 			}
@@ -147,6 +148,13 @@ func newEvalContext(
 			if st != nil && st.Kind == StmtState {
 				val := ev.evalStateDefault(st.Expr, name)
 				ev.stateDefaults[name] = val
+			}
+		}
+	}
+	if hasQueryRefresh {
+		for _, name := range order {
+			if qd := ev.queries[name]; qd != nil && qd.RefreshExpr != nil {
+				qd.RefreshSeconds = toNumber(ev.evalExpr(qd.RefreshExpr, name, false))
 			}
 		}
 	}
@@ -196,6 +204,7 @@ func evaluateParsedStatements(
 	for _, qd := range ev.queries {
 		ev.markExprReachable(qd.ToolExpr)
 		ev.markExprReachable(qd.ArgsExpr)
+		ev.markExprReachable(qd.RefreshExpr)
 	}
 	for _, md := range ev.mutations {
 		ev.markExprReachable(md.ToolExpr)
