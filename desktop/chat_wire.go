@@ -1952,6 +1952,9 @@ func applyPreparedWireEventUI(sess *chatui.SessionState, p preparedWireEvent) bo
 		})
 	}
 	if !p.ev.TurnRunning {
+		if p.ev.Compacting == nil && p.turnEvent {
+			sess.SetCompacting(false)
+		}
 		settleChatSessionStreamingRows(sess, p.pauseReason == "stopped")
 	} else {
 		sess.Busy.Set(true)

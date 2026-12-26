@@ -18,6 +18,7 @@ type sessionUsageLedger struct {
 	seeded       bool
 	base         usageTotals
 	confirmed    map[string]usageTotals
+	keyTurn      map[string]string
 	anonSeq      uint64
 	lastAnonKey  string
 	lastAnonTurn string
@@ -74,6 +75,7 @@ func (l *sessionUsageLedger) apply(turnID string, u *adapters.TokenUsage) {
 			output:     max(u.SessionOutputTokens, 0),
 		}
 		clear(l.confirmed)
+		clear(l.keyTurn)
 		l.lastAnonKey = ""
 		l.lastAnonTurn = ""
 		l.lastAnon = usageTotals{}
@@ -87,12 +89,28 @@ func (l *sessionUsageLedger) apply(turnID string, u *adapters.TokenUsage) {
 		if l.confirmed == nil {
 			l.confirmed = make(map[string]usageTotals)
 		}
+		if l.keyTurn == nil {
+			l.keyTurn = make(map[string]string)
+		}
 		turnKey := strings.TrimSpace(turnID)
 		if turnKey == "" {
 			turnKey = "_turn"
 		}
-		if key := strings.TrimSpace(u.UsageKey); key != "" {
+		if u.TurnCumulative {
+			for k, tk := range l.keyTurn {
+				if tk == turnKey {
+					delete(l.confirmed, k)
+					delete(l.keyTurn, k)
+				}
+			}
+			l.confirmed[turnKey] = rec
+			l.keyTurn[turnKey] = turnKey
+			l.lastAnonKey = turnKey
+			l.lastAnonTurn = turnKey
+			l.lastAnon = rec
+		} else if key := strings.TrimSpace(u.UsageKey); key != "" {
 			l.confirmed[key] = rec
+			l.keyTurn[key] = turnKey
 			l.lastAnonKey = key
 			l.lastAnonTurn = turnKey
 			l.lastAnon = rec
@@ -104,10 +122,12 @@ func (l *sessionUsageLedger) apply(turnID string, u *adapters.TokenUsage) {
 				rec.output >= l.lastAnon.output
 			if sameInFlight {
 				l.confirmed[l.lastAnonKey] = rec
+				l.keyTurn[l.lastAnonKey] = turnKey
 			} else if rec != l.lastAnon || l.lastAnonTurn != turnKey {
 				l.anonSeq++
 				k := turnKey + "#" + itoaUint64(l.anonSeq)
 				l.confirmed[k] = rec
+				l.keyTurn[k] = turnKey
 				l.lastAnonKey = k
 				l.lastAnonTurn = turnKey
 			}

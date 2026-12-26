@@ -116,6 +116,8 @@ type TokenUsage struct {
 	UsageKey                string  `json:"usage_key,omitempty"`
 	ResetContext            bool    `json:"reset_context,omitempty"`
 	Stale                   bool    `json:"stale,omitempty"`
+	PreserveContext         bool    `json:"-"`
+	TurnCumulative          bool    `json:"-"`
 }
 
 type SessionEvent struct {

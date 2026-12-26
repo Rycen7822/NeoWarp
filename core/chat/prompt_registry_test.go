@@ -986,6 +986,9 @@ func TestEventUsageNoticeStructuredToolPayloadAndDeltaCompression(t *testing.T) 
 	if tps, kind := sp.Estimate(100, false); kind != "calibrated" || tps < 85 || tps > 95 {
 		t.Fatalf("post-tool step speed must reset prior step duration, got (%.2f, %q)", tps, kind)
 	}
+	if tps, kind := sp.EstimateTurn(200, false); kind != "calibrated" || tps < 80 || tps > 95 {
+		t.Fatalf("turn-wide speed across tool boundary must sum active step durations, got (%.2f, %q)", tps, kind)
+	}
 	var zhSP adapters.StreamSpeedTracker
 	zhSP.ObserveDelta(t0, "text", strings.Repeat("中", 20))
 	zhSP.ObserveDelta(t0.Add(500*time.Millisecond), "text", strings.Repeat("文", 40))
@@ -1006,6 +1009,13 @@ func TestEventUsageNoticeStructuredToolPayloadAndDeltaCompression(t *testing.T) 
 		InputTokens: 800, CacheReadTokens: 7200, OutputTokens: 210, UsageKey: "step-2",
 	}
 	ledger.apply("t1", &u1Step2Dup)
+	u1Cum := adapters.TokenUsage{
+		InputTokens: 1800, CacheReadTokens: 16200, OutputTokens: 560, TurnCumulative: true,
+	}
+	ledger.apply("t1", &u1Cum)
+	if u1Cum.SessionInputTokens != 1800 || u1Cum.SessionCacheReadTokens != 16200 || u1Cum.SessionOutputTokens != 560 {
+		t.Fatalf("TurnCumulative must replace same-turn step entries without double counting: %+v", u1Cum)
+	}
 	u2 := adapters.TokenUsage{InputTokens: 2000, CacheReadTokens: 2000, OutputTokens: 150}
 	ledger.apply("t2", &u2)
 	if u2.SessionInputTokens != 3800 || u2.SessionCacheReadTokens != 18200 || u2.SessionOutputTokens != 710 {
@@ -1019,6 +1029,36 @@ func TestEventUsageNoticeStructuredToolPayloadAndDeltaCompression(t *testing.T) 
 	sessionOnlyLedger.apply("t0", &sOnly)
 	if sOnly.HasCacheHitPct {
 		t.Fatalf("session-only totals must not fabricate per-request cacheHitPct: %+v", sOnly)
+	}
+
+	if _, err := svc.CreateSession(ctx, CreateSessionRequest{
+		ID:           "s-acp-preserve-ctx",
+		WorkspaceDir: t.TempDir(),
+		ProviderKind: "agy",
+	}); err != nil {
+		t.Fatalf("CreateSession(s-acp-preserve-ctx): %v", err)
+	}
+	svc.applyAndPersistLiveUsage(ctx, "s-acp-preserve-ctx", nil, &adapters.TokenUsage{
+		TotalTokens: 103549, ContextWindow: 1048576,
+	})
+	rawPreserved := svc.applyAndPersistLiveUsage(ctx, "s-acp-preserve-ctx", nil, &adapters.TokenUsage{
+		InputTokens:     80749,
+		CacheReadTokens: 1063022,
+		OutputTokens:    10157,
+		ContextWindow:   1048576,
+		PreserveContext: true,
+		TurnCumulative:  true,
+	})
+	var preservedUsage adapters.TokenUsage
+	if err := json.Unmarshal([]byte(rawPreserved), &preservedUsage); err != nil {
+		t.Fatalf("unmarshal preserved usage: %v", err)
+	}
+	if preservedUsage.TotalTokens != 103549 ||
+		preservedUsage.SessionInputTokens != 80749 ||
+		preservedUsage.SessionCacheReadTokens != 1063022 ||
+		preservedUsage.SessionOutputTokens != 10157 ||
+		!preservedUsage.HasCacheHitPct || preservedUsage.CacheHitPct < 92.0 || preservedUsage.CacheHitPct > 94.0 {
+		t.Fatalf("PreserveContext billing update corrupted context or cache metrics: %+v", preservedUsage)
 	}
 
 	if _, err := svc.CreateSession(ctx, CreateSessionRequest{

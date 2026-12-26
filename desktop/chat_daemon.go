@@ -1339,13 +1339,13 @@ func (sh *Shell) compactChatSessionAsync(sess *chatui.SessionState, instructions
 			"session_id":   sess.SessionID,
 			"instructions": instructions,
 		}, &res)
-		sh.postChatUI(sess, func() { sess.SetCompacting(false) })
 		if err != nil {
 			var rpcErr *rpcv1.Error
 			if errors.As(err, &rpcErr) && rpcErr.Code == rpcv1.CodeMethodNotFound {
 				sh.postChatUI(sess, func() { sh.sendChatPayloadWithLocal(sess, fallbackPayload, false) })
 				return
 			}
+			sh.postChatUI(sess, func() { sess.SetCompacting(false) })
 			sh.setChatNotice(sess, sh.T(i18n.KeyShellSaveFailed)+err.Error())
 			return
 		}
@@ -1353,6 +1353,7 @@ func (sh *Shell) compactChatSessionAsync(sess *chatui.SessionState, instructions
 			sh.postChatUI(sess, func() { sh.sendChatPayloadWithLocal(sess, fallbackPayload, false) })
 			return
 		}
+		sh.postChatUI(sess, func() { sess.SetCompacting(false) })
 		if !res.Compacted && strings.TrimSpace(res.Detail) != "" {
 			sh.setChatNotice(sess, strings.TrimSpace(res.Detail))
 		}
@@ -1591,6 +1592,7 @@ func (sh *Shell) dispatchChatPayloadAsync(
 			if optimisticAppended {
 				removeTrailingRowIfID(sess, msgID)
 			}
+			sess.SetCompacting(false)
 			sess.Busy.Set(turnRunning)
 			if !turnRunning {
 				sess.ActivityLine.Set("")
@@ -1722,6 +1724,7 @@ func (sh *Shell) failChatSendWithRestore(
 			copied := *payload.Quote
 			sess.SetSelectionQuote(&copied)
 		}
+		sess.SetCompacting(false)
 		sess.Busy.Set(false)
 		sess.ActivityLine.Set("")
 		sess.Notice.Set(msg)

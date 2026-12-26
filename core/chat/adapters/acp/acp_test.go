@@ -2171,3 +2171,154 @@ func TestACPSubagentTailerWSLPathTranslationAndGuards(t *testing.T) {
 		}
 	}
 }
+
+func TestACPTurnCumulativeUsagePreservesContextAndCompactLifecycle(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	spec, ok := LookupSpec("antigravity")
+	if !ok {
+		t.Fatal("LookupSpec(antigravity) missing")
+	}
+
+	c2sR, c2sW := io.Pipe()
+	s2cR, s2cW := io.Pipe()
+	defer func() { _ = c2sR.Close(); _ = c2sW.Close(); _ = s2cR.Close(); _ = s2cW.Close() }()
+	var srv *jsonlrpc.Peer
+	srv = jsonlrpc.NewPeer(c2sR, s2cW, pipeCloser{r: c2sR, w: s2cW}, jsonlrpc.Config{
+		OnRequest: func(_ context.Context, _ json.RawMessage, method string, params json.RawMessage) (any, *jsonlrpc.RPCError) {
+			switch method {
+			case "initialize":
+				return map[string]any{
+					"protocolVersion": 1,
+					"agentInfo":       map[string]any{"name": AntigravityServerName, "version": "1.6.0"},
+				}, nil
+			case "session/new":
+				return map[string]any{"sessionId": "agy-usage"}, nil
+			case "session/prompt":
+				var p struct {
+					Prompt []struct {
+						Text string `json:"text"`
+					} `json:"prompt"`
+				}
+				_ = json.Unmarshal(params, &p)
+				txt := ""
+				if len(p.Prompt) > 0 {
+					txt = p.Prompt[len(p.Prompt)-1].Text
+				}
+				if txt == "/compact" {
+					return map[string]any{
+						"stopReason": "end_turn",
+						"usage": map[string]any{
+							"inputTokens":      3575,
+							"cachedReadTokens": 101034,
+							"outputTokens":     6111,
+							"totalTokens":      110720,
+						},
+					}, nil
+				}
+				_ = srv.Notify("session/update", map[string]any{
+					"sessionId": "agy-usage",
+					"update": map[string]any{
+						"sessionUpdate": "tool_call",
+						"toolCallId":    "tc-1",
+						"name":          "read_file",
+						"status":        "completed",
+					},
+				})
+				_ = srv.Notify("session/update", map[string]any{
+					"sessionId": "agy-usage",
+					"update": map[string]any{
+						"sessionUpdate": "usage_update",
+						"used":          103549,
+						"size":          1048576,
+					},
+				})
+				return map[string]any{
+					"stopReason": "end_turn",
+					"usage": map[string]any{
+						"inputTokens":      80749,
+						"cachedReadTokens": 1063022,
+						"outputTokens":     10157,
+						"totalTokens":      1153928,
+					},
+				}, nil
+			default:
+				return map[string]any{}, nil
+			}
+		},
+	})
+	defer func() { _ = srv.Close() }()
+
+	var mu sync.Mutex
+	var events []adapters.SessionEvent
+	sess, err := OpenWithStream(ctx, s2cR, c2sW, nil, spec, adapters.SessionConfig{
+		CWD:            t.TempDir(),
+		PermissionMode: adapters.PermissionAsk,
+		OnEvent: func(ev adapters.SessionEvent) {
+			mu.Lock()
+			events = append(events, ev)
+			mu.Unlock()
+		},
+	}, "")
+	if err != nil {
+		t.Fatalf("OpenWithStream: %v", err)
+	}
+	defer func() { _ = sess.Close(ctx) }()
+
+	if err := sess.Send(ctx, adapters.PromptRequest{Text: "audit hot update"}); err != nil {
+		t.Fatalf("Send normal turn: %v", err)
+	}
+
+	mu.Lock()
+	var turnUsages []*adapters.TokenUsage
+	for _, ev := range events {
+		if ev.Kind == adapters.EventUsage && ev.Usage != nil {
+			turnUsages = append(turnUsages, ev.Usage)
+		}
+	}
+	events = nil
+	mu.Unlock()
+
+	if len(turnUsages) != 2 {
+		t.Fatalf("expected 2 usage events (mid-turn context + final billing), got %d: %+v", len(turnUsages), turnUsages)
+	}
+	if turnUsages[0].TotalTokens != 103549 || turnUsages[0].ContextWindow != 1048576 || turnUsages[0].PreserveContext {
+		t.Fatalf("mid-turn usage_update mismatch: %+v", turnUsages[0])
+	}
+	final := turnUsages[1]
+	if !final.TurnCumulative || !final.PreserveContext || final.TotalTokens != 0 ||
+		final.InputTokens != 80749 || final.CacheReadTokens != 1063022 || final.OutputTokens != 10157 {
+		t.Fatalf("final resp.Usage must preserve context and parse cachedReadTokens: %+v", final)
+	}
+
+	if err := sess.Send(ctx, adapters.PromptRequest{Text: "/compact"}); err != nil {
+		t.Fatalf("Send /compact: %v", err)
+	}
+
+	mu.Lock()
+	compactEvents := append([]adapters.SessionEvent(nil), events...)
+	mu.Unlock()
+
+	var sawStart, sawEnd bool
+	var compUsage *adapters.TokenUsage
+	for _, ev := range compactEvents {
+		switch ev.Kind {
+		case adapters.EventCompactionStart:
+			sawStart = true
+		case adapters.EventCompaction:
+			sawEnd = true
+			compUsage = ev.Usage
+		case adapters.EventUsage:
+			t.Fatalf("antigravity /compact must not emit raw stale EventUsage separately: %+v", ev.Usage)
+		}
+	}
+	if !sawStart || !sawEnd {
+		t.Fatalf("ACP /compact must emit EventCompactionStart and EventCompaction: start=%v end=%v events=%+v",
+			sawStart, sawEnd, compactEvents)
+	}
+	if compUsage == nil || !compUsage.ResetContext || !compUsage.TurnCumulative || compUsage.TotalTokens != 0 ||
+		compUsage.InputTokens != 3575 || compUsage.CacheReadTokens != 101034 || compUsage.OutputTokens != 6111 {
+		t.Fatalf("stale compaction usage must reset TotalTokens while keeping billing tokens: %+v", compUsage)
+	}
+}

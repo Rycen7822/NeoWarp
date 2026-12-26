@@ -1369,6 +1369,7 @@ func (s *Service) handleLiveTurnStarted(ctx context.Context, sessionID string, t
 		turn.order = nil
 		clear(turn.activeText)
 		clear(turn.tools)
+		turn.speed.Reset()
 		turn.startedAt = now
 		turn.turnStartedEmitted = false
 	} else if turnChanged {
@@ -1730,6 +1731,8 @@ func (s *Service) applyAndPersistLiveUsage(
 	}
 	merged := *usage
 	resetCtx := merged.ResetContext
+	preserveCtx := merged.PreserveContext
+	turnCum := merged.TurnCumulative
 	var prevPersisted adapters.TokenUsage
 	var hasPrevPersisted bool
 	if s.db != nil {
@@ -1752,7 +1755,11 @@ func (s *Service) applyAndPersistLiveUsage(
 		turnID = turn.turnID
 		liveRunning = turn.active && !turn.finished
 		if !resetCtx {
-			estTPS, estKind = turn.speed.Estimate(merged.OutputTokens, liveRunning && merged.OutputTokens <= 0)
+			if turnCum {
+				estTPS, estKind = turn.speed.EstimateTurn(merged.OutputTokens, liveRunning && merged.OutputTokens <= 0)
+			} else {
+				estTPS, estKind = turn.speed.Estimate(merged.OutputTokens, liveRunning && merged.OutputTokens <= 0)
+			}
 		}
 		turn.mu.Unlock()
 	}
@@ -1776,9 +1783,10 @@ func (s *Service) applyAndPersistLiveUsage(
 		} else if turn.entry.contextWindow > 0 {
 			merged.ContextWindow = turn.entry.contextWindow
 		}
-		if !resetCtx && merged.TotalTokens <= 0 && hasPrevPersisted && prevPersisted.TotalTokens > 0 &&
-			merged.InputTokens == 0 && merged.OutputTokens == 0 &&
-			merged.CacheReadTokens == 0 && merged.CacheWriteTokens == 0 {
+		if !resetCtx && hasPrevPersisted && prevPersisted.TotalTokens > 0 &&
+			(preserveCtx || (merged.TotalTokens <= 0 &&
+				merged.InputTokens == 0 && merged.OutputTokens == 0 &&
+				merged.CacheReadTokens == 0 && merged.CacheWriteTokens == 0)) {
 			merged.TotalTokens = prevPersisted.TotalTokens
 		}
 		cachedInstr = turn.entry.instructionsTokens
@@ -1803,9 +1811,10 @@ func (s *Service) applyAndPersistLiveUsage(
 			if merged.ContextWindow <= 0 && prevPersisted.ContextWindow > 0 {
 				merged.ContextWindow = prevPersisted.ContextWindow
 			}
-			if !resetCtx && merged.TotalTokens <= 0 && prevPersisted.TotalTokens > 0 &&
-				merged.InputTokens == 0 && merged.OutputTokens == 0 &&
-				merged.CacheReadTokens == 0 && merged.CacheWriteTokens == 0 {
+			if !resetCtx && prevPersisted.TotalTokens > 0 &&
+				(preserveCtx || (merged.TotalTokens <= 0 &&
+					merged.InputTokens == 0 && merged.OutputTokens == 0 &&
+					merged.CacheReadTokens == 0 && merged.CacheWriteTokens == 0)) {
 				merged.TotalTokens = prevPersisted.TotalTokens
 			}
 			if cachedInstr <= 0 && prevPersisted.InstructionsTokens > 0 {
@@ -1852,6 +1861,13 @@ func (s *Service) applyAndPersistLiveUsage(
 			merged.SessionInputTokens <= 0 && merged.SessionOutputTokens <= 0 && merged.SessionCacheReadTokens <= 0 {
 			return ""
 		}
+	} else if preserveCtx && merged.TotalTokens <= 0 {
+		merged.InputTokens = 0
+		merged.OutputTokens = 0
+		merged.CacheReadTokens = 0
+		merged.CacheWriteTokens = 0
+		merged.InstructionsTokens = 0
+		merged.ConversationTokens = 0
 	} else {
 		resolvedInstr := s.populateUsageBreakdown(ctx, sessionID, &merged, cachedInstr)
 		if resolvedInstr > 0 && turn != nil && turn.entry != nil {
@@ -1928,7 +1944,7 @@ func (s *Service) populateUsageBreakdown(
 			}
 		}
 	}
-	if instr <= 0 {
+	if instr <= 0 && !usage.PreserveContext {
 		if turn1ConvEst, ok := s.estimateTurn1BaselineConvTokens(ctx, sessionID); ok {
 			promptUsed := usage.InputTokens + usage.CacheReadTokens + usage.CacheWriteTokens
 			if promptUsed <= 0 {
@@ -2515,10 +2531,18 @@ func (s *Service) completeLiveTurn(ctx context.Context, sessionID string, turn *
 		turn.mu.Lock()
 		lastU := turn.lastUsage
 		var outTok int64
+		var turnCum bool
 		if lastU != nil {
 			outTok = lastU.OutputTokens
+			turnCum = lastU.TurnCumulative
 		}
-		tps, kind := turn.speed.Estimate(outTok, false)
+		var tps float64
+		var kind string
+		if turnCum {
+			tps, kind = turn.speed.EstimateTurn(outTok, false)
+		} else {
+			tps, kind = turn.speed.Estimate(outTok, false)
+		}
 		turn.mu.Unlock()
 		if isFinitePositive(tps) && lastU != nil &&
 			(!isFinitePositive(lastU.OutputTokensPerSec) || lastU.OutputSpeedKind == "live") {

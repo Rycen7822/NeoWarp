@@ -106,32 +106,35 @@ func (a *Adapter) Descriptor() rpcv1.AgentDescriptor {
 }
 
 type Session struct {
-	spec              LaunchSpec
-	peer              *jsonlrpc.Peer
-	proc              *procutil.JobProcess
-	cfg               adapters.SessionConfig
-	toolFree          bool
-	tempDir           string
-	releaseInst       func()
-	loss              adapters.LossGuard
-	loading           atomic.Bool
-	permMu            sync.Mutex
-	mu                sync.Mutex
-	sessionID         string
-	mode              adapters.PermissionMode
-	model             string
-	effort            string
-	thoughtConfigID   string
-	currentWireModel  string
-	contextWindow     int64
-	rawModels         []RawModelEntry
-	commands          []adapters.SlashCommand
-	toolCalls         map[string]*acpToolCache
-	inFlightPrompts   int
-	turnHadSuccess    bool
-	turnSuccessReason string
-	subTail           *acpSubagentTailer
-	closedOnce        sync.Once
+	spec                 LaunchSpec
+	peer                 *jsonlrpc.Peer
+	proc                 *procutil.JobProcess
+	cfg                  adapters.SessionConfig
+	toolFree             bool
+	tempDir              string
+	releaseInst          func()
+	loss                 adapters.LossGuard
+	loading              atomic.Bool
+	permMu               sync.Mutex
+	mu                   sync.Mutex
+	sessionID            string
+	mode                 adapters.PermissionMode
+	model                string
+	effort               string
+	thoughtConfigID      string
+	currentWireModel     string
+	contextWindow        int64
+	rawModels            []RawModelEntry
+	commands             []adapters.SlashCommand
+	toolCalls            map[string]*acpToolCache
+	inFlightPrompts      int
+	turnHadSuccess       bool
+	turnSuccessReason    string
+	turnSawContextUpdate bool
+	turnHadTools         bool
+	turnSawCompactionEnd bool
+	subTail              *acpSubagentTailer
+	closedOnce           sync.Once
 }
 
 func BuildLaunchArgs(spec LaunchSpec, cfg adapters.SessionConfig) []string {
@@ -583,6 +586,7 @@ func (s *Session) Send(ctx context.Context, req adapters.PromptRequest) error {
 	if req.Text != "" {
 		blocks = append(blocks, map[string]any{"type": "text", "text": req.Text})
 	}
+	isCompact := s.spec.Compaction && !req.Steer && isCompactPromptText(req.Text)
 	sessID := s.SessionID()
 	s.mu.Lock()
 	s.inFlightPrompts++
@@ -590,6 +594,9 @@ func (s *Session) Send(ctx context.Context, req adapters.PromptRequest) error {
 	if firstPrompt {
 		s.turnHadSuccess = false
 		s.turnSuccessReason = ""
+		s.turnSawContextUpdate = false
+		s.turnHadTools = false
+		s.turnSawCompactionEnd = false
 	}
 	s.mu.Unlock()
 	if firstPrompt {
@@ -597,6 +604,12 @@ func (s *Session) Send(ctx context.Context, req adapters.PromptRequest) error {
 			Kind:      adapters.EventTurnStarted,
 			SessionID: sessID,
 		})
+		if isCompact {
+			s.emit(adapters.SessionEvent{
+				Kind:      adapters.EventCompactionStart,
+				SessionID: sessID,
+			})
+		}
 	}
 	var resp struct {
 		StopReason string           `json:"stopReason"`
@@ -606,15 +619,6 @@ func (s *Session) Send(ctx context.Context, req adapters.PromptRequest) error {
 		"sessionId": sessID,
 		"prompt":    blocks,
 	}, &resp)
-	if err == nil && resp.Usage != nil {
-		if usage := s.enrichACPUsage(buildUsageFromACP(acpUpdatePayload{Usage: resp.Usage})); usage != nil {
-			s.emit(adapters.SessionEvent{
-				Kind:      adapters.EventUsage,
-				SessionID: sessID,
-				Usage:     usage,
-			})
-		}
-	}
 	s.mu.Lock()
 	if s.inFlightPrompts > 0 {
 		s.inFlightPrompts--
@@ -628,11 +632,62 @@ func (s *Session) Send(ctx context.Context, req adapters.PromptRequest) error {
 	}
 	hadSuccess := s.turnHadSuccess
 	successReason := s.turnSuccessReason
+	sawContextUpdate := s.turnSawContextUpdate
+	hadTools := s.turnHadTools
+	sawCompactionEnd := s.turnSawCompactionEnd
 	if remaining == 0 {
 		s.turnHadSuccess = false
 		s.turnSuccessReason = ""
+		s.turnSawContextUpdate = false
+		s.turnHadTools = false
+		s.turnSawCompactionEnd = false
 	}
 	s.mu.Unlock()
+	if err == nil {
+		var respUsage *adapters.TokenUsage
+		if resp.Usage != nil {
+			respUsage = s.enrichACPUsage(buildUsageFromACP(acpUpdatePayload{Usage: resp.Usage}))
+			if respUsage != nil {
+				respUsage.TurnCumulative = true
+				if sawContextUpdate || hadTools {
+					respUsage.TotalTokens = 0
+					respUsage.PreserveContext = true
+				}
+			}
+		}
+		if isCompact && !isCancelledStopReason(resp.StopReason) {
+			if !sawCompactionEnd {
+				compUsage := respUsage
+				if compUsage != nil && s.spec.CompactionUsageIsStale {
+					compUsage.TotalTokens = 0
+					compUsage.PreserveContext = false
+					compUsage.ResetContext = true
+				}
+				s.emit(adapters.SessionEvent{
+					Kind:      adapters.EventCompaction,
+					SessionID: sessID,
+					Detail:    "Context compacted",
+					Usage:     compUsage,
+				})
+			} else if respUsage != nil {
+				if s.spec.CompactionUsageIsStale {
+					respUsage.TotalTokens = 0
+					respUsage.PreserveContext = true
+				}
+				s.emit(adapters.SessionEvent{
+					Kind:      adapters.EventUsage,
+					SessionID: sessID,
+					Usage:     respUsage,
+				})
+			}
+		} else if respUsage != nil {
+			s.emit(adapters.SessionEvent{
+				Kind:      adapters.EventUsage,
+				SessionID: sessID,
+				Usage:     respUsage,
+			})
+		}
+	}
 	if err != nil {
 		sessionLost := s.spec.Agent == "antigravity" && IsAntigravitySessionLost(err.Error(), sessID)
 		if sessionLost {
@@ -679,6 +734,14 @@ func (s *Session) Send(ctx context.Context, req adapters.PromptRequest) error {
 		})
 	}
 	return nil
+}
+
+func isCompactPromptText(text string) bool {
+	clean := strings.TrimSpace(text)
+	if clean == "/compact" {
+		return true
+	}
+	return strings.HasPrefix(clean, "/compact ") || strings.HasPrefix(clean, "/compact\t") || strings.HasPrefix(clean, "/compact\n")
 }
 
 func isCancelledStopReason(reason string) bool {
@@ -897,8 +960,16 @@ func (s *Session) handleNotification(method string, params json.RawMessage) {
 			})
 		}
 	case "tool_call", "tool_call_update":
+		s.mu.Lock()
+		s.turnHadTools = true
+		s.mu.Unlock()
 		s.handleToolUpdate(u, parsed)
 	case "usage_update":
+		if u.Used > 0 {
+			s.mu.Lock()
+			s.turnSawContextUpdate = true
+			s.mu.Unlock()
+		}
 		if usage := s.enrichACPUsage(buildUsageFromACP(u)); usage != nil {
 			s.emit(adapters.SessionEvent{
 				Kind:      adapters.EventUsage,
@@ -921,6 +992,9 @@ func (s *Session) handleNotification(method string, params json.RawMessage) {
 				ItemID:    u.CompactionID,
 			})
 		} else if status == "" || status == "completed" || status == "done" {
+			s.mu.Lock()
+			s.turnSawCompactionEnd = true
+			s.mu.Unlock()
 			s.emit(adapters.SessionEvent{
 				Kind:      adapters.EventCompaction,
 				SessionID: s.SessionID(),
