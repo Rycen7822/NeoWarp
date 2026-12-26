@@ -23,6 +23,8 @@ import (
 	"github.com/Rycen7822/NeoWarp/core/bots/control"
 	bothome "github.com/Rycen7822/NeoWarp/core/bots/home"
 	"github.com/Rycen7822/NeoWarp/core/chat/journal"
+	swarmcore "github.com/Rycen7822/NeoWarp/core/chat/swarm"
+	"github.com/Rycen7822/NeoWarp/core/chat/termback"
 	"github.com/Rycen7822/NeoWarp/core/scheduler/policy"
 	"github.com/Rycen7822/NeoWarp/desktop/approvals"
 	chatui "github.com/Rycen7822/NeoWarp/desktop/chat"
@@ -32,6 +34,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/platform/ipc"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 	"github.com/Rycen7822/NeoWarp/protocol/viewsv1"
+	termcontract "github.com/Rycen7822/NeoWarp/runtime/terminal"
 )
 
 func TestNoHardcodedRGBOrWebViewInADEHost(t *testing.T) {
@@ -2195,4 +2198,417 @@ func TestADEHostAutoReconnectBackoffAndWakeFastPath(t *testing.T) {
 	waitCond("auto-reconnect restored connection", func() bool { return sh.ADE().DaemonConnected() })
 	waitCond("DesktopBridge re-registered", func() bool { return registerCount.Load() >= 2 })
 	waitCond("open Chat re-hydrated after reconnect", func() bool { return historyHydrateCount.Load() >= 1 })
+}
+
+type fakeWSLPathMapper struct {
+	root string
+}
+
+func (m fakeWSLPathMapper) ToNative(p string) (string, error) {
+	rel := strings.TrimPrefix(strings.TrimSpace(p), "/")
+	return filepath.Join(m.root, filepath.FromSlash(rel)), nil
+}
+
+func (m fakeWSLPathMapper) ToLinux(p string) (string, error) {
+	return p, nil
+}
+
+func (m fakeWSLPathMapper) ClipboardForm(p string) string {
+	return p
+}
+
+func TestSwarmEventIgnoredAfterCloseAndRewatchedOnDaemonReconnect(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var serverOnline atomic.Bool
+	serverOnline.Store(true)
+
+	var watchMu sync.Mutex
+	watchCounts := make(map[string]int)
+	var srvConnMu sync.Mutex
+	var activeSrvConn net.Conn
+
+	srv := ipc.NewServer(ipc.ServerConfig{ServerName: "neowarpd-swarm-reconnect"})
+	defer srv.CloseConnections()
+
+	srv.Register(rpcv1.MethodDesktopRegister, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"ok": true}, nil
+	})
+	srv.Register(rpcv1.MethodEventSubscribe, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"ok": true}, nil
+	})
+	srv.Register(rpcv1.MethodBoardList, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"boards": []bothome.BoardRecord{}}, nil
+	})
+	srv.Register(rpcv1.MethodWarehouseList, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"templates": []bothome.WarehouseSummary{}}, nil
+	})
+	srv.Register(rpcv1.MethodChatSubscribe, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"ok": true}, nil
+	})
+	srv.Register(rpcv1.MethodChatUnsubscribe, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"ok": true}, nil
+	})
+	srv.Register(rpcv1.MethodChatHistoryPage, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"items": []any{}}, nil
+	})
+	srv.Register(rpcv1.MethodChatSwarmUnwatch, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"ok": true}, nil
+	})
+	srv.Register(rpcv1.MethodChatSwarmWatch, func(_ context.Context, raw json.RawMessage) (any, error) {
+		var req struct {
+			SessionID string `json:"session_id"`
+		}
+		_ = json.Unmarshal(raw, &req)
+		watchMu.Lock()
+		watchCounts[req.SessionID]++
+		watchMu.Unlock()
+		return swarmcore.Snapshot{HasSwarm: true, Status: swarmcore.StatusLive, Title: "Live Swarm"}, nil
+	})
+
+	sh, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		TerminalDir: t.TempDir(),
+		ConnFactory: pipeConnFactory,
+		DaemonSpawner: func(_ context.Context, _ string, _ ipc.Endpoint) (io.Closer, error) {
+			return newFakeDaemonProc(nil), nil
+		},
+		DaemonDialer: func(_ context.Context, _ ipc.Endpoint, cfg ipc.ClientConfig) (*ipc.Client, error) {
+			if !serverOnline.Load() {
+				return nil, errors.New("daemon offline")
+			}
+			cSide, sSide := net.Pipe()
+			srvConnMu.Lock()
+			activeSrvConn = sSide
+			srvConnMu.Unlock()
+			go func() {
+				_ = srv.ServeConn(ctx, sSide)
+			}()
+			return ipc.NewClient(cSide, cfg), nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	sh.ADE().mu.Lock()
+	sh.ADE().reconnectBaseBackoff = 50 * time.Millisecond
+	sh.ADE().reconnectMaxBackoff = 200 * time.Millisecond
+	sh.ADE().mu.Unlock()
+
+	openTabID := sh.OpenChatTab("Open Agy")
+	closeTabID := sh.OpenChatTab("Closed Agy")
+	openSess := sh.ChatSessionForTab(openTabID)
+	closeSess := sh.ChatSessionForTab(closeTabID)
+	if openSess == nil || closeSess == nil {
+		t.Fatal("expected chat sessions for open and close tabs")
+	}
+	openSess.AgentID.Set("agy")
+	closeSess.AgentID.Set("agy")
+	openSID := openSess.SessionID
+	closedSID := closeSess.SessionID
+
+	ep := ipc.Endpoint{Kind: ipc.TransportNamedPipe, Address: `\\.\pipe\neowarp-swarm-reconnect-test`}
+	if _, err := sh.ADE().ConnectDaemon(ctx, &ep); err != nil {
+		t.Fatalf("ConnectDaemon: %v", err)
+	}
+
+	watchCount := func(sid string) int {
+		watchMu.Lock()
+		defer watchMu.Unlock()
+		return watchCounts[sid]
+	}
+	waitCond := func(desc string, pred func() bool) {
+		t.Helper()
+		dl := time.Now().Add(3 * time.Second)
+		for time.Now().Before(dl) {
+			if pred() {
+				return
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for %s", desc)
+	}
+
+	waitCond("initial swarm watch for open session", func() bool { return watchCount(openSID) >= 1 })
+	waitCond("initial swarm watch for closing session", func() bool { return watchCount(closedSID) >= 1 })
+
+	if !sh.CloseChatTab(closeTabID) {
+		t.Fatal("CloseChatTab failed")
+	}
+	closedWatchesBefore := watchCount(closedSID)
+	sh.handleSwarmEvent(closedSID, swarmcore.Snapshot{HasSwarm: true, Status: swarmcore.StatusLive, Title: "Zombie"})
+	if sh.swarmStateIfExists(closedSID) != nil {
+		t.Fatal("handleSwarmEvent resurrected swarmStates for closed session")
+	}
+	sh.swarmMu.Lock()
+	resurrectedWatch := sh.swarmWatched[closedSID]
+	sh.swarmMu.Unlock()
+	if resurrectedWatch {
+		t.Fatal("handleSwarmEvent resurrected swarmWatched for closed session")
+	}
+	if got := watchCount(closedSID); got != closedWatchesBefore {
+		t.Fatalf("closed session watch count grew from %d to %d after handleSwarmEvent", closedWatchesBefore, got)
+	}
+
+	openWatchesBeforeReconnect := watchCount(openSID)
+	serverOnline.Store(false)
+	srvConnMu.Lock()
+	if activeSrvConn != nil {
+		_ = activeSrvConn.Close()
+	}
+	srvConnMu.Unlock()
+
+	waitCond("daemon disconnect detected", func() bool { return !sh.ADE().DaemonConnected() })
+	serverOnline.Store(true)
+	sh.ADE().TriggerReconnectWake()
+
+	waitCond("daemon reconnect restored", func() bool { return sh.ADE().DaemonConnected() })
+	waitCond("open Antigravity session re-watched after reconnect", func() bool {
+		return watchCount(openSID) > openWatchesBeforeReconnect
+	})
+	if got := watchCount(closedSID); got != closedWatchesBefore {
+		t.Fatalf("closed session unexpectedly re-watched on reconnect: got=%d want=%d", got, closedWatchesBefore)
+	}
+}
+
+func TestTermBackBuildResolveOptionsWSL(t *testing.T) {
+	sh, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		TerminalDir: t.TempDir(),
+		ConnFactory: pipeConnFactory,
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	wslTab, err := sh.workspace.OpenTabWithTitle(context.Background(), termcontract.SessionLaunchSpec{
+		Host:      termcontract.HostWSL,
+		WSLDistro: "Ubuntu-24.04",
+		CWD:       "/home/alice/repo",
+		Env:       []string{"CODEX_SESSION_ID=sess-codex-1"},
+	}, "WSL")
+	if err != nil {
+		t.Fatalf("OpenTabWithTitle: %v", err)
+	}
+	paneID := wslTab.ActivePaneID
+	ctrl := newPaneTermBackController(sh, chatui.NewSessionState("tb-wsl", "WSL"), paneID, "codex")
+	defer ctrl.Close()
+
+	optsInferred := ctrl.buildResolveOptions("/home/alice/repo", "codex")
+	if optsInferred.WSLDistro != "Ubuntu-24.04" || optsInferred.HostOnly {
+		t.Fatalf("unexpected WSL distro/HostOnly: %+v", optsInferred)
+	}
+	if optsInferred.Home != "/home/alice" {
+		t.Fatalf("inferred WSL Home = %q, want /home/alice", optsInferred.Home)
+	}
+	if optsInferred.AntigravityRootDir != "/home/alice/.gemini/antigravity-cli" {
+		t.Fatalf("inferred AntigravityRootDir = %q, want /home/alice/.gemini/antigravity-cli", optsInferred.AntigravityRootDir)
+	}
+	if optsInferred.PathMapper == nil {
+		t.Fatal("expected non-nil WSL PathMapper")
+	}
+
+	codexFakeRoot := t.TempDir()
+	codexTranscript := filepath.Join(
+		codexFakeRoot, "home", "alice", ".codex", "sessions", "2026", "12", "26", "rollout-sess-codex-1.jsonl",
+	)
+	if err := os.MkdirAll(filepath.Dir(codexTranscript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	codexHdr := `{"type":"session_meta","payload":{"id":"sess-codex-1","cwd":"/home/alice/repo","timestamp":"2026-12-26T10:00:00Z"}}` + "\n"
+	if err := os.WriteFile(codexTranscript, []byte(codexHdr), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	optsInferred.PathMapper = fakeWSLPathMapper{root: codexFakeRoot}
+	optsInferred.WSLChecker = termback.WSLRunningCheckerFunc(func(_ context.Context, distro string) (bool, error) {
+		return distro == "Ubuntu-24.04", nil
+	})
+	foundCodex, err := termback.ResolveTranscriptPath(context.Background(), optsInferred)
+	if err != nil || foundCodex != codexTranscript {
+		t.Fatalf("ResolveTranscriptPath(codex WSL) = (%q, %v), want %q", foundCodex, err, codexTranscript)
+	}
+
+	sh.workspace.HandleEnv(paneID, map[string]string{
+		"HOME":                   "/home/liveuser",
+		"GEMINI_DIR":             "/home/liveuser/.gemini-work",
+		"NEOWARP_CLI_SESSION_ID": "agy-conv-99",
+	})
+	optsLive := ctrl.buildResolveOptions("~/proj", "antigravity")
+	if optsLive.Home != "/home/liveuser" {
+		t.Fatalf("live env WSL Home = %q, want /home/liveuser", optsLive.Home)
+	}
+	if optsLive.CWD != "/home/liveuser/proj" {
+		t.Fatalf("expanded WSL CWD = %q, want /home/liveuser/proj", optsLive.CWD)
+	}
+	if optsLive.AntigravityRootDir != "/home/liveuser/.gemini-work/antigravity-cli" {
+		t.Fatalf("GEMINI_DIR AntigravityRootDir = %q, want /home/liveuser/.gemini-work/antigravity-cli", optsLive.AntigravityRootDir)
+	}
+	if optsLive.SessionID != "agy-conv-99" {
+		t.Fatalf("live env SessionID = %q, want agy-conv-99", optsLive.SessionID)
+	}
+
+	fakeRoot := t.TempDir()
+	agyTranscript := filepath.Join(
+		fakeRoot, "home", "liveuser", ".gemini-work", "antigravity-cli",
+		"brain", "agy-conv-99", ".system_generated", "logs", "transcript.jsonl",
+	)
+	if err := os.MkdirAll(filepath.Dir(agyTranscript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(agyTranscript, []byte(`{"step_index":1,"content":"hi"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	optsLive.PathMapper = fakeWSLPathMapper{root: fakeRoot}
+	optsLive.WSLChecker = termback.WSLRunningCheckerFunc(func(_ context.Context, distro string) (bool, error) {
+		return distro == "Ubuntu-24.04", nil
+	})
+	found, err := termback.ResolveTranscriptPath(context.Background(), optsLive)
+	if err != nil || found != agyTranscript {
+		t.Fatalf("ResolveTranscriptPath(antigravity WSL) = (%q, %v), want %q", found, err, agyTranscript)
+	}
+
+	rootTab, err := sh.workspace.OpenTabWithTitle(context.Background(), termcontract.SessionLaunchSpec{
+		Host:      termcontract.HostWSL,
+		WSLDistro: "Ubuntu-24.04",
+		CWD:       "/root/src",
+	}, "WSL Root")
+	if err != nil {
+		t.Fatalf("OpenTabWithTitle(root): %v", err)
+	}
+	rootCtrl := newPaneTermBackController(sh, chatui.NewSessionState("tb-root", "Root"), rootTab.ActivePaneID, "claude")
+	defer rootCtrl.Close()
+	optsRoot := rootCtrl.buildResolveOptions("/root/src", "claude")
+	if optsRoot.Home != "/root" || optsRoot.AntigravityRootDir != "/root/.gemini/antigravity-cli" {
+		t.Fatalf("root WSL opts = Home:%q Agy:%q, want /root and /root/.gemini/antigravity-cli",
+			optsRoot.Home, optsRoot.AntigravityRootDir)
+	}
+}
+
+func TestPaneSwarmWSLWorkerGuardAndDiscoveryCancelOnClose(t *testing.T) {
+	sh, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		TerminalDir: t.TempDir(),
+		ConnFactory: pipeConnFactory,
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	tt := ui.NewTester(func() {
+		sh.uiCtx.Bind(ui.Current())
+	}, 200, 100)
+	tt.Frame()
+
+	origFactory := termBackWSLCheckerFactory
+	defer func() { termBackWSLCheckerFactory = origFactory }()
+
+	var checkedDistro atomic.Value
+	termBackWSLCheckerFactory = func() termback.WSLRunningChecker {
+		return termback.WSLRunningCheckerFunc(func(_ context.Context, distro string) (bool, error) {
+			checkedDistro.Store(distro)
+			return false, nil
+		})
+	}
+
+	wslTab, err := sh.workspace.OpenTabWithTitle(context.Background(), termcontract.SessionLaunchSpec{
+		Host:      termcontract.HostWSL,
+		WSLDistro: "Ubuntu-24.04",
+		CWD:       "/home/dev/repo",
+	}, "WSL Pane")
+	if err != nil {
+		t.Fatalf("OpenTabWithTitle: %v", err)
+	}
+	paneID := wslTab.ActivePaneID
+	key := paneSwarmKey(paneID)
+
+	st := sh.swarmStateFor(key)
+	st.Snapshot.Set(swarmcore.Snapshot{
+		HasSwarm: true,
+		Status:   swarmcore.StatusLive,
+		Members: []swarmcore.Member{{
+			Name:           "worker-a",
+			ConversationID: "conv-w1",
+			Role:           "worker",
+		}},
+	})
+	st.SelectedWorker.Set("worker-a")
+	sh.swarmMu.Lock()
+	if sh.paneSwarmWatchers == nil {
+		sh.paneSwarmWatchers = make(map[string]*paneSwarmEntry)
+	}
+	sh.paneSwarmWatchers[key] = &paneSwarmEntry{
+		appDataRoot:       `\\wsl.localhost\Ubuntu-24.04\home\dev\.gemini\antigravity-cli`,
+		providerSessionID: "coord-1",
+	}
+	sh.swarmMu.Unlock()
+
+	sh.fetchPaneSwarmWorkerTranscriptAsync(paneID, "worker-a")
+	dl := time.Now().Add(2 * time.Second)
+	for time.Now().Before(dl) {
+		tt.Frame()
+		if st.WorkerError.Peek() != "" && !st.WorkerLoading.Peek() {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if got, _ := checkedDistro.Load().(string); got != "Ubuntu-24.04" {
+		t.Fatalf("WSL checker distro = %q, want Ubuntu-24.04", got)
+	}
+	if errMsg := st.WorkerError.Peek(); !strings.Contains(errMsg, "stopped") {
+		t.Fatalf("expected stopped-distro WorkerError, got %q", errMsg)
+	}
+
+	sh.stopPaneSwarm(paneID)
+
+	probeStarted := make(chan struct{}, 1)
+	probeCancelled := make(chan struct{}, 1)
+	termBackWSLCheckerFactory = func() termback.WSLRunningChecker {
+		return termback.WSLRunningCheckerFunc(func(ctx context.Context, _ string) (bool, error) {
+			select {
+			case probeStarted <- struct{}{}:
+			default:
+			}
+			<-ctx.Done()
+			select {
+			case probeCancelled <- struct{}{}:
+			default:
+			}
+			return false, ctx.Err()
+		})
+	}
+
+	sh.ensurePaneSwarmDiscoveryAsync(paneID)
+	select {
+	case <-probeStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for pane swarm discovery probe to start")
+	}
+	sh.stopPaneSwarm(paneID)
+	select {
+	case <-probeCancelled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("stopPaneSwarm did not cancel in-flight ensurePaneSwarmDiscoveryAsync context")
+	}
+
+	if err := sh.CloseTab(wslTab.ID); err != nil {
+		t.Fatalf("CloseTab: %v", err)
+	}
+	root := t.TempDir()
+	trPath := filepath.Join(root, "brain", "closed-swarm-1", ".system_generated", "logs", "transcript.jsonl")
+	sh.attachPaneSwarmFromTranscript(paneID, trPath)
+	sh.ensurePaneSwarmDiscoveryAsync(paneID)
+	if sh.swarmStateIfExists(key) != nil {
+		t.Fatal("attachPaneSwarmFromTranscript created state for closed pane")
+	}
+	sh.swarmMu.Lock()
+	leakedEntry := sh.paneSwarmWatchers[key]
+	sh.swarmMu.Unlock()
+	if leakedEntry != nil {
+		t.Fatal("ensurePaneSwarmDiscoveryAsync/attach leaked watcher entry for closed pane")
+	}
 }

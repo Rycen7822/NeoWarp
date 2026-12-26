@@ -166,6 +166,7 @@ func (b *DesktopBridge) onDaemonConnect(client *ipc.Client) {
 		b.mu.Unlock()
 		if stillActive && b.sh != nil {
 			b.sh.refreshBoardsAndWarehouseOnConnect(client)
+			b.sh.rewatchOpenChatSwarmsOnConnect()
 		}
 	}()
 }
@@ -179,6 +180,9 @@ func (b *DesktopBridge) onDaemonDisconnect() {
 	b.mu.Unlock()
 	if cancel != nil {
 		cancel()
+	}
+	if b.sh != nil {
+		b.sh.clearSwarmWatched()
 	}
 }
 

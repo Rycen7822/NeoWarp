@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -13,9 +14,12 @@ import (
 
 	"github.com/Rycen7822/NeoWarp/core/chat/termback"
 	"github.com/Rycen7822/NeoWarp/core/projects"
+	wscontract "github.com/Rycen7822/NeoWarp/core/workspace"
+	wspath "github.com/Rycen7822/NeoWarp/core/workspace/path"
 	"github.com/Rycen7822/NeoWarp/core/workspace/sessions"
 	chatui "github.com/Rycen7822/NeoWarp/desktop/chat"
 	"github.com/Rycen7822/NeoWarp/platform/i18n"
+	termcontract "github.com/Rycen7822/NeoWarp/runtime/terminal"
 )
 
 type paneTermBackController struct {
@@ -246,11 +250,38 @@ func (c *paneTermBackController) buildResolveOptions(cwd, agent string) termback
 		return opts
 	}
 	spec := paneSess.Spec()
-	if wsl := strings.TrimSpace(spec.WSLDistro); wsl != "" {
+	if opts.CWD == "" {
+		opts.CWD = firstNonEmptyString(c.sh.workspace.PaneCWD(c.paneID), spec.CWD)
+	}
+	liveEnv := c.sh.workspace.PaneLiveEnv(c.paneID)
+	specEnv := parseEnvSlice(spec.Env)
+	envMap := mergePaneEnv(specEnv, liveEnv)
+	wsl := strings.TrimSpace(spec.WSLDistro)
+	isWSL := wsl != "" && (spec.Host == "" || spec.Host == termcontract.HostWSL)
+	if isWSL {
 		opts.WSLDistro = wsl
 		opts.HostOnly = false
+		opts.PathMapper = wspath.DefaultPathMapper(wscontract.Host{
+			Kind:   wscontract.HostWSL,
+			ID:     wscontract.HostID(wsl),
+			Distro: wsl,
+		})
+		if u, ok := wspath.ParseWSLUNC(opts.CWD); ok && strings.EqualFold(u.Distro, wsl) {
+			opts.CWD = u.LinuxPath
+		}
+		wslHome := resolvePaneWSLHome(opts.CWD, liveEnv, specEnv)
+		if wslHome == "" {
+			wslHome = inferWSLHomeFromLinuxPath(spec.CWD)
+		}
+		opts.Home = wslHome
+		if wslHome != "" && (opts.CWD == "~" || strings.HasPrefix(opts.CWD, "~/")) {
+			opts.CWD = wslHome + strings.TrimPrefix(opts.CWD, "~")
+		}
+		geminiDir := firstNonEmptyString(liveEnv["GEMINI_DIR"], specEnv["GEMINI_DIR"])
+		opts.AntigravityRootDir = resolveWSLAntigravityRootDir(wslHome, geminiDir)
+	} else if geminiDir := firstNonEmptyString(liveEnv["GEMINI_DIR"], specEnv["GEMINI_DIR"]); geminiDir != "" {
+		opts.AntigravityRootDir = resolveLocalAntigravityRootDir(geminiDir)
 	}
-	envMap := parseEnvSlice(spec.Env)
 	if len(envMap) > 0 {
 		opts.Environment = envMap
 		opts.HookTranscriptPath = strings.TrimSpace(envMap["NEOWARP_TRANSCRIPT_PATH"])
@@ -262,6 +293,65 @@ func (c *paneTermBackController) buildResolveOptions(cwd, agent string) termback
 		)
 	}
 	return opts
+}
+
+func mergePaneEnv(specEnv, liveEnv map[string]string) map[string]string {
+	if len(specEnv) == 0 && len(liveEnv) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(specEnv)+len(liveEnv))
+	for k, v := range specEnv {
+		out[k] = v
+	}
+	for k, v := range liveEnv {
+		out[k] = v
+	}
+	return out
+}
+
+func resolveWSLAntigravityRootDir(wslHome, geminiDir string) string {
+	g := strings.TrimSpace(geminiDir)
+	if g != "" {
+		if g == "~" && wslHome != "" {
+			g = wslHome
+		} else if strings.HasPrefix(g, "~/") && wslHome != "" {
+			g = strings.TrimRight(wslHome, "/") + g[1:]
+		}
+		if wspath.IsWSLUNC(g) {
+			trimmed := strings.TrimRight(g, `\/`)
+			lower := strings.ToLower(trimmed)
+			if strings.HasSuffix(lower, `\antigravity-cli`) || strings.HasSuffix(lower, `\antigravity`) ||
+				strings.HasSuffix(lower, `/antigravity-cli`) || strings.HasSuffix(lower, `/antigravity`) {
+				return trimmed
+			}
+			return trimmed + `\antigravity-cli`
+		}
+		if strings.HasPrefix(g, "/") {
+			trimmed := strings.TrimRight(g, "/")
+			lower := strings.ToLower(trimmed)
+			if strings.HasSuffix(lower, "/antigravity-cli") || strings.HasSuffix(lower, "/antigravity") {
+				return trimmed
+			}
+			return trimmed + "/antigravity-cli"
+		}
+	}
+	h := strings.TrimRight(strings.TrimSpace(wslHome), "/")
+	if h == "" || !strings.HasPrefix(h, "/") {
+		return ""
+	}
+	return h + "/.gemini/antigravity-cli"
+}
+
+func resolveLocalAntigravityRootDir(geminiDir string) string {
+	clean := filepath.Clean(strings.TrimSpace(geminiDir))
+	if clean == "" || clean == "." {
+		return ""
+	}
+	base := strings.ToLower(filepath.Base(clean))
+	if base == "antigravity-cli" || base == "antigravity" {
+		return clean
+	}
+	return filepath.Join(clean, "antigravity-cli")
 }
 
 func (c *paneTermBackController) Send(ctx context.Context, text string) bool {

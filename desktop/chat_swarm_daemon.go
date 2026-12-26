@@ -8,6 +8,7 @@ import (
 	"time"
 
 	swarmcore "github.com/Rycen7822/NeoWarp/core/chat/swarm"
+	"github.com/Rycen7822/NeoWarp/core/chat/termback"
 	wspath "github.com/Rycen7822/NeoWarp/core/workspace/path"
 	chatui "github.com/Rycen7822/NeoWarp/desktop/chat"
 	swarmui "github.com/Rycen7822/NeoWarp/desktop/chat/swarm"
@@ -24,6 +25,8 @@ type paneSwarmEntry struct {
 	watcher           *swarmcore.Watcher
 	cancel            context.CancelFunc
 	discoverCancel    context.CancelFunc
+	probeCancel       context.CancelFunc
+	probeGen          uint64
 	agyCmdSeen        bool
 }
 
@@ -33,6 +36,9 @@ func (e *paneSwarmEntry) stop() {
 	}
 	if e.discoverCancel != nil {
 		e.discoverCancel()
+	}
+	if e.probeCancel != nil {
+		e.probeCancel()
 	}
 	if e.cancel != nil {
 		e.cancel()
@@ -135,7 +141,7 @@ func (sh *Shell) maybeAutoOpenSwarmSidebarOnUI(key string, snap swarmcore.Snapsh
 
 func (sh *Shell) handleSwarmEvent(sessionID string, snap swarmcore.Snapshot) {
 	sid := strings.TrimSpace(sessionID)
-	if sh == nil || sid == "" {
+	if sh == nil || sid == "" || sh.wb == nil || sh.wb.ade == nil || sh.wb.ade.ChatSession(sid) == nil {
 		return
 	}
 	st := sh.swarmStateFor(sid)
@@ -146,6 +152,12 @@ func (sh *Shell) handleSwarmEvent(sessionID string, snap swarmcore.Snapshot) {
 		sh.ensureSwarmWatchAsync(sid)
 	}
 	sh.postUI(func() {
+		if sh.wb == nil || sh.wb.ade == nil || sh.wb.ade.ChatSession(sid) == nil {
+			return
+		}
+		if sh.swarmStateIfExists(sid) != st {
+			return
+		}
 		st.ApplySnapshot(snap)
 		sh.bumpSwarmHint()
 		sh.maybeAutoOpenSwarmSidebarOnUI(sid, snap)
@@ -153,6 +165,62 @@ func (sh *Shell) handleSwarmEvent(sessionID string, snap swarmcore.Snapshot) {
 			sh.fetchSwarmWorkerTranscript(sid, worker, false)
 		}
 	})
+}
+
+func (sh *Shell) clearSwarmWatched() {
+	if sh == nil {
+		return
+	}
+	sh.swarmMu.Lock()
+	clear(sh.swarmWatched)
+	sh.swarmMu.Unlock()
+}
+
+func (sh *Shell) rewatchOpenChatSwarmsOnConnect() {
+	if sh == nil || sh.closed.Load() || sh.wb == nil || sh.wb.ade == nil {
+		return
+	}
+	prevIDs := make(map[string]bool)
+	sh.swarmMu.Lock()
+	for k := range sh.swarmWatched {
+		if !strings.HasPrefix(k, paneSwarmKeyPrefix) {
+			prevIDs[k] = true
+		}
+	}
+	for k := range sh.swarmStates {
+		if !strings.HasPrefix(k, paneSwarmKeyPrefix) {
+			prevIDs[k] = true
+		}
+	}
+	clear(sh.swarmWatched)
+	sh.swarmMu.Unlock()
+
+	for sid := range prevIDs {
+		if sh.wb.ade.ChatSession(sid) != nil {
+			sh.ensureSwarmWatchAsync(sid)
+		}
+	}
+	scanOpen := func() {
+		if sh.closed.Load() || sh.wb == nil || sh.wb.ade == nil {
+			return
+		}
+		sh.wb.ade.ForEachChatSession(func(sess *chatui.SessionState) {
+			if sess == nil {
+				return
+			}
+			sid := strings.TrimSpace(sess.SessionID)
+			if sid == "" {
+				return
+			}
+			agent := strings.ToLower(strings.TrimSpace(sess.AgentID.Peek()))
+			if agent == "agy" || agent == "antigravity" {
+				sh.ensureSwarmWatchAsync(sid)
+			}
+		})
+	}
+	if !sh.uiCtx.Post(scanOpen) {
+		scanOpen()
+	}
 }
 
 func (sh *Shell) ensureSwarmWatchIfAntigravity(sessionID string) {
@@ -172,7 +240,7 @@ func (sh *Shell) ensureSwarmWatchIfAntigravity(sessionID string) {
 
 func (sh *Shell) ensureSwarmWatchAsync(sessionID string) {
 	sid := strings.TrimSpace(sessionID)
-	if sh == nil || sid == "" || sh.wb == nil || sh.wb.ade == nil {
+	if sh == nil || sid == "" || sh.wb == nil || sh.wb.ade == nil || sh.wb.ade.ChatSession(sid) == nil {
 		return
 	}
 	sh.swarmMu.Lock()
@@ -200,22 +268,40 @@ func (sh *Shell) ensureSwarmWatchAsync(sessionID string) {
 		var snap swarmcore.Snapshot
 		err := client.Call(ctx, rpcv1.MethodChatSwarmWatch, map[string]any{"session_id": sid}, &snap)
 		if err != nil {
-			sh.swarmMu.Lock()
-			delete(sh.swarmWatched, sid)
-			sh.swarmMu.Unlock()
+			if cur := sh.wb.ade.DaemonClient(); cur == nil || cur == client {
+				sh.swarmMu.Lock()
+				delete(sh.swarmWatched, sid)
+				sh.swarmMu.Unlock()
+			}
 			return
 		}
 		sh.swarmMu.Lock()
 		stillWatched := sh.swarmWatched[sid]
+		hasState := sh.swarmStates[sid] != nil
 		sh.swarmMu.Unlock()
-		if !stillWatched {
-			uctx, ucancel := context.WithTimeout(context.Background(), 3*time.Second)
-			defer ucancel()
-			_ = client.Call(uctx, rpcv1.MethodChatSwarmUnwatch, map[string]any{"session_id": sid}, nil)
+		sessionOpen := sh.wb != nil && sh.wb.ade != nil && sh.wb.ade.ChatSession(sid) != nil
+		if !sessionOpen || (!stillWatched && !hasState) {
+			if !sessionOpen {
+				sh.swarmMu.Lock()
+				delete(sh.swarmWatched, sid)
+				delete(sh.swarmStates, sid)
+				sh.swarmMu.Unlock()
+			}
+			if !client.Closed() {
+				uctx, ucancel := context.WithTimeout(context.Background(), 3*time.Second)
+				defer ucancel()
+				_ = client.Call(uctx, rpcv1.MethodChatSwarmUnwatch, map[string]any{"session_id": sid}, nil)
+			}
 			return
 		}
 		if snap.HasSwarm && st != nil {
 			sh.postUI(func() {
+				if sh.wb == nil || sh.wb.ade == nil || sh.wb.ade.ChatSession(sid) == nil {
+					return
+				}
+				if sh.swarmStateIfExists(sid) != st {
+					return
+				}
 				st.ApplySnapshot(snap)
 				sh.bumpSwarmHint()
 				sh.maybeAutoOpenSwarmSidebarOnUI(sid, snap)
@@ -328,7 +414,7 @@ func (sh *Shell) fetchSwarmWorkerTranscriptAsync(sessionID, memberName string) {
 func (sh *Shell) fetchSwarmWorkerTranscript(sessionID, memberName string, showLoading bool) {
 	sid := strings.TrimSpace(sessionID)
 	worker := strings.TrimSpace(memberName)
-	if sh == nil || sid == "" || worker == "" || sh.wb == nil || sh.wb.ade == nil {
+	if sh == nil || sid == "" || worker == "" || sh.wb == nil || sh.wb.ade == nil || sh.wb.ade.ChatSession(sid) == nil {
 		return
 	}
 	st := sh.swarmStateFor(sid)
@@ -437,6 +523,17 @@ func inferWSLHomeFromLinuxPath(linuxPath string) string {
 	return ""
 }
 
+func inferWSLHomeFromUser(user string) string {
+	u := strings.TrimSpace(user)
+	if u == "" || u == "." || u == ".." || strings.ContainsAny(u, "/\\\x00") {
+		return ""
+	}
+	if u == "root" {
+		return "/root"
+	}
+	return "/home/" + u
+}
+
 func resolvePaneWSLHome(workspaceDir string, liveEnv, specEnv map[string]string) string {
 	for _, envMap := range []map[string]string{liveEnv, specEnv} {
 		if h := strings.TrimRight(strings.TrimSpace(envMap["HOME"]), "/"); strings.HasPrefix(h, "/") && h != "" {
@@ -448,7 +545,15 @@ func resolvePaneWSLHome(workspaceDir string, liveEnv, specEnv map[string]string)
 			return h
 		}
 	}
-	return inferWSLHomeFromLinuxPath(workspaceDir)
+	if h := inferWSLHomeFromLinuxPath(workspaceDir); h != "" {
+		return h
+	}
+	for _, envMap := range []map[string]string{liveEnv, specEnv} {
+		if h := inferWSLHomeFromUser(envMap["USER"]); h != "" {
+			return h
+		}
+	}
+	return ""
 }
 
 func (sh *Shell) attachPaneSwarmFromTranscript(paneID, transcriptPath string) {
@@ -472,10 +577,17 @@ func (sh *Shell) attachPaneSwarmFromTranscript(paneID, transcriptPath string) {
 	sh.attachPaneSwarmWatcher(paneID, root, sid, resolveOpts)
 }
 
+func (sh *Shell) paneIsLiveOrHeadless(paneID string) bool {
+	return sh.workspace == nil || sh.workspace.HasLivePane(paneID)
+}
+
 func (sh *Shell) attachPaneSwarmWatcher(paneID, appDataRoot, providerSessionID string, resolveOpts swarmcore.ResolveOptions) {
 	pid := strings.TrimSpace(paneID)
 	key := paneSwarmKey(pid)
 	if sh == nil || sh.closed.Load() || key == "" || strings.TrimSpace(providerSessionID) == "" {
+		return
+	}
+	if !sh.paneIsLiveOrHeadless(pid) {
 		return
 	}
 	if resolveOpts.ProviderSessionID == "" {
@@ -519,6 +631,9 @@ func (sh *Shell) attachPaneSwarmWatcher(paneID, appDataRoot, providerSessionID s
 		Resolve: resolveOpts,
 		OnSnapshot: func(snap swarmcore.Snapshot) {
 			sh.postUI(func() {
+				if sh.swarmStateIfExists(key) != st || !sh.paneIsLiveOrHeadless(pid) {
+					return
+				}
 				st.ApplySnapshot(snap)
 				sh.bumpSwarmHint()
 				sh.maybeAutoOpenSwarmSidebarOnUI(key, snap)
@@ -528,16 +643,29 @@ func (sh *Shell) attachPaneSwarmWatcher(paneID, appDataRoot, providerSessionID s
 			})
 		},
 	})
-	sh.paneSwarmWatchers[key] = &paneSwarmEntry{
+	newEntry := &paneSwarmEntry{
 		appDataRoot:       appDataRoot,
 		providerSessionID: providerSessionID,
 		watcher:           w,
 		cancel:            wcancel,
 		agyCmdSeen:        agySeen,
 	}
+	sh.paneSwarmWatchers[key] = newEntry
 	sh.swarmMu.Unlock()
 
 	prevEntry.stop()
+	if sh.closed.Load() || !sh.paneIsLiveOrHeadless(pid) {
+		sh.swarmMu.Lock()
+		if sh.paneSwarmWatchers[key] == newEntry {
+			delete(sh.paneSwarmWatchers, key)
+			delete(sh.swarmStates, key)
+			delete(sh.swarmWorkerGen, key)
+			delete(sh.swarmAutoOpened, key)
+		}
+		sh.swarmMu.Unlock()
+		newEntry.stop()
+		return
+	}
 	w.Start(wctx)
 	w.Nudge()
 }
@@ -577,9 +705,12 @@ func (sh *Shell) buildPaneSwarmDiscoverOptions(paneID, cwd string, allowFallback
 }
 
 func (sh *Shell) probeAndAttachPaneSwarm(ctx context.Context, paneID, cwd string, allowFallback bool) bool {
+	if ctx.Err() != nil || !sh.paneIsLiveOrHeadless(paneID) {
+		return false
+	}
 	opts := sh.buildPaneSwarmDiscoverOptions(paneID, cwd, allowFallback)
 	root, sid, ok := swarmcore.DiscoverActiveSwarmForWorkspace(ctx, opts)
-	if !ok {
+	if !ok || ctx.Err() != nil || !sh.paneIsLiveOrHeadless(paneID) {
 		return false
 	}
 	sh.attachPaneSwarmWatcher(paneID, root, sid, swarmcore.ResolveOptions{
@@ -598,7 +729,7 @@ func (sh *Shell) onTerminalCommandSubmitted(paneID, cmd, cwd string) {
 	}
 	pid := strings.TrimSpace(paneID)
 	key := paneSwarmKey(pid)
-	if key == "" {
+	if key == "" || !sh.paneIsLiveOrHeadless(pid) {
 		return
 	}
 	parentCtx := sh.lifeCtx
@@ -624,6 +755,11 @@ func (sh *Shell) onTerminalCommandSubmitted(paneID, cmd, cwd string) {
 
 	if prevDiscoverCancel != nil {
 		prevDiscoverCancel()
+	}
+	if sh.closed.Load() || !sh.paneIsLiveOrHeadless(pid) {
+		dcancel()
+		sh.stopPaneSwarm(pid)
+		return
 	}
 
 	go func() {
@@ -666,24 +802,68 @@ func (sh *Shell) onTerminalCommandFinished(paneID string) {
 func (sh *Shell) ensurePaneSwarmDiscoveryAsync(paneID string) {
 	pid := strings.TrimSpace(paneID)
 	key := paneSwarmKey(pid)
-	if sh == nil || sh.closed.Load() || key == "" {
+	if sh == nil || sh.closed.Load() || key == "" || !sh.paneIsLiveOrHeadless(pid) {
 		return
 	}
+	parentCtx := sh.lifeCtx
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	dctx, dcancel := context.WithTimeout(parentCtx, 2*time.Second)
+
+	var prevProbeCancel context.CancelFunc
 	sh.swarmMu.Lock()
+	if sh.paneSwarmWatchers == nil {
+		sh.paneSwarmWatchers = make(map[string]*paneSwarmEntry)
+	}
 	entry := sh.paneSwarmWatchers[key]
 	if entry != nil && entry.watcher != nil {
 		w := entry.watcher
 		sh.swarmMu.Unlock()
+		dcancel()
 		w.Nudge()
 		return
 	}
-	agySeen := entry != nil && entry.agyCmdSeen
+	if entry == nil {
+		entry = &paneSwarmEntry{}
+		sh.paneSwarmWatchers[key] = entry
+	}
+	agySeen := entry.agyCmdSeen
+	prevProbeCancel = entry.probeCancel
+	entry.probeGen++
+	gen := entry.probeGen
+	entry.probeCancel = dcancel
 	sh.swarmMu.Unlock()
 
+	if prevProbeCancel != nil {
+		prevProbeCancel()
+	}
+	if sh.closed.Load() || !sh.paneIsLiveOrHeadless(pid) {
+		dcancel()
+		sh.swarmMu.Lock()
+		if cur := sh.paneSwarmWatchers[key]; cur == entry && cur.probeGen == gen {
+			cur.probeCancel = nil
+			if cur.watcher == nil && !cur.agyCmdSeen && cur.discoverCancel == nil {
+				delete(sh.paneSwarmWatchers, key)
+			}
+		}
+		sh.swarmMu.Unlock()
+		return
+	}
+
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		sh.probeAndAttachPaneSwarm(ctx, pid, "", agySeen)
+		defer func() {
+			dcancel()
+			sh.swarmMu.Lock()
+			if cur := sh.paneSwarmWatchers[key]; cur == entry && cur.probeGen == gen {
+				cur.probeCancel = nil
+				if cur.watcher == nil && !cur.agyCmdSeen && cur.discoverCancel == nil {
+					delete(sh.paneSwarmWatchers, key)
+				}
+			}
+			sh.swarmMu.Unlock()
+		}()
+		sh.probeAndAttachPaneSwarm(dctx, pid, "", agySeen)
 	}()
 }
 
@@ -695,10 +875,10 @@ func (sh *Shell) fetchPaneSwarmWorkerTranscript(paneID, memberName string, showL
 	pid := strings.TrimSpace(paneID)
 	key := paneSwarmKey(pid)
 	worker := strings.TrimSpace(memberName)
-	if sh == nil || key == "" || worker == "" {
+	if sh == nil || key == "" || worker == "" || !sh.paneIsLiveOrHeadless(pid) {
 		return
 	}
-	st := sh.swarmStateFor(key)
+	st := sh.swarmStateIfExists(key)
 	if st == nil {
 		return
 	}
@@ -739,6 +919,19 @@ func (sh *Shell) fetchPaneSwarmWorkerTranscript(paneID, memberName string, showL
 	mCopy := *matched
 
 	go func() {
+		if u, isWSL := wspath.ParseWSLUNC(appRoot); isWSL && strings.TrimSpace(u.Distro) != "" {
+			parentCtx := sh.lifeCtx
+			if parentCtx == nil {
+				parentCtx = context.Background()
+			}
+			ctx, cancel := context.WithTimeout(parentCtx, 3*time.Second)
+			gerr := termback.GuardWSLPath(ctx, appRoot, sh.wslDistroChecker())
+			cancel()
+			if gerr != nil {
+				sh.finishSwarmWorkerLoad(key, worker, gen, st, swarmcore.WorkerTranscriptPage{}, gerr, showLoading)
+				return
+			}
+		}
 		page, err := swarmcore.ReadWorkerTranscript(appRoot, mCopy.ConversationID, -1, 250)
 		page.WorkerName = mCopy.Name
 		page.Status = mCopy.Group
