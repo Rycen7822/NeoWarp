@@ -691,10 +691,18 @@ func (sh *Shell) syncActiveTabMetadataMode(bumpTabList bool) {
 			} else if distro, linuxDir, ok := resolvePaneWSLDir(spec, cwd, sh.workspace.PaneLiveEnv(tab.ActivePaneID)); ok {
 				sh.syncWSLPaneWorkspace(distro, linuxDir, tab.ActivePaneID, false)
 			} else {
-				if spec.Host == termcontract.HostWSL && strings.TrimSpace(spec.WSLDistro) != "" {
-					sh.resetEmptyWSLContext(spec.WSLDistro)
+				if b, _, bound := sh.activeTabWorkspaceBinding(); !bound {
+					if spec.Host == termcontract.HostWSL && strings.TrimSpace(spec.WSLDistro) != "" {
+						sh.resetEmptyWSLContext(spec.WSLDistro)
+					} else if spec.SSH != nil {
+						sh.resetEmptySSHContext(spec.SSH.Host)
+					}
 				} else if spec.SSH != nil {
-					sh.resetEmptySSHContext(spec.SSH.Host)
+					hostID := firstNonEmptyString(b.EnvID, "ssh:"+strings.TrimSpace(spec.SSH.Host))
+					sh.clearReviewTarget(wscontract.Host{
+						Kind: wscontract.HostRemote,
+						ID:   wscontract.HostID(hostID),
+					})
 				}
 				if tab.ActivePaneID != "" {
 					sh.workspace.SetPaneGitInfo(tab.ActivePaneID, workspace.PaneGitInfo{})

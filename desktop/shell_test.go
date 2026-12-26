@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	swarmcore "github.com/Rycen7822/NeoWarp/core/chat/swarm"
 	"github.com/Rycen7822/NeoWarp/core/domain"
 	wscontract "github.com/Rycen7822/NeoWarp/core/workspace"
 	chatui "github.com/Rycen7822/NeoWarp/desktop/chat"
@@ -3100,5 +3101,183 @@ func TestCloseTabAndPaneCleanupAfterPartialRemovalError(t *testing.T) {
 	if sh.ActiveBlankTabID() == "" || len(sh.blankTabs.Peek()) == 0 {
 		t.Fatalf("closing last terminal tab with close error did not create fallback blank tab: active=%q count=%d",
 			sh.ActiveBlankTabID(), len(sh.blankTabs.Peek()))
+	}
+}
+
+func TestChatSwarmClearedOnClearAndHarnessSwitchAndGuardedInSidebar(t *testing.T) {
+	loadGhosttyForTest(t)
+
+	srv := ipc.NewServer(ipc.ServerConfig{})
+	unwatchedCh := make(chan string, 8)
+	srv.Register(rpcv1.MethodChatSwarmWatch, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return swarmcore.Snapshot{HasSwarm: false}, nil
+	})
+	srv.Register(rpcv1.MethodChatSwarmUnwatch, func(_ context.Context, raw json.RawMessage) (any, error) {
+		var p struct {
+			SessionID string `json:"session_id"`
+		}
+		_ = json.Unmarshal(raw, &p)
+		unwatchedCh <- p.SessionID
+		return map[string]any{"ok": true}, nil
+	})
+	srv.Register(rpcv1.MethodChatSessionClear, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"divider_item_id": "div-clear-1"}, nil
+	})
+	srv.Register(rpcv1.MethodChatSessionHandoff, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"ok": true}, nil
+	})
+
+	sh, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		TerminalDir: t.TempDir(),
+		ConnFactory: pipeConnFactory,
+		DaemonDialer: func(ctx context.Context, _ ipc.Endpoint, cfg ipc.ClientConfig) (*ipc.Client, error) {
+			cSide, sSide := net.Pipe()
+			go func() { _ = srv.ServeConn(ctx, sSide) }()
+			return ipc.NewClient(cSide, cfg), nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	if _, err := sh.ADE().ConnectDaemon(context.Background(), nil); err != nil {
+		t.Fatalf("ConnectDaemon: %v", err)
+	}
+
+	tt := ui.NewTester(sh.View, 1280, 760)
+	defer tt.Close()
+	tt.Frame()
+
+	termTabID := sh.Workspace().ActiveTabID()
+	paneID := sh.Workspace().ActivePaneID()
+	chatTabID := sh.OpenChatTab("Agy Swarm")
+	sess := sh.ChatSessionForTab(chatTabID)
+	if sess == nil {
+		t.Fatal("expected chat session")
+	}
+	sess.AgentID.Set("agy")
+	sh.OpenRightSidebar(RightSubagent)
+	tt.Frame()
+
+	sh.handleSwarmEvent(sess.SessionID, swarmcore.Snapshot{
+		HasSwarm:    true,
+		Status:      swarmcore.StatusLive,
+		Title:       "Old Swarm",
+		ActiveCount: 2,
+		Members:     []swarmcore.Member{{Name: "coordinator", Group: "working"}},
+	})
+	hasWidget := func(label string) bool {
+		_, ok := tt.Find(label)
+		return ok
+	}
+	if !waitUntilFrame(tt, 2*time.Second, func() bool {
+		return hasWidget("Right Sidebar Swarm") && hasWidget("Old Swarm")
+	}) {
+		t.Fatal("expected Right Sidebar Swarm and Old Swarm panel for active Antigravity swarm")
+	}
+
+	drainUnwatched := func() {
+		for {
+			select {
+			case <-unwatchedCh:
+			default:
+				return
+			}
+		}
+	}
+	drainUnwatched()
+
+	sh.clearChatSessionAsync(sess)
+	select {
+	case gotID := <-unwatchedCh:
+		if gotID != sess.SessionID {
+			t.Fatalf("/clear unwatch session_id = %q, want %q", gotID, sess.SessionID)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for chat.swarm.unwatch on /clear")
+	}
+	if !waitUntilFrame(tt, 2*time.Second, func() bool {
+		return sh.swarmStateIfExists(sess.SessionID) == nil &&
+			hasWidget("Right Sidebar Subagent") &&
+			!hasWidget("Right Sidebar Swarm") &&
+			!hasWidget("Old Swarm")
+	}) {
+		t.Fatal("/clear did not clear Swarm state and restore Subagent sidebar")
+	}
+
+	sh.handleSwarmEvent(sess.SessionID, swarmcore.Snapshot{
+		HasSwarm:    true,
+		Status:      swarmcore.StatusLive,
+		Title:       "Post Clear Swarm",
+		ActiveCount: 1,
+		Members:     []swarmcore.Member{{Name: "worker-1", Group: "working"}},
+	})
+	if !waitUntilFrame(tt, 2*time.Second, func() bool {
+		return hasWidget("Right Sidebar Swarm") && hasWidget("Post Clear Swarm")
+	}) {
+		t.Fatal("expected new Swarm after /clear to render Right Sidebar Swarm and Post Clear Swarm panel")
+	}
+
+	sh.swarmMu.Lock()
+	delete(sh.swarmWatched, sess.SessionID)
+	sh.swarmMu.Unlock()
+	drainUnwatched()
+
+	sess.AgentID.Set("claude")
+	tt.Frame()
+	if !hasWidget("Right Sidebar Subagent") || hasWidget("Right Sidebar Swarm") || hasWidget("Post Clear Swarm") {
+		t.Fatal("stale Swarm state masked Claude Subagent sidebar before handoff cleanup")
+	}
+
+	sh.syncChatSessionAgentAsync(
+		sess, "agy", "", "Default", "", false, chatui.PermissionAsk, false,
+		"claude", "", "", false,
+	)
+	select {
+	case gotID := <-unwatchedCh:
+		if gotID != sess.SessionID {
+			t.Fatalf("handoff unwatch session_id = %q, want %q", gotID, sess.SessionID)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for chat.swarm.unwatch on harness switch away from Antigravity")
+	}
+	if !waitUntilFrame(tt, 2*time.Second, func() bool {
+		return sh.swarmStateIfExists(sess.SessionID) == nil
+	}) {
+		t.Fatal("harness switch away from Antigravity leaked swarmStates entry")
+	}
+
+	sh.handleSwarmEvent(sess.SessionID, swarmcore.Snapshot{
+		HasSwarm:    true,
+		Status:      swarmcore.StatusLive,
+		Title:       "Late Zombie Swarm",
+		ActiveCount: 1,
+	})
+	if !waitUntilFrame(tt, 2*time.Second, func() bool {
+		return sh.swarmStateIfExists(sess.SessionID) == nil &&
+			hasWidget("Right Sidebar Subagent") &&
+			!hasWidget("Right Sidebar Swarm") &&
+			!hasWidget("Late Zombie Swarm")
+	}) {
+		t.Fatal("late Swarm event resurrected Swarm state on Claude session")
+	}
+
+	if err := sh.SelectTab(termTabID); err != nil {
+		t.Fatalf("SelectTab(term): %v", err)
+	}
+	paneSt := sh.swarmStateFor(paneSwarmKey(paneID))
+	paneSt.ApplySnapshot(swarmcore.Snapshot{
+		HasSwarm:    true,
+		Status:      swarmcore.StatusLive,
+		Title:       "Terminal Pane Swarm",
+		ActiveCount: 1,
+	})
+	sh.bumpSwarmHint()
+	if !waitUntilFrame(tt, 2*time.Second, func() bool {
+		return hasWidget("Right Sidebar Swarm") && hasWidget("Terminal Pane Swarm")
+	}) {
+		t.Fatal("terminal pane Swarm state should still render Right Sidebar Swarm and panel")
 	}
 }

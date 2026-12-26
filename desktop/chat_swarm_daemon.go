@@ -91,6 +91,34 @@ func (sh *Shell) bumpSwarmHint() {
 	sh.swarmHintRev.Set(sh.swarmHintRev.Peek() + 1)
 }
 
+func isAntigravityAgent(agentID string) bool {
+	return chatui.CanonicalAgentID(agentID) == "agy"
+}
+
+func (sh *Shell) isChatAgentAntigravity(sess *chatui.SessionState, agentRaw string) bool {
+	if sess == nil {
+		return false
+	}
+	if clean := strings.TrimSpace(agentRaw); clean != "" {
+		return isAntigravityAgent(clean)
+	}
+	if sh == nil {
+		return false
+	}
+	return isAntigravityAgent(sh.effectiveChatAgent(sess))
+}
+
+func (sh *Shell) isChatSessionAntigravity(sess *chatui.SessionState) bool {
+	if sess == nil {
+		return false
+	}
+	agentRaw := ""
+	if sess.AgentID != nil {
+		agentRaw = sess.AgentID.Peek()
+	}
+	return sh.isChatAgentAntigravity(sess, agentRaw)
+}
+
 func (sh *Shell) isSwarmKeyCurrentlyActive(key string) bool {
 	if sh == nil || strings.TrimSpace(key) == "" {
 		return false
@@ -105,12 +133,12 @@ func (sh *Shell) isSwarmKeyCurrentlyActive(key string) bool {
 	if sh.activeChatTab != nil {
 		if tabID := strings.TrimSpace(sh.activeChatTab.Peek()); tabID != "" {
 			if sess := sh.ChatSessionForTab(tabID); sess != nil && sess.SessionID == key {
-				return true
+				return sh.isChatSessionAntigravity(sess)
 			}
 		}
 	}
 	if sess := sh.SplitChatSession(); sess != nil && sess.SessionID == key {
-		return true
+		return sh.isChatSessionAntigravity(sess)
 	}
 	return false
 }
@@ -152,7 +180,15 @@ func (sh *Shell) handleSwarmEvent(sessionID string, snap swarmcore.Snapshot) {
 		sh.ensureSwarmWatchAsync(sid)
 	}
 	sh.postUI(func() {
-		if sh.wb == nil || sh.wb.ade == nil || sh.wb.ade.ChatSession(sid) == nil {
+		if sh.wb == nil || sh.wb.ade == nil {
+			return
+		}
+		sess := sh.wb.ade.ChatSession(sid)
+		if sess == nil {
+			return
+		}
+		if !sh.isChatSessionAntigravity(sess) {
+			sh.releaseChatSwarm(sid)
 			return
 		}
 		if sh.swarmStateIfExists(sid) != st {
@@ -212,8 +248,7 @@ func (sh *Shell) rewatchOpenChatSwarmsOnConnect() {
 			if sid == "" {
 				return
 			}
-			agent := strings.ToLower(strings.TrimSpace(sess.AgentID.Peek()))
-			if agent == "agy" || agent == "antigravity" {
+			if sh.isChatSessionAntigravity(sess) {
 				sh.ensureSwarmWatchAsync(sid)
 			}
 		})
@@ -232,8 +267,7 @@ func (sh *Shell) ensureSwarmWatchIfAntigravity(sessionID string) {
 	if sess == nil {
 		return
 	}
-	agent := strings.ToLower(strings.TrimSpace(sess.AgentID.Peek()))
-	if agent == "agy" || agent == "antigravity" {
+	if sh.isChatSessionAntigravity(sess) {
 		sh.ensureSwarmWatchAsync(sid)
 	}
 }
@@ -296,7 +330,11 @@ func (sh *Shell) ensureSwarmWatchAsync(sessionID string) {
 		}
 		if snap.HasSwarm && st != nil {
 			sh.postUI(func() {
-				if sh.wb == nil || sh.wb.ade == nil || sh.wb.ade.ChatSession(sid) == nil {
+				if sh.wb == nil || sh.wb.ade == nil {
+					return
+				}
+				sess := sh.wb.ade.ChatSession(sid)
+				if sess == nil || !sh.isChatSessionAntigravity(sess) {
 					return
 				}
 				if sh.swarmStateIfExists(sid) != st {
@@ -316,14 +354,21 @@ func (sh *Shell) releaseChatSwarm(sessionID string) {
 		return
 	}
 	sh.swarmMu.Lock()
-	wasWatched := sh.swarmWatched[sid]
+	oldSt := sh.swarmStates[sid]
 	delete(sh.swarmStates, sid)
 	delete(sh.swarmWatched, sid)
 	delete(sh.swarmWorkerGen, sid)
 	delete(sh.swarmAutoOpened, sid)
 	sh.swarmMu.Unlock()
 
-	if !wasWatched || sh.wb == nil || sh.wb.ade == nil {
+	sh.postUI(func() {
+		if oldSt != nil {
+			oldSt.ApplySnapshot(swarmcore.Snapshot{})
+		}
+		sh.bumpSwarmHint()
+	})
+
+	if sh.wb == nil || sh.wb.ade == nil {
 		return
 	}
 	if client := sh.wb.ade.DaemonClient(); client != nil && !client.Closed() {
@@ -981,7 +1026,7 @@ func (sh *Shell) openSwarmPanel() {
 	}
 	sess, paneID := sh.activeSwarmContext()
 	if sess != nil {
-		sh.ensureSwarmWatchAsync(sess.SessionID)
+		sh.ensureSwarmWatchIfAntigravity(sess.SessionID)
 	} else if paneID != "" {
 		sh.ensurePaneSwarmDiscoveryAsync(paneID)
 	}

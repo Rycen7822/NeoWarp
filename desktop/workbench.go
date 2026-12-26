@@ -2287,16 +2287,24 @@ func (sh *Shell) rightSubagentOrSwarmTab(tokens kit.Tokens) {
 		if sh.swarmHintRev != nil {
 			_ = sh.swarmHintRev.Get()
 		}
-		var st *swarmui.PanelState
+		var sess *chatui.SessionState
+		var paneID string
 		ui.Untrack(func() struct{} {
-			sess, paneID := sh.activeSwarmContext()
-			if sess != nil {
-				st = sh.swarmStateIfExists(sess.SessionID)
-			} else if paneID != "" {
-				st = sh.swarmStateIfExists(paneSwarmKey(paneID))
-			}
+			sess, paneID = sh.activeSwarmContext()
 			return struct{}{}
 		})
+		var st *swarmui.PanelState
+		if sess != nil {
+			agentRaw := ""
+			if sess.AgentID != nil {
+				agentRaw = sess.AgentID.Get()
+			}
+			if sh.isChatAgentAntigravity(sess, agentRaw) {
+				st = sh.swarmStateIfExists(sess.SessionID)
+			}
+		} else if paneID != "" {
+			st = sh.swarmStateIfExists(paneSwarmKey(paneID))
+		}
 		title := sh.T(i18n.KeyShellRightTabSubagent)
 		a11y := "Right Sidebar Subagent"
 		if st != nil {
@@ -2333,9 +2341,19 @@ func (sh *Shell) renderSubagentSidebarPane(tokens kit.Tokens) {
 			var actions chatui.ChatActions
 			if sess != nil {
 				actions = sh.chatActionsFor(sess, "")
-				sh.ensureSwarmWatchAsync(sess.SessionID)
-				st := sh.swarmStateFor(sess.SessionID)
+				sh.ensureSwarmWatchIfAntigravity(sess.SessionID)
 				ui.Dynamic(func() {
+					if sh.swarmHintRev != nil {
+						_ = sh.swarmHintRev.Get()
+					}
+					agentRaw := ""
+					if sess.AgentID != nil {
+						agentRaw = sess.AgentID.Get()
+					}
+					var st *swarmui.PanelState
+					if sh.isChatAgentAntigravity(sess, agentRaw) {
+						st = sh.swarmStateIfExists(sess.SessionID)
+					}
 					if st != nil && st.Snapshot.Get().HasSwarm {
 						swarmui.RenderPanel(swarmui.PanelProps{
 							Tokens:  tokens,
@@ -2355,8 +2373,11 @@ func (sh *Shell) renderSubagentSidebarPane(tokens kit.Tokens) {
 			if sh.workspace != nil {
 				if paneID := strings.TrimSpace(sh.workspace.ActivePaneID()); paneID != "" {
 					sh.ensurePaneSwarmDiscoveryAsync(paneID)
-					st := sh.swarmStateFor(paneSwarmKey(paneID))
 					ui.Dynamic(func() {
+						if sh.swarmHintRev != nil {
+							_ = sh.swarmHintRev.Get()
+						}
+						st := sh.swarmStateIfExists(paneSwarmKey(paneID))
 						if st != nil && st.Snapshot.Get().HasSwarm {
 							swarmui.RenderPanel(swarmui.PanelProps{
 								Tokens:  tokens,

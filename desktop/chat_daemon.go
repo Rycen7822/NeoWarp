@@ -1375,12 +1375,14 @@ func (sh *Shell) clearChatSessionAsync(sess *chatui.SessionState) {
 		sess.AppendRow(notice)
 	}
 	if sh.wb == nil || sh.wb.ade == nil || !sh.wb.ade.DaemonConnected() {
+		sh.releaseChatSwarm(sess.SessionID)
 		applyClearedLocal("")
 		return
 	}
 	go func() {
 		client := sh.wb.ade.DaemonClient()
 		if client == nil {
+			sh.releaseChatSwarm(sess.SessionID)
 			sh.postChatUI(sess, func() { applyClearedLocal("") })
 			return
 		}
@@ -1394,12 +1396,14 @@ func (sh *Shell) clearChatSessionAsync(sess *chatui.SessionState) {
 		if err != nil {
 			var rpcErr *rpcv1.Error
 			if errors.As(err, &rpcErr) && (rpcErr.Code == rpcv1.CodeNotFound || rpcErr.Code == rpcv1.CodeMethodNotFound) {
+				sh.releaseChatSwarm(sess.SessionID)
 				sh.postChatUI(sess, func() { applyClearedLocal("") })
 				return
 			}
 			sh.setChatNotice(sess, sh.T(i18n.KeyShellSaveFailed)+err.Error())
 			return
 		}
+		sh.releaseChatSwarm(sess.SessionID)
 		dividerID := firstNonEmptyString(res.DividerItemID, res.ItemID)
 		sh.postChatUI(sess, func() {
 			applyClearedLocal(dividerID)
@@ -2322,16 +2326,25 @@ func (sh *Shell) syncChatSessionAgentAsync(
 	targetAgent, targetModel, targetEffort string,
 	targetFast bool,
 ) {
-	if sess == nil || sh.wb == nil || sh.wb.ade == nil || !sh.wb.ade.DaemonConnected() {
+	if sess == nil {
+		return
+	}
+	targetAgent = chatui.CanonicalAgentID(targetAgent)
+	prevAgent = chatui.CanonicalAgentID(prevAgent)
+	if sh.wb == nil || sh.wb.ade == nil || !sh.wb.ade.DaemonConnected() {
+		if !isAntigravityAgent(targetAgent) {
+			sh.releaseChatSwarm(sess.SessionID)
+		}
 		return
 	}
 	_, startOpts := sh.snapshotChatSyncMeta(sess)
 	permMode := string(prevPerm)
-	targetAgent = chatui.CanonicalAgentID(targetAgent)
-	prevAgent = chatui.CanonicalAgentID(prevAgent)
 	go func() {
 		client := sh.wb.ade.DaemonClient()
 		if client == nil {
+			if !isAntigravityAgent(targetAgent) {
+				sh.releaseChatSwarm(sess.SessionID)
+			}
 			return
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -2347,6 +2360,9 @@ func (sh *Shell) syncChatSessionAgentAsync(
 		if err != nil {
 			var rpcErr *rpcv1.Error
 			if errors.As(err, &rpcErr) && rpcErr.Code == rpcv1.CodeNotFound {
+				if !isAntigravityAgent(targetAgent) {
+					sh.releaseChatSwarm(sess.SessionID)
+				}
 				return
 			}
 			msg := sh.T(i18n.KeyShellCouldNotSwitchAgent) + err.Error()
@@ -2376,6 +2392,9 @@ func (sh *Shell) syncChatSessionAgentAsync(
 			})
 			return
 		}
+		if !isAntigravityAgent(targetAgent) {
+			sh.releaseChatSwarm(sess.SessionID)
+		}
 		if effRaw, ok := res["effective_mode"].(string); ok {
 			if effPerm, valid := parsePermissionModeValue(effRaw); valid {
 				sh.postChatUI(sess, func() {
@@ -2389,6 +2408,9 @@ func (sh *Shell) syncChatSessionAgentAsync(
 		_, curOpts := sh.snapshotChatSyncMeta(sess)
 		if curOpts.agent != startOpts.agent {
 			return
+		}
+		if isAntigravityAgent(targetAgent) {
+			sh.ensureSwarmWatchAsync(sess.SessionID)
 		}
 		updateParams := map[string]any{"session_id": sess.SessionID}
 		if curOpts.model == startOpts.model {

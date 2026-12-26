@@ -7022,3 +7022,182 @@ func TestFilesAutoRefreshAppliesPartialListingAndReviewRefreshIsAsync(t *testing
 		t.Fatalf("async Review Refresh did not apply refreshed-branch: %+v", sh.ReviewState().RepoStatus())
 	}
 }
+
+type feedPipeConn struct {
+	r *io.PipeReader
+	w *io.PipeWriter
+}
+
+func newFeedPipeConn() *feedPipeConn {
+	r, w := io.Pipe()
+	return &feedPipeConn{r: r, w: w}
+}
+
+func (c *feedPipeConn) Read(p []byte) (int, error)  { return c.r.Read(p) }
+func (c *feedPipeConn) Write(p []byte) (int, error) { return len(p), nil }
+func (c *feedPipeConn) Close() error {
+	_ = c.w.Close()
+	return c.r.Close()
+}
+
+func TestBoundSSHTerminalTabPreservesFilesOnOSC7AndSelectTab(t *testing.T) {
+	loadGhosttyForTest(t)
+
+	const sshEnvID = "ssh:prod"
+	const sshRoot = "/srv/app"
+	localDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(localDir, "local.go"), []byte("package main\n"), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	srv := ipc.NewServer(ipc.ServerConfig{})
+	srv.Register(rpcv1.MethodEnvBrowseDir, func(_ context.Context, raw json.RawMessage) (any, error) {
+		var req rpcv1.EnvBrowseDirParams
+		if err := json.Unmarshal(raw, &req); err != nil {
+			return nil, err
+		}
+		if req.EnvID != sshEnvID {
+			return nil, errors.New("unexpected env")
+		}
+		return rpcv1.EnvBrowseDirResult{
+			EnvID: req.EnvID,
+			Path:  sshRoot,
+			Entries: []rpcv1.DirEntry{
+				{Name: "srv_main.go", Path: sshRoot + "/srv_main.go", IsDir: false},
+			},
+		}, nil
+	})
+
+	var (
+		connMu  sync.Mutex
+		sshConn *feedPipeConn
+	)
+	sh, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		TerminalDir: localDir,
+		ConnFactory: func(_ context.Context, spec termcontract.SessionLaunchSpec) (io.ReadWriteCloser, error) {
+			if spec.SSH != nil {
+				c := newFeedPipeConn()
+				connMu.Lock()
+				sshConn = c
+				connMu.Unlock()
+				return c, nil
+			}
+			return newPipeConn(), nil
+		},
+		DaemonDialer: func(ctx context.Context, _ ipc.Endpoint, cfg ipc.ClientConfig) (*ipc.Client, error) {
+			cSide, sSide := net.Pipe()
+			go func() { _ = srv.ServeConn(ctx, sSide) }()
+			return ipc.NewClient(cSide, cfg), nil
+		},
+		GitService: &scriptedGitService{
+			status: wscontract.RepoStatus{Branch: "main"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	if _, err := sh.ADE().ConnectDaemon(context.Background(), nil); err != nil {
+		t.Fatalf("ConnectDaemon: %v", err)
+	}
+
+	tt := ui.NewTester(sh.View, 1280, 760)
+	defer tt.Close()
+	tt.Frame()
+
+	localTabID := sh.Workspace().ActiveTabID()
+	sh.OpenLeftPane(LeftFiles)
+	tt.Frame()
+
+	envSSH := rpcv1.Environment{
+		ID:    sshEnvID,
+		Kind:  coreprojects.EnvKindSSH,
+		Label: "prod",
+		SSHConfig: &rpcv1.SSHConfig{
+			Host: "prod.example",
+			User: "ops",
+		},
+	}
+	projSSH := rpcv1.Project{ID: "proj-ssh", DisplayName: "ProdApp"}
+	wsSSH := rpcv1.Workspace{ID: "ws-ssh", ProjectID: projSSH.ID, EnvID: sshEnvID, Path: sshRoot, IsMain: true}
+	sh.ProjectsState().SetCatalog(rpcv1.CatalogSnapshot{
+		Environments: []rpcv1.Environment{
+			{ID: coreprojects.EnvLocalID, Kind: coreprojects.EnvKindLocal, Label: "Local"},
+			envSSH,
+		},
+		Projects:   []rpcv1.Project{projSSH},
+		Workspaces: []rpcv1.Workspace{wsSSH},
+	})
+
+	sshTabID, err := sh.OpenTerminalTabForWorkspace(projSSH, wsSSH, envSSH, "")
+	if err != nil {
+		t.Fatalf("OpenTerminalTabForWorkspace(SSH): %v", err)
+	}
+	hasSSHFile := func() bool {
+		if sh.wb.filesModel.Host().Kind != wscontract.HostRemote ||
+			sh.wb.filesModel.Host().ID != wscontract.HostID(sshEnvID) ||
+			sh.wb.filesModel.Root() != sshRoot {
+			return false
+		}
+		for _, row := range sh.wb.filesModel.VisibleRows() {
+			if row.Name == "srv_main.go" {
+				return true
+			}
+		}
+		return false
+	}
+	if !waitUntilFrame(tt, 2*time.Second, hasSSHFile) {
+		t.Fatalf("bound SSH filesModel did not populate: host=%+v root=%q rows=%+v",
+			sh.wb.filesModel.Host(), sh.wb.filesModel.Root(), sh.wb.filesModel.VisibleRows())
+	}
+
+	connMu.Lock()
+	activeSSHConn := sshConn
+	connMu.Unlock()
+	if activeSSHConn == nil {
+		t.Fatal("expected SSH pipe conn")
+	}
+	if _, err := activeSSHConn.w.Write([]byte("\x1b]7;file://prod.example/srv/app/sub\x07")); err != nil {
+		t.Fatalf("Write OSC 7: %v", err)
+	}
+	if !waitUntilFrame(tt, 2*time.Second, func() bool {
+		return sh.activeCWD.Peek() == "/srv/app/sub"
+	}) {
+		t.Fatalf("expected OSC 7 CWD update to /srv/app/sub, got %q", sh.activeCWD.Peek())
+	}
+	if !hasSSHFile() {
+		t.Fatalf("OSC 7 CWD wiped bound SSH filesModel: host=%+v root=%q rows=%+v",
+			sh.wb.filesModel.Host(), sh.wb.filesModel.Root(), sh.wb.filesModel.VisibleRows())
+	}
+	revHost, _ := sh.activeReviewGitService()
+	if revHost.Kind != wscontract.HostRemote || sh.wb.reviewState.RepoRoot() != "" {
+		t.Fatalf("expected cleared remote review target after OSC 7, host=%+v root=%q",
+			revHost, sh.wb.reviewState.RepoRoot())
+	}
+
+	if err := sh.SelectTab(localTabID); err != nil {
+		t.Fatalf("SelectTab(local): %v", err)
+	}
+	if !waitUntilFrame(tt, 2*time.Second, func() bool {
+		return sh.wb.filesModel.Host().Kind == wscontract.HostLocal &&
+			sameFilesTarget(sh.wb.filesModel.Host(), sh.wb.filesModel.Root(), sh.wb.host, localDir)
+	}) {
+		t.Fatalf("local filesModel not restored: host=%+v root=%q",
+			sh.wb.filesModel.Host(), sh.wb.filesModel.Root())
+	}
+
+	if err := sh.SelectTab(sshTabID); err != nil {
+		t.Fatalf("SelectTab(ssh): %v", err)
+	}
+	if !waitUntilFrame(tt, 2*time.Second, hasSSHFile) {
+		t.Fatalf("SelectTab(ssh) wiped bound SSH filesModel: host=%+v root=%q rows=%+v",
+			sh.wb.filesModel.Host(), sh.wb.filesModel.Root(), sh.wb.filesModel.VisibleRows())
+	}
+	revHost, _ = sh.activeReviewGitService()
+	if revHost.Kind != wscontract.HostRemote || sh.wb.reviewState.RepoRoot() != "" {
+		t.Fatalf("expected cleared remote review target after SelectTab(ssh), host=%+v root=%q",
+			revHost, sh.wb.reviewState.RepoRoot())
+	}
+}
