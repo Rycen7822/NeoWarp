@@ -467,22 +467,18 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 		OnFocusChange: func(_ string) {
 			sh.syncActiveTabMetadata()
 		},
-		OnClickCWD: func(_, cwd string) {
+		OnClickCWD: func(paneID, cwd string) {
 			if sh.wb == nil {
 				return
 			}
-			if strings.TrimSpace(cwd) != "" {
-				_ = sh.SetWorkspaceRoot(context.Background(), cwd)
-			}
+			sh.syncClickedPaneWorkspace(paneID, cwd)
 			sh.ToggleLeftPane(LeftFiles)
 		},
-		OnClickGit: func(_, cwd string) {
+		OnClickGit: func(paneID, cwd string) {
 			if sh.wb == nil {
 				return
 			}
-			if strings.TrimSpace(cwd) != "" {
-				_ = sh.SetWorkspaceRoot(context.Background(), cwd)
-			}
+			sh.syncClickedPaneWorkspace(paneID, cwd)
 			sh.ToggleGitReview()
 		},
 		OnSplitPane: func(paneID string, dir termcontract.SplitDirection) {
@@ -502,13 +498,7 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 				sh.wb.toolbeltState.Deactivate()
 			}
 			sh.onTerminalCommandFinished(paneID)
-			if sh.wb != nil && sh.usesLiveLocalWorkspace() && sh.workspace != nil {
-				cwd := strings.TrimSpace(sh.workspace.ActivePaneCWD())
-				spec, _ := sh.workspace.ActivePaneLaunchSpec()
-				if hostDir, ok := resolvePaneGitDir(spec, cwd); ok {
-					sh.refreshGitAsync(hostDir, paneID)
-				}
-			}
+			sh.refreshPaneGitAfterCommand(paneID)
 		},
 		OnPaneCoverCleared: func(paneID string) {
 			sh.handlePaneCoverCleared(paneID)
@@ -687,12 +677,16 @@ func (sh *Shell) syncActiveTabMetadataMode(bumpTabList bool) {
 	if cwd != "" && cwd != sh.activeCWD.Peek() {
 		cwdChanged = true
 		sh.activeCWD.Set(cwd)
-		if sh.wb != nil && sh.usesLiveLocalWorkspace() &&
+		if sh.wb != nil &&
 			sh.ActiveChatTabID() == "" && sh.ActiveBlankTabID() == "" && !sh.SettingsActive() {
 			spec, _ := sh.workspace.ActivePaneLaunchSpec()
 			if hostDir, ok := resolvePaneGitDir(spec, cwd); ok {
-				_ = sh.SetWorkspaceRoot(context.Background(), hostDir)
-				sh.refreshGitAsync(hostDir, tab.ActivePaneID)
+				if sh.usesLiveLocalWorkspace() {
+					_ = sh.SetWorkspaceRoot(context.Background(), hostDir)
+					sh.refreshGitAsync(hostDir, tab.ActivePaneID)
+				}
+			} else if distro, linuxDir, ok := resolvePaneWSLDir(spec, cwd, sh.workspace.PaneLiveEnv(tab.ActivePaneID)); ok {
+				sh.syncWSLPaneWorkspace(distro, linuxDir, tab.ActivePaneID, false)
 			} else if tab.ActivePaneID != "" {
 				sh.workspace.SetPaneGitInfo(tab.ActivePaneID, workspace.PaneGitInfo{})
 			}
@@ -700,6 +694,8 @@ func (sh *Shell) syncActiveTabMetadataMode(bumpTabList bool) {
 	} else if sh.wb != nil && tab.ActivePaneID != "" {
 		spec, _ := sh.workspace.ActivePaneLaunchSpec()
 		if _, ok := resolvePaneGitDir(spec, cwd); ok {
+			sh.syncActivePaneGitInfo(tab.ActivePaneID)
+		} else if _, _, ok := resolvePaneWSLDir(spec, cwd, sh.workspace.PaneLiveEnv(tab.ActivePaneID)); ok {
 			sh.syncActivePaneGitInfo(tab.ActivePaneID)
 		} else {
 			sh.workspace.SetPaneGitInfo(tab.ActivePaneID, workspace.PaneGitInfo{})
@@ -733,6 +729,92 @@ func resolvePaneGitDir(spec termcontract.SessionLaunchSpec, cwd string) (string,
 		return drive + `:\` + strings.ReplaceAll(clean[7:], "/", `\`), true
 	}
 	return "", false
+}
+
+func expandLinuxTilde(rawPath string, liveEnv map[string]string) string {
+	clean := strings.TrimSpace(rawPath)
+	if clean != "~" && !strings.HasPrefix(clean, "~/") {
+		return clean
+	}
+	home := strings.TrimRight(strings.TrimSpace(liveEnv["HOME"]), "/")
+	if home == "" || !strings.HasPrefix(home, "/") {
+		return clean
+	}
+	if clean == "~" {
+		return home
+	}
+	return home + clean[1:]
+}
+
+func resolvePaneWSLDir(
+	spec termcontract.SessionLaunchSpec,
+	cwd string,
+	liveEnv map[string]string,
+) (distro, linuxDir string, ok bool) {
+	if spec.Host != termcontract.HostWSL {
+		return "", "", false
+	}
+	distro = strings.TrimSpace(spec.WSLDistro)
+	if distro == "" {
+		return "", "", false
+	}
+	clean := expandLinuxTilde(cwd, liveEnv)
+	if wscontract.ClassifyPath(clean) != wscontract.PathLinux {
+		return "", "", false
+	}
+	return distro, clean, true
+}
+
+func (sh *Shell) syncClickedPaneWorkspace(paneID, cwd string) {
+	cleanCWD := strings.TrimSpace(cwd)
+	if sh.wb == nil || cleanCWD == "" {
+		return
+	}
+	var (
+		spec    termcontract.SessionLaunchSpec
+		liveEnv map[string]string
+	)
+	if sh.workspace != nil {
+		var ok bool
+		if paneID != "" {
+			spec, ok = sh.workspace.PaneLaunchSpec(paneID)
+			liveEnv = sh.workspace.PaneLiveEnv(paneID)
+		}
+		if !ok {
+			spec, _ = sh.workspace.ActivePaneLaunchSpec()
+			if liveEnv == nil {
+				liveEnv = sh.workspace.ActivePaneLiveEnv()
+			}
+		}
+	}
+	if hostDir, ok := resolvePaneGitDir(spec, cleanCWD); ok {
+		_ = sh.SetWorkspaceRoot(context.Background(), hostDir)
+		return
+	}
+	if distro, linuxDir, ok := resolvePaneWSLDir(spec, cleanCWD, liveEnv); ok {
+		sh.syncWSLPaneWorkspace(distro, linuxDir, paneID, false)
+	}
+}
+
+func (sh *Shell) refreshPaneGitAfterCommand(paneID string) {
+	if sh.wb == nil || sh.workspace == nil {
+		return
+	}
+	activePaneID := sh.workspace.ActivePaneID()
+	if paneID != "" && activePaneID != "" && paneID != activePaneID {
+		return
+	}
+	cwd := strings.TrimSpace(sh.workspace.ActivePaneCWD())
+	spec, _ := sh.workspace.ActivePaneLaunchSpec()
+	if hostDir, ok := resolvePaneGitDir(spec, cwd); ok {
+		if sh.usesLiveLocalWorkspace() {
+			sh.refreshGitAsync(hostDir, paneID)
+		}
+		return
+	}
+	if distro, linuxDir, ok := resolvePaneWSLDir(spec, cwd, sh.workspace.ActivePaneLiveEnv()); ok {
+		sh.syncWSLPaneWorkspace(distro, linuxDir, paneID, true)
+	}
 }
 
 func (sh *Shell) prepareWorkspaceSpec(

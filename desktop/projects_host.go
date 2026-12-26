@@ -1306,6 +1306,9 @@ func (sh *Shell) resolveWorkspaceFilesTarget(
 		if mapped, mErr := mapper.ToLinux(rawPath); mErr == nil {
 			linuxPath = mapped
 		}
+		if wscontract.ClassifyPath(linuxPath) != wscontract.PathLinux {
+			return workspaceFilesTarget{}, false
+		}
 		return workspaceFilesTarget{
 			host:     host,
 			mapper:   mapper,
@@ -1474,11 +1477,43 @@ func (sh *Shell) syncUnboundActiveTerminalFiles(activeID string) {
 		}
 		return
 	}
-	if spec.Host == termcontract.HostWSL && strings.TrimSpace(spec.WSLDistro) != "" && cwd != "" {
-		envID := coreprojects.WSLEnvID(spec.WSLDistro)
-		ws := rpcv1.Workspace{EnvID: envID, Path: cwd}
-		sh.syncWorkspaceContextIfChanged(ws, sh.resolveEnvironmentByID(envID, cwd))
+	if distro, linuxDir, ok := resolvePaneWSLDir(spec, cwd, sh.workspace.PaneLiveEnv(sh.workspace.ActivePaneID())); ok {
+		sh.syncWSLPaneWorkspace(distro, linuxDir, sh.workspace.ActivePaneID(), false)
 	}
+}
+
+func (sh *Shell) syncWSLPaneWorkspace(distro, linuxDir, paneID string, refreshIfUnchanged bool) {
+	if sh.wb == nil || strings.TrimSpace(distro) == "" || strings.TrimSpace(linuxDir) == "" {
+		return
+	}
+	envID := coreprojects.WSLEnvID(distro)
+	ws := rpcv1.Workspace{EnvID: envID, Path: linuxDir}
+	env := sh.resolveEnvironmentByID(envID, linuxDir)
+	target, ok := sh.resolveWorkspaceFilesTarget(ws, env)
+	if !ok {
+		return
+	}
+	if sh.isWorkspaceContextSynced(target, env) {
+		if refreshIfUnchanged {
+			sh.refreshGitAsync(target.rootPath, paneID)
+		}
+		return
+	}
+	sh.syncWorkspaceContext(ws, env)
+}
+
+func (sh *Shell) isWorkspaceContextSynced(target workspaceFilesTarget, env rpcv1.Environment) bool {
+	if sh.wb == nil || sh.wb.filesModel == nil {
+		return false
+	}
+	if !sameFilesTarget(sh.wb.filesModel.Host(), sh.wb.filesModel.Root(), target.host, target.rootPath) {
+		return false
+	}
+	if env.Kind == coreprojects.EnvKindWSL && sh.wb.reviewState != nil {
+		revHost, _ := sh.activeReviewGitService()
+		return sameFilesTarget(revHost, sh.wb.reviewState.RepoRoot(), target.host, target.rootPath)
+	}
+	return true
 }
 
 func (sh *Shell) syncFilesForBinding(b tabWorkspaceBinding) {
@@ -1503,7 +1538,7 @@ func (sh *Shell) syncWorkspaceContextIfChanged(ws rpcv1.Workspace, env rpcv1.Env
 		return
 	}
 	target, ok := sh.resolveWorkspaceFilesTarget(ws, env)
-	if ok && sameFilesTarget(sh.wb.filesModel.Host(), sh.wb.filesModel.Root(), target.host, target.rootPath) {
+	if ok && sh.isWorkspaceContextSynced(target, env) {
 		return
 	}
 	sh.syncWorkspaceContext(ws, env)

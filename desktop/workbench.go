@@ -321,6 +321,9 @@ func (sh *Shell) setReviewTarget(host workspace.Host, repoRoot string) {
 	var svc workspace.GitService
 	switch host.Kind {
 	case workspace.HostWSL:
+		if workspace.ClassifyPath(clean) != workspace.PathLinux {
+			return
+		}
 		if s, err := coreprojects.NewWSLGitService(host.Distro); err == nil {
 			svc = s
 		} else {

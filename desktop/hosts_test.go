@@ -5215,6 +5215,88 @@ func TestSwitchFromWSLWorkspaceTabToUnboundLocalTerminalClearsSelectionAndRestor
 	}
 }
 
+func TestWSLTerminalSkipsTildeAndTracksLinuxCWDForReviewAndFiles(t *testing.T) {
+	localDir := t.TempDir()
+	const distro = "Ubuntu-24.04"
+	const wslEnvID = "wsl:" + distro
+
+	sh, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		TerminalDir: localDir,
+		ConnFactory: pipeConnFactory,
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	envWSL := rpcv1.Environment{
+		ID:        wslEnvID,
+		Kind:      coreprojects.EnvKindWSL,
+		Label:     distro,
+		WSLDistro: distro,
+	}
+	sh.ProjectsState().SetCatalog(rpcv1.CatalogSnapshot{
+		Environments: []rpcv1.Environment{
+			{ID: coreprojects.EnvLocalID, Kind: coreprojects.EnvKindLocal, Label: "Local"},
+			envWSL,
+		},
+	})
+
+	if _, err := sh.LaunchEnvTab(envWSL, newTabScopeStandalone, ""); err != nil {
+		t.Fatalf("LaunchEnvTab(WSL): %v", err)
+	}
+	if got := sh.wb.reviewState.RepoRoot(); got == "~" {
+		t.Fatalf("reviewState.RepoRoot() leaked unexpanded tilde %q", got)
+	}
+	if got := sh.wb.filesModel.Root(); got == "~" {
+		t.Fatalf("filesModel.Root() leaked unexpanded tilde %q", got)
+	}
+
+	wslHost := wscontract.Host{Kind: wscontract.HostWSL, ID: wscontract.HostID(distro), Distro: distro}
+	sh.setReviewTarget(wslHost, "~")
+	if got := sh.wb.reviewState.RepoRoot(); got == "~" {
+		t.Fatalf("setReviewTarget accepted unexpanded tilde %q for HostWSL", got)
+	}
+
+	paneID := sh.Workspace().ActivePaneID()
+	const repoPath = "/home/xu/project/harness/EverTrace"
+	sh.Workspace().HandleOSC7(paneID, termcontract.OSC7Event{Path: "/home/xu"})
+	sh.syncActiveTabMetadata()
+	if gotHost, _ := sh.activeReviewGitService(); gotHost.Kind != wscontract.HostWSL || gotHost.Distro != distro {
+		t.Fatalf("after OSC 7 /home/xu: reviewHost = %+v, want HostWSL(%s)", gotHost, distro)
+	}
+	if got := sh.wb.reviewState.RepoRoot(); got != "/home/xu" {
+		t.Fatalf("after OSC 7 /home/xu: reviewState.RepoRoot() = %q, want /home/xu", got)
+	}
+
+	sh.Workspace().HandleOSC7(paneID, termcontract.OSC7Event{Path: repoPath})
+	sh.syncActiveTabMetadata()
+	if got := sh.wb.reviewState.RepoRoot(); got != repoPath {
+		t.Fatalf("after cd OSC 7: reviewState.RepoRoot() = %q, want %q", got, repoPath)
+	}
+	if sh.wb.filesModel.Host().Kind != wscontract.HostWSL || sh.wb.filesModel.Root() != repoPath {
+		t.Fatalf("after cd OSC 7: filesModel = (%+v, %q), want (HostWSL, %q)", sh.wb.filesModel.Host(), sh.wb.filesModel.Root(), repoPath)
+	}
+
+	sh.syncClickedPaneWorkspace(paneID, repoPath)
+	if gotHost, _ := sh.activeReviewGitService(); gotHost.Kind != wscontract.HostWSL || gotHost.Distro != distro {
+		t.Fatalf("after syncClickedPaneWorkspace: reviewHost = %+v, want HostWSL(%s)", gotHost, distro)
+	}
+	if got := sh.wb.reviewState.RepoRoot(); got != repoPath {
+		t.Fatalf("after syncClickedPaneWorkspace: reviewState.RepoRoot() = %q, want %q", got, repoPath)
+	}
+
+	sh.Workspace().HandleEnv(paneID, map[string]string{"HOME": "/home/xu"})
+	sh.syncClickedPaneWorkspace(paneID, "~/project/harness/EverTrace")
+	if gotHost, _ := sh.activeReviewGitService(); gotHost.Kind != wscontract.HostWSL {
+		t.Fatalf("after tilde click with HOME: reviewHost = %+v, want HostWSL", gotHost)
+	}
+	if got := sh.wb.reviewState.RepoRoot(); got != repoPath {
+		t.Fatalf("after tilde click with HOME: reviewState.RepoRoot() = %q, want %q", got, repoPath)
+	}
+}
+
 func TestSlashNewForkAndForceRefreshPreserveWSLEnvWithoutInputStamp(t *testing.T) {
 	const wslEnvID = "wsl:Ubuntu-24.04-F"
 	const metisRoot = "/home/dev/metis-pi"
