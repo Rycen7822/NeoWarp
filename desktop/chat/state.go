@@ -87,6 +87,23 @@ const (
 	MaxFontScale     = 130
 )
 
+type ExpandHeight string
+
+const (
+	ExpandHeightCompact ExpandHeight = "compact"
+	ExpandHeightLarge   ExpandHeight = "large"
+	ExpandHeightFull    ExpandHeight = "full"
+)
+
+func NormalizeExpandHeight(mode ExpandHeight) ExpandHeight {
+	switch mode {
+	case ExpandHeightCompact, ExpandHeightLarge, ExpandHeightFull:
+		return mode
+	default:
+		return ExpandHeightLarge
+	}
+}
+
 // ContentWidthPX returns the column max width in DIPs (0 means 100% fill).
 func ContentWidthPX(w ContentWidth) float32 {
 	switch w {
@@ -526,6 +543,7 @@ type ChatActions interface {
 	RunInTerminal(code, language string)
 	SplitRight()
 	UpdateSettings(fontScale int, width ContentWidth)
+	SetExpandHeight(mode ExpandHeight)
 	SetPermissionMode(mode PermissionMode)
 	SetPlanMode(on bool)
 	SetModel(agentID, modelID, effort string, fast bool)
@@ -565,6 +583,7 @@ type CallbackActions struct {
 	OnRunInTerminal       func(code, language string)
 	OnSplitRight          func()
 	OnUpdateSettings      func(fontScale int, width ContentWidth)
+	OnSetExpandHeight     func(ExpandHeight)
 	OnSetPermissionMode   func(PermissionMode)
 	OnSetPlanMode         func(bool)
 	OnSetModel            func(agentID, modelID, effort string, fast bool)
@@ -637,6 +656,12 @@ func (a *CallbackActions) SplitRight() {
 func (a *CallbackActions) UpdateSettings(fontScale int, width ContentWidth) {
 	if a != nil && a.OnUpdateSettings != nil {
 		a.OnUpdateSettings(fontScale, width)
+	}
+}
+
+func (a *CallbackActions) SetExpandHeight(mode ExpandHeight) {
+	if a != nil && a.OnSetExpandHeight != nil {
+		a.OnSetExpandHeight(mode)
 	}
 }
 
@@ -873,6 +898,7 @@ type SessionState struct {
 	PermissionMode    *ui.Signal[PermissionMode]
 	PlanMode          *ui.Signal[bool]
 	ContentWidth      *ui.Signal[ContentWidth]
+	ExpandHeight      *ui.Signal[ExpandHeight]
 	FontScale         *ui.Signal[int]
 	BotHomeName       *ui.Signal[string]
 	BotHomeSummary    *ui.Signal[string]
@@ -1025,6 +1051,7 @@ func NewSessionState(sessionID, title string) *SessionState {
 		PermissionMode:          ui.NewSignal(PermissionAsk),
 		PlanMode:                ui.NewSignal(false),
 		ContentWidth:            ui.NewSignal(ContentWidthDefault),
+		ExpandHeight:            ui.NewSignal(ExpandHeightLarge),
 		FontScale:               ui.NewSignal(DefaultFontScale),
 		BotHomeName:             ui.NewSignal(""),
 		BotHomeSummary:          ui.NewSignal(""),
@@ -2614,6 +2641,7 @@ type SessionHandoffSnapshot struct {
 	PermissionMode          PermissionMode                            `json:"permission_mode,omitempty"`
 	PlanMode                bool                                      `json:"plan_mode,omitempty"`
 	ContentWidth            ContentWidth                              `json:"content_width,omitempty"`
+	ExpandHeight            ExpandHeight                              `json:"expand_height,omitempty"`
 	FontScale               int                                       `json:"font_scale,omitempty"`
 	QueueFollowUps          bool                                      `json:"queue_follow_ups"`
 	CanvasOpen              bool                                      `json:"canvas_open,omitempty"`
@@ -2775,6 +2803,9 @@ func (s *SessionState) ExportSessionSnapshot() SessionHandoffSnapshot {
 	}
 	if s.ContentWidth != nil {
 		snap.ContentWidth = s.ContentWidth.Peek()
+	}
+	if s.ExpandHeight != nil {
+		snap.ExpandHeight = NormalizeExpandHeight(s.ExpandHeight.Peek())
 	}
 	if s.FontScale != nil {
 		snap.FontScale = s.FontScale.Peek()
@@ -2978,6 +3009,9 @@ func (s *SessionState) ApplySessionSnapshot(snap SessionHandoffSnapshot) {
 	}
 	if s.ContentWidth != nil && snap.ContentWidth != "" {
 		s.ContentWidth.Set(snap.ContentWidth)
+	}
+	if s.ExpandHeight != nil && snap.ExpandHeight != "" {
+		s.ExpandHeight.Set(NormalizeExpandHeight(snap.ExpandHeight))
 	}
 	if s.FontScale != nil && snap.FontScale > 0 {
 		s.FontScale.Set(ClampFontScale(snap.FontScale))

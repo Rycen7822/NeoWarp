@@ -1071,7 +1071,14 @@ func renderStreamingReasoningRow(
 			},
 		)
 
-		previewScroll := bindReasoningAutoScroll(state, key, open, isLive, isLivePeek, row.Text.Get)
+		previewScroll := bindReasoningAutoScroll(
+			state,
+			key,
+			open,
+			func() bool { return isLive() && stateExpandLimits(state).ReasoningLive > 0 },
+			func() bool { return isLivePeek() && stateExpandLimitsPeek(state).ReasoningLive > 0 },
+			row.Text.Get,
+		)
 
 		ct := resolveChatTokens(t, state.FontScale.Peek())
 		ui.Column().Role(ui.RoleGroup).Label("Reasoning " + key).Style(s.Width(s.Fill)).Children(func() {
@@ -1113,12 +1120,12 @@ func renderStreamingReasoningRow(
 						return s.Padding(4, 0, 0, stepRowTextIndent(rct))
 					}),
 					s.Dynamic(func() s.Attr {
+						lim := stateExpandLimits(state)
 						if isLive() {
-							return s.MaxHeight(ReasoningLiveMaxHeightPX)
+							return boundedScrollHeightAttr(lim.ReasoningLive, false)
 						}
-						return s.MaxHeight(ReasoningMaxHeightPX)
+						return boundedScrollHeightAttr(lim.Reasoning, false)
 					}),
-					s.Overflow(s.Scroll),
 				).Children(func() {
 					ui.Dynamic(func() {
 						rct := resolveChatTokens(t, state.FontScale.Get())
@@ -1159,7 +1166,36 @@ func quietDisclosureTriggerAttrs(ct chatTokens) []s.Attr {
 	}
 }
 
-func renderDetailsDisclosure(ct chatTokens, open *ui.Signal[bool], closedLabel, openLabel, monoBody string) {
+func stateExpandLimits(state *SessionState) ExpandHeightLimits {
+	if state == nil || state.ExpandHeight == nil {
+		return ExpandHeightLimitsFor(ExpandHeightLarge)
+	}
+	return ExpandHeightLimitsFor(state.ExpandHeight.Get())
+}
+
+func stateExpandLimitsPeek(state *SessionState) ExpandHeightLimits {
+	if state == nil || state.ExpandHeight == nil {
+		return ExpandHeightLimitsFor(ExpandHeightLarge)
+	}
+	return ExpandHeightLimitsFor(state.ExpandHeight.Peek())
+}
+
+func boundedScrollHeightAttr(maxH float32, scrollXWhenFull bool) s.Attr {
+	if maxH > 0 {
+		return s.Of(s.MaxHeight(maxH), s.Overflow(s.Scroll))
+	}
+	if scrollXWhenFull {
+		return s.Overflow(s.ScrollX)
+	}
+	return s.Of()
+}
+
+func renderDetailsDisclosure(
+	ct chatTokens,
+	open *ui.Signal[bool],
+	closedLabel, openLabel, monoBody string,
+	maxHFn func() float32,
+) {
 	co := ui.CollapsibleBase(open)
 	co.Trigger.Label(closedLabel).Style(
 		s.Height(24),
@@ -1192,8 +1228,13 @@ func renderDetailsDisclosure(ct chatTokens, open *ui.Signal[bool], closedLabel, 
 		co.Panel(func(panel ui.Element) {
 			panel.Style(
 				s.Width(s.Fill),
-				s.MaxHeight(200),
-				s.Overflow(s.Scroll),
+				s.Dynamic(func() s.Attr {
+					maxH := DetailsDisclosureMaxHeightPX
+					if maxHFn != nil {
+						maxH = maxHFn()
+					}
+					return boundedScrollHeightAttr(maxH, false)
+				}),
 				s.Radius(ChatRadiusMD),
 				s.Background(ct.CodeBG),
 				s.BorderWidth(ct.BorderWidth),
@@ -1517,7 +1558,8 @@ func renderCrossRowWorkRun(
 		}
 	})
 	boundedLive := ui.NewMemo(func() bool {
-		return autoExpandLive.Get() && !state.isToolRunManuallySet(runKey) && !state.ExpandedToolRuns.Has(runKey)
+		return autoExpandLive.Get() && !state.isToolRunManuallySet(runKey) && !state.ExpandedToolRuns.Has(runKey) &&
+			stateExpandLimits(state).WorkRunLive > 0
 	})
 	skipInitialEnter := initOpen
 	baseCT := resolveChatTokens(t, state.FontScale.Peek())
@@ -1600,7 +1642,7 @@ func renderCrossRowWorkRun(
 			s.Gap(4),
 			s.Dynamic(func() s.Attr {
 				if boundedLive.Get() {
-					return s.Of(s.MaxHeight(WorkRunLiveMaxHeightPX), s.Overflow(s.Scroll))
+					return boundedScrollHeightAttr(stateExpandLimits(state).WorkRunLive, false)
 				}
 				return s.Of()
 			}),
@@ -1720,7 +1762,8 @@ func renderGroupedToolRun(
 		}
 	})
 	boundedLive := ui.NewMemo(func() bool {
-		return autoExpandLive.Get() && !state.isToolRunManuallySet(runKey) && !state.ExpandedToolRuns.Has(runKey)
+		return autoExpandLive.Get() && !state.isToolRunManuallySet(runKey) && !state.ExpandedToolRuns.Has(runKey) &&
+			stateExpandLimits(state).WorkRunLive > 0
 	})
 	skipInitialEnter := initOpen
 	baseCT := resolveChatTokens(t, state.FontScale.Peek())
@@ -1807,7 +1850,7 @@ func renderGroupedToolRun(
 			s.Gap(4),
 			s.Dynamic(func() s.Attr {
 				if boundedLive.Get() {
-					return s.Of(s.MaxHeight(WorkRunLiveMaxHeightPX), s.Overflow(s.Scroll))
+					return boundedScrollHeightAttr(stateExpandLimits(state).WorkRunLive, false)
 				}
 				return s.Of()
 			}),
@@ -2074,7 +2117,14 @@ func renderReasoningBlock(
 					s.Overflow(s.Clip),
 					kit.CollapseMotion(),
 				)
-				previewScroll := bindReasoningAutoScroll(state, openKey, open, isLive, isLivePeek, bodySig.Get)
+				previewScroll := bindReasoningAutoScroll(
+					state,
+					openKey,
+					open,
+					func() bool { return isLive() && stateExpandLimits(state).ReasoningLive > 0 },
+					func() bool { return isLivePeek() && stateExpandLimitsPeek(state).ReasoningLive > 0 },
+					bodySig.Get,
+				)
 				ui.Box().TrackScroll(previewScroll).Style(
 					s.Width(s.Fill),
 					s.Dynamic(func() s.Attr {
@@ -2082,12 +2132,12 @@ func renderReasoningBlock(
 						return s.Padding(4, 0, 0, stepRowTextIndent(rct))
 					}),
 					s.Dynamic(func() s.Attr {
+						lim := stateExpandLimits(state)
 						if isLive() {
-							return s.MaxHeight(ReasoningLiveMaxHeightPX)
+							return boundedScrollHeightAttr(lim.ReasoningLive, false)
 						}
-						return s.MaxHeight(ReasoningMaxHeightPX)
+						return boundedScrollHeightAttr(lim.Reasoning, false)
 					}),
-					s.Overflow(s.Scroll),
 				).Children(func() {
 					isDone := func() bool { return !isLive() }
 					ui.Dynamic(func() {
@@ -3371,8 +3421,9 @@ func renderReactiveToolOutputDrawer(
 
 	ui.Column().TrackScroll(drawerScroll).Style(
 		s.Width(s.Fill),
-		s.MaxHeight(ToolOutputMaxHeightPX),
-		s.Overflow(s.Scroll),
+		s.Dynamic(func() s.Attr {
+			return boundedScrollHeightAttr(stateExpandLimits(state).ToolOutput, false)
+		}),
 		s.Radius(ChatRadiusMD),
 		s.Background(baseCT.CodeBG),
 		s.BorderWidth(baseCT.BorderWidth),
@@ -3881,8 +3932,9 @@ func renderReactiveInlineDiffCard(
 		return "Inline diff " + pathFn()
 	}).Style(
 		s.Width(s.Fill),
-		s.MaxHeight(InlineDiffMaxHeightPX),
-		s.Overflow(s.Scroll),
+		s.Dynamic(func() s.Attr {
+			return boundedScrollHeightAttr(stateExpandLimits(state).InlineDiff, true)
+		}),
 		s.Radius(ChatRadiusMD),
 		s.Background(baseCT.CodeBG),
 		s.BorderWidth(baseCT.BorderWidth),
@@ -4014,7 +4066,9 @@ func renderFailureMessageCard(
 
 			if diag != "" {
 				detLabel := t.T(i18n.KeyChatDetails)
-				renderDetailsDisclosure(ct, detailsOpen, detLabel, detLabel, diag)
+				renderDetailsDisclosure(ct, detailsOpen, detLabel, detLabel, diag, func() float32 {
+					return stateExpandLimits(state).DetailsDisclosure
+				})
 			}
 		})
 	})

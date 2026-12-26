@@ -1195,6 +1195,7 @@ func TestShellBotsToggleSettingsAndGentleUIActions(t *testing.T) {
 	sh.setChatDefaultAgent("codex")
 	sh.toggleChatQueueFollowUps()
 	sh.setChatContentWidth(config.ChatContentWidthWide)
+	sh.setChatExpandHeight(config.ChatExpandHeightFull)
 	sh.adjustChatFontScale(10)
 	tt.Frame()
 
@@ -1202,12 +1203,14 @@ func TestShellBotsToggleSettingsAndGentleUIActions(t *testing.T) {
 	if gotSettings.EffectiveChatDefaultAgent() != "codex" ||
 		gotSettings.ChatQueueFollowUpsEnabled() ||
 		gotSettings.EffectiveChatContentWidth() != config.ChatContentWidthWide ||
+		gotSettings.EffectiveChatExpandHeight() != config.ChatExpandHeightFull ||
 		gotSettings.EffectiveChatFontScale() != 110 {
 		t.Fatalf("unexpected persisted chat settings: %+v", gotSettings)
 	}
 	if sess := sh.ChatSessionForTab(chatTab); sess == nil ||
 		sess.FontScale.Peek() != 110 ||
 		string(sess.ContentWidth.Peek()) != config.ChatContentWidthWide ||
+		string(sess.ExpandHeight.Peek()) != config.ChatExpandHeightFull ||
 		sess.QueueFollowUps.Peek() {
 		t.Fatalf("expected chat settings propagated to open session")
 	}

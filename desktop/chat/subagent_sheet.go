@@ -958,6 +958,17 @@ func renderSubagentTranscriptAndPrompt(
 				mk.transcript.ContentWidth.Set(w)
 			}
 		})
+		if state.ExpandHeight != nil && mk.transcript.ExpandHeight != nil {
+			if initExpand := NormalizeExpandHeight(state.ExpandHeight.Peek()); mk.transcript.ExpandHeight.Peek() != initExpand {
+				mk.transcript.ExpandHeight.Set(initExpand)
+			}
+			ui.Watch(state.ExpandHeight.Get, func(eh, _ ExpandHeight) {
+				norm := NormalizeExpandHeight(eh)
+				if mk.transcript.ExpandHeight.Peek() != norm {
+					mk.transcript.ExpandHeight.Set(norm)
+				}
+			})
+		}
 		ui.OnCleanup(func() {
 			subImgCache.Clear()
 		})

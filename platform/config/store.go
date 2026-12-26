@@ -477,6 +477,9 @@ func normalizeSettings(s Settings, defaults Settings) Settings {
 	if s.ChatContentWidth != "" {
 		s.ChatContentWidth = s.EffectiveChatContentWidth()
 	}
+	if s.ChatExpandHeight != "" {
+		s.ChatExpandHeight = s.EffectiveChatExpandHeight()
+	}
 	if s.ChatFontScale != 0 {
 		s.ChatFontScale = s.EffectiveChatFontScale()
 	}

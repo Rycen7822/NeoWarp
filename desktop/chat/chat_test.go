@@ -2256,6 +2256,7 @@ func TestSessionHandoffSnapshotRoundTripAndNoSecretLeak(t *testing.T) {
 	st1.PermissionMode.Set(PermissionAuto)
 	st1.PlanMode.Set(true)
 	st1.ContentWidth.Set(ContentWidthWide)
+	st1.ExpandHeight.Set(ExpandHeightFull)
 	st1.FontScale.Set(115)
 	st1.QueueFollowUps.Set(false)
 
@@ -2335,7 +2336,8 @@ func TestSessionHandoffSnapshotRoundTripAndNoSecretLeak(t *testing.T) {
 	}
 	if st2.AgentID.Peek() != "claude" || st2.ModelID.Peek() != "claude-opus" || st2.Effort.Peek() != "high" ||
 		!st2.FastMode.Peek() || st2.PermissionMode.Peek() != PermissionAuto || !st2.PlanMode.Peek() ||
-		st2.ContentWidth.Peek() != ContentWidthWide || st2.FontScale.Peek() != 115 || st2.QueueFollowUps.Peek() {
+		st2.ContentWidth.Peek() != ContentWidthWide || st2.ExpandHeight.Peek() != ExpandHeightFull ||
+		st2.FontScale.Peek() != 115 || st2.QueueFollowUps.Peek() {
 		t.Fatal("unsent local session options not restored")
 	}
 	if !st2.CanvasOpen.Peek() || st2.CanvasID.Peek() != "canvas-1" || st2.CanvasBoardID.Peek() != "board-9" ||

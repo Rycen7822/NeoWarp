@@ -576,7 +576,14 @@ func renderApprovalPromptCard(
 				}
 
 				if hasExtraDetails {
-					renderDetailsDisclosure(ct, detailsOpen, ct.Tokens.T(i18n.KeyChatDetails), ct.Tokens.T(i18n.KeyChatHideDetails), req.DiffPreview)
+					renderDetailsDisclosure(
+						ct,
+						detailsOpen,
+						ct.Tokens.T(i18n.KeyChatDetails),
+						ct.Tokens.T(i18n.KeyChatHideDetails),
+						req.DiffPreview,
+						nil,
+					)
 				}
 			})
 		})

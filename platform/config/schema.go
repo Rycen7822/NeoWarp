@@ -36,6 +36,9 @@ const (
 	ChatContentWidthDefault                = "default"
 	ChatContentWidthWide                   = "wide"
 	ChatContentWidthFull                   = "full"
+	ChatExpandHeightCompact                = "compact"
+	ChatExpandHeightLarge                  = "large"
+	ChatExpandHeightFull                   = "full"
 	DefaultChatFontScale                   = 100
 	MinChatFontScale                       = 85
 	MaxChatFontScale                       = 130
@@ -321,6 +324,7 @@ type Settings struct {
 	ChatDefaultAgent                string            `json:"chat_default_agent,omitempty"`
 	ChatQueueFollowUps              *bool             `json:"chat_queue_follow_ups,omitempty"`
 	ChatContentWidth                string            `json:"chat_content_width,omitempty"`
+	ChatExpandHeight                string            `json:"chat_expand_height,omitempty"`
 	ChatFontScale                   int               `json:"chat_font_scale,omitempty"`
 	BotsEnabled                     bool              `json:"bots_enabled,omitempty"`
 	BotsKeepDaemonAlive             bool              `json:"bots_keep_daemon_alive,omitempty"`
@@ -568,6 +572,16 @@ func (s Settings) EffectiveChatContentWidth() string {
 		return w
 	default:
 		return ChatContentWidthDefault
+	}
+}
+
+func (s Settings) EffectiveChatExpandHeight() string {
+	h := strings.TrimSpace(s.ChatExpandHeight)
+	switch h {
+	case ChatExpandHeightCompact, ChatExpandHeightLarge, ChatExpandHeightFull:
+		return h
+	default:
+		return ChatExpandHeightLarge
 	}
 }
 

@@ -89,10 +89,10 @@ var navItems = []navEntry{
 		label:    "ADE & Plugins",
 		labelKey: i18n.KeySettingsNavAdePlugins,
 		keywords: "ade plugins approvals runtime deactivate " +
-			"chat agent queue follow up width font scale bots daemon keep alive auto approve " +
+			"chat agent queue follow up width expand height collapse tool output reasoning font scale bots daemon keep alive auto approve " +
 			"self control mcp external client token cli wsl " +
 			"live monitoring refresh polling loopback " +
-			"插件 审批 停用 对话 聊天 智能体 队列 宽度 缩放 守护进程 自控 外部 客户端 令牌 " +
+			"插件 审批 停用 对话 聊天 智能体 队列 宽度 展开 高度 折叠 思考 输出 缩放 守护进程 自控 外部 客户端 令牌 " +
 			"实时 监控 轮询 回环 降频 展板 画布",
 	},
 	{
@@ -1638,6 +1638,39 @@ func (v viewRenderer) renderADESection(tokens kit.Tokens) {
 				},
 				OnSelect: func(id string) {
 					v.host.SetChatContentWidth(id)
+				},
+			})
+		},
+	)
+	curExpand := st.EffectiveChatExpandHeight()
+	renderRow(
+		tokens,
+		v.tr.T(i18n.KeySettingsChatExpandHeight),
+		v.tr.T(i18n.KeySettingsChatExpandHeightDesc),
+		func() {
+			kit.SegmentedControl(kit.SegmentedProps{
+				Tokens:   tokens,
+				Label:    "Chat expanded panel height",
+				Selected: curExpand,
+				Options: []kit.SegmentedOption{
+					{
+						ID:    config.ChatExpandHeightCompact,
+						Label: v.tr.T(i18n.KeySettingsChatExpandCompact),
+						A11y:  v.tr.T(i18n.KeySettingsChatExpandCompactA11y),
+					},
+					{
+						ID:    config.ChatExpandHeightLarge,
+						Label: v.tr.T(i18n.KeySettingsChatExpandLarge),
+						A11y:  v.tr.T(i18n.KeySettingsChatExpandLargeA11y),
+					},
+					{
+						ID:    config.ChatExpandHeightFull,
+						Label: v.tr.T(i18n.KeySettingsChatExpandFull),
+						A11y:  v.tr.T(i18n.KeySettingsChatExpandFullA11y),
+					},
+				},
+				OnSelect: func(id string) {
+					v.host.SetChatExpandHeight(id)
 				},
 			})
 		},

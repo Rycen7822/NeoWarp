@@ -4904,6 +4904,7 @@ func TestComposerShowsProviderAndContextUsageFromModelCatalog(t *testing.T) {
 func TestLiveWorkRunAndToolRunAutoExpandBoundedAndCollapseOnReply(t *testing.T) {
 	t.Run("cross-row-workrun-bounded-live-and-collapse-on-text", func(t *testing.T) {
 		state := NewSessionState("s-live-workrun", "Live WorkRun")
+		state.ExpandHeight.Set(ExpandHeightCompact)
 		state.Busy.Set(true)
 		state.AppendRow(NewMessageRow("u1", "t1", RoleUser, "Inspect files", false))
 		for i := 1; i <= 12; i++ {
@@ -5296,4 +5297,132 @@ func TestBottomNotificationTrayCollapsedExpandDedupeAndClear(t *testing.T) {
 		t.Fatalf("clearing tray must empty notices and hide tray; texts=%v", tt.Texts())
 	}
 	assertReactiveClean(t, tt)
+}
+
+func TestChatExpandHeightModesControlLiveWorkRunAndToolOutputHeight(t *testing.T) {
+	state := NewSessionState("s-expand-height", "Expand Height")
+	if got := state.ExpandHeight.Peek(); got != ExpandHeightLarge {
+		t.Fatalf("default ExpandHeight = %q, want %q", got, ExpandHeightLarge)
+	}
+	state.Busy.Set(true)
+	state.AppendRow(NewMessageRow("u1", "t1", RoleUser, "Inspect files", false))
+	var bigOut strings.Builder
+	for i := 1; i <= 45; i++ {
+		fmt.Fprintf(&bigOut, "output line %02d: checking workspace state\n", i)
+	}
+	for i := 1; i <= 24; i++ {
+		r := NewMessageRow(fmt.Sprintf("w%d", i), "t1", RoleTool, "", false)
+		r.Done.Set(true)
+		out := ""
+		if i == 1 {
+			out = bigOut.String()
+		}
+		r.Tools.Set([]ToolBlock{{
+			ID:      fmt.Sprintf("b%d", i),
+			Kind:    "tool",
+			Name:    "run_command",
+			Command: fmt.Sprintf("echo step-%02d", i),
+			Output:  out,
+			Status:  ToolStatusDone,
+		}})
+		state.AppendRow(r)
+	}
+
+	var gotSet ExpandHeight
+	actions := &CallbackActions{
+		OnSetExpandHeight: func(mode ExpandHeight) { gotSet = mode },
+	}
+	tt := ui.NewTester(func() {
+		ChatView(ChatViewProps{Tokens: testChatTokens(), State: state, Actions: actions})
+	}, 900, 1400)
+	defer tt.Close()
+
+	measureWorkRun := func(mode ExpandHeight) float32 {
+		state.ExpandHeight.Set(mode)
+		tt.Frame()
+		tt.Advance(250 * time.Millisecond)
+		tt.Frame()
+		rect, ok := tt.Find("Message w1")
+		if !ok {
+			t.Fatalf("mode %q: expected Message w1", mode)
+		}
+		return rect.H
+	}
+
+	compactH := measureWorkRun(ExpandHeightCompact)
+	largeH := measureWorkRun(ExpandHeightLarge)
+	fullH := measureWorkRun(ExpandHeightFull)
+
+	if compactH < 150 || compactH > WorkRunLiveMaxHeightPX+64 {
+		t.Fatalf("compact WorkRun height = %.1f, want in [150, %.1f]", compactH, WorkRunLiveMaxHeightPX+64)
+	}
+	if largeH <= compactH+120 || largeH > WorkRunLiveLargeMaxHeightPX+64 {
+		t.Fatalf("large WorkRun height = %.1f, want > %.1f and <= %.1f", largeH, compactH+120, WorkRunLiveLargeMaxHeightPX+64)
+	}
+	if fullH <= largeH+80 {
+		t.Fatalf("full WorkRun height = %.1f, want unbounded > %.1f", fullH, largeH+80)
+	}
+
+	if err := tt.Click("Chat settings"); err != nil {
+		t.Fatalf("open chat settings popover: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Small expand height"); err != nil {
+		t.Fatalf("select Small expand height in popover: %v", err)
+	}
+	tt.Frame()
+	if state.ExpandHeight.Peek() != ExpandHeightCompact || gotSet != ExpandHeightCompact {
+		t.Fatalf("popover expand height = (%q, callback=%q), want compact", state.ExpandHeight.Peek(), gotSet)
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+
+	single := NewSessionState("s-expand-single", "Expand Single")
+	single.AppendRow(NewMessageRow("u1", "t1", RoleUser, "Run script", false))
+	toolRow := NewMessageRow("t-row", "t1", RoleTool, "", false)
+	toolRow.Done.Set(true)
+	toolRow.Tools.Set([]ToolBlock{{
+		ID:      "blk-big",
+		Kind:    "tool",
+		Name:    "run_command",
+		Command: "inspect-long",
+		Output:  bigOut.String(),
+		Status:  ToolStatusDone,
+	}})
+	single.AppendRow(toolRow)
+
+	ttSingle := ui.NewTester(func() {
+		ChatView(ChatViewProps{Tokens: testChatTokens(), State: single, Actions: &CallbackActions{}})
+	}, 900, 1600)
+	defer ttSingle.Close()
+	ttSingle.Frame()
+	if err := ttSingle.Click("Ran inspect-long"); err != nil {
+		t.Fatalf("expand single tool drawer: %v", err)
+	}
+	measureSingle := func(mode ExpandHeight) float32 {
+		single.ExpandHeight.Set(mode)
+		ttSingle.Frame()
+		ttSingle.Advance(250 * time.Millisecond)
+		ttSingle.Frame()
+		rect, ok := ttSingle.Find("Message t-row")
+		if !ok {
+			t.Fatalf("single mode %q: expected Message t-row", mode)
+		}
+		return rect.H
+	}
+	singleCompact := measureSingle(ExpandHeightCompact)
+	singleLarge := measureSingle(ExpandHeightLarge)
+	singleFull := measureSingle(ExpandHeightFull)
+	if singleCompact < 200 || singleCompact > ToolOutputMaxHeightPX+80 {
+		t.Fatalf("compact tool drawer height = %.1f, want in [200, %.1f]", singleCompact, ToolOutputMaxHeightPX+80)
+	}
+	if singleLarge <= singleCompact+150 || singleLarge > ToolOutputLargeMaxHeightPX+80 {
+		t.Fatalf("large tool drawer height = %.1f, want > %.1f and <= %.1f",
+			singleLarge, singleCompact+150, ToolOutputLargeMaxHeightPX+80)
+	}
+	if singleFull <= singleLarge+80 {
+		t.Fatalf("full tool drawer height = %.1f, want unbounded > %.1f", singleFull, singleLarge+80)
+	}
+	assertReactiveClean(t, tt)
+	assertReactiveClean(t, ttSingle)
 }

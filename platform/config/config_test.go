@@ -607,6 +607,7 @@ func TestChatAndBotSettingsDefaultsRoundTripAndNormalization(t *testing.T) {
 	def := DefaultSettings()
 	if def.EffectiveChatDefaultAgent() != "" || !def.ChatQueueFollowUpsEnabled() ||
 		def.EffectiveChatContentWidth() != ChatContentWidthDefault ||
+		def.EffectiveChatExpandHeight() != ChatExpandHeightLarge ||
 		def.EffectiveChatFontScale() != DefaultChatFontScale ||
 		def.BotsEnabled || def.BotsKeepDaemonAlive || def.BotsAutoApproveUIActions ||
 		def.AgentSelfControlPluginEnabled || def.AgentSelfControlExternalClients ||
@@ -621,6 +622,7 @@ func TestChatAndBotSettingsDefaultsRoundTripAndNormalization(t *testing.T) {
 		"chat_default_agent",
 		"chat_queue_follow_ups",
 		"chat_content_width",
+		"chat_expand_height",
 		"chat_font_scale",
 		"bots_enabled",
 		"bots_keep_daemon_alive",
@@ -637,6 +639,7 @@ func TestChatAndBotSettingsDefaultsRoundTripAndNormalization(t *testing.T) {
 	want.ChatDefaultAgent = "  acp:antigravity  "
 	want.ChatQueueFollowUps = BoolPtr(false)
 	want.ChatContentWidth = ChatContentWidthWide
+	want.ChatExpandHeight = ChatExpandHeightFull
 	want.ChatFontScale = 115
 	want.BotsEnabled = true
 	want.BotsKeepDaemonAlive = true
@@ -652,6 +655,7 @@ func TestChatAndBotSettingsDefaultsRoundTripAndNormalization(t *testing.T) {
 	}
 	if got.ChatDefaultAgent != "acp:antigravity" || got.EffectiveChatDefaultAgent() != "acp:antigravity" ||
 		got.ChatQueueFollowUpsEnabled() || got.EffectiveChatContentWidth() != ChatContentWidthWide ||
+		got.EffectiveChatExpandHeight() != ChatExpandHeightFull ||
 		got.EffectiveChatFontScale() != 115 || !got.BotsEnabled ||
 		!got.BotsKeepDaemonAlive || !got.BotsAutoApproveUIActions ||
 		!got.AgentSelfControlPluginEnabled || !got.AgentSelfControlExternalClients ||
@@ -674,20 +678,47 @@ func TestChatAndBotSettingsDefaultsRoundTripAndNormalization(t *testing.T) {
 	}
 
 	cases := []struct {
-		name      string
-		width     string
-		fontScale int
-		wantWidth string
-		wantScale int
+		name       string
+		width      string
+		expand     string
+		fontScale  int
+		wantWidth  string
+		wantExpand string
+		wantScale  int
 	}{
-		{name: "full width lower clamp", width: "full", fontScale: 50, wantWidth: ChatContentWidthFull, wantScale: MinChatFontScale},
-		{name: "invalid width upper clamp", width: "ultra", fontScale: 200, wantWidth: ChatContentWidthDefault, wantScale: MaxChatFontScale},
-		{name: "negative font scale defaults", width: "wide", fontScale: -10, wantWidth: ChatContentWidthWide, wantScale: DefaultChatFontScale},
+		{
+			name:       "full width compact expand lower clamp",
+			width:      "full",
+			expand:     "compact",
+			fontScale:  50,
+			wantWidth:  ChatContentWidthFull,
+			wantExpand: ChatExpandHeightCompact,
+			wantScale:  MinChatFontScale,
+		},
+		{
+			name:       "invalid width and expand upper clamp",
+			width:      "ultra",
+			expand:     "huge",
+			fontScale:  200,
+			wantWidth:  ChatContentWidthDefault,
+			wantExpand: ChatExpandHeightLarge,
+			wantScale:  MaxChatFontScale,
+		},
+		{
+			name:       "negative font scale defaults with full expand",
+			width:      "wide",
+			expand:     "full",
+			fontScale:  -10,
+			wantWidth:  ChatContentWidthWide,
+			wantExpand: ChatExpandHeightFull,
+			wantScale:  DefaultChatFontScale,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			st := DefaultSettings()
 			st.ChatContentWidth = tc.width
+			st.ChatExpandHeight = tc.expand
 			st.ChatFontScale = tc.fontScale
 			if err := store.Save(ctx, st); err != nil {
 				t.Fatalf("Save: %v", err)
@@ -696,9 +727,12 @@ func TestChatAndBotSettingsDefaultsRoundTripAndNormalization(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Load: %v", err)
 			}
-			if loaded.EffectiveChatContentWidth() != tc.wantWidth || loaded.EffectiveChatFontScale() != tc.wantScale {
-				t.Fatalf("got width=%q scale=%d, want width=%q scale=%d",
-					loaded.EffectiveChatContentWidth(), loaded.EffectiveChatFontScale(), tc.wantWidth, tc.wantScale)
+			if loaded.EffectiveChatContentWidth() != tc.wantWidth ||
+				loaded.EffectiveChatExpandHeight() != tc.wantExpand ||
+				loaded.EffectiveChatFontScale() != tc.wantScale {
+				t.Fatalf("got width=%q expand=%q scale=%d, want width=%q expand=%q scale=%d",
+					loaded.EffectiveChatContentWidth(), loaded.EffectiveChatExpandHeight(), loaded.EffectiveChatFontScale(),
+					tc.wantWidth, tc.wantExpand, tc.wantScale)
 			}
 		})
 	}

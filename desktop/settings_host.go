@@ -682,6 +682,17 @@ func (h shellSettingsHost) SetChatContentWidth(width string) {
 	})
 }
 
+func (h shellSettingsHost) SetChatExpandHeight(mode string) {
+	switch strings.TrimSpace(mode) {
+	case config.ChatExpandHeightCompact, config.ChatExpandHeightLarge, config.ChatExpandHeightFull:
+	default:
+		mode = config.ChatExpandHeightLarge
+	}
+	h.mutateChatSettings(func(s *config.Settings) {
+		s.ChatExpandHeight = mode
+	})
+}
+
 func (h shellSettingsHost) AdjustChatFontScale(delta int) {
 	h.mutateChatSettings(func(s *config.Settings) {
 		cur := s.EffectiveChatFontScale()
@@ -1144,6 +1155,7 @@ func (sh *Shell) setGraphicsBackend(b config.GraphicsBackend) {
 func (sh *Shell) setChatDefaultAgent(agent string) { shellSettingsHost{sh}.SetChatDefaultAgent(agent) }
 func (sh *Shell) toggleChatQueueFollowUps()        { shellSettingsHost{sh}.ToggleChatQueueFollowUps() }
 func (sh *Shell) setChatContentWidth(width string) { shellSettingsHost{sh}.SetChatContentWidth(width) }
+func (sh *Shell) setChatExpandHeight(mode string)  { shellSettingsHost{sh}.SetChatExpandHeight(mode) }
 func (sh *Shell) adjustChatFontScale(delta int)    { shellSettingsHost{sh}.AdjustChatFontScale(delta) }
 func (sh *Shell) toggleBotsEnabled()               { shellSettingsHost{sh}.ToggleBotsEnabled() }
 func (sh *Shell) toggleBotsKeepDaemonAlive()       { shellSettingsHost{sh}.ToggleBotsKeepDaemonAlive() }

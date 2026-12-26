@@ -1470,6 +1470,9 @@ func (sh *Shell) applySettingsToChatSession(sess *chatui.SessionState, st config
 	}
 	sess.FontScale.Set(st.EffectiveChatFontScale())
 	sess.ContentWidth.Set(chatui.ContentWidth(st.EffectiveChatContentWidth()))
+	if sess.ExpandHeight != nil {
+		sess.ExpandHeight.Set(chatui.ExpandHeight(st.EffectiveChatExpandHeight()))
+	}
 	sess.QueueFollowUps.Set(st.ChatQueueFollowUpsEnabled())
 	if agent := chatui.CanonicalAgentID(st.EffectiveChatDefaultAgent()); agent != "" && sess.AgentID.Peek() == "" {
 		sess.AgentID.Set(agent)
@@ -1636,6 +1639,9 @@ func (sh *Shell) chatActionsFor(sess *chatui.SessionState, coverPaneID string) c
 				st.ChatFontScale = chatui.ClampFontScale(fontScale)
 				st.ChatContentWidth = string(width)
 			})
+		},
+		OnSetExpandHeight: func(mode chatui.ExpandHeight) {
+			sh.setChatExpandHeight(string(mode))
 		},
 		OnSetPermissionMode: func(mode chatui.PermissionMode) {
 			if sess == nil {

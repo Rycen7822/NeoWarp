@@ -68,6 +68,10 @@ const (
 	KeyChatEnterToSendFilesCommands       Key = "chat.enter_to_send_files_commands"
 	KeyChatExitPlanMode                   Key = "chat.exit_plan_mode"
 	KeyChatExitPlanMode2                  Key = "chat.exit_plan_mode_2"
+	KeyChatExpand                         Key = "chat.expand"
+	KeyChatExpandCompactTip               Key = "chat.expand_compact_tip"
+	KeyChatExpandLargeTip                 Key = "chat.expand_large_tip"
+	KeyChatExpandFullTip                  Key = "chat.expand_full_tip"
 	KeyChatFailed                         Key = "chat.failed"
 	KeyChatFast                           Key = "chat.fast"
 	KeyChatFile                           Key = "chat.file"
@@ -449,6 +453,10 @@ func init() {
 		KeyChatEnterToSendFilesCommands:       {en: "Enter to send · @ files · / commands", zh: "Enter 发送 · @ 引用文件 · / 输入命令"},
 		KeyChatExitPlanMode:                   {en: "Exit Plan mode", zh: "退出计划模式"},
 		KeyChatExitPlanMode2:                  {en: "Exit plan mode", zh: "退出计划模式"},
+		KeyChatExpand:                         {en: "Expand", zh: "展开高度"},
+		KeyChatExpandCompactTip:               {en: "Small bounded region", zh: "小区域有限展开"},
+		KeyChatExpandLargeTip:                 {en: "Larger bounded region", zh: "更大区域有限展开"},
+		KeyChatExpandFullTip:                  {en: "Expand fully without height limit", zh: "完全展开，不限制高度"},
 		KeyChatFailed:                         {en: "failed", zh: "失败"},
 		KeyChatFast:                           {en: "Fast", zh: "快速"},
 		KeyChatFile:                           {en: "FILE", zh: "文件"},

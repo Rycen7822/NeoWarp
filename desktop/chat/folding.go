@@ -15,16 +15,57 @@ import (
 )
 
 const (
-	UserMessageMaxUnfoldedRunes         = 600
-	UserMessageMaxUnfoldedLines         = 8
-	UserMessageFoldedHeightPX   float32 = 176
-	InlineDiffMaxHeightPX       float32 = 288
-	ToolOutputMaxPreviewRunes           = 4000
-	ToolOutputMaxHeightPX       float32 = 256
-	WorkRunLiveMaxHeightPX      float32 = 220
-	ReasoningLiveMaxHeightPX    float32 = 148
-	ReasoningMaxHeightPX        float32 = 320
+	UserMessageMaxUnfoldedRunes               = 600
+	UserMessageMaxUnfoldedLines               = 8
+	UserMessageFoldedHeightPX         float32 = 176
+	InlineDiffMaxHeightPX             float32 = 288
+	ToolOutputMaxPreviewRunes                 = 4000
+	ToolOutputMaxHeightPX             float32 = 256
+	WorkRunLiveMaxHeightPX            float32 = 220
+	ReasoningLiveMaxHeightPX          float32 = 148
+	ReasoningMaxHeightPX              float32 = 320
+	DetailsDisclosureMaxHeightPX      float32 = 200
+	InlineDiffLargeMaxHeightPX        float32 = 560
+	ToolOutputLargeMaxHeightPX        float32 = 520
+	WorkRunLiveLargeMaxHeightPX       float32 = 480
+	ReasoningLiveLargeMaxHeightPX     float32 = 320
+	ReasoningLargeMaxHeightPX         float32 = 560
+	DetailsDisclosureLargeMaxHeightPX float32 = 400
 )
+
+type ExpandHeightLimits struct {
+	WorkRunLive       float32
+	ToolOutput        float32
+	InlineDiff        float32
+	ReasoningLive     float32
+	Reasoning         float32
+	DetailsDisclosure float32
+}
+
+func ExpandHeightLimitsFor(mode ExpandHeight) ExpandHeightLimits {
+	switch NormalizeExpandHeight(mode) {
+	case ExpandHeightCompact:
+		return ExpandHeightLimits{
+			WorkRunLive:       WorkRunLiveMaxHeightPX,
+			ToolOutput:        ToolOutputMaxHeightPX,
+			InlineDiff:        InlineDiffMaxHeightPX,
+			ReasoningLive:     ReasoningLiveMaxHeightPX,
+			Reasoning:         ReasoningMaxHeightPX,
+			DetailsDisclosure: DetailsDisclosureMaxHeightPX,
+		}
+	case ExpandHeightFull:
+		return ExpandHeightLimits{}
+	default:
+		return ExpandHeightLimits{
+			WorkRunLive:       WorkRunLiveLargeMaxHeightPX,
+			ToolOutput:        ToolOutputLargeMaxHeightPX,
+			InlineDiff:        InlineDiffLargeMaxHeightPX,
+			ReasoningLive:     ReasoningLiveLargeMaxHeightPX,
+			Reasoning:         ReasoningLargeMaxHeightPX,
+			DetailsDisclosure: DetailsDisclosureLargeMaxHeightPX,
+		}
+	}
+}
 
 func ShouldFoldUserMessage(text string) bool {
 	if utf8.RuneCountInString(text) > UserMessageMaxUnfoldedRunes {

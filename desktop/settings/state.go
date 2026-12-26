@@ -208,6 +208,7 @@ type Host interface {
 	SetChatDefaultAgent(agent string)
 	ToggleChatQueueFollowUps()
 	SetChatContentWidth(width string)
+	SetChatExpandHeight(mode string)
 	AdjustChatFontScale(delta int)
 	ToggleBotsEnabled()
 	ToggleBotsKeepDaemonAlive()

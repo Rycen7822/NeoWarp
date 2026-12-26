@@ -242,11 +242,14 @@ func (h *fakeSettingsHost) UpdateKeybinding(action, rawChord string) error {
 	h.lastChord = rawChord
 	return nil
 }
-func (h *fakeSettingsHost) ResetKeybinding(string)          {}
-func (h *fakeSettingsHost) ResetAllKeybindings()            {}
-func (h *fakeSettingsHost) SetChatDefaultAgent(string)      {}
-func (h *fakeSettingsHost) ToggleChatQueueFollowUps()       {}
-func (h *fakeSettingsHost) SetChatContentWidth(string)      {}
+func (h *fakeSettingsHost) ResetKeybinding(string)     {}
+func (h *fakeSettingsHost) ResetAllKeybindings()       {}
+func (h *fakeSettingsHost) SetChatDefaultAgent(string) {}
+func (h *fakeSettingsHost) ToggleChatQueueFollowUps()  {}
+func (h *fakeSettingsHost) SetChatContentWidth(string) {}
+func (h *fakeSettingsHost) SetChatExpandHeight(mode string) {
+	h.st.ChatExpandHeight = mode
+}
 func (h *fakeSettingsHost) AdjustChatFontScale(int)         {}
 func (h *fakeSettingsHost) ToggleBotsEnabled()              {}
 func (h *fakeSettingsHost) ToggleBotsKeepDaemonAlive()      {}
@@ -502,6 +505,21 @@ func TestSettingsAgentSelfControlPluginCardAndLocales(t *testing.T) {
 
 			if !tt.HasText(tr.T(i18n.KeySettingsSelfControlHeading)) {
 				t.Fatalf("missing self-control heading %q", tr.T(i18n.KeySettingsSelfControlHeading))
+			}
+			if !tt.HasText(tr.T(i18n.KeySettingsChatExpandHeight)) {
+				t.Fatalf("missing chat expand height label %q", tr.T(i18n.KeySettingsChatExpandHeight))
+			}
+			if err := tt.Click(tr.T(i18n.KeySettingsChatExpandFullA11y)); err != nil {
+				t.Fatalf("click chat expand full option: %v", err)
+			}
+			if host.st.EffectiveChatExpandHeight() != config.ChatExpandHeightFull {
+				t.Fatalf("chat expand height = %q, want %q", host.st.EffectiveChatExpandHeight(), config.ChatExpandHeightFull)
+			}
+			if err := tt.Click(tr.T(i18n.KeySettingsChatExpandCompactA11y)); err != nil {
+				t.Fatalf("click chat expand compact option: %v", err)
+			}
+			if host.st.EffectiveChatExpandHeight() != config.ChatExpandHeightCompact {
+				t.Fatalf("chat expand height = %q, want %q", host.st.EffectiveChatExpandHeight(), config.ChatExpandHeightCompact)
 			}
 			if !tt.HasText(tr.T(i18n.KeySettingsSelfControlEnabled)) {
 				t.Fatalf("missing self-control main toggle label %q", tr.T(i18n.KeySettingsSelfControlEnabled))
