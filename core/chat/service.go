@@ -95,6 +95,7 @@ type Service struct {
 	cmdCacheMu       sync.Mutex
 	cmdCache         map[string]*cmdCacheEntry
 	cmdInFlight      map[string]*cmdInFlightCall
+	cmdSchemaReady   bool
 	optSchemaMu      sync.Mutex
 	optSchemaReady   bool
 	liveCtx          context.Context

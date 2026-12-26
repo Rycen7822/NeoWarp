@@ -68,12 +68,15 @@ func commandScopeCacheKey(providerKind, wslDistro, cwd, accountKey string) strin
 		strings.TrimSpace(accountKey)
 }
 
-func (s *Service) ListCommands(ctx context.Context, req ListCommandsRequest) (ListCommandsResult, error) {
-	sessID := strings.TrimSpace(req.SessionID)
-	providerKind := strings.ToLower(strings.TrimSpace(req.ProviderKind))
-	cwd := strings.TrimSpace(req.WorkspaceDir)
-	wslDistro := strings.TrimSpace(req.WSLDistro)
-	accountKey := strings.TrimSpace(req.AccountKey)
+func (s *Service) resolveCommandScope(
+	ctx context.Context,
+	sessID, providerKind, cwd, wslDistro, accountKey string,
+) (string, string, string, string) {
+	sessID = strings.TrimSpace(sessID)
+	providerKind = strings.ToLower(strings.TrimSpace(providerKind))
+	cwd = strings.TrimSpace(cwd)
+	wslDistro = strings.TrimSpace(wslDistro)
+	accountKey = strings.TrimSpace(accountKey)
 
 	if sessID != "" {
 		if sess, err := s.journal.GetSession(ctx, sessID); err == nil {
@@ -90,7 +93,7 @@ func (s *Service) ListCommands(ctx context.Context, req ListCommandsRequest) (Li
 				accountKey = strings.TrimSpace(sess.AccountHome)
 			}
 			if s.opts.ResolveSessionLaunch != nil {
-				ov := s.opts.ResolveSessionLaunch(ctx, sess, providerKind)
+				ov := s.opts.ResolveSessionLaunch(ctx, sess, CanonicalProvider(providerKind))
 				if wslDistro == "" && strings.TrimSpace(ov.WSLDistro) != "" {
 					wslDistro = strings.TrimSpace(ov.WSLDistro)
 				}
@@ -109,6 +112,101 @@ func (s *Service) ListCommands(ctx context.Context, req ListCommandsRequest) (Li
 	if cwd == "" && wslDistro == "" {
 		cwd = strings.TrimSpace(s.opts.RepoRoot)
 	}
+	return providerKind, cwd, wslDistro, accountKey
+}
+
+func (s *Service) ensureCommandCacheTable(ctx context.Context) error {
+	s.cmdCacheMu.Lock()
+	if s.cmdSchemaReady || s.db == nil {
+		s.cmdCacheMu.Unlock()
+		return nil
+	}
+	s.cmdCacheMu.Unlock()
+	if _, err := s.db.ExecContext(ctx, `
+		CREATE TABLE IF NOT EXISTS chat_command_cache (
+			scope_key TEXT PRIMARY KEY,
+			provider_kind TEXT NOT NULL DEFAULT '',
+			wsl_distro TEXT NOT NULL DEFAULT '',
+			account_key TEXT NOT NULL DEFAULT '',
+			commands_json TEXT NOT NULL DEFAULT '',
+			from_agent INTEGER NOT NULL DEFAULT 0 CHECK (from_agent IN (0, 1)),
+			updated_at TEXT NOT NULL DEFAULT ''
+		) WITHOUT ROWID;`); err != nil {
+		return err
+	}
+	s.cmdCacheMu.Lock()
+	s.cmdSchemaReady = true
+	s.cmdCacheMu.Unlock()
+	return nil
+}
+
+func (s *Service) persistScopeCommands(
+	ctx context.Context,
+	scopeKey, providerKind, wslDistro, accountKey string,
+	cmds []adapters.SlashCommand,
+	fromAgent bool,
+) {
+	if s == nil || s.db == nil || !fromAgent || len(cmds) == 0 || scopeKey == "" {
+		return
+	}
+	if err := s.ensureCommandCacheTable(ctx); err != nil {
+		return
+	}
+	raw, err := json.Marshal(cmds)
+	if err != nil {
+		return
+	}
+	_, _ = s.db.ExecContext(ctx, `
+		INSERT INTO chat_command_cache (
+			scope_key, provider_kind, wsl_distro, account_key, commands_json, from_agent, updated_at
+		) VALUES (?, ?, ?, ?, ?, 1, ?)
+		ON CONFLICT(scope_key) DO UPDATE SET
+			provider_kind = excluded.provider_kind,
+			wsl_distro = excluded.wsl_distro,
+			account_key = excluded.account_key,
+			commands_json = excluded.commands_json,
+			from_agent = excluded.from_agent,
+			updated_at = excluded.updated_at`,
+		scopeKey, CanonicalProvider(providerKind), strings.TrimSpace(wslDistro),
+		strings.TrimSpace(accountKey), string(raw), chatjournal.FormatTime(time.Now().UTC()),
+	)
+}
+
+func (s *Service) loadPersistedCommands(
+	ctx context.Context,
+	scopeKey, providerKind, wslDistro, accountKey string,
+) ([]adapters.SlashCommand, bool, bool) {
+	if s == nil || s.db == nil || scopeKey == "" {
+		return nil, false, false
+	}
+	var raw string
+	var fromInt int
+	err := s.db.QueryRowContext(ctx, `
+		SELECT commands_json, from_agent FROM chat_command_cache WHERE scope_key = ?`, scopeKey,
+	).Scan(&raw, &fromInt)
+	if err != nil {
+		err = s.db.QueryRowContext(ctx, `
+			SELECT commands_json, from_agent FROM chat_command_cache
+			WHERE provider_kind = ? AND wsl_distro = ? AND account_key = ?
+			ORDER BY updated_at DESC LIMIT 1`,
+			CanonicalProvider(providerKind), strings.TrimSpace(wslDistro), strings.TrimSpace(accountKey),
+		).Scan(&raw, &fromInt)
+	}
+	if err != nil || strings.TrimSpace(raw) == "" {
+		return nil, false, false
+	}
+	var cmds []adapters.SlashCommand
+	if json.Unmarshal([]byte(raw), &cmds) != nil || len(cmds) == 0 {
+		return nil, false, false
+	}
+	return cmds, fromInt != 0, true
+}
+
+func (s *Service) ListCommands(ctx context.Context, req ListCommandsRequest) (ListCommandsResult, error) {
+	sessID := strings.TrimSpace(req.SessionID)
+	providerKind, cwd, wslDistro, accountKey := s.resolveCommandScope(
+		ctx, sessID, req.ProviderKind, req.WorkspaceDir, req.WSLDistro, req.AccountKey,
+	)
 	if providerKind == "" {
 		return ListCommandsResult{}, nil
 	}
@@ -130,6 +228,7 @@ func (s *Service) ListCommands(ctx context.Context, req ListCommandsRequest) (Li
 				cmds, err := lister.ListCommands(listCtx)
 				cancel()
 				if err == nil && len(cmds) > 0 {
+					s.persistScopeCommands(ctx, scopeKey, providerKind, wslDistro, accountKey, cmds, true)
 					s.storeSessionAndScopeCommands(sessID, scopeKey, cmds, true)
 					return ListCommandsResult{Commands: cmds, FromAgent: true}, nil
 				}
@@ -141,9 +240,19 @@ func (s *Service) ListCommands(ctx context.Context, req ListCommandsRequest) (Li
 		if ent, ok := s.getCachedCommands(scopeKey); ok {
 			return ListCommandsResult{Commands: ent.commands, FromAgent: ent.fromAgent, Cached: true}, nil
 		}
+		if cmds, fromAgent, ok := s.loadPersistedCommands(ctx, scopeKey, providerKind, wslDistro, accountKey); ok {
+			s.storeSessionAndScopeCommands(sessID, scopeKey, cmds, fromAgent)
+			return ListCommandsResult{Commands: cmds, FromAgent: fromAgent, Cached: true}, nil
+		}
 	}
 
 	if CanonicalProvider(providerKind) == "antigravity" {
+		if req.Refresh {
+			if cmds, fromAgent, ok := s.loadPersistedCommands(ctx, scopeKey, providerKind, wslDistro, accountKey); ok {
+				s.storeSessionAndScopeCommands(sessID, scopeKey, cmds, fromAgent)
+				return ListCommandsResult{Commands: cmds, FromAgent: fromAgent, Cached: true}, nil
+			}
+		}
 		return ListCommandsResult{}, nil
 	}
 
@@ -163,6 +272,9 @@ func (s *Service) ListCommands(ctx context.Context, req ListCommandsRequest) (Li
 	})
 	if err != nil {
 		return ListCommandsResult{}, nil
+	}
+	if fromAgent && len(cmds) > 0 {
+		s.persistScopeCommands(ctx, scopeKey, providerKind, wslDistro, accountKey, cmds, true)
 	}
 	if sessID != "" && len(cmds) > 0 {
 		s.liveMu.Lock()
@@ -281,19 +393,17 @@ func (s *Service) handleLiveCommandsEvent(
 	}
 	cloned := slices.Clone(cmds)
 	s.liveMu.Lock()
-	s.sessionCommands[sessionID] = cloned
 	entry := s.liveSessions[sessionID]
 	s.liveMu.Unlock()
 	if entry != nil && len(cloned) > 0 {
-		if sess, err := s.journal.GetSession(ctx, sessionID); err == nil {
-			scopeKey := commandScopeCacheKey(
-				entry.providerKind,
-				resolveWSLDistro(sess.EnvID, ""),
-				sess.WorkspaceDir,
-				sess.AccountHome,
-			)
-			s.storeSessionAndScopeCommands(sessionID, scopeKey, cloned, true)
-		}
+		providerKind, cwd, wslDistro, accountKey := s.resolveCommandScope(ctx, sessionID, entry.providerKind, "", "", "")
+		scopeKey := commandScopeCacheKey(providerKind, wslDistro, cwd, accountKey)
+		s.persistScopeCommands(ctx, scopeKey, providerKind, wslDistro, accountKey, cloned, true)
+		s.storeSessionAndScopeCommands(sessionID, scopeKey, cloned, true)
+	} else {
+		s.liveMu.Lock()
+		s.sessionCommands[sessionID] = cloned
+		s.liveMu.Unlock()
 	}
 	raw, err := json.Marshal(cloned)
 	if err != nil {
@@ -304,6 +414,9 @@ func (s *Service) handleLiveCommandsEvent(
 	running := turn.active && !turn.finished
 	turnClearGen := turn.clearGen
 	turn.mu.Unlock()
+	if !running {
+		running = s.hasActiveDispatch(sessionID)
+	}
 	if ctx.Err() != nil || s.isSessionClosed(sessionID) || s.sessionClearGen(sessionID) != turnClearGen {
 		return
 	}

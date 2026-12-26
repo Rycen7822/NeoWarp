@@ -4730,6 +4730,90 @@ func TestPiSlashPickerHidesPlanUsesSkillPrefixAndAppliesLiveCommands(t *testing.
 	if !foundCtx {
 		t.Fatalf("applyLiveSlashCommands did not refresh open slash picker: got %+v", got)
 	}
+
+	fakeGemini := t.TempDir()
+	t.Setenv("GEMINI_DIR", fakeGemini)
+	mustWriteSkill := func(relDir, body string) {
+		t.Helper()
+		dir := filepath.Join(fakeGemini, relDir)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", dir, err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte(body), 0o644); err != nil {
+			t.Fatalf("write SKILL.md: %v", err)
+		}
+	}
+	mustWriteSkill(filepath.Join("antigravity-cli", "builtin", "skills", "native_swarm"),
+		"---\nname: swarm\ndescription: >-\n  Run a swarm of agents\n  in parallel.\n---\n")
+	mustWriteSkill(filepath.Join("antigravity-cli", "builtin", "skills", "native_swarm_coordination"),
+		"---\nname: swarm\ndescription: Duplicate swarm\n---\n")
+	mustWriteSkill(filepath.Join("antigravity-cli", "builtin", "skills", "swarm_monitor"),
+		"---\nname: swarm_monitor\ndescription: Internal monitor\ndisable-slash-command: true\n---\n")
+	mustWriteSkill(filepath.Join("config", "plugins", "enabled-plug", "skills", "code-review"),
+		"---\nname: code-review\ndescription: Review code\n---\n")
+	mustWriteSkill(filepath.Join("config", "plugins", "disabled-plug", "skills", "hidden-plug"),
+		"---\nname: hidden-plug\ndescription: Disabled plugin skill\n---\n")
+	cfgPath := filepath.Join(fakeGemini, "config", "config.json")
+	if err := os.WriteFile(cfgPath, []byte(`{"plugins":{"disabled-plug":{"enabled":false},"enabled-plug":{"enabled":true}}}`), 0o644); err != nil {
+		t.Fatalf("write config.json: %v", err)
+	}
+
+	agySess := chatui.NewSessionState("s-agy-slash", "AGY Slash")
+	agySess.AgentID.Set("agy")
+	sh.setChatSessionBinding(agySess.SessionID, tabWorkspaceBinding{WorkspaceDir: wsDir})
+	agyItems := sh.buildSlashPickerItems(agySess, wsDir)
+	var swarmItem *chatui.PickerItem
+	var sawMonitor, sawDisabled, sawEnabled bool
+	for i := range agyItems {
+		it := agyItems[i]
+		switch it.Label {
+		case "/swarm":
+			cp := it
+			swarmItem = &cp
+		case "/swarm_monitor":
+			sawMonitor = true
+		case "/hidden-plug":
+			sawDisabled = true
+		case "/code-review":
+			sawEnabled = true
+		}
+	}
+	if swarmItem == nil || !strings.Contains(swarmItem.Detail, "Run a swarm of agents in parallel.") {
+		t.Fatalf("cold agy slash picker must include /swarm with folded description: got=%+v all=%+v", swarmItem, agyItems)
+	}
+	if sawMonitor || sawDisabled || !sawEnabled {
+		t.Fatalf("agy local skill filter mismatch: monitor=%v disabled=%v enabled=%v", sawMonitor, sawDisabled, sawEnabled)
+	}
+
+	sh.applyLiveSlashCommands(agySess, `[{"name":"swarm","description":"Live swarm","source":"skill"},{"name":"goal","description":"Run goal"}]`)
+	sibling := chatui.NewSessionState("s-agy-slash-2", "AGY Sibling")
+	sibling.AgentID.Set("antigravity")
+	sh.setChatSessionBinding(sibling.SessionID, tabWorkspaceBinding{WorkspaceDir: wsDir})
+	sibItems := sh.buildSlashPickerItems(sibling, wsDir)
+	var sawGoal bool
+	for _, it := range sibItems {
+		if it.Label == "/goal" {
+			sawGoal = true
+		}
+	}
+	if !sawGoal {
+		t.Fatalf("live agy commands must share across agy/antigravity alias sibling tabs: %+v", sibItems)
+	}
+
+	kind, body, _, meta := mapWireStatusPresentation(journal.WireItem{
+		Kind:        journal.ItemKindStatus,
+		Role:        "system",
+		PayloadJSON: `{"presentation":"compaction","text":"Context compacted (104.6k → 24.1k tokens)"}`,
+	}, "Context compacted (104.6k → 24.1k tokens)")
+	if kind != "compaction" || body != "" || meta != "104.6k → 24.1k tokens" {
+		t.Fatalf("compaction presentation split = (%q, %q, %q), want (compaction, '', '104.6k → 24.1k tokens')",
+			kind, body, meta)
+	}
+	cmpRow := chatui.NewMessageRow("cmp-anchor", "t-cmp", chatui.RoleSystem, "", false)
+	cmpRow.NoticeKind = "compaction"
+	if anchor := findTurnAnchorRow([]*chatui.MessageRow{cmpRow}, "t-cmp"); anchor != nil {
+		t.Fatalf("findTurnAnchorRow must skip notice divider rows, got %+v", anchor)
+	}
 }
 
 func TestAntigravityCommandToolSummaryRenderingAndActivityLabel(t *testing.T) {

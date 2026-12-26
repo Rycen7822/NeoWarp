@@ -2207,6 +2207,14 @@ func TestACPTurnCumulativeUsagePreservesContextAndCompactLifecycle(t *testing.T)
 					txt = p.Prompt[len(p.Prompt)-1].Text
 				}
 				if txt == "/compact" {
+					_ = srv.Notify("session/update", map[string]any{
+						"sessionId": "agy-usage",
+						"update": map[string]any{
+							"sessionUpdate": "usage_update",
+							"used":          110720,
+							"size":          1048576,
+						},
+					})
 					return map[string]any{
 						"stopReason": "end_turn",
 						"usage": map[string]any{
@@ -2301,6 +2309,7 @@ func TestACPTurnCumulativeUsagePreservesContextAndCompactLifecycle(t *testing.T)
 	mu.Unlock()
 
 	var sawStart, sawEnd bool
+	var compDetail string
 	var compUsage *adapters.TokenUsage
 	for _, ev := range compactEvents {
 		switch ev.Kind {
@@ -2308,6 +2317,7 @@ func TestACPTurnCumulativeUsagePreservesContextAndCompactLifecycle(t *testing.T)
 			sawStart = true
 		case adapters.EventCompaction:
 			sawEnd = true
+			compDetail = ev.Detail
 			compUsage = ev.Usage
 		case adapters.EventUsage:
 			t.Fatalf("antigravity /compact must not emit raw stale EventUsage separately: %+v", ev.Usage)
@@ -2316,6 +2326,9 @@ func TestACPTurnCumulativeUsagePreservesContextAndCompactLifecycle(t *testing.T)
 	if !sawStart || !sawEnd {
 		t.Fatalf("ACP /compact must emit EventCompactionStart and EventCompaction: start=%v end=%v events=%+v",
 			sawStart, sawEnd, compactEvents)
+	}
+	if compDetail != "Context compacted (103.5k tokens)" {
+		t.Fatalf("antigravity /compact detail = %q, want pre-compaction count", compDetail)
 	}
 	if compUsage == nil || !compUsage.ResetContext || !compUsage.TurnCumulative || compUsage.TotalTokens != 0 ||
 		compUsage.InputTokens != 3575 || compUsage.CacheReadTokens != 101034 || compUsage.OutputTokens != 6111 {
@@ -2378,6 +2391,19 @@ func TestACPInclusiveCacheZeroResetNonAgyCompactAndVerboseModelWindow(t *testing
 	}
 
 	evs = nil
+	sess.emitPromptResponseUsage("oc-1", "end_turn", true, acpTurnTracker{
+		sawContextUpdate:  true,
+		preCompactTokens:  150000,
+		lastContextTokens: 24000,
+	}, &acpUsagePayload{
+		InputTokens: 150000, OutputTokens: 2000, TotalTokens: 152000,
+	})
+	if len(evs) != 1 || evs[0].Kind != adapters.EventCompaction || evs[0].Usage == nil ||
+		evs[0].Usage.TotalTokens != 24000 || evs[0].Detail != "Context compacted (150.0k → 24.0k tokens)" {
+		t.Fatalf("non-stale ACP compaction must retain post-compaction tokens and before->after detail: %+v", evs)
+	}
+
+	evs = nil
 	sess.emitPromptResponseUsage("oc-1", "end_turn", false, acpTurnTracker{hadTools: true}, &acpUsagePayload{
 		InputTokens: 12000, OutputTokens: 300, TotalTokens: 12300,
 	})
@@ -2392,6 +2418,28 @@ func TestACPInclusiveCacheZeroResetNonAgyCompactAndVerboseModelWindow(t *testing
 	}`))
 	if len(evs) != 1 || evs[0].Kind != adapters.EventCompaction || !evs[0].IsError || evs[0].Detail != "nothing to compact" {
 		t.Fatalf("failed compaction_update must emit error EventCompaction: %+v", evs)
+	}
+
+	evs = nil
+	sess.handleNotification("session/update", json.RawMessage(`{
+		"sessionId": "oc-1",
+		"update": {"sessionUpdate":"compaction_update","compactionId":"c-ok","status":"complete"}
+	}`))
+	if len(evs) != 1 || evs[0].Kind != adapters.EventCompaction || evs[0].IsError || evs[0].Detail != "Context compacted" {
+		t.Fatalf("status=complete compaction_update must emit EventCompaction: %+v", evs)
+	}
+
+	parsedCmds := parseACPAvailableCommands([]acpAvailableCommand{
+		{
+			Name:        "swarm",
+			Description: "Run a swarm",
+			Meta: &struct {
+				CommandCategory string `json:"command_category"`
+			}{CommandCategory: "skill"},
+		},
+	}, nil)
+	if len(parsedCmds) != 1 || parsedCmds[0].Name != "swarm" || parsedCmds[0].Source != "skill" {
+		t.Fatalf("parseACPAvailableCommands must preserve _meta.command_category=skill: %+v", parsedCmds)
 	}
 
 	verboseOut := "anthropic/claude-sonnet-4-6\n{\n  \"limit\": { \"context\": 200000 }\n}\n"

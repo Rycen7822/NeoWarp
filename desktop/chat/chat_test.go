@@ -2512,3 +2512,30 @@ func TestCommandAndOutputSyntaxHighlighting(t *testing.T) {
 	}
 	assertReactiveClean(t, tt)
 }
+
+func TestCompactionNoticeDividerNeverFoldedInSettledTurns(t *testing.T) {
+	u1 := NewMessageRow("u1", "t1", RoleUser, "/compact", false)
+	cmp1 := NewMessageRow("cmp-1", "t1", RoleSystem, "", false)
+	cmp1.NoticeKind = "compaction"
+	cmp1.NoticeMeta = "103.5k tokens"
+
+	u2 := NewMessageRow("u2", "t2", RoleUser, "continue work", false)
+	think2 := NewMessageRow("th2", "t2", RoleReasoning, "thinking", false)
+	cmp2 := NewMessageRow("cmp-2", "t2", RoleSystem, "", false)
+	cmp2.NoticeKind = "compaction"
+	asst2 := NewMessageRow("a2", "t2", RoleAssistant, "done", false)
+
+	rows := []*MessageRow{u1, cmp1, u2, think2, cmp2, asst2}
+	settled := map[string]bool{"t1": true, "t2": true}
+	fold := ComputeTurnFold(rows, settled, map[string]bool{})
+
+	if fold.FoldedRowIDs["cmp-1"] || fold.FoldedRowIDs["cmp-2"] {
+		t.Fatalf("compaction divider rows must never be folded: folded=%+v", fold.FoldedRowIDs)
+	}
+	if _, hasAnchor := fold.AnchorsByRow["cmp-1"]; hasAnchor {
+		t.Fatalf("standalone compaction turn must not attach fold anchor to divider: %+v", fold.AnchorsByRow)
+	}
+	if !fold.FoldedRowIDs["th2"] {
+		t.Fatalf("intermediate reasoning row should still fold in settled turn: %+v", fold.FoldedRowIDs)
+	}
+}

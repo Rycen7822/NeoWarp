@@ -106,11 +106,14 @@ func (a *Adapter) Descriptor() rpcv1.AgentDescriptor {
 }
 
 type acpTurnTracker struct {
-	hadSuccess       bool
-	successReason    string
-	sawContextUpdate bool
-	hadTools         bool
-	sawCompactionEnd bool
+	hadSuccess        bool
+	successReason     string
+	sawContextUpdate  bool
+	hadTools          bool
+	isCompacting      bool
+	sawCompactionEnd  bool
+	preCompactTokens  int64
+	lastContextTokens int64
 }
 
 type Session struct {
@@ -132,6 +135,7 @@ type Session struct {
 	thoughtConfigID    string
 	currentWireModel   string
 	contextWindow      int64
+	lastContextTokens  int64
 	everSawUsageUpdate bool
 	rawModels          []RawModelEntry
 	commands           []adapters.SlashCommand
@@ -597,7 +601,10 @@ func (s *Session) Send(ctx context.Context, req adapters.PromptRequest) error {
 	s.inFlightPrompts++
 	firstPrompt := s.inFlightPrompts == 1
 	if firstPrompt {
-		s.turn = acpTurnTracker{}
+		s.turn = acpTurnTracker{isCompacting: isCompact}
+		if isCompact {
+			s.turn.preCompactTokens = s.lastContextTokens
+		}
 	}
 	s.mu.Unlock()
 	if firstPrompt {
@@ -723,16 +730,23 @@ func (s *Session) emitPromptResponseUsage(
 	}
 	if isCompact && !isCancelledStopReason(stopReason) {
 		if !turnSnap.sawCompactionEnd {
+			var afterTokens int64
+			if !s.spec.CompactionUsageIsStale && turnSnap.sawContextUpdate && turnSnap.lastContextTokens > 0 {
+				afterTokens = turnSnap.lastContextTokens
+			}
+			s.mu.Lock()
+			s.lastContextTokens = afterTokens
+			s.mu.Unlock()
 			compUsage := respUsage
 			if compUsage != nil {
-				compUsage.TotalTokens = 0
+				compUsage.TotalTokens = afterTokens
 				compUsage.PreserveContext = false
 				compUsage.ResetContext = true
 			}
 			s.emit(adapters.SessionEvent{
 				Kind:      adapters.EventCompaction,
 				SessionID: sessID,
-				Detail:    "Context compacted",
+				Detail:    formatACPCompactionDetail(turnSnap.preCompactTokens, afterTokens),
 				Usage:     compUsage,
 			})
 			return
@@ -743,11 +757,38 @@ func (s *Session) emitPromptResponseUsage(
 		}
 	}
 	if respUsage != nil {
+		if !respUsage.PreserveContext && respUsage.TotalTokens > 0 {
+			s.mu.Lock()
+			s.lastContextTokens = respUsage.TotalTokens
+			s.mu.Unlock()
+		}
 		s.emit(adapters.SessionEvent{
 			Kind:      adapters.EventUsage,
 			SessionID: sessID,
 			Usage:     respUsage,
 		})
+	}
+}
+
+func formatACPCompactionDetail(before, after int64) string {
+	if before > 0 && after > 0 {
+		return fmt.Sprintf("Context compacted (%s → %s tokens)",
+			formatACPCompactTokens(before), formatACPCompactTokens(after))
+	}
+	if before > 0 {
+		return fmt.Sprintf("Context compacted (%s tokens)", formatACPCompactTokens(before))
+	}
+	return "Context compacted"
+}
+
+func formatACPCompactTokens(n int64) string {
+	switch {
+	case n >= 1_000_000:
+		return fmt.Sprintf("%.1fM", float64(n)/1_000_000)
+	case n >= 1_000:
+		return fmt.Sprintf("%.1fk", float64(n)/1_000)
+	default:
+		return fmt.Sprintf("%d", n)
 	}
 }
 
@@ -970,13 +1011,31 @@ func (s *Session) handleNotification(method string, params json.RawMessage) {
 		s.mu.Unlock()
 		s.handleToolUpdate(u, parsed)
 	case "usage_update":
-		if u.Used != nil {
-			s.mu.Lock()
+		s.mu.Lock()
+		compacting := s.turn.isCompacting
+		if u.Used != nil && !(compacting && s.spec.CompactionUsageIsStale) {
 			s.turn.sawContextUpdate = true
 			s.everSawUsageUpdate = true
-			s.mu.Unlock()
+		}
+		s.mu.Unlock()
+		if compacting && s.spec.CompactionUsageIsStale {
+			if u.Size > 0 {
+				s.mu.Lock()
+				s.contextWindow = u.Size
+				s.mu.Unlock()
+			}
+			return
 		}
 		if usage := s.enrichACPUsage(buildUsageFromACP(u, isACPDisjointInputAgent(s.spec.Agent))); usage != nil {
+			if usage.TotalTokens > 0 {
+				s.mu.Lock()
+				if compacting {
+					s.turn.lastContextTokens = usage.TotalTokens
+				} else {
+					s.lastContextTokens = usage.TotalTokens
+				}
+				s.mu.Unlock()
+			}
 			s.emit(adapters.SessionEvent{
 				Kind:      adapters.EventUsage,
 				SessionID: s.SessionID(),
@@ -991,13 +1050,23 @@ func (s *Session) handleNotification(method string, params json.RawMessage) {
 		})
 	case "compaction_update":
 		status := strings.ToLower(strings.TrimSpace(u.Status))
-		if status == "started" || status == "in_progress" || status == "running" {
+		switch status {
+		case "started", "in_progress", "running":
+			s.mu.Lock()
+			s.turn.isCompacting = true
+			if s.turn.preCompactTokens == 0 {
+				s.turn.preCompactTokens = s.lastContextTokens
+			}
+			s.mu.Unlock()
 			s.emit(adapters.SessionEvent{
 				Kind:      adapters.EventCompactionStart,
 				SessionID: s.SessionID(),
 				ItemID:    u.CompactionID,
 			})
-		} else if status == "failed" || status == "cancelled" || status == "canceled" || status == "error" {
+		case "failed", "cancelled", "canceled", "error":
+			s.mu.Lock()
+			s.turn.isCompacting = false
+			s.mu.Unlock()
 			s.emit(adapters.SessionEvent{
 				Kind:       adapters.EventCompaction,
 				SessionID:  s.SessionID(),
@@ -1006,15 +1075,26 @@ func (s *Session) handleNotification(method string, params json.RawMessage) {
 				StopReason: status,
 				Detail:     strings.TrimSpace(u.Error),
 			})
-		} else if status == "" || status == "completed" || status == "done" {
+		case "", "completed", "complete", "done", "succeeded", "finished":
 			s.mu.Lock()
 			s.turn.sawCompactionEnd = true
+			s.turn.isCompacting = false
+			preTok := s.turn.preCompactTokens
+			afterTok := int64(0)
+			if !s.spec.CompactionUsageIsStale && s.turn.lastContextTokens > 0 {
+				afterTok = s.turn.lastContextTokens
+			}
+			s.lastContextTokens = afterTok
 			s.mu.Unlock()
+			detail := strings.TrimSpace(u.Summary)
+			if detail == "" {
+				detail = formatACPCompactionDetail(preTok, afterTok)
+			}
 			s.emit(adapters.SessionEvent{
 				Kind:      adapters.EventCompaction,
 				SessionID: s.SessionID(),
 				ItemID:    u.CompactionID,
-				Detail:    strings.TrimSpace(u.Summary),
+				Detail:    detail,
 			})
 		}
 	}

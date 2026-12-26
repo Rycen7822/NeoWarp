@@ -3619,7 +3619,141 @@ func TestListCommandsAntigravityCanonicalScopeAndNoColdProbe(t *testing.T) {
 	if err != nil || !cached.Cached || !cached.FromAgent || len(cached.Commands) != 1 || cached.Commands[0].Name != "review" {
 		t.Fatalf("agy alias must hit antigravity cached commands: res=%+v err=%v", cached, err)
 	}
+
+	sentCh := make(chan struct{}, 1)
+	openCmdsAdapter := &openCommandsScriptAdapter{
+		cmds: []adapters.SlashCommand{
+			{Name: "swarm", Description: "Run a swarm", Source: "skill"},
+			{Name: "goal", Description: "Run until goal finished", Source: "command"},
+		},
+		sentCh: sentCh,
+	}
+	svcLive, err := NewService(ServiceOptions{
+		DB:                 db,
+		AttachmentsDir:     t.TempDir(),
+		EnableLiveAdapters: true,
+		AdapterFactory: func(_ string) (adapters.Adapter, error) {
+			return openCmdsAdapter, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewService(live): %v", err)
+	}
+	t.Cleanup(svcLive.Close)
+
+	if _, err := svcLive.CreateSession(ctx, CreateSessionRequest{
+		ID:           "s-agy-cmds",
+		WorkspaceDir: ws,
+		ProviderKind: "agy",
+	}); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if _, err := svcLive.Send(ctx, SendRequest{
+		SessionID: "s-agy-cmds",
+		MessageID: "m-agy-cmds",
+		Text:      "hi",
+	}); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	select {
+	case <-sentCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for agy live send")
+	}
+	liveGot, err := svcLive.ListCommands(ctx, ListCommandsRequest{SessionID: "s-agy-cmds"})
+	if err != nil || len(liveGot.Commands) != 2 || liveGot.Commands[0].Name != "swarm" {
+		t.Fatalf("live agy ListCommands after Open = (%+v, %v), want swarm+goal", liveGot, err)
+	}
+	svcLive.Close()
+
+	var coldCalls atomic.Int32
+	svcRestart, err := NewService(ServiceOptions{
+		DB:             db,
+		AttachmentsDir: t.TempDir(),
+		AdapterFactory: func(_ string) (adapters.Adapter, error) {
+			coldCalls.Add(1)
+			return &coldOpenAdapter{}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewService(restart): %v", err)
+	}
+	t.Cleanup(svcRestart.Close)
+
+	reloaded, err := svcRestart.ListCommands(ctx, ListCommandsRequest{
+		SessionID:    "s-agy-cmds",
+		ProviderKind: "agy",
+		WorkspaceDir: ws,
+	})
+	if err != nil || !reloaded.FromAgent || !reloaded.Cached || len(reloaded.Commands) != 2 ||
+		reloaded.Commands[0].Name != "swarm" || coldCalls.Load() != 0 {
+		t.Fatalf("persisted agy commands must survive restart without cold probe: res=%+v err=%v calls=%d",
+			reloaded, err, coldCalls.Load())
+	}
+
+	otherWS := t.TempDir()
+	fallback, err := svcRestart.ListCommands(ctx, ListCommandsRequest{
+		ProviderKind: "agy",
+		WorkspaceDir: otherWS,
+	})
+	if err != nil || !fallback.FromAgent || len(fallback.Commands) != 2 ||
+		fallback.Commands[0].Name != "swarm" || coldCalls.Load() != 0 {
+		t.Fatalf("persisted agy commands must fallback across workspaces without cold probe: res=%+v err=%v calls=%d",
+			fallback, err, coldCalls.Load())
+	}
 }
+
+type openCommandsScriptAdapter struct {
+	cmds   []adapters.SlashCommand
+	sentCh chan struct{}
+}
+
+func (a *openCommandsScriptAdapter) Descriptor() rpcv1.AgentDescriptor {
+	return rpcv1.AgentDescriptor{AdapterID: "acp:antigravity", Provider: "antigravity"}
+}
+
+func (a *openCommandsScriptAdapter) ProbeModels(context.Context, catalog.Scope) (catalog.ProbeResult, error) {
+	return catalog.ProbeResult{}, nil
+}
+
+func (a *openCommandsScriptAdapter) Open(_ context.Context, cfg adapters.SessionConfig) (adapters.LiveSession, error) {
+	if cfg.OnEvent != nil {
+		cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventCommands, Commands: slices.Clone(a.cmds)})
+	}
+	return &openCommandsScriptSession{cfg: cfg, cmds: slices.Clone(a.cmds), sentCh: a.sentCh}, nil
+}
+
+type openCommandsScriptSession struct {
+	cfg    adapters.SessionConfig
+	cmds   []adapters.SlashCommand
+	sentCh chan struct{}
+}
+
+func (s *openCommandsScriptSession) SessionID() string { return "agy-live-cmds" }
+func (s *openCommandsScriptSession) ListCommands(context.Context) ([]adapters.SlashCommand, error) {
+	return slices.Clone(s.cmds), nil
+}
+func (s *openCommandsScriptSession) Send(_ context.Context, _ adapters.PromptRequest) error {
+	if s.cfg.OnEvent != nil {
+		s.cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnStarted, TurnID: "t-cmds"})
+		s.cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnCompleted, TurnID: "t-cmds"})
+	}
+	if s.sentCh != nil {
+		select {
+		case s.sentCh <- struct{}{}:
+		default:
+		}
+	}
+	return nil
+}
+func (s *openCommandsScriptSession) Interrupt(context.Context) error { return nil }
+func (s *openCommandsScriptSession) SetModel(context.Context, string, string) error {
+	return nil
+}
+func (s *openCommandsScriptSession) SetPermissionMode(context.Context, adapters.PermissionMode) error {
+	return nil
+}
+func (s *openCommandsScriptSession) Close(context.Context) error { return nil }
 
 func TestLiveWSLNonImageAttachmentPathsTranslated(t *testing.T) {
 	parts := attachmentsToContentParts([]rpcv1.ChatAttachmentRef{

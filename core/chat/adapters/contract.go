@@ -247,7 +247,7 @@ func ResolveCommand(candidates ...string) string {
 }
 
 func IsCompactCommand(text string) bool {
-	clean := strings.TrimSpace(text)
+	clean := strings.ToLower(strings.TrimSpace(text))
 	if clean == "/compact" {
 		return true
 	}

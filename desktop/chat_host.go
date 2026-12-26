@@ -2242,36 +2242,134 @@ func (sh *Shell) queryChatPicker(
 	}
 }
 
-func parseSkillFrontmatterDescription(skillMDPath string) string {
+func parseSkillFrontmatter(skillMDPath string) (name, desc string, disableSlash bool) {
 	f, err := os.Open(skillMDPath)
 	if err != nil {
-		return ""
+		return "", "", false
 	}
 	defer func() { _ = f.Close() }()
-	buf := make([]byte, 4096)
+	buf := make([]byte, 8192)
 	n, _ := f.Read(buf)
 	if n <= 0 {
-		return ""
+		return "", "", false
 	}
 	content := strings.ReplaceAll(string(buf[:n]), "\r\n", "\n")
 	if !strings.HasPrefix(content, "---\n") {
-		return ""
+		return "", "", false
 	}
 	rest := content[4:]
 	endIdx := strings.Index(rest, "\n---")
 	if endIdx < 0 {
-		return ""
+		return "", "", false
 	}
-	header := rest[:endIdx]
-	for _, line := range strings.Split(header, "\n") {
-		trimmed := strings.TrimSpace(line)
+	lines := strings.Split(rest[:endIdx], "\n")
+	for i := 0; i < len(lines); i++ {
+		rawLine := lines[i]
+		if len(rawLine) > 0 && (rawLine[0] == ' ' || rawLine[0] == '\t') {
+			continue
+		}
+		trimmed := strings.TrimSpace(rawLine)
+		if val, ok := strings.CutPrefix(trimmed, "name:"); ok {
+			name = strings.TrimSpace(strings.Trim(strings.TrimSpace(val), `"'`))
+			continue
+		}
+		if val, ok := strings.CutPrefix(trimmed, "disable-slash-command:"); ok {
+			if strings.EqualFold(strings.TrimSpace(val), "true") {
+				disableSlash = true
+			}
+			continue
+		}
 		if val, ok := strings.CutPrefix(trimmed, "description:"); ok {
 			val = strings.TrimSpace(val)
-			val = strings.Trim(val, `"'`)
-			return strings.TrimSpace(val)
+			if val == ">" || val == ">-" || val == ">+" || val == "|" || val == "|-" || val == "|+" {
+				var parts []string
+				for j := i + 1; j < len(lines); j++ {
+					sub := lines[j]
+					if strings.TrimSpace(sub) == "" {
+						continue
+					}
+					if sub[0] != ' ' && sub[0] != '\t' {
+						break
+					}
+					parts = append(parts, strings.TrimSpace(sub))
+					i = j
+				}
+				desc = strings.Join(parts, " ")
+			} else {
+				desc = strings.TrimSpace(strings.Trim(val, `"'`))
+			}
 		}
 	}
-	return ""
+	return name, desc, disableSlash
+}
+
+func canonicalSlashAgentID(agentID string) string {
+	switch norm := strings.ToLower(strings.TrimSpace(agentID)); norm {
+	case "agy", "antigravity":
+		return "antigravity"
+	default:
+		return norm
+	}
+}
+
+func antigravityLocalSkillDirs(homeDir string) []string {
+	geminiDir := strings.TrimSpace(os.Getenv("GEMINI_DIR"))
+	if geminiDir != "" {
+		if !filepath.IsAbs(geminiDir) {
+			geminiDir = ""
+		} else if info, err := os.Stat(geminiDir); err != nil || !info.IsDir() {
+			geminiDir = ""
+		}
+	}
+	if geminiDir == "" {
+		if strings.TrimSpace(homeDir) == "" {
+			return nil
+		}
+		geminiDir = filepath.Join(homeDir, ".gemini")
+	}
+	dirs := []string{
+		filepath.Join(geminiDir, "config", "skills"),
+		filepath.Join(geminiDir, "skills"),
+		filepath.Join(geminiDir, "antigravity-cli", "skills"),
+	}
+	disabledPlugins := loadAntigravityDisabledPlugins(filepath.Join(geminiDir, "config", "config.json"))
+	pluginsRoot := filepath.Join(geminiDir, "config", "plugins")
+	if entries, err := os.ReadDir(pluginsRoot); err == nil {
+		for _, ent := range entries {
+			if !ent.IsDir() {
+				continue
+			}
+			pName := strings.TrimSpace(ent.Name())
+			if pName == "" || strings.HasPrefix(pName, ".") || disabledPlugins[strings.ToLower(pName)] {
+				continue
+			}
+			dirs = append(dirs, filepath.Join(pluginsRoot, pName, "skills"))
+		}
+	}
+	dirs = append(dirs, filepath.Join(geminiDir, "antigravity-cli", "builtin", "skills"))
+	return dirs
+}
+
+func loadAntigravityDisabledPlugins(configPath string) map[string]bool {
+	raw, err := os.ReadFile(configPath)
+	if err != nil || len(raw) == 0 {
+		return nil
+	}
+	var cfg struct {
+		Plugins map[string]struct {
+			Enabled *bool `json:"enabled"`
+		} `json:"plugins"`
+	}
+	if json.Unmarshal(raw, &cfg) != nil || len(cfg.Plugins) == 0 {
+		return nil
+	}
+	disabled := make(map[string]bool)
+	for name, entry := range cfg.Plugins {
+		if entry.Enabled != nil && !*entry.Enabled {
+			disabled[strings.ToLower(strings.TrimSpace(name))] = true
+		}
+	}
+	return disabled
 }
 
 type slashCommandEntry struct {
@@ -2300,7 +2398,7 @@ const (
 )
 
 func slashCommandScopeKey(sessionID, agentID, wslDistro, wsRoot string) string {
-	return strings.ToLower(strings.TrimSpace(agentID)) + "\x00" +
+	return canonicalSlashAgentID(agentID) + "\x00" +
 		strings.TrimSpace(wslDistro) + "\x00" +
 		strings.TrimSpace(wsRoot) + "\x00" +
 		strings.TrimSpace(sessionID)
@@ -2341,6 +2439,8 @@ func (sh *Shell) applyLiveSlashCommands(sess *chatui.SessionState, commandsJSON 
 	wsRoot := sh.chatSessionWorkspaceDir(sess)
 	wslDistro := sh.chatSessionWSLDistro(sess)
 	key := slashCommandScopeKey(sess.SessionID, agentID, wslDistro, wsRoot)
+	sharedKey := slashCommandScopeKey("", agentID, wslDistro, wsRoot)
+	now := time.Now()
 
 	idx := &sh.slashIndex
 	idx.mu.Lock()
@@ -2354,8 +2454,19 @@ func (sh *Shell) applyLiveSlashCommands(sess *chatui.SessionState, commandsJSON 
 	}
 	ent.commands = cmds
 	ent.fromAgent = true
-	ent.updatedAt = time.Now()
+	ent.updatedAt = now
 	ent.fetching = false
+	if len(cmds) > 0 && sharedKey != key {
+		shared := idx.entries[sharedKey]
+		if shared == nil {
+			shared = &slashCommandEntry{}
+			idx.entries[sharedKey] = shared
+		}
+		shared.commands = slices.Clone(cmds)
+		shared.fromAgent = true
+		shared.updatedAt = now
+		shared.fetching = false
+	}
 	idx.mu.Unlock()
 
 	if sess.Picker != nil && sess.Picker.Mode.Peek() == chatui.PickerSlash {
@@ -2373,7 +2484,7 @@ func (sh *Shell) queryCachedSlashCommands(
 	if sh == nil {
 		return nil, false
 	}
-	normAgent := strings.ToLower(strings.TrimSpace(agentID))
+	normAgent := canonicalSlashAgentID(agentID)
 	if normAgent == "" {
 		return nil, false
 	}
@@ -2382,6 +2493,7 @@ func (sh *Shell) queryCachedSlashCommands(
 		sessID = strings.TrimSpace(sess.SessionID)
 	}
 	key := slashCommandScopeKey(sessID, normAgent, wslDistro, wsRoot)
+	sharedKey := slashCommandScopeKey("", normAgent, wslDistro, wsRoot)
 	now := time.Now()
 
 	idx := &sh.slashIndex
@@ -2396,6 +2508,21 @@ func (sh *Shell) queryCachedSlashCommands(
 			ttl = slashCommandEmptyCacheTTL
 		}
 		if now.Sub(ent.updatedAt) < ttl {
+			if len(ent.commands) > 0 {
+				cmds := slices.Clone(ent.commands)
+				fromAgent := ent.fromAgent
+				idx.mu.Unlock()
+				return cmds, fromAgent
+			}
+			if sharedKey != key {
+				if shared := idx.entries[sharedKey]; shared != nil && len(shared.commands) > 0 &&
+					now.Sub(shared.updatedAt) < slashCommandCacheTTL {
+					cmds := slices.Clone(shared.commands)
+					fromAgent := shared.fromAgent
+					idx.mu.Unlock()
+					return cmds, fromAgent
+				}
+			}
 			cmds := slices.Clone(ent.commands)
 			fromAgent := ent.fromAgent
 			idx.mu.Unlock()
@@ -2409,6 +2536,14 @@ func (sh *Shell) queryCachedSlashCommands(
 			idx.mu.Unlock()
 			return cmds, fromAgent
 		}
+		if sharedKey != key {
+			if shared := idx.entries[sharedKey]; shared != nil && len(shared.commands) > 0 {
+				cmds := slices.Clone(shared.commands)
+				fromAgent := shared.fromAgent
+				idx.mu.Unlock()
+				return cmds, fromAgent
+			}
+		}
 		idx.mu.Unlock()
 		return nil, false
 	}
@@ -2418,6 +2553,12 @@ func (sh *Shell) queryCachedSlashCommands(
 	}
 	staleCmds := slices.Clone(ent.commands)
 	staleFromAgent := ent.fromAgent
+	if len(staleCmds) == 0 && sharedKey != key {
+		if shared := idx.entries[sharedKey]; shared != nil && len(shared.commands) > 0 {
+			staleCmds = slices.Clone(shared.commands)
+			staleFromAgent = shared.fromAgent
+		}
+	}
 	needFetch := !ent.fetching
 	if needFetch {
 		ent.fetching = true
@@ -2428,6 +2569,7 @@ func (sh *Shell) queryCachedSlashCommands(
 	idx.mu.Unlock()
 
 	if needFetch {
+		reqStarted := now
 		go func() {
 			client := sh.wb.ade.DaemonClient()
 			var res struct {
@@ -2444,10 +2586,26 @@ func (sh *Shell) queryCachedSlashCommands(
 					"wsl_distro":    wslDistro,
 				}, &res)
 			}
+			doneAt := time.Now()
 			idx.mu.Lock()
-			ent.commands = res.Commands
-			ent.fromAgent = res.FromAgent
-			ent.updatedAt = time.Now()
+			if !ent.updatedAt.After(reqStarted) &&
+				!(len(res.Commands) == 0 && len(ent.commands) > 0 && ent.fromAgent) {
+				ent.commands = res.Commands
+				ent.fromAgent = res.FromAgent
+				ent.updatedAt = doneAt
+			}
+			if res.FromAgent && len(res.Commands) > 0 && sharedKey != key {
+				shared := idx.entries[sharedKey]
+				if shared == nil {
+					shared = &slashCommandEntry{}
+					idx.entries[sharedKey] = shared
+				}
+				if !shared.updatedAt.After(reqStarted) {
+					shared.commands = slices.Clone(res.Commands)
+					shared.fromAgent = true
+					shared.updatedAt = doneAt
+				}
+			}
 			ent.fetching = false
 			waiters := ent.waiters
 			ent.waiters = nil
@@ -2565,8 +2723,12 @@ func (sh *Shell) buildSlashPickerItems(sess *chatui.SessionState, wsRoot string)
 		}
 	}
 	if wslDistro == "" && !fromAgent {
-		if homeDir, err := os.UserHomeDir(); err == nil && strings.TrimSpace(homeDir) != "" {
+		homeDir, _ := os.UserHomeDir()
+		if strings.TrimSpace(homeDir) != "" {
 			skillDirs = append(skillDirs, filepath.Join(homeDir, ".agents", "skills"))
+		}
+		if canonicalSlashAgentID(agentID) == "antigravity" {
+			skillDirs = append(skillDirs, antigravityLocalSkillDirs(homeDir)...)
 		}
 	}
 	skillPrefix := "/"
@@ -2582,27 +2744,34 @@ func (sh *Shell) buildSlashPickerItems(sess *chatui.SessionState, wsRoot string)
 			if !ent.IsDir() {
 				continue
 			}
-			name := strings.TrimSpace(ent.Name())
-			if name == "" || strings.HasPrefix(name, ".") {
+			dirName := strings.TrimSpace(ent.Name())
+			if dirName == "" || strings.HasPrefix(dirName, ".") {
 				continue
 			}
-			skKey := strings.ToLower(name)
-			label := skillPrefix + name
-			if seenSkillNames[skKey] || seenLabels[strings.ToLower(label)] {
-				continue
-			}
-			skillMD := filepath.Join(skillsDir, name, "SKILL.md")
+			skillMD := filepath.Join(skillsDir, dirName, "SKILL.md")
 			if _, err := os.Stat(skillMD); err != nil {
+				continue
+			}
+			fmName, desc, disableSlash := parseSkillFrontmatter(skillMD)
+			if disableSlash {
+				continue
+			}
+			skillName := strings.TrimPrefix(strings.TrimSpace(fmName), "/")
+			if skillName == "" {
+				skillName = dirName
+			}
+			skKey := strings.ToLower(skillName)
+			label := skillPrefix + skillName
+			if seenSkillNames[skKey] || seenLabels[strings.ToLower(label)] {
 				continue
 			}
 			seenSkillNames[skKey] = true
 			seenLabels[strings.ToLower(label)] = true
-			desc := parseSkillFrontmatterDescription(skillMD)
 			if desc == "" {
 				desc = sh.T(i18n.KeyShellWorkspaceSkill)
 			}
 			items = append(items, chatui.PickerItem{
-				ID:         "skill-" + name,
+				ID:         "skill-" + skillName,
 				Kind:       "skill",
 				Label:      label,
 				Detail:     desc,

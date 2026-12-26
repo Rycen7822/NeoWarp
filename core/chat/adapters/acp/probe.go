@@ -190,10 +190,17 @@ func parseACPAvailableCommands(raw []acpAvailableCommand, withheld []string) []a
 		if c.Input != nil {
 			hint = strings.TrimSpace(c.Input.Hint)
 		}
+		source := "command"
+		if c.Meta != nil {
+			switch strings.ToLower(strings.TrimSpace(c.Meta.CommandCategory)) {
+			case "skill", "prompt", "extension":
+				source = strings.ToLower(strings.TrimSpace(c.Meta.CommandCategory))
+			}
+		}
 		out = append(out, adapters.SlashCommand{
 			Name:         name,
 			Description:  strings.TrimSpace(c.Description),
-			Source:       "command",
+			Source:       source,
 			ArgumentHint: hint,
 		})
 	}

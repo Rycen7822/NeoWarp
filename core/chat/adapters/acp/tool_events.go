@@ -60,6 +60,9 @@ type acpAvailableCommand struct {
 	Input       *struct {
 		Hint string `json:"hint"`
 	} `json:"input"`
+	Meta *struct {
+		CommandCategory string `json:"command_category"`
+	} `json:"_meta"`
 }
 
 type acpUpdatePayload struct {

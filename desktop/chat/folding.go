@@ -812,7 +812,7 @@ func computeTurnFoldReactive(
 				cp := *r.TurnSummary
 				summaryByTurn[r.TurnID] = &cp
 			}
-			if r.Role == RoleUser || r.OutlivesTurn || r.ExplainsTurn || r.HasReceipt || r.ReportsFailure {
+			if r.Role == RoleUser || r.NoticeKind != "" || r.OutlivesTurn || r.ExplainsTurn || r.HasReceipt || r.ReportsFailure {
 				continue
 			}
 			if answers[i] {

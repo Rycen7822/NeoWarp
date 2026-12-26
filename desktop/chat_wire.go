@@ -695,7 +695,16 @@ func mapWireStatusPresentation(it journal.WireItem, body string) (string, string
 		}
 		return "switched", body, detail, meta
 	case "compaction":
-		if strings.EqualFold(strings.TrimSpace(body), "Context compacted") {
+		trimmed := strings.TrimSpace(body)
+		const compactPrefix = "Context compacted ("
+		if strings.EqualFold(trimmed, "Context compacted") {
+			body = ""
+		} else if len(trimmed) > len(compactPrefix) &&
+			strings.EqualFold(trimmed[:len(compactPrefix)], compactPrefix) &&
+			strings.HasSuffix(trimmed, ")") {
+			if meta == "" {
+				meta = strings.TrimSpace(trimmed[len(compactPrefix) : len(trimmed)-1])
+			}
 			body = ""
 		}
 		return "compaction", body, detail, meta
@@ -828,7 +837,7 @@ func buildTurnSummaryFromRows(
 func findTurnAnchorRow(rows []*chatui.MessageRow, turnID string) *chatui.MessageRow {
 	var lastAsst, lastFailure, lastAny *chatui.MessageRow
 	for _, r := range rows {
-		if r == nil || r.TurnID != turnID || r.Role == chatui.RoleUser {
+		if r == nil || r.TurnID != turnID || r.Role == chatui.RoleUser || r.NoticeKind != "" {
 			continue
 		}
 		lastAny = r

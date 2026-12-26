@@ -789,7 +789,7 @@ func (s *Service) runLiveDispatch(in liveDispatchInput, gen uint64) (*liveTurnSt
 	needsHandoffContext := handoff.NeedsHarnessSwitchContext(in.Session.ProviderHandoffJSON)
 	contextInjected := false
 	promptText := in.Text
-	if !in.Steer && (sessionReplaced || needsHandoffContext) {
+	if !in.Steer && !adapters.IsCompactCommand(in.Text) && (sessionReplaced || needsHandoffContext) {
 		if pack, perr := handoff.BuildHarnessSwitchContextPack(ctx, s.db, sessID, in.MessageID); perr == nil {
 			contextInjected = true
 			if strings.TrimSpace(pack.Text) != "" {
@@ -833,7 +833,7 @@ func (s *Service) runLiveDispatch(in liveDispatchInput, gen uint64) (*liveTurnSt
 			if retryDistro != wslDistro {
 				promptReq.Parts = attachmentsToContentParts(in.Attachments, retryDistro)
 			}
-			if (retryReplaced || needsHandoffContext) && !contextInjected {
+			if !adapters.IsCompactCommand(in.Text) && (retryReplaced || needsHandoffContext) && !contextInjected {
 				if pack, perr := handoff.BuildHarnessSwitchContextPack(ctx, s.db, sessID, in.MessageID); perr == nil {
 					contextInjected = true
 					if strings.TrimSpace(pack.Text) != "" {
@@ -1140,6 +1140,12 @@ func (s *Service) openOrGetLiveSession(
 	entry.session = live
 	s.liveSessions[sessID] = entry
 	s.liveMu.Unlock()
+
+	if lister, ok := live.(adapters.CommandLister); ok {
+		if cmds, cerr := lister.ListCommands(ctx); cerr == nil && len(cmds) > 0 {
+			s.handleLiveCommandsEvent(ctx, sessID, s.getLiveTurn(sessID, in.Epoch), cmds)
+		}
+	}
 
 	pid := strings.TrimSpace(live.SessionID())
 	if sessionReplaced || (pid != "" && pid != in.Session.ProviderSessionID) {
