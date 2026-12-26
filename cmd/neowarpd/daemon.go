@@ -45,6 +45,13 @@ var (
 	errDraining = errors.New("neowarpd: daemon is draining")
 )
 
+func effectiveDaemonVersion() string {
+	if envVer := strings.TrimSpace(os.Getenv("NEOWARP_ADE_ACTIVE_VERSION")); envVer != "" {
+		return envVer
+	}
+	return version
+}
+
 type Config struct {
 	ShowVersion bool
 	Stdio       bool
@@ -227,7 +234,7 @@ func runCheck(cfg Config, stdout io.Writer) error {
 
 	rep := CheckReport{
 		OK:            true,
-		Version:       version,
+		Version:       effectiveDaemonVersion(),
 		GOOS:          runtime.GOOS,
 		DataDir:       dataDir,
 		EndpointKind:  string(ep.Kind),
@@ -302,7 +309,7 @@ func newDaemonWithOptions(
 
 	d.server = ipc.NewServer(ipc.ServerConfig{
 		ServerName:         "neowarpd",
-		Version:            version,
+		Version:            effectiveDaemonVersion(),
 		BinaryHash:         d.binaryHash,
 		Features:           []string{"hot-update-v1", "chat-live-snapshot", "feed-lease-disconnect"},
 		MaxMessageBytes:    rpcv1.MaxControlMessageBytes,

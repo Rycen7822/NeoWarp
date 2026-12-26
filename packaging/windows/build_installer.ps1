@@ -84,7 +84,8 @@ function Invoke-GoBuild {
         [string]$TargetGOOS,
         [string]$TargetGOARCH,
         [string]$BuildTags,
-        [switch]$GuiSubsystem
+        [switch]$GuiSubsystem,
+        [switch]$SkipVersionLdflag
     )
     $prevCgo = $env:CGO_ENABLED
     $prevGoos = $env:GOOS
@@ -94,7 +95,10 @@ function Invoke-GoBuild {
         $env:GOOS = $TargetGOOS
         $env:GOARCH = $TargetGOARCH
         $argsList = @('build', '-trimpath')
-        $ldFlags = @('-s', '-w', "-X github.com/Rycen7822/NeoWarp/platform/buildinfo.Version=$Version")
+        $ldFlags = @('-s', '-w')
+        if (-not $SkipVersionLdflag) {
+            $ldFlags += "-X github.com/Rycen7822/NeoWarp/platform/buildinfo.Version=$Version"
+        }
         if ($GuiSubsystem -and $TargetGOOS -eq 'windows') {
             $ldFlags += '-H=windowsgui'
         }
@@ -304,7 +308,7 @@ Invoke-GoBuild -RepoRoot $repoRoot -Package './cmd/neowarp-shim' `
 Invoke-GoBuild -RepoRoot $repoRoot -Package './cmd/neowarp' `
     -OutFile $appExe -TargetGOOS 'windows' -TargetGOARCH $goArch -BuildTags 'mygo_nowebview,mygo_noinspector' -GuiSubsystem
 Invoke-GoBuild -RepoRoot $repoRoot -Package './cmd/neowarpd' `
-    -OutFile $daemonExe -TargetGOOS 'windows' -TargetGOARCH $goArch -BuildTags 'mygo_nowebview'
+    -OutFile $daemonExe -TargetGOOS 'windows' -TargetGOARCH $goArch -BuildTags 'mygo_nowebview' -SkipVersionLdflag
 
 $noWebViewScript = Join-Path $repoRoot 'scripts\ci\check_no_webview.ps1'
 foreach ($winBin in @($shimExe, $appExe, $daemonExe)) {
@@ -680,8 +684,10 @@ if (-not [string]::IsNullOrWhiteSpace($PortableDir)) {
         -Ver $Version -SystemSkillsSrc $systemSkillsOutDir -HotMode:$HotStage
     if ($Arch -eq 'x64') {
         $prevDataDir = $env:NEOWARP_ADE_DATA_DIR
+        $prevActiveVer = $env:NEOWARP_ADE_ACTIVE_VERSION
         try {
             $env:NEOWARP_ADE_DATA_DIR = Join-Path $deployedPortable 'data'
+            $env:NEOWARP_ADE_ACTIVE_VERSION = $Version
             $pShim = (& (Join-Path $deployedPortable 'neowarp.exe') --shim-info --app-root $deployedPortable | Out-String).Trim()
             if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($pShim)) {
                 throw "Portable --shim-info failed: $pShim"
@@ -702,6 +708,7 @@ if (-not [string]::IsNullOrWhiteSpace($PortableDir)) {
             Write-Host "Portable neowarpd -check: $pDaemon"
         } finally {
             $env:NEOWARP_ADE_DATA_DIR = $prevDataDir
+            $env:NEOWARP_ADE_ACTIVE_VERSION = $prevActiveVer
         }
     }
 }

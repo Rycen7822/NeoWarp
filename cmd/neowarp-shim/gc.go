@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -10,6 +11,39 @@ import (
 )
 
 const gcStagingPrefix = ".gc-"
+
+func collectLiveHostLeaseVersions(appRoot string) []string {
+	dataDir := resolveShimDataDir(appRoot)
+	if strings.TrimSpace(dataDir) == "" {
+		return nil
+	}
+	leaseDir := filepath.Join(dataDir, "run", "active-hosts")
+	entries, err := os.ReadDir(leaseDir)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join(leaseDir, entry.Name()))
+		if err != nil {
+			continue
+		}
+		var lease struct {
+			PID     int    `json:"pid"`
+			Version string `json:"version"`
+		}
+		if json.Unmarshal(raw, &lease) != nil || lease.PID <= 0 || strings.TrimSpace(lease.Version) == "" {
+			continue
+		}
+		if isProcessAlive(lease.PID) {
+			out = append(out, strings.TrimSpace(lease.Version))
+		}
+	}
+	return out
+}
 
 // GCSkip records an unreferenced directory that could not be removed (e.g. locked/in-use).
 type GCSkip struct {
@@ -40,11 +74,14 @@ func CleanupOldVersions(appRoot string, keepVersions ...string) (GCResult, error
 		return res, fmt.Errorf("read %s: %w", versionsDir, err)
 	}
 
-	keep := make(map[string]struct{}, len(keepVersions))
+	keep := make(map[string]struct{}, len(keepVersions)+4)
 	for _, v := range keepVersions {
 		if v != "" {
 			keep[strings.ToLower(v)] = struct{}{}
 		}
+	}
+	for _, v := range collectLiveHostLeaseVersions(absRoot) {
+		keep[strings.ToLower(v)] = struct{}{}
 	}
 
 	sort.Slice(entries, func(i, j int) bool {

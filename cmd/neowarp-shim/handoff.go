@@ -231,11 +231,7 @@ func callPipeRPC(
 	return resp.Result, nil
 }
 
-func resolveDaemonPipeName(explicitPipe, appRoot string) string {
-	trimmed := strings.TrimSpace(explicitPipe)
-	if trimmed != "" && trimmed != DefaultDaemonPipeName {
-		return trimmed
-	}
+func resolveShimDataDir(appRoot string) string {
 	dataDir := strings.TrimSpace(os.Getenv(envDataDir))
 	if dataDir == "" {
 		dataDir = detectPortableDataDir(appRoot)
@@ -247,6 +243,15 @@ func resolveDaemonPipeName(explicitPipe, appRoot string) string {
 		}
 		dataDir = filepath.Join(base, "neowarp-ade")
 	}
+	return dataDir
+}
+
+func resolveDaemonPipeName(explicitPipe, appRoot string) string {
+	trimmed := strings.TrimSpace(explicitPipe)
+	if trimmed != "" && trimmed != DefaultDaemonPipeName {
+		return trimmed
+	}
+	dataDir := resolveShimDataDir(appRoot)
 	abs, err := filepath.Abs(dataDir)
 	if err != nil {
 		return DefaultDaemonPipeName

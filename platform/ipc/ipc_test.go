@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1830,5 +1831,66 @@ func TestHelloReturnsVersionBinaryHashAndFeatures(t *testing.T) {
 	case <-done:
 	case <-time.After(2 * time.Second):
 		t.Fatal("ServeConn did not exit")
+	}
+}
+
+func TestNamedEndpointsLocksAndHostLeases(t *testing.T) {
+	dir := t.TempDir()
+	ep1, err := NamedEndpoint(dir, "pty-abc123")
+	if err != nil {
+		t.Fatalf("NamedEndpoint: %v", err)
+	}
+	ep2, err := NamedEndpoint(dir, "toolsd")
+	if err != nil {
+		t.Fatalf("NamedEndpoint(toolsd): %v", err)
+	}
+	if ep1.Address == ep2.Address {
+		t.Fatalf("distinct named endpoints collided: %+v vs %+v", ep1, ep2)
+	}
+	if _, err := NamedEndpoint(dir, "../escape"); err == nil {
+		t.Fatal("expected traversal endpoint name rejected")
+	}
+
+	lockA, err := AcquireNamedInstanceLock(dir, "pty-abc123")
+	if err != nil {
+		t.Fatalf("AcquireNamedInstanceLock A: %v", err)
+	}
+	defer func() { _ = lockA.Release() }()
+	if _, err := AcquireNamedInstanceLock(dir, "pty-abc123"); !errors.Is(err, ErrInstanceAlreadyRunning) {
+		t.Fatalf("duplicate named lock = %v, want ErrInstanceAlreadyRunning", err)
+	}
+	lockB, err := AcquireNamedInstanceLock(dir, "toolsd")
+	if err != nil {
+		t.Fatalf("independent named lock B failed: %v", err)
+	}
+	_ = lockB.Release()
+
+	livePath, err := WriteHostLease(dir, HostLease{
+		Role:            "pty",
+		Version:         "1.0.0-alpha.1",
+		BinaryHash:      "abcdef012345",
+		ProtocolVersion: 1,
+		EndpointKind:    string(ep1.Kind),
+		EndpointAddress: ep1.Address,
+	})
+	if err != nil {
+		t.Fatalf("WriteHostLease live: %v", err)
+	}
+	defer RemoveHostLease(livePath)
+
+	stalePath, err := WriteHostLease(dir, HostLease{
+		PID:     99999999,
+		Role:    "pty",
+		Version: "1.0.0-old",
+	})
+	if err != nil {
+		t.Fatalf("WriteHostLease stale: %v", err)
+	}
+	leases := ListLiveHostLeases(dir, "pty")
+	if len(leases) != 1 || leases[0].PID != os.Getpid() || leases[0].Version != "1.0.0-alpha.1" {
+		t.Fatalf("ListLiveHostLeases = %+v, want only live current pid", leases)
+	}
+	if _, statErr := os.Stat(stalePath); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("expected dead PID lease pruned, stat err=%v", statErr)
 	}
 }

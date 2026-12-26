@@ -92,6 +92,18 @@ func AcquireInstanceLock(dataDir string) (InstanceLock, error) {
 	if err != nil {
 		return nil, err
 	}
+	return acquireUnixLockPath(lockPath)
+}
+
+func AcquireNamedInstanceLock(dataDir, role string) (InstanceLock, error) {
+	lockPath, err := NamedLockPath(dataDir, role)
+	if err != nil {
+		return nil, err
+	}
+	return acquireUnixLockPath(lockPath)
+}
+
+func acquireUnixLockPath(lockPath string) (InstanceLock, error) {
 	dir := filepath.Dir(lockPath)
 	if err := ensureSecureUnixSocketDir(dir); err != nil {
 		return nil, err

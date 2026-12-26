@@ -75,6 +75,20 @@ func DataDirHash(dataDir string) (string, error) {
 	return hex.EncodeToString(sum[:8]), nil
 }
 
+func sanitizeEndpointName(name string) (string, error) {
+	trimmed := strings.ToLower(strings.TrimSpace(name))
+	if trimmed == "" || len(trimmed) > 48 {
+		return "", fmt.Errorf("%w: invalid endpoint name %q", ErrInvalidEndpoint, name)
+	}
+	for i := 0; i < len(trimmed); i++ {
+		c := trimmed[i]
+		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_') {
+			return "", fmt.Errorf("%w: invalid endpoint name %q", ErrInvalidEndpoint, name)
+		}
+	}
+	return trimmed, nil
+}
+
 func DefaultPipeName(dataDir string) (string, error) {
 	h, err := DataDirHash(dataDir)
 	if err != nil {
@@ -83,12 +97,36 @@ func DefaultPipeName(dataDir string) (string, error) {
 	return pipePrefix + h, nil
 }
 
+func NamedPipeName(dataDir, name string) (string, error) {
+	clean, err := sanitizeEndpointName(name)
+	if err != nil {
+		return "", err
+	}
+	h, err := DataDirHash(dataDir)
+	if err != nil {
+		return "", err
+	}
+	return pipePrefix + h + "-" + clean, nil
+}
+
 func DefaultMutexName(dataDir string) (string, error) {
 	h, err := DataDirHash(dataDir)
 	if err != nil {
 		return "", err
 	}
 	return mutexPrefix + h, nil
+}
+
+func NamedMutexName(dataDir, name string) (string, error) {
+	clean, err := sanitizeEndpointName(name)
+	if err != nil {
+		return "", err
+	}
+	h, err := DataDirHash(dataDir)
+	if err != nil {
+		return "", err
+	}
+	return mutexPrefix + h + "_" + clean, nil
 }
 
 // DefaultUIWakeEventName returns the per-user Windows Named Event name for zero-poll UI wake.
@@ -153,6 +191,36 @@ func DefaultLockPath(dataDir string) (string, error) {
 	return filepath.Join(clean, "run", "neowarpd.lock"), nil
 }
 
+func NamedLockPath(dataDir, name string) (string, error) {
+	cleanName, err := sanitizeEndpointName(name)
+	if err != nil {
+		return "", err
+	}
+	clean, err := resolveCleanDataDir(dataDir)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(clean, "run", cleanName+".lock"), nil
+}
+
+func NamedSocketPath(dataDir, name string) (string, error) {
+	cleanName, err := sanitizeEndpointName(name)
+	if err != nil {
+		return "", err
+	}
+	clean, err := resolveCleanDataDir(dataDir)
+	if err != nil {
+		return "", err
+	}
+	sockName := cleanName + ".sock"
+	shortName := sockName
+	if len(shortName) > 20 {
+		sum := sha256.Sum256([]byte(cleanName))
+		shortName = hex.EncodeToString(sum[:6]) + ".sock"
+	}
+	return resolveUnixNamedSocketPath(clean, os.Getuid(), sockName, shortName)
+}
+
 func DefaultEndpoint(dataDir string) (Endpoint, error) {
 	if runtime.GOOS == "windows" {
 		pipe, err := DefaultPipeName(dataDir)
@@ -162,6 +230,21 @@ func DefaultEndpoint(dataDir string) (Endpoint, error) {
 		return Endpoint{Kind: TransportNamedPipe, Address: pipe}, nil
 	}
 	sock, err := DefaultSocketPath(dataDir)
+	if err != nil {
+		return Endpoint{}, err
+	}
+	return Endpoint{Kind: TransportUnixSocket, Address: sock}, nil
+}
+
+func NamedEndpoint(dataDir, name string) (Endpoint, error) {
+	if runtime.GOOS == "windows" {
+		pipe, err := NamedPipeName(dataDir, name)
+		if err != nil {
+			return Endpoint{}, err
+		}
+		return Endpoint{Kind: TransportNamedPipe, Address: pipe}, nil
+	}
+	sock, err := NamedSocketPath(dataDir, name)
 	if err != nil {
 		return Endpoint{}, err
 	}

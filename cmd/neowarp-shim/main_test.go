@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"go/parser"
 	"go/token"
 	"net"
@@ -1059,6 +1060,39 @@ func TestResolveFastOrVerifyRejectsFilenameSwapAndConPTYDir(t *testing.T) {
 	}
 	if _, err := ResolveFastOrVerify(appRoot, ptr); err == nil || !strings.Contains(err.Error(), "expected file, got directory") {
 		t.Fatalf("expected unhashed conpty directory rejected by ResolveFastOrVerify, got %v", err)
+	}
+}
+
+func TestOldVersionGCProtectsLiveHostLeaseVersion(t *testing.T) {
+	appRoot := t.TempDir()
+	dataDir := filepath.Join(appRoot, portableDataDirName)
+	leaseDir := filepath.Join(dataDir, "run", "active-hosts")
+	if err := os.MkdirAll(leaseDir, 0o755); err != nil {
+		t.Fatalf("mkdir leaseDir: %v", err)
+	}
+	_ = createVersionFixture(t, appRoot, "1.0.0-alpha.1", []byte("e1"), []byte("v1"), nil, false)
+	_ = createVersionFixture(t, appRoot, "1.0.0-alpha.2", []byte("e2"), []byte("v2"), nil, false)
+	_ = createVersionFixture(t, appRoot, "1.0.0-alpha.3", []byte("e3"), []byte("v3"), nil, false)
+	ptr := createVersionFixture(t, appRoot, "1.0.0-alpha.4", []byte("e4"), []byte("v4"), nil, false)
+	ptr.PreviousVersion = "1.0.0-alpha.3"
+	if err := WriteCurrentPointerAtomic(appRoot, ptr); err != nil {
+		t.Fatalf("write pointer: %v", err)
+	}
+	t.Setenv(envDataDir, dataDir)
+	leaseJSON := fmt.Sprintf(`{"pid":%d,"role":"pty","version":"1.0.0-alpha.1"}`, os.Getpid())
+	if err := os.WriteFile(filepath.Join(leaseDir, "pty-live.json"), []byte(leaseJSON), 0o600); err != nil {
+		t.Fatalf("write lease: %v", err)
+	}
+
+	res, err := CleanupOldVersions(appRoot, ptr.Version, ptr.PreviousVersion)
+	if err != nil {
+		t.Fatalf("CleanupOldVersions: %v", err)
+	}
+	if !containsString(res.Kept, "1.0.0-alpha.1") {
+		t.Fatalf("live host lease version must be kept, got kept=%v removed=%v", res.Kept, res.Removed)
+	}
+	if !containsString(res.Removed, "1.0.0-alpha.2") {
+		t.Fatalf("unreferenced 1.0.0-alpha.2 must be removed, got removed=%v", res.Removed)
 	}
 }
 

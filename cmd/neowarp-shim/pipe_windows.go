@@ -17,17 +17,35 @@ import (
 )
 
 const (
-	winSecuritySQOSPresent    = 0x00100000
-	winSecurityIdentification = 0x00010000
-	winErrorSemTimeout        = syscall.Errno(121)
-	winErrorPipeBusy          = syscall.Errno(231)
-	winErrorNoData            = syscall.Errno(232)
-	winErrorPipeNotConnected  = syscall.Errno(233)
-	winWaitObject0            = uint32(syscall.WAIT_OBJECT_0)
-	winWaitTimeout            = uint32(syscall.WAIT_TIMEOUT)
-	winWaitFailed             = uint32(0xFFFFFFFF)
-	pipeBusyWaitSliceMs       = 25
+	winProcessQueryLimitedInfo = 0x1000
+	winStatusStillActive       = 259
+	winSecuritySQOSPresent     = 0x00100000
+	winSecurityIdentification  = 0x00010000
+	winErrorSemTimeout         = syscall.Errno(121)
+	winErrorPipeBusy           = syscall.Errno(231)
+	winErrorNoData             = syscall.Errno(232)
+	winErrorPipeNotConnected   = syscall.Errno(233)
+	winWaitObject0             = uint32(syscall.WAIT_OBJECT_0)
+	winWaitTimeout             = uint32(syscall.WAIT_TIMEOUT)
+	winWaitFailed              = uint32(0xFFFFFFFF)
+	pipeBusyWaitSliceMs        = 25
 )
+
+func isProcessAlive(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	h, err := syscall.OpenProcess(winProcessQueryLimitedInfo, false, uint32(pid))
+	if err != nil {
+		return false
+	}
+	defer func() { _ = syscall.CloseHandle(h) }()
+	var code uint32
+	if err := syscall.GetExitCodeProcess(h, &code); err != nil {
+		return false
+	}
+	return code == winStatusStillActive
+}
 
 var (
 	procWaitNamedPipe          = kernel32DLL.NewProc("WaitNamedPipeW")

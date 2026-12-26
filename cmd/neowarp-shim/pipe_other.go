@@ -4,7 +4,9 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
+	"syscall"
 )
 
 func openDrainPipe(ctx context.Context, pipeName string) (drainPipeConn, error) {
@@ -12,4 +14,12 @@ func openDrainPipe(ctx context.Context, pipeName string) (drainPipeConn, error) 
 		return nil, err
 	}
 	return os.OpenFile(pipeName, os.O_RDWR, 0)
+}
+
+func isProcessAlive(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	err := syscall.Kill(pid, 0)
+	return err == nil || errors.Is(err, syscall.EPERM)
 }

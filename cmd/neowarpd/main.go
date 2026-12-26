@@ -59,7 +59,7 @@ func runCLI(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if cfg.ShowVersion {
-		_, _ = fmt.Fprintf(stdout, "neowarpd %s\n", version)
+		_, _ = fmt.Fprintf(stdout, "neowarpd %s\n", effectiveDaemonVersion())
 		return 0
 	}
 	if cfg.Check {
@@ -148,6 +148,14 @@ func runDaemonWithOptions(
 		return err
 	}
 	defer func() { _ = ln.Close() }()
+	leasePath, _ := ipc.WriteHostLease(d.cfg.DataDir, ipc.HostLease{
+		Role:            "neowarpd",
+		Version:         effectiveDaemonVersion(),
+		BinaryHash:      d.binaryHash,
+		EndpointKind:    string(ep.Kind),
+		EndpointAddress: ep.Address,
+	})
+	defer ipc.RemoveHostLease(leasePath)
 	_ = ipc.SignalUIWake(d.cfg.DataDir)
 
 	logger.Info(

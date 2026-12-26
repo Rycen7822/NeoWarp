@@ -113,6 +113,14 @@ func AcquireInstanceLock(dataDir string) (InstanceLock, error) {
 	return AcquireNamedMutex(name)
 }
 
+func AcquireNamedInstanceLock(dataDir, role string) (InstanceLock, error) {
+	name, err := NamedMutexName(dataDir, role)
+	if err != nil {
+		return nil, err
+	}
+	return AcquireNamedMutex(name)
+}
+
 // AcquireNamedMutex creates an owner-only named mutex, returning ErrInstanceAlreadyRunning if it exists.
 func AcquireNamedMutex(mutexName string) (InstanceLock, error) {
 	if strings.TrimSpace(mutexName) == "" {
