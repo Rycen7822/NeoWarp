@@ -58,7 +58,7 @@ func (s *Service) EnvFileOp(ctx context.Context, req rpcv1.EnvFileOpParams) (rpc
 		if !isStrictChildPath(env.Kind, normRoot, normNew) {
 			return rpcv1.EnvFileOpResult{}, fmt.Errorf("%w: new_path %q must be strictly inside root %q", ErrInvalidArgument, normNew, normRoot)
 		}
-		if sameEnvPath(env, normPath, normNew) {
+		if normPath == normNew {
 			return rpcv1.EnvFileOpResult{EnvID: env.ID, Path: normNew}, nil
 		}
 	}
@@ -137,14 +137,17 @@ func localFileOp(op, targetPath, newPath string, recursive bool) error {
 		}
 		return nil
 	case FileOpRename:
-		if _, err := os.Lstat(targetPath); err != nil {
+		oldInfo, err := os.Lstat(targetPath)
+		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
 				return fmt.Errorf("%w: %q not found", ErrNotFound, targetPath)
 			}
 			return err
 		}
-		if _, err := os.Lstat(newPath); err == nil {
-			return fmt.Errorf("%w: %q already exists", ErrConflict, newPath)
+		if newInfo, statErr := os.Lstat(newPath); statErr == nil {
+			if !(os.SameFile(oldInfo, newInfo) && strings.EqualFold(filepath.Clean(targetPath), filepath.Clean(newPath))) {
+				return fmt.Errorf("%w: %q already exists", ErrConflict, newPath)
+			}
 		}
 		return os.Rename(targetPath, newPath)
 	case FileOpDelete:

@@ -65,13 +65,24 @@ func Panel(props PanelProps) ui.Element {
 	glyphSize := kit.IconSizeControl
 
 	modalSig := ui.NewSignalFunc[*fileOpModalState](nil, nil).OwnedWrite()
-	ui.Watch(model.rootSig.Get, func(next, prev string) {
-		if next != prev && modalSig.Peek() != nil {
-			modalSig.Set(nil)
-		}
-	})
 	filterOpenSig := ui.NewSignal(model.FilterQuery() != "").OwnedWrite()
 	filterInputSig := ui.NewSignal(model.FilterQuery()).OwnedWrite()
+	ui.Watch(model.rootSig.Get, func(next, prev string) {
+		if next == prev {
+			return
+		}
+		if modalSig.Peek() != nil {
+			modalSig.Set(nil)
+		}
+		if next == "" {
+			if filterInputSig.Peek() != "" {
+				filterInputSig.Set("")
+			}
+			if filterOpenSig.Peek() {
+				filterOpenSig.Set(false)
+			}
+		}
+	})
 	ui.Watch(filterInputSig.Get, func(next, _ string) {
 		model.SetFilter(next)
 	})

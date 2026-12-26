@@ -2,6 +2,7 @@ package files
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -966,4 +967,255 @@ func TestRemoteFolderExpandAndRefreshAreNonBlockingWithDedupAndGenGuard(t *testi
 		t.Fatal("stale async expand leaked pkg/stale_pkg.go into new workspace")
 	}
 	assertReactiveClean(t, tt)
+}
+
+func TestTreeModelClearResetsStateInPlaceAndIsThreadSafe(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "src"), 0o755); err != nil {
+		t.Fatalf("mkdir src: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "src", "main.go"), []byte("package main\n"), 0o644); err != nil {
+		t.Fatalf("write main.go: %v", err)
+	}
+
+	watcher := &fakeWatcher{}
+	var changes atomic.Int64
+	model := NewTreeModel(TreeConfig{
+		Host:     workspace.Host{Kind: workspace.HostLocal, ID: "local"},
+		Watcher:  watcher,
+		OnChange: func() { changes.Add(1) },
+	})
+	defer model.Close()
+
+	if err := model.SetRoot(context.Background(), root); err != nil {
+		t.Fatalf("SetRoot: %v", err)
+	}
+	if err := model.SetExpanded(context.Background(), "src", true); err != nil {
+		t.Fatalf("SetExpanded: %v", err)
+	}
+	model.Select("src/main.go")
+	model.SetFilter("main")
+
+	tokens := testTokens()
+	uiTheme := theme.ToUIThemeWithRuler(tokens.Palette, tokens.Ruler)
+	tt := ui.NewTester(func() {
+		ui.Themed(uiTheme).Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			Panel(PanelProps{Tokens: tokens, Model: model})
+		})
+	}, 320, 320)
+	defer tt.Close()
+	tt.Frame()
+
+	changes.Store(0)
+	wslHost := workspace.Host{Kind: workspace.HostWSL, ID: "Ubuntu", Distro: "Ubuntu"}
+	customReader := DirReaderFunc(func(_ context.Context, _ string) ([]DirEntry, error) {
+		return nil, nil
+	})
+
+	var wg sync.WaitGroup
+	stop := make(chan struct{})
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				_ = model.Host()
+				_ = model.Root()
+				_ = model.VisibleRows()
+				_, _ = model.ReadLoadedDirs(context.Background())
+			}
+		}
+	}()
+
+	model.Clear(wslHost, nil, customReader)
+	close(stop)
+	wg.Wait()
+	tt.Frame()
+
+	if model.Host() != wslHost {
+		t.Fatalf("Host after Clear = %+v, want %+v", model.Host(), wslHost)
+	}
+	if model.Root() != "" || model.ActiveCWD() != "" || model.SelectedPath() != "" || model.FilterQuery() != "" {
+		t.Fatalf("Clear left stale fields: root=%q cwd=%q sel=%q filter=%q",
+			model.Root(), model.ActiveCWD(), model.SelectedPath(), model.FilterQuery())
+	}
+	if model.VisibleCount() != 0 {
+		t.Fatalf("VisibleCount after Clear = %d, want 0", model.VisibleCount())
+	}
+	if len(model.loadedDirectories()) != 0 {
+		t.Fatalf("loadedDirectories after Clear = %v, want empty", model.loadedDirectories())
+	}
+	if changes.Load() == 0 {
+		t.Fatal("Clear did not notify OnChange listener")
+	}
+	if !watcher.subs[0].closed.Load() {
+		t.Fatal("Clear did not stop active watcher")
+	}
+	assertReactiveClean(t, tt)
+}
+
+func TestReadLoadedDirsSurvivesDeletedExpandedSubdirAndPrunesTree(t *testing.T) {
+	root := t.TempDir()
+	nestedDir := filepath.Join(root, "build", "nested")
+	srcDir := filepath.Join(root, "src")
+	if err := os.MkdirAll(nestedDir, 0o755); err != nil {
+		t.Fatalf("mkdir nested: %v", err)
+	}
+	if err := os.MkdirAll(srcDir, 0o755); err != nil {
+		t.Fatalf("mkdir src: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(nestedDir, "out.bin"), []byte("x"), 0o644); err != nil {
+		t.Fatalf("write out.bin: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(srcDir, "main.go"), []byte("package main\n"), 0o644); err != nil {
+		t.Fatalf("write main.go: %v", err)
+	}
+
+	model := NewTreeModel(TreeConfig{})
+	if err := model.SetRoot(context.Background(), root); err != nil {
+		t.Fatalf("SetRoot: %v", err)
+	}
+	if err := model.SetExpanded(context.Background(), "build", true); err != nil {
+		t.Fatalf("SetExpanded(build): %v", err)
+	}
+	if err := model.SetExpanded(context.Background(), "build/nested", true); err != nil {
+		t.Fatalf("SetExpanded(build/nested): %v", err)
+	}
+	if err := model.SetExpanded(context.Background(), "src", true); err != nil {
+		t.Fatalf("SetExpanded(src): %v", err)
+	}
+
+	if err := os.RemoveAll(filepath.Join(root, "build")); err != nil {
+		t.Fatalf("remove build: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(srcDir, "extra.go"), []byte("package main\n"), 0o644); err != nil {
+		t.Fatalf("write extra.go: %v", err)
+	}
+
+	listings, err := model.ReadLoadedDirs(context.Background())
+	if err != nil {
+		t.Fatalf("ReadLoadedDirs after external subdir delete returned err = %v, want nil", err)
+	}
+	if !model.ApplyLoadedDirs(listings) {
+		t.Fatal("ApplyLoadedDirs returned false, want true")
+	}
+	if _, ok := model.RowByPath("build"); ok {
+		t.Fatal("deleted expanded subdir build still present in tree")
+	}
+	if _, ok := model.RowByPath("build/nested"); ok {
+		t.Fatal("deleted nested subdir build/nested still present in tree")
+	}
+	if _, ok := model.RowByPath("src/extra.go"); !ok {
+		t.Fatal("sibling expanded subdir src/extra.go was not refreshed")
+	}
+
+	var ghostReads atomic.Int64
+	raceReader := DirReaderFunc(func(_ context.Context, hostDir string) ([]DirEntry, error) {
+		switch hostDir {
+		case "/repo":
+			return []DirEntry{{Name: "ghost", IsDir: true}, {Name: "src", IsDir: true}}, nil
+		case "/repo/ghost":
+			ghostReads.Add(1)
+			return nil, os.ErrNotExist
+		case "/repo/src":
+			return []DirEntry{{Name: "app.go"}}, nil
+		default:
+			return nil, os.ErrNotExist
+		}
+	})
+	wslModel := NewTreeModel(TreeConfig{
+		Host:   workspace.Host{Kind: workspace.HostWSL, ID: "Ubuntu", Distro: "Ubuntu"},
+		Reader: raceReader,
+	})
+	if err := wslModel.LoadStaticNodes("/repo", []StaticNode{
+		{Name: "ghost", IsDir: true, Expanded: true, Children: []StaticNode{{Name: "old.txt"}}},
+		{Name: "src", IsDir: true, Expanded: true, Children: []StaticNode{{Name: "init.go"}}},
+	}); err != nil {
+		t.Fatalf("LoadStaticNodes: %v", err)
+	}
+	raceListings, err := wslModel.ReadLoadedDirs(context.Background())
+	if err != nil {
+		t.Fatalf("ReadLoadedDirs(race ENOENT subdir) err = %v, want nil", err)
+	}
+	if ghostReads.Load() != 1 {
+		t.Fatalf("expected 1 read attempt on ghost, got %d", ghostReads.Load())
+	}
+	if len(raceListings["src"]) != 1 || raceListings["src"][0].Name != "app.go" {
+		t.Fatalf("expected sibling src listing preserved, got %+v", raceListings["src"])
+	}
+
+	failRootModel := NewTreeModel(TreeConfig{
+		Host: workspace.Host{Kind: workspace.HostWSL, ID: "Ubuntu", Distro: "Ubuntu"},
+		Reader: DirReaderFunc(func(_ context.Context, _ string) ([]DirEntry, error) {
+			return nil, os.ErrNotExist
+		}),
+	})
+	if err := failRootModel.LoadStaticNodes("/missing-root", []StaticNode{{Name: "a.go"}}); err != nil {
+		t.Fatalf("LoadStaticNodes failRoot: %v", err)
+	}
+	if _, err := failRootModel.ReadLoadedDirs(context.Background()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("ReadLoadedDirs(root ENOENT) err = %v, want os.ErrNotExist", err)
+	}
+}
+
+func TestOSFileOperatorAndTreeModelCaseOnlyRename(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "readme.md"), []byte("hello"), 0o644); err != nil {
+		t.Fatalf("write readme.md: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "other.md"), []byte("other"), 0o644); err != nil {
+		t.Fatalf("write other.md: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "docs"), 0o755); err != nil {
+		t.Fatalf("mkdir docs: %v", err)
+	}
+
+	model := NewTreeModel(TreeConfig{})
+	if err := model.SetRoot(context.Background(), root); err != nil {
+		t.Fatalf("SetRoot: %v", err)
+	}
+
+	row, err := model.Rename(context.Background(), "readme.md", "README.md")
+	if err != nil {
+		t.Fatalf("case-only Rename file failed: %v", err)
+	}
+	if row.Name != "README.md" || row.Path != "README.md" {
+		t.Fatalf("renamed row = %+v, want README.md", row)
+	}
+	if _, ok := model.RowByPath("README.md"); !ok {
+		t.Fatal("README.md missing from tree after case-only rename")
+	}
+	if _, ok := model.RowByPath("readme.md"); ok {
+		t.Fatal("stale readme.md still present in tree after case-only rename")
+	}
+
+	dirRow, err := model.Rename(context.Background(), "docs", "DOCS")
+	if err != nil {
+		t.Fatalf("case-only Rename dir failed: %v", err)
+	}
+	if dirRow.Name != "DOCS" {
+		t.Fatalf("renamed dir row = %+v, want DOCS", dirRow)
+	}
+
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		t.Fatalf("ReadDir root: %v", err)
+	}
+	names := make(map[string]bool, len(entries))
+	for _, ent := range entries {
+		names[ent.Name()] = true
+	}
+	if !names["README.md"] || names["readme.md"] {
+		t.Fatalf("on-disk file names = %v, want README.md without readme.md", names)
+	}
+	if !names["DOCS"] || names["docs"] {
+		t.Fatalf("on-disk dir names = %v, want DOCS without docs", names)
+	}
+
+	if _, err := model.Rename(context.Background(), "README.md", "other.md"); !errors.Is(err, ErrAlreadyExists) {
+		t.Fatalf("Rename onto distinct existing file err = %v, want ErrAlreadyExists", err)
+	}
 }

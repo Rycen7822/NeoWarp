@@ -473,10 +473,7 @@ func decodeFileURI(raw string) (string, error) {
 	if err != nil || !strings.EqualFold(u.Scheme, "file") {
 		return "", fmt.Errorf("%w: malformed file URI %q", ErrInvalidLink, raw)
 	}
-	p, err := url.PathUnescape(u.Path)
-	if err != nil {
-		return "", fmt.Errorf("%w: bad percent escape in %q", ErrInvalidLink, raw)
-	}
+	p := u.Path
 	if u.Host != "" && !strings.EqualFold(u.Host, "localhost") {
 		if strings.EqualFold(u.Host, "wsl.localhost") || strings.EqualFold(u.Host, "wsl$") {
 			return `\\` + u.Host + strings.ReplaceAll(p, "/", `\`), nil

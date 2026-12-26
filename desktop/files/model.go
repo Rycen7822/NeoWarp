@@ -90,8 +90,14 @@ func (OSFileOperator) Rename(ctx context.Context, oldHostPath, newHostPath strin
 	if err := checkOSPathAllowed(ctx, newHostPath); err != nil {
 		return err
 	}
-	if _, err := os.Lstat(newHostPath); err == nil {
-		return fmt.Errorf("%w: %q", ErrAlreadyExists, newHostPath)
+	oldInfo, err := os.Lstat(oldHostPath)
+	if err != nil {
+		return err
+	}
+	if newInfo, statErr := os.Lstat(newHostPath); statErr == nil {
+		if !(os.SameFile(oldInfo, newInfo) && strings.EqualFold(filepath.Clean(oldHostPath), filepath.Clean(newHostPath))) {
+			return fmt.Errorf("%w: %q", ErrAlreadyExists, newHostPath)
+		}
 	}
 	return os.Rename(oldHostPath, newHostPath)
 }
@@ -337,6 +343,20 @@ func (m *TreeModel) uiPoster() func(func()) {
 
 func (m *TreeModel) installRoot(normRoot string, children []*treeNode) treeSnapshot {
 	m.mu.Lock()
+	snap := m.installRootLocked(normRoot, children)
+	m.mu.Unlock()
+	return snap
+}
+
+func (m *TreeModel) installRootEntries(normRoot string, entries []DirEntry) treeSnapshot {
+	m.mu.Lock()
+	children := m.mergeChildNodes("", normRoot, entries, nil)
+	snap := m.installRootLocked(normRoot, children)
+	m.mu.Unlock()
+	return snap
+}
+
+func (m *TreeModel) installRootLocked(normRoot string, children []*treeNode) treeSnapshot {
 	rootNode := &treeNode{
 		path:     "",
 		fullPath: normRoot,
@@ -354,9 +374,7 @@ func (m *TreeModel) installRoot(normRoot string, children []*treeNode) treeSnaps
 	m.cwd = normRoot
 	m.root = rootNode
 	m.selected = ""
-	snap := m.rebuildSnapshotLocked()
-	m.mu.Unlock()
-	return snap
+	return m.rebuildSnapshotLocked()
 }
 
 func (m *TreeModel) Host() workspace.Host {
@@ -393,6 +411,40 @@ func (m *TreeModel) SetHost(host workspace.Host, mapper workspace.PathMapper, re
 		m.operator = OSFileOperator{}
 	}
 	m.mu.Unlock()
+}
+
+func (m *TreeModel) Clear(host workspace.Host, mapper workspace.PathMapper, reader DirReader) {
+	if host.Kind == "" {
+		host = workspace.Host{Kind: workspace.HostLocal, ID: "local"}
+	}
+	if reader == nil {
+		reader = OSDirReader{}
+	}
+	if mapper == nil {
+		mapper = wspath.DefaultPathMapper(host)
+	}
+	m.stopWatcher()
+	m.mu.Lock()
+	m.rootGen++
+	m.host = host
+	m.mapper = mapper
+	m.reader = reader
+	if host.Kind == workspace.HostLocal {
+		m.operator = OSFileOperator{}
+	}
+	m.rootPath = ""
+	m.cwd = ""
+	m.root = nil
+	clear(m.byPath)
+	clear(m.loadingDirs)
+	m.refreshing = false
+	m.flat = m.flat[:0]
+	m.selected = ""
+	m.filterQuery = ""
+	m.stats = RefreshStats{}
+	snap := m.snapshotLocked()
+	m.mu.Unlock()
+	m.publishSnapshot(snap)
 }
 
 func (m *TreeModel) SetOperator(op FileOperator) {
@@ -452,7 +504,7 @@ func (m *TreeModel) ApplyRootEntries(rawRoot string, entries []DirEntry) error {
 	if err != nil {
 		return err
 	}
-	snap := m.installRoot(normRoot, m.mergeChildNodes("", normRoot, entries, nil))
+	snap := m.installRootEntries(normRoot, entries)
 	m.syncSignals(snap)
 	m.notifyChange()
 	return nil
@@ -475,7 +527,7 @@ func (m *TreeModel) SetRoot(ctx context.Context, rawRoot string) error {
 		return err
 	}
 
-	snap := m.installRoot(normRoot, m.mergeChildNodes("", normRoot, entries, nil))
+	snap := m.installRootEntries(normRoot, entries)
 	m.syncSignals(snap)
 
 	if m.watcher != nil {
@@ -492,12 +544,13 @@ func (m *TreeModel) LoadStaticNodes(rawRoot string, children []StaticNode) error
 	if err != nil {
 		return err
 	}
-	snap := m.installRoot(normRoot, m.buildStaticChildren("", normRoot, children))
+	hostKind := m.Host().Kind
+	snap := m.installRoot(normRoot, buildStaticChildren("", normRoot, children, hostKind))
 	m.publishSnapshot(snap)
 	return nil
 }
 
-func (m *TreeModel) buildStaticChildren(parentRel, parentFull string, items []StaticNode) []*treeNode {
+func buildStaticChildren(parentRel, parentFull string, items []StaticNode, hostKind workspace.HostKind) []*treeNode {
 	if len(items) == 0 {
 		return nil
 	}
@@ -508,7 +561,7 @@ func (m *TreeModel) buildStaticChildren(parentRel, parentFull string, items []St
 			continue
 		}
 		rel := joinRel(parentRel, name)
-		full := joinHostPath(parentFull, name, m.host.Kind)
+		full := joinHostPath(parentFull, name, hostKind)
 		node := &treeNode{
 			path:     rel,
 			fullPath: full,
@@ -519,7 +572,7 @@ func (m *TreeModel) buildStaticChildren(parentRel, parentFull string, items []St
 			expanded: it.IsDir && it.Expanded,
 		}
 		if it.IsDir && len(it.Children) > 0 {
-			node.children = m.buildStaticChildren(rel, full, it.Children)
+			node.children = buildStaticChildren(rel, full, it.Children, hostKind)
 		}
 		out = append(out, node)
 	}
@@ -786,12 +839,13 @@ func (m *TreeModel) SyncCWD(ctx context.Context, rawCWD string) (SyncResult, err
 	m.mu.RLock()
 	curRoot := m.rootPath
 	hasRoot := m.root != nil && curRoot != ""
+	hostKind := m.host.Kind
 	m.mu.RUnlock()
 
 	var rel string
 	var inside bool
 	if hasRoot {
-		rel, inside = relativeHostPath(curRoot, normCWD, m.host.Kind)
+		rel, inside = relativeHostPath(curRoot, normCWD, hostKind)
 	}
 	if !hasRoot || !inside {
 		if err := m.SetRoot(ctx, normCWD); err != nil {
@@ -995,7 +1049,21 @@ func (m *TreeModel) ReadLoadedDirs(ctx context.Context) (map[string][]DirEntry, 
 		ctx = context.Background()
 	}
 	listings, _, _, err := m.readDirSnapshots(ctx, m.loadedDirectories())
+	if err != nil && ctx.Err() == nil {
+		if _, rootOK := listings[""]; rootOK {
+			return listings, nil
+		}
+	}
 	return listings, err
+}
+
+func hasChildDir(entries []DirEntry, name string) bool {
+	for _, ent := range entries {
+		if ent.IsDir && strings.TrimSpace(ent.Name) == name {
+			return true
+		}
+	}
+	return false
 }
 
 func (m *TreeModel) readDirSnapshots(ctx context.Context, relDirs []string) (map[string][]DirEntry, []string, uint64, error) {
@@ -1021,10 +1089,36 @@ func (m *TreeModel) readDirSnapshots(ctx context.Context, relDirs []string) (map
 	}
 	listings := make(map[string][]DirEntry, len(targets))
 	refreshed := make([]string, 0, len(targets))
+	pruned := make(map[string]bool)
 	var firstErr error
 	for _, target := range targets {
+		if target.rel != "" {
+			parent := parentRel(target.rel)
+			if pruned[parent] {
+				pruned[target.rel] = true
+				continue
+			}
+			if parentEntries, ok := listings[parent]; ok && !hasChildDir(parentEntries, path.Base(target.rel)) {
+				pruned[target.rel] = true
+				continue
+			}
+		}
 		entries, err := reader.ReadDir(ctx, target.hostPath)
 		if err != nil {
+			if ctx.Err() != nil {
+				if firstErr == nil {
+					firstErr = err
+				}
+				break
+			}
+			if target.rel != "" && errors.Is(err, os.ErrNotExist) {
+				pruned[target.rel] = true
+				_, rootOK := listings[""]
+				_, parentOK := listings[parentRel(target.rel)]
+				if rootOK || parentOK {
+					continue
+				}
+			}
 			if firstErr == nil {
 				firstErr = err
 			}
@@ -1607,7 +1701,7 @@ func (m *TreeModel) CopyRelativePath(relPath string) (string, error) {
 }
 
 func (m *TreeModel) copyFormatted(raw string) (string, error) {
-	formatted := m.mapper.ClipboardForm(raw)
+	formatted := m.Mapper().ClipboardForm(raw)
 	if m.onCopy != nil {
 		if err := m.onCopy(formatted); err != nil {
 			return formatted, err

@@ -1216,3 +1216,83 @@ func TestClearPreviewSilentVsClosePreviewOnClose(t *testing.T) {
 		t.Fatalf("ClosePreview invoked OnClose %d times, want 1", closeCalls.Load())
 	}
 }
+
+func TestResolveLinkFileURIPercentEncodingNoDoubleUnescape(t *testing.T) {
+	localHost := workspace.Host{Kind: workspace.HostLocal, ID: "local"}
+	wslHost := workspace.Host{Kind: workspace.HostWSL, ID: "Ubuntu", Distro: "Ubuntu"}
+
+	cases := []struct {
+		name     string
+		raw      string
+		cwd      string
+		host     workspace.Host
+		wantPath string
+		wantLine int
+		wantCol  int
+	}{
+		{
+			name:     "windows literal percent",
+			raw:      "file:///D:/repo/50%25.txt",
+			cwd:      `D:\repo`,
+			host:     localHost,
+			wantPath: `D:\repo\50%.txt`,
+		},
+		{
+			name:     "windows percent-20 literal filename",
+			raw:      "file:///D:/repo/a%2520b.md",
+			cwd:      `D:\repo`,
+			host:     localHost,
+			wantPath: `D:\repo\a%20b.md`,
+		},
+		{
+			name:     "windows double-encoded percent with location",
+			raw:      "file:///D:/repo/a%2525b.txt:12:4",
+			cwd:      `D:\repo`,
+			host:     localHost,
+			wantPath: `D:\repo\a%25b.txt`,
+			wantLine: 12,
+			wantCol:  4,
+		},
+		{
+			name:     "windows encoded space",
+			raw:      "file:///D:/repo/my%20file.md",
+			cwd:      `D:\repo`,
+			host:     localHost,
+			wantPath: `D:\repo\my file.md`,
+		},
+		{
+			name:     "wsl literal percent-20 filename",
+			raw:      "file:///home/dev/a%2520b.md",
+			cwd:      "/home/dev",
+			host:     wslHost,
+			wantPath: "/home/dev/a%20b.md",
+		},
+		{
+			name:     "wsl host unc literal percent",
+			raw:      "file://wsl.localhost/Ubuntu/home/dev/50%25.txt",
+			cwd:      "/home/dev",
+			host:     wslHost,
+			wantPath: "/home/dev/50%.txt",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			link, err := ResolveLink(tc.raw, tc.cwd, tc.host, nil)
+			if err != nil {
+				t.Fatalf("ResolveLink(%q): %v", tc.raw, err)
+			}
+			if link.HostPath != tc.wantPath || link.Line != tc.wantLine || link.Column != tc.wantCol {
+				t.Fatalf("ResolveLink(%q) = path=%q line=%d col=%d, want path=%q line=%d col=%d",
+					tc.raw, link.HostPath, link.Line, link.Column, tc.wantPath, tc.wantLine, tc.wantCol)
+			}
+		})
+	}
+
+	if _, err := ResolveLink("file:///D:/repo/bad%ZZ.txt", `D:\repo`, localHost, nil); !errors.Is(err, ErrInvalidLink) {
+		t.Fatalf("malformed escape err = %v, want ErrInvalidLink", err)
+	}
+	if _, err := ResolveLink("file:///tmp/a%3brm", `D:\repo`, localHost, nil); !errors.Is(err, ErrUnsafeLink) {
+		t.Fatalf("encoded shell metachar err = %v, want ErrUnsafeLink", err)
+	}
+}
