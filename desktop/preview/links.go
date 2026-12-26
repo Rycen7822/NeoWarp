@@ -16,8 +16,9 @@ import (
 )
 
 var (
-	ErrInvalidLink = errors.New("preview: invalid file link")
-	ErrUnsafeLink  = errors.New("preview: unsafe file link rejected")
+	ErrInvalidLink    = errors.New("preview: invalid file link")
+	ErrUnsafeLink     = errors.New("preview: unsafe file link rejected")
+	ErrRemoteNotLocal = errors.New("preview: remote file is not locally accessible")
 )
 
 type TargetKind uint8
@@ -219,7 +220,10 @@ func HandleClick(link ResolvedLink, modifiers ui.Modifiers, opts ...ClickOption)
 		return action, nil
 
 	case ActionOpenExternal:
-		target := resolveTargetPath(link)
+		target, err := ResolveLocalPath(link)
+		if err != nil {
+			return ActionNone, err
+		}
 		if err := ValidateExternalOpenPath(target); err != nil {
 			return ActionNone, err
 		}
@@ -231,6 +235,23 @@ func HandleClick(link ResolvedLink, modifiers ui.Modifiers, opts ...ClickOption)
 	default:
 		return ActionNone, nil
 	}
+}
+
+// ResolveLocalPath returns a locally openable filesystem path for link, rejecting non-local remote links.
+func ResolveLocalPath(link ResolvedLink) (string, error) {
+	if link.NativePath != "" {
+		return link.NativePath, nil
+	}
+	if link.Host.Kind == workspace.HostRemote {
+		return "", fmt.Errorf("%w: %s", ErrRemoteNotLocal, displayPath(link))
+	}
+	if link.Host.Kind == workspace.HostWSL {
+		return "", fmt.Errorf("%w: missing native path for wsl link %s", ErrInvalidLink, displayPath(link))
+	}
+	if strings.TrimSpace(link.HostPath) == "" {
+		return "", fmt.Errorf("%w: empty target path", ErrInvalidLink)
+	}
+	return link.HostPath, nil
 }
 
 func ValidateLinkTarget(link ResolvedLink) error {

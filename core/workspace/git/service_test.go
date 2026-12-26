@@ -460,6 +460,8 @@ func TestWSLDirectScanRejectionAndRunnerDelegation(t *testing.T) {
 		}
 		joined := strings.Join(req.Argv, " ")
 		switch {
+		case strings.Contains(joined, "rev-parse --show-toplevel"):
+			return ExecResult{Stdout: []byte("/home/alice/project\n")}, nil
 		case strings.Contains(joined, "status --porcelain=v1 -b -z"):
 			return ExecResult{
 				Stdout: []byte("## feat...origin/feat [ahead 2, behind 1]\x00M  main.go\x00?? extra.txt\x00"),
@@ -687,5 +689,203 @@ func TestWorktreeInspectBranchesCloneAndInit(t *testing.T) {
 	}
 	if _, err := svc.Clone(ctx, cloneParent, "--upload-pack=evil", filepath.Join(cloneParent, "bad")); !errors.Is(err, ErrInvalidRef) {
 		t.Fatalf("Clone flag injection err = %v, want ErrInvalidRef", err)
+	}
+}
+
+func TestSubdirectoryStatusDiffExcludesFallbackAndUntracked(t *testing.T) {
+	ctx := context.Background()
+	root := initTestRepo(t)
+	svc := NewLocalService()
+
+	writeFixtureFile(t, root, "README.md", []byte("top v1\n"))
+	writeFixtureFile(t, root, "old_top.go", []byte("package top\nfunc A() {}\n"))
+	writeFixtureFile(t, root, "nested/sub/in_sub.go", []byte("package sub\nfunc B() {}\n"))
+	writeFixtureFile(t, root, "asset.bin", []byte{0x89, 0x50, 0x4E, 0x47, 0x00, 0x01})
+	writeFixtureFile(t, root, "tracked_huge.txt", []byte("seed\n"))
+	runGitFixture(t, root, "add", ".")
+	runGitFixture(t, root, "commit", "-m", "initial")
+
+	runGitFixture(t, root, "checkout", "-b", "feat/sub")
+	writeFixtureFile(t, root, "README.md", []byte("top v1\ntop v2\n"))
+	runGitFixture(t, root, "mv", "old_top.go", "new_top.go")
+	writeFixtureFile(t, root, "nested/sub/in_sub.go", []byte("package sub\nfunc B() int { return 2 }\n"))
+	writeFixtureFile(t, root, "asset.bin", []byte{0x89, 0x50, 0x4E, 0x47, 0x00, 0x09, 0x0A})
+	writeFixtureFile(t, root, "untracked_top.txt", []byte("u1\nu2\n"))
+	writeFixtureFile(t, root, "nested/sub/untracked_sub.txt", []byte("sub-u\n"))
+
+	subDir := filepath.Join(root, "nested", "sub")
+
+	resolvedRoot, err := svc.ResolveRepoRoot(ctx, subDir)
+	if err != nil {
+		t.Fatalf("ResolveRepoRoot(subDir): %v", err)
+	}
+	wantEval, _ := filepath.EvalSymlinks(root)
+	gotEval, _ := filepath.EvalSymlinks(resolvedRoot)
+	if wantEval == "" {
+		wantEval = filepath.Clean(root)
+	}
+	if gotEval == "" {
+		gotEval = filepath.Clean(resolvedRoot)
+	}
+	if !strings.EqualFold(gotEval, wantEval) {
+		t.Fatalf("ResolveRepoRoot(subDir) = %q, want %q", resolvedRoot, root)
+	}
+
+	st, err := svc.Status(ctx, subDir)
+	if err != nil {
+		t.Fatalf("Status(subDir): %v", err)
+	}
+	if st.Branch != "feat/sub" {
+		t.Fatalf("Status(subDir) branch = %q, want feat/sub", st.Branch)
+	}
+	var sawTopUntracked, sawTopMod bool
+	for _, e := range st.Entries {
+		if e.Path == "untracked_top.txt" && e.Index == '?' && e.Worktree == '?' {
+			sawTopUntracked = true
+		}
+		if e.Path == "README.md" {
+			sawTopMod = true
+		}
+	}
+	if !sawTopUntracked || !sawTopMod {
+		t.Fatalf("Status(subDir) missing top-level entries: %+v", st.Entries)
+	}
+
+	diffs, err := svc.DiffWorktree(ctx, subDir)
+	if err != nil {
+		t.Fatalf("DiffWorktree(subDir): %v", err)
+	}
+	if d, ok := findDiffByPath(diffs, "README.md"); !ok || !strings.Contains(d.Patch, "+top v2") {
+		t.Fatalf("README.md diff from subdir = %+v (ok=%v)", d, ok)
+	}
+	if d, ok := findDiffByPath(diffs, "new_top.go"); !ok || d.OrigPath != "old_top.go" {
+		t.Fatalf("new_top.go rename diff from subdir = %+v (ok=%v)", d, ok)
+	}
+	if d, ok := findDiffByPath(diffs, "nested/sub/in_sub.go"); !ok || !strings.Contains(d.Patch, "return 2") {
+		t.Fatalf("nested/sub/in_sub.go diff from subdir = %+v (ok=%v)", d, ok)
+	}
+	if d, ok := findDiffByPath(diffs, "asset.bin"); !ok || !d.Binary || d.Patch != "" {
+		t.Fatalf("asset.bin diff from subdir = %+v (ok=%v)", d, ok)
+	}
+	if d, ok := findDiffByPath(diffs, "untracked_top.txt"); !ok || d.Additions != 2 || !strings.Contains(d.Patch, "+u1") {
+		t.Fatalf("untracked_top.txt diff from subdir = %+v (ok=%v)", d, ok)
+	}
+	if d, ok := findDiffByPath(diffs, "nested/sub/untracked_sub.txt"); !ok || d.Additions != 1 || !strings.Contains(d.Patch, "+sub-u") {
+		t.Fatalf("nested/sub/untracked_sub.txt diff from subdir = %+v (ok=%v)", d, ok)
+	}
+
+	writeFixtureFile(t, root, "tracked_huge.txt", bytes.Repeat([]byte("0123456789abcdefghij\n"), 300))
+	tightSvc, err := NewService(Options{
+		Host: workspace.Host{Kind: workspace.HostLocal, ID: "local"},
+		Limits: SizeLimits{
+			MaxDiffBytes:            4096,
+			MaxReasonableDiffBytes:  2048,
+			MaxCharsPerLine:         120,
+			DiffLineRenderLimit:     50,
+			DeletionLineRenderLimit: 40,
+			AutoCollapseLines:       10,
+			ContextLines:            3,
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewService(tight): %v", err)
+	}
+	tightDiffs, err := tightSvc.DiffWorktree(ctx, subDir)
+	if err != nil {
+		t.Fatalf("tight DiffWorktree(subDir): %v", err)
+	}
+	if d, ok := findDiffByPath(tightDiffs, "README.md"); !ok || d.Truncated || !strings.Contains(d.Patch, "+top v2") {
+		t.Fatalf("fallback per-file README.md diff from subdir = %+v (ok=%v)", d, ok)
+	}
+	if d, ok := findDiffByPath(tightDiffs, "tracked_huge.txt"); !ok || !d.Truncated {
+		t.Fatalf("fallback per-file tracked_huge.txt from subdir = %+v (ok=%v)", d, ok)
+	}
+
+	mbDiffs, err := svc.DiffMergeBase(ctx, subDir, "main")
+	if err != nil {
+		t.Fatalf("DiffMergeBase(subDir): %v", err)
+	}
+	if d, ok := findDiffByPath(mbDiffs, "untracked_top.txt"); !ok || d.Additions != 2 {
+		t.Fatalf("DiffMergeBase(subDir) untracked_top.txt = %+v (ok=%v)", d, ok)
+	}
+	blob, err := svc.ShowBlob(ctx, subDir, "HEAD:README.md")
+	if err != nil || string(blob) != "top v1\n" {
+		t.Fatalf("ShowBlob(subDir) = (%q, %v), want top v1\\n", string(blob), err)
+	}
+}
+
+func TestWSLSubdirectoryDelegationResolvesTopLevelAndTopPathspecs(t *testing.T) {
+	ctx := context.Background()
+	subDir := "/home/alice/project/apps/web"
+	topDir := "/home/alice/project"
+
+	var recorded []ExecRequest
+	runner := RunnerExecutorFunc(func(_ context.Context, req ExecRequest) (ExecResult, error) {
+		recorded = append(recorded, req)
+		joined := strings.Join(req.Argv, " ")
+		switch {
+		case strings.Contains(joined, "rev-parse --show-toplevel"):
+			return ExecResult{Stdout: []byte(topDir + "\n")}, nil
+		case strings.Contains(joined, "status --porcelain=v1 -z"):
+			return ExecResult{Stdout: []byte("M  README.md\x00M  bin.dat\x00?? docs/new.md\x00")}, nil
+		case strings.Contains(joined, "diff -M --numstat -z"):
+			return ExecResult{Stdout: []byte("1\t0\tREADME.md\x00-\t-\tbin.dat\x00")}, nil
+		case strings.Contains(joined, "diff --no-index"):
+			return ExecResult{
+				ExitCode: 1,
+				Stdout: []byte(
+					"diff --git a/dev/null b/docs/new.md\nnew file mode 100644\n" +
+						"--- /dev/null\n+++ b/docs/new.md\n@@ -0,0 +1,1 @@\n+hello\n",
+				),
+			}, nil
+		case strings.Contains(joined, "diff -M --no-color"):
+			return ExecResult{
+				Stdout: []byte(
+					"diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n" +
+						"@@ -1,1 +1,2 @@\n init\n+added\n",
+				),
+			}, nil
+		default:
+			return ExecResult{}, fmt.Errorf("unexpected git command: %v", req.Argv)
+		}
+	})
+
+	svc, err := NewService(Options{
+		Host:   workspace.Host{Kind: workspace.HostWSL, ID: "Ubuntu", Distro: "Ubuntu"},
+		Runner: runner,
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+
+	diffs, err := svc.DiffWorktree(ctx, subDir)
+	if err != nil {
+		t.Fatalf("DiffWorktree(WSL subdir): %v", err)
+	}
+	if d, ok := findDiffByPath(diffs, "docs/new.md"); !ok || d.Additions != 1 {
+		t.Fatalf("WSL subdir untracked docs/new.md = %+v (ok=%v)", d, ok)
+	}
+	if d, ok := findDiffByPath(diffs, "bin.dat"); !ok || !d.Binary {
+		t.Fatalf("WSL subdir bin.dat = %+v (ok=%v)", d, ok)
+	}
+
+	var sawTopExclude bool
+	for _, req := range recorded {
+		joined := strings.Join(req.Argv, " ")
+		if strings.Contains(joined, "rev-parse --show-toplevel") {
+			if req.Root != subDir {
+				t.Fatalf("rev-parse root = %q, want %q", req.Root, subDir)
+			}
+			continue
+		}
+		if req.Root != topDir {
+			t.Fatalf("post-resolve git cmd %v ran with root %q, want %q", req.Argv, req.Root, topDir)
+		}
+		if slices.Contains(req.Argv, ":(top)") && slices.Contains(req.Argv, ":(top,exclude,literal)bin.dat") {
+			sawTopExclude = true
+		}
+	}
+	if !sawTopExclude {
+		t.Fatalf("expected :(top) and :(top,exclude,literal)bin.dat in recorded requests: %+v", recorded)
 	}
 }

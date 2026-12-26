@@ -214,13 +214,6 @@ func resolveEditorAppearance(t kit.Tokens) (float32, *editor.Theme) {
 	return baseFontSize, theme.ToEditorTheme(t.Palette, uiTh)
 }
 
-func resolveTargetPath(link ResolvedLink) string {
-	if link.NativePath != "" {
-		return link.NativePath
-	}
-	return link.HostPath
-}
-
 func (ps *PanelState) SetTokens(tokens kit.Tokens) {
 	t := kit.ResolveTokens(tokens)
 	baseFontSize, edTh := resolveEditorAppearance(t)
@@ -244,12 +237,16 @@ func (ps *PanelState) SetTokens(tokens kit.Tokens) {
 
 func (ps *PanelState) OpenLink(ctx context.Context, link ResolvedLink) error {
 	if err := ValidateLinkTarget(link); err != nil {
-		ps.setError(link, classifyPreviewError(link.HostPath, err))
+		ps.setError(link, classifyPreviewError(displayPath(link), err))
+		return err
+	}
+	if _, err := ResolveLocalPath(link); err != nil {
+		ps.setError(link, classifyPreviewError(displayPath(link), err))
 		return err
 	}
 	kind := link.Kind
 	if kind == TargetOther {
-		kind = ClassifyTargetKind(resolveTargetPath(link))
+		kind = ClassifyTargetKind(link.HostPath)
 	}
 	switch kind {
 	case TargetImage:
@@ -268,7 +265,11 @@ func (ps *PanelState) OpenLink(ctx context.Context, link ResolvedLink) error {
 
 func (ps *PanelState) OpenTextFile(ctx context.Context, link ResolvedLink) error {
 	return ps.openText(link, func() (TextLoadResult, error) {
-		return LoadBoundedTextFile(ctx, resolveTargetPath(link), ps.maxTextBytes)
+		targetPath, err := ResolveLocalPath(link)
+		if err != nil {
+			return TextLoadResult{}, err
+		}
+		return LoadBoundedTextFile(ctx, targetPath, ps.maxTextBytes)
 	})
 }
 
@@ -397,8 +398,25 @@ func (ps *PanelState) releaseLSP() {
 
 // OpenImageAsync cancels any prior decode, releases resident pixel buffers, and decodes link asynchronously.
 func (ps *PanelState) OpenImageAsync(ctx context.Context, link ResolvedLink) <-chan error {
+	if err := ValidateLinkTarget(link); err != nil {
+		ps.releaseLSP()
+		ps.setError(link, classifyPreviewError(displayPath(link), err))
+		done := make(chan error, 1)
+		done <- err
+		close(done)
+		return done
+	}
+	targetPath, err := ResolveLocalPath(link)
+	if err != nil {
+		ps.releaseLSP()
+		ps.setError(link, classifyPreviewError(displayPath(link), err))
+		done := make(chan error, 1)
+		done <- err
+		close(done)
+		return done
+	}
 	return ps.startImageDecode(ctx, link, func(runCtx context.Context) (*DecodedImage, error) {
-		return ps.imageFileDec(runCtx, resolveTargetPath(link), ps.imageLimits)
+		return ps.imageFileDec(runCtx, targetPath, ps.imageLimits)
 	})
 }
 
@@ -556,8 +574,8 @@ func (ps *PanelState) postOrDeferUI(fn func()) {
 	}
 }
 
-// ClosePreview cancels any decode, releases pixel buffers and LSP refs, and resets to ModeEmpty.
-func (ps *PanelState) ClosePreview() {
+// ClearPreview cancels any decode, releases pixel buffers and LSP refs, and resets to ModeEmpty without invoking OnClose.
+func (ps *PanelState) ClearPreview() {
 	ps.releaseLSP()
 	ps.mu.Lock()
 	ps.cancelDecodeAndReleaseImageLocked()
@@ -565,16 +583,23 @@ func (ps *PanelState) ClosePreview() {
 	ps.mode = ModeEmpty
 	ps.currentLink = ResolvedLink{}
 	ps.truncated = false
+	ps.readOnly = true
 	ps.totalBytes = 0
 	ps.displayBytes = 0
 	ps.previewErr = nil
 	ps.mu.Unlock()
 
+	ps.editorState.ReadOnly = true
+	ps.editorState.NoActiveLine = true
 	ps.editorState.Buffer.SetLanguage(nil)
 	ps.editorState.Buffer.Reset("")
 	ps.dataShowRawSig.Set(false)
 	ps.publishFullSignals(ModeEmpty, "", "", false, nil)
+}
 
+// ClosePreview clears preview state and invokes the configured OnClose callback.
+func (ps *PanelState) ClosePreview() {
+	ps.ClearPreview()
 	if ps.onClose != nil {
 		ps.onClose()
 	}
@@ -795,9 +820,9 @@ func (ps *PanelState) dispatchExternalAction(
 	if fn != nil {
 		return fn(link)
 	}
-	target := resolveTargetPath(link)
-	if target == "" {
-		return ErrInvalidLink
+	target, err := ResolveLocalPath(link)
+	if err != nil {
+		return err
 	}
 	return fallback(target)
 }

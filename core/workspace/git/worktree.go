@@ -3,6 +3,7 @@ package git
 import (
 	"context"
 	"fmt"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -406,5 +407,5 @@ func normalizeGitPath(host workspace.Host, p string) string {
 	if host.Kind == workspace.HostLocal {
 		return filepath.Clean(filepath.FromSlash(p))
 	}
-	return p
+	return path.Clean(p)
 }

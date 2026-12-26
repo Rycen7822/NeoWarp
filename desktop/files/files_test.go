@@ -710,3 +710,260 @@ func TestReadAndApplyLoadedDirsDetectsExternalDeletionAndSkipsNoop(t *testing.T)
 		t.Fatal("externally deleted metis directory still present in tree")
 	}
 }
+
+func TestRemoteAsyncChildOpsDiscardStaleCallbacksAcrossWorkspaceSwitch(t *testing.T) {
+	ws1Started := make(chan struct{})
+	ws1Release := make(chan struct{})
+	ws1Host := workspace.Host{Kind: workspace.HostRemote, ID: "ssh:ws1"}
+	ws2Host := workspace.Host{Kind: workspace.HostRemote, ID: "ssh:ws2"}
+
+	ws1Reader := DirReaderFunc(func(_ context.Context, hostDir string) ([]DirEntry, error) {
+		if hostDir == "/remote/ws1/src" {
+			close(ws1Started)
+			<-ws1Release
+			return []DirEntry{{Name: "stale_from_ws1.go"}}, nil
+		}
+		return []DirEntry{{Name: "src", IsDir: true}}, nil
+	})
+	ws2Reader := DirReaderFunc(func(_ context.Context, hostDir string) ([]DirEntry, error) {
+		if hostDir == "/remote/ws2/src" {
+			return []DirEntry{{Name: "ws2_fresh.go"}}, nil
+		}
+		return []DirEntry{{Name: "src", IsDir: true}}, nil
+	})
+
+	model := NewTreeModel(TreeConfig{
+		Host:   ws1Host,
+		Reader: ws1Reader,
+	})
+	if err := model.ApplyRootEntries("/remote/ws1", []DirEntry{{Name: "src", IsDir: true}}); err != nil {
+		t.Fatalf("ApplyRootEntries ws1: %v", err)
+	}
+
+	uiQueue := make(chan func(), 8)
+	postUI := func(fn func()) { uiQueue <- fn }
+
+	var staleDone atomic.Int64
+	model.RefreshDirAsync("src", postUI, func(_ error) {
+		staleDone.Add(1)
+	})
+
+	select {
+	case <-ws1Started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for ws1 RefreshDirAsync ReadDir")
+	}
+
+	model.SetHost(ws2Host, nil, ws2Reader)
+	if err := model.ApplyRootEntries("/remote/ws2", []DirEntry{{Name: "src", IsDir: true}}); err != nil {
+		t.Fatalf("ApplyRootEntries ws2: %v", err)
+	}
+	if err := model.SetExpanded(context.Background(), "src", true); err != nil {
+		t.Fatalf("SetExpanded ws2 src: %v", err)
+	}
+
+	close(ws1Release)
+	drainDeadline := time.After(200 * time.Millisecond)
+	for {
+		select {
+		case fn := <-uiQueue:
+			fn()
+		case <-drainDeadline:
+			goto checked
+		}
+	}
+checked:
+	if staleDone.Load() != 0 {
+		t.Fatalf("stale RefreshDirAsync callback fired %d times, want 0", staleDone.Load())
+	}
+	if _, ok := model.RowByPath("src/stale_from_ws1.go"); ok {
+		t.Fatal("stale ws1 entry overwrote ws2 src directory")
+	}
+	if _, ok := model.RowByPath("src/ws2_fresh.go"); !ok {
+		t.Fatal("ws2 src/ws2_fresh.go missing after stale ws1 callback")
+	}
+}
+
+func TestRemoteFolderExpandAndRefreshAreNonBlockingWithDedupAndGenGuard(t *testing.T) {
+	wslHost := workspace.Host{Kind: workspace.HostWSL, ID: "Ubuntu", Distro: "Ubuntu"}
+
+	var srcCalls atomic.Int64
+	srcStarted := make(chan struct{}, 4)
+	srcRelease := make(chan struct{})
+
+	var rootRefreshCalls atomic.Int64
+	refreshStarted := make(chan struct{}, 4)
+	refreshRelease := make(chan struct{})
+	var refreshGate atomic.Bool
+
+	var pkgStarted = make(chan struct{}, 4)
+	var pkgRelease = make(chan struct{})
+
+	reader := DirReaderFunc(func(_ context.Context, hostDir string) ([]DirEntry, error) {
+		switch hostDir {
+		case "/home/dev/repo/src":
+			srcCalls.Add(1)
+			select {
+			case srcStarted <- struct{}{}:
+			default:
+			}
+			<-srcRelease
+			return []DirEntry{{Name: "app.go"}}, nil
+		case "/home/dev/repo/pkg":
+			select {
+			case pkgStarted <- struct{}{}:
+			default:
+			}
+			<-pkgRelease
+			return []DirEntry{{Name: "stale_pkg.go"}}, nil
+		case "/home/dev/repo":
+			if refreshGate.Load() {
+				rootRefreshCalls.Add(1)
+				select {
+				case refreshStarted <- struct{}{}:
+				default:
+				}
+				<-refreshRelease
+				return []DirEntry{
+					{Name: "src", IsDir: true},
+					{Name: "pkg", IsDir: true},
+					{Name: "added.txt"},
+				}, nil
+			}
+			return []DirEntry{{Name: "src", IsDir: true}, {Name: "pkg", IsDir: true}}, nil
+		default:
+			return nil, nil
+		}
+	})
+
+	model := NewTreeModel(TreeConfig{
+		Host:   wslHost,
+		Reader: reader,
+	})
+	if err := model.ApplyRootEntries("/home/dev/repo", []DirEntry{
+		{Name: "src", IsDir: true},
+		{Name: "pkg", IsDir: true},
+	}); err != nil {
+		t.Fatalf("ApplyRootEntries: %v", err)
+	}
+
+	tokens := testTokens()
+	uiTheme := theme.ToUIThemeWithRuler(tokens.Palette, tokens.Ruler)
+	tt := ui.NewTester(func() {
+		ui.Themed(uiTheme).Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			Panel(PanelProps{
+				Tokens: tokens,
+				Model:  model,
+			})
+		})
+	}, 360, 420)
+	defer tt.Close()
+	tt.Frame()
+
+	clickDone := make(chan error, 1)
+	go func() {
+		clickDone <- tt.Click("src")
+	}()
+	select {
+	case err := <-clickDone:
+		if err != nil {
+			t.Fatalf("Click src: %v", err)
+		}
+	case <-time.After(1 * time.Second):
+		t.Fatal("Click on remote folder blocked the UI thread")
+	}
+
+	select {
+	case <-srcStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("async ReadDir for src did not start")
+	}
+
+	if !model.IsDirLoading("src") {
+		t.Fatal("expected IsDirLoading(src) == true while ReadDir is in flight")
+	}
+	if row, ok := model.RowByPath("src"); !ok || !row.Loading {
+		t.Fatalf("expected VisibleRow.Loading == true, got row=%+v ok=%v", row, ok)
+	}
+
+	if err := tt.Click("src"); err != nil {
+		t.Fatalf("second Click src: %v", err)
+	}
+	if got := srcCalls.Load(); got != 1 {
+		t.Fatalf("dedup failed: src ReadDir calls = %d, want 1", got)
+	}
+
+	close(srcRelease)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		if _, ok := model.RowByPath("src/app.go"); ok && !model.IsDirLoading("src") {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if _, ok := model.RowByPath("src/app.go"); !ok {
+		t.Fatalf("src/app.go missing after async expand; rows=%+v", model.VisibleRows())
+	}
+	if model.IsDirLoading("src") {
+		t.Fatal("IsDirLoading(src) remained true after expand finished")
+	}
+
+	refreshGate.Store(true)
+	refreshClickDone := make(chan error, 1)
+	go func() {
+		refreshClickDone <- tt.Click("Refresh files")
+	}()
+	select {
+	case err := <-refreshClickDone:
+		if err != nil {
+			t.Fatalf("Click Refresh files: %v", err)
+		}
+	case <-time.After(1 * time.Second):
+		t.Fatal("Click Refresh files blocked the UI thread on remote host")
+	}
+	select {
+	case <-refreshStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("async Refresh files ReadDir did not start")
+	}
+	if err := tt.Click("Refresh files"); err != nil {
+		t.Fatalf("second Click Refresh files: %v", err)
+	}
+	if got := rootRefreshCalls.Load(); got != 1 {
+		t.Fatalf("refresh dedup failed: root refresh calls = %d, want 1", got)
+	}
+	close(refreshRelease)
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		if _, ok := model.RowByPath("added.txt"); ok {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if _, ok := model.RowByPath("added.txt"); !ok {
+		t.Fatalf("added.txt missing after async refresh; rows=%+v", model.VisibleRows())
+	}
+
+	if err := tt.Click("pkg"); err != nil {
+		t.Fatalf("Click pkg: %v", err)
+	}
+	select {
+	case <-pkgStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("async ReadDir for pkg did not start")
+	}
+	if err := model.ApplyRootEntries("/home/dev/other", []DirEntry{{Name: "pkg", IsDir: true}}); err != nil {
+		t.Fatalf("ApplyRootEntries other: %v", err)
+	}
+	close(pkgRelease)
+	for range 10 {
+		tt.Frame()
+		time.Sleep(5 * time.Millisecond)
+	}
+	if _, ok := model.RowByPath("pkg/stale_pkg.go"); ok {
+		t.Fatal("stale async expand leaked pkg/stale_pkg.go into new workspace")
+	}
+	assertReactiveClean(t, tt)
+}

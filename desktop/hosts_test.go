@@ -4988,8 +4988,9 @@ func TestSelectingWSLProjectLoadsFilesViaDaemonBrowseDir(t *testing.T) {
 	if err := tt.Click("src"); err != nil {
 		t.Fatalf("expand WSL subfolder src: %v", err)
 	}
-	tt.Frame()
-	if !tt.HasText("metis_core.ts") {
+	if !waitUntilFrame(tt, 2*time.Second, func() bool {
+		return tt.HasText("metis_core.ts")
+	}) {
 		t.Fatalf("expanding WSL subfolder src did not load metis_core.ts: texts=%v", tt.Texts())
 	}
 

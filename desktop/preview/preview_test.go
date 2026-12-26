@@ -1061,3 +1061,158 @@ func TestPreviewC4_SetErrorCancelsInFlightImageDecode(t *testing.T) {
 		t.Fatalf("stale image decode overwrote ModeError: mode=%v", ps.Mode())
 	}
 }
+
+func TestRemoteLinkNeverFallsBackToLocalFilesystem(t *testing.T) {
+	dir := t.TempDir()
+	localText := filepath.Join(dir, "secret.txt")
+	localImg := filepath.Join(dir, "pic.png")
+	localNB := filepath.Join(dir, "nb.ipynb")
+	localCSV := filepath.Join(dir, "data.csv")
+	localDB := filepath.Join(dir, "store.sqlite")
+	if err := os.WriteFile(localText, []byte("LOCAL SECRET DATA\n"), 0o600); err != nil {
+		t.Fatalf("write localText: %v", err)
+	}
+	if err := os.WriteFile(localImg, makePNGBytes(t, 4, 4), 0o600); err != nil {
+		t.Fatalf("write localImg: %v", err)
+	}
+	if err := os.WriteFile(localNB, []byte(`{"cells":[],"metadata":{},"nbformat":4,"nbformat_minor":5}`), 0o600); err != nil {
+		t.Fatalf("write localNB: %v", err)
+	}
+	if err := os.WriteFile(localCSV, []byte("a,b\n1,2\n"), 0o600); err != nil {
+		t.Fatalf("write localCSV: %v", err)
+	}
+	if err := os.WriteFile(localDB, []byte("not-opened"), 0o600); err != nil {
+		t.Fatalf("write localDB: %v", err)
+	}
+
+	remoteHost := workspace.Host{Kind: workspace.HostRemote, ID: "ssh:prod"}
+	var imgDecCalls atomic.Int64
+	ps := NewPanelState(PanelConfig{
+		Tokens: testTokens(),
+		Host:   remoteHost,
+		ImageFileDecoder: func(_ context.Context, _ string, _ ImageLimits) (*DecodedImage, error) {
+			imgDecCalls.Add(1)
+			return nil, errors.New("must not be called for remote link")
+		},
+	})
+	defer ps.ClearPreview()
+
+	makeRemote := func(p string, kind TargetKind) ResolvedLink {
+		return ResolvedLink{
+			Raw:        p,
+			Host:       remoteHost,
+			HostPath:   p,
+			NativePath: "",
+			Kind:       kind,
+		}
+	}
+
+	textLink := makeRemote(localText, TargetText)
+	if _, err := ResolveLocalPath(textLink); !errors.Is(err, ErrRemoteNotLocal) {
+		t.Fatalf("ResolveLocalPath(remote) err = %v, want ErrRemoteNotLocal", err)
+	}
+	if err := ps.OpenLink(context.Background(), textLink); !errors.Is(err, ErrRemoteNotLocal) {
+		t.Fatalf("OpenLink(remote text) err = %v, want ErrRemoteNotLocal", err)
+	}
+	if ps.Mode() != ModeError {
+		t.Fatalf("OpenLink(remote text) mode = %v, want ModeError", ps.Mode())
+	}
+	if strings.Contains(ps.EditorState().Buffer.String(), "LOCAL SECRET DATA") {
+		t.Fatal("remote preview leaked local filesystem text content")
+	}
+
+	if err := ps.OpenTextFile(context.Background(), textLink); !errors.Is(err, ErrRemoteNotLocal) {
+		t.Fatalf("OpenTextFile(remote) err = %v, want ErrRemoteNotLocal", err)
+	}
+	if err := <-ps.OpenImageAsync(context.Background(), makeRemote(localImg, TargetImage)); !errors.Is(err, ErrRemoteNotLocal) {
+		t.Fatalf("OpenImageAsync(remote) err = %v, want ErrRemoteNotLocal", err)
+	}
+	if imgDecCalls.Load() != 0 {
+		t.Fatalf("ImageFileDecoder called %d times for remote link, want 0", imgDecCalls.Load())
+	}
+	if err := ps.OpenNotebookFile(context.Background(), makeRemote(localNB, TargetNotebook)); !errors.Is(err, ErrRemoteNotLocal) {
+		t.Fatalf("OpenNotebookFile(remote) err = %v, want ErrRemoteNotLocal", err)
+	}
+	if err := ps.OpenTabularFile(context.Background(), makeRemote(localCSV, TargetTabular)); !errors.Is(err, ErrRemoteNotLocal) {
+		t.Fatalf("OpenTabularFile(remote) err = %v, want ErrRemoteNotLocal", err)
+	}
+	if err := ps.OpenSQLiteFile(context.Background(), makeRemote(localDB, TargetSQLite), ""); !errors.Is(err, ErrRemoteNotLocal) {
+		t.Fatalf("OpenSQLiteFile(remote) err = %v, want ErrRemoteNotLocal", err)
+	}
+
+	var extCalls atomic.Int64
+	if _, err := HandleClick(textLink, ui.Ctrl, WithExternalOpener(func(_ ResolvedLink) error {
+		extCalls.Add(1)
+		return nil
+	})); !errors.Is(err, ErrRemoteNotLocal) {
+		t.Fatalf("HandleClick(remote Ctrl+Click) err = %v, want ErrRemoteNotLocal", err)
+	}
+	if extCalls.Load() != 0 {
+		t.Fatalf("ExternalOpener called %d times for remote link, want 0", extCalls.Load())
+	}
+	if err := ps.OpenExternal(); !errors.Is(err, ErrRemoteNotLocal) {
+		t.Fatalf("OpenExternal(remote) err = %v, want ErrRemoteNotLocal", err)
+	}
+	if err := ps.RevealInExplorer(); !errors.Is(err, ErrRemoteNotLocal) {
+		t.Fatalf("RevealInExplorer(remote) err = %v, want ErrRemoteNotLocal", err)
+	}
+
+	resolvedRemote, err := ResolveLink("/etc/hosts", "/home/dev", remoteHost, nil)
+	if err != nil {
+		t.Fatalf("ResolveLink(remote): %v", err)
+	}
+	if resolvedRemote.NativePath != "" {
+		t.Fatalf("remote NativePath = %q, want empty", resolvedRemote.NativePath)
+	}
+	if err := ps.OpenLink(context.Background(), resolvedRemote); !errors.Is(err, ErrRemoteNotLocal) {
+		t.Fatalf("OpenLink(ResolveLink remote) err = %v, want ErrRemoteNotLocal", err)
+	}
+}
+
+func TestClearPreviewSilentVsClosePreviewOnClose(t *testing.T) {
+	dir := t.TempDir()
+	filePath := filepath.Join(dir, "sample.go")
+	if err := os.WriteFile(filePath, []byte("package main\n"), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	localHost := workspace.Host{Kind: workspace.HostLocal, ID: "local"}
+	var closeCalls atomic.Int64
+	ps := NewPanelState(PanelConfig{
+		Tokens: testTokens(),
+		Host:   localHost,
+		OnClose: func() {
+			closeCalls.Add(1)
+		},
+	})
+
+	link, err := ResolveLink(filePath, dir, localHost, nil)
+	if err != nil {
+		t.Fatalf("ResolveLink: %v", err)
+	}
+	if err := ps.OpenLink(context.Background(), link); err != nil {
+		t.Fatalf("OpenLink: %v", err)
+	}
+	if ps.Mode() != ModeText {
+		t.Fatalf("mode = %v, want ModeText", ps.Mode())
+	}
+
+	ps.ClearPreview()
+	if ps.Mode() != ModeEmpty || ps.CurrentLink().HostPath != "" || ps.EditorState().Buffer.String() != "" {
+		t.Fatalf("ClearPreview did not reset preview state: mode=%v link=%+v", ps.Mode(), ps.CurrentLink())
+	}
+	if closeCalls.Load() != 0 {
+		t.Fatalf("ClearPreview invoked OnClose %d times, want 0", closeCalls.Load())
+	}
+
+	if err := ps.OpenLink(context.Background(), link); err != nil {
+		t.Fatalf("re-OpenLink: %v", err)
+	}
+	ps.ClosePreview()
+	if ps.Mode() != ModeEmpty {
+		t.Fatalf("ClosePreview did not reset mode: %v", ps.Mode())
+	}
+	if closeCalls.Load() != 1 {
+		t.Fatalf("ClosePreview invoked OnClose %d times, want 1", closeCalls.Load())
+	}
+}

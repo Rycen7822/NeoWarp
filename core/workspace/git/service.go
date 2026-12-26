@@ -17,6 +17,11 @@ type Options struct {
 	Limits    SizeLimits
 }
 
+// RepoRootResolver resolves any directory inside a repository to its top-level root.
+type RepoRootResolver interface {
+	ResolveRepoRoot(ctx context.Context, dir string) (string, error)
+}
+
 // Service implements workspace.GitService for local repositories (argv exec)
 // and WSL / remote repositories (delegated via RunnerExecutor).
 type Service struct {
@@ -26,7 +31,10 @@ type Service struct {
 	limits SizeLimits
 }
 
-var _ workspace.GitService = (*Service)(nil)
+var (
+	_ workspace.GitService = (*Service)(nil)
+	_ RepoRootResolver     = (*Service)(nil)
+)
 
 func NewLocalService() *Service {
 	s, _ := NewService(Options{
@@ -66,12 +74,35 @@ func (s *Service) EvaluateCollapse(diff workspace.FileDiff) CollapseDecision {
 	return EvaluateDiffSize(diff, s.limits)
 }
 
+// ResolveRepoRoot resolves dir to the canonical repository worktree top-level.
+func (s *Service) ResolveRepoRoot(ctx context.Context, dir string) (string, error) {
+	if err := ValidateRoot(s.host, dir); err != nil {
+		return "", err
+	}
+	res, err := s.runGit(ctx, dir, 8192, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return "", err
+	}
+	if res.ExitCode != 0 {
+		return "", gitExitError("rev-parse", res)
+	}
+	top := normalizeGitPath(s.host, strings.TrimSpace(string(res.Stdout)))
+	if top == "" {
+		return "", fmt.Errorf("%w: empty repository top-level for %q", ErrInvalidRoot, dir)
+	}
+	if err := ValidateRoot(s.host, top); err != nil {
+		return "", err
+	}
+	return top, nil
+}
+
 // Status returns branch metadata and porcelain v1 status entries for root.
 func (s *Service) Status(ctx context.Context, root string) (workspace.RepoStatus, error) {
-	if err := ValidateRoot(s.host, root); err != nil {
+	repoRoot, err := s.ResolveRepoRoot(ctx, root)
+	if err != nil {
 		return workspace.RepoStatus{}, err
 	}
-	res, err := s.runGit(ctx, root, s.limits.MaxDiffBytes,
+	res, err := s.runGit(ctx, repoRoot, s.limits.MaxDiffBytes,
 		"status", "--porcelain=v1", "-b", "-z", "--untracked-files=all",
 	)
 	if err != nil {
@@ -85,7 +116,7 @@ func (s *Service) Status(ctx context.Context, root string) (workspace.RepoStatus
 	}
 	st := ParseStatusPorcelainV1Z(res.Stdout)
 	if st.Branch == "HEAD" {
-		if sha, err := s.shortHead(ctx, root); err == nil && sha != "" {
+		if sha, err := s.shortHead(ctx, repoRoot); err == nil && sha != "" {
 			st.Branch = sha
 		}
 	}
@@ -95,22 +126,23 @@ func (s *Service) Status(ctx context.Context, root string) (workspace.RepoStatus
 // DiffWorktree diffs HEAD against the working tree (staged + unstaged) and
 // appends bounded previews for untracked files.
 func (s *Service) DiffWorktree(ctx context.Context, root string) ([]workspace.FileDiff, error) {
-	if err := ValidateRoot(s.host, root); err != nil {
+	repoRoot, err := s.ResolveRepoRoot(ctx, root)
+	if err != nil {
 		return nil, err
 	}
-	diffs, err := s.diffAgainst(ctx, root, "HEAD", false)
+	diffs, err := s.diffAgainst(ctx, repoRoot, "HEAD", false)
 	if err == nil {
 		return diffs, nil
 	}
 	if ctx.Err() != nil {
 		return nil, err
 	}
-	hasHead, headErr := s.hasHeadCommit(ctx, root)
+	hasHead, headErr := s.hasHeadCommit(ctx, repoRoot)
 	if headErr != nil {
 		return nil, headErr
 	}
 	if !hasHead {
-		return s.diffAgainst(ctx, root, "", true)
+		return s.diffAgainst(ctx, repoRoot, "", true)
 	}
 	return nil, err
 }
@@ -123,7 +155,15 @@ func (s *Service) MergeBase(ctx context.Context, root, baseRef string) (string, 
 	if err := ValidateRef(baseRef); err != nil {
 		return "", err
 	}
-	res, err := s.runGit(ctx, root, 4096, "merge-base", "HEAD", baseRef)
+	repoRoot, err := s.ResolveRepoRoot(ctx, root)
+	if err != nil {
+		return "", err
+	}
+	return s.mergeBaseResolved(ctx, repoRoot, baseRef)
+}
+
+func (s *Service) mergeBaseResolved(ctx context.Context, repoRoot, baseRef string) (string, error) {
+	res, err := s.runGit(ctx, repoRoot, 4096, "merge-base", "HEAD", baseRef)
 	if err != nil {
 		return "", err
 	}
@@ -140,11 +180,21 @@ func (s *Service) MergeBase(ctx context.Context, root, baseRef string) (string, 
 // DiffMergeBase computes merge-base(HEAD, base) and diffs it against the
 // working tree (including staged, unstaged, and bounded untracked files).
 func (s *Service) DiffMergeBase(ctx context.Context, root, base string) ([]workspace.FileDiff, error) {
-	mb, err := s.MergeBase(ctx, root, base)
+	if err := ValidateRoot(s.host, root); err != nil {
+		return nil, err
+	}
+	if err := ValidateRef(base); err != nil {
+		return nil, err
+	}
+	repoRoot, err := s.ResolveRepoRoot(ctx, root)
 	if err != nil {
 		return nil, err
 	}
-	return s.diffAgainst(ctx, root, mb, false)
+	mb, err := s.mergeBaseResolved(ctx, repoRoot, base)
+	if err != nil {
+		return nil, err
+	}
+	return s.diffAgainst(ctx, repoRoot, mb, false)
 }
 
 // ShowBlob returns the bounded raw blob contents for a "<rev>:<path>" spec.
@@ -293,9 +343,9 @@ func (s *Service) loadTrackedDiffs(
 		ctxFlag := fmt.Sprintf("--unified=%d", s.limits.ContextLines)
 		diffArgs := []string{"diff", "-M", "--no-color", ctxFlag, diffRefArg(baseRef, cachedOnly)}
 		if len(excludes) > 0 {
-			diffArgs = append(diffArgs, "--", ".")
+			diffArgs = append(diffArgs, "--", ":(top)")
 			for _, ex := range excludes {
-				diffArgs = append(diffArgs, ":(exclude,literal)"+ex)
+				diffArgs = append(diffArgs, ":(top,exclude,literal)"+ex)
 			}
 		}
 
@@ -356,9 +406,9 @@ func (s *Service) loadCandidateDiffsIndividually(
 	for _, rec := range candidates {
 		args := []string{"diff", "-M", "--no-color", ctxFlag, diffRefArg(baseRef, cachedOnly), "--"}
 		if rec.OrigPath != "" {
-			args = append(args, rec.OrigPath)
+			args = append(args, ":(top,literal)"+rec.OrigPath)
 		}
-		args = append(args, rec.Path)
+		args = append(args, ":(top,literal)"+rec.Path)
 
 		res, err := s.runGit(ctx, root, s.limits.MaxDiffBytes, args...)
 		if err != nil {
@@ -456,11 +506,12 @@ func (s *Service) runGit(
 	maxBytes int,
 	args ...string,
 ) (ExecResult, error) {
-	argv := make([]string, 0, len(args)+6)
+	argv := make([]string, 0, len(args)+8)
 	argv = append(argv,
 		s.gitBin,
 		"--no-optional-locks",
 		"-c", "diff.autoRefreshIndex=false",
+		"-c", "diff.relative=false",
 		"-c", "core.quotepath=false",
 	)
 	argv = append(argv, args...)

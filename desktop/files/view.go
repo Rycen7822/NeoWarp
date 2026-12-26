@@ -1,7 +1,6 @@
 package files
 
 import (
-	"context"
 	"path/filepath"
 	"strings"
 
@@ -46,6 +45,7 @@ func Panel(props PanelProps) ui.Element {
 	if model == nil {
 		model = NewTreeModel(TreeConfig{})
 	}
+	ui.OnCleanup(model.bindContext(ui.Current()))
 
 	title := props.Title
 	if title == "" {
@@ -65,6 +65,11 @@ func Panel(props PanelProps) ui.Element {
 	glyphSize := kit.IconSizeControl
 
 	modalSig := ui.NewSignalFunc[*fileOpModalState](nil, nil).OwnedWrite()
+	ui.Watch(model.rootSig.Get, func(next, prev string) {
+		if next != prev && modalSig.Peek() != nil {
+			modalSig.Set(nil)
+		}
+	})
 	filterOpenSig := ui.NewSignal(model.FilterQuery() != "").OwnedWrite()
 	filterInputSig := ui.NewSignal(model.FilterQuery()).OwnedWrite()
 	ui.Watch(filterInputSig.Get, func(next, _ string) {
@@ -95,7 +100,7 @@ func Panel(props PanelProps) ui.Element {
 		}
 	}
 	doRefreshDir := func(relDir string) {
-		model.RefreshDirAsync(relDir, currentUIPoster(), func(_ error) {
+		model.RefreshDirAsync(relDir, model.uiPoster(), func(_ error) {
 			if props.OnRefresh != nil {
 				props.OnRefresh()
 			}
@@ -215,10 +220,11 @@ func Panel(props PanelProps) ui.Element {
 						HoverBg:   p.ButtonHover,
 						PressedBg: p.ButtonActive,
 						OnClick: func() {
-							_ = model.Refresh(context.Background())
-							if props.OnRefresh != nil {
-								props.OnRefresh()
-							}
+							model.RefreshAsync(model.uiPoster(), func(_ error) {
+								if props.OnRefresh != nil {
+									props.OnRefresh()
+								}
+							})
 						},
 						Content: func() { icons.Render(icons.Refresh, glyphSize) },
 					})
@@ -369,7 +375,7 @@ func Panel(props PanelProps) ui.Element {
 			RowLabel(func(row VisibleRow) string { return row.Name }).
 			OnActivate(func(row VisibleRow) {
 				if row.IsDir {
-					_, _ = model.ToggleExpand(context.Background(), row.Path)
+					model.ToggleExpandAsync(row.Path, model.uiPoster(), nil)
 					return
 				}
 				if props.OnOpenFile != nil {
@@ -407,10 +413,10 @@ func Panel(props PanelProps) ui.Element {
 		}
 		switch k.Key {
 		case ui.KeyRight:
-			_ = model.SetExpanded(context.Background(), sel, true)
+			model.SetExpandedAsync(sel, true, model.uiPoster(), nil)
 			return true
 		case ui.KeyLeft:
-			_ = model.SetExpanded(context.Background(), sel, false)
+			model.SetExpandedAsync(sel, false, model.uiPoster(), nil)
 			return true
 		case ui.KeyF2:
 			if row, ok := model.RowByPath(sel); ok {
@@ -490,7 +496,7 @@ func renderTreeRow(
 	rowEl.OnClick(func() {
 		model.Select(row.Path)
 		if row.IsDir {
-			_, _ = model.ToggleExpand(context.Background(), row.Path)
+			model.ToggleExpandAsync(row.Path, model.uiPoster(), nil)
 		} else if onOpen != nil {
 			onOpen(row)
 		}
@@ -499,11 +505,15 @@ func renderTreeRow(
 	rowEl.Children(func() {
 		if row.IsDir {
 			chevName := icons.ChevronRight
-			if row.Expanded {
+			col := chevCol
+			if row.Loading {
+				chevName = icons.Refresh
+				col = dimmedEntryColor(p)
+			} else if row.Expanded {
 				chevName = icons.ChevronDown
 			}
 			chevSVG, _ := icons.Lookup(chevName)
-			renderRowIcon(chevSVG, chevronSizeDIP, chevCol)
+			renderRowIcon(chevSVG, chevronSizeDIP, col)
 		} else {
 			ui.Box().Style(
 				s.Width(chevronSizeDIP),

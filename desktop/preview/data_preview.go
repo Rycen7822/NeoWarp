@@ -22,7 +22,12 @@ func (ps *PanelState) OpenNotebookFile(ctx context.Context, link ResolvedLink) e
 		ps.setError(link, classifyPreviewError(link.HostPath, err))
 		return err
 	}
-	raw, truncated, err := readBoundedPreviewBytes(ctx, resolveTargetPath(link), dataview.MaxNotebookBytes)
+	targetPath, err := ResolveLocalPath(link)
+	if err != nil {
+		ps.setError(link, classifyPreviewError(displayPath(link), err))
+		return err
+	}
+	raw, truncated, err := readBoundedPreviewBytes(ctx, targetPath, dataview.MaxNotebookBytes)
 	if err != nil {
 		ps.setError(link, classifyPreviewError(link.HostPath, err))
 		return err
@@ -76,7 +81,12 @@ func (ps *PanelState) OpenTabularFile(ctx context.Context, link ResolvedLink) er
 		ps.setError(link, classifyPreviewError(link.HostPath, err))
 		return err
 	}
-	raw, truncated, err := readBoundedPreviewBytes(ctx, resolveTargetPath(link), dataview.MaxDelimitedBytes)
+	targetPath, err := ResolveLocalPath(link)
+	if err != nil {
+		ps.setError(link, classifyPreviewError(displayPath(link), err))
+		return err
+	}
+	raw, truncated, err := readBoundedPreviewBytes(ctx, targetPath, dataview.MaxDelimitedBytes)
 	if err != nil {
 		ps.setError(link, classifyPreviewError(link.HostPath, err))
 		return err
@@ -134,10 +144,16 @@ func (ps *PanelState) OpenSQLiteFile(ctx context.Context, link ResolvedLink, tab
 		return err
 	}
 
+	targetPath, err := ResolveLocalPath(link)
+	if err != nil {
+		ps.setError(link, classifyPreviewError(displayPath(link), err))
+		return err
+	}
+
 	ps.releaseLSP()
 	ps.cancelAndReleaseImageLockedWrap()
 
-	snap, err := dataview.InspectSQLite(resolveTargetPath(link), table, dataview.DefaultSQLiteRowLimit)
+	snap, err := dataview.InspectSQLite(targetPath, table, dataview.DefaultSQLiteRowLimit)
 	if err != nil {
 		ps.setError(link, classifyPreviewError(displayPath(link), err))
 		return err

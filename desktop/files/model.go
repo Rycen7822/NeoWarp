@@ -14,6 +14,7 @@ import (
 
 	"github.com/Rycen7822/NeoWarp/core/workspace"
 	wspath "github.com/Rycen7822/NeoWarp/core/workspace/path"
+	"github.com/Rycen7822/NeoWarp/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/runtime/terminal"
 	"github.com/egoist/mygo/ui"
 )
@@ -31,6 +32,7 @@ var (
 	ErrRootProtected    = errors.New("files: cannot modify root directory")
 	// ErrWSLDirectScanForbidden rejects direct \\wsl$ scans; WSL hosts must inject an in-distro DirReader.
 	ErrWSLDirectScanForbidden = errors.New("files: direct \\\\wsl$ filesystem scan forbidden")
+	errStaleTreeGen           = errors.New("files: stale tree generation")
 )
 
 type FileOperator interface {
@@ -163,6 +165,7 @@ type VisibleRow struct {
 	Depth       int
 	IsDir       bool
 	Expanded    bool
+	Loading     bool
 	HasChildren bool
 	Category    FileCategory
 }
@@ -228,14 +231,19 @@ type TreeModel struct {
 	onChange func()
 
 	mu          sync.RWMutex
+	rootGen     uint64
 	rootPath    string
 	cwd         string
 	root        *treeNode
 	byPath      map[string]*treeNode
+	loadingDirs map[string]bool
+	refreshing  bool
 	flat        []VisibleRow
 	selected    string
 	filterQuery string
 	stats       RefreshStats
+
+	uiCtx kit.ContextBinder
 
 	watchMu     sync.Mutex
 	watchCancel context.CancelFunc
@@ -274,6 +282,7 @@ func NewTreeModel(cfg TreeConfig) *TreeModel {
 		onCopy:      cfg.OnCopy,
 		onChange:    cfg.OnChange,
 		byPath:      make(map[string]*treeNode),
+		loadingDirs: make(map[string]bool),
 		rowsSig:     ui.NewSignalFunc([]VisibleRow(nil), func(_, _ []VisibleRow) bool { return false }),
 		selectedSig: ui.NewSignal(""),
 		rootSig:     ui.NewSignal(""),
@@ -288,6 +297,44 @@ type treeSnapshot struct {
 	cwd      string
 }
 
+func (m *TreeModel) rootGeneration() uint64 {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.rootGen
+}
+
+func (m *TreeModel) IsDirLoading(relPath string) bool {
+	rel := cleanRel(relPath)
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.loadingDirs[rel]
+}
+
+func (m *TreeModel) bindContext(c *ui.Context) func() {
+	unbind := m.uiCtx.Bind(c)
+	return func() {
+		unbind()
+		if !m.uiCtx.Mounted() {
+			m.mu.Lock()
+			clear(m.loadingDirs)
+			m.refreshing = false
+			m.mu.Unlock()
+		}
+	}
+}
+
+func (m *TreeModel) uiPoster() func(func()) {
+	if m.uiCtx.Live() != nil {
+		return func(fn func()) {
+			m.uiCtx.Post(fn)
+		}
+	}
+	if cur := ui.Current(); cur != nil {
+		return cur.Post
+	}
+	return nil
+}
+
 func (m *TreeModel) installRoot(normRoot string, children []*treeNode) treeSnapshot {
 	m.mu.Lock()
 	rootNode := &treeNode{
@@ -300,6 +347,9 @@ func (m *TreeModel) installRoot(normRoot string, children []*treeNode) treeSnaps
 		expanded: true,
 		children: children,
 	}
+	m.rootGen++
+	clear(m.loadingDirs)
+	m.refreshing = false
 	m.rootPath = normRoot
 	m.cwd = normRoot
 	m.root = rootNode
@@ -333,6 +383,9 @@ func (m *TreeModel) SetHost(host workspace.Host, mapper workspace.PathMapper, re
 	}
 	m.stopWatcher()
 	m.mu.Lock()
+	m.rootGen++
+	clear(m.loadingDirs)
+	m.refreshing = false
 	m.host = host
 	m.mapper = mapper
 	m.reader = reader
@@ -384,6 +437,7 @@ func (m *TreeModel) RowByPath(relPath string) (VisibleRow, bool) {
 		Name:        node.name,
 		IsDir:       node.isDir,
 		Expanded:    node.expanded,
+		Loading:     node.isDir && m.loadingDirs[node.path],
 		HasChildren: node.isDir && (!node.loaded || len(node.children) > 0),
 		Category:    node.category,
 	}, true
@@ -492,6 +546,7 @@ func (m *TreeModel) SetExpanded(ctx context.Context, relPath string, expanded bo
 	needLoad := expanded && !node.loaded
 	hostDir := node.fullPath
 	reader := m.reader
+	gen := m.rootGen
 	m.mu.RUnlock()
 
 	var loadedEntries []DirEntry
@@ -504,6 +559,10 @@ func (m *TreeModel) SetExpanded(ctx context.Context, relPath string, expanded bo
 	}
 
 	m.mu.Lock()
+	if m.rootGen != gen {
+		m.mu.Unlock()
+		return nil
+	}
 	node = m.byPath[rel]
 	if node == nil {
 		m.mu.Unlock()
@@ -519,6 +578,141 @@ func (m *TreeModel) SetExpanded(ctx context.Context, relPath string, expanded bo
 
 	m.publishSnapshot(snap)
 	return nil
+}
+
+// SetExpandedAsync expands or collapses relPath without blocking the UI thread for remote hosts.
+func (m *TreeModel) SetExpandedAsync(relPath string, expanded bool, postUI func(func()), onDone func(error)) {
+	rel := cleanRel(relPath)
+	m.mu.Lock()
+	node := m.byPath[rel]
+	if node == nil {
+		m.mu.Unlock()
+		if onDone != nil {
+			onDone(fmt.Errorf("%w: %q", ErrNodeNotFound, relPath))
+		}
+		return
+	}
+	if !node.isDir {
+		m.mu.Unlock()
+		if onDone != nil {
+			onDone(nil)
+		}
+		return
+	}
+	if !expanded || node.loaded {
+		node.expanded = expanded
+		snap := m.rebuildSnapshotLocked()
+		m.mu.Unlock()
+		m.publishSnapshot(snap)
+		if onDone != nil {
+			onDone(nil)
+		}
+		return
+	}
+	hostKind := m.host.Kind
+	if hostKind == workspace.HostLocal || postUI == nil {
+		m.mu.Unlock()
+		err := m.SetExpanded(context.Background(), rel, true)
+		if onDone != nil {
+			onDone(err)
+		}
+		return
+	}
+	if m.loadingDirs[rel] {
+		m.mu.Unlock()
+		return
+	}
+	if m.loadingDirs == nil {
+		m.loadingDirs = make(map[string]bool)
+	}
+	m.loadingDirs[rel] = true
+	gen := m.rootGen
+	hostDir := node.fullPath
+	reader := m.reader
+	snap := m.rebuildSnapshotLocked()
+	m.mu.Unlock()
+	m.publishSnapshot(snap)
+
+	go func() {
+		entries, err := reader.ReadDir(context.Background(), hostDir)
+		if m.rootGeneration() != gen {
+			return
+		}
+		postUI(func() {
+			m.mu.Lock()
+			if m.rootGen != gen {
+				m.mu.Unlock()
+				return
+			}
+			delete(m.loadingDirs, rel)
+			if err != nil {
+				snap := m.rebuildSnapshotLocked()
+				m.mu.Unlock()
+				m.publishSnapshot(snap)
+				if onDone != nil {
+					onDone(err)
+				}
+				return
+			}
+			node := m.byPath[rel]
+			if node == nil || !node.isDir {
+				snap := m.rebuildSnapshotLocked()
+				m.mu.Unlock()
+				m.publishSnapshot(snap)
+				if onDone != nil {
+					onDone(fmt.Errorf("%w: %q", ErrNodeNotFound, relPath))
+				}
+				return
+			}
+			if !node.loaded {
+				node.children = m.mergeChildNodes(node.path, node.fullPath, entries, nil)
+				node.loaded = true
+			}
+			node.expanded = true
+			snap := m.rebuildSnapshotLocked()
+			m.mu.Unlock()
+			m.publishSnapshot(snap)
+			if onDone != nil {
+				onDone(nil)
+			}
+		})
+	}()
+}
+
+// ToggleExpandAsync toggles relPath expansion, offloading unloaded remote directory reads off the UI thread.
+func (m *TreeModel) ToggleExpandAsync(relPath string, postUI func(func()), onDone func(bool, error)) {
+	rel := cleanRel(relPath)
+	m.mu.RLock()
+	node := m.byPath[rel]
+	if node == nil {
+		m.mu.RUnlock()
+		if onDone != nil {
+			onDone(false, fmt.Errorf("%w: %q", ErrNodeNotFound, relPath))
+		}
+		return
+	}
+	if !node.isDir {
+		m.mu.RUnlock()
+		if onDone != nil {
+			onDone(false, nil)
+		}
+		return
+	}
+	if m.loadingDirs[rel] {
+		m.mu.RUnlock()
+		return
+	}
+	next := !node.expanded
+	m.mu.RUnlock()
+	m.SetExpandedAsync(rel, next, postUI, func(err error) {
+		if onDone != nil {
+			if err != nil {
+				onDone(false, err)
+				return
+			}
+			onDone(next, nil)
+		}
+	})
 }
 
 func (m *TreeModel) ToggleExpand(ctx context.Context, relPath string) (bool, error) {
@@ -800,13 +994,13 @@ func (m *TreeModel) ReadLoadedDirs(ctx context.Context) (map[string][]DirEntry, 
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	listings, _, err := m.readDirSnapshots(ctx, m.loadedDirectories())
+	listings, _, _, err := m.readDirSnapshots(ctx, m.loadedDirectories())
 	return listings, err
 }
 
-func (m *TreeModel) readDirSnapshots(ctx context.Context, relDirs []string) (map[string][]DirEntry, []string, error) {
+func (m *TreeModel) readDirSnapshots(ctx context.Context, relDirs []string) (map[string][]DirEntry, []string, uint64, error) {
 	if len(relDirs) == 0 {
-		return nil, nil, nil
+		return nil, nil, 0, nil
 	}
 	type dirSnapshot struct {
 		rel      string
@@ -815,6 +1009,7 @@ func (m *TreeModel) readDirSnapshots(ctx context.Context, relDirs []string) (map
 	targets := make([]dirSnapshot, 0, len(relDirs))
 	m.mu.RLock()
 	reader := m.reader
+	gen := m.rootGen
 	for _, rel := range relDirs {
 		if node := m.byPath[rel]; node != nil && node.isDir {
 			targets = append(targets, dirSnapshot{rel: rel, hostPath: node.fullPath})
@@ -822,7 +1017,7 @@ func (m *TreeModel) readDirSnapshots(ctx context.Context, relDirs []string) (map
 	}
 	m.mu.RUnlock()
 	if len(targets) == 0 {
-		return nil, nil, nil
+		return nil, nil, gen, nil
 	}
 	listings := make(map[string][]DirEntry, len(targets))
 	refreshed := make([]string, 0, len(targets))
@@ -838,7 +1033,7 @@ func (m *TreeModel) readDirSnapshots(ctx context.Context, relDirs []string) (map
 		listings[target.rel] = entries
 		refreshed = append(refreshed, target.rel)
 	}
-	return listings, refreshed, firstErr
+	return listings, refreshed, gen, firstErr
 }
 
 func (m *TreeModel) ApplyLoadedDirs(listings map[string][]DirEntry) bool {
@@ -1054,7 +1249,22 @@ func (m *TreeModel) applyDirRefreshAndSelect(
 	selectRel string,
 	expandParent bool,
 ) (VisibleRow, error) {
+	return m.applyDirRefreshAndSelectIfGen(0, false, parentRel, entries, selectRel, expandParent)
+}
+
+func (m *TreeModel) applyDirRefreshAndSelectIfGen(
+	wantGen uint64,
+	checkGen bool,
+	parentRel string,
+	entries []DirEntry,
+	selectRel string,
+	expandParent bool,
+) (VisibleRow, error) {
 	m.mu.Lock()
+	if checkGen && m.rootGen != wantGen {
+		m.mu.Unlock()
+		return VisibleRow{}, errStaleTreeGen
+	}
 	pNode := m.byPath[parentRel]
 	if pNode == nil || !pNode.isDir {
 		m.mu.Unlock()
@@ -1080,6 +1290,7 @@ func (m *TreeModel) applyDirRefreshAndSelect(
 				Name:        n.name,
 				IsDir:       n.isDir,
 				Expanded:    n.expanded,
+				Loading:     n.isDir && m.loadingDirs[n.path],
 				HasChildren: n.isDir && (!n.loaded || len(n.children) > 0),
 				Category:    n.category,
 			}
@@ -1105,6 +1316,7 @@ func (m *TreeModel) runChildOpAsync(
 	hostKind := m.host.Kind
 	op := m.operator
 	reader := m.reader
+	gen := m.rootGen
 	var pNodeFull string
 	if pNode != nil {
 		pNodeFull = pNode.fullPath
@@ -1124,7 +1336,10 @@ func (m *TreeModel) runChildOpAsync(
 			}
 			return
 		}
-		row, applyErr := m.applyDirRefreshAndSelect(parent, entries, selectRel, expandParent)
+		row, applyErr := m.applyDirRefreshAndSelectIfGen(gen, true, parent, entries, selectRel, expandParent)
+		if errors.Is(applyErr, errStaleTreeGen) {
+			return
+		}
 		if onDone != nil {
 			onDone(row, applyErr)
 		}
@@ -1132,14 +1347,23 @@ func (m *TreeModel) runChildOpAsync(
 	}
 	go func() {
 		entries, err := opFn(context.Background(), op, reader, pNodeFull, hostKind)
+		if m.rootGeneration() != gen {
+			return
+		}
 		postUI(func() {
+			if m.rootGeneration() != gen {
+				return
+			}
 			if err != nil {
 				if onDone != nil {
 					onDone(VisibleRow{}, err)
 				}
 				return
 			}
-			row, applyErr := m.applyDirRefreshAndSelect(parent, entries, selectRel, expandParent)
+			row, applyErr := m.applyDirRefreshAndSelectIfGen(gen, true, parent, entries, selectRel, expandParent)
+			if errors.Is(applyErr, errStaleTreeGen) {
+				return
+			}
 			if onDone != nil {
 				onDone(row, applyErr)
 			}
@@ -1209,6 +1433,70 @@ func (m *TreeModel) DeleteAsync(relPath string, postUI func(func()), onDone func
 		})
 }
 
+// RefreshAsync refreshes loaded directories asynchronously for remote hosts with deduplication and generation guard.
+func (m *TreeModel) RefreshAsync(postUI func(func()), onDone func(error)) {
+	m.mu.Lock()
+	hostKind := m.host.Kind
+	if hostKind == workspace.HostLocal || postUI == nil {
+		m.mu.Unlock()
+		err := m.Refresh(context.Background())
+		if onDone != nil {
+			onDone(err)
+		}
+		return
+	}
+	if m.refreshing {
+		m.mu.Unlock()
+		return
+	}
+	m.refreshing = true
+	gen := m.rootGen
+	m.mu.Unlock()
+
+	dirs := m.loadedDirectories()
+	go func() {
+		listings, refreshed, readGen, firstErr := m.readDirSnapshots(context.Background(), dirs)
+		if readGen != gen || m.rootGeneration() != gen {
+			return
+		}
+		postUI(func() {
+			m.mu.Lock()
+			if m.rootGen != gen {
+				m.mu.Unlock()
+				return
+			}
+			m.refreshing = false
+			if len(listings) == 0 && firstErr == nil {
+				m.mu.Unlock()
+				if onDone != nil {
+					onDone(nil)
+				}
+				return
+			}
+			for _, rel := range refreshed {
+				node := m.byPath[rel]
+				if node == nil || !node.isDir {
+					continue
+				}
+				node.children = m.mergeChildNodes(node.path, node.fullPath, listings[rel], node.children)
+				node.loaded = true
+			}
+			m.rebuildIndexAndFlatLocked()
+			if m.selected != "" && m.byPath[m.selected] == nil {
+				m.selected = ""
+			}
+			m.stats.FullRefreshes++
+			m.stats.LastRefreshedDirs = append([]string(nil), refreshed...)
+			snap := m.snapshotLocked()
+			m.mu.Unlock()
+			m.publishSnapshot(snap)
+			if onDone != nil {
+				onDone(firstErr)
+			}
+		})
+	}()
+}
+
 func (m *TreeModel) RefreshDirAsync(relDir string, postUI func(func()), onDone func(error)) {
 	m.runChildOpAsync(relDir, "", false, postUI,
 		func(ctx context.Context, _ FileOperator, reader DirReader, pFull string, _ workspace.HostKind) ([]DirEntry, error) {
@@ -1245,12 +1533,16 @@ func (m *TreeModel) loadedDirectories() []string {
 }
 
 func (m *TreeModel) refreshDirs(ctx context.Context, relDirs []string, isFull bool) error {
-	listings, refreshed, firstErr := m.readDirSnapshots(ctx, relDirs)
+	listings, refreshed, gen, firstErr := m.readDirSnapshots(ctx, relDirs)
 	if len(listings) == 0 && firstErr == nil {
 		return nil
 	}
 
 	m.mu.Lock()
+	if m.rootGen != gen {
+		m.mu.Unlock()
+		return nil
+	}
 	for _, rel := range refreshed {
 		node := m.byPath[rel]
 		if node == nil || !node.isDir {
@@ -1468,6 +1760,7 @@ func (m *TreeModel) rebuildIndexAndFlatLocked() {
 					Depth:       depth,
 					IsDir:       n.isDir,
 					Expanded:    n.expanded,
+					Loading:     n.isDir && m.loadingDirs[n.path],
 					HasChildren: n.isDir && (!n.loaded || len(n.children) > 0),
 					Category:    n.category,
 				})
@@ -1494,6 +1787,7 @@ func (m *TreeModel) rebuildIndexAndFlatLocked() {
 				Depth:       depth,
 				IsDir:       n.isDir,
 				Expanded:    n.isDir && len(n.children) > 0,
+				Loading:     n.isDir && m.loadingDirs[n.path],
 				HasChildren: n.isDir && (!n.loaded || len(n.children) > 0),
 				Category:    n.category,
 			})

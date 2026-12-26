@@ -29,14 +29,6 @@ type fileOpModalState struct {
 	IsDir     bool
 }
 
-func currentUIPoster() func(func()) {
-	cur := ui.Current()
-	if cur == nil {
-		return nil
-	}
-	return cur.Post
-}
-
 func renderFileOpModal(
 	t kit.Tokens,
 	model *TreeModel,
@@ -130,7 +122,7 @@ func renderNameInputDialog(
 		}
 		busySig.Set(true)
 		errSig.Set("")
-		postUI := currentUIPoster()
+		postUI := model.uiPoster()
 		onDone := func(row VisibleRow, err error) {
 			busySig.Set(false)
 			if err != nil {
@@ -259,7 +251,7 @@ func renderDeleteFileDialog(
 				}
 				busySig.Set(true)
 				errSig.Set("")
-				model.DeleteAsync(target.TargetRel, currentUIPoster(), func(err error) {
+				model.DeleteAsync(target.TargetRel, model.uiPoster(), func(err error) {
 					busySig.Set(false)
 					if err != nil {
 						errSig.Set(err.Error())
