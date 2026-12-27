@@ -2539,3 +2539,49 @@ func TestCompactionNoticeDividerNeverFoldedInSettledTurns(t *testing.T) {
 		t.Fatalf("intermediate reasoning row should still fold in settled turn: %+v", fold.FoldedRowIDs)
 	}
 }
+
+func TestSubagentSpawnAndKillToolPresentation(t *testing.T) {
+	enToks := testChatTokens()
+	enToks.Locale = config.LocaleEN
+	zhToks := testChatTokens()
+	zhToks.Locale = config.LocaleZhCN
+
+	spawnDone := ToolBlock{
+		ID:      "sp-1",
+		Kind:    "tool",
+		Name:    "spawn_subagent",
+		Summary: "daemon-agent-audit",
+		Status:  ToolStatusDone,
+	}
+	spawnLive := spawnDone
+	spawnLive.Status = ToolStatusRunning
+	killDone := ToolBlock{
+		ID:      "kl-1",
+		Kind:    "tool",
+		Name:    "kill_subagent",
+		Summary: "plugin-arch-verifier",
+		Status:  ToolStatusDone,
+	}
+
+	pEN := resolveToolBlockPresentation(enToks, spawnDone)
+	if pEN.displayVerb != "Spawned subagent" || pEN.target != "daemon-agent-audit" || pEN.iconName != icons.Agent {
+		t.Fatalf("en spawn done presentation = %+v", pEN)
+	}
+	pZH := resolveToolBlockPresentation(zhToks, spawnDone)
+	if pZH.displayVerb != "已启动子代理" || pZH.target != "daemon-agent-audit" || pZH.iconName != icons.Agent {
+		t.Fatalf("zh spawn done presentation = %+v", pZH)
+	}
+	kEN := resolveToolBlockPresentation(enToks, killDone)
+	if kEN.displayVerb != "Killed subagent" || kEN.target != "plugin-arch-verifier" || kEN.iconName != icons.Agent {
+		t.Fatalf("en kill done presentation = %+v", kEN)
+	}
+	kZH := resolveToolBlockPresentation(zhToks, killDone)
+	if kZH.displayVerb != "已终止子代理" || kZH.target != "plugin-arch-verifier" || kZH.iconName != icons.Agent {
+		t.Fatalf("zh kill done presentation = %+v", kZH)
+	}
+
+	liveLbl, liveIcon := formatLiveStepStatus(zhToks, spawnLive)
+	if liveLbl != "正在启动子代理 daemon-agent-audit" || liveIcon != icons.Agent {
+		t.Fatalf("zh spawn live status = (%q, %q)", liveLbl, liveIcon)
+	}
+}

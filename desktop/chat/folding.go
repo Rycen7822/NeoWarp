@@ -156,6 +156,9 @@ func toolBlockIcon(b ToolBlock) string {
 		return icons.CheckCircle
 	case strings.Contains(lower, "diff") || strings.Contains(lower, "git"):
 		return icons.GitDiff
+	case strings.Contains(lower, "subagent") || strings.Contains(lower, "swarm") ||
+		lower == "kill_agent" || lower == "close_agent":
+		return icons.Agent
 	case strings.Contains(lower, "run"):
 		return icons.Terminal
 	default:
@@ -263,6 +266,10 @@ func ToolVerb(name string, status ToolStatus) string {
 	case strings.Contains(lower, "bash") || strings.Contains(lower, "shell") || strings.Contains(lower, "exec") ||
 		strings.Contains(lower, "run") || strings.Contains(lower, "cmd"):
 		return pickVerb(live, "Running", "Ran")
+	case lower == "spawn_subagent" || lower == "swarm_add":
+		return pickVerb(live, "Spawning subagent", "Spawned subagent")
+	case lower == "kill_subagent" || lower == "swarm_kill" || lower == "kill_agent" || lower == "close_agent":
+		return pickVerb(live, "Killing subagent", "Killed subagent")
 	case lower == "thinking" || lower == "reasoning":
 		return pickVerb(live, "Thinking", "Thought")
 	default:
@@ -275,18 +282,22 @@ func SummarizeToolRun(blocks []ToolBlock) string {
 }
 
 var toolVerbKeys = map[string]i18n.Key{
-	"Reading":   i18n.KeyChatVerbReading,
-	"Read":      i18n.KeyChatVerbRead,
-	"Editing":   i18n.KeyChatVerbEditing,
-	"Edited":    i18n.KeyChatVerbEdited,
-	"Searching": i18n.KeyChatVerbSearching,
-	"Searched":  i18n.KeyChatVerbSearched,
-	"Fetching":  i18n.KeyChatVerbFetching,
-	"Fetched":   i18n.KeyChatVerbFetched,
-	"Running":   i18n.KeyChatVerbRunning,
-	"Ran":       i18n.KeyChatVerbRan,
-	"Thinking":  i18n.KeyChatThinking,
-	"Thought":   i18n.KeyChatThought,
+	"Reading":           i18n.KeyChatVerbReading,
+	"Read":              i18n.KeyChatVerbRead,
+	"Editing":           i18n.KeyChatVerbEditing,
+	"Edited":            i18n.KeyChatVerbEdited,
+	"Searching":         i18n.KeyChatVerbSearching,
+	"Searched":          i18n.KeyChatVerbSearched,
+	"Fetching":          i18n.KeyChatVerbFetching,
+	"Fetched":           i18n.KeyChatVerbFetched,
+	"Running":           i18n.KeyChatVerbRunning,
+	"Ran":               i18n.KeyChatVerbRan,
+	"Spawning subagent": i18n.KeyChatVerbSpawningSubagent,
+	"Spawned subagent":  i18n.KeyChatVerbSpawnedSubagent,
+	"Killing subagent":  i18n.KeyChatVerbKillingSubagent,
+	"Killed subagent":   i18n.KeyChatVerbKilledSubagent,
+	"Thinking":          i18n.KeyChatThinking,
+	"Thought":           i18n.KeyChatThought,
 }
 
 func localizedToolVerb(t kit.Tokens, name string, status ToolStatus) string {

@@ -263,6 +263,10 @@ const (
 	KeyChatVerbRunning              Key = "chat.verb_running"
 	KeyChatVerbSearched             Key = "chat.verb_searched"
 	KeyChatVerbSearching            Key = "chat.verb_searching"
+	KeyChatVerbSpawningSubagent     Key = "chat.verb_spawning_subagent"
+	KeyChatVerbSpawnedSubagent      Key = "chat.verb_spawned_subagent"
+	KeyChatVerbKillingSubagent      Key = "chat.verb_killing_subagent"
+	KeyChatVerbKilledSubagent       Key = "chat.verb_killed_subagent"
 	KeyChatWorkerCountPlural        Key = "chat.worker_count_plural"
 	KeyChatWorkerCountSingular      Key = "chat.worker_count_singular"
 
@@ -657,6 +661,10 @@ func init() {
 		KeyChatVerbRunning:                {en: "Running", zh: "正在运行"},
 		KeyChatVerbSearched:               {en: "Searched", zh: "已搜索"},
 		KeyChatVerbSearching:              {en: "Searching", zh: "正在搜索"},
+		KeyChatVerbSpawningSubagent:       {en: "Spawning subagent", zh: "正在启动子代理"},
+		KeyChatVerbSpawnedSubagent:        {en: "Spawned subagent", zh: "已启动子代理"},
+		KeyChatVerbKillingSubagent:        {en: "Killing subagent", zh: "正在终止子代理"},
+		KeyChatVerbKilledSubagent:         {en: "Killed subagent", zh: "已终止子代理"},
 		KeyChatWorkerCountPlural:          {en: "%d workers", zh: "%d 个子代理"},
 		KeyChatWorkerCountSingular:        {en: "1 worker", zh: "1 个子代理"},
 		KeyChatMathRender:                 {en: "Render", zh: "渲染"},

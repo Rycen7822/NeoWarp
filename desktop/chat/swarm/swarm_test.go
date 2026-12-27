@@ -2,6 +2,7 @@ package swarm
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 
@@ -472,5 +473,20 @@ func TestBoardBriefsOnlyCheckboxUpdatesImmediatelyInPopover(t *testing.T) {
 	}
 	if got := tt.OwnedWrites(); len(got) > 0 {
 		t.Errorf("owned reactive writes: %v", got)
+	}
+}
+
+func TestTaskSpinnerStartAngleRotatesAndHonorsReduceMotion(t *testing.T) {
+	a0 := taskSpinnerStartAngle(0, false)
+	aQuarter := taskSpinnerStartAngle(taskSpinnerPeriodMS/4, false)
+	aWrap := taskSpinnerStartAngle(taskSpinnerPeriodMS, false)
+	if math.Abs((aQuarter-a0)-math.Pi/2) > 1e-6 {
+		t.Fatalf("quarter revolution delta = %f, want pi/2", aQuarter-a0)
+	}
+	if math.Abs(aWrap-a0) > 1e-6 {
+		t.Fatalf("full revolution did not wrap cleanly: a0=%f aWrap=%f", a0, aWrap)
+	}
+	if r := taskSpinnerStartAngle(taskSpinnerPeriodMS/3, true); math.Abs(r-(-math.Pi/2)) > 1e-6 {
+		t.Fatalf("reduceMotion must keep spinner angle fixed at -pi/2, got %f", r)
 	}
 }

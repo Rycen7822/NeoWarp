@@ -158,10 +158,25 @@ func formatToolActivity(name string, args map[string]any) string {
 	case "swarm_wait":
 		return "Waiting on board"
 	case "swarm":
-		if act := argStr("action", "Action"); act != "" {
-			return "Swarm " + act
+		act := strings.ToLower(argStr("action", "Action"))
+		workerName := argStr("name", "Name")
+		switch act {
+		case "add":
+			if workerName != "" {
+				return "Spawned subagent " + workerName
+			}
+			return "Spawned subagent"
+		case "kill":
+			if workerName != "" {
+				return "Killed subagent " + workerName
+			}
+			return "Killed subagent"
+		default:
+			if act != "" {
+				return "Swarm " + act
+			}
+			return "Swarm"
 		}
-		return "Swarm"
 	default:
 		if name == "" {
 			return ""

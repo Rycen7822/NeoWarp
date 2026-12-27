@@ -365,6 +365,10 @@ func buildWireToolBlockWithSubagent(it journal.WireItem) (chatui.ToolBlock, *sub
 			if diffPatch == "" {
 				diffPatch = firstJSONString(inMap, "diff_patch", "diff", "patch")
 			}
+			if subName, subSummary, matched := resolveSwarmOrSubagentToolDisplay(name, inMap); matched {
+				name = subName
+				summary = subSummary
+			}
 		}
 	}
 	var added, removed int
@@ -462,6 +466,107 @@ func buildWireToolBlockWithSubagent(it journal.WireItem) (chatui.ToolBlock, *sub
 		subInv = &inv
 	}
 	return blk, subInv, true
+}
+
+func firstJSONStringSlice(m map[string]any, keys ...string) []string {
+	for _, k := range keys {
+		list, ok := m[k].([]any)
+		if !ok || len(list) == 0 {
+			continue
+		}
+		out := make([]string, 0, len(list))
+		for _, item := range list {
+			if s, ok := item.(string); ok {
+				if trimmed := strings.TrimSpace(s); trimmed != "" {
+					out = append(out, trimmed)
+				}
+			}
+		}
+		if len(out) > 0 {
+			return out
+		}
+	}
+	return nil
+}
+
+func resolveSwarmOrSubagentToolDisplay(toolName string, inMap map[string]any) (string, string, bool) {
+	if inMap == nil {
+		return "", "", false
+	}
+	switch strings.ToLower(strings.TrimSpace(toolName)) {
+	case "swarm":
+		act := strings.ToLower(firstJSONString(inMap, "action", "Action"))
+		workerName := firstJSONString(inMap, "name", "Name")
+		switch act {
+		case "add":
+			count := firstJSONInt(inMap, "n", "N")
+			if tasks, ok := inMap["tasks"].([]any); ok && len(tasks) > count {
+				count = len(tasks)
+			}
+			target := workerName
+			if target != "" && count > 1 {
+				target = fmt.Sprintf("%s \u00d7%d", target, count)
+			} else if target == "" && count > 1 {
+				target = fmt.Sprintf("\u00d7%d", count)
+			}
+			return "spawn_subagent", target, true
+		case "kill":
+			return "kill_subagent", workerName, true
+		case "title":
+			if title := firstJSONString(inMap, "title", "Title"); title != "" {
+				return "swarm", title, true
+			}
+		case "model":
+			model := firstJSONString(inMap, "model", "Model")
+			switch {
+			case workerName != "" && model != "":
+				return "swarm", workerName + " \u2192 " + model, true
+			case model != "":
+				return "swarm", model, true
+			case workerName != "":
+				return "swarm", workerName, true
+			}
+		case "status":
+			return "swarm", "swarm status", true
+		case "models":
+			return "swarm", "swarm models", true
+		}
+	case "manage_subagents":
+		act := strings.ToLower(firstJSONString(inMap, "Action", "action"))
+		switch act {
+		case "kill":
+			target := firstJSONString(inMap, "name", "Name")
+			if target == "" {
+				if ids := firstJSONStringSlice(inMap, "ConversationIds", "conversation_ids", "conversationIds"); len(ids) > 0 {
+					target = strings.Join(ids, ", ")
+				}
+			}
+			return "kill_subagent", target, true
+		case "kill_all":
+			return "kill_subagent", "all", true
+		case "list":
+			return "manage_subagents", "list subagents", true
+		}
+	}
+	return "", "", false
+}
+
+func isRawSubagentManagerTool(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "swarm", "manage_subagents":
+		return true
+	default:
+		return false
+	}
+}
+
+func isSpecializedSubagentActionTool(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "spawn_subagent", "kill_subagent":
+		return true
+	default:
+		return false
+	}
 }
 
 func extractThenRunCommand(v any) string {
@@ -1191,7 +1296,9 @@ func mergeExistingToolBlocks(existing, incoming []chatui.ToolBlock) []chatui.Too
 		if !ok {
 			continue
 		}
-		if (inc.Name == "" || strings.EqualFold(inc.Name, "tool")) && prev.Name != "" {
+		rawIncName := inc.Name
+		if (inc.Name == "" || strings.EqualFold(inc.Name, "tool") ||
+			(isSpecializedSubagentActionTool(prev.Name) && isRawSubagentManagerTool(inc.Name))) && prev.Name != "" {
 			inc.Name = prev.Name
 		}
 		if inc.Command == "" && prev.Command != "" {
@@ -1229,7 +1336,8 @@ func mergeExistingToolBlocks(existing, incoming []chatui.ToolBlock) []chatui.Too
 		if inc.DurationMs <= 0 && prev.DurationMs > 0 {
 			inc.DurationMs = prev.DurationMs
 		}
-		if isFallbackToolSummary(inc.Summary, inc.Name, inc.Command, inc.Path) &&
+		if (isFallbackToolSummary(inc.Summary, inc.Name, inc.Command, inc.Path) ||
+			isFallbackToolSummary(inc.Summary, rawIncName, inc.Command, inc.Path)) &&
 			!isFallbackToolSummary(prev.Summary, prev.Name, prev.Command, prev.Path) {
 			inc.Summary = prev.Summary
 		} else if inc.Summary == "" && prev.Summary != "" {

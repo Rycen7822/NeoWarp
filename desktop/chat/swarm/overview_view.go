@@ -173,6 +173,24 @@ func renderTaskRow(
 	})
 }
 
+const (
+	taskSpinnerPeriodMS = int64(1000)
+	taskSpinnerFPS      = float32(30)
+	taskSpinnerSweep    = math.Pi * 1.35
+)
+
+func taskSpinnerStartAngle(nowMS int64, reduceMotion bool) float64 {
+	start := -math.Pi / 2
+	if reduceMotion {
+		return start
+	}
+	ms := nowMS % taskSpinnerPeriodMS
+	if ms < 0 {
+		ms += taskSpinnerPeriodMS
+	}
+	return start + (float64(ms)/float64(taskSpinnerPeriodMS))*2*math.Pi
+}
+
 func renderTaskStatusGlyph(t kit.Tokens, status string) {
 	p := t.Palette
 	box := ui.Box().Style(s.Width(14), s.Height(14), s.Margin(2, 0, 0, 0), s.NoShrink(true))
@@ -187,11 +205,19 @@ func renderTaskStatusGlyph(t kit.Tokens, status string) {
 		addArcPath(&bg, cx, cy, rad, 0, math.Pi*2, 20)
 		pa.StrokePath(&bg, 1.5, kit.Color(p.Outline))
 		var arc ui.Path
+		arc.Cap(ui.RoundCap)
 		col := kit.Color(p.StatusWarning.Solid())
+		startAngle := -math.Pi / 2
 		if status == "standing_by" {
 			col = kit.Color(p.TextSub)
+		} else if status == "running" {
+			reduce := pa.ReduceMotion()
+			startAngle = taskSpinnerStartAngle(pa.Now().UnixMilli(), reduce)
+			if !reduce {
+				pa.AnimationFrameRate(taskSpinnerFPS)
+			}
 		}
-		addArcPath(&arc, cx, cy, rad, -math.Pi/2, math.Pi*0.75, 16)
+		addArcPath(&arc, cx, cy, rad, startAngle, startAngle+taskSpinnerSweep, 16)
 		pa.StrokePath(&arc, 1.6, col)
 	})
 }

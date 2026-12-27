@@ -5752,6 +5752,78 @@ func TestBuildWireToolBlockExtractsMetisActionFusionThenRun(t *testing.T) {
 	}
 }
 
+func TestBuildWireToolBlockSwarmAndManageSubagentActions(t *testing.T) {
+	addBlk, ok := buildWireToolBlock(journal.WireItem{
+		ItemID:         "sw-add-1",
+		Kind:           journal.ItemKindToolCall,
+		Role:           "tool",
+		ToolName:       "swarm",
+		LifecycleState: "completed",
+		RawInput:       []byte(`{"action":"add","name":"daemon-agent-audit","brief":"Audit daemon"}`),
+	})
+	if !ok || addBlk.Name != "spawn_subagent" || addBlk.Summary != "daemon-agent-audit" {
+		t.Fatalf("swarm add block = %+v (ok=%v), want spawn_subagent / daemon-agent-audit", addBlk, ok)
+	}
+
+	shardedBlk, ok := buildWireToolBlock(journal.WireItem{
+		ItemID:         "sw-add-n",
+		Kind:           journal.ItemKindToolCall,
+		Role:           "tool",
+		ToolName:       "swarm",
+		LifecycleState: "running",
+		RawInput:       []byte(`{"action":"add","name":"hunter","tasks":["a","b","c"],"brief":"Hunt"}`),
+	})
+	if !ok || shardedBlk.Name != "spawn_subagent" || shardedBlk.Summary != "hunter \u00d73" {
+		t.Fatalf("swarm sharded add block = %+v (ok=%v)", shardedBlk, ok)
+	}
+
+	killBlk, ok := buildWireToolBlock(journal.WireItem{
+		ItemID:         "sw-kill-1",
+		Kind:           journal.ItemKindToolCall,
+		Role:           "tool",
+		ToolName:       "swarm",
+		LifecycleState: "completed",
+		RawInput:       []byte(`{"action":"kill","name":"plugin-arch-verifier"}`),
+	})
+	if !ok || killBlk.Name != "kill_subagent" || killBlk.Summary != "plugin-arch-verifier" {
+		t.Fatalf("swarm kill block = %+v (ok=%v), want kill_subagent / plugin-arch-verifier", killBlk, ok)
+	}
+
+	merged := mergeExistingToolBlocks([]chatui.ToolBlock{killBlk}, []chatui.ToolBlock{{
+		ID:      "sw-kill-1",
+		Name:    "swarm",
+		Summary: "swarm",
+		Status:  chatui.ToolStatusDone,
+	}})
+	if len(merged) != 1 || merged[0].Name != "kill_subagent" || merged[0].Summary != "plugin-arch-verifier" {
+		t.Fatalf("mergeExistingToolBlocks lost specialized swarm kill metadata: %+v", merged)
+	}
+
+	manageKill, ok := buildWireToolBlock(journal.WireItem{
+		ItemID:         "ms-kill-1",
+		Kind:           journal.ItemKindToolCall,
+		Role:           "tool",
+		ToolName:       "manage_subagents",
+		LifecycleState: "completed",
+		RawInput:       []byte(`{"Action":"kill","ConversationIds":["conv-abc"]}`),
+	})
+	if !ok || manageKill.Name != "kill_subagent" || manageKill.Summary != "conv-abc" {
+		t.Fatalf("manage_subagents kill = %+v (ok=%v)", manageKill, ok)
+	}
+
+	manageKillAll, ok := buildWireToolBlock(journal.WireItem{
+		ItemID:         "ms-kill-all",
+		Kind:           journal.ItemKindToolCall,
+		Role:           "tool",
+		ToolName:       "manage_subagents",
+		LifecycleState: "completed",
+		RawInput:       []byte(`{"Action":"kill_all"}`),
+	})
+	if !ok || manageKillAll.Name != "kill_subagent" || manageKillAll.Summary != "all" {
+		t.Fatalf("manage_subagents kill_all = %+v (ok=%v)", manageKillAll, ok)
+	}
+}
+
 func TestChatFileClickOpensPreviewWithActionsMenuAndRealTimeDiffCounts(t *testing.T) {
 	loadGhosttyForTest(t)
 
