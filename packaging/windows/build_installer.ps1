@@ -430,10 +430,12 @@ $pointerObj = [ordered]@{
     target_exe_sha256 = $appExeHash
     ghostty_vt_dll    = $ghostty.Name
     ghostty_vt_sha256 = $stagedGhosttyHash
-    conpty_dll        = 'conpty.dll'
-    conpty_dll_sha256 = $conptyHash
-    previous_version  = ''
-    updated_at        = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
+    conpty_dll             = 'conpty.dll'
+    conpty_dll_sha256      = $conptyHash
+    pty_protocol_version   = 1
+    agent_protocol_version = 1
+    previous_version       = ''
+    updated_at             = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
 }
 $currentJsonPath = Join-Path $resolvedStageDir 'current.json'
 Write-Utf8NoBomLF -FilePath $currentJsonPath -Text (($pointerObj | ConvertTo-Json -Depth 4) + "`n")
@@ -757,7 +759,8 @@ function Sync-PortableTarget {
         Write-PortableLauncherCmd -TargetDir $resolvedTarget
         Sync-SystemSkillsSafe -DataDir $dataDir -SystemSkillsSrc $SystemSkillsSrc -HotMode
 
-        $switchOut = (& $targetShim "--shim-switch-version=$Ver" --app-root $resolvedTarget | Out-String).Trim()
+        $switchOut = (& $targetShim "--shim-switch-version=$Ver" --app-root $resolvedTarget `
+            -pty-protocol-version 1 -agent-protocol-version 1 | Out-String).Trim()
         if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($switchOut)) {
             throw "HotStage --shim-switch-version failed (exit=$LASTEXITCODE): $switchOut"
         }

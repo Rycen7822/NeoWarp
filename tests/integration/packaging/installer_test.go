@@ -51,7 +51,7 @@ func TestWindowsInstallerCoexistenceAndHandoffISS(t *testing.T) {
 		"  Flags: runhidden waituntilterminated; \\\r\n" +
 		"  StatusMsg: \"Preparing NeoWarp ADE upgrade handoff...\""
 	switchBlock := "Filename: \"{app}\\{#MyAppExeName}\"; \\\r\n" +
-		"  Parameters: \"--shim-switch-version={#MyAppVersion} --gc\"; \\\r\n" +
+		"  Parameters: \"--shim-switch-version={#MyAppVersion} -pty-protocol-version 1 -agent-protocol-version 1 --gc\"; \\\r\n" +
 		"  Flags: runhidden waituntilterminated; \\\r\n" +
 		"  StatusMsg: \"Activating NeoWarp ADE {#MyAppVersion}...\""
 	normSrc := strings.ReplaceAll(src, "\r\n", "\n")

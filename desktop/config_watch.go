@@ -257,6 +257,7 @@ func (sh *Shell) runConfigWatchLoop(ctx context.Context, settingsPath string, pe
 		bootstrapDir = filepath.Join(dataDir, "plugins", "bootstrap")
 		daemonPluginDirs = []string{
 			filepath.Join(dataDir, "plugins", "acp.d"),
+			filepath.Join(dataDir, "plugins", "adapters.d"),
 			filepath.Join(dataDir, "plugins", "warehouse"),
 			filepath.Join(dataDir, "plugins", "openui"),
 		}

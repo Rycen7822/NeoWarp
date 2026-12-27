@@ -22,6 +22,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/core/chat/delivery"
 	"github.com/Rycen7822/NeoWarp/core/chat/handoff"
 	chatjournal "github.com/Rycen7822/NeoWarp/core/chat/journal"
+	"github.com/Rycen7822/NeoWarp/runtime/agenthost"
 )
 
 var (
@@ -56,6 +57,8 @@ type ServiceOptions struct {
 	RepoRoot               string
 	EnableLiveAdapters     bool
 	AdapterFactory         func(providerKind string) (adapters.Adapter, error)
+	AgentHost              *agenthost.Manager
+	HandoffDataDir         string
 	CatalogProbe           catalog.Probe
 	RevertProvider         func(ctx context.Context, rec checkpoints.RewindRecord) (checkpoints.RewindProviderOutcome, error)
 	ResolveSessionLaunch   func(ctx context.Context, sess chatjournal.Session, providerKind string) SessionLaunchOverrides
@@ -84,33 +87,34 @@ type Service struct {
 	prompts     *PromptRegistry
 	leases      *handoff.LeaseStore
 
-	ownerPID         int
-	ownerStartedAt   int64
-	ownerFences      map[string]int64
-	streamMu         sync.Mutex
-	streams          map[string]*sessionStream
-	liveMu           sync.Mutex
-	liveOpenLocks    map[string]*sync.Mutex
-	liveSessions     map[string]*liveSessionEntry
-	liveTurns        map[string]*liveTurnState
-	liveSessionLife  map[string]liveSessionLife
-	dispatchGen      map[string]uint64
-	clearGen         map[string]uint64
-	activeDispatches map[string]map[uint64]uint64
-	nextDispatchID   atomic.Uint64
-	sessionPlans     map[string][]adapters.PlanStep
-	sessionCommands  map[string][]adapters.SlashCommand
-	closedSessions   map[string]struct{}
-	cmdCacheMu       sync.Mutex
-	cmdCache         map[string]*cmdCacheEntry
-	cmdInFlight      map[string]*cmdInFlightCall
-	cmdSchemaReady   bool
-	optSchemaMu      sync.Mutex
-	optSchemaReady   bool
-	liveCtx          context.Context
-	liveCancel       context.CancelFunc
-	liveWG           sync.WaitGroup
-	sendMu           sync.Mutex
+	ownerPID            int
+	ownerStartedAt      int64
+	ownerFences         map[string]int64
+	streamMu            sync.Mutex
+	streams             map[string]*sessionStream
+	liveMu              sync.Mutex
+	liveOpenLocks       map[string]*sync.Mutex
+	liveSessions        map[string]*liveSessionEntry
+	liveTurns           map[string]*liveTurnState
+	liveSessionLife     map[string]liveSessionLife
+	dispatchGen         map[string]uint64
+	clearGen            map[string]uint64
+	activeDispatches    map[string]map[uint64]uint64
+	nextDispatchID      atomic.Uint64
+	sessionPlans        map[string][]adapters.PlanStep
+	sessionCommands     map[string][]adapters.SlashCommand
+	closedSessions      map[string]struct{}
+	cmdCacheMu          sync.Mutex
+	cmdCache            map[string]*cmdCacheEntry
+	cmdInFlight         map[string]*cmdInFlightCall
+	cmdSchemaReady      bool
+	optSchemaMu         sync.Mutex
+	optSchemaReady      bool
+	liveCtx             context.Context
+	liveCancel          context.CancelFunc
+	liveWG              sync.WaitGroup
+	sendMu              sync.Mutex
+	detachingForHotSwap atomic.Bool
 }
 
 // NewService constructs a chat Service over opts.DB and launches an initial
@@ -190,6 +194,7 @@ func NewService(opts ServiceOptions) (*Service, error) {
 	}
 	js.SetBeforeUpsertHook(svc.FlushStream)
 	recCtx, recCancel := context.WithTimeout(svc.liveCtx, 5*time.Second)
+	_, _ = svc.ReattachHostedSessionsOnStartup(recCtx)
 	_ = svc.RecoverOnRestart(recCtx)
 	recCancel()
 	svc.liveWG.Add(1)

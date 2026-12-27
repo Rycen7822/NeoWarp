@@ -21,6 +21,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters/agui"
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters/claude"
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters/codex"
+	"github.com/Rycen7822/NeoWarp/core/chat/adapters/extplugin"
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters/pi"
 	"github.com/Rycen7822/NeoWarp/core/chat/attachments"
 	"github.com/Rycen7822/NeoWarp/core/chat/catalog"
@@ -29,8 +30,10 @@ import (
 	"github.com/Rycen7822/NeoWarp/core/chat/handoff"
 	chatjournal "github.com/Rycen7822/NeoWarp/core/chat/journal"
 	wspath "github.com/Rycen7822/NeoWarp/core/workspace/path"
+	"github.com/Rycen7822/NeoWarp/platform/ipc"
 	"github.com/Rycen7822/NeoWarp/platform/procutil"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
+	"github.com/Rycen7822/NeoWarp/runtime/agenthost"
 )
 
 type liveTurnItemKind string
@@ -107,6 +110,7 @@ type liveTurnState struct {
 
 type liveSessionEntry struct {
 	session            adapters.LiveSession
+	remote             *agenthost.RemoteSession
 	providerKind       string
 	wslDistro          string
 	perm               adapters.PermissionMode
@@ -169,6 +173,9 @@ func CanonicalProvider(providerKind string) string {
 
 // AgentSupportsApproval reports whether the named chat provider supports interactive approval gates.
 func AgentSupportsApproval(agent string) bool {
+	if _, ok := extplugin.Lookup(agent); ok {
+		return true
+	}
 	kind := strings.ToLower(strings.TrimSpace(agent))
 	if kind == "" {
 		return false
@@ -186,13 +193,17 @@ func AgentSupportsApproval(agent string) bool {
 }
 
 func (s *Service) liveAdaptersEnabled() bool {
-	return s.opts.EnableLiveAdapters || s.opts.AdapterFactory != nil
+	return s.opts.EnableLiveAdapters || s.opts.AdapterFactory != nil ||
+		(s.opts.AgentHost != nil && s.opts.AgentHost.Available())
 }
 
 func (s *Service) resolveAdapter(providerKind string) (adapters.Adapter, error) {
 	kind := CanonicalProvider(providerKind)
 	if s.opts.AdapterFactory != nil {
 		return s.opts.AdapterFactory(kind)
+	}
+	if adp, ok := extplugin.NewAdapter(providerKind); ok {
+		return adp, nil
 	}
 	switch kind {
 	case "codex":
@@ -909,7 +920,8 @@ func (s *Service) runLiveDispatch(in liveDispatchInput, gen uint64) (*liveTurnSt
 
 	live, entry, sessionReplaced, err := s.openOrGetLiveSession(ctx, in, gen)
 	if err != nil {
-		if ctx.Err() != nil || s.isDispatchStale(sessID, gen) {
+		if ctx.Err() != nil || s.isDispatchStale(sessID, gen) ||
+			s.detachingForHotSwap.Load() || errors.Is(err, agenthost.ErrSessionDetached) {
 			return nil, nil, ""
 		}
 		s.setSubmissionDispatchState(ctx, sessID, in.Epoch, in.MessageID, "rejected")
@@ -1019,7 +1031,8 @@ func (s *Service) runLiveDispatch(in liveDispatchInput, gen uint64) (*liveTurnSt
 		}
 	}
 	if err != nil {
-		if ctx.Err() != nil || s.isDispatchStale(sessID, gen) {
+		if ctx.Err() != nil || s.isDispatchStale(sessID, gen) ||
+			s.detachingForHotSwap.Load() || errors.Is(err, agenthost.ErrSessionDetached) {
 			return nil, nil, ""
 		}
 		s.setSubmissionDispatchState(ctx, sessID, in.Epoch, in.MessageID, "rejected")
@@ -1184,9 +1197,14 @@ func (s *Service) openOrGetLiveSession(
 		_ = staleToClose.Close(context.Background())
 	}
 
-	adp, err := s.resolveAdapter(wantProvider)
-	if err != nil {
-		return nil, nil, false, err
+	useAgentHost := s.opts.AgentHost != nil && s.opts.AgentHost.Available() && s.opts.AdapterFactory == nil
+	var adp adapters.Adapter
+	if !useAgentHost {
+		var err error
+		adp, err = s.resolveAdapter(wantProvider)
+		if err != nil {
+			return nil, nil, false, err
+		}
 	}
 	wslDistro := resolveWSLDistro(in.Session.EnvID, "")
 	cwd := strings.TrimSpace(in.Session.WorkspaceDir)
@@ -1275,14 +1293,50 @@ func (s *Service) openOrGetLiveSession(
 			return s.handleLiveInboundRequest(reqCtx, sessID, in.Epoch, wantProvider, projectKey, entry, req)
 		},
 	}
-	live, err := adp.Open(ctx, openCfg)
-	sessionReplaced := false
-	if err != nil && savedPID != "" && errors.Is(err, adapters.ErrSessionRestoreFailed) &&
-		ctx.Err() == nil && !s.isDispatchStale(sessID, gen) {
-		openCfg.SessionID = ""
+	var (
+		live            adapters.LiveSession
+		remote          *agenthost.RemoteSession
+		err             error
+		sessionReplaced bool
+	)
+	if useAgentHost {
+		rs, _, _, oerr := s.opts.AgentHost.OpenOrReattach(ctx, agenthost.OpenOrReattachParams{
+			SessionKey: sessID,
+			Provider:   wantProvider,
+			Config:     openCfg,
+		})
+		if oerr != nil && savedPID != "" && errors.Is(oerr, adapters.ErrSessionRestoreFailed) &&
+			ctx.Err() == nil && !s.isDispatchStale(sessID, gen) {
+			openCfg.SessionID = ""
+			rs, _, _, oerr = s.opts.AgentHost.OpenOrReattach(ctx, agenthost.OpenOrReattachParams{
+				SessionKey: sessID,
+				Provider:   wantProvider,
+				Config:     openCfg,
+				ForceNew:   true,
+			})
+			if oerr == nil {
+				sessionReplaced = true
+			}
+		}
+		if oerr != nil && errors.Is(oerr, agenthost.ErrHostBinaryNotFound) {
+			useAgentHost = false
+			adp, err = s.resolveAdapter(wantProvider)
+			if err == nil {
+				live, err = adp.Open(ctx, openCfg)
+			}
+		} else {
+			live, remote, err = rs, rs, oerr
+		}
+	}
+	if !useAgentHost && live == nil && err == nil {
 		live, err = adp.Open(ctx, openCfg)
-		if err == nil {
-			sessionReplaced = true
+		if err != nil && savedPID != "" && errors.Is(err, adapters.ErrSessionRestoreFailed) &&
+			ctx.Err() == nil && !s.isDispatchStale(sessID, gen) {
+			openCfg.SessionID = ""
+			live, err = adp.Open(ctx, openCfg)
+			if err == nil {
+				sessionReplaced = true
+			}
 		}
 	}
 	if err != nil {
@@ -1302,6 +1356,7 @@ func (s *Service) openOrGetLiveSession(
 		return nil, nil, false, context.Canceled
 	}
 	entry.session = live
+	entry.remote = remote
 	s.liveSessions[sessID] = entry
 	s.liveMu.Unlock()
 
@@ -3612,6 +3667,469 @@ func (s *Service) closeAllLiveSessions() {
 			s.opts.OnSessionClosed(id)
 		}
 	}
+}
+
+type agentHandoffSegment struct {
+	ItemID            string `json:"item_id"`
+	ProviderItemID    string `json:"provider_item_id,omitempty"`
+	ProducerAgentID   string `json:"producer_agent_id,omitempty"`
+	ProducerParentRef string `json:"producer_parent_ref,omitempty"`
+	Role              string `json:"role"`
+	Text              string `json:"text"`
+}
+
+type agentHandoffSession struct {
+	SessionID          string                `json:"session_id"`
+	Epoch              string                `json:"epoch"`
+	TurnID             string                `json:"turn_id,omitempty"`
+	UserMessageID      string                `json:"user_message_id,omitempty"`
+	TurnRunning        bool                  `json:"turn_running,omitempty"`
+	TurnStartedEmitted bool                  `json:"turn_started_emitted,omitempty"`
+	Compacting         bool                  `json:"compacting,omitempty"`
+	ActiveSegments     []agentHandoffSegment `json:"active_segments,omitempty"`
+	ProviderKind       string                `json:"provider_kind"`
+	WSLDistro          string                `json:"wsl_distro,omitempty"`
+	Permission         string                `json:"permission,omitempty"`
+	Model              string                `json:"model,omitempty"`
+	Effort             string                `json:"effort,omitempty"`
+	AfterSeq           uint64                `json:"after_seq"`
+	Ref                agenthost.HostRef     `json:"ref"`
+}
+
+type agentHandoffManifest struct {
+	Version  int                   `json:"version"`
+	SavedAt  string                `json:"saved_at"`
+	Sessions []agentHandoffSession `json:"sessions"`
+}
+
+func (s *Service) agentHandoffManifestPath() string {
+	if s == nil {
+		return ""
+	}
+	dir := strings.TrimSpace(s.opts.HandoffDataDir)
+	if dir == "" && s.opts.AgentHost != nil {
+		dir = strings.TrimSpace(s.opts.AgentHost.DataDir())
+	}
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, "run", "agent-handoff.json")
+}
+
+// HasHostedSessions reports whether any live chat session is currently hosted in neowarp-agent.
+func (s *Service) HasHostedSessions() bool {
+	if s == nil {
+		return false
+	}
+	s.liveMu.Lock()
+	defer s.liveMu.Unlock()
+	for _, entry := range s.liveSessions {
+		if entry != nil && entry.remote != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// AllActiveSessionsHosted reports whether every active chat session is backed by neowarp-agent.
+func (s *Service) AllActiveSessionsHosted() bool {
+	if s == nil {
+		return false
+	}
+	activeSessions, _, _ := s.activeWorkSnapshot()
+	s.liveMu.Lock()
+	defer s.liveMu.Unlock()
+	for sid := range activeSessions {
+		entry := s.liveSessions[sid]
+		if entry == nil || entry.remote == nil {
+			return false
+		}
+	}
+	for _, entry := range s.liveSessions {
+		if entry != nil && entry.session != nil && entry.remote == nil {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Service) hasHostedLiveSession(sessionID string) bool {
+	if s == nil || strings.TrimSpace(sessionID) == "" {
+		return false
+	}
+	s.liveMu.Lock()
+	entry := s.liveSessions[sessionID]
+	ok := entry != nil && entry.remote != nil
+	s.liveMu.Unlock()
+	return ok
+}
+
+// DetachHostedSessionsForHotSwap detaches all neowarp-agent hosted sessions without terminating them,
+// flushes stream buffers, and writes <dataDir>/run/agent-handoff.json for the successor daemon.
+func (s *Service) DetachHostedSessionsForHotSwap(ctx context.Context) (int, error) {
+	if s == nil {
+		return 0, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	s.detachingForHotSwap.Store(true)
+
+	type detachItem struct {
+		sid   string
+		entry *liveSessionEntry
+		turn  *liveTurnState
+	}
+	s.liveMu.Lock()
+	items := make([]detachItem, 0, len(s.liveSessions))
+	for sid, entry := range s.liveSessions {
+		if entry == nil || entry.remote == nil {
+			continue
+		}
+		items = append(items, detachItem{
+			sid:   sid,
+			entry: entry,
+			turn:  s.liveTurns[sid],
+		})
+	}
+	s.liveMu.Unlock()
+
+	if len(items) == 0 {
+		return 0, nil
+	}
+	slices.SortFunc(items, func(a, b detachItem) int {
+		return strings.Compare(a.sid, b.sid)
+	})
+
+	manifest := agentHandoffManifest{
+		Version:  1,
+		SavedAt:  time.Now().UTC().Format(time.RFC3339Nano),
+		Sessions: make([]agentHandoffSession, 0, len(items)),
+	}
+	var errs []error
+	for _, it := range items {
+		if derr := it.entry.remote.Detach(); derr != nil && !errors.Is(derr, agenthost.ErrSessionDetached) {
+			errs = append(errs, derr)
+		}
+		s.FlushStream(it.sid)
+
+		rec := agentHandoffSession{
+			SessionID:    it.sid,
+			ProviderKind: it.entry.providerKind,
+			WSLDistro:    it.entry.wslDistro,
+			Permission:   string(it.entry.perm),
+			Model:        it.entry.model,
+			Effort:       it.entry.effort,
+			AfterSeq:     it.entry.remote.LastSeq(),
+			Ref:          it.entry.remote.HostRef(),
+		}
+		if it.turn != nil {
+			it.turn.mu.Lock()
+			rec.Epoch = it.turn.epoch
+			rec.TurnID = it.turn.turnID
+			rec.UserMessageID = it.turn.userMessageID
+			rec.TurnRunning = it.turn.active && !it.turn.finished
+			rec.TurnStartedEmitted = it.turn.turnStartedEmitted
+			rec.Compacting = it.turn.compacting
+			if rec.TurnRunning && len(it.turn.activeText) > 0 {
+				keys := make([]string, 0, len(it.turn.activeText))
+				for k := range it.turn.activeText {
+					keys = append(keys, k)
+				}
+				slices.Sort(keys)
+				for _, k := range keys {
+					seg := it.turn.activeText[k]
+					if seg == nil || seg.persisted {
+						continue
+					}
+					rec.ActiveSegments = append(rec.ActiveSegments, agentHandoffSegment{
+						ItemID:            seg.itemID,
+						ProviderItemID:    seg.providerItemID,
+						ProducerAgentID:   seg.producerAgentID,
+						ProducerParentRef: seg.producerParentRef,
+						Role:              seg.role,
+						Text:              seg.buf.String(),
+					})
+				}
+			}
+			it.turn.mu.Unlock()
+		}
+		if rec.Epoch == "" {
+			if st, serr := s.loadSessionStateEpoch(ctx, it.sid); serr == nil {
+				rec.Epoch = st
+			}
+		}
+		manifest.Sessions = append(manifest.Sessions, rec)
+	}
+
+	s.liveMu.Lock()
+	for _, it := range items {
+		if s.liveSessions[it.sid] == it.entry {
+			delete(s.liveSessions, it.sid)
+		}
+		if s.liveTurns[it.sid] == it.turn {
+			delete(s.liveTurns, it.sid)
+		}
+		if life, ok := s.liveSessionLife[it.sid]; ok {
+			if life.cancel != nil {
+				life.cancel()
+			}
+			delete(s.liveSessionLife, it.sid)
+		}
+	}
+	s.liveMu.Unlock()
+
+	if s.liveCancel != nil {
+		s.liveCancel()
+	}
+	s.liveWG.Wait()
+	s.releaseAllOwnedSessions()
+
+	if path := s.agentHandoffManifestPath(); path != "" {
+		if err := writeAgentHandoffManifest(path, manifest); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return len(manifest.Sessions), errors.Join(errs...)
+}
+
+func (s *Service) loadSessionStateEpoch(ctx context.Context, sessionID string) (string, error) {
+	if s == nil || s.db == nil {
+		return "", nil
+	}
+	var epoch string
+	err := s.db.QueryRowContext(
+		ctx,
+		`SELECT epoch FROM chat_state WHERE session_id = ?`,
+		sessionID,
+	).Scan(&epoch)
+	return strings.TrimSpace(epoch), err
+}
+
+func writeAgentHandoffManifest(path string, manifest agentHandoffManifest) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	raw, err := json.MarshalIndent(manifest, "", "  ")
+	if err != nil {
+		return err
+	}
+	raw = append(raw, '\n')
+	tmp := fmt.Sprintf("%s.%d.tmp", path, time.Now().UnixNano())
+	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return os.WriteFile(path, raw, 0o600)
+	}
+	return nil
+}
+
+// ReattachHostedSessionsOnStartup reattaches detached running turns and warm idle sessions
+// from <dataDir>/run/agent-handoff.json and live neowarp-agent HostLeases without spawning new hosts.
+func (s *Service) ReattachHostedSessionsOnStartup(ctx context.Context) (int, error) {
+	if s == nil || s.opts.AgentHost == nil || s.db == nil {
+		return 0, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	manifestPath := s.agentHandoffManifestPath()
+	var manifest agentHandoffManifest
+	hasManifest := false
+	if manifestPath != "" {
+		if raw, err := os.ReadFile(manifestPath); err == nil {
+			if json.Unmarshal(raw, &manifest) == nil && len(manifest.Sessions) > 0 {
+				hasManifest = true
+			}
+			_ = os.Remove(manifestPath)
+		}
+	}
+
+	hasLiveLeases := false
+	if dataDir := strings.TrimSpace(s.opts.AgentHost.DataDir()); dataDir != "" {
+		hasLiveLeases = len(ipc.ListLiveHostLeases(dataDir, "agent")) > 0
+	}
+	if !hasManifest && !hasLiveLeases {
+		return 0, nil
+	}
+
+	seen := make(map[string]struct{}, len(manifest.Sessions))
+	candidates := make([]agentHandoffSession, 0, len(manifest.Sessions))
+	for _, rec := range manifest.Sessions {
+		sid := strings.TrimSpace(rec.SessionID)
+		if sid == "" {
+			continue
+		}
+		if _, dup := seen[sid]; dup {
+			continue
+		}
+		seen[sid] = struct{}{}
+		candidates = append(candidates, rec)
+	}
+
+	if liveEntries, err := s.opts.AgentHost.ListAllLiveSessions(ctx); err == nil {
+		for _, item := range liveEntries {
+			sid := strings.TrimSpace(item.Summary.SessionKey)
+			if sid == "" {
+				continue
+			}
+			if _, dup := seen[sid]; dup {
+				continue
+			}
+			seen[sid] = struct{}{}
+			candidates = append(candidates, agentHandoffSession{
+				SessionID:    sid,
+				ProviderKind: CanonicalProvider(item.Summary.Provider),
+				TurnRunning:  item.Summary.Busy,
+				Ref:          item.Ref,
+			})
+		}
+	}
+
+	reattached := 0
+	var errs []error
+	for _, rec := range candidates {
+		if err := s.reattachOneHostedSession(ctx, rec); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		reattached++
+	}
+	return reattached, errors.Join(errs...)
+}
+
+func (s *Service) reattachOneHostedSession(ctx context.Context, rec agentHandoffSession) error {
+	sid := strings.TrimSpace(rec.SessionID)
+	if sid == "" || rec.Ref.HostedID == "" || rec.Ref.Endpoint.Address == "" {
+		return nil
+	}
+	sess, err := s.journal.GetSession(ctx, sid)
+	if err != nil || sess.ClosedAt != nil || sess.ClaimStatus == "closed" {
+		return nil
+	}
+	epoch := strings.TrimSpace(rec.Epoch)
+	if epoch == "" {
+		if ep, eerr := s.loadSessionStateEpoch(ctx, sid); eerr == nil {
+			epoch = ep
+		}
+	}
+	provider := CanonicalProvider(rec.ProviderKind)
+	if provider == "" {
+		provider = CanonicalProvider(sess.ProviderKind)
+	}
+	wslDistro := strings.TrimSpace(rec.WSLDistro)
+	if wslDistro == "" {
+		wslDistro = resolveWSLDistro(sess.EnvID, "")
+	}
+	entry := &liveSessionEntry{
+		providerKind: provider,
+		wslDistro:    wslDistro,
+		perm:         adapters.PermissionMode(strings.TrimSpace(rec.Permission)),
+		model:        strings.TrimSpace(rec.Model),
+		effort:       strings.TrimSpace(rec.Effort),
+	}
+	var turn *liveTurnState
+	if rec.TurnRunning || rec.Compacting {
+		turnID := strings.TrimSpace(rec.TurnID)
+		if turnID == "" {
+			turnID = newChatID("turn")
+		}
+		turn = &liveTurnState{
+			entry:              entry,
+			epoch:              epoch,
+			turnID:             turnID,
+			userMessageID:      strings.TrimSpace(rec.UserMessageID),
+			startedAt:          time.Now().UTC(),
+			turnStartedEmitted: rec.TurnStartedEmitted,
+			active:             rec.TurnRunning,
+			compacting:         rec.Compacting,
+			activeText:         make(map[string]*liveTextSegment, len(rec.ActiveSegments)),
+			tools:              make(map[string]*liveToolState),
+		}
+		for _, seg := range rec.ActiveSegments {
+			ls := &liveTextSegment{
+				itemID:            seg.ItemID,
+				providerItemID:    seg.ProviderItemID,
+				producerAgentID:   seg.ProducerAgentID,
+				producerParentRef: seg.ProducerParentRef,
+				role:              seg.Role,
+				startedAt:         turn.startedAt,
+				lifecycle:         "running",
+			}
+			ls.buf.WriteString(seg.Text)
+			turn.activeText[strings.TrimSpace(seg.ProducerAgentID)] = ls
+			kind := liveItemAssistant
+			if seg.Role == "reasoning" {
+				kind = liveItemReasoning
+			}
+			turn.order = append(turn.order, liveTurnOrderEntry{
+				kind:    kind,
+				itemID:  seg.ItemID,
+				segment: ls,
+			})
+		}
+	}
+	if _, ok := s.getOrCreateSessionLiveCtx(sid); !ok {
+		return nil
+	}
+	s.liveMu.Lock()
+	s.liveSessions[sid] = entry
+	if turn != nil {
+		turn.dispatchGen = s.dispatchGen[sid]
+		turn.clearGen = s.clearGen[sid]
+		s.liveTurns[sid] = turn
+	}
+	s.liveMu.Unlock()
+	if turn != nil {
+		s.claimSessionOwnership(ctx, sid, sess.ProviderSessionID)
+	}
+
+	projectKey := projectKeyForSession(sess)
+	hooks := agenthost.SessionHooks{
+		OnEvent: func(ev adapters.SessionEvent) {
+			s.handleLiveAdapterEvent(sid, epoch, entry, ev)
+		},
+		OnInboundRequest: func(reqCtx context.Context, req adapters.InboundRequest) (adapters.InboundDecision, error) {
+			return s.handleLiveInboundRequest(reqCtx, sid, epoch, provider, projectKey, entry, req)
+		},
+	}
+	rs, attachRes, err := s.opts.AgentHost.AttachExisting(ctx, rec.Ref, rec.AfterSeq, hooks)
+	if err != nil {
+		s.liveMu.Lock()
+		if s.liveSessions[sid] == entry {
+			delete(s.liveSessions, sid)
+		}
+		if turn != nil && s.liveTurns[sid] == turn {
+			delete(s.liveTurns, sid)
+		}
+		s.liveMu.Unlock()
+		return err
+	}
+
+	s.liveMu.Lock()
+	entry.session = rs
+	entry.remote = rs
+	if turn == nil && attachRes.Busy {
+		bt := &liveTurnState{
+			entry:       entry,
+			epoch:       epoch,
+			turnID:      newChatID("turn"),
+			dispatchGen: s.dispatchGen[sid],
+			clearGen:    s.clearGen[sid],
+			startedAt:   time.Now().UTC(),
+			active:      true,
+			tools:       make(map[string]*liveToolState),
+		}
+		s.liveTurns[sid] = bt
+		s.liveMu.Unlock()
+		s.claimSessionOwnership(ctx, sid, sess.ProviderSessionID)
+		return nil
+	}
+	s.liveMu.Unlock()
+	return nil
 }
 
 func liveSessionEndpointConfig(providerKind, accountHome string) (string, map[string]string) {

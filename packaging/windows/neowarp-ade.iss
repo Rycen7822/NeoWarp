@@ -203,7 +203,7 @@ Filename: "{app}\{#MyAppExeName}"; \
   Flags: runhidden waituntilterminated; \
   StatusMsg: "Preparing NeoWarp ADE upgrade handoff..."
 Filename: "{app}\{#MyAppExeName}"; \
-  Parameters: "--shim-switch-version={#MyAppVersion} --gc"; \
+  Parameters: "--shim-switch-version={#MyAppVersion} -pty-protocol-version 1 -agent-protocol-version 1 --gc"; \
   Flags: runhidden waituntilterminated; \
   StatusMsg: "Activating NeoWarp ADE {#MyAppVersion}..."
 Filename: "{app}\{#MyAppExeName}"; Parameters: "--shim-detach"; \

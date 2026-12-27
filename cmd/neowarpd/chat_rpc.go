@@ -54,6 +54,8 @@ func (d *Daemon) ensureChatService(ctx context.Context) (*chat.Service, error) {
 		RepoRoot:           d.opts.RepoRoot,
 		EnableLiveAdapters: d.opts.EnableLiveAdapters,
 		AdapterFactory:     d.opts.AdapterFactory,
+		AgentHost:          d.agentMgr,
+		HandoffDataDir:     d.cfg.DataDir,
 		CatalogProbe:       d.opts.CatalogProbe,
 		RevertProvider:     d.opts.RevertProvider,
 		ResolveSessionLaunch: func(

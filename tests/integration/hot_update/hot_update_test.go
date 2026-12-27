@@ -2,6 +2,7 @@ package hot_update_test
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -9,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -24,11 +26,14 @@ import (
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters"
 	"github.com/Rycen7822/NeoWarp/core/chat/catalog"
 	chatjournal "github.com/Rycen7822/NeoWarp/core/chat/journal"
+	"github.com/Rycen7822/NeoWarp/core/controlspec"
 	"github.com/Rycen7822/NeoWarp/core/feeds"
 	"github.com/Rycen7822/NeoWarp/platform/ipc"
 	"github.com/Rycen7822/NeoWarp/platform/store"
 	"github.com/Rycen7822/NeoWarp/platform/sxs"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
+	"github.com/Rycen7822/NeoWarp/runtime/agenthost"
+	"github.com/Rycen7822/NeoWarp/runtime/edge"
 )
 
 func TestHelperHotUpdateFeedWorker(t *testing.T) {
@@ -1200,5 +1205,484 @@ func TestSXSSwitchRollbackAndShimDrainHandoffDeferredBusy(t *testing.T) {
 	}
 	if portableDoc["pipe_name"] != portableHarness.ep.Address {
 		t.Fatalf("portable pipe_name = %v, want %q", portableDoc["pipe_name"], portableHarness.ep.Address)
+	}
+}
+
+func TestAgentHostDetachReattachSingleWriterDaemonSwap(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	dataDir := t.TempDir()
+	dbPath := filepath.Join(dataDir, "automation.db")
+	attDir := filepath.Join(dataDir, "chat-attachments")
+
+	agentEP, err := ipc.NamedEndpoint(dataDir, "agent-swap-e2e")
+	if err != nil {
+		t.Fatalf("NamedEndpoint agent: %v", err)
+	}
+	ln, err := ipc.Listen(agentEP)
+	if err != nil {
+		t.Fatalf("ipc.Listen agent: %v", err)
+	}
+	defer func() { _ = ln.Close() }()
+
+	var (
+		mu             sync.Mutex
+		openCalls      = make(map[string]int)
+		midOnEvent     func(adapters.SessionEvent)
+		midSendStarted = make(chan struct{}, 2)
+		midTurnFinish  = make(chan struct{})
+	)
+
+	srv := agenthost.NewServer(agenthost.ServerConfig{
+		Version:      "1.0.0-e2e",
+		BinaryHash:   strings.Repeat("a", 64),
+		Endpoint:     agentEP,
+		GraceTimeout: 30 * time.Second,
+		AdapterFactory: func(provider string) (adapters.Adapter, error) {
+			return &fakeChatAdapter{
+				openFn: func(_ context.Context, cfg adapters.SessionConfig) (adapters.LiveSession, error) {
+					key := cfg.CWD
+					mu.Lock()
+					openCalls[key]++
+					n := openCalls[key]
+					if strings.HasSuffix(key, "midturn") {
+						midOnEvent = cfg.OnEvent
+					}
+					mu.Unlock()
+					return &fakeLiveSession{
+						id: fmt.Sprintf("%s-prov-%d", filepath.Base(key), n),
+						sendFn: func(_ context.Context, req adapters.PromptRequest) error {
+							if strings.HasSuffix(key, "midturn") {
+								cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnStarted, TurnID: "turn-mid-1"})
+								cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTextDelta, TurnID: "turn-mid-1", Delta: "part1 "})
+								select {
+								case midSendStarted <- struct{}{}:
+								default:
+								}
+								<-midTurnFinish
+								return nil
+							}
+							cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnStarted, TurnID: "turn-warm-" + req.Text})
+							cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTextDelta, TurnID: "turn-warm-" + req.Text, Delta: "reply:" + req.Text})
+							cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnCompleted, TurnID: "turn-warm-" + req.Text})
+							return nil
+						},
+					}, nil
+				},
+			}, nil
+		},
+	})
+	defer srv.Close()
+	go func() { _ = srv.IPCServer().Serve(ctx, ln) }()
+
+	leasePath, err := ipc.WriteHostLease(dataDir, ipc.HostLease{
+		Role:            "agent",
+		Version:         "1.0.0-e2e",
+		BinaryHash:      strings.Repeat("a", 64),
+		ProtocolVersion: agenthost.ProtocolVersion,
+		EndpointKind:    string(agentEP.Kind),
+		EndpointAddress: agentEP.Address,
+	})
+	if err != nil {
+		t.Fatalf("WriteHostLease agent: %v", err)
+	}
+	defer ipc.RemoveHostLease(leasePath)
+
+	midDir := filepath.Join(dataDir, "ws-midturn")
+	warmDir := filepath.Join(dataDir, "ws-warm")
+	_ = os.MkdirAll(midDir, 0o755)
+	_ = os.MkdirAll(warmDir, 0o755)
+
+	st1, err := store.Open(ctx, store.OpenOptions{Path: dbPath})
+	if err != nil {
+		t.Fatalf("store.Open v1: %v", err)
+	}
+	wdb1, err := st1.WriterDB()
+	if err != nil {
+		t.Fatalf("WriterDB v1: %v", err)
+	}
+	agentMgr1 := agenthost.NewManager(agenthost.ManagerConfig{DataDir: dataDir, DefaultEndpoint: &agentEP})
+	svc1, err := chat.NewService(chat.ServiceOptions{
+		DB:                 wdb1,
+		AttachmentsDir:     attDir,
+		EnableLiveAdapters: true,
+		AgentHost:          agentMgr1,
+		HandoffDataDir:     dataDir,
+	})
+	if err != nil {
+		t.Fatalf("NewService v1: %v", err)
+	}
+
+	warmSess, err := svc1.CreateSession(ctx, chat.CreateSessionRequest{
+		ID:           "sess-warm-e2e",
+		WorkspaceDir: warmDir,
+		ProviderKind: "codex",
+	})
+	if err != nil {
+		t.Fatalf("CreateSession warm: %v", err)
+	}
+	midSess, err := svc1.CreateSession(ctx, chat.CreateSessionRequest{
+		ID:           "sess-mid-e2e",
+		WorkspaceDir: midDir,
+		ProviderKind: "codex",
+	})
+	if err != nil {
+		t.Fatalf("CreateSession mid: %v", err)
+	}
+
+	if _, err := svc1.Send(ctx, chat.SendRequest{
+		SessionID: warmSess.Session.ID,
+		MessageID: "warm-m1",
+		Text:      "one",
+	}); err != nil {
+		t.Fatalf("Send warm-m1: %v", err)
+	}
+	waitHistoryText := func(svc *chat.Service, sid, want string) {
+		t.Helper()
+		dl := time.Now().Add(4 * time.Second)
+		for time.Now().Before(dl) {
+			hist, herr := svc.HistoryPage(ctx, chat.HistoryPageRequest{SessionID: sid, Limit: 50})
+			if herr == nil {
+				for _, it := range hist.Items {
+					if it.Role == "assistant" && strings.Contains(it.PayloadJSON, want) {
+						return
+					}
+				}
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		hist, _ := svc.HistoryPage(ctx, chat.HistoryPageRequest{SessionID: sid, Limit: 50})
+		t.Fatalf("session %s never recorded assistant text %q; items=%+v", sid, want, hist.Items)
+	}
+	waitHistoryText(svc1, warmSess.Session.ID, "reply:one")
+
+	if _, err := svc1.Send(ctx, chat.SendRequest{
+		SessionID: midSess.Session.ID,
+		MessageID: "mid-m1",
+		Text:      "stream",
+	}); err != nil {
+		t.Fatalf("Send mid-m1: %v", err)
+	}
+	select {
+	case <-midSendStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for mid-turn session start")
+	}
+	time.Sleep(80 * time.Millisecond)
+
+	if !svc1.HasHostedSessions() || !svc1.AllActiveSessionsHosted() {
+		t.Fatalf("expected all sessions hosted in neowarp-agent")
+	}
+	detached, err := svc1.DetachHostedSessionsForHotSwap(ctx)
+	if err != nil || detached != 2 {
+		t.Fatalf("DetachHostedSessionsForHotSwap = (%d, %v), want (2, nil)", detached, err)
+	}
+	svc1.Close()
+	agentMgr1.Close()
+	if _, err := st1.CheckpointTruncate(ctx); err != nil {
+		t.Fatalf("CheckpointTruncate v1: %v", err)
+	}
+	if err := st1.Close(); err != nil {
+		t.Fatalf("st1.Close: %v", err)
+	}
+
+	mu.Lock()
+	emitMid := midOnEvent
+	mu.Unlock()
+	if emitMid == nil {
+		t.Fatal("missing midOnEvent callback")
+	}
+	emitMid(adapters.SessionEvent{Kind: adapters.EventTextDelta, TurnID: "turn-mid-1", Delta: "part2!"})
+	emitMid(adapters.SessionEvent{Kind: adapters.EventTurnCompleted, TurnID: "turn-mid-1"})
+	close(midTurnFinish)
+
+	st2, err := store.Open(ctx, store.OpenOptions{Path: dbPath})
+	if err != nil {
+		t.Fatalf("store.Open v2: %v", err)
+	}
+	defer func() { _ = st2.Close() }()
+	wdb2, err := st2.WriterDB()
+	if err != nil {
+		t.Fatalf("WriterDB v2: %v", err)
+	}
+	agentMgr2 := agenthost.NewManager(agenthost.ManagerConfig{DataDir: dataDir, DefaultEndpoint: &agentEP})
+	defer agentMgr2.Close()
+	svc2, err := chat.NewService(chat.ServiceOptions{
+		DB:                 wdb2,
+		AttachmentsDir:     attDir,
+		EnableLiveAdapters: true,
+		AgentHost:          agentMgr2,
+		HandoffDataDir:     dataDir,
+	})
+	if err != nil {
+		t.Fatalf("NewService v2: %v", err)
+	}
+	defer svc2.Close()
+
+	waitHistoryText(svc2, midSess.Session.ID, "part1 part2!")
+
+	if _, err := svc2.Send(ctx, chat.SendRequest{
+		SessionID: warmSess.Session.ID,
+		MessageID: "warm-m2",
+		Text:      "two",
+	}); err != nil {
+		t.Fatalf("Send warm-m2 on v2: %v", err)
+	}
+	waitHistoryText(svc2, warmSess.Session.ID, "reply:two")
+
+	mu.Lock()
+	warmOpens := openCalls[warmDir]
+	midOpens := openCalls[midDir]
+	mu.Unlock()
+	if warmOpens != 1 || midOpens != 1 {
+		t.Fatalf("expected warm & mid sessions to open once across daemon swap, got warm=%d mid=%d", warmOpens, midOpens)
+	}
+}
+
+func TestEdgeHostFeedAndMCPContinuityAcrossDaemonRestart(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	repoRoot := findRepoRoot(t)
+	binDir := t.TempDir()
+	edgeBin := filepath.Join(binDir, "neowarp-edge")
+	if runtime.GOOS == "windows" {
+		edgeBin += ".exe"
+	}
+	buildCmd := exec.Command("go", "build", "-tags", "mygo_nowebview", "-o", edgeBin, "./cmd/neowarp-edge")
+	buildCmd.Dir = repoRoot
+	if out, err := buildCmd.CombinedOutput(); err != nil {
+		t.Fatalf("build neowarp-edge: %v\n%s", err, string(out))
+	}
+
+	dataDir := t.TempDir()
+	primaryEP, err := ipc.NamedEndpoint(dataDir, "edge-e2e-primary")
+	if err != nil {
+		t.Fatalf("NamedEndpoint primary: %v", err)
+	}
+
+	startPrimary := func(genTag string) (context.CancelFunc, func(), *atomic.Int32) {
+		t.Helper()
+		var proxied atomic.Int32
+		ln, lerr := ipc.Listen(primaryEP)
+		if lerr != nil {
+			t.Fatalf("ipc.Listen primary %s: %v", genTag, lerr)
+		}
+		srv := ipc.NewServer(ipc.ServerConfig{ServerName: "neowarpd", Version: genTag})
+		srv.Register(rpcv1.MethodControlExecute, func(_ context.Context, raw json.RawMessage) (any, error) {
+			var p map[string]any
+			_ = json.Unmarshal(raw, &p)
+			if p["proxied_by"] == "edge" {
+				proxied.Add(1)
+			}
+			return map[string]any{"status": "ok", "result": map[string]any{"daemon": genTag}}, nil
+		})
+		sctx, scancel := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			_ = srv.Serve(sctx, ln)
+		}()
+		stop := func() {
+			scancel()
+			_ = ln.Close()
+			<-done
+		}
+		return scancel, stop, &proxied
+	}
+
+	_, stopV1, proxiedV1 := startPrimary("v1")
+	defer stopV1()
+
+	edgeMgr := edge.NewManager(edge.ManagerConfig{
+		DataDir:         dataDir,
+		BinaryPath:      edgeBin,
+		PrimaryEndpoint: &primaryEP,
+		IdleTimeout:     30 * time.Second,
+	})
+	defer func() {
+		_, _ = edgeMgr.Shutdown(context.Background(), true)
+		edgeMgr.Close()
+	}()
+
+	cli, err := edgeMgr.EnsureConnected(ctx)
+	if err != nil {
+		t.Fatalf("edgeMgr.EnsureConnected: %v", err)
+	}
+
+	selfExe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	feedID := bothome.ScopedBoardKey("board-1", "edge-e2e")
+	spec := bothome.FeedSpec{
+		ID:         feedID,
+		Slug:       "edge-e2e",
+		Mode:       bothome.FeedModeRPC,
+		Command:    []string{selfExe, "-test.run=^TestHelperHotUpdateFeedWorker$"},
+		IntervalMS: 500,
+		EnvVars:    map[string]string{"NEOWARP_HOT_UPDATE_FEED_HELPER": "1", "NEOWARP_HOT_UPDATE_FEED_TAG": "edge-alive"},
+	}
+	if err := cli.Call(ctx, rpcv1.MethodEdgeFeedRegister, map[string]any{
+		"bot_id":   "bot-1",
+		"scope":    feeds.ScopeBoard,
+		"owner_id": "board-1",
+		"spec":     spec,
+	}, nil); err != nil {
+		t.Fatalf("edge.feed.register: %v", err)
+	}
+	if err := cli.Call(ctx, rpcv1.MethodFeedLeaseAcquire, map[string]any{
+		"feed_id":    feedID,
+		"client_id":  "desktop-e2e",
+		"lease_kind": feeds.LeaseOwner,
+		"owner_id":   "board-1",
+	}, nil); err != nil {
+		t.Fatalf("feed.lease.acquire: %v", err)
+	}
+
+	waitEdgeFeedLive := func() {
+		t.Helper()
+		dl := time.Now().Add(4 * time.Second)
+		for time.Now().Before(dl) {
+			var snap map[string]any
+			if rerr := cli.Call(ctx, rpcv1.MethodFeedRead, map[string]any{"feed_id": feedID}, &snap); rerr == nil {
+				if snap["status"] == "running" {
+					return
+				}
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		t.Fatal("edge feed did not reach running state")
+	}
+	waitEdgeFeedLive()
+
+	pluginOn := true
+	cfgRes, err := cli.MCPConfigure(ctx, rpcv1.EdgeMCPConfigureParams{
+		PluginEnabled:   &pluginOn,
+		PrimaryEndpoint: primaryEP.Address,
+		PrimaryKind:     string(primaryEP.Kind),
+		EnsureListening: true,
+	})
+	if err != nil || cfgRes.MCPURL == "" || cfgRes.Port == 0 {
+		t.Fatalf("edge.mcp.configure failed: res=%+v err=%v", cfgRes, err)
+	}
+	mintRes, err := cli.MCPMintToken(ctx, rpcv1.EdgeMCPMintTokenParams{
+		Preset:    string(controlspec.PresetChatAgent),
+		Initiator: "e2e-test",
+		SessionID: "sess-mcp-e2e",
+	})
+	if err != nil || mintRes.Token == "" {
+		t.Fatalf("edge.mcp.mint_token failed: res=%+v err=%v", mintRes, err)
+	}
+
+	callMCPTool := func(id int) string {
+		t.Helper()
+		body := fmt.Sprintf(
+			`{"jsonrpc":"2.0","id":%d,"method":"tools/call","params":{"name":"neowarp_terminal_list","arguments":{}}}`,
+			id,
+		)
+		req, rerr := http.NewRequestWithContext(ctx, http.MethodPost, cfgRes.MCPURL, bytes.NewBufferString(body))
+		if rerr != nil {
+			t.Fatalf("NewRequest: %v", rerr)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+mintRes.Token)
+		resp, derr := http.DefaultClient.Do(req)
+		if derr != nil {
+			t.Fatalf("POST %s: %v", cfgRes.MCPURL, derr)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		raw, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("MCP HTTP status %d: %s", resp.StatusCode, string(raw))
+		}
+		return string(raw)
+	}
+
+	if bodyV1 := callMCPTool(1); !strings.Contains(bodyV1, "v1") || proxiedV1.Load() != 1 {
+		t.Fatalf("expected MCP proxy to v1: body=%s proxied=%d", bodyV1, proxiedV1.Load())
+	}
+
+	stopV1()
+	var snapDuringRestart map[string]any
+	if err := cli.Call(ctx, rpcv1.MethodFeedRead, map[string]any{"feed_id": feedID}, &snapDuringRestart); err != nil ||
+		snapDuringRestart["status"] != "running" {
+		t.Fatalf("feed must stay running on neowarp-edge while primary neowarpd is down: snap=%+v err=%v",
+			snapDuringRestart, err)
+	}
+
+	_, stopV2, proxiedV2 := startPrimary("v2")
+	defer stopV2()
+
+	if bodyV2 := callMCPTool(2); !strings.Contains(bodyV2, "v2") || proxiedV2.Load() != 1 {
+		t.Fatalf("expected same MCP URL+token to survive primary neowarpd restart to v2: body=%s proxied=%d",
+			bodyV2, proxiedV2.Load())
+	}
+}
+
+func TestSxSPokeAndProtocolVersionGuardIntegration(t *testing.T) {
+	appRoot := t.TempDir()
+	stageVersion := func(ver string) {
+		t.Helper()
+		vDir := filepath.Join(appRoot, "versions", ver)
+		if err := os.MkdirAll(vDir, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", vDir, err)
+		}
+		if err := os.WriteFile(filepath.Join(vDir, "neowarp.exe"), []byte("exe-"+ver), 0o644); err != nil {
+			t.Fatalf("write exe: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(vDir, "ghostty-vt.dll"), []byte("vt-"+ver), 0o644); err != nil {
+			t.Fatalf("write vt: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(vDir, "conpty.dll"), []byte("conpty-"+ver), 0o644); err != nil {
+			t.Fatalf("write conpty: %v", err)
+		}
+	}
+	stageVersion("1.0.0")
+	stageVersion("2.0.0")
+
+	if _, err := sxs.SwitchVersion(appRoot, "1.0.0", sxs.SwitchOptions{
+		PTYProtocolVersion:   1,
+		AgentProtocolVersion: 1,
+	}); err != nil {
+		t.Fatalf("initial SwitchVersion 1.0.0: %v", err)
+	}
+
+	wctx, wcancel := context.WithCancel(context.Background())
+	defer wcancel()
+	watchCh, err := sxs.WatchUpdateDir(wctx, appRoot)
+	if err != nil || watchCh == nil {
+		t.Fatalf("WatchUpdateDir failed on %s: ch=%v err=%v", runtime.GOOS, watchCh, err)
+	}
+
+	start := time.Now()
+	if _, err := sxs.SwitchVersion(appRoot, "2.0.0", sxs.SwitchOptions{
+		PTYProtocolVersion:   2,
+		AgentProtocolVersion: 1,
+	}); err != nil {
+		t.Fatalf("SwitchVersion 2.0.0: %v", err)
+	}
+
+	select {
+	case <-watchCh:
+		if elapsed := time.Since(start); elapsed > time.Second {
+			t.Fatalf("WatchUpdateDir took too long (%v)", elapsed)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for WatchUpdateDir notification after SwitchVersion")
+	}
+
+	pokeBytes, err := os.ReadFile(sxs.UpdatePokePath(appRoot))
+	if err != nil || len(bytes.TrimSpace(pokeBytes)) == 0 {
+		t.Fatalf("expected non-empty current.poke after SwitchVersion: err=%v data=%q", err, string(pokeBytes))
+	}
+	ptr, err := sxs.ReadCurrentPointer(appRoot)
+	if err != nil {
+		t.Fatalf("ReadCurrentPointer: %v", err)
+	}
+	if ptr.Version != "2.0.0" || ptr.PreviousVersion != "1.0.0" ||
+		ptr.PTYProtocolVersion != 2 || ptr.AgentProtocolVersion != 1 {
+		t.Fatalf("unexpected CurrentPointer protocol fields: %+v", ptr)
 	}
 }

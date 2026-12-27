@@ -174,6 +174,25 @@ func architectureRules() []boundaryRule {
 				Contains: []string{"ghostty", "libghostty", "webview", "webkit"},
 			},
 		},
+		{
+			Name: "agent-host-strict-isolation",
+			TargetPrefixes: []string{
+				modulePrefix + "/cmd/neowarp-agent",
+			},
+			Forbid: forbiddenSpec{
+				Prefix: []string{
+					mygoPrefix,
+					modulePrefix + "/desktop",
+					modulePrefix + "/runtime/terminal",
+					"modernc.org/sqlite",
+					modulePrefix + "/platform/store",
+					modulePrefix + "/core/bots/service",
+					modulePrefix + "/core/feeds",
+					modulePrefix + "/cmd/neowarpd",
+				},
+				Contains: []string{"ghostty", "libghostty", "webview", "webkit"},
+			},
+		},
 	}
 }
 

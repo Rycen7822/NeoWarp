@@ -22,6 +22,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters/agui"
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters/claude"
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters/codex"
+	"github.com/Rycen7822/NeoWarp/core/chat/adapters/extplugin"
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters/pi"
 	"github.com/Rycen7822/NeoWarp/platform/buildinfo"
 	"github.com/Rycen7822/NeoWarp/platform/ipc"
@@ -115,6 +116,9 @@ func resolveHostEndpoint(cfg hostConfig, dataDir, binHash string) (ipc.Endpoint,
 }
 
 func builtinAdapterFactory(provider string) (adapters.Adapter, error) {
+	if adp, ok := extplugin.NewAdapter(provider); ok {
+		return adp, nil
+	}
 	kind := strings.ToLower(strings.TrimSpace(provider))
 	switch kind {
 	case "", "codex":
@@ -223,6 +227,7 @@ func runCLI(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	_, _ = acp.SetOverlayDir(dataDir)
+	_, _ = extplugin.SetPluginDir(dataDir)
 
 	lock, err := ipc.AcquireNamedInstanceLock(dataDir, roleName)
 	if err != nil {
@@ -252,6 +257,9 @@ func runCLI(args []string, stdout, stderr io.Writer) int {
 		IdleTimeout:    cfg.IdleTimeout,
 		AdapterFactory: builtinAdapterFactory,
 		OnIdleExit:     cancel,
+	})
+	srv.RegisterReloadHook("extplugin", func(_ context.Context) (int, error) {
+		return extplugin.Reload()
 	})
 	defer srv.Close()
 

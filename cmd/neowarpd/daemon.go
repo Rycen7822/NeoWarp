@@ -28,6 +28,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/core/chat"
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters"
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters/acp"
+	"github.com/Rycen7822/NeoWarp/core/chat/adapters/extplugin"
 	"github.com/Rycen7822/NeoWarp/core/chat/catalog"
 	"github.com/Rycen7822/NeoWarp/core/chat/checkpoints"
 	"github.com/Rycen7822/NeoWarp/core/controlspec"
@@ -42,6 +43,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/platform/store"
 	"github.com/Rycen7822/NeoWarp/platform/store/migrations"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
+	"github.com/Rycen7822/NeoWarp/runtime/agenthost"
 )
 
 const (
@@ -164,6 +166,7 @@ type daemonOptions struct {
 	RevertProvider      func(ctx context.Context, rec checkpoints.RewindRecord) (checkpoints.RewindProviderOutcome, error)
 	EnableLiveAdapters  bool
 	AdapterFactory      func(providerKind string) (adapters.Adapter, error)
+	AgentHost           *agenthost.Manager
 	EdgeGateway         *rpcv1.EdgeGatewayConfig
 	OnReloadConfigHooks []func(dataDir string) (string, int, error)
 }
@@ -233,6 +236,8 @@ type Daemon struct {
 	edgeClient            *ipc.Client
 	edgeClientEP          ipc.Endpoint
 	selfEndpointAddr      string
+	agentMgr              *agenthost.Manager
+	ownsAgentMgr          bool
 }
 
 func newRedactedLogger(
@@ -403,6 +408,15 @@ func newDaemonWithOptions(
 		edgeOverride = &norm
 	}
 
+	var agentMgr *agenthost.Manager
+	ownsAgentMgr := false
+	if opts.AgentHost != nil {
+		agentMgr = opts.AgentHost
+	} else if cfg.Role != RoleTools && opts.AdapterFactory == nil && opts.EnableLiveAdapters {
+		agentMgr = agenthost.NewManager(agenthost.ManagerConfig{DataDir: dataDir})
+		ownsAgentMgr = true
+	}
+
 	d := &Daemon{
 		cfg:                 cfg,
 		opts:                opts,
@@ -420,6 +434,8 @@ func newDaemonWithOptions(
 		onReloadConfigHooks: slices.Clone(opts.OnReloadConfigHooks),
 		edgeOverride:        edgeOverride,
 		selfEndpointAddr:    selfAddr,
+		agentMgr:            agentMgr,
+		ownsAgentMgr:        ownsAgentMgr,
 	}
 	d.keepAlive.Store(cfg.KeepAlive)
 
@@ -446,8 +462,22 @@ func newDaemonWithOptions(
 	if d.cfg.Role != RoleTools && !d.botsSuspended.Load() && d.hasEnabledPersistedSchedules(ctx) {
 		_, _ = d.ensureBotsService(ctx)
 	}
+	if d.cfg.Role != RoleTools && d.hasPendingAgentHandoff() {
+		_, _ = d.ensureChatService(ctx)
+	}
 	d.refreshIdleTimer()
 	return d, nil
+}
+
+func (d *Daemon) hasPendingAgentHandoff() bool {
+	if d == nil || d.agentMgr == nil || strings.TrimSpace(d.cfg.DataDir) == "" {
+		return false
+	}
+	manifestPath := filepath.Join(d.cfg.DataDir, "run", "agent-handoff.json")
+	if info, err := os.Stat(manifestPath); err == nil && !info.IsDir() {
+		return true
+	}
+	return len(ipc.ListLiveHostLeases(d.cfg.DataDir, "agent")) > 0
 }
 
 func (d *Daemon) hasEnabledPersistedSchedules(ctx context.Context) bool {
@@ -620,6 +650,9 @@ func (d *Daemon) Close() {
 	d.idleMu.Unlock()
 
 	d.closeLazyServices()
+	if d.ownsAgentMgr && d.agentMgr != nil {
+		d.agentMgr.Close()
+	}
 	if d.db != nil {
 		_ = d.db.Close()
 	}
@@ -1069,6 +1102,9 @@ func (d *Daemon) initDeclarativeOverlays() {
 	if _, err := acp.SetOverlayDir(d.cfg.DataDir); err != nil && d.logger != nil {
 		d.logger.Warn("load acp registry overlays", "err", err)
 	}
+	if _, err := extplugin.SetPluginDir(d.cfg.DataDir); err != nil && d.logger != nil {
+		d.logger.Warn("load extplugin adapters", "err", err)
+	}
 	if err := home.SetOverlayDataDir(d.cfg.DataDir); err != nil && d.logger != nil {
 		d.logger.Warn("load bots home overlays", "err", err)
 	}
@@ -1077,8 +1113,21 @@ func (d *Daemon) initDeclarativeOverlays() {
 		return "acp-registry", n, err
 	})
 	d.RegisterReloadConfigHook(func(_ string) (string, int, error) {
+		n, err := extplugin.Reload()
+		return "extplugin", n, err
+	})
+	d.RegisterReloadConfigHook(func(_ string) (string, int, error) {
 		err := home.ReloadOverrides()
 		return "bots-home", len(home.BuiltinWarehouseTemplates()), err
+	})
+	d.RegisterReloadConfigHook(func(_ string) (string, int, error) {
+		if d.agentMgr == nil {
+			return "agent-host", 0, nil
+		}
+		rctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		results, err := d.agentMgr.ReloadConfig(rctx)
+		return "agent-host", len(results), err
 	})
 }
 
@@ -1558,42 +1607,63 @@ func (d *Daemon) handleDaemonDrain(ctx context.Context, raw json.RawMessage) (an
 	isForce := params.Force || mode == "force"
 	isHandoff := mode == "handoff" && !isForce
 	if !isForce {
+		d.svcMu.Lock()
+		chatSvc := d.chatSvc
+		d.svcMu.Unlock()
 		ws := d.collectWorkStats(ctx)
+		pendingPolicyApprovals := 0
+		if d.policy != nil {
+			pendingPolicyApprovals = len(d.policy.PendingApprovals())
+		}
 		if ws.activeAITasks() > 0 {
 			if isHandoff {
-				return d.beginHandoffDrain(ctx, ws)
-			}
-			if !params.Wait || timeout <= 0 {
-				return rpcv1.DaemonDrainResult{
-					DrainedCleanly:    false,
-					Busy:              true,
-					ActiveChatTurns:   ws.chatTurns,
-					ActiveOrchWorkers: ws.orchWorkers,
-					PendingPrompts:    ws.prompts,
-					Message:           "daemon has active AI work; retry later or use force drain",
-				}, nil
-			}
-			waitCtx, waitCancel := context.WithTimeout(ctx, timeout)
-			defer waitCancel()
-			ticker := time.NewTicker(25 * time.Millisecond)
-			defer ticker.Stop()
-			for ws.activeAITasks() > 0 {
-				select {
-				case <-waitCtx.Done():
-					if ctx.Err() != nil {
-						return nil, ctx.Err()
-					}
+				canFastDetach := ws.orchWorkers == 0 && pendingPolicyApprovals == 0 &&
+					chatSvc != nil && chatSvc.HasHostedSessions() && chatSvc.AllActiveSessionsHosted()
+				if !canFastDetach {
+					return d.beginHandoffDrain(ctx, ws)
+				}
+				d.draining.Store(true)
+				if _, derr := chatSvc.DetachHostedSessionsForHotSwap(ctx); derr != nil && d.logger != nil {
+					d.logger.Warn("detach hosted sessions on handoff drain", "err", derr)
+				}
+			} else {
+				if !params.Wait || timeout <= 0 {
 					return rpcv1.DaemonDrainResult{
 						DrainedCleanly:    false,
 						Busy:              true,
 						ActiveChatTurns:   ws.chatTurns,
 						ActiveOrchWorkers: ws.orchWorkers,
 						PendingPrompts:    ws.prompts,
-						Message:           "timed out waiting for active AI work to finish",
+						Message:           "daemon has active AI work; retry later or use force drain",
 					}, nil
-				case <-ticker.C:
-					ws = d.collectWorkStats(waitCtx)
 				}
+				waitCtx, waitCancel := context.WithTimeout(ctx, timeout)
+				defer waitCancel()
+				ticker := time.NewTicker(25 * time.Millisecond)
+				defer ticker.Stop()
+				for ws.activeAITasks() > 0 {
+					select {
+					case <-waitCtx.Done():
+						if ctx.Err() != nil {
+							return nil, ctx.Err()
+						}
+						return rpcv1.DaemonDrainResult{
+							DrainedCleanly:    false,
+							Busy:              true,
+							ActiveChatTurns:   ws.chatTurns,
+							ActiveOrchWorkers: ws.orchWorkers,
+							PendingPrompts:    ws.prompts,
+							Message:           "timed out waiting for active AI work to finish",
+						}, nil
+					case <-ticker.C:
+						ws = d.collectWorkStats(waitCtx)
+					}
+				}
+			}
+		} else if chatSvc != nil && chatSvc.HasHostedSessions() {
+			d.draining.Store(true)
+			if _, derr := chatSvc.DetachHostedSessionsForHotSwap(ctx); derr != nil && d.logger != nil {
+				d.logger.Warn("detach warm idle hosted sessions on drain", "err", derr)
 			}
 		}
 	}

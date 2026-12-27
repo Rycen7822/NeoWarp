@@ -1759,6 +1759,9 @@ func (s *Service) RecoverOnRestart(ctx context.Context) error {
 	myPID := s.effectiveOwnerPID()
 	now := time.Now().UTC()
 	for _, t := range targets {
+		if s.hasHostedLiveSession(t.sessionID) {
+			continue
+		}
 		if t.ownerPID > 0 && t.ownerPID != myPID && s.isProcessAlive(t.ownerPID) {
 			continue
 		}
