@@ -378,6 +378,12 @@ func (m *Manager) AdmitSend(ctx context.Context, req SendRequest) (SendAdmission
 			return nil
 		}
 
+		if queuedCards == 0 && pause.IsPaused() && !req.ForceQueue {
+			if err := clearPauseStateTx(ctx, tx, req.SessionID, req.Epoch, &pause); err != nil {
+				return err
+			}
+		}
+
 		busy := activeTurn != "" || pendingPrompts > 0 || inFlight > 0 ||
 			queuedCards > 0 || pause.IsPaused() || hasLease || req.Stopping
 		if req.ForceQueue || busy {
@@ -1092,10 +1098,27 @@ func (m *Manager) RemoveQueuedCard(ctx context.Context, sessionID, epoch, messag
 		if err != nil {
 			return err
 		}
-		rev = ComputeQueueRevision(epoch, updated, parsePauseState(pauseRaw))
+		ps := parsePauseState(pauseRaw)
+		if len(updated) == 0 && ps.IsPaused() {
+			if err := clearPauseStateTx(ctx, tx, sessionID, epoch, &ps); err != nil {
+				return err
+			}
+		}
+		rev = ComputeQueueRevision(epoch, updated, ps)
 		return nil
 	})
 	return rev, err
+}
+
+func clearPauseStateTx(ctx context.Context, tx *sql.Tx, sessionID, epoch string, ps *PauseState) error {
+	ps.Pauses = nil
+	if _, err := tx.ExecContext(ctx, `
+		DELETE FROM chat_queue_clear_members WHERE session_id = ? AND epoch = ?`,
+		sessionID, epoch,
+	); err != nil {
+		return err
+	}
+	return savePauseStateTx(ctx, tx, sessionID, *ps)
 }
 
 func (m *Manager) QueueRevision(ctx context.Context, sessionID, epoch string) (string, error) {

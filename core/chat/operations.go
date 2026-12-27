@@ -901,10 +901,13 @@ func (s *Service) StopSession(ctx context.Context, sessionID string) error {
 		if err := s.clearActiveTurnState(ctx, sessionID); err != nil {
 			return err
 		}
-		return s.delivery.SetPause(ctx, sessionID, delivery.PauseEntry{
-			Reason:   delivery.PauseStopped,
-			Sequence: state.LastSequence,
-		})
+		if cards, qerr := s.delivery.ListQueueCards(ctx, sessionID, state.Epoch); qerr == nil && len(cards) > 0 {
+			return s.delivery.SetPause(ctx, sessionID, delivery.PauseEntry{
+				Reason:   delivery.PauseStopped,
+				Sequence: state.LastSequence,
+			})
+		}
+		return nil
 	})
 	finalized := false
 	if err == nil && turnToStop != nil {

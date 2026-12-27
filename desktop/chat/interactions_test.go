@@ -398,8 +398,11 @@ func TestChatStateFindLightboxRailAndPickerRegressions(t *testing.T) {
 	if got := state.QueueRevision.Peek(); got != "rev-42" {
 		t.Fatalf("QueueRevision = %q, want rev-42", got)
 	}
-	if !HasQueueTray(nil, QueuePauseState{Paused: true, Reason: "limit"}) {
-		t.Fatal("HasQueueTray must be true for paused empty queue")
+	if HasQueueTray(nil, QueuePauseState{Paused: true, Reason: "stopped"}) {
+		t.Fatal("HasQueueTray must be false for paused empty queue")
+	}
+	if !HasQueueTray([]QueuedMessage{{ID: "q1", Text: "next"}}, QueuePauseState{Paused: true, Reason: "stopped"}) {
+		t.Fatal("HasQueueTray must be true for non-empty paused queue")
 	}
 	if HasQueueTray(nil, QueuePauseState{}) {
 		t.Fatal("HasQueueTray must be false for unpaused empty queue")

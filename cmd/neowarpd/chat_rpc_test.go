@@ -2406,19 +2406,29 @@ func TestChatSessionUpdateQueueSteerDrainAndRestartRecovery(t *testing.T) {
 	})
 
 	if err := cli.Call(ctx, rpcv1.MethodChatSessionStop, map[string]any{"session_id": "s-opt"}, nil); err != nil {
-		t.Fatalf("stop s-opt: %v", err)
+		t.Fatalf("stop idle s-opt: %v", err)
+	}
+	var idleStopSnap chat.SessionSnapshot
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionGet, map[string]any{"session_id": "s-opt"}, &idleStopSnap); err != nil {
+		t.Fatalf("get idle stop snap: %v", err)
+	}
+	if idleStopSnap.QueuePause != nil && idleStopSnap.QueuePause.IsPaused() {
+		t.Fatalf("stopping with empty queue must not pause queue: %+v", idleStopSnap.QueuePause)
+	}
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionSend, map[string]any{
+		"session_id": "s-opt", "message_id": "q-resume", "text": "after-resume", "force_queue": true,
+	}, nil); err != nil {
+		t.Fatalf("queue card before stop: %v", err)
+	}
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionStop, map[string]any{"session_id": "s-opt"}, nil); err != nil {
+		t.Fatalf("stop s-opt with queued card: %v", err)
 	}
 	var pausedSnap chat.SessionSnapshot
 	if err := cli.Call(ctx, rpcv1.MethodChatSessionGet, map[string]any{"session_id": "s-opt"}, &pausedSnap); err != nil {
 		t.Fatalf("get paused snap: %v", err)
 	}
 	if pausedSnap.QueuePause == nil || !pausedSnap.QueuePause.HasReason(delivery.PauseStopped) {
-		t.Fatalf("expected PauseStopped in session.get: %+v", pausedSnap.QueuePause)
-	}
-	if err := cli.Call(ctx, rpcv1.MethodChatSessionSend, map[string]any{
-		"session_id": "s-opt", "message_id": "q-resume", "text": "after-resume",
-	}, nil); err != nil {
-		t.Fatalf("send while paused: %v", err)
+		t.Fatalf("expected PauseStopped when stopping with queued card: %+v", pausedSnap.QueuePause)
 	}
 	if err := cli.Call(ctx, rpcv1.MethodChatQueueResume, map[string]any{"session_id": "s-opt"}, nil); err != nil {
 		t.Fatalf("queue.resume: %v", err)

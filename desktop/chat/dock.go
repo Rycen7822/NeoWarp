@@ -841,8 +841,8 @@ func renderTrayPlanSection(t kit.Tokens, state *SessionState, planOpen *ui.Signa
 	})
 }
 
-func HasQueueTray(items []QueuedMessage, pause QueuePauseState) bool {
-	return len(items) > 0 || pause.Paused
+func HasQueueTray(items []QueuedMessage, _ QueuePauseState) bool {
+	return len(items) > 0
 }
 
 func localizedQueuePauseText(t kit.Tokens, pause QueuePauseState) string {
