@@ -916,6 +916,9 @@ func (hc *HotUpdateController) setPendingTarget(target *sxs.ResolvedTarget) {
 	hc.wakeAutoSwapLocked()
 	hc.mu.Unlock()
 
+	if target != nil {
+		hc.clearDaemonUpgradePending()
+	}
 	avail := target != nil
 	ver := ""
 	if target != nil {
@@ -1681,7 +1684,41 @@ func (hc *HotUpdateController) computeStagedDaemonHash() (string, error) {
 	return digest, nil
 }
 
+func (hc *HotUpdateController) isCurrentActiveRelease() bool {
+	if hc == nil {
+		return false
+	}
+	hc.mu.Lock()
+	appRoot := strings.TrimSpace(hc.appRoot)
+	activeVer := strings.TrimSpace(hc.activeVersion)
+	activeHash := hc.currentExeHashLocked()
+	hasPending := hc.pendingTarget != nil
+	hc.mu.Unlock()
+	if appRoot == "" {
+		return true
+	}
+	if hasPending {
+		return false
+	}
+	ptr, err := sxs.ReadCurrentPointer(appRoot)
+	if err != nil {
+		return false
+	}
+	if activeVer != "" && strings.TrimSpace(ptr.Version) != activeVer {
+		return false
+	}
+	if activeHash != "" && strings.TrimSpace(ptr.TargetExeSHA256) != "" &&
+		!strings.EqualFold(ptr.TargetExeSHA256, activeHash) {
+		return false
+	}
+	return true
+}
+
 func (hc *HotUpdateController) evaluateDaemonBinaryMismatch(daemonHash string) {
+	if !hc.isCurrentActiveRelease() {
+		hc.clearDaemonUpgradePending()
+		return
+	}
 	stagedHash, err := hc.computeStagedDaemonHash()
 	if err != nil || strings.TrimSpace(stagedHash) == "" {
 		return
@@ -1709,6 +1746,10 @@ func (hc *HotUpdateController) evaluateDaemonBinaryMismatch(daemonHash string) {
 
 func (hc *HotUpdateController) handoffAndUpgradeDaemon() bool {
 	if hc == nil || hc.sh == nil || hc.sh.wb == nil || hc.sh.wb.ade == nil {
+		return false
+	}
+	if !hc.isCurrentActiveRelease() {
+		hc.clearDaemonUpgradePending()
 		return false
 	}
 	if !hc.daemonUpgrading.CompareAndSwap(false, true) {
@@ -1894,6 +1935,10 @@ func (hc *HotUpdateController) startDaemonUpgradePoll() {
 				if hc.sh == nil || hc.sh.closed.Load() {
 					return
 				}
+				if !hc.isCurrentActiveRelease() {
+					hc.clearDaemonUpgradePending()
+					return
+				}
 				daemonHash := ""
 				if hc.sh.wb != nil && hc.sh.wb.ade != nil {
 					daemonHash = hc.sh.wb.ade.DaemonBinaryHash()
@@ -1941,6 +1986,10 @@ func (hc *HotUpdateController) TriggerDaemonUpgrade(force bool) {
 
 func (hc *HotUpdateController) drainAndUpgradeDaemon(force bool) bool {
 	if hc == nil || hc.sh == nil || hc.sh.wb == nil || hc.sh.wb.ade == nil {
+		return false
+	}
+	if !hc.isCurrentActiveRelease() {
+		hc.clearDaemonUpgradePending()
 		return false
 	}
 	if !hc.daemonUpgrading.CompareAndSwap(false, true) {
@@ -2861,6 +2910,26 @@ func (sh *Shell) handleDaemonReconnect(_ *ipc.Client) {
 		})
 	}
 	sh.rehydrateOpenChatSessionsOnReconnect()
+	if sh.wb != nil && sh.wb.projectsState != nil {
+		hasPersisted := sh.hasPersistedProjectsDataOnDisk()
+		projectsActive := sh.wb.ade != nil && sh.wb.ade.ProjectsActive()
+		sh.postSurfaceUI(func() {
+			if sh.closed.Load() || sh.wb == nil || sh.wb.projectsState == nil {
+				return
+			}
+			leftWorkspaceOpen := sh.wb.leftSidebar != nil &&
+				sh.wb.leftSidebar.Open.Peek() &&
+				sh.wb.leftPane != nil &&
+				sh.wb.leftPane.Peek() == LeftWorkspace
+			if projectsActive ||
+				sh.wb.projectsLoaded.Load() ||
+				hasPersisted ||
+				strings.TrimSpace(sh.wb.projectsState.Error.Peek()) != "" ||
+				leftWorkspaceOpen {
+				sh.RefreshProjectsCatalog(sh.wb.projectsState.ShowHidden.Peek())
+			}
+		})
+	}
 }
 
 func writeGUIHealthStamp(dataDir, version string, swapped bool) error {

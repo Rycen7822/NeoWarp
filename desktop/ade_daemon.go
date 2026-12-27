@@ -22,6 +22,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/platform/buildinfo"
 	"github.com/Rycen7822/NeoWarp/platform/ipc"
 	"github.com/Rycen7822/NeoWarp/platform/procutil"
+	"github.com/Rycen7822/NeoWarp/platform/sxs"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 	"github.com/Rycen7822/NeoWarp/runtime/edge"
 )
@@ -755,10 +756,22 @@ func (h *ADEHost) watchDaemonClient(client *ipc.Client) {
 	}()
 }
 
+func (h *ADEHost) isClosed() bool {
+	if h == nil {
+		return true
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.closed
+}
+
 // TriggerReconnectWake signals the auto-reconnect loop to attempt immediate reconnection.
 func (h *ADEHost) TriggerReconnectWake() {
 	if h == nil || h.reconnectWakeCh == nil {
 		return
+	}
+	if !h.reconnectRunning.Load() {
+		h.startDaemonReconnect()
 	}
 	select {
 	case h.reconnectWakeCh <- struct{}{}:
@@ -877,7 +890,7 @@ func (h *ADEHost) startDaemonReconnect() {
 			if err == nil {
 				return
 			}
-			if errors.Is(err, ErrDeactivated) || errors.Is(err, ipc.ErrClientClosed) {
+			if errors.Is(err, ErrDeactivated) || (errors.Is(err, ipc.ErrClientClosed) && h.isClosed()) {
 				return
 			}
 		}
@@ -1213,7 +1226,7 @@ func (h *ADEHost) runDaemonStartFlight(
 	if _, err := h.connectDaemonWithGen(ctx, &target, true, flight.deactGen, flight.gen); err == nil {
 		h.finishDaemonFlight(flight, nil)
 		return
-	} else if errors.Is(err, ErrDeactivated) || errors.Is(err, ipc.ErrClientClosed) || ctx.Err() != nil {
+	} else if errors.Is(err, ErrDeactivated) || (errors.Is(err, ipc.ErrClientClosed) && h.isClosed()) || ctx.Err() != nil {
 		h.finishDaemonFlight(flight, err)
 		return
 	}
@@ -1271,7 +1284,7 @@ func (h *ADEHost) runDaemonStartFlight(
 			return
 		}
 		lastErr = err
-		if errors.Is(err, ErrDeactivated) || errors.Is(err, ipc.ErrClientClosed) || ctx.Err() != nil {
+		if errors.Is(err, ErrDeactivated) || (errors.Is(err, ipc.ErrClientClosed) && h.isClosed()) || ctx.Err() != nil {
 			break
 		}
 		timer := time.NewTimer(backoff)
@@ -1407,9 +1420,23 @@ func defaultSpawnDaemon(_ context.Context, dataDir string, ep ipc.Endpoint, keep
 }
 
 func resolveDaemonBinary() (string, error) {
+	return resolveDaemonBinaryWithAppRoot(strings.TrimSpace(os.Getenv(EnvAppRoot)))
+}
+
+func resolveDaemonBinaryWithAppRoot(appRoot string) (string, error) {
 	name := "neowarpd"
 	if runtime.GOOS == "windows" {
 		name = "neowarpd.exe"
+	}
+	if appRoot != "" {
+		if ptr, err := sxs.ReadCurrentPointer(appRoot); err == nil {
+			if resolved, rerr := sxs.ResolveFastOrVerify(appRoot, ptr); rerr == nil && resolved.VersionDir != "" {
+				cand := filepath.Join(resolved.VersionDir, name)
+				if info, statErr := os.Stat(cand); statErr == nil && !info.IsDir() {
+					return cand, nil
+				}
+			}
+		}
 	}
 	if exe, err := os.Executable(); err == nil {
 		cand := filepath.Join(filepath.Dir(exe), name)

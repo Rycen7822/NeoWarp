@@ -26,7 +26,45 @@ import (
 	"github.com/egoist/mygo"
 )
 
-const persistedProjectsMarker = "projects.present"
+const (
+	persistedProjectsMarker    = "projects.present"
+	projectsCatalogMaxAttempts = 3
+	projectsCatalogRetryBase   = 150 * time.Millisecond
+)
+
+func isTransientDaemonRPCError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, ipc.ErrClientClosed) {
+		return true
+	}
+	var rpcErr *rpcv1.Error
+	return errors.As(err, &rpcErr) && rpcErr.Code == rpcv1.CodePluginDraining
+}
+
+func waitProjectsCatalogRetry(ctx context.Context, client *ipc.Client, delay time.Duration) bool {
+	if client != nil && !client.Closed() {
+		timer := time.NewTimer(delay)
+		select {
+		case <-client.Done():
+			timer.Stop()
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+			return false
+		}
+		return ctx.Err() == nil
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return ctx.Err() == nil
+	case <-ctx.Done():
+		return false
+	}
+}
 
 type tabWorkspaceBinding struct {
 	ProjectID    string
@@ -81,56 +119,87 @@ func (sh *Shell) refreshProjectsCatalog(includeHidden, activate bool) {
 	go func() {
 		ctx, cancel := context.WithTimeout(sh.lifecycleCtx(), 15*time.Second)
 		defer cancel()
-		var (
-			client *ipc.Client
-			err    error
-		)
+		maxAttempts := 1
 		if activate {
-			client, err = sh.ensureProjectsDaemon(ctx)
-		} else {
-			client = sh.wb.ade.DaemonClient()
-			if client == nil {
-				return
-			}
+			maxAttempts = projectsCatalogMaxAttempts
 		}
-		if err != nil {
+		var (
+			snap    rpcv1.CatalogSnapshot
+			envRes  rpcv1.EnvListResult
+			dialErr error
+			catErr  error
+		)
+		for attempt := range maxAttempts {
 			if sh.wb.projectsCatalogSeq.Load() != seq {
 				return
 			}
-			sh.postUI(func() {
-				if sh.wb != nil && sh.wb.projectsState != nil && sh.wb.projectsCatalogSeq.Load() == seq {
-					sh.wb.projectsState.Error.Set(sh.T(i18n.KeyShellProjectsDaemonUnavailable) + err.Error())
+			var client *ipc.Client
+			if activate {
+				client, dialErr = sh.ensureProjectsDaemon(ctx)
+			} else {
+				client = sh.wb.ade.DaemonClient()
+				if client == nil {
+					return
 				}
-			})
-			return
-		}
-		var (
-			snap   rpcv1.CatalogSnapshot
-			catErr error
-			envRes rpcv1.EnvListResult
-			wg     sync.WaitGroup
-		)
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			catErr = client.Call(ctx, rpcv1.MethodProjectCatalog, rpcv1.ProjectCatalogParams{
-				IncludeHidden: includeHidden,
-			}, &snap)
-		}()
-		if needEnvList {
+				dialErr = nil
+			}
+			if dialErr != nil {
+				catErr = nil
+				break
+			}
+			snap = rpcv1.CatalogSnapshot{}
+			envRes = rpcv1.EnvListResult{}
+			catErr = nil
+			var wg sync.WaitGroup
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				_ = client.Call(ctx, rpcv1.MethodEnvList, nil, &envRes)
+				catErr = client.Call(ctx, rpcv1.MethodProjectCatalog, rpcv1.ProjectCatalogParams{
+					IncludeHidden: includeHidden,
+				}, &snap)
 			}()
+			if needEnvList {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					_ = client.Call(ctx, rpcv1.MethodEnvList, nil, &envRes)
+				}()
+			}
+			wg.Wait()
+			if sh.wb.projectsCatalogSeq.Load() != seq {
+				return
+			}
+			if catErr == nil {
+				break
+			}
+			if activate && attempt+1 < maxAttempts && isTransientDaemonRPCError(catErr) && ctx.Err() == nil {
+				if !waitProjectsCatalogRetry(ctx, client, projectsCatalogRetryBase*time.Duration(attempt+1)) {
+					return
+				}
+				continue
+			}
+			break
 		}
-		wg.Wait()
-		if sh.wb.projectsCatalogSeq.Load() != seq {
+		if dialErr != nil {
+			if sh.wb.projectsCatalogSeq.Load() != seq {
+				return
+			}
+			if isTransientDaemonRPCError(dialErr) {
+				sh.wb.ade.TriggerReconnectWake()
+			}
+			sh.postUI(func() {
+				if sh.wb != nil && sh.wb.projectsState != nil && sh.wb.projectsCatalogSeq.Load() == seq {
+					sh.wb.projectsState.Error.Set(sh.T(i18n.KeyShellProjectsDaemonUnavailable) + dialErr.Error())
+				}
+			})
 			return
 		}
 		if catErr != nil {
 			if !activate {
 				return
+			}
+			if isTransientDaemonRPCError(catErr) {
+				sh.wb.ade.TriggerReconnectWake()
 			}
 			sh.postUI(func() {
 				if sh.wb != nil && sh.wb.projectsState != nil && sh.wb.projectsCatalogSeq.Load() == seq {

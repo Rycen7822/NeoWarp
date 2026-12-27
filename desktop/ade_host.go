@@ -498,6 +498,16 @@ func (h *ADEHost) ActivateProjects() {
 	h.mu.Unlock()
 }
 
+// ProjectsActive reports whether the projects sidebar currently expects neowarpd connectivity.
+func (h *ADEHost) ProjectsActive() bool {
+	if h == nil {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return !h.closed && h.projectsActive
+}
+
 // SetBoardsActive marks managed board surfaces as active daemon consumers for reconnect.
 func (h *ADEHost) SetBoardsActive(active bool) {
 	if h == nil {

@@ -2383,3 +2383,281 @@ func TestHotUpdateSilentUnfocusedAutoSwapGatingAndCircuitBreaker(t *testing.T) {
 		}
 	})
 }
+
+func TestStaleGUIWillNotDrainNewerDaemonAndResolvesCurrentBinary(t *testing.T) {
+	loadGhosttyForTest(t)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	appRoot := t.TempDir()
+	daemonName := "neowarpd"
+	if runtime.GOOS == "windows" {
+		daemonName = "neowarpd.exe"
+	}
+	stageVerWithDaemon := func(ver string) sxs.CurrentPointer {
+		ptr := stageFakeSxSVersionWithProto(t, appRoot, ver, ptyhost.ProtocolVersion, 1)
+		dPath := filepath.Join(appRoot, sxs.VersionsDirName, ver, daemonName)
+		if err := os.WriteFile(dPath, []byte("fake-daemon-"+ver), 0o755); err != nil {
+			t.Fatalf("write fake daemon %s: %v", ver, err)
+		}
+		return ptr
+	}
+	ptr100 := stageVerWithDaemon("1.0.0")
+	stageVerWithDaemon("1.1.0")
+
+	resolvedBin, err := resolveDaemonBinaryWithAppRoot(appRoot)
+	if err != nil {
+		t.Fatalf("resolveDaemonBinaryWithAppRoot: %v", err)
+	}
+	wantBin := filepath.Join(appRoot, sxs.VersionsDirName, "1.1.0", daemonName)
+	wantReal, _ := filepath.EvalSymlinks(wantBin)
+	gotReal, _ := filepath.EvalSymlinks(resolvedBin)
+	if !strings.EqualFold(gotReal, wantReal) {
+		t.Fatalf("resolveDaemonBinaryWithAppRoot = %q (real=%q), want %q", resolvedBin, gotReal, wantReal)
+	}
+
+	const (
+		oldHash = "1111111111111111111111111111111111111111111111111111111111111111"
+		newHash = "2222222222222222222222222222222222222222222222222222222222222222"
+	)
+	var (
+		curHash       atomic.Value
+		drainCalls    atomic.Int32
+		srvConnMu     sync.Mutex
+		activeSrvConn net.Conn
+	)
+	curHash.Store(newHash)
+
+	newSrv := func() *ipc.Server {
+		s := ipc.NewServer(ipc.ServerConfig{
+			ServerName: "neowarpd-stale-guard",
+			BinaryHash: curHash.Load().(string),
+		})
+		s.Register(rpcv1.MethodDesktopRegister, func(_ context.Context, _ json.RawMessage) (any, error) {
+			return map[string]any{"ok": true}, nil
+		})
+		s.Register(rpcv1.MethodEventSubscribe, func(_ context.Context, _ json.RawMessage) (any, error) {
+			return map[string]any{"ok": true}, nil
+		})
+		s.Register(rpcv1.MethodDaemonStatus, func(_ context.Context, _ json.RawMessage) (any, error) {
+			return rpcv1.DaemonStatusResult{BinaryHash: curHash.Load().(string)}, nil
+		})
+		s.Register(rpcv1.MethodDaemonDrain, func(_ context.Context, _ json.RawMessage) (any, error) {
+			drainCalls.Add(1)
+			curHash.Store(oldHash)
+			go func() {
+				time.Sleep(10 * time.Millisecond)
+				srvConnMu.Lock()
+				if activeSrvConn != nil {
+					_ = activeSrvConn.Close()
+				}
+				srvConnMu.Unlock()
+			}()
+			return rpcv1.DaemonDrainResult{DrainedCleanly: true, WriterLockReleased: true}, nil
+		})
+		return s
+	}
+
+	sh, err := NewShell(ShellConfig{
+		AppVersion:  "1.0.0",
+		DataDir:     t.TempDir(),
+		ConnFactory: pipeConnFactory,
+		DaemonSpawner: func(_ context.Context, _ string, _ ipc.Endpoint) (io.Closer, error) {
+			return newFakeDaemonProc(nil), nil
+		},
+		DaemonDialer: func(_ context.Context, _ ipc.Endpoint, cfg ipc.ClientConfig) (*ipc.Client, error) {
+			cSide, sSide := net.Pipe()
+			srvConnMu.Lock()
+			activeSrvConn = sSide
+			srvConnMu.Unlock()
+			srvInst := newSrv()
+			go func() { _ = srvInst.ServeConn(ctx, sSide) }()
+			return ipc.NewClient(cSide, cfg), nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	hc := sh.HotUpdate()
+	hc.mu.Lock()
+	hc.appRoot = appRoot
+	hc.activeVersion = "1.0.0"
+	hc.activeExeHashed = true
+	hc.activeExeHash = ptr100.TargetExeSHA256
+	hc.stagedDaemonHash = func() (string, error) { return oldHash, nil }
+	hc.mu.Unlock()
+
+	tt := ui.NewTester(sh.View, 1280, 720)
+	defer tt.Close()
+	tt.Frame()
+
+	sh.ADE().ActivateProjects()
+	ep := ipc.Endpoint{Kind: ipc.TransportNamedPipe, Address: `\\.\pipe\neowarp-stale-gui-guard`}
+	if _, err := sh.ADE().ConnectDaemon(ctx, &ep); err != nil {
+		t.Fatalf("ConnectDaemon: %v", err)
+	}
+
+	hc.TriggerDaemonUpgrade(true)
+	quiet := time.Now().Add(200 * time.Millisecond)
+	for time.Now().Before(quiet) {
+		tt.Frame()
+		time.Sleep(15 * time.Millisecond)
+	}
+	if drainCalls.Load() != 0 {
+		t.Fatalf("stale 1.0.0 GUI must not drain newer 1.1.0 neowarpd, got drainCalls=%d", drainCalls.Load())
+	}
+	if sh.ADE().DaemonBinaryHash() != newHash {
+		t.Fatalf("daemon hash unexpectedly changed to %q", sh.ADE().DaemonBinaryHash())
+	}
+
+	if _, err := sxs.SwitchVersion(appRoot, "1.0.0", sxs.SwitchOptions{}); err != nil {
+		t.Fatalf("SwitchVersion back to 1.0.0: %v", err)
+	}
+	hc.OnDaemonHello("1.1.0", newHash)
+	dl := time.Now().Add(3 * time.Second)
+	for time.Now().Before(dl) {
+		tt.Frame()
+		if drainCalls.Load() >= 1 && sh.ADE().DaemonBinaryHash() == oldHash {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if drainCalls.Load() < 1 || sh.ADE().DaemonBinaryHash() != oldHash {
+		t.Fatalf("expected active release 1.0.0 to drain mismatched daemon: drains=%d hash=%q",
+			drainCalls.Load(), sh.ADE().DaemonBinaryHash())
+	}
+}
+
+func TestProjectsCatalogRetriesTransientDisconnectAndRecoversOnDaemonReconnect(t *testing.T) {
+	loadGhosttyForTest(t)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var (
+		failOnce      atomic.Bool
+		failAll       atomic.Bool
+		catalogCalls  atomic.Int32
+		srvConnMu     sync.Mutex
+		activeSrvConn net.Conn
+	)
+	failOnce.Store(true)
+
+	wantSnap := rpcv1.CatalogSnapshot{
+		Projects: []rpcv1.Project{
+			{ID: "proj-1", DisplayName: "NeoWarp", Kind: "git"},
+		},
+		Workspaces: []rpcv1.Workspace{
+			{ID: "ws-1", ProjectID: "proj-1", EnvID: "local", Path: `D:\dev\NeoWarp`},
+		},
+	}
+
+	newSrv := func() *ipc.Server {
+		s := ipc.NewServer(ipc.ServerConfig{ServerName: "neowarpd-projects-retry"})
+		s.Register(rpcv1.MethodDesktopRegister, func(_ context.Context, _ json.RawMessage) (any, error) {
+			return map[string]any{"ok": true}, nil
+		})
+		s.Register(rpcv1.MethodEventSubscribe, func(_ context.Context, _ json.RawMessage) (any, error) {
+			return map[string]any{"ok": true}, nil
+		})
+		s.Register(rpcv1.MethodEnvList, func(_ context.Context, _ json.RawMessage) (any, error) {
+			return rpcv1.EnvListResult{}, nil
+		})
+		s.Register(rpcv1.MethodProjectCatalog, func(_ context.Context, _ json.RawMessage) (any, error) {
+			catalogCalls.Add(1)
+			if failOnce.CompareAndSwap(true, false) || failAll.Load() {
+				srvConnMu.Lock()
+				c := activeSrvConn
+				srvConnMu.Unlock()
+				if c != nil {
+					_ = c.Close()
+				}
+				return nil, ipc.ErrClientClosed
+			}
+			return wantSnap, nil
+		})
+		return s
+	}
+
+	sh, err := NewShell(ShellConfig{
+		AppVersion:  "1.0.0",
+		DataDir:     t.TempDir(),
+		ConnFactory: pipeConnFactory,
+		DaemonSpawner: func(_ context.Context, _ string, _ ipc.Endpoint) (io.Closer, error) {
+			return newFakeDaemonProc(nil), nil
+		},
+		DaemonDialer: func(_ context.Context, _ ipc.Endpoint, cfg ipc.ClientConfig) (*ipc.Client, error) {
+			if failAll.Load() {
+				return nil, ipc.ErrClientClosed
+			}
+			cSide, sSide := net.Pipe()
+			srvConnMu.Lock()
+			activeSrvConn = sSide
+			srvConnMu.Unlock()
+			srvInst := newSrv()
+			go func() { _ = srvInst.ServeConn(ctx, sSide) }()
+			return ipc.NewClient(cSide, cfg), nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	sh.ADE().reconnectBaseBackoff = 40 * time.Millisecond
+	sh.ADE().reconnectMaxBackoff = 120 * time.Millisecond
+
+	tt := ui.NewTester(sh.View, 1280, 720)
+	defer tt.Close()
+	tt.Frame()
+
+	sh.RefreshProjectsCatalog(false)
+	dl := time.Now().Add(4 * time.Second)
+	for time.Now().Before(dl) {
+		tt.Frame()
+		if len(sh.ProjectsState().Catalog.Peek().Projects) == 1 && sh.ProjectsState().Error.Peek() == "" {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if got := len(sh.ProjectsState().Catalog.Peek().Projects); got != 1 {
+		t.Fatalf("expected transient ipc.ErrClientClosed retry to load 1 project, got %d (err=%q calls=%d)",
+			got, sh.ProjectsState().Error.Peek(), catalogCalls.Load())
+	}
+	if catalogCalls.Load() < 2 {
+		t.Fatalf("expected at least 2 project.catalog calls across retry, got %d", catalogCalls.Load())
+	}
+
+	failAll.Store(true)
+	sh.ProjectsState().SetCatalog(rpcv1.CatalogSnapshot{})
+	sh.RefreshProjectsCatalog(false)
+	dl = time.Now().Add(4 * time.Second)
+	for time.Now().Before(dl) {
+		tt.Frame()
+		if strings.Contains(sh.ProjectsState().Error.Peek(), ipc.ErrClientClosed.Error()) {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !strings.Contains(sh.ProjectsState().Error.Peek(), ipc.ErrClientClosed.Error()) {
+		t.Fatalf("expected exhausted retries to surface ipc: client closed, got %q", sh.ProjectsState().Error.Peek())
+	}
+
+	failAll.Store(false)
+	sh.ADE().TriggerReconnectWake()
+	dl = time.Now().Add(4 * time.Second)
+	for time.Now().Before(dl) {
+		tt.Frame()
+		if len(sh.ProjectsState().Catalog.Peek().Projects) == 1 && sh.ProjectsState().Error.Peek() == "" {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if got := len(sh.ProjectsState().Catalog.Peek().Projects); got != 1 || sh.ProjectsState().Error.Peek() != "" {
+		t.Fatalf("expected daemon reconnect to auto-refresh projects and clear error: projects=%d err=%q",
+			got, sh.ProjectsState().Error.Peek())
+	}
+}
