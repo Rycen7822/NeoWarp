@@ -391,6 +391,11 @@ func (d *Daemon) handleChatSwarmWatch(ctx context.Context, raw json.RawMessage) 
 	if err != nil {
 		return nil, err
 	}
+	release, err := d.beginHandoffSessionOp(sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	conn, _ := ipc.ConnFromContext(ctx)
 	opts, isAgy, hasPID, err := d.resolveSwarmOptionsForSession(ctx, sessionID)
 	if err != nil {

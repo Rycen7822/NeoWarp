@@ -29,6 +29,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/core/chat/handoff"
 	chatjournal "github.com/Rycen7822/NeoWarp/core/chat/journal"
 	wspath "github.com/Rycen7822/NeoWarp/core/workspace/path"
+	"github.com/Rycen7822/NeoWarp/platform/procutil"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
 
@@ -271,6 +272,152 @@ func (s *Service) unregisterDispatch(sessionID string, dispatchID uint64) {
 	s.liveMu.Unlock()
 }
 
+func (s *Service) effectiveOwnerPID() int {
+	if s != nil && s.ownerPID > 0 {
+		return s.ownerPID
+	}
+	return os.Getpid()
+}
+
+func (s *Service) isProcessAlive(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	if s != nil && s.opts.IsProcessAlive != nil {
+		return s.opts.IsProcessAlive(pid)
+	}
+	return procutil.IsProcessAlive(pid)
+}
+
+func (s *Service) isOwnedByAnotherLiveProcess(ctx context.Context, sessionID string) bool {
+	if s == nil || s.leases == nil || strings.TrimSpace(sessionID) == "" {
+		return false
+	}
+	obs, err := s.leases.Observe(ctx, sessionID)
+	if err != nil {
+		return false
+	}
+	return obs.OwnerPID > 0 && obs.OwnerPID != s.effectiveOwnerPID() && s.isProcessAlive(obs.OwnerPID)
+}
+
+func (s *Service) claimSessionOwnership(ctx context.Context, sessionID, providerSessionID string) {
+	sid := strings.TrimSpace(sessionID)
+	if s == nil || s.leases == nil || sid == "" || s.isSessionClosed(sid) {
+		return
+	}
+	claimCtx := ctx
+	var cancel context.CancelFunc
+	if claimCtx == nil || claimCtx.Err() != nil {
+		claimCtx, cancel = context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+	}
+	myPID := s.effectiveOwnerPID()
+	for range 2 {
+		obs, err := s.leases.Observe(claimCtx, sid)
+		if err != nil || obs.ClaimStatus == "closed" {
+			return
+		}
+		if obs.OwnerPID > 0 && obs.OwnerPID != myPID && s.isProcessAlive(obs.OwnerPID) {
+			return
+		}
+		if obs.ClaimStatus == "active" && obs.OwnerPID == myPID {
+			s.liveMu.Lock()
+			s.ownerFences[sid] = obs.RuntimeFence
+			s.liveMu.Unlock()
+			_, _ = s.leases.ProveOwner(claimCtx, sid, obs.RuntimeFence, myPID, s.ownerStartedAt, providerSessionID)
+			return
+		}
+		res, err := s.leases.ReserveOwner(claimCtx, handoff.ReserveRequest{
+			SessionID:     sid,
+			ExpectedFence: obs.RuntimeFence,
+			DeathProven:   true,
+		})
+		if errors.Is(err, handoff.ErrFenceStale) {
+			continue
+		}
+		if err != nil {
+			return
+		}
+		if _, err := s.leases.ProveOwner(claimCtx, sid, res.Fence, myPID, s.ownerStartedAt, providerSessionID); err == nil {
+			s.liveMu.Lock()
+			s.ownerFences[sid] = res.Fence
+			s.liveMu.Unlock()
+		}
+		return
+	}
+}
+
+func (s *Service) hasActiveWorkForSession(sessionID string) bool {
+	sid := strings.TrimSpace(sessionID)
+	if s == nil || sid == "" || s.isSessionClosed(sid) {
+		return false
+	}
+	s.liveMu.Lock()
+	gen := s.dispatchGen[sid]
+	for _, hGen := range s.activeDispatches[sid] {
+		if hGen == gen {
+			s.liveMu.Unlock()
+			return true
+		}
+	}
+	turn := s.liveTurns[sid]
+	s.liveMu.Unlock()
+
+	if turn != nil {
+		turn.mu.Lock()
+		busy := (turn.active && !turn.finished) || turn.compacting
+		turn.mu.Unlock()
+		if busy {
+			return true
+		}
+	}
+	return s.prompts != nil && s.prompts.HasPendingForSession(sid)
+}
+
+func (s *Service) maybeReleaseSessionOwnership(ctx context.Context, sessionID string) {
+	sid := strings.TrimSpace(sessionID)
+	if s == nil || s.leases == nil || sid == "" || s.hasActiveWorkForSession(sid) {
+		return
+	}
+	s.liveMu.Lock()
+	fence, ok := s.ownerFences[sid]
+	if ok {
+		delete(s.ownerFences, sid)
+	}
+	s.liveMu.Unlock()
+	if !ok {
+		return
+	}
+	relCtx := ctx
+	var cancel context.CancelFunc
+	if relCtx == nil || relCtx.Err() != nil {
+		relCtx, cancel = context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+	}
+	_ = s.leases.ReleaseOwner(relCtx, sid, fence, true)
+}
+
+func (s *Service) releaseAllOwnedSessions() {
+	if s == nil || s.leases == nil {
+		return
+	}
+	s.liveMu.Lock()
+	fences := make(map[string]int64, len(s.ownerFences))
+	for sid, fence := range s.ownerFences {
+		fences[sid] = fence
+	}
+	clear(s.ownerFences)
+	s.liveMu.Unlock()
+	if len(fences) == 0 {
+		return
+	}
+	relCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	for sid, fence := range fences {
+		_ = s.leases.ReleaseOwner(relCtx, sid, fence, true)
+	}
+}
+
 func (s *Service) finishDispatchAndDrain(
 	sessionID string, dispatchID, gen uint64, turn *liveTurnState, drainCtx context.Context, drainEpoch string,
 ) {
@@ -279,10 +426,12 @@ func (s *Service) finishDispatchAndDrain(
 	if !completed || drainCtx == nil || drainCtx.Err() != nil {
 		s.unregisterDispatchLocked(sessionID, dispatchID)
 		s.liveMu.Unlock()
+		s.maybeReleaseSessionOwnership(context.Background(), sessionID)
 		return
 	}
 	s.liveMu.Unlock()
 	s.tryDrainNextQueuedWithUnregister(drainCtx, sessionID, drainEpoch, dispatchID)
+	s.maybeReleaseSessionOwnership(context.Background(), sessionID)
 }
 
 func (s *Service) sessionClearGen(sessionID string) uint64 {
@@ -494,6 +643,7 @@ func buildLiveTurnSnapshotLocked(
 	fallbackEpoch, fallbackUsageJSON string,
 	planSteps []adapters.PlanStep,
 	commands []adapters.SlashCommand,
+	pendingPrompts int,
 ) chatjournal.WireEvent {
 	epoch := turn.epoch
 	if epoch == "" {
@@ -612,6 +762,7 @@ func buildLiveTurnSnapshotLocked(
 		Items:            items,
 		TurnRunning:      turn.active && !turn.finished,
 		Compacting:       &compacting,
+		PendingPrompts:   pendingPrompts,
 		ContextUsageJSON: usageJSON,
 		PlanJSON:         planJSON,
 		CommandsJSON:     commandsJSON,
@@ -754,6 +905,7 @@ func (s *Service) runLiveDispatch(in liveDispatchInput, gen uint64) (*liveTurnSt
 	if !ok {
 		return nil, nil, ""
 	}
+	s.claimSessionOwnership(ctx, sessID, strings.TrimSpace(in.Session.ProviderSessionID))
 
 	live, entry, sessionReplaced, err := s.openOrGetLiveSession(ctx, in, gen)
 	if err != nil {
@@ -1361,6 +1513,7 @@ func (s *Service) handleLiveAdapterEvent(
 		reason := strings.ToLower(strings.TrimSpace(ev.StopReason))
 		if reason == "cancelled" || reason == "canceled" || reason == "interrupted" {
 			s.finalizeLiveTurn(ctx, sessionID, turn, "cancelled", "")
+			s.maybeReleaseSessionOwnership(ctx, sessionID)
 		} else {
 			s.completeLiveTurn(ctx, sessionID, turn)
 		}
@@ -1464,6 +1617,7 @@ func (s *Service) handleLiveTurnStarted(ctx context.Context, sessionID string, t
 		   )`,
 		tid, chatjournal.FormatTime(now), sessionID,
 	)
+	s.claimSessionOwnership(ctx, sessionID, "")
 	if shouldEmit && ctx.Err() == nil && !s.isSessionClosed(sessionID) && s.sessionClearGen(sessionID) == turnClearGen {
 		turnPayload := encodeTurnPayload(tid, userMsgID, startedAt, time.Time{}, "running", 0, 0, 0, 0, nil)
 		if s.persistItem(ctx, persistItemReq{
@@ -2124,6 +2278,7 @@ func (s *Service) handleLiveCompactionStartEvent(
 	running := turn.active && !turn.finished
 	turnClearGen := turn.clearGen
 	turn.mu.Unlock()
+	s.claimSessionOwnership(ctx, sessionID, "")
 	if ctx.Err() != nil || s.isSessionClosed(sessionID) || s.sessionClearGen(sessionID) != turnClearGen {
 		return
 	}
@@ -2176,6 +2331,7 @@ func (s *Service) handleLiveCompactionEvent(
 			wire.NoticeLevel = "warning"
 		}
 		s.emitWireEventAtClearGen(sessionID, turnClearGen, wire)
+		s.maybeReleaseSessionOwnership(ctx, sessionID)
 		return
 	}
 	detail := ev.Detail
@@ -2246,6 +2402,7 @@ func (s *Service) handleLiveCompactionEvent(
 			CreatedAt:      chatjournal.FormatTime(now),
 		}},
 	})
+	s.maybeReleaseSessionOwnership(ctx, sessionID)
 }
 
 func (s *Service) handleLiveNoticeEvent(
@@ -2669,11 +2826,13 @@ func (s *Service) completeLiveTurn(ctx context.Context, sessionID string, turn *
 	turn.mu.Unlock()
 	if s.finalizeLiveTurn(ctx, sessionID, turn, "completed", "") {
 		s.tryDrainNextQueued(ctx, sessionID, epoch)
+		s.maybeReleaseSessionOwnership(ctx, sessionID)
 	}
 }
 
 func (s *Service) recordLiveTurnFailure(ctx context.Context, sessionID string, turn *liveTurnState, reason string) {
 	s.finalizeLiveTurn(ctx, sessionID, turn, "failed", reason)
+	s.maybeReleaseSessionOwnership(ctx, sessionID)
 }
 
 func (s *Service) finalizeLiveTurn(
@@ -3395,6 +3554,7 @@ func (s *Service) detachLiveSession(sessionID string, markClosed bool) adapters.
 	if markClosed {
 		s.closedSessions[sessionID] = struct{}{}
 		delete(s.sessionPlans, sessionID)
+		delete(s.ownerFences, sessionID)
 	}
 	s.dispatchGen[sessionID]++
 	delete(s.activeDispatches, sessionID)
@@ -3443,6 +3603,7 @@ func (s *Service) closeAllLiveSessions() {
 		_ = live.Close(context.Background())
 	}
 	s.liveWG.Wait()
+	s.releaseAllOwnedSessions()
 	s.liveMu.Lock()
 	clear(s.liveOpenLocks)
 	s.liveMu.Unlock()

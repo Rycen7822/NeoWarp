@@ -650,7 +650,9 @@ func (s *Service) CloseSession(ctx context.Context, sessionID string) error {
 	s.sendMu.Lock()
 	now := chatjournal.FormatTime(time.Now().UTC())
 	res, err := s.db.ExecContext(ctx, `
-	UPDATE chat_sessions SET claim_status = 'closed', closed_at = ?, updated_at = ?
+	UPDATE chat_sessions
+	SET claim_status = 'closed', owner_pid = 0, owner_started_at = 0,
+	    lease_expires_at = '', closed_at = ?, updated_at = ?
 	WHERE id = ?`, now, now, sessionID)
 	if err != nil {
 		s.sendMu.Unlock()
@@ -921,6 +923,9 @@ func (s *Service) StopSession(ctx context.Context, sessionID string) error {
 	if err == nil && liveToInterrupt != nil {
 		_ = liveToInterrupt.Interrupt(ctx)
 	}
+	if err == nil {
+		s.maybeReleaseSessionOwnership(ctx, sessionID)
+	}
 	return err
 }
 
@@ -1116,6 +1121,9 @@ func (s *Service) HandoffSession(ctx context.Context, req HandoffRequest) (Hando
 	if detachedLive != nil {
 		_ = detachedLive.Close(ctx)
 	}
+	if err == nil {
+		s.maybeReleaseSessionOwnership(ctx, req.SessionID)
+	}
 	return out, err
 }
 
@@ -1307,6 +1315,7 @@ func (s *Service) ClearSession(ctx context.Context, sessionID string) (ClearSess
 	if err != nil {
 		return ClearSessionResult{}, err
 	}
+	s.maybeReleaseSessionOwnership(ctx, sessID)
 	return out, nil
 }
 
@@ -1705,7 +1714,7 @@ func (s *Service) RecoverOnRestart(ctx context.Context) error {
 		return nil
 	}
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT cs.id, st.epoch, cs.runtime_fence
+		SELECT cs.id, st.epoch, cs.runtime_fence, cs.claim_status, cs.owner_pid
 		FROM chat_sessions cs
 		JOIN chat_state st ON st.session_id = cs.id
 		WHERE cs.closed_at IS NULL AND cs.claim_status != 'closed' AND st.epoch != ''
@@ -1732,21 +1741,36 @@ func (s *Service) RecoverOnRestart(ctx context.Context) error {
 		return err
 	}
 	type openRec struct {
-		sessionID string
-		epoch     string
-		fence     int64
+		sessionID   string
+		epoch       string
+		fence       int64
+		claimStatus string
+		ownerPID    int
 	}
 	var targets []openRec
 	for rows.Next() {
 		var r openRec
-		if rows.Scan(&r.sessionID, &r.epoch, &r.fence) == nil {
+		if rows.Scan(&r.sessionID, &r.epoch, &r.fence, &r.claimStatus, &r.ownerPID) == nil {
 			targets = append(targets, r)
 		}
 	}
 	_ = rows.Close()
 
+	myPID := s.effectiveOwnerPID()
 	now := time.Now().UTC()
 	for _, t := range targets {
+		if t.ownerPID > 0 && t.ownerPID != myPID && s.isProcessAlive(t.ownerPID) {
+			continue
+		}
+		if t.ownerPID > 0 || t.claimStatus == "active" || t.claimStatus == "reserved" {
+			_, _ = s.db.ExecContext(ctx, `
+				UPDATE chat_sessions
+				SET claim_status = 'idle', owner_pid = 0, owner_started_at = 0,
+				    lease_expires_at = '', updated_at = ?
+				WHERE id = ? AND runtime_fence = ? AND claim_status != 'closed'`,
+				chatjournal.FormatTime(now), t.sessionID, t.fence,
+			)
+		}
 		evidence := &delivery.DeathEvidence{
 			Kind:          delivery.DeathExitObserved,
 			OwnerFence:    t.fence,
@@ -1774,6 +1798,9 @@ func (s *Service) tryDrainNextQueuedWithUnregister(
 	if s == nil || !s.liveAdaptersEnabled() || ctx.Err() != nil || s.isSessionClosed(sessionID) {
 		return
 	}
+	if s.opts.AllowQueueAutoDrain != nil && !s.opts.AllowQueueAutoDrain() {
+		return
+	}
 	var dispatch *liveDispatchInput
 	var userWire *chatjournal.WireItem
 	var dividerWire *chatjournal.WireItem
@@ -1784,7 +1811,10 @@ func (s *Service) tryDrainNextQueuedWithUnregister(
 		if unregisterDispatchID != 0 {
 			s.unregisterDispatch(sessionID, unregisterDispatchID)
 		}
-		if s.isTurnRunning(sessionID) || s.hasActiveDispatch(sessionID) {
+		if s.opts.AllowQueueAutoDrain != nil && !s.opts.AllowQueueAutoDrain() {
+			return nil
+		}
+		if s.isTurnRunning(sessionID) || s.hasActiveDispatch(sessionID) || s.isOwnedByAnotherLiveProcess(ctx, sessionID) {
 			return nil
 		}
 		state, err := s.journal.GetState(ctx, sessionID)

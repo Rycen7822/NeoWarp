@@ -157,10 +157,11 @@ func (s *Service) getOrCreateStreamChecked(
 				wire.Text = snap.Text
 			}
 			s.emitStreamEventLocked(st, chatjournal.WireEvent{
-				Type:        chatjournal.WireEventBatch,
-				Epoch:       curEpoch,
-				Items:       []chatjournal.WireItem{wire},
-				TurnRunning: true,
+				Type:           chatjournal.WireEventBatch,
+				Epoch:          curEpoch,
+				Items:          []chatjournal.WireItem{wire},
+				TurnRunning:    true,
+				PendingPrompts: s.pendingPromptCount(st.sessionID),
 			})
 			return true
 		},
@@ -239,8 +240,23 @@ func (s *Service) SubscribeWireWithSnapshot(
 
 		var hasSnap bool
 		var encoded chatjournal.WireEvent
-		if turn != nil && ((turn.active && !turn.finished) || turn.compacting) {
-			rawSnap := buildLiveTurnSnapshotLocked(turn, fallbackEpoch, fallbackUsageJSON, planSteps, commands)
+		pendingCount := s.pendingPromptCount(cleanSess)
+		if turn != nil && ((turn.active && !turn.finished) || turn.compacting || pendingCount > 0) {
+			rawSnap := buildLiveTurnSnapshotLocked(turn, fallbackEpoch, fallbackUsageJSON, planSteps, commands, pendingCount)
+			encoded = sub.encoder.Encode(rawSnap)
+			hasSnap = true
+			snapCopy := encoded
+			snap = &snapCopy
+		} else if pendingCount > 0 {
+			compacting := false
+			rawSnap := chatjournal.WireEvent{
+				Type:             chatjournal.WireEventSnapshot,
+				Epoch:            fallbackEpoch,
+				TurnRunning:      false,
+				Compacting:       &compacting,
+				PendingPrompts:   pendingCount,
+				ContextUsageJSON: fallbackUsageJSON,
+			}
 			encoded = sub.encoder.Encode(rawSnap)
 			hasSnap = true
 			snapCopy := encoded
@@ -538,10 +554,32 @@ func (s *Service) emitStreamEventLocked(st *sessionStream, raw chatjournal.WireE
 	}
 }
 
+func (s *Service) pendingPromptCount(sessionID string) int {
+	if s == nil || s.prompts == nil || strings.TrimSpace(sessionID) == "" {
+		return 0
+	}
+	return len(s.prompts.ListPending(sessionID))
+}
+
+func (s *Service) enrichWireEvent(sessionID string, ev chatjournal.WireEvent) chatjournal.WireEvent {
+	if ev.Type == chatjournal.WireEventEnd {
+		return ev
+	}
+	if ev.Compacting == nil && s.isLiveTurnCompacting(sessionID) {
+		comp := true
+		ev.Compacting = &comp
+	}
+	if ev.PendingPrompts == 0 {
+		ev.PendingPrompts = s.pendingPromptCount(sessionID)
+	}
+	return ev
+}
+
 func (s *Service) emitWireEvent(sessionID string, ev chatjournal.WireEvent) {
 	if s == nil || strings.TrimSpace(sessionID) == "" {
 		return
 	}
+	ev = s.enrichWireEvent(sessionID, ev)
 	st := s.getOrCreateStream(sessionID, ev.Epoch)
 	st.emitMu.Lock()
 	s.emitStreamEventLocked(st, ev)
@@ -563,6 +601,7 @@ func (s *Service) emitWireEventAtClearGen(
 	if s == nil || strings.TrimSpace(sessionID) == "" {
 		return
 	}
+	ev = s.enrichWireEvent(sessionID, ev)
 	st := s.getOrCreateStreamChecked(sessionID, ev.Epoch, true, true, expectedClearGen)
 	if st == nil {
 		return

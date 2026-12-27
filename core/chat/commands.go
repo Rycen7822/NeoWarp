@@ -487,7 +487,9 @@ func (s *Service) CompactSession(ctx context.Context, req CompactSessionRequest)
 	if !ok {
 		return CompactSessionResult{Supported: true, FallbackPrompt: true}, nil
 	}
+	s.claimSessionOwnership(ctx, sessID, strings.TrimSpace(sess.ProviderSessionID))
 	if err := compactor.Compact(ctx, strings.TrimSpace(req.Instructions)); err != nil {
+		s.maybeReleaseSessionOwnership(ctx, sessID)
 		msg := strings.TrimSpace(err.Error())
 		if strings.Contains(strings.ToLower(msg), "nothing to compact") {
 			if turn := s.getLiveTurn(sessID, st.Epoch); turn != nil {
@@ -504,10 +506,14 @@ func (s *Service) CompactSession(ctx context.Context, req CompactSessionRequest)
 		}
 		return CompactSessionResult{}, err
 	}
+	inProgress := s.isLiveTurnCompacting(sessID)
+	if !inProgress {
+		s.maybeReleaseSessionOwnership(ctx, sessID)
+	}
 	return CompactSessionResult{
 		Supported:  true,
 		Compacted:  true,
-		InProgress: s.isLiveTurnCompacting(sessID),
+		InProgress: inProgress,
 	}, nil
 }
 

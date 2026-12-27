@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -19,6 +20,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/core/chat/catalog"
 	"github.com/Rycen7822/NeoWarp/core/chat/checkpoints"
 	"github.com/Rycen7822/NeoWarp/core/chat/delivery"
+	"github.com/Rycen7822/NeoWarp/core/chat/handoff"
 	chatjournal "github.com/Rycen7822/NeoWarp/core/chat/journal"
 )
 
@@ -63,6 +65,9 @@ type ServiceOptions struct {
 	OnSwarmToolObserved    func(sessionID string)
 	OnProviderSessionBound func(sessionID, providerSessionID string)
 	EmitWireEvent          func(sessionID string, event chatjournal.WireEvent)
+	OwnerPID               int
+	IsProcessAlive         func(int) bool
+	AllowQueueAutoDrain    func() bool
 }
 
 // Service owns headless chat session state, streaming coalescers, attachment
@@ -77,7 +82,11 @@ type Service struct {
 	rewinder    *checkpoints.RewindOrchestrator
 	attachments *attachments.Store
 	prompts     *PromptRegistry
+	leases      *handoff.LeaseStore
 
+	ownerPID         int
+	ownerStartedAt   int64
+	ownerFences      map[string]int64
 	streamMu         sync.Mutex
 	streams          map[string]*sessionStream
 	liveMu           sync.Mutex
@@ -140,6 +149,14 @@ func NewService(opts ServiceOptions) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
+	leaseStore, err := handoff.NewLeaseStore(opts.DB, nil, handoff.DefaultLeaseTTL)
+	if err != nil {
+		return nil, err
+	}
+	ownerPID := opts.OwnerPID
+	if ownerPID <= 0 {
+		ownerPID = os.Getpid()
+	}
 	liveCtx, liveCancel := context.WithCancel(context.Background())
 	svc := &Service{
 		opts:             opts,
@@ -151,6 +168,10 @@ func NewService(opts ServiceOptions) (*Service, error) {
 		rewinder:         rw,
 		attachments:      attStore,
 		prompts:          NewPromptRegistry(opts.DB),
+		leases:           leaseStore,
+		ownerPID:         ownerPID,
+		ownerStartedAt:   time.Now().UTC().UnixNano(),
+		ownerFences:      make(map[string]int64),
 		streams:          make(map[string]*sessionStream),
 		liveOpenLocks:    make(map[string]*sync.Mutex),
 		liveSessions:     make(map[string]*liveSessionEntry),

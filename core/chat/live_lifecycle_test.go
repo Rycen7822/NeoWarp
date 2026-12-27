@@ -3855,3 +3855,401 @@ func TestLiveWSLNonImageAttachmentPathsTranslated(t *testing.T) {
 		t.Fatal("timed out waiting for WSL attachment dispatch")
 	}
 }
+
+type compactPromptScriptAdapter struct {
+	onCompact func(cfg adapters.SessionConfig) error
+	sendFn    func(ctx context.Context, cfg adapters.SessionConfig, req adapters.PromptRequest) error
+}
+
+func (a *compactPromptScriptAdapter) Descriptor() rpcv1.AgentDescriptor {
+	return rpcv1.AgentDescriptor{AdapterID: "compact-script", Provider: "codex"}
+}
+
+func (a *compactPromptScriptAdapter) ProbeModels(_ context.Context, _ catalog.Scope) (catalog.ProbeResult, error) {
+	return catalog.ProbeResult{}, nil
+}
+
+func (a *compactPromptScriptAdapter) Open(_ context.Context, cfg adapters.SessionConfig) (adapters.LiveSession, error) {
+	return &compactPromptScriptSession{cfg: cfg, onCompact: a.onCompact, sendFn: a.sendFn}, nil
+}
+
+type compactPromptScriptSession struct {
+	cfg       adapters.SessionConfig
+	onCompact func(cfg adapters.SessionConfig) error
+	sendFn    func(ctx context.Context, cfg adapters.SessionConfig, req adapters.PromptRequest) error
+}
+
+func (s *compactPromptScriptSession) SessionID() string { return "compact-script-1" }
+
+func (s *compactPromptScriptSession) Send(ctx context.Context, req adapters.PromptRequest) error {
+	if s.sendFn != nil {
+		return s.sendFn(ctx, s.cfg, req)
+	}
+	return nil
+}
+
+func (s *compactPromptScriptSession) Compact(_ context.Context, _ string) error {
+	if s.onCompact != nil {
+		return s.onCompact(s.cfg)
+	}
+	return nil
+}
+
+func (s *compactPromptScriptSession) Interrupt(context.Context) error                { return nil }
+func (s *compactPromptScriptSession) SetModel(context.Context, string, string) error { return nil }
+func (s *compactPromptScriptSession) SetPermissionMode(context.Context, adapters.PermissionMode) error {
+	return nil
+}
+func (s *compactPromptScriptSession) Close(context.Context) error { return nil }
+
+func TestRecoverOnRestartSkipsLiveOtherPIDAndAutoDrainGuard(t *testing.T) {
+	ctx := context.Background()
+	db := openChatTestDB(t)
+
+	const pid1 = 41001
+	const pid2 = 41002
+	const deadPID = 41099
+
+	aliveMu := sync.Mutex{}
+	alivePIDs := map[int]bool{pid1: true, pid2: true}
+	isAlive := func(pid int) bool {
+		aliveMu.Lock()
+		defer aliveMu.Unlock()
+		return alivePIDs[pid]
+	}
+
+	var allowDrain atomic.Bool
+	allowDrain.Store(true)
+
+	turn1Started := make(chan struct{}, 1)
+	var onEventMu sync.Mutex
+	var emitFn func(adapters.SessionEvent)
+	var v1SendCount atomic.Int32
+
+	svc1, err := NewService(ServiceOptions{
+		DB:                 db,
+		AttachmentsDir:     filepath.Join(t.TempDir(), "att1"),
+		EnableLiveAdapters: true,
+		OwnerPID:           pid1,
+		IsProcessAlive:     isAlive,
+		AllowQueueAutoDrain: func() bool {
+			return allowDrain.Load()
+		},
+		AdapterFactory: func(string) (adapters.Adapter, error) {
+			return &lifecycleScriptAdapter{
+				sendFn: func(_ context.Context, cfg adapters.SessionConfig, _ adapters.PromptRequest) error {
+					v1SendCount.Add(1)
+					onEventMu.Lock()
+					emitFn = cfg.OnEvent
+					onEventMu.Unlock()
+					cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnStarted, TurnID: "turn-split-1"})
+					select {
+					case turn1Started <- struct{}{}:
+					default:
+					}
+					return nil
+				},
+			}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewService svc1: %v", err)
+	}
+	t.Cleanup(svc1.Close)
+
+	if _, err := svc1.CreateSession(ctx, CreateSessionRequest{
+		ID:           "s-split",
+		WorkspaceDir: t.TempDir(),
+		ProviderKind: "codex",
+	}); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if _, err := svc1.Send(ctx, SendRequest{
+		SessionID: "s-split",
+		MessageID: "m-split-1",
+		Text:      "first turn",
+	}); err != nil {
+		t.Fatalf("Send turn1: %v", err)
+	}
+	select {
+	case <-turn1Started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for turn1 start")
+	}
+
+	if _, err := svc1.Send(ctx, SendRequest{
+		SessionID: "s-split",
+		MessageID: "m-split-2",
+		Text:      "queued second turn",
+	}); err != nil {
+		t.Fatalf("Send queued turn2: %v", err)
+	}
+
+	var claimStatus string
+	var ownerPID int
+	var activeTurn string
+	if err := db.QueryRowContext(ctx, `
+		SELECT cs.claim_status, cs.owner_pid, st.active_turn_item_id
+		FROM chat_sessions cs JOIN chat_state st ON st.session_id = cs.id
+		WHERE cs.id = ?`, "s-split",
+	).Scan(&claimStatus, &ownerPID, &activeTurn); err != nil {
+		t.Fatalf("query ownership before v2: %v", err)
+	}
+	if claimStatus != "active" || ownerPID != pid1 || activeTurn != "turn-split-1" {
+		t.Fatalf("got claim=%q owner=%d activeTurn=%q, want active/%d/turn-split-1", claimStatus, ownerPID, activeTurn, pid1)
+	}
+
+	var v2SendCount atomic.Int32
+	svc2, err := NewService(ServiceOptions{
+		DB:                 db,
+		AttachmentsDir:     filepath.Join(t.TempDir(), "att2"),
+		EnableLiveAdapters: true,
+		OwnerPID:           pid2,
+		IsProcessAlive:     isAlive,
+		AdapterFactory: func(string) (adapters.Adapter, error) {
+			return &lifecycleScriptAdapter{
+				sendFn: func(_ context.Context, _ adapters.SessionConfig, _ adapters.PromptRequest) error {
+					v2SendCount.Add(1)
+					return nil
+				},
+			}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewService svc2: %v", err)
+	}
+	t.Cleanup(svc2.Close)
+
+	if v2SendCount.Load() != 0 {
+		t.Fatalf("svc2 must not spawn duplicate turn for live owner_pid=%d, got sends=%d", pid1, v2SendCount.Load())
+	}
+	var turnLifecycle string
+	if err := db.QueryRowContext(ctx, `
+		SELECT lifecycle_state FROM chat_items WHERE session_id = ? AND item_id = ?`,
+		"s-split", "turn-split-1",
+	).Scan(&turnLifecycle); err != nil {
+		t.Fatalf("query turn lifecycle: %v", err)
+	}
+	if turnLifecycle != "running" {
+		t.Fatalf("svc2 RecoverOnRestart corrupted live turn lifecycle to %q, want running", turnLifecycle)
+	}
+	if err := db.QueryRowContext(ctx, `
+		SELECT active_turn_item_id FROM chat_state WHERE session_id = ?`, "s-split",
+	).Scan(&activeTurn); err != nil {
+		t.Fatalf("query active_turn_item_id: %v", err)
+	}
+	if activeTurn != "turn-split-1" {
+		t.Fatalf("svc2 cleared active_turn_item_id to %q, want turn-split-1", activeTurn)
+	}
+
+	allowDrain.Store(false)
+	onEventMu.Lock()
+	emit := emitFn
+	onEventMu.Unlock()
+	emit(adapters.SessionEvent{Kind: adapters.EventTurnCompleted, TurnID: "turn-split-1"})
+
+	dl := time.Now().Add(3 * time.Second)
+	for time.Now().Before(dl) {
+		_ = db.QueryRowContext(ctx, `SELECT claim_status, owner_pid FROM chat_sessions WHERE id = ?`, "s-split").Scan(&claimStatus, &ownerPID)
+		if claimStatus == "idle" && ownerPID == 0 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if claimStatus != "idle" || ownerPID != 0 {
+		t.Fatalf("expected ownership released after turn1 completion, got claim=%q owner=%d", claimStatus, ownerPID)
+	}
+	if v1SendCount.Load() != 1 {
+		t.Fatalf("draining svc1 must not auto-drain queued turn2, sends=%d", v1SendCount.Load())
+	}
+	var queuedState string
+	if err := db.QueryRowContext(ctx, `
+		SELECT state FROM chat_queue_cards WHERE session_id = ? AND message_id = ?`,
+		"s-split", "m-split-2",
+	).Scan(&queuedState); err != nil {
+		t.Fatalf("query queued card state: %v", err)
+	}
+	if queuedState != "waiting" {
+		t.Fatalf("queued turn2 state = %q, want waiting", queuedState)
+	}
+
+	if _, err := svc1.CreateSession(ctx, CreateSessionRequest{
+		ID:           "s-dead-owner",
+		WorkspaceDir: t.TempDir(),
+		ProviderKind: "codex",
+	}); err != nil {
+		t.Fatalf("CreateSession dead owner: %v", err)
+	}
+	stDead, err := svc1.GetState(ctx, "s-dead-owner")
+	if err != nil {
+		t.Fatalf("GetState dead owner: %v", err)
+	}
+	nowRaw := chatjournal.FormatTime(time.Now().UTC())
+	if _, err := db.ExecContext(ctx, `
+		UPDATE chat_sessions SET claim_status = 'active', owner_pid = ?, runtime_fence = 3, updated_at = ?
+		WHERE id = ?`, deadPID, nowRaw, "s-dead-owner"); err != nil {
+		t.Fatalf("seed dead owner session: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `
+		UPDATE chat_state SET active_turn_item_id = 'turn-dead', last_activity_at = ? WHERE session_id = ?`,
+		nowRaw, "s-dead-owner"); err != nil {
+		t.Fatalf("seed dead active turn: %v", err)
+	}
+	svc1.PersistItem(ctx, "s-dead-owner", stDead.Epoch, "turn-dead", "turn-dead", chatjournal.ItemKindTurn, "", "running", "dead")
+
+	svc3, err := NewService(ServiceOptions{
+		DB:             db,
+		AttachmentsDir: filepath.Join(t.TempDir(), "att3"),
+		OwnerPID:       pid2,
+		IsProcessAlive: isAlive,
+	})
+	if err != nil {
+		t.Fatalf("NewService svc3: %v", err)
+	}
+	t.Cleanup(svc3.Close)
+
+	if err := db.QueryRowContext(ctx, `
+		SELECT cs.claim_status, cs.owner_pid, st.active_turn_item_id, ci.lifecycle_state
+		FROM chat_sessions cs
+		JOIN chat_state st ON st.session_id = cs.id
+		JOIN chat_items ci ON ci.session_id = cs.id AND ci.item_id = 'turn-dead'
+		WHERE cs.id = ?`, "s-dead-owner",
+	).Scan(&claimStatus, &ownerPID, &activeTurn, &turnLifecycle); err != nil {
+		t.Fatalf("query recovered dead owner: %v", err)
+	}
+	if claimStatus != "idle" || ownerPID != 0 || activeTurn != "" || turnLifecycle != "interrupted" {
+		t.Fatalf(
+			"dead owner not recovered cleanly: claim=%q owner=%d activeTurn=%q lifecycle=%q",
+			claimStatus, ownerPID, activeTurn, turnLifecycle,
+		)
+	}
+}
+
+func TestWireSnapshotAndEventsReportCompactingAndPendingPrompts(t *testing.T) {
+	ctx := context.Background()
+	db := openChatTestDB(t)
+
+	var cfgMu sync.Mutex
+	var savedCfg adapters.SessionConfig
+	turnDone := make(chan struct{}, 2)
+	promptWaiting := make(chan struct{}, 1)
+	promptRes := make(chan adapters.InboundDecision, 1)
+
+	adp := &compactPromptScriptAdapter{
+		sendFn: func(_ context.Context, cfg adapters.SessionConfig, req adapters.PromptRequest) error {
+			cfgMu.Lock()
+			savedCfg = cfg
+			cfgMu.Unlock()
+			switch req.Text {
+			case "seed":
+				cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnStarted, TurnID: "t-seed"})
+				cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnCompleted, TurnID: "t-seed"})
+				turnDone <- struct{}{}
+			case "prompt":
+				cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnStarted, TurnID: "t-prompt"})
+				go func() {
+					promptWaiting <- struct{}{}
+					dec, _ := cfg.OnInboundRequest(context.Background(), adapters.InboundRequest{
+						RequestID: "req-pr-1",
+						Kind:      "approval",
+						ToolName:  "run_command",
+						Payload:   json.RawMessage(`{"command":"echo hi","title":"Approve command"}`),
+					})
+					promptRes <- dec
+					cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnCompleted, TurnID: "t-prompt"})
+					turnDone <- struct{}{}
+				}()
+			}
+			return nil
+		},
+		onCompact: func(cfg adapters.SessionConfig) error {
+			cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventCompactionStart})
+			return nil
+		},
+	}
+
+	svc, err := NewService(ServiceOptions{
+		DB:                 db,
+		AttachmentsDir:     filepath.Join(t.TempDir(), "att"),
+		EnableLiveAdapters: true,
+		OwnerPID:           52001,
+		AdapterFactory:     func(string) (adapters.Adapter, error) { return adp, nil },
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	t.Cleanup(svc.Close)
+
+	if _, err := svc.CreateSession(ctx, CreateSessionRequest{
+		ID:           "s-acct",
+		WorkspaceDir: t.TempDir(),
+		ProviderKind: "codex",
+	}); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if _, err := svc.Send(ctx, SendRequest{SessionID: "s-acct", MessageID: "m-seed", Text: "seed"}); err != nil {
+		t.Fatalf("Send seed: %v", err)
+	}
+	<-turnDone
+
+	compRes, err := svc.CompactSession(ctx, CompactSessionRequest{SessionID: "s-acct"})
+	if err != nil || !compRes.InProgress {
+		t.Fatalf("CompactSession = %+v, err=%v (want InProgress=true)", compRes, err)
+	}
+	if !slices.Contains(svc.ActiveSessionIDs(), "s-acct") {
+		t.Fatalf("ActiveSessionIDs missing compacting session: %v", svc.ActiveSessionIDs())
+	}
+	unsubComp, compSnap := svc.SubscribeWireWithSnapshot("s-acct", "sub-comp", func(chatjournal.WireEvent) {})
+	unsubComp()
+	if compSnap == nil || compSnap.Compacting == nil || !*compSnap.Compacting || compSnap.TurnRunning {
+		t.Fatalf("unexpected between-turn compacting snapshot: %+v", compSnap)
+	}
+
+	cfgMu.Lock()
+	c := savedCfg
+	cfgMu.Unlock()
+	c.OnEvent(adapters.SessionEvent{Kind: adapters.EventCompaction, Detail: "Compacted ok"})
+	if svc.isLiveTurnCompacting("s-acct") {
+		t.Fatal("session should stop compacting after EventCompaction")
+	}
+
+	if _, err := svc.Send(ctx, SendRequest{SessionID: "s-acct", MessageID: "m-pr", Text: "prompt"}); err != nil {
+		t.Fatalf("Send prompt: %v", err)
+	}
+	<-promptWaiting
+
+	var prompts []PendingPrompt
+	dl := time.Now().Add(3 * time.Second)
+	for time.Now().Before(dl) {
+		prompts, _ = svc.ListPrompts(ctx, "s-acct")
+		if len(prompts) == 1 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if len(prompts) != 1 {
+		t.Fatalf("expected 1 pending prompt, got %d", len(prompts))
+	}
+
+	unsubPrompt, promptSnap := svc.SubscribeWireWithSnapshot("s-acct", "sub-prompt", func(chatjournal.WireEvent) {})
+	unsubPrompt()
+	if promptSnap == nil || promptSnap.PendingPrompts != 1 {
+		t.Fatalf("expected snapshot with PendingPrompts=1, got %+v", promptSnap)
+	}
+
+	if _, err := svc.ResolvePrompt(ctx, PromptResolveRequest{
+		SessionID: "s-acct",
+		PromptID:  prompts[0].PromptID,
+		Decision:  "approve",
+	}); err != nil {
+		t.Fatalf("ResolvePrompt: %v", err)
+	}
+	dec := <-promptRes
+	if !dec.Allow {
+		t.Fatalf("expected Allow=true decision, got %+v", dec)
+	}
+	<-turnDone
+	if got := svc.pendingPromptCount("s-acct"); got != 0 {
+		t.Fatalf("expected 0 pending prompts after resolve, got %d", got)
+	}
+}

@@ -277,6 +277,7 @@ type DaemonDrainResult struct {
 	PendingPrompts          int      `json:"pending_prompts,omitempty"`
 	HandoffAccepted         bool     `json:"handoff_accepted,omitempty"`
 	DrainingSessionIDs      []string `json:"draining_session_ids,omitempty"`
+	PendingApprovalIDs      []string `json:"pending_approval_ids,omitempty"`
 	DrainingEndpointKind    string   `json:"draining_endpoint_kind,omitempty"`
 	DrainingEndpointAddress string   `json:"draining_endpoint_address,omitempty"`
 	Message                 string   `json:"message,omitempty"`

@@ -293,7 +293,7 @@ func (s *LeaseStore) ReleaseOwner(ctx context.Context, sessionID string, fence i
 		UPDATE chat_sessions
 		SET claim_status = 'idle', owner_pid = 0, owner_started_at = 0,
 		    lease_expires_at = '', updated_at = ?
-		WHERE id = ? AND runtime_fence = ?`,
+		WHERE id = ? AND runtime_fence = ? AND claim_status != 'closed'`,
 		journal.FormatTime(now), sessionID, fence,
 	)
 	if err != nil {

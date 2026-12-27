@@ -3624,3 +3624,85 @@ func TestApproveSkillProposalSyncsManagedSkillDirs(t *testing.T) {
 		}
 	}
 }
+
+func TestBotSchedulesAutoStartDispatcherOnDaemonRestart(t *testing.T) {
+	dataDir := t.TempDir()
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	defer cancel1()
+	d1, err := newDaemonWithOptions(
+		ctx1,
+		Config{Stdio: true, DataDir: dataDir, IdleTimeout: 0},
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+		cancel1,
+		daemonOptions{},
+	)
+	if err != nil {
+		t.Fatalf("newDaemonWithOptions d1: %v", err)
+	}
+	cli1 := attachTestIPCClient(t, ctx1, d1, nil)
+
+	var bot rpcv1.BotRecord
+	if err := cli1.Call(ctx1, rpcv1.MethodBotCreate, rpcv1.BotCreateParams{
+		Slug:  "restart-sched-bot",
+		Name:  "Restart Schedule Bot",
+		Agent: "codex",
+	}, &bot); err != nil {
+		t.Fatalf("bot.create: %v", err)
+	}
+	if err := cli1.Call(ctx1, rpcv1.MethodBotScheduleSet, rpcv1.BotScheduleSetParams{
+		TriggerID:      "trig-restart-15m",
+		BotID:          bot.ID,
+		Name:           "Survives Restart",
+		Schedule:       "@every 15m",
+		Enabled:        true,
+		OptInConfirmed: true,
+		ConfirmedBy:    "alice",
+	}, nil); err != nil {
+		t.Fatalf("bot.schedule.set: %v", err)
+	}
+	if d1.botsSvc.Dispatcher().ActiveWorkers() != 1 {
+		t.Fatalf("d1 ActiveWorkers = %d, want 1", d1.botsSvc.Dispatcher().ActiveWorkers())
+	}
+	d1.Close()
+
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	defer cancel2()
+	d2, err := newDaemonWithOptions(
+		ctx2,
+		Config{Stdio: true, DataDir: dataDir, IdleTimeout: 0},
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+		cancel2,
+		daemonOptions{},
+	)
+	if err != nil {
+		t.Fatalf("newDaemonWithOptions d2: %v", err)
+	}
+	defer d2.Close()
+
+	if d2.botsSvc == nil {
+		t.Fatal("d2 must auto-initialize botsSvc when enabled bot_schedules exist")
+	}
+	if d2.botsSvc.Dispatcher().ActiveWorkers() != 1 || d2.botsSvc.Dispatcher().DaemonCount() != 0 {
+		t.Fatalf(
+			"d2 must auto-start schedule dispatcher on restart: active=%d daemons=%d",
+			d2.botsSvc.Dispatcher().ActiveWorkers(), d2.botsSvc.Dispatcher().DaemonCount(),
+		)
+	}
+
+	ctx3, cancel3 := context.WithCancel(context.Background())
+	defer cancel3()
+	d3, err := newDaemonWithOptions(
+		ctx3,
+		Config{Stdio: true, DataDir: t.TempDir(), IdleTimeout: 0},
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+		cancel3,
+		daemonOptions{},
+	)
+	if err != nil {
+		t.Fatalf("newDaemonWithOptions d3: %v", err)
+	}
+	defer d3.Close()
+	if d3.botsSvc != nil {
+		t.Fatal("daemon with no enabled schedules must keep botsSvc lazily nil")
+	}
+}

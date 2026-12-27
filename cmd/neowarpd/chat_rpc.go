@@ -87,6 +87,9 @@ func (d *Daemon) ensureChatService(ctx context.Context) (*chat.Service, error) {
 		OnProviderSessionBound: func(sessionID, _ string) {
 			d.onProviderSessionBound(sessionID)
 		},
+		AllowQueueAutoDrain: func() bool {
+			return !d.isHandoffDraining() && !d.draining.Load()
+		},
 	})
 	if err != nil {
 		return nil, err
@@ -128,32 +131,74 @@ func decodeSessionEpoch(raw json.RawMessage) (string, string, error) {
 	return params.SessionID, params.Epoch, nil
 }
 
+func guardedChatSessionHandler[P, R any](
+	d *Daemon,
+	sessionIDFn func(P) string,
+	fn func(*chat.Service, context.Context, P) (R, error),
+) ipc.HandlerFunc {
+	return func(ctx context.Context, raw json.RawMessage) (any, error) {
+		params, err := decodeParams[P](raw)
+		if err != nil {
+			return nil, err
+		}
+		release, err := d.beginHandoffSessionOp(sessionIDFn(params))
+		if err != nil {
+			return nil, err
+		}
+		defer release()
+		return d.withChatService(ctx, func(svc *chat.Service) (any, error) {
+			return fn(svc, ctx, params)
+		})
+	}
+}
+
 func (d *Daemon) registerChatMethods() {
 	withChat := d.withChatService
 	d.server.Register(rpcv1.MethodChatSessionCreate, d.handleChatSessionCreate)
 	d.server.Register(rpcv1.MethodChatSessionList, rpcOptWrapHandler(withChat, "sessions", (*chat.Service).ListSessions))
 	d.server.Register(rpcv1.MethodChatSessionGet, d.handleChatSessionGet)
-	d.server.Register(rpcv1.MethodChatSessionUpdate, rpcHandler(withChat, (*chat.Service).UpdateSessionOptions))
+	d.server.Register(
+		rpcv1.MethodChatSessionUpdate,
+		guardedChatSessionHandler(d, func(p chat.UpdateSessionOptionsRequest) string { return p.SessionID }, (*chat.Service).UpdateSessionOptions),
+	)
 	d.server.Register(rpcv1.MethodChatSessionClose, d.handleChatSessionClose)
 	d.server.Register(rpcv1.MethodChatSessionSend, d.chatSendHandler(false))
 	d.server.Register(rpcv1.MethodChatSessionSteer, d.chatSendHandler(true))
 	d.server.Register(rpcv1.MethodChatSessionStop, d.handleChatSessionStop)
-	d.server.Register(rpcv1.MethodChatSessionRewind, rpcHandler(withChat, (*chat.Service).RewindSession))
-	d.server.Register(rpcv1.MethodChatSessionFork, rpcHandler(withChat, (*chat.Service).ForkSession))
+	d.server.Register(
+		rpcv1.MethodChatSessionRewind,
+		guardedChatSessionHandler(d, func(p chat.RewindRequest) string { return p.SessionID }, (*chat.Service).RewindSession),
+	)
+	d.server.Register(rpcv1.MethodChatSessionFork, d.handleChatSessionFork)
 	d.server.Register(rpcv1.MethodChatSessionHandoff, d.handleChatSessionHandoff)
 	d.server.Register(rpcv1.MethodChatSessionClear, d.handleChatSessionClear)
-	d.server.Register(rpcv1.MethodChatSessionCompact, rpcHandler(withChat, (*chat.Service).CompactSession))
+	d.server.Register(
+		rpcv1.MethodChatSessionCompact,
+		guardedChatSessionHandler(d, func(p chat.CompactSessionRequest) string { return p.SessionID }, (*chat.Service).CompactSession),
+	)
 	d.server.Register(rpcv1.MethodChatHistoryPage, rpcHandler(withChat, (*chat.Service).HistoryPage))
 	d.server.Register(rpcv1.MethodChatQueueList, d.handleChatQueueList)
-	d.server.Register(rpcv1.MethodChatQueueEdit, rpcHandler(withChat, (*chat.Service).EditQueueCard))
+	d.server.Register(
+		rpcv1.MethodChatQueueEdit,
+		guardedChatSessionHandler(d, func(p chat.EditQueueCardRequest) string { return p.SessionID }, (*chat.Service).EditQueueCard),
+	)
 	d.server.Register(rpcv1.MethodChatQueueReorder, d.handleChatQueueReorder)
 	d.server.Register(rpcv1.MethodChatQueueRemove, d.handleChatQueueRemove)
-	d.server.Register(rpcv1.MethodChatQueueSteer, rpcHandler(withChat, (*chat.Service).SteerQueuedCard))
-	d.server.Register(rpcv1.MethodChatQueueSendAll, rpcHandler(withChat, (*chat.Service).SendAllQueue))
+	d.server.Register(
+		rpcv1.MethodChatQueueSteer,
+		guardedChatSessionHandler(d, func(p chat.SteerQueuedCardRequest) string { return p.SessionID }, (*chat.Service).SteerQueuedCard),
+	)
+	d.server.Register(
+		rpcv1.MethodChatQueueSendAll,
+		guardedChatSessionHandler(d, func(p chat.SendAllQueueRequest) string { return p.SessionID }, (*chat.Service).SendAllQueue),
+	)
 	d.server.Register(rpcv1.MethodChatQueueResume, d.handleChatQueueResume)
 	d.server.Register(rpcv1.MethodChatModelsList, rpcHandler(withChat, (*chat.Service).ListModels))
 	d.server.Register(rpcv1.MethodChatCommandsList, rpcHandler(withChat, (*chat.Service).ListCommands))
-	d.server.Register(rpcv1.MethodChatAttachmentUpload, rpcHandler(withChat, (*chat.Service).UploadAttachment))
+	d.server.Register(
+		rpcv1.MethodChatAttachmentUpload,
+		guardedChatSessionHandler(d, func(p rpcv1.ChatAttachmentUploadParams) string { return p.SessionID }, (*chat.Service).UploadAttachment),
+	)
 	d.server.Register(rpcv1.MethodChatSubscribe, d.handleChatSubscribe)
 	d.server.Register(rpcv1.MethodChatUnsubscribe, d.handleChatUnsubscribe)
 	d.server.Register(rpcv1.MethodChatPromptList, d.handleChatPromptList)
@@ -210,6 +255,11 @@ func (d *Daemon) handleChatSessionClose(ctx context.Context, raw json.RawMessage
 	if err != nil {
 		return nil, err
 	}
+	release, err := d.beginHandoffSessionOp(sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	return d.withChatService(ctx, func(svc *chat.Service) (any, error) {
 		if err := svc.CloseSession(ctx, sessionID); err != nil {
 			return nil, err
@@ -219,8 +269,8 @@ func (d *Daemon) handleChatSessionClose(ctx context.Context, raw json.RawMessage
 }
 
 func (d *Daemon) handleChatSessionCreate(ctx context.Context, raw json.RawMessage) (any, error) {
-	if d.isHandoffDraining() {
-		return nil, &rpcv1.Error{Code: rpcv1.CodePluginDraining, Message: errDraining.Error()}
+	if err := d.guardHandoffNewWork(); err != nil {
+		return nil, err
 	}
 	params, err := decodeParams[chat.CreateSessionRequest](raw)
 	if err != nil {
@@ -231,15 +281,30 @@ func (d *Daemon) handleChatSessionCreate(ctx context.Context, raw json.RawMessag
 	})
 }
 
+func (d *Daemon) handleChatSessionFork(ctx context.Context, raw json.RawMessage) (any, error) {
+	if err := d.guardHandoffNewWork(); err != nil {
+		return nil, err
+	}
+	params, err := decodeParams[chat.ForkRequest](raw)
+	if err != nil {
+		return nil, err
+	}
+	return d.withChatService(ctx, func(svc *chat.Service) (any, error) {
+		return svc.ForkSession(ctx, params)
+	})
+}
+
 func (d *Daemon) chatSendHandler(forceSteer bool) ipc.HandlerFunc {
 	return func(ctx context.Context, raw json.RawMessage) (any, error) {
 		params, err := decodeParams[chat.SendRequest](raw)
 		if err != nil {
 			return nil, err
 		}
-		if d.isHandoffDraining() && !d.isHandoffSession(params.SessionID) {
-			return nil, &rpcv1.Error{Code: rpcv1.CodePluginDraining, Message: errDraining.Error()}
+		release, err := d.beginHandoffSessionOp(params.SessionID)
+		if err != nil {
+			return nil, err
 		}
+		defer release()
 		params.ForceSteer = forceSteer
 		return d.withChatService(ctx, func(svc *chat.Service) (any, error) {
 			return svc.Send(ctx, params)
@@ -252,6 +317,11 @@ func (d *Daemon) handleChatSessionStop(ctx context.Context, raw json.RawMessage)
 	if err != nil {
 		return nil, err
 	}
+	release, err := d.beginHandoffSessionOp(sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	return d.withChatService(ctx, func(svc *chat.Service) (any, error) {
 		if err := svc.StopSession(ctx, sessionID); err != nil {
 			return nil, err
@@ -265,6 +335,11 @@ func (d *Daemon) handleChatSessionHandoff(ctx context.Context, raw json.RawMessa
 	if err != nil {
 		return nil, err
 	}
+	release, err := d.beginHandoffSessionOp(params.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	return d.withChatService(ctx, func(svc *chat.Service) (any, error) {
 		res, err := svc.HandoffSession(ctx, params)
 		if err != nil {
@@ -282,6 +357,11 @@ func (d *Daemon) handleChatSessionClear(ctx context.Context, raw json.RawMessage
 	if err != nil {
 		return nil, err
 	}
+	release, err := d.beginHandoffSessionOp(sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	return d.withChatService(ctx, func(svc *chat.Service) (any, error) {
 		res, err := svc.ClearSession(ctx, sessionID)
 		if err != nil {
@@ -307,6 +387,11 @@ func (d *Daemon) handleChatQueueReorder(ctx context.Context, raw json.RawMessage
 	if err != nil {
 		return nil, err
 	}
+	release, err := d.beginHandoffSessionOp(params.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	return d.withChatService(ctx, func(svc *chat.Service) (any, error) {
 		rev, err := svc.ReorderQueue(ctx, params)
 		if err != nil {
@@ -321,6 +406,11 @@ func (d *Daemon) handleChatQueueRemove(ctx context.Context, raw json.RawMessage)
 	if err != nil {
 		return nil, err
 	}
+	release, err := d.beginHandoffSessionOp(params.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	return d.withChatService(ctx, func(svc *chat.Service) (any, error) {
 		rev, err := svc.RemoveQueueCard(ctx, params)
 		if err != nil {
@@ -335,6 +425,11 @@ func (d *Daemon) handleChatQueueResume(ctx context.Context, raw json.RawMessage)
 	if err != nil {
 		return nil, err
 	}
+	release, err := d.beginHandoffSessionOp(sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	return d.withChatService(ctx, func(svc *chat.Service) (any, error) {
 		rev, err := svc.ResumeQueue(ctx, sessionID, explicitEpoch)
 		if err != nil {
@@ -521,6 +616,13 @@ func (d *Daemon) handleChatPromptResolve(ctx context.Context, raw json.RawMessag
 	if err != nil {
 		return nil, err
 	}
+	if strings.TrimSpace(params.SessionID) != "" {
+		release, gerr := d.beginHandoffSessionOp(params.SessionID)
+		if gerr != nil {
+			return nil, gerr
+		}
+		defer release()
+	}
 	return d.withChatService(ctx, func(svc *chat.Service) (any, error) {
 		res, rerr := svc.ResolvePrompt(ctx, params)
 		if rerr != nil {
@@ -541,6 +643,13 @@ func (d *Daemon) handleChatPromptCancel(ctx context.Context, raw json.RawMessage
 	}
 	if err := json.Unmarshal(raw, &params); err != nil || strings.TrimSpace(params.PromptID) == "" {
 		return nil, invalidParamsErr(errors.New("prompt_id is required"))
+	}
+	if strings.TrimSpace(params.SessionID) != "" {
+		release, gerr := d.beginHandoffSessionOp(params.SessionID)
+		if gerr != nil {
+			return nil, gerr
+		}
+		defer release()
 	}
 	return d.withChatService(ctx, func(svc *chat.Service) (any, error) {
 		return svc.CancelPrompt(ctx, params.SessionID, params.PromptID, params.Reason)
@@ -567,6 +676,9 @@ func (d *Daemon) handleChatPermissionRulesList(ctx context.Context, raw json.Raw
 }
 
 func (d *Daemon) handleChatPermissionRuleRevoke(ctx context.Context, raw json.RawMessage) (any, error) {
+	if err := d.guardHandoffNewWork(); err != nil {
+		return nil, err
+	}
 	var params struct {
 		RuleID string `json:"rule_id"`
 	}

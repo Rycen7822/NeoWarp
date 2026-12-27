@@ -781,6 +781,9 @@ func (s *Service) ResolvePrompt(ctx context.Context, req PromptResolveRequest) (
 	res, settled, err := s.prompts.Resolve(ctx, req)
 	if len(settled) > 0 {
 		s.recordSettledPrompts(ctx, settled)
+		for _, p := range settled {
+			s.maybeReleaseSessionOwnership(ctx, p.SessionID)
+		}
 	}
 	if err != nil {
 		return PromptResolution{}, err
@@ -800,6 +803,7 @@ func (s *Service) CancelPrompt(ctx context.Context, sessionID, promptID, reason 
 		return PendingPrompt{}, err
 	}
 	s.recordSettledPrompts(ctx, []PendingPrompt{settled})
+	s.maybeReleaseSessionOwnership(ctx, settled.SessionID)
 	return settled, nil
 }
 
@@ -892,10 +896,12 @@ func (s *Service) handleLiveInboundRequest(
 	if s.getSessionLiveCtx(sessionID, liveEntry) == nil {
 		waitCancel()
 	}
+	s.claimSessionOwnership(waitCtx, sessionID, "")
 	dec, settled, settledByCtx, waitErr := s.prompts.Wait(waitCtx, entry)
 	if settledByCtx {
 		s.recordSettledPromptsTimeoutAtClearGen(startClearGen, settled)
 	}
+	s.maybeReleaseSessionOwnership(context.Background(), sessionID)
 	return dec, waitErr
 }
 
@@ -1000,7 +1006,17 @@ func (s *Service) persistAndEmitPromptAtClearGen(
 	if ctx.Err() != nil || s.isSessionClosed(p.SessionID) || s.sessionClearGen(p.SessionID) != expectedClearGen {
 		return
 	}
-	s.emitWireBatchAtClearGen(p.SessionID, p.Epoch, expectedClearGen, []chatjournal.WireItem{item}, turnRunning)
+	pending := s.pendingPromptCount(p.SessionID)
+	if p.Status == PromptStatusPending {
+		pending++
+	}
+	s.emitWireEventAtClearGen(p.SessionID, expectedClearGen, chatjournal.WireEvent{
+		Type:           chatjournal.WireEventBatch,
+		Epoch:          p.Epoch,
+		Items:          []chatjournal.WireItem{item},
+		TurnRunning:    turnRunning,
+		PendingPrompts: pending,
+	})
 }
 
 func (s *Service) isTurnRunning(sessionID string) bool {

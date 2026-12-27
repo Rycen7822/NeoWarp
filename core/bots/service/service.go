@@ -90,18 +90,20 @@ type Service struct {
 	power       *maintenance.BackgroundRunPower
 	orchWaitSem chan struct{}
 
-	relayMu     sync.Mutex
-	relayOwners map[string]struct{}
-	proposalMu  sync.Mutex
-	dispOpMu    sync.Mutex
-	schedMu     sync.Mutex
-	toolsMu     sync.Mutex
-	suggestMu   sync.Mutex
-	oauthMu     sync.Mutex
-	oauthCancel map[string]context.CancelFunc
-	dispCtx     context.Context
-	dispCancel  context.CancelFunc
-	schedules   map[string]*scheduleEntry
+	relayMu        sync.Mutex
+	relayOwners    map[string]struct{}
+	ownedWorkersMu sync.Mutex
+	ownedWorkers   map[string]struct{}
+	proposalMu     sync.Mutex
+	dispOpMu       sync.Mutex
+	schedMu        sync.Mutex
+	toolsMu        sync.Mutex
+	suggestMu      sync.Mutex
+	oauthMu        sync.Mutex
+	oauthCancel    map[string]context.CancelFunc
+	dispCtx        context.Context
+	dispCancel     context.CancelFunc
+	schedules      map[string]*scheduleEntry
 }
 
 type itemWorkerLinker struct {
@@ -118,8 +120,8 @@ func (l itemWorkerLinker) LinkWorker(ctx context.Context, itemUID, dispatchID st
 	return err
 }
 
-// New constructs a bots Service and hydrates persisted bot_schedules rows without
-// starting background dispatcher workers until a schedule is actively enabled.
+// New constructs a bots Service, hydrates persisted bot_schedules rows, and starts
+// the schedule dispatcher only when at least one hydrated schedule is enabled.
 func New(ctx context.Context, opts Options) (*Service, error) {
 	if opts.DB == nil {
 		return nil, fmt.Errorf("%w: database is required", ErrInvalidArgument)
@@ -200,15 +202,17 @@ func New(ctx context.Context, opts Options) (*Service, error) {
 			ReadFullWake: maintenance.ReadPlatformFullWake,
 			HoldAwake:    maintenance.HoldIdleSleep,
 		},
-		orchWaitSem: make(chan struct{}, maxOrchCheckWaiters),
-		relayOwners: make(map[string]struct{}),
-		oauthCancel: make(map[string]context.CancelFunc),
-		schedules:   make(map[string]*scheduleEntry),
+		orchWaitSem:  make(chan struct{}, maxOrchCheckWaiters),
+		relayOwners:  make(map[string]struct{}),
+		ownedWorkers: make(map[string]struct{}),
+		oauthCancel:  make(map[string]context.CancelFunc),
+		schedules:    make(map[string]*scheduleEntry),
 	}
 	svc.dispatcher = triggers.NewDispatcher(triggers.WithHandler(func(_ context.Context, ev triggers.TriggerEvent) error {
 		return svc.onScheduledTrigger(ev)
 	}))
 	svc.hydrateSchedules(ctx)
+	_ = svc.ResumeSchedules(ctx)
 	return svc, nil
 }
 
@@ -231,6 +235,27 @@ func (s *Service) SuspendRuntime(ctx context.Context) (int, bool) {
 	}
 	s.stopDispatcher(ctx)
 	return s.revokeRelay(ctx, true)
+}
+
+// StopDispatcher halts scheduled triggers without closing BotToolRelay or revoking tokens.
+func (s *Service) StopDispatcher(ctx context.Context) {
+	if s == nil {
+		return
+	}
+	s.stopDispatcher(ctx)
+}
+
+// ResumeSchedules starts the schedule dispatcher if at least one schedule is enabled and not suspended.
+func (s *Service) ResumeSchedules(ctx context.Context) error {
+	if s == nil {
+		return nil
+	}
+	s.dispOpMu.Lock()
+	defer s.dispOpMu.Unlock()
+	if s.hasEnabledSchedulesLocked() && !s.isSuspended() {
+		return s.startDispatcherLocked(ctx)
+	}
+	return nil
 }
 
 // SuspendRuntimeKeepListener halts scheduled dispatchers and revokes all bot/host
@@ -265,6 +290,75 @@ func (s *Service) HasRelayOwner(owner string) bool {
 	defer s.relayMu.Unlock()
 	_, ok := s.relayOwners[owner]
 	return ok
+}
+
+func isActiveWorkerState(state control.WorkerState) bool {
+	switch state {
+	case control.WorkerStateStarting,
+		control.WorkerStateReady,
+		control.WorkerStateStartUnknown,
+		control.WorkerStateStopping:
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *Service) trackOwnedWorker(dispatchID string) {
+	id := strings.TrimSpace(dispatchID)
+	if s == nil || id == "" {
+		return
+	}
+	s.ownedWorkersMu.Lock()
+	s.ownedWorkers[id] = struct{}{}
+	s.ownedWorkersMu.Unlock()
+}
+
+func (s *Service) untrackOwnedWorker(dispatchID string) {
+	id := strings.TrimSpace(dispatchID)
+	if s == nil || id == "" {
+		return
+	}
+	s.ownedWorkersMu.Lock()
+	delete(s.ownedWorkers, id)
+	s.ownedWorkersMu.Unlock()
+}
+
+// ActiveOwnedWorkers returns active orchestration workers started by this Service instance.
+func (s *Service) ActiveOwnedWorkers(ctx context.Context) []control.WorkerDispatch {
+	if s == nil {
+		return nil
+	}
+	s.ownedWorkersMu.Lock()
+	ids := make([]string, 0, len(s.ownedWorkers))
+	for id := range s.ownedWorkers {
+		ids = append(ids, id)
+	}
+	s.ownedWorkersMu.Unlock()
+	if len(ids) == 0 {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	active := make([]control.WorkerDispatch, 0, len(ids))
+	var stale []string
+	for _, id := range ids {
+		w, err := s.orch.WorkerShow(ctx, id)
+		if err != nil || !isActiveWorkerState(w.State) {
+			stale = append(stale, id)
+			continue
+		}
+		active = append(active, w)
+	}
+	if len(stale) > 0 {
+		s.ownedWorkersMu.Lock()
+		for _, id := range stale {
+			delete(s.ownedWorkers, id)
+		}
+		s.ownedWorkersMu.Unlock()
+	}
+	return active
 }
 
 func (s *Service) Dispatcher() *triggers.Dispatcher { return s.dispatcher }

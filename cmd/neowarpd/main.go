@@ -1,12 +1,15 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"os"
 	"os/signal"
 	"runtime/debug"
@@ -18,6 +21,22 @@ import (
 	"github.com/Rycen7822/NeoWarp/platform/ipc"
 	"github.com/Rycen7822/NeoWarp/platform/redact"
 )
+
+func resolveVersionFromExe(exePath string) string {
+	clean := strings.ReplaceAll(strings.TrimSpace(exePath), "\\", "/")
+	if clean == "" {
+		return ""
+	}
+	parts := strings.Split(clean, "/")
+	for i := len(parts) - 2; i >= 1; i-- {
+		if strings.EqualFold(parts[i-1], "versions") {
+			if ver := strings.TrimSpace(parts[i]); ver != "" && ver != "." && ver != ".." {
+				return ver
+			}
+		}
+	}
+	return ""
+}
 
 func main() {
 	applyDefaultDaemonGCConfig()
@@ -128,7 +147,7 @@ func runDaemonWithOptions(
 		})
 	}
 	if !cfg.Stdio {
-		lock, err = acquireRoleInstanceLock(cfg.DataDir, cfg.Role)
+		lock, err = acquireRoleInstanceLockWithRetry(parentCtx, cfg.DataDir, cfg.Role)
 		if err != nil {
 			return err
 		}
@@ -172,9 +191,10 @@ func runDaemonWithOptions(
 	if err != nil {
 		return err
 	}
+	primaryTracker := newPrimaryConnTracker(ln)
 	var lnOnce sync.Once
 	closePrimaryLn := func() {
-		lnOnce.Do(func() { _ = ln.Close() })
+		lnOnce.Do(func() { _ = primaryTracker.Close() })
 	}
 	defer closePrimaryLn()
 
@@ -195,20 +215,27 @@ func runDaemonWithOptions(
 			ipc.RemoveHostLease(lp)
 		}
 	}()
-	d.setRuntimeHooks(releaseLock, closePrimaryLn, func(drainEP ipc.Endpoint) {
-		if lp, lerr := ipc.WriteHostLease(d.cfg.DataDir, ipc.HostLease{
-			Role:            leaseRole,
-			Version:         effectiveDaemonVersion(),
-			BinaryHash:      d.binaryHash,
-			EndpointKind:    string(drainEP.Kind),
-			EndpointAddress: drainEP.Address,
-			Draining:        true,
-		}); lerr == nil {
-			leaseMu.Lock()
-			leasePath = lp
-			leaseMu.Unlock()
-		}
-	})
+	d.setRuntimeHooks(
+		releaseLock,
+		closePrimaryLn,
+		func(drainAddr string) {
+			primaryTracker.waitAndReleasePrimary(ctx, drainAddr, closePrimaryLn, releaseLock)
+		},
+		func(drainEP ipc.Endpoint) {
+			if lp, lerr := ipc.WriteHostLease(d.cfg.DataDir, ipc.HostLease{
+				Role:            leaseRole,
+				Version:         effectiveDaemonVersion(),
+				BinaryHash:      d.binaryHash,
+				EndpointKind:    string(drainEP.Kind),
+				EndpointAddress: drainEP.Address,
+				Draining:        true,
+			}); lerr == nil {
+				leaseMu.Lock()
+				leasePath = lp
+				leaseMu.Unlock()
+			}
+		},
+	)
 	if d.cfg.Role != RoleTools {
 		_ = ipc.SignalUIWake(d.cfg.DataDir)
 	}
@@ -221,9 +248,220 @@ func runDaemonWithOptions(
 		"data_dir", d.cfg.DataDir,
 		"db_path", d.dbPath,
 	)
-	serveErr := d.server.Serve(ctx, ln)
+	serveErr := d.server.Serve(ctx, primaryTracker)
 	d.waitHandoffDrain()
 	return serveErr
+}
+
+type primaryConnTracker struct {
+	ipc.Listener
+
+	mu           sync.Mutex
+	conns        map[*trackedPrimaryConn]struct{}
+	handoffToken []byte
+	caller       *trackedPrimaryConn
+	flushed      bool
+	flushedCh    chan struct{}
+	allClosedCh  chan struct{}
+}
+
+type trackedPrimaryConn struct {
+	net.Conn
+	tracker   *primaryConnTracker
+	closeOnce sync.Once
+}
+
+func newPrimaryConnTracker(ln ipc.Listener) *primaryConnTracker {
+	return &primaryConnTracker{
+		Listener:  ln,
+		conns:     make(map[*trackedPrimaryConn]struct{}),
+		flushedCh: make(chan struct{}),
+	}
+}
+
+func (t *primaryConnTracker) Accept() (net.Conn, error) {
+	c, err := t.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	tc := &trackedPrimaryConn{Conn: c, tracker: t}
+	t.mu.Lock()
+	t.conns[tc] = struct{}{}
+	t.mu.Unlock()
+	return tc, nil
+}
+
+func (c *trackedPrimaryConn) Write(p []byte) (int, error) {
+	n, err := c.Conn.Write(p)
+	if err == nil && n > 0 {
+		c.tracker.onWrite(c, p[:n])
+	}
+	return n, err
+}
+
+func (c *trackedPrimaryConn) Close() error {
+	var err error
+	c.closeOnce.Do(func() {
+		err = c.Conn.Close()
+		c.tracker.onClose(c)
+	})
+	return err
+}
+
+func (t *primaryConnTracker) onWrite(tc *trackedPrimaryConn, data []byte) {
+	t.mu.Lock()
+	tok := t.handoffToken
+	if len(tok) == 0 || t.flushed {
+		t.mu.Unlock()
+		return
+	}
+	if bytes.Contains(data, []byte(`"handoff_accepted":true`)) && bytes.Contains(data, tok) {
+		t.caller = tc
+		t.flushed = true
+		close(t.flushedCh)
+	}
+	t.mu.Unlock()
+}
+
+func (t *primaryConnTracker) onClose(tc *trackedPrimaryConn) {
+	t.mu.Lock()
+	delete(t.conns, tc)
+	if len(t.conns) == 0 && t.allClosedCh != nil {
+		select {
+		case <-t.allClosedCh:
+		default:
+			close(t.allClosedCh)
+		}
+	}
+	t.mu.Unlock()
+}
+
+func (t *primaryConnTracker) beginHandoff(drainAddr string) <-chan struct{} {
+	tok, _ := json.Marshal(drainAddr)
+	t.mu.Lock()
+	t.handoffToken = tok
+	if t.allClosedCh == nil {
+		t.allClosedCh = make(chan struct{})
+		if len(t.conns) == 0 {
+			close(t.allClosedCh)
+		}
+	}
+	ch := t.flushedCh
+	t.mu.Unlock()
+	return ch
+}
+
+func (t *primaryConnTracker) closeNonCallerConns() {
+	t.mu.Lock()
+	toClose := make([]*trackedPrimaryConn, 0, len(t.conns))
+	for c := range t.conns {
+		if c != t.caller {
+			toClose = append(toClose, c)
+		}
+	}
+	t.mu.Unlock()
+	for _, c := range toClose {
+		_ = c.Close()
+	}
+}
+
+func (t *primaryConnTracker) closeAllConns() {
+	t.mu.Lock()
+	toClose := make([]*trackedPrimaryConn, 0, len(t.conns))
+	for c := range t.conns {
+		toClose = append(toClose, c)
+	}
+	t.mu.Unlock()
+	for _, c := range toClose {
+		_ = c.Close()
+	}
+}
+
+func (t *primaryConnTracker) waitAndReleasePrimary(
+	ctx context.Context,
+	drainAddr string,
+	closePrimaryLn, releaseLock func(),
+) {
+	flushedCh := t.beginHandoff(drainAddr)
+	if closePrimaryLn != nil {
+		closePrimaryLn()
+	}
+	go func() {
+		flushTimer := time.NewTimer(150 * time.Millisecond)
+		select {
+		case <-flushedCh:
+			flushTimer.Stop()
+		case <-flushTimer.C:
+		case <-ctx.Done():
+			flushTimer.Stop()
+		}
+		t.closeNonCallerConns()
+
+		t.mu.Lock()
+		allClosedCh := t.allClosedCh
+		remaining := len(t.conns)
+		t.mu.Unlock()
+		if remaining > 0 && allClosedCh != nil {
+			grace := time.NewTimer(250 * time.Millisecond)
+			select {
+			case <-allClosedCh:
+				grace.Stop()
+			case <-grace.C:
+			case <-ctx.Done():
+				grace.Stop()
+			}
+		}
+		t.closeAllConns()
+		if releaseLock != nil {
+			releaseLock()
+		}
+	}()
+}
+
+func acquireRoleInstanceLockWithRetry(ctx context.Context, dataDir, role string) (ipc.InstanceLock, error) {
+	lock, err := acquireRoleInstanceLock(dataDir, role)
+	if err == nil || !errors.Is(err, ipc.ErrInstanceAlreadyRunning) {
+		return lock, err
+	}
+	leaseRole := leaseRoleForDaemonRole(role)
+	leases := ipc.ListLiveHostLeases(dataDir, leaseRole)
+	if len(leases) == 0 {
+		return acquireRoleInstanceLock(dataDir, role)
+	}
+	if !onlyDrainingHostLeases(leases) {
+		return nil, err
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		t := time.NewTimer(15 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return nil, ctx.Err()
+		case <-t.C:
+		}
+		lock, err = acquireRoleInstanceLock(dataDir, role)
+		if err == nil || !errors.Is(err, ipc.ErrInstanceAlreadyRunning) {
+			return lock, err
+		}
+		leases = ipc.ListLiveHostLeases(dataDir, leaseRole)
+		if len(leases) > 0 && !onlyDrainingHostLeases(leases) {
+			return nil, err
+		}
+	}
+	return nil, err
+}
+
+func onlyDrainingHostLeases(leases []ipc.HostLease) bool {
+	if len(leases) == 0 {
+		return false
+	}
+	for _, l := range leases {
+		if !l.Draining {
+			return false
+		}
+	}
+	return true
 }
 
 func listenPrimaryWithRetry(ctx context.Context, ep ipc.Endpoint) (ipc.Listener, error) {

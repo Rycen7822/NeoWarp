@@ -680,7 +680,11 @@ func (s *Service) RunCreate(ctx context.Context, req OrchRunCreateRequest) (cont
 }
 
 func (s *Service) WorkerStart(ctx context.Context, req OrchWorkerStartRequest) (control.WorkerDispatch, error) {
-	return s.orch.WorkerStart(ctx, control.WorkerStartRequest(req))
+	w, err := s.orch.WorkerStart(ctx, control.WorkerStartRequest(req))
+	if err == nil && isActiveWorkerState(w.State) {
+		s.trackOwnedWorker(w.DispatchID)
+	}
+	return w, err
 }
 
 func (s *Service) WorkerShow(ctx context.Context, dispatchID string) (control.WorkerDispatch, error) {
@@ -705,21 +709,33 @@ func (s *Service) WorkerStop(ctx context.Context, req OrchWorkerActionRequest) (
 	if strings.TrimSpace(req.DispatchID) == "" {
 		return control.WorkerDispatch{}, fmt.Errorf("%w: dispatch_id is required", ErrInvalidArgument)
 	}
-	return s.orch.WorkerStop(ctx, req.DispatchID, req.CallerFingerprint, req.RequestID)
+	w, err := s.orch.WorkerStop(ctx, req.DispatchID, req.CallerFingerprint, req.RequestID)
+	if err == nil && !isActiveWorkerState(w.State) {
+		s.untrackOwnedWorker(w.DispatchID)
+	}
+	return w, err
 }
 
 func (s *Service) WorkerAbandon(ctx context.Context, req OrchWorkerActionRequest) (control.WorkerDispatch, error) {
 	if strings.TrimSpace(req.DispatchID) == "" {
 		return control.WorkerDispatch{}, fmt.Errorf("%w: dispatch_id is required", ErrInvalidArgument)
 	}
-	return s.orch.WorkerAbandon(ctx, req.DispatchID, req.CallerFingerprint, req.RequestID)
+	w, err := s.orch.WorkerAbandon(ctx, req.DispatchID, req.CallerFingerprint, req.RequestID)
+	if err == nil && !isActiveWorkerState(w.State) {
+		s.untrackOwnedWorker(w.DispatchID)
+	}
+	return w, err
 }
 
 func (s *Service) WorkerRelease(ctx context.Context, req OrchWorkerActionRequest) (control.ReleaseResult, error) {
 	if strings.TrimSpace(req.DispatchID) == "" {
 		return control.ReleaseResult{}, fmt.Errorf("%w: dispatch_id is required", ErrInvalidArgument)
 	}
-	return s.orch.WorkerRelease(ctx, req.DispatchID, req.CallerFingerprint, req.RequestID)
+	res, err := s.orch.WorkerRelease(ctx, req.DispatchID, req.CallerFingerprint, req.RequestID)
+	if err == nil {
+		s.untrackOwnedWorker(req.DispatchID)
+	}
+	return res, err
 }
 
 func (s *Service) WorkerKeepOpen(ctx context.Context, req OrchWorkerActionRequest) (control.WorkerDispatch, error) {
@@ -730,7 +746,11 @@ func (s *Service) WorkerKeepOpen(ctx context.Context, req OrchWorkerActionReques
 }
 
 func (s *Service) WorkerDone(ctx context.Context, req OrchWorkerDoneRequest) (control.WorkerSettlement, error) {
-	return s.orch.SettleWorkerDone(ctx, control.WorkerDoneRequest(req))
+	res, err := s.orch.SettleWorkerDone(ctx, control.WorkerDoneRequest(req))
+	if err == nil && !isActiveWorkerState(res.Dispatch.State) {
+		s.untrackOwnedWorker(res.Dispatch.DispatchID)
+	}
+	return res, err
 }
 
 func (s *Service) OrchSend(ctx context.Context, req OrchSendRequest) (control.Message, error) {

@@ -94,6 +94,18 @@ func (d *Daemon) registerActiveBot(method string, h ipc.HandlerFunc) {
 	})
 }
 
+func (d *Daemon) registerActiveBotNewWork(method string, h ipc.HandlerFunc) {
+	d.server.Register(method, func(ctx context.Context, raw json.RawMessage) (any, error) {
+		if err := d.requireBotsActive(); err != nil {
+			return nil, err
+		}
+		if err := d.guardHandoffNewWork(); err != nil {
+			return nil, err
+		}
+		return h(ctx, raw)
+	})
+}
+
 func (d *Daemon) withBotsService(ctx context.Context, fn func(*botsservice.Service) (any, error)) (any, error) {
 	svc, err := d.ensureBotsService(ctx)
 	if err != nil {
@@ -108,16 +120,16 @@ func (d *Daemon) withBotsService(ctx context.Context, fn func(*botsservice.Servi
 
 func (d *Daemon) registerBotsMethods() {
 	withBots := d.withBotsService
-	d.registerActiveBot(rpcv1.MethodBotCreate, d.handleBotCreate)
+	d.registerActiveBotNewWork(rpcv1.MethodBotCreate, d.handleBotCreate)
 	d.server.Register(rpcv1.MethodBotList, d.handleBotList)
 	d.server.Register(rpcv1.MethodBotGet, d.handleBotGet)
-	d.registerActiveBot(rpcv1.MethodBotUpdate, d.handleBotUpdate)
-	d.registerActiveBot(rpcv1.MethodBotDelete, d.handleBotDelete)
+	d.registerActiveBotNewWork(rpcv1.MethodBotUpdate, d.handleBotUpdate)
+	d.registerActiveBotNewWork(rpcv1.MethodBotDelete, d.handleBotDelete)
 	d.server.Register(rpcv1.MethodBotEnvDiscover, d.handleBotEnvDiscover)
-	d.registerActiveBot(rpcv1.MethodBotSessionCreate, d.handleBotSessionCreate)
+	d.registerActiveBotNewWork(rpcv1.MethodBotSessionCreate, d.handleBotSessionCreate)
 	d.server.Register(rpcv1.MethodBotSessionList, rpcOptWrapHandler(withBots, "sessions", (*botsservice.Service).ListSessions))
-	d.registerActiveBot(rpcv1.MethodBotSessionRename, rpcHandler(withBots, (*botsservice.Service).RenameSession))
-	d.registerActiveBot(rpcv1.MethodBotSessionDelete, d.handleBotSessionDelete)
+	d.registerActiveBotNewWork(rpcv1.MethodBotSessionRename, rpcHandler(withBots, (*botsservice.Service).RenameSession))
+	d.registerActiveBotNewWork(rpcv1.MethodBotSessionDelete, d.handleBotSessionDelete)
 	d.server.Register(rpcv1.MethodBotRuntimeSuspend, d.handleBotRuntimeSuspend)
 	d.server.Register(rpcv1.MethodBotRuntimeKeepAlive, d.handleBotRuntimeKeepAlive)
 
@@ -131,8 +143,8 @@ func (d *Daemon) registerBotsMethods() {
 	d.registerActiveBot(rpcv1.MethodBotItemCancel, rpcHandler(withBots, (*botsservice.Service).CancelItem))
 	d.registerActiveBot(rpcv1.MethodBotItemLink, d.handleBotItemLink)
 
-	d.registerActiveBot(rpcv1.MethodBotOrchRunCreate, rpcHandler(withBots, (*botsservice.Service).RunCreate))
-	d.registerActiveBot(rpcv1.MethodBotOrchWorkerStart, rpcHandler(withBots, (*botsservice.Service).WorkerStart))
+	d.registerActiveBotNewWork(rpcv1.MethodBotOrchRunCreate, rpcHandler(withBots, (*botsservice.Service).RunCreate))
+	d.registerActiveBotNewWork(rpcv1.MethodBotOrchWorkerStart, rpcHandler(withBots, (*botsservice.Service).WorkerStart))
 	d.server.Register(rpcv1.MethodBotOrchWorkerShow, d.handleBotOrchWorkerShow)
 	d.server.Register(rpcv1.MethodBotOrchWorkerRead, rpcHandler(withBots, (*botsservice.Service).WorkerRead))
 	d.server.Register(rpcv1.MethodBotOrchWorkerList, rpcOptWrapHandler(withBots, "workers", (*botsservice.Service).WorkerList))
@@ -153,9 +165,9 @@ func (d *Daemon) registerBotsMethods() {
 
 	d.registerActiveBot(rpcv1.MethodBotUIAction, rpcHandler(withBots, (*botsservice.Service).DispatchUIAction))
 
-	d.registerActiveBot(rpcv1.MethodBotGroupCreate, rpcHandler(withBots, (*botsservice.Service).CreateGroup))
+	d.registerActiveBotNewWork(rpcv1.MethodBotGroupCreate, rpcHandler(withBots, (*botsservice.Service).CreateGroup))
 	d.server.Register(rpcv1.MethodBotGroupList, d.handleBotGroupList)
-	d.registerActiveBot(rpcv1.MethodBotGroupSend, rpcHandler(withBots, (*botsservice.Service).SendGroupMessage))
+	d.registerActiveBotNewWork(rpcv1.MethodBotGroupSend, rpcHandler(withBots, (*botsservice.Service).SendGroupMessage))
 	d.server.Register(rpcv1.MethodBotGroupStop, rpcHandler(withBots, (*botsservice.Service).StopGroup))
 
 	d.server.Register(
@@ -167,26 +179,26 @@ func (d *Daemon) registerBotsMethods() {
 
 	d.server.Register(rpcv1.MethodBotImportDetect, d.handleBotImportDetect)
 	d.server.Register(rpcv1.MethodBotImportPlan, d.handleBotImportPlan)
-	d.registerActiveBot(rpcv1.MethodBotImportExecute, rpcHandler(withBots, (*botsservice.Service).ExecuteImport))
+	d.registerActiveBotNewWork(rpcv1.MethodBotImportExecute, rpcHandler(withBots, (*botsservice.Service).ExecuteImport))
 	d.server.Register(rpcv1.MethodBotExportPackage, rpcHandler(withBots, (*botsservice.Service).ExportPackage))
-	d.registerActiveBot(rpcv1.MethodBotImportArchive, rpcHandler(withBots, (*botsservice.Service).ImportArchive))
+	d.registerActiveBotNewWork(rpcv1.MethodBotImportArchive, rpcHandler(withBots, (*botsservice.Service).ImportArchive))
 
 	d.server.Register(rpcv1.MethodBotScheduleList, d.handleBotScheduleList)
-	d.registerActiveBot(rpcv1.MethodBotScheduleSet, rpcHandler(withBots, (*botsservice.Service).SetSchedule))
-	d.registerActiveBot(rpcv1.MethodBotScheduleRun, d.handleBotScheduleRun)
+	d.registerActiveBotNewWork(rpcv1.MethodBotScheduleSet, rpcHandler(withBots, (*botsservice.Service).SetSchedule))
+	d.registerActiveBotNewWork(rpcv1.MethodBotScheduleRun, d.handleBotScheduleRun)
 	d.server.Register(rpcv1.MethodBotSuggestList, d.handleBotSuggestList)
-	d.registerActiveBot(rpcv1.MethodBotSuggestAdd, rpcHandler(withBots, (*botsservice.Service).AddSuggestion))
-	d.registerActiveBot(rpcv1.MethodBotSuggestStart, rpcHandler(withBots, (*botsservice.Service).StartSuggestion))
-	d.registerActiveBot(rpcv1.MethodBotSuggestDismiss, d.handleBotSuggestDismiss)
+	d.registerActiveBotNewWork(rpcv1.MethodBotSuggestAdd, rpcHandler(withBots, (*botsservice.Service).AddSuggestion))
+	d.registerActiveBotNewWork(rpcv1.MethodBotSuggestStart, rpcHandler(withBots, (*botsservice.Service).StartSuggestion))
+	d.registerActiveBotNewWork(rpcv1.MethodBotSuggestDismiss, d.handleBotSuggestDismiss)
 	d.server.Register(rpcv1.MethodBotToolsList, d.handleBotToolsList)
-	d.registerActiveBot(rpcv1.MethodBotToolsUpsert, rpcHandler(withBots, (*botsservice.Service).UpsertTool))
-	d.registerActiveBot(rpcv1.MethodBotToolsDelete, d.handleBotToolsDelete)
-	d.registerActiveBot(rpcv1.MethodBotToolsOAuthStart, rpcHandler(withBots, (*botsservice.Service).StartToolOAuth))
+	d.registerActiveBotNewWork(rpcv1.MethodBotToolsUpsert, rpcHandler(withBots, (*botsservice.Service).UpsertTool))
+	d.registerActiveBotNewWork(rpcv1.MethodBotToolsDelete, d.handleBotToolsDelete)
+	d.registerActiveBotNewWork(rpcv1.MethodBotToolsOAuthStart, rpcHandler(withBots, (*botsservice.Service).StartToolOAuth))
 	d.server.Register(rpcv1.MethodBotSkillsList, d.handleBotSkillsList)
 	d.server.Register(rpcv1.MethodBotMemoryList, d.handleBotMemoryList)
 	d.registerActiveBot(rpcv1.MethodBotMemoryUndo, rpcHandler(withBots, (*botsservice.Service).UndoMemory))
-	d.registerActiveBot(rpcv1.MethodBotLookNow, rpcHandler(withBots, (*botsservice.Service).LookAround))
-	d.registerActiveBot(rpcv1.MethodBotTidyNow, rpcHandler(withBots, (*botsservice.Service).TidyUp))
+	d.registerActiveBotNewWork(rpcv1.MethodBotLookNow, rpcHandler(withBots, (*botsservice.Service).LookAround))
+	d.registerActiveBotNewWork(rpcv1.MethodBotTidyNow, rpcHandler(withBots, (*botsservice.Service).TidyUp))
 	d.server.Register(rpcv1.MethodBotChiefDigest, d.handleBotChiefDigest)
 	d.registerBotUIMethods()
 }
@@ -217,6 +229,13 @@ func (d *Daemon) handleBotRuntimeSuspend(ctx context.Context, raw json.RawMessag
 			}
 		}
 		d.controlMu.Unlock()
+	} else {
+		d.svcMu.Lock()
+		svc := d.botsSvc
+		d.svcMu.Unlock()
+		if svc != nil && !d.isHandoffDraining() {
+			_ = svc.ResumeSchedules(ctx)
+		}
 	}
 	return map[string]any{
 		"suspended":           suspend,

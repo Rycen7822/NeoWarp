@@ -7,18 +7,23 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/Rycen7822/NeoWarp/core/bots"
+	"github.com/Rycen7822/NeoWarp/core/bots/control"
 	"github.com/Rycen7822/NeoWarp/core/bots/home"
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters"
 	"github.com/Rycen7822/NeoWarp/core/chat/catalog"
 	"github.com/Rycen7822/NeoWarp/core/feeds"
+	"github.com/Rycen7822/NeoWarp/core/scheduler/policy"
 	"github.com/Rycen7822/NeoWarp/platform/ipc"
 	"github.com/Rycen7822/NeoWarp/platform/redact"
 	"github.com/Rycen7822/NeoWarp/platform/store"
@@ -666,6 +671,7 @@ func (s *daemonTestLiveSession) SetPermissionMode(context.Context, adapters.Perm
 func (s *daemonTestLiveSession) Close(context.Context) error { return nil }
 
 func TestDaemonHelloStatusActiveWorkDrainSafetyAndIdleGuard(t *testing.T) {
+	t.Setenv("NEOWARP_ADE_ACTIVE_VERSION", "")
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -1143,6 +1149,482 @@ func TestDaemonToolsRoleAndSideBySideHandoffDrain(t *testing.T) {
 		var st2 rpcv1.DaemonStatusResult
 		if err := cli2.Call(ctx2, rpcv1.MethodDaemonStatus, nil, &st2); err != nil {
 			t.Fatalf("daemon2 status after daemon1 exit: %v", err)
+		}
+		cancel2()
+		<-d2Err
+	})
+}
+
+func TestResolveVersionFromExe(t *testing.T) {
+	cases := []struct {
+		path string
+		want string
+	}{
+		{path: `C:\Users\alice\AppData\Local\NeoWarp\versions\1.2.3\neowarpd.exe`, want: "1.2.3"},
+		{path: `/opt/neowarp/versions/2.0.0-rc.1/bin/neowarpd`, want: "2.0.0-rc.1"},
+		{path: `D:\dev\NeoWarp\bin\neowarpd.exe`, want: ""},
+		{path: "", want: ""},
+	}
+	for _, tc := range cases {
+		if got := resolveVersionFromExe(tc.path); got != tc.want {
+			t.Fatalf("resolveVersionFromExe(%q) = %q, want %q", tc.path, got, tc.want)
+		}
+	}
+}
+
+func TestHandoffDrainHardening(t *testing.T) {
+	dialWithRetry := func(t *testing.T, ctx context.Context, ep ipc.Endpoint) *ipc.Client {
+		t.Helper()
+		dl := time.Now().Add(3 * time.Second)
+		var lastErr error
+		for time.Now().Before(dl) {
+			cli, err := ipc.Dial(ctx, ep, ipc.ClientConfig{})
+			if err == nil {
+				return cli
+			}
+			lastErr = err
+			time.Sleep(20 * time.Millisecond)
+		}
+		t.Fatalf("dial %s: %v", ep.Address, lastErr)
+		return nil
+	}
+
+	t.Run("keeps_ade_mcp_alive_and_enforces_drain_guards", func(t *testing.T) {
+		dataDir := t.TempDir()
+		ctx1, cancel1 := context.WithCancel(context.Background())
+		defer cancel1()
+
+		turnReady := make(chan struct{}, 1)
+		var d1 *Daemon
+		d1Ready := make(chan struct{})
+		d1Err := make(chan error, 1)
+		go func() {
+			d1Err <- runDaemonWithOptions(
+				ctx1,
+				Config{DataDir: dataDir, IdleTimeout: 0},
+				strings.NewReader(""), io.Discard, io.Discard,
+				daemonOptions{
+					EnableLiveAdapters: true,
+					OnReady: func(d *Daemon) {
+						d1 = d
+						close(d1Ready)
+					},
+					AdapterFactory: func(_ string) (adapters.Adapter, error) {
+						return &daemonTestAdapter{
+							openFn: func(_ context.Context, cfg adapters.SessionConfig) (adapters.LiveSession, error) {
+								return &daemonTestLiveSession{
+									id: "mcp-drain-sess",
+									sendFn: func(_ context.Context, _ adapters.PromptRequest) error {
+										cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnStarted, TurnID: "t-mcp-1"})
+										select {
+										case turnReady <- struct{}{}:
+										default:
+										}
+										return nil
+									},
+								}, nil
+							},
+						}, nil
+					},
+				},
+			)
+		}()
+		<-d1Ready
+
+		primaryEP, err := ipc.DefaultEndpoint(dataDir)
+		if err != nil {
+			t.Fatalf("DefaultEndpoint: %v", err)
+		}
+		cli1 := dialWithRetry(t, ctx1, primaryEP)
+
+		var scResp struct {
+			MCPURL        string `json:"mcp_url"`
+			ExternalToken string `json:"external_token"`
+		}
+		if err := cli1.Call(ctx1, rpcv1.MethodDaemonSelfControlSet, map[string]any{
+			"plugin_enabled":           true,
+			"external_clients_enabled": true,
+		}, &scResp); err != nil {
+			t.Fatalf("daemon.self_control.set: %v", err)
+		}
+		if scResp.MCPURL == "" || scResp.ExternalToken == "" {
+			t.Fatalf("expected active MCP URL and token, got %+v", scResp)
+		}
+
+		wsDir := t.TempDir()
+		if err := cli1.Call(ctx1, rpcv1.MethodChatSessionCreate, map[string]any{
+			"id": "s-mcp-drain", "workspace_dir": wsDir, "provider_kind": "codex",
+		}, nil); err != nil {
+			t.Fatalf("chat.session.create pinned: %v", err)
+		}
+		if err := cli1.Call(ctx1, rpcv1.MethodChatSessionCreate, map[string]any{
+			"id": "s-other", "workspace_dir": wsDir, "provider_kind": "codex",
+		}, nil); err != nil {
+			t.Fatalf("chat.session.create other: %v", err)
+		}
+		if err := cli1.Call(ctx1, rpcv1.MethodChatSessionSend, map[string]any{
+			"session_id": "s-mcp-drain", "message_id": "m-mcp-1", "text": "hold",
+		}, nil); err != nil {
+			t.Fatalf("chat.session.send: %v", err)
+		}
+		<-turnReady
+
+		var drainRes rpcv1.DaemonDrainResult
+		if err := cli1.Call(ctx1, rpcv1.MethodDaemonDrain, rpcv1.DaemonDrainParams{
+			Mode: "handoff", TimeoutMs: 5000,
+		}, &drainRes); err != nil {
+			t.Fatalf("daemon.drain handoff: %v", err)
+		}
+		if !drainRes.HandoffAccepted {
+			t.Fatalf("expected HandoffAccepted=true, got %+v", drainRes)
+		}
+		if d1.botsSuspended.Load() {
+			t.Fatal("handoff drain must not set botsSuspended=true")
+		}
+
+		initBody := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","clientInfo":{"name":"t","version":"1"}}}`
+		req, err := http.NewRequest(http.MethodPost, scResp.MCPURL, strings.NewReader(initBody))
+		if err != nil {
+			t.Fatalf("NewRequest: %v", err)
+		}
+		req.Header.Set("Authorization", "Bearer "+scResp.ExternalToken)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("POST /ade/mcp during handoff drain failed: %v", err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("POST /ade/mcp during handoff drain status=%d, want 200", resp.StatusCode)
+		}
+
+		drainEP := ipc.Endpoint{
+			Kind:    ipc.TransportKind(drainRes.DrainingEndpointKind),
+			Address: drainRes.DrainingEndpointAddress,
+		}
+		drainCli := dialWithRetry(t, context.Background(), drainEP)
+		defer drainCli.Close()
+		_ = cli1.Close()
+
+		assertDrainingErr := func(method string, params any) {
+			t.Helper()
+			callErr := drainCli.Call(context.Background(), method, params, nil)
+			var rerr *rpcv1.Error
+			if !errors.As(callErr, &rerr) || rerr.Code != rpcv1.CodePluginDraining {
+				t.Fatalf("%s on draining daemon got err=%v, want CodePluginDraining", method, callErr)
+			}
+		}
+		assertDrainingErr(rpcv1.MethodChatSessionStop, map[string]any{"session_id": "s-other"})
+		assertDrainingErr(rpcv1.MethodChatSessionUpdate, map[string]any{"session_id": "s-other", "title": "nope"})
+		assertDrainingErr(rpcv1.MethodChatSessionFork, map[string]any{"source_session_id": "s-other", "through_item_id": "x"})
+		assertDrainingErr(rpcv1.MethodChatSwarmWatch, map[string]any{"session_id": "s-other"})
+		assertDrainingErr(rpcv1.MethodBotCreate, rpcv1.BotCreateParams{Slug: "reject-bot", Name: "Reject", Agent: "codex"})
+
+		if err := drainCli.Call(context.Background(), rpcv1.MethodChatSessionStop, map[string]any{
+			"session_id": "s-mcp-drain",
+		}, nil); err != nil {
+			t.Fatalf("pinned session stop on draining pipe failed: %v", err)
+		}
+
+		select {
+		case err := <-d1Err:
+			if err != nil {
+				t.Fatalf("daemon1 exit error: %v", err)
+			}
+		case <-time.After(4 * time.Second):
+			t.Fatal("daemon1 did not exit after pinned turn stopped")
+		}
+	})
+
+	t.Run("pid_scoped_orch_workers_and_policy_approval_drain", func(t *testing.T) {
+		dataDir := t.TempDir()
+		wsDir := t.TempDir()
+		ctx1, cancel1 := context.WithCancel(context.Background())
+		defer cancel1()
+
+		var d1 *Daemon
+		d1Ready := make(chan struct{})
+		d1Err := make(chan error, 1)
+		go func() {
+			d1Err <- runDaemonWithOptions(
+				ctx1,
+				Config{DataDir: dataDir, IdleTimeout: 0},
+				strings.NewReader(""), io.Discard, io.Discard,
+				daemonOptions{OnReady: func(d *Daemon) {
+					d1 = d
+					close(d1Ready)
+				}},
+			)
+		}()
+		<-d1Ready
+
+		primaryEP, err := ipc.DefaultEndpoint(dataDir)
+		if err != nil {
+			t.Fatalf("DefaultEndpoint: %v", err)
+		}
+		cli1 := dialWithRetry(t, ctx1, primaryEP)
+
+		var bot bots.Bot
+		if err := cli1.Call(ctx1, rpcv1.MethodBotCreate, rpcv1.BotCreateParams{
+			Slug: "orch-drain-bot", Name: "Orch Drain Bot", Agent: "codex",
+		}, &bot); err != nil {
+			t.Fatalf("bot.create: %v", err)
+		}
+		if err := cli1.Call(ctx1, rpcv1.MethodChatSessionCreate, map[string]any{
+			"id": "s-worker-1", "workspace_dir": wsDir, "provider_kind": "codex",
+		}, nil); err != nil {
+			t.Fatalf("chat.session.create s-worker-1: %v", err)
+		}
+		if err := cli1.Call(ctx1, rpcv1.MethodChatSessionCreate, map[string]any{
+			"id": "s-worker-2", "workspace_dir": wsDir, "provider_kind": "codex",
+		}, nil); err != nil {
+			t.Fatalf("chat.session.create s-worker-2: %v", err)
+		}
+		var run control.Run
+		if err := cli1.Call(ctx1, rpcv1.MethodBotOrchRunCreate, map[string]any{
+			"bot_id": bot.ID, "objective": "drain test",
+		}, &run); err != nil {
+			t.Fatalf("bot.orchestration.runCreate: %v", err)
+		}
+		var w1 control.WorkerDispatch
+		if err := cli1.Call(ctx1, rpcv1.MethodBotOrchWorkerStart, map[string]any{
+			"run_id": run.ID, "bot_id": bot.ID, "chat_session_id": "s-worker-1", "agent": "codex", "spec": "work 1",
+		}, &w1); err != nil {
+			t.Fatalf("workerStart w1: %v", err)
+		}
+
+		dec, err := d1.policyEngine().Evaluate(ctx1, policy.ActionRequest{
+			RequestID:    "req-drain-appr",
+			RunID:        "session:s-appr-1",
+			StepID:       "step-1",
+			BotID:        bot.ID,
+			Initiator:    policy.InitiatorHandoff,
+			Action:       policy.ActionCreateDraftPR,
+			WorktreeRoot: wsDir,
+			PlanDigest:   "digest-1",
+			PlanMaxLevel: policy.LevelL2,
+		}, nil)
+		if err != nil || dec.Outcome != policy.DecisionRequireApproval {
+			t.Fatalf("Evaluate pending approval: dec=%+v err=%v", dec, err)
+		}
+
+		var drainRes rpcv1.DaemonDrainResult
+		if err := cli1.Call(ctx1, rpcv1.MethodDaemonDrain, rpcv1.DaemonDrainParams{
+			Mode: "handoff", TimeoutMs: 5000,
+		}, &drainRes); err != nil {
+			t.Fatalf("daemon.drain handoff: %v", err)
+		}
+		if !drainRes.HandoffAccepted || drainRes.ActiveOrchWorkers != 1 {
+			t.Fatalf("unexpected drainRes: %+v", drainRes)
+		}
+		if !slices.Contains(drainRes.DrainingSessionIDs, "s-worker-1") ||
+			!slices.Contains(drainRes.DrainingSessionIDs, "s-appr-1") {
+			t.Fatalf("DrainingSessionIDs = %v, want s-worker-1 and s-appr-1", drainRes.DrainingSessionIDs)
+		}
+		if !slices.Contains(drainRes.PendingApprovalIDs, "req-drain-appr") {
+			t.Fatalf("PendingApprovalIDs = %v, want req-drain-appr", drainRes.PendingApprovalIDs)
+		}
+
+		drainEP := ipc.Endpoint{
+			Kind:    ipc.TransportKind(drainRes.DrainingEndpointKind),
+			Address: drainRes.DrainingEndpointAddress,
+		}
+		drainCli := dialWithRetry(t, context.Background(), drainEP)
+		defer drainCli.Close()
+		_ = cli1.Close()
+
+		ctx2, cancel2 := context.WithCancel(context.Background())
+		defer cancel2()
+		d2Ready := make(chan struct{})
+		d2Err := make(chan error, 1)
+		go func() {
+			d2Err <- runDaemonWithOptions(
+				ctx2,
+				Config{DataDir: dataDir, IdleTimeout: 0},
+				strings.NewReader(""), io.Discard, io.Discard,
+				daemonOptions{OnReady: func(_ *Daemon) { close(d2Ready) }},
+			)
+		}()
+		select {
+		case <-d2Ready:
+		case err := <-d2Err:
+			t.Fatalf("daemon2 failed to start: %v", err)
+		case <-time.After(4 * time.Second):
+			t.Fatal("timed out waiting for daemon2")
+		}
+		cli2 := dialWithRetry(t, ctx2, primaryEP)
+		defer cli2.Close()
+
+		var w2 control.WorkerDispatch
+		if err := cli2.Call(ctx2, rpcv1.MethodBotOrchWorkerStart, map[string]any{
+			"run_id": run.ID, "bot_id": bot.ID, "chat_session_id": "s-worker-2", "agent": "codex", "spec": "work 2",
+		}, &w2); err != nil {
+			t.Fatalf("daemon2 workerStart w2: %v", err)
+		}
+
+		var st1, st2 rpcv1.DaemonStatusResult
+		if err := drainCli.Call(context.Background(), rpcv1.MethodDaemonStatus, nil, &st1); err != nil {
+			t.Fatalf("daemon1 status: %v", err)
+		}
+		if err := cli2.Call(ctx2, rpcv1.MethodDaemonStatus, nil, &st2); err != nil {
+			t.Fatalf("daemon2 status: %v", err)
+		}
+		if st1.ActiveOrchWorkers != 1 || st2.ActiveOrchWorkers != 1 {
+			t.Fatalf("PID-scoped orch workers mismatch: d1=%d d2=%d (want 1 and 1)", st1.ActiveOrchWorkers, st2.ActiveOrchWorkers)
+		}
+
+		if err := drainCli.Call(context.Background(), rpcv1.MethodBotOrchWorkerStop, map[string]any{
+			"dispatch_id": w1.DispatchID,
+		}, nil); err != nil {
+			t.Fatalf("stop w1 on draining pipe: %v", err)
+		}
+		if err := drainCli.Call(context.Background(), rpcv1.MethodApprovalResolve, map[string]any{
+			"request_id": "req-drain-appr",
+			"decision":   "approve",
+			"actor":      "alice",
+		}, nil); err != nil {
+			t.Fatalf("approval.resolve on draining pipe: %v", err)
+		}
+
+		select {
+		case err := <-d1Err:
+			if err != nil {
+				t.Fatalf("daemon1 exit error: %v", err)
+			}
+		case <-time.After(4 * time.Second):
+			t.Fatal("daemon1 zombied by daemon2 worker instead of exiting cleanly")
+		}
+
+		if err := cli2.Call(ctx2, rpcv1.MethodDaemonStatus, nil, &st2); err != nil {
+			t.Fatalf("daemon2 status after d1 exit: %v", err)
+		}
+		if st2.ActiveOrchWorkers != 1 {
+			t.Fatalf("daemon2 ActiveOrchWorkers = %d, want 1", st2.ActiveOrchWorkers)
+		}
+		cancel2()
+		<-d2Err
+	})
+
+	t.Run("lingering_primary_clients_closed_before_lock_release", func(t *testing.T) {
+		dataDir := t.TempDir()
+		ctx1, cancel1 := context.WithCancel(context.Background())
+		defer cancel1()
+
+		turnReady := make(chan struct{}, 1)
+		var onEventMu sync.Mutex
+		var emitFn func(adapters.SessionEvent)
+		d1Ready := make(chan struct{})
+		d1Err := make(chan error, 1)
+		go func() {
+			d1Err <- runDaemonWithOptions(
+				ctx1,
+				Config{DataDir: dataDir, IdleTimeout: 0},
+				strings.NewReader(""), io.Discard, io.Discard,
+				daemonOptions{
+					EnableLiveAdapters: true,
+					OnReady:            func(_ *Daemon) { close(d1Ready) },
+					AdapterFactory: func(_ string) (adapters.Adapter, error) {
+						return &daemonTestAdapter{
+							openFn: func(_ context.Context, cfg adapters.SessionConfig) (adapters.LiveSession, error) {
+								onEventMu.Lock()
+								emitFn = cfg.OnEvent
+								onEventMu.Unlock()
+								return &daemonTestLiveSession{
+									id: "linger-turn",
+									sendFn: func(_ context.Context, _ adapters.PromptRequest) error {
+										cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnStarted, TurnID: "t-linger-1"})
+										select {
+										case turnReady <- struct{}{}:
+										default:
+										}
+										return nil
+									},
+								}, nil
+							},
+						}, nil
+					},
+				},
+			)
+		}()
+		<-d1Ready
+
+		primaryEP, err := ipc.DefaultEndpoint(dataDir)
+		if err != nil {
+			t.Fatalf("DefaultEndpoint: %v", err)
+		}
+		cli1 := dialWithRetry(t, ctx1, primaryEP)
+		defer cli1.Close()
+		cliOther := dialWithRetry(t, ctx1, primaryEP)
+		defer cliOther.Close()
+
+		wsDir := t.TempDir()
+		if err := cli1.Call(ctx1, rpcv1.MethodChatSessionCreate, map[string]any{
+			"id": "s-linger", "workspace_dir": wsDir, "provider_kind": "codex",
+		}, nil); err != nil {
+			t.Fatalf("chat.session.create: %v", err)
+		}
+		if err := cli1.Call(ctx1, rpcv1.MethodChatSessionSend, map[string]any{
+			"session_id": "s-linger", "message_id": "m-linger-1", "text": "hold",
+		}, nil); err != nil {
+			t.Fatalf("chat.session.send: %v", err)
+		}
+		<-turnReady
+
+		var drainRes rpcv1.DaemonDrainResult
+		if err := cli1.Call(ctx1, rpcv1.MethodDaemonDrain, rpcv1.DaemonDrainParams{
+			Mode: "handoff", TimeoutMs: 5000,
+		}, &drainRes); err != nil {
+			t.Fatalf("daemon.drain handoff: %v", err)
+		}
+		if !drainRes.HandoffAccepted {
+			t.Fatalf("expected HandoffAccepted=true, got %+v", drainRes)
+		}
+
+		select {
+		case <-cliOther.Done():
+		case <-time.After(1500 * time.Millisecond):
+			t.Fatal("daemon1 did not proactively close lingering secondary primary connection")
+		}
+
+		ctx2, cancel2 := context.WithCancel(context.Background())
+		defer cancel2()
+		d2Ready := make(chan struct{})
+		d2Err := make(chan error, 1)
+		start := time.Now()
+		go func() {
+			d2Err <- runDaemonWithOptions(
+				ctx2,
+				Config{DataDir: dataDir, IdleTimeout: 0},
+				strings.NewReader(""), io.Discard, io.Discard,
+				daemonOptions{OnReady: func(_ *Daemon) { close(d2Ready) }},
+			)
+		}()
+		select {
+		case <-d2Ready:
+		case err := <-d2Err:
+			t.Fatalf("daemon2 failed to bind primary with lingering clients: %v", err)
+		case <-time.After(1800 * time.Millisecond):
+			t.Fatalf("daemon2 timed out waiting for primary handoff after %v", time.Since(start))
+		}
+
+		cli2 := dialWithRetry(t, ctx2, primaryEP)
+		defer cli2.Close()
+		var st2 rpcv1.DaemonStatusResult
+		if err := cli2.Call(ctx2, rpcv1.MethodDaemonStatus, nil, &st2); err != nil {
+			t.Fatalf("daemon2 status: %v", err)
+		}
+
+		onEventMu.Lock()
+		emit := emitFn
+		onEventMu.Unlock()
+		emit(adapters.SessionEvent{Kind: adapters.EventTurnCompleted, TurnID: "t-linger-1"})
+		select {
+		case err := <-d1Err:
+			if err != nil {
+				t.Fatalf("daemon1 exit error: %v", err)
+			}
+		case <-time.After(4 * time.Second):
+			t.Fatal("daemon1 did not exit after turn completed")
 		}
 		cancel2()
 		<-d2Err
