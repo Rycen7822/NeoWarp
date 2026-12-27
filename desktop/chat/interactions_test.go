@@ -5875,3 +5875,112 @@ func TestTurnSummaryInlineDiffRendersFullWidthAndMergedHunks(t *testing.T) {
 		t.Fatalf("expected full mode height %.1f clamped to large mode %.1f", fullClampedH, largeH)
 	}
 }
+
+func TestWorkRunScrollbarDoesNotOverlapStepChevrons(t *testing.T) {
+	runCase := func(t *testing.T, crossRow bool) {
+		state := NewSessionState("s-workrun-sb", "WorkRun Scrollbar Clearance")
+		state.ExpandHeights.Set(ExpandHeightsUniform(ExpandHeightCompact))
+		state.Busy.Set(true)
+		state.AppendRow(NewMessageRow("u1", "t1", RoleUser, "Check files", false))
+		blocks := make([]ToolBlock, 0, 12)
+		for i := 1; i <= 12; i++ {
+			blocks = append(blocks, ToolBlock{
+				ID:     fmt.Sprintf("b%d", i),
+				Kind:   "tool",
+				Name:   "read_file",
+				Path:   fmt.Sprintf("src/file-%02d.go", i),
+				Line:   i * 10,
+				Output: fmt.Sprintf("output-marker-%02d", i),
+				Status: ToolStatusDone,
+			})
+		}
+		var scrollKey, hdrLabel string
+		if crossRow {
+			for i, b := range blocks {
+				r := NewMessageRow(fmt.Sprintf("w%d", i+1), "t1", RoleTool, "", false)
+				r.Done.Set(true)
+				r.Tools.Set([]ToolBlock{b})
+				state.AppendRow(r)
+			}
+			scrollKey = "workrun:w1"
+			hdrLabel = "Work run Read 12 files"
+		} else {
+			r := NewMessageRow("w1", "t1", RoleAssistant, "", true)
+			r.SetTools(blocks)
+			state.AppendRow(r)
+			scrollKey = GroupToolBlocks("w1", blocks)[0].RunKey
+			hdrLabel = "Tool run Read 12 files"
+		}
+
+		tt := ui.NewTester(func() {
+			ChatView(ChatViewProps{
+				Tokens:  testChatTokens(),
+				State:   state,
+				Actions: &CallbackActions{OnOpenFile: func(string, int) {}},
+			})
+		}, 960, 760)
+		defer tt.Close()
+		tt.Frame()
+		tt.Advance(250 * time.Millisecond)
+		tt.Frame()
+
+		workScroll := state.reasoningScrollState(scrollKey).scroll
+		if workScroll.MaxY() <= 0 {
+			t.Fatalf("expected scrollable bounded WorkRun (maxY=%.1f)", workScroll.MaxY())
+		}
+		hdrRect, okHdr := tt.Find(hdrLabel)
+		rowRect, okRow := tt.Find("Tool block b12")
+		if !okHdr || !okRow {
+			t.Fatalf("Find failed: okHdr=%v okRow=%v texts=%v", okHdr, okRow, tt.Texts())
+		}
+		hdrRight := hdrRect.X + hdrRect.W
+		rowRight := rowRect.X + rowRect.W
+		if inset := hdrRight - rowRight; inset < workRunContentRightInsetPX-0.5 {
+			t.Fatalf("step chevron row must be inset left of header edge by >= %.1fpx, got %.2f (hdrRight=%.1f rowRight=%.1f)",
+				workRunContentRightInsetPX, inset, hdrRight, rowRight)
+		}
+
+		chevronPt := ui.Point{X: rowRight - 6, Y: rowRect.Y + rowRect.H/2}
+		tt.MoveTo(chevronPt)
+		tt.Frame()
+		tt.ClickAt(chevronPt)
+		tt.Advance(200 * time.Millisecond)
+		tt.Frame()
+		if !tt.HasText("output-marker-12") {
+			t.Fatalf("clicking step chevron at (%.1f, %.1f) while scrollbar is shown must expand tool output, texts=%v",
+				chevronPt.X, chevronPt.Y, tt.Texts())
+		}
+		tt.ClickAt(chevronPt)
+		tt.Advance(200 * time.Millisecond)
+		tt.Frame()
+
+		scrollBefore := workScroll.Y()
+		barX := hdrRight + workRunScrollbarRightOutsetPX - workRunScrollbarTrackWidthPX/2
+		barTopY := hdrRect.Y + hdrRect.H + 14
+		tt.MoveTo(ui.Point{X: barX, Y: barTopY})
+		tt.Frame()
+		tt.ClickAt(ui.Point{X: barX, Y: barTopY})
+		tt.Frame()
+		if workScroll.Y() >= scrollBefore-0.5 {
+			t.Fatalf("clicking outset scrollbar track at x=%.1f (hdrRight=%.1f) did not scroll up: before=%.1f after=%.1f",
+				barX, hdrRight, scrollBefore, workScroll.Y())
+		}
+
+		state.ExpandedToolRuns.Add(scrollKey)
+		tt.Frame()
+		tt.Advance(200 * time.Millisecond)
+		tt.Frame()
+		unboundedRowRect, okUnb := tt.Find("Tool block b12")
+		if !okUnb {
+			t.Fatalf("Find Tool block b12 after unbounding failed")
+		}
+		if diff := math.Abs(float64((unboundedRowRect.X + unboundedRowRect.W) - rowRight)); diff > 0.5 {
+			t.Fatalf("step row right edge shifted when toggling bounded->unbounded: bounded=%.2f unbounded=%.2f",
+				rowRight, unboundedRowRect.X+unboundedRowRect.W)
+		}
+		assertReactiveClean(t, tt)
+	}
+
+	t.Run("cross-row-workrun", func(t *testing.T) { runCase(t, true) })
+	t.Run("single-row-toolrun", func(t *testing.T) { runCase(t, false) })
+}

@@ -1214,11 +1214,48 @@ func stateExpandLimitsPeek(state *SessionState) ExpandHeightLimits {
 	return ExpandHeightLimitsFor(state.ExpandHeights.Peek())
 }
 
+const (
+	workRunContentRightInsetPX    float32 = 10
+	workRunScrollbarRightOutsetPX float32 = 8
+	workRunScrollbarTrackWidthPX  float32 = 10
+	workRunScrollbarThumbWidthPX  float32 = 6
+)
+
 func boundedScrollHeightAttr(maxH float32) s.Attr {
 	if maxH > 0 {
 		return s.Of(s.MaxHeight(maxH), s.Overflow(s.Scroll))
 	}
 	return s.Of()
+}
+
+func workRunScrollbarStyle() ui.ScrollbarStyle {
+	return ui.ScrollbarStyle{
+		TrackWidth: workRunScrollbarTrackWidthPX,
+		ThumbWidth: workRunScrollbarThumbWidthPX,
+	}
+}
+
+func workRunScrollColumnAttrs(baseCT chatTokens, boundedLive *ui.Memo[bool], state *SessionState) []s.Attr {
+	return []s.Attr{
+		s.AlignSelf(s.Stretch),
+		s.MinWidth(0),
+		s.BorderWidth(0, 0, 0, baseCT.BorderWidth),
+		s.BorderColor(baseCT.HairlineSubtle),
+		s.Gap(4),
+		s.Dynamic(func() s.Attr {
+			if boundedLive.Get() {
+				return s.Of(
+					s.Margin(0, -workRunScrollbarRightOutsetPX, 0, 0),
+					s.Padding(2, workRunContentRightInsetPX+workRunScrollbarRightOutsetPX, 2, 12),
+					boundedScrollHeightAttr(stateExpandLimits(state).WorkRunLive),
+				)
+			}
+			return s.Of(
+				s.Margin(0, 0, 0, 0),
+				s.Padding(2, workRunContentRightInsetPX, 2, 12),
+			)
+		}),
+	}
 }
 
 func renderDetailsDisclosure(
@@ -1665,18 +1702,8 @@ func renderCrossRowWorkRun(
 				return ""
 			},
 		)
-		ui.Column().TrackScroll(workScroll).Style(
-			s.Width(s.Fill),
-			s.Padding(2, 0, 2, 12),
-			s.BorderWidth(0, 0, 0, baseCT.BorderWidth),
-			s.BorderColor(baseCT.HairlineSubtle),
-			s.Gap(4),
-			s.Dynamic(func() s.Attr {
-				if boundedLive.Get() {
-					return boundedScrollHeightAttr(stateExpandLimits(state).WorkRunLive)
-				}
-				return s.Of()
-			}),
+		ui.Column().TrackScroll(workScroll).ScrollbarStyle(workRunScrollbarStyle()).Style(
+			workRunScrollColumnAttrs(baseCT, boundedLive, state)...,
 		).Children(func() {
 			memberRows := ui.NewMemoFunc(func() []*MessageRow {
 				if r := runMemo.Get(); r != nil {
@@ -1873,18 +1900,8 @@ func renderGroupedToolRun(
 				return ""
 			},
 		)
-		ui.Column().TrackScroll(toolScroll).Style(
-			s.Width(s.Fill),
-			s.Padding(2, 0, 2, 12),
-			s.BorderWidth(0, 0, 0, baseCT.BorderWidth),
-			s.BorderColor(baseCT.HairlineSubtle),
-			s.Gap(4),
-			s.Dynamic(func() s.Attr {
-				if boundedLive.Get() {
-					return boundedScrollHeightAttr(stateExpandLimits(state).WorkRunLive)
-				}
-				return s.Of()
-			}),
+		ui.Column().TrackScroll(toolScroll).ScrollbarStyle(workRunScrollbarStyle()).Style(
+			workRunScrollColumnAttrs(baseCT, boundedLive, state)...,
 		).Children(func() {
 			blkIDs := ui.NewMemoFunc(func() []string {
 				seg := segMemo.Get()
