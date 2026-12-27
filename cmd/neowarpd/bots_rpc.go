@@ -28,6 +28,12 @@ import (
 )
 
 func (d *Daemon) ensureBotsService(ctx context.Context) (*botsservice.Service, error) {
+	if d.cfg.Role == RoleTools {
+		return nil, &rpcv1.Error{
+			Code:    rpcv1.CodeUnsupportedCapability,
+			Message: "neowarpd: bots service is unavailable in tools role",
+		}
+	}
 	d.svcMu.Lock()
 	defer d.svcMu.Unlock()
 	if d.botsSvc != nil {
@@ -200,7 +206,7 @@ func (d *Daemon) registerBotsMethods() {
 	d.registerActiveBotNewWork(rpcv1.MethodBotLookNow, rpcHandler(withBots, (*botsservice.Service).LookAround))
 	d.registerActiveBotNewWork(rpcv1.MethodBotTidyNow, rpcHandler(withBots, (*botsservice.Service).TidyUp))
 	d.server.Register(rpcv1.MethodBotChiefDigest, d.handleBotChiefDigest)
-	d.registerBotUIMethods()
+	d.registerBotUIStatefulMethods()
 }
 
 func (d *Daemon) handleBotRuntimeSuspend(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -562,6 +568,7 @@ func (d *Daemon) closeBotSessionRuntime(ctx context.Context, sessionID string) {
 	if d.mcpSrv != nil {
 		d.mcpSrv.RevokeSession(sessionID)
 	}
+	d.revokeExternalEdgeSession(sessionID)
 	d.releaseSessionFeeds(sessionID)
 	d.clearBotSessionSecrets(sessionID)
 }

@@ -13,6 +13,7 @@ import (
 	"time"
 	"weak"
 
+	"github.com/Rycen7822/NeoWarp/core/bots"
 	"github.com/Rycen7822/NeoWarp/core/bots/control"
 	"github.com/Rycen7822/NeoWarp/core/bots/home"
 	botsservice "github.com/Rycen7822/NeoWarp/core/bots/service"
@@ -108,47 +109,184 @@ func (d *Daemon) clearBotSecrets(botID string) {
 	}
 }
 
+type botMetadata struct {
+	ID         string
+	Slug       string
+	Folder     string
+	EnvID      string
+	WorkingDir string
+	RuntimeEnv string
+}
+
+func (d *Daemon) lookupBotMetadata(ctx context.Context, botID string) (botMetadata, error) {
+	clean := strings.TrimSpace(botID)
+	if clean == "" {
+		return botMetadata{}, fmt.Errorf("%w: bot_id is required", botsservice.ErrInvalidArgument)
+	}
+	if d.draining.Load() {
+		return botMetadata{}, &rpcv1.Error{Code: rpcv1.CodePluginDraining, Message: errDraining.Error()}
+	}
+	if rdb, err := d.readOnlyDB(ctx); err == nil && rdb != nil {
+		var m botMetadata
+		qerr := rdb.QueryRowContext(
+			ctx,
+			`SELECT id, slug, folder, env_id, working_dir, runtime_env FROM bots WHERE id = ? OR slug = ? LIMIT 1`,
+			clean, clean,
+		).Scan(&m.ID, &m.Slug, &m.Folder, &m.EnvID, &m.WorkingDir, &m.RuntimeEnv)
+		if qerr == nil && strings.TrimSpace(m.ID) != "" {
+			return m, nil
+		}
+	}
+	if dataDir, err := d.surfaceDataDir(); err == nil && dataDir != "" {
+		for _, m := range readBotMetadataFromDisk(dataDir) {
+			if m.ID == clean || m.Slug == clean || filepath.Base(m.Folder) == clean {
+				return m, nil
+			}
+		}
+	}
+	return botMetadata{}, bots.ErrBotNotFound
+}
+
+func (d *Daemon) listBotMetadata(ctx context.Context) []botMetadata {
+	seen := make(map[string]botMetadata)
+	var order []string
+	add := func(m botMetadata) {
+		key := strings.TrimSpace(m.ID)
+		if key == "" {
+			key = strings.TrimSpace(m.Slug)
+		}
+		if key == "" || strings.TrimSpace(m.Folder) == "" {
+			return
+		}
+		if _, dup := seen[key]; dup {
+			return
+		}
+		seen[key] = m
+		order = append(order, key)
+	}
+	if rdb, err := d.readOnlyDB(ctx); err == nil && rdb != nil {
+		if rows, qerr := rdb.QueryContext(
+			ctx,
+			`SELECT id, slug, folder, env_id, working_dir, runtime_env FROM bots`,
+		); qerr == nil {
+			for rows.Next() {
+				var m botMetadata
+				if rows.Scan(&m.ID, &m.Slug, &m.Folder, &m.EnvID, &m.WorkingDir, &m.RuntimeEnv) == nil {
+					add(m)
+				}
+			}
+			_ = rows.Close()
+		}
+	}
+	if dataDir, err := d.surfaceDataDir(); err == nil && dataDir != "" {
+		for _, m := range readBotMetadataFromDisk(dataDir) {
+			add(m)
+		}
+	}
+	out := make([]botMetadata, 0, len(order))
+	for _, k := range order {
+		out = append(out, seen[k])
+	}
+	return out
+}
+
+func readBotMetadataFromDisk(dataDir string) []botMetadata {
+	botsRoot := filepath.Join(strings.TrimSpace(dataDir), "bots")
+	entries, err := os.ReadDir(botsRoot)
+	if err != nil {
+		return nil
+	}
+	out := make([]botMetadata, 0, len(entries))
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		folder := filepath.Join(botsRoot, entry.Name())
+		raw, rerr := os.ReadFile(filepath.Join(folder, "bot.json"))
+		if rerr != nil {
+			continue
+		}
+		var cfg home.BotConfig
+		if json.Unmarshal(raw, &cfg) != nil {
+			continue
+		}
+		id := strings.TrimSpace(cfg.ID)
+		slug := firstNonEmptyStr(cfg.Slug, entry.Name())
+		if id == "" {
+			id = slug
+		}
+		out = append(out, botMetadata{
+			ID:         id,
+			Slug:       slug,
+			Folder:     folder,
+			EnvID:      strings.TrimSpace(cfg.EnvID),
+			WorkingDir: strings.TrimSpace(cfg.WorkingDir),
+			RuntimeEnv: strings.TrimSpace(cfg.RuntimeEnv),
+		})
+	}
+	return out
+}
+
+func (d *Daemon) lookupBotForSessionReadOnly(ctx context.Context, sessionID string) (botMetadata, bool) {
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return botMetadata{}, false
+	}
+	if rdb, err := d.readOnlyDB(ctx); err == nil && rdb != nil {
+		if row, ok := lookupBotForSession(ctx, rdb, sid); ok {
+			return botMetadata{
+				ID:         row.id,
+				Slug:       row.slug,
+				Folder:     row.folder,
+				EnvID:      row.envID,
+				WorkingDir: row.workingDir,
+				RuntimeEnv: row.runtimeEnv,
+			}, true
+		}
+	}
+	if !strings.HasPrefix(sid, "bot-") {
+		return botMetadata{}, false
+	}
+	var best botMetadata
+	bestLen := -1
+	for _, m := range d.listBotMetadata(ctx) {
+		for _, cand := range []string{strings.TrimSpace(m.ID), strings.TrimSpace(m.Slug)} {
+			if cand == "" {
+				continue
+			}
+			if strings.HasPrefix(sid, "bot-"+cand+"-") && len(cand) > bestLen {
+				best = m
+				bestLen = len(cand)
+			}
+		}
+	}
+	return best, bestLen >= 0
+}
+
 func (d *Daemon) resolveBotHomeDirForPrompts(botID string) string {
-	svc, err := d.ensureBotsService(context.Background())
+	meta, err := d.lookupBotMetadata(context.Background(), botID)
 	if err != nil {
 		return ""
 	}
-	bot, err := svc.GetBot(context.Background(), botID)
-	if err != nil {
-		return ""
-	}
-	return bot.Folder
+	return meta.Folder
 }
 
 func (d *Daemon) listBotHomeDirsForPrompts() map[string]string {
-	svc, err := d.ensureBotsService(context.Background())
-	if err != nil {
-		return nil
-	}
-	list, err := svc.ListBots(context.Background())
-	if err != nil {
+	list := d.listBotMetadata(context.Background())
+	if len(list) == 0 {
 		return nil
 	}
 	out := make(map[string]string, len(list))
-	for _, b := range list {
-		if b.ID != "" && b.Folder != "" {
-			out[b.ID] = b.Folder
+	for _, m := range list {
+		if m.ID != "" && m.Folder != "" {
+			out[m.ID] = m.Folder
 		}
 	}
 	return out
 }
 
-func (d *Daemon) registerBotUIMethods() {
+func (d *Daemon) registerBotUIStatefulMethods() {
 	_ = d.botUIRuntime()
-
-	d.server.Register(methodBotWidgetList, d.handleBotWidgetList)
-	d.registerActiveBot(methodBotWidgetUpsert, d.handleBotWidgetUpsert)
-	d.registerActiveBot(methodBotWidgetEdit, d.handleBotWidgetEdit)
-	d.registerActiveBot(methodBotWidgetDelete, d.handleBotWidgetDelete)
-
-	d.server.Register(methodBotTemplateList, d.handleBotTemplateList)
-	d.registerActiveBot(methodBotTemplateSave, d.handleBotTemplateSave)
-	d.registerActiveBot(methodBotTemplateDelete, d.handleBotTemplateDelete)
 
 	d.registerActiveBot(methodBotUIPromptCreate, d.handleBotUIPromptCreate)
 	d.registerActiveBot(methodBotUIPromptSubmit, d.handleBotUIPromptSubmit)
@@ -157,6 +295,17 @@ func (d *Daemon) registerBotUIMethods() {
 	d.server.Register(methodBotUIPromptList, d.handleBotUIPromptList)
 
 	d.registerActiveBot(methodBotSecretSubmit, d.handleBotSecretSubmit)
+}
+
+func (d *Daemon) registerBotUIStatelessMethods() {
+	d.server.Register(methodBotWidgetList, d.handleBotWidgetList)
+	d.registerActiveBot(methodBotWidgetUpsert, d.handleBotWidgetUpsert)
+	d.registerActiveBot(methodBotWidgetEdit, d.handleBotWidgetEdit)
+	d.registerActiveBot(methodBotWidgetDelete, d.handleBotWidgetDelete)
+
+	d.server.Register(methodBotTemplateList, d.handleBotTemplateList)
+	d.registerActiveBot(methodBotTemplateSave, d.handleBotTemplateSave)
+	d.registerActiveBot(methodBotTemplateDelete, d.handleBotTemplateDelete)
 
 	d.server.Register(rpcv1.MethodWarehouseList, d.handleWarehouseList)
 	d.server.Register(rpcv1.MethodWarehouseGet, d.handleWarehouseGet)
@@ -181,20 +330,16 @@ func (d *Daemon) registerBotUIMethods() {
 }
 
 func (d *Daemon) resolveOwnedBotHome(ctx context.Context, botID string, assertOwnership bool) (string, string, error) {
-	svc, err := d.ensureBotsService(ctx)
-	if err != nil {
-		return "", "", err
-	}
-	bot, err := svc.GetBot(ctx, botID)
+	meta, err := d.lookupBotMetadata(ctx, botID)
 	if err != nil {
 		return "", "", mapBotUIError(err)
 	}
 	if assertOwnership {
-		if err := home.AssertBotOwnsHome(bot.Folder, bot.ID); err != nil {
+		if err := home.AssertBotOwnsHome(meta.Folder, meta.ID); err != nil {
 			return "", "", mapBotUIError(err)
 		}
 	}
-	return bot.ID, bot.Folder, nil
+	return meta.ID, meta.Folder, nil
 }
 
 func (d *Daemon) handleBotWidgetList(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -633,10 +778,8 @@ func (d *Daemon) resolveCanvasBotHome(
 ) (string, string, error) {
 	botID := strings.TrimSpace(explicitBotID)
 	if botID == "" && strings.TrimSpace(sessionID) != "" {
-		if db, err := d.ensureDB(ctx); err == nil && db != nil {
-			if row, ok := lookupBotForSession(ctx, db, strings.TrimSpace(sessionID)); ok {
-				botID = row.id
-			}
+		if meta, ok := d.lookupBotForSessionReadOnly(ctx, strings.TrimSpace(sessionID)); ok {
+			botID = meta.ID
 		}
 	}
 	if botID == "" {
@@ -1473,7 +1616,7 @@ func (d *Daemon) isBotSessionActive(ctx context.Context, sessionID string) bool 
 	if clean == "" {
 		return false
 	}
-	db, err := d.ensureDB(ctx)
+	db, err := d.readOnlyDB(ctx)
 	if err != nil || db == nil {
 		return true
 	}

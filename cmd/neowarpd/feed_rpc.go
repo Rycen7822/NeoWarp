@@ -405,11 +405,7 @@ func (d *Daemon) handleFeedAttach(ctx context.Context, raw json.RawMessage) (any
 	if err != nil {
 		return nil, err
 	}
-	svc, err := d.ensureBotsService(ctx)
-	if err != nil {
-		return nil, mapFeedError(err)
-	}
-	botRec, err := svc.GetBot(ctx, botID)
+	botRec, err := d.lookupBotMetadata(ctx, botID)
 	if err != nil {
 		return nil, mapFeedError(err)
 	}

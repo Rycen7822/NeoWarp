@@ -28,6 +28,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/core/chat/handoff"
 	chatjournal "github.com/Rycen7822/NeoWarp/core/chat/journal"
 	"github.com/Rycen7822/NeoWarp/core/chat/swarm"
+	"github.com/Rycen7822/NeoWarp/core/controlspec"
 	"github.com/Rycen7822/NeoWarp/core/mcpserver"
 	"github.com/Rycen7822/NeoWarp/platform/ipc"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
@@ -3331,4 +3332,278 @@ func TestChatSwarmUnsubscribeClearAndHandoffCleanup(t *testing.T) {
 	if afterHandoffSnap.HasSwarm {
 		t.Fatalf("expected HasSwarm=false after handoff to claude, got %+v", afterHandoffSnap)
 	}
+}
+
+func TestResolveSessionMCPServersExternalEdgeGatewayPrecedence(t *testing.T) {
+	newCapturingDaemon := func(t *testing.T, dataDir string) (*Daemon, context.Context, func(string) []adapters.MCPServerSpec) {
+		t.Helper()
+		ctx, cancel := context.WithCancel(context.Background())
+		t.Cleanup(cancel)
+
+		var mu sync.Mutex
+		captured := make(map[string][]adapters.MCPServerSpec)
+		factory := func(providerKind string) (adapters.Adapter, error) {
+			return &scriptedLiveAdapter{
+				provider: providerKind,
+				openFn: func(_ context.Context, cfg adapters.SessionConfig) (adapters.LiveSession, error) {
+					ls := &scriptedLiveSession{sid: "stub-" + providerKind, onEvent: cfg.OnEvent}
+					ls.sendFn = func(_ context.Context, req adapters.PromptRequest, self *scriptedLiveSession) error {
+						mu.Lock()
+						captured[req.Text] = append([]adapters.MCPServerSpec(nil), cfg.MCPServers...)
+						mu.Unlock()
+						self.onEvent(adapters.SessionEvent{Kind: adapters.EventTurnStarted, TurnID: "t-" + req.Text})
+						self.onEvent(adapters.SessionEvent{Kind: adapters.EventTextDelta, TurnID: "t-" + req.Text, Delta: "ok"})
+						self.onEvent(adapters.SessionEvent{Kind: adapters.EventTurnCompleted, TurnID: "t-" + req.Text})
+						return nil
+					}
+					return ls, nil
+				},
+			}, nil
+		}
+		d, err := newDaemonWithOptions(
+			ctx,
+			Config{Stdio: true, DataDir: dataDir, IdleTimeout: 0},
+			slog.New(slog.NewTextHandler(io.Discard, nil)),
+			cancel,
+			daemonOptions{EnableLiveAdapters: true, AdapterFactory: factory},
+		)
+		if err != nil {
+			t.Fatalf("newDaemonWithOptions: %v", err)
+		}
+		t.Cleanup(d.Close)
+
+		getCaptured := func(key string) []adapters.MCPServerSpec {
+			waitUntil(t, 2*time.Second, "capture "+key, func() bool {
+				mu.Lock()
+				_, ok := captured[key]
+				mu.Unlock()
+				return ok
+			})
+			mu.Lock()
+			defer mu.Unlock()
+			return captured[key]
+		}
+		return d, ctx, getCaptured
+	}
+
+	t.Run("daemon_set_edge_gateway_overrides_relay_and_falls_back_on_clear", func(t *testing.T) {
+		d, ctx, getCaptured := newCapturingDaemon(t, t.TempDir())
+		cli := attachTestIPCClient(t, ctx, d, nil)
+		ws := t.TempDir()
+
+		if err := cli.Call(ctx, rpcv1.MethodDaemonSelfControlSet, map[string]any{
+			"plugin_enabled": true,
+		}, nil); err != nil {
+			t.Fatalf("self_control.set: %v", err)
+		}
+
+		err := cli.Call(ctx, rpcv1.MethodDaemonSetEdgeGateway, rpcv1.DaemonSetEdgeGatewayParams{
+			EdgeGatewayConfig: rpcv1.EdgeGatewayConfig{
+				Enabled: true,
+				MCPURL:  "http://example.com/ade/mcp",
+			},
+		}, nil)
+		assertRPCErrorCode(t, err, rpcv1.CodeInvalidParams)
+
+		var setRes rpcv1.DaemonSetEdgeGatewayResult
+		if err := cli.Call(ctx, rpcv1.MethodDaemonSetEdgeGateway, rpcv1.DaemonSetEdgeGatewayParams{
+			EdgeGatewayConfig: rpcv1.EdgeGatewayConfig{
+				Enabled:  true,
+				MCPURL:   "http://127.0.0.1:49222/ade/mcp",
+				MCPToken: "edge-stable-tok",
+			},
+		}, &setRes); err != nil {
+			t.Fatalf("daemon.set_edge_gateway: %v", err)
+		}
+		if !setRes.OK || !setRes.Enabled || setRes.MCPURL != "http://127.0.0.1:49222/ade/mcp" || !setRes.HasMCPToken {
+			t.Fatalf("unexpected set_edge_gateway result: %+v", setRes)
+		}
+
+		var st rpcv1.DaemonStatusResult
+		if err := cli.Call(ctx, rpcv1.MethodDaemonStatus, nil, &st); err != nil {
+			t.Fatalf("daemon.status: %v", err)
+		}
+		if !st.EdgeGatewayEnabled || st.EdgeMCPURL != "http://127.0.0.1:49222/ade/mcp" {
+			t.Fatalf("unexpected daemon.status edge fields: %+v", st)
+		}
+
+		for _, provider := range []string{"codex", "claude", "pi", "antigravity"} {
+			sid := "edge-" + provider
+			if err := cli.Call(ctx, rpcv1.MethodChatSessionCreate, map[string]any{
+				"id": sid, "workspace_dir": ws, "provider_kind": provider,
+			}, nil); err != nil {
+				t.Fatalf("create %s: %v", sid, err)
+			}
+			if err := cli.Call(ctx, rpcv1.MethodChatSessionSend, map[string]any{
+				"session_id": sid, "message_id": "m-" + provider, "text": sid,
+			}, nil); err != nil {
+				t.Fatalf("send %s: %v", sid, err)
+			}
+			specs := getCaptured(sid)
+			if len(specs) != 1 || specs[0].URL != "http://127.0.0.1:49222/ade/mcp" ||
+				specs[0].Headers["Authorization"] != "Bearer edge-stable-tok" {
+				t.Fatalf("provider %s did not receive external edge MCP spec: %+v", provider, specs)
+			}
+		}
+		if d.botsSvc != nil {
+			t.Fatal("external Edge MCP gateway must avoid instantiating embedded BotToolRelay/botsSvc")
+		}
+
+		if err := cli.Call(ctx, rpcv1.MethodDaemonSetEdgeGateway, rpcv1.DaemonSetEdgeGatewayParams{
+			Clear: true,
+		}, nil); err != nil {
+			t.Fatalf("daemon.set_edge_gateway(clear): %v", err)
+		}
+		if err := cli.Call(ctx, rpcv1.MethodChatSessionCreate, map[string]any{
+			"id": "fallback-codex", "workspace_dir": ws, "provider_kind": "codex",
+		}, nil); err != nil {
+			t.Fatalf("create fallback-codex: %v", err)
+		}
+		if err := cli.Call(ctx, rpcv1.MethodChatSessionSend, map[string]any{
+			"session_id": "fallback-codex", "message_id": "m-fb", "text": "fallback-codex",
+		}, nil); err != nil {
+			t.Fatalf("send fallback-codex: %v", err)
+		}
+		fbSpecs := getCaptured("fallback-codex")
+		if len(fbSpecs) != 1 || !strings.HasSuffix(fbSpecs[0].URL, "/ade/mcp") ||
+			fbSpecs[0].URL == "http://127.0.0.1:49222/ade/mcp" {
+			t.Fatalf("expected fallback to embedded BotToolRelay after clear, got %+v", fbSpecs)
+		}
+	})
+
+	t.Run("env_var_edge_mcp_url_precedence", func(t *testing.T) {
+		t.Setenv("NEOWARP_EDGE_MCP_URL", "http://127.0.0.1:49333")
+		t.Setenv("NEOWARP_EDGE_MCP_TOKEN", "env-edge-tok")
+
+		d, ctx, getCaptured := newCapturingDaemon(t, t.TempDir())
+		cli := attachTestIPCClient(t, ctx, d, nil)
+		ws := t.TempDir()
+
+		if err := cli.Call(ctx, rpcv1.MethodDaemonSelfControlSet, map[string]any{
+			"plugin_enabled": true,
+		}, nil); err != nil {
+			t.Fatalf("self_control.set: %v", err)
+		}
+		if err := cli.Call(ctx, rpcv1.MethodChatSessionCreate, map[string]any{
+			"id": "env-edge-sess", "workspace_dir": ws, "provider_kind": "codex",
+		}, nil); err != nil {
+			t.Fatalf("create env-edge-sess: %v", err)
+		}
+		if err := cli.Call(ctx, rpcv1.MethodChatSessionSend, map[string]any{
+			"session_id": "env-edge-sess", "message_id": "m-env", "text": "env-edge-sess",
+		}, nil); err != nil {
+			t.Fatalf("send env-edge-sess: %v", err)
+		}
+		specs := getCaptured("env-edge-sess")
+		if len(specs) != 1 || specs[0].URL != "http://127.0.0.1:49333/ade/mcp" ||
+			specs[0].Headers["Authorization"] != "Bearer env-edge-tok" {
+			t.Fatalf("env edge MCP config not applied: %+v", specs)
+		}
+	})
+
+	t.Run("live_edge_lease_mints_per_session_token_and_falls_back_when_stopped", func(t *testing.T) {
+		dataDir := t.TempDir()
+		edgeEP, err := ipc.NamedEndpoint(dataDir, "edge")
+		if err != nil {
+			t.Fatalf("NamedEndpoint(edge): %v", err)
+		}
+		edgeLn, err := ipc.Listen(edgeEP)
+		if err != nil {
+			t.Fatalf("ipc.Listen(edge): %v", err)
+		}
+		edgeCtx, edgeCancel := context.WithCancel(context.Background())
+		defer edgeCancel()
+
+		var mintedMu sync.Mutex
+		var mintedSessions []string
+		edgeSrv := ipc.NewServer(ipc.ServerConfig{ServerName: "neowarp-edge"})
+		edgeSrv.Register("edge.mcp.mint_token", func(_ context.Context, raw json.RawMessage) (any, error) {
+			var p struct {
+				SessionID string `json:"session_id"`
+				Preset    string `json:"preset"`
+			}
+			_ = json.Unmarshal(raw, &p)
+			mintedMu.Lock()
+			mintedSessions = append(mintedSessions, p.SessionID+":"+p.Preset)
+			mintedMu.Unlock()
+			return map[string]any{
+				"token":   "minted-" + p.SessionID,
+				"mcp_url": "http://127.0.0.1:49444/ade/mcp",
+			}, nil
+		})
+		edgeSrv.Register("edge.mcp.revoke_session", func(_ context.Context, _ json.RawMessage) (any, error) {
+			return map[string]any{"ok": true}, nil
+		})
+		edgeDone := make(chan struct{})
+		go func() {
+			defer close(edgeDone)
+			_ = edgeSrv.Serve(edgeCtx, edgeLn)
+		}()
+		leasePath, err := ipc.WriteHostLease(dataDir, ipc.HostLease{
+			Role:            "edge",
+			EndpointKind:    string(edgeEP.Kind),
+			EndpointAddress: edgeEP.Address,
+		})
+		if err != nil {
+			t.Fatalf("WriteHostLease(edge): %v", err)
+		}
+		t.Cleanup(func() {
+			ipc.RemoveHostLease(leasePath)
+			edgeCancel()
+			_ = edgeLn.Close()
+			<-edgeDone
+		})
+
+		d, ctx, getCaptured := newCapturingDaemon(t, dataDir)
+		cli := attachTestIPCClient(t, ctx, d, nil)
+		ws := t.TempDir()
+		if err := cli.Call(ctx, rpcv1.MethodDaemonSelfControlSet, map[string]any{
+			"plugin_enabled": true,
+		}, nil); err != nil {
+			t.Fatalf("self_control.set: %v", err)
+		}
+
+		if err := cli.Call(ctx, rpcv1.MethodChatSessionCreate, map[string]any{
+			"id": "lease-edge-1", "workspace_dir": ws, "provider_kind": "codex",
+		}, nil); err != nil {
+			t.Fatalf("create lease-edge-1: %v", err)
+		}
+		if err := cli.Call(ctx, rpcv1.MethodChatSessionSend, map[string]any{
+			"session_id": "lease-edge-1", "message_id": "m-lease-1", "text": "lease-edge-1",
+		}, nil); err != nil {
+			t.Fatalf("send lease-edge-1: %v", err)
+		}
+		specs := getCaptured("lease-edge-1")
+		if len(specs) != 1 || specs[0].URL != "http://127.0.0.1:49444/ade/mcp" ||
+			specs[0].Headers["Authorization"] != "Bearer minted-lease-edge-1" {
+			t.Fatalf("live edge lease did not mint expected MCP spec: %+v", specs)
+		}
+		mintedMu.Lock()
+		gotMinted := append([]string(nil), mintedSessions...)
+		mintedMu.Unlock()
+		if len(gotMinted) != 1 || gotMinted[0] != "lease-edge-1:"+string(controlspec.PresetChatAgent) {
+			t.Fatalf("unexpected edge.mcp.mint_token calls: %+v", gotMinted)
+		}
+
+		ipc.RemoveHostLease(leasePath)
+		edgeCancel()
+		_ = edgeLn.Close()
+		<-edgeDone
+
+		if err := cli.Call(ctx, rpcv1.MethodChatSessionCreate, map[string]any{
+			"id": "lease-edge-fallback", "workspace_dir": ws, "provider_kind": "codex",
+		}, nil); err != nil {
+			t.Fatalf("create lease-edge-fallback: %v", err)
+		}
+		if err := cli.Call(ctx, rpcv1.MethodChatSessionSend, map[string]any{
+			"session_id": "lease-edge-fallback", "message_id": "m-lease-2", "text": "lease-edge-fallback",
+		}, nil); err != nil {
+			t.Fatalf("send lease-edge-fallback: %v", err)
+		}
+		fbSpecs := getCaptured("lease-edge-fallback")
+		if len(fbSpecs) != 1 || !strings.HasSuffix(fbSpecs[0].URL, "/ade/mcp") ||
+			fbSpecs[0].URL == "http://127.0.0.1:49444/ade/mcp" {
+			t.Fatalf("expected fallback to embedded BotToolRelay after edge exit, got %+v", fbSpecs)
+		}
+	})
 }

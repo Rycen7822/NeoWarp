@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -20,6 +22,7 @@ import (
 	"time"
 
 	"github.com/Rycen7822/NeoWarp/core/bots/control"
+	"github.com/Rycen7822/NeoWarp/core/bots/home"
 	"github.com/Rycen7822/NeoWarp/core/bots/relay"
 	botsservice "github.com/Rycen7822/NeoWarp/core/bots/service"
 	"github.com/Rycen7822/NeoWarp/core/chat"
@@ -32,6 +35,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/core/projects"
 	"github.com/Rycen7822/NeoWarp/core/scheduler/policy"
 	"github.com/Rycen7822/NeoWarp/platform/buildinfo"
+	"github.com/Rycen7822/NeoWarp/platform/config"
 	"github.com/Rycen7822/NeoWarp/platform/ipc"
 	"github.com/Rycen7822/NeoWarp/platform/redact"
 	"github.com/Rycen7822/NeoWarp/platform/store"
@@ -95,15 +99,16 @@ func effectiveDaemonVersion() string {
 }
 
 type Config struct {
-	ShowVersion bool
-	Stdio       bool
-	Pipe        string
-	Socket      string
-	DataDir     string
-	Role        string
-	IdleTimeout time.Duration
-	KeepAlive   bool
-	Check       bool
+	ShowVersion  bool
+	Stdio        bool
+	Pipe         string
+	Socket       string
+	DataDir      string
+	Role         string
+	EdgeEndpoint string
+	IdleTimeout  time.Duration
+	KeepAlive    bool
+	Check        bool
 }
 
 // CheckReport is emitted as JSON by `neowarpd --check`.
@@ -147,17 +152,19 @@ func executableSHA256() string {
 }
 
 type daemonOptions struct {
-	RedactConfig       redact.Config
-	StoreOptions       store.OpenOptions
-	RepoRoot           string
-	OnReady            func(d *Daemon)
-	UIExecutor         control.UIActionExecutor
-	AutoApproveUI      func() bool
-	CatalogProbe       catalog.Probe
-	RelayConfig        *relay.RelayConfig
-	RevertProvider     func(ctx context.Context, rec checkpoints.RewindRecord) (checkpoints.RewindProviderOutcome, error)
-	EnableLiveAdapters bool
-	AdapterFactory     func(providerKind string) (adapters.Adapter, error)
+	RedactConfig        redact.Config
+	StoreOptions        store.OpenOptions
+	RepoRoot            string
+	OnReady             func(d *Daemon)
+	UIExecutor          control.UIActionExecutor
+	AutoApproveUI       func() bool
+	CatalogProbe        catalog.Probe
+	RelayConfig         *relay.RelayConfig
+	RevertProvider      func(ctx context.Context, rec checkpoints.RewindRecord) (checkpoints.RewindProviderOutcome, error)
+	EnableLiveAdapters  bool
+	AdapterFactory      func(providerKind string) (adapters.Adapter, error)
+	EdgeGateway         *rpcv1.EdgeGatewayConfig
+	OnReloadConfigHooks []func(dataDir string) (string, int, error)
 }
 
 // Daemon wires the headless SQLite store, policy engine, redaction pipeline,
@@ -194,6 +201,7 @@ type Daemon struct {
 	svcMu                 sync.Mutex
 	svcDraining           bool
 	lazyDB                *sql.DB
+	roDB                  *sql.DB
 	chatSvc               *chat.Service
 	botsSvc               *botsservice.Service
 	projectsSvc           *projects.Service
@@ -217,6 +225,13 @@ type Daemon struct {
 	controlMu             sync.Mutex
 	externalToken         string
 	consumedApprovals     map[string]struct{}
+	reloadHooksMu         sync.RWMutex
+	onReloadConfigHooks   []func(dataDir string) (string, int, error)
+	edgeMu                sync.Mutex
+	edgeOverride          *rpcv1.EdgeGatewayConfig
+	edgeClient            *ipc.Client
+	edgeClientEP          ipc.Endpoint
+	selfEndpointAddr      string
 }
 
 func newRedactedLogger(
@@ -355,25 +370,55 @@ func newDaemonWithOptions(
 	if strings.TrimSpace(sOpts.Path) == "" {
 		sOpts.Path = filepath.Join(dataDir, defaultDBFilename)
 	}
-	db, err := store.Open(ctx, sOpts)
+	absDBPath, err := filepath.Abs(sOpts.Path)
 	if err != nil {
-		return nil, fmt.Errorf("open sqlite store %s: %w", sOpts.Path, err)
+		return nil, fmt.Errorf("resolve sqlite path %s: %w", sOpts.Path, err)
+	}
+	var db *store.Store
+	if cfg.Role != RoleTools {
+		db, err = store.Open(ctx, sOpts)
+		if err != nil {
+			return nil, fmt.Errorf("open sqlite store %s: %w", sOpts.Path, err)
+		}
+		absDBPath = db.Path()
+	}
+
+	var selfAddr string
+	if !cfg.Stdio {
+		if ep, epErr := resolveEndpoint(cfg, dataDir); epErr == nil {
+			selfAddr = strings.TrimSpace(ep.Address)
+		}
+	}
+
+	var edgeOverride *rpcv1.EdgeGatewayConfig
+	if opts.EdgeGateway != nil {
+		norm, normErr := normalizeEdgeGatewayConfig(*opts.EdgeGateway)
+		if normErr != nil {
+			if db != nil {
+				_ = db.Close()
+			}
+			return nil, normErr
+		}
+		edgeOverride = &norm
 	}
 
 	d := &Daemon{
-		cfg:            cfg,
-		opts:           opts,
-		logger:         logger,
-		binaryHash:     executableSHA256(),
-		dbPath:         db.Path(),
-		db:             db,
-		redactor:       redactor,
-		redactAudit:    redact.NewAuditAggregator(),
-		policy:         pol,
-		serveCtx:       ctx,
-		cancelFn:       cancel,
-		connFeedLeases: make(map[*ipc.Conn]map[connFeedLease]struct{}),
-		connChatSubs:   make(map[*ipc.Conn]map[string]func()),
+		cfg:                 cfg,
+		opts:                opts,
+		logger:              logger,
+		binaryHash:          executableSHA256(),
+		dbPath:              absDBPath,
+		db:                  db,
+		redactor:            redactor,
+		redactAudit:         redact.NewAuditAggregator(),
+		policy:              pol,
+		serveCtx:            ctx,
+		cancelFn:            cancel,
+		connFeedLeases:      make(map[*ipc.Conn]map[connFeedLease]struct{}),
+		connChatSubs:        make(map[*ipc.Conn]map[string]func()),
+		onReloadConfigHooks: slices.Clone(opts.OnReloadConfigHooks),
+		edgeOverride:        edgeOverride,
+		selfEndpointAddr:    selfAddr,
 	}
 	d.keepAlive.Store(cfg.KeepAlive)
 
@@ -538,10 +583,12 @@ func (d *Daemon) closeLazyServices() {
 	d.svcDraining = true
 	chatSvc := d.chatSvc
 	botsSvc := d.botsSvc
+	roDB := d.roDB
 	d.chatSvc = nil
 	d.botsSvc = nil
 	d.projectsSvc = nil
 	d.lazyDB = nil
+	d.roDB = nil
 	d.svcMu.Unlock()
 
 	if chatSvc != nil {
@@ -550,6 +597,10 @@ func (d *Daemon) closeLazyServices() {
 	if botsSvc != nil {
 		botsSvc.Close()
 	}
+	if roDB != nil {
+		_ = roDB.Close()
+	}
+	d.closeEdgeClient()
 	d.closeSwarmWatchers()
 	d.closeFeedSupervisor()
 }
@@ -577,6 +628,12 @@ func (d *Daemon) ensureLazyDBLocked(ctx context.Context) (*sql.DB, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	if d.cfg.Role == RoleTools {
+		return nil, &rpcv1.Error{
+			Code:    rpcv1.CodeUnsupportedCapability,
+			Message: "neowarpd: tools role does not open a SQLite writer",
+		}
+	}
 	if d.svcDraining || d.draining.Load() {
 		return nil, &rpcv1.Error{Code: rpcv1.CodePluginDraining, Message: errDraining.Error()}
 	}
@@ -597,10 +654,77 @@ func (d *Daemon) ensureLazyDBLocked(ctx context.Context) (*sql.DB, error) {
 	return db, nil
 }
 
+func (d *Daemon) readOnlyDB(ctx context.Context) (*sql.DB, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if d.draining.Load() {
+		return nil, &rpcv1.Error{Code: rpcv1.CodePluginDraining, Message: errDraining.Error()}
+	}
+	if d.db != nil {
+		rdb, err := d.db.ReaderDB()
+		if err != nil {
+			if errors.Is(err, store.ErrClosed) {
+				return nil, &rpcv1.Error{Code: rpcv1.CodePluginDraining, Message: errDraining.Error()}
+			}
+			return nil, err
+		}
+		return rdb, nil
+	}
+	d.svcMu.Lock()
+	defer d.svcMu.Unlock()
+	if d.svcDraining || d.draining.Load() {
+		return nil, &rpcv1.Error{Code: rpcv1.CodePluginDraining, Message: errDraining.Error()}
+	}
+	if d.roDB != nil {
+		return d.roDB, nil
+	}
+	path := strings.TrimSpace(d.dbPath)
+	if path == "" {
+		return nil, os.ErrNotExist
+	}
+	if _, err := os.Stat(path); err != nil {
+		return nil, err
+	}
+	roDB, err := sql.Open("sqlite", buildReadOnlySQLiteURI(path, 2000))
+	if err != nil {
+		return nil, err
+	}
+	roDB.SetMaxOpenConns(2)
+	roDB.SetMaxIdleConns(2)
+	roDB.SetConnMaxLifetime(0)
+	if err := roDB.PingContext(ctx); err != nil {
+		_ = roDB.Close()
+		return nil, err
+	}
+	d.roDB = roDB
+	return roDB, nil
+}
+
+func buildReadOnlySQLiteURI(absPath string, busyTimeoutMs int) string {
+	slashPath := filepath.ToSlash(absPath)
+	if !strings.HasPrefix(slashPath, "/") {
+		slashPath = "/" + slashPath
+	}
+	q := url.Values{}
+	q.Set("mode", "ro")
+	q.Add("_pragma", "query_only(ON)")
+	q.Add("_pragma", "cache_size(-2048)")
+	if busyTimeoutMs > 0 {
+		q.Add("_pragma", fmt.Sprintf("busy_timeout(%d)", busyTimeoutMs))
+	}
+	q.Add("_pragma", "temp_store(MEMORY)")
+	return (&url.URL{Scheme: "file", Path: slashPath, RawQuery: q.Encode()}).String()
+}
+
 func (d *Daemon) registerMethods() {
 	d.server.Register(rpcv1.MethodDaemonStatus, d.handleDaemonStatus)
 	d.server.Register(rpcv1.MethodDaemonDrain, d.handleDaemonDrain)
 	d.server.Register(rpcv1.MethodDaemonShutdown, d.handleDaemonShutdown)
+	d.server.Register(rpcv1.MethodDaemonReloadConfig, d.handleDaemonReloadConfig)
 	d.server.Register(rpcv1.MethodEventNotify, d.handleEventNotify)
 	d.server.Register(rpcv1.MethodEventSubscribe, d.handleEventSubscribe)
 	d.server.Register(rpcv1.MethodEventUnsubscribe, d.handleEventUnsubscribe)
@@ -608,20 +732,23 @@ func (d *Daemon) registerMethods() {
 	d.server.Register(rpcv1.MethodDesktopUnregister, d.handleDesktopUnregister)
 	switch d.cfg.Role {
 	case RoleTools:
-		d.registerProjectsMethods()
-		d.registerBotUIMethods()
+		d.registerBotUIStatelessMethods()
 		d.registerFeedMethods()
 	case RoleRuntime:
 		d.server.Register(rpcv1.MethodApprovalList, d.handleApprovalList)
 		d.server.Register(rpcv1.MethodApprovalResolve, d.handleApprovalResolve)
+		d.server.Register(rpcv1.MethodDaemonSetEdgeGateway, d.handleDaemonSetEdgeGateway)
 		d.registerChatMethods()
 		d.registerBotsMethods()
+		d.registerProjectsMethods()
 		d.registerControlMethods()
 	default:
 		d.server.Register(rpcv1.MethodApprovalList, d.handleApprovalList)
 		d.server.Register(rpcv1.MethodApprovalResolve, d.handleApprovalResolve)
+		d.server.Register(rpcv1.MethodDaemonSetEdgeGateway, d.handleDaemonSetEdgeGateway)
 		d.registerChatMethods()
 		d.registerBotsMethods()
+		d.registerBotUIStatelessMethods()
 		d.registerProjectsMethods()
 		d.registerControlMethods()
 		d.registerFeedMethods()
@@ -901,24 +1028,500 @@ func (d *Daemon) handleDaemonStatus(ctx context.Context, _ json.RawMessage) (any
 		}
 	}
 	ws := d.collectWorkStats(ctx)
+	edgeEnabled, edgeMCPURL := d.edgeGatewayStatusSnapshot()
 	return rpcv1.DaemonStatusResult{
-		PID:               os.Getpid(),
-		SchemaVersion:     schemaVer,
-		Draining:          d.draining.Load() || d.handoffDraining.Load(),
-		ActiveTasks:       ws.activeAITasks(),
-		ActiveLeases:      ws.feedLeases,
-		DataDir:           d.cfg.DataDir,
-		Version:           effectiveDaemonVersion(),
-		BinaryHash:        d.binaryHash,
-		Role:              d.cfg.Role,
-		ActiveChatTurns:   ws.chatTurns,
-		ActiveSubagents:   ws.subagents,
-		ActiveOrchWorkers: ws.orchWorkers,
-		PendingPrompts:    ws.prompts,
-		ActiveFeedWorkers: ws.feedWorkers,
-		ActiveFeedLeases:  ws.feedLeases,
-		AttachedClients:   int(d.attachedClients.Load()),
+		PID:                os.Getpid(),
+		SchemaVersion:      schemaVer,
+		Draining:           d.draining.Load() || d.handoffDraining.Load(),
+		ActiveTasks:        ws.activeAITasks(),
+		ActiveLeases:       ws.feedLeases,
+		DataDir:            d.cfg.DataDir,
+		Version:            effectiveDaemonVersion(),
+		BinaryHash:         d.binaryHash,
+		Role:               d.cfg.Role,
+		ActiveChatTurns:    ws.chatTurns,
+		ActiveSubagents:    ws.subagents,
+		ActiveOrchWorkers:  ws.orchWorkers,
+		PendingPrompts:     ws.prompts,
+		ActiveFeedWorkers:  ws.feedWorkers,
+		ActiveFeedLeases:   ws.feedLeases,
+		AttachedClients:    int(d.attachedClients.Load()),
+		EdgeGatewayEnabled: edgeEnabled,
+		EdgeMCPURL:         edgeMCPURL,
 	}, nil
+}
+
+// RegisterReloadConfigHook appends an in-process hook invoked by daemon.reload_config.
+func (d *Daemon) RegisterReloadConfigHook(fn func(dataDir string) (string, int, error)) {
+	if d == nil || fn == nil {
+		return
+	}
+	d.reloadHooksMu.Lock()
+	d.onReloadConfigHooks = append(d.onReloadConfigHooks, fn)
+	d.reloadHooksMu.Unlock()
+}
+
+func (d *Daemon) handleDaemonReloadConfig(ctx context.Context, raw json.RawMessage) (any, error) {
+	var params rpcv1.DaemonReloadConfigParams
+	if err := decodeOptionalParams(raw, &params); err != nil {
+		return nil, err
+	}
+	if d.draining.Load() {
+		return nil, &rpcv1.Error{Code: rpcv1.CodePluginDraining, Message: errDraining.Error()}
+	}
+	fs, err := config.NewFileStore(d.cfg.DataDir)
+	if err != nil {
+		return nil, err
+	}
+	res := rpcv1.DaemonReloadConfigResult{OK: true}
+	settings, lerr := fs.Load(ctx)
+	if lerr != nil {
+		if errors.Is(lerr, config.ErrCorruptFile) {
+			res.Errors = append(res.Errors, lerr.Error())
+		} else {
+			return nil, lerr
+		}
+	}
+
+	pluginEnabled := settings.AgentSelfControlPluginEnabled
+	externalEnabled := settings.EffectiveAgentSelfControlExternalClients()
+	autoApprove := settings.BotsAutoApproveUIActions
+	d.autoApproveUI.Store(autoApprove)
+	if d.mcpSrv != nil {
+		d.controlMu.Lock()
+		d.mcpSrv.SetPolicy(pluginEnabled, externalEnabled)
+		if !pluginEnabled || !externalEnabled {
+			d.externalToken = ""
+		}
+		d.controlMu.Unlock()
+		d.syncExternalEdgePolicy(ctx, pluginEnabled, externalEnabled)
+	}
+	res.PluginEnabled = pluginEnabled
+	res.ExternalClientsEnabled = externalEnabled
+	res.BotsAutoApproveUI = autoApprove
+
+	d.reloadHooksMu.RLock()
+	hooks := slices.Clone(d.onReloadConfigHooks)
+	d.reloadHooksMu.RUnlock()
+	if len(hooks) > 0 {
+		res.Hooks = make([]rpcv1.DaemonReloadHookResult, 0, len(hooks))
+		for _, fn := range hooks {
+			if fn == nil {
+				continue
+			}
+			name, count, herr := fn(d.cfg.DataDir)
+			item := rpcv1.DaemonReloadHookResult{Name: strings.TrimSpace(name), Count: count}
+			if herr != nil {
+				item.Error = herr.Error()
+				res.Errors = append(res.Errors, fmt.Sprintf("hook %s: %v", firstNonEmptyStr(item.Name, "unnamed"), herr))
+			}
+			res.Hooks = append(res.Hooks, item)
+		}
+	}
+
+	if d.cfg.Role != RoleTools {
+		if _, serr := home.InstallSystemSkills(d.cfg.DataDir); serr != nil {
+			res.Errors = append(res.Errors, fmt.Sprintf("system skills: %v", serr))
+		} else if dirs, ferr := home.SystemSkillFolders(d.cfg.DataDir); ferr == nil {
+			res.SystemSkillsSynced = len(dirs)
+		}
+		if !d.botsSuspended.Load() && !d.isHandoffDraining() {
+			d.svcMu.Lock()
+			botsSvc := d.botsSvc
+			d.svcMu.Unlock()
+			if botsSvc != nil {
+				if rerr := botsSvc.ResumeSchedules(ctx); rerr != nil {
+					res.Errors = append(res.Errors, fmt.Sprintf("bot schedules: %v", rerr))
+				} else {
+					res.SchedulesRefreshed = true
+				}
+			} else if d.hasEnabledPersistedSchedules(ctx) {
+				if _, berr := d.ensureBotsService(ctx); berr != nil {
+					res.Errors = append(res.Errors, fmt.Sprintf("bot schedules: %v", berr))
+				} else {
+					res.SchedulesRefreshed = true
+				}
+			}
+		}
+	}
+
+	res.OK = len(res.Errors) == 0
+	if d.server != nil {
+		_, _ = d.server.PublishEvent("daemon", "daemon.config_reloaded", res)
+	}
+	return res, nil
+}
+
+type resolvedEdgeConfig struct {
+	Enabled        bool
+	HasEndpoint    bool
+	Endpoint       ipc.Endpoint
+	MCPURL         string
+	MCPToken       string
+	ProxyAuthToken string
+}
+
+func normalizeLoopbackMCPURL(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", nil
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return "", fmt.Errorf("invalid edge mcp_url: %w", err)
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return "", fmt.Errorf("edge mcp_url must use http or https scheme")
+	}
+	if u.User != nil {
+		return "", fmt.Errorf("edge mcp_url must not contain credentials")
+	}
+	host := u.Hostname()
+	if host == "" {
+		return "", fmt.Errorf("edge mcp_url host is required")
+	}
+	if !strings.EqualFold(host, "localhost") {
+		ip := net.ParseIP(host)
+		if ip == nil || !ip.IsLoopback() {
+			return "", fmt.Errorf("edge mcp_url host %q must be loopback", host)
+		}
+	}
+	if u.Path == "" || u.Path == "/" {
+		u.Path = "/ade/mcp"
+	}
+	return u.String(), nil
+}
+
+func parseExternalEndpoint(kindRaw, addrRaw string) (ipc.Endpoint, error) {
+	addr := strings.TrimSpace(addrRaw)
+	if addr == "" {
+		return ipc.Endpoint{}, errors.New("endpoint address is required")
+	}
+	kindStr := strings.ToLower(strings.TrimSpace(kindRaw))
+	if strings.HasPrefix(addr, "unix:") {
+		addr = strings.TrimSpace(strings.TrimPrefix(addr, "unix:"))
+		kindStr = string(ipc.TransportUnixSocket)
+	} else if strings.HasPrefix(addr, "pipe:") {
+		addr = strings.TrimSpace(strings.TrimPrefix(addr, "pipe:"))
+		kindStr = string(ipc.TransportNamedPipe)
+	}
+	var kind ipc.TransportKind
+	switch kindStr {
+	case string(ipc.TransportNamedPipe), "pipe":
+		kind = ipc.TransportNamedPipe
+	case string(ipc.TransportUnixSocket), "socket":
+		kind = ipc.TransportUnixSocket
+	case "":
+		switch {
+		case strings.HasPrefix(addr, `\\.\pipe\`):
+			kind = ipc.TransportNamedPipe
+		case strings.HasPrefix(addr, "/") || strings.HasSuffix(addr, ".sock"):
+			kind = ipc.TransportUnixSocket
+		case runtime.GOOS == "windows":
+			kind = ipc.TransportNamedPipe
+		default:
+			kind = ipc.TransportUnixSocket
+		}
+	default:
+		return ipc.Endpoint{}, fmt.Errorf("unsupported endpoint kind %q", kindRaw)
+	}
+	return ipc.Endpoint{Kind: kind, Address: addr}, nil
+}
+
+func normalizeEdgeGatewayConfig(in rpcv1.EdgeGatewayConfig) (rpcv1.EdgeGatewayConfig, error) {
+	out := rpcv1.EdgeGatewayConfig{
+		Enabled:         in.Enabled,
+		EndpointKind:    strings.TrimSpace(in.EndpointKind),
+		EndpointAddress: strings.TrimSpace(in.EndpointAddress),
+		MCPToken:        strings.TrimSpace(in.MCPToken),
+		ProxyAuthToken:  strings.TrimSpace(in.ProxyAuthToken),
+	}
+	if strings.TrimSpace(in.MCPURL) != "" {
+		normURL, err := normalizeLoopbackMCPURL(in.MCPURL)
+		if err != nil {
+			return rpcv1.EdgeGatewayConfig{}, err
+		}
+		out.MCPURL = normURL
+	}
+	if out.EndpointAddress != "" {
+		ep, err := parseExternalEndpoint(out.EndpointKind, out.EndpointAddress)
+		if err != nil {
+			return rpcv1.EdgeGatewayConfig{}, err
+		}
+		out.EndpointKind = string(ep.Kind)
+		out.EndpointAddress = ep.Address
+	}
+	if !out.Enabled && (out.MCPURL != "" || out.EndpointAddress != "") {
+		out.Enabled = true
+	}
+	return out, nil
+}
+
+func (d *Daemon) handleDaemonSetEdgeGateway(_ context.Context, raw json.RawMessage) (any, error) {
+	var params rpcv1.DaemonSetEdgeGatewayParams
+	if err := decodeOptionalParams(raw, &params); err != nil {
+		return nil, err
+	}
+	if params.Clear {
+		d.edgeMu.Lock()
+		d.edgeOverride = nil
+		d.edgeMu.Unlock()
+		d.closeEdgeClient()
+		return rpcv1.DaemonSetEdgeGatewayResult{OK: true, Enabled: false}, nil
+	}
+	if !params.Enabled && strings.TrimSpace(params.MCPURL) == "" && strings.TrimSpace(params.EndpointAddress) == "" {
+		disabled := rpcv1.EdgeGatewayConfig{Enabled: false}
+		d.edgeMu.Lock()
+		d.edgeOverride = &disabled
+		d.edgeMu.Unlock()
+		d.closeEdgeClient()
+		return rpcv1.DaemonSetEdgeGatewayResult{OK: true, Enabled: false}, nil
+	}
+	norm, err := normalizeEdgeGatewayConfig(params.EdgeGatewayConfig)
+	if err != nil {
+		return nil, invalidParamsErr(err)
+	}
+	d.edgeMu.Lock()
+	d.edgeOverride = &norm
+	oldClient := d.edgeClient
+	d.edgeClient = nil
+	d.edgeClientEP = ipc.Endpoint{}
+	d.edgeMu.Unlock()
+	if oldClient != nil {
+		_ = oldClient.Close()
+	}
+	return rpcv1.DaemonSetEdgeGatewayResult{
+		OK:              true,
+		Enabled:         norm.Enabled,
+		EndpointKind:    norm.EndpointKind,
+		EndpointAddress: norm.EndpointAddress,
+		MCPURL:          norm.MCPURL,
+		HasMCPToken:     norm.MCPToken != "",
+	}, nil
+}
+
+func (d *Daemon) isSelfEndpoint(addr string) bool {
+	trimmed := strings.TrimSpace(addr)
+	if trimmed == "" || d.selfEndpointAddr == "" {
+		return false
+	}
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(trimmed, d.selfEndpointAddr)
+	}
+	return trimmed == d.selfEndpointAddr
+}
+
+func (d *Daemon) findLiveLeaseEndpoint(role string) (ipc.Endpoint, bool) {
+	if strings.TrimSpace(d.cfg.DataDir) == "" {
+		return ipc.Endpoint{}, false
+	}
+	if strings.EqualFold(strings.TrimSpace(role), leaseRoleForDaemonRole(d.cfg.Role)) {
+		return ipc.Endpoint{}, false
+	}
+	leases := ipc.ListLiveHostLeases(d.cfg.DataDir, role)
+	for i := len(leases) - 1; i >= 0; i-- {
+		l := leases[i]
+		if l.Draining || strings.TrimSpace(l.EndpointAddress) == "" {
+			continue
+		}
+		if d.isSelfEndpoint(l.EndpointAddress) {
+			continue
+		}
+		if ep, err := parseExternalEndpoint(l.EndpointKind, l.EndpointAddress); err == nil {
+			return ep, true
+		}
+	}
+	return ipc.Endpoint{}, false
+}
+
+func (d *Daemon) resolveEdgeConfig() resolvedEdgeConfig {
+	d.edgeMu.Lock()
+	var override *rpcv1.EdgeGatewayConfig
+	if d.edgeOverride != nil {
+		cp := *d.edgeOverride
+		override = &cp
+	}
+	d.edgeMu.Unlock()
+
+	if override != nil {
+		if !override.Enabled {
+			return resolvedEdgeConfig{Enabled: false}
+		}
+		out := resolvedEdgeConfig{
+			Enabled:        true,
+			MCPURL:         override.MCPURL,
+			MCPToken:       override.MCPToken,
+			ProxyAuthToken: override.ProxyAuthToken,
+		}
+		if override.EndpointAddress != "" && !d.isSelfEndpoint(override.EndpointAddress) {
+			if ep, err := parseExternalEndpoint(override.EndpointKind, override.EndpointAddress); err == nil {
+				out.Endpoint = ep
+				out.HasEndpoint = true
+			}
+		}
+		if !out.HasEndpoint {
+			if ep, ok := d.findLiveLeaseEndpoint("edge"); ok {
+				out.Endpoint = ep
+				out.HasEndpoint = true
+			}
+		}
+		if out.ProxyAuthToken == "" {
+			out.ProxyAuthToken = strings.TrimSpace(os.Getenv("NEOWARP_EDGE_PROXY_TOKEN"))
+		}
+		return out
+	}
+
+	var out resolvedEdgeConfig
+	if rawURL := strings.TrimSpace(os.Getenv("NEOWARP_EDGE_MCP_URL")); rawURL != "" {
+		if norm, err := normalizeLoopbackMCPURL(rawURL); err == nil && norm != "" {
+			out.MCPURL = norm
+			out.Enabled = true
+		}
+	}
+	out.MCPToken = strings.TrimSpace(os.Getenv("NEOWARP_EDGE_MCP_TOKEN"))
+	out.ProxyAuthToken = strings.TrimSpace(os.Getenv("NEOWARP_EDGE_PROXY_TOKEN"))
+
+	rawEP := firstNonEmptyStr(d.cfg.EdgeEndpoint, os.Getenv("NEOWARP_EDGE_ENDPOINT"))
+	if rawEP != "" && !d.isSelfEndpoint(rawEP) {
+		if ep, err := parseExternalEndpoint("", rawEP); err == nil {
+			out.Endpoint = ep
+			out.HasEndpoint = true
+			out.Enabled = true
+		}
+	}
+	if !out.HasEndpoint {
+		if ep, ok := d.findLiveLeaseEndpoint("edge"); ok {
+			out.Endpoint = ep
+			out.HasEndpoint = true
+			out.Enabled = true
+		}
+	}
+	return out
+}
+
+func (d *Daemon) resolveToolsOrEdgeEndpoint() (ipc.Endpoint, string, bool) {
+	cfg := d.resolveEdgeConfig()
+	if cfg.Enabled && cfg.HasEndpoint {
+		return cfg.Endpoint, "edge", true
+	}
+	if d.cfg.Role == RoleRuntime {
+		if ep, ok := d.findLiveLeaseEndpoint("tools"); ok {
+			return ep, "tools", true
+		}
+	}
+	return ipc.Endpoint{}, "", false
+}
+
+func (d *Daemon) edgeGatewayStatusSnapshot() (bool, string) {
+	cfg := d.resolveEdgeConfig()
+	if !cfg.Enabled {
+		return false, ""
+	}
+	return true, cfg.MCPURL
+}
+
+func (d *Daemon) closeEdgeClient() {
+	d.edgeMu.Lock()
+	cli := d.edgeClient
+	d.edgeClient = nil
+	d.edgeClientEP = ipc.Endpoint{}
+	d.edgeMu.Unlock()
+	if cli != nil {
+		_ = cli.Close()
+	}
+}
+
+func (d *Daemon) getOrDialExternalClient(ctx context.Context, ep ipc.Endpoint) (*ipc.Client, error) {
+	d.edgeMu.Lock()
+	if d.edgeClient != nil && !d.edgeClient.Closed() && d.edgeClientEP == ep {
+		cli := d.edgeClient
+		d.edgeMu.Unlock()
+		return cli, nil
+	}
+	old := d.edgeClient
+	d.edgeClient = nil
+	d.edgeClientEP = ipc.Endpoint{}
+	d.edgeMu.Unlock()
+	if old != nil {
+		_ = old.Close()
+	}
+
+	dialCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	defer cancel()
+	cli, err := ipc.Dial(dialCtx, ep, ipc.ClientConfig{})
+	if err != nil {
+		return nil, err
+	}
+	if _, herr := cli.Hello(dialCtx, "neowarpd", effectiveDaemonVersion()); herr != nil {
+		_ = cli.Close()
+		return nil, herr
+	}
+
+	d.edgeMu.Lock()
+	if d.edgeClient != nil && !d.edgeClient.Closed() && d.edgeClientEP == ep {
+		existing := d.edgeClient
+		d.edgeMu.Unlock()
+		_ = cli.Close()
+		return existing, nil
+	}
+	prev := d.edgeClient
+	d.edgeClient = cli
+	d.edgeClientEP = ep
+	d.edgeMu.Unlock()
+	if prev != nil {
+		_ = prev.Close()
+	}
+	return cli, nil
+}
+
+func (d *Daemon) callExternalIPC(ctx context.Context, ep ipc.Endpoint, method string, params, out any) error {
+	cli, err := d.getOrDialExternalClient(ctx, ep)
+	if err != nil {
+		return err
+	}
+	err = cli.Call(ctx, method, params, out)
+	if err != nil {
+		var re *rpcv1.Error
+		if !errors.As(err, &re) {
+			d.edgeMu.Lock()
+			if d.edgeClient == cli {
+				d.edgeClient = nil
+				d.edgeClientEP = ipc.Endpoint{}
+			}
+			d.edgeMu.Unlock()
+			_ = cli.Close()
+		}
+	}
+	return err
+}
+
+func (d *Daemon) syncExternalEdgePolicy(ctx context.Context, pluginEnabled, externalEnabled bool) {
+	cfg := d.resolveEdgeConfig()
+	if !cfg.Enabled || !cfg.HasEndpoint {
+		return
+	}
+	cctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	_ = d.callExternalIPC(cctx, cfg.Endpoint, "edge.mcp.configure", map[string]any{
+		"plugin_enabled":           pluginEnabled,
+		"external_clients_enabled": externalEnabled,
+	}, nil)
+}
+
+func (d *Daemon) revokeExternalEdgeSession(sessionID string) {
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return
+	}
+	cfg := d.resolveEdgeConfig()
+	if !cfg.Enabled || !cfg.HasEndpoint {
+		return
+	}
+	go func(ep ipc.Endpoint, id string) {
+		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+		defer cancel()
+		_ = d.callExternalIPC(ctx, ep, "edge.mcp.revoke_session", map[string]any{"session_id": id}, nil)
+	}(cfg.Endpoint, sid)
 }
 
 func (d *Daemon) handleDaemonDrain(ctx context.Context, raw json.RawMessage) (any, error) {

@@ -22,8 +22,10 @@ import (
 	"github.com/Rycen7822/NeoWarp/core/bots/home"
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters"
 	"github.com/Rycen7822/NeoWarp/core/chat/catalog"
+	"github.com/Rycen7822/NeoWarp/core/controlspec"
 	"github.com/Rycen7822/NeoWarp/core/feeds"
 	"github.com/Rycen7822/NeoWarp/core/scheduler/policy"
+	"github.com/Rycen7822/NeoWarp/platform/config"
 	"github.com/Rycen7822/NeoWarp/platform/ipc"
 	"github.com/Rycen7822/NeoWarp/platform/redact"
 	"github.com/Rycen7822/NeoWarp/platform/store"
@@ -1629,4 +1631,497 @@ func TestHandoffDrainHardening(t *testing.T) {
 		cancel2()
 		<-d2Err
 	})
+}
+
+func TestRoleToolsNoBotsServiceNoSQLiteWriter(t *testing.T) {
+	t.Run("fresh_data_dir_file_only_never_opens_sqlite_writer_or_bots_svc", func(t *testing.T) {
+		dataDir := t.TempDir()
+		botFolder := filepath.Join(dataDir, "bots", "tools-bot")
+		if err := os.MkdirAll(botFolder, 0o700); err != nil {
+			t.Fatalf("mkdir bot folder: %v", err)
+		}
+		if err := home.WriteHome(botFolder, home.BotConfig{
+			ID: "bot-tools-1", Slug: "tools-bot", Name: "Tools Bot", Agent: "codex",
+		}, ""); err != nil {
+			t.Fatalf("WriteHome: %v", err)
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		d, err := newDaemonWithOptions(
+			ctx,
+			Config{Stdio: true, DataDir: dataDir, Role: RoleTools, IdleTimeout: 0},
+			slog.New(slog.NewTextHandler(io.Discard, nil)),
+			cancel,
+			daemonOptions{},
+		)
+		if err != nil {
+			t.Fatalf("newDaemonWithOptions(RoleTools): %v", err)
+		}
+		defer d.Close()
+
+		cli := attachTestIPCClient(t, ctx, d, nil)
+
+		var st rpcv1.DaemonStatusResult
+		if err := cli.Call(ctx, rpcv1.MethodDaemonStatus, nil, &st); err != nil {
+			t.Fatalf("daemon.status: %v", err)
+		}
+		if st.Role != RoleTools {
+			t.Fatalf("role = %q, want %q", st.Role, RoleTools)
+		}
+
+		if err := cli.Call(ctx, methodBotWidgetUpsert, map[string]any{
+			"bot_id": "bot-tools-1", "id": "w-1", "title": "Widget", "openui_source": `root = Text("hi")`,
+		}, nil); err != nil {
+			t.Fatalf("bot.widget.upsert: %v", err)
+		}
+		if err := cli.Call(ctx, methodBotWidgetList, map[string]any{"bot_id": "bot-tools-1"}, nil); err != nil {
+			t.Fatalf("bot.widget.list: %v", err)
+		}
+		var createdCanvas map[string]any
+		if err := cli.Call(ctx, rpcv1.MethodCanvasCreate, map[string]any{
+			"bot_id": "bot-tools-1", "title": "Tools Canvas", "openui_source": `root = Text("canvas")`,
+		}, &createdCanvas); err != nil {
+			t.Fatalf("canvas.create: %v", err)
+		}
+		canvasID, _ := createdCanvas["id"].(string)
+		if canvasID == "" {
+			t.Fatalf("missing canvas id: %+v", createdCanvas)
+		}
+		if err := cli.Call(ctx, rpcv1.MethodWarehouseSave, map[string]any{
+			"id": "tpl-tools-1", "name": "Tools Tpl", "openui_source": `root = Text("tpl")`,
+		}, nil); err != nil {
+			t.Fatalf("warehouse.save: %v", err)
+		}
+		if err := cli.Call(ctx, rpcv1.MethodBoardPin, map[string]any{
+			"id": "board-tools-1", "title": "Tools Board", "openui_source": `root = Text("board")`,
+		}, nil); err != nil {
+			t.Fatalf("board.pin: %v", err)
+		}
+		startFalse := false
+		if err := cli.Call(ctx, rpcv1.MethodFeedAttach, map[string]any{
+			"id": "cpu", "canvas_id": canvasID, "bot_id": "bot-tools-1",
+			"mode": home.FeedModePull, "command": []string{"echo", "{}"}, "start": &startFalse,
+		}, nil); err != nil {
+			t.Fatalf("feed.attach: %v", err)
+		}
+		if err := cli.Call(ctx, rpcv1.MethodFeedList, map[string]any{"bot_id": "bot-tools-1"}, nil); err != nil {
+			t.Fatalf("feed.list: %v", err)
+		}
+		var reloadRes rpcv1.DaemonReloadConfigResult
+		if err := cli.Call(ctx, rpcv1.MethodDaemonReloadConfig, nil, &reloadRes); err != nil {
+			t.Fatalf("daemon.reload_config on RoleTools: %v", err)
+		}
+		if !reloadRes.OK {
+			t.Fatalf("expected reload OK on RoleTools, got %+v", reloadRes)
+		}
+
+		for _, deniedMethod := range []string{methodBotUIPromptList, methodBotSecretSubmit, rpcv1.MethodChatSessionList} {
+			err := cli.Call(ctx, deniedMethod, map[string]any{}, nil)
+			assertRPCErrorCode(t, err, rpcv1.CodeMethodNotFound)
+		}
+
+		if d.botsSvc != nil || d.db != nil || d.lazyDB != nil || d.roDB != nil {
+			t.Fatalf(
+				"RoleTools must never instantiate botsSvc or open SQLite handles when DB absent: bots=%v db=%v lazy=%v ro=%v",
+				d.botsSvc != nil, d.db != nil, d.lazyDB != nil, d.roDB != nil,
+			)
+		}
+		if _, err := os.Stat(filepath.Join(dataDir, defaultDBFilename)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("RoleTools must not create automation.db; stat err=%v", err)
+		}
+		if _, err := d.ensureBotsService(ctx); err == nil {
+			t.Fatal("ensureBotsService must fail in RoleTools")
+		}
+		d.svcMu.Lock()
+		_, werr := d.ensureLazyDBLocked(ctx)
+		d.svcMu.Unlock()
+		if werr == nil {
+			t.Fatal("ensureLazyDBLocked must fail in RoleTools")
+		}
+	})
+
+	t.Run("existing_db_reads_readonly_only_without_writer_or_bots_svc", func(t *testing.T) {
+		dataDir := t.TempDir()
+		rtCtx, rtCancel := context.WithCancel(context.Background())
+		rtD, err := newDaemonWithOptions(
+			rtCtx,
+			Config{Stdio: true, DataDir: dataDir, Role: RoleRuntime, IdleTimeout: 0},
+			slog.New(slog.NewTextHandler(io.Discard, nil)),
+			rtCancel,
+			daemonOptions{},
+		)
+		if err != nil {
+			t.Fatalf("newDaemonWithOptions(RoleRuntime): %v", err)
+		}
+		rtCli := attachTestIPCClient(t, rtCtx, rtD, nil)
+		var botRec rpcv1.BotRecord
+		if err := rtCli.Call(rtCtx, rpcv1.MethodBotCreate, map[string]any{
+			"slug": "sqlite-bot", "name": "SQLite Bot", "agent": "codex",
+		}, &botRec); err != nil {
+			t.Fatalf("bot.create: %v", err)
+		}
+		rtCancel()
+		rtD.Close()
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		toolsD, err := newDaemonWithOptions(
+			ctx,
+			Config{Stdio: true, DataDir: dataDir, Role: RoleTools, IdleTimeout: 0},
+			slog.New(slog.NewTextHandler(io.Discard, nil)),
+			cancel,
+			daemonOptions{},
+		)
+		if err != nil {
+			t.Fatalf("newDaemonWithOptions(RoleTools): %v", err)
+		}
+		defer toolsD.Close()
+
+		toolsCli := attachTestIPCClient(t, ctx, toolsD, nil)
+		var canvasOut map[string]any
+		if err := toolsCli.Call(ctx, rpcv1.MethodCanvasCreate, map[string]any{
+			"bot_id": botRec.ID, "title": "RO Canvas", "openui_source": `root = Text("ok")`,
+		}, &canvasOut); err != nil {
+			t.Fatalf("RoleTools canvas.create with SQLite bot: %v", err)
+		}
+		canvasID, _ := canvasOut["id"].(string)
+		startFalse := false
+		if err := toolsCli.Call(ctx, rpcv1.MethodFeedAttach, map[string]any{
+			"id": "mem", "canvas_id": canvasID, "bot_id": botRec.ID,
+			"mode": home.FeedModePull, "command": []string{"echo", "{}"}, "start": &startFalse,
+		}, nil); err != nil {
+			t.Fatalf("RoleTools feed.attach with SQLite bot: %v", err)
+		}
+
+		if toolsD.botsSvc != nil || toolsD.db != nil || toolsD.lazyDB != nil {
+			t.Fatalf("RoleTools must not open botsSvc or SQLite writer: bots=%v db=%v lazy=%v",
+				toolsD.botsSvc != nil, toolsD.db != nil, toolsD.lazyDB != nil)
+		}
+		if toolsD.roDB == nil {
+			t.Fatal("expected RoleTools to use read-only SQLite pool when automation.db exists")
+		}
+		var queryOnly int
+		if err := toolsD.roDB.QueryRowContext(ctx, "PRAGMA query_only;").Scan(&queryOnly); err != nil || queryOnly != 1 {
+			t.Fatalf("RoleTools roDB query_only = (%d, %v), want 1", queryOnly, err)
+		}
+	})
+}
+
+func TestRoleRuntimeSplitAndControlForwarding(t *testing.T) {
+	t.Run("no_duplicate_stateless_tools_methods", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		rtD, err := newDaemonWithOptions(
+			ctx,
+			Config{Stdio: true, DataDir: t.TempDir(), Role: RoleRuntime, IdleTimeout: 0},
+			slog.New(slog.NewTextHandler(io.Discard, nil)),
+			cancel,
+			daemonOptions{},
+		)
+		if err != nil {
+			t.Fatalf("newDaemonWithOptions(RoleRuntime): %v", err)
+		}
+		defer rtD.Close()
+
+		cli := attachTestIPCClient(t, ctx, rtD, nil)
+		for _, toolsOnly := range []string{
+			rpcv1.MethodBoardList,
+			rpcv1.MethodCanvasList,
+			rpcv1.MethodWarehouseList,
+			methodBotWidgetList,
+			methodBotTemplateList,
+			rpcv1.MethodFeedList,
+		} {
+			err := cli.Call(ctx, toolsOnly, map[string]any{}, nil)
+			assertRPCErrorCode(t, err, rpcv1.CodeMethodNotFound)
+		}
+		if err := cli.Call(ctx, methodBotUIPromptList, map[string]any{}, nil); err != nil {
+			t.Fatalf("RoleRuntime must keep stateful bot.ui_prompt.list: %v", err)
+		}
+		if err := cli.Call(ctx, methodBotSecretSubmit, map[string]any{
+			"session_id": "s-sec-1", "key": "api_key", "value": "secret-val", "scope": string(control.SecretScopeSession),
+		}, nil); err != nil {
+			t.Fatalf("RoleRuntime must keep stateful bot.secret.submit: %v", err)
+		}
+
+		allCtx, allCancel := context.WithCancel(context.Background())
+		defer allCancel()
+		allD, err := newDaemonWithOptions(
+			allCtx,
+			Config{Stdio: true, DataDir: t.TempDir(), Role: RoleAll, IdleTimeout: 0},
+			slog.New(slog.NewTextHandler(io.Discard, nil)),
+			allCancel,
+			daemonOptions{},
+		)
+		if err != nil {
+			t.Fatalf("newDaemonWithOptions(RoleAll): %v", err)
+		}
+		defer allD.Close()
+		allCli := attachTestIPCClient(t, allCtx, allD, nil)
+		for _, m := range []string{
+			rpcv1.MethodBoardList,
+			rpcv1.MethodWarehouseList,
+			methodBotUIPromptList,
+			rpcv1.MethodFeedList,
+		} {
+			if err := allCli.Call(allCtx, m, map[string]any{}, nil); err != nil {
+				t.Fatalf("RoleAll must preserve %s: %v", m, err)
+			}
+		}
+	})
+
+	t.Run("control_execute_forwards_to_tools_lease", func(t *testing.T) {
+		dataDir := t.TempDir()
+		toolsCtx, toolsCancel := context.WithCancel(context.Background())
+		defer toolsCancel()
+
+		var toolsDaemon *Daemon
+		toolsReady := make(chan struct{})
+		toolsErr := make(chan error, 1)
+		go func() {
+			toolsErr <- runDaemonWithOptions(
+				toolsCtx,
+				Config{DataDir: dataDir, Role: RoleTools, IdleTimeout: 0},
+				strings.NewReader(""), io.Discard, io.Discard,
+				daemonOptions{OnReady: func(d *Daemon) {
+					toolsDaemon = d
+					close(toolsReady)
+				}},
+			)
+		}()
+		<-toolsReady
+
+		toolsEP, err := ipc.NamedEndpoint(dataDir, "tools")
+		if err != nil {
+			t.Fatalf("NamedEndpoint(tools): %v", err)
+		}
+		var probeCli *ipc.Client
+		dl := time.Now().Add(3 * time.Second)
+		for time.Now().Before(dl) {
+			probeCli, err = ipc.Dial(toolsCtx, toolsEP, ipc.ClientConfig{})
+			if err == nil {
+				break
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		if err != nil {
+			t.Fatalf("dial tools daemon: %v", err)
+		}
+		defer probeCli.Close()
+		if _, err := probeCli.Hello(toolsCtx, "tools-probe", "0.1"); err != nil {
+			t.Fatalf("tools daemon Hello: %v", err)
+		}
+		waitUntil(t, 2*time.Second, "tools lease written", func() bool {
+			return len(ipc.ListLiveHostLeases(dataDir, "tools")) > 0
+		})
+
+		rtCtx, rtCancel := context.WithCancel(context.Background())
+		defer rtCancel()
+		rtD, err := newDaemonWithOptions(
+			rtCtx,
+			Config{Stdio: true, DataDir: dataDir, Role: RoleRuntime, IdleTimeout: 0},
+			slog.New(slog.NewTextHandler(io.Discard, nil)),
+			rtCancel,
+			daemonOptions{},
+		)
+		if err != nil {
+			t.Fatalf("newDaemonWithOptions(RoleRuntime): %v", err)
+		}
+		defer rtD.Close()
+
+		rtCli := attachTestIPCClient(t, rtCtx, rtD, nil)
+		var botRec rpcv1.BotRecord
+		if err := rtCli.Call(rtCtx, rpcv1.MethodBotCreate, map[string]any{
+			"slug": "split-bot", "name": "Split Bot", "agent": "codex",
+		}, &botRec); err != nil {
+			t.Fatalf("bot.create on RoleRuntime: %v", err)
+		}
+
+		var pinRes map[string]any
+		if err := rtCli.Call(rtCtx, rpcv1.MethodControlExecute, controlExecuteParams{
+			Operation: "board.pin",
+			Preset:    string(controlspec.PresetBot),
+			BotID:     botRec.ID,
+			Arguments: map[string]any{
+				"id": "board-split-1", "title": "Split Board", "openui_source": `root = Text("forwarded")`,
+			},
+		}, &pinRes); err != nil {
+			t.Fatalf("RoleRuntime control.execute(board.pin) forward: %v", err)
+		}
+		if pinRes["id"] != "board-split-1" {
+			t.Fatalf("unexpected forwarded board.pin result: %+v", pinRes)
+		}
+
+		var listRes struct {
+			Boards []home.BoardRecord `json:"boards"`
+		}
+		if err := rtCli.Call(rtCtx, rpcv1.MethodControlExecute, controlExecuteParams{
+			Operation: "board.list",
+			Preset:    string(controlspec.PresetBot),
+			BotID:     botRec.ID,
+		}, &listRes); err != nil {
+			t.Fatalf("RoleRuntime control.execute(board.list) forward: %v", err)
+		}
+		if len(listRes.Boards) != 1 || listRes.Boards[0].ID != "board-split-1" {
+			t.Fatalf("expected forwarded board-split-1, got %+v", listRes.Boards)
+		}
+		if toolsDaemon.botsSvc != nil || toolsDaemon.db != nil || toolsDaemon.lazyDB != nil {
+			t.Fatalf("RoleTools must remain free of botsSvc and SQLite writer after forwarded ops")
+		}
+
+		rtD.Close()
+		toolsCancel()
+		<-toolsErr
+	})
+
+	t.Run("proxied_control_auth_and_loop_guard", func(t *testing.T) {
+		ctx, d := newWiringTestDaemon(t)
+		cli := attachTestIPCClient(t, ctx, d, nil)
+
+		if err := cli.Call(ctx, rpcv1.MethodDaemonSelfControlSet, map[string]any{
+			"plugin_enabled": true,
+		}, nil); err != nil {
+			t.Fatalf("self_control.set: %v", err)
+		}
+		if err := cli.Call(ctx, rpcv1.MethodDaemonSetEdgeGateway, rpcv1.DaemonSetEdgeGatewayParams{
+			EdgeGatewayConfig: rpcv1.EdgeGatewayConfig{
+				Enabled:        true,
+				MCPURL:         "http://127.0.0.1:49111/ade/mcp",
+				ProxyAuthToken: "edge-proxy-secret",
+			},
+		}, nil); err != nil {
+			t.Fatalf("daemon.set_edge_gateway: %v", err)
+		}
+
+		var okRes map[string]any
+		if err := cli.Call(ctx, rpcv1.MethodControlExecute, controlExecuteParams{
+			Operation:      "board.list",
+			Preset:         string(controlspec.PresetPlugin),
+			ProxiedBy:      "edge",
+			ProxyAuthToken: "edge-proxy-secret",
+			TokenID:        "tok-edge-1",
+			ForwardDepth:   1,
+		}, &okRes); err != nil {
+			t.Fatalf("verified edge proxy control.execute failed: %v", err)
+		}
+
+		err := cli.Call(ctx, rpcv1.MethodControlExecute, controlExecuteParams{
+			Operation:      "board.list",
+			Preset:         string(controlspec.PresetChatAgent),
+			ProxiedBy:      "edge",
+			ProxyAuthToken: "wrong-secret",
+		}, nil)
+		assertRPCErrorCode(t, err, rpcv1.CodeCapabilityDenied)
+
+		err = cli.Call(ctx, rpcv1.MethodControlExecute, controlExecuteParams{
+			Operation: "board.list",
+			Preset:    string(controlspec.PresetChatAgent),
+			ProxiedBy: "unknown-proxy",
+		}, nil)
+		assertRPCErrorCode(t, err, rpcv1.CodeCapabilityDenied)
+
+		err = cli.Call(ctx, rpcv1.MethodControlExecute, controlExecuteParams{
+			Operation:      "board.list",
+			Preset:         string(controlspec.PresetChatAgent),
+			ProxiedBy:      "edge",
+			ProxyAuthToken: "edge-proxy-secret",
+			ForwardDepth:   2,
+		}, nil)
+		assertRPCErrorCode(t, err, rpcv1.CodeOperationConflict)
+
+		err = cli.Call(ctx, rpcv1.MethodControlExecute, controlExecuteParams{
+			Operation:      "approval.resolve",
+			Preset:         string(controlspec.PresetTerminalCLI),
+			Initiator:      string(policy.InitiatorPerson),
+			ProxiedBy:      "edge",
+			ProxyAuthToken: "edge-proxy-secret",
+			Arguments:      map[string]any{"approval_id": "appr-1", "decision": "allow_once"},
+		}, nil)
+		assertRPCErrorCode(t, err, rpcv1.CodeCapabilityDenied)
+	})
+}
+
+func TestDaemonReloadConfigReloadsSettingsAndInvokesHooks(t *testing.T) {
+	dataDir := t.TempDir()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	fs, err := config.NewFileStore(dataDir)
+	if err != nil {
+		t.Fatalf("NewFileStore: %v", err)
+	}
+	initial := config.DefaultSettings()
+	initial.AgentSelfControlPluginEnabled = false
+	initial.AgentSelfControlExternalClients = false
+	initial.BotsAutoApproveUIActions = false
+	if err := fs.Save(ctx, initial); err != nil {
+		t.Fatalf("Save initial settings: %v", err)
+	}
+
+	d, err := newDaemonWithOptions(
+		ctx,
+		Config{Stdio: true, DataDir: dataDir, IdleTimeout: 0},
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+		cancel,
+		daemonOptions{},
+	)
+	if err != nil {
+		t.Fatalf("newDaemonWithOptions: %v", err)
+	}
+	defer d.Close()
+
+	var hookDirs []string
+	d.RegisterReloadConfigHook(func(dir string) (string, int, error) {
+		hookDirs = append(hookDirs, "acp:"+dir)
+		return "acp-registry", 4, nil
+	})
+	d.RegisterReloadConfigHook(func(dir string) (string, int, error) {
+		hookDirs = append(hookDirs, "home:"+dir)
+		return "bots-home", 2, nil
+	})
+
+	updated := initial
+	updated.AgentSelfControlPluginEnabled = true
+	updated.AgentSelfControlExternalClients = true
+	updated.BotsAutoApproveUIActions = true
+	if err := fs.Save(ctx, updated); err != nil {
+		t.Fatalf("Save updated settings: %v", err)
+	}
+
+	cli := attachTestIPCClient(t, ctx, d, nil)
+	var res rpcv1.DaemonReloadConfigResult
+	if err := cli.Call(ctx, rpcv1.MethodDaemonReloadConfig, rpcv1.DaemonReloadConfigParams{
+		Reason: "settings-updated",
+	}, &res); err != nil {
+		t.Fatalf("daemon.reload_config: %v", err)
+	}
+	if !res.OK || !res.PluginEnabled || !res.ExternalClientsEnabled || !res.BotsAutoApproveUI {
+		t.Fatalf("unexpected reload result: %+v", res)
+	}
+	if res.SystemSkillsSynced < 1 {
+		t.Fatalf("expected system skills synced >= 1, got %d", res.SystemSkillsSynced)
+	}
+	if len(res.Hooks) != 2 || res.Hooks[0].Name != "acp-registry" || res.Hooks[0].Count != 4 ||
+		res.Hooks[1].Name != "bots-home" || res.Hooks[1].Count != 2 {
+		t.Fatalf("unexpected hook results: %+v", res.Hooks)
+	}
+	if len(hookDirs) != 2 || hookDirs[0] != "acp:"+dataDir || hookDirs[1] != "home:"+dataDir {
+		t.Fatalf("unexpected hook dirs: %+v", hookDirs)
+	}
+	pluginOn, extOn := d.mcpSrv.Policy()
+	if !pluginOn || !extOn || !d.autoApproveUI.Load() {
+		t.Fatalf("live daemon policy not refreshed: plugin=%v ext=%v autoApprove=%v", pluginOn, extOn, d.autoApproveUI.Load())
+	}
+
+	d.RegisterReloadConfigHook(func(_ string) (string, int, error) {
+		return "broken-overlay", 0, errors.New("bad yaml")
+	})
+	var errRes rpcv1.DaemonReloadConfigResult
+	if err := cli.Call(ctx, rpcv1.MethodDaemonReloadConfig, nil, &errRes); err != nil {
+		t.Fatalf("daemon.reload_config with failing hook: %v", err)
+	}
+	if errRes.OK || len(errRes.Errors) != 1 || len(errRes.Hooks) != 3 {
+		t.Fatalf("expected OK=false with 1 error and 3 hooks, got %+v", errRes)
+	}
 }

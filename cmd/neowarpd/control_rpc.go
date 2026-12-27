@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/subtle"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -139,7 +140,7 @@ func (d *Daemon) handleEventSubChange(ctx context.Context, raw json.RawMessage, 
 		op = d.server.SubscribeConn
 	}
 	for _, topic := range topics {
-		if subscribe && topic == "feed" {
+		if subscribe && topic == "feed" && d.cfg.Role != RoleRuntime {
 			_ = d.ensureFeedSupervisor()
 		}
 		if err := op(ctx, topic); err != nil {
@@ -174,7 +175,6 @@ func (d *Daemon) handleDaemonSelfControlSet(ctx context.Context, raw json.RawMes
 		return nil, err
 	}
 	d.controlMu.Lock()
-	defer d.controlMu.Unlock()
 	nextPlugin, nextExt := d.mcpSrv.Policy()
 	if params.PluginEnabled != nil {
 		nextPlugin = *params.PluginEnabled
@@ -189,16 +189,16 @@ func (d *Daemon) handleDaemonSelfControlSet(ctx context.Context, raw json.RawMes
 	if !nextPlugin || !nextExt {
 		d.externalToken = ""
 	}
-	return d.selfControlStatusResponseLocked(ctx, nextPlugin && nextExt && params.ResetExternalToken)
+	d.controlMu.Unlock()
+	d.syncExternalEdgePolicy(ctx, nextPlugin, nextExt)
+	return d.selfControlStatusResponse(ctx, nextPlugin && nextExt && params.ResetExternalToken)
 }
 
 func (d *Daemon) handleDaemonSelfControlStatus(ctx context.Context, _ json.RawMessage) (any, error) {
-	d.controlMu.Lock()
-	defer d.controlMu.Unlock()
-	return d.selfControlStatusResponseLocked(ctx, false)
+	return d.selfControlStatusResponse(ctx, false)
 }
 
-func (d *Daemon) selfControlStatusResponseLocked(ctx context.Context, resetToken bool) (map[string]any, error) {
+func (d *Daemon) selfControlStatusResponse(ctx context.Context, resetToken bool) (map[string]any, error) {
 	pluginEnabled, externalEnabled := d.mcpSrv.Policy()
 	resp := map[string]any{
 		"plugin_enabled":           pluginEnabled,
@@ -208,6 +208,16 @@ func (d *Daemon) selfControlStatusResponseLocked(ctx context.Context, resetToken
 	if !pluginEnabled || !externalEnabled {
 		return resp, nil
 	}
+	if edgeURL, edgeTok, ok := d.resolveExternalSelfControlInfo(ctx, pluginEnabled, externalEnabled, resetToken); ok {
+		resp["mcp_url"] = edgeURL
+		resp["edge_gateway"] = true
+		if edgeTok != "" {
+			resp["external_token"] = edgeTok
+		}
+		return resp, nil
+	}
+	d.controlMu.Lock()
+	defer d.controlMu.Unlock()
 	origin, err := d.ensureADERelayOrigin(ctx)
 	if err != nil {
 		return nil, err
@@ -225,6 +235,44 @@ func (d *Daemon) selfControlStatusResponseLocked(ctx context.Context, resetToken
 	resp["external_token"] = tok
 	resp["active_tokens"] = d.mcpSrv.ActiveTokenCount()
 	return resp, nil
+}
+
+func (d *Daemon) resolveExternalSelfControlInfo(
+	ctx context.Context, pluginEnabled, externalEnabled, resetToken bool,
+) (string, string, bool) {
+	cfg := d.resolveEdgeConfig()
+	if !cfg.Enabled {
+		return "", "", false
+	}
+	if cfg.HasEndpoint {
+		cctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+		defer cancel()
+		var out struct {
+			MCPURL        string `json:"mcp_url"`
+			URL           string `json:"url"`
+			Origin        string `json:"origin"`
+			ExternalToken string `json:"external_token"`
+			Token         string `json:"token"`
+		}
+		if err := d.callExternalIPC(cctx, cfg.Endpoint, "edge.mcp.configure", map[string]any{
+			"plugin_enabled":           pluginEnabled,
+			"external_clients_enabled": externalEnabled,
+			"reset_external_token":     resetToken,
+		}, &out); err == nil {
+			rawURL := firstNonEmptyStr(out.MCPURL, out.URL, cfg.MCPURL)
+			if rawURL == "" && strings.TrimSpace(out.Origin) != "" {
+				rawURL = strings.TrimRight(strings.TrimSpace(out.Origin), "/") + "/ade/mcp"
+			}
+			tok := firstNonEmptyStr(out.ExternalToken, out.Token, cfg.MCPToken)
+			if normURL, nerr := normalizeLoopbackMCPURL(rawURL); nerr == nil && normURL != "" && tok != "" {
+				return normURL, tok, true
+			}
+		}
+	}
+	if cfg.MCPURL != "" && cfg.MCPToken != "" {
+		return cfg.MCPURL, cfg.MCPToken, true
+	}
+	return "", "", false
 }
 
 func (d *Daemon) viewDispatchHandler(method string) ipc.HandlerFunc {
@@ -289,6 +337,30 @@ func (d *Daemon) handleControlCatalog(_ context.Context, raw json.RawMessage) (a
 	return d.renderAgentContext(preset, params.ProjectID, params.WorkspaceID, params.SessionID)
 }
 
+const maxControlForwardDepth = 2
+
+type controlProxyContextKey struct{}
+
+type controlProxyMeta struct {
+	proxiedBy string
+	depth     int
+}
+
+func withControlProxyContext(ctx context.Context, proxiedBy string, depth int) context.Context {
+	return context.WithValue(ctx, controlProxyContextKey{}, controlProxyMeta{
+		proxiedBy: strings.ToLower(strings.TrimSpace(proxiedBy)),
+		depth:     depth,
+	})
+}
+
+func controlProxyFromContext(ctx context.Context) (controlProxyMeta, bool) {
+	if ctx == nil {
+		return controlProxyMeta{}, false
+	}
+	meta, ok := ctx.Value(controlProxyContextKey{}).(controlProxyMeta)
+	return meta, ok && meta.proxiedBy != ""
+}
+
 type controlExecuteParams struct {
 	Operation        string         `json:"operation"`
 	Arguments        map[string]any `json:"arguments,omitempty"`
@@ -301,13 +373,46 @@ type controlExecuteParams struct {
 	WorkspaceID      string         `json:"workspace_id,omitempty"`
 	TabID            string         `json:"tab_id,omitempty"`
 	PaneID           string         `json:"pane_id,omitempty"`
+	TokenID          string         `json:"token_id,omitempty"`
+	ProxiedBy        string         `json:"proxied_by,omitempty"`
+	ProxyAuthToken   string         `json:"proxy_auth_token,omitempty"`
+	ForwardDepth     int            `json:"forward_depth,omitempty"`
 	ClientMutationID string         `json:"client_mutation_id,omitempty"`
 	ReplayOnly       bool           `json:"replay_only,omitempty"`
 	ApprovalID       string         `json:"approval_id,omitempty"`
 }
 
+func (d *Daemon) verifyControlProxyOrigin(proxiedByRaw, proxyAuthToken string) (bool, bool, error) {
+	proxiedBy := strings.ToLower(strings.TrimSpace(proxiedByRaw))
+	if proxiedBy == "" {
+		return false, false, nil
+	}
+	if proxiedBy != "edge" && proxiedBy != "neowarp-edge" {
+		return false, false, capDeniedErr(fmt.Sprintf("unsupported control proxy origin %q", proxiedByRaw))
+	}
+	cfg := d.resolveEdgeConfig()
+	if cfg.ProxyAuthToken != "" {
+		provided := strings.TrimSpace(proxyAuthToken)
+		if subtle.ConstantTimeCompare([]byte(provided), []byte(cfg.ProxyAuthToken)) != 1 {
+			return false, false, capDeniedErr("invalid edge proxy auth token")
+		}
+		return true, true, nil
+	}
+	if !cfg.Enabled {
+		return false, false, capDeniedErr("proxied control.execute requires a configured or live edge host")
+	}
+	return true, false, nil
+}
+
 func (d *Daemon) handleControlExecute(ctx context.Context, raw json.RawMessage) (any, error) {
 	params, err := decodeParams[controlExecuteParams](raw)
+	if err != nil {
+		return nil, err
+	}
+	if params.ForwardDepth < 0 || params.ForwardDepth >= maxControlForwardDepth {
+		return nil, rpcErr(rpcv1.CodeOperationConflict, "control.execute proxy forward depth exceeded")
+	}
+	proxied, proxyTokenVerified, err := d.verifyControlProxyOrigin(params.ProxiedBy, params.ProxyAuthToken)
 	if err != nil {
 		return nil, err
 	}
@@ -316,6 +421,7 @@ func (d *Daemon) handleControlExecute(ctx context.Context, raw json.RawMessage) 
 		return nil, invalidParamsErr(fmt.Errorf("unknown control operation %q", params.Operation))
 	}
 	sessID, botID, workerID := strings.TrimSpace(params.SessionID), strings.TrimSpace(params.BotID), strings.TrimSpace(params.WorkerID)
+	tokenID := strings.TrimSpace(params.TokenID)
 	initiator := strings.TrimSpace(params.Initiator)
 
 	preset := controlspec.Preset(strings.TrimSpace(params.Preset))
@@ -330,6 +436,8 @@ func (d *Daemon) handleControlExecute(ctx context.Context, raw json.RawMessage) 
 		return nil, invalidParamsErr(fmt.Errorf("invalid preset %q", preset))
 	}
 	isHumanCLIApproval := op.Name == "approval.resolve" &&
+		!proxied &&
+		tokenID == "" &&
 		preset == controlspec.PresetTerminalCLI &&
 		strings.EqualFold(initiator, string(policy.InitiatorPerson)) &&
 		firstNonEmptyStr(sessID, botID, workerID) == ""
@@ -337,7 +445,7 @@ func (d *Daemon) handleControlExecute(ctx context.Context, raw json.RawMessage) 
 		return nil, capDeniedErr("approval.resolve requires a human operator caller; agents cannot self-approve")
 	}
 	if !isHumanCLIApproval {
-		if preset == controlspec.PresetPlugin {
+		if preset == controlspec.PresetPlugin && !(proxied && proxyTokenVerified) {
 			return nil, capDeniedErr(fmt.Sprintf("caller cannot escalate to preset %q via control.execute", preset))
 		}
 		if (preset == controlspec.PresetBot || preset == controlspec.PresetOrchestrator) && !d.verifyBotCaller(ctx, botID, sessID) {
@@ -347,7 +455,7 @@ func (d *Daemon) handleControlExecute(ctx context.Context, raw json.RawMessage) 
 			return nil, err
 		}
 	}
-	if (sessID != "" || botID != "" || workerID != "") && strings.EqualFold(initiator, string(policy.InitiatorPerson)) {
+	if (sessID != "" || botID != "" || workerID != "" || proxied) && strings.EqualFold(initiator, string(policy.InitiatorPerson)) {
 		return nil, capDeniedErr(`agent/bot/session caller cannot claim initiator "person"`)
 	}
 
@@ -368,6 +476,7 @@ func (d *Daemon) handleControlExecute(ctx context.Context, raw json.RawMessage) 
 	approvalID := firstNonEmptyStr(params.ApprovalID, firstArgString(args, "approval_id"))
 
 	caller := mcpserver.CallerIdentity{
+		TokenID:     tokenID,
 		Preset:      preset,
 		Initiator:   initiator,
 		SessionID:   sessID,
@@ -396,6 +505,9 @@ func (d *Daemon) handleControlExecute(ctx context.Context, raw json.RawMessage) 
 			caller.CrossProjectAuthVerified = true
 		}
 	}
+	if proxied {
+		ctx = withControlProxyContext(ctx, params.ProxiedBy, params.ForwardDepth+1)
+	}
 	return d.executeWithReceipt(ctx, caller, op, args, approvalID)
 }
 
@@ -403,7 +515,7 @@ func (d *Daemon) verifyBotCaller(ctx context.Context, botID, sessID string) bool
 	if botID == "" && sessID == "" {
 		return false
 	}
-	db, err := d.ensureDB(ctx)
+	db, err := d.readOnlyDB(ctx)
 	if err != nil || db == nil {
 		return false
 	}
@@ -579,6 +691,8 @@ func (d *Daemon) dispatchControlOpWithApproval(
 		return d.dispatchBotOrchOp(ctx, caller, op, args)
 	case "warehouse", "canvas", "board":
 		return d.dispatchSurfaceOp(ctx, caller, op, args)
+	case "feed":
+		return d.dispatchFeedControlOp(ctx, caller, op, args)
 	case "daemon":
 		return d.handleDaemonStatus(ctx, nil)
 	case "discovery":
@@ -1034,6 +1148,13 @@ func (d *Daemon) dispatchSurfaceOp(
 			params["session_id"] = caller.SessionID
 		}
 	}
+	rpcMethod, ok := surfaceRPCMethodForOp(op.Name)
+	if !ok {
+		return nil, invalidParamsErr(fmt.Errorf("unsupported surface op %q", op.Name))
+	}
+	if out, handled, ferr := d.tryForwardToolsOrEdge(ctx, rpcMethod, params); handled {
+		return out, ferr
+	}
 	raw, err := json.Marshal(params)
 	if err != nil {
 		return nil, invalidParamsErr(err)
@@ -1071,6 +1192,129 @@ func (d *Daemon) dispatchSurfaceOp(
 		return d.handleBoardUnpin(ctx, raw)
 	default:
 		return nil, invalidParamsErr(fmt.Errorf("unsupported surface op %q", op.Name))
+	}
+}
+
+func surfaceRPCMethodForOp(opName string) (string, bool) {
+	switch opName {
+	case "warehouse.list":
+		return rpcv1.MethodWarehouseList, true
+	case "warehouse.get":
+		return rpcv1.MethodWarehouseGet, true
+	case "warehouse.save":
+		return rpcv1.MethodWarehouseSave, true
+	case "warehouse.delete":
+		return rpcv1.MethodWarehouseDelete, true
+	case "canvas.list":
+		return rpcv1.MethodCanvasList, true
+	case "canvas.get":
+		return rpcv1.MethodCanvasGet, true
+	case "canvas.create":
+		return rpcv1.MethodCanvasCreate, true
+	case "canvas.patch":
+		return rpcv1.MethodCanvasPatch, true
+	case "canvas.undo":
+		return rpcv1.MethodCanvasUndo, true
+	case "canvas.delete":
+		return rpcv1.MethodCanvasDelete, true
+	case "board.list":
+		return rpcv1.MethodBoardList, true
+	case "board.get":
+		return rpcv1.MethodBoardGet, true
+	case "board.pin":
+		return rpcv1.MethodBoardPin, true
+	case "board.patch":
+		return rpcv1.MethodBoardPatch, true
+	case "board.unpin":
+		return rpcv1.MethodBoardUnpin, true
+	default:
+		return "", false
+	}
+}
+
+func shouldSkipExternalForward(ctx context.Context, targetRole, localRole string) bool {
+	if localRole == RoleRuntime {
+		return false
+	}
+	meta, proxied := controlProxyFromContext(ctx)
+	if !proxied {
+		return false
+	}
+	return targetRole == "edge" && (meta.proxiedBy == "edge" || meta.proxiedBy == "neowarp-edge")
+}
+
+func (d *Daemon) tryForwardToolsOrEdge(ctx context.Context, rpcMethod string, params map[string]any) (any, bool, error) {
+	ep, roleName, ok := d.resolveToolsOrEdgeEndpoint()
+	if !ok {
+		if d.cfg.Role == RoleRuntime {
+			return nil, true, rpcErr(rpcv1.CodePluginUnavailable, "no tools or edge endpoint available for "+rpcMethod)
+		}
+		return nil, false, nil
+	}
+	if shouldSkipExternalForward(ctx, roleName, d.cfg.Role) {
+		return nil, false, nil
+	}
+	var remoteRes json.RawMessage
+	err := d.callExternalIPC(ctx, ep, rpcMethod, params, &remoteRes)
+	if err == nil {
+		if len(remoteRes) == 0 {
+			return map[string]any{"ok": true}, true, nil
+		}
+		return remoteRes, true, nil
+	}
+	var re *rpcv1.Error
+	if errors.As(err, &re) {
+		if re.Code == rpcv1.CodeMethodNotFound && d.cfg.Role != RoleRuntime {
+			return nil, false, nil
+		}
+		return nil, true, re
+	}
+	if d.cfg.Role == RoleRuntime {
+		return nil, true, rpcErr(rpcv1.CodePluginUnavailable, fmt.Sprintf("tools/edge forward failed: %v", err))
+	}
+	return nil, false, nil
+}
+
+func (d *Daemon) dispatchFeedControlOp(
+	ctx context.Context, caller mcpserver.CallerIdentity, op controlspec.Operation, args map[string]any,
+) (any, error) {
+	if !op.ReadOnly {
+		if err := d.requireBotsActive(); err != nil {
+			return nil, err
+		}
+	}
+	params := maps.Clone(args)
+	if params == nil {
+		params = map[string]any{}
+	}
+	if caller.BotID != "" && firstArgString(params, "bot_id", "botId") == "" {
+		params["bot_id"] = caller.BotID
+	}
+	if caller.SessionID != "" && firstArgString(params, "session_id", "sessionId") == "" {
+		params["session_id"] = caller.SessionID
+	}
+	if out, handled, ferr := d.tryForwardToolsOrEdge(ctx, op.Name, params); handled {
+		return out, ferr
+	}
+	raw, err := json.Marshal(params)
+	if err != nil {
+		return nil, invalidParamsErr(err)
+	}
+	switch op.Name {
+	case rpcv1.MethodFeedList:
+		return d.handleFeedList(ctx, raw)
+	case rpcv1.MethodFeedStatus:
+		return d.handleFeedStatus(ctx, raw)
+	case rpcv1.MethodFeedRead:
+		return d.handleFeedRead(ctx, raw)
+	case rpcv1.MethodFeedStart:
+		return d.handleFeedStart(ctx, raw)
+	case rpcv1.MethodFeedStop:
+		return d.handleFeedStop(ctx, raw)
+	case rpcv1.MethodFeedRestart:
+		return d.handleFeedRestart(ctx, raw)
+	default:
+		return nil, invalidParamsErr(fmt.Errorf("unsupported feed op %q", op.Name))
 	}
 }
 

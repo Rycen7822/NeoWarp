@@ -10,6 +10,8 @@ const (
 	MethodDaemonStatus            = "daemon.status"
 	MethodDaemonDrain             = "daemon.drain"
 	MethodDaemonShutdown          = "daemon.shutdown"
+	MethodDaemonReloadConfig      = "daemon.reload_config"
+	MethodDaemonSetEdgeGateway    = "daemon.set_edge_gateway"
 	MethodDaemonSelfControlSet    = "daemon.self_control.set"
 	MethodDaemonSelfControlStatus = "daemon.self_control.status"
 	MethodApprovalList            = "approval.list"
@@ -242,22 +244,24 @@ type CancelRequestParams struct {
 }
 
 type DaemonStatusResult struct {
-	PID               int    `json:"pid"`
-	SchemaVersion     int    `json:"schemaVersion"`
-	Draining          bool   `json:"draining"`
-	ActiveTasks       int    `json:"activeTasks"`
-	ActiveLeases      int    `json:"activeLeases"`
-	DataDir           string `json:"dataDir,omitempty"`
-	Version           string `json:"version,omitempty"`
-	BinaryHash        string `json:"binaryHash,omitempty"`
-	Role              string `json:"role,omitempty"`
-	ActiveChatTurns   int    `json:"activeChatTurns"`
-	ActiveSubagents   int    `json:"activeSubagents"`
-	ActiveOrchWorkers int    `json:"activeOrchWorkers"`
-	PendingPrompts    int    `json:"pendingPrompts"`
-	ActiveFeedWorkers int    `json:"activeFeedWorkers"`
-	ActiveFeedLeases  int    `json:"activeFeedLeases"`
-	AttachedClients   int    `json:"attachedClients"`
+	PID                int    `json:"pid"`
+	SchemaVersion      int    `json:"schemaVersion"`
+	Draining           bool   `json:"draining"`
+	ActiveTasks        int    `json:"activeTasks"`
+	ActiveLeases       int    `json:"activeLeases"`
+	DataDir            string `json:"dataDir,omitempty"`
+	Version            string `json:"version,omitempty"`
+	BinaryHash         string `json:"binaryHash,omitempty"`
+	Role               string `json:"role,omitempty"`
+	ActiveChatTurns    int    `json:"activeChatTurns"`
+	ActiveSubagents    int    `json:"activeSubagents"`
+	ActiveOrchWorkers  int    `json:"activeOrchWorkers"`
+	PendingPrompts     int    `json:"pendingPrompts"`
+	ActiveFeedWorkers  int    `json:"activeFeedWorkers"`
+	ActiveFeedLeases   int    `json:"activeFeedLeases"`
+	AttachedClients    int    `json:"attachedClients"`
+	EdgeGatewayEnabled bool   `json:"edgeGatewayEnabled,omitempty"`
+	EdgeMCPURL         string `json:"edgeMcpUrl,omitempty"`
 }
 
 type DaemonDrainParams struct {
@@ -286,4 +290,48 @@ type DaemonDrainResult struct {
 type ChatSubscribeParams struct {
 	SessionID           string `json:"session_id"`
 	IncludeLiveSnapshot bool   `json:"include_live_snapshot,omitempty"`
+}
+
+type DaemonReloadConfigParams struct {
+	Reason string `json:"reason,omitempty"`
+}
+
+type DaemonReloadHookResult struct {
+	Name  string `json:"name"`
+	Count int    `json:"count,omitempty"`
+	Error string `json:"error,omitempty"`
+}
+
+type DaemonReloadConfigResult struct {
+	OK                     bool                     `json:"ok"`
+	PluginEnabled          bool                     `json:"plugin_enabled"`
+	ExternalClientsEnabled bool                     `json:"external_clients_enabled"`
+	BotsAutoApproveUI      bool                     `json:"bots_auto_approve_ui"`
+	SystemSkillsSynced     int                      `json:"system_skills_synced,omitempty"`
+	SchedulesRefreshed     bool                     `json:"schedules_refreshed,omitempty"`
+	Hooks                  []DaemonReloadHookResult `json:"hooks,omitempty"`
+	Errors                 []string                 `json:"errors,omitempty"`
+}
+
+type EdgeGatewayConfig struct {
+	Enabled         bool   `json:"enabled"`
+	EndpointKind    string `json:"endpoint_kind,omitempty"`
+	EndpointAddress string `json:"endpoint_address,omitempty"`
+	MCPURL          string `json:"mcp_url,omitempty"`
+	MCPToken        string `json:"mcp_token,omitempty"`
+	ProxyAuthToken  string `json:"proxy_auth_token,omitempty"`
+}
+
+type DaemonSetEdgeGatewayParams struct {
+	EdgeGatewayConfig
+	Clear bool `json:"clear,omitempty"`
+}
+
+type DaemonSetEdgeGatewayResult struct {
+	OK              bool   `json:"ok"`
+	Enabled         bool   `json:"enabled"`
+	EndpointKind    string `json:"endpoint_kind,omitempty"`
+	EndpointAddress string `json:"endpoint_address,omitempty"`
+	MCPURL          string `json:"mcp_url,omitempty"`
+	HasMCPToken     bool   `json:"has_mcp_token,omitempty"`
 }

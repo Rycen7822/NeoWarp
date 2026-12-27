@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/Rycen7822/NeoWarp/core/bots"
 	bothome "github.com/Rycen7822/NeoWarp/core/bots/home"
@@ -79,6 +80,7 @@ func (d *Daemon) ensureChatService(ctx context.Context) (*chat.Service, error) {
 			if d.mcpSrv != nil {
 				d.mcpSrv.RevokeSession(sessionID)
 			}
+			d.revokeExternalEdgeSession(sessionID)
 			d.stopSwarmWatcher(sessionID)
 		},
 		OnSwarmToolObserved: func(sessionID string) {
@@ -737,7 +739,9 @@ func (d *Daemon) resolveSessionMCPServers(
 			}
 		}
 		if includeADE {
-			if origin, err := d.ensureADERelayOrigin(ctx); err == nil && origin != "" {
+			if spec, ok := d.resolveExternalEdgeMCPSpec(ctx, identity); ok {
+				specs = append(specs, spec)
+			} else if origin, err := d.ensureADERelayOrigin(ctx); err == nil && origin != "" {
 				d.mcpSrv.RevokeSession(sess.ID)
 				if rawTok, _, err := d.mcpSrv.MintToken(identity); err == nil {
 					specs = append(specs, adapters.MCPServerSpec{
@@ -761,6 +765,91 @@ func (d *Daemon) resolveSessionMCPServers(
 		specs = relay.BuildACPMCPServers(provider, specs, botID)
 	}
 	return specs
+}
+
+func (d *Daemon) resolveExternalEdgeMCPSpec(
+	ctx context.Context,
+	identity mcpserver.CallerIdentity,
+) (adapters.MCPServerSpec, bool) {
+	cfg := d.resolveEdgeConfig()
+	if !cfg.Enabled {
+		return adapters.MCPServerSpec{}, false
+	}
+	if cfg.HasEndpoint {
+		cctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+		defer cancel()
+		var mintRes struct {
+			Token   string `json:"token"`
+			TokenID string `json:"token_id"`
+			MCPURL  string `json:"mcp_url"`
+			URL     string `json:"url"`
+			Origin  string `json:"origin"`
+		}
+		err := d.callExternalIPC(cctx, cfg.Endpoint, "edge.mcp.mint_token", map[string]any{
+			"preset":       string(identity.Preset),
+			"initiator":    identity.Initiator,
+			"session_id":   identity.SessionID,
+			"bot_id":       identity.BotID,
+			"worker_id":    identity.WorkerID,
+			"project_id":   identity.ProjectID,
+			"workspace_id": identity.WorkspaceID,
+			"tab_id":       identity.TabID,
+			"pane_id":      identity.PaneID,
+		}, &mintRes)
+		if err == nil && strings.TrimSpace(mintRes.Token) != "" {
+			rawURL := firstNonEmptyStr(mintRes.MCPURL, mintRes.URL, cfg.MCPURL)
+			if rawURL == "" && strings.TrimSpace(mintRes.Origin) != "" {
+				rawURL = strings.TrimRight(strings.TrimSpace(mintRes.Origin), "/") + "/ade/mcp"
+			}
+			if rawURL == "" {
+				var infoRes struct {
+					Enabled bool   `json:"enabled"`
+					MCPURL  string `json:"mcp_url"`
+					URL     string `json:"url"`
+					Origin  string `json:"origin"`
+				}
+				if ierr := d.callExternalIPC(cctx, cfg.Endpoint, "edge.mcp.info", nil, &infoRes); ierr == nil {
+					rawURL = firstNonEmptyStr(infoRes.MCPURL, infoRes.URL)
+					if rawURL == "" && strings.TrimSpace(infoRes.Origin) != "" {
+						rawURL = strings.TrimRight(strings.TrimSpace(infoRes.Origin), "/") + "/ade/mcp"
+					}
+				}
+			}
+			if normURL, nerr := normalizeLoopbackMCPURL(rawURL); nerr == nil && normURL != "" {
+				return adapters.MCPServerSpec{
+					Name: mcpserver.DefaultServerName,
+					URL:  normURL,
+					Headers: map[string]string{
+						"Authorization": "Bearer " + strings.TrimSpace(mintRes.Token),
+					},
+				}, true
+			}
+		}
+	}
+	if cfg.MCPURL != "" {
+		normURL, err := normalizeLoopbackMCPURL(cfg.MCPURL)
+		if err != nil || normURL == "" {
+			return adapters.MCPServerSpec{}, false
+		}
+		tok := strings.TrimSpace(cfg.MCPToken)
+		if tok == "" && d.mcpSrv != nil {
+			d.mcpSrv.RevokeSession(identity.SessionID)
+			if minted, _, merr := d.mcpSrv.MintToken(identity); merr == nil {
+				tok = minted
+			}
+		}
+		if tok == "" {
+			return adapters.MCPServerSpec{}, false
+		}
+		return adapters.MCPServerSpec{
+			Name: mcpserver.DefaultServerName,
+			URL:  normURL,
+			Headers: map[string]string{
+				"Authorization": "Bearer " + tok,
+			},
+		}, true
+	}
+	return adapters.MCPServerSpec{}, false
 }
 
 func lookupSessionProjectID(ctx context.Context, db *sql.DB, sess chatjournal.Session) string {
