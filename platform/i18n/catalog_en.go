@@ -217,7 +217,7 @@ var catalogEN = map[Key]string{
 	KeySettingsChatToolOutputExpandHeight:     "Command output height",
 	KeySettingsChatToolOutputExpandHeightDesc: "Maximum height for expanded command and tool output drawers.",
 	KeySettingsChatInlineDiffExpandHeight:     "Inline diff height",
-	KeySettingsChatInlineDiffExpandHeightDesc: "Maximum height for expanded inline file diff previews.",
+	KeySettingsChatInlineDiffExpandHeightDesc: "Bounded maximum height for expanded inline file diff previews; scroll inside to inspect large changes.",
 	KeySettingsChatExpandCompact:              "Small",
 	KeySettingsChatExpandCompactA11y:          "Small bounded expansion",
 	KeySettingsChatExpandLarge:                "Large",

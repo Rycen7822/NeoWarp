@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -1181,6 +1182,25 @@ func TestACPToolArrayContentStatusDiffPlanUsageReplayAndModelEffort(t *testing.T
 	}})
 	if diffPath != wantNorm || add != 1 || rem != 0 || !strings.Contains(diffPatch, "+++ b/"+wantNorm) {
 		t.Fatalf("unexpected normalized ACP diff: path=%q add=%d rem=%d patch=%q", diffPath, add, rem, diffPatch)
+	}
+
+	var oldBig, newBig strings.Builder
+	for i := 1; i <= 900; i++ {
+		fmt.Fprintf(&oldBig, "line-%04d\n", i)
+		switch i {
+		case 20:
+			fmt.Fprintf(&newBig, "line-%04d\ninserted-near-top\n", i)
+		case 860:
+			fmt.Fprintf(&newBig, "line-%04d-edited\n", i)
+		default:
+			fmt.Fprintf(&newBig, "line-%04d\n", i)
+		}
+	}
+	multiPatch, multiAdd, multiRem := buildUnifiedDiff("pkg/virtual.go", oldBig.String(), newBig.String(), false)
+	if multiAdd != 2 || multiRem != 1 || strings.Count(multiPatch, "@@ ") != 2 ||
+		!strings.Contains(multiPatch, "+inserted-near-top") ||
+		!strings.Contains(multiPatch, "-line-0860\n+line-0860-edited") {
+		t.Fatalf("multi-site big-file diff mismatch: add=%d rem=%d patch=%q", multiAdd, multiRem, multiPatch)
 	}
 
 	probeRes, err := finalizeACPProbeResult(spec, []RawModelEntry{

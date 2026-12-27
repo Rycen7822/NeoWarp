@@ -70,7 +70,7 @@ func ExpandHeightLimitsFor(h ExpandHeights) ExpandHeightLimits {
 	switch norm.InlineDiff {
 	case ExpandHeightCompact:
 		lim.InlineDiff = InlineDiffMaxHeightPX
-	case ExpandHeightLarge:
+	default:
 		lim.InlineDiff = InlineDiffLargeMaxHeightPX
 	}
 	return lim

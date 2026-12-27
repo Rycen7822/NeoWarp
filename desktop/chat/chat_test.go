@@ -2343,7 +2343,7 @@ func TestSessionHandoffSnapshotRoundTripAndNoSecretLeak(t *testing.T) {
 		Steps:      ExpandHeightFull,
 		Thinking:   ExpandHeightLarge,
 		ToolOutput: ExpandHeightCompact,
-		InlineDiff: ExpandHeightFull,
+		InlineDiff: ExpandHeightLarge,
 	}
 	if st2.AgentID.Peek() != "claude" || st2.ModelID.Peek() != "claude-opus" || st2.Effort.Peek() != "high" ||
 		!st2.FastMode.Peek() || st2.PermissionMode.Peek() != PermissionAuto || !st2.PlanMode.Peek() ||

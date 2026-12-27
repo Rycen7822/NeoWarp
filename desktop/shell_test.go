@@ -1216,7 +1216,7 @@ func TestShellBotsToggleSettingsAndGentleUIActions(t *testing.T) {
 		gotSettings.EffectiveChatStepsExpandHeight() != config.ChatExpandHeightFull ||
 		gotSettings.EffectiveChatThinkingExpandHeight() != config.ChatExpandHeightLarge ||
 		gotSettings.EffectiveChatToolOutputExpandHeight() != config.ChatExpandHeightCompact ||
-		gotSettings.EffectiveChatInlineDiffExpandHeight() != config.ChatExpandHeightFull ||
+		gotSettings.EffectiveChatInlineDiffExpandHeight() != config.ChatExpandHeightLarge ||
 		gotSettings.EffectiveChatFontScale() != 110 {
 		t.Fatalf("unexpected persisted chat settings: %+v", gotSettings)
 	}
@@ -1224,7 +1224,7 @@ func TestShellBotsToggleSettingsAndGentleUIActions(t *testing.T) {
 		Steps:      chatui.ExpandHeightFull,
 		Thinking:   chatui.ExpandHeightLarge,
 		ToolOutput: chatui.ExpandHeightCompact,
-		InlineDiff: chatui.ExpandHeightFull,
+		InlineDiff: chatui.ExpandHeightLarge,
 	}
 	if sess := sh.ChatSessionForTab(chatTab); sess == nil ||
 		sess.FontScale.Peek() != 110 ||

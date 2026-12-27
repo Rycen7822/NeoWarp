@@ -557,6 +557,10 @@ func TestSettingsAgentSelfControlPluginCardAndLocales(t *testing.T) {
 			if err := tt.Click(outFullA11y); err != nil {
 				t.Fatalf("click command output expand full option: %v", err)
 			}
+			diffFullA11y := tr.T(i18n.KeySettingsChatInlineDiffExpandHeight) + ": " + tr.T(i18n.KeySettingsChatExpandFullA11y)
+			if _, ok := tt.Find(diffFullA11y); ok {
+				t.Fatal("inline diff height must not expose a full unbounded option")
+			}
 			diffCompactA11y := tr.T(i18n.KeySettingsChatInlineDiffExpandHeight) + ": " + tr.T(i18n.KeySettingsChatExpandCompactA11y)
 			if err := tt.Click(diffCompactA11y); err != nil {
 				t.Fatalf("click inline diff expand compact option: %v", err)

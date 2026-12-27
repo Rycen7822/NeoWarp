@@ -217,7 +217,7 @@ var catalogZhCN = map[Key]string{
 	KeySettingsChatToolOutputExpandHeight:     "命令输出展开高度",
 	KeySettingsChatToolOutputExpandHeightDesc: "命令与工具输出抽屉展开时的最大高度。",
 	KeySettingsChatInlineDiffExpandHeight:     "行内差异展开高度",
-	KeySettingsChatInlineDiffExpandHeightDesc: "行内文件差异预览展开时的最大高度。",
+	KeySettingsChatInlineDiffExpandHeightDesc: "行内文件差异预览始终在有限区域内滚动展示，可在此调整最大高度。",
 	KeySettingsChatExpandCompact:              "小区域",
 	KeySettingsChatExpandCompactA11y:          "小区域有限展开",
 	KeySettingsChatExpandLarge:                "大区域",

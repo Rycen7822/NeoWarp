@@ -13,7 +13,8 @@ import (
 const (
 	maxToolCacheEntries = 512
 	maxDiffHunkLines    = 512
-	maxDiffLCSMatrix    = 4096
+	maxDiffTotalLines   = 1024
+	maxMyersEditDist    = 512
 	diffContextLines    = 3
 )
 
@@ -536,6 +537,12 @@ func buildUnifiedDiff(filePath, oldText, newText string, isNewFile bool) (patch 
 	return fmt.Sprintf("--- %s\n+++ %s\n%s", oldHdr, newHdr, hunk), add, rem
 }
 
+type lineDiffOp struct {
+	kind   byte
+	oldIdx int
+	newIdx int
+}
+
 func buildDiffHunk(oldText, newText string) (hunk string, added, removed int) {
 	oldLines := splitDiffLines(oldText)
 	newLines := splitDiffLines(newText)
@@ -552,48 +559,182 @@ func buildDiffHunk(oldText, newText string) (hunk string, added, removed int) {
 		suffix++
 	}
 
+	oldMid := oldLines[prefix : len(oldLines)-suffix]
+	newMid := newLines[prefix : len(newLines)-suffix]
+
+	if ops, ok := diffLinesMyers(oldMid, newMid, maxMyersEditDist); ok {
+		return formatUnifiedHunks(oldLines, newLines, prefix, suffix, ops)
+	}
+	return formatFallbackDiffHunk(oldLines, newLines, prefix, suffix)
+}
+
+func formatUnifiedHunks(oldLines, newLines []string, prefix, suffix int, midOps []lineDiffOp) (string, int, int) {
+	ctxBefore := min(prefix, diffContextLines)
+	ctxAfter := min(suffix, diffContextLines)
+	fullOps := make([]lineDiffOp, 0, ctxBefore+len(midOps)+ctxAfter)
+	for i := prefix - ctxBefore; i < prefix; i++ {
+		fullOps = append(fullOps, lineDiffOp{kind: ' ', oldIdx: i, newIdx: i})
+	}
+	for _, op := range midOps {
+		fullOps = append(fullOps, lineDiffOp{
+			kind:   op.kind,
+			oldIdx: prefix + op.oldIdx,
+			newIdx: prefix + op.newIdx,
+		})
+	}
+	oldAfter := len(oldLines) - suffix
+	newAfter := len(newLines) - suffix
+	for i := 0; i < ctxAfter; i++ {
+		fullOps = append(fullOps, lineDiffOp{kind: ' ', oldIdx: oldAfter + i, newIdx: newAfter + i})
+	}
+
+	added, removed := 0, 0
+	for _, op := range midOps {
+		switch op.kind {
+		case '+':
+			added++
+		case '-':
+			removed++
+		}
+	}
+
+	type opRange struct{ start, end int }
+	var changes []opRange
+	for i := 0; i < len(fullOps); {
+		if fullOps[i].kind == ' ' {
+			i++
+			continue
+		}
+		j := i + 1
+		for j < len(fullOps) && fullOps[j].kind != ' ' {
+			j++
+		}
+		changes = append(changes, opRange{start: i, end: j})
+		i = j
+	}
+	if len(changes) == 0 {
+		return "", 0, 0
+	}
+
+	var groups []opRange
+	curStart := max(0, changes[0].start-diffContextLines)
+	curEnd := min(len(fullOps), changes[0].end+diffContextLines)
+	for _, ch := range changes[1:] {
+		nextStart := max(0, ch.start-diffContextLines)
+		nextEnd := min(len(fullOps), ch.end+diffContextLines)
+		if nextStart <= curEnd {
+			curEnd = nextEnd
+		} else {
+			groups = append(groups, opRange{start: curStart, end: curEnd})
+			curStart, curEnd = nextStart, nextEnd
+		}
+	}
+	groups = append(groups, opRange{start: curStart, end: curEnd})
+
+	var hunks []string
+	totalLines := 0
+	for _, g := range groups {
+		slice := fullOps[g.start:g.end]
+		if len(slice) > maxDiffHunkLines {
+			slice = slice[:maxDiffHunkLines]
+		}
+		if totalLines > 0 && totalLines+len(slice) > maxDiffTotalLines {
+			break
+		}
+		body := make([]string, 0, len(slice))
+		oldCount, newCount := 0, 0
+		firstOld, firstNew := -1, -1
+		for _, op := range slice {
+			switch op.kind {
+			case '+':
+				if firstNew < 0 {
+					firstNew = op.newIdx
+				}
+				if firstOld < 0 {
+					firstOld = op.oldIdx
+				}
+				newCount++
+				body = append(body, "+"+newLines[op.newIdx])
+			case '-':
+				if firstOld < 0 {
+					firstOld = op.oldIdx
+				}
+				if firstNew < 0 {
+					firstNew = op.newIdx
+				}
+				oldCount++
+				body = append(body, "-"+oldLines[op.oldIdx])
+			default:
+				if firstOld < 0 {
+					firstOld = op.oldIdx
+				}
+				if firstNew < 0 {
+					firstNew = op.newIdx
+				}
+				oldCount++
+				newCount++
+				body = append(body, " "+oldLines[op.oldIdx])
+			}
+		}
+		oldStart := firstOld + 1
+		if oldCount == 0 {
+			oldStart = firstOld
+			if len(oldLines) == 0 {
+				oldStart = 0
+			}
+		}
+		newStart := firstNew + 1
+		if newCount == 0 {
+			newStart = firstNew
+			if len(newLines) == 0 {
+				newStart = 0
+			}
+		}
+		header := fmt.Sprintf("@@ -%d,%d +%d,%d @@", oldStart, oldCount, newStart, newCount)
+		hunks = append(hunks, header+"\n"+strings.Join(body, "\n"))
+		totalLines += len(body)
+	}
+	return strings.Join(hunks, "\n"), added, removed
+}
+
+func formatFallbackDiffHunk(oldLines, newLines []string, prefix, suffix int) (string, int, int) {
 	ctxBefore := min(prefix, diffContextLines)
 	ctxAfter := min(suffix, diffContextLines)
 	oldStartIdx := prefix - ctxBefore
 	oldMid := oldLines[prefix : len(oldLines)-suffix]
 	newMid := newLines[prefix : len(newLines)-suffix]
+	added, removed := len(newMid), len(oldMid)
 
-	var body []string
+	budget := maxDiffHunkLines - ctxBefore - ctxAfter
+	oldCap, newCap := len(oldMid), len(newMid)
+	if oldCap+newCap > budget && budget > 0 {
+		half := budget / 2
+		if oldCap > half && newCap > budget-half {
+			oldCap = half
+			newCap = budget - half
+		} else if oldCap > half {
+			oldCap = max(0, budget-newCap)
+		} else {
+			newCap = max(0, budget-oldCap)
+		}
+	}
+
+	body := make([]string, 0, ctxBefore+oldCap+newCap+ctxAfter)
 	for i := oldStartIdx; i < prefix; i++ {
 		body = append(body, " "+oldLines[i])
 	}
-	if len(oldMid)*len(newMid) <= maxDiffLCSMatrix && len(oldMid) > 0 && len(newMid) > 0 {
-		body = append(body, diffLinesLCS(oldMid, newMid)...)
-	} else {
-		for _, l := range oldMid {
-			body = append(body, "-"+l)
-		}
-		for _, l := range newMid {
-			body = append(body, "+"+l)
-		}
+	for i := 0; i < oldCap; i++ {
+		body = append(body, "-"+oldMid[i])
+	}
+	for i := 0; i < newCap; i++ {
+		body = append(body, "+"+newMid[i])
 	}
 	afterStart := len(oldLines) - suffix
 	for i := 0; i < ctxAfter; i++ {
 		body = append(body, " "+oldLines[afterStart+i])
 	}
-	if len(body) > maxDiffHunkLines {
-		body = body[:maxDiffHunkLines]
-	}
-
-	oldCount, newCount := 0, 0
-	for _, l := range body {
-		switch {
-		case strings.HasPrefix(l, "+"):
-			newCount++
-			added++
-		case strings.HasPrefix(l, "-"):
-			oldCount++
-			removed++
-		default:
-			oldCount++
-			newCount++
-		}
-	}
+	oldCount := ctxBefore + oldCap + ctxAfter
+	newCount := ctxBefore + newCap + ctxAfter
 	oldStart := oldStartIdx + 1
 	if oldCount == 0 {
 		oldStart = 0
@@ -606,43 +747,110 @@ func buildDiffHunk(oldText, newText string) (hunk string, added, removed int) {
 	return header + "\n" + strings.Join(body, "\n"), added, removed
 }
 
-func diffLinesLCS(a, b []string) []string {
-	m, n := len(a), len(b)
-	dp := make([]int, (m+1)*(n+1))
-	stride := n + 1
-	for i := m - 1; i >= 0; i-- {
-		for j := n - 1; j >= 0; j-- {
-			if a[i] == b[j] {
-				dp[i*stride+j] = dp[(i+1)*stride+(j+1)] + 1
-			} else if dp[(i+1)*stride+j] >= dp[i*stride+(j+1)] {
-				dp[i*stride+j] = dp[(i+1)*stride+j]
+func diffLinesMyers(a, b []string, maxD int) ([]lineDiffOp, bool) {
+	n, m := len(a), len(b)
+	limit := min(n+m, maxD)
+	trace := make([][]int, 0, min(limit+1, 64))
+	foundD := -1
+
+	for d := 0; d <= limit; d++ {
+		cur := make([]int, 2*d+1)
+		for k := -d; k <= d; k += 2 {
+			var x int
+			if d == 0 {
+				x = 0
 			} else {
-				dp[i*stride+j] = dp[i*stride+(j+1)]
+				prev := trace[d-1]
+				downX := -1
+				if k < d {
+					if px := prev[k+1+(d-1)]; px >= 0 && px-k <= m {
+						downX = px
+					}
+				}
+				rightX := -1
+				if k > -d {
+					if px := prev[k-1+(d-1)]; px >= 0 && px+1 <= n {
+						rightX = px + 1
+					}
+				}
+				if downX < 0 && rightX < 0 {
+					cur[k+d] = -1
+					continue
+				}
+				if downX >= rightX {
+					x = downX
+				} else {
+					x = rightX
+				}
+			}
+			y := x - k
+			for x < n && y < m && a[x] == b[y] {
+				x++
+				y++
+			}
+			cur[k+d] = x
+			if x == n && y == m {
+				foundD = d
+				break
 			}
 		}
-	}
-	out := make([]string, 0, m+n)
-	i, j := 0, 0
-	for i < m && j < n {
-		if a[i] == b[j] {
-			out = append(out, " "+a[i])
-			i++
-			j++
-		} else if dp[(i+1)*stride+j] >= dp[i*stride+(j+1)] {
-			out = append(out, "-"+a[i])
-			i++
-		} else {
-			out = append(out, "+"+b[j])
-			j++
+		trace = append(trace, cur)
+		if foundD >= 0 {
+			break
 		}
 	}
-	for ; i < m; i++ {
-		out = append(out, "-"+a[i])
+	if foundD < 0 {
+		return nil, false
 	}
-	for ; j < n; j++ {
-		out = append(out, "+"+b[j])
+
+	ops := make([]lineDiffOp, 0, n+m)
+	x, y := n, m
+	for d := foundD; d > 0; d-- {
+		prev := trace[d-1]
+		k := x - y
+		downX := -1
+		if k < d {
+			if px := prev[k+1+(d-1)]; px >= 0 && px-k <= m {
+				downX = px
+			}
+		}
+		rightX := -1
+		if k > -d {
+			if px := prev[k-1+(d-1)]; px >= 0 && px+1 <= n {
+				rightX = px + 1
+			}
+		}
+		var prevK, prevX int
+		if downX >= rightX {
+			prevK = k + 1
+			prevX = downX
+		} else {
+			prevK = k - 1
+			prevX = rightX - 1
+		}
+		prevY := prevX - prevK
+		for x > prevX && y > prevY {
+			ops = append(ops, lineDiffOp{kind: ' ', oldIdx: x - 1, newIdx: y - 1})
+			x--
+			y--
+		}
+		if x == prevX {
+			ops = append(ops, lineDiffOp{kind: '+', oldIdx: x, newIdx: y - 1})
+			y--
+		} else {
+			ops = append(ops, lineDiffOp{kind: '-', oldIdx: x - 1, newIdx: y})
+			x--
+		}
 	}
-	return out
+	for x > 0 && y > 0 {
+		ops = append(ops, lineDiffOp{kind: ' ', oldIdx: x - 1, newIdx: y - 1})
+		x--
+		y--
+	}
+	for i, j := 0, len(ops)-1; i < j; i, j = i+1, j-1 {
+		ops[i], ops[j] = ops[j], ops[i]
+	}
+	return ops, true
 }
 
 func isEmptyJSONObject(raw json.RawMessage) bool {

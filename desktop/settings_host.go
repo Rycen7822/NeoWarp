@@ -733,7 +733,7 @@ func (h shellSettingsHost) SetChatToolOutputExpandHeight(mode string) {
 }
 
 func (h shellSettingsHost) SetChatInlineDiffExpandHeight(mode string) {
-	mode = normalizeChatExpandSetting(mode, true)
+	mode = normalizeChatExpandSetting(mode, false)
 	h.mutateChatSettings(func(s *config.Settings) {
 		s.ChatInlineDiffExpandHeight = mode
 	})

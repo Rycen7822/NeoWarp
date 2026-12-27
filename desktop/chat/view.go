@@ -638,9 +638,9 @@ func renderSettingsPopover(
 		})
 		renderPopoverSettingRow(t, state, ct, t.T(i18n.KeyChatExpandInlineDiff), func() {
 			renderExpandHeightFieldSelector(
-				t, state, actions, "Diff", chatExpandDiffSegMatch{}, true,
+				t, state, actions, "Diff", chatExpandDiffSegMatch{}, false,
 				func(h ExpandHeights) ExpandHeight { return h.InlineDiff },
-				func(h *ExpandHeights, v ExpandHeight) { h.InlineDiff = v },
+				func(h *ExpandHeights, v ExpandHeight) { h.InlineDiff = NormalizeBoundedExpandHeight(v) },
 			)
 		})
 	}, ui.Placement{Side: ui.SideBottom, Align: s.End, Offset: 4})

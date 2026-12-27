@@ -1720,7 +1720,7 @@ func (v viewRenderer) renderADESection(tokens kit.Tokens) {
 		i18n.KeySettingsChatInlineDiffExpandHeightDesc,
 		"Inline diff height",
 		st.EffectiveChatInlineDiffExpandHeight(),
-		true,
+		false,
 		v.host.SetChatInlineDiffExpandHeight,
 	)
 	renderRow(

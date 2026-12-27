@@ -628,10 +628,13 @@ func (s Settings) EffectiveChatToolOutputExpandHeight() string {
 }
 
 func (s Settings) EffectiveChatInlineDiffExpandHeight() string {
-	if v, ok := normalizeChatExpandHeightValue(s.ChatInlineDiffExpandHeight, true); ok {
+	if v, ok := normalizeChatExpandHeightValue(s.ChatInlineDiffExpandHeight, false); ok {
 		return v
 	}
-	return s.EffectiveChatExpandHeight()
+	if v, ok := normalizeChatExpandHeightValue(s.ChatExpandHeight, false); ok {
+		return v
+	}
+	return ChatExpandHeightLarge
 }
 
 func (s Settings) EffectiveChatFontScale() int {

@@ -119,7 +119,7 @@ func ExpandHeightsUniform(mode ExpandHeight) ExpandHeights {
 		Steps:      m,
 		Thinking:   NormalizeBoundedExpandHeight(m),
 		ToolOutput: m,
-		InlineDiff: m,
+		InlineDiff: NormalizeBoundedExpandHeight(m),
 	}
 }
 
@@ -144,7 +144,7 @@ func NormalizeExpandHeights(h ExpandHeights) ExpandHeights {
 		Steps:      NormalizeExpandHeight(h.Steps),
 		Thinking:   NormalizeBoundedExpandHeight(h.Thinking),
 		ToolOutput: NormalizeExpandHeight(h.ToolOutput),
-		InlineDiff: NormalizeExpandHeight(h.InlineDiff),
+		InlineDiff: NormalizeBoundedExpandHeight(h.InlineDiff),
 	}
 }
 

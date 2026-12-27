@@ -651,7 +651,7 @@ func TestChatAndBotSettingsDefaultsRoundTripAndNormalization(t *testing.T) {
 	want.ChatStepsExpandHeight = ChatExpandHeightFull
 	want.ChatThinkingExpandHeight = ChatExpandHeightFull
 	want.ChatToolOutputExpandHeight = ChatExpandHeightCompact
-	want.ChatInlineDiffExpandHeight = ChatExpandHeightLarge
+	want.ChatInlineDiffExpandHeight = ChatExpandHeightFull
 	want.ChatFontScale = 115
 	want.BotsEnabled = true
 	want.BotsKeepDaemonAlive = true
@@ -673,6 +673,7 @@ func TestChatAndBotSettingsDefaultsRoundTripAndNormalization(t *testing.T) {
 		got.ChatThinkingExpandHeight != ChatExpandHeightLarge ||
 		got.EffectiveChatToolOutputExpandHeight() != ChatExpandHeightCompact ||
 		got.EffectiveChatInlineDiffExpandHeight() != ChatExpandHeightLarge ||
+		got.ChatInlineDiffExpandHeight != ChatExpandHeightLarge ||
 		got.EffectiveChatFontScale() != 115 || !got.BotsEnabled ||
 		!got.BotsKeepDaemonAlive || !got.BotsAutoApproveUIActions ||
 		!got.AgentSelfControlPluginEnabled || !got.AgentSelfControlExternalClients ||
@@ -748,19 +749,22 @@ func TestChatAndBotSettingsDefaultsRoundTripAndNormalization(t *testing.T) {
 				loaded.EffectiveChatExpandHeight() != tc.wantExpand ||
 				loaded.EffectiveChatStepsExpandHeight() != tc.wantExpand ||
 				loaded.EffectiveChatToolOutputExpandHeight() != tc.wantExpand ||
-				loaded.EffectiveChatInlineDiffExpandHeight() != tc.wantExpand ||
 				loaded.EffectiveChatFontScale() != tc.wantScale {
 				t.Fatalf("got width=%q expand=%q scale=%d, want width=%q expand=%q scale=%d",
 					loaded.EffectiveChatContentWidth(), loaded.EffectiveChatExpandHeight(), loaded.EffectiveChatFontScale(),
 					tc.wantWidth, tc.wantExpand, tc.wantScale)
 			}
-			wantThinking := tc.wantExpand
-			if wantThinking == ChatExpandHeightFull {
-				wantThinking = ChatExpandHeightLarge
+			wantBounded := tc.wantExpand
+			if wantBounded == ChatExpandHeightFull {
+				wantBounded = ChatExpandHeightLarge
 			}
-			if loaded.EffectiveChatThinkingExpandHeight() != wantThinking {
+			if loaded.EffectiveChatThinkingExpandHeight() != wantBounded {
 				t.Fatalf("legacy fallback thinking expand = %q, want %q",
-					loaded.EffectiveChatThinkingExpandHeight(), wantThinking)
+					loaded.EffectiveChatThinkingExpandHeight(), wantBounded)
+			}
+			if loaded.EffectiveChatInlineDiffExpandHeight() != wantBounded {
+				t.Fatalf("legacy fallback inline diff expand = %q, want %q",
+					loaded.EffectiveChatInlineDiffExpandHeight(), wantBounded)
 			}
 		})
 	}

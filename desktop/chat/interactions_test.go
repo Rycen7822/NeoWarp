@@ -5729,13 +5729,13 @@ func TestChatSendMessageJumpsImmediatelyToBottom(t *testing.T) {
 
 func TestTurnSummaryInlineDiffRendersFullWidthAndMergedHunks(t *testing.T) {
 	var bodyA, bodyB strings.Builder
-	bodyA.WriteString("--- a/pkg/demo.go\n+++ b/pkg/demo.go\n@@ -1,3 +1,23 @@\n package pkg\n")
-	for i := 1; i <= 20; i++ {
+	bodyA.WriteString("--- a/pkg/demo.go\n+++ b/pkg/demo.go\n@@ -1,3 +1,33 @@\n package pkg\n")
+	for i := 1; i <= 30; i++ {
 		fmt.Fprintf(&bodyA, "+var lineA%02d = %d\n", i, i)
 	}
 	bodyA.WriteString(" func a() {}\n func b() {}\n")
-	bodyB.WriteString("--- a/pkg/demo.go\n+++ b/pkg/demo.go\n@@ -40,2 +60,22 @@\n func c() {}\n")
-	for i := 1; i <= 20; i++ {
+	bodyB.WriteString("--- a/pkg/demo.go\n+++ b/pkg/demo.go\n@@ -60,2 +90,32 @@\n func c() {}\n")
+	for i := 1; i <= 30; i++ {
 		fmt.Fprintf(&bodyB, "+var lineB%02d = %d\n", i, i)
 	}
 	bodyB.WriteString(" func d() {}\n")
@@ -5749,53 +5749,11 @@ func TestTurnSummaryInlineDiffRendersFullWidthAndMergedHunks(t *testing.T) {
 	if len(ds.Hunks()) < 2 {
 		t.Fatalf("merged patch hunks = %d, want >= 2", len(ds.Hunks()))
 	}
+	if lim := ExpandHeightLimitsFor(ExpandHeights{InlineDiff: ExpandHeightFull}); lim.InlineDiff != InlineDiffLargeMaxHeightPX {
+		t.Fatalf("InlineDiff full must clamp to bounded large limit %.0f, got %.1f", InlineDiffLargeMaxHeightPX, lim.InlineDiff)
+	}
 
-	var largeH, fullH float32
-	for _, mode := range []ExpandHeight{ExpandHeightCompact, ExpandHeightLarge, ExpandHeightFull} {
-		state := NewSessionState("s-diff-"+string(mode), "Inline Diff Mode")
-		state.ExpandHeights.Set(ExpandHeights{
-			Steps:      ExpandHeightLarge,
-			Thinking:   ExpandHeightCompact,
-			ToolOutput: ExpandHeightFull,
-			InlineDiff: mode,
-		})
-		ans := NewMessageRow("a1", "t1", RoleAssistant, "Updated demo.", false)
-		ans.Done.Set(true)
-		ans.TurnSummary = &TurnSummary{
-			TurnID:         "t1",
-			Settled:        true,
-			TotalAdditions: 40,
-			Files: []DiffFileSummary{{
-				Path:      "pkg/demo.go",
-				Additions: 40,
-				Patch:     multiPatch,
-			}},
-		}
-		state.AppendRow(NewMessageRow("u1", "t1", RoleUser, "Edit demo", false))
-		state.AppendRow(ans)
-
-		tt := ui.NewTester(func() {
-			ChatView(ChatViewProps{Tokens: tks, State: state})
-		}, 960, 1200)
-		tt.Frame()
-		if err := tt.Click("Diff pkg/demo.go"); err != nil {
-			tt.Close()
-			t.Fatalf("mode %q: click Diff pkg/demo.go: %v", mode, err)
-		}
-		tt.Advance(300 * time.Millisecond)
-		tt.Frame()
-
-		boxRect, okB := tt.Find("Inline diff pkg/demo.go")
-		if !okB || boxRect.W < 200 || boxRect.H < 100 {
-			tt.Close()
-			t.Fatalf("mode %q: unexpected Inline diff box ok=%v rect=%+v", mode, okB, boxRect)
-		}
-		diffRect, okD := tt.Find("New text")
-		if !okD || diffRect.W < boxRect.W-16 {
-			tt.Close()
-			t.Fatalf("mode %q: DiffView collapsed width ok=%v diffRect=%+v boxRect=%+v", mode, okD, diffRect, boxRect)
-		}
-		listRect, _ := tt.Find("Chat messages")
+	sampleColors := func(tt *ui.Tester, boxRect, listRect ui.Rect) int {
 		img := tt.Image()
 		x0 := max(int(boxRect.X)+10, int(listRect.X)+10)
 		x1 := min(int(boxRect.X+boxRect.W)-10, int(listRect.X+listRect.W)-10)
@@ -5807,19 +5765,113 @@ func TestTurnSummaryInlineDiffRendersFullWidthAndMergedHunks(t *testing.T) {
 				colors[color.RGBAModel.Convert(img.At(x, y)).(color.RGBA)] = struct{}{}
 			}
 		}
-		if len(colors) < 8 {
-			tt.Close()
-			t.Fatalf("mode %q: inline diff painted blank/flat surface (uniqueColors=%d, rect=%+v)", mode, len(colors), boxRect)
+		return len(colors)
+	}
+
+	var compactH, largeH, fullClampedH float32
+	for _, mode := range []ExpandHeight{ExpandHeightCompact, ExpandHeightLarge, ExpandHeightFull} {
+		state := NewSessionState("s-diff-"+string(mode), "Inline Diff Mode")
+		state.ExpandHeights.Set(ExpandHeights{
+			Steps:      ExpandHeightLarge,
+			Thinking:   ExpandHeightCompact,
+			ToolOutput: ExpandHeightFull,
+			InlineDiff: mode,
+		})
+		for i := 1; i <= 8; i++ {
+			state.AppendRow(NewMessageRow(fmt.Sprintf("u-%d", i), fmt.Sprintf("t-%d", i), RoleUser, fmt.Sprintf("Prompt %d", i), false))
+			state.AppendRow(NewMessageRow(fmt.Sprintf("a-%d", i), fmt.Sprintf("t-%d", i), RoleAssistant, fmt.Sprintf("Reply %d\nLine 2", i), false))
 		}
-		if mode == ExpandHeightLarge {
+		ans := NewMessageRow("a1", "t-last", RoleAssistant, "Updated demo.", false)
+		ans.Done.Set(true)
+		ans.TurnSummary = &TurnSummary{
+			TurnID:         "t-last",
+			Settled:        true,
+			TotalAdditions: 60,
+			Files: []DiffFileSummary{{
+				Path:      "pkg/demo.go",
+				Additions: 60,
+				Patch:     multiPatch,
+			}},
+		}
+		state.AppendRow(ans)
+
+		tt := ui.NewTester(func() {
+			ChatView(ChatViewProps{Tokens: tks, State: state})
+		}, 960, 1200)
+		tt.Frame()
+		if err := tt.Click("Diff pkg/demo.go"); err != nil {
+			tt.Close()
+			t.Fatalf("mode %q: click Diff pkg/demo.go: %v", mode, err)
+		}
+		tt.Advance(300 * time.Millisecond)
+		state.ScrollToEnd()
+		tt.Frame()
+
+		boxRect, okB := tt.Find("Inline diff pkg/demo.go")
+		if !okB || boxRect.W < 200 || boxRect.H < 100 {
+			tt.Close()
+			t.Fatalf("mode %q: unexpected Inline diff box ok=%v rect=%+v", mode, okB, boxRect)
+		}
+		wantCap := InlineDiffLargeMaxHeightPX
+		if mode == ExpandHeightCompact {
+			wantCap = InlineDiffMaxHeightPX
+		}
+		if boxRect.H > wantCap+4 {
+			tt.Close()
+			t.Fatalf("mode %q: inline diff height %.1f exceeded bounded scroll cap %.1f", mode, boxRect.H, wantCap)
+		}
+		diffRect, okD := tt.Find("New text")
+		if !okD || diffRect.W < boxRect.W-16 {
+			tt.Close()
+			t.Fatalf("mode %q: DiffView collapsed width ok=%v diffRect=%+v boxRect=%+v", mode, okD, diffRect, boxRect)
+		}
+		listRect, _ := tt.Find("Chat messages")
+		if cnt := sampleColors(tt, boxRect, listRect); cnt < 8 {
+			tt.Close()
+			t.Fatalf("mode %q: inline diff painted blank/flat surface (uniqueColors=%d, rect=%+v)", mode, cnt, boxRect)
+		}
+
+		diffScroll := state.toolScrollState("a1:diff:pkg/demo.go")
+		if diffScroll.MaxY() <= 0 {
+			tt.Close()
+			t.Fatalf("mode %q: expected scrollable diff container (maxY=%.1f)", mode, diffScroll.MaxY())
+		}
+		outerBefore := state.Scroll.Y()
+		wheelPt := ui.Point{
+			X: boxRect.X + boxRect.W/2,
+			Y: boxRect.Y + boxRect.H/2,
+		}
+		tt.Wheel(wheelPt, 0, 180, true, 0)
+		tt.Frame()
+		if diffScroll.Y() <= 0 {
+			tt.Close()
+			t.Fatalf("mode %q: wheel inside inline diff did not scroll internal box (diffY=%.1f box=%+v list=%+v)",
+				mode, diffScroll.Y(), boxRect, listRect)
+		}
+		if math.Abs(float64(state.Scroll.Y()-outerBefore)) > 2 {
+			tt.Close()
+			t.Fatalf("mode %q: wheel inside inline diff yanked outer chat scroll %.1f -> %.1f", mode, outerBefore, state.Scroll.Y())
+		}
+		if cnt := sampleColors(tt, boxRect, listRect); cnt < 8 {
+			tt.Close()
+			t.Fatalf("mode %q: scrolled inline diff painted blank (uniqueColors=%d)", mode, cnt)
+		}
+
+		switch mode {
+		case ExpandHeightCompact:
+			compactH = boxRect.H
+		case ExpandHeightLarge:
 			largeH = boxRect.H
-		} else if mode == ExpandHeightFull {
-			fullH = boxRect.H
+		case ExpandHeightFull:
+			fullClampedH = boxRect.H
 		}
 		assertReactiveClean(t, tt)
 		tt.Close()
 	}
-	if fullH <= largeH+40 {
-		t.Fatalf("expected full mode height %.1f > large mode %.1f + 40", fullH, largeH)
+	if largeH <= compactH+150 {
+		t.Fatalf("expected large mode height %.1f > compact mode %.1f + 150", largeH, compactH)
+	}
+	if math.Abs(float64(fullClampedH-largeH)) > 2 {
+		t.Fatalf("expected full mode height %.1f clamped to large mode %.1f", fullClampedH, largeH)
 	}
 }

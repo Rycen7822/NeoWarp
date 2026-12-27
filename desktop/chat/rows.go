@@ -1156,9 +1156,9 @@ func renderStreamingReasoningRow(
 					s.Dynamic(func() s.Attr {
 						lim := stateExpandLimits(state)
 						if isLive() {
-							return boundedScrollHeightAttr(lim.ReasoningLive, false)
+							return boundedScrollHeightAttr(lim.ReasoningLive)
 						}
-						return boundedScrollHeightAttr(lim.Reasoning, false)
+						return boundedScrollHeightAttr(lim.Reasoning)
 					}),
 				).Children(func() {
 					ui.Dynamic(func() {
@@ -1214,12 +1214,9 @@ func stateExpandLimitsPeek(state *SessionState) ExpandHeightLimits {
 	return ExpandHeightLimitsFor(state.ExpandHeights.Peek())
 }
 
-func boundedScrollHeightAttr(maxH float32, clipWhenFull bool) s.Attr {
+func boundedScrollHeightAttr(maxH float32) s.Attr {
 	if maxH > 0 {
 		return s.Of(s.MaxHeight(maxH), s.Overflow(s.Scroll))
-	}
-	if clipWhenFull {
-		return s.Overflow(s.Clip)
 	}
 	return s.Of()
 }
@@ -1267,7 +1264,7 @@ func renderDetailsDisclosure(
 					if maxHFn != nil {
 						maxH = maxHFn()
 					}
-					return boundedScrollHeightAttr(maxH, false)
+					return boundedScrollHeightAttr(maxH)
 				}),
 				s.Radius(ChatRadiusMD),
 				s.Background(ct.CodeBG),
@@ -1676,7 +1673,7 @@ func renderCrossRowWorkRun(
 			s.Gap(4),
 			s.Dynamic(func() s.Attr {
 				if boundedLive.Get() {
-					return boundedScrollHeightAttr(stateExpandLimits(state).WorkRunLive, false)
+					return boundedScrollHeightAttr(stateExpandLimits(state).WorkRunLive)
 				}
 				return s.Of()
 			}),
@@ -1884,7 +1881,7 @@ func renderGroupedToolRun(
 			s.Gap(4),
 			s.Dynamic(func() s.Attr {
 				if boundedLive.Get() {
-					return boundedScrollHeightAttr(stateExpandLimits(state).WorkRunLive, false)
+					return boundedScrollHeightAttr(stateExpandLimits(state).WorkRunLive)
 				}
 				return s.Of()
 			}),
@@ -2147,9 +2144,9 @@ func renderReasoningBlock(
 					s.Dynamic(func() s.Attr {
 						lim := stateExpandLimits(state)
 						if isLive() {
-							return boundedScrollHeightAttr(lim.ReasoningLive, false)
+							return boundedScrollHeightAttr(lim.ReasoningLive)
 						}
-						return boundedScrollHeightAttr(lim.Reasoning, false)
+						return boundedScrollHeightAttr(lim.Reasoning)
 					}),
 				).Children(func() {
 					isDone := func() bool { return !isLive() }
@@ -3471,7 +3468,7 @@ func renderReactiveToolOutputDrawer(
 	ui.Column().TrackScroll(drawerScroll).Style(
 		s.Width(s.Fill),
 		s.Dynamic(func() s.Attr {
-			return boundedScrollHeightAttr(stateExpandLimits(state).ToolOutput, false)
+			return boundedScrollHeightAttr(stateExpandLimits(state).ToolOutput)
 		}),
 		s.Radius(ChatRadiusMD),
 		s.Background(baseCT.CodeBG),
@@ -4033,7 +4030,11 @@ func renderReactiveInlineDiffCard(
 	}).Style(
 		s.Width(s.Fill),
 		s.Dynamic(func() s.Attr {
-			return boundedScrollHeightAttr(stateExpandLimits(state).InlineDiff, true)
+			maxH := stateExpandLimits(state).InlineDiff
+			if maxH <= 0 {
+				maxH = InlineDiffLargeMaxHeightPX
+			}
+			return boundedScrollHeightAttr(maxH)
 		}),
 		s.Radius(ChatRadiusMD),
 		s.Background(baseCT.CodeBG),
