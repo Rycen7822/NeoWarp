@@ -200,6 +200,7 @@ type Host interface {
 	ToggleShowExitMessage()
 	SetGraphicsBackend(backend config.GraphicsBackend)
 	TogglePreferLowPowerGPU()
+	ToggleHotUpdateAutoSwap()
 	TriggerSelfHotSwap()
 
 	UpdateKeybinding(action, rawChord string) error

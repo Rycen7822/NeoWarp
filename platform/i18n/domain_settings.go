@@ -94,6 +94,8 @@ const (
 	KeySettingsHighAaa701                               Key = "settings.high_aaa_7_0_1"
 	KeySettingsHomeDirectory                            Key = "settings.home_directory"
 	KeySettingsHotSwapNow                               Key = "settings.hot_swap_now"
+	KeySettingsHotUpdateAutoSwap                        Key = "settings.hot_update_auto_swap"
+	KeySettingsHotUpdateAutoSwapDesc                    Key = "settings.hot_update_auto_swap_desc"
 	KeySettingsIdleZeroBackgroundOverhead               Key = "settings.idle_zero_background_overhead"
 	KeySettingsInitialDirectoryForNewlyOpened           Key = "settings.initial_directory_for_newly_opened"
 	KeySettingsInput                                    Key = "settings.input"
@@ -400,24 +402,32 @@ func init() {
 		KeySettingsHighAaa701:                       {en: "High (AAA 7.0:1)", zh: "高对比度（AAA 7.0:1）"},
 		KeySettingsHomeDirectory:                    {en: "Home directory", zh: "用户主目录"},
 		KeySettingsHotSwapNow:                       {en: "Hot-Swap Now", zh: "立即热切换"},
-		KeySettingsIdleZeroBackgroundOverhead:       {en: "Idle (zero background overhead)", zh: "空闲（零后台开销）"},
-		KeySettingsInitialDirectoryForNewlyOpened:   {en: "Initial directory for newly opened tabs.", zh: "新建标签页的初始工作目录策略。"},
-		KeySettingsInput:                            {en: "Input", zh: "输入"},
-		KeySettingsInputPosition:                    {en: "Input position", zh: "输入框位置"},
-		KeySettingsInputType:                        {en: "Input type", zh: "输入模式"},
-		KeySettingsInsertNewTabsAtThe:               {en: "Insert new tabs at the end or immediately after the active tab.", zh: "新建标签页插入到末尾或当前标签右侧。"},
-		KeySettingsInterfaceFont:                    {en: "Interface font", zh: "界面字体"},
-		KeySettingsInterfaceLanguage:                {en: "Interface language", zh: "界面语言"},
-		KeySettingsKeysMouse:                        {en: "Keys & Mouse", zh: "按键与鼠标"},
-		KeySettingsLanguage2:                        {en: "Language", zh: "语言"},
-		KeySettingsLeft:                             {en: "Left", zh: "左侧"},
-		KeySettingsLicense:                          {en: "License", zh: "开源许可"},
-		KeySettingsLightTheme:                       {en: "Light theme", zh: "浅色模式主题"},
-		KeySettingsLineHeight:                       {en: "Line height", zh: "行高"},
-		KeySettingsLinesScrolledByMouseWheel:        {en: "Lines scrolled by mouse wheel", zh: "鼠标滚轮单次滚动行数"},
-		KeySettingsLoadANeowarpJsonOr:               {en: "Load a NeoWarp JSON or YAML solid-color theme file.", zh: "加载 NeoWarp JSON 或 YAML 纯色主题文件。"},
-		KeySettingsLocalOnlyTelemetry:               {en: "Local-only telemetry", zh: "仅本地运行（零遥测）"},
-		KeySettingsMedium:                           {en: "Medium", zh: "中等"},
+		KeySettingsHotUpdateAutoSwap: {
+			en: "Auto-swap GUI updates in background",
+			zh: "后台静默自动热切换界面更新",
+		},
+		KeySettingsHotUpdateAutoSwapDesc: {
+			en: "Silently hot-swap staged GUI updates while unfocused and idle with no interruptible terminal work, without stealing focus.",
+			zh: "检测到已就绪的新版本且窗口未聚焦、无会中断的终端任务时，在后台静默完成界面热切换，不抢占当前焦点。",
+		},
+		KeySettingsIdleZeroBackgroundOverhead:     {en: "Idle (zero background overhead)", zh: "空闲（零后台开销）"},
+		KeySettingsInitialDirectoryForNewlyOpened: {en: "Initial directory for newly opened tabs.", zh: "新建标签页的初始工作目录策略。"},
+		KeySettingsInput:                          {en: "Input", zh: "输入"},
+		KeySettingsInputPosition:                  {en: "Input position", zh: "输入框位置"},
+		KeySettingsInputType:                      {en: "Input type", zh: "输入模式"},
+		KeySettingsInsertNewTabsAtThe:             {en: "Insert new tabs at the end or immediately after the active tab.", zh: "新建标签页插入到末尾或当前标签右侧。"},
+		KeySettingsInterfaceFont:                  {en: "Interface font", zh: "界面字体"},
+		KeySettingsInterfaceLanguage:              {en: "Interface language", zh: "界面语言"},
+		KeySettingsKeysMouse:                      {en: "Keys & Mouse", zh: "按键与鼠标"},
+		KeySettingsLanguage2:                      {en: "Language", zh: "语言"},
+		KeySettingsLeft:                           {en: "Left", zh: "左侧"},
+		KeySettingsLicense:                        {en: "License", zh: "开源许可"},
+		KeySettingsLightTheme:                     {en: "Light theme", zh: "浅色模式主题"},
+		KeySettingsLineHeight:                     {en: "Line height", zh: "行高"},
+		KeySettingsLinesScrolledByMouseWheel:      {en: "Lines scrolled by mouse wheel", zh: "鼠标滚轮单次滚动行数"},
+		KeySettingsLoadANeowarpJsonOr:             {en: "Load a NeoWarp JSON or YAML solid-color theme file.", zh: "加载 NeoWarp JSON 或 YAML 纯色主题文件。"},
+		KeySettingsLocalOnlyTelemetry:             {en: "Local-only telemetry", zh: "仅本地运行（零遥测）"},
+		KeySettingsMedium:                         {en: "Medium", zh: "中等"},
 		KeySettingsMemoryLimitPerTerminalUp: {
 			en: "Memory limit per terminal (up to 256 MiB shared across all panes).",
 			zh: "单个终端的回滚内存上限（所有窗格共享 256 MiB 上限）。",

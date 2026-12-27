@@ -319,6 +319,7 @@ type Settings struct {
 	ShowExitMessage                 bool              `json:"show_exit_message,omitempty"`
 	GraphicsBackend                 GraphicsBackend   `json:"graphics_backend,omitempty"`
 	PreferLowPowerGPU               *bool             `json:"prefer_low_power_gpu,omitempty"`
+	HotUpdateAutoSwap               bool              `json:"hot_update_auto_swap,omitempty"`
 	SecretRedactionEnabled          *bool             `json:"secret_redaction_enabled,omitempty"`
 	CustomSecretPatterns            []SecretPattern   `json:"custom_secret_patterns,omitempty"`
 	ChatDefaultAgent                string            `json:"chat_default_agent,omitempty"`

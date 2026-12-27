@@ -188,6 +188,8 @@ func runSwitchVersionCmd(args []string, deps shimDeps) int {
 	exeSHA := fs.String("exe-sha256", "", "optional expected SHA-256 of target exe")
 	vtSHA := fs.String("ghostty-sha256", "", "optional expected SHA-256 of ghostty-vt.dll")
 	conptySHA := fs.String("conpty-sha256", "", "optional expected SHA-256 of conpty.dll")
+	ptyProtoVer := fs.Int("pty-protocol-version", 0, "optional target PTY protocol version")
+	agentProtoVer := fs.Int("agent-protocol-version", 0, "optional target agent protocol version")
 	runGC := fs.Bool("gc", false, "clean up unreferenced old version directories")
 	if err := fs.Parse(flagArgs); err != nil {
 		return 2
@@ -200,16 +202,23 @@ func runSwitchVersionCmd(args []string, deps shimDeps) int {
 		fmt.Fprintln(deps.stderr, "neowarp-shim: --shim-switch-version requires a version")
 		return 2
 	}
+	if *ptyProtoVer < 0 || *agentProtoVer < 0 {
+		fmt.Fprintln(deps.stderr, "neowarp-shim: protocol version flags must be >= 0")
+		return 2
+	}
 
 	ptr, err := SwitchVersion(*appRoot, ver, SwitchOptions{
-		TargetExeSHA256: *exeSHA,
-		GhosttyVTSHA256: *vtSHA,
-		ConPTYDLLSHA256: *conptySHA,
+		TargetExeSHA256:      *exeSHA,
+		GhosttyVTSHA256:      *vtSHA,
+		ConPTYDLLSHA256:      *conptySHA,
+		PTYProtocolVersion:   *ptyProtoVer,
+		AgentProtocolVersion: *agentProtoVer,
 	})
 	if err != nil {
 		fmt.Fprintf(deps.stderr, "neowarp-shim: switch-version: %v\n", err)
 		return 1
 	}
+	PokeUpdateSignal(*appRoot)
 	var gcRes *GCResult
 	if *runGC {
 		r, _ := CleanupOldVersions(*appRoot, ptr.Version, ptr.PreviousVersion)
@@ -307,23 +316,27 @@ func runInfoCmd(args []string, deps shimDeps) int {
 		return 1
 	}
 	writeJSONLine(deps.stdout, struct {
-		AppRoot         string `json:"app_root"`
-		Version         string `json:"version"`
-		PreviousVersion string `json:"previous_version,omitempty"`
-		VersionDir      string `json:"version_dir"`
-		TargetExe       string `json:"target_exe"`
-		GhosttyVTPath   string `json:"ghostty_vt_path"`
-		ConPTYPath      string `json:"conpty_path,omitempty"`
-		Verified        bool   `json:"verified"`
+		AppRoot              string `json:"app_root"`
+		Version              string `json:"version"`
+		PreviousVersion      string `json:"previous_version,omitempty"`
+		VersionDir           string `json:"version_dir"`
+		TargetExe            string `json:"target_exe"`
+		GhosttyVTPath        string `json:"ghostty_vt_path"`
+		ConPTYPath           string `json:"conpty_path,omitempty"`
+		PTYProtocolVersion   int    `json:"pty_protocol_version,omitempty"`
+		AgentProtocolVersion int    `json:"agent_protocol_version,omitempty"`
+		Verified             bool   `json:"verified"`
 	}{
-		AppRoot:         resolved.AppRoot,
-		Version:         resolved.Version,
-		PreviousVersion: ptr.PreviousVersion,
-		VersionDir:      resolved.VersionDir,
-		TargetExe:       resolved.TargetExe,
-		GhosttyVTPath:   resolved.GhosttyVTPath,
-		ConPTYPath:      resolved.ConPTYPath,
-		Verified:        true,
+		AppRoot:              resolved.AppRoot,
+		Version:              resolved.Version,
+		PreviousVersion:      ptr.PreviousVersion,
+		VersionDir:           resolved.VersionDir,
+		TargetExe:            resolved.TargetExe,
+		GhosttyVTPath:        resolved.GhosttyVTPath,
+		ConPTYPath:           resolved.ConPTYPath,
+		PTYProtocolVersion:   ptr.PTYProtocolVersion,
+		AgentProtocolVersion: ptr.AgentProtocolVersion,
+		Verified:             true,
 	})
 	return 0
 }

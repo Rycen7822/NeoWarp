@@ -40,6 +40,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/platform/sxs"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 	"github.com/Rycen7822/NeoWarp/protocol/viewsv1"
+	"github.com/Rycen7822/NeoWarp/runtime/terminal/ptyhost"
 	"github.com/Rycen7822/NeoWarp/runtime/terminal/session"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -54,14 +55,20 @@ const (
 	EnvSwapV1PID     = "NEOWARP_SWAP_V1_PID"
 	EnvSwapV1HWND    = "NEOWARP_SWAP_V1_HWND"
 
-	hotSwapSchemaVersion       = 1
-	defaultHotUpdatePollPeriod = 1500 * time.Millisecond
-	defaultHotUpdateDebounce   = 300 * time.Millisecond
-	defaultPointerReadRetryGap = 50 * time.Millisecond
-	pointerReadMaxAttempts     = 3
-	defaultHotSwapTimeout      = 15 * time.Second
-	defaultDaemonPollPeriod    = 5 * time.Second
-	maxSwapFrameBytes          = 32 << 20
+	hotSwapSchemaVersion           = 1
+	defaultHotUpdatePollPeriod     = 1500 * time.Millisecond
+	defaultHotUpdateDebounce       = 300 * time.Millisecond
+	defaultHotUpdateEventCoalesce  = 10 * time.Millisecond
+	defaultPointerReadRetryGap     = 50 * time.Millisecond
+	pointerReadMaxAttempts         = 3
+	defaultHotSwapTimeout          = 15 * time.Second
+	defaultDaemonPollPeriod        = 5 * time.Second
+	defaultAutoSwapGrace           = 2 * time.Second
+	defaultAutoSwapFailureCooldown = 60 * time.Second
+	maxAutoSwapFailureCooldown     = 10 * time.Minute
+	defaultAutoSwapMaxFailures     = 3
+	maxSwapFrameBytes              = 32 << 20
+	maxPokeReadBytes               = 128
 )
 
 type swapListener interface {
@@ -366,34 +373,52 @@ type swapChildSpawnFunc func(appRoot string, env []string) (<-chan swapChildExit
 type HotUpdateController struct {
 	sh *Shell
 
-	mu               sync.Mutex
-	appRoot          string
-	activeVersion    string
-	activeExeHash    string
-	activeExeHashed  bool
-	started          bool
-	stopped          bool
-	cancel           context.CancelFunc
-	doneCh           chan struct{}
-	lastModTime      time.Time
-	lastSize         int64
-	hasLastStat      bool
-	pendingTarget    *sxs.ResolvedTarget
-	failedVersions   map[string]bool
-	swapInFlight     bool
-	recheckAfterSwap bool
+	mu                     sync.Mutex
+	appRoot                string
+	activeVersion          string
+	activeExeHash          string
+	activeExeHashed        bool
+	started                bool
+	stopped                bool
+	cancel                 context.CancelFunc
+	doneCh                 chan struct{}
+	watchReady             chan struct{}
+	autoSwapWakeCh         chan struct{}
+	lastModTime            time.Time
+	lastSize               int64
+	hasLastStat            bool
+	lastPokeModTime        time.Time
+	lastPokeSize           int64
+	lastPokeContent        string
+	hasLastPokeStat        bool
+	pendingTarget          *sxs.ResolvedTarget
+	pendingDetectedAt      time.Time
+	failedVersions         map[string]bool
+	swapInFlight           bool
+	rollbackInProgress     bool
+	recheckAfterSwap       bool
+	autoSwapCooldownUntil  time.Time
+	autoSwapConsecFailures int
 
-	pollPeriod     time.Duration
-	debouncePeriod time.Duration
-	retryGap       time.Duration
-	swapTimeout    time.Duration
-	daemonPollGap  time.Duration
+	pollPeriod          time.Duration
+	debouncePeriod      time.Duration
+	eventCoalesce       time.Duration
+	retryGap            time.Duration
+	swapTimeout         time.Duration
+	daemonPollGap       time.Duration
+	autoSwapGrace       time.Duration
+	autoSwapCooldown    time.Duration
+	autoSwapMaxFailures int
 
+	nowFn            func() time.Time
+	windowFocusedFn  func() bool
 	spawnChild       swapChildSpawnFunc
 	rollbackRunner   func(appRoot string) error
 	stagedDaemonHash func() (string, error)
 	visualSettleFn   func()
 	closeForSwapFn   func() error
+
+	autoSwapEvalQueued atomic.Bool
 
 	daemonMu          sync.Mutex
 	daemonPollCancel  context.CancelFunc
@@ -427,11 +452,16 @@ func newHotUpdateController(sh *Shell) *HotUpdateController {
 		appRoot:                appRoot,
 		activeVersion:          activeVer,
 		failedVersions:         make(map[string]bool),
+		autoSwapWakeCh:         make(chan struct{}, 1),
 		pollPeriod:             defaultHotUpdatePollPeriod,
 		debouncePeriod:         defaultHotUpdateDebounce,
+		eventCoalesce:          defaultHotUpdateEventCoalesce,
 		retryGap:               defaultPointerReadRetryGap,
 		swapTimeout:            defaultHotSwapTimeout,
 		daemonPollGap:          defaultDaemonPollPeriod,
+		autoSwapGrace:          defaultAutoSwapGrace,
+		autoSwapCooldown:       defaultAutoSwapFailureCooldown,
+		autoSwapMaxFailures:    defaultAutoSwapMaxFailures,
 		updateAvailable:        ui.NewSignal(false),
 		availableVersion:       ui.NewSignal(""),
 		swapInFlightSig:        ui.NewSignal(false),
@@ -459,14 +489,16 @@ func (hc *HotUpdateController) Start() {
 	}
 	ctx, cancel := context.WithCancel(parent)
 	done := make(chan struct{})
+	ready := make(chan struct{})
 	hc.started = true
 	hc.cancel = cancel
 	hc.doneCh = done
+	hc.watchReady = ready
 	hc.mu.Unlock()
 
 	go func() {
 		defer close(done)
-		hc.watchLoop(ctx)
+		hc.watchLoop(ctx, ready)
 	}()
 }
 
@@ -476,6 +508,7 @@ func (hc *HotUpdateController) Stop() {
 		return
 	}
 	hc.stopDaemonUpgradePoll()
+	hc.autoSwapEvalQueued.Store(false)
 	hc.mu.Lock()
 	hc.stopped = true
 	cancel := hc.cancel
@@ -514,17 +547,198 @@ func (hc *HotUpdateController) IsVersionFailed(version string) bool {
 	return hc.failedVersions[strings.TrimSpace(version)]
 }
 
-func (hc *HotUpdateController) watchLoop(ctx context.Context) {
-	_, _ = hc.CheckNow()
+// NotifyAutoSwapPolicyChanged wakes the watcher to re-evaluate silent auto-swap eligibility.
+func (hc *HotUpdateController) NotifyAutoSwapPolicyChanged() {
+	if hc == nil {
+		return
+	}
+	hc.mu.Lock()
+	hc.wakeAutoSwapLocked()
+	hc.mu.Unlock()
+}
+
+// AutoSwapCircuitOpen reports whether consecutive swap failures tripped the silent auto-swap circuit breaker.
+func (hc *HotUpdateController) AutoSwapCircuitOpen() bool {
+	if hc == nil {
+		return false
+	}
+	hc.mu.Lock()
+	defer hc.mu.Unlock()
+	return hc.autoSwapConsecFailures >= hc.effectiveAutoSwapMaxFailuresLocked()
+}
+
+func (hc *HotUpdateController) nowLocked() time.Time {
+	if hc.nowFn != nil {
+		return hc.nowFn()
+	}
+	return time.Now()
+}
+
+func (hc *HotUpdateController) effectiveAutoSwapGraceLocked() time.Duration {
+	if hc.autoSwapGrace < 0 {
+		return 0
+	}
+	return hc.autoSwapGrace
+}
+
+func (hc *HotUpdateController) effectiveAutoSwapCooldownLocked() time.Duration {
+	if hc.autoSwapCooldown < 0 {
+		return 0
+	}
+	return hc.autoSwapCooldown
+}
+
+func (hc *HotUpdateController) effectiveAutoSwapMaxFailuresLocked() int {
+	if hc.autoSwapMaxFailures <= 0 {
+		return defaultAutoSwapMaxFailures
+	}
+	return hc.autoSwapMaxFailures
+}
+
+func (hc *HotUpdateController) wakeAutoSwapLocked() {
+	if hc.autoSwapWakeCh == nil {
+		return
+	}
+	select {
+	case hc.autoSwapWakeCh <- struct{}{}:
+	default:
+	}
+}
+
+func (hc *HotUpdateController) isAutoSwapEnabled() bool {
+	if hc == nil || hc.sh == nil {
+		return false
+	}
+	return hc.sh.Settings().HotUpdateAutoSwap
+}
+
+func readPokeFileSnapshot(pokePath string) (time.Time, int64, string, bool) {
+	if pokePath == "" {
+		return time.Time{}, 0, "", false
+	}
+	info, err := os.Stat(pokePath)
+	if err != nil || info.IsDir() {
+		return time.Time{}, 0, "", false
+	}
+	f, err := os.Open(pokePath)
+	if err != nil {
+		return info.ModTime(), info.Size(), "", true
+	}
+	defer func() { _ = f.Close() }()
+	raw, _ := io.ReadAll(io.LimitReader(f, maxPokeReadBytes))
+	return info.ModTime(), info.Size(), string(raw), true
+}
+
+func (hc *HotUpdateController) syncWatchSnapshot(ptrPath, pokePath string) {
+	ptrInfo, ptrErr := os.Stat(ptrPath)
+	pokeMod, pokeSize, pokeBody, pokeOK := readPokeFileSnapshot(pokePath)
+
+	hc.mu.Lock()
+	if ptrErr == nil && !ptrInfo.IsDir() {
+		hc.lastModTime = ptrInfo.ModTime()
+		hc.lastSize = ptrInfo.Size()
+		hc.hasLastStat = true
+	}
+	if pokeOK {
+		hc.lastPokeModTime = pokeMod
+		hc.lastPokeSize = pokeSize
+		hc.lastPokeContent = pokeBody
+		hc.hasLastPokeStat = true
+	}
+	hc.mu.Unlock()
+}
+
+func (hc *HotUpdateController) detectWatchChanges(ptrPath, pokePath string) (ptrChanged, pokeChanged bool) {
+	ptrInfo, ptrErr := os.Stat(ptrPath)
+	pokeMod, pokeSize, pokeBody, pokeOK := readPokeFileSnapshot(pokePath)
+
+	hc.mu.Lock()
+	if ptrErr == nil && !ptrInfo.IsDir() {
+		if !hc.hasLastStat || !ptrInfo.ModTime().Equal(hc.lastModTime) || ptrInfo.Size() != hc.lastSize {
+			hc.lastModTime = ptrInfo.ModTime()
+			hc.lastSize = ptrInfo.Size()
+			hc.hasLastStat = true
+			ptrChanged = true
+		}
+	}
+	if pokeOK {
+		if !hc.hasLastPokeStat ||
+			!pokeMod.Equal(hc.lastPokeModTime) ||
+			pokeSize != hc.lastPokeSize ||
+			pokeBody != hc.lastPokeContent {
+			hc.lastPokeModTime = pokeMod
+			hc.lastPokeSize = pokeSize
+			hc.lastPokeContent = pokeBody
+			hc.hasLastPokeStat = true
+			pokeChanged = true
+		}
+	}
+	hc.mu.Unlock()
+	return ptrChanged, pokeChanged
+}
+
+func (hc *HotUpdateController) watchLoop(ctx context.Context, ready chan struct{}) {
 	hc.mu.Lock()
 	period := hc.pollPeriod
 	debounce := hc.debouncePeriod
+	coalesce := hc.eventCoalesce
 	appRoot := hc.appRoot
+	wakeCh := hc.autoSwapWakeCh
 	hc.mu.Unlock()
 	if period <= 0 {
 		period = defaultHotUpdatePollPeriod
 	}
+	if coalesce < 0 {
+		coalesce = 0
+	}
 	ptrPath := filepath.Join(appRoot, sxs.PointerFileName)
+	pokePath := sxs.UpdatePokePath(appRoot)
+
+	watchCh, _ := sxs.WatchUpdateDir(ctx, appRoot)
+	defer func() {
+		if watchCh != nil {
+			for range watchCh {
+			}
+		}
+	}()
+
+	hc.syncWatchSnapshot(ptrPath, pokePath)
+	_, _ = hc.CheckNow()
+
+	var autoTimer *time.Timer
+	var autoTimerC <-chan time.Time
+	stopAutoTimer := func() {
+		if autoTimer != nil {
+			if !autoTimer.Stop() {
+				select {
+				case <-autoTimer.C:
+				default:
+				}
+			}
+			autoTimer = nil
+			autoTimerC = nil
+		}
+	}
+	defer stopAutoTimer()
+
+	rearmAutoSwapTimer := func() {
+		stopAutoTimer()
+		delay, ok := hc.nextAutoSwapDelay()
+		if !ok {
+			return
+		}
+		if delay <= 0 {
+			hc.scheduleAutoSwapEvalOnUI()
+			return
+		}
+		autoTimer = time.NewTimer(delay)
+		autoTimerC = autoTimer.C
+	}
+	rearmAutoSwapTimer()
+	if ready != nil {
+		close(ready)
+	}
+
 	ticker := time.NewTicker(period)
 	defer ticker.Stop()
 
@@ -532,32 +746,76 @@ func (hc *HotUpdateController) watchLoop(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
-			info, err := os.Stat(ptrPath)
-			if err != nil {
+		case _, ok := <-watchCh:
+			if !ok {
+				watchCh = nil
 				continue
 			}
-			hc.mu.Lock()
-			changed := !hc.hasLastStat || !info.ModTime().Equal(hc.lastModTime) || info.Size() != hc.lastSize
-			if changed {
-				hc.lastModTime = info.ModTime()
-				hc.lastSize = info.Size()
-				hc.hasLastStat = true
-			}
-			hc.mu.Unlock()
-			if !changed {
+			ptrChanged, pokeChanged := hc.detectWatchChanges(ptrPath, pokePath)
+			if !ptrChanged && !pokeChanged {
 				continue
 			}
-			if debounce > 0 {
-				t := time.NewTimer(debounce)
-				select {
-				case <-ctx.Done():
-					t.Stop()
-					return
-				case <-t.C:
+			if !pokeChanged && coalesce > 0 {
+				wait := coalesce
+				if debounce > 0 && debounce < wait {
+					wait = debounce
+				}
+				t := time.NewTimer(wait)
+				settled := false
+				for !settled {
+					select {
+					case <-ctx.Done():
+						t.Stop()
+						return
+					case <-t.C:
+						settled = true
+					case _, wok := <-watchCh:
+						if !wok {
+							watchCh = nil
+							continue
+						}
+						_, pChg := hc.detectWatchChanges(ptrPath, pokePath)
+						if pChg {
+							t.Stop()
+							settled = true
+						}
+					}
 				}
 			}
 			_, _ = hc.CheckNow()
+			rearmAutoSwapTimer()
+		case <-wakeCh:
+			rearmAutoSwapTimer()
+		case <-autoTimerC:
+			autoTimer = nil
+			autoTimerC = nil
+			hc.scheduleAutoSwapEvalOnUI()
+		case <-ticker.C:
+			ptrChanged, pokeChanged := hc.detectWatchChanges(ptrPath, pokePath)
+			if ptrChanged || pokeChanged {
+				if !pokeChanged && debounce > 0 {
+					t := time.NewTimer(debounce)
+					select {
+					case <-ctx.Done():
+						t.Stop()
+						return
+					case <-t.C:
+					}
+				}
+				_, _ = hc.CheckNow()
+				rearmAutoSwapTimer()
+				continue
+			}
+			if autoTimer == nil {
+				if delay, ok := hc.nextAutoSwapDelay(); ok {
+					if delay <= 0 {
+						hc.scheduleAutoSwapEvalOnUI()
+					} else {
+						autoTimer = time.NewTimer(delay)
+						autoTimerC = autoTimer.C
+					}
+				}
+			}
 		}
 	}
 }
@@ -643,7 +901,19 @@ func (hc *HotUpdateController) CheckNow() (bool, error) {
 
 func (hc *HotUpdateController) setPendingTarget(target *sxs.ResolvedTarget) {
 	hc.mu.Lock()
-	hc.pendingTarget = target
+	switch {
+	case target == nil:
+		hc.pendingTarget = nil
+		hc.pendingDetectedAt = time.Time{}
+	case hc.pendingTarget == nil ||
+		hc.pendingTarget.Version != target.Version ||
+		!strings.EqualFold(hc.pendingTarget.Pointer.TargetExeSHA256, target.Pointer.TargetExeSHA256):
+		hc.pendingTarget = target
+		hc.pendingDetectedAt = hc.nowLocked()
+	default:
+		hc.pendingTarget = target
+	}
+	hc.wakeAutoSwapLocked()
 	hc.mu.Unlock()
 
 	avail := target != nil
@@ -663,6 +933,197 @@ func (hc *HotUpdateController) setPendingTarget(target *sxs.ResolvedTarget) {
 	}
 }
 
+func (hc *HotUpdateController) targetPTYProtocolVersionLocked() int {
+	if hc != nil && hc.pendingTarget != nil && hc.pendingTarget.Pointer.PTYProtocolVersion > 0 {
+		return hc.pendingTarget.Pointer.PTYProtocolVersion
+	}
+	return ptyhost.ProtocolVersion
+}
+
+// HasInterruptibleTerminalWork reports active terminal panes incompatible with the pending target's PTY protocol.
+func (hc *HotUpdateController) HasInterruptibleTerminalWork() []workspace.ActiveTerminalSummary {
+	if hc == nil || hc.sh == nil || hc.sh.workspace == nil {
+		return nil
+	}
+	hc.mu.Lock()
+	targetProto := hc.targetPTYProtocolVersionLocked()
+	hc.mu.Unlock()
+	return hc.interruptibleTerminalWorkForTarget(targetProto)
+}
+
+func (hc *HotUpdateController) interruptibleTerminalWorkForTarget(targetProto int) []workspace.ActiveTerminalSummary {
+	if hc == nil || hc.sh == nil || hc.sh.workspace == nil {
+		return nil
+	}
+	if targetProto <= 0 {
+		targetProto = ptyhost.ProtocolVersion
+	}
+	all := hc.sh.workspace.HasActiveTerminalWork()
+	if len(all) == 0 {
+		return nil
+	}
+	var out []workspace.ActiveTerminalSummary
+	for _, item := range all {
+		if !hc.paneSurvivesTargetPTYProtocol(item, targetProto) {
+			item.SurvivesHotSwap = false
+			out = append(out, item)
+		}
+	}
+	return out
+}
+
+func (hc *HotUpdateController) paneSurvivesTargetPTYProtocol(
+	item workspace.ActiveTerminalSummary,
+	targetProto int,
+) bool {
+	if !item.SurvivesHotSwap {
+		return false
+	}
+	sess := hc.sh.workspace.SessionForPane(item.PaneID)
+	if sess == nil || sess.Closed() {
+		return false
+	}
+	ref, ok := sess.HostRef()
+	if !ok {
+		return false
+	}
+	paneProto := ref.ProtocolVersion
+	if paneProto <= 0 {
+		paneProto = ptyhost.ProtocolVersion
+	}
+	return paneProto == targetProto
+}
+
+func (hc *HotUpdateController) nextAutoSwapDelay() (time.Duration, bool) {
+	if !hc.isAutoSwapEnabled() {
+		return 0, false
+	}
+	hc.mu.Lock()
+	defer hc.mu.Unlock()
+	if hc.stopped || hc.swapInFlight || hc.rollbackInProgress || hc.pendingTarget == nil {
+		return 0, false
+	}
+	if hc.failedVersions[hc.pendingTarget.Version] {
+		return 0, false
+	}
+	if hc.autoSwapConsecFailures >= hc.effectiveAutoSwapMaxFailuresLocked() {
+		return 0, false
+	}
+	now := hc.nowLocked()
+	var readyAt time.Time
+	grace := hc.effectiveAutoSwapGraceLocked()
+	if !hc.pendingDetectedAt.IsZero() && grace > 0 {
+		readyAt = hc.pendingDetectedAt.Add(grace)
+	}
+	if !hc.autoSwapCooldownUntil.IsZero() && hc.autoSwapCooldownUntil.After(readyAt) {
+		readyAt = hc.autoSwapCooldownUntil
+	}
+	if readyAt.IsZero() || !now.Before(readyAt) {
+		return 0, true
+	}
+	return readyAt.Sub(now), true
+}
+
+func (hc *HotUpdateController) scheduleAutoSwapEvalOnUI() {
+	if hc == nil || hc.sh == nil || hc.sh.closed.Load() {
+		return
+	}
+	if !hc.autoSwapEvalQueued.CompareAndSwap(false, true) {
+		return
+	}
+	hc.sh.postSurfaceUI(func() {
+		hc.autoSwapEvalQueued.Store(false)
+		hc.tryAutoSwapOnUI()
+	})
+}
+
+func (hc *HotUpdateController) isWindowFocusedOnUI() bool {
+	if hc == nil || hc.sh == nil {
+		return true
+	}
+	hc.mu.Lock()
+	override := hc.windowFocusedFn
+	hc.mu.Unlock()
+	if override != nil {
+		return override()
+	}
+	if hc.sh.windowPausedAtomic.Load() {
+		return false
+	}
+	hc.sh.mu.RLock()
+	win := hc.sh.win
+	hc.sh.mu.RUnlock()
+	if win != nil && !win.IsDestroyed() {
+		return win.IsFocused()
+	}
+	if c := hc.sh.uiCtx.Live(); c != nil {
+		return c.WindowActive().Peek()
+	}
+	return true
+}
+
+func (hc *HotUpdateController) hasActiveBlockingDialogOnUI() bool {
+	if hc == nil || hc.sh == nil {
+		return true
+	}
+	if hc.swapInFlightSig != nil && hc.swapInFlightSig.Peek() {
+		return true
+	}
+	if hc.terminalGuardOpen != nil && hc.terminalGuardOpen.Peek() {
+		return true
+	}
+	if hc.daemonConfirmOpen != nil && hc.daemonConfirmOpen.Peek() {
+		return true
+	}
+	if hc.sh.confirmCloseOpen != nil && hc.sh.confirmCloseOpen.Peek() {
+		return true
+	}
+	return false
+}
+
+func (hc *HotUpdateController) tryAutoSwapOnUI() bool {
+	if hc == nil || hc.sh == nil || hc.sh.closed.Load() || hc.sh.IsClosingForHotSwap() {
+		return false
+	}
+	if !hc.isAutoSwapEnabled() {
+		return false
+	}
+	hc.mu.Lock()
+	if hc.stopped || hc.swapInFlight || hc.rollbackInProgress || hc.pendingTarget == nil {
+		hc.mu.Unlock()
+		return false
+	}
+	if hc.failedVersions[hc.pendingTarget.Version] ||
+		hc.autoSwapConsecFailures >= hc.effectiveAutoSwapMaxFailuresLocked() {
+		hc.mu.Unlock()
+		return false
+	}
+	now := hc.nowLocked()
+	if !hc.autoSwapCooldownUntil.IsZero() && now.Before(hc.autoSwapCooldownUntil) {
+		hc.mu.Unlock()
+		return false
+	}
+	grace := hc.effectiveAutoSwapGraceLocked()
+	if grace > 0 && !hc.pendingDetectedAt.IsZero() && now.Sub(hc.pendingDetectedAt) < grace {
+		hc.mu.Unlock()
+		return false
+	}
+	targetProto := hc.targetPTYProtocolVersionLocked()
+	hc.mu.Unlock()
+
+	if hc.hasActiveBlockingDialogOnUI() {
+		return false
+	}
+	if hc.isWindowFocusedOnUI() {
+		return false
+	}
+	if len(hc.interruptibleTerminalWorkForTarget(targetProto)) > 0 {
+		return false
+	}
+	hc.StartHotSwap()
+	return true
+}
+
 // TriggerHotSwap enforces the Terminal Activity Guard on the UI thread before initiating an overlap swap.
 func (hc *HotUpdateController) TriggerHotSwap() {
 	if hc == nil || hc.sh == nil {
@@ -675,17 +1136,14 @@ func (hc *HotUpdateController) TriggerHotSwap() {
 	if !hasTarget || inFlight {
 		return
 	}
-	if hc.sh.workspace != nil {
-		active := hc.sh.workspace.HasInterruptibleTerminalWork()
-		if len(active) > 0 {
-			if hc.terminalGuardItems != nil {
-				hc.terminalGuardItems.Set(active)
-			}
-			if hc.terminalGuardOpen != nil {
-				hc.terminalGuardOpen.Set(true)
-			}
-			return
+	if active := hc.HasInterruptibleTerminalWork(); len(active) > 0 {
+		if hc.terminalGuardItems != nil {
+			hc.terminalGuardItems.Set(active)
 		}
+		if hc.terminalGuardOpen != nil {
+			hc.terminalGuardOpen.Set(true)
+		}
+		return
 	}
 	hc.StartHotSwap()
 }
@@ -808,6 +1266,10 @@ func (hc *HotUpdateController) runHotSwap(
 	hc.sh.stopUIWakeListener()
 
 	rollback := func(reason string) {
+		hc.mu.Lock()
+		hc.rollbackInProgress = true
+		hc.mu.Unlock()
+
 		if !isSelfSwap && appRoot != "" && activeVer != "" && activeVer != target.Version {
 			if target.Pointer.PreviousVersion != "" && target.Pointer.PreviousVersion == activeVer {
 				if rollbackFn != nil {
@@ -826,10 +1288,22 @@ func (hc *HotUpdateController) runHotSwap(
 		if !isSelfSwap && target.Version != "" {
 			hc.failedVersions[target.Version] = true
 			hc.pendingTarget = nil
+			hc.pendingDetectedAt = time.Time{}
+			hc.autoSwapConsecFailures++
+			if cooldown := hc.effectiveAutoSwapCooldownLocked(); cooldown > 0 {
+				shift := min(hc.autoSwapConsecFailures-1, 4)
+				backoff := cooldown << shift
+				if backoff > maxAutoSwapFailureCooldown {
+					backoff = maxAutoSwapFailureCooldown
+				}
+				hc.autoSwapCooldownUntil = hc.nowLocked().Add(backoff)
+			}
 		}
 		hc.swapInFlight = false
+		hc.rollbackInProgress = false
 		needRecheck := hc.recheckAfterSwap
 		hc.recheckAfterSwap = false
+		hc.wakeAutoSwapLocked()
 		hc.mu.Unlock()
 
 		if hc.sh.wb != nil && hc.sh.wb.ade != nil {

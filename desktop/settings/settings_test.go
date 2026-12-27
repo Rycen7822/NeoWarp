@@ -140,23 +140,24 @@ func TestSplitShortcutChord(t *testing.T) {
 }
 
 type fakeSettingsHost struct {
-	tr                    *i18n.Translator
-	st                    config.Settings
-	km                    *config.Keymap
-	state                 *State
-	lastAction            string
-	lastChord             string
-	opacity               int
-	selfControlToggles    int
-	externalToggles       int
-	copyConfigCalls       int
-	resetTokenCalls       int
-	liveMinRefreshCalls   []int
-	liveMaxPointsCalls    []int
-	liveIdleSlowdownCalls []int
-	liveAutoPauseCalls    []bool
-	liveLoopbackCalls     []bool
-	selfHotSwapCalls      int
+	tr                       *i18n.Translator
+	st                       config.Settings
+	km                       *config.Keymap
+	state                    *State
+	lastAction               string
+	lastChord                string
+	opacity                  int
+	selfControlToggles       int
+	externalToggles          int
+	copyConfigCalls          int
+	resetTokenCalls          int
+	liveMinRefreshCalls      []int
+	liveMaxPointsCalls       []int
+	liveIdleSlowdownCalls    []int
+	liveAutoPauseCalls       []bool
+	liveLoopbackCalls        []bool
+	hotUpdateAutoSwapToggles int
+	selfHotSwapCalls         int
 }
 
 func (h *fakeSettingsHost) Translator() *i18n.Translator { return h.tr }
@@ -238,7 +239,11 @@ func (h *fakeSettingsHost) ToggleShowExitMessage()                    {}
 func (h *fakeSettingsHost) SetGraphicsBackend(config.GraphicsBackend) {
 }
 func (h *fakeSettingsHost) TogglePreferLowPowerGPU() {}
-func (h *fakeSettingsHost) TriggerSelfHotSwap()      { h.selfHotSwapCalls++ }
+func (h *fakeSettingsHost) ToggleHotUpdateAutoSwap() {
+	h.hotUpdateAutoSwapToggles++
+	h.st.HotUpdateAutoSwap = !h.st.HotUpdateAutoSwap
+}
+func (h *fakeSettingsHost) TriggerSelfHotSwap() { h.selfHotSwapCalls++ }
 func (h *fakeSettingsHost) UpdateKeybinding(action, rawChord string) error {
 	h.lastAction = action
 	h.lastChord = rawChord
@@ -780,6 +785,70 @@ func TestGraphicsChangedShowsHotSwapNowButton(t *testing.T) {
 			tt.Frame()
 			if host.selfHotSwapCalls != 1 {
 				t.Fatalf("TriggerSelfHotSwap calls = %d, want 1", host.selfHotSwapCalls)
+			}
+		})
+	}
+}
+
+func TestSettingsHotUpdateAutoSwapToggleAndLocales(t *testing.T) {
+	for _, tc := range []struct {
+		loc   i18n.Locale
+		query string
+	}{
+		{loc: i18n.LocaleEN, query: "hot update"},
+		{loc: i18n.LocaleZhCN, query: "热切换"},
+	} {
+		t.Run(string(tc.loc), func(t *testing.T) {
+			tr := i18n.NewTranslator(tc.loc)
+			st := config.DefaultSettings()
+			st.Locale = tc.loc
+			km, _ := config.NewKeymap(nil)
+			state := NewState(st)
+			state.Open.Set(true)
+			state.Active.Set(true)
+			state.Section.Set(SectionFeatures)
+
+			host := &fakeSettingsHost{tr: tr, st: st, km: km, state: state, opacity: 100}
+			rev := ui.NewSignal(0)
+			tokens := kit.TokensFromTheme(theme.Campbell(), st.UIFont, st.TerminalFont)
+			tokens.Locale = tc.loc
+
+			tt := ui.NewTester(func() {
+				ui.Dynamic(func() {
+					_ = rev.Get()
+					Render(ViewProps{
+						Tokens: tokens,
+						State:  state,
+						Host:   host,
+					})
+				})
+			}, 1280, 2600)
+			defer tt.Close()
+			tt.Frame()
+
+			state.Search.Set(tc.query)
+			tt.Frame()
+			if !tt.HasText(tr.T(i18n.KeySettingsNavFeatures)) {
+				t.Fatalf("search %q did not match Features nav item", tc.query)
+			}
+			state.Search.Set("")
+			tt.Frame()
+
+			if !tt.HasText(tr.T(i18n.KeySettingsHotUpdateAutoSwap)) {
+				t.Fatalf("missing auto-swap title %q", tr.T(i18n.KeySettingsHotUpdateAutoSwap))
+			}
+			if !tt.HasText(tr.T(i18n.KeySettingsHotUpdateAutoSwapDesc)) {
+				t.Fatalf("missing auto-swap desc %q", tr.T(i18n.KeySettingsHotUpdateAutoSwapDesc))
+			}
+
+			if err := tt.Click("Auto-swap GUI updates in background"); err != nil {
+				t.Fatalf("click auto-swap toggle: %v", err)
+			}
+			rev.Set(rev.Peek() + 1)
+			tt.Frame()
+			if host.hotUpdateAutoSwapToggles != 1 || !host.st.HotUpdateAutoSwap {
+				t.Fatalf("toggle state = (calls=%d, enabled=%v), want (1, true)",
+					host.hotUpdateAutoSwapToggles, host.st.HotUpdateAutoSwap)
 			}
 		})
 	}

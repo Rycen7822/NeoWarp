@@ -900,3 +900,48 @@ func TestLiveUIAndRightBoardSettingsRoundTripAndClamping(t *testing.T) {
 		})
 	}
 }
+
+func TestHotUpdateAutoSwapSettingDefaultsAndRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	store, err := NewFileStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewFileStore: %v", err)
+	}
+
+	def := DefaultSettings()
+	if def.HotUpdateAutoSwap {
+		t.Fatal("HotUpdateAutoSwap must default to false")
+	}
+	rawDef, err := json.Marshal(def)
+	if err != nil {
+		t.Fatalf("marshal defaults: %v", err)
+	}
+	if strings.Contains(string(rawDef), "hot_update_auto_swap") {
+		t.Fatalf("default JSON should omit hot_update_auto_swap via omitempty, got %s", string(rawDef))
+	}
+
+	enabled := DefaultSettings()
+	enabled.HotUpdateAutoSwap = true
+	if err := store.Save(ctx, enabled); err != nil {
+		t.Fatalf("Save enabled: %v", err)
+	}
+	loaded, err := store.Load(ctx)
+	if err != nil {
+		t.Fatalf("Load enabled: %v", err)
+	}
+	if !loaded.HotUpdateAutoSwap {
+		t.Fatal("expected HotUpdateAutoSwap=true after save/load round-trip")
+	}
+
+	loaded.HotUpdateAutoSwap = false
+	if err := store.Save(ctx, loaded); err != nil {
+		t.Fatalf("Save disabled: %v", err)
+	}
+	reloaded, err := store.Load(ctx)
+	if err != nil {
+		t.Fatalf("Load disabled: %v", err)
+	}
+	if reloaded.HotUpdateAutoSwap {
+		t.Fatal("expected HotUpdateAutoSwap=false after disabling")
+	}
+}

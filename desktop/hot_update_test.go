@@ -1,6 +1,7 @@
 package desktop
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -1891,4 +1892,461 @@ func (c *testTermPipeConn) Close() error {
 		_ = c.r.Close()
 	}
 	return nil
+}
+
+func stageFakeSxSVersionWithProto(t *testing.T, appRoot, ver string, ptyProto, agentProto int) sxs.CurrentPointer {
+	t.Helper()
+	verDir := filepath.Join(appRoot, sxs.VersionsDirName, ver)
+	if err := os.MkdirAll(verDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll %s: %v", verDir, err)
+	}
+	if err := os.WriteFile(filepath.Join(verDir, sxs.DefaultTargetExe), []byte("exe-"+ver), 0o755); err != nil {
+		t.Fatalf("WriteFile exe: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(verDir, sxs.DefaultGhosttyVTDLL), []byte("vt-"+ver), 0o644); err != nil {
+		t.Fatalf("WriteFile vt: %v", err)
+	}
+	ptr, err := sxs.SwitchVersion(appRoot, ver, sxs.SwitchOptions{
+		PTYProtocolVersion:   ptyProto,
+		AgentProtocolVersion: agentProto,
+	})
+	if err != nil {
+		t.Fatalf("SwitchVersion(%s): %v", ver, err)
+	}
+	return ptr
+}
+
+func TestHotUpdateWatchLoopSub50msPokeDetection(t *testing.T) {
+	if runtime.GOOS != "windows" && runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("OS directory notifications tested on windows/linux/darwin")
+	}
+	loadGhosttyForTest(t)
+	t.Setenv(EnvAppRoot, "")
+	t.Setenv(EnvActiveVersion, "")
+
+	appRoot := t.TempDir()
+	ptr100 := stageFakeSxSVersionWithProto(t, appRoot, "1.0.0", ptyhost.ProtocolVersion, 1)
+
+	ver110Dir := filepath.Join(appRoot, sxs.VersionsDirName, "1.1.0")
+	if err := os.MkdirAll(ver110Dir, 0o755); err != nil {
+		t.Fatalf("MkdirAll 1.1.0: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(ver110Dir, sxs.DefaultTargetExe), []byte("exe-1.1.0"), 0o755); err != nil {
+		t.Fatalf("WriteFile 1.1.0 exe: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(ver110Dir, sxs.DefaultGhosttyVTDLL), []byte("vt-1.1.0"), 0o644); err != nil {
+		t.Fatalf("WriteFile 1.1.0 vt: %v", err)
+	}
+
+	sh, err := NewShell(ShellConfig{
+		AppVersion:  "1.0.0",
+		DataDir:     t.TempDir(),
+		ConnFactory: pipeConnFactory,
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	hc := sh.HotUpdate()
+	hc.mu.Lock()
+	hc.appRoot = appRoot
+	hc.activeVersion = "1.0.0"
+	hc.activeExeHashed = true
+	hc.activeExeHash = ptr100.TargetExeSHA256
+	hc.pollPeriod = 10 * time.Second
+	hc.debouncePeriod = 300 * time.Millisecond
+	hc.mu.Unlock()
+
+	hc.Start()
+	hc.mu.Lock()
+	ready := hc.watchReady
+	hc.mu.Unlock()
+	select {
+	case <-ready:
+	case <-time.After(2 * time.Second):
+		t.Fatal("watchLoop did not become ready")
+	}
+
+	if ok, ver := hc.UpdateAvailable(); ok {
+		t.Fatalf("expected no initial update, got %q", ver)
+	}
+
+	if _, err := sxs.SwitchVersion(appRoot, "1.1.0", sxs.SwitchOptions{
+		PTYProtocolVersion: ptyhost.ProtocolVersion,
+	}); err != nil {
+		t.Fatalf("SwitchVersion 1.1.0: %v", err)
+	}
+	detectStart := time.Now()
+	dl := time.Now().Add(50 * time.Millisecond)
+	var detected bool
+	var gotVer string
+	for time.Now().Before(dl) {
+		detected, gotVer = hc.UpdateAvailable()
+		if detected && gotVer == "1.1.0" {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if !detected || gotVer != "1.1.0" {
+		t.Fatalf("expected sub-50ms event detection of 1.1.0 (elapsed=%v), got detected=%v ver=%q",
+			time.Since(detectStart), detected, gotVer)
+	}
+}
+
+func TestHotUpdateTargetPTYProtocolVersionGuard(t *testing.T) {
+	loadGhosttyForTest(t)
+	t.Setenv(EnvAppRoot, "")
+	t.Setenv(EnvActiveVersion, "")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ep, err := ipc.NamedEndpoint(t.TempDir(), "pty-proto-guard")
+	if err != nil {
+		t.Fatalf("NamedEndpoint: %v", err)
+	}
+	ln, err := ipc.Listen(ep)
+	if err != nil {
+		t.Fatalf("ipc.Listen: %v", err)
+	}
+	srv := ptyhost.NewServer(ptyhost.ServerConfig{
+		Version:      "test",
+		BinaryHash:   strings.Repeat("e", 64),
+		GraceTimeout: 5 * time.Second,
+		IdleTimeout:  time.Minute,
+	})
+	defer srv.Close()
+	srvDone := make(chan struct{})
+	go func() {
+		defer close(srvDone)
+		_ = srv.IPCServer().Serve(ctx, ln)
+	}()
+	defer func() {
+		cancel()
+		_ = ln.Close()
+		<-srvDone
+	}()
+
+	shellCmd := []string{"/bin/sh"}
+	if runtime.GOOS == "windows" {
+		shellCmd = []string{"cmd.exe"}
+	}
+	mgr := ptyhost.NewManager(ptyhost.ManagerConfig{DefaultEndpoint: &ep})
+	defer mgr.Close()
+	sh, err := NewShell(ShellConfig{
+		DataDir:         t.TempDir(),
+		PTYHost:         mgr,
+		TerminalCommand: shellCmd,
+		TerminalDir:     t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	paneID := sh.Workspace().ActivePaneID()
+	sh.Workspace().HandleOSC133(paneID, termcontract.OSC133Event{Kind: termcontract.OSC133CommandExecuted})
+	hc := sh.HotUpdate()
+
+	t.Run("legacy_omitted_zero_falls_back_to_compiled_protocol", func(t *testing.T) {
+		hc.mu.Lock()
+		hc.pendingTarget = &sxs.ResolvedTarget{
+			Version: "2.0.0",
+			Pointer: sxs.CurrentPointer{Version: "2.0.0", PTYProtocolVersion: 0},
+		}
+		hc.mu.Unlock()
+		if active := hc.HasInterruptibleTerminalWork(); len(active) != 0 {
+			t.Fatalf("legacy omitted PTYProtocolVersion=0 false-triggered guard: %+v", active)
+		}
+	})
+
+	t.Run("matching_protocol_version_never_false_triggers", func(t *testing.T) {
+		hc.mu.Lock()
+		hc.pendingTarget = &sxs.ResolvedTarget{
+			Version: "2.0.1",
+			Pointer: sxs.CurrentPointer{Version: "2.0.1", PTYProtocolVersion: ptyhost.ProtocolVersion},
+		}
+		hc.mu.Unlock()
+		if active := hc.HasInterruptibleTerminalWork(); len(active) != 0 {
+			t.Fatalf("matching PTYProtocolVersion=%d false-triggered guard: %+v", ptyhost.ProtocolVersion, active)
+		}
+	})
+
+	t.Run("breaking_protocol_bump_triggers_terminal_activity_guard", func(t *testing.T) {
+		var spawned atomic.Bool
+		hc.mu.Lock()
+		hc.pendingTarget = &sxs.ResolvedTarget{
+			Version: "3.0.0",
+			Pointer: sxs.CurrentPointer{Version: "3.0.0", PTYProtocolVersion: ptyhost.ProtocolVersion + 1},
+		}
+		hc.spawnChild = func(_ string, _ []string) (<-chan swapChildExit, error) {
+			spawned.Store(true)
+			return nil, errors.New("must-not-spawn")
+		}
+		hc.mu.Unlock()
+
+		active := hc.HasInterruptibleTerminalWork()
+		if len(active) != 1 || active[0].PaneID != paneID || active[0].SurvivesHotSwap {
+			t.Fatalf("expected breaking PTY protocol bump to mark pane interruptible, got %+v", active)
+		}
+		shellSettingsHost{Shell: sh}.ToggleHotUpdateAutoSwap()
+		hc.mu.Lock()
+		hc.autoSwapGrace = 0
+		hc.windowFocusedFn = func() bool { return false }
+		hc.mu.Unlock()
+		if hc.tryAutoSwapOnUI() {
+			t.Fatal("silent auto-swap must defer when target PTY protocol version breaks hosted pane compatibility")
+		}
+		if hc.terminalGuardOpen.Peek() {
+			t.Fatal("silent auto-swap deferral on PTY protocol mismatch must not pop terminalGuardOpen")
+		}
+		hc.TriggerHotSwap()
+		if !hc.terminalGuardOpen.Peek() {
+			t.Fatal("breaking PTY protocol bump must open terminalGuardOpen")
+		}
+		if spawned.Load() {
+			t.Fatal("breaking PTY protocol bump must not spawn v2 before confirmation")
+		}
+		hc.terminalGuardOpen.Set(false)
+	})
+}
+
+func TestHotUpdateSilentUnfocusedAutoSwapGatingAndCircuitBreaker(t *testing.T) {
+	loadGhosttyForTest(t)
+	t.Setenv(EnvAppRoot, "")
+	t.Setenv(EnvActiveVersion, "")
+
+	t.Run("gating_on_setting_grace_focus_dialogs_and_terminal_work", func(t *testing.T) {
+		st := config.DefaultSettings()
+		st.HotUpdateAutoSwap = false
+		sh, err := NewShell(ShellConfig{
+			AppVersion:  "1.0.0",
+			DataDir:     t.TempDir(),
+			Settings:    &st,
+			ConnFactory: pipeConnFactory,
+		})
+		if err != nil {
+			t.Fatalf("NewShell: %v", err)
+		}
+		defer func() { _ = sh.Close() }()
+
+		tt := ui.NewTester(sh.View, 1280, 720)
+		defer tt.Close()
+		tt.Frame()
+		tt.SetWindowActive(false)
+
+		nowVal := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+		var spawnCount atomic.Int32
+		var gotManifestFocused atomic.Bool
+		gotManifestFocused.Store(true)
+
+		hc := sh.HotUpdate()
+		hc.mu.Lock()
+		hc.nowFn = func() time.Time { return nowVal }
+		hc.autoSwapGrace = 2 * time.Second
+		hc.swapTimeout = 5 * time.Second
+		hc.visualSettleFn = func() {}
+		hc.closeForSwapFn = func() error { return nil }
+		hc.spawnChild = func(_ string, env []string) (<-chan swapChildExit, error) {
+			spawnCount.Add(1)
+			var pipeAddr, token string
+			for _, kv := range env {
+				if v, ok := strings.CutPrefix(kv, EnvSwapPipe+"="); ok {
+					pipeAddr = v
+				} else if v, ok := strings.CutPrefix(kv, EnvSwapToken+"="); ok {
+					token = v
+				}
+			}
+			go func() {
+				conn, derr := dialSwapEndpoint(context.Background(), pipeAddr)
+				if derr != nil {
+					return
+				}
+				defer func() { _ = conn.Close() }()
+				_ = writeSwapJSONLine(conn, swapAuthRequest{Token: token, PID: os.Getpid()})
+				var envMsg swapManifestEnvelope
+				if readSwapJSONLine(bufio.NewReaderSize(conn, 64<<10), &envMsg) == nil && envMsg.OK {
+					gotManifestFocused.Store(envMsg.Manifest.Window.Focused)
+					_ = writeSwapJSONLine(conn, swapReadyAck{OK: true, PID: os.Getpid()})
+				}
+			}()
+			ch := make(chan swapChildExit, 1)
+			ch <- swapChildExit{code: 0}
+			close(ch)
+			return ch, nil
+		}
+		hc.mu.Unlock()
+
+		hc.setPendingTarget(&sxs.ResolvedTarget{
+			Version: "1.1.0",
+			Pointer: sxs.CurrentPointer{Version: "1.1.0", TargetExeSHA256: strings.Repeat("a", 64)},
+		})
+		nowVal = nowVal.Add(5 * time.Second)
+
+		if hc.tryAutoSwapOnUI() {
+			t.Fatal("auto-swap must not run while HotUpdateAutoSwap=false")
+		}
+
+		shellSettingsHost{Shell: sh}.ToggleHotUpdateAutoSwap()
+		if !sh.Settings().HotUpdateAutoSwap {
+			t.Fatal("ToggleHotUpdateAutoSwap did not persist true")
+		}
+
+		hc.setPendingTarget(&sxs.ResolvedTarget{
+			Version: "1.2.0",
+			Pointer: sxs.CurrentPointer{Version: "1.2.0", TargetExeSHA256: strings.Repeat("b", 64)},
+		})
+		if hc.tryAutoSwapOnUI() {
+			t.Fatal("auto-swap must respect 2s debounce grace after version detection")
+		}
+
+		nowVal = nowVal.Add(3 * time.Second)
+		tt.SetWindowActive(true)
+		if hc.tryAutoSwapOnUI() {
+			t.Fatal("auto-swap must not run while window is focused")
+		}
+
+		tt.SetWindowActive(false)
+		hc.terminalGuardOpen.Set(true)
+		if hc.tryAutoSwapOnUI() {
+			t.Fatal("auto-swap must not run while terminal guard dialog is active")
+		}
+		hc.terminalGuardOpen.Set(false)
+
+		hc.daemonConfirmOpen.Set(true)
+		if hc.tryAutoSwapOnUI() {
+			t.Fatal("auto-swap must not run while daemon confirm dialog is active")
+		}
+		hc.daemonConfirmOpen.Set(false)
+
+		sh.confirmCloseOpen.Set(true)
+		if hc.tryAutoSwapOnUI() {
+			t.Fatal("auto-swap must not run while confirm close dialog is active")
+		}
+		sh.confirmCloseOpen.Set(false)
+
+		paneID := sh.Workspace().ActivePaneID()
+		sh.Workspace().HandleOSC133(paneID, termcontract.OSC133Event{Kind: termcontract.OSC133CommandExecuted})
+		if hc.tryAutoSwapOnUI() {
+			t.Fatal("auto-swap must defer when interruptible terminal work exists")
+		}
+		if hc.terminalGuardOpen.Peek() {
+			t.Fatal("silent auto-swap deferral must not open terminalGuardOpen dialog")
+		}
+
+		sh.Workspace().HandleOSC133(paneID, termcontract.OSC133Event{Kind: termcontract.OSC133CommandFinished})
+		if !hc.tryAutoSwapOnUI() {
+			t.Fatal("expected silent auto-swap to trigger once unfocused, idle, and past grace")
+		}
+		dl := time.Now().Add(3 * time.Second)
+		for time.Now().Before(dl) && (spawnCount.Load() == 0 || gotManifestFocused.Load()) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		if spawnCount.Load() != 1 || gotManifestFocused.Load() {
+			t.Fatalf("unexpected silent swap outcome: spawns=%d focused=%v",
+				spawnCount.Load(), gotManifestFocused.Load())
+		}
+	})
+
+	t.Run("failure_cooldown_and_circuit_breaker_prevent_loops", func(t *testing.T) {
+		if runtime.GOOS != "windows" && runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+			t.Skip("OS directory notifications tested on windows/linux/darwin")
+		}
+		appRoot := t.TempDir()
+		ptr100 := stageFakeSxSVersionWithProto(t, appRoot, "1.0.0", ptyhost.ProtocolVersion, 1)
+
+		st := config.DefaultSettings()
+		st.HotUpdateAutoSwap = true
+		sh, err := NewShell(ShellConfig{
+			AppVersion:  "1.0.0",
+			DataDir:     t.TempDir(),
+			Settings:    &st,
+			ConnFactory: pipeConnFactory,
+		})
+		if err != nil {
+			t.Fatalf("NewShell: %v", err)
+		}
+		defer func() { _ = sh.Close() }()
+
+		tt := ui.NewTester(sh.View, 1280, 720)
+		defer tt.Close()
+		tt.Frame()
+
+		var spawnCount atomic.Int32
+		hc := sh.HotUpdate()
+		hc.mu.Lock()
+		hc.appRoot = appRoot
+		hc.activeVersion = "1.0.0"
+		hc.activeExeHashed = true
+		hc.activeExeHash = ptr100.TargetExeSHA256
+		hc.pollPeriod = 40 * time.Millisecond
+		hc.autoSwapGrace = 20 * time.Millisecond
+		hc.autoSwapCooldown = 220 * time.Millisecond
+		hc.autoSwapMaxFailures = 2
+		hc.swapTimeout = 500 * time.Millisecond
+		hc.visualSettleFn = func() {}
+		hc.rollbackRunner = func(string) error { return nil }
+		hc.windowFocusedFn = func() bool { return false }
+		hc.spawnChild = func(_ string, _ []string) (<-chan swapChildExit, error) {
+			spawnCount.Add(1)
+			ch := make(chan swapChildExit, 1)
+			ch <- swapChildExit{code: 1}
+			close(ch)
+			return ch, nil
+		}
+		hc.mu.Unlock()
+
+		hc.Start()
+		hc.mu.Lock()
+		ready := hc.watchReady
+		hc.mu.Unlock()
+		<-ready
+
+		stageFakeSxSVersionWithProto(t, appRoot, "1.1.0", ptyhost.ProtocolVersion, 1)
+		dl := time.Now().Add(3 * time.Second)
+		for time.Now().Before(dl) {
+			tt.Frame()
+			if spawnCount.Load() >= 1 && hc.IsVersionFailed("1.1.0") {
+				break
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		if spawnCount.Load() != 1 || !hc.IsVersionFailed("1.1.0") {
+			t.Fatalf("expected first failed auto-swap for 1.1.0: spawns=%d failed=%v",
+				spawnCount.Load(), hc.IsVersionFailed("1.1.0"))
+		}
+
+		stageFakeSxSVersionWithProto(t, appRoot, "1.2.0", ptyhost.ProtocolVersion, 1)
+		cooldownWindow := time.Now().Add(90 * time.Millisecond)
+		for time.Now().Before(cooldownWindow) {
+			tt.Frame()
+			time.Sleep(15 * time.Millisecond)
+		}
+		if spawnCount.Load() != 1 {
+			t.Fatalf("expected failure cooldown to suppress immediate retry of 1.2.0, got spawns=%d", spawnCount.Load())
+		}
+
+		dl = time.Now().Add(3 * time.Second)
+		for time.Now().Before(dl) {
+			tt.Frame()
+			if spawnCount.Load() >= 2 && hc.IsVersionFailed("1.2.0") && hc.AutoSwapCircuitOpen() {
+				break
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		if spawnCount.Load() != 2 || !hc.IsVersionFailed("1.2.0") || !hc.AutoSwapCircuitOpen() {
+			t.Fatalf("expected circuit breaker open after 2 failures: spawns=%d failed120=%v open=%v",
+				spawnCount.Load(), hc.IsVersionFailed("1.2.0"), hc.AutoSwapCircuitOpen())
+		}
+
+		stageFakeSxSVersionWithProto(t, appRoot, "1.3.0", ptyhost.ProtocolVersion, 1)
+		quietWindow := time.Now().Add(350 * time.Millisecond)
+		for time.Now().Before(quietWindow) {
+			tt.Frame()
+			time.Sleep(20 * time.Millisecond)
+		}
+		if spawnCount.Load() != 2 {
+			t.Fatalf("circuit breaker failed to stop looping on 1.3.0: spawns=%d", spawnCount.Load())
+		}
+	})
 }

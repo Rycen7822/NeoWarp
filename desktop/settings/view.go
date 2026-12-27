@@ -72,8 +72,8 @@ var navItems = []navEntry{
 			"pwsh powershell cmd bash zsh fish custom working directory cwd home previous undo close reopen " +
 			"shell integration osc 7 133 option alt meta middle click paste right click context menu copy on " +
 			"select clipboard osc 52 exit message graphics backend gpu dx11 d3d11 warp cpu software low power " +
-			"integrated 恢复 启动 滚动 倍速 缓冲 默认 工作目录 重新打开 集成 中键 右键 复制 剪贴板 退出 " +
-			"图形 后端 显卡 核显 软渲染 内存",
+			"integrated hot update swap background auto 恢复 启动 滚动 倍速 缓冲 默认 工作目录 重新打开 集成 中键 右键 " +
+			"复制 剪贴板 退出 图形 后端 显卡 核显 软渲染 内存 热更新 热切换 后台 自动",
 	},
 	{
 		id:       SectionKeybindings,
@@ -1564,6 +1564,14 @@ func (v viewRenderer) renderFeaturesSection(tokens kit.Tokens) {
 			v.host.TogglePreferLowPowerGPU,
 		)
 	}
+	renderToggleRow(
+		tokens,
+		v.T(i18n.KeySettingsHotUpdateAutoSwap),
+		v.T(i18n.KeySettingsHotUpdateAutoSwapDesc),
+		"Auto-swap GUI updates in background",
+		st.HotUpdateAutoSwap,
+		v.host.ToggleHotUpdateAutoSwap,
+	)
 	ui.Dynamic(func() {
 		if !v.state.GraphicsChanged.Get() {
 			return

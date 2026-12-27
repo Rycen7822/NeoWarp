@@ -658,6 +658,15 @@ func (h shellSettingsHost) TogglePreferLowPowerGPU() {
 	})
 }
 
+func (h shellSettingsHost) ToggleHotUpdateAutoSwap() {
+	h.mutateSettings(func(s *config.Settings) {
+		s.HotUpdateAutoSwap = !s.HotUpdateAutoSwap
+	})
+	if h.hotUpdate != nil {
+		h.hotUpdate.NotifyAutoSwapPolicyChanged()
+	}
+}
+
 func (h shellSettingsHost) TriggerSelfHotSwap() {
 	if h.hotUpdate != nil {
 		h.hotUpdate.StartSelfHotSwap()

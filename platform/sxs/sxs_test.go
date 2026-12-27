@@ -1,11 +1,13 @@
 package sxs
 
 import (
+	"context"
 	"encoding/json"
 	"go/parser"
 	"go/token"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -343,5 +345,154 @@ func TestParseSHA256SumsAndSubpathStrict(t *testing.T) {
 	}
 	if !IsSubpathStrict(verDir, filepath.Join(verDir, "neowarp.exe")) {
 		t.Error("IsSubpathStrict rejected valid child")
+	}
+}
+
+func TestPointerProtocolVersionsBackwardsCompatAndValidation(t *testing.T) {
+	appRoot := t.TempDir()
+	basePtr := createTestVersionFixture(t, appRoot, "1.0.0", []byte("e1"), []byte("v1"), []byte("c1"), true)
+	if err := WriteCurrentPointerAtomic(appRoot, basePtr); err != nil {
+		t.Fatalf("WriteCurrentPointerAtomic: %v", err)
+	}
+	rawDefault, err := os.ReadFile(filepath.Join(appRoot, PointerFileName))
+	if err != nil {
+		t.Fatalf("read current.json: %v", err)
+	}
+	if strings.Contains(string(rawDefault), "pty_protocol_version") ||
+		strings.Contains(string(rawDefault), "agent_protocol_version") {
+		t.Fatalf("zero protocol versions must be omitted for backwards compat, got %s", string(rawDefault))
+	}
+	gotLegacy, err := ReadCurrentPointer(appRoot)
+	if err != nil {
+		t.Fatalf("ReadCurrentPointer legacy: %v", err)
+	}
+	if gotLegacy.PTYProtocolVersion != 0 || gotLegacy.AgentProtocolVersion != 0 {
+		t.Fatalf("legacy protocol versions = (%d, %d), want (0, 0)",
+			gotLegacy.PTYProtocolVersion, gotLegacy.AgentProtocolVersion)
+	}
+
+	_ = createTestVersionFixture(t, appRoot, "1.1.0", []byte("e2"), []byte("v2"), []byte("c2"), true)
+	switched, err := SwitchVersion(appRoot, "1.1.0", SwitchOptions{
+		PTYProtocolVersion:   2,
+		AgentProtocolVersion: 3,
+	})
+	if err != nil {
+		t.Fatalf("SwitchVersion with protocol versions: %v", err)
+	}
+	if switched.PTYProtocolVersion != 2 || switched.AgentProtocolVersion != 3 {
+		t.Fatalf("switched protocol versions = (%d, %d), want (2, 3)",
+			switched.PTYProtocolVersion, switched.AgentProtocolVersion)
+	}
+	reloaded, err := ReadCurrentPointer(appRoot)
+	if err != nil {
+		t.Fatalf("ReadCurrentPointer reloaded: %v", err)
+	}
+	if reloaded.PTYProtocolVersion != 2 || reloaded.AgentProtocolVersion != 3 {
+		t.Fatalf("reloaded protocol versions = (%d, %d), want (2, 3)",
+			reloaded.PTYProtocolVersion, reloaded.AgentProtocolVersion)
+	}
+	resolved, err := ResolveAndVerify(appRoot, reloaded)
+	if err != nil {
+		t.Fatalf("ResolveAndVerify: %v", err)
+	}
+	if resolved.Pointer.PTYProtocolVersion != 2 || resolved.Pointer.AgentProtocolVersion != 3 {
+		t.Fatalf("resolved pointer protocol versions = (%d, %d), want (2, 3)",
+			resolved.Pointer.PTYProtocolVersion, resolved.Pointer.AgentProtocolVersion)
+	}
+
+	badPTY := reloaded
+	badPTY.PTYProtocolVersion = -1
+	if err := badPTY.Validate(); err == nil {
+		t.Fatal("expected negative PTYProtocolVersion validation error")
+	}
+	badAgent := reloaded
+	badAgent.AgentProtocolVersion = -2
+	if err := badAgent.Validate(); err == nil {
+		t.Fatal("expected negative AgentProtocolVersion validation error")
+	}
+	if _, err := SwitchVersion(appRoot, "1.1.0", SwitchOptions{PTYProtocolVersion: -1}); err == nil {
+		t.Fatal("expected SwitchVersion to reject negative PTYProtocolVersion")
+	}
+}
+
+func TestPokeUpdateSignalAndWatchUpdateDir(t *testing.T) {
+	if got := UpdatePokePath("   "); got != "" {
+		t.Fatalf("UpdatePokePath(blank) = %q, want empty", got)
+	}
+	PokeUpdateSignal("")
+	PokeUpdateSignal(filepath.Join(t.TempDir(), "does-not-exist", "nested"))
+
+	appRoot := t.TempDir()
+	pokePath := UpdatePokePath(appRoot)
+	if filepath.Base(pokePath) != UpdatePokeFileName {
+		t.Fatalf("UpdatePokePath basename = %q, want %q", filepath.Base(pokePath), UpdatePokeFileName)
+	}
+
+	PokeUpdateSignal(appRoot)
+	first, err := os.ReadFile(pokePath)
+	if err != nil || len(strings.TrimSpace(string(first))) == 0 {
+		t.Fatalf("first poke read failed: body=%q err=%v", string(first), err)
+	}
+	PokeUpdateSignal(appRoot)
+	second, err := os.ReadFile(pokePath)
+	if err != nil || string(second) == string(first) {
+		t.Fatalf("expected distinct nonce on second poke: first=%q second=%q err=%v",
+			string(first), string(second), err)
+	}
+	entries, err := os.ReadDir(appRoot)
+	if err != nil {
+		t.Fatalf("ReadDir: %v", err)
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), "current.poke.tmp-") {
+			t.Fatalf("stray poke temp file left behind: %s", e.Name())
+		}
+	}
+
+	_ = createTestVersionFixture(t, appRoot, "2.0.0", []byte("e20"), []byte("v20"), nil, true)
+	if _, err := SwitchVersion(appRoot, "2.0.0", SwitchOptions{}); err != nil {
+		t.Fatalf("SwitchVersion: %v", err)
+	}
+	third, err := os.ReadFile(pokePath)
+	if err != nil || string(third) == string(second) {
+		t.Fatalf("SwitchVersion must update current.poke: before=%q after=%q err=%v",
+			string(second), string(third), err)
+	}
+
+	if runtime.GOOS != "windows" && runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	watchCh, err := WatchUpdateDir(ctx, appRoot)
+	if err != nil || watchCh == nil {
+		cancel()
+		t.Fatalf("WatchUpdateDir: ch=%v err=%v", watchCh, err)
+	}
+
+	start := time.Now()
+	PokeUpdateSignal(appRoot)
+	select {
+	case _, ok := <-watchCh:
+		if !ok {
+			t.Fatal("watchCh closed unexpectedly")
+		}
+		if elapsed := time.Since(start); elapsed > 50*time.Millisecond {
+			t.Fatalf("WatchUpdateDir took %v after PokeUpdateSignal, want <= 50ms", elapsed)
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("timed out waiting for WatchUpdateDir notification")
+	}
+
+	cancel()
+	drainDeadline := time.After(500 * time.Millisecond)
+	for {
+		select {
+		case _, ok := <-watchCh:
+			if !ok {
+				return
+			}
+		case <-drainDeadline:
+			t.Fatal("watchCh did not close after context cancellation")
+		}
 	}
 }

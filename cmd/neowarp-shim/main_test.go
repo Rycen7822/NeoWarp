@@ -1500,3 +1500,105 @@ func containsString(slice []string, target string) bool {
 	}
 	return false
 }
+
+func TestShimSwitchVersionProtocolFlagsAndUpdatePoke(t *testing.T) {
+	appRoot := t.TempDir()
+	_ = createVersionFixture(t, appRoot, "1.0.0-alpha.1", []byte("exe1"), []byte("vt1"), []byte("c1"), true)
+	_ = createVersionFixture(t, appRoot, "1.0.0-alpha.2", []byte("exe2"), []byte("vt2"), []byte("c2"), true)
+
+	var stdout, stderr bytes.Buffer
+	code := run([]string{
+		"--shim-switch-version=1.0.0-alpha.1",
+		"--app-root", appRoot,
+	}, shimDeps{
+		appRoot: appRoot,
+		stdout:  &stdout,
+		stderr:  &stderr,
+	})
+	if code != 0 {
+		t.Fatalf("default --shim-switch-version failed (%d): %s", code, stderr.String())
+	}
+	pokePath := UpdatePokePath(appRoot)
+	poke1, err := os.ReadFile(pokePath)
+	if err != nil || len(strings.TrimSpace(string(poke1))) == 0 {
+		t.Fatalf("expected current.poke after switch: body=%q err=%v", string(poke1), err)
+	}
+	ptr1, err := ReadCurrentPointer(appRoot)
+	if err != nil {
+		t.Fatalf("ReadCurrentPointer v1: %v", err)
+	}
+	if ptr1.PTYProtocolVersion != 0 || ptr1.AgentProtocolVersion != 0 {
+		t.Fatalf("default protocol versions = (%d, %d), want (0, 0)",
+			ptr1.PTYProtocolVersion, ptr1.AgentProtocolVersion)
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	code = run([]string{
+		"--shim-switch-version=1.0.0-alpha.2",
+		"--app-root", appRoot,
+		"-pty-protocol-version", "2",
+		"-agent-protocol-version", "3",
+	}, shimDeps{
+		appRoot: appRoot,
+		stdout:  &stdout,
+		stderr:  &stderr,
+	})
+	if code != 0 {
+		t.Fatalf("protocol --shim-switch-version failed (%d): %s", code, stderr.String())
+	}
+	poke2, err := os.ReadFile(pokePath)
+	if err != nil || string(poke2) == string(poke1) {
+		t.Fatalf("expected updated current.poke nonce: poke1=%q poke2=%q err=%v",
+			string(poke1), string(poke2), err)
+	}
+	ptr2, err := ReadCurrentPointer(appRoot)
+	if err != nil {
+		t.Fatalf("ReadCurrentPointer v2: %v", err)
+	}
+	if ptr2.Version != "1.0.0-alpha.2" || ptr2.PTYProtocolVersion != 2 || ptr2.AgentProtocolVersion != 3 {
+		t.Fatalf("unexpected v2 pointer: %+v", ptr2)
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	code = run([]string{"--shim-info", "--app-root", appRoot}, shimDeps{
+		appRoot: appRoot,
+		stdout:  &stdout,
+		stderr:  &stderr,
+	})
+	if code != 0 {
+		t.Fatalf("--shim-info failed (%d): %s", code, stderr.String())
+	}
+	var info struct {
+		Version              string `json:"version"`
+		PTYProtocolVersion   int    `json:"pty_protocol_version"`
+		AgentProtocolVersion int    `json:"agent_protocol_version"`
+		Verified             bool   `json:"verified"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &info); err != nil {
+		t.Fatalf("unmarshal --shim-info: %v", err)
+	}
+	if info.Version != "1.0.0-alpha.2" || info.PTYProtocolVersion != 2 || info.AgentProtocolVersion != 3 || !info.Verified {
+		t.Fatalf("unexpected --shim-info output: %+v", info)
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	code = run([]string{
+		"--shim-switch-version=1.0.0-alpha.1",
+		"--app-root", appRoot,
+		"-pty-protocol-version", "-1",
+	}, shimDeps{
+		appRoot: appRoot,
+		stdout:  &stdout,
+		stderr:  &stderr,
+	})
+	if code == 0 {
+		t.Fatal("expected negative -pty-protocol-version to fail")
+	}
+	ptrAfterBad, err := ReadCurrentPointer(appRoot)
+	if err != nil || ptrAfterBad.Version != "1.0.0-alpha.2" {
+		t.Fatalf("current.json mutated after rejected flag: ptr=%+v err=%v", ptrAfterBad, err)
+	}
+}

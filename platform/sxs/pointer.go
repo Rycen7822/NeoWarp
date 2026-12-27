@@ -2,6 +2,7 @@ package sxs
 
 import (
 	"bufio"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -12,12 +13,14 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
 const (
 	PointerSchemaVersion = 1
 	PointerFileName      = "current.json"
+	UpdatePokeFileName   = "current.poke"
 	VersionsDirName      = "versions"
 	ChecksumsFileName    = "SHA256SUMS.txt"
 	VerifiedStampName    = "verified_launch.json"
@@ -41,16 +44,18 @@ var windowsReservedNames = map[string]struct{}{
 
 // CurrentPointer represents {app}/current.json.
 type CurrentPointer struct {
-	SchemaVersion   int    `json:"schema_version"`
-	Version         string `json:"version"`
-	TargetExe       string `json:"target_exe"`
-	TargetExeSHA256 string `json:"target_exe_sha256"`
-	GhosttyVTDLL    string `json:"ghostty_vt_dll"`
-	GhosttyVTSHA256 string `json:"ghostty_vt_sha256"`
-	ConPTYDLL       string `json:"conpty_dll,omitempty"`
-	ConPTYDLLSHA256 string `json:"conpty_dll_sha256,omitempty"`
-	PreviousVersion string `json:"previous_version,omitempty"`
-	UpdatedAt       string `json:"updated_at,omitempty"`
+	SchemaVersion        int    `json:"schema_version"`
+	Version              string `json:"version"`
+	TargetExe            string `json:"target_exe"`
+	TargetExeSHA256      string `json:"target_exe_sha256"`
+	GhosttyVTDLL         string `json:"ghostty_vt_dll"`
+	GhosttyVTSHA256      string `json:"ghostty_vt_sha256"`
+	ConPTYDLL            string `json:"conpty_dll,omitempty"`
+	ConPTYDLLSHA256      string `json:"conpty_dll_sha256,omitempty"`
+	PreviousVersion      string `json:"previous_version,omitempty"`
+	UpdatedAt            string `json:"updated_at,omitempty"`
+	PTYProtocolVersion   int    `json:"pty_protocol_version,omitempty"`
+	AgentProtocolVersion int    `json:"agent_protocol_version,omitempty"`
 }
 
 // ResolvedTarget holds verified absolute paths strictly inside versions/<ver>/.
@@ -66,13 +71,15 @@ type ResolvedTarget struct {
 
 // SwitchOptions configures SwitchVersion verification and timestamp generation.
 type SwitchOptions struct {
-	TargetExe       string
-	GhosttyVTDLL    string
-	ConPTYDLL       string
-	TargetExeSHA256 string
-	GhosttyVTSHA256 string
-	ConPTYDLLSHA256 string
-	Now             func() time.Time
+	TargetExe            string
+	GhosttyVTDLL         string
+	ConPTYDLL            string
+	TargetExeSHA256      string
+	GhosttyVTSHA256      string
+	ConPTYDLLSHA256      string
+	PTYProtocolVersion   int
+	AgentProtocolVersion int
+	Now                  func() time.Time
 }
 
 // ValidateVersion checks that v is a safe, explicit SxS version directory name.
@@ -213,6 +220,12 @@ func (p *CurrentPointer) Validate() error {
 			return fmt.Errorf("current.json conpty_dll_sha256: %w", err)
 		}
 		p.ConPTYDLLSHA256 = conptyHash
+	}
+	if p.PTYProtocolVersion < 0 {
+		return fmt.Errorf("current.json pty_protocol_version: must be >= 0 (got %d)", p.PTYProtocolVersion)
+	}
+	if p.AgentProtocolVersion < 0 {
+		return fmt.Errorf("current.json agent_protocol_version: must be >= 0 (got %d)", p.AgentProtocolVersion)
 	}
 	return nil
 }
@@ -618,6 +631,61 @@ func VerifySHA256File(path, wantHex string) error {
 	return nil
 }
 
+var updatePokeSeq atomic.Uint64
+
+// UpdatePokePath returns the absolute path to {appRoot}/current.poke.
+func UpdatePokePath(appRoot string) string {
+	trimmed := strings.TrimSpace(appRoot)
+	if trimmed == "" {
+		return ""
+	}
+	if abs, err := filepath.Abs(trimmed); err == nil {
+		trimmed = abs
+	}
+	return filepath.Join(trimmed, UpdatePokeFileName)
+}
+
+// PokeUpdateSignal atomically writes a fresh timestamp and nonce to current.poke, ignoring errors cleanly.
+func PokeUpdateSignal(appRoot string) {
+	pokePath := UpdatePokePath(appRoot)
+	if pokePath == "" {
+		return
+	}
+	_ = writeUpdatePokeAtomic(pokePath)
+}
+
+func writeUpdatePokeAtomic(pokePath string) error {
+	dir := filepath.Dir(pokePath)
+	var rnd [8]byte
+	_, _ = rand.Read(rnd[:])
+	seq := updatePokeSeq.Add(1)
+	payload := fmt.Sprintf("%d-%d-%s\n", time.Now().UTC().UnixNano(), seq, hex.EncodeToString(rnd[:]))
+
+	tmp, err := os.CreateTemp(dir, "current.poke.tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := tmp.WriteString(payload); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := renameWithRetry(tmpPath, pokePath); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
+}
+
 // WriteCurrentPointerAtomic validates ptr and atomically replaces {appRoot}/current.json.
 func WriteCurrentPointerAtomic(appRoot string, ptr CurrentPointer) error {
 	if err := ptr.Validate(); err != nil {
@@ -763,16 +831,18 @@ func SwitchVersion(appRoot, newVer string, opts SwitchOptions) (CurrentPointer, 
 		nowFn = time.Now
 	}
 	ptr := CurrentPointer{
-		SchemaVersion:   PointerSchemaVersion,
-		Version:         newVer,
-		TargetExe:       targetExe,
-		TargetExeSHA256: exeHash,
-		GhosttyVTDLL:    ghosttyDLL,
-		GhosttyVTSHA256: vtHash,
-		ConPTYDLL:       stagedConPTY,
-		ConPTYDLLSHA256: conptyHash,
-		PreviousVersion: prevVer,
-		UpdatedAt:       nowFn().UTC().Format(time.RFC3339),
+		SchemaVersion:        PointerSchemaVersion,
+		Version:              newVer,
+		TargetExe:            targetExe,
+		TargetExeSHA256:      exeHash,
+		GhosttyVTDLL:         ghosttyDLL,
+		GhosttyVTSHA256:      vtHash,
+		ConPTYDLL:            stagedConPTY,
+		ConPTYDLLSHA256:      conptyHash,
+		PreviousVersion:      prevVer,
+		UpdatedAt:            nowFn().UTC().Format(time.RFC3339),
+		PTYProtocolVersion:   opts.PTYProtocolVersion,
+		AgentProtocolVersion: opts.AgentProtocolVersion,
 	}
 
 	if _, err := ResolveAndVerify(absRoot, ptr); err != nil {
@@ -781,6 +851,7 @@ func SwitchVersion(appRoot, newVer string, opts SwitchOptions) (CurrentPointer, 
 	if err := WriteCurrentPointerAtomic(absRoot, ptr); err != nil {
 		return CurrentPointer{}, err
 	}
+	PokeUpdateSignal(absRoot)
 	return ptr, nil
 }
 

@@ -9,6 +9,7 @@ import (
 const (
 	pointerSchemaVersion = sxs.PointerSchemaVersion
 	pointerFileName      = sxs.PointerFileName
+	updatePokeFileName   = sxs.UpdatePokeFileName
 	versionsDirName      = sxs.VersionsDirName
 	checksumsFileName    = sxs.ChecksumsFileName
 	verifiedStampName    = sxs.VerifiedStampName
@@ -77,6 +78,14 @@ func VerifySHA256File(path, wantHex string) error {
 
 func WriteCurrentPointerAtomic(appRoot string, ptr CurrentPointer) error {
 	return sxs.WriteCurrentPointerAtomic(appRoot, ptr)
+}
+
+func UpdatePokePath(appRoot string) string {
+	return sxs.UpdatePokePath(appRoot)
+}
+
+func PokeUpdateSignal(appRoot string) {
+	sxs.PokeUpdateSignal(appRoot)
 }
 
 func SwitchVersion(appRoot, newVer string, opts SwitchOptions) (CurrentPointer, error) {
