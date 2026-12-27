@@ -272,7 +272,7 @@ func RenderHarnessIcon(agent string, size float32) ui.Element {
 	case "claude":
 		return icons.Render(icons.ProviderClaude, size)
 	case "agy", "antigravity":
-		return icons.Render(icons.NeoWarp, size)
+		return icons.Render(icons.ProviderAntigravity, size)
 	case "opencode":
 		return icons.Render(icons.CodeFile, size)
 	case "hermes":

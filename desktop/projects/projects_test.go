@@ -11,6 +11,7 @@ import (
 
 	coreprojects "github.com/Rycen7822/NeoWarp/core/projects"
 	"github.com/Rycen7822/NeoWarp/desktop/chat"
+	"github.com/Rycen7822/NeoWarp/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/desktop/theme"
 	"github.com/Rycen7822/NeoWarp/platform/config"
@@ -1116,4 +1117,32 @@ func TestNewWorkspaceDialogDefaultAgentPiPermissionsAndModelSort(t *testing.T) {
 		t.Fatalf("launched = %+v, want pi/full-access/kimi-coding/k3.2-flash", launched)
 	}
 	assertReactiveClean(t, tt)
+}
+
+func TestRenderHarnessIconAntigravityUsesProviderAntigravity(t *testing.T) {
+	renderBox := func(fn func()) []byte {
+		tt := ui.NewTester(func() {
+			ui.Box().Style(
+				s.Size(32),
+				s.Align(s.Center),
+				s.Justify(s.Center),
+				s.Background(s.RGB(0x18, 0x18, 0x1B)),
+				s.TextColor(s.RGB(0x9A, 0x9A, 0xA2)),
+			).Children(fn)
+		}, 32, 32)
+		defer tt.Close()
+		tt.Frame()
+		return append([]byte(nil), tt.Image().Pix...)
+	}
+	want := renderBox(func() { icons.Render(icons.ProviderAntigravity, 16) })
+	neo := renderBox(func() { icons.Render(icons.NeoWarp, 16) })
+	for _, agent := range []string{"agy", "antigravity"} {
+		got := renderBox(func() { RenderHarnessIcon(agent, 16) })
+		if string(got) != string(want) {
+			t.Fatalf("RenderHarnessIcon(%q) pixels did not match icons.ProviderAntigravity", agent)
+		}
+		if string(got) == string(neo) {
+			t.Fatalf("RenderHarnessIcon(%q) must not render icons.NeoWarp", agent)
+		}
+	}
 }

@@ -69,6 +69,7 @@ func TestEssentialIconsAndAliasesRegistered(t *testing.T) {
 		icons.ProviderClaude,
 		icons.ProviderPi,
 		icons.ProviderHermes,
+		icons.ProviderAntigravity,
 		icons.Pin,
 	}
 
@@ -255,6 +256,42 @@ func TestRenderReturnsMyGoIconWithSizeAndTextColorInheritance(t *testing.T) {
 	if tintedPixels == 0 {
 		t.Errorf("expected sized-logo to render tinted pixels inheriting TextColor %+v", tint)
 	}
+}
+
+func TestProviderAntigravitySolidSilhouetteAndSymmetry(t *testing.T) {
+	svg, ok := icons.Lookup(icons.ProviderAntigravity)
+	if !ok || svg == nil {
+		t.Fatal("ProviderAntigravity not registered")
+	}
+	img := svg.Image(64, 64, color.NRGBA{R: 0x9A, G: 0x9A, B: 0xA2, A: 0xFF})
+	if img.RGBAAt(32, 20).A < 200 {
+		t.Fatalf("expected solid upper dome at (32,20), got alpha=%d", img.RGBAAt(32, 20).A)
+	}
+	if img.RGBAAt(32, 46).A > 16 {
+		t.Fatalf("expected hollow lower inner arch at (32,46), got alpha=%d", img.RGBAAt(32, 46).A)
+	}
+	if img.RGBAAt(8, 54).A < 100 || img.RGBAAt(55, 54).A < 100 {
+		t.Fatalf("expected flared lower feet filled, got left=%d right=%d",
+			img.RGBAAt(8, 54).A, img.RGBAAt(55, 54).A)
+	}
+	for y := 0; y < 64; y++ {
+		for x := 0; x < 64; x++ {
+			c := img.RGBAAt(x, y)
+			if c.A == 0 {
+				continue
+			}
+			if absInt(int(c.R)-int(c.G)) > 2 || absInt(int(c.B)-int(c.R)) > 10 {
+				t.Fatalf("expected pure monochrome tint at (%d,%d), got %+v", x, y, c)
+			}
+		}
+	}
+}
+
+func absInt(v int) int {
+	if v < 0 {
+		return -v
+	}
+	return v
 }
 
 func countNonZeroAlpha(img *image.RGBA) int {
