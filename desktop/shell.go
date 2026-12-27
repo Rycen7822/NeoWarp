@@ -232,24 +232,30 @@ type Shell struct {
 	hasPendingWindowPaused   bool
 	pendingSurfaceFns        []func()
 
-	win               *mygo.Window
-	lifeCtx           context.Context
-	lifeCancel        context.CancelFunc
-	wakeMu            sync.Mutex
-	wakeCancel        context.CancelFunc
-	wakeDone          chan struct{}
-	wakeConnect       atomic.Bool
-	hotUpdate         *HotUpdateController
-	incomingSwap      *incomingHotSwap
-	closingForHotSwap atomic.Bool
-	closed            atomic.Bool
-	closeOnce         sync.Once
-	closeErr          error
-	forceClose        atomic.Bool
-	unsubOSTheme      func()
-	unsubWinLife      []func()
-	reclaimMu         sync.Mutex
-	reclaimTimer      *time.Timer
+	win                 *mygo.Window
+	lifeCtx             context.Context
+	lifeCancel          context.CancelFunc
+	wakeMu              sync.Mutex
+	wakeCancel          context.CancelFunc
+	wakeDone            chan struct{}
+	wakeConnect         atomic.Bool
+	configWatchMu       sync.Mutex
+	configWatchCancel   context.CancelFunc
+	configWatchDone     chan struct{}
+	configWatchPeriod   time.Duration
+	configWatchDebounce time.Duration
+	lastSettingsHash    string
+	hotUpdate           *HotUpdateController
+	incomingSwap        *incomingHotSwap
+	closingForHotSwap   atomic.Bool
+	closed              atomic.Bool
+	closeOnce           sync.Once
+	closeErr            error
+	forceClose          atomic.Bool
+	unsubOSTheme        func()
+	unsubWinLife        []func()
+	reclaimMu           sync.Mutex
+	reclaimTimer        *time.Timer
 }
 
 const memoryReclaimDebounce = 2 * time.Second
@@ -540,9 +546,13 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 	restored := false
 	if sh.incomingSwap != nil {
 		sh.applyHotSwapManifest(ctx, sh.incomingSwap.manifest)
+		sh.startConfigWatcher()
 		return sh, nil
 	}
-	if hasSavedLayout && settings.RestoreSessionEnabled() {
+	if sh.usesLiveLocalWorkspace() && reattachOrphanPTYSessions(ctx, sh.workspace) {
+		restored = true
+	}
+	if !restored && hasSavedLayout && settings.RestoreSessionEnabled() {
 		if _, err := sh.workspace.RestoreAndActivate(ctx, savedLayout.Tabs, savedLayout.ActiveTab); err == nil {
 			restored = true
 		} else {
@@ -564,7 +574,19 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 	}
 	sh.bumpTabs()
 	sh.syncActiveTabMetadata()
+	sh.startConfigWatcher()
 	return sh, nil
+}
+
+type orphanPTYReattacher interface {
+	ReattachOrphanPTYSessions(context.Context) int
+}
+
+func reattachOrphanPTYSessions(ctx context.Context, ws any) bool {
+	if reattacher, ok := ws.(orphanPTYReattacher); ok && reattacher != nil {
+		return reattacher.ReattachOrphanPTYSessions(ctx) > 0
+	}
+	return false
 }
 
 type shellThemeBundle struct {
@@ -1123,6 +1145,7 @@ func (sh *Shell) Close() error {
 			sh.lifeCancel()
 		}
 		sh.waitUIWakeListener()
+		sh.waitConfigWatcher()
 		sh.mu.Lock()
 		unsub := sh.unsubOSTheme
 		sh.unsubOSTheme = nil
@@ -1319,7 +1342,7 @@ func (sh *Shell) saveLayoutSnapshot(ctx context.Context) {
 		_ = ls.SaveLayout(ctx, layout)
 		return
 	}
-	_ = sh.store.Save(ctx, settingsCopy)
+	_ = sh.saveSettings(ctx, settingsCopy)
 }
 
 func (sh *Shell) Workspace() *workspace.Workspace { return sh.workspace }
@@ -1487,7 +1510,7 @@ func (sh *Shell) SetInputMode(mode config.InputMode) {
 		sh.workspace.SetInputMode(mode)
 	}
 	if sh.store != nil {
-		_ = sh.store.Save(context.Background(), settingsCopy)
+		_ = sh.saveSettings(context.Background(), settingsCopy)
 	}
 	sh.bumpChrome()
 }
@@ -1882,62 +1905,8 @@ type shellShortcut struct {
 	run  func(*Shell)
 }
 
-var shellShortcuts = []shellShortcut{
-	{ui.Cmd | ui.Shift, ui.KeyP, (*Shell).OpenCommandPalette},
-	{ui.Cmd | ui.Shift, ui.KeyT, func(sh *Shell) {
-		sh.settingsState.Active.Set(false)
-		_, _ = sh.NewTab(context.Background())
-	}},
-	{ui.Cmd | ui.Shift, ui.KeyW, (*Shell).closeActiveTabOrSettings},
-	{ui.Ctrl | ui.Alt, ui.KeyT, func(sh *Shell) {
-		sh.settingsState.Active.Set(false)
-		_, _ = sh.UndoCloseTab(context.Background())
-	}},
-	{ui.Ctrl | ui.Alt | ui.Shift, ui.KeyT, func(sh *Shell) {
-		sh.settingsState.Active.Set(false)
-		_, _ = sh.UndoCloseTab(context.Background())
-	}},
-	{ui.Cmd | ui.Shift, ui.KeyD, func(sh *Shell) {
-		sh.settingsState.Active.Set(false)
-		_, _ = sh.SplitActivePane(context.Background(), termcontract.SplitHorizontal)
-	}},
-	{ui.Cmd | ui.Shift, ui.KeyE, func(sh *Shell) {
-		sh.settingsState.Active.Set(false)
-		_, _ = sh.SplitActivePane(context.Background(), termcontract.SplitVertical)
-	}},
-	{ui.Cmd | ui.Shift, ui.KeyX, func(sh *Shell) { _ = sh.CloseActivePane() }},
-	{ui.Ctrl | ui.Alt, ui.KeyW, func(sh *Shell) { _ = sh.CloseActivePane() }},
-	{ui.Cmd, ui.KeyComma, func(sh *Shell) {
-		if sh.SettingsActive() {
-			sh.CloseSettings()
-		} else {
-			sh.OpenSettings()
-		}
-	}},
-	{ui.Cmd, ui.KeyB, func(sh *Shell) {
-		if sh.wb != nil {
-			sh.ToggleSidebar()
-		}
-	}},
-	{ui.Ctrl, ui.KeyTab, func(sh *Shell) { sh.CycleTab(1) }},
-	{ui.Ctrl | ui.Shift, ui.KeyTab, func(sh *Shell) { sh.CycleTab(-1) }},
-	{ui.Cmd, ui.KeyEqual, func(sh *Shell) { sh.stepActiveFontSize(1, 5, false) }},
-	{ui.Cmd, ui.KeyMinus, func(sh *Shell) { sh.stepActiveFontSize(-1, -5, false) }},
-	{ui.Cmd, ui.Key0, func(sh *Shell) { sh.stepActiveFontSize(0, 0, true) }},
-	{ui.Cmd | ui.Shift, ui.KeyJ, func(sh *Shell) { sh.ToggleTerminalChatCover() }},
-	{ui.Cmd | ui.Shift, ui.KeyN, func(sh *Shell) { sh.OpenNewWorkspaceDialog("", "") }},
-	{ui.Alt, ui.KeyS, func(sh *Shell) { sh.openSwarmPanel() }},
-}
-
 func (sh *Shell) handleTerminalKey(mods ui.Modifiers, key ui.Key) bool {
-	if kit.IsFindShortcut(mods, key) {
-		if sh.newMenuOpen != nil {
-			sh.newMenuOpen.Set(false)
-		}
-		sh.OpenFind()
-		return true
-	}
-	for _, sc := range shellShortcuts {
+	for _, sc := range sh.resolvedShortcuts(true) {
 		if sc.mods == mods && sc.key == key {
 			if sh.newMenuOpen != nil {
 				sh.newMenuOpen.Set(false)
@@ -2238,7 +2207,13 @@ func Run(cfg ShellConfig) error {
 	mygo.App.WhenReady(func() {
 		win := mygo.NewWindow(winOpts)
 		sh.AttachWindow(win)
-		sh.finishIncomingSwapOnWindow(win)
+		if sh.incomingSwap != nil {
+			sh.finishIncomingSwapOnWindow(win)
+		} else {
+			win.OnReadyToShow(func() {
+				sh.recordHealthyFirstFrame(false)
+			})
+		}
 		win.OnClosed(func() {
 			_ = sh.Close()
 		})

@@ -63,25 +63,7 @@ func (sh *Shell) renderShellRoot() {
 		s.Height(s.Fill),
 		s.Background(s.Palette.Background),
 	).Children(func() {
-		ui.Shortcut(ui.Cmd, ui.KeyF, func() {
-			if sh.SettingsActive() {
-				return
-			}
-			if sess := sh.activeChatSessionForShortcuts(); sess != nil {
-				if sh.newMenuOpen != nil {
-					sh.newMenuOpen.Set(false)
-				}
-				sess.ToggleFind(true)
-				return
-			}
-			if sh.hasTerminalVisible() {
-				if sh.newMenuOpen != nil {
-					sh.newMenuOpen.Set(false)
-				}
-				sh.OpenFind()
-			}
-		})
-		for _, sc := range shellShortcuts {
+		for _, sc := range sh.resolvedShortcuts(false) {
 			run := sc.run
 			ui.Shortcut(sc.mods, sc.key, func() {
 				if sh.newMenuOpen != nil {

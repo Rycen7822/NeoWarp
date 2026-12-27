@@ -66,6 +66,7 @@ func newDesktopBridge(sh *Shell) *DesktopBridge {
 	if sh != nil && sh.wb != nil && sh.wb.ade != nil {
 		sh.wb.ade.SetDaemonRequestHandler(b.handleRequest)
 		sh.wb.ade.SetDaemonLifecycleHooks(b.onDaemonConnect, b.onDaemonDisconnect)
+		sh.wb.ade.SetDrainingDaemonAttachHook(b.registerDrainingClient)
 	}
 	return b
 }
@@ -169,6 +170,30 @@ func (b *DesktopBridge) onDaemonConnect(client *ipc.Client) {
 			b.sh.rewatchOpenChatSwarmsOnConnect()
 		}
 	}()
+}
+
+func (b *DesktopBridge) registerDrainingClient(ctx context.Context, client *ipc.Client) {
+	if b == nil || client == nil || client.Closed() {
+		return
+	}
+	if b.sh != nil && b.sh.wb != nil && b.sh.wb.ade != nil && b.sh.wb.ade.IsDrainingForSwap() {
+		return
+	}
+	b.mu.Lock()
+	closed := b.closed
+	hostID := b.hostID
+	b.mu.Unlock()
+	if closed {
+		return
+	}
+	regCtx, cancel := boundedRPCCtx(ctx, 2*time.Second)
+	defer cancel()
+	_ = client.Call(regCtx, rpcv1.MethodDesktopRegister, map[string]any{
+		"host_id": hostID, "capabilities": bridgeCapabilities,
+	}, nil)
+	_ = client.Call(regCtx, rpcv1.MethodEventSubscribe, map[string]any{"topic": "approval"}, nil)
+	_ = client.Call(regCtx, rpcv1.MethodEventSubscribe, map[string]any{"topic": "feed"}, nil)
+	_ = client.Call(regCtx, rpcv1.MethodEventSubscribe, map[string]any{"topic": "swarm"}, nil)
 }
 
 func (b *DesktopBridge) onDaemonDisconnect() {

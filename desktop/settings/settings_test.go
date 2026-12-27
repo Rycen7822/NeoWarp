@@ -156,6 +156,7 @@ type fakeSettingsHost struct {
 	liveIdleSlowdownCalls []int
 	liveAutoPauseCalls    []bool
 	liveLoopbackCalls     []bool
+	selfHotSwapCalls      int
 }
 
 func (h *fakeSettingsHost) Translator() *i18n.Translator { return h.tr }
@@ -237,6 +238,7 @@ func (h *fakeSettingsHost) ToggleShowExitMessage()                    {}
 func (h *fakeSettingsHost) SetGraphicsBackend(config.GraphicsBackend) {
 }
 func (h *fakeSettingsHost) TogglePreferLowPowerGPU() {}
+func (h *fakeSettingsHost) TriggerSelfHotSwap()      { h.selfHotSwapCalls++ }
 func (h *fakeSettingsHost) UpdateKeybinding(action, rawChord string) error {
 	h.lastAction = action
 	h.lastChord = rawChord
@@ -737,6 +739,47 @@ func TestSettingsLiveMonitoringControlsAndSearch(t *testing.T) {
 			tt.Frame()
 			if len(host.liveLoopbackCalls) != 1 || host.liveLoopbackCalls[0] != false {
 				t.Fatalf("SetLiveUILoopbackHTTPEnabled calls = %v, want [false]", host.liveLoopbackCalls)
+			}
+		})
+	}
+}
+
+func TestGraphicsChangedShowsHotSwapNowButton(t *testing.T) {
+	for _, loc := range []i18n.Locale{i18n.LocaleEN, i18n.LocaleZhCN} {
+		t.Run(string(loc), func(t *testing.T) {
+			tr := i18n.NewTranslator(loc)
+			st := config.DefaultSettings()
+			km, _ := config.NewKeymap(nil)
+			state := NewState(st)
+			state.Open.Set(true)
+			state.Active.Set(true)
+			state.Section.Set(SectionFeatures)
+			state.GraphicsChanged.Set(true)
+
+			host := &fakeSettingsHost{tr: tr, st: st, km: km, state: state, opacity: 100}
+			tokens := kit.TokensFromTheme(theme.Campbell(), st.UIFont, st.TerminalFont)
+			tokens.Locale = loc
+
+			tt := ui.NewTester(func() {
+				Render(ViewProps{
+					Tokens: tokens,
+					State:  state,
+					Host:   host,
+				})
+			}, 1280, 2600)
+			defer tt.Close()
+			tt.Frame()
+
+			btnLabel := tr.T(i18n.KeySettingsHotSwapNow)
+			if !tt.HasText(btnLabel) {
+				t.Fatalf("expected %q button visible when GraphicsChanged=true", btnLabel)
+			}
+			if err := tt.Click(btnLabel); err != nil {
+				t.Fatalf("click %q: %v", btnLabel, err)
+			}
+			tt.Frame()
+			if host.selfHotSwapCalls != 1 {
+				t.Fatalf("TriggerSelfHotSwap calls = %d, want 1", host.selfHotSwapCalls)
 			}
 		})
 	}

@@ -86,8 +86,15 @@ func Panel(props Props) ui.Element {
 		}
 	}
 
+	resolveDaemonForItem := func(item RequestItem) DaemonCaller {
+		if c := state.ClientForRequest(item); isLiveDaemonCaller(c) {
+			return c
+		}
+		return resolveDaemon()
+	}
+
 	handleApproveScope := func(item RequestItem, scope string) {
-		if dc := resolveDaemon(); dc != nil {
+		if dc := resolveDaemonForItem(item); dc != nil {
 			go func() {
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				defer cancel()
@@ -114,7 +121,7 @@ func Panel(props Props) ui.Element {
 	}
 
 	handleDeny := func(item RequestItem) {
-		if dc := resolveDaemon(); dc != nil {
+		if dc := resolveDaemonForItem(item); dc != nil {
 			go func() {
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				defer cancel()

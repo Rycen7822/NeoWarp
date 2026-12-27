@@ -112,7 +112,7 @@ func (sh *Shell) mutateSettingsQuiet(fn func(*config.Settings)) config.Settings 
 	settingsCopy := sh.settings
 	sh.mu.Unlock()
 	if sh.store != nil {
-		_ = sh.store.Save(context.Background(), settingsCopy)
+		_ = sh.saveSettings(context.Background(), settingsCopy)
 	}
 	return settingsCopy
 }
@@ -172,7 +172,7 @@ func (sh *Shell) replaceKeybindings(transform func([]config.Keybinding) []config
 	settingsCopy := sh.settings
 	sh.mu.Unlock()
 	if sh.store != nil {
-		_ = sh.store.Save(context.Background(), settingsCopy)
+		_ = sh.saveSettings(context.Background(), settingsCopy)
 	}
 	sh.bumpChrome()
 	return nil
@@ -225,7 +225,7 @@ func (h shellSettingsHost) OpenSettingsFile() {
 		return
 	}
 	if h.store != nil {
-		_ = h.store.Save(context.Background(), h.Settings())
+		_ = h.saveSettings(context.Background(), h.Settings())
 	}
 	settingsPath := filepath.Join(dir, "settings.json")
 	if err := h.OpenPreviewPath(context.Background(), settingsPath, dir); err == nil {
@@ -656,6 +656,12 @@ func (h shellSettingsHost) TogglePreferLowPowerGPU() {
 	h.mutateSettings(func(s *config.Settings) {
 		s.PreferLowPowerGPU = config.BoolPtr(!s.PreferLowPowerGPUEnabled())
 	})
+}
+
+func (h shellSettingsHost) TriggerSelfHotSwap() {
+	if h.hotUpdate != nil {
+		h.hotUpdate.StartSelfHotSwap()
+	}
 }
 
 func (h shellSettingsHost) SetChatDefaultAgent(agent string) {
@@ -1206,6 +1212,6 @@ func (sh *Shell) applyWorkbenchTokensAndPersist(tokensCopy kit.Tokens, settingsC
 		}
 	}
 	if sh.store != nil {
-		_ = sh.store.Save(context.Background(), settingsCopy)
+		_ = sh.saveSettings(context.Background(), settingsCopy)
 	}
 }

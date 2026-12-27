@@ -2540,6 +2540,9 @@ func (sh *Shell) flushPendingSurfaceUI() {
 	if hasBoards && sh.boardsSig != nil && !sh.closed.Load() && !sh.livestreamSuspended.Load() &&
 		sh.surfaceDeactGen.Load() == boardsGen && sh.boardsSyncSeq.Load() == boardsSeq {
 		sh.boardsSig.Set(boardsList)
+		if sh.boardDockState != nil && len(boardsList) > 0 {
+			sh.boardDockState.ApplyPendingScroll()
+		}
 	}
 	if hasWH && sh.warehouseSig != nil && !sh.closed.Load() && !sh.livestreamSuspended.Load() &&
 		sh.surfaceDeactGen.Load() == whGen && sh.warehouseSyncSeq.Load() == whSeq {
@@ -2648,6 +2651,9 @@ func (sh *Shell) postBoardsSnapshotUI(list []bothome.BoardRecord, expectedSeq, e
 		if !sh.closed.Load() && sh.boardsSig != nil && !sh.livestreamSuspended.Load() &&
 			sh.surfaceDeactGen.Load() == expectedDeactGen && sh.boardsSyncSeq.Load() == expectedSeq {
 			sh.boardsSig.Set(cloned)
+			if sh.boardDockState != nil && len(cloned) > 0 {
+				sh.boardDockState.ApplyPendingScroll()
+			}
 		}
 	}) {
 		return

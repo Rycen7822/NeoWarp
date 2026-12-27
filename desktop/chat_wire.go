@@ -1775,7 +1775,7 @@ func (h *ADEHost) syncChatQueueAndPauseAsync(sess *chatui.SessionState) {
 	if sessID == "" {
 		return
 	}
-	client := h.DaemonClient()
+	client := h.DaemonClientForSession(sessID)
 	if client == nil || client.Closed() {
 		return
 	}
@@ -1787,7 +1787,7 @@ func (h *ADEHost) syncChatQueueAndPauseAsync(sess *chatui.SessionState) {
 	go func() {
 		staleReruns := 0
 		for {
-			nextClient := h.DaemonClient()
+			nextClient := h.DaemonClientForSession(sessID)
 			if nextClient == nil || nextClient.Closed() || pendingChatUI.isClosed(sess) {
 				h.clearADEQueueSync(sessID)
 				return

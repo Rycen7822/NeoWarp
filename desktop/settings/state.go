@@ -200,6 +200,7 @@ type Host interface {
 	ToggleShowExitMessage()
 	SetGraphicsBackend(backend config.GraphicsBackend)
 	TogglePreferLowPowerGPU()
+	TriggerSelfHotSwap()
 
 	UpdateKeybinding(action, rawChord string) error
 	ResetKeybinding(action string)

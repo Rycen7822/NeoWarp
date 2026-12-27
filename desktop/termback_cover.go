@@ -101,6 +101,17 @@ func (c *paneTermBackController) Active() bool {
 	return c != nil && c.active.Load()
 }
 
+func (c *paneTermBackController) Snapshot() (agent, transcriptPath string, active bool) {
+	if c == nil {
+		return "", "", false
+	}
+	c.mu.Lock()
+	agent = c.agent
+	transcriptPath = c.transcriptPath
+	c.mu.Unlock()
+	return agent, transcriptPath, c.active.Load()
+}
+
 func (c *paneTermBackController) AttachTranscript(ctx context.Context, transcriptPath, agent string) error {
 	if c == nil {
 		return fmt.Errorf("desktop: termback controller unavailable")
@@ -669,6 +680,14 @@ func (sh *Shell) paneTermBackFor(paneID string) *paneTermBackController {
 		return sh.termBack[paneID]
 	}
 	return nil
+}
+
+func (sh *Shell) paneTermBackSnapshot(paneID string) (agent, transcriptPath string, active bool) {
+	ctrl := sh.paneTermBackFor(paneID)
+	if ctrl == nil {
+		return "", "", false
+	}
+	return ctrl.Snapshot()
 }
 
 func (sh *Shell) takePaneTermBack(paneID string) *paneTermBackController {

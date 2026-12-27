@@ -1,0 +1,638 @@
+package desktop
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/Rycen7822/NeoWarp/desktop/kit"
+	"github.com/Rycen7822/NeoWarp/desktop/workspace"
+	"github.com/Rycen7822/NeoWarp/platform/config"
+	"github.com/Rycen7822/NeoWarp/platform/i18n"
+	termcontract "github.com/Rycen7822/NeoWarp/runtime/terminal"
+	"github.com/egoist/mygo/ui"
+)
+
+const (
+	defaultConfigWatchPeriod   = 750 * time.Millisecond
+	defaultConfigWatchDebounce = 150 * time.Millisecond
+)
+
+type fileBackedStore interface {
+	Path() string
+}
+
+type watchedFileState struct {
+	path    string
+	modTime time.Time
+	size    int64
+	hash    string
+	known   bool
+}
+
+func fileSHA256Hex(path string) (string, os.FileInfo, error) {
+	info, err := os.Stat(path)
+	if err != nil || info.IsDir() {
+		if err == nil {
+			err = os.ErrNotExist
+		}
+		return "", nil, err
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return "", nil, err
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:]), info, nil
+}
+
+func (sh *Shell) settingsFilePath() string {
+	if sh == nil {
+		return ""
+	}
+	if fbs, ok := sh.store.(fileBackedStore); ok && fbs != nil {
+		if p := strings.TrimSpace(fbs.Path()); p != "" {
+			return p
+		}
+	}
+	if dir := strings.TrimSpace(sh.cfg.DataDir); dir != "" {
+		return filepath.Join(dir, config.SettingsFileName)
+	}
+	return ""
+}
+
+func (sh *Shell) saveSettings(ctx context.Context, st config.Settings) error {
+	if sh == nil || sh.store == nil {
+		return nil
+	}
+	err := sh.store.Save(ctx, st)
+	if err != nil {
+		return err
+	}
+	if p := sh.settingsFilePath(); p != "" {
+		if digest, _, herr := fileSHA256Hex(p); herr == nil {
+			sh.configWatchMu.Lock()
+			sh.lastSettingsHash = digest
+			sh.configWatchMu.Unlock()
+		}
+	}
+	return nil
+}
+
+func (sh *Shell) startConfigWatcher() {
+	if sh == nil || sh.closed.Load() {
+		return
+	}
+	settingsPath := sh.settingsFilePath()
+	customTheme := strings.TrimSpace(sh.Settings().Theme.CustomPath)
+	if settingsPath == "" && customTheme == "" {
+		return
+	}
+	sh.configWatchMu.Lock()
+	if sh.configWatchCancel != nil {
+		sh.configWatchMu.Unlock()
+		return
+	}
+	parent := sh.lifeCtx
+	if parent == nil {
+		parent = context.Background()
+	}
+	wctx, cancel := context.WithCancel(parent)
+	done := make(chan struct{})
+	period := sh.configWatchPeriod
+	debounce := sh.configWatchDebounce
+	sh.configWatchCancel = cancel
+	sh.configWatchDone = done
+	sh.configWatchMu.Unlock()
+
+	if period <= 0 {
+		period = defaultConfigWatchPeriod
+	}
+	if debounce <= 0 {
+		debounce = defaultConfigWatchDebounce
+	}
+
+	go func() {
+		defer close(done)
+		sh.runConfigWatchLoop(wctx, settingsPath, period, debounce)
+	}()
+}
+
+func (sh *Shell) waitConfigWatcher() {
+	if sh == nil {
+		return
+	}
+	sh.configWatchMu.Lock()
+	cancel := sh.configWatchCancel
+	done := sh.configWatchDone
+	sh.configWatchCancel = nil
+	sh.configWatchDone = nil
+	sh.configWatchMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if done != nil {
+		<-done
+	}
+}
+
+func (sh *Shell) runConfigWatchLoop(ctx context.Context, settingsPath string, period, debounce time.Duration) {
+	var settingsState watchedFileState
+	if settingsPath != "" {
+		settingsState.path = settingsPath
+		if digest, info, err := fileSHA256Hex(settingsPath); err == nil {
+			settingsState.modTime = info.ModTime()
+			settingsState.size = info.Size()
+			settingsState.hash = digest
+			settingsState.known = true
+		}
+	}
+
+	var themeState watchedFileState
+	syncThemeBaseline := func() {
+		curPath := strings.TrimSpace(sh.Settings().Theme.CustomPath)
+		if curPath == themeState.path {
+			return
+		}
+		themeState = watchedFileState{path: curPath}
+		if curPath != "" {
+			if digest, info, err := fileSHA256Hex(curPath); err == nil {
+				themeState.modTime = info.ModTime()
+				themeState.size = info.Size()
+				themeState.hash = digest
+				themeState.known = true
+			}
+		}
+	}
+	syncThemeBaseline()
+
+	ticker := time.NewTicker(period)
+	defer ticker.Stop()
+
+	waitDebounce := func() bool {
+		if debounce <= 0 {
+			return true
+		}
+		t := time.NewTimer(debounce)
+		defer t.Stop()
+		select {
+		case <-ctx.Done():
+			return false
+		case <-t.C:
+			return true
+		}
+	}
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if sh.closed.Load() {
+				return
+			}
+			if settingsState.path != "" {
+				if info, err := os.Stat(settingsState.path); err == nil && !info.IsDir() {
+					changed := !settingsState.known || !info.ModTime().Equal(settingsState.modTime) || info.Size() != settingsState.size
+					if changed {
+						if !waitDebounce() {
+							return
+						}
+						if digest, freshInfo, herr := fileSHA256Hex(settingsState.path); herr == nil {
+							settingsState.modTime = freshInfo.ModTime()
+							settingsState.size = freshInfo.Size()
+							prevHash := settingsState.hash
+							wasKnown := settingsState.known
+							settingsState.hash = digest
+							settingsState.known = true
+
+							sh.configWatchMu.Lock()
+							selfHash := sh.lastSettingsHash
+							sh.configWatchMu.Unlock()
+
+							if (!wasKnown || digest != prevHash) && digest != selfHash {
+								sh.reloadSettingsFromDisk(ctx)
+							}
+						}
+					}
+				}
+			}
+
+			syncThemeBaseline()
+			if themeState.path != "" {
+				if info, err := os.Stat(themeState.path); err == nil && !info.IsDir() {
+					changed := !themeState.known || !info.ModTime().Equal(themeState.modTime) || info.Size() != themeState.size
+					if changed {
+						if !waitDebounce() {
+							return
+						}
+						if digest, freshInfo, herr := fileSHA256Hex(themeState.path); herr == nil {
+							themeState.modTime = freshInfo.ModTime()
+							themeState.size = freshInfo.Size()
+							prevHash := themeState.hash
+							wasKnown := themeState.known
+							themeState.hash = digest
+							themeState.known = true
+
+							if !wasKnown || digest != prevHash {
+								customPath := themeState.path
+								sh.reloadCustomThemeFromDisk(customPath)
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+func (sh *Shell) reloadSettingsFromDisk(ctx context.Context) {
+	if sh == nil || sh.store == nil || sh.closed.Load() {
+		return
+	}
+	loaded, err := sh.store.Load(ctx)
+	if err != nil {
+		return
+	}
+	sh.postSurfaceUI(func() {
+		sh.applyExternalSettingsOnUI(loaded)
+	})
+}
+
+func (sh *Shell) reloadCustomThemeFromDisk(customPath string) {
+	if sh == nil || sh.closed.Load() || strings.TrimSpace(customPath) == "" {
+		return
+	}
+	ref := config.ThemeRef{ID: "custom", CustomPath: strings.TrimSpace(customPath)}
+	resolved, _, importErr := ResolveTheme(ref)
+	if importErr != nil || resolved == nil {
+		return
+	}
+	sh.postSurfaceUI(func() {
+		if sh.closed.Load() {
+			return
+		}
+		sh.mu.Lock()
+		if !strings.EqualFold(strings.TrimSpace(sh.settings.Theme.CustomPath), strings.TrimSpace(customPath)) {
+			sh.mu.Unlock()
+			return
+		}
+		sh.resolvedTheme = resolved
+		tb := buildThemeBundle(resolved, sh.settings)
+		sh.tokens = tb.tokens
+		sh.uiTheme = tb.uiTheme
+		sh.editorTheme = tb.editorTheme
+		sh.editorState.Theme = tb.editorTheme
+		sh.diffState.Theme = tb.editorTheme
+		tokensCopy := tb.tokens
+		sh.mu.Unlock()
+
+		sh.applyWorkbenchTokensNoSave(tokensCopy)
+		if sh.workspace != nil {
+			sh.workspace.SetTheme(resolved)
+		}
+		sh.syncWindowAppearance()
+		sh.bumpChrome()
+	})
+}
+
+func (sh *Shell) applyWorkbenchTokensNoSave(tokensCopy kit.Tokens) {
+	if sh.wb == nil {
+		return
+	}
+	if sh.wb.previewState != nil {
+		sh.wb.previewState.SetTokens(tokensCopy)
+	}
+	if sh.wb.reviewState != nil {
+		sh.wb.reviewState.SetTokens(tokensCopy)
+	}
+	if sh.wb.ade != nil {
+		sh.wb.ade.SetTokens(tokensCopy)
+	}
+}
+
+func (sh *Shell) applyExternalSettingsOnUI(loaded config.Settings) {
+	if sh == nil || sh.closed.Load() {
+		return
+	}
+	resolved, _, _ := ResolveTheme(loaded.Theme)
+	km, kmErr := config.NewKeymap(loaded.Keybindings)
+
+	sh.mu.Lock()
+	prev := sh.settings
+	if len(loaded.Layout.Tabs) == 0 && len(prev.Layout.Tabs) > 0 {
+		loaded.Layout = prev.Layout
+	}
+	sh.settings = loaded
+	if kmErr == nil && km != nil {
+		sh.keymap = km
+	}
+	sh.resolvedTheme = resolved
+	tb := buildThemeBundle(resolved, loaded)
+	sh.tokens = tb.tokens
+	sh.uiTheme = tb.uiTheme
+	sh.editorTheme = tb.editorTheme
+	sh.editorState.Theme = tb.editorTheme
+	sh.diffState.Theme = tb.editorTheme
+	tokensCopy := tb.tokens
+	sh.mu.Unlock()
+
+	normLocale := i18n.NormalizeLocale(string(loaded.Locale))
+	if sh.tr != nil {
+		sh.tr.SetLocale(normLocale)
+	}
+	if sh.uiZoomSig != nil {
+		sh.uiZoomSig.Set(loaded.UIZoomFactor())
+	}
+	if sh.motionSig != nil {
+		sh.motionSig.Set(motionSettingFromConfig(loaded.EffectiveMotionMode()))
+	}
+	if sh.workspace != nil {
+		sh.workspace.SetTheme(resolved)
+		sh.workspace.SetLocale(normLocale)
+		sh.workspace.SetTerminalFont(kit.ToTerminalFont(tokensCopy.TerminalFont))
+		sh.workspace.SetUIFont(tokensCopy.UIFont)
+		sh.workspace.SetInputMode(loaded.EffectiveInputMode())
+		sh.workspace.SetTerminalPrefs(workspace.TerminalPrefsFromSettings(loaded))
+		sh.workspace.SetDefaultScrollbackBytes(loaded.EffectiveScrollbackMiB() << 20)
+		sh.workspace.SetNewTabAfterCurrent(loaded.EffectiveNewTabPlacement() == config.NewTabAfterCurrent)
+		sh.workspace.SetUndoCloseConfig(loaded.UndoCloseTabEnabled(), loaded.EffectiveUndoCloseMax())
+	}
+	sh.applyWorkbenchTokensNoSave(tokensCopy)
+	if sh.wb != nil {
+		if sh.wb.previewState != nil {
+			sh.wb.previewState.SetLineNumbers(mapEditorLineNumbers(loaded.EffectiveEditorLineNumbers()))
+			sh.wb.previewState.SetWordWrap(loaded.PreviewWordWrap)
+		}
+		if sh.wb.reviewState != nil {
+			sh.wb.reviewState.SetWrapLines(loaded.ReviewWordWrap)
+			sh.wb.reviewState.SetDiffLayout(mapReviewDiffLayout(loaded.EffectiveReviewDiffLayout()))
+			sh.wb.reviewState.SetAutoCollapseLines(loaded.EffectiveAutoCollapseDiffLines())
+		}
+	}
+	sh.syncChatSessionsFromSettings(loaded)
+	sh.syncSanitizerSettings()
+	if sh.liveUIPolicy != nil {
+		sh.livePolicySeq.Add(1)
+		sh.liveUIPolicy.Set(livePolicyFromSettings(loaded))
+	}
+	if sh.settingsState != nil {
+		if loaded.EffectiveGraphicsBackend() != prev.EffectiveGraphicsBackend() ||
+			loaded.PreferLowPowerGPUEnabled() != prev.PreferLowPowerGPUEnabled() {
+			sh.settingsState.GraphicsChanged.Set(true)
+		}
+	}
+	sh.syncWindowAppearance()
+	sh.bumpChrome()
+}
+
+var chordKeyMap = map[string]ui.Key{
+	",":         ui.KeyComma,
+	".":         ui.KeyPeriod,
+	"+":         ui.KeyEqual,
+	"=":         ui.KeyEqual,
+	"-":         ui.KeyMinus,
+	"/":         ui.KeySlash,
+	`\`:         ui.KeyBackslash,
+	"[":         ui.KeyBracketLeft,
+	"]":         ui.KeyBracketRight,
+	";":         ui.KeySemicolon,
+	"'":         ui.KeyQuote,
+	"`":         ui.KeyBackquote,
+	"Escape":    ui.KeyEscape,
+	"Enter":     ui.KeyEnter,
+	"Tab":       ui.KeyTab,
+	"Space":     ui.KeySpace,
+	"Backspace": ui.KeyBackspace,
+	"Delete":    ui.KeyDelete,
+	"Insert":    ui.KeyInsert,
+	"Home":      ui.KeyHome,
+	"End":       ui.KeyEnd,
+	"PageUp":    ui.KeyPageUp,
+	"PageDown":  ui.KeyPageDown,
+	"Up":        ui.KeyUp,
+	"Down":      ui.KeyDown,
+	"Left":      ui.KeyLeft,
+	"Right":     ui.KeyRight,
+	"0":         ui.Key0,
+	"1":         ui.Key1,
+	"2":         ui.Key2,
+	"3":         ui.Key3,
+	"4":         ui.Key4,
+	"5":         ui.Key5,
+	"6":         ui.Key6,
+	"7":         ui.Key7,
+	"8":         ui.Key8,
+	"9":         ui.Key9,
+	"A":         ui.KeyA,
+	"B":         ui.KeyB,
+	"C":         ui.KeyC,
+	"D":         ui.KeyD,
+	"E":         ui.KeyE,
+	"F":         ui.KeyF,
+	"G":         ui.KeyG,
+	"H":         ui.KeyH,
+	"I":         ui.KeyI,
+	"J":         ui.KeyJ,
+	"K":         ui.KeyK,
+	"L":         ui.KeyL,
+	"M":         ui.KeyM,
+	"N":         ui.KeyN,
+	"O":         ui.KeyO,
+	"P":         ui.KeyP,
+	"Q":         ui.KeyQ,
+	"R":         ui.KeyR,
+	"S":         ui.KeyS,
+	"T":         ui.KeyT,
+	"U":         ui.KeyU,
+	"V":         ui.KeyV,
+	"W":         ui.KeyW,
+	"X":         ui.KeyX,
+	"Y":         ui.KeyY,
+	"Z":         ui.KeyZ,
+	"F1":        ui.KeyF1,
+	"F2":        ui.KeyF2,
+	"F3":        ui.KeyF3,
+	"F4":        ui.KeyF4,
+	"F5":        ui.KeyF5,
+	"F6":        ui.KeyF6,
+	"F7":        ui.KeyF7,
+	"F8":        ui.KeyF8,
+	"F9":        ui.KeyF9,
+	"F10":       ui.KeyF10,
+	"F11":       ui.KeyF11,
+	"F12":       ui.KeyF12,
+}
+
+func parseChordToUI(chord string) (ui.Modifiers, ui.Key, bool) {
+	norm, err := config.NormalizeChord(chord)
+	if err != nil || norm == "" {
+		return 0, ui.KeyUnknown, false
+	}
+	var mods ui.Modifiers
+	keyToken := ""
+	rest := norm
+	for rest != "" {
+		if rest == "+" {
+			keyToken = "+"
+			break
+		}
+		idx := strings.IndexByte(rest, '+')
+		var tok string
+		if idx < 0 {
+			tok = rest
+			rest = ""
+		} else {
+			tok = rest[:idx]
+			rest = rest[idx+1:]
+		}
+		switch tok {
+		case "Ctrl":
+			mods |= ui.Ctrl
+		case "Cmd":
+			mods |= ui.Super
+		case "Alt":
+			mods |= ui.Alt
+		case "Shift":
+			mods |= ui.Shift
+		default:
+			keyToken = tok
+		}
+	}
+	k, ok := chordKeyMap[keyToken]
+	if !ok {
+		return 0, ui.KeyUnknown, false
+	}
+	return mods, k, true
+}
+
+func (sh *Shell) runFindShortcut(fromTerminal bool) {
+	if sh == nil || sh.SettingsActive() {
+		return
+	}
+	if fromTerminal {
+		sh.OpenFind()
+		return
+	}
+	if sess := sh.activeChatSessionForShortcuts(); sess != nil {
+		sess.ToggleFind(true)
+		return
+	}
+	if sh.hasTerminalVisible() {
+		sh.OpenFind()
+	}
+}
+
+func (sh *Shell) shortcutActionRunner(action string, fromTerminal bool) func(*Shell) {
+	switch action {
+	case config.ActionCommandPalette:
+		return (*Shell).OpenCommandPalette
+	case config.ActionNewTab:
+		return func(s *Shell) {
+			s.settingsState.Active.Set(false)
+			_, _ = s.NewTab(context.Background())
+		}
+	case config.ActionCloseTab:
+		return (*Shell).closeActiveTabOrSettings
+	case config.ActionUndoCloseTab:
+		return func(s *Shell) {
+			s.settingsState.Active.Set(false)
+			_, _ = s.UndoCloseTab(context.Background())
+		}
+	case config.ActionNextTab:
+		return func(s *Shell) { s.CycleTab(1) }
+	case config.ActionPrevTab:
+		return func(s *Shell) { s.CycleTab(-1) }
+	case config.ActionSplitV:
+		return func(s *Shell) {
+			s.settingsState.Active.Set(false)
+			_, _ = s.SplitActivePane(context.Background(), termcontract.SplitHorizontal)
+		}
+	case config.ActionSplitH:
+		return func(s *Shell) {
+			s.settingsState.Active.Set(false)
+			_, _ = s.SplitActivePane(context.Background(), termcontract.SplitVertical)
+		}
+	case config.ActionClosePane:
+		return func(s *Shell) { _ = s.CloseActivePane() }
+	case config.ActionFindBar:
+		return func(s *Shell) { s.runFindShortcut(fromTerminal) }
+	case config.ActionRichInput:
+		return func(s *Shell) {
+			if s.wb != nil && s.wb.toolbeltState != nil {
+				s.wb.toolbeltState.ToggleRichInput()
+			}
+		}
+	case config.ActionSettings:
+		return func(s *Shell) {
+			if s.SettingsActive() {
+				s.CloseSettings()
+			} else {
+				s.OpenSettings()
+			}
+		}
+	default:
+		return nil
+	}
+}
+
+var builtinShellShortcuts = []shellShortcut{
+	{ui.Cmd, ui.KeyB, func(sh *Shell) {
+		if sh.wb != nil {
+			sh.ToggleSidebar()
+		}
+	}},
+	{ui.Cmd, ui.KeyEqual, func(sh *Shell) { sh.stepActiveFontSize(1, 5, false) }},
+	{ui.Cmd, ui.KeyMinus, func(sh *Shell) { sh.stepActiveFontSize(-1, -5, false) }},
+	{ui.Cmd, ui.Key0, func(sh *Shell) { sh.stepActiveFontSize(0, 0, true) }},
+	{ui.Cmd | ui.Shift, ui.KeyJ, func(sh *Shell) { sh.ToggleTerminalChatCover() }},
+	{ui.Cmd | ui.Shift, ui.KeyN, func(sh *Shell) { sh.OpenNewWorkspaceDialog("", "") }},
+	{ui.Alt, ui.KeyS, func(sh *Shell) { sh.openSwarmPanel() }},
+}
+
+type chordKey struct {
+	mods ui.Modifiers
+	key  ui.Key
+}
+
+func (sh *Shell) resolvedShortcuts(fromTerminal bool) []shellShortcut {
+	sh.mu.RLock()
+	km := sh.keymap
+	sh.mu.RUnlock()
+
+	used := make(map[chordKey]struct{}, 24)
+	out := make([]shellShortcut, 0, 24)
+
+	if km != nil {
+		for _, kb := range km.Bindings() {
+			runner := sh.shortcutActionRunner(kb.Action, fromTerminal)
+			if runner == nil {
+				continue
+			}
+			mods, key, ok := parseChordToUI(kb.Chord)
+			if !ok {
+				continue
+			}
+			ck := chordKey{mods: mods, key: key}
+			if _, dup := used[ck]; dup {
+				continue
+			}
+			used[ck] = struct{}{}
+			out = append(out, shellShortcut{mods: mods, key: key, run: runner})
+		}
+	}
+
+	for _, sc := range builtinShellShortcuts {
+		ck := chordKey{mods: sc.mods, key: sc.key}
+		if _, dup := used[ck]; dup {
+			continue
+		}
+		used[ck] = struct{}{}
+		out = append(out, sc)
+	}
+	return out
+}

@@ -79,6 +79,25 @@ type ADEDiagnostics struct {
 	BotsDaemonSpawned  bool
 }
 
+type DrainingDaemonInfo struct {
+	Endpoint   ipc.Endpoint `json:"endpoint"`
+	SessionIDs []string     `json:"session_ids,omitempty"`
+	PID        int          `json:"pid,omitempty"`
+	BinaryHash string       `json:"binary_hash,omitempty"`
+}
+
+type drainingClientMeta struct {
+	endpoint   ipc.Endpoint
+	pid        int
+	binaryHash string
+}
+
+type drainingSessionBusyState struct {
+	compacting         bool
+	pendingPromptCount int
+	pendingPromptIDs   map[string]struct{}
+}
+
 // ADEHost manages optional ADE modules lazily with zero basic-mode startup overhead.
 type ADEHost struct {
 	mu            sync.Mutex
@@ -129,12 +148,15 @@ type ADEHost struct {
 	daemonBinaryHash      string
 	daemonSupportsHandoff bool
 	drainingClients       map[string]*ipc.Client
+	drainingMeta          map[*ipc.Client]*drainingClientMeta
+	drainingBusy          map[string]*drainingSessionBusyState
 	lastDaemonEndpoint    *ipc.Endpoint
 	hasConnectedOnce      bool
 	onDaemonConnect       func(*ipc.Client)
 	onDaemonDisconnect    func()
 	onDaemonReconnect     func(*ipc.Client)
 	onDaemonHello         func(version, binaryHash string)
+	onDrainingAttach      func(context.Context, *ipc.Client)
 	onFeedEvent           func(feedID, state string)
 	onSwarmEvent          func(sessionID string, snap swarmcore.Snapshot)
 	onDaemonRequest       func(ctx context.Context, method string, params json.RawMessage) (any, error)
@@ -226,11 +248,15 @@ func (h *ADEHost) ApprovalsState() *approvals.State {
 	h.approvalsActive = true
 	st := h.approvalsState
 	client := h.liveDaemonClientLocked()
+	extraCallers := h.drainingDaemonCallersLocked()
 	wsRoot := h.workspaceRoot
 	h.mu.Unlock()
-	if client != nil && (created || !wasActive || st.DaemonClient() == nil) {
-		st.SetDaemonClient(client, wsRoot)
-		if h.cfg.ApprovalsPostUI != nil || st.HasMountedContext() {
+	if client != nil || len(extraCallers) > 0 {
+		st.SetExtraDaemonClients(extraCallers)
+		if client != nil && (created || !wasActive || st.DaemonClient() == nil) {
+			st.SetDaemonClient(client, wsRoot)
+		}
+		if (created || !wasActive || st.DaemonClient() == nil) && (h.cfg.ApprovalsPostUI != nil || st.HasMountedContext()) {
 			go func() {
 				_ = st.SyncFromDaemon(context.Background(), client)
 			}()
@@ -495,6 +521,25 @@ func (h *ADEHost) SetDaemonHelloHook(fn func(version, binaryHash string)) {
 	h.mu.Lock()
 	h.onDaemonHello = fn
 	h.mu.Unlock()
+}
+
+// SetDrainingDaemonAttachHook registers a callback invoked when a draining daemon client is attached.
+func (h *ADEHost) SetDrainingDaemonAttachHook(fn func(context.Context, *ipc.Client)) {
+	h.mu.Lock()
+	h.onDrainingAttach = fn
+	h.mu.Unlock()
+}
+
+func (h *ADEHost) notifyDrainingDaemonAttached(ctx context.Context, client *ipc.Client) {
+	if client == nil {
+		return
+	}
+	h.mu.Lock()
+	fn := h.onDrainingAttach
+	h.mu.Unlock()
+	if fn != nil {
+		fn(ctx, client)
+	}
 }
 
 // SetFeedEventHook registers a callback invoked for incoming daemon feed state notifications.
@@ -793,6 +838,7 @@ func (h *ADEHost) deactivateAll(ctx context.Context, respectKeepDaemonAlive bool
 	}
 	if appState != nil {
 		appState.SetDaemonClient(nil, "")
+		appState.SetExtraDaemonClients(nil)
 		appState.Clear()
 	}
 

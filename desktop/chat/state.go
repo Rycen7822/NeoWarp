@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strconv"
@@ -999,40 +1001,44 @@ type SessionState struct {
 	Picker  *PickerState
 	Find    *FindState
 
-	mu                  sync.RWMutex
-	rows                []*MessageRow
-	rowByID             map[string]*MessageRow
-	pendingInlineOpenUI map[string]map[int]openui.RuntimeSnapshot
-	canvasMu            sync.Mutex
-	canvasRT            *openui.Runtime
-	canvasRTID          string
-	canvasState         map[string]any
-	notDrawnMu          sync.Mutex
-	notDrawnReported    map[string]string
-	patchFenceMu        sync.Mutex
-	patchFenceApplied   map[string]bool
-	patchFenceLive      map[string]bool
-	disclosureMu        sync.Mutex
-	disclosureOpen      map[string]*ui.Signal[bool]
-	disclosureTouched   map[string]bool
-	toolRunTouched      map[string]bool
-	toolScroll          map[string]*ui.ScrollState
-	reasoningStart      map[string]time.Time
-	reasoningDurMs      map[string]int64
-	reasoningLive       map[string]bool
-	reasoningScroll     map[string]*reasoningScrollEntry
-	codeWrapMu          sync.Mutex
-	codeWrap            map[string]*ui.Signal[bool]
-	promptMu            sync.Mutex
-	promptCard          *PromptCardState
-	promptEpoch         atomic.Uint64
-	unmountedMu         sync.Mutex
-	rowSeq              atomic.Int64
-	attachSeq           atomic.Uint64
-	uiCtx               kit.ContextBinder
-	listRef             atomic.Pointer[ui.ListElement[*MessageRow, string]]
-	listMountSeq        atomic.Uint64
-	mountSeq            atomic.Uint64
+	mu                      sync.RWMutex
+	rows                    []*MessageRow
+	rowByID                 map[string]*MessageRow
+	pendingInlineOpenUI     map[string]map[int]openui.RuntimeSnapshot
+	pendingRestoreScrollY   float32
+	pendingRestoreAnchorID  string
+	hasPendingRestoreScroll bool
+	canvasMu                sync.Mutex
+	canvasRT                *openui.Runtime
+	canvasRTID              string
+	canvasState             map[string]any
+	notDrawnMu              sync.Mutex
+	notDrawnReported        map[string]string
+	patchFenceMu            sync.Mutex
+	patchFenceApplied       map[string]bool
+	patchFenceLive          map[string]bool
+	disclosureMu            sync.Mutex
+	disclosureOpen          map[string]*ui.Signal[bool]
+	disclosureTouched       map[string]bool
+	toolRunTouched          map[string]bool
+	toolScroll              map[string]*ui.ScrollState
+	reasoningStart          map[string]time.Time
+	reasoningDurMs          map[string]int64
+	reasoningLive           map[string]bool
+	reasoningScroll         map[string]*reasoningScrollEntry
+	codeWrapMu              sync.Mutex
+	codeWrap                map[string]*ui.Signal[bool]
+	promptMu                sync.Mutex
+	promptCard              *PromptCardState
+	pendingPromptDraft      *PromptDraftSnapshot
+	promptEpoch             atomic.Uint64
+	unmountedMu             sync.Mutex
+	rowSeq                  atomic.Int64
+	attachSeq               atomic.Uint64
+	uiCtx                   kit.ContextBinder
+	listRef                 atomic.Pointer[ui.ListElement[*MessageRow, string]]
+	listMountSeq            atomic.Uint64
+	mountSeq                atomic.Uint64
 }
 
 func NewSessionState(sessionID, title string) *SessionState {
@@ -1225,8 +1231,13 @@ func (s *SessionState) PromptCardStateFor(req *PromptRequest) *PromptCardState {
 		}
 		return s.promptCard
 	}
-	s.promptCard = NewPromptCardState(req)
-	s.promptCard.FontScale = s.FontScale
+	card := NewPromptCardState(req)
+	card.FontScale = s.FontScale
+	if s.pendingPromptDraft != nil && s.pendingPromptDraft.RequestID != "" && s.pendingPromptDraft.RequestID == req.ID {
+		applyPromptDraftSnapshot(card, *s.pendingPromptDraft)
+		s.pendingPromptDraft = nil
+	}
+	s.promptCard = card
 	s.promptEpoch.Add(1)
 	return s.promptCard
 }
@@ -1808,10 +1819,41 @@ func (s *SessionState) PrependHistory(older []*MessageRow, hasMore bool, nextCur
 		s.OlderCursor.Set(nextCursor)
 		s.LoadingOlder.Set(false)
 		if addedCount > 0 {
+			s.consumePendingRestoreScroll()
 			s.consumePendingFindReveal()
 		}
 	})
 	return addedCount
+}
+
+func (s *SessionState) consumePendingRestoreScroll() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	if !s.hasPendingRestoreScroll {
+		s.mu.Unlock()
+		return
+	}
+	anchor := s.pendingRestoreAnchorID
+	scrollY := s.pendingRestoreScrollY
+	hasAnchor := anchor != "" && s.rowByID[anchor] != nil
+	hasRows := len(s.rows) > 0
+	if !hasRows {
+		s.mu.Unlock()
+		return
+	}
+	s.hasPendingRestoreScroll = false
+	s.pendingRestoreAnchorID = ""
+	s.pendingRestoreScrollY = 0
+	s.mu.Unlock()
+
+	if hasAnchor && s.ScrollToRowNoExpand(anchor) {
+		return
+	}
+	if s.Scroll != nil && scrollY > 0 {
+		s.Scroll.ScrollTo(0, scrollY)
+	}
 }
 
 // RemoveRowsAfter rewinds rows after messageID (inclusive if includeTarget) and prunes find/outline state.
@@ -2602,6 +2644,17 @@ func (h *HistoryRing) Restore(entries []string) {
 	}
 }
 
+// PromptDraftSnapshot holds JSON-serializable wizard and decline-feedback input for an active prompt card.
+type PromptDraftSnapshot struct {
+	RequestID       string              `json:"request_id,omitempty"`
+	StepIndex       int                 `json:"step_index,omitempty"`
+	FocusedOption   int                 `json:"focused_option,omitempty"`
+	Collapsed       bool                `json:"collapsed,omitempty"`
+	Selected        map[string][]string `json:"selected,omitempty"`
+	CustomAnswers   map[string]string   `json:"custom_answers,omitempty"`
+	DeclineFeedback string              `json:"decline_feedback,omitempty"`
+}
+
 // AttachmentSnapshot holds JSON-serializable attachment metadata and optional inline PNG bytes.
 type AttachmentSnapshot struct {
 	ID        string `json:"id,omitempty"`
@@ -2618,6 +2671,7 @@ type SessionHandoffSnapshot struct {
 	Attachments             []AttachmentSnapshot                      `json:"attachments,omitempty"`
 	ReplyTarget             *ReplyTarget                              `json:"reply_target,omitempty"`
 	SelectionQuote          *SelectionQuote                           `json:"selection_quote,omitempty"`
+	PromptDraft             *PromptDraftSnapshot                      `json:"prompt_draft,omitempty"`
 	History                 []string                                  `json:"history,omitempty"`
 	FollowingEnd            bool                                      `json:"following_end"`
 	ScrollY                 float32                                   `json:"scroll_y,omitempty"`
@@ -2674,13 +2728,17 @@ func (s *SessionState) ExportSessionSnapshot() SessionHandoffSnapshot {
 		if atts := s.Attachments.Peek(); len(atts) > 0 {
 			snap.Attachments = make([]AttachmentSnapshot, len(atts))
 			for i, a := range atts {
+				var rawPNG []byte
+				if !attachmentFileExists(a.Path) {
+					rawPNG = slices.Clone(a.RawPNG)
+				}
 				snap.Attachments[i] = AttachmentSnapshot{
 					ID:        a.ID,
 					Name:      a.Name,
 					Path:      a.Path,
 					MimeType:  a.MimeType,
 					SizeBytes: a.SizeBytes,
-					RawPNG:    slices.Clone(a.RawPNG),
+					RawPNG:    rawPNG,
 				}
 			}
 		}
@@ -2697,6 +2755,15 @@ func (s *SessionState) ExportSessionSnapshot() SessionHandoffSnapshot {
 			snap.SelectionQuote = &cp
 		}
 	}
+	s.promptMu.Lock()
+	if s.promptCard != nil && s.promptCard.Request != nil {
+		draft := exportPromptDraftSnapshot(s.promptCard)
+		snap.PromptDraft = &draft
+	} else if s.pendingPromptDraft != nil {
+		cp := clonePromptDraftSnapshot(*s.pendingPromptDraft)
+		snap.PromptDraft = &cp
+	}
+	s.promptMu.Unlock()
 	if s.History != nil {
 		snap.History = s.History.Snapshot()
 	}
@@ -2711,6 +2778,16 @@ func (s *SessionState) ExportSessionSnapshot() SessionHandoffSnapshot {
 	} else if s.LandedRowID != nil && s.LandedRowID.Peek() != "" {
 		snap.AnchorRowID = s.LandedRowID.Peek()
 	}
+	s.mu.RLock()
+	if s.hasPendingRestoreScroll {
+		if snap.ScrollY == 0 && s.pendingRestoreScrollY > 0 {
+			snap.ScrollY = s.pendingRestoreScrollY
+		}
+		if snap.AnchorRowID == "" && s.pendingRestoreAnchorID != "" {
+			snap.AnchorRowID = s.pendingRestoreAnchorID
+		}
+	}
+	s.mu.RUnlock()
 	if s.UnreadAnchorRowID != nil {
 		snap.UnreadAnchorRowID = s.UnreadAnchorRowID.Peek()
 	}
@@ -2905,13 +2982,16 @@ func (s *SessionState) ApplySessionSnapshot(snap SessionHandoffSnapshot) {
 		if len(snap.Attachments) > 0 {
 			atts := make([]Attachment, len(snap.Attachments))
 			for i, a := range snap.Attachments {
+				raw := slices.Clone(a.RawPNG)
+				thumb := decodeAttachmentThumbFromSnapshot(a.Path, a.MimeType, raw)
 				atts[i] = Attachment{
 					ID:        a.ID,
 					Name:      a.Name,
 					Path:      a.Path,
 					MimeType:  a.MimeType,
 					SizeBytes: a.SizeBytes,
-					RawPNG:    slices.Clone(a.RawPNG),
+					Thumb:     thumb,
+					RawPNG:    raw,
 				}
 			}
 			s.Attachments.Set(atts)
@@ -2935,14 +3015,48 @@ func (s *SessionState) ApplySessionSnapshot(snap SessionHandoffSnapshot) {
 			s.SelectionQuote.Set(nil)
 		}
 	}
+	s.promptMu.Lock()
+	if snap.PromptDraft != nil && snap.PromptDraft.RequestID != "" {
+		if s.promptCard != nil && s.promptCard.Request != nil && s.promptCard.Request.ID == snap.PromptDraft.RequestID {
+			applyPromptDraftSnapshot(s.promptCard, *snap.PromptDraft)
+			s.pendingPromptDraft = nil
+		} else {
+			cp := clonePromptDraftSnapshot(*snap.PromptDraft)
+			s.pendingPromptDraft = &cp
+		}
+	} else {
+		s.pendingPromptDraft = nil
+	}
+	s.promptMu.Unlock()
 	if s.History != nil && len(snap.History) > 0 {
 		s.History.Restore(snap.History)
 	}
 	if s.FollowingEnd != nil {
 		s.FollowingEnd.Set(snap.FollowingEnd)
 	}
-	if s.Scroll != nil && !snap.FollowingEnd && snap.ScrollY > 0 {
-		s.Scroll.ScrollTo(0, snap.ScrollY)
+	if !snap.FollowingEnd && (snap.ScrollY > 0 || strings.TrimSpace(snap.AnchorRowID) != "") {
+		s.mu.Lock()
+		hasRows := len(s.rows) > 0
+		if !hasRows {
+			s.pendingRestoreScrollY = snap.ScrollY
+			s.pendingRestoreAnchorID = strings.TrimSpace(snap.AnchorRowID)
+			s.hasPendingRestoreScroll = true
+		}
+		s.mu.Unlock()
+		if hasRows {
+			anchor := strings.TrimSpace(snap.AnchorRowID)
+			if anchor == "" || !s.ScrollToRowNoExpand(anchor) {
+				if s.Scroll != nil && snap.ScrollY > 0 {
+					s.Scroll.ScrollTo(0, snap.ScrollY)
+				}
+			}
+		}
+	} else {
+		s.mu.Lock()
+		s.hasPendingRestoreScroll = false
+		s.pendingRestoreAnchorID = ""
+		s.pendingRestoreScrollY = 0
+		s.mu.Unlock()
 	}
 	if s.ActiveOutlineID != nil && snap.AnchorRowID != "" {
 		s.ActiveOutlineID.Set(snap.AnchorRowID)
@@ -3087,6 +3201,149 @@ func (s *SessionState) ApplySessionSnapshot(snap SessionHandoffSnapshot) {
 		s.mu.Unlock()
 		for row, slots := range immediate {
 			s.hydrateRowOpenUISnapshots(row, slots)
+		}
+	}
+}
+
+func attachmentFileExists(rawPath string) bool {
+	clean := strings.TrimSpace(rawPath)
+	if clean == "" {
+		return false
+	}
+	info, err := os.Stat(clean)
+	return err == nil && !info.IsDir()
+}
+
+func isImageAttachmentMeta(rawPath, mimeType string) bool {
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(mimeType)), "image/") {
+		return true
+	}
+	switch strings.ToLower(filepath.Ext(strings.TrimSpace(rawPath))) {
+	case ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp":
+		return true
+	default:
+		return false
+	}
+}
+
+func decodeAttachmentThumbFromSnapshot(rawPath, mimeType string, rawPNG []byte) *ui.Bitmap {
+	const maxDiskThumbBytes = 16 << 20
+	data := rawPNG
+	if len(data) == 0 && isImageAttachmentMeta(rawPath, mimeType) {
+		clean := strings.TrimSpace(rawPath)
+		if info, err := os.Stat(clean); err == nil && !info.IsDir() && info.Size() > 0 && info.Size() <= maxDiskThumbBytes {
+			if fileBytes, rerr := os.ReadFile(clean); rerr == nil && len(fileBytes) > 0 {
+				data = fileBytes
+			}
+		}
+	}
+	if len(data) == 0 {
+		return nil
+	}
+	bmp, _ := ui.DecodeBitmapScaled(data, AttachmentThumbMaxSidePX)
+	if bmp != nil {
+		bmp.ReleasePixels()
+	}
+	return bmp
+}
+
+func exportPromptDraftSnapshot(card *PromptCardState) PromptDraftSnapshot {
+	snap := PromptDraftSnapshot{}
+	if card == nil || card.Request == nil {
+		return snap
+	}
+	snap.RequestID = card.Request.ID
+	if card.StepIndex != nil {
+		snap.StepIndex = card.StepIndex.Peek()
+	}
+	if card.FocusedOption != nil {
+		snap.FocusedOption = card.FocusedOption.Peek()
+	}
+	if card.Collapsed != nil {
+		snap.Collapsed = card.Collapsed.Peek()
+	}
+	if card.DeclineFeedback != nil {
+		snap.DeclineFeedback = card.DeclineFeedback.Peek()
+	}
+	if len(card.Selected) > 0 {
+		snap.Selected = make(map[string][]string, len(card.Selected))
+		for k, vals := range card.Selected {
+			if len(vals) > 0 {
+				snap.Selected[k] = slices.Clone(vals)
+			}
+		}
+	}
+	if len(card.CustomAnswers) > 0 {
+		for k, sig := range card.CustomAnswers {
+			if sig == nil {
+				continue
+			}
+			if val := sig.Peek(); val != "" {
+				if snap.CustomAnswers == nil {
+					snap.CustomAnswers = make(map[string]string)
+				}
+				snap.CustomAnswers[k] = val
+			}
+		}
+	}
+	return snap
+}
+
+func clonePromptDraftSnapshot(src PromptDraftSnapshot) PromptDraftSnapshot {
+	dst := src
+	if len(src.Selected) > 0 {
+		dst.Selected = make(map[string][]string, len(src.Selected))
+		for k, vals := range src.Selected {
+			dst.Selected[k] = slices.Clone(vals)
+		}
+	}
+	if len(src.CustomAnswers) > 0 {
+		dst.CustomAnswers = maps.Clone(src.CustomAnswers)
+	}
+	return dst
+}
+
+func applyPromptDraftSnapshot(card *PromptCardState, snap PromptDraftSnapshot) {
+	if card == nil || card.Request == nil {
+		return
+	}
+	if card.StepIndex != nil {
+		step := snap.StepIndex
+		if len(card.Request.Questions) > 0 {
+			step = min(max(step, 0), len(card.Request.Questions)-1)
+		} else {
+			step = 0
+		}
+		card.StepIndex.Set(step)
+	}
+	if card.FocusedOption != nil && snap.FocusedOption >= 0 {
+		card.FocusedOption.Set(snap.FocusedOption)
+	}
+	if card.Collapsed != nil {
+		card.Collapsed.Set(snap.Collapsed)
+	}
+	if card.DeclineFeedback != nil {
+		card.DeclineFeedback.Set(snap.DeclineFeedback)
+	}
+	if len(snap.Selected) > 0 {
+		if card.Selected == nil {
+			card.Selected = make(map[string][]string, len(snap.Selected))
+		}
+		for k, vals := range snap.Selected {
+			card.Selected[k] = slices.Clone(vals)
+		}
+		if card.SelectionRev != nil {
+			card.SelectionRev.Set(card.SelectionRev.Peek() + 1)
+		}
+	}
+	for k, val := range snap.CustomAnswers {
+		if card.CustomAnswers == nil {
+			card.CustomAnswers = make(map[string]*ui.Signal[string])
+		}
+		if sig := card.CustomAnswers[k]; sig != nil {
+			sig.Set(val)
+		} else {
+			card.CustomAnswers[k] = ui.NewSignal(val)
 		}
 	}
 }

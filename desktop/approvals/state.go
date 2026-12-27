@@ -74,6 +74,8 @@ type State struct {
 
 	daemonMu      sync.RWMutex
 	daemonClient  DaemonCaller
+	extraClients  []DaemonCaller
+	itemClients   map[string]DaemonCaller
 	daemonProject string
 
 	postMu    sync.RWMutex
@@ -103,6 +105,59 @@ func (s *State) SetDaemonClient(client DaemonCaller, projectKey string) {
 	s.daemonClient = client
 	s.daemonProject = strings.TrimSpace(projectKey)
 	s.daemonMu.Unlock()
+}
+
+// SetExtraDaemonClients registers additional draining daemon clients for approval fan-out and routing.
+func (s *State) SetExtraDaemonClients(clients []DaemonCaller) {
+	if s == nil {
+		return
+	}
+	live := make([]DaemonCaller, 0, len(clients))
+	for _, c := range clients {
+		if isLiveDaemonCaller(c) {
+			live = append(live, c)
+		}
+	}
+	s.daemonMu.Lock()
+	s.extraClients = live
+	s.daemonMu.Unlock()
+}
+
+func (s *State) ExtraDaemonClients() []DaemonCaller {
+	if s == nil {
+		return nil
+	}
+	s.daemonMu.RLock()
+	out := append([]DaemonCaller(nil), s.extraClients...)
+	s.daemonMu.RUnlock()
+	return out
+}
+
+func (s *State) setItemClients(mapping map[string]DaemonCaller) {
+	if s == nil {
+		return
+	}
+	s.daemonMu.Lock()
+	s.itemClients = mapping
+	s.daemonMu.Unlock()
+}
+
+// ClientForRequest returns the daemon client that originated item, falling back to the primary client.
+func (s *State) ClientForRequest(item RequestItem) DaemonCaller {
+	if s == nil {
+		return nil
+	}
+	s.daemonMu.RLock()
+	owner := s.itemClients[strings.TrimSpace(item.RequestID)]
+	primary := s.daemonClient
+	s.daemonMu.RUnlock()
+	if isLiveDaemonCaller(owner) {
+		return owner
+	}
+	if isLiveDaemonCaller(primary) {
+		return primary
+	}
+	return nil
 }
 
 func (s *State) DaemonClient() DaemonCaller {

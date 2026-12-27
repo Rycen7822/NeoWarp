@@ -290,7 +290,7 @@ func (sh *Shell) ensureSwarmWatchAsync(sessionID string) {
 
 	st := sh.swarmStateFor(sid)
 	go func() {
-		client := sh.wb.ade.DaemonClient()
+		client := sh.wb.ade.DaemonClientForSession(sid)
 		if client == nil {
 			sh.swarmMu.Lock()
 			delete(sh.swarmWatched, sid)
@@ -302,7 +302,7 @@ func (sh *Shell) ensureSwarmWatchAsync(sessionID string) {
 		var snap swarmcore.Snapshot
 		err := client.Call(ctx, rpcv1.MethodChatSwarmWatch, map[string]any{"session_id": sid}, &snap)
 		if err != nil {
-			if cur := sh.wb.ade.DaemonClient(); cur == nil || cur == client {
+			if cur := sh.wb.ade.DaemonClientForSession(sid); cur == nil || cur == client {
 				sh.swarmMu.Lock()
 				delete(sh.swarmWatched, sid)
 				sh.swarmMu.Unlock()
@@ -371,7 +371,7 @@ func (sh *Shell) releaseChatSwarm(sessionID string) {
 	if sh.wb == nil || sh.wb.ade == nil {
 		return
 	}
-	if client := sh.wb.ade.DaemonClient(); client != nil && !client.Closed() {
+	if client := sh.wb.ade.DaemonClientForSession(sid); client != nil && !client.Closed() {
 		go func(id string, cli *ipc.Client) {
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
@@ -468,7 +468,7 @@ func (sh *Shell) fetchSwarmWorkerTranscript(sessionID, memberName string, showLo
 	}
 	gen := sh.beginSwarmWorkerLoad(sid, worker, st, showLoading)
 	go func() {
-		client := sh.wb.ade.DaemonClient()
+		client := sh.wb.ade.DaemonClientForSession(sid)
 		if client == nil {
 			sh.finishSwarmWorkerLoad(sid, worker, gen, st, swarmcore.WorkerTranscriptPage{}, errors.New("daemon unavailable"), showLoading)
 			return

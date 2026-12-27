@@ -1530,7 +1530,7 @@ func (sh *Shell) releaseChatSessionIfUnused(sessID string) {
 	}
 	sh.releaseChatSwarm(sessID)
 	sh.deleteCanvasGens(sessID)
-	if client := sh.wb.ade.DaemonClient(); client != nil && !client.Closed() {
+	if client := sh.wb.ade.DaemonClientForSession(sessID); client != nil && !client.Closed() {
 		go func(id string, cli *ipc.Client) {
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
@@ -2632,7 +2632,7 @@ func (sh *Shell) queryCachedSlashCommands(
 	if needFetch {
 		reqStarted := now
 		go func() {
-			client := sh.wb.ade.DaemonClient()
+			client := sh.wb.ade.DaemonClientForSession(sessID)
 			var res struct {
 				Commands  []slashWireCommand `json:"commands"`
 				FromAgent bool               `json:"from_agent"`
@@ -3324,23 +3324,34 @@ func (sh *Shell) forkChatSessionDaemonAsync(
 	planMode bool,
 	botFork *botForkTarget,
 ) {
-	if dst == nil || sh.wb == nil || sh.wb.ade == nil || !sh.wb.ade.DaemonConnected() {
+	if dst == nil || sh.wb == nil || sh.wb.ade == nil ||
+		(sh.wb.ade.DaemonClientForSession(srcSessionID) == nil && !sh.wb.ade.DaemonConnected()) {
 		return
 	}
 	done := beginChatForkSync(dst.SessionID)
 	go func() {
 		defer done()
-		client := sh.wb.ade.DaemonClient()
+		client := sh.wb.ade.DaemonClientForSession(srcSessionID)
 		if client == nil {
 			return
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		err := client.Call(ctx, rpcv1.MethodChatSessionFork, map[string]any{
+		forkParams := map[string]any{
 			"source_session_id": srcSessionID,
 			"new_session_id":    dst.SessionID,
 			"through_item_id":   throughItemID,
-		}, nil)
+		}
+		err := client.Call(ctx, rpcv1.MethodChatSessionFork, forkParams, nil)
+		if err != nil {
+			primary := sh.wb.ade.DaemonClient()
+			if primary != nil && primary != client && !primary.Closed() {
+				if fallbackErr := primary.Call(ctx, rpcv1.MethodChatSessionFork, forkParams, nil); fallbackErr == nil {
+					client = primary
+					err = nil
+				}
+			}
+		}
 		forkCreated := err == nil
 		if err != nil {
 			var rpcErr *rpcv1.Error
@@ -3465,6 +3476,7 @@ func (sh *Shell) resolveChatPromptAsync(sess *chatui.SessionState, res chatui.Pr
 			rollback(err.Error())
 			return
 		}
+		sh.wb.ade.clearDrainingPendingPrompt(sess.SessionID, promptID)
 		sh.wb.ade.refreshApprovalsFromDaemonAsync()
 	}()
 }
@@ -3480,7 +3492,7 @@ func (sh *Shell) rewindChatSessionWithModeAsync(
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		client := sh.wb.ade.DaemonClient()
+		client := sh.wb.ade.DaemonClientForSession(sess.SessionID)
 		if client == nil {
 			return
 		}

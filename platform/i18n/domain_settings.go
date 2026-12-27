@@ -93,6 +93,7 @@ const (
 	KeySettingsGuiFramework                             Key = "settings.gui_framework"
 	KeySettingsHighAaa701                               Key = "settings.high_aaa_7_0_1"
 	KeySettingsHomeDirectory                            Key = "settings.home_directory"
+	KeySettingsHotSwapNow                               Key = "settings.hot_swap_now"
 	KeySettingsIdleZeroBackgroundOverhead               Key = "settings.idle_zero_background_overhead"
 	KeySettingsInitialDirectoryForNewlyOpened           Key = "settings.initial_directory_for_newly_opened"
 	KeySettingsInput                                    Key = "settings.input"
@@ -398,6 +399,7 @@ func init() {
 		KeySettingsGuiFramework:                     {en: "GUI Framework", zh: "图形框架"},
 		KeySettingsHighAaa701:                       {en: "High (AAA 7.0:1)", zh: "高对比度（AAA 7.0:1）"},
 		KeySettingsHomeDirectory:                    {en: "Home directory", zh: "用户主目录"},
+		KeySettingsHotSwapNow:                       {en: "Hot-Swap Now", zh: "立即热切换"},
 		KeySettingsIdleZeroBackgroundOverhead:       {en: "Idle (zero background overhead)", zh: "空闲（零后台开销）"},
 		KeySettingsInitialDirectoryForNewlyOpened:   {en: "Initial directory for newly opened tabs.", zh: "新建标签页的初始工作目录策略。"},
 		KeySettingsInput:                            {en: "Input", zh: "输入"},

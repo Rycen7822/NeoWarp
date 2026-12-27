@@ -938,7 +938,7 @@ func (sh *Shell) loadOlderChatHistoryAsync(sess *chatui.SessionState, cursor str
 		clearLoading()
 		return
 	}
-	client := sh.wb.ade.DaemonClient()
+	client := sh.wb.ade.DaemonClientForSession(sess.SessionID)
 	if client == nil {
 		clearLoading()
 		return
@@ -987,7 +987,7 @@ func (sh *Shell) jumpToOutlineAsync(sess *chatui.SessionState, entry chatui.Outl
 	if !sess.HasOlderHistory.Peek() || sh.wb == nil || sh.wb.ade == nil {
 		return
 	}
-	client := sh.wb.ade.DaemonClient()
+	client := sh.wb.ade.DaemonClientForSession(sess.SessionID)
 	if client == nil {
 		return
 	}
@@ -1105,7 +1105,7 @@ func (sh *Shell) searchChatHistory(sess *chatui.SessionState, query, _ string) [
 	if !hasOlder || cursorStr == "" {
 		return nil
 	}
-	client := sh.wb.ade.DaemonClient()
+	client := sh.wb.ade.DaemonClientForSession(sess.SessionID)
 	if client == nil {
 		return nil
 	}
@@ -1314,14 +1314,16 @@ func (sh *Shell) compactChatSessionAsync(sess *chatui.SessionState, instructions
 	if sess == nil {
 		return
 	}
-	if sh.wb == nil || sh.wb.ade == nil || !sh.wb.ade.DaemonConnected() {
+	if sh.wb == nil || sh.wb.ade == nil || sh.wb.ade.DaemonClientForSession(sess.SessionID) == nil {
 		sh.sendChatPayloadWithLocal(sess, fallbackPayload, false)
 		return
 	}
 	sess.SetCompacting(true)
+	sh.wb.ade.SetDrainingSessionCompacting(sess.SessionID, true)
 	go func() {
-		client := sh.wb.ade.DaemonClient()
+		client := sh.wb.ade.DaemonClientForSession(sess.SessionID)
 		if client == nil {
+			sh.wb.ade.SetDrainingSessionCompacting(sess.SessionID, false)
 			sh.postChatUI(sess, func() {
 				sess.SetCompacting(false)
 				sh.sendChatPayloadWithLocal(sess, fallbackPayload, false)
@@ -1342,6 +1344,7 @@ func (sh *Shell) compactChatSessionAsync(sess *chatui.SessionState, instructions
 			"instructions": instructions,
 		}, &res)
 		if err != nil {
+			sh.wb.ade.SetDrainingSessionCompacting(sess.SessionID, false)
 			var rpcErr *rpcv1.Error
 			if errors.As(err, &rpcErr) && rpcErr.Code == rpcv1.CodeMethodNotFound {
 				sh.postChatUI(sess, func() { sh.sendChatPayloadWithLocal(sess, fallbackPayload, false) })
@@ -1352,10 +1355,12 @@ func (sh *Shell) compactChatSessionAsync(sess *chatui.SessionState, instructions
 			return
 		}
 		if res.FallbackPrompt {
+			sh.wb.ade.SetDrainingSessionCompacting(sess.SessionID, false)
 			sh.postChatUI(sess, func() { sh.sendChatPayloadWithLocal(sess, fallbackPayload, false) })
 			return
 		}
 		if !res.InProgress {
+			sh.wb.ade.SetDrainingSessionCompacting(sess.SessionID, false)
 			sh.postChatUI(sess, func() { sess.SetCompacting(false) })
 		}
 		if !res.Compacted && strings.TrimSpace(res.Detail) != "" {
@@ -1379,13 +1384,13 @@ func (sh *Shell) clearChatSessionAsync(sess *chatui.SessionState) {
 		notice.NoticeKind = "cleared"
 		sess.AppendRow(notice)
 	}
-	if sh.wb == nil || sh.wb.ade == nil || !sh.wb.ade.DaemonConnected() {
+	if sh.wb == nil || sh.wb.ade == nil || sh.wb.ade.DaemonClientForSession(sess.SessionID) == nil {
 		sh.releaseChatSwarm(sess.SessionID)
 		applyClearedLocal("")
 		return
 	}
 	go func() {
-		client := sh.wb.ade.DaemonClient()
+		client := sh.wb.ade.DaemonClientForSession(sess.SessionID)
 		if client == nil {
 			sh.releaseChatSwarm(sess.SessionID)
 			sh.postChatUI(sess, func() { applyClearedLocal("") })
@@ -1780,7 +1785,7 @@ func (sh *Shell) updateChatSessionOptionsAsync(
 	fields map[string]any,
 	rollback func(),
 ) {
-	if sess == nil || len(fields) == 0 || sh.wb == nil || sh.wb.ade == nil || !sh.wb.ade.DaemonConnected() {
+	if sess == nil || len(fields) == 0 || sh.wb == nil || sh.wb.ade == nil || sh.wb.ade.DaemonClientForSession(sess.SessionID) == nil {
 		return
 	}
 	_, startOpts := sh.snapshotChatSyncMeta(sess)
@@ -1790,7 +1795,7 @@ func (sh *Shell) updateChatSessionOptionsAsync(
 	}
 	params["session_id"] = sess.SessionID
 	go func() {
-		client := sh.wb.ade.DaemonClient()
+		client := sh.wb.ade.DaemonClientForSession(sess.SessionID)
 		if client == nil {
 			return
 		}
@@ -1942,12 +1947,12 @@ func (sh *Shell) stopChatWorkerAsync(sess *chatui.SessionState, workerID string)
 		}
 	}
 	sess.Workers.Set(workers)
-	if sh.wb == nil || sh.wb.ade == nil || !sh.wb.ade.DaemonConnected() {
+	if sh.wb == nil || sh.wb.ade == nil || sh.wb.ade.DaemonClientForSession(sess.SessionID) == nil {
 		return
 	}
 	botID := sh.botIDForSession(sess)
 	go func() {
-		client := sh.wb.ade.DaemonClient()
+		client := sh.wb.ade.DaemonClientForSession(sess.SessionID)
 		if client == nil {
 			return
 		}
@@ -2032,7 +2037,13 @@ func (sh *Shell) runChatQueueRPCWithRollback(
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		client, err := sh.wb.ade.EnsureDaemonRunning(ctx, nil)
+		var client *ipc.Client
+		var err error
+		if dc := sh.wb.ade.DrainingClientForSession(sess.SessionID); dc != nil {
+			client = dc
+		} else {
+			client, err = sh.wb.ade.EnsureDaemonRunning(ctx, nil)
+		}
 		if err == nil {
 			err = fn(ctx, client)
 		}
@@ -2177,7 +2188,7 @@ func (sh *Shell) fetchChatModelsAsync(sess *chatui.SessionState, agentID string,
 	if agent == "" {
 		agent = chatui.CanonicalAgentID(sh.effectiveChatAgent(sess))
 	}
-	if !ensureDaemon && !sh.wb.ade.DaemonConnected() {
+	if !ensureDaemon && sh.wb.ade.DaemonClientForSession(sess.SessionID) == nil {
 		return
 	}
 	envID := sh.chatSessionEnvID(sess)
@@ -2204,9 +2215,13 @@ func (sh *Shell) fetchChatModelsAsync(sess *chatui.SessionState, agentID string,
 		var client *ipc.Client
 		var err error
 		if ensureDaemon {
-			client, err = sh.wb.ade.EnsureDaemonRunning(ctx, nil)
+			if dc := sh.wb.ade.DrainingClientForSession(sess.SessionID); dc != nil {
+				client = dc
+			} else {
+				client, err = sh.wb.ade.EnsureDaemonRunning(ctx, nil)
+			}
 		} else {
-			client = sh.wb.ade.DaemonClient()
+			client = sh.wb.ade.DaemonClientForSession(sess.SessionID)
 			if client == nil {
 				err = errors.New("daemon not connected")
 			}
@@ -2342,7 +2357,7 @@ func (sh *Shell) syncChatSessionAgentAsync(
 	}
 	targetAgent = chatui.CanonicalAgentID(targetAgent)
 	prevAgent = chatui.CanonicalAgentID(prevAgent)
-	if sh.wb == nil || sh.wb.ade == nil || !sh.wb.ade.DaemonConnected() {
+	if sh.wb == nil || sh.wb.ade == nil || sh.wb.ade.DaemonClientForSession(sess.SessionID) == nil {
 		if !isAntigravityAgent(targetAgent) {
 			sh.releaseChatSwarm(sess.SessionID)
 		}
@@ -2354,7 +2369,7 @@ func (sh *Shell) syncChatSessionAgentAsync(
 	_, startOpts := sh.snapshotChatSyncMeta(sess)
 	permMode := string(prevPerm)
 	go func() {
-		client := sh.wb.ade.DaemonClient()
+		client := sh.wb.ade.DaemonClientForSession(sess.SessionID)
 		if client == nil {
 			if !isAntigravityAgent(targetAgent) {
 				sh.releaseChatSwarm(sess.SessionID)

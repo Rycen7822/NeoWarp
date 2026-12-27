@@ -1587,7 +1587,17 @@ func (v viewRenderer) renderFeaturesSection(tokens kit.Tokens) {
 				kit.ApplyUIFont(tokens.UIFont),
 				s.FontSize(kit.CompactFontSize(tokens.UIFont)),
 				s.TextColor(kit.Color(p.TextMain)),
+				s.Grow(1),
 			)
+			kit.Button(kit.ButtonProps{
+				Tokens:  tokens,
+				Text:    v.T(i18n.KeySettingsHotSwapNow),
+				Label:   v.T(i18n.KeySettingsHotSwapNow),
+				Icon:    icons.Refresh,
+				Variant: kit.ButtonPrimary,
+				Compact: true,
+				OnClick: v.host.TriggerSelfHotSwap,
+			})
 		})
 	})
 }

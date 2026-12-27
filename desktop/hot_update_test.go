@@ -1,11 +1,17 @@
 package desktop
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"image"
+	"image/color"
+	"image/png"
 	"io"
 	"net"
+	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -14,6 +20,14 @@ import (
 	"time"
 
 	"github.com/Rycen7822/NeoWarp/core/chat/journal"
+	swarmcore "github.com/Rycen7822/NeoWarp/core/chat/swarm"
+	"github.com/Rycen7822/NeoWarp/desktop/approvals"
+	"github.com/Rycen7822/NeoWarp/desktop/boards"
+	chatui "github.com/Rycen7822/NeoWarp/desktop/chat"
+	swarmui "github.com/Rycen7822/NeoWarp/desktop/chat/swarm"
+	"github.com/Rycen7822/NeoWarp/desktop/review"
+	settingsui "github.com/Rycen7822/NeoWarp/desktop/settings"
+	"github.com/Rycen7822/NeoWarp/platform/config"
 	"github.com/Rycen7822/NeoWarp/platform/ipc"
 	"github.com/Rycen7822/NeoWarp/platform/sxs"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
@@ -21,6 +35,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/runtime/terminal/ptyhost"
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
 )
 
 func TestHotUpdateDaemonUpgradePollerRetriesOnBusyTOCTOUAndTransientError(t *testing.T) {
@@ -698,5 +713,977 @@ func TestHotUpdateSideBySideHandoffUpgradesDaemonMidTurnWithoutInterruptingStrea
 	}
 	if ade.DaemonClientForSession("sess-live") != ade.DaemonClient() {
 		t.Fatal("after unpin, DaemonClientForSession(sess-live) must route to new primary daemon")
+	}
+}
+
+type fakeOrphanPTYWorkspace struct {
+	calls int
+	count int
+}
+
+func (f *fakeOrphanPTYWorkspace) ReattachOrphanPTYSessions(_ context.Context) int {
+	f.calls++
+	return f.count
+}
+
+func makeTinyTestPNG(t *testing.T) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, 4, 4))
+	img.Set(0, 0, color.RGBA{R: 255, G: 0, B: 0, A: 255})
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatalf("png.Encode: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func TestHotSwapPreservesDrainingDaemonsAndFallbackLeaseScan(t *testing.T) {
+	loadGhosttyForTest(t)
+	ctx := context.Background()
+	dataDir := t.TempDir()
+
+	drainEP1 := ipc.Endpoint{Kind: ipc.TransportNamedPipe, Address: `\\.\pipe\neowarp-drain-manifest-1`}
+	drainEP2 := ipc.Endpoint{Kind: ipc.TransportNamedPipe, Address: `\\.\pipe\neowarp-drain-lease-2`}
+	primaryEP := ipc.Endpoint{Kind: ipc.TransportNamedPipe, Address: `\\.\pipe\neowarp-primary-swap`}
+
+	var manifestSessID, leaseSessID string
+	newDrainSrv := func(matchFn func(string) bool) *ipc.Server {
+		s := ipc.NewServer(ipc.ServerConfig{Version: "1.0.0", BinaryHash: strings.Repeat("d", 64)})
+		s.Register(rpcv1.MethodDesktopRegister, func(_ context.Context, _ json.RawMessage) (any, error) {
+			return map[string]any{"ok": true}, nil
+		})
+		s.Register(rpcv1.MethodEventSubscribe, func(_ context.Context, _ json.RawMessage) (any, error) {
+			return map[string]any{"ok": true}, nil
+		})
+		s.Register(rpcv1.MethodDaemonStatus, func(_ context.Context, _ json.RawMessage) (any, error) {
+			return map[string]any{"active_chat_turns": 1}, nil
+		})
+		s.Register(rpcv1.MethodChatSessionGet, func(_ context.Context, raw json.RawMessage) (any, error) {
+			var p struct {
+				SessionID string `json:"session_id"`
+			}
+			_ = json.Unmarshal(raw, &p)
+			if matchFn(p.SessionID) {
+				return map[string]any{"busy": true, "active_turn_item_id": "turn-1"}, nil
+			}
+			return map[string]any{"busy": false}, nil
+		})
+		s.Register(rpcv1.MethodChatSubscribe, func(_ context.Context, _ json.RawMessage) (any, error) {
+			return map[string]any{
+				"live_snapshot": journal.WireEvent{Epoch: "ep-1", TurnRunning: true},
+			}, nil
+		})
+		return s
+	}
+
+	drainSrv1 := newDrainSrv(func(id string) bool { return id == manifestSessID })
+	drainSrv2 := newDrainSrv(func(id string) bool { return id == leaseSessID })
+	primarySrv := ipc.NewServer(ipc.ServerConfig{Version: "1.1.0", BinaryHash: strings.Repeat("e", 64)})
+	primarySrv.Register(rpcv1.MethodDesktopRegister, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"ok": true}, nil
+	})
+	primarySrv.Register(rpcv1.MethodEventSubscribe, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"ok": true}, nil
+	})
+	primarySrv.Register(rpcv1.MethodBoardList, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"boards": []any{}}, nil
+	})
+	primarySrv.Register(rpcv1.MethodWarehouseList, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"templates": []any{}}, nil
+	})
+	primarySrv.Register(rpcv1.MethodChatSubscribe, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{}, nil
+	})
+
+	dialer := func(_ context.Context, ep ipc.Endpoint, cfg ipc.ClientConfig) (*ipc.Client, error) {
+		cSide, sSide := net.Pipe()
+		switch ep.Address {
+		case drainEP1.Address:
+			go func() { _ = drainSrv1.ServeConn(ctx, sSide) }()
+		case drainEP2.Address:
+			go func() { _ = drainSrv2.ServeConn(ctx, sSide) }()
+		default:
+			go func() { _ = primarySrv.ServeConn(ctx, sSide) }()
+		}
+		return ipc.NewClient(cSide, cfg), nil
+	}
+
+	sh1, err := NewShell(ShellConfig{
+		AppVersion:   "1.0.0",
+		DataDir:      dataDir,
+		ConnFactory:  pipeConnFactory,
+		DaemonDialer: dialer,
+	})
+	if err != nil {
+		t.Fatalf("NewShell v1: %v", err)
+	}
+	defer func() { _ = sh1.Close() }()
+
+	tab1 := sh1.OpenChatTab("Manifest Session")
+	tab2 := sh1.OpenChatTab("Lease Session")
+	manifestSessID = sh1.ChatSessionForTab(tab1).SessionID
+	leaseSessID = sh1.ChatSessionForTab(tab2).SessionID
+	if _, err := sh1.ADE().ConnectDaemon(ctx, &primaryEP); err != nil {
+		t.Fatalf("ConnectDaemon v1: %v", err)
+	}
+	if _, err := sh1.ADE().AttachDrainingDaemonWithMeta(ctx, drainEP1, []string{manifestSessID}, 4242, "hash-old"); err != nil {
+		t.Fatalf("AttachDrainingDaemonWithMeta: %v", err)
+	}
+	if _, err := ipc.WriteHostLease(dataDir, ipc.HostLease{
+		PID:             os.Getpid(),
+		Role:            "neowarpd",
+		BinaryHash:      "hash-lease",
+		EndpointKind:    string(drainEP2.Kind),
+		EndpointAddress: drainEP2.Address,
+		Draining:        true,
+	}); err != nil {
+		t.Fatalf("WriteHostLease: %v", err)
+	}
+
+	manifest := sh1.captureHotSwapManifest()
+	if len(manifest.DrainingDaemons) != 1 || manifest.DrainingDaemons[0].Endpoint.Address != drainEP1.Address {
+		t.Fatalf("manifest.DrainingDaemons = %+v, want 1 entry for %s", manifest.DrainingDaemons, drainEP1.Address)
+	}
+
+	sh2, err := NewShell(ShellConfig{
+		AppVersion:   "1.1.0",
+		DataDir:      dataDir,
+		ConnFactory:  pipeConnFactory,
+		DaemonDialer: dialer,
+		incomingSwap: &incomingHotSwap{manifest: manifest},
+	})
+	if err != nil {
+		t.Fatalf("NewShell v2: %v", err)
+	}
+	defer func() { _ = sh2.Close() }()
+
+	dl := time.Now().Add(4 * time.Second)
+	for time.Now().Before(dl) {
+		if sh2.ADE().IsSessionDraining(manifestSessID) && sh2.ADE().IsSessionDraining(leaseSessID) {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !sh2.ADE().IsSessionDraining(manifestSessID) {
+		t.Fatal("expected v2 to re-attach draining daemon from HotSwapManifest")
+	}
+	if !sh2.ADE().IsSessionDraining(leaseSessID) {
+		t.Fatal("expected v2 fallback HostLease scan (role=neowarpd, draining=true) to attach lease session")
+	}
+}
+
+func TestDrainingDaemonRegistersBridgeAndGuardsPrematureUnpin(t *testing.T) {
+	loadGhosttyForTest(t)
+	ctx := context.Background()
+
+	var bridgeRegCount atomic.Int32
+	var subTopicsMu sync.Mutex
+	subTopics := make(map[string]int)
+	var drainConnMu sync.Mutex
+	var drainConn *ipc.Conn
+
+	drainSrv1 := ipc.NewServer(ipc.ServerConfig{Version: "1.0.0"})
+	drainSrv1.Register(rpcv1.MethodDesktopRegister, func(_ context.Context, _ json.RawMessage) (any, error) {
+		bridgeRegCount.Add(1)
+		return map[string]any{"ok": true}, nil
+	})
+	drainSrv1.Register(rpcv1.MethodEventSubscribe, func(_ context.Context, raw json.RawMessage) (any, error) {
+		var p struct {
+			Topic string `json:"topic"`
+		}
+		_ = json.Unmarshal(raw, &p)
+		subTopicsMu.Lock()
+		subTopics[p.Topic]++
+		subTopicsMu.Unlock()
+		return map[string]any{"ok": true}, nil
+	})
+	drainSrv1.Register(rpcv1.MethodChatSubscribe, func(c context.Context, _ json.RawMessage) (any, error) {
+		if sc, ok := ipc.ConnFromContext(c); ok && sc != nil {
+			drainConnMu.Lock()
+			drainConn = sc
+			drainConnMu.Unlock()
+		}
+		return map[string]any{
+			"live_snapshot": journal.WireEvent{Epoch: "ep-1", TurnRunning: true},
+		}, nil
+	})
+
+	drainSrv2 := ipc.NewServer(ipc.ServerConfig{Version: "1.0.1"})
+	drainSrv2.Register(rpcv1.MethodDesktopRegister, func(_ context.Context, _ json.RawMessage) (any, error) {
+		bridgeRegCount.Add(1)
+		return map[string]any{"ok": true}, nil
+	})
+	drainSrv2.Register(rpcv1.MethodChatSubscribe, func(c context.Context, _ json.RawMessage) (any, error) {
+		if sc, ok := ipc.ConnFromContext(c); ok && sc != nil {
+			drainConnMu.Lock()
+			drainConn = sc
+			drainConnMu.Unlock()
+		}
+		return map[string]any{
+			"live_snapshot": journal.WireEvent{Epoch: "ep-2", TurnRunning: true},
+		}, nil
+	})
+
+	ep1 := ipc.Endpoint{Kind: ipc.TransportNamedPipe, Address: `\\.\pipe\neowarp-bridge-drain-1`}
+	ep2 := ipc.Endpoint{Kind: ipc.TransportNamedPipe, Address: `\\.\pipe\neowarp-bridge-drain-2`}
+
+	sh, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		ConnFactory: pipeConnFactory,
+		DaemonDialer: func(_ context.Context, ep ipc.Endpoint, cfg ipc.ClientConfig) (*ipc.Client, error) {
+			cSide, sSide := net.Pipe()
+			if ep.Address == ep2.Address {
+				go func() { _ = drainSrv2.ServeConn(ctx, sSide) }()
+			} else {
+				go func() { _ = drainSrv1.ServeConn(ctx, sSide) }()
+			}
+			return ipc.NewClient(cSide, cfg), nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	ade := sh.ADE()
+	ade.OpenChatSession("sess-guard", "Guard Session")
+
+	cli1, err := ade.AttachDrainingDaemon(ctx, ep1, []string{"sess-guard"})
+	if err != nil || cli1 == nil {
+		t.Fatalf("AttachDrainingDaemon #1: %v", err)
+	}
+	if bridgeRegCount.Load() < 1 {
+		t.Fatal("expected DesktopBridge desktop.register on draining client")
+	}
+	subTopicsMu.Lock()
+	hasTopics := subTopics["approval"] > 0 && subTopics["feed"] > 0 && subTopics["swarm"] > 0
+	subTopicsMu.Unlock()
+	if !hasTopics {
+		t.Fatalf("expected approval/feed/swarm subscriptions on draining client, got %+v", subTopics)
+	}
+
+	cli2, err := ade.AttachDrainingDaemon(ctx, ep2, []string{"sess-guard"})
+	if err != nil || cli2 == nil {
+		t.Fatalf("AttachDrainingDaemon #2: %v", err)
+	}
+	if !cli1.Closed() {
+		t.Fatal("expected superseded draining client to be closed on chained update")
+	}
+
+	drainConnMu.Lock()
+	sc := drainConn
+	drainConnMu.Unlock()
+
+	compTrue := true
+	if err := drainSrv2.NotifyConn(sc, rpcv1.MethodChatEvent, map[string]any{
+		"session_id": "sess-guard",
+		"event": journal.WireEvent{
+			Epoch:       "ep-2",
+			TurnRunning: false,
+			Compacting:  &compTrue,
+		},
+	}); err != nil {
+		t.Fatalf("NotifyConn compacting: %v", err)
+	}
+	time.Sleep(80 * time.Millisecond)
+	if !ade.IsSessionDraining("sess-guard") {
+		t.Fatal("session must remain pinned while Compacting=true even when TurnRunning=false")
+	}
+
+	compFalse := false
+	if err := drainSrv2.NotifyConn(sc, rpcv1.MethodChatEvent, map[string]any{
+		"session_id": "sess-guard",
+		"event": journal.WireEvent{
+			Epoch:       "ep-2",
+			TurnRunning: false,
+			Compacting:  &compFalse,
+			Items: []journal.WireItem{
+				{
+					ItemID:         "prompt-1",
+					Kind:           journal.ItemKindApproval,
+					LifecycleState: "pending",
+					PayloadJSON:    `{"prompt_id":"prompt-1","title":"Approve"}`,
+				},
+			},
+		},
+	}); err != nil {
+		t.Fatalf("NotifyConn pending prompt: %v", err)
+	}
+	time.Sleep(80 * time.Millisecond)
+	if !ade.IsSessionDraining("sess-guard") {
+		t.Fatal("session must remain pinned while an approval prompt is pending")
+	}
+
+	if err := drainSrv2.NotifyConn(sc, rpcv1.MethodChatEvent, map[string]any{
+		"session_id": "sess-guard",
+		"event": map[string]any{
+			"epoch":           "ep-2",
+			"turn_running":    false,
+			"compacting":      false,
+			"pending_prompts": 1,
+		},
+	}); err != nil {
+		t.Fatalf("NotifyConn pending_prompts count: %v", err)
+	}
+	time.Sleep(80 * time.Millisecond)
+	if !ade.IsSessionDraining("sess-guard") {
+		t.Fatal("session must remain pinned while wire pending_prompts > 0 even when TurnRunning=false")
+	}
+
+	if err := drainSrv2.NotifyConn(sc, rpcv1.MethodChatEvent, map[string]any{
+		"session_id": "sess-guard",
+		"event": journal.WireEvent{
+			Epoch:       "ep-2",
+			TurnRunning: false,
+			Compacting:  &compFalse,
+			Items: []journal.WireItem{
+				{
+					ItemID:         "prompt-1",
+					Kind:           journal.ItemKindApproval,
+					LifecycleState: "answered",
+					PayloadJSON:    `{"prompt_id":"prompt-1","status":"answered"}`,
+				},
+			},
+		},
+	}); err != nil {
+		t.Fatalf("NotifyConn answered prompt: %v", err)
+	}
+	dl := time.Now().Add(2 * time.Second)
+	for time.Now().Before(dl) {
+		if !ade.IsSessionDraining("sess-guard") {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if ade.IsSessionDraining("sess-guard") {
+		t.Fatal("expected session to unpin once !TurnRunning && !Compacting && pending prompts cleared")
+	}
+}
+
+func TestDrainingSessionScopedRPCsAndApprovalsFanOut(t *testing.T) {
+	loadGhosttyForTest(t)
+	ctx := context.Background()
+
+	var drainHitsMu sync.Mutex
+	drainHits := make(map[string]int)
+	recordDrain := func(method string) {
+		drainHitsMu.Lock()
+		drainHits[method]++
+		drainHitsMu.Unlock()
+	}
+
+	drainSrv := ipc.NewServer(ipc.ServerConfig{Version: "1.0.0"})
+	drainSrv.Register(rpcv1.MethodDesktopRegister, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"ok": true}, nil
+	})
+	drainSrv.Register(rpcv1.MethodEventSubscribe, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"ok": true}, nil
+	})
+	drainSrv.Register(rpcv1.MethodChatSubscribe, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"live_snapshot": journal.WireEvent{Epoch: "e1", TurnRunning: true}}, nil
+	})
+	drainSrv.Register(rpcv1.MethodChatSessionCompact, func(_ context.Context, _ json.RawMessage) (any, error) {
+		recordDrain(rpcv1.MethodChatSessionCompact)
+		return map[string]any{"supported": true, "compacted": true}, nil
+	})
+	drainSrv.Register(rpcv1.MethodChatSessionClear, func(_ context.Context, _ json.RawMessage) (any, error) {
+		recordDrain(rpcv1.MethodChatSessionClear)
+		return map[string]any{"divider_item_id": "div-1"}, nil
+	})
+	drainSrv.Register(rpcv1.MethodChatSessionRewind, func(_ context.Context, _ json.RawMessage) (any, error) {
+		recordDrain(rpcv1.MethodChatSessionRewind)
+		return map[string]any{"ok": true}, nil
+	})
+	drainSrv.Register(rpcv1.MethodChatSwarmWatch, func(_ context.Context, _ json.RawMessage) (any, error) {
+		recordDrain(rpcv1.MethodChatSwarmWatch)
+		return swarmcore.Snapshot{HasSwarm: true, Revision: 1, Title: "DrainSwarm"}, nil
+	})
+	drainSrv.Register(rpcv1.MethodChatQueueList, func(_ context.Context, _ json.RawMessage) (any, error) {
+		recordDrain(rpcv1.MethodChatQueueList)
+		return map[string]any{"queue_revision": "r1", "cards": []any{}}, nil
+	})
+	drainSrv.Register(rpcv1.MethodChatSessionGet, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"busy": true}, nil
+	})
+	drainSrv.Register(rpcv1.MethodChatPromptList, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{
+			"prompts": []map[string]any{
+				{
+					"prompt_id":  "drain-p1",
+					"session_id": "sess-route",
+					"status":     "pending",
+					"title":      "Drain Prompt",
+				},
+			},
+		}, nil
+	})
+	drainSrv.Register(rpcv1.MethodChatPromptResolve, func(_ context.Context, _ json.RawMessage) (any, error) {
+		recordDrain(rpcv1.MethodChatPromptResolve)
+		return map[string]any{"ok": true}, nil
+	})
+	drainSrv.Register(rpcv1.MethodApprovalList, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"approvals": []any{}}, nil
+	})
+
+	primarySrv := ipc.NewServer(ipc.ServerConfig{Version: "1.1.0"})
+	primarySrv.Register(rpcv1.MethodDesktopRegister, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"ok": true}, nil
+	})
+	primarySrv.Register(rpcv1.MethodEventSubscribe, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"ok": true}, nil
+	})
+	primarySrv.Register(rpcv1.MethodBoardList, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"boards": []any{}}, nil
+	})
+	primarySrv.Register(rpcv1.MethodWarehouseList, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"templates": []any{}}, nil
+	})
+	primarySrv.Register(rpcv1.MethodApprovalList, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"approvals": []any{}}, nil
+	})
+	primarySrv.Register(rpcv1.MethodChatPromptList, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{
+			"prompts": []map[string]any{
+				{
+					"prompt_id":  "primary-p1",
+					"session_id": "sess-other",
+					"status":     "pending",
+					"title":      "Primary Prompt",
+				},
+			},
+		}, nil
+	})
+	primarySrv.Register(rpcv1.MethodChatPermissionRulesList, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"rules": []any{}}, nil
+	})
+
+	drainEP := ipc.Endpoint{Kind: ipc.TransportNamedPipe, Address: `\\.\pipe\neowarp-rpc-drain`}
+	primaryEP := ipc.Endpoint{Kind: ipc.TransportNamedPipe, Address: `\\.\pipe\neowarp-rpc-primary`}
+
+	sh, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		ConnFactory: pipeConnFactory,
+		DaemonDialer: func(_ context.Context, ep ipc.Endpoint, cfg ipc.ClientConfig) (*ipc.Client, error) {
+			cSide, sSide := net.Pipe()
+			if ep.Address == drainEP.Address {
+				go func() { _ = drainSrv.ServeConn(ctx, sSide) }()
+			} else {
+				go func() { _ = primarySrv.ServeConn(ctx, sSide) }()
+			}
+			return ipc.NewClient(cSide, cfg), nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	ade := sh.ADE()
+	tt := ui.NewTester(sh.View, 1280, 720)
+	defer tt.Close()
+	tt.Frame()
+	sess := ade.OpenChatSession("sess-route", "Route Session")
+	if _, err := ade.ConnectDaemon(ctx, &primaryEP); err != nil {
+		t.Fatalf("ConnectDaemon: %v", err)
+	}
+	if _, err := ade.AttachDrainingDaemon(ctx, drainEP, []string{"sess-route"}); err != nil {
+		t.Fatalf("AttachDrainingDaemon: %v", err)
+	}
+
+	sh.compactChatSessionAsync(sess, "", chatui.SendPayload{})
+	sh.clearChatSessionAsync(sess)
+	sh.rewindChatSessionWithModeAsync(sess, "msg-1", true)
+	sh.ensureSwarmWatchAsync("sess-route")
+
+	dl := time.Now().Add(3 * time.Second)
+	for time.Now().Before(dl) {
+		drainHitsMu.Lock()
+		ok := drainHits[rpcv1.MethodChatSessionCompact] > 0 &&
+			drainHits[rpcv1.MethodChatSessionClear] > 0 &&
+			drainHits[rpcv1.MethodChatSessionRewind] > 0 &&
+			drainHits[rpcv1.MethodChatSwarmWatch] > 0 &&
+			drainHits[rpcv1.MethodChatQueueList] > 0
+		drainHitsMu.Unlock()
+		if ok {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	drainHitsMu.Lock()
+	for _, m := range []string{
+		rpcv1.MethodChatSessionCompact,
+		rpcv1.MethodChatSessionClear,
+		rpcv1.MethodChatSessionRewind,
+		rpcv1.MethodChatSwarmWatch,
+		rpcv1.MethodChatQueueList,
+	} {
+		if drainHits[m] == 0 {
+			drainHitsMu.Unlock()
+			t.Fatalf("expected %s routed to draining daemon, hits=%+v", m, drainHits)
+		}
+	}
+	drainHitsMu.Unlock()
+
+	appState := ade.ApprovalsState()
+	if err := appState.SyncFromDaemon(ctx, ade.DaemonClient()); err != nil {
+		t.Fatalf("SyncFromDaemon: %v", err)
+	}
+	tt.Frame()
+	pending := appState.Pending.Peek()
+	var foundDrain, foundPrimary bool
+	var drainItem approvals.RequestItem
+	for _, it := range pending {
+		if it.RequestID == "drain-p1" {
+			foundDrain = true
+			drainItem = it
+		}
+		if it.RequestID == "primary-p1" {
+			foundPrimary = true
+		}
+	}
+	if !foundDrain || !foundPrimary {
+		t.Fatalf("expected approvals fan-out to merge primary + draining prompts, got %+v", pending)
+	}
+	if err := appState.ResolveDaemonRequest(ctx, ade.DaemonClient(), drainItem, "approve", "once", "op", ""); err != nil {
+		t.Fatalf("ResolveDaemonRequest(drain-p1): %v", err)
+	}
+	drainHitsMu.Lock()
+	resolvedOnDrain := drainHits[rpcv1.MethodChatPromptResolve]
+	drainHitsMu.Unlock()
+	if resolvedOnDrain == 0 {
+		t.Fatal("expected ResolveDaemonRequest for drain-p1 to route to draining daemon")
+	}
+}
+
+func TestHotSwapPreservesTermBackCoverLinkage(t *testing.T) {
+	loadGhosttyForTest(t)
+
+	transcriptFile := filepath.Join(t.TempDir(), "codex-session.jsonl")
+	line := `{"type":"event_msg","payload":{"type":"user_message","message":"hello termback"}}` + "\n"
+	if err := os.WriteFile(transcriptFile, []byte(line), 0o600); err != nil {
+		t.Fatalf("WriteFile transcript: %v", err)
+	}
+
+	sh1, err := NewShell(ShellConfig{
+		AppVersion:  "1.0.0",
+		DataDir:     t.TempDir(),
+		ConnFactory: pipeConnFactory,
+	})
+	if err != nil {
+		t.Fatalf("NewShell v1: %v", err)
+	}
+	defer func() { _ = sh1.Close() }()
+
+	pane1 := sh1.Workspace().ActivePaneID()
+	if !sh1.SetTerminalChatCover(pane1, true) {
+		t.Fatal("SetTerminalChatCover(true) failed")
+	}
+	if err := sh1.attachPaneTermBackTranscript(pane1, "codex", transcriptFile); err != nil {
+		t.Fatalf("attachPaneTermBackTranscript: %v", err)
+	}
+
+	manifest := sh1.captureHotSwapManifest()
+	tbSnap, ok := manifest.TermBackCovers[pane1]
+	if !ok || tbSnap.Agent != "codex" || tbSnap.TranscriptPath != transcriptFile {
+		t.Fatalf("manifest.TermBackCovers[%q] = %+v, want codex + %q", pane1, tbSnap, transcriptFile)
+	}
+
+	sh2, err := NewShell(ShellConfig{
+		AppVersion:   "1.1.0",
+		DataDir:      t.TempDir(),
+		ConnFactory:  pipeConnFactory,
+		incomingSwap: &incomingHotSwap{manifest: manifest},
+	})
+	if err != nil {
+		t.Fatalf("NewShell v2: %v", err)
+	}
+	defer func() { _ = sh2.Close() }()
+
+	pane2 := sh2.Workspace().ActivePaneID()
+	ctrl := sh2.activePaneTermBack(pane2)
+	if ctrl == nil {
+		t.Fatal("expected restored pane cover on v2 to keep active paneTermBackController")
+	}
+	gotAgent, gotPath, gotActive := ctrl.Snapshot()
+	if !gotActive || gotAgent != "codex" || gotPath != transcriptFile {
+		t.Fatalf("restored termback = (%q, %q, %v), want (codex, %q, true)", gotAgent, gotPath, gotActive, transcriptFile)
+	}
+}
+
+func TestHotSwapDirectTargetEnvRollbackAcrossMultipleVersionsAndHealthStamp(t *testing.T) {
+	loadGhosttyForTest(t)
+
+	target := sxs.ResolvedTarget{
+		AppRoot:       `D:\app`,
+		Version:       "1.2.0",
+		TargetExe:     `D:\app\versions\1.2.0\neowarp.exe`,
+		GhosttyVTPath: `D:\app\versions\1.2.0\ghostty-vt.dll`,
+		ConPTYPath:    `D:\app\versions\1.2.0\conpty.dll`,
+	}
+	base := []string{"PATH=C:\\bin", "MYGO_GPU=0", "MYGO_D3D11_MODE=warp"}
+	gotEnv := buildSwapTargetEnv(base, target, true)
+	envMap := make(map[string]string, len(gotEnv))
+	for _, kv := range gotEnv {
+		if k, v, ok := strings.Cut(kv, "="); ok {
+			envMap[k] = v
+		}
+	}
+	if envMap["MYGO_GHOSTTY_VT"] != target.GhosttyVTPath ||
+		envMap["NEOWARP_CONPTY_DLL"] != target.ConPTYPath ||
+		envMap[EnvAppRoot] != target.AppRoot ||
+		envMap[EnvActiveVersion] != target.Version {
+		t.Fatalf("buildSwapTargetEnv missing target vars: %+v", envMap)
+	}
+	if _, hasGPU := envMap["MYGO_GPU"]; hasGPU {
+		t.Fatal("stripGPUEnv=true must strip MYGO_GPU")
+	}
+	if _, hasD3D := envMap["MYGO_D3D11_MODE"]; hasD3D {
+		t.Fatal("stripGPUEnv=true must strip MYGO_D3D11_MODE")
+	}
+
+	appRoot := t.TempDir()
+	stageFakeSxSVersion(t, appRoot, "1.0.0")
+	stageFakeSxSVersion(t, appRoot, "1.1.0")
+	stageFakeSxSVersion(t, appRoot, "1.2.0")
+
+	dataDir := t.TempDir()
+	sh, err := NewShell(ShellConfig{
+		AppVersion:  "1.0.0",
+		DataDir:     dataDir,
+		ConnFactory: pipeConnFactory,
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	hc := sh.HotUpdate()
+	hc.mu.Lock()
+	hc.appRoot = appRoot
+	hc.activeVersion = "1.0.0"
+	hc.activeExeHashed = true
+	hc.activeExeHash = strings.Repeat("1", 64)
+	hc.swapTimeout = 500 * time.Millisecond
+	hc.visualSettleFn = func() {}
+	hc.spawnChild = func(_ string, _ []string) (<-chan swapChildExit, error) {
+		ch := make(chan swapChildExit, 1)
+		ch <- swapChildExit{code: 1}
+		close(ch)
+		return ch, nil
+	}
+	hc.mu.Unlock()
+
+	if avail, err := hc.CheckNow(); err != nil || !avail {
+		t.Fatalf("CheckNow() = (%v, %v), want (true, nil)", avail, err)
+	}
+	hc.StartHotSwap()
+	dl := time.Now().Add(3 * time.Second)
+	for time.Now().Before(dl) {
+		if hc.IsVersionFailed("1.2.0") {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	ptr, err := sxs.ReadCurrentPointer(appRoot)
+	if err != nil {
+		t.Fatalf("ReadCurrentPointer after multi-version rollback: %v", err)
+	}
+	if ptr.Version != "1.0.0" {
+		t.Fatalf("expected rollback to activeVer 1.0.0 even when PreviousVersion was 1.1.0, got %q", ptr.Version)
+	}
+
+	if err := writeGUIHealthStamp(dataDir, "1.2.0", true); err != nil {
+		t.Fatalf("writeGUIHealthStamp: %v", err)
+	}
+	rawStamp, err := os.ReadFile(filepath.Join(dataDir, "run", "gui-health.json"))
+	if err != nil {
+		t.Fatalf("read gui-health.json: %v", err)
+	}
+	var stamp guiHealthStamp
+	if err := json.Unmarshal(rawStamp, &stamp); err != nil || stamp.Version != "1.2.0" || !stamp.Swapped || stamp.PID <= 0 {
+		t.Fatalf("unexpected guiHealthStamp: %+v (err=%v)", stamp, err)
+	}
+
+	fakeWS := &fakeOrphanPTYWorkspace{count: 2}
+	if !reattachOrphanPTYSessions(context.Background(), fakeWS) || fakeWS.calls != 1 {
+		t.Fatalf("reattachOrphanPTYSessions(count=2) failed: calls=%d", fakeWS.calls)
+	}
+	fakeEmpty := &fakeOrphanPTYWorkspace{count: 0}
+	if reattachOrphanPTYSessions(context.Background(), fakeEmpty) || fakeEmpty.calls != 1 {
+		t.Fatalf("reattachOrphanPTYSessions(count=0) unexpected result: calls=%d", fakeEmpty.calls)
+	}
+	if reattachOrphanPTYSessions(context.Background(), struct{}{}) {
+		t.Fatal("non-implementing workspace must return false")
+	}
+}
+
+func TestHotSwapUIFidelityDeferredScrollAttachmentThumbAndPanels(t *testing.T) {
+	loadGhosttyForTest(t)
+	ctx := context.Background()
+
+	pngBytes := makeTinyTestPNG(t)
+	diskImg := filepath.Join(t.TempDir(), "shot.png")
+	if err := os.WriteFile(diskImg, pngBytes, 0o600); err != nil {
+		t.Fatalf("WriteFile png: %v", err)
+	}
+
+	srcSess := chatui.NewSessionState("sess-ui", "UI Fidelity")
+	srcSess.FollowingEnd.Set(false)
+	srcSess.Scroll.ScrollTo(0, 240)
+	srcSess.ActiveOutlineID.Set("row-anchor")
+	srcSess.Attachments.Set([]chatui.Attachment{
+		{ID: "att-disk", Name: "shot.png", Path: diskImg, MimeType: "image/png", RawPNG: pngBytes},
+		{ID: "att-mem", Name: "clip.png", MimeType: "image/png", RawPNG: pngBytes},
+	})
+	promptReq := &chatui.PromptRequest{
+		ID:   "wiz-1",
+		Kind: "question",
+		Questions: []chatui.PromptQuestion{
+			{ID: "q1", Prompt: "Step 1", Options: []chatui.PromptOption{{ID: "opt-a", Label: "A"}}},
+			{ID: "q2", Prompt: "Step 2", FreeText: true},
+		},
+	}
+	card := srcSess.PromptCardStateFor(promptReq)
+	card.PickOption(0)
+	card.Step(1)
+	card.CustomAnswers["q2"].Set("custom answer")
+	card.DeclineFeedback.Set("wait")
+
+	chatSnap := srcSess.ExportSessionSnapshot()
+	if len(chatSnap.Attachments) != 2 || len(chatSnap.Attachments[0].RawPNG) != 0 || len(chatSnap.Attachments[1].RawPNG) == 0 {
+		t.Fatalf("expected disk attachment RawPNG omitted and mem attachment kept: %+v", chatSnap.Attachments)
+	}
+	if chatSnap.PromptDraft == nil || chatSnap.PromptDraft.StepIndex != 1 || chatSnap.PromptDraft.CustomAnswers["q2"] != "custom answer" {
+		t.Fatalf("unexpected PromptDraft: %+v", chatSnap.PromptDraft)
+	}
+
+	dstSess := chatui.NewSessionState("sess-ui", "UI Fidelity")
+	dstSess.ApplySessionSnapshot(chatSnap)
+	restoredAtts := dstSess.Attachments.Peek()
+	if len(restoredAtts) != 2 || restoredAtts[0].Thumb == nil || restoredAtts[1].Thumb == nil {
+		t.Fatalf("expected Thumb decoded for both disk and inline attachments: %+v", restoredAtts)
+	}
+	restoredCard := dstSess.PromptCardStateFor(promptReq)
+	if restoredCard.StepIndex.Peek() != 1 || restoredCard.CustomAnswers["q2"].Peek() != "custom answer" ||
+		restoredCard.DeclineFeedback.Peek() != "wait" {
+		t.Fatalf("PromptCardState draft not restored: step=%d q2=%q decline=%q",
+			restoredCard.StepIndex.Peek(), restoredCard.CustomAnswers["q2"].Peek(), restoredCard.DeclineFeedback.Peek())
+	}
+	dstSess.PrependHistory([]*chatui.MessageRow{
+		chatui.NewMessageRow("row-1", "t1", chatui.RoleUser, "hi", false),
+		chatui.NewMessageRow("row-anchor", "t1", chatui.RoleAssistant, "hello", false),
+	}, false, "")
+	if dstSess.FollowingEnd.Peek() {
+		t.Fatal("expected FollowingEnd=false preserved after deferred PrependHistory restore")
+	}
+
+	dock1 := boards.NewDockState()
+	dock1.ImportSnapshot(boards.DockSnapshot{ViewMode: "gallery", GalleryScrollY: 180})
+	dockSnap := dock1.ExportSnapshot()
+	if dockSnap.GalleryScrollY != 180 {
+		t.Fatalf("dock GalleryScrollY = %v, want 180", dockSnap.GalleryScrollY)
+	}
+	dock2 := boards.NewDockState()
+	dock2.ImportSnapshot(dockSnap)
+	dock2.ApplyPendingScroll()
+
+	filesRoot := t.TempDir()
+	subDir := filepath.Join(filesRoot, "src")
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	previewFile := filepath.Join(subDir, "main.go")
+	if err := os.WriteFile(previewFile, []byte("package main\n"), 0o600); err != nil {
+		t.Fatalf("WriteFile previewFile: %v", err)
+	}
+
+	sh1, err := NewShell(ShellConfig{
+		AppVersion:  "1.0.0",
+		DataDir:     t.TempDir(),
+		TerminalDir: filesRoot,
+		ConnFactory: pipeConnFactory,
+	})
+	if err != nil {
+		t.Fatalf("NewShell sh1: %v", err)
+	}
+	defer func() { _ = sh1.Close() }()
+
+	sh1.findState.CaseSensitive.Set(true)
+	sh1.findState.UseRegex.Set(true)
+	sh1.findState.SetOpen(true)
+	sh1.findState.SetQuery("needle")
+
+	if err := sh1.OpenPreviewPath(ctx, previewFile, filesRoot); err != nil {
+		t.Fatalf("OpenPreviewPath: %v", err)
+	}
+	sh1.wb.previewState.SetZoom(1.4)
+	sh1.wb.previewState.SetWordWrap(true)
+
+	sh1.wb.reviewState.SetViewMode(review.ViewToolClaimedEdits)
+	sh1.wb.reviewState.SetWrapLines(true)
+	sh1.wb.reviewState.SetDiffLayout(editor.DiffSplit)
+
+	if err := sh1.wb.filesModel.SetRoot(ctx, filesRoot); err != nil {
+		t.Fatalf("filesModel.SetRoot: %v", err)
+	}
+	_ = sh1.wb.filesModel.SetExpanded(ctx, "src", true)
+	sh1.wb.filesModel.SetFilter("main")
+	sh1.wb.filesModel.Select("src/main.go")
+
+	sh1.settingsState.Open.Set(true)
+	sh1.settingsState.Section.Set(settingsui.SectionKeybindings)
+	sh1.settingsState.Search.Set("gpu")
+	sh1.settingsState.KBSearch.Set("tab")
+
+	swSt := sh1.swarmStateFor("sess-sw")
+	swSt.ActiveTab.Set(swarmui.TabBoard)
+	swSt.BoardQuery.Set("worker")
+	swSt.BoardBriefOnly.Set(true)
+
+	m := sh1.captureHotSwapManifest()
+
+	sh2, err := NewShell(ShellConfig{
+		AppVersion:   "1.1.0",
+		DataDir:      t.TempDir(),
+		TerminalDir:  filesRoot,
+		ConnFactory:  pipeConnFactory,
+		incomingSwap: &incomingHotSwap{manifest: m},
+	})
+	if err != nil {
+		t.Fatalf("NewShell sh2: %v", err)
+	}
+	defer func() { _ = sh2.Close() }()
+
+	if !sh2.findState.IsOpen() || sh2.findState.Query.Peek() != "needle" ||
+		!sh2.findState.CaseSensitive.Peek() || !sh2.findState.UseRegex.Peek() {
+		t.Fatalf("FindBar state not restored: open=%v q=%q case=%v re=%v",
+			sh2.findState.IsOpen(), sh2.findState.Query.Peek(),
+			sh2.findState.CaseSensitive.Peek(), sh2.findState.UseRegex.Peek())
+	}
+	if sh2.wb.previewState.ZoomScale() != 1.4 || !sh2.wb.previewState.WordWrap() {
+		t.Fatalf("Preview state not restored: zoom=%v wrap=%v",
+			sh2.wb.previewState.ZoomScale(), sh2.wb.previewState.WordWrap())
+	}
+	if sh2.wb.reviewState.ViewMode() != review.ViewToolClaimedEdits ||
+		!sh2.wb.reviewState.WrapLines() || sh2.wb.reviewState.DiffLayout() != editor.DiffSplit {
+		t.Fatalf("Review state not restored: mode=%q wrap=%v layout=%v",
+			sh2.wb.reviewState.ViewMode(), sh2.wb.reviewState.WrapLines(), sh2.wb.reviewState.DiffLayout())
+	}
+	if sh2.wb.filesModel.FilterQuery() != "main" || sh2.wb.filesModel.SelectedPath() != "src/main.go" {
+		t.Fatalf("Files state not restored: filter=%q sel=%q",
+			sh2.wb.filesModel.FilterQuery(), sh2.wb.filesModel.SelectedPath())
+	}
+	if sh2.settingsState.Section.Peek() != settingsui.SectionKeybindings ||
+		sh2.settingsState.Search.Peek() != "gpu" || sh2.settingsState.KBSearch.Peek() != "tab" {
+		t.Fatalf("Settings state not restored: sec=%q search=%q kb=%q",
+			sh2.settingsState.Section.Peek(), sh2.settingsState.Search.Peek(), sh2.settingsState.KBSearch.Peek())
+	}
+	sw2 := sh2.swarmStateIfExists("sess-sw")
+	if sw2 == nil || sw2.ActiveTab.Peek() != swarmui.TabBoard || sw2.BoardQuery.Peek() != "worker" || !sw2.BoardBriefOnly.Peek() {
+		t.Fatalf("Swarm state not restored: %+v", sw2)
+	}
+}
+
+func TestLiveKeymapDispatchAndDiskConfigThemeHotReload(t *testing.T) {
+	loadGhosttyForTest(t)
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	store, err := config.NewFileStore(dataDir)
+	if err != nil {
+		t.Fatalf("NewFileStore: %v", err)
+	}
+	initial := config.DefaultSettings()
+	if err := store.Save(ctx, initial); err != nil {
+		t.Fatalf("store.Save initial: %v", err)
+	}
+
+	sh, err := NewShell(ShellConfig{
+		DataDir:     dataDir,
+		ConfigStore: store,
+		ConnFactory: pipeConnFactory,
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	sh.waitConfigWatcher()
+	sh.configWatchMu.Lock()
+	sh.configWatchPeriod = 20 * time.Millisecond
+	sh.configWatchDebounce = 20 * time.Millisecond
+	sh.configWatchMu.Unlock()
+	sh.startConfigWatcher()
+
+	tt := ui.NewTester(sh.View, 1280, 720)
+	tt.Frame()
+
+	if err := sh.UpdateKeybinding(config.ActionSettings, "Ctrl+Alt+K"); err != nil {
+		t.Fatalf("UpdateKeybinding: %v", err)
+	}
+	if sh.handleTerminalKey(ui.Cmd, ui.KeyComma) {
+		t.Fatal("old default Ctrl+, must not fire after rebinding ActionSettings to Ctrl+Alt+K")
+	}
+	if !sh.handleTerminalKey(ui.Ctrl|ui.Alt, ui.KeyK) || !sh.SettingsActive() {
+		t.Fatal("expected rebound Ctrl+Alt+K to open Settings immediately")
+	}
+	sh.CloseSettings()
+
+	if err := sh.UpdateKeybinding(config.ActionSettings, "unbound"); err != nil {
+		t.Fatalf("UpdateKeybinding unbound: %v", err)
+	}
+	if sh.handleTerminalKey(ui.Ctrl|ui.Alt, ui.KeyK) {
+		t.Fatal("unbound ActionSettings must not dispatch")
+	}
+
+	themePath := filepath.Join(dataDir, "custom-theme.json")
+	writeTheme := func(bgHex string) {
+		raw := `{"name":"LiveCustom","background":"` + bgHex + `","foreground":"#EEEEEE","cursor":"#FFFFFF","accent":"#3399FF"}`
+		if err := os.WriteFile(themePath, []byte(raw), 0o600); err != nil {
+			t.Fatalf("WriteFile theme: %v", err)
+		}
+	}
+	writeTheme("#111111")
+
+	updated := sh.Settings()
+	updated.Locale = config.LocaleZhCN
+	updated.UIZoom = 125
+	updated.GraphicsBackend = config.GraphicsBackendCPU
+	updated.Theme = config.ThemeRef{ID: "custom", CustomPath: themePath}
+	updated.Keybindings = []config.Keybinding{{Action: config.ActionSettings, Chord: "Ctrl+Alt+L"}}
+	if err := store.Save(ctx, updated); err != nil {
+		t.Fatalf("external store.Save: %v", err)
+	}
+
+	dl := time.Now().Add(3 * time.Second)
+	for time.Now().Before(dl) {
+		tt.Frame()
+		if sh.Settings().Locale == config.LocaleZhCN &&
+			sh.uiZoomSig.Peek() == 1.25 &&
+			sh.settingsState.GraphicsChanged.Peek() {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if sh.Settings().Locale != config.LocaleZhCN || sh.uiZoomSig.Peek() != 1.25 || !sh.settingsState.GraphicsChanged.Peek() {
+		t.Fatalf("external settings.json did not live-reload: locale=%q zoom=%v gfxChanged=%v",
+			sh.Settings().Locale, sh.uiZoomSig.Peek(), sh.settingsState.GraphicsChanged.Peek())
+	}
+	if !sh.handleTerminalKey(ui.Ctrl|ui.Alt, ui.KeyL) || !sh.SettingsActive() {
+		t.Fatal("expected externally reloaded keybinding Ctrl+Alt+L to work immediately")
+	}
+
+	time.Sleep(30 * time.Millisecond)
+	writeTheme("#223344")
+	dl = time.Now().Add(3 * time.Second)
+	for time.Now().Before(dl) {
+		tt.Frame()
+		if strings.EqualFold(sh.Tokens().Palette.Raw.Background.Hex(), "#223344") {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !strings.EqualFold(sh.Tokens().Palette.Raw.Background.Hex(), "#223344") {
+		t.Fatalf("custom theme disk edit did not live-reload: bg=%q want #223344",
+			sh.Tokens().Palette.Raw.Background.Hex())
 	}
 }

@@ -61,6 +61,8 @@ var (
 	procSetWindowPlacement    = swapUser32DLL.NewProc("SetWindowPlacement")
 	procGetWindowRect         = swapUser32DLL.NewProc("GetWindowRect")
 	procSetWindowPos          = swapUser32DLL.NewProc("SetWindowPos")
+	procShowWindow            = swapUser32DLL.NewProc("ShowWindow")
+	procGetDpiForWindow       = swapUser32DLL.NewProc("GetDpiForWindow")
 	procAllowSetForegroundWin = swapUser32DLL.NewProc("AllowSetForegroundWindow")
 	swapDwmapiDLL             = windows.NewLazySystemDLL("dwmapi.dll")
 	procDwmFlush              = swapDwmapiDLL.NewProc("DwmFlush")
@@ -235,6 +237,41 @@ func applyNativeWindowSnapshot(win *mygo.Window, snap swapWindowSnapshot, v1HWND
 	applyNativeWindowSnapshotTarget(win, snap, v1HWND)
 }
 
+func windowDPI(hwnd uintptr) uint32 {
+	if hwnd == 0 || procGetDpiForWindow.Find() != nil {
+		return 0
+	}
+	dpi, _, _ := procGetDpiForWindow.Call(hwnd)
+	return uint32(dpi)
+}
+
+func setWindowPhysRect(hwnd, insertAfter uintptr, rc *swapPhysRect, flags uintptr) {
+	if hwnd == 0 || rc == nil {
+		return
+	}
+	w := rc.Right - rc.Left
+	h := rc.Bottom - rc.Top
+	if w <= 0 || h <= 0 {
+		return
+	}
+	dpiBefore := windowDPI(hwnd)
+	_, _, _ = procSetWindowPos.Call(
+		hwnd, insertAfter,
+		uintptr(int32(rc.Left)),
+		uintptr(int32(rc.Top)),
+		uintptr(w), uintptr(h), flags,
+	)
+	dpiAfter := windowDPI(hwnd)
+	if dpiBefore != 0 && dpiAfter != 0 && dpiAfter != dpiBefore {
+		_, _, _ = procSetWindowPos.Call(
+			hwnd, insertAfter,
+			uintptr(int32(rc.Left)),
+			uintptr(int32(rc.Top)),
+			uintptr(w), uintptr(h), flags,
+		)
+	}
+}
+
 func applyNativeWindowSnapshotTarget(win swapTargetWindow, snap swapWindowSnapshot, _ uintptr) {
 	if win == nil || win.IsDestroyed() {
 		return
@@ -258,17 +295,8 @@ func applyNativeWindowSnapshotTarget(win swapTargetWindow, snap swapWindowSnapsh
 		return
 	}
 	if snap.PhysRect != nil && (!snap.Maximized || snap.FullScreen) && !snap.Minimized {
-		w := snap.PhysRect.Right - snap.PhysRect.Left
-		h := snap.PhysRect.Bottom - snap.PhysRect.Top
-		if w > 0 && h > 0 {
-			flags := uintptr(winSWPNoZOrder | winSWPNoActivate | winSWPNoOwnerZOrder)
-			_, _, _ = procSetWindowPos.Call(
-				hwnd, 0,
-				uintptr(int32(snap.PhysRect.Left)),
-				uintptr(int32(snap.PhysRect.Top)),
-				uintptr(w), uintptr(h), flags,
-			)
-		}
+		flags := uintptr(winSWPNoZOrder | winSWPNoActivate | winSWPNoOwnerZOrder)
+		setWindowPhysRect(hwnd, 0, snap.PhysRect, flags)
 	}
 }
 
@@ -283,11 +311,29 @@ func showSwappedWindowTarget(win swapTargetWindow, snap swapWindowSnapshot, v1HW
 	if win == nil || win.IsDestroyed() {
 		return
 	}
+	hwnd := win.NativeHandle()
 	if snap.Minimized {
+		if hwnd != 0 {
+			if snap.NormalRect != nil {
+				wp := winWindowPlacement{
+					Length:  uint32(unsafe.Sizeof(winWindowPlacement{})),
+					ShowCmd: winSWShowMinNoAct,
+					NormalPosition: winRect{
+						Left:   snap.NormalRect.Left,
+						Top:    snap.NormalRect.Top,
+						Right:  snap.NormalRect.Right,
+						Bottom: snap.NormalRect.Bottom,
+					},
+				}
+				_, _, _ = procSetWindowPlacement.Call(hwnd, uintptr(unsafe.Pointer(&wp)))
+			} else {
+				_, _, _ = procShowWindow.Call(hwnd, winSWShowMinNoAct)
+			}
+			return
+		}
 		win.Minimize()
 		return
 	}
-	hwnd := win.NativeHandle()
 	if snap.FullScreen {
 		if win.IsMaximized() {
 			win.Unmaximize()
@@ -300,7 +346,11 @@ func showSwappedWindowTarget(win swapTargetWindow, snap swapWindowSnapshot, v1HW
 			return
 		}
 		orderSwappedBehindV1(hwnd, v1HWND)
-		win.ShowInactive()
+		if hwnd != 0 {
+			_, _, _ = procShowWindow.Call(hwnd, winSWShowNoAct)
+		} else {
+			win.ShowInactive()
+		}
 		orderSwappedBehindV1(hwnd, v1HWND)
 		return
 	}
@@ -324,18 +374,33 @@ func showSwappedWindowTarget(win swapTargetWindow, snap swapWindowSnapshot, v1HW
 			win.Show()
 			return
 		}
-		if hwnd != 0 && snap.NormalRect != nil && !win.IsVisible() {
-			wp := winWindowPlacement{
-				Length:  uint32(unsafe.Sizeof(winWindowPlacement{})),
-				ShowCmd: winSWHide,
-				NormalPosition: winRect{
-					Left:   snap.NormalRect.Left,
-					Top:    snap.NormalRect.Top,
-					Right:  snap.NormalRect.Right,
-					Bottom: snap.NormalRect.Bottom,
-				},
+		if hwnd != 0 {
+			if snap.NormalRect != nil && !win.IsVisible() {
+				wp := winWindowPlacement{
+					Length:  uint32(unsafe.Sizeof(winWindowPlacement{})),
+					ShowCmd: winSWHide,
+					NormalPosition: winRect{
+						Left:   snap.NormalRect.Left,
+						Top:    snap.NormalRect.Top,
+						Right:  snap.NormalRect.Right,
+						Bottom: snap.NormalRect.Bottom,
+					},
+				}
+				_, _, _ = procSetWindowPlacement.Call(hwnd, uintptr(unsafe.Pointer(&wp)))
 			}
-			_, _, _ = procSetWindowPlacement.Call(hwnd, uintptr(unsafe.Pointer(&wp)))
+			if snap.PhysRect != nil {
+				flags := uintptr(winSWPNoActivate | winSWPNoOwnerZOrder)
+				insertAfter := v1HWND
+				if insertAfter == 0 {
+					flags |= winSWPNoZOrder
+				}
+				setWindowPhysRect(hwnd, insertAfter, snap.PhysRect, flags)
+			} else {
+				orderSwappedBehindV1(hwnd, v1HWND)
+			}
+			_, _, _ = procShowWindow.Call(hwnd, winSWShowNoAct)
+			orderSwappedBehindV1(hwnd, v1HWND)
+			return
 		}
 		if !win.IsVisible() && !win.IsMaximized() {
 			win.Maximize()
@@ -347,37 +412,22 @@ func showSwappedWindowTarget(win swapTargetWindow, snap swapWindowSnapshot, v1HW
 	}
 	if snap.Focused {
 		if hwnd != 0 && snap.PhysRect != nil {
-			w := snap.PhysRect.Right - snap.PhysRect.Left
-			h := snap.PhysRect.Bottom - snap.PhysRect.Top
-			if w > 0 && h > 0 {
-				flags := uintptr(winSWPNoZOrder | winSWPNoActivate | winSWPNoOwnerZOrder)
-				_, _, _ = procSetWindowPos.Call(
-					hwnd, 0,
-					uintptr(int32(snap.PhysRect.Left)),
-					uintptr(int32(snap.PhysRect.Top)),
-					uintptr(w), uintptr(h), flags,
-				)
-			}
+			flags := uintptr(winSWPNoZOrder | winSWPNoActivate | winSWPNoOwnerZOrder)
+			setWindowPhysRect(hwnd, 0, snap.PhysRect, flags)
 		}
 		win.Show()
 		return
 	}
 	if hwnd != 0 && v1HWND != 0 {
 		if snap.PhysRect != nil {
-			w := snap.PhysRect.Right - snap.PhysRect.Left
-			h := snap.PhysRect.Bottom - snap.PhysRect.Top
-			if w > 0 && h > 0 {
-				flags := uintptr(winSWPNoActivate | winSWPNoOwnerZOrder)
-				_, _, _ = procSetWindowPos.Call(
-					hwnd, v1HWND,
-					uintptr(int32(snap.PhysRect.Left)),
-					uintptr(int32(snap.PhysRect.Top)),
-					uintptr(w), uintptr(h), flags,
-				)
-			}
+			flags := uintptr(winSWPNoActivate | winSWPNoOwnerZOrder)
+			setWindowPhysRect(hwnd, v1HWND, snap.PhysRect, flags)
 		} else {
 			orderSwappedBehindV1(hwnd, v1HWND)
 		}
+		_, _, _ = procShowWindow.Call(hwnd, winSWShowNoAct)
+		orderSwappedBehindV1(hwnd, v1HWND)
+		return
 	}
 	win.ShowInactive()
 }

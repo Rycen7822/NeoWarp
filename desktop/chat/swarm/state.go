@@ -3,6 +3,7 @@
 package swarm
 
 import (
+	"maps"
 	"slices"
 	"strings"
 
@@ -269,6 +270,192 @@ func (st *PanelState) IsPostExpanded(seq int) bool {
 		return false
 	}
 	return st.ExpandedPosts.Get()[seq]
+}
+
+// PanelSnapshot captures JSON-serializable Swarm sidebar UI state across hot swaps.
+type PanelSnapshot struct {
+	ActiveTab         Tab             `json:"active_tab,omitempty"`
+	SelectedWorker    string          `json:"selected_worker,omitempty"`
+	BoardQuery        string          `json:"board_query,omitempty"`
+	BoardFilterActor  string          `json:"board_filter_actor,omitempty"`
+	BoardBriefOnly    bool            `json:"board_brief_only,omitempty"`
+	BoardFollow       bool            `json:"board_follow"`
+	ExpandedPosts     map[int]bool    `json:"expanded_posts,omitempty"`
+	MembersQuery      string          `json:"members_query,omitempty"`
+	RetiredExpanded   bool            `json:"retired_expanded,omitempty"`
+	ProgressExpanded  bool            `json:"progress_expanded,omitempty"`
+	ThreadOpen        map[string]bool `json:"thread_open,omitempty"`
+	GraphMode         GraphMode       `json:"graph_mode,omitempty"`
+	GraphSeq          int             `json:"graph_seq,omitempty"`
+	GraphLive         bool            `json:"graph_live"`
+	GraphHideInactive bool            `json:"graph_hide_inactive"`
+	GraphExpandAll    bool            `json:"graph_expand_all,omitempty"`
+	GraphPacing       PacingMode      `json:"graph_pacing,omitempty"`
+	GraphSpeed        float32         `json:"graph_speed,omitempty"`
+	OverviewScrollY   float32         `json:"overview_scroll_y,omitempty"`
+	BoardScrollY      float32         `json:"board_scroll_y,omitempty"`
+	MembersScrollY    float32         `json:"members_scroll_y,omitempty"`
+	WorkerScrollY     float32         `json:"worker_scroll_y,omitempty"`
+}
+
+// ExportSnapshot serializes the current Swarm panel tab, filters, disclosures, graph controls, and scroll offsets.
+func (st *PanelState) ExportSnapshot() PanelSnapshot {
+	if st == nil {
+		return PanelSnapshot{BoardFollow: true, GraphLive: true, GraphHideInactive: true}
+	}
+	snap := PanelSnapshot{
+		BoardFollow:       true,
+		GraphLive:         true,
+		GraphHideInactive: true,
+	}
+	if st.ActiveTab != nil {
+		snap.ActiveTab = st.ActiveTab.Peek()
+	}
+	if st.SelectedWorker != nil {
+		snap.SelectedWorker = st.SelectedWorker.Peek()
+	}
+	if st.BoardQuery != nil {
+		snap.BoardQuery = st.BoardQuery.Peek()
+	}
+	if st.BoardFilterActor != nil {
+		snap.BoardFilterActor = st.BoardFilterActor.Peek()
+	}
+	if st.BoardBriefOnly != nil {
+		snap.BoardBriefOnly = st.BoardBriefOnly.Peek()
+	}
+	if st.BoardFollow != nil {
+		snap.BoardFollow = st.BoardFollow.Peek()
+	}
+	if st.ExpandedPosts != nil {
+		if cur := st.ExpandedPosts.Peek(); len(cur) > 0 {
+			snap.ExpandedPosts = maps.Clone(cur)
+		}
+	}
+	if st.MembersQuery != nil {
+		snap.MembersQuery = st.MembersQuery.Peek()
+	}
+	if st.RetiredExpanded != nil {
+		snap.RetiredExpanded = st.RetiredExpanded.Peek()
+	}
+	if st.ProgressExpanded != nil {
+		snap.ProgressExpanded = st.ProgressExpanded.Peek()
+	}
+	if len(st.ThreadOpen) > 0 {
+		snap.ThreadOpen = make(map[string]bool, len(st.ThreadOpen))
+		for k, sig := range st.ThreadOpen {
+			if sig != nil {
+				snap.ThreadOpen[k] = sig.Peek()
+			}
+		}
+	}
+	if st.GraphMode != nil {
+		snap.GraphMode = st.GraphMode.Peek()
+	}
+	if st.GraphSeq != nil {
+		snap.GraphSeq = st.GraphSeq.Peek()
+	}
+	if st.GraphLive != nil {
+		snap.GraphLive = st.GraphLive.Peek()
+	}
+	if st.GraphHideInactive != nil {
+		snap.GraphHideInactive = st.GraphHideInactive.Peek()
+	}
+	if st.GraphExpandAll != nil {
+		snap.GraphExpandAll = st.GraphExpandAll.Peek()
+	}
+	if st.GraphPacing != nil {
+		snap.GraphPacing = st.GraphPacing.Peek()
+	}
+	if st.GraphSpeed != nil {
+		snap.GraphSpeed = st.GraphSpeed.Peek()
+	}
+	if st.OverviewScroll != nil {
+		snap.OverviewScrollY = ui.Untrack(func() float32 { return st.OverviewScroll.Y() })
+	}
+	if st.BoardScroll != nil {
+		snap.BoardScrollY = ui.Untrack(func() float32 { return st.BoardScroll.Y() })
+	}
+	if st.MembersScroll != nil {
+		snap.MembersScrollY = ui.Untrack(func() float32 { return st.MembersScroll.Y() })
+	}
+	if st.WorkerScroll != nil {
+		snap.WorkerScrollY = ui.Untrack(func() float32 { return st.WorkerScroll.Y() })
+	}
+	return snap
+}
+
+// ImportSnapshot restores previously exported Swarm panel state onto st.
+func (st *PanelState) ImportSnapshot(snap PanelSnapshot) {
+	if st == nil {
+		return
+	}
+	if st.ActiveTab != nil && snap.ActiveTab != "" {
+		st.ActiveTab.Set(snap.ActiveTab)
+	}
+	if st.SelectedWorker != nil {
+		st.SelectedWorker.Set(strings.TrimSpace(snap.SelectedWorker))
+		st.lastWorker = strings.TrimSpace(snap.SelectedWorker)
+	}
+	if st.BoardQuery != nil {
+		st.BoardQuery.Set(snap.BoardQuery)
+	}
+	if st.BoardFilterActor != nil {
+		st.BoardFilterActor.Set(snap.BoardFilterActor)
+	}
+	if st.BoardBriefOnly != nil {
+		st.BoardBriefOnly.Set(snap.BoardBriefOnly)
+	}
+	if st.BoardFollow != nil {
+		st.BoardFollow.Set(snap.BoardFollow)
+	}
+	if st.ExpandedPosts != nil && len(snap.ExpandedPosts) > 0 {
+		st.ExpandedPosts.Set(maps.Clone(snap.ExpandedPosts))
+	}
+	if st.MembersQuery != nil {
+		st.MembersQuery.Set(snap.MembersQuery)
+	}
+	if st.RetiredExpanded != nil {
+		st.RetiredExpanded.Set(snap.RetiredExpanded)
+	}
+	if st.ProgressExpanded != nil {
+		st.ProgressExpanded.Set(snap.ProgressExpanded)
+	}
+	for k, open := range snap.ThreadOpen {
+		st.ThreadOpenSignal(k, open).Set(open)
+	}
+	if st.GraphMode != nil && snap.GraphMode != "" {
+		st.GraphMode.Set(snap.GraphMode)
+	}
+	if st.GraphSeq != nil && snap.GraphSeq >= 0 {
+		st.GraphSeq.Set(snap.GraphSeq)
+	}
+	if st.GraphLive != nil {
+		st.GraphLive.Set(snap.GraphLive)
+	}
+	if st.GraphHideInactive != nil {
+		st.GraphHideInactive.Set(snap.GraphHideInactive)
+	}
+	if st.GraphExpandAll != nil {
+		st.GraphExpandAll.Set(snap.GraphExpandAll)
+	}
+	if st.GraphPacing != nil && snap.GraphPacing != "" {
+		st.GraphPacing.Set(snap.GraphPacing)
+	}
+	if st.GraphSpeed != nil && snap.GraphSpeed > 0 {
+		st.GraphSpeed.Set(snap.GraphSpeed)
+	}
+	if st.OverviewScroll != nil && snap.OverviewScrollY > 0 {
+		st.OverviewScroll.ScrollTo(0, snap.OverviewScrollY)
+	}
+	if st.BoardScroll != nil && snap.BoardScrollY > 0 {
+		st.BoardScroll.ScrollTo(0, snap.BoardScrollY)
+	}
+	if st.MembersScroll != nil && snap.MembersScrollY > 0 {
+		st.MembersScroll.ScrollTo(0, snap.MembersScrollY)
+	}
+	if st.WorkerScroll != nil && snap.WorkerScrollY > 0 {
+		st.WorkerScroll.ScrollTo(0, snap.WorkerScrollY)
+	}
 }
 
 func findMember(snap swarmcore.Snapshot, nameOrID string) (swarmcore.Member, bool) {

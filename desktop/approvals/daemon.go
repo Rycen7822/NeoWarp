@@ -131,9 +131,36 @@ func decodePermissionRulesList(raw json.RawMessage) []wirePermissionRule {
 	return nil
 }
 
-// SyncFromDaemon pulls policy approvals, chat prompts, and permission rules from neowarpd.
+func (s *State) collectSyncClients(primary DaemonCaller) []DaemonCaller {
+	var out []DaemonCaller
+	add := func(c DaemonCaller) {
+		if !isLiveDaemonCaller(c) {
+			return
+		}
+		for _, prev := range out {
+			if prev == c {
+				return
+			}
+		}
+		out = append(out, c)
+	}
+	add(primary)
+	if s != nil {
+		add(s.DaemonClient())
+		for _, extra := range s.ExtraDaemonClients() {
+			add(extra)
+		}
+	}
+	return out
+}
+
+// SyncFromDaemon pulls policy approvals, chat prompts, and permission rules from primary and draining daemons.
 func (s *State) SyncFromDaemon(ctx context.Context, client DaemonCaller) error {
-	if s == nil || !isLiveDaemonCaller(client) {
+	if s == nil {
+		return ipc.ErrClientClosed
+	}
+	clients := s.collectSyncClients(client)
+	if len(clients) == 0 {
 		return ipc.ErrClientClosed
 	}
 	callCtx, cancel := boundedDaemonCtx(ctx, 5*time.Second)
@@ -149,112 +176,142 @@ func (s *State) SyncFromDaemon(ctx context.Context, client DaemonCaller) error {
 		promptsOK   bool
 		rulesOK     bool
 	)
-
-	var rawApprovals json.RawMessage
-	if err := client.Call(callCtx, rpcv1.MethodApprovalList, struct{}{}, &rawApprovals); err != nil {
-		if isMethodNotFound(err) {
-			policyOK = true
-		} else {
-			errs = append(errs, err)
-		}
-	} else {
-		anyGood = true
-		policyOK = true
-		for _, p := range decodeApprovalList(rawApprovals) {
-			branch := ""
-			if p.GitOp != nil {
-				branch = p.GitOp.TargetBranch
-			}
-			policyItems = append(policyItems, RequestItem{
-				RequestID:           p.RequestID,
-				Source:              SourcePolicy,
-				RunID:               p.RunID,
-				StepID:              p.StepID,
-				Action:              p.Action,
-				Level:               p.RequiredLevel,
-				WorktreeRoot:        p.WorktreeRoot,
-				TargetPaths:         p.TargetPaths,
-				TargetBranch:        branch,
-				Summary:             p.Preview.Summary,
-				CommandPreview:      p.Preview.CommandPreview,
-				DiffPreview:         p.Preview.DiffPreview,
-				ReasonCode:          p.ReasonCode,
-				Reason:              p.Reason,
-				InvalidationReasons: p.InvalidationReasons,
-				CumulativeCostUSD:   p.CumulativeCostUSD,
-				EstimatedCostUSD:    p.EstimatedCostUSD,
-				RequestedAt:         p.CreatedAt,
-			})
-		}
-	}
-
-	var rawPrompts json.RawMessage
-	if err := client.Call(callCtx, rpcv1.MethodChatPromptList, map[string]any{}, &rawPrompts); err != nil {
-		if isMethodNotFound(err) {
-			promptsOK = true
-		} else {
-			errs = append(errs, err)
-		}
-	} else {
-		anyGood = true
-		promptsOK = true
-		for _, p := range decodePromptList(rawPrompts) {
-			if strings.TrimSpace(p.PromptID) == "" {
-				continue
-			}
-			if st := strings.ToLower(strings.TrimSpace(p.Status)); st != "" && st != "pending" {
-				continue
-			}
-			promptItems = append(promptItems, RequestItem{
-				RequestID:      p.PromptID,
-				Source:         SourceChatPrompt,
-				SessionID:      p.SessionID,
-				PromptKind:     firstNonEmpty(p.Kind, "approval"),
-				ToolName:       p.ToolName,
-				AllowSession:   p.AllowSession,
-				AllowProject:   p.AllowProject,
-				RunID:          p.SessionID,
-				StepID:         p.ToolName,
-				Action:         policy.ActionKind(firstNonEmpty(p.ToolName, p.Kind, "prompt")),
-				Level:          parsePolicyLevel(p.RiskLevel),
-				WorktreeRoot:   p.ProjectKey,
-				Summary:        firstNonEmpty(p.Summary, p.Title),
-				CommandPreview: p.CommandPreview,
-				DiffPreview:    p.DiffPreview,
-				RequestedAt:    p.CreatedAt,
-			})
-		}
-	}
+	seenPolicy := make(map[string]struct{})
+	seenPrompt := make(map[string]struct{})
+	seenRule := make(map[string]struct{})
+	owners := make(map[string]DaemonCaller)
 
 	ruleParams := map[string]any{}
 	if proj := s.DaemonProject(); proj != "" {
 		ruleParams["project_key"] = proj
 	}
-	var rawRules json.RawMessage
-	if err := client.Call(callCtx, rpcv1.MethodChatPermissionRulesList, ruleParams, &rawRules); err != nil {
-		if !isMethodNotFound(err) {
-			errs = append(errs, err)
-		}
-	} else {
-		anyGood = true
-		rulesOK = true
-		for _, r := range decodePermissionRulesList(rawRules) {
-			if strings.TrimSpace(r.ID) == "" {
-				continue
+
+	for _, caller := range clients {
+		var rawApprovals json.RawMessage
+		if err := caller.Call(callCtx, rpcv1.MethodApprovalList, struct{}{}, &rawApprovals); err != nil {
+			if isMethodNotFound(err) {
+				policyOK = true
+			} else {
+				errs = append(errs, err)
 			}
-			rules = append(rules, PermissionRuleItem{
-				RuleID:        r.ID,
-				ProjectKey:    r.ProjectKey,
-				ToolName:      r.ToolName,
-				ActionPattern: r.ActionPattern,
-				Scope:         firstNonEmpty(r.Scope, "project"),
-				CreatedAt:     r.CreatedAt,
-			})
+		} else {
+			anyGood = true
+			policyOK = true
+			for _, p := range decodeApprovalList(rawApprovals) {
+				reqID := strings.TrimSpace(p.RequestID)
+				if reqID == "" {
+					continue
+				}
+				if _, dup := seenPolicy[reqID]; dup {
+					continue
+				}
+				seenPolicy[reqID] = struct{}{}
+				owners[reqID] = caller
+				branch := ""
+				if p.GitOp != nil {
+					branch = p.GitOp.TargetBranch
+				}
+				policyItems = append(policyItems, RequestItem{
+					RequestID:           p.RequestID,
+					Source:              SourcePolicy,
+					RunID:               p.RunID,
+					StepID:              p.StepID,
+					Action:              p.Action,
+					Level:               p.RequiredLevel,
+					WorktreeRoot:        p.WorktreeRoot,
+					TargetPaths:         p.TargetPaths,
+					TargetBranch:        branch,
+					Summary:             p.Preview.Summary,
+					CommandPreview:      p.Preview.CommandPreview,
+					DiffPreview:         p.Preview.DiffPreview,
+					ReasonCode:          p.ReasonCode,
+					Reason:              p.Reason,
+					InvalidationReasons: p.InvalidationReasons,
+					CumulativeCostUSD:   p.CumulativeCostUSD,
+					EstimatedCostUSD:    p.EstimatedCostUSD,
+					RequestedAt:         p.CreatedAt,
+				})
+			}
+		}
+
+		var rawPrompts json.RawMessage
+		if err := caller.Call(callCtx, rpcv1.MethodChatPromptList, map[string]any{}, &rawPrompts); err != nil {
+			if isMethodNotFound(err) {
+				promptsOK = true
+			} else {
+				errs = append(errs, err)
+			}
+		} else {
+			anyGood = true
+			promptsOK = true
+			for _, p := range decodePromptList(rawPrompts) {
+				pid := strings.TrimSpace(p.PromptID)
+				if pid == "" {
+					continue
+				}
+				if st := strings.ToLower(strings.TrimSpace(p.Status)); st != "" && st != "pending" {
+					continue
+				}
+				if _, dup := seenPrompt[pid]; dup {
+					continue
+				}
+				seenPrompt[pid] = struct{}{}
+				owners[pid] = caller
+				promptItems = append(promptItems, RequestItem{
+					RequestID:      p.PromptID,
+					Source:         SourceChatPrompt,
+					SessionID:      p.SessionID,
+					PromptKind:     firstNonEmpty(p.Kind, "approval"),
+					ToolName:       p.ToolName,
+					AllowSession:   p.AllowSession,
+					AllowProject:   p.AllowProject,
+					RunID:          p.SessionID,
+					StepID:         p.ToolName,
+					Action:         policy.ActionKind(firstNonEmpty(p.ToolName, p.Kind, "prompt")),
+					Level:          parsePolicyLevel(p.RiskLevel),
+					WorktreeRoot:   p.ProjectKey,
+					Summary:        firstNonEmpty(p.Summary, p.Title),
+					CommandPreview: p.CommandPreview,
+					DiffPreview:    p.DiffPreview,
+					RequestedAt:    p.CreatedAt,
+				})
+			}
+		}
+
+		var rawRules json.RawMessage
+		if err := caller.Call(callCtx, rpcv1.MethodChatPermissionRulesList, ruleParams, &rawRules); err != nil {
+			if !isMethodNotFound(err) {
+				errs = append(errs, err)
+			}
+		} else {
+			anyGood = true
+			rulesOK = true
+			for _, r := range decodePermissionRulesList(rawRules) {
+				rid := strings.TrimSpace(r.ID)
+				if rid == "" {
+					continue
+				}
+				if _, dup := seenRule[rid]; dup {
+					continue
+				}
+				seenRule[rid] = struct{}{}
+				rules = append(rules, PermissionRuleItem{
+					RuleID:        r.ID,
+					ProjectKey:    r.ProjectKey,
+					ToolName:      r.ToolName,
+					ActionPattern: r.ActionPattern,
+					Scope:         firstNonEmpty(r.Scope, "project"),
+					CreatedAt:     r.CreatedAt,
+				})
+			}
 		}
 	}
 
 	if !anyGood && len(errs) > 0 {
 		return errors.Join(errs...)
+	}
+	if policyOK || promptsOK {
+		s.setItemClients(owners)
 	}
 
 	apply := func() {
@@ -288,14 +345,20 @@ func (s *State) SyncFromDaemon(ctx context.Context, client DaemonCaller) error {
 	return errors.Join(errs...)
 }
 
-// ResolveDaemonRequest resolves a policy approval or chat prompt on neowarpd and resyncs.
+// ResolveDaemonRequest resolves a policy approval or chat prompt on its owning daemon and resyncs.
 func (s *State) ResolveDaemonRequest(
 	ctx context.Context,
 	client DaemonCaller,
 	item RequestItem,
 	decision, scope, operator, feedback string,
 ) error {
-	if !isLiveDaemonCaller(client) {
+	target := client
+	if s != nil {
+		if owner := s.ClientForRequest(item); isLiveDaemonCaller(owner) {
+			target = owner
+		}
+	}
+	if !isLiveDaemonCaller(target) {
 		return ipc.ErrClientClosed
 	}
 	callCtx, cancel := boundedDaemonCtx(ctx, 5*time.Second)
@@ -319,7 +382,7 @@ func (s *State) ResolveDaemonRequest(
 		if fb := strings.TrimSpace(feedback); fb != "" {
 			params["feedback"] = fb
 		}
-		err = client.Call(callCtx, rpcv1.MethodChatPromptResolve, params, nil)
+		err = target.Call(callCtx, rpcv1.MethodChatPromptResolve, params, nil)
 	} else {
 		dec := "deny"
 		if strings.EqualFold(strings.TrimSpace(decision), "approve") ||
@@ -335,7 +398,7 @@ func (s *State) ResolveDaemonRequest(
 		if fb := strings.TrimSpace(feedback); fb != "" {
 			params["note"] = fb
 		}
-		err = client.Call(callCtx, rpcv1.MethodApprovalResolve, params, nil)
+		err = target.Call(callCtx, rpcv1.MethodApprovalResolve, params, nil)
 	}
 	if err != nil {
 		return err

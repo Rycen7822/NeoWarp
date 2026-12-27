@@ -173,13 +173,13 @@ func showSwappedWindowTarget(win swapTargetWindow, snap swapWindowSnapshot, _ ui
 		return
 	}
 	if snap.FullScreen {
+		if !win.IsFullScreen() {
+			win.SetFullScreen(true)
+		}
 		if snap.Focused {
 			win.Show()
 		} else {
 			win.ShowInactive()
-		}
-		if !win.IsFullScreen() {
-			win.SetFullScreen(true)
 		}
 		return
 	}

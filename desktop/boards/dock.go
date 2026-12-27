@@ -97,30 +97,35 @@ type boardCardView struct {
 
 // DockSnapshot captures JSON-serializable Board dock UI and OpenUI runtime state.
 type DockSnapshot struct {
-	ViewMode      string                            `json:"view_mode,omitempty"`
-	ActiveBoardID string                            `json:"active_board_id,omitempty"`
-	ScrollY       float32                           `json:"scroll_y,omitempty"`
-	BoardStates   map[string]openui.RuntimeSnapshot `json:"board_states,omitempty"`
+	ViewMode       string                            `json:"view_mode,omitempty"`
+	ActiveBoardID  string                            `json:"active_board_id,omitempty"`
+	ScrollY        float32                           `json:"scroll_y,omitempty"`
+	GalleryScrollY float32                           `json:"gallery_scroll_y,omitempty"`
+	BoardStates    map[string]openui.RuntimeSnapshot `json:"board_states,omitempty"`
 }
 
 // DockState hoists Board dock view state and per-board OpenUI runtimes across remounts and hot swaps.
 type DockState struct {
-	mu             sync.Mutex
-	viewMode       *ui.Signal[string]
-	activeBoardID  *ui.Signal[string]
-	galleryScroll  *ui.ScrollState
-	scroll         *ui.ScrollState
-	runtimes       map[string]*boardRuntimeEntry
-	pendingSnaps   map[string]openui.RuntimeSnapshot
-	visibleTokens  map[string]map[uint64]struct{}
-	nextVisToken   uint64
-	mountSeq       uint64
-	mounted        bool
-	openSig        *ui.Signal[bool]
-	boardsSig      *ui.Signal[[]bothome.BoardRecord]
-	windowPaused   ui.Reader[bool]
-	onBoardVisible func(board bothome.BoardRecord, visible bool)
-	postUI         func(func())
+	mu                      sync.Mutex
+	viewMode                *ui.Signal[string]
+	activeBoardID           *ui.Signal[string]
+	galleryScroll           *ui.ScrollState
+	scroll                  *ui.ScrollState
+	pendingGalleryScrollY   float32
+	pendingDetailScrollY    float32
+	hasPendingGalleryScroll bool
+	hasPendingDetailScroll  bool
+	runtimes                map[string]*boardRuntimeEntry
+	pendingSnaps            map[string]openui.RuntimeSnapshot
+	visibleTokens           map[string]map[uint64]struct{}
+	nextVisToken            uint64
+	mountSeq                uint64
+	mounted                 bool
+	openSig                 *ui.Signal[bool]
+	boardsSig               *ui.Signal[[]bothome.BoardRecord]
+	windowPaused            ui.Reader[bool]
+	onBoardVisible          func(board bothome.BoardRecord, visible bool)
+	postUI                  func(func())
 }
 
 // NewDockState creates an initialized DockState suitable for hoisting in Shell.
@@ -196,6 +201,9 @@ func (d *DockState) ExportSnapshot() DockSnapshot {
 	if snap.ViewMode == boardViewDetail && snap.ActiveBoardID == "" {
 		snap.ViewMode = boardViewGallery
 	}
+	if d.galleryScroll != nil {
+		snap.GalleryScrollY = ui.Untrack(func() float32 { return d.galleryScroll.Y() })
+	}
 	activeScroll := d.galleryScroll
 	if snap.ViewMode == boardViewDetail {
 		activeScroll = d.scroll
@@ -204,6 +212,16 @@ func (d *DockState) ExportSnapshot() DockSnapshot {
 		snap.ScrollY = ui.Untrack(func() float32 { return activeScroll.Y() })
 	}
 	d.mu.Lock()
+	if snap.GalleryScrollY == 0 && d.hasPendingGalleryScroll && d.pendingGalleryScrollY > 0 {
+		snap.GalleryScrollY = d.pendingGalleryScrollY
+	}
+	if snap.ViewMode == boardViewDetail {
+		if snap.ScrollY == 0 && d.hasPendingDetailScroll && d.pendingDetailScrollY > 0 {
+			snap.ScrollY = d.pendingDetailScrollY
+		}
+	} else if snap.ScrollY == 0 && snap.GalleryScrollY > 0 {
+		snap.ScrollY = snap.GalleryScrollY
+	}
 	var states map[string]openui.RuntimeSnapshot
 	if len(d.pendingSnaps) > 0 || len(d.runtimes) > 0 {
 		states = make(map[string]openui.RuntimeSnapshot, len(d.pendingSnaps)+len(d.runtimes))
@@ -241,11 +259,28 @@ func (d *DockState) ImportSnapshot(snap DockSnapshot) {
 	if d.viewMode != nil {
 		d.viewMode.Set(mode)
 	}
-	if snap.ScrollY > 0 {
-		if mode == boardViewDetail && d.scroll != nil {
-			d.scroll.ScrollTo(0, snap.ScrollY)
-		} else if mode == boardViewGallery && d.galleryScroll != nil {
-			d.galleryScroll.ScrollTo(0, snap.ScrollY)
+	galleryY := snap.GalleryScrollY
+	detailY := float32(0)
+	if mode == boardViewDetail {
+		detailY = snap.ScrollY
+	} else if galleryY <= 0 && snap.ScrollY > 0 {
+		galleryY = snap.ScrollY
+	}
+	d.mu.Lock()
+	d.pendingGalleryScrollY = galleryY
+	d.hasPendingGalleryScroll = galleryY > 0
+	d.pendingDetailScrollY = detailY
+	d.hasPendingDetailScroll = detailY > 0
+	hasBoards := d.boardsSig != nil && len(d.boardsSig.Peek()) > 0
+	d.mu.Unlock()
+	if hasBoards {
+		d.ApplyPendingScroll()
+	} else {
+		if galleryY > 0 && d.galleryScroll != nil {
+			d.galleryScroll.ScrollTo(0, galleryY)
+		}
+		if detailY > 0 && d.scroll != nil {
+			d.scroll.ScrollTo(0, detailY)
 		}
 	}
 	if len(snap.BoardStates) == 0 {
@@ -283,6 +318,27 @@ func (d *DockState) ImportSnapshot(snap DockSnapshot) {
 		d.mu.Lock()
 		item.entry.lastState = stateSnap
 		d.mu.Unlock()
+	}
+}
+
+// ApplyPendingScroll applies deferred hot-swap scroll offsets once board records are hydrated.
+func (d *DockState) ApplyPendingScroll() {
+	if d == nil {
+		return
+	}
+	d.mu.Lock()
+	galleryY, hasGallery := d.pendingGalleryScrollY, d.hasPendingGalleryScroll
+	detailY, hasDetail := d.pendingDetailScrollY, d.hasPendingDetailScroll
+	d.hasPendingGalleryScroll = false
+	d.hasPendingDetailScroll = false
+	d.pendingGalleryScrollY = 0
+	d.pendingDetailScrollY = 0
+	d.mu.Unlock()
+	if hasGallery && galleryY > 0 && d.galleryScroll != nil {
+		d.galleryScroll.ScrollTo(0, galleryY)
+	}
+	if hasDetail && detailY > 0 && d.scroll != nil {
+		d.scroll.ScrollTo(0, detailY)
 	}
 }
 
