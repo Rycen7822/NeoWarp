@@ -1560,14 +1560,35 @@ func buildSwapTargetEnv(base []string, target sxs.ResolvedTarget, stripGPUEnv bo
 	return out
 }
 
+func buildSwapTargetCommand(exe string, env []string) *exec.Cmd {
+	cmd := exec.Command(exe)
+	cmd.Env = env
+	return cmd
+}
+
+func showWindowEnsureVisible(win swapTargetWindow, focused bool) {
+	if win == nil || win.IsDestroyed() {
+		return
+	}
+	if focused {
+		win.Show()
+		if !win.IsVisible() {
+			win.Show()
+		}
+		return
+	}
+	win.ShowInactive()
+	if !win.IsVisible() {
+		win.ShowInactive()
+	}
+}
+
 func defaultSpawnTargetChild(target sxs.ResolvedTarget, env []string) (<-chan swapChildExit, error) {
 	exe := strings.TrimSpace(target.TargetExe)
 	if exe == "" {
 		return defaultSpawnSwapChild(target.AppRoot, env)
 	}
-	cmd := exec.Command(exe)
-	cmd.Env = env
-	procutil.HideWindow(cmd)
+	cmd := buildSwapTargetCommand(exe, env)
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("launch target %s: %w", exe, err)
 	}
@@ -2888,6 +2909,14 @@ func (sh *Shell) finishIncomingSwapOnWindow(win *mygo.Window) {
 	complete := func() {
 		doneOnce.Do(func() {
 			showSwappedWindow(win, swap.manifest.Window, swap.v1HWND)
+			if !swap.manifest.Window.Minimized && !win.IsVisible() {
+				_ = swap.SendReadyAck(false, "swapped window failed to become visible")
+				if !win.IsDestroyed() {
+					win.Close()
+				}
+				_ = sh.Close()
+				return
+			}
 			sh.recordHealthyFirstFrame(true)
 			_ = swap.SendReadyAck(true, "")
 			sh.startUIWakeListenerWithRetry()

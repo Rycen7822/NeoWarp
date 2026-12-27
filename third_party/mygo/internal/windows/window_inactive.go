@@ -53,6 +53,9 @@ func (w *window) showMaximizedInactive() {
 	hook, _, _ := procSetWindowsHookExW.Call(whCBT, getInactiveShowCallback(), 0, uintptr(currentThreadID()))
 	if hook == 0 {
 		procShowWindow.Call(w.hwnd, swShowNoActivate)
+		if !w.IsVisible() {
+			procShowWindow.Call(w.hwnd, swShowNoActivate)
+		}
 		return
 	}
 	previous := inactiveShowWindow
@@ -62,4 +65,7 @@ func (w *window) showMaximizedInactive() {
 		procUnhookWindowsHookEx.Call(hook)
 	}()
 	procShowWindow.Call(w.hwnd, swShowMaximized)
+	if !w.IsVisible() {
+		procShowWindow.Call(w.hwnd, swShowMaximized)
+	}
 }

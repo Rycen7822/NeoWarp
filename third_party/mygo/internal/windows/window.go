@@ -1415,11 +1415,14 @@ func (w *window) Show() {
 	if w.surface != nil && w.surface.cloaked && w.surface.drawn && !w.IsVisible() {
 		defer w.surface.showDrawn()()
 	}
+	cmd := uintptr(swShow)
 	if w.showMaximized {
 		w.showMaximized = false
-		procShowWindow.Call(w.hwnd, swShowMaximized)
-	} else {
-		procShowWindow.Call(w.hwnd, swShow)
+		cmd = swShowMaximized
+	}
+	procShowWindow.Call(w.hwnd, cmd)
+	if !w.IsVisible() {
+		procShowWindow.Call(w.hwnd, cmd)
 	}
 	procSetForegroundWindow.Call(w.hwnd)
 }
@@ -1441,12 +1444,18 @@ func (w *window) ShowInactive() {
 	}
 	if !theBackend.background {
 		procShowWindow.Call(w.hwnd, swShowNoActivate)
+		if !w.IsVisible() {
+			procShowWindow.Call(w.hwnd, swShowNoActivate)
+		}
 		return
 	}
 	// Ordered in before it shows, so that it never shows over that
 	// window, and again after, in case showing it raised it.
 	w.behindForeground()
 	procShowWindow.Call(w.hwnd, swShowNoActivate)
+	if !w.IsVisible() {
+		procShowWindow.Call(w.hwnd, swShowNoActivate)
+	}
 	w.behindForeground()
 }
 

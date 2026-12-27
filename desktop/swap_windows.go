@@ -342,15 +342,11 @@ func showSwappedWindowTarget(win swapTargetWindow, snap swapWindowSnapshot, v1HW
 			win.SetFullScreen(true)
 		}
 		if snap.Focused {
-			win.Show()
+			showWindowEnsureVisible(win, true)
 			return
 		}
 		orderSwappedBehindV1(hwnd, v1HWND)
-		if hwnd != 0 {
-			_, _, _ = procShowWindow.Call(hwnd, winSWShowNoAct)
-		} else {
-			win.ShowInactive()
-		}
+		showWindowEnsureVisible(win, false)
 		orderSwappedBehindV1(hwnd, v1HWND)
 		return
 	}
@@ -371,7 +367,7 @@ func showSwappedWindowTarget(win swapTargetWindow, snap swapWindowSnapshot, v1HW
 			} else {
 				win.Maximize()
 			}
-			win.Show()
+			showWindowEnsureVisible(win, true)
 			return
 		}
 		if hwnd != 0 {
@@ -398,7 +394,7 @@ func showSwappedWindowTarget(win swapTargetWindow, snap swapWindowSnapshot, v1HW
 			} else {
 				orderSwappedBehindV1(hwnd, v1HWND)
 			}
-			_, _, _ = procShowWindow.Call(hwnd, winSWShowNoAct)
+			showWindowEnsureVisible(win, false)
 			orderSwappedBehindV1(hwnd, v1HWND)
 			return
 		}
@@ -406,7 +402,7 @@ func showSwappedWindowTarget(win swapTargetWindow, snap swapWindowSnapshot, v1HW
 			win.Maximize()
 		}
 		orderSwappedBehindV1(hwnd, v1HWND)
-		win.ShowInactive()
+		showWindowEnsureVisible(win, false)
 		orderSwappedBehindV1(hwnd, v1HWND)
 		return
 	}
@@ -415,7 +411,7 @@ func showSwappedWindowTarget(win swapTargetWindow, snap swapWindowSnapshot, v1HW
 			flags := uintptr(winSWPNoZOrder | winSWPNoActivate | winSWPNoOwnerZOrder)
 			setWindowPhysRect(hwnd, 0, snap.PhysRect, flags)
 		}
-		win.Show()
+		showWindowEnsureVisible(win, true)
 		return
 	}
 	if hwnd != 0 && v1HWND != 0 {
@@ -425,11 +421,11 @@ func showSwappedWindowTarget(win swapTargetWindow, snap swapWindowSnapshot, v1HW
 		} else {
 			orderSwappedBehindV1(hwnd, v1HWND)
 		}
-		_, _, _ = procShowWindow.Call(hwnd, winSWShowNoAct)
+		showWindowEnsureVisible(win, false)
 		orderSwappedBehindV1(hwnd, v1HWND)
 		return
 	}
-	win.ShowInactive()
+	showWindowEnsureVisible(win, false)
 }
 
 func orderSwappedBehindV1(hwnd, v1HWND uintptr) {

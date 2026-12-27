@@ -176,21 +176,13 @@ func showSwappedWindowTarget(win swapTargetWindow, snap swapWindowSnapshot, _ ui
 		if !win.IsFullScreen() {
 			win.SetFullScreen(true)
 		}
-		if snap.Focused {
-			win.Show()
-		} else {
-			win.ShowInactive()
-		}
+		showWindowEnsureVisible(win, snap.Focused)
 		return
 	}
 	if snap.Maximized {
 		win.Maximize()
 	}
-	if snap.Focused {
-		win.Show()
-		return
-	}
-	win.ShowInactive()
+	showWindowEnsureVisible(win, snap.Focused)
 }
 
 func allowForegroundForPID(_ int) {}

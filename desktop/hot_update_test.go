@@ -201,6 +201,7 @@ type fakeSwapTargetWindow struct {
 	maximized    bool
 	fullscreen   bool
 	minimized    bool
+	swallowFirst bool
 	showCalls    int
 	showInact    int
 	maximizeCall int
@@ -220,8 +221,20 @@ func (f *fakeSwapTargetWindow) SetFullScreen(v bool) {
 	f.fullscreen = v
 	f.fsCalls = append(f.fsCalls, v)
 }
-func (f *fakeSwapTargetWindow) Show()         { f.visible = true; f.showCalls++ }
-func (f *fakeSwapTargetWindow) ShowInactive() { f.visible = true; f.showInact++ }
+func (f *fakeSwapTargetWindow) Show() {
+	f.showCalls++
+	if f.swallowFirst && f.showCalls == 1 {
+		return
+	}
+	f.visible = true
+}
+func (f *fakeSwapTargetWindow) ShowInactive() {
+	f.showInact++
+	if f.swallowFirst && f.showInact == 1 {
+		return
+	}
+	f.visible = true
+}
 
 func TestShowSwappedWindowRestoresFullScreenAndAvoidsUnfocusedMaximizeFocusSteal(t *testing.T) {
 	t.Run("fullscreen_focused", func(t *testing.T) {
@@ -251,6 +264,26 @@ func TestShowSwappedWindowRestoresFullScreenAndAvoidsUnfocusedMaximizeFocusSteal
 			t.Fatalf("maximized unfocused must maximize without stealing focus: %+v", w)
 		}
 	})
+
+	t.Run("retries_when_first_show_swallowed_by_inherited_hide", func(t *testing.T) {
+		wFocused := &fakeSwapTargetWindow{swallowFirst: true}
+		showSwappedWindowTarget(wFocused, swapWindowSnapshot{Focused: true}, 0)
+		if !wFocused.visible || wFocused.showCalls != 2 {
+			t.Fatalf("focused swap did not retry Show after swallowed first call: %+v", wFocused)
+		}
+		wUnfocused := &fakeSwapTargetWindow{swallowFirst: true}
+		showSwappedWindowTarget(wUnfocused, swapWindowSnapshot{Focused: false}, 0)
+		if !wUnfocused.visible || wUnfocused.showInact != 2 {
+			t.Fatalf("unfocused swap did not retry ShowInactive after swallowed first call: %+v", wUnfocused)
+		}
+	})
+}
+
+func TestBuildSwapTargetCommandDoesNotHideGUIWindow(t *testing.T) {
+	cmd := buildSwapTargetCommand("neowarp.exe", []string{"FOO=bar"})
+	if cmd.SysProcAttr != nil {
+		t.Fatalf("GUI hot-swap target command must not set SysProcAttr/HideWindow (swallows first ShowWindow): %+v", cmd.SysProcAttr)
+	}
 }
 
 func TestFindBarIsolatesMultiPaneSearchAndIgnoresStaleCallbacks(t *testing.T) {
