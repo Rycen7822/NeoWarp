@@ -3008,6 +3008,159 @@ func TestAntigravityTranscriptParsingEdgeCases(t *testing.T) {
 	}
 }
 
+func TestAntigravityCompactionEstimatesPostCompactContextFromCheckpoint(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	spec, ok := LookupSpec("antigravity")
+	if !ok {
+		t.Fatal("LookupSpec(antigravity) missing")
+	}
+
+	appData := t.TempDir()
+	const sid = "agy-compact-checkpoint"
+	logDir := filepath.Join(appData, "brain", sid, ".system_generated", "logs")
+	if err := os.MkdirAll(logDir, 0o755); err != nil {
+		t.Fatalf("mkdir logDir: %v", err)
+	}
+	trPath := filepath.Join(logDir, "transcript.jsonl")
+	fullPath := filepath.Join(logDir, "transcript_full.jsonl")
+
+	initTr := strings.Join([]string{
+		`{"step_index":0,"type":"USER_INPUT","content":"` + strings.Repeat("a", 4000) + `"}`,
+		`{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","input_tokens":21000,"output_tokens":200}`,
+		`{"step_index":2,"type":"PLANNER_RESPONSE","status":"DONE","input_tokens":2832,"cache_read_tokens":440272,"output_tokens":411}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(trPath, []byte(initTr), 0o600); err != nil {
+		t.Fatalf("write initial transcript: %v", err)
+	}
+
+	fullCheckpointBody := strings.Repeat("x", 48000) +
+		"\n<truncated 48000 bytes>\n\nNOTE: The output was truncated because it was too long."
+	c2sR, c2sW := io.Pipe()
+	s2cR, s2cW := io.Pipe()
+	defer func() { _ = c2sR.Close(); _ = c2sW.Close(); _ = s2cR.Close(); _ = s2cW.Close() }()
+	var srv *jsonlrpc.Peer
+	srv = jsonlrpc.NewPeer(c2sR, s2cW, pipeCloser{r: c2sR, w: s2cW}, jsonlrpc.Config{
+		OnRequest: func(_ context.Context, _ json.RawMessage, method string, params json.RawMessage) (any, *jsonlrpc.RPCError) {
+			switch method {
+			case "initialize":
+				return map[string]any{
+					"protocolVersion": 1,
+					"agentInfo":       map[string]any{"name": AntigravityServerName, "version": "1.6.0"},
+				}, nil
+			case "session/resume":
+				return map[string]any{
+					"sessionId": sid,
+					"models": map[string]any{
+						"currentModelId": "gemini-4-neon-xhigh",
+						"availableModels": []map[string]any{
+							{"modelId": "gemini-4-neon-xhigh", "name": "Gemini Neon (XHigh)", "contextWindow": 1048576},
+						},
+					},
+				}, nil
+			case "session/prompt":
+				fullLine, _ := json.Marshal(map[string]any{
+					"step_index": 3, "type": "CHECKPOINT", "status": "DONE",
+					"input_tokens": 2393, "cache_read_tokens": 442314, "output_tokens": 4021,
+					"content": fullCheckpointBody,
+				})
+				if err := os.WriteFile(fullPath, append(fullLine, '\n'), 0o600); err != nil {
+					t.Errorf("write transcript_full: %v", err)
+				}
+				trAppend := `{"step_index":3,"type":"CHECKPOINT","status":"DONE","input_tokens":2393,` +
+					`"cache_read_tokens":442314,"output_tokens":4021,"content":"short","truncated_fields":["content"]}` + "\n"
+				f, err := os.OpenFile(trPath, os.O_APPEND|os.O_WRONLY, 0o600)
+				if err == nil {
+					_, _ = f.WriteString(trAppend)
+					_ = f.Close()
+				}
+				_ = srv.Notify("session/update", map[string]any{
+					"sessionId": sid,
+					"update": map[string]any{
+						"sessionUpdate": "usage_update",
+						"used":          448728,
+						"size":          1048576,
+					},
+				})
+				return map[string]any{
+					"stopReason": "end_turn",
+					"usage": map[string]any{
+						"inputTokens":      2393,
+						"cachedReadTokens": 442314,
+						"outputTokens":     4021,
+						"totalTokens":      448728,
+					},
+				}, nil
+			default:
+				return map[string]any{}, nil
+			}
+		},
+	})
+	defer func() { _ = srv.Close() }()
+
+	var mu sync.Mutex
+	var events []adapters.SessionEvent
+	sess, err := OpenWithStream(ctx, s2cR, c2sW, nil, spec, adapters.SessionConfig{
+		CWD:            t.TempDir(),
+		AppDataDir:     appData,
+		SessionID:      sid,
+		PermissionMode: adapters.PermissionAsk,
+		OnEvent: func(ev adapters.SessionEvent) {
+			mu.Lock()
+			events = append(events, ev)
+			mu.Unlock()
+		},
+	}, "")
+	if err != nil {
+		t.Fatalf("OpenWithStream(resume): %v", err)
+	}
+	defer func() { _ = sess.Close(ctx) }()
+
+	if err := sess.Send(ctx, adapters.PromptRequest{Text: "/compact"}); err != nil {
+		t.Fatalf("Send /compact: %v", err)
+	}
+
+	mu.Lock()
+	gotEvents := append([]adapters.SessionEvent(nil), events...)
+	mu.Unlock()
+
+	var compEv *adapters.SessionEvent
+	for i := range gotEvents {
+		if gotEvents[i].Kind == adapters.EventCompaction {
+			compEv = &gotEvents[i]
+		}
+	}
+	if compEv == nil || compEv.Usage == nil {
+		t.Fatalf("missing EventCompaction with Usage: %+v", gotEvents)
+	}
+	wantConv := int64((len(fullCheckpointBody) + 48000 + 3) / 4)
+	wantTotal := int64(20000) + wantConv
+	if compEv.Usage.TotalTokens != wantTotal ||
+		compEv.Usage.InstructionsTokens != 20000 ||
+		compEv.Usage.ConversationTokens != wantConv ||
+		compEv.Usage.ContextWindow != adapters.AntigravityAutoCompactContextWindow ||
+		!compEv.Usage.ResetContext {
+		t.Fatalf("post-compact usage mismatch: got %+v, want total=%d instr=20000 conv=%d win=%d",
+			compEv.Usage, wantTotal, wantConv, adapters.AntigravityAutoCompactContextWindow)
+	}
+	if compEv.Usage.SessionInputTokens != 21000+2832+2393 ||
+		compEv.Usage.SessionCacheReadTokens != 440272+442314 ||
+		compEv.Usage.SessionOutputTokens != 200+411+4021 {
+		t.Fatalf("compaction Session*Tokens must reflect exact transcript totals without double-counting: %+v", compEv.Usage)
+	}
+	if !strings.Contains(compEv.Detail, "443.5k → ") {
+		t.Fatalf("resumed /compact detail should include seeded pre-compact -> post-compact range, got %q", compEv.Detail)
+	}
+
+	if got := parseAgyTailTruncatedBytes("user pasted <truncated 999999 bytes> in the middle\n" + strings.Repeat("z", 600)); got != 0 {
+		t.Fatalf("parseAgyTailTruncatedBytes must ignore mid-content markers, got %d", got)
+	}
+	if got := parseAgyTailTruncatedBytes("body\n<truncated 12345 bytes>\nnot an agy footer"); got != 0 {
+		t.Fatalf("parseAgyTailTruncatedBytes must reject non-footer trailing text, got %d", got)
+	}
+}
+
 func TestAntigravityTranscriptRootDiscovery(t *testing.T) {
 	const sid = "agy-root-test"
 	writeTranscript := func(appDataRoot string) string {

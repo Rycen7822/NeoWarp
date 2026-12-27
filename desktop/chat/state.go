@@ -472,6 +472,7 @@ type ContextUsage struct {
 	Percentage           float32
 	AutoCompactThreshold float32
 	Critical             bool
+	ContextReset         bool
 	Categories           []ContextUsageCategory
 }
 

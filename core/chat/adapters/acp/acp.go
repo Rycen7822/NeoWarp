@@ -543,12 +543,16 @@ func (s *Session) openOrResumeSession(ctx context.Context, initResp map[string]a
 
 	var seededInstr int64
 	if isLoad && agyTracker != nil {
-		if instr := agyTracker.seedExisting(); instr > 0 {
-			seededInstr = instr
-			s.mu.Lock()
+		instr, lastCtx := agyTracker.seedExisting()
+		s.mu.Lock()
+		if instr > 0 {
 			s.instructionsTokens = instr
-			s.mu.Unlock()
 		}
+		if lastCtx > 0 && s.lastContextTokens <= 0 {
+			s.lastContextTokens = lastCtx
+		}
+		s.mu.Unlock()
+		seededInstr = instr
 	}
 
 	if strings.TrimSpace(s.cfg.Model) != "" ||
@@ -817,24 +821,20 @@ func (s *Session) emitPromptResponseUsage(
 			return
 		}
 		if !turnSnap.sawCompactionEnd {
-			var afterTokens int64
-			if !s.spec.CompactionUsageIsStale && turnSnap.sawContextUpdate && turnSnap.lastContextTokens > 0 {
-				afterTokens = turnSnap.lastContextTokens
-			}
-			s.mu.Lock()
-			s.lastContextTokens = afterTokens
-			s.mu.Unlock()
 			compUsage := respUsage
 			if compUsage == nil {
 				compUsage = s.enrichACPUsage(&adapters.TokenUsage{})
 			}
+			preTokens, afterTokens := s.resolvePostCompactUsage(
+				turnSnap.sawContextUpdate, turnSnap.lastContextTokens, turnSnap.preCompactTokens, compUsage,
+			)
 			compUsage.TotalTokens = afterTokens
 			compUsage.PreserveContext = false
 			compUsage.ResetContext = true
 			s.emit(adapters.SessionEvent{
 				Kind:      adapters.EventCompaction,
 				SessionID: sessID,
-				Detail:    adapters.FormatCompactionDetail(turnSnap.preCompactTokens, afterTokens),
+				Detail:    adapters.FormatCompactionDetail(preTokens, afterTokens),
 				Usage:     compUsage,
 			})
 			return
@@ -1221,12 +1221,15 @@ func (s *Session) handleACPCompactionUpdate(compID, rawStatus, summary, errMsg s
 		s.turn.sawCompactionEnd = true
 		s.turn.isCompacting = false
 		preTok := s.turn.preCompactTokens
-		afterTok := int64(0)
-		if !s.spec.CompactionUsageIsStale && s.turn.lastContextTokens > 0 {
-			afterTok = s.turn.lastContextTokens
-		}
-		s.lastContextTokens = afterTok
+		lastCtx := s.turn.lastContextTokens
+		tracker := s.agyUsage
 		s.mu.Unlock()
+		if tracker != nil {
+			_, _ = tracker.drain(true)
+		}
+		compUsage := s.enrichACPUsage(&adapters.TokenUsage{ResetContext: true})
+		preTok, afterTok := s.resolvePostCompactUsage(lastCtx > 0, lastCtx, preTok, compUsage)
+		compUsage.TotalTokens = afterTok
 		detail := strings.TrimSpace(summary)
 		if detail == "" {
 			detail = adapters.FormatCompactionDetail(preTok, afterTok)
@@ -1236,9 +1239,57 @@ func (s *Session) handleACPCompactionUpdate(compID, rawStatus, summary, errMsg s
 			SessionID: s.SessionID(),
 			ItemID:    compID,
 			Detail:    detail,
-			Usage:     s.enrichACPUsage(&adapters.TokenUsage{TotalTokens: afterTok, ResetContext: true}),
+			Usage:     compUsage,
 		})
 	}
+}
+
+func (s *Session) resolvePostCompactUsage(
+	sawContextUpdate bool,
+	lastCtx, preTok int64,
+	compUsage *adapters.TokenUsage,
+) (int64, int64) {
+	var afterTok int64
+	if !s.spec.CompactionUsageIsStale && sawContextUpdate && lastCtx > 0 {
+		afterTok = lastCtx
+	}
+	if afterTok <= 0 && s.agyUsage != nil {
+		if sawCP, convTok, sessTot, instrTok := s.agyUsage.turnCheckpointUsage(); sawCP {
+			s.mu.Lock()
+			if instrTok > 0 {
+				s.instructionsTokens = instrTok
+			} else if s.instructionsTokens > 0 {
+				instrTok = s.instructionsTokens
+			}
+			s.mu.Unlock()
+			if convTok > 0 {
+				afterTok = instrTok + convTok
+			}
+			if compUsage != nil {
+				if instrTok > 0 {
+					compUsage.InstructionsTokens = instrTok
+				}
+				if convTok > 0 {
+					compUsage.ConversationTokens = convTok
+				}
+				if sessTot != (agyUsageTotals{}) {
+					compUsage.SessionInputTokens = sessTot.Input
+					compUsage.SessionCacheReadTokens = sessTot.CacheRead
+					compUsage.SessionCacheWriteTokens = sessTot.CacheWrite
+					compUsage.SessionOutputTokens = sessTot.Output
+				}
+			}
+		}
+	}
+	if preTok <= 0 && s.spec.CompactionUsageIsStale && compUsage != nil {
+		if p := compUsage.InputTokens + compUsage.CacheReadTokens + compUsage.CacheWriteTokens; p > 0 {
+			preTok = p
+		}
+	}
+	s.mu.Lock()
+	s.lastContextTokens = afterTok
+	s.mu.Unlock()
+	return preTok, afterTok
 }
 
 func isACPCompactCommand(spec LaunchSpec, text string) bool {

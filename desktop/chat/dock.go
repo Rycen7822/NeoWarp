@@ -3421,6 +3421,7 @@ func renderContextUsageRing(t kit.Tokens, c *ui.Context, state *SessionState, is
 			pctTextColor = ct.ErrorInk
 		}
 		trackColor := ct.HairlineDefault
+		unknownReset := usage != nil && usage.ContextReset && usedTokens <= 0
 		instrTokens, convTokens, freeTokens := resolveContextBreakdown(state, usage, usedTokens, windowTokens)
 		var instrPct, convPct float32
 		if windowTokens > 0 {
@@ -3447,7 +3448,13 @@ func renderContextUsageRing(t kit.Tokens, c *ui.Context, state *SessionState, is
 		} else {
 			ringStyles = append(ringStyles, s.Padding(0, 6), s.Gap(4))
 		}
-		ring := ui.Row().Role(ui.RoleButton).Label(fmt.Sprintf("Context usage %.0f%%", pct)).KeepFocus().Style(ringStyles...)
+		ringLabel := fmt.Sprintf("Context usage %.0f%%", pct)
+		ringText := fmt.Sprintf("%.0f%%", pct)
+		if unknownReset {
+			ringLabel = t.T(i18n.KeyChatContextCompacted)
+			ringText = "—"
+		}
+		ring := ui.Row().Role(ui.RoleButton).Label(ringLabel).KeepFocus().Style(ringStyles...)
 		ring.OnHover(func(in bool) {
 			ringHovered = in
 			if in {
@@ -3475,7 +3482,7 @@ func renderContextUsageRing(t kit.Tokens, c *ui.Context, state *SessionState, is
 				}
 			})
 			if !compact {
-				ui.Text(fmt.Sprintf("%.0f%%", pct)).Style(
+				ui.Text(ringText).Style(
 					ct.tabularSansStyle(ct.CaptionSize, s.Medium),
 					s.TextColor(textColor),
 					s.NoWrap(true),
@@ -3504,11 +3511,17 @@ func renderContextUsageRing(t kit.Tokens, c *ui.Context, state *SessionState, is
 					s.TextColor(ct.MutedInk),
 				)
 				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
-					ui.Text(t.Tf(i18n.KeyChatContextUsedPct, pct)).Style(
+					headerLeft := t.Tf(i18n.KeyChatContextUsedPct, pct)
+					usedTokText := formatTokenCount(usedTokens)
+					if unknownReset {
+						headerLeft = t.T(i18n.KeyChatContextCompacted)
+						usedTokText = "—"
+					}
+					ui.Text(headerLeft).Style(
 						ct.tabularSansStyle(ct.UISize+1, s.Semibold),
 						s.TextColor(pctTextColor),
 					)
-					summary := t.Tf(i18n.KeyChatContextOfTokens, formatTokenCount(usedTokens), formatTokenCount(windowTokens))
+					summary := t.Tf(i18n.KeyChatContextOfTokens, usedTokText, formatTokenCount(windowTokens))
 					ui.Text(summary).Style(ct.tabularSansStyle(ct.CaptionSize, s.Regular), s.TextColor(ct.MutedInk))
 				})
 			})
@@ -3559,13 +3572,24 @@ func renderContextUsageRing(t kit.Tokens, c *ui.Context, state *SessionState, is
 			}
 
 			instrValue := formatTokenCount(instrTokens)
-			if usedTokens > 0 && instrTokens <= 0 {
+			convValue := formatTokenCount(convTokens)
+			freeValue := formatTokenCount(freeTokens)
+			if unknownReset {
 				instrValue = "—"
+				convValue = "—"
+				freeValue = "—"
+			} else {
+				if usedTokens > 0 && instrTokens <= 0 {
+					instrValue = "—"
+				}
+				if usage != nil && usage.ContextReset && convTokens <= 0 && instrTokens > 0 {
+					convValue = "—"
+				}
 			}
 			ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
 				renderLegendRow(instrBarColor, false, t.T(i18n.KeyChatContextInstructionsTools), instrValue)
-				renderLegendRow(convBarColor, false, t.T(i18n.KeyChatContextConversation), formatTokenCount(convTokens))
-				renderLegendRow(freeDotColor, true, t.T(i18n.KeyChatContextFree), formatTokenCount(freeTokens))
+				renderLegendRow(convBarColor, false, t.T(i18n.KeyChatContextConversation), convValue)
+				renderLegendRow(freeDotColor, true, t.T(i18n.KeyChatContextFree), freeValue)
 			})
 
 			type metricRow struct {

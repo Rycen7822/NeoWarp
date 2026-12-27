@@ -8140,6 +8140,15 @@ func TestColdStartModelLabelHydrationAndContextWindowPercentage(t *testing.T) {
 	if u == nil || u.WindowTokens != 512000 || u.Percentage < 87.8 || u.Percentage > 88.0 || !u.Critical {
 		t.Fatalf("parseWireContextUsage must recompute pct/critical from used/window: %+v", u)
 	}
+	uHealed := parseWireContextUsage(`{"total_tokens":0,"context_window":512000,"instructions_tokens":20245,"context_reset":true}`)
+	if uHealed == nil || uHealed.UsedTokens != 20245 || uHealed.InstructionsTokens != 20245 ||
+		uHealed.ConversationTokens != 0 || !uHealed.ContextReset || uHealed.Percentage < 3.9 || uHealed.Percentage > 4.0 {
+		t.Fatalf("parseWireContextUsage must heal reset snapshot using instructions baseline: %+v", uHealed)
+	}
+	uUnknownReset := parseWireContextUsage(`{"total_tokens":0,"context_window":512000,"context_reset":true}`)
+	if uUnknownReset == nil || uUnknownReset.UsedTokens != 0 || !uUnknownReset.ContextReset {
+		t.Fatalf("parseWireContextUsage must preserve ContextReset on unknown post-compact total: %+v", uUnknownReset)
+	}
 
 	srv := ipc.NewServer(ipc.ServerConfig{ServerName: "cold-model-label"})
 	defer srv.CloseConnections()

@@ -2763,7 +2763,26 @@ func TestInstructionsTokensResumeSeedCompactionDurabilityAndLowTotalClamp(t *tes
 	})
 	var uComp adapters.TokenUsage
 	if json.Unmarshal([]byte(rawComp), &uComp) != nil || !uComp.ContextReset || uComp.InstructionsTokens != 20245 || uComp.TotalTokens != 0 {
-		t.Fatalf("compaction reset with TotalTokens=0 must retain persisted instructions_tokens=20245: %+v", uComp)
+		t.Fatalf("non-compaction reset with TotalTokens=0 must retain persisted instructions_tokens=20245: %+v", uComp)
+	}
+	stResume, err := svc.journal.GetState(ctx, "s-resume-seed")
+	if err != nil {
+		t.Fatalf("GetState(s-resume-seed): %v", err)
+	}
+	compactTurn := &liveTurnState{entry: resumeEntry, epoch: stResume.Epoch, turnID: "t-compact"}
+	svc.handleLiveCompactionEvent(ctx, "s-resume-seed", compactTurn, adapters.SessionEvent{
+		Kind:   adapters.EventCompaction,
+		Detail: "Context compacted",
+		Usage:  &adapters.TokenUsage{ResetContext: true},
+	})
+	snapAfterCompact, err := svc.GetSession(ctx, "s-resume-seed")
+	if err != nil || snapAfterCompact.ContextUsage == nil ||
+		!snapAfterCompact.ContextUsage.ContextReset ||
+		snapAfterCompact.ContextUsage.TotalTokens != 20245 ||
+		snapAfterCompact.ContextUsage.InstructionsTokens != 20245 ||
+		snapAfterCompact.ContextUsage.ConversationTokens != 0 {
+		t.Fatalf("compaction with unknown post-compact total must keep instructions baseline floor=20245: snap=%+v err=%v",
+			snapAfterCompact.ContextUsage, err)
 	}
 	restartedEntry := &liveSessionEntry{providerKind: "antigravity"}
 	restartedTurn := &liveTurnState{entry: restartedEntry, epoch: "epoch-0", turnID: "t-after-restart"}

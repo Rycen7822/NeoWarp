@@ -1269,7 +1269,10 @@ func (s *Session) handleRawLine(line []byte) bool {
 		}
 		afterTokens := compRes.EstimatedTokensAfter
 		if afterTokens <= 0 && strings.TrimSpace(compRes.Summary) != "" {
-			afterTokens = max(int64(len(compRes.Summary))/4, 1)
+			s.mu.Lock()
+			instr := s.instructionsTokens
+			s.mu.Unlock()
+			afterTokens = instr + max(int64(len(compRes.Summary))/4, 1)
 		}
 		var compUsage *adapters.TokenUsage
 		if parsed := parsePiUsage(compRes.Usage); parsed != nil {

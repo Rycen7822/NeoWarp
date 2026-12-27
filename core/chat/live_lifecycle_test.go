@@ -298,8 +298,12 @@ func TestLiveInterleavingChronologyAndTerminalSettlement(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetSession(2): %v", err)
 	}
-	if snap2.ContextUsage == nil || snap2.ContextUsage.TotalTokens != 0 || snap2.ContextUsage.ContextWindow != 128000 {
-		t.Fatalf("compaction must reset stale context tokens while keeping window, got %+v", snap2.ContextUsage)
+	if snap2.ContextUsage == nil || !snap2.ContextUsage.ContextReset ||
+		snap2.ContextUsage.ConversationTokens != 0 ||
+		snap2.ContextUsage.TotalTokens != snap2.ContextUsage.InstructionsTokens ||
+		snap2.ContextUsage.InstructionsTokens <= 0 ||
+		snap2.ContextUsage.ContextWindow != 128000 {
+		t.Fatalf("compaction must reset conversation tokens while keeping instructions baseline and window, got %+v", snap2.ContextUsage)
 	}
 	wireMu.Lock()
 	var sawCompactStartWire, sawCompactEndWire, sawCompactUsageWire bool

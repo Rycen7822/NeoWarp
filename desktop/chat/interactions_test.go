@@ -4926,6 +4926,32 @@ func TestComposerShowsProviderAndContextUsageFromModelCatalog(t *testing.T) {
 	if !strings.Contains(unknownTexts, "—") || !strings.Contains(unknownTexts, "350K") {
 		t.Fatalf("unknown instructions popover should display '—' and 350K conversation, texts=%s", unknownTexts)
 	}
+
+	state.ContextUsage.Set(&ContextUsage{
+		UsedTokens:         20245,
+		WindowTokens:       512000,
+		InstructionsTokens: 20245,
+		ConversationTokens: 0,
+		ContextReset:       true,
+	})
+	tt.Frame()
+	floorTexts := strings.Join(tt.Texts(), "\n")
+	for _, want := range []string{"4% used", "20.2K of 512K tokens", "20.2K", "—", "491.8K"} {
+		if !strings.Contains(floorTexts, want) {
+			t.Fatalf("post-compaction instructions-floor popover missing %q, texts=%s", want, floorTexts)
+		}
+	}
+
+	state.ContextUsage.Set(&ContextUsage{
+		UsedTokens:   0,
+		WindowTokens: 512000,
+		ContextReset: true,
+	})
+	tt.Frame()
+	resetUnknownTexts := strings.Join(tt.Texts(), "\n")
+	if strings.Contains(resetUnknownTexts, "0% used") || !strings.Contains(resetUnknownTexts, "— of 512K tokens") {
+		t.Fatalf("unknown post-compaction usage must avoid bogus 0%% and show '— of 512K tokens', texts=%s", resetUnknownTexts)
+	}
 }
 
 func TestLiveWorkRunAndToolRunAutoExpandBoundedAndCollapseOnReply(t *testing.T) {

@@ -2118,6 +2118,16 @@ func (s *Service) applyAndPersistLiveUsageStatus(
 	turn *liveTurnState,
 	usage *adapters.TokenUsage,
 ) (string, bool) {
+	return s.applyAndPersistLiveUsageWithOpts(ctx, sessionID, turn, usage, false)
+}
+
+func (s *Service) applyAndPersistLiveUsageWithOpts(
+	ctx context.Context,
+	sessionID string,
+	turn *liveTurnState,
+	usage *adapters.TokenUsage,
+	compactionFloor bool,
+) (string, bool) {
 	if usage == nil || ctx.Err() != nil || s.isSessionClosed(sessionID) {
 		return "", false
 	}
@@ -2270,6 +2280,10 @@ func (s *Service) applyAndPersistLiveUsageStatus(
 				merged.InstructionsTokens = 0
 				merged.ConversationTokens = merged.TotalTokens
 			}
+		} else if compactionFloor && effectiveInstr > 0 {
+			merged.TotalTokens = effectiveInstr
+			merged.InstructionsTokens = effectiveInstr
+			merged.ConversationTokens = 0
 		} else {
 			merged.InstructionsTokens = max(effectiveInstr, 0)
 			merged.ConversationTokens = 0
@@ -2681,7 +2695,7 @@ func (s *Service) handleLiveCompactionEvent(
 		cp.ResetContext = true
 		compUsage = &cp
 	}
-	usageJSON := s.applyAndPersistLiveUsage(ctx, sessionID, turn, compUsage)
+	usageJSON, _ := s.applyAndPersistLiveUsageWithOpts(ctx, sessionID, turn, compUsage, true)
 	compacting := false
 	s.emitWireEventAtClearGen(sessionID, turnClearGen, chatjournal.WireEvent{
 		Type:             chatjournal.WireEventBatch,

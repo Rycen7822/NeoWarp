@@ -833,9 +833,11 @@ func (s *Session) handleRawLine(line []byte) bool {
 		Skills                []string        `json:"skills"`
 		TerminalSlashCommands []string        `json:"terminal_slash_commands"`
 		CompactMetadata       *struct {
-			Trigger    string `json:"trigger"`
-			PreTokens  int64  `json:"pre_tokens"`
-			PostTokens int64  `json:"post_tokens"`
+			Trigger         string `json:"trigger"`
+			PreTokens       int64  `json:"pre_tokens"`
+			PreTokensCamel  int64  `json:"preTokens"`
+			PostTokens      int64  `json:"post_tokens"`
+			PostTokensCamel int64  `json:"postTokens"`
 		} `json:"compact_metadata"`
 		ModelUsage map[string]struct {
 			ContextWindow int64 `json:"contextWindow"`
@@ -938,8 +940,8 @@ func (s *Session) handleRawLine(line []byte) bool {
 			s.mu.Unlock()
 			var preTok, postTok int64
 			if env.CompactMetadata != nil {
-				preTok = max(env.CompactMetadata.PreTokens, 0)
-				postTok = max(env.CompactMetadata.PostTokens, 0)
+				preTok = max(env.CompactMetadata.PreTokens, env.CompactMetadata.PreTokensCamel, 0)
+				postTok = max(env.CompactMetadata.PostTokens, env.CompactMetadata.PostTokensCamel, 0)
 			}
 			s.emit(adapters.SessionEvent{
 				Kind:      adapters.EventCompaction,

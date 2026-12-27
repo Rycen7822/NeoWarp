@@ -1384,6 +1384,12 @@ func parseWireContextUsage(raw string) *chatui.ContextUsage {
 	if outTok <= 0 {
 		outTok = int(p.OutputTokens)
 	}
+	if used <= 0 && p.ContextReset && p.InstructionsTokens > 0 {
+		used = int(p.InstructionsTokens)
+		if window > 0 {
+			pct = min(float32(used)*100/float32(window), 100)
+		}
+	}
 	if used <= 0 && window <= 0 && pct <= 0 && !p.ContextReset &&
 		inTok <= 0 && crTok <= 0 && cwTok <= 0 && outTok <= 0 {
 		return nil
@@ -1419,6 +1425,7 @@ func parseWireContextUsage(raw string) *chatui.ContextUsage {
 		OutputSpeedKind:    strings.TrimSpace(p.OutputSpeedKind),
 		Percentage:         pct,
 		Critical:           critical,
+		ContextReset:       p.ContextReset,
 	}
 }
 
