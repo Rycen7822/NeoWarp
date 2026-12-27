@@ -30,6 +30,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/core/livestream"
 	coreprojects "github.com/Rycen7822/NeoWarp/core/projects"
 	wscontract "github.com/Rycen7822/NeoWarp/core/workspace"
+	wsgit "github.com/Rycen7822/NeoWarp/core/workspace/git"
 	botsui "github.com/Rycen7822/NeoWarp/desktop/bots"
 	chatui "github.com/Rycen7822/NeoWarp/desktop/chat"
 	"github.com/Rycen7822/NeoWarp/desktop/files"
@@ -7801,4 +7802,205 @@ func TestEdgeManagerLazyWiringFeedsMCPAndRemoteLSPLifecycle(t *testing.T) {
 		t.Fatalf("missing edge binary must fall back to primary neowarpd: snap=%+v err=%v count=%d",
 			fbSnap, err, daemonFeedReads.Load())
 	}
+}
+
+type statsScriptedGitService struct {
+	mu            sync.Mutex
+	status        wscontract.RepoStatus
+	stats         wsgit.WorktreeDiffStats
+	diffs         []wscontract.FileDiff
+	statsCalls    int
+	fullDiffCalls int
+}
+
+func (g *statsScriptedGitService) setState(
+	st wscontract.RepoStatus,
+	stats wsgit.WorktreeDiffStats,
+	diffs []wscontract.FileDiff,
+) {
+	g.mu.Lock()
+	g.status = st
+	g.stats = stats
+	g.diffs = diffs
+	g.mu.Unlock()
+}
+
+func (g *statsScriptedGitService) counts() (statsCalls, fullDiffCalls int) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.statsCalls, g.fullDiffCalls
+}
+
+func (g *statsScriptedGitService) Status(_ context.Context, _ string) (wscontract.RepoStatus, error) {
+	g.mu.Lock()
+	st := g.status
+	g.mu.Unlock()
+	return st, nil
+}
+
+func (g *statsScriptedGitService) DiffWorktree(_ context.Context, _ string) ([]wscontract.FileDiff, error) {
+	g.mu.Lock()
+	g.fullDiffCalls++
+	out := append([]wscontract.FileDiff(nil), g.diffs...)
+	g.mu.Unlock()
+	return out, nil
+}
+
+func (g *statsScriptedGitService) DiffMergeBase(ctx context.Context, root, _ string) ([]wscontract.FileDiff, error) {
+	return g.DiffWorktree(ctx, root)
+}
+
+func (g *statsScriptedGitService) ShowBlob(_ context.Context, _, _ string) ([]byte, error) {
+	return nil, nil
+}
+
+func (g *statsScriptedGitService) DiffWorktreeStats(
+	_ context.Context,
+	_ string,
+	_ wscontract.RepoStatus,
+) (wsgit.WorktreeDiffStats, error) {
+	g.mu.Lock()
+	g.statsCalls++
+	out := g.stats
+	g.mu.Unlock()
+	return out, nil
+}
+
+func (g *statsScriptedGitService) DiffMergeBaseStats(
+	ctx context.Context,
+	root, _ string,
+	status wscontract.RepoStatus,
+) (wsgit.WorktreeDiffStats, error) {
+	return g.DiffWorktreeStats(ctx, root, status)
+}
+
+func TestTitlebarGitDiffBadgeUpdatesWithoutOpeningDiffSidebar(t *testing.T) {
+	loadGhosttyForTest(t)
+
+	gitSvc := &statsScriptedGitService{
+		status: wscontract.RepoStatus{
+			Branch:  "main",
+			Entries: []wscontract.StatusEntry{{Path: "a.go", Worktree: 'M'}},
+		},
+		stats: wsgit.WorktreeDiffStats{Files: 1, Additions: 7, Deletions: 2},
+		diffs: []wscontract.FileDiff{{
+			Path:      "a.go",
+			Additions: 7,
+			Deletions: 2,
+			Patch:     "--- a/a.go\n+++ b/a.go\n@@ -1 +1 @@\n-old\n+new\n",
+		}},
+	}
+	sh, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		TerminalDir: t.TempDir(),
+		ConnFactory: pipeConnFactory,
+		GitService:  gitSvc,
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	sh.wb.gitBgPollInterval = 35 * time.Millisecond
+	sh.syncGitReviewAutoRefresh()
+	tt := ui.NewTester(sh.View, 1280, 760)
+	defer tt.Close()
+	tt.Frame()
+
+	if sh.isGitReviewVisible() {
+		t.Fatal("expected Diff sidebar closed at start")
+	}
+	if !waitUntilFrame(tt, 2*time.Second, func() bool {
+		return tt.HasText("+7") && tt.HasText("−2")
+	}) {
+		t.Fatalf("titlebar diff badge did not update via background summary poll: texts=%v", tt.Texts())
+	}
+	if _, fullCalls := gitSvc.counts(); fullCalls != 0 {
+		t.Fatalf("background summary poll invoked full DiffWorktree %d times, want 0", fullCalls)
+	}
+	if len(sh.ReviewState().WorktreeCards()) != 0 {
+		t.Fatalf("background summary poll built %d cards while Diff sidebar closed, want 0", len(sh.ReviewState().WorktreeCards()))
+	}
+
+	sh.postWindowPausedUI(true)
+	tt.Frame()
+	pausedStats, _ := gitSvc.counts()
+	time.Sleep(90 * time.Millisecond)
+	tt.Frame()
+	if gotStats, _ := gitSvc.counts(); gotStats != pausedStats {
+		t.Fatalf("background summary poller ran while window paused: before=%d after=%d", pausedStats, gotStats)
+	}
+
+	sh.stopGitReviewAutoRefresh()
+	sh.wb.gitBgPollInterval = 10 * time.Second
+	sh.postWindowPausedUI(false)
+	sh.syncGitReviewAutoRefresh()
+	tt.Frame()
+
+	gitSvc.setState(
+		wscontract.RepoStatus{
+			Branch:  "main",
+			Entries: []wscontract.StatusEntry{{Path: "a.go", Worktree: 'M'}},
+		},
+		wsgit.WorktreeDiffStats{Files: 1, Additions: 19, Deletions: 4},
+		[]wscontract.FileDiff{{
+			Path:      "a.go",
+			Additions: 19,
+			Deletions: 4,
+			Patch:     "--- a/a.go\n+++ b/a.go\n@@ -1 +1 @@\n-old\n+newer\n",
+		}},
+	)
+	tabID := sh.OpenChatTab("Agent")
+	sess := sh.ChatSessionForTab(tabID)
+	sh.ADE().applyWireEventToChatSession(sess, journal.WireEvent{
+		TurnRunning: true,
+		Items: []journal.WireItem{{
+			ItemID:         "tc-same-file-edit",
+			Kind:           journal.ItemKindToolCall,
+			Role:           "tool",
+			ToolName:       "edit",
+			LifecycleState: "completed",
+			Added:          12,
+		}},
+	})
+	if !waitUntilFrame(tt, 2*time.Second, func() bool {
+		return tt.HasText("+19") && tt.HasText("−4")
+	}) {
+		t.Fatalf("titlebar diff badge did not update on same-file chat edit: texts=%v", tt.Texts())
+	}
+	if _, fullCalls := gitSvc.counts(); fullCalls != 0 {
+		t.Fatalf("chat edit while Diff closed invoked full DiffWorktree %d times, want 0", fullCalls)
+	}
+
+	gitSvc.setState(wscontract.RepoStatus{Branch: "main"}, wsgit.WorktreeDiffStats{}, nil)
+	sh.scheduleGitReviewRefresh(10 * time.Millisecond)
+	if !waitUntilFrame(tt, 2*time.Second, func() bool {
+		return !tt.HasText("+19") && !tt.HasText("−4")
+	}) {
+		t.Fatalf("titlebar diff badge did not clear after worktree became clean: texts=%v", tt.Texts())
+	}
+
+	gitSvc.setState(
+		wscontract.RepoStatus{
+			Branch:  "main",
+			Entries: []wscontract.StatusEntry{{Path: "a.go", Worktree: 'M'}},
+		},
+		wsgit.WorktreeDiffStats{Files: 1, Additions: 5, Deletions: 1},
+		[]wscontract.FileDiff{{
+			Path:      "a.go",
+			Additions: 5,
+			Deletions: 1,
+			Patch:     "--- a/a.go\n+++ b/a.go\n@@ -1 +1 @@\n-a\n+b\n",
+		}},
+	)
+	sh.ToggleGitReview()
+	tt.Frame()
+	if !waitUntilFrame(tt, 2*time.Second, func() bool {
+		_, fullCalls := gitSvc.counts()
+		return fullCalls >= 1 && len(sh.ReviewState().WorktreeCards()) == 1 && tt.HasText("+5") && tt.HasText("−1")
+	}) {
+		t.Fatalf("opening Diff sidebar did not load full cards: cards=%d texts=%v",
+			len(sh.ReviewState().WorktreeCards()), tt.Texts())
+	}
+	assertReactiveClean(t, tt)
 }

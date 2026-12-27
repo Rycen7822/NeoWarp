@@ -889,3 +889,151 @@ func TestWSLSubdirectoryDelegationResolvesTopLevelAndTopPathspecs(t *testing.T) 
 		t.Fatalf("expected :(top) and :(top,exclude,literal)bin.dat in recorded requests: %+v", recorded)
 	}
 }
+
+func sumFileDiffStats(diffs []workspace.FileDiff) WorktreeDiffStats {
+	out := WorktreeDiffStats{Files: len(diffs)}
+	for _, d := range diffs {
+		out.Additions += d.Additions
+		out.Deletions += d.Deletions
+	}
+	return out
+}
+
+func TestDiffWorktreeStatsAndMergeBaseStatsMatchFullDiffs(t *testing.T) {
+	ctx := context.Background()
+	root := initTestRepo(t)
+	svc := NewLocalService()
+
+	writeFixtureFile(t, root, "unborn_staged.txt", []byte("one\ntwo\n"))
+	runGitFixture(t, root, "add", "unborn_staged.txt")
+	writeFixtureFile(t, root, "unborn_untracked.txt", []byte("no trailing newline"))
+
+	unbornStatus, err := svc.Status(ctx, root)
+	if err != nil {
+		t.Fatalf("unborn Status: %v", err)
+	}
+	unbornStats, err := svc.DiffWorktreeStats(ctx, root, unbornStatus)
+	if err != nil {
+		t.Fatalf("unborn DiffWorktreeStats: %v", err)
+	}
+	unbornFull, err := svc.DiffWorktree(ctx, root)
+	if err != nil {
+		t.Fatalf("unborn DiffWorktree: %v", err)
+	}
+	if want := sumFileDiffStats(unbornFull); unbornStats != want {
+		t.Fatalf("unborn stats = %+v, want %+v", unbornStats, want)
+	}
+
+	writeFixtureFile(t, root, "sub/base.txt", []byte("a\nb\nc\n"))
+	writeFixtureFile(t, root, "bin.dat", []byte{0x00, 0x01, 0x02})
+	runGitFixture(t, root, "add", ".")
+	runGitFixture(t, root, "commit", "-m", "init")
+
+	cleanStatus, err := svc.Status(ctx, root)
+	if err != nil {
+		t.Fatalf("clean Status: %v", err)
+	}
+	cleanStats, err := svc.DiffWorktreeStats(ctx, root, cleanStatus)
+	if err != nil {
+		t.Fatalf("clean DiffWorktreeStats: %v", err)
+	}
+	if cleanStats != (WorktreeDiffStats{}) {
+		t.Fatalf("clean stats = %+v, want zero", cleanStats)
+	}
+
+	runGitFixture(t, root, "checkout", "-b", "feature")
+	writeFixtureFile(t, root, "sub/base.txt", []byte("a\nb2\nc\nd\n"))
+	runGitFixture(t, root, "add", "sub/base.txt")
+	runGitFixture(t, root, "commit", "-m", "feature commit")
+
+	mbStatus, err := svc.Status(ctx, root)
+	if err != nil {
+		t.Fatalf("merge-base Status: %v", err)
+	}
+	mbStats, err := svc.DiffMergeBaseStats(ctx, filepath.Join(root, "sub"), "main", mbStatus)
+	if err != nil {
+		t.Fatalf("DiffMergeBaseStats: %v", err)
+	}
+	mbFull, err := svc.DiffMergeBase(ctx, filepath.Join(root, "sub"), "main")
+	if err != nil {
+		t.Fatalf("DiffMergeBase: %v", err)
+	}
+	if want := sumFileDiffStats(mbFull); mbStats != want {
+		t.Fatalf("merge-base stats = %+v, want %+v", mbStats, want)
+	}
+
+	writeFixtureFile(t, root, "sub/base.txt", []byte("a\nb2\ne\nf\ng\n"))
+	writeFixtureFile(t, root, "bin.dat", []byte{0x00, 0x09, 0x0A})
+	writeFixtureFile(t, root, "new_text.txt", []byte("x\ny"))
+	writeFixtureFile(t, root, "new_empty.txt", []byte{})
+	writeFixtureFile(t, root, "new_bin.dat", []byte{0x01, 0x00, 0x02})
+
+	subDir := filepath.Join(root, "sub")
+	dirtyStatus, err := svc.Status(ctx, subDir)
+	if err != nil {
+		t.Fatalf("dirty Status: %v", err)
+	}
+	wtStats, err := svc.DiffWorktreeStats(ctx, subDir, dirtyStatus)
+	if err != nil {
+		t.Fatalf("DiffWorktreeStats(subDir): %v", err)
+	}
+	wtFull, err := svc.DiffWorktree(ctx, subDir)
+	if err != nil {
+		t.Fatalf("DiffWorktree(subDir): %v", err)
+	}
+	if want := sumFileDiffStats(wtFull); wtStats != want {
+		t.Fatalf("worktree stats = %+v, want %+v", wtStats, want)
+	}
+}
+
+func TestWSLDiffWorktreeStatsAvoidsUnifiedPatchCommand(t *testing.T) {
+	ctx := context.Background()
+	topDir := "/home/alice/project"
+	var sawPatchCmd bool
+	runner := RunnerExecutorFunc(func(_ context.Context, req ExecRequest) (ExecResult, error) {
+		joined := strings.Join(req.Argv, " ")
+		switch {
+		case strings.Contains(joined, "rev-parse --show-toplevel"):
+			return ExecResult{Stdout: []byte(topDir + "\n")}, nil
+		case strings.Contains(joined, "diff -M --numstat -z"):
+			return ExecResult{Stdout: []byte("4\t1\tREADME.md\x00-\t-\tbin.dat\x00")}, nil
+		case strings.Contains(joined, "diff --no-index --numstat -z"):
+			return ExecResult{
+				ExitCode: 1,
+				Stdout:   []byte("3\t0\t\x00/dev/null\x00docs/new.md\x00"),
+			}, nil
+		case strings.Contains(joined, "diff -M --no-color"):
+			sawPatchCmd = true
+			return ExecResult{}, fmt.Errorf("unexpected full unified diff: %v", req.Argv)
+		default:
+			return ExecResult{}, fmt.Errorf("unexpected git command: %v", req.Argv)
+		}
+	})
+
+	svc, err := NewService(Options{
+		Host:   workspace.Host{Kind: workspace.HostWSL, ID: "Ubuntu", Distro: "Ubuntu"},
+		Runner: runner,
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	status := workspace.RepoStatus{
+		Branch: "main",
+		Entries: []workspace.StatusEntry{
+			{Path: "README.md", Worktree: 'M'},
+			{Path: "bin.dat", Worktree: 'M'},
+			{Path: "docs/new.md", Index: '?', Worktree: '?'},
+		},
+	}
+	got, err := svc.DiffWorktreeStats(ctx, topDir+"/apps/web", status)
+	if err != nil {
+		t.Fatalf("DiffWorktreeStats(WSL): %v", err)
+	}
+	if sawPatchCmd {
+		t.Fatal("DiffWorktreeStats must not invoke unified diff")
+	}
+	want := WorktreeDiffStats{Files: 3, Additions: 7, Deletions: 1}
+	if got != want {
+		t.Fatalf("WSL stats = %+v, want %+v", got, want)
+	}
+}

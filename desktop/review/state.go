@@ -83,6 +83,8 @@ type worktreeStore struct {
 	resolvedRoot   string
 	baseRef        string
 	cards          []*reviewCard
+	stats          git.WorktreeDiffStats
+	hasStats       bool
 	errMsg         string
 	lastDiffs      []workspace.FileDiff
 	hasApplied     bool
@@ -155,6 +157,8 @@ func (st *PanelState) SetRepoRoot(root string) {
 	st.worktree.status = workspace.RepoStatus{}
 	st.worktree.resolvedRoot = ""
 	st.worktree.cards = nil
+	st.worktree.stats = git.WorktreeDiffStats{}
+	st.worktree.hasStats = false
 	st.worktree.errMsg = ""
 	st.worktree.lastDiffs = nil
 	st.worktree.hasApplied = false
@@ -168,6 +172,8 @@ type WorktreeSnapshot struct {
 	ResolvedRoot string
 	Status       workspace.RepoStatus
 	Diffs        []workspace.FileDiff
+	Stats        git.WorktreeDiffStats
+	HasStats     bool
 	StatusOnly   bool
 	Err          error
 }
@@ -192,6 +198,16 @@ func FetchWorktreeStatusOnly(
 	repoRoot string,
 	svc workspace.GitService,
 ) WorktreeSnapshot {
+	return FetchWorktreeSummary(ctx, repoRoot, CompareHead, "", svc)
+}
+
+func FetchWorktreeSummary(
+	ctx context.Context,
+	repoRoot string,
+	comp ComparisonMode,
+	baseRef string,
+	svc workspace.GitService,
+) WorktreeSnapshot {
 	snap := WorktreeSnapshot{RepoRoot: strings.TrimSpace(repoRoot), StatusOnly: true}
 	if svc == nil {
 		snap.Err = fmt.Errorf("review: nil GitService")
@@ -206,9 +222,56 @@ func FetchWorktreeStatusOnly(
 		snap.Err = err
 		return snap
 	}
+	if err := ctx.Err(); err != nil {
+		snap.Err = err
+		return snap
+	}
 	snap.Status = status
 	snap.ResolvedRoot = resolveEffectiveRepoRoot(ctx, snap.RepoRoot, svc)
+	if comp == CompareHead && len(status.Entries) == 0 {
+		snap.HasStats = true
+		return snap
+	}
+	stats, err := fetchWorktreeDiffStats(ctx, svc, snap.RepoRoot, comp, baseRef, status)
+	if err != nil {
+		if ctx.Err() != nil {
+			snap.Err = ctx.Err()
+		}
+		return snap
+	}
+	snap.Stats = stats
+	snap.HasStats = true
 	return snap
+}
+
+func fetchWorktreeDiffStats(
+	ctx context.Context,
+	svc workspace.GitService,
+	repoRoot string,
+	comp ComparisonMode,
+	baseRef string,
+	status workspace.RepoStatus,
+) (git.WorktreeDiffStats, error) {
+	if provider, ok := svc.(git.DiffStatsProvider); ok {
+		if comp == CompareMergeBase && strings.TrimSpace(baseRef) != "" {
+			return provider.DiffMergeBaseStats(ctx, repoRoot, strings.TrimSpace(baseRef), status)
+		}
+		return provider.DiffWorktreeStats(ctx, repoRoot, status)
+	}
+	diffs, err := fetchWorktreeDiffs(ctx, svc, repoRoot, comp, baseRef)
+	if err != nil {
+		return git.WorktreeDiffStats{}, err
+	}
+	return statsFromFileDiffs(diffs), nil
+}
+
+func statsFromFileDiffs(diffs []workspace.FileDiff) git.WorktreeDiffStats {
+	out := git.WorktreeDiffStats{Files: len(diffs)}
+	for _, d := range diffs {
+		out.Additions += d.Additions
+		out.Deletions += d.Deletions
+	}
+	return out
 }
 
 // FetchWorktreeSnapshot queries status and diffs without mutating UI signals (goroutine-safe).
@@ -268,6 +331,8 @@ func (st *PanelState) clearWorktreeOnError(err error, statusOnly bool) {
 	st.worktree.status = workspace.RepoStatus{}
 	st.worktree.resolvedRoot = ""
 	st.worktree.cards = nil
+	st.worktree.stats = git.WorktreeDiffStats{}
+	st.worktree.hasStats = false
 	st.worktree.lastDiffs = nil
 	st.worktree.hasApplied = true
 	st.worktree.lastStatusOnly = statusOnly
@@ -281,7 +346,7 @@ func (st *PanelState) ApplyWorktreeSnapshot(snap WorktreeSnapshot) bool {
 	}
 	if snap.Err != nil {
 		errText := snap.Err.Error()
-		if st.worktree.hasApplied && st.worktree.errMsg == errText && len(st.worktree.cards) == 0 {
+		if st.worktree.hasApplied && st.worktree.errMsg == errText && len(st.worktree.cards) == 0 && !st.worktree.hasStats {
 			return false
 		}
 		st.clearWorktreeOnError(snap.Err, snap.StatusOnly)
@@ -292,9 +357,13 @@ func (st *PanelState) ApplyWorktreeSnapshot(snap WorktreeSnapshot) bool {
 		st.worktree.resolvedRoot == resolved && repoStatusEqual(st.worktree.status, snap.Status)
 	if snap.StatusOnly {
 		entriesChanged := !statusEntriesEqual(st.worktree.status.Entries, snap.Status.Entries)
-		staleCards := (len(snap.Status.Entries) == 0 || entriesChanged) &&
-			(len(st.worktree.cards) > 0 || len(st.worktree.lastDiffs) > 0)
-		if sameStatus && !staleCards {
+		statsChanged := snap.HasStats && (!st.worktree.hasStats || st.worktree.stats != snap.Stats)
+		cleanNoStats := !snap.HasStats && len(snap.Status.Entries) == 0
+		cleanWithStats := snap.HasStats && len(snap.Status.Entries) == 0 &&
+			snap.Stats.Files == 0 && snap.Stats.Additions == 0 && snap.Stats.Deletions == 0
+		clearCards := cleanNoStats || cleanWithStats || entriesChanged || statsChanged
+		staleCards := clearCards && (len(st.worktree.cards) > 0 || len(st.worktree.lastDiffs) > 0)
+		if sameStatus && !statsChanged && !staleCards {
 			return false
 		}
 		st.worktree.status = snap.Status
@@ -302,7 +371,14 @@ func (st *PanelState) ApplyWorktreeSnapshot(snap WorktreeSnapshot) bool {
 		st.worktree.errMsg = ""
 		st.worktree.hasApplied = true
 		st.worktree.lastStatusOnly = true
-		if len(snap.Status.Entries) == 0 || entriesChanged {
+		if snap.HasStats {
+			st.worktree.stats = snap.Stats
+			st.worktree.hasStats = true
+		} else if len(snap.Status.Entries) == 0 || entriesChanged {
+			st.worktree.stats = git.WorktreeDiffStats{}
+			st.worktree.hasStats = false
+		}
+		if clearCards {
 			st.worktree.cards = nil
 			st.worktree.lastDiffs = nil
 			if staleCards {
@@ -402,6 +478,7 @@ func (st *PanelState) SetComparisonMode(mode ComparisonMode, baseRef string) {
 	}
 	st.worktree.baseRef = strings.TrimSpace(baseRef)
 	st.worktree.hasApplied = false
+	st.worktree.hasStats = false
 	st.compMode.Set(mode)
 	st.bump()
 }
@@ -473,6 +550,8 @@ func (st *PanelState) SetWorktreeDiffs(diffs []workspace.FileDiff) {
 	}
 
 	st.worktree.cards = cards
+	st.worktree.stats = statsFromFileDiffs(diffs)
+	st.worktree.hasStats = true
 	st.worktree.errMsg = ""
 	st.bump()
 }
@@ -606,6 +685,20 @@ func (st *PanelState) SetToolError(err error) {
 
 func (st *PanelState) WorktreeCards() []CardItem {
 	return snapshotCards(st.worktree.cards)
+}
+
+func (st *PanelState) WorktreeSummary() (filesCount, added, deleted int) {
+	if len(st.worktree.cards) > 0 {
+		filesCount, added, deleted = totalsForCards(st.worktree.cards)
+	} else if st.worktree.hasStats {
+		filesCount = st.worktree.stats.Files
+		added = st.worktree.stats.Additions
+		deleted = st.worktree.stats.Deletions
+	}
+	if len(st.worktree.status.Entries) > filesCount {
+		filesCount = len(st.worktree.status.Entries)
+	}
+	return filesCount, added, deleted
 }
 
 func (st *PanelState) ToolCards() []CardItem {

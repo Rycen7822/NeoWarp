@@ -380,6 +380,18 @@ func isBinaryContent(data []byte) bool {
 	return bytes.IndexByte(data, 0) >= 0
 }
 
+func countUntrackedLines(data []byte, truncated bool, limits SizeLimits) int {
+	lim := limits.Normalize()
+	if truncated || len(data) > lim.MaxDiffBytes || isBinaryContent(data) || len(data) == 0 {
+		return 0
+	}
+	n := bytes.Count(data, []byte{'\n'})
+	if data[len(data)-1] != '\n' {
+		n++
+	}
+	return n
+}
+
 // BuildUntrackedPatch builds a bounded synthetic unified diff for an untracked file,
 // leaving Patch empty with Binary or Truncated set for binary or oversized inputs.
 func BuildUntrackedPatch(relPath string, data []byte, truncated bool, limits SizeLimits) workspace.FileDiff {

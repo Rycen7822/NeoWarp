@@ -2591,6 +2591,9 @@ func (sh *Shell) applyHotSwapManifest(ctx context.Context, m HotSwapManifest) {
 	if m.RightOpen {
 		sh.activateRightPaneEffects(sh.RightPane())
 	}
+	if !sh.isGitReviewVisible() {
+		sh.scheduleGitReviewRefresh(100 * time.Millisecond)
+	}
 	sh.syncGitReviewAutoRefresh()
 
 	if sh.findState != nil && m.Find != nil {

@@ -2070,8 +2070,17 @@ func (sh *Shell) AttachWindow(win *mygo.Window) {
 	winLifeUnsubs := []func(){
 		win.OnMinimize(func() { setWinPaused(true) }),
 		win.OnHide(func() { setWinPaused(true) }),
-		win.OnRestore(func() { setWinPaused(false) }),
-		win.OnShow(func() { setWinPaused(false) }),
+		win.OnRestore(func() {
+			setWinPaused(false)
+			sh.postUI(func() { sh.scheduleGitReviewRefresh(100 * time.Millisecond) })
+		}),
+		win.OnShow(func() {
+			setWinPaused(false)
+			sh.postUI(func() { sh.scheduleGitReviewRefresh(100 * time.Millisecond) })
+		}),
+		win.OnFocus(func() {
+			sh.postUI(func() { sh.scheduleGitReviewRefresh(100 * time.Millisecond) })
+		}),
 	}
 	unsub := mygo.Theme.OnUpdated(func() {
 		if !sh.Settings().SyncThemeWithOS {

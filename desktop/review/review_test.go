@@ -792,3 +792,133 @@ func TestLoadWorktreeClearsStaleStateOnErrorAndSyncsAppliedMetadata(t *testing.T
 			len(st.WorktreeCards()), len(st.worktree.lastDiffs), st.RepoStatus(), st.worktree.resolvedRoot, st.worktree.errMsg)
 	}
 }
+
+type fakeStatsGitService struct {
+	topRoot       string
+	status        workspace.RepoStatus
+	stats         git.WorktreeDiffStats
+	diffs         []workspace.FileDiff
+	statsCalls    int
+	fullDiffCalls int
+}
+
+func (f *fakeStatsGitService) ResolveRepoRoot(_ context.Context, _ string) (string, error) {
+	return f.topRoot, nil
+}
+
+func (f *fakeStatsGitService) Status(_ context.Context, _ string) (workspace.RepoStatus, error) {
+	return f.status, nil
+}
+
+func (f *fakeStatsGitService) DiffWorktree(_ context.Context, _ string) ([]workspace.FileDiff, error) {
+	f.fullDiffCalls++
+	return f.diffs, nil
+}
+
+func (f *fakeStatsGitService) DiffMergeBase(_ context.Context, _, _ string) ([]workspace.FileDiff, error) {
+	f.fullDiffCalls++
+	return f.diffs, nil
+}
+
+func (f *fakeStatsGitService) ShowBlob(_ context.Context, _, _ string) ([]byte, error) {
+	return nil, nil
+}
+
+func (f *fakeStatsGitService) DiffWorktreeStats(
+	_ context.Context,
+	_ string,
+	_ workspace.RepoStatus,
+) (git.WorktreeDiffStats, error) {
+	f.statsCalls++
+	return f.stats, nil
+}
+
+func (f *fakeStatsGitService) DiffMergeBaseStats(
+	_ context.Context,
+	_, _ string,
+	_ workspace.RepoStatus,
+) (git.WorktreeDiffStats, error) {
+	f.statsCalls++
+	return f.stats, nil
+}
+
+func TestFetchAndApplyWorktreeSummaryUpdatesStatsWithoutFullDiff(t *testing.T) {
+	const root = "/workspace/repo"
+	svc := &fakeStatsGitService{
+		topRoot: root,
+		status: workspace.RepoStatus{
+			Branch:  "main",
+			Entries: []workspace.StatusEntry{{Path: "a.go", Worktree: 'M'}},
+		},
+		stats: git.WorktreeDiffStats{Files: 1, Additions: 10, Deletions: 2},
+		diffs: []workspace.FileDiff{{
+			Path:      "a.go",
+			Additions: 10,
+			Deletions: 2,
+			Patch:     "--- a/a.go\n+++ b/a.go\n@@ -1 +1 @@\n-old\n+new\n",
+		}},
+	}
+
+	st := NewPanelState(root, campbellTokens(), git.DefaultSizeLimits())
+	snap1 := FetchWorktreeSummary(context.Background(), root, CompareHead, "", svc)
+	if !snap1.StatusOnly || !snap1.HasStats || snap1.Stats != svc.stats {
+		t.Fatalf("snap1 = %+v, want StatusOnly+HasStats=%+v", snap1, svc.stats)
+	}
+	if svc.statsCalls != 1 || svc.fullDiffCalls != 0 {
+		t.Fatalf("FetchWorktreeSummary calls = stats:%d full:%d, want 1/0", svc.statsCalls, svc.fullDiffCalls)
+	}
+	if !st.ApplyWorktreeSnapshot(snap1) {
+		t.Fatal("expected initial summary snapshot to apply")
+	}
+	if len(st.WorktreeCards()) != 0 {
+		t.Fatalf("summary snapshot should not build cards, got %d", len(st.WorktreeCards()))
+	}
+	if files, add, del := st.WorktreeSummary(); files != 1 || add != 10 || del != 2 {
+		t.Fatalf("WorktreeSummary() = (%d, %d, %d), want (1, 10, 2)", files, add, del)
+	}
+	if st.ApplyWorktreeSnapshot(snap1) {
+		t.Fatal("identical summary snapshot should be a no-op")
+	}
+
+	fullSnap := FetchWorktreeSnapshot(context.Background(), root, CompareHead, "", svc)
+	if !st.ApplyWorktreeSnapshot(fullSnap) {
+		t.Fatal("full snapshot after summary must apply")
+	}
+	if len(st.WorktreeCards()) != 1 {
+		t.Fatalf("WorktreeCards = %d, want 1", len(st.WorktreeCards()))
+	}
+
+	svc.stats = git.WorktreeDiffStats{Files: 1, Additions: 18, Deletions: 5}
+	snap2 := FetchWorktreeSummary(context.Background(), root, CompareHead, "", svc)
+	if !st.ApplyWorktreeSnapshot(snap2) {
+		t.Fatal("summary snapshot with changed line stats on same file must apply")
+	}
+	if len(st.WorktreeCards()) != 0 {
+		t.Fatalf("stale cards should clear when line stats change, got %d", len(st.WorktreeCards()))
+	}
+	if files, add, del := st.WorktreeSummary(); files != 1 || add != 18 || del != 5 {
+		t.Fatalf("updated WorktreeSummary() = (%d, %d, %d), want (1, 18, 5)", files, add, del)
+	}
+
+	svc.status = workspace.RepoStatus{Branch: "feature"}
+	svc.stats = git.WorktreeDiffStats{Files: 2, Additions: 30, Deletions: 4}
+	svc.diffs = []workspace.FileDiff{
+		{Path: "x.go", Additions: 20, Deletions: 1, Patch: "--- a/x.go\n+++ b/x.go\n@@ -1 +1 @@\n-a\n+b\n"},
+		{Path: "y.go", Additions: 10, Deletions: 3, Patch: "--- a/y.go\n+++ b/y.go\n@@ -1 +1 @@\n-c\n+d\n"},
+	}
+	st.SetComparisonMode(CompareMergeBase, "main")
+	mbFull := FetchWorktreeSnapshot(context.Background(), root, CompareMergeBase, "main", svc)
+	if !st.ApplyWorktreeSnapshot(mbFull) {
+		t.Fatal("expected merge-base full snapshot to apply")
+	}
+	mbSum := FetchWorktreeSummary(context.Background(), root, CompareMergeBase, "main", svc)
+	if st.ApplyWorktreeSnapshot(mbSum) {
+		t.Fatal("unchanged merge-base summary on clean worktree should be a no-op")
+	}
+	if len(st.WorktreeCards()) != 2 {
+		t.Fatalf("merge-base cards should stay intact on unchanged summary, got %d", len(st.WorktreeCards()))
+	}
+	if files, add, del := st.WorktreeSummary(); files != 2 || add != 30 || del != 4 {
+		t.Fatalf("merge-base WorktreeSummary() = (%d, %d, %d), want (2, 30, 4)", files, add, del)
+	}
+}

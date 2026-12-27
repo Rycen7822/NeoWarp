@@ -103,6 +103,9 @@ type workbench struct {
 	gitPollMu              sync.Mutex
 	gitPollCancel          context.CancelFunc
 	gitPollInterval        time.Duration
+	gitBgPollInterval      time.Duration
+	gitPollVisible         bool
+	gitPollHostKind        workspace.HostKind
 
 	filesModel    *files.TreeModel
 	projectsState *projects.State
@@ -266,6 +269,7 @@ func (sh *Shell) initWorkbench(ctx context.Context) error {
 	sh.bridge = newDesktopBridge(sh)
 	if repoRoot != "" && sh.usesLiveLocalWorkspace() {
 		sh.refreshGitAsync(repoRoot, "")
+		sh.syncGitReviewAutoRefresh()
 	}
 	return nil
 }
@@ -405,7 +409,10 @@ func (sh *Shell) scheduleGitReviewRefresh(delay time.Duration) {
 	if root == "" {
 		return
 	}
-	host, _ := sh.activeReviewGitService()
+	host, gitSvc := sh.activeReviewGitService()
+	if gitSvc == nil || host.Kind == workspace.HostRemote {
+		return
+	}
 	if host.Kind == workspace.HostLocal && !sh.usesLiveLocalWorkspace() && sh.cfg.GitService == nil {
 		return
 	}
@@ -540,7 +547,7 @@ func (sh *Shell) startGitRefresh(
 		if fullDiff {
 			snap = review.FetchWorktreeSnapshot(ctx, targetDir, comp, baseRef, gitSvc)
 		} else {
-			snap = review.FetchWorktreeStatusOnly(ctx, targetDir, gitSvc)
+			snap = review.FetchWorktreeSummary(ctx, targetDir, comp, baseRef, gitSvc)
 		}
 		if ctx.Err() != nil || sh.closed.Load() || wb.gitRefreshSeq.Load() != expectedSeq {
 			return
@@ -564,10 +571,35 @@ func (sh *Shell) stopGitReviewAutoRefresh() {
 	sh.wb.gitPollMu.Lock()
 	cancel := sh.wb.gitPollCancel
 	sh.wb.gitPollCancel = nil
+	sh.wb.gitPollVisible = false
+	sh.wb.gitPollHostKind = ""
 	sh.wb.gitPollMu.Unlock()
 	if cancel != nil {
 		cancel()
 	}
+}
+
+func gitReviewPollInterval(
+	visible bool,
+	hostKind workspace.HostKind,
+	customVisible, customBg time.Duration,
+) time.Duration {
+	if visible {
+		if customVisible > 0 {
+			return customVisible
+		}
+		if hostKind == workspace.HostWSL {
+			return 2 * time.Second
+		}
+		return 1500 * time.Millisecond
+	}
+	if customBg > 0 {
+		return customBg
+	}
+	if hostKind == workspace.HostWSL {
+		return 6 * time.Second
+	}
+	return 4 * time.Second
 }
 
 func (sh *Shell) syncGitReviewAutoRefresh() {
@@ -577,31 +609,32 @@ func (sh *Shell) syncGitReviewAutoRefresh() {
 	}
 	visible := sh.isGitReviewVisible()
 	root := strings.TrimSpace(sh.wb.reviewState.RepoRoot())
-	host, _ := sh.activeReviewGitService()
-	canPoll := visible && root != "" &&
+	host, gitSvc := sh.activeReviewGitService()
+	canPoll := root != "" && gitSvc != nil && host.Kind != workspace.HostRemote &&
 		(host.Kind == workspace.HostWSL || sh.usesLiveLocalWorkspace() || sh.cfg.GitService != nil)
 	if !canPoll {
 		sh.stopGitReviewAutoRefresh()
 		return
 	}
 	sh.wb.gitPollMu.Lock()
-	if sh.wb.gitPollCancel != nil {
+	if sh.wb.gitPollCancel != nil && sh.wb.gitPollVisible == visible && sh.wb.gitPollHostKind == host.Kind {
 		sh.wb.gitPollMu.Unlock()
 		return
 	}
+	oldCancel := sh.wb.gitPollCancel
 	pollCtx, cancel := context.WithCancel(sh.lifecycleCtx())
 	sh.wb.gitPollCancel = cancel
-	customInterval := sh.wb.gitPollInterval
+	sh.wb.gitPollVisible = visible
+	sh.wb.gitPollHostKind = host.Kind
+	customVisible := sh.wb.gitPollInterval
+	customBg := sh.wb.gitBgPollInterval
 	sh.wb.gitPollMu.Unlock()
+	if oldCancel != nil {
+		oldCancel()
+	}
 
 	go func() {
-		interval := customInterval
-		if interval <= 0 {
-			interval = 1500 * time.Millisecond
-			if host.Kind == workspace.HostWSL {
-				interval = 2 * time.Second
-			}
-		}
+		interval := gitReviewPollInterval(visible, host.Kind, customVisible, customBg)
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for {
@@ -619,11 +652,8 @@ func (sh *Shell) syncGitReviewAutoRefresh() {
 					if sh.closed.Load() || sh.wb == nil || sh.wb.reviewState == nil {
 						return
 					}
-					if !sh.isGitReviewVisible() {
-						return
-					}
 					if curRoot := strings.TrimSpace(sh.wb.reviewState.RepoRoot()); curRoot != "" {
-						sh.runGitRefresh(curRoot, "", true)
+						sh.runGitRefresh(curRoot, "", sh.isGitReviewVisible())
 					}
 				})
 			}
@@ -1729,15 +1759,7 @@ func (sh *Shell) gitDiffSummary() (branch string, filesCount, added, deleted int
 	}
 	st := sh.wb.reviewState.RepoStatus()
 	branch = st.Branch
-	cards := sh.wb.reviewState.WorktreeCards()
-	filesCount = len(cards)
-	if len(st.Entries) > filesCount {
-		filesCount = len(st.Entries)
-	}
-	for _, card := range cards {
-		added += card.Additions
-		deleted += card.Deletions
-	}
+	filesCount, added, deleted = sh.wb.reviewState.WorktreeSummary()
 	return branch, filesCount, added, deleted
 }
 

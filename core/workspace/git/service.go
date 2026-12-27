@@ -22,6 +22,17 @@ type RepoRootResolver interface {
 	ResolveRepoRoot(ctx context.Context, dir string) (string, error)
 }
 
+type WorktreeDiffStats struct {
+	Files     int
+	Additions int
+	Deletions int
+}
+
+type DiffStatsProvider interface {
+	DiffWorktreeStats(ctx context.Context, root string, status workspace.RepoStatus) (WorktreeDiffStats, error)
+	DiffMergeBaseStats(ctx context.Context, root, base string, status workspace.RepoStatus) (WorktreeDiffStats, error)
+}
+
 // Service implements workspace.GitService for local repositories (argv exec)
 // and WSL / remote repositories (delegated via RunnerExecutor).
 type Service struct {
@@ -34,6 +45,7 @@ type Service struct {
 var (
 	_ workspace.GitService = (*Service)(nil)
 	_ RepoRootResolver     = (*Service)(nil)
+	_ DiffStatsProvider    = (*Service)(nil)
 )
 
 func NewLocalService() *Service {
@@ -195,6 +207,135 @@ func (s *Service) DiffMergeBase(ctx context.Context, root, base string) ([]works
 		return nil, err
 	}
 	return s.diffAgainst(ctx, repoRoot, mb, false)
+}
+
+func (s *Service) DiffWorktreeStats(
+	ctx context.Context,
+	root string,
+	status workspace.RepoStatus,
+) (WorktreeDiffStats, error) {
+	repoRoot, err := s.ResolveRepoRoot(ctx, root)
+	if err != nil {
+		return WorktreeDiffStats{}, err
+	}
+	stats, err := s.diffStatsAgainst(ctx, repoRoot, "HEAD", false, status)
+	if err == nil {
+		return stats, nil
+	}
+	if ctx.Err() != nil {
+		return WorktreeDiffStats{}, err
+	}
+	hasHead, headErr := s.hasHeadCommit(ctx, repoRoot)
+	if headErr != nil {
+		return WorktreeDiffStats{}, headErr
+	}
+	if !hasHead {
+		return s.diffStatsAgainst(ctx, repoRoot, "", true, status)
+	}
+	return WorktreeDiffStats{}, err
+}
+
+func (s *Service) DiffMergeBaseStats(
+	ctx context.Context,
+	root, base string,
+	status workspace.RepoStatus,
+) (WorktreeDiffStats, error) {
+	if err := ValidateRoot(s.host, root); err != nil {
+		return WorktreeDiffStats{}, err
+	}
+	if err := ValidateRef(base); err != nil {
+		return WorktreeDiffStats{}, err
+	}
+	repoRoot, err := s.ResolveRepoRoot(ctx, root)
+	if err != nil {
+		return WorktreeDiffStats{}, err
+	}
+	mb, err := s.mergeBaseResolved(ctx, repoRoot, base)
+	if err != nil {
+		return WorktreeDiffStats{}, err
+	}
+	return s.diffStatsAgainst(ctx, repoRoot, mb, false, status)
+}
+
+func (s *Service) diffStatsAgainst(
+	ctx context.Context,
+	root, baseRef string,
+	cachedOnly bool,
+	status workspace.RepoStatus,
+) (WorktreeDiffStats, error) {
+	nsRes, err := s.runGit(ctx, root, s.limits.MaxDiffBytes,
+		"diff", "-M", "--numstat", "-z", diffRefArg(baseRef, cachedOnly),
+	)
+	if err != nil {
+		return WorktreeDiffStats{}, err
+	}
+	if nsRes.ExitCode != 0 {
+		return WorktreeDiffStats{}, gitExitError("diff --numstat", nsRes)
+	}
+	records := ParseNumStatZ(nsRes.Stdout)
+	var out WorktreeDiffStats
+	seen := make(map[string]struct{}, len(records))
+	for _, rec := range records {
+		seen[rec.Path] = struct{}{}
+		out.Files++
+		out.Additions += rec.Additions
+		out.Deletions += rec.Deletions
+	}
+	for _, entry := range status.Entries {
+		if entry.Index != '?' || entry.Worktree != '?' {
+			continue
+		}
+		if _, dup := seen[entry.Path]; dup {
+			continue
+		}
+		if err := ValidateRelativePath(entry.Path); err != nil {
+			continue
+		}
+		adds, ok, err := s.countUntrackedFileAdditions(ctx, root, entry.Path)
+		if err != nil {
+			if ctx.Err() != nil {
+				return WorktreeDiffStats{}, ctx.Err()
+			}
+			continue
+		}
+		if ok {
+			seen[entry.Path] = struct{}{}
+			out.Files++
+			out.Additions += adds
+		}
+	}
+	return out, nil
+}
+
+func (s *Service) countUntrackedFileAdditions(
+	ctx context.Context,
+	root, relPath string,
+) (int, bool, error) {
+	if s.host.Kind == workspace.HostLocal {
+		absPath := filepath.Join(root, filepath.FromSlash(relPath))
+		data, isDir, truncated, err := readBoundedLocalFile(absPath, s.limits.MaxDiffBytes)
+		if err != nil {
+			return 0, false, err
+		}
+		if isDir {
+			return 0, false, nil
+		}
+		return countUntrackedLines(data, truncated, s.limits), true, nil
+	}
+	res, err := s.runGit(ctx, root, 4096,
+		"diff", "--no-index", "--numstat", "-z", "--", "/dev/null", relPath,
+	)
+	if err != nil {
+		return 0, false, err
+	}
+	if res.ExitCode != 0 && res.ExitCode != 1 {
+		return 0, false, gitExitError("diff --no-index", res)
+	}
+	parsed := ParseNumStatZ(res.Stdout)
+	if len(parsed) == 0 {
+		return 0, true, nil
+	}
+	return parsed[0].Additions, true, nil
 }
 
 // ShowBlob returns the bounded raw blob contents for a "<rev>:<path>" spec.
