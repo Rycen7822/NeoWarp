@@ -23,6 +23,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/platform/ipc"
 	"github.com/Rycen7822/NeoWarp/platform/procutil"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
+	"github.com/Rycen7822/NeoWarp/runtime/edge"
 )
 
 type daemonStartFlight struct {
@@ -1050,6 +1051,11 @@ func (h *ADEHost) connectDaemonWithGen(
 		}()
 	}
 	h.notifyDaemonConnected(client)
+	if h.edgeMgr != nil && h.edgeMgr.Connected() {
+		go func() {
+			_ = h.SyncEdgeGatewayToDaemon(context.Background())
+		}()
+	}
 	if helloErr == nil && (daemonVer != "" || daemonHash != "") {
 		h.notifyDaemonHello(daemonVer, daemonHash)
 	}
@@ -1899,4 +1905,193 @@ func (h *ADEHost) handleChatEventNotification(params json.RawMessage) {
 	if shouldUnpin {
 		go h.UnpinDrainingSession(sessID)
 	}
+}
+
+// SyncEdgeGatewayToDaemon queries edge.mcp.info on an active neowarp-edge host and registers it with primary neowarpd.
+func (h *ADEHost) SyncEdgeGatewayToDaemon(ctx context.Context) error {
+	if h == nil || h.edgeMgr == nil || !h.edgeMgr.Connected() {
+		return nil
+	}
+	daemonCli := h.DaemonClient()
+	if daemonCli == nil {
+		return nil
+	}
+	sctx, cancel := boundedRPCCtx(ctx, 2*time.Second)
+	defer cancel()
+	edgeCli, err := h.edgeMgr.EnsureConnected(sctx)
+	if err != nil || edgeCli == nil {
+		return err
+	}
+	info, err := edgeCli.MCPInfo(sctx)
+	if err != nil {
+		return err
+	}
+	ep := edgeCli.Endpoint()
+	mcpURL := strings.TrimSpace(info.MCPURL)
+	if mcpURL == "" {
+		mcpURL = strings.TrimSpace(info.URL)
+	}
+	params := rpcv1.DaemonSetEdgeGatewayParams{
+		EdgeGatewayConfig: rpcv1.EdgeGatewayConfig{
+			Enabled:         true,
+			EndpointKind:    string(ep.Kind),
+			EndpointAddress: strings.TrimSpace(ep.Address),
+			MCPURL:          mcpURL,
+		},
+	}
+	return daemonCli.Call(sctx, rpcv1.MethodDaemonSetEdgeGateway, params, nil)
+}
+
+// ReloadDaemonConfig invokes daemon.reload_config on an already-connected primary neowarpd without spawning one.
+func (h *ADEHost) ReloadDaemonConfig(ctx context.Context, reason string) (rpcv1.DaemonReloadConfigResult, error) {
+	if h == nil {
+		return rpcv1.DaemonReloadConfigResult{}, errBotUIHostNil
+	}
+	cli := h.DaemonClient()
+	if cli == nil {
+		return rpcv1.DaemonReloadConfigResult{}, errBotUIClientNil
+	}
+	rctx, cancel := boundedRPCCtx(ctx, 3*time.Second)
+	defer cancel()
+	var res rpcv1.DaemonReloadConfigResult
+	err := cli.Call(rctx, rpcv1.MethodDaemonReloadConfig, rpcv1.DaemonReloadConfigParams{
+		Reason: strings.TrimSpace(reason),
+	}, &res)
+	return res, err
+}
+
+func (h *ADEHost) ensureEdgeFeedSub(ctx context.Context, cli *edge.Client) {
+	if h == nil || cli == nil || cli.Closed() {
+		return
+	}
+	h.edgeFeedSubMu.Lock()
+	if h.edgeFeedSubCli == cli && h.edgeFeedUnsub != nil {
+		h.edgeFeedSubMu.Unlock()
+		return
+	}
+	oldUnsub := h.edgeFeedUnsub
+	h.edgeFeedUnsub = nil
+	h.edgeFeedSubCli = nil
+	h.edgeFeedSubMu.Unlock()
+	if oldUnsub != nil {
+		oldUnsub()
+	}
+
+	sctx, cancel := boundedRPCCtx(ctx, 2*time.Second)
+	unsub, err := cli.Subscribe(sctx, "feed", func(env ipc.EventEnvelope) {
+		h.handleFeedEventPayload(env.Payload)
+	})
+	cancel()
+	if err != nil {
+		return
+	}
+	h.edgeFeedSubMu.Lock()
+	if h.edgeFeedSubCli == nil && !cli.Closed() {
+		h.edgeFeedSubCli = cli
+		h.edgeFeedUnsub = unsub
+		h.edgeFeedSubMu.Unlock()
+		if h.DaemonClient() != nil {
+			go func() {
+				_ = h.SyncEdgeGatewayToDaemon(context.Background())
+			}()
+		}
+		return
+	}
+	h.edgeFeedSubMu.Unlock()
+	if unsub != nil {
+		unsub()
+	}
+}
+
+func (h *ADEHost) stopEdgeFeedSub() {
+	if h == nil {
+		return
+	}
+	h.edgeFeedSubMu.Lock()
+	unsub := h.edgeFeedUnsub
+	h.edgeFeedUnsub = nil
+	h.edgeFeedSubCli = nil
+	h.edgeFeedSubMu.Unlock()
+	if unsub != nil {
+		unsub()
+	}
+}
+
+func isFeedNotFoundRPCError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "not found") || strings.Contains(msg, "unknown feed")
+}
+
+func (h *ADEHost) callEdgeOrDaemonFeed(
+	ctx context.Context,
+	method string,
+	payload map[string]any,
+	out any,
+	allowSpawn bool,
+) error {
+	if h == nil {
+		return errBotUIHostNil
+	}
+	if h.edgeMgr != nil && ((allowSpawn && h.edgeMgr.Available()) || (!allowSpawn && h.edgeMgr.Connected())) {
+		edgeCli, err := h.edgeMgr.EnsureConnected(ctx)
+		if err == nil && edgeCli != nil {
+			h.ensureEdgeFeedSub(ctx, edgeCli)
+			callErr := edgeCli.Call(ctx, method, payload, out)
+			if callErr != nil && isFeedNotFoundRPCError(callErr) {
+				_ = edgeCli.Call(ctx, rpcv1.MethodEdgeFeedSyncBoards, nil, nil)
+				callErr = edgeCli.Call(ctx, method, payload, out)
+			}
+			if callErr == nil {
+				return nil
+			}
+			if !errors.Is(callErr, ipc.ErrClientClosed) && !(isFeedNotFoundRPCError(callErr) && h.DaemonClient() != nil) {
+				return callErr
+			}
+		} else if !allowSpawn {
+			if cli := h.DaemonClient(); cli != nil {
+				return cli.Call(ctx, method, payload, out)
+			}
+			return errBotUIClientNil
+		}
+	}
+	if allowSpawn {
+		cli, err := h.ensureFeedDaemonClient(ctx)
+		if err != nil {
+			return err
+		}
+		return cli.Call(ctx, method, payload, out)
+	}
+	cli := h.DaemonClient()
+	if cli == nil {
+		return errBotUIClientNil
+	}
+	return cli.Call(ctx, method, payload, out)
+}
+
+func (h *ADEHost) syncEdgeBoardsAsync() {
+	if h == nil || h.edgeMgr == nil || !h.edgeMgr.Connected() {
+		return
+	}
+	mgr := h.edgeMgr
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = mgr.Call(ctx, rpcv1.MethodEdgeFeedSyncBoards, nil, nil)
+	}()
+}
+
+func (h *ADEHost) removeEdgeBoardAsync(boardID string) {
+	clean := strings.TrimSpace(boardID)
+	if h == nil || clean == "" || h.edgeMgr == nil || !h.edgeMgr.Connected() {
+		return
+	}
+	mgr := h.edgeMgr
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = mgr.Call(ctx, rpcv1.MethodEdgeFeedRemoveBoard, map[string]any{"board_id": clean}, nil)
+	}()
 }

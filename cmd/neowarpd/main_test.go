@@ -21,6 +21,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/core/bots/control"
 	"github.com/Rycen7822/NeoWarp/core/bots/home"
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters"
+	"github.com/Rycen7822/NeoWarp/core/chat/adapters/acp"
 	"github.com/Rycen7822/NeoWarp/core/chat/catalog"
 	"github.com/Rycen7822/NeoWarp/core/controlspec"
 	"github.com/Rycen7822/NeoWarp/core/feeds"
@@ -2123,5 +2124,108 @@ func TestDaemonReloadConfigReloadsSettingsAndInvokesHooks(t *testing.T) {
 	}
 	if errRes.OK || len(errRes.Errors) != 1 || len(errRes.Hooks) != 3 {
 		t.Fatalf("expected OK=false with 1 error and 3 hooks, got %+v", errRes)
+	}
+}
+
+func TestDaemonDeclarativeOverlayStartupAndReload(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	t.Cleanup(func() {
+		_, _ = acp.SetOverlayDir("")
+		_ = home.SetOverlayDataDir("")
+	})
+
+	dataDir := t.TempDir()
+	acpDir := filepath.Join(dataDir, "plugins", "acp.d")
+	whDir := filepath.Join(dataDir, "plugins", "warehouse")
+	openUIDir := filepath.Join(dataDir, "plugins", "openui")
+	for _, dir := range []string{acpDir, whDir, openUIDir} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatalf("MkdirAll %s: %v", dir, err)
+		}
+	}
+
+	acpFile := filepath.Join(acpDir, "stageb.json")
+	writeACP := func(cmdName string) {
+		raw := `{"agent":"stageb-cli","command":"` + cmdName + `","base_args":["--acp"],` +
+			`"model_discovery":"session","instructions":{"strategy":"session-meta","target":"systemPrompt"}}`
+		if err := os.WriteFile(acpFile, []byte(raw), 0o600); err != nil {
+			t.Fatalf("WriteFile acp: %v", err)
+		}
+	}
+	whFile := filepath.Join(whDir, "stageb.json")
+	writeWH := func(id, name string) {
+		raw := `{"id":"` + id + `","name":"` + name + `","description":"Stage B overlay","openui_source":"root = Stack([TextContent(\"ok\")])"}`
+		if err := os.WriteFile(whFile, []byte(raw), 0o600); err != nil {
+			t.Fatalf("WriteFile warehouse: %v", err)
+		}
+	}
+	guideFile := filepath.Join(openUIDir, "openui_guide.md")
+	writeGuide := func(marker string) {
+		if err := os.WriteFile(guideFile, []byte("# OpenUI Guide\n"+marker+"\n"), 0o600); err != nil {
+			t.Fatalf("WriteFile guide: %v", err)
+		}
+	}
+
+	writeACP("stageb-v1")
+	writeWH("stageb-wh-v1", "StageB Board v1")
+	writeGuide("STAGEB_GUIDE_V1")
+
+	d, err := newDaemonWithOptions(
+		ctx,
+		Config{Stdio: true, DataDir: dataDir, IdleTimeout: 0},
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+		cancel,
+		daemonOptions{},
+	)
+	if err != nil {
+		t.Fatalf("newDaemonWithOptions: %v", err)
+	}
+	defer d.Close()
+	d.initDeclarativeOverlays()
+
+	spec, ok := acp.LookupSpec("stageb-cli")
+	if !ok || spec.Command != "stageb-v1" {
+		t.Fatalf("startup ACP overlay missing: ok=%v spec=%+v", ok, spec)
+	}
+	if !strings.Contains(home.OpenUIGuide(), "STAGEB_GUIDE_V1") {
+		t.Fatalf("startup OpenUI guide overlay missing: %q", home.OpenUIGuide())
+	}
+	hasWH := func(id string) bool {
+		for _, tpl := range home.BuiltinWarehouseTemplates() {
+			if tpl.ID == id {
+				return true
+			}
+		}
+		return false
+	}
+	if !hasWH("stageb-wh-v1") {
+		t.Fatal("startup warehouse overlay stageb-wh-v1 missing")
+	}
+
+	writeACP("stageb-v2")
+	writeWH("stageb-wh-v2", "StageB Board v2")
+	writeGuide("STAGEB_GUIDE_V2")
+
+	cli := attachTestIPCClient(t, ctx, d, nil)
+	var res rpcv1.DaemonReloadConfigResult
+	if err := cli.Call(ctx, rpcv1.MethodDaemonReloadConfig, rpcv1.DaemonReloadConfigParams{
+		Reason: "plugins-updated",
+	}, &res); err != nil {
+		t.Fatalf("daemon.reload_config: %v", err)
+	}
+	if !res.OK || len(res.Hooks) < 2 {
+		t.Fatalf("unexpected reload result: %+v", res)
+	}
+	spec2, ok := acp.LookupSpec("stageb-cli")
+	if !ok || spec2.Command != "stageb-v2" {
+		t.Fatalf("live reloaded ACP overlay mismatch: ok=%v spec=%+v", ok, spec2)
+	}
+	if !strings.Contains(home.OpenUIGuide(), "STAGEB_GUIDE_V2") {
+		t.Fatalf("live reloaded OpenUI guide missing: %q", home.OpenUIGuide())
+	}
+	if !hasWH("stageb-wh-v2") {
+		t.Fatal("live reloaded warehouse overlay stageb-wh-v2 missing")
 	}
 }

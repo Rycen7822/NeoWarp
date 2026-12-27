@@ -32,6 +32,8 @@ import (
 	"github.com/Rycen7822/NeoWarp/platform/config"
 	"github.com/Rycen7822/NeoWarp/platform/i18n"
 	"github.com/Rycen7822/NeoWarp/platform/ipc"
+	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
+	"github.com/Rycen7822/NeoWarp/runtime/edge"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -69,7 +71,7 @@ type workbench struct {
 	host       workspace.Host
 	mapper     workspace.PathMapper
 	gitService workspace.GitService
-	lspMgr     *wslsp.Manager
+	lspMgr     *edge.RemoteLSP
 
 	ade *ADEHost
 
@@ -124,8 +126,6 @@ func (sh *Shell) initWorkbench(ctx context.Context) error {
 		gitSvc = wsgit.NewLocalService()
 	}
 
-	lspMgr := wslsp.NewManager(wslsp.ManagerConfig{})
-
 	sh.mu.RLock()
 	tokens := sh.tokens
 	stCopy := sh.settings
@@ -150,6 +150,28 @@ func (sh *Shell) initWorkbench(ctx context.Context) error {
 		Host: host,
 	}
 
+	adeHost, adeErr := NewADEHost(ADEHostConfig{
+		DataDir:              sh.cfg.DataDir,
+		WorkspaceRoot:        repoRoot,
+		Tokens:               tokens,
+		DeclarativeCallbacks: sh.wrapDeclarativeCallbacks(sh.cfg.DeclarativeCallbacks),
+		PolicyEngine:         sh.cfg.PolicyEngine,
+		DaemonDialer:         sh.cfg.DaemonDialer,
+		DaemonSpawner:        sh.cfg.DaemonSpawner,
+		DaemonClientConfig:   sh.cfg.DaemonClientConfig,
+		EdgeManager:          sh.cfg.EdgeManager,
+		EdgeBinaryPath:       sh.cfg.EdgeBinaryPath,
+		EdgeEndpoint:         sh.cfg.EdgeEndpoint,
+		BotsKeepDaemonAlive:  stCopy.BotsKeepDaemonAlive,
+		BotsActions:          sh.cfg.BotsActions,
+		ApprovalsPostUI:      sh.uiCtx.Post,
+		OnCopy:               sh.cfg.ClipboardCopy,
+	})
+	if adeErr != nil {
+		return adeErr
+	}
+	lspMgr := edge.NewRemoteLSP(adeHost.EdgeManager(), wslsp.NewManager(wslsp.ManagerConfig{}))
+
 	initialRightPane := RightDiff
 	if layout.RightBoardOpen {
 		initialRightPane = RightBoard
@@ -162,6 +184,7 @@ func (sh *Shell) initWorkbench(ctx context.Context) error {
 		reviewHost:       host,
 		reviewGitSvc:     gitSvc,
 		lspMgr:           lspMgr,
+		ade:              adeHost,
 		leftSidebar:      kit.NewSidebarState(tokens.Ruler, leftOpen, leftWidth),
 		leftPane:         ui.NewSignal(LeftWorkspace),
 		rightPane:        ui.NewSignal(initialRightPane),
@@ -217,24 +240,6 @@ func (sh *Shell) initWorkbench(ctx context.Context) error {
 	wb.reviewState.SetWrapLines(stCopy.ReviewWordWrap)
 	wb.reviewState.SetDiffLayout(mapReviewDiffLayout(stCopy.EffectiveReviewDiffLayout()))
 	wb.reviewState.SetAutoCollapseLines(stCopy.EffectiveAutoCollapseDiffLines())
-	adeHost, adeErr := NewADEHost(ADEHostConfig{
-		DataDir:              sh.cfg.DataDir,
-		WorkspaceRoot:        repoRoot,
-		Tokens:               tokens,
-		DeclarativeCallbacks: sh.wrapDeclarativeCallbacks(sh.cfg.DeclarativeCallbacks),
-		PolicyEngine:         sh.cfg.PolicyEngine,
-		DaemonDialer:         sh.cfg.DaemonDialer,
-		DaemonSpawner:        sh.cfg.DaemonSpawner,
-		DaemonClientConfig:   sh.cfg.DaemonClientConfig,
-		BotsKeepDaemonAlive:  stCopy.BotsKeepDaemonAlive,
-		BotsActions:          sh.cfg.BotsActions,
-		ApprovalsPostUI:      sh.uiCtx.Post,
-		OnCopy:               wb.onCopyText,
-	})
-	if adeErr != nil {
-		return adeErr
-	}
-	wb.ade = adeHost
 	adeHost.SetChatLifecycleHook(func(_ string) {
 		sh.scheduleProjectsCatalogRefresh()
 	})
@@ -677,6 +682,12 @@ func (sh *Shell) closeWorkbench() {
 		_ = sh.wb.filesModel.Close()
 	}
 	if sh.wb.lspMgr != nil {
+		if !sh.IsClosingForHotSwap() &&
+			sh.wb.ade != nil && sh.wb.ade.EdgeManager() != nil && sh.wb.ade.EdgeManager().Connected() {
+			shutCtx, shutCancel := context.WithTimeout(context.Background(), 2*time.Second)
+			_, _ = sh.wb.lspMgr.Shutdown(shutCtx, rpcv1.LSPShutdownParams{All: true})
+			shutCancel()
+		}
 		_ = sh.wb.lspMgr.Close()
 	}
 	if sh.wb.ade != nil {
@@ -688,7 +699,7 @@ func (sh *Shell) PathMapper() workspace.PathMapper { return sh.wb.mapper }
 
 func (sh *Shell) GitService() workspace.GitService { return sh.wb.gitService }
 
-func (sh *Shell) LSPManager() *wslsp.Manager { return sh.wb.lspMgr }
+func (sh *Shell) LSPManager() *edge.RemoteLSP { return sh.wb.lspMgr }
 
 func (sh *Shell) LeftSidebarState() *kit.SidebarState { return sh.wb.leftSidebar }
 

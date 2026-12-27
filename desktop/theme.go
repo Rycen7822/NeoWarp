@@ -12,3 +12,8 @@ var TitleBarHeight = theme.DefaultLayoutRuler().TitleBarHeight
 func ResolveTheme(ref config.ThemeRef) (*theme.ResolvedTheme, []string, error) {
 	return theme.Resolve(ref.ID, ref.CustomPath)
 }
+
+// ResolveThemeWithDataDir resolves CustomPath, a discovered theme in <dataDir>/themes/*.json, or a built-in preset.
+func ResolveThemeWithDataDir(ref config.ThemeRef, dataDir string) (*theme.ResolvedTheme, []string, error) {
+	return theme.ResolveWithDataDir(ref.ID, ref.CustomPath, dataDir)
+}

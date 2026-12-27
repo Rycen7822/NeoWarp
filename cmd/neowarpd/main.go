@@ -158,6 +158,7 @@ func runDaemonWithOptions(
 		return err
 	}
 	defer d.Close()
+	d.initDeclarativeOverlays()
 
 	if opts.OnReady != nil {
 		opts.OnReady(d)

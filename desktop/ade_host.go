@@ -25,6 +25,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/platform/ipc"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
+	"github.com/Rycen7822/NeoWarp/runtime/edge"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -52,6 +53,10 @@ type ADEHostConfig struct {
 	DaemonSpawner      DaemonSpawnFunc
 	DaemonClientConfig ipc.ClientConfig
 
+	EdgeManager    *edge.Manager
+	EdgeBinaryPath string
+	EdgeEndpoint   *ipc.Endpoint
+
 	// BotsKeepDaemonAlive preserves an on-demand spawned neowarpd across Close.
 	BotsKeepDaemonAlive bool
 	BotsActions         botsui.BotActions
@@ -69,6 +74,7 @@ type ADEDiagnostics struct {
 	BrowserWorkers    int
 
 	DaemonConnected    bool
+	EdgeConnected      bool
 	DeclarativeActive  bool
 	DeclarativeStreams int
 	ApprovalsPending   int
@@ -168,6 +174,12 @@ type ADEHost struct {
 	reconnectRunning      atomic.Bool
 	reconnectBaseBackoff  time.Duration
 	reconnectMaxBackoff   time.Duration
+
+	edgeMgr        *edge.Manager
+	ownsEdgeMgr    bool
+	edgeFeedSubMu  sync.Mutex
+	edgeFeedSubCli *edge.Client
+	edgeFeedUnsub  func()
 }
 
 func newDesktopClientID() string {
@@ -191,7 +203,32 @@ func NewADEHost(cfg ADEHostConfig) (*ADEHost, error) {
 		reconnectMaxBackoff:  15 * time.Second,
 	}
 	h.cfg.DaemonClientConfig.OnRequest = h.dispatchDaemonRequest
+	if cfg.EdgeManager != nil {
+		h.edgeMgr = cfg.EdgeManager
+	} else if cfg.DaemonDialer == nil || cfg.EdgeEndpoint != nil || strings.TrimSpace(cfg.EdgeBinaryPath) != "" {
+		var primaryEP *ipc.Endpoint
+		if h.dataDir != "" && cfg.EdgeEndpoint == nil {
+			if ep, epErr := ipc.DefaultEndpoint(h.dataDir); epErr == nil {
+				primaryEP = &ep
+			}
+		}
+		h.edgeMgr = edge.NewManager(edge.ManagerConfig{
+			DataDir:         h.dataDir,
+			BinaryPath:      strings.TrimSpace(cfg.EdgeBinaryPath),
+			PrimaryEndpoint: primaryEP,
+			DefaultEndpoint: cfg.EdgeEndpoint,
+		})
+		h.ownsEdgeMgr = true
+	}
 	return h, nil
+}
+
+// EdgeManager returns the lazy neowarp-edge manager owned or attached to ADEHost.
+func (h *ADEHost) EdgeManager() *edge.Manager {
+	if h == nil {
+		return nil
+	}
+	return h.edgeMgr
 }
 
 // ClientID returns this desktop instance's unique client identifier for daemon lease and bridge ownership.
@@ -735,6 +772,7 @@ func (h *ADEHost) Diagnostics() ADEDiagnostics {
 	chatCount := len(h.chatSessions)
 	botsEnabled := h.botsEnabled
 	botsMod := h.botsMod
+	edgeMgr := h.edgeMgr
 	h.mu.Unlock()
 
 	var diag ADEDiagnostics
@@ -748,6 +786,7 @@ func (h *ADEHost) Diagnostics() ADEDiagnostics {
 	}
 	diag.OptionalProcesses = diag.PythonKernels + diag.BrowserWorkers + spawnedCount
 	diag.DaemonConnected = daemon != nil
+	diag.EdgeConnected = edgeMgr != nil && edgeMgr.Connected()
 	if decl != nil {
 		diag.DeclarativeActive = decl.Active()
 		if decl.HasActiveStream() {
@@ -765,6 +804,7 @@ func (h *ADEHost) Diagnostics() ADEDiagnostics {
 		diag.PythonKernels == 0 &&
 		diag.BrowserWorkers == 0 &&
 		!diag.DaemonConnected &&
+		!diag.EdgeConnected &&
 		!diag.ChatActive &&
 		!diag.BotsActive &&
 		!diag.BotsDaemonSpawned &&
@@ -784,6 +824,7 @@ func (h *ADEHost) deactivateAll(ctx context.Context, respectKeepDaemonAlive bool
 	}
 
 	h.stopDaemonReconnect()
+	h.stopEdgeFeedSub()
 	h.mu.Lock()
 	h.deactivateGen++
 	h.botsToggleGen++
@@ -859,5 +900,9 @@ func (h *ADEHost) Close(ctx context.Context) error {
 	h.deactivateGen++
 	h.mu.Unlock()
 
-	return h.deactivateAll(ctx, true)
+	err := h.deactivateAll(ctx, true)
+	if h.ownsEdgeMgr && h.edgeMgr != nil {
+		h.edgeMgr.Close()
+	}
+	return err
 }

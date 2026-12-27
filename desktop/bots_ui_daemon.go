@@ -779,11 +779,19 @@ func (h *ADEHost) GetBoard(ctx context.Context, id string) (home.BoardRecord, []
 }
 
 func (h *ADEHost) PinBoard(ctx context.Context, req BoardPinRequest) (home.BoardRecord, error) {
-	return adeBotUICall(h, ctx, func(c *BotUIRPCClient) (home.BoardRecord, error) { return c.PinBoard(ctx, req) })
+	rec, err := adeBotUICall(h, ctx, func(c *BotUIRPCClient) (home.BoardRecord, error) { return c.PinBoard(ctx, req) })
+	if err == nil {
+		h.syncEdgeBoardsAsync()
+	}
+	return rec, err
 }
 
 func (h *ADEHost) PatchBoard(ctx context.Context, req BoardPatchRequest) (home.BoardRecord, error) {
-	return adeBotUICall(h, ctx, func(c *BotUIRPCClient) (home.BoardRecord, error) { return c.PatchBoard(ctx, req) })
+	rec, err := adeBotUICall(h, ctx, func(c *BotUIRPCClient) (home.BoardRecord, error) { return c.PatchBoard(ctx, req) })
+	if err == nil {
+		h.syncEdgeBoardsAsync()
+	}
+	return rec, err
 }
 
 func (h *ADEHost) EditBoard(ctx context.Context, boardID, fieldKey string, value any, expectedRev int64) (home.BoardRecord, error) {
@@ -797,7 +805,11 @@ func (h *ADEHost) UpdateBoardMeta(ctx context.Context, req BoardUpdateMetaReques
 }
 
 func (h *ADEHost) UnpinBoard(ctx context.Context, id string) (bool, error) {
-	return adeBotUICall(h, ctx, func(c *BotUIRPCClient) (bool, error) { return c.UnpinBoard(ctx, id) })
+	ok, err := adeBotUICall(h, ctx, func(c *BotUIRPCClient) (bool, error) { return c.UnpinBoard(ctx, id) })
+	if err == nil && ok {
+		h.removeEdgeBoardAsync(id)
+	}
+	return ok, err
 }
 
 func (h *ADEHost) ensureFeedDaemonClient(ctx context.Context) (*ipc.Client, error) {
@@ -820,10 +832,6 @@ func (h *ADEHost) FeedReadWithOptions(
 	metrics []string,
 	refresh bool,
 ) (map[string]any, error) {
-	cli, err := h.ensureFeedDaemonClient(ctx)
-	if err != nil {
-		return nil, err
-	}
 	payload := map[string]any{
 		"feed_id": strings.TrimSpace(feedID),
 		"metrics": metrics,
@@ -832,21 +840,17 @@ func (h *ADEHost) FeedReadWithOptions(
 		payload["refresh"] = true
 	}
 	var res map[string]any
-	if err := cli.Call(ctx, rpcv1.MethodFeedRead, payload, &res); err != nil {
+	if err := h.callEdgeOrDaemonFeed(ctx, rpcv1.MethodFeedRead, payload, &res, true); err != nil {
 		return nil, err
 	}
 	return res, nil
 }
 
 func (h *ADEHost) callFeedStateRPC(ctx context.Context, method string, payload map[string]any) (string, error) {
-	cli, err := h.ensureFeedDaemonClient(ctx)
-	if err != nil {
-		return "", err
-	}
 	var res struct {
 		State string `json:"state"`
 	}
-	if err := cli.Call(ctx, method, payload, &res); err != nil {
+	if err := h.callEdgeOrDaemonFeed(ctx, method, payload, &res, true); err != nil {
 		return "", err
 	}
 	return res.State, nil
@@ -880,23 +884,16 @@ func (h *ADEHost) FeedLeaseRelease(ctx context.Context, ownerID, feedID string, 
 }
 
 func (h *ADEHost) FeedLeaseReleaseState(ctx context.Context, ownerID, feedID string, immediate bool) (string, error) {
-	if h == nil {
-		return "", errBotUIHostNil
-	}
-	cli := h.DaemonClient()
-	if cli == nil {
-		return "", errBotUIClientNil
-	}
 	var res struct {
 		State string `json:"state"`
 	}
-	if err := cli.Call(ctx, rpcv1.MethodFeedLeaseRelease, map[string]any{
+	if err := h.callEdgeOrDaemonFeed(ctx, rpcv1.MethodFeedLeaseRelease, map[string]any{
 		"feed_id":    strings.TrimSpace(feedID),
 		"client_id":  h.feedClientID(),
 		"lease_kind": "owner",
 		"owner_id":   strings.TrimSpace(ownerID),
 		"immediate":  immediate,
-	}, &res); err != nil {
+	}, &res, false); err != nil {
 		return "", err
 	}
 	return strings.TrimSpace(res.State), nil
@@ -911,14 +908,7 @@ func (h *ADEHost) FeedStart(ctx context.Context, ownerID, feedID string) (string
 }
 
 func (h *ADEHost) FeedStop(ctx context.Context, feedID string) error {
-	if h == nil {
-		return errBotUIHostNil
-	}
-	cli := h.DaemonClient()
-	if cli == nil {
-		return errBotUIClientNil
-	}
-	return cli.Call(ctx, rpcv1.MethodFeedStop, map[string]any{
+	return h.callEdgeOrDaemonFeed(ctx, rpcv1.MethodFeedStop, map[string]any{
 		"feed_id": strings.TrimSpace(feedID),
-	}, nil)
+	}, nil, false)
 }

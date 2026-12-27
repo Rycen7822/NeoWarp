@@ -28,11 +28,13 @@ import (
 	"github.com/Rycen7822/NeoWarp/desktop/review"
 	settingsui "github.com/Rycen7822/NeoWarp/desktop/settings"
 	"github.com/Rycen7822/NeoWarp/platform/config"
+	"github.com/Rycen7822/NeoWarp/platform/i18n"
 	"github.com/Rycen7822/NeoWarp/platform/ipc"
 	"github.com/Rycen7822/NeoWarp/platform/sxs"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 	termcontract "github.com/Rycen7822/NeoWarp/runtime/terminal"
 	"github.com/Rycen7822/NeoWarp/runtime/terminal/ptyhost"
+	termshell "github.com/Rycen7822/NeoWarp/runtime/terminal/shell"
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
@@ -1668,4 +1670,225 @@ func TestLiveKeymapDispatchAndDiskConfigThemeHotReload(t *testing.T) {
 		t.Fatalf("custom theme disk edit did not live-reload: bg=%q want #223344",
 			sh.Tokens().Palette.Raw.Background.Hex())
 	}
+}
+
+func TestDeclarativePluginDirectoryHotReloadWatcher(t *testing.T) {
+	loadGhosttyForTest(t)
+	ctx := context.Background()
+
+	t.Cleanup(func() {
+		_, _ = i18n.LoadOverlays("")
+		termshell.SetBootstrapOverlayDir("")
+	})
+
+	dataDir := t.TempDir()
+	bootDir := filepath.Join(dataDir, "bootstrap")
+	localesDir := filepath.Join(dataDir, "locales")
+	themesDir := filepath.Join(dataDir, "themes")
+	bootOverlayDir := filepath.Join(dataDir, "plugins", "bootstrap")
+	acpOverlayDir := filepath.Join(dataDir, "plugins", "acp.d")
+	for _, dir := range []string{localesDir, themesDir, bootOverlayDir, acpOverlayDir} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatalf("MkdirAll %s: %v", dir, err)
+		}
+	}
+
+	writeFile := func(path, content string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatalf("WriteFile %s: %v", path, err)
+		}
+	}
+	writeFile(filepath.Join(localesDir, "en.json"), `{"app.name":"NeoWarp Startup Locale"}`)
+	writeFile(filepath.Join(themesDir, "ocean-live.json"),
+		`{"name":"Ocean Live","background":"#102030","foreground":"#EEEEEE","cursor":"#FFFFFF","accent":"#3399FF"}`)
+	if _, err := termshell.StageBootstrapScripts(bootDir); err != nil {
+		t.Fatalf("StageBootstrapScripts: %v", err)
+	}
+
+	var (
+		reloadMu      sync.Mutex
+		reloadReasons []string
+	)
+	daemonSrv := ipc.NewServer(ipc.ServerConfig{ServerName: "neowarpd", Version: "1.0.0-test"})
+	daemonSrv.Register(rpcv1.MethodDaemonReloadConfig, func(_ context.Context, raw json.RawMessage) (any, error) {
+		var p rpcv1.DaemonReloadConfigParams
+		_ = json.Unmarshal(raw, &p)
+		reloadMu.Lock()
+		reloadReasons = append(reloadReasons, p.Reason)
+		reloadMu.Unlock()
+		return rpcv1.DaemonReloadConfigResult{OK: true}, nil
+	})
+	daemonDialer := func(dctx context.Context, _ ipc.Endpoint, cfg ipc.ClientConfig) (*ipc.Client, error) {
+		cSide, sSide := net.Pipe()
+		go func() { _ = daemonSrv.ServeConn(dctx, sSide) }()
+		return ipc.NewClient(cSide, cfg), nil
+	}
+
+	var (
+		writtenBuf  bytes.Buffer
+		writtenLock sync.Mutex
+	)
+	st := config.DefaultSettings()
+	st.Locale = config.LocaleEN
+	st.Theme = config.ThemeRef{ID: "ocean_live"}
+
+	sh, err := NewShell(ShellConfig{
+		DataDir:      dataDir,
+		BootstrapDir: bootDir,
+		Settings:     &st,
+		DaemonDialer: daemonDialer,
+		ConnFactory: func(_ context.Context, _ termcontract.SessionLaunchSpec) (io.ReadWriteCloser, error) {
+			return newTestTermPipeConn(&writtenBuf, &writtenLock), nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	if got := sh.T(i18n.KeyAppName); got != "NeoWarp Startup Locale" {
+		t.Fatalf("startup i18n overlay not loaded: got %q", got)
+	}
+	if len(sh.CustomThemes()) != 1 || sh.CustomThemes()[0].ID != "ocean_live" {
+		t.Fatalf("startup DiscoverCustomThemes mismatch: %+v", sh.CustomThemes())
+	}
+	if !strings.EqualFold(sh.Tokens().Palette.Raw.Background.Hex(), "#102030") {
+		t.Fatalf("startup discovered theme not applied: bg=%q", sh.Tokens().Palette.Raw.Background.Hex())
+	}
+
+	daemonEP := ipc.Endpoint{Kind: ipc.TransportNamedPipe, Address: "mock-reload-daemon"}
+	if _, err := sh.wb.ade.ConnectDaemon(ctx, &daemonEP); err != nil {
+		t.Fatalf("ConnectDaemon: %v", err)
+	}
+
+	sh.waitConfigWatcher()
+	sh.configWatchMu.Lock()
+	sh.configWatchPeriod = 20 * time.Millisecond
+	sh.configWatchDebounce = 20 * time.Millisecond
+	sh.configWatchMu.Unlock()
+	sh.startConfigWatcher()
+
+	tt := ui.NewTester(sh.View, 1280, 720)
+	tt.Frame()
+
+	writeFile(filepath.Join(localesDir, "en.json"), `{"app.name":"NeoWarp Live Locale"}`)
+	dl := time.Now().Add(3 * time.Second)
+	for time.Now().Before(dl) {
+		tt.Frame()
+		if sh.T(i18n.KeyAppName) == "NeoWarp Live Locale" {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if got := sh.T(i18n.KeyAppName); got != "NeoWarp Live Locale" {
+		t.Fatalf("live locale overlay did not hot-reload: got %q", got)
+	}
+
+	writeFile(filepath.Join(themesDir, "ocean-live.json"),
+		`{"name":"Ocean Live","background":"#445566","foreground":"#EEEEEE","cursor":"#FFFFFF","accent":"#3399FF"}`)
+	dl = time.Now().Add(3 * time.Second)
+	for time.Now().Before(dl) {
+		tt.Frame()
+		if strings.EqualFold(sh.Tokens().Palette.Raw.Background.Hex(), "#445566") {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !strings.EqualFold(sh.Tokens().Palette.Raw.Background.Hex(), "#445566") {
+		t.Fatalf("live themes dir overlay did not hot-reload: bg=%q", sh.Tokens().Palette.Raw.Background.Hex())
+	}
+
+	paneID := sh.workspace.ActivePaneID()
+	if paneID == "" {
+		t.Fatal("expected initial active pane")
+	}
+	oldVer := termshell.ScriptVersion(termcontract.ShellBash)
+	sh.workspace.HandleOSC133(paneID, termcontract.OSC133Event{Kind: termcontract.OSC133PromptStart})
+	sh.workspace.HandleEnv(paneID, map[string]string{
+		"NEOWARP_SHELL":                 "bash",
+		"NEOWARP_SHELL_INTEGRATION_VER": oldVer,
+	})
+	tt.Frame()
+	writtenLock.Lock()
+	writtenBuf.Reset()
+	writtenLock.Unlock()
+
+	writeFile(filepath.Join(bootOverlayDir, "bash.sh"), "# live bash overlay __NEOWARP_SCRIPT_VER__\necho stageb\n")
+	dl = time.Now().Add(3 * time.Second)
+	for time.Now().Before(dl) {
+		tt.Frame()
+		writtenLock.Lock()
+		wroteReload := strings.Contains(writtenBuf.String(), "NW_RELOAD\r")
+		writtenLock.Unlock()
+		if termshell.ScriptVersion(termcontract.ShellBash) != oldVer && wroteReload {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if termshell.ScriptVersion(termcontract.ShellBash) == oldVer {
+		t.Fatalf("bootstrap overlay did not update ScriptVersion (still %q)", oldVer)
+	}
+	stagedBytes, err := os.ReadFile(filepath.Join(bootDir, "bash.sh"))
+	if err != nil || !strings.Contains(string(stagedBytes), "echo stageb") {
+		t.Fatalf("bootstrap overlay not re-staged into %s: err=%v content=%q", bootDir, err, string(stagedBytes))
+	}
+	writtenLock.Lock()
+	writtenStr := writtenBuf.String()
+	writtenLock.Unlock()
+	if !strings.Contains(writtenStr, "NW_RELOAD\r") {
+		t.Fatalf("expected idle shell to receive NW_RELOAD after bootstrap overlay update, got %q", writtenStr)
+	}
+
+	writeFile(filepath.Join(acpOverlayDir, "live-acp.json"),
+		`{"agent":"watch-cli","command":"watch-bin","base_args":["--acp"],`+
+			`"model_discovery":"session","instructions":{"strategy":"session-meta","target":"systemPrompt"}}`)
+	dl = time.Now().Add(3 * time.Second)
+	for time.Now().Before(dl) {
+		reloadMu.Lock()
+		n := len(reloadReasons)
+		reloadMu.Unlock()
+		if n > 0 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	reloadMu.Lock()
+	reasonsCopy := append([]string(nil), reloadReasons...)
+	reloadMu.Unlock()
+	if len(reasonsCopy) == 0 || reasonsCopy[0] != "plugins-updated" {
+		t.Fatalf("expected daemon.reload_config(plugins-updated) on plugins/acp.d write, got %+v", reasonsCopy)
+	}
+}
+
+type testTermPipeConn struct {
+	r       *io.PipeReader
+	w       *io.PipeWriter
+	outBuf  *bytes.Buffer
+	outLock *sync.Mutex
+	closed  atomic.Bool
+}
+
+func newTestTermPipeConn(outBuf *bytes.Buffer, outLock *sync.Mutex) *testTermPipeConn {
+	r, w := io.Pipe()
+	return &testTermPipeConn{r: r, w: w, outBuf: outBuf, outLock: outLock}
+}
+
+func (c *testTermPipeConn) Read(p []byte) (int, error) {
+	return c.r.Read(p)
+}
+
+func (c *testTermPipeConn) Write(p []byte) (int, error) {
+	c.outLock.Lock()
+	_, _ = c.outBuf.Write(p)
+	c.outLock.Unlock()
+	return len(p), nil
+}
+
+func (c *testTermPipeConn) Close() error {
+	if c.closed.CompareAndSwap(false, true) {
+		_ = c.w.Close()
+		_ = c.r.Close()
+	}
+	return nil
 }

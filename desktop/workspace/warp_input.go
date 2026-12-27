@@ -828,7 +828,7 @@ func (w *Workspace) syncPaneRuntimeStates() {
 			if changed && w.activePaneID() == paneID {
 				w.focusMountedPane(paneID)
 			}
-			w.maybeReloadShellIntegration(paneID, st, ps)
+			_ = w.maybeReloadShellIntegration(paneID, st, ps)
 		}
 	})
 }
@@ -845,26 +845,55 @@ func (w *Workspace) clearPaneTerminal(paneID string, scrollbackOnly bool) {
 	sess.ClearScreen()
 }
 
-func (w *Workspace) maybeReloadShellIntegration(paneID string, st *paneInputState, ps session.PanePromptState) {
+// ReloadIdleShells checks every live pane and triggers NW_RELOAD on idle shells whose script version lags behind.
+func (w *Workspace) ReloadIdleShells() int {
+	if w == nil || w.mgr == nil {
+		return 0
+	}
+	var paneIDs []string
+	for _, tab := range w.Tabs() {
+		visitLeaves(tab.Root, func(leaf *terminal.PaneNode) {
+			paneIDs = append(paneIDs, leaf.ID)
+		})
+	}
+
+	reloaded := 0
+	for _, paneID := range paneIDs {
+		ps, ok := w.mgr.PanePrompt(paneID)
+		if !ok {
+			continue
+		}
+		st := w.inputStateFor(paneID)
+		if st == nil {
+			continue
+		}
+		if w.maybeReloadShellIntegration(paneID, st, ps) {
+			reloaded++
+		}
+	}
+	return reloaded
+}
+
+func (w *Workspace) maybeReloadShellIntegration(paneID string, st *paneInputState, ps session.PanePromptState) bool {
 	if ps.PromptCount == 0 || ps.Phase == session.PromptPhaseRunning {
-		return
+		return false
 	}
 	sess := w.SessionForPane(paneID)
 	if sess == nil || sess.Closed() || sess.Terminal() == nil {
-		return
+		return false
 	}
 	spec := sess.Spec()
 	if !spec.ShellIntegration || spec.SSH != nil {
-		return
+		return false
 	}
 	term := sess.Terminal()
 	if term.AltScreen() || term.HasPendingInput() {
-		return
+		return false
 	}
 	liveEnv := w.mgr.PaneLiveEnv(paneID)
 	gotVer := strings.TrimSpace(liveEnv["NEOWARP_SHELL_INTEGRATION_VER"])
 	if gotVer == "" {
-		return
+		return false
 	}
 	shellKind := spec.Shell
 	if liveShell := strings.TrimSpace(liveEnv["NEOWARP_SHELL"]); liveShell != "" {
@@ -872,16 +901,17 @@ func (w *Workspace) maybeReloadShellIntegration(paneID string, st *paneInputStat
 	}
 	wantVer := termshell.ScriptVersion(shellKind)
 	if wantVer == "" || gotVer == wantVer {
-		return
+		return false
 	}
 	st.mu.Lock()
 	if st.closed || st.reloadedScriptVer == wantVer {
 		st.mu.Unlock()
-		return
+		return false
 	}
 	st.reloadedScriptVer = wantVer
 	st.mu.Unlock()
 	term.Send([]byte("NW_RELOAD\r"))
+	return true
 }
 
 func (w *Workspace) schedulePostEditSync(st *paneInputState) {

@@ -156,6 +156,24 @@ func architectureRules() []boundaryRule {
 				},
 			},
 		},
+		{
+			Name: "edge-host-strict-isolation",
+			TargetPrefixes: []string{
+				modulePrefix + "/cmd/neowarp-edge",
+			},
+			Forbid: forbiddenSpec{
+				Prefix: []string{
+					modulePrefix + "/core/chat",
+					modulePrefix + "/core/bots/service",
+					"modernc.org/sqlite",
+					modulePrefix + "/platform/store",
+					mygoPrefix,
+					modulePrefix + "/desktop",
+					modulePrefix + "/runtime/terminal",
+				},
+				Contains: []string{"ghostty", "libghostty", "webview", "webkit"},
+			},
+		},
 	}
 }
 

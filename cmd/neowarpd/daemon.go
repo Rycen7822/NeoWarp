@@ -27,6 +27,7 @@ import (
 	botsservice "github.com/Rycen7822/NeoWarp/core/bots/service"
 	"github.com/Rycen7822/NeoWarp/core/chat"
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters"
+	"github.com/Rycen7822/NeoWarp/core/chat/adapters/acp"
 	"github.com/Rycen7822/NeoWarp/core/chat/catalog"
 	"github.com/Rycen7822/NeoWarp/core/chat/checkpoints"
 	"github.com/Rycen7822/NeoWarp/core/controlspec"
@@ -1059,6 +1060,26 @@ func (d *Daemon) RegisterReloadConfigHook(fn func(dataDir string) (string, int, 
 	d.reloadHooksMu.Lock()
 	d.onReloadConfigHooks = append(d.onReloadConfigHooks, fn)
 	d.reloadHooksMu.Unlock()
+}
+
+func (d *Daemon) initDeclarativeOverlays() {
+	if d == nil {
+		return
+	}
+	if _, err := acp.SetOverlayDir(d.cfg.DataDir); err != nil && d.logger != nil {
+		d.logger.Warn("load acp registry overlays", "err", err)
+	}
+	if err := home.SetOverlayDataDir(d.cfg.DataDir); err != nil && d.logger != nil {
+		d.logger.Warn("load bots home overlays", "err", err)
+	}
+	d.RegisterReloadConfigHook(func(_ string) (string, int, error) {
+		n, err := acp.ReloadRegistryOverlays()
+		return "acp-registry", n, err
+	})
+	d.RegisterReloadConfigHook(func(_ string) (string, int, error) {
+		err := home.ReloadOverrides()
+		return "bots-home", len(home.BuiltinWarehouseTemplates()), err
+	})
 }
 
 func (d *Daemon) handleDaemonReloadConfig(ctx context.Context, raw json.RawMessage) (any, error) {

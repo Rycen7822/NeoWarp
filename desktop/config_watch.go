@@ -4,16 +4,20 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
 	"github.com/Rycen7822/NeoWarp/desktop/kit"
+	"github.com/Rycen7822/NeoWarp/desktop/theme"
 	"github.com/Rycen7822/NeoWarp/desktop/workspace"
 	"github.com/Rycen7822/NeoWarp/platform/config"
 	"github.com/Rycen7822/NeoWarp/platform/i18n"
 	termcontract "github.com/Rycen7822/NeoWarp/runtime/terminal"
+	termshell "github.com/Rycen7822/NeoWarp/runtime/terminal/shell"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -83,13 +87,85 @@ func (sh *Shell) saveSettings(ctx context.Context, st config.Settings) error {
 	return nil
 }
 
+func dirTreeFingerprint(roots ...string) string {
+	const (
+		maxEntries = 256
+		maxBytes   = 1 << 20
+		maxDepth   = 6
+	)
+	type entry struct {
+		key  string
+		path string
+		size int64
+	}
+	var found []entry
+	for _, root := range roots {
+		cleanRoot := strings.TrimSpace(root)
+		if cleanRoot == "" {
+			continue
+		}
+		info, err := os.Stat(cleanRoot)
+		if err != nil || !info.IsDir() {
+			continue
+		}
+		_ = filepath.WalkDir(cleanRoot, func(p string, d fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return nil
+			}
+			if len(found) >= maxEntries {
+				return fs.SkipAll
+			}
+			if d.Type()&os.ModeSymlink != 0 {
+				if d.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			rel, rerr := filepath.Rel(cleanRoot, p)
+			if rerr != nil {
+				return nil
+			}
+			rel = filepath.ToSlash(rel)
+			if d.IsDir() {
+				if rel != "." && strings.Count(rel, "/") >= maxDepth {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			fi, ierr := d.Info()
+			if ierr != nil || fi.Size() > maxBytes {
+				return nil
+			}
+			found = append(found, entry{key: cleanRoot + "|" + rel, path: p, size: fi.Size()})
+			return nil
+		})
+	}
+	if len(found) == 0 {
+		return ""
+	}
+	sort.Slice(found, func(i, j int) bool { return found[i].key < found[j].key })
+	h := sha256.New()
+	for _, item := range found {
+		raw, err := os.ReadFile(item.path)
+		if err != nil {
+			continue
+		}
+		_, _ = h.Write([]byte(item.key))
+		_, _ = h.Write([]byte{0})
+		_, _ = h.Write(raw)
+		_, _ = h.Write([]byte{0})
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
 func (sh *Shell) startConfigWatcher() {
 	if sh == nil || sh.closed.Load() {
 		return
 	}
 	settingsPath := sh.settingsFilePath()
 	customTheme := strings.TrimSpace(sh.Settings().Theme.CustomPath)
-	if settingsPath == "" && customTheme == "" {
+	dataDir := strings.TrimSpace(sh.cfg.DataDir)
+	if settingsPath == "" && customTheme == "" && dataDir == "" {
 		return
 	}
 	sh.configWatchMu.Lock()
@@ -170,6 +246,26 @@ func (sh *Shell) runConfigWatchLoop(ctx context.Context, settingsPath string, pe
 	}
 	syncThemeBaseline()
 
+	dataDir := strings.TrimSpace(sh.cfg.DataDir)
+	localesDir := ""
+	themesDir := ""
+	bootstrapDir := ""
+	var daemonPluginDirs []string
+	if dataDir != "" {
+		localesDir = filepath.Join(dataDir, "locales")
+		themesDir = filepath.Join(dataDir, "themes")
+		bootstrapDir = filepath.Join(dataDir, "plugins", "bootstrap")
+		daemonPluginDirs = []string{
+			filepath.Join(dataDir, "plugins", "acp.d"),
+			filepath.Join(dataDir, "plugins", "warehouse"),
+			filepath.Join(dataDir, "plugins", "openui"),
+		}
+	}
+	localesHash := dirTreeFingerprint(localesDir)
+	themesHash := dirTreeFingerprint(themesDir)
+	bootstrapHash := dirTreeFingerprint(bootstrapDir)
+	daemonPluginsHash := dirTreeFingerprint(daemonPluginDirs...)
+
 	ticker := time.NewTicker(period)
 	defer ticker.Stop()
 
@@ -246,8 +342,127 @@ func (sh *Shell) runConfigWatchLoop(ctx context.Context, settingsPath string, pe
 					}
 				}
 			}
+
+			if dataDir != "" {
+				if cur := dirTreeFingerprint(localesDir); cur != localesHash {
+					if !waitDebounce() {
+						return
+					}
+					if fresh := dirTreeFingerprint(localesDir); fresh != localesHash {
+						localesHash = fresh
+						sh.reloadLocaleOverlaysFromDisk(dataDir)
+					}
+				}
+				if cur := dirTreeFingerprint(themesDir); cur != themesHash {
+					if !waitDebounce() {
+						return
+					}
+					if fresh := dirTreeFingerprint(themesDir); fresh != themesHash {
+						themesHash = fresh
+						sh.reloadThemeDirFromDisk(dataDir)
+					}
+				}
+				if cur := dirTreeFingerprint(bootstrapDir); cur != bootstrapHash {
+					if !waitDebounce() {
+						return
+					}
+					if fresh := dirTreeFingerprint(bootstrapDir); fresh != bootstrapHash {
+						bootstrapHash = fresh
+						sh.reloadBootstrapOverlaysFromDisk(dataDir)
+					}
+				}
+				if cur := dirTreeFingerprint(daemonPluginDirs...); cur != daemonPluginsHash {
+					if !waitDebounce() {
+						return
+					}
+					if fresh := dirTreeFingerprint(daemonPluginDirs...); fresh != daemonPluginsHash {
+						daemonPluginsHash = fresh
+						sh.reloadDaemonPluginsFromDisk(ctx)
+					}
+				}
+			}
 		}
 	}
+}
+
+func (sh *Shell) reloadLocaleOverlaysFromDisk(dataDir string) {
+	if sh == nil || sh.closed.Load() || strings.TrimSpace(dataDir) == "" {
+		return
+	}
+	_, _ = i18n.LoadOverlays(dataDir)
+	sh.postSurfaceUI(func() {
+		if sh.closed.Load() {
+			return
+		}
+		normLocale := i18n.NormalizeLocale(string(sh.Settings().Locale))
+		if sh.tr != nil {
+			sh.tr.SetLocale(normLocale)
+		}
+		if sh.workspace != nil {
+			sh.workspace.SetLocale(normLocale)
+		}
+		sh.bumpChrome()
+	})
+}
+
+func (sh *Shell) reloadThemeDirFromDisk(dataDir string) {
+	if sh == nil || sh.closed.Load() || strings.TrimSpace(dataDir) == "" {
+		return
+	}
+	entries, _ := theme.DiscoverCustomThemes(dataDir)
+	ref := sh.Settings().Theme
+	resolved, _, _ := ResolveThemeWithDataDir(ref, dataDir)
+	sh.postSurfaceUI(func() {
+		if sh.closed.Load() {
+			return
+		}
+		sh.mu.Lock()
+		sh.customThemes = entries
+		if resolved != nil {
+			sh.resolvedTheme = resolved
+			tb := buildThemeBundle(resolved, sh.settings)
+			sh.tokens = tb.tokens
+			sh.uiTheme = tb.uiTheme
+			sh.editorTheme = tb.editorTheme
+			sh.editorState.Theme = tb.editorTheme
+			sh.diffState.Theme = tb.editorTheme
+			tokensCopy := tb.tokens
+			sh.mu.Unlock()
+			sh.applyWorkbenchTokensNoSave(tokensCopy)
+			if sh.workspace != nil {
+				sh.workspace.SetTheme(resolved)
+			}
+			sh.syncWindowAppearance()
+		} else {
+			sh.mu.Unlock()
+		}
+		sh.bumpChrome()
+	})
+}
+
+func (sh *Shell) reloadBootstrapOverlaysFromDisk(dataDir string) {
+	if sh == nil || sh.closed.Load() || strings.TrimSpace(dataDir) == "" {
+		return
+	}
+	termshell.SetBootstrapOverlayDir(dataDir)
+	bootDir := strings.TrimSpace(sh.cfg.BootstrapDir)
+	if bootDir == "" {
+		bootDir = filepath.Join(dataDir, "bootstrap")
+	}
+	_, _ = termshell.StageBootstrapScripts(bootDir)
+	sh.postSurfaceUI(func() {
+		if sh.closed.Load() || sh.workspace == nil {
+			return
+		}
+		sh.workspace.ReloadIdleShells()
+	})
+}
+
+func (sh *Shell) reloadDaemonPluginsFromDisk(ctx context.Context) {
+	if sh == nil || sh.closed.Load() || sh.wb == nil || sh.wb.ade == nil || !sh.wb.ade.DaemonConnected() {
+		return
+	}
+	_, _ = sh.wb.ade.ReloadDaemonConfig(ctx, "plugins-updated")
 }
 
 func (sh *Shell) reloadSettingsFromDisk(ctx context.Context) {
@@ -261,6 +476,9 @@ func (sh *Shell) reloadSettingsFromDisk(ctx context.Context) {
 	sh.postSurfaceUI(func() {
 		sh.applyExternalSettingsOnUI(loaded)
 	})
+	if sh.wb != nil && sh.wb.ade != nil && sh.wb.ade.DaemonConnected() {
+		_, _ = sh.wb.ade.ReloadDaemonConfig(ctx, "settings-updated")
+	}
 }
 
 func (sh *Shell) reloadCustomThemeFromDisk(customPath string) {
@@ -319,7 +537,7 @@ func (sh *Shell) applyExternalSettingsOnUI(loaded config.Settings) {
 	if sh == nil || sh.closed.Load() {
 		return
 	}
-	resolved, _, _ := ResolveTheme(loaded.Theme)
+	resolved, _, _ := ResolveThemeWithDataDir(loaded.Theme, sh.cfg.DataDir)
 	km, kmErr := config.NewKeymap(loaded.Keybindings)
 
 	sh.mu.Lock()

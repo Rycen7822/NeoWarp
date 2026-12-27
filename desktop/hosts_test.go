@@ -41,6 +41,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/platform/i18n"
 	"github.com/Rycen7822/NeoWarp/platform/ipc"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
+	"github.com/Rycen7822/NeoWarp/runtime/edge"
 	termcontract "github.com/Rycen7822/NeoWarp/runtime/terminal"
 	"github.com/egoist/mygo/ui"
 )
@@ -7341,5 +7342,270 @@ func TestBoundSSHTerminalTabPreservesFilesOnOSC7AndSelectTab(t *testing.T) {
 	if revHost.Kind != wscontract.HostRemote || sh.wb.reviewState.RepoRoot() != "" {
 		t.Fatalf("expected cleared remote review target after SelectTab(ssh), host=%+v root=%q",
 			revHost, sh.wb.reviewState.RepoRoot())
+	}
+}
+
+func TestEdgeManagerLazyWiringFeedsMCPAndRemoteLSPLifecycle(t *testing.T) {
+	loadGhosttyForTest(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	edgeDataDir := t.TempDir()
+	edgeEP, err := ipc.NamedEndpoint(edgeDataDir, "edge-wire-test")
+	if err != nil {
+		t.Fatalf("NamedEndpoint: %v", err)
+	}
+	ln, err := ipc.Listen(edgeEP)
+	if err != nil {
+		t.Fatalf("ipc.Listen edge: %v", err)
+	}
+	defer func() { _ = ln.Close() }()
+
+	var (
+		edgeFeedReads    atomic.Int32
+		edgeFeedAcquires atomic.Int32
+		edgeLSPAcquires  atomic.Int32
+		edgeLSPShutdowns atomic.Int32
+		daemonFeedReads  atomic.Int32
+		gatewaySyncMu    sync.Mutex
+		syncedGateways   []rpcv1.EdgeGatewayConfig
+	)
+
+	edgeSrv := ipc.NewServer(ipc.ServerConfig{
+		ServerName: "neowarp-edge",
+		Version:    "1.0.0-test",
+		Features:   []string{"feeds.v1", "mcp.gateway.v1", "lsp.v1"},
+	})
+	edgeSrv.Register(rpcv1.MethodEventSubscribe, func(rctx context.Context, raw json.RawMessage) (any, error) {
+		var p struct {
+			Topic string `json:"topic"`
+		}
+		_ = json.Unmarshal(raw, &p)
+		return map[string]any{"ok": true}, edgeSrv.SubscribeConn(rctx, p.Topic)
+	})
+	edgeSrv.Register(rpcv1.MethodEventUnsubscribe, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"ok": true}, nil
+	})
+	edgeSrv.Register(rpcv1.MethodEdgeMCPInfo, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return rpcv1.EdgeMCPInfoResult{
+			Enabled: true,
+			URL:     "http://127.0.0.1:49321/ade/mcp",
+			MCPURL:  "http://127.0.0.1:49321/ade/mcp",
+			Port:    49321,
+		}, nil
+	})
+	edgeSrv.Register(rpcv1.MethodFeedLeaseAcquire, func(_ context.Context, _ json.RawMessage) (any, error) {
+		edgeFeedAcquires.Add(1)
+		return map[string]any{"state": "running"}, nil
+	})
+	edgeSrv.Register(rpcv1.MethodFeedRead, func(_ context.Context, _ json.RawMessage) (any, error) {
+		edgeFeedReads.Add(1)
+		return map[string]any{"status": "running", "seq": 7, "source": "edge"}, nil
+	})
+	edgeSrv.Register(rpcv1.MethodLSPAcquire, func(_ context.Context, raw json.RawMessage) (any, error) {
+		var p rpcv1.LSPAcquireParams
+		_ = json.Unmarshal(raw, &p)
+		edgeLSPAcquires.Add(1)
+		return rpcv1.LSPAcquireResult{
+			LeaseID:     "lease-edge-1",
+			Language:    p.Language,
+			WorkspaceID: p.WorkspaceID,
+			Active:      true,
+		}, nil
+	})
+	edgeSrv.Register(rpcv1.MethodLSPRelease, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"ok": true}, nil
+	})
+	edgeSrv.Register(rpcv1.MethodLSPStatus, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return rpcv1.LSPStatusResult{ActiveCount: int(edgeLSPAcquires.Load())}, nil
+	})
+	edgeSrv.Register(rpcv1.MethodLSPShutdown, func(_ context.Context, raw json.RawMessage) (any, error) {
+		var p rpcv1.LSPShutdownParams
+		_ = json.Unmarshal(raw, &p)
+		if p.All {
+			edgeLSPShutdowns.Add(1)
+		}
+		return rpcv1.LSPShutdownResult{OK: true, Stopped: 1}, nil
+	})
+
+	srvCtx, srvCancel := context.WithCancel(ctx)
+	defer srvCancel()
+	go func() { _ = edgeSrv.Serve(srvCtx, ln) }()
+
+	daemonSrv := ipc.NewServer(ipc.ServerConfig{ServerName: "neowarpd", Version: "1.0.0-test"})
+	daemonSrv.Register(rpcv1.MethodDaemonSetEdgeGateway, func(_ context.Context, raw json.RawMessage) (any, error) {
+		var p rpcv1.DaemonSetEdgeGatewayParams
+		_ = json.Unmarshal(raw, &p)
+		gatewaySyncMu.Lock()
+		syncedGateways = append(syncedGateways, p.EdgeGatewayConfig)
+		gatewaySyncMu.Unlock()
+		return rpcv1.DaemonSetEdgeGatewayResult{OK: true, Enabled: p.Enabled, MCPURL: p.MCPURL}, nil
+	})
+	daemonSrv.Register(rpcv1.MethodFeedRead, func(_ context.Context, _ json.RawMessage) (any, error) {
+		daemonFeedReads.Add(1)
+		return map[string]any{"status": "running", "source": "daemon"}, nil
+	})
+	daemonDialer := func(dctx context.Context, _ ipc.Endpoint, cfg ipc.ClientConfig) (*ipc.Client, error) {
+		cSide, sSide := net.Pipe()
+		go func() { _ = daemonSrv.ServeConn(dctx, sSide) }()
+		return ipc.NewClient(cSide, cfg), nil
+	}
+
+	edgeMgr := edge.NewManager(edge.ManagerConfig{
+		DataDir:         edgeDataDir,
+		DefaultEndpoint: &edgeEP,
+	})
+	defer edgeMgr.Close()
+
+	sh, err := NewShell(ShellConfig{
+		DataDir:      t.TempDir(),
+		ConnFactory:  pipeConnFactory,
+		DaemonDialer: daemonDialer,
+		EdgeManager:  edgeMgr,
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+
+	if d := sh.ADEDiagnostics(); !d.BasicModeClean || d.EdgeConnected {
+		t.Fatalf("cold startup must keep BasicModeClean=true and EdgeConnected=false, got %+v", d)
+	}
+	if edgeMgr.Connected() || sh.LSPManager().ActiveCount() != 0 {
+		t.Fatalf("expected zero cold-start edge connection or LSP servers")
+	}
+
+	daemonEP := ipc.Endpoint{Kind: ipc.TransportNamedPipe, Address: "mock-daemon"}
+	if _, err := sh.wb.ade.ConnectDaemon(ctx, &daemonEP); err != nil {
+		t.Fatalf("ConnectDaemon: %v", err)
+	}
+
+	st, err := sh.wb.ade.FeedLeaseAcquire(ctx, "board-1", "feed-edge-1")
+	if err != nil || st != "running" {
+		t.Fatalf("FeedLeaseAcquire via edge = (%q, %v), want (running, nil)", st, err)
+	}
+	snap, err := sh.wb.ade.FeedReadWithOptions(ctx, "feed-edge-1", nil, false)
+	if err != nil || snap["source"] != "edge" {
+		t.Fatalf("FeedReadWithOptions via edge = (%+v, %v)", snap, err)
+	}
+	if edgeFeedAcquires.Load() != 1 || edgeFeedReads.Load() != 1 || daemonFeedReads.Load() != 0 {
+		t.Fatalf("unexpected feed routing counts: edgeAcq=%d edgeRead=%d daemonRead=%d",
+			edgeFeedAcquires.Load(), edgeFeedReads.Load(), daemonFeedReads.Load())
+	}
+
+	waitSynced := func(wantCount int) {
+		t.Helper()
+		dl := time.Now().Add(2 * time.Second)
+		for time.Now().Before(dl) {
+			gatewaySyncMu.Lock()
+			n := len(syncedGateways)
+			gatewaySyncMu.Unlock()
+			if n >= wantCount {
+				return
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		gatewaySyncMu.Lock()
+		defer gatewaySyncMu.Unlock()
+		t.Fatalf("expected >= %d daemon.set_edge_gateway syncs, got %+v", wantCount, syncedGateways)
+	}
+	waitSynced(1)
+	gatewaySyncMu.Lock()
+	firstSync := syncedGateways[0]
+	gatewaySyncMu.Unlock()
+	if !firstSync.Enabled || firstSync.MCPURL != "http://127.0.0.1:49321/ade/mcp" || firstSync.EndpointAddress != edgeEP.Address {
+		t.Fatalf("unexpected synced EdgeGatewayConfig: %+v", firstSync)
+	}
+
+	if _, err := edgeSrv.PublishEvent("feed", rpcv1.MethodFeedEvent, map[string]any{
+		"feed_id": "feed-edge-1",
+		"state":   "idle_grace",
+	}); err != nil {
+		t.Fatalf("PublishEvent feed: %v", err)
+	}
+	dl := time.Now().Add(2 * time.Second)
+	for time.Now().Before(dl) {
+		sh.feedStatesMu.Lock()
+		got := sh.feedStatesCache["feed-edge-1"]
+		sh.feedStatesMu.Unlock()
+		if got == "idle_grace" {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	sh.feedStatesMu.Lock()
+	gotFeedState := sh.feedStatesCache["feed-edge-1"]
+	sh.feedStatesMu.Unlock()
+	if gotFeedState != "idle_grace" {
+		t.Fatalf("edge feed.event subscription did not update shell feed state: got %q", gotFeedState)
+	}
+
+	if oldCli := sh.wb.ade.DaemonClient(); oldCli != nil {
+		_ = oldCli.Close()
+	}
+	snapAfterDrop, err := sh.wb.ade.FeedReadWithOptions(ctx, "feed-edge-1", nil, false)
+	if err != nil || snapAfterDrop["source"] != "edge" {
+		t.Fatalf("edge feed read must survive neowarpd drop: snap=%+v err=%v", snapAfterDrop, err)
+	}
+
+	if _, err := sh.wb.ade.ConnectDaemon(ctx, &daemonEP); err != nil {
+		t.Fatalf("reconnect daemon: %v", err)
+	}
+	waitSynced(2)
+
+	wsMeta := wscontract.Workspace{ID: "ws-edge", Host: wscontract.Host{Kind: wscontract.HostLocal, ID: "local"}}
+	conn, rel, err := sh.LSPManager().Acquire(ctx, "go", wsMeta)
+	if err != nil || conn == nil || rel == nil {
+		t.Fatalf("RemoteLSP.Acquire via edge failed: %v", err)
+	}
+	if edgeLSPAcquires.Load() != 1 {
+		t.Fatalf("expected 1 lsp.acquire on edge, got %d", edgeLSPAcquires.Load())
+	}
+
+	if err := sh.CloseForHotSwap(); err != nil {
+		t.Fatalf("CloseForHotSwap: %v", err)
+	}
+	if edgeLSPShutdowns.Load() != 0 {
+		t.Fatalf("CloseForHotSwap must NOT shut down remote edge LSP servers, got %d shutdowns", edgeLSPShutdowns.Load())
+	}
+
+	sh2, err := NewShell(ShellConfig{
+		DataDir:      t.TempDir(),
+		ConnFactory:  pipeConnFactory,
+		DaemonDialer: daemonDialer,
+		EdgeManager:  edgeMgr,
+	})
+	if err != nil {
+		t.Fatalf("NewShell sh2: %v", err)
+	}
+	conn2, rel2, err := sh2.LSPManager().Acquire(ctx, "go", wsMeta)
+	if err != nil || conn2 == nil || rel2 == nil {
+		t.Fatalf("sh2 RemoteLSP.Acquire failed: %v", err)
+	}
+	if err := sh2.Close(); err != nil {
+		t.Fatalf("sh2.Close: %v", err)
+	}
+	if edgeLSPShutdowns.Load() != 1 {
+		t.Fatalf("normal Close() must shut down remote edge LSP servers cleanly, got %d", edgeLSPShutdowns.Load())
+	}
+
+	fallbackHost, err := NewADEHost(ADEHostConfig{
+		DataDir:        t.TempDir(),
+		DaemonDialer:   daemonDialer,
+		EdgeBinaryPath: filepath.Join(t.TempDir(), "missing-neowarp-edge"),
+	})
+	if err != nil {
+		t.Fatalf("NewADEHost fallback: %v", err)
+	}
+	defer func() { _ = fallbackHost.Close(ctx) }()
+	if fallbackHost.EdgeManager().Available() {
+		t.Fatal("missing edge binary must report Available() == false")
+	}
+	if _, err := fallbackHost.ConnectDaemon(ctx, &daemonEP); err != nil {
+		t.Fatalf("fallback ConnectDaemon: %v", err)
+	}
+	fbSnap, err := fallbackHost.FeedReadWithOptions(ctx, "feed-fallback", nil, false)
+	if err != nil || fbSnap["source"] != "daemon" || daemonFeedReads.Load() != 1 {
+		t.Fatalf("missing edge binary must fall back to primary neowarpd: snap=%+v err=%v count=%d",
+			fbSnap, err, daemonFeedReads.Load())
 	}
 }

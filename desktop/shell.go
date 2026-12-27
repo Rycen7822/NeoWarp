@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -37,6 +38,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/platform/i18n"
 	"github.com/Rycen7822/NeoWarp/platform/ipc"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
+	"github.com/Rycen7822/NeoWarp/runtime/edge"
 	termcontract "github.com/Rycen7822/NeoWarp/runtime/terminal"
 	"github.com/Rycen7822/NeoWarp/runtime/terminal/ptyhost"
 	"github.com/Rycen7822/NeoWarp/runtime/terminal/session"
@@ -103,6 +105,9 @@ type ShellConfig struct {
 	DaemonDialer         DaemonDialFunc
 	DaemonSpawner        DaemonSpawnFunc
 	DaemonClientConfig   ipc.ClientConfig
+	EdgeManager          *edge.Manager
+	EdgeBinaryPath       string
+	EdgeEndpoint         *ipc.Endpoint
 	BotsActions          botsui.BotActions
 
 	incomingSwap *incomingHotSwap
@@ -119,6 +124,7 @@ type Shell struct {
 	settings      config.Settings
 	keymap        *config.Keymap
 	resolvedTheme *theme.ResolvedTheme
+	customThemes  []theme.CustomThemeEntry
 	tokens        kit.Tokens
 	uiTheme       *ui.Theme
 	editorTheme   *editor.Theme
@@ -315,6 +321,12 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 	cfg.DataDir = absIfSet(cfg.DataDir)
 	cfg.BootstrapDir = absIfSet(cfg.BootstrapDir)
 	cfg.TerminalDir = absIfSet(cfg.TerminalDir)
+	var customThemes []theme.CustomThemeEntry
+	if cfg.DataDir != "" {
+		_, _ = i18n.LoadOverlays(cfg.DataDir)
+		termshell.SetBootstrapOverlayDir(cfg.DataDir)
+		customThemes, _ = theme.DiscoverCustomThemes(cfg.DataDir)
+	}
 	ctx := context.Background()
 	settings := config.DefaultSettings()
 	if cfg.Settings != nil {
@@ -333,7 +345,7 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 		km, _ = config.NewKeymap(nil)
 	}
 
-	resolvedTheme, _, _ := ResolveTheme(settings.Theme)
+	resolvedTheme, _, _ := ResolveThemeWithDataDir(settings.Theme, cfg.DataDir)
 	tb := buildThemeBundle(resolvedTheme, settings)
 
 	mode := cfg.InitialMode
@@ -363,6 +375,7 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 		settings:      settings,
 		keymap:        km,
 		resolvedTheme: resolvedTheme,
+		customThemes:  customThemes,
 		tokens:        tb.tokens,
 		uiTheme:       tb.uiTheme,
 		editorTheme:   tb.editorTheme,
@@ -1441,7 +1454,7 @@ func (sh *Shell) CloseCommandPalette() { sh.paletteState.ClosePalette() }
 func (sh *Shell) CommandPaletteOpen() bool { return sh.paletteState.IsOpen() }
 
 func (sh *Shell) SetTheme(ref config.ThemeRef) error {
-	resolved, _, importErr := ResolveTheme(ref)
+	resolved, _, importErr := ResolveThemeWithDataDir(ref, sh.cfg.DataDir)
 	sh.mu.Lock()
 	sh.settings.Theme = ref
 	sh.resolvedTheme = resolved
@@ -1463,6 +1476,17 @@ func (sh *Shell) SetTheme(ref config.ThemeRef) error {
 	sh.syncWindowAppearance()
 	sh.bumpChrome()
 	return importErr
+}
+
+// CustomThemes returns a snapshot of discovered custom themes from <dataDir>/themes/*.json.
+func (sh *Shell) CustomThemes() []theme.CustomThemeEntry {
+	if sh == nil {
+		return nil
+	}
+	sh.mu.RLock()
+	out := slices.Clone(sh.customThemes)
+	sh.mu.RUnlock()
+	return out
 }
 
 func (sh *Shell) SetLocale(loc config.Locale) {
@@ -2157,6 +2181,7 @@ func Run(cfg ShellConfig) error {
 		}
 	}
 	if cfg.BootstrapDir == "" && dataDir != "" {
+		termshell.SetBootstrapOverlayDir(dataDir)
 		bootDir := filepath.Join(dataDir, "bootstrap")
 		if _, err := termshell.StageBootstrapScripts(bootDir); err == nil {
 			cfg.BootstrapDir = bootDir
