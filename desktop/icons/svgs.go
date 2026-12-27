@@ -21,6 +21,8 @@ const (
 	Settings            = "settings"
 	Project             = "project"
 	Agent               = "agent"
+	SubagentSpawn       = "subagent-spawn"
+	SubagentKill        = "subagent-kill"
 	ChevronRight        = "chevron-right"
 	ChevronDown         = "chevron-down"
 	ChevronLeft         = "chevron-left"
@@ -219,6 +221,31 @@ var canonicalSVGs = map[string]string{
 			`<circle cx="8" cy="2.5" r="0.75"/>` +
 			`<line x1="6" y1="9.1" x2="6" y2="10.1"/>` +
 			`<line x1="10" y1="9.1" x2="10" y2="10.1"/>`,
+	),
+
+	SubagentSpawn: linearSVG(
+		`<path d="M3 2.5H6L7 3.5V6.5L6 7.5H3L2 6.5V3.5Z" stroke-width="0.725" stroke-opacity="0.68"/>` +
+			`<path d="M11.5 8.75L13.75 11L11.5 13.25L9.25 11Z" stroke-width="0.725"/>` +
+			`<path d="M4.5 7.5V11H8.75M7.75 10L8.75 11L7.75 12" stroke-width="0.5125" stroke-opacity="0.82"/>` +
+			`<circle cx="4.5" cy="5" r="0.7" fill="currentColor" fill-opacity="0.72" stroke="none"/>` +
+			`<path d="M11.5 10.3L12.2 11L11.5 11.7L10.8 11Z" fill="currentColor" stroke="none"/>` +
+			`<path d="M8.75 9.25V8.25H9.75M13.25 8.25H14.25V9.25M14.25 12.75V13.75H13.25M9.75 13.75H8.75V12.75" ` +
+			`stroke-width="0.3" stroke-opacity="0.42"/>` +
+			`<line x1="4.5" y1="9" x2="5.25" y2="9" stroke-width="0.3" stroke-opacity="0.42"/>` +
+			`<line x1="6.25" y1="10.25" x2="6.25" y2="11" stroke-width="0.3" stroke-opacity="0.42"/>`,
+	),
+
+	SubagentKill: linearSVG(
+		`<path d="M3 2.5H6L6.75 3.25V6.25L6 7H3L2.25 6.25V3.25Z" stroke-width="0.675"/>` +
+			`<line x1="5.625" y1="11.875" x2="7.375" y2="9.625" stroke-width="0.675"/>` +
+			`<path d="M10.625 10.125L12.375 11.875M12.375 10.125L10.625 11.875" stroke-width="0.675"/>` +
+			`<path d="M4.5 7V10.75H5.5M7.5 10.75H9" stroke-width="0.4875" stroke-opacity="0.48"/>` +
+			`<path d="M10 8.75L11.05 8.75M11.85 8.75L12.9 8.75M13.495 9.245L13.75 9.5L13.75 10.189` +
+			`M13.75 10.989L13.75 12.039M13.51 12.74L13 13.25L12.671 13.25M11.871 13.25L10.821 13.25` +
+			`M10.021 13.25L10 13.25L9.273 12.523M9.25 11.732L9.25 10.682M9.25 9.882L9.25 9.5L9.722 9.028" ` +
+			`stroke-width="0.4875" stroke-opacity="0.48"/>` +
+			`<circle cx="4.5" cy="4.75" r="0.65" fill="currentColor" stroke="none"/>` +
+			`<path d="M1.75 3H2.375M3 1.75V2.375M6.25 1.75V2.375M7.125 3H7.75" stroke-width="0.3125" stroke-opacity="0.45"/>`,
 	),
 
 	ChevronRight: linearSVG(`<path d="M5 3L11 8L5 13"/>`),

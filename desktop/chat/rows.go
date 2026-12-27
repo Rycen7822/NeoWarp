@@ -2330,9 +2330,9 @@ func renderSubagentRunRow(ct chatTokens, state *SessionState, actions ChatAction
 	rowEl.OnFocus(func(on bool) { focused.Set(on) })
 	rowEl.OnClick(openSubagent)
 	rowEl.Children(func() {
-		ui.Box().Style(s.TextColor(ct.MutedInk), s.NoShrink(true)).Children(func() {
-			icons.Render(icons.Agent, 14)
-		})
+		renderStepIconSlot(ct, func() {
+			icons.Render(icons.SubagentSpawn, stepRowIconSize(ct)+1)
+		}, s.TextColor(ct.MutedInk))
 		renderStatusDot(7, dotColor)
 		ui.Text(spawnVerb).Style(
 			ct.sansStyle(ct.BodySize, s.Regular),

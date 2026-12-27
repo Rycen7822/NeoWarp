@@ -535,6 +535,8 @@ func renderStepToolIcon(iconName string, ct chatTokens, live bool, override s.Co
 		renderSearchLensIcon(searchLensSize(ct), ct, live, override)
 	case icons.Terminal:
 		renderCommandTerminalIcon(commandTerminalSize(ct), ct, live, override)
+	case icons.SubagentSpawn, icons.SubagentKill:
+		icons.Render(iconName, stepRowIconSize(ct)+1)
 	default:
 		icons.Render(iconName, stepRowIconSize(ct))
 	}

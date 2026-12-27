@@ -2564,29 +2564,29 @@ func TestSubagentSpawnAndKillToolPresentation(t *testing.T) {
 	}
 
 	pEN := resolveToolBlockPresentation(enToks, spawnDone)
-	if pEN.displayVerb != "Spawned subagent" || pEN.target != "daemon-agent-audit" || pEN.iconName != icons.Agent {
+	if pEN.displayVerb != "Spawned subagent" || pEN.target != "daemon-agent-audit" || pEN.iconName != icons.SubagentSpawn {
 		t.Fatalf("en spawn done presentation = %+v", pEN)
 	}
 	pZH := resolveToolBlockPresentation(zhToks, spawnDone)
-	if pZH.displayVerb != "已启动子代理" || pZH.target != "daemon-agent-audit" || pZH.iconName != icons.Agent {
+	if pZH.displayVerb != "已启动子代理" || pZH.target != "daemon-agent-audit" || pZH.iconName != icons.SubagentSpawn {
 		t.Fatalf("zh spawn done presentation = %+v", pZH)
 	}
 	kEN := resolveToolBlockPresentation(enToks, killDone)
-	if kEN.displayVerb != "Killed subagent" || kEN.target != "plugin-arch-verifier" || kEN.iconName != icons.Agent {
+	if kEN.displayVerb != "Killed subagent" || kEN.target != "plugin-arch-verifier" || kEN.iconName != icons.SubagentKill {
 		t.Fatalf("en kill done presentation = %+v", kEN)
 	}
 	kZH := resolveToolBlockPresentation(zhToks, killDone)
-	if kZH.displayVerb != "已终止子代理" || kZH.target != "plugin-arch-verifier" || kZH.iconName != icons.Agent {
+	if kZH.displayVerb != "已终止子代理" || kZH.target != "plugin-arch-verifier" || kZH.iconName != icons.SubagentKill {
 		t.Fatalf("zh kill done presentation = %+v", kZH)
 	}
 
 	liveLbl, liveIcon := formatLiveStepStatus(zhToks, spawnLive)
-	if liveLbl != "正在启动子代理 daemon-agent-audit" || liveIcon != icons.Agent {
+	if liveLbl != "正在启动子代理 daemon-agent-audit" || liveIcon != icons.SubagentSpawn {
 		t.Fatalf("zh spawn live status = (%q, %q)", liveLbl, liveIcon)
 	}
 
-	if ic := toolBlockIcon(ToolBlock{Kind: "tool", Name: "task_stop", Status: ToolStatusDone}); ic != icons.Agent {
-		t.Fatalf("task_stop icon = %q, want %q", ic, icons.Agent)
+	if ic := toolBlockIcon(ToolBlock{Kind: "tool", Name: "task_stop", Status: ToolStatusDone}); ic != icons.SubagentKill {
+		t.Fatalf("task_stop icon = %q, want %q", ic, icons.SubagentKill)
 	}
 
 	st := NewSessionState("s-sub-verb", "Sub Verb")

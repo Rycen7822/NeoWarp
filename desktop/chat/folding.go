@@ -115,7 +115,7 @@ func toolBlockIcon(b ToolBlock) string {
 		return icons.AlertTriangle
 	}
 	if isSubagentBlock(b) {
-		return icons.Agent
+		return icons.SubagentSpawn
 	}
 	if isReasoningBlock(b) {
 		return icons.Lightbulb
@@ -151,12 +151,19 @@ func toolBlockIcon(b ToolBlock) string {
 		strings.Contains(lower, "http") || strings.Contains(lower, "url") ||
 		strings.Contains(lower, "browse"):
 		return icons.Globe
-	case strings.Contains(lower, "subagent") || strings.Contains(lower, "swarm") ||
-		strings.Contains(lower, "close_agent") || strings.Contains(lower, "kill_agent") ||
-		strings.Contains(lower, "interrupt_agent") || strings.Contains(lower, "wait_agent") ||
-		strings.Contains(lower, "list_agents") || strings.Contains(lower, "send_input") ||
+	case strings.Contains(lower, "spawn_subagent") || strings.Contains(lower, "swarm_add"):
+		return icons.SubagentSpawn
+	case strings.Contains(lower, "kill_subagent") || strings.Contains(lower, "swarm_kill") ||
+		strings.Contains(lower, "close_agent") || strings.Contains(lower, "closeagent") ||
+		strings.Contains(lower, "kill_agent") || strings.Contains(lower, "interrupt_agent") ||
+		strings.Contains(lower, "stop_agent") || strings.Contains(lower, "terminate_agent") ||
+		strings.Contains(lower, "shutdown_agent") || strings.Contains(lower, "subagent_kill") ||
 		strings.Contains(lower, "task_stop") || strings.Contains(lower, "taskstop") ||
 		strings.Contains(lower, "team_delete") || strings.Contains(lower, "teamdelete"):
+		return icons.SubagentKill
+	case strings.Contains(lower, "subagent") || strings.Contains(lower, "swarm") ||
+		strings.Contains(lower, "wait_agent") || strings.Contains(lower, "list_agents") ||
+		strings.Contains(lower, "send_input"):
 		return icons.Agent
 	case strings.Contains(lower, "todo") || strings.Contains(lower, "task") ||
 		strings.Contains(lower, "plan") || strings.Contains(lower, "check"):
