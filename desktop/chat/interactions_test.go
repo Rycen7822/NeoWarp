@@ -4910,7 +4910,7 @@ func TestComposerShowsProviderAndContextUsageFromModelCatalog(t *testing.T) {
 func TestLiveWorkRunAndToolRunAutoExpandBoundedAndCollapseOnReply(t *testing.T) {
 	t.Run("cross-row-workrun-bounded-live-and-collapse-on-text", func(t *testing.T) {
 		state := NewSessionState("s-live-workrun", "Live WorkRun")
-		state.ExpandHeight.Set(ExpandHeightCompact)
+		state.ExpandHeights.Set(ExpandHeightsUniform(ExpandHeightCompact))
 		state.Busy.Set(true)
 		state.AppendRow(NewMessageRow("u1", "t1", RoleUser, "Inspect files", false))
 		for i := 1; i <= 12; i++ {
@@ -5307,8 +5307,8 @@ func TestBottomNotificationTrayCollapsedExpandDedupeAndClear(t *testing.T) {
 
 func TestChatExpandHeightModesControlLiveWorkRunAndToolOutputHeight(t *testing.T) {
 	state := NewSessionState("s-expand-height", "Expand Height")
-	if got := state.ExpandHeight.Peek(); got != ExpandHeightLarge {
-		t.Fatalf("default ExpandHeight = %q, want %q", got, ExpandHeightLarge)
+	if got := state.ExpandHeights.Peek(); got != DefaultExpandHeights() {
+		t.Fatalf("default ExpandHeights = %+v, want %+v", got, DefaultExpandHeights())
 	}
 	state.Busy.Set(true)
 	state.AppendRow(NewMessageRow("u1", "t1", RoleUser, "Inspect files", false))
@@ -5334,9 +5334,9 @@ func TestChatExpandHeightModesControlLiveWorkRunAndToolOutputHeight(t *testing.T
 		state.AppendRow(r)
 	}
 
-	var gotSet ExpandHeight
+	var gotSet ExpandHeights
 	actions := &CallbackActions{
-		OnSetExpandHeight: func(mode ExpandHeight) { gotSet = mode },
+		OnSetExpandHeights: func(h ExpandHeights) { gotSet = h },
 	}
 	tt := ui.NewTester(func() {
 		ChatView(ChatViewProps{Tokens: testChatTokens(), State: state, Actions: actions})
@@ -5344,7 +5344,9 @@ func TestChatExpandHeightModesControlLiveWorkRunAndToolOutputHeight(t *testing.T
 	defer tt.Close()
 
 	measureWorkRun := func(mode ExpandHeight) float32 {
-		state.ExpandHeight.Set(mode)
+		cur := state.ExpandHeights.Peek()
+		cur.Steps = mode
+		state.ExpandHeights.Set(cur)
 		tt.Frame()
 		tt.Advance(250 * time.Millisecond)
 		tt.Frame()
@@ -5373,12 +5375,25 @@ func TestChatExpandHeightModesControlLiveWorkRunAndToolOutputHeight(t *testing.T
 		t.Fatalf("open chat settings popover: %v", err)
 	}
 	tt.Frame()
-	if err := tt.Click("Small expand height"); err != nil {
-		t.Fatalf("select Small expand height in popover: %v", err)
+	if _, ok := tt.Find("Thinking full expand height"); ok {
+		t.Fatal("chat settings popover must not expose full unbounded option for thinking")
+	}
+	if err := tt.Click("Steps small expand height"); err != nil {
+		t.Fatalf("select Steps small expand height in popover: %v", err)
 	}
 	tt.Frame()
-	if state.ExpandHeight.Peek() != ExpandHeightCompact || gotSet != ExpandHeightCompact {
-		t.Fatalf("popover expand height = (%q, callback=%q), want compact", state.ExpandHeight.Peek(), gotSet)
+	if state.ExpandHeights.Peek().Steps != ExpandHeightCompact || gotSet.Steps != ExpandHeightCompact ||
+		state.ExpandHeights.Peek().Thinking != ExpandHeightLarge {
+		t.Fatalf("popover steps expand height = (%+v, callback=%+v), want steps=compact thinking=large",
+			state.ExpandHeights.Peek(), gotSet)
+	}
+	if err := tt.Click("Thinking small expand height"); err != nil {
+		t.Fatalf("select Thinking small expand height in popover: %v", err)
+	}
+	tt.Frame()
+	if state.ExpandHeights.Peek().Thinking != ExpandHeightCompact || gotSet.Thinking != ExpandHeightCompact {
+		t.Fatalf("popover thinking expand height = (%+v, callback=%+v), want thinking=compact",
+			state.ExpandHeights.Peek(), gotSet)
 	}
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
@@ -5406,7 +5421,9 @@ func TestChatExpandHeightModesControlLiveWorkRunAndToolOutputHeight(t *testing.T
 		t.Fatalf("expand single tool drawer: %v", err)
 	}
 	measureSingle := func(mode ExpandHeight) float32 {
-		single.ExpandHeight.Set(mode)
+		cur := single.ExpandHeights.Peek()
+		cur.ToolOutput = mode
+		single.ExpandHeights.Set(cur)
 		ttSingle.Frame()
 		ttSingle.Advance(250 * time.Millisecond)
 		ttSingle.Frame()
@@ -5431,4 +5448,85 @@ func TestChatExpandHeightModesControlLiveWorkRunAndToolOutputHeight(t *testing.T
 	}
 	assertReactiveClean(t, tt)
 	assertReactiveClean(t, ttSingle)
+}
+
+func TestThinkingAlwaysBoundedAndAutoCollapsesWhenJoiningWorkRun(t *testing.T) {
+	state := NewSessionState("s-think-autocollapse", "Thinking Auto Collapse")
+	state.ExpandHeights.Set(ExpandHeights{
+		Steps:      ExpandHeightFull,
+		Thinking:   ExpandHeightFull,
+		ToolOutput: ExpandHeightFull,
+		InlineDiff: ExpandHeightFull,
+	})
+	if lim := ExpandHeightLimitsFor(state.ExpandHeights.Peek()); lim.WorkRunLive != 0 ||
+		lim.ReasoningLive != ReasoningLiveLargeMaxHeightPX || lim.Reasoning != ReasoningLargeMaxHeightPX {
+		t.Fatalf("thinking limits must remain bounded even when steps=full: %+v", lim)
+	}
+
+	var longThought strings.Builder
+	for i := 1; i <= 32; i++ {
+		fmt.Fprintf(&longThought, "Thought paragraph %02d analyzing dependency graph and invariants.\n\n", i)
+	}
+
+	state.Busy.Set(true)
+	state.AppendRow(NewMessageRow("u1", "t1", RoleUser, "Check repo", false))
+	thinkRow := NewMessageRow("th1", "t1", RoleReasoning, longThought.String(), true)
+	state.AppendRow(thinkRow)
+
+	tt := ui.NewTester(func() {
+		ChatView(ChatViewProps{Tokens: testChatTokens(), State: state, Actions: &CallbackActions{}})
+	}, 900, 1400)
+	defer tt.Close()
+	tt.Frame()
+	tt.Advance(250 * time.Millisecond)
+	tt.Frame()
+
+	liveRect, ok := tt.Find("Reasoning th1-reasoning")
+	if !ok {
+		t.Fatal("expected standalone live reasoning row")
+	}
+	if liveRect.H > ReasoningLiveLargeMaxHeightPX+64 {
+		t.Fatalf("live thinking block must stay bounded even with steps=full, got H=%.1f (limit=%.1f)",
+			liveRect.H, ReasoningLiveLargeMaxHeightPX+64)
+	}
+	if !tt.HasText("Thought paragraph 01") {
+		t.Fatal("expected live reasoning block to be open while thinking")
+	}
+
+	thinkRow.MarkDone()
+	toolRow := NewMessageRow("tool1", "t1", RoleTool, "", false)
+	toolRow.Tools.Set([]ToolBlock{{
+		ID:      "tb1",
+		Kind:    "tool",
+		Name:    "run_command",
+		Command: "git status",
+		Status:  ToolStatusRunning,
+	}})
+	state.AppendRow(toolRow)
+	tt.Frame()
+	tt.Advance(260 * time.Millisecond)
+	tt.Frame()
+
+	if tt.HasText("Thought paragraph 01") {
+		t.Fatalf("reasoning row must auto-collapse when finishing and joining WorkRunGroup, texts=%v", tt.Texts())
+	}
+	if !tt.HasText("Thought") {
+		t.Fatalf("expected collapsed Thought trigger inside open WorkRun, texts=%v", tt.Texts())
+	}
+
+	if err := tt.Click("Thought"); err != nil {
+		t.Fatalf("re-open collapsed thought: %v", err)
+	}
+	tt.Frame()
+	tt.Advance(260 * time.Millisecond)
+	tt.Frame()
+	openRect, ok := tt.Find("Reasoning th1-reasoning")
+	if !ok {
+		t.Fatal("expected manually expanded reasoning row")
+	}
+	if openRect.H > ReasoningLargeMaxHeightPX+64 {
+		t.Fatalf("manually expanded thinking block must stay bounded, got H=%.1f (limit=%.1f)",
+			openRect.H, ReasoningLargeMaxHeightPX+64)
+	}
+	assertReactiveClean(t, tt)
 }

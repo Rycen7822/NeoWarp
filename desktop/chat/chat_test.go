@@ -2256,7 +2256,12 @@ func TestSessionHandoffSnapshotRoundTripAndNoSecretLeak(t *testing.T) {
 	st1.PermissionMode.Set(PermissionAuto)
 	st1.PlanMode.Set(true)
 	st1.ContentWidth.Set(ContentWidthWide)
-	st1.ExpandHeight.Set(ExpandHeightFull)
+	st1.ExpandHeights.Set(ExpandHeights{
+		Steps:      ExpandHeightFull,
+		Thinking:   ExpandHeightFull,
+		ToolOutput: ExpandHeightCompact,
+		InlineDiff: ExpandHeightFull,
+	})
 	st1.FontScale.Set(115)
 	st1.QueueFollowUps.Set(false)
 
@@ -2334,9 +2339,15 @@ func TestSessionHandoffSnapshotRoundTripAndNoSecretLeak(t *testing.T) {
 	if !st2.Find.Open.Peek() || st2.Find.Query.Peek() != "needle" {
 		t.Fatalf("find state mismatch: open=%v query=%q", st2.Find.Open.Peek(), st2.Find.Query.Peek())
 	}
+	wantExpand := ExpandHeights{
+		Steps:      ExpandHeightFull,
+		Thinking:   ExpandHeightLarge,
+		ToolOutput: ExpandHeightCompact,
+		InlineDiff: ExpandHeightFull,
+	}
 	if st2.AgentID.Peek() != "claude" || st2.ModelID.Peek() != "claude-opus" || st2.Effort.Peek() != "high" ||
 		!st2.FastMode.Peek() || st2.PermissionMode.Peek() != PermissionAuto || !st2.PlanMode.Peek() ||
-		st2.ContentWidth.Peek() != ContentWidthWide || st2.ExpandHeight.Peek() != ExpandHeightFull ||
+		st2.ContentWidth.Peek() != ContentWidthWide || st2.ExpandHeights.Peek() != wantExpand ||
 		st2.FontScale.Peek() != 115 || st2.QueueFollowUps.Peek() {
 		t.Fatal("unsent local session options not restored")
 	}

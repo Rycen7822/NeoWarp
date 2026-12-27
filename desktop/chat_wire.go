@@ -1535,12 +1535,15 @@ func settleChatSessionStreamingRows(sess *chatui.SessionState, interrupted bool)
 		tools := row.Tools.Peek()
 		changed := false
 		for i := range tools {
-			if tools[i].Status == chatui.ToolStatusRunning {
+			if tools[i].Status == chatui.ToolStatusRunning || tools[i].ActiveThinking {
 				if !changed {
 					tools = append([]chatui.ToolBlock(nil), tools...)
 					changed = true
 				}
-				tools[i].Status = finalToolStatus
+				if tools[i].Status == chatui.ToolStatusRunning {
+					tools[i].Status = finalToolStatus
+				}
+				tools[i].ActiveThinking = false
 			}
 		}
 		if changed {

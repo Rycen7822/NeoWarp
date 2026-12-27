@@ -958,14 +958,14 @@ func renderSubagentTranscriptAndPrompt(
 				mk.transcript.ContentWidth.Set(w)
 			}
 		})
-		if state.ExpandHeight != nil && mk.transcript.ExpandHeight != nil {
-			if initExpand := NormalizeExpandHeight(state.ExpandHeight.Peek()); mk.transcript.ExpandHeight.Peek() != initExpand {
-				mk.transcript.ExpandHeight.Set(initExpand)
+		if state.ExpandHeights != nil && mk.transcript.ExpandHeights != nil {
+			if initExpand := NormalizeExpandHeights(state.ExpandHeights.Peek()); mk.transcript.ExpandHeights.Peek() != initExpand {
+				mk.transcript.ExpandHeights.Set(initExpand)
 			}
-			ui.Watch(state.ExpandHeight.Get, func(eh, _ ExpandHeight) {
-				norm := NormalizeExpandHeight(eh)
-				if mk.transcript.ExpandHeight.Peek() != norm {
-					mk.transcript.ExpandHeight.Set(norm)
+			ui.Watch(state.ExpandHeights.Get, func(eh, _ ExpandHeights) {
+				norm := NormalizeExpandHeights(eh)
+				if mk.transcript.ExpandHeights.Peek() != norm {
+					mk.transcript.ExpandHeights.Set(norm)
 				}
 			})
 		}

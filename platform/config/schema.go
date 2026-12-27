@@ -326,6 +326,10 @@ type Settings struct {
 	ChatQueueFollowUps              *bool             `json:"chat_queue_follow_ups,omitempty"`
 	ChatContentWidth                string            `json:"chat_content_width,omitempty"`
 	ChatExpandHeight                string            `json:"chat_expand_height,omitempty"`
+	ChatStepsExpandHeight           string            `json:"chat_steps_expand_height,omitempty"`
+	ChatThinkingExpandHeight        string            `json:"chat_thinking_expand_height,omitempty"`
+	ChatToolOutputExpandHeight      string            `json:"chat_tool_output_expand_height,omitempty"`
+	ChatInlineDiffExpandHeight      string            `json:"chat_inline_diff_expand_height,omitempty"`
 	ChatFontScale                   int               `json:"chat_font_scale,omitempty"`
 	BotsEnabled                     bool              `json:"bots_enabled,omitempty"`
 	BotsKeepDaemonAlive             bool              `json:"bots_keep_daemon_alive,omitempty"`
@@ -576,14 +580,58 @@ func (s Settings) EffectiveChatContentWidth() string {
 	}
 }
 
-func (s Settings) EffectiveChatExpandHeight() string {
-	h := strings.TrimSpace(s.ChatExpandHeight)
-	switch h {
-	case ChatExpandHeightCompact, ChatExpandHeightLarge, ChatExpandHeightFull:
-		return h
+func normalizeChatExpandHeightValue(raw string, allowFull bool) (string, bool) {
+	switch strings.TrimSpace(raw) {
+	case ChatExpandHeightCompact:
+		return ChatExpandHeightCompact, true
+	case ChatExpandHeightLarge:
+		return ChatExpandHeightLarge, true
+	case ChatExpandHeightFull:
+		if allowFull {
+			return ChatExpandHeightFull, true
+		}
+		return ChatExpandHeightLarge, true
 	default:
-		return ChatExpandHeightLarge
+		return "", false
 	}
+}
+
+func (s Settings) EffectiveChatExpandHeight() string {
+	if v, ok := normalizeChatExpandHeightValue(s.ChatExpandHeight, true); ok {
+		return v
+	}
+	return ChatExpandHeightLarge
+}
+
+func (s Settings) EffectiveChatStepsExpandHeight() string {
+	if v, ok := normalizeChatExpandHeightValue(s.ChatStepsExpandHeight, true); ok {
+		return v
+	}
+	return s.EffectiveChatExpandHeight()
+}
+
+func (s Settings) EffectiveChatThinkingExpandHeight() string {
+	if v, ok := normalizeChatExpandHeightValue(s.ChatThinkingExpandHeight, false); ok {
+		return v
+	}
+	if v, ok := normalizeChatExpandHeightValue(s.ChatExpandHeight, false); ok {
+		return v
+	}
+	return ChatExpandHeightLarge
+}
+
+func (s Settings) EffectiveChatToolOutputExpandHeight() string {
+	if v, ok := normalizeChatExpandHeightValue(s.ChatToolOutputExpandHeight, true); ok {
+		return v
+	}
+	return s.EffectiveChatExpandHeight()
+}
+
+func (s Settings) EffectiveChatInlineDiffExpandHeight() string {
+	if v, ok := normalizeChatExpandHeightValue(s.ChatInlineDiffExpandHeight, true); ok {
+		return v
+	}
+	return s.EffectiveChatExpandHeight()
 }
 
 func (s Settings) EffectiveChatFontScale() int {

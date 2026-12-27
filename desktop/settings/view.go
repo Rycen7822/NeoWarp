@@ -1660,38 +1660,68 @@ func (v viewRenderer) renderADESection(tokens kit.Tokens) {
 			})
 		},
 	)
-	curExpand := st.EffectiveChatExpandHeight()
-	renderRow(
-		tokens,
-		v.tr.T(i18n.KeySettingsChatExpandHeight),
-		v.tr.T(i18n.KeySettingsChatExpandHeightDesc),
-		func() {
+	renderExpandRow := func(titleKey, descKey i18n.Key, groupLabel, selected string, allowFull bool, onSelect func(string)) {
+		title := v.tr.T(titleKey)
+		opts := []kit.SegmentedOption{
+			{
+				ID:    config.ChatExpandHeightCompact,
+				Label: v.tr.T(i18n.KeySettingsChatExpandCompact),
+				A11y:  title + ": " + v.tr.T(i18n.KeySettingsChatExpandCompactA11y),
+			},
+			{
+				ID:    config.ChatExpandHeightLarge,
+				Label: v.tr.T(i18n.KeySettingsChatExpandLarge),
+				A11y:  title + ": " + v.tr.T(i18n.KeySettingsChatExpandLargeA11y),
+			},
+		}
+		if allowFull {
+			opts = append(opts, kit.SegmentedOption{
+				ID:    config.ChatExpandHeightFull,
+				Label: v.tr.T(i18n.KeySettingsChatExpandFull),
+				A11y:  title + ": " + v.tr.T(i18n.KeySettingsChatExpandFullA11y),
+			})
+		}
+		renderRow(tokens, title, v.tr.T(descKey), func() {
 			kit.SegmentedControl(kit.SegmentedProps{
 				Tokens:   tokens,
-				Label:    "Chat expanded panel height",
-				Selected: curExpand,
-				Options: []kit.SegmentedOption{
-					{
-						ID:    config.ChatExpandHeightCompact,
-						Label: v.tr.T(i18n.KeySettingsChatExpandCompact),
-						A11y:  v.tr.T(i18n.KeySettingsChatExpandCompactA11y),
-					},
-					{
-						ID:    config.ChatExpandHeightLarge,
-						Label: v.tr.T(i18n.KeySettingsChatExpandLarge),
-						A11y:  v.tr.T(i18n.KeySettingsChatExpandLargeA11y),
-					},
-					{
-						ID:    config.ChatExpandHeightFull,
-						Label: v.tr.T(i18n.KeySettingsChatExpandFull),
-						A11y:  v.tr.T(i18n.KeySettingsChatExpandFullA11y),
-					},
-				},
-				OnSelect: func(id string) {
-					v.host.SetChatExpandHeight(id)
-				},
+				Label:    groupLabel,
+				Selected: selected,
+				Options:  opts,
+				OnSelect: onSelect,
 			})
-		},
+		})
+	}
+	renderExpandRow(
+		i18n.KeySettingsChatStepsExpandHeight,
+		i18n.KeySettingsChatStepsExpandHeightDesc,
+		"Agent steps height",
+		st.EffectiveChatStepsExpandHeight(),
+		true,
+		v.host.SetChatStepsExpandHeight,
+	)
+	renderExpandRow(
+		i18n.KeySettingsChatThinkingExpandHeight,
+		i18n.KeySettingsChatThinkingExpandHeightDesc,
+		"Thinking block height",
+		st.EffectiveChatThinkingExpandHeight(),
+		false,
+		v.host.SetChatThinkingExpandHeight,
+	)
+	renderExpandRow(
+		i18n.KeySettingsChatToolOutputExpandHeight,
+		i18n.KeySettingsChatToolOutputExpandHeightDesc,
+		"Command output height",
+		st.EffectiveChatToolOutputExpandHeight(),
+		true,
+		v.host.SetChatToolOutputExpandHeight,
+	)
+	renderExpandRow(
+		i18n.KeySettingsChatInlineDiffExpandHeight,
+		i18n.KeySettingsChatInlineDiffExpandHeightDesc,
+		"Inline diff height",
+		st.EffectiveChatInlineDiffExpandHeight(),
+		true,
+		v.host.SetChatInlineDiffExpandHeight,
 	)
 	renderRow(
 		tokens,

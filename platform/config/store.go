@@ -480,6 +480,18 @@ func normalizeSettings(s Settings, defaults Settings) Settings {
 	if s.ChatExpandHeight != "" {
 		s.ChatExpandHeight = s.EffectiveChatExpandHeight()
 	}
+	if s.ChatStepsExpandHeight != "" {
+		s.ChatStepsExpandHeight = s.EffectiveChatStepsExpandHeight()
+	}
+	if s.ChatThinkingExpandHeight != "" {
+		s.ChatThinkingExpandHeight = s.EffectiveChatThinkingExpandHeight()
+	}
+	if s.ChatToolOutputExpandHeight != "" {
+		s.ChatToolOutputExpandHeight = s.EffectiveChatToolOutputExpandHeight()
+	}
+	if s.ChatInlineDiffExpandHeight != "" {
+		s.ChatInlineDiffExpandHeight = s.EffectiveChatInlineDiffExpandHeight()
+	}
 	if s.ChatFontScale != 0 {
 		s.ChatFontScale = s.EffectiveChatFontScale()
 	}

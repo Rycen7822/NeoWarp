@@ -615,8 +615,33 @@ func renderSettingsPopover(
 		renderPopoverSettingRow(t, state, ct, t.T(i18n.KeyChatWidth), func() {
 			renderWidthSelector(t, state, actions)
 		})
-		renderPopoverSettingRow(t, state, ct, t.T(i18n.KeyChatExpand), func() {
-			renderExpandHeightSelector(t, state, actions)
+		renderPopoverSettingRow(t, state, ct, t.T(i18n.KeyChatExpandSteps), func() {
+			renderExpandHeightFieldSelector(
+				t, state, actions, "Steps", chatExpandStepsSegMatch{}, true,
+				func(h ExpandHeights) ExpandHeight { return h.Steps },
+				func(h *ExpandHeights, v ExpandHeight) { h.Steps = v },
+			)
+		})
+		renderPopoverSettingRow(t, state, ct, t.T(i18n.KeyChatExpandThinking), func() {
+			renderExpandHeightFieldSelector(
+				t, state, actions, "Thinking", chatExpandThinkingSegMatch{}, false,
+				func(h ExpandHeights) ExpandHeight { return h.Thinking },
+				func(h *ExpandHeights, v ExpandHeight) { h.Thinking = NormalizeBoundedExpandHeight(v) },
+			)
+		})
+		renderPopoverSettingRow(t, state, ct, t.T(i18n.KeyChatExpandToolOutput), func() {
+			renderExpandHeightFieldSelector(
+				t, state, actions, "Output", chatExpandOutputSegMatch{}, true,
+				func(h ExpandHeights) ExpandHeight { return h.ToolOutput },
+				func(h *ExpandHeights, v ExpandHeight) { h.ToolOutput = v },
+			)
+		})
+		renderPopoverSettingRow(t, state, ct, t.T(i18n.KeyChatExpandInlineDiff), func() {
+			renderExpandHeightFieldSelector(
+				t, state, actions, "Diff", chatExpandDiffSegMatch{}, true,
+				func(h ExpandHeights) ExpandHeight { return h.InlineDiff },
+				func(h *ExpandHeights, v ExpandHeight) { h.InlineDiff = v },
+			)
 		})
 	}, ui.Placement{Side: ui.SideBottom, Align: s.End, Offset: 4})
 }
@@ -737,26 +762,52 @@ func renderWidthSelector(t kit.Tokens, state *SessionState, actions ChatActions)
 
 type chatWidthSegMatch struct{}
 
-type chatExpandSegMatch struct{}
+type chatExpandStepsSegMatch struct{}
 
-func renderExpandHeightSelector(t kit.Tokens, state *SessionState, actions ChatActions) {
+type chatExpandThinkingSegMatch struct{}
+
+type chatExpandOutputSegMatch struct{}
+
+type chatExpandDiffSegMatch struct{}
+
+func renderExpandHeightFieldSelector(
+	t kit.Tokens,
+	state *SessionState,
+	actions ChatActions,
+	a11yPrefix string,
+	matchKey any,
+	allowFull bool,
+	get func(ExpandHeights) ExpandHeight,
+	set func(*ExpandHeights, ExpandHeight),
+) {
+	opts := []popoverSegmentedOption[ExpandHeight]{
+		{ExpandHeightCompact, a11yPrefix + " small expand height", t.T(i18n.KeySettingsChatExpandCompact), t.T(i18n.KeyChatExpandCompactTip)},
+		{ExpandHeightLarge, a11yPrefix + " large expand height", t.T(i18n.KeySettingsChatExpandLarge), t.T(i18n.KeyChatExpandLargeTip)},
+	}
+	if allowFull {
+		opts = append(opts, popoverSegmentedOption[ExpandHeight]{
+			ExpandHeightFull, a11yPrefix + " full expand height", t.T(i18n.KeySettingsChatExpandFull), t.T(i18n.KeyChatExpandFullTip),
+		})
+	}
 	renderPopoverSegmentedSelector(
 		t,
 		state,
-		"Expanded panel height",
-		chatExpandSegMatch{},
-		func() ExpandHeight { return NormalizeExpandHeight(state.ExpandHeight.Get()) },
+		a11yPrefix+" expand height",
+		matchKey,
+		func() ExpandHeight {
+			norm := NormalizeExpandHeights(state.ExpandHeights.Get())
+			return get(norm)
+		},
 		func(id ExpandHeight) {
-			state.ExpandHeight.Set(id)
+			next := NormalizeExpandHeights(state.ExpandHeights.Peek())
+			set(&next, id)
+			next = NormalizeExpandHeights(next)
+			state.ExpandHeights.Set(next)
 			if actions != nil {
-				actions.SetExpandHeight(id)
+				actions.SetExpandHeights(next)
 			}
 		},
-		[]popoverSegmentedOption[ExpandHeight]{
-			{ExpandHeightCompact, "Small expand height", t.T(i18n.KeySettingsChatExpandCompact), t.T(i18n.KeyChatExpandCompactTip)},
-			{ExpandHeightLarge, "Large expand height", t.T(i18n.KeySettingsChatExpandLarge), t.T(i18n.KeyChatExpandLargeTip)},
-			{ExpandHeightFull, "Full expand height", t.T(i18n.KeySettingsChatExpandFull), t.T(i18n.KeyChatExpandFullTip)},
-		},
+		opts,
 	)
 }
 

@@ -69,7 +69,10 @@ const (
 	KeyChatEnterToSendFilesCommands       Key = "chat.enter_to_send_files_commands"
 	KeyChatExitPlanMode                   Key = "chat.exit_plan_mode"
 	KeyChatExitPlanMode2                  Key = "chat.exit_plan_mode_2"
-	KeyChatExpand                         Key = "chat.expand"
+	KeyChatExpandSteps                    Key = "chat.expand_steps"
+	KeyChatExpandThinking                 Key = "chat.expand_thinking"
+	KeyChatExpandToolOutput               Key = "chat.expand_tool_output"
+	KeyChatExpandInlineDiff               Key = "chat.expand_inline_diff"
 	KeyChatExpandCompactTip               Key = "chat.expand_compact_tip"
 	KeyChatExpandLargeTip                 Key = "chat.expand_large_tip"
 	KeyChatExpandFullTip                  Key = "chat.expand_full_tip"
@@ -460,7 +463,10 @@ func init() {
 		KeyChatEnterToSendFilesCommands:       {en: "Enter to send · @ files · / commands", zh: "Enter 发送 · @ 引用文件 · / 输入命令"},
 		KeyChatExitPlanMode:                   {en: "Exit Plan mode", zh: "退出计划模式"},
 		KeyChatExitPlanMode2:                  {en: "Exit plan mode", zh: "退出计划模式"},
-		KeyChatExpand:                         {en: "Expand", zh: "展开高度"},
+		KeyChatExpandSteps:                    {en: "Steps", zh: "步骤展开"},
+		KeyChatExpandThinking:                 {en: "Thinking", zh: "思考展开"},
+		KeyChatExpandToolOutput:               {en: "Output", zh: "输出展开"},
+		KeyChatExpandInlineDiff:               {en: "Diff", zh: "差异展开"},
 		KeyChatExpandCompactTip:               {en: "Small bounded region", zh: "小区域有限展开"},
 		KeyChatExpandLargeTip:                 {en: "Larger bounded region", zh: "更大区域有限展开"},
 		KeyChatExpandFullTip:                  {en: "Expand fully without height limit", zh: "完全展开，不限制高度"},

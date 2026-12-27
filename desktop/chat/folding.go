@@ -42,29 +42,38 @@ type ExpandHeightLimits struct {
 	DetailsDisclosure float32
 }
 
-func ExpandHeightLimitsFor(mode ExpandHeight) ExpandHeightLimits {
-	switch NormalizeExpandHeight(mode) {
+func ExpandHeightLimitsFor(h ExpandHeights) ExpandHeightLimits {
+	norm := NormalizeExpandHeights(h)
+	lim := ExpandHeightLimits{}
+	switch norm.Steps {
 	case ExpandHeightCompact:
-		return ExpandHeightLimits{
-			WorkRunLive:       WorkRunLiveMaxHeightPX,
-			ToolOutput:        ToolOutputMaxHeightPX,
-			InlineDiff:        InlineDiffMaxHeightPX,
-			ReasoningLive:     ReasoningLiveMaxHeightPX,
-			Reasoning:         ReasoningMaxHeightPX,
-			DetailsDisclosure: DetailsDisclosureMaxHeightPX,
-		}
-	case ExpandHeightFull:
-		return ExpandHeightLimits{}
-	default:
-		return ExpandHeightLimits{
-			WorkRunLive:       WorkRunLiveLargeMaxHeightPX,
-			ToolOutput:        ToolOutputLargeMaxHeightPX,
-			InlineDiff:        InlineDiffLargeMaxHeightPX,
-			ReasoningLive:     ReasoningLiveLargeMaxHeightPX,
-			Reasoning:         ReasoningLargeMaxHeightPX,
-			DetailsDisclosure: DetailsDisclosureLargeMaxHeightPX,
-		}
+		lim.WorkRunLive = WorkRunLiveMaxHeightPX
+	case ExpandHeightLarge:
+		lim.WorkRunLive = WorkRunLiveLargeMaxHeightPX
 	}
+	switch norm.Thinking {
+	case ExpandHeightCompact:
+		lim.ReasoningLive = ReasoningLiveMaxHeightPX
+		lim.Reasoning = ReasoningMaxHeightPX
+	default:
+		lim.ReasoningLive = ReasoningLiveLargeMaxHeightPX
+		lim.Reasoning = ReasoningLargeMaxHeightPX
+	}
+	switch norm.ToolOutput {
+	case ExpandHeightCompact:
+		lim.ToolOutput = ToolOutputMaxHeightPX
+		lim.DetailsDisclosure = DetailsDisclosureMaxHeightPX
+	case ExpandHeightLarge:
+		lim.ToolOutput = ToolOutputLargeMaxHeightPX
+		lim.DetailsDisclosure = DetailsDisclosureLargeMaxHeightPX
+	}
+	switch norm.InlineDiff {
+	case ExpandHeightCompact:
+		lim.InlineDiff = InlineDiffMaxHeightPX
+	case ExpandHeightLarge:
+		lim.InlineDiff = InlineDiffLargeMaxHeightPX
+	}
+	return lim
 }
 
 func ShouldFoldUserMessage(text string) bool {

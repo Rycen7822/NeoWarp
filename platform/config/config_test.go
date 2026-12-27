@@ -608,6 +608,10 @@ func TestChatAndBotSettingsDefaultsRoundTripAndNormalization(t *testing.T) {
 	if def.EffectiveChatDefaultAgent() != "" || !def.ChatQueueFollowUpsEnabled() ||
 		def.EffectiveChatContentWidth() != ChatContentWidthDefault ||
 		def.EffectiveChatExpandHeight() != ChatExpandHeightLarge ||
+		def.EffectiveChatStepsExpandHeight() != ChatExpandHeightLarge ||
+		def.EffectiveChatThinkingExpandHeight() != ChatExpandHeightLarge ||
+		def.EffectiveChatToolOutputExpandHeight() != ChatExpandHeightLarge ||
+		def.EffectiveChatInlineDiffExpandHeight() != ChatExpandHeightLarge ||
 		def.EffectiveChatFontScale() != DefaultChatFontScale ||
 		def.BotsEnabled || def.BotsKeepDaemonAlive || def.BotsAutoApproveUIActions ||
 		def.AgentSelfControlPluginEnabled || def.AgentSelfControlExternalClients ||
@@ -623,6 +627,10 @@ func TestChatAndBotSettingsDefaultsRoundTripAndNormalization(t *testing.T) {
 		"chat_queue_follow_ups",
 		"chat_content_width",
 		"chat_expand_height",
+		"chat_steps_expand_height",
+		"chat_thinking_expand_height",
+		"chat_tool_output_expand_height",
+		"chat_inline_diff_expand_height",
 		"chat_font_scale",
 		"bots_enabled",
 		"bots_keep_daemon_alive",
@@ -640,6 +648,10 @@ func TestChatAndBotSettingsDefaultsRoundTripAndNormalization(t *testing.T) {
 	want.ChatQueueFollowUps = BoolPtr(false)
 	want.ChatContentWidth = ChatContentWidthWide
 	want.ChatExpandHeight = ChatExpandHeightFull
+	want.ChatStepsExpandHeight = ChatExpandHeightFull
+	want.ChatThinkingExpandHeight = ChatExpandHeightFull
+	want.ChatToolOutputExpandHeight = ChatExpandHeightCompact
+	want.ChatInlineDiffExpandHeight = ChatExpandHeightLarge
 	want.ChatFontScale = 115
 	want.BotsEnabled = true
 	want.BotsKeepDaemonAlive = true
@@ -656,6 +668,11 @@ func TestChatAndBotSettingsDefaultsRoundTripAndNormalization(t *testing.T) {
 	if got.ChatDefaultAgent != "acp:antigravity" || got.EffectiveChatDefaultAgent() != "acp:antigravity" ||
 		got.ChatQueueFollowUpsEnabled() || got.EffectiveChatContentWidth() != ChatContentWidthWide ||
 		got.EffectiveChatExpandHeight() != ChatExpandHeightFull ||
+		got.EffectiveChatStepsExpandHeight() != ChatExpandHeightFull ||
+		got.EffectiveChatThinkingExpandHeight() != ChatExpandHeightLarge ||
+		got.ChatThinkingExpandHeight != ChatExpandHeightLarge ||
+		got.EffectiveChatToolOutputExpandHeight() != ChatExpandHeightCompact ||
+		got.EffectiveChatInlineDiffExpandHeight() != ChatExpandHeightLarge ||
 		got.EffectiveChatFontScale() != 115 || !got.BotsEnabled ||
 		!got.BotsKeepDaemonAlive || !got.BotsAutoApproveUIActions ||
 		!got.AgentSelfControlPluginEnabled || !got.AgentSelfControlExternalClients ||
@@ -729,10 +746,21 @@ func TestChatAndBotSettingsDefaultsRoundTripAndNormalization(t *testing.T) {
 			}
 			if loaded.EffectiveChatContentWidth() != tc.wantWidth ||
 				loaded.EffectiveChatExpandHeight() != tc.wantExpand ||
+				loaded.EffectiveChatStepsExpandHeight() != tc.wantExpand ||
+				loaded.EffectiveChatToolOutputExpandHeight() != tc.wantExpand ||
+				loaded.EffectiveChatInlineDiffExpandHeight() != tc.wantExpand ||
 				loaded.EffectiveChatFontScale() != tc.wantScale {
 				t.Fatalf("got width=%q expand=%q scale=%d, want width=%q expand=%q scale=%d",
 					loaded.EffectiveChatContentWidth(), loaded.EffectiveChatExpandHeight(), loaded.EffectiveChatFontScale(),
 					tc.wantWidth, tc.wantExpand, tc.wantScale)
+			}
+			wantThinking := tc.wantExpand
+			if wantThinking == ChatExpandHeightFull {
+				wantThinking = ChatExpandHeightLarge
+			}
+			if loaded.EffectiveChatThinkingExpandHeight() != wantThinking {
+				t.Fatalf("legacy fallback thinking expand = %q, want %q",
+					loaded.EffectiveChatThinkingExpandHeight(), wantThinking)
 			}
 		})
 	}

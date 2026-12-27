@@ -697,14 +697,45 @@ func (h shellSettingsHost) SetChatContentWidth(width string) {
 	})
 }
 
-func (h shellSettingsHost) SetChatExpandHeight(mode string) {
+func normalizeChatExpandSetting(mode string, allowFull bool) string {
 	switch strings.TrimSpace(mode) {
-	case config.ChatExpandHeightCompact, config.ChatExpandHeightLarge, config.ChatExpandHeightFull:
+	case config.ChatExpandHeightCompact:
+		return config.ChatExpandHeightCompact
+	case config.ChatExpandHeightFull:
+		if allowFull {
+			return config.ChatExpandHeightFull
+		}
+		return config.ChatExpandHeightLarge
 	default:
-		mode = config.ChatExpandHeightLarge
+		return config.ChatExpandHeightLarge
 	}
+}
+
+func (h shellSettingsHost) SetChatStepsExpandHeight(mode string) {
+	mode = normalizeChatExpandSetting(mode, true)
 	h.mutateChatSettings(func(s *config.Settings) {
-		s.ChatExpandHeight = mode
+		s.ChatStepsExpandHeight = mode
+	})
+}
+
+func (h shellSettingsHost) SetChatThinkingExpandHeight(mode string) {
+	mode = normalizeChatExpandSetting(mode, false)
+	h.mutateChatSettings(func(s *config.Settings) {
+		s.ChatThinkingExpandHeight = mode
+	})
+}
+
+func (h shellSettingsHost) SetChatToolOutputExpandHeight(mode string) {
+	mode = normalizeChatExpandSetting(mode, true)
+	h.mutateChatSettings(func(s *config.Settings) {
+		s.ChatToolOutputExpandHeight = mode
+	})
+}
+
+func (h shellSettingsHost) SetChatInlineDiffExpandHeight(mode string) {
+	mode = normalizeChatExpandSetting(mode, true)
+	h.mutateChatSettings(func(s *config.Settings) {
+		s.ChatInlineDiffExpandHeight = mode
 	})
 }
 
@@ -1170,10 +1201,31 @@ func (sh *Shell) setGraphicsBackend(b config.GraphicsBackend) {
 func (sh *Shell) setChatDefaultAgent(agent string) { shellSettingsHost{sh}.SetChatDefaultAgent(agent) }
 func (sh *Shell) toggleChatQueueFollowUps()        { shellSettingsHost{sh}.ToggleChatQueueFollowUps() }
 func (sh *Shell) setChatContentWidth(width string) { shellSettingsHost{sh}.SetChatContentWidth(width) }
-func (sh *Shell) setChatExpandHeight(mode string)  { shellSettingsHost{sh}.SetChatExpandHeight(mode) }
-func (sh *Shell) adjustChatFontScale(delta int)    { shellSettingsHost{sh}.AdjustChatFontScale(delta) }
-func (sh *Shell) toggleBotsEnabled()               { shellSettingsHost{sh}.ToggleBotsEnabled() }
-func (sh *Shell) toggleBotsKeepDaemonAlive()       { shellSettingsHost{sh}.ToggleBotsKeepDaemonAlive() }
+func (sh *Shell) setChatStepsExpandHeight(mode string) {
+	shellSettingsHost{sh}.SetChatStepsExpandHeight(mode)
+}
+func (sh *Shell) setChatThinkingExpandHeight(mode string) {
+	shellSettingsHost{sh}.SetChatThinkingExpandHeight(mode)
+}
+func (sh *Shell) setChatToolOutputExpandHeight(mode string) {
+	shellSettingsHost{sh}.SetChatToolOutputExpandHeight(mode)
+}
+func (sh *Shell) setChatInlineDiffExpandHeight(mode string) {
+	shellSettingsHost{sh}.SetChatInlineDiffExpandHeight(mode)
+}
+func (sh *Shell) setChatExpandHeights(heights chatui.ExpandHeights) {
+	norm := chatui.NormalizeExpandHeights(heights)
+	sh.mutateChatSettings(func(s *config.Settings) {
+		s.ChatExpandHeight = ""
+		s.ChatStepsExpandHeight = string(norm.Steps)
+		s.ChatThinkingExpandHeight = string(norm.Thinking)
+		s.ChatToolOutputExpandHeight = string(norm.ToolOutput)
+		s.ChatInlineDiffExpandHeight = string(norm.InlineDiff)
+	})
+}
+func (sh *Shell) adjustChatFontScale(delta int) { shellSettingsHost{sh}.AdjustChatFontScale(delta) }
+func (sh *Shell) toggleBotsEnabled()            { shellSettingsHost{sh}.ToggleBotsEnabled() }
+func (sh *Shell) toggleBotsKeepDaemonAlive()    { shellSettingsHost{sh}.ToggleBotsKeepDaemonAlive() }
 func (sh *Shell) toggleBotsAutoApproveUIActions() {
 	shellSettingsHost{sh}.ToggleBotsAutoApproveUIActions()
 }

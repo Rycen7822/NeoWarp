@@ -254,8 +254,17 @@ func (h *fakeSettingsHost) ResetAllKeybindings()       {}
 func (h *fakeSettingsHost) SetChatDefaultAgent(string) {}
 func (h *fakeSettingsHost) ToggleChatQueueFollowUps()  {}
 func (h *fakeSettingsHost) SetChatContentWidth(string) {}
-func (h *fakeSettingsHost) SetChatExpandHeight(mode string) {
-	h.st.ChatExpandHeight = mode
+func (h *fakeSettingsHost) SetChatStepsExpandHeight(mode string) {
+	h.st.ChatStepsExpandHeight = mode
+}
+func (h *fakeSettingsHost) SetChatThinkingExpandHeight(mode string) {
+	h.st.ChatThinkingExpandHeight = mode
+}
+func (h *fakeSettingsHost) SetChatToolOutputExpandHeight(mode string) {
+	h.st.ChatToolOutputExpandHeight = mode
+}
+func (h *fakeSettingsHost) SetChatInlineDiffExpandHeight(mode string) {
+	h.st.ChatInlineDiffExpandHeight = mode
 }
 func (h *fakeSettingsHost) AdjustChatFontScale(int)         {}
 func (h *fakeSettingsHost) ToggleBotsEnabled()              {}
@@ -513,20 +522,49 @@ func TestSettingsAgentSelfControlPluginCardAndLocales(t *testing.T) {
 			if !tt.HasText(tr.T(i18n.KeySettingsSelfControlHeading)) {
 				t.Fatalf("missing self-control heading %q", tr.T(i18n.KeySettingsSelfControlHeading))
 			}
-			if !tt.HasText(tr.T(i18n.KeySettingsChatExpandHeight)) {
-				t.Fatalf("missing chat expand height label %q", tr.T(i18n.KeySettingsChatExpandHeight))
+			for _, key := range []i18n.Key{
+				i18n.KeySettingsChatStepsExpandHeight,
+				i18n.KeySettingsChatThinkingExpandHeight,
+				i18n.KeySettingsChatToolOutputExpandHeight,
+				i18n.KeySettingsChatInlineDiffExpandHeight,
+			} {
+				if !tt.HasText(tr.T(key)) {
+					t.Fatalf("missing chat expand height label %q", tr.T(key))
+				}
 			}
-			if err := tt.Click(tr.T(i18n.KeySettingsChatExpandFullA11y)); err != nil {
-				t.Fatalf("click chat expand full option: %v", err)
+			stepsFullA11y := tr.T(i18n.KeySettingsChatStepsExpandHeight) + ": " + tr.T(i18n.KeySettingsChatExpandFullA11y)
+			if err := tt.Click(stepsFullA11y); err != nil {
+				t.Fatalf("click agent steps expand full option: %v", err)
 			}
-			if host.st.EffectiveChatExpandHeight() != config.ChatExpandHeightFull {
-				t.Fatalf("chat expand height = %q, want %q", host.st.EffectiveChatExpandHeight(), config.ChatExpandHeightFull)
+			if host.st.EffectiveChatStepsExpandHeight() != config.ChatExpandHeightFull ||
+				host.st.EffectiveChatThinkingExpandHeight() != config.ChatExpandHeightLarge ||
+				host.st.EffectiveChatToolOutputExpandHeight() != config.ChatExpandHeightLarge ||
+				host.st.EffectiveChatInlineDiffExpandHeight() != config.ChatExpandHeightLarge {
+				t.Fatalf("steps full must not affect other expand heights: %+v", host.st)
 			}
-			if err := tt.Click(tr.T(i18n.KeySettingsChatExpandCompactA11y)); err != nil {
-				t.Fatalf("click chat expand compact option: %v", err)
+			thinkFullA11y := tr.T(i18n.KeySettingsChatThinkingExpandHeight) + ": " + tr.T(i18n.KeySettingsChatExpandFullA11y)
+			if _, ok := tt.Find(thinkFullA11y); ok {
+				t.Fatal("thinking block height must not expose a full unbounded option")
 			}
-			if host.st.EffectiveChatExpandHeight() != config.ChatExpandHeightCompact {
-				t.Fatalf("chat expand height = %q, want %q", host.st.EffectiveChatExpandHeight(), config.ChatExpandHeightCompact)
+			thinkCompactA11y := tr.T(i18n.KeySettingsChatThinkingExpandHeight) + ": " + tr.T(i18n.KeySettingsChatExpandCompactA11y)
+			if err := tt.Click(thinkCompactA11y); err != nil {
+				t.Fatalf("click thinking expand compact option: %v", err)
+			}
+			if host.st.EffectiveChatThinkingExpandHeight() != config.ChatExpandHeightCompact {
+				t.Fatalf("thinking expand height = %q, want %q", host.st.EffectiveChatThinkingExpandHeight(), config.ChatExpandHeightCompact)
+			}
+			outFullA11y := tr.T(i18n.KeySettingsChatToolOutputExpandHeight) + ": " + tr.T(i18n.KeySettingsChatExpandFullA11y)
+			if err := tt.Click(outFullA11y); err != nil {
+				t.Fatalf("click command output expand full option: %v", err)
+			}
+			diffCompactA11y := tr.T(i18n.KeySettingsChatInlineDiffExpandHeight) + ": " + tr.T(i18n.KeySettingsChatExpandCompactA11y)
+			if err := tt.Click(diffCompactA11y); err != nil {
+				t.Fatalf("click inline diff expand compact option: %v", err)
+			}
+			if host.st.EffectiveChatToolOutputExpandHeight() != config.ChatExpandHeightFull ||
+				host.st.EffectiveChatInlineDiffExpandHeight() != config.ChatExpandHeightCompact {
+				t.Fatalf("unexpected output/diff expand heights: out=%q diff=%q",
+					host.st.EffectiveChatToolOutputExpandHeight(), host.st.EffectiveChatInlineDiffExpandHeight())
 			}
 			if !tt.HasText(tr.T(i18n.KeySettingsSelfControlEnabled)) {
 				t.Fatalf("missing self-control main toggle label %q", tr.T(i18n.KeySettingsSelfControlEnabled))

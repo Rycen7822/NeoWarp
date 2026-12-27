@@ -1470,8 +1470,13 @@ func (sh *Shell) applySettingsToChatSession(sess *chatui.SessionState, st config
 	}
 	sess.FontScale.Set(st.EffectiveChatFontScale())
 	sess.ContentWidth.Set(chatui.ContentWidth(st.EffectiveChatContentWidth()))
-	if sess.ExpandHeight != nil {
-		sess.ExpandHeight.Set(chatui.ExpandHeight(st.EffectiveChatExpandHeight()))
+	if sess.ExpandHeights != nil {
+		sess.ExpandHeights.Set(chatui.NormalizeExpandHeights(chatui.ExpandHeights{
+			Steps:      chatui.ExpandHeight(st.EffectiveChatStepsExpandHeight()),
+			Thinking:   chatui.ExpandHeight(st.EffectiveChatThinkingExpandHeight()),
+			ToolOutput: chatui.ExpandHeight(st.EffectiveChatToolOutputExpandHeight()),
+			InlineDiff: chatui.ExpandHeight(st.EffectiveChatInlineDiffExpandHeight()),
+		}))
 	}
 	sess.QueueFollowUps.Set(st.ChatQueueFollowUpsEnabled())
 	if agent := chatui.CanonicalAgentID(st.EffectiveChatDefaultAgent()); agent != "" && sess.AgentID.Peek() == "" {
@@ -1640,8 +1645,8 @@ func (sh *Shell) chatActionsFor(sess *chatui.SessionState, coverPaneID string) c
 				st.ChatContentWidth = string(width)
 			})
 		},
-		OnSetExpandHeight: func(mode chatui.ExpandHeight) {
-			sh.setChatExpandHeight(string(mode))
+		OnSetExpandHeights: func(heights chatui.ExpandHeights) {
+			sh.setChatExpandHeights(heights)
 		},
 		OnSetPermissionMode: func(mode chatui.PermissionMode) {
 			if sess == nil {

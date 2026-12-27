@@ -1011,6 +1011,36 @@ func renderReasoningTimerBadge(t kit.Tokens, state *SessionState, timerText func
 	})
 }
 
+func reconcileReasoningDisclosureOnMount(
+	c *ui.Context,
+	state *SessionState,
+	key string,
+	createdAt time.Time,
+	liveNow bool,
+	hasFindHit bool,
+	onDuration func(int64),
+) {
+	wasLive := state.markReasoningLive(key, liveNow)
+	if wasLive && !liveNow {
+		now := time.Now()
+		if c != nil {
+			now = c.Now()
+		}
+		start := state.reasoningTimerStart(key, now, createdAt)
+		if ms := now.Sub(start).Milliseconds(); ms > 0 {
+			state.recordReasoningDurationMs(key, ms)
+			if onDuration != nil {
+				onDuration(ms)
+			}
+		}
+	}
+	if !liveNow && !hasFindHit {
+		state.SyncDisclosureAuto(key, false)
+	} else if liveNow {
+		state.SyncDisclosureAuto(key, true)
+	}
+}
+
 func renderStreamingReasoningRow(
 	t kit.Tokens,
 	state *SessionState,
@@ -1031,9 +1061,13 @@ func renderStreamingReasoningRow(
 		liveNow := isLivePeek()
 		hasFindHit := ui.Untrack(func() bool { return isActiveFindRow(state, row.ID) })
 		open := state.DisclosureOpenSignal(key, liveNow || hasFindHit)
-		state.markReasoningLive(key, liveNow)
 
 		c := ui.Current()
+		reconcileReasoningDisclosureOnMount(c, state, key, row.CreatedAt, liveNow, hasFindHit, func(ms int64) {
+			if row.DurationMs <= 0 {
+				row.DurationMs = ms
+			}
+		})
 		if state != nil && state.Find != nil {
 			rowID := row.ID
 			ui.Watch(func() bool {
@@ -1053,7 +1087,7 @@ func renderStreamingReasoningRow(
 				}
 				return
 			}
-			if (prev || wasLive) && !isActiveFindRow(state, row.ID) {
+			if (prev || wasLive || open.Peek()) && !isActiveFindRow(state, row.ID) {
 				state.SyncDisclosureAuto(key, false)
 			}
 		})
@@ -1167,17 +1201,17 @@ func quietDisclosureTriggerAttrs(ct chatTokens) []s.Attr {
 }
 
 func stateExpandLimits(state *SessionState) ExpandHeightLimits {
-	if state == nil || state.ExpandHeight == nil {
-		return ExpandHeightLimitsFor(ExpandHeightLarge)
+	if state == nil || state.ExpandHeights == nil {
+		return ExpandHeightLimitsFor(DefaultExpandHeights())
 	}
-	return ExpandHeightLimitsFor(state.ExpandHeight.Get())
+	return ExpandHeightLimitsFor(state.ExpandHeights.Get())
 }
 
 func stateExpandLimitsPeek(state *SessionState) ExpandHeightLimits {
-	if state == nil || state.ExpandHeight == nil {
-		return ExpandHeightLimitsFor(ExpandHeightLarge)
+	if state == nil || state.ExpandHeights == nil {
+		return ExpandHeightLimitsFor(DefaultExpandHeights())
 	}
-	return ExpandHeightLimitsFor(state.ExpandHeight.Peek())
+	return ExpandHeightLimitsFor(state.ExpandHeights.Peek())
 }
 
 func boundedScrollHeightAttr(maxH float32, scrollXWhenFull bool) s.Attr {
@@ -2002,33 +2036,12 @@ func renderReasoningBlock(
 	}
 	liveNow := isLivePeek()
 	open, openKey := watchToolBlockOpen(state, row, *initBlk, liveNow)
-	wasLive := state.markReasoningLive(openKey, liveNow)
 	c := ui.Current()
 	var createdAt time.Time
 	if row != nil {
 		createdAt = row.CreatedAt
 	}
-	if wasLive && !liveNow {
-		now := time.Now()
-		if c != nil {
-			now = c.Now()
-		}
-		start := state.reasoningTimerStart(openKey, now, createdAt)
-		if ms := now.Sub(start).Milliseconds(); ms > 0 {
-			state.recordReasoningDurationMs(openKey, ms)
-		}
-		if !toolBlockHasFindHit(state, row, *initBlk) {
-			if c != nil {
-				c.Post(func() {
-					if cur := blkMemo.Peek(); cur != nil && !toolBlockHasFindHit(state, row, *cur) {
-						state.SyncDisclosureAuto(openKey, false)
-					}
-				})
-			} else {
-				state.SyncDisclosureAuto(openKey, false)
-			}
-		}
-	}
+	reconcileReasoningDisclosureOnMount(c, state, openKey, createdAt, liveNow, toolBlockHasFindHit(state, row, *initBlk), nil)
 
 	ui.Watch(isLive, func(live, prev bool) {
 		prevLive := state.markReasoningLive(openKey, live)
@@ -2040,7 +2053,7 @@ func renderReasoningBlock(
 		}
 		cur := blkMemo.Peek()
 		hasHit := cur != nil && toolBlockHasFindHit(state, row, *cur)
-		if (prev || prevLive) && !hasHit {
+		if (prev || prevLive || open.Peek()) && !hasHit {
 			state.SyncDisclosureAuto(openKey, false)
 		}
 	})
