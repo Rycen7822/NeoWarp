@@ -525,7 +525,7 @@ func (s *Service) UpdateSessionOptions(
 				s.liveMu.Lock()
 				if req.Model != nil && entry.model != nextOpts.Model {
 					entry.contextWindow = 0
-					entry.instructionsTokens = 0
+					entry.lastUsageJSON = ""
 				}
 				entry.model = nextOpts.Model
 				entry.effort = nextOpts.Effort
@@ -967,10 +967,7 @@ func (s *Service) RewindSession(ctx context.Context, req RewindRequest) (checkpo
 		s.liveMu.Lock()
 		delete(s.liveTurns, req.SessionID)
 		if entry := s.liveSessions[req.SessionID]; entry != nil {
-			entry.instructionsTokens = 0
-			entry.usageLedger = sessionUsageLedger{}
-			entry.lastOutputTPS = 0
-			entry.lastSpeedKind = ""
+			entry.resetUsageCache()
 		}
 		s.liveMu.Unlock()
 		if s.prompts != nil {

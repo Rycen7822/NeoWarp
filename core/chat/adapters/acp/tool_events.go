@@ -66,6 +66,14 @@ type acpUsagePayload struct {
 	ConversationTokens int64 `json:"conversationTokens"`
 }
 
+func (p acpUsagePayload) hasAny() bool {
+	return p.InputTokens > 0 || p.OutputTokens > 0 || p.ThoughtTokens > 0 ||
+		p.CacheReadTokens > 0 || p.CachedReadTokens > 0 ||
+		p.CacheWriteTokens > 0 || p.CachedWriteTokens > 0 ||
+		p.TotalTokens > 0 || p.ContextWindow > 0 ||
+		p.InstructionsTokens > 0 || p.SystemTokens > 0 || p.ToolsTokens > 0 || p.ConversationTokens > 0
+}
+
 type acpAvailableCommand struct {
 	Name        string `json:"name"`
 	Description string `json:"description"`
@@ -78,26 +86,27 @@ type acpAvailableCommand struct {
 }
 
 type acpUpdatePayload struct {
-	SessionUpdate     string                `json:"sessionUpdate"`
-	ToolCallID        string                `json:"toolCallId"`
-	Name              string                `json:"name"`
-	Title             string                `json:"title"`
-	Kind              string                `json:"kind"`
-	Status            string                `json:"status"`
-	MessageID         string                `json:"messageId"`
-	Locations         []acpLocation         `json:"locations"`
-	RawInput          json.RawMessage       `json:"rawInput"`
-	RawOutput         json.RawMessage       `json:"rawOutput"`
-	Content           json.RawMessage       `json:"content"`
-	Entries           []acpPlanEntry        `json:"entries"`
-	Plan              *acpNamedPlan         `json:"plan"`
-	PlanID            string                `json:"planId"`
-	CompactionID      string                `json:"compactionId"`
-	Summary           string                `json:"summary"`
-	Error             string                `json:"error"`
-	Used              *int64                `json:"used"`
-	Size              int64                 `json:"size"`
-	Usage             *acpUsagePayload      `json:"usage"`
+	SessionUpdate string           `json:"sessionUpdate"`
+	ToolCallID    string           `json:"toolCallId"`
+	Name          string           `json:"name"`
+	Title         string           `json:"title"`
+	Kind          string           `json:"kind"`
+	Status        string           `json:"status"`
+	MessageID     string           `json:"messageId"`
+	Locations     []acpLocation    `json:"locations"`
+	RawInput      json.RawMessage  `json:"rawInput"`
+	RawOutput     json.RawMessage  `json:"rawOutput"`
+	Content       json.RawMessage  `json:"content"`
+	Entries       []acpPlanEntry   `json:"entries"`
+	Plan          *acpNamedPlan    `json:"plan"`
+	PlanID        string           `json:"planId"`
+	CompactionID  string           `json:"compactionId"`
+	Summary       string           `json:"summary"`
+	Error         string           `json:"error"`
+	Used          *int64           `json:"used"`
+	Size          int64            `json:"size"`
+	Usage         *acpUsagePayload `json:"usage"`
+	acpUsagePayload
 	AvailableCommands []acpAvailableCommand `json:"availableCommands"`
 	Meta              acpMeta               `json:"_meta"`
 }
@@ -222,18 +231,23 @@ func buildPlanSteps(u acpUpdatePayload) []adapters.PlanStep {
 
 func buildUsageFromACP(u acpUpdatePayload, disjointInput bool) *adapters.TokenUsage {
 	var usage adapters.TokenUsage
-	if u.Usage != nil {
-		cacheRead := u.Usage.CachedReadTokens
+	rawU := u.Usage
+	if rawU == nil && u.acpUsagePayload.hasAny() {
+		cp := u.acpUsagePayload
+		rawU = &cp
+	}
+	if rawU != nil {
+		cacheRead := rawU.CachedReadTokens
 		if cacheRead == 0 {
-			cacheRead = u.Usage.CacheReadTokens
+			cacheRead = rawU.CacheReadTokens
 		}
-		cacheWrite := u.Usage.CachedWriteTokens
+		cacheWrite := rawU.CachedWriteTokens
 		if cacheWrite == 0 {
-			cacheWrite = u.Usage.CacheWriteTokens
+			cacheWrite = rawU.CacheWriteTokens
 		}
 		normIn, normOut, normTot := adapters.NormalizeUsageCounts(
-			u.Usage.InputTokens, u.Usage.OutputTokens,
-			cacheRead, cacheWrite, u.Usage.ThoughtTokens, u.Usage.TotalTokens,
+			rawU.InputTokens, rawU.OutputTokens,
+			cacheRead, cacheWrite, rawU.ThoughtTokens, rawU.TotalTokens,
 			disjointInput,
 		)
 		usage.InputTokens = normIn
@@ -241,18 +255,18 @@ func buildUsageFromACP(u acpUpdatePayload, disjointInput bool) *adapters.TokenUs
 		usage.CacheReadTokens = max(cacheRead, 0)
 		usage.CacheWriteTokens = max(cacheWrite, 0)
 		usage.TotalTokens = normTot
-		usage.ContextWindow = u.Usage.ContextWindow
-		if u.Usage.InstructionsTokens > 0 {
-			usage.InstructionsTokens = u.Usage.InstructionsTokens
-		} else if u.Usage.SystemTokens+u.Usage.ToolsTokens > 0 {
-			usage.InstructionsTokens = u.Usage.SystemTokens + u.Usage.ToolsTokens
+		usage.ContextWindow = rawU.ContextWindow
+		if rawU.InstructionsTokens > 0 {
+			usage.InstructionsTokens = rawU.InstructionsTokens
+		} else if rawU.SystemTokens+rawU.ToolsTokens > 0 {
+			usage.InstructionsTokens = rawU.SystemTokens + rawU.ToolsTokens
 		}
-		if u.Usage.ConversationTokens > 0 {
-			usage.ConversationTokens = u.Usage.ConversationTokens
+		if rawU.ConversationTokens > 0 {
+			usage.ConversationTokens = rawU.ConversationTokens
 		}
 	}
 	if u.Used != nil {
-		if *u.Used > 0 && usage.TotalTokens == 0 {
+		if *u.Used > 0 {
 			usage.TotalTokens = *u.Used
 		} else if *u.Used == 0 && usage.TotalTokens == 0 {
 			usage.AuthoritativeContext = true

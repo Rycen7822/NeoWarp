@@ -477,6 +477,8 @@ type sseRunState struct {
 	toolResults       map[string]bool
 	serverToolResults []Message
 	pendingIDs        []string
+	stepSeq           int
+	sawStepUsage      bool
 	finishedSeen      bool
 }
 
@@ -644,9 +646,26 @@ func (st *sseRunState) applyEvent(ev map[string]any) error {
 			Detail:    msg,
 		})
 		return errors.New("agui: " + msg)
+	case "STEP_FINISHED", "TEXT_MESSAGE_END", "CUSTOM":
+		if prodID == "" {
+			st.stepSeq++
+			stepKey := fmt.Sprintf("%s:s%d", st.runID, st.stepSeq)
+			if usage := extractUsage(ev, stepKey, false); usage != nil {
+				st.sawStepUsage = true
+				st.emit(adapters.SessionEvent{
+					Kind:      adapters.EventUsage,
+					SessionID: st.threadID,
+					TurnID:    st.turnID,
+					Usage:     usage,
+				})
+			}
+		}
 	case "RUN_FINISHED":
 		st.finishedSeen = true
 		if usage := extractUsage(ev, st.runID, st.emitTurnStart); usage != nil {
+			if st.sawStepUsage {
+				usage.TurnCumulative = true
+			}
 			st.emit(adapters.SessionEvent{
 				Kind:      adapters.EventUsage,
 				SessionID: st.threadID,

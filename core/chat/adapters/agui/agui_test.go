@@ -784,3 +784,46 @@ func TestAGUIUsageMultiStepContextAndCacheNormalization(t *testing.T) {
 		t.Fatalf("OpenAI inclusive AG-UI usage normalization mismatch: %+v", openai)
 	}
 }
+
+func TestAGUIEmitsPerStepUsageBeforeRunFinished(t *testing.T) {
+	var usages []*adapters.TokenUsage
+	st := &sseRunState{
+		threadID:      "th-1",
+		turnID:        "turn-1",
+		runID:         "run-1",
+		emitTurnStart: true,
+		emit: func(ev adapters.SessionEvent) {
+			if ev.Kind == adapters.EventUsage && ev.Usage != nil {
+				cp := *ev.Usage
+				usages = append(usages, &cp)
+			}
+		},
+	}
+	_ = st.applyEvent(map[string]any{
+		"type": "STEP_FINISHED",
+		"usage": map[string]any{
+			"input_tokens":            float64(1000),
+			"cache_read_input_tokens": float64(19000),
+			"output_tokens":           float64(250),
+			"contextWindow":           float64(200000),
+		},
+	})
+	_ = st.applyEvent(map[string]any{
+		"type": "RUN_FINISHED",
+		"usage": map[string]any{
+			"input_tokens":            float64(1500),
+			"cache_read_input_tokens": float64(39000),
+			"output_tokens":           float64(500),
+			"contextWindow":           float64(200000),
+		},
+	})
+	if len(usages) != 2 {
+		t.Fatalf("expected 2 usage events (STEP_FINISHED + RUN_FINISHED), got %d: %+v", len(usages), usages)
+	}
+	if usages[0].TurnCumulative || usages[0].InputTokens != 1000 || usages[0].CacheReadTokens != 19000 {
+		t.Fatalf("STEP_FINISHED usage must be non-cumulative per-step: %+v", usages[0])
+	}
+	if !usages[1].TurnCumulative || usages[1].OutputTokens != 500 {
+		t.Fatalf("RUN_FINISHED after STEP_FINISHED must reconcile as TurnCumulative: %+v", usages[1])
+	}
+}

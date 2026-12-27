@@ -86,42 +86,69 @@ type liveTurnOrderEntry struct {
 }
 
 type liveTurnState struct {
-	mu                 sync.Mutex
-	toolEmitMu         sync.Mutex
-	entry              *liveSessionEntry
-	epoch              string
-	turnID             string
-	userMessageID      string
-	dispatchGen        uint64
-	clearGen           uint64
-	startedAt          time.Time
-	turnStartedEmitted bool
-	order              []liveTurnOrderEntry
-	activeText         map[string]*liveTextSegment
-	tools              map[string]*liveToolState
-	speed              adapters.StreamSpeedTracker
-	lastUsage          *adapters.TokenUsage
-	compacting         bool
-	active             bool
-	finished           bool
-	completed          bool
-	stopped            bool
+	mu                  sync.Mutex
+	toolEmitMu          sync.Mutex
+	entry               *liveSessionEntry
+	epoch               string
+	turnID              string
+	userMessageID       string
+	dispatchGen         uint64
+	clearGen            uint64
+	startedAt           time.Time
+	turnStartedEmitted  bool
+	order               []liveTurnOrderEntry
+	activeText          map[string]*liveTextSegment
+	tools               map[string]*liveToolState
+	speed               adapters.StreamSpeedTracker
+	stepSpeedCalibrated bool
+	lastUsage           *adapters.TokenUsage
+	compacting          bool
+	active              bool
+	finished            bool
+	completed           bool
+	stopped             bool
 }
 
 type liveSessionEntry struct {
-	session            adapters.LiveSession
-	remote             *agenthost.RemoteSession
-	providerKind       string
-	wslDistro          string
-	perm               adapters.PermissionMode
-	model              string
-	effort             string
-	contextWindow      int64
-	instructionsTokens int64
-	usageLedger        sessionUsageLedger
-	lastOutputTPS      float64
-	lastSpeedKind      string
-	lost               atomic.Bool
+	session                adapters.LiveSession
+	remote                 *agenthost.RemoteSession
+	providerKind           string
+	wslDistro              string
+	perm                   adapters.PermissionMode
+	model                  string
+	effort                 string
+	contextWindow          int64
+	instructionsTokens     int64
+	lastTotalTokens        int64
+	lastUsageJSON          string
+	usageSeeded            bool
+	freshSession           bool
+	firstPromptRecorded    bool
+	firstPromptEstTokens   int64
+	firstReqBaselineDone   bool
+	firstReqToolStarts     int
+	firstReqCompletedToolB int64
+	usageLedger            sessionUsageLedger
+	lastOutputTPS          float64
+	lastSpeedKind          string
+	lost                   atomic.Bool
+}
+
+func (e *liveSessionEntry) resetUsageCache() {
+	if e == nil {
+		return
+	}
+	e.contextWindow = 0
+	e.instructionsTokens = 0
+	e.lastTotalTokens = 0
+	e.lastUsageJSON = ""
+	e.usageSeeded = false
+	e.firstReqBaselineDone = false
+	e.firstReqToolStarts = 0
+	e.firstReqCompletedToolB = 0
+	e.usageLedger = sessionUsageLedger{}
+	e.lastOutputTPS = 0
+	e.lastSpeedKind = ""
 }
 
 type liveSessionLife struct {
@@ -986,6 +1013,7 @@ func (s *Service) runLiveDispatch(in liveDispatchInput, gen uint64) (*liveTurnSt
 		PlanMode: in.PlanMode,
 		Steer:    in.Steer,
 	}
+	s.recordFreshSessionFirstPrompt(entry, promptReq, in.Steer)
 	err = live.Send(ctx, promptReq)
 	if errors.Is(err, adapters.ErrTransportClosed) && !in.Steer && ctx.Err() == nil && !s.isDispatchStale(sessID, gen) {
 		s.evictLiveSessionEntry(sessID, entry, false)
@@ -1025,6 +1053,7 @@ func (s *Service) runLiveDispatch(in liveDispatchInput, gen uint64) (*liveTurnSt
 				return nil, nil, ""
 			}
 			turn = s.resetLiveTurn(sessID, in.Epoch, "turn-"+in.MessageID, in.MessageID, entry)
+			s.recordFreshSessionFirstPrompt(entry, promptReq, in.Steer)
 			err = live.Send(ctx, promptReq)
 		}
 	}
@@ -1355,6 +1384,7 @@ func (s *Service) openOrGetLiveSession(
 	}
 	entry.session = live
 	entry.remote = remote
+	entry.freshSession = savedPID == "" || sessionReplaced
 	s.liveSessions[sessID] = entry
 	s.liveMu.Unlock()
 
@@ -1524,6 +1554,7 @@ func (s *Service) handleLiveAdapterEvent(
 		if strings.TrimSpace(ev.ProducerAgentID) == "" && ev.Delta != "" {
 			turn.mu.Lock()
 			turn.speed.ObserveDelta(time.Now(), "text", ev.Delta)
+			turn.stepSpeedCalibrated = false
 			turn.mu.Unlock()
 		}
 		s.handleLiveTextDelta(ctx, sessionID, turn, ev.ItemID, ev.Delta, false, ev.ProducerAgentID, ev.ProducerParentRef)
@@ -1532,6 +1563,7 @@ func (s *Service) handleLiveAdapterEvent(
 		if strings.TrimSpace(ev.ProducerAgentID) == "" && ev.Delta != "" {
 			turn.mu.Lock()
 			turn.speed.ObserveDelta(time.Now(), "thinking", ev.Delta)
+			turn.stepSpeedCalibrated = false
 			turn.mu.Unlock()
 		}
 		s.handleLiveTextDelta(ctx, sessionID, turn, ev.ItemID, ev.Delta, true, ev.ProducerAgentID, ev.ProducerParentRef)
@@ -1541,6 +1573,13 @@ func (s *Service) handleLiveAdapterEvent(
 			turn.mu.Lock()
 			turn.speed.MarkStepBoundary()
 			turn.mu.Unlock()
+			if turn.entry != nil {
+				s.liveMu.Lock()
+				if turn.entry.freshSession && !turn.entry.firstReqBaselineDone {
+					turn.entry.firstReqToolStarts++
+				}
+				s.liveMu.Unlock()
+			}
 		}
 		s.handleLiveToolEvent(ctx, sessionID, turn, ev)
 
@@ -1621,6 +1660,7 @@ func (s *Service) handleLiveTurnStarted(ctx context.Context, sessionID string, t
 		clear(turn.activeText)
 		clear(turn.tools)
 		turn.speed.Reset()
+		turn.stepSpeedCalibrated = false
 		turn.startedAt = now
 		turn.turnStartedEmitted = false
 	} else if turnChanged {
@@ -1952,8 +1992,8 @@ func (s *Service) handleLiveUsageEvent(
 	if usage == nil || ctx.Err() != nil || s.isSessionClosed(sessionID) {
 		return
 	}
-	usageJSON := s.applyAndPersistLiveUsage(ctx, sessionID, turn, usage)
-	if usageJSON == "" {
+	usageJSON, changed := s.applyAndPersistLiveUsageStatus(ctx, sessionID, turn, usage)
+	if usageJSON == "" || !changed {
 		return
 	}
 	turn.mu.Lock()
@@ -2001,18 +2041,44 @@ func (s *Service) applyAndPersistLiveUsage(
 	turn *liveTurnState,
 	usage *adapters.TokenUsage,
 ) string {
+	usageJSON, _ := s.applyAndPersistLiveUsageStatus(ctx, sessionID, turn, usage)
+	return usageJSON
+}
+
+func (s *Service) applyAndPersistLiveUsageStatus(
+	ctx context.Context,
+	sessionID string,
+	turn *liveTurnState,
+	usage *adapters.TokenUsage,
+) (string, bool) {
 	if usage == nil || ctx.Err() != nil || s.isSessionClosed(sessionID) {
-		return ""
+		return "", false
 	}
 	merged := *usage
 	resetCtx := merged.ResetContext
 	authCtx := merged.AuthoritativeContext
 	preserveCtx := merged.PreserveContext
 	turnCum := merged.TurnCumulative
+
+	var entry *liveSessionEntry
+	if turn != nil {
+		entry = turn.entry
+	}
+	sharedEntry := entry != nil
+	if !sharedEntry {
+		entry = &liveSessionEntry{}
+	}
+
+	needSeed := !sharedEntry
+	if sharedEntry {
+		s.liveMu.Lock()
+		needSeed = !entry.usageSeeded
+		s.liveMu.Unlock()
+	}
 	var prevPersisted adapters.TokenUsage
+	var prevRaw string
 	var hasPrevPersisted bool
-	if s.db != nil {
-		var prevRaw string
+	if needSeed && s.db != nil {
 		if s.db.QueryRowContext(
 			ctx, `SELECT context_usage_json FROM chat_state WHERE session_id = ?`, sessionID,
 		).Scan(&prevRaw) == nil && strings.TrimSpace(prevRaw) != "" {
@@ -2021,82 +2087,79 @@ func (s *Service) applyAndPersistLiveUsage(
 			}
 		}
 	}
-	var cachedInstr int64
+
 	var turnID string
 	var liveRunning bool
 	var estTPS float64
 	var estKind string
+	var stepCalibrated bool
 	if turn != nil {
 		turn.mu.Lock()
 		turnID = turn.turnID
 		liveRunning = turn.active && !turn.finished
+		stepCalibrated = turn.stepSpeedCalibrated
 		if !resetCtx {
 			estTPS, estKind = estimateSpeedForUsage(&turn.speed, merged.OutputTokens, liveRunning && merged.OutputTokens <= 0, turnCum)
+			if !turnCum && merged.OutputTokens > 0 &&
+				(isFinitePositive(merged.OutputTokensPerSec) || estKind == "calibrated") {
+				turn.stepSpeedCalibrated = true
+				turn.speed.MarkStepBoundary()
+			}
 		}
 		turn.mu.Unlock()
 	}
-	if turn != nil && turn.entry != nil {
+
+	if sharedEntry {
 		s.liveMu.Lock()
+	}
+	if !entry.usageSeeded {
+		entry.usageSeeded = true
 		if hasPrevPersisted {
-			turn.entry.usageLedger.seedFromPersisted(prevPersisted)
-			if turn.entry.contextWindow <= 0 && prevPersisted.ContextWindow > 0 {
-				turn.entry.contextWindow = prevPersisted.ContextWindow
+			entry.usageLedger.seedFromPersisted(prevPersisted)
+			if entry.contextWindow <= 0 && prevPersisted.ContextWindow > 0 {
+				entry.contextWindow = prevPersisted.ContextWindow
 			}
-			if turn.entry.instructionsTokens <= 0 && prevPersisted.InstructionsTokens > 0 {
-				turn.entry.instructionsTokens = prevPersisted.InstructionsTokens
+			if entry.instructionsTokens <= 0 && prevPersisted.InstructionsTokens > 0 {
+				entry.instructionsTokens = prevPersisted.InstructionsTokens
 			}
-			if turn.entry.lastOutputTPS <= 0 && prevPersisted.OutputTokensPerSec > 0 {
-				turn.entry.lastOutputTPS = prevPersisted.OutputTokensPerSec
-				turn.entry.lastSpeedKind = prevPersisted.OutputSpeedKind
+			if entry.lastTotalTokens <= 0 && prevPersisted.TotalTokens > 0 {
+				entry.lastTotalTokens = prevPersisted.TotalTokens
 			}
-		}
-		if merged.ContextWindow > 0 {
-			turn.entry.contextWindow = merged.ContextWindow
-		} else if turn.entry.contextWindow > 0 {
-			merged.ContextWindow = turn.entry.contextWindow
-		}
-		if hasPrevPersisted && shouldCarryPersistedTotal(resetCtx, authCtx, preserveCtx, merged, prevPersisted) {
-			merged.TotalTokens = prevPersisted.TotalTokens
-		}
-		cachedInstr = turn.entry.instructionsTokens
-		turn.entry.usageLedger.apply(turnID, &merged)
-		if isFinitePositive(merged.OutputTokensPerSec) {
-			turn.entry.lastOutputTPS = merged.OutputTokensPerSec
-			turn.entry.lastSpeedKind = merged.OutputSpeedKind
-		} else if isFinitePositive(estTPS) {
-			merged.OutputTokensPerSec = estTPS
-			merged.OutputSpeedKind = estKind
-			turn.entry.lastOutputTPS = estTPS
-			turn.entry.lastSpeedKind = estKind
-		} else if isFinitePositive(turn.entry.lastOutputTPS) {
-			merged.OutputTokensPerSec = turn.entry.lastOutputTPS
-			merged.OutputSpeedKind = turn.entry.lastSpeedKind
-		}
-		s.liveMu.Unlock()
-	} else {
-		var tmpLedger sessionUsageLedger
-		if hasPrevPersisted {
-			tmpLedger.seedFromPersisted(prevPersisted)
-			if merged.ContextWindow <= 0 && prevPersisted.ContextWindow > 0 {
-				merged.ContextWindow = prevPersisted.ContextWindow
+			if entry.lastOutputTPS <= 0 && prevPersisted.OutputTokensPerSec > 0 {
+				entry.lastOutputTPS = prevPersisted.OutputTokensPerSec
+				entry.lastSpeedKind = prevPersisted.OutputSpeedKind
 			}
-			if shouldCarryPersistedTotal(resetCtx, authCtx, preserveCtx, merged, prevPersisted) {
-				merged.TotalTokens = prevPersisted.TotalTokens
-			}
-			if cachedInstr <= 0 && prevPersisted.InstructionsTokens > 0 {
-				cachedInstr = prevPersisted.InstructionsTokens
-			}
-			if !isFinitePositive(merged.OutputTokensPerSec) && isFinitePositive(prevPersisted.OutputTokensPerSec) {
-				merged.OutputTokensPerSec = prevPersisted.OutputTokensPerSec
-				merged.OutputSpeedKind = prevPersisted.OutputSpeedKind
-			}
-		}
-		tmpLedger.apply(turnID, &merged)
-		if !isFinitePositive(merged.OutputTokensPerSec) && isFinitePositive(estTPS) {
-			merged.OutputTokensPerSec = estTPS
-			merged.OutputSpeedKind = estKind
+			entry.lastUsageJSON = prevRaw
 		}
 	}
+	if merged.ContextWindow > 0 {
+		entry.contextWindow = merged.ContextWindow
+	} else if entry.contextWindow > 0 {
+		merged.ContextWindow = entry.contextWindow
+	}
+	prevTotalSnap := adapters.TokenUsage{TotalTokens: entry.lastTotalTokens}
+	if shouldCarryPersistedTotal(resetCtx, authCtx, preserveCtx, merged, prevTotalSnap) {
+		merged.TotalTokens = entry.lastTotalTokens
+	}
+	cachedInstr := entry.instructionsTokens
+	entry.usageLedger.apply(turnID, &merged)
+	keepCalibrated := stepCalibrated && entry.lastSpeedKind == "calibrated" && isFinitePositive(entry.lastOutputTPS)
+	if isFinitePositive(merged.OutputTokensPerSec) && !(merged.OutputSpeedKind == "live" && keepCalibrated) {
+		entry.lastOutputTPS = merged.OutputTokensPerSec
+		entry.lastSpeedKind = merged.OutputSpeedKind
+	} else if isFinitePositive(estTPS) && !(estKind == "live" && keepCalibrated) {
+		merged.OutputTokensPerSec = estTPS
+		merged.OutputSpeedKind = estKind
+		entry.lastOutputTPS = estTPS
+		entry.lastSpeedKind = estKind
+	} else if isFinitePositive(entry.lastOutputTPS) {
+		merged.OutputTokensPerSec = entry.lastOutputTPS
+		merged.OutputSpeedKind = entry.lastSpeedKind
+	}
+	if sharedEntry {
+		s.liveMu.Unlock()
+	}
+
 	if resetCtx {
 		merged.ContextReset = true
 		merged.InputTokens = 0
@@ -2104,9 +2167,9 @@ func (s *Service) applyAndPersistLiveUsage(
 		merged.CacheReadTokens = 0
 		merged.CacheWriteTokens = 0
 		effectiveInstr := merged.InstructionsTokens
-		if effectiveInstr > 0 && turn != nil && turn.entry != nil {
+		if effectiveInstr > 0 && sharedEntry {
 			s.liveMu.Lock()
-			turn.entry.instructionsTokens = effectiveInstr
+			entry.instructionsTokens = effectiveInstr
 			s.liveMu.Unlock()
 		}
 		if effectiveInstr <= 0 {
@@ -2136,14 +2199,19 @@ func (s *Service) applyAndPersistLiveUsage(
 		merged.InstructionsTokens = 0
 		merged.ConversationTokens = 0
 	} else {
-		resolvedInstr := s.populateUsageBreakdown(ctx, sessionID, &merged, cachedInstr)
-		if resolvedInstr > 0 && turn != nil && turn.entry != nil {
+		resolvedInstr := s.populateUsageBreakdown(ctx, sessionID, turn, &merged, cachedInstr)
+		if resolvedInstr > 0 && sharedEntry {
 			s.liveMu.Lock()
-			turn.entry.instructionsTokens = resolvedInstr
+			entry.instructionsTokens = resolvedInstr
 			s.liveMu.Unlock()
 		}
 	}
-	return s.persistMergedUsage(ctx, sessionID, turn, merged)
+	if sharedEntry {
+		s.liveMu.Lock()
+		entry.lastTotalTokens = merged.TotalTokens
+		s.liveMu.Unlock()
+	}
+	return s.persistMergedUsageStatus(ctx, sessionID, turn, merged)
 }
 
 func (s *Service) persistMergedUsage(
@@ -2152,6 +2220,16 @@ func (s *Service) persistMergedUsage(
 	turn *liveTurnState,
 	merged adapters.TokenUsage,
 ) string {
+	usageJSON, _ := s.persistMergedUsageStatus(ctx, sessionID, turn, merged)
+	return usageJSON
+}
+
+func (s *Service) persistMergedUsageStatus(
+	ctx context.Context,
+	sessionID string,
+	turn *liveTurnState,
+	merged adapters.TokenUsage,
+) (string, bool) {
 	merged.UsageKey = ""
 	merged.ResetContext = false
 	if turn != nil {
@@ -2162,9 +2240,20 @@ func (s *Service) persistMergedUsage(
 	}
 	raw, err := json.Marshal(&merged)
 	if err != nil {
-		return ""
+		return "", false
 	}
 	usageJSON := string(raw)
+	if turn != nil && turn.entry != nil {
+		s.liveMu.Lock()
+		same := turn.entry.lastUsageJSON == usageJSON
+		if !same {
+			turn.entry.lastUsageJSON = usageJSON
+		}
+		s.liveMu.Unlock()
+		if same {
+			return usageJSON, false
+		}
+	}
 	if s.db != nil {
 		_, _ = s.db.ExecContext(
 			ctx,
@@ -2177,12 +2266,50 @@ func (s *Service) persistMergedUsage(
 			usageJSON, chatjournal.FormatTime(time.Now().UTC()), sessionID,
 		)
 	}
-	return usageJSON
+	return usageJSON, true
+}
+
+func (s *Service) recordFreshSessionFirstPrompt(
+	entry *liveSessionEntry,
+	req adapters.PromptRequest,
+	steer bool,
+) {
+	if entry == nil || steer || adapters.IsCompactCommand(req.Text) {
+		return
+	}
+	s.liveMu.Lock()
+	if !entry.freshSession || entry.firstPromptRecorded {
+		s.liveMu.Unlock()
+		return
+	}
+	entry.firstPromptRecorded = true
+	entry.firstPromptEstTokens = estimatePromptRequestTokens(req)
+	s.liveMu.Unlock()
+}
+
+func estimatePromptRequestTokens(req adapters.PromptRequest) int64 {
+	var total int64
+	mediaCount := 0
+	if req.Text != "" {
+		total += adapters.EstimatePromptTokens(req.Text, 0)
+	}
+	for _, p := range req.Parts {
+		if p.Type == "image" {
+			mediaCount++
+		} else if p.Text != "" {
+			total += adapters.EstimatePromptTokens(p.Text, 0)
+		}
+	}
+	if mediaCount > 0 {
+		total += adapters.EstimatePromptTokens("", mediaCount)
+	}
+	return total
 }
 
 func (s *Service) populateUsageBreakdown(
 	ctx context.Context,
 	sessionID string,
+	turn *liveTurnState,
 	usage *adapters.TokenUsage,
 	cachedInstr int64,
 ) int64 {
@@ -2200,15 +2327,22 @@ func (s *Service) populateUsageBreakdown(
 	if instr <= 0 {
 		instr = cachedInstr
 	}
-	if instr <= 0 && s.db != nil {
-		var prevRaw string
-		if s.db.QueryRowContext(
-			ctx, `SELECT context_usage_json FROM chat_state WHERE session_id = ?`, sessionID,
-		).Scan(&prevRaw) == nil && strings.TrimSpace(prevRaw) != "" {
-			var prev adapters.TokenUsage
-			if json.Unmarshal([]byte(prevRaw), &prev) == nil && prev.InstructionsTokens > 0 {
-				instr = prev.InstructionsTokens
+	if instr <= 0 && !usage.PreserveContext && turn != nil && turn.entry != nil {
+		promptUsed := usage.InputTokens + usage.CacheReadTokens + usage.CacheWriteTokens
+		if promptUsed <= 0 {
+			promptUsed = max(total-usage.OutputTokens, 0)
+		}
+		if promptUsed > 0 {
+			s.liveMu.Lock()
+			entry := turn.entry
+			if entry.freshSession && entry.firstPromptRecorded && !entry.firstReqBaselineDone {
+				singleReq := !usage.TurnCumulative || entry.firstReqToolStarts == 0
+				entry.firstReqBaselineDone = true
+				if singleReq && entry.firstReqCompletedToolB <= 1024 && promptUsed > entry.firstPromptEstTokens {
+					instr = promptUsed - entry.firstPromptEstTokens
+				}
 			}
+			s.liveMu.Unlock()
 		}
 	}
 	if instr <= 0 && !usage.PreserveContext {
@@ -2791,6 +2925,19 @@ func (s *Service) handleLiveToolEvent(ctx context.Context, sessionID string, tur
 	wireOutput := outText
 	if wireOutput == "" {
 		wireOutput = extractRawOutputText(rawOutput)
+	}
+	if tsProdID == "" && turn.entry != nil {
+		toolOutBytes := int64(len(wireOutput))
+		if toolOutBytes == 0 {
+			toolOutBytes = int64(len(rawOutput))
+		}
+		if toolOutBytes > 0 {
+			s.liveMu.Lock()
+			if turn.entry.freshSession && !turn.entry.firstReqBaselineDone {
+				turn.entry.firstReqCompletedToolB += toolOutBytes
+			}
+			s.liveMu.Unlock()
+		}
 	}
 	s.forgetStreamItems(sessionID, itemID)
 	s.FlushStream(sessionID)

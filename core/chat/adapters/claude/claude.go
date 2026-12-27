@@ -1468,7 +1468,15 @@ func (s *Session) handleAssistantMessage(raw json.RawMessage, parentID string) {
 	}
 	s.mu.Lock()
 	ctxWin := s.contextWindow
+	prevStep := s.lastStepUsage
 	usage := parseClaudeUsage(msg.Usage, ctxWin)
+	if usage != nil && prevStep != nil && effectiveMsgID != "" && prevStep.UsageKey == "claude-msg:"+effectiveMsgID {
+		usage.InputTokens = max(usage.InputTokens, prevStep.InputTokens)
+		usage.OutputTokens = max(usage.OutputTokens, prevStep.OutputTokens)
+		usage.CacheReadTokens = max(usage.CacheReadTokens, prevStep.CacheReadTokens)
+		usage.CacheWriteTokens = max(usage.CacheWriteTokens, prevStep.CacheWriteTokens)
+		usage.TotalTokens = max(usage.TotalTokens, prevStep.TotalTokens)
+	}
 	if usage != nil && usage.OutputTokens > 0 {
 		if tps, kind := s.msgSpeed.Estimate(usage.OutputTokens, false); tps > 0 {
 			usage.OutputTokensPerSec = tps

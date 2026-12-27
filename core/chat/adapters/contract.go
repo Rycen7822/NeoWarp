@@ -338,6 +338,19 @@ func absInt64(v int64) int64 {
 	return v
 }
 
+const imageTokenEstimate = 1000
+
+func EstimatePromptTokens(text string, mediaCount int) int64 {
+	var total int64
+	if n := len(text); n > 0 {
+		total += int64((n + 3) / 4)
+	}
+	if mediaCount > 0 {
+		total += int64(mediaCount) * imageTokenEstimate
+	}
+	return total
+}
+
 // LossGuard coordinates intentional session shutdown against one-shot
 // EventSessionLost emission on unexpected stream closure.
 type LossGuard struct {

@@ -1074,3 +1074,35 @@ func TestClaudeCompactionDeltaMergeModelWindowDowngradeAndIterations(t *testing.
 		t.Fatalf("claude PlanMode sync modes = %v, want [plan acceptEdits]", gotModes)
 	}
 }
+
+func TestClaudeAssistantMessageDoesNotRegressDeltaOutputTokens(t *testing.T) {
+	var usages []*adapters.TokenUsage
+	sess := &Session{
+		contextWindow: 200000,
+		cfg: adapters.SessionConfig{
+			OnEvent: func(ev adapters.SessionEvent) {
+				if ev.Kind == adapters.EventUsage && ev.Usage != nil {
+					cp := *ev.Usage
+					usages = append(usages, &cp)
+				}
+			},
+		},
+	}
+	sess.handleRawLine([]byte(
+		`{"type":"stream_event","event":{"type":"message_start","message":{"id":"m-1",` +
+			`"usage":{"input_tokens":500,"cache_read_input_tokens":19500,"output_tokens":1}}}}`,
+	))
+	sess.handleRawLine([]byte(
+		`{"type":"stream_event","event":{"type":"message_delta","usage":{"output_tokens":420}}}`,
+	))
+	sess.handleRawLine([]byte(
+		`{"type":"assistant","message":{"id":"m-1","content":[{"type":"text","text":"done"}],` +
+			`"usage":{"input_tokens":500,"cache_read_input_tokens":19500,"output_tokens":8}}}`,
+	))
+	if len(usages) != 3 {
+		t.Fatalf("expected 3 usage events for m-1, got %d: %+v", len(usages), usages)
+	}
+	if last := usages[2]; last.OutputTokens != 420 || last.UsageKey != "claude-msg:m-1" {
+		t.Fatalf("assistant event regressed delta OutputTokens: %+v", last)
+	}
+}

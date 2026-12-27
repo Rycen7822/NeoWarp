@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters"
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters/jsonlrpc"
@@ -109,6 +110,7 @@ type acpTurnTracker struct {
 	hadSuccess        bool
 	successReason     string
 	sawContextUpdate  bool
+	sawStepUsage      bool
 	hadTools          bool
 	isCompacting      bool
 	sawCompactionEnd  bool
@@ -135,6 +137,7 @@ type Session struct {
 	thoughtConfigID    string
 	currentWireModel   string
 	contextWindow      int64
+	instructionsTokens int64
 	lastContextTokens  int64
 	everSawUsageUpdate bool
 	rawModels          []RawModelEntry
@@ -142,6 +145,8 @@ type Session struct {
 	toolCalls          map[string]*acpToolCache
 	inFlightPrompts    int
 	turn               acpTurnTracker
+	agyUsage           *agyTranscriptUsageTracker
+	agyPollCancel      context.CancelFunc
 	subTail            *acpSubagentTailer
 	closedOnce         sync.Once
 }
@@ -521,7 +526,19 @@ func (s *Session) openOrResumeSession(ctx context.Context, initResp map[string]a
 	if s.effort == "" && thoughtCfg.DefaultEffort != "" {
 		s.effort = thoughtCfg.DefaultEffort
 	}
+	if s.spec.Agent == "antigravity" && !s.toolFree && s.sessionID != "" {
+		s.agyUsage = newAgyTranscriptUsageTracker(s.cfg, s.sessionID)
+	}
+	agyTracker := s.agyUsage
 	s.mu.Unlock()
+
+	if isLoad && agyTracker != nil {
+		if instr := agyTracker.seedExisting(); instr > 0 {
+			s.mu.Lock()
+			s.instructionsTokens = instr
+			s.mu.Unlock()
+		}
+	}
 
 	if strings.TrimSpace(s.cfg.Model) != "" ||
 		(strings.TrimSpace(s.cfg.Effort) != "" && (s.spec.Agent == "antigravity" || thoughtCfg.ConfigID != "")) {
@@ -621,8 +638,12 @@ func (s *Session) Send(ctx context.Context, req adapters.PromptRequest) error {
 			s.turn.preCompactTokens = s.lastContextTokens
 		}
 	}
+	agyTracker := s.agyUsage
 	s.mu.Unlock()
 	if firstPrompt {
+		if agyTracker != nil {
+			agyTracker.beginTurn()
+		}
 		s.emit(adapters.SessionEvent{
 			Kind:      adapters.EventTurnStarted,
 			SessionID: sessID,
@@ -632,6 +653,9 @@ func (s *Session) Send(ctx context.Context, req adapters.PromptRequest) error {
 				Kind:      adapters.EventCompactionStart,
 				SessionID: sessID,
 			})
+		} else if agyTracker != nil {
+			s.emitAgySeedSnapshotIfPending()
+			s.startAgyUsagePoll()
 		}
 	}
 	var resp struct {
@@ -653,6 +677,18 @@ func (s *Session) Send(ctx context.Context, req adapters.PromptRequest) error {
 			s.turn.successReason = reason
 		}
 	}
+	s.mu.Unlock()
+	if remaining == 0 {
+		s.stopAgyUsagePoll()
+	}
+	if err == nil && agyTracker != nil {
+		if isCompact {
+			_, _ = agyTracker.drain(true)
+		} else {
+			s.drainAgyTranscriptUsage(nil, 0)
+		}
+	}
+	s.mu.Lock()
 	turnSnap := s.turn
 	if remaining == 0 {
 		s.turn = acpTurnTracker{}
@@ -784,6 +820,37 @@ func (s *Session) emitPromptResponseUsage(
 		}
 	}
 	if respUsage != nil {
+		if !isCompact && turnSnap.sawStepUsage && s.agyUsage != nil {
+			sessTot, turnTot, instrTok := s.agyUsage.currentTotals()
+			delta := agyUsageTotals{
+				Input:      max(respUsage.InputTokens-turnTot.Input, 0),
+				CacheRead:  max(respUsage.CacheReadTokens-turnTot.CacheRead, 0),
+				CacheWrite: max(respUsage.CacheWriteTokens-turnTot.CacheWrite, 0),
+				Output:     max(respUsage.OutputTokens-turnTot.Output, 0),
+			}
+			if delta.Input == 0 && delta.CacheRead == 0 && delta.CacheWrite == 0 && delta.Output == 0 {
+				return
+			}
+			sessTot = s.agyUsage.addTailDelta(delta)
+			tailUsage := s.enrichACPUsage(&adapters.TokenUsage{
+				InputTokens:             delta.Input,
+				OutputTokens:            delta.Output,
+				CacheReadTokens:         delta.CacheRead,
+				CacheWriteTokens:        delta.CacheWrite,
+				InstructionsTokens:      instrTok,
+				SessionInputTokens:      sessTot.Input,
+				SessionCacheReadTokens:  sessTot.CacheRead,
+				SessionCacheWriteTokens: sessTot.CacheWrite,
+				SessionOutputTokens:     sessTot.Output,
+				PreserveContext:         true,
+			})
+			s.emit(adapters.SessionEvent{
+				Kind:      adapters.EventUsage,
+				SessionID: sessID,
+				Usage:     tailUsage,
+			})
+			return
+		}
 		if !respUsage.PreserveContext && respUsage.TotalTokens > 0 {
 			s.mu.Lock()
 			s.lastContextTokens = respUsage.TotalTokens
@@ -910,6 +977,7 @@ func (s *Session) SetPermissionMode(ctx context.Context, mode adapters.Permissio
 // Close closes the ACP peer, terminates the child process tree, and removes any temp directory.
 func (s *Session) Close(_ context.Context) error {
 	s.loss.MarkClosing()
+	s.stopAgyUsagePoll()
 	if s.subTail != nil {
 		s.subTail.stopAll()
 	}
@@ -938,6 +1006,7 @@ func (s *Session) emitSessionLost(detail string) {
 }
 
 func (s *Session) onPeerClose(err error) {
+	s.stopAgyUsagePoll()
 	if s.subTail != nil {
 		s.subTail.stopAll()
 	}
@@ -1013,7 +1082,11 @@ func (s *Session) handleNotification(method string, params json.RawMessage) {
 	case "tool_call", "tool_call_update":
 		s.mu.Lock()
 		s.turn.hadTools = true
+		shouldDrain := u.SessionUpdate == "tool_call" && s.agyUsage != nil && !s.turn.isCompacting
 		s.mu.Unlock()
+		if shouldDrain {
+			s.drainAgyTranscriptUsage(nil, 0)
+		}
 		s.handleToolUpdate(u, parsed)
 	case "usage_update":
 		s.mu.Lock()
@@ -1022,6 +1095,7 @@ func (s *Session) handleNotification(method string, params json.RawMessage) {
 			s.turn.sawContextUpdate = true
 			s.everSawUsageUpdate = true
 		}
+		hasAgyTracker := s.agyUsage != nil
 		s.mu.Unlock()
 		if compacting && s.spec.CompactionUsageIsStale {
 			if u.Size > 0 {
@@ -1030,6 +1104,22 @@ func (s *Session) handleNotification(method string, params json.RawMessage) {
 				s.mu.Unlock()
 			}
 			return
+		}
+		if hasAgyTracker && u.Usage == nil && !u.acpUsagePayload.hasAny() {
+			s.mu.Lock()
+			prevWin := s.contextWindow
+			s.mu.Unlock()
+			if s.drainAgyTranscriptUsage(u.Used, u.Size) {
+				return
+			}
+			s.mu.Lock()
+			sameCtx := s.turn.sawStepUsage &&
+				(u.Used == nil || *u.Used <= 0 || *u.Used == s.lastContextTokens) &&
+				(u.Size <= 0 || u.Size == prevWin)
+			s.mu.Unlock()
+			if sameCtx {
+				return
+			}
 		}
 		if usage := s.enrichACPUsage(buildUsageFromACP(u, isACPDisjointInputAgent(s.spec.Agent))); usage != nil {
 			if usage.TotalTokens > 0 {
@@ -1180,8 +1270,129 @@ func (s *Session) enrichACPUsage(usage *adapters.TokenUsage) *adapters.TokenUsag
 	} else if s.contextWindow > 0 {
 		usage.ContextWindow = s.contextWindow
 	}
+	if usage.InstructionsTokens > 0 {
+		s.instructionsTokens = usage.InstructionsTokens
+	} else if s.instructionsTokens > 0 {
+		usage.InstructionsTokens = s.instructionsTokens
+	}
 	s.mu.Unlock()
 	return usage
+}
+
+func (s *Session) startAgyUsagePoll() {
+	s.mu.Lock()
+	if s.agyUsage == nil || s.agyPollCancel != nil {
+		s.mu.Unlock()
+		return
+	}
+	pollCtx, cancel := context.WithCancel(context.Background())
+	s.agyPollCancel = cancel
+	s.mu.Unlock()
+
+	go func() {
+		ticker := time.NewTicker(agyUsagePollInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-pollCtx.Done():
+				return
+			case <-ticker.C:
+				s.drainAgyTranscriptUsage(nil, 0)
+			}
+		}
+	}()
+}
+
+func (s *Session) stopAgyUsagePoll() {
+	s.mu.Lock()
+	cancel := s.agyPollCancel
+	s.agyPollCancel = nil
+	s.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (s *Session) emitAgySeedSnapshotIfPending() {
+	s.mu.Lock()
+	tracker := s.agyUsage
+	ctxWin := s.contextWindow
+	sessID := s.sessionID
+	s.mu.Unlock()
+	if tracker == nil {
+		return
+	}
+	step, instr := tracker.takeSeedSnapshot()
+	if step == nil {
+		return
+	}
+	u := s.enrichACPUsage(buildAgyStepTokenUsage(sessID, *step, instr, ctxWin, nil))
+	if u.TotalTokens > 0 {
+		s.mu.Lock()
+		s.lastContextTokens = u.TotalTokens
+		s.mu.Unlock()
+	}
+	s.emit(adapters.SessionEvent{
+		Kind:      adapters.EventUsage,
+		SessionID: sessID,
+		Usage:     u,
+	})
+}
+
+func (s *Session) drainAgyTranscriptUsage(usedOverride *int64, sizeOverride int64) bool {
+	s.mu.Lock()
+	tracker := s.agyUsage
+	compacting := s.turn.isCompacting
+	s.mu.Unlock()
+	if tracker == nil || s.loading.Load() {
+		return false
+	}
+	if compacting {
+		_, _ = tracker.drain(true)
+		return false
+	}
+	steps, instr := tracker.drain(false)
+	s.mu.Lock()
+	if instr > 0 {
+		s.instructionsTokens = instr
+	} else if s.instructionsTokens > 0 {
+		instr = s.instructionsTokens
+	}
+	if sizeOverride > 0 {
+		s.contextWindow = sizeOverride
+	}
+	ctxWin := s.contextWindow
+	sessID := s.sessionID
+	if len(steps) > 0 {
+		s.turn.sawStepUsage = true
+		s.turn.sawContextUpdate = true
+		s.everSawUsageUpdate = true
+		last := steps[len(steps)-1]
+		tot := last.Step.Input + last.Step.CacheRead + last.Step.CacheWrite + last.Step.Output
+		if len(steps) == 1 && usedOverride != nil && *usedOverride > 0 {
+			tot = *usedOverride
+		}
+		if tot > 0 {
+			s.lastContextTokens = tot
+		}
+	}
+	s.mu.Unlock()
+	if len(steps) == 0 {
+		return false
+	}
+	for i, st := range steps {
+		var used *int64
+		if len(steps) == 1 && i == 0 {
+			used = usedOverride
+		}
+		u := buildAgyStepTokenUsage(sessID, st, instr, ctxWin, used)
+		s.emit(adapters.SessionEvent{
+			Kind:      adapters.EventUsage,
+			SessionID: sessID,
+			Usage:     u,
+		})
+	}
+	return true
 }
 
 func (s *Session) handleToolUpdate(u acpUpdatePayload, parsed acpParsedContent) {

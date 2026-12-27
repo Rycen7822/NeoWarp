@@ -2693,3 +2693,211 @@ func TestACPRegistryOverlayOverrideAddMalformedReloadAndConcurrency(t *testing.T
 		t.Fatalf("built-in antigravity MinVersion corrupted: got %q want %q", sp.MinVersion, AntigravityMinVersion)
 	}
 }
+
+func TestAntigravityTranscriptPerRequestUsageAndFlatACPPayload(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	flatUsed := int64(42000)
+	flat := buildUsageFromACP(acpUpdatePayload{
+		Used: &flatUsed,
+		Size: 200000,
+		acpUsagePayload: acpUsagePayload{
+			InputTokens:        3000,
+			CachedReadTokens:   39000,
+			OutputTokens:       400,
+			TotalTokens:        99999,
+			InstructionsTokens: 12000,
+		},
+	}, true)
+	if flat == nil || flat.TotalTokens != 42000 || flat.ContextWindow != 200000 ||
+		flat.InputTokens != 3000 || flat.CacheReadTokens != 39000 || flat.OutputTokens != 400 ||
+		flat.InstructionsTokens != 12000 {
+		t.Fatalf("flat usage_update parse mismatch: %+v", flat)
+	}
+
+	spec, ok := LookupSpec("antigravity")
+	if !ok {
+		t.Fatal("LookupSpec(antigravity) missing")
+	}
+	appData := t.TempDir()
+	const sid = "agy-live-steps"
+	logDir := filepath.Join(appData, "brain", sid, ".system_generated", "logs")
+	if err := os.MkdirAll(logDir, 0o755); err != nil {
+		t.Fatalf("mkdir logDir: %v", err)
+	}
+	trPath := filepath.Join(logDir, "transcript.jsonl")
+	fullPath := filepath.Join(logDir, "transcript_full.jsonl")
+	fullStep0 := strings.Repeat("a", 4000)
+	if err := os.WriteFile(fullPath, []byte(
+		`{"step_index":0,"type":"USER_INPUT","content":"`+fullStep0+`"}`+"\n",
+	), 0o600); err != nil {
+		t.Fatalf("write transcript_full: %v", err)
+	}
+	appendLine := func(line string) {
+		f, err := os.OpenFile(trPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+		if err != nil {
+			t.Fatalf("open transcript: %v", err)
+		}
+		_, _ = f.WriteString(line + "\n")
+		_ = f.Close()
+	}
+
+	c2sR, c2sW := io.Pipe()
+	s2cR, s2cW := io.Pipe()
+	defer func() { _ = c2sR.Close(); _ = c2sW.Close(); _ = s2cR.Close(); _ = s2cW.Close() }()
+	var srv *jsonlrpc.Peer
+	turnNo := 0
+	srv = jsonlrpc.NewPeer(c2sR, s2cW, pipeCloser{r: c2sR, w: s2cW}, jsonlrpc.Config{
+		OnRequest: func(_ context.Context, _ json.RawMessage, method string, _ json.RawMessage) (any, *jsonlrpc.RPCError) {
+			switch method {
+			case "initialize":
+				return map[string]any{
+					"protocolVersion": 1,
+					"agentInfo":       map[string]any{"name": AntigravityServerName, "version": "1.6.0"},
+				}, nil
+			case "session/new", "session/resume":
+				return map[string]any{"sessionId": sid}, nil
+			case "session/prompt":
+				turnNo++
+				if turnNo == 1 {
+					appendLine(`{"step_index":0,"type":"USER_INPUT","content":"short","truncated_fields":["content"]}`)
+					appendLine(`{"step_index":1,"type":"PLANNER_RESPONSE","input_tokens":21000,"cache_read_tokens":0,"output_tokens":200}`)
+					_ = srv.Notify("session/update", map[string]any{
+						"sessionId": sid,
+						"update":    map[string]any{"sessionUpdate": "usage_update", "used": 21200, "size": 1048576},
+					})
+					appendLine(`{"step_index":3,"type":"PLANNER_RESPONSE","input_tokens":2000,"cache_read_tokens":21000,"output_tokens":350}`)
+					_ = srv.Notify("session/update", map[string]any{
+						"sessionId": sid,
+						"update":    map[string]any{"sessionUpdate": "usage_update", "used": 23350, "size": 1048576},
+					})
+					return map[string]any{
+						"stopReason": "end_turn",
+						"usage": map[string]any{
+							"inputTokens":      23000,
+							"cachedReadTokens": 21000,
+							"outputTokens":     550,
+							"totalTokens":      44550,
+						},
+					}, nil
+				}
+				return map[string]any{
+					"stopReason": "end_turn",
+					"usage": map[string]any{
+						"inputTokens":      1500,
+						"cachedReadTokens": 23000,
+						"outputTokens":     120,
+						"totalTokens":      24620,
+					},
+				}, nil
+			default:
+				return map[string]any{}, nil
+			}
+		},
+	})
+	defer func() { _ = srv.Close() }()
+
+	var mu sync.Mutex
+	var usages []*adapters.TokenUsage
+	sess, err := OpenWithStream(ctx, s2cR, c2sW, nil, spec, adapters.SessionConfig{
+		CWD:            t.TempDir(),
+		AppDataDir:     appData,
+		PermissionMode: adapters.PermissionAsk,
+		OnEvent: func(ev adapters.SessionEvent) {
+			if ev.Kind == adapters.EventUsage && ev.Usage != nil {
+				mu.Lock()
+				cp := *ev.Usage
+				usages = append(usages, &cp)
+				mu.Unlock()
+			}
+		},
+	}, "")
+	if err != nil {
+		t.Fatalf("OpenWithStream: %v", err)
+	}
+	defer func() { _ = sess.Close(ctx) }()
+
+	if err := sess.Send(ctx, adapters.PromptRequest{Text: "check repo"}); err != nil {
+		t.Fatalf("Send turn 1: %v", err)
+	}
+	mu.Lock()
+	got := append([]*adapters.TokenUsage(nil), usages...)
+	mu.Unlock()
+	if len(got) != 2 {
+		t.Fatalf("expected 2 per-request usage events (no redundant turn-end duplicate), got %d: %+v", len(got), got)
+	}
+	if got[0].InputTokens != 21000 || got[0].OutputTokens != 200 || got[0].InstructionsTokens != 20000 ||
+		got[0].SessionInputTokens != 21000 || got[0].SessionOutputTokens != 200 {
+		t.Fatalf("step 1 usage mismatch: %+v", got[0])
+	}
+	if got[1].InputTokens != 2000 || got[1].CacheReadTokens != 21000 || got[1].OutputTokens != 350 ||
+		got[1].InstructionsTokens != 20000 || got[1].SessionInputTokens != 23000 ||
+		got[1].SessionCacheReadTokens != 21000 || got[1].SessionOutputTokens != 550 {
+		t.Fatalf("step 2 per-request usage mismatch: %+v", got[1])
+	}
+
+	c2sR2, c2sW2 := io.Pipe()
+	s2cR2, s2cW2 := io.Pipe()
+	defer func() { _ = c2sR2.Close(); _ = c2sW2.Close(); _ = s2cR2.Close(); _ = s2cW2.Close() }()
+	srv2 := jsonlrpc.NewPeer(c2sR2, s2cW2, pipeCloser{r: c2sR2, w: s2cW2}, jsonlrpc.Config{
+		OnRequest: func(_ context.Context, _ json.RawMessage, method string, _ json.RawMessage) (any, *jsonlrpc.RPCError) {
+			switch method {
+			case "initialize":
+				return map[string]any{
+					"protocolVersion": 1,
+					"agentInfo":       map[string]any{"name": AntigravityServerName, "version": "1.6.0"},
+				}, nil
+			case "session/resume":
+				return map[string]any{"sessionId": sid}, nil
+			case "session/prompt":
+				appendLine(`{"step_index":5,"type":"PLANNER_RESPONSE","input_tokens":1500,"cache_read_tokens":23000,"output_tokens":120}`)
+				return map[string]any{
+					"stopReason": "end_turn",
+					"usage": map[string]any{
+						"inputTokens":      1500,
+						"cachedReadTokens": 23000,
+						"outputTokens":     120,
+					},
+				}, nil
+			default:
+				return map[string]any{}, nil
+			}
+		},
+	})
+	defer func() { _ = srv2.Close() }()
+
+	var resumed []*adapters.TokenUsage
+	sess2, err := OpenWithStream(ctx, s2cR2, c2sW2, nil, spec, adapters.SessionConfig{
+		CWD:            t.TempDir(),
+		AppDataDir:     appData,
+		SessionID:      sid,
+		PermissionMode: adapters.PermissionAsk,
+		OnEvent: func(ev adapters.SessionEvent) {
+			if ev.Kind == adapters.EventUsage && ev.Usage != nil {
+				mu.Lock()
+				cp := *ev.Usage
+				resumed = append(resumed, &cp)
+				mu.Unlock()
+			}
+		},
+	}, "")
+	if err != nil {
+		t.Fatalf("OpenWithStream(resume): %v", err)
+	}
+	defer func() { _ = sess2.Close(ctx) }()
+	if err := sess2.Send(ctx, adapters.PromptRequest{Text: "turn 2"}); err != nil {
+		t.Fatalf("Send resumed turn: %v", err)
+	}
+	mu.Lock()
+	gotResumed := append([]*adapters.TokenUsage(nil), resumed...)
+	mu.Unlock()
+	if len(gotResumed) != 2 {
+		t.Fatalf("expected seed snapshot + step 5 usage on resumed session, got %d: %+v", len(gotResumed), gotResumed)
+	}
+	if gotResumed[0].InstructionsTokens != 20000 || gotResumed[0].SessionInputTokens != 23000 ||
+		gotResumed[1].SessionInputTokens != 24500 || gotResumed[1].SessionCacheReadTokens != 44000 ||
+		gotResumed[1].SessionOutputTokens != 670 || gotResumed[1].InstructionsTokens != 20000 {
+		t.Fatalf("resumed session totals/instructions mismatch: seed=%+v step5=%+v", gotResumed[0], gotResumed[1])
+	}
+}

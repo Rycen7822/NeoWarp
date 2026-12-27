@@ -2547,3 +2547,116 @@ func TestUsageLedgerNativeRegressionSpeedRatioGuardAndLifecycleResets(t *testing
 		t.Fatalf("harness switch must clear stale ContextUsage, got %+v err=%v", snapAfterHandoff.ContextUsage, err)
 	}
 }
+
+func TestFreshSessionRequest1InstructionsCacheHitProtectionAndUsageDedup(t *testing.T) {
+	ctx := context.Background()
+	db := openChatTestDB(t)
+	svc, err := NewService(ServiceOptions{
+		DB:             db,
+		AttachmentsDir: filepath.Join(t.TempDir(), "att"),
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	t.Cleanup(svc.Close)
+
+	if _, err := svc.CreateSession(ctx, CreateSessionRequest{
+		ID:           "s-fresh-req1",
+		WorkspaceDir: t.TempDir(),
+		ProviderKind: "codex",
+	}); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO chat_items (
+			session_id, epoch, sequence, ordinal, item_id, turn_item_id, kind, role, lifecycle_state, payload_json, created_at, updated_at
+		) VALUES (
+			?, 0, 1, 1, 'hs-1', 't-0', 'status', 'system', 'completed',
+			'{"kind":"harness-switched"}', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'
+		)`,
+		"s-fresh-req1",
+	); err != nil {
+		t.Fatalf("seed harness-switched status: %v", err)
+	}
+
+	entry := &liveSessionEntry{providerKind: "codex", freshSession: true}
+	svc.recordFreshSessionFirstPrompt(entry, adapters.PromptRequest{
+		Text: strings.Repeat("p", 4000),
+	}, false)
+	turn := &liveTurnState{entry: entry, epoch: "epoch-0", turnID: "t-1", active: true}
+	svc.liveMu.Lock()
+	entry.firstReqToolStarts = 3
+	svc.liveMu.Unlock()
+
+	t0 := time.Now()
+	turn.speed.ObserveDelta(t0, "text", strings.Repeat("a", 80))
+	turn.speed.ObserveDelta(t0.Add(250*time.Millisecond), "text", strings.Repeat("b", 120))
+	turn.speed.ObserveDelta(t0.Add(500*time.Millisecond), "text", strings.Repeat("c", 120))
+
+	raw1, changed1 := svc.applyAndPersistLiveUsageStatus(ctx, "s-fresh-req1", turn, &adapters.TokenUsage{
+		InputTokens:   21000,
+		OutputTokens:  200,
+		TotalTokens:   21200,
+		ContextWindow: 200000,
+		UsageKey:      "req-1",
+	})
+	var u1 adapters.TokenUsage
+	if !changed1 || json.Unmarshal([]byte(raw1), &u1) != nil {
+		t.Fatalf("req-1 apply failed: changed=%v raw=%q", changed1, raw1)
+	}
+	if u1.InstructionsTokens != 20000 || u1.ConversationTokens != 1200 || u1.OutputSpeedKind != "calibrated" {
+		t.Fatalf("fresh request-1 must capture instructions=20000 despite 3 tools & harness-switched + calibrated speed, got %+v", u1)
+	}
+
+	rawBare, _ := svc.applyAndPersistLiveUsageStatus(ctx, "s-fresh-req1", turn, &adapters.TokenUsage{
+		TotalTokens:   21200,
+		ContextWindow: 200000,
+	})
+	var uBare adapters.TokenUsage
+	if json.Unmarshal([]byte(rawBare), &uBare) != nil || uBare.OutputSpeedKind != "calibrated" {
+		t.Fatalf("bare usage_update must not downgrade calibrated speed to live: %+v", uBare)
+	}
+
+	raw2, changed2 := svc.applyAndPersistLiveUsageStatus(ctx, "s-fresh-req1", turn, &adapters.TokenUsage{
+		InputTokens:     1000,
+		CacheReadTokens: 19000,
+		OutputTokens:    150,
+		TotalTokens:     20150,
+		ContextWindow:   200000,
+		UsageKey:        "req-2",
+	})
+	var u2 adapters.TokenUsage
+	if !changed2 || json.Unmarshal([]byte(raw2), &u2) != nil {
+		t.Fatalf("req-2 apply failed: changed=%v raw=%q", changed2, raw2)
+	}
+	if u2.CacheHitPct < 94.9 || u2.CacheHitPct > 95.1 || u2.InstructionsTokens != 20000 {
+		t.Fatalf("req-2 must compute 95%% cache hit and keep instructions=20000: %+v", u2)
+	}
+
+	rawDup, changedDup := svc.applyAndPersistLiveUsageStatus(ctx, "s-fresh-req1", turn, &adapters.TokenUsage{
+		InputTokens:     1000,
+		CacheReadTokens: 19000,
+		OutputTokens:    150,
+		TotalTokens:     20150,
+		ContextWindow:   200000,
+		UsageKey:        "req-2",
+	})
+	if rawDup == "" || changedDup {
+		t.Fatalf("identical usage must be deduplicated without DB rewrite: changed=%v raw=%q", changedDup, rawDup)
+	}
+
+	rawCum, _ := svc.applyAndPersistLiveUsageStatus(ctx, "s-fresh-req1", turn, &adapters.TokenUsage{
+		InputTokens:     22000,
+		CacheReadTokens: 19000,
+		OutputTokens:    350,
+		PreserveContext: true,
+		TurnCumulative:  true,
+	})
+	var uCum adapters.TokenUsage
+	if json.Unmarshal([]byte(rawCum), &uCum) != nil {
+		t.Fatalf("unmarshal cum usage: %v", rawCum)
+	}
+	if uCum.CacheHitPct < 94.9 || uCum.CacheHitPct > 95.1 {
+		t.Fatalf("TurnCumulative turn-end usage must not dilute same-turn per-request CacheHitPct (95%%), got %.2f", uCum.CacheHitPct)
+	}
+}

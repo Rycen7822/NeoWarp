@@ -27,6 +27,7 @@ type sessionUsageLedger struct {
 	lastAnonTurn  string
 	lastAnon      usageTotals
 	lastHit       float64
+	lastHitTurn   string
 	hasHit        bool
 }
 
@@ -163,19 +164,33 @@ func (l *sessionUsageLedger) apply(turnID string, u *adapters.TokenUsage) {
 	if u.ResetContext {
 		l.hasHit = false
 		l.lastHit = 0
+		l.lastHitTurn = ""
 		u.HasCacheHitPct = false
 		u.CacheHitPct = 0
 		return
 	}
+	turnKey := strings.TrimSpace(turnID)
+	if turnKey == "" {
+		turnKey = "_turn"
+	}
 	if u.HasCacheHitPct && isValidPct(u.CacheHitPct) {
 		l.lastHit = u.CacheHitPct
+		l.lastHitTurn = turnKey
 		l.hasHit = true
+		return
+	}
+	if u.TurnCumulative && l.hasHit && l.lastHitTurn == turnKey {
+		u.CacheHitPct = l.lastHit
+		u.HasCacheHitPct = true
 		return
 	}
 	if pct, ok := computeCacheHitPct(u.InputTokens, u.CacheReadTokens, u.CacheWriteTokens); ok {
 		u.CacheHitPct = pct
 		u.HasCacheHitPct = true
 		l.lastHit = pct
+		if !u.TurnCumulative {
+			l.lastHitTurn = turnKey
+		}
 		l.hasHit = true
 		return
 	}
