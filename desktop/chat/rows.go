@@ -1214,12 +1214,12 @@ func stateExpandLimitsPeek(state *SessionState) ExpandHeightLimits {
 	return ExpandHeightLimitsFor(state.ExpandHeights.Peek())
 }
 
-func boundedScrollHeightAttr(maxH float32, scrollXWhenFull bool) s.Attr {
+func boundedScrollHeightAttr(maxH float32, clipWhenFull bool) s.Attr {
 	if maxH > 0 {
 		return s.Of(s.MaxHeight(maxH), s.Overflow(s.Scroll))
 	}
-	if scrollXWhenFull {
-		return s.Overflow(s.ScrollX)
+	if clipWhenFull {
+		return s.Overflow(s.Clip)
 	}
 	return s.Of()
 }
@@ -4068,6 +4068,17 @@ func buildInlineDiffState(t kit.Tokens, ct chatTokens, path, patch string) *edit
 		return nil
 	}
 	fp := files[0]
+	if len(files) > 1 {
+		totalHunks := 0
+		for _, f := range files {
+			totalHunks += len(f.Hunks)
+		}
+		merged := make([]editor.PatchHunk, 0, totalHunks)
+		for _, f := range files {
+			merged = append(merged, f.Hunks...)
+		}
+		fp.Hunks = merged
+	}
 	if fp.NewName == "" {
 		fp.NewName = path
 	}

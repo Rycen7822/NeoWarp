@@ -3,6 +3,7 @@ package chat
 import (
 	"fmt"
 	"image"
+	"image/color"
 	"math"
 	"os"
 	"path/filepath"
@@ -5724,4 +5725,101 @@ func TestChatSendMessageJumpsImmediatelyToBottom(t *testing.T) {
 	}
 	assertAtBottomWithRow("at-bottom button send (1st frame)", "User message u-sent-3")
 	assertReactiveClean(t, tt)
+}
+
+func TestTurnSummaryInlineDiffRendersFullWidthAndMergedHunks(t *testing.T) {
+	var bodyA, bodyB strings.Builder
+	bodyA.WriteString("--- a/pkg/demo.go\n+++ b/pkg/demo.go\n@@ -1,3 +1,23 @@\n package pkg\n")
+	for i := 1; i <= 20; i++ {
+		fmt.Fprintf(&bodyA, "+var lineA%02d = %d\n", i, i)
+	}
+	bodyA.WriteString(" func a() {}\n func b() {}\n")
+	bodyB.WriteString("--- a/pkg/demo.go\n+++ b/pkg/demo.go\n@@ -40,2 +60,22 @@\n func c() {}\n")
+	for i := 1; i <= 20; i++ {
+		fmt.Fprintf(&bodyB, "+var lineB%02d = %d\n", i, i)
+	}
+	bodyB.WriteString(" func d() {}\n")
+	multiPatch := bodyA.String() + "\n" + bodyB.String()
+
+	tks := testChatTokens()
+	ds := buildInlineDiffState(tks, resolveChatTokens(tks, DefaultFontScale), "pkg/demo.go", multiPatch)
+	if ds == nil {
+		t.Fatal("expected non-nil DiffState for multi-edit concatenated patch")
+	}
+	if len(ds.Hunks()) < 2 {
+		t.Fatalf("merged patch hunks = %d, want >= 2", len(ds.Hunks()))
+	}
+
+	var largeH, fullH float32
+	for _, mode := range []ExpandHeight{ExpandHeightCompact, ExpandHeightLarge, ExpandHeightFull} {
+		state := NewSessionState("s-diff-"+string(mode), "Inline Diff Mode")
+		state.ExpandHeights.Set(ExpandHeights{
+			Steps:      ExpandHeightLarge,
+			Thinking:   ExpandHeightCompact,
+			ToolOutput: ExpandHeightFull,
+			InlineDiff: mode,
+		})
+		ans := NewMessageRow("a1", "t1", RoleAssistant, "Updated demo.", false)
+		ans.Done.Set(true)
+		ans.TurnSummary = &TurnSummary{
+			TurnID:         "t1",
+			Settled:        true,
+			TotalAdditions: 40,
+			Files: []DiffFileSummary{{
+				Path:      "pkg/demo.go",
+				Additions: 40,
+				Patch:     multiPatch,
+			}},
+		}
+		state.AppendRow(NewMessageRow("u1", "t1", RoleUser, "Edit demo", false))
+		state.AppendRow(ans)
+
+		tt := ui.NewTester(func() {
+			ChatView(ChatViewProps{Tokens: tks, State: state})
+		}, 960, 1200)
+		tt.Frame()
+		if err := tt.Click("Diff pkg/demo.go"); err != nil {
+			tt.Close()
+			t.Fatalf("mode %q: click Diff pkg/demo.go: %v", mode, err)
+		}
+		tt.Advance(300 * time.Millisecond)
+		tt.Frame()
+
+		boxRect, okB := tt.Find("Inline diff pkg/demo.go")
+		if !okB || boxRect.W < 200 || boxRect.H < 100 {
+			tt.Close()
+			t.Fatalf("mode %q: unexpected Inline diff box ok=%v rect=%+v", mode, okB, boxRect)
+		}
+		diffRect, okD := tt.Find("New text")
+		if !okD || diffRect.W < boxRect.W-16 {
+			tt.Close()
+			t.Fatalf("mode %q: DiffView collapsed width ok=%v diffRect=%+v boxRect=%+v", mode, okD, diffRect, boxRect)
+		}
+		listRect, _ := tt.Find("Chat messages")
+		img := tt.Image()
+		x0 := max(int(boxRect.X)+10, int(listRect.X)+10)
+		x1 := min(int(boxRect.X+boxRect.W)-10, int(listRect.X+listRect.W)-10)
+		y0 := max(int(boxRect.Y)+10, int(listRect.Y)+10)
+		y1 := min(int(boxRect.Y+boxRect.H)-10, int(listRect.Y+listRect.H)-10)
+		colors := make(map[color.RGBA]struct{}, 32)
+		for y := y0; y < y1; y += 2 {
+			for x := x0; x < x1; x += 2 {
+				colors[color.RGBAModel.Convert(img.At(x, y)).(color.RGBA)] = struct{}{}
+			}
+		}
+		if len(colors) < 8 {
+			tt.Close()
+			t.Fatalf("mode %q: inline diff painted blank/flat surface (uniqueColors=%d, rect=%+v)", mode, len(colors), boxRect)
+		}
+		if mode == ExpandHeightLarge {
+			largeH = boxRect.H
+		} else if mode == ExpandHeightFull {
+			fullH = boxRect.H
+		}
+		assertReactiveClean(t, tt)
+		tt.Close()
+	}
+	if fullH <= largeH+40 {
+		t.Fatalf("expected full mode height %.1f > large mode %.1f + 40", fullH, largeH)
+	}
 }
