@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1289,5 +1290,136 @@ printf 'PC_COUNT=%d\n' "${#PROMPT_COMMAND[@]}"
 		if want := ScriptVersion(terminal.ShellPwsh); gotVer != want {
 			t.Fatalf("pwsh NeoWarpEnv version = %q, want %q", gotVer, want)
 		}
+	}
+}
+
+func TestShellBootstrapOverlayStagingVersionReloadAndConcurrency(t *testing.T) {
+	t.Cleanup(func() {
+		SetBootstrapOverlayDir("")
+	})
+
+	SetBootstrapOverlayDir("")
+	basePwshVer := ScriptVersion(terminal.ShellPwsh)
+	baseBashVer := ScriptVersion(terminal.ShellBash)
+	baseZshVer := ScriptVersion(terminal.ShellZsh)
+
+	dataDir := t.TempDir()
+	overlayDir := filepath.Join(dataDir, "plugins", "bootstrap")
+	if err := os.MkdirAll(overlayDir, 0o755); err != nil {
+		t.Fatalf("mkdir overlay dir: %v", err)
+	}
+
+	pwshOverride := filepath.Join(overlayDir, ScriptNamePwsh)
+	bashOverride := filepath.Join(overlayDir, ScriptNameBash)
+	zshEmpty := filepath.Join(overlayDir, ScriptNameZsh)
+	if err := os.WriteFile(pwshOverride, []byte("# overlay v1\r\n$v = '__NEOWARP_SCRIPT_VER__'\r\n"), 0o600); err != nil {
+		t.Fatalf("write pwsh overlay: %v", err)
+	}
+	if err := os.WriteFile(bashOverride, []byte("# bash overlay\nVER='__NEOWARP_SCRIPT_VER__'\n"), 0o600); err != nil {
+		t.Fatalf("write bash overlay: %v", err)
+	}
+	if err := os.WriteFile(zshEmpty, []byte("   \r\n  "), 0o600); err != nil {
+		t.Fatalf("write empty zsh overlay: %v", err)
+	}
+
+	SetBootstrapOverlayDir(dataDir)
+	verPwshV1 := ScriptVersion(terminal.ShellPwsh)
+	verBashV1 := ScriptVersion(terminal.ShellBash)
+	if len(verPwshV1) != 8 || verPwshV1 == basePwshVer {
+		t.Fatalf("pwsh overlay version = %q, want 8-hex distinct from base %q", verPwshV1, basePwshVer)
+	}
+	if len(verBashV1) != 8 || verBashV1 == baseBashVer {
+		t.Fatalf("bash overlay version = %q, want 8-hex distinct from base %q", verBashV1, baseBashVer)
+	}
+	if got := ScriptVersion(terminal.ShellZsh); got != baseZshVer {
+		t.Fatalf("empty zsh overlay must fall back to base %q, got %q", baseZshVer, got)
+	}
+
+	bootDir := filepath.Join(dataDir, "bootstrap")
+	staged, err := StageBootstrapScripts(bootDir)
+	if err != nil {
+		t.Fatalf("StageBootstrapScripts with overlay: %v", err)
+	}
+	stagedPwsh, err := os.ReadFile(staged.Pwsh)
+	if err != nil {
+		t.Fatalf("read staged pwsh: %v", err)
+	}
+	if bytes.Contains(stagedPwsh, []byte("\r\n")) ||
+		strings.Contains(string(stagedPwsh), scriptVerPlaceholder) ||
+		!strings.Contains(string(stagedPwsh), verPwshV1) ||
+		!strings.Contains(string(stagedPwsh), "# overlay v1") {
+		t.Fatalf("staged pwsh overlay mismatch: %q (ver=%s)", string(stagedPwsh), verPwshV1)
+	}
+	bytesPwsh, err := ScriptBytes(ScriptNamePwsh)
+	if err != nil || !bytes.Equal(bytesPwsh, stagedPwsh) {
+		t.Fatalf("ScriptBytes must match staged overlay: err=%v", err)
+	}
+
+	if err := os.WriteFile(pwshOverride, []byte("# overlay v2\n$v = '__NEOWARP_SCRIPT_VER__'\n"), 0o600); err != nil {
+		t.Fatalf("update pwsh overlay: %v", err)
+	}
+	if _, err := StageBootstrapScripts(bootDir); err != nil {
+		t.Fatalf("re-stage pwsh overlay v2: %v", err)
+	}
+	verPwshV2 := ScriptVersion(terminal.ShellPwsh)
+	if len(verPwshV2) != 8 || verPwshV2 == verPwshV1 || verPwshV2 == basePwshVer {
+		t.Fatalf("pwsh overlay v2 version = %q, want new 8-hex distinct from %q and %q", verPwshV2, verPwshV1, basePwshVer)
+	}
+	stagedPwshV2, _ := os.ReadFile(staged.Pwsh)
+	if !strings.Contains(string(stagedPwshV2), verPwshV2) || !strings.Contains(string(stagedPwshV2), "# overlay v2") {
+		t.Fatalf("re-staged pwsh v2 mismatch: %q", string(stagedPwshV2))
+	}
+
+	SetBootstrapOverlayDir("")
+	autoDataDir := t.TempDir()
+	autoOverlayDir := filepath.Join(autoDataDir, "plugins", "bootstrap")
+	if err := os.MkdirAll(autoOverlayDir, 0o755); err != nil {
+		t.Fatalf("mkdir auto overlay dir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(autoOverlayDir, ScriptNameFish), []byte("set -g V '__NEOWARP_SCRIPT_VER__'\n"), 0o600); err != nil {
+		t.Fatalf("write fish overlay: %v", err)
+	}
+	autoStaged, err := StageBootstrapScripts(filepath.Join(autoDataDir, "bootstrap"))
+	if err != nil {
+		t.Fatalf("StageBootstrapScripts sibling auto-detect: %v", err)
+	}
+	fishRaw, _ := os.ReadFile(autoStaged.Fish)
+	fishVer := ScriptVersion(terminal.ShellFish)
+	if !strings.Contains(string(fishRaw), fishVer) || !strings.Contains(string(fishRaw), "set -g V") {
+		t.Fatalf("sibling auto-detected fish overlay mismatch: %q (ver=%s)", string(fishRaw), fishVer)
+	}
+
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 30; j++ {
+				if len(ScriptVersion(terminal.ShellPwsh)) != 8 {
+					t.Errorf("concurrent ScriptVersion returned invalid length")
+				}
+				if b, err := ScriptBytes(ScriptNameBash); err != nil || len(b) == 0 {
+					t.Errorf("concurrent ScriptBytes failed: %v", err)
+				}
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 10; j++ {
+				SetBootstrapOverlayDir(dataDir)
+				_, _ = StageBootstrapScripts(bootDir)
+			}
+		}()
+	}
+	wg.Wait()
+
+	_ = os.Remove(pwshOverride)
+	_ = os.Remove(bashOverride)
+	if _, err := StageBootstrapScripts(bootDir); err != nil {
+		t.Fatalf("re-stage after overlay removal: %v", err)
+	}
+	if ScriptVersion(terminal.ShellPwsh) != basePwshVer || ScriptVersion(terminal.ShellBash) != baseBashVer {
+		t.Fatalf("removing overlays must restore embedded versions: pwsh=%q bash=%q",
+			ScriptVersion(terminal.ShellPwsh), ScriptVersion(terminal.ShellBash))
 	}
 }

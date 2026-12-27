@@ -1,10 +1,20 @@
 package home
 
-import "strings"
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
 
-// BuiltinWarehouseTemplates returns the curated built-in OpenUI Lang 1.0 starter catalog.
-func BuiltinWarehouseTemplates() []WarehouseTemplate {
-	src := []WarehouseTemplate{
+	"github.com/Rycen7822/NeoWarp/core/openuilang"
+)
+
+func compiledBuiltinWarehouseTemplates() []WarehouseTemplate {
+	return []WarehouseTemplate{
 		{
 			ID:          "live-train-monitor",
 			Name:        "Live Training Monitor",
@@ -52,11 +62,157 @@ func BuiltinWarehouseTemplates() []WarehouseTemplate {
 			Scope:           "builtin",
 		},
 	}
-	out := make([]WarehouseTemplate, len(src))
-	for i := range src {
-		out[i] = cloneWarehouseTemplate(src[i])
+}
+
+// BuiltinWarehouseTemplates returns the active built-in OpenUI starter catalog with disk overlays applied.
+func BuiltinWarehouseTemplates() []WarehouseTemplate {
+	base := compiledBuiltinWarehouseTemplates()
+	homeOverlayMu.RLock()
+	overlays := homeOverlay.warehouseBuiltins
+	out := make([]WarehouseTemplate, 0, len(base)+len(overlays))
+	seen := make(map[string]struct{}, len(base))
+	for _, tpl := range base {
+		seen[tpl.ID] = struct{}{}
+		if ov, ok := overlays[tpl.ID]; ok {
+			out = append(out, cloneWarehouseTemplate(ov))
+		} else {
+			out = append(out, cloneWarehouseTemplate(tpl))
+		}
 	}
+	if len(overlays) > 0 {
+		extra := make([]string, 0, len(overlays))
+		for id := range overlays {
+			if _, ok := seen[id]; !ok {
+				extra = append(extra, id)
+			}
+		}
+		sort.Strings(extra)
+		for _, id := range extra {
+			out = append(out, cloneWarehouseTemplate(overlays[id]))
+		}
+	}
+	homeOverlayMu.RUnlock()
 	return out
+}
+
+func loadWarehouseOverlays(dataDir string) (map[string]WarehouseTemplate, error) {
+	overlayDir := filepath.Join(dataDir, "plugins", "warehouse")
+	entries, err := os.ReadDir(overlayDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("bots/home: read warehouse overlay dir %s: %w", overlayDir, err)
+	}
+
+	merged := make(map[string]WarehouseTemplate)
+	for _, tpl := range compiledBuiltinWarehouseTemplates() {
+		merged[tpl.ID] = cloneWarehouseTemplate(tpl)
+	}
+	active := make(map[string]WarehouseTemplate)
+	var errs []error
+
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.EqualFold(filepath.Ext(entry.Name()), ".json") {
+			continue
+		}
+		fullPath := filepath.Join(overlayDir, entry.Name())
+		info, lerr := os.Lstat(fullPath)
+		if lerr != nil || info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			continue
+		}
+		raw, rerr := os.ReadFile(fullPath)
+		if rerr != nil {
+			errs = append(errs, fmt.Errorf("bots/home: read warehouse overlay %s: %w", entry.Name(), rerr))
+			continue
+		}
+		items, perr := parseWarehouseOverlayDoc(raw)
+		if perr != nil {
+			errs = append(errs, fmt.Errorf("bots/home: parse warehouse overlay %s: %w", entry.Name(), perr))
+			continue
+		}
+		for idx, rawItem := range items {
+			tpl, aerr := applyWarehouseOverlayItem(merged, rawItem)
+			if aerr != nil {
+				errs = append(errs, fmt.Errorf("bots/home: warehouse overlay %s[%d]: %w", entry.Name(), idx, aerr))
+				continue
+			}
+			merged[tpl.ID] = cloneWarehouseTemplate(tpl)
+			active[tpl.ID] = cloneWarehouseTemplate(tpl)
+		}
+	}
+
+	if len(active) == 0 {
+		return nil, errors.Join(errs...)
+	}
+	return active, errors.Join(errs...)
+}
+
+func parseWarehouseOverlayDoc(data []byte) ([]json.RawMessage, error) {
+	trimmed := bytes.TrimSpace(bytes.TrimPrefix(data, []byte{0xEF, 0xBB, 0xBF}))
+	if len(trimmed) == 0 {
+		return nil, nil
+	}
+	switch trimmed[0] {
+	case '[':
+		var list []json.RawMessage
+		if err := json.Unmarshal(trimmed, &list); err != nil {
+			return nil, err
+		}
+		return list, nil
+	case '{':
+		var obj map[string]json.RawMessage
+		if err := json.Unmarshal(trimmed, &obj); err != nil {
+			return nil, err
+		}
+		if rawList, ok := obj["templates"]; ok {
+			var list []json.RawMessage
+			if err := json.Unmarshal(rawList, &list); err != nil {
+				return nil, err
+			}
+			return list, nil
+		}
+		return []json.RawMessage{trimmed}, nil
+	default:
+		return nil, errors.New("warehouse overlay root must be JSON object or array")
+	}
+}
+
+func applyWarehouseOverlayItem(merged map[string]WarehouseTemplate, raw json.RawMessage) (WarehouseTemplate, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return WarehouseTemplate{}, fmt.Errorf("%w: entry must be a JSON object", ErrInvalidWarehouseTemplate)
+	}
+	var peek struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(trimmed, &peek); err != nil {
+		return WarehouseTemplate{}, err
+	}
+	id := strings.TrimSpace(peek.ID)
+	if id == "" || len(id) > maxSurfaceIDLen || ValidateSlug(id) != nil {
+		return WarehouseTemplate{}, fmt.Errorf("%w: invalid template id %q", ErrInvalidWarehouseTemplate, id)
+	}
+	var tpl WarehouseTemplate
+	if existing, ok := merged[id]; ok {
+		tpl = cloneWarehouseTemplate(existing)
+	}
+	if err := json.Unmarshal(trimmed, &tpl); err != nil {
+		return WarehouseTemplate{}, err
+	}
+	tpl.ID = id
+	tpl.Name = strings.TrimSpace(tpl.Name)
+	if tpl.Name == "" {
+		return WarehouseTemplate{}, fmt.Errorf("%w: name is required", ErrInvalidWarehouseTemplate)
+	}
+	if !openuilang.HasRoot(tpl.OpenUISource) {
+		return WarehouseTemplate{}, fmt.Errorf("%w: openui_source must define a valid root", ErrInvalidWarehouseTemplate)
+	}
+	tpl.Description = strings.TrimSpace(tpl.Description)
+	tpl.DataDescription = strings.TrimSpace(tpl.DataDescription)
+	tpl.Tags = normalizeWarehouseTags(tpl.Tags)
+	tpl.Scope = "builtin"
+	return tpl, nil
 }
 
 var builtinLiveTrainMonitorSource = strings.Join([]string{

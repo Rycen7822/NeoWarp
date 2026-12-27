@@ -2,7 +2,12 @@
 package i18n
 
 import (
+	"bytes"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -284,9 +289,137 @@ func NormalizeLocale(raw string) Locale {
 	}
 }
 
-// T resolves key for locale, falling back to LocaleEN and finally string(key).
+var (
+	overlayMu       sync.RWMutex
+	overlayDataDir  string
+	overlayCatalogs map[Locale]map[Key]string
+)
+
+// LoadOverlays loads locale override maps from <dataDir>/locales/{en,zh-CN}.json layered over built-ins.
+// Passing an empty dataDir clears active overlays and restores compiled-in catalogs only.
+func LoadOverlays(dataDir string) (int, error) {
+	trimmed := strings.TrimSpace(dataDir)
+	if trimmed == "" {
+		overlayMu.Lock()
+		overlayDataDir = ""
+		overlayCatalogs = nil
+		overlayMu.Unlock()
+		return 0, nil
+	}
+	next, count, err := readLocaleOverlayDir(trimmed)
+	overlayMu.Lock()
+	overlayDataDir = trimmed
+	overlayCatalogs = next
+	overlayMu.Unlock()
+	return count, err
+}
+
+// ReloadOverlays reloads locale overrides from the last configured overlay data directory.
+func ReloadOverlays() (int, error) {
+	overlayMu.RLock()
+	dataDir := overlayDataDir
+	overlayMu.RUnlock()
+	if dataDir == "" {
+		overlayMu.Lock()
+		overlayCatalogs = nil
+		overlayMu.Unlock()
+		return 0, nil
+	}
+	next, count, err := readLocaleOverlayDir(dataDir)
+	overlayMu.Lock()
+	if overlayDataDir == dataDir {
+		overlayCatalogs = next
+	}
+	overlayMu.Unlock()
+	return count, err
+}
+
+func readLocaleOverlayDir(dataDir string) (map[Locale]map[Key]string, int, error) {
+	localesDir := filepath.Join(dataDir, "locales")
+	entries, err := os.ReadDir(localesDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, 0, nil
+	}
+	if err != nil {
+		return nil, 0, fmt.Errorf("i18n: read locales dir %s: %w", localesDir, err)
+	}
+
+	out := make(map[Locale]map[Key]string)
+	var errs []error
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.EqualFold(filepath.Ext(entry.Name()), ".json") {
+			continue
+		}
+		loc, ok := overlayLocaleFromFilename(entry.Name())
+		if !ok {
+			continue
+		}
+		fullPath := filepath.Join(localesDir, entry.Name())
+		info, lerr := os.Lstat(fullPath)
+		if lerr != nil || info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			continue
+		}
+		raw, rerr := os.ReadFile(fullPath)
+		if rerr != nil {
+			errs = append(errs, fmt.Errorf("i18n: read locale overlay %s: %w", entry.Name(), rerr))
+			continue
+		}
+		trimmed := bytes.TrimSpace(bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF}))
+		if len(trimmed) == 0 {
+			continue
+		}
+		var parsed map[string]string
+		if jerr := json.Unmarshal(trimmed, &parsed); jerr != nil {
+			errs = append(errs, fmt.Errorf("i18n: parse locale overlay %s: %w", entry.Name(), jerr))
+			continue
+		}
+		dst := out[loc]
+		if dst == nil {
+			dst = make(map[Key]string, len(parsed))
+			out[loc] = dst
+		}
+		for k, v := range parsed {
+			key := strings.TrimSpace(k)
+			if key == "" || v == "" {
+				continue
+			}
+			dst[Key(key)] = v
+		}
+	}
+
+	count := 0
+	for loc, m := range out {
+		if len(m) == 0 {
+			delete(out, loc)
+			continue
+		}
+		count += len(m)
+	}
+	if len(out) == 0 {
+		return nil, 0, errors.Join(errs...)
+	}
+	return out, count, errors.Join(errs...)
+}
+
+func overlayLocaleFromFilename(name string) (Locale, bool) {
+	stem := strings.TrimSuffix(name, filepath.Ext(name))
+	norm := strings.ToLower(strings.TrimSpace(strings.ReplaceAll(stem, "_", "-")))
+	switch norm {
+	case "en":
+		return LocaleEN, true
+	case "zh-cn":
+		return LocaleZhCN, true
+	default:
+		return "", false
+	}
+}
+
+// T resolves key for locale, checking active overlays before built-ins and falling back to LocaleEN.
 func T(locale Locale, key Key) string {
-	return lookupCatalog(catalogs, locale, key)
+	overlayMu.RLock()
+	val := lookupCatalogWithOverlay(catalogs, overlayCatalogs, locale, key)
+	overlayMu.RUnlock()
+	return val
 }
 
 func Tf(locale Locale, key Key, args ...any) string {
@@ -297,9 +430,16 @@ func Tf(locale Locale, key Key, args ...any) string {
 	return fmt.Sprintf(tmpl, args...)
 }
 
-// Has reports whether locale explicitly defines a non-empty entry for key.
+// Has reports whether locale explicitly defines a non-empty entry for key (including overlays).
 func Has(locale Locale, key Key) bool {
-	cat, ok := catalogs[NormalizeLocale(string(locale))]
+	norm := NormalizeLocale(string(locale))
+	overlayMu.RLock()
+	if ov := overlayCatalogs[norm]; ov != nil && ov[key] != "" {
+		overlayMu.RUnlock()
+		return true
+	}
+	overlayMu.RUnlock()
+	cat, ok := catalogs[norm]
 	if !ok {
 		return false
 	}
@@ -307,24 +447,40 @@ func Has(locale Locale, key Key) bool {
 	return exists && v != ""
 }
 
-// Catalog returns a defensive copy for locale, falling back to LocaleEN.
+// Catalog returns a defensive merged copy for locale, falling back to LocaleEN.
 func Catalog(locale Locale) map[Key]string {
 	norm := NormalizeLocale(string(locale))
 	src := catalogs[norm]
 	if src == nil {
 		src = catalogEN
 	}
-	dst := make(map[Key]string, len(src))
+	overlayMu.RLock()
+	ov := overlayCatalogs[norm]
+	dst := make(map[Key]string, len(src)+len(ov))
 	for k, v := range src {
 		dst[k] = v
 	}
+	for k, v := range ov {
+		dst[k] = v
+	}
+	overlayMu.RUnlock()
 	return dst
 }
 
-// Keys returns all canonical English catalog keys in sorted order.
+// Keys returns all canonical English catalog keys (including active overlays) in sorted order.
 func Keys() []Key {
-	keys := make([]Key, 0, len(catalogEN))
+	overlayMu.RLock()
+	ovEN := overlayCatalogs[LocaleEN]
+	seen := make(map[Key]struct{}, len(catalogEN)+len(ovEN))
 	for k := range catalogEN {
+		seen[k] = struct{}{}
+	}
+	for k := range ovEN {
+		seen[k] = struct{}{}
+	}
+	overlayMu.RUnlock()
+	keys := make([]Key, 0, len(seen))
+	for k := range seen {
 		keys = append(keys, k)
 	}
 	sort.Slice(keys, func(i, j int) bool { return keys[i] < keys[j] })
@@ -332,15 +488,36 @@ func Keys() []Key {
 }
 
 func lookupCatalog(table map[Locale]map[Key]string, locale Locale, key Key) string {
+	return lookupCatalogWithOverlay(table, nil, locale, key)
+}
+
+func lookupCatalogWithOverlay(
+	table map[Locale]map[Key]string,
+	overlays map[Locale]map[Key]string,
+	locale Locale,
+	key Key,
+) string {
 	norm := NormalizeLocale(string(locale))
+	if ov := overlays[norm]; ov != nil {
+		if val := ov[key]; val != "" {
+			return val
+		}
+	}
 	if cat := table[norm]; cat != nil {
 		if val := cat[key]; val != "" {
 			return val
 		}
 	}
-	if en := table[LocaleEN]; en != nil {
-		if val := en[key]; val != "" {
-			return val
+	if norm != LocaleEN {
+		if ov := overlays[LocaleEN]; ov != nil {
+			if val := ov[key]; val != "" {
+				return val
+			}
+		}
+		if en := table[LocaleEN]; en != nil {
+			if val := en[key]; val != "" {
+				return val
+			}
 		}
 	}
 	return string(key)
@@ -377,7 +554,10 @@ func (t *Translator) T(key Key) string {
 	loc := t.locale
 	table := t.catalogs
 	t.mu.RUnlock()
-	return lookupCatalog(table, loc, key)
+	overlayMu.RLock()
+	val := lookupCatalogWithOverlay(table, overlayCatalogs, loc, key)
+	overlayMu.RUnlock()
+	return val
 }
 
 func (t *Translator) Tf(key Key, args ...any) string {

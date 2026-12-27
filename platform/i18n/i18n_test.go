@@ -1,6 +1,8 @@
 package i18n
 
 import (
+	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -197,4 +199,119 @@ func stringSlicesEqual(a, b []string) bool {
 		}
 	}
 	return true
+}
+
+func TestI18nOverlaysOverrideAddMalformedReloadAndConcurrency(t *testing.T) {
+	t.Cleanup(func() {
+		_, _ = LoadOverlays("")
+	})
+
+	tr := NewTranslator(LocaleZhCN)
+	dataDir := t.TempDir()
+	localesDir := filepath.Join(dataDir, "locales")
+	if err := os.MkdirAll(localesDir, 0o755); err != nil {
+		t.Fatalf("mkdir locales: %v", err)
+	}
+
+	enFile := filepath.Join(localesDir, "en.json")
+	zhFile := filepath.Join(localesDir, "zh-CN.json")
+	ignoredFile := filepath.Join(localesDir, "fr.json")
+	if err := os.WriteFile(enFile, []byte(`{
+		"settings.title": "Preferences",
+		"plugin.hello": "Hello %s",
+		"plugin.en_only": "English Plugin Label"
+	}`), 0o600); err != nil {
+		t.Fatalf("write en.json: %v", err)
+	}
+	if err := os.WriteFile(zhFile, []byte(`{
+		"settings.title": "首选项",
+		"plugin.hello": "你好 %s"
+	}`), 0o600); err != nil {
+		t.Fatalf("write zh-CN.json: %v", err)
+	}
+	if err := os.WriteFile(ignoredFile, []byte(`{"settings.title":"Parametres"}`), 0o600); err != nil {
+		t.Fatalf("write fr.json: %v", err)
+	}
+
+	n, err := LoadOverlays(dataDir)
+	if err != nil || n != 5 {
+		t.Fatalf("LoadOverlays = (%d, %v), want (5, nil)", n, err)
+	}
+	if got := T(LocaleEN, KeySettingsTitle); got != "Preferences" {
+		t.Fatalf("EN settings.title = %q, want Preferences", got)
+	}
+	if got := T(LocaleZhCN, KeySettingsTitle); got != "首选项" {
+		t.Fatalf("zh-CN settings.title = %q, want 首选项", got)
+	}
+	if got := tr.T(KeySettingsTitle); got != "首选项" {
+		t.Fatalf("existing Translator did not pick up overlay: %q", got)
+	}
+	if got := Tf(LocaleZhCN, Key("plugin.hello"), "NeoWarp"); got != "你好 NeoWarp" {
+		t.Fatalf("zh-CN Tf(plugin.hello) = %q", got)
+	}
+	if got := T(LocaleZhCN, Key("plugin.en_only")); got != "English Plugin Label" {
+		t.Fatalf("zh-CN fallback to EN overlay = %q, want English Plugin Label", got)
+	}
+	if !Has(LocaleEN, Key("plugin.en_only")) || Has(LocaleZhCN, Key("plugin.en_only")) {
+		t.Fatal("Has must reflect locale-specific overlay presence")
+	}
+	if cat := Catalog(LocaleEN); cat[KeySettingsTitle] != "Preferences" || cat[Key("plugin.en_only")] != "English Plugin Label" {
+		t.Fatalf("Catalog(en) missing overlay values")
+	}
+	foundPluginKey := false
+	for _, k := range Keys() {
+		if k == Key("plugin.en_only") {
+			foundPluginKey = true
+			break
+		}
+	}
+	if !foundPluginKey {
+		t.Fatal("Keys() must include active EN overlay keys")
+	}
+
+	if err := os.WriteFile(zhFile, []byte(`{malformed json`), 0o600); err != nil {
+		t.Fatalf("corrupt zh-CN.json: %v", err)
+	}
+	if err := os.WriteFile(enFile, []byte(`{"settings.title":"Preferences v2"}`), 0o600); err != nil {
+		t.Fatalf("update en.json: %v", err)
+	}
+	reloaded, err := ReloadOverlays()
+	if err == nil || reloaded != 1 {
+		t.Fatalf("ReloadOverlays with malformed zh-CN.json = (%d, %v), want (1, non-nil err)", reloaded, err)
+	}
+	if got := T(LocaleEN, KeySettingsTitle); got != "Preferences v2" {
+		t.Fatalf("valid en.json must reload despite malformed zh-CN.json, got %q", got)
+	}
+	if got := T(LocaleZhCN, KeySettingsTitle); got != "设置" {
+		t.Fatalf("malformed zh-CN.json must fall back cleanly to built-in 设置, got %q", got)
+	}
+
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 40; j++ {
+				if T(LocaleEN, KeySettingsTitle) == "" || tr.T(KeyTabsNew) == "" {
+					t.Errorf("concurrent i18n read returned empty string")
+				}
+				_ = Has(LocaleEN, KeySettingsTitle)
+				_ = Catalog(LocaleZhCN)
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 15; j++ {
+				_, _ = ReloadOverlays()
+			}
+		}()
+	}
+	wg.Wait()
+
+	if n, err := LoadOverlays(""); err != nil || n != 0 {
+		t.Fatalf("LoadOverlays clear = (%d, %v), want (0, nil)", n, err)
+	}
+	if T(LocaleEN, KeySettingsTitle) != "Settings" || T(LocaleZhCN, KeySettingsTitle) != "设置" {
+		t.Fatal("clearing i18n overlays must restore built-in catalogs")
+	}
 }

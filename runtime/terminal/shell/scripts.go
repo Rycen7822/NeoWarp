@@ -38,9 +38,28 @@ var (
 	cachedScriptsOnce    sync.Once
 	cachedScripts        map[string][]byte
 	cachedScriptVersions map[string]string
+
+	bootstrapOverlayMu      sync.RWMutex
+	bootstrapOverlayDir     string
+	effectiveScriptVersions map[string]string
 )
 
 const scriptVerPlaceholder = "__NEOWARP_SCRIPT_VER__"
+
+func normalizeAndVersionScript(raw []byte) ([]byte, string) {
+	data := bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
+	if bytes.IndexByte(data, '\r') >= 0 {
+		data = bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n"))
+	}
+	sum := sha256.Sum256(data)
+	ver := hex.EncodeToString(sum[:4])
+	if bytes.Contains(data, []byte(scriptVerPlaceholder)) {
+		data = bytes.ReplaceAll(data, []byte(scriptVerPlaceholder), []byte(ver))
+	} else {
+		data = bytes.Clone(data)
+	}
+	return data, ver
+}
 
 func normalizedEmbeddedScripts() map[string][]byte {
 	cachedScriptsOnce.Do(func() {
@@ -51,16 +70,9 @@ func normalizedEmbeddedScripts() map[string][]byte {
 			if err != nil {
 				continue
 			}
-			if bytes.IndexByte(data, '\r') >= 0 {
-				data = bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n"))
-			}
-			sum := sha256.Sum256(data)
-			ver := hex.EncodeToString(sum[:4])
+			norm, ver := normalizeAndVersionScript(data)
 			vers[name] = ver
-			if bytes.Contains(data, []byte(scriptVerPlaceholder)) {
-				data = bytes.ReplaceAll(data, []byte(scriptVerPlaceholder), []byte(ver))
-			}
-			m[name] = data
+			m[name] = norm
 		}
 		cachedScripts = m
 		cachedScriptVersions = vers
@@ -68,13 +80,81 @@ func normalizedEmbeddedScripts() map[string][]byte {
 	return cachedScripts
 }
 
-// ScriptVersion returns the 8-hex-char content version for kind's embedded bootstrap script.
+// SetBootstrapOverlayDir configures <dataDir>/plugins/bootstrap as the shell script overlay directory
+// and refreshes effective script versions so idle shells live-reload via NW_RELOAD.
+func SetBootstrapOverlayDir(dataDir string) {
+	_ = normalizedEmbeddedScripts()
+	trimmed := strings.TrimSpace(dataDir)
+	overlayDir := ""
+	if trimmed != "" {
+		overlayDir = filepath.Join(trimmed, "plugins", "bootstrap")
+	}
+	vers := make(map[string]string, len(allScriptNames))
+	for _, name := range allScriptNames {
+		if overlayDir != "" {
+			if _, ver, ok := readOverlayScript(overlayDir, name); ok {
+				vers[name] = ver
+				continue
+			}
+		}
+		if ver := cachedScriptVersions[name]; ver != "" {
+			vers[name] = ver
+		}
+	}
+	bootstrapOverlayMu.Lock()
+	bootstrapOverlayDir = overlayDir
+	if overlayDir == "" {
+		effectiveScriptVersions = nil
+	} else {
+		effectiveScriptVersions = vers
+	}
+	bootstrapOverlayMu.Unlock()
+}
+
+func readOverlayScript(overlayDir, name string) ([]byte, string, bool) {
+	if overlayDir == "" || name == "" || strings.ContainsAny(name, `/\`) {
+		return nil, "", false
+	}
+	p := filepath.Join(overlayDir, name)
+	info, err := os.Lstat(p)
+	if err != nil || info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return nil, "", false
+	}
+	raw, err := os.ReadFile(p)
+	if err != nil || len(bytes.TrimSpace(bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF}))) == 0 {
+		return nil, "", false
+	}
+	data, ver := normalizeAndVersionScript(raw)
+	return data, ver, true
+}
+
+func resolveOverlayDirForStaging(stagingDir string) string {
+	bootstrapOverlayMu.RLock()
+	configured := bootstrapOverlayDir
+	bootstrapOverlayMu.RUnlock()
+	if configured != "" {
+		return configured
+	}
+	cleaned := filepath.Clean(stagingDir)
+	if strings.EqualFold(filepath.Base(cleaned), "bootstrap") {
+		return filepath.Join(filepath.Dir(cleaned), "plugins", "bootstrap")
+	}
+	return ""
+}
+
+// ScriptVersion returns the 8-hex-char content version for kind's effective bootstrap script.
 func ScriptVersion(kind terminal.ShellKind) string {
 	name, ok := ScriptNameForShell(kind)
 	if !ok {
 		return ""
 	}
 	_ = normalizedEmbeddedScripts()
+	bootstrapOverlayMu.RLock()
+	if ver := effectiveScriptVersions[name]; ver != "" {
+		bootstrapOverlayMu.RUnlock()
+		return ver
+	}
+	bootstrapOverlayMu.RUnlock()
 	return cachedScriptVersions[name]
 }
 
@@ -102,10 +182,18 @@ func (s StagedScripts) PathForShell(kind terminal.ShellKind) string {
 	}
 }
 
-// ScriptBytes returns the raw UTF-8 LF bytes of a named embedded script.
+// ScriptBytes returns the effective UTF-8 LF bytes of a named bootstrap script (overlay or embedded).
 func ScriptBytes(name string) ([]byte, error) {
 	if name == "" || strings.ContainsAny(name, `/\`) {
 		return nil, fmt.Errorf("shell: invalid script name %q", name)
+	}
+	bootstrapOverlayMu.RLock()
+	overlayDir := bootstrapOverlayDir
+	bootstrapOverlayMu.RUnlock()
+	if overlayDir != "" {
+		if data, _, ok := readOverlayScript(overlayDir, name); ok {
+			return data, nil
+		}
 	}
 	if data, ok := normalizedEmbeddedScripts()[name]; ok {
 		return bytes.Clone(data), nil
@@ -194,7 +282,8 @@ func fileMatchesBytes(path string, want []byte, scratch *[]byte) bool {
 	return bytes.Equal(buf, want)
 }
 
-// StageBootstrapScripts atomically writes embedded bootstrap scripts with LF endings into dir.
+// StageBootstrapScripts atomically writes effective bootstrap scripts (disk overlay or embedded)
+// with LF endings into dir and updates effective versions for ScriptVersion.
 func StageBootstrapScripts(dir string) (StagedScripts, error) {
 	if strings.TrimSpace(dir) == "" {
 		return StagedScripts{}, errors.New("shell: staging directory must not be empty")
@@ -203,23 +292,38 @@ func StageBootstrapScripts(dir string) (StagedScripts, error) {
 		return StagedScripts{}, fmt.Errorf("shell: create staging dir %q: %w", dir, err)
 	}
 	cached := normalizedEmbeddedScripts()
+	overlayDir := resolveOverlayDirForStaging(dir)
+	stagedVers := make(map[string]string, len(allScriptNames))
 	var scratch []byte
 	for _, name := range allScriptNames {
-		data, ok := cached[name]
-		if !ok {
+		var data []byte
+		var ver string
+		if ovData, ovVer, ok := readOverlayScript(overlayDir, name); ok {
+			data = ovData
+			ver = ovVer
+		} else if emb, ok := cached[name]; ok {
+			data = emb
+			ver = cachedScriptVersions[name]
+		} else {
 			var err error
 			data, err = ScriptBytes(name)
 			if err != nil {
 				return StagedScripts{}, err
 			}
+			_, ver = normalizeAndVersionScript(data)
 		}
 		target := filepath.Join(dir, name)
-		if fileMatchesBytes(target, data, &scratch) {
-			continue
+		if !fileMatchesBytes(target, data, &scratch) {
+			if err := pathguard.WriteFileAtomic(target, data, 0o644); err != nil {
+				return StagedScripts{}, fmt.Errorf("shell: stage %q: %w", name, err)
+			}
 		}
-		if err := pathguard.WriteFileAtomic(target, data, 0o644); err != nil {
-			return StagedScripts{}, fmt.Errorf("shell: stage %q: %w", name, err)
+		if ver != "" {
+			stagedVers[name] = ver
 		}
 	}
+	bootstrapOverlayMu.Lock()
+	effectiveScriptVersions = stagedVers
+	bootstrapOverlayMu.Unlock()
 	return ResolveStagedScripts(dir), nil
 }

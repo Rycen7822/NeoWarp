@@ -43,11 +43,11 @@ const (
 )
 
 type InstructionSpec struct {
-	Strategy        InstructionStrategy
-	EachStart       bool
-	Target          string
-	ExtraEnv        map[string]string
-	RequiresInitCap bool
+	Strategy        InstructionStrategy `json:"strategy"`
+	EachStart       bool                `json:"each_start,omitempty"`
+	Target          string              `json:"target"`
+	ExtraEnv        map[string]string   `json:"extra_env,omitempty"`
+	RequiresInitCap bool                `json:"requires_init_cap,omitempty"`
 }
 
 type InstructionLaunch struct {

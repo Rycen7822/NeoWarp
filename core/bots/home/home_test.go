@@ -1050,3 +1050,176 @@ func TestCanvasSessionIsolationAndBoardOwnership(t *testing.T) {
 		t.Fatalf("reloaded board feeds after claim = (%+v, %v)", reloaded.Feeds, err)
 	}
 }
+
+func TestHomeOverlaysWarehouseOpenUIGuideSkillsReloadAndConcurrency(t *testing.T) {
+	t.Cleanup(func() {
+		_ = SetOverlayDataDir("")
+	})
+
+	baseGuide := OpenUIGuide()
+	baseFP := SystemSkillsFingerprint()
+	baseWarehouseCount := len(BuiltinWarehouseTemplates())
+
+	dataDir := t.TempDir()
+	whDir := filepath.Join(dataDir, "plugins", "warehouse")
+	openUIDir := filepath.Join(dataDir, "plugins", "openui")
+	uiSkillDir := filepath.Join(openUIDir, "skills", OpenUISkillName, "references")
+	extraSkillDir := filepath.Join(openUIDir, "skills", "custom-dash")
+	starterSkillDir := filepath.Join(openUIDir, "skills", "pr-review")
+	for _, d := range []string{whDir, uiSkillDir, extraSkillDir, starterSkillDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", d, err)
+		}
+	}
+
+	whOverride := filepath.Join(whDir, "01-override.json")
+	if err := os.WriteFile(whOverride, []byte(`{
+		"id": "release-gate",
+		"name": "Release Gate Pro",
+		"description": "Custom release checklist"
+	}`), 0o600); err != nil {
+		t.Fatalf("write warehouse override: %v", err)
+	}
+	whAdded := filepath.Join(whDir, "02-added.json")
+	if err := os.WriteFile(whAdded, []byte(`{"templates":[
+		{
+			"id": "gpu-cluster",
+			"name": "GPU Cluster",
+			"description": "Multi-node GPU telemetry",
+			"tags": ["gpu", "live"],
+			"openui_source": "root = Text(\"GPU OK\")"
+		},
+		{
+			"id": "bad-no-root",
+			"name": "Broken",
+			"openui_source": "x = Text(\"missing root\")"
+		}
+	]}`), 0o600); err != nil {
+		t.Fatalf("write warehouse added: %v", err)
+	}
+	whMalformed := filepath.Join(whDir, "03-bad.json")
+	if err := os.WriteFile(whMalformed, []byte(`{broken`), 0o600); err != nil {
+		t.Fatalf("write malformed warehouse: %v", err)
+	}
+
+	guidePath := filepath.Join(openUIDir, "openui_guide.md")
+	if err := os.WriteFile(guidePath, []byte("# Custom OpenUI Guide\r\n```openui\r\nroot = Text(\"Overlay\")\r\n```\r\n"), 0o600); err != nil {
+		t.Fatalf("write guide overlay: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(uiSkillDir, "charts.md"), []byte("# Overridden Charts\n"), 0o600); err != nil {
+		t.Fatalf("write charts override: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(uiSkillDir, "custom_ref.md"), []byte("# Custom Ref\n"), 0o600); err != nil {
+		t.Fatalf("write custom ref: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(extraSkillDir, "SKILL.md"), []byte("---\nname: custom-dash\n---\n# Custom Dash\n"), 0o600); err != nil {
+		t.Fatalf("write extra skill: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(starterSkillDir, "SKILL.md"), []byte("---\nname: pr-review\n---\n# Custom PR Review\n"), 0o600); err != nil {
+		t.Fatalf("write starter skill override: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(openUIDir, "starter_skills.json"), []byte(`{"code-audit":"Custom audit summary"}`), 0o600); err != nil {
+		t.Fatalf("write starter_skills.json: %v", err)
+	}
+
+	err := SetOverlayDataDir(dataDir)
+	if err == nil {
+		t.Fatal("expected non-nil error for malformed/invalid warehouse overlay files")
+	}
+
+	builtins := BuiltinWarehouseTemplates()
+	if len(builtins) != baseWarehouseCount+1 {
+		t.Fatalf("BuiltinWarehouseTemplates len = %d, want %d", len(builtins), baseWarehouseCount+1)
+	}
+	tplRG, _, err := GetWarehouseTemplate("", "", "release-gate")
+	if err != nil || tplRG.Name != "Release Gate Pro" || !strings.Contains(tplRG.OpenUISource, "Approve Release") {
+		t.Fatalf("overlaid release-gate mismatch: %+v err=%v", tplRG, err)
+	}
+	tplGPU, _, err := GetWarehouseTemplate("", "", "gpu-cluster")
+	if err != nil || tplGPU.Name != "GPU Cluster" || tplGPU.Scope != "builtin" {
+		t.Fatalf("added gpu-cluster mismatch: %+v err=%v", tplGPU, err)
+	}
+	if _, _, err := GetWarehouseTemplate("", "", "bad-no-root"); !errors.Is(err, ErrWarehouseTemplateNotFound) {
+		t.Fatalf("invalid warehouse template must be skipped, got err=%v", err)
+	}
+
+	if got := OpenUIGuide(); !strings.Contains(got, "Custom OpenUI Guide") {
+		t.Fatalf("OpenUIGuide overlay not active: %q", got)
+	}
+	if ex := OpenUIGuideExample(); !strings.Contains(ex, `root = Text("Overlay")`) {
+		t.Fatalf("OpenUIGuideExample did not pick up overlay: %q", ex)
+	}
+	files := OpenUISkillFiles()
+	if files["references/charts.md"] != "# Overridden Charts\n" || files["references/custom_ref.md"] != "# Custom Ref\n" {
+		t.Fatalf("OpenUISkillFiles overlay mismatch: charts=%q custom=%q", files["references/charts.md"], files["references/custom_ref.md"])
+	}
+	if files["SKILL.md"] == "" {
+		t.Fatal("embedded SKILL.md must remain intact alongside partial overlay")
+	}
+	if SystemSkillsFingerprint() == baseFP {
+		t.Fatal("SystemSkillsFingerprint must change when skill overlays are active")
+	}
+	if md := RenderStarterSkillMD("pr-review"); !strings.Contains(md, "# Custom PR Review") {
+		t.Fatalf("RenderStarterSkillMD(pr-review) = %q", md)
+	}
+	if md := RenderStarterSkillMD("code-audit"); !strings.Contains(md, "Custom audit summary") {
+		t.Fatalf("RenderStarterSkillMD(code-audit) = %q", md)
+	}
+
+	botRoot := t.TempDir()
+	sysDir, err := InstallSystemSkills(botRoot)
+	if err != nil {
+		t.Fatalf("InstallSystemSkills with overlays: %v", err)
+	}
+	if raw, err := os.ReadFile(filepath.Join(sysDir, OpenUISkillName, "references", "custom_ref.md")); err != nil ||
+		string(raw) != "# Custom Ref\n" {
+		t.Fatalf("expected overlaid custom_ref.md installed: (%q, %v)", string(raw), err)
+	}
+	if raw, err := os.ReadFile(filepath.Join(sysDir, "custom-dash", "SKILL.md")); err != nil ||
+		!strings.Contains(string(raw), "# Custom Dash") {
+		t.Fatalf("expected extra system skill custom-dash installed: (%q, %v)", string(raw), err)
+	}
+
+	if err := os.WriteFile(guidePath, []byte("# Hot Reloaded Guide v2\n"), 0o600); err != nil {
+		t.Fatalf("update guide: %v", err)
+	}
+	_ = os.Remove(whMalformed)
+	_ = os.Remove(whAdded)
+	if err := ReloadOverrides(); err != nil {
+		t.Fatalf("ReloadOverrides after cleanup: %v", err)
+	}
+	if got := OpenUIGuide(); got != "# Hot Reloaded Guide v2" {
+		t.Fatalf("ReloadOverrides did not pick up guide v2: %q", got)
+	}
+	if len(BuiltinWarehouseTemplates()) != baseWarehouseCount {
+		t.Fatalf("removed warehouse overlay must disappear after ReloadOverrides, got %d", len(BuiltinWarehouseTemplates()))
+	}
+
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 30; j++ {
+				if OpenUIGuide() == "" || len(BuiltinWarehouseTemplates()) < baseWarehouseCount || len(OpenUISkillFiles()) == 0 {
+					t.Errorf("concurrent home overlay read returned empty data")
+				}
+				_ = RenderStarterSkillMD("pr-review")
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 15; j++ {
+				_ = ReloadOverrides()
+			}
+		}()
+	}
+	wg.Wait()
+
+	if err := SetOverlayDataDir(""); err != nil {
+		t.Fatalf("clear overlay dir: %v", err)
+	}
+	if OpenUIGuide() != baseGuide || SystemSkillsFingerprint() != baseFP {
+		t.Fatal("clearing overlay dir must restore exact embedded OpenUI guide and fingerprint")
+	}
+}

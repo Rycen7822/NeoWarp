@@ -72,7 +72,16 @@ func InstallStarterSkills(botFolder string, skills []string) error {
 
 // RenderStarterSkillMD renders the frontmatter and starter body for a built-in skill slug.
 func RenderStarterSkillMD(slug string) string {
-	desc := starterSkillDescriptions[slug]
+	homeOverlayMu.RLock()
+	if md := homeOverlay.starterSkillMD[slug]; md != "" {
+		homeOverlayMu.RUnlock()
+		return md
+	}
+	desc := homeOverlay.starterSkillDesc[slug]
+	homeOverlayMu.RUnlock()
+	if desc == "" {
+		desc = starterSkillDescriptions[slug]
+	}
 	if desc == "" {
 		desc = "Starter skill " + slug
 	}

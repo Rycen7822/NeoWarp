@@ -171,6 +171,23 @@ func Resolve(id, customPath string) (*ResolvedTheme, []string, error) {
 	return ResolveBuiltin(id), nil, nil
 }
 
+// ResolveWithDataDir resolves customPath, a discovered theme in <dataDir>/themes/*.json, or a built-in theme.
+func ResolveWithDataDir(id, customPath, dataDir string) (*ResolvedTheme, []string, error) {
+	if strings.TrimSpace(customPath) != "" {
+		return Resolve(id, customPath)
+	}
+	normID := normalizeThemeID(id)
+	if normID != "" && strings.TrimSpace(dataDir) != "" {
+		entries, _ := DiscoverCustomThemes(dataDir)
+		for _, entry := range entries {
+			if entry.ID == normID {
+				return NewTheme(entry.Input), entry.Warnings, nil
+			}
+		}
+	}
+	return ResolveBuiltin(id), nil, nil
+}
+
 func normalizeThemeID(id string) string {
 	s := strings.ToLower(strings.TrimSpace(id))
 	s = strings.ReplaceAll(s, "-", "_")

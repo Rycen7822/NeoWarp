@@ -2500,3 +2500,164 @@ func TestACPInclusiveCacheZeroResetNonAgyCompactAndVerboseModelWindow(t *testing
 		}
 	}
 }
+
+func TestACPRegistryOverlayOverrideAddMalformedReloadAndConcurrency(t *testing.T) {
+	t.Cleanup(func() {
+		_, _ = SetOverlayDir("")
+	})
+
+	baseAgy, ok := LookupSpec("antigravity")
+	if !ok {
+		t.Fatal("missing built-in antigravity spec")
+	}
+	marshaled, err := json.Marshal(baseAgy)
+	if err != nil {
+		t.Fatalf("marshal LaunchSpec: %v", err)
+	}
+	var roundTrip LaunchSpec
+	if err := json.Unmarshal(marshaled, &roundTrip); err != nil {
+		t.Fatalf("unmarshal LaunchSpec: %v", err)
+	}
+	if roundTrip.Agent != "antigravity" || roundTrip.Command != "agy" ||
+		roundTrip.Instructions.Strategy != InstructionSessionMeta ||
+		roundTrip.Instructions.Target != "antigravity.systemPrompt.append" ||
+		!roundTrip.Instructions.RequiresInitCap {
+		t.Fatalf("LaunchSpec JSON round-trip mismatch: %+v", roundTrip)
+	}
+
+	dataDir := t.TempDir()
+	acpDir := filepath.Join(dataDir, "plugins", "acp.d")
+	if err := os.MkdirAll(acpDir, 0o755); err != nil {
+		t.Fatalf("mkdir acp.d: %v", err)
+	}
+
+	overrideFile := filepath.Join(acpDir, "01-agy.json")
+	if err := os.WriteFile(overrideFile, []byte(`{
+		"agent": "agy",
+		"min_version": "9.1.0",
+		"env": {"AGY_OVERLAY_FLAG": "1"},
+		"aliases": ["agy-next"]
+	}`), 0o600); err != nil {
+		t.Fatalf("write override: %v", err)
+	}
+	arrayFile := filepath.Join(acpDir, "02-array.json")
+	if err := os.WriteFile(arrayFile, []byte(`[
+		{
+			"agent": "zen-cli",
+			"command": "zen",
+			"base_args": ["acp"],
+			"model_discovery": "session",
+			"instructions": {"strategy": "workspace-file", "target": "ZEN.md", "each_start": true},
+			"aliases": ["zen"]
+		},
+		{
+			"agent": "broken-new",
+			"command": "",
+			"base_args": []
+		}
+	]`), 0o600); err != nil {
+		t.Fatalf("write array overlay: %v", err)
+	}
+	mapFile := filepath.Join(acpDir, "03-map.json")
+	if err := os.WriteFile(mapFile, []byte(`{
+		"nova-cli": {
+			"command": "nova",
+			"base_args": ["--acp"],
+			"model_discovery": "initialize",
+			"instructions": {"strategy": "arg-file-pair", "target": "--rules-file"}
+		}
+	}`), 0o600); err != nil {
+		t.Fatalf("write map overlay: %v", err)
+	}
+	badFile := filepath.Join(acpDir, "04-malformed.json")
+	if err := os.WriteFile(badFile, []byte(`{not valid json`), 0o600); err != nil {
+		t.Fatalf("write malformed overlay: %v", err)
+	}
+
+	loaded, err := SetOverlayDir(dataDir)
+	if err == nil {
+		t.Fatal("expected non-nil error for malformed/invalid overlay entries")
+	}
+	if loaded != 3 {
+		t.Fatalf("loaded overlay count = %d, want 3", loaded)
+	}
+	if len(ListSpecs()) != 24 || len(AllSpecs()) != 24 {
+		t.Fatalf("expected 24 active specs (22 built-in + 2 new), got List=%d All=%d", len(ListSpecs()), len(AllSpecs()))
+	}
+	if err := ValidateRegistry(); err != nil {
+		t.Fatalf("ValidateRegistry with overlays: %v", err)
+	}
+
+	gotAgy, ok := LookupSpec("agy-next")
+	if !ok || gotAgy.Agent != "antigravity" || gotAgy.Command != "agy" ||
+		gotAgy.MinVersion != "9.1.0" || gotAgy.Env["AGY_OVERLAY_FLAG"] != "1" ||
+		gotAgy.Instructions.Target != "antigravity.systemPrompt.append" {
+		t.Fatalf("overlaid antigravity spec mismatch: %+v ok=%v", gotAgy, ok)
+	}
+	gotAgy.Env["AGY_OVERLAY_FLAG"] = "mutated"
+	recheckAgy, _ := LookupSpec("agy")
+	if recheckAgy.Env["AGY_OVERLAY_FLAG"] != "1" {
+		t.Fatal("LookupSpec must return defensive clone")
+	}
+
+	gotZen, ok := LookupSpec("zen")
+	if !ok || gotZen.Agent != "zen-cli" || gotZen.Command != "zen" {
+		t.Fatalf("new array overlay spec mismatch: %+v ok=%v", gotZen, ok)
+	}
+	gotNova, ok := LookupSpec("nova-cli")
+	if !ok || gotNova.Command != "nova" || gotNova.ModelDiscovery != ModelDiscoveryInitialize {
+		t.Fatalf("new map overlay spec mismatch: %+v ok=%v", gotNova, ok)
+	}
+	if _, ok := LookupSpec("broken-new"); ok {
+		t.Fatal("invalid overlay spec must not be registered")
+	}
+
+	if err := os.WriteFile(overrideFile, []byte(`{"agent":"antigravity","min_version":"9.2.0"}`), 0o600); err != nil {
+		t.Fatalf("update override: %v", err)
+	}
+	_ = os.Remove(badFile)
+	_ = os.Remove(arrayFile)
+	reloaded, err := ReloadRegistryOverlays()
+	if err != nil || reloaded != 2 {
+		t.Fatalf("ReloadRegistryOverlays = (%d, %v), want (2, nil)", reloaded, err)
+	}
+	if sp, ok := LookupSpec("antigravity"); !ok || sp.MinVersion != "9.2.0" {
+		t.Fatalf("expected reloaded min_version 9.2.0, got %+v ok=%v", sp, ok)
+	}
+	if _, ok := LookupSpec("zen"); ok {
+		t.Fatal("removed overlay spec zen must disappear after reload")
+	}
+
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 40; j++ {
+				if sp, ok := LookupSpec("agy"); !ok || sp.Command != "agy" {
+					t.Errorf("concurrent LookupSpec(agy) failed: %+v ok=%v", sp, ok)
+				}
+				if len(ListSpecs()) < 22 {
+					t.Errorf("concurrent ListSpecs lost built-in specs")
+				}
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 20; j++ {
+				_, _ = ReloadRegistryOverlays()
+			}
+		}()
+	}
+	wg.Wait()
+
+	if n, err := SetOverlayDir(""); err != nil || n != 0 {
+		t.Fatalf("SetOverlayDir clear = (%d, %v), want (0, nil)", n, err)
+	}
+	if len(AllSpecs()) != 22 {
+		t.Fatalf("expected 22 built-in specs after clearing overlay dir, got %d", len(AllSpecs()))
+	}
+	if sp, _ := LookupSpec("antigravity"); sp.MinVersion != AntigravityMinVersion {
+		t.Fatalf("built-in antigravity MinVersion corrupted: got %q want %q", sp.MinVersion, AntigravityMinVersion)
+	}
+}

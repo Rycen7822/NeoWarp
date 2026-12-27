@@ -20,39 +20,40 @@ const (
 )
 
 type LaunchSpec struct {
-	Agent                  string
-	Command                string
-	BaseArgs               []string
-	FullAccessFlag         string
-	FullAccessBeforeArg    string
-	AddDirFlag             string
-	MinVersion             string
-	AccountHomeEnv         string
-	Env                    map[string]string
-	ScrubEnv               []string
-	ClientCapabilities     map[string]any
-	PermissionValues       map[adapters.PermissionMode]string
-	FullAccessAnswersReqs  bool
-	PromptSteers           bool
-	LaunchesWithModel      bool
-	Compaction             bool
-	CompactionInstructions bool
-	CompactionUsageIsStale bool
-	CompactCommand         string
-	HistoryCatchUp         string
-	AuthMethods            []string
-	WithheldCommands       []string
-	ModelDiscovery         ModelDiscoveryMode
-	ModelListingArgs       []string
-	ModelUnavailableReason string
-	Instructions           InstructionSpec
-	IgnoreTerminalCommand  bool
-	AbsoluteMCPCommands    bool
-	BotToolsUnsupported    bool
-	ToolFreeUnsupported    bool
-	KeepsEverySession      bool
-	SupportsResumeMethod   bool
-	PrivateTempDir         bool
+	Agent                  string                             `json:"agent"`
+	Command                string                             `json:"command"`
+	BaseArgs               []string                           `json:"base_args"`
+	FullAccessFlag         string                             `json:"full_access_flag,omitempty"`
+	FullAccessBeforeArg    string                             `json:"full_access_before_arg,omitempty"`
+	AddDirFlag             string                             `json:"add_dir_flag,omitempty"`
+	MinVersion             string                             `json:"min_version,omitempty"`
+	AccountHomeEnv         string                             `json:"account_home_env,omitempty"`
+	Env                    map[string]string                  `json:"env,omitempty"`
+	ScrubEnv               []string                           `json:"scrub_env,omitempty"`
+	ClientCapabilities     map[string]any                     `json:"client_capabilities,omitempty"`
+	PermissionValues       map[adapters.PermissionMode]string `json:"permission_values,omitempty"`
+	FullAccessAnswersReqs  bool                               `json:"full_access_answers_reqs,omitempty"`
+	PromptSteers           bool                               `json:"prompt_steers,omitempty"`
+	LaunchesWithModel      bool                               `json:"launches_with_model,omitempty"`
+	Compaction             bool                               `json:"compaction,omitempty"`
+	CompactionInstructions bool                               `json:"compaction_instructions,omitempty"`
+	CompactionUsageIsStale bool                               `json:"compaction_usage_is_stale,omitempty"`
+	CompactCommand         string                             `json:"compact_command,omitempty"`
+	HistoryCatchUp         string                             `json:"history_catch_up,omitempty"`
+	AuthMethods            []string                           `json:"auth_methods,omitempty"`
+	WithheldCommands       []string                           `json:"withheld_commands,omitempty"`
+	ModelDiscovery         ModelDiscoveryMode                 `json:"model_discovery"`
+	ModelListingArgs       []string                           `json:"model_listing_args,omitempty"`
+	ModelUnavailableReason string                             `json:"model_unavailable_reason,omitempty"`
+	Instructions           InstructionSpec                    `json:"instructions"`
+	IgnoreTerminalCommand  bool                               `json:"ignore_terminal_command,omitempty"`
+	AbsoluteMCPCommands    bool                               `json:"absolute_mcp_commands,omitempty"`
+	BotToolsUnsupported    bool                               `json:"bot_tools_unsupported,omitempty"`
+	ToolFreeUnsupported    bool                               `json:"tool_free_unsupported,omitempty"`
+	KeepsEverySession      bool                               `json:"keeps_every_session,omitempty"`
+	SupportsResumeMethod   bool                               `json:"supports_resume_method,omitempty"`
+	PrivateTempDir         bool                               `json:"private_temp_dir,omitempty"`
+	Aliases                []string                           `json:"aliases,omitempty"`
 }
 
 var registrySpecs = []LaunchSpec{
@@ -498,31 +499,20 @@ var registrySpecs = []LaunchSpec{
 	},
 }
 
-// AllSpecs returns a copy of the 22 declarative ACP CLI launch specifications.
+// AllSpecs returns a defensive copy of all active declarative ACP CLI launch specifications.
 func AllSpecs() []LaunchSpec {
-	out := make([]LaunchSpec, len(registrySpecs))
-	copy(out, registrySpecs)
-	return out
+	return listActiveSpecs()
+}
+
+// ListSpecs returns a defensive copy of all active declarative ACP CLI launch specifications.
+func ListSpecs() []LaunchSpec {
+	return listActiveSpecs()
 }
 
 // LookupSpec looks up a declarative ACP launch specification by canonical agent
 // name or alias ("agy" -> "antigravity", "auggie" -> "aug", "mimo" -> "mimo-code").
 func LookupSpec(agent string) (LaunchSpec, bool) {
-	needle := strings.ToLower(strings.TrimSpace(agent))
-	switch needle {
-	case "agy":
-		needle = "antigravity"
-	case "auggie":
-		needle = "aug"
-	case "mimo":
-		needle = "mimo-code"
-	}
-	for _, spec := range registrySpecs {
-		if spec.Agent == needle {
-			return spec, true
-		}
-	}
-	return LaunchSpec{}, false
+	return lookupActiveSpec(agent)
 }
 
 func ValidateSpec(spec LaunchSpec) error {
@@ -556,8 +546,9 @@ func ValidateSpec(spec LaunchSpec) error {
 }
 
 func ValidateRegistry() error {
-	seen := make(map[string]bool, len(registrySpecs))
-	for _, spec := range registrySpecs {
+	specs := listActiveSpecs()
+	seen := make(map[string]bool, len(specs))
+	for _, spec := range specs {
 		if seen[spec.Agent] {
 			return errors.New("acp: duplicate agent spec " + spec.Agent)
 		}

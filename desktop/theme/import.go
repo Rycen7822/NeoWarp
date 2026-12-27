@@ -20,6 +20,17 @@ type ImportResult struct {
 	Warnings []string
 }
 
+// CustomThemeEntry represents a validated custom theme plugin discovered in <dataDir>/themes/*.json.
+type CustomThemeEntry struct {
+	ID       string
+	Name     string
+	Path     string
+	IsLight  bool
+	Input    ThemeInput
+	Palette  DerivedPalette
+	Warnings []string
+}
+
 var unsupportedVisualKeys = map[string]string{
 	"background_image":         "background images are not supported in solid-theme mode",
 	"background_image_path":    "background images are not supported in solid-theme mode",
@@ -95,6 +106,70 @@ func ImportThemeFile(path string) (ImportResult, error) {
 		return ImportResult{}, fmt.Errorf("%w: read %s: %w", ErrInvalidTheme, path, err)
 	}
 	return ImportTheme(data, filepath.Base(path))
+}
+
+// DiscoverCustomThemes scans <dataDir>/themes/*.json and validates each theme via ImportThemeFile.
+// Malformed theme files are skipped and reported in the returned error without discarding valid themes.
+func DiscoverCustomThemes(dataDir string) ([]CustomThemeEntry, error) {
+	trimmed := strings.TrimSpace(dataDir)
+	if trimmed == "" {
+		return nil, nil
+	}
+	themesDir := filepath.Join(trimmed, "themes")
+	entries, err := os.ReadDir(themesDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("theme: read custom themes dir %s: %w", themesDir, err)
+	}
+
+	byID := make(map[string]CustomThemeEntry)
+	var errs []error
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.EqualFold(filepath.Ext(entry.Name()), ".json") {
+			continue
+		}
+		fullPath := filepath.Join(themesDir, entry.Name())
+		info, lerr := os.Lstat(fullPath)
+		if lerr != nil || info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			continue
+		}
+		res, ierr := ImportThemeFile(fullPath)
+		if ierr != nil {
+			errs = append(errs, fmt.Errorf("theme: discover %s: %w", entry.Name(), ierr))
+			continue
+		}
+		byID[res.Input.ID] = CustomThemeEntry{
+			ID:       res.Input.ID,
+			Name:     res.Input.Name,
+			Path:     fullPath,
+			IsLight:  res.Input.IsLight,
+			Input:    res.Input,
+			Palette:  res.Palette,
+			Warnings: res.Warnings,
+		}
+	}
+
+	if len(byID) == 0 {
+		return nil, errors.Join(errs...)
+	}
+	out := make([]CustomThemeEntry, 0, len(byID))
+	for _, item := range byID {
+		out = append(out, item)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		ni := strings.ToLower(out[i].Name)
+		nj := strings.ToLower(out[j].Name)
+		if ni != nj {
+			return ni < nj
+		}
+		if out[i].ID != out[j].ID {
+			return out[i].ID < out[j].ID
+		}
+		return out[i].Path < out[j].Path
+	})
+	return out, errors.Join(errs...)
 }
 
 // ImportTheme parses JSON or simple YAML custom solid themes without external dependencies.
