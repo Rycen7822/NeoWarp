@@ -3984,6 +3984,7 @@ func (s *Service) ReattachHostedSessionsOnStartup(ctx context.Context) (int, err
 				SessionID:    sid,
 				ProviderKind: CanonicalProvider(item.Summary.Provider),
 				TurnRunning:  item.Summary.Busy,
+				AfterSeq:     item.Summary.LastSeq,
 				Ref:          item.Ref,
 			})
 		}

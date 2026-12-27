@@ -433,7 +433,10 @@ func (a *Adapter) Open(ctx context.Context, cfg adapters.SessionConfig) (adapter
 	}
 	envOverlay, envToDelete := buildEnvOverlay(cfg)
 
-	piped, err := procspawn.StartPiped(ctx, procspawn.LaunchSpec{
+	if ctx != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	piped, err := procspawn.StartPiped(nil, procspawn.LaunchSpec{
 		Program:     cmdName,
 		Args:        args,
 		Dir:         cfg.CWD,

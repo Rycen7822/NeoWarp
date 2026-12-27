@@ -1193,3 +1193,155 @@ func TestManagerColdStartZeroProcInvariant(t *testing.T) {
 		t.Fatalf("ReloadConfig with zero live leases must not dial or spawn (dialed=%d)", dialed.Load())
 	}
 }
+
+func TestHandleOpenCtxSurvivesRPCReturnAndSendFailureResetsBusy(t *testing.T) {
+	var (
+		mu         sync.Mutex
+		openCtxs   []context.Context
+		openCount  int
+		failMode   string
+		lastClosed chan struct{}
+	)
+
+	factory := func(provider string) (adapters.Adapter, error) {
+		return &funcAdapter{
+			provider: provider,
+			openFn: func(ctx context.Context, cfg adapters.SessionConfig) (adapters.LiveSession, error) {
+				mu.Lock()
+				openCount++
+				idx := openCount
+				openCtxs = append(openCtxs, ctx)
+				closedCh := make(chan struct{})
+				lastClosed = closedCh
+				mu.Unlock()
+				var fs *fakeLiveSession
+				fs = &fakeLiveSession{
+					id:              fmt.Sprintf("prov-life-%d", idx),
+					cfg:             cfg,
+					onCloseNotifyCh: closedCh,
+					sendFn: func(_ context.Context, _ *fakeLiveSession, req adapters.PromptRequest) error {
+						mu.Lock()
+						mode := failMode
+						mu.Unlock()
+						cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnStarted, TurnID: "t-" + req.Text})
+						switch mode {
+						case "rpc":
+							return errors.New("provider rejected prompt")
+						case "transport":
+							return fmt.Errorf("%w: write |1: The pipe has been ended", adapters.ErrTransportClosed)
+						default:
+							cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTextDelta, TurnID: "t-" + req.Text, Delta: "ok:" + req.Text})
+							cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnCompleted, TurnID: "t-" + req.Text})
+							return nil
+						}
+					},
+				}
+				return fs, nil
+			},
+		}, nil
+	}
+
+	_, ep, cleanup := startInProcessHost(t, "agent-open-life", ServerConfig{
+		GraceTimeout:   10 * time.Second,
+		IdleTimeout:    10 * time.Second,
+		AdapterFactory: factory,
+	})
+	defer cleanup()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	mgr := NewManager(ManagerConfig{DefaultEndpoint: &ep})
+	defer mgr.Close()
+
+	rs, _, _, err := mgr.OpenOrReattach(ctx, OpenOrReattachParams{
+		SessionKey: "sess-life",
+		Provider:   "antigravity",
+	})
+	if err != nil {
+		t.Fatalf("OpenOrReattach: %v", err)
+	}
+
+	mu.Lock()
+	ctx1 := openCtxs[0]
+	mu.Unlock()
+	if err := ctx1.Err(); err != nil {
+		t.Fatalf("Open ctx was cancelled after agent.open RPC returned: %v", err)
+	}
+
+	mu.Lock()
+	failMode = "rpc"
+	mu.Unlock()
+	if err := rs.Send(ctx, adapters.PromptRequest{Text: "bad"}); err == nil {
+		t.Fatal("expected non-transport Send error")
+	}
+
+	cli, err := mgr.EnsureConnected(ctx)
+	if err != nil {
+		t.Fatalf("EnsureConnected: %v", err)
+	}
+	listed, err := cli.List(ctx)
+	if err != nil || len(listed.Sessions) != 1 {
+		t.Fatalf("List after RPC error = (%+v, %v), want 1 live session", listed, err)
+	}
+	if listed.Sessions[0].Busy {
+		t.Fatalf("failed Send must reset Busy=false, got %+v", listed.Sessions[0])
+	}
+
+	mu.Lock()
+	failMode = ""
+	mu.Unlock()
+	if err := rs.Send(ctx, adapters.PromptRequest{Text: "good"}); err != nil {
+		t.Fatalf("Send good: %v", err)
+	}
+	if err := rs.Detach(); err != nil {
+		t.Fatalf("Detach: %v", err)
+	}
+
+	var replayed []adapters.SessionEvent
+	var repMu sync.Mutex
+	rsReuse, attachRes, reused, err := mgr.OpenOrReattach(ctx, OpenOrReattachParams{
+		SessionKey: "sess-life",
+		Provider:   "antigravity",
+		Hooks: SessionHooks{
+			OnEvent: func(ev adapters.SessionEvent) {
+				repMu.Lock()
+				replayed = append(replayed, ev)
+				repMu.Unlock()
+			},
+		},
+	})
+	if err != nil || !reused {
+		t.Fatalf("OpenOrReattach idle reuse = (reused=%v, err=%v)", reused, err)
+	}
+	if len(attachRes.Events) != 0 {
+		t.Fatalf("idle reuse with AfterSeq=0 must not replay historical turn events, got %d", len(attachRes.Events))
+	}
+	repMu.Lock()
+	if len(replayed) != 0 {
+		repMu.Unlock()
+		t.Fatalf("idle reuse delivered %d stale events", len(replayed))
+	}
+	repMu.Unlock()
+
+	mu.Lock()
+	failMode = "transport"
+	closedCh1 := lastClosed
+	mu.Unlock()
+	sendErr := rsReuse.Send(ctx, adapters.PromptRequest{Text: "broken"})
+	if !errors.Is(sendErr, adapters.ErrTransportClosed) {
+		t.Fatalf("transport-broken Send = %v, want adapters.ErrTransportClosed", sendErr)
+	}
+	select {
+	case <-closedCh1:
+	case <-time.After(2 * time.Second):
+		t.Fatal("transport-broken hosted session was not closed and evicted")
+	}
+	if ctx1.Err() == nil {
+		t.Fatal("evicted hosted session must cancel its session/open ctx")
+	}
+	listedAfter, err := cli.List(ctx)
+	if err != nil || len(listedAfter.Sessions) != 0 {
+		t.Fatalf("List after transport eviction = (%+v, %v), want 0 sessions", listedAfter, err)
+	}
+}

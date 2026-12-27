@@ -433,8 +433,11 @@ func (a *Adapter) Open(ctx context.Context, cfg adapters.SessionConfig) (adapter
 	wslDistro := strings.TrimSpace(cfg.WSLDistro)
 	var piped *procspawn.PipedProcess
 	spawnErr := WithCodexHomeLock(cfg.AccountHome, func() error {
+		if ctx != nil && ctx.Err() != nil {
+			return ctx.Err()
+		}
 		var serr error
-		piped, serr = procspawn.StartPiped(ctx, procspawn.LaunchSpec{
+		piped, serr = procspawn.StartPiped(nil, procspawn.LaunchSpec{
 			Program:     cmdName,
 			Args:        args,
 			Dir:         cfg.CWD,

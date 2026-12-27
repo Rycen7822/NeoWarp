@@ -395,7 +395,11 @@ func (m *Manager) OpenOrReattach(
 				if wantProvider != "" && canonicalProvider(item.Summary.Provider) != wantProvider {
 					continue
 				}
-				if rs, res, aerr := m.AttachExisting(ctx, item.Ref, p.AfterSeq, hooks); aerr == nil {
+				afterSeq := p.AfterSeq
+				if afterSeq == 0 && !item.Summary.Busy && item.Summary.LastSeq > 0 {
+					afterSeq = item.Summary.LastSeq
+				}
+				if rs, res, aerr := m.AttachExisting(ctx, item.Ref, afterSeq, hooks); aerr == nil {
 					return rs, res, true, nil
 				}
 			}
@@ -418,6 +422,9 @@ func (m *Manager) OpenOrReattach(
 	afterSeq := uint64(0)
 	if opened.Reused {
 		afterSeq = p.AfterSeq
+		if afterSeq == 0 && !opened.Busy && opened.LastSeq > 0 {
+			afterSeq = opened.LastSeq
+		}
 	}
 	rs, res, err := cli.Attach(ctx, AttachParams{
 		HostedID: opened.HostedID,

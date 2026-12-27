@@ -209,8 +209,10 @@ func (p *Peer) SendBytes(raw []byte) error {
 	line[len(raw)] = '\n'
 	p.writeMu.Lock()
 	defer p.writeMu.Unlock()
-	_, err := p.w.Write(line)
-	return err
+	if _, err := p.w.Write(line); err != nil {
+		return fmt.Errorf("%w: %w", ErrPeerClosed, err)
+	}
+	return nil
 }
 
 func (p *Peer) Notify(method string, params any) error {
@@ -332,7 +334,7 @@ func (p *Peer) closedError() error {
 	err := p.readErr
 	p.mu.Unlock()
 	if err != nil && !errors.Is(err, io.EOF) {
-		return err
+		return fmt.Errorf("%w: %w", ErrPeerClosed, err)
 	}
 	return ErrPeerClosed
 }

@@ -259,3 +259,44 @@ func TestNewPeerPausedStartAndCloseBeforeStart(t *testing.T) {
 		t.Fatal("Close() before Start() did not invoke OnClose")
 	}
 }
+
+func TestPeerWriteAndReadErrorsWrapErrPeerClosed(t *testing.T) {
+	rA, wB := io.Pipe()
+	rB, wA := io.Pipe()
+	defer func() { _ = wB.Close() }()
+
+	peer := NewPeer(rA, wA, duplexCloser{r: rA, w: wA}, Config{})
+	defer func() { _ = peer.Close() }()
+
+	_ = rB.Close()
+	if err := peer.SendBytes([]byte(`{"jsonrpc":"2.0","method":"ping"}`)); !errors.Is(err, ErrPeerClosed) {
+		t.Fatalf("SendBytes on broken pipe = %v, want errors.Is(ErrPeerClosed)", err)
+	}
+	if err := peer.Call(context.Background(), "session/prompt", nil, nil); !errors.Is(err, ErrPeerClosed) {
+		t.Fatalf("Call on broken pipe = %v, want errors.Is(ErrPeerClosed)", err)
+	}
+
+	rC, wD := io.Pipe()
+	rD, wC := io.Pipe()
+	defer func() { _ = rD.Close() }()
+	peer2 := NewPeer(rC, wC, duplexCloser{r: rC, w: wC}, Config{})
+	defer func() { _ = peer2.Close() }()
+
+	callCh := make(chan error, 1)
+	go func() {
+		callCh <- peer2.Call(context.Background(), "slow", nil, nil)
+	}()
+	go func() {
+		buf := make([]byte, 256)
+		_, _ = rD.Read(buf)
+		_ = wD.CloseWithError(errors.New("pipe broken"))
+	}()
+	select {
+	case err := <-callCh:
+		if !errors.Is(err, ErrPeerClosed) {
+			t.Fatalf("Call on read error = %v, want errors.Is(ErrPeerClosed)", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for Call error after pipe break")
+	}
+}

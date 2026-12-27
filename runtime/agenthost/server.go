@@ -425,9 +425,23 @@ func (s *Server) handleOpen(ctx context.Context, raw json.RawMessage) (any, erro
 		return s.onAdapterInbound(reqCtx, hs, req)
 	}
 
-	live, err := adp.Open(ctx, adpCfg)
+	openCtx, cancelOpen := context.WithCancel(sessCtx)
+	origStop := sessStop
+	hs.sessionStop = func() {
+		cancelOpen()
+		origStop()
+	}
+	stopOpenLink := context.AfterFunc(ctx, cancelOpen)
+	live, err := adp.Open(openCtx, adpCfg)
+	if !stopOpenLink() && ctx.Err() != nil {
+		if live != nil {
+			_ = live.Close(context.Background())
+		}
+		hs.sessionStop()
+		return nil, &rpcv1.Error{Code: rpcv1.CodeCancelled, Message: ctx.Err().Error()}
+	}
 	if err != nil {
-		sessStop()
+		hs.sessionStop()
 		return nil, wrapAdapterError(err)
 	}
 
@@ -443,7 +457,7 @@ func (s *Server) handleOpen(ctx context.Context, raw json.RawMessage) (any, erro
 	s.mu.Lock()
 	if s.closed.Load() {
 		s.mu.Unlock()
-		sessStop()
+		hs.sessionStop()
 		_ = live.Close(context.Background())
 		return nil, &rpcv1.Error{Code: rpcv1.CodePluginDraining, Message: "agent host closing"}
 	}
@@ -505,7 +519,7 @@ func estimateEventBytes(ev adapters.SessionEvent) int {
 
 func (s *Server) onAdapterEvent(hs *hostedSession, ev adapters.SessionEvent) {
 	hs.mu.Lock()
-	if hs.closed {
+	if hs.closed || (hs.lost && ev.Kind != adapters.EventSessionLost) {
 		hs.mu.Unlock()
 		return
 	}
@@ -827,6 +841,12 @@ func (s *Server) handleSend(ctx context.Context, raw json.RawMessage) (any, erro
 		hs.mu.Unlock()
 		return nil, &rpcv1.Error{Code: rpcv1.CodeNotFound, Message: "agent session closed"}
 	}
+	if hs.lost {
+		hs.mu.Unlock()
+		return nil, wrapAdapterError(adapters.ErrTransportClosed)
+	}
+	wasTurnActive := hs.turnActive
+	wasCompacting := hs.compacting
 	hs.sendInFlight++
 	hs.mu.Unlock()
 
@@ -834,6 +854,7 @@ func (s *Server) handleSend(ctx context.Context, raw json.RawMessage) (any, erro
 	var callerGone atomic.Bool
 	go func() {
 		sendErr := hs.session.Send(hs.sessionCtx, p.Request)
+		transportBroken := errors.Is(sendErr, adapters.ErrTransportClosed)
 		hs.mu.Lock()
 		if hs.sendInFlight > 0 {
 			hs.sendInFlight--
@@ -841,11 +862,24 @@ func (s *Server) handleSend(ctx context.Context, raw json.RawMessage) (any, erro
 		if pid := strings.TrimSpace(hs.session.SessionID()); pid != "" {
 			hs.providerSessionID = pid
 		}
+		if transportBroken {
+			hs.lost = true
+			hs.turnActive = false
+			hs.compacting = false
+		} else if sendErr != nil && !p.Request.Steer && !p.Request.FollowUp && hs.sendInFlight == 0 && !wasTurnActive {
+			hs.turnActive = false
+			if !wasCompacting {
+				hs.compacting = false
+			}
+		}
 		closed := hs.closed
 		lost := hs.lost
 		pid := hs.providerSessionID
 		hs.mu.Unlock()
 
+		if transportBroken && !closed {
+			s.removeAndCloseSession(hs.id, "transport_closed")
+		}
 		doneCh <- sendErr
 		if sendErr != nil && callerGone.Load() && !closed && !lost {
 			s.onAdapterEvent(hs, adapters.SessionEvent{
@@ -1177,7 +1211,7 @@ func (s *Server) handleList(_ context.Context, _ json.RawMessage) (any, error) {
 	out := make([]SessionSummary, 0, len(all))
 	for _, hs := range all {
 		hs.mu.Lock()
-		if !hs.closed {
+		if !hs.closed && !hs.lost {
 			out = append(out, hs.summaryLocked(s.cfg.Endpoint))
 		}
 		hs.mu.Unlock()
@@ -1213,7 +1247,7 @@ func (s *Server) handleStatus(_ context.Context, raw json.RawMessage) (any, erro
 	wantID := strings.TrimSpace(p.HostedID)
 	for _, hs := range all {
 		hs.mu.Lock()
-		if !hs.closed {
+		if !hs.closed && !hs.lost {
 			active++
 			if hs.isBusyLocked() {
 				busy++

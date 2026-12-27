@@ -1438,6 +1438,57 @@ func TestAgentHostDetachReattachSingleWriterDaemonSwap(t *testing.T) {
 	if warmOpens != 1 || midOpens != 1 {
 		t.Fatalf("expected warm & mid sessions to open once across daemon swap, got warm=%d mid=%d", warmOpens, midOpens)
 	}
+
+	beforePage, err := svc2.HistoryPage(ctx, chat.HistoryPageRequest{SessionID: warmSess.Session.ID, Limit: 50})
+	if err != nil {
+		t.Fatalf("HistoryPage before manual reopen: %v", err)
+	}
+	agentMgr2.Close()
+	svc2.Close()
+	_ = st2.Close()
+
+	st3, err := store.Open(ctx, store.OpenOptions{Path: dbPath})
+	if err != nil {
+		t.Fatalf("store.Open v3: %v", err)
+	}
+	defer func() { _ = st3.Close() }()
+	wdb3, err := st3.WriterDB()
+	if err != nil {
+		t.Fatalf("WriterDB v3: %v", err)
+	}
+	agentMgr3 := agenthost.NewManager(agenthost.ManagerConfig{DataDir: dataDir, DefaultEndpoint: &agentEP})
+	defer agentMgr3.Close()
+	svc3, err := chat.NewService(chat.ServiceOptions{
+		DB:                 wdb3,
+		AttachmentsDir:     attDir,
+		EnableLiveAdapters: true,
+		AgentHost:          agentMgr3,
+		HandoffDataDir:     dataDir,
+	})
+	if err != nil {
+		t.Fatalf("NewService v3: %v", err)
+	}
+	defer svc3.Close()
+
+	time.Sleep(100 * time.Millisecond)
+	if !svc3.HasHostedSessions() {
+		t.Fatal("expected svc3 to reattach warm hosted session without handoff manifest")
+	}
+	snap3, err := svc3.GetSession(ctx, warmSess.Session.ID)
+	if err != nil {
+		t.Fatalf("GetSession v3: %v", err)
+	}
+	if snap3.Busy || snap3.State.ActiveTurnItemID != "" {
+		t.Fatalf("manual reopen without handoff manifest must stay idle, got busy=%v active=%q",
+			snap3.Busy, snap3.State.ActiveTurnItemID)
+	}
+	afterPage, err := svc3.HistoryPage(ctx, chat.HistoryPageRequest{SessionID: warmSess.Session.ID, Limit: 50})
+	if err != nil {
+		t.Fatalf("HistoryPage after manual reopen: %v", err)
+	}
+	if len(afterPage.Items) != len(beforePage.Items) {
+		t.Fatalf("manual reopen replayed stale ring items: before=%d after=%d", len(beforePage.Items), len(afterPage.Items))
+	}
 }
 
 func TestEdgeHostFeedAndMCPContinuityAcrossDaemonRestart(t *testing.T) {
