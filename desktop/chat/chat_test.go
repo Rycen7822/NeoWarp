@@ -2679,3 +2679,133 @@ func TestSwarmBoardCLIHintReplacedBySidebarActionButton(t *testing.T) {
 	}
 	assertReactiveClean(t, tt)
 }
+
+func TestReadFileLineRangeDisplayAndFilenameOnlyLinkColor(t *testing.T) {
+	zhToks := testChatTokens()
+	zhToks.Locale = config.LocaleZhCN
+
+	if got := formatFileLineRange(100, 115); got != ": 100~115" {
+		t.Fatalf("formatFileLineRange(100, 115) = %q, want %q", got, ": 100~115")
+	}
+	if got := formatFileLineRange(100, 100); got != ": 100" {
+		t.Fatalf("formatFileLineRange(100, 100) = %q, want %q", got, ": 100")
+	}
+	if got := formatFileLineRange(100, 0); got != ": 100" {
+		t.Fatalf("formatFileLineRange(100, 0) = %q, want %q", got, ": 100")
+	}
+	if got := formatFileLineRange(0, 115); got != "" {
+		t.Fatalf("formatFileLineRange(0, 115) = %q, want empty", got)
+	}
+
+	rangeBlk := ToolBlock{
+		ID:      "rd-range",
+		Kind:    "tool",
+		Name:    "read_file",
+		Path:    "/repo/engine.go",
+		Line:    100,
+		EndLine: 115,
+		Status:  ToolStatusDone,
+	}
+	singleBlk := ToolBlock{
+		ID:     "rd-single",
+		Kind:   "tool",
+		Name:   "read_file",
+		Path:   "/repo/go.mod",
+		Line:   1,
+		Status: ToolStatusDone,
+	}
+	liveBlk := rangeBlk
+	liveBlk.Status = ToolStatusRunning
+	if got, _ := formatLiveStepStatus(zhToks, liveBlk); got != "正在读取 engine.go: 100~115" {
+		t.Fatalf("formatLiveStepStatus = %q, want %q", got, "正在读取 engine.go: 100~115")
+	}
+
+	var openedPath string
+	var openedLine int
+	st := NewSessionState("s-read-range", "Read Range")
+	row := NewMessageRow("t-read", "turn-1", RoleTool, "", false)
+	row.Tools.Set([]ToolBlock{rangeBlk, singleBlk})
+	st.AppendRow(row)
+
+	tt := ui.NewTester(func() {
+		ChatView(ChatViewProps{
+			Tokens: zhToks,
+			State:  st,
+			Actions: &CallbackActions{
+				OnOpenFile: func(p string, ln int) {
+					openedPath = p
+					openedLine = ln
+				},
+			},
+		})
+	}, 900, 400)
+	defer tt.Close()
+	tt.Frame()
+	if err := tt.Click("Tool run Read 2 files"); err != nil {
+		t.Fatalf("expand tool run: %v", err)
+	}
+	tt.Advance(500 * time.Millisecond)
+
+	if !tt.HasExactText("engine.go") || !tt.HasExactText(": 100~115") {
+		t.Fatalf("expected separate filename and line range texts, got %v", tt.Texts())
+	}
+	if tt.HasText("engine.go:100") {
+		t.Fatalf("must not render legacy combined engine.go:100, texts=%v", tt.Texts())
+	}
+	if !tt.HasExactText("go.mod") || !tt.HasExactText(": 1") {
+		t.Fatalf("expected single-line fallback go.mod + ': 1', got %v", tt.Texts())
+	}
+
+	nameRect, okName := tt.Find("engine.go")
+	rangeRect, okRange := tt.Find(": 100~115")
+	if !okName || !okRange {
+		t.Fatalf("Find rects failed: okName=%v okRange=%v", okName, okRange)
+	}
+	gap := rangeRect.X - (nameRect.X + nameRect.W)
+	if gap < -1 || gap > 2 {
+		t.Fatalf("filename and range suffix must sit flush, gap=%.2f (name=%+v range=%+v)", gap, nameRect, rangeRect)
+	}
+
+	img := tt.Image()
+	bg := img.RGBAAt(max(int(nameRect.X)-2, 0), max(int(nameRect.Y)-2, 0))
+	bgLum := int(bg.R) + int(bg.G) + int(bg.B)
+	avgBlueDelta := func(r ui.Rect) (avgDelta float64, litCount int) {
+		x0 := max(int(r.X), 0)
+		y0 := max(int(r.Y), 0)
+		x1 := min(int(r.X+r.W), img.Bounds().Max.X)
+		y1 := min(int(r.Y+r.H), img.Bounds().Max.Y)
+		var sumDelta int
+		for y := y0; y < y1; y++ {
+			for x := x0; x < x1; x++ {
+				c := img.RGBAAt(x, y)
+				if int(c.R)+int(c.G)+int(c.B) > bgLum+60 {
+					sumDelta += int(c.B) - int(c.R)
+					litCount++
+				}
+			}
+		}
+		if litCount == 0 {
+			return 0, 0
+		}
+		return float64(sumDelta) / float64(litCount), litCount
+	}
+	nameBlue, nameLit := avgBlueDelta(nameRect)
+	rangeBlue, rangeLit := avgBlueDelta(rangeRect)
+	if nameLit == 0 || nameBlue < 35 {
+		t.Fatalf("expected filename 'engine.go' to render in blue link ink, lit=%d avg(B-R)=%.1f", nameLit, nameBlue)
+	}
+	if rangeLit == 0 {
+		t.Fatalf("expected range suffix ': 100~115' to render visible pixels, lit=%d", rangeLit)
+	}
+	if rangeBlue > 10 || rangeBlue < -10 {
+		t.Fatalf("expected range suffix ': 100~115' to be neutral gray-white (not blue), lit=%d avg(B-R)=%.1f", rangeLit, rangeBlue)
+	}
+
+	if err := tt.Click("Open /repo/engine.go"); err != nil {
+		t.Fatalf("click file link: %v", err)
+	}
+	if openedPath != "/repo/engine.go" || openedLine != 100 {
+		t.Fatalf("OnOpenFile = (%q, %d), want (%q, 100)", openedPath, openedLine, "/repo/engine.go")
+	}
+	assertReactiveClean(t, tt)
+}

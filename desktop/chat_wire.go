@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -155,13 +157,240 @@ func firstJSONString(m map[string]any, keys ...string) string {
 	return ""
 }
 
-func firstJSONInt(m map[string]any, keys ...string) int {
-	for _, k := range keys {
-		if f, ok := m[k].(float64); ok && f > 0 {
-			return int(f)
+var reShowingLineRange = regexp.MustCompile(`(?i)^\s*\[?showing\s+lines?\s+(\d+)\s*(?:-|–|—|~|\.\.|to)\s*(\d+)\b`)
+
+func jsonPositiveInt(v any) int {
+	switch tv := v.(type) {
+	case float64:
+		if tv > 0 {
+			return int(tv)
+		}
+	case int:
+		if tv > 0 {
+			return tv
+		}
+	case string:
+		if n, err := strconv.Atoi(strings.TrimSpace(tv)); err == nil && n > 0 {
+			return n
 		}
 	}
 	return 0
+}
+
+func firstJSONInt(m map[string]any, keys ...string) int {
+	for _, k := range keys {
+		if n := jsonPositiveInt(m[k]); n > 0 {
+			return n
+		}
+	}
+	return 0
+}
+
+func isReadLikeToolName(name string) bool {
+	low := strings.ToLower(strings.TrimSpace(name))
+	return strings.Contains(low, "read") || strings.Contains(low, "view")
+}
+
+func matchShowingLineRange(line string) (int, int, bool) {
+	m := reShowingLineRange.FindStringSubmatch(line)
+	if len(m) != 3 {
+		return 0, 0, false
+	}
+	start, err1 := strconv.Atoi(m[1])
+	end, err2 := strconv.Atoi(m[2])
+	if err1 != nil || err2 != nil || start <= 0 || end < start {
+		return 0, 0, false
+	}
+	return start, end, true
+}
+
+func parseReadOutputShowingRange(output string) (int, int) {
+	if strings.TrimSpace(output) == "" {
+		return 0, 0
+	}
+	norm := strings.ReplaceAll(output, "\r\n", "\n")
+	headNonEmpty := 0
+	for pos := 0; pos < len(norm) && headNonEmpty < 5; {
+		nl := strings.IndexByte(norm[pos:], '\n')
+		var line string
+		if nl < 0 {
+			line = norm[pos:]
+			pos = len(norm)
+		} else {
+			line = norm[pos : pos+nl]
+			pos += nl + 1
+		}
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		headNonEmpty++
+		if s, e, ok := matchShowingLineRange(line); ok {
+			return s, e
+		}
+	}
+	tailNonEmpty := 0
+	for end := len(norm); end > 0 && tailNonEmpty < 2; {
+		nl := strings.LastIndexByte(norm[:end], '\n')
+		var line string
+		if nl < 0 {
+			line = norm[:end]
+			end = 0
+		} else {
+			line = norm[nl+1 : end]
+			end = nl
+		}
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		tailNonEmpty++
+		if s, e, ok := matchShowingLineRange(line); ok {
+			return s, e
+		}
+	}
+	return 0, 0
+}
+
+func parseNumberedLinePrefix(line string) (int, string, bool) {
+	i := 0
+	for i < len(line) && (line[i] == ' ' || line[i] == '\t') {
+		i++
+	}
+	start := i
+	for i < len(line) && line[i] >= '0' && line[i] <= '9' {
+		i++
+	}
+	if i == start || i-start > 7 {
+		return 0, "", false
+	}
+	num, err := strconv.Atoi(line[start:i])
+	if err != nil || num <= 0 {
+		return 0, "", false
+	}
+	rest := line[i:]
+	switch {
+	case strings.HasPrefix(rest, "\u2192"):
+		return num, "\u2192", true
+	case strings.HasPrefix(rest, "\t"):
+		return num, "\t", true
+	case strings.HasPrefix(rest, "|"):
+		return num, "|", true
+	case strings.HasPrefix(rest, ":"):
+		if len(rest) == 1 || rest[1] == ' ' || rest[1] == '\t' {
+			return num, ":", true
+		}
+	}
+	return 0, "", false
+}
+
+func parseReadOutputNumberedRange(output string, expectedStart int) (int, int) {
+	if strings.TrimSpace(output) == "" {
+		return 0, 0
+	}
+	lines := strings.Split(strings.ReplaceAll(output, "\r\n", "\n"), "\n")
+	firstIdx, firstNum, firstSep := -1, 0, ""
+	checked := 0
+	for i, raw := range lines {
+		if strings.TrimSpace(raw) == "" {
+			continue
+		}
+		if n, sep, ok := parseNumberedLinePrefix(raw); ok {
+			firstIdx, firstNum, firstSep = i, n, sep
+			break
+		}
+		checked++
+		if checked >= 4 {
+			return 0, 0
+		}
+	}
+	if firstIdx < 0 || (expectedStart > 0 && firstNum != expectedStart) {
+		return 0, 0
+	}
+	lastNum := firstNum
+	matchedCount := 1
+	sawNext := false
+	for i := firstIdx + 1; i < len(lines); i++ {
+		if n, sep, ok := parseNumberedLinePrefix(lines[i]); ok && sep == firstSep && n > lastNum {
+			if matchedCount == 1 && n == firstNum+1 {
+				sawNext = true
+			}
+			lastNum = n
+			matchedCount++
+		}
+	}
+	if matchedCount >= 2 && !sawNext {
+		return 0, 0
+	}
+	if matchedCount == 1 && expectedStart == 0 && firstSep == ":" {
+		return 0, 0
+	}
+	return firstNum, lastNum
+}
+
+func extractToolLineRange(name, filePath string, inMap, outMap map[string]any, output string) (int, int) {
+	isRead := isReadLikeToolName(name)
+	var start, end int
+	if inMap != nil {
+		start = firstJSONInt(inMap,
+			"start_line", "StartLine", "line_start", "lineStart",
+			"from_line", "fromLine", "offset", "line", "Line",
+		)
+		end = firstJSONInt(inMap,
+			"end_line", "EndLine", "line_end", "lineEnd", "to_line", "toLine",
+		)
+		for _, k := range []string{"view_range", "line_range", "lineRange", "range"} {
+			arr, ok := inMap[k].([]any)
+			if !ok || len(arr) < 2 {
+				continue
+			}
+			if start == 0 {
+				start = jsonPositiveInt(arr[0])
+			}
+			if end == 0 {
+				end = jsonPositiveInt(arr[1])
+			}
+		}
+		if end == 0 && (isRead || jsonPositiveInt(inMap["offset"]) > 0) {
+			if limit := firstJSONInt(inMap, "limit", "num_lines", "line_count", "lineCount", "max_lines", "maxLines"); limit > 0 {
+				if start == 0 && isRead && filePath != "" {
+					start = 1
+				}
+				if start > 0 {
+					end = start + limit - 1
+				}
+			}
+		}
+	}
+	if isRead {
+		if outMap != nil {
+			if outStart := firstJSONInt(outMap, "start_line", "StartLine", "line_start", "lineStart"); outStart > 0 && start == 0 {
+				start = outStart
+			}
+			if outEnd := firstJSONInt(outMap, "end_line", "EndLine", "line_end", "lineEnd"); outEnd > 0 {
+				if end == 0 || (start > 0 && outEnd >= start && outEnd < end) {
+					end = outEnd
+				}
+			}
+		}
+		if outStart, outEnd := parseReadOutputShowingRange(output); outStart > 0 && outEnd >= outStart {
+			if start == 0 {
+				start, end = outStart, outEnd
+			} else if start == outStart && (end == 0 || outEnd < end) {
+				end = outEnd
+			}
+		}
+		if end == 0 && output != "" {
+			if outStart, outEnd := parseReadOutputNumberedRange(output, start); outStart > 0 && outEnd >= outStart {
+				if start == 0 {
+					start = outStart
+				}
+				end = outEnd
+			}
+		}
+	}
+	if end > 0 && end < start {
+		end = 0
+	}
+	return start, end
 }
 
 func firstJSONIntPtr(m map[string]any, keys ...string) *int {
@@ -338,7 +567,6 @@ func buildWireToolBlockWithSubagent(it journal.WireItem) (chatui.ToolBlock, *sub
 	output := firstNonEmptyString(it.OutputHead, tp.Output, formatRawToolOutput(rawOut))
 
 	var command, summary, thenRunCmd, thenRunStatus string
-	var line int
 	var inMap map[string]any
 	if len(rawIn) > 0 {
 		if json.Unmarshal(rawIn, &inMap) == nil {
@@ -350,7 +578,6 @@ func buildWireToolBlockWithSubagent(it journal.WireItem) (chatui.ToolBlock, *sub
 					"Path", "AbsolutePath", "TargetFile", "DirectoryPath",
 				))
 			}
-			line = firstJSONInt(inMap, "line", "start_line", "StartLine")
 			summary = firstJSONString(
 				inMap, "toolSummary", "tool_summary", "ToolSummary",
 				"description", "focus", "Focus",
@@ -437,6 +664,7 @@ func buildWireToolBlockWithSubagent(it journal.WireItem) (chatui.ToolBlock, *sub
 		}
 	}
 
+	line, endLine := extractToolLineRange(name, filePath, inMap, outMap, output)
 	st := toolStatusFromWire(lifecycle, isErr)
 	blk := chatui.ToolBlock{
 		ID:             it.ItemID,
@@ -445,6 +673,7 @@ func buildWireToolBlockWithSubagent(it journal.WireItem) (chatui.ToolBlock, *sub
 		Summary:        summary,
 		Path:           filePath,
 		Line:           line,
+		EndLine:        endLine,
 		Command:        command,
 		Output:         output,
 		ThenRunCommand: thenRunCmd,
@@ -1271,6 +1500,9 @@ func mergeExistingToolBlocks(existing, incoming []chatui.ToolBlock) []chatui.Too
 		}
 		if inc.Line == 0 && prev.Line > 0 {
 			inc.Line = prev.Line
+		}
+		if inc.EndLine == 0 && prev.EndLine > 0 && inc.Line == prev.Line {
+			inc.EndLine = prev.EndLine
 		}
 		if inc.DiffPatch == "" && prev.DiffPatch != "" {
 			inc.DiffPatch = prev.DiffPatch

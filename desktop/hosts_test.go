@@ -8004,3 +8004,133 @@ func TestTitlebarGitDiffBadgeUpdatesWithoutOpeningDiffSidebar(t *testing.T) {
 	}
 	assertReactiveClean(t, tt)
 }
+
+func TestBuildWireToolBlockExtractsLineRangeAcrossHarnesses(t *testing.T) {
+	cases := []struct {
+		name      string
+		item      journal.WireItem
+		wantStart int
+		wantEnd   int
+	}{
+		{
+			name: "agy_start_end_numeric",
+			item: journal.WireItem{
+				ItemID: "t1", Kind: journal.ItemKindToolCall, Role: "tool", ToolName: "read_file",
+				RawInput: []byte(`{"file_path":"engine.go","start_line":100,"end_line":115}`),
+			},
+			wantStart: 100, wantEnd: 115,
+		},
+		{
+			name: "agy_start_end_string",
+			item: journal.WireItem{
+				ItemID: "t2", Kind: journal.ItemKindToolCall, Role: "tool", ToolName: "read_file",
+				RawInput: []byte(`{"Path":"engine.go","StartLine":"100","EndLine":"115"}`),
+			},
+			wantStart: 100, wantEnd: 115,
+		},
+		{
+			name: "claude_pi_offset_limit",
+			item: journal.WireItem{
+				ItemID: "t3", Kind: journal.ItemKindToolCall, Role: "tool", ToolName: "Read",
+				RawInput: []byte(`{"file_path":"layout.go","offset":100,"limit":16}`),
+			},
+			wantStart: 100, wantEnd: 115,
+		},
+		{
+			name: "read_limit_without_offset",
+			item: journal.WireItem{
+				ItemID: "t4", Kind: journal.ItemKindToolCall, Role: "tool", ToolName: "read",
+				RawInput: []byte(`{"path":"go.mod","limit":50}`),
+			},
+			wantStart: 1, wantEnd: 50,
+		},
+		{
+			name: "view_range_array",
+			item: journal.WireItem{
+				ItemID: "t5", Kind: journal.ItemKindToolCall, Role: "tool", ToolName: "view_file",
+				RawInput: []byte(`{"path":"rows.go","view_range":[100,115]}`),
+			},
+			wantStart: 100, wantEnd: 115,
+		},
+		{
+			name: "agy_omitted_end_with_showing_header",
+			item: journal.WireItem{
+				ItemID: "t6", Kind: journal.ItemKindToolCall, Role: "tool", ToolName: "read_file",
+				RawInput:   []byte(`{"file_path":"go.mod","start_line":1}`),
+				OutputHead: "Created At: 2026-12-27T21:15:46+08:00\nCompleted At: 2026-12-27T21:15:47+08:00\nShowing lines 1-80 of 80\nmodule x\n",
+			},
+			wantStart: 1, wantEnd: 80,
+		},
+		{
+			name: "agy_overrequested_end_tightened_by_showing_header",
+			item: journal.WireItem{
+				ItemID: "t7", Kind: journal.ItemKindToolCall, Role: "tool", ToolName: "read_file",
+				RawInput:   []byte(`{"file_path":"short.go","start_line":100,"end_line":200}`),
+				OutputHead: "Showing lines 100-110 of 110\nfunc end() {}\n",
+			},
+			wantStart: 100, wantEnd: 110,
+		},
+		{
+			name: "pi_showing_footer",
+			item: journal.WireItem{
+				ItemID: "t8", Kind: journal.ItemKindToolCall, Role: "tool", ToolName: "read",
+				RawInput:   []byte(`{"path":"big.go"}`),
+				OutputHead: "package big\n...\n[Showing lines 1-2000 of 3500. Use offset=2001 to continue.]\n",
+			},
+			wantStart: 1, wantEnd: 2000,
+		},
+		{
+			name: "claude_numbered_output_without_limit",
+			item: journal.WireItem{
+				ItemID: "t9", Kind: journal.ItemKindToolCall, Role: "tool", ToolName: "Read",
+				RawInput:   []byte(`{"file_path":"state.go","offset":100}`),
+				OutputHead: "   100\u2192func a() {\n   101\u2192\n   102\u2192\treturn\n   103\u2192}\n",
+			},
+			wantStart: 100, wantEnd: 103,
+		},
+		{
+			name: "body_text_showing_lines_must_not_override_explicit_range",
+			item: journal.WireItem{
+				ItemID: "t10", Kind: journal.ItemKindToolCall, Role: "tool", ToolName: "read_file",
+				RawInput:   []byte(`{"file_path":"wire.go","start_line":100,"end_line":115}`),
+				OutputHead: "a\nb\nc\nd\ne\nf\nShowing lines 1-2 of 9\ng\nh\ni\n",
+			},
+			wantStart: 100, wantEnd: 115,
+		},
+		{
+			name: "non_read_tool_limit_must_not_set_line_range",
+			item: journal.WireItem{
+				ItemID: "t11", Kind: journal.ItemKindToolCall, Role: "tool", ToolName: "run_command",
+				RawInput: []byte(`{"command":"git log","limit":10}`),
+			},
+			wantStart: 0, wantEnd: 0,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			blk, ok := buildWireToolBlock(tc.item)
+			if !ok {
+				t.Fatalf("buildWireToolBlock returned false")
+			}
+			if blk.Line != tc.wantStart || blk.EndLine != tc.wantEnd {
+				t.Fatalf("line range = (%d, %d), want (%d, %d)", blk.Line, blk.EndLine, tc.wantStart, tc.wantEnd)
+			}
+		})
+	}
+
+	preserved := mergeExistingToolBlocks(
+		[]chatui.ToolBlock{{ID: "m1", Name: "read_file", Path: "engine.go", Line: 100, EndLine: 115}},
+		[]chatui.ToolBlock{{ID: "m1", Name: "read_file", Path: "engine.go", Output: "ok"}},
+	)
+	if len(preserved) != 1 || preserved[0].Line != 100 || preserved[0].EndLine != 115 {
+		t.Fatalf("mergeExistingToolBlocks lost range: %+v", preserved)
+	}
+	updated := mergeExistingToolBlocks(
+		[]chatui.ToolBlock{{ID: "m2", Name: "read_file", Path: "go.mod", Line: 1}},
+		[]chatui.ToolBlock{{ID: "m2", Name: "read_file", Path: "go.mod", Line: 1, EndLine: 80}},
+	)
+	if len(updated) != 1 || updated[0].Line != 1 || updated[0].EndLine != 80 {
+		t.Fatalf("mergeExistingToolBlocks did not adopt incoming EndLine: %+v", updated)
+	}
+}

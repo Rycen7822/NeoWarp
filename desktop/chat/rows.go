@@ -2730,12 +2730,22 @@ func skillReadInfo(blk ToolBlock, resolvedPath string) (string, bool) {
 	return "", false
 }
 
+func formatFileLineRange(startLine, endLine int) string {
+	if startLine <= 0 {
+		return ""
+	}
+	if endLine > startLine {
+		return fmt.Sprintf(": %d~%d", startLine, endLine)
+	}
+	return fmt.Sprintf(": %d", startLine)
+}
+
 func displayToolStepTarget(blk ToolBlock, target string, useFileLink bool) string {
 	if skillName, ok := skillReadInfo(blk, target); ok && skillName != "" {
 		return skillName
 	}
 	if useFileLink && target != "" {
-		return baseName(target)
+		return baseName(target) + formatFileLineRange(blk.Line, blk.EndLine)
 	}
 	return target
 }
@@ -2748,6 +2758,7 @@ type toolBlockPresentation struct {
 	useFileLink   bool
 	linkPath      string
 	linkLine      int
+	linkEndLine   int
 	iconName      string
 	mutationLive  bool
 	thenRunCmd    string
@@ -2767,6 +2778,7 @@ func resolveToolBlockPresentation(t kit.Tokens, blk ToolBlock) toolBlockPresenta
 	target, useFileLink := formatToolTarget(verb, displayVerb, blk)
 	linkPath := blk.Path
 	linkLine := blk.Line
+	linkEndLine := blk.EndLine
 	if linkPath == "" && useFileLink {
 		if p, ln, ok := DetectInlineCodePath(target); ok {
 			linkPath = p
@@ -2776,6 +2788,9 @@ func resolveToolBlockPresentation(t kit.Tokens, blk ToolBlock) toolBlockPresenta
 		} else {
 			linkPath = target
 		}
+	}
+	if linkEndLine > 0 && linkEndLine < linkLine {
+		linkEndLine = 0
 	}
 	linkLabel := ""
 	if skillName, ok := skillReadInfo(blk, linkPath); ok && skillName != "" {
@@ -2790,6 +2805,7 @@ func resolveToolBlockPresentation(t kit.Tokens, blk ToolBlock) toolBlockPresenta
 		useFileLink:   useFileLink,
 		linkPath:      linkPath,
 		linkLine:      linkLine,
+		linkEndLine:   linkEndLine,
 		iconName:      toolBlockIcon(blk),
 		mutationLive:  mutationLive,
 		thenRunCmd:    tr.command,
@@ -2828,13 +2844,16 @@ func renderSingleToolBlock(
 		state.SetDisclosureOpenManual(openKey, !open.Peek())
 	}
 
-	renderFileButton := func(ct chatTokens, linkPath, linkLabel string, linkLine int, live bool) {
-		displayPath := linkLabel
-		if displayPath == "" {
-			displayPath = baseName(linkPath)
-			if linkLine > 0 {
-				displayPath = fmt.Sprintf("%s:%d", displayPath, linkLine)
-			}
+	renderFileButton := func(ct chatTokens, linkPath, linkLabel string, linkLine, linkEndLine int, live bool) {
+		fileText := linkLabel
+		rangeSuffix := ""
+		if fileText == "" {
+			fileText = baseName(linkPath)
+			rangeSuffix = formatFileLineRange(linkLine, linkEndLine)
+		}
+		rangeInk := ct.BodyInk
+		if live {
+			rangeInk = ct.MutedInk
 		}
 		cleanLinkPath := normalizeChatFilePath(linkPath)
 		if actions != nil && cleanLinkPath != "" {
@@ -2863,7 +2882,7 @@ func renderSingleToolBlock(
 				actions.OpenFile(cleanLinkPath, linkLine)
 			})
 			fileBtn.Children(func() {
-				pathEl := ui.Text(displayPath).Style(
+				pathEl := ui.Text(fileText).Style(
 					ct.sansStyle(ct.BodySize, s.Regular),
 					s.SingleLine(true),
 					s.MinWidth(0),
@@ -2871,16 +2890,21 @@ func renderSingleToolBlock(
 					s.Overflow(s.Clip),
 				)
 				applyStaticTextShimmer(pathEl, live, ct)
+				if rangeSuffix != "" {
+					rangeEl := ui.Text(rangeSuffix).Style(
+						ct.tabularSansStyle(ct.BodySize, s.Regular),
+						s.TextColor(rangeInk),
+						s.NoWrap(true),
+						s.NoShrink(true),
+					)
+					applyStaticTextShimmer(rangeEl, live, ct)
+				}
 			})
 			return
 		}
-		pathInk := ct.BodyInk
-		if live {
-			pathInk = ct.MutedInk
-		}
-		pathEl := ui.Text(displayPath).Style(
+		pathEl := ui.Text(fileText+rangeSuffix).Style(
 			ct.sansStyle(ct.BodySize, s.Regular),
-			s.TextColor(pathInk),
+			s.TextColor(rangeInk),
 			s.SingleLine(true),
 			s.MinWidth(0),
 			s.Shrink(1),
@@ -2908,6 +2932,7 @@ func renderSingleToolBlock(
 		hasFileLink   bool
 		linkPath      string
 		linkLine      int
+		linkEndLine   int
 		thenRunCmd    string
 		thenRunStatus string
 	}
@@ -2927,6 +2952,7 @@ func renderSingleToolBlock(
 			hasFileLink:   pres.useFileLink && actions != nil && pres.linkPath != "",
 			linkPath:      pres.linkPath,
 			linkLine:      pres.linkLine,
+			linkEndLine:   pres.linkEndLine,
 			thenRunCmd:    pres.thenRunCmd,
 			thenRunStatus: pres.thenRunStatus,
 		}
@@ -2954,14 +2980,21 @@ func renderSingleToolBlock(
 		return headerMemo.Get().hasFileLink
 	})
 	type toolFileLinkSpec struct {
-		path  string
-		label string
-		line  int
-		live  bool
+		path    string
+		label   string
+		line    int
+		endLine int
+		live    bool
 	}
 	fileLinkMemo := ui.NewMemo(func() toolFileLinkSpec {
 		h := headerMemo.Get()
-		return toolFileLinkSpec{path: h.linkPath, label: h.linkLabel, line: h.linkLine, live: h.mutationLive}
+		return toolFileLinkSpec{
+			path:    h.linkPath,
+			label:   h.linkLabel,
+			line:    h.linkLine,
+			endLine: h.linkEndLine,
+			live:    h.mutationLive,
+		}
 	})
 	type toolThenRunInlineSpec struct {
 		cmd    string
@@ -3096,7 +3129,7 @@ func renderSingleToolBlock(
 			ui.Dynamic(func() {
 				fl := fileLinkMemo.Get()
 				ct := resolveChatTokens(t, state.FontScale.Get())
-				renderFileButton(ct, fl.path, fl.label, fl.line, fl.live)
+				renderFileButton(ct, fl.path, fl.label, fl.line, fl.endLine, fl.live)
 			})
 		})
 	}

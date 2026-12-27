@@ -202,6 +202,7 @@ type ToolBlock struct {
 	Summary          string
 	Path             string
 	Line             int
+	EndLine          int
 	Command          string
 	Output           string
 	ThenRunCommand   string
