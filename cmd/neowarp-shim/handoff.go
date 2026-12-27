@@ -26,6 +26,7 @@ const (
 
 type DrainHandoffOptions struct {
 	AppRoot       string
+	DataDir       string
 	TargetVersion string
 	PipeName      string
 	Timeout       time.Duration
@@ -33,16 +34,24 @@ type DrainHandoffOptions struct {
 }
 
 type DrainHandoffResult struct {
-	Protocol          string `json:"protocol"`
-	Status            string `json:"status"`
-	AppRoot           string `json:"app_root,omitempty"`
-	TargetVersion     string `json:"target_version,omitempty"`
-	PipeName          string `json:"pipe_name"`
-	Busy              bool   `json:"busy,omitempty"`
-	ActiveChatTurns   int    `json:"active_chat_turns,omitempty"`
-	ActiveOrchWorkers int    `json:"active_orch_workers,omitempty"`
-	PendingPrompts    int    `json:"pending_prompts,omitempty"`
-	Message           string `json:"message"`
+	Protocol                string   `json:"protocol"`
+	Status                  string   `json:"status"`
+	AppRoot                 string   `json:"app_root,omitempty"`
+	TargetVersion           string   `json:"target_version,omitempty"`
+	PipeName                string   `json:"pipe_name"`
+	RunningBinaryHash       string   `json:"running_binary_hash,omitempty"`
+	TargetBinaryHash        string   `json:"target_binary_hash,omitempty"`
+	HandoffAccepted         bool     `json:"handoff_accepted,omitempty"`
+	DrainingSessionIDs      []string `json:"draining_session_ids,omitempty"`
+	DrainingEndpointKind    string   `json:"draining_endpoint_kind,omitempty"`
+	DrainingEndpointAddress string   `json:"draining_endpoint_address,omitempty"`
+	DrainingEndpointWindows string   `json:"draining_endpoint_windows,omitempty"`
+	DrainingEndpointUnix    string   `json:"draining_endpoint_unix,omitempty"`
+	Busy                    bool     `json:"busy,omitempty"`
+	ActiveChatTurns         int      `json:"active_chat_turns,omitempty"`
+	ActiveOrchWorkers       int      `json:"active_orch_workers,omitempty"`
+	PendingPrompts          int      `json:"pending_prompts,omitempty"`
+	Message                 string   `json:"message"`
 }
 
 // DrainNotifier asks a running neowarpd instance to stop claiming jobs and release its SQLite writer lock.
@@ -67,15 +76,55 @@ type shimRPCResponse struct {
 	} `json:"error,omitempty"`
 }
 
+type shimRPCError struct {
+	Code    int
+	Message string
+}
+
+func (e *shimRPCError) Error() string {
+	return fmt.Sprintf("code %d: %s", e.Code, e.Message)
+}
+
+type daemonHelloReport struct {
+	BinaryHash      string   `json:"binaryHash"`
+	BinaryHashSnake string   `json:"binary_hash"`
+	Features        []string `json:"features"`
+}
+
+func (h daemonHelloReport) binaryHash() string {
+	if s := strings.TrimSpace(h.BinaryHash); s != "" {
+		return s
+	}
+	return strings.TrimSpace(h.BinaryHashSnake)
+}
+
+type daemonStatusReport struct {
+	BinaryHash      string `json:"binaryHash"`
+	BinaryHashSnake string `json:"binary_hash"`
+}
+
+func (s daemonStatusReport) binaryHash() string {
+	if v := strings.TrimSpace(s.BinaryHash); v != "" {
+		return v
+	}
+	return strings.TrimSpace(s.BinaryHashSnake)
+}
+
 type daemonDrainReport struct {
-	DrainedCleanly     bool   `json:"drained_cleanly"`
-	WriterLockReleased bool   `json:"writer_lock_released"`
-	Drained            bool   `json:"drained"`
-	Busy               bool   `json:"busy,omitempty"`
-	ActiveChatTurns    int    `json:"active_chat_turns,omitempty"`
-	ActiveOrchWorkers  int    `json:"active_orch_workers,omitempty"`
-	PendingPrompts     int    `json:"pending_prompts,omitempty"`
-	Message            string `json:"message,omitempty"`
+	DrainedCleanly          bool     `json:"drained_cleanly"`
+	WriterLockReleased      bool     `json:"writer_lock_released"`
+	Drained                 bool     `json:"drained"`
+	HandoffAccepted         bool     `json:"handoff_accepted,omitempty"`
+	DrainingSessionIDs      []string `json:"draining_session_ids,omitempty"`
+	DrainingEndpointKind    string   `json:"draining_endpoint_kind,omitempty"`
+	DrainingEndpointAddress string   `json:"draining_endpoint_address,omitempty"`
+	DrainingEndpointWindows string   `json:"draining_endpoint_windows,omitempty"`
+	DrainingEndpointUnix    string   `json:"draining_endpoint_unix,omitempty"`
+	Busy                    bool     `json:"busy,omitempty"`
+	ActiveChatTurns         int      `json:"active_chat_turns,omitempty"`
+	ActiveOrchWorkers       int      `json:"active_orch_workers,omitempty"`
+	PendingPrompts          int      `json:"pending_prompts,omitempty"`
+	Message                 string   `json:"message,omitempty"`
 }
 
 type drainPipeConn interface {
@@ -91,7 +140,7 @@ func (PipeDrainNotifier) RequestDrain(
 	ctx context.Context,
 	opts DrainHandoffOptions,
 ) (DrainHandoffResult, error) {
-	pipeName := resolveDaemonPipeName(opts.PipeName, opts.AppRoot)
+	pipeName := resolveDaemonEndpoint(opts.PipeName, opts.AppRoot, opts.DataDir)
 	res := DrainHandoffResult{
 		Protocol:      drainHandoffProtocol,
 		AppRoot:       opts.AppRoot,
@@ -141,34 +190,115 @@ func requestDrainOverStream(
 	res DrainHandoffResult,
 ) (DrainHandoffResult, error) {
 	reader := bufio.NewReader(rw)
-	if _, err := callPipeRPC(rw, reader, 1, "rpc.hello", map[string]any{
+	nextID := 1
+	helloRaw, err := callPipeRPC(rw, reader, nextID, "rpc.hello", map[string]any{
 		"apiVersion": "1",
 		"client":     "neowarp-shim",
 		"version":    opts.TargetVersion,
-	}); err != nil {
+	})
+	nextID++
+	if err != nil {
 		return res, fmt.Errorf("daemon hello failed: %w", err)
+	}
+
+	var hello daemonHelloReport
+	_ = json.Unmarshal(helloRaw, &hello)
+	runningHash := hello.binaryHash()
+	targetHash := targetDaemonBinaryHash(opts.AppRoot, opts.TargetVersion)
+	if !opts.Force && targetHash != "" {
+		if runningHash == "" {
+			if statusRaw, statusErr := callPipeRPC(rw, reader, nextID, "daemon.status", nil); statusErr == nil {
+				var st daemonStatusReport
+				if json.Unmarshal(statusRaw, &st) == nil {
+					runningHash = st.binaryHash()
+				}
+			}
+			nextID++
+		}
+		res.RunningBinaryHash = runningHash
+		res.TargetBinaryHash = targetHash
+		if runningHash != "" && strings.EqualFold(runningHash, targetHash) {
+			res.Status = "unchanged"
+			res.Message = "neowarpd binary hash unchanged; keeping running daemon without drain"
+			return res, nil
+		}
 	}
 
 	timeoutMs := opts.Timeout.Milliseconds()
 	if timeoutMs <= 0 {
 		timeoutMs = defaultDrainTimeout.Milliseconds()
 	}
-	drainParams := map[string]any{
-		"timeout_ms": timeoutMs,
-	}
+	var rawResult json.RawMessage
 	if opts.Force {
-		drainParams["force"] = true
-		drainParams["mode"] = "force"
+		rawResult, err = callPipeRPC(rw, reader, nextID, "daemon.drain", map[string]any{
+			"timeout_ms": timeoutMs,
+			"force":      true,
+			"mode":       "force",
+		})
+		nextID++
+	} else if hasFeature(hello.Features, "side-by-side-handoff") {
+		rawResult, err = callPipeRPC(rw, reader, nextID, "daemon.drain", map[string]any{
+			"timeout_ms": timeoutMs,
+			"mode":       "handoff",
+			"wait":       false,
+		})
+		nextID++
+		var rpcErr *shimRPCError
+		if errors.As(err, &rpcErr) {
+			rawResult, err = callPipeRPC(rw, reader, nextID, "daemon.drain", map[string]any{
+				"timeout_ms": timeoutMs,
+				"mode":       "graceful",
+			})
+			nextID++
+		}
 	} else {
-		drainParams["mode"] = "graceful"
+		rawResult, err = callPipeRPC(rw, reader, nextID, "daemon.drain", map[string]any{
+			"timeout_ms": timeoutMs,
+			"mode":       "graceful",
+		})
+		nextID++
 	}
-	rawResult, err := callPipeRPC(rw, reader, 2, "daemon.drain", drainParams)
 	if err != nil {
 		return res, fmt.Errorf("daemon drain failed: %w", err)
 	}
 	var rep daemonDrainReport
 	if err := json.Unmarshal(rawResult, &rep); err != nil {
 		return res, fmt.Errorf("parse drain response: %w", err)
+	}
+	if rep.HandoffAccepted && !opts.Force {
+		res.Status = "handoff"
+		res.HandoffAccepted = true
+		res.Busy = rep.Busy
+		res.ActiveChatTurns = rep.ActiveChatTurns
+		res.ActiveOrchWorkers = rep.ActiveOrchWorkers
+		res.PendingPrompts = rep.PendingPrompts
+		res.DrainingSessionIDs = rep.DrainingSessionIDs
+		res.DrainingEndpointKind = rep.DrainingEndpointKind
+		res.DrainingEndpointAddress = rep.DrainingEndpointAddress
+		res.DrainingEndpointWindows = rep.DrainingEndpointWindows
+		res.DrainingEndpointUnix = rep.DrainingEndpointUnix
+		if res.DrainingEndpointWindows == "" &&
+			strings.EqualFold(res.DrainingEndpointKind, "named_pipe") &&
+			res.DrainingEndpointAddress != "" {
+			res.DrainingEndpointWindows = res.DrainingEndpointAddress
+		}
+		if res.DrainingEndpointUnix == "" &&
+			strings.EqualFold(res.DrainingEndpointKind, "unix") &&
+			res.DrainingEndpointAddress != "" {
+			res.DrainingEndpointUnix = res.DrainingEndpointAddress
+		}
+		if res.DrainingEndpointAddress == "" {
+			if res.DrainingEndpointWindows != "" {
+				res.DrainingEndpointAddress = res.DrainingEndpointWindows
+			} else if res.DrainingEndpointUnix != "" {
+				res.DrainingEndpointAddress = res.DrainingEndpointUnix
+			}
+		}
+		res.Message = rep.Message
+		if res.Message == "" {
+			res.Message = "neowarpd entered side-by-side draining handoff mode"
+		}
+		return res, nil
 	}
 	if rep.Busy && !opts.Force {
 		res.Status = "deferred_busy"
@@ -195,6 +325,39 @@ func requestDrainOverStream(
 		res.Message = "neowarpd drained and released DB writer lock"
 	}
 	return res, nil
+}
+
+func hasFeature(features []string, want string) bool {
+	for _, f := range features {
+		if strings.EqualFold(strings.TrimSpace(f), want) {
+			return true
+		}
+	}
+	return false
+}
+
+func targetDaemonBinaryHash(appRoot, targetVersion string) string {
+	root := strings.TrimSpace(appRoot)
+	ver := strings.TrimSpace(targetVersion)
+	if root == "" || ver == "" {
+		return ""
+	}
+	candidates := []string{"neowarpd", "neowarpd.exe"}
+	if runtime.GOOS == "windows" {
+		candidates = []string{"neowarpd.exe", "neowarpd"}
+	}
+	verDir := filepath.Join(root, versionsDirName, ver)
+	for _, name := range candidates {
+		p := filepath.Join(verDir, name)
+		info, err := os.Stat(p)
+		if err != nil || info.IsDir() {
+			continue
+		}
+		if sum, err := HashFileSHA256(p); err == nil && sum != "" {
+			return strings.ToLower(sum)
+		}
+	}
+	return ""
 }
 
 func callPipeRPC(
@@ -226,7 +389,7 @@ func callPipeRPC(
 		return nil, fmt.Errorf("decode %s response: %w", method, err)
 	}
 	if resp.Error != nil {
-		return nil, fmt.Errorf("code %d: %s", resp.Error.Code, resp.Error.Message)
+		return nil, &shimRPCError{Code: resp.Error.Code, Message: resp.Error.Message}
 	}
 	return resp.Result, nil
 }

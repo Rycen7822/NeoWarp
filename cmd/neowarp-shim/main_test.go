@@ -1096,6 +1096,392 @@ func TestOldVersionGCProtectsLiveHostLeaseVersion(t *testing.T) {
 	}
 }
 
+func TestDrainHandoffBinaryHashUnchangedAndHandoffMode(t *testing.T) {
+	t.Run("skips drain when rpc.hello binaryHash matches target neowarpd", func(t *testing.T) {
+		appRoot := t.TempDir()
+		verDir := filepath.Join(appRoot, versionsDirName, "2.0.0")
+		if err := os.MkdirAll(verDir, 0o755); err != nil {
+			t.Fatalf("mkdir verDir: %v", err)
+		}
+		daemonName := "neowarpd"
+		if runtime.GOOS == "windows" {
+			daemonName = "neowarpd.exe"
+		}
+		daemonPath := filepath.Join(verDir, daemonName)
+		if err := os.WriteFile(daemonPath, []byte("deterministic-neowarpd-payload"), 0o755); err != nil {
+			t.Fatalf("write daemon: %v", err)
+		}
+		wantHash, err := HashFileSHA256(daemonPath)
+		if err != nil {
+			t.Fatalf("HashFileSHA256: %v", err)
+		}
+
+		clientConn, serverConn := net.Pipe()
+		defer clientConn.Close()
+		defer serverConn.Close()
+
+		var drainCalled bool
+		srvDone := make(chan error, 1)
+		go func() {
+			defer close(srvDone)
+			r := bufio.NewReader(serverConn)
+			line1, err := r.ReadBytes('\n')
+			if err != nil {
+				srvDone <- err
+				return
+			}
+			var req1 shimRPCRequest
+			if err := json.Unmarshal(line1, &req1); err != nil {
+				srvDone <- err
+				return
+			}
+			resp, _ := json.Marshal(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req1.ID,
+				"result": map[string]any{
+					"apiVersion": "1",
+					"server":     "neowarpd",
+					"binaryHash": wantHash,
+					"features":   []string{"side-by-side-handoff"},
+				},
+			})
+			_, _ = serverConn.Write(append(resp, '\n'))
+			_ = serverConn.SetReadDeadline(time.Now().Add(80 * time.Millisecond))
+			if extra, rerr := r.ReadBytes('\n'); rerr == nil && len(extra) > 0 {
+				drainCalled = true
+			}
+		}()
+
+		opts := DrainHandoffOptions{
+			AppRoot:       appRoot,
+			TargetVersion: "2.0.0",
+			Timeout:       2 * time.Second,
+		}
+		res, err := requestDrainOverStream(clientConn, opts, DrainHandoffResult{
+			Protocol:      drainHandoffProtocol,
+			AppRoot:       appRoot,
+			TargetVersion: "2.0.0",
+			PipeName:      DefaultDaemonPipeName,
+		})
+		_ = clientConn.Close()
+		if srvErr := <-srvDone; srvErr != nil {
+			t.Fatalf("mock server error: %v", srvErr)
+		}
+		if err != nil {
+			t.Fatalf("requestDrainOverStream: %v", err)
+		}
+		if drainCalled {
+			t.Fatal("daemon.drain must not be called when binaryHash matches target")
+		}
+		if res.Status != "unchanged" || res.RunningBinaryHash != wantHash || res.TargetBinaryHash != wantHash {
+			t.Fatalf("unexpected unchanged result: %+v", res)
+		}
+	})
+
+	t.Run("checks daemon.status fallback when rpc.hello omits binaryHash", func(t *testing.T) {
+		appRoot := t.TempDir()
+		verDir := filepath.Join(appRoot, versionsDirName, "2.0.1")
+		if err := os.MkdirAll(verDir, 0o755); err != nil {
+			t.Fatalf("mkdir verDir: %v", err)
+		}
+		daemonPath := filepath.Join(verDir, "neowarpd.exe")
+		if err := os.WriteFile(daemonPath, []byte("same-neowarpd-status-fallback"), 0o755); err != nil {
+			t.Fatalf("write daemon: %v", err)
+		}
+		wantHash, err := HashFileSHA256(daemonPath)
+		if err != nil {
+			t.Fatalf("HashFileSHA256: %v", err)
+		}
+
+		clientConn, serverConn := net.Pipe()
+		defer clientConn.Close()
+		defer serverConn.Close()
+
+		var gotMethods []string
+		srvDone := make(chan error, 1)
+		go func() {
+			defer close(srvDone)
+			r := bufio.NewReader(serverConn)
+			for i := 0; i < 2; i++ {
+				line, err := r.ReadBytes('\n')
+				if err != nil {
+					srvDone <- err
+					return
+				}
+				var req shimRPCRequest
+				if err := json.Unmarshal(line, &req); err != nil {
+					srvDone <- err
+					return
+				}
+				gotMethods = append(gotMethods, req.Method)
+				var result map[string]any
+				if req.Method == "rpc.hello" {
+					result = map[string]any{"apiVersion": "1", "server": "neowarpd"}
+				} else {
+					result = map[string]any{"binaryHash": wantHash}
+				}
+				resp, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
+				if _, err := serverConn.Write(append(resp, '\n')); err != nil {
+					srvDone <- err
+					return
+				}
+			}
+		}()
+
+		res, err := requestDrainOverStream(clientConn, DrainHandoffOptions{
+			AppRoot:       appRoot,
+			TargetVersion: "2.0.1",
+			Timeout:       2 * time.Second,
+		}, DrainHandoffResult{Protocol: drainHandoffProtocol, PipeName: DefaultDaemonPipeName})
+		if srvErr := <-srvDone; srvErr != nil {
+			t.Fatalf("mock server error: %v", srvErr)
+		}
+		if err != nil {
+			t.Fatalf("requestDrainOverStream: %v", err)
+		}
+		if len(gotMethods) != 2 || gotMethods[0] != "rpc.hello" || gotMethods[1] != "daemon.status" {
+			t.Fatalf("methods = %v, want [rpc.hello daemon.status]", gotMethods)
+		}
+		if res.Status != "unchanged" {
+			t.Fatalf("status = %q, want unchanged", res.Status)
+		}
+	})
+
+	t.Run("sends mode handoff and parses draining endpoint fields", func(t *testing.T) {
+		appRoot := t.TempDir()
+		verDir := filepath.Join(appRoot, versionsDirName, "2.1.0")
+		if err := os.MkdirAll(verDir, 0o755); err != nil {
+			t.Fatalf("mkdir verDir: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(verDir, "neowarpd.exe"), []byte("new-neowarpd-v2"), 0o755); err != nil {
+			t.Fatalf("write daemon: %v", err)
+		}
+
+		clientConn, serverConn := net.Pipe()
+		defer clientConn.Close()
+		defer serverConn.Close()
+
+		var gotDrainMode any
+		srvDone := make(chan error, 1)
+		go func() {
+			defer close(srvDone)
+			r := bufio.NewReader(serverConn)
+			line1, err := r.ReadBytes('\n')
+			if err != nil {
+				srvDone <- err
+				return
+			}
+			var req1 shimRPCRequest
+			_ = json.Unmarshal(line1, &req1)
+			resp1, _ := json.Marshal(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req1.ID,
+				"result": map[string]any{
+					"apiVersion": "1",
+					"server":     "neowarpd",
+					"binaryHash": "0000oldhash",
+					"features":   []string{"hot-update-v1", "side-by-side-handoff"},
+				},
+			})
+			_, _ = serverConn.Write(append(resp1, '\n'))
+
+			line2, err := r.ReadBytes('\n')
+			if err != nil {
+				srvDone <- err
+				return
+			}
+			var req2 struct {
+				ID     int            `json:"id"`
+				Method string         `json:"method"`
+				Params map[string]any `json:"params"`
+			}
+			_ = json.Unmarshal(line2, &req2)
+			gotDrainMode = req2.Params["mode"]
+			resp2, _ := json.Marshal(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req2.ID,
+				"result": map[string]any{
+					"drained_cleanly":           false,
+					"busy":                      true,
+					"active_chat_turns":         1,
+					"handoff_accepted":          true,
+					"draining_session_ids":      []string{"sess-a", "sess-b"},
+					"draining_endpoint_kind":    "named_pipe",
+					"draining_endpoint_address": `\\.\pipe\neowarp-ade-abc-drain-1`,
+				},
+			})
+			_, _ = serverConn.Write(append(resp2, '\n'))
+		}()
+
+		res, err := requestDrainOverStream(clientConn, DrainHandoffOptions{
+			AppRoot:       appRoot,
+			TargetVersion: "2.1.0",
+			Timeout:       2 * time.Second,
+		}, DrainHandoffResult{Protocol: drainHandoffProtocol, PipeName: DefaultDaemonPipeName})
+		if srvErr := <-srvDone; srvErr != nil {
+			t.Fatalf("mock server error: %v", srvErr)
+		}
+		if err != nil {
+			t.Fatalf("requestDrainOverStream: %v", err)
+		}
+		if gotDrainMode != "handoff" {
+			t.Fatalf("drain mode = %v, want handoff", gotDrainMode)
+		}
+		if res.Status != "handoff" || !res.HandoffAccepted {
+			t.Fatalf("unexpected handoff result: %+v", res)
+		}
+		if len(res.DrainingSessionIDs) != 2 || res.DrainingSessionIDs[0] != "sess-a" {
+			t.Fatalf("draining_session_ids = %v, want [sess-a sess-b]", res.DrainingSessionIDs)
+		}
+		if res.DrainingEndpointWindows != `\\.\pipe\neowarp-ade-abc-drain-1` ||
+			res.DrainingEndpointAddress != `\\.\pipe\neowarp-ade-abc-drain-1` {
+			t.Fatalf("unexpected draining endpoints: %+v", res)
+		}
+	})
+
+	t.Run("falls back to graceful when mode handoff returns RPC error", func(t *testing.T) {
+		clientConn, serverConn := net.Pipe()
+		defer clientConn.Close()
+		defer serverConn.Close()
+
+		var modes []string
+		srvDone := make(chan error, 1)
+		go func() {
+			defer close(srvDone)
+			r := bufio.NewReader(serverConn)
+			line1, err := r.ReadBytes('\n')
+			if err != nil {
+				srvDone <- err
+				return
+			}
+			var req1 shimRPCRequest
+			_ = json.Unmarshal(line1, &req1)
+			resp1, _ := json.Marshal(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req1.ID,
+				"result": map[string]any{
+					"apiVersion": "1",
+					"server":     "neowarpd",
+					"features":   []string{"side-by-side-handoff"},
+				},
+			})
+			_, _ = serverConn.Write(append(resp1, '\n'))
+
+			for i := 0; i < 2; i++ {
+				line, err := r.ReadBytes('\n')
+				if err != nil {
+					srvDone <- err
+					return
+				}
+				var req struct {
+					ID     int            `json:"id"`
+					Params map[string]any `json:"params"`
+				}
+				_ = json.Unmarshal(line, &req)
+				m, _ := req.Params["mode"].(string)
+				modes = append(modes, m)
+				if m == "handoff" {
+					errResp, _ := json.Marshal(map[string]any{
+						"jsonrpc": "2.0",
+						"id":      req.ID,
+						"error":   map[string]any{"code": -32602, "message": "unsupported mode"},
+					})
+					_, _ = serverConn.Write(append(errResp, '\n'))
+				} else {
+					okResp, _ := json.Marshal(map[string]any{
+						"jsonrpc": "2.0",
+						"id":      req.ID,
+						"result":  map[string]any{"drained_cleanly": true, "writer_lock_released": true},
+					})
+					_, _ = serverConn.Write(append(okResp, '\n'))
+				}
+			}
+		}()
+
+		res, err := requestDrainOverStream(clientConn, DrainHandoffOptions{
+			TargetVersion: "2.2.0",
+			Timeout:       2 * time.Second,
+		}, DrainHandoffResult{Protocol: drainHandoffProtocol, PipeName: DefaultDaemonPipeName})
+		if srvErr := <-srvDone; srvErr != nil {
+			t.Fatalf("mock server error: %v", srvErr)
+		}
+		if err != nil {
+			t.Fatalf("fallback drain failed: %v", err)
+		}
+		if len(modes) != 2 || modes[0] != "handoff" || modes[1] != "graceful" {
+			t.Fatalf("drain modes = %v, want [handoff graceful]", modes)
+		}
+		if res.Status != "drained" {
+			t.Fatalf("status = %q, want drained", res.Status)
+		}
+	})
+}
+
+func TestOldVersionGCIdentityAndCustomDataDir(t *testing.T) {
+	if got := resolveVersionFromExePath(`C:\app\versions\1.2.3-alpha.1\neowarpd.exe`); got != "1.2.3-alpha.1" {
+		t.Fatalf("resolveVersionFromExePath windows = %q, want 1.2.3-alpha.1", got)
+	}
+	if got := resolveVersionFromExePath(`/opt/neowarp/versions/2.0.0+abc/neowarp-pty`); got != "2.0.0+abc" {
+		t.Fatalf("resolveVersionFromExePath unix = %q, want 2.0.0+abc", got)
+	}
+	if got := resolveVersionFromExePath(`/opt/neowarp/versions/../evil/neowarpd`); got != "" {
+		t.Fatalf("resolveVersionFromExePath traversal = %q, want empty", got)
+	}
+
+	appRoot := t.TempDir()
+	customDataDir := filepath.Join(t.TempDir(), "custom-data")
+	leaseDir := filepath.Join(customDataDir, "run", "active-hosts")
+	if err := os.MkdirAll(leaseDir, 0o755); err != nil {
+		t.Fatalf("mkdir leaseDir: %v", err)
+	}
+	_ = createVersionFixture(t, appRoot, "1.0.0-alpha.1", []byte("e1"), []byte("v1"), nil, false)
+	_ = createVersionFixture(t, appRoot, "1.0.0-alpha.2", []byte("e2"), []byte("v2"), nil, false)
+	_ = createVersionFixture(t, appRoot, "1.0.0-alpha.3", []byte("e3"), []byte("v3"), nil, false)
+	ptr := createVersionFixture(t, appRoot, "1.0.0-alpha.4", []byte("e4"), []byte("v4"), nil, false)
+	ptr.PreviousVersion = "1.0.0-alpha.3"
+	if err := WriteCurrentPointerAtomic(appRoot, ptr); err != nil {
+		t.Fatalf("write pointer: %v", err)
+	}
+
+	selfExe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	liveValid := fmt.Sprintf(`{"pid":%d,"role":"neowarpd","version":"1.0.0-alpha.1","exe_path":%q}`, os.Getpid(), selfExe)
+	if err := os.WriteFile(filepath.Join(leaseDir, "neowarpd-valid.json"), []byte(liveValid), 0o600); err != nil {
+		t.Fatalf("write valid lease: %v", err)
+	}
+	reusedPID := fmt.Sprintf(
+		`{"pid":%d,"role":"pty","version":"1.0.0-alpha.2","exe_path":%q,"started_at_unix":1000}`,
+		os.Getpid(),
+		filepath.Join(t.TempDir(), "other.exe"),
+	)
+	if err := os.WriteFile(filepath.Join(leaseDir, "pty-reused.json"), []byte(reusedPID), 0o600); err != nil {
+		t.Fatalf("write reused lease: %v", err)
+	}
+
+	t.Setenv(envDataDir, "")
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"--shim-gc", "--app-root", appRoot, "--data-dir", customDataDir}, shimDeps{
+		appRoot: appRoot,
+		stdout:  &stdout,
+		stderr:  &stderr,
+	})
+	if code != 0 {
+		t.Fatalf("--shim-gc failed (%d): %s", code, stderr.String())
+	}
+	var res GCResult
+	if err := json.Unmarshal(stdout.Bytes(), &res); err != nil {
+		t.Fatalf("unmarshal gc result: %v", err)
+	}
+	if !containsString(res.Kept, "1.0.0-alpha.1") {
+		t.Fatalf("custom --data-dir valid live lease must be kept, got kept=%v removed=%v", res.Kept, res.Removed)
+	}
+	if !containsString(res.Removed, "1.0.0-alpha.2") {
+		t.Fatalf("PID-reused lease must NOT protect 1.0.0-alpha.2, got kept=%v removed=%v", res.Kept, res.Removed)
+	}
+}
+
 func envSliceToMap(env []string) map[string]string {
 	out := make(map[string]string, len(env))
 	for _, entry := range env {

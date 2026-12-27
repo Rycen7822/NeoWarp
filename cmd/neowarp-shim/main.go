@@ -113,7 +113,11 @@ func run(args []string, deps shimDeps) int {
 		}
 	}
 
-	_, _ = CleanupOldVersions(resolved.AppRoot, ptr.Version, ptr.PreviousVersion)
+	var extraDataDirs []string
+	if dd := extractDataDirFlag(forwardArgs); dd != "" {
+		extraDataDirs = append(extraDataDirs, dd)
+	}
+	_, _ = cleanupOldVersionsWithDataDirs(resolved.AppRoot, extraDataDirs, ptr.Version, ptr.PreviousVersion)
 
 	childEnv := BuildChildEnv(deps.baseEnv, resolved)
 	launcher := deps.launcher
@@ -142,6 +146,7 @@ func runDrainHandoffCmd(args []string, deps shimDeps) int {
 	fs := flag.NewFlagSet("neowarp-shim --drain-handoff", flag.ContinueOnError)
 	fs.SetOutput(deps.stderr)
 	appRoot := fs.String("app-root", deps.appRoot, "NeoWarp ADE install root")
+	dataDir := fs.String("data-dir", "", "optional NeoWarp ADE data directory")
 	targetVer := fs.String("target-version", "", "target version being staged")
 	pipeName := fs.String("pipe", DefaultDaemonPipeName, "neowarpd IPC pipe path")
 	timeout := fs.Duration("timeout", defaultDrainTimeout, "handoff timeout")
@@ -150,6 +155,7 @@ func runDrainHandoffCmd(args []string, deps shimDeps) int {
 	}
 	res, err := RunDrainHandoff(DrainHandoffOptions{
 		AppRoot:       *appRoot,
+		DataDir:       *dataDir,
 		TargetVersion: *targetVer,
 		PipeName:      *pipeName,
 		Timeout:       *timeout,
@@ -239,6 +245,7 @@ func runGCCmd(args []string, deps shimDeps) int {
 	fs := flag.NewFlagSet("neowarp-shim --shim-gc", flag.ContinueOnError)
 	fs.SetOutput(deps.stderr)
 	appRoot := fs.String("app-root", deps.appRoot, "NeoWarp ADE install root")
+	dataDir := fs.String("data-dir", "", "optional NeoWarp ADE data directory")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -247,13 +254,39 @@ func runGCCmd(args []string, deps shimDeps) int {
 		fmt.Fprintf(deps.stderr, "neowarp-shim: gc read current.json: %v\n", err)
 		return 1
 	}
-	res, err := CleanupOldVersions(*appRoot, ptr.Version, ptr.PreviousVersion)
+	var extraDataDirs []string
+	if dd := strings.TrimSpace(*dataDir); dd != "" {
+		extraDataDirs = append(extraDataDirs, dd)
+	}
+	res, err := cleanupOldVersionsWithDataDirs(*appRoot, extraDataDirs, ptr.Version, ptr.PreviousVersion)
 	if err != nil {
 		fmt.Fprintf(deps.stderr, "neowarp-shim: gc: %v\n", err)
 		return 1
 	}
 	writeJSONLine(deps.stdout, res)
 	return 0
+}
+
+func extractDataDirFlag(args []string) string {
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			break
+		}
+		if arg == "-data-dir" || arg == "--data-dir" {
+			if i+1 < len(args) {
+				return strings.TrimSpace(args[i+1])
+			}
+			break
+		}
+		if strings.HasPrefix(arg, "-data-dir=") {
+			return strings.TrimSpace(strings.TrimPrefix(arg, "-data-dir="))
+		}
+		if strings.HasPrefix(arg, "--data-dir=") {
+			return strings.TrimSpace(strings.TrimPrefix(arg, "--data-dir="))
+		}
+	}
+	return ""
 }
 
 func runInfoCmd(args []string, deps shimDeps) int {

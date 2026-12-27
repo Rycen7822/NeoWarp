@@ -6,9 +6,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1892,5 +1894,114 @@ func TestNamedEndpointsLocksAndHostLeases(t *testing.T) {
 	}
 	if _, statErr := os.Stat(stalePath); !errors.Is(statErr, os.ErrNotExist) {
 		t.Fatalf("expected dead PID lease pruned, stat err=%v", statErr)
+	}
+}
+
+func TestResolveExecutableVersionAndHostLeaseIdentity(t *testing.T) {
+	cases := []struct {
+		path string
+		want string
+	}{
+		{`C:\Users\dev\AppData\Local\NeoWarp ADE\versions\1.2.3-alpha.1\neowarpd.exe`, "1.2.3-alpha.1"},
+		{`/opt/neowarp/versions/2.0.0+20261227/neowarp-pty`, "2.0.0+20261227"},
+		{`/srv/versions/outer/versions/3.1.4/x64/OpenConsole.exe`, "3.1.4"},
+		{`D:\dev\NeoWarp\bin\neowarpd.exe`, ""},
+		{`/opt/neowarp/versions/../escape/neowarpd`, ""},
+		{`/opt/neowarp/versions/.hidden/neowarpd`, ""},
+		{"", ""},
+	}
+	for _, tc := range cases {
+		if got := ResolveExecutableVersion(tc.path); got != tc.want {
+			t.Errorf("ResolveExecutableVersion(%q) = %q, want %q", tc.path, got, tc.want)
+		}
+	}
+
+	dir := t.TempDir()
+	selfExe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	livePath, err := WriteHostLease(dir, HostLease{
+		Role:    "neowarpd",
+		Version: "1.0.0-alpha.5",
+	})
+	if err != nil {
+		t.Fatalf("WriteHostLease live: %v", err)
+	}
+	defer RemoveHostLease(livePath)
+
+	leases := ListLiveHostLeases(dir, "neowarpd")
+	if len(leases) != 1 {
+		t.Fatalf("ListLiveHostLeases = %+v, want 1 live lease", leases)
+	}
+	if leases[0].ExePath == "" || leases[0].StartedAtUnix <= 0 {
+		t.Fatalf("WriteHostLease did not populate identity fields: %+v", leases[0])
+	}
+
+	autoVerPath, err := WriteHostLease(dir, HostLease{
+		PID:     99999998,
+		Role:    "tools",
+		Version: "1.0.0-dev",
+		ExePath: filepath.Join(t.TempDir(), "versions", "4.5.6-beta.1", "neowarpd.exe"),
+	})
+	if err != nil {
+		t.Fatalf("WriteHostLease auto version: %v", err)
+	}
+	rawAuto, err := os.ReadFile(autoVerPath)
+	if err != nil {
+		t.Fatalf("read autoVerPath: %v", err)
+	}
+	var parsedAuto HostLease
+	if err := json.Unmarshal(rawAuto, &parsedAuto); err != nil {
+		t.Fatalf("unmarshal autoVerPath: %v", err)
+	}
+	if parsedAuto.Version != "4.5.6-beta.1" {
+		t.Fatalf("auto-filled Version = %q, want 4.5.6-beta.1", parsedAuto.Version)
+	}
+	RemoveHostLease(autoVerPath)
+
+	leaseDir, err := HostLeaseDir(dir)
+	if err != nil {
+		t.Fatalf("HostLeaseDir: %v", err)
+	}
+	reusedExeFile := filepath.Join(leaseDir, "pty-reused-exe.json")
+	reusedExeJSON := fmt.Sprintf(
+		`{"pid":%d,"role":"pty","version":"1.0.0-stale","exe_path":%q,"started_at_unix":%d}`,
+		os.Getpid(),
+		filepath.Join(t.TempDir(), "versions", "1.0.0-stale", "neowarp-pty.exe"),
+		leases[0].StartedAtUnix,
+	)
+	if err := os.WriteFile(reusedExeFile, []byte(reusedExeJSON), 0o600); err != nil {
+		t.Fatalf("write reusedExeFile: %v", err)
+	}
+	reusedTimeFile := filepath.Join(leaseDir, "pty-reused-time.json")
+	reusedTimeJSON := fmt.Sprintf(
+		`{"pid":%d,"role":"pty","version":"1.0.0-stale","exe_path":%q,"started_at_unix":%d}`,
+		os.Getpid(),
+		selfExe,
+		leases[0].StartedAtUnix-3600,
+	)
+	if err := os.WriteFile(reusedTimeFile, []byte(reusedTimeJSON), 0o600); err != nil {
+		t.Fatalf("write reusedTimeFile: %v", err)
+	}
+	legacyFile := filepath.Join(leaseDir, "legacy-live.json")
+	legacyJSON := fmt.Sprintf(`{"pid":%d,"role":"legacy","version":"1.0.0-legacy"}`, os.Getpid())
+	if err := os.WriteFile(legacyFile, []byte(legacyJSON), 0o600); err != nil {
+		t.Fatalf("write legacyFile: %v", err)
+	}
+	defer RemoveHostLease(legacyFile)
+
+	if ptyLeases := ListLiveHostLeases(dir, "pty"); len(ptyLeases) != 0 {
+		t.Fatalf("expected PID-reused pty leases pruned, got %+v", ptyLeases)
+	}
+	if _, statErr := os.Stat(reusedExeFile); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("expected reusedExeFile removed, stat err=%v", statErr)
+	}
+	if _, statErr := os.Stat(reusedTimeFile); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("expected reusedTimeFile removed, stat err=%v", statErr)
+	}
+	legacyLeases := ListLiveHostLeases(dir, "legacy")
+	if len(legacyLeases) != 1 || legacyLeases[0].Version != "1.0.0-legacy" {
+		t.Fatalf("legacy lease without exe_path/started_at_unix should stay valid, got %+v", legacyLeases)
 	}
 }

@@ -12,37 +12,116 @@ import (
 
 const gcStagingPrefix = ".gc-"
 
-func collectLiveHostLeaseVersions(appRoot string) []string {
-	dataDir := resolveShimDataDir(appRoot)
-	if strings.TrimSpace(dataDir) == "" {
-		return nil
+type shimHostLeaseRecord struct {
+	PID           int    `json:"pid"`
+	Version       string `json:"version"`
+	ExePath       string `json:"exe_path"`
+	StartedAtUnix int64  `json:"started_at_unix"`
+}
+
+func resolveVersionFromExePath(exePath string) string {
+	normalized := strings.ReplaceAll(strings.TrimSpace(exePath), `\`, "/")
+	if normalized == "" {
+		return ""
 	}
-	leaseDir := filepath.Join(dataDir, "run", "active-hosts")
-	entries, err := os.ReadDir(leaseDir)
-	if err != nil {
-		return nil
-	}
-	var out []string
-	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+	parts := strings.Split(normalized, "/")
+	for i := len(parts) - 3; i >= 0; i-- {
+		if !strings.EqualFold(parts[i], versionsDirName) {
 			continue
 		}
-		raw, err := os.ReadFile(filepath.Join(leaseDir, entry.Name()))
+		ver := strings.TrimSpace(parts[i+1])
+		tail := strings.TrimSpace(parts[i+2])
+		if ver == "" || tail == "" || ver == "." || ver == ".." ||
+			strings.HasPrefix(ver, ".") || strings.Contains(ver, "..") || len(ver) > 64 {
+			continue
+		}
+		return ver
+	}
+	return ""
+}
+
+func collectLeaseDataDirs(appRoot string, extraDataDirs []string) []string {
+	candidates := make([]string, 0, len(extraDataDirs)+3)
+	candidates = append(candidates, extraDataDirs...)
+	candidates = append(candidates, strings.TrimSpace(os.Getenv(envDataDir)))
+	candidates = append(candidates, detectPortableDataDir(appRoot))
+	candidates = append(candidates, resolveShimDataDir(appRoot))
+
+	seen := make(map[string]struct{}, len(candidates))
+	out := make([]string, 0, len(candidates))
+	for _, dir := range candidates {
+		trimmed := strings.TrimSpace(dir)
+		if trimmed == "" {
+			continue
+		}
+		if abs, err := filepath.Abs(trimmed); err == nil {
+			trimmed = abs
+		}
+		clean := filepath.Clean(trimmed)
+		key := strings.ToLower(clean)
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, clean)
+	}
+	return out
+}
+
+func collectLiveHostLeaseVersions(appRoot string, extraDataDirs ...string) []string {
+	dataDirs := collectLeaseDataDirs(appRoot, extraDataDirs)
+	seenVer := make(map[string]struct{})
+	var out []string
+	for _, dataDir := range dataDirs {
+		leaseDir := filepath.Join(dataDir, "run", "active-hosts")
+		entries, err := os.ReadDir(leaseDir)
 		if err != nil {
 			continue
 		}
-		var lease struct {
-			PID     int    `json:"pid"`
-			Version string `json:"version"`
-		}
-		if json.Unmarshal(raw, &lease) != nil || lease.PID <= 0 || strings.TrimSpace(lease.Version) == "" {
-			continue
-		}
-		if isProcessAlive(lease.PID) {
-			out = append(out, strings.TrimSpace(lease.Version))
+		for _, entry := range entries {
+			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+				continue
+			}
+			raw, err := os.ReadFile(filepath.Join(leaseDir, entry.Name()))
+			if err != nil {
+				continue
+			}
+			var lease shimHostLeaseRecord
+			if json.Unmarshal(raw, &lease) != nil || lease.PID <= 0 {
+				continue
+			}
+			if !isSameProcess(lease.PID, lease.ExePath, lease.StartedAtUnix) {
+				continue
+			}
+			ver := strings.TrimSpace(lease.Version)
+			if ver == "" || ver == "1.0.0-dev" {
+				ver = resolveVersionFromExePath(lease.ExePath)
+			}
+			if ver == "" {
+				continue
+			}
+			key := strings.ToLower(ver)
+			if _, ok := seenVer[key]; ok {
+				continue
+			}
+			seenVer[key] = struct{}{}
+			out = append(out, ver)
 		}
 	}
 	return out
+}
+
+func isVersionProtectedByLiveLease(appRoot string, extraDataDirs []string, version string) bool {
+	target := strings.ToLower(strings.TrimSpace(version))
+	if target == "" {
+		return false
+	}
+	for _, v := range collectLiveHostLeaseVersions(appRoot, extraDataDirs...) {
+		if strings.ToLower(v) == target {
+			return true
+		}
+	}
+	return false
 }
 
 // GCSkip records an unreferenced directory that could not be removed (e.g. locked/in-use).
@@ -60,6 +139,14 @@ type GCResult struct {
 // CleanupOldVersions removes unreferenced versions/ directories while preserving keepVersions.
 // Directories are probed via atomic rename first so locked/in-use versions are skipped safely.
 func CleanupOldVersions(appRoot string, keepVersions ...string) (GCResult, error) {
+	return cleanupOldVersionsWithDataDirs(appRoot, nil, keepVersions...)
+}
+
+func cleanupOldVersionsWithDataDirs(
+	appRoot string,
+	extraDataDirs []string,
+	keepVersions ...string,
+) (GCResult, error) {
 	var res GCResult
 	absRoot, err := filepath.Abs(appRoot)
 	if err != nil {
@@ -80,7 +167,7 @@ func CleanupOldVersions(appRoot string, keepVersions ...string) (GCResult, error
 			keep[strings.ToLower(v)] = struct{}{}
 		}
 	}
-	for _, v := range collectLiveHostLeaseVersions(absRoot) {
+	for _, v := range collectLiveHostLeaseVersions(absRoot, extraDataDirs...) {
 		keep[strings.ToLower(v)] = struct{}{}
 	}
 
@@ -129,6 +216,11 @@ func CleanupOldVersions(appRoot string, keepVersions ...string) (GCResult, error
 			continue
 		}
 
+		if isVersionProtectedByLiveLease(absRoot, extraDataDirs, name) {
+			res.Kept = append(res.Kept, name)
+			continue
+		}
+
 		stagedPath := filepath.Join(
 			versionsDir,
 			fmt.Sprintf("%s%s-%d-%d", gcStagingPrefix, name, pid, idx),
@@ -138,6 +230,11 @@ func CleanupOldVersions(appRoot string, keepVersions ...string) (GCResult, error
 				Version: name,
 				Reason:  fmt.Sprintf("in-use or locked: %v", renErr),
 			})
+			continue
+		}
+		if isVersionProtectedByLiveLease(absRoot, extraDataDirs, name) {
+			_ = os.Rename(stagedPath, fullPath)
+			res.Kept = append(res.Kept, name)
 			continue
 		}
 		if rmErr := os.RemoveAll(stagedPath); rmErr != nil {

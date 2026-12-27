@@ -68,7 +68,6 @@ SetupIconFile="{#RepoRoot}\assets\icons\icon.ico"
 UninstallDisplayIcon="{app}\icon.ico"
 CloseApplications=no
 RestartApplications=no
-AppMutex={#AppMutexName}
 SetupMutex={#AppMutexName}Setup
 MinVersion=10.0.18362
 ChangesEnvironment=true

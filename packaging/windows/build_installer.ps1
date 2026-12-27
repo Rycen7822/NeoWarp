@@ -94,7 +94,7 @@ function Invoke-GoBuild {
         $env:CGO_ENABLED = '0'
         $env:GOOS = $TargetGOOS
         $env:GOARCH = $TargetGOARCH
-        $argsList = @('build', '-trimpath')
+        $argsList = @('build', '-trimpath', '-buildvcs=false')
         $ldFlags = @('-s', '-w')
         if (-not $SkipVersionLdflag) {
             $ldFlags += "-X github.com/Rycen7822/NeoWarp/platform/buildinfo.Version=$Version"
@@ -305,7 +305,7 @@ $ptyExe = Join-Path $verDir 'neowarp-pty.exe'
 $daemonExe = Join-Path $verDir 'neowarpd.exe'
 
 Invoke-GoBuild -RepoRoot $repoRoot -Package './cmd/neowarp-shim' `
-    -OutFile $shimExe -TargetGOOS 'windows' -TargetGOARCH $goArch -BuildTags 'mygo_nowebview' -GuiSubsystem
+    -OutFile $shimExe -TargetGOOS 'windows' -TargetGOARCH $goArch -BuildTags 'mygo_nowebview' -GuiSubsystem -SkipVersionLdflag
 Invoke-GoBuild -RepoRoot $repoRoot -Package './cmd/neowarp' `
     -OutFile $appExe -TargetGOOS 'windows' -TargetGOARCH $goArch -BuildTags 'mygo_nowebview,mygo_noinspector' -GuiSubsystem
 Invoke-GoBuild -RepoRoot $repoRoot -Package './cmd/neowarp-pty' `
@@ -484,11 +484,101 @@ function Write-PortableLauncherCmd {
     [System.IO.File]::WriteAllText($cmdPath, (($cmdLines -join "`r`n") + "`r`n"), $utf8NoBom)
 }
 
+function Remove-StaleOldFiles {
+    param([string]$DestPath)
+    $parentDir = Split-Path -Parent $DestPath
+    $leafName = Split-Path -Leaf $DestPath
+    if ([string]::IsNullOrWhiteSpace($parentDir) -or -not (Test-Path -LiteralPath $parentDir -PathType Container)) {
+        return
+    }
+    foreach ($pat in @("$leafName.old", "$leafName.old.*")) {
+        Get-ChildItem -LiteralPath $parentDir -Filter $pat -File -Force -ErrorAction SilentlyContinue | ForEach-Object {
+            try {
+                Remove-Item -LiteralPath $_.FullName -Force -ErrorAction Stop
+            } catch {
+            }
+        }
+    }
+}
+
+function Get-LiveLeaseVersions {
+    param([string]$DataDir)
+    $result = New-Object System.Collections.Generic.List[string]
+    if ([string]::IsNullOrWhiteSpace($DataDir)) {
+        return $result
+    }
+    $leaseDir = Join-Path $DataDir 'run\active-hosts'
+    if (-not (Test-Path -LiteralPath $leaseDir -PathType Container)) {
+        return $result
+    }
+    $files = Get-ChildItem -LiteralPath $leaseDir -Filter '*.json' -File -ErrorAction SilentlyContinue
+    foreach ($f in $files) {
+        try {
+            $doc = Get-Content -LiteralPath $f.FullName -Raw -ErrorAction Stop | ConvertFrom-Json
+        } catch {
+            continue
+        }
+        if ($null -eq $doc) { continue }
+        $pidProp = $doc.PSObject.Properties['pid']
+        if ($null -eq $pidProp) { continue }
+        $leasePid = [int]$pidProp.Value
+        if ($leasePid -le 0) { continue }
+        $proc = Get-Process -Id $leasePid -ErrorAction SilentlyContinue
+        if ($null -eq $proc) { continue }
+
+        $startProp = $doc.PSObject.Properties['started_at_unix']
+        if ($null -ne $startProp -and [int64]$startProp.Value -gt 0) {
+            try {
+                $actualStart = (New-Object DateTimeOffset($proc.StartTime.ToUniversalTime())).ToUnixTimeSeconds()
+                if ([Math]::Abs($actualStart - [int64]$startProp.Value) -gt 5) {
+                    continue
+                }
+            } catch {
+            }
+        }
+        $exePath = ''
+        $exeProp = $doc.PSObject.Properties['exe_path']
+        if ($null -ne $exeProp -and -not [string]::IsNullOrWhiteSpace([string]$exeProp.Value)) {
+            $exePath = [string]$exeProp.Value
+            try {
+                $actualPath = [string]$proc.Path
+                if (-not [string]::IsNullOrWhiteSpace($actualPath)) {
+                    $normWant = [System.IO.Path]::GetFullPath($exePath).TrimEnd('\').ToLowerInvariant()
+                    $normActual = [System.IO.Path]::GetFullPath($actualPath).TrimEnd('\').ToLowerInvariant()
+                    if ($normWant -ne $normActual) {
+                        continue
+                    }
+                }
+            } catch {
+            }
+        }
+        $ver = ''
+        $verProp = $doc.PSObject.Properties['version']
+        if ($null -ne $verProp) {
+            $ver = ([string]$verProp.Value).Trim()
+        }
+        if (([string]::IsNullOrWhiteSpace($ver) -or $ver -eq '1.0.0-dev') -and -not [string]::IsNullOrWhiteSpace($exePath)) {
+            $verMatches = [regex]::Matches($exePath.Replace('\', '/'), '(?i)(?:^|/)versions/([^/]+)/[^/]+')
+            if ($verMatches.Count -gt 0) {
+                $cand = $verMatches[$verMatches.Count - 1].Groups[1].Value.Trim()
+                if (-not [string]::IsNullOrWhiteSpace($cand) -and -not $cand.StartsWith('.') -and -not $cand.Contains('..')) {
+                    $ver = $cand
+                }
+            }
+        }
+        if (-not [string]::IsNullOrWhiteSpace($ver)) {
+            $result.Add($ver)
+        }
+    }
+    return $result
+}
+
 function Sync-FileHotSafe {
     param(
         [string]$SourcePath,
         [string]$DestPath
     )
+    Remove-StaleOldFiles -DestPath $DestPath
     $srcHash = Get-LowerSha256 -FilePath $SourcePath
     if (Test-Path -LiteralPath $DestPath -PathType Leaf) {
         $dstHash = Get-LowerSha256 -FilePath $DestPath
@@ -506,6 +596,7 @@ function Sync-FileHotSafe {
         Move-Item -LiteralPath $DestPath -Destination $oldPath -Force
     }
     Copy-Item -LiteralPath $SourcePath -Destination $DestPath -Force
+    Remove-StaleOldFiles -DestPath $DestPath
     return $true
 }
 
@@ -674,8 +765,19 @@ function Sync-PortableTarget {
     Write-PortableLauncherCmd -TargetDir $resolvedTarget
     Sync-SystemSkillsSafe -DataDir $dataDir -SystemSkillsSrc $SystemSkillsSrc
 
+    $protectedVersions = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    [void]$protectedVersions.Add($Ver)
+    foreach ($leaseDataDir in @($dataDir, $env:NEOWARP_ADE_DATA_DIR)) {
+        if (-not [string]::IsNullOrWhiteSpace($leaseDataDir)) {
+            foreach ($lv in @(Get-LiveLeaseVersions -DataDir $leaseDataDir)) {
+                if (-not [string]::IsNullOrWhiteSpace($lv)) {
+                    [void]$protectedVersions.Add($lv)
+                }
+            }
+        }
+    }
     if (Test-Path -LiteralPath $versionsRoot -PathType Container) {
-        Get-ChildItem -LiteralPath $versionsRoot -Directory | Where-Object { $_.Name -ne $Ver } | ForEach-Object {
+        Get-ChildItem -LiteralPath $versionsRoot -Directory | Where-Object { -not $protectedVersions.Contains($_.Name) } | ForEach-Object {
             Remove-TreeSafe -Root $_.FullName
         }
     }

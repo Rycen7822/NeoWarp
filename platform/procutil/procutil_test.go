@@ -3,6 +3,8 @@ package procutil
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
@@ -454,5 +456,36 @@ func TestSealEnvAndJobLimits(t *testing.T) {
 	}
 	if err := job.Close(); err != nil {
 		t.Fatalf("job.Close: %v", err)
+	}
+}
+
+func TestIsSameProcessAndStartTime(t *testing.T) {
+	pid := os.Getpid()
+	exePath, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	startUnix := ProcessStartTimeUnix(pid)
+	if startUnix <= 0 {
+		t.Fatalf("ProcessStartTimeUnix(%d) = %d, want > 0", pid, startUnix)
+	}
+	if !IsSameProcess(pid, "", 0) {
+		t.Fatalf("IsSameProcess(self, empty, 0) = false, want true")
+	}
+	if !IsSameProcess(pid, exePath, startUnix) {
+		t.Fatalf("IsSameProcess(self, %q, %d) = false, want true", exePath, startUnix)
+	}
+	if IsSameProcess(0, exePath, startUnix) || IsSameProcess(-1, exePath, startUnix) {
+		t.Fatal("IsSameProcess accepted non-positive pid")
+	}
+	if IsSameProcess(99999999, exePath, startUnix) {
+		t.Fatal("IsSameProcess accepted dead pid")
+	}
+	wrongExe := filepath.Join(t.TempDir(), "other-binary.exe")
+	if IsSameProcess(pid, wrongExe, startUnix) {
+		t.Fatalf("IsSameProcess accepted mismatched exe %q", wrongExe)
+	}
+	if IsSameProcess(pid, exePath, startUnix-3600) {
+		t.Fatal("IsSameProcess accepted mismatched start time (PID reuse)")
 	}
 }
