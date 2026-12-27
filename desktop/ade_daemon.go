@@ -191,7 +191,7 @@ func (h *ADEHost) SetDrainingSessionCompacting(sessionID string, compacting bool
 	h.mu.Unlock()
 }
 
-func (h *ADEHost) updateDrainingBusyLocked(sid string, ev journal.WireEvent, pendingPrompts int) bool {
+func (h *ADEHost) updateDrainingBusyLocked(sid string, ev journal.WireEvent) bool {
 	if h.drainingClientForSessionLocked(sid) == nil {
 		return false
 	}
@@ -203,7 +203,7 @@ func (h *ADEHost) updateDrainingBusyLocked(sid string, ev journal.WireEvent, pen
 		st = &drainingSessionBusyState{}
 		h.drainingBusy[sid] = st
 	}
-	st.pendingPromptCount = max(pendingPrompts, 0)
+	st.pendingPromptCount = max(ev.PendingPrompts, 0)
 	hasTurnItem := false
 	for _, it := range ev.Items {
 		if it.Kind == journal.ItemKindTurn {
@@ -486,28 +486,19 @@ func (h *ADEHost) AttachDrainingDaemonWithMeta(
 	}
 
 	for _, sid := range cleaned {
-		var rawSub json.RawMessage
+		var subRes chatSubscribeResponse
 		if err := drainCli.Call(subCtx, rpcv1.MethodChatSubscribe, map[string]any{
 			"session_id":            sid,
 			"include_live_snapshot": true,
-		}, &rawSub); err == nil && len(rawSub) > 0 {
-			var subRes chatSubscribeResponse
-			if json.Unmarshal(rawSub, &subRes) == nil && subRes.LiveSnapshot != nil {
-				var subExtra struct {
-					LiveSnapshot struct {
-						PendingPrompts int `json:"pending_prompts"`
-					} `json:"live_snapshot"`
-				}
-				_ = json.Unmarshal(rawSub, &subExtra)
-				if sess := h.ChatSession(sid); sess != nil {
-					h.applyWireEventToChatSession(sess, *subRes.LiveSnapshot)
-				}
-				h.mu.Lock()
-				canUnpin := h.updateDrainingBusyLocked(sid, *subRes.LiveSnapshot, subExtra.LiveSnapshot.PendingPrompts)
-				h.mu.Unlock()
-				if canUnpin {
-					h.UnpinDrainingSession(sid)
-				}
+		}, &subRes); err == nil && subRes.LiveSnapshot != nil {
+			if sess := h.ChatSession(sid); sess != nil {
+				h.applyWireEventToChatSession(sess, *subRes.LiveSnapshot)
+			}
+			h.mu.Lock()
+			canUnpin := h.updateDrainingBusyLocked(sid, *subRes.LiveSnapshot)
+			h.mu.Unlock()
+			if canUnpin {
+				h.UnpinDrainingSession(sid)
 			}
 		}
 	}
@@ -1845,25 +1836,17 @@ func (h *ADEHost) allowChatResyncAttemptLocked(sessID string) bool {
 
 func (h *ADEHost) handleChatEventNotification(params json.RawMessage) {
 	var msg struct {
-		SessionID string          `json:"session_id"`
-		Event     json.RawMessage `json:"event"`
+		SessionID string            `json:"session_id"`
+		Event     journal.WireEvent `json:"event"`
 	}
-	if json.Unmarshal(params, &msg) != nil || strings.TrimSpace(msg.SessionID) == "" || len(msg.Event) == 0 {
+	if json.Unmarshal(params, &msg) != nil || strings.TrimSpace(msg.SessionID) == "" {
 		return
 	}
-	var wireEv journal.WireEvent
-	if json.Unmarshal(msg.Event, &wireEv) != nil {
-		return
-	}
-	var evExtra struct {
-		PendingPrompts int `json:"pending_prompts"`
-	}
-	_ = json.Unmarshal(msg.Event, &evExtra)
 	sessID := strings.TrimSpace(msg.SessionID)
 	h.mu.Lock()
 	sess := h.chatSessions[sessID]
 	if sess == nil {
-		h.bufferEarlyChatEventLocked(sessID, wireEv)
+		h.bufferEarlyChatEventLocked(sessID, msg.Event)
 		h.mu.Unlock()
 		return
 	}
@@ -1881,7 +1864,7 @@ func (h *ADEHost) handleChatEventNotification(params json.RawMessage) {
 		}
 		h.chatDecoders[sessID] = dec
 	}
-	decoded, err := dec.Decode(wireEv)
+	decoded, err := dec.Decode(msg.Event)
 	if err != nil {
 		delete(h.chatDecoders, sessID)
 		client := h.clientForChatSessionLocked(sessID)
@@ -1907,7 +1890,7 @@ func (h *ADEHost) handleChatEventNotification(params json.RawMessage) {
 	batch = append(batch, pendingEarly...)
 	batch = append(batch, decoded)
 	enqueued := h.enqueueChatEventsLocked(sessID, sess, batch...)
-	shouldUnpin := h.updateDrainingBusyLocked(sessID, decoded, evExtra.PendingPrompts)
+	shouldUnpin := h.updateDrainingBusyLocked(sessID, decoded)
 	h.mu.Unlock()
 	h.resetChatResyncThrottle(sessID)
 	if enqueued {

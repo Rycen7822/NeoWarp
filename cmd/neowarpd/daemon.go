@@ -87,7 +87,7 @@ func effectiveDaemonVersion() string {
 		return envVer
 	}
 	if exe, err := os.Executable(); err == nil {
-		if exeVer := resolveVersionFromExe(exe); exeVer != "" {
+		if exeVer := ipc.ResolveExecutableVersion(exe); exeVer != "" {
 			return exeVer
 		}
 	}

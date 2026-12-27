@@ -1166,8 +1166,8 @@ func TestResolveVersionFromExe(t *testing.T) {
 		{path: "", want: ""},
 	}
 	for _, tc := range cases {
-		if got := resolveVersionFromExe(tc.path); got != tc.want {
-			t.Fatalf("resolveVersionFromExe(%q) = %q, want %q", tc.path, got, tc.want)
+		if got := ipc.ResolveExecutableVersion(tc.path); got != tc.want {
+			t.Fatalf("ipc.ResolveExecutableVersion(%q) = %q, want %q", tc.path, got, tc.want)
 		}
 	}
 }

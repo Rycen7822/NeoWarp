@@ -22,22 +22,6 @@ import (
 	"github.com/Rycen7822/NeoWarp/platform/redact"
 )
 
-func resolveVersionFromExe(exePath string) string {
-	clean := strings.ReplaceAll(strings.TrimSpace(exePath), "\\", "/")
-	if clean == "" {
-		return ""
-	}
-	parts := strings.Split(clean, "/")
-	for i := len(parts) - 2; i >= 1; i-- {
-		if strings.EqualFold(parts[i-1], "versions") {
-			if ver := strings.TrimSpace(parts[i]); ver != "" && ver != "." && ver != ".." {
-				return ver
-			}
-		}
-	}
-	return ""
-}
-
 func main() {
 	applyDefaultDaemonGCConfig()
 	os.Exit(runCLI(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))

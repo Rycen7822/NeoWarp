@@ -716,16 +716,6 @@ func TestHotUpdateSideBySideHandoffUpgradesDaemonMidTurnWithoutInterruptingStrea
 	}
 }
 
-type fakeOrphanPTYWorkspace struct {
-	calls int
-	count int
-}
-
-func (f *fakeOrphanPTYWorkspace) ReattachOrphanPTYSessions(_ context.Context) int {
-	f.calls++
-	return f.count
-}
-
 func makeTinyTestPNG(t *testing.T) []byte {
 	t.Helper()
 	img := image.NewRGBA(image.Rect(0, 0, 4, 4))
@@ -1404,16 +1394,8 @@ func TestHotSwapDirectTargetEnvRollbackAcrossMultipleVersionsAndHealthStamp(t *t
 		t.Fatalf("unexpected guiHealthStamp: %+v (err=%v)", stamp, err)
 	}
 
-	fakeWS := &fakeOrphanPTYWorkspace{count: 2}
-	if !reattachOrphanPTYSessions(context.Background(), fakeWS) || fakeWS.calls != 1 {
-		t.Fatalf("reattachOrphanPTYSessions(count=2) failed: calls=%d", fakeWS.calls)
-	}
-	fakeEmpty := &fakeOrphanPTYWorkspace{count: 0}
-	if reattachOrphanPTYSessions(context.Background(), fakeEmpty) || fakeEmpty.calls != 1 {
-		t.Fatalf("reattachOrphanPTYSessions(count=0) unexpected result: calls=%d", fakeEmpty.calls)
-	}
-	if reattachOrphanPTYSessions(context.Background(), struct{}{}) {
-		t.Fatal("non-implementing workspace must return false")
+	if n := sh.workspace.ReattachOrphanPTYSessions(context.Background()); n != 0 {
+		t.Fatalf("ReattachOrphanPTYSessions() on isolated test workspace = %d, want 0", n)
 	}
 }
 

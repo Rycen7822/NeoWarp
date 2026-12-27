@@ -1230,23 +1230,15 @@ func (hc *HotUpdateController) handoffAndUpgradeDaemon() bool {
 	ctx, cancel := context.WithTimeout(hc.sh.lifecycleCtx(), 6*time.Second)
 	defer cancel()
 
-	var rawRes json.RawMessage
+	var res rpcv1.DaemonDrainResult
 	err := oldClient.Call(ctx, rpcv1.MethodDaemonDrain, rpcv1.DaemonDrainParams{
 		TimeoutMs: 5000,
 		Mode:      "handoff",
 		Wait:      false,
-	}, &rawRes)
+	}, &res)
 	if err != nil {
 		return false
 	}
-	var res rpcv1.DaemonDrainResult
-	if json.Unmarshal(rawRes, &res) != nil {
-		return false
-	}
-	var drainExtra struct {
-		PendingApprovalIDs []string `json:"pending_approval_ids"`
-	}
-	_ = json.Unmarshal(rawRes, &drainExtra)
 	if res.DrainedCleanly {
 		select {
 		case <-oldClient.Done():
@@ -1272,7 +1264,7 @@ func (hc *HotUpdateController) handoffAndUpgradeDaemon() bool {
 	}
 	oldHash := ade.DaemonBinaryHash()
 	pinIDs := slices.Clone(res.DrainingSessionIDs)
-	if len(pinIDs) == 0 && len(drainExtra.PendingApprovalIDs) > 0 {
+	if len(pinIDs) == 0 && len(res.PendingApprovalIDs) > 0 {
 		pinIDs = append(pinIDs, "__approvals__")
 	}
 	if len(pinIDs) > 0 {

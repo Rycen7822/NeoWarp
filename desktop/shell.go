@@ -549,7 +549,7 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 		sh.startConfigWatcher()
 		return sh, nil
 	}
-	if sh.usesLiveLocalWorkspace() && reattachOrphanPTYSessions(ctx, sh.workspace) {
+	if sh.usesLiveLocalWorkspace() && sh.workspace.ReattachOrphanPTYSessions(ctx) > 0 {
 		restored = true
 	}
 	if !restored && hasSavedLayout && settings.RestoreSessionEnabled() {
@@ -576,17 +576,6 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 	sh.syncActiveTabMetadata()
 	sh.startConfigWatcher()
 	return sh, nil
-}
-
-type orphanPTYReattacher interface {
-	ReattachOrphanPTYSessions(context.Context) int
-}
-
-func reattachOrphanPTYSessions(ctx context.Context, ws any) bool {
-	if reattacher, ok := ws.(orphanPTYReattacher); ok && reattacher != nil {
-		return reattacher.ReattachOrphanPTYSessions(ctx) > 0
-	}
-	return false
 }
 
 type shellThemeBundle struct {

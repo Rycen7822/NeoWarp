@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/Rycen7822/NeoWarp/platform/ipc"
 )
 
 func TestNeowarpPTYVersionFlag(t *testing.T) {
@@ -47,8 +49,8 @@ func TestResolveVersionFromExe(t *testing.T) {
 		{"", ""},
 	}
 	for _, tc := range cases {
-		if got := resolveVersionFromExe(tc.in); got != tc.want {
-			t.Errorf("resolveVersionFromExe(%q) = %q, want %q", tc.in, got, tc.want)
+		if got := ipc.ResolveExecutableVersion(tc.in); got != tc.want {
+			t.Errorf("ipc.ResolveExecutableVersion(%q) = %q, want %q", tc.in, got, tc.want)
 		}
 	}
 }
