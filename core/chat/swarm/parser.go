@@ -1018,6 +1018,9 @@ func parseBoardTimestamp(raw string) int64 {
 	if s == "" {
 		return 0
 	}
+	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
+		return t.Unix()
+	}
 	for _, layout := range []string{time.RFC3339, "2006-01-02 15:04:05", "2006-01-02T15:04:05"} {
 		if t, err := time.ParseInLocation(layout, s, time.Local); err == nil {
 			return t.Unix()
@@ -1026,24 +1029,65 @@ func parseBoardTimestamp(raw string) int64 {
 	return 0
 }
 
-func computeBoardDurationSec(posts []Post, createdAt string) int64 {
-	var first, last int64
+func boardStartUnix(posts []Post, createdAt string) int64 {
+	var first int64
 	if created := parseBoardTimestamp(createdAt); created > 0 {
 		first = created
 	}
 	for _, p := range posts {
-		if p.UnixSec <= 0 {
-			continue
-		}
-		if first == 0 || p.UnixSec < first {
+		if p.UnixSec > 0 && (first == 0 || p.UnixSec < first) {
 			first = p.UnixSec
 		}
+	}
+	return first
+}
+
+func computeBoardDurationSec(posts []Post, createdAt string) int64 {
+	first := boardStartUnix(posts, createdAt)
+	var last int64
+	for _, p := range posts {
 		if p.UnixSec > last {
 			last = p.UnixSec
 		}
 	}
 	if first > 0 && last >= first {
 		return last - first
+	}
+	return 0
+}
+
+func ElapsedDurationSec(snap Snapshot, seq int, live bool, now time.Time) int64 {
+	first := boardStartUnix(snap.Posts, snap.CreatedAt)
+	if live && snap.Status == StatusLive {
+		if first > 0 && !now.IsZero() {
+			elapsed := now.Unix() - first
+			if elapsed > snap.DurationSec {
+				return elapsed
+			}
+		}
+		if snap.DurationSec > 0 {
+			return snap.DurationSec
+		}
+		return 0
+	}
+	if !live && first > 0 && seq > 0 && seq < snap.TotalPosts {
+		var last int64
+		for i, p := range snap.Posts {
+			postSeq := p.Seq
+			if postSeq <= 0 {
+				postSeq = i + 1
+			}
+			if postSeq <= seq && p.UnixSec > last {
+				last = p.UnixSec
+			}
+		}
+		if last >= first {
+			return last - first
+		}
+		return 0
+	}
+	if snap.DurationSec > 0 {
+		return snap.DurationSec
 	}
 	return 0
 }

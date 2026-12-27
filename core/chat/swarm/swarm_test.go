@@ -502,3 +502,30 @@ func TestResolveSwarmDirWSLNonHomeAppDataAccountHomeAndFallback(t *testing.T) {
 		t.Fatal("traversal AppDataDir must be rejected")
 	}
 }
+
+func TestElapsedDurationSecLiveReplayAndEnded(t *testing.T) {
+	start := time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC)
+	snap := Snapshot{
+		Status:      StatusLive,
+		CreatedAt:   start.Format(time.RFC3339),
+		TotalPosts:  3,
+		DurationSec: 90,
+		Posts: []Post{
+			{Seq: 1, UnixSec: start.Add(10 * time.Second).Unix()},
+			{Seq: 2, UnixSec: start.Add(45 * time.Second).Unix()},
+			{Seq: 3, UnixSec: start.Add(90 * time.Second).Unix()},
+		},
+	}
+
+	if got := ElapsedDurationSec(snap, 3, true, start.Add(150*time.Second)); got != 150 {
+		t.Fatalf("live elapsed = %d, want 150", got)
+	}
+	if got := ElapsedDurationSec(snap, 2, false, start.Add(150*time.Second)); got != 45 {
+		t.Fatalf("replay seq=2 elapsed = %d, want 45", got)
+	}
+	ended := snap
+	ended.Status = StatusDone
+	if got := ElapsedDurationSec(ended, 3, true, start.Add(300*time.Second)); got != 90 {
+		t.Fatalf("ended elapsed must stay frozen at 90, got %d", got)
+	}
+}

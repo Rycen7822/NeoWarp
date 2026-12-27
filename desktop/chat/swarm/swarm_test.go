@@ -5,6 +5,7 @@ import (
 	"math"
 	"strings"
 	"testing"
+	"time"
 
 	swarmcore "github.com/Rycen7822/NeoWarp/core/chat/swarm"
 	"github.com/Rycen7822/NeoWarp/desktop/kit"
@@ -488,5 +489,71 @@ func TestTaskSpinnerStartAngleRotatesAndHonorsReduceMotion(t *testing.T) {
 	}
 	if r := taskSpinnerStartAngle(taskSpinnerPeriodMS/3, true); math.Abs(r-(-math.Pi/2)) > 1e-6 {
 		t.Fatalf("reduceMotion must keep spinner angle fixed at -pi/2, got %f", r)
+	}
+}
+
+func TestGraphElapsedDurationTicksLiveAndFreezesWhenEnded(t *testing.T) {
+	st := NewPanelState("sess-live-dur")
+	snap := sampleSwarmSnapshot()
+	start := time.Now().Add(-65 * time.Second).Truncate(time.Second)
+	snap.Status = swarmcore.StatusLive
+	snap.CreatedAt = start.UTC().Format(time.RFC3339)
+	snap.DurationSec = 30
+	snap.Posts = []swarmcore.Post{
+		{Seq: 1, Agent: "coordinator", Text: "start", UnixSec: start.Add(10 * time.Second).Unix()},
+		{Seq: 2, Agent: "w3-web", Text: "update", UnixSec: start.Add(30 * time.Second).Unix()},
+	}
+	snap.TotalPosts = 2
+	st.ApplySnapshot(snap)
+	st.ActiveTab.Set(TabGraph)
+
+	tt := ui.NewTester(func() {
+		RenderPanel(PanelProps{
+			Tokens: kit.ResolveTokensOrDefault(kit.Tokens{}),
+			State:  st,
+		})
+	}, 420, 480)
+	defer tt.Close()
+	tt.Frame()
+
+	initial := ""
+	for _, txt := range tt.Texts() {
+		if strings.Contains(txt, "posts over") {
+			initial = txt
+			break
+		}
+	}
+	if initial == "" || strings.Contains(initial, "30s") {
+		t.Fatalf("expected live elapsed duration beyond frozen 30s, got %q (texts=%v)", initial, tt.Texts())
+	}
+
+	tt.Advance(3 * time.Second)
+	tt.Frame()
+	afterTick := ""
+	for _, txt := range tt.Texts() {
+		if strings.Contains(txt, "posts over") {
+			afterTick = txt
+			break
+		}
+	}
+	if afterTick == "" || afterTick == initial {
+		t.Fatalf("expected live elapsed duration to tick forward: before=%q after=%q", initial, afterTick)
+	}
+
+	snap.Revision++
+	snap.Status = swarmcore.StatusDone
+	st.ApplySnapshot(snap)
+	tt.Frame()
+	tt.Advance(3 * time.Second)
+	tt.Frame()
+	if !tt.HasText("2 posts over 30s") {
+		t.Fatalf("expected ended swarm elapsed duration to freeze at 30s, texts=%v", tt.Texts())
+	}
+
+	if got := tt.Untracked(); len(got) > 0 {
+		t.Errorf("untracked reactive reads: %v", got)
+	}
+	if got := tt.OwnedWrites(); len(got) > 0 {
+		t.Errorf("owned reactive writes: %v", got)
 	}
 }

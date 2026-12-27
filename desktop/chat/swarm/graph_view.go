@@ -313,6 +313,74 @@ func renderReplayScrubber(t kit.Tokens, st *PanelState, stopPlayback func()) {
 
 func renderGraphControlsBar(t kit.Tokens, st *PanelState, actions Actions, sep float32) {
 	p := t.Palette
+	c := ui.Current()
+	nowFn := func() time.Time {
+		if c != nil {
+			return c.Now()
+		}
+		return time.Now()
+	}
+	mountWall := time.Now()
+	mountClock := nowFn()
+	wallNow := func() time.Time {
+		return mountWall.Add(nowFn().Sub(mountClock))
+	}
+	liveNow := ui.NewSignal(wallNow())
+	isLiveTicking := func() bool {
+		return st.Snapshot.Get().Status == swarmcore.StatusLive && st.GraphLive.Get()
+	}
+	isLiveTickingPeek := func() bool {
+		return st.Snapshot.Peek().Status == swarmcore.StatusLive && st.GraphLive.Peek()
+	}
+	var cancelTick func()
+	stopTick := func() {
+		if cancelTick != nil {
+			cancelTick()
+			cancelTick = nil
+		}
+	}
+	var scheduleTick func()
+	scheduleTick = func() {
+		stopTick()
+		if c == nil || !isLiveTickingPeek() {
+			return
+		}
+		snap := st.Snapshot.Peek()
+		cur := wallNow()
+		elapsed := swarmcore.ElapsedDurationSec(snap, snap.TotalPosts, true, cur)
+		delay := time.Second - time.Duration(cur.Nanosecond())
+		if elapsed >= 3600 {
+			remSec := 60 - (elapsed % 60)
+			if remSec <= 0 {
+				remSec = 60
+			}
+			delay = time.Duration(remSec)*time.Second - time.Duration(cur.Nanosecond())
+		}
+		if delay < 50*time.Millisecond {
+			delay = time.Second
+		}
+		cancelTick = c.After(delay, func() {
+			cancelTick = nil
+			if !isLiveTickingPeek() {
+				return
+			}
+			liveNow.Set(wallNow())
+			scheduleTick()
+		})
+	}
+	ui.Watch(isLiveTicking, func(live, _ bool) {
+		if live {
+			liveNow.Set(wallNow())
+			scheduleTick()
+			return
+		}
+		stopTick()
+	})
+	if isLiveTickingPeek() {
+		scheduleTick()
+	}
+	ui.OnCleanup(stopTick)
+
 	ui.Column().Style(
 		s.Width(s.Fill),
 		s.Padding(6, 12),
@@ -325,10 +393,15 @@ func renderGraphControlsBar(t kit.Tokens, st *PanelState, actions Actions, sep f
 			ui.Dynamic(func() {
 				snap := st.Snapshot.Get()
 				seq := st.GraphSeq.Get()
+				liveMode := st.GraphLive.Get()
 				if seq <= 0 || seq > snap.TotalPosts {
 					seq = snap.TotalPosts
 				}
-				dur := swarmcore.FormatDurationCompact(snap.DurationSec)
+				var now time.Time
+				if liveMode && snap.Status == swarmcore.StatusLive {
+					now = liveNow.Get()
+				}
+				dur := swarmcore.FormatDurationCompact(swarmcore.ElapsedDurationSec(snap, seq, liveMode, now))
 				ui.Text(t.Tf(i18n.KeyChatSwarmGraphPostsOverFmt, seq, dur)).Style(
 					kit.ApplyUIFont(t.UIFont),
 					s.FontSize(kit.MicroFontMinSize),
