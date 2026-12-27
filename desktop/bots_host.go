@@ -485,9 +485,13 @@ func (sh *Shell) openBotChatTab(botID, chatID, title string, focus, hydrate bool
 			}
 		}
 		if isNew || strings.TrimSpace(sess.ModelID.Peek()) == "" {
-			if strings.TrimSpace(bot.Model) != "" {
-				sess.ModelID.Set(bot.Model)
-				sess.ModelLabel.Set(bot.Model)
+			if m := strings.TrimSpace(bot.Model); m != "" {
+				sess.ModelID.Set(m)
+				lbl := m
+				if mc := findModelChoice(sess.Models.Peek(), m); mc != nil && strings.TrimSpace(mc.ModelLabel) != "" {
+					lbl = mc.ModelLabel
+				}
+				sess.ModelLabel.Set(lbl)
 			}
 		}
 	}

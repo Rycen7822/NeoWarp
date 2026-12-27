@@ -9,12 +9,14 @@ import (
 	"time"
 
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters"
+	"github.com/Rycen7822/NeoWarp/core/chat/catalog"
 	"github.com/Rycen7822/NeoWarp/platform/ipc"
 )
 
 var (
 	_ adapters.LiveSession   = (*RemoteSession)(nil)
 	_ adapters.CommandLister = (*RemoteSession)(nil)
+	_ adapters.ModelLister   = (*RemoteSession)(nil)
 	_ adapters.Compactor     = (*RemoteSession)(nil)
 	_ Reverter               = (*RemoteSession)(nil)
 	_ ModelSetter            = (*RemoteSession)(nil)
@@ -461,6 +463,17 @@ func (r *RemoteSession) ListCommands(ctx context.Context) ([]adapters.SlashComma
 		return nil, err
 	}
 	return cli.ListCommands(ctx, r.hostedID)
+}
+
+func (r *RemoteSession) ListModels(ctx context.Context) ([]catalog.ModelInfo, error) {
+	if !r.Capabilities().ModelLister {
+		return nil, nil
+	}
+	cli, err := r.activeClient()
+	if err != nil {
+		return nil, err
+	}
+	return cli.ListModels(ctx, r.hostedID)
 }
 
 func (r *RemoteSession) Revert(ctx context.Context, turnID string) error {

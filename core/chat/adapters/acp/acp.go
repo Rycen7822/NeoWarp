@@ -18,6 +18,7 @@ import (
 
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters"
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters/jsonlrpc"
+	"github.com/Rycen7822/NeoWarp/core/chat/catalog"
 	"github.com/Rycen7822/NeoWarp/core/chat/procspawn"
 	"github.com/Rycen7822/NeoWarp/platform/buildinfo"
 	"github.com/Rycen7822/NeoWarp/platform/procutil"
@@ -141,6 +142,7 @@ type Session struct {
 	lastContextTokens  int64
 	everSawUsageUpdate bool
 	rawModels          []RawModelEntry
+	liveModels         []catalog.ModelInfo
 	commands           []adapters.SlashCommand
 	toolCalls          map[string]*acpToolCache
 	inFlightPrompts    int
@@ -502,6 +504,12 @@ func (s *Session) openOrResumeSession(ctx context.Context, initResp map[string]a
 		thoughtCfg = extractACPThoughtConfig(initResp)
 	}
 	respSessionID, _ := resp["sessionId"].(string)
+	var liveModels []catalog.ModelInfo
+	if len(rawModels) > 0 {
+		if res, ferr := finalizeACPProbeResultWithThought(s.spec, rawModels, curWire, thoughtCfg); ferr == nil {
+			liveModels = res.Models
+		}
+	}
 	s.mu.Lock()
 	if respSessionID != "" {
 		s.sessionID = respSessionID
@@ -509,9 +517,10 @@ func (s *Session) openOrResumeSession(ctx context.Context, initResp map[string]a
 		s.sessionID = s.cfg.SessionID
 	}
 	s.rawModels = rawModels
+	s.liveModels = liveModels
 	s.currentWireModel = curWire
 	s.thoughtConfigID = thoughtCfg.ConfigID
-	if win := findACPModelContextWindow(rawModels, curWire); win > 0 {
+	if win := s.normalizeContextWindow(findACPModelContextWindow(rawModels, curWire)); win > 0 {
 		s.contextWindow = win
 	}
 	if curWire != "" {
@@ -931,7 +940,7 @@ func (s *Session) SetModel(ctx context.Context, model, effort string) error {
 		refreshedThought := extractACPThoughtConfig(setResp)
 		s.mu.Lock()
 		s.currentWireModel = wireModel
-		s.contextWindow = findACPModelContextWindow(s.rawModels, wireModel)
+		s.contextWindow = s.normalizeContextWindow(findACPModelContextWindow(s.rawModels, wireModel))
 		if refreshedThought.ConfigID != "" {
 			s.thoughtConfigID = refreshedThought.ConfigID
 			thoughtCfgID = refreshedThought.ConfigID
@@ -1114,9 +1123,9 @@ func (s *Session) handleNotification(method string, params json.RawMessage) {
 		hasAgyTracker := s.agyUsage != nil
 		s.mu.Unlock()
 		if compacting && s.spec.CompactionUsageIsStale {
-			if u.Size > 0 {
+			if win := s.normalizeContextWindow(u.Size); win > 0 {
 				s.mu.Lock()
-				s.contextWindow = u.Size
+				s.contextWindow = win
 				s.mu.Unlock()
 			}
 			return
@@ -1128,10 +1137,11 @@ func (s *Session) handleNotification(method string, params json.RawMessage) {
 			if s.drainAgyTranscriptUsage(u.Used, u.Size) {
 				return
 			}
+			normSize := s.normalizeContextWindow(u.Size)
 			s.mu.Lock()
 			sameCtx := s.turn.sawStepUsage &&
 				(u.Used == nil || *u.Used <= 0 || *u.Used == s.lastContextTokens) &&
-				(u.Size <= 0 || u.Size == prevWin)
+				(normSize <= 0 || normSize == prevWin)
 			s.mu.Unlock()
 			if sameCtx {
 				return
@@ -1276,13 +1286,33 @@ func findACPModelContextWindow(raw []RawModelEntry, modelID string) int64 {
 	return 0
 }
 
+func (s *Session) ListModels(_ context.Context) ([]catalog.ModelInfo, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.liveModels) == 0 {
+		return nil, nil
+	}
+	out := make([]catalog.ModelInfo, len(s.liveModels))
+	for i, m := range s.liveModels {
+		m.Efforts = slices.Clone(m.Efforts)
+		m.Metadata = maps.Clone(m.Metadata)
+		out[i] = m
+	}
+	return out, nil
+}
+
+func (s *Session) normalizeContextWindow(win int64) int64 {
+	return adapters.EffectiveProviderContextWindow(s.spec.Agent, win)
+}
+
 func (s *Session) enrichACPUsage(usage *adapters.TokenUsage) *adapters.TokenUsage {
 	if usage == nil {
 		return nil
 	}
 	s.mu.Lock()
-	if usage.ContextWindow > 0 {
-		s.contextWindow = usage.ContextWindow
+	if win := s.normalizeContextWindow(usage.ContextWindow); win > 0 {
+		usage.ContextWindow = win
+		s.contextWindow = win
 	} else if s.contextWindow > 0 {
 		usage.ContextWindow = s.contextWindow
 	}
@@ -1348,10 +1378,10 @@ func (s *Session) drainAgyTranscriptUsage(usedOverride *int64, sizeOverride int6
 	} else if s.instructionsTokens > 0 {
 		instr = s.instructionsTokens
 	}
-	if sizeOverride > 0 {
-		s.contextWindow = sizeOverride
+	if win := s.normalizeContextWindow(sizeOverride); win > 0 {
+		s.contextWindow = win
 	}
-	ctxWin := s.contextWindow
+	ctxWin := s.normalizeContextWindow(s.contextWindow)
 	sessID := s.sessionID
 	if len(steps) > 0 {
 		s.turn.sawStepUsage = true

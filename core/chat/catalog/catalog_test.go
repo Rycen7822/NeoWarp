@@ -725,4 +725,37 @@ func TestForceRefreshPreservesInputStampAndAgyCanonicalization(t *testing.T) {
 	if _, err := svc.GetOrProbe(ctx, baseScope, probe); err != nil || calls != 3 {
 		t.Fatalf("agy must expire after 1h Antigravity clock TTL, calls=%d err=%v", calls, err)
 	}
+
+	if _, err := svc.MergeLiveModels(ctx, baseScope, []ModelInfo{{
+		ID:            "gemini-4-neon",
+		DisplayName:   "Gemini 4 Neon",
+		Efforts:       []string{"low", "high", "xhigh"},
+		ContextWindow: 512000,
+	}}); err != nil {
+		t.Fatalf("seed stale display name: %v", err)
+	}
+	if _, err := svc.MergeLiveModels(ctx, baseScope, []ModelInfo{{
+		ID:          "gemini-4-neon",
+		DisplayName: "Gemini Neon",
+	}}); err != nil {
+		t.Fatalf("merge renamed live model: %v", err)
+	}
+	svcReload, err := NewService(ServiceOptions{DB: db, Now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatalf("NewService(reload): %v", err)
+	}
+	cached, ok, err := svcReload.GetCached(ctx, "agy", "")
+	if err != nil || !ok {
+		t.Fatalf("GetCached after reload = (%+v, %v, %v)", cached, ok, err)
+	}
+	var neon *ModelInfo
+	for i := range cached.Models {
+		if cached.Models[i].ID == "gemini-4-neon" {
+			neon = &cached.Models[i]
+			break
+		}
+	}
+	if neon == nil || neon.DisplayName != "Gemini Neon" || len(neon.Efforts) != 3 || neon.ContextWindow != 512000 {
+		t.Fatalf("MergeLiveModels must refresh DisplayName while preserving Efforts/ContextWindow: %+v", neon)
+	}
 }

@@ -2872,9 +2872,188 @@ func TestInstructionsTokensResumeSeedCompactionDurabilityAndLowTotalClamp(t *tes
 	}
 }
 
+func TestSessionSnapshotModelLabelEffectiveWindowAndLiveCatalogSync(t *testing.T) {
+	ctx := context.Background()
+	db := openChatTestDB(t)
+	var probeCalls atomic.Int32
+	svc, err := NewService(ServiceOptions{
+		DB:             db,
+		AttachmentsDir: filepath.Join(t.TempDir(), "att"),
+		CatalogProbe: catalog.ProbeFunc(func(_ context.Context, _ catalog.Scope) (catalog.ProbeResult, error) {
+			probeCalls.Add(1)
+			return catalog.ProbeResult{}, errors.New("unexpected cold probe")
+		}),
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	t.Cleanup(svc.Close)
+
+	if _, err := svc.catalog.MergeLiveModels(ctx, catalog.Scope{
+		ScopeKey:  "agy",
+		AgentKind: "agy",
+	}, []catalog.ModelInfo{{
+		ID:          "gemini-4-neon",
+		DisplayName: "Gemini Neon",
+		Family:      "gemini-4-neon",
+		Efforts:     []string{"low", "medium", "high", "xhigh"},
+		Metadata:    map[string]string{"effort_wire:xhigh": "gemini-4-neon-xhigh"},
+	}}); err != nil {
+		t.Fatalf("seed agy catalog: %v", err)
+	}
+	if _, err := svc.catalog.MergeLiveModels(ctx, catalog.Scope{
+		ScopeKey:  "pi",
+		AgentKind: "pi",
+		WSLDistro: "Ubuntu-24.04",
+	}, []catalog.ModelInfo{{
+		ID:            "kimi-coding/k3.2-flash",
+		DisplayName:   "Kimi K3.2 Flash",
+		ContextWindow: 1048576,
+	}}); err != nil {
+		t.Fatalf("seed pi wsl catalog: %v", err)
+	}
+	if _, err := svc.catalog.MergeLiveModels(ctx, catalog.Scope{
+		ScopeKey:  "codex",
+		AgentKind: "codex",
+	}, []catalog.ModelInfo{{
+		ID:          "gpt-6-luna",
+		DisplayName: "GPT-6-Luna",
+	}}); err != nil {
+		t.Fatalf("seed codex catalog: %v", err)
+	}
+
+	if _, err := svc.CreateSession(ctx, CreateSessionRequest{
+		ID: "s-agy-snap", WorkspaceDir: t.TempDir(), ProviderKind: "agy",
+	}); err != nil {
+		t.Fatalf("CreateSession(agy): %v", err)
+	}
+	agyModel := "gemini-4-neon"
+	if _, err := svc.UpdateSessionOptions(ctx, UpdateSessionOptionsRequest{
+		SessionID: "s-agy-snap", Model: &agyModel,
+	}); err != nil {
+		t.Fatalf("UpdateSessionOptions(agy): %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE chat_state SET context_usage_json = ? WHERE session_id = ?`,
+		`{"total_tokens":450000,"context_window":1048576,"instructions_tokens":20245,"conversation_tokens":429755}`,
+		"s-agy-snap",
+	); err != nil {
+		t.Fatalf("seed persisted agy 1M usage: %v", err)
+	}
+	snapAgy, err := svc.GetSession(ctx, "s-agy-snap")
+	if err != nil {
+		t.Fatalf("GetSession(agy): %v", err)
+	}
+	if snapAgy.ModelLabel != "Gemini Neon" {
+		t.Fatalf("agy ModelLabel = %q, want Gemini Neon", snapAgy.ModelLabel)
+	}
+	if snapAgy.ContextUsage == nil || snapAgy.ContextUsage.ContextWindow != adapters.AntigravityAutoCompactContextWindow {
+		t.Fatalf("persisted agy 1M context_window must normalize to 512K, got %+v", snapAgy.ContextUsage)
+	}
+
+	wireAgyModel := "gemini-4-neon-xhigh"
+	if _, err := svc.UpdateSessionOptions(ctx, UpdateSessionOptionsRequest{
+		SessionID: "s-agy-snap", Model: &wireAgyModel,
+	}); err != nil {
+		t.Fatalf("UpdateSessionOptions(agy wire): %v", err)
+	}
+	snapAgyWire, err := svc.GetSession(ctx, "s-agy-snap")
+	if err != nil || snapAgyWire.ModelLabel != "Gemini Neon" {
+		t.Fatalf("unfolded agy wire model must resolve to Gemini Neon, got (%q, %v)", snapAgyWire.ModelLabel, err)
+	}
+
+	if _, err := svc.CreateSession(ctx, CreateSessionRequest{
+		ID: "s-pi-wsl", EnvID: "wsl:Ubuntu-24.04", WorkspaceDir: "/home/dev/repo", ProviderKind: "pi",
+	}); err != nil {
+		t.Fatalf("CreateSession(pi): %v", err)
+	}
+	piModel := "kimi-coding/k3.2-flash"
+	if _, err := svc.UpdateSessionOptions(ctx, UpdateSessionOptionsRequest{
+		SessionID: "s-pi-wsl", Model: &piModel,
+	}); err != nil {
+		t.Fatalf("UpdateSessionOptions(pi): %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE chat_state SET context_usage_json = ? WHERE session_id = ?`,
+		`{"total_tokens":41436}`, "s-pi-wsl",
+	); err != nil {
+		t.Fatalf("seed pi usage without context_window: %v", err)
+	}
+	snapPi, err := svc.GetSession(ctx, "s-pi-wsl")
+	if err != nil || snapPi.ModelLabel != "Kimi K3.2 Flash" ||
+		snapPi.ContextUsage == nil || snapPi.ContextUsage.ContextWindow != 1048576 {
+		t.Fatalf("pi WSL snapshot must resolve ModelLabel and cached ContextWindow=1048576: (%+v, %v)", snapPi, err)
+	}
+
+	if _, err := svc.CreateSession(ctx, CreateSessionRequest{
+		ID: "s-codex-snap", WorkspaceDir: t.TempDir(), ProviderKind: "codex",
+	}); err != nil {
+		t.Fatalf("CreateSession(codex): %v", err)
+	}
+	codexModel := "gpt-6-luna"
+	if _, err := svc.UpdateSessionOptions(ctx, UpdateSessionOptionsRequest{
+		SessionID: "s-codex-snap", Model: &codexModel,
+	}); err != nil {
+		t.Fatalf("UpdateSessionOptions(codex): %v", err)
+	}
+	snapCodex, err := svc.GetSession(ctx, "s-codex-snap")
+	if err != nil || snapCodex.ModelLabel != "GPT-6-Luna" {
+		t.Fatalf("codex snapshot ModelLabel = (%q, %v), want GPT-6-Luna", snapCodex.ModelLabel, err)
+	}
+	if probeCalls.Load() != 0 {
+		t.Fatalf("GetSession must resolve cached model labels with zero CLI probes, got %d", probeCalls.Load())
+	}
+
+	if _, err := svc.catalog.MergeLiveModels(ctx, catalog.Scope{
+		ScopeKey: "agy", AgentKind: "agy",
+	}, []catalog.ModelInfo{{
+		ID:          "gemini-4-neon",
+		DisplayName: "Gemini 4 Neon",
+	}}); err != nil {
+		t.Fatalf("seed stale Gemini 4 Neon: %v", err)
+	}
+	turnDone := make(chan struct{}, 1)
+	svcLive, err := NewService(ServiceOptions{
+		DB:                 db,
+		AttachmentsDir:     filepath.Join(t.TempDir(), "att-live"),
+		EnableLiveAdapters: true,
+		AdapterFactory: func(string) (adapters.Adapter, error) {
+			return &openSeedTestAdapter{
+				liveModels: []catalog.ModelInfo{{
+					ID:            "gemini-4-neon",
+					DisplayName:   "Gemini Neon",
+					ContextWindow: 512000,
+				}},
+				onSend: func(cfg adapters.SessionConfig, _ adapters.PromptRequest) {
+					cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnStarted, TurnID: "t-ml"})
+					cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTextDelta, TurnID: "t-ml", Delta: "ok"})
+					cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnCompleted, TurnID: "t-ml"})
+					turnDone <- struct{}{}
+				},
+			}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewService(live): %v", err)
+	}
+	t.Cleanup(svcLive.Close)
+	if _, err := svcLive.Send(ctx, SendRequest{SessionID: "s-agy-snap", MessageID: "m-ml-1", Text: "hi"}); err != nil {
+		t.Fatalf("Send(live model sync): %v", err)
+	}
+	select {
+	case <-turnDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for live model sync turn")
+	}
+	refreshedSnap, err := svcLive.GetSession(ctx, "s-agy-snap")
+	if err != nil || refreshedSnap.ModelLabel != "Gemini Neon" {
+		t.Fatalf("live session ModelLister must overwrite stale Gemini 4 Neon in catalog, got (%q, %v)",
+			refreshedSnap.ModelLabel, err)
+	}
+}
+
 type openSeedTestAdapter struct {
-	onOpen func(cfg adapters.SessionConfig)
-	onSend func(cfg adapters.SessionConfig, req adapters.PromptRequest)
+	onOpen     func(cfg adapters.SessionConfig)
+	onSend     func(cfg adapters.SessionConfig, req adapters.PromptRequest)
+	liveModels []catalog.ModelInfo
 }
 
 func (a *openSeedTestAdapter) Descriptor() rpcv1.AgentDescriptor {
@@ -2889,12 +3068,17 @@ func (a *openSeedTestAdapter) Open(_ context.Context, cfg adapters.SessionConfig
 	if a.onOpen != nil {
 		a.onOpen(cfg)
 	}
-	return &openSeedTestSession{cfg: cfg, onSend: a.onSend}, nil
+	return &openSeedTestSession{cfg: cfg, onSend: a.onSend, liveModels: a.liveModels}, nil
 }
 
 type openSeedTestSession struct {
-	cfg    adapters.SessionConfig
-	onSend func(cfg adapters.SessionConfig, req adapters.PromptRequest)
+	cfg        adapters.SessionConfig
+	onSend     func(cfg adapters.SessionConfig, req adapters.PromptRequest)
+	liveModels []catalog.ModelInfo
+}
+
+func (s *openSeedTestSession) ListModels(context.Context) ([]catalog.ModelInfo, error) {
+	return slices.Clone(s.liveModels), nil
 }
 
 func (s *openSeedTestSession) SessionID() string { return "agy-prev-1" }

@@ -8134,3 +8134,111 @@ func TestBuildWireToolBlockExtractsLineRangeAcrossHarnesses(t *testing.T) {
 		t.Fatalf("mergeExistingToolBlocks did not adopt incoming EndLine: %+v", updated)
 	}
 }
+
+func TestColdStartModelLabelHydrationAndContextWindowPercentage(t *testing.T) {
+	u := parseWireContextUsage(`{"total_tokens":450000,"context_window":512000,"percentage":43,"instructions_tokens":20245}`)
+	if u == nil || u.WindowTokens != 512000 || u.Percentage < 87.8 || u.Percentage > 88.0 || !u.Critical {
+		t.Fatalf("parseWireContextUsage must recompute pct/critical from used/window: %+v", u)
+	}
+
+	srv := ipc.NewServer(ipc.ServerConfig{ServerName: "cold-model-label"})
+	defer srv.CloseConnections()
+
+	var modelsReqCount atomic.Int32
+	var failModels atomic.Bool
+	srv.Register(rpcv1.MethodChatSubscribe, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"ok": true}, nil
+	})
+	srv.Register(rpcv1.MethodChatHistoryPage, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"items": []any{}}, nil
+	})
+	srv.Register(rpcv1.MethodChatPromptList, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"prompts": []any{}}, nil
+	})
+	srv.Register(rpcv1.MethodChatQueueList, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"cards": []any{}}, nil
+	})
+	srv.Register(rpcv1.MethodChatSessionGet, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{
+			"session":     map[string]any{"id": "s-agy-cold", "provider_kind": "agy"},
+			"model":       "gemini-4-neon",
+			"model_label": "Gemini Neon",
+			"effort":      "xhigh",
+			"context_usage": map[string]any{
+				"total_tokens":        450000,
+				"context_window":      512000,
+				"instructions_tokens": 20245,
+			},
+		}, nil
+	})
+	srv.Register(rpcv1.MethodChatModelsList, func(_ context.Context, _ json.RawMessage) (any, error) {
+		modelsReqCount.Add(1)
+		if failModels.Load() {
+			return nil, errors.New("offline")
+		}
+		return catalog.Entry{
+			ScopeKey:  "agy",
+			AgentKind: "agy",
+			Status:    catalog.StatusReady,
+			Models: []catalog.ModelInfo{{
+				ID:            "gemini-4-neon",
+				DisplayName:   "Gemini Neon",
+				Efforts:       []string{"low", "medium", "high", "xhigh"},
+				ContextWindow: 512000,
+			}},
+		}, nil
+	})
+
+	sh, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		TerminalDir: t.TempDir(),
+		ConnFactory: pipeConnFactory,
+		DaemonDialer: func(_ context.Context, _ ipc.Endpoint, cfg ipc.ClientConfig) (*ipc.Client, error) {
+			c1, c2 := net.Pipe()
+			go func() { _ = srv.ServeConn(context.Background(), c2) }()
+			return ipc.NewClient(c1, cfg), nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	if _, err := sh.ADE().ConnectDaemon(context.Background(), nil); err != nil {
+		t.Fatalf("ConnectDaemon: %v", err)
+	}
+
+	failModels.Store(true)
+	sess := sh.openConfiguredChatSessionWithOptions("s-agy-cold", "AGY", chatOpenOptions{
+		AgentID:    "agy",
+		ModelID:    "gemini-4-neon",
+		ModelLabel: "Gemini 4 Neon",
+		SkipProbe:  true,
+	})
+	sh.hydrateChatHistoryAsync(sess)
+	waitUntil(t, func() bool {
+		sh.flushPendingChatUI(sess)
+		return sess.ModelLabel.Peek() == "Gemini Neon" &&
+			sess.ContextUsage.Peek() != nil &&
+			modelsReqCount.Load() >= 1 &&
+			!sess.ModelsLoading.Peek()
+	})
+	if sess.ModelsError.Peek() != "" {
+		t.Fatalf("silent background catalog fetch must not surface ModelsError: %q", sess.ModelsError.Peek())
+	}
+	if cu := sess.ContextUsage.Peek(); cu == nil || cu.WindowTokens != 512000 || cu.Percentage < 87.8 || !cu.Critical {
+		t.Fatalf("hydrated ContextUsage mismatch: %+v", cu)
+	}
+
+	failModels.Store(false)
+	sess.ModelID.Set("gemini-4-neon-xhigh")
+	sess.ModelLabel.Set("Gemini 4 Neon")
+	sh.fetchChatModelsAsyncWithOptions(sess, "agy", false, false, true)
+	waitUntil(t, func() bool {
+		sh.flushPendingChatUI(sess)
+		return len(sess.Models.Peek()) == 1 && sess.ModelLabel.Peek() == "Gemini Neon"
+	})
+	if sess.ModelID.Peek() != "gemini-4-neon" {
+		t.Fatalf("unfolded agy model ID must normalize to folded family ID, got %q", sess.ModelID.Peek())
+	}
+}

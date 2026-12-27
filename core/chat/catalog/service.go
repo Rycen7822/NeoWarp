@@ -106,6 +106,14 @@ type storedModelsDoc struct {
 	ErrorDetail       string      `json:"error_detail,omitempty"`
 }
 
+func (s *Service) GetCached(ctx context.Context, scopeKey, wslDistro string) (Entry, bool, error) {
+	key := CanonicalScopeKey(scopeKey, wslDistro)
+	if key == "" {
+		return Entry{}, false, nil
+	}
+	return s.loadEntry(ctx, key)
+}
+
 // GetOrProbe returns a fresh cached entry when InputStamp and TTL checks pass;
 // otherwise probes under admission with offlineFallback/richer-listing guards and 256-LRU SQLite.
 func (s *Service) GetOrProbe(ctx context.Context, scope Scope, probe Probe) (Entry, error) {
@@ -676,6 +684,34 @@ func mergeModelSets(base, incoming []ModelInfo) []ModelInfo {
 	for _, m := range incoming {
 		cloned := cloneModel(m)
 		if idx, exists := indexByID[m.ID]; exists {
+			prev := out[idx]
+			if strings.TrimSpace(cloned.DisplayName) == "" {
+				cloned.DisplayName = prev.DisplayName
+			}
+			if strings.TrimSpace(cloned.Family) == "" {
+				cloned.Family = prev.Family
+			}
+			if len(cloned.Efforts) == 0 && len(prev.Efforts) > 0 {
+				cloned.Efforts = slices.Clone(prev.Efforts)
+			}
+			if strings.TrimSpace(cloned.DefaultEffort) == "" {
+				cloned.DefaultEffort = prev.DefaultEffort
+			}
+			if !cloned.SupportsFast && prev.SupportsFast {
+				cloned.SupportsFast = prev.SupportsFast
+			}
+			if !cloned.DefaultFast && prev.DefaultFast {
+				cloned.DefaultFast = prev.DefaultFast
+			}
+			if !cloned.Preferred && prev.Preferred {
+				cloned.Preferred = prev.Preferred
+			}
+			if cloned.ContextWindow <= 0 && prev.ContextWindow > 0 {
+				cloned.ContextWindow = prev.ContextWindow
+			}
+			if len(cloned.Metadata) == 0 && len(prev.Metadata) > 0 {
+				cloned.Metadata = maps.Clone(prev.Metadata)
+			}
 			out[idx] = cloned
 		} else {
 			indexByID[m.ID] = len(out)

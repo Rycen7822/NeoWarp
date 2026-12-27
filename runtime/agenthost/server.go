@@ -220,6 +220,7 @@ func NewServer(cfg ServerConfig) *Server {
 	s.rpc.Register(MethodSetReasoning, s.handleSetReasoning)
 	s.rpc.Register(MethodRespondInbound, s.handleRespondInbound)
 	s.rpc.Register(MethodListCommands, s.handleListCommands)
+	s.rpc.Register(MethodListModels, s.handleListModels)
 	s.rpc.Register(MethodRevert, s.handleRevert)
 	s.rpc.Register(MethodClose, s.handleClose)
 	s.rpc.Register(MethodList, s.handleList)
@@ -301,6 +302,7 @@ func detectCapabilities(live adapters.LiveSession) SessionCapabilities {
 		return SessionCapabilities{}
 	}
 	_, isLister := live.(adapters.CommandLister)
+	_, isModelLister := live.(adapters.ModelLister)
 	_, isCompactor := live.(adapters.Compactor)
 	_, isReverter := live.(Reverter)
 	_, isMode := live.(ModeSetter)
@@ -308,6 +310,7 @@ func detectCapabilities(live adapters.LiveSession) SessionCapabilities {
 	_, isReason := live.(ReasoningSetter)
 	return SessionCapabilities{
 		CommandLister:   isLister,
+		ModelLister:     isModelLister,
 		Compactor:       isCompactor,
 		Reverter:        isReverter,
 		ModeSetter:      isMode,
@@ -1100,6 +1103,29 @@ func (s *Server) handleListCommands(ctx context.Context, raw json.RawMessage) (a
 		return nil, wrapAdapterError(err)
 	}
 	return ListCommandsResult{Commands: cmds}, nil
+}
+
+func (s *Server) handleListModels(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p ListModelsParams
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return nil, &rpcv1.Error{Code: rpcv1.CodeInvalidParams, Message: err.Error()}
+	}
+	hs, err := s.lookupSession(p.HostedID)
+	if err != nil {
+		return nil, err
+	}
+	lister, ok := hs.session.(adapters.ModelLister)
+	if !ok {
+		return nil, &rpcv1.Error{
+			Code:    rpcv1.CodeUnsupportedCapability,
+			Message: "session does not support ListModels",
+		}
+	}
+	models, err := lister.ListModels(ctx)
+	if err != nil {
+		return nil, wrapAdapterError(err)
+	}
+	return ListModelsResult{Models: models}, nil
 }
 
 func (s *Server) handleRevert(ctx context.Context, raw json.RawMessage) (any, error) {

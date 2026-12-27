@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters"
+	"github.com/Rycen7822/NeoWarp/core/chat/catalog"
 	"github.com/Rycen7822/NeoWarp/platform/ipc"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
@@ -294,6 +295,14 @@ func (c *Client) ListCommands(ctx context.Context, hostedID string) ([]adapters.
 		return nil, err
 	}
 	return res.Commands, nil
+}
+
+func (c *Client) ListModels(ctx context.Context, hostedID string) ([]catalog.ModelInfo, error) {
+	var res ListModelsResult
+	if err := c.call(ctx, MethodListModels, ListModelsParams{HostedID: hostedID}, &res); err != nil {
+		return nil, err
+	}
+	return res.Models, nil
 }
 
 func (c *Client) Revert(ctx context.Context, hostedID, turnID string) error {

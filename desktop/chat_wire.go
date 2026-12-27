@@ -1362,7 +1362,7 @@ func parseWireContextUsage(raw string) *chatui.ContextUsage {
 		window = p.Size
 	}
 	pct := p.Percentage
-	if pct <= 0 && window > 0 && used > 0 {
+	if window > 0 && used > 0 {
 		pct = float32(used) * 100 / float32(window)
 	}
 	if pct > 100 {
@@ -1403,6 +1403,7 @@ func parseWireContextUsage(raw string) *chatui.ContextUsage {
 			hasHit = true
 		}
 	}
+	critical := pct >= 85 || (p.Critical && (window <= 0 || used <= 0))
 	return &chatui.ContextUsage{
 		UsedTokens:         used,
 		WindowTokens:       window,
@@ -1417,7 +1418,7 @@ func parseWireContextUsage(raw string) *chatui.ContextUsage {
 		OutputTokensPerSec: max(p.OutputTokensPerSec, 0),
 		OutputSpeedKind:    strings.TrimSpace(p.OutputSpeedKind),
 		Percentage:         pct,
-		Critical:           p.Critical || pct >= 85,
+		Critical:           critical,
 	}
 }
 

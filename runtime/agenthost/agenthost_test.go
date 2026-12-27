@@ -37,6 +37,7 @@ type fakeLiveSession struct {
 	reasonings      []string
 	reverts         []string
 	commands        []adapters.SlashCommand
+	liveModels      []catalog.ModelInfo
 	sendFn          func(ctx context.Context, s *fakeLiveSession, req adapters.PromptRequest) error
 	compactFn       func(ctx context.Context, s *fakeLiveSession, instructions string) error
 	onCloseNotifyCh chan struct{}
@@ -105,6 +106,12 @@ func (f *fakeLiveSession) ListCommands(_ context.Context) ([]adapters.SlashComma
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]adapters.SlashCommand(nil), f.commands...), nil
+}
+
+func (f *fakeLiveSession) ListModels(_ context.Context) ([]catalog.ModelInfo, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]catalog.ModelInfo(nil), f.liveModels...), nil
 }
 
 func (f *fakeLiveSession) Revert(_ context.Context, turnID string) error {
@@ -912,6 +919,9 @@ func TestCapabilitiesErrorsReloadConfigAndMultiHostLeaseDiscovery(t *testing.T) 
 						{Name: "/compact", Description: "Compact conversation"},
 						{Name: "/review", Description: "Review diff"},
 					},
+					liveModels: []catalog.ModelInfo{
+						{ID: "gemini-4-neon", DisplayName: "Gemini Neon", ContextWindow: 512000},
+					},
 				}
 				return fullInst, nil
 			},
@@ -990,6 +1000,7 @@ func TestCapabilitiesErrorsReloadConfigAndMultiHostLeaseDiscovery(t *testing.T) 
 	}
 
 	if !rsFull.Capabilities().Compactor || !rsFull.Capabilities().CommandLister ||
+		!rsFull.Capabilities().ModelLister ||
 		!rsFull.Capabilities().Reverter || !rsFull.Capabilities().PlanModeSetter ||
 		!rsFull.Capabilities().ReasoningSetter {
 		t.Fatalf("unexpected capabilities: %+v", rsFull.Capabilities())
@@ -1018,6 +1029,11 @@ func TestCapabilitiesErrorsReloadConfigAndMultiHostLeaseDiscovery(t *testing.T) 
 	cmds, err := rsFull.ListCommands(ctx)
 	if err != nil || len(cmds) != 2 || cmds[0].Name != "/compact" {
 		t.Fatalf("ListCommands = (%+v, %v)", cmds, err)
+	}
+	listedModels, err := rsFull.ListModels(ctx)
+	if err != nil || len(listedModels) != 1 || listedModels[0].DisplayName != "Gemini Neon" ||
+		listedModels[0].ContextWindow != 512000 {
+		t.Fatalf("ListModels = (%+v, %v)", listedModels, err)
 	}
 
 	fullInst.cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnStarted, TurnID: "t-drain-old"})

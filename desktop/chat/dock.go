@@ -3402,11 +3402,11 @@ func renderContextUsageRing(t kit.Tokens, c *ui.Context, state *SessionState, is
 			return
 		}
 		ct := dockChatTokensGet(t, state)
-		if rawPct <= 0 && usedTokens > 0 && windowTokens > 0 {
+		if usedTokens > 0 && windowTokens > 0 {
 			rawPct = float32(usedTokens) * 100 / float32(windowTokens)
 		}
 		pct := min(max(rawPct, 0), 100)
-		critical := usageCritical || pct >= 85
+		critical := pct >= 85 || (usageCritical && (usedTokens <= 0 || windowTokens <= 0))
 		ringColor := ct.MutedInk
 		instrBarColor := ct.StrongInk.Alpha(0.82)
 		convBarColor := ct.MutedInk.Alpha(0.75)

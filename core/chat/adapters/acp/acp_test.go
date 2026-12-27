@@ -1130,7 +1130,7 @@ func TestACPToolArrayContentStatusDiffPlanUsageReplayAndModelEffort(t *testing.T
 		t.Fatalf("failed run_command must emit EventToolEnd with IsError and ExitCode=2: %+v", got[3])
 	}
 	if got[4].Kind != adapters.EventUsage || got[4].Usage == nil ||
-		got[4].Usage.TotalTokens != 42000 || got[4].Usage.ContextWindow != 1048576 {
+		got[4].Usage.TotalTokens != 42000 || got[4].Usage.ContextWindow != adapters.AntigravityAutoCompactContextWindow {
 		t.Fatalf("unexpected top-level {used,size} usage event: %+v", got[4])
 	}
 	if got[5].Kind != adapters.EventUsage || got[5].Usage == nil ||
@@ -2323,7 +2323,8 @@ func TestACPTurnCumulativeUsagePreservesContextAndCompactLifecycle(t *testing.T)
 	if len(turnUsages) != 2 {
 		t.Fatalf("expected 2 usage events (mid-turn context + final billing), got %d: %+v", len(turnUsages), turnUsages)
 	}
-	if turnUsages[0].TotalTokens != 103549 || turnUsages[0].ContextWindow != 1048576 || turnUsages[0].PreserveContext {
+	if turnUsages[0].TotalTokens != 103549 ||
+		turnUsages[0].ContextWindow != adapters.AntigravityAutoCompactContextWindow || turnUsages[0].PreserveContext {
 		t.Fatalf("mid-turn usage_update mismatch: %+v", turnUsages[0])
 	}
 	final := turnUsages[1]
@@ -2854,7 +2855,8 @@ func TestAntigravityTranscriptPerRequestUsageAndFlatACPPayload(t *testing.T) {
 					"models": map[string]any{
 						"currentModelId": "gemini-4-neon-xhigh",
 						"availableModels": []map[string]any{
-							{"modelId": "gemini-4-neon-xhigh", "name": "Gemini Neon", "contextWindow": 1048576},
+							{"modelId": "gemini-4-neon-high", "name": "Gemini Neon (High)", "contextWindow": 1048576},
+							{"modelId": "gemini-4-neon-xhigh", "name": "Gemini Neon (XHigh)", "contextWindow": 1048576},
 						},
 					},
 				}, nil
@@ -2901,12 +2903,25 @@ func TestAntigravityTranscriptPerRequestUsageAndFlatACPPayload(t *testing.T) {
 	if len(seedOnly) != 1 {
 		t.Fatalf("expected immediate seed usage on resume before Send, got %d: %+v", len(seedOnly), seedOnly)
 	}
-	if seedOnly[0].InstructionsTokens != 20000 || seedOnly[0].ContextWindow != 1048576 ||
+	if seedOnly[0].InstructionsTokens != 20000 ||
+		seedOnly[0].ContextWindow != adapters.AntigravityAutoCompactContextWindow ||
 		!seedOnly[0].PreserveContext ||
 		seedOnly[0].OutputTokens != 0 || seedOnly[0].InputTokens != 0 || seedOnly[0].TotalTokens != 0 ||
 		seedOnly[0].SessionInputTokens != 0 || seedOnly[0].SessionCacheReadTokens != 0 ||
 		seedOnly[0].SessionOutputTokens != 0 {
 		t.Fatalf("resume seed usage must carry instructions + contextWindow + PreserveContext with zero stale counters: %+v", seedOnly[0])
+	}
+	liveModels, err := sess2.ListModels(ctx)
+	if err != nil || len(liveModels) != 1 || liveModels[0].ID != "gemini-4-neon" ||
+		liveModels[0].DisplayName != "Gemini Neon" ||
+		liveModels[0].ContextWindow != int(adapters.AntigravityAutoCompactContextWindow) {
+		t.Fatalf("resumed antigravity ListModels = (%+v, %v)", liveModels, err)
+	}
+	if gotSmall := adapters.EffectiveProviderContextWindow("antigravity", 200000); gotSmall != 200000 {
+		t.Fatalf("smaller antigravity window must not be inflated: got %d", gotSmall)
+	}
+	if gotOther := adapters.EffectiveProviderContextWindow("opencode", 1048576); gotOther != 1048576 {
+		t.Fatalf("non-antigravity ACP window must not be clamped: got %d", gotOther)
 	}
 
 	if err := sess2.Send(ctx, adapters.PromptRequest{Text: "turn 2"}); err != nil {

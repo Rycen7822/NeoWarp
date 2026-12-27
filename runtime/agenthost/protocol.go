@@ -10,6 +10,7 @@ import (
 	"slices"
 
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters"
+	"github.com/Rycen7822/NeoWarp/core/chat/catalog"
 	"github.com/Rycen7822/NeoWarp/platform/ipc"
 )
 
@@ -28,6 +29,7 @@ const (
 	MethodSetReasoning   = "agent.set_reasoning"
 	MethodRespondInbound = "agent.respond_inbound"
 	MethodListCommands   = "agent.list_commands"
+	MethodListModels     = "agent.list_models"
 	MethodRevert         = "agent.revert"
 	MethodClose          = "agent.close"
 	MethodList           = "agent.list"
@@ -103,6 +105,7 @@ type HostRef struct {
 // SessionCapabilities reports which optional interfaces the underlying session implements.
 type SessionCapabilities struct {
 	CommandLister   bool `json:"command_lister,omitempty"`
+	ModelLister     bool `json:"model_lister,omitempty"`
 	Compactor       bool `json:"compactor,omitempty"`
 	Reverter        bool `json:"reverter,omitempty"`
 	ModeSetter      bool `json:"mode_setter,omitempty"`
@@ -351,6 +354,14 @@ type ListCommandsParams struct {
 
 type ListCommandsResult struct {
 	Commands []adapters.SlashCommand `json:"commands,omitempty"`
+}
+
+type ListModelsParams struct {
+	HostedID string `json:"hosted_id"`
+}
+
+type ListModelsResult struct {
+	Models []catalog.ModelInfo `json:"models,omitempty"`
 }
 
 type RevertParams struct {

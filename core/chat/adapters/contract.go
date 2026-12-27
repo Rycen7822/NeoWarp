@@ -220,8 +220,29 @@ type LiveSession interface {
 	Close(ctx context.Context) error
 }
 
+const (
+	AntigravityAutoCompactContextWindow int64 = 512_000
+)
+
+func EffectiveProviderContextWindow(providerKind string, rawWindow int64) int64 {
+	if rawWindow <= 0 {
+		return 0
+	}
+	switch strings.ToLower(strings.TrimSpace(providerKind)) {
+	case "antigravity", "agy":
+		if rawWindow > AntigravityAutoCompactContextWindow {
+			return AntigravityAutoCompactContextWindow
+		}
+	}
+	return rawWindow
+}
+
 type CommandLister interface {
 	ListCommands(ctx context.Context) ([]SlashCommand, error)
+}
+
+type ModelLister interface {
+	ListModels(ctx context.Context) ([]catalog.ModelInfo, error)
 }
 
 type CommandProber interface {

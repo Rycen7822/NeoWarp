@@ -542,6 +542,7 @@ type wireSessionSnapshot struct {
 	ActiveTurnItemID string          `json:"active_turn_item_id"`
 	PermissionMode   string          `json:"permission_mode"`
 	Model            string          `json:"model"`
+	ModelLabel       string          `json:"model_label"`
 	Effort           string          `json:"effort"`
 	Fast             bool            `json:"fast"`
 	PlanMode         bool            `json:"plan_mode"`
@@ -818,12 +819,12 @@ func (sh *Shell) hydrateChatHistoryForBotAsync(sess *chatui.SessionState, botID 
 			if curOpts.model == startOpts.model {
 				if m := strings.TrimSpace(snap.Model); m != "" {
 					sess.ModelID.Set(m)
-					lbl := m
-					for _, mc := range sess.Models.Peek() {
-						if mc.ModelID == m && strings.TrimSpace(mc.ModelLabel) != "" {
-							lbl = mc.ModelLabel
-							break
-						}
+					lbl := strings.TrimSpace(snap.ModelLabel)
+					if mc := findModelChoice(sess.Models.Peek(), m); mc != nil && strings.TrimSpace(mc.ModelLabel) != "" {
+						lbl = mc.ModelLabel
+					}
+					if lbl == "" {
+						lbl = m
 					}
 					sess.ModelLabel.Set(lbl)
 				}
@@ -919,6 +920,12 @@ func (sh *Shell) hydrateChatHistoryForBotAsync(sess *chatui.SessionState, botID 
 			sess.Queue.Set(queueItems)
 			if sess.QueueRevision != nil {
 				sess.QueueRevision.Set(queueRev)
+			}
+		}
+		if hasSnap && (strings.TrimSpace(snap.Session.ProviderKind) != "" || strings.TrimSpace(snap.Model) != "") {
+			effAgent := chatui.CanonicalAgentID(sh.effectiveChatAgent(sess))
+			if effAgent != "" && sh.chatModelsNeedFetch(sess, effAgent) {
+				sh.fetchChatModelsAsyncWithOptions(sess, effAgent, false, false, true)
 			}
 		}
 	})
@@ -2181,6 +2188,14 @@ func (sh *Shell) chatModelsNeedFetch(sess *chatui.SessionState, agentID string) 
 }
 
 func (sh *Shell) fetchChatModelsAsync(sess *chatui.SessionState, agentID string, force, ensureDaemon bool) {
+	sh.fetchChatModelsAsyncWithOptions(sess, agentID, force, ensureDaemon, false)
+}
+
+func (sh *Shell) fetchChatModelsAsyncWithOptions(
+	sess *chatui.SessionState,
+	agentID string,
+	force, ensureDaemon, silent bool,
+) {
 	if sess == nil || sh.wb == nil || sh.wb.ade == nil {
 		return
 	}
@@ -2205,7 +2220,9 @@ func (sh *Shell) fetchChatModelsAsync(sess *chatui.SessionState, agentID string,
 			sess.ModelsEnvID.Set(envID)
 		}
 		sess.ModelsLoading.Set(true)
-		sess.ModelsError.Set("")
+		if !silent {
+			sess.ModelsError.Set("")
+		}
 	})
 
 	go func() {
@@ -2241,6 +2258,10 @@ func (sh *Shell) fetchChatModelsAsync(sess *chatui.SessionState, agentID string,
 					return
 				}
 				sess.ModelsLoading.Set(false)
+				if silent {
+					sess.ModelsAgent.Set("")
+					return
+				}
 				sess.ModelsError.Set(sh.T(i18n.KeyShellDaemonUnavailable) + err.Error())
 			})
 			return
@@ -2275,33 +2296,21 @@ func (sh *Shell) fetchChatModelsAsync(sess *chatui.SessionState, agentID string,
 			}
 			sess.ModelsLoading.Set(false)
 			if callErr != nil {
+				if silent {
+					sess.ModelsAgent.Set("")
+					return
+				}
 				sess.ModelsError.Set(callErr.Error())
 				return
 			}
-			choices := make([]chatui.ModelChoice, 0, len(entry.Models))
 			agentLbl := chatui.AgentDisplayName(agent)
-			for _, m := range entry.Models {
-				if strings.TrimSpace(m.ID) == "" {
-					continue
-				}
-				disp := strings.TrimSpace(m.DisplayName)
-				if disp == "" {
-					disp = m.ID
-				}
-				choices = append(choices, chatui.ModelChoice{
-					AgentID:       agent,
-					AgentLabel:    agentLbl,
-					ModelID:       m.ID,
-					ModelLabel:    disp,
-					Efforts:       append([]string(nil), m.Efforts...),
-					DefaultEffort: m.DefaultEffort,
-					SupportsFast:  m.SupportsFast,
-					Preferred:     m.Preferred,
-					ContextWindow: m.ContextWindow,
-				})
-			}
+			choices := modelChoicesFromCatalogEntry(agent, entry)
 			sess.Models.Set(choices)
 			if len(choices) == 0 {
+				if silent {
+					sess.ModelsAgent.Set("")
+					return
+				}
 				reason := firstNonEmptyString(entry.ErrorDetail, entry.UnavailableReason)
 				if reason == "" {
 					reason = sh.Tf(i18n.KeyShellNoModelsReturnedByS, agentLbl)
@@ -2340,7 +2349,34 @@ func findModelChoice(choices []chatui.ModelChoice, id string) *chatui.ModelChoic
 			return &choices[i]
 		}
 	}
+	for i := range choices {
+		if strings.EqualFold(choices[i].ModelID, needle) {
+			return &choices[i]
+		}
+	}
+	if fam := stripChoiceEffortSuffix(needle); fam != "" {
+		for i := range choices {
+			ag := chatui.CanonicalAgentID(choices[i].AgentID)
+			if ag == "agy" && strings.EqualFold(choices[i].ModelID, fam) {
+				return &choices[i]
+			}
+		}
+	}
 	return nil
+}
+
+func stripChoiceEffortSuffix(id string) string {
+	for _, sep := range []byte{':', '-'} {
+		idx := strings.LastIndexByte(id, sep)
+		if idx <= 0 || idx >= len(id)-1 {
+			continue
+		}
+		switch strings.ToLower(id[idx+1:]) {
+		case "none", "off", "minimal", "low", "medium", "high", "xhigh", "max":
+			return id[:idx]
+		}
+	}
+	return ""
 }
 
 func (sh *Shell) syncChatSessionAgentAsync(

@@ -4893,6 +4893,25 @@ func TestComposerShowsProviderAndContextUsageFromModelCatalog(t *testing.T) {
 		}
 	}
 
+	state.ContextUsage.Set(&ContextUsage{
+		UsedTokens:         450000,
+		WindowTokens:       512000,
+		Percentage:         43,
+		InstructionsTokens: 20200,
+		ConversationTokens: 429800,
+	})
+	tt.Frame()
+	if _, ok := tt.Find("Context usage 88%"); !ok {
+		t.Fatalf("ring must recompute percentage from used/window (88%%) instead of stale 43%%, texts=%s",
+			strings.Join(tt.Texts(), "\n"))
+	}
+	popAgy := strings.Join(tt.Texts(), "\n")
+	for _, want := range []string{"88% used", "450K of 512K tokens", "62K"} {
+		if !strings.Contains(popAgy, want) {
+			t.Fatalf("512K context popover missing %q, texts=%s", want, popAgy)
+		}
+	}
+
 	state.AppendRow(NewMessageRow("u-est", "t-est", RoleUser, strings.Repeat("hello world ", 200), false))
 	toolRow := NewMessageRow("tc-est", "t-est", RoleTool, "", false)
 	toolRow.Tools.Set([]ToolBlock{{ID: "tb1", Name: "bash", Output: strings.Repeat("z", 12000)}})

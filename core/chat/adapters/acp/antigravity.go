@@ -442,7 +442,7 @@ func FoldAntigravityModels(raw []RawModelEntry) []catalog.ModelInfo {
 				DisplayName:   stripFamilyLabel(m.Name, sep, lvl),
 				Family:        fam,
 				Efforts:       orderedEfforts(effortsByFamily[fam]),
-				ContextWindow: m.ContextWindow,
+				ContextWindow: int(adapters.EffectiveProviderContextWindow("antigravity", int64(m.ContextWindow))),
 				Metadata:      buildAntigravityWireMetadata(effortsByFamily[fam], sepByFamily[fam]),
 			})
 			continue
@@ -462,7 +462,7 @@ func FoldAntigravityModels(raw []RawModelEntry) []catalog.ModelInfo {
 			DisplayName:   m.Name,
 			Family:        m.ID,
 			Efforts:       effs,
-			ContextWindow: m.ContextWindow,
+			ContextWindow: int(adapters.EffectiveProviderContextWindow("antigravity", int64(m.ContextWindow))),
 			Metadata:      meta,
 		})
 	}

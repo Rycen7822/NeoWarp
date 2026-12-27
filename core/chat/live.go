@@ -1445,6 +1445,20 @@ func (s *Service) openOrGetLiveSession(
 			s.handleLiveCommandsEvent(ctx, sessID, s.getLiveTurn(sessID, in.Epoch), cmds)
 		}
 	}
+	if ml, ok := live.(adapters.ModelLister); ok && s.catalog != nil {
+		if liveModels, merr := ml.ListModels(ctx); merr == nil && len(liveModels) > 0 {
+			scopeKind := strings.TrimSpace(in.Session.ProviderKind)
+			if scopeKind == "" {
+				scopeKind = wantProvider
+			}
+			_, _ = s.catalog.MergeLiveModels(ctx, catalog.Scope{
+				ScopeKey:   scopeKind,
+				AccountKey: accountHome,
+				AgentKind:  scopeKind,
+				WSLDistro:  wslDistro,
+			}, liveModels)
+		}
+	}
 
 	pid := strings.TrimSpace(live.SessionID())
 	if sessionReplaced || (pid != "" && pid != in.Session.ProviderSessionID) {
@@ -2123,22 +2137,40 @@ func (s *Service) applyAndPersistLiveUsageStatus(
 	}
 
 	needSeed := !sharedEntry
+	providerKind := ""
 	if sharedEntry {
 		s.liveMu.Lock()
 		needSeed = !entry.usageSeeded
+		providerKind = entry.providerKind
 		s.liveMu.Unlock()
 	}
 	var prevPersisted adapters.TokenUsage
 	var prevRaw string
 	var hasPrevPersisted bool
-	if needSeed && s.db != nil {
+	if (needSeed || providerKind == "") && s.db != nil {
+		var queriedProvider string
 		if s.db.QueryRowContext(
-			ctx, `SELECT context_usage_json FROM chat_state WHERE session_id = ?`, sessionID,
-		).Scan(&prevRaw) == nil && strings.TrimSpace(prevRaw) != "" {
-			if json.Unmarshal([]byte(prevRaw), &prevPersisted) == nil {
-				hasPrevPersisted = true
+			ctx,
+			`SELECT st.context_usage_json, s.provider_kind
+			 FROM chat_state st JOIN chat_sessions s ON s.id = st.session_id
+			 WHERE st.session_id = ?`,
+			sessionID,
+		).Scan(&prevRaw, &queriedProvider) == nil {
+			if providerKind == "" {
+				providerKind = strings.TrimSpace(queriedProvider)
+			}
+			if needSeed && strings.TrimSpace(prevRaw) != "" {
+				if json.Unmarshal([]byte(prevRaw), &prevPersisted) == nil {
+					hasPrevPersisted = true
+				}
 			}
 		}
+	}
+	if merged.ContextWindow > 0 {
+		merged.ContextWindow = adapters.EffectiveProviderContextWindow(providerKind, merged.ContextWindow)
+	}
+	if hasPrevPersisted && prevPersisted.ContextWindow > 0 {
+		prevPersisted.ContextWindow = adapters.EffectiveProviderContextWindow(providerKind, prevPersisted.ContextWindow)
 	}
 
 	var turnID string
@@ -2186,8 +2218,10 @@ func (s *Service) applyAndPersistLiveUsageStatus(
 		}
 	}
 	if merged.ContextWindow > 0 {
-		entry.contextWindow = merged.ContextWindow
+		entry.contextWindow = adapters.EffectiveProviderContextWindow(providerKind, merged.ContextWindow)
+		merged.ContextWindow = entry.contextWindow
 	} else if entry.contextWindow > 0 {
+		entry.contextWindow = adapters.EffectiveProviderContextWindow(providerKind, entry.contextWindow)
 		merged.ContextWindow = entry.contextWindow
 	}
 	prevTotalSnap := adapters.TokenUsage{TotalTokens: entry.lastTotalTokens}

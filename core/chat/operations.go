@@ -8,12 +8,15 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters"
+	"github.com/Rycen7822/NeoWarp/core/chat/adapters/acp"
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters/agui"
+	"github.com/Rycen7822/NeoWarp/core/chat/adapters/extplugin"
 	"github.com/Rycen7822/NeoWarp/core/chat/attachments"
 	"github.com/Rycen7822/NeoWarp/core/chat/catalog"
 	"github.com/Rycen7822/NeoWarp/core/chat/checkpoints"
@@ -45,6 +48,7 @@ type SessionSnapshot struct {
 	ActiveTurnItemID string               `json:"active_turn_item_id,omitempty"`
 	PermissionMode   string               `json:"permission_mode,omitempty"`
 	Model            string               `json:"model,omitempty"`
+	ModelLabel       string               `json:"model_label,omitempty"`
 	Effort           string               `json:"effort,omitempty"`
 	Fast             bool                 `json:"fast,omitempty"`
 	PlanMode         bool                 `json:"plan_mode,omitempty"`
@@ -420,6 +424,16 @@ func (s *Service) loadSessionSnapshot(ctx context.Context, sessionID string) (Se
 			usage = &u
 		}
 	}
+	modelLabel := ""
+	if cachedModel, ok := s.lookupCachedModel(ctx, sess, model); ok {
+		modelLabel = strings.TrimSpace(cachedModel.DisplayName)
+		if usage != nil && usage.ContextWindow <= 0 && cachedModel.ContextWindow > 0 {
+			usage.ContextWindow = int64(cachedModel.ContextWindow)
+		}
+	}
+	if usage != nil && usage.ContextWindow > 0 {
+		usage.ContextWindow = adapters.EffectiveProviderContextWindow(sess.ProviderKind, usage.ContextWindow)
+	}
 	planSteps := s.getCachedPlanSteps(sessionID)
 	if len(planSteps) == 0 && strings.TrimSpace(opts.PlanStepsJSON) != "" {
 		var parsed []adapters.PlanStep
@@ -449,6 +463,7 @@ func (s *Service) loadSessionSnapshot(ctx context.Context, sessionID string) (Se
 		ActiveTurnItemID: activeTurn,
 		PermissionMode:   permMode,
 		Model:            model,
+		ModelLabel:       modelLabel,
 		Effort:           effort,
 		Fast:             opts.Fast,
 		PlanMode:         strings.EqualFold(strings.TrimSpace(state.InteractionMode), "plan"),
@@ -1994,12 +2009,17 @@ func (s *Service) ListModels(ctx context.Context, req ListModelsRequest) (catalo
 		}
 	}
 	scopeKey = catalog.CanonicalScopeKey(scopeKey, wslDistro)
+	inputStamp := strings.TrimSpace(req.InputStamp)
+	if inputStamp == "" && wslDistro == "" &&
+		s.opts.CatalogProbe == nil && s.opts.AdapterFactory == nil && s.opts.EnableLiveAdapters {
+		inputStamp = computeLocalAgentInputStamp(agentKind)
+	}
 	scope := catalog.Scope{
 		ScopeKey:     scopeKey,
 		AccountKey:   accountKey,
 		AgentKind:    agentKind,
 		WSLDistro:    wslDistro,
-		InputStamp:   strings.TrimSpace(req.InputStamp),
+		InputStamp:   inputStamp,
 		ForceRefresh: req.ForceRefresh,
 	}
 	entry, err := s.catalog.GetOrProbe(ctx, scope, probe)
@@ -2014,7 +2034,162 @@ func (s *Service) ListModels(ctx context.Context, req ListModelsRequest) (catalo
 		}
 		return catalog.Entry{}, err
 	}
+	for i := range entry.Models {
+		if entry.Models[i].ContextWindow > 0 {
+			entry.Models[i].ContextWindow = int(
+				adapters.EffectiveProviderContextWindow(agentKind, int64(entry.Models[i].ContextWindow)),
+			)
+		}
+	}
 	return entry, nil
+}
+
+func (s *Service) lookupCachedModel(
+	ctx context.Context,
+	sess chatjournal.Session,
+	modelID string,
+) (catalog.ModelInfo, bool) {
+	target := strings.TrimSpace(modelID)
+	if target == "" || s == nil || s.catalog == nil {
+		return catalog.ModelInfo{}, false
+	}
+	envID := strings.TrimSpace(sess.EnvID)
+	if (envID == "" || strings.EqualFold(envID, "local")) && strings.TrimSpace(sess.WorkspaceID) != "" {
+		if wsEnv := s.lookupWorkspaceEnvID(ctx, sess.WorkspaceID); wsEnv != "" {
+			envID = wsEnv
+		}
+	}
+	wslDistro := resolveWSLDistro(envID, "")
+	rawProvider := strings.TrimSpace(sess.ProviderKind)
+	canon := CanonicalProvider(rawProvider)
+	keys := make([]string, 0, 4)
+	addKey := func(k string) {
+		k = strings.TrimSpace(k)
+		if k == "" {
+			return
+		}
+		for _, prev := range keys {
+			if prev == k {
+				return
+			}
+		}
+		keys = append(keys, k)
+	}
+	addKey(rawProvider)
+	addKey(canon)
+	if canon == "antigravity" {
+		addKey("agy")
+	}
+	if canon == "agui" {
+		ep := strings.TrimSpace(os.Getenv("NEOWARP_AGUI_URL"))
+		if s.opts.ResolveModelProbe != nil {
+			if ov := s.opts.ResolveModelProbe(ctx, ListModelsRequest{
+				AgentKind:   rawProvider,
+				SessionID:   sess.ID,
+				WorkspaceID: sess.WorkspaceID,
+				EnvID:       envID,
+				WSLDistro:   wslDistro,
+			}); strings.TrimSpace(ov.Endpoint) != "" {
+				ep = strings.TrimSpace(ov.Endpoint)
+			}
+		}
+		if ep != "" {
+			addKey("agui:" + ep)
+		}
+	}
+	for _, key := range keys {
+		ent, ok, err := s.catalog.GetCached(ctx, key, wslDistro)
+		if err != nil || !ok || ent.Status != catalog.StatusReady || len(ent.Models) == 0 {
+			continue
+		}
+		if matched, found := matchCatalogModelInfo(ent.Models, target, canon); found {
+			return matched, true
+		}
+	}
+	return catalog.ModelInfo{}, false
+}
+
+func matchCatalogModelInfo(models []catalog.ModelInfo, target, canonProvider string) (catalog.ModelInfo, bool) {
+	for _, m := range models {
+		if m.ID == target {
+			return m, true
+		}
+	}
+	for _, m := range models {
+		if strings.EqualFold(m.ID, target) {
+			return m, true
+		}
+	}
+	if canonProvider == "antigravity" {
+		for _, m := range models {
+			for k, v := range m.Metadata {
+				if strings.HasPrefix(k, "effort_wire:") && strings.EqualFold(strings.TrimSpace(v), target) {
+					return m, true
+				}
+			}
+		}
+		if fam := stripModelEffortSuffix(target); fam != "" {
+			for _, m := range models {
+				if strings.EqualFold(m.ID, fam) || (m.Family != "" && strings.EqualFold(m.Family, fam)) {
+					return m, true
+				}
+			}
+		}
+	}
+	for _, m := range models {
+		if m.Family != "" && strings.EqualFold(m.Family, target) {
+			return m, true
+		}
+	}
+	return catalog.ModelInfo{}, false
+}
+
+func stripModelEffortSuffix(id string) string {
+	for _, sep := range []byte{':', '-'} {
+		idx := strings.LastIndexByte(id, sep)
+		if idx <= 0 || idx >= len(id)-1 {
+			continue
+		}
+		switch strings.ToLower(id[idx+1:]) {
+		case "none", "off", "minimal", "low", "medium", "high", "xhigh", "max":
+			return id[:idx]
+		}
+	}
+	return ""
+}
+
+func computeLocalAgentInputStamp(agentKind string) string {
+	cmdName := resolveLocalAgentCommand(agentKind)
+	if cmdName == "" {
+		return ""
+	}
+	exePath, err := exec.LookPath(cmdName)
+	if err != nil || strings.TrimSpace(exePath) == "" {
+		return ""
+	}
+	stamp, err := catalog.ComputeInputStamp(catalog.InputStampSpec{ExecutablePath: exePath})
+	if err != nil {
+		return ""
+	}
+	return stamp
+}
+
+func resolveLocalAgentCommand(agentKind string) string {
+	if ext, ok := extplugin.Lookup(agentKind); ok {
+		return strings.TrimSpace(ext.Command)
+	}
+	canon := CanonicalProvider(agentKind)
+	switch canon {
+	case "codex", "claude", "pi":
+		return canon
+	case "agui":
+		return ""
+	default:
+		if spec, ok := acp.LookupSpec(canon); ok {
+			return strings.TrimSpace(spec.Command)
+		}
+		return ""
+	}
 }
 
 func (s *Service) UploadAttachment(
