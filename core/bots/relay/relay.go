@@ -21,6 +21,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Rycen7822/NeoWarp/core/bots/relay/edgeproxy"
 )
 
 const (
@@ -185,6 +187,8 @@ type RelayConfig struct {
 	NormalizeBudget *HostNormalizeBudget
 	ProcessHandler  ProcessHandler
 	BodyDeadline    time.Duration
+	PreferredPort   int
+	BotToolsProxy   http.Handler
 }
 
 // GrantOptions guards asynchronous Grant calls against concurrent revocations.
@@ -218,18 +222,20 @@ type BotToolRelay struct {
 	sessions  *boundedLRU
 	problems  *boundedLRU
 
-	mu         sync.Mutex
-	server     *http.Server
-	ln         net.Listener
-	port       int
-	adeHandler http.Handler
-	grants     map[string]*tokenGrant
-	tokens     map[string]string
-	hashesOf   map[string]map[string]struct{}
-	botRev     map[string]revocationState
-	hostRev    map[string]revocationState
-	closed     bool
-	serveDone  chan struct{}
+	mu            sync.Mutex
+	server        *http.Server
+	ln            net.Listener
+	port          int
+	preferredPort int
+	adeHandler    http.Handler
+	botToolsProxy http.Handler
+	grants        map[string]*tokenGrant
+	tokens        map[string]string
+	hashesOf      map[string]map[string]struct{}
+	botRev        map[string]revocationState
+	hostRev       map[string]revocationState
+	closed        bool
+	serveDone     chan struct{}
 }
 
 // NewBotToolRelay constructs an idle BotToolRelay; the loopback listener is not
@@ -258,17 +264,19 @@ func NewBotToolRelay(cfg RelayConfig) *BotToolRelay {
 		cfg.BodyDeadline = RequestBodyDeadline
 	}
 	r := &BotToolRelay{
-		cfg:       cfg,
-		client:    client,
-		admission: admission,
-		budget:    budget,
-		sessions:  newBoundedLRU(1000),
-		problems:  newBoundedLRU(1000),
-		grants:    make(map[string]*tokenGrant),
-		tokens:    make(map[string]string),
-		hashesOf:  make(map[string]map[string]struct{}),
-		botRev:    make(map[string]revocationState),
-		hostRev:   make(map[string]revocationState),
+		cfg:           cfg,
+		client:        client,
+		admission:     admission,
+		budget:        budget,
+		sessions:      newBoundedLRU(1000),
+		problems:      newBoundedLRU(1000),
+		preferredPort: cfg.PreferredPort,
+		botToolsProxy: cfg.BotToolsProxy,
+		grants:        make(map[string]*tokenGrant),
+		tokens:        make(map[string]string),
+		hashesOf:      make(map[string]map[string]struct{}),
+		botRev:        make(map[string]revocationState),
+		hostRev:       make(map[string]revocationState),
 	}
 	if cfg.Resolver != nil {
 		r.resolver = cfg.Resolver
@@ -297,6 +305,27 @@ func (r *BotToolRelay) SetADEHandler(h http.Handler) {
 	r.mu.Lock()
 	r.adeHandler = h
 	r.mu.Unlock()
+}
+
+// SetPreferredPort sets the preferred loopback port attempted before falling back to :0.
+func (r *BotToolRelay) SetPreferredPort(port int) {
+	r.mu.Lock()
+	r.preferredPort = port
+	r.mu.Unlock()
+}
+
+// SetBotToolsProxy sets an optional proxy handler for /bot-tools/... routes when fronted by neowarp-edge.
+func (r *BotToolRelay) SetBotToolsProxy(h http.Handler) {
+	r.mu.Lock()
+	r.botToolsProxy = h
+	r.mu.Unlock()
+}
+
+// Port returns the currently bound loopback TCP port, or 0 when idle.
+func (r *BotToolRelay) Port() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.port
 }
 
 // EnsureListening lazily starts the loopback listener when idle and returns its
@@ -516,14 +545,9 @@ func (r *BotToolRelay) ensureListeningLocked() (string, error) {
 		return fmt.Sprintf("http://127.0.0.1:%d", r.port), nil
 	}
 	r.closed = false
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ln, boundPort, err := edgeproxy.ListenLoopbackPreferred(r.preferredPort)
 	if err != nil {
 		return "", err
-	}
-	addr, ok := ln.Addr().(*net.TCPAddr)
-	if !ok || addr.Port == 0 {
-		_ = ln.Close()
-		return "", errors.New("bots/relay: failed to resolve loopback port")
 	}
 	srv := &http.Server{
 		Handler:           http.HandlerFunc(r.serveHTTP),
@@ -532,14 +556,14 @@ func (r *BotToolRelay) ensureListeningLocked() (string, error) {
 	done := make(chan struct{})
 	r.ln = ln
 	r.server = srv
-	r.port = addr.Port
+	r.port = boundPort
 	r.serveDone = done
 
 	go func() {
 		defer close(done)
 		_ = srv.Serve(ln)
 	}()
-	return fmt.Sprintf("http://127.0.0.1:%d", addr.Port), nil
+	return fmt.Sprintf("http://127.0.0.1:%d", boundPort), nil
 }
 
 func (r *BotToolRelay) expectedHost() string {
@@ -624,6 +648,13 @@ func (r *BotToolRelay) serveHTTP(w http.ResponseWriter, req *http.Request) {
 	route, ok := ParseRelayPath(req.URL.RequestURI())
 	if !ok {
 		writeJSONError(w, http.StatusNotFound, "Not found.")
+		return
+	}
+	r.mu.Lock()
+	proxy := r.botToolsProxy
+	r.mu.Unlock()
+	if proxy != nil {
+		proxy.ServeHTTP(w, req)
 		return
 	}
 	switch req.Method {

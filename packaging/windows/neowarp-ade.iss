@@ -94,6 +94,7 @@ Source: "{#StageDir}\icon.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#VerStage}\neowarp.exe"; DestDir: "{#VerDest}"; Flags: ignoreversion
 Source: "{#VerStage}\neowarp-pty.exe"; DestDir: "{#VerDest}"; Flags: ignoreversion
 Source: "{#VerStage}\neowarpd.exe"; DestDir: "{#VerDest}"; Flags: ignoreversion
+Source: "{#VerStage}\neowarp-edge.exe"; DestDir: "{#VerDest}"; Flags: ignoreversion
 
 Source: "{#VerStage}\ghostty-vt.dll"; DestDir: "{#VerDest}"; \
   Flags: ignoreversion

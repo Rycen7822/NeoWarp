@@ -343,6 +343,30 @@ func (m *Manager) ActiveServers() []ServerSnapshot {
 	return out
 }
 
+// ShutdownServer stops and removes a single active language server for (lang, wsID).
+func (m *Manager) ShutdownServer(ctx context.Context, lang string, wsID workspace.WorkspaceID) bool {
+	key := ServerKey{Language: NormalizeLanguage(lang), WorkspaceID: wsID}
+	m.mu.Lock()
+	entry, ok := m.servers[key]
+	if !ok {
+		m.mu.Unlock()
+		return false
+	}
+	delete(m.servers, key)
+	inst := entry.instance
+	entry.instance = nil
+	entry.refs = 0
+	m.mu.Unlock()
+	if inst != nil {
+		if ctx == nil {
+			m.shutdownInstance(inst)
+		} else {
+			_ = inst.Shutdown(ctx)
+		}
+	}
+	return true
+}
+
 // Close shuts down every running language server and prevents future Acquires.
 func (m *Manager) Close() error {
 	m.mu.Lock()

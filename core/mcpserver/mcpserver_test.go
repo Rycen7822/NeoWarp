@@ -7,9 +7,11 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Rycen7822/NeoWarp/core/controlspec"
 )
@@ -694,4 +696,74 @@ func decodeToolCallResult(t *testing.T, rec *httptest.ResponseRecorder) mcpToolC
 		t.Fatalf("expected non-empty MCP content array")
 	}
 	return res
+}
+
+func TestFileTokenStoreAndControlProxyFuncPersistence(t *testing.T) {
+	dir := t.TempDir()
+	tokenFile := filepath.Join(dir, "tokens.json")
+	receiptFile := filepath.Join(dir, "receipts.json")
+
+	var proxyCalls atomic.Int32
+	proxyFn := func(_ context.Context, caller CallerIdentity, op controlspec.Operation, _ map[string]any) (any, error) {
+		n := proxyCalls.Add(1)
+		return map[string]any{"op": op.Name, "preset": string(caller.Preset), "n": n}, nil
+	}
+
+	srv1 := New(Config{
+		ControlProxy:    proxyFn,
+		TokenStore:      NewFileTokenStore(tokenFile),
+		Receipts:        NewFileReceiptStore(receiptFile, 32, time.Hour),
+		PluginEnabled:   true,
+		ExternalEnabled: true,
+	})
+	rawTok, tokID, err := srv1.ResetExternalTokenWithID()
+	if err != nil || rawTok == "" || tokID == "" {
+		t.Fatalf("ResetExternalTokenWithID failed: tok=%q id=%q err=%v", rawTok, tokID, err)
+	}
+	if srv1.ExternalTokenID() != tokID {
+		t.Fatalf("ExternalTokenID = %q, want %q", srv1.ExternalTokenID(), tokID)
+	}
+	chatTok, _, err := srv1.MintToken(CallerIdentity{
+		Preset:      controlspec.PresetChatAgent,
+		Initiator:   "chat",
+		SessionID:   "sess-persist-1",
+		ProjectID:   "proj-1",
+		WorkspaceID: "ws-1",
+	})
+	if err != nil || chatTok == "" {
+		t.Fatalf("MintToken chat failed: %v", err)
+	}
+
+	callBody := map[string]any{
+		"jsonrpc": "2.0",
+		"id":      1,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name":      "neowarp_terminal_list",
+			"arguments": map[string]any{"client_mutation_id": "mut-durable-1"},
+		},
+	}
+
+	res1 := decodeToolCallResult(t, postMCP(t, srv1, "127.0.0.1:43123", "", chatTok, callBody))
+	if res1.IsError || !strings.Contains(res1.Content[0].Text, `"n":1`) {
+		t.Fatalf("unexpected first response: %+v", res1)
+	}
+
+	srv2 := New(Config{
+		ControlProxy:    proxyFn,
+		TokenStore:      NewFileTokenStore(tokenFile),
+		Receipts:        NewFileReceiptStore(receiptFile, 32, time.Hour),
+		PluginEnabled:   true,
+		ExternalEnabled: true,
+	})
+	if srv2.ExternalTokenID() != tokID {
+		t.Fatalf("persisted ExternalTokenID = %q, want %q", srv2.ExternalTokenID(), tokID)
+	}
+	res2 := decodeToolCallResult(t, postMCP(t, srv2, "127.0.0.1:43123", "", chatTok, callBody))
+	if proxyCalls.Load() != 1 {
+		t.Fatalf("expected durable receipt replay without re-invoking proxy, calls=%d res=%+v", proxyCalls.Load(), res2)
+	}
+	if res2.IsError || !strings.Contains(res2.Content[0].Text, `"n":1`) {
+		t.Fatalf("expected replayed n=1 payload, got %+v", res2)
+	}
 }

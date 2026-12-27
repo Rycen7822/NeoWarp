@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Rycen7822/NeoWarp/core/controlspec"
@@ -44,10 +45,20 @@ func (f DispatchFunc) Dispatch(
 	return f(ctx, caller, op, args)
 }
 
+// ControlProxyFunc forwards an authorized controlspec.Operation to an external control plane.
+type ControlProxyFunc func(
+	ctx context.Context,
+	caller CallerIdentity,
+	op controlspec.Operation,
+	args map[string]any,
+) (any, error)
+
 type Config struct {
 	Dispatcher             Dispatcher
+	ControlProxy           ControlProxyFunc
 	CrossProjectAuthorizer CrossProjectAuthorizer
 	Receipts               controlspec.ReceiptStore
+	TokenStore             TokenStore
 	ServerName             string
 	ServerVersion          string
 	MaxBodyBytes           int64
@@ -59,6 +70,7 @@ type Config struct {
 // Server serves NeoWarp's stateless loopback Streamable HTTP MCP endpoint (/ade/mcp)
 // and manages per-session 256-bit Bearer tokens with D7 live policy enforcement.
 type Server struct {
+	dispMu           sync.RWMutex
 	dispatcher       Dispatcher
 	crossProjectAuth CrossProjectAuthorizer
 	receipts         controlspec.ReceiptStore
@@ -86,15 +98,55 @@ func New(cfg Config) *Server {
 	if receipts == nil {
 		receipts = controlspec.NewMemoryReceiptStore(0, 0)
 	}
+	disp := cfg.Dispatcher
+	if disp == nil && cfg.ControlProxy != nil {
+		disp = DispatchFunc(cfg.ControlProxy)
+	}
+	reg := newTokenRegistryWithStore(cfg.PluginEnabled, cfg.ExternalEnabled, cfg.Now, cfg.TokenStore)
 	return &Server{
-		dispatcher:       cfg.Dispatcher,
+		dispatcher:       disp,
 		crossProjectAuth: cfg.CrossProjectAuthorizer,
 		receipts:         receipts,
 		serverName:       name,
 		serverVersion:    version,
 		maxBodyBytes:     maxBody,
-		tokens:           newTokenRegistry(cfg.PluginEnabled, cfg.ExternalEnabled, cfg.Now),
+		tokens:           reg,
 	}
+}
+
+// SetControlProxy atomically replaces the control-plane proxy dispatcher used by tools/call.
+func (s *Server) SetControlProxy(fn ControlProxyFunc) {
+	s.dispMu.Lock()
+	if fn == nil {
+		s.dispatcher = nil
+	} else {
+		s.dispatcher = DispatchFunc(fn)
+	}
+	s.dispMu.Unlock()
+}
+
+// SetReceiptStore atomically replaces the pluggable ReceiptStore used for idempotent mutations.
+func (s *Server) SetReceiptStore(store controlspec.ReceiptStore) {
+	if store == nil {
+		store = controlspec.NewMemoryReceiptStore(0, 0)
+	}
+	s.dispMu.Lock()
+	s.receipts = store
+	s.dispMu.Unlock()
+}
+
+func (s *Server) currentDispatcher() Dispatcher {
+	s.dispMu.RLock()
+	d := s.dispatcher
+	s.dispMu.RUnlock()
+	return d
+}
+
+func (s *Server) currentReceipts() controlspec.ReceiptStore {
+	s.dispMu.RLock()
+	r := s.receipts
+	s.dispMu.RUnlock()
+	return r
 }
 
 // MintToken issues a new 256-bit random Bearer token bound to caller.
@@ -121,7 +173,23 @@ func (s *Server) RevokeAllNonBot() int {
 // ResetExternalToken revokes existing external tokens and issues a fresh 256-bit
 // external token when external clients are enabled by policy.
 func (s *Server) ResetExternalToken() (string, error) {
-	return s.tokens.resetExternalToken()
+	raw, _, err := s.tokens.resetExternalTokenWithID()
+	return raw, err
+}
+
+// ResetExternalTokenWithID rotates the external Bearer token and returns both raw token and token ID.
+func (s *Server) ResetExternalTokenWithID() (rawToken string, tokenID string, err error) {
+	return s.tokens.resetExternalTokenWithID()
+}
+
+// ExternalTokenID returns the active external token's ID, or empty string if none exists.
+func (s *Server) ExternalTokenID() string {
+	return s.tokens.externalTokenID()
+}
+
+// ExportTokenRecords returns a sorted snapshot of active SHA-256 token records.
+func (s *Server) ExportTokenRecords() []PersistedTokenRecord {
+	return s.tokens.snapshotRecords()
 }
 
 // SetPolicy atomically updates the D7 plugin and external-client switches and
@@ -385,6 +453,7 @@ func (s *Server) handleToolsCall(
 	var receiptKey controlspec.ReceiptKey
 	var fingerprint string
 
+	receipts := s.currentReceipts()
 	if mutID != "" {
 		fp, err := controlspec.ComputeFingerprint(op.Name, args)
 		if err != nil {
@@ -407,7 +476,7 @@ func (s *Server) handleToolsCall(
 			return
 		}
 
-		existing, acquired, err := s.receipts.Acquire(ctx, receiptKey, fingerprint)
+		existing, acquired, err := receipts.Acquire(ctx, receiptKey, fingerprint)
 		if err != nil {
 			switch {
 			case errors.Is(err, controlspec.ErrReceiptConflict):
@@ -448,9 +517,10 @@ func (s *Server) handleToolsCall(
 		return
 	}
 
-	if s.dispatcher == nil {
+	dispatcher := s.currentDispatcher()
+	if dispatcher == nil {
 		if mutID != "" {
-			_ = s.receipts.Abort(ctx, receiptKey)
+			_ = receipts.Abort(ctx, receiptKey)
 		}
 		writeRPC(w, rpcResponse{
 			JSONRPC: "2.0",
@@ -460,10 +530,10 @@ func (s *Server) handleToolsCall(
 		return
 	}
 
-	out, err := s.dispatcher.Dispatch(ctx, caller, op, args)
+	out, err := dispatcher.Dispatch(ctx, caller, op, args)
 	if err != nil {
 		if mutID != "" {
-			_ = s.receipts.Abort(ctx, receiptKey)
+			_ = receipts.Abort(ctx, receiptKey)
 		}
 		writeRPC(w, rpcResponse{
 			JSONRPC: "2.0",
@@ -476,7 +546,7 @@ func (s *Server) handleToolsCall(
 	text, err := formatToolOutput(out)
 	if err != nil {
 		if mutID != "" {
-			_ = s.receipts.Abort(ctx, receiptKey)
+			_ = receipts.Abort(ctx, receiptKey)
 		}
 		writeRPC(w, rpcResponse{
 			JSONRPC: "2.0",
@@ -488,9 +558,9 @@ func (s *Server) handleToolsCall(
 	res := mcpTextResult(text, false)
 	if mutID != "" {
 		if isConfirmationRequiredPayload(out, text) {
-			_ = s.receipts.Abort(ctx, receiptKey)
+			_ = receipts.Abort(ctx, receiptKey)
 		} else if encoded, merr := json.Marshal(res); merr == nil {
-			_ = s.receipts.Complete(ctx, receiptKey, fingerprint, encoded, false)
+			_ = receipts.Complete(ctx, receiptKey, fingerprint, encoded, false)
 		}
 	}
 	writeRPC(w, rpcResponse{
@@ -558,7 +628,7 @@ func (s *Server) handleReplayOnly(
 	key controlspec.ReceiptKey,
 	fingerprint string,
 ) {
-	rec, found, err := s.receipts.Lookup(ctx, key)
+	rec, found, err := s.currentReceipts().Lookup(ctx, key)
 	if err != nil {
 		writeRPC(w, rpcResponse{
 			JSONRPC: "2.0",

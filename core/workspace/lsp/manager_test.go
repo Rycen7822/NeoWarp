@@ -558,3 +558,41 @@ func writeTestFrame(w io.Writer, msg any) {
 	_, _ = fmt.Fprintf(w, "Content-Length: %d\r\n\r\n", len(data))
 	_, _ = w.Write(data)
 }
+
+func TestManagerShutdownServerStopsTargetOnly(t *testing.T) {
+	var stops atomic.Int32
+	mgr := NewManager(ManagerConfig{
+		Launcher: LauncherFunc(func(_ context.Context, _ string, _ workspace.Workspace) (ServerInstance, error) {
+			return &fakeServer{
+				conn: &fakeConn{},
+				onShutdown: func() {
+					stops.Add(1)
+				},
+			}, nil
+		}),
+	})
+	defer func() { _ = mgr.Close() }()
+
+	ws1 := testWorkspace("ws-1")
+	ws2 := testWorkspace("ws-2")
+
+	if _, _, err := mgr.Acquire(context.Background(), "go", ws1); err != nil {
+		t.Fatalf("acquire ws1: %v", err)
+	}
+	if _, _, err := mgr.Acquire(context.Background(), "go", ws2); err != nil {
+		t.Fatalf("acquire ws2: %v", err)
+	}
+	if mgr.ActiveCount() != 2 {
+		t.Fatalf("ActiveCount = %d, want 2", mgr.ActiveCount())
+	}
+
+	if !mgr.ShutdownServer(context.Background(), "go", "ws-1") {
+		t.Fatal("expected ShutdownServer(go, ws-1) == true")
+	}
+	if mgr.ActiveCount() != 1 || stops.Load() != 1 {
+		t.Fatalf("after ShutdownServer: active=%d stops=%d, want 1/1", mgr.ActiveCount(), stops.Load())
+	}
+	if mgr.ShutdownServer(context.Background(), "go", "ws-1") {
+		t.Fatal("expected second ShutdownServer(go, ws-1) == false")
+	}
+}
