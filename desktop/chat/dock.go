@@ -1568,6 +1568,7 @@ func renderAttachmentBar(t kit.Tokens, state *SessionState) {
 					Title:        a.Name,
 					Path:         a.Path,
 					Source:       a.Thumb,
+					RawPNG:       a.RawPNG,
 				})
 			}
 		}
@@ -1652,6 +1653,7 @@ func renderImageAttachmentTile(
 				Title:        att.Name,
 				Path:         att.Path,
 				Source:       att.Thumb,
+				RawPNG:       att.RawPNG,
 			})
 		})
 		prevBtn.Children(func() {

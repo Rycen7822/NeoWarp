@@ -3400,6 +3400,7 @@ func renderViewedImageThumb(ct chatTokens, state *SessionState, imgPath string) 
 				RawPNG:   rawSig.Peek(),
 				NaturalW: natW,
 				NaturalH: natH,
+				fullRes:  src != nil,
 			})
 		})
 		thumb.Children(func() {

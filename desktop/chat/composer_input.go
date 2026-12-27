@@ -351,12 +351,17 @@ func attachDecodedImage(state *SessionState, actions ChatActions, raw []byte) {
 	}
 	id := state.NextAttachmentID("img")
 	name := fmt.Sprintf("pasted-%s.png", id)
+	var rawPNG []byte
+	if actions == nil {
+		rawPNG = raw
+	}
 	state.AddAttachment(Attachment{
 		ID:        id,
 		Name:      name,
 		MimeType:  "image/png",
 		SizeBytes: int64(len(raw)),
 		Thumb:     bmp,
+		RawPNG:    rawPNG,
 	})
 	if actions != nil {
 		actions.AttachImageBytes(name, "image/png", raw)

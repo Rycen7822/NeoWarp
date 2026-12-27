@@ -1003,6 +1003,7 @@ func buildLightboxImageFromRef(ref chatMarkdownImageRef, src ui.ImageSource) Lig
 		NaturalW:  w,
 		NaturalH:  h,
 		sourceURL: ref.dest,
+		fullRes:   src != nil,
 	}
 }
 

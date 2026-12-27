@@ -26,9 +26,10 @@ const (
 	MaxLightboxZoom  float32 = 8.0
 	StepLightboxZoom float32 = 0.25
 
-	lightboxZoomFactor     float32 = 1.25
-	lightboxFitMarginPX    float32 = 96
-	lightboxToolbarBtnSize float32 = 32
+	lightboxZoomFactor       float32 = 1.25
+	lightboxFitMarginPX      float32 = 96
+	lightboxToolbarBtnSize   float32 = 32
+	maxLightboxOriginalBytes int64   = 64 << 20
 )
 
 type LightboxImage struct {
@@ -41,6 +42,65 @@ type LightboxImage struct {
 	NaturalH     float32
 	galleryGen   uint64
 	sourceURL    string
+	fullRes      bool
+}
+
+func needsLightboxOriginalDecode(img *LightboxImage) bool {
+	if img == nil || img.fullRes {
+		return false
+	}
+	if _, isSVG := img.Source.(*ui.SVG); isSVG {
+		return false
+	}
+	if len(img.RawPNG) > 0 {
+		return true
+	}
+	p := normalizeChatFilePath(img.Path)
+	return p != "" && !strings.Contains(p, "://")
+}
+
+func decodeLightboxOriginalBitmap(raw []byte, path string) (*ui.Bitmap, float32, float32) {
+	data := raw
+	if len(data) == 0 {
+		cleanPath := normalizeChatFilePath(path)
+		if cleanPath == "" || strings.Contains(cleanPath, "://") {
+			return nil, 0, 0
+		}
+		info, err := os.Stat(cleanPath)
+		if err != nil || info.IsDir() || info.Size() <= 0 || info.Size() > maxLightboxOriginalBytes {
+			return nil, 0, 0
+		}
+		fileBytes, err := os.ReadFile(cleanPath)
+		if err != nil || len(fileBytes) == 0 {
+			return nil, 0, 0
+		}
+		data = fileBytes
+	}
+	bmp, err := ui.DecodeBitmap(data)
+	if err != nil || bmp == nil {
+		return nil, 0, 0
+	}
+	w, h := bmp.Size()
+	if w <= 0 || h <= 0 {
+		return nil, 0, 0
+	}
+	return bmp, float32(w), float32(h)
+}
+
+func sameLightboxEntry(a, b *LightboxImage) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	if a.AttachmentID != "" || b.AttachmentID != "" {
+		return a.AttachmentID == b.AttachmentID
+	}
+	if a.Path != "" || b.Path != "" {
+		return a.Path == b.Path && a.Title == b.Title
+	}
+	if a.sourceURL != "" || b.sourceURL != "" {
+		return a.sourceURL == b.sourceURL
+	}
+	return a.Title == b.Title
 }
 
 // EncodeLightboxPNG returns PNG bytes for img from RawPNG or Path (transcoding non-PNG sources).
@@ -231,12 +291,44 @@ func RenderImageLightbox(t kit.Tokens, state *SessionState) {
 		dragging := ui.NewSignal(false)
 		copied := ui.NewSignal(false)
 		var cancelCopy func()
+		alive := true
+		var loadSeq uint64
 		ui.OnCleanup(func() {
+			alive = false
+			loadSeq++
 			if cancelCopy != nil {
 				cancelCopy()
 			}
 			resetSessionLightboxGallery(state)
 		})
+
+		requestOriginalDecode := func(target *LightboxImage) {
+			loadSeq++
+			if !needsLightboxOriginalDecode(target) || c == nil {
+				return
+			}
+			seq := loadSeq
+			rawCopy := target.RawPNG
+			pathCopy := target.Path
+			go func() {
+				bmp, natW, natH := decodeLightboxOriginalBitmap(rawCopy, pathCopy)
+				if bmp == nil {
+					return
+				}
+				c.Post(func() {
+					if !alive || seq != loadSeq || state.Lightbox.Peek() != target {
+						return
+					}
+					bmp.ReleasePixels()
+					upgraded := *target
+					upgraded.Source = bmp
+					upgraded.NaturalW = natW
+					upgraded.NaturalH = natH
+					upgraded.fullRes = true
+					state.Lightbox.Set(&upgraded)
+				})
+			}()
+		}
 
 		resetTransient := func() {
 			if panX.Peek() != 0 {
@@ -408,10 +500,17 @@ func RenderImageLightbox(t kit.Tokens, state *SessionState) {
 		if c != nil {
 			c.Post(func() { overlay.Focus() })
 		}
+		requestOriginalDecode(state.Lightbox.Peek())
 		ui.Watch(state.Lightbox.Get, func(cur, prev *LightboxImage) {
-			resetTransient()
+			isUpgrade := cur != nil && prev != nil && cur.fullRes && !prev.fullRes && sameLightboxEntry(cur, prev)
+			if !isUpgrade {
+				resetTransient()
+			}
 			if cur != nil && cur != prev {
-				overlay.Focus()
+				if !isUpgrade {
+					overlay.Focus()
+					requestOriginalDecode(cur)
+				}
 			}
 		})
 		if state.LightboxIndex != nil {

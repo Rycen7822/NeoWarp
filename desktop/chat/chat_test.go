@@ -1,12 +1,15 @@
 package chat
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"image"
+	"image/color"
+	"image/png"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -2807,5 +2810,122 @@ func TestReadFileLineRangeDisplayAndFilenameOnlyLinkColor(t *testing.T) {
 	if openedPath != "/repo/engine.go" || openedLine != 100 {
 		t.Fatalf("OnOpenFile = (%q, %d), want (%q, 100)", openedPath, openedLine, "/repo/engine.go")
 	}
+	assertReactiveClean(t, tt)
+}
+
+func encodeSolidTestPNG(t *testing.T, w, h int, c color.RGBA) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			img.SetRGBA(x, y, c)
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatalf("png.Encode(%dx%d): %v", w, h, err)
+	}
+	return buf.Bytes()
+}
+
+func TestUserMessageAttachmentLightboxLoadsOriginalResolution(t *testing.T) {
+	dir := t.TempDir()
+	raw1 := encodeSolidTestPNG(t, 640, 320, color.RGBA{R: 40, G: 120, B: 220, A: 255})
+	raw2 := encodeSolidTestPNG(t, 800, 200, color.RGBA{R: 200, G: 90, B: 60, A: 255})
+	rawMem := encodeSolidTestPNG(t, 500, 250, color.RGBA{R: 60, G: 180, B: 110, A: 255})
+
+	path1 := filepath.Join(dir, "pasted-img-1.png")
+	path2 := filepath.Join(dir, "pasted-img-2.png")
+	if err := os.WriteFile(path1, raw1, 0o600); err != nil {
+		t.Fatalf("WriteFile path1: %v", err)
+	}
+	if err := os.WriteFile(path2, raw2, 0o600); err != nil {
+		t.Fatalf("WriteFile path2: %v", err)
+	}
+	thumb1, err := ui.DecodeBitmapScaled(raw1, AttachmentThumbMaxSidePX)
+	if err != nil || thumb1 == nil {
+		t.Fatalf("DecodeBitmapScaled thumb1: %v", err)
+	}
+	thumb2, err := ui.DecodeBitmapScaled(raw2, AttachmentThumbMaxSidePX)
+	if err != nil || thumb2 == nil {
+		t.Fatalf("DecodeBitmapScaled thumb2: %v", err)
+	}
+	thumbMem, err := ui.DecodeBitmapScaled(rawMem, AttachmentThumbMaxSidePX)
+	if err != nil || thumbMem == nil {
+		t.Fatalf("DecodeBitmapScaled thumbMem: %v", err)
+	}
+
+	st := NewSessionState("s-lb-orig", "Lightbox Original")
+	uRow := NewMessageRow("u-img", "t1", RoleUser, "See screenshots", false)
+	uRow.Attachments = []Attachment{
+		{ID: "img-1", Name: "pasted-img-1.png", Path: path1, MimeType: "image/png", Thumb: thumb1},
+		{ID: "img-2", Name: "pasted-img-2.png", Path: path2, MimeType: "image/png", Thumb: thumb2},
+	}
+	st.AppendRow(uRow)
+
+	tt := ui.NewTester(func() {
+		ChatView(ChatViewProps{Tokens: testChatTokens(), State: st})
+	}, 1000, 720)
+	defer tt.Close()
+	tt.Frame()
+
+	waitLightboxSize := func(wantW, wantH int) {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			tt.Frame()
+			if cur := st.Lightbox.Peek(); cur != nil && cur.fullRes {
+				if bmp, ok := cur.Source.(*ui.Bitmap); ok && bmp != nil {
+					w, h := bmp.Size()
+					if w == wantW && h == wantH {
+						return
+					}
+				}
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		cur := st.Lightbox.Peek()
+		t.Fatalf("lightbox did not upgrade to %dx%d: cur=%+v texts=%v", wantW, wantH, cur, tt.Texts())
+	}
+
+	if err := tt.Click("Preview pasted-img-1.png"); err != nil {
+		t.Fatalf("click user message image tile: %v", err)
+	}
+	waitLightboxSize(640, 320)
+	tt.Frame()
+	if !tt.HasText("640 \u00d7 320") {
+		t.Fatalf("expected original dimensions '640 × 320' in lightbox title, texts=%v", tt.Texts())
+	}
+	if imgRect, ok := tt.Find("pasted-img-1.png"); !ok || imgRect.W < 500 {
+		t.Fatalf("expected full-size fitted lightbox image (W>=500), ok=%v rect=%+v", ok, imgRect)
+	}
+
+	st.StepLightboxGallery(1)
+	waitLightboxSize(800, 200)
+	tt.Frame()
+	if !tt.HasText("800 \u00d7 200") {
+		t.Fatalf("expected second gallery image original '800 × 200', texts=%v", tt.Texts())
+	}
+
+	st.CloseLightbox()
+	tt.Frame()
+	st.AddAttachment(Attachment{
+		ID:       "img-mem",
+		Name:     "pasted-mem.png",
+		MimeType: "image/png",
+		Thumb:    thumbMem,
+		RawPNG:   rawMem,
+	})
+	tt.Frame()
+	if err := tt.Click("Preview pasted-mem.png"); err != nil {
+		t.Fatalf("click composer attachment tile: %v", err)
+	}
+	waitLightboxSize(500, 250)
+	tt.Frame()
+	if !tt.HasText("500 \u00d7 250") {
+		t.Fatalf("expected composer attachment original '500 × 250', texts=%v", tt.Texts())
+	}
+	st.CloseLightbox()
+	tt.Frame()
 	assertReactiveClean(t, tt)
 }
