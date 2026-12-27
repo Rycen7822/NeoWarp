@@ -157,6 +157,7 @@ type virtual[T any, K comparable] struct {
 	// wantPart, when set, shows the part of row want from wantY down,
 	// wantH high, rather than the row (reveal).
 	wantPart     bool
+	wantEnd      bool
 	wantY, wantH float32
 	// stale says the items changed since the rows were placed, and
 	// entering that the rows being placed are so, which come in with
@@ -381,6 +382,7 @@ func (v *virtual[T, K]) rowPlace() (int, float64) { return v.anchor, v.off }
 // setRowPlace shows row i at the top of the view, off DIPs into it.
 func (v *virtual[T, K]) setRowPlace(i int, off float64) {
 	v.anchor, v.off, v.keyed = max(i, 0), max(off, 0), false
+	v.wantEnd = false
 	v.e.stopWheel(v.id) // the app takes over from the wheel
 	v.e.mark(v.id, dirtyWindow|dirtyPaint|dirtyAccess)
 }
@@ -433,6 +435,7 @@ func (v *virtual[T, K]) scrollBy(dy float64) bool {
 		// far from their estimate.
 		v.keyed = false
 	}
+	v.wantEnd = false
 	v.userMoved = true
 	v.e.mark(v.id, dirtyWindow|dirtyPaint|dirtyAccess)
 	return true
@@ -541,6 +544,7 @@ func (v *virtual[T, K]) reveal(y, h float32) {
 // says: to where the heights known put it, the row landing where its own
 // put it as the glide ends.
 func (v *virtual[T, K]) glideTo(i int, align style.Alignment, a []Animation) {
+	v.wantEnd = false
 	e := v.e
 	if len(a) == 0 || e.reduceMotion || e.instant || !v.laid || i < 0 || i >= v.n {
 		v.show(i, align)
@@ -589,7 +593,16 @@ func (v *virtual[T, K]) landed() {
 // shows it at the top, End at the bottom, Center in the middle, and 0 as
 // little scrolling as shows it.
 func (v *virtual[T, K]) show(i int, align style.Alignment) {
-	v.want, v.wantAlign, v.wantPart = i, align, false
+	v.want, v.wantAlign, v.wantPart, v.wantEnd = i, align, false, false
+	v.takeOver()
+	v.e.mark(v.id, dirtyWindow|dirtyPaint|dirtyAccess)
+}
+
+func (v *virtual[T, K]) showEnd() {
+	v.following, v.lagFrom, v.userMoved = true, 0, false
+	v.want, v.wantPart, v.wantEnd = -1, false, true
+	v.ends.seen = false
+	v.frameAt = time.Time{}
 	v.takeOver()
 	v.e.mark(v.id, dirtyWindow|dirtyPaint|dirtyAccess)
 }
@@ -1015,6 +1028,12 @@ func (v *virtual[T, K]) layout(full bool) {
 	v.off = max(v.off, 0)
 	if v.held != nil {
 		v.keepHeld()
+	}
+	if v.wantEnd {
+		if v.n > 0 {
+			v.want, v.wantAlign, v.wantPart = v.n-1, style.End, false
+		}
+		v.wantEnd = false
 	}
 	// pinned says the view glides to its end, the bottom of the last row
 	// showing at bottomAt.

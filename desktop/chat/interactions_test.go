@@ -5608,3 +5608,120 @@ func TestGeminiArtifactTurnDiffSkipsInlineRenderAndOpensExternally(t *testing.T)
 	}
 	assertReactiveClean(t, tt)
 }
+
+func TestChatSendMessageJumpsImmediatelyToBottom(t *testing.T) {
+	state := NewSessionState("s-send-scroll", "Send Scroll")
+	for i := 1; i <= 24; i++ {
+		role := RoleUser
+		if i%2 == 0 {
+			role = RoleAssistant
+		}
+		state.AppendRow(NewMessageRow(
+			fmt.Sprintf("m-%d", i),
+			fmt.Sprintf("t-%d", (i+1)/2),
+			role,
+			fmt.Sprintf("Historical message %d\nSecond line of message %d\nThird line.", i, i),
+			false,
+		))
+	}
+
+	sendSeq := 0
+	actions := &CallbackActions{
+		OnSend: func(p SendPayload) {
+			sendSeq++
+			id := fmt.Sprintf("u-sent-%d", sendSeq)
+			state.AppendRow(NewMessageRow(id, "", RoleUser, p.Text, false))
+			state.Busy.Set(true)
+			state.ActivityLine.Set("处理中...")
+			state.FollowingEnd.Set(true)
+			state.ScrollToEnd()
+		},
+	}
+
+	tt := ui.NewTester(func() {
+		ChatView(ChatViewProps{Tokens: testChatTokens(), State: state, Actions: actions})
+	}, 900, 620)
+	defer tt.Close()
+	tt.Frame()
+
+	assertAtBottomWithRow := func(label, rowLabel string) {
+		t.Helper()
+		listRect, ok := tt.Find("Chat messages")
+		if !ok {
+			t.Fatalf("%s: Chat messages list not found", label)
+		}
+		rowRect, ok := tt.Find(rowLabel)
+		if !ok {
+			t.Fatalf("%s: sent row %q not rendered in viewport (y=%.1f maxY=%.1f)",
+				label, rowLabel, state.Scroll.Y(), state.Scroll.MaxY())
+		}
+		if rowRect.Y+rowRect.H > listRect.Y+listRect.H+1 {
+			t.Fatalf("%s: sent row %q bottom %.1f clipped below list bottom %.1f (y=%.1f maxY=%.1f)",
+				label, rowLabel, rowRect.Y+rowRect.H, listRect.Y+listRect.H, state.Scroll.Y(), state.Scroll.MaxY())
+		}
+		if _, shown := tt.Find("Jump to latest"); shown {
+			t.Fatalf("%s: Jump to latest button unexpectedly shown (y=%.1f maxY=%.1f)",
+				label, state.Scroll.Y(), state.Scroll.MaxY())
+		}
+		if !state.FollowingEnd.Peek() {
+			t.Fatalf("%s: expected FollowingEnd=true after send", label)
+		}
+		if dist := state.Scroll.MaxY() - state.Scroll.Y(); dist > 2 {
+			t.Fatalf("%s: expected list at bottom after send, dist=%.1f (y=%.1f maxY=%.1f)",
+				label, dist, state.Scroll.Y(), state.Scroll.MaxY())
+		}
+	}
+
+	if err := tt.Focus("Message input"); err != nil {
+		t.Fatalf("focus Message input: %v", err)
+	}
+	state.Draft.Set("First freshly sent message\nwith a second line")
+	tt.Frame()
+	tt.Key(0, ui.KeyEnter)
+	assertAtBottomWithRow("at-bottom Enter send (1st frame)", "User message u-sent-1")
+
+	reply := NewMessageRow("a-live-1", "t-live-1", RoleAssistant, "Starting reply...", true)
+	state.AppendRow(reply)
+	tt.Frame()
+	reply.AppendText("\nLine 2\nLine 3\nLine 4\nLine 5\nLine 6")
+	tt.Advance(time.Second)
+	tt.Frame()
+	assertAtBottomWithRow("streaming after send", "Message a-live-1")
+	reply.MarkDone()
+	state.Busy.Set(false)
+	state.ActivityLine.Set("")
+	tt.Frame()
+
+	listRect, _ := tt.Find("Chat messages")
+	cx, cy := listRect.X+listRect.W/2, listRect.Y+listRect.H/2
+	for range 8 {
+		tt.Wheel(ui.Point{X: cx, Y: cy}, 0, -240, true, 0)
+		tt.Frame()
+	}
+	tt.Advance(200 * time.Millisecond)
+	tt.Frame()
+	if state.FollowingEnd.Peek() {
+		t.Fatal("expected FollowingEnd=false after scrolling up")
+	}
+	if _, shown := tt.Find("Jump to latest"); !shown {
+		t.Fatal("expected Jump to latest button visible after scrolling up")
+	}
+	if err := tt.Focus("Message input"); err != nil {
+		t.Fatalf("refocus Message input: %v", err)
+	}
+	state.Draft.Set("Second message sent while scrolled up")
+	tt.Frame()
+	tt.Key(0, ui.KeyEnter)
+	assertAtBottomWithRow("scrolled-up Enter send (1st frame)", "User message u-sent-2")
+	state.Busy.Set(false)
+	state.ActivityLine.Set("")
+	tt.Frame()
+
+	state.Draft.Set("Third message sent via click button")
+	tt.Frame()
+	if err := tt.Click("Send message"); err != nil {
+		t.Fatalf("click Send message: %v", err)
+	}
+	assertAtBottomWithRow("at-bottom button send (1st frame)", "User message u-sent-3")
+	assertReactiveClean(t, tt)
+}

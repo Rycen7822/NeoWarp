@@ -309,6 +309,69 @@ func TestListAtEndShowsInTheSameFrame(t *testing.T) {
 	}
 }
 
+func TestListScrollToEndWithBatchedAppend(t *testing.T) {
+	items := NewSignalFunc(ints(50), nil)
+	var l *ListElement[int, int]
+	var nextCount int
+	tt := NewTester(func() {
+		Column().Style(style.Height(style.Fill)).Children(func() {
+			l = List(items, self, textRow).RowHeight(20).FollowEnd().FollowAnimation(Smooth).Style(style.Height(200))
+			Button("Send").OnClick(func() {
+				items.Set(ints(nextCount))
+				l.ScrollToEnd()
+			})
+		})
+	}, 300, 260)
+
+	// Already at end: batched append + ScrollToEnd snaps to the new last row.
+	nextCount = 51
+	if err := tt.Click("Send"); err != nil {
+		t.Fatal(err)
+	}
+	if end, bottom, ok := lastRowEnd(l); !ok || abs32(end-bottom) > 0.01 || !l.AtEnd() {
+		t.Fatalf("at-end send: row 50 ends at %v (%v), want %v; AtEnd=%v", end, ok, bottom, l.AtEnd())
+	}
+
+	// FollowEnd must remain armed for subsequent streaming appends.
+	items.Set(ints(52))
+	tt.Advance(time.Second)
+	if end, bottom, ok := lastRowEnd(l); !ok || abs32(end-bottom) > 0.01 || !l.AtEnd() {
+		t.Fatalf("after follow-up append: row 51 ends at %v (%v), want %v; AtEnd=%v", end, ok, bottom, l.AtEnd())
+	}
+
+	// Scrolled up: batched append + ScrollToEnd still snaps to the new last row.
+	tt.Scroll(Point{100, 100}, 0, -240)
+	if l.AtEnd() {
+		t.Fatal("expected scrolled away from end")
+	}
+	nextCount = 53
+	if err := tt.Click("Send"); err != nil {
+		t.Fatal(err)
+	}
+	if end, bottom, ok := lastRowEnd(l); !ok || abs32(end-bottom) > 0.01 || !l.AtEnd() {
+		t.Fatalf("scrolled-up send: row 52 ends at %v (%v), want %v; AtEnd=%v", end, ok, bottom, l.AtEnd())
+	}
+
+	// Empty list becoming overflowing in one batch with ScrollToEnd lands at end.
+	items.Set(ints(0))
+	tt.Frame()
+	nextCount = 30
+	if err := tt.Click("Send"); err != nil {
+		t.Fatal(err)
+	}
+	if end, bottom, ok := lastRowEnd(l); !ok || abs32(end-bottom) > 0.01 || !l.AtEnd() {
+		t.Fatalf("empty->30 send: row 29 ends at %v (%v), want %v; AtEnd=%v", end, ok, bottom, l.AtEnd())
+	}
+
+	// Explicit navigation after ScrollToEnd in the same frame takes precedence.
+	l.ScrollToEnd()
+	l.ScrollTo(0, style.Start)
+	tt.Frame()
+	if first, _ := l.Visible(); first != 0 || l.AtEnd() {
+		t.Fatalf("ScrollTo(0) after ScrollToEnd: first=%d AtEnd=%v, want first=0 AtEnd=false", first, l.AtEnd())
+	}
+}
+
 // inLayout reports whether the engine's layout called the caller.
 func inLayout() bool {
 	pcs := make([]uintptr, 64)

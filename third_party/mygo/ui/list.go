@@ -698,7 +698,7 @@ func (l *ListElement[T, K]) Reveal(i int, y, h float32) {
 	if l.Valid() {
 		v := l.v
 		v.held = nil
-		v.want, v.wantPart, v.wantY, v.wantH = i, true, y, h
+		v.want, v.wantPart, v.wantY, v.wantH, v.wantEnd = i, true, y, h, false
 		v.takeOver()
 		v.e.mark(v.id, dirtyWindow|dirtyPaint|dirtyAccess)
 	}
@@ -811,7 +811,7 @@ func (l *ListElement[T, K]) FollowAnimation(a Animation) *ListElement[T, K] {
 // once it shows it, as when the user scrolls back to it.
 func (l *ListElement[T, K]) HoldPlace() {
 	if l.Valid() {
-		l.v.following, l.v.lagFrom = false, 0
+		l.v.following, l.v.lagFrom, l.v.wantEnd = false, 0, false
 		// For the next layout, which follows on if nothing grew.
 		l.c.e.mark(l.id, dirtyWindow)
 	}
@@ -831,12 +831,10 @@ func (l *ListElement[T, K]) AtEnd() bool {
 // ScrollToEnd scrolls the list to its end, which a list with FollowEnd
 // follows again.
 func (l *ListElement[T, K]) ScrollToEnd() {
-	if !l.Valid() || l.v.n == 0 {
+	if !l.Valid() {
 		return
 	}
-	v := l.v
-	v.following, v.lagFrom = true, 0
-	v.show(v.n-1, style.End)
+	l.v.showEnd()
 }
 
 // Header says which items head sections: the header of the section at the
