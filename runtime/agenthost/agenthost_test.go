@@ -1,0 +1,1195 @@
+package agenthost
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/Rycen7822/NeoWarp/core/chat/adapters"
+	"github.com/Rycen7822/NeoWarp/core/chat/adapters/acp"
+	"github.com/Rycen7822/NeoWarp/core/chat/catalog"
+	"github.com/Rycen7822/NeoWarp/platform/ipc"
+	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
+)
+
+type fakeLiveSession struct {
+	id         string
+	instanceID int64
+	cfg        adapters.SessionConfig
+
+	mu              sync.Mutex
+	closed          bool
+	closeCount      int
+	sentReqs        []adapters.PromptRequest
+	interruptCount  int
+	compactInstrs   []string
+	models          [][2]string
+	modes           []adapters.PermissionMode
+	planModes       []bool
+	reasonings      []string
+	reverts         []string
+	commands        []adapters.SlashCommand
+	sendFn          func(ctx context.Context, s *fakeLiveSession, req adapters.PromptRequest) error
+	compactFn       func(ctx context.Context, s *fakeLiveSession, instructions string) error
+	onCloseNotifyCh chan struct{}
+}
+
+func (f *fakeLiveSession) SessionID() string { return f.id }
+
+func (f *fakeLiveSession) Send(ctx context.Context, req adapters.PromptRequest) error {
+	f.mu.Lock()
+	f.sentReqs = append(f.sentReqs, req)
+	fn := f.sendFn
+	f.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, f, req)
+	}
+	return nil
+}
+
+func (f *fakeLiveSession) Interrupt(_ context.Context) error {
+	f.mu.Lock()
+	f.interruptCount++
+	f.mu.Unlock()
+	return nil
+}
+
+func (f *fakeLiveSession) SetModel(_ context.Context, model, effort string) error {
+	f.mu.Lock()
+	f.models = append(f.models, [2]string{model, effort})
+	f.mu.Unlock()
+	return nil
+}
+
+func (f *fakeLiveSession) SetPermissionMode(_ context.Context, mode adapters.PermissionMode) error {
+	f.mu.Lock()
+	f.modes = append(f.modes, mode)
+	f.mu.Unlock()
+	return nil
+}
+
+func (f *fakeLiveSession) SetPlanMode(_ context.Context, enabled bool) error {
+	f.mu.Lock()
+	f.planModes = append(f.planModes, enabled)
+	f.mu.Unlock()
+	return nil
+}
+
+func (f *fakeLiveSession) SetReasoning(_ context.Context, effort string) error {
+	f.mu.Lock()
+	f.reasonings = append(f.reasonings, effort)
+	f.mu.Unlock()
+	return nil
+}
+
+func (f *fakeLiveSession) Compact(ctx context.Context, instructions string) error {
+	f.mu.Lock()
+	f.compactInstrs = append(f.compactInstrs, instructions)
+	fn := f.compactFn
+	f.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, f, instructions)
+	}
+	return nil
+}
+
+func (f *fakeLiveSession) ListCommands(_ context.Context) ([]adapters.SlashCommand, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]adapters.SlashCommand(nil), f.commands...), nil
+}
+
+func (f *fakeLiveSession) Revert(_ context.Context, turnID string) error {
+	f.mu.Lock()
+	f.reverts = append(f.reverts, turnID)
+	f.mu.Unlock()
+	return nil
+}
+
+func (f *fakeLiveSession) Close(_ context.Context) error {
+	f.mu.Lock()
+	f.closed = true
+	f.closeCount++
+	ch := f.onCloseNotifyCh
+	f.onCloseNotifyCh = nil
+	f.mu.Unlock()
+	if ch != nil {
+		close(ch)
+	}
+	return nil
+}
+
+func (f *fakeLiveSession) isClosed() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.closed
+}
+
+type minimalLiveSession struct {
+	id         string
+	lastModel  string
+	lastEffort string
+	lastMode   adapters.PermissionMode
+	closed     atomic.Bool
+}
+
+func (m *minimalLiveSession) SessionID() string { return m.id }
+
+func (m *minimalLiveSession) Send(_ context.Context, _ adapters.PromptRequest) error { return nil }
+
+func (m *minimalLiveSession) Interrupt(_ context.Context) error { return nil }
+
+func (m *minimalLiveSession) SetModel(_ context.Context, model, effort string) error {
+	m.lastModel = model
+	m.lastEffort = effort
+	return nil
+}
+
+func (m *minimalLiveSession) SetPermissionMode(_ context.Context, mode adapters.PermissionMode) error {
+	m.lastMode = mode
+	return nil
+}
+
+func (m *minimalLiveSession) Close(_ context.Context) error {
+	m.closed.Store(true)
+	return nil
+}
+
+type funcAdapter struct {
+	provider string
+	openFn   func(ctx context.Context, cfg adapters.SessionConfig) (adapters.LiveSession, error)
+}
+
+func (a *funcAdapter) Descriptor() rpcv1.AgentDescriptor {
+	return rpcv1.AgentDescriptor{AdapterID: "test-" + a.provider, Provider: a.provider}
+}
+
+func (a *funcAdapter) Open(ctx context.Context, cfg adapters.SessionConfig) (adapters.LiveSession, error) {
+	return a.openFn(ctx, cfg)
+}
+
+func (a *funcAdapter) ProbeModels(_ context.Context, _ catalog.Scope) (catalog.ProbeResult, error) {
+	return catalog.ProbeResult{}, nil
+}
+
+func startInProcessHost(
+	t *testing.T,
+	name string,
+	cfg ServerConfig,
+) (*Server, ipc.Endpoint, func()) {
+	t.Helper()
+	dir := t.TempDir()
+	ep, err := ipc.NamedEndpoint(dir, name)
+	if err != nil {
+		t.Fatalf("NamedEndpoint: %v", err)
+	}
+	ln, err := ipc.Listen(ep)
+	if err != nil {
+		t.Fatalf("Listen: %v", err)
+	}
+	cfg.Endpoint = ln.Endpoint()
+	if cfg.Version == "" {
+		cfg.Version = "1.0.0-test"
+	}
+	if cfg.BinaryHash == "" {
+		cfg.BinaryHash = "abcdef0123456789"
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	userIdle := cfg.OnIdleExit
+	cfg.OnIdleExit = func() {
+		if userIdle != nil {
+			userIdle()
+		}
+		cancel()
+	}
+	srv := NewServer(cfg)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = srv.IPCServer().Serve(ctx, ln)
+	}()
+	cleanup := func() {
+		cancel()
+		_ = ln.Close()
+		srv.Close()
+		<-done
+	}
+	return srv, ln.Endpoint(), cleanup
+}
+
+func waitUntil(t *testing.T, timeout time.Duration, desc string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s", desc)
+}
+
+func TestMidTurnStreamSurvivesDetachDisconnectAndRingReplayInExactOrder(t *testing.T) {
+	const totalDeltas = 32
+	part1Done := make(chan struct{})
+	releaseDetachedBurst := make(chan struct{})
+	detachedBurstDone := make(chan struct{})
+	releaseFinalBurst := make(chan struct{})
+
+	var sessInst *fakeLiveSession
+	factory := func(provider string) (adapters.Adapter, error) {
+		return &funcAdapter{
+			provider: provider,
+			openFn: func(_ context.Context, cfg adapters.SessionConfig) (adapters.LiveSession, error) {
+				s := &fakeLiveSession{
+					id:         "prov-sess-stream-1",
+					instanceID: 1,
+					cfg:        cfg,
+					sendFn: func(runCtx context.Context, fs *fakeLiveSession, _ adapters.PromptRequest) error {
+						fs.cfg.OnEvent(adapters.SessionEvent{
+							Kind:      adapters.EventTurnStarted,
+							SessionID: fs.id,
+							TurnID:    "turn-1",
+						})
+						for i := 1; i <= 5; i++ {
+							fs.cfg.OnEvent(adapters.SessionEvent{
+								Kind:      adapters.EventTextDelta,
+								SessionID: fs.id,
+								TurnID:    "turn-1",
+								Delta:     fmt.Sprintf("tok-%02d", i),
+							})
+						}
+						close(part1Done)
+
+						select {
+						case <-releaseDetachedBurst:
+						case <-runCtx.Done():
+							return runCtx.Err()
+						}
+
+						fs.cfg.OnEvent(adapters.SessionEvent{
+							Kind:      adapters.EventCompactionStart,
+							SessionID: fs.id,
+							TurnID:    "turn-1",
+						})
+						for i := 6; i <= 20; i++ {
+							fs.cfg.OnEvent(adapters.SessionEvent{
+								Kind:      adapters.EventTextDelta,
+								SessionID: fs.id,
+								TurnID:    "turn-1",
+								Delta:     fmt.Sprintf("tok-%02d", i),
+							})
+						}
+						fs.cfg.OnEvent(adapters.SessionEvent{
+							Kind:      adapters.EventCompaction,
+							SessionID: fs.id,
+							TurnID:    "turn-1",
+							Detail:    "compacted",
+						})
+						fs.cfg.OnEvent(adapters.SessionEvent{
+							Kind:      adapters.EventUsage,
+							SessionID: fs.id,
+							TurnID:    "turn-1",
+							Usage: &adapters.TokenUsage{
+								InputTokens:          100,
+								OutputTokens:         50,
+								PreserveContext:      true,
+								AuthoritativeContext: true,
+								TurnCumulative:       true,
+							},
+						})
+						close(detachedBurstDone)
+
+						select {
+						case <-releaseFinalBurst:
+						case <-runCtx.Done():
+							return runCtx.Err()
+						}
+
+						for i := 21; i <= totalDeltas; i++ {
+							fs.cfg.OnEvent(adapters.SessionEvent{
+								Kind:      adapters.EventTextDelta,
+								SessionID: fs.id,
+								TurnID:    "turn-1",
+								Delta:     fmt.Sprintf("tok-%02d", i),
+							})
+						}
+						fs.cfg.OnEvent(adapters.SessionEvent{
+							Kind:       adapters.EventTurnCompleted,
+							SessionID:  fs.id,
+							TurnID:     "turn-1",
+							StopReason: "end_turn",
+						})
+						return nil
+					},
+				}
+				sessInst = s
+				return s, nil
+			},
+		}, nil
+	}
+
+	_, ep, cleanup := startInProcessHost(t, "agent-stream", ServerConfig{
+		GraceTimeout:   10 * time.Second,
+		IdleTimeout:    10 * time.Second,
+		AdapterFactory: factory,
+	})
+	defer cleanup()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	mgr1 := NewManager(ManagerConfig{DefaultEndpoint: &ep})
+	cli1, err := mgr1.EnsureConnected(ctx)
+	if err != nil {
+		t.Fatalf("EnsureConnected: %v", err)
+	}
+	for _, feat := range []string{FeatureDetachV1, FeatureRingReplayV1, FeatureWarmIdleV1, FeatureReloadV1} {
+		if !cli1.HasFeature(feat) {
+			t.Fatalf("missing required hello feature %q", feat)
+		}
+	}
+
+	var mu sync.Mutex
+	var allEvents []adapters.SessionEvent
+	recordEvent := func(ev adapters.SessionEvent) {
+		mu.Lock()
+		allEvents = append(allEvents, ev)
+		mu.Unlock()
+	}
+
+	rs1, _, reused, err := mgr1.OpenOrReattach(ctx, OpenOrReattachParams{
+		SessionKey: "chat-sess-1",
+		Provider:   "codex",
+		Config:     adapters.SessionConfig{CWD: t.TempDir()},
+		Hooks:      SessionHooks{OnEvent: recordEvent},
+	})
+	if err != nil || reused {
+		t.Fatalf("OpenOrReattach initial: reused=%v err=%v", reused, err)
+	}
+	ref := rs1.HostRef()
+
+	sendDone := make(chan error, 1)
+	go func() {
+		sendDone <- rs1.Send(ctx, adapters.PromptRequest{Text: "hello stream"})
+	}()
+
+	<-part1Done
+	waitUntil(t, 3*time.Second, "client 1 to receive initial 6 events", func() bool {
+		return rs1.LastSeq() >= 6
+	})
+
+	lastSeqBeforeDetach := rs1.LastSeq()
+	if err := rs1.Detach(); err != nil {
+		t.Fatalf("Detach: %v", err)
+	}
+	mgr1.Close()
+
+	if sessInst.isClosed() {
+		t.Fatal("underlying session was closed on detach")
+	}
+
+	close(releaseDetachedBurst)
+	<-detachedBurstDone
+
+	mgr2 := NewManager(ManagerConfig{DefaultEndpoint: &ep})
+	defer mgr2.Close()
+
+	close(releaseFinalBurst)
+
+	rs2, attachRes, reused2, err := mgr2.OpenOrReattach(ctx, OpenOrReattachParams{
+		SessionKey: "chat-sess-1",
+		Provider:   "codex",
+		Ref:        &ref,
+		AfterSeq:   lastSeqBeforeDetach,
+		Hooks:      SessionHooks{OnEvent: recordEvent},
+	})
+	if err != nil || !reused2 {
+		t.Fatalf("OpenOrReattach after detach: reused=%v err=%v", reused2, err)
+	}
+	if attachRes.HostedID != ref.HostedID {
+		t.Fatalf("HostedID changed across reattach: got %q want %q", attachRes.HostedID, ref.HostedID)
+	}
+
+	const wantTotalEvents = 1 + totalDeltas + 3 + 1
+	waitUntil(t, 5*time.Second, "client 2 to receive all events through turn_completed", func() bool {
+		mu.Lock()
+		n := len(allEvents)
+		mu.Unlock()
+		return n >= wantTotalEvents && rs2.LastSeq() == wantTotalEvents
+	})
+
+	mu.Lock()
+	got := append([]adapters.SessionEvent(nil), allEvents...)
+	mu.Unlock()
+
+	if len(got) != wantTotalEvents {
+		t.Fatalf("total events = %d, want %d", len(got), wantTotalEvents)
+	}
+	if got[0].Kind != adapters.EventTurnStarted {
+		t.Fatalf("event[0] = %q, want turn_started", got[0].Kind)
+	}
+	if got[len(got)-1].Kind != adapters.EventTurnCompleted {
+		t.Fatalf("last event = %q, want turn_completed", got[len(got)-1].Kind)
+	}
+
+	deltaIdx := 0
+	var gotUsage *adapters.TokenUsage
+	sawCompStart, sawCompEnd := false, false
+	for _, ev := range got {
+		switch ev.Kind {
+		case adapters.EventTextDelta:
+			deltaIdx++
+			want := fmt.Sprintf("tok-%02d", deltaIdx)
+			if ev.Delta != want {
+				t.Fatalf("delta[%d] = %q, want %q", deltaIdx, ev.Delta, want)
+			}
+		case adapters.EventCompactionStart:
+			sawCompStart = true
+		case adapters.EventCompaction:
+			sawCompEnd = true
+		case adapters.EventUsage:
+			gotUsage = ev.Usage
+		}
+	}
+	if deltaIdx != totalDeltas {
+		t.Fatalf("received %d text deltas, want %d", deltaIdx, totalDeltas)
+	}
+	if !sawCompStart || !sawCompEnd {
+		t.Fatalf("compaction events lost: start=%v end=%v", sawCompStart, sawCompEnd)
+	}
+	if gotUsage == nil || !gotUsage.PreserveContext || !gotUsage.AuthoritativeContext || !gotUsage.TurnCumulative {
+		t.Fatalf("TokenUsage non-JSON flags not preserved across IPC: %+v", gotUsage)
+	}
+
+	select {
+	case <-sendDone:
+	case <-time.After(2 * time.Second):
+	}
+}
+
+func TestWarmIdleSessionSurvivesDetachAndReusesExactUnderlyingInstance(t *testing.T) {
+	var openCount atomic.Int64
+	var mu sync.Mutex
+	var created []*fakeLiveSession
+
+	factory := func(provider string) (adapters.Adapter, error) {
+		return &funcAdapter{
+			provider: provider,
+			openFn: func(_ context.Context, cfg adapters.SessionConfig) (adapters.LiveSession, error) {
+				n := openCount.Add(1)
+				s := &fakeLiveSession{
+					id:         fmt.Sprintf("prov-warm-%d", n),
+					instanceID: n,
+					cfg:        cfg,
+					sendFn: func(_ context.Context, fs *fakeLiveSession, req adapters.PromptRequest) error {
+						fs.cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnStarted, SessionID: fs.id})
+						fs.cfg.OnEvent(adapters.SessionEvent{
+							Kind:      adapters.EventTextDelta,
+							SessionID: fs.id,
+							Delta:     fmt.Sprintf("inst=%d:%s", fs.instanceID, req.Text),
+						})
+						fs.cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnCompleted, SessionID: fs.id})
+						return nil
+					},
+				}
+				mu.Lock()
+				created = append(created, s)
+				mu.Unlock()
+				return s, nil
+			},
+		}, nil
+	}
+
+	dataDir := t.TempDir()
+	_, ep, cleanup := startInProcessHost(t, "agent-warm", ServerConfig{
+		GraceTimeout:   10 * time.Second,
+		IdleTimeout:    10 * time.Second,
+		AdapterFactory: factory,
+	})
+	defer cleanup()
+
+	leasePath, err := ipc.WriteHostLease(dataDir, ipc.HostLease{
+		Role:            "agent",
+		Version:         "1.0.0-test",
+		BinaryHash:      "abcdef0123456789",
+		ProtocolVersion: ProtocolVersion,
+		EndpointKind:    string(ep.Kind),
+		EndpointAddress: ep.Address,
+	})
+	if err != nil {
+		t.Fatalf("WriteHostLease: %v", err)
+	}
+	defer ipc.RemoveHostLease(leasePath)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	mgr1 := NewManager(ManagerConfig{DataDir: dataDir, DefaultEndpoint: &ep})
+	var got1 []string
+	var evMu sync.Mutex
+	rs1, _, reused1, err := mgr1.OpenOrReattach(ctx, OpenOrReattachParams{
+		SessionKey: "warm-key-1",
+		Provider:   "claude",
+		Config:     adapters.SessionConfig{CWD: t.TempDir()},
+		Hooks: SessionHooks{OnEvent: func(ev adapters.SessionEvent) {
+			if ev.Kind == adapters.EventTextDelta {
+				evMu.Lock()
+				got1 = append(got1, ev.Delta)
+				evMu.Unlock()
+			}
+		}},
+	})
+	if err != nil || reused1 {
+		t.Fatalf("initial open: reused=%v err=%v", reused1, err)
+	}
+	hostedID1 := rs1.HostedID()
+	if err := rs1.Send(ctx, adapters.PromptRequest{Text: "turn1"}); err != nil {
+		t.Fatalf("Send turn1: %v", err)
+	}
+	waitUntil(t, 3*time.Second, "turn1 complete", func() bool {
+		return rs1.LastSeq() >= 3
+	})
+	seqAfterTurn1 := rs1.LastSeq()
+
+	if err := rs1.Detach(); err != nil {
+		t.Fatalf("Detach: %v", err)
+	}
+	mgr1.Close()
+
+	mgr2 := NewManager(ManagerConfig{DataDir: dataDir})
+	defer mgr2.Close()
+
+	var got2 []string
+	rs2, attachRes2, reused2, err := mgr2.OpenOrReattach(ctx, OpenOrReattachParams{
+		SessionKey: "warm-key-1",
+		Provider:   "claude",
+		AfterSeq:   seqAfterTurn1,
+		Hooks: SessionHooks{OnEvent: func(ev adapters.SessionEvent) {
+			if ev.Kind == adapters.EventTextDelta {
+				evMu.Lock()
+				got2 = append(got2, ev.Delta)
+				evMu.Unlock()
+			}
+		}},
+	})
+	if err != nil || !reused2 {
+		t.Fatalf("reattach warm idle session: reused=%v err=%v", reused2, err)
+	}
+	if rs2.HostedID() != hostedID1 || rs2.SessionID() != "prov-warm-1" {
+		t.Fatalf("session identity mismatch: hosted=%q prov=%q", rs2.HostedID(), rs2.SessionID())
+	}
+	if attachRes2.Busy {
+		t.Fatal("warm idle session should report Busy=false")
+	}
+	if openCount.Load() != 1 {
+		t.Fatalf("openCount = %d, want 1 (zero cold restarts)", openCount.Load())
+	}
+
+	if err := rs2.Send(ctx, adapters.PromptRequest{Text: "turn2"}); err != nil {
+		t.Fatalf("Send turn2: %v", err)
+	}
+	waitUntil(t, 3*time.Second, "turn2 output", func() bool {
+		evMu.Lock()
+		defer evMu.Unlock()
+		return len(got2) == 1 && got2[0] == "inst=1:turn2"
+	})
+	if openCount.Load() != 1 {
+		t.Fatalf("openCount after turn2 = %d, want 1", openCount.Load())
+	}
+}
+
+func TestPendingInboundApprovalSurvivesDetachAndReattach(t *testing.T) {
+	inboundTriggered := make(chan struct{})
+	decisionResultCh := make(chan adapters.InboundDecision, 1)
+	decisionErrCh := make(chan error, 1)
+
+	factory := func(provider string) (adapters.Adapter, error) {
+		return &funcAdapter{
+			provider: provider,
+			openFn: func(_ context.Context, cfg adapters.SessionConfig) (adapters.LiveSession, error) {
+				return &fakeLiveSession{
+					id:         "prov-inb-1",
+					instanceID: 1,
+					cfg:        cfg,
+					sendFn: func(runCtx context.Context, fs *fakeLiveSession, _ adapters.PromptRequest) error {
+						fs.cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnStarted, SessionID: fs.id})
+						close(inboundTriggered)
+						dec, err := fs.cfg.OnInboundRequest(runCtx, adapters.InboundRequest{
+							RequestID:               "req-approve-42",
+							Kind:                    "approval",
+							ToolName:                "bash",
+							ToolUseID:               "tu-1",
+							RequiresUserInteraction: true,
+							Payload:                 json.RawMessage(`{"cmd":"go test ./..."}`),
+						})
+						if err != nil {
+							decisionErrCh <- err
+							return err
+						}
+						decisionResultCh <- dec
+						fs.cfg.OnEvent(adapters.SessionEvent{
+							Kind:      adapters.EventTextDelta,
+							SessionID: fs.id,
+							Delta:     "approved-and-ran",
+						})
+						fs.cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnCompleted, SessionID: fs.id})
+						return nil
+					},
+				}, nil
+			},
+		}, nil
+	}
+
+	_, ep, cleanup := startInProcessHost(t, "agent-inbound", ServerConfig{
+		GraceTimeout:   10 * time.Second,
+		IdleTimeout:    10 * time.Second,
+		AdapterFactory: factory,
+	})
+	defer cleanup()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	mgr1 := NewManager(ManagerConfig{DefaultEndpoint: &ep})
+	client1SawPrompt := make(chan adapters.InboundRequest, 1)
+	rs1, _, _, err := mgr1.OpenOrReattach(ctx, OpenOrReattachParams{
+		SessionKey: "inbound-sess-1",
+		Provider:   "claude",
+		Hooks: SessionHooks{
+			OnInboundRequest: func(reqCtx context.Context, req adapters.InboundRequest) (adapters.InboundDecision, error) {
+				client1SawPrompt <- req
+				<-reqCtx.Done()
+				return adapters.InboundDecision{}, reqCtx.Err()
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("OpenOrReattach client1: %v", err)
+	}
+	ref := rs1.HostRef()
+
+	go func() {
+		_ = rs1.Send(ctx, adapters.PromptRequest{Text: "run command"})
+	}()
+
+	<-inboundTriggered
+	select {
+	case req := <-client1SawPrompt:
+		if req.RequestID != "req-approve-42" || req.ToolName != "bash" {
+			t.Fatalf("unexpected inbound req on client1: %+v", req)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for inbound request on client1")
+	}
+
+	seqBeforeDetach := rs1.LastSeq()
+	if err := rs1.Detach(); err != nil {
+		t.Fatalf("Detach: %v", err)
+	}
+	mgr1.Close()
+
+	time.Sleep(80 * time.Millisecond)
+	select {
+	case err := <-decisionErrCh:
+		t.Fatalf("inbound request was prematurely aborted on detach: %v", err)
+	case dec := <-decisionResultCh:
+		t.Fatalf("inbound request unexpectedly resolved while detached: %+v", dec)
+	default:
+	}
+
+	mgr2 := NewManager(ManagerConfig{DefaultEndpoint: &ep})
+	defer mgr2.Close()
+
+	completedCh := make(chan struct{}, 1)
+	client2SawPrompt := make(chan adapters.InboundRequest, 1)
+	rs2, attachRes, reused, err := mgr2.OpenOrReattach(ctx, OpenOrReattachParams{
+		SessionKey: "inbound-sess-1",
+		Provider:   "claude",
+		Ref:        &ref,
+		AfterSeq:   seqBeforeDetach,
+		Hooks: SessionHooks{
+			OnEvent: func(ev adapters.SessionEvent) {
+				if ev.Kind == adapters.EventTurnCompleted {
+					select {
+					case completedCh <- struct{}{}:
+					default:
+					}
+				}
+			},
+			OnInboundRequest: func(_ context.Context, req adapters.InboundRequest) (adapters.InboundDecision, error) {
+				client2SawPrompt <- req
+				return adapters.InboundDecision{
+					Allow:           true,
+					AllowForSession: true,
+					OptionID:        "allow-once",
+				}, nil
+			},
+		},
+	})
+	if err != nil || !reused {
+		t.Fatalf("OpenOrReattach client2: reused=%v err=%v", reused, err)
+	}
+	defer func() { _ = rs2.Close(context.Background()) }()
+
+	if len(attachRes.PendingInbound) != 1 || attachRes.PendingInbound[0].RequestID != "req-approve-42" {
+		t.Fatalf("AttachResult.PendingInbound = %+v, want [req-approve-42]", attachRes.PendingInbound)
+	}
+
+	select {
+	case req := <-client2SawPrompt:
+		if req.RequestID != "req-approve-42" {
+			t.Fatalf("unexpected inbound req on client2: %+v", req)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for pending inbound replay on client2")
+	}
+
+	select {
+	case err := <-decisionErrCh:
+		t.Fatalf("adapter received inbound error: %v", err)
+	case dec := <-decisionResultCh:
+		if !dec.Allow || !dec.AllowForSession || dec.OptionID != "allow-once" {
+			t.Fatalf("unexpected decision received by adapter: %+v", dec)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for adapter to receive approval decision")
+	}
+
+	select {
+	case <-completedCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for turn completion after inbound approval")
+	}
+}
+
+func TestAgentCloseImmediatelyTearsDownSession(t *testing.T) {
+	closedCh := make(chan struct{})
+	var inst *fakeLiveSession
+	factory := func(provider string) (adapters.Adapter, error) {
+		return &funcAdapter{
+			provider: provider,
+			openFn: func(_ context.Context, cfg adapters.SessionConfig) (adapters.LiveSession, error) {
+				inst = &fakeLiveSession{
+					id:              "prov-close-1",
+					cfg:             cfg,
+					onCloseNotifyCh: closedCh,
+				}
+				return inst, nil
+			},
+		}, nil
+	}
+
+	_, ep, cleanup := startInProcessHost(t, "agent-close", ServerConfig{
+		GraceTimeout:   30 * time.Second,
+		IdleTimeout:    30 * time.Second,
+		AdapterFactory: factory,
+	})
+	defer cleanup()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	mgr := NewManager(ManagerConfig{DefaultEndpoint: &ep})
+	defer mgr.Close()
+
+	rs, _, _, err := mgr.OpenOrReattach(ctx, OpenOrReattachParams{
+		SessionKey: "close-sess-1",
+		Provider:   "codex",
+	})
+	if err != nil {
+		t.Fatalf("OpenOrReattach: %v", err)
+	}
+	ref := rs.HostRef()
+
+	if err := rs.Close(ctx); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	select {
+	case <-closedCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("underlying LiveSession.Close was not called on agent.close")
+	}
+
+	cli, err := mgr.EnsureConnected(ctx)
+	if err != nil {
+		t.Fatalf("EnsureConnected: %v", err)
+	}
+	list, err := cli.List(ctx)
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(list.Sessions) != 0 {
+		t.Fatalf("expected 0 sessions after agent.close, got %+v", list.Sessions)
+	}
+	if _, _, err := mgr.AttachExisting(ctx, ref, 0, SessionHooks{}); err == nil {
+		t.Fatal("expected AttachExisting to fail after agent.close")
+	}
+}
+
+func TestOrphanGraceTimeoutReapsDetachedSessionAndIdleExits(t *testing.T) {
+	closedCh := make(chan struct{})
+	var idleFired atomic.Bool
+
+	factory := func(provider string) (adapters.Adapter, error) {
+		return &funcAdapter{
+			provider: provider,
+			openFn: func(_ context.Context, cfg adapters.SessionConfig) (adapters.LiveSession, error) {
+				return &fakeLiveSession{
+					id:              "prov-orphan-1",
+					cfg:             cfg,
+					onCloseNotifyCh: closedCh,
+				}, nil
+			},
+		}, nil
+	}
+
+	_, ep, cleanup := startInProcessHost(t, "agent-orphan", ServerConfig{
+		GraceTimeout:   120 * time.Millisecond,
+		IdleTimeout:    120 * time.Millisecond,
+		AdapterFactory: factory,
+		OnIdleExit: func() {
+			idleFired.Store(true)
+		},
+	})
+	defer cleanup()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+
+	mgr := NewManager(ManagerConfig{DefaultEndpoint: &ep})
+	rs, _, _, err := mgr.OpenOrReattach(ctx, OpenOrReattachParams{
+		SessionKey: "orphan-sess-1",
+		Provider:   "codex",
+	})
+	if err != nil {
+		t.Fatalf("OpenOrReattach: %v", err)
+	}
+	if err := rs.Detach(); err != nil {
+		t.Fatalf("Detach: %v", err)
+	}
+	mgr.Close()
+
+	select {
+	case <-closedCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("orphaned detached session was not reaped after grace timeout")
+	}
+	waitUntil(t, 3*time.Second, "server idle exit callback", func() bool {
+		return idleFired.Load()
+	})
+}
+
+func TestCapabilitiesErrorsReloadConfigAndMultiHostLeaseDiscovery(t *testing.T) {
+	var fullInst *fakeLiveSession
+	var minInst *minimalLiveSession
+	var restoreFailOnce atomic.Bool
+	restoreFailOnce.Store(true)
+
+	factory := func(provider string) (adapters.Adapter, error) {
+		return &funcAdapter{
+			provider: provider,
+			openFn: func(_ context.Context, cfg adapters.SessionConfig) (adapters.LiveSession, error) {
+				if provider == "restore-err" && restoreFailOnce.Swap(false) {
+					return nil, fmt.Errorf("resume rejected: %w", adapters.ErrSessionRestoreFailed)
+				}
+				if provider == "minimal" {
+					minInst = &minimalLiveSession{id: "min-1"}
+					return minInst, nil
+				}
+				fullInst = &fakeLiveSession{
+					id:  "full-1",
+					cfg: cfg,
+					commands: []adapters.SlashCommand{
+						{Name: "/compact", Description: "Compact conversation"},
+						{Name: "/review", Description: "Review diff"},
+					},
+				}
+				return fullInst, nil
+			},
+		}, nil
+	}
+
+	dataDir := t.TempDir()
+	acpDir := filepath.Join(dataDir, "plugins", "acp.d")
+	if err := os.MkdirAll(acpDir, 0o755); err != nil {
+		t.Fatalf("mkdir acp.d: %v", err)
+	}
+	if _, err := acp.SetOverlayDir(dataDir); err != nil {
+		t.Fatalf("SetOverlayDir: %v", err)
+	}
+	t.Cleanup(func() { _, _ = acp.SetOverlayDir("") })
+
+	var hookCalls atomic.Int32
+	srvOld, epOld, cleanupOld := startInProcessHost(t, "agent-oldhash", ServerConfig{
+		BinaryHash:     "111111111111aaaa",
+		GraceTimeout:   15 * time.Second,
+		IdleTimeout:    15 * time.Second,
+		AdapterFactory: factory,
+	})
+	defer cleanupOld()
+	srvOld.RegisterReloadHook("extplugin", func(_ context.Context) (int, error) {
+		return int(hookCalls.Add(1)), nil
+	})
+
+	_, epNew, cleanupNew := startInProcessHost(t, "agent-newhash", ServerConfig{
+		BinaryHash:     "222222222222bbbb",
+		GraceTimeout:   15 * time.Second,
+		IdleTimeout:    15 * time.Second,
+		AdapterFactory: factory,
+	})
+	defer cleanupNew()
+
+	leaseDir, err := ipc.HostLeaseDir(dataDir)
+	if err != nil {
+		t.Fatalf("HostLeaseDir: %v", err)
+	}
+	if err := os.MkdirAll(leaseDir, 0o700); err != nil {
+		t.Fatalf("mkdir leaseDir: %v", err)
+	}
+	exePath, _ := os.Executable()
+	now := time.Now().UTC()
+	writeSyntheticLease := func(fileName, hash string, ep ipc.Endpoint) {
+		t.Helper()
+		raw, _ := json.Marshal(ipc.HostLease{
+			PID:             os.Getpid(),
+			Role:            "agent",
+			Version:         "1.0.0-test",
+			BinaryHash:      hash,
+			ProtocolVersion: ProtocolVersion,
+			EndpointKind:    string(ep.Kind),
+			EndpointAddress: ep.Address,
+			ExePath:         exePath,
+			StartedAt:       now.Format(time.RFC3339Nano),
+		})
+		if err := os.WriteFile(filepath.Join(leaseDir, fileName), raw, 0o600); err != nil {
+			t.Fatalf("write lease %s: %v", fileName, err)
+		}
+	}
+	writeSyntheticLease("agent-old-1.json", "111111111111aaaa", epOld)
+	writeSyntheticLease("agent-new-2.json", "222222222222bbbb", epNew)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	mgrOld := NewManager(ManagerConfig{DefaultEndpoint: &epOld})
+	rsFull, _, _, err := mgrOld.OpenOrReattach(ctx, OpenOrReattachParams{
+		SessionKey: "sess-on-old-host",
+		Provider:   "codex",
+	})
+	if err != nil {
+		t.Fatalf("open full session: %v", err)
+	}
+
+	if !rsFull.Capabilities().Compactor || !rsFull.Capabilities().CommandLister ||
+		!rsFull.Capabilities().Reverter || !rsFull.Capabilities().PlanModeSetter ||
+		!rsFull.Capabilities().ReasoningSetter {
+		t.Fatalf("unexpected capabilities: %+v", rsFull.Capabilities())
+	}
+	if err := rsFull.SetModel(ctx, "gpt-5", "high"); err != nil {
+		t.Fatalf("SetModel: %v", err)
+	}
+	if err := rsFull.SetPermissionMode(ctx, adapters.PermissionAuto); err != nil {
+		t.Fatalf("SetPermissionMode: %v", err)
+	}
+	if err := rsFull.SetPlanMode(ctx, true); err != nil {
+		t.Fatalf("SetPlanMode: %v", err)
+	}
+	if err := rsFull.SetReasoning(ctx, "max"); err != nil {
+		t.Fatalf("SetReasoning: %v", err)
+	}
+	if err := rsFull.Compact(ctx, "keep tests"); err != nil {
+		t.Fatalf("Compact: %v", err)
+	}
+	if err := rsFull.Revert(ctx, "turn-9"); err != nil {
+		t.Fatalf("Revert: %v", err)
+	}
+	if err := rsFull.Interrupt(ctx); err != nil {
+		t.Fatalf("Interrupt: %v", err)
+	}
+	cmds, err := rsFull.ListCommands(ctx)
+	if err != nil || len(cmds) != 2 || cmds[0].Name != "/compact" {
+		t.Fatalf("ListCommands = (%+v, %v)", cmds, err)
+	}
+
+	if err := rsFull.Detach(); err != nil {
+		t.Fatalf("Detach full: %v", err)
+	}
+	mgrOld.Close()
+
+	mgrNew := NewManager(ManagerConfig{DataDir: dataDir, DefaultEndpoint: &epNew})
+	defer mgrNew.Close()
+
+	_, _, _, restoreErr := mgrNew.OpenOrReattach(ctx, OpenOrReattachParams{
+		SessionKey: "sess-restore-fail",
+		Provider:   "restore-err",
+	})
+	if !errors.Is(restoreErr, adapters.ErrSessionRestoreFailed) {
+		t.Fatalf("expected ErrSessionRestoreFailed across IPC, got %v", restoreErr)
+	}
+
+	rsMin, _, _, err := mgrNew.OpenOrReattach(ctx, OpenOrReattachParams{
+		SessionKey: "sess-on-new-host",
+		Provider:   "minimal",
+	})
+	if err != nil {
+		t.Fatalf("open minimal session: %v", err)
+	}
+	if err := rsMin.Compact(ctx, ""); !errors.Is(err, ErrUnsupportedCapability) {
+		t.Fatalf("expected ErrUnsupportedCapability for Compact on minimal session, got %v", err)
+	}
+	if err := rsMin.Revert(ctx, "t1"); !errors.Is(err, ErrUnsupportedCapability) {
+		t.Fatalf("expected ErrUnsupportedCapability for Revert on minimal session, got %v", err)
+	}
+	if err := rsMin.SetPlanMode(ctx, true); !errors.Is(err, ErrUnsupportedCapability) {
+		t.Fatalf("expected ErrUnsupportedCapability for SetPlanMode on minimal session, got %v", err)
+	}
+	if err := rsMin.SetReasoning(ctx, "medium"); err != nil {
+		t.Fatalf("SetReasoning fallback to SetModel failed: %v", err)
+	}
+	if minInst.lastEffort != "medium" {
+		t.Fatalf("minimal fallback effort = %q, want medium", minInst.lastEffort)
+	}
+
+	allLive, err := mgrNew.ListAllLiveSessions(ctx)
+	if err != nil {
+		t.Fatalf("ListAllLiveSessions: %v", err)
+	}
+	if len(allLive) != 2 {
+		t.Fatalf("expected 2 live sessions across old+new hosts, got %d: %+v", len(allLive), allLive)
+	}
+
+	reattachedOld, _, reusedOld, err := mgrNew.OpenOrReattach(ctx, OpenOrReattachParams{
+		SessionKey: "sess-on-old-host",
+		Provider:   "codex",
+	})
+	if err != nil || !reusedOld {
+		t.Fatalf("OpenOrReattach draining old-hash session: reused=%v err=%v", reusedOld, err)
+	}
+	if reattachedOld.Endpoint().Address != epOld.Address {
+		t.Fatalf("reattached endpoint = %q, want old-hash endpoint %q", reattachedOld.Endpoint().Address, epOld.Address)
+	}
+
+	overlayJSON := `{"agent":"stagec-custom-acp","command":"echo","base_args":["acp"],` +
+		`"model_discovery":"session","instructions":{"strategy":"session-meta","target":"systemPrompt"}}`
+	if err := os.WriteFile(filepath.Join(acpDir, "custom.json"), []byte(overlayJSON), 0o600); err != nil {
+		t.Fatalf("write overlay: %v", err)
+	}
+	reloadResults, err := mgrNew.ReloadConfig(ctx)
+	if err != nil {
+		t.Fatalf("ReloadConfig: %v", err)
+	}
+	if len(reloadResults) != 2 || !reloadResults[0].OK || reloadResults[0].ACPOverlays != 1 {
+		t.Fatalf("expected 2 OK host reload results with 1 ACP overlay, got %+v", reloadResults)
+	}
+	if hookCalls.Load() != 1 {
+		t.Fatalf("expected reload hook invoked once, got %d", hookCalls.Load())
+	}
+	if _, ok := acp.LookupSpec("stagec-custom-acp"); !ok {
+		t.Fatal("expected reloaded ACP overlay spec stagec-custom-acp to be visible")
+	}
+
+	cliNew, err := mgrNew.EnsureConnected(ctx)
+	if err != nil {
+		t.Fatalf("EnsureConnected: %v", err)
+	}
+	st, err := cliNew.Status(ctx, rsMin.HostedID())
+	if err != nil || !st.OK || st.Session == nil || st.Session.HostedID != rsMin.HostedID() {
+		t.Fatalf("Status(hosted_id) = (%+v, %v)", st, err)
+	}
+}
+
+func TestRingBufferTruncationBound(t *testing.T) {
+	var inst *fakeLiveSession
+	factory := func(provider string) (adapters.Adapter, error) {
+		return &funcAdapter{
+			provider: provider,
+			openFn: func(_ context.Context, cfg adapters.SessionConfig) (adapters.LiveSession, error) {
+				inst = &fakeLiveSession{id: "ring-1", cfg: cfg}
+				return inst, nil
+			},
+		}, nil
+	}
+
+	_, ep, cleanup := startInProcessHost(t, "agent-ring", ServerConfig{
+		MaxRingEvents:  16,
+		MaxRingBytes:   1 << 20,
+		GraceTimeout:   10 * time.Second,
+		IdleTimeout:    10 * time.Second,
+		AdapterFactory: factory,
+	})
+	defer cleanup()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	mgr := NewManager(ManagerConfig{DefaultEndpoint: &ep})
+	defer mgr.Close()
+
+	rs, _, _, err := mgr.OpenOrReattach(ctx, OpenOrReattachParams{
+		SessionKey: "ring-sess",
+		Provider:   "codex",
+	})
+	if err != nil {
+		t.Fatalf("OpenOrReattach: %v", err)
+	}
+	ref := rs.HostRef()
+	if err := rs.Detach(); err != nil {
+		t.Fatalf("Detach: %v", err)
+	}
+
+	for i := 1; i <= 40; i++ {
+		inst.cfg.OnEvent(adapters.SessionEvent{
+			Kind:  adapters.EventTextDelta,
+			Delta: fmt.Sprintf("e-%02d", i),
+		})
+	}
+
+	rs2, attachRes, err := mgr.AttachExisting(ctx, ref, 0, SessionHooks{})
+	if err != nil {
+		t.Fatalf("AttachExisting: %v", err)
+	}
+	defer func() { _ = rs2.Close(context.Background()) }()
+
+	if !attachRes.RingTruncated {
+		t.Fatal("expected RingTruncated=true after 40 events in 16-slot ring")
+	}
+	if len(attachRes.Events) != 16 || attachRes.OldestSeq != 25 || attachRes.LastSeq != 40 {
+		t.Fatalf("ring snapshot = len:%d oldest:%d last:%d, want 16/25/40",
+			len(attachRes.Events), attachRes.OldestSeq, attachRes.LastSeq)
+	}
+}
+
+func TestManagerColdStartZeroProcInvariant(t *testing.T) {
+	var dialed atomic.Int32
+	mgr := NewManager(ManagerConfig{
+		DataDir:    t.TempDir(),
+		BinaryPath: filepath.Join(t.TempDir(), "missing-neowarp-agent"),
+		Dialer: func(ctx context.Context, ep ipc.Endpoint) (*Client, error) {
+			dialed.Add(1)
+			return Dial(ctx, ep)
+		},
+	})
+	defer mgr.Close()
+
+	if mgr.Available() {
+		t.Fatal("expected Available() == false when binary is missing")
+	}
+	if dialed.Load() != 0 {
+		t.Fatalf("NewManager/Available must never dial or spawn (dialed=%d)", dialed.Load())
+	}
+	res, err := mgr.ReloadConfig(context.Background())
+	if err != nil || len(res) != 0 {
+		t.Fatalf("ReloadConfig on empty dataDir = (%+v, %v), want empty/nil", res, err)
+	}
+	if dialed.Load() != 0 {
+		t.Fatalf("ReloadConfig with zero live leases must not dial or spawn (dialed=%d)", dialed.Load())
+	}
+}

@@ -304,6 +304,7 @@ $appExe = Join-Path $verDir 'neowarp.exe'
 $ptyExe = Join-Path $verDir 'neowarp-pty.exe'
 $daemonExe = Join-Path $verDir 'neowarpd.exe'
 $edgeExe = Join-Path $verDir 'neowarp-edge.exe'
+$agentExe = Join-Path $verDir 'neowarp-agent.exe'
 
 Invoke-GoBuild -RepoRoot $repoRoot -Package './cmd/neowarp-shim' `
     -OutFile $shimExe -TargetGOOS 'windows' -TargetGOARCH $goArch -BuildTags 'mygo_nowebview' -GuiSubsystem -SkipVersionLdflag
@@ -315,9 +316,11 @@ Invoke-GoBuild -RepoRoot $repoRoot -Package './cmd/neowarpd' `
     -OutFile $daemonExe -TargetGOOS 'windows' -TargetGOARCH $goArch -BuildTags 'mygo_nowebview' -SkipVersionLdflag
 Invoke-GoBuild -RepoRoot $repoRoot -Package './cmd/neowarp-edge' `
     -OutFile $edgeExe -TargetGOOS 'windows' -TargetGOARCH $goArch -BuildTags 'mygo_nowebview' -SkipVersionLdflag
+Invoke-GoBuild -RepoRoot $repoRoot -Package './cmd/neowarp-agent' `
+    -OutFile $agentExe -TargetGOOS 'windows' -TargetGOARCH $goArch -BuildTags 'mygo_nowebview' -SkipVersionLdflag
 
 $noWebViewScript = Join-Path $repoRoot 'scripts\ci\check_no_webview.ps1'
-foreach ($winBin in @($shimExe, $appExe, $ptyExe, $daemonExe, $edgeExe)) {
+foreach ($winBin in @($shimExe, $appExe, $ptyExe, $daemonExe, $edgeExe, $agentExe)) {
     & $noWebViewScript -BinaryPath $winBin
     if ($LASTEXITCODE -ne 0) {
         throw "check_no_webview.ps1 failed for $winBin"
@@ -456,6 +459,11 @@ if ($Arch -eq 'x64') {
         throw "Staged neowarp-edge -check failed: $edgeCheck"
     }
     Write-Host "Staged neowarp-edge -check: $edgeCheck"
+    $agentCheck = (& $agentExe -check | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($agentCheck)) {
+        throw "Staged neowarp-agent -check failed: $agentCheck"
+    }
+    Write-Host "Staged neowarp-agent -check: $agentCheck"
 }
 
 function Remove-TreeSafe {
@@ -825,10 +833,15 @@ if (-not [string]::IsNullOrWhiteSpace($PortableDir)) {
             if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($pEdge)) {
                 throw "Portable neowarp-edge -check failed: $pEdge"
             }
+            $pAgent = (& (Join-Path $deployedPortable "versions\$Version\neowarp-agent.exe") -check | Out-String).Trim()
+            if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($pAgent)) {
+                throw "Portable neowarp-agent -check failed: $pAgent"
+            }
             Write-Host "Portable verified ($deployedPortable): $pVer"
             Write-Host "Portable neowarp-pty -check: $pPty"
             Write-Host "Portable neowarpd -check: $pDaemon"
             Write-Host "Portable neowarp-edge -check: $pEdge"
+            Write-Host "Portable neowarp-agent -check: $pAgent"
         } finally {
             $env:NEOWARP_ADE_DATA_DIR = $prevDataDir
             $env:NEOWARP_ADE_ACTIVE_VERSION = $prevActiveVer
