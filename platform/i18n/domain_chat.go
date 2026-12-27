@@ -156,6 +156,7 @@ const (
 	KeyChatSendAll                        Key = "chat.send_all"
 	KeyChatSeriesD                        Key = "chat.series_d"
 	KeyChatShow                           Key = "chat.show"
+	KeyChatExpandAllSteps                 Key = "chat.expand_all_steps"
 	KeyChatShowAllModels                  Key = "chat.show_all_models"
 	KeyChatShowFullOutput                 Key = "chat.show_full_output"
 	KeyChatShowMore                       Key = "chat.show_more"
@@ -553,6 +554,7 @@ func init() {
 		KeyChatSendAll:                  {en: "Send all", zh: "全部发送"},
 		KeyChatSeriesD:                  {en: "Series %d", zh: "序列 %d"},
 		KeyChatShow:                     {en: "Show", zh: "查看"},
+		KeyChatExpandAllSteps:           {en: "Expand all steps", zh: "展开全部步骤"},
 		KeyChatShowAllModels:            {en: "Show all models", zh: "切换到全部模型"},
 		KeyChatShowFullOutput:           {en: "Show full output", zh: "显示完整输出"},
 		KeyChatShowMore:                 {en: "Show more", zh: "展开更多"},

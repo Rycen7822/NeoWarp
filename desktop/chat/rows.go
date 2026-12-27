@@ -1235,7 +1235,7 @@ func workRunScrollbarStyle() ui.ScrollbarStyle {
 	}
 }
 
-func workRunScrollColumnAttrs(baseCT chatTokens, boundedLive *ui.Memo[bool], state *SessionState) []s.Attr {
+func workRunScrollColumnAttrs(baseCT chatTokens, bounded *ui.Memo[bool], state *SessionState) []s.Attr {
 	return []s.Attr{
 		s.AlignSelf(s.Stretch),
 		s.MinWidth(0),
@@ -1243,7 +1243,7 @@ func workRunScrollColumnAttrs(baseCT chatTokens, boundedLive *ui.Memo[bool], sta
 		s.BorderColor(baseCT.HairlineSubtle),
 		s.Gap(4),
 		s.Dynamic(func() s.Attr {
-			if boundedLive.Get() {
+			if bounded.Get() {
 				return s.Of(
 					s.Margin(0, -workRunScrollbarRightOutsetPX, 0, 0),
 					s.Padding(2, workRunContentRightInsetPX+workRunScrollbarRightOutsetPX, 2, 12),
@@ -1256,6 +1256,58 @@ func workRunScrollColumnAttrs(baseCT chatTokens, boundedLive *ui.Memo[bool], sta
 			)
 		}),
 	}
+}
+
+func renderWorkRunExpandAllFooter(
+	t kit.Tokens,
+	state *SessionState,
+	runKey string,
+	bounded, isFullExpanded *ui.Memo[bool],
+	scroll *ui.ScrollState,
+) {
+	showExpandAll := ui.NewMemo(func() bool {
+		if bounded == nil || !bounded.Get() || scroll == nil {
+			return false
+		}
+		return scroll.MaxY() > 0.5
+	})
+	showCollapseBack := ui.NewMemo(func() bool {
+		if isFullExpanded == nil || !isFullExpanded.Get() {
+			return false
+		}
+		return stateExpandLimits(state).WorkRunLive > 0
+	})
+	ui.Show(func() bool { return showExpandAll.Get() || showCollapseBack.Get() }, func() {
+		ui.Dynamic(func() {
+			ct := resolveChatTokens(t, state.FontScale.Get())
+			expanding := showExpandAll.Get()
+			label := ct.Tokens.T(i18n.KeyCommonShowLess)
+			a11y := "Collapse steps"
+			if expanding {
+				label = ct.Tokens.T(i18n.KeyChatExpandAllSteps)
+				a11y = "Expand all steps"
+			}
+			ui.Row().Style(
+				s.Width(s.Fill),
+				s.Padding(2, workRunContentRightInsetPX, 0, 8),
+				s.BorderWidth(0, 0, 0, ct.BorderWidth),
+				s.BorderColor(ct.HairlineSubtle),
+				s.Align(s.Center),
+			).Children(func() {
+				renderGhostTextButton(ct, label, a11y, func() {
+					if state == nil || state.FullExpandedToolRuns == nil {
+						return
+					}
+					state.HoldPlace()
+					if expanding {
+						state.FullExpandedToolRuns.Add(runKey)
+						return
+					}
+					state.FullExpandedToolRuns.Delete(runKey)
+				})
+			})
+		})
+	})
 }
 
 func renderDetailsDisclosure(
@@ -1625,9 +1677,14 @@ func renderCrossRowWorkRun(
 			open.Set(nowLive)
 		}
 	})
-	boundedLive := ui.NewMemo(func() bool {
-		return autoExpandLive.Get() && !state.isToolRunManuallySet(runKey) && !state.ExpandedToolRuns.Has(runKey) &&
-			stateExpandLimits(state).WorkRunLive > 0
+	isFullExpanded := ui.NewMemo(func() bool {
+		return state != nil && state.FullExpandedToolRuns != nil && state.FullExpandedToolRuns.Has(runKey)
+	})
+	bounded := ui.NewMemo(func() bool {
+		return stateExpandLimits(state).WorkRunLive > 0 && !isFullExpanded.Get()
+	})
+	autoFollowLive := ui.NewMemo(func() bool {
+		return autoExpandLive.Get() && bounded.Get()
 	})
 	skipInitialEnter := initOpen
 	baseCT := resolveChatTokens(t, state.FontScale.Peek())
@@ -1673,6 +1730,9 @@ func renderCrossRowWorkRun(
 		state.HoldPlace()
 		next := !open.Peek()
 		state.markToolRunManual(runKey)
+		if !next && state.FullExpandedToolRuns != nil {
+			state.FullExpandedToolRuns.Delete(runKey)
+		}
 		open.Set(next)
 		state.ExpandedToolRuns.Set(runKey, next)
 	}).Children(func() {
@@ -1693,8 +1753,8 @@ func renderCrossRowWorkRun(
 			state,
 			runKey,
 			open,
-			func() bool { return boundedLive.Get() },
-			func() bool { return boundedLive.Peek() },
+			func() bool { return autoFollowLive.Get() },
+			func() bool { return autoFollowLive.Peek() },
 			func() string {
 				if r := runMemo.Get(); r != nil {
 					return fmt.Sprintf("%d:%d", len(r.Rows), len(r.Blocks))
@@ -1703,7 +1763,7 @@ func renderCrossRowWorkRun(
 			},
 		)
 		ui.Column().TrackScroll(workScroll).ScrollbarStyle(workRunScrollbarStyle()).Style(
-			workRunScrollColumnAttrs(baseCT, boundedLive, state)...,
+			workRunScrollColumnAttrs(baseCT, bounded, state)...,
 		).Children(func() {
 			memberRows := ui.NewMemoFunc(func() []*MessageRow {
 				if r := runMemo.Get(); r != nil {
@@ -1727,6 +1787,7 @@ func renderCrossRowWorkRun(
 				renderMemberToolBlocks(t, state, actions, member)
 			})
 		})
+		renderWorkRunExpandAllFooter(t, state, runKey, bounded, isFullExpanded, workScroll)
 	})
 }
 
@@ -1819,9 +1880,14 @@ func renderGroupedToolRun(
 			open.Set(nowLive)
 		}
 	})
-	boundedLive := ui.NewMemo(func() bool {
-		return autoExpandLive.Get() && !state.isToolRunManuallySet(runKey) && !state.ExpandedToolRuns.Has(runKey) &&
-			stateExpandLimits(state).WorkRunLive > 0
+	isFullExpanded := ui.NewMemo(func() bool {
+		return state != nil && state.FullExpandedToolRuns != nil && state.FullExpandedToolRuns.Has(runKey)
+	})
+	bounded := ui.NewMemo(func() bool {
+		return stateExpandLimits(state).WorkRunLive > 0 && !isFullExpanded.Get()
+	})
+	autoFollowLive := ui.NewMemo(func() bool {
+		return autoExpandLive.Get() && bounded.Get()
 	})
 	skipInitialEnter := initOpen
 	baseCT := resolveChatTokens(t, state.FontScale.Peek())
@@ -1871,6 +1937,9 @@ func renderGroupedToolRun(
 		state.HoldPlace()
 		next := !open.Peek()
 		state.markToolRunManual(runKey)
+		if !next && state.FullExpandedToolRuns != nil {
+			state.FullExpandedToolRuns.Delete(runKey)
+		}
 		open.Set(next)
 		state.ExpandedToolRuns.Set(runKey, next)
 	}).Children(func() {
@@ -1891,8 +1960,8 @@ func renderGroupedToolRun(
 			state,
 			runKey,
 			open,
-			func() bool { return boundedLive.Get() },
-			func() bool { return boundedLive.Peek() },
+			func() bool { return autoFollowLive.Get() },
+			func() bool { return autoFollowLive.Peek() },
 			func() string {
 				if seg := segMemo.Get(); seg != nil {
 					return fmt.Sprintf("%d", len(seg.Blocks))
@@ -1901,7 +1970,7 @@ func renderGroupedToolRun(
 			},
 		)
 		ui.Column().TrackScroll(toolScroll).ScrollbarStyle(workRunScrollbarStyle()).Style(
-			workRunScrollColumnAttrs(baseCT, boundedLive, state)...,
+			workRunScrollColumnAttrs(baseCT, bounded, state)...,
 		).Children(func() {
 			blkIDs := ui.NewMemoFunc(func() []string {
 				seg := segMemo.Get()
@@ -1931,6 +2000,7 @@ func renderGroupedToolRun(
 				renderReactiveToolBlock(t, state, actions, row, blkMemo)
 			})
 		})
+		renderWorkRunExpandAllFooter(t, state, runKey, bounded, isFullExpanded, toolScroll)
 	})
 }
 

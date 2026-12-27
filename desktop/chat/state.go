@@ -969,17 +969,18 @@ type SessionState struct {
 	OpenUIHostPaused  ui.Reader[bool]
 	OpenUILivePolicy  ui.Reader[openui.LivePolicy]
 
-	Rows             *ui.Signal[[]*MessageRow]
-	Scroll           *ui.ScrollState
-	FollowingEnd     *ui.Signal[bool]
-	Hydrating        *ui.Signal[bool]
-	HasOlderHistory  *ui.Signal[bool]
-	LoadingOlder     *ui.Signal[bool]
-	OlderCursor      *ui.Signal[string]
-	prependSeq       *ui.Signal[uint64]
-	ExpandedToolRuns *ui.Set[string]
-	ExpandedTurns    *ui.Set[string]
-	SettledTurns     *ui.Set[string]
+	Rows                 *ui.Signal[[]*MessageRow]
+	Scroll               *ui.ScrollState
+	FollowingEnd         *ui.Signal[bool]
+	Hydrating            *ui.Signal[bool]
+	HasOlderHistory      *ui.Signal[bool]
+	LoadingOlder         *ui.Signal[bool]
+	OlderCursor          *ui.Signal[string]
+	prependSeq           *ui.Signal[uint64]
+	ExpandedToolRuns     *ui.Set[string]
+	FullExpandedToolRuns *ui.Set[string]
+	ExpandedTurns        *ui.Set[string]
+	SettledTurns         *ui.Set[string]
 
 	Draft                   *ui.TextBuffer
 	Attachments             *ui.Signal[[]Attachment]
@@ -1130,6 +1131,7 @@ func NewSessionState(sessionID, title string) *SessionState {
 		OlderCursor:             ui.NewSignal(""),
 		prependSeq:              ui.NewSignal(uint64(0)),
 		ExpandedToolRuns:        ui.NewSet[string](),
+		FullExpandedToolRuns:    ui.NewSet[string](),
 		ExpandedTurns:           ui.NewSet[string](),
 		SettledTurns:            ui.NewSet[string](),
 		Draft:                   ui.NewTextBuffer(""),
@@ -2737,6 +2739,7 @@ type SessionHandoffSnapshot struct {
 	UnreadAnchorRowID       string                                    `json:"unread_anchor_row_id,omitempty"`
 	ExpandedTurns           []string                                  `json:"expanded_turns,omitempty"`
 	ExpandedToolRuns        []string                                  `json:"expanded_tool_runs,omitempty"`
+	FullExpandedToolRuns    []string                                  `json:"full_expanded_tool_runs,omitempty"`
 	ManualDisclosures       map[string]bool                           `json:"manual_disclosures,omitempty"`
 	ManualToolRuns          []string                                  `json:"manual_tool_runs,omitempty"`
 	CodeWrap                map[string]bool                           `json:"code_wrap,omitempty"`
@@ -2860,6 +2863,12 @@ func (s *SessionState) ExportSessionSnapshot() SessionHandoffSnapshot {
 		if keys := s.ExpandedToolRuns.PeekKeys(); len(keys) > 0 {
 			slices.Sort(keys)
 			snap.ExpandedToolRuns = keys
+		}
+	}
+	if s.FullExpandedToolRuns != nil {
+		if keys := s.FullExpandedToolRuns.PeekKeys(); len(keys) > 0 {
+			slices.Sort(keys)
+			snap.FullExpandedToolRuns = keys
 		}
 	}
 
@@ -3132,6 +3141,11 @@ func (s *SessionState) ApplySessionSnapshot(snap SessionHandoffSnapshot) {
 	if s.ExpandedToolRuns != nil {
 		for _, k := range snap.ExpandedToolRuns {
 			s.ExpandedToolRuns.Add(k)
+		}
+	}
+	if s.FullExpandedToolRuns != nil {
+		for _, k := range snap.FullExpandedToolRuns {
+			s.FullExpandedToolRuns.Add(k)
 		}
 	}
 	for k, open := range snap.ManualDisclosures {

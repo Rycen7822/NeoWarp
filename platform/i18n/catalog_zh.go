@@ -211,7 +211,7 @@ var catalogZhCN = map[Key]string{
 	KeySettingsChatWidthWide:                  "宽屏（60rem）",
 	KeySettingsChatWidthFull:                  "全宽（100%）",
 	KeySettingsChatStepsExpandHeight:          "智能体步骤展开高度",
-	KeySettingsChatStepsExpandHeightDesc:      "智能体实时工作步骤列表展开时的最大高度。",
+	KeySettingsChatStepsExpandHeightDesc:      "智能体工作步骤列表展开时的最大高度。",
 	KeySettingsChatThinkingExpandHeight:       "思考过程展开高度",
 	KeySettingsChatThinkingExpandHeightDesc:   "思考块始终有限展开并在思考结束后自动折叠，可在此调整最大高度。",
 	KeySettingsChatToolOutputExpandHeight:     "命令输出展开高度",

@@ -211,7 +211,7 @@ var catalogEN = map[Key]string{
 	KeySettingsChatWidthWide:                  "Wide (60rem)",
 	KeySettingsChatWidthFull:                  "Full (100%)",
 	KeySettingsChatStepsExpandHeight:          "Agent steps height",
-	KeySettingsChatStepsExpandHeightDesc:      "Maximum height for expanded live agent step lists.",
+	KeySettingsChatStepsExpandHeightDesc:      "Maximum height for expanded agent step lists.",
 	KeySettingsChatThinkingExpandHeight:       "Thinking block height",
 	KeySettingsChatThinkingExpandHeightDesc:   "Bounded maximum height for thinking blocks; auto-collapses when thinking ends.",
 	KeySettingsChatToolOutputExpandHeight:     "Command output height",

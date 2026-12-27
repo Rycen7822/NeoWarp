@@ -626,6 +626,9 @@ func RevealFindMatch(state *SessionState, actions ChatActions, m FindMatch) bool
 	}
 	if m.ToolRunKey != "" {
 		state.ExpandedToolRuns.Add(m.ToolRunKey)
+		if state.FullExpandedToolRuns != nil {
+			state.FullExpandedToolRuns.Add(m.ToolRunKey)
+		}
 	}
 	if row := state.Row(m.MessageID); row != nil {
 		if state.Find != nil {

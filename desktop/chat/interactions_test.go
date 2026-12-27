@@ -22,6 +22,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/desktop/theme"
+	"github.com/Rycen7822/NeoWarp/platform/config"
 	"github.com/Rycen7822/NeoWarp/platform/i18n"
 )
 
@@ -5966,7 +5967,9 @@ func TestWorkRunScrollbarDoesNotOverlapStepChevrons(t *testing.T) {
 				barX, hdrRight, scrollBefore, workScroll.Y())
 		}
 
-		state.ExpandedToolRuns.Add(scrollKey)
+		if err := tt.Click("Expand all steps"); err != nil {
+			t.Fatalf("click Expand all steps: %v", err)
+		}
 		tt.Frame()
 		tt.Advance(200 * time.Millisecond)
 		tt.Frame()
@@ -5983,4 +5986,178 @@ func TestWorkRunScrollbarDoesNotOverlapStepChevrons(t *testing.T) {
 
 	t.Run("cross-row-workrun", func(t *testing.T) { runCase(t, true) })
 	t.Run("single-row-toolrun", func(t *testing.T) { runCase(t, false) })
+}
+
+func TestWorkRunRemainsBoundedAfterCloseReopenAndExpandAllSteps(t *testing.T) {
+	zhToks := testChatTokens()
+	zhToks.Locale = config.LocaleZhCN
+
+	runCase := func(t *testing.T, crossRow bool) {
+		state := NewSessionState("s-workrun-reopen", "WorkRun Reopen Bounded")
+		state.ExpandHeights.Set(ExpandHeightsUniform(ExpandHeightCompact))
+		state.Busy.Set(true)
+		state.AppendRow(NewMessageRow("u1", "t1", RoleUser, "Inspect files", false))
+		blocks := make([]ToolBlock, 0, 20)
+		for i := 1; i <= 20; i++ {
+			blocks = append(blocks, ToolBlock{
+				ID:     fmt.Sprintf("b%d", i),
+				Kind:   "tool",
+				Name:   "read_file",
+				Path:   fmt.Sprintf("src/step-%02d.go", i),
+				Line:   i * 10,
+				Output: fmt.Sprintf("out-%02d", i),
+				Status: ToolStatusDone,
+			})
+		}
+		var hdrLabel, msgLabel string
+		if crossRow {
+			for i, b := range blocks {
+				r := NewMessageRow(fmt.Sprintf("w%d", i+1), "t1", RoleTool, "", false)
+				r.Done.Set(true)
+				r.Tools.Set([]ToolBlock{b})
+				state.AppendRow(r)
+			}
+			hdrLabel = "Work run Read 20 files"
+			msgLabel = "Message w1"
+		} else {
+			r := NewMessageRow("w1", "t1", RoleAssistant, "", true)
+			r.SetTools(blocks)
+			state.AppendRow(r)
+			hdrLabel = "Tool run Read 20 files"
+			msgLabel = "Message w1"
+		}
+
+		tt := ui.NewTester(func() {
+			ChatView(ChatViewProps{
+				Tokens:  zhToks,
+				State:   state,
+				Actions: &CallbackActions{OnOpenFile: func(string, int) {}},
+			})
+		}, 900, 1400)
+		defer tt.Close()
+		tt.Frame()
+		tt.Advance(250 * time.Millisecond)
+		tt.Frame()
+
+		if !tt.HasExactText("展开全部步骤") {
+			t.Fatalf("expected '展开全部步骤' below overflowing steps, texts=%v", tt.Texts())
+		}
+		expandBtnRect, okBtn := tt.Find("Expand all steps")
+		lastRowRect, okLast := tt.Find("Tool block b20")
+		if !okBtn || !okLast || expandBtnRect.Y < lastRowRect.Y {
+			t.Fatalf("expected '展开全部步骤' below bottom-most step: btn=(%v,%+v) last=(%v,%+v)",
+				okBtn, expandBtnRect, okLast, lastRowRect)
+		}
+
+		if err := tt.Click(hdrLabel); err != nil {
+			t.Fatalf("close step summary: %v", err)
+		}
+		tt.Advance(300 * time.Millisecond)
+		tt.Frame()
+		if err := tt.Click(hdrLabel); err != nil {
+			t.Fatalf("reopen step summary: %v", err)
+		}
+		tt.Advance(300 * time.Millisecond)
+		tt.Frame()
+
+		reopenedCompact, ok := tt.Find(msgLabel)
+		if !ok || reopenedCompact.H > WorkRunLiveMaxHeightPX+96 {
+			t.Fatalf("reopened step run must remain bounded at compact height, ok=%v H=%.1f (limit=%.1f)",
+				ok, reopenedCompact.H, WorkRunLiveMaxHeightPX+96)
+		}
+		if !tt.HasExactText("展开全部步骤") {
+			t.Fatalf("reopened bounded step run must show '展开全部步骤', texts=%v", tt.Texts())
+		}
+
+		cur := state.ExpandHeights.Peek()
+		cur.Steps = ExpandHeightLarge
+		state.ExpandHeights.Set(cur)
+		tt.Frame()
+		tt.Advance(200 * time.Millisecond)
+		tt.Frame()
+		reopenedLarge, ok := tt.Find(msgLabel)
+		if !ok || reopenedLarge.H <= reopenedCompact.H+100 || reopenedLarge.H > WorkRunLiveLargeMaxHeightPX+96 {
+			t.Fatalf("changing Steps height after reopen must resize step list: compact=%.1f large=%.1f",
+				reopenedCompact.H, reopenedLarge.H)
+		}
+
+		cur.Steps = ExpandHeightCompact
+		state.ExpandHeights.Set(cur)
+		tt.Frame()
+		tt.Advance(200 * time.Millisecond)
+		tt.Frame()
+
+		if err := tt.Click("Expand all steps"); err != nil {
+			t.Fatalf("click Expand all steps: %v", err)
+		}
+		tt.Frame()
+		tt.Advance(200 * time.Millisecond)
+		tt.Frame()
+		fullRect, ok := tt.Find(msgLabel)
+		if !ok || fullRect.H <= reopenedCompact.H+200 {
+			t.Fatalf("clicking '展开全部步骤' must expand full list: compact=%.1f full=%.1f",
+				reopenedCompact.H, fullRect.H)
+		}
+		if !tt.HasExactText("收起") {
+			t.Fatalf("expected '收起' button after expanding all steps, texts=%v", tt.Texts())
+		}
+
+		if err := tt.Click("Collapse steps"); err != nil {
+			t.Fatalf("click Collapse steps: %v", err)
+		}
+		tt.Frame()
+		tt.Advance(200 * time.Millisecond)
+		tt.Frame()
+		collapsedBack, _ := tt.Find(msgLabel)
+		if collapsedBack.H > WorkRunLiveMaxHeightPX+96 || !tt.HasExactText("展开全部步骤") {
+			t.Fatalf("clicking '收起' must restore bounded height: H=%.1f texts=%v", collapsedBack.H, tt.Texts())
+		}
+
+		if err := tt.Click("Expand all steps"); err != nil {
+			t.Fatalf("re-expand all steps: %v", err)
+		}
+		tt.Frame()
+		if err := tt.Click(hdrLabel); err != nil {
+			t.Fatalf("close after full expand: %v", err)
+		}
+		tt.Advance(300 * time.Millisecond)
+		tt.Frame()
+		if err := tt.Click(hdrLabel); err != nil {
+			t.Fatalf("reopen after full expand: %v", err)
+		}
+		tt.Advance(300 * time.Millisecond)
+		tt.Frame()
+		resetRect, _ := tt.Find(msgLabel)
+		if resetRect.H > WorkRunLiveMaxHeightPX+96 {
+			t.Fatalf("close+reopen after full expand must reset to bounded height: H=%.1f", resetRect.H)
+		}
+		assertReactiveClean(t, tt)
+	}
+
+	t.Run("cross-row-workrun", func(t *testing.T) { runCase(t, true) })
+	t.Run("single-row-toolrun", func(t *testing.T) { runCase(t, false) })
+
+	t.Run("short-run-hides-expand-all-button", func(t *testing.T) {
+		state := NewSessionState("s-workrun-short", "Short WorkRun")
+		state.ExpandHeights.Set(ExpandHeightsUniform(ExpandHeightCompact))
+		state.Busy.Set(true)
+		state.AppendRow(NewMessageRow("u1", "t1", RoleUser, "Quick check", false))
+		for i := 1; i <= 2; i++ {
+			r := NewMessageRow(fmt.Sprintf("w%d", i), "t1", RoleTool, "", false)
+			r.Done.Set(true)
+			r.Tools.Set([]ToolBlock{{ID: fmt.Sprintf("b%d", i), Kind: "tool", Name: "read_file", Path: "a.go", Status: ToolStatusDone}})
+			state.AppendRow(r)
+		}
+		tt := ui.NewTester(func() {
+			ChatView(ChatViewProps{Tokens: zhToks, State: state})
+		}, 900, 600)
+		defer tt.Close()
+		tt.Frame()
+		tt.Advance(200 * time.Millisecond)
+		tt.Frame()
+		if tt.HasText("展开全部步骤") || tt.HasText("Expand all steps") {
+			t.Fatalf("short non-overflowing step run must not show '展开全部步骤', texts=%v", tt.Texts())
+		}
+		assertReactiveClean(t, tt)
+	})
 }
