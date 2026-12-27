@@ -2584,4 +2584,29 @@ func TestSubagentSpawnAndKillToolPresentation(t *testing.T) {
 	if liveLbl != "正在启动子代理 daemon-agent-audit" || liveIcon != icons.Agent {
 		t.Fatalf("zh spawn live status = (%q, %q)", liveLbl, liveIcon)
 	}
+
+	if ic := toolBlockIcon(ToolBlock{Kind: "tool", Name: "task_stop", Status: ToolStatusDone}); ic != icons.Agent {
+		t.Fatalf("task_stop icon = %q, want %q", ic, icons.Agent)
+	}
+
+	st := NewSessionState("s-sub-verb", "Sub Verb")
+	row := NewMessageRow("m-sub", "t1", RoleTool, "", false)
+	row.SetTools([]ToolBlock{{
+		ID:         "sub-1",
+		Kind:       "subagent",
+		Name:       "Codebase Researcher",
+		Summary:    "Inspect auth flow",
+		IsSubagent: true,
+		Status:     ToolStatusDone,
+	}})
+	st.AppendRow(row)
+	tt := ui.NewTester(func() {
+		ChatView(ChatViewProps{Tokens: zhToks, State: st})
+	}, 820, 480)
+	defer tt.Close()
+	tt.Frame()
+	if !tt.HasText("已启动子代理") || !tt.HasText("Codebase Researcher") {
+		t.Fatalf("expected subagent run row to render spawn verb and name, texts=%v", tt.Texts())
+	}
+	assertReactiveClean(t, tt)
 }

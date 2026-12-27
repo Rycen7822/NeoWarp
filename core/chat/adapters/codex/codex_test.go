@@ -853,6 +853,24 @@ func TestCodexCollabSubagentItemAndSnapshotProjection(t *testing.T) {
 		t.Fatalf("parseCodexToolItem = (%q, %q, %v), want (call-collab-1, subagent, true)", id, name, ok)
 	}
 
+	closePayload := map[string]any{
+		"item": map[string]any{
+			"type":              "collabAgentToolCall",
+			"id":                "call-collab-close",
+			"tool":              "closeAgent",
+			"receiverThreadIds": []any{"th-child-1"},
+			"status":            "completed",
+		},
+	}
+	cid, cname, cok := parseCodexToolItem(closePayload)
+	if !cok || cid != "call-collab-close" || cname != "close_agent" {
+		t.Fatalf("parseCodexToolItem(closeAgent) = (%q, %q, %v), want (call-collab-close, close_agent, true)", cid, cname, cok)
+	}
+	closeEv := buildCodexToolEvent(adapters.EventToolEnd, "th-parent", cid, cname, closePayload, nil, false)
+	if len(closeEv.RawInput) == 0 || len(closeEv.RawOutput) == 0 {
+		t.Fatalf("expected collabAgentToolCall end event to populate both RawInput and RawOutput: %+v", closeEv)
+	}
+
 	var events []adapters.SessionEvent
 	sess := &Session{
 		id: "th-parent",

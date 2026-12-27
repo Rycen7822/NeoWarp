@@ -1316,6 +1316,12 @@ func buildCodexToolEvent(
 		} else {
 			ev.RawOutput = encoded
 		}
+	case "collabAgentToolCall":
+		encoded, _ := json.Marshal(item)
+		ev.RawInput = encoded
+		if kind == adapters.EventToolEnd {
+			ev.RawOutput = encoded
+		}
 	default:
 		if rawInVal := firstCodexAny(item, "arguments", "input"); rawInVal != nil {
 			ev.RawInput = marshalCodexField(rawInVal)
@@ -1491,11 +1497,30 @@ func parseCodexToolItem(payload map[string]any) (itemID, toolName string, isTool
 	case "webSearch":
 		toolName = "web_search"
 	case "collabAgentToolCall":
-		toolName = "subagent"
+		toolName = codexCollabToolName(item)
 	default:
 		toolName = strings.TrimSpace(typ)
 	}
 	return strings.TrimSpace(id), strings.TrimSpace(toolName), true
+}
+
+func codexCollabToolName(item map[string]any) string {
+	switch strings.ToLower(strings.TrimSpace(firstCodexString(item, "tool"))) {
+	case "closeagent", "close_agent":
+		return "close_agent"
+	case "interruptagent", "interrupt_agent":
+		return "interrupt_agent"
+	case "listagents", "list_agents":
+		return "list_agents"
+	case "wait", "waitagent", "wait_agent":
+		return "wait_agent"
+	case "sendinput", "send_input", "sendmessage", "send_message", "followuptask", "followup_task":
+		return "send_input"
+	case "resumeagent", "resume_agent":
+		return "resume_agent"
+	default:
+		return "subagent"
+	}
 }
 
 func parseCodexCompactionItem(payload map[string]any) (string, bool) {

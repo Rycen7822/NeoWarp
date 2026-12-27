@@ -365,10 +365,6 @@ func buildWireToolBlockWithSubagent(it journal.WireItem) (chatui.ToolBlock, *sub
 			if diffPatch == "" {
 				diffPatch = firstJSONString(inMap, "diff_patch", "diff", "patch")
 			}
-			if subName, subSummary, matched := resolveSwarmOrSubagentToolDisplay(name, inMap); matched {
-				name = subName
-				summary = subSummary
-			}
 		}
 	}
 	var added, removed int
@@ -422,6 +418,12 @@ func buildWireToolBlockWithSubagent(it journal.WireItem) (chatui.ToolBlock, *sub
 	if added == 0 && removed == 0 && inMap != nil {
 		added, removed = estimateToolInputDiffCounts(name, inMap)
 	}
+	suppressSubagentCard := false
+	if subName, subSummary, suppress, matched := resolveSubagentActionDisplay(name, inMap, outMap); matched {
+		name = subName
+		summary = subSummary
+		suppressSubagentCard = suppress
+	}
 	if filePath != "" && isRedundantToolSummary(summary, name) {
 		summary = filePath
 	} else if command != "" && isRedundantToolSummary(summary, name) {
@@ -453,17 +455,19 @@ func buildWireToolBlockWithSubagent(it journal.WireItem) (chatui.ToolBlock, *sub
 		Deletions:      removed,
 	}
 	var subInv *subagentInvocation
-	if inv, ok := extractSubagentInvocation(name, it.ItemID, inMap, outMap, output, st); ok {
-		blk.Kind = "subagent"
-		blk.IsSubagent = true
-		blk.SubagentID = inv.workerID
-		if inv.name != "" {
-			blk.Name = inv.name
+	if !suppressSubagentCard {
+		if inv, ok := extractSubagentInvocation(name, it.ItemID, inMap, outMap, output, st); ok {
+			blk.Kind = "subagent"
+			blk.IsSubagent = true
+			blk.SubagentID = inv.workerID
+			if inv.name != "" {
+				blk.Name = inv.name
+			}
+			if inv.summary != "" {
+				blk.Summary = inv.summary
+			}
+			subInv = &inv
 		}
-		if inv.summary != "" {
-			blk.Summary = inv.summary
-		}
-		subInv = &inv
 	}
 	return blk, subInv, true
 }
@@ -489,80 +493,20 @@ func firstJSONStringSlice(m map[string]any, keys ...string) []string {
 	return nil
 }
 
-func resolveSwarmOrSubagentToolDisplay(toolName string, inMap map[string]any) (string, string, bool) {
-	if inMap == nil {
-		return "", "", false
-	}
-	switch strings.ToLower(strings.TrimSpace(toolName)) {
-	case "swarm":
-		act := strings.ToLower(firstJSONString(inMap, "action", "Action"))
-		workerName := firstJSONString(inMap, "name", "Name")
-		switch act {
-		case "add":
-			count := firstJSONInt(inMap, "n", "N")
-			if tasks, ok := inMap["tasks"].([]any); ok && len(tasks) > count {
-				count = len(tasks)
-			}
-			target := workerName
-			if target != "" && count > 1 {
-				target = fmt.Sprintf("%s \u00d7%d", target, count)
-			} else if target == "" && count > 1 {
-				target = fmt.Sprintf("\u00d7%d", count)
-			}
-			return "spawn_subagent", target, true
-		case "kill":
-			return "kill_subagent", workerName, true
-		case "title":
-			if title := firstJSONString(inMap, "title", "Title"); title != "" {
-				return "swarm", title, true
-			}
-		case "model":
-			model := firstJSONString(inMap, "model", "Model")
-			switch {
-			case workerName != "" && model != "":
-				return "swarm", workerName + " \u2192 " + model, true
-			case model != "":
-				return "swarm", model, true
-			case workerName != "":
-				return "swarm", workerName, true
-			}
-		case "status":
-			return "swarm", "swarm status", true
-		case "models":
-			return "swarm", "swarm models", true
-		}
-	case "manage_subagents":
-		act := strings.ToLower(firstJSONString(inMap, "Action", "action"))
-		switch act {
-		case "kill":
-			target := firstJSONString(inMap, "name", "Name")
-			if target == "" {
-				if ids := firstJSONStringSlice(inMap, "ConversationIds", "conversation_ids", "conversationIds"); len(ids) > 0 {
-					target = strings.Join(ids, ", ")
-				}
-			}
-			return "kill_subagent", target, true
-		case "kill_all":
-			return "kill_subagent", "all", true
-		case "list":
-			return "manage_subagents", "list subagents", true
-		}
-	}
-	return "", "", false
-}
-
 func isRawSubagentManagerTool(name string) bool {
-	switch strings.ToLower(strings.TrimSpace(name)) {
-	case "swarm", "manage_subagents":
+	switch normalizeSubagentToolBase(name) {
+	case "swarm", "manage_subagents", "subagent", "collabagenttoolcall",
+		"sendmessage", "send_message", "taskstop", "task_stop",
+		"close_agent", "closeagent", "kill_agent", "interrupt_agent":
 		return true
 	default:
-		return false
+		return isSubagentKillToolName(name)
 	}
 }
 
 func isSpecializedSubagentActionTool(name string) bool {
 	switch strings.ToLower(strings.TrimSpace(name)) {
-	case "spawn_subagent", "kill_subagent":
+	case "spawn_subagent", "kill_subagent", "wait_agent", "send_input":
 		return true
 	default:
 		return false
@@ -1314,6 +1258,11 @@ func mergeExistingToolBlocks(existing, incoming []chatui.ToolBlock) []chatui.Too
 			inc.IsSubagent = true
 			inc.Kind = "subagent"
 		}
+		if prev.IsSubagent && inc.IsSubagent && prev.Name != "" &&
+			!strings.EqualFold(prev.Name, "subagent") &&
+			(strings.EqualFold(inc.Name, "subagent") || (inc.SubagentID != "" && strings.EqualFold(inc.Name, inc.SubagentID))) {
+			inc.Name = prev.Name
+		}
 		if inc.SubagentID == "" && prev.SubagentID != "" {
 			inc.SubagentID = prev.SubagentID
 		}
@@ -1413,8 +1362,11 @@ func applyWireItemToChatSession(sess *chatui.SessionState, it journal.WireItem) 
 		}
 	}
 	applied := sess.AppendRow(row)
-	if applied != nil && !row.Streaming.Peek() {
-		applied.MarkDone()
+	if applied != nil {
+		reconcileSubagentKillRow(sess, applied)
+		if !row.Streaming.Peek() {
+			applied.MarkDone()
+		}
 	}
 }
 

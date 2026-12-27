@@ -2,7 +2,9 @@ package desktop
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
+	"sort"
 	"strings"
 
 	"github.com/Rycen7822/NeoWarp/core/chat/journal"
@@ -19,15 +21,278 @@ type subagentInvocation struct {
 	result   string
 }
 
-func isSubagentToolName(raw string) bool {
-	low := strings.ToLower(strings.TrimSpace(raw))
-	switch low {
-	case "agent", "task", "subagent", "delegate",
-		"invoke_subagent", "collabagenttoolcall",
-		"spawn_agent", "spawnagent":
+func normalizeSubagentToolBase(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if s == "" {
+		return ""
+	}
+	if idx := strings.LastIndex(s, "__"); idx >= 0 && idx+2 < len(s) {
+		s = s[idx+2:]
+	}
+	for _, sep := range []byte{':', '/', '.'} {
+		if idx := strings.LastIndexByte(s, sep); idx >= 0 && idx+1 < len(s) {
+			s = s[idx+1:]
+		}
+	}
+	return strings.TrimSpace(s)
+}
+
+func isSubagentKillToolName(raw string) bool {
+	base := normalizeSubagentToolBase(raw)
+	switch base {
+	case "kill_subagent", "close_subagent", "stop_subagent", "cancel_subagent",
+		"terminate_subagent", "delete_subagent", "remove_subagent", "shutdown_subagent",
+		"subagent_kill", "subagent_close", "subagent_stop", "subagent_cancel", "subagent_terminate",
+		"kill_agent", "killagent", "close_agent", "closeagent",
+		"stop_agent", "stopagent", "cancel_agent", "cancelagent",
+		"terminate_agent", "terminateagent", "delete_agent", "deleteagent",
+		"remove_agent", "removeagent", "interrupt_agent", "interruptagent",
+		"shutdown_agent", "shutdownagent",
+		"task_stop", "taskstop", "stop_task", "stoptask", "cancel_task", "kill_task",
+		"team_delete", "teamdelete", "swarm_kill":
 		return true
 	}
-	return strings.HasPrefix(low, "subagents_")
+	if strings.HasPrefix(base, "subagents_") {
+		rest := strings.TrimPrefix(base, "subagents_")
+		for _, pfx := range []string{"kill", "close", "stop", "cancel", "terminate", "delete", "remove", "interrupt", "shutdown"} {
+			if strings.HasPrefix(rest, pfx) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isSubagentToolName(raw string) bool {
+	base := normalizeSubagentToolBase(raw)
+	if base == "" || isSubagentKillToolName(base) {
+		return false
+	}
+	switch base {
+	case "agent", "task", "subtask", "subagent", "delegate",
+		"delegate_task", "delegatetask", "delegate_to_agent",
+		"invoke_subagent", "invokesubagent", "run_subagent", "call_subagent",
+		"start_subagent", "launch_subagent", "create_subagent", "dispatch_subagent",
+		"spawn_subagent", "spawnsubagent", "subagent_resume",
+		"collabagenttoolcall",
+		"spawn_agent", "spawnagent", "create_agent", "start_agent",
+		"launch_agent", "run_agent", "dispatch_agent",
+		"resume_agent", "resumeagent":
+		return true
+	}
+	if strings.HasPrefix(base, "subagents_") {
+		rest := strings.TrimPrefix(base, "subagents_")
+		for _, pfx := range []string{"spawn", "create", "start", "launch", "run", "resume", "delegate", "invoke"} {
+			if strings.HasPrefix(rest, pfx) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func firstSubagentNameInStates(m map[string]any) string {
+	if m == nil {
+		return ""
+	}
+	states, ok := m["agentsStates"].(map[string]any)
+	if !ok || len(states) == 0 {
+		return ""
+	}
+	keys := make([]string, 0, len(states))
+	for k := range states {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		if sm, ok := states[k].(map[string]any); ok {
+			if nm := firstJSONString(sm, "nickname", "Nickname", "name", "Name", "role", "Role", "agent_name", "agentName"); nm != "" {
+				return nm
+			}
+		}
+	}
+	return ""
+}
+
+func extractSubagentTargetLabel(maps ...map[string]any) string {
+	for _, m := range maps {
+		if m == nil {
+			continue
+		}
+		if nm := firstJSONString(
+			m, "name", "Name", "nickname", "Nickname",
+			"agent_name", "agentName", "worker_name", "workerName",
+			"role", "Role", "recipient", "Recipient", "team_name", "teamName",
+		); nm != "" {
+			return nm
+		}
+		if nm := firstSubagentNameInStates(m); nm != "" {
+			return nm
+		}
+		if det, ok := m["details"].(map[string]any); ok {
+			if nm := firstJSONString(det, "name", "Name", "nickname", "agent_name", "agentName", "role", "Role"); nm != "" {
+				return nm
+			}
+		}
+	}
+	for _, m := range maps {
+		if m == nil {
+			continue
+		}
+		ids := firstJSONStringSlice(
+			m, "ConversationIds", "conversation_ids", "conversationIds",
+			"receiverThreadIds", "agent_ids", "agentIds",
+		)
+		if len(ids) > 0 {
+			return strings.Join(ids, ", ")
+		}
+		if id := firstJSONString(
+			m, "agent_id", "agentId", "subagent_id", "subagentId",
+			"task_id", "taskId", "shell_id", "shellId",
+			"conversationId", "conversation_id",
+			"receiverThreadId", "agentThreadId", "childThreadId", "id",
+		); id != "" {
+			return id
+		}
+		if states, ok := m["agentsStates"].(map[string]any); ok && len(states) > 0 {
+			keys := make([]string, 0, len(states))
+			for k := range states {
+				if trimmed := strings.TrimSpace(k); trimmed != "" {
+					keys = append(keys, trimmed)
+				}
+			}
+			sort.Strings(keys)
+			if len(keys) > 0 {
+				return strings.Join(keys, ", ")
+			}
+		}
+		if det, ok := m["details"].(map[string]any); ok {
+			if id := firstJSONString(det, "agent_id", "agentId", "subagent_id", "subagentId", "task_id", "id"); id != "" {
+				return id
+			}
+		}
+	}
+	return ""
+}
+
+func isShutdownSendMessage(inMap map[string]any) bool {
+	if inMap == nil {
+		return false
+	}
+	if strings.EqualFold(firstJSONString(inMap, "type", "Type", "kind", "Kind"), "shutdown_request") {
+		return true
+	}
+	if msgObj, ok := inMap["message"].(map[string]any); ok {
+		if strings.EqualFold(firstJSONString(msgObj, "type", "Type"), "shutdown_request") {
+			return true
+		}
+	}
+	return false
+}
+
+func resolveSubagentActionDisplay(
+	toolName string,
+	inMap, outMap map[string]any,
+) (resolvedName, resolvedSummary string, suppressCard, matched bool) {
+	base := normalizeSubagentToolBase(toolName)
+	switch base {
+	case "swarm":
+		if inMap == nil {
+			return "", "", false, false
+		}
+		act := strings.ToLower(firstJSONString(inMap, "action", "Action"))
+		workerName := firstJSONString(inMap, "name", "Name")
+		switch act {
+		case "add":
+			count := firstJSONInt(inMap, "n", "N")
+			if tasks, ok := inMap["tasks"].([]any); ok && len(tasks) > count {
+				count = len(tasks)
+			}
+			target := workerName
+			if target != "" && count > 1 {
+				target = fmt.Sprintf("%s \u00d7%d", target, count)
+			} else if target == "" && count > 1 {
+				target = fmt.Sprintf("\u00d7%d", count)
+			}
+			return "spawn_subagent", target, true, true
+		case "kill":
+			return "kill_subagent", workerName, true, true
+		case "title":
+			if title := firstJSONString(inMap, "title", "Title"); title != "" {
+				return "swarm", title, true, true
+			}
+		case "model":
+			model := firstJSONString(inMap, "model", "Model")
+			switch {
+			case workerName != "" && model != "":
+				return "swarm", workerName + " \u2192 " + model, true, true
+			case model != "":
+				return "swarm", model, true, true
+			case workerName != "":
+				return "swarm", workerName, true, true
+			}
+		case "status":
+			return "swarm", "swarm status", true, true
+		case "models":
+			return "swarm", "swarm models", true, true
+		}
+		return "", "", false, false
+	case "manage_subagents":
+		if inMap == nil {
+			return "", "", false, false
+		}
+		act := strings.ToLower(firstJSONString(inMap, "Action", "action"))
+		switch act {
+		case "kill":
+			return "kill_subagent", extractSubagentTargetLabel(inMap, outMap), true, true
+		case "kill_all":
+			return "kill_subagent", "all", true, true
+		case "list":
+			return "manage_subagents", "list subagents", true, true
+		}
+		return "", "", false, false
+	case "sendmessage", "send_message":
+		if isShutdownSendMessage(inMap) {
+			return "kill_subagent", extractSubagentTargetLabel(inMap, outMap), true, true
+		}
+		return "", "", false, false
+	case "subagent", "collabagenttoolcall":
+		collabTool := strings.ToLower(firstNonEmptyString(
+			firstJSONString(inMap, "tool"),
+			firstJSONString(outMap, "tool"),
+		))
+		switch collabTool {
+		case "closeagent", "close_agent", "interruptagent", "interrupt_agent", "killagent", "kill_agent":
+			return "kill_subagent", extractSubagentTargetLabel(inMap, outMap), true, true
+		case "listagents", "list_agents":
+			return "manage_subagents", "list subagents", true, true
+		case "wait", "waitagent", "wait_agent":
+			return "wait_agent", firstNonEmptyString(extractSubagentTargetLabel(inMap, outMap), "subagent"), true, true
+		case "sendinput", "send_input", "sendmessage", "send_message", "followuptask", "followup_task":
+			return "send_input", firstNonEmptyString(extractSubagentTargetLabel(inMap, outMap), "subagent"), true, true
+		}
+		return "", "", false, false
+	}
+
+	if isSubagentKillToolName(base) {
+		return "kill_subagent", extractSubagentTargetLabel(inMap, outMap), true, true
+	}
+
+	switch base {
+	case "list_agents", "list_subagents", "subagents_list":
+		return "manage_subagents", "list subagents", true, true
+	case "wait_agent", "wait_subagent", "subagents_wait", "subagents_status":
+		return "wait_agent", firstNonEmptyString(extractSubagentTargetLabel(inMap, outMap), "subagent"), true, true
+	case "send_input", "send_agent_message", "send_subagent_message", "subagents_send", "subagents_send_input", "subagents_send_message":
+		return "send_input", firstNonEmptyString(extractSubagentTargetLabel(inMap, outMap), "subagent"), true, true
+	}
+	if strings.HasPrefix(base, "subagents_") && !isSubagentToolName(base) {
+		target := extractSubagentTargetLabel(inMap, outMap)
+		if target != "" {
+			return base, target, true, true
+		}
+	}
+	return "", "", false, false
 }
 
 func extractSubagentInvocation(
@@ -48,18 +313,52 @@ func extractSubagentInvocation(
 	}
 
 	name := ""
-	if inMap != nil {
-		name = firstJSONString(inMap, "Role", "role", "name", "Name", "description", "Description", "subagent_type", "TypeName", "type_name")
+	for _, m := range []map[string]any{inMap, outMap} {
+		if m == nil {
+			continue
+		}
+		name = firstJSONString(
+			m, "Role", "role", "name", "Name", "nickname", "Nickname",
+			"agent_name", "agentName", "worker_name", "workerName",
+			"description", "Description", "title", "Title",
+			"subagent_type", "subagentType", "agent_type", "agentType",
+			"TypeName", "type_name", "agent", "Agent",
+		)
+		if name == "" {
+			name = firstSubagentNameInStates(m)
+		}
+		if name == "" {
+			if det, ok := m["details"].(map[string]any); ok {
+				name = firstJSONString(det, "name", "Name", "nickname", "agent_name", "agentName", "role", "Role")
+			}
+		}
+		if name != "" {
+			break
+		}
 	}
-	if name == "" && outMap != nil {
-		name = firstJSONString(outMap, "name", "Name", "role", "Role")
+	if name == "" && workerID != "" && workerID != strings.TrimSpace(itemID) {
+		name = workerID
 	}
 	if name == "" {
-		name = strings.TrimSpace(toolName)
+		name = firstNonEmptyString(
+			firstJSONString(inMap, "model", "Model"),
+			firstJSONString(outMap, "model", "Model"),
+			"subagent",
+		)
 	}
 	prompt := ""
-	if inMap != nil {
-		prompt = firstJSONString(inMap, "Prompt", "prompt", "task", "Task", "message", "Message", "description", "Description")
+	for _, m := range []map[string]any{inMap, outMap} {
+		if m == nil {
+			continue
+		}
+		prompt = firstJSONString(
+			m, "Prompt", "prompt", "task", "Task", "brief", "Brief",
+			"instructions", "Instructions", "message", "Message",
+			"query", "Query", "description", "Description",
+		)
+		if prompt != "" {
+			break
+		}
 	}
 	summary := firstLineTruncated(firstNonEmptyString(prompt, name), 96)
 	workerStatus := workerStatusFromToolStatus(status, outMap)
@@ -347,6 +646,85 @@ func applySubagentWireItem(sess *chatui.SessionState, it journal.WireItem) {
 	sess.Workers.Set(workers)
 }
 
+func reconcileSubagentKillRow(sess *chatui.SessionState, row *chatui.MessageRow) {
+	if sess == nil || row == nil {
+		return
+	}
+	tools := row.Tools.Peek()
+	if len(tools) == 0 {
+		return
+	}
+	workers := sess.Workers.Peek()
+	if len(workers) == 0 {
+		return
+	}
+	var updatedWorkers []chatui.WorkerEntry
+	toolsChanged := false
+	nextTools := slices.Clone(tools)
+
+	for i := range nextTools {
+		blk := &nextTools[i]
+		if blk.Name != "kill_subagent" {
+			continue
+		}
+		summary := strings.TrimSpace(blk.Summary)
+		if summary == "" {
+			continue
+		}
+		if strings.EqualFold(summary, "all") {
+			if blk.Status == chatui.ToolStatusDone {
+				for wi := range workers {
+					if workers[wi].Status == "running" {
+						if updatedWorkers == nil {
+							updatedWorkers = slices.Clone(workers)
+						}
+						updatedWorkers[wi].Status = "stopped"
+					}
+				}
+			}
+			continue
+		}
+		parts := strings.Split(summary, ",")
+		partChanged := false
+		for pi, rawPart := range parts {
+			tok := strings.TrimSpace(rawPart)
+			if tok == "" {
+				continue
+			}
+			for wi := range workers {
+				w := workers[wi]
+				if strings.EqualFold(tok, w.ID) || (w.Name != "" && strings.EqualFold(tok, w.Name)) {
+					if blk.Status == chatui.ToolStatusDone && w.Status == "running" {
+						if updatedWorkers == nil {
+							updatedWorkers = slices.Clone(workers)
+						}
+						updatedWorkers[wi].Status = "stopped"
+					}
+					if strings.EqualFold(tok, w.ID) && w.Name != "" && !strings.EqualFold(w.Name, w.ID) &&
+						!strings.EqualFold(w.Name, "subagent") {
+						parts[pi] = w.Name
+						partChanged = true
+					}
+					break
+				}
+			}
+		}
+		if partChanged {
+			for pi := range parts {
+				parts[pi] = strings.TrimSpace(parts[pi])
+			}
+			blk.Summary = strings.Join(parts, ", ")
+			toolsChanged = true
+		}
+	}
+	if updatedWorkers != nil {
+		sess.Workers.Set(updatedWorkers)
+	}
+	if toolsChanged {
+		row.SetTools(nextTools)
+	}
+}
+
 func applyHistorySubagentsToSession(sess *chatui.SessionState, batch mappedHistoryBatch) {
 	if sess == nil {
 		return
@@ -356,5 +734,8 @@ func applyHistorySubagentsToSession(sess *chatui.SessionState, batch mappedHisto
 	}
 	for _, it := range batch.subagentItems {
 		applySubagentWireItem(sess, it)
+	}
+	for _, row := range batch.rows {
+		reconcileSubagentKillRow(sess, row)
 	}
 }

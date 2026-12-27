@@ -5824,6 +5824,127 @@ func TestBuildWireToolBlockSwarmAndManageSubagentActions(t *testing.T) {
 	}
 }
 
+func TestCrossHarnessAndACPSubagentSpawnAndKillDisplay(t *testing.T) {
+	t.Run("CodexSpawnAndCloseReconcilesNameAndWorkerState", func(t *testing.T) {
+		sess := chatui.NewSessionState("s-codex-sub", "Codex")
+		applyWireItemToChatSession(sess, journal.WireItem{
+			ItemID:         "c-spawn",
+			Kind:           journal.ItemKindToolCall,
+			Role:           "tool",
+			TurnItemID:     "t1",
+			LifecycleState: "running",
+			ToolName:       "subagent",
+			RawInput: []byte(`{"type":"collabAgentToolCall","tool":"spawnAgent","prompt":"Check CI",` +
+				`"receiverThreadIds":["th-child-1"],"agentsStates":{"th-child-1":{"nickname":"ci-checker"}}}`),
+		})
+		workers := sess.Workers.Peek()
+		if len(workers) != 1 || workers[0].ID != "th-child-1" || workers[0].Name != "ci-checker" || workers[0].Status != "running" {
+			t.Fatalf("unexpected codex worker after spawn: %+v", workers)
+		}
+		spawnRow := sess.Row("c-spawn")
+		if spawnRow == nil || len(spawnRow.Tools.Peek()) != 1 || !spawnRow.Tools.Peek()[0].IsSubagent ||
+			spawnRow.Tools.Peek()[0].Name != "ci-checker" {
+			t.Fatalf("unexpected codex spawn row: %+v", spawnRow)
+		}
+
+		applyWireItemToChatSession(sess, journal.WireItem{
+			ItemID:         "c-close",
+			Kind:           journal.ItemKindToolCall,
+			Role:           "tool",
+			TurnItemID:     "t1",
+			LifecycleState: "completed",
+			ToolName:       "subagent",
+			RawOutput:      []byte(`{"type":"collabAgentToolCall","tool":"closeAgent","receiverThreadIds":["th-child-1"]}`),
+		})
+		closeRow := sess.Row("c-close")
+		if closeRow == nil || len(closeRow.Tools.Peek()) != 1 {
+			t.Fatalf("missing codex close row: %+v", closeRow)
+		}
+		cb := closeRow.Tools.Peek()[0]
+		if cb.IsSubagent || cb.Name != "kill_subagent" || cb.Summary != "ci-checker" {
+			t.Fatalf("codex close block = %+v, want non-card kill_subagent / ci-checker", cb)
+		}
+		workers = sess.Workers.Peek()
+		if len(workers) != 1 || workers[0].Status != "stopped" {
+			t.Fatalf("expected codex worker marked stopped after closeAgent, got %+v", workers)
+		}
+	})
+
+	t.Run("PiSubagentsSpawnCloseAndList", func(t *testing.T) {
+		sess := chatui.NewSessionState("s-pi-sub", "Pi")
+		applyWireItemToChatSession(sess, journal.WireItem{
+			ItemID:         "pi-spawn",
+			Kind:           journal.ItemKindToolCall,
+			Role:           "tool",
+			TurnItemID:     "t1",
+			LifecycleState: "running",
+			ToolName:       "subagents_spawn_agent",
+			RawInput:       []byte(`{"agent_name":"sec-auditor","task":"Audit auth"}`),
+			RawOutput:      []byte(`{"details":{"agent_id":"pi_sub_1"}}`),
+		})
+		applyWireItemToChatSession(sess, journal.WireItem{
+			ItemID:         "pi-list",
+			Kind:           journal.ItemKindToolCall,
+			Role:           "tool",
+			TurnItemID:     "t1",
+			LifecycleState: "completed",
+			ToolName:       "subagents_list",
+			RawInput:       []byte(`{}`),
+		})
+		applyWireItemToChatSession(sess, journal.WireItem{
+			ItemID:         "pi-close",
+			Kind:           journal.ItemKindToolCall,
+			Role:           "tool",
+			TurnItemID:     "t1",
+			LifecycleState: "completed",
+			ToolName:       "subagents_close_agent",
+			RawInput:       []byte(`{"agent_id":"pi_sub_1"}`),
+		})
+		if listRow := sess.Row("pi-list"); listRow == nil || listRow.Tools.Peek()[0].IsSubagent {
+			t.Fatalf("subagents_list must not create subagent spawn card: %+v", listRow)
+		}
+		closeBlk := sess.Row("pi-close").Tools.Peek()[0]
+		if closeBlk.IsSubagent || closeBlk.Name != "kill_subagent" || closeBlk.Summary != "sec-auditor" {
+			t.Fatalf("pi close block = %+v, want kill_subagent / sec-auditor", closeBlk)
+		}
+		if ws := sess.Workers.Peek(); len(ws) != 1 || ws[0].Status != "stopped" {
+			t.Fatalf("expected pi worker marked stopped after close, got %+v", ws)
+		}
+	})
+
+	t.Run("ClaudeAndNamespacedACPSubagentTools", func(t *testing.T) {
+		cases := []struct {
+			tool     string
+			in       string
+			wantSub  bool
+			wantName string
+			wantSum  string
+		}{
+			{"TaskStop", `{"task_id":"agent-42"}`, false, "kill_subagent", "agent-42"},
+			{"TeamDelete", `{"team_name":"review-team"}`, false, "kill_subagent", "review-team"},
+			{"SendMessage", `{"recipient":"researcher","message":{"type":"shutdown_request"}}`, false, "kill_subagent", "researcher"},
+			{"mcp__subagents__close_agent", `{"name":"db-debugger"}`, false, "kill_subagent", "db-debugger"},
+			{"default_api:swarm", `{"action":"add","name":"perf-check"}`, false, "spawn_subagent", "perf-check"},
+			{"mcp__subagents__spawn_agent", `{"role":"Test Writer","prompt":"Write tests"}`, true, "Test Writer", "Write tests"},
+			{"delegate_to_agent", `{"name":"Lint Bot","prompt":"Run lint"}`, true, "Lint Bot", "Run lint"},
+		}
+		for _, tc := range cases {
+			blk, ok := buildWireToolBlock(journal.WireItem{
+				ItemID:         "case-" + tc.tool,
+				Kind:           journal.ItemKindToolCall,
+				Role:           "tool",
+				ToolName:       tc.tool,
+				LifecycleState: "completed",
+				RawInput:       []byte(tc.in),
+			})
+			if !ok || blk.IsSubagent != tc.wantSub || blk.Name != tc.wantName || blk.Summary != tc.wantSum {
+				t.Fatalf("case %s: got (ok=%v sub=%v name=%q sum=%q), want (sub=%v name=%q sum=%q)",
+					tc.tool, ok, blk.IsSubagent, blk.Name, blk.Summary, tc.wantSub, tc.wantName, tc.wantSum)
+			}
+		}
+	})
+}
+
 func TestChatFileClickOpensPreviewWithActionsMenuAndRealTimeDiffCounts(t *testing.T) {
 	loadGhosttyForTest(t)
 

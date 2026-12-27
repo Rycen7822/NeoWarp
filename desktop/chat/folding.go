@@ -151,14 +151,18 @@ func toolBlockIcon(b ToolBlock) string {
 		strings.Contains(lower, "http") || strings.Contains(lower, "url") ||
 		strings.Contains(lower, "browse"):
 		return icons.Globe
+	case strings.Contains(lower, "subagent") || strings.Contains(lower, "swarm") ||
+		strings.Contains(lower, "close_agent") || strings.Contains(lower, "kill_agent") ||
+		strings.Contains(lower, "interrupt_agent") || strings.Contains(lower, "wait_agent") ||
+		strings.Contains(lower, "list_agents") || strings.Contains(lower, "send_input") ||
+		strings.Contains(lower, "task_stop") || strings.Contains(lower, "taskstop") ||
+		strings.Contains(lower, "team_delete") || strings.Contains(lower, "teamdelete"):
+		return icons.Agent
 	case strings.Contains(lower, "todo") || strings.Contains(lower, "task") ||
 		strings.Contains(lower, "plan") || strings.Contains(lower, "check"):
 		return icons.CheckCircle
 	case strings.Contains(lower, "diff") || strings.Contains(lower, "git"):
 		return icons.GitDiff
-	case strings.Contains(lower, "subagent") || strings.Contains(lower, "swarm") ||
-		lower == "kill_agent" || lower == "close_agent":
-		return icons.Agent
 	case strings.Contains(lower, "run"):
 		return icons.Terminal
 	default:
@@ -268,7 +272,11 @@ func ToolVerb(name string, status ToolStatus) string {
 		return pickVerb(live, "Running", "Ran")
 	case lower == "spawn_subagent" || lower == "swarm_add":
 		return pickVerb(live, "Spawning subagent", "Spawned subagent")
-	case lower == "kill_subagent" || lower == "swarm_kill" || lower == "kill_agent" || lower == "close_agent":
+	case lower == "kill_subagent" || lower == "swarm_kill" || lower == "kill_agent" ||
+		lower == "close_agent" || lower == "closeagent" || lower == "interrupt_agent" ||
+		lower == "interruptagent" || lower == "stop_agent" || lower == "terminate_agent" ||
+		lower == "shutdown_agent" || lower == "subagent_kill" ||
+		lower == "task_stop" || lower == "taskstop" || lower == "team_delete" || lower == "teamdelete":
 		return pickVerb(live, "Killing subagent", "Killed subagent")
 	case lower == "thinking" || lower == "reasoning":
 		return pickVerb(live, "Thinking", "Thought")

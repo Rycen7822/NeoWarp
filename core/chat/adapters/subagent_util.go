@@ -176,3 +176,74 @@ func FirstStringField(m map[string]any, keys ...string) string {
 	}
 	return ""
 }
+
+// NormalizeToolBaseName strips common MCP/ACP/provider namespace prefixes and lowercases raw.
+func NormalizeToolBaseName(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if s == "" {
+		return ""
+	}
+	if idx := strings.LastIndex(s, "__"); idx >= 0 && idx+2 < len(s) {
+		s = s[idx+2:]
+	}
+	for _, sep := range []byte{':', '/', '.'} {
+		if idx := strings.LastIndexByte(s, sep); idx >= 0 && idx+1 < len(s) {
+			s = s[idx+1:]
+		}
+	}
+	return strings.TrimSpace(s)
+}
+
+func IsSubagentKillToolName(raw string) bool {
+	base := NormalizeToolBaseName(raw)
+	switch base {
+	case "kill_subagent", "close_subagent", "stop_subagent", "cancel_subagent",
+		"terminate_subagent", "delete_subagent", "remove_subagent", "shutdown_subagent",
+		"subagent_kill", "subagent_close", "subagent_stop", "subagent_cancel", "subagent_terminate",
+		"kill_agent", "killagent", "close_agent", "closeagent",
+		"stop_agent", "stopagent", "cancel_agent", "cancelagent",
+		"terminate_agent", "terminateagent", "delete_agent", "deleteagent",
+		"remove_agent", "removeagent", "interrupt_agent", "interruptagent",
+		"shutdown_agent", "shutdownagent",
+		"task_stop", "taskstop", "stop_task", "stoptask", "cancel_task", "kill_task",
+		"team_delete", "teamdelete", "swarm_kill":
+		return true
+	}
+	if strings.HasPrefix(base, "subagents_") {
+		rest := strings.TrimPrefix(base, "subagents_")
+		for _, pfx := range []string{"kill", "close", "stop", "cancel", "terminate", "delete", "remove", "interrupt", "shutdown"} {
+			if strings.HasPrefix(rest, pfx) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func IsSubagentSpawnToolName(raw string) bool {
+	base := NormalizeToolBaseName(raw)
+	if base == "" || IsSubagentKillToolName(base) {
+		return false
+	}
+	switch base {
+	case "agent", "task", "subtask", "subagent", "delegate",
+		"delegate_task", "delegatetask", "delegate_to_agent",
+		"invoke_subagent", "invokesubagent", "run_subagent", "call_subagent",
+		"start_subagent", "launch_subagent", "create_subagent", "dispatch_subagent",
+		"spawn_subagent", "spawnsubagent", "subagent_resume",
+		"collabagenttoolcall",
+		"spawn_agent", "spawnagent", "create_agent", "start_agent",
+		"launch_agent", "run_agent", "dispatch_agent",
+		"resume_agent", "resumeagent":
+		return true
+	}
+	if strings.HasPrefix(base, "subagents_") {
+		rest := strings.TrimPrefix(base, "subagents_")
+		for _, pfx := range []string{"spawn", "create", "start", "launch", "run", "resume", "delegate", "invoke"} {
+			if strings.HasPrefix(rest, pfx) {
+				return true
+			}
+		}
+	}
+	return false
+}

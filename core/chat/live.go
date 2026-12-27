@@ -549,9 +549,7 @@ func (s *Service) isLiveTurnCompacting(sessionID string) bool {
 }
 
 func isSubagentToolName(name string) bool {
-	low := strings.ToLower(strings.TrimSpace(name))
-	return low == "subagent" || low == "agent" || low == "delegate" ||
-		strings.HasPrefix(low, "subagents_") || strings.Contains(low, "subagent")
+	return adapters.IsSubagentSpawnToolName(name)
 }
 
 func (s *Service) activeWorkSnapshot() (activeSessions map[string]struct{}, subagents, pendingPrompts int) {

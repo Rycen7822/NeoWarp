@@ -2259,9 +2259,15 @@ func renderSubagentRunRow(ct chatTokens, state *SessionState, actions ChatAction
 
 	title := strings.TrimSpace(blk.Name)
 	displayTitle := title
+	hasNamedTitle := true
 	if title == "" || strings.EqualFold(title, "subagent") {
 		title = "Subagent"
 		displayTitle = ct.Tokens.T(i18n.KeyChatSubagent)
+		hasNamedTitle = false
+	}
+	spawnVerb := ct.Tokens.T(i18n.KeyChatVerbSpawnedSubagent)
+	if blk.Status == ToolStatusRunning {
+		spawnVerb = ct.Tokens.T(i18n.KeyChatVerbSpawningSubagent)
 	}
 	summary := strings.TrimSpace(blk.Summary)
 	if strings.EqualFold(summary, title) {
@@ -2328,14 +2334,22 @@ func renderSubagentRunRow(ct chatTokens, state *SessionState, actions ChatAction
 			icons.Render(icons.Agent, 14)
 		})
 		renderStatusDot(7, dotColor)
-		ui.Text(displayTitle).Style(
-			ct.sansStyle(ct.BodySize, s.Medium),
-			s.TextColor(ct.BodyInk),
-			s.SingleLine(true),
-			s.MinWidth(0),
-			s.Shrink(1),
-			s.Overflow(s.Clip),
+		ui.Text(spawnVerb).Style(
+			ct.sansStyle(ct.BodySize, s.Regular),
+			s.TextColor(ct.MutedInk),
+			s.NoWrap(true),
+			s.NoShrink(true),
 		)
+		if hasNamedTitle {
+			ui.Text(displayTitle).Style(
+				ct.sansStyle(ct.BodySize, s.Medium),
+				s.TextColor(ct.BodyInk),
+				s.SingleLine(true),
+				s.MinWidth(0),
+				s.Shrink(1),
+				s.Overflow(s.Clip),
+			)
+		}
 		if summary != "" {
 			ui.Text(summary).Style(
 				ct.sansStyle(ct.BodySize, s.Regular),

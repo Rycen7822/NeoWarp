@@ -69,8 +69,11 @@ func (t *piSubagentTailer) observeTool(toolName string, rawIn, rawOut json.RawMe
 	if t == nil || t.emit == nil {
 		return
 	}
-	low := strings.ToLower(strings.TrimSpace(toolName))
-	if !strings.HasPrefix(low, "subagents_") && low != "codemode" && low != "subagent" && low != "agent" {
+	base := adapters.NormalizeToolBaseName(toolName)
+	if adapters.IsSubagentKillToolName(base) || base == "subagents_list" || base == "list_agents" || base == "list_subagents" {
+		return
+	}
+	if !adapters.IsSubagentSpawnToolName(base) && !strings.HasPrefix(base, "subagents_") && base != "codemode" {
 		return
 	}
 	var targets []piSubagentTarget

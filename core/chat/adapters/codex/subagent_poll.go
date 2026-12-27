@@ -44,6 +44,10 @@ func (p *codexSubagentPoller) observeCollabItem(payload map[string]any) {
 	if typ != "collabAgentToolCall" {
 		return
 	}
+	switch strings.ToLower(strings.TrimSpace(firstCodexString(item, "tool"))) {
+	case "closeagent", "close_agent", "interruptagent", "interrupt_agent", "listagents", "list_agents":
+		return
+	}
 	ids := extractCodexReceiverThreadIDs(item)
 	for _, childID := range ids {
 		p.ensureWatching(childID)

@@ -52,8 +52,7 @@ func (t *acpSubagentTailer) observeTool(toolCallID, toolName string, rawOut json
 	if t == nil || t.emit == nil || strings.TrimSpace(toolCallID) == "" {
 		return
 	}
-	low := strings.ToLower(strings.TrimSpace(toolName))
-	if !strings.Contains(low, "subagent") && low != "delegate" && low != "agent" {
+	if !adapters.IsSubagentSpawnToolName(toolName) {
 		return
 	}
 	logPath := extractACPLogFilePath(rawOut, t.wslDistro)
