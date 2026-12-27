@@ -29,28 +29,29 @@ var osc133ExitCodes = func() [256]int {
 }()
 
 var allowedLiveEnvKeys = map[string]string{
-	"HOME":                   "HOME",
-	"NEOWARP_SHELL":          "NEOWARP_SHELL",
-	"NEOWARP_GIT_BRANCH":     "NEOWARP_GIT_BRANCH",
-	"CONDA_DEFAULT_ENV":      "CONDA_DEFAULT_ENV",
-	"CONDA_PREFIX":           "CONDA_PREFIX",
-	"CONDA_SHLVL":            "CONDA_SHLVL",
-	"CONDA_PROMPT_MODIFIER":  "CONDA_PROMPT_MODIFIER",
-	"VIRTUAL_ENV":            "VIRTUAL_ENV",
-	"UV_PROJECT_ENVIRONMENT": "UV_PROJECT_ENVIRONMENT",
-	"UV_PYTHON":              "UV_PYTHON",
-	"NVM_BIN":                "NVM_BIN",
-	"NVM_DIR":                "NVM_DIR",
-	"NODE_ENV":               "NODE_ENV",
-	"NPM_CONFIG_PREFIX":      "NPM_CONFIG_PREFIX",
-	"NPM_CONFIG_CACHE":       "NPM_CONFIG_CACHE",
-	"PNPM_HOME":              "PNPM_HOME",
-	"FNM_MULTISHELL_PATH":    "FNM_MULTISHELL_PATH",
-	"VOLTA_HOME":             "VOLTA_HOME",
-	"PYENV_VERSION":          "PYENV_VERSION",
-	"GOROOT":                 "GOROOT",
-	"GOPATH":                 "GOPATH",
-	"RUSTUP_TOOLCHAIN":       "RUSTUP_TOOLCHAIN",
+	"HOME":                          "HOME",
+	"NEOWARP_SHELL":                 "NEOWARP_SHELL",
+	"NEOWARP_SHELL_INTEGRATION_VER": "NEOWARP_SHELL_INTEGRATION_VER",
+	"NEOWARP_GIT_BRANCH":            "NEOWARP_GIT_BRANCH",
+	"CONDA_DEFAULT_ENV":             "CONDA_DEFAULT_ENV",
+	"CONDA_PREFIX":                  "CONDA_PREFIX",
+	"CONDA_SHLVL":                   "CONDA_SHLVL",
+	"CONDA_PROMPT_MODIFIER":         "CONDA_PROMPT_MODIFIER",
+	"VIRTUAL_ENV":                   "VIRTUAL_ENV",
+	"UV_PROJECT_ENVIRONMENT":        "UV_PROJECT_ENVIRONMENT",
+	"UV_PYTHON":                     "UV_PYTHON",
+	"NVM_BIN":                       "NVM_BIN",
+	"NVM_DIR":                       "NVM_DIR",
+	"NODE_ENV":                      "NODE_ENV",
+	"NPM_CONFIG_PREFIX":             "NPM_CONFIG_PREFIX",
+	"NPM_CONFIG_CACHE":              "NPM_CONFIG_CACHE",
+	"PNPM_HOME":                     "PNPM_HOME",
+	"FNM_MULTISHELL_PATH":           "FNM_MULTISHELL_PATH",
+	"VOLTA_HOME":                    "VOLTA_HOME",
+	"PYENV_VERSION":                 "PYENV_VERSION",
+	"GOROOT":                        "GOROOT",
+	"GOPATH":                        "GOPATH",
+	"RUSTUP_TOOLCHAIN":              "RUSTUP_TOOLCHAIN",
 }
 
 type oscState uint8
@@ -121,6 +122,13 @@ func NewOSCParser(opts ...OSCParserOption) *OSCParser {
 		}
 	}
 	return p
+}
+
+func (p *OSCParser) SetHostTarget(host terminal.HostTarget) {
+	if p == nil {
+		return
+	}
+	p.hostTarget = host
 }
 
 func (p *OSCParser) Reset() {

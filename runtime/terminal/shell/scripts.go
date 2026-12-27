@@ -2,6 +2,8 @@ package shell
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -33,13 +35,17 @@ var allScriptNames = []string{
 }
 
 var (
-	cachedScriptsOnce sync.Once
-	cachedScripts     map[string][]byte
+	cachedScriptsOnce    sync.Once
+	cachedScripts        map[string][]byte
+	cachedScriptVersions map[string]string
 )
+
+const scriptVerPlaceholder = "__NEOWARP_SCRIPT_VER__"
 
 func normalizedEmbeddedScripts() map[string][]byte {
 	cachedScriptsOnce.Do(func() {
 		m := make(map[string][]byte, len(allScriptNames))
+		vers := make(map[string]string, len(allScriptNames))
 		for _, name := range allScriptNames {
 			data, err := fs.ReadFile(bootstrap.Scripts, name)
 			if err != nil {
@@ -48,11 +54,28 @@ func normalizedEmbeddedScripts() map[string][]byte {
 			if bytes.IndexByte(data, '\r') >= 0 {
 				data = bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n"))
 			}
+			sum := sha256.Sum256(data)
+			ver := hex.EncodeToString(sum[:4])
+			vers[name] = ver
+			if bytes.Contains(data, []byte(scriptVerPlaceholder)) {
+				data = bytes.ReplaceAll(data, []byte(scriptVerPlaceholder), []byte(ver))
+			}
 			m[name] = data
 		}
 		cachedScripts = m
+		cachedScriptVersions = vers
 	})
 	return cachedScripts
+}
+
+// ScriptVersion returns the 8-hex-char content version for kind's embedded bootstrap script.
+func ScriptVersion(kind terminal.ShellKind) string {
+	name, ok := ScriptNameForShell(kind)
+	if !ok {
+		return ""
+	}
+	_ = normalizedEmbeddedScripts()
+	return cachedScriptVersions[name]
 }
 
 type StagedScripts struct {

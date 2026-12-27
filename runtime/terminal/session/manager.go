@@ -152,17 +152,26 @@ const (
 	pendingEventTitle
 	pendingEventEnv
 	pendingEventExit
+	pendingEventPromptRestore
 
 	maxPendingSessionEvents = 128
 )
 
+type pendingPromptRestore struct {
+	promptCount  int
+	phase        PromptPhase
+	running      bool
+	lastExitCode *int
+}
+
 type pendingSessionEvent struct {
-	kind     pendingEventKind
-	osc133   terminal.OSC133Event
-	osc7     terminal.OSC7Event
-	title    string
-	env      map[string]string
-	exitCode int
+	kind          pendingEventKind
+	osc133        terminal.OSC133Event
+	osc7          terminal.OSC7Event
+	title         string
+	env           map[string]string
+	exitCode      int
+	promptRestore pendingPromptRestore
 }
 
 var _ terminal.TabController = (*TabManager)(nil)
@@ -1135,6 +1144,40 @@ func (m *TabManager) HandleEnv(paneOrSessionID string, env map[string]string) bo
 	})
 }
 
+func (m *TabManager) SetTabActivePane(tabID, paneID string) bool {
+	if tabID == "" || paneID == "" {
+		return false
+	}
+	m.mu.Lock()
+	tab := m.tabIndex[tabID]
+	ok := tab != nil && tab.tree.Focus(paneID) == nil
+	m.mu.Unlock()
+	return ok
+}
+
+func (m *TabManager) RestorePanePromptState(
+	paneOrSessionID string,
+	promptCount int,
+	phase PromptPhase,
+	running bool,
+	lastExitCode *int,
+) bool {
+	var codeCopy *int
+	if lastExitCode != nil {
+		c := *lastExitCode
+		codeCopy = &c
+	}
+	return m.dispatchPromptEvent(paneOrSessionID, pendingSessionEvent{
+		kind: pendingEventPromptRestore,
+		promptRestore: pendingPromptRestore{
+			promptCount:  promptCount,
+			phase:        phase,
+			running:      running,
+			lastExitCode: codeCopy,
+		},
+	})
+}
+
 func (m *TabManager) HandleProcessExit(paneOrSessionID string, exitCode int) bool {
 	return m.dispatchPromptEvent(paneOrSessionID, pendingSessionEvent{
 		kind:     pendingEventExit,
@@ -1147,9 +1190,12 @@ func (m *TabManager) dispatchPromptEvent(paneOrSessionID string, ev pendingSessi
 		return false
 	}
 	apply := func(pane *paneRecord) {
-		if ev.kind == pendingEventOSC133 {
+		switch ev.kind {
+		case pendingEventOSC133:
 			m.applyOSC133Locked(pane, ev.osc133)
-		} else {
+		case pendingEventPromptRestore:
+			m.applyPromptRestoreLocked(pane, ev.promptRestore)
+		default:
 			m.applyProcessExitLocked(pane, ev.exitCode)
 		}
 	}
@@ -1261,6 +1307,8 @@ func (m *TabManager) drainPendingLocked(sessionID string, tab *tabRecord, pane *
 			m.applyEnvLocked(pane, ev.env)
 		case pendingEventExit:
 			m.applyProcessExitLocked(pane, ev.exitCode)
+		case pendingEventPromptRestore:
+			m.applyPromptRestoreLocked(pane, ev.promptRestore)
 		}
 	}
 }
@@ -1341,6 +1389,27 @@ func cloneEnvMap(src map[string]string) map[string]string {
 		return nil
 	}
 	return maps.Clone(src)
+}
+
+func (m *TabManager) applyPromptRestoreLocked(pane *paneRecord, r pendingPromptRestore) {
+	pane.promptMu.Lock()
+	defer pane.promptMu.Unlock()
+	if r.promptCount > pane.prompt.PromptCount {
+		pane.prompt.PromptCount = r.promptCount
+	}
+	if pane.prompt.FinishedCount == 0 {
+		if r.phase != "" {
+			pane.prompt.Phase = r.phase
+		}
+		pane.prompt.Running = r.running || r.phase == PromptPhaseRunning
+		if pane.prompt.Running {
+			pane.prompt.CommandCount = 0
+		}
+		if r.lastExitCode != nil {
+			c := *r.lastExitCode
+			pane.prompt.LastExitCode = &c
+		}
+	}
 }
 
 func (m *TabManager) applyProcessExitLocked(pane *paneRecord, exitCode int) {

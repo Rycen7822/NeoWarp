@@ -1175,3 +1175,119 @@ func TestPowerShellScriptOSC7And133(t *testing.T) {
 		t.Fatalf("expected OSC 133 A, B, and D;5 from pwsh.ps1, got %+v", osc133)
 	}
 }
+
+func TestShellScriptVersionAndReloadIdempotency(t *testing.T) {
+	stagedDir := filepath.Join(t.TempDir(), "bootstrap")
+	staged, err := StageBootstrapScripts(stagedDir)
+	if err != nil {
+		t.Fatalf("StageBootstrapScripts: %v", err)
+	}
+
+	kinds := []terminal.ShellKind{
+		terminal.ShellPwsh,
+		terminal.ShellBash,
+		terminal.ShellZsh,
+		terminal.ShellFish,
+	}
+	for _, kind := range kinds {
+		ver := ScriptVersion(kind)
+		if len(ver) != 8 {
+			t.Fatalf("ScriptVersion(%s) = %q, want 8-char hex", kind, ver)
+		}
+		raw, err := os.ReadFile(staged.PathForShell(kind))
+		if err != nil {
+			t.Fatalf("read staged %s: %v", kind, err)
+		}
+		src := string(raw)
+		if strings.Contains(src, scriptVerPlaceholder) {
+			t.Fatalf("staged %s still contains placeholder %s", kind, scriptVerPlaceholder)
+		}
+		if !strings.Contains(src, ver) {
+			t.Fatalf("staged %s missing version %s", kind, ver)
+		}
+		if !strings.Contains(src, "NW_RELOAD") {
+			t.Fatalf("staged %s missing NW_RELOAD sentinel", kind)
+		}
+	}
+	if got := ScriptVersion(terminal.ShellCmd); got != "" {
+		t.Fatalf("ScriptVersion(cmd) = %q, want empty", got)
+	}
+
+	if bashBin, ok := findNonWSLBash(); ok {
+		testScript := `
+set -u
+user_hook() { :; }
+PROMPT_COMMAND=('user_hook')
+PS1='$ '
+source "$1"
+NW_RELOAD
+for item in "${PROMPT_COMMAND[@]}"; do eval "$item"; done
+printf 'PC_COUNT=%d\n' "${#PROMPT_COMMAND[@]}"
+`
+		cmd := exec.Command(bashBin, "--noprofile", "--norc", "-c", testScript, "test-bash", filepath.ToSlash(staged.Bash))
+		cmd.Env = []string{
+			"PATH=" + os.Getenv("PATH"),
+			"HOME=" + t.TempDir(),
+			"HISTFILE=/dev/null",
+			"HOSTNAME=testhost",
+		}
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("bash NW_RELOAD failed: %v\n%s", err, string(out))
+		}
+		if !strings.Contains(string(out), "PC_COUNT=3") {
+			t.Fatalf("bash NW_RELOAD corrupted PROMPT_COMMAND:\n%s", string(out))
+		}
+		p := NewOSCParser(WithHostTarget(terminal.HostLocal))
+		var gotVer string
+		p.Feed(out, terminal.ShellIntegrationHooks{
+			OnEnv: func(env map[string]string) {
+				if v := env["NEOWARP_SHELL_INTEGRATION_VER"]; v != "" {
+					gotVer = v
+				}
+			},
+		})
+		if want := ScriptVersion(terminal.ShellBash); gotVer != want {
+			t.Fatalf("bash NeoWarpEnv version = %q, want %q", gotVer, want)
+		}
+	}
+
+	psBin, psErr := exec.LookPath("pwsh")
+	if psErr != nil && runtime.GOOS == "windows" {
+		psBin, psErr = exec.LookPath("powershell")
+	}
+	if psErr == nil {
+		quoted, err := QuotePowerShell(staged.Pwsh)
+		if err != nil {
+			t.Fatalf("QuotePowerShell: %v", err)
+		}
+		script := strings.Join([]string{
+			"function global:prompt { 'CUSTOM_RELOAD> ' }",
+			". " + quoted,
+			"$null = prompt",
+			"NW_RELOAD",
+			"$out = prompt",
+			"[Console]::Write($out)",
+		}, "; ")
+		cmd := exec.Command(psBin, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("pwsh NW_RELOAD failed: %v\n%s", err, string(out))
+		}
+		if !strings.Contains(string(out), "CUSTOM_RELOAD> ") {
+			t.Fatalf("pwsh NW_RELOAD lost custom prompt:\n%s", string(out))
+		}
+		p := NewOSCParser(WithHostTarget(terminal.HostLocal))
+		var gotVer string
+		p.Feed(out, terminal.ShellIntegrationHooks{
+			OnEnv: func(env map[string]string) {
+				if v := env["NEOWARP_SHELL_INTEGRATION_VER"]; v != "" {
+					gotVer = v
+				}
+			},
+		})
+		if want := ScriptVersion(terminal.ShellPwsh); gotVer != want {
+			t.Fatalf("pwsh NeoWarpEnv version = %q, want %q", gotVer, want)
+		}
+	}
+}

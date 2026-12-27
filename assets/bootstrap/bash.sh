@@ -1,24 +1,36 @@
 # shellcheck shell=bash
 
-if [[ -z "${BASH_VERSION:-}" || -n "${NEOWARP_SHELL_INTEGRATION_LOADED:-}" ]]; then
+if [[ -z "${BASH_VERSION:-}" || ( -n "${NEOWARP_SHELL_INTEGRATION_LOADED:-}" && "${__neowarp_reloading:-0}" != "1" ) ]]; then
     return 0
 fi
+__neowarp_first_load=0
+if [[ -z "${NEOWARP_SHELL_INTEGRATION_LOADED:-}" ]]; then
+    __neowarp_first_load=1
+fi
 NEOWARP_SHELL_INTEGRATION_LOADED=1
+__neowarp_script_ver='__NEOWARP_SCRIPT_VER__'
+if [[ -n "${BASH_SOURCE[0]:-}" && -r "${BASH_SOURCE[0]}" ]]; then
+    __neowarp_script_path="${BASH_SOURCE[0]}"
+elif [[ -n "${NEOWARP_BASH_INIT:-}" && -r "${NEOWARP_BASH_INIT}" ]]; then
+    __neowarp_script_path="${NEOWARP_BASH_INIT}"
+fi
 
 __neowarp_host="${HOSTNAME:-}"
 if [[ -z "$__neowarp_host" ]]; then
     __neowarp_host="$(command -p hostname 2>/dev/null || command -p uname -n 2>/dev/null || printf 'localhost')"
 fi
 
-__neowarp_in_precmd=0
-__neowarp_cmd_ready=0
-__neowarp_cmd_executed=0
-__neowarp_block_count=0
-__neowarp_last_exit=0
+if [[ "$__neowarp_first_load" == "1" ]]; then
+    __neowarp_in_precmd=0
+    __neowarp_cmd_ready=0
+    __neowarp_cmd_executed=0
+    __neowarp_block_count=0
+    __neowarp_last_exit=0
+    __neowarp_prompt_saved=0
+    __neowarp_orig_ps1=""
+fi
 __neowarp_env_last_payload=""
 __neowarp_env_last_b64=""
-__neowarp_prompt_saved=0
-__neowarp_orig_ps1=""
 __neowarp_warp_ps1='\[\033[?25l\033]133;A\007\033]133;B\007\]'
 
 __neowarp_urlencode_path() {
@@ -86,6 +98,9 @@ __neowarp_fast_git_branch() {
 __neowarp_emit_env() {
     local k v payload="" b64="" branch=""
     payload+="NEOWARP_SHELL=bash"$'\n'
+    if [[ -n "${__neowarp_script_ver:-}" ]]; then
+        payload+="NEOWARP_SHELL_INTEGRATION_VER=${__neowarp_script_ver}"$'\n'
+    fi
     if [[ -n "${HOME:-}" ]]; then
         payload+="HOME=${HOME}"$'\n'
     fi
@@ -167,7 +182,7 @@ __neowarp_drop_mode_history() {
     local last
     last="$(HISTTIMEFORMAT='' history 1 2>/dev/null || true)"
     case "$last" in
-        *NW_MODE:warp|*NW_MODE:shell)
+        *NW_MODE:warp|*NW_MODE:shell|*NW_RELOAD)
             local num="${last#"${last%%[! ]*}"}"
             num="${num%% *}"
             if [[ "$num" =~ ^[0-9]+$ ]]; then
@@ -209,6 +224,18 @@ NW_MODE:shell() {
     return "$rc"
 }
 
+NW_RELOAD() {
+    local rc=$?
+    __neowarp_drop_mode_history
+    if [[ -n "${__neowarp_script_path:-}" && -r "${__neowarp_script_path}" ]]; then
+        __neowarp_reloading=1
+        . "${__neowarp_script_path}"
+        __neowarp_reloading=0
+    fi
+    printf '\033[1A\033[2K\r'
+    return "$rc"
+}
+
 __neowarp_precmd_start() {
     __neowarp_last_exit=$?
     __neowarp_in_precmd=1
@@ -236,7 +263,7 @@ __neowarp_debug_trap() {
         __neowarp_precmd_start*|__neowarp_precmd_end*)
             return "$rc"
             ;;
-        NW_MODE:warp|NW_MODE:shell|NW_MODE:warp[[:space:]]*|NW_MODE:shell[[:space:]]*)
+        NW_MODE:warp|NW_MODE:shell|NW_MODE:warp[[:space:]]*|NW_MODE:shell[[:space:]]*|NW_RELOAD|NW_RELOAD[[:space:]]*)
             __neowarp_cmd_ready=0
             return "$rc"
             ;;

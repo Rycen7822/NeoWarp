@@ -34,3 +34,21 @@ func TestNeowarpPTYCheckFlag(t *testing.T) {
 		t.Fatalf("loaded ghostty-vt must exit 0, got %d", code)
 	}
 }
+
+func TestResolveVersionFromExe(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{`C:\Users\dev\AppData\Roaming\neowarp-ade\versions\1.2.3\neowarp-pty.exe`, "1.2.3"},
+		{`/home/dev/.config/neowarp-ade/versions/0.9.1-beta/neowarp-pty`, "0.9.1-beta"},
+		{`D:\dev\NeoWarp\neowarp-pty.exe`, ""},
+		{`versions\..\neowarp-pty.exe`, ""},
+		{"", ""},
+	}
+	for _, tc := range cases {
+		if got := resolveVersionFromExe(tc.in); got != tc.want {
+			t.Errorf("resolveVersionFromExe(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}

@@ -144,6 +144,9 @@ type Options struct {
 	// from where it thinks it is, would land elsewhere, as the server's
 	// screen would show to the next client attaching.
 	ResizeByConn bool
+	// Cols, Rows, CellWidth, CellHeight set initial VT grid metrics when > 0.
+	Cols, Rows            int
+	CellWidth, CellHeight int
 	// NoExitMessage leaves out the dim line the terminal writes on its
 	// screen when the program ends, "[Process exited]" ("[Disconnected]"
 	// with Conn), for an app that says so itself or closes the view.
@@ -870,9 +873,23 @@ func New(opts Options) (*Terminal, error) {
 	t := &Terminal{opts: opts, done: make(chan struct{})}
 	t.in.configure(opts.InputQueueLimit, opts.QueryQueueLimit)
 	t.binds = keybinds(&opts)
-	t.size = gridSize{80, 24, 8, 16}
+	initCols, initRows := opts.Cols, opts.Rows
+	if initCols <= 0 {
+		initCols = 80
+	}
+	if initRows <= 0 {
+		initRows = 24
+	}
+	initCellW, initCellH := opts.CellWidth, opts.CellHeight
+	if initCellW <= 0 {
+		initCellW = 8
+	}
+	if initCellH <= 0 {
+		initCellH = 16
+	}
+	t.size = gridSize{initCols, initRows, initCellW, initCellH}
 	var err error
-	t.term, err = newTrackedTerminal(80, 24, vt.Effects{
+	t.term, err = newTrackedTerminal(initCols, initRows, vt.Effects{
 		WritePTY: func(p []byte) {
 			if !t.replying {
 				if !t.in.pushQuery(p) {
@@ -1330,6 +1347,73 @@ func (t *Terminal) SetNoLigatures(off bool) {
 	t.opts.NoLigatures = off
 	t.mu.Unlock()
 	t.redraw()
+}
+
+// SetCursor updates the default cursor shape live and redraws.
+func (t *Terminal) SetCursor(style CursorStyle) {
+	t.mu.Lock()
+	t.opts.Cursor = style
+	if t.term != nil && !t.closed {
+		t.term.SetDefaultCursor(vtCursor(style), !t.opts.NoBlink)
+	}
+	t.mu.Unlock()
+	t.redraw()
+}
+
+// SetNoBlink updates the default cursor blink policy live and redraws.
+func (t *Terminal) SetNoBlink(noBlink bool) {
+	t.mu.Lock()
+	t.opts.NoBlink = noBlink
+	if t.term != nil && !t.closed {
+		t.term.SetDefaultCursor(vtCursor(t.opts.Cursor), !noBlink)
+	}
+	t.mu.Unlock()
+	t.redraw()
+}
+
+// SetOptionAsAlt updates macOS Option-as-Alt encoding live.
+func (t *Terminal) SetOptionAsAlt(v bool) {
+	t.mu.Lock()
+	t.opts.OptionAsAlt = v
+	t.mu.Unlock()
+}
+
+// SetMiddleClickPaste updates middle-click paste handling live.
+func (t *Terminal) SetMiddleClickPaste(v bool) {
+	t.mu.Lock()
+	t.opts.MiddleClickPaste = v
+	t.mu.Unlock()
+}
+
+// SetRightClickAction updates secondary-click behavior live.
+func (t *Terminal) SetRightClickAction(a RightClickAction) {
+	t.mu.Lock()
+	t.opts.RightClick = a
+	t.mu.Unlock()
+}
+
+// SetClipboardPolicy updates OSC 52/5522 clipboard write/read permissions live.
+func (t *Terminal) SetClipboardPolicy(noWrite bool, read ClipboardAccess) {
+	t.mu.Lock()
+	t.opts.NoClipboardWrite = noWrite
+	t.opts.ClipboardRead = read
+	t.mu.Unlock()
+}
+
+// SetShowExitMessage toggles the dim process-exit banner live.
+func (t *Terminal) SetShowExitMessage(show bool) {
+	t.mu.Lock()
+	t.opts.NoExitMessage = !show
+	t.mu.Unlock()
+}
+
+// SetKeybinds replaces custom terminal keybindings live.
+func (t *Terminal) SetKeybinds(binds []Keybind, noDefaults bool) {
+	t.mu.Lock()
+	t.opts.Keybinds = append([]Keybind(nil), binds...)
+	t.opts.NoDefaultKeybinds = noDefaults
+	t.binds = keybinds(&t.opts)
+	t.mu.Unlock()
 }
 
 // UseTheme gives a terminal no view shows the colors of one that does, as

@@ -1,24 +1,38 @@
-if [[ -z "${ZSH_VERSION:-}" || -n "${NEOWARP_SHELL_INTEGRATION_LOADED:-}" ]]; then
+if [[ -z "${ZSH_VERSION:-}" || ( -n "${NEOWARP_SHELL_INTEGRATION_LOADED:-}" && "${__neowarp_reloading:-0}" != "1" ) ]]; then
     return 0
 fi
+__neowarp_first_load=0
+if [[ -z "${NEOWARP_SHELL_INTEGRATION_LOADED:-}" ]]; then
+    __neowarp_first_load=1
+fi
 NEOWARP_SHELL_INTEGRATION_LOADED=1
+__neowarp_script_ver='__NEOWARP_SCRIPT_VER__'
+__neowarp_src_cand="${(%):-%x}"
+if [[ -n "$__neowarp_src_cand" && -r "$__neowarp_src_cand" ]]; then
+    __neowarp_script_path="$__neowarp_src_cand"
+elif [[ -n "${NEOWARP_ZSH_INIT:-}" && -r "${NEOWARP_ZSH_INIT}" ]]; then
+    __neowarp_script_path="${NEOWARP_ZSH_INIT}"
+fi
+unset __neowarp_src_cand
 
 __neowarp_host="${HOST:-}"
 if [[ -z "$__neowarp_host" ]]; then
     __neowarp_host="$(command -p hostname 2>/dev/null || command -p uname -n 2>/dev/null || printf 'localhost')"
 fi
 
-__neowarp_cmd_executed=0
-__neowarp_block_count=0
+if [[ "$__neowarp_first_load" == "1" ]]; then
+    __neowarp_cmd_executed=0
+    __neowarp_block_count=0
+    __neowarp_fzf_tab_disabled=0
+    __neowarp_comp_hooks_installed=0
+    __neowarp_comp_override=0
+    __neowarp_prompt_saved=0
+    __neowarp_zle_widgets_bound=0
+    __neowarp_has_orig_line_init=0
+    __neowarp_has_orig_accept_line=0
+fi
 __neowarp_env_last_payload=""
 __neowarp_env_last_b64=""
-__neowarp_fzf_tab_disabled=0
-__neowarp_comp_hooks_installed=0
-__neowarp_comp_override=0
-__neowarp_prompt_saved=0
-__neowarp_zle_widgets_bound=0
-__neowarp_has_orig_line_init=0
-__neowarp_has_orig_accept_line=0
 
 __neowarp_urlencode_path() {
     local LC_ALL=C
@@ -171,6 +185,9 @@ __neowarp_emit_osc7() {
 __neowarp_emit_env() {
     local k v payload="" b64="" branch=""
     payload+="NEOWARP_SHELL=zsh"$'\n'
+    if [[ -n "${__neowarp_script_ver:-}" ]]; then
+        payload+="NEOWARP_SHELL_INTEGRATION_VER=${__neowarp_script_ver}"$'\n'
+    fi
     if [[ -n "${HOME:-}" ]]; then
         payload+="HOME=${HOME}"$'\n'
     fi
@@ -428,6 +445,14 @@ __neowarp_bind_zle_widgets() {
     __neowarp_zle_widgets_bound=1
 }
 
+__neowarp_reload_integration() {
+    if [[ -n "${__neowarp_script_path:-}" && -r "${__neowarp_script_path}" ]]; then
+        __neowarp_reloading=1
+        source "${__neowarp_script_path}"
+        __neowarp_reloading=0
+    fi
+}
+
 __neowarp_accept_line() {
     local raw="$BUFFER" trimmed="" rest="" req_id="" b64_line="" b64_branch="" b64_cmd="" branch="" cmd=""
     if [[ "$raw" == NW_COMP:* ]]; then
@@ -457,6 +482,14 @@ __neowarp_accept_line() {
         BUFFER=""
         CURSOR=0
         printf '\r\033[2K\033[?25h' >/dev/tty
+        zle .accept-line
+        return 0
+    fi
+    if [[ "$trimmed" == "NW_RELOAD" ]]; then
+        __neowarp_reload_integration
+        BUFFER=""
+        CURSOR=0
+        printf '\r\033[2K' >/dev/tty
         zle .accept-line
         return 0
     fi
@@ -526,6 +559,11 @@ __neowarp_zle_line_init() {
         if [[ "$trimmed" == "NW_MODE:warp" ]]; then
             __neowarp_enter_warp_mode
             printf '\033[?25l' >/dev/tty
+            continue
+        fi
+        if [[ "$trimmed" == "NW_RELOAD" ]]; then
+            __neowarp_reload_integration
+            __neowarp_emit_env >/dev/tty
             continue
         fi
         if [[ -z "$trimmed" ]]; then

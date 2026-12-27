@@ -159,6 +159,13 @@ func startForegroundPTY(
 	if rows <= 0 {
 		rows = 24
 	}
+	cellW, cellH := spec.CellWidth, spec.CellHeight
+	if cellW <= 0 {
+		cellW = 8
+	}
+	if cellH <= 0 {
+		cellH = 16
+	}
 	conptyDLL := spec.ConPTY.DLLPath
 	if spec.ConPTY.Mode == terminal.ConPTYModeSystem {
 		conptyDLL = "kernel32.dll"
@@ -171,8 +178,8 @@ func startForegroundPTY(
 		Env:       mergeTerminalEnv(spec.Env),
 		Cols:      cols,
 		Rows:      rows,
-		Width:     cols * 8,
-		Height:    rows * 16,
+		Width:     cols * cellW,
+		Height:    rows * cellH,
 		ConPTYDLL: conptyDLL,
 	})
 	if err != nil {

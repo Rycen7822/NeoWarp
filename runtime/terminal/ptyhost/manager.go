@@ -35,9 +35,12 @@ type ManagerConfig struct {
 type Manager struct {
 	cfg        ManagerConfig
 	mu         sync.Mutex
+	spawnMu    sync.Mutex
 	clients    map[string]*Client
 	binaryPath string
 	binaryHash string
+	binaryMod  time.Time
+	binarySize int64
 }
 
 func NewManager(cfg ManagerConfig) *Manager {
@@ -45,6 +48,13 @@ func NewManager(cfg ManagerConfig) *Manager {
 		cfg:     cfg,
 		clients: make(map[string]*Client),
 	}
+}
+
+func (m *Manager) DataDir() string {
+	if m == nil {
+		return ""
+	}
+	return m.cfg.DataDir
 }
 
 func ResolveBinaryPath(explicit string) (string, error) {
@@ -95,18 +105,23 @@ func (m *Manager) Available() bool {
 }
 
 func (m *Manager) resolveBinaryAndHash() (string, error) {
+	bin, err := ResolveBinaryPath(m.cfg.BinaryPath)
+	if err != nil {
+		return "", err
+	}
+	info, err := os.Stat(bin)
+	if err != nil {
+		return "", err
+	}
 	m.mu.Lock()
-	if m.binaryPath != "" && m.binaryHash != "" {
+	if m.binaryPath == bin && m.binaryHash != "" &&
+		m.binarySize == info.Size() && m.binaryMod.Equal(info.ModTime()) {
 		h := m.binaryHash
 		m.mu.Unlock()
 		return h, nil
 	}
 	m.mu.Unlock()
 
-	bin, err := ResolveBinaryPath(m.cfg.BinaryPath)
-	if err != nil {
-		return "", err
-	}
 	hash, err := fileSHA256Hex(bin)
 	if err != nil {
 		return "", err
@@ -114,6 +129,8 @@ func (m *Manager) resolveBinaryAndHash() (string, error) {
 	m.mu.Lock()
 	m.binaryPath = bin
 	m.binaryHash = hash
+	m.binaryMod = info.ModTime()
+	m.binarySize = info.Size()
 	m.mu.Unlock()
 	return hash, nil
 }
@@ -149,6 +166,7 @@ func (m *Manager) dialEndpoint(ctx context.Context, ep ipc.Endpoint) (*Client, e
 	if err != nil {
 		return nil, err
 	}
+	cli.redialFn = m.dialEndpoint
 	m.mu.Lock()
 	if cur := m.clients[ep.Address]; cur != nil && !cur.Closed() {
 		m.mu.Unlock()
@@ -170,6 +188,12 @@ func (m *Manager) EnsureDefaultClient(ctx context.Context) (*Client, error) {
 	}
 	if m.cfg.DefaultEndpoint != nil {
 		return nil, fmt.Errorf("ptyhost: connect default endpoint %s failed", ep.Address)
+	}
+
+	m.spawnMu.Lock()
+	defer m.spawnMu.Unlock()
+	if cli, dialErr := m.dialEndpoint(ctx, ep); dialErr == nil {
+		return cli, nil
 	}
 	if _, err := m.resolveBinaryAndHash(); err != nil {
 		return nil, err
@@ -219,6 +243,15 @@ func (m *Manager) AttachExisting(
 	cols, rows int,
 	hooks terminal.ShellIntegrationHooks,
 ) (*MirrorConn, AttachResult, error) {
+	return m.AttachExistingPixels(ctx, ref, cols, rows, 0, 0, hooks)
+}
+
+func (m *Manager) AttachExistingPixels(
+	ctx context.Context,
+	ref HostRef,
+	cols, rows, cellWidth, cellHeight int,
+	hooks terminal.ShellIntegrationHooks,
+) (*MirrorConn, AttachResult, error) {
 	if ref.SessionID == "" || ref.Endpoint.Address == "" || ref.ProtocolVersion != ProtocolVersion {
 		return nil, AttachResult{}, errors.New("ptyhost: incompatible or empty host ref")
 	}
@@ -227,9 +260,11 @@ func (m *Manager) AttachExisting(
 		return nil, AttachResult{}, err
 	}
 	return cli.Attach(ctx, AttachParams{
-		SessionID: ref.SessionID,
-		Cols:      cols,
-		Rows:      rows,
+		SessionID:  ref.SessionID,
+		Cols:       cols,
+		Rows:       rows,
+		CellWidth:  cellWidth,
+		CellHeight: cellHeight,
 	}, hooks)
 }
 
@@ -258,6 +293,74 @@ func (m *Manager) CreateAndAttach(
 		return nil, AttachResult{}, err
 	}
 	return mc, res, nil
+}
+
+// ListOrphanSessions scans live PTY host leases and returns detached sessions (Mirrors == 0).
+func (m *Manager) ListOrphanSessions(ctx context.Context) ([]OrphanSession, error) {
+	if m == nil {
+		return nil, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	seenEP := make(map[string]struct{})
+	var endpoints []ipc.Endpoint
+	addEP := func(ep ipc.Endpoint) {
+		addr := strings.TrimSpace(ep.Address)
+		if addr == "" {
+			return
+		}
+		if _, dup := seenEP[addr]; dup {
+			return
+		}
+		seenEP[addr] = struct{}{}
+		ep.Address = addr
+		endpoints = append(endpoints, ep)
+	}
+	if strings.TrimSpace(m.cfg.DataDir) != "" {
+		for _, lease := range ipc.ListLiveHostLeases(m.cfg.DataDir, "pty") {
+			if lease.ProtocolVersion != 0 && lease.ProtocolVersion != ProtocolVersion {
+				continue
+			}
+			addEP(ipc.Endpoint{
+				Kind:    ipc.TransportKind(lease.EndpointKind),
+				Address: lease.EndpointAddress,
+			})
+		}
+	}
+	if m.cfg.DefaultEndpoint != nil {
+		addEP(*m.cfg.DefaultEndpoint)
+	}
+	var out []OrphanSession
+	for _, ep := range endpoints {
+		dialCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+		cli, err := m.dialEndpoint(dialCtx, ep)
+		cancel()
+		if err != nil {
+			continue
+		}
+		listCtx, lCancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+		list, err := cli.List(listCtx)
+		lCancel()
+		if err != nil || list.ProtocolVersion != ProtocolVersion {
+			continue
+		}
+		for _, sess := range list.Sessions {
+			if sess.Mirrors > 0 {
+				continue
+			}
+			out = append(out, OrphanSession{
+				Ref: HostRef{
+					Endpoint:        ep,
+					SessionID:       sess.SessionID,
+					ProtocolVersion: list.ProtocolVersion,
+					BinaryHash:      list.BinaryHash,
+				},
+				Summary: sess,
+			})
+		}
+	}
+	return out, nil
 }
 
 func (m *Manager) Close() {

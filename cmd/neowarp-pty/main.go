@@ -45,9 +45,31 @@ type checkReport struct {
 	EndpointAddr    string `json:"endpoint_addr"`
 }
 
+func resolveVersionFromExe(exePath string) string {
+	clean := filepath.ToSlash(strings.TrimSpace(exePath))
+	if clean == "" {
+		return ""
+	}
+	parts := strings.Split(clean, "/")
+	for i := len(parts) - 2; i >= 1; i-- {
+		if strings.EqualFold(parts[i-1], "versions") {
+			ver := strings.TrimSpace(parts[i])
+			if ver != "" && ver != "." && ver != ".." {
+				return ver
+			}
+		}
+	}
+	return ""
+}
+
 func effectiveVersion() string {
 	if v := strings.TrimSpace(os.Getenv("NEOWARP_ADE_ACTIVE_VERSION")); v != "" {
 		return v
+	}
+	if exe, err := os.Executable(); err == nil {
+		if v := resolveVersionFromExe(exe); v != "" {
+			return v
+		}
 	}
 	return buildinfo.Version
 }

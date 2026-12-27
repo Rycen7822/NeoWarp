@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -113,6 +114,7 @@ type Session struct {
 	clipForward []bool
 	events      sessionEvents
 	fg          int
+	win32Input  win32InputTracker
 
 	src     io.ReadWriteCloser
 	proc    *PTY
@@ -327,6 +329,7 @@ func (s *Session) Feed(data []byte) {
 	var mirrors []*Mirror
 	if s.vt != nil && s.vt.raw != nil && !s.closed {
 		s.resetLeftModesLocked()
+		s.win32Input.track(data)
 		s.vt.Write(data)
 		s.dirtyGen++
 		ev, s.events = s.events, sessionEvents{}
@@ -504,11 +507,14 @@ func (s *Session) ClearScreen() bool {
 	s.vt.Write([]byte(seq))
 	s.dirtyGen++
 	proc := s.proc
+	src := s.src
 	mirrors := slices.Clone(s.mirrors)
 	s.mu.Unlock()
 
 	if proc != nil {
 		_ = proc.ClearScreen()
+	} else if cs, ok := src.(interface{ ClearScreen() error }); ok {
+		_ = cs.ClearScreen()
 	}
 	notifyMirrors(mirrors)
 	return true
@@ -517,6 +523,34 @@ func (s *Session) ClearScreen() bool {
 // ClearScrollback clears the scrollback buffer while leaving the screen intact.
 func (s *Session) ClearScrollback() {
 	s.Feed([]byte("\x1b[3J"))
+}
+
+// SetScrollbackLimit updates the VT scrollback cap in bytes and notifies mirrors.
+func (s *Session) SetScrollbackLimit(limit int) {
+	if limit < 0 {
+		limit = 0
+	}
+	s.mu.Lock()
+	if s.closed || s.vt == nil || s.vt.raw == nil {
+		s.mu.Unlock()
+		return
+	}
+	s.scrollbackLimit = limit
+	s.vt.SetScrollback(limit)
+	if limit == 0 {
+		s.vt.Write([]byte("\x1b[3J"))
+	}
+	s.dirtyGen++
+	mirrors := slices.Clone(s.mirrors)
+	s.mu.Unlock()
+	notifyMirrors(mirrors)
+}
+
+// Win32InputMode reports whether DEC private mode 9001 (win32-input-mode) is active.
+func (s *Session) Win32InputMode() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.win32Input.on
 }
 
 // NewMirror attaches a new independent event-driven Mirror to the Session.
@@ -745,17 +779,119 @@ func (s *Session) onSyncHoldExpired() {
 const leftModes = "\x1b[?9;1000;1002;1003;1004;1005;1006;1015;1016l\x1b[=0;1u\x1b[>4;0m\x1b[?25h"
 
 func (s *Session) resetLeftModesLocked() {
-	if s.proc == nil {
+	var fg, pid int
+	if s.proc != nil {
+		fg = s.proc.Foreground()
+		pid = s.proc.Pid()
+	} else if fp, ok := s.src.(interface {
+		Foreground() int
+		Pid() int
+	}); ok {
+		fg = fp.Foreground()
+		pid = fp.Pid()
+	} else {
 		return
 	}
-	fg := s.proc.Foreground()
 	if fg == 0 {
 		return
 	}
-	if fg != s.fg && fg == s.proc.Pid() && s.fg != 0 {
+	if fg != s.fg && fg == pid && s.fg != 0 {
 		s.vt.Write([]byte(leftModes))
+		s.win32Input.on = false
 	}
 	s.fg = fg
+}
+
+type win32InputTracker struct {
+	on      bool
+	state   uint8
+	param   int
+	private bool
+	saw9001 bool
+}
+
+const (
+	w32Ground uint8 = iota
+	w32Escape
+	w32CSI
+	w32String
+	w32StringEsc
+	w32OSC
+	w32OSCEsc
+)
+
+func (m *win32InputTracker) track(p []byte) {
+	for len(p) > 0 {
+		if m.state == w32Ground {
+			i := bytes.IndexByte(p, 0x1b)
+			if i < 0 {
+				return
+			}
+			p = p[i:]
+		}
+		m.step(p[0])
+		p = p[1:]
+	}
+}
+
+func (m *win32InputTracker) step(b byte) {
+	const can, sub, bel = 0x18, 0x1a, 0x07
+	switch m.state {
+	case w32Ground:
+		if b == 0x1b {
+			m.state = w32Escape
+		}
+	case w32Escape:
+		m.state = w32Ground
+		switch b {
+		case 0x1b:
+			m.state = w32Escape
+		case '[':
+			m.state = w32CSI
+			m.param, m.private, m.saw9001 = 0, false, false
+		case 'P', 'X', '^', '_':
+			m.state = w32String
+		case ']':
+			m.state = w32OSC
+		case 'c':
+			m.on = false
+		}
+	case w32CSI:
+		switch {
+		case b == 0x1b:
+			m.state = w32Escape
+		case b == can || b == sub:
+			m.state = w32Ground
+		case b == '?':
+			m.private = m.param == 0 && !m.saw9001
+		case b >= '0' && b <= '9':
+			m.param = min(m.param*10+int(b-'0'), 10000)
+		case b == ';':
+			m.saw9001 = m.saw9001 || m.param == 9001
+			m.param = 0
+		case b >= 0x40 && b <= 0x7e:
+			if m.private && (m.saw9001 || m.param == 9001) && (b == 'h' || b == 'l') {
+				m.on = b == 'h'
+			}
+			m.state = w32Ground
+		case b >= 0x20:
+			m.private = false
+		}
+	case w32String, w32OSC:
+		switch {
+		case b == can || b == sub || m.state == w32OSC && b == bel:
+			m.state = w32Ground
+		case b == 0x1b:
+			m.state++
+		}
+	case w32StringEsc, w32OSCEsc:
+		switch {
+		case b == '\\' || b == can || b == sub || m.state == w32OSCEsc && b == bel:
+			m.state = w32Ground
+		case b != 0x1b:
+			m.state--
+		}
+	}
 }
 
 func (s *Session) fireEvents(ev sessionEvents, title, pwd string) {

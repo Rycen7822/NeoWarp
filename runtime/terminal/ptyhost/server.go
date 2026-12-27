@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -28,9 +29,10 @@ import (
 )
 
 const (
-	defaultGraceTimeout = 30 * time.Second
-	defaultIdleTimeout  = 30 * time.Second
-	defaultNotifyQueue  = 1024
+	defaultGraceTimeout   = 30 * time.Second
+	defaultIdleTimeout    = 30 * time.Second
+	defaultNotifyQueue    = 4096
+	mirrorFloodPaceWindow = 4 * time.Millisecond
 )
 
 type ServerConfig struct {
@@ -44,11 +46,20 @@ type ServerConfig struct {
 }
 
 type attachedMirror struct {
-	conn   *ipc.Conn
-	mirror *core.Mirror
-	stopCh chan struct{}
-	doneCh chan struct{}
-	once   sync.Once
+	conn     *ipc.Conn
+	mirror   *core.Mirror
+	stopCh   chan struct{}
+	doneCh   chan struct{}
+	exitCh   chan int
+	exitOnce sync.Once
+	once     sync.Once
+}
+
+func (a *attachedMirror) signalExit(code int) {
+	a.exitOnce.Do(func() {
+		a.exitCh <- code
+		close(a.exitCh)
+	})
 }
 
 func (a *attachedMirror) stop() {
@@ -84,6 +95,18 @@ func (c *hostPTYConn) ResizePixels(cols, rows, cellWidth, cellHeight int) error 
 	return c.pty.Resize(cols, rows, cols*cellWidth, rows*cellHeight)
 }
 
+func (c *hostPTYConn) ClearScreen() error {
+	return c.pty.ClearScreen()
+}
+
+func (c *hostPTYConn) Foreground() int {
+	return c.pty.Foreground()
+}
+
+func (c *hostPTYConn) Pid() int {
+	return c.pty.Pid()
+}
+
 func (c *hostPTYConn) Close() error {
 	c.closeOnce.Do(func() {
 		ptyErr := c.pty.Close()
@@ -101,23 +124,26 @@ func (c *hostPTYConn) Close() error {
 }
 
 type hostedSession struct {
-	id         string
-	spec       CreateParams
-	pid        int
-	conn       *hostPTYConn
-	job        *procutil.Job
-	session    *core.Session
-	mu         sync.Mutex
-	cwd        string
-	title      string
-	runningCmd bool
-	liveEnv    map[string]string
-	exited     bool
-	exitCode   int
-	closed     bool
-	mirrors    map[*ipc.Conn]*attachedMirror
-	graceTimer *time.Timer
-	graceGen   uint64
+	id           string
+	spec         CreateParams
+	pid          int
+	conn         *hostPTYConn
+	job          *procutil.Job
+	session      *core.Session
+	mu           sync.Mutex
+	cwd          string
+	title        string
+	runningCmd   bool
+	promptCount  int
+	promptPhase  string
+	lastExitCode *int
+	liveEnv      map[string]string
+	exited       bool
+	exitCode     int
+	closed       bool
+	mirrors      map[*ipc.Conn]*attachedMirror
+	graceTimer   *time.Timer
+	graceGen     uint64
 }
 
 type Server struct {
@@ -144,10 +170,18 @@ func NewServer(cfg ServerConfig) *Server {
 		connIndex: make(map[*ipc.Conn]map[string]struct{}),
 	}
 	s.rpc = ipc.NewServer(ipc.ServerConfig{
-		ServerName:         "neowarp-pty",
-		Version:            cfg.Version,
-		BinaryHash:         cfg.BinaryHash,
-		Features:           []string{"pty-host-v1", "mirror-v1"},
+		ServerName: "neowarp-pty",
+		Version:    cfg.Version,
+		BinaryHash: cfg.BinaryHash,
+		Features: []string{
+			FeaturePTYHostV1,
+			FeatureMirrorV1,
+			FeatureClearV1,
+			FeatureThemeV1,
+			FeatureResyncV1,
+			FeaturePromptMetaV1,
+			FeatureWin32InputV1,
+		},
 		MaxMessageBytes:    rpcv1.MaxControlMessageBytes,
 		MaxConcurrentCalls: rpcv1.MaxConcurrentRequests,
 		NotifyQueueSize:    defaultNotifyQueue,
@@ -162,6 +196,11 @@ func NewServer(cfg ServerConfig) *Server {
 	s.rpc.Register(MethodStatus, s.handleStatus)
 	s.rpc.Register(MethodList, s.handleList)
 	s.rpc.Register(MethodShutdown, s.handleShutdown)
+	s.rpc.Register(MethodClear, s.handleClear)
+	s.rpc.Register(MethodSetTheme, s.handleSetTheme)
+	s.rpc.Register(MethodSetScrollback, s.handleSetScrollback)
+	s.rpc.Register(MethodResync, s.handleResync)
+	s.scheduleIdleExit()
 	return s
 }
 
@@ -244,6 +283,17 @@ func resolvePTYDir(cwd string) string {
 	return wd
 }
 
+func cloneCreateParams(p CreateParams) CreateParams {
+	p.Command = slices.Clone(p.Command)
+	p.Env = slices.Clone(p.Env)
+	if p.SSH != nil {
+		cp := *p.SSH
+		cp.ExtraArgs = slices.Clone(p.SSH.ExtraArgs)
+		p.SSH = &cp
+	}
+	return p
+}
+
 func (s *Server) handleCreate(_ context.Context, raw json.RawMessage) (any, error) {
 	var p CreateParams
 	if len(raw) > 0 {
@@ -314,7 +364,7 @@ func (s *Server) handleCreate(_ context.Context, raw json.RawMessage) (any, erro
 	sid := s.newSessionID(p.SessionID)
 	hs := &hostedSession{
 		id:      sid,
-		spec:    p,
+		spec:    cloneCreateParams(p),
 		pid:     pid,
 		job:     job,
 		cwd:     dir,
@@ -334,10 +384,23 @@ func (s *Server) handleCreate(_ context.Context, raw json.RawMessage) (any, erro
 			ev.SessionID = sid
 			hs.mu.Lock()
 			switch ev.Kind {
-			case terminal.OSC133CommandExecuted:
-				hs.runningCmd = true
-			case terminal.OSC133CommandFinished, terminal.OSC133PromptStart:
+			case terminal.OSC133PromptStart:
+				hs.promptPhase = "prompt"
 				hs.runningCmd = false
+				hs.promptCount++
+			case terminal.OSC133CommandStart:
+				hs.promptPhase = "input"
+				hs.runningCmd = false
+			case terminal.OSC133CommandExecuted:
+				hs.promptPhase = "running"
+				hs.runningCmd = true
+			case terminal.OSC133CommandFinished:
+				hs.promptPhase = "finished"
+				hs.runningCmd = false
+				if ev.ExitCode != nil {
+					code := *ev.ExitCode
+					hs.lastExitCode = &code
+				}
 			}
 			hs.mu.Unlock()
 			s.notifySessionMeta(hs, MetaNotification{SessionID: sid, OSC133: &ev})
@@ -350,16 +413,18 @@ func (s *Server) handleCreate(_ context.Context, raw json.RawMessage) (any, erro
 			s.notifySessionMeta(hs, MetaNotification{SessionID: sid, Title: &tCopy})
 		},
 		OnEnv: func(env map[string]string) {
-			if len(env) == 0 {
-				return
-			}
 			hs.mu.Lock()
-			if hs.liveEnv == nil {
-				hs.liveEnv = make(map[string]string, len(env))
+			if len(env) == 0 {
+				hs.liveEnv = nil
+			} else {
+				hs.liveEnv = maps.Clone(env)
 			}
-			maps.Copy(hs.liveEnv, env)
 			hs.mu.Unlock()
-			s.notifySessionMeta(hs, MetaNotification{SessionID: sid, Env: maps.Clone(env)})
+			s.notifySessionMeta(hs, MetaNotification{
+				SessionID: sid,
+				Env:       maps.Clone(env),
+				EnvSet:    true,
+			})
 		},
 		OnComp: func(resp terminal.NativeCompletionResponse) {
 			rCopy := resp
@@ -369,7 +434,7 @@ func (s *Server) handleCreate(_ context.Context, raw json.RawMessage) (any, erro
 	hConn := &hostPTYConn{
 		pty:    ptyProc,
 		job:    job,
-		parser: shell.NewOSCParser(),
+		parser: shell.NewOSCParser(shell.WithHostTarget(terminal.HostTarget(p.Host))),
 		hooks:  hooks,
 	}
 	hs.conn = hConn
@@ -425,17 +490,23 @@ func (s *Server) handleCreate(_ context.Context, raw json.RawMessage) (any, erro
 
 func (s *Server) watchPTYExit(hs *hostedSession, ptyProc *core.PTY) {
 	code, _ := ptyProc.Wait()
+	if hs.session != nil {
+		select {
+		case <-hs.session.Done():
+		case <-time.After(300 * time.Millisecond):
+		}
+	}
 	hs.mu.Lock()
 	hs.exited = true
 	hs.exitCode = code
 	hs.runningCmd = false
-	targets := make([]*ipc.Conn, 0, len(hs.mirrors))
-	for c := range hs.mirrors {
-		targets = append(targets, c)
+	mirrors := make([]*attachedMirror, 0, len(hs.mirrors))
+	for _, am := range hs.mirrors {
+		mirrors = append(mirrors, am)
 	}
 	hs.mu.Unlock()
-	for _, c := range targets {
-		_ = s.rpc.NotifyConn(c, NotifyExit, ExitNotification{SessionID: hs.id, ExitCode: code})
+	for _, am := range mirrors {
+		am.signalExit(code)
 	}
 }
 
@@ -465,6 +536,14 @@ func (s *Server) lookupSession(id string) (*hostedSession, error) {
 	return hs, nil
 }
 
+func cloneIntPtr(p *int) *int {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
+}
+
 func (s *Server) handleAttach(ctx context.Context, raw json.RawMessage) (any, error) {
 	conn, ok := ipc.ConnFromContext(ctx)
 	if !ok {
@@ -479,10 +558,20 @@ func (s *Server) handleAttach(ctx context.Context, raw json.RawMessage) (any, er
 		return nil, err
 	}
 	if p.Cols > 0 && p.Rows > 0 {
-		_ = hs.session.ResizePixels(p.Cols, p.Rows, p.CellWidth, p.CellHeight)
+		cur := hs.session.Dimensions()
+		cw, ch := p.CellWidth, p.CellHeight
+		if cw <= 0 {
+			cw = cur.CellWidth
+		}
+		if ch <= 0 {
+			ch = cur.CellHeight
+		}
+		if p.Cols != cur.Cols || p.Rows != cur.Rows || cw != cur.CellWidth || ch != cur.CellHeight {
+			_ = hs.session.ResizePixels(p.Cols, p.Rows, cw, ch)
+		}
 	}
 	mirror, err := hs.session.NewMirror(core.MirrorOptions{
-		MaxQueueBytes:  8 << 20,
+		MaxQueueBytes:  16 << 20,
 		MaxQueueFrames: 256,
 	})
 	if err != nil {
@@ -494,6 +583,7 @@ func (s *Server) handleAttach(ctx context.Context, raw json.RawMessage) (any, er
 		mirror: mirror,
 		stopCh: make(chan struct{}),
 		doneCh: make(chan struct{}),
+		exitCh: make(chan int, 1),
 	}
 
 	hs.mu.Lock()
@@ -511,6 +601,9 @@ func (s *Server) handleAttach(ctx context.Context, raw json.RawMessage) (any, er
 	cwd := hs.cwd
 	title := hs.title
 	runningCmd := hs.runningCmd
+	promptCount := hs.promptCount
+	promptPhase := hs.promptPhase
+	lastExitCode := cloneIntPtr(hs.lastExitCode)
 	liveEnv := maps.Clone(hs.liveEnv)
 	exited := hs.exited
 	exitCode := hs.exitCode
@@ -518,6 +611,9 @@ func (s *Server) handleAttach(ctx context.Context, raw json.RawMessage) (any, er
 
 	if prev != nil {
 		prev.stop()
+	}
+	if exited {
+		am.signalExit(exitCode)
 	}
 
 	s.mu.Lock()
@@ -543,11 +639,17 @@ func (s *Server) handleAttach(ctx context.Context, raw json.RawMessage) (any, er
 		PID:             hs.pid,
 		Cols:            dims.Cols,
 		Rows:            dims.Rows,
+		CellWidth:       dims.CellWidth,
+		CellHeight:      dims.CellHeight,
 		ProtocolVersion: ProtocolVersion,
 		BinaryHash:      s.cfg.BinaryHash,
 		CWD:             cwd,
 		Title:           title,
 		RunningCmd:      runningCmd,
+		PromptCount:     promptCount,
+		PromptPhase:     promptPhase,
+		LastExitCode:    lastExitCode,
+		Win32InputMode:  hs.session.Win32InputMode(),
 		LiveEnv:         liveEnv,
 		Exited:          exited,
 		ExitCode:        exitCode,
@@ -557,19 +659,28 @@ func (s *Server) handleAttach(ctx context.Context, raw json.RawMessage) (any, er
 
 func (s *Server) pumpMirrorFrames(sessionID string, am *attachedMirror) {
 	defer close(am.doneCh)
-	sendFrames := func() bool {
-		frames := am.mirror.DrainFrames()
-		for _, f := range frames {
+	var lastDeltaAt time.Time
+	exitSent := false
+	emitQueued := func() bool {
+		am.mirror.Enqueue()
+		for {
+			f, ok := am.mirror.Dequeue()
+			if !ok {
+				return true
+			}
 			if f.Due {
 				continue
 			}
 			if !s.emitChunkedFrame(am.conn, sessionID, f) {
 				return false
 			}
+			if f.Kind == core.FrameDelta {
+				lastDeltaAt = time.Now()
+			}
 		}
-		return true
 	}
-	if !sendFrames() {
+
+	if !emitQueued() {
 		return
 	}
 	for {
@@ -578,8 +689,33 @@ func (s *Server) pumpMirrorFrames(sessionID string, am *attachedMirror) {
 			return
 		case <-am.conn.Done():
 			return
+		case code, ok := <-am.exitCh:
+			if !ok || exitSent {
+				am.exitCh = nil
+				continue
+			}
+			exitSent = true
+			am.exitCh = nil
+			if !emitQueued() {
+				return
+			}
+			_ = s.rpc.NotifyConn(am.conn, NotifyExit, ExitNotification{SessionID: sessionID, ExitCode: code})
 		case <-am.mirror.Notify():
-			if !sendFrames() {
+			if !lastDeltaAt.IsZero() {
+				if wait := mirrorFloodPaceWindow - time.Since(lastDeltaAt); wait > 0 {
+					timer := time.NewTimer(wait)
+					select {
+					case <-am.stopCh:
+						timer.Stop()
+						return
+					case <-am.conn.Done():
+						timer.Stop()
+						return
+					case <-timer.C:
+					}
+				}
+			}
+			if !emitQueued() {
 				return
 			}
 		}
@@ -675,9 +811,13 @@ func (s *Server) onConnDisconnect(conn *ipc.Conn) {
 	for sid := range set {
 		ids = append(ids, sid)
 	}
+	empty := len(s.sessions) == 0
 	s.mu.Unlock()
 	for _, sid := range ids {
 		s.detachConnFromSession(conn, sid)
+	}
+	if empty {
+		s.scheduleIdleExit()
 	}
 }
 
@@ -743,6 +883,84 @@ func (s *Server) handleResize(_ context.Context, raw json.RawMessage) (any, erro
 	if err := hs.session.ResizePixels(p.Cols, p.Rows, p.CellWidth, p.CellHeight); err != nil {
 		return nil, &rpcv1.Error{Code: rpcv1.CodeInternalError, Message: err.Error()}
 	}
+	return map[string]bool{"ok": true}, nil
+}
+
+func (s *Server) handleClear(_ context.Context, raw json.RawMessage) (any, error) {
+	var p ClearParams
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return nil, &rpcv1.Error{Code: rpcv1.CodeInvalidParams, Message: err.Error()}
+	}
+	hs, err := s.lookupSession(p.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	if p.ScrollbackOnly {
+		hs.session.ClearScrollback()
+	} else {
+		hs.session.ClearScreen()
+		hs.session.ClearScrollback()
+	}
+	return map[string]bool{"ok": true}, nil
+}
+
+func (s *Server) handleSetTheme(_ context.Context, raw json.RawMessage) (any, error) {
+	var p ThemeParams
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return nil, &rpcv1.Error{Code: rpcv1.CodeInvalidParams, Message: err.Error()}
+	}
+	hs, err := s.lookupSession(p.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	th := &core.Theme{
+		Foreground: core.RGB{R: p.Foreground.R, G: p.Foreground.G, B: p.Foreground.B},
+		Background: core.RGB{R: p.Background.R, G: p.Background.G, B: p.Background.B},
+	}
+	if p.Cursor != nil {
+		c := core.RGB{R: p.Cursor.R, G: p.Cursor.G, B: p.Cursor.B}
+		th.Cursor = &c
+	}
+	for i := range p.Palette {
+		th.Palette[i] = core.RGB{R: p.Palette[i].R, G: p.Palette[i].G, B: p.Palette[i].B}
+	}
+	hs.session.UseTheme(th)
+	return map[string]bool{"ok": true}, nil
+}
+
+func (s *Server) handleSetScrollback(_ context.Context, raw json.RawMessage) (any, error) {
+	var p SetScrollbackParams
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return nil, &rpcv1.Error{Code: rpcv1.CodeInvalidParams, Message: err.Error()}
+	}
+	hs, err := s.lookupSession(p.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	hs.session.SetScrollbackLimit(p.Bytes)
+	return map[string]bool{"ok": true}, nil
+}
+
+func (s *Server) handleResync(ctx context.Context, raw json.RawMessage) (any, error) {
+	conn, ok := ipc.ConnFromContext(ctx)
+	if !ok {
+		return nil, &rpcv1.Error{Code: rpcv1.CodeInvalidRequest, Message: "resync requires live IPC connection"}
+	}
+	var p ResyncParams
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return nil, &rpcv1.Error{Code: rpcv1.CodeInvalidParams, Message: err.Error()}
+	}
+	hs, err := s.lookupSession(p.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	hs.mu.Lock()
+	am := hs.mirrors[conn]
+	hs.mu.Unlock()
+	if am == nil {
+		return nil, &rpcv1.Error{Code: rpcv1.CodeNotFound, Message: "mirror not attached"}
+	}
+	am.mirror.Reset()
 	return map[string]bool{"ok": true}, nil
 }
 
@@ -889,18 +1107,35 @@ func (s *Server) handleList(_ context.Context, _ json.RawMessage) (any, error) {
 
 	out := make([]SessionSummary, 0, len(all))
 	for _, hs := range all {
+		dims := hs.session.Dimensions()
 		hs.mu.Lock()
+		var sshCopy *terminal.SSHSpec
+		if hs.spec.SSH != nil {
+			cp := *hs.spec.SSH
+			cp.ExtraArgs = slices.Clone(hs.spec.SSH.ExtraArgs)
+			sshCopy = &cp
+		}
 		summary := SessionSummary{
-			SessionID:  hs.id,
-			PID:        hs.pid,
-			CWD:        hs.cwd,
-			Title:      hs.title,
-			Shell:      hs.spec.Shell,
-			Host:       hs.spec.Host,
-			WSLDistro:  hs.spec.WSLDistro,
-			IsSSH:      hs.spec.IsSSH,
-			RunningCmd: hs.runningCmd,
-			Mirrors:    len(hs.mirrors),
+			SessionID:        hs.id,
+			PID:              hs.pid,
+			CWD:              hs.cwd,
+			Title:            hs.title,
+			Shell:            hs.spec.Shell,
+			Host:             hs.spec.Host,
+			WSLDistro:        hs.spec.WSLDistro,
+			IsSSH:            hs.spec.IsSSH,
+			SSH:              sshCopy,
+			Command:          slices.Clone(hs.spec.Command),
+			ShellIntegration: hs.spec.ShellIntegration,
+			Cols:             dims.Cols,
+			Rows:             dims.Rows,
+			CellWidth:        dims.CellWidth,
+			CellHeight:       dims.CellHeight,
+			RunningCmd:       hs.runningCmd,
+			PromptCount:      hs.promptCount,
+			PromptPhase:      hs.promptPhase,
+			LastExitCode:     cloneIntPtr(hs.lastExitCode),
+			Mirrors:          len(hs.mirrors),
 		}
 		hs.mu.Unlock()
 		if hs.job != nil {

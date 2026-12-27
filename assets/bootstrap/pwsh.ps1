@@ -1,9 +1,20 @@
-if ($global:NeoWarpShellIntegrationLoaded) {
+if ($global:NeoWarpShellIntegrationLoaded -and -not $global:__NeoWarpReloading) {
     return
 }
+$__nwFirstLoad = -not [bool]$global:NeoWarpShellIntegrationLoaded
 $global:NeoWarpShellIntegrationLoaded = $true
-$global:__NeoWarpCommandExecuted = $false
-$global:__NeoWarpBlockCount = 0
+$global:__NeoWarpScriptVersion = '__NEOWARP_SCRIPT_VER__'
+$__nwScriptPath = $PSCommandPath
+if ([string]::IsNullOrWhiteSpace($__nwScriptPath)) {
+    $__nwScriptPath = $MyInvocation.MyCommand.Path
+}
+if (-not [string]::IsNullOrWhiteSpace($__nwScriptPath)) {
+    $global:__NeoWarpScriptPath = $__nwScriptPath
+}
+if ($__nwFirstLoad) {
+    $global:__NeoWarpCommandExecuted = $false
+    $global:__NeoWarpBlockCount = 0
+}
 $global:__NeoWarpEnvLastPayload = ''
 $global:__NeoWarpEnvKeys = @(
     'CONDA_DEFAULT_ENV', 'CONDA_PREFIX', 'CONDA_SHLVL', 'CONDA_PROMPT_MODIFIER',
@@ -129,6 +140,9 @@ function global:__NeoWarpCompactPath {
 function global:__NeoWarpEmitEnv {
     $sb = New-Object System.Text.StringBuilder
     [void]$sb.Append("NEOWARP_SHELL=pwsh`n")
+    if (-not [string]::IsNullOrWhiteSpace($global:__NeoWarpScriptVersion)) {
+        [void]$sb.Append('NEOWARP_SHELL_INTEGRATION_VER=').Append($global:__NeoWarpScriptVersion).Append("`n")
+    }
     if (-not [string]::IsNullOrEmpty($HOME)) {
         [void]$sb.Append('HOME=').Append($HOME).Append("`n")
     }
@@ -264,9 +278,11 @@ function global:__NeoWarpReadLineSilent {
     return $sb.ToString()
 }
 
-$global:__NeoWarpOriginalPrompt = $function:prompt
-if ($null -eq $global:__NeoWarpOriginalPrompt) {
-    $global:__NeoWarpOriginalPrompt = { "PS $($ExecutionContext.SessionState.Path.CurrentLocation)> " }
+if ($__nwFirstLoad) {
+    $global:__NeoWarpOriginalPrompt = $function:prompt
+    if ($null -eq $global:__NeoWarpOriginalPrompt) {
+        $global:__NeoWarpOriginalPrompt = { "PS $($ExecutionContext.SessionState.Path.CurrentLocation)> " }
+    }
 }
 
 function global:prompt {
@@ -309,7 +325,25 @@ function global:prompt {
     return "$prefix$esc]133;A$bel$inner$esc]133;B$bel"
 }
 
-$global:__NeoWarpOriginalReadLine = $function:PSConsoleHostReadLine
+if ($__nwFirstLoad) {
+    $global:__NeoWarpOriginalReadLine = $function:PSConsoleHostReadLine
+}
+
+function global:__NeoWarpReloadIntegration {
+    $p = $global:__NeoWarpScriptPath
+    if (-not [string]::IsNullOrWhiteSpace($p) -and (Test-Path -LiteralPath $p -PathType Leaf)) {
+        $global:__NeoWarpReloading = $true
+        try {
+            . $p
+        } finally {
+            $global:__NeoWarpReloading = $false
+        }
+    }
+}
+
+function global:NW_RELOAD {
+    __NeoWarpReloadIntegration
+}
 
 function global:__NeoWarpCompKind {
     param([string]$ResultType)
@@ -424,6 +458,14 @@ function global:PSConsoleHostReadLine {
                 [Console]::Write("$([char]0x1b)[?25l")
                 continue
             }
+            if ($trimmedRaw -eq 'NW_RELOAD') {
+                __NeoWarpReloadIntegration
+                $envOut = __NeoWarpEmitEnv
+                if (-not [string]::IsNullOrEmpty($envOut)) {
+                    [Console]::Write($envOut)
+                }
+                continue
+            }
             $cmd = $raw
             $branch = ''
             if ($raw.StartsWith('NW_V1:')) {
@@ -463,6 +505,12 @@ function global:PSConsoleHostReadLine {
             $env:NEOWARP_INPUT_MODE = 'shell'
             $esc = [char]0x1b
             [Console]::Write("$esc[1A$esc[2K`r$esc[?25h")
+            return ''
+        }
+        if ($trimmedLine -eq 'NW_RELOAD') {
+            __NeoWarpReloadIntegration
+            $esc = [char]0x1b
+            [Console]::Write("$esc[1A$esc[2K`r")
             return ''
         }
     }

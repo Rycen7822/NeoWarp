@@ -3345,3 +3345,375 @@ func TestWorkspaceHostedPTYHotSwapPreservesLiveShellAndBackgroundTab(t *testing.
 	list, _ := cliCheck.List(ctx)
 	t.Fatalf("expected normal w2.Close to reap hosted sessions, still have %+v", list.Sessions)
 }
+
+func TestWorkspaceHotSwapPreservesGeometryPromptMetaLivePrefsAndReload(t *testing.T) {
+	loadGhostty(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	ep, err := ipc.NamedEndpoint(t.TempDir(), "pty-ws-geom")
+	if err != nil {
+		t.Fatalf("NamedEndpoint: %v", err)
+	}
+	ln, err := ipc.Listen(ep)
+	if err != nil {
+		t.Fatalf("ipc.Listen: %v", err)
+	}
+	srv := ptyhost.NewServer(ptyhost.ServerConfig{
+		Version:      "test",
+		BinaryHash:   strings.Repeat("d", 64),
+		GraceTimeout: 10 * time.Second,
+		IdleTimeout:  time.Minute,
+	})
+	defer srv.Close()
+	srvDone := make(chan struct{})
+	go func() {
+		defer close(srvDone)
+		_ = srv.IPCServer().Serve(ctx, ln)
+	}()
+	defer func() {
+		cancel()
+		_ = ln.Close()
+		<-srvDone
+	}()
+
+	shellCmd := []string{"/bin/sh"}
+	if runtime.GOOS == "windows" {
+		shellCmd = []string{"cmd.exe"}
+	}
+
+	mgr1 := ptyhost.NewManager(ptyhost.ManagerConfig{DefaultEndpoint: &ep})
+	defer mgr1.Close()
+	w1 := New(Config{PTYHost: mgr1, InputMode: config.InputModeWarp})
+
+	tab1, err := w1.OpenTabWithTitle(ctx, terminal.SessionLaunchSpec{
+		Host:       terminal.HostLocal,
+		Command:    shellCmd,
+		CWD:        t.TempDir(),
+		Cols:       120,
+		Rows:       38,
+		CellWidth:  9,
+		CellHeight: 18,
+	}, "bg-split")
+	if err != nil {
+		t.Fatalf("OpenTab 1: %v", err)
+	}
+	splitTab, err := w1.SplitPane(ctx, tab1.ActivePaneID, terminal.SplitHorizontal, terminal.SessionLaunchSpec{
+		Host:       terminal.HostLocal,
+		Command:    shellCmd,
+		CWD:        t.TempDir(),
+		Cols:       118,
+		Rows:       36,
+		CellWidth:  9,
+		CellHeight: 18,
+	})
+	if err != nil {
+		t.Fatalf("SplitPane: %v", err)
+	}
+	bgSecondPane := splitTab.ActivePaneID
+	if bgSecondPane == tab1.ActivePaneID {
+		t.Fatalf("expected split to activate second pane, got %q", bgSecondPane)
+	}
+
+	tab2, err := w1.OpenTabWithTitle(ctx, terminal.SessionLaunchSpec{
+		Host:             terminal.HostLocal,
+		Shell:            terminal.ShellPwsh,
+		Command:          shellCmd,
+		CWD:              t.TempDir(),
+		ShellIntegration: true,
+		Cols:             140,
+		Rows:             44,
+		CellWidth:        10,
+		CellHeight:       20,
+	}, "fg-geom")
+	if err != nil {
+		t.Fatalf("OpenTab 2: %v", err)
+	}
+
+	w1.SetTerminalPrefs(TerminalPrefs{
+		CursorType:       config.CursorBar,
+		CursorBlink:      false,
+		MinimumContrast:  4.5,
+		FontLigatures:    false,
+		ScrollMultiplier: 4,
+		CopyOnSelect:     false,
+		OptionAsAlt:      true,
+		MiddleClickPaste: false,
+		RightClickAction: config.RightClickPaste,
+		ClipboardPolicy:  config.ClipboardReadWrite,
+		ShowExitMessage:  true,
+		Padding:          4,
+		DimInactivePanes: false,
+		InputPosition:    config.InputPositionBottom,
+	})
+	w1.SetTheme(theme.Campbell())
+	w1.SetDefaultScrollbackBytes(2 << 20)
+
+	handoff := w1.ExportHandoffState()
+	bgSnap := handoff.Tabs[0].Panes[bgSecondPane]
+	if bgSnap.Cols != 118 || bgSnap.Rows != 36 {
+		t.Fatalf("exported bg pane dims = %dx%d, want 118x36", bgSnap.Cols, bgSnap.Rows)
+	}
+	fgSnap := handoff.Tabs[1].Panes[tab2.ActivePaneID]
+	if fgSnap.Cols != 140 || fgSnap.Rows != 44 || fgSnap.CellWidth != 10 || fgSnap.CellHeight != 20 {
+		t.Fatalf("exported fg pane dims = %dx%d (%dx%d), want 140x44 (10x20)",
+			fgSnap.Cols, fgSnap.Rows, fgSnap.CellWidth, fgSnap.CellHeight)
+	}
+
+	mgr2 := ptyhost.NewManager(ptyhost.ManagerConfig{DefaultEndpoint: &ep})
+	defer mgr2.Close()
+	w2 := New(Config{PTYHost: mgr2, InputMode: config.InputModeWarp})
+	defer func() { _ = w2.Close() }()
+	if err := w2.RestoreHandoffState(handoff); err != nil {
+		t.Fatalf("RestoreHandoffState: %v", err)
+	}
+	if err := w1.DetachForHotSwap(); err != nil {
+		t.Fatalf("DetachForHotSwap: %v", err)
+	}
+
+	tabs2 := w2.Tabs()
+	if len(tabs2) != 2 {
+		t.Fatalf("restored tabs = %d, want 2", len(tabs2))
+	}
+	if tabs2[0].ActivePaneID == tabs2[0].Root.First.ID {
+		t.Fatalf("background split tab lost active second pane: active=%q first=%q",
+			tabs2[0].ActivePaneID, tabs2[0].Root.First.ID)
+	}
+	bgCols, bgRows, _, _ := w2.SessionForPane(tabs2[0].ActivePaneID).Dimensions()
+	if bgCols != 118 || bgRows != 36 {
+		t.Fatalf("background hosted pane squeezed to %dx%d, want 118x36", bgCols, bgRows)
+	}
+	fgCols, fgRows := w2.TerminalForPane(tabs2[1].ActivePaneID).Size()
+	if fgCols != 140 || fgRows != 44 {
+		t.Fatalf("foreground terminal size = %dx%d, want 140x44", fgCols, fgRows)
+	}
+
+	var pipeConn *testPipeConn
+	wsReload := New(Config{
+		InputMode: config.InputModeWarp,
+		ConnFactory: func(_ context.Context, _ terminal.SessionLaunchSpec) (io.ReadWriteCloser, error) {
+			pipeConn = newTestPipeConn()
+			return pipeConn, nil
+		},
+	})
+	defer func() { _ = wsReload.Close() }()
+	rtab, err := wsReload.OpenTab(ctx, terminal.SessionLaunchSpec{
+		Host:             terminal.HostLocal,
+		Shell:            terminal.ShellPwsh,
+		ShellIntegration: true,
+	})
+	if err != nil {
+		t.Fatalf("OpenTab reload: %v", err)
+	}
+	wsReload.HandleOSC133(rtab.ActivePaneID, terminal.OSC133Event{Kind: terminal.OSC133PromptStart})
+	wsReload.HandleEnv(rtab.ActivePaneID, map[string]string{
+		"NEOWARP_SHELL":                 "pwsh",
+		"NEOWARP_SHELL_INTEGRATION_VER": "00000000",
+	})
+	wsReload.syncPaneRuntimeStates()
+	dl := time.Now().Add(2 * time.Second)
+	for time.Now().Before(dl) && !strings.Contains(pipeConn.writtenString(), "NW_RELOAD\r") {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !strings.Contains(pipeConn.writtenString(), "NW_RELOAD\r") {
+		t.Fatalf("expected NW_RELOAD sentinel on version mismatch, got %q", pipeConn.writtenString())
+	}
+	wsReload.syncPaneRuntimeStates()
+	time.Sleep(30 * time.Millisecond)
+	if strings.Count(pipeConn.writtenString(), "NW_RELOAD\r") != 1 {
+		t.Fatalf("expected NW_RELOAD once per target version, got %q", pipeConn.writtenString())
+	}
+}
+
+func TestWorkspaceReattachOrphanPTYSessions(t *testing.T) {
+	loadGhostty(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	dataDir := t.TempDir()
+	ep, err := ipc.NamedEndpoint(dataDir, "pty-orphan-ws")
+	if err != nil {
+		t.Fatalf("NamedEndpoint: %v", err)
+	}
+	ln, err := ipc.Listen(ep)
+	if err != nil {
+		t.Fatalf("ipc.Listen: %v", err)
+	}
+	srv := ptyhost.NewServer(ptyhost.ServerConfig{
+		Version:      "test",
+		BinaryHash:   strings.Repeat("e", 64),
+		GraceTimeout: 10 * time.Second,
+		IdleTimeout:  time.Minute,
+	})
+	defer srv.Close()
+	srvDone := make(chan struct{})
+	go func() {
+		defer close(srvDone)
+		_ = srv.IPCServer().Serve(ctx, ln)
+	}()
+	defer func() {
+		cancel()
+		_ = ln.Close()
+		<-srvDone
+	}()
+
+	leasePath, err := ipc.WriteHostLease(dataDir, ipc.HostLease{
+		Role:            "pty",
+		Version:         "test",
+		BinaryHash:      strings.Repeat("e", 64),
+		ProtocolVersion: ptyhost.ProtocolVersion,
+		EndpointKind:    string(ep.Kind),
+		EndpointAddress: ep.Address,
+	})
+	if err != nil {
+		t.Fatalf("WriteHostLease: %v", err)
+	}
+	defer ipc.RemoveHostLease(leasePath)
+
+	shellCmd := []string{"/bin/sh"}
+	if runtime.GOOS == "windows" {
+		shellCmd = []string{"cmd.exe"}
+	}
+
+	mgr1 := ptyhost.NewManager(ptyhost.ManagerConfig{DataDir: dataDir, DefaultEndpoint: &ep})
+	mc, _, err := mgr1.CreateAndAttach(ctx, ptyhost.CreateParams{
+		Command: shellCmd,
+		CWD:     t.TempDir(),
+		Host:    string(terminal.HostLocal),
+		Shell:   string(terminal.ShellCmd),
+		Cols:    112,
+		Rows:    34,
+	}, terminal.ShellIntegrationHooks{})
+	if err != nil {
+		t.Fatalf("CreateAndAttach: %v", err)
+	}
+	origID := mc.HostRef().SessionID
+	if _, err := mc.Write([]byte("echo ORPHAN_SURVIVED_777\r\n")); err != nil {
+		t.Fatalf("Write orphan: %v", err)
+	}
+	time.Sleep(150 * time.Millisecond)
+	_ = mc.Detach()
+	_ = mc.Close()
+	mgr1.Close()
+
+	mgr2 := ptyhost.NewManager(ptyhost.ManagerConfig{DataDir: dataDir})
+	defer mgr2.Close()
+	ws := New(Config{PTYHost: mgr2})
+	defer func() { _ = ws.Close() }()
+
+	if n := ws.ReattachOrphanPTYSessions(ctx); n != 1 {
+		t.Fatalf("ReattachOrphanPTYSessions() = %d, want 1", n)
+	}
+	if n := ws.ReattachOrphanPTYSessions(ctx); n != 0 {
+		t.Fatalf("second ReattachOrphanPTYSessions() = %d, want 0", n)
+	}
+	tabs := ws.Tabs()
+	if len(tabs) != 1 {
+		t.Fatalf("tabs = %d, want 1", len(tabs))
+	}
+	ref, ok := ws.SessionForPane(tabs[0].ActivePaneID).HostRef()
+	if !ok || ref.SessionID != origID {
+		t.Fatalf("reattached ref = (%+v, %v), want %q", ref, ok, origID)
+	}
+	cols, rows := ws.TerminalForPane(tabs[0].ActivePaneID).Size()
+	if cols != 112 || rows != 34 {
+		t.Fatalf("reattached orphan dims = %dx%d, want 112x34", cols, rows)
+	}
+}
+
+func TestWorkspaceHotSwapFallbackClearsStaleWSLCommandAndRestoresPromptState(t *testing.T) {
+	loadGhostty(t)
+	ctx := context.Background()
+
+	var preparedSpec terminal.SessionLaunchSpec
+	var pipeConn *testPipeConn
+	deadEP, err := ipc.NamedEndpoint(t.TempDir(), "pty-dead-fallback")
+	if err != nil {
+		t.Fatalf("NamedEndpoint: %v", err)
+	}
+	deadMgr := ptyhost.NewManager(ptyhost.ManagerConfig{DefaultEndpoint: &deadEP})
+	defer deadMgr.Close()
+
+	ws := New(Config{
+		PTYHost:   deadMgr,
+		InputMode: config.InputModeWarp,
+		PrepareSpec: func(_ context.Context, spec terminal.SessionLaunchSpec) (terminal.SessionLaunchSpec, error) {
+			preparedSpec = spec.Clone()
+			return spec, nil
+		},
+		ConnFactory: nil,
+	})
+	_ = ws.Close()
+
+	wsFallback := New(Config{
+		PTYHost:   deadMgr,
+		InputMode: config.InputModeWarp,
+		PrepareSpec: func(_ context.Context, spec terminal.SessionLaunchSpec) (terminal.SessionLaunchSpec, error) {
+			preparedSpec = spec.Clone()
+			return spec, nil
+		},
+		OSCParserFactory: func() terminal.OSCStreamParser {
+			return shell.NewOSCParser()
+		},
+	})
+	defer func() { _ = wsFallback.Close() }()
+
+	_, _ = wsFallback.OpenTab(ctx, terminal.SessionLaunchSpec{
+		Host:             terminal.HostWSL,
+		WSLDistro:        "Ubuntu",
+		Shell:            terminal.ShellZsh,
+		CWD:              "/home/dev/live-dir",
+		Command:          []string{"wsl.exe", "--distribution", "Ubuntu", "--cd", "/home/dev/stale-dir"},
+		ShellIntegration: true,
+		PTYHostAttach: &terminal.PTYHostAttach{
+			EndpointKind:    string(deadEP.Kind),
+			EndpointAddress: deadEP.Address,
+			SessionID:       "missing-session",
+			ProtocolVersion: ptyhost.ProtocolVersion,
+		},
+	})
+	if len(preparedSpec.Command) != 0 {
+		t.Fatalf("expected stale WSL command cleared before PrepareSpec, got %v", preparedSpec.Command)
+	}
+	if preparedSpec.CWD != "/home/dev/live-dir" {
+		t.Fatalf("expected live CWD preserved for fallback PrepareSpec, got %q", preparedSpec.CWD)
+	}
+
+	wsPrompt := New(Config{
+		InputMode: config.InputModeWarp,
+		ConnFactory: func(_ context.Context, _ terminal.SessionLaunchSpec) (io.ReadWriteCloser, error) {
+			pipeConn = newTestPipeConn()
+			return pipeConn, nil
+		},
+	})
+	defer func() { _ = wsPrompt.Close() }()
+	tab, err := wsPrompt.OpenTab(ctx, terminal.SessionLaunchSpec{
+		Host:             terminal.HostLocal,
+		Shell:            terminal.ShellPwsh,
+		ShellIntegration: true,
+	})
+	if err != nil {
+		t.Fatalf("OpenTab prompt: %v", err)
+	}
+	exitCode := 0
+	wsPrompt.Manager().RestorePanePromptState(tab.ActivePaneID, 3, session.PromptPhaseInput, false, &exitCode)
+	wsPrompt.HandleEnv(tab.ActivePaneID, map[string]string{"NEOWARP_SHELL": "pwsh"})
+	if !wsPrompt.SubmitCommand(tab.ActivePaneID, "echo hello") {
+		t.Fatal("SubmitCommand failed after RestorePanePromptState")
+	}
+	dl := time.Now().Add(2 * time.Second)
+	for time.Now().Before(dl) && !strings.Contains(pipeConn.writtenString(), "NW_V1:") {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !strings.Contains(pipeConn.writtenString(), "NW_V1:") {
+		t.Fatalf("expected NW_V1 Warp framing after RestorePanePromptState, got %q", pipeConn.writtenString())
+	}
+	wsPrompt.SetInputMode(config.InputModeShell)
+	dl = time.Now().Add(2 * time.Second)
+	for time.Now().Before(dl) && !strings.Contains(pipeConn.writtenString(), "NW_MODE:shell\r") {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !strings.Contains(pipeConn.writtenString(), "NW_MODE:shell\r") {
+		t.Fatalf("expected NW_MODE:shell after RestorePanePromptState, got %q", pipeConn.writtenString())
+	}
+}

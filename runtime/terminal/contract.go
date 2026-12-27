@@ -186,6 +186,8 @@ type SessionLaunchSpec struct {
 	ShellIntegration bool           `json:"shell_integration"`
 	Cols             int            `json:"cols,omitempty"`
 	Rows             int            `json:"rows,omitempty"`
+	CellWidth        int            `json:"cell_width,omitempty"`
+	CellHeight       int            `json:"cell_height,omitempty"`
 	PTYHostAttach    *PTYHostAttach `json:"-"`
 }
 

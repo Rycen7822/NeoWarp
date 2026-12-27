@@ -249,15 +249,7 @@ func TestPTYHostOrphanGraceReapsDisconnectedSessionAndIdleExits(t *testing.T) {
 }
 
 func TestMirrorConnPushFrameNeverBlocksUnderStalledReaderFlood(t *testing.T) {
-	pr, pw := io.Pipe()
-	defer func() { _ = pr.Close() }()
-	mc := &MirrorConn{
-		pr:        pr,
-		pw:        pw,
-		frameWake: make(chan struct{}, 1),
-		stopCh:    make(chan struct{}),
-		exitCode:  -1,
-	}
+	mc := newMirrorConn(nil, "flood", terminal.ShellIntegrationHooks{})
 	defer mc.closeLocalReader()
 
 	payload := make([]byte, 32<<10)
@@ -268,7 +260,14 @@ func TestMirrorConnPushFrameNeverBlocksUnderStalledReaderFlood(t *testing.T) {
 	go func() {
 		defer close(done)
 		for i := 0; i < 1000; i++ {
-			mc.pushFrame(FrameNotification{Payload: payload})
+			mc.pushFrame(FrameNotification{
+				Kind:     uint8(core.FrameDelta),
+				Epoch:    1,
+				Sequence: uint64(i + 1),
+				ChunkIdx: 0,
+				ChunkCnt: 1,
+				Payload:  payload,
+			})
 		}
 	}()
 	select {
@@ -281,5 +280,299 @@ func TestMirrorConnPushFrameNeverBlocksUnderStalledReaderFlood(t *testing.T) {
 	mc.frameMu.Unlock()
 	if queuedBytes > maxMirrorQueueBytes {
 		t.Fatalf("queuedBytes = %d, exceeds cap %d", queuedBytes, maxMirrorQueueBytes)
+	}
+}
+
+func TestPTYHostPromptMetaLiveEnvReplaceGeometryAndWin32Mode(t *testing.T) {
+	loadTestGhosttyOrSkip(t)
+
+	srv, ep, cleanup := startInProcessHost(t, 5*time.Second, 5*time.Second, nil)
+	defer cleanup()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	mgr := NewManager(ManagerConfig{DefaultEndpoint: &ep})
+	defer mgr.Close()
+
+	var envMu sync.Mutex
+	var envUpdates []map[string]string
+	mc1, _, err := mgr.CreateAndAttach(ctx, CreateParams{
+		Command:          testInteractiveShellCommand(),
+		CWD:              t.TempDir(),
+		Host:             string(terminal.HostLocal),
+		Shell:            string(terminal.ShellPwsh),
+		ShellIntegration: true,
+		Cols:             132,
+		Rows:             43,
+		CellWidth:        10,
+		CellHeight:       20,
+	}, terminal.ShellIntegrationHooks{
+		OnEnv: func(env map[string]string) {
+			envMu.Lock()
+			envUpdates = append(envUpdates, env)
+			envMu.Unlock()
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateAndAttach: %v", err)
+	}
+	for _, feat := range []string{
+		FeatureClearV1,
+		FeatureThemeV1,
+		FeatureResyncV1,
+		FeaturePromptMetaV1,
+		FeatureWin32InputV1,
+	} {
+		if !mc1.HasFeature(feat) {
+			t.Fatalf("missing advertised feature %q", feat)
+		}
+	}
+
+	ref := mc1.HostRef()
+	hs, err := srv.lookupSession(ref.SessionID)
+	if err != nil {
+		t.Fatalf("lookupSession: %v", err)
+	}
+
+	hs.conn.parser.Feed([]byte("\x1b]133;A\x07\x1b]133;B\x07\x1b]133;C\x07\x1b]133;D;7\x07\x1b]133;A\x07\x1b]133;B\x07"), hs.conn.hooks)
+	hs.conn.hooks.OnEnv(map[string]string{"CONDA_DEFAULT_ENV": "ml", "HOME": "/tmp/u"})
+	hs.conn.hooks.OnEnv(map[string]string{"HOME": "/tmp/u"})
+	hs.conn.hooks.OnEnv(map[string]string{})
+	hs.session.Feed([]byte("\x1b[?9001h"))
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		envMu.Lock()
+		n := len(envUpdates)
+		envMu.Unlock()
+		if n >= 3 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	envMu.Lock()
+	if len(envUpdates) < 3 {
+		envMu.Unlock()
+		t.Fatalf("expected 3 env updates including clear, got %d", len(envUpdates))
+	}
+	if _, leaked := envUpdates[1]["CONDA_DEFAULT_ENV"]; leaked {
+		envMu.Unlock()
+		t.Fatalf("OnEnv merged instead of replacing: %+v", envUpdates[1])
+	}
+	if len(envUpdates[2]) != 0 {
+		envMu.Unlock()
+		t.Fatalf("OnEnv clear did not empty env map: %+v", envUpdates[2])
+	}
+	envMu.Unlock()
+
+	if err := mc1.SetTheme(core.Theme{
+		Foreground: core.RGB{R: 220, G: 220, B: 220},
+		Background: core.RGB{R: 20, G: 20, B: 24},
+	}); err != nil {
+		t.Fatalf("SetTheme: %v", err)
+	}
+	if err := mc1.SetScrollbackLimit(2 << 20); err != nil {
+		t.Fatalf("SetScrollbackLimit: %v", err)
+	}
+	if err := mc1.Clear(false); err != nil {
+		t.Fatalf("Clear: %v", err)
+	}
+	if err := mc1.Resync(); err != nil {
+		t.Fatalf("Resync: %v", err)
+	}
+
+	if err := mc1.Detach(); err != nil {
+		t.Fatalf("Detach: %v", err)
+	}
+	_ = mc1.Close()
+
+	mgr2 := NewManager(ManagerConfig{DefaultEndpoint: &ep})
+	defer mgr2.Close()
+
+	mc2, res, err := mgr2.AttachExistingPixels(ctx, ref, 0, 0, 0, 0, terminal.ShellIntegrationHooks{})
+	if err != nil {
+		t.Fatalf("AttachExistingPixels: %v", err)
+	}
+	defer func() { _ = mc2.Close() }()
+
+	if res.Cols != 132 || res.Rows != 43 || res.CellWidth != 10 || res.CellHeight != 20 {
+		t.Fatalf("geometry not preserved on zero-size attach: got %dx%d (%dx%d)",
+			res.Cols, res.Rows, res.CellWidth, res.CellHeight)
+	}
+	if res.PromptCount != 2 || res.PromptPhase != "input" || res.LastExitCode == nil || *res.LastExitCode != 7 {
+		t.Fatalf("prompt metadata mismatch: count=%d phase=%q exit=%v",
+			res.PromptCount, res.PromptPhase, res.LastExitCode)
+	}
+	if !res.Win32InputMode {
+		t.Fatal("expected Win32InputMode=true in AttachResult")
+	}
+	col2 := newMirrorCollector(mc2)
+	col2.waitContains(t, "\x1b[?9001h", 3*time.Second)
+}
+
+func TestMirrorConnChunkReassemblyResizeOrderAndExitDrain(t *testing.T) {
+	mc := newMirrorConn(nil, "asm", terminal.ShellIntegrationHooks{})
+	defer mc.closeLocalReader()
+
+	var events []string
+	var evMu sync.Mutex
+	mc.SetResizeHandler(func(cols, rows int) {
+		evMu.Lock()
+		events = append(events, "resize")
+		evMu.Unlock()
+	})
+
+	mc.pushFrame(FrameNotification{
+		Kind: uint8(core.FrameResize),
+		Cols: 110,
+		Rows: 35,
+	})
+	utf8Text := []byte("你好世界-FULL-FRAME-END")
+	mc.pushFrame(FrameNotification{
+		Kind:     uint8(core.FrameFull),
+		Epoch:    2,
+		Sequence: 1,
+		Cols:     110,
+		Rows:     35,
+		ChunkIdx: 0,
+		ChunkCnt: 3,
+		Payload:  utf8Text[:5],
+	})
+	mc.pushFrame(FrameNotification{
+		Kind:     uint8(core.FrameFull),
+		Epoch:    2,
+		Sequence: 1,
+		Cols:     110,
+		Rows:     35,
+		ChunkIdx: 1,
+		ChunkCnt: 3,
+		Payload:  utf8Text[5:12],
+	})
+	mc.pushFrame(FrameNotification{
+		Kind:     uint8(core.FrameFull),
+		Epoch:    2,
+		Sequence: 1,
+		Cols:     110,
+		Rows:     35,
+		ChunkIdx: 2,
+		ChunkCnt: 3,
+		Payload:  utf8Text[12:],
+	})
+	mc.markExited(0)
+
+	got, err := io.ReadAll(mc)
+	if err != nil {
+		t.Fatalf("ReadAll: %v", err)
+	}
+	if string(got) != string(utf8Text) {
+		t.Fatalf("reassembled bytes = %q, want %q", string(got), string(utf8Text))
+	}
+	evMu.Lock()
+	if len(events) != 1 || events[0] != "resize" {
+		evMu.Unlock()
+		t.Fatalf("expected 1 resize callback before payload, got %v", events)
+	}
+	evMu.Unlock()
+	cols, rows, _, _ := mc.Dimensions()
+	if cols != 110 || rows != 35 {
+		t.Fatalf("Dimensions = %dx%d, want 110x35", cols, rows)
+	}
+}
+
+func TestPTYHostStartupZeroSessionIdleExit(t *testing.T) {
+	var idleFired atomic.Bool
+	_, _, cleanup := startInProcessHost(t, 100*time.Millisecond, 100*time.Millisecond, func() {
+		idleFired.Store(true)
+	})
+	defer cleanup()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if idleFired.Load() {
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatal("expected idle exit callback on zero-session startup")
+}
+
+func TestPTYHostListOrphanSessionsAndAutoRedial(t *testing.T) {
+	loadTestGhosttyOrSkip(t)
+
+	dataDir := t.TempDir()
+	_, ep, cleanup := startInProcessHost(t, 10*time.Second, 10*time.Second, nil)
+	defer cleanup()
+
+	leasePath, err := ipc.WriteHostLease(dataDir, ipc.HostLease{
+		Role:            "pty",
+		Version:         "test-1",
+		BinaryHash:      "deadbeef1234",
+		ProtocolVersion: ProtocolVersion,
+		EndpointKind:    string(ep.Kind),
+		EndpointAddress: ep.Address,
+	})
+	if err != nil {
+		t.Fatalf("WriteHostLease: %v", err)
+	}
+	defer ipc.RemoveHostLease(leasePath)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	mgr := NewManager(ManagerConfig{DataDir: dataDir, DefaultEndpoint: &ep})
+	defer mgr.Close()
+
+	mc, _, err := mgr.CreateAndAttach(ctx, CreateParams{
+		Command:          testInteractiveShellCommand(),
+		CWD:              t.TempDir(),
+		Host:             string(terminal.HostLocal),
+		Shell:            string(terminal.ShellCmd),
+		ShellIntegration: true,
+		Cols:             104,
+		Rows:             32,
+		CellWidth:        9,
+		CellHeight:       18,
+	}, terminal.ShellIntegrationHooks{})
+	if err != nil {
+		t.Fatalf("CreateAndAttach: %v", err)
+	}
+	col := newMirrorCollector(mc)
+	sid := mc.HostRef().SessionID
+
+	oldCli := mc.currentClient()
+	_ = oldCli.cli.Close()
+
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		if cur := mc.currentClient(); cur != nil && cur != oldCli && !cur.Closed() {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if cur := mc.currentClient(); cur == nil || cur == oldCli || cur.Closed() {
+		t.Fatal("MirrorConn did not auto-redial after transient pipe drop")
+	}
+	if _, err := mc.Write([]byte("echo AFTER_REDIAL_OK\r\n")); err != nil {
+		t.Fatalf("Write after auto-redial: %v", err)
+	}
+	col.waitContains(t, "AFTER_REDIAL_OK", 5*time.Second)
+
+	if err := mc.Detach(); err != nil {
+		t.Fatalf("Detach: %v", err)
+	}
+	_ = mc.Close()
+
+	scanner := NewManager(ManagerConfig{DataDir: dataDir})
+	defer scanner.Close()
+	orphans, err := scanner.ListOrphanSessions(ctx)
+	if err != nil {
+		t.Fatalf("ListOrphanSessions: %v", err)
+	}
+	if len(orphans) != 1 || orphans[0].Ref.SessionID != sid {
+		t.Fatalf("orphans = %+v, want session %q", orphans, sid)
+	}
+	if orphans[0].Summary.Cols != 104 || orphans[0].Summary.Rows != 32 {
+		t.Fatalf("orphan dims = %dx%d, want 104x32", orphans[0].Summary.Cols, orphans[0].Summary.Rows)
 	}
 }

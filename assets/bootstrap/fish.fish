@@ -1,8 +1,19 @@
-if set -q __neowarp_shell_integration_loaded
+if set -q __neowarp_shell_integration_loaded; and not set -q __neowarp_reloading
     return 0
 end
+set -l __nw_first 0
+if not set -q __neowarp_shell_integration_loaded
+    set __nw_first 1
+end
 set -g __neowarp_shell_integration_loaded 1
-set -g __neowarp_cmd_executed 0
+set -g __neowarp_script_ver '__NEOWARP_SCRIPT_VER__'
+set -l __nw_src (status filename 2>/dev/null)
+if test -n "$__nw_src" -a -r "$__nw_src"
+    set -g __neowarp_script_path "$__nw_src"
+end
+if test "$__nw_first" = "1"
+    set -g __neowarp_cmd_executed 0
+end
 set -g __neowarp_env_last_key ""
 set -g __neowarp_env_last_b64 ""
 
@@ -78,6 +89,9 @@ end
 
 function __neowarp_emit_env
     set -l lines "NEOWARP_SHELL=fish"
+    if set -q __neowarp_script_ver; and test -n "$__neowarp_script_ver"
+        set lines $lines "NEOWARP_SHELL_INTEGRATION_VER=$__neowarp_script_ver"
+    end
     if set -q HOME; and test -n "$HOME"
         set lines $lines "HOME=$HOME"
     end
@@ -131,7 +145,7 @@ function __neowarp_on_preexec --on-event fish_preexec
     if set -q argv[1]
         set cmd (string trim -- "$argv[1]")
     end
-    if test "$cmd" = "NW_MODE:warp"; or test "$cmd" = "NW_MODE:shell"
+    if test "$cmd" = "NW_MODE:warp"; or test "$cmd" = "NW_MODE:shell"; or test "$cmd" = "NW_RELOAD"
         return
     end
     set -g __neowarp_cmd_executed 1
@@ -172,6 +186,17 @@ function NW_MODE:shell
     set -l last_status $status
     __neowarp_enter_shell_mode
     printf '\033[1A\033[2K\r\033[?25h'
+    return $last_status
+end
+
+function NW_RELOAD
+    set -l last_status $status
+    if set -q __neowarp_script_path; and test -r "$__neowarp_script_path"
+        set -g __neowarp_reloading 1
+        source "$__neowarp_script_path"
+        set -e __neowarp_reloading
+    end
+    printf '\033[1A\033[2K\r'
     return $last_status
 end
 

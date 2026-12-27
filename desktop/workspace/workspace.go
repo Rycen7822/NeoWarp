@@ -12,6 +12,7 @@ import (
 	"time"
 
 	mygoterm "github.com/egoist/mygo/plugins/terminal"
+	"github.com/egoist/mygo/plugins/terminal/core"
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
@@ -278,11 +279,21 @@ func (w *Workspace) forEachLiveSession(fn func(paneID string, sess *TerminalSess
 	}
 }
 
-// SetDefaultScrollbackBytes updates the default per-terminal scrollback cap for future sessions.
+// SetDefaultScrollbackBytes updates the per-terminal scrollback cap for live and future sessions.
 func (w *Workspace) SetDefaultScrollbackBytes(bytes int) {
 	if w.budget != nil {
 		w.budget.SetDefaultPerTerminalScrollback(bytes)
+		bytes = w.budget.Config().PerTerminalScrollbackBytes
 	}
+	if bytes < 0 {
+		bytes = 0
+	}
+	w.forEachLiveSession(func(_ string, sess *TerminalSession, _ *mygoterm.Terminal) {
+		if w.budget != nil && w.budget.ReservedFor(sess.ID()) == 0 {
+			return
+		}
+		sess.SetScrollbackLimit(bytes)
+	})
 }
 
 func (w *Workspace) Manager() *session.TabManager { return w.mgr }
@@ -353,7 +364,7 @@ func (w *Workspace) HasActiveTerminalWork() []ActiveTerminalSummary {
 			var childProcs, isSSH, survives bool
 			if sess != nil && !sess.Closed() {
 				survives = sess.SurvivesHotSwap()
-				if cnt, err := sess.ActiveProcessCount(); err == nil && cnt > 1 {
+				if sess.ActiveProcessCountNonBlocking() > 1 {
 					childProcs = true
 				}
 				if sess.Spec().SSH != nil {
@@ -412,6 +423,10 @@ type PaneHandoffState struct {
 	Command          []string                `json:"command,omitempty"`
 	SSH              *terminal.SSHSpec       `json:"ssh,omitempty"`
 	ShellIntegration bool                    `json:"shell_integration,omitempty"`
+	Cols             int                     `json:"cols,omitempty"`
+	Rows             int                     `json:"rows,omitempty"`
+	CellWidth        int                     `json:"cell_width,omitempty"`
+	CellHeight       int                     `json:"cell_height,omitempty"`
 	Draft            string                  `json:"draft,omitempty"`
 	History          []string                `json:"history,omitempty"`
 	PTYHost          *terminal.PTYHostAttach `json:"pty_host,omitempty"`
@@ -478,15 +493,27 @@ func (w *Workspace) ExportHandoffState() WorkspaceHandoffState {
 				cp.ExtraArgs = slices.Clone(spec.SSH.ExtraArgs)
 				sshCopy = &cp
 			}
+			cols, rows, cellW, cellH := spec.Cols, spec.Rows, spec.CellWidth, spec.CellHeight
 			var ptyAttach *terminal.PTYHostAttach
-			if sess := w.SessionForPane(leaf.ID); sess != nil && sess.SurvivesHotSwap() {
-				if ref, ok := sess.HostRef(); ok {
-					ptyAttach = &terminal.PTYHostAttach{
-						EndpointKind:    string(ref.Endpoint.Kind),
-						EndpointAddress: ref.Endpoint.Address,
-						SessionID:       ref.SessionID,
-						ProtocolVersion: ref.ProtocolVersion,
-						BinaryHash:      ref.BinaryHash,
+			if sess := w.SessionForPane(leaf.ID); sess != nil {
+				if sc, sr, sw, sh := sess.Dimensions(); sc > 0 && sr > 0 {
+					cols, rows = sc, sr
+					if sw > 0 {
+						cellW = sw
+					}
+					if sh > 0 {
+						cellH = sh
+					}
+				}
+				if sess.SurvivesHotSwap() {
+					if ref, ok := sess.HostRef(); ok {
+						ptyAttach = &terminal.PTYHostAttach{
+							EndpointKind:    string(ref.Endpoint.Kind),
+							EndpointAddress: ref.Endpoint.Address,
+							SessionID:       ref.SessionID,
+							ProtocolVersion: ref.ProtocolVersion,
+							BinaryHash:      ref.BinaryHash,
+						}
 					}
 				}
 			}
@@ -500,6 +527,10 @@ func (w *Workspace) ExportHandoffState() WorkspaceHandoffState {
 				Command:          slices.Clone(spec.Command),
 				SSH:              sshCopy,
 				ShellIntegration: spec.ShellIntegration,
+				Cols:             cols,
+				Rows:             rows,
+				CellWidth:        cellW,
+				CellHeight:       cellH,
 				Draft:            draft,
 				History:          hist,
 				PTYHost:          ptyAttach,
@@ -600,6 +631,7 @@ func (w *Workspace) RestoreHandoffState(state WorkspaceHandoffState) error {
 		if liveActive == "" {
 			liveActive = created.ActivePaneID
 		}
+		w.mgr.SetTabActivePane(created.ID, liveActive)
 		restored = append(restored, restoredTab{
 			origID:       tabSnap.ID,
 			liveTabID:    created.ID,
@@ -699,6 +731,10 @@ func launchSpecFromPaneHandoff(p PaneHandoffState) terminal.SessionLaunchSpec {
 		Command:          slices.Clone(p.Command),
 		SSH:              sshCopy,
 		ShellIntegration: p.ShellIntegration,
+		Cols:             p.Cols,
+		Rows:             p.Rows,
+		CellWidth:        p.CellWidth,
+		CellHeight:       p.CellHeight,
 		PTYHostAttach:    ptyCopy,
 	}
 }
@@ -938,7 +974,17 @@ func (w *Workspace) SetTerminalPrefs(prefs TerminalPrefs) {
 		copyMode = mygoterm.CopyOnSelectClipboard
 	}
 	scrollMul := mygoterm.ScrollMultiplier{Discrete: norm.ScrollMultiplier}
+	noClipWrite, clipRead := mapClipboardPolicy(norm.ClipboardPolicy)
+	cursorStyle := mapCursorStyle(norm.CursorType)
+	rightClick := mapRightClickAction(norm.RightClickAction)
 	w.forEachLiveSession(func(_ string, _ *TerminalSession, term *mygoterm.Terminal) {
+		term.SetCursor(cursorStyle)
+		term.SetNoBlink(!norm.CursorBlink)
+		term.SetOptionAsAlt(norm.OptionAsAlt)
+		term.SetMiddleClickPaste(norm.MiddleClickPaste)
+		term.SetRightClickAction(rightClick)
+		term.SetClipboardPolicy(noClipWrite, clipRead)
+		term.SetShowExitMessage(norm.ShowExitMessage)
 		term.SetCopyOnSelect(copyMode)
 		term.SetScrollMultiplier(scrollMul)
 		term.SetMinimumContrast(norm.MinimumContrast)
@@ -1201,6 +1247,24 @@ func (w *Workspace) ActiveTerminal() *mygoterm.Terminal {
 	return w.TerminalForPane(tab.ActivePaneID)
 }
 
+func toCoreTheme(tt *mygoterm.Theme) core.Theme {
+	if tt == nil {
+		return core.Theme{}
+	}
+	th := core.Theme{
+		Foreground: core.RGB{R: tt.Foreground.R, G: tt.Foreground.G, B: tt.Foreground.B},
+		Background: core.RGB{R: tt.Background.R, G: tt.Background.G, B: tt.Background.B},
+	}
+	if tt.Cursor.A > 0 {
+		c := core.RGB{R: tt.Cursor.R, G: tt.Cursor.G, B: tt.Cursor.B}
+		th.Cursor = &c
+	}
+	for i := range tt.Palette {
+		th.Palette[i] = core.RGB{R: tt.Palette[i].R, G: tt.Palette[i].G, B: tt.Palette[i].B}
+	}
+	return th
+}
+
 func (w *Workspace) SetTheme(th theme.Theme) {
 	pal, ruler := ResolvePaletteAndRuler(th)
 	tt := theme.ToTerminalTheme(pal)
@@ -1210,8 +1274,10 @@ func (w *Workspace) SetTheme(th theme.Theme) {
 	w.termTheme = tt
 	w.mu.Unlock()
 
-	w.forEachLiveSession(func(_ string, _ *TerminalSession, term *mygoterm.Terminal) {
+	coreTh := toCoreTheme(tt)
+	w.forEachLiveSession(func(_ string, sess *TerminalSession, term *mygoterm.Terminal) {
 		term.SetTheme(tt, tt)
+		sess.SetTheme(coreTh)
 	})
 	w.bumpTree()
 }
@@ -1261,9 +1327,30 @@ func (w *Workspace) DetachForHotSwap() error {
 	}
 	w.overlayTimerMu.Unlock()
 	closedPanes := w.allPaneIDs()
+	var sessions []*TerminalSession
 	w.forEachLiveSession(func(_ string, sess *TerminalSession, _ *mygoterm.Terminal) {
-		_ = sess.Detach()
+		sessions = append(sessions, sess)
 	})
+	if len(sessions) > 0 {
+		var wg sync.WaitGroup
+		done := make(chan struct{})
+		for _, sess := range sessions {
+			s := sess
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				_ = s.Detach()
+			}()
+		}
+		go func() {
+			wg.Wait()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(2500 * time.Millisecond):
+		}
+	}
 	w.prunePaneInputs(nil)
 	w.prunePaneCovers(nil)
 	err := w.mgr.CloseAll()
@@ -1300,16 +1387,83 @@ func hostRefFromAttach(a terminal.PTYHostAttach) ptyhost.HostRef {
 	}
 }
 
+// ReattachOrphanPTYSessions discovers detached sessions from live PTY hosts and opens tabs for them.
+func (w *Workspace) ReattachOrphanPTYSessions(ctx context.Context) int {
+	if w == nil || w.cfg.PTYHost == nil {
+		return 0
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	orphans, err := w.cfg.PTYHost.ListOrphanSessions(ctx)
+	if err != nil || len(orphans) == 0 {
+		return 0
+	}
+	existing := make(map[string]struct{})
+	w.forEachLiveSession(func(_ string, sess *TerminalSession, _ *mygoterm.Terminal) {
+		if ref, ok := sess.HostRef(); ok {
+			existing[ref.Endpoint.Address+"\x00"+ref.SessionID] = struct{}{}
+		}
+	})
+	reattached := 0
+	for _, orph := range orphans {
+		key := orph.Ref.Endpoint.Address + "\x00" + orph.Ref.SessionID
+		if _, dup := existing[key]; dup {
+			continue
+		}
+		sum := orph.Summary
+		var sshCopy *terminal.SSHSpec
+		if sum.SSH != nil {
+			cp := *sum.SSH
+			cp.ExtraArgs = slices.Clone(sum.SSH.ExtraArgs)
+			sshCopy = &cp
+		}
+		spec := terminal.SessionLaunchSpec{
+			Host:             terminal.HostTarget(sum.Host),
+			WSLDistro:        sum.WSLDistro,
+			Shell:            terminal.ShellKind(sum.Shell),
+			CWD:              sum.CWD,
+			Command:          slices.Clone(sum.Command),
+			SSH:              sshCopy,
+			ShellIntegration: sum.ShellIntegration,
+			Cols:             sum.Cols,
+			Rows:             sum.Rows,
+			CellWidth:        sum.CellWidth,
+			CellHeight:       sum.CellHeight,
+			PTYHostAttach: &terminal.PTYHostAttach{
+				EndpointKind:    string(orph.Ref.Endpoint.Kind),
+				EndpointAddress: orph.Ref.Endpoint.Address,
+				SessionID:       orph.Ref.SessionID,
+				ProtocolVersion: orph.Ref.ProtocolVersion,
+				BinaryHash:      orph.Ref.BinaryHash,
+			},
+		}
+		tab, openErr := w.mgr.OpenTabWithTitle(ctx, spec, sum.Title)
+		if openErr != nil {
+			continue
+		}
+		if sess := w.SessionForPane(tab.ActivePaneID); sess != nil {
+			if ref, ok := sess.HostRef(); ok && ref.SessionID == orph.Ref.SessionID {
+				existing[key] = struct{}{}
+				reattached++
+				continue
+			}
+		}
+		_ = w.CloseTab(tab.ID)
+	}
+	return reattached
+}
+
 func (w *Workspace) startHostedPTY(
 	ctx context.Context,
 	spec terminal.SessionLaunchSpec,
 	hooks terminal.ShellIntegrationHooks,
-) (*ptyhost.MirrorConn, error) {
+) (*ptyhost.MirrorConn, ptyhost.AttachResult, error) {
 	var cmdArgv []string
 	if len(spec.Command) > 0 {
 		path, args, err := resolveShellCommand(spec.Command)
 		if err != nil {
-			return nil, err
+			return nil, ptyhost.AttachResult{}, err
 		}
 		cmdArgv = append([]string{path}, args[1:]...)
 	}
@@ -1321,6 +1475,13 @@ func (w *Workspace) startHostedPTY(
 	if rows <= 0 {
 		rows = 24
 	}
+	cellW, cellH := spec.CellWidth, spec.CellHeight
+	if cellW <= 0 {
+		cellW = 8
+	}
+	if cellH <= 0 {
+		cellH = 16
+	}
 	conptyDLL := spec.ConPTY.DLLPath
 	if spec.ConPTY.Mode == terminal.ConPTYModeSystem {
 		conptyDLL = "kernel32.dll"
@@ -1329,26 +1490,28 @@ func (w *Workspace) startHostedPTY(
 	if scrollback <= 0 {
 		scrollback = w.budget.Config().PerTerminalScrollbackBytes
 	}
-	mc, _, err := w.cfg.PTYHost.CreateAndAttach(ctx, ptyhost.CreateParams{
-		SessionID:       spec.SessionID,
-		Command:         cmdArgv,
-		CWD:             dir,
-		Env:             mergeTerminalEnv(spec.Env),
-		Host:            string(spec.Host),
-		WSLDistro:       spec.WSLDistro,
-		Shell:           string(spec.Shell),
-		IsSSH:           spec.SSH != nil,
-		Cols:            cols,
-		Rows:            rows,
-		CellWidth:       8,
-		CellHeight:      16,
-		ConPTYDLL:       conptyDLL,
-		ScrollbackBytes: scrollback,
+	mc, res, err := w.cfg.PTYHost.CreateAndAttach(ctx, ptyhost.CreateParams{
+		SessionID:        spec.SessionID,
+		Command:          cmdArgv,
+		CWD:              dir,
+		Env:              mergeTerminalEnv(spec.Env),
+		Host:             string(spec.Host),
+		WSLDistro:        spec.WSLDistro,
+		Shell:            string(spec.Shell),
+		IsSSH:            spec.SSH != nil,
+		SSH:              spec.SSH,
+		ShellIntegration: spec.ShellIntegration,
+		Cols:             cols,
+		Rows:             rows,
+		CellWidth:        cellW,
+		CellHeight:       cellH,
+		ConPTYDLL:        conptyDLL,
+		ScrollbackBytes:  scrollback,
 	}, hooks)
 	if err != nil {
-		return nil, err
+		return nil, ptyhost.AttachResult{}, err
 	}
-	return mc, nil
+	return mc, res, nil
 }
 
 func (w *Workspace) createSession(
@@ -1379,18 +1542,35 @@ func (w *Workspace) createSession(
 	var conn io.ReadWriteCloser
 	var job *procutil.Job
 	var hosted hostedPTYConn
+	var mirrorConn *ptyhost.MirrorConn
+	var attachRes ptyhost.AttachResult
+	var attached bool
 
 	if w.cfg.ConnFactory == nil && w.cfg.PTYHost != nil && spec.PTYHostAttach != nil {
-		cols, rows := spec.Cols, spec.Rows
-		if cols <= 0 {
-			cols = 80
-		}
-		if rows <= 0 {
-			rows = 24
-		}
-		if mc, _, err := w.cfg.PTYHost.AttachExisting(ctx, hostRefFromAttach(*spec.PTYHostAttach), cols, rows, hooks); err == nil {
+		ref := hostRefFromAttach(*spec.PTYHostAttach)
+		mc, res, err := w.cfg.PTYHost.AttachExistingPixels(
+			ctx, ref, spec.Cols, spec.Rows, spec.CellWidth, spec.CellHeight, hooks,
+		)
+		if err == nil {
 			conn = mc
 			hosted = mc
+			mirrorConn = mc
+			attachRes = res
+			attached = true
+			if res.PromptCount > 0 || res.PromptPhase != "" || res.RunningCmd || res.LastExitCode != nil {
+				w.mgr.RestorePanePromptState(
+					sid,
+					res.PromptCount,
+					session.PromptPhase(res.PromptPhase),
+					res.RunningCmd,
+					res.LastExitCode,
+				)
+			}
+		} else if spec.SSH == nil {
+			if spec.Host == terminal.HostWSL ||
+				(spec.Host == terminal.HostLocal && spec.ShellIntegration && len(spec.Command) > 1) {
+				spec.Command = nil
+			}
 		}
 		spec.PTYHostAttach = nil
 	}
@@ -1406,6 +1586,9 @@ func (w *Workspace) createSession(
 		var parser terminal.OSCStreamParser
 		if w.cfg.OSCParserFactory != nil {
 			parser = w.cfg.OSCParserFactory()
+			if setter, ok := parser.(interface{ SetHostTarget(terminal.HostTarget) }); ok && spec.Host.Valid() {
+				setter.SetHostTarget(spec.Host)
+			}
 		}
 		if w.cfg.ConnFactory != nil {
 			rawConn, err := w.cfg.ConnFactory(ctx, spec)
@@ -1417,9 +1600,12 @@ func (w *Workspace) createSession(
 			}
 			conn = wrapConnWithOSC(rawConn, parser, hooks)
 		} else if w.cfg.PTYHost != nil && w.cfg.PTYHost.Available() {
-			if mc, err := w.startHostedPTY(ctx, spec, hooks); err == nil {
+			if mc, res, err := w.startHostedPTY(ctx, spec, hooks); err == nil {
 				conn = mc
 				hosted = mc
+				mirrorConn = mc
+				attachRes = res
+				attached = true
 			} else {
 				ptyConn, ptyJob, ferr := startForegroundPTY(spec, parser, hooks)
 				if ferr != nil {
@@ -1461,13 +1647,35 @@ func (w *Workspace) createSession(
 		queryLimit = terminal.DefaultQueryQueueBytes
 	}
 
+	initCols, initRows, initCellW, initCellH := spec.Cols, spec.Rows, spec.CellWidth, spec.CellHeight
+	if attached {
+		if attachRes.Cols > 0 {
+			initCols = attachRes.Cols
+		}
+		if attachRes.Rows > 0 {
+			initRows = attachRes.Rows
+		}
+		if attachRes.CellWidth > 0 {
+			initCellW = attachRes.CellWidth
+		}
+		if attachRes.CellHeight > 0 {
+			initCellH = attachRes.CellHeight
+		}
+	}
+
 	copyMode := mygoterm.CopyOnSelectNone
 	if prefs.CopyOnSelect {
 		copyMode = mygoterm.CopyOnSelectClipboard
 	}
 	noClipWrite, clipRead := mapClipboardPolicy(prefs.ClipboardPolicy)
+	var termPtr atomic.Pointer[mygoterm.Terminal]
 	opts := mygoterm.Options{
 		Conn:             conn,
+		ResizeByConn:     hosted != nil,
+		Cols:             initCols,
+		Rows:             initRows,
+		CellWidth:        initCellW,
+		CellHeight:       initCellH,
 		Theme:            tt,
 		DarkTheme:        tt,
 		Font:             tf,
@@ -1497,6 +1705,24 @@ func (w *Workspace) createSession(
 			return w.handleTerminalPaste(sid, d)
 		},
 	}
+	if hosted != nil {
+		hostedRef := hosted
+		opts.OnClear = func(c mygoterm.Clear) bool {
+			scrollbackOnly := c == mygoterm.ClearScrollback
+			go func() {
+				if err := hostedRef.Clear(scrollbackOnly); err != nil {
+					if t := termPtr.Load(); t != nil {
+						if scrollbackOnly {
+							t.ClearScrollback()
+						} else {
+							t.ClearScreen()
+						}
+					}
+				}
+			}()
+			return true
+		}
+	}
 	if w.cfg.OnKey != nil {
 		onKey := w.cfg.OnKey
 		opts.OnKey = func(mods ui.Modifiers, key ui.Key) bool {
@@ -1517,6 +1743,14 @@ func (w *Workspace) createSession(
 			_ = job.Close()
 		}
 		return nil, fmt.Errorf("workspace: create native terminal: %w", err)
+	}
+	termPtr.Store(term)
+	if mirrorConn != nil {
+		mirrorConn.SetResizeHandler(func(cols, rows int) {
+			term.Resize(cols, rows)
+		})
+		coreTh := toCoreTheme(tt)
+		go func() { _ = mirrorConn.SetTheme(coreTh) }()
 	}
 	w.createdCount.Add(1)
 	if hosted != nil {

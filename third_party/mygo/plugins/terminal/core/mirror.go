@@ -84,6 +84,7 @@ type Mirror struct {
 	sent, main [][]byte
 	scrollback int
 	modes      string
+	win32On    bool
 	colors     string
 	cursor     string
 	title      string
@@ -280,7 +281,7 @@ func (m *Mirror) Enqueue() (resetTriggered bool) {
 	for _, f := range batch {
 		addBytes := len(f.Payload)
 		overFrames := m.maxQueueFrames > 0 && len(m.queue)+1 > m.maxQueueFrames
-		overBytes := m.maxQueueBytes > 0 && m.queuedBytes+addBytes > m.maxQueueBytes
+		overBytes := m.maxQueueBytes > 0 && len(m.queue) > 0 && m.queuedBytes+addBytes > m.maxQueueBytes
 		if overFrames || overBytes {
 			m.resetLocked(true)
 			m.mu.Unlock()
@@ -598,6 +599,7 @@ func (m *Mirror) restart(out *bytes.Buffer, term *vt.Terminal, screen []line, al
 	m.deleteImages(out, &m.imgs[0])
 	out.WriteString("\x1b[0m\x1b[H\x1b[2J\x1b[3J" + markOutput)
 	m.modes, m.cursor = "", ""
+	m.win32On = false
 	m.mouseMaskValid = false
 	m.imgs = [2]mirroredImages{}
 	m.sent = make([][]byte, len(screen))
@@ -1043,6 +1045,14 @@ func (m *Mirror) state(out *bytes.Buffer, term *vt.Terminal, c vt.Cursor) {
 	if str := modes.String(); str != m.modes {
 		out.WriteString(str)
 		m.modes = str
+	}
+	if w32 := s.win32Input.on; w32 != m.win32On {
+		if w32 {
+			out.WriteString("\x1b[?9001h")
+		} else {
+			out.WriteString("\x1b[?9001l")
+		}
+		m.win32On = w32
 	}
 	if colors := programColors(term); colors != m.colors {
 		out.WriteString(colors)

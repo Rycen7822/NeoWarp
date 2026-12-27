@@ -25,6 +25,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/platform/i18n"
 	"github.com/Rycen7822/NeoWarp/runtime/terminal"
 	"github.com/Rycen7822/NeoWarp/runtime/terminal/session"
+	termshell "github.com/Rycen7822/NeoWarp/runtime/terminal/shell"
 )
 
 const (
@@ -69,19 +70,20 @@ type queuedWarpSend struct {
 type paneInputState struct {
 	paneID string
 
-	mu           sync.Mutex
-	history      []string
-	histHead     int
-	histCount    int
-	histBytes    int
-	histIdx      int
-	savedDraft   string
-	hideTimer    *time.Timer
-	sendCancel   context.CancelFunc
-	sendSeq      uint64
-	sendActive   bool
-	pendingSends []queuedWarpSend
-	closed       bool
+	mu                sync.Mutex
+	history           []string
+	histHead          int
+	histCount         int
+	histBytes         int
+	histIdx           int
+	savedDraft        string
+	hideTimer         *time.Timer
+	sendCancel        context.CancelFunc
+	sendSeq           uint64
+	sendActive        bool
+	pendingSends      []queuedWarpSend
+	reloadedScriptVer string
+	closed            bool
 
 	ed                  *editor.State
 	linesSig            *ui.Signal[int]
@@ -651,7 +653,7 @@ func (w *Workspace) SubmitCommand(paneID, cmd string) bool {
 			return false
 		}
 		if isClear {
-			term.ClearScrollback()
+			sess.ClearScrollback()
 		}
 	} else {
 		st.pendingSends = append(st.pendingSends, queuedWarpSend{
@@ -688,7 +690,7 @@ func (w *Workspace) SubmitCommand(paneID, cmd string) bool {
 						return
 					}
 					if next.clearScrollback {
-						term.ClearScrollback()
+						sess.ClearScrollback()
 					}
 				}
 			}()
@@ -802,7 +804,14 @@ func (w *Workspace) syncPaneRuntimeStates() {
 			st.mu.Lock()
 			hasTimer := st.hideTimer != nil
 			st.mu.Unlock()
-			if !st.longRunning.Peek() && !hasTimer {
+			if ps.CommandCount == 0 {
+				if !st.longRunning.Peek() {
+					st.longRunning.Set(true)
+					if w.activePaneID() == paneID {
+						w.focusMountedPane(paneID)
+					}
+				}
+			} else if !st.longRunning.Peek() && !hasTimer {
 				w.armLongRunningTimer(paneID, st)
 			}
 		case session.PromptPhasePrompt, session.PromptPhaseInput, session.PromptPhaseFinished:
@@ -819,8 +828,60 @@ func (w *Workspace) syncPaneRuntimeStates() {
 			if changed && w.activePaneID() == paneID {
 				w.focusMountedPane(paneID)
 			}
+			w.maybeReloadShellIntegration(paneID, st, ps)
 		}
 	})
+}
+
+func (w *Workspace) clearPaneTerminal(paneID string, scrollbackOnly bool) {
+	sess := w.SessionForPane(paneID)
+	if sess == nil || sess.Closed() {
+		return
+	}
+	if scrollbackOnly {
+		sess.ClearScrollback()
+		return
+	}
+	sess.ClearScreen()
+}
+
+func (w *Workspace) maybeReloadShellIntegration(paneID string, st *paneInputState, ps session.PanePromptState) {
+	if ps.PromptCount == 0 || ps.Phase == session.PromptPhaseRunning {
+		return
+	}
+	sess := w.SessionForPane(paneID)
+	if sess == nil || sess.Closed() || sess.Terminal() == nil {
+		return
+	}
+	spec := sess.Spec()
+	if !spec.ShellIntegration || spec.SSH != nil {
+		return
+	}
+	term := sess.Terminal()
+	if term.AltScreen() || term.HasPendingInput() {
+		return
+	}
+	liveEnv := w.mgr.PaneLiveEnv(paneID)
+	gotVer := strings.TrimSpace(liveEnv["NEOWARP_SHELL_INTEGRATION_VER"])
+	if gotVer == "" {
+		return
+	}
+	shellKind := spec.Shell
+	if liveShell := strings.TrimSpace(liveEnv["NEOWARP_SHELL"]); liveShell != "" {
+		shellKind = terminal.ShellKind(strings.ToLower(liveShell))
+	}
+	wantVer := termshell.ScriptVersion(shellKind)
+	if wantVer == "" || gotVer == wantVer {
+		return
+	}
+	st.mu.Lock()
+	if st.closed || st.reloadedScriptVer == wantVer {
+		st.mu.Unlock()
+		return
+	}
+	st.reloadedScriptVer = wantVer
+	st.mu.Unlock()
+	term.Send([]byte("NW_RELOAD\r"))
 }
 
 func (w *Workspace) schedulePostEditSync(st *paneInputState) {
@@ -989,10 +1050,7 @@ func (w *Workspace) handlePaneInputEvent(st *paneInputState, ev editor.InputEven
 
 	case ui.KeyL:
 		if ev.Mods == ui.Ctrl {
-			if term := w.TerminalForPane(st.paneID); term != nil {
-				term.ClearScreen()
-				term.ClearScrollback()
-			}
+			w.clearPaneTerminal(st.paneID, false)
 			return true
 		}
 
@@ -2461,10 +2519,7 @@ func (w *Workspace) bindSplitPaneMenuPopover(
 			}
 		})
 		addItem(icons.Refresh, i18n.KeyWorkspaceClearTerminal, func() {
-			if term := w.TerminalForPane(paneID); term != nil {
-				term.ClearScreen()
-				term.ClearScrollback()
-			}
+			w.clearPaneTerminal(paneID, false)
 		})
 		addItem(icons.Copy, i18n.KeyWorkspaceCopyWorkingDir, func() {
 			if w.cfg.OnCopyPath != nil {

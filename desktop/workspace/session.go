@@ -4,6 +4,7 @@ import (
 	"sync"
 
 	mygoterm "github.com/egoist/mygo/plugins/terminal"
+	"github.com/egoist/mygo/plugins/terminal/core"
 
 	"github.com/Rycen7822/NeoWarp/platform/procutil"
 	"github.com/Rycen7822/NeoWarp/runtime/terminal"
@@ -13,6 +14,12 @@ import (
 type hostedPTYConn interface {
 	Detach() error
 	ActiveProcessCount() (uint32, error)
+	CachedActiveProcessCount() uint32
+	Resize(cols, rows int) error
+	Clear(scrollbackOnly bool) error
+	SetTheme(th core.Theme) error
+	SetScrollbackLimit(bytes int) error
+	Dimensions() (cols, rows, cellW, cellH int)
 	HostRef() ptyhost.HostRef
 	Alive() bool
 }
@@ -127,6 +134,115 @@ func (s *TerminalSession) ActiveProcessCount() (uint32, error) {
 	return 0, nil
 }
 
+func (s *TerminalSession) ActiveProcessCountNonBlocking() uint32 {
+	if s == nil {
+		return 0
+	}
+	s.mu.Lock()
+	closed := s.closed
+	job := s.job
+	hosted := s.hosted
+	s.mu.Unlock()
+	if closed {
+		return 0
+	}
+	if job != nil {
+		cnt, _ := job.ActiveProcessCount()
+		return cnt
+	}
+	if hosted != nil {
+		return hosted.CachedActiveProcessCount()
+	}
+	return 0
+}
+
+func (s *TerminalSession) Dimensions() (cols, rows, cellW, cellH int) {
+	if s == nil {
+		return 0, 0, 0, 0
+	}
+	s.mu.Lock()
+	closed := s.closed
+	term := s.term
+	hosted := s.hosted
+	s.mu.Unlock()
+	if closed {
+		return 0, 0, 0, 0
+	}
+	if hosted != nil {
+		cols, rows, cellW, cellH = hosted.Dimensions()
+	}
+	if (cols <= 0 || rows <= 0) && term != nil {
+		cols, rows = term.Size()
+	}
+	return cols, rows, cellW, cellH
+}
+
+func (s *TerminalSession) ClearScreen() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	closed := s.closed
+	term := s.term
+	hosted := s.hosted
+	s.mu.Unlock()
+	if closed || term == nil {
+		return false
+	}
+	if hosted != nil {
+		if term.AltScreen() {
+			return false
+		}
+		go func() {
+			if err := hosted.Clear(false); err != nil {
+				term.ClearScreen()
+				term.ClearScrollback()
+			}
+		}()
+		return true
+	}
+	ok := term.ClearScreen()
+	term.ClearScrollback()
+	return ok
+}
+
+func (s *TerminalSession) ClearScrollback() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	closed := s.closed
+	term := s.term
+	hosted := s.hosted
+	s.mu.Unlock()
+	if closed || term == nil {
+		return
+	}
+	if hosted != nil {
+		go func() {
+			if err := hosted.Clear(true); err != nil {
+				term.ClearScrollback()
+			}
+		}()
+		return
+	}
+	term.ClearScrollback()
+}
+
+func (s *TerminalSession) SetTheme(th core.Theme) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	closed := s.closed
+	hosted := s.hosted
+	s.mu.Unlock()
+	if closed || hosted == nil {
+		return
+	}
+	go func() { _ = hosted.SetTheme(th) }()
+}
+
 func (s *TerminalSession) Diagnostics() mygoterm.Diagnostics {
 	if s.term == nil {
 		return mygoterm.Diagnostics{Closed: true}
@@ -145,6 +261,7 @@ func (s *TerminalSession) SyncScrollback(resolve func() int) {
 	s.mu.Lock()
 	closed := s.closed
 	term := s.term
+	hosted := s.hosted
 	s.mu.Unlock()
 	if closed || term == nil {
 		return
@@ -156,6 +273,9 @@ func (s *TerminalSession) SyncScrollback(resolve func() int) {
 	term.SetScrollbackLimit(limit)
 	if limit == 0 {
 		term.ClearScrollback()
+	}
+	if hosted != nil {
+		go func() { _ = hosted.SetScrollbackLimit(limit) }()
 	}
 }
 
@@ -200,9 +320,13 @@ func (s *TerminalSession) Resize(cols, rows int) error {
 	s.mu.Lock()
 	closed := s.closed
 	term := s.term
+	hosted := s.hosted
 	s.mu.Unlock()
 	if closed || term == nil {
 		return mygoterm.ErrTerminalClosed
+	}
+	if hosted != nil {
+		return hosted.Resize(cols, rows)
 	}
 	term.Resize(cols, rows)
 	return nil
