@@ -51,6 +51,7 @@ func TestEssentialIconsAndAliasesRegistered(t *testing.T) {
 		icons.Agent,
 		icons.SubagentSpawn,
 		icons.SubagentKill,
+		icons.SwarmView,
 		"chevron",
 		icons.ChevronRight,
 		icons.ChevronDown,

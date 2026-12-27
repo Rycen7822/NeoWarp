@@ -2503,11 +2503,30 @@ func renderMessageContentScaled(
 		rowOpts.OnTask = buildChatTaskHandler(rowOpts, actions)
 		rowOpts.Block = buildChatBlockHandler(t, rowOpts, actions, cache, loader)
 	}
+	type swarmHintSplit struct {
+		text    string
+		showCTA bool
+	}
+	hintSplit := ui.NewMemo(func() swarmHintSplit {
+		cleaned, hasCTA := extractSwarmBoardHint(row.Text.Get())
+		return swarmHintSplit{text: cleaned, showCTA: hasCTA}
+	})
+	cleanedText := ui.NewMemo(func() string {
+		return hintSplit.Get().text
+	})
+	showSwarmCTA := ui.NewMemo(func() bool {
+		return hintSplit.Get().showCTA
+	})
+
 	if !enableOpenUI {
 		ui.Show(row.Streaming, func() {
-			renderScaledMarkdownStream(t, scaleSig, rowOpts, row.Text, row.Done)
+			renderScaledMarkdownStream(t, scaleSig, rowOpts, cleanedText, row.Done)
 		}, func() {
 			ui.Dynamic(func() {
+				txt := cleanedText.Get()
+				if strings.TrimSpace(txt) == "" {
+					return
+				}
 				scale := DefaultFontScale
 				if scaleSig != nil {
 					scale = scaleSig.Get()
@@ -2523,8 +2542,11 @@ func renderMessageContentScaled(
 						activeOpts.Theme.Mark = ct.FindMatchBG
 					}
 				}
-				renderStaticMarkdownOnly(t, scale, activeOpts, actions, row.Text.Get(), findQ, 1)
+				renderStaticMarkdownOnly(t, scale, activeOpts, actions, txt, findQ, 1)
 			})
+		})
+		ui.Show(showSwarmCTA, func() {
+			renderOpenSwarmViewButton(t, scaleSig, actions)
 		})
 		return
 	}
@@ -2577,17 +2599,25 @@ func renderMessageContentScaled(
 		ui.Show(hasStreamingOpenUI, func() {
 			renderStreamingOpenUISegments(t, state, scaleSig, rowOpts, actions, row, onOpenUI, onBeforeToggle)
 		}, func() {
-			renderScaledMarkdownStream(t, scaleSig, rowOpts, row.Text, row.Done)
+			renderScaledMarkdownStream(t, scaleSig, rowOpts, cleanedText, row.Done)
 		})
 	}, func() {
 		ui.Dynamic(func() {
+			txt := cleanedText.Get()
+			if strings.TrimSpace(txt) == "" {
+				return
+			}
 			scale := DefaultFontScale
 			if scaleSig != nil {
 				scale = scaleSig.Get()
 			}
 			updateMarkdownScale(t, opts, scale)
-			renderStaticMessageSegments(t, state, scale, rowOpts, actions, row, row.Text.Get(), onOpenUI, onBeforeToggle)
+			renderStaticMessageSegments(t, state, scale, rowOpts, actions, row, txt, onOpenUI, onBeforeToggle)
 		})
+	})
+
+	ui.Show(showSwarmCTA, func() {
+		renderOpenSwarmViewButton(t, scaleSig, actions)
 	})
 
 	if row.OpenUISource != nil {
@@ -2612,6 +2642,123 @@ func renderMessageContentScaled(
 			)
 		})
 	}
+}
+
+func isSwarmBoardHintLine(line string) bool {
+	trimmed := strings.TrimSpace(line)
+	if trimmed == "" {
+		return false
+	}
+	low := strings.ToLower(trimmed)
+	if strings.HasPrefix(low, "[") && strings.Contains(low, "](sidecar://swarm/") && strings.HasSuffix(low, ")") {
+		return true
+	}
+	norm := strings.Trim(low, "*_`~")
+	norm = strings.ReplaceAll(norm, "`", "")
+	norm = strings.TrimSpace(strings.TrimSuffix(norm, "."))
+	if !strings.HasPrefix(norm, "run /swarm board") {
+		return false
+	}
+	rest := strings.TrimSpace(strings.TrimPrefix(norm, "run /swarm board"))
+	if strings.HasPrefix(rest, "(") {
+		end := strings.IndexByte(rest, ')')
+		if end < 0 {
+			return false
+		}
+		rest = strings.TrimSpace(rest[end+1:])
+	}
+	return rest == "to open the live board" || rest == "to open the swarm board"
+}
+
+func extractSwarmBoardHint(raw string) (string, bool) {
+	if raw == "" {
+		return "", false
+	}
+	low := strings.ToLower(raw)
+	if !strings.Contains(low, "/swarm board") && !strings.Contains(low, "sidecar://swarm/") {
+		return raw, false
+	}
+	norm := strings.ReplaceAll(raw, "\r\n", "\n")
+	lines := strings.Split(norm, "\n")
+	out := make([]string, 0, len(lines))
+	inFence := false
+	var fenceChar byte
+	fenceLen := 0
+	found := false
+
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if len(trimmed) >= 3 && (trimmed[0] == '`' || trimmed[0] == '~') {
+			ch := trimmed[0]
+			n := 0
+			for n < len(trimmed) && trimmed[n] == ch {
+				n++
+			}
+			if n >= 3 {
+				if !inFence {
+					inFence = true
+					fenceChar = ch
+					fenceLen = n
+				} else if ch == fenceChar && n >= fenceLen && strings.TrimSpace(trimmed[n:]) == "" {
+					inFence = false
+					fenceChar = 0
+					fenceLen = 0
+				}
+			}
+		}
+		if !inFence && isSwarmBoardHintLine(line) {
+			found = true
+			continue
+		}
+		out = append(out, line)
+	}
+	if !found {
+		return raw, false
+	}
+	cleaned := strings.TrimRight(strings.Join(out, "\n"), " \t\n")
+	return cleaned, true
+}
+
+func renderOpenSwarmViewButton(t kit.Tokens, scaleSig *ui.Signal[int], actions ChatActions) {
+	ui.Dynamic(func() {
+		scale := DefaultFontScale
+		if scaleSig != nil {
+			scale = scaleSig.Get()
+		}
+		ct := resolveChatTokens(t, scale)
+		label := ct.Tokens.T(i18n.KeyChatSwarmOpenSidebarView)
+		btn := ui.Row().Role(ui.RoleButton).Label(label).Focusable().Style(
+			s.AlignSelf(s.Start),
+			s.Align(s.Center),
+			s.Gap(6),
+			s.Margin(4, 0, 0, 0),
+			s.Padding(5, 10),
+			s.Radius(ChatRadiusMD),
+			s.Background(ct.SubtleFill),
+			s.BorderWidth(ct.BorderWidth),
+			s.BorderColor(ct.HairlineSubtle),
+			s.TextColor(ct.BodyInk),
+			s.Cursor(s.CursorPointer),
+			s.Hover(s.Background(ct.HoverBG), s.BorderColor(ct.HairlineStrong), s.TextColor(ct.StrongInk)),
+			s.Pressed(s.Scale(0.98)),
+			kit.ButtonPressMotion(),
+			ct.focusRingAttr(),
+		)
+		btn.OnClick(func() {
+			if actions != nil {
+				actions.OpenSwarmPanel()
+			}
+		})
+		btn.Children(func() {
+			ui.Box().Style(s.TextColor(ct.LinkInk), s.NoShrink(true)).Children(func() {
+				icons.Render(icons.SwarmView, stepRowIconSize(ct)+1)
+			})
+			ui.Text(label).Style(
+				ct.sansStyle(ct.BodySize, s.Medium),
+				s.NoWrap(true),
+			)
+		})
+	})
 }
 
 func renderDowngradedBlock(t kit.Tokens, scale int, seg declarative.MarkdownSegment) {

@@ -387,6 +387,7 @@ const (
 	KeyChatSwarmLegendAllPostsFmt     Key = "chat.swarm_legend_all_posts_fmt"
 	KeyChatSwarmDoneCountFmt          Key = "chat.swarm_done_count_fmt"
 	KeyChatSwarmOpenBoardPillFmt      Key = "chat.swarm_open_board_pill_fmt"
+	KeyChatSwarmOpenSidebarView       Key = "chat.swarm_open_sidebar_view"
 )
 
 func init() {
@@ -784,5 +785,6 @@ func init() {
 		KeyChatSwarmLegendAllPostsFmt:     {en: "%d @all posts, drawn by Expand @all", zh: "%d 条 @all 帖子（开启展开 @all 显示）"},
 		KeyChatSwarmDoneCountFmt:          {en: "%d of %d done", zh: "已完成 %d / %d"},
 		KeyChatSwarmOpenBoardPillFmt:      {en: "Swarm · %d active · #%d", zh: "蜂群 · %d 运行中 · #%d"},
+		KeyChatSwarmOpenSidebarView:       {en: "Open Swarm view in sidebar", zh: "在侧边栏打开 Swarm 视图"},
 	})
 }

@@ -23,6 +23,7 @@ const (
 	Agent               = "agent"
 	SubagentSpawn       = "subagent-spawn"
 	SubagentKill        = "subagent-kill"
+	SwarmView           = "swarm-view"
 	ChevronRight        = "chevron-right"
 	ChevronDown         = "chevron-down"
 	ChevronLeft         = "chevron-left"
@@ -246,6 +247,21 @@ var canonicalSVGs = map[string]string{
 			`stroke-width="0.4875" stroke-opacity="0.48"/>` +
 			`<circle cx="4.5" cy="4.75" r="0.65" fill="currentColor" stroke="none"/>` +
 			`<path d="M1.75 3H2.375M3 1.75V2.375M6.25 1.75V2.375M7.125 3H7.75" stroke-width="0.3125" stroke-opacity="0.45"/>`,
+	),
+
+	SwarmView: linearSVG(
+		`<path d="M8 6.25L9.5 7.125V8.875L8 9.75L6.5 8.875V7.125Z` +
+			`M8 2.5L8.875 3V4L8 4.5L7.125 4V3Z` +
+			`M11.875 4.75L12.75 5.25V6.25L11.875 6.75L11 6.25V5.25Z` +
+			`M11.875 9.25L12.75 9.75V10.75L11.875 11.25L11 10.75V9.75Z` +
+			`M8 11.5L8.875 12V13L8 13.5L7.125 13V12Z` +
+			`M4.125 9.25L5 9.75V10.75L4.125 11.25L3.25 10.75V9.75Z` +
+			`M4.125 4.75L5 5.25V6.25L4.125 6.75L3.25 6.25V5.25Z" stroke-width="0.6875"/>` +
+			`<path d="M8 6.25V4.5M9.5 7.125L11 6.25M9.5 8.875L11 9.75M8 9.75V11.5M6.5 8.875L5 9.75M6.5 7.125L5 6.25` +
+			`M8.875 3.5L11 5.25M11.875 6.75V9.25M11 10.75L8.875 12.5M7.125 12.5L5 10.75M4.125 9.25V6.75M5 5.25L7.125 3.5" ` +
+			`stroke-width="0.4625" stroke-opacity="0.58"/>` +
+			`<circle cx="8" cy="8" r="0.6" fill="currentColor" stroke="none"/>` +
+			`<path d="M2 3.5V2H3.5M12.5 2H14V3.5M14 12.5V14H12.5M3.5 14H2V12.5" stroke-width="0.3" stroke-opacity="0.36"/>`,
 	),
 
 	ChevronRight: linearSVG(`<path d="M5 3L11 8L5 13"/>`),

@@ -2610,3 +2610,61 @@ func TestSubagentSpawnAndKillToolPresentation(t *testing.T) {
 	}
 	assertReactiveClean(t, tt)
 }
+
+func TestSwarmBoardCLIHintReplacedBySidebarActionButton(t *testing.T) {
+	cleaned, ok := extractSwarmBoardHint(
+		"Swarm launched.\n\nRun /swarm board (default shortcut alt+s) to open the live board.\n",
+	)
+	if !ok || cleaned != "Swarm launched." {
+		t.Fatalf("extractSwarmBoardHint = (%q, %v), want (%q, true)", cleaned, ok, "Swarm launched.")
+	}
+
+	fenced := "```text\nRun /swarm board (default shortcut alt+s) to open the live board.\n```"
+	if got, matched := extractSwarmBoardHint(fenced); matched || got != fenced {
+		t.Fatalf("fenced swarm hint must not be stripped: (%q, %v)", got, matched)
+	}
+
+	zhToks := testChatTokens()
+	zhToks.Locale = config.LocaleZhCN
+	st := NewSessionState("s-swarm-cta", "Swarm CTA")
+	row := NewMessageRow(
+		"a-swarm",
+		"t1",
+		RoleAssistant,
+		"Wave 1 已启动。\n\nRun /swarm board (default shortcut alt+s) to open the live board.\n",
+		false,
+	)
+	row.Done.Set(true)
+	st.AppendRow(row)
+
+	opened := false
+	tt := ui.NewTester(func() {
+		ChatView(ChatViewProps{
+			Tokens: zhToks,
+			State:  st,
+			Actions: &CallbackActions{
+				OnOpenSwarmPanel: func() bool {
+					opened = true
+					return true
+				},
+			},
+		})
+	}, 820, 480)
+	defer tt.Close()
+	tt.Frame()
+
+	if tt.HasText("Run /swarm board (default shortcut alt+s) to open the live board.") {
+		t.Fatalf("raw CLI swarm board hint must be replaced by button, texts=%v", tt.Texts())
+	}
+	btnLabel := "在侧边栏打开 Swarm 视图"
+	if !tt.HasText(btnLabel) {
+		t.Fatalf("expected swarm sidebar button %q, texts=%v", btnLabel, tt.Texts())
+	}
+	if err := tt.Click(btnLabel); err != nil {
+		t.Fatalf("click swarm sidebar button: %v", err)
+	}
+	if !opened {
+		t.Fatal("clicking swarm sidebar button must invoke OpenSwarmPanel")
+	}
+	assertReactiveClean(t, tt)
+}
