@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -1019,6 +1020,7 @@ func TestCapabilitiesErrorsReloadConfigAndMultiHostLeaseDiscovery(t *testing.T) 
 		t.Fatalf("ListCommands = (%+v, %v)", cmds, err)
 	}
 
+	fullInst.cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnStarted, TurnID: "t-drain-old"})
 	if err := rsFull.Detach(); err != nil {
 		t.Fatalf("Detach full: %v", err)
 	}
@@ -1343,5 +1345,235 @@ func TestHandleOpenCtxSurvivesRPCReturnAndSendFailureResetsBusy(t *testing.T) {
 	listedAfter, err := cli.List(ctx)
 	if err != nil || len(listedAfter.Sessions) != 0 {
 		t.Fatalf("List after transport eviction = (%+v, %v), want 0 sessions", listedAfter, err)
+	}
+}
+
+func TestStaleHostRolloverIdleEvictBusyReattachAndCurrentJSON(t *testing.T) {
+	var (
+		mu       sync.Mutex
+		oldInsts = make(map[string]*fakeLiveSession)
+		oldClose = make(map[string]chan struct{})
+		newOpens = make(map[string]int)
+	)
+	makeFactory := func(hostTag string) AdapterFactory {
+		return func(provider string) (adapters.Adapter, error) {
+			return &funcAdapter{
+				provider: provider,
+				openFn: func(_ context.Context, cfg adapters.SessionConfig) (adapters.LiveSession, error) {
+					key := cfg.CWD
+					closedCh := make(chan struct{})
+					fs := &fakeLiveSession{
+						id:              hostTag + "-" + filepath.Base(key),
+						cfg:             cfg,
+						onCloseNotifyCh: closedCh,
+					}
+					mu.Lock()
+					if hostTag == "old" {
+						oldInsts[key] = fs
+						oldClose[key] = closedCh
+					} else {
+						newOpens[key]++
+					}
+					mu.Unlock()
+					return fs, nil
+				},
+			}, nil
+		}
+	}
+
+	dataDir := t.TempDir()
+	_, epOld, cleanupOld := startInProcessHost(t, "agent-stale-old", ServerConfig{
+		BinaryHash:     "aaaaaaaaaaaaaaaa",
+		GraceTimeout:   15 * time.Second,
+		IdleTimeout:    15 * time.Second,
+		AdapterFactory: makeFactory("old"),
+	})
+	defer cleanupOld()
+
+	_, epNew, cleanupNew := startInProcessHost(t, "agent-stale-new", ServerConfig{
+		BinaryHash:     "bbbbbbbbbbbbbbbb",
+		GraceTimeout:   15 * time.Second,
+		IdleTimeout:    15 * time.Second,
+		AdapterFactory: makeFactory("new"),
+	})
+	defer cleanupNew()
+
+	leaseDir, err := ipc.HostLeaseDir(dataDir)
+	if err != nil {
+		t.Fatalf("HostLeaseDir: %v", err)
+	}
+	if err := os.MkdirAll(leaseDir, 0o700); err != nil {
+		t.Fatalf("mkdir leaseDir: %v", err)
+	}
+	exePath, _ := os.Executable()
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	writeLease := func(name, hash string, ep ipc.Endpoint) {
+		raw, _ := json.Marshal(ipc.HostLease{
+			PID:             os.Getpid(),
+			Role:            "agent",
+			Version:         "1.0.0-test",
+			BinaryHash:      hash,
+			ProtocolVersion: ProtocolVersion,
+			EndpointKind:    string(ep.Kind),
+			EndpointAddress: ep.Address,
+			ExePath:         exePath,
+			StartedAt:       now,
+		})
+		if err := os.WriteFile(filepath.Join(leaseDir, name), raw, 0o600); err != nil {
+			t.Fatalf("write lease %s: %v", name, err)
+		}
+	}
+	writeLease("agent-old.json", "aaaaaaaaaaaaaaaa", epOld)
+	writeLease("agent-new.json", "bbbbbbbbbbbbbbbb", epNew)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	mgrOld := NewManager(ManagerConfig{DataDir: dataDir, DefaultEndpoint: &epOld})
+	idleDir := filepath.Join(dataDir, "ws-idle")
+	busyDir := filepath.Join(dataDir, "ws-busy")
+	refDir := filepath.Join(dataDir, "ws-ref")
+
+	rsIdleOld, _, _, err := mgrOld.OpenOrReattach(ctx, OpenOrReattachParams{
+		SessionKey: "sess-idle",
+		Provider:   "antigravity",
+		Config:     adapters.SessionConfig{CWD: idleDir},
+	})
+	if err != nil {
+		t.Fatalf("open idle on old: %v", err)
+	}
+	rsBusyOld, _, _, err := mgrOld.OpenOrReattach(ctx, OpenOrReattachParams{
+		SessionKey: "sess-busy",
+		Provider:   "antigravity",
+		Config:     adapters.SessionConfig{CWD: busyDir},
+	})
+	if err != nil {
+		t.Fatalf("open busy on old: %v", err)
+	}
+	rsRefOld, _, _, err := mgrOld.OpenOrReattach(ctx, OpenOrReattachParams{
+		SessionKey: "sess-ref-idle",
+		Provider:   "antigravity",
+		Config:     adapters.SessionConfig{CWD: refDir},
+	})
+	if err != nil {
+		t.Fatalf("open ref-idle on old: %v", err)
+	}
+	staleIdleRef := rsRefOld.HostRef()
+	staleEmptyHashRef := staleIdleRef
+	staleEmptyHashRef.BinaryHash = ""
+
+	mu.Lock()
+	busyInst := oldInsts[busyDir]
+	idleClosedCh := oldClose[idleDir]
+	refClosedCh := oldClose[refDir]
+	mu.Unlock()
+	busyInst.cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnStarted, TurnID: "t-active"})
+
+	_ = rsIdleOld.Detach()
+	_ = rsBusyOld.Detach()
+	_ = rsRefOld.Detach()
+	mgrOld.Close()
+
+	mgrNew := NewManager(ManagerConfig{DataDir: dataDir, DefaultEndpoint: &epNew})
+	defer mgrNew.Close()
+
+	if !mgrNew.IsHostHashStale("aaaaaaaaaaaaaaaa") || mgrNew.IsHostHashStale("bbbbbbbbbbbbbbbb") {
+		t.Fatalf("unexpected IsHostHashStale results for old/new hashes")
+	}
+
+	rsIdleNew, _, reusedIdle, err := mgrNew.OpenOrReattach(ctx, OpenOrReattachParams{
+		SessionKey: "sess-idle",
+		Provider:   "antigravity",
+		Config:     adapters.SessionConfig{CWD: idleDir},
+	})
+	if err != nil || reusedIdle || rsIdleNew.Endpoint().Address != epNew.Address {
+		t.Fatalf("idle stale rollover = (reused=%v ep=%q err=%v), want reused=false ep=%q",
+			reusedIdle, rsIdleNew.Endpoint().Address, err, epNew.Address)
+	}
+	select {
+	case <-idleClosedCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("stale idle hosted session on old host was not closed")
+	}
+
+	rsRefNew, _, reusedRef, err := mgrNew.OpenOrReattach(ctx, OpenOrReattachParams{
+		SessionKey: "sess-ref-idle",
+		Provider:   "antigravity",
+		Ref:        &staleEmptyHashRef,
+		Config:     adapters.SessionConfig{CWD: refDir},
+	})
+	if err != nil || reusedRef || rsRefNew.Endpoint().Address != epNew.Address {
+		t.Fatalf("explicit empty-hash ref idle stale rollover = (reused=%v ep=%q err=%v), want reused=false ep=%q",
+			reusedRef, rsRefNew.Endpoint().Address, err, epNew.Address)
+	}
+	select {
+	case <-refClosedCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("stale explicit-ref idle session on old host was not closed")
+	}
+
+	rsBusyReattached, _, reusedBusy, err := mgrNew.OpenOrReattach(ctx, OpenOrReattachParams{
+		SessionKey: "sess-busy",
+		Provider:   "antigravity",
+		Config:     adapters.SessionConfig{CWD: busyDir},
+	})
+	if err != nil || !reusedBusy || rsBusyReattached.Endpoint().Address != epOld.Address {
+		t.Fatalf("busy stale session must reattach on old host: reused=%v ep=%q err=%v",
+			reusedBusy, rsBusyReattached.Endpoint().Address, err)
+	}
+	_ = rsBusyReattached.Close(ctx)
+
+	appRoot := t.TempDir()
+	binName := "neowarp-agent"
+	if filepath.Ext(exePath) == ".exe" {
+		binName = "neowarp-agent.exe"
+	}
+	v1Path := filepath.Join(appRoot, "versions", "1.0.0-v1", binName)
+	v2Path := filepath.Join(appRoot, "versions", "1.0.0-v2", binName)
+	if err := os.MkdirAll(filepath.Dir(v1Path), 0o755); err != nil {
+		t.Fatalf("mkdir v1: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(v2Path), 0o755); err != nil {
+		t.Fatalf("mkdir v2: %v", err)
+	}
+	if err := os.WriteFile(v1Path, []byte("agent-binary-v1"), 0o755); err != nil {
+		t.Fatalf("write v1: %v", err)
+	}
+	if err := os.WriteFile(v2Path, []byte("agent-binary-v2-updated"), 0o755); err != nil {
+		t.Fatalf("write v2: %v", err)
+	}
+	ptrPath := filepath.Join(appRoot, "current.json")
+	if err := os.WriteFile(ptrPath, []byte(`{"schema_version":1,"version":"1.0.0-v1"}`), 0o600); err != nil {
+		t.Fatalf("write current.json v1: %v", err)
+	}
+	t.Setenv("NEOWARP_ADE_APP_ROOT", appRoot)
+
+	mgrPtr := NewManager(ManagerConfig{DataDir: filepath.Join(appRoot, "data")})
+	defer mgrPtr.Close()
+	h1, err := mgrPtr.BinaryHash()
+	if err != nil || h1 == "" {
+		t.Fatalf("BinaryHash v1 = (%q, %v)", h1, err)
+	}
+	ep1, err := mgrPtr.DefaultEndpoint()
+	if err != nil || !strings.Contains(ep1.Address, h1[:12]) {
+		t.Fatalf("DefaultEndpoint v1 = (%+v, %v)", ep1, err)
+	}
+	if mgrPtr.IsHostHashStale(h1) {
+		t.Fatal("v1 hash must not be stale when current.json points to v1")
+	}
+
+	if err := os.WriteFile(ptrPath, []byte(`{"schema_version":1,"version":"1.0.0-v2"}`), 0o600); err != nil {
+		t.Fatalf("write current.json v2: %v", err)
+	}
+	h2, err := mgrPtr.BinaryHash()
+	if err != nil || h2 == "" || h2 == h1 {
+		t.Fatalf("BinaryHash after current.json flip = (%q, %v), want distinct from %q", h2, err, h1)
+	}
+	if !mgrPtr.IsHostHashStale(h1) || mgrPtr.IsHostHashStale(h2) {
+		t.Fatalf("expected h1 stale and h2 fresh after current.json flip")
+	}
+	ep2, err := mgrPtr.DefaultEndpoint()
+	if err != nil || !strings.Contains(ep2.Address, h2[:12]) {
+		t.Fatalf("DefaultEndpoint v2 = (%+v, %v)", ep2, err)
 	}
 }

@@ -268,15 +268,16 @@ type Session struct {
 	tools        []ToolDefinition
 	toolExecutor ToolExecutor
 
-	sendMu       sync.Mutex
-	mu           sync.Mutex
-	threadID     string
-	mode         adapters.PermissionMode
-	model        string
-	effort       string
-	messages     []Message
-	activeCancel context.CancelFunc
-	closed       bool
+	sendMu             sync.Mutex
+	mu                 sync.Mutex
+	threadID           string
+	mode               adapters.PermissionMode
+	model              string
+	effort             string
+	instructionsTokens int64
+	messages           []Message
+	activeCancel       context.CancelFunc
+	closed             bool
 }
 
 func (s *Session) SessionID() string {
@@ -461,25 +462,42 @@ func (s *Session) executeSingleRun(ctx context.Context, turnID string, emitTurnS
 }
 
 type sseRunState struct {
-	threadID          string
-	turnID            string
-	runID             string
-	emitTurnStart     bool
-	turnStarted       bool
-	authToken         string
-	emit              func(adapters.SessionEvent)
-	textBuilder       strings.Builder
-	assistantID       string
-	toolOrder         []string
-	toolByID          map[string]*ToolCall
-	toolArgsEmitted   map[string]bool
-	toolProducer      map[string]string
-	toolResults       map[string]bool
-	serverToolResults []Message
-	pendingIDs        []string
-	stepSeq           int
-	sawStepUsage      bool
-	finishedSeen      bool
+	threadID           string
+	turnID             string
+	runID              string
+	emitTurnStart      bool
+	turnStarted        bool
+	authToken          string
+	emit               func(adapters.SessionEvent)
+	textBuilder        strings.Builder
+	assistantID        string
+	toolOrder          []string
+	toolByID           map[string]*ToolCall
+	toolArgsEmitted    map[string]bool
+	toolProducer       map[string]string
+	toolResults        map[string]bool
+	serverToolResults  []Message
+	pendingIDs         []string
+	stepSeq            int
+	sawStepUsage       bool
+	finishedSeen       bool
+	instructionsTokens int64
+	enrichUsage        func(*adapters.TokenUsage) *adapters.TokenUsage
+}
+
+func (st *sseRunState) applyCachedUsage(usage *adapters.TokenUsage) *adapters.TokenUsage {
+	if usage == nil {
+		return nil
+	}
+	if st.enrichUsage != nil {
+		return st.enrichUsage(usage)
+	}
+	if usage.InstructionsTokens > 0 {
+		st.instructionsTokens = usage.InstructionsTokens
+	} else if st.instructionsTokens > 0 {
+		usage.InstructionsTokens = st.instructionsTokens
+	}
+	return usage
 }
 
 func (st *sseRunState) flushToolArgs(tcID string) {
@@ -650,7 +668,7 @@ func (st *sseRunState) applyEvent(ev map[string]any) error {
 		if prodID == "" {
 			st.stepSeq++
 			stepKey := fmt.Sprintf("%s:s%d", st.runID, st.stepSeq)
-			if usage := extractUsage(ev, stepKey, false); usage != nil {
+			if usage := st.applyCachedUsage(extractUsage(ev, stepKey, false)); usage != nil {
 				st.sawStepUsage = true
 				st.emit(adapters.SessionEvent{
 					Kind:      adapters.EventUsage,
@@ -662,7 +680,7 @@ func (st *sseRunState) applyEvent(ev map[string]any) error {
 		}
 	case "RUN_FINISHED":
 		st.finishedSeen = true
-		if usage := extractUsage(ev, st.runID, st.emitTurnStart); usage != nil {
+		if usage := st.applyCachedUsage(extractUsage(ev, st.runID, st.emitTurnStart)); usage != nil {
 			if st.sawStepUsage {
 				usage.TurnCumulative = true
 			}
@@ -676,6 +694,20 @@ func (st *sseRunState) applyEvent(ev map[string]any) error {
 		st.pendingIDs = extractPendingToolCallIDs(ev)
 	}
 	return nil
+}
+
+func (s *Session) enrichUsage(usage *adapters.TokenUsage) *adapters.TokenUsage {
+	if usage == nil {
+		return nil
+	}
+	s.mu.Lock()
+	if usage.InstructionsTokens > 0 {
+		s.instructionsTokens = usage.InstructionsTokens
+	} else if s.instructionsTokens > 0 {
+		usage.InstructionsTokens = s.instructionsTokens
+	}
+	s.mu.Unlock()
+	return usage
 }
 
 func (s *Session) emit(ev adapters.SessionEvent) {
@@ -698,6 +730,7 @@ func (s *Session) consumeSSE(
 		emitTurnStart:   emitTurnStart,
 		authToken:       s.authToken,
 		emit:            s.emit,
+		enrichUsage:     s.enrichUsage,
 		toolByID:        make(map[string]*ToolCall),
 		toolArgsEmitted: make(map[string]bool),
 		toolProducer:    make(map[string]string),

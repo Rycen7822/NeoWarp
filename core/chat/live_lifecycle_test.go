@@ -21,8 +21,10 @@ import (
 	"github.com/Rycen7822/NeoWarp/core/chat/catalog"
 	"github.com/Rycen7822/NeoWarp/core/chat/delivery"
 	chatjournal "github.com/Rycen7822/NeoWarp/core/chat/journal"
+	"github.com/Rycen7822/NeoWarp/platform/ipc"
 	"github.com/Rycen7822/NeoWarp/platform/store/migrations"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
+	"github.com/Rycen7822/NeoWarp/runtime/agenthost"
 )
 
 type lifecycleScriptAdapter struct {
@@ -4252,4 +4254,385 @@ func TestWireSnapshotAndEventsReportCompactingAndPendingPrompts(t *testing.T) {
 	if got := svc.pendingPromptCount("s-acct"); got != 0 {
 		t.Fatalf("expected 0 pending prompts after resolve, got %d", got)
 	}
+}
+
+func TestStaleAgentHostStartupEvictionBusyReattachAndPostTurnRollover(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	db := openChatTestDB(t)
+	dataDir := t.TempDir()
+
+	var (
+		mu              sync.Mutex
+		oldOpens        = make(map[string]int)
+		newOpens        = make(map[string]int)
+		newResumeIDs    = make(map[string]string)
+		busyStarted     = make(chan struct{}, 2)
+		releaseBusy     = make(chan struct{})
+		busyOnEvent     func(adapters.SessionEvent)
+		bufferedStarted = make(chan struct{}, 2)
+		releaseBuffered = make(chan struct{})
+		bufferedOnEvent func(adapters.SessionEvent)
+		oldClosedCount  atomic.Int32
+	)
+
+	makeServer := func(tag, hash string) (*agenthost.Server, ipc.Endpoint, func()) {
+		ep, err := ipc.NamedEndpoint(dataDir, "agent-"+tag)
+		if err != nil {
+			t.Fatalf("NamedEndpoint %s: %v", tag, err)
+		}
+		ln, err := ipc.Listen(ep)
+		if err != nil {
+			t.Fatalf("Listen %s: %v", tag, err)
+		}
+		srv := agenthost.NewServer(agenthost.ServerConfig{
+			Version:      "1.0.0-" + tag,
+			BinaryHash:   hash,
+			Endpoint:     ep,
+			GraceTimeout: 15 * time.Second,
+			IdleTimeout:  15 * time.Second,
+			AdapterFactory: func(_ string) (adapters.Adapter, error) {
+				return &hostedRolloverAdapter{
+					openFn: func(_ context.Context, cfg adapters.SessionConfig) (adapters.LiveSession, error) {
+						ws := filepath.Base(cfg.CWD)
+						mu.Lock()
+						if tag == "old" {
+							oldOpens[ws]++
+							if ws == "ws-busy" {
+								busyOnEvent = cfg.OnEvent
+							}
+							if ws == "ws-buffered" {
+								bufferedOnEvent = cfg.OnEvent
+							}
+						} else {
+							newOpens[ws]++
+							newResumeIDs[ws] = cfg.SessionID
+						}
+						mu.Unlock()
+						if tag == "new" && cfg.SessionID != "" {
+							cfg.OnEvent(adapters.SessionEvent{
+								Kind: adapters.EventUsage,
+								Usage: &adapters.TokenUsage{
+									InstructionsTokens: 20245,
+									ContextWindow:      1048576,
+									PreserveContext:    true,
+								},
+							})
+						}
+						return &hostedRolloverSession{
+							id:  "prov-" + ws,
+							cfg: cfg,
+							sendFn: func(_ context.Context, req adapters.PromptRequest) error {
+								if tag == "old" && ws == "ws-busy" && req.Text == "hold" {
+									cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnStarted, TurnID: "t-busy-1"})
+									cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTextDelta, TurnID: "t-busy-1", Delta: "part1 "})
+									select {
+									case busyStarted <- struct{}{}:
+									default:
+									}
+									<-releaseBusy
+									return nil
+								}
+								if tag == "old" && ws == "ws-buffered" && req.Text == "hold-buf" {
+									cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnStarted, TurnID: "t-buf-1"})
+									cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTextDelta, TurnID: "t-buf-1", Delta: "buf1 "})
+									select {
+									case bufferedStarted <- struct{}{}:
+									default:
+									}
+									<-releaseBuffered
+									return nil
+								}
+								tid := "t-" + tag + "-" + req.Text
+								cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnStarted, TurnID: tid})
+								cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTextDelta, TurnID: tid, Delta: tag + ":" + req.Text})
+								cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnCompleted, TurnID: tid})
+								return nil
+							},
+							closeFn: func() {
+								if tag == "old" {
+									oldClosedCount.Add(1)
+								}
+							},
+						}, nil
+					},
+				}, nil
+			},
+		})
+		go func() { _ = srv.IPCServer().Serve(ctx, ln) }()
+		leaseDir, err := ipc.HostLeaseDir(dataDir)
+		if err != nil {
+			t.Fatalf("HostLeaseDir %s: %v", tag, err)
+		}
+		if err := os.MkdirAll(leaseDir, 0o700); err != nil {
+			t.Fatalf("mkdir leaseDir %s: %v", tag, err)
+		}
+		exePath, _ := os.Executable()
+		leasePath := filepath.Join(leaseDir, "agent-"+tag+".json")
+		rawLease, _ := json.Marshal(ipc.HostLease{
+			PID:             os.Getpid(),
+			Role:            "agent",
+			Version:         "1.0.0-" + tag,
+			BinaryHash:      hash,
+			ProtocolVersion: agenthost.ProtocolVersion,
+			EndpointKind:    string(ep.Kind),
+			EndpointAddress: ep.Address,
+			ExePath:         exePath,
+			StartedAt:       time.Now().UTC().Format(time.RFC3339Nano),
+		})
+		if err := os.WriteFile(leasePath, rawLease, 0o600); err != nil {
+			t.Fatalf("write lease %s: %v", tag, err)
+		}
+		cleanup := func() {
+			_ = os.Remove(leasePath)
+			srv.Close()
+			_ = ln.Close()
+		}
+		return srv, ep, cleanup
+	}
+
+	_, epOld, cleanupOld := makeServer("old", strings.Repeat("1", 64))
+	defer cleanupOld()
+	_, epNew, cleanupNew := makeServer("new", strings.Repeat("2", 64))
+	defer cleanupNew()
+
+	mgrOld := agenthost.NewManager(agenthost.ManagerConfig{DataDir: dataDir, DefaultEndpoint: &epOld})
+	svc1, err := NewService(ServiceOptions{
+		DB:                 db,
+		AttachmentsDir:     filepath.Join(dataDir, "att"),
+		EnableLiveAdapters: true,
+		AgentHost:          mgrOld,
+		HandoffDataDir:     dataDir,
+	})
+	if err != nil {
+		t.Fatalf("NewService v1: %v", err)
+	}
+
+	idleDir := filepath.Join(dataDir, "ws-idle")
+	busyDir := filepath.Join(dataDir, "ws-busy")
+	bufDir := filepath.Join(dataDir, "ws-buffered")
+	_ = os.MkdirAll(idleDir, 0o755)
+	_ = os.MkdirAll(busyDir, 0o755)
+	_ = os.MkdirAll(bufDir, 0o755)
+	if _, err := svc1.CreateSession(ctx, CreateSessionRequest{ID: "s-idle", WorkspaceDir: idleDir, ProviderKind: "agy"}); err != nil {
+		t.Fatalf("CreateSession idle: %v", err)
+	}
+	if _, err := svc1.CreateSession(ctx, CreateSessionRequest{ID: "s-busy", WorkspaceDir: busyDir, ProviderKind: "agy"}); err != nil {
+		t.Fatalf("CreateSession busy: %v", err)
+	}
+	if _, err := svc1.CreateSession(ctx, CreateSessionRequest{ID: "s-buffered", WorkspaceDir: bufDir, ProviderKind: "agy"}); err != nil {
+		t.Fatalf("CreateSession buffered: %v", err)
+	}
+
+	waitAssistantContains := func(svc *Service, sid, substr string) {
+		t.Helper()
+		dl := time.Now().Add(4 * time.Second)
+		for time.Now().Before(dl) {
+			page, perr := svc.HistoryPage(ctx, HistoryPageRequest{SessionID: sid, Limit: 50})
+			if perr == nil {
+				for _, it := range page.Items {
+					if it.Role == "assistant" && strings.Contains(it.PayloadJSON, substr) {
+						return
+					}
+				}
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		t.Fatalf("session %s never recorded assistant text %q", sid, substr)
+	}
+
+	if _, err := svc1.Send(ctx, SendRequest{SessionID: "s-idle", MessageID: "m-idle-1", Text: "one"}); err != nil {
+		t.Fatalf("Send idle-1: %v", err)
+	}
+	waitAssistantContains(svc1, "s-idle", "old:one")
+
+	if _, err := db.ExecContext(ctx, `UPDATE chat_state SET context_usage_json = ? WHERE session_id = ?`,
+		`{"total_tokens":80000,"context_window":1048576,"conversation_tokens":80000}`, "s-idle",
+	); err != nil {
+		t.Fatalf("seed s-idle usage: %v", err)
+	}
+
+	if _, err := svc1.Send(ctx, SendRequest{SessionID: "s-busy", MessageID: "m-busy-1", Text: "hold"}); err != nil {
+		t.Fatalf("Send busy-1: %v", err)
+	}
+	if _, err := svc1.Send(ctx, SendRequest{SessionID: "s-buffered", MessageID: "m-buf-1", Text: "hold-buf"}); err != nil {
+		t.Fatalf("Send buf-1: %v", err)
+	}
+	select {
+	case <-busyStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for busy turn")
+	}
+	select {
+	case <-bufferedStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for buffered turn")
+	}
+	waitBusyDL := time.Now().Add(3 * time.Second)
+	for time.Now().Before(waitBusyDL) && (!svc1.isTurnRunning("s-busy") || !svc1.isTurnRunning("s-buffered")) {
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !svc1.isTurnRunning("s-busy") || !svc1.isTurnRunning("s-buffered") {
+		t.Fatal("busy/buffered turns did not enter running state before hot-swap detach")
+	}
+
+	detached, err := svc1.DetachHostedSessionsForHotSwap(ctx)
+	if err != nil || detached != 3 {
+		t.Fatalf("DetachHostedSessionsForHotSwap = (%d, %v), want (3, nil)", detached, err)
+	}
+	svc1.Close()
+	mgrOld.Close()
+
+	mu.Lock()
+	emitBuffered := bufferedOnEvent
+	mu.Unlock()
+	emitBuffered(adapters.SessionEvent{Kind: adapters.EventTextDelta, TurnID: "t-buf-1", Delta: "buf2!"})
+	emitBuffered(adapters.SessionEvent{Kind: adapters.EventTurnCompleted, TurnID: "t-buf-1"})
+	close(releaseBuffered)
+
+	mgrNew := agenthost.NewManager(agenthost.ManagerConfig{DataDir: dataDir, DefaultEndpoint: &epNew})
+	defer mgrNew.Close()
+	svc2, err := NewService(ServiceOptions{
+		DB:                 db,
+		AttachmentsDir:     filepath.Join(dataDir, "att"),
+		EnableLiveAdapters: true,
+		AgentHost:          mgrNew,
+		HandoffDataDir:     dataDir,
+	})
+	if err != nil {
+		t.Fatalf("NewService v2: %v", err)
+	}
+	defer svc2.Close()
+
+	if svc2.hasHostedLiveSession("s-idle") {
+		t.Fatal("idle stale-hash session must be evicted on startup, not reattached")
+	}
+	if !svc2.hasHostedLiveSession("s-busy") {
+		t.Fatal("busy stale-hash session must be reattached seamlessly on startup")
+	}
+	waitAssistantContains(svc2, "s-buffered", "buf1 buf2!")
+	bufDL := time.Now().Add(4 * time.Second)
+	for time.Now().Before(bufDL) {
+		if !svc2.hasHostedLiveSession("s-buffered") && oldClosedCount.Load() >= 2 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if svc2.hasHostedLiveSession("s-buffered") || oldClosedCount.Load() != 2 {
+		t.Fatalf("buffered-completed stale session did not roll over after startup replay: hosted=%v closed=%d",
+			svc2.hasHostedLiveSession("s-buffered"), oldClosedCount.Load())
+	}
+	mu.Lock()
+	if newOpens["ws-idle"] != 0 || newOpens["ws-busy"] != 0 || newOpens["ws-buffered"] != 0 {
+		mu.Unlock()
+		t.Fatalf("startup stale eviction must not eagerly spawn new host sessions: %+v", newOpens)
+	}
+	emitBusy := busyOnEvent
+	mu.Unlock()
+
+	emitBusy(adapters.SessionEvent{Kind: adapters.EventTextDelta, TurnID: "t-busy-1", Delta: "part2!"})
+	emitBusy(adapters.SessionEvent{Kind: adapters.EventTurnCompleted, TurnID: "t-busy-1"})
+	close(releaseBusy)
+	waitAssistantContains(svc2, "s-busy", "part1 part2!")
+
+	dl := time.Now().Add(4 * time.Second)
+	for time.Now().Before(dl) {
+		if !svc2.hasHostedLiveSession("s-busy") && oldClosedCount.Load() == 3 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if svc2.hasHostedLiveSession("s-busy") || oldClosedCount.Load() != 3 {
+		t.Fatalf("busy stale session did not roll over after turn completion: hosted=%v closed=%d",
+			svc2.hasHostedLiveSession("s-busy"), oldClosedCount.Load())
+	}
+
+	if _, err := svc2.Send(ctx, SendRequest{SessionID: "s-idle", MessageID: "m-idle-2", Text: "two"}); err != nil {
+		t.Fatalf("Send idle-2 on v2: %v", err)
+	}
+	waitAssistantContains(svc2, "s-idle", "new:two")
+	if _, err := svc2.Send(ctx, SendRequest{SessionID: "s-busy", MessageID: "m-busy-2", Text: "next"}); err != nil {
+		t.Fatalf("Send busy-2 on v2: %v", err)
+	}
+	waitAssistantContains(svc2, "s-busy", "new:next")
+
+	mu.Lock()
+	if newOpens["ws-idle"] != 1 || newOpens["ws-busy"] != 1 ||
+		newResumeIDs["ws-idle"] != "prov-ws-idle" || newResumeIDs["ws-busy"] != "prov-ws-busy" {
+		mu.Unlock()
+		t.Fatalf("expected both sessions resumed on new host: opens=%+v resumeIDs=%+v", newOpens, newResumeIDs)
+	}
+	mu.Unlock()
+
+	var idleUsageRaw string
+	if err := db.QueryRowContext(ctx, `SELECT context_usage_json FROM chat_state WHERE session_id = ?`, "s-idle").Scan(&idleUsageRaw); err != nil {
+		t.Fatalf("query s-idle usage after rollover: %v", err)
+	}
+	var idleUsage adapters.TokenUsage
+	if json.Unmarshal([]byte(idleUsageRaw), &idleUsage) != nil ||
+		idleUsage.TotalTokens != 80000 || idleUsage.InstructionsTokens != 20245 || idleUsage.ConversationTokens != 59755 {
+		t.Fatalf("resume-seed EventUsage across agenthost IPC not preserved on rollover: %+v", idleUsage)
+	}
+
+	svc2.liveMu.Lock()
+	if ent := svc2.liveSessions["s-idle"]; ent != nil {
+		ent.staleAgentHost = true
+	}
+	svc2.liveMu.Unlock()
+	if _, err := svc2.Send(ctx, SendRequest{SessionID: "s-idle", MessageID: "m-idle-3", Text: "three"}); err != nil {
+		t.Fatalf("Send idle-3 after attached stale mark: %v", err)
+	}
+	waitAssistantContains(svc2, "s-idle", "new:three")
+	mu.Lock()
+	idleReopens := newOpens["ws-idle"]
+	mu.Unlock()
+	if idleReopens != 2 {
+		t.Fatalf("already-attached stale idle session must close and reopen on next turn: opens=%d want 2", idleReopens)
+	}
+}
+
+type hostedRolloverAdapter struct {
+	openFn func(ctx context.Context, cfg adapters.SessionConfig) (adapters.LiveSession, error)
+}
+
+func (a *hostedRolloverAdapter) Descriptor() rpcv1.AgentDescriptor {
+	return rpcv1.AgentDescriptor{AdapterID: "rollover", Provider: "antigravity"}
+}
+
+func (a *hostedRolloverAdapter) ProbeModels(_ context.Context, _ catalog.Scope) (catalog.ProbeResult, error) {
+	return catalog.ProbeResult{}, nil
+}
+
+func (a *hostedRolloverAdapter) Open(ctx context.Context, cfg adapters.SessionConfig) (adapters.LiveSession, error) {
+	return a.openFn(ctx, cfg)
+}
+
+type hostedRolloverSession struct {
+	id      string
+	cfg     adapters.SessionConfig
+	sendFn  func(ctx context.Context, req adapters.PromptRequest) error
+	closeFn func()
+}
+
+func (s *hostedRolloverSession) SessionID() string { return s.id }
+
+func (s *hostedRolloverSession) Send(ctx context.Context, req adapters.PromptRequest) error {
+	if s.sendFn != nil {
+		return s.sendFn(ctx, req)
+	}
+	return nil
+}
+
+func (s *hostedRolloverSession) Interrupt(context.Context) error                { return nil }
+func (s *hostedRolloverSession) SetModel(context.Context, string, string) error { return nil }
+func (s *hostedRolloverSession) SetPermissionMode(context.Context, adapters.PermissionMode) error {
+	return nil
+}
+
+func (s *hostedRolloverSession) Close(context.Context) error {
+	if s.closeFn != nil {
+		s.closeFn()
+	}
+	return nil
 }

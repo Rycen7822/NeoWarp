@@ -827,3 +827,74 @@ func TestAGUIEmitsPerStepUsageBeforeRunFinished(t *testing.T) {
 		t.Fatalf("RUN_FINISHED after STEP_FINISHED must reconcile as TurnCumulative: %+v", usages[1])
 	}
 }
+
+func TestAGUISessionCachesInstructionsTokensAcrossStepsAndRuns(t *testing.T) {
+	sess := &Session{}
+	var usages []*adapters.TokenUsage
+	emit := func(ev adapters.SessionEvent) {
+		if ev.Kind == adapters.EventUsage && ev.Usage != nil {
+			cp := *ev.Usage
+			usages = append(usages, &cp)
+		}
+	}
+
+	run1 := &sseRunState{
+		threadID:      "th-cache",
+		turnID:        "turn-1",
+		runID:         "run-1",
+		emitTurnStart: true,
+		emit:          emit,
+		enrichUsage:   sess.enrichUsage,
+	}
+	_ = run1.applyEvent(map[string]any{
+		"type": "STEP_FINISHED",
+		"usage": map[string]any{
+			"input_tokens":       float64(9000),
+			"output_tokens":      float64(120),
+			"instructionsTokens": float64(8400),
+			"contextWindow":      float64(200000),
+		},
+	})
+	_ = run1.applyEvent(map[string]any{
+		"type": "RUN_FINISHED",
+		"usage": map[string]any{
+			"input_tokens":  float64(12000),
+			"output_tokens": float64(300),
+			"contextWindow": float64(200000),
+		},
+	})
+
+	run2 := &sseRunState{
+		threadID:      "th-cache",
+		turnID:        "turn-2",
+		runID:         "run-2",
+		emitTurnStart: true,
+		emit:          emit,
+		enrichUsage:   sess.enrichUsage,
+	}
+	_ = run2.applyEvent(map[string]any{
+		"type": "STEP_FINISHED",
+		"usage": map[string]any{
+			"input_tokens":  float64(14000),
+			"output_tokens": float64(200),
+		},
+	})
+	_ = run2.applyEvent(map[string]any{
+		"type": "RUN_FINISHED",
+		"usage": map[string]any{
+			"input_tokens":       float64(16000),
+			"output_tokens":      float64(400),
+			"instructionsTokens": float64(9100),
+		},
+	})
+
+	if len(usages) != 4 {
+		t.Fatalf("expected 4 usage events across 2 runs, got %d: %+v", len(usages), usages)
+	}
+	if usages[0].InstructionsTokens != 8400 || usages[1].InstructionsTokens != 8400 ||
+		usages[2].InstructionsTokens != 8400 || usages[3].InstructionsTokens != 9100 {
+		t.Fatalf("cached instructionsTokens mismatch: got [%d, %d, %d, %d], want [8400, 8400, 8400, 9100]",
+			usages[0].InstructionsTokens, usages[1].InstructionsTokens,
+			usages[2].InstructionsTokens, usages[3].InstructionsTokens)
+	}
+}

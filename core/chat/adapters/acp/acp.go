@@ -532,8 +532,10 @@ func (s *Session) openOrResumeSession(ctx context.Context, initResp map[string]a
 	agyTracker := s.agyUsage
 	s.mu.Unlock()
 
+	var seededInstr int64
 	if isLoad && agyTracker != nil {
 		if instr := agyTracker.seedExisting(); instr > 0 {
+			seededInstr = instr
 			s.mu.Lock()
 			s.instructionsTokens = instr
 			s.mu.Unlock()
@@ -550,6 +552,21 @@ func (s *Session) openOrResumeSession(ctx context.Context, initResp map[string]a
 			"sessionId": s.SessionID(),
 			"modeId":    modeVal,
 		}, nil)
+	}
+	if seededInstr > 0 {
+		s.mu.Lock()
+		ctxWin := s.contextWindow
+		sessID := s.sessionID
+		s.mu.Unlock()
+		s.emit(adapters.SessionEvent{
+			Kind:      adapters.EventUsage,
+			SessionID: sessID,
+			Usage: &adapters.TokenUsage{
+				InstructionsTokens: seededInstr,
+				ContextWindow:      ctxWin,
+				PreserveContext:    true,
+			},
+		})
 	}
 	return nil
 }
@@ -654,7 +671,6 @@ func (s *Session) Send(ctx context.Context, req adapters.PromptRequest) error {
 				SessionID: sessID,
 			})
 		} else if agyTracker != nil {
-			s.emitAgySeedSnapshotIfPending()
 			s.startAgyUsagePoll()
 		}
 	}
@@ -1311,32 +1327,6 @@ func (s *Session) stopAgyUsagePoll() {
 	if cancel != nil {
 		cancel()
 	}
-}
-
-func (s *Session) emitAgySeedSnapshotIfPending() {
-	s.mu.Lock()
-	tracker := s.agyUsage
-	ctxWin := s.contextWindow
-	sessID := s.sessionID
-	s.mu.Unlock()
-	if tracker == nil {
-		return
-	}
-	step, instr := tracker.takeSeedSnapshot()
-	if step == nil {
-		return
-	}
-	u := s.enrichACPUsage(buildAgyStepTokenUsage(sessID, *step, instr, ctxWin, nil))
-	if u.TotalTokens > 0 {
-		s.mu.Lock()
-		s.lastContextTokens = u.TotalTokens
-		s.mu.Unlock()
-	}
-	s.emit(adapters.SessionEvent{
-		Kind:      adapters.EventUsage,
-		SessionID: sessID,
-		Usage:     u,
-	})
 }
 
 func (s *Session) drainAgyTranscriptUsage(usedOverride *int64, sizeOverride int64) bool {

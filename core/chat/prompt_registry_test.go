@@ -2660,3 +2660,255 @@ func TestFreshSessionRequest1InstructionsCacheHitProtectionAndUsageDedup(t *test
 		t.Fatalf("TurnCumulative turn-end usage must not dilute same-turn per-request CacheHitPct (95%%), got %.2f", uCum.CacheHitPct)
 	}
 }
+
+func TestInstructionsTokensResumeSeedCompactionDurabilityAndLowTotalClamp(t *testing.T) {
+	ctx := context.Background()
+	db := openChatTestDB(t)
+
+	var wireMu sync.Mutex
+	var wireEvents []chatjournal.WireEvent
+	svc, err := NewService(ServiceOptions{
+		DB:             db,
+		AttachmentsDir: filepath.Join(t.TempDir(), "att"),
+		EmitWireEvent: func(_ string, ev chatjournal.WireEvent) {
+			wireMu.Lock()
+			wireEvents = append(wireEvents, ev)
+			wireMu.Unlock()
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	t.Cleanup(svc.Close)
+
+	if _, err := svc.CreateSession(ctx, CreateSessionRequest{
+		ID:           "s-resume-seed",
+		WorkspaceDir: t.TempDir(),
+		ProviderKind: "agy",
+	}); err != nil {
+		t.Fatalf("CreateSession(s-resume-seed): %v", err)
+	}
+	initialJSON := `{"total_tokens":215026,"context_window":1048576,"conversation_tokens":215026,` +
+		`"session_input_tokens":1287567,"session_cache_read_tokens":74665416,"session_output_tokens":348866,` +
+		`"cache_hit_pct":98.45,"has_cache_hit_pct":true,"output_tokens_per_sec":422.5,"output_speed_kind":"calibrated"}`
+	if _, err := db.ExecContext(
+		ctx, `UPDATE chat_state SET context_usage_json = ? WHERE session_id = ?`, initialJSON, "s-resume-seed",
+	); err != nil {
+		t.Fatalf("seed persisted usage: %v", err)
+	}
+
+	resumeEntry := &liveSessionEntry{providerKind: "antigravity"}
+	resumeTurn := &liveTurnState{entry: resumeEntry, epoch: "epoch-0", turnID: "t-resume"}
+	svc.handleLiveUsageEvent(ctx, "s-resume-seed", resumeTurn, &adapters.TokenUsage{
+		InstructionsTokens: 20245,
+		ContextWindow:      1048576,
+		PreserveContext:    true,
+	})
+
+	var persistedRaw string
+	if err := db.QueryRowContext(
+		ctx, `SELECT context_usage_json FROM chat_state WHERE session_id = ?`, "s-resume-seed",
+	).Scan(&persistedRaw); err != nil {
+		t.Fatalf("query persisted usage: %v", err)
+	}
+	var seeded adapters.TokenUsage
+	if err := json.Unmarshal([]byte(persistedRaw), &seeded); err != nil {
+		t.Fatalf("unmarshal persisted usage: %v", err)
+	}
+	if seeded.TotalTokens != 215026 || seeded.InstructionsTokens != 20245 || seeded.ConversationTokens != 194781 {
+		t.Fatalf("resume seed breakdown mismatch: %+v", seeded)
+	}
+	if seeded.SessionInputTokens != 1287567 || seeded.SessionCacheReadTokens != 74665416 || seeded.SessionOutputTokens != 348866 {
+		t.Fatalf("resume seed regressed or doubled Session*Tokens: %+v", seeded)
+	}
+	if !seeded.HasCacheHitPct || seeded.CacheHitPct < 98.4 || seeded.OutputTokensPerSec < 422.0 {
+		t.Fatalf("resume seed dropped cache hit or speed: %+v", seeded)
+	}
+	wireMu.Lock()
+	sawSeedWire := false
+	for _, ev := range wireEvents {
+		if strings.Contains(ev.ContextUsageJSON, `"instructions_tokens":20245`) &&
+			strings.Contains(ev.ContextUsageJSON, `"conversation_tokens":194781`) {
+			sawSeedWire = true
+			break
+		}
+	}
+	wireMu.Unlock()
+	if !sawSeedWire {
+		t.Fatal("resume seed did not broadcast updated WireEvent ContextUsageJSON")
+	}
+
+	rawLow, _ := svc.applyAndPersistLiveUsageStatus(ctx, "s-resume-seed", resumeTurn, &adapters.TokenUsage{
+		TotalTokens:   5000,
+		ContextWindow: 1048576,
+	})
+	var uLow adapters.TokenUsage
+	if json.Unmarshal([]byte(rawLow), &uLow) != nil || uLow.InstructionsTokens != 5000 || uLow.ConversationTokens != 0 {
+		t.Fatalf("transient low total must clamp emitted payload only: %+v", uLow)
+	}
+	if resumeEntry.instructionsTokens != 20245 {
+		t.Fatalf("transient low total shrunk cached entry.instructionsTokens to %d, want 20245", resumeEntry.instructionsTokens)
+	}
+	rawNext, _ := svc.applyAndPersistLiveUsageStatus(ctx, "s-resume-seed", resumeTurn, &adapters.TokenUsage{
+		TotalTokens:   50000,
+		ContextWindow: 1048576,
+	})
+	var uNext adapters.TokenUsage
+	if json.Unmarshal([]byte(rawNext), &uNext) != nil || uNext.InstructionsTokens != 20245 || uNext.ConversationTokens != 29755 {
+		t.Fatalf("subsequent normal total must restore full 20245 instructions baseline: %+v", uNext)
+	}
+
+	rawComp, _ := svc.applyAndPersistLiveUsageStatus(ctx, "s-resume-seed", resumeTurn, &adapters.TokenUsage{
+		ResetContext: true,
+	})
+	var uComp adapters.TokenUsage
+	if json.Unmarshal([]byte(rawComp), &uComp) != nil || !uComp.ContextReset || uComp.InstructionsTokens != 20245 || uComp.TotalTokens != 0 {
+		t.Fatalf("compaction reset with TotalTokens=0 must retain persisted instructions_tokens=20245: %+v", uComp)
+	}
+	restartedEntry := &liveSessionEntry{providerKind: "antigravity"}
+	restartedTurn := &liveTurnState{entry: restartedEntry, epoch: "epoch-0", turnID: "t-after-restart"}
+	rawPostRestart, _ := svc.applyAndPersistLiveUsageStatus(ctx, "s-resume-seed", restartedTurn, &adapters.TokenUsage{
+		TotalTokens:   49813,
+		ContextWindow: 1048576,
+	})
+	var uPostRestart adapters.TokenUsage
+	if json.Unmarshal([]byte(rawPostRestart), &uPostRestart) != nil ||
+		uPostRestart.InstructionsTokens != 20245 || uPostRestart.ConversationTokens != 29568 {
+		t.Fatalf("post-compaction restart must retain instructions_tokens=20245 from DB: %+v", uPostRestart)
+	}
+
+	if _, err := svc.CreateSession(ctx, CreateSessionRequest{
+		ID:           "s-preserve-zero-total",
+		WorkspaceDir: t.TempDir(),
+		ProviderKind: "agy",
+	}); err != nil {
+		t.Fatalf("CreateSession(s-preserve-zero-total): %v", err)
+	}
+	emptyEntry := &liveSessionEntry{providerKind: "antigravity"}
+	emptyTurn := &liveTurnState{entry: emptyEntry, epoch: "epoch-0", turnID: "t-empty"}
+	rawEmptySeed, _ := svc.applyAndPersistLiveUsageStatus(ctx, "s-preserve-zero-total", emptyTurn, &adapters.TokenUsage{
+		InstructionsTokens: 18500,
+		ContextWindow:      1048576,
+		PreserveContext:    true,
+	})
+	var uEmptySeed adapters.TokenUsage
+	if json.Unmarshal([]byte(rawEmptySeed), &uEmptySeed) != nil ||
+		uEmptySeed.InstructionsTokens != 18500 || emptyEntry.instructionsTokens != 18500 {
+		t.Fatalf("preserveCtx && TotalTokens==0 must cache & persist InstructionsTokens=18500: %+v entry=%d",
+			uEmptySeed, emptyEntry.instructionsTokens)
+	}
+	rawFirstBare, _ := svc.applyAndPersistLiveUsageStatus(ctx, "s-preserve-zero-total", emptyTurn, &adapters.TokenUsage{
+		TotalTokens:   49800,
+		ContextWindow: 1048576,
+	})
+	var uFirstBare adapters.TokenUsage
+	if json.Unmarshal([]byte(rawFirstBare), &uFirstBare) != nil ||
+		uFirstBare.InstructionsTokens != 18500 || uFirstBare.ConversationTokens != 31300 {
+		t.Fatalf("bare usage after zero-total preserveCtx seed mismatch: %+v", uFirstBare)
+	}
+
+	turnDone := make(chan struct{}, 1)
+	seedOnOpenAdp := &openSeedTestAdapter{
+		onOpen: func(cfg adapters.SessionConfig) {
+			cfg.OnEvent(adapters.SessionEvent{
+				Kind: adapters.EventUsage,
+				Usage: &adapters.TokenUsage{
+					InstructionsTokens: 20245,
+					ContextWindow:      1048576,
+					PreserveContext:    true,
+				},
+			})
+		},
+		onSend: func(cfg adapters.SessionConfig, _ adapters.PromptRequest) {
+			cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnStarted, TurnID: "t-open-seed"})
+			cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTextDelta, TurnID: "t-open-seed", Delta: "ok"})
+			cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnCompleted, TurnID: "t-open-seed"})
+			turnDone <- struct{}{}
+		},
+	}
+	svcOpen, err := NewService(ServiceOptions{
+		DB:             db,
+		AttachmentsDir: filepath.Join(t.TempDir(), "att-open"),
+		AdapterFactory: func(string) (adapters.Adapter, error) { return seedOnOpenAdp, nil },
+	})
+	if err != nil {
+		t.Fatalf("NewService(open): %v", err)
+	}
+	t.Cleanup(svcOpen.Close)
+
+	if _, err := svcOpen.CreateSession(ctx, CreateSessionRequest{
+		ID:           "s-sync-open-seed",
+		WorkspaceDir: t.TempDir(),
+		ProviderKind: "agy",
+	}); err != nil {
+		t.Fatalf("CreateSession(s-sync-open-seed): %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE chat_sessions SET provider_session_id = 'agy-prev-1' WHERE id = ?`, "s-sync-open-seed"); err != nil {
+		t.Fatalf("set provider_session_id: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE chat_state SET context_usage_json = ? WHERE session_id = ?`, initialJSON, "s-sync-open-seed"); err != nil {
+		t.Fatalf("seed s-sync-open-seed usage: %v", err)
+	}
+	if _, err := svcOpen.Send(ctx, SendRequest{SessionID: "s-sync-open-seed", MessageID: "m-open-1", Text: "hi"}); err != nil {
+		t.Fatalf("Send(s-sync-open-seed): %v", err)
+	}
+	select {
+	case <-turnDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for sync-open-seed turn")
+	}
+	var openSeedRaw string
+	if err := db.QueryRowContext(
+		ctx, `SELECT context_usage_json FROM chat_state WHERE session_id = ?`, "s-sync-open-seed",
+	).Scan(&openSeedRaw); err != nil {
+		t.Fatalf("query s-sync-open-seed usage: %v", err)
+	}
+	var openSeedUsage adapters.TokenUsage
+	if err := json.Unmarshal([]byte(openSeedRaw), &openSeedUsage); err != nil {
+		t.Fatalf("unmarshal s-sync-open-seed usage: %v", err)
+	}
+	if openSeedUsage.TotalTokens != 215026 || openSeedUsage.InstructionsTokens != 20245 || openSeedUsage.ConversationTokens != 194781 {
+		t.Fatalf("synchronous Open() resume-seed EventUsage was dropped or corrupted: %+v", openSeedUsage)
+	}
+}
+
+type openSeedTestAdapter struct {
+	onOpen func(cfg adapters.SessionConfig)
+	onSend func(cfg adapters.SessionConfig, req adapters.PromptRequest)
+}
+
+func (a *openSeedTestAdapter) Descriptor() rpcv1.AgentDescriptor {
+	return rpcv1.AgentDescriptor{AdapterID: "open-seed", Provider: "antigravity"}
+}
+
+func (a *openSeedTestAdapter) ProbeModels(_ context.Context, _ catalog.Scope) (catalog.ProbeResult, error) {
+	return catalog.ProbeResult{}, nil
+}
+
+func (a *openSeedTestAdapter) Open(_ context.Context, cfg adapters.SessionConfig) (adapters.LiveSession, error) {
+	if a.onOpen != nil {
+		a.onOpen(cfg)
+	}
+	return &openSeedTestSession{cfg: cfg, onSend: a.onSend}, nil
+}
+
+type openSeedTestSession struct {
+	cfg    adapters.SessionConfig
+	onSend func(cfg adapters.SessionConfig, req adapters.PromptRequest)
+}
+
+func (s *openSeedTestSession) SessionID() string { return "agy-prev-1" }
+
+func (s *openSeedTestSession) Send(_ context.Context, req adapters.PromptRequest) error {
+	if s.onSend != nil {
+		s.onSend(s.cfg, req)
+	}
+	return nil
+}
+
+func (s *openSeedTestSession) Interrupt(context.Context) error                { return nil }
+func (s *openSeedTestSession) SetModel(context.Context, string, string) error { return nil }
+func (s *openSeedTestSession) SetPermissionMode(context.Context, adapters.PermissionMode) error {
+	return nil
+}
+func (s *openSeedTestSession) Close(context.Context) error { return nil }

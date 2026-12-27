@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -14,13 +15,17 @@ import (
 	"time"
 
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters"
+	wspath "github.com/Rycen7822/NeoWarp/core/workspace/path"
 	"github.com/Rycen7822/NeoWarp/platform/pathguard"
 )
 
 const (
-	agyUsagePollInterval = 200 * time.Millisecond
-	agyUsageMaxLineBytes = 8 << 20
-	agyFullLineMaxBytes  = 4 << 20
+	agyUsagePollInterval       = 200 * time.Millisecond
+	agyUsageMaxLineBytes       = 8 << 20
+	agyFullLineMaxBytes        = 8 << 20
+	agyFullMaxScanBytes        = 32 << 20
+	agyImageTokenEst           = 258
+	agyFallbackInstructionsMax = 16000
 )
 
 type agyUsageTotals struct {
@@ -39,13 +44,21 @@ func (a *agyUsageTotals) add(b agyUsageTotals) {
 
 type agyStepUsage struct {
 	StepIndex int
+	Status    string
 	Step      agyUsageTotals
 	Session   agyUsageTotals
+}
+
+type agyStepKey struct {
+	stepIndex int
+	recType   string
+	status    string
 }
 
 type agyTranscriptRecord struct {
 	StepIndex        int               `json:"step_index"`
 	Type             string            `json:"type"`
+	Status           string            `json:"status"`
 	Content          string            `json:"content"`
 	Media            []json.RawMessage `json:"media"`
 	TruncatedFields  []string          `json:"truncated_fields"`
@@ -61,23 +74,24 @@ type agyTranscriptUsageTracker struct {
 	sessionID          string
 	path               string
 	tailer             adapters.JSONLTailer
-	seenSteps          map[int]bool
-	hasStep0           bool
-	step0PromptTokens  int64
+	seenSteps          map[agyStepKey]bool
+	seenPromptSteps    map[int]bool
+	hasPrePlanner      bool
+	prePlannerBytes    int64
+	prePlannerMedia    int
 	sawFirstPlanner    bool
 	instructionsTokens int64
 	sessionTotals      agyUsageTotals
 	turnTotals         agyUsageTotals
-	lastStep           *agyStepUsage
-	seedPending        bool
 }
 
 func newAgyTranscriptUsageTracker(cfg adapters.SessionConfig, sessionID string) *agyTranscriptUsageTracker {
 	return &agyTranscriptUsageTracker{
-		cfg:       cfg,
-		sessionID: strings.TrimSpace(sessionID),
-		tailer:    adapters.JSONLTailer{MaxLineBytes: agyUsageMaxLineBytes},
-		seenSteps: make(map[int]bool),
+		cfg:             cfg,
+		sessionID:       strings.TrimSpace(sessionID),
+		tailer:          adapters.JSONLTailer{MaxLineBytes: agyUsageMaxLineBytes},
+		seenSteps:       make(map[agyStepKey]bool),
+		seenPromptSteps: make(map[int]bool),
 	}
 }
 
@@ -86,29 +100,7 @@ func (t *agyTranscriptUsageTracker) seedExisting() int64 {
 		return 0
 	}
 	_, instr := t.drain(true)
-	t.mu.Lock()
-	if t.lastStep != nil || t.instructionsTokens > 0 {
-		t.seedPending = true
-	}
-	t.mu.Unlock()
 	return instr
-}
-
-func (t *agyTranscriptUsageTracker) takeSeedSnapshot() (*agyStepUsage, int64) {
-	if t == nil {
-		return nil, 0
-	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if !t.seedPending {
-		return nil, t.instructionsTokens
-	}
-	t.seedPending = false
-	if t.lastStep == nil {
-		return nil, t.instructionsTokens
-	}
-	cp := *t.lastStep
-	return &cp, t.instructionsTokens
 }
 
 func (t *agyTranscriptUsageTracker) beginTurn() {
@@ -141,6 +133,27 @@ func (t *agyTranscriptUsageTracker) addTailDelta(delta agyUsageTotals) agyUsageT
 	return t.sessionTotals
 }
 
+func isAgyPromptRecordType(typ string) bool {
+	return typ == "USER_INPUT" || typ == "SYSTEM_MESSAGE"
+}
+
+func estimateAgyInstructionsTokens(firstPrompt, textBytes int64, mediaCount int) int64 {
+	if firstPrompt <= 0 {
+		return 0
+	}
+	mediaTok := int64(max(mediaCount, 0)) * agyImageTokenEst
+	for _, div := range []int64{4, 6, 8} {
+		est := mediaTok
+		if textBytes > 0 {
+			est += (textBytes + div - 1) / div
+		}
+		if firstPrompt > est {
+			return firstPrompt - est
+		}
+	}
+	return min(firstPrompt/2, agyFallbackInstructionsMax)
+}
+
 func (t *agyTranscriptUsageTracker) drain(silent bool) ([]agyStepUsage, int64) {
 	if t == nil {
 		return nil, 0
@@ -163,18 +176,37 @@ func (t *agyTranscriptUsageTracker) drain(silent bool) ([]agyStepUsage, int64) {
 			return
 		}
 		switch rec.Type {
-		case "USER_INPUT":
-			if t.hasStep0 || t.sawFirstPlanner {
+		case "USER_INPUT", "SYSTEM_MESSAGE":
+			if t.sawFirstPlanner || t.seenPromptSteps[rec.StepIndex] {
 				return
 			}
+			t.seenPromptSteps[rec.StepIndex] = true
 			content := rec.Content
 			if slices.Contains(rec.TruncatedFields, "content") {
-				if full, ok := readFirstTranscriptFullContent(t.path); ok {
+				if full, ok := readTranscriptFullContentByStep(t.path, rec.StepIndex); ok {
 					content = full
 				}
 			}
-			t.step0PromptTokens = adapters.EstimatePromptTokens(content, len(rec.Media))
-			t.hasStep0 = true
+			t.prePlannerBytes += int64(len(content))
+			t.prePlannerMedia += len(rec.Media)
+			t.hasPrePlanner = true
+		case "CHECKPOINT":
+			stepTot := agyUsageTotals{
+				Input:      max(rec.InputTokens, 0),
+				CacheRead:  max(rec.CacheReadTokens, 0),
+				CacheWrite: max(rec.CacheWriteTokens, 0),
+				Output:     max(rec.OutputTokens, 0),
+			}
+			status := strings.ToUpper(strings.TrimSpace(rec.Status))
+			key := agyStepKey{stepIndex: rec.StepIndex, recType: rec.Type, status: status}
+			if (stepTot == agyUsageTotals{}) || t.seenSteps[key] {
+				return
+			}
+			t.seenSteps[key] = true
+			t.sessionTotals.add(stepTot)
+			if !silent {
+				t.turnTotals.add(stepTot)
+			}
 		case "PLANNER_RESPONSE":
 			stepTot := agyUsageTotals{
 				Input:      max(rec.InputTokens, 0),
@@ -182,28 +214,30 @@ func (t *agyTranscriptUsageTracker) drain(silent bool) ([]agyStepUsage, int64) {
 				CacheWrite: max(rec.CacheWriteTokens, 0),
 				Output:     max(rec.OutputTokens, 0),
 			}
-			if (stepTot == agyUsageTotals{}) || t.seenSteps[rec.StepIndex] {
+			status := strings.ToUpper(strings.TrimSpace(rec.Status))
+			key := agyStepKey{stepIndex: rec.StepIndex, recType: rec.Type, status: status}
+			if (stepTot == agyUsageTotals{}) || t.seenSteps[key] {
 				return
 			}
-			t.seenSteps[rec.StepIndex] = true
+			t.seenSteps[key] = true
 			t.sessionTotals.add(stepTot)
 			if !t.sawFirstPlanner {
 				t.sawFirstPlanner = true
 				firstPrompt := stepTot.Input + stepTot.CacheRead + stepTot.CacheWrite
-				if t.hasStep0 && firstPrompt > t.step0PromptTokens {
-					t.instructionsTokens = firstPrompt - t.step0PromptTokens
+				if t.hasPrePlanner {
+					t.instructionsTokens = estimateAgyInstructionsTokens(
+						firstPrompt, t.prePlannerBytes, t.prePlannerMedia,
+					)
 				}
 			}
-			st := agyStepUsage{
-				StepIndex: rec.StepIndex,
-				Step:      stepTot,
-				Session:   t.sessionTotals,
-			}
-			cp := st
-			t.lastStep = &cp
 			if !silent {
 				t.turnTotals.add(stepTot)
-				newSteps = append(newSteps, st)
+				newSteps = append(newSteps, agyStepUsage{
+					StepIndex: rec.StepIndex,
+					Status:    status,
+					Step:      stepTot,
+					Session:   t.sessionTotals,
+				})
 			}
 		}
 	})
@@ -213,7 +247,7 @@ func (t *agyTranscriptUsageTracker) drain(silent bool) ([]agyStepUsage, int64) {
 	return newSteps, t.instructionsTokens
 }
 
-func readFirstTranscriptFullContent(transcriptPath string) (string, bool) {
+func readTranscriptFullContentByStep(transcriptPath string, stepIndex int) (string, bool) {
 	fullPath := filepath.Join(filepath.Dir(transcriptPath), "transcript_full.jsonl")
 	info, err := os.Lstat(fullPath)
 	if err != nil || pathguard.IsSymlinkOrReparsePoint(info) || !info.Mode().IsRegular() {
@@ -223,24 +257,48 @@ func readFirstTranscriptFullContent(transcriptPath string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	defer f.Close()
-	line, err := bufio.NewReader(io.LimitReader(f, agyFullLineMaxBytes)).ReadBytes('\n')
-	if err != nil && err != io.EOF {
-		return "", false
+	defer func() { _ = f.Close() }()
+	r := bufio.NewReaderSize(io.LimitReader(f, agyFullMaxScanBytes), 64*1024)
+	for {
+		line, rerr := r.ReadBytes('\n')
+		if len(line) > 0 && len(line) <= agyFullLineMaxBytes {
+			var rec struct {
+				StepIndex int    `json:"step_index"`
+				Type      string `json:"type"`
+				Content   string `json:"content"`
+			}
+			if json.Unmarshal(line, &rec) == nil {
+				if rec.StepIndex == stepIndex && isAgyPromptRecordType(rec.Type) && rec.Content != "" {
+					return rec.Content, true
+				}
+				if rec.StepIndex > stepIndex {
+					return "", false
+				}
+			}
+		}
+		if rerr != nil {
+			return "", false
+		}
 	}
-	var rec struct {
-		Type    string `json:"type"`
-		Content string `json:"content"`
-	}
-	if json.Unmarshal(line, &rec) != nil || rec.Type != "USER_INPUT" || rec.Content == "" {
-		return "", false
-	}
-	return rec.Content, true
 }
 
 func isSafeAgySessionID(id string) bool {
 	s := strings.TrimSpace(id)
 	return s != "" && s != "." && s != ".." && !strings.ContainsAny(s, `/\:`+"\x00\r\n")
+}
+
+func lookupAgyEnv(env map[string]string, keys ...string) string {
+	for _, key := range keys {
+		if v, ok := env[key]; ok && strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+		for k, v := range env {
+			if strings.EqualFold(k, key) && strings.TrimSpace(v) != "" {
+				return strings.TrimSpace(v)
+			}
+		}
+	}
+	return ""
 }
 
 func resolveAntigravityTranscriptPath(cfg adapters.SessionConfig, sessionID string) string {
@@ -252,7 +310,7 @@ func resolveAntigravityTranscriptPath(cfg adapters.SessionConfig, sessionID stri
 	if distro := strings.TrimSpace(cfg.WSLDistro); distro != "" {
 		roots = resolveAntigravityWSLAppDataRoots(cfg, distro)
 	} else {
-		roots = resolveAntigravityLocalAppDataRoots(cfg.AccountHome, cfg.AppDataDir)
+		roots = resolveAntigravityLocalAppDataRoots(cfg.AccountHome, cfg.AppDataDir, cfg.Env)
 	}
 	for _, root := range roots {
 		brainRoot := filepath.Clean(filepath.Join(root, "brain"))
@@ -268,7 +326,7 @@ func resolveAntigravityTranscriptPath(cfg adapters.SessionConfig, sessionID stri
 	return ""
 }
 
-func resolveAntigravityLocalAppDataRoots(geminiDir, appDataDir string) []string {
+func resolveAntigravityLocalAppDataRoots(geminiDir, appDataDir string, env map[string]string) []string {
 	var roots []string
 	add := func(p string) {
 		clean := filepath.Clean(strings.TrimSpace(p))
@@ -283,71 +341,202 @@ func resolveAntigravityLocalAppDataRoots(geminiDir, appDataDir string) []string 
 		roots = append(roots, clean)
 	}
 	addGemini := func(base, rel string) {
-		if rel != "" {
-			add(filepath.Join(base, rel))
+		if isSafeAgyRelativePath(rel) {
+			add(filepath.Join(base, filepath.FromSlash(rel)))
 		}
 		add(filepath.Join(base, "antigravity-cli"))
 		add(filepath.Join(base, "antigravity"))
 	}
 	g := strings.TrimSpace(geminiDir)
 	a := strings.TrimSpace(appDataDir)
+	relA := ""
 	if a != "" && filepath.IsAbs(a) {
 		add(a)
-		return roots
+	} else {
+		relA = a
 	}
 	if g != "" {
-		addGemini(g, a)
+		addGemini(g, relA)
 		return roots
 	}
+	if envDir := lookupAgyEnv(env, "GEMINI_DIR"); envDir != "" {
+		addGemini(envDir, relA)
+	}
 	if envDir := strings.TrimSpace(os.Getenv("GEMINI_DIR")); envDir != "" {
-		addGemini(envDir, a)
+		addGemini(envDir, relA)
+	}
+	if envHome := lookupAgyEnv(env, "USERPROFILE", "HOME"); envHome != "" {
+		addGemini(filepath.Join(envHome, ".gemini"), relA)
 	}
 	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
-		addGemini(filepath.Join(home, ".gemini"), a)
+		addGemini(filepath.Join(home, ".gemini"), relA)
 	}
 	return roots
+}
+
+func isSafeAgyRelativePath(rel string) bool {
+	trimmed := strings.TrimSpace(rel)
+	if trimmed == "" || strings.HasPrefix(trimmed, "/") || filepath.IsAbs(trimmed) ||
+		wspath.IsWSLUNC(trimmed) || strings.ContainsAny(trimmed, "\x00\r\n") {
+		return false
+	}
+	for _, seg := range strings.Split(strings.ReplaceAll(trimmed, `\`, "/"), "/") {
+		if seg == ".." {
+			return false
+		}
+	}
+	return true
 }
 
 func resolveAntigravityWSLAppDataRoots(cfg adapters.SessionConfig, distro string) []string {
-	if runtime.GOOS != "windows" {
+	wslRoot := filepath.Clean(acpWSLDistroRootFunc(distro))
+	if wslRoot == "" || wslRoot == "." {
 		return nil
 	}
-	if wslRoot := filepath.Clean(acpWSLDistroRootFunc(distro)); wslRoot == "" || wslRoot == "." {
+	if runtime.GOOS != "windows" && wspath.IsWSLUNC(wslRoot) {
 		return nil
 	}
 	var roots []string
-	addPosix := func(p string) {
-		if local, checkRoot := mapACPWSLPosixPath(p, distro); local != "" {
-			if checkRoot == "" || ensureNoSymlinkPath(checkRoot, local) == nil {
-				roots = append(roots, local)
+	addLocal := func(p string) {
+		clean := filepath.Clean(strings.TrimSpace(p))
+		if clean == "" || clean == "." {
+			return
+		}
+		for _, prev := range roots {
+			if strings.EqualFold(prev, clean) {
+				return
+			}
+		}
+		roots = append(roots, clean)
+	}
+	addWSLPath := func(p string) {
+		trimmed := strings.TrimSpace(p)
+		if trimmed == "" {
+			return
+		}
+		var local, checkRoot string
+		switch {
+		case wspath.IsWSLUNC(trimmed):
+			local, checkRoot = resolveACPWSLUNCPath(trimmed, distro)
+		case strings.HasPrefix(trimmed, "/"):
+			local, checkRoot = mapACPWSLPosixPath(trimmed, distro)
+		default:
+			return
+		}
+		if local == "" {
+			return
+		}
+		if checkRoot != "" && ensureNoSymlinkPath(checkRoot, local) != nil {
+			return
+		}
+		addLocal(local)
+	}
+	toWSLPosix := func(raw string) (string, bool) {
+		trimmed := strings.TrimSpace(raw)
+		if wspath.IsWSLUNC(trimmed) {
+			u, ok := wspath.ParseWSLUNC(trimmed)
+			if !ok || !strings.EqualFold(u.Distro, distro) {
+				return "", false
+			}
+			return u.LinuxPath, true
+		}
+		if strings.HasPrefix(trimmed, "/") {
+			return path.Clean(trimmed), true
+		}
+		return "", false
+	}
+	addGemini := func(base, rel string) {
+		posixBase, ok := toWSLPosix(base)
+		if !ok || posixBase == "" || posixBase == "/" {
+			return
+		}
+		posixBase = strings.TrimRight(posixBase, "/")
+		if isSafeAgyRelativePath(rel) {
+			addWSLPath(posixBase + "/" + strings.TrimLeft(filepath.ToSlash(rel), "/"))
+		}
+		addWSLPath(posixBase + "/antigravity-cli")
+		addWSLPath(posixBase + "/antigravity")
+	}
+
+	a := strings.TrimSpace(cfg.AppDataDir)
+	g := strings.TrimSpace(cfg.AccountHome)
+	relA := ""
+	if a != "" {
+		if strings.HasPrefix(a, "/") || wspath.IsWSLUNC(a) {
+			addWSLPath(a)
+		} else if isSafeAgyRelativePath(a) {
+			relA = a
+		}
+	}
+	if g != "" {
+		addGemini(g, relA)
+		return roots
+	}
+	if envDir := lookupAgyEnv(cfg.Env, "GEMINI_DIR"); envDir != "" {
+		addGemini(envDir, relA)
+	}
+	if envHome := lookupAgyEnv(cfg.Env, "HOME"); envHome != "" {
+		if posixHome, ok := toWSLPosix(envHome); ok && posixHome != "" && posixHome != "/" {
+			addGemini(strings.TrimRight(posixHome, "/")+"/.gemini", relA)
+		}
+	}
+	if home := inferWSLHomeFromCWD(cfg.CWD, distro); home != "" {
+		addGemini(home+"/.gemini", relA)
+	}
+	addHostHome := func(homeHostDir string) {
+		info, err := os.Lstat(homeHostDir)
+		if err != nil || !info.IsDir() || pathguard.IsSymlinkOrReparsePoint(info) {
+			return
+		}
+		gemDir := filepath.Clean(filepath.Join(homeHostDir, ".gemini"))
+		if !pathguard.IsStrictlyWithinRoot(homeHostDir, gemDir) {
+			return
+		}
+		if isSafeAgyRelativePath(relA) {
+			cand := filepath.Clean(filepath.Join(gemDir, filepath.FromSlash(relA)))
+			if pathguard.IsStrictlyWithinRoot(gemDir, cand) && ensureNoSymlinkPath(wslRoot, cand) == nil {
+				addLocal(cand)
+			}
+		}
+		for _, sub := range []string{"antigravity-cli", "antigravity"} {
+			cand := filepath.Clean(filepath.Join(gemDir, sub))
+			if pathguard.IsStrictlyWithinRoot(gemDir, cand) && ensureNoSymlinkPath(wslRoot, cand) == nil {
+				addLocal(cand)
 			}
 		}
 	}
-	addGemini := func(base, rel string) {
-		base = strings.TrimRight(base, "/")
-		if rel != "" && !strings.Contains(rel, "..") {
-			addPosix(base + "/" + strings.TrimLeft(rel, "/"))
+	homeBase := filepath.Clean(filepath.Join(wslRoot, "home"))
+	if pathguard.IsStrictlyWithinRoot(wslRoot, homeBase) {
+		if info, err := os.Lstat(homeBase); err == nil && info.IsDir() && !pathguard.IsSymlinkOrReparsePoint(info) {
+			if entries, rerr := os.ReadDir(homeBase); rerr == nil {
+				for _, ent := range entries {
+					if !ent.IsDir() || ent.Type()&os.ModeSymlink != 0 || !isSafeAgySessionID(ent.Name()) {
+						continue
+					}
+					userHome := filepath.Clean(filepath.Join(homeBase, ent.Name()))
+					if pathguard.IsStrictlyWithinRoot(homeBase, userHome) {
+						addHostHome(userHome)
+					}
+				}
+			}
 		}
-		addPosix(base + "/antigravity-cli")
-		addPosix(base + "/antigravity")
 	}
-	a := strings.TrimSpace(cfg.AppDataDir)
-	g := strings.TrimSpace(cfg.AccountHome)
-	switch {
-	case strings.HasPrefix(a, "/"):
-		addPosix(a)
-	case strings.HasPrefix(g, "/"):
-		addGemini(g, a)
-	default:
-		if home := inferWSLHomeFromCWD(cfg.CWD); home != "" {
-			addGemini(home+"/.gemini", a)
-		}
+	rootHome := filepath.Clean(filepath.Join(wslRoot, "root"))
+	if pathguard.IsStrictlyWithinRoot(wslRoot, rootHome) {
+		addHostHome(rootHome)
 	}
 	return roots
 }
 
-func inferWSLHomeFromCWD(cwd string) string {
+func inferWSLHomeFromCWD(cwd, distro string) string {
 	clean := strings.TrimSpace(cwd)
+	if wspath.IsWSLUNC(clean) {
+		u, ok := wspath.ParseWSLUNC(clean)
+		if !ok || (distro != "" && !strings.EqualFold(u.Distro, distro)) {
+			return ""
+		}
+		clean = u.LinuxPath
+	}
 	if strings.HasPrefix(clean, "/home/") {
 		rest := strings.TrimPrefix(clean, "/home/")
 		if idx := strings.IndexByte(rest, '/'); idx > 0 {
@@ -373,6 +562,10 @@ func buildAgyStepTokenUsage(
 	if usedOverride != nil && *usedOverride > 0 {
 		totalTok = *usedOverride
 	}
+	usageKey := fmt.Sprintf("agy-step:%s:%d", sessID, st.StepIndex)
+	if st.Status != "" && !strings.EqualFold(st.Status, "DONE") {
+		usageKey = fmt.Sprintf("agy-step:%s:%d:%s", sessID, st.StepIndex, strings.ToLower(st.Status))
+	}
 	return &adapters.TokenUsage{
 		InputTokens:             st.Step.Input,
 		OutputTokens:            st.Step.Output,
@@ -385,6 +578,6 @@ func buildAgyStepTokenUsage(
 		SessionCacheReadTokens:  st.Session.CacheRead,
 		SessionCacheWriteTokens: st.Session.CacheWrite,
 		SessionOutputTokens:     st.Session.Output,
-		UsageKey:                fmt.Sprintf("agy-step:%s:%d", sessID, st.StepIndex),
+		UsageKey:                usageKey,
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -22,7 +23,9 @@ import (
 
 type ManagerConfig struct {
 	DataDir         string
+	AppRoot         string
 	BinaryPath      string
+	BinaryHash      string
 	IdleTimeout     time.Duration
 	GraceTimeout    time.Duration
 	Dialer          func(ctx context.Context, ep ipc.Endpoint) (*Client, error)
@@ -75,8 +78,12 @@ func (m *Manager) DataDir() string {
 	return m.cfg.DataDir
 }
 
-// ResolveBinaryPath locates neowarp-agent[.exe] via explicit path, sibling binary, or PATH.
+// ResolveBinaryPath locates neowarp-agent[.exe] via explicit path, active current.json, sibling binary, or PATH.
 func ResolveBinaryPath(explicit string) (string, error) {
+	return resolveBinaryPathWithRoot(explicit, "", "")
+}
+
+func resolveBinaryPathWithRoot(explicit, explicitAppRoot, dataDir string) (string, error) {
 	if clean := strings.TrimSpace(explicit); clean != "" {
 		if info, err := os.Stat(clean); err == nil && !info.IsDir() {
 			return clean, nil
@@ -86,6 +93,9 @@ func ResolveBinaryPath(explicit string) (string, error) {
 	name := "neowarp-agent"
 	if runtime.GOOS == "windows" {
 		name = "neowarp-agent.exe"
+	}
+	if p, ok := resolveActiveVersionAgentBinary(name, explicitAppRoot, dataDir); ok {
+		return p, nil
 	}
 	if exe, err := os.Executable(); err == nil {
 		cand := filepath.Join(filepath.Dir(exe), name)
@@ -97,6 +107,71 @@ func ResolveBinaryPath(explicit string) (string, error) {
 		return p, nil
 	}
 	return "", ErrHostBinaryNotFound
+}
+
+func isGoTestBinary(exe string) bool {
+	base := strings.ToLower(filepath.Base(strings.TrimSpace(exe)))
+	return strings.HasSuffix(base, ".test") || strings.HasSuffix(base, ".test.exe")
+}
+
+func isPathUnderRoot(path, root string) bool {
+	cleanPath := strings.TrimSpace(path)
+	cleanRoot := strings.TrimSpace(root)
+	if cleanPath == "" || cleanRoot == "" {
+		return false
+	}
+	absPath, err1 := filepath.Abs(cleanPath)
+	absRoot, err2 := filepath.Abs(cleanRoot)
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	rel, err := filepath.Rel(absRoot, absPath)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (!strings.HasPrefix(rel, "..") && !filepath.IsAbs(rel))
+}
+
+func resolveActiveVersionAgentBinary(name, explicitAppRoot, dataDir string) (string, bool) {
+	exe, exeErr := os.Executable()
+	testBin := exeErr == nil && isGoTestBinary(exe)
+
+	var candidates []string
+	if root := strings.TrimSpace(explicitAppRoot); root != "" {
+		candidates = append(candidates, root)
+	}
+	if envRoot := strings.TrimSpace(os.Getenv("NEOWARP_ADE_APP_ROOT")); envRoot != "" {
+		if !testBin || isPathUnderRoot(dataDir, envRoot) {
+			candidates = append(candidates, envRoot)
+		}
+	}
+	if exeErr == nil {
+		parent := filepath.Dir(filepath.Dir(exe))
+		if strings.EqualFold(filepath.Base(parent), "versions") {
+			candidates = append(candidates, filepath.Dir(parent))
+		}
+	}
+	for _, appRoot := range candidates {
+		raw, err := os.ReadFile(filepath.Join(appRoot, "current.json"))
+		if err != nil {
+			continue
+		}
+		var ptr struct {
+			Version string `json:"version"`
+		}
+		if json.Unmarshal(raw, &ptr) != nil {
+			continue
+		}
+		ver := strings.TrimSpace(ptr.Version)
+		if ver == "" || ver == "." || ver == ".." || strings.ContainsAny(ver, `/\`) {
+			continue
+		}
+		cand := filepath.Join(appRoot, "versions", ver, name)
+		if info, statErr := os.Stat(cand); statErr == nil && !info.IsDir() {
+			return cand, true
+		}
+	}
+	return "", false
 }
 
 func fileSHA256Hex(path string) (string, error) {
@@ -124,17 +199,135 @@ func (m *Manager) Available() bool {
 	return err == nil
 }
 
-// BinaryHash returns the cached SHA-256 hex digest of the sibling neowarp-agent binary.
+// BinaryHash returns the cached SHA-256 hex digest of the active neowarp-agent binary.
 func (m *Manager) BinaryHash() (string, error) {
 	if m == nil {
 		return "", ErrManagerClosed
+	}
+	if h := strings.TrimSpace(m.cfg.BinaryHash); h != "" {
+		return h, nil
+	}
+	if m.cfg.DefaultEndpoint != nil && strings.TrimSpace(m.cfg.BinaryPath) == "" {
+		return m.defaultEndpointBinaryHash(), nil
 	}
 	_, hash, err := m.resolveBinaryAndHash()
 	return hash, err
 }
 
+func (m *Manager) defaultEndpointBinaryHash() string {
+	addr := strings.TrimSpace(m.cfg.DefaultEndpoint.Address)
+	if addr == "" {
+		return ""
+	}
+	m.mu.Lock()
+	cur := m.clients[addr]
+	m.mu.Unlock()
+	if cur != nil && !cur.Closed() {
+		if h := strings.TrimSpace(cur.BinaryHash()); h != "" {
+			return h
+		}
+	}
+	if strings.TrimSpace(m.cfg.DataDir) != "" {
+		for _, lease := range ipc.ListLiveHostLeases(m.cfg.DataDir, "agent") {
+			if strings.TrimSpace(lease.EndpointAddress) == addr &&
+				strings.TrimSpace(lease.BinaryHash) != "" {
+				return strings.TrimSpace(lease.BinaryHash)
+			}
+		}
+	}
+	return ""
+}
+
+// IsHostHashStale reports whether hostHash differs from the manager's active binary hash.
+func (m *Manager) IsHostHashStale(hostHash string) bool {
+	oldHash := strings.TrimSpace(hostHash)
+	if m == nil || oldHash == "" {
+		return false
+	}
+	curHash, err := m.BinaryHash()
+	if err != nil {
+		return false
+	}
+	curHash = strings.TrimSpace(curHash)
+	if curHash == "" {
+		return false
+	}
+	return !strings.EqualFold(oldHash, curHash)
+}
+
+// CloseHostedSession terminates a specific hosted session on its agent host without spawning new hosts.
+func (m *Manager) CloseHostedSession(ctx context.Context, ref HostRef) error {
+	if m == nil {
+		return ErrManagerClosed
+	}
+	hostedID := strings.TrimSpace(ref.HostedID)
+	addr := strings.TrimSpace(ref.Endpoint.Address)
+	if hostedID == "" || addr == "" {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	dialCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	cli, err := m.dialEndpoint(dialCtx, ref.Endpoint)
+	cancel()
+	if err != nil {
+		return err
+	}
+	callCtx, cCancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cCancel()
+	return cli.CloseSession(callCtx, hostedID)
+}
+
+// CloseHostedSessionIfIdle closes a hosted session only when the remote host reports it idle with no pending inbound.
+func (m *Manager) CloseHostedSessionIfIdle(ctx context.Context, ref HostRef) bool {
+	if m == nil {
+		return false
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return m.evictIfIdleStale(ctx, ref)
+}
+
+func (m *Manager) evictIfIdleStale(ctx context.Context, ref HostRef) bool {
+	refHash := strings.TrimSpace(ref.BinaryHash)
+	if refHash != "" && !m.IsHostHashStale(refHash) {
+		return false
+	}
+	dialCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	cli, err := m.dialEndpoint(dialCtx, ref.Endpoint)
+	cancel()
+	if err != nil {
+		return false
+	}
+	if refHash == "" {
+		cliHash := strings.TrimSpace(cli.BinaryHash())
+		if cliHash != "" && !m.IsHostHashStale(cliHash) {
+			return false
+		}
+		refHash = cliHash
+	}
+	statusCtx, sCancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	st, err := cli.Status(statusCtx, ref.HostedID)
+	sCancel()
+	if err != nil || st.Session == nil {
+		return false
+	}
+	if refHash == "" && !m.IsHostHashStale(st.BinaryHash) {
+		return false
+	}
+	if st.Session.Busy || st.Session.PendingInbound > 0 {
+		return false
+	}
+	closeCtx, cCancel := context.WithTimeout(ctx, 3*time.Second)
+	_ = cli.CloseSession(closeCtx, ref.HostedID)
+	cCancel()
+	return true
+}
+
 func (m *Manager) resolveBinaryAndHash() (string, string, error) {
-	bin, err := ResolveBinaryPath(m.cfg.BinaryPath)
+	bin, err := resolveBinaryPathWithRoot(m.cfg.BinaryPath, m.cfg.AppRoot, m.cfg.DataDir)
 	if err != nil {
 		return "", "", err
 	}
@@ -376,8 +569,10 @@ func (m *Manager) OpenOrReattach(
 	}
 
 	if !p.ForceNew && p.Ref != nil && p.Ref.HostedID != "" && p.Ref.Endpoint.Address != "" {
-		if rs, res, err := m.AttachExisting(ctx, *p.Ref, p.AfterSeq, hooks); err == nil {
-			return rs, res, true, nil
+		if !m.evictIfIdleStale(ctx, *p.Ref) {
+			if rs, res, err := m.AttachExisting(ctx, *p.Ref, p.AfterSeq, hooks); err == nil {
+				return rs, res, true, nil
+			}
 		}
 	}
 
@@ -393,6 +588,11 @@ func (m *Manager) OpenOrReattach(
 					continue
 				}
 				if wantProvider != "" && canonicalProvider(item.Summary.Provider) != wantProvider {
+					continue
+				}
+				if m.IsHostHashStale(item.Ref.BinaryHash) &&
+					!item.Summary.Busy && item.Summary.PendingInbound == 0 {
+					_ = m.CloseHostedSession(ctx, item.Ref)
 					continue
 				}
 				afterSeq := p.AfterSeq

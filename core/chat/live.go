@@ -112,6 +112,7 @@ type liveTurnState struct {
 type liveSessionEntry struct {
 	session                adapters.LiveSession
 	remote                 *agenthost.RemoteSession
+	staleAgentHost         bool
 	providerKind           string
 	wslDistro              string
 	perm                   adapters.PermissionMode
@@ -465,11 +466,13 @@ func (s *Service) finishDispatchAndDrain(
 		s.unregisterDispatchLocked(sessionID, dispatchID)
 		s.liveMu.Unlock()
 		s.maybeReleaseSessionOwnership(context.Background(), sessionID)
+		s.maybeRolloverStaleHostedSession(sessionID)
 		return
 	}
 	s.liveMu.Unlock()
 	s.tryDrainNextQueuedWithUnregister(drainCtx, sessionID, drainEpoch, dispatchID)
 	s.maybeReleaseSessionOwnership(context.Background(), sessionID)
+	s.maybeRolloverStaleHostedSession(sessionID)
 }
 
 func (s *Service) sessionClearGen(sessionID string) uint64 {
@@ -868,7 +871,7 @@ func (s *Service) acquireLiveEventTarget(
 		return nil, nil, false
 	}
 	turn := s.liveTurns[sessionID]
-	if turn == nil {
+	if turn == nil || turn.entry != entry {
 		turn = &liveTurnState{
 			entry:       entry,
 			epoch:       fallbackEpoch,
@@ -1195,11 +1198,13 @@ func (s *Service) openOrGetLiveSession(
 	}
 
 	s.liveMu.Lock()
-	if existing := s.liveSessions[sessID]; existing != nil && existing.session != nil && existing.providerKind == wantProvider {
-		s.liveMu.Unlock()
-		return existing.session, existing, false, nil
-	}
+	existing := s.liveSessions[sessID]
 	s.liveMu.Unlock()
+	if existing != nil && existing.session != nil && existing.providerKind == wantProvider {
+		if in.Steer || !s.isHostedEntryStale(existing) {
+			return existing.session, existing, false, nil
+		}
+	}
 
 	openMu := s.sessionOpenMu(sessID)
 	openMu.Lock()
@@ -1211,17 +1216,27 @@ func (s *Service) openOrGetLiveSession(
 
 	var staleToClose adapters.LiveSession
 	s.liveMu.Lock()
-	if existing := s.liveSessions[sessID]; existing != nil && existing.session != nil {
-		if existing.providerKind == wantProvider {
-			s.liveMu.Unlock()
-			return existing.session, existing, false, nil
-		}
-		staleToClose = existing.session
-		delete(s.liveSessions, sessID)
-	}
+	existing = s.liveSessions[sessID]
 	s.liveMu.Unlock()
+	if existing != nil && existing.session != nil {
+		if existing.providerKind == wantProvider {
+			shouldRollover := !in.Steer && s.isHostedEntryStale(existing) &&
+				!s.isLiveTurnOrCompacting(sessID) && s.pendingPromptCount(sessID) == 0
+			if !shouldRollover {
+				return existing.session, existing, false, nil
+			}
+		}
+		s.liveMu.Lock()
+		if s.liveSessions[sessID] == existing {
+			staleToClose = existing.session
+			delete(s.liveSessions, sessID)
+		}
+		s.liveMu.Unlock()
+	}
 	if staleToClose != nil {
-		_ = staleToClose.Close(context.Background())
+		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = staleToClose.Close(closeCtx)
+		cancel()
 	}
 
 	useAgentHost := s.opts.AgentHost != nil && s.opts.AgentHost.Available() && s.opts.AdapterFactory == nil
@@ -1297,6 +1312,9 @@ func (s *Service) openOrGetLiveSession(
 		effort:       strings.TrimSpace(in.Effort),
 	}
 	savedPID := strings.TrimSpace(in.Session.ProviderSessionID)
+	var earlyMu sync.Mutex
+	earlyPhase := true
+	var earlyEvents []adapters.SessionEvent
 	openCfg := adapters.SessionConfig{
 		Command:        cmd,
 		CWD:            cwd,
@@ -1314,6 +1332,13 @@ func (s *Service) openOrGetLiveSession(
 		PlanMode:       in.PlanMode != nil && *in.PlanMode,
 		MCPServers:     mcpServers,
 		OnEvent: func(ev adapters.SessionEvent) {
+			earlyMu.Lock()
+			if earlyPhase {
+				earlyEvents = append(earlyEvents, ev)
+				earlyMu.Unlock()
+				return
+			}
+			earlyMu.Unlock()
 			s.handleLiveAdapterEvent(sessID, in.Epoch, entry, ev)
 		},
 		OnInboundRequest: func(reqCtx context.Context, req adapters.InboundRequest) (adapters.InboundDecision, error) {
@@ -1334,6 +1359,9 @@ func (s *Service) openOrGetLiveSession(
 		})
 		if oerr != nil && savedPID != "" && errors.Is(oerr, adapters.ErrSessionRestoreFailed) &&
 			ctx.Err() == nil && !s.isDispatchStale(sessID, gen) {
+			earlyMu.Lock()
+			earlyEvents = nil
+			earlyMu.Unlock()
 			openCfg.SessionID = ""
 			rs, _, _, oerr = s.opts.AgentHost.OpenOrReattach(ctx, agenthost.OpenOrReattachParams{
 				SessionKey: sessID,
@@ -1346,6 +1374,9 @@ func (s *Service) openOrGetLiveSession(
 			}
 		}
 		if oerr != nil && errors.Is(oerr, agenthost.ErrHostBinaryNotFound) {
+			earlyMu.Lock()
+			earlyEvents = nil
+			earlyMu.Unlock()
 			useAgentHost = false
 			adp, err = s.resolveAdapter(wantProvider)
 			if err == nil {
@@ -1359,6 +1390,9 @@ func (s *Service) openOrGetLiveSession(
 		live, err = adp.Open(ctx, openCfg)
 		if err != nil && savedPID != "" && errors.Is(err, adapters.ErrSessionRestoreFailed) &&
 			ctx.Err() == nil && !s.isDispatchStale(sessID, gen) {
+			earlyMu.Lock()
+			earlyEvents = nil
+			earlyMu.Unlock()
 			openCfg.SessionID = ""
 			live, err = adp.Open(ctx, openCfg)
 			if err == nil {
@@ -1373,6 +1407,8 @@ func (s *Service) openOrGetLiveSession(
 		return nil, nil, false, err
 	}
 
+	staleHost := remote != nil && s.opts.AgentHost != nil &&
+		s.opts.AgentHost.IsHostHashStale(remote.HostRef().BinaryHash)
 	s.liveMu.Lock()
 	if ctx.Err() != nil || s.dispatchGen[sessID] != gen || s.isSessionClosedLocked(sessID) {
 		s.liveMu.Unlock()
@@ -1384,9 +1420,25 @@ func (s *Service) openOrGetLiveSession(
 	}
 	entry.session = live
 	entry.remote = remote
+	entry.staleAgentHost = staleHost
 	entry.freshSession = savedPID == "" || sessionReplaced
 	s.liveSessions[sessID] = entry
 	s.liveMu.Unlock()
+
+	for {
+		earlyMu.Lock()
+		if len(earlyEvents) == 0 {
+			earlyPhase = false
+			earlyMu.Unlock()
+			break
+		}
+		batch := earlyEvents
+		earlyEvents = nil
+		earlyMu.Unlock()
+		for _, ev := range batch {
+			s.handleLiveAdapterEvent(sessID, in.Epoch, entry, ev)
+		}
+	}
 
 	if lister, ok := live.(adapters.CommandLister); ok {
 		if cmds, cerr := lister.ListCommands(ctx); cerr == nil && len(cmds) > 0 {
@@ -1606,6 +1658,7 @@ func (s *Service) handleLiveAdapterEvent(
 		if reason == "cancelled" || reason == "canceled" || reason == "interrupted" {
 			s.finalizeLiveTurn(ctx, sessionID, turn, "cancelled", "")
 			s.maybeReleaseSessionOwnership(ctx, sessionID)
+			s.maybeRolloverStaleHostedSession(sessionID)
 		} else {
 			s.completeLiveTurn(ctx, sessionID, turn)
 		}
@@ -2184,19 +2237,37 @@ func (s *Service) applyAndPersistLiveUsageStatus(
 				merged.ConversationTokens = merged.TotalTokens
 			}
 		} else {
-			merged.InstructionsTokens = 0
+			merged.InstructionsTokens = max(effectiveInstr, 0)
 			merged.ConversationTokens = 0
 		}
 	} else if authCtx && merged.TotalTokens <= 0 {
+		effectiveInstr := merged.InstructionsTokens
+		if effectiveInstr > 0 && sharedEntry {
+			s.liveMu.Lock()
+			entry.instructionsTokens = effectiveInstr
+			s.liveMu.Unlock()
+		}
+		if effectiveInstr <= 0 {
+			effectiveInstr = cachedInstr
+		}
 		merged.ContextReset = true
-		merged.InstructionsTokens = 0
+		merged.InstructionsTokens = max(effectiveInstr, 0)
 		merged.ConversationTokens = 0
 	} else if preserveCtx && merged.TotalTokens <= 0 {
+		effectiveInstr := merged.InstructionsTokens
+		if effectiveInstr > 0 && sharedEntry {
+			s.liveMu.Lock()
+			entry.instructionsTokens = effectiveInstr
+			s.liveMu.Unlock()
+		}
+		if effectiveInstr <= 0 {
+			effectiveInstr = cachedInstr
+		}
 		merged.InputTokens = 0
 		merged.OutputTokens = 0
 		merged.CacheReadTokens = 0
 		merged.CacheWriteTokens = 0
-		merged.InstructionsTokens = 0
+		merged.InstructionsTokens = max(effectiveInstr, 0)
 		merged.ConversationTokens = 0
 	} else {
 		resolvedInstr := s.populateUsageBreakdown(ctx, sessionID, turn, &merged, cachedInstr)
@@ -2318,8 +2389,14 @@ func (s *Service) populateUsageBreakdown(
 		total = usage.InputTokens + usage.OutputTokens + usage.CacheReadTokens + usage.CacheWriteTokens
 	}
 	if total <= 0 {
-		if usage.InstructionsTokens > 0 {
-			return usage.InstructionsTokens
+		rawInstr := usage.InstructionsTokens
+		if rawInstr <= 0 {
+			rawInstr = cachedInstr
+		}
+		if rawInstr > 0 {
+			usage.InstructionsTokens = rawInstr
+			usage.ConversationTokens = 0
+			return rawInstr
 		}
 		return cachedInstr
 	}
@@ -2356,13 +2433,12 @@ func (s *Service) populateUsageBreakdown(
 			}
 		}
 	}
-	if instr > total {
-		instr = total
-	}
-	if instr > 0 {
-		usage.InstructionsTokens = instr
-		usage.ConversationTokens = max(total-instr, 0)
-		return instr
+	rawInstr := instr
+	if rawInstr > 0 {
+		clampedInstr := min(rawInstr, total)
+		usage.InstructionsTokens = clampedInstr
+		usage.ConversationTokens = max(total-clampedInstr, 0)
+		return rawInstr
 	}
 	usage.InstructionsTokens = 0
 	usage.ConversationTokens = total
@@ -2519,6 +2595,7 @@ func (s *Service) handleLiveCompactionEvent(
 		}
 		s.emitWireEventAtClearGen(sessionID, turnClearGen, wire)
 		s.maybeReleaseSessionOwnership(ctx, sessionID)
+		s.maybeRolloverStaleHostedSession(sessionID)
 		return
 	}
 	detail := ev.Detail
@@ -2590,6 +2667,7 @@ func (s *Service) handleLiveCompactionEvent(
 		}},
 	})
 	s.maybeReleaseSessionOwnership(ctx, sessionID)
+	s.maybeRolloverStaleHostedSession(sessionID)
 }
 
 func (s *Service) handleLiveNoticeEvent(
@@ -3025,6 +3103,7 @@ func (s *Service) completeLiveTurn(ctx context.Context, sessionID string, turn *
 	epoch := turn.epoch
 	turn.mu.Unlock()
 	if s.finalizeLiveTurn(ctx, sessionID, turn, "completed", "") {
+		s.maybeRolloverStaleHostedSession(sessionID)
 		s.tryDrainNextQueued(ctx, sessionID, epoch)
 		s.maybeReleaseSessionOwnership(ctx, sessionID)
 	}
@@ -3033,6 +3112,7 @@ func (s *Service) completeLiveTurn(ctx context.Context, sessionID string, turn *
 func (s *Service) recordLiveTurnFailure(ctx context.Context, sessionID string, turn *liveTurnState, reason string) {
 	s.finalizeLiveTurn(ctx, sessionID, turn, "failed", reason)
 	s.maybeReleaseSessionOwnership(ctx, sessionID)
+	s.maybeRolloverStaleHostedSession(sessionID)
 }
 
 func (s *Service) finalizeLiveTurn(
@@ -3909,6 +3989,94 @@ func (s *Service) hasHostedLiveSession(sessionID string) bool {
 	return ok
 }
 
+func (s *Service) isHostedEntryStale(entry *liveSessionEntry) bool {
+	if s == nil || s.opts.AgentHost == nil || entry == nil {
+		return false
+	}
+	s.liveMu.Lock()
+	remote := entry.remote
+	markedStale := entry.staleAgentHost
+	s.liveMu.Unlock()
+	if markedStale {
+		return true
+	}
+	if remote == nil {
+		return false
+	}
+	return s.opts.AgentHost.IsHostHashStale(remote.HostRef().BinaryHash)
+}
+
+func (s *Service) isLiveTurnOrCompacting(sessionID string) bool {
+	s.liveMu.Lock()
+	turn := s.liveTurns[sessionID]
+	s.liveMu.Unlock()
+	if turn == nil {
+		return false
+	}
+	turn.mu.Lock()
+	busy := (turn.active && !turn.finished) || turn.compacting
+	turn.mu.Unlock()
+	return busy
+}
+
+func (s *Service) maybeRolloverStaleHostedSession(sessionID string) {
+	sid := strings.TrimSpace(sessionID)
+	if s == nil || s.opts.AgentHost == nil || sid == "" || s.pendingPromptCount(sid) > 0 {
+		return
+	}
+	s.liveMu.Lock()
+	entry := s.liveSessions[sid]
+	var remote *agenthost.RemoteSession
+	var markedStale bool
+	if entry != nil {
+		remote = entry.remote
+		markedStale = entry.staleAgentHost
+	}
+	s.liveMu.Unlock()
+	if entry == nil || remote == nil {
+		return
+	}
+	if !markedStale && !s.opts.AgentHost.IsHostHashStale(remote.HostRef().BinaryHash) {
+		return
+	}
+	if s.isLiveTurnOrCompacting(sid) || s.hasActiveDispatch(sid) || s.pendingPromptCount(sid) > 0 {
+		return
+	}
+	s.liveMu.Lock()
+	turn := s.liveTurns[sid]
+	s.liveMu.Unlock()
+	if turn != nil {
+		turn.mu.Lock()
+		defer turn.mu.Unlock()
+	}
+	var toClose adapters.LiveSession
+	s.liveMu.Lock()
+	cur := s.liveSessions[sid]
+	turnUnchanged := s.liveTurns[sid] == turn
+	gen := s.dispatchGen[sid]
+	dispatchActive := false
+	for _, hGen := range s.activeDispatches[sid] {
+		if hGen == gen {
+			dispatchActive = true
+			break
+		}
+	}
+	turnBusy := turn != nil && ((turn.active && !turn.finished) || turn.compacting)
+	if cur == entry && cur.remote == remote && turnUnchanged && !turnBusy && !dispatchActive {
+		delete(s.liveSessions, sid)
+		toClose = remote
+	}
+	s.liveMu.Unlock()
+	if toClose == nil {
+		return
+	}
+	go func(c adapters.LiveSession) {
+		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = c.Close(closeCtx)
+	}(toClose)
+}
+
 // DetachHostedSessionsForHotSwap detaches all neowarp-agent hosted sessions without terminating them,
 // flushes stream buffers, and writes <dataDir>/run/agent-handoff.json for the successor daemon.
 func (s *Service) DetachHostedSessionsForHotSwap(ctx context.Context) (int, error) {
@@ -4101,6 +4269,20 @@ func (s *Service) ReattachHostedSessionsOnStartup(ctx context.Context) (int, err
 		return 0, nil
 	}
 
+	liveEntries, _ := s.opts.AgentHost.ListAllLiveSessions(ctx)
+	liveByHostedID := make(map[string]agenthost.LiveSessionEntry, len(liveEntries))
+	liveByKey := make(map[string]agenthost.LiveSessionEntry, len(liveEntries))
+	for _, item := range liveEntries {
+		if hid := strings.TrimSpace(item.Ref.HostedID); hid != "" {
+			liveByHostedID[hid] = item
+		}
+		if key := strings.TrimSpace(item.Summary.SessionKey); key != "" {
+			if _, exists := liveByKey[key]; !exists {
+				liveByKey[key] = item
+			}
+		}
+	}
+
 	seen := make(map[string]struct{}, len(manifest.Sessions))
 	candidates := make([]agentHandoffSession, 0, len(manifest.Sessions))
 	for _, rec := range manifest.Sessions {
@@ -4115,30 +4297,58 @@ func (s *Service) ReattachHostedSessionsOnStartup(ctx context.Context) (int, err
 		candidates = append(candidates, rec)
 	}
 
-	if liveEntries, err := s.opts.AgentHost.ListAllLiveSessions(ctx); err == nil {
-		for _, item := range liveEntries {
-			sid := strings.TrimSpace(item.Summary.SessionKey)
-			if sid == "" {
-				continue
-			}
-			if _, dup := seen[sid]; dup {
-				continue
-			}
-			seen[sid] = struct{}{}
-			candidates = append(candidates, agentHandoffSession{
-				SessionID:    sid,
-				ProviderKind: CanonicalProvider(item.Summary.Provider),
-				TurnRunning:  item.Summary.Busy,
-				AfterSeq:     item.Summary.LastSeq,
-				Ref:          item.Ref,
-			})
+	for _, item := range liveEntries {
+		sid := strings.TrimSpace(item.Summary.SessionKey)
+		if sid == "" {
+			continue
 		}
+		if _, dup := seen[sid]; dup {
+			continue
+		}
+		seen[sid] = struct{}{}
+		candidates = append(candidates, agentHandoffSession{
+			SessionID:    sid,
+			ProviderKind: CanonicalProvider(item.Summary.Provider),
+			TurnRunning:  item.Summary.Busy,
+			AfterSeq:     item.Summary.LastSeq,
+			Ref:          item.Ref,
+		})
 	}
 
 	reattached := 0
 	var errs []error
 	for _, rec := range candidates {
-		if err := s.reattachOneHostedSession(ctx, rec); err != nil {
+		sid := strings.TrimSpace(rec.SessionID)
+		liveItem, hasLive := liveByHostedID[strings.TrimSpace(rec.Ref.HostedID)]
+		if !hasLive && sid != "" {
+			liveItem, hasLive = liveByKey[sid]
+		}
+		hostHash := strings.TrimSpace(rec.Ref.BinaryHash)
+		if hostHash == "" && hasLive {
+			hostHash = strings.TrimSpace(liveItem.Ref.BinaryHash)
+		}
+		staleHost := s.opts.AgentHost.IsHostHashStale(hostHash)
+		if staleHost {
+			isBusy := rec.TurnRunning || rec.Compacting || s.pendingPromptCount(sid) > 0
+			if hasLive && (liveItem.Summary.Busy || liveItem.Summary.PendingInbound > 0) {
+				isBusy = true
+			}
+			if !isBusy {
+				if hasLive {
+					_ = s.opts.AgentHost.CloseHostedSession(ctx, liveItem.Ref)
+					if strings.TrimSpace(rec.Ref.HostedID) != "" &&
+						(strings.TrimSpace(rec.Ref.HostedID) != strings.TrimSpace(liveItem.Ref.HostedID) ||
+							strings.TrimSpace(rec.Ref.Endpoint.Address) != strings.TrimSpace(liveItem.Ref.Endpoint.Address)) {
+						_ = s.opts.AgentHost.CloseHostedSession(ctx, rec.Ref)
+					}
+					continue
+				}
+				if s.opts.AgentHost.CloseHostedSessionIfIdle(ctx, rec.Ref) {
+					continue
+				}
+			}
+		}
+		if err := s.reattachOneHostedSession(ctx, rec, staleHost); err != nil {
 			errs = append(errs, err)
 			continue
 		}
@@ -4147,7 +4357,7 @@ func (s *Service) ReattachHostedSessionsOnStartup(ctx context.Context) (int, err
 	return reattached, errors.Join(errs...)
 }
 
-func (s *Service) reattachOneHostedSession(ctx context.Context, rec agentHandoffSession) error {
+func (s *Service) reattachOneHostedSession(ctx context.Context, rec agentHandoffSession, staleHost bool) error {
 	sid := strings.TrimSpace(rec.SessionID)
 	if sid == "" || rec.Ref.HostedID == "" || rec.Ref.Endpoint.Address == "" {
 		return nil
@@ -4171,11 +4381,12 @@ func (s *Service) reattachOneHostedSession(ctx context.Context, rec agentHandoff
 		wslDistro = resolveWSLDistro(sess.EnvID, "")
 	}
 	entry := &liveSessionEntry{
-		providerKind: provider,
-		wslDistro:    wslDistro,
-		perm:         adapters.PermissionMode(strings.TrimSpace(rec.Permission)),
-		model:        strings.TrimSpace(rec.Model),
-		effort:       strings.TrimSpace(rec.Effort),
+		staleAgentHost: staleHost,
+		providerKind:   provider,
+		wslDistro:      wslDistro,
+		perm:           adapters.PermissionMode(strings.TrimSpace(rec.Permission)),
+		model:          strings.TrimSpace(rec.Model),
+		effort:         strings.TrimSpace(rec.Effort),
 	}
 	var turn *liveTurnState
 	if rec.TurnRunning || rec.Compacting {
@@ -4255,9 +4466,11 @@ func (s *Service) reattachOneHostedSession(ctx context.Context, rec agentHandoff
 		return err
 	}
 
+	attachedStale := staleHost || s.opts.AgentHost.IsHostHashStale(attachRes.BinaryHash)
 	s.liveMu.Lock()
 	entry.session = rs
 	entry.remote = rs
+	entry.staleAgentHost = attachedStale
 	if turn == nil && attachRes.Busy {
 		bt := &liveTurnState{
 			entry:       entry,
@@ -4275,6 +4488,9 @@ func (s *Service) reattachOneHostedSession(ctx context.Context, rec agentHandoff
 		return nil
 	}
 	s.liveMu.Unlock()
+	if attachedStale {
+		s.maybeRolloverStaleHostedSession(sid)
+	}
 	return nil
 }
 

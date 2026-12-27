@@ -2849,7 +2849,15 @@ func TestAntigravityTranscriptPerRequestUsageAndFlatACPPayload(t *testing.T) {
 					"agentInfo":       map[string]any{"name": AntigravityServerName, "version": "1.6.0"},
 				}, nil
 			case "session/resume":
-				return map[string]any{"sessionId": sid}, nil
+				return map[string]any{
+					"sessionId": sid,
+					"models": map[string]any{
+						"currentModelId": "gemini-4-neon-xhigh",
+						"availableModels": []map[string]any{
+							{"modelId": "gemini-4-neon-xhigh", "name": "Gemini Neon", "contextWindow": 1048576},
+						},
+					},
+				}, nil
 			case "session/prompt":
 				appendLine(`{"step_index":5,"type":"PLANNER_RESPONSE","input_tokens":1500,"cache_read_tokens":23000,"output_tokens":120}`)
 				return map[string]any{
@@ -2886,6 +2894,21 @@ func TestAntigravityTranscriptPerRequestUsageAndFlatACPPayload(t *testing.T) {
 		t.Fatalf("OpenWithStream(resume): %v", err)
 	}
 	defer func() { _ = sess2.Close(ctx) }()
+
+	mu.Lock()
+	seedOnly := append([]*adapters.TokenUsage(nil), resumed...)
+	mu.Unlock()
+	if len(seedOnly) != 1 {
+		t.Fatalf("expected immediate seed usage on resume before Send, got %d: %+v", len(seedOnly), seedOnly)
+	}
+	if seedOnly[0].InstructionsTokens != 20000 || seedOnly[0].ContextWindow != 1048576 ||
+		!seedOnly[0].PreserveContext ||
+		seedOnly[0].OutputTokens != 0 || seedOnly[0].InputTokens != 0 || seedOnly[0].TotalTokens != 0 ||
+		seedOnly[0].SessionInputTokens != 0 || seedOnly[0].SessionCacheReadTokens != 0 ||
+		seedOnly[0].SessionOutputTokens != 0 {
+		t.Fatalf("resume seed usage must carry instructions + contextWindow + PreserveContext with zero stale counters: %+v", seedOnly[0])
+	}
+
 	if err := sess2.Send(ctx, adapters.PromptRequest{Text: "turn 2"}); err != nil {
 		t.Fatalf("Send resumed turn: %v", err)
 	}
@@ -2893,11 +2916,139 @@ func TestAntigravityTranscriptPerRequestUsageAndFlatACPPayload(t *testing.T) {
 	gotResumed := append([]*adapters.TokenUsage(nil), resumed...)
 	mu.Unlock()
 	if len(gotResumed) != 2 {
-		t.Fatalf("expected seed snapshot + step 5 usage on resumed session, got %d: %+v", len(gotResumed), gotResumed)
+		t.Fatalf("expected immediate seed + step 5 usage on resumed session, got %d: %+v", len(gotResumed), gotResumed)
 	}
-	if gotResumed[0].InstructionsTokens != 20000 || gotResumed[0].SessionInputTokens != 23000 ||
-		gotResumed[1].SessionInputTokens != 24500 || gotResumed[1].SessionCacheReadTokens != 44000 ||
+	if gotResumed[1].SessionInputTokens != 24500 || gotResumed[1].SessionCacheReadTokens != 44000 ||
 		gotResumed[1].SessionOutputTokens != 670 || gotResumed[1].InstructionsTokens != 20000 {
-		t.Fatalf("resumed session totals/instructions mismatch: seed=%+v step5=%+v", gotResumed[0], gotResumed[1])
+		t.Fatalf("resumed step 5 totals/instructions mismatch: seed=%+v step5=%+v", gotResumed[0], gotResumed[1])
+	}
+}
+
+func TestAntigravityTranscriptParsingEdgeCases(t *testing.T) {
+	appData := t.TempDir()
+	const sid = "agy-edge-cases"
+	logDir := filepath.Join(appData, "brain", sid, ".system_generated", "logs")
+	if err := os.MkdirAll(logDir, 0o755); err != nil {
+		t.Fatalf("mkdir logDir: %v", err)
+	}
+	trPath := filepath.Join(logDir, "transcript.jsonl")
+	fullPath := filepath.Join(logDir, "transcript_full.jsonl")
+
+	sysText := strings.Repeat("s", 400)
+	fullUserText := strings.Repeat("u", 1600)
+	fullLines := []string{
+		`{"step_index":0,"type":"SYSTEM_MESSAGE","content":"` + sysText + `"}`,
+		`{"step_index":1,"type":"USER_INPUT","content":"` + fullUserText + `"}`,
+	}
+	if err := os.WriteFile(fullPath, []byte(strings.Join(fullLines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatalf("write transcript_full: %v", err)
+	}
+	trLines := []string{
+		`{"step_index":0,"type":"SYSTEM_MESSAGE","content":"` + sysText + `"}`,
+		`{"step_index":1,"type":"USER_INPUT","content":"short","truncated_fields":["content"],"media":[{},{}]}`,
+		`{"step_index":2,"type":"PLANNER_RESPONSE","status":"DONE","input_tokens":20000,"output_tokens":150}`,
+		`{"step_index":3,"type":"CHECKPOINT","status":"DONE","input_tokens":5000,"cache_read_tokens":400000,"output_tokens":3000}`,
+		`{"step_index":4,"type":"PLANNER_RESPONSE","status":"DONE","input_tokens":42000,"cache_read_tokens":0,"output_tokens":500}`,
+		`{"step_index":5,"type":"PLANNER_RESPONSE","status":"CANCELED","input_tokens":2000,"cache_read_tokens":42000,"output_tokens":100}`,
+		`{"step_index":5,"type":"PLANNER_RESPONSE","status":"DONE","input_tokens":1500,"cache_read_tokens":42500,"output_tokens":250}`,
+		`{"step_index":5,"type":"PLANNER_RESPONSE","status":"DONE","input_tokens":1500,"cache_read_tokens":42500,"output_tokens":250}`,
+	}
+	if err := os.WriteFile(trPath, []byte(strings.Join(trLines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatalf("write transcript: %v", err)
+	}
+
+	tracker := newAgyTranscriptUsageTracker(adapters.SessionConfig{AppDataDir: appData}, sid)
+	steps, instr := tracker.drain(false)
+	wantInstr := int64(20000 - (2000 / 4) - (2 * agyImageTokenEst))
+	if instr != wantInstr {
+		t.Fatalf("instructionsTokens = %d, want %d (SYSTEM_MESSAGE + non-line-0 USER_INPUT + 2 images)", instr, wantInstr)
+	}
+	if len(steps) != 4 {
+		t.Fatalf("expected 4 PLANNER_RESPONSE steps (excluding CHECKPOINT and exact dup), got %d: %+v", len(steps), steps)
+	}
+	step4 := steps[1]
+	if step4.StepIndex != 4 || step4.Session.Input != 67000 || step4.Session.CacheRead != 400000 || step4.Session.Output != 3650 {
+		t.Fatalf("step 4 session totals must include CHECKPOINT billing tokens: %+v", step4)
+	}
+	step5Canceled := steps[2]
+	step5Done := steps[3]
+	if step5Canceled.StepIndex != 5 || step5Canceled.Status != "CANCELED" ||
+		step5Done.StepIndex != 5 || step5Done.Status != "DONE" {
+		t.Fatalf("duplicate step_index CANCELED -> DONE must both be preserved: %+v / %+v", step5Canceled, step5Done)
+	}
+	if step5Done.Session.Input != 70500 || step5Done.Session.CacheRead != 484500 || step5Done.Session.Output != 4000 {
+		t.Fatalf("step 5 final session totals mismatch: %+v", step5Done.Session)
+	}
+	uCanceled := buildAgyStepTokenUsage(sid, step5Canceled, instr, 1048576, nil)
+	uDone := buildAgyStepTokenUsage(sid, step5Done, instr, 1048576, nil)
+	if uCanceled.UsageKey == uDone.UsageKey || uDone.UsageKey != "agy-step:"+sid+":5" {
+		t.Fatalf("usage keys for CANCELED vs DONE collided or unexpected: %q vs %q", uCanceled.UsageKey, uDone.UsageKey)
+	}
+
+	if got := estimateAgyInstructionsTokens(54000, 240000, 0); got != 14000 {
+		t.Fatalf("div-6 carryover fallback = %d, want 14000", got)
+	}
+	if got := estimateAgyInstructionsTokens(40000, 500000, 0); got != agyFallbackInstructionsMax {
+		t.Fatalf("extreme overestimate fallback = %d, want %d", got, agyFallbackInstructionsMax)
+	}
+}
+
+func TestAntigravityTranscriptRootDiscovery(t *testing.T) {
+	const sid = "agy-root-test"
+	writeTranscript := func(appDataRoot string) string {
+		p := filepath.Join(appDataRoot, "brain", sid, ".system_generated", "logs", "transcript.jsonl")
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", p, err)
+		}
+		if err := os.WriteFile(p, []byte(`{"step_index":0,"type":"USER_INPUT","content":"hi"}`+"\n"), 0o600); err != nil {
+			t.Fatalf("write %s: %v", p, err)
+		}
+		return p
+	}
+
+	customGemini := t.TempDir()
+	envTranscript := writeTranscript(filepath.Join(customGemini, "antigravity-cli"))
+	if got := resolveAntigravityTranscriptPath(adapters.SessionConfig{
+		Env: map[string]string{"GEMINI_DIR": customGemini},
+	}, sid); got != envTranscript {
+		t.Fatalf("local GEMINI_DIR env resolution = %q, want %q", got, envTranscript)
+	}
+	if got := resolveAntigravityTranscriptPath(adapters.SessionConfig{
+		AppDataDir: filepath.Join(t.TempDir(), "unused-app-data"),
+		Env:        map[string]string{"GEMINI_DIR": customGemini},
+	}, sid); got != envTranscript {
+		t.Fatalf("local abs AppDataDir with empty AccountHome must fall back to GEMINI_DIR: got %q want %q", got, envTranscript)
+	}
+
+	fakeWSLRoot := t.TempDir()
+	prevWSLRootFn := acpWSLDistroRootFunc
+	acpWSLDistroRootFunc = func(string) string { return fakeWSLRoot }
+	t.Cleanup(func() { acpWSLDistroRootFunc = prevWSLRootFn })
+
+	wslTranscript := writeTranscript(filepath.Join(fakeWSLRoot, "home", "dev", ".gemini", "antigravity-cli"))
+	if got := resolveAntigravityTranscriptPath(adapters.SessionConfig{
+		WSLDistro: "Ubuntu",
+		CWD:       "/mnt/d/dev/NeoWarp",
+	}, sid); got != wslTranscript {
+		t.Fatalf("WSL /mnt CWD home scan = %q, want %q", got, wslTranscript)
+	}
+	if got := resolveAntigravityTranscriptPath(adapters.SessionConfig{
+		WSLDistro:   "Ubuntu",
+		AccountHome: `\\wsl.localhost\Ubuntu\home\dev\.gemini`,
+	}, sid); got != wslTranscript {
+		t.Fatalf("WSL UNC AccountHome resolution = %q, want %q", got, wslTranscript)
+	}
+	if got := resolveAntigravityTranscriptPath(adapters.SessionConfig{
+		WSLDistro:   "Ubuntu",
+		AccountHome: `\\wsl.localhost\Debian\home\dev\.gemini`,
+	}, sid); got != "" {
+		t.Fatalf("mismatched WSL distro UNC AccountHome must be rejected, got %q", got)
+	}
+	if got := resolveAntigravityTranscriptPath(adapters.SessionConfig{
+		WSLDistro: "Ubuntu",
+		CWD:       "/mnt/d/dev/NeoWarp",
+		Env:       map[string]string{"GEMINI_DIR": "/home/dev/.gemini"},
+	}, sid); got != wslTranscript {
+		t.Fatalf("WSL GEMINI_DIR env resolution = %q, want %q", got, wslTranscript)
 	}
 }
