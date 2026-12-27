@@ -324,30 +324,38 @@ func extractExitCodeAndError(rawOut json.RawMessage) (*int, bool) {
 	return exitCode, hasErr
 }
 
+func normalizeACPFilePath(raw string) string {
+	p := strings.TrimSpace(raw)
+	if len(p) >= 3 && p[0] == '/' && ((p[1] >= 'A' && p[1] <= 'Z') || (p[1] >= 'a' && p[1] <= 'z')) && p[2] == ':' {
+		return p[1:]
+	}
+	return p
+}
+
 func extractToolFilePath(diffs []acpDiffContent, locs []acpLocation, rawInput json.RawMessage, cachedPath string) string {
 	for _, d := range diffs {
-		if p := strings.TrimSpace(d.Path); p != "" {
+		if p := normalizeACPFilePath(d.Path); p != "" {
 			return p
 		}
 	}
 	for _, loc := range locs {
-		if p := strings.TrimSpace(loc.Path); p != "" {
+		if p := normalizeACPFilePath(loc.Path); p != "" {
 			return p
 		}
 	}
 	if len(rawInput) > 0 {
 		var m map[string]any
 		if json.Unmarshal(rawInput, &m) == nil && m != nil {
-			if p := firstString(m, "file_path", "path", "filepath", "file"); p != "" {
-				return strings.TrimSpace(p)
+			if p := normalizeACPFilePath(firstString(m, "file_path", "path", "filepath", "file")); p != "" {
+				return p
 			}
 		}
 	}
-	return strings.TrimSpace(cachedPath)
+	return normalizeACPFilePath(cachedPath)
 }
 
 func enrichInputWithLocation(rawInput json.RawMessage, locs []acpLocation) json.RawMessage {
-	if len(locs) == 0 || strings.TrimSpace(locs[0].Path) == "" {
+	if len(locs) == 0 || normalizeACPFilePath(locs[0].Path) == "" {
 		return rawInput
 	}
 	var m map[string]any
@@ -360,7 +368,7 @@ func enrichInputWithLocation(rawInput json.RawMessage, locs []acpLocation) json.
 	}
 	changed := false
 	if firstString(m, "file_path", "path", "filepath", "file") == "" {
-		m["file_path"] = strings.TrimSpace(locs[0].Path)
+		m["file_path"] = normalizeACPFilePath(locs[0].Path)
 		changed = true
 	}
 	if locs[0].Line > 0 {
@@ -398,7 +406,7 @@ func buildDiffFromACPBlocks(diffs []acpDiffContent) (filePath, patch string, add
 	}
 	var patches []string
 	for _, d := range diffs {
-		p := strings.TrimSpace(d.Path)
+		p := normalizeACPFilePath(d.Path)
 		if filePath == "" && p != "" {
 			filePath = p
 		}
@@ -428,9 +436,9 @@ func buildDiffFromToolInput(toolName, fallbackPath string, rawInput json.RawMess
 	if json.Unmarshal(rawInput, &m) != nil || m == nil {
 		return fallbackPath, "", 0, 0
 	}
-	filePath = firstString(m, "file_path", "path", "filepath", "file")
+	filePath = normalizeACPFilePath(firstString(m, "file_path", "path", "filepath", "file"))
 	if filePath == "" {
-		filePath = fallbackPath
+		filePath = normalizeACPFilePath(fallbackPath)
 	}
 	if existing := firstString(m, "diff", "patch"); existing != "" {
 		add, rem := countPatchDiffLines(existing)
@@ -495,7 +503,7 @@ func isWriteToolName(name string) bool {
 }
 
 func cleanDiffHeaderPath(filePath string) string {
-	p := filepath.ToSlash(strings.TrimSpace(filePath))
+	p := filepath.ToSlash(normalizeACPFilePath(filePath))
 	if p == "" {
 		return "file"
 	}

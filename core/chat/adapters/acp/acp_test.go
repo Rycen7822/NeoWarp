@@ -1171,6 +1171,18 @@ func TestACPToolArrayContentStatusDiffPlanUsageReplayAndModelEffort(t *testing.T
 		t.Fatalf("mode B rawInput diff fallback / cancelled status mismatch: %+v", modeB[1])
 	}
 
+	wantNorm := `C:/Users/Alice/.gemini/antigravity-cli/brain/id/plan.json`
+	if got := normalizeACPFilePath("/" + wantNorm); got != wantNorm {
+		t.Fatalf("normalizeACPFilePath = %q, want %q", got, wantNorm)
+	}
+	diffPath, diffPatch, add, rem := buildDiffFromACPBlocks([]acpDiffContent{{
+		Path:    "/" + wantNorm,
+		NewText: "{\"goal\":true}\n",
+	}})
+	if diffPath != wantNorm || add != 1 || rem != 0 || !strings.Contains(diffPatch, "+++ b/"+wantNorm) {
+		t.Fatalf("unexpected normalized ACP diff: path=%q add=%d rem=%d patch=%q", diffPath, add, rem, diffPatch)
+	}
+
 	probeRes, err := finalizeACPProbeResult(spec, []RawModelEntry{
 		{ID: "gemini-3-pro:low", Name: "Gemini 3 Pro (Low)"},
 		{ID: "gemini-3-pro:high", Name: "Gemini 3 Pro (High)"},

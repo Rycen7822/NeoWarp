@@ -842,13 +842,7 @@ func (ps *PanelState) RevealInExplorer() error {
 }
 
 func (ps *PanelState) openExternalIfConfigured() {
-	ps.mu.Lock()
-	link := ps.currentLink
-	fn := ps.onExternal
-	ps.mu.Unlock()
-	if fn != nil {
-		_ = fn(link)
-	}
+	_ = ps.OpenExternal()
 }
 
 func (ps *PanelState) Mode() PreviewMode {

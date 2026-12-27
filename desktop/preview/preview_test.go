@@ -1274,6 +1274,21 @@ func TestResolveLinkFileURIPercentEncodingNoDoubleUnescape(t *testing.T) {
 			host:     wslHost,
 			wantPath: "/home/dev/50%.txt",
 		},
+		{
+			name:     "leading slash windows drive path from agy",
+			raw:      `/C:/Users/Alice/.gemini/antigravity-cli/brain/id/plan.json`,
+			cwd:      `D:\repo`,
+			host:     localHost,
+			wantPath: `C:\Users\Alice\.gemini\antigravity-cli\brain\id\plan.json`,
+		},
+		{
+			name:     "leading slash windows drive path with line",
+			raw:      `/D:/repo/note.md:12`,
+			cwd:      `D:\repo`,
+			host:     localHost,
+			wantPath: `D:\repo\note.md`,
+			wantLine: 12,
+		},
 	}
 
 	for _, tc := range cases {

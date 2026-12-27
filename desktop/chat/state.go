@@ -584,6 +584,7 @@ type ChatActions interface {
 	Stop()
 	LoadOlderHistory(cursor string, limit int)
 	OpenFile(path string, line int)
+	OpenFileExternal(path string)
 	RunInTerminal(code, language string)
 	SplitRight()
 	UpdateSettings(fontScale int, width ContentWidth)
@@ -624,6 +625,7 @@ type CallbackActions struct {
 	OnStop                func()
 	OnLoadOlderHistory    func(cursor string, limit int)
 	OnOpenFile            func(path string, line int)
+	OnOpenFileExternal    func(path string)
 	OnRunInTerminal       func(code, language string)
 	OnSplitRight          func()
 	OnUpdateSettings      func(fontScale int, width ContentWidth)
@@ -682,6 +684,19 @@ func (a *CallbackActions) LoadOlderHistory(cursor string, limit int) {
 func (a *CallbackActions) OpenFile(path string, line int) {
 	if a != nil && a.OnOpenFile != nil {
 		a.OnOpenFile(path, line)
+	}
+}
+
+func (a *CallbackActions) OpenFileExternal(path string) {
+	if a == nil {
+		return
+	}
+	if a.OnOpenFileExternal != nil {
+		a.OnOpenFileExternal(path)
+		return
+	}
+	if a.OnOpenFile != nil {
+		a.OnOpenFile(path, 1)
 	}
 }
 

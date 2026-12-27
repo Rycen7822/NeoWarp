@@ -134,6 +134,7 @@ func ResolveLink(
 	} else if hasDangerousScheme(pathPart) {
 		return ResolvedLink{}, fmt.Errorf("%w: disallowed URI scheme in %q", ErrUnsafeLink, raw)
 	}
+	pathPart = stripLeadingSlashWindowsDrive(pathPart)
 
 	if err := ValidatePathSafety(pathPart); err != nil {
 		return ResolvedLink{}, err
@@ -480,10 +481,14 @@ func decodeFileURI(raw string) (string, error) {
 		}
 		return "", fmt.Errorf("%w: remote file URI host %q rejected", ErrUnsafeLink, u.Host)
 	}
+	return stripLeadingSlashWindowsDrive(p), nil
+}
+
+func stripLeadingSlashWindowsDrive(p string) string {
 	if len(p) >= 3 && p[0] == '/' && isASCIILetter(p[1]) && p[2] == ':' {
-		return p[1:], nil
+		return p[1:]
 	}
-	return p, nil
+	return p
 }
 
 func resolveHostAndNativePaths(

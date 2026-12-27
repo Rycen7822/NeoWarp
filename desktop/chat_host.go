@@ -1633,7 +1633,14 @@ func (sh *Shell) chatActionsFor(sess *chatui.SessionState, coverPaneID string) c
 			sh.resolveChatPromptAsync(sess, res)
 		},
 		OnOpenFile: func(path string, line int) {
-			_ = sh.OpenChatFilePreview(sess, path, line, true)
+			if err := sh.OpenChatFilePreview(sess, path, line, true); err != nil {
+				sh.setChatNotice(sess, sh.T(i18n.KeyShellOpenFileFailed)+err.Error())
+			}
+		},
+		OnOpenFileExternal: func(path string) {
+			if err := sh.OpenChatFileExternal(sess, path); err != nil {
+				sh.setChatNotice(sess, sh.T(i18n.KeyShellOpenFileFailed)+err.Error())
+			}
 		},
 		OnRunInTerminal: func(code, _ string) {
 			sh.RunCommandInActivePane(code)

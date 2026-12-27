@@ -689,6 +689,13 @@ func TestShellP1bThreePaneWorkbench(t *testing.T) {
 		t.Fatalf("HandleTerminalLink(Cmd+Click) = (%v, %v, opened=%d)", actExt, err, len(externalOpened))
 	}
 
+	if err := sh.OpenChatFileExternal(nil, `/C:/Users/Alice/.gemini/antigravity-cli/brain/id/plan.json`); err != nil {
+		t.Fatalf("OpenChatFileExternal(/C:/...) failed: %v", err)
+	}
+	if len(externalOpened) != 2 || externalOpened[1].NativePath != `C:\Users\Alice\.gemini\antigravity-cli\brain\id\plan.json` {
+		t.Fatalf("OpenChatFileExternal target = %+v, want C:\\Users\\Alice\\.gemini\\antigravity-cli\\brain\\id\\plan.json", externalOpened)
+	}
+
 	if err := sh.RefreshGitReview(ctx); err != nil {
 		t.Fatalf("RefreshGitReview: %v", err)
 	}

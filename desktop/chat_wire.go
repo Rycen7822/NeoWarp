@@ -309,7 +309,7 @@ func buildWireToolBlockWithSubagent(it journal.WireItem) (chatui.ToolBlock, *sub
 		rawOut = tp.RawOutCC
 	}
 	toolName := firstNonEmptyString(it.ToolName, tp.ToolName, tp.ToolNameCC)
-	filePath := firstNonEmptyString(it.FilePath, tp.FilePath, tp.FilePathCC, tp.Path)
+	filePath := normalizeChatFilePath(firstNonEmptyString(it.FilePath, tp.FilePath, tp.FilePathCC, tp.Path))
 	diffPatch := firstNonEmptyString(it.DiffPatch, tp.DiffPatch, tp.DiffCC)
 	exitCode := it.ExitCode
 	if exitCode == nil {
@@ -345,10 +345,10 @@ func buildWireToolBlockWithSubagent(it journal.WireItem) (chatui.ToolBlock, *sub
 			command = firstJSONString(inMap, "command", "cmd", "CommandLine")
 			thenRunCmd = extractThenRunCommand(inMap["then_run"])
 			if filePath == "" {
-				filePath = firstJSONString(
+				filePath = normalizeChatFilePath(firstJSONString(
 					inMap, "file_path", "path", "filepath", "file",
 					"Path", "AbsolutePath", "TargetFile", "DirectoryPath",
-				)
+				))
 			}
 			line = firstJSONInt(inMap, "line", "start_line", "StartLine")
 			summary = firstJSONString(
@@ -828,7 +828,7 @@ func buildTurnSummaryFromRows(
 			continue
 		}
 		for _, tb := range r.Tools.Peek() {
-			fp := strings.TrimSpace(tb.Path)
+			fp := normalizeChatFilePath(tb.Path)
 			if fp == "" || (tb.DiffPatch == "" && tb.Additions == 0 && tb.Deletions == 0) {
 				continue
 			}
@@ -850,7 +850,7 @@ func buildTurnSummaryFromRows(
 		}
 	}
 	for _, rawFP := range payloadFiles {
-		fp := strings.TrimSpace(rawFP)
+		fp := normalizeChatFilePath(rawFP)
 		if fp == "" {
 			continue
 		}

@@ -744,9 +744,28 @@ func (sh *Shell) OpenBotFilePreview(path string, focus bool) error {
 	return sh.OpenChatFilePreview(activeSess, path, 0, focus)
 }
 
+func normalizeChatFilePath(raw string) string {
+	p := strings.TrimSpace(raw)
+	if len(p) >= 3 && p[0] == '/' && ((p[1] >= 'A' && p[1] <= 'Z') || (p[1] >= 'a' && p[1] <= 'z')) && p[2] == ':' {
+		return p[1:]
+	}
+	return p
+}
+
 func (sh *Shell) resolveChatPreviewContext(sess *chatui.SessionState, rawPath string) (string, workspace.Host, workspace.PathMapper) {
 	if sh.wb == nil {
 		return "", workspace.Host{Kind: workspace.HostLocal, ID: "local"}, nil
+	}
+	normPath := normalizeChatFilePath(rawPath)
+	if workspace.ClassifyPath(normPath) == workspace.PathWindowsNative {
+		wsDir := sh.activeWorkspaceRoot()
+		if sess != nil {
+			if dir := strings.TrimSpace(sh.chatSessionWorkspaceDir(sess)); dir != "" {
+				wsDir = dir
+			}
+		}
+		h := workspace.Host{Kind: workspace.HostLocal, ID: "local"}
+		return wsDir, h, wspath.DefaultPathMapper(h)
 	}
 	var envID, wsDir, wsID string
 	if sess != nil {
@@ -776,11 +795,11 @@ func (sh *Shell) resolveChatPreviewContext(sess *chatui.SessionState, rawPath st
 		h := workspace.Host{Kind: workspace.HostWSL, ID: workspace.HostID(distro), Distro: distro}
 		return wsDir, h, wspath.DefaultPathMapper(h)
 	}
-	if unc, isUNC := wspath.ParseWSLUNC(rawPath); isUNC && unc.Distro != "" {
+	if unc, isUNC := wspath.ParseWSLUNC(normPath); isUNC && unc.Distro != "" {
 		h := workspace.Host{Kind: workspace.HostWSL, ID: workspace.HostID(unc.Distro), Distro: unc.Distro}
 		return wsDir, h, wspath.DefaultPathMapper(h)
 	}
-	if strings.HasPrefix(strings.TrimSpace(rawPath), "/") && sh.wb.filesModel != nil &&
+	if strings.HasPrefix(normPath, "/") && sh.wb.filesModel != nil &&
 		sh.wb.filesModel.Host().Kind == workspace.HostWSL {
 		h := sh.wb.filesModel.Host()
 		root := wsDir
@@ -799,7 +818,7 @@ func (sh *Shell) OpenChatFilePreview(sess *chatui.SessionState, path string, lin
 	if sh.wb == nil || sh.wb.previewState == nil {
 		return fmt.Errorf("desktop: preview panel unavailable")
 	}
-	target := strings.TrimSpace(path)
+	target := normalizeChatFilePath(path)
 	if target == "" {
 		return preview.ErrInvalidLink
 	}
@@ -808,6 +827,22 @@ func (sh *Shell) OpenChatFilePreview(sess *chatui.SessionState, path string, lin
 	}
 	root, host, mapper := sh.resolveChatPreviewContext(sess, target)
 	return sh.OpenPreviewPathForHost(context.Background(), target, root, host, mapper, focus)
+}
+
+func (sh *Shell) OpenChatFileExternal(sess *chatui.SessionState, path string) error {
+	if sh.wb == nil {
+		return fmt.Errorf("desktop: workbench unavailable")
+	}
+	target := normalizeChatFilePath(path)
+	if target == "" {
+		return preview.ErrInvalidLink
+	}
+	root, host, mapper := sh.resolveChatPreviewContext(sess, target)
+	link, err := preview.ResolveLink(target, root, host, mapper)
+	if err != nil {
+		return err
+	}
+	return sh.openLinkExternal(link)
 }
 
 func (sh *Shell) OpenBotDiffReview(_, target string, focus bool) {

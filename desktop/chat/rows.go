@@ -2839,8 +2839,14 @@ func renderSingleToolBlock(
 				displayPath = fmt.Sprintf("%s:%d", displayPath, linkLine)
 			}
 		}
-		if actions != nil && linkPath != "" {
-			fileBtn := ui.Row().Role(ui.RoleButton).Label("Open "+linkPath).Tooltip(linkPath).Focusable().Style(
+		cleanLinkPath := normalizeChatFilePath(linkPath)
+		if actions != nil && cleanLinkPath != "" {
+			geminiDoc := isGeminiArtifactPath(cleanLinkPath)
+			tip := cleanLinkPath
+			if geminiDoc {
+				tip = ct.Tokens.T(i18n.KeyFilesOpenWithDefaultApp) + ": " + cleanLinkPath
+			}
+			fileBtn := ui.Row().Role(ui.RoleButton).Label("Open "+cleanLinkPath).Tooltip(tip).Focusable().Style(
 				s.Align(s.Center),
 				s.Padding(1, 4),
 				s.Radius(ChatRadiusSM),
@@ -2852,7 +2858,13 @@ func renderSingleToolBlock(
 				s.Overflow(s.Clip),
 				ct.focusRingAttr(),
 			)
-			fileBtn.OnClick(func() { actions.OpenFile(linkPath, linkLine) })
+			fileBtn.OnClick(func() {
+				if geminiDoc {
+					actions.OpenFileExternal(cleanLinkPath)
+					return
+				}
+				actions.OpenFile(cleanLinkPath, linkLine)
+			})
 			fileBtn.Children(func() {
 				pathEl := ui.Text(displayPath).Style(
 					ct.sansStyle(ct.BodySize, s.Regular),
@@ -2983,7 +2995,13 @@ func renderSingleToolBlock(
 	})
 	hasDrawer := ui.NewMemo(func() bool {
 		blk := blkMemo.Get()
-		return blk != nil && (blk.Output != "" || blk.DiffPatch != "" || blk.Command != "" || blk.ThenRunCommand != "")
+		if blk == nil {
+			return false
+		}
+		if blk.Output != "" || blk.Command != "" || blk.ThenRunCommand != "" {
+			return true
+		}
+		return blk.DiffPatch != "" && !isGeminiArtifactPath(blk.Path)
 	})
 	hasOutputDrawer := ui.NewMemo(func() bool {
 		blk := blkMemo.Get()
@@ -2995,7 +3013,11 @@ func renderSingleToolBlock(
 			return [2]string{}
 		}
 		pres := resolveToolBlockPresentation(t, *blk)
-		return [2]string{pres.linkPath, blk.DiffPatch}
+		linkPath := normalizeChatFilePath(pres.linkPath)
+		if isGeminiArtifactPath(linkPath) || isGeminiArtifactPath(blk.Path) {
+			return [2]string{}
+		}
+		return [2]string{linkPath, blk.DiffPatch}
 	})
 	hasDiffDrawer := ui.NewMemo(func() bool {
 		return diffSpec.Get()[1] != ""
@@ -3759,6 +3781,24 @@ func renderTurnDiffRollup(
 	})
 }
 
+func normalizeChatFilePath(raw string) string {
+	p := strings.TrimSpace(raw)
+	if len(p) >= 3 && p[0] == '/' && ((p[1] >= 'A' && p[1] <= 'Z') || (p[1] >= 'a' && p[1] <= 'z')) && p[2] == ':' {
+		return p[1:]
+	}
+	return p
+}
+
+func isGeminiArtifactPath(raw string) bool {
+	p := strings.ToLower(strings.ReplaceAll(normalizeChatFilePath(raw), `\`, "/"))
+	for _, seg := range strings.Split(p, "/") {
+		if seg == ".gemini" {
+			return true
+		}
+	}
+	return false
+}
+
 func renderTurnDiffFileRow(
 	t kit.Tokens,
 	state *SessionState,
@@ -3769,16 +3809,18 @@ func renderTurnDiffFileRow(
 	singleFile *ui.Memo[bool],
 ) {
 	baseCT := resolveChatTokens(t, state.FontScale.Peek())
-	dir, name := splitDirAndBase(path)
+	displayPath := normalizeChatFilePath(path)
+	geminiDoc := isGeminiArtifactPath(displayPath)
+	dir, name := splitDirAndBase(displayPath)
 	if name == "" {
-		name = path
+		name = displayPath
 	}
-	diffKey := path
+	diffKey := displayPath
 	if row != nil && row.ID != "" {
-		diffKey = row.ID + ":diff:" + path
+		diffKey = row.ID + ":diff:" + displayPath
 	}
 	initDiffOpen := false
-	if singleFile != nil && singleFile.Peek() && row != nil && row.DiffOpen != nil {
+	if !geminiDoc && singleFile != nil && singleFile.Peek() && row != nil && row.DiffOpen != nil {
 		initDiffOpen = row.DiffOpen.Peek()
 	}
 	fileOpen := state.DisclosureOpenSignal(diffKey, initDiffOpen)
@@ -3792,8 +3834,8 @@ func renderTurnDiffFileRow(
 		}
 		return f.Patch
 	})
-	hasPatch := ui.NewMemo(func() bool {
-		return patchMemo.Get() != ""
+	canShowDiff := ui.NewMemo(func() bool {
+		return !geminiDoc && patchMemo.Get() != ""
 	})
 	countsMemo := ui.NewMemo(func() [2]int {
 		f := fileMemo.Get()
@@ -3835,26 +3877,37 @@ func renderTurnDiffFileRow(
 	}
 
 	renderFileHoverActions := func() {
+		if geminiDoc {
+			if actions != nil && displayPath != "" {
+				renderHoverIconButton(baseCT, hoverIconButtonSpec{
+					Icon: icons.ExternalLink, IconSize: 12, BoxSize: 22, Radius: ChatRadiusSM,
+					HoverBG: baseCT.ActiveBG, Label: "Open externally " + displayPath,
+					Tooltip: t.T(i18n.KeyFilesOpenWithDefaultApp),
+					OnClick: func() { actions.OpenFileExternal(displayPath) },
+				})
+			}
+			return
+		}
 		ui.Show(func() bool { return rowHover.Get() || copiedDiff.Get() }, func() {
 			ui.Row().Style(s.Align(s.Center), s.Gap(2), s.NoShrink(true)).Children(func() {
-				if actions != nil && path != "" {
+				if actions != nil && displayPath != "" {
 					renderHoverIconButton(baseCT, hoverIconButtonSpec{
 						Icon: icons.ExternalLink, IconSize: 12, BoxSize: 22, Radius: ChatRadiusSM,
-						HoverBG: baseCT.ActiveBG, Label: "Open " + path, Tooltip: t.T(i18n.KeyCommonOpenFile),
-						OnClick: func() { actions.OpenFile(path, 1) },
+						HoverBG: baseCT.ActiveBG, Label: "Open " + displayPath, Tooltip: t.T(i18n.KeyCommonOpenFile),
+						OnClick: func() { actions.OpenFile(displayPath, 1) },
 					})
 				}
-				ui.Show(hasPatch, func() {
-					renderCopyIconButton(baseCT, "Copy diff "+path, t.T(i18n.KeyChatCopyDiff), copiedDiff, func() {
+				ui.Show(canShowDiff, func() {
+					renderCopyIconButton(baseCT, "Copy diff "+displayPath, t.T(i18n.KeyChatCopyDiff), copiedDiff, func() {
 						triggerCopyDiff(patchMemo.Peek())
 					}, nil)
 					renderHoverIconButton(baseCT, hoverIconButtonSpec{
 						Icon: icons.Reply, IconSize: 12, BoxSize: 22, Radius: ChatRadiusSM,
-						HoverBG: baseCT.ActiveBG, Label: "Quote diff " + path, Tooltip: t.T(i18n.KeyChatQuoteDiff),
+						HoverBG: baseCT.ActiveBG, Label: "Quote diff " + displayPath, Tooltip: t.T(i18n.KeyChatQuoteDiff),
 						OnClick: func() {
 							state.SetSelectionQuote(&SelectionQuote{
-								ID:         "quote-" + path,
-								SourcePath: path,
+								ID:         "quote-" + displayPath,
+								SourcePath: displayPath,
 								LineStart:  1,
 								Text:       firstSnippetLines(patchMemo.Peek(), 6),
 							})
@@ -3887,7 +3940,7 @@ func renderTurnDiffFileRow(
 		}
 	}
 
-	ui.Show(hasPatch, func() {
+	ui.Show(canShowDiff, func() {
 		var co *ui.CollapsibleParts
 		hdr := ui.Row().Style(
 			s.Width(s.Fill),
@@ -3902,7 +3955,7 @@ func renderTurnDiffFileRow(
 		hdr.OnHover(func(in bool) { rowHover.Set(in) })
 		hdr.Children(func() {
 			co = ui.CollapsibleBase(fileOpen)
-			co.Trigger.Label("Diff "+path).Style(
+			co.Trigger.Label("Diff "+displayPath).Style(
 				s.Grow(1),
 				s.MinWidth(0),
 				s.MinHeight(22),
@@ -3923,7 +3976,7 @@ func renderTurnDiffFileRow(
 		})
 		co.Panel(func(panel ui.Element) {
 			panel.Style(s.Width(s.Fill), s.Padding(4, 10, 8, 10), kit.CollapseMotion())
-			renderReactiveInlineDiffCard(t, state, diffKey, func() string { return path }, patchMemo.Get)
+			renderReactiveInlineDiffCard(t, state, diffKey, func() string { return displayPath }, patchMemo.Get)
 		})
 	}, func() {
 		r := ui.Row().Style(
@@ -3938,10 +3991,30 @@ func renderTurnDiffFileRow(
 		)
 		r.OnHover(func(in bool) { rowHover.Set(in) })
 		r.Children(func() {
-			renderFileLead()
-			ui.Spacer()
-			renderFileHoverActions()
+			if geminiDoc && actions != nil && displayPath != "" {
+				lead := ui.Row().Role(ui.RoleButton).Label("File "+displayPath).
+					Tooltip(t.T(i18n.KeyFilesOpenWithDefaultApp)).Focusable().Style(
+					s.Grow(1),
+					s.MinWidth(0),
+					s.MinHeight(22),
+					s.Align(s.Center),
+					s.Gap(6),
+					s.Background(s.Transparent),
+					s.Cursor(s.CursorPointer),
+					s.Overflow(s.Clip),
+					baseCT.focusRingAttr(),
+				)
+				lead.OnClick(func() { actions.OpenFileExternal(displayPath) })
+				lead.Children(func() {
+					renderFileLead()
+					ui.Spacer()
+				})
+			} else {
+				renderFileLead()
+				ui.Spacer()
+			}
 			renderFileTail(false)
+			renderFileHoverActions()
 		})
 	})
 }

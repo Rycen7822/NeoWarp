@@ -5530,3 +5530,81 @@ func TestThinkingAlwaysBoundedAndAutoCollapsesWhenJoiningWorkRun(t *testing.T) {
 	}
 	assertReactiveClean(t, tt)
 }
+
+func TestGeminiArtifactTurnDiffSkipsInlineRenderAndOpensExternally(t *testing.T) {
+	state := NewSessionState("s-gemini-artifact", "Gemini Artifact")
+	rawGeminiPath := `/C:/Users/Alice/.gemini/antigravity-cli/brain/5e261d93/plan.json`
+	wantPath := `C:/Users/Alice/.gemini/antigravity-cli/brain/5e261d93/plan.json`
+	samplePatch := "--- /dev/null\n+++ b/" + wantPath + "\n@@ -0,0 +1,2 @@\n+{\n+}\n"
+
+	toolRow := NewMessageRow("m-tool", "t1", RoleTool, "", false)
+	toolRow.Done.Set(true)
+	toolRow.Tools.Set([]ToolBlock{{
+		ID:        "tb-plan",
+		Kind:      "tool",
+		Name:      "write_file",
+		Path:      rawGeminiPath,
+		DiffPatch: samplePatch,
+		Additions: 2,
+		Status:    ToolStatusDone,
+	}})
+	ansRow := NewMessageRow("m-ans", "t1", RoleAssistant, "Plan written.", false)
+	ansRow.Done.Set(true)
+	ansRow.TurnSummary = &TurnSummary{
+		TurnID:         "t1",
+		Settled:        true,
+		TotalAdditions: 2,
+		Files: []DiffFileSummary{{
+			Path:      rawGeminiPath,
+			Additions: 2,
+			Patch:     samplePatch,
+		}},
+	}
+	state.AppendRow(NewMessageRow("u1", "t1", RoleUser, "Write plan", false))
+	state.AppendRow(toolRow)
+	state.AppendRow(ansRow)
+
+	var openedPreview []string
+	var openedExternal []string
+	actions := &CallbackActions{
+		OnOpenFile: func(p string, _ int) {
+			openedPreview = append(openedPreview, p)
+		},
+		OnOpenFileExternal: func(p string) {
+			openedExternal = append(openedExternal, p)
+		},
+	}
+
+	tt := ui.NewTester(func() {
+		ChatView(ChatViewProps{Tokens: testChatTokens(), State: state, Actions: actions})
+	}, 900, 900)
+	defer tt.Close()
+	tt.Frame()
+	tt.Advance(220 * time.Millisecond)
+	tt.Frame()
+
+	if _, ok := tt.Find("Diff " + wantPath); ok {
+		t.Fatal(".gemini artifact row must not render an expandable inline diff trigger")
+	}
+	if _, ok := tt.Find("Inline diff " + wantPath); ok {
+		t.Fatal(".gemini artifact row must not render an inline diff box")
+	}
+	if !tt.HasText("C:/Users/Alice/.gemini/antigravity-cli/brain/5e261d93") {
+		t.Fatalf("expected normalized Windows path without leading slash, texts=%v", tt.Texts())
+	}
+	if err := tt.Click("Open externally " + wantPath); err != nil {
+		t.Fatalf("click Open externally button for .gemini doc: %v", err)
+	}
+	tt.Frame()
+	if len(openedExternal) != 1 || openedExternal[0] != wantPath || len(openedPreview) != 0 {
+		t.Fatalf("external open = %v preview = %v, want external=[%q] preview=[]", openedExternal, openedPreview, wantPath)
+	}
+	if err := tt.Click("Open " + wantPath); err != nil {
+		t.Fatalf("click tool row .gemini file link: %v", err)
+	}
+	tt.Frame()
+	if len(openedExternal) != 2 || openedExternal[1] != wantPath || len(openedPreview) != 0 {
+		t.Fatalf("tool link external open = %v preview = %v", openedExternal, openedPreview)
+	}
+	assertReactiveClean(t, tt)
+}
