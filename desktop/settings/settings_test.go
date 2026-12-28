@@ -895,3 +895,63 @@ func TestSettingsHotUpdateAutoSwapToggleAndLocales(t *testing.T) {
 		})
 	}
 }
+
+func TestSettingsScrolledToggleDoesNotJumpOnRebuild(t *testing.T) {
+	tr := i18n.NewTranslator(i18n.LocaleZhCN)
+	st := config.DefaultSettings()
+	st.Locale = i18n.LocaleZhCN
+	st.BotsEnabled = true
+	km, _ := config.NewKeymap(nil)
+	state := NewState(st)
+	state.Open.Set(true)
+	state.Active.Set(true)
+	state.Section.Set(SectionADE)
+
+	host := &fakeSettingsHost{tr: tr, st: st, km: km, state: state, opacity: 100}
+	rev := ui.NewSignal(0)
+	tokens := kit.TokensFromTheme(theme.Campbell(), st.UIFont, st.TerminalFont)
+	tokens.Locale = i18n.LocaleZhCN
+
+	tt := ui.NewTester(func() {
+		ui.Dynamic(func() {
+			_ = rev.Get()
+			Render(ViewProps{
+				Tokens: tokens,
+				State:  state,
+				Host:   host,
+			})
+		})
+	}, 1280, 960)
+	defer tt.Close()
+	tt.Frame()
+
+	state.Scroll.ScrollTo(0, state.Scroll.MaxY())
+	tt.Frame()
+	if state.Scroll.Y() < 200 {
+		t.Fatalf("expected ADE settings to scroll >=200, got %v", state.Scroll.Y())
+	}
+
+	botsRect, ok := tt.Find("Enable Bots plugin")
+	if !ok {
+		t.Fatal("missing Enable Bots plugin toggle")
+	}
+	beforeImg := tt.Image()
+	botsCx, botsCy := int(botsRect.X+botsRect.W*0.75), int(botsRect.Y+botsRect.H/2)
+	beforeThumb := beforeImg.RGBAAt(botsCx, botsCy)
+
+	if err := tt.Click("Enable Agent Self-Control plugin"); err != nil {
+		t.Fatalf("click self-control toggle: %v", err)
+	}
+	rev.Set(rev.Peek() + 1)
+	tt.Frame()
+
+	for _, label := range []string{"frame0", "mid-animation"} {
+		afterImg := tt.Image()
+		afterThumb := afterImg.RGBAAt(botsCx, botsCy)
+		if afterThumb != beforeThumb {
+			t.Fatalf("%s: untouched Bots toggle pixel at (%d,%d) jumped on scrolled rebuild: before=%v after=%v",
+				label, botsCx, botsCy, beforeThumb, afterThumb)
+		}
+		tt.Advance(40 * time.Millisecond)
+	}
+}

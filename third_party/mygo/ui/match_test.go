@@ -968,3 +968,110 @@ func TestFlyInsideOneThatGlides(t *testing.T) {
 		t.Errorf("once over, the hero is at %v (flying %v)", r, flown(tt, hero))
 	}
 }
+
+// TestMatchInsideRemountedTrackScrollAndNestedMatch verifies that Match elements
+// inside a remounted TrackScroll container do not jump by -scrollY and nested
+// non-flying Match children stay locked inside moving Match parents.
+func TestMatchInsideRemountedTrackScrollAndNestedMatch(t *testing.T) {
+	scroll := NewScrollState()
+	rev := NewSignal(0)
+	toggled := NewSignal(false)
+	expanded := NewSignal(false)
+
+	matchTrack := func(id int) *Transition {
+		return &Transition{Colors: true, Position: true, Size: true, Match: matchTile{id}, Animation: lin100}
+	}
+	matchThumb := func(id int) *Transition {
+		return &Transition{Colors: true, Pose: true, Position: true, Size: true, Match: matchTile{id}, Animation: lin100}
+	}
+	renderToggle := func(prefix string, trackID, thumbID int, on bool) {
+		justify := style.Start
+		bg := style.RGB(80, 80, 80)
+		if on {
+			justify = style.End
+			bg = style.RGB(40, 120, 255)
+		}
+		Row().Label(prefix+"-track").Style(
+			style.Width(44), style.Height(26), style.Padding(3),
+			style.Align(style.Center), style.Justify(justify),
+			style.Background(bg), Animate(matchTrack(trackID)),
+		).Children(func() {
+			Box().Label(prefix+"-thumb").Style(
+				style.Width(20), style.Height(20),
+				style.Background(style.RGB(255, 255, 255)), Animate(matchThumb(thumbID)),
+			)
+		})
+	}
+
+	tt := NewTester(func() {
+		Dynamic(func() {
+			_ = rev.Get()
+			on := toggled.Get()
+			exp := expanded.Get()
+			ScrollView().TrackScroll(scroll).Style(style.Width(300), style.Height(200)).Children(func() {
+				Box().Style(style.Height(300))
+				if exp {
+					Box().Style(style.Height(60))
+				}
+				renderToggle("t1", 101, 102, on)
+				Box().Style(style.Height(40))
+				renderToggle("t2", 201, 202, true)
+				Box().Style(style.Height(300))
+			})
+		})
+	}, 300, 200)
+	defer tt.Close()
+	tt.Frame()
+
+	scroll.ScrollTo(0, 240)
+	tt.Frame()
+	if scroll.Y() != 240 {
+		t.Fatalf("scroll Y = %v, want 240", scroll.Y())
+	}
+
+	beforeT1Track := tt.e.shownBox(tt.find("t1-track"))
+	beforeT1Thumb := tt.e.shownBox(tt.find("t1-thumb"))
+	beforeT2Track := tt.e.shownBox(tt.find("t2-track"))
+	beforeT2Thumb := tt.e.shownBox(tt.find("t2-thumb"))
+
+	toggled.Set(true)
+	rev.Set(1)
+	tt.Frame()
+
+	if got := tt.e.shownBox(tt.find("t2-track")); !nearRect(got, beforeT2Track) {
+		t.Fatalf("untouched track jumped on scrolled remount: got %v, want %v", got, beforeT2Track)
+	}
+	if got := tt.e.shownBox(tt.find("t2-thumb")); !nearRect(got, beforeT2Thumb) {
+		t.Fatalf("untouched thumb jumped on scrolled remount: got %v, want %v", got, beforeT2Thumb)
+	}
+	if got := tt.e.shownBox(tt.find("t1-track")); !nearRect(got, beforeT1Track) {
+		t.Fatalf("toggled track jumped on scrolled remount: got %v, want %v", got, beforeT1Track)
+	}
+	if got := tt.e.shownBox(tt.find("t1-thumb")); !nearRect(got, beforeT1Thumb) {
+		t.Fatalf("toggled thumb did not start at previous box: got %v, want %v", got, beforeT1Thumb)
+	}
+
+	tt.Advance(34 * time.Millisecond)
+	halfT1Thumb := tt.e.shownBox(tt.find("t1-thumb"))
+	if !within(halfT1Thumb.Y, beforeT1Thumb.Y, 0.5) || halfT1Thumb.X <= beforeT1Thumb.X {
+		t.Fatalf("toggled thumb halfway = %v, want same Y=%v and sliding right from X=%v", halfT1Thumb, beforeT1Thumb.Y, beforeT1Thumb.X)
+	}
+	settle(tt)
+
+	// Expanding content above shifts t2 down by 60px; thumb must stay inside track.
+	expanded.Set(true)
+	rev.Set(2)
+	tt.Frame()
+	track0 := tt.e.shownBox(tt.find("t2-track"))
+	thumb0 := tt.e.shownBox(tt.find("t2-thumb"))
+	if !nearRect(track0, beforeT2Track) || !nearRect(thumb0, beforeT2Thumb) {
+		t.Fatalf("at shift start: track=%v thumb=%v, want track=%v thumb=%v", track0, thumb0, beforeT2Track, beforeT2Thumb)
+	}
+	tt.Advance(34 * time.Millisecond)
+	trackMid := tt.e.shownBox(tt.find("t2-track"))
+	thumbMid := tt.e.shownBox(tt.find("t2-thumb"))
+	if !within(thumbMid.Y, trackMid.Y+3, 0.5) {
+		t.Fatalf("nested thumb detached from moving track: track=%v thumb=%v", trackMid, thumbMid)
+	}
+	settle(tt)
+}

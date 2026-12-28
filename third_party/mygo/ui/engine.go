@@ -1031,6 +1031,7 @@ func (e *engine) frame(now time.Time) {
 	if e.snap != nil {
 		e.snap.laid()
 	}
+	e.retargetStartedMatches(false)
 	e.fstats.lap(phaseLayout)
 	if inspectorBuilt && e.insp != nil {
 		e.insp.laidOut()
@@ -1062,6 +1063,7 @@ func (e *engine) frame(now time.Time) {
 		e.rehover()
 		e.layout()
 	}
+	e.retargetStartedMatches(true)
 	e.paint()
 	if e.closing {
 		return

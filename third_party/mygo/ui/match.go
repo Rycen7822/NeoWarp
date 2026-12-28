@@ -47,9 +47,10 @@ type matchTable struct {
 	// order they set off; held are the elements left as the elements of
 	// a Match they hold might fly with others (engine.holdForMatch),
 	// until the frame lays out.
-	flying []movingRef
-	held   []movingRef
-	order  []nodeID
+	flying  []movingRef
+	held    []movingRef
+	started []movingRef
+	order   []nodeID
 }
 
 // matchState is an element of a Match: coming from another's box, or,
@@ -506,6 +507,68 @@ func (e *engine) endMatch(id nodeID, m *motionState, ms *matchState) {
 	}
 }
 
+// matchStartOffset computes the initial local position offset for a Match
+// element so it starts at from in window coordinates under ancestor poses.
+func (e *engine) matchStartOffset(id nodeID, from Rect, lifted bool) (float64, float64) {
+	r := e.absRect(id)
+	fx, fy := from.X, from.Y
+	if !lifted {
+		var anc scene.Affine
+		for a := e.n(id).parent; a != 0; a = e.n(a).parent {
+			if e.n(a).flags&(flagPosed|flagMoving) == 0 || e.n(a).kind == kindGroup {
+				continue
+			}
+			if m, ok := e.matrixOf(a, e.absRect(a)); ok {
+				anc = m.Mul(anc)
+			}
+			if e.n(a).lifted {
+				break
+			}
+		}
+		if anc.Set {
+			if inv, ok := anc.Inverse(); ok {
+				fx, fy = inv.Point(fx, fy)
+			}
+		}
+	}
+	return float64(fx - r.X), float64(fy - r.Y)
+}
+
+// retargetStartedMatches reconciles Match offsets started this frame after
+// scroll restoration or post-layout shifts settle before paint.
+func (e *engine) retargetStartedMatches(clear bool) {
+	t, _ := e.matches.(*matchTable)
+	if t == nil || len(t.started) == 0 {
+		return
+	}
+	for _, r := range t.started {
+		if !e.alive(r.id, r.gen) || e.n(r.id).flags&flagMoving == 0 {
+			continue
+		}
+		m := e.ext[r.id].motion
+		ms, _ := m.match.(*matchState)
+		if ms == nil || ms.start || ms.done || ms.lead != nil || ms.hold {
+			continue
+		}
+		pos := m.tracks[propPosition]
+		tr := transitionOf(e.style(r.id))
+		if pos == nil || tr == nil {
+			continue
+		}
+		dx, dy := e.matchStartOffset(r.id, ms.from.box, ms.fly)
+		if pos.value[0] == dx && pos.value[1] == dy {
+			continue
+		}
+		pos.jump([]float64{dx, dy}, pos.at)
+		pos.to([]float64{0, 0}, tr.Animation, pos.at)
+		m.show(e.style(r.id))
+		e.markTree(r.id, dirtyPaint)
+	}
+	if clear {
+		t.started = t.started[:0]
+	}
+}
+
 // matchStart starts the Position and Size tracks of id, of a Match, laid
 // out for the first time at w×h, from the box of the element it came
 // from: the size it shows now; and its look's, with them.
@@ -513,12 +576,15 @@ func (e *engine) matchStart(id nodeID, m *motionState, tr *Transition, w, h floa
 	ms := m.match.(*matchState)
 	ms.start = false
 	ms.w1, ms.h1 = w, h
-	r := e.absRect(id)
+	dx, dy := e.matchStartOffset(id, ms.from.box, ms.fly)
 	now := e.clock()
 	pos := &track{}
-	pos.jump([]float64{float64(ms.from.box.X - r.X), float64(ms.from.box.Y - r.Y)}, now)
+	pos.jump([]float64{dx, dy}, now)
 	pos.to([]float64{0, 0}, tr.Animation, now)
 	m.tracks[propPosition] = pos
+	if t, _ := e.matches.(*matchTable); t != nil {
+		t.started = append(t.started, movingRef{id, e.n(id).gen})
+	}
 	size := &track{}
 	size.jump([]float64{float64(ms.from.box.W), float64(ms.from.box.H)}, now)
 	size.to([]float64{float64(w), float64(h)}, tr.Animation, now)
