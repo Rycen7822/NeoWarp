@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode/utf16"
 )
 
@@ -646,9 +647,45 @@ type token struct {
 	boolVal bool
 }
 
+const maxPooledTokenSliceCap = 512
+
+var tokenSlicePool = sync.Pool{
+	New: func() any {
+		s := make([]token, 0, 64)
+		return &s
+	},
+}
+
+func getTokenSlice(srcLen int) *[]token {
+	sp := tokenSlicePool.Get().(*[]token)
+	s := (*sp)[:0]
+	want := srcLen/3 + 4
+	if cap(s) < want {
+		s = make([]token, 0, want)
+	}
+	*sp = s
+	return sp
+}
+
+func putTokenSlice(sp *[]token) {
+	if sp == nil {
+		return
+	}
+	s := *sp
+	if cap(s) <= maxPooledTokenSliceCap {
+		clear(s)
+		*sp = s[:0]
+		tokenSlicePool.Put(sp)
+	}
+}
+
 func lexStatement(src string) []token {
+	return lexStatementInto(src, make([]token, 0, len(src)/3+4))
+}
+
+func lexStatementInto(src string, out []token) []token {
 	n := len(src)
-	out := make([]token, 0, n/3+4)
+	out = out[:0]
 	prevWasValue := false
 
 	for i := 0; i < n; {
@@ -947,7 +984,10 @@ func parseStatement(raw string, strict bool) (*Statement, bool) {
 			return nil, false
 		}
 	}
-	toks := lexStatement(raw)
+	sp := getTokenSlice(len(raw))
+	toks := lexStatementInto(raw, *sp)
+	*sp = toks
+	defer putTokenSlice(sp)
 	if len(toks) < 3 {
 		return nil, false
 	}

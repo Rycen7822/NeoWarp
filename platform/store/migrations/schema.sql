@@ -119,8 +119,6 @@ CREATE TABLE IF NOT EXISTS chat_items (
 
 CREATE INDEX IF NOT EXISTS idx_chat_items_ordinal
     ON chat_items (session_id, epoch, ordinal);
-CREATE INDEX IF NOT EXISTS idx_chat_items_sequence
-    ON chat_items (session_id, epoch, sequence, ordinal);
 CREATE INDEX IF NOT EXISTS idx_chat_items_sequence_item
     ON chat_items (session_id, epoch, sequence, ordinal, item_id);
 CREATE INDEX IF NOT EXISTS idx_chat_items_user_outline

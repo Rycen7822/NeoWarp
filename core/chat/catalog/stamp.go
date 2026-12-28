@@ -26,18 +26,29 @@ const (
 )
 
 var (
-	reCatalogEnv = regexp.MustCompile(
-		`(?i)^(?:OPENAI|CODEX|ANTHROPIC|CLAUDE|OPENCODE|PI|GROK|XAI|GEMINI|GOOGLE|AWS|AZURE|ANTIGRAVITY|AGY)_|` +
-			`_(?:API_KEY|AUTH_TOKEN|ACCESS_TOKEN|BASE_URL|ENDPOINT)$`,
-	)
-	reCmdJSWrapper = regexp.MustCompile(`(?i)["']?((?:%~dp0|%dp0%)[\\/]?[^"'%*\r\n]+?\.[cm]?js)["']?`)
-	reCmdExeWrap   = regexp.MustCompile(`(?i)["']?((?:%~dp0|%dp0%)[\\/]?[^"'%*\r\n]+?\.exe)["']?`)
-	reJSStubTarget = regexp.MustCompile(`(?:createRequire\([^)]*\)|require|import)\s*\(\s*["'](\.[^"'\r\n]+?\.[cm]?js)["']\s*\)`)
-	rePosixBasedir = regexp.MustCompile(`(?i)^(?:\$basedir(?:_abs|_win)?|\$\{basedir(?:_abs|_win)?\})([\\/].+)$`)
+	stampRegexOnce sync.Once
+	reCatalogEnv   *regexp.Regexp
+	reCmdJSWrapper *regexp.Regexp
+	reCmdExeWrap   *regexp.Regexp
+	reJSStubTarget *regexp.Regexp
+	rePosixBasedir *regexp.Regexp
 	packageSubdirs = map[string]struct{}{
 		"bundle": {}, "dist": {}, "bin": {}, "lib": {}, "cli": {}, "build": {}, "out": {},
 	}
 )
+
+func ensureStampRegexes() {
+	stampRegexOnce.Do(func() {
+		reCatalogEnv = regexp.MustCompile(
+			`(?i)^(?:OPENAI|CODEX|ANTHROPIC|CLAUDE|OPENCODE|PI|GROK|XAI|GEMINI|GOOGLE|AWS|AZURE|ANTIGRAVITY|AGY)_|` +
+				`_(?:API_KEY|AUTH_TOKEN|ACCESS_TOKEN|BASE_URL|ENDPOINT)$`,
+		)
+		reCmdJSWrapper = regexp.MustCompile(`(?i)["']?((?:%~dp0|%dp0%)[\\/]?[^"'%*\r\n]+?\.[cm]?js)["']?`)
+		reCmdExeWrap = regexp.MustCompile(`(?i)["']?((?:%~dp0|%dp0%)[\\/]?[^"'%*\r\n]+?\.exe)["']?`)
+		reJSStubTarget = regexp.MustCompile(`(?:createRequire\([^)]*\)|require|import)\s*\(\s*["'](\.[^"'\r\n]+?\.[cm]?js)["']\s*\)`)
+		rePosixBasedir = regexp.MustCompile(`(?i)^(?:\$basedir(?:_abs|_win)?|\$\{basedir(?:_abs|_win)?\})([\\/].+)$`)
+	})
+}
 
 type InputStampSpec struct {
 	ExecutablePath string
@@ -262,6 +273,7 @@ func stampConfigFile(p string) (string, watchedFileStat) {
 }
 
 func resolveWrapperTarget(wrapperPath string) string {
+	ensureStampRegexes()
 	text, ok := readSmallTextFile(wrapperPath, maxWrapperReadBytes)
 	if !ok {
 		return ""
@@ -313,6 +325,7 @@ func isJSFile(p string) bool {
 }
 
 func matchJSStubTarget(stubPath, text string) string {
+	ensureStampRegexes()
 	if m := reJSStubTarget.FindStringSubmatch(text); len(m) == 2 {
 		return filepath.Clean(filepath.Join(filepath.Dir(stubPath), m[1]))
 	}
@@ -381,6 +394,7 @@ func readSmallTextFile(p string, maxBytes int64) (string, bool) {
 }
 
 func filterAndHashCatalogEnv(env []string) []string {
+	ensureStampRegexes()
 	merged := make(map[string]string)
 	for _, kv := range env {
 		k, v, ok := strings.Cut(kv, "=")

@@ -3349,7 +3349,7 @@ func renderSingleToolBlock(
 			})
 		})
 		ui.Show(hasOutputDrawer, func() {
-			renderReactiveToolOutputDrawer(t, state, openKey, blkMemo)
+			renderReactiveToolOutputDrawer(t, state, actions, row, openKey, blkMemo)
 		})
 		ui.Show(hasDiffDrawer, func() {
 			renderReactiveInlineDiffCard(
@@ -3704,11 +3704,17 @@ func renderViewedImageThumb(ct chatTokens, state *SessionState, imgPath string) 
 func renderReactiveToolOutputDrawer(
 	t kit.Tokens,
 	state *SessionState,
+	actions ChatActions,
+	row *MessageRow,
 	openKey string,
 	blkMemo *ui.Memo[*ToolBlock],
 ) {
 	baseCT := resolveChatTokens(t, state.FontScale.Peek())
 	showFull := state.DisclosureOpenSignal(openKey+":full", false)
+	loadingFull := ui.NewSignal(false)
+	loadFailed := ui.NewSignal(false)
+	alive := true
+	ui.OnCleanup(func() { alive = false })
 	drawerScroll := state.toolScrollState(openKey)
 
 	thenRunMemo := ui.NewMemo(func() thenRunView {
@@ -3791,8 +3797,18 @@ func renderReactiveToolOutputDrawer(
 		}
 		return spans
 	}, sameSpanSlicePtr)
+	outputTruncatedMemo := ui.NewMemo(func() bool {
+		blk := blkMemo.Get()
+		return blk != nil && blk.OutputTruncated
+	})
+	showRemoteLoadBtn := ui.NewMemo(func() bool {
+		return outputTruncatedMemo.Get() && !loadFailed.Get()
+	})
+	showRemoteFailedHint := ui.NewMemo(func() bool {
+		return outputTruncatedMemo.Get() && loadFailed.Get()
+	})
 	showMoreBtn := ui.NewMemo(func() bool {
-		return outDisplay.Get().truncated
+		return !outputTruncatedMemo.Get() && outDisplay.Get().truncated
 	})
 
 	ui.Column().TrackScroll(drawerScroll).Style(
@@ -3910,6 +3926,59 @@ func renderReactiveToolOutputDrawer(
 					renderGhostTextButton(ct, ct.Tokens.T(i18n.KeyChatShowFullOutput), "Show full output", func() {
 						showFull.Set(true)
 					}, s.AlignSelf(s.Start))
+				})
+			})
+			ui.Show(showRemoteLoadBtn, func() {
+				ui.Dynamic(func() {
+					ct := resolveChatTokens(t, state.FontScale.Get())
+					if loadingFull.Get() {
+						ui.Text(ct.Tokens.T(i18n.KeyChatLoadingFullOutput)).Style(
+							ct.sansStyle(ct.CaptionSize, s.Regular),
+							s.TextColor(ct.HintInk),
+							s.AlignSelf(s.Start),
+						)
+						return
+					}
+					renderGhostTextButton(ct, ct.Tokens.T(i18n.KeyChatLoadFullOutput), "Load full output", func() {
+						if loadingFull.Peek() {
+							return
+						}
+						blk := blkMemo.Peek()
+						if blk == nil || blk.ID == "" {
+							return
+						}
+						showFull.Set(true)
+						if actions == nil {
+							loadFailed.Set(true)
+							return
+						}
+						loadingFull.Set(true)
+						loadFailed.Set(false)
+						itemID := blk.ID
+						actions.LoadFullToolOutput(itemID, func(fullOutput string, err error) {
+							if !alive {
+								return
+							}
+							loadingFull.Set(false)
+							if err != nil || fullOutput == "" {
+								loadFailed.Set(true)
+								return
+							}
+							if !replaceRowToolOutput(row, itemID, fullOutput) {
+								state.ReplaceToolOutput(itemID, fullOutput)
+							}
+						})
+					}, s.AlignSelf(s.Start))
+				})
+			})
+			ui.Show(showRemoteFailedHint, func() {
+				ui.Dynamic(func() {
+					ct := resolveChatTokens(t, state.FontScale.Get())
+					ui.Text(ct.Tokens.T(i18n.KeyChatFullOutputUnavailable)).Style(
+						ct.sansStyle(ct.CaptionSize, s.Regular),
+						s.TextColor(ct.HintInk),
+						s.AlignSelf(s.Start),
+					)
 				})
 			})
 		})

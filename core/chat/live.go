@@ -782,7 +782,7 @@ func buildLiveTurnSnapshotLocked(
 				c := *ts.exitCode
 				exitCode = &c
 			}
-			_, wireOutput, wireRawOutput := encodeToolPayloadForWire(toolPayloadInput{
+			enc := encodeToolPayloadForWire(toolPayloadInput{
 				toolName:   ts.toolName,
 				rawInput:   ts.rawInput,
 				rawOutput:  ts.rawOutput,
@@ -804,13 +804,14 @@ func buildLiveTurnSnapshotLocked(
 				ProducerParentRef: ts.producerParentRef,
 				TurnItemID:        turn.turnID,
 				LifecycleState:    lc,
+				OutputTruncated:   enc.outputTruncated,
 				Text:              ts.toolName,
-				OutputHead:        wireOutput,
+				OutputHead:        enc.previewOutput,
 				ToolName:          ts.toolName,
-				RawInput:          bytes.Clone(ts.rawInput),
-				RawOutput:         wireRawOutput,
+				RawInput:          bytes.Clone(enc.rawInput),
+				RawOutput:         enc.rawOutput,
 				FilePath:          ts.filePath,
-				DiffPatch:         ts.diffPatch,
+				DiffPatch:         enc.diffPatch,
 				Added:             ts.added,
 				Removed:           ts.removed,
 				ExitCode:          exitCode,
@@ -3228,7 +3229,7 @@ func (s *Service) handleLiveToolEvent(ctx context.Context, sessionID string, tur
 		return
 	}
 
-	payloadJSON, outputBlob, wireOutput, wireRawOutput := encodeToolPayloadForStorage(toolPayloadInput{
+	enc := encodeToolPayloadForStorage(toolPayloadInput{
 		toolName:   toolName,
 		rawInput:   rawInput,
 		rawOutput:  rawOutput,
@@ -3245,7 +3246,7 @@ func (s *Service) handleLiveToolEvent(ctx context.Context, sessionID string, tur
 	if tsProdID == "" && turn.entry != nil {
 		toolOutBytes := int64(len(outText))
 		if toolOutBytes == 0 {
-			toolOutBytes = int64(len(wireOutput))
+			toolOutBytes = int64(len(enc.previewOutput))
 		}
 		if toolOutBytes == 0 {
 			toolOutBytes = int64(len(rawOutput))
@@ -3267,7 +3268,7 @@ func (s *Service) handleLiveToolEvent(ctx context.Context, sessionID string, tur
 		sessionID: sessionID, epoch: epoch, itemID: itemID, turnID: tid,
 		kind: chatjournal.ItemKindToolCall, role: "tool",
 		producerAgentID: tsProdID, producerParentRef: tsParentRef,
-		lifecycle: lifecycle, payloadJSON: payloadJSON, outputBlob: outputBlob,
+		lifecycle: lifecycle, payloadJSON: enc.payloadJSON, outputBlob: enc.outputBlob,
 		checkClearGen: true, expectedClearGen: turnClearGen,
 	}) {
 		return
@@ -3290,13 +3291,14 @@ func (s *Service) handleLiveToolEvent(ctx context.Context, sessionID string, tur
 		ProducerParentRef: tsParentRef,
 		TurnItemID:        tid,
 		LifecycleState:    lifecycle,
+		OutputTruncated:   enc.outputTruncated,
 		Text:              toolName,
-		OutputHead:        wireOutput,
+		OutputHead:        enc.previewOutput,
 		ToolName:          toolName,
-		RawInput:          rawInput,
-		RawOutput:         wireRawOutput,
+		RawInput:          enc.rawInput,
+		RawOutput:         enc.rawOutput,
 		FilePath:          filePath,
-		DiffPatch:         diffPatch,
+		DiffPatch:         enc.diffPatch,
 		Added:             added,
 		Removed:           removed,
 		ExitCode:          exitCode,
@@ -3586,7 +3588,7 @@ func (s *Service) finalizeLiveTurn(
 			len(snap.rawInput) == 0 && len(snap.rawOutput) == 0 {
 			continue
 		}
-		payloadJSON, outputBlob, wireOutput, wireRawOutput := encodeToolPayloadForStorage(toolPayloadInput{
+		enc := encodeToolPayloadForStorage(toolPayloadInput{
 			toolName:   snap.toolName,
 			rawInput:   snap.rawInput,
 			rawOutput:  snap.rawOutput,
@@ -3605,7 +3607,7 @@ func (s *Service) finalizeLiveTurn(
 				sessionID: sessionID, epoch: epoch, itemID: snap.itemID, turnID: tid,
 				kind: chatjournal.ItemKindToolCall, role: "tool",
 				producerAgentID: snap.producerAgentID, producerParentRef: snap.producerParentRef,
-				lifecycle: snap.lifecycle, payloadJSON: payloadJSON, outputBlob: outputBlob,
+				lifecycle: snap.lifecycle, payloadJSON: enc.payloadJSON, outputBlob: enc.outputBlob,
 				checkClearGen: true, expectedClearGen: turnClearGen,
 			})
 		}
@@ -3618,13 +3620,14 @@ func (s *Service) finalizeLiveTurn(
 				ProducerParentRef: snap.producerParentRef,
 				TurnItemID:        tid,
 				LifecycleState:    snap.lifecycle,
+				OutputTruncated:   enc.outputTruncated,
 				Text:              snap.toolName,
-				OutputHead:        wireOutput,
+				OutputHead:        enc.previewOutput,
 				ToolName:          snap.toolName,
-				RawInput:          snap.rawInput,
-				RawOutput:         wireRawOutput,
+				RawInput:          enc.rawInput,
+				RawOutput:         enc.rawOutput,
 				FilePath:          snap.filePath,
-				DiffPatch:         snap.diffPatch,
+				DiffPatch:         enc.diffPatch,
 				Added:             snap.added,
 				Removed:           snap.removed,
 				ExitCode:          snap.exitCode,
@@ -3980,8 +3983,12 @@ func extractTextBlockSlice(arr []any) string {
 const (
 	maxToolTextDuplicateBytes = 256
 	maxInlineToolOutputBytes  = 32 * 1024
-	toolPreviewHeadBytes      = 24 * 1024
-	toolPreviewTailBytes      = 7 * 1024
+	toolPreviewHeadBytes      = 6 * 1024
+	toolPreviewTailBytes      = 2 * 1024
+	maxInlineToolInputBytes   = 32 * 1024
+	maxInlineToolDiffBytes    = 32 * 1024
+	toolInputPreviewHeadBytes = 6 * 1024
+	toolInputPreviewTailBytes = 2 * 1024
 	maxRawOutputBase64Bytes   = 4 * 1024
 )
 
@@ -4186,28 +4193,116 @@ func compactRawToolOutput(raw json.RawMessage, effectiveOutput, diffPatch string
 	return b
 }
 
-func encodeToolPayloadForWire(in toolPayloadInput) (string, string, json.RawMessage) {
-	payloadJSON, _, previewOutput, compactedRaw := encodeToolPayloadCommon(in, false)
-	return payloadJSON, previewOutput, compactedRaw
+type encodedToolPayload struct {
+	payloadJSON     string
+	outputBlob      []byte
+	previewOutput   string
+	rawInput        json.RawMessage
+	rawOutput       json.RawMessage
+	diffPatch       string
+	outputTruncated bool
 }
 
-func encodeToolPayloadForStorage(in toolPayloadInput) (string, []byte, string, json.RawMessage) {
+func compactRawToolInput(raw json.RawMessage) json.RawMessage {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	if len(trimmed) <= maxInlineToolInputBytes {
+		return raw
+	}
+	var obj any
+	if json.Unmarshal(trimmed, &obj) != nil {
+		b, err := json.Marshal(truncateToolOutputHeadTail(string(trimmed), toolInputPreviewHeadBytes, toolInputPreviewTailBytes))
+		if err != nil {
+			return nil
+		}
+		return b
+	}
+	sanitized, changed := sanitizeToolInputValue(obj, "", 0)
+	if !changed {
+		return raw
+	}
+	b, err := json.Marshal(sanitized)
+	if err != nil {
+		return nil
+	}
+	return b
+}
+
+func sanitizeToolInputValue(v any, keyHint string, depth int) (any, bool) {
+	if depth > 6 {
+		return v, false
+	}
+	switch tv := v.(type) {
+	case string:
+		lowKey := strings.ToLower(keyHint)
+		if ((lowKey == "data" || lowKey == "base64" || lowKey == "image" || lowKey == "image_data") ||
+			(strings.HasPrefix(tv, "data:") && strings.Contains(tv[:min(len(tv), 64)], ";base64,"))) &&
+			len(tv) > maxRawOutputBase64Bytes {
+			return "[omitted base64 payload]", true
+		}
+		if len(tv) > maxInlineToolInputBytes {
+			return truncateToolOutputHeadTail(tv, toolInputPreviewHeadBytes, toolInputPreviewTailBytes), true
+		}
+		return v, false
+	case []any:
+		changed := false
+		for i, elem := range tv {
+			nv, ch := sanitizeToolInputValue(elem, "", depth+1)
+			if ch {
+				tv[i] = nv
+				changed = true
+			}
+		}
+		return tv, changed
+	case map[string]any:
+		changed := false
+		for k, elem := range tv {
+			nv, ch := sanitizeToolInputValue(elem, k, depth+1)
+			if ch {
+				tv[k] = nv
+				changed = true
+			}
+		}
+		return tv, changed
+	default:
+		return v, false
+	}
+}
+
+func compactToolDiffPatch(diff string) string {
+	if len(diff) <= maxInlineToolDiffBytes {
+		return diff
+	}
+	return truncateToolOutputHeadTail(diff, toolPreviewHeadBytes, toolPreviewTailBytes)
+}
+
+func encodeToolPayloadForWire(in toolPayloadInput) encodedToolPayload {
+	return encodeToolPayloadCommon(in, false)
+}
+
+func encodeToolPayloadForStorage(in toolPayloadInput) encodedToolPayload {
 	return encodeToolPayloadCommon(in, true)
 }
 
-func encodeToolPayloadCommon(in toolPayloadInput, compressBlob bool) (string, []byte, string, json.RawMessage) {
+func encodeToolPayloadCommon(in toolPayloadInput, compressBlob bool) encodedToolPayload {
 	effectiveOutput := in.output
 	if strings.TrimSpace(effectiveOutput) == "" {
 		effectiveOutput = extractRawOutputText(in.rawOutput)
 	}
 	var outputBlob []byte
 	previewOutput := effectiveOutput
+	outputTruncated := false
 	if len(effectiveOutput) > maxInlineToolOutputBytes {
+		outputTruncated = true
 		if compressBlob {
 			outputBlob = chatjournal.CompressOutputBlob(effectiveOutput)
 		}
 		previewOutput = truncateToolOutputHeadTail(effectiveOutput, toolPreviewHeadBytes, toolPreviewTailBytes)
 	}
+	compactedInput := compactRawToolInput(in.rawInput)
+	compactedDiff := compactToolDiffPatch(in.diffPatch)
 	compactedRaw := compactRawToolOutput(in.rawOutput, effectiveOutput, in.diffPatch)
 	name := strings.TrimSpace(in.toolName)
 	var body string
@@ -4222,43 +4317,52 @@ func encodeToolPayloadCommon(in toolPayloadInput, compressBlob bool) (string, []
 		}
 	}
 	payload := struct {
-		Text       string          `json:"text,omitempty"`
-		ToolName   string          `json:"tool_name,omitempty"`
-		RawInput   json.RawMessage `json:"raw_input,omitempty"`
-		RawOutput  json.RawMessage `json:"raw_output,omitempty"`
-		Output     string          `json:"output,omitempty"`
-		FilePath   string          `json:"file_path,omitempty"`
-		DiffPatch  string          `json:"diff_patch,omitempty"`
-		Added      int             `json:"added,omitempty"`
-		Removed    int             `json:"removed,omitempty"`
-		ExitCode   *int            `json:"exit_code,omitempty"`
-		IsError    bool            `json:"is_error,omitempty"`
-		Status     string          `json:"status,omitempty"`
-		Lifecycle  string          `json:"lifecycle_state,omitempty"`
-		DurationMs int64           `json:"duration_ms,omitempty"`
+		Text            string          `json:"text,omitempty"`
+		ToolName        string          `json:"tool_name,omitempty"`
+		RawInput        json.RawMessage `json:"raw_input,omitempty"`
+		RawOutput       json.RawMessage `json:"raw_output,omitempty"`
+		Output          string          `json:"output,omitempty"`
+		OutputTruncated bool            `json:"output_truncated,omitempty"`
+		FilePath        string          `json:"file_path,omitempty"`
+		DiffPatch       string          `json:"diff_patch,omitempty"`
+		Added           int             `json:"added,omitempty"`
+		Removed         int             `json:"removed,omitempty"`
+		ExitCode        *int            `json:"exit_code,omitempty"`
+		IsError         bool            `json:"is_error,omitempty"`
+		Status          string          `json:"status,omitempty"`
+		Lifecycle       string          `json:"lifecycle_state,omitempty"`
+		DurationMs      int64           `json:"duration_ms,omitempty"`
 	}{
-		Text:       body,
-		ToolName:   name,
-		RawInput:   in.rawInput,
-		RawOutput:  compactedRaw,
-		Output:     previewOutput,
-		FilePath:   in.filePath,
-		DiffPatch:  in.diffPatch,
-		Added:      in.added,
-		Removed:    in.removed,
-		ExitCode:   in.exitCode,
-		IsError:    in.isError,
-		Status:     in.lifecycle,
-		Lifecycle:  in.lifecycle,
-		DurationMs: in.durationMs,
+		Text:            body,
+		ToolName:        name,
+		RawInput:        compactedInput,
+		RawOutput:       compactedRaw,
+		Output:          previewOutput,
+		OutputTruncated: outputTruncated,
+		FilePath:        in.filePath,
+		DiffPatch:       compactedDiff,
+		Added:           in.added,
+		Removed:         in.removed,
+		ExitCode:        in.exitCode,
+		IsError:         in.isError,
+		Status:          in.lifecycle,
+		Lifecycle:       in.lifecycle,
+		DurationMs:      in.durationMs,
 	}
 	b, _ := json.Marshal(payload)
-	return string(b), outputBlob, previewOutput, compactedRaw
+	return encodedToolPayload{
+		payloadJSON:     string(b),
+		outputBlob:      outputBlob,
+		previewOutput:   previewOutput,
+		rawInput:        compactedInput,
+		rawOutput:       compactedRaw,
+		diffPatch:       compactedDiff,
+		outputTruncated: outputTruncated,
+	}
 }
 
 func encodeToolPayload(in toolPayloadInput) string {
-	payloadJSON, _, _ := encodeToolPayloadForWire(in)
-	return payloadJSON
+	return encodeToolPayloadForWire(in).payloadJSON
 }
 
 func (s *Service) clearActiveTurnState(ctx context.Context, sessionID string) error {

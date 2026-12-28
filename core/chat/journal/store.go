@@ -198,6 +198,50 @@ func (s *Store) GetState(ctx context.Context, sessionID string) (State, error) {
 	return st, err
 }
 
+func (s *Store) GetSessionAndState(ctx context.Context, sessionID string) (Session, State, error) {
+	row := s.reader.QueryRowContext(ctx, `
+		SELECT s.id, s.workspace_id, s.env_id, s.workspace_dir, s.provider_kind, s.provider_session_id,
+		       s.adopted_native_id, s.account_home, s.runtime_fence, s.claim_status, s.owner_pid,
+		       s.owner_started_at, s.lease_expires_at, s.forked_from_session_id, s.forked_through_item_id,
+		       s.provider_handoff_json, s.title, s.created_at, s.updated_at, s.closed_at,
+		       st.session_id, st.epoch, st.last_sequence, st.retained_sequence, st.highest_fence,
+		       st.context_boundary, st.queue_revision, st.queue_pause_json, st.active_turn_item_id,
+		       st.interaction_mode, st.permission_mode, st.thread_goal_json, st.context_usage_json,
+		       st.last_activity_at
+		FROM chat_sessions s
+		JOIN chat_state st ON st.session_id = s.id
+		WHERE s.id = ?`, sessionID)
+	var out Session
+	var st State
+	var forkedFrom, closedAt sql.NullString
+	var createdRaw, updatedRaw string
+	err := row.Scan(
+		&out.ID, &out.WorkspaceID, &out.EnvID, &out.WorkspaceDir, &out.ProviderKind,
+		&out.ProviderSessionID, &out.AdoptedNativeID, &out.AccountHome, &out.RuntimeFence,
+		&out.ClaimStatus, &out.OwnerPID, &out.OwnerStartedAt, &out.LeaseExpiresAt,
+		&forkedFrom, &out.ForkedThroughItemID, &out.ProviderHandoffJSON, &out.Title,
+		&createdRaw, &updatedRaw, &closedAt,
+		&st.SessionID, &st.Epoch, &st.LastSequence, &st.RetainedSequence, &st.HighestFence,
+		&st.ContextBoundary, &st.QueueRevision, &st.QueuePauseJSON, &st.ActiveTurnItemID,
+		&st.InteractionMode, &st.PermissionMode, &st.ThreadGoalJSON, &st.ContextUsageJSON,
+		&st.LastActivityAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Session{}, State{}, ErrNotFound
+	}
+	if err != nil {
+		return Session{}, State{}, err
+	}
+	out.ForkedFromSessionID = forkedFrom.String
+	out.CreatedAt = ParseTime(createdRaw)
+	out.UpdatedAt = ParseTime(updatedRaw)
+	if closedAt.Valid && closedAt.String != "" {
+		t := ParseTime(closedAt.String)
+		out.ClosedAt = &t
+	}
+	return out, st, nil
+}
+
 // RecordCommandReceipt inserts or returns an idempotent receipt; returns
 // ErrReceiptConflict if (operation_id, caller_key) exists with a different method/fingerprint.
 func (s *Store) RecordCommandReceipt(ctx context.Context, rec CommandReceipt) (CommandReceipt, bool, error) {
@@ -346,6 +390,14 @@ func (s *Store) UpsertItem(ctx context.Context, item Item) error {
 		); err != nil {
 			return err
 		}
+		if item.Kind == ItemKindMessage && item.Role == "user" {
+			if _, err := tx.ExecContext(ctx, `
+				DELETE FROM chat_outline_cache WHERE session_id = ? AND epoch = ?`,
+				item.SessionID, item.Epoch,
+			); err != nil {
+				return err
+			}
+		}
 		_, err = tx.ExecContext(ctx, `
 			UPDATE chat_state
 			SET epoch = CASE WHEN epoch = '' THEN ? ELSE epoch END,
@@ -405,9 +457,10 @@ func (s *Store) UpsertItems(ctx context.Context, items []Item) error {
 	return s.withWriteTx(ctx, func(tx *sql.Tx) error {
 		checkedEpochs := make(map[string]string, 1)
 		type stateUpdate struct {
-			epoch    string
-			maxSeq   int64
-			activity time.Time
+			epoch             string
+			maxSeq            int64
+			activity          time.Time
+			invalidateOutline bool
 		}
 		updates := make(map[string]stateUpdate, 1)
 		const upsertSQL = `
@@ -479,9 +532,20 @@ func (s *Store) UpsertItems(ctx context.Context, items []Item) error {
 			if item.UpdatedAt.After(up.activity) {
 				up.activity = item.UpdatedAt
 			}
+			if item.Kind == ItemKindMessage && item.Role == "user" {
+				up.invalidateOutline = true
+			}
 			updates[item.SessionID] = up
 		}
 		for sid, up := range updates {
+			if up.invalidateOutline {
+				if _, err := tx.ExecContext(ctx, `
+					DELETE FROM chat_outline_cache WHERE session_id = ? AND epoch = ?`,
+					sid, up.epoch,
+				); err != nil {
+					return err
+				}
+			}
 			if _, err := tx.ExecContext(ctx, `
 				UPDATE chat_state
 				SET epoch = CASE WHEN epoch = '' THEN ? ELSE epoch END,
@@ -567,6 +631,12 @@ func (s *Store) DeleteItem(ctx context.Context, sessionID, epoch, itemID string,
 		if _, err := tx.ExecContext(ctx, `
 			DELETE FROM chat_items WHERE session_id = ? AND epoch = ? AND item_id = ?`,
 			sessionID, epoch, itemID,
+		); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `
+			DELETE FROM chat_outline_cache WHERE session_id = ? AND epoch = ?`,
+			sessionID, epoch,
 		); err != nil {
 			return err
 		}
@@ -787,16 +857,52 @@ func (s *Store) ReadHistoryPage(ctx context.Context, sessionID string, req Histo
 	}
 
 	var outline []OutlineItem
+	var outlineCacheWrite *OutlineCache
 	if req.BeforeSequence <= 0 {
-		outline, err = queryUserOutline(ctx, tx, sessionID, epoch)
-		if err != nil {
+		var userCount, maxUserSeq int64
+		if err := tx.QueryRowContext(ctx, `
+			SELECT COUNT(*), COALESCE(MAX(sequence), 0)
+			FROM chat_items
+			WHERE session_id = ? AND epoch = ?
+			  AND kind = ? AND role = 'user'`,
+			sessionID, epoch, string(ItemKindMessage),
+		).Scan(&userCount, &maxUserSeq); err != nil {
 			return HistoryPage{}, err
+		}
+		if userCount > 0 {
+			cached, hit, err := readValidOutlineCacheTx(ctx, tx, sessionID, epoch, maxUserSeq, userCount)
+			if err != nil {
+				return HistoryPage{}, err
+			}
+			if hit {
+				outline = cached
+			} else {
+				outline, err = queryUserOutline(ctx, tx, sessionID, epoch)
+				if err != nil {
+					return HistoryPage{}, err
+				}
+				if raw, merr := json.Marshal(outline); merr == nil {
+					outlineCacheWrite = &OutlineCache{
+						SessionID:      sessionID,
+						Epoch:          epoch,
+						SourceSequence: maxUserSeq,
+						SourceRevision: userCount,
+						BudgetBytes:    len(raw),
+						OutlineJSON:    string(raw),
+					}
+				}
+			}
 		}
 	}
 
 	var beforeSeq int64
 	if len(selected) > 0 {
 		beforeSeq = selected[0].Sequence
+	}
+
+	_ = tx.Rollback()
+	if outlineCacheWrite != nil {
+		_ = s.WriteOutlineCache(ctx, *outlineCacheWrite)
 	}
 
 	return HistoryPage{
@@ -817,24 +923,74 @@ const chatItemSelectCols = `
 		       payload_json, NULL, created_at, updated_at
 		FROM chat_items`
 
-func scanChatItem(sc interface{ Scan(...any) error }) (Item, error) {
-	var it Item
-	var turnID, agentID, parentRef sql.NullString
-	var kindRaw, createdRaw, updatedRaw string
-	if err := sc.Scan(
-		&it.SessionID, &it.Epoch, &it.ItemID, &it.Ordinal, &it.Revision, &it.Sequence,
-		&turnID, &kindRaw, &it.Role, &agentID, &parentRef, &it.LifecycleState,
-		&it.PayloadJSON, &it.OutputBlob, &createdRaw, &updatedRaw,
-	); err != nil {
+type chatItemScanner struct {
+	it         Item
+	turnID     sql.NullString
+	agentID    sql.NullString
+	parentRef  sql.NullString
+	kindRaw    string
+	createdRaw string
+	updatedRaw string
+	dests      [16]any
+}
+
+func newChatItemScanner() *chatItemScanner {
+	sc := &chatItemScanner{}
+	sc.dests = [16]any{
+		&sc.it.SessionID, &sc.it.Epoch, &sc.it.ItemID, &sc.it.Ordinal, &sc.it.Revision, &sc.it.Sequence,
+		&sc.turnID, &sc.kindRaw, &sc.it.Role, &sc.agentID, &sc.parentRef, &sc.it.LifecycleState,
+		&sc.it.PayloadJSON, &sc.it.OutputBlob, &sc.createdRaw, &sc.updatedRaw,
+	}
+	return sc
+}
+
+func (sc *chatItemScanner) scan(src interface{ Scan(...any) error }) (Item, error) {
+	sc.turnID = sql.NullString{}
+	sc.agentID = sql.NullString{}
+	sc.parentRef = sql.NullString{}
+	sc.it.OutputBlob = nil
+	if err := src.Scan(sc.dests[:]...); err != nil {
 		return Item{}, err
 	}
-	it.TurnItemID = turnID.String
-	it.Kind = ItemKind(kindRaw)
-	it.ProducerAgentID = agentID.String
-	it.ProducerParentRef = parentRef.String
-	it.CreatedAt = ParseTime(createdRaw)
-	it.UpdatedAt = ParseTime(updatedRaw)
-	return it, nil
+	out := sc.it
+	out.TurnItemID = sc.turnID.String
+	out.Kind = ItemKind(sc.kindRaw)
+	out.ProducerAgentID = sc.agentID.String
+	out.ProducerParentRef = sc.parentRef.String
+	out.CreatedAt = ParseTime(sc.createdRaw)
+	out.UpdatedAt = ParseTime(sc.updatedRaw)
+	return out, nil
+}
+
+func scanChatItem(sc interface{ Scan(...any) error }) (Item, error) {
+	return newChatItemScanner().scan(sc)
+}
+
+func readValidOutlineCacheTx(
+	ctx context.Context, tx *sql.Tx, sessionID, epoch string, wantSeq, wantCount int64,
+) ([]OutlineItem, bool, error) {
+	var srcSeq, srcRev int64
+	var raw string
+	err := tx.QueryRowContext(ctx, `
+		SELECT source_sequence, source_revision, outline_json
+		FROM chat_outline_cache
+		WHERE session_id = ? AND epoch = ?`,
+		sessionID, epoch,
+	).Scan(&srcSeq, &srcRev, &raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	if srcSeq != wantSeq || srcRev != wantCount {
+		return nil, false, nil
+	}
+	var out []OutlineItem
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		return nil, false, nil
+	}
+	return out, true, nil
 }
 
 func queryLatestTurn(ctx context.Context, tx *sql.Tx, sessionID, epoch string) (*Item, error) {
@@ -1071,8 +1227,9 @@ func queryPaginatedWindow(
 		return true
 	}
 
+	scanner := newChatItemScanner()
 	for rows.Next() {
-		it, err := scanChatItem(rows)
+		it, err := scanner.scan(rows)
 		if err != nil {
 			return nil, 0, false, err
 		}
@@ -1181,8 +1338,9 @@ func querySequenceRange(
 	}
 	defer rows.Close()
 	var out []Item
+	scanner := newChatItemScanner()
 	for rows.Next() {
-		it, err := scanChatItem(rows)
+		it, err := scanner.scan(rows)
 		if err != nil {
 			return nil, err
 		}

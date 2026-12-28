@@ -33,16 +33,18 @@ type Watcher struct {
 	idleInterval time.Duration
 	burstWindow  time.Duration
 
-	mu        sync.Mutex
-	started   bool
-	rev       uint64
-	lastFP    string
-	latest    Snapshot
-	fastUntil time.Time
-	nudgeCh   chan struct{}
-	stopCh    chan struct{}
-	doneCh    chan struct{}
-	stopOnce  sync.Once
+	mu                sync.Mutex
+	started           bool
+	rev               uint64
+	lastFP            string
+	cachedSwarmDir    string
+	cachedAppDataRoot string
+	latest            Snapshot
+	fastUntil         time.Time
+	nudgeCh           chan struct{}
+	stopCh            chan struct{}
+	doneCh            chan struct{}
+	stopOnce          sync.Once
 }
 
 func NewWatcher(cfg WatcherConfig) *Watcher {
@@ -175,9 +177,36 @@ func (w *Watcher) nextPollInterval(now time.Time) time.Duration {
 	return w.idleInterval
 }
 
-func (w *Watcher) pollOnce(ctx context.Context) {
+func (w *Watcher) resolveDirCached(ctx context.Context) (string, string, bool) {
+	w.mu.Lock()
+	dir := w.cachedSwarmDir
+	root := w.cachedAppDataRoot
+	w.mu.Unlock()
+	if dir != "" && root != "" {
+		if info, err := os.Lstat(filepath.Join(dir, "swarm.json")); err == nil && info.Mode().IsRegular() {
+			return dir, root, true
+		}
+	}
 	swarmDir, appDataRoot, ok, err := ResolveSwarmDir(ctx, w.cfg.Resolve)
 	if err != nil || !ok {
+		if dir != "" {
+			w.mu.Lock()
+			w.cachedSwarmDir = ""
+			w.cachedAppDataRoot = ""
+			w.mu.Unlock()
+		}
+		return "", "", false
+	}
+	w.mu.Lock()
+	w.cachedSwarmDir = swarmDir
+	w.cachedAppDataRoot = appDataRoot
+	w.mu.Unlock()
+	return swarmDir, appDataRoot, true
+}
+
+func (w *Watcher) pollOnce(ctx context.Context) {
+	swarmDir, appDataRoot, ok := w.resolveDirCached(ctx)
+	if !ok {
 		return
 	}
 	fp := computeSwarmFingerprint(swarmDir, appDataRoot, w.Latest().Members)

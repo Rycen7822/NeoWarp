@@ -456,6 +456,166 @@ func ResolveAntigravityFullStep(transcriptPath, stepIndex string) (*ChatMessage,
 	return msg, found
 }
 
+const maxCachedFullTranscriptFiles = 32
+
+type antigravityFullIndexEntry struct {
+	size    int64
+	mtime   int64
+	offsets map[string]int64
+	usedSeq uint64
+}
+
+var antigravityFullIndexCache = struct {
+	mu      sync.Mutex
+	seq     uint64
+	entries map[string]*antigravityFullIndexEntry
+}{
+	entries: make(map[string]*antigravityFullIndexEntry),
+}
+
+func getOrBuildAntigravityFullOffsets(fullPath string) (map[string]int64, bool) {
+	info, err := os.Lstat(fullPath)
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, false
+	}
+	sz := info.Size()
+	mt := info.ModTime().UTC().UnixNano()
+
+	antigravityFullIndexCache.mu.Lock()
+	if ent, ok := antigravityFullIndexCache.entries[fullPath]; ok && ent.size == sz && ent.mtime == mt {
+		antigravityFullIndexCache.seq++
+		ent.usedSeq = antigravityFullIndexCache.seq
+		offsets := ent.offsets
+		antigravityFullIndexCache.mu.Unlock()
+		return offsets, true
+	}
+	antigravityFullIndexCache.mu.Unlock()
+
+	offsets, err := indexAntigravityFullStepOffsets(fullPath)
+	if err != nil {
+		return nil, false
+	}
+
+	antigravityFullIndexCache.mu.Lock()
+	if len(antigravityFullIndexCache.entries) >= maxCachedFullTranscriptFiles {
+		var oldestKey string
+		var oldestSeq uint64
+		for k, v := range antigravityFullIndexCache.entries {
+			if oldestKey == "" || v.usedSeq < oldestSeq {
+				oldestKey = k
+				oldestSeq = v.usedSeq
+			}
+		}
+		if oldestKey != "" {
+			delete(antigravityFullIndexCache.entries, oldestKey)
+		}
+	}
+	antigravityFullIndexCache.seq++
+	antigravityFullIndexCache.entries[fullPath] = &antigravityFullIndexEntry{
+		size:    sz,
+		mtime:   mt,
+		offsets: offsets,
+		usedSeq: antigravityFullIndexCache.seq,
+	}
+	antigravityFullIndexCache.mu.Unlock()
+	return offsets, true
+}
+
+func indexAntigravityFullStepOffsets(fullPath string) (map[string]int64, error) {
+	f, err := os.Open(fullPath)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+
+	out := make(map[string]int64)
+	reader := bufio.NewReaderSize(f, 64<<10)
+	var offset int64
+	var linePrefix []byte
+	for {
+		lineStart := offset
+		linePrefix = linePrefix[:0]
+		for {
+			frag, rerr := reader.ReadSlice('\n')
+			offset += int64(len(frag))
+			if len(linePrefix) < 512 {
+				need := min(512-len(linePrefix), len(frag))
+				linePrefix = append(linePrefix, frag[:need]...)
+			}
+			if errors.Is(rerr, bufio.ErrBufferFull) {
+				continue
+			}
+			if len(linePrefix) > 0 {
+				if step, ok := extractStepIndexFast(linePrefix); ok {
+					out[step] = lineStart
+				}
+			}
+			if rerr != nil {
+				if errors.Is(rerr, io.EOF) {
+					return out, nil
+				}
+				return out, rerr
+			}
+			break
+		}
+	}
+}
+
+var stepIndexKeyBytes = []byte(`"step_index"`)
+
+func extractStepIndexFast(prefix []byte) (string, bool) {
+	idx := bytes.Index(prefix, stepIndexKeyBytes)
+	if idx < 0 {
+		return "", false
+	}
+	p := prefix[idx+len(stepIndexKeyBytes):]
+	for len(p) > 0 && (p[0] == ' ' || p[0] == '\t' || p[0] == ':') {
+		p = p[1:]
+	}
+	if len(p) == 0 {
+		return "", false
+	}
+	if p[0] == '"' {
+		p = p[1:]
+		end := bytes.IndexByte(p, '"')
+		if end <= 0 {
+			return "", false
+		}
+		return string(p[:end]), true
+	}
+	end := 0
+	for end < len(p) && p[end] >= '0' && p[end] <= '9' {
+		end++
+	}
+	if end == 0 {
+		return "", false
+	}
+	return string(p[:end]), true
+}
+
+func readAntigravityFullStepAt(fullPath string, offset int64) (*ChatMessage, bool) {
+	f, err := os.Open(fullPath)
+	if err != nil {
+		return nil, false
+	}
+	defer func() { _ = f.Close() }()
+	if offset > 0 {
+		if _, err := f.Seek(offset, io.SeekStart); err != nil {
+			return nil, false
+		}
+	}
+	raw, err := readBoundedDecoderLine(bufio.NewReaderSize(f, 32<<10), MaxTranscriptRecordBytes)
+	if len(raw) == 0 || (err != nil && !errors.Is(err, io.EOF)) {
+		return nil, false
+	}
+	rec := parseJSONMap(string(raw))
+	if rec == nil {
+		return nil, false
+	}
+	_, msg := DecodeAntigravityRecord(rec)
+	return msg, msg != nil
+}
+
 // NewAntigravityLineDecoderForFile returns an Antigravity LineDecoder that resolves
 // truncated_fields from sibling transcript_full.jsonl when available, else compact line.
 func NewAntigravityLineDecoderForFile(transcriptPath string) LineDecoder {
@@ -464,31 +624,32 @@ func NewAntigravityLineDecoderForFile(transcriptPath string) LineDecoder {
 		return DecodeAntigravityLine
 	}
 	var (
-		mu       sync.Mutex
-		cachedSz int64
-		cachedMt int64
-		byStep   map[string]*ChatMessage
+		mu      sync.Mutex
+		offsets map[string]int64
+		loaded  bool
 	)
 	lookup := func(step string) (*ChatMessage, bool) {
-		info, err := os.Lstat(fullPath)
-		if err != nil || !info.Mode().IsRegular() {
+		mu.Lock()
+		if !loaded {
+			if idx, ok := getOrBuildAntigravityFullOffsets(fullPath); ok {
+				offsets = idx
+			}
+			loaded = true
+		}
+		off, ok := offsets[step]
+		mu.Unlock()
+		if !ok {
+			if idx, ok2 := getOrBuildAntigravityFullOffsets(fullPath); ok2 {
+				mu.Lock()
+				offsets = idx
+				off, ok = offsets[step]
+				mu.Unlock()
+			}
+		}
+		if !ok {
 			return nil, false
 		}
-		sz := info.Size()
-		mt := info.ModTime().UTC().UnixNano()
-		mu.Lock()
-		defer mu.Unlock()
-		if byStep == nil || sz != cachedSz || mt != cachedMt {
-			loaded, lerr := loadAntigravityFullStepIndex(fullPath, "")
-			if lerr != nil {
-				return nil, false
-			}
-			byStep = loaded
-			cachedSz = sz
-			cachedMt = mt
-		}
-		msg, ok := byStep[step]
-		return msg, ok
+		return readAntigravityFullStepAt(fullPath, off)
 	}
 	return func(line, _ string) *ChatMessage {
 		rec := parseJSONMap(line)
@@ -510,9 +671,7 @@ func NewAntigravityLineDecoderForFile(transcriptPath string) LineDecoder {
 			return msg
 		}
 		if fullMsg, found := lookup(step); found && fullMsg != nil {
-			cp := *fullMsg
-			cp.Blocks = append([]ChatBlock(nil), fullMsg.Blocks...)
-			return &cp
+			return fullMsg
 		}
 		return msg
 	}

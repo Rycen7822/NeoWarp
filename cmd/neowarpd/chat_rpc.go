@@ -191,6 +191,7 @@ func (d *Daemon) registerChatMethods() {
 		guardedChatSessionHandler(d, func(p chat.CompactSessionRequest) string { return p.SessionID }, (*chat.Service).CompactSession),
 	)
 	d.server.Register(rpcv1.MethodChatHistoryPage, d.handleChatHistoryPage)
+	d.server.Register(rpcv1.MethodChatItemOutput, d.handleChatItemOutput)
 	d.server.Register(rpcv1.MethodChatQueueList, d.handleChatQueueList)
 	d.server.Register(
 		rpcv1.MethodChatQueueEdit,
@@ -393,6 +394,16 @@ func (d *Daemon) handleChatSessionClear(ctx context.Context, raw json.RawMessage
 		}
 		d.stopSwarmWatcher(res.SessionID)
 		return res, nil
+	})
+}
+
+func (d *Daemon) handleChatItemOutput(ctx context.Context, raw json.RawMessage) (any, error) {
+	params, err := decodeParams[chat.ItemOutputRequest](raw)
+	if err != nil {
+		return nil, err
+	}
+	return d.withChatService(ctx, func(svc *chat.Service) (any, error) {
+		return svc.ReadItemOutput(ctx, params)
 	})
 }
 

@@ -280,6 +280,7 @@ func buildReadOnlyURI(absPath string, busyTimeoutMs int) string {
 	q := url.Values{}
 	q.Set("mode", "ro")
 	q.Add("_pragma", "query_only(ON)")
+	q.Add("_pragma", "cache_size(-512)")
 	q.Add("_pragma", fmt.Sprintf("busy_timeout(%d)", busyTimeoutMs))
 	u := url.URL{
 		Scheme:   "file",

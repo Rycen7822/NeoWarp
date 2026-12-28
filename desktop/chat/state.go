@@ -236,6 +236,7 @@ type ToolBlock struct {
 	EndLine          int
 	Command          string
 	Output           string
+	OutputTruncated  bool
 	ThenRunCommand   string
 	ThenRunStatus    string
 	Status           ToolStatus
@@ -856,6 +857,7 @@ type ChatActions interface {
 	OpenUIAction(messageID string, ev openui.ActionEvent)
 	JumpToOutline(entry OutlineEntry)
 	SearchHistory(query, anchorID string) []FindMatch
+	LoadFullToolOutput(itemID string, done func(fullOutput string, err error))
 }
 
 type CallbackActions struct {
@@ -897,6 +899,7 @@ type CallbackActions struct {
 	OnOpenUIAction        func(messageID string, ev openui.ActionEvent)
 	OnJumpToOutline       func(entry OutlineEntry)
 	OnSearchHistory       func(query, anchorID string) []FindMatch
+	OnLoadFullToolOutput  func(itemID string, done func(fullOutput string, err error))
 	OnSendPrompt          func(prompt string)
 	OnTaskToggle          func(rowID string, line int, checked bool)
 }
@@ -1138,6 +1141,16 @@ func (a *CallbackActions) SearchHistory(query, anchorID string) []FindMatch {
 		return a.OnSearchHistory(query, anchorID)
 	}
 	return nil
+}
+
+func (a *CallbackActions) LoadFullToolOutput(itemID string, done func(fullOutput string, err error)) {
+	if a != nil && a.OnLoadFullToolOutput != nil {
+		a.OnLoadFullToolOutput(itemID, done)
+		return
+	}
+	if done != nil {
+		done("", fmt.Errorf("full tool output unavailable"))
+	}
 }
 
 // SendPrompt dispatches prompt via OnSendPrompt, falling back to OnSend.
@@ -1821,6 +1834,49 @@ func (s *SessionState) toolScrollState(key string) *ui.ScrollState {
 	sc := ui.NewScrollState()
 	s.toolScroll[key] = sc
 	return sc
+}
+
+// ReplaceToolOutput updates a truncated tool block's output in place across main and worker rows.
+func (s *SessionState) ReplaceToolOutput(itemID, fullOutput string) bool {
+	if s == nil || itemID == "" {
+		return false
+	}
+	if replaceToolOutputInRows(s.Rows.Peek(), itemID, fullOutput) {
+		return true
+	}
+	for _, w := range s.Workers.Peek() {
+		if w.Transcript != nil && w.Transcript != s && w.Transcript.ReplaceToolOutput(itemID, fullOutput) {
+			return true
+		}
+	}
+	return false
+}
+
+func replaceToolOutputInRows(rows []*MessageRow, itemID, fullOutput string) bool {
+	for _, r := range rows {
+		if replaceRowToolOutput(r, itemID, fullOutput) {
+			return true
+		}
+	}
+	return false
+}
+
+func replaceRowToolOutput(r *MessageRow, itemID, fullOutput string) bool {
+	if r == nil || itemID == "" {
+		return false
+	}
+	blocks := r.Tools.Peek()
+	for i := range blocks {
+		if blocks[i].ID != itemID {
+			continue
+		}
+		updated := slices.Clone(blocks)
+		updated[i].Output = fullOutput
+		updated[i].OutputTruncated = false
+		r.SetTools(updated)
+		return true
+	}
+	return false
 }
 
 func (s *SessionState) isDisclosureManuallyOpen(key string) bool {

@@ -8,7 +8,7 @@ import (
 // ParseMentions extracts ordered unique @member recipients and @all presence
 // constrained to registered swarm members so code symbols are not misclassified.
 func ParseMentions(text string, knownMembers map[string]bool) ([]string, bool) {
-	if text == "" {
+	if text == "" || strings.IndexByte(text, '@') < 0 {
 		return nil, false
 	}
 	matches := reMentionToken.FindAllStringSubmatch(text, -1)

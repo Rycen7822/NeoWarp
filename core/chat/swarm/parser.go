@@ -852,11 +852,12 @@ func ReadWorkerTranscript(appDataRoot, workerConvID string, afterStep, limit int
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 64<<10), maxBoardLineBytes)
 
-	var allItems []WorkerStepItem
+	var filtered []WorkerStepItem
+	totalSteps := 0
 	lastStep := -1
 	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" {
+		rawLine := bytes.TrimSpace(sc.Bytes())
+		if len(rawLine) == 0 {
 			continue
 		}
 		var hdr struct {
@@ -865,17 +866,35 @@ func ReadWorkerTranscript(appDataRoot, workerConvID string, afterStep, limit int
 			Type      string `json:"type"`
 			Status    string `json:"status"`
 			Content   string `json:"content"`
+			Model     string `json:"model"`
 			ExitCode  *int   `json:"exit_code"`
+			Usage     *struct {
+				InputTokens     int64 `json:"input_tokens"`
+				CacheReadTokens int64 `json:"cache_read_input_tokens"`
+				OutputTokens    int64 `json:"output_tokens"`
+			} `json:"usage"`
 		}
-		if json.Unmarshal([]byte(line), &hdr) != nil {
+		if json.Unmarshal(rawLine, &hdr) != nil {
 			continue
 		}
 		if hdr.StepIndex > lastStep {
 			lastStep = hdr.StepIndex
 		}
+		if afterStep >= 0 && hdr.StepIndex <= afterStep {
+			if hdr.Model != "" && page.Model == "" {
+				page.Model = hdr.Model
+			}
+			if hdr.Usage != nil {
+				page.Usage.InputTokens += hdr.Usage.InputTokens
+				page.Usage.CacheReadTokens += hdr.Usage.CacheReadTokens
+				page.Usage.OutputTokens += hdr.Usage.OutputTokens
+			}
+			continue
+		}
 		if hdr.StepIndex == 0 && hdr.Type == "SYSTEM_MESSAGE" {
 			if brief := extractWorkerAssignment(hdr.Content); brief != "" {
-				allItems = append(allItems, WorkerStepItem{
+				totalSteps++
+				filtered = append(filtered, WorkerStepItem{
 					StepIndex: 0,
 					Kind:      "assignment",
 					Role:      "system",
@@ -885,7 +904,7 @@ func ReadWorkerTranscript(appDataRoot, workerConvID string, afterStep, limit int
 			}
 			continue
 		}
-		msg := decoder(line, "step")
+		msg := decoder(string(rawLine), "step")
 		if msg == nil {
 			continue
 		}
@@ -932,19 +951,13 @@ func ReadWorkerTranscript(appDataRoot, workerConvID string, afterStep, limit int
 			default:
 				continue
 			}
-			allItems = append(allItems, item)
+			totalSteps++
+			filtered = append(filtered, item)
 		}
 	}
 
-	page.TotalSteps = len(allItems)
+	page.TotalSteps = totalSteps
 	page.LastStepIndex = lastStep
-	var filtered []WorkerStepItem
-	for _, it := range allItems {
-		if afterStep >= 0 && it.StepIndex <= afterStep {
-			continue
-		}
-		filtered = append(filtered, it)
-	}
 	if len(filtered) > limit {
 		page.HasMore = true
 		start := len(filtered) - limit

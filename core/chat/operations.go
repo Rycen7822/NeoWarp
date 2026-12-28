@@ -377,16 +377,26 @@ func (s *Service) ListSessions(ctx context.Context, req ListSessionsRequest) ([]
 	return sessions, nil
 }
 
+type ItemOutputRequest struct {
+	SessionID string `json:"session_id"`
+	Epoch     string `json:"epoch,omitempty"`
+	ItemID    string `json:"item_id"`
+}
+
+type ItemOutputResult struct {
+	SessionID string `json:"session_id"`
+	Epoch     string `json:"epoch"`
+	ItemID    string `json:"item_id"`
+	Output    string `json:"output"`
+	Found     bool   `json:"found"`
+}
+
 func (s *Service) GetSession(ctx context.Context, sessionID string) (SessionSnapshot, error) {
 	return s.loadSessionSnapshot(ctx, sessionID)
 }
 
 func (s *Service) loadSessionSnapshot(ctx context.Context, sessionID string) (SessionSnapshot, error) {
-	sess, err := s.journal.GetSession(ctx, sessionID)
-	if err != nil {
-		return SessionSnapshot{}, err
-	}
-	state, err := s.journal.GetState(ctx, sessionID)
+	sess, state, err := s.journal.GetSessionAndState(ctx, sessionID)
 	if err != nil {
 		return SessionSnapshot{}, err
 	}
@@ -1348,6 +1358,37 @@ func (s *Service) HistoryPage(ctx context.Context, req HistoryPageRequest) (chat
 		Limit:          req.Limit,
 		BudgetBytes:    req.BudgetBytes,
 	})
+}
+
+func (s *Service) ReadItemOutput(ctx context.Context, req ItemOutputRequest) (ItemOutputResult, error) {
+	sessionID := strings.TrimSpace(req.SessionID)
+	itemID := strings.TrimSpace(req.ItemID)
+	if sessionID == "" || itemID == "" {
+		return ItemOutputResult{}, fmt.Errorf("%w: session_id and item_id are required", ErrInvalidArgument)
+	}
+	epoch, err := s.resolveEpoch(ctx, sessionID, req.Epoch)
+	if err != nil {
+		return ItemOutputResult{}, err
+	}
+	blob, err := s.journal.ReadItemOutputBlob(ctx, sessionID, epoch, itemID)
+	if errors.Is(err, chatjournal.ErrNotFound) {
+		return ItemOutputResult{
+			SessionID: sessionID,
+			Epoch:     epoch,
+			ItemID:    itemID,
+			Found:     false,
+		}, nil
+	}
+	if err != nil {
+		return ItemOutputResult{}, err
+	}
+	return ItemOutputResult{
+		SessionID: sessionID,
+		Epoch:     epoch,
+		ItemID:    itemID,
+		Output:    string(blob),
+		Found:     len(blob) > 0,
+	}, nil
 }
 
 func (s *Service) ListQueue(ctx context.Context, sessionID, explicitEpoch string) (QueueListResult, error) {

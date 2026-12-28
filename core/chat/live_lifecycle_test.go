@@ -5036,15 +5036,20 @@ func TestToolPayloadDedupBlobSpillPrunerTransientAndUsageThrottle(t *testing.T) 
 		t.Fatalf("tool payload not compacted/spilled: payloadLen=%d rawLen=%d", len(toolPayload), len(bigReadText))
 	}
 	var parsed struct {
-		Text      string          `json:"text"`
-		Output    string          `json:"output"`
-		RawOutput json.RawMessage `json:"raw_output"`
+		Text            string          `json:"text"`
+		Output          string          `json:"output"`
+		OutputTruncated bool            `json:"output_truncated"`
+		RawOutput       json.RawMessage `json:"raw_output"`
 	}
 	if err := json.Unmarshal([]byte(toolPayload), &parsed); err != nil {
 		t.Fatalf("unmarshal tool payload: %v", err)
 	}
 	if parsed.Text != "" {
 		t.Fatalf("large tool payload should omit duplicate text field, got len=%d", len(parsed.Text))
+	}
+	if !parsed.OutputTruncated || len(parsed.Output) > 9*1024 {
+		t.Fatalf("expected 8 KiB truncated preview with output_truncated=true, got truncated=%v len=%d",
+			parsed.OutputTruncated, len(parsed.Output))
 	}
 	if !strings.Contains(parsed.Output, "Showing lines 1-900") || !strings.Contains(parsed.Output, "900\tcontent line 0900") {
 		t.Fatalf("head+tail preview must preserve read line range endpoints")
@@ -5134,5 +5139,118 @@ func TestClearFinishedPlanOnNewTurnPreservesUnfinished(t *testing.T) {
 	}
 	if opts := svc.loadSessionOptions(ctx, "s-plan-clear"); opts.PlanStepsJSON != "" {
 		t.Fatalf("expected persisted plan_steps_json cleared, got %q", opts.PlanStepsJSON)
+	}
+}
+
+func TestRunIdleDBMaintenanceIdempotentAndPreservesData(t *testing.T) {
+	ctx := context.Background()
+	db := openChatTestDB(t)
+	jst, err := chatjournal.NewStore(chatjournal.StoreOptions{Writer: db})
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+
+	if err := jst.CreateSession(ctx, chatjournal.Session{
+		ID: "s-maint", WorkspaceDir: t.TempDir(), ProviderKind: "antigravity", Title: "Maint",
+	}, "ep-cur"); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	if _, err := db.ExecContext(ctx,
+		`CREATE INDEX IF NOT EXISTS idx_chat_items_sequence ON chat_items (session_id, epoch, sequence, ordinal);`); err != nil {
+		t.Fatalf("seed redundant index: %v", err)
+	}
+
+	bigOut := strings.Repeat("line-data-0123456789\n", 2500)
+	legacyRawOut, _ := json.Marshal(map[string]any{"output": bigOut, "meta": "keep"})
+	legacyPayload, _ := json.Marshal(map[string]any{
+		"tool_name":  "read_file",
+		"text":       "read_file\n" + bigOut,
+		"output":     bigOut,
+		"raw_output": json.RawMessage(legacyRawOut),
+		"custom_tag": "preserve-me",
+	})
+
+	nowRaw := chatjournal.FormatTime(time.Now().UTC())
+	seedRows := []struct {
+		epoch, id, kind, role, payload string
+		seq                            int64
+	}{
+		{"ep-cur", "u-keep", "message", "user", `{"text":"hello"}`, 1},
+		{"ep-cur", "a-keep", "message", "assistant", `{"text":"world"}`, 2},
+		{"ep-cur", "st-pruner-1", "status", "system", `{"text":"pruner: 10 turns queued"}`, 3},
+		{"ep-cur", "st-pruner-2", "status", "system", `{"text":"PRUNER: skipped turn 2"}`, 4},
+		{"ep-cur", "st-real", "status", "system", `{"text":"Note about pruner: keep this real status"}`, 5},
+		{"ep-cur", "tc-legacy", "tool-call", "tool", string(legacyPayload), 6},
+		{"ep-old", "u-stale", "message", "user", `{"text":"old epoch item"}`, 1},
+	}
+	for _, r := range seedRows {
+		if _, err := db.ExecContext(ctx, `
+			INSERT INTO chat_items (
+				session_id, epoch, item_id, ordinal, revision, sequence,
+				kind, role, lifecycle_state, payload_json, created_at, updated_at
+			) VALUES (?, ?, ?, ?, 1, ?, ?, ?, 'completed', ?, ?, ?)`,
+			"s-maint", r.epoch, r.id, r.seq, r.seq, r.kind, r.role, r.payload, nowRaw, nowRaw,
+		); err != nil {
+			t.Fatalf("seed item %s: %v", r.id, err)
+		}
+	}
+
+	rep, err := RunIdleDBMaintenance(ctx, db)
+	if err != nil {
+		t.Fatalf("RunIdleDBMaintenance(1): %v", err)
+	}
+	if rep.Skipped || rep.PrunerDeleted != 2 || rep.StaleEpochDeleted != 1 || rep.ToolsCompacted != 1 || rep.BytesSaved <= 0 {
+		t.Fatalf("unexpected maintenance report: %+v", rep)
+	}
+
+	var keptCount int
+	if err := db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM chat_items WHERE session_id = 's-maint' AND item_id IN ('u-keep', 'a-keep', 'st-real', 'tc-legacy')`,
+	).Scan(&keptCount); err != nil || keptCount != 4 {
+		t.Fatalf("normal items kept = (%d, %v), want 4", keptCount, err)
+	}
+	var goneCount int
+	if err := db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM chat_items WHERE session_id = 's-maint' AND item_id IN ('st-pruner-1', 'st-pruner-2', 'u-stale')`,
+	).Scan(&goneCount); err != nil || goneCount != 0 {
+		t.Fatalf("cleaned items remaining = (%d, %v), want 0", goneCount, err)
+	}
+
+	var compactedPayload string
+	if err := db.QueryRowContext(ctx,
+		`SELECT payload_json FROM chat_items WHERE session_id = 's-maint' AND epoch = 'ep-cur' AND item_id = 'tc-legacy'`,
+	).Scan(&compactedPayload); err != nil {
+		t.Fatalf("read compacted payload: %v", err)
+	}
+	if len(compactedPayload) >= 12*1024 || !strings.Contains(compactedPayload, `"custom_tag":"preserve-me"`) ||
+		!strings.Contains(compactedPayload, `"output_truncated":true`) {
+		t.Fatalf("compacted legacy tool payload invalid: len=%d body=%s", len(compactedPayload), compactedPayload)
+	}
+	fullBlob, err := jst.ReadItemOutputBlob(ctx, "s-maint", "ep-cur", "tc-legacy")
+	if err != nil || string(fullBlob) != bigOut {
+		t.Fatalf("spilled output_blob round-trip failed: err=%v len=%d want=%d", err, len(fullBlob), len(bigOut))
+	}
+
+	var idxExists int
+	_ = db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_chat_items_sequence'`,
+	).Scan(&idxExists)
+	if idxExists != 0 {
+		t.Fatalf("redundant idx_chat_items_sequence still exists")
+	}
+
+	var integrity string
+	if err := db.QueryRowContext(ctx, `PRAGMA integrity_check;`).Scan(&integrity); err != nil || integrity != "ok" {
+		t.Fatalf("PRAGMA integrity_check = (%q, %v), want ok", integrity, err)
+	}
+	var userVer int
+	if err := db.QueryRowContext(ctx, `PRAGMA user_version;`).Scan(&userVer); err != nil || userVer != 1 {
+		t.Fatalf("PRAGMA user_version = (%d, %v), want 1", userVer, err)
+	}
+
+	rep2, err := RunIdleDBMaintenance(ctx, db)
+	if err != nil || !rep2.Skipped {
+		t.Fatalf("second RunIdleDBMaintenance = (%+v, %v), want Skipped=true", rep2, err)
 	}
 }

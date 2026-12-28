@@ -220,7 +220,8 @@ func (m *Manager) RecoverOnRestart(
 		itemVerdict := TurnVerdictFromEvidence(evidence, replaced, turnFence, m.nowFn())
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE chat_items SET lifecycle_state = ?, updated_at = ?
-			WHERE session_id = ? AND epoch = ? AND kind != 'turn' AND lifecycle_state = 'running'`,
+			WHERE session_id = ? AND epoch = ? AND kind != 'turn'
+			  AND lifecycle_state IN ('running', 'pending') AND lifecycle_state = 'running'`,
 			itemVerdict.State, nowRaw, sessionID, epoch,
 		); err != nil {
 			return err
@@ -282,7 +283,8 @@ type runningTurnRow struct {
 func loadRunningTurnsTx(ctx context.Context, tx *sql.Tx, sessionID, epoch string) ([]runningTurnRow, error) {
 	rows, err := tx.QueryContext(ctx, `
 		SELECT item_id, updated_at FROM chat_items
-		WHERE session_id = ? AND epoch = ? AND kind = 'turn' AND lifecycle_state = 'running'`,
+		WHERE session_id = ? AND epoch = ? AND kind = 'turn'
+		  AND lifecycle_state IN ('running', 'pending') AND lifecycle_state = 'running'`,
 		sessionID, epoch,
 	)
 	if err != nil {

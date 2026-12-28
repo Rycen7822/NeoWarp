@@ -3160,3 +3160,59 @@ func TestChatUIPerfInvariantsFoldToolsUsageThumbAndStepCap(t *testing.T) {
 		assertReactiveClean(t, tt)
 	})
 }
+
+func TestToolBlockLoadFullOutputButtonReplacesOutputInPlace(t *testing.T) {
+	st := NewSessionState("s-full-out", "Full Output")
+	row := NewMessageRow("m-tool", "t1", RoleTool, "", false)
+	row.SetTools([]ToolBlock{{
+		ID:              "tc-trunc",
+		Kind:            "tool",
+		Name:            "run_command",
+		Command:         "go test ./...",
+		Output:          "head preview\n... [40000 bytes truncated] ...\ntail preview",
+		OutputTruncated: true,
+		Status:          ToolStatusDone,
+	}})
+	st.AppendRow(row)
+	st.SetDisclosureOpenManual(toolBlockDisclosureKey(row, row.Tools.Peek()[0]), true)
+
+	var requestedID string
+	actions := &CallbackActions{
+		OnLoadFullToolOutput: func(itemID string, done func(string, error)) {
+			requestedID = itemID
+			done("COMPLETE_UNTRUNCATED_OUTPUT_BODY", nil)
+		},
+	}
+
+	tt := ui.NewTester(func() {
+		ChatView(ChatViewProps{
+			Tokens:  testChatTokens(),
+			State:   st,
+			Actions: actions,
+		})
+	}, 900, 720)
+	defer tt.Close()
+	tt.Frame()
+
+	if !tt.HasText("Load full output") {
+		t.Fatalf("expected Load full output button for truncated tool, texts=%v", tt.Texts())
+	}
+	if err := tt.Click("Load full output"); err != nil {
+		t.Fatalf("click Load full output: %v", err)
+	}
+	tt.Frame()
+
+	if requestedID != "tc-trunc" {
+		t.Fatalf("requested itemID = %q, want tc-trunc", requestedID)
+	}
+	if !tt.HasText("COMPLETE_UNTRUNCATED_OUTPUT_BODY") {
+		t.Fatalf("expected replaced full output visible in drawer, texts=%v", tt.Texts())
+	}
+	if tt.HasText("Load full output") {
+		t.Fatalf("Load full output button must disappear after loading full output")
+	}
+	if row.Tools.Peek()[0].OutputTruncated {
+		t.Fatalf("ToolBlock.OutputTruncated must be cleared after load")
+	}
+	assertReactiveClean(t, tt)
+}

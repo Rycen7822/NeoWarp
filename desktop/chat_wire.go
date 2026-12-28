@@ -69,29 +69,30 @@ func extractJSONTextField(raw string) string {
 }
 
 type wireToolPayload struct {
-	Text       string          `json:"text,omitempty"`
-	ToolName   string          `json:"tool_name,omitempty"`
-	ToolNameCC string          `json:"toolName,omitempty"`
-	RawInput   json.RawMessage `json:"raw_input,omitempty"`
-	RawInputCC json.RawMessage `json:"rawInput,omitempty"`
-	RawOutput  json.RawMessage `json:"raw_output,omitempty"`
-	RawOutCC   json.RawMessage `json:"rawOutput,omitempty"`
-	Output     string          `json:"output,omitempty"`
-	FilePath   string          `json:"file_path,omitempty"`
-	FilePathCC string          `json:"filePath,omitempty"`
-	Path       string          `json:"path,omitempty"`
-	DiffPatch  string          `json:"diff_patch,omitempty"`
-	DiffCC     string          `json:"diffPatch,omitempty"`
-	Added      int             `json:"added,omitempty"`
-	Removed    int             `json:"removed,omitempty"`
-	ExitCode   *int            `json:"exit_code,omitempty"`
-	ExitCodeCC *int            `json:"exitCode,omitempty"`
-	IsError    bool            `json:"is_error,omitempty"`
-	IsErrorCC  bool            `json:"isError,omitempty"`
-	Status     string          `json:"status,omitempty"`
-	Lifecycle  string          `json:"lifecycle_state,omitempty"`
-	DurationMs int64           `json:"duration_ms,omitempty"`
-	DurationCC int64           `json:"durationMs,omitempty"`
+	Text            string          `json:"text,omitempty"`
+	ToolName        string          `json:"tool_name,omitempty"`
+	ToolNameCC      string          `json:"toolName,omitempty"`
+	RawInput        json.RawMessage `json:"raw_input,omitempty"`
+	RawInputCC      json.RawMessage `json:"rawInput,omitempty"`
+	RawOutput       json.RawMessage `json:"raw_output,omitempty"`
+	RawOutCC        json.RawMessage `json:"rawOutput,omitempty"`
+	Output          string          `json:"output,omitempty"`
+	OutputTruncated bool            `json:"output_truncated,omitempty"`
+	FilePath        string          `json:"file_path,omitempty"`
+	FilePathCC      string          `json:"filePath,omitempty"`
+	Path            string          `json:"path,omitempty"`
+	DiffPatch       string          `json:"diff_patch,omitempty"`
+	DiffCC          string          `json:"diffPatch,omitempty"`
+	Added           int             `json:"added,omitempty"`
+	Removed         int             `json:"removed,omitempty"`
+	ExitCode        *int            `json:"exit_code,omitempty"`
+	ExitCodeCC      *int            `json:"exitCode,omitempty"`
+	IsError         bool            `json:"is_error,omitempty"`
+	IsErrorCC       bool            `json:"isError,omitempty"`
+	Status          string          `json:"status,omitempty"`
+	Lifecycle       string          `json:"lifecycle_state,omitempty"`
+	DurationMs      int64           `json:"duration_ms,omitempty"`
+	DurationCC      int64           `json:"durationMs,omitempty"`
 }
 
 type wireTurnPayload struct {
@@ -690,23 +691,26 @@ func buildWireToolBlockWithSubagent(it journal.WireItem) (chatui.ToolBlock, *sub
 
 	line, endLine := extractToolLineRange(name, filePath, inMap, outMap, output)
 	st := toolStatusFromWire(lifecycle, isErr)
+	outputTruncated := it.OutputTruncated || tp.OutputTruncated ||
+		strings.Contains(output, " bytes truncated] ...")
 	blk := chatui.ToolBlock{
-		ID:             it.ItemID,
-		Kind:           "tool",
-		Name:           name,
-		Summary:        summary,
-		Path:           filePath,
-		Line:           line,
-		EndLine:        endLine,
-		Command:        command,
-		Output:         output,
-		ThenRunCommand: thenRunCmd,
-		ThenRunStatus:  thenRunStatus,
-		Status:         st,
-		DiffPatch:      diffPatch,
-		Additions:      added,
-		Deletions:      removed,
-		TodoStepsJSON:  todoStepsJSON,
+		ID:              it.ItemID,
+		Kind:            "tool",
+		Name:            name,
+		Summary:         summary,
+		Path:            filePath,
+		Line:            line,
+		EndLine:         endLine,
+		Command:         command,
+		Output:          output,
+		OutputTruncated: outputTruncated,
+		ThenRunCommand:  thenRunCmd,
+		ThenRunStatus:   thenRunStatus,
+		Status:          st,
+		DiffPatch:       diffPatch,
+		Additions:       added,
+		Deletions:       removed,
+		TodoStepsJSON:   todoStepsJSON,
 	}
 	var subInv *subagentInvocation
 	if !suppressSubagentCard {
@@ -1715,6 +1719,10 @@ func mergeExistingToolBlocks(existing, incoming []chatui.ToolBlock) []chatui.Too
 		}
 		if inc.Output == "" && prev.Output != "" {
 			inc.Output = prev.Output
+			inc.OutputTruncated = prev.OutputTruncated
+		} else if prev.Output != "" && !prev.OutputTruncated && inc.OutputTruncated && len(prev.Output) > len(inc.Output) {
+			inc.Output = prev.Output
+			inc.OutputTruncated = false
 		}
 		if inc.TodoStepsJSON == "" && prev.TodoStepsJSON != "" {
 			inc.TodoStepsJSON = prev.TodoStepsJSON
@@ -1741,12 +1749,23 @@ func updateExistingChatRowFromWire(
 	sess *chatui.SessionState,
 	existing *chatui.MessageRow,
 	it journal.WireItem,
+	preTool *preparedToolItem,
 ) {
 	createdAt, completedAt, durMs, meta := parseWireMetaAndTiming(it)
 	streaming := it.LifecycleState == "running"
 
 	if it.Kind == journal.ItemKindToolCall || it.Role == "tool" {
-		if blk, inv, ok := buildWireToolBlockWithSubagent(it); ok {
+		var (
+			blk chatui.ToolBlock
+			inv *subagentInvocation
+			ok  bool
+		)
+		if preTool != nil && preTool.ok {
+			blk, inv, ok = preTool.blk, preTool.inv, true
+		} else {
+			blk, inv, ok = buildWireToolBlockWithSubagent(it)
+		}
+		if ok {
 			if it.Kind == journal.ItemKindToolCall && inv != nil {
 				syncSubagentFromInvocation(sess, *inv)
 			}
@@ -1857,6 +1876,14 @@ func updateExistingChatRowFromWire(
 }
 
 func applyWireItemToChatSession(sess *chatui.SessionState, it journal.WireItem) {
+	applyWireItemToChatSessionWithTool(sess, it, nil)
+}
+
+func applyWireItemToChatSessionWithTool(
+	sess *chatui.SessionState,
+	it journal.WireItem,
+	preTool *preparedToolItem,
+) {
 	if sess == nil {
 		return
 	}
@@ -1894,7 +1921,7 @@ func applyWireItemToChatSession(sess *chatui.SessionState, it journal.WireItem) 
 	}
 	if it.ItemID != "" {
 		if existing := sess.Row(it.ItemID); existing != nil {
-			updateExistingChatRowFromWire(sess, existing, it)
+			updateExistingChatRowFromWire(sess, existing, it, preTool)
 			return
 		}
 	}
@@ -2539,6 +2566,12 @@ func (h *ADEHost) runChatQueueSyncOnce(
 	return false
 }
 
+type preparedToolItem struct {
+	blk chatui.ToolBlock
+	inv *subagentInvocation
+	ok  bool
+}
+
 type preparedWireEvent struct {
 	ev               journal.WireEvent
 	lifecycleChanged bool
@@ -2552,6 +2585,7 @@ type preparedWireEvent struct {
 	planSteps        []chatui.PlanStep
 	hasPlan          bool
 	activity         string
+	tools            map[int]preparedToolItem
 }
 
 func isMutatingWireTool(name string) bool {
@@ -2572,7 +2606,18 @@ func (h *ADEHost) prepareWireEvent(ev journal.WireEvent) preparedWireEvent {
 		lifecycleChanged: !ev.TurnRunning,
 		worktreeDirty:    !ev.TurnRunning,
 	}
-	for _, it := range ev.Items {
+	for i, it := range ev.Items {
+		if it.Kind == journal.ItemKindToolCall || it.Role == "tool" {
+			if strings.TrimSpace(it.ProducerAgentID) == "" {
+				blk, inv, ok := buildWireToolBlockWithSubagent(it)
+				if ok {
+					if p.tools == nil {
+						p.tools = make(map[int]preparedToolItem, 2)
+					}
+					p.tools[i] = preparedToolItem{blk: blk, inv: inv, ok: true}
+				}
+			}
+		}
 		if it.Kind == journal.ItemKindApproval || it.Kind == journal.ItemKindQuestion {
 			p.lifecycleChanged = true
 			p.promptEvent = true
@@ -2597,16 +2642,45 @@ func (h *ADEHost) prepareWireEvent(ev journal.WireEvent) preparedWireEvent {
 	}
 	p.usage = parseWireContextUsage(ev.ContextUsageJSON)
 	p.planSteps, p.hasPlan = parseWirePlanSteps(ev.PlanJSON)
-	p.activity = h.wireActivityLabel(ev)
+	p.activity = h.wireActivityLabelWithTools(ev, p.tools)
 	return p
+}
+
+func (h *ADEHost) wireActivityLabelWithTools(ev journal.WireEvent, tools map[int]preparedToolItem) string {
+	if !ev.TurnRunning {
+		return ""
+	}
+	for i := len(ev.Items) - 1; i >= 0; i-- {
+		it := ev.Items[i]
+		if it.Kind == journal.ItemKindToolCall {
+			if pt, ok := tools[i]; ok && pt.ok && pt.blk.Status == chatui.ToolStatusRunning {
+				if lbl := firstNonEmptyString(pt.blk.Path, pt.blk.Summary, pt.blk.Command, pt.blk.Name); lbl != "" {
+					return lbl
+				}
+			}
+			return h.tokens.T(i18n.KeyChatWorking)
+		}
+		if it.Kind == journal.ItemKindMessage && it.Role == "reasoning" && it.LifecycleState == "running" {
+			return h.tokens.T(i18n.KeyChatThinking)
+		}
+		if it.Kind == journal.ItemKindMessage && it.Role == "assistant" && it.LifecycleState == "running" {
+			return h.tokens.T(i18n.KeyChatWorking)
+		}
+	}
+	return ""
 }
 
 func applyPreparedWireEventUI(sess *chatui.SessionState, p preparedWireEvent) bool {
 	if msg := strings.TrimSpace(p.ev.NoticeText); msg != "" {
 		sess.PushTrayNotice(p.ev.NoticeLevel, msg)
 	}
-	for _, it := range p.ev.Items {
-		applyWireItemToChatSession(sess, it)
+	for i, it := range p.ev.Items {
+		var preTool *preparedToolItem
+		if pt, ok := p.tools[i]; ok {
+			cp := pt
+			preTool = &cp
+		}
+		applyWireItemToChatSessionWithTool(sess, it, preTool)
 	}
 	if len(p.drainedUserIDs) > 0 {
 		curQ := sess.Queue.Peek()
@@ -2745,6 +2819,44 @@ func clearChatDrainStates() {
 	}
 }
 
+func isCoalescableSingleItemEvent(ev journal.WireEvent) (string, journal.ItemKind, bool) {
+	if ev.Type != journal.WireEventBatch || len(ev.Items) != 1 || len(ev.RemovedItemIDs) > 0 ||
+		ev.Compacting != nil || ev.NoticeText != "" || ev.PlanJSON != "" ||
+		ev.CommandsJSON != "" || ev.ContextUsageJSON != "" {
+		return "", "", false
+	}
+	it := ev.Items[0]
+	if it.ItemID == "" || it.LifecycleState != "running" || it.ProducerAgentID != "" || it.TextAppend != nil {
+		return "", "", false
+	}
+	if it.Kind != journal.ItemKindMessage && it.Kind != journal.ItemKindToolCall {
+		return "", "", false
+	}
+	return it.ItemID, it.Kind, true
+}
+
+func coalescePendingWireEvents(batch []journal.WireEvent) []journal.WireEvent {
+	if len(batch) < 2 {
+		return batch
+	}
+	out := make([]journal.WireEvent, 0, len(batch))
+	for _, ev := range batch {
+		if len(out) > 0 {
+			prev := out[len(out)-1]
+			if prev.TurnRunning == ev.TurnRunning {
+				if id1, k1, ok1 := isCoalescableSingleItemEvent(prev); ok1 {
+					if id2, k2, ok2 := isCoalescableSingleItemEvent(ev); ok2 && id1 == id2 && k1 == k2 {
+						out[len(out)-1] = ev
+						continue
+					}
+				}
+			}
+		}
+		out = append(out, ev)
+	}
+	return out
+}
+
 func (h *ADEHost) scheduleChatEventDrain(
 	sessID string,
 	sess *chatui.SessionState,
@@ -2770,6 +2882,7 @@ func (h *ADEHost) scheduleChatEventDrain(
 	delete(h.chatPendingEvents, sessID)
 	h.mu.Unlock()
 
+	rawBatch = coalescePendingWireEvents(rawBatch)
 	promptEvent := false
 	lifecycleChanged := false
 	preparedBatch := make([]preparedWireEvent, 0, len(rawBatch))

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -327,7 +328,7 @@ func loadForkSource(ctx context.Context, db *sql.DB, sessionID string) (journal.
 		       lifecycle_state, payload_json, output_blob, created_at, updated_at
 		FROM chat_items
 		WHERE session_id = ? AND epoch = ?
-		ORDER BY ordinal ASC, sequence ASC, item_id ASC`,
+		ORDER BY ordinal ASC`,
 		sessionID, state.Epoch,
 	)
 	if err != nil {
@@ -335,6 +336,7 @@ func loadForkSource(ctx context.Context, db *sql.DB, sessionID string) (journal.
 	}
 	defer rows.Close()
 	var items []journal.Item
+	hasTie := false
 	for rows.Next() {
 		var it journal.Item
 		var kindRaw, createdRaw, updatedRaw string
@@ -348,9 +350,32 @@ func loadForkSource(ctx context.Context, db *sql.DB, sessionID string) (journal.
 		it.Kind = journal.ItemKind(kindRaw)
 		it.CreatedAt = journal.ParseTime(createdRaw)
 		it.UpdatedAt = journal.ParseTime(updatedRaw)
+		if n := len(items); n > 0 && items[n-1].Ordinal == it.Ordinal {
+			hasTie = true
+		}
 		items = append(items, it)
 	}
-	return sess, state, items, rows.Err()
+	if err := rows.Err(); err != nil {
+		return journal.Session{}, journal.State{}, nil, err
+	}
+	if hasTie {
+		slices.SortFunc(items, func(a, b journal.Item) int {
+			if a.Ordinal != b.Ordinal {
+				if a.Ordinal < b.Ordinal {
+					return -1
+				}
+				return 1
+			}
+			if a.Sequence != b.Sequence {
+				if a.Sequence < b.Sequence {
+					return -1
+				}
+				return 1
+			}
+			return strings.Compare(a.ItemID, b.ItemID)
+		})
+	}
+	return sess, state, items, nil
 }
 
 func isItemInActiveTurn(it journal.Item, activeTurnID string) bool {

@@ -295,6 +295,26 @@ func (s *Store) Pragmas(ctx context.Context) (PragmaState, error) {
 	return st, nil
 }
 
+// CheckpointPassive runs PRAGMA wal_checkpoint(PASSIVE) under the writer lock without blocking readers.
+func (s *Store) CheckpointPassive(ctx context.Context) (CheckpointResult, error) {
+	if err := ctx.Err(); err != nil {
+		return CheckpointResult{}, err
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	if s.closed {
+		return CheckpointResult{}, ErrClosed
+	}
+
+	var res CheckpointResult
+	if err := s.writer.QueryRowContext(
+		ctx, "PRAGMA wal_checkpoint(PASSIVE);",
+	).Scan(&res.Busy, &res.LogFrames, &res.Checkpointed); err != nil {
+		return res, fmt.Errorf("wal_checkpoint(PASSIVE): %w", err)
+	}
+	return res, nil
+}
+
 // CheckpointTruncate runs PRAGMA wal_checkpoint(TRUNCATE) under the writer lock.
 func (s *Store) CheckpointTruncate(ctx context.Context) (CheckpointResult, error) {
 	if err := ctx.Err(); err != nil {
@@ -377,6 +397,7 @@ func ensureQueryStats(ctx context.Context, writer *sql.DB) error {
 
 func ensurePerfIndexes(ctx context.Context, writer *sql.DB) error {
 	stmts := []string{
+		`DROP INDEX IF EXISTS idx_chat_items_sequence;`,
 		`CREATE INDEX IF NOT EXISTS idx_chat_items_active_lifecycle
 			ON chat_items (session_id, epoch)
 			WHERE lifecycle_state IN ('running', 'pending');`,

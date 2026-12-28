@@ -33,6 +33,7 @@ type WireItem struct {
 	TurnItemID        string          `json:"turn_item_id,omitempty"`
 	LifecycleState    string          `json:"lifecycle_state,omitempty"`
 	Shortened         bool            `json:"shortened,omitempty"`
+	OutputTruncated   bool            `json:"output_truncated,omitempty"`
 	Text              string          `json:"text,omitempty"`
 	OutputHead        string          `json:"output_head,omitempty"`
 	TextAppend        *TextAppend     `json:"text_append,omitempty"`

@@ -2,7 +2,10 @@
 // typeface used as NeoWarp's default terminal and code editor font.
 package fonts
 
-import _ "embed"
+import (
+	_ "embed"
+	"unsafe"
+)
 
 var (
 	//go:embed hack/Hack-Regular.ttf
@@ -20,11 +23,18 @@ type Face struct {
 	Data   []byte
 }
 
+func readOnlyBytes(s string) []byte {
+	if len(s) == 0 {
+		return nil
+	}
+	return unsafe.Slice(unsafe.StringData(s), len(s))
+}
+
 func HackFaces() []Face {
 	return []Face{
-		{Family: "Hack", Data: []byte(hackRegular)},
-		{Family: "Hack", Data: []byte(hackBold)},
-		{Family: "Hack", Data: []byte(hackItalic)},
-		{Family: "Hack", Data: []byte(hackBoldItalic)},
+		{Family: "Hack", Data: readOnlyBytes(hackRegular)},
+		{Family: "Hack", Data: readOnlyBytes(hackBold)},
+		{Family: "Hack", Data: readOnlyBytes(hackItalic)},
+		{Family: "Hack", Data: readOnlyBytes(hackBoldItalic)},
 	}
 }

@@ -3677,3 +3677,64 @@ func TestEventSubscribeFeedDefersSupervisorAndReaderDBReadYourWrites(t *testing.
 		t.Fatalf("unexpected reader HistoryPage: %+v", page)
 	}
 }
+
+func TestChatItemOutputRPC(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	d, err := newDaemonWithOptions(
+		ctx,
+		Config{Stdio: true, DataDir: t.TempDir(), IdleTimeout: 0},
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+		cancel,
+		daemonOptions{},
+	)
+	if err != nil {
+		t.Fatalf("newDaemonWithOptions: %v", err)
+	}
+	defer d.Close()
+
+	cli := attachTestIPCClient(t, ctx, d, nil)
+	ws := t.TempDir()
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionCreate, map[string]any{
+		"id": "s-blob", "workspace_dir": ws, "provider_kind": "codex", "title": "Blob",
+	}, nil); err != nil {
+		t.Fatalf("chat.session.create: %v", err)
+	}
+
+	fullText := strings.Repeat("full-tool-output-line\n", 2000)
+	blob := chatjournal.CompressOutputBlob(fullText)
+	nowRaw := chatjournal.FormatTime(time.Now().UTC())
+	if _, err := d.lazyDB.ExecContext(ctx, `
+		INSERT INTO chat_items (
+			session_id, epoch, item_id, ordinal, revision, sequence,
+			kind, role, lifecycle_state, payload_json, output_blob, created_at, updated_at
+		) VALUES ('s-blob', 'epoch-1', 'tc-big', 1, 1, 1, 'tool-call', 'tool', 'completed',
+			'{"tool_name":"read_file","output":"preview","output_truncated":true}', ?, ?, ?)`,
+		blob, nowRaw, nowRaw,
+	); err != nil {
+		t.Fatalf("seed blob item: %v", err)
+	}
+
+	var res chat.ItemOutputResult
+	if err := cli.Call(ctx, rpcv1.MethodChatItemOutput, map[string]any{
+		"session_id": "s-blob",
+		"item_id":    "tc-big",
+	}, &res); err != nil {
+		t.Fatalf("chat.item.output: %v", err)
+	}
+	if !res.Found || res.Output != fullText {
+		t.Fatalf("chat.item.output = (found=%v len=%d), want (true, %d)", res.Found, len(res.Output), len(fullText))
+	}
+
+	var missing chat.ItemOutputResult
+	if err := cli.Call(ctx, rpcv1.MethodChatItemOutput, map[string]any{
+		"session_id": "s-blob",
+		"item_id":    "tc-missing",
+	}, &missing); err != nil {
+		t.Fatalf("chat.item.output missing: %v", err)
+	}
+	if missing.Found || missing.Output != "" {
+		t.Fatalf("expected Found=false for missing item, got %+v", missing)
+	}
+}

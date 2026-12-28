@@ -1264,7 +1264,6 @@ func (hc *HotUpdateController) StartHotSwap() {
 	}
 
 	manifest := hc.sh.captureHotSwapManifest()
-	hc.sh.saveLayoutSnapshot(context.Background())
 
 	var v1HWND uintptr
 	hc.sh.mu.RLock()
@@ -1273,7 +1272,10 @@ func (hc *HotUpdateController) StartHotSwap() {
 	}
 	hc.sh.mu.RUnlock()
 
-	go hc.runHotSwap(target, appRoot, activeVer, false, manifest, v1HWND, timeout, spawnFn, rollbackFn, settleFn, closeSwapFn)
+	go func() {
+		hc.sh.saveLayoutSnapshot(context.Background())
+		hc.runHotSwap(target, appRoot, activeVer, false, manifest, v1HWND, timeout, spawnFn, rollbackFn, settleFn, closeSwapFn)
+	}()
 }
 
 // StartSelfHotSwap initiates a v1-to-v1 self-swap of the current executable to apply restart-required GPU settings.
@@ -1319,7 +1321,6 @@ func (hc *HotUpdateController) StartSelfHotSwap() bool {
 		ConPTYPath:    strings.TrimSpace(os.Getenv("NEOWARP_CONPTY_DLL")),
 	}
 	manifest := hc.sh.captureHotSwapManifest()
-	hc.sh.saveLayoutSnapshot(context.Background())
 
 	var v1HWND uintptr
 	hc.sh.mu.RLock()
@@ -1328,7 +1329,10 @@ func (hc *HotUpdateController) StartSelfHotSwap() bool {
 	}
 	hc.sh.mu.RUnlock()
 
-	go hc.runHotSwap(target, appRoot, activeVer, true, manifest, v1HWND, timeout, spawnFn, rollbackFn, settleFn, closeSwapFn)
+	go func() {
+		hc.sh.saveLayoutSnapshot(context.Background())
+		hc.runHotSwap(target, appRoot, activeVer, true, manifest, v1HWND, timeout, spawnFn, rollbackFn, settleFn, closeSwapFn)
+	}()
 	return true
 }
 

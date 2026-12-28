@@ -159,6 +159,9 @@ const (
 	KeyChatExpandAllSteps                 Key = "chat.expand_all_steps"
 	KeyChatShowAllModels                  Key = "chat.show_all_models"
 	KeyChatShowFullOutput                 Key = "chat.show_full_output"
+	KeyChatLoadFullOutput                 Key = "chat.load_full_output"
+	KeyChatLoadingFullOutput              Key = "chat.loading_full_output"
+	KeyChatFullOutputUnavailable          Key = "chat.full_output_unavailable"
 	KeyChatShowMore                       Key = "chat.show_more"
 	KeyChatShowPreferredModels            Key = "chat.show_preferred_models"
 	KeyChatSkill                          Key = "chat.skill"
@@ -563,6 +566,9 @@ func init() {
 		KeyChatExpandAllSteps:           {en: "Expand all steps", zh: "展开全部步骤"},
 		KeyChatShowAllModels:            {en: "Show all models", zh: "切换到全部模型"},
 		KeyChatShowFullOutput:           {en: "Show full output", zh: "显示完整输出"},
+		KeyChatLoadFullOutput:           {en: "Load full output", zh: "加载完整输出"},
+		KeyChatLoadingFullOutput:        {en: "Loading full output…", zh: "正在加载完整输出…"},
+		KeyChatFullOutputUnavailable:    {en: "Full output unavailable", zh: "完整输出不可用"},
 		KeyChatShowMore:                 {en: "Show more", zh: "展开更多"},
 		KeyChatShowPreferredModels:      {en: "Show preferred models only", zh: "仅显示优先模型"},
 		KeyChatSkill:                    {en: "Skill", zh: "技能"},

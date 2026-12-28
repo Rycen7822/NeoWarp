@@ -141,16 +141,9 @@ func (OSDirReader) ReadDir(ctx context.Context, hostDir string) ([]DirEntry, err
 	}
 	out := make([]DirEntry, 0, len(entries))
 	for _, ent := range entries {
-		var size int64
-		if !ent.IsDir() {
-			if info, infoErr := ent.Info(); infoErr == nil {
-				size = info.Size()
-			}
-		}
 		out = append(out, DirEntry{
 			Name:  ent.Name(),
 			IsDir: ent.IsDir(),
-			Size:  size,
 		})
 	}
 	return out, nil
@@ -217,14 +210,15 @@ type TreeConfig struct {
 }
 
 type treeNode struct {
-	path     string
-	fullPath string
-	name     string
-	isDir    bool
-	category FileCategory
-	loaded   bool
-	expanded bool
-	children []*treeNode
+	path          string
+	fullPath      string
+	name          string
+	isDir         bool
+	category      FileCategory
+	loaded        bool
+	expanded      bool
+	lastStatMtime int64
+	children      []*treeNode
 }
 
 type TreeModel struct {
@@ -1108,6 +1102,95 @@ func (m *TreeModel) ReadLoadedDirs(ctx context.Context) (map[string][]DirEntry, 
 		}
 	}
 	return listings, err
+}
+
+func (m *TreeModel) ReadLoadedDirsIfChanged(ctx context.Context) (map[string][]DirEntry, bool, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	relDirs := m.loadedDirectories()
+	if len(relDirs) == 0 {
+		return nil, false, nil
+	}
+	m.mu.RLock()
+	_, isOS := m.reader.(OSDirReader)
+	if !isOS {
+		_, isOS = m.reader.(*OSDirReader)
+	}
+	type dirStatCheck struct {
+		rel      string
+		fullPath string
+		prevMT   int64
+	}
+	var checks []dirStatCheck
+	if isOS {
+		checks = make([]dirStatCheck, 0, len(relDirs))
+		for _, rel := range relDirs {
+			if node := m.byPath[rel]; node != nil && node.isDir {
+				checks = append(checks, dirStatCheck{
+					rel:      rel,
+					fullPath: node.fullPath,
+					prevMT:   node.lastStatMtime,
+				})
+			}
+		}
+	}
+	m.mu.RUnlock()
+
+	var statMtimes map[string]int64
+	if isOS && len(checks) > 0 {
+		statMtimes = make(map[string]int64, len(checks))
+		anyChanged := false
+		for _, ck := range checks {
+			info, err := os.Stat(ck.fullPath)
+			if err != nil {
+				anyChanged = true
+				continue
+			}
+			mt := info.ModTime().UnixNano()
+			statMtimes[ck.rel] = mt
+			if ck.prevMT == 0 || ck.prevMT != mt {
+				anyChanged = true
+			}
+		}
+		if !anyChanged {
+			return nil, false, nil
+		}
+	}
+
+	listings, err := m.ReadLoadedDirs(ctx)
+	if len(statMtimes) > 0 {
+		m.mu.Lock()
+		for rel, mt := range statMtimes {
+			if node := m.byPath[rel]; node != nil && node.isDir {
+				node.lastStatMtime = mt
+			}
+		}
+		m.mu.Unlock()
+	}
+	if len(listings) == 0 {
+		return nil, false, err
+	}
+	if !m.wouldChangeLoadedDirs(listings) {
+		return nil, false, err
+	}
+	return listings, true, err
+}
+
+func (m *TreeModel) wouldChangeLoadedDirs(listings map[string][]DirEntry) bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for rel, entries := range listings {
+		node := m.byPath[rel]
+		if node == nil || !node.isDir {
+			continue
+		}
+		next := m.mergeChildNodes(node.path, node.fullPath, entries, node.children)
+		if !treeNodeSlicesEqual(node.children, next) {
+			return true
+		}
+	}
+	return false
 }
 
 func hasChildDir(entries []DirEntry, name string) bool {

@@ -1,7 +1,6 @@
 package swarm
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/json"
 	"io"
@@ -48,19 +47,21 @@ func ReadWorkerLatestActivity(appDataRoot, workerConvID string) string {
 		}
 	}
 
-	var lines [][]byte
-	sc := bufio.NewScanner(bytes.NewReader(buf))
-	sc.Buffer(make([]byte, 8192), workerTailReadBytes+4096)
-	for sc.Scan() {
-		line := bytes.TrimSpace(sc.Bytes())
-		if len(line) > 0 {
-			cp := make([]byte, len(line))
-			copy(cp, line)
-			lines = append(lines, cp)
+	for len(buf) > 0 {
+		nl := bytes.LastIndexByte(buf, '\n')
+		var line []byte
+		if nl < 0 {
+			line = buf
+			buf = nil
+		} else {
+			line = buf[nl+1:]
+			buf = buf[:nl]
 		}
-	}
-	for i := len(lines) - 1; i >= 0; i-- {
-		if act := extractActivityFromRecord(lines[i]); act != "" {
+		line = bytes.TrimSpace(line)
+		if len(line) == 0 {
+			continue
+		}
+		if act := extractActivityFromRecord(line); act != "" {
 			return act
 		}
 	}

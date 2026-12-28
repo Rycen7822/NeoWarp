@@ -787,23 +787,40 @@ func (sh *Shell) decodeRowAttachmentThumbsAsync(sess *chatui.SessionState, rows 
 		return
 	}
 	go func() {
-		for _, job := range jobs {
-			if sh.closed.Load() || pendingChatUI.isClosed(sess) {
-				return
-			}
-			bmp := decodeImageAttachmentThumb(job.path)
-			if bmp == nil {
-				continue
-			}
-			j := job
-			sh.postChatUI(sess, func() {
-				target := sess.Row(j.row.ID)
-				if target == nil {
-					target = j.row
-				}
-				target.UpdateAttachmentThumb(j.attID, j.path, bmp)
-			})
+		workers := 1
+		if len(jobs) > 1 {
+			workers = 2
 		}
+		jobCh := make(chan thumbJob, len(jobs))
+		for _, job := range jobs {
+			jobCh <- job
+		}
+		close(jobCh)
+		var wg sync.WaitGroup
+		wg.Add(workers)
+		for range workers {
+			go func() {
+				defer wg.Done()
+				for job := range jobCh {
+					if sh.closed.Load() || pendingChatUI.isClosed(sess) {
+						return
+					}
+					bmp := decodeImageAttachmentThumb(job.path)
+					if bmp == nil {
+						continue
+					}
+					j := job
+					sh.postChatUI(sess, func() {
+						target := sess.Row(j.row.ID)
+						if target == nil {
+							target = j.row
+						}
+						target.UpdateAttachmentThumb(j.attID, j.path, bmp)
+					})
+				}
+			}()
+		}
+		wg.Wait()
 	}()
 }
 
@@ -2710,5 +2727,50 @@ func (sh *Shell) syncChatSessionAgentAsync(
 		if binding, ok := sh.chatSessionBinding(sess.SessionID); ok && binding.WorkspaceID != "" {
 			sh.scheduleProjectsCatalogRefresh()
 		}
+	}()
+}
+
+func (sh *Shell) loadChatToolFullOutputAsync(
+	sess *chatui.SessionState,
+	itemID string,
+	done func(fullOutput string, err error),
+) {
+	if done == nil {
+		return
+	}
+	if sh == nil || sh.wb == nil || sh.wb.ade == nil || sess == nil ||
+		strings.TrimSpace(sess.SessionID) == "" || strings.TrimSpace(itemID) == "" {
+		done("", fmt.Errorf("chat tool output unavailable"))
+		return
+	}
+	client := sh.wb.ade.DaemonClientForSession(sess.SessionID)
+	if client == nil {
+		done("", fmt.Errorf("daemon unavailable"))
+		return
+	}
+	sessID := sess.SessionID
+	cleanItemID := strings.TrimSpace(itemID)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		var res struct {
+			Output string `json:"output"`
+			Found  bool   `json:"found"`
+		}
+		err := client.Call(ctx, rpcv1.MethodChatItemOutput, map[string]any{
+			"session_id": sessID,
+			"item_id":    cleanItemID,
+		}, &res)
+		sh.postChatUI(sess, func() {
+			if err != nil {
+				done("", err)
+				return
+			}
+			if !res.Found || res.Output == "" {
+				done("", fmt.Errorf("full tool output not found"))
+				return
+			}
+			done(res.Output, nil)
+		})
 	}()
 }

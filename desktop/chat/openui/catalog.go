@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode/utf8"
 )
 
@@ -54,6 +55,10 @@ type LibrarySpec struct {
 	Components map[string]*ComponentSpec
 	Functions  map[string]*FunctionSpec
 	Actions    map[string]*ActionSpec
+
+	namesMu    sync.Mutex
+	namesLen   int
+	namesCache []string
 }
 
 func (l *LibrarySpec) LookupComponent(name string) (*ComponentSpec, bool) {
@@ -98,11 +103,21 @@ func (l *LibrarySpec) AvailableComponentNames() []string {
 	if l == nil {
 		return nil
 	}
-	out := make([]string, 0, len(l.Components))
-	for name := range l.Components {
-		out = append(out, name)
+	l.namesMu.Lock()
+	if l.namesCache != nil && l.namesLen == len(l.Components) {
+		out := slices.Clone(l.namesCache)
+		l.namesMu.Unlock()
+		return out
 	}
-	slices.Sort(out)
+	names := make([]string, 0, len(l.Components))
+	for name := range l.Components {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	l.namesCache = names
+	l.namesLen = len(l.Components)
+	out := slices.Clone(names)
+	l.namesMu.Unlock()
 	return out
 }
 

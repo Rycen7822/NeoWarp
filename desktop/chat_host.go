@@ -1630,6 +1630,9 @@ func (sh *Shell) chatActionsFor(sess *chatui.SessionState, coverPaneID string) c
 		OnLoadOlderHistory: func(cursor string, limit int) {
 			sh.loadOlderChatHistoryAsync(sess, cursor, limit)
 		},
+		OnLoadFullToolOutput: func(itemID string, done func(string, error)) {
+			sh.loadChatToolFullOutputAsync(sess, itemID, done)
+		},
 		OnResolvePrompt: func(res chatui.PromptResolution) {
 			if ctrl := sh.activePaneTermBack(coverPaneID); ctrl != nil {
 				dec := strings.ToLower(strings.TrimSpace(res.Decision))
@@ -2308,13 +2311,22 @@ func (sh *Shell) queryChatPicker(
 	}
 }
 
+var skillFrontmatterBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 8192)
+		return &b
+	},
+}
+
 func parseSkillFrontmatter(skillMDPath string) (name, desc string, disableSlash bool) {
 	f, err := os.Open(skillMDPath)
 	if err != nil {
 		return "", "", false
 	}
 	defer func() { _ = f.Close() }()
-	buf := make([]byte, 8192)
+	bp := skillFrontmatterBufPool.Get().(*[]byte)
+	buf := *bp
+	defer skillFrontmatterBufPool.Put(bp)
 	n, _ := f.Read(buf)
 	if n <= 0 {
 		return "", "", false
@@ -3099,16 +3111,72 @@ func decodeImageBytesThumb(raw []byte) *ui.Bitmap {
 	return bmp
 }
 
+const maxCachedAttachmentThumbs = 64
+
+type cachedThumbEntry struct {
+	size    int64
+	mtime   int64
+	bmp     *ui.Bitmap
+	usedSeq uint64
+}
+
+var attachmentThumbCache = struct {
+	mu      sync.Mutex
+	seq     uint64
+	entries map[string]*cachedThumbEntry
+}{
+	entries: make(map[string]*cachedThumbEntry),
+}
+
 func decodeImageAttachmentThumb(path string) *ui.Bitmap {
 	info, err := os.Stat(path)
 	if err != nil || info.IsDir() || info.Size() <= 0 || info.Size() > maxThumbDecodeBytes {
 		return nil
 	}
+	sz := info.Size()
+	mt := info.ModTime().UTC().UnixNano()
+	attachmentThumbCache.mu.Lock()
+	if ent, ok := attachmentThumbCache.entries[path]; ok && ent.size == sz && ent.mtime == mt {
+		attachmentThumbCache.seq++
+		ent.usedSeq = attachmentThumbCache.seq
+		bmp := ent.bmp
+		attachmentThumbCache.mu.Unlock()
+		return bmp
+	}
+	attachmentThumbCache.mu.Unlock()
+
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil
 	}
-	return decodeImageBytesThumb(raw)
+	bmp := decodeImageBytesThumb(raw)
+	if bmp == nil {
+		return nil
+	}
+
+	attachmentThumbCache.mu.Lock()
+	if len(attachmentThumbCache.entries) >= maxCachedAttachmentThumbs {
+		var oldestKey string
+		var oldestSeq uint64
+		for k, v := range attachmentThumbCache.entries {
+			if oldestKey == "" || v.usedSeq < oldestSeq {
+				oldestKey = k
+				oldestSeq = v.usedSeq
+			}
+		}
+		if oldestKey != "" {
+			delete(attachmentThumbCache.entries, oldestKey)
+		}
+	}
+	attachmentThumbCache.seq++
+	attachmentThumbCache.entries[path] = &cachedThumbEntry{
+		size:    sz,
+		mtime:   mt,
+		bmp:     bmp,
+		usedSeq: attachmentThumbCache.seq,
+	}
+	attachmentThumbCache.mu.Unlock()
+	return bmp
 }
 
 func buildFileAttachments(sess *chatui.SessionState, paths []string) []chatui.Attachment {

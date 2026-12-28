@@ -44,8 +44,7 @@ func LoadBoundedText(
 		maxBytes = DefaultMaxTextPreviewBytes
 	}
 
-	limited := io.LimitReader(r, maxBytes+1)
-	buf, err := io.ReadAll(limited)
+	buf, err := readBoundedTextBytes(r, knownTotal, maxBytes+1)
 	if err != nil {
 		return TextLoadResult{}, err
 	}
@@ -102,6 +101,22 @@ func LoadBoundedTextFile(
 		total = info.Size()
 	}
 	return LoadBoundedText(ctx, f, total, maxBytes, nativePath)
+}
+
+func readBoundedTextBytes(r io.Reader, knownTotal, limit int64) ([]byte, error) {
+	initCap := 4096
+	if knownTotal > 0 {
+		want := min(knownTotal, limit)
+		if want > int64(initCap) {
+			initCap = int(want)
+		}
+	}
+	var buf bytes.Buffer
+	buf.Grow(initCap)
+	if _, err := io.Copy(&buf, io.LimitReader(r, limit)); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
 }
 
 func checkContext(ctx context.Context) error {

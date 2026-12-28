@@ -322,6 +322,11 @@ func (sh *Shell) runConfigWatchLoop(
 		}
 	}
 
+	dirCheckEvery := 1
+	if period >= time.Second {
+		dirCheckEvery = 4
+	}
+	tickCount := 0
 	for {
 		select {
 		case <-ctx.Done():
@@ -333,6 +338,7 @@ func (sh *Shell) runConfigWatchLoop(
 			if sh.windowPausedAtomic.Load() {
 				continue
 			}
+			tickCount++
 			if settingsState.path != "" {
 				if info, err := os.Stat(settingsState.path); err == nil && !info.IsDir() {
 					changed := !settingsState.known || !info.ModTime().Equal(settingsState.modTime) || info.Size() != settingsState.size
@@ -385,7 +391,7 @@ func (sh *Shell) runConfigWatchLoop(
 				}
 			}
 
-			if dataDir != "" {
+			if dataDir != "" && tickCount%dirCheckEvery == 0 {
 				if cur := dirTreeFingerprint(localesDir); cur != localesHash {
 					if !waitDebounce() {
 						return

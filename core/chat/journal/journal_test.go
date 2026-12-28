@@ -1109,3 +1109,78 @@ func TestReadHistoryPageReturnsFullSessionUserOutlineOnInitialLoadOnly(t *testin
 		t.Fatalf("older page must omit Outline, got %d entries", len(page2.Outline))
 	}
 }
+
+func TestReadHistoryPageOutlineCacheHitAndInvalidation(t *testing.T) {
+	ctx := context.Background()
+	db := openJournalTestDB(t)
+	st, err := NewStore(StoreOptions{Writer: db})
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	if err := st.CreateSession(ctx, Session{
+		ID: "s-oc", WorkspaceDir: "/repo", ProviderKind: "codex",
+	}, "ep-1"); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if err := st.UpsertItems(ctx, []Item{
+		{
+			SessionID: "s-oc", Epoch: "ep-1", ItemID: "u-1", Ordinal: 1, Sequence: 1,
+			Kind: ItemKindMessage, Role: "user", LifecycleState: "completed",
+			PayloadJSON: `{"text":"First prompt"}`,
+		},
+		{
+			SessionID: "s-oc", Epoch: "ep-1", ItemID: "a-1", Ordinal: 2, Sequence: 2,
+			Kind: ItemKindMessage, Role: "assistant", LifecycleState: "completed",
+			PayloadJSON: `{"text":"First reply"}`,
+		},
+	}); err != nil {
+		t.Fatalf("UpsertItems: %v", err)
+	}
+
+	page1, err := st.ReadHistoryPage(ctx, "s-oc", HistoryPageRequest{Limit: 10})
+	if err != nil || len(page1.Outline) != 1 || page1.Outline[0].Text != "First prompt" {
+		t.Fatalf("cold ReadHistoryPage outline = (%+v, %v)", page1.Outline, err)
+	}
+	cached, err := st.ReadOutlineCache(ctx, "s-oc", "ep-1")
+	if err != nil || cached.SourceSequence != 1 || cached.SourceRevision != 1 {
+		t.Fatalf("expected populated chat_outline_cache, got (%+v, %v)", cached, err)
+	}
+
+	if err := st.UpsertItem(ctx, Item{
+		SessionID: "s-oc", Epoch: "ep-1", ItemID: "a-2", Ordinal: 3, Sequence: 3,
+		Kind: ItemKindMessage, Role: "assistant", LifecycleState: "completed",
+		PayloadJSON: `{"text":"Second assistant chunk"}`,
+	}); err != nil {
+		t.Fatalf("UpsertItem assistant: %v", err)
+	}
+	if _, err := st.ReadOutlineCache(ctx, "s-oc", "ep-1"); err != nil {
+		t.Fatalf("assistant upsert must not invalidate outline cache: %v", err)
+	}
+	page2, err := st.ReadHistoryPage(ctx, "s-oc", HistoryPageRequest{Limit: 10})
+	if err != nil || len(page2.Outline) != 1 || page2.Outline[0].ItemID != "u-1" {
+		t.Fatalf("cached ReadHistoryPage outline = (%+v, %v)", page2.Outline, err)
+	}
+
+	if err := st.UpsertItem(ctx, Item{
+		SessionID: "s-oc", Epoch: "ep-1", ItemID: "u-2", Ordinal: 4, Sequence: 4,
+		Kind: ItemKindMessage, Role: "user", LifecycleState: "completed",
+		PayloadJSON: `{"text":"Second prompt"}`,
+	}); err != nil {
+		t.Fatalf("UpsertItem user: %v", err)
+	}
+	if _, err := st.ReadOutlineCache(ctx, "s-oc", "ep-1"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("user upsert must invalidate outline cache, got err=%v", err)
+	}
+	page3, err := st.ReadHistoryPage(ctx, "s-oc", HistoryPageRequest{Limit: 10})
+	if err != nil || len(page3.Outline) != 2 || page3.Outline[1].Text != "Second prompt" {
+		t.Fatalf("refreshed ReadHistoryPage outline = (%+v, %v)", page3.Outline, err)
+	}
+
+	if err := st.DeleteItem(ctx, "s-oc", "ep-1", "u-2", 2, 5); err != nil {
+		t.Fatalf("DeleteItem: %v", err)
+	}
+	page4, err := st.ReadHistoryPage(ctx, "s-oc", HistoryPageRequest{Limit: 10})
+	if err != nil || len(page4.Outline) != 1 || page4.Outline[0].ItemID != "u-1" {
+		t.Fatalf("post-delete ReadHistoryPage outline = (%+v, %v)", page4.Outline, err)
+	}
+}

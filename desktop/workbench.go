@@ -869,8 +869,8 @@ func (sh *Shell) refreshFilesModelAsync() {
 		defer sh.wb.filesRefreshInFlight.Store(false)
 		ctx, cancel := context.WithTimeout(sh.lifecycleCtx(), 8*time.Second)
 		defer cancel()
-		listings, _ := model.ReadLoadedDirs(ctx)
-		if ctx.Err() != nil || len(listings) == 0 || sh.closed.Load() || sh.wb == nil || sh.wb.filesSyncSeq.Load() != seq {
+		listings, changed, _ := model.ReadLoadedDirsIfChanged(ctx)
+		if ctx.Err() != nil || !changed || len(listings) == 0 || sh.closed.Load() || sh.wb == nil || sh.wb.filesSyncSeq.Load() != seq {
 			return
 		}
 		sh.postUI(func() {

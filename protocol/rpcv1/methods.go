@@ -53,6 +53,7 @@ const (
 	MethodChatSessionClear          = "chat.session.clear"
 	MethodChatSessionCompact        = "chat.session.compact"
 	MethodChatHistoryPage           = "chat.history.page"
+	MethodChatItemOutput            = "chat.item.output"
 	MethodChatQueueList             = "chat.queue.list"
 	MethodChatQueueEdit             = "chat.queue.edit"
 	MethodChatQueueReorder          = "chat.queue.reorder"

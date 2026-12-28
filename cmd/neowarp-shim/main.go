@@ -117,7 +117,6 @@ func run(args []string, deps shimDeps) int {
 	if dd := extractDataDirFlag(forwardArgs); dd != "" {
 		extraDataDirs = append(extraDataDirs, dd)
 	}
-	_, _ = cleanupOldVersionsWithDataDirs(resolved.AppRoot, extraDataDirs, ptr.Version, ptr.PreviousVersion)
 
 	childEnv := BuildChildEnv(deps.baseEnv, resolved)
 	launcher := deps.launcher
@@ -133,6 +132,7 @@ func run(args []string, deps shimDeps) int {
 		Stdout: deps.stdout,
 		Stderr: deps.stderr,
 	})
+	_, _ = cleanupOldVersionsWithDataDirs(resolved.AppRoot, extraDataDirs, ptr.Version, ptr.PreviousVersion)
 	if err != nil {
 		fmt.Fprintf(deps.stderr, "neowarp-shim: launch %s: %v\n", resolved.TargetExe, err)
 		if code == 0 {

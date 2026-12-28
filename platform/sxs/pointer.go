@@ -379,17 +379,18 @@ func TryResolveFast(appRoot string, ptr CurrentPointer) (ResolvedTarget, bool) {
 	if err != nil {
 		return ResolvedTarget{}, false
 	}
-	realVersionsRoot, err := EvalExistingPath(filepath.Join(realRoot, VersionsDirName))
-	if err != nil || !IsSubpathStrict(realRoot, realVersionsRoot) {
+	versionsDir := filepath.Join(realRoot, VersionsDirName)
+	vInfo, err := os.Lstat(versionsDir)
+	if err != nil || vInfo.Mode()&os.ModeSymlink != 0 || !vInfo.IsDir() {
 		return ResolvedTarget{}, false
 	}
-	realVersionDir, err := EvalExistingDir(filepath.Join(realVersionsRoot, ptr.Version))
-	if err != nil || !IsSubpathStrict(realVersionsRoot, realVersionDir) {
+	realVersionDir, err := EvalExistingDir(filepath.Join(versionsDir, ptr.Version))
+	if err != nil || !IsSubpathStrict(versionsDir, realVersionDir) {
 		return ResolvedTarget{}, false
 	}
 
-	stampPath, err := resolveContainedFile(realVersionDir, VerifiedStampName)
-	if err != nil {
+	stampPath, _, ok := resolveRegularFileFast(realVersionDir, VerifiedStampName)
+	if !ok {
 		return ResolvedTarget{}, false
 	}
 	raw, err := os.ReadFile(stampPath)
@@ -410,11 +411,11 @@ func TryResolveFast(appRoot string, ptr CurrentPointer) (ResolvedTarget, bool) {
 		return ResolvedTarget{}, false
 	}
 
-	targetExe, ok := resolveAndMatchStat(realVersionDir, ptr.TargetExe, st.TargetExeSize, st.TargetExeMtime)
+	targetExe, ok := resolveAndMatchStatFast(realVersionDir, ptr.TargetExe, st.TargetExeSize, st.TargetExeMtime)
 	if !ok {
 		return ResolvedTarget{}, false
 	}
-	ghosttyPath, ok := resolveAndMatchStat(realVersionDir, ptr.GhosttyVTDLL, st.GhosttyVTSize, st.GhosttyVTMtime)
+	ghosttyPath, ok := resolveAndMatchStatFast(realVersionDir, ptr.GhosttyVTDLL, st.GhosttyVTSize, st.GhosttyVTMtime)
 	if !ok {
 		return ResolvedTarget{}, false
 	}
@@ -425,22 +426,22 @@ func TryResolveFast(appRoot string, ptr CurrentPointer) (ResolvedTarget, bool) {
 			conptyName = DefaultConPTYDLL
 		}
 		if ptr.ConPTYDLLSHA256 != "" {
-			p, matched := resolveAndMatchStat(realVersionDir, conptyName, st.ConPTYDLLSize, st.ConPTYDLLMtime)
+			p, matched := resolveAndMatchStatFast(realVersionDir, conptyName, st.ConPTYDLLSize, st.ConPTYDLLMtime)
 			if !matched {
 				return ResolvedTarget{}, false
 			}
 			conptyPath = p
 		} else {
-			p, cErr := resolveContainedFile(realVersionDir, conptyName)
-			if cErr != nil {
-				if !errors.Is(cErr, os.ErrNotExist) {
+			p, _, exists := resolveRegularFileFast(realVersionDir, conptyName)
+			if !exists {
+				if _, lerr := os.Lstat(filepath.Join(realVersionDir, conptyName)); !errors.Is(lerr, os.ErrNotExist) {
 					return ResolvedTarget{}, false
 				}
 			} else {
 				conptyPath = p
 			}
 		}
-	} else if p, cErr := resolveContainedFile(realVersionDir, DefaultConPTYDLL); cErr == nil {
+	} else if p, _, exists := resolveRegularFileFast(realVersionDir, DefaultConPTYDLL); exists {
 		conptyPath = p
 	}
 
@@ -455,16 +456,27 @@ func TryResolveFast(appRoot string, ptr CurrentPointer) (ResolvedTarget, bool) {
 	}, true
 }
 
-func resolveAndMatchStat(versionDir, filename string, wantSize, wantMtime int64) (string, bool) {
+func resolveRegularFileFast(versionDir, filename string) (string, os.FileInfo, bool) {
+	if err := ValidateSafeFilename(filename); err != nil {
+		return "", nil, false
+	}
+	joined := filepath.Join(versionDir, filename)
+	info, err := os.Lstat(joined)
+	if err != nil || !info.Mode().IsRegular() {
+		return "", nil, false
+	}
+	if !IsSubpathStrict(versionDir, joined) {
+		return "", nil, false
+	}
+	return joined, info, true
+}
+
+func resolveAndMatchStatFast(versionDir, filename string, wantSize, wantMtime int64) (string, bool) {
 	if wantSize <= 0 || wantMtime == 0 {
 		return "", false
 	}
-	p, err := resolveContainedFile(versionDir, filename)
-	if err != nil {
-		return "", false
-	}
-	info, err := os.Stat(p)
-	if err != nil || info.IsDir() {
+	p, info, ok := resolveRegularFileFast(versionDir, filename)
+	if !ok {
 		return "", false
 	}
 	if info.Size() != wantSize || info.ModTime().UnixNano() != wantMtime {
