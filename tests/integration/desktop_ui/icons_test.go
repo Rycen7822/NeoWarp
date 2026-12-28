@@ -292,6 +292,18 @@ func TestProviderCodexBlossomSilhouette(t *testing.T) {
 	}
 }
 
+func TestProviderPiGeometricSilhouette(t *testing.T) {
+	img := renderMonochromeProvider64(t, icons.ProviderPi)
+	if img.RGBAAt(10, 10).A < 200 || img.RGBAAt(54, 48).A < 200 {
+		t.Fatalf("expected top-left frame and bottom-right pillar filled, got (%d, %d)",
+			img.RGBAAt(10, 10).A, img.RGBAAt(54, 48).A)
+	}
+	if img.RGBAAt(25, 25).A > 16 || img.RGBAAt(54, 14).A > 16 || img.RGBAAt(32, 54).A > 16 {
+		t.Fatalf("expected inner square, top-right corner, and bottom gap hollow, got (%d, %d, %d)",
+			img.RGBAAt(25, 25).A, img.RGBAAt(54, 14).A, img.RGBAAt(32, 54).A)
+	}
+}
+
 func TestProviderAntigravitySolidSilhouetteAndSymmetry(t *testing.T) {
 	img := renderMonochromeProvider64(t, icons.ProviderAntigravity)
 	if img.RGBAAt(32, 20).A < 200 {

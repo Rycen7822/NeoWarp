@@ -389,8 +389,10 @@ var canonicalSVGs = map[string]string{
 	),
 
 	ProviderPi: linearSVG(
-		`<path d="M2.75 3.75H13.25"/><path d="M5.75 3.75V12.5"/>` +
-			`<path d="M10.25 3.75V10.75C10.25 11.85 11 12.5 12 12.5"/>`,
+		`<path fill="currentColor" stroke="none" d="` +
+			`M1 1H11.7692V7.9999H8.17942V11.4999H4.58982V15H1V1Z` +
+			`M4.58982 4.50005V7.9999H8.17942V4.50005H4.58982Z"/>` +
+			`<path fill="currentColor" stroke="none" d="M11.7692 7.46154H15V15H11.7692V7.46154Z"/>`,
 	),
 
 	ProviderHermes: linearSVG(
