@@ -3,12 +3,25 @@ package git
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/Rycen7822/NeoWarp/core/workspace"
 )
+
+const (
+	repoRootCacheTTL        = 5 * time.Second
+	repoRootCacheMaxEntries = 64
+)
+
+type repoRootCacheEntry struct {
+	top      string
+	cachedAt time.Time
+}
 
 type Options struct {
 	Host      workspace.Host
@@ -36,10 +49,12 @@ type DiffStatsProvider interface {
 // Service implements workspace.GitService for local repositories (argv exec)
 // and WSL / remote repositories (delegated via RunnerExecutor).
 type Service struct {
-	host   workspace.Host
-	runner RunnerExecutor
-	gitBin string
-	limits SizeLimits
+	host        workspace.Host
+	runner      RunnerExecutor
+	gitBin      string
+	limits      SizeLimits
+	rootCacheMu sync.Mutex
+	rootCache   map[string]repoRootCacheEntry
 }
 
 var (
@@ -86,10 +101,96 @@ func (s *Service) EvaluateCollapse(diff workspace.FileDiff) CollapseDecision {
 	return EvaluateDiffSize(diff, s.limits)
 }
 
+func (s *Service) repoRootCacheKey(dir string) string {
+	norm := normalizeGitPath(s.host, strings.TrimSpace(dir))
+	if s.host.Kind == workspace.HostLocal && runtime.GOOS == "windows" {
+		return strings.ToLower(norm)
+	}
+	return norm
+}
+
+func (s *Service) cachedRepoRoot(dir string) (string, bool) {
+	key := s.repoRootCacheKey(dir)
+	if key == "" {
+		return "", false
+	}
+	now := time.Now()
+	s.rootCacheMu.Lock()
+	ent, ok := s.rootCache[key]
+	if ok && now.Sub(ent.cachedAt) >= repoRootCacheTTL {
+		delete(s.rootCache, key)
+		ok = false
+	}
+	s.rootCacheMu.Unlock()
+	if !ok {
+		return "", false
+	}
+	if s.host.Kind == workspace.HostLocal {
+		if _, err := os.Stat(dir); err != nil {
+			s.invalidateRepoRootCache(dir)
+			return "", false
+		}
+		if _, err := os.Stat(filepath.Join(ent.top, ".git")); err != nil {
+			s.invalidateRepoRootCache(dir)
+			return "", false
+		}
+	}
+	return ent.top, true
+}
+
+func (s *Service) storeRepoRoot(dir, top string) {
+	key := s.repoRootCacheKey(dir)
+	if key == "" || top == "" {
+		return
+	}
+	now := time.Now()
+	s.rootCacheMu.Lock()
+	if s.rootCache == nil {
+		s.rootCache = make(map[string]repoRootCacheEntry)
+	}
+	if len(s.rootCache) >= repoRootCacheMaxEntries {
+		for k, v := range s.rootCache {
+			if now.Sub(v.cachedAt) >= repoRootCacheTTL {
+				delete(s.rootCache, k)
+			}
+		}
+		if len(s.rootCache) >= repoRootCacheMaxEntries {
+			clear(s.rootCache)
+		}
+	}
+	s.rootCache[key] = repoRootCacheEntry{top: top, cachedAt: now}
+	s.rootCacheMu.Unlock()
+}
+
+func (s *Service) invalidateRepoRootCache(dir string) {
+	s.rootCacheMu.Lock()
+	defer s.rootCacheMu.Unlock()
+	if len(s.rootCache) == 0 {
+		return
+	}
+	if strings.TrimSpace(dir) == "" {
+		clear(s.rootCache)
+		return
+	}
+	key := s.repoRootCacheKey(dir)
+	delete(s.rootCache, key)
+	for k, v := range s.rootCache {
+		if s.repoRootCacheKey(v.top) == key {
+			delete(s.rootCache, k)
+		}
+	}
+}
+
 // ResolveRepoRoot resolves dir to the canonical repository worktree top-level.
 func (s *Service) ResolveRepoRoot(ctx context.Context, dir string) (string, error) {
 	if err := ValidateRoot(s.host, dir); err != nil {
 		return "", err
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if top, ok := s.cachedRepoRoot(dir); ok {
+		return top, nil
 	}
 	res, err := s.runGit(ctx, dir, 8192, "rev-parse", "--show-toplevel")
 	if err != nil {
@@ -105,6 +206,7 @@ func (s *Service) ResolveRepoRoot(ctx context.Context, dir string) (string, erro
 	if err := ValidateRoot(s.host, top); err != nil {
 		return "", err
 	}
+	s.storeRepoRoot(dir, top)
 	return top, nil
 }
 
@@ -124,6 +226,7 @@ func (s *Service) Status(ctx context.Context, root string) (workspace.RepoStatus
 		return workspace.RepoStatus{}, fmt.Errorf("%w: git status output exceeded limit", workspace.ErrReviewTooLarge)
 	}
 	if res.ExitCode != 0 {
+		s.invalidateRepoRootCache(root)
 		return workspace.RepoStatus{}, gitExitError("status", res)
 	}
 	st := ParseStatusPorcelainV1Z(res.Stdout)

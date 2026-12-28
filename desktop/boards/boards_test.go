@@ -1034,3 +1034,63 @@ func TestBoardRemoteStateEditInvalidatesDerivedAndTriggersQueries(t *testing.T) 
 	}
 	assertBoardsReactiveClean(t, tt)
 }
+
+func TestBoardDockReleasesIdleRuntimesOnCloseAndRebuildsWithState(t *testing.T) {
+	toks := testBoardTokens(config.LocaleEN)
+	openSig := ui.NewSignal(true)
+	boardsSig := ui.NewSignalFunc([]bothome.BoardRecord{
+		{
+			ID:           "b-reclaim",
+			Title:        "Reclaim Board",
+			Revision:     1,
+			OpenUISource: `$filter = "all"` + "\n" + `root = Stack([Text("Mode:" + $filter)])`,
+		},
+	}, nil)
+
+	ds := NewDockState()
+	ds.OpenBoard("b-reclaim")
+	tt := ui.NewTester(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			RenderBoardDock(BoardDockProps{
+				Tokens: toks,
+				State:  ds,
+				Open:   openSig,
+				Boards: boardsSig,
+			})
+		})
+	}, 960, 720)
+	defer tt.Close()
+	tt.Frame()
+
+	ds.mu.Lock()
+	entry := ds.runtimes["b-reclaim"]
+	ds.mu.Unlock()
+	if entry == nil || entry.rt == nil || entry.doc == nil {
+		t.Fatal("expected parsed OpenUI doc and runtime while board detail is open")
+	}
+	entry.rt.SetState("$filter", "errors")
+	tt.Frame()
+	if !tt.HasText("Mode:errors") {
+		t.Fatalf("expected updated board state rendered, texts=%v", tt.Texts())
+	}
+
+	openSig.Set(false)
+	tt.Frame()
+	ds.mu.Lock()
+	remaining := len(ds.runtimes)
+	ds.mu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("closing board dock left %d idle runtimes in memory, want 0", remaining)
+	}
+	snap := ds.ExportSnapshot()
+	if snap.BoardStates["b-reclaim"].State["$filter"] != "errors" {
+		t.Fatalf("ExportSnapshot lost lightweight board state after release: %+v", snap.BoardStates)
+	}
+
+	openSig.Set(true)
+	tt.Frame()
+	if !tt.HasText("Mode:errors") {
+		t.Fatalf("reopening board dock did not rebuild runtime with preserved state, texts=%v", tt.Texts())
+	}
+	assertBoardsReactiveClean(t, tt)
+}

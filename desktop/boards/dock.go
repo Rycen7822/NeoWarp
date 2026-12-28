@@ -457,27 +457,114 @@ func (d *DockState) bindMount(
 	return d.mountSeq
 }
 
+func isNonEmptyRuntimeSnapshot(snap openui.RuntimeSnapshot) bool {
+	return len(snap.State) > 0 ||
+		len(snap.FormState) > 0 ||
+		len(snap.NamedForms) > 0 ||
+		len(snap.WidgetStates) > 0 ||
+		snap.LivePaused
+}
+
+// ReleaseIdleRuntimes frees idle parsed OpenUI documents and runtimes while keeping lightweight state snapshots.
+func (d *DockState) ReleaseIdleRuntimes() {
+	if d == nil {
+		return
+	}
+	type detachedEntry struct {
+		id string
+		rt *openui.Runtime
+	}
+	d.mu.Lock()
+	visibleOpen := d.mounted && (d.openSig == nil || d.openSig.Peek())
+	activeID := ""
+	if visibleOpen {
+		activeID = d.ActiveBoardID()
+	}
+	var detached []detachedEntry
+	for id, entry := range d.runtimes {
+		if visibleOpen && (id == activeID || len(d.visibleTokens[id]) > 0) {
+			continue
+		}
+		delete(d.runtimes, id)
+		if entry != nil && entry.rt != nil {
+			detached = append(detached, detachedEntry{id: id, rt: entry.rt})
+		}
+	}
+	d.mu.Unlock()
+	if len(detached) == 0 {
+		return
+	}
+	snaps := make(map[string]openui.RuntimeSnapshot, len(detached))
+	for _, item := range detached {
+		item.rt.CancelInFlight()
+		if snap := item.rt.ExportRuntimeSnapshot(); isNonEmptyRuntimeSnapshot(snap) {
+			snaps[item.id] = snap
+		}
+	}
+	if len(snaps) == 0 {
+		return
+	}
+	d.mu.Lock()
+	if d.pendingSnaps == nil {
+		d.pendingSnaps = make(map[string]openui.RuntimeSnapshot, len(snaps))
+	}
+	for id, snap := range snaps {
+		if d.runtimes[id] == nil {
+			d.pendingSnaps[id] = snap
+		}
+	}
+	d.mu.Unlock()
+}
+
 func (d *DockState) releaseMount(mountID uint64, clearRuntimes bool) {
+	type detachedEntry struct {
+		id string
+		rt *openui.Runtime
+	}
 	d.mu.Lock()
 	active := d.mountSeq == mountID
 	if active {
 		d.mounted = false
 	}
-	var rts []*openui.Runtime
+	var detached []detachedEntry
 	if active || clearRuntimes {
-		for _, entry := range d.runtimes {
+		for id, entry := range d.runtimes {
 			if entry != nil && entry.rt != nil {
-				rts = append(rts, entry.rt)
+				detached = append(detached, detachedEntry{id: id, rt: entry.rt})
 			}
 		}
+		clear(d.runtimes)
 		if clearRuntimes {
-			clear(d.runtimes)
 			clear(d.pendingSnaps)
 		}
 	}
 	d.mu.Unlock()
-	for _, rt := range rts {
-		rt.CancelInFlight()
+	if len(detached) == 0 {
+		return
+	}
+	var snaps map[string]openui.RuntimeSnapshot
+	for _, item := range detached {
+		item.rt.CancelInFlight()
+		if !clearRuntimes {
+			if snap := item.rt.ExportRuntimeSnapshot(); isNonEmptyRuntimeSnapshot(snap) {
+				if snaps == nil {
+					snaps = make(map[string]openui.RuntimeSnapshot, len(detached))
+				}
+				snaps[item.id] = snap
+			}
+		}
+	}
+	if len(snaps) > 0 {
+		d.mu.Lock()
+		if d.pendingSnaps == nil {
+			d.pendingSnaps = make(map[string]openui.RuntimeSnapshot, len(snaps))
+		}
+		for id, snap := range snaps {
+			if d.runtimes[id] == nil {
+				d.pendingSnaps[id] = snap
+			}
+		}
+		d.mu.Unlock()
 	}
 }
 
@@ -580,6 +667,11 @@ func renderBoardDockInner(props BoardDockProps, embedded bool) ui.Element {
 			if dockState.hasRuntime(rec.ID) {
 				dockState.ensureRuntime(props.ToolHandler, rec)
 			}
+		}
+	})
+	ui.Watch(openSig.Get, func(open, _ bool) {
+		if !open {
+			dockState.ReleaseIdleRuntimes()
 		}
 	})
 	ui.OnCleanup(func() {

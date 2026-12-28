@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -22,7 +23,7 @@ import (
 )
 
 const (
-	defaultConfigWatchPeriod   = 750 * time.Millisecond
+	defaultConfigWatchPeriod   = 2500 * time.Millisecond
 	defaultConfigWatchDebounce = 150 * time.Millisecond
 )
 
@@ -94,9 +95,9 @@ func dirTreeFingerprint(roots ...string) string {
 		maxDepth   = 6
 	)
 	type entry struct {
-		key  string
-		path string
-		size int64
+		key         string
+		size        int64
+		modTimeNano int64
 	}
 	var found []entry
 	for _, root := range roots {
@@ -136,7 +137,11 @@ func dirTreeFingerprint(roots ...string) string {
 			if ierr != nil || fi.Size() > maxBytes {
 				return nil
 			}
-			found = append(found, entry{key: cleanRoot + "|" + rel, path: p, size: fi.Size()})
+			found = append(found, entry{
+				key:         cleanRoot + "|" + rel,
+				size:        fi.Size(),
+				modTimeNano: fi.ModTime().UnixNano(),
+			})
 			return nil
 		})
 	}
@@ -145,14 +150,13 @@ func dirTreeFingerprint(roots ...string) string {
 	}
 	sort.Slice(found, func(i, j int) bool { return found[i].key < found[j].key })
 	h := sha256.New()
+	var numBuf [32]byte
 	for _, item := range found {
-		raw, err := os.ReadFile(item.path)
-		if err != nil {
-			continue
-		}
 		_, _ = h.Write([]byte(item.key))
 		_, _ = h.Write([]byte{0})
-		_, _ = h.Write(raw)
+		_, _ = h.Write(strconv.AppendInt(numBuf[:0], item.size, 10))
+		_, _ = h.Write([]byte{0})
+		_, _ = h.Write(strconv.AppendInt(numBuf[:0], item.modTimeNano, 10))
 		_, _ = h.Write([]byte{0})
 	}
 	return hex.EncodeToString(h.Sum(nil))
@@ -326,6 +330,9 @@ func (sh *Shell) runConfigWatchLoop(
 			if sh.closed.Load() {
 				return
 			}
+			if sh.windowPausedAtomic.Load() {
+				continue
+			}
 			if settingsState.path != "" {
 				if info, err := os.Stat(settingsState.path); err == nil && !info.IsDir() {
 					changed := !settingsState.known || !info.ModTime().Equal(settingsState.modTime) || info.Size() != settingsState.size
@@ -459,8 +466,12 @@ func (sh *Shell) reloadThemeDirFromDisk(dataDir string) {
 			sh.tokens = tb.tokens
 			sh.uiTheme = tb.uiTheme
 			sh.editorTheme = tb.editorTheme
-			sh.editorState.Theme = tb.editorTheme
-			sh.diffState.Theme = tb.editorTheme
+			if sh.editorState != nil {
+				sh.editorState.Theme = tb.editorTheme
+			}
+			if sh.diffState != nil {
+				sh.diffState.Theme = tb.editorTheme
+			}
 			tokensCopy := tb.tokens
 			sh.mu.Unlock()
 			sh.applyWorkbenchTokensNoSave(tokensCopy)
@@ -539,8 +550,12 @@ func (sh *Shell) reloadCustomThemeFromDisk(customPath string) {
 		sh.tokens = tb.tokens
 		sh.uiTheme = tb.uiTheme
 		sh.editorTheme = tb.editorTheme
-		sh.editorState.Theme = tb.editorTheme
-		sh.diffState.Theme = tb.editorTheme
+		if sh.editorState != nil {
+			sh.editorState.Theme = tb.editorTheme
+		}
+		if sh.diffState != nil {
+			sh.diffState.Theme = tb.editorTheme
+		}
 		tokensCopy := tb.tokens
 		sh.mu.Unlock()
 
@@ -589,8 +604,12 @@ func (sh *Shell) applyExternalSettingsOnUI(loaded config.Settings) {
 	sh.tokens = tb.tokens
 	sh.uiTheme = tb.uiTheme
 	sh.editorTheme = tb.editorTheme
-	sh.editorState.Theme = tb.editorTheme
-	sh.diffState.Theme = tb.editorTheme
+	if sh.editorState != nil {
+		sh.editorState.Theme = tb.editorTheme
+	}
+	if sh.diffState != nil {
+		sh.diffState.Theme = tb.editorTheme
+	}
 	tokensCopy := tb.tokens
 	sh.mu.Unlock()
 

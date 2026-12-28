@@ -318,7 +318,7 @@ func DefaultTerminalOptions(
 }
 
 func NewShell(cfg ShellConfig) (*Shell, error) {
-	_ = RegisterBundledFonts()
+	WarmBundledFonts()
 	cfg.DataDir = absIfSet(cfg.DataDir)
 	cfg.BootstrapDir = absIfSet(cfg.BootstrapDir)
 	cfg.TerminalDir = absIfSet(cfg.TerminalDir)
@@ -354,41 +354,24 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 		mode = ModeTerminal
 	}
 	initialDir := resolveInitialDir(cfg.TerminalDir)
-	editorText := cfg.EditorText
-	if editorText == "" {
-		editorText = defaultEditorSample
-	}
-	diffOld, diffNew := cfg.DiffOld, cfg.DiffNew
-	if diffOld == "" && diffNew == "" {
-		diffOld = defaultDiffOldSample
-		diffNew = defaultDiffNewSample
-	}
 
 	lifeCtx, lifeCancel := context.WithCancel(context.Background())
 
 	sh := &Shell{
-		cfg:           cfg,
-		store:         cfg.ConfigStore,
-		crashReporter: cfg.CrashReporter,
-		bootstrapper:  termshell.NewBootstrapper(cfg.BootstrapDir),
-		lifeCtx:       lifeCtx,
-		lifeCancel:    lifeCancel,
-		settings:      settings,
-		keymap:        km,
-		resolvedTheme: resolvedTheme,
-		customThemes:  customThemes,
-		tokens:        tb.tokens,
-		uiTheme:       tb.uiTheme,
-		editorTheme:   tb.editorTheme,
-		tr:            i18n.NewTranslator(settings.Locale),
-		editorState:   &editor.State{Buffer: editor.NewBuffer(editorText), Theme: tb.editorTheme},
-		diffState: &editor.DiffState{
-			Old:      editor.NewBuffer(diffOld),
-			New:      editor.NewBuffer(diffNew),
-			Layout:   editor.DiffSplit,
-			Editable: false,
-			Theme:    tb.editorTheme,
-		},
+		cfg:                      cfg,
+		store:                    cfg.ConfigStore,
+		crashReporter:            cfg.CrashReporter,
+		bootstrapper:             termshell.NewBootstrapper(cfg.BootstrapDir),
+		lifeCtx:                  lifeCtx,
+		lifeCancel:               lifeCancel,
+		settings:                 settings,
+		keymap:                   km,
+		resolvedTheme:            resolvedTheme,
+		customThemes:             customThemes,
+		tokens:                   tb.tokens,
+		uiTheme:                  tb.uiTheme,
+		editorTheme:              tb.editorTheme,
+		tr:                       i18n.NewTranslator(settings.Locale),
 		inspectorURI:             "desktop/shell.go",
 		mode:                     ui.NewSignal(mode),
 		inspector:                ui.NewSignal(PaneEditor),
@@ -1360,9 +1343,41 @@ func (sh *Shell) Terminal() *terminal.Terminal {
 	return nil
 }
 
-func (sh *Shell) EditorState() *editor.State { return sh.editorState }
+func (sh *Shell) EditorState() *editor.State {
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	if sh.editorState == nil {
+		editorText := sh.cfg.EditorText
+		if editorText == "" {
+			editorText = defaultEditorSample
+		}
+		sh.editorState = &editor.State{
+			Buffer: editor.NewBuffer(editorText),
+			Theme:  sh.editorTheme,
+		}
+	}
+	return sh.editorState
+}
 
-func (sh *Shell) DiffState() *editor.DiffState { return sh.diffState }
+func (sh *Shell) DiffState() *editor.DiffState {
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	if sh.diffState == nil {
+		diffOld, diffNew := sh.cfg.DiffOld, sh.cfg.DiffNew
+		if diffOld == "" && diffNew == "" {
+			diffOld = defaultDiffOldSample
+			diffNew = defaultDiffNewSample
+		}
+		sh.diffState = &editor.DiffState{
+			Old:      editor.NewBuffer(diffOld),
+			New:      editor.NewBuffer(diffNew),
+			Layout:   editor.DiffSplit,
+			Editable: false,
+			Theme:    sh.editorTheme,
+		}
+	}
+	return sh.diffState
+}
 
 func (sh *Shell) Settings() config.Settings {
 	sh.mu.RLock()
@@ -1466,8 +1481,12 @@ func (sh *Shell) SetTheme(ref config.ThemeRef) error {
 	sh.tokens = tb.tokens
 	sh.uiTheme = tb.uiTheme
 	sh.editorTheme = tb.editorTheme
-	sh.editorState.Theme = tb.editorTheme
-	sh.diffState.Theme = tb.editorTheme
+	if sh.editorState != nil {
+		sh.editorState.Theme = tb.editorTheme
+	}
+	if sh.diffState != nil {
+		sh.diffState.Theme = tb.editorTheme
+	}
 	tokensCopy := tb.tokens
 	settingsCopy := sh.settings
 	sh.mu.Unlock()
@@ -2165,11 +2184,12 @@ func RecoverPanic(reporter diag.Reporter) {
 	panic(recovered)
 }
 
-// Run enforces zero-WebView startup, initializes config/diagnostics/libghostty-vt, and runs MyGo.
+// Run enforces zero-WebView startup, initializes config/diagnostics, and runs MyGo.
 func Run(cfg ShellConfig) error {
 	if err := EnsureZeroWebView(); err != nil {
 		return err
 	}
+	WarmBundledFonts()
 
 	dataDir := resolveDataDir(cfg.DataDir)
 	cfg.DataDir = dataDir
@@ -2201,12 +2221,6 @@ func Run(cfg ShellConfig) error {
 		}
 	}
 
-	if err := RegisterBundledFonts(); err != nil {
-		return err
-	}
-	if err := terminal.Load(); err != nil {
-		return fmt.Errorf("load libghostty-vt: %w", err)
-	}
 	if hasIncomingHotSwapEnv() {
 		incoming, err := acceptIncomingHotSwap(context.Background())
 		if err != nil {
@@ -2232,6 +2246,7 @@ func Run(cfg ShellConfig) error {
 	}
 
 	mygo.App.WhenReady(func() {
+		_ = RegisterBundledFonts()
 		win := mygo.NewWindow(winOpts)
 		sh.AttachWindow(win)
 		if sh.incomingSwap != nil {

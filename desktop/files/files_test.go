@@ -1219,3 +1219,30 @@ func TestOSFileOperatorAndTreeModelCaseOnlyRename(t *testing.T) {
 		t.Fatalf("Rename onto distinct existing file err = %v, want ErrAlreadyExists", err)
 	}
 }
+
+func TestTreeModelSetRootDeferredSkipsWalkUntilLoaded(t *testing.T) {
+	root := t.TempDir()
+	var reads atomic.Int32
+	model := NewTreeModel(TreeConfig{
+		Reader: DirReaderFunc(func(_ context.Context, _ string) ([]DirEntry, error) {
+			reads.Add(1)
+			return []DirEntry{{Name: "hello.go"}}, nil
+		}),
+	})
+	if err := model.SetRootDeferred(root); err != nil {
+		t.Fatalf("SetRootDeferred: %v", err)
+	}
+	if reads.Load() != 0 {
+		t.Fatalf("SetRootDeferred invoked ReadDir %d times, want 0", reads.Load())
+	}
+	if !model.HasPendingRoot() || model.Root() == "" {
+		t.Fatalf("expected pending root recorded, pending=%v root=%q", model.HasPendingRoot(), model.Root())
+	}
+	if err := model.EnsureRootLoaded(context.Background()); err != nil {
+		t.Fatalf("EnsureRootLoaded: %v", err)
+	}
+	if reads.Load() != 1 || model.HasPendingRoot() || len(model.VisibleRows()) != 1 {
+		t.Fatalf("after EnsureRootLoaded: reads=%d pending=%v rows=%d",
+			reads.Load(), model.HasPendingRoot(), len(model.VisibleRows()))
+	}
+}

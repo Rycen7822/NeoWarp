@@ -922,3 +922,38 @@ func TestFetchAndApplyWorktreeSummaryUpdatesStatsWithoutFullDiff(t *testing.T) {
 		t.Fatalf("merge-base WorktreeSummary() = (%d, %d, %d), want (2, 30, 4)", files, add, del)
 	}
 }
+
+func TestReleaseDiffBuffersPreservesSummaryAndAllowsReload(t *testing.T) {
+	const root = "/workspace/reclaim-repo"
+	status := workspace.RepoStatus{
+		Branch:  "main",
+		Entries: []workspace.StatusEntry{{Path: "a.go", Worktree: 'M'}},
+	}
+	diffs := []workspace.FileDiff{{
+		Path:      "a.go",
+		Additions: 12,
+		Deletions: 3,
+		Patch:     "--- a/a.go\n+++ b/a.go\n@@ -1 +1 @@\n-old\n+new\n",
+	}}
+	st := NewPanelState(root, campbellTokens(), git.DefaultSizeLimits())
+	if !st.ApplyWorktreeSnapshot(WorktreeSnapshot{RepoRoot: root, ResolvedRoot: root, Status: status, Diffs: diffs}) {
+		t.Fatal("initial full snapshot did not apply")
+	}
+	if len(st.WorktreeCards()) != 1 || st.CardDiffState(ViewWorktreeTruth, "wt:a.go") == nil {
+		t.Fatalf("expected populated diff card before release, got %d", len(st.WorktreeCards()))
+	}
+
+	st.ReleaseDiffBuffers()
+	if len(st.WorktreeCards()) != 0 {
+		t.Fatalf("WorktreeCards after ReleaseDiffBuffers = %d, want 0", len(st.WorktreeCards()))
+	}
+	if files, add, del := st.WorktreeSummary(); files != 1 || add != 12 || del != 3 {
+		t.Fatalf("WorktreeSummary after ReleaseDiffBuffers = (%d, %d, %d), want (1, 12, 3)", files, add, del)
+	}
+	if !st.ApplyWorktreeSnapshot(WorktreeSnapshot{RepoRoot: root, ResolvedRoot: root, Status: status, Diffs: diffs}) {
+		t.Fatal("full snapshot reload after ReleaseDiffBuffers must rebuild cards")
+	}
+	if len(st.WorktreeCards()) != 1 {
+		t.Fatalf("WorktreeCards after reload = %d, want 1", len(st.WorktreeCards()))
+	}
+}

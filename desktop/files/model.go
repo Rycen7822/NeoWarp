@@ -239,6 +239,7 @@ type TreeModel struct {
 	mu          sync.RWMutex
 	rootGen     uint64
 	rootPath    string
+	rootPending bool
 	cwd         string
 	root        *treeNode
 	byPath      map[string]*treeNode
@@ -371,6 +372,7 @@ func (m *TreeModel) installRootLocked(normRoot string, children []*treeNode) tre
 	clear(m.loadingDirs)
 	m.refreshing = false
 	m.rootPath = normRoot
+	m.rootPending = false
 	m.cwd = normRoot
 	m.root = rootNode
 	m.selected = ""
@@ -404,6 +406,7 @@ func (m *TreeModel) SetHost(host workspace.Host, mapper workspace.PathMapper, re
 	m.rootGen++
 	clear(m.loadingDirs)
 	m.refreshing = false
+	m.rootPending = false
 	m.host = host
 	m.mapper = mapper
 	m.reader = reader
@@ -433,6 +436,7 @@ func (m *TreeModel) Clear(host workspace.Host, mapper workspace.PathMapper, read
 		m.operator = OSFileOperator{}
 	}
 	m.rootPath = ""
+	m.rootPending = false
 	m.cwd = ""
 	m.root = nil
 	clear(m.byPath)
@@ -508,6 +512,55 @@ func (m *TreeModel) ApplyRootEntries(rawRoot string, entries []DirEntry) error {
 	m.syncSignals(snap)
 	m.notifyChange()
 	return nil
+}
+
+// HasPendingRoot reports whether a deferred root path has not yet been read from disk.
+func (m *TreeModel) HasPendingRoot() bool {
+	if m == nil {
+		return false
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.rootPending && m.rootPath != ""
+}
+
+// SetRootDeferred records rawRoot without walking the directory until EnsureRootLoaded or SetRoot runs.
+func (m *TreeModel) SetRootDeferred(rawRoot string) error {
+	normRoot, err := m.normalizeHostPath(rawRoot)
+	if err != nil {
+		return err
+	}
+	m.stopWatcher()
+	m.mu.Lock()
+	m.rootGen++
+	clear(m.byPath)
+	clear(m.loadingDirs)
+	m.refreshing = false
+	m.rootPath = normRoot
+	m.rootPending = true
+	m.cwd = normRoot
+	m.root = nil
+	m.flat = m.flat[:0]
+	m.selected = ""
+	snap := m.snapshotLocked()
+	m.mu.Unlock()
+	m.syncSignals(snap)
+	return nil
+}
+
+// EnsureRootLoaded materializes a deferred root directory if pending.
+func (m *TreeModel) EnsureRootLoaded(ctx context.Context) error {
+	if m == nil {
+		return nil
+	}
+	m.mu.RLock()
+	pending := m.rootPending
+	root := m.rootPath
+	m.mu.RUnlock()
+	if !pending || root == "" {
+		return nil
+	}
+	return m.SetRoot(ctx, root)
 }
 
 func (m *TreeModel) SetRoot(ctx context.Context, rawRoot string) error {
@@ -1717,6 +1770,9 @@ func (m *TreeModel) VisibleCount() int {
 }
 
 func (m *TreeModel) VisibleRows() []VisibleRow {
+	if m.HasPendingRoot() {
+		_ = m.EnsureRootLoaded(context.Background())
+	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return cloneRows(m.flat)

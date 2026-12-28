@@ -55,20 +55,21 @@ const (
 	EnvSwapV1PID     = "NEOWARP_SWAP_V1_PID"
 	EnvSwapV1HWND    = "NEOWARP_SWAP_V1_HWND"
 
-	hotSwapSchemaVersion           = 1
-	defaultHotUpdatePollPeriod     = 1500 * time.Millisecond
-	defaultHotUpdateDebounce       = 300 * time.Millisecond
-	defaultHotUpdateEventCoalesce  = 10 * time.Millisecond
-	defaultPointerReadRetryGap     = 50 * time.Millisecond
-	pointerReadMaxAttempts         = 3
-	defaultHotSwapTimeout          = 15 * time.Second
-	defaultDaemonPollPeriod        = 5 * time.Second
-	defaultAutoSwapGrace           = 2 * time.Second
-	defaultAutoSwapFailureCooldown = 60 * time.Second
-	maxAutoSwapFailureCooldown     = 10 * time.Minute
-	defaultAutoSwapMaxFailures     = 3
-	maxSwapFrameBytes              = 32 << 20
-	maxPokeReadBytes               = 128
+	hotSwapSchemaVersion                = 1
+	defaultHotUpdatePollPeriod          = 1500 * time.Millisecond
+	defaultHotUpdateWatchFallbackPeriod = 15 * time.Second
+	defaultHotUpdateDebounce            = 300 * time.Millisecond
+	defaultHotUpdateEventCoalesce       = 10 * time.Millisecond
+	defaultPointerReadRetryGap          = 15 * time.Millisecond
+	pointerReadMaxAttempts              = 3
+	defaultHotSwapTimeout               = 15 * time.Second
+	defaultDaemonPollPeriod             = 5 * time.Second
+	defaultAutoSwapGrace                = 2 * time.Second
+	defaultAutoSwapFailureCooldown      = 60 * time.Second
+	maxAutoSwapFailureCooldown          = 10 * time.Minute
+	defaultAutoSwapMaxFailures          = 3
+	maxSwapFrameBytes                   = 32 << 20
+	maxPokeReadBytes                    = 128
 )
 
 type swapListener interface {
@@ -378,6 +379,9 @@ type HotUpdateController struct {
 	mu                     sync.Mutex
 	appRoot                string
 	activeVersion          string
+	activeExePath          string
+	activeExeSize          int64
+	activeExeMod           time.Time
 	activeExeHash          string
 	activeExeHashed        bool
 	started                bool
@@ -455,7 +459,6 @@ func newHotUpdateController(sh *Shell) *HotUpdateController {
 		activeVersion:          activeVer,
 		failedVersions:         make(map[string]bool),
 		autoSwapWakeCh:         make(chan struct{}, 1),
-		pollPeriod:             defaultHotUpdatePollPeriod,
 		debouncePeriod:         defaultHotUpdateDebounce,
 		eventCoalesce:          defaultHotUpdateEventCoalesce,
 		retryGap:               defaultPointerReadRetryGap,
@@ -681,14 +684,15 @@ func (hc *HotUpdateController) detectWatchChanges(ptrPath, pokePath string) (ptr
 
 func (hc *HotUpdateController) watchLoop(ctx context.Context, ready chan struct{}) {
 	hc.mu.Lock()
-	period := hc.pollPeriod
+	configuredPeriod := hc.pollPeriod
 	debounce := hc.debouncePeriod
 	coalesce := hc.eventCoalesce
 	appRoot := hc.appRoot
 	wakeCh := hc.autoSwapWakeCh
 	hc.mu.Unlock()
-	if period <= 0 {
-		period = defaultHotUpdatePollPeriod
+	basePeriod := configuredPeriod
+	if basePeriod <= 0 {
+		basePeriod = defaultHotUpdatePollPeriod
 	}
 	if coalesce < 0 {
 		coalesce = 0
@@ -737,12 +741,25 @@ func (hc *HotUpdateController) watchLoop(ctx context.Context, ready chan struct{
 		autoTimerC = autoTimer.C
 	}
 	rearmAutoSwapTimer()
+
+	tickerPeriod := basePeriod
+	if configuredPeriod <= 0 && watchCh != nil {
+		tickerPeriod = defaultHotUpdateWatchFallbackPeriod
+	}
+	ticker := time.NewTicker(tickerPeriod)
+	defer ticker.Stop()
+
 	if ready != nil {
 		close(ready)
 	}
 
-	ticker := time.NewTicker(period)
-	defer ticker.Stop()
+	disableWatch := func() {
+		watchCh = nil
+		if tickerPeriod != basePeriod {
+			tickerPeriod = basePeriod
+			ticker.Reset(basePeriod)
+		}
+	}
 
 	for {
 		select {
@@ -750,7 +767,7 @@ func (hc *HotUpdateController) watchLoop(ctx context.Context, ready chan struct{
 			return
 		case _, ok := <-watchCh:
 			if !ok {
-				watchCh = nil
+				disableWatch()
 				continue
 			}
 			ptrChanged, pokeChanged := hc.detectWatchChanges(ptrPath, pokePath)
@@ -773,7 +790,7 @@ func (hc *HotUpdateController) watchLoop(ctx context.Context, ready chan struct{
 						settled = true
 					case _, wok := <-watchCh:
 						if !wok {
-							watchCh = nil
+							disableWatch()
 							continue
 						}
 						_, pChg := hc.detectWatchChanges(ptrPath, pokePath)
@@ -843,17 +860,62 @@ func (hc *HotUpdateController) readCurrentPointerWithRetry(appRoot string) (sxs.
 	return sxs.CurrentPointer{}, lastErr
 }
 
-func (hc *HotUpdateController) currentExeHashLocked() string {
-	if hc.activeExeHashed {
-		return hc.activeExeHash
+func isRunningTargetExe(appRoot string, ptr sxs.CurrentPointer) bool {
+	exe, err := os.Executable()
+	if err != nil {
+		return false
 	}
-	hc.activeExeHashed = true
-	if exe, err := os.Executable(); err == nil {
-		if digest, herr := sxs.FileSHA256(exe); herr == nil {
-			hc.activeExeHash = digest
-		}
+	exeInfo, err := os.Stat(exe)
+	if err != nil || exeInfo.IsDir() {
+		return false
 	}
-	return hc.activeExeHash
+	targetPath := filepath.Join(appRoot, sxs.VersionsDirName, ptr.Version, ptr.TargetExe)
+	targetInfo, err := os.Stat(targetPath)
+	if err != nil || targetInfo.IsDir() {
+		return false
+	}
+	return os.SameFile(exeInfo, targetInfo)
+}
+
+func (hc *HotUpdateController) currentExeHash() string {
+	hc.mu.Lock()
+	if hc.activeExeHashed && hc.activeExePath == "" {
+		h := hc.activeExeHash
+		hc.mu.Unlock()
+		return h
+	}
+	cachedPath := hc.activeExePath
+	cachedSize := hc.activeExeSize
+	cachedMod := hc.activeExeMod
+	cachedHash := hc.activeExeHash
+	hc.mu.Unlock()
+
+	exe, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	info, err := os.Stat(exe)
+	if err != nil || info.IsDir() {
+		return ""
+	}
+	if cachedPath == exe && cachedHash != "" &&
+		cachedSize == info.Size() && cachedMod.Equal(info.ModTime()) {
+		return cachedHash
+	}
+	digest, herr := sxs.FileSHA256(exe)
+	if herr != nil {
+		return ""
+	}
+	hc.mu.Lock()
+	if !(hc.activeExeHashed && hc.activeExePath == "") {
+		hc.activeExePath = exe
+		hc.activeExeSize = info.Size()
+		hc.activeExeMod = info.ModTime()
+		hc.activeExeHash = digest
+		hc.activeExeHashed = true
+	}
+	hc.mu.Unlock()
+	return digest
 }
 
 // CheckNow inspects current.json with retry and SHA-256 verification and updates hot-update availability.
@@ -873,16 +935,33 @@ func (hc *HotUpdateController) CheckNow() (bool, error) {
 		return false, nil
 	}
 	activeVer := hc.activeVersion
-	activeHash := hc.currentExeHashLocked()
+	manualHash := hc.activeExeHashed && hc.activeExePath == ""
+	activeHash := ""
+	if manualHash {
+		activeHash = hc.activeExeHash
+	}
 	hc.mu.Unlock()
 
 	ptr, err := hc.readCurrentPointerWithRetry(appRoot)
 	if err != nil {
 		return false, err
 	}
-	if ptr.Version == activeVer && (activeHash == "" || strings.EqualFold(ptr.TargetExeSHA256, activeHash)) {
-		hc.setPendingTarget(nil)
-		return false, nil
+	if ptr.Version == activeVer {
+		if manualHash {
+			if activeHash == "" || strings.EqualFold(ptr.TargetExeSHA256, activeHash) {
+				hc.setPendingTarget(nil)
+				return false, nil
+			}
+		} else if isRunningTargetExe(appRoot, ptr) {
+			hc.setPendingTarget(nil)
+			return false, nil
+		} else {
+			activeHash = hc.currentExeHash()
+			if activeHash == "" || strings.EqualFold(ptr.TargetExeSHA256, activeHash) {
+				hc.setPendingTarget(nil)
+				return false, nil
+			}
+		}
 	}
 
 	hc.mu.Lock()
@@ -1693,7 +1772,11 @@ func (hc *HotUpdateController) isCurrentActiveRelease() bool {
 	hc.mu.Lock()
 	appRoot := strings.TrimSpace(hc.appRoot)
 	activeVer := strings.TrimSpace(hc.activeVersion)
-	activeHash := hc.currentExeHashLocked()
+	manualHash := hc.activeExeHashed && hc.activeExePath == ""
+	activeHash := ""
+	if manualHash {
+		activeHash = hc.activeExeHash
+	}
 	hasPending := hc.pendingTarget != nil
 	hc.mu.Unlock()
 	if appRoot == "" {
@@ -1708,6 +1791,12 @@ func (hc *HotUpdateController) isCurrentActiveRelease() bool {
 	}
 	if activeVer != "" && strings.TrimSpace(ptr.Version) != activeVer {
 		return false
+	}
+	if !manualHash {
+		if isRunningTargetExe(appRoot, ptr) {
+			return true
+		}
+		activeHash = hc.currentExeHash()
 	}
 	if activeHash != "" && strings.TrimSpace(ptr.TargetExeSHA256) != "" &&
 		!strings.EqualFold(ptr.TargetExeSHA256, activeHash) {
@@ -2259,9 +2348,11 @@ func (sh *Shell) captureHotSwapManifest() HotSwapManifest {
 			sel := strings.TrimSpace(sh.wb.filesModel.SelectedPath())
 			filter := sh.wb.filesModel.FilterQuery()
 			var expanded []string
-			for _, row := range sh.wb.filesModel.VisibleRows() {
-				if row.IsDir && row.Expanded && row.Path != "" {
-					expanded = append(expanded, row.Path)
+			if !sh.wb.filesModel.HasPendingRoot() {
+				for _, row := range sh.wb.filesModel.VisibleRows() {
+					if row.IsDir && row.Expanded && row.Path != "" {
+						expanded = append(expanded, row.Path)
+					}
 				}
 			}
 			if root != "" || sel != "" || filter != "" || len(expanded) > 0 {
@@ -2628,8 +2719,14 @@ func (sh *Shell) applyHotSwapManifest(ctx context.Context, m HotSwapManifest) {
 			}
 		}
 		if sh.wb.filesModel != nil && m.Files != nil {
+			needLoad := (m.LeftOpen && m.LeftPane == LeftFiles) ||
+				len(m.Files.ExpandedDirs) > 0 || m.Files.SelectedPath != ""
 			if strings.TrimSpace(m.Files.Root) != "" {
-				_ = sh.wb.filesModel.SetRoot(ctx, m.Files.Root)
+				if needLoad {
+					_ = sh.wb.filesModel.SetRoot(ctx, m.Files.Root)
+				} else {
+					_ = sh.wb.filesModel.SetRootDeferred(m.Files.Root)
+				}
 			}
 			for _, dir := range m.Files.ExpandedDirs {
 				_ = sh.wb.filesModel.SetExpanded(ctx, dir, true)

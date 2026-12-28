@@ -1037,3 +1037,59 @@ func TestWSLDiffWorktreeStatsAvoidsUnifiedPatchCommand(t *testing.T) {
 		t.Fatalf("WSL stats = %+v, want %+v", got, want)
 	}
 }
+
+func TestResolveRepoRootCacheAvoidsDuplicateSubprocessAndInvalidatesOnMissingGit(t *testing.T) {
+	ctx := context.Background()
+	topDir := "/home/alice/cached-repo"
+	subDir := topDir + "/pkg/sub"
+	revParseCalls := 0
+	runner := RunnerExecutorFunc(func(_ context.Context, req ExecRequest) (ExecResult, error) {
+		joined := strings.Join(req.Argv, " ")
+		switch {
+		case strings.Contains(joined, "rev-parse --show-toplevel"):
+			revParseCalls++
+			return ExecResult{Stdout: []byte(topDir + "\n")}, nil
+		case strings.Contains(joined, "status --porcelain=v1 -b -z"):
+			return ExecResult{Stdout: []byte("## main\x00 M a.go\x00")}, nil
+		case strings.Contains(joined, "diff -M --numstat -z"):
+			return ExecResult{Stdout: []byte("2\t1\ta.go\x00")}, nil
+		default:
+			return ExecResult{}, fmt.Errorf("unexpected git command: %v", req.Argv)
+		}
+	})
+
+	wslSvc, err := NewService(Options{
+		Host:   workspace.Host{Kind: workspace.HostWSL, ID: "Ubuntu", Distro: "Ubuntu"},
+		Runner: runner,
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	st, err := wslSvc.Status(ctx, subDir)
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	if _, err := wslSvc.ResolveRepoRoot(ctx, subDir); err != nil {
+		t.Fatalf("ResolveRepoRoot: %v", err)
+	}
+	if _, err := wslSvc.DiffWorktreeStats(ctx, subDir, st); err != nil {
+		t.Fatalf("DiffWorktreeStats: %v", err)
+	}
+	if revParseCalls != 1 {
+		t.Fatalf("rev-parse --show-toplevel invoked %d times, want 1", revParseCalls)
+	}
+
+	localRoot := initTestRepo(t)
+	localSvc := NewLocalService()
+	resolved, err := localSvc.ResolveRepoRoot(ctx, localRoot)
+	if err != nil || resolved == "" {
+		t.Fatalf("local ResolveRepoRoot = (%q, %v)", resolved, err)
+	}
+	if err := os.RemoveAll(filepath.Join(localRoot, ".git")); err != nil {
+		t.Fatalf("remove .git: %v", err)
+	}
+	t.Setenv("GIT_CEILING_DIRECTORIES", filepath.Dir(localRoot))
+	if _, err := localSvc.ResolveRepoRoot(ctx, localRoot); err == nil {
+		t.Fatal("expected ResolveRepoRoot to invalidate cached entry after .git removal")
+	}
+}

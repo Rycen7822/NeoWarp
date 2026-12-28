@@ -12,22 +12,9 @@ import (
 )
 
 var (
-	parseOnce sync.Once
-	parsedSVG map[string]*ui.SVG
+	parsedMu  sync.RWMutex
+	parsedSVG = make(map[string]*ui.SVG)
 )
-
-func initParsed() {
-	parseOnce.Do(func() {
-		parsedSVG = make(map[string]*ui.SVG, len(canonicalSVGs))
-		for name, raw := range canonicalSVGs {
-			doc, err := ui.ParseSVG([]byte(raw))
-			if err != nil {
-				panic(fmt.Sprintf("icons: invalid built-in SVG %q: %v", name, err))
-			}
-			parsedSVG[name] = doc
-		}
-	})
-}
 
 func resolveName(name string) string {
 	key := strings.ToLower(strings.TrimSpace(name))
@@ -54,9 +41,29 @@ func RawSVG(name string) (string, bool) {
 
 // Lookup returns the cached *ui.SVG for name (case-insensitive, supporting canonical names and aliases).
 func Lookup(name string) (*ui.SVG, bool) {
-	initParsed()
-	svg, ok := parsedSVG[resolveName(name)]
-	return svg, ok
+	key := resolveName(name)
+	parsedMu.RLock()
+	svg, ok := parsedSVG[key]
+	parsedMu.RUnlock()
+	if ok {
+		return svg, true
+	}
+	raw, exists := canonicalSVGs[key]
+	if !exists {
+		return nil, false
+	}
+	doc, err := ui.ParseSVG([]byte(raw))
+	if err != nil {
+		panic(fmt.Sprintf("icons: invalid built-in SVG %q: %v", key, err))
+	}
+	parsedMu.Lock()
+	if existing, hit := parsedSVG[key]; hit {
+		parsedMu.Unlock()
+		return existing, true
+	}
+	parsedSVG[key] = doc
+	parsedMu.Unlock()
+	return doc, true
 }
 
 func Logo() *ui.SVG {

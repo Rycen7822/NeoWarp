@@ -104,6 +104,7 @@ type workbench struct {
 	gitPollCancel          context.CancelFunc
 	gitPollInterval        time.Duration
 	gitBgPollInterval      time.Duration
+	gitPollActiveInterval  time.Duration
 	gitPollVisible         bool
 	gitPollHostKind        workspace.HostKind
 
@@ -263,7 +264,11 @@ func (sh *Shell) initWorkbench(ctx context.Context) error {
 		}
 	})
 	if repoRoot != "" {
-		_ = wb.filesModel.SetRoot(ctx, repoRoot)
+		if leftOpen && wb.leftPane.Peek() == LeftFiles {
+			_ = wb.filesModel.SetRoot(ctx, repoRoot)
+		} else {
+			_ = wb.filesModel.SetRootDeferred(repoRoot)
+		}
 	}
 	sh.wb = wb
 	sh.bridge = newDesktopBridge(sh)
@@ -573,6 +578,7 @@ func (sh *Shell) stopGitReviewAutoRefresh() {
 	sh.wb.gitPollCancel = nil
 	sh.wb.gitPollVisible = false
 	sh.wb.gitPollHostKind = ""
+	sh.wb.gitPollActiveInterval = 0
 	sh.wb.gitPollMu.Unlock()
 	if cancel != nil {
 		cancel()
@@ -596,10 +602,7 @@ func gitReviewPollInterval(
 	if customBg > 0 {
 		return customBg
 	}
-	if hostKind == workspace.HostWSL {
-		return 6 * time.Second
-	}
-	return 4 * time.Second
+	return 0
 }
 
 func (sh *Shell) syncGitReviewAutoRefresh() {
@@ -617,7 +620,23 @@ func (sh *Shell) syncGitReviewAutoRefresh() {
 		return
 	}
 	sh.wb.gitPollMu.Lock()
-	if sh.wb.gitPollCancel != nil && sh.wb.gitPollVisible == visible && sh.wb.gitPollHostKind == host.Kind {
+	interval := gitReviewPollInterval(visible, host.Kind, sh.wb.gitPollInterval, sh.wb.gitBgPollInterval)
+	if interval <= 0 {
+		oldCancel := sh.wb.gitPollCancel
+		sh.wb.gitPollCancel = nil
+		sh.wb.gitPollVisible = false
+		sh.wb.gitPollHostKind = ""
+		sh.wb.gitPollActiveInterval = 0
+		sh.wb.gitPollMu.Unlock()
+		if oldCancel != nil {
+			oldCancel()
+		}
+		return
+	}
+	if sh.wb.gitPollCancel != nil &&
+		sh.wb.gitPollVisible == visible &&
+		sh.wb.gitPollHostKind == host.Kind &&
+		sh.wb.gitPollActiveInterval == interval {
 		sh.wb.gitPollMu.Unlock()
 		return
 	}
@@ -626,15 +645,13 @@ func (sh *Shell) syncGitReviewAutoRefresh() {
 	sh.wb.gitPollCancel = cancel
 	sh.wb.gitPollVisible = visible
 	sh.wb.gitPollHostKind = host.Kind
-	customVisible := sh.wb.gitPollInterval
-	customBg := sh.wb.gitBgPollInterval
+	sh.wb.gitPollActiveInterval = interval
 	sh.wb.gitPollMu.Unlock()
 	if oldCancel != nil {
 		oldCancel()
 	}
 
 	go func() {
-		interval := gitReviewPollInterval(visible, host.Kind, customVisible, customBg)
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for {
@@ -763,12 +780,20 @@ func (sh *Shell) selectLeftPane(pane LeftPane) bool {
 		seqBefore := sh.wb.filesSyncSeq.Load()
 		sh.syncFilesRootToActiveContext()
 		sh.wb.leftPane.Set(LeftFiles)
-		if sh.wb.filesSyncSeq.Load() == seqBefore {
+		if sh.wb.filesModel != nil && sh.wb.filesModel.HasPendingRoot() {
+			_ = sh.wb.filesModel.EnsureRootLoaded(context.Background())
+		} else if sh.wb.filesSyncSeq.Load() == seqBefore {
 			sh.refreshFilesModelAsync()
 		}
 		sh.syncFilesAutoRefresh()
 		return true
 	}
+}
+
+func (sh *Shell) isFilesSidebarVisible() bool {
+	return sh != nil && sh.wb != nil &&
+		sh.wb.leftSidebar != nil && sh.wb.leftSidebar.IsOpen() &&
+		sh.wb.leftPane != nil && sh.wb.leftPane.Peek() == LeftFiles
 }
 
 func (sh *Shell) stopFilesAutoRefresh() {
@@ -818,6 +843,12 @@ func (sh *Shell) syncFilesAutoRefresh() {
 			case <-pollCtx.Done():
 				return
 			case <-ticker.C:
+				if sh.closed.Load() || sh.wb == nil {
+					return
+				}
+				if sh.windowPausedAtomic.Load() {
+					continue
+				}
 				sh.refreshFilesModelAsync()
 			}
 		}
@@ -882,6 +913,8 @@ func (sh *Shell) ToggleSidebar() {
 	if next {
 		if sh.wb.leftPane != nil && sh.wb.leftPane.Peek() != LeftFiles {
 			sh.maybeLoadProjectsCatalogAsync(false)
+		} else if sh.wb.filesModel != nil && sh.wb.filesModel.HasPendingRoot() {
+			_ = sh.wb.filesModel.EnsureRootLoaded(context.Background())
 		} else {
 			sh.refreshFilesModelAsync()
 		}
@@ -1076,7 +1109,10 @@ func (sh *Shell) SetWorkspaceRoot(ctx context.Context, rootDir string) error {
 	if sh.wb.ade != nil {
 		sh.wb.ade.SetWorkspaceRoot(clean)
 	}
-	return sh.wb.filesModel.SetRoot(ctx, clean)
+	if sh.isFilesSidebarVisible() {
+		return sh.wb.filesModel.SetRoot(ctx, clean)
+	}
+	return sh.wb.filesModel.SetRootDeferred(clean)
 }
 
 func (sh *Shell) OpenPreviewPath(ctx context.Context, rawPath, baseDir string) error {
@@ -1790,6 +1826,12 @@ func (sh *Shell) SetRightSidebarOpen(open bool) {
 		if sh.rightBoardExpandPrompt != nil {
 			sh.rightBoardExpandPrompt.Set(false)
 		}
+		if sh.wb != nil && sh.wb.reviewState != nil && !sh.isGitReviewVisible() {
+			sh.wb.reviewState.ReleaseDiffBuffers()
+		}
+		if sh.boardDockState != nil {
+			sh.boardDockState.ReleaseIdleRuntimes()
+		}
 		sh.scheduleMemoryReclaim()
 	}
 	sh.mutateSettingsQuiet(func(s *config.Settings) {
@@ -1813,6 +1855,12 @@ func (sh *Shell) SelectRightPane(pane RightPane) {
 		return
 	}
 	sh.wb.rightPane.Set(pane)
+	if pane != RightDiff && sh.wb.reviewState != nil && !sh.isGitReviewVisible() {
+		sh.wb.reviewState.ReleaseDiffBuffers()
+	}
+	if pane != RightBoard && sh.boardDockState != nil {
+		sh.boardDockState.ReleaseIdleRuntimes()
+	}
 	if sh.RightSidebarOpen() {
 		sh.activateRightPaneEffects(pane)
 	}

@@ -21,6 +21,7 @@ import (
 )
 
 func (sh *Shell) View() {
+	_ = RegisterBundledFonts()
 	c := ui.Current()
 	c.SetTooltipStyle(kit.TooltipMotion())
 	ui.OnCleanup(sh.uiCtx.Bind(c))
@@ -1101,7 +1102,7 @@ func (sh *Shell) renderClosableInspectorWithClose(
 }
 
 func (sh *Shell) renderEditorPane() {
-	editor.View(sh.editorState).Style(
+	editor.View(sh.EditorState()).Style(
 		s.Grow(1),
 		s.Width(s.Fill),
 		s.Height(s.Fill),
@@ -1111,7 +1112,7 @@ func (sh *Shell) renderEditorPane() {
 }
 
 func (sh *Shell) renderDiffPane() {
-	editor.DiffView(sh.diffState).Style(
+	editor.DiffView(sh.DiffState()).Style(
 		s.Grow(1),
 		s.Width(s.Fill),
 		s.Height(s.Fill),

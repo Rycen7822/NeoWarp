@@ -193,6 +193,7 @@ func (s *Service) RemoveWorktree(
 	if res.ExitCode != 0 {
 		return gitExitError("worktree remove", res)
 	}
+	s.invalidateRepoRootCache(worktreePath)
 	return nil
 }
 
@@ -234,6 +235,7 @@ func (s *Service) Init(ctx context.Context, dir, defaultBranch string) error {
 	if res.ExitCode != 0 {
 		return gitExitError("init", res)
 	}
+	s.invalidateRepoRootCache(dir)
 	return nil
 }
 

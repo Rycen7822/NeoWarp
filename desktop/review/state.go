@@ -687,6 +687,29 @@ func (st *PanelState) WorktreeCards() []CardItem {
 	return snapshotCards(st.worktree.cards)
 }
 
+// ReleaseDiffBuffers releases heavy worktree diff cards and raw patches while keeping summary badge counts.
+func (st *PanelState) ReleaseDiffBuffers() {
+	if st == nil {
+		return
+	}
+	if len(st.worktree.cards) == 0 && len(st.worktree.lastDiffs) == 0 {
+		return
+	}
+	if len(st.worktree.cards) > 0 && !st.worktree.hasStats {
+		filesCount, added, deleted := totalsForCards(st.worktree.cards)
+		st.worktree.stats = git.WorktreeDiffStats{
+			Files:     filesCount,
+			Additions: added,
+			Deletions: deleted,
+		}
+		st.worktree.hasStats = true
+	}
+	st.worktree.cards = nil
+	st.worktree.lastDiffs = nil
+	st.worktree.lastStatusOnly = true
+	st.bump()
+}
+
 func (st *PanelState) WorktreeSummary() (filesCount, added, deleted int) {
 	if len(st.worktree.cards) > 0 {
 		filesCount, added, deleted = totalsForCards(st.worktree.cards)

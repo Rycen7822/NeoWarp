@@ -158,6 +158,8 @@ func dialSwapEndpoint(ctx context.Context, addr string) (net.Conn, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	backoff := 5 * time.Millisecond
+	const maxBackoff = 20 * time.Millisecond
 	for {
 		conn, err := ipc.DialNamedPipe(ctx, addr)
 		if err == nil {
@@ -166,12 +168,18 @@ func dialSwapEndpoint(ctx context.Context, addr string) (net.Conn, error) {
 		if !errors.Is(err, windows.ERROR_FILE_NOT_FOUND) && !errors.Is(err, windows.ERROR_PIPE_BUSY) {
 			return nil, err
 		}
-		timer := time.NewTimer(25 * time.Millisecond)
+		timer := time.NewTimer(backoff)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
 			return nil, ctx.Err()
 		case <-timer.C:
+		}
+		if backoff < maxBackoff {
+			backoff *= 2
+			if backoff > maxBackoff {
+				backoff = maxBackoff
+			}
 		}
 	}
 }

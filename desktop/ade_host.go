@@ -215,6 +215,7 @@ func NewADEHost(cfg ADEHostConfig) (*ADEHost, error) {
 		h.edgeMgr = edge.NewManager(edge.ManagerConfig{
 			DataDir:         h.dataDir,
 			BinaryPath:      strings.TrimSpace(cfg.EdgeBinaryPath),
+			IdleTimeout:     30 * time.Second,
 			PrimaryEndpoint: primaryEP,
 			DefaultEndpoint: cfg.EdgeEndpoint,
 		})

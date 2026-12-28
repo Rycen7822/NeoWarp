@@ -22,10 +22,13 @@ import (
 
 	"github.com/Rycen7822/NeoWarp/core/chat/journal"
 	swarmcore "github.com/Rycen7822/NeoWarp/core/chat/swarm"
+	wscontract "github.com/Rycen7822/NeoWarp/core/workspace"
+	wsgit "github.com/Rycen7822/NeoWarp/core/workspace/git"
 	"github.com/Rycen7822/NeoWarp/desktop/approvals"
 	"github.com/Rycen7822/NeoWarp/desktop/boards"
 	chatui "github.com/Rycen7822/NeoWarp/desktop/chat"
 	swarmui "github.com/Rycen7822/NeoWarp/desktop/chat/swarm"
+	"github.com/Rycen7822/NeoWarp/desktop/files"
 	"github.com/Rycen7822/NeoWarp/desktop/review"
 	settingsui "github.com/Rycen7822/NeoWarp/desktop/settings"
 	"github.com/Rycen7822/NeoWarp/platform/config"
@@ -2832,4 +2835,124 @@ func TestHotSwapPreservesProjectTabAccentBarWithSidebarClosed(t *testing.T) {
 		t.Fatal("expected legacy hot-swap with project-bound tabs to refresh project.catalog automatically")
 	}
 	checkAccent("v2-legacy-daemon-heal", sh3)
+}
+
+func TestDesktopShellStartupIdleAndReclamationOptimizations(t *testing.T) {
+	loadGhosttyForTest(t)
+
+	wsDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(wsDir, "app.go"), []byte("package app\n"), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	gitSvc := &statsScriptedGitService{
+		status: wscontract.RepoStatus{
+			Branch:  "main",
+			Entries: []wscontract.StatusEntry{{Path: "app.go", Worktree: 'M'}},
+		},
+		stats: wsgit.WorktreeDiffStats{Files: 1, Additions: 4, Deletions: 1},
+		diffs: []wscontract.FileDiff{{
+			Path:      "app.go",
+			Additions: 4,
+			Deletions: 1,
+			Patch:     "--- a/app.go\n+++ b/app.go\n@@ -1 +1 @@\n-old\n+new\n",
+		}},
+	}
+	sh, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		TerminalDir: wsDir,
+		ConnFactory: pipeConnFactory,
+		GitService:  gitSvc,
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	if sh.editorState != nil || sh.diffState != nil {
+		t.Fatal("expected editorState and diffState lazily nil until accessed")
+	}
+	if !sh.wb.filesModel.HasPendingRoot() {
+		t.Fatal("expected filesModel root deferred while left sidebar starts closed")
+	}
+	sh.wb.gitPollMu.Lock()
+	bgPollerActive := sh.wb.gitPollCancel != nil
+	sh.wb.gitPollMu.Unlock()
+	if bgPollerActive {
+		t.Fatal("expected no blind background git poller when Diff sidebar is closed")
+	}
+
+	sh.ToggleGitReview()
+	tt := ui.NewTester(sh.View, 1280, 760)
+	defer tt.Close()
+	tt.Frame()
+	if !waitUntilFrame(tt, 2*time.Second, func() bool {
+		return len(sh.ReviewState().WorktreeCards()) == 1
+	}) {
+		t.Fatal("expected Diff sidebar open to populate worktree cards")
+	}
+
+	sh.SetRightSidebarOpen(false)
+	tt.Frame()
+	if len(sh.ReviewState().WorktreeCards()) != 0 {
+		t.Fatalf("closing right sidebar retained %d review cards, want 0", len(sh.ReviewState().WorktreeCards()))
+	}
+	if filesCnt, add, del := sh.ReviewState().WorktreeSummary(); filesCnt != 1 || add != 4 || del != 1 {
+		t.Fatalf("closing right sidebar lost badge summary = (%d,%d,%d), want (1,4,1)", filesCnt, add, del)
+	}
+
+	sh.OpenLeftPane(LeftFiles)
+	tt.Frame()
+	if sh.wb.filesModel.HasPendingRoot() || len(sh.wb.filesModel.VisibleRows()) == 0 {
+		t.Fatalf("opening LeftFiles must materialize deferred root: pending=%v rows=%d",
+			sh.wb.filesModel.HasPendingRoot(), len(sh.wb.filesModel.VisibleRows()))
+	}
+
+	var fileReads atomic.Int32
+	sh.stopFilesAutoRefresh()
+	sh.wb.filesModel.SetHost(sh.wb.host, sh.wb.mapper, files.DirReaderFunc(func(_ context.Context, _ string) ([]files.DirEntry, error) {
+		fileReads.Add(1)
+		return []files.DirEntry{{Name: "app.go"}}, nil
+	}))
+	if err := sh.wb.filesModel.SetRoot(context.Background(), wsDir); err != nil {
+		t.Fatalf("filesModel.SetRoot: %v", err)
+	}
+	sh.wb.filesPollInterval = 25 * time.Millisecond
+	sh.syncFilesAutoRefresh()
+	if !waitUntilFrame(tt, 2*time.Second, func() bool { return fileReads.Load() >= 2 }) {
+		t.Fatalf("files poller did not run while active: reads=%d", fileReads.Load())
+	}
+	sh.postWindowPausedUI(true)
+	tt.Frame()
+	time.Sleep(40 * time.Millisecond)
+	pausedReads := fileReads.Load()
+	time.Sleep(80 * time.Millisecond)
+	if got := fileReads.Load(); got != pausedReads {
+		t.Fatalf("files poller ran while windowPausedAtomic=true: before=%d after=%d", pausedReads, got)
+	}
+	sh.postWindowPausedUI(false)
+
+	if sh.EditorState() == nil || sh.DiffState() == nil {
+		t.Fatal("lazy EditorState/DiffState accessors must initialize on demand")
+	}
+
+	appRoot := t.TempDir()
+	stageFakeSxSVersionWithProto(t, appRoot, "2.0.0", ptyhost.ProtocolVersion, 1)
+	hc := sh.HotUpdate()
+	hc.mu.Lock()
+	hc.appRoot = appRoot
+	hc.activeVersion = "1.0.0"
+	hc.activeExeHashed = false
+	hc.activeExeHash = ""
+	hc.activeExePath = ""
+	hc.mu.Unlock()
+	avail, checkErr := hc.CheckNow()
+	if checkErr != nil || !avail {
+		t.Fatalf("CheckNow(2.0.0) = (%v, %v), want (true, nil)", avail, checkErr)
+	}
+	hc.mu.Lock()
+	hashedOnVersionDiff := hc.activeExeHashed
+	hc.mu.Unlock()
+	if hashedOnVersionDiff {
+		t.Fatal("CheckNow must not hash running exe when current.json version differs from activeVersion")
+	}
 }

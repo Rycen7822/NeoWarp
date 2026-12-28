@@ -12,18 +12,35 @@ import (
 )
 
 var (
-	bundledFontsOnce sync.Once
-	bundledFontsErr  error
+	warmBundledFontsOnce sync.Once
+	bundledFontsOnce     sync.Once
+	bundledFontsErr      error
 )
+
+// WarmBundledFonts starts bundled Hack font registration asynchronously once.
+func WarmBundledFonts() {
+	warmBundledFontsOnce.Do(func() {
+		go func() {
+			_ = RegisterBundledFonts()
+		}()
+	})
+}
 
 // RegisterBundledFonts registers the bundled Hack monospace faces with MyGo once.
 func RegisterBundledFonts() error {
 	bundledFontsOnce.Do(func() {
-		for _, face := range fonts.HackFaces() {
-			if err := ui.RegisterFont(face.Data, face.Family); err != nil {
-				bundledFontsErr = fmt.Errorf("desktop: register bundled font %q: %w", face.Family, err)
-				return
-			}
+		faces := fonts.HackFaces()
+		if len(faces) == 0 {
+			return
+		}
+		datas := make([][]byte, len(faces))
+		families := make([]string, len(faces))
+		for i, face := range faces {
+			datas[i] = face.Data
+			families[i] = face.Family
+		}
+		if err := ui.RegisterFonts(datas, families...); err != nil {
+			bundledFontsErr = fmt.Errorf("desktop: register bundled fonts: %w", err)
 		}
 	})
 	return bundledFontsErr
