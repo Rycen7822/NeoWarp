@@ -49,11 +49,25 @@ type TerminalReader interface {
 	ReadPane(paneID string) (text string, title string, running bool, ok bool)
 }
 
+// SQLiteQueryResult holds normalized rows returned by a read-only SQLite query handler.
+type SQLiteQueryResult struct {
+	Path      string
+	Columns   []string
+	Rows      []map[string]any
+	RowCount  int
+	Truncated bool
+	Latest    map[string]any
+}
+
+// SQLiteQueryROFunc runs one bounded read-only SQLite query outside the GUI process.
+type SQLiteQueryROFunc func(ctx context.Context, dbPath, query string, maxRows, timeoutMS int) (SQLiteQueryResult, error)
+
 // Options configures a Registry with initial policy, WSL liveness probe, and clock.
 type Options struct {
 	Policy             Policy
 	IsWSLDistroRunning func(ctx context.Context, distro string) bool
 	WSLExec            func(ctx context.Context, distro string, args ...string) ([]byte, error)
+	SQLiteQueryRO      SQLiteQueryROFunc
 	Now                func() time.Time
 }
 
@@ -64,6 +78,7 @@ type Registry struct {
 	isWSLRunning  func(ctx context.Context, distro string) bool
 	nowFn         func() time.Time
 	wslExec       wslExecFunc
+	sqliteQueryRO SQLiteQueryROFunc
 	httpTransport *http.Transport
 	entries       map[string]*cachedEntry
 	closed        bool
@@ -103,6 +118,7 @@ func NewRegistry(opts Options) *Registry {
 		isWSLRunning:  opts.IsWSLDistroRunning,
 		nowFn:         nowFn,
 		wslExec:       wslExec,
+		sqliteQueryRO: opts.SQLiteQueryRO,
 		httpTransport: newLoopbackTransport(),
 		entries:       make(map[string]*cachedEntry),
 	}

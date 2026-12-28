@@ -834,6 +834,7 @@ func (d *Daemon) registerMethods() {
 	case RoleTools:
 		d.registerBotUIStatelessMethods()
 		d.registerFeedMethods()
+		d.registerSQLiteMethods()
 	case RoleRuntime:
 		d.server.Register(rpcv1.MethodApprovalList, d.handleApprovalList)
 		d.server.Register(rpcv1.MethodApprovalResolve, d.handleApprovalResolve)
@@ -841,6 +842,7 @@ func (d *Daemon) registerMethods() {
 		d.registerChatMethods()
 		d.registerBotsMethods()
 		d.registerProjectsMethods()
+		d.registerSQLiteMethods()
 		d.registerControlMethods()
 	default:
 		d.server.Register(rpcv1.MethodApprovalList, d.handleApprovalList)
@@ -850,6 +852,7 @@ func (d *Daemon) registerMethods() {
 		d.registerBotsMethods()
 		d.registerBotUIStatelessMethods()
 		d.registerProjectsMethods()
+		d.registerSQLiteMethods()
 		d.registerControlMethods()
 		d.registerFeedMethods()
 	}

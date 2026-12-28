@@ -91,6 +91,12 @@ func (sh *Shell) ensureLivestreamRegistry() *livestream.Registry {
 			state, err := probe.DistroState(ctx, distro)
 			return err == nil && state == coreprojects.DistroRunning
 		},
+		SQLiteQueryRO: func(ctx context.Context, dbPath, query string, maxRows, timeoutMS int) (livestream.SQLiteQueryResult, error) {
+			if sh == nil || sh.closed.Load() || sh.wb == nil || sh.wb.ade == nil {
+				return livestream.SQLiteQueryResult{}, livestream.ErrSQLiteQueryUnavailable
+			}
+			return sh.wb.ade.QuerySQLiteRO(ctx, dbPath, query, maxRows, timeoutMS)
+		},
 	})
 	sh.livestreamReg = reg
 	return reg

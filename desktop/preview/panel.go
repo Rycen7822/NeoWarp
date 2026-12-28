@@ -65,6 +65,7 @@ type PanelConfig struct {
 	ImageLimits      ImageLimits
 	ImageDecoder     func(ctx context.Context, data []byte, limits ImageLimits) (*DecodedImage, error)
 	ImageFileDecoder func(ctx context.Context, nativePath string, limits ImageLimits) (*DecodedImage, error)
+	SQLiteInspector  func(ctx context.Context, dbPath, table string, limit int) (*dataview.SQLiteSnapshot, error)
 	PostUI           func(func()) bool
 	OnCopy           func(text string) error
 	OnOpenExternal   func(link ResolvedLink) error
@@ -74,21 +75,22 @@ type PanelConfig struct {
 }
 
 type PanelState struct {
-	workspace    workspace.Workspace
-	mapper       workspace.PathMapper
-	lspManager   workspace.LSPManager
-	maxTextBytes int64
-	imageLimits  ImageLimits
-	imageDecoder func(ctx context.Context, data []byte, limits ImageLimits) (*DecodedImage, error)
-	imageFileDec func(ctx context.Context, nativePath string, limits ImageLimits) (*DecodedImage, error)
-	postUI       func(func()) bool
-	onCopy       func(string) error
-	onExternal   func(ResolvedLink) error
-	onReveal     func(ResolvedLink) error
-	onClose      func()
-	baseFontSize float32
-	baseFontFam  string
-	editorState  *editor.State
+	workspace     workspace.Workspace
+	mapper        workspace.PathMapper
+	lspManager    workspace.LSPManager
+	maxTextBytes  int64
+	imageLimits   ImageLimits
+	imageDecoder  func(ctx context.Context, data []byte, limits ImageLimits) (*DecodedImage, error)
+	imageFileDec  func(ctx context.Context, nativePath string, limits ImageLimits) (*DecodedImage, error)
+	sqliteInspect func(ctx context.Context, dbPath, table string, limit int) (*dataview.SQLiteSnapshot, error)
+	postUI        func(func()) bool
+	onCopy        func(string) error
+	onExternal    func(ResolvedLink) error
+	onReveal      func(ResolvedLink) error
+	onClose       func()
+	baseFontSize  float32
+	baseFontFam   string
+	editorState   *editor.State
 
 	uiCtx     kit.ContextBinder
 	pendingMu sync.Mutex
@@ -180,6 +182,7 @@ func NewPanelState(cfg PanelConfig) *PanelState {
 		imageLimits:    imgLim,
 		imageDecoder:   imgDec,
 		imageFileDec:   imgFileDec,
+		sqliteInspect:  cfg.SQLiteInspector,
 		postUI:         cfg.PostUI,
 		onCopy:         cfg.OnCopy,
 		onExternal:     cfg.OnOpenExternal,

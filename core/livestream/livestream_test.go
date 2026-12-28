@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"github.com/Rycen7822/NeoWarp/core/sqliteinspect"
 )
 
 type stubTerminalReader struct {
@@ -896,6 +898,20 @@ func TestSQLiteQueryROGlobMetricsAndGPUStats(t *testing.T) {
 		IsWSLDistroRunning: func(_ context.Context, distro string) bool { return distro == "Ubuntu" },
 		WSLExec: func(_ context.Context, _ string, _ ...string) ([]byte, error) {
 			return []byte("0, RTX 4090, 92, 74, 18000, 24564, 68, 340.5\n"), nil
+		},
+		SQLiteQueryRO: func(ctx context.Context, path, query string, maxRows, timeoutMS int) (SQLiteQueryResult, error) {
+			out, err := sqliteinspect.QueryRO(ctx, path, query, maxRows, timeoutMS)
+			if err != nil {
+				return SQLiteQueryResult{}, err
+			}
+			return SQLiteQueryResult{
+				Path:      out.Path,
+				Columns:   out.Columns,
+				Rows:      out.Rows,
+				RowCount:  out.RowCount,
+				Truncated: out.Truncated,
+				Latest:    out.Latest,
+			}, nil
 		},
 	})
 	defer reg.Close()

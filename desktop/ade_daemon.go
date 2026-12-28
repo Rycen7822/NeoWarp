@@ -17,8 +17,10 @@ import (
 
 	"github.com/Rycen7822/NeoWarp/core/chat/journal"
 	swarmcore "github.com/Rycen7822/NeoWarp/core/chat/swarm"
+	"github.com/Rycen7822/NeoWarp/core/livestream"
 	"github.com/Rycen7822/NeoWarp/desktop/approvals"
 	chatui "github.com/Rycen7822/NeoWarp/desktop/chat"
+	"github.com/Rycen7822/NeoWarp/desktop/declarative/dataview"
 	"github.com/Rycen7822/NeoWarp/platform/buildinfo"
 	"github.com/Rycen7822/NeoWarp/platform/ipc"
 	"github.com/Rycen7822/NeoWarp/platform/procutil"
@@ -2121,4 +2123,103 @@ func (h *ADEHost) removeEdgeBoardAsync(boardID string) {
 		defer cancel()
 		_ = mgr.Call(ctx, rpcv1.MethodEdgeFeedRemoveBoard, map[string]any{"board_id": clean}, nil)
 	}()
+}
+
+func (h *ADEHost) ensureUtilityDaemonClient(ctx context.Context) (*ipc.Client, error) {
+	if h == nil {
+		return nil, dataview.ErrSQLiteUnavailable
+	}
+	if cli := h.DaemonClient(); cli != nil {
+		return cli, nil
+	}
+	h.ActivateProjects()
+	return h.EnsureDaemonRunning(ctx, nil)
+}
+
+// InspectSQLite delegates read-only SQLite inspection to neowarpd so neowarp.exe links zero SQLite driver.
+func (h *ADEHost) InspectSQLite(ctx context.Context, dbPath, table string, limit int) (*dataview.SQLiteSnapshot, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	cli, err := h.ensureUtilityDaemonClient(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var res rpcv1.SQLiteInspectResult
+	if err := cli.Call(ctx, rpcv1.MethodSQLiteInspect, rpcv1.SQLiteInspectParams{
+		Path:  dbPath,
+		Table: table,
+		Limit: limit,
+	}, &res); err != nil {
+		msg := err.Error()
+		switch {
+		case strings.Contains(msg, "sqlite table not found"):
+			return nil, fmt.Errorf("%w: %v", dataview.ErrSQLiteTableNotFound, err)
+		case strings.Contains(msg, "invalid sqlite database path"):
+			return nil, fmt.Errorf("%w: %v", dataview.ErrInvalidSQLitePath, err)
+		default:
+			return nil, err
+		}
+	}
+	snap := &dataview.SQLiteSnapshot{
+		Path:        res.Path,
+		Tables:      res.Tables,
+		ActiveTable: res.ActiveTable,
+	}
+	if len(res.Schema) > 0 {
+		snap.Schema = make([]dataview.SQLiteColumn, len(res.Schema))
+		for i, col := range res.Schema {
+			snap.Schema[i] = dataview.SQLiteColumn{
+				Name:       col.Name,
+				Type:       col.Type,
+				NotNull:    col.NotNull,
+				PrimaryKey: col.PrimaryKey,
+			}
+		}
+	}
+	if res.Data != nil {
+		snap.Data = &dataview.TabularData{
+			Delimiter: ',',
+			Headers:   res.Data.Headers,
+			Rows:      res.Data.Rows,
+			TotalRows: res.Data.TotalRows,
+			Truncated: res.Data.Truncated,
+		}
+	}
+	return snap, nil
+}
+
+// QuerySQLiteRO delegates bounded read-only SQLite queries for LiveUI to neowarpd.
+func (h *ADEHost) QuerySQLiteRO(
+	ctx context.Context,
+	dbPath, query string,
+	maxRows, timeoutMS int,
+) (livestream.SQLiteQueryResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	cli, err := h.ensureUtilityDaemonClient(ctx)
+	if err != nil {
+		return livestream.SQLiteQueryResult{}, err
+	}
+	var res rpcv1.SQLiteQueryROResult
+	if err := cli.Call(ctx, rpcv1.MethodSQLiteQueryRO, rpcv1.SQLiteQueryROParams{
+		Path:      dbPath,
+		Query:     query,
+		MaxRows:   maxRows,
+		TimeoutMS: timeoutMS,
+	}, &res); err != nil {
+		if strings.Contains(err.Error(), "only permits single read-only queries") {
+			return livestream.SQLiteQueryResult{}, fmt.Errorf("%w: %v", livestream.ErrReadOnlySQLViolation, err)
+		}
+		return livestream.SQLiteQueryResult{}, err
+	}
+	return livestream.SQLiteQueryResult{
+		Path:      res.Path,
+		Columns:   res.Columns,
+		Rows:      res.Rows,
+		RowCount:  res.RowCount,
+		Truncated: res.Truncated,
+		Latest:    res.Latest,
+	}, nil
 }

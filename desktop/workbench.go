@@ -210,13 +210,14 @@ func (sh *Shell) initWorkbench(ctx context.Context) error {
 		OnCopy: wb.onCopyText,
 	})
 	wb.previewState = preview.NewPanelState(preview.PanelConfig{
-		Tokens:    tokens,
-		Host:      host,
-		Workspace: wsMeta,
-		Mapper:    mapper,
-		LSP:       lspMgr,
-		RootDir:   repoRoot,
-		PostUI:    sh.uiCtx.Post,
+		Tokens:          tokens,
+		Host:            host,
+		Workspace:       wsMeta,
+		Mapper:          mapper,
+		LSP:             lspMgr,
+		SQLiteInspector: adeHost.InspectSQLite,
+		RootDir:         repoRoot,
+		PostUI:          sh.uiCtx.Post,
 		OnCopy: func(text string) error {
 			if wb.onCopyText != nil {
 				return wb.onCopyText(text)

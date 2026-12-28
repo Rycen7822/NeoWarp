@@ -2,6 +2,7 @@ package desktop_ui_test
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
@@ -18,6 +19,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Rycen7822/NeoWarp/core/sqliteinspect"
 	"github.com/Rycen7822/NeoWarp/desktop/declarative/chart"
 	"github.com/Rycen7822/NeoWarp/desktop/declarative/dataview"
 	"github.com/Rycen7822/NeoWarp/desktop/kit"
@@ -340,15 +342,15 @@ func TestInspectSQLiteReadOnlyAndView(t *testing.T) {
 		t.Fatalf("stat db: %v", err)
 	}
 
-	snap, err := dataview.InspectSQLite(dbPath, "metrics", 2)
+	rawSnap, err := sqliteinspect.Inspect(context.Background(), dbPath, "metrics", 2)
 	if err != nil {
-		t.Fatalf("InspectSQLite: %v", err)
+		t.Fatalf("Inspect: %v", err)
 	}
-	if len(snap.Tables) != 2 || snap.ActiveTable != "metrics" || len(snap.Schema) != 3 {
-		t.Fatalf("unexpected sqlite snapshot: tables=%v active=%q schema=%d", snap.Tables, snap.ActiveTable, len(snap.Schema))
+	if len(rawSnap.Tables) != 2 || rawSnap.ActiveTable != "metrics" || len(rawSnap.Schema) != 3 {
+		t.Fatalf("unexpected sqlite snapshot: tables=%v active=%q schema=%d", rawSnap.Tables, rawSnap.ActiveTable, len(rawSnap.Schema))
 	}
-	if snap.Data == nil || len(snap.Data.Rows) != 2 || snap.Data.TotalRows != 3 || !snap.Data.Truncated {
-		t.Fatalf("unexpected sqlite row cap: %+v", snap.Data)
+	if rawSnap.Data == nil || len(rawSnap.Data.Rows) != 2 || rawSnap.Data.TotalRows != 3 || !rawSnap.Data.Truncated {
+		t.Fatalf("unexpected sqlite row cap: %+v", rawSnap.Data)
 	}
 
 	afterInfo, err := os.Stat(dbPath)
@@ -356,14 +358,40 @@ func TestInspectSQLiteReadOnlyAndView(t *testing.T) {
 		t.Fatalf("stat db after: %v", err)
 	}
 	if afterInfo.Size() != beforeInfo.Size() || !afterInfo.ModTime().Equal(beforeInfo.ModTime()) {
-		t.Fatal("read-only InspectSQLite must not modify database file")
+		t.Fatal("read-only Inspect must not modify database file")
 	}
 
-	if _, err := dataview.InspectSQLite(dbPath, "nonexistent", 10); !errors.Is(err, dataview.ErrSQLiteTableNotFound) {
-		t.Fatalf("missing table err = %v, want ErrSQLiteTableNotFound", err)
+	if _, err := sqliteinspect.Inspect(context.Background(), dbPath, "nonexistent", 10); !errors.Is(err, sqliteinspect.ErrTableNotFound) {
+		t.Fatalf("missing table err = %v, want ErrTableNotFound", err)
 	}
-	if _, err := dataview.InspectSQLite(filepath.Join(t.TempDir(), "does_not_exist.db"), "", 10); !errors.Is(err, dataview.ErrInvalidSQLitePath) {
-		t.Fatalf("missing path err = %v, want ErrInvalidSQLitePath", err)
+	if _, err := sqliteinspect.Inspect(
+		context.Background(),
+		filepath.Join(t.TempDir(), "does_not_exist.db"),
+		"",
+		10,
+	); !errors.Is(err, sqliteinspect.ErrInvalidPath) {
+		t.Fatalf("missing path err = %v, want ErrInvalidPath", err)
+	}
+
+	snap := &dataview.SQLiteSnapshot{
+		Path:        rawSnap.Path,
+		Tables:      rawSnap.Tables,
+		ActiveTable: rawSnap.ActiveTable,
+		Data: &dataview.TabularData{
+			Delimiter: ',',
+			Headers:   rawSnap.Data.Headers,
+			Rows:      rawSnap.Data.Rows,
+			TotalRows: rawSnap.Data.TotalRows,
+			Truncated: rawSnap.Data.Truncated,
+		},
+	}
+	for _, col := range rawSnap.Schema {
+		snap.Schema = append(snap.Schema, dataview.SQLiteColumn{
+			Name:       col.Name,
+			Type:       col.Type,
+			NotNull:    col.NotNull,
+			PrimaryKey: col.PrimaryKey,
+		})
 	}
 
 	var pickedTable string

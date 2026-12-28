@@ -153,7 +153,12 @@ func (ps *PanelState) OpenSQLiteFile(ctx context.Context, link ResolvedLink, tab
 	ps.releaseLSP()
 	ps.cancelAndReleaseImageLockedWrap()
 
-	snap, err := dataview.InspectSQLite(targetPath, table, dataview.DefaultSQLiteRowLimit)
+	if ps.sqliteInspect == nil {
+		err := dataview.ErrSQLiteUnavailable
+		ps.setError(link, classifyPreviewError(displayPath(link), err))
+		return err
+	}
+	snap, err := ps.sqliteInspect(ctx, targetPath, table, dataview.DefaultSQLiteRowLimit)
 	if err != nil {
 		ps.setError(link, classifyPreviewError(displayPath(link), err))
 		return err

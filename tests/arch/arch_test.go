@@ -74,6 +74,7 @@ func architectureRules() []boundaryRule {
 				modulePrefix + "/core/openuilang",
 				modulePrefix + "/core/livestream",
 				modulePrefix + "/core/feeds",
+				modulePrefix + "/core/sqliteinspect",
 			},
 			Forbid: forbiddenSpec{
 				Prefix: []string{
@@ -104,6 +105,7 @@ func architectureRules() []boundaryRule {
 				modulePrefix + "/cmd/neowarp",
 				modulePrefix + "/desktop",
 				modulePrefix + "/runtime/terminal",
+				modulePrefix + "/core/livestream",
 			},
 			Forbid: forbiddenSpec{
 				Prefix: []string{
@@ -111,6 +113,7 @@ func architectureRules() []boundaryRule {
 					mygoPrefix + "/internal/web",
 					mygoPrefix + "/plugins/automation",
 					mygoPrefix + "/internal/automationcli",
+					"modernc.org/sqlite",
 				},
 				Contains: []string{"webview2", "webkit"},
 			},
@@ -212,6 +215,7 @@ func productionPlatformPolicies() []platformPolicy {
 				mygoPrefix + "/internal/web",
 				mygoPrefix + "/plugins/automation",
 				mygoPrefix + "/internal/automationcli",
+				"modernc.org/sqlite",
 			},
 			FileRules: []packageFileRule{
 				desktopAutomationRule,
@@ -230,6 +234,7 @@ func productionPlatformPolicies() []platformPolicy {
 				mygoPrefix + "/internal/web",
 				mygoPrefix + "/plugins/automation",
 				mygoPrefix + "/internal/automationcli",
+				"modernc.org/sqlite",
 			},
 			FileRules: []packageFileRule{
 				desktopAutomationRule,
@@ -248,6 +253,7 @@ func productionPlatformPolicies() []platformPolicy {
 				mygoPrefix + "/internal/web",
 				mygoPrefix + "/plugins/automation",
 				mygoPrefix + "/internal/automationcli",
+				"modernc.org/sqlite",
 			},
 			FileRules: []packageFileRule{
 				desktopAutomationRule,

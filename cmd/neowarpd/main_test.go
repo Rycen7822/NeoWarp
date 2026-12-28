@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"io"
@@ -2232,5 +2233,58 @@ func TestDaemonDeclarativeOverlayStartupAndReload(t *testing.T) {
 	}
 	if !hasWH("stageb-wh-v2") {
 		t.Fatal("live reloaded warehouse overlay stageb-wh-v2 missing")
+	}
+}
+
+func TestSQLiteInspectAndQueryRORPC(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "sample.db")
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("sql.Open: %v", err)
+	}
+	if _, err := db.Exec(`CREATE TABLE runs (id INTEGER PRIMARY KEY, loss REAL); INSERT INTO runs VALUES (1, 0.9), (2, 0.4);`); err != nil {
+		_ = db.Close()
+		t.Fatalf("seed db: %v", err)
+	}
+	_ = db.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	d, err := newDaemon(Config{DataDir: dir}, slog.New(slog.NewTextHandler(io.Discard, nil)), cancel)
+	if err != nil {
+		t.Fatalf("newDaemon: %v", err)
+	}
+	defer d.Close()
+
+	cli := attachTestIPCClient(t, ctx, d, nil)
+	var inspectRes rpcv1.SQLiteInspectResult
+	if err := cli.Call(ctx, rpcv1.MethodSQLiteInspect, rpcv1.SQLiteInspectParams{
+		Path:  dbPath,
+		Table: "runs",
+		Limit: 1,
+	}, &inspectRes); err != nil {
+		t.Fatalf("sqlite.inspect: %v", err)
+	}
+	if inspectRes.ActiveTable != "runs" || inspectRes.Data == nil || len(inspectRes.Data.Rows) != 1 || !inspectRes.Data.Truncated {
+		t.Fatalf("unexpected inspect result: %+v", inspectRes)
+	}
+
+	var queryRes rpcv1.SQLiteQueryROResult
+	if err := cli.Call(ctx, rpcv1.MethodSQLiteQueryRO, rpcv1.SQLiteQueryROParams{
+		Path:    dbPath,
+		Query:   "SELECT id, loss FROM runs ORDER BY id ASC",
+		MaxRows: 10,
+	}, &queryRes); err != nil {
+		t.Fatalf("sqlite.query_ro: %v", err)
+	}
+	if queryRes.RowCount != 2 || len(queryRes.Columns) != 2 {
+		t.Fatalf("unexpected query_ro result: %+v", queryRes)
+	}
+	if err := cli.Call(ctx, rpcv1.MethodSQLiteQueryRO, rpcv1.SQLiteQueryROParams{
+		Path:  dbPath,
+		Query: "DELETE FROM runs",
+	}, &queryRes); err == nil {
+		t.Fatal("expected sqlite.query_ro write query to fail")
 	}
 }

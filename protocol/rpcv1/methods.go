@@ -208,6 +208,9 @@ const (
 	MethodWorkspaceCreate   = "workspace.create"
 	MethodWorkspaceUpdate   = "workspace.update"
 	MethodWorkspaceRemove   = "workspace.remove"
+
+	MethodSQLiteInspect = "sqlite.inspect"
+	MethodSQLiteQueryRO = "sqlite.query_ro"
 )
 
 const (
@@ -334,4 +337,48 @@ type DaemonSetEdgeGatewayResult struct {
 	EndpointAddress string `json:"endpoint_address,omitempty"`
 	MCPURL          string `json:"mcp_url,omitempty"`
 	HasMCPToken     bool   `json:"has_mcp_token,omitempty"`
+}
+
+type SQLiteInspectParams struct {
+	Path  string `json:"path"`
+	Table string `json:"table,omitempty"`
+	Limit int    `json:"limit,omitempty"`
+}
+
+type SQLiteColumn struct {
+	Name       string `json:"name"`
+	Type       string `json:"type"`
+	NotNull    bool   `json:"not_null,omitempty"`
+	PrimaryKey bool   `json:"primary_key,omitempty"`
+}
+
+type SQLiteTableData struct {
+	Headers   []string   `json:"headers"`
+	Rows      [][]string `json:"rows"`
+	TotalRows int        `json:"total_rows"`
+	Truncated bool       `json:"truncated,omitempty"`
+}
+
+type SQLiteInspectResult struct {
+	Path        string           `json:"path"`
+	Tables      []string         `json:"tables"`
+	ActiveTable string           `json:"active_table,omitempty"`
+	Schema      []SQLiteColumn   `json:"schema,omitempty"`
+	Data        *SQLiteTableData `json:"data,omitempty"`
+}
+
+type SQLiteQueryROParams struct {
+	Path      string `json:"path"`
+	Query     string `json:"query"`
+	MaxRows   int    `json:"max_rows,omitempty"`
+	TimeoutMS int    `json:"timeout_ms,omitempty"`
+}
+
+type SQLiteQueryROResult struct {
+	Path      string           `json:"path"`
+	Columns   []string         `json:"columns"`
+	Rows      []map[string]any `json:"rows"`
+	RowCount  int              `json:"row_count"`
+	Truncated bool             `json:"truncated,omitempty"`
+	Latest    map[string]any   `json:"latest,omitempty"`
 }

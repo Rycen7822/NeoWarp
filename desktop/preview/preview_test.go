@@ -21,8 +21,10 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Rycen7822/NeoWarp/core/sqliteinspect"
 	"github.com/Rycen7822/NeoWarp/core/workspace"
 	"github.com/Rycen7822/NeoWarp/core/workspace/lsp"
+	"github.com/Rycen7822/NeoWarp/desktop/declarative/dataview"
 	"github.com/Rycen7822/NeoWarp/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/desktop/theme"
 	"github.com/Rycen7822/NeoWarp/platform/config"
@@ -870,6 +872,35 @@ func TestStructuredNativePreviewsNotebookCSVSQLiteAndFallback(t *testing.T) {
 	ps := NewPanelState(PanelConfig{
 		Tokens: tokens,
 		Host:   localHost,
+		SQLiteInspector: func(ctx context.Context, path, table string, limit int) (*dataview.SQLiteSnapshot, error) {
+			snap, err := sqliteinspect.Inspect(ctx, path, table, limit)
+			if err != nil {
+				return nil, err
+			}
+			out := &dataview.SQLiteSnapshot{
+				Path:        snap.Path,
+				Tables:      snap.Tables,
+				ActiveTable: snap.ActiveTable,
+			}
+			for _, col := range snap.Schema {
+				out.Schema = append(out.Schema, dataview.SQLiteColumn{
+					Name:       col.Name,
+					Type:       col.Type,
+					NotNull:    col.NotNull,
+					PrimaryKey: col.PrimaryKey,
+				})
+			}
+			if snap.Data != nil {
+				out.Data = &dataview.TabularData{
+					Delimiter: ',',
+					Headers:   snap.Data.Headers,
+					Rows:      snap.Data.Rows,
+					TotalRows: snap.Data.TotalRows,
+					Truncated: snap.Data.Truncated,
+				}
+			}
+			return out, nil
+		},
 	})
 	defer ps.ClosePreview()
 

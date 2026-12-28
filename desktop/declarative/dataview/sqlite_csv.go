@@ -1,22 +1,16 @@
 package dataview
 
 import (
-	"database/sql"
 	"encoding/csv"
 	"errors"
 	"fmt"
 	"io"
 	"math"
-	"net/url"
-	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
-
-	_ "modernc.org/sqlite"
 
 	"github.com/Rycen7822/NeoWarp/desktop/declarative/chart"
 	"github.com/Rycen7822/NeoWarp/desktop/icons"
@@ -43,6 +37,7 @@ var (
 	ErrTabularTooLarge     = errors.New("dataview: delimited data exceeds max byte budget")
 	ErrInvalidSQLitePath   = errors.New("dataview: invalid sqlite database path")
 	ErrSQLiteTableNotFound = errors.New("dataview: sqlite table not found")
+	ErrSQLiteUnavailable   = errors.New("dataview: sqlite inspector unavailable")
 )
 
 type TabularData struct {
@@ -415,222 +410,6 @@ func isDateLikeCell(raw string) bool {
 		}
 	}
 	return false
-}
-
-// InspectSQLite opens dbPath read-only (mode=ro, PRAGMA query_only=ON) and reads up to limit rows.
-func InspectSQLite(dbPath string, table string, limit int) (*SQLiteSnapshot, error) {
-	trimmed := strings.TrimSpace(dbPath)
-	if trimmed == "" {
-		return nil, ErrInvalidSQLitePath
-	}
-	absPath, err := filepath.Abs(trimmed)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInvalidSQLitePath, err)
-	}
-	info, err := os.Stat(absPath)
-	if err != nil || info.IsDir() {
-		return nil, fmt.Errorf("%w: %s", ErrInvalidSQLitePath, absPath)
-	}
-	if limit <= 0 {
-		limit = DefaultSQLiteRowLimit
-	}
-	if limit > MaxSQLiteRowLimit {
-		limit = MaxSQLiteRowLimit
-	}
-
-	dsn := buildReadOnlySQLiteURI(absPath)
-	db, err := sql.Open("sqlite", dsn)
-	if err != nil {
-		return nil, fmt.Errorf("dataview: open sqlite: %w", err)
-	}
-	defer db.Close()
-	db.SetMaxOpenConns(1)
-
-	if _, err := db.Exec("PRAGMA query_only = ON;"); err != nil {
-		return nil, fmt.Errorf("dataview: enforce query_only: %w", err)
-	}
-
-	tables, err := listSQLiteTables(db)
-	if err != nil {
-		return nil, err
-	}
-
-	snap := &SQLiteSnapshot{
-		Path:   absPath,
-		Tables: tables,
-	}
-	if len(tables) == 0 {
-		return snap, nil
-	}
-
-	active := strings.TrimSpace(table)
-	if active == "" {
-		active = tables[0]
-	} else {
-		found := false
-		for _, candidate := range tables {
-			if candidate == active {
-				found = true
-				break
-			}
-		}
-		if !found {
-			return nil, fmt.Errorf("%w: %q", ErrSQLiteTableNotFound, active)
-		}
-	}
-	snap.ActiveTable = active
-
-	schema, err := querySQLiteSchema(db, active)
-	if err != nil {
-		return nil, err
-	}
-	snap.Schema = schema
-
-	data, err := querySQLiteTableRows(db, active, limit)
-	if err != nil {
-		return nil, err
-	}
-	snap.Data = data
-	return snap, nil
-}
-
-func buildReadOnlySQLiteURI(absPath string) string {
-	slashPath := filepath.ToSlash(absPath)
-	if !strings.HasPrefix(slashPath, "/") {
-		slashPath = "/" + slashPath
-	}
-	q := url.Values{}
-	q.Set("mode", "ro")
-	q.Add("_pragma", "query_only(ON)")
-	q.Add("_pragma", "busy_timeout(3000)")
-	u := url.URL{
-		Scheme:   "file",
-		Path:     slashPath,
-		RawQuery: q.Encode(),
-	}
-	return u.String()
-}
-
-func quoteSQLiteIdent(ident string) string {
-	return `"` + strings.ReplaceAll(ident, `"`, `""`) + `"`
-}
-
-func listSQLiteTables(db *sql.DB) ([]string, error) {
-	rows, err := db.Query(
-		"SELECT name FROM sqlite_master WHERE type IN ('table','view') AND name NOT LIKE 'sqlite_%' ORDER BY name ASC",
-	)
-	if err != nil {
-		return nil, fmt.Errorf("dataview: list sqlite tables: %w", err)
-	}
-	defer rows.Close()
-
-	var tables []string
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			return nil, err
-		}
-		tables = append(tables, name)
-	}
-	return tables, rows.Err()
-}
-
-func querySQLiteSchema(db *sql.DB, table string) ([]SQLiteColumn, error) {
-	rows, err := db.Query("PRAGMA table_info(" + quoteSQLiteIdent(table) + ")")
-	if err != nil {
-		return nil, fmt.Errorf("dataview: query sqlite schema: %w", err)
-	}
-	defer rows.Close()
-
-	var cols []SQLiteColumn
-	for rows.Next() {
-		var cid int
-		var name, colType string
-		var notNull, pk int
-		var dflt sql.NullString
-		if err := rows.Scan(&cid, &name, &colType, &notNull, &dflt, &pk); err != nil {
-			return nil, err
-		}
-		cols = append(cols, SQLiteColumn{
-			Name:       name,
-			Type:       colType,
-			NotNull:    notNull != 0,
-			PrimaryKey: pk != 0,
-		})
-	}
-	return cols, rows.Err()
-}
-
-func querySQLiteTableRows(db *sql.DB, table string, limit int) (*TabularData, error) {
-	quoted := quoteSQLiteIdent(table)
-	var totalRows int
-	if err := db.QueryRow("SELECT COUNT(*) FROM " + quoted).Scan(&totalRows); err != nil {
-		return nil, fmt.Errorf("dataview: count rows: %w", err)
-	}
-
-	rows, err := db.Query("SELECT * FROM "+quoted+" LIMIT ?", limit)
-	if err != nil {
-		return nil, fmt.Errorf("dataview: select rows: %w", err)
-	}
-	defer rows.Close()
-
-	headers, err := rows.Columns()
-	if err != nil {
-		return nil, err
-	}
-	outRows := make([][]string, 0, min(totalRows, limit))
-	rawVals := make([]any, len(headers))
-	scanPtrs := make([]any, len(headers))
-	for i := range rawVals {
-		scanPtrs[i] = &rawVals[i]
-	}
-
-	for rows.Next() {
-		if err := rows.Scan(scanPtrs...); err != nil {
-			return nil, err
-		}
-		row := make([]string, len(headers))
-		for i, v := range rawVals {
-			row[i] = formatSQLiteCell(v)
-		}
-		outRows = append(outRows, row)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-
-	return &TabularData{
-		Delimiter: ',',
-		Headers:   headers,
-		Rows:      outRows,
-		TotalRows: totalRows,
-		Truncated: totalRows > len(outRows),
-	}, nil
-}
-
-func formatSQLiteCell(v any) string {
-	switch x := v.(type) {
-	case nil:
-		return "NULL"
-	case []byte:
-		if utf8.Valid(x) {
-			return string(x)
-		}
-		return fmt.Sprintf("<blob %dB>", len(x))
-	case int64:
-		return strconv.FormatInt(x, 10)
-	case float64:
-		return strconv.FormatFloat(x, 'g', -1, 64)
-	case bool:
-		if x {
-			return "true"
-		}
-		return "false"
-	case time.Time:
-		return x.Format(time.RFC3339)
-	default:
-		return fmt.Sprint(x)
-	}
 }
 
 type TabularLabels struct {
