@@ -3441,12 +3441,12 @@ func TestMessageRailAltDownFocusAndHoverNoFocusSteal(t *testing.T) {
 		tt.Key(ui.Alt, ui.KeyDown)
 		tt.Frame()
 		state.ActiveOutlineID.Set("")
-		tt.Key(0, ui.KeyDown)
+		tt.Key(0, ui.KeyUp)
 		tt.Frame()
 		tt.Key(0, ui.KeyEnter)
 		tt.Frame()
-		if got := state.ActiveOutlineID.Peek(); got != "u-2" {
-			t.Fatalf("expected Down+Enter after Alt+Down to jump to u-2, got %q", got)
+		if got := state.ActiveOutlineID.Peek(); got != "u-4" {
+			t.Fatalf("expected Up+Enter from active u-5 after Alt+Down to jump to u-4, got %q", got)
 		}
 		assertReactiveClean(t, tt)
 	})
@@ -6559,5 +6559,91 @@ func TestFullSessionOutlineTracksUnloadedPrefixAndLiveAppends(t *testing.T) {
 	if len(updated) != 21 || updated[20].MessageID != "u-21" {
 		t.Fatalf("live user append did not update Outline: len=%d last=%+v", len(updated), updated[len(updated)-1])
 	}
+	assertReactiveClean(t, tt)
+}
+
+func TestMessageRailJumpListTracksHoveredTickAndStaysPinnedOnPanelEnter(t *testing.T) {
+	state := NewSessionState("s-rail-hover-sync", "Rail Hover Sync")
+	var jumped OutlineEntry
+	actions := &CallbackActions{
+		OnJumpToOutline: func(e OutlineEntry) { jumped = e },
+	}
+	entries := make([]OutlineEntry, 0, 87)
+	baseTS := time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC)
+	for i := 1; i <= 87; i++ {
+		entries = append(entries, NewOutlineEntry(
+			fmt.Sprintf("u-%d", i),
+			int64(i),
+			RoleUser,
+			fmt.Sprintf("Prompt number %d", i),
+			baseTS.Add(time.Duration(i)*time.Minute),
+		))
+	}
+	state.SetHistoryOutline(entries)
+
+	tt := ui.NewTester(func() {
+		ChatView(ChatViewProps{Tokens: testChatTokens(), State: state, Actions: actions})
+	}, 900, 640)
+	defer tt.Close()
+	tt.Frame()
+	tt.Frame()
+
+	assertVisibleInPanel := func(msgID string) ui.Rect {
+		t.Helper()
+		panel, ok := tt.Find("Rail jump list")
+		if !ok {
+			t.Fatalf("expected Rail jump list open while checking %s", msgID)
+		}
+		row, ok := tt.Find("Jump " + msgID)
+		if !ok {
+			t.Fatalf("missing row Jump %s", msgID)
+		}
+		if row.Y < panel.Y || row.Y+row.H > panel.Y+panel.H {
+			t.Fatalf("Jump %s rect %+v outside panel %+v", msgID, row, panel)
+		}
+		return row
+	}
+
+	bottomTick, ok := tt.Find("Rail item u-87")
+	if !ok {
+		t.Fatal("missing bottom tick Rail item u-87")
+	}
+	tt.MoveTo(ui.Point{X: bottomTick.X + bottomTick.W/2, Y: bottomTick.Y + bottomTick.H/2})
+	tt.Frame()
+	assertVisibleInPanel("u-87")
+	if panel, ok := tt.Find("Rail jump list"); ok {
+		if firstRow, ok := tt.Find("Jump u-1"); ok && firstRow.Y >= panel.Y {
+			t.Fatalf("hovering bottom tick must scroll past u-1: first=%+v panel=%+v", firstRow, panel)
+		}
+	}
+
+	ticks := SelectRailTicks(entries, 0, MaxVisibleRailTicks)
+	midID := entries[ticks[len(ticks)/2]].MessageID
+	midTick, ok := tt.Find("Rail item " + midID)
+	if !ok {
+		t.Fatalf("missing middle tick Rail item %s", midID)
+	}
+	tt.MoveTo(ui.Point{X: midTick.X + midTick.W/2, Y: midTick.Y + midTick.H/2})
+	tt.Frame()
+	midRow := assertVisibleInPanel(midID)
+
+	tt.MoveTo(ui.Point{X: midRow.X + midRow.W/2, Y: midRow.Y + midRow.H/2})
+	tt.Frame()
+	assertVisibleInPanel(midID)
+	if err := tt.Click("Jump " + midID); err != nil {
+		t.Fatalf("click Jump %s: %v", midID, err)
+	}
+	tt.Frame()
+	if jumped.MessageID != midID {
+		t.Fatalf("expected click to jump to %s, got %+v", midID, jumped)
+	}
+
+	topTick, ok := tt.Find("Rail item u-1")
+	if !ok {
+		t.Fatal("missing top tick Rail item u-1")
+	}
+	tt.MoveTo(ui.Point{X: topTick.X + topTick.W/2, Y: topTick.Y + topTick.H/2})
+	tt.Frame()
+	assertVisibleInPanel("u-1")
 	assertReactiveClean(t, tt)
 }

@@ -17,6 +17,10 @@ const (
 	ShortChatRailThreshold         = 12
 	MaxVisibleRailTicks            = 24
 	railCloseGrace                 = 140 * time.Millisecond
+	railJumpListMaxH       float32 = 280
+	railJumpRowH           float32 = 28
+	railJumpRowGap         float32 = 1
+	railJumpRowStride      float32 = railJumpRowH + railJumpRowGap
 )
 
 var railTickMotionAttr = ui.Animate(&ui.Transition{
@@ -211,6 +215,8 @@ func renderMessageRail(
 	filterFocused := ui.NewSignal(false)
 	searchQuery := ui.NewSignal("")
 	filterSelected := ui.NewSignal(0)
+	filterSelectedSel := ui.NewSelector(filterSelected)
+	jumpListScroll := ui.NewScrollState()
 	railKeyStep := ui.NewSignal(false)
 	var jumpHoldID string
 	var jumpHoldCancel func()
@@ -272,6 +278,46 @@ func renderMessageRail(
 		return railHovered.Get() || railFocused.Get() || previewOpen.Get() || jumpListOpen.Get()
 	})
 
+	activeAnchorIdx := func(entries []OutlineEntry) int {
+		if len(entries) == 0 {
+			return 0
+		}
+		if hov := hoveredIdx.Peek(); hov >= 0 && hov < len(entries) {
+			return hov
+		}
+		if activeID := state.ActiveOutlineID.Peek(); activeID != "" {
+			for i, e := range entries {
+				if e.MessageID == activeID {
+					return i
+				}
+			}
+		}
+		return min(max(focusedIdx.Peek(), 0), len(entries)-1)
+	}
+
+	syncJumpListToOutlineIdx := func(targetOutlineIdx int) {
+		entries := outline.Peek()
+		if len(entries) == 0 {
+			filterSelected.Set(0)
+			jumpListScroll.ScrollTo(0, 0)
+			return
+		}
+		lowQ := strings.ToLower(strings.TrimSpace(searchQuery.Peek()))
+		var pos, count int
+		if lowQ == "" {
+			count = len(entries)
+			pos = min(max(targetOutlineIdx, 0), count-1)
+		} else {
+			matched := filteredRailIndices(entries, lowQ)
+			count = len(matched)
+			pos = jumpListMatchPos(matched, targetOutlineIdx)
+		}
+		if filterSelected.Peek() != pos {
+			filterSelected.Set(pos)
+		}
+		jumpListScroll.ScrollTo(0, jumpListCenteredScrollY(pos, count, railJumpListMaxH))
+	}
+
 	openOverlay := func(longMode bool) {
 		cancelClose()
 		if !longMode {
@@ -286,6 +332,7 @@ func renderMessageRail(
 		jumpListFocusRev.Set(jumpListFocusRev.Peek() + 1)
 		previewOpen.Set(false)
 		jumpListOpen.Set(true)
+		syncJumpListToOutlineIdx(activeAnchorIdx(outline.Peek()))
 	}
 	closeOverlays := func() {
 		cancelClose()
@@ -393,8 +440,17 @@ func renderMessageRail(
 		}
 	})
 
-	ui.Watch(searchQuery.Get, func(_, _ string) {
-		if filterSelected.Peek() != 0 {
+	ui.Watch(searchQuery.Get, func(q, _ string) {
+		if strings.TrimSpace(q) != "" {
+			if filterSelected.Peek() != 0 {
+				filterSelected.Set(0)
+			}
+			jumpListScroll.ScrollTo(0, 0)
+			return
+		}
+		if jumpListOpen.Peek() {
+			syncJumpListToOutlineIdx(activeAnchorIdx(outline.Peek()))
+		} else if filterSelected.Peek() != 0 {
 			filterSelected.Set(0)
 		}
 	})
@@ -442,6 +498,9 @@ func renderMessageRail(
 			jumpListKeyboardOpen.Set(false)
 			filterFocused.Set(false)
 			filterSelected.Set(0)
+			if searchQuery.Peek() != "" {
+				searchQuery.Set("")
+			}
 		}
 	})
 
@@ -521,7 +580,11 @@ func renderMessageRail(
 				if in {
 					cancelClose()
 					if isLongRail(len(outline.Peek())) {
+						wasOpen := jumpListOpen.Peek()
 						openOverlay(true)
+						if !wasOpen {
+							syncJumpListToOutlineIdx(activeAnchorIdx(outline.Peek()))
+						}
 					}
 					return
 				}
@@ -543,7 +606,11 @@ func renderMessageRail(
 					railKeyStep.Set(true)
 					hoveredIdx.Set(-1)
 					focusedIdx.Set(next)
-					openOverlay(isLongRail(len(entries)))
+					longMode := isLongRail(len(entries))
+					openOverlay(longMode)
+					if longMode {
+						syncJumpListToOutlineIdx(next)
+					}
 					return true
 				}
 				switch ev.Key {
@@ -596,6 +663,9 @@ func renderMessageRail(
 							railKeyStep.Set(false)
 							hoveredIdx.Set(tickIdx)
 							openOverlay(longMode)
+							if longMode {
+								syncJumpListToOutlineIdx(tickIdx)
+							}
 						})
 						tickHit.OnClick(func() {
 							railKeyStep.Set(false)
@@ -727,6 +797,9 @@ func renderMessageRail(
 							}
 							next := (filterSelected.Peek() + 1) % len(matched)
 							filterSelected.Set(next)
+							if ty, ok := jumpListNearestScrollY(next, len(matched), jumpListScroll.Y(), railJumpListMaxH); ok {
+								jumpListScroll.ScrollTo(0, ty)
+							}
 							return true
 						case ui.KeyUp:
 							if len(matched) == 0 {
@@ -737,6 +810,9 @@ func renderMessageRail(
 								next = len(matched) - 1
 							}
 							filterSelected.Set(next)
+							if ty, ok := jumpListNearestScrollY(next, len(matched), jumpListScroll.Y(), railJumpListMaxH); ok {
+								jumpListScroll.ScrollTo(0, ty)
+							}
 							return true
 						case ui.KeyEnter:
 							if len(matched) == 0 {
@@ -813,7 +889,12 @@ func renderMessageRail(
 						)
 					})
 
-					ui.Column().Style(s.Width(s.Fill), s.MaxHeight(280), s.Overflow(s.Scroll), s.Gap(1)).Children(func() {
+					ui.Column().TrackScroll(jumpListScroll).Style(
+						s.Width(s.Fill),
+						s.MaxHeight(railJumpListMaxH),
+						s.Overflow(s.Scroll),
+						s.Gap(railJumpRowGap),
+					).Children(func() {
 						ui.Dynamic(func() {
 							q := strings.TrimSpace(searchQuery.Get())
 							lowQ := strings.ToLower(q)
@@ -830,7 +911,7 @@ func renderMessageRail(
 								isCurrent := (activeID != "" && ent.MessageID == activeID) || (activeID == "" && idx == curIdx)
 								btn := ui.Row().Role(ui.RoleButton).Label("Jump "+ent.MessageID).Focusable().Style(
 									s.Width(s.Fill),
-									s.Height(28),
+									s.Height(railJumpRowH),
 									s.Align(s.Center),
 									s.Gap(6),
 									s.Padding(0, 8, 0, 4),
@@ -839,7 +920,7 @@ func renderMessageRail(
 									s.Hover(s.Background(ct.HoverBG)),
 									ct.focusRingAttr(),
 									s.Dynamic(func() s.Attr {
-										if filterSelected.Get() == matchPos {
+										if filterSelectedSel.Is(matchPos) {
 											return s.Background(ct.ActiveBG)
 										}
 										if isCurrent {
@@ -848,11 +929,6 @@ func renderMessageRail(
 										return s.Background(s.Transparent)
 									}),
 								)
-								ui.Watch(filterSelected.Get, func(sel, _ int) {
-									if sel == matchPos {
-										btn.ScrollIntoView(ui.ScrollIntoViewOptions{NearestContainer: true})
-									}
-								})
 								btn.OnClick(func() {
 									focusedIdx.Set(idx)
 									closeOverlays()
@@ -925,6 +1001,62 @@ func filteredRailIndices(entries []OutlineEntry, queryLower string) []int {
 		}
 	}
 	return out
+}
+
+func jumpListMatchPos(matched []int, targetOutlineIdx int) int {
+	if len(matched) == 0 || targetOutlineIdx < 0 {
+		return 0
+	}
+	pos, found := slices.BinarySearch(matched, targetOutlineIdx)
+	if found {
+		return pos
+	}
+	if pos == 0 {
+		return 0
+	}
+	if pos >= len(matched) {
+		return len(matched) - 1
+	}
+	if targetOutlineIdx-matched[pos-1] <= matched[pos]-targetOutlineIdx {
+		return pos - 1
+	}
+	return pos
+}
+
+func jumpListCenteredScrollY(pos, count int, viewH float32) float32 {
+	if count <= 0 || pos <= 0 {
+		return 0
+	}
+	if viewH <= 0 {
+		viewH = railJumpListMaxH
+	}
+	contentH := float32(count)*railJumpRowStride - railJumpRowGap
+	maxY := max(contentH-viewH, 0)
+	if maxY <= 0 {
+		return 0
+	}
+	centerY := float32(pos)*railJumpRowStride + railJumpRowH/2 - viewH/2
+	return min(max(centerY, 0), maxY)
+}
+
+func jumpListNearestScrollY(pos, count int, curY, viewH float32) (float32, bool) {
+	if count <= 0 {
+		return 0, false
+	}
+	if viewH <= 0 {
+		viewH = railJumpListMaxH
+	}
+	contentH := float32(count)*railJumpRowStride - railJumpRowGap
+	maxY := max(contentH-viewH, 0)
+	rowTop := float32(pos) * railJumpRowStride
+	rowBottom := rowTop + railJumpRowH
+	if rowTop < curY {
+		return min(max(rowTop, 0), maxY), true
+	}
+	if rowBottom > curY+viewH {
+		return min(max(rowBottom-viewH, 0), maxY), true
+	}
+	return curY, false
 }
 
 func resolveActiveOutlineIndex(
