@@ -5087,6 +5087,113 @@ func TestLiveWorkRunAndToolRunAutoExpandBoundedAndCollapseOnReply(t *testing.T) 
 		}
 		assertReactiveClean(t, tt)
 	})
+
+	t.Run("cross-row-workrun-collapses-and-exits-live-on-compaction-divider", func(t *testing.T) {
+		state := NewSessionState("s-live-workrun-compact", "Live WorkRun Compaction")
+		state.ExpandHeights.Set(ExpandHeightsUniform(ExpandHeightCompact))
+		state.Busy.Set(true)
+		state.AppendRow(NewMessageRow("u1", "t1", RoleUser, "Simplify commits", false))
+		for i := 1; i <= 6; i++ {
+			r := NewMessageRow(fmt.Sprintf("w%d", i), "t1", RoleTool, "", false)
+			r.Done.Set(true)
+			r.Tools.Set([]ToolBlock{{
+				ID:     fmt.Sprintf("b%d", i),
+				Kind:   "tool",
+				Name:   "read_file",
+				Path:   fmt.Sprintf("src/pre-%02d.go", i),
+				Status: ToolStatusDone,
+			}})
+			state.AppendRow(r)
+		}
+
+		tt := ui.NewTester(func() {
+			ChatView(ChatViewProps{Tokens: testChatTokens(), State: state})
+		}, 760, 760)
+		defer tt.Close()
+		tt.Frame()
+		tt.Advance(250 * time.Millisecond)
+		tt.Frame()
+
+		if !tt.HasText("pre-06.go") || !tt.HasExactText("Working") {
+			t.Fatalf("pre-compaction live WorkRun must auto-expand with Working header, texts=%v", tt.Texts())
+		}
+
+		cmp := NewMessageRow("cmp-1", "t1", RoleSystem, "", false)
+		cmp.NoticeKind = "compaction"
+		cmp.NoticeMeta = "522.4k \u2192 45.1k tokens"
+		state.AppendRow(cmp)
+		tt.Frame()
+		tt.Advance(350 * time.Millisecond)
+		tt.Frame()
+
+		collapsedRect, ok := tt.Find("Message w1")
+		if !ok || collapsedRect.H >= 50 {
+			t.Fatalf("WorkRun before compaction divider must auto-collapse without text reply: ok=%v H=%.1f", ok, collapsedRect.H)
+		}
+		if tt.HasText("pre-06.go") || tt.HasExactText("Working") || !tt.HasExactText("Read 6 files") {
+			t.Fatalf("pre-compaction WorkRun must exit Working state and hide steps after compaction, texts=%v", tt.Texts())
+		}
+
+		for i := 7; i <= 8; i++ {
+			r := NewMessageRow(fmt.Sprintf("w%d", i), "t1", RoleTool, "", false)
+			r.Done.Set(true)
+			r.Tools.Set([]ToolBlock{{
+				ID:     fmt.Sprintf("b%d", i),
+				Kind:   "tool",
+				Name:   "read_file",
+				Path:   fmt.Sprintf("src/post-%02d.go", i),
+				Status: ToolStatusDone,
+			}})
+			state.AppendRow(r)
+		}
+		tt.Frame()
+		tt.Advance(250 * time.Millisecond)
+		tt.Frame()
+
+		if !tt.HasText("post-08.go") {
+			t.Fatalf("post-compaction WorkRun must auto-expand while turn remains busy, texts=%v", tt.Texts())
+		}
+		w1StillCollapsed, _ := tt.Find("Message w1")
+		if w1StillCollapsed.H >= 50 {
+			t.Fatalf("pre-compaction WorkRun must stay collapsed while post-compaction WorkRun runs: H=%.1f", w1StillCollapsed.H)
+		}
+		assertReactiveClean(t, tt)
+	})
+
+	t.Run("grouped-toolrun-collapses-on-compaction-divider", func(t *testing.T) {
+		state := NewSessionState("s-live-toolrun-compact", "Live ToolRun Compaction")
+		state.Busy.Set(true)
+		row := NewMessageRow("a1", "t1", RoleAssistant, "", false)
+		row.SetTools([]ToolBlock{
+			{ID: "b1", Kind: "tool", Name: "read_file", Path: "pre_a.go", Status: ToolStatusDone},
+			{ID: "b2", Kind: "tool", Name: "read_file", Path: "pre_b.go", Status: ToolStatusDone},
+		})
+		state.AppendRow(row)
+
+		tt := ui.NewTester(func() {
+			ChatView(ChatViewProps{Tokens: testChatTokens(), State: state})
+		}, 760, 600)
+		defer tt.Close()
+		tt.Frame()
+		tt.Advance(200 * time.Millisecond)
+		tt.Frame()
+
+		if !tt.HasText("pre_a.go") || !tt.HasText("pre_b.go") {
+			t.Fatalf("live GroupedToolRun must auto-expand before compaction, texts=%v", tt.Texts())
+		}
+
+		cmp := NewMessageRow("cmp-1", "t1", RoleSystem, "", false)
+		cmp.NoticeKind = "compaction"
+		state.AppendRow(cmp)
+		tt.Frame()
+		tt.Advance(350 * time.Millisecond)
+		tt.Frame()
+
+		if tt.HasText("pre_a.go") || tt.HasText("pre_b.go") {
+			t.Fatalf("GroupedToolRun must auto-collapse when compaction divider arrives, texts=%v", tt.Texts())
+		}
+		assertReactiveClean(t, tt)
+	})
 }
 
 func TestStepGroupLiveHeaderTimerShimmerAndTransitions(t *testing.T) {

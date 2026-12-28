@@ -1275,6 +1275,28 @@ func newWorkRunExpandMemos(
 	return isFullExpanded, bounded, autoFollowLive
 }
 
+func watchWorkRunAutoExpand(
+	state *SessionState,
+	runKey string,
+	autoExpandLive *ui.Memo[bool],
+	open *ui.Signal[bool],
+) {
+	ui.Watch(autoExpandLive.Get, func(nowLive, prev bool) {
+		if nowLive == prev {
+			return
+		}
+		if state.isToolRunManuallySet(runKey) || state.ExpandedToolRuns.PeekHas(runKey) {
+			return
+		}
+		if !nowLive && state.FullExpandedToolRuns != nil {
+			state.FullExpandedToolRuns.Delete(runKey)
+		}
+		if open.Peek() != nowLive {
+			open.Set(nowLive)
+		}
+	})
+}
+
 func toggleWorkRunDisclosure(state *SessionState, runKey string, open *ui.Signal[bool]) {
 	state.HoldPlace()
 	next := !open.Peek()
@@ -1488,7 +1510,7 @@ func isRowLiveUnreplied(state *SessionState, row *MessageRow, blocks []ToolBlock
 		if row.TurnID != "" && r.TurnID != "" && r.TurnID != row.TurnID {
 			return false
 		}
-		if r.Role == RoleAssistant && hasVisibleAssistantBody(r, reactive) {
+		if isWorkRunClosingRow(r, reactive) {
 			return false
 		}
 	}
@@ -1694,17 +1716,7 @@ func renderCrossRowWorkRun(
 		}
 	}
 	open := syncedSetOpenSignalWithInit(state.ExpandedToolRuns, runKey, initOpen)
-	ui.Watch(autoExpandLive.Get, func(nowLive, prev bool) {
-		if nowLive == prev {
-			return
-		}
-		if state.isToolRunManuallySet(runKey) || state.ExpandedToolRuns.PeekHas(runKey) {
-			return
-		}
-		if open.Peek() != nowLive {
-			open.Set(nowLive)
-		}
-	})
+	watchWorkRunAutoExpand(state, runKey, autoExpandLive, open)
 	isFullExpanded, bounded, autoFollowLive := newWorkRunExpandMemos(state, runKey, autoExpandLive)
 	skipInitialEnter := initOpen
 	baseCT := resolveChatTokens(t, state.FontScale.Peek())
@@ -1882,17 +1894,7 @@ func renderGroupedToolRun(
 		}
 	}
 	open := syncedSetOpenSignalWithInit(state.ExpandedToolRuns, runKey, initOpen)
-	ui.Watch(autoExpandLive.Get, func(nowLive, prev bool) {
-		if nowLive == prev {
-			return
-		}
-		if state.isToolRunManuallySet(runKey) || state.ExpandedToolRuns.PeekHas(runKey) {
-			return
-		}
-		if open.Peek() != nowLive {
-			open.Set(nowLive)
-		}
-	})
+	watchWorkRunAutoExpand(state, runKey, autoExpandLive, open)
 	isFullExpanded, bounded, autoFollowLive := newWorkRunExpandMemos(state, runKey, autoExpandLive)
 	skipInitialEnter := initOpen
 	baseCT := resolveChatTokens(t, state.FontScale.Peek())

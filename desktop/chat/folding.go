@@ -706,6 +706,20 @@ func collectWorkRowBlocks(r *MessageRow, reactive bool) []ToolBlock {
 	return nil
 }
 
+func isWorkRunClosingRow(r *MessageRow, reactive bool) bool {
+	if r == nil {
+		return false
+	}
+	if r.Role == RoleAssistant && hasVisibleAssistantBody(r, reactive) {
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(r.NoticeKind)) {
+	case "compaction", "cleared", "forked":
+		return true
+	}
+	return false
+}
+
 // ComputeCrossRowWorkRuns collapses consecutive foldable reasoning/tool rows in a turn.
 func ComputeCrossRowWorkRuns(
 	rows []*MessageRow,
@@ -751,7 +765,7 @@ func ComputeCrossRowWorkRuns(
 					isLatestTurn = false
 					break
 				}
-				if nxt.Role == RoleAssistant && hasVisibleAssistantBody(nxt, reactive) {
+				if isWorkRunClosingRow(nxt, reactive) {
 					hasReply = true
 				}
 			}
