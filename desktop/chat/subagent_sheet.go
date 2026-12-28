@@ -185,7 +185,7 @@ func RenderWorkerDockRoster(t kit.Tokens, state *SessionState, actions ChatActio
 		open = ui.NewSignal(false)
 	}
 	hasWorkers := ui.NewMemo(func() bool {
-		return len(state.Workers.Get()) > 0
+		return HasDockWorkers(state.Workers.Get())
 	})
 	hasActivity := ui.NewMemo(func() bool {
 		return deriveActivityLine(t, state) != ""
@@ -235,7 +235,7 @@ func RenderWorkerDockRoster(t kit.Tokens, state *SessionState, actions ChatActio
 		})
 		pill.Children(func() {
 			ui.Dynamic(func() {
-				workers := state.Workers.Get()
+				workers := DockWorkers(state.Workers.Get())
 				ct := resolveChatTokens(t, state.FontScale.Get())
 				running, needsYou := 0, 0
 				for _, w := range workers {
@@ -286,7 +286,7 @@ func RenderWorkerDockRoster(t kit.Tokens, state *SessionState, actions ChatActio
 				append(panelCT.popoverCardMotionStyle(0, 560, ui.SideTop, s.Center), s.MinWidth(320), s.Padding(6), s.Gap(2))...,
 			)
 			hasStoppable := ui.NewMemo(func() bool {
-				for _, w := range state.Workers.Get() {
+				for _, w := range DockWorkers(state.Workers.Get()) {
 					if isWorkerStoppable(w) {
 						return true
 					}
@@ -331,7 +331,7 @@ func RenderWorkerDockRoster(t kit.Tokens, state *SessionState, actions ChatActio
 			})
 
 			workerIDs := ui.NewMemoFunc(func() []string {
-				ordered := orderWorkersGrouped(state.Workers.Get())
+				ordered := orderWorkersGrouped(DockWorkers(state.Workers.Get()))
 				ids := make([]string, 0, len(ordered))
 				for _, w := range ordered {
 					ids = append(ids, w.ID)

@@ -648,7 +648,58 @@ type WorkerEntry struct {
 	Status         string
 	Summary        string
 	NeedsAttention bool
+	DockDismissed  bool
 	Transcript     *SessionState
+}
+
+func HasDockWorkers(workers []WorkerEntry) bool {
+	for _, w := range workers {
+		if !w.DockDismissed || isWorkerStoppable(w) {
+			return true
+		}
+	}
+	return false
+}
+
+func DockWorkers(workers []WorkerEntry) []WorkerEntry {
+	var out []WorkerEntry
+	for _, w := range workers {
+		if !w.DockDismissed || isWorkerStoppable(w) {
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
+func (s *SessionState) DismissWorkerDock() {
+	if s == nil {
+		return
+	}
+	if s.WorkerRosterOpen != nil && s.WorkerRosterOpen.Peek() {
+		s.WorkerRosterOpen.Set(false)
+	}
+	if s.Workers == nil {
+		return
+	}
+	workers := s.Workers.Peek()
+	if len(workers) == 0 {
+		return
+	}
+	changed := false
+	for _, w := range workers {
+		if !w.DockDismissed {
+			changed = true
+			break
+		}
+	}
+	if !changed {
+		return
+	}
+	next := slices.Clone(workers)
+	for i := range next {
+		next[i].DockDismissed = true
+	}
+	s.Workers.Set(next)
 }
 
 type SendPayload struct {
@@ -2085,6 +2136,12 @@ func (s *SessionState) Clear() {
 			r.cancelOpenUIRuntimes()
 		}
 		s.Rows.Set(nil)
+		if s.WorkerRosterOpen != nil && s.WorkerRosterOpen.Peek() {
+			s.WorkerRosterOpen.Set(false)
+		}
+		if s.Workers != nil && len(s.Workers.Peek()) > 0 {
+			s.Workers.Set(nil)
+		}
 		s.ClearTrayNotices()
 		s.promptEpoch.Add(1)
 		s.pruneFindAndOutline(removedIDs, true)

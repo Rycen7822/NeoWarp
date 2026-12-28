@@ -3278,6 +3278,55 @@ func TestWorkerDockRosterResetOnDrainAndNarrowBounds(t *testing.T) {
 			tt.Close()
 		}
 	})
+
+	t.Run("dismiss-hides-completed-keeps-running-until-done", func(t *testing.T) {
+		state := NewSessionState("s-worker-dismiss", "Worker Dismiss")
+		state.Workers.Set([]WorkerEntry{
+			{ID: "w-done-1", Name: "Auditor 1", Status: "done", Summary: "Finished"},
+			{ID: "w-done-2", Name: "Auditor 2", Status: "done", Summary: "Finished"},
+			{ID: "w-run", Name: "Active", Status: "running", Summary: "Working"},
+		})
+
+		tt := ui.NewTester(func() {
+			ChatView(ChatViewProps{Tokens: testChatTokens(), State: state, Actions: &CallbackActions{}})
+		}, 700, 500)
+		defer tt.Close()
+		tt.Frame()
+
+		if err := tt.Click("Worker dock roster"); err != nil {
+			t.Fatalf("click Worker dock roster: %v", err)
+		}
+		tt.Frame()
+		if _, ok := tt.Find("Open worker Auditor 1"); !ok {
+			t.Fatal("expected Auditor 1 visible before dismiss")
+		}
+
+		state.DismissWorkerDock()
+		tt.Frame()
+		tt.Frame()
+		if state.WorkerRosterOpen.Peek() {
+			t.Fatal("expected WorkerRosterOpen closed after DismissWorkerDock")
+		}
+		if got := DockWorkers(state.Workers.Peek()); len(got) != 1 || got[0].ID != "w-run" {
+			t.Fatalf("expected only running worker in dock after dismiss, got %+v", got)
+		}
+		if _, ok := tt.Find("Worker dock roster"); !ok {
+			t.Fatal("expected dock pill still visible while w-run is running")
+		}
+
+		next := append([]WorkerEntry(nil), state.Workers.Peek()...)
+		next[2].Status = "done"
+		state.Workers.Set(next)
+		tt.Frame()
+		tt.Frame()
+		if _, ok := tt.Find("Worker dock roster"); ok {
+			t.Fatal("expected dock pill hidden once dismissed running worker finishes")
+		}
+		if len(state.Workers.Peek()) != 3 {
+			t.Fatalf("expected session Workers preserved for inspection, got %d", len(state.Workers.Peek()))
+		}
+		assertReactiveClean(t, tt)
+	})
 }
 
 func TestMessageRailAltDownFocusAndHoverNoFocusSteal(t *testing.T) {

@@ -208,7 +208,7 @@ func RenderTranscript(props TranscriptProps) ui.Element {
 								s.NoShrink(true),
 								s.Dynamic(func() s.Attr {
 									bottomH := float32(36)
-									if len(state.Workers.Get()) > 0 {
+									if HasDockWorkers(state.Workers.Get()) {
 										bottomH = 72
 									}
 									return s.Height(bottomH)
@@ -789,7 +789,7 @@ func renderJumpToLatestButton(
 		s.Justify(s.Center),
 		kit.FloatMotion(8),
 		s.Dynamic(func() s.Attr {
-			hasWorkers := len(state.Workers.Get()) > 0
+			hasWorkers := HasDockWorkers(state.Workers.Get())
 			act := hasActivity != nil && hasActivity.Get()
 			bottom := float32(16)
 			if hasWorkers {

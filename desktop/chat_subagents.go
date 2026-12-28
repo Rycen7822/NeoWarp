@@ -12,13 +12,14 @@ import (
 )
 
 type subagentInvocation struct {
-	workerID string
-	aliasID  string
-	name     string
-	prompt   string
-	summary  string
-	status   string
-	result   string
+	workerID    string
+	aliasID     string
+	name        string
+	prompt      string
+	summary     string
+	status      string
+	result      string
+	promptEpoch int
 }
 
 func normalizeSubagentToolBase(raw string) string {
@@ -557,16 +558,36 @@ func newSubagentTranscriptState(parent *chatui.SessionState, workerID, name stri
 }
 
 func syncSubagentFromInvocation(sess *chatui.SessionState, inv subagentInvocation) {
+	syncSubagentFromInvocationWithDock(sess, inv, false, false)
+}
+
+func syncSubagentFromInvocationWithDock(
+	sess *chatui.SessionState,
+	inv subagentInvocation,
+	fromHistory bool,
+	dockDismissed bool,
+) {
 	if sess == nil || strings.TrimSpace(inv.workerID) == "" {
 		return
 	}
+	prevCount := len(sess.Workers.Peek())
 	idx, workers := ensureSubagentWorker(sess, inv.workerID, inv.aliasID, inv.name, "")
+	isNew := len(workers) > prevCount
 	w := &workers[idx]
 	if inv.summary != "" {
 		w.Summary = inv.summary
 	}
 	if inv.status != "" {
 		w.Status = inv.status
+	}
+	if fromHistory {
+		if dockDismissed {
+			w.DockDismissed = true
+		} else if isNew {
+			w.DockDismissed = false
+		}
+	} else if isNew || w.Status == "running" || w.NeedsAttention {
+		w.DockDismissed = false
 	}
 	tr := w.Transcript
 	if tr != nil {
@@ -607,6 +628,15 @@ func hasNonFallbackAssistantMessage(tr *chatui.SessionState, workerID string) bo
 }
 
 func applySubagentWireItem(sess *chatui.SessionState, it journal.WireItem) {
+	applySubagentWireItemWithDock(sess, it, false, false)
+}
+
+func applySubagentWireItemWithDock(
+	sess *chatui.SessionState,
+	it journal.WireItem,
+	fromHistory bool,
+	dockDismissed bool,
+) {
 	if sess == nil {
 		return
 	}
@@ -614,7 +644,9 @@ func applySubagentWireItem(sess *chatui.SessionState, it journal.WireItem) {
 	if prodID == "" {
 		return
 	}
+	prevCount := len(sess.Workers.Peek())
 	idx, workers := ensureSubagentWorker(sess, prodID, "", "", strings.TrimSpace(it.ProducerParentRef))
+	isNew := len(workers) > prevCount
 	w := &workers[idx]
 	tr := w.Transcript
 
@@ -642,6 +674,15 @@ func applySubagentWireItem(sess *chatui.SessionState, it journal.WireItem) {
 		if it.LifecycleState == "running" {
 			w.Status = "running"
 		}
+	}
+	if fromHistory {
+		if dockDismissed {
+			w.DockDismissed = true
+		} else if isNew {
+			w.DockDismissed = false
+		}
+	} else if isNew || w.Status == "running" || w.NeedsAttention {
+		w.DockDismissed = false
 	}
 	sess.Workers.Set(workers)
 }
@@ -725,15 +766,44 @@ func reconcileSubagentKillRow(sess *chatui.SessionState, row *chatui.MessageRow)
 	}
 }
 
-func applyHistorySubagentsToSession(sess *chatui.SessionState, batch mappedHistoryBatch) {
+func applyHistorySubagentsToSession(sess *chatui.SessionState, batch mappedHistoryBatch, olderHistory bool) {
 	if sess == nil {
 		return
 	}
-	for _, inv := range batch.subagentInvokes {
-		syncSubagentFromInvocation(sess, inv)
+	maxEpochByID := make(map[string]int, len(batch.subagentInvokes)+len(batch.subagentItems))
+	recordEpoch := func(id string, ep int) {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			return
+		}
+		if prev, ok := maxEpochByID[id]; !ok || ep > prev {
+			maxEpochByID[id] = ep
+		}
 	}
-	for _, it := range batch.subagentItems {
-		applySubagentWireItem(sess, it)
+	for _, inv := range batch.subagentInvokes {
+		recordEpoch(inv.workerID, inv.promptEpoch)
+		recordEpoch(inv.aliasID, inv.promptEpoch)
+	}
+	for _, item := range batch.subagentItems {
+		recordEpoch(item.wire.ProducerAgentID, item.promptEpoch)
+	}
+	isDismissed := func(id, alias string) bool {
+		if olderHistory {
+			return true
+		}
+		ep := maxEpochByID[strings.TrimSpace(id)]
+		if a := strings.TrimSpace(alias); a != "" {
+			if ae := maxEpochByID[a]; ae > ep {
+				ep = ae
+			}
+		}
+		return ep < batch.latestPromptEpoch
+	}
+	for _, inv := range batch.subagentInvokes {
+		syncSubagentFromInvocationWithDock(sess, inv, true, isDismissed(inv.workerID, inv.aliasID))
+	}
+	for _, item := range batch.subagentItems {
+		applySubagentWireItemWithDock(sess, item.wire, true, isDismissed(item.wire.ProducerAgentID, ""))
 	}
 	for _, row := range batch.rows {
 		reconcileSubagentKillRow(sess, row)

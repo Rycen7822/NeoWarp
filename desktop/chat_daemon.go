@@ -1070,7 +1070,7 @@ func (sh *Shell) hydrateChatHistoryForBotAsync(sess *chatui.SessionState, botID 
 				sess.PushTrayNotice("", note)
 			}
 			reconcileHistoryTurnSummaries(sess, batch.settledMeta)
-			applyHistorySubagentsToSession(sess, batch)
+			applyHistorySubagentsToSession(sess, batch, false)
 			if sess.History != nil {
 				for _, prompt := range batch.userPrompts {
 					sess.History.Push(prompt)
@@ -1154,7 +1154,7 @@ func (sh *Shell) loadOlderChatHistoryAsync(sess *chatui.SessionState, cursor str
 			}
 			sess.PrependHistory(batch.rows, page.HasMoreBefore, nextCursor)
 			reconcileHistoryTurnSummaries(sess, batch.settledMeta)
-			applyHistorySubagentsToSession(sess, batch)
+			applyHistorySubagentsToSession(sess, batch, true)
 		})
 		if len(batch.rows) > 0 {
 			sh.decodeRowAttachmentThumbsAsync(sess, batch.rows)
@@ -1219,7 +1219,7 @@ func (sh *Shell) jumpToOutlineAsync(sess *chatui.SessionState, entry chatui.Outl
 					sess.SettledTurns.Add(tid)
 				}
 				sess.PrependHistory(batch.rows, page.HasMoreBefore, nextCursor)
-				applyHistorySubagentsToSession(sess, batch)
+				applyHistorySubagentsToSession(sess, batch, true)
 				if found {
 					sess.RevealRow(entry.MessageID)
 				}
@@ -1562,6 +1562,7 @@ func (sh *Shell) clearChatSessionAsync(sess *chatui.SessionState) {
 	applyClearedLocal := func(dividerID string) {
 		sess.ContextUsage.Set(nil)
 		sess.PlanSteps.Set(nil)
+		sess.DismissWorkerDock()
 		settleChatSessionStreamingRows(sess, false)
 		if dividerID != "" && sess.Row(dividerID) != nil {
 			return
@@ -1650,6 +1651,7 @@ func (sh *Shell) sendChatPayloadWithLocal(sess *chatui.SessionState, payload cha
 			copied := *payload.Reply
 			userRow.Reply = &copied
 		}
+		sess.DismissWorkerDock()
 		sess.AppendRow(userRow)
 		optimisticAppended = true
 		sh.resetChatComposerForSend(sess)

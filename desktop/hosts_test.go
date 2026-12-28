@@ -6396,6 +6396,180 @@ func TestSubagentWireRoutingAndClickOpensRightSidebarChatView(t *testing.T) {
 	assertReactiveClean(t, tt)
 }
 
+func TestSubagentDockClearedOnNewPromptAndHistoryReplay(t *testing.T) {
+	loadGhosttyForTest(t)
+
+	dir := t.TempDir()
+	st := config.DefaultSettings()
+	st.Locale = "en"
+	sh, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		Settings:    &st,
+		TerminalDir: dir,
+		ConnFactory: pipeConnFactory,
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	tt := ui.NewTester(sh.View, 1280, 760)
+	defer tt.Close()
+	tt.Frame()
+
+	tabID := sh.OpenChatTab("Agent")
+	sess := sh.ChatSessionForTab(tabID)
+
+	sh.ADE().applyWireEventToChatSession(sess, journal.WireEvent{
+		Type:        journal.WireEventBatch,
+		TurnRunning: false,
+		Items: []journal.WireItem{
+			{
+				ItemID:         "u-turn-1",
+				Kind:           journal.ItemKindMessage,
+				Role:           "user",
+				TurnItemID:     "turn-1",
+				LifecycleState: "completed",
+				Text:           "Audit performance",
+			},
+			{
+				ItemID:         "call-sub-1",
+				Kind:           journal.ItemKindToolCall,
+				Role:           "tool",
+				TurnItemID:     "turn-1",
+				LifecycleState: "completed",
+				ToolName:       "invoke_subagent",
+				RawInput:       json.RawMessage(`{"Role":"Auditor 1","Prompt":"Audit GUI"}`),
+				OutputHead:     "GUI audit finished",
+			},
+			{
+				ItemID:         "call-sub-2",
+				Kind:           journal.ItemKindToolCall,
+				Role:           "tool",
+				TurnItemID:     "turn-1",
+				LifecycleState: "completed",
+				ToolName:       "invoke_subagent",
+				RawInput:       json.RawMessage(`{"Role":"Auditor 2","Prompt":"Audit DB"}`),
+				OutputHead:     "DB audit finished",
+			},
+		},
+	})
+	tt.Frame()
+
+	if got := chatui.DockWorkers(sess.Workers.Peek()); len(got) != 2 {
+		t.Fatalf("expected 2 dock workers before new prompt, got %+v", got)
+	}
+	if _, ok := tt.Find("Worker dock roster"); !ok {
+		t.Fatal("expected Worker dock roster visible for completed turn-1 subagents")
+	}
+
+	sh.ADE().applyWireEventToChatSession(sess, journal.WireEvent{
+		Type:        journal.WireEventBatch,
+		TurnRunning: true,
+		Items: []journal.WireItem{
+			{
+				ItemID:         "u-turn-2",
+				Kind:           journal.ItemKindMessage,
+				Role:           "user",
+				TurnItemID:     "turn-2",
+				LifecycleState: "completed",
+				Text:           "Now optimize everything",
+			},
+		},
+	})
+	tt.Frame()
+	tt.Frame()
+
+	if chatui.HasDockWorkers(sess.Workers.Peek()) {
+		t.Fatalf("expected dock workers cleared on new prompt, got %+v", chatui.DockWorkers(sess.Workers.Peek()))
+	}
+	if _, ok := tt.Find("Worker dock roster"); ok {
+		t.Fatal("expected Worker dock roster hidden after new prompt")
+	}
+
+	if err := tt.Click("Subagent Auditor 1"); err != nil {
+		t.Fatalf("expected historical subagent card still clickable after dismiss: %v", err)
+	}
+	tt.Frame()
+	if !sh.RightSidebarOpen() || sh.RightPane() != RightSubagent {
+		t.Fatalf("expected right sidebar Subagent open for historical card: open=%v pane=%q",
+			sh.RightSidebarOpen(), sh.RightPane())
+	}
+
+	sh.ADE().applyWireEventToChatSession(sess, journal.WireEvent{
+		Type:        journal.WireEventBatch,
+		TurnRunning: true,
+		Items: []journal.WireItem{
+			{
+				ItemID:         "call-sub-3",
+				Kind:           journal.ItemKindToolCall,
+				Role:           "tool",
+				TurnItemID:     "turn-2",
+				LifecycleState: "running",
+				ToolName:       "invoke_subagent",
+				RawInput:       json.RawMessage(`{"Role":"Fixer 1","Prompt":"Apply fix"}`),
+			},
+		},
+	})
+	tt.Frame()
+	if got := chatui.DockWorkers(sess.Workers.Peek()); len(got) != 1 || got[0].ID != "call-sub-3" {
+		t.Fatalf("expected only turn-2 subagent in dock, got %+v", got)
+	}
+
+	rehydrated := chatui.NewSessionState("rehydrated", "Rehydrated")
+	batch := mapHistoryItemsToBatch([]chatHistoryItem{
+		{
+			ItemID:         "h-u-1",
+			Kind:           journal.ItemKindMessage,
+			Role:           "user",
+			TurnItemID:     "turn-1",
+			LifecycleState: "completed",
+			PayloadJSON:    `{"text":"Turn 1"}`,
+		},
+		{
+			ItemID:         "h-sub-1",
+			Kind:           journal.ItemKindToolCall,
+			Role:           "tool",
+			TurnItemID:     "turn-1",
+			LifecycleState: "completed",
+			PayloadJSON:    `{"tool_name":"invoke_subagent","raw_input":{"Role":"Old Sub","Prompt":"Inspect"},"output":"Done"}`,
+		},
+		{
+			ItemID:         "h-u-2",
+			Kind:           journal.ItemKindMessage,
+			Role:           "user",
+			TurnItemID:     "turn-2",
+			LifecycleState: "completed",
+			PayloadJSON:    `{"text":"Turn 2"}`,
+		},
+	}, false)
+	applyHistorySubagentsToSession(rehydrated, batch, false)
+	if chatui.HasDockWorkers(rehydrated.Workers.Peek()) {
+		t.Fatalf("expected rehydrated prior-turn subagents dismissed from dock, got %+v",
+			chatui.DockWorkers(rehydrated.Workers.Peek()))
+	}
+	if len(rehydrated.Workers.Peek()) != 1 {
+		t.Fatalf("expected rehydrated prior-turn subagent kept for inspection, got %d", len(rehydrated.Workers.Peek()))
+	}
+
+	olderBatch := mapHistoryItemsToBatch([]chatHistoryItem{
+		{
+			ItemID:         "h-sub-0",
+			Kind:           journal.ItemKindToolCall,
+			Role:           "tool",
+			TurnItemID:     "turn-0",
+			LifecycleState: "completed",
+			PayloadJSON:    `{"tool_name":"invoke_subagent","raw_input":{"Role":"Ancient Sub","Prompt":"Old"},"output":"Done"}`,
+		},
+	}, false)
+	applyHistorySubagentsToSession(rehydrated, olderBatch, true)
+	if chatui.HasDockWorkers(rehydrated.Workers.Peek()) {
+		t.Fatalf("expected prepended older-history subagents dismissed from dock, got %+v",
+			chatui.DockWorkers(rehydrated.Workers.Peek()))
+	}
+	assertReactiveClean(t, tt)
+}
+
 func TestRightSidebarAdaptive70PercentExpandAndSplit(t *testing.T) {
 	loadGhosttyForTest(t)
 

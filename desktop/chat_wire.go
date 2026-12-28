@@ -1730,6 +1730,9 @@ func applyWireItemToChatSession(sess *chatui.SessionState, it journal.WireItem) 
 		}
 		return
 	}
+	if row.Role == chatui.RoleUser || row.NoticeKind == "cleared" {
+		sess.DismissWorkerDock()
+	}
 	applied := sess.AppendRow(row)
 	if applied != nil {
 		reconcileSubagentKillRow(sess, applied)
@@ -1747,15 +1750,21 @@ type pendingTurnSummary struct {
 	files   []string
 }
 
+type historySubagentItem struct {
+	wire        journal.WireItem
+	promptEpoch int
+}
+
 type mappedHistoryBatch struct {
-	rows            []*chatui.MessageRow
-	settledTurns    []string
-	settledMeta     []pendingTurnSummary
-	pendingPrompt   *chatui.PromptRequest
-	userPrompts     []string
-	trayNotices     []string
-	subagentInvokes []subagentInvocation
-	subagentItems   []journal.WireItem
+	rows              []*chatui.MessageRow
+	settledTurns      []string
+	settledMeta       []pendingTurnSummary
+	pendingPrompt     *chatui.PromptRequest
+	userPrompts       []string
+	trayNotices       []string
+	subagentInvokes   []subagentInvocation
+	subagentItems     []historySubagentItem
+	latestPromptEpoch int
 }
 
 func mapHistoryPageToBatch(page chatHistoryPage, decodeThumbs bool) mappedHistoryBatch {
@@ -1778,11 +1787,15 @@ func mapHistoryPageToBatch(page chatHistoryPage, decodeThumbs bool) mappedHistor
 func mapHistoryItemsToBatch(items []chatHistoryItem, decodeThumbs bool) mappedHistoryBatch {
 	var batch mappedHistoryBatch
 	rowIdxByID := make(map[string]int, len(items))
+	promptEpoch := 0
 
 	for _, hi := range items {
 		wire := wireItemFromHistoryItem(hi)
 		if strings.TrimSpace(wire.ProducerAgentID) != "" {
-			batch.subagentItems = append(batch.subagentItems, wire)
+			batch.subagentItems = append(batch.subagentItems, historySubagentItem{
+				wire:        wire,
+				promptEpoch: promptEpoch,
+			})
 			continue
 		}
 		if wire.Kind == journal.ItemKindApproval || wire.Kind == journal.ItemKindQuestion {
@@ -1810,6 +1823,7 @@ func mapHistoryItemsToBatch(items []chatHistoryItem, decodeThumbs bool) mappedHi
 		}
 		row, inv, ok := mapWireItemToChatRowWithSubagent(wire, decodeThumbs)
 		if inv != nil {
+			inv.promptEpoch = promptEpoch
 			batch.subagentInvokes = append(batch.subagentInvokes, *inv)
 		}
 		if !ok || row == nil {
@@ -1829,10 +1843,14 @@ func mapHistoryItemsToBatch(items []chatHistoryItem, decodeThumbs bool) mappedHi
 		if idx, exists := rowIdxByID[row.ID]; exists {
 			batch.rows[idx] = row
 		} else {
+			if row.Role == chatui.RoleUser || row.NoticeKind == "cleared" {
+				promptEpoch++
+			}
 			rowIdxByID[row.ID] = len(batch.rows)
 			batch.rows = append(batch.rows, row)
 		}
 	}
+	batch.latestPromptEpoch = promptEpoch
 
 	for _, st := range batch.settledMeta {
 		sum := buildTurnSummaryFromRows(batch.rows, st.turnID, st.durMs, st.added, st.removed, st.files)
@@ -2079,7 +2097,7 @@ func (h *ADEHost) resyncChatSessionFromHistoryAtGen(
 				}
 			}
 			reconcileHistoryTurnSummaries(sess, batch.settledMeta)
-			applyHistorySubagentsToSession(sess, batch)
+			applyHistorySubagentsToSession(sess, batch, false)
 			for _, note := range batch.trayNotices {
 				sess.PushTrayNotice("", note)
 			}
