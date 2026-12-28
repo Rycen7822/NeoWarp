@@ -28,6 +28,8 @@ CREATE TABLE IF NOT EXISTS chat_sessions (
 
 CREATE INDEX IF NOT EXISTS idx_chat_sessions_workspace_updated
     ON chat_sessions (workspace_dir, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_chat_sessions_open_updated
+    ON chat_sessions (closed_at, updated_at DESC, id);
 CREATE INDEX IF NOT EXISTS idx_chat_sessions_workspace_id
     ON chat_sessions (workspace_id, updated_at DESC)
     WHERE workspace_id <> '';
@@ -119,12 +121,20 @@ CREATE INDEX IF NOT EXISTS idx_chat_items_ordinal
     ON chat_items (session_id, epoch, ordinal);
 CREATE INDEX IF NOT EXISTS idx_chat_items_sequence
     ON chat_items (session_id, epoch, sequence, ordinal);
+CREATE INDEX IF NOT EXISTS idx_chat_items_sequence_item
+    ON chat_items (session_id, epoch, sequence, ordinal, item_id);
+CREATE INDEX IF NOT EXISTS idx_chat_items_active_lifecycle
+    ON chat_items (session_id, epoch)
+    WHERE lifecycle_state IN ('running', 'pending');
 CREATE INDEX IF NOT EXISTS idx_chat_items_turn
     ON chat_items (session_id, epoch, turn_item_id, ordinal)
     WHERE turn_item_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_chat_items_pending_prompts
     ON chat_items (session_id, epoch, sequence, ordinal)
     WHERE kind IN ('approval', 'question') AND lifecycle_state = 'pending';
+CREATE INDEX IF NOT EXISTS idx_chat_items_producer_agent
+    ON chat_items (session_id, epoch, producer_agent_id)
+    WHERE producer_agent_id IS NOT NULL AND producer_agent_id <> '';
 CREATE INDEX IF NOT EXISTS idx_chat_items_producer_parent
     ON chat_items (session_id, epoch, producer_parent_ref, ordinal)
     WHERE producer_parent_ref IS NOT NULL;

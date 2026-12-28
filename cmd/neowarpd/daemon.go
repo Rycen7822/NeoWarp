@@ -156,6 +156,7 @@ func executableSHA256() string {
 
 type daemonOptions struct {
 	RedactConfig        redact.Config
+	Redactor            *redact.Pipeline
 	StoreOptions        store.OpenOptions
 	RepoRoot            string
 	OnReady             func(d *Daemon)
@@ -201,6 +202,8 @@ type Daemon struct {
 	idleMu                sync.Mutex
 	idleTimer             *time.Timer
 	idleGen               uint64
+	shrinkTimer           *time.Timer
+	shrinkGen             uint64
 	closed                bool
 	svcMu                 sync.Mutex
 	svcDraining           bool
@@ -363,9 +366,12 @@ func newDaemonWithOptions(
 		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
 
-	redactor, err := redact.NewPipeline(opts.RedactConfig)
-	if err != nil {
-		return nil, fmt.Errorf("init redactor: %w", err)
+	redactor := opts.Redactor
+	if redactor == nil {
+		redactor, err = redact.NewPipeline(opts.RedactConfig)
+		if err != nil {
+			return nil, fmt.Errorf("init redactor: %w", err)
+		}
 	}
 	pol, err := policy.NewEngine(policy.DefaultEngineConfig())
 	if err != nil {
@@ -454,6 +460,9 @@ func newDaemonWithOptions(
 			}
 			d.attachedClients.Store(int64(n))
 			d.refreshIdleTimer()
+			if n == 0 {
+				d.scheduleDBShrink(5 * time.Second)
+			}
 		},
 		OnDisconnect: d.onClientDisconnect,
 	})
@@ -519,10 +528,59 @@ func (d *Daemon) stopIdleTimerLocked() {
 	}
 }
 
+func (d *Daemon) scheduleDBShrink(delay time.Duration) {
+	if d == nil || d.db == nil || d.draining.Load() {
+		return
+	}
+	if delay <= 0 {
+		delay = 5 * time.Second
+	}
+	d.idleMu.Lock()
+	if d.closed {
+		d.idleMu.Unlock()
+		return
+	}
+	d.shrinkGen++
+	gen := d.shrinkGen
+	if d.shrinkTimer != nil {
+		d.shrinkTimer.Stop()
+	}
+	d.shrinkTimer = time.AfterFunc(delay, func() {
+		d.idleMu.Lock()
+		if d.closed || d.shrinkGen != gen {
+			d.idleMu.Unlock()
+			return
+		}
+		d.shrinkTimer = nil
+		d.idleMu.Unlock()
+		if d.draining.Load() || d.db == nil {
+			return
+		}
+		sctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = d.db.ShrinkMemory(sctx)
+		cancel()
+	})
+	d.idleMu.Unlock()
+}
+
+func (d *Daemon) stopDBShrinkTimer() {
+	if d == nil {
+		return
+	}
+	d.idleMu.Lock()
+	d.shrinkGen++
+	if d.shrinkTimer != nil {
+		d.shrinkTimer.Stop()
+		d.shrinkTimer = nil
+	}
+	d.idleMu.Unlock()
+}
+
 func (d *Daemon) onClientDisconnect(conn *ipc.Conn) {
 	d.releaseFeedClientsForConn(conn)
 	d.releaseChatSubsForConn(conn)
 	d.releaseSwarmWatchesForConn(conn)
+	d.scheduleDBShrink(10 * time.Second)
 }
 
 type daemonWorkStats struct {
@@ -647,6 +705,11 @@ func (d *Daemon) Close() {
 	d.idleMu.Lock()
 	d.closed = true
 	d.stopIdleTimerLocked()
+	d.shrinkGen++
+	if d.shrinkTimer != nil {
+		d.shrinkTimer.Stop()
+		d.shrinkTimer = nil
+	}
 	d.idleMu.Unlock()
 
 	d.closeLazyServices()
@@ -728,7 +791,8 @@ func (d *Daemon) readOnlyDB(ctx context.Context) (*sql.DB, error) {
 		return nil, err
 	}
 	roDB.SetMaxOpenConns(2)
-	roDB.SetMaxIdleConns(2)
+	roDB.SetMaxIdleConns(1)
+	roDB.SetConnMaxIdleTime(30 * time.Second)
 	roDB.SetConnMaxLifetime(0)
 	if err := roDB.PingContext(ctx); err != nil {
 		_ = roDB.Close()
@@ -1669,6 +1733,7 @@ func (d *Daemon) handleDaemonDrain(ctx context.Context, raw json.RawMessage) (an
 	}
 
 	d.draining.Store(true)
+	d.stopDBShrinkTimer()
 	d.closeLazyServices()
 	dctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()

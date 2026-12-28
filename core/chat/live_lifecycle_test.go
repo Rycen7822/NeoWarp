@@ -4898,3 +4898,186 @@ func TestAgentHostRemoteSessionCapabilityGatingForCompactAndRewind(t *testing.T)
 		t.Fatalf("pi revertProvider = (%+v, %v, calls=%d), want OK=true calls=1", piOutcome, err, revertCalls.Load())
 	}
 }
+
+func TestToolPayloadDedupBlobSpillPrunerTransientAndUsageThrottle(t *testing.T) {
+	ctx := context.Background()
+	db := openChatTestDB(t)
+
+	var bigRead strings.Builder
+	bigRead.WriteString("Showing lines 1-900 of 900\n")
+	for i := 1; i <= 900; i++ {
+		fmt.Fprintf(&bigRead, "%d\tcontent line %04d padding-abcdefghij-0123456789\n", i, i)
+	}
+	bigReadText := bigRead.String()
+	bigB64 := strings.Repeat("A", 16*1024)
+
+	var wireMu sync.Mutex
+	var wireNotices []string
+	var toolEndWires []chatjournal.WireItem
+	wireDec := chatjournal.NewTextAppendDecoder(chatjournal.TextAppendCaps{TextAppend: true, ToolOutputAppend: true})
+	turnDone := make(chan struct{}, 2)
+
+	adp := &lifecycleScriptAdapter{
+		sendFn: func(_ context.Context, cfg adapters.SessionConfig, _ adapters.PromptRequest) error {
+			cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnStarted, TurnID: "t-opt"})
+			cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventNotice, Detail: "pruner: 10 turns queued"})
+			cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventNotice, Detail: "pruner: 10 turns queued"})
+			cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventNotice, Detail: "pruner: skipped turn 5"})
+			cfg.OnEvent(adapters.SessionEvent{
+				Kind:     adapters.EventToolStart,
+				ItemID:   "read-big",
+				ToolName: "read_file",
+				FilePath: "big.go",
+				RawInput: json.RawMessage(`{"path":"big.go"}`),
+			})
+			rawOutBytes, _ := json.Marshal(map[string]any{
+				"output": bigReadText,
+				"content": []map[string]any{
+					{"type": "text", "text": bigReadText},
+					{"type": "image", "mimeType": "image/png", "data": bigB64},
+				},
+				"start_line": 1,
+				"end_line":   900,
+			})
+			cfg.OnEvent(adapters.SessionEvent{
+				Kind:      adapters.EventToolEnd,
+				ItemID:    "read-big",
+				ToolName:  "read_file",
+				FilePath:  "big.go",
+				RawOutput: rawOutBytes,
+			})
+			cfg.OnEvent(adapters.SessionEvent{
+				Kind: adapters.EventUsage,
+				Usage: &adapters.TokenUsage{
+					InputTokens: 1000, OutputTokens: 10, TotalTokens: 1010,
+					ContextWindow: 128000, OutputTokensPerSec: 30.1, OutputSpeedKind: "live",
+				},
+			})
+			cfg.OnEvent(adapters.SessionEvent{
+				Kind: adapters.EventUsage,
+				Usage: &adapters.TokenUsage{
+					InputTokens: 1000, OutputTokens: 10, TotalTokens: 1010,
+					ContextWindow: 128000, OutputTokensPerSec: 45.7, OutputSpeedKind: "live",
+				},
+			})
+			cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTextDelta, Delta: "all set"})
+			cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnCompleted, TurnID: "t-opt"})
+			turnDone <- struct{}{}
+			return nil
+		},
+	}
+
+	svc, err := NewService(ServiceOptions{
+		DB:             db,
+		AttachmentsDir: filepath.Join(t.TempDir(), "att"),
+		AdapterFactory: func(string) (adapters.Adapter, error) { return adp, nil },
+		EmitWireEvent: func(_ string, rawEv chatjournal.WireEvent) {
+			wireMu.Lock()
+			ev, derr := wireDec.Decode(rawEv)
+			if derr != nil {
+				ev = rawEv
+			}
+			if ev.NoticeText != "" {
+				wireNotices = append(wireNotices, ev.NoticeText)
+			}
+			for _, it := range ev.Items {
+				if it.ItemID == "read-big" && it.LifecycleState == "completed" {
+					toolEndWires = append(toolEndWires, it)
+				}
+			}
+			wireMu.Unlock()
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	t.Cleanup(svc.Close)
+
+	if _, err := svc.CreateSession(ctx, CreateSessionRequest{
+		ID: "s-opt", WorkspaceDir: t.TempDir(), ProviderKind: "codex",
+	}); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if _, err := svc.Send(ctx, SendRequest{SessionID: "s-opt", MessageID: "u-opt", Text: "go"}); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	select {
+	case <-turnDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for turn")
+	}
+
+	wireMu.Lock()
+	notices := slices.Clone(wireNotices)
+	ends := slices.Clone(toolEndWires)
+	wireMu.Unlock()
+
+	if !slices.Equal(notices, []string{"pruner: 10 turns queued", "pruner: skipped turn 5"}) {
+		t.Fatalf("unexpected transient pruner notices: %v", notices)
+	}
+	if len(ends) != 1 || ends[0].PayloadJSON != "" || !strings.Contains(ends[0].OutputHead, "Showing lines 1-900") {
+		t.Fatalf("unexpected completed tool wire item: %+v", ends)
+	}
+
+	page, err := svc.HistoryPage(ctx, HistoryPageRequest{SessionID: "s-opt"})
+	if err != nil {
+		t.Fatalf("HistoryPage: %v", err)
+	}
+	var toolPayload string
+	for _, it := range page.Items {
+		if it.Kind == chatjournal.ItemKindStatus && strings.Contains(it.PayloadJSON, "pruner:") {
+			t.Fatalf("pruner notice must not persist in chat_items: %+v", it)
+		}
+		if it.ItemID == "read-big" {
+			toolPayload = it.PayloadJSON
+		}
+	}
+	if toolPayload == "" || len(toolPayload) >= len(bigReadText) {
+		t.Fatalf("tool payload not compacted/spilled: payloadLen=%d rawLen=%d", len(toolPayload), len(bigReadText))
+	}
+	var parsed struct {
+		Text      string          `json:"text"`
+		Output    string          `json:"output"`
+		RawOutput json.RawMessage `json:"raw_output"`
+	}
+	if err := json.Unmarshal([]byte(toolPayload), &parsed); err != nil {
+		t.Fatalf("unmarshal tool payload: %v", err)
+	}
+	if parsed.Text != "" {
+		t.Fatalf("large tool payload should omit duplicate text field, got len=%d", len(parsed.Text))
+	}
+	if !strings.Contains(parsed.Output, "Showing lines 1-900") || !strings.Contains(parsed.Output, "900\tcontent line 0900") {
+		t.Fatalf("head+tail preview must preserve read line range endpoints")
+	}
+	if strings.Contains(string(parsed.RawOutput), bigB64[:128]) || !strings.Contains(string(parsed.RawOutput), `"end_line":900`) {
+		t.Fatalf("raw_output must strip base64 and keep structured metadata: %s", string(parsed.RawOutput))
+	}
+
+	fullBlob, err := svc.journal.ReadItemOutputBlob(ctx, "s-opt", "epoch-1", "read-big")
+	if err != nil || string(fullBlob) != bigReadText {
+		t.Fatalf("gzip output_blob round-trip failed: err=%v len=%d want=%d", err, len(fullBlob), len(bigReadText))
+	}
+
+	st, err := svc.GetState(ctx, "s-opt")
+	if err != nil {
+		t.Fatalf("GetState: %v", err)
+	}
+	var finalUsage adapters.TokenUsage
+	if err := json.Unmarshal([]byte(st.ContextUsageJSON), &finalUsage); err != nil {
+		t.Fatalf("unmarshal final context_usage_json: %v", err)
+	}
+	if finalUsage.OutputTokensPerSec < 40 {
+		t.Fatalf("final usage speed must flush on turn end, got %+v", finalUsage)
+	}
+
+	turn := svc.currentLiveTurn("s-opt")
+	if turn != nil {
+		turn.mu.Lock()
+		orderLen := len(turn.order)
+		toolsLen := len(turn.tools)
+		turn.mu.Unlock()
+		if orderLen != 0 || toolsLen != 0 {
+			t.Fatalf("finalizeLiveTurn must release turn.order (%d) and turn.tools (%d)", orderLen, toolsLen)
+		}
+	}
+}

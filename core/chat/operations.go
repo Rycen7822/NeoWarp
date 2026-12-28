@@ -343,7 +343,7 @@ func (s *Service) ListSessions(ctx context.Context, req ListSessionsRequest) ([]
 	query += " ORDER BY updated_at DESC, id ASC LIMIT ?"
 	args = append(args, limit)
 
-	rows, err := s.db.QueryContext(ctx, query, args...)
+	rows, err := s.readDB().QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -378,8 +378,6 @@ func (s *Service) ListSessions(ctx context.Context, req ListSessionsRequest) ([]
 }
 
 func (s *Service) GetSession(ctx context.Context, sessionID string) (SessionSnapshot, error) {
-	s.sendMu.Lock()
-	defer s.sendMu.Unlock()
 	return s.loadSessionSnapshot(ctx, sessionID)
 }
 
@@ -419,7 +417,10 @@ func (s *Service) loadSessionSnapshot(ctx context.Context, sessionID string) (Se
 		s.liveMu.Unlock()
 	}
 	var usage *adapters.TokenUsage
-	if raw := strings.TrimSpace(state.ContextUsageJSON); raw != "" {
+	if liveUsage := s.activeLiveTurnUsage(sessionID); liveUsage != nil {
+		cp := *liveUsage
+		usage = &cp
+	} else if raw := strings.TrimSpace(state.ContextUsageJSON); raw != "" {
 		var u adapters.TokenUsage
 		if json.Unmarshal([]byte(raw), &u) == nil {
 			usage = &u
@@ -982,6 +983,7 @@ func (s *Service) RewindSession(ctx context.Context, req RewindRequest) (checkpo
 		s.cancelLiveDispatches(req.SessionID, false)
 		s.liveMu.Lock()
 		delete(s.liveTurns, req.SessionID)
+		delete(s.turn1Ineligible, req.SessionID)
 		if entry := s.liveSessions[req.SessionID]; entry != nil {
 			entry.resetUsageCache()
 		}
@@ -1208,6 +1210,7 @@ func (s *Service) ClearSession(ctx context.Context, sessionID string) (ClearSess
 		}
 		s.liveMu.Lock()
 		delete(s.sessionPlans, sessID)
+		delete(s.turn1Ineligible, sessID)
 		s.liveMu.Unlock()
 		_ = s.saveSessionPlanSteps(ctx, sessID, "")
 
@@ -1729,7 +1732,7 @@ func (s *Service) RecoverOnRestart(ctx context.Context) error {
 	if s == nil || s.db == nil {
 		return nil
 	}
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.readDB().QueryContext(ctx, `
 		SELECT cs.id, st.epoch, cs.runtime_fence, cs.claim_status, cs.owner_pid
 		FROM chat_sessions cs
 		JOIN chat_state st ON st.session_id = cs.id
@@ -2294,11 +2297,12 @@ func resolveWSLDistro(envID, wslDistro string) string {
 }
 
 func (s *Service) lookupWorkspaceEnvID(ctx context.Context, workspaceID string) string {
-	if s.db == nil || workspaceID == "" {
+	rdb := s.readDB()
+	if rdb == nil || workspaceID == "" {
 		return ""
 	}
 	var envID string
-	if err := s.db.QueryRowContext(ctx, `SELECT env_id FROM workspaces WHERE id = ?`, workspaceID).Scan(&envID); err != nil {
+	if err := rdb.QueryRowContext(ctx, `SELECT env_id FROM workspaces WHERE id = ?`, workspaceID).Scan(&envID); err != nil {
 		return ""
 	}
 	return strings.TrimSpace(envID)
@@ -2334,12 +2338,13 @@ func (s *Service) ensureSessionOptionsTable(ctx context.Context) error {
 }
 
 func (s *Service) loadSessionOptions(ctx context.Context, sessionID string) sessionOptionsRecord {
-	if s == nil || s.db == nil || strings.TrimSpace(sessionID) == "" {
+	rdb := s.readDB()
+	if s == nil || rdb == nil || strings.TrimSpace(sessionID) == "" {
 		return sessionOptionsRecord{}
 	}
 	var rec sessionOptionsRecord
 	var fastInt int
-	err := s.db.QueryRowContext(ctx, `
+	err := rdb.QueryRowContext(ctx, `
 		SELECT model, effort, fast, plan_steps_json
 		FROM chat_session_options WHERE session_id = ?`, sessionID,
 	).Scan(&rec.Model, &rec.Effort, &fastInt, &rec.PlanStepsJSON)

@@ -153,6 +153,7 @@ func runDaemonWithOptions(
 	ctx, cancel := context.WithCancel(parentCtx)
 	defer cancel()
 
+	opts.Redactor = pipeline
 	d, err := newDaemonWithOptions(ctx, cfg, logger, cancel, opts)
 	if err != nil {
 		return err

@@ -529,3 +529,45 @@ func TestElapsedDurationSecLiveReplayAndEnded(t *testing.T) {
 		t.Fatalf("ended elapsed must stay frozen at 90, got %d", got)
 	}
 }
+
+func TestWatcherAdaptiveIdleBackoffAndCustomInterval(t *testing.T) {
+	defaultW := NewWatcher(WatcherConfig{
+		Resolve: ResolveOptions{ProviderSessionID: "missing", AppDataDir: t.TempDir()},
+	})
+	if defaultW.interval != DefaultLocalPollInterval || defaultW.idleInterval != DefaultLocalIdlePollInterval {
+		t.Fatalf("default local intervals = (%v, %v)", defaultW.interval, defaultW.idleInterval)
+	}
+	now := time.Now()
+	if got := defaultW.nextPollInterval(now); got != DefaultLocalIdlePollInterval {
+		t.Fatalf("missing swarm dir poll interval = %v, want %v", got, DefaultLocalIdlePollInterval)
+	}
+	defaultW.noteBurst(now)
+	if got := defaultW.nextPollInterval(now.Add(time.Second)); got != DefaultLocalPollInterval {
+		t.Fatalf("nudged burst interval = %v, want %v", got, DefaultLocalPollInterval)
+	}
+	if got := defaultW.nextPollInterval(now.Add(defaultSwarmBurstWindow + time.Second)); got != DefaultLocalIdlePollInterval {
+		t.Fatalf("post-burst idle interval = %v, want %v", got, DefaultLocalIdlePollInterval)
+	}
+
+	defaultW.mu.Lock()
+	defaultW.latest = Snapshot{HasSwarm: true, Status: StatusLive, ActiveCount: 1}
+	defaultW.mu.Unlock()
+	if got := defaultW.nextPollInterval(now.Add(time.Minute)); got != DefaultLocalPollInterval {
+		t.Fatalf("live swarm poll interval = %v, want %v", got, DefaultLocalPollInterval)
+	}
+
+	defaultW.mu.Lock()
+	defaultW.latest = Snapshot{HasSwarm: true, Status: StatusDone, ActiveCount: 0}
+	defaultW.mu.Unlock()
+	if got := defaultW.nextPollInterval(now.Add(time.Minute)); got != DefaultLocalIdlePollInterval {
+		t.Fatalf("done swarm poll interval = %v, want %v", got, DefaultLocalIdlePollInterval)
+	}
+
+	customW := NewWatcher(WatcherConfig{
+		Resolve:      ResolveOptions{ProviderSessionID: "missing", AppDataDir: t.TempDir()},
+		PollInterval: 25 * time.Millisecond,
+	})
+	if got := customW.nextPollInterval(now.Add(time.Minute)); got != 25*time.Millisecond {
+		t.Fatalf("custom PollInterval must stay fast at 25ms, got %v", got)
+	}
+}

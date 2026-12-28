@@ -773,13 +773,19 @@ func (p *Pipeline) findProtectedSpans(buf []byte) []byteSpan {
 			pos = s + 1
 		}
 	}
-	for _, rule := range p.rules {
-		for _, loc := range rule.Pattern.FindAllIndex(buf, -1) {
-			if loc[1] > loc[0] {
-				spans = append(spans, byteSpan{start: loc[0], end: loc[1]})
+	scanRules := func(rules []PatternRule) {
+		for _, rule := range rules {
+			for _, loc := range rule.Pattern.FindAllIndex(buf, -1) {
+				if loc[1] > loc[0] {
+					spans = append(spans, byteSpan{start: loc[0], end: loc[1]})
+				}
 			}
 		}
 	}
+	if p.useDefaults {
+		scanRules(getDefaultPatternRules())
+	}
+	scanRules(p.rules)
 	return spans
 }
 

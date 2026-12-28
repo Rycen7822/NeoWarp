@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters"
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters/acp"
@@ -66,6 +67,7 @@ type liveToolState struct {
 	rawOutput         json.RawMessage
 	filePath          string
 	diffPatch         string
+	hasDiff           bool
 	added             int
 	removed           int
 	exitCode          *int
@@ -122,6 +124,11 @@ type liveSessionEntry struct {
 	instructionsTokens     int64
 	lastTotalTokens        int64
 	lastUsageJSON          string
+	lastPersistedUsage     adapters.TokenUsage
+	lastPersistedUsageJSON string
+	lastPersistedUsageAt   time.Time
+	lastNoticeText         string
+	lastNoticeAt           time.Time
 	usageSeeded            bool
 	freshSession           bool
 	firstPromptRecorded    bool
@@ -143,6 +150,9 @@ func (e *liveSessionEntry) resetUsageCache() {
 	e.instructionsTokens = 0
 	e.lastTotalTokens = 0
 	e.lastUsageJSON = ""
+	e.lastPersistedUsage = adapters.TokenUsage{}
+	e.lastPersistedUsageJSON = ""
+	e.lastPersistedUsageAt = time.Time{}
 	e.usageSeeded = false
 	e.firstReqBaselineDone = false
 	e.firstReqToolStarts = 0
@@ -578,6 +588,23 @@ func (s *Service) isLiveTurnCompacting(sessionID string) bool {
 	return comp
 }
 
+func (s *Service) activeLiveTurnUsage(sessionID string) *adapters.TokenUsage {
+	s.liveMu.Lock()
+	turn := s.liveTurns[sessionID]
+	s.liveMu.Unlock()
+	if turn == nil {
+		return nil
+	}
+	turn.mu.Lock()
+	var out *adapters.TokenUsage
+	if turn.active && !turn.finished && turn.lastUsage != nil {
+		cp := *turn.lastUsage
+		out = &cp
+	}
+	turn.mu.Unlock()
+	return out
+}
+
 func isSubagentToolName(name string) bool {
 	return adapters.IsSubagentSpawnToolName(name)
 }
@@ -755,7 +782,7 @@ func buildLiveTurnSnapshotLocked(
 				c := *ts.exitCode
 				exitCode = &c
 			}
-			payloadJSON := encodeToolPayload(toolPayloadInput{
+			_, _, wireOutput, wireRawOutput := encodeToolPayloadForStorage(toolPayloadInput{
 				toolName:   ts.toolName,
 				rawInput:   ts.rawInput,
 				rawOutput:  ts.rawOutput,
@@ -778,10 +805,10 @@ func buildLiveTurnSnapshotLocked(
 				TurnItemID:        turn.turnID,
 				LifecycleState:    lc,
 				Text:              ts.toolName,
-				OutputHead:        outText,
+				OutputHead:        wireOutput,
 				ToolName:          ts.toolName,
 				RawInput:          bytes.Clone(ts.rawInput),
-				RawOutput:         bytes.Clone(ts.rawOutput),
+				RawOutput:         wireRawOutput,
 				FilePath:          ts.filePath,
 				DiffPatch:         ts.diffPatch,
 				Added:             ts.added,
@@ -789,7 +816,6 @@ func buildLiveTurnSnapshotLocked(
 				ExitCode:          exitCode,
 				IsError:           ts.isError,
 				DurationMs:        durMs,
-				PayloadJSON:       payloadJSON,
 				CreatedAt:         chatjournal.FormatTime(ts.startedAt),
 				UpdatedAt:         chatjournal.FormatTime(ts.completedAt),
 			})
@@ -1884,6 +1910,7 @@ func (s *Service) sealProducerTextSegmentUnderToolEmitMu(
 	)
 	turn.mu.Lock()
 	seg.persisted = true
+	seg.buf.Reset()
 	turn.mu.Unlock()
 }
 
@@ -2029,6 +2056,12 @@ func (s *Service) handleLiveTextDelta(
 	epoch := turn.epoch
 	turnFinished := turn.finished
 	turnClearGen := turn.clearGen
+	var segText string
+	var segStart time.Time
+	if prodID != "" && turnFinished {
+		segText = seg.buf.String()
+		segStart = seg.startedAt
+	}
 	turn.mu.Unlock()
 
 	if ctx.Err() != nil || s.isSessionClosed(sessionID) {
@@ -2049,8 +2082,12 @@ func (s *Service) handleLiveTextDelta(
 	if prodID != "" && turnFinished {
 		s.flushAndSealTextSegment(
 			ctx, sessionID, epoch, tid, itemID, role, prodID, parentRef,
-			seg.buf.String(), seg.startedAt, now, "completed", false, turnClearGen,
+			segText, segStart, now, "completed", false, turnClearGen,
 		)
+		turn.mu.Lock()
+		seg.persisted = true
+		seg.buf.Reset()
+		turn.mu.Unlock()
 	}
 }
 
@@ -2161,9 +2198,9 @@ func (s *Service) applyAndPersistLiveUsageWithOpts(
 	var prevPersisted adapters.TokenUsage
 	var prevRaw string
 	var hasPrevPersisted bool
-	if (needSeed || providerKind == "") && s.db != nil {
+	if rdb := s.readDB(); (needSeed || providerKind == "") && rdb != nil {
 		var queriedProvider string
-		if s.db.QueryRowContext(
+		if rdb.QueryRowContext(
 			ctx,
 			`SELECT st.context_usage_json, s.provider_kind
 			 FROM chat_state st JOIN chat_sessions s ON s.id = st.session_id
@@ -2226,6 +2263,9 @@ func (s *Service) applyAndPersistLiveUsageWithOpts(
 				entry.lastSpeedKind = prevPersisted.OutputSpeedKind
 			}
 			entry.lastUsageJSON = prevRaw
+			entry.lastPersistedUsage = prevPersisted
+			entry.lastPersistedUsageJSON = prevRaw
+			entry.lastPersistedUsageAt = time.Now()
 		}
 	}
 	if merged.ContextWindow > 0 {
@@ -2316,7 +2356,7 @@ func (s *Service) applyAndPersistLiveUsageWithOpts(
 		entry.lastTotalTokens = merged.TotalTokens
 		s.liveMu.Unlock()
 	}
-	return s.persistMergedUsageStatus(ctx, sessionID, turn, merged)
+	return s.persistMergedUsageWithForce(ctx, sessionID, turn, merged, compactionFloor || resetCtx || authCtx)
 }
 
 func (s *Service) persistMergedUsage(
@@ -2325,7 +2365,7 @@ func (s *Service) persistMergedUsage(
 	turn *liveTurnState,
 	merged adapters.TokenUsage,
 ) string {
-	usageJSON, _ := s.persistMergedUsageStatus(ctx, sessionID, turn, merged)
+	usageJSON, _ := s.persistMergedUsageWithForce(ctx, sessionID, turn, merged, true)
 	return usageJSON
 }
 
@@ -2335,12 +2375,70 @@ func (s *Service) persistMergedUsageStatus(
 	turn *liveTurnState,
 	merged adapters.TokenUsage,
 ) (string, bool) {
+	return s.persistMergedUsageWithForce(ctx, sessionID, turn, merged, false)
+}
+
+const (
+	usageDBThrottleInterval     = 2 * time.Second
+	usageDBTotalTokenDelta      = 1024
+	usageDBSessionOutTokenDelta = 512
+)
+
+func absInt64(v int64) int64 {
+	if v < 0 {
+		return -v
+	}
+	return v
+}
+
+func usageCountersChanged(prev, cur adapters.TokenUsage) bool {
+	return prev.TotalTokens != cur.TotalTokens ||
+		prev.InputTokens != cur.InputTokens ||
+		prev.OutputTokens != cur.OutputTokens ||
+		prev.CacheReadTokens != cur.CacheReadTokens ||
+		prev.CacheWriteTokens != cur.CacheWriteTokens ||
+		prev.SessionInputTokens != cur.SessionInputTokens ||
+		prev.SessionOutputTokens != cur.SessionOutputTokens ||
+		prev.SessionCacheReadTokens != cur.SessionCacheReadTokens ||
+		prev.SessionCacheWriteTokens != cur.SessionCacheWriteTokens ||
+		prev.InstructionsTokens != cur.InstructionsTokens ||
+		prev.ConversationTokens != cur.ConversationTokens ||
+		prev.ContextWindow != cur.ContextWindow ||
+		prev.ContextReset != cur.ContextReset
+}
+
+func shouldPersistUsageToDB(prev, cur adapters.TokenUsage, lastPersistedAt, now time.Time) bool {
+	if lastPersistedAt.IsZero() {
+		return true
+	}
+	if cur.ContextWindow != prev.ContextWindow ||
+		cur.InstructionsTokens != prev.InstructionsTokens ||
+		cur.ContextReset != prev.ContextReset {
+		return true
+	}
+	if absInt64(cur.TotalTokens-prev.TotalTokens) >= usageDBTotalTokenDelta ||
+		absInt64(cur.SessionOutputTokens-prev.SessionOutputTokens) >= usageDBSessionOutTokenDelta ||
+		absInt64(cur.SessionInputTokens-prev.SessionInputTokens) >= usageDBTotalTokenDelta {
+		return true
+	}
+	return now.Sub(lastPersistedAt) >= usageDBThrottleInterval && usageCountersChanged(prev, cur)
+}
+
+func (s *Service) persistMergedUsageWithForce(
+	ctx context.Context,
+	sessionID string,
+	turn *liveTurnState,
+	merged adapters.TokenUsage,
+	forceDB bool,
+) (string, bool) {
 	merged.UsageKey = ""
 	merged.ResetContext = false
+	turnRunning := false
 	if turn != nil {
 		cp := merged
 		turn.mu.Lock()
 		turn.lastUsage = &cp
+		turnRunning = turn.active && !turn.finished
 		turn.mu.Unlock()
 	}
 	raw, err := json.Marshal(&merged)
@@ -2348,18 +2446,47 @@ func (s *Service) persistMergedUsageStatus(
 		return "", false
 	}
 	usageJSON := string(raw)
+	now := time.Now()
+	writeDB := forceDB || turn == nil || !turnRunning
+	var entry *liveSessionEntry
 	if turn != nil && turn.entry != nil {
+		entry = turn.entry
 		s.liveMu.Lock()
-		same := turn.entry.lastUsageJSON == usageJSON
+		same := entry.lastUsageJSON == usageJSON
 		if !same {
-			turn.entry.lastUsageJSON = usageJSON
+			entry.lastUsageJSON = usageJSON
+		}
+		if !same && !writeDB {
+			writeDB = shouldPersistUsageToDB(entry.lastPersistedUsage, merged, entry.lastPersistedUsageAt, now)
+		} else if same && forceDB && entry.lastPersistedUsageJSON != usageJSON {
+			writeDB = true
 		}
 		s.liveMu.Unlock()
-		if same {
+		if same && !writeDB {
+			return usageJSON, false
+		}
+		if same && writeDB {
+			if s.db != nil {
+				_, _ = s.db.ExecContext(
+					ctx,
+					`UPDATE chat_state SET context_usage_json = ?, last_activity_at = ?
+					 WHERE session_id = ?
+					   AND EXISTS (
+						SELECT 1 FROM chat_sessions s
+						WHERE s.id = chat_state.session_id AND s.closed_at IS NULL AND s.claim_status != 'closed'
+					   )`,
+					usageJSON, chatjournal.FormatTime(now.UTC()), sessionID,
+				)
+				s.liveMu.Lock()
+				entry.lastPersistedUsage = merged
+				entry.lastPersistedUsageJSON = usageJSON
+				entry.lastPersistedUsageAt = now
+				s.liveMu.Unlock()
+			}
 			return usageJSON, false
 		}
 	}
-	if s.db != nil {
+	if writeDB && s.db != nil {
 		_, _ = s.db.ExecContext(
 			ctx,
 			`UPDATE chat_state SET context_usage_json = ?, last_activity_at = ?
@@ -2368,8 +2495,15 @@ func (s *Service) persistMergedUsageStatus(
 				SELECT 1 FROM chat_sessions s
 				WHERE s.id = chat_state.session_id AND s.closed_at IS NULL AND s.claim_status != 'closed'
 			   )`,
-			usageJSON, chatjournal.FormatTime(time.Now().UTC()), sessionID,
+			usageJSON, chatjournal.FormatTime(now.UTC()), sessionID,
 		)
+		if entry != nil {
+			s.liveMu.Lock()
+			entry.lastPersistedUsage = merged
+			entry.lastPersistedUsageJSON = usageJSON
+			entry.lastPersistedUsageAt = now
+			s.liveMu.Unlock()
+		}
 	}
 	return usageJSON, true
 }
@@ -2480,12 +2614,19 @@ func (s *Service) populateUsageBreakdown(
 }
 
 func (s *Service) estimateTurn1BaselineConvTokens(ctx context.Context, sessionID string) (int64, bool) {
-	if s.db == nil {
+	rdb := s.readDB()
+	if rdb == nil {
+		return 0, false
+	}
+	s.liveMu.Lock()
+	ineligible := s.turn1Ineligible[sessionID]
+	s.liveMu.Unlock()
+	if ineligible {
 		return 0, false
 	}
 	var userCount, assistantCount, toolCount, specialStatusCount, attachCount int
 	var userBytes, toolBytes int64
-	err := s.db.QueryRowContext(ctx, `
+	err := rdb.QueryRowContext(ctx, `
 		SELECT
 			COALESCE(SUM(CASE WHEN i.kind = 'message' AND i.role = 'user' THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN i.kind = 'message' AND i.role = 'assistant' THEN 1 ELSE 0 END), 0),
@@ -2507,10 +2648,18 @@ func (s *Service) estimateTurn1BaselineConvTokens(ctx context.Context, sessionID
 	if err != nil {
 		return 0, false
 	}
-	if userCount != 1 || assistantCount > 1 || specialStatusCount > 0 || attachCount > 0 {
+	permIneligible := userCount > 1 || assistantCount > 1 || specialStatusCount > 0 ||
+		attachCount > 0 || toolCount > 1 || (toolCount == 1 && toolBytes > 1024)
+	if permIneligible {
+		s.liveMu.Lock()
+		if s.turn1Ineligible == nil {
+			s.turn1Ineligible = make(map[string]bool)
+		}
+		s.turn1Ineligible[sessionID] = true
+		s.liveMu.Unlock()
 		return 0, false
 	}
-	if toolCount > 1 || (toolCount == 1 && toolBytes > 1024) {
+	if userCount != 1 {
 		return 0, false
 	}
 	totalBytes := userBytes + toolBytes
@@ -2704,6 +2853,12 @@ func (s *Service) handleLiveCompactionEvent(
 	s.maybeRolloverStaleHostedSession(sessionID)
 }
 
+func isTransientDiagnosticNotice(text string) bool {
+	return len(text) >= len("pruner:") && strings.EqualFold(text[:len("pruner:")], "pruner:")
+}
+
+const noticeDedupWindow = 30 * time.Second
+
 func (s *Service) handleLiveNoticeEvent(
 	ctx context.Context,
 	sessionID string,
@@ -2715,6 +2870,22 @@ func (s *Service) handleLiveNoticeEvent(
 	text := strings.TrimSpace(detail)
 	if text == "" || ctx.Err() != nil || s.isSessionClosed(sessionID) {
 		return
+	}
+	if isTransientDiagnosticNotice(text) {
+		transient = true
+	}
+	if turn != nil && turn.entry != nil {
+		now := time.Now()
+		s.liveMu.Lock()
+		dup := turn.entry.lastNoticeText == text && now.Sub(turn.entry.lastNoticeAt) < noticeDedupWindow
+		if !dup {
+			turn.entry.lastNoticeText = text
+			turn.entry.lastNoticeAt = now
+		}
+		s.liveMu.Unlock()
+		if dup {
+			return
+		}
 	}
 	if transient {
 		turn.mu.Lock()
@@ -2862,6 +3033,7 @@ func (s *Service) handleLiveToolEvent(ctx context.Context, sessionID string, tur
 	}
 	if ev.DiffPatch != "" {
 		ts.diffPatch = ev.DiffPatch
+		ts.hasDiff = true
 		hasStructuredUpdate = true
 	}
 	if ev.Added > 0 || ev.Removed > 0 {
@@ -3020,7 +3192,7 @@ func (s *Service) handleLiveToolEvent(ctx context.Context, sessionID string, tur
 		return
 	}
 
-	payloadJSON := encodeToolPayload(toolPayloadInput{
+	payloadJSON, outputBlob, wireOutput, wireRawOutput := encodeToolPayloadForStorage(toolPayloadInput{
 		toolName:   toolName,
 		rawInput:   rawInput,
 		rawOutput:  rawOutput,
@@ -3034,12 +3206,11 @@ func (s *Service) handleLiveToolEvent(ctx context.Context, sessionID string, tur
 		lifecycle:  lifecycle,
 		durationMs: durMs,
 	})
-	wireOutput := outText
-	if wireOutput == "" {
-		wireOutput = extractRawOutputText(rawOutput)
-	}
 	if tsProdID == "" && turn.entry != nil {
-		toolOutBytes := int64(len(wireOutput))
+		toolOutBytes := int64(len(outText))
+		if toolOutBytes == 0 {
+			toolOutBytes = int64(len(wireOutput))
+		}
 		if toolOutBytes == 0 {
 			toolOutBytes = int64(len(rawOutput))
 		}
@@ -3060,13 +3231,17 @@ func (s *Service) handleLiveToolEvent(ctx context.Context, sessionID string, tur
 		sessionID: sessionID, epoch: epoch, itemID: itemID, turnID: tid,
 		kind: chatjournal.ItemKindToolCall, role: "tool",
 		producerAgentID: tsProdID, producerParentRef: tsParentRef,
-		lifecycle: lifecycle, payloadJSON: payloadJSON,
+		lifecycle: lifecycle, payloadJSON: payloadJSON, outputBlob: outputBlob,
 		checkClearGen: true, expectedClearGen: turnClearGen,
 	}) {
 		return
 	}
 	turn.mu.Lock()
 	ts.persisted = true
+	ts.output.Reset()
+	ts.rawInput = nil
+	ts.rawOutput = nil
+	ts.diffPatch = ""
 	turn.mu.Unlock()
 	if ctx.Err() != nil || s.isSessionClosed(sessionID) || s.sessionClearGen(sessionID) != turnClearGen {
 		return
@@ -3083,7 +3258,7 @@ func (s *Service) handleLiveToolEvent(ctx context.Context, sessionID string, tur
 		OutputHead:        wireOutput,
 		ToolName:          toolName,
 		RawInput:          rawInput,
-		RawOutput:         rawOutput,
+		RawOutput:         wireRawOutput,
 		FilePath:          filePath,
 		DiffPatch:         diffPatch,
 		Added:             added,
@@ -3091,7 +3266,6 @@ func (s *Service) handleLiveToolEvent(ctx context.Context, sessionID string, tur
 		ExitCode:          exitCode,
 		IsError:           isErr,
 		DurationMs:        durMs,
-		PayloadJSON:       payloadJSON,
 		CreatedAt:         chatjournal.FormatTime(startedAt),
 		UpdatedAt:         chatjournal.FormatTime(completedAt),
 	}}, turnRunning)
@@ -3229,19 +3403,21 @@ func (s *Service) finalizeLiveTurn(
 				seg.lifecycle = lc
 				seg.completedAt = now
 			}
-			snaps = append(snaps, itemSnap{
-				kind:              ent.kind,
-				itemID:            seg.itemID,
-				role:              seg.role,
-				producerAgentID:   seg.producerAgentID,
-				producerParentRef: seg.producerParentRef,
-				text:              seg.buf.String(),
-				lifecycle:         lc,
-				wasOpen:           wasOpen,
-				persisted:         seg.persisted,
-				startedAt:         seg.startedAt,
-				completedAt:       completedAt,
-			})
+			if !seg.persisted || wasOpen {
+				snaps = append(snaps, itemSnap{
+					kind:              ent.kind,
+					itemID:            seg.itemID,
+					role:              seg.role,
+					producerAgentID:   seg.producerAgentID,
+					producerParentRef: seg.producerParentRef,
+					text:              seg.buf.String(),
+					lifecycle:         lc,
+					wasOpen:           wasOpen,
+					persisted:         seg.persisted,
+					startedAt:         seg.startedAt,
+					completedAt:       completedAt,
+				})
+			}
 			continue
 		}
 		if ent.tool != nil {
@@ -3271,42 +3447,46 @@ func (s *Service) finalizeLiveTurn(
 				}
 				totalAdded += ts.added
 				totalRemoved += ts.removed
-				if ts.filePath != "" && (ts.diffPatch != "" || ts.added > 0 || ts.removed > 0) {
+				if ts.filePath != "" && (ts.hasDiff || ts.diffPatch != "" || ts.added > 0 || ts.removed > 0) {
 					if _, seen := diffFileSeen[ts.filePath]; !seen {
 						diffFileSeen[ts.filePath] = struct{}{}
 						diffFiles = append(diffFiles, ts.filePath)
 					}
 				}
 			}
-			var exitCode *int
-			if ts.exitCode != nil {
-				c := *ts.exitCode
-				exitCode = &c
+			if !ts.persisted || wasOpen {
+				var exitCode *int
+				if ts.exitCode != nil {
+					c := *ts.exitCode
+					exitCode = &c
+				}
+				snaps = append(snaps, itemSnap{
+					kind:              liveItemTool,
+					itemID:            ts.itemID,
+					role:              "tool",
+					producerAgentID:   ts.producerAgentID,
+					producerParentRef: ts.producerParentRef,
+					toolName:          ts.toolName,
+					rawInput:          bytes.Clone(ts.rawInput),
+					rawOutput:         bytes.Clone(ts.rawOutput),
+					filePath:          ts.filePath,
+					diffPatch:         ts.diffPatch,
+					added:             ts.added,
+					removed:           ts.removed,
+					exitCode:          exitCode,
+					isError:           ts.isError,
+					output:            ts.output.String(),
+					lifecycle:         lc,
+					wasOpen:           wasOpen,
+					persisted:         ts.persisted,
+					startedAt:         ts.startedAt,
+					completedAt:       completedAt,
+				})
 			}
-			snaps = append(snaps, itemSnap{
-				kind:              liveItemTool,
-				itemID:            ts.itemID,
-				role:              "tool",
-				producerAgentID:   ts.producerAgentID,
-				producerParentRef: ts.producerParentRef,
-				toolName:          ts.toolName,
-				rawInput:          bytes.Clone(ts.rawInput),
-				rawOutput:         bytes.Clone(ts.rawOutput),
-				filePath:          ts.filePath,
-				diffPatch:         ts.diffPatch,
-				added:             ts.added,
-				removed:           ts.removed,
-				exitCode:          exitCode,
-				isError:           ts.isError,
-				output:            ts.output.String(),
-				lifecycle:         lc,
-				wasOpen:           wasOpen,
-				persisted:         ts.persisted,
-				startedAt:         ts.startedAt,
-				completedAt:       completedAt,
-			})
 		}
 	}
+	turn.order = nil
+	clear(turn.tools)
 	turn.mu.Unlock()
 
 	if ctx.Err() != nil || s.isSessionClosed(sessionID) || s.sessionClearGen(sessionID) != turnClearGen {
@@ -3327,6 +3507,7 @@ func (s *Service) finalizeLiveTurn(
 		return false
 	}
 
+	pendingReqs := make([]persistItemReq, 0, len(snaps)+2)
 	terminalWire := make([]chatjournal.WireItem, 0, len(snaps)+2)
 	for _, snap := range snaps {
 		if ctx.Err() != nil || s.isSessionClosed(sessionID) || s.sessionClearGen(sessionID) != turnClearGen {
@@ -3339,15 +3520,13 @@ func (s *Service) finalizeLiveTurn(
 			}
 			payloadJSON := encodeSegmentPayload(snap.text, snap.startedAt, snap.completedAt, durMs)
 			if !snap.persisted {
-				if !s.persistItem(ctx, persistItemReq{
+				pendingReqs = append(pendingReqs, persistItemReq{
 					sessionID: sessionID, epoch: epoch, itemID: snap.itemID, turnID: tid,
 					kind: chatjournal.ItemKindMessage, role: snap.role,
 					producerAgentID: snap.producerAgentID, producerParentRef: snap.producerParentRef,
 					lifecycle: snap.lifecycle, payloadJSON: payloadJSON,
 					checkClearGen: true, expectedClearGen: turnClearGen,
-				}) && s.sessionClearGen(sessionID) != turnClearGen {
-					return false
-				}
+				})
 			}
 			if snap.wasOpen {
 				terminalWire = append(terminalWire, chatjournal.WireItem{
@@ -3371,7 +3550,7 @@ func (s *Service) finalizeLiveTurn(
 			len(snap.rawInput) == 0 && len(snap.rawOutput) == 0 {
 			continue
 		}
-		payloadJSON := encodeToolPayload(toolPayloadInput{
+		payloadJSON, outputBlob, wireOutput, wireRawOutput := encodeToolPayloadForStorage(toolPayloadInput{
 			toolName:   snap.toolName,
 			rawInput:   snap.rawInput,
 			rawOutput:  snap.rawOutput,
@@ -3386,21 +3565,15 @@ func (s *Service) finalizeLiveTurn(
 			durationMs: durMs,
 		})
 		if !snap.persisted {
-			if !s.persistItem(ctx, persistItemReq{
+			pendingReqs = append(pendingReqs, persistItemReq{
 				sessionID: sessionID, epoch: epoch, itemID: snap.itemID, turnID: tid,
 				kind: chatjournal.ItemKindToolCall, role: "tool",
 				producerAgentID: snap.producerAgentID, producerParentRef: snap.producerParentRef,
-				lifecycle: snap.lifecycle, payloadJSON: payloadJSON,
+				lifecycle: snap.lifecycle, payloadJSON: payloadJSON, outputBlob: outputBlob,
 				checkClearGen: true, expectedClearGen: turnClearGen,
-			}) && s.sessionClearGen(sessionID) != turnClearGen {
-				return false
-			}
+			})
 		}
 		if snap.wasOpen {
-			wireOutput := snap.output
-			if wireOutput == "" {
-				wireOutput = extractRawOutputText(snap.rawOutput)
-			}
 			terminalWire = append(terminalWire, chatjournal.WireItem{
 				ItemID:            snap.itemID,
 				Kind:              chatjournal.ItemKindToolCall,
@@ -3413,7 +3586,7 @@ func (s *Service) finalizeLiveTurn(
 				OutputHead:        wireOutput,
 				ToolName:          snap.toolName,
 				RawInput:          snap.rawInput,
-				RawOutput:         snap.rawOutput,
+				RawOutput:         wireRawOutput,
 				FilePath:          snap.filePath,
 				DiffPatch:         snap.diffPatch,
 				Added:             snap.added,
@@ -3421,7 +3594,6 @@ func (s *Service) finalizeLiveTurn(
 				ExitCode:          snap.exitCode,
 				IsError:           snap.isError,
 				DurationMs:        durMs,
-				PayloadJSON:       payloadJSON,
 				CreatedAt:         chatjournal.FormatTime(snap.startedAt),
 				UpdatedAt:         chatjournal.FormatTime(snap.completedAt),
 			})
@@ -3430,14 +3602,12 @@ func (s *Service) finalizeLiveTurn(
 
 	if outcome == "failed" && strings.TrimSpace(failureReason) != "" {
 		errItemID := newChatID("err")
-		if !s.persistItem(ctx, persistItemReq{
+		pendingReqs = append(pendingReqs, persistItemReq{
 			sessionID: sessionID, epoch: epoch, itemID: errItemID, turnID: tid,
 			kind: chatjournal.ItemKindStatus, role: "system", lifecycle: "failed",
 			payloadJSON:   encodeTextPayload(failureReason),
 			checkClearGen: true, expectedClearGen: turnClearGen,
-		}) && s.sessionClearGen(sessionID) != turnClearGen {
-			return false
-		}
+		})
 		terminalWire = append(terminalWire, chatjournal.WireItem{
 			ItemID:         errItemID,
 			Kind:           chatjournal.ItemKindStatus,
@@ -3451,11 +3621,12 @@ func (s *Service) finalizeLiveTurn(
 
 	turnDurMs := durationMillis(startedAt, now)
 	turnPayload := encodeTurnPayload(tid, userMsgID, startedAt, now, outcome, toolCount, errorCount, totalAdded, totalRemoved, diffFiles)
-	if !s.persistItem(ctx, persistItemReq{
+	pendingReqs = append(pendingReqs, persistItemReq{
 		sessionID: sessionID, epoch: epoch, itemID: tid, turnID: tid,
 		kind: chatjournal.ItemKindTurn, lifecycle: outcome, payloadJSON: turnPayload,
 		checkClearGen: true, expectedClearGen: turnClearGen,
-	}) && s.sessionClearGen(sessionID) != turnClearGen {
+	})
+	if !s.persistItems(ctx, pendingReqs) && s.sessionClearGen(sessionID) != turnClearGen {
 		return false
 	}
 	terminalWire = append(terminalWire, chatjournal.WireItem{
@@ -3474,7 +3645,29 @@ func (s *Service) finalizeLiveTurn(
 	if ctx.Err() != nil || s.isSessionClosed(sessionID) || s.sessionClearGen(sessionID) != turnClearGen {
 		return false
 	}
-	_ = s.clearActiveTurnStateForTurn(ctx, sessionID, tid)
+	var flushUsageJSON string
+	var flushUsage adapters.TokenUsage
+	if turn.entry != nil {
+		s.liveMu.Lock()
+		if turn.entry.lastUsageJSON != "" && turn.entry.lastUsageJSON != turn.entry.lastPersistedUsageJSON {
+			flushUsageJSON = turn.entry.lastUsageJSON
+		}
+		s.liveMu.Unlock()
+		if flushUsageJSON != "" {
+			turn.mu.Lock()
+			if turn.lastUsage != nil {
+				flushUsage = *turn.lastUsage
+			}
+			turn.mu.Unlock()
+		}
+	}
+	if err := s.clearActiveTurnStateAndFlushUsage(ctx, sessionID, tid, flushUsageJSON); err == nil && flushUsageJSON != "" && turn.entry != nil {
+		s.liveMu.Lock()
+		turn.entry.lastPersistedUsage = flushUsage
+		turn.entry.lastPersistedUsageJSON = flushUsageJSON
+		turn.entry.lastPersistedUsageAt = time.Now()
+		s.liveMu.Unlock()
+	}
 	if outcome == "completed" && userMsgID != "" {
 		s.setSubmissionDispatchState(ctx, sessionID, epoch, userMsgID, "accepted")
 	}
@@ -3495,6 +3688,9 @@ func (s *Service) finalizeLiveTurn(
 			s.liveMu.Unlock()
 		}
 		turn.mu.Unlock()
+	}
+	if s.opts.OnTurnFinalized != nil {
+		s.opts.OnTurnFinalized()
 	}
 	return true
 }
@@ -3521,6 +3717,7 @@ type persistItemReq struct {
 	producerParentRef string
 	lifecycle         string
 	payloadJSON       string
+	outputBlob        []byte
 	checkClearGen     bool
 	expectedClearGen  uint64
 }
@@ -3540,48 +3737,71 @@ func (s *Service) PersistItemPayload(
 }
 
 func (s *Service) persistItem(ctx context.Context, req persistItemReq) bool {
-	if ctx.Err() != nil || s.isSessionClosed(req.sessionID) || strings.TrimSpace(req.payloadJSON) == "" {
+	return s.persistItems(ctx, []persistItemReq{req})
+}
+
+func (s *Service) persistItems(ctx context.Context, reqs []persistItemReq) bool {
+	if len(reqs) == 0 || ctx.Err() != nil {
 		return false
 	}
-	if req.checkClearGen && s.sessionClearGen(req.sessionID) != req.expectedClearGen {
+	first := reqs[0]
+	if s.isSessionClosed(first.sessionID) {
+		return false
+	}
+	if first.checkClearGen && s.sessionClearGen(first.sessionID) != first.expectedClearGen {
 		return false
 	}
 	s.sendMu.Lock()
 	defer s.sendMu.Unlock()
-	if ctx.Err() != nil || s.isSessionClosed(req.sessionID) {
+	if ctx.Err() != nil || s.isSessionClosed(first.sessionID) {
 		return false
 	}
-	if req.checkClearGen && s.sessionClearGen(req.sessionID) != req.expectedClearGen {
+	if first.checkClearGen && s.sessionClearGen(first.sessionID) != first.expectedClearGen {
 		return false
 	}
-	sess, err := s.journal.GetSession(ctx, req.sessionID)
+	sess, err := s.journal.GetSession(ctx, first.sessionID)
 	if err != nil || isSessionRecordClosed(sess) {
 		return false
 	}
-	st, err := s.journal.GetState(ctx, req.sessionID)
+	st, err := s.journal.GetState(ctx, first.sessionID)
 	if err != nil {
 		return false
 	}
-	epoch := req.epoch
-	if epoch == "" {
-		epoch = st.Epoch
+	nextSeq := st.LastSequence
+	items := make([]chatjournal.Item, 0, len(reqs))
+	for _, req := range reqs {
+		if strings.TrimSpace(req.payloadJSON) == "" {
+			continue
+		}
+		if req.checkClearGen && s.sessionClearGen(req.sessionID) != req.expectedClearGen {
+			return false
+		}
+		epoch := req.epoch
+		if epoch == "" {
+			epoch = st.Epoch
+		}
+		nextSeq++
+		items = append(items, chatjournal.Item{
+			SessionID:         req.sessionID,
+			Epoch:             epoch,
+			ItemID:            req.itemID,
+			Ordinal:           nextSeq,
+			Revision:          1,
+			Sequence:          nextSeq,
+			TurnItemID:        req.turnID,
+			Kind:              req.kind,
+			Role:              req.role,
+			ProducerAgentID:   strings.TrimSpace(req.producerAgentID),
+			ProducerParentRef: strings.TrimSpace(req.producerParentRef),
+			LifecycleState:    req.lifecycle,
+			PayloadJSON:       req.payloadJSON,
+			OutputBlob:        req.outputBlob,
+		})
 	}
-	nextSeq := st.LastSequence + 1
-	return s.journal.UpsertItem(ctx, chatjournal.Item{
-		SessionID:         req.sessionID,
-		Epoch:             epoch,
-		ItemID:            req.itemID,
-		Ordinal:           nextSeq,
-		Revision:          1,
-		Sequence:          nextSeq,
-		TurnItemID:        req.turnID,
-		Kind:              req.kind,
-		Role:              req.role,
-		ProducerAgentID:   strings.TrimSpace(req.producerAgentID),
-		ProducerParentRef: strings.TrimSpace(req.producerParentRef),
-		LifecycleState:    req.lifecycle,
-		PayloadJSON:       req.payloadJSON,
-	}) == nil
+	if len(items) == 0 {
+		return false
+	}
+	return s.journal.UpsertItems(ctx, items) == nil
 }
 
 func durationMillis(startedAt, completedAt time.Time) int64 {
@@ -3721,18 +3941,237 @@ func extractTextBlockSlice(arr []any) string {
 	return strings.Join(parts, "\n")
 }
 
-func encodeToolPayload(in toolPayloadInput) string {
+const (
+	maxToolTextDuplicateBytes = 256
+	maxInlineToolOutputBytes  = 32 * 1024
+	toolPreviewHeadBytes      = 24 * 1024
+	toolPreviewTailBytes      = 7 * 1024
+	maxRawOutputBase64Bytes   = 4 * 1024
+)
+
+func truncateToolOutputHeadTail(s string, headBytes, tailBytes int) string {
+	if len(s) <= headBytes+tailBytes {
+		return s
+	}
+	head := chatjournal.TruncateUTF8(s, headBytes)
+	if nl := strings.LastIndexByte(head, '\n'); nl > headBytes/2 {
+		head = head[:nl]
+	}
+	tailStart := len(s) - tailBytes
+	if tailStart < len(head) {
+		tailStart = len(head)
+	}
+	for tailStart < len(s) && !utf8.RuneStart(s[tailStart]) {
+		tailStart++
+	}
+	tail := s[tailStart:]
+	if nl := strings.IndexByte(tail, '\n'); nl >= 0 && nl < len(tail)/2 {
+		tail = tail[nl+1:]
+	}
+	omitted := len(s) - len(head) - len(tail)
+	if omitted <= 0 {
+		return s
+	}
+	return fmt.Sprintf("%s\n... [%d bytes truncated] ...\n%s", head, omitted, tail)
+}
+
+func sanitizeRawOutputValue(v any, keyHint string, depth int) (any, bool) {
+	if depth > 6 {
+		return v, false
+	}
+	switch tv := v.(type) {
+	case string:
+		lowKey := strings.ToLower(keyHint)
+		if ((lowKey == "data" || lowKey == "base64" || lowKey == "image" || lowKey == "image_data") ||
+			(strings.HasPrefix(tv, "data:") && strings.Contains(tv[:min(len(tv), 64)], ";base64,"))) &&
+			len(tv) > maxRawOutputBase64Bytes {
+			return "[omitted base64 payload]", true
+		}
+		if len(tv) > maxInlineToolOutputBytes {
+			return truncateToolOutputHeadTail(tv, toolPreviewHeadBytes, toolPreviewTailBytes), true
+		}
+		return v, false
+	case []any:
+		changed := false
+		for i, elem := range tv {
+			nv, ch := sanitizeRawOutputValue(elem, "", depth+1)
+			if ch {
+				tv[i] = nv
+				changed = true
+			}
+		}
+		return tv, changed
+	case map[string]any:
+		changed := false
+		for k, elem := range tv {
+			nv, ch := sanitizeRawOutputValue(elem, k, depth+1)
+			if ch {
+				tv[k] = nv
+				changed = true
+			}
+		}
+		return tv, changed
+	default:
+		return v, false
+	}
+}
+
+func isRedundantOutputText(s, effectiveOutput string) bool {
+	if effectiveOutput == "" {
+		return false
+	}
+	if s == effectiveOutput || strings.TrimSpace(s) == strings.TrimSpace(effectiveOutput) {
+		return true
+	}
+	return len(s) > maxToolTextDuplicateBytes && strings.Contains(effectiveOutput, s)
+}
+
+func isPureTextBlockMap(blk map[string]any) (string, bool) {
+	textVal, ok := blk["text"].(string)
+	if !ok {
+		return "", false
+	}
+	for k := range blk {
+		if k != "type" && k != "text" {
+			return "", false
+		}
+	}
+	return textVal, true
+}
+
+func compactRawToolOutput(raw json.RawMessage, effectiveOutput, diffPatch string) json.RawMessage {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	var s string
+	if json.Unmarshal(trimmed, &s) == nil {
+		if isRedundantOutputText(s, effectiveOutput) || len(s) > maxInlineToolOutputBytes {
+			return nil
+		}
+		return bytes.Clone(trimmed)
+	}
+	var arr []any
+	if json.Unmarshal(trimmed, &arr) == nil {
+		if effectiveOutput != "" {
+			allPureText := len(arr) > 0
+			for _, elem := range arr {
+				blk, ok := elem.(map[string]any)
+				if !ok {
+					if _, isStr := elem.(string); !isStr {
+						allPureText = false
+						break
+					}
+					continue
+				}
+				if _, pure := isPureTextBlockMap(blk); !pure {
+					allPureText = false
+					break
+				}
+			}
+			if allPureText && isRedundantOutputText(extractTextBlockSlice(arr), effectiveOutput) {
+				return nil
+			}
+		}
+		sanitized, changed := sanitizeRawOutputValue(arr, "", 0)
+		if !changed {
+			return bytes.Clone(trimmed)
+		}
+		b, err := json.Marshal(sanitized)
+		if err != nil {
+			return nil
+		}
+		return b
+	}
+	var m map[string]any
+	if json.Unmarshal(trimmed, &m) != nil {
+		if len(trimmed) > maxInlineToolOutputBytes {
+			return nil
+		}
+		return bytes.Clone(trimmed)
+	}
+	changed := false
+	for _, k := range []string{"combinedOutput", "output", "text", "stdout", "stderr"} {
+		if sv, ok := m[k].(string); ok && isRedundantOutputText(sv, effectiveOutput) {
+			delete(m, k)
+			changed = true
+		}
+	}
+	if diffPatch != "" {
+		for _, k := range []string{"diff_patch", "diff", "patch"} {
+			if sv, ok := m[k].(string); ok && sv == diffPatch {
+				delete(m, k)
+				changed = true
+			}
+		}
+	}
+	if contentVal, ok := m["content"]; ok {
+		switch cv := contentVal.(type) {
+		case string:
+			if isRedundantOutputText(cv, effectiveOutput) {
+				delete(m, "content")
+				changed = true
+			}
+		case []any:
+			kept := make([]any, 0, len(cv))
+			dropped := false
+			for _, elem := range cv {
+				if blk, isMap := elem.(map[string]any); isMap {
+					if bt, pure := isPureTextBlockMap(blk); pure && isRedundantOutputText(bt, effectiveOutput) {
+						dropped = true
+						continue
+					}
+				}
+				kept = append(kept, elem)
+			}
+			if dropped {
+				changed = true
+				if len(kept) == 0 {
+					delete(m, "content")
+				} else {
+					m["content"] = kept
+				}
+			}
+		}
+	}
+	if len(m) == 0 {
+		return nil
+	}
+	if _, sanChanged := sanitizeRawOutputValue(m, "", 0); sanChanged {
+		changed = true
+	}
+	if !changed {
+		return bytes.Clone(trimmed)
+	}
+	b, err := json.Marshal(m)
+	if err != nil {
+		return nil
+	}
+	return b
+}
+
+func encodeToolPayloadForStorage(in toolPayloadInput) (string, []byte, string, json.RawMessage) {
 	effectiveOutput := in.output
 	if strings.TrimSpace(effectiveOutput) == "" {
 		effectiveOutput = extractRawOutputText(in.rawOutput)
 	}
+	var outputBlob []byte
+	previewOutput := effectiveOutput
+	if len(effectiveOutput) > maxInlineToolOutputBytes {
+		outputBlob = chatjournal.CompressOutputBlob(effectiveOutput)
+		previewOutput = truncateToolOutputHeadTail(effectiveOutput, toolPreviewHeadBytes, toolPreviewTailBytes)
+	}
+	compactedRaw := compactRawToolOutput(in.rawOutput, effectiveOutput, in.diffPatch)
 	name := strings.TrimSpace(in.toolName)
-	body := name
-	if effectiveOutput != "" {
+	var body string
+	if previewOutput == "" {
+		body = name
+	} else if len(previewOutput) <= maxToolTextDuplicateBytes {
+		body = name
 		if body != "" {
-			body += "\n" + effectiveOutput
+			body += "\n" + previewOutput
 		} else {
-			body = effectiveOutput
+			body = previewOutput
 		}
 	}
 	payload := struct {
@@ -3754,8 +4193,8 @@ func encodeToolPayload(in toolPayloadInput) string {
 		Text:       body,
 		ToolName:   name,
 		RawInput:   in.rawInput,
-		RawOutput:  in.rawOutput,
-		Output:     effectiveOutput,
+		RawOutput:  compactedRaw,
+		Output:     previewOutput,
 		FilePath:   in.filePath,
 		DiffPatch:  in.diffPatch,
 		Added:      in.added,
@@ -3767,7 +4206,12 @@ func encodeToolPayload(in toolPayloadInput) string {
 		DurationMs: in.durationMs,
 	}
 	b, _ := json.Marshal(payload)
-	return string(b)
+	return string(b), outputBlob, previewOutput, compactedRaw
+}
+
+func encodeToolPayload(in toolPayloadInput) string {
+	payloadJSON, _, _, _ := encodeToolPayloadForStorage(in)
+	return payloadJSON
 }
 
 func (s *Service) clearActiveTurnState(ctx context.Context, sessionID string) error {
@@ -3780,11 +4224,32 @@ func (s *Service) clearActiveTurnState(ctx context.Context, sessionID string) er
 }
 
 func (s *Service) clearActiveTurnStateForTurn(ctx context.Context, sessionID, turnID string) error {
+	return s.clearActiveTurnStateAndFlushUsage(ctx, sessionID, turnID, "")
+}
+
+func (s *Service) clearActiveTurnStateAndFlushUsage(ctx context.Context, sessionID, turnID, usageJSON string) error {
+	nowRaw := chatjournal.FormatTime(time.Now().UTC())
+	if usageJSON == "" {
+		_, err := s.db.ExecContext(
+			ctx,
+			`UPDATE chat_state SET active_turn_item_id = '', last_activity_at = ?
+			 WHERE session_id = ? AND (active_turn_item_id = ? OR active_turn_item_id = '')`,
+			nowRaw, sessionID, turnID,
+		)
+		return err
+	}
 	_, err := s.db.ExecContext(
 		ctx,
-		`UPDATE chat_state SET active_turn_item_id = '', last_activity_at = ?
-		 WHERE session_id = ? AND (active_turn_item_id = ? OR active_turn_item_id = '')`,
-		chatjournal.FormatTime(time.Now().UTC()), sessionID, turnID,
+		`UPDATE chat_state
+		 SET active_turn_item_id = CASE WHEN active_turn_item_id = ? THEN '' ELSE active_turn_item_id END,
+		     context_usage_json = ?,
+		     last_activity_at = ?
+		 WHERE session_id = ?
+		   AND EXISTS (
+			SELECT 1 FROM chat_sessions s
+			WHERE s.id = chat_state.session_id AND s.closed_at IS NULL AND s.claim_status != 'closed'
+		   )`,
+		turnID, usageJSON, nowRaw, sessionID,
 	)
 	return err
 }
@@ -3887,6 +4352,7 @@ func (s *Service) detachLiveSession(sessionID string, markClosed bool) adapters.
 		s.closedSessions[sessionID] = struct{}{}
 		delete(s.sessionPlans, sessionID)
 		delete(s.ownerFences, sessionID)
+		delete(s.turn1Ineligible, sessionID)
 	}
 	s.dispatchGen[sessionID]++
 	delete(s.activeDispatches, sessionID)
@@ -3929,6 +4395,7 @@ func (s *Service) closeAllLiveSessions() {
 	clear(s.liveSessions)
 	clear(s.liveTurns)
 	clear(s.sessionPlans)
+	clear(s.turn1Ineligible)
 	s.liveMu.Unlock()
 
 	for _, live := range sessions {
@@ -4259,11 +4726,12 @@ func (s *Service) DetachHostedSessionsForHotSwap(ctx context.Context) (int, erro
 }
 
 func (s *Service) loadSessionStateEpoch(ctx context.Context, sessionID string) (string, error) {
-	if s == nil || s.db == nil {
+	rdb := s.readDB()
+	if s == nil || rdb == nil {
 		return "", nil
 	}
 	var epoch string
-	err := s.db.QueryRowContext(
+	err := rdb.QueryRowContext(
 		ctx,
 		`SELECT epoch FROM chat_state WHERE session_id = ?`,
 		sessionID,

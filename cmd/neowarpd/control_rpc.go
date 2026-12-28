@@ -140,9 +140,6 @@ func (d *Daemon) handleEventSubChange(ctx context.Context, raw json.RawMessage, 
 		op = d.server.SubscribeConn
 	}
 	for _, topic := range topics {
-		if subscribe && topic == "feed" && d.cfg.Role != RoleRuntime {
-			_ = d.ensureFeedSupervisor()
-		}
 		if err := op(ctx, topic); err != nil {
 			if errors.Is(err, ipc.ErrNoConnInContext) || errors.Is(err, ipc.ErrEmptyTopic) {
 				return nil, invalidParamsErr(err)

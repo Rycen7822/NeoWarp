@@ -296,7 +296,7 @@ func (d *Daemon) startOrAttachSwarmWatcher(
 	opts swarm.ResolveOptions,
 	conn *ipc.Conn,
 	includeChatSubs bool,
-) *swarm.Watcher {
+) (*swarm.Watcher, bool) {
 	var oldEntry *swarmWatchEntry
 	if includeChatSubs {
 		d.chatSubMu.Lock()
@@ -307,7 +307,7 @@ func (d *Daemon) startOrAttachSwarmWatcher(
 		if includeChatSubs {
 			d.chatSubMu.Unlock()
 		}
-		return nil
+		return nil, false
 	}
 	if d.swarmWatchers == nil {
 		d.swarmWatchers = make(map[string]*swarmWatchEntry)
@@ -332,13 +332,15 @@ func (d *Daemon) startOrAttachSwarmWatcher(
 			d.chatSubMu.Unlock()
 		}
 		oldEntry.stop()
-		return nil
+		return nil, false
 	}
 	if entry != nil && entry.providerSessionID != opts.ProviderSessionID {
 		oldEntry = entry
 		entry = nil
 	}
+	created := false
 	if entry == nil {
+		created = true
 		wctx, wcancel := context.WithCancel(context.Background())
 		w := swarm.NewWatcher(swarm.WatcherConfig{
 			Resolve: opts,
@@ -383,7 +385,7 @@ func (d *Daemon) startOrAttachSwarmWatcher(
 	}
 
 	oldEntry.stop()
-	return watcher
+	return watcher, created
 }
 
 func (d *Daemon) handleChatSwarmWatch(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -430,8 +432,10 @@ func (d *Daemon) handleChatSwarmWatch(ctx context.Context, raw json.RawMessage) 
 		return swarm.Snapshot{HasSwarm: false}, nil
 	}
 
-	if watcher := d.startOrAttachSwarmWatcher(sessionID, opts, conn, false); watcher != nil {
-		watcher.Nudge()
+	if watcher, created := d.startOrAttachSwarmWatcher(sessionID, opts, conn, false); watcher != nil {
+		if !created {
+			watcher.Nudge()
+		}
 		if cur := watcher.Latest(); cur.HasSwarm {
 			return cur, nil
 		}
@@ -561,7 +565,7 @@ func (d *Daemon) onSwarmToolObserved(sessionID string) {
 	if err != nil || !isAgy || !hasPID {
 		return
 	}
-	if watcher := d.startOrAttachSwarmWatcher(sessionID, opts, nil, true); watcher != nil {
+	if watcher, _ := d.startOrAttachSwarmWatcher(sessionID, opts, nil, true); watcher != nil {
 		watcher.Nudge()
 	}
 }
@@ -591,7 +595,7 @@ func (d *Daemon) onProviderSessionBound(sessionID string) {
 			return
 		}
 	}
-	if watcher := d.startOrAttachSwarmWatcher(sessionID, opts, nil, true); watcher != nil {
+	if watcher, _ := d.startOrAttachSwarmWatcher(sessionID, opts, nil, true); watcher != nil {
 		watcher.Nudge()
 	}
 }

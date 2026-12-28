@@ -18,8 +18,10 @@ import (
 )
 
 const (
-	DefaultBusyTimeout      = 5 * time.Second
-	DefaultReadMaxOpenConns = 4
+	DefaultBusyTimeout         = 5 * time.Second
+	DefaultReadMaxOpenConns    = 2
+	DefaultReadMaxIdleConns    = 1
+	DefaultReadConnMaxIdleTime = 30 * time.Second
 )
 
 type OpenOptions struct {
@@ -28,7 +30,7 @@ type OpenOptions struct {
 	// BusyTimeout sets PRAGMA busy_timeout (default 5s).
 	BusyTimeout time.Duration
 
-	// ReadMaxOpenConns bounds the read-only pool (default 4).
+	// ReadMaxOpenConns bounds the read-only pool (default 2).
 	ReadMaxOpenConns int
 
 	// MaxSupportedSchemaVersion overrides migrations.LatestVersion when > 0.
@@ -167,6 +169,9 @@ func Open(ctx context.Context, opts OpenOptions) (*Store, error) {
 		return nil, fmt.Errorf("%w: db=%d supported=%d",
 			ErrUnsupportedSchemaVersion, appliedVer, supportedVer)
 	}
+	if err := ensurePerfIndexes(ctx, writer); err != nil {
+		return nil, fmt.Errorf("ensure perf indexes: %w", err)
+	}
 
 	readerDSN := buildSQLiteURI(absPath, true, busyMs)
 	reader, err = sql.Open("sqlite", readerDSN)
@@ -174,7 +179,12 @@ func Open(ctx context.Context, opts OpenOptions) (*Store, error) {
 		return nil, fmt.Errorf("open reader sqlite: %w", err)
 	}
 	reader.SetMaxOpenConns(readConns)
-	reader.SetMaxIdleConns(readConns)
+	readIdle := DefaultReadMaxIdleConns
+	if readConns < readIdle {
+		readIdle = readConns
+	}
+	reader.SetMaxIdleConns(readIdle)
+	reader.SetConnMaxIdleTime(DefaultReadConnMaxIdleTime)
 	reader.SetConnMaxLifetime(0)
 
 	if err := reader.PingContext(ctx); err != nil {
@@ -302,6 +312,52 @@ func (s *Store) CheckpointTruncate(ctx context.Context) (CheckpointResult, error
 	return res, nil
 }
 
+// ShrinkMemory runs PRAGMA shrink_memory on the writer and reader pools to release idle pages.
+func (s *Store) ShrinkMemory(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	if s.closed {
+		return ErrClosed
+	}
+
+	var errs []error
+	if s.writer != nil {
+		if _, err := s.writer.ExecContext(ctx, "PRAGMA shrink_memory;"); err != nil {
+			errs = append(errs, fmt.Errorf("writer shrink_memory: %w", err))
+		}
+	}
+	if s.reader != nil {
+		if _, err := s.reader.ExecContext(ctx, "PRAGMA shrink_memory;"); err != nil {
+			errs = append(errs, fmt.Errorf("reader shrink_memory: %w", err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func ensurePerfIndexes(ctx context.Context, writer *sql.DB) error {
+	stmts := []string{
+		`CREATE INDEX IF NOT EXISTS idx_chat_items_active_lifecycle
+			ON chat_items (session_id, epoch)
+			WHERE lifecycle_state IN ('running', 'pending');`,
+		`CREATE INDEX IF NOT EXISTS idx_chat_items_producer_agent
+			ON chat_items (session_id, epoch, producer_agent_id)
+			WHERE producer_agent_id IS NOT NULL AND producer_agent_id <> '';`,
+		`CREATE INDEX IF NOT EXISTS idx_chat_items_sequence_item
+			ON chat_items (session_id, epoch, sequence, ordinal, item_id);`,
+		`CREATE INDEX IF NOT EXISTS idx_chat_sessions_open_updated
+			ON chat_sessions (closed_at, updated_at DESC, id);`,
+	}
+	for _, stmt := range stmts {
+		if _, err := writer.ExecContext(ctx, stmt); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // ReleaseWriterLock checkpoints/truncates the WAL and closes all pools for clean handoff.
 func (s *Store) ReleaseWriterLock() error {
 	ctx, cancel := context.WithTimeout(context.Background(), DefaultBusyTimeout)
@@ -336,10 +392,10 @@ func buildSQLiteURI(absPath string, readOnly bool, busyTimeoutMs int) string {
 	if readOnly {
 		q.Set("mode", "ro")
 		q.Add("_pragma", "query_only(ON)")
-		q.Add("_pragma", "cache_size(-4096)")
+		q.Add("_pragma", "cache_size(-2048)")
 	} else {
 		q.Add("_pragma", "synchronous(NORMAL)")
-		q.Add("_pragma", "cache_size(-16384)")
+		q.Add("_pragma", "cache_size(-4096)")
 	}
 	if busyTimeoutMs > 0 {
 		q.Add("_pragma", fmt.Sprintf("busy_timeout(%d)", busyTimeoutMs))

@@ -3625,3 +3625,55 @@ func TestResolveSessionMCPServersExternalEdgeGatewayPrecedence(t *testing.T) {
 		}
 	})
 }
+
+func TestEventSubscribeFeedDefersSupervisorAndReaderDBReadYourWrites(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	d, err := newDaemonWithOptions(
+		ctx,
+		Config{Stdio: true, DataDir: t.TempDir(), IdleTimeout: 0},
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+		cancel,
+		daemonOptions{},
+	)
+	if err != nil {
+		t.Fatalf("newDaemonWithOptions: %v", err)
+	}
+	defer d.Close()
+
+	cli := attachTestIPCClient(t, ctx, d, nil)
+
+	if err := cli.Call(ctx, rpcv1.MethodEventSubscribe, map[string]any{"topics": []string{"feed", "approval"}}, nil); err != nil {
+		t.Fatalf("event.subscribe: %v", err)
+	}
+	if d.currentFeedSupervisor() != nil {
+		t.Fatal("event.subscribe(feed) must not eagerly boot feed supervisor when no feeds are active")
+	}
+
+	ws := t.TempDir()
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionCreate, map[string]any{
+		"id": "rw-sess", "workspace_dir": ws, "provider_kind": "codex", "title": "RW",
+	}, nil); err != nil {
+		t.Fatalf("chat.session.create: %v", err)
+	}
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionSend, map[string]any{
+		"session_id": "rw-sess", "message_id": "rw-msg-1", "text": "check wal",
+	}, nil); err != nil {
+		t.Fatalf("chat.session.send: %v", err)
+	}
+	var snap chat.SessionSnapshot
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionGet, map[string]any{"session_id": "rw-sess"}, &snap); err != nil {
+		t.Fatalf("chat.session.get: %v", err)
+	}
+	if snap.Session.ID != "rw-sess" || snap.State.LastSequence != 1 {
+		t.Fatalf("unexpected reader GetSession snapshot: %+v", snap)
+	}
+	var page chatjournal.HistoryPage
+	if err := cli.Call(ctx, rpcv1.MethodChatHistoryPage, map[string]any{"session_id": "rw-sess"}, &page); err != nil {
+		t.Fatalf("chat.history.page: %v", err)
+	}
+	if len(page.Items) != 1 || page.Items[0].ItemID != "rw-msg-1" {
+		t.Fatalf("unexpected reader HistoryPage: %+v", page)
+	}
+}

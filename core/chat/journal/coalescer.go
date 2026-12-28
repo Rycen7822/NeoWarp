@@ -7,7 +7,7 @@ import (
 )
 
 const (
-	DefaultCoalesceWindow     = 60 * time.Millisecond
+	DefaultCoalesceWindow     = 28 * time.Millisecond
 	MaxStreamedTextBytes      = 16 << 20
 	MaxTotalStreamedTextBytes = 32 << 20
 	// MaxCoalescedStreams caps concurrent evictable streams in a coalescer.
@@ -30,6 +30,7 @@ type DeltaCoalescerOptions struct {
 	MaxTotalBytes      int
 	MaxStreams         int
 	Schedule           func(d time.Duration, fn func()) (cancel func())
+	Now                func() time.Time
 	ProtectedPredicate func(key string) bool
 }
 
@@ -61,11 +62,13 @@ type DeltaCoalescer struct {
 	maxTotal    int
 	maxStreams  int
 	schedule    func(d time.Duration, fn func()) func()
+	nowFn       func() time.Time
 	isProtected func(key string) bool
 
 	streams     map[string]*coalescedStream
 	order       []string
 	totalBytes  int
+	lastFlushAt time.Time
 	cancelTimer func()
 	timerGen    uint64
 	disposed    bool
@@ -103,6 +106,10 @@ func NewDeltaCoalescer(opts DeltaCoalescerOptions) *DeltaCoalescer {
 			return func() { timer.Stop() }
 		}
 	}
+	nowFn := opts.Now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
 	return &DeltaCoalescer{
 		emit:        emit,
 		onEvict:     onEvict,
@@ -111,6 +118,7 @@ func NewDeltaCoalescer(opts DeltaCoalescerOptions) *DeltaCoalescer {
 		maxTotal:    maxTotal,
 		maxStreams:  maxStreams,
 		schedule:    schedule,
+		nowFn:       nowFn,
 		isProtected: opts.ProtectedPredicate,
 		streams:     make(map[string]*coalescedStream),
 	}
@@ -155,7 +163,7 @@ func (c *DeltaCoalescer) Append(key, delta string) bool {
 		c.totalBytes += st.buf.Len() - prevBytes
 	}
 	st.dirty = true
-	c.scheduleLocked()
+	c.scheduleLocked(false)
 	c.mu.Unlock()
 	return true
 }
@@ -205,7 +213,7 @@ func (c *DeltaCoalescer) Replace(key, text string) bool {
 	}
 	st.observedBytes += step
 	st.dirty = true
-	c.scheduleLocked()
+	c.scheduleLocked(false)
 	c.mu.Unlock()
 	return true
 }
@@ -233,6 +241,7 @@ func (c *DeltaCoalescer) Flush(key string) bool {
 	}
 
 	c.mu.Lock()
+	c.lastFlushAt = c.nowFn()
 	if cur, exists := c.streams[key]; exists && cur == st {
 		if snap.ObservedBytes > cur.emittedBytes {
 			cur.emittedBytes = snap.ObservedBytes
@@ -272,7 +281,7 @@ func (c *DeltaCoalescer) FlushAll() bool {
 	if !allOK {
 		c.mu.Lock()
 		if !c.disposed {
-			c.scheduleLocked()
+			c.scheduleLocked(true)
 		}
 		c.mu.Unlock()
 	}
@@ -310,15 +319,25 @@ func (c *DeltaCoalescer) Close() {
 	c.streams = make(map[string]*coalescedStream)
 	c.order = nil
 	c.totalBytes = 0
+	c.lastFlushAt = time.Time{}
 }
 
-func (c *DeltaCoalescer) scheduleLocked() {
+func (c *DeltaCoalescer) scheduleLocked(forceDelay bool) {
 	if c.cancelTimer != nil || c.disposed {
 		return
 	}
+	delay := c.window
+	if !forceDelay {
+		now := c.nowFn()
+		if c.lastFlushAt.IsZero() || now.Sub(c.lastFlushAt) >= c.window {
+			delay = 0
+		} else if rem := c.window - now.Sub(c.lastFlushAt); rem < delay {
+			delay = rem
+		}
+	}
 	c.timerGen++
 	gen := c.timerGen
-	c.cancelTimer = c.schedule(c.window, func() {
+	c.cancelTimer = c.schedule(delay, func() {
 		c.mu.Lock()
 		if c.disposed || c.timerGen != gen {
 			c.mu.Unlock()

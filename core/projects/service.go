@@ -1539,15 +1539,18 @@ func (s *Service) attachChatSessions(ctx context.Context, workspaces []Workspace
 				  AND ci.kind IN ('approval', 'question')
 				  AND ci.lifecycle_state = 'pending'
 			) AS has_pending_approval,
-			COALESCE((
-				SELECT ci.lifecycle_state FROM chat_items ci
-				WHERE ci.session_id = cs.id
-				  AND ci.epoch = COALESCE(st.epoch, '')
-				  AND (ci.kind IN ('turn', 'status') OR (ci.kind = 'message' AND ci.role = 'assistant'))
-				  AND ci.lifecycle_state <> ''
-				ORDER BY ci.ordinal DESC
-				LIMIT 1
-			), '') AS last_turn_state
+			CASE
+				WHEN COALESCE(st.active_turn_item_id, '') <> '' THEN ''
+				ELSE COALESCE((
+					SELECT ci.lifecycle_state FROM chat_items ci
+					WHERE ci.session_id = cs.id
+					  AND ci.epoch = COALESCE(st.epoch, '')
+					  AND (ci.kind IN ('turn', 'status') OR (ci.kind = 'message' AND ci.role = 'assistant'))
+					  AND ci.lifecycle_state <> ''
+					ORDER BY ci.ordinal DESC
+					LIMIT 1
+				), '')
+			END AS last_turn_state
 		FROM chat_sessions cs
 		LEFT JOIN chat_state st ON st.session_id = cs.id
 		WHERE cs.closed_at IS NULL

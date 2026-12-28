@@ -48,8 +48,13 @@ func (d *Daemon) ensureChatService(ctx context.Context) (*chat.Service, error) {
 	if err != nil {
 		return nil, err
 	}
+	var readerDB *sql.DB
+	if d.db != nil {
+		readerDB, _ = d.db.ReaderDB()
+	}
 	svc, err := chat.NewService(chat.ServiceOptions{
 		DB:                 db,
+		ReaderDB:           readerDB,
 		AttachmentsDir:     filepath.Join(d.cfg.DataDir, "chat-attachments"),
 		RepoRoot:           d.opts.RepoRoot,
 		EnableLiveAdapters: d.opts.EnableLiveAdapters,
@@ -91,6 +96,9 @@ func (d *Daemon) ensureChatService(ctx context.Context) (*chat.Service, error) {
 		OnProviderSessionBound: func(sessionID, _ string) {
 			d.onProviderSessionBound(sessionID)
 		},
+		OnTurnFinalized: func() {
+			d.scheduleDBShrink(10 * time.Second)
+		},
 		AllowQueueAutoDrain: func() bool {
 			return !d.isHandoffDraining() && !d.draining.Load()
 		},
@@ -99,6 +107,7 @@ func (d *Daemon) ensureChatService(ctx context.Context) (*chat.Service, error) {
 		return nil, err
 	}
 	d.chatSvc = svc
+	d.scheduleDBShrink(10 * time.Second)
 	return svc, nil
 }
 
@@ -180,7 +189,7 @@ func (d *Daemon) registerChatMethods() {
 		rpcv1.MethodChatSessionCompact,
 		guardedChatSessionHandler(d, func(p chat.CompactSessionRequest) string { return p.SessionID }, (*chat.Service).CompactSession),
 	)
-	d.server.Register(rpcv1.MethodChatHistoryPage, rpcHandler(withChat, (*chat.Service).HistoryPage))
+	d.server.Register(rpcv1.MethodChatHistoryPage, d.handleChatHistoryPage)
 	d.server.Register(rpcv1.MethodChatQueueList, d.handleChatQueueList)
 	d.server.Register(
 		rpcv1.MethodChatQueueEdit,
@@ -217,7 +226,7 @@ func (d *Daemon) registerChatMethods() {
 }
 
 // PublishChatDelta appends streaming text for a chat item into the session's
-// 60ms coalescer and emits textAppend/toolOutputAppend frames to subscribed clients.
+// delta coalescer and emits textAppend/toolOutputAppend frames to subscribed clients.
 func (d *Daemon) PublishChatDelta(
 	ctx context.Context,
 	sessionID, epoch, itemID string,
@@ -242,6 +251,20 @@ func (d *Daemon) FlushChatStream(sessionID string) {
 	if svc != nil {
 		svc.FlushStream(sessionID)
 	}
+}
+
+func (d *Daemon) handleChatHistoryPage(ctx context.Context, raw json.RawMessage) (any, error) {
+	params, err := decodeParams[chat.HistoryPageRequest](raw)
+	if err != nil {
+		return nil, err
+	}
+	res, err := d.withChatService(ctx, func(svc *chat.Service) (any, error) {
+		return svc.HistoryPage(ctx, params)
+	})
+	if err == nil {
+		d.scheduleDBShrink(10 * time.Second)
+	}
+	return res, err
 }
 
 func (d *Daemon) handleChatSessionGet(ctx context.Context, raw json.RawMessage) (any, error) {

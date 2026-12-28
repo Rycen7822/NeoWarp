@@ -759,3 +759,47 @@ func TestForceRefreshPreservesInputStampAndAgyCanonicalization(t *testing.T) {
 		t.Fatalf("MergeLiveModels must refresh DisplayName while preserving Efforts/ContextWindow: %+v", neon)
 	}
 }
+
+func TestComputeInputStampTTLCacheAndInvalidation(t *testing.T) {
+	root := t.TempDir()
+	bin := filepath.Join(root, "tool.exe")
+	cfg := filepath.Join(root, "cfg.json")
+	if err := os.WriteFile(bin, []byte("binary-v1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfg, []byte(`{"v":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oldTime := time.Now().Add(-30 * time.Second)
+	if err := os.Chtimes(bin, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(cfg, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now()
+	prevNow := stampNowFn
+	stampNowFn = func() time.Time { return now }
+	t.Cleanup(func() { stampNowFn = prevNow })
+
+	spec := InputStampSpec{ExecutablePath: bin, ConfigPaths: []string{cfg}}
+	s1, err := ComputeInputStamp(spec)
+	if err != nil || s1 == "" {
+		t.Fatalf("ComputeInputStamp(1) = (%q, %v)", s1, err)
+	}
+
+	now = now.Add(2 * time.Second)
+	s2, err := ComputeInputStamp(spec)
+	if err != nil || s2 != s1 {
+		t.Fatalf("ComputeInputStamp(cached) = (%q, %v), want %q", s2, err, s1)
+	}
+
+	if err := os.WriteFile(cfg, []byte(`{"v":2,"extra":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s3, err := ComputeInputStamp(spec)
+	if err != nil || s3 == s1 {
+		t.Fatalf("modified config must invalidate TTL cache immediately: s1=%q s3=%q err=%v", s1, s3, err)
+	}
+}

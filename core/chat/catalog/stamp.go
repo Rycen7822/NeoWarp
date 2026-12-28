@@ -12,12 +12,17 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 )
 
 const (
 	// MaxHashedConfigBytes caps SHA-256 hashing of config files; larger files fall back to stat.
-	MaxHashedConfigBytes = 1 << 20
-	maxWrapperReadBytes  = 16384
+	MaxHashedConfigBytes      = 1 << 20
+	maxWrapperReadBytes       = 16384
+	inputStampCacheTTL        = 5 * time.Second
+	inputStampRacyWindow      = 2 * time.Second
+	maxInputStampCacheEntries = 64
 )
 
 var (
@@ -41,25 +46,58 @@ type InputStampSpec struct {
 	ExtraParts     []string
 }
 
+type watchedFileStat struct {
+	path    string
+	exists  bool
+	size    int64
+	modNano int64
+}
+
+type stampCacheEntry struct {
+	stamp     string
+	expiresAt time.Time
+	watched   []watchedFileStat
+}
+
+var (
+	stampCacheMu sync.Mutex
+	stampCache   = make(map[string]stampCacheEntry)
+	stampNowFn   = time.Now
+)
+
 // ComputeInputStamp computes a deterministic SHA-256 over the resolved binary,
 // wrapper targets, owning package.json, whitelisted auth env, and bounded configs.
 func ComputeInputStamp(spec InputStampSpec) (string, error) {
-	parts := make([]string, 0, 8+len(spec.ConfigPaths)+len(spec.ExtraParts))
-	if exe := strings.TrimSpace(spec.ExecutablePath); exe != "" {
-		exeStamps := stampExecutable(exe)
-		parts = append(parts, exeStamps...)
-	}
-
-	sortedConfigs := append([]string(nil), spec.ConfigPaths...)
-	sort.Strings(sortedConfigs)
-	for _, cfgPath := range sortedConfigs {
-		if strings.TrimSpace(cfgPath) == "" {
-			continue
+	exe := strings.TrimSpace(spec.ExecutablePath)
+	sortedConfigs := make([]string, 0, len(spec.ConfigPaths))
+	for _, cfgPath := range spec.ConfigPaths {
+		if trimmed := strings.TrimSpace(cfgPath); trimmed != "" {
+			sortedConfigs = append(sortedConfigs, trimmed)
 		}
-		parts = append(parts, stampConfigFile(cfgPath))
+	}
+	sort.Strings(sortedConfigs)
+	envEntries := filterAndHashCatalogEnv(spec.Env)
+
+	cacheKey := buildInputStampCacheKey(exe, sortedConfigs, envEntries, spec.ExtraParts)
+	now := stampNowFn()
+	if cached, ok := lookupInputStampCache(cacheKey, now); ok {
+		return cached, nil
 	}
 
-	envEntries := filterAndHashCatalogEnv(spec.Env)
+	parts := make([]string, 0, 8+len(sortedConfigs)+len(envEntries)+len(spec.ExtraParts))
+	watched := make([]watchedFileStat, 0, 4+len(sortedConfigs))
+	if exe != "" {
+		exeStamps, exeWatched := stampExecutable(exe)
+		parts = append(parts, exeStamps...)
+		watched = append(watched, exeWatched...)
+	}
+
+	for _, cfgPath := range sortedConfigs {
+		stampPart, wf := stampConfigFile(cfgPath)
+		parts = append(parts, stampPart)
+		watched = append(watched, wf)
+	}
+
 	parts = append(parts, envEntries...)
 	parts = append(parts, spec.ExtraParts...)
 
@@ -68,27 +106,117 @@ func ComputeInputStamp(spec InputStampSpec) (string, error) {
 		return "", err
 	}
 	sum := sha256.Sum256(raw)
-	return hex.EncodeToString(sum[:]), nil
+	result := hex.EncodeToString(sum[:])
+	storeInputStampCache(cacheKey, stampCacheEntry{
+		stamp:     result,
+		expiresAt: now.Add(inputStampCacheTTL),
+		watched:   watched,
+	}, now)
+	return result, nil
 }
 
-func stampExecutable(exePath string) []string {
+func buildInputStampCacheKey(exe string, sortedConfigs, envEntries, extraParts []string) string {
+	var b strings.Builder
+	b.WriteString(exe)
+	if exe != "" {
+		b.WriteByte('|')
+		b.WriteString(fileStatStamp(exe))
+	}
+	b.WriteByte('\x00')
+	for _, c := range sortedConfigs {
+		b.WriteString(c)
+		b.WriteByte('\x1f')
+	}
+	b.WriteByte('\x00')
+	for _, e := range envEntries {
+		b.WriteString(e)
+		b.WriteByte('\x1f')
+	}
+	b.WriteByte('\x00')
+	for _, x := range extraParts {
+		b.WriteString(x)
+		b.WriteByte('\x1f')
+	}
+	return b.String()
+}
+
+func lookupInputStampCache(key string, now time.Time) (string, bool) {
+	stampCacheMu.Lock()
+	entry, ok := stampCache[key]
+	stampCacheMu.Unlock()
+	if !ok || now.After(entry.expiresAt) {
+		return "", false
+	}
+	for _, wf := range entry.watched {
+		info, err := os.Stat(wf.path)
+		if err != nil {
+			if wf.exists {
+				return "", false
+			}
+			continue
+		}
+		if !wf.exists || info.Size() != wf.size || info.ModTime().UTC().UnixNano() != wf.modNano {
+			return "", false
+		}
+		if now.Sub(info.ModTime()) < inputStampRacyWindow {
+			return "", false
+		}
+	}
+	return entry.stamp, true
+}
+
+func storeInputStampCache(key string, entry stampCacheEntry, now time.Time) {
+	stampCacheMu.Lock()
+	if len(stampCache) >= maxInputStampCacheEntries {
+		for k, v := range stampCache {
+			if now.After(v.expiresAt) {
+				delete(stampCache, k)
+			}
+		}
+		if len(stampCache) >= maxInputStampCacheEntries {
+			clear(stampCache)
+		}
+	}
+	stampCache[key] = entry
+	stampCacheMu.Unlock()
+}
+
+func captureWatchedStat(p string) watchedFileStat {
+	info, err := os.Stat(p)
+	if err != nil {
+		return watchedFileStat{path: p}
+	}
+	return watchedFileStat{
+		path:    p,
+		exists:  true,
+		size:    info.Size(),
+		modNano: info.ModTime().UTC().UnixNano(),
+	}
+}
+
+func stampExecutable(exePath string) ([]string, []watchedFileStat) {
 	resolved := resolveRealOrClean(exePath)
 	stamps := []string{"exe:" + fileStatStamp(resolved)}
+	watched := []watchedFileStat{captureWatchedStat(resolved)}
 	effective := resolved
 	if target := resolveWrapperTarget(resolved); target != "" && target != resolved {
 		resolvedTarget := resolveRealOrClean(target)
 		stamps = append(stamps, "wrap:"+fileStatStamp(resolvedTarget))
+		watched = append(watched, captureWatchedStat(resolvedTarget))
 		effective = resolvedTarget
 		if stubTarget := resolveJSStubTarget(resolvedTarget); stubTarget != "" && stubTarget != resolvedTarget {
 			resolvedStub := resolveRealOrClean(stubTarget)
 			stamps = append(stamps, "stub:"+fileStatStamp(resolvedStub))
+			watched = append(watched, captureWatchedStat(resolvedStub))
 			effective = resolvedStub
 		}
 	}
 	if pkgPath := findOwningPackageJSON(effective); pkgPath != "" {
-		stamps = append(stamps, "pkg:"+stampConfigFile(pkgPath))
+		pkgStamp, pkgWatched := stampConfigFile(pkgPath)
+		stamps = append(stamps, "pkg:"+pkgStamp)
+		watched = append(watched, pkgWatched)
 	}
-	return stamps
+	return stamps, watched
 }
 
 func resolveRealOrClean(p string) string {
@@ -106,25 +234,31 @@ func fileStatStamp(p string) string {
 	return p + ":" + strconv.FormatInt(info.Size(), 10) + ":" + strconv.FormatInt(info.ModTime().UTC().UnixNano(), 10)
 }
 
-func stampConfigFile(p string) string {
+func stampConfigFile(p string) (string, watchedFileStat) {
 	resolved := resolveRealOrClean(p)
 	info, err := os.Stat(resolved)
 	if err != nil {
-		return "cfg:" + resolved + ":missing"
+		return "cfg:" + resolved + ":missing", watchedFileStat{path: resolved}
+	}
+	wf := watchedFileStat{
+		path:    resolved,
+		exists:  true,
+		size:    info.Size(),
+		modNano: info.ModTime().UTC().UnixNano(),
 	}
 	if !info.Mode().IsRegular() || info.Size() > MaxHashedConfigBytes {
-		return "cfg-stat:" + fileStatStamp(resolved)
+		return "cfg-stat:" + fileStatStamp(resolved), wf
 	}
 	f, err := os.Open(resolved)
 	if err != nil {
-		return "cfg-stat:" + fileStatStamp(resolved)
+		return "cfg-stat:" + fileStatStamp(resolved), wf
 	}
 	defer f.Close()
 	h := sha256.New()
 	if _, err := io.Copy(h, io.LimitReader(f, MaxHashedConfigBytes+1)); err != nil {
-		return "cfg-stat:" + fileStatStamp(resolved)
+		return "cfg-stat:" + fileStatStamp(resolved), wf
 	}
-	return "cfg-sha:" + resolved + ":" + hex.EncodeToString(h.Sum(nil))
+	return "cfg-sha:" + resolved + ":" + hex.EncodeToString(h.Sum(nil)), wf
 }
 
 func resolveWrapperTarget(wrapperPath string) string {

@@ -153,11 +153,15 @@ func WriteContinuationSnapshot(ctx context.Context, req SnapshotRequest) (Snapsh
 		}
 
 		if len(it.OutputBlob) > 0 {
+			blob := it.OutputBlob
+			if decoded, ok := journal.DecompressOutputBlob(blob); ok {
+				blob = decoded
+			}
 			if err := writeStr("\n"); err != nil {
 				return SnapshotResult{}, err
 			}
-			if len(it.OutputBlob) >= threshold {
-				spillPath, err := writeSerializedSpill(spillRoot, it.OutputBlob)
+			if len(blob) >= threshold {
+				spillPath, err := writeSerializedSpill(spillRoot, blob)
 				if err != nil {
 					return SnapshotResult{}, err
 				}
@@ -170,7 +174,7 @@ func WriteContinuationSnapshot(ctx context.Context, req SnapshotRequest) (Snapsh
 				totalWritten += copied
 				_ = os.Remove(spillPath)
 			} else {
-				n, err := bw.Write(it.OutputBlob)
+				n, err := bw.Write(blob)
 				totalWritten += int64(n)
 				if err != nil {
 					return SnapshotResult{}, err

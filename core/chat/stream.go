@@ -292,7 +292,7 @@ func (s *Service) UnsubscribeWire(sessionID, subscriberID string) {
 }
 
 // PublishDelta appends streaming text for a chat item into the session's
-// 60ms coalescer and emits textAppend/toolOutputAppend frames via EmitWireEvent.
+// delta coalescer and emits textAppend/toolOutputAppend frames via EmitWireEvent.
 func (s *Service) PublishDelta(
 	ctx context.Context,
 	sessionID, epoch, itemID string,

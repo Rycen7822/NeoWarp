@@ -1,10 +1,13 @@
 package journal
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 	"sync"
@@ -353,6 +356,182 @@ func (s *Store) UpsertItem(ctx context.Context, item Item) error {
 	})
 }
 
+// UpsertItems writes a batch of chat_items rows for one session/epoch atomically in a single write tx.
+func (s *Store) UpsertItems(ctx context.Context, items []Item) error {
+	if len(items) == 0 {
+		return nil
+	}
+	if len(items) == 1 {
+		return s.UpsertItem(ctx, items[0])
+	}
+	now := s.nowFn()
+	prepared := make([]Item, len(items))
+	var flushSessions []string
+	flushSeen := make(map[string]struct{})
+	for i, item := range items {
+		if item.SessionID == "" || item.Epoch == "" || item.ItemID == "" || item.PayloadJSON == "" {
+			return fmt.Errorf("%w: session_id, epoch, item_id, and payload_json are required", ErrInvalidArgument)
+		}
+		if item.CreatedAt.IsZero() {
+			item.CreatedAt = now
+		}
+		if item.UpdatedAt.IsZero() {
+			item.UpdatedAt = now
+		}
+		if item.Revision <= 0 {
+			item.Revision = 1
+		}
+		prepared[i] = item
+		if needsStreamFlushBeforeUpsert(item) {
+			if _, ok := flushSeen[item.SessionID]; !ok {
+				flushSeen[item.SessionID] = struct{}{}
+				flushSessions = append(flushSessions, item.SessionID)
+			}
+		}
+	}
+	if len(flushSessions) > 0 {
+		s.hookMu.RLock()
+		hook := s.beforeUpsert
+		s.hookMu.RUnlock()
+		if hook != nil {
+			for _, sid := range flushSessions {
+				hook(sid)
+			}
+		}
+	}
+
+	return s.withWriteTx(ctx, func(tx *sql.Tx) error {
+		checkedEpochs := make(map[string]string, 1)
+		type stateUpdate struct {
+			epoch    string
+			maxSeq   int64
+			activity time.Time
+		}
+		updates := make(map[string]stateUpdate, 1)
+		for _, item := range prepared {
+			curEpoch, checked := checkedEpochs[item.SessionID]
+			if !checked {
+				err := tx.QueryRowContext(ctx, `
+					SELECT epoch FROM chat_state WHERE session_id = ?`, item.SessionID,
+				).Scan(&curEpoch)
+				if errors.Is(err, sql.ErrNoRows) {
+					return ErrNotFound
+				}
+				if err != nil {
+					return err
+				}
+				checkedEpochs[item.SessionID] = curEpoch
+			}
+			if curEpoch != "" && curEpoch != item.Epoch {
+				return ErrStaleEpoch
+			}
+			if _, err := tx.ExecContext(ctx, `
+				INSERT INTO chat_items (
+					session_id, epoch, item_id, ordinal, revision, sequence, turn_item_id,
+					kind, role, producer_agent_id, producer_parent_ref, lifecycle_state,
+					payload_json, output_blob, created_at, updated_at
+				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				ON CONFLICT(session_id, epoch, item_id) DO UPDATE SET
+					revision = chat_items.revision + 1,
+					turn_item_id = excluded.turn_item_id,
+					kind = excluded.kind,
+					role = excluded.role,
+					producer_agent_id = excluded.producer_agent_id,
+					producer_parent_ref = excluded.producer_parent_ref,
+					lifecycle_state = excluded.lifecycle_state,
+					payload_json = excluded.payload_json,
+					output_blob = excluded.output_blob,
+					updated_at = excluded.updated_at`,
+				item.SessionID, item.Epoch, item.ItemID, item.Ordinal, item.Revision, item.Sequence,
+				NullableText(item.TurnItemID), string(item.Kind), item.Role,
+				NullableText(item.ProducerAgentID), NullableText(item.ProducerParentRef),
+				item.LifecycleState, item.PayloadJSON, item.OutputBlob,
+				FormatTime(item.CreatedAt), FormatTime(item.UpdatedAt),
+			); err != nil {
+				return err
+			}
+			up := updates[item.SessionID]
+			if up.epoch == "" {
+				up.epoch = item.Epoch
+			}
+			if item.Sequence > up.maxSeq {
+				up.maxSeq = item.Sequence
+			}
+			if item.UpdatedAt.After(up.activity) {
+				up.activity = item.UpdatedAt
+			}
+			updates[item.SessionID] = up
+		}
+		for sid, up := range updates {
+			if _, err := tx.ExecContext(ctx, `
+				UPDATE chat_state
+				SET epoch = CASE WHEN epoch = '' THEN ? ELSE epoch END,
+				    last_sequence = MAX(last_sequence, ?),
+				    last_activity_at = ?
+				WHERE session_id = ? AND (epoch = '' OR epoch = ?)`,
+				up.epoch, up.maxSeq, FormatTime(up.activity), sid, up.epoch,
+			); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// CompressOutputBlob gzip-compresses oversized tool output for compact storage in output_blob.
+func CompressOutputBlob(text string) []byte {
+	if text == "" {
+		return nil
+	}
+	var buf bytes.Buffer
+	gw := gzip.NewWriter(&buf)
+	if _, err := gw.Write([]byte(text)); err != nil {
+		_ = gw.Close()
+		return nil
+	}
+	if err := gw.Close(); err != nil {
+		return nil
+	}
+	return buf.Bytes()
+}
+
+// DecompressOutputBlob transparently gunzips gzip-encoded output_blob payloads, returning raw bytes otherwise.
+func DecompressOutputBlob(blob []byte) ([]byte, bool) {
+	if len(blob) < 2 || blob[0] != 0x1f || blob[1] != 0x8b {
+		return blob, false
+	}
+	gr, err := gzip.NewReader(bytes.NewReader(blob))
+	if err != nil {
+		return blob, false
+	}
+	defer gr.Close()
+	decoded, err := io.ReadAll(gr)
+	if err != nil {
+		return blob, false
+	}
+	return decoded, true
+}
+
+// ReadItemOutputBlob reads an item's output_blob and transparently gunzips compressed payloads.
+func (s *Store) ReadItemOutputBlob(ctx context.Context, sessionID, epoch, itemID string) ([]byte, error) {
+	var raw []byte
+	err := s.reader.QueryRowContext(ctx, `
+		SELECT output_blob FROM chat_items
+		WHERE session_id = ? AND epoch = ? AND item_id = ?`,
+		sessionID, epoch, itemID,
+	).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if decoded, ok := DecompressOutputBlob(raw); ok {
+		return decoded, nil
+	}
+	return raw, nil
+}
+
 // DeleteItem removes a chat_items row and records a tombstone for forward catch-up.
 func (s *Store) DeleteItem(ctx context.Context, sessionID, epoch, itemID string, revision, sequence int64) error {
 	if revision <= 0 {
@@ -600,7 +779,7 @@ func (s *Store) ReadHistoryPage(ctx context.Context, sessionID string, req Histo
 const chatItemSelectCols = `
 		SELECT session_id, epoch, item_id, ordinal, revision, sequence, turn_item_id,
 		       kind, role, producer_agent_id, producer_parent_ref, lifecycle_state,
-		       payload_json, output_blob, created_at, updated_at
+		       payload_json, NULL, created_at, updated_at
 		FROM chat_items`
 
 func scanChatItem(sc interface{ Scan(...any) error }) (Item, error) {
@@ -642,11 +821,17 @@ func querySubagentRoster(
 	ctx context.Context, tx *sql.Tx, sessionID, epoch string, beforeSeq int64,
 ) ([]SubagentRosterEntry, map[string]int64, error) {
 	rows, err := tx.QueryContext(ctx, `
-		SELECT COALESCE(producer_agent_id, ''), COALESCE(producer_parent_ref, ''), sequence, ordinal, item_id, lifecycle_state
+		SELECT producer_agent_id, COALESCE(producer_parent_ref, ''), sequence, ordinal, item_id, lifecycle_state
 		FROM chat_items
 		WHERE session_id = ? AND epoch = ?
-		  AND ((producer_agent_id IS NOT NULL AND producer_agent_id <> '')
-		    OR (producer_parent_ref IS NOT NULL AND producer_parent_ref <> ''))`, sessionID, epoch)
+		  AND producer_agent_id IS NOT NULL AND producer_agent_id <> ''
+		UNION ALL
+		SELECT '', producer_parent_ref, sequence, ordinal, item_id, lifecycle_state
+		FROM chat_items
+		WHERE session_id = ? AND epoch = ?
+		  AND producer_parent_ref IS NOT NULL AND producer_parent_ref <> ''
+		  AND (producer_agent_id IS NULL OR producer_agent_id = '')`,
+		sessionID, epoch, sessionID, epoch)
 	if err != nil {
 		return nil, nil, err
 	}

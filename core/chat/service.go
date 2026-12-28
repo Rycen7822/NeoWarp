@@ -53,6 +53,7 @@ type ModelProbeOverrides struct {
 
 type ServiceOptions struct {
 	DB                     *sql.DB
+	ReaderDB               *sql.DB
 	AttachmentsDir         string
 	RepoRoot               string
 	EnableLiveAdapters     bool
@@ -67,6 +68,7 @@ type ServiceOptions struct {
 	OnSessionClosed        func(sessionID string)
 	OnSwarmToolObserved    func(sessionID string)
 	OnProviderSessionBound func(sessionID, providerSessionID string)
+	OnTurnFinalized        func()
 	EmitWireEvent          func(sessionID string, event chatjournal.WireEvent)
 	OwnerPID               int
 	IsProcessAlive         func(int) bool
@@ -78,6 +80,7 @@ type ServiceOptions struct {
 type Service struct {
 	opts        ServiceOptions
 	db          *sql.DB
+	readerDB    *sql.DB
 	journal     *chatjournal.Store
 	delivery    *delivery.Manager
 	catalog     *catalog.Service
@@ -104,6 +107,7 @@ type Service struct {
 	sessionPlans        map[string][]adapters.PlanStep
 	sessionCommands     map[string][]adapters.SlashCommand
 	closedSessions      map[string]struct{}
+	turn1Ineligible     map[string]bool
 	cmdCacheMu          sync.Mutex
 	cmdCache            map[string]*cmdCacheEntry
 	cmdInFlight         map[string]*cmdInFlightCall
@@ -126,7 +130,11 @@ func NewService(opts ServiceOptions) (*Service, error) {
 	if strings.TrimSpace(opts.AttachmentsDir) == "" {
 		return nil, fmt.Errorf("%w: attachments directory is required", ErrInvalidArgument)
 	}
-	js, err := chatjournal.NewStore(chatjournal.StoreOptions{Writer: opts.DB, Reader: opts.DB})
+	readerDB := opts.ReaderDB
+	if readerDB == nil {
+		readerDB = opts.DB
+	}
+	js, err := chatjournal.NewStore(chatjournal.StoreOptions{Writer: opts.DB, Reader: readerDB})
 	if err != nil {
 		return nil, err
 	}
@@ -165,6 +173,7 @@ func NewService(opts ServiceOptions) (*Service, error) {
 	svc := &Service{
 		opts:             opts,
 		db:               opts.DB,
+		readerDB:         readerDB,
 		journal:          js,
 		delivery:         dm,
 		catalog:          cat,
@@ -187,6 +196,7 @@ func NewService(opts ServiceOptions) (*Service, error) {
 		sessionPlans:     make(map[string][]adapters.PlanStep),
 		sessionCommands:  make(map[string][]adapters.SlashCommand),
 		closedSessions:   make(map[string]struct{}),
+		turn1Ineligible:  make(map[string]bool),
 		cmdCache:         make(map[string]*cmdCacheEntry),
 		cmdInFlight:      make(map[string]*cmdInFlightCall),
 		liveCtx:          liveCtx,
@@ -225,6 +235,16 @@ func (s *Service) Delivery() *delivery.Manager {
 		return nil
 	}
 	return s.delivery
+}
+
+func (s *Service) readDB() *sql.DB {
+	if s == nil {
+		return nil
+	}
+	if s.readerDB != nil {
+		return s.readerDB
+	}
+	return s.db
 }
 
 func newChatID(prefix string) string {

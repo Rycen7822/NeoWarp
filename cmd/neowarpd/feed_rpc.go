@@ -816,8 +816,11 @@ func (d *Daemon) handleFeedLeaseRelease(ctx context.Context, raw json.RawMessage
 var feedTopicPayload = json.RawMessage(`{"topics":["feed"]}`)
 
 func (d *Daemon) handleFeedSubscribe(ctx context.Context, _ json.RawMessage) (any, error) {
-	if _, err := d.requireFeedSupervisor(); err != nil {
-		return nil, err
+	d.svcMu.Lock()
+	draining := d.svcDraining || d.draining.Load()
+	d.svcMu.Unlock()
+	if draining {
+		return nil, &rpcv1.Error{Code: rpcv1.CodePluginDraining, Message: errDraining.Error()}
 	}
 	return d.handleEventSubscribe(ctx, feedTopicPayload)
 }

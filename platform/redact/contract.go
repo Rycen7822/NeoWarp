@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"unicode"
 	"unicode/utf8"
 )
@@ -119,180 +120,191 @@ type envSecretEntry struct {
 type Pipeline struct {
 	placeholder []byte
 	envSecrets  []envSecretEntry
+	useDefaults bool
 	rules       []PatternRule
 }
 
 var _ Redactor = (*Pipeline)(nil)
 
-var defaultPatternRules = []PatternRule{
-	{
-		Name:        "private_key_pem_block",
-		Category:    CategoryPrivateKey,
-		Pattern:     regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`),
-		Replacement: "[REDACTED:PRIVATE_KEY]",
-	},
-	{
-		Name:     "private_key_pem_truncated",
-		Category: CategoryPrivateKey,
-		Pattern: regexp.MustCompile(
-			`(?m)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[^\r\n]*` +
-				`(?:\r?\n(?:[A-Za-z0-9+/=]{16,}|Proc-Type:[^\r\n]*|DEK-Info:[^\r\n]*))*`,
-		),
-		Replacement: "[REDACTED:PRIVATE_KEY]",
-	},
-	{
-		Name:     "auth_header_digest_json",
-		Category: CategoryAuthHeader,
-		Pattern: regexp.MustCompile(
-			`(?i)("(?:authorization|proxy-authorization)"\s*:\s*"digest\s+)((?:\\.|[^"\\\r\n])+)"`,
-		),
-		Replacement: `${1}[REDACTED:AUTH_HEADER]"`,
-		SecretGroup: 2,
-	},
-	{
-		Name:     "auth_header_digest_escaped_json",
-		Category: CategoryAuthHeader,
-		Pattern: regexp.MustCompile(
-			`(?i)(\\"(?:authorization|proxy-authorization)\\"\s*:\s*\\"digest\s+)` +
-				`((?:\\\\\\"|\\\\|\\[^"]|[^"\\\r\n])+)\\"`,
-		),
-		Replacement: `${1}[REDACTED:AUTH_HEADER]\"`,
-		SecretGroup: 2,
-	},
-	{
-		Name:     "auth_header_digest",
-		Category: CategoryAuthHeader,
-		Pattern: regexp.MustCompile(
-			`(?i)\b(authorization|proxy-authorization)(\s*:\s*)(digest)(\s+)([^\r\n]+)`,
-		),
-		Replacement: "${1}${2}${3}${4}[REDACTED:AUTH_HEADER]",
-		SecretGroup: 5,
-	},
-	{
-		Name:     "auth_header_bearer_basic",
-		Category: CategoryAuthHeader,
-		Pattern: regexp.MustCompile(
-			`(?i)(\\?["']?)\b(authorization|proxy-authorization)(\\?["']?\s*:\s*\\?["']?)` +
-				`(bearer|basic|token)(\s+)([^\s"';,}\\]+)`,
-		),
-		Replacement: "${1}${2}${3}${4}${5}[REDACTED:AUTH_HEADER]",
-		SecretGroup: 6,
-	},
-	{
-		Name:        "bearer_token",
-		Category:    CategoryAuthHeader,
-		Pattern:     regexp.MustCompile(`(?i)\b(bearer)([ \t]+)([A-Za-z0-9._~+/=-]{8,})`),
-		Replacement: "${1}${2}[REDACTED:AUTH_HEADER]",
-		SecretGroup: 3,
-	},
-	{
-		Name:     "api_key_header",
-		Category: CategoryAuthHeader,
-		Pattern: regexp.MustCompile(
-			`(?i)(\\?["']?)\b(x-api-key|api-key|x-auth-token|x-access-token)(\\?["']?\s*:\s*\\?["']?)` +
-				`([^\s"';,}\\]+)`,
-		),
-		Replacement: "${1}${2}${3}[REDACTED:AUTH_HEADER]",
-		SecretGroup: 4,
-	},
-	{
-		Name:        "cookie_header_json",
-		Category:    CategoryAuthHeader,
-		Pattern:     regexp.MustCompile(`(?i)("(?:set-cookie|cookie)"\s*:\s*")((?:\\.|[^"\\\r\n])+)"`),
-		Replacement: `${1}[REDACTED:COOKIE]"`,
-		SecretGroup: 2,
-	},
-	{
-		Name:     "cookie_header_escaped_json",
-		Category: CategoryAuthHeader,
-		Pattern: regexp.MustCompile(
-			`(?i)(\\"(?:set-cookie|cookie)\\"\s*:\s*\\")((?:\\\\\\"|\\\\|\\[^"]|[^"\\\r\n])+)\\"`,
-		),
-		Replacement: `${1}[REDACTED:COOKIE]\"`,
-		SecretGroup: 2,
-	},
-	{
-		Name:        "cookie_header",
-		Category:    CategoryAuthHeader,
-		Pattern:     regexp.MustCompile(`(?i)\b(set-cookie|cookie)(\s*:\s*)([^\r\n]+)`),
-		Replacement: "${1}${2}[REDACTED:COOKIE]",
-		SecretGroup: 3,
-	},
-	{
-		Name:        "github_token",
-		Category:    CategoryToken,
-		Pattern:     regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})\b`),
-		Replacement: "[REDACTED:GITHUB_TOKEN]",
-	},
-	{
-		Name:        "gitlab_token",
-		Category:    CategoryToken,
-		Pattern:     regexp.MustCompile(`\bglpat-[A-Za-z0-9_-]{8,}\b`),
-		Replacement: "[REDACTED:GITLAB_TOKEN]",
-	},
-	{
-		Name:        "huggingface_token",
-		Category:    CategoryToken,
-		Pattern:     regexp.MustCompile(`\bhf_[A-Za-z0-9]{16,}\b`),
-		Replacement: "[REDACTED:HF_TOKEN]",
-	},
-	{
-		Name:     "ai_provider_api_key",
-		Category: CategoryAPIKey,
-		Pattern: regexp.MustCompile(
-			`(?:sk-(?:proj-|ant-api\d+-)[A-Za-z0-9_-]{20,}|\bsk-[A-Za-z0-9_-]{20,}\b)`,
-		),
-		Replacement: "[REDACTED:API_KEY]",
-	},
-	{
-		Name:        "aws_access_key_id",
-		Category:    CategoryAPIKey,
-		Pattern:     regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`),
-		Replacement: "[REDACTED:AWS_KEY]",
-	},
-	{
-		Name:        "google_api_key",
-		Category:    CategoryAPIKey,
-		Pattern:     regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{35}\b`),
-		Replacement: "[REDACTED:GOOGLE_API_KEY]",
-	},
-	{
-		Name:        "slack_token",
-		Category:    CategoryToken,
-		Pattern:     regexp.MustCompile(`\bxox[baprs]-[0-9A-Za-z-]{10,}\b`),
-		Replacement: "[REDACTED:SLACK_TOKEN]",
-	},
-	{
-		Name:        "jwt_token",
-		Category:    CategoryToken,
-		Pattern:     regexp.MustCompile(`eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}`),
-		Replacement: "[REDACTED:JWT]",
-	},
-	{
-		Name:        "url_embedded_credentials",
-		Category:    CategoryURLCredential,
-		Pattern:     regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://)([^/\s:@]*):([^/\s@]+)@`),
-		Replacement: "${1}[REDACTED:URL_CRED]@",
-		SecretGroup: 3,
-	},
-	{
-		Name:     "generic_secret_assignment",
-		Category: CategoryGenericSecret,
-		Pattern: regexp.MustCompile(
-			`(?i)(\\?["']?)\b((?:[A-Za-z0-9_]*[_-])?(?:api[_-]?key|apikey|secret[_-]?key|access[_-]?key|` +
-				`signing[_-]?key|access[_-]?token|refresh[_-]?token|session[_-]?token|auth[_-]?token|` +
-				`github[_-]?token|gh[_-]?token|gitlab[_-]?token|hf[_-]?token|huggingface[_-]?token|` +
-				`client[_-]?secret|private[_-]?key|password|passwd|credential))` +
-				`(\\?["']?\s*[:=]\s*\\?["']?)([^\s"';,}\\]{8,})(\\?["']?)`,
-		),
-		Replacement: "${1}${2}${3}[REDACTED:SECRET]${5}",
-		SecretGroup: 4,
-	},
+var (
+	defaultPatternRulesOnce sync.Once
+	defaultPatternRulesList []PatternRule
+)
+
+func getDefaultPatternRules() []PatternRule {
+	defaultPatternRulesOnce.Do(func() {
+		defaultPatternRulesList = []PatternRule{
+			{
+				Name:        "private_key_pem_block",
+				Category:    CategoryPrivateKey,
+				Pattern:     regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`),
+				Replacement: "[REDACTED:PRIVATE_KEY]",
+			},
+			{
+				Name:     "private_key_pem_truncated",
+				Category: CategoryPrivateKey,
+				Pattern: regexp.MustCompile(
+					`(?m)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[^\r\n]*` +
+						`(?:\r?\n(?:[A-Za-z0-9+/=]{16,}|Proc-Type:[^\r\n]*|DEK-Info:[^\r\n]*))*`,
+				),
+				Replacement: "[REDACTED:PRIVATE_KEY]",
+			},
+			{
+				Name:     "auth_header_digest_json",
+				Category: CategoryAuthHeader,
+				Pattern: regexp.MustCompile(
+					`(?i)("(?:authorization|proxy-authorization)"\s*:\s*"digest\s+)((?:\\.|[^"\\\r\n])+)"`,
+				),
+				Replacement: `${1}[REDACTED:AUTH_HEADER]"`,
+				SecretGroup: 2,
+			},
+			{
+				Name:     "auth_header_digest_escaped_json",
+				Category: CategoryAuthHeader,
+				Pattern: regexp.MustCompile(
+					`(?i)(\\"(?:authorization|proxy-authorization)\\"\s*:\s*\\"digest\s+)` +
+						`((?:\\\\\\"|\\\\|\\[^"]|[^"\\\r\n])+)\\"`,
+				),
+				Replacement: `${1}[REDACTED:AUTH_HEADER]\"`,
+				SecretGroup: 2,
+			},
+			{
+				Name:     "auth_header_digest",
+				Category: CategoryAuthHeader,
+				Pattern: regexp.MustCompile(
+					`(?i)\b(authorization|proxy-authorization)(\s*:\s*)(digest)(\s+)([^\r\n]+)`,
+				),
+				Replacement: "${1}${2}${3}${4}[REDACTED:AUTH_HEADER]",
+				SecretGroup: 5,
+			},
+			{
+				Name:     "auth_header_bearer_basic",
+				Category: CategoryAuthHeader,
+				Pattern: regexp.MustCompile(
+					`(?i)(\\?["']?)\b(authorization|proxy-authorization)(\\?["']?\s*:\s*\\?["']?)` +
+						`(bearer|basic|token)(\s+)([^\s"';,}\\]+)`,
+				),
+				Replacement: "${1}${2}${3}${4}${5}[REDACTED:AUTH_HEADER]",
+				SecretGroup: 6,
+			},
+			{
+				Name:        "bearer_token",
+				Category:    CategoryAuthHeader,
+				Pattern:     regexp.MustCompile(`(?i)\b(bearer)([ \t]+)([A-Za-z0-9._~+/=-]{8,})`),
+				Replacement: "${1}${2}[REDACTED:AUTH_HEADER]",
+				SecretGroup: 3,
+			},
+			{
+				Name:     "api_key_header",
+				Category: CategoryAuthHeader,
+				Pattern: regexp.MustCompile(
+					`(?i)(\\?["']?)\b(x-api-key|api-key|x-auth-token|x-access-token)(\\?["']?\s*:\s*\\?["']?)` +
+						`([^\s"';,}\\]+)`,
+				),
+				Replacement: "${1}${2}${3}[REDACTED:AUTH_HEADER]",
+				SecretGroup: 4,
+			},
+			{
+				Name:        "cookie_header_json",
+				Category:    CategoryAuthHeader,
+				Pattern:     regexp.MustCompile(`(?i)("(?:set-cookie|cookie)"\s*:\s*")((?:\\.|[^"\\\r\n])+)"`),
+				Replacement: `${1}[REDACTED:COOKIE]"`,
+				SecretGroup: 2,
+			},
+			{
+				Name:     "cookie_header_escaped_json",
+				Category: CategoryAuthHeader,
+				Pattern: regexp.MustCompile(
+					`(?i)(\\"(?:set-cookie|cookie)\\"\s*:\s*\\")((?:\\\\\\"|\\\\|\\[^"]|[^"\\\r\n])+)\\"`,
+				),
+				Replacement: `${1}[REDACTED:COOKIE]\"`,
+				SecretGroup: 2,
+			},
+			{
+				Name:        "cookie_header",
+				Category:    CategoryAuthHeader,
+				Pattern:     regexp.MustCompile(`(?i)\b(set-cookie|cookie)(\s*:\s*)([^\r\n]+)`),
+				Replacement: "${1}${2}[REDACTED:COOKIE]",
+				SecretGroup: 3,
+			},
+			{
+				Name:        "github_token",
+				Category:    CategoryToken,
+				Pattern:     regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})\b`),
+				Replacement: "[REDACTED:GITHUB_TOKEN]",
+			},
+			{
+				Name:        "gitlab_token",
+				Category:    CategoryToken,
+				Pattern:     regexp.MustCompile(`\bglpat-[A-Za-z0-9_-]{8,}\b`),
+				Replacement: "[REDACTED:GITLAB_TOKEN]",
+			},
+			{
+				Name:        "huggingface_token",
+				Category:    CategoryToken,
+				Pattern:     regexp.MustCompile(`\bhf_[A-Za-z0-9]{16,}\b`),
+				Replacement: "[REDACTED:HF_TOKEN]",
+			},
+			{
+				Name:     "ai_provider_api_key",
+				Category: CategoryAPIKey,
+				Pattern: regexp.MustCompile(
+					`(?:sk-(?:proj-|ant-api\d+-)[A-Za-z0-9_-]{20,}|\bsk-[A-Za-z0-9_-]{20,}\b)`,
+				),
+				Replacement: "[REDACTED:API_KEY]",
+			},
+			{
+				Name:        "aws_access_key_id",
+				Category:    CategoryAPIKey,
+				Pattern:     regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`),
+				Replacement: "[REDACTED:AWS_KEY]",
+			},
+			{
+				Name:        "google_api_key",
+				Category:    CategoryAPIKey,
+				Pattern:     regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{35}\b`),
+				Replacement: "[REDACTED:GOOGLE_API_KEY]",
+			},
+			{
+				Name:        "slack_token",
+				Category:    CategoryToken,
+				Pattern:     regexp.MustCompile(`\bxox[baprs]-[0-9A-Za-z-]{10,}\b`),
+				Replacement: "[REDACTED:SLACK_TOKEN]",
+			},
+			{
+				Name:        "jwt_token",
+				Category:    CategoryToken,
+				Pattern:     regexp.MustCompile(`eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}`),
+				Replacement: "[REDACTED:JWT]",
+			},
+			{
+				Name:        "url_embedded_credentials",
+				Category:    CategoryURLCredential,
+				Pattern:     regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://)([^/\s:@]*):([^/\s@]+)@`),
+				Replacement: "${1}[REDACTED:URL_CRED]@",
+				SecretGroup: 3,
+			},
+			{
+				Name:     "generic_secret_assignment",
+				Category: CategoryGenericSecret,
+				Pattern: regexp.MustCompile(
+					`(?i)(\\?["']?)\b((?:[A-Za-z0-9_]*[_-])?(?:api[_-]?key|apikey|secret[_-]?key|access[_-]?key|` +
+						`signing[_-]?key|access[_-]?token|refresh[_-]?token|session[_-]?token|auth[_-]?token|` +
+						`github[_-]?token|gh[_-]?token|gitlab[_-]?token|hf[_-]?token|huggingface[_-]?token|` +
+						`client[_-]?secret|private[_-]?key|password|passwd|credential))` +
+						`(\\?["']?\s*[:=]\s*\\?["']?)([^\s"';,}\\]{8,})(\\?["']?)`,
+				),
+				Replacement: "${1}${2}${3}[REDACTED:SECRET]${5}",
+				SecretGroup: 4,
+			},
+		}
+	})
+	return defaultPatternRulesList
 }
 
 // DefaultPatternRules returns a copy of the built-in secret detection rules.
 func DefaultPatternRules() []PatternRule {
-	return append([]PatternRule(nil), defaultPatternRules...)
+	return append([]PatternRule(nil), getDefaultPatternRules()...)
 }
 
 func NewPipeline(cfg Config) (*Pipeline, error) {
@@ -356,9 +368,6 @@ func NewPipeline(cfg Config) (*Pipeline, error) {
 	})
 
 	var rules []PatternRule
-	if !cfg.DisableDefaultPatterns {
-		rules = append(rules, defaultPatternRules...)
-	}
 	for _, r := range cfg.CustomRules {
 		if strings.TrimSpace(r.Name) == "" || r.Pattern == nil || !utf8.ValidString(r.Replacement) {
 			return nil, ErrInvalidPatternRule
@@ -372,6 +381,7 @@ func NewPipeline(cfg Config) (*Pipeline, error) {
 	return &Pipeline{
 		placeholder: []byte(placeholder),
 		envSecrets:  envSecrets,
+		useDefaults: !cfg.DisableDefaultPatterns,
 		rules:       rules,
 	}, nil
 }
@@ -486,15 +496,15 @@ func (p *Pipeline) RedactBytes(ctx context.Context, source SourceKind, input []b
 		}
 	}
 
-	for _, rule := range p.rules {
+	applyRule := func(rule PatternRule) error {
 		if ctx != nil {
 			if err := ctx.Err(); err != nil {
-				return BytesResult{}, err
+				return err
 			}
 		}
 		locs := rule.Pattern.FindAllSubmatchIndex(work, -1)
 		if len(locs) == 0 {
-			continue
+			return nil
 		}
 		var out bytes.Buffer
 		out.Grow(len(work))
@@ -522,6 +532,19 @@ func (p *Pipeline) RedactBytes(ctx context.Context, source SourceKind, input []b
 			stats.PatternMatches += ruleCount
 			stats.TotalMatches += ruleCount
 			stats.MatchesByRule[rule.Name] += ruleCount
+		}
+		return nil
+	}
+	if p.useDefaults {
+		for _, rule := range getDefaultPatternRules() {
+			if err := applyRule(rule); err != nil {
+				return BytesResult{}, err
+			}
+		}
+	}
+	for _, rule := range p.rules {
+		if err := applyRule(rule); err != nil {
+			return BytesResult{}, err
 		}
 	}
 

@@ -906,3 +906,120 @@ func TestUpsertItemPreservesOrdinalSequenceIncrementsRevisionAndTieBreaks(t *tes
 		t.Fatalf("tie-breaker mismatch: %+v", tiePage.Items)
 	}
 }
+
+func TestDeltaCoalescerLeadingEdgeFirstFlushAndBurstWindow(t *testing.T) {
+	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	var delays []time.Duration
+	var pending []func()
+	var emitted []string
+
+	c := NewDeltaCoalescer(DeltaCoalescerOptions{
+		Window: 28 * time.Millisecond,
+		Now:    func() time.Time { return now },
+		Schedule: func(d time.Duration, fn func()) func() {
+			delays = append(delays, d)
+			pending = append(pending, fn)
+			return func() {}
+		},
+		Emit: func(key string, snap DeltaSnapshot) bool {
+			emitted = append(emitted, key+"="+snap.Text)
+			return true
+		},
+	})
+	defer c.Close()
+
+	if DefaultCoalesceWindow < 24*time.Millisecond || DefaultCoalesceWindow > 32*time.Millisecond {
+		t.Fatalf("DefaultCoalesceWindow = %v, want 24ms..32ms", DefaultCoalesceWindow)
+	}
+
+	if !c.Append("k1", "first") {
+		t.Fatal("Append first failed")
+	}
+	if len(delays) != 1 || delays[0] != 0 {
+		t.Fatalf("idle stream first delta delay = %v, want 0", delays)
+	}
+	pending[0]()
+	if len(emitted) != 1 || emitted[0] != "k1=first" {
+		t.Fatalf("first flush emits = %v", emitted)
+	}
+
+	now = now.Add(5 * time.Millisecond)
+	if !c.Append("k1", " second") || !c.Append("k1", " third") {
+		t.Fatal("burst appends failed")
+	}
+	if len(delays) != 2 || delays[1] != 23*time.Millisecond {
+		t.Fatalf("burst coalescing delay = %v, want 23ms", delays)
+	}
+	pending[1]()
+	if len(emitted) != 2 || emitted[1] != "k1=first second third" {
+		t.Fatalf("burst flush emits = %v", emitted)
+	}
+
+	now = now.Add(40 * time.Millisecond)
+	if !c.Append("k1", " idle-again") {
+		t.Fatal("post-idle append failed")
+	}
+	if len(delays) != 3 || delays[2] != 0 {
+		t.Fatalf("post-idle leading edge delay = %v, want 0", delays)
+	}
+}
+
+func TestUpsertItemsBatchOutputBlobGzipAndSubagentUnionDedup(t *testing.T) {
+	ctx := context.Background()
+	db := openJournalTestDB(t)
+	st, err := NewStore(StoreOptions{Writer: db, Reader: db})
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	if err := st.CreateSession(ctx, Session{
+		ID: "s-batch", WorkspaceDir: t.TempDir(), ProviderKind: "codex",
+	}, "ep-1"); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	bigText := strings.Repeat("line output payload 0123456789\n", 1500)
+	compressed := CompressOutputBlob(bigText)
+	if len(compressed) == 0 || len(compressed) >= len(bigText)/2 {
+		t.Fatalf("expected strong gzip compression, raw=%d compressed=%d", len(bigText), len(compressed))
+	}
+
+	batch := []Item{
+		{
+			SessionID: "s-batch", Epoch: "ep-1", ItemID: "sub-both", Ordinal: 1, Sequence: 1,
+			Kind: ItemKindMessage, Role: "assistant", ProducerAgentID: "w1", ProducerParentRef: "p1",
+			LifecycleState: "completed", PayloadJSON: `{"text":"both"}`,
+		},
+		{
+			SessionID: "s-batch", Epoch: "ep-1", ItemID: "sub-parent-only", Ordinal: 2, Sequence: 2,
+			Kind: ItemKindToolCall, Role: "tool", ProducerParentRef: "p2",
+			LifecycleState: "completed", PayloadJSON: `{"tool_name":"read","output":"preview"}`,
+			OutputBlob: compressed,
+		},
+		{
+			SessionID: "s-batch", Epoch: "ep-1", ItemID: "t-1", Ordinal: 3, Sequence: 3,
+			Kind: ItemKindTurn, LifecycleState: "completed", PayloadJSON: `{"outcome":"completed"}`,
+		},
+	}
+	if err := st.UpsertItems(ctx, batch); err != nil {
+		t.Fatalf("UpsertItems: %v", err)
+	}
+
+	gotBlob, err := st.ReadItemOutputBlob(ctx, "s-batch", "ep-1", "sub-parent-only")
+	if err != nil || string(gotBlob) != bigText {
+		t.Fatalf("ReadItemOutputBlob mismatch: err=%v len=%d want=%d", err, len(gotBlob), len(bigText))
+	}
+
+	page, err := st.ReadHistoryPage(ctx, "s-batch", HistoryPageRequest{Limit: 10})
+	if err != nil {
+		t.Fatalf("ReadHistoryPage: %v", err)
+	}
+	if page.HeadCursor.Sequence != 3 || len(page.Items) != 3 {
+		t.Fatalf("unexpected page after UpsertItems: cursor=%+v items=%d", page.HeadCursor, len(page.Items))
+	}
+	if len(page.SubagentRoster) != 1 || page.SubagentRoster[0].AgentID != "w1" || page.SubagentRoster[0].ParentRef != "p1" {
+		t.Fatalf("unexpected UNION ALL subagent roster: %+v", page.SubagentRoster)
+	}
+	if len(page.Items[1].OutputBlob) != 0 {
+		t.Fatalf("ReadHistoryPage must omit raw output_blob bytes from wire page, got %d bytes", len(page.Items[1].OutputBlob))
+	}
+}

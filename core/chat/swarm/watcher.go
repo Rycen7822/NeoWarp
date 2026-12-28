@@ -11,48 +11,74 @@ import (
 )
 
 const (
-	DefaultLocalPollInterval = 400 * time.Millisecond
-	DefaultWSLPollInterval   = 1500 * time.Millisecond
+	DefaultLocalPollInterval     = 400 * time.Millisecond
+	DefaultWSLPollInterval       = 1500 * time.Millisecond
+	DefaultLocalIdlePollInterval = 4 * time.Second
+	DefaultWSLIdlePollInterval   = 5 * time.Second
+	defaultSwarmBurstWindow      = 5 * time.Second
 )
 
 type WatcherConfig struct {
-	Resolve      ResolveOptions
-	PollInterval time.Duration
-	OnSnapshot   func(Snapshot)
+	Resolve          ResolveOptions
+	PollInterval     time.Duration
+	IdlePollInterval time.Duration
+	OnSnapshot       func(Snapshot)
 }
 
 // Watcher monitors a single Antigravity session's .system_generated/swarm/
 // directory using read-only file-fingerprint checks with monotonic revisions.
 type Watcher struct {
-	cfg      WatcherConfig
-	interval time.Duration
+	cfg          WatcherConfig
+	interval     time.Duration
+	idleInterval time.Duration
+	burstWindow  time.Duration
 
-	mu       sync.Mutex
-	started  bool
-	rev      uint64
-	lastFP   string
-	latest   Snapshot
-	nudgeCh  chan struct{}
-	stopCh   chan struct{}
-	doneCh   chan struct{}
-	stopOnce sync.Once
+	mu        sync.Mutex
+	started   bool
+	rev       uint64
+	lastFP    string
+	latest    Snapshot
+	fastUntil time.Time
+	nudgeCh   chan struct{}
+	stopCh    chan struct{}
+	doneCh    chan struct{}
+	stopOnce  sync.Once
 }
 
 func NewWatcher(cfg WatcherConfig) *Watcher {
 	interval := cfg.PollInterval
+	idleInterval := cfg.IdlePollInterval
+	burstWindow := defaultSwarmBurstWindow
 	if interval <= 0 {
 		if strings.TrimSpace(cfg.Resolve.WSLDistro) != "" {
 			interval = DefaultWSLPollInterval
+			if idleInterval <= 0 {
+				idleInterval = DefaultWSLIdlePollInterval
+			}
 		} else {
 			interval = DefaultLocalPollInterval
+			if idleInterval <= 0 {
+				idleInterval = DefaultLocalIdlePollInterval
+			}
+		}
+	} else {
+		if idleInterval <= 0 {
+			idleInterval = interval
+		} else if idleInterval < burstWindow {
+			burstWindow = 2 * interval
 		}
 	}
+	if idleInterval < interval {
+		idleInterval = interval
+	}
 	return &Watcher{
-		cfg:      cfg,
-		interval: interval,
-		nudgeCh:  make(chan struct{}, 1),
-		stopCh:   make(chan struct{}),
-		doneCh:   make(chan struct{}),
+		cfg:          cfg,
+		interval:     interval,
+		idleInterval: idleInterval,
+		burstWindow:  burstWindow,
+		nudgeCh:      make(chan struct{}, 1),
+		stopCh:       make(chan struct{}),
+		doneCh:       make(chan struct{}),
 	}
 }
 
@@ -94,8 +120,8 @@ func (w *Watcher) loop(ctx context.Context) {
 	defer close(w.doneCh)
 	w.pollOnce(ctx)
 
-	ticker := time.NewTicker(w.interval)
-	defer ticker.Stop()
+	timer := time.NewTimer(w.nextPollInterval(time.Now()))
+	defer timer.Stop()
 	for {
 		select {
 		case <-ctx.Done():
@@ -103,11 +129,50 @@ func (w *Watcher) loop(ctx context.Context) {
 		case <-w.stopCh:
 			return
 		case <-w.nudgeCh:
+			w.noteBurst(time.Now())
 			w.pollOnce(ctx)
-		case <-ticker.C:
+			resetSwarmTimer(timer, w.nextPollInterval(time.Now()))
+		case <-timer.C:
 			w.pollOnce(ctx)
+			timer.Reset(w.nextPollInterval(time.Now()))
 		}
 	}
+}
+
+func resetSwarmTimer(t *time.Timer, d time.Duration) {
+	if !t.Stop() {
+		select {
+		case <-t.C:
+		default:
+		}
+	}
+	t.Reset(d)
+}
+
+func (w *Watcher) noteBurst(now time.Time) {
+	if w.idleInterval <= w.interval {
+		return
+	}
+	until := now.Add(w.burstWindow)
+	w.mu.Lock()
+	if until.After(w.fastUntil) {
+		w.fastUntil = until
+	}
+	w.mu.Unlock()
+}
+
+func (w *Watcher) nextPollInterval(now time.Time) time.Duration {
+	if w.idleInterval <= w.interval {
+		return w.interval
+	}
+	w.mu.Lock()
+	active := w.latest.HasSwarm && (w.latest.Status == StatusLive || w.latest.ActiveCount > 0)
+	burst := !w.fastUntil.IsZero() && now.Before(w.fastUntil)
+	w.mu.Unlock()
+	if active || burst {
+		return w.interval
+	}
+	return w.idleInterval
 }
 
 func (w *Watcher) pollOnce(ctx context.Context) {
@@ -132,6 +197,12 @@ func (w *Watcher) pollOnce(ctx context.Context) {
 	w.mu.Lock()
 	w.lastFP = finalFP
 	w.latest = snap
+	if w.idleInterval > w.interval {
+		until := time.Now().Add(w.burstWindow)
+		if until.After(w.fastUntil) {
+			w.fastUntil = until
+		}
+	}
 	w.mu.Unlock()
 	if w.cfg.OnSnapshot != nil {
 		w.cfg.OnSnapshot(snap)
