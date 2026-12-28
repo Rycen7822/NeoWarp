@@ -44,11 +44,8 @@ func resolveDaemonEndpoint(explicitPipe, appRoot, explicitDataDir string) string
 	}
 	if dd := strings.TrimSpace(explicitDataDir); dd != "" {
 		if abs, err := filepath.Abs(dd); err == nil {
-			clean := filepath.Clean(abs)
-			if resolved, rerr := filepath.EvalSymlinks(clean); rerr == nil && strings.TrimSpace(resolved) != "" {
-				clean = filepath.Clean(resolved)
-			}
-			sum := sha256.Sum256([]byte(strings.ToLower(clean)))
+			clean := strings.ToLower(evalWindowsExistingAncestors(filepath.Clean(abs)))
+			sum := sha256.Sum256([]byte(clean))
 			return daemonPipePrefix + hex.EncodeToString(sum[:8])
 		}
 	}

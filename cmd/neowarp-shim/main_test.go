@@ -647,7 +647,7 @@ func TestResolveDaemonPipeNamePortableDataDir(t *testing.T) {
 		}
 		clean := filepath.Clean(abs)
 		if runtime.GOOS == "windows" {
-			clean = strings.ToLower(clean)
+			clean = strings.ToLower(evalWindowsExistingAncestors(clean))
 		}
 		sum := sha256.Sum256([]byte(clean))
 		return daemonPipePrefix + hex.EncodeToString(sum[:8])

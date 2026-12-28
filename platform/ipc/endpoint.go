@@ -61,11 +61,30 @@ func resolveCleanDataDir(dataDir string) (string, error) {
 	}
 	clean := filepath.Clean(abs)
 	if runtime.GOOS == "windows" {
-		if resolved, rerr := filepath.EvalSymlinks(clean); rerr == nil && strings.TrimSpace(resolved) != "" {
-			clean = filepath.Clean(resolved)
-		}
+		clean = evalWindowsExistingAncestors(clean)
 	}
 	return clean, nil
+}
+
+func evalWindowsExistingAncestors(clean string) string {
+	cur := clean
+	var tail []string
+	for {
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil && strings.TrimSpace(resolved) != "" {
+			parts := make([]string, 0, 1+len(tail))
+			parts = append(parts, filepath.Clean(resolved))
+			for i := len(tail) - 1; i >= 0; i-- {
+				parts = append(parts, tail[i])
+			}
+			return filepath.Clean(filepath.Join(parts...))
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return clean
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+	}
 }
 
 // DataDirHash computes a deterministic 16-hex-char identifier for dataDir.

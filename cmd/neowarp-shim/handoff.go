@@ -421,13 +421,31 @@ func resolveDaemonPipeName(explicitPipe, appRoot string) string {
 	}
 	clean := filepath.Clean(abs)
 	if runtime.GOOS == "windows" {
-		if resolved, rerr := filepath.EvalSymlinks(clean); rerr == nil && strings.TrimSpace(resolved) != "" {
-			clean = filepath.Clean(resolved)
-		}
-		clean = strings.ToLower(clean)
+		clean = strings.ToLower(evalWindowsExistingAncestors(clean))
 	}
 	sum := sha256.Sum256([]byte(clean))
 	return daemonPipePrefix + hex.EncodeToString(sum[:8])
+}
+
+func evalWindowsExistingAncestors(clean string) string {
+	cur := clean
+	var tail []string
+	for {
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil && strings.TrimSpace(resolved) != "" {
+			parts := make([]string, 0, 1+len(tail))
+			parts = append(parts, filepath.Clean(resolved))
+			for i := len(tail) - 1; i >= 0; i-- {
+				parts = append(parts, tail[i])
+			}
+			return filepath.Clean(filepath.Join(parts...))
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return clean
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+	}
 }
 
 func RunDrainHandoff(

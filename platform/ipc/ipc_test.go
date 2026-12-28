@@ -199,6 +199,22 @@ func TestDefaultEndpointAndHashDeterminism(t *testing.T) {
 	if ep.Address == "" {
 		t.Fatal("expected non-empty default endpoint address")
 	}
+
+	child := filepath.Join(dir, "not-created-yet")
+	epBefore, err := DefaultEndpoint(child)
+	if err != nil {
+		t.Fatalf("DefaultEndpoint(before mkdir): %v", err)
+	}
+	if err := os.MkdirAll(child, 0o700); err != nil {
+		t.Fatalf("MkdirAll(child): %v", err)
+	}
+	epAfter, err := DefaultEndpoint(child)
+	if err != nil {
+		t.Fatalf("DefaultEndpoint(after mkdir): %v", err)
+	}
+	if epBefore != epAfter {
+		t.Fatalf("DefaultEndpoint changed across MkdirAll: before=%+v after=%+v", epBefore, epAfter)
+	}
 }
 
 func TestResolveUnixSocketPathLongDataDir(t *testing.T) {
