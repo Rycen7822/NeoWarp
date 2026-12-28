@@ -44,6 +44,7 @@ type probeFlight struct {
 // 15m volatile clock expiry, failure backoff, offlineFallback guards, and live merging.
 type Service struct {
 	db             *sql.DB
+	readerDB       *sql.DB
 	admission      *Admission
 	nowFn          func() time.Time
 	persistenceTTL time.Duration
@@ -60,6 +61,7 @@ type Service struct {
 
 type ServiceOptions struct {
 	DB             *sql.DB
+	ReaderDB       *sql.DB
 	Admission      *Admission
 	Now            func() time.Time
 	PersistenceTTL time.Duration
@@ -86,8 +88,13 @@ func NewService(opts ServiceOptions) (*Service, error) {
 	if maxPers <= 0 {
 		maxPers = MaxPersistedEntries
 	}
+	readerDB := opts.ReaderDB
+	if readerDB == nil {
+		readerDB = opts.DB
+	}
 	return &Service{
 		db:             opts.DB,
+		readerDB:       readerDB,
 		admission:      adm,
 		nowFn:          nowFn,
 		persistenceTTL: ttl,
@@ -532,7 +539,7 @@ func (s *Service) loadEntryLocked(ctx context.Context, scopeKey string) (Entry, 
 
 	var agentKind, stamp, modelsRaw, statusRaw, updatedRaw string
 	var retryRaw sql.NullString
-	err := s.db.QueryRowContext(ctx, `
+	err := s.readerDB.QueryRowContext(ctx, `
 		SELECT agent_kind, input_stamp, models_json, status, retry_after, updated_at
 		FROM chat_model_catalog WHERE scope_key = ?`, scopeKey,
 	).Scan(&agentKind, &stamp, &modelsRaw, &statusRaw, &retryRaw, &updatedRaw)

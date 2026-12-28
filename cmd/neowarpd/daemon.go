@@ -558,6 +558,7 @@ func (d *Daemon) scheduleDBShrink(delay time.Duration) {
 			return
 		}
 		sctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = d.db.Optimize(sctx)
 		_ = d.db.ShrinkMemory(sctx)
 		cancel()
 		debug.FreeOSMemory()

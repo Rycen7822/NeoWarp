@@ -21,6 +21,7 @@ import (
 
 type Options struct {
 	DB            *sql.DB
+	ReaderDB      *sql.DB
 	DataDir       string
 	WSLProbe      WSLDistroLister
 	SSHConfigPath string
@@ -33,6 +34,7 @@ const wslDiscoveryCacheTTL = 12 * time.Second
 
 type Service struct {
 	db              *sql.DB
+	readerDB        *sql.DB
 	dataDir         string
 	wslProbe        WSLDistroLister
 	sshConfigPath   string
@@ -70,8 +72,13 @@ func New(ctx context.Context, opts Options) (*Service, error) {
 		sshBin = defaultSSHBinary
 	}
 
+	readerDB := opts.ReaderDB
+	if readerDB == nil {
+		readerDB = opts.DB
+	}
 	s := &Service{
 		db:            opts.DB,
+		readerDB:      readerDB,
 		dataDir:       strings.TrimSpace(opts.DataDir),
 		wslProbe:      wslProbe,
 		sshConfigPath: strings.TrimSpace(opts.SSHConfigPath),
@@ -83,6 +90,13 @@ func New(ctx context.Context, opts Options) (*Service, error) {
 		return nil, err
 	}
 	return s, nil
+}
+
+func (s *Service) readDB() *sql.DB {
+	if s.readerDB != nil {
+		return s.readerDB
+	}
+	return s.db
 }
 
 // ListEnvironments returns local, dynamically discovered WSL 2 distros, saved
@@ -1191,7 +1205,7 @@ func (s *Service) loadAndSyncEnvironments(ctx context.Context) ([]Environment, e
 		}
 	}
 
-	rows, err := s.db.QueryContext(
+	rows, err := s.readDB().QueryContext(
 		ctx,
 		`SELECT id, kind, label, wsl_distro, ssh_config_json, auto_discovered, created_at, updated_at
 		 FROM runtime_environments`,
@@ -1249,7 +1263,7 @@ func (s *Service) resolveEnvironment(ctx context.Context, rawEnvID string) (Envi
 }
 
 func (s *Service) getEnvironment(ctx context.Context, envID string) (Environment, error) {
-	row := s.db.QueryRowContext(
+	row := s.readDB().QueryRowContext(
 		ctx,
 		`SELECT id, kind, label, wsl_distro, ssh_config_json, auto_discovered, created_at, updated_at
 		 FROM runtime_environments WHERE id = ?`,
@@ -1269,7 +1283,7 @@ func (s *Service) listProjects(ctx context.Context, includeHidden bool) ([]Proje
 		query += ` WHERE hidden_at IS NULL`
 	}
 	query += ` ORDER BY manual_order ASC, created_at ASC, id ASC`
-	rows, err := s.db.QueryContext(ctx, query)
+	rows, err := s.readDB().QueryContext(ctx, query)
 	if err != nil {
 		return nil, err
 	}
@@ -1293,7 +1307,7 @@ func listProjectsTx(ctx context.Context, tx *sql.Tx, includeHidden bool) ([]Proj
 }
 
 func (s *Service) getProject(ctx context.Context, projectID string) (Project, error) {
-	row := s.db.QueryRowContext(
+	row := s.readDB().QueryRowContext(
 		ctx,
 		`SELECT id, display_name, kind, icon_kind, icon_value, badge_color, manual_order, hidden_at, created_at, updated_at
 		 FROM projects WHERE id = ?`,
@@ -1321,7 +1335,7 @@ func getProjectTx(ctx context.Context, tx *sql.Tx, projectID string) (Project, e
 }
 
 func (s *Service) listHostSetups(ctx context.Context, visibleProjects map[string]struct{}) ([]ProjectHostSetup, error) {
-	rows, err := s.db.QueryContext(
+	rows, err := s.readDB().QueryContext(
 		ctx,
 		`SELECT id, project_id, env_id, root_path, default_base_ref, worktree_base_path, created_at, updated_at
 		 FROM project_host_setups ORDER BY created_at ASC, id ASC`,
@@ -1351,7 +1365,7 @@ func (s *Service) listHostSetups(ctx context.Context, visibleProjects map[string
 
 func (s *Service) getHostSetup(ctx context.Context, setupID string) (ProjectHostSetup, error) {
 	var hs ProjectHostSetup
-	err := s.db.QueryRowContext(
+	err := s.readDB().QueryRowContext(
 		ctx,
 		`SELECT id, project_id, env_id, root_path, default_base_ref, worktree_base_path, created_at, updated_at
 		 FROM project_host_setups WHERE id = ?`,
@@ -1381,14 +1395,14 @@ func (s *Service) resolveProjectHostSetup(
 	eid := strings.TrimSpace(envID)
 	var row *sql.Row
 	if eid != "" {
-		row = s.db.QueryRowContext(
+		row = s.readDB().QueryRowContext(
 			ctx,
 			`SELECT id, project_id, env_id, root_path, default_base_ref, worktree_base_path, created_at, updated_at
 			 FROM project_host_setups WHERE project_id = ? AND env_id = ?`,
 			pid, eid,
 		)
 	} else {
-		row = s.db.QueryRowContext(
+		row = s.readDB().QueryRowContext(
 			ctx,
 			`SELECT id, project_id, env_id, root_path, default_base_ref, worktree_base_path, created_at, updated_at
 			 FROM project_host_setups WHERE project_id = ? ORDER BY created_at ASC, id ASC LIMIT 1`,
@@ -1426,7 +1440,7 @@ func (s *Service) listWorkspaces(
 		query += ` WHERE archived_at IS NULL`
 	}
 	query += ` ORDER BY pinned DESC, is_main DESC, last_activity_at DESC, created_at ASC`
-	rows, err := s.db.QueryContext(ctx, query)
+	rows, err := s.readDB().QueryContext(ctx, query)
 	if err != nil {
 		return nil, err
 	}
@@ -1448,7 +1462,7 @@ func (s *Service) listWorkspaces(
 }
 
 func (s *Service) getWorkspace(ctx context.Context, workspaceID string) (Workspace, error) {
-	row := s.db.QueryRowContext(
+	row := s.readDB().QueryRowContext(
 		ctx,
 		`SELECT id, project_id, host_setup_id, env_id, path, branch, is_main, display_name,
 		        pinned, unread, note, last_activity_at, created_at, archived_at
@@ -1479,7 +1493,7 @@ func (s *Service) insertWorkspace(ctx context.Context, ws Workspace) (Workspace,
 }
 
 func (s *Service) findMainWorkspace(ctx context.Context, hostSetupID string) (Workspace, bool, error) {
-	row := s.db.QueryRowContext(
+	row := s.readDB().QueryRowContext(
 		ctx,
 		`SELECT id, project_id, host_setup_id, env_id, path, branch, is_main, display_name,
 		        pinned, unread, note, last_activity_at, created_at, archived_at
@@ -1497,7 +1511,7 @@ func (s *Service) findMainWorkspace(ctx context.Context, hostSetupID string) (Wo
 }
 
 func (s *Service) findWorkspaceByBranch(ctx context.Context, hostSetupID, branch string) (Workspace, bool, error) {
-	row := s.db.QueryRowContext(
+	row := s.readDB().QueryRowContext(
 		ctx,
 		`SELECT id, project_id, host_setup_id, env_id, path, branch, is_main, display_name,
 		        pinned, unread, note, last_activity_at, created_at, archived_at
@@ -1522,7 +1536,7 @@ func (s *Service) attachChatSessions(ctx context.Context, workspaces []Workspace
 	for i, ws := range workspaces {
 		wsIndex[ws.ID] = i
 	}
-	rows, err := s.db.QueryContext(
+	rows, err := s.readDB().QueryContext(
 		ctx,
 		`SELECT
 			cs.id,
@@ -1662,7 +1676,7 @@ func (s *Service) rescanProjectWorktrees(ctx context.Context, projectID string) 
 }
 
 func (s *Service) findExistingProjectByEnvPath(ctx context.Context, env Environment, rootPath string) (string, bool) {
-	rows, err := s.db.QueryContext(
+	rows, err := s.readDB().QueryContext(
 		ctx,
 		`SELECT project_id, root_path FROM project_host_setups WHERE env_id = ?`,
 		env.ID,

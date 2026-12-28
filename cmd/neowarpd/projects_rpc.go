@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"path/filepath"
@@ -26,9 +27,14 @@ func (d *Daemon) ensureProjectsService(ctx context.Context) (*projects.Service, 
 	if err != nil {
 		return nil, err
 	}
+	var readerDB *sql.DB
+	if d.db != nil {
+		readerDB, _ = d.db.ReaderDB()
+	}
 	svc, err := projects.New(ctx, projects.Options{
-		DB:      db,
-		DataDir: d.cfg.DataDir,
+		DB:       db,
+		ReaderDB: readerDB,
+		DataDir:  d.cfg.DataDir,
 	})
 	if err != nil {
 		return nil, err

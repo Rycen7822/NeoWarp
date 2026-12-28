@@ -221,6 +221,7 @@ func (ps *PanelState) SetShowRawSource(showRaw bool) {
 		}
 		ps.editorState.Buffer.SetLanguage(lang)
 		ps.editorState.Buffer.Reset(rawSrc)
+		ps.editorState.Buffer.ClearHistory()
 		ps.editorState.Refresh()
 	}
 	ps.dataShowRawSig.Set(showRaw)

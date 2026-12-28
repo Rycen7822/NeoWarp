@@ -307,3 +307,68 @@ func TestCacheSizeShrinkMemoryAndIndexedQueryPlans(t *testing.T) {
 		t.Fatalf("ListSessions plan scanned or used temp b-tree:\n%s", p4)
 	}
 }
+
+func TestOpenEnsuresQueryStatsAndPendingPromptIndexPlan(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "stats.db")
+
+	st1, err := Open(ctx, OpenOptions{Path: dbPath})
+	if err != nil {
+		t.Fatalf("Open(1): %v", err)
+	}
+	t.Cleanup(func() { _ = st1.Close() })
+	w1, err := st1.WriterDB()
+	if err != nil {
+		t.Fatalf("WriterDB: %v", err)
+	}
+	now := "2026-12-29T00:00:00Z"
+	if _, err := w1.ExecContext(ctx, `
+		INSERT INTO chat_sessions (id, workspace_dir, provider_kind, title, created_at, updated_at)
+		VALUES ('s1', '/tmp/ws', 'acp', 't1', ?, ?)`, now, now); err != nil {
+		t.Fatalf("insert chat_sessions: %v", err)
+	}
+	if _, err := w1.ExecContext(ctx, `
+		INSERT INTO chat_state (session_id, epoch, last_sequence, last_activity_at)
+		VALUES ('s1', 'ep1', 1, ?)`, now); err != nil {
+		t.Fatalf("insert chat_state: %v", err)
+	}
+	if _, err := w1.ExecContext(ctx, `
+		INSERT INTO chat_items (
+			session_id, epoch, item_id, ordinal, revision, sequence, kind, role,
+			lifecycle_state, payload_json, created_at, updated_at
+		) VALUES ('s1', 'ep1', 'it1', 1, 1, 1, 'message', 'user', 'done', '{"text":"hi"}', ?, ?)`,
+		now, now); err != nil {
+		t.Fatalf("insert chat_items: %v", err)
+	}
+	if err := st1.Close(); err != nil {
+		t.Fatalf("Close(1): %v", err)
+	}
+
+	st2, err := Open(ctx, OpenOptions{Path: dbPath})
+	if err != nil {
+		t.Fatalf("Open(2): %v", err)
+	}
+	defer st2.Close()
+
+	r2, err := st2.ReaderDB()
+	if err != nil {
+		t.Fatalf("ReaderDB: %v", err)
+	}
+	var statRows int
+	if err := r2.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_stat1`).Scan(&statRows); err != nil || statRows == 0 {
+		t.Fatalf("sqlite_stat1 count = (%d, %v), want > 0", statRows, err)
+	}
+	if err := st2.Optimize(ctx); err != nil {
+		t.Fatalf("Optimize: %v", err)
+	}
+	plan := explainPlan(t, r2, `
+		SELECT 1 FROM chat_items ci
+		WHERE ci.session_id = ? AND ci.epoch = ?
+		  AND ci.kind IN ('approval', 'question')
+		  AND ci.lifecycle_state = 'pending'`,
+		"s1", "ep1",
+	)
+	if !strings.Contains(plan, "idx_chat_items_pending_prompts") || strings.Contains(plan, "SCAN") {
+		t.Fatalf("pending prompt query missed partial index:\n%s", plan)
+	}
+}

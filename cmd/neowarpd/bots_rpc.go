@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -43,8 +44,13 @@ func (d *Daemon) ensureBotsService(ctx context.Context) (*botsservice.Service, e
 	if err != nil {
 		return nil, err
 	}
+	var readerDB *sql.DB
+	if d.db != nil {
+		readerDB, _ = d.db.ReaderDB()
+	}
 	svc, err := botsservice.New(ctx, botsservice.Options{
 		DB:            db,
+		ReaderDB:      readerDB,
 		DataDir:       d.cfg.DataDir,
 		Policy:        d.policyEngine(),
 		UIExecutor:    d.effectiveUIExecutor(),
@@ -385,9 +391,7 @@ func (d *Daemon) botLiveBadgeCounts(ctx context.Context) (map[string]int, map[st
 			}
 		}
 	}
-	d.svcMu.Lock()
-	db, err := d.ensureLazyDBLocked(ctx)
-	d.svcMu.Unlock()
+	db, err := d.readOnlyDB(ctx)
 	if err != nil || db == nil {
 		return needs, running
 	}

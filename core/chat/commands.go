@@ -181,13 +181,17 @@ func (s *Service) loadPersistedCommands(
 	if s == nil || s.db == nil || scopeKey == "" {
 		return nil, false, false
 	}
+	rdb := s.readerDB
+	if rdb == nil {
+		rdb = s.db
+	}
 	var raw string
 	var fromInt int
-	err := s.db.QueryRowContext(ctx, `
+	err := rdb.QueryRowContext(ctx, `
 		SELECT commands_json, from_agent FROM chat_command_cache WHERE scope_key = ?`, scopeKey,
 	).Scan(&raw, &fromInt)
 	if err != nil {
-		err = s.db.QueryRowContext(ctx, `
+		err = rdb.QueryRowContext(ctx, `
 			SELECT commands_json, from_agent FROM chat_command_cache
 			WHERE provider_kind = ? AND wsl_distro = ? AND account_key = ?
 			ORDER BY updated_at DESC LIMIT 1`,

@@ -782,7 +782,7 @@ func buildLiveTurnSnapshotLocked(
 				c := *ts.exitCode
 				exitCode = &c
 			}
-			_, _, wireOutput, wireRawOutput := encodeToolPayloadForStorage(toolPayloadInput{
+			_, wireOutput, wireRawOutput := encodeToolPayloadForWire(toolPayloadInput{
 				toolName:   ts.toolName,
 				rawInput:   ts.rawInput,
 				rawOutput:  ts.rawOutput,
@@ -4186,7 +4186,16 @@ func compactRawToolOutput(raw json.RawMessage, effectiveOutput, diffPatch string
 	return b
 }
 
+func encodeToolPayloadForWire(in toolPayloadInput) (string, string, json.RawMessage) {
+	payloadJSON, _, previewOutput, compactedRaw := encodeToolPayloadCommon(in, false)
+	return payloadJSON, previewOutput, compactedRaw
+}
+
 func encodeToolPayloadForStorage(in toolPayloadInput) (string, []byte, string, json.RawMessage) {
+	return encodeToolPayloadCommon(in, true)
+}
+
+func encodeToolPayloadCommon(in toolPayloadInput, compressBlob bool) (string, []byte, string, json.RawMessage) {
 	effectiveOutput := in.output
 	if strings.TrimSpace(effectiveOutput) == "" {
 		effectiveOutput = extractRawOutputText(in.rawOutput)
@@ -4194,7 +4203,9 @@ func encodeToolPayloadForStorage(in toolPayloadInput) (string, []byte, string, j
 	var outputBlob []byte
 	previewOutput := effectiveOutput
 	if len(effectiveOutput) > maxInlineToolOutputBytes {
-		outputBlob = chatjournal.CompressOutputBlob(effectiveOutput)
+		if compressBlob {
+			outputBlob = chatjournal.CompressOutputBlob(effectiveOutput)
+		}
 		previewOutput = truncateToolOutputHeadTail(effectiveOutput, toolPreviewHeadBytes, toolPreviewTailBytes)
 	}
 	compactedRaw := compactRawToolOutput(in.rawOutput, effectiveOutput, in.diffPatch)
@@ -4246,7 +4257,7 @@ func encodeToolPayloadForStorage(in toolPayloadInput) (string, []byte, string, j
 }
 
 func encodeToolPayload(in toolPayloadInput) string {
-	payloadJSON, _, _, _ := encodeToolPayloadForStorage(in)
+	payloadJSON, _, _ := encodeToolPayloadForWire(in)
 	return payloadJSON
 }
 

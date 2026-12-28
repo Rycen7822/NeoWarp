@@ -142,7 +142,7 @@ func NewService(opts ServiceOptions) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	cat, err := catalog.NewService(catalog.ServiceOptions{DB: opts.DB})
+	cat, err := catalog.NewService(catalog.ServiceOptions{DB: opts.DB, ReaderDB: readerDB})
 	if err != nil {
 		return nil, err
 	}

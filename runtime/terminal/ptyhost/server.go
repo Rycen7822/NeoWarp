@@ -29,10 +29,13 @@ import (
 )
 
 const (
-	defaultGraceTimeout   = 30 * time.Second
-	defaultIdleTimeout    = 30 * time.Second
-	defaultNotifyQueue    = 4096
-	mirrorFloodPaceWindow = 4 * time.Millisecond
+	defaultGraceTimeout    = 30 * time.Second
+	defaultIdleTimeout     = 30 * time.Second
+	defaultNotifyQueue     = 4096
+	mirrorFloodPaceWindow  = 4 * time.Millisecond
+	mirrorFloodDeltaBytes  = 2048
+	mirrorFloodBurstBytes  = 8192
+	mirrorFloodBurstWindow = 25 * time.Millisecond
 )
 
 type ServerConfig struct {
@@ -625,15 +628,17 @@ func (s *Server) handleAttach(ctx context.Context, raw json.RawMessage) (any, er
 	set[hs.id] = struct{}{}
 	s.mu.Unlock()
 
-	go s.pumpMirrorFrames(hs.id, am)
-
 	dims := hs.session.Dimensions()
+	win32Input := hs.session.Win32InputMode()
 	var activeProcs uint32
 	if hs.job != nil {
 		if cnt, err := hs.job.ActiveProcessCount(); err == nil {
 			activeProcs = cnt
 		}
 	}
+
+	go s.pumpMirrorFrames(hs.id, am)
+
 	return AttachResult{
 		SessionID:       hs.id,
 		PID:             hs.pid,
@@ -649,7 +654,7 @@ func (s *Server) handleAttach(ctx context.Context, raw json.RawMessage) (any, er
 		PromptCount:     promptCount,
 		PromptPhase:     promptPhase,
 		LastExitCode:    lastExitCode,
-		Win32InputMode:  hs.session.Win32InputMode(),
+		Win32InputMode:  win32Input,
 		LiveEnv:         liveEnv,
 		Exited:          exited,
 		ExitCode:        exitCode,
@@ -659,7 +664,12 @@ func (s *Server) handleAttach(ctx context.Context, raw json.RawMessage) (any, er
 
 func (s *Server) pumpMirrorFrames(sessionID string, am *attachedMirror) {
 	defer close(am.doneCh)
-	var lastDeltaAt time.Time
+	var (
+		lastDeltaAt   time.Time
+		burstStartAt  time.Time
+		burstBytes    int
+		lastDeltaSize int
+	)
 	exitSent := false
 	emitQueued := func() bool {
 		am.mirror.Enqueue()
@@ -675,7 +685,15 @@ func (s *Server) pumpMirrorFrames(sessionID string, am *attachedMirror) {
 				return false
 			}
 			if f.Kind == core.FrameDelta {
-				lastDeltaAt = time.Now()
+				now := time.Now()
+				lastDeltaAt = now
+				lastDeltaSize = len(f.Payload)
+				if burstStartAt.IsZero() || now.Sub(burstStartAt) > mirrorFloodBurstWindow {
+					burstStartAt = now
+					burstBytes = lastDeltaSize
+				} else {
+					burstBytes += lastDeltaSize
+				}
 			}
 		}
 	}
@@ -701,7 +719,8 @@ func (s *Server) pumpMirrorFrames(sessionID string, am *attachedMirror) {
 			}
 			_ = s.rpc.NotifyConn(am.conn, NotifyExit, ExitNotification{SessionID: sessionID, ExitCode: code})
 		case <-am.mirror.Notify():
-			if !lastDeltaAt.IsZero() {
+			flooding := lastDeltaSize > mirrorFloodDeltaBytes || burstBytes >= mirrorFloodBurstBytes
+			if flooding && !lastDeltaAt.IsZero() {
 				if wait := mirrorFloodPaceWindow - time.Since(lastDeltaAt); wait > 0 {
 					timer := time.NewTimer(wait)
 					select {

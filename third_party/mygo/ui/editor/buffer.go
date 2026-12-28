@@ -348,6 +348,17 @@ func (b *Buffer) Reset(text string) {
 	b.record(cs)
 }
 
+// ClearHistory drops prior change-log snapshots so closed or replaced
+// documents can be garbage collected while preserving the current text.
+func (b *Buffer) ClearHistory() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.undo, b.redo, b.openTx = nil, nil, nil
+	b.restarts, b.restartsText = nil, rope.Text{}
+	clear(b.log)
+	b.log = nil
+}
+
 // Set replaces the whole text as one edit, which Undo takes back.
 func (b *Buffer) Set(text string) {
 	b.mu.Lock()

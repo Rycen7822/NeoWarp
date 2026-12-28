@@ -100,12 +100,25 @@ type UpdateRequest struct {
 // and per-bot serialized mutation locks over SQLite and the local filesystem.
 type Manager struct {
 	db       *sql.DB
+	readerDB *sql.DB
 	botsRoot string
 	nowFn    func() time.Time
 	memory   *home.MemoryRecord
 
 	mu    sync.Mutex
 	locks map[string]*sync.Mutex
+}
+
+// SetReaderDB configures an optional read-only SQLite pool for Get and List queries.
+func (m *Manager) SetReaderDB(rdb *sql.DB) {
+	m.readerDB = rdb
+}
+
+func (m *Manager) readDB() *sql.DB {
+	if m.readerDB != nil {
+		return m.readerDB
+	}
+	return m.db
 }
 
 func NewManager(db *sql.DB, botsRoot string, nowFn func() time.Time) *Manager {
@@ -258,7 +271,7 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (Bot, error) {
 }
 
 func (m *Manager) Get(ctx context.Context, idOrSlug string) (Bot, error) {
-	row := m.db.QueryRowContext(ctx, botSelectPrefix+` WHERE id = ? OR slug = ? LIMIT 1`, idOrSlug, idOrSlug)
+	row := m.readDB().QueryRowContext(ctx, botSelectPrefix+` WHERE id = ? OR slug = ? LIMIT 1`, idOrSlug, idOrSlug)
 	bot, err := scanBot(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Bot{}, ErrBotNotFound
@@ -267,7 +280,7 @@ func (m *Manager) Get(ctx context.Context, idOrSlug string) (Bot, error) {
 }
 
 func (m *Manager) List(ctx context.Context) ([]Bot, error) {
-	rows, err := m.db.QueryContext(ctx, botSelectPrefix+` ORDER BY updated_at DESC, id ASC`)
+	rows, err := m.readDB().QueryContext(ctx, botSelectPrefix+` ORDER BY updated_at DESC, id ASC`)
 	if err != nil {
 		return nil, err
 	}

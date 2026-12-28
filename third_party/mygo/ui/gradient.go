@@ -205,6 +205,11 @@ func (p *Painter) FillConicGradient(r Rect, g ConicGradient, radius float32) {
 	p.fillGradient(r, &g, p.radii(radius))
 }
 
+// FillStripes paints r with repeating stripes g, its corners rounded by radius.
+func (p *Painter) FillStripes(r Rect, g Stripes, radius float32) {
+	p.fillGradient(r, g, p.radii(radius))
+}
+
 // fillGradient paints r with g, its corners rounded by radii in pixels.
 func (p *Painter) fillGradient(r Rect, g Gradient, radii [4]float32) {
 	op := scene.Op{Kind: scene.OpFill, Rect: p.snap(r), Radii: radii, Continuous: continuousCorners}

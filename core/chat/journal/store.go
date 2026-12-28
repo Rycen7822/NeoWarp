@@ -410,6 +410,32 @@ func (s *Store) UpsertItems(ctx context.Context, items []Item) error {
 			activity time.Time
 		}
 		updates := make(map[string]stateUpdate, 1)
+		const upsertSQL = `
+			INSERT INTO chat_items (
+				session_id, epoch, item_id, ordinal, revision, sequence, turn_item_id,
+				kind, role, producer_agent_id, producer_parent_ref, lifecycle_state,
+				payload_json, output_blob, created_at, updated_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(session_id, epoch, item_id) DO UPDATE SET
+				revision = chat_items.revision + 1,
+				turn_item_id = excluded.turn_item_id,
+				kind = excluded.kind,
+				role = excluded.role,
+				producer_agent_id = excluded.producer_agent_id,
+				producer_parent_ref = excluded.producer_parent_ref,
+				lifecycle_state = excluded.lifecycle_state,
+				payload_json = excluded.payload_json,
+				output_blob = excluded.output_blob,
+				updated_at = excluded.updated_at`
+		var upsertStmt *sql.Stmt
+		if len(prepared) > 1 {
+			var perr error
+			upsertStmt, perr = tx.PrepareContext(ctx, upsertSQL)
+			if perr != nil {
+				return perr
+			}
+			defer upsertStmt.Close()
+		}
 		for _, item := range prepared {
 			curEpoch, checked := checkedEpochs[item.SessionID]
 			if !checked {
@@ -427,29 +453,20 @@ func (s *Store) UpsertItems(ctx context.Context, items []Item) error {
 			if curEpoch != "" && curEpoch != item.Epoch {
 				return ErrStaleEpoch
 			}
-			if _, err := tx.ExecContext(ctx, `
-				INSERT INTO chat_items (
-					session_id, epoch, item_id, ordinal, revision, sequence, turn_item_id,
-					kind, role, producer_agent_id, producer_parent_ref, lifecycle_state,
-					payload_json, output_blob, created_at, updated_at
-				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-				ON CONFLICT(session_id, epoch, item_id) DO UPDATE SET
-					revision = chat_items.revision + 1,
-					turn_item_id = excluded.turn_item_id,
-					kind = excluded.kind,
-					role = excluded.role,
-					producer_agent_id = excluded.producer_agent_id,
-					producer_parent_ref = excluded.producer_parent_ref,
-					lifecycle_state = excluded.lifecycle_state,
-					payload_json = excluded.payload_json,
-					output_blob = excluded.output_blob,
-					updated_at = excluded.updated_at`,
+			args := []any{
 				item.SessionID, item.Epoch, item.ItemID, item.Ordinal, item.Revision, item.Sequence,
 				NullableText(item.TurnItemID), string(item.Kind), item.Role,
 				NullableText(item.ProducerAgentID), NullableText(item.ProducerParentRef),
 				item.LifecycleState, item.PayloadJSON, item.OutputBlob,
 				FormatTime(item.CreatedAt), FormatTime(item.UpdatedAt),
-			); err != nil {
+			}
+			var err error
+			if upsertStmt != nil {
+				_, err = upsertStmt.ExecContext(ctx, args...)
+			} else {
+				_, err = tx.ExecContext(ctx, upsertSQL, args...)
+			}
+			if err != nil {
 				return err
 			}
 			up := updates[item.SessionID]
@@ -480,18 +497,25 @@ func (s *Store) UpsertItems(ctx context.Context, items []Item) error {
 	})
 }
 
+var outputBlobGzipPool = sync.Pool{
+	New: func() any {
+		return gzip.NewWriter(io.Discard)
+	},
+}
+
 // CompressOutputBlob gzip-compresses oversized tool output for compact storage in output_blob.
 func CompressOutputBlob(text string) []byte {
 	if text == "" {
 		return nil
 	}
 	var buf bytes.Buffer
-	gw := gzip.NewWriter(&buf)
-	if _, err := gw.Write([]byte(text)); err != nil {
-		_ = gw.Close()
-		return nil
-	}
-	if err := gw.Close(); err != nil {
+	gw := outputBlobGzipPool.Get().(*gzip.Writer)
+	gw.Reset(&buf)
+	_, werr := io.WriteString(gw, text)
+	cerr := gw.Close()
+	gw.Reset(io.Discard)
+	outputBlobGzipPool.Put(gw)
+	if werr != nil || cerr != nil {
 		return nil
 	}
 	return buf.Bytes()

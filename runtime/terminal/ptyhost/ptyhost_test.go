@@ -576,3 +576,24 @@ func TestPTYHostListOrphanSessionsAndAutoRedial(t *testing.T) {
 		t.Fatalf("orphan dims = %dx%d, want 104x32", orphans[0].Summary.Cols, orphans[0].Summary.Rows)
 	}
 }
+
+func TestMirrorConnAcceptsOversizedSingleFullFrameWithoutResync(t *testing.T) {
+	mc := newMirrorConn(nil, "sess-oversize", terminal.ShellIntegrationHooks{})
+	payload := bytes.Repeat([]byte("A"), maxMirrorQueueBytes+(1<<20))
+	mc.frameMu.Lock()
+	needResync := mc.enqueueCompleteFrameLocked(readyFrame{
+		kind:    uint8(core.FrameFull),
+		cols:    120,
+		rows:    40,
+		payload: payload,
+	})
+	readyCount := len(mc.ready)
+	readyBytes := mc.frameBytes
+	mc.frameMu.Unlock()
+	if needResync {
+		t.Fatal("oversized single FrameFull triggered resync loop")
+	}
+	if readyCount != 1 || readyBytes != len(payload) {
+		t.Fatalf("ready=%d bytes=%d, want 1/%d", readyCount, readyBytes, len(payload))
+	}
+}

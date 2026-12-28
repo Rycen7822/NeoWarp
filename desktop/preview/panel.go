@@ -323,6 +323,7 @@ func (ps *PanelState) applyTextResult(link ResolvedLink, res TextLoadResult) {
 	}
 	ps.editorState.Buffer.SetLanguage(res.Language)
 	ps.editorState.Buffer.Reset(res.Content)
+	ps.editorState.Buffer.ClearHistory()
 	if link.Line > 0 {
 		col := 0
 		if link.Column > 0 {
@@ -596,6 +597,7 @@ func (ps *PanelState) ClearPreview() {
 	ps.editorState.NoActiveLine = true
 	ps.editorState.Buffer.SetLanguage(nil)
 	ps.editorState.Buffer.Reset("")
+	ps.editorState.Buffer.ClearHistory()
 	ps.dataShowRawSig.Set(false)
 	ps.publishFullSignals(ModeEmpty, "", "", false, nil)
 }

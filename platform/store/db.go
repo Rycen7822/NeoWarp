@@ -172,6 +172,9 @@ func Open(ctx context.Context, opts OpenOptions) (*Store, error) {
 	if err := ensurePerfIndexes(ctx, writer); err != nil {
 		return nil, fmt.Errorf("ensure perf indexes: %w", err)
 	}
+	if err := ensureQueryStats(ctx, writer); err != nil {
+		return nil, fmt.Errorf("ensure query stats: %w", err)
+	}
 
 	readerDSN := buildSQLiteURI(absPath, true, busyMs)
 	reader, err = sql.Open("sqlite", readerDSN)
@@ -335,6 +338,41 @@ func (s *Store) ShrinkMemory(ctx context.Context) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// Optimize refreshes SQLite query planner statistics via PRAGMA optimize.
+func (s *Store) Optimize(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	if s.closed {
+		return ErrClosed
+	}
+	if s.writer == nil {
+		return nil
+	}
+	_, err := s.writer.ExecContext(ctx, "PRAGMA optimize;")
+	return err
+}
+
+func ensureQueryStats(ctx context.Context, writer *sql.DB) error {
+	var hasStat1 int
+	_ = writer.QueryRowContext(
+		ctx,
+		`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sqlite_stat1' LIMIT 1`,
+	).Scan(&hasStat1)
+	if hasStat1 == 0 {
+		var hasItems int
+		_ = writer.QueryRowContext(ctx, `SELECT 1 FROM chat_items LIMIT 1`).Scan(&hasItems)
+		if hasItems == 1 {
+			_, err := writer.ExecContext(ctx, "ANALYZE;")
+			return err
+		}
+	}
+	_, err := writer.ExecContext(ctx, "PRAGMA optimize;")
+	return err
 }
 
 func ensurePerfIndexes(ctx context.Context, writer *sql.DB) error {

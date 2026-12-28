@@ -276,3 +276,24 @@ func TestReloadChange(t *testing.T) {
 		}
 	}
 }
+
+func TestBufferClearHistoryDropsPriorLogSnapshots(t *testing.T) {
+	b := NewBuffer("")
+	for i := range 12 {
+		b.Reset(strings.Repeat("payload line\n", 100+i))
+		b.ClearHistory()
+	}
+	b.Reset("")
+	b.ClearHistory()
+	b.mu.Lock()
+	logLen := len(b.log)
+	undoLen := len(b.undo)
+	b.mu.Unlock()
+	if logLen != 0 || undoLen != 0 {
+		t.Fatalf("ClearHistory retained log=%d undo=%d, want 0/0", logLen, undoLen)
+	}
+	b.Edit(Edit{Start: 0, End: 0, Text: "fresh\n"})
+	if got := b.String(); got != "fresh\n" {
+		t.Fatalf("String() after ClearHistory+Edit = %q, want %q", got, "fresh\n")
+	}
+}

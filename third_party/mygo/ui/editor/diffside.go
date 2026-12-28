@@ -165,9 +165,23 @@ func (s *diffSide) paintBlock(p *ui.Painter, ed *editor, b *block, r ui.Rect, to
 		corner := [2]float64{float64(text.X), float64(ed.r.Y) + top + float64(b.height) - ed.scrollY}
 		c := ct.Text.Alpha(0.07)
 		p.Clip(text, 0, func() {
-			fillerStripes(p.Visible(), corner, func(from, to [2]float32) {
-				p.StrokePolyline([][2]float32{from, to}, 1, c)
-			})
+			v := p.Visible()
+			if v.W <= 0 || v.H <= 0 {
+				return
+			}
+			const periodAxis = 8.0
+			const periodPerp = periodAxis / math.Sqrt2
+			shift := math.Mod((float64(v.X)+float64(v.Y))-(corner[0]+corner[1]-0.5*math.Sqrt2), periodAxis)
+			if shift < 0 {
+				shift += periodAxis
+			}
+			quad := ui.Rect{X: v.X, Y: v.Y - float32(shift), W: v.W, H: v.H + float32(shift)}
+			p.FillStripes(quad, ui.Stripes{
+				Color: c,
+				Width: 1,
+				Gap:   float32(periodPerp - 1),
+				Angle: 45,
+			}, 0)
 		})
 	case blockAnnotation:
 		// With connectors, what is under a changed line takes its tint, so

@@ -16,10 +16,11 @@ import (
 )
 
 const (
-	maxMirrorQueueBytes   = 4 << 20
-	activeProcsCacheTTL   = 2 * time.Second
-	maxAutoRedialAttempts = 3
-	autoRedialDialTimeout = 800 * time.Millisecond
+	maxMirrorQueueBytes     = 4 << 20
+	maxMirrorFullFrameBytes = 32 << 20
+	activeProcsCacheTTL     = 2 * time.Second
+	maxAutoRedialAttempts   = 3
+	autoRedialDialTimeout   = 800 * time.Millisecond
 )
 
 type Client struct {
@@ -590,7 +591,7 @@ func (m *MirrorConn) enqueueCompleteFrameLocked(rf readyFrame) (needResync bool)
 		return false
 	}
 
-	if rf.kind == uint8(core.FrameFull) && len(rf.payload) <= maxMirrorQueueBytes {
+	if rf.kind == uint8(core.FrameFull) && len(rf.payload) <= maxMirrorFullFrameBytes {
 		m.ready = []readyFrame{rf}
 		m.frameBytes = len(rf.payload)
 		return false

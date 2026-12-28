@@ -60,6 +60,7 @@ type BotTurnRunner func(ctx context.Context, req BotTurnRequest) (BotTurnResult,
 
 type Options struct {
 	DB            *sql.DB
+	ReaderDB      *sql.DB
 	DataDir       string
 	Policy        *policy.Engine
 	UIExecutor    control.UIActionExecutor
@@ -135,6 +136,7 @@ func New(ctx context.Context, opts Options) (*Service, error) {
 		isSuspended = func() bool { return false }
 	}
 	mgr := bots.NewManager(opts.DB, filepath.Join(opts.DataDir, "bots"), nil)
+	mgr.SetReaderDB(opts.ReaderDB)
 	itemStore := items.NewStore(opts.DB, nil)
 	orch := control.NewOrchestrator(
 		opts.DB,
