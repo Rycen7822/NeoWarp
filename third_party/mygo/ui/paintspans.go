@@ -67,14 +67,13 @@ func (p *Painter) TextSpans(l *text.Layout, spans []Span, x, y float32, c style.
 	}
 	tn.looks = tn.looks[:0]
 	for i := range spans {
-		tn.looks = append(tn.looks, cstyle{})
-		p.e.styles.decodeConst(&tn.looks[i], spans[i].Style)
+		tn.looks = append(tn.looks, p.e.styles.attrID(spans[i].Style))
 	}
 	tn.spans = spans
 	tn.shadows, tn.strokes = tn.runLooks()
 	ts := textStyle{color: c}
 	tn.paintAll(p, l, x, y, &ts)
 	// Nothing of the app's is kept past the call.
-	clear(tn.looks)
+	tn.looks = tn.looks[:0]
 	tn.spans = nil
 }

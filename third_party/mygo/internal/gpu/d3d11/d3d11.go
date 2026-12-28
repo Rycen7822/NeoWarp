@@ -973,21 +973,51 @@ func (r *Renderer) newTexture(t *texture, w, h int, format uint32, pix []byte, b
 	return nil
 }
 
+// uploadAtlasBands uploads only populated vertical shelves of a to avoid
+// staging unused zero rows on unified-memory GPUs.
+func (r *Renderer) uploadAtlasBands(t *texture, a *scene.Atlas) {
+	bottom, top := a.UsedBands()
+	if bottom > a.H {
+		bottom = a.H
+	}
+	if top < bottom {
+		top = bottom
+	}
+	if bottom == 0 && top >= a.H {
+		return
+	}
+	stride := uintptr(a.W * a.BPP)
+	if bottom >= a.H || (bottom > 0 && top <= bottom) {
+		call(r.ctx, ctxUpdateSubresource, t.tex, 0, 0, uintptr(unsafe.Pointer(&a.Pix[0])), stride, 0)
+		return
+	}
+	if bottom > 0 {
+		b := box{Left: 0, Top: 0, Front: 0, Right: uint32(a.W), Bottom: uint32(bottom), Back: 1}
+		call(r.ctx, ctxUpdateSubresource, t.tex, 0, uintptr(unsafe.Pointer(&b)), uintptr(unsafe.Pointer(&a.Pix[0])), stride, 0)
+	}
+	if top < a.H {
+		b := box{Left: 0, Top: uint32(top), Front: 0, Right: uint32(a.W), Bottom: uint32(a.H), Back: 1}
+		src := a.Pix[top*a.W*a.BPP:]
+		call(r.ctx, ctxUpdateSubresource, t.tex, 0, uintptr(unsafe.Pointer(&b)), uintptr(unsafe.Pointer(&src[0])), stride, 0)
+	}
+}
+
 // syncAtlas uploads what changed in an atlas.
 func (r *Renderer) syncAtlas(t *texture, a *scene.Atlas, format uint32) error {
 	if a == nil {
 		return nil
 	}
 	if t.tex == 0 || t.gen != a.Generation() || t.w != a.W || t.h != a.H {
-		if err := r.newTexture(t, a.W, a.H, format, a.Pix, a.BPP); err != nil {
+		if err := r.newTexture(t, a.W, a.H, format, nil, a.BPP); err != nil {
 			return err
 		}
+		r.uploadAtlasBands(t, a)
 		t.gen, t.ver = a.Generation(), a.Version()
 		return nil
 	}
 	rects, full := a.Changes(t.gen, t.ver)
 	if full {
-		call(r.ctx, ctxUpdateSubresource, t.tex, 0, 0, uintptr(unsafe.Pointer(&a.Pix[0])), uintptr(a.W*a.BPP), 0)
+		r.uploadAtlasBands(t, a)
 	}
 	for _, rc := range rects {
 		b := box{Left: uint32(rc.Min.X), Top: uint32(rc.Min.Y), Front: 0, Right: uint32(rc.Max.X), Bottom: uint32(rc.Max.Y), Back: 1}
@@ -2170,6 +2200,24 @@ func (r *Renderer) hasLargeAtlas() bool {
 		(sys.ColorAtlas != nil && (sys.ColorAtlas.W >= atlasShrinkMinSide || sys.ColorAtlas.H >= atlasShrinkMinSide))
 }
 
+func (r *Renderer) hasLargeColorAtlas() bool {
+	if r.color.tex != 0 && (r.color.w >= atlasShrinkMinSide || r.color.h >= atlasShrinkMinSide) {
+		return true
+	}
+	sys := text.Shared()
+	return sys.ColorAtlas != nil && (sys.ColorAtlas.W >= atlasShrinkMinSide || sys.ColorAtlas.H >= atlasShrinkMinSide)
+}
+
+func (r *Renderer) shrinkLargeColorAtlas() {
+	text.Shared().ShrinkColorAtlas(atlasShrinkMinSide)
+	if r.color.tex != 0 && (r.color.w >= atlasShrinkMinSide || r.color.h >= atlasShrinkMinSide) {
+		free(&r.color.srv)
+		free(&r.color.tex)
+		r.color = texture{}
+		r.held = false
+	}
+}
+
 func (r *Renderer) shrinkLargeAtlases() {
 	text.Shared().ShrinkAtlases(atlasShrinkMinSide)
 	if r.mask.tex != 0 && (r.mask.w >= atlasShrinkMinSide || r.mask.h >= atlasShrinkMinSide) {
@@ -2271,7 +2319,7 @@ func (r *Renderer) trimIfIdle() {
 		r.idle.armed = false
 		r.idle.trimmed = true
 		r.trimIdle()
-		if r.hasLargeAtlas() {
+		if r.hasLargeColorAtlas() {
 			rem := idleAtlasShrinkDelay - since
 			if rem < time.Millisecond {
 				rem = time.Millisecond
@@ -2280,7 +2328,7 @@ func (r *Renderer) trimIfIdle() {
 		}
 		return
 	}
-	if r.idle.atlasShrunk || !r.hasLargeAtlas() {
+	if r.idle.atlasShrunk || !r.hasLargeColorAtlas() {
 		r.idle.armed = false
 		return
 	}
@@ -2291,7 +2339,7 @@ func (r *Renderer) trimIfIdle() {
 	r.idle.armed = false
 	r.idle.atlasShrunk = true
 	if r.setQuiet(true) && r.device != 0 && r.aside == "" {
-		r.shrinkLargeAtlases()
+		r.shrinkLargeColorAtlas()
 		r.trimDriver()
 	}
 }
@@ -2330,12 +2378,15 @@ func (r *Renderer) trimGPU() {
 	}
 	r.blurred = nil
 	r.used = 0
-	for _, t := range []*texture{&r.blurTmp[0], &r.blurTmp[1], &r.grab, &r.backdrop[0], &r.backdrop[1]} {
+	for _, t := range []*texture{&r.blurTmp[0], &r.blurTmp[1], &r.grab, &r.backdrop[0], &r.backdrop[1], &r.stops} {
 		free(&t.rtv)
 		free(&t.srv)
 		free(&t.tex)
 		*t = texture{}
 	}
+	r.stopsSRV = 0
+	free(&r.instBuf)
+	r.instCap = 0
 }
 
 func (r *Renderer) trimDriver() {

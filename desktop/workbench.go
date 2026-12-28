@@ -1702,11 +1702,12 @@ func (sh *Shell) renderCollapsibleBotsPane(tokens kit.Tokens) {
 
 func (sh *Shell) renderProjectsPanel(tokens kit.Tokens, collapsible bool) {
 	projects.Panel(projects.Props{
-		Tokens:      tokens,
-		State:       sh.wb.projectsState,
-		Actions:     sh.projectsActions(),
-		Title:       sh.tr.T(i18n.KeyProjectsTitle),
-		Collapsible: collapsible,
+		Tokens:       tokens,
+		State:        sh.wb.projectsState,
+		Actions:      sh.projectsActions(),
+		Title:        sh.tr.T(i18n.KeyProjectsTitle),
+		Collapsible:  collapsible,
+		WindowPaused: sh.windowPaused,
 	})
 }
 

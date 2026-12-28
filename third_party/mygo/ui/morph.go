@@ -110,7 +110,7 @@ func (e *engine) textColor(id nodeID, ts *textStyle, t *Theme) func(cluster int)
 		if k := tn.spanAt(cluster); k >= 0 {
 			if c := tn.spanStyle(k).TextColor; c.IsSet() {
 				return t.Resolve(c)
-			} else if a, ok := runFade(&tn.looks[k]); ok {
+			} else if a, ok := runFade(tn.look(k)); ok {
 				return base.Alpha(a)
 			}
 		}

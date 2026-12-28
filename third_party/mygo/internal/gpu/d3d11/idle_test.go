@@ -193,9 +193,12 @@ func TestVisibleLongIdleShrinksLargeAtlas(t *testing.T) {
 	sys := text.Shared()
 	for sys.ColorAtlas.W < atlasShrinkMinSide && sys.ColorAtlas.Grow() {
 	}
-	if sys.ColorAtlas.W < atlasShrinkMinSide {
-		t.Fatalf("ColorAtlas did not grow to %d: got %d", atlasShrinkMinSide, sys.ColorAtlas.W)
+	for sys.MaskAtlas.W < atlasShrinkMinSide && sys.MaskAtlas.Grow() {
 	}
+	if sys.ColorAtlas.W < atlasShrinkMinSide || sys.MaskAtlas.W < atlasShrinkMinSide {
+		t.Fatalf("atlases did not grow to %d: color=%d mask=%d", atlasShrinkMinSide, sys.ColorAtlas.W, sys.MaskAtlas.W)
+	}
+	maskWBefore := sys.MaskAtlas.W
 	s := &scene.Scene{
 		Width: 64, Height: 64,
 		Clear:      scene.Color{R: 255, G: 255, B: 255, A: 255},
@@ -224,10 +227,17 @@ func TestVisibleLongIdleShrinksLargeAtlas(t *testing.T) {
 	if r.color.tex != 0 {
 		t.Fatal("long idle did not release large GPU color atlas texture")
 	}
+	if sys.MaskAtlas.W != maskWBefore {
+		t.Fatalf("visible long idle shrank MaskAtlas: %d -> %d, want preserved", maskWBefore, sys.MaskAtlas.W)
+	}
 	if err := r.Render(s); err != nil {
 		t.Fatalf("Render after long-idle atlas shrink failed: %v", err)
 	}
 	if r.color.w != sys.ColorAtlas.W {
 		t.Fatalf("GPU color atlas width=%d, want %d", r.color.w, sys.ColorAtlas.W)
+	}
+	r.SetOccluded(true)
+	if sys.MaskAtlas.W >= atlasShrinkMinSide {
+		t.Fatalf("SetOccluded(true) did not shrink MaskAtlas: %dx%d", sys.MaskAtlas.W, sys.MaskAtlas.H)
 	}
 }

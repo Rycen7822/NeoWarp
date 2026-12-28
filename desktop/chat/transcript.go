@@ -221,7 +221,7 @@ func RenderTranscript(props TranscriptProps) ui.Element {
 					FollowAnimation(ui.Smooth).
 					MadeWhileShown(func(row *MessageRow) bool { return row.HasHeavyDiff() }).
 					EstimatedRowHeight(96).
-					Overscan(4).
+					Overscan(2).
 					Label("Chat messages").
 					Style(
 						s.Width(s.Fill),

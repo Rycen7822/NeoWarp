@@ -347,6 +347,18 @@ func call(obj uintptr, i int, args ...uintptr) uintptr {
 }
 
 //go:uintptrescapes
+func call2(obj uintptr, i int, a0, a1 uintptr) uintptr {
+	r, _, _ := syscall.SyscallN(vtable(obj, i), obj, a0, a1)
+	return r
+}
+
+//go:uintptrescapes
+func call4(obj uintptr, i int, a0, a1, a2, a3 uintptr) uintptr {
+	r, _, _ := syscall.SyscallN(vtable(obj, i), obj, a0, a1, a2, a3)
+	return r
+}
+
+//go:uintptrescapes
 func call5(obj uintptr, i int, a0, a1, a2, a3, a4 uintptr) uintptr {
 	r, _, _ := syscall.SyscallN(vtable(obj, i), obj, a0, a1, a2, a3, a4)
 	return r
@@ -438,11 +450,13 @@ type dwrite struct {
 	// wholes are the texts wrapping lately, shaped into one line, wrapFonts
 	// what wrapping them keeps for text formats (wrapWhole), textSeed seeds
 	// the hashes of their keys, and frame counts the frames.
-	wholes    map[wholeKey]*keptWhole
-	wrapFonts map[formatKey]*wrapFont
-	textSeed  maphash.Seed
-	frame     uint64
-	thin      map[uintptr]bool // whether a font face is too thin for antialiasing
+	wholes       map[wholeKey]*keptWhole
+	wrapFonts    map[formatKey]*wrapFont
+	wrapCJKFonts map[formatKey]*wrapFont
+	textSeed     maphash.Seed
+	frame        uint64
+	thin         map[uintptr]bool // whether a font face is too thin for antialiasing
+	modes        map[dwModeKey]dwModeEntry
 
 	// The system's settings for text (settings): its rendering parameters,
 	// the correction renderers apply, whether it smooths fonts with
@@ -465,7 +479,8 @@ type dwrite struct {
 	aliases map[string]string
 	names   []string
 
-	scratch []byte
+	scratch      []byte
+	alphaScratch []byte
 	// firsts is room for the code unit starting the cluster of each glyph of
 	// a run (run).
 	firsts []uint32
@@ -473,6 +488,15 @@ type dwrite struct {
 	fnCreateTextLayout func(this uintptr, text *uint16, n uint32, format uintptr, width, height float32, out *uintptr) uintptr
 	layoutDrawVtbl     uintptr
 	fnLayoutDraw       func(this, context, renderer uintptr, x, y float32) uintptr
+	analyzeObj         uintptr
+	fnAnalyze2         dwAnalyze2Fn
+	fnAnalyze1         dwAnalyze1Fn
+
+	glyphIndex    uint16
+	glyphAdvance  float32
+	glyphRun      dwGlyphRun
+	glyphRect     dwRect
+	glyphAnalysis uintptr
 
 	hitX, hitY   float32
 	hit          dwHitTestMetrics
@@ -551,23 +575,43 @@ type fontKey struct {
 	cell bool
 }
 
+type dwAnalyze2Fn func(
+	this uintptr, run *dwGlyphRun, transform, rendering, measuring, gridFit, antialias uintptr, x, y float32, out *uintptr,
+) uintptr
+type dwAnalyze1Fn func(
+	this uintptr, run *dwGlyphRun, pixelsPerDip float32, transform, rendering, measuring uintptr, x, y float32, out *uintptr,
+) uintptr
+
+type dwModeKey struct {
+	face  uintptr
+	size  float32
+	scale float32
+}
+
+type dwModeEntry struct {
+	mode    uintptr
+	gridFit uintptr
+}
+
 func newDWrite() (*dwrite, error) {
 	if err := procDWriteCreate.Find(); err != nil {
 		return nil, err
 	}
 	e := &dwrite{
-		exists:    map[string]bool{},
-		picks:     map[string]familyPick{},
-		formats:   map[formatKey]uintptr{},
-		fallbacks: map[string]uintptr{},
-		faces:     map[faceKey]dwFace{},
-		fonts:     map[fontKey]*Font{},
-		ascii:     map[formatKey]*asciiFont{},
-		wholes:    map[wholeKey]*keptWhole{},
-		wrapFonts: map[formatKey]*wrapFont{},
-		textSeed:  maphash.MakeSeed(),
-		thin:      map[uintptr]bool{},
-		aliases:   map[string]string{},
+		exists:       map[string]bool{},
+		picks:        map[string]familyPick{},
+		formats:      map[formatKey]uintptr{},
+		fallbacks:    map[string]uintptr{},
+		faces:        map[faceKey]dwFace{},
+		fonts:        map[fontKey]*Font{},
+		ascii:        map[formatKey]*asciiFont{},
+		wholes:       map[wholeKey]*keptWhole{},
+		wrapFonts:    map[formatKey]*wrapFont{},
+		wrapCJKFonts: map[formatKey]*wrapFont{},
+		textSeed:     maphash.MakeSeed(),
+		thin:         map[uintptr]bool{},
+		modes:        map[dwModeKey]dwModeEntry{},
+		aliases:      map[string]string{},
 	}
 	hr, _, _ := procDWriteCreate.Call(factoryTypeShared, uintptr(unsafe.Pointer(&iidIDWriteFactory)), uintptr(unsafe.Pointer(&e.factory)))
 	if failed(hr) || e.factory == 0 {
@@ -581,6 +625,16 @@ func newDWrite() (*dwrite, error) {
 	}
 	e.fnCreateTextLayout = method[func(this uintptr, text *uint16, n uint32, format uintptr, width, height float32, out *uintptr) uintptr](
 		e.factory, factoryCreateTextLayout)
+	if e.factory3 != 0 {
+		e.analyzeObj = e.factory3
+		e.fnAnalyze2 = method[dwAnalyze2Fn](e.factory3, factory3CreateGlyphRunAnalysis)
+	} else if e.factory2 != 0 {
+		e.analyzeObj = e.factory2
+		e.fnAnalyze2 = method[dwAnalyze2Fn](e.factory2, factory2CreateGlyphRunAnalysis)
+	} else {
+		e.analyzeObj = e.factory
+		e.fnAnalyze1 = method[dwAnalyze1Fn](e.factory, factoryCreateGlyphRunAnalysis)
+	}
 	buf := make([]uint16, 85)
 	if n, _, _ := procUserLocaleName.Call(uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf))); n > 0 {
 		e.locale = buf[:n]
@@ -1765,6 +1819,10 @@ func (e *dwrite) mode(f *Font, scale float32) (mode, gridFit uintptr) {
 	if e.aliased {
 		return renderingModeAliased, gridFitModeDefault
 	}
+	key := dwModeKey{face: f.native, size: f.Size, scale: scale}
+	if cached, ok := e.modes[key]; ok {
+		return cached.mode, cached.gridFit
+	}
 	mode, gridFit = renderingModeNaturalSymmetric, gridFitModeDefault
 	face, index := uintptr(0), 0
 	if e.factory3 != 0 {
@@ -1774,6 +1832,7 @@ func (e *dwrite) mode(f *Font, scale float32) (mode, gridFit uintptr) {
 		face, index = queryInterface(f.native, &iidIDWriteFontFace2), face2GetRecommendedRenderingMode
 	}
 	if face == 0 {
+		e.modes[key] = dwModeEntry{mode: mode, gridFit: gridFit}
 		return mode, gridFit
 	}
 	defer release(face)
@@ -1781,13 +1840,16 @@ func (e *dwrite) mode(f *Font, scale float32) (mode, gridFit uintptr) {
 	hr := method[func(this uintptr, size, dpiX, dpiY float32, transform uintptr, sideways int32, threshold, measuring, params uintptr, mode, gridFit *uint32) uintptr](face, index)(
 		face, f.Size, 96*scale, 96*scale, 0, 0, outlineThresholdAntialiased, measuringModeNatural, e.params, &m, &g)
 	if failed(hr) || m == 0 {
+		e.modes[key] = dwModeEntry{mode: mode, gridFit: gridFit}
 		return mode, gridFit
 	}
 	// Glyph run analyses draw no outlines, which large text recommends.
 	if m == renderingModeOutline {
 		m = renderingModeNaturalSymmetric
 	}
-	return uintptr(m), uintptr(g)
+	mode, gridFit = uintptr(m), uintptr(g)
+	e.modes[key] = dwModeEntry{mode: mode, gridFit: gridFit}
+	return mode, gridFit
 }
 
 // hidpiGrayscaleScale switches DirectWrite glyphs from 4B/px ClearType (ColorAtlas)
@@ -1813,7 +1875,7 @@ func (e *dwrite) positions(f *Font, scale float32, subpixel bool) (int, bool) {
 	case mode == renderingModeDownsampled:
 		return 2, true
 	case scale >= hidpiGrayscaleScale:
-		return 4, true
+		return 2, true
 	case mode == renderingModeNatural:
 		return 8, true
 	}
@@ -1871,14 +1933,20 @@ func (e *dwrite) unhintedGlyph(f *Font, id uint32, scale, dx float32, _ Shade, s
 // not at all (with IDWriteFactory2, from Windows 8.1).
 func (e *dwrite) hinted(f *Font, id uint32, scale, dx float32, subpixel, hint bool) bitmap {
 	e.settings()
-	index := uint16(id)
-	var advance float32
-	run := dwGlyphRun{fontFace: f.native, fontEmSize: f.Size * scale, glyphCount: 1, glyphIndices: &index, glyphAdvances: &advance}
+	e.glyphIndex = uint16(id)
+	e.glyphAdvance = 0
+	e.glyphRun = dwGlyphRun{
+		fontFace:      f.native,
+		fontEmSize:    f.Size * scale,
+		glyphCount:    1,
+		glyphIndices:  &e.glyphIndex,
+		glyphAdvances: &e.glyphAdvance,
+	}
 	if shifts, ok := f.data.(cellShifts); ok {
 		dx += shifts[id] * scale
 	}
 	if f.color {
-		if b, ok := e.colorGlyph(&run, dx); ok {
+		if b, ok := e.colorGlyph(&e.glyphRun, dx); ok {
 			return b
 		}
 	}
@@ -1887,7 +1955,7 @@ func (e *dwrite) hinted(f *Font, id uint32, scale, dx float32, subpixel, hint bo
 		gridFit = gridFitModeDisabled
 	}
 	subpixel = subpixel && e.useClearType(scale)
-	a, r, ok := e.analyzeAs(&run, dx, 0, mode, gridFit, subpixel)
+	a, r, ok := e.analyzeAs(&e.glyphRun, dx, 0, mode, gridFit, subpixel)
 	if !ok {
 		return bitmap{}
 	}
@@ -1921,20 +1989,29 @@ func (e *dwrite) subpixels(a uintptr, r dwRect) []byte {
 		e.scratch = make([]byte, n)
 	}
 	buf := e.scratch[:n]
-	if failed(call(a, glyphsCreateAlphaTexture, textureClearType3x1, uintptr(unsafe.Pointer(&r)), uintptr(unsafe.Pointer(&buf[0])), uintptr(n))) {
+	e.glyphRect = r
+	hr := call4(
+		a, glyphsCreateAlphaTexture, textureClearType3x1,
+		uintptr(unsafe.Pointer(&e.glyphRect)), uintptr(unsafe.Pointer(&buf[0])), uintptr(n),
+	)
+	if failed(hr) {
 		return nil
 	}
-	out := make([]byte, 4*w*h)
+	outLen := 4 * w * h
+	if cap(e.alphaScratch) < outLen {
+		e.alphaScratch = make([]byte, outLen)
+	}
+	out := e.alphaScratch[:outLen]
 	level := min(max(e.clearLevel, 0), 1)
 	for i := range w * h {
-		c := buf[3*i : 3*i+3]
+		c0, c1, c2 := buf[3*i], buf[3*i+1], buf[3*i+2]
 		if e.bgr {
-			c = []byte{c[2], c[1], c[0]}
+			c0, c2 = c2, c0
 		}
-		mean := (float32(c[0]) + float32(c[1]) + float32(c[2])) / 3
-		for k := range 3 {
-			out[4*i+k] = uint8(mean + (float32(c[k])-mean)*level + 0.5)
-		}
+		mean := (float32(c0) + float32(c1) + float32(c2)) / 3
+		out[4*i] = uint8(mean + (float32(c0)-mean)*level + 0.5)
+		out[4*i+1] = uint8(mean + (float32(c1)-mean)*level + 0.5)
+		out[4*i+2] = uint8(mean + (float32(c2)-mean)*level + 0.5)
 		out[4*i+3] = uint8(mean + 0.5)
 	}
 	return out
@@ -2051,33 +2128,28 @@ func (e *dwrite) analyze(run *dwGlyphRun, x, y float32) (uintptr, dwRect, bool) 
 // rendering mode and grid fitting, with ClearType if clearType, and the
 // bounds of its pixels.
 func (e *dwrite) analyzeAs(run *dwGlyphRun, x, y float32, mode, gridFit uintptr, clearType bool) (uintptr, dwRect, bool) {
-	var a uintptr
+	e.glyphAnalysis = 0
 	var hr uintptr
-	if e.factory2 != 0 {
+	if e.fnAnalyze2 != nil {
 		antialias := uintptr(antialiasModeGrayscale)
 		if clearType {
 			antialias = antialiasModeClearType
 		}
-		// IDWriteFactory3 takes the rendering modes of Windows 10 too.
-		f, index := e.factory2, factory2CreateGlyphRunAnalysis
-		if e.factory3 != 0 {
-			f, index = e.factory3, factory3CreateGlyphRunAnalysis
-		}
-		hr = method[func(this uintptr, run *dwGlyphRun, transform, rendering, measuring, gridFit, antialias uintptr, x, y float32, out *uintptr) uintptr](f, index)(
-			f, run, 0, mode, measuringModeNatural, gridFit, antialias, x, y, &a)
+		hr = e.fnAnalyze2(e.analyzeObj, run, 0, mode, measuringModeNatural, gridFit, antialias, x, y, &e.glyphAnalysis)
 	} else {
-		hr = method[func(this uintptr, run *dwGlyphRun, pixelsPerDip float32, transform, rendering, measuring uintptr, x, y float32, out *uintptr) uintptr](e.factory, factoryCreateGlyphRunAnalysis)(
-			e.factory, run, 1, 0, mode, measuringModeNatural, x, y, &a)
+		hr = e.fnAnalyze1(e.analyzeObj, run, 1, 0, mode, measuringModeNatural, x, y, &e.glyphAnalysis)
 	}
+	a := e.glyphAnalysis
 	if failed(hr) || a == 0 {
 		return 0, dwRect{}, false
 	}
-	var r dwRect
-	if failed(call(a, glyphsGetAlphaTextureBound, e.texture(mode, clearType), uintptr(unsafe.Pointer(&r)))) || r.right <= r.left || r.bottom <= r.top {
+	e.glyphRect = dwRect{}
+	if failed(call2(a, glyphsGetAlphaTextureBound, e.texture(mode, clearType), uintptr(unsafe.Pointer(&e.glyphRect)))) ||
+		e.glyphRect.right <= e.glyphRect.left || e.glyphRect.bottom <= e.glyphRect.top {
 		release(a)
 		return 0, dwRect{}, false
 	}
-	return a, r, true
+	return a, e.glyphRect, true
 }
 
 // texture returns the kind of texture a glyph run analysis gives: aliased
@@ -2094,9 +2166,18 @@ func (e *dwrite) texture(mode uintptr, clearType bool) uintptr {
 // alpha returns the coverage of an analyzed run's pixels in r.
 func (e *dwrite) alpha(a uintptr, r dwRect) []byte {
 	w, h := int(r.right-r.left), int(r.bottom-r.top)
-	out := make([]byte, w*h)
+	outLen := w * h
+	if cap(e.alphaScratch) < outLen {
+		e.alphaScratch = make([]byte, outLen)
+	}
+	out := e.alphaScratch[:outLen]
+	e.glyphRect = r
 	if e.factory2 != 0 || e.aliased {
-		if failed(call(a, glyphsCreateAlphaTexture, textureAliased1x1, uintptr(unsafe.Pointer(&r)), uintptr(unsafe.Pointer(&out[0])), uintptr(len(out)))) {
+		hr := call4(
+			a, glyphsCreateAlphaTexture, textureAliased1x1,
+			uintptr(unsafe.Pointer(&e.glyphRect)), uintptr(unsafe.Pointer(&out[0])), uintptr(outLen),
+		)
+		if failed(hr) {
 			return nil
 		}
 		return out
@@ -2106,7 +2187,11 @@ func (e *dwrite) alpha(a uintptr, r dwRect) []byte {
 		e.scratch = make([]byte, n)
 	}
 	buf := e.scratch[:n]
-	if failed(call(a, glyphsCreateAlphaTexture, textureClearType3x1, uintptr(unsafe.Pointer(&r)), uintptr(unsafe.Pointer(&buf[0])), uintptr(n))) {
+	hr := call4(
+		a, glyphsCreateAlphaTexture, textureClearType3x1,
+		uintptr(unsafe.Pointer(&e.glyphRect)), uintptr(unsafe.Pointer(&buf[0])), uintptr(n),
+	)
+	if failed(hr) {
 		return nil
 	}
 	for i := range out {
@@ -2670,6 +2755,7 @@ func (e *dwrite) dropWorkBufs() {
 	e.lineLefts = nil
 	e.leftSlices = nil
 	e.typesetUnits = nil
+	e.alphaScratch = nil
 }
 
 func (e *dwrite) forgetFonts() {
@@ -2677,6 +2763,8 @@ func (e *dwrite) forgetFonts() {
 	clear(e.ascii)
 	clear(e.wholes)
 	clear(e.wrapFonts)
+	clear(e.wrapCJKFonts)
+	clear(e.modes)
 	e.dropScratch()
 	e.dropWorkBufs()
 }

@@ -324,11 +324,14 @@ func (sb *spanBuilder) addSpan(text string, src, end int, exact bool, s spanStyl
 		sb.p.fading = true
 	}
 	// What the span leaves unset it takes from the paragraph.
-	st := style.Of(opt(weight != 0, style.FontWeight(weight)), opt(s.italic, style.Italic(true)),
-		opt(s.strike, style.Strikethrough(true)), opt(s.underline, style.Underline(true)),
-		opt(size != 0, style.FontSize(size)), opt(font != "", style.Font(font)),
-		opt(bg.IsSet(), style.Background(bg)), opt(bg.IsSet() && radius > 0, style.Radius(radius)),
-		opt(color.IsSet(), style.TextColor(color)))
+	var st style.Attr
+	if weight != 0 || s.italic || s.strike || s.underline || size != 0 || font != "" || bg.IsSet() || color.IsSet() {
+		st = style.Of(opt(weight != 0, style.FontWeight(weight)), opt(s.italic, style.Italic(true)),
+			opt(s.strike, style.Strikethrough(true)), opt(s.underline, style.Underline(true)),
+			opt(size != 0, style.FontSize(size)), opt(font != "", style.Font(font)),
+			opt(bg.IsSet(), style.Background(bg)), opt(bg.IsSet() && radius > 0, style.Radius(radius)),
+			opt(color.IsSet(), style.TextColor(color)))
+	}
 	p := sb.p
 	link := 0
 	if sb.note != "" {

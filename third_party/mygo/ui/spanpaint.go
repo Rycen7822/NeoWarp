@@ -56,7 +56,7 @@ func (g *glyphLook) at(cluster int) (style.Color, textShadow, textStroke) {
 			return style.Color{}, textShadow{}, textStroke{} // painted in another part
 		}
 		if k >= 0 {
-			ss := &g.tn.looks[k]
+			ss := g.tn.look(k)
 			fill = g.colors[k]
 			if ss.TextShadow != (textShadow{}) {
 				sh = ss.TextShadow
@@ -78,7 +78,7 @@ func (g *glyphLook) ownColor(cluster int) bool {
 		return false
 	}
 	k := g.tn.spanAt(cluster)
-	return k >= 0 && g.tn.looks[k].TextColor.IsSet()
+	return k >= 0 && g.tn.look(k).TextColor.IsSet()
 }
 
 // linkTextShadows and linkTextStrokes publish the painting of shadows and

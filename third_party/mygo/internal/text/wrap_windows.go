@@ -33,19 +33,34 @@ const keptWholeFrames = 8
 // wrapsFromWhole reports whether text of a style and spans, wrapped to width
 // in a direction, may be wrapped from its one line.
 func wrapsFromWhole(text []rune, style Style, spans []Span, width float32, rtl, wholeWords bool) bool {
-	return width > 0 && len(spans) == 0 && !rtl && !wholeWords && style.tabStop <= 0 && style.LetterSpacing == 0 && style.Features == "" &&
-		!keepsAnyWords(style.Lang, nil) && plainLatin(text) && !languageShapes(text, style.Lang)
+	if width <= 0 || len(spans) != 0 || rtl || wholeWords || style.tabStop > 0 ||
+		style.LetterSpacing != 0 || style.Features != "" || keepsAnyWords(style.Lang, nil) {
+		return false
+	}
+	if !writesHan(style.Lang) && languageShapes(text, style.Lang) {
+		return false
+	}
+	ok, _ := plainLatinOrCJK(text)
+	return ok
 }
 
 // wrapWhole wraps text from its one line, or returns nil for DirectWrite to
 // wrap it.
 func (e *dwrite) wrapWhole(text []rune, style Style, width float32) []shapedLine {
+	ok, hasCJK := plainLatinOrCJK(text)
+	if !ok {
+		return nil
+	}
 	family, custom := e.family(style.Family)
 	format := formatKey{style.Family, family, custom, style.weight(), style.Italic, style.FontSize(), style.Lang}
-	f := e.wrapFonts[format]
+	fontMap := e.wrapFonts
+	if hasCJK {
+		fontMap = e.wrapCJKFonts
+	}
+	f := fontMap[format]
 	if f == nil {
 		f = &wrapFont{}
-		e.wrapFonts[format] = f
+		fontMap[format] = f
 	}
 	if f.disagreed {
 		return nil
@@ -62,16 +77,69 @@ func (e *dwrite) wrapWhole(text []rune, style Style, width float32) []shapedLine
 	if w == nil {
 		return nil
 	}
+	var lines []shapedLine
+	if hasCJK {
+		lines = e.wrapWholeCJK(text, w, width)
+	} else {
+		lines = e.wrapWholeLatin(text, w, width)
+	}
+	if lines == nil {
+		return nil
+	}
+	f.lines++
+	if f.checked < wrapCheckedFirst || f.lines%wrapCheckedEvery == 0 {
+		shaped := e.shapeText(text, style, nil, width, false, false)
+		if !sameLines(lines, shaped) {
+			f.disagreed = true
+			return shaped
+		}
+		f.checked++
+	}
+	return lines
+}
+
+func (e *dwrite) emitWholeRuns(runMark int, w *shapedWhole, glyphs []Glyph, base, from, to int) []shapedRun {
+	if from >= to {
+		return nil
+	}
+	if w.fonts == nil {
+		return e.addRun(runMark, shapedRun{
+			font:   w.font,
+			start:  from,
+			end:    to,
+			glyphs: glyphs[from-base : to-base : to-base],
+		})
+	}
+	var runs []shapedRun
+	for i := from; i < to; {
+		rf := w.fonts[i]
+		j := i + 1
+		for j < to && w.fonts[j] == rf {
+			j++
+		}
+		runs = e.addRun(runMark, shapedRun{
+			font:   rf,
+			start:  i,
+			end:    j,
+			glyphs: glyphs[i-base : j-base : j-base],
+		})
+		i = j
+	}
+	return runs
+}
+
+func (e *dwrite) wrapWholeLatin(text []rune, w *shapedWhole, width float32) []shapedLine {
+	if w.fonts != nil {
+		return nil
+	}
 	n := len(text)
-	// As shapeText wraps.
 	limit := float64(width) + 1e-3
 	var lines []shapedLine
 	mark := len(e.shapeScratch.lines)
 	for start := 0; start < n; {
 		end, pen, plain := start, w.pens[start], true
-		last := rune(0) // the last character of the last word that fits
+		last := rune(0)
 		for i := start; i < n; {
-			// A word and the spaces after it, which take no room.
 			word := i
 			for i < n && text[i] != ' ' {
 				i++
@@ -90,13 +158,8 @@ func (e *dwrite) wrapWhole(text []rune, style Style, width float32) []shapedLine
 			end = i
 		}
 		if end == start || end < n && (!plain || !breaksAcross(last, text[end])) {
-			// The first word does not fit, the next may break inside, or
-			// the spaces before it may not break.
 			return nil
 		}
-		// DirectWrite shapes the whole text before breaking it into lines,
-		// whose glyphs keep their advances, and draws the spaces ending a
-		// line as a run of their own.
 		glyphs := e.glyphRoom(end - start)
 		for i := start; i < end; i++ {
 			glyphs[i-start] = Glyph{Font: w.font, ID: w.ids[i], X: float32(w.pens[i] - pen), Advance: w.advances[i], Cluster: i}
@@ -105,8 +168,8 @@ func (e *dwrite) wrapWhole(text []rune, style Style, width float32) []shapedLine
 		for spaces > start && text[spaces-1] == ' ' {
 			spaces--
 		}
-		var runs []shapedRun
 		runMark := len(e.shapeScratch.runs)
+		var runs []shapedRun
 		if spaces > start {
 			runs = e.addRun(runMark, shapedRun{font: w.font, start: start, end: spaces, glyphs: glyphs[: spaces-start : spaces-start]})
 		}
@@ -116,14 +179,93 @@ func (e *dwrite) wrapWhole(text []rune, style Style, width float32) []shapedLine
 		lines = e.addLine(mark, shapedLine{start: start, end: end, runs: runs})
 		start = end
 	}
-	f.lines++
-	if f.checked < wrapCheckedFirst || f.lines%wrapCheckedEvery == 0 {
-		shaped := e.shapeText(text, style, nil, width, false, false)
-		if !sameLines(lines, shaped) {
-			f.disagreed = true
-			return shaped
+	return lines
+}
+
+func nextCJKUnit(text []rune, i int) (end int, ok bool) {
+	n := len(text)
+	for i < n && isCJKOpeningPunct(text[i]) {
+		i++
+	}
+	if i >= n {
+		return n, false
+	}
+	r := text[i]
+	if isCJKIdeograph(r) {
+		i++
+		for i < n && isCJKClosingPunct(text[i]) {
+			i++
 		}
-		f.checked++
+		return i, true
+	}
+	if isCJKClosingPunct(r) {
+		return 0, false
+	}
+	wordStart := i
+	for i < n && text[i] != ' ' && !isCJKIdeograph(text[i]) && !isCJKOpeningPunct(text[i]) && !isCJKClosingPunct(text[i]) {
+		i++
+	}
+	if !plainWord(text[wordStart:i]) {
+		return 0, false
+	}
+	for i < n && isCJKClosingPunct(text[i]) {
+		i++
+	}
+	return i, true
+}
+
+func (e *dwrite) wrapWholeCJK(text []rune, w *shapedWhole, width float32) []shapedLine {
+	n := len(text)
+	limit := float64(width) + 1e-3
+	var lines []shapedLine
+	mark := len(e.shapeScratch.lines)
+	for start := 0; start < n; {
+		end, pen := start, w.pens[start]
+		for i := start; i < n; {
+			if text[i] == ' ' {
+				for i < n && text[i] == ' ' {
+					i++
+				}
+				end = i
+				continue
+			}
+			unitEnd, ok := nextCJKUnit(text, i)
+			if !ok {
+				return nil
+			}
+			if w.pens[unitEnd]-pen > limit {
+				break
+			}
+			i = unitEnd
+			for i < n && text[i] == ' ' {
+				i++
+			}
+			end = i
+		}
+		if end == start {
+			return nil
+		}
+		if end < n && text[end-1] == ' ' && !breaksAcross(text[end-1], text[end]) {
+			return nil
+		}
+		glyphs := e.glyphRoom(end - start)
+		for i := start; i < end; i++ {
+			glyphs[i-start] = Glyph{Font: w.fontAt(i), ID: w.ids[i], X: float32(w.pens[i] - pen), Advance: w.advances[i], Cluster: i}
+		}
+		spaces := end
+		for spaces > start && text[spaces-1] == ' ' {
+			spaces--
+		}
+		runMark := len(e.shapeScratch.runs)
+		var runs []shapedRun
+		if spaces > start {
+			runs = e.emitWholeRuns(runMark, w, glyphs, start, start, spaces)
+		}
+		if spaces < end {
+			runs = e.emitWholeRuns(runMark, w, glyphs, start, spaces, end)
+		}
+		lines = e.addLine(mark, shapedLine{start: start, end: end, runs: runs})
+		start = end
 	}
 	return lines
 }
@@ -144,26 +286,38 @@ func breaksAcross(last, next rune) bool {
 }
 
 // shapeWhole shapes text into one line, or returns nil if it does not come
-// out in one font with a glyph for each rune, from the left: in one run, or
-// two when it ends with spaces, which DirectWrite draws apart.
+// out with one LTR glyph per rune at Y == 0.
 func (e *dwrite) shapeWhole(text []rune, style Style) *shapedWhole {
 	lines := e.shapeText(text, style, nil, 0, false, false)
 	n := len(text)
 	if len(lines) != 1 || len(lines[0].runs) == 0 || lines[0].runs[0].font == nil {
 		return nil
 	}
-	font := lines[0].runs[0].font
-	w := &shapedWhole{font: font, ids: make([]uint32, n), advances: make([]float32, n), pens: make([]float64, n+1)}
+	firstFont := lines[0].runs[0].font
+	multiFont := false
+	for _, run := range lines[0].runs[1:] {
+		if run.font != firstFont {
+			multiFont = true
+			break
+		}
+	}
+	w := &shapedWhole{font: firstFont, ids: make([]uint32, n), advances: make([]float32, n), pens: make([]float64, n+1)}
+	if multiFont {
+		w.fonts = make([]*Font, n)
+	}
 	i := 0
 	for _, run := range lines[0].runs {
-		if run.font != font || run.start != i {
+		if run.font == nil || run.start != i {
 			return nil
 		}
 		for _, g := range run.glyphs {
-			if i == n || g.Cluster != i || g.Y != 0 || g.RTL || g.Font != font {
+			if i == n || g.Cluster != i || g.Y != 0 || g.RTL || g.Font != run.font {
 				return nil
 			}
 			w.ids[i], w.advances[i], w.pens[i] = g.ID, g.Advance, float64(g.X)
+			if multiFont {
+				w.fonts[i] = g.Font
+			}
 			i++
 		}
 		if run.end != i {
@@ -205,14 +359,17 @@ func (e *dwrite) releaseShaping() {
 // reports false where shape would not wrap the text from that line, as
 // before the font's first wrappings were checked against DirectWrite's.
 func (e *dwrite) measureWrappedLines(text []rune, style Style, width float32, rtl, wholeWords bool) (int, *Font, bool) {
-	// As shape tries them: short ASCII (including numbers) is put together
-	// otherwise.
 	if !wrapsFromWhole(text, style, nil, width, rtl, wholeWords) || mayBeASCII(text, style, nil, rtl) {
 		return 0, nil, false
 	}
+	_, hasCJK := plainLatinOrCJK(text)
 	family, custom := e.family(style.Family)
 	format := formatKey{style.Family, family, custom, style.weight(), style.Italic, style.FontSize(), style.Lang}
-	f := e.wrapFonts[format]
+	fontMap := e.wrapFonts
+	if hasCJK {
+		fontMap = e.wrapCJKFonts
+	}
+	f := fontMap[format]
 	if f == nil || f.disagreed || f.checked < wrapCheckedFirst {
 		return 0, nil, false
 	}
@@ -223,9 +380,46 @@ func (e *dwrite) measureWrappedLines(text []rune, style Style, width float32, rt
 	kept.used = e.frame
 	w := kept.whole
 	n := len(text)
-	// As wrapWhole breaks the lines.
 	limit := float64(width) + 1e-3
 	lines := 0
+	if hasCJK {
+		for start := 0; start < n; {
+			end, pen := start, w.pens[start]
+			for i := start; i < n; {
+				if text[i] == ' ' {
+					for i < n && text[i] == ' ' {
+						i++
+					}
+					end = i
+					continue
+				}
+				unitEnd, ok := nextCJKUnit(text, i)
+				if !ok {
+					return 0, nil, false
+				}
+				if w.pens[unitEnd]-pen > limit {
+					break
+				}
+				i = unitEnd
+				for i < n && text[i] == ' ' {
+					i++
+				}
+				end = i
+			}
+			if end == start {
+				return 0, nil, false
+			}
+			if end < n && text[end-1] == ' ' && !breaksAcross(text[end-1], text[end]) {
+				return 0, nil, false
+			}
+			lines++
+			start = end
+		}
+		return lines, w.font, true
+	}
+	if w.fonts != nil {
+		return 0, nil, false
+	}
 	for start := 0; start < n; {
 		end, pen, plain := start, w.pens[start], true
 		last := rune(0)

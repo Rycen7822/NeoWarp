@@ -237,6 +237,35 @@ func (s *System) ShrinkAtlases(minSide int) bool {
 	return shrunk
 }
 
+// ShrinkColorAtlas shrinks only ColorAtlas when at least minSide on either axis,
+// keeping MaskAtlas intact so visible idle windows avoid cold-glyph spikes on resume.
+func (s *System) ShrinkColorAtlas(minSide int) bool {
+	if minSide <= firstAtlasSize {
+		minSide = firstAtlasSize + 1
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ColorAtlas == nil || (s.ColorAtlas.W < minSide && s.ColorAtlas.H < minSide) {
+		return false
+	}
+	if !s.ColorAtlas.Shrink(firstAtlasSize, firstAtlasSize) {
+		return false
+	}
+	for k, e := range s.glyphs {
+		if e.OK && e.inColor() {
+			delete(s.glyphs, k)
+		}
+	}
+	for k, e := range s.runs {
+		if e.inColor() {
+			delete(s.runs, k)
+		}
+	}
+	s.clearFastGlyphs()
+	s.forgetLeftOut()
+	return true
+}
+
 // keptGlyphFrames is how many frames a glyph no frame drew since stays as
 // an atlas makes room, and keptAtlasBytes how large an atlas grows to keep
 // such glyphs: 4 MB, 2048 pixels a side for the mask atlas and 1024 for

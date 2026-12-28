@@ -454,6 +454,24 @@ func (t *styleTable) with(id uint32, attrs ...style.Attr) uint32 {
 	return v
 }
 
+// attrID returns the interned style id of a single constant attribute.
+func (t *styleTable) attrID(x style.Attr) uint32 {
+	op := sa.OpOf(&x)
+	if op == nil {
+		return 0
+	}
+	if op.Kind == sa.KindBundle {
+		if _, _, p := sa.Words(x); (*sa.Bundle)(p).Parts == nil {
+			return t.bundleID((*sa.Bundle)(p))
+		}
+	}
+	m := t.take()
+	t.decodeConst(m, x)
+	v := t.internp(m)
+	t.give()
+	return v
+}
+
 // styleID returns the id of the constant attributes.
 func (t *styleTable) styleID(attrs ...style.Attr) uint32 {
 	if len(attrs) == 1 {

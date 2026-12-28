@@ -96,8 +96,8 @@ func TestDWriteHiDPIGrayscaleUsesMaskAtlas(t *testing.T) {
 	n, round := eng.positions(f, 1.5, true)
 	b := eng.glyph(f, uint32('A'), 1.5, 0, 0, true)
 	s.mu.Unlock()
-	if n != 4 || !round {
-		t.Fatalf("HiDPI positions = (%d, %v), want (4, true)", n, round)
+	if n != 2 || !round {
+		t.Fatalf("HiDPI positions = (%d, %v), want (2, true)", n, round)
 	}
 	if b.subpixel {
 		t.Fatal("expected HiDPI (scale=1.5) glyph to use 1B/px grayscale alpha instead of ClearType")

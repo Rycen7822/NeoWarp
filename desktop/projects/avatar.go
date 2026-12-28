@@ -92,7 +92,12 @@ func renderSidebarIcon(name string, size float32) ui.Element {
 	return el
 }
 
-func renderRunningSpinner(size float32, color s.Color) {
+const (
+	runningSpinnerActiveFPS = 12
+	runningSpinnerPausedFPS = 2
+)
+
+func renderRunningSpinner(size float32, color s.Color, paused *ui.Signal[bool]) {
 	ui.Box().Style(s.Size(size), s.NoShrink(true)).Draw(func(p *ui.Painter, r ui.Rect) {
 		cx := r.X + r.W/2
 		cy := r.Y + r.H/2
@@ -100,15 +105,22 @@ func renderRunningSpinner(size float32, color s.Color) {
 		if rad <= 0 {
 			return
 		}
+		isPaused := paused != nil && paused.Peek()
 		startAngle := -math.Pi / 2
 		if !p.ReduceMotion() {
-			phase := float64(p.Now().UnixMilli()%1000) / 1000.0
-			startAngle += phase * 2 * math.Pi
-			p.AnimationFrameRate(30)
+			if isPaused {
+				phase := float64(p.Now().UnixMilli()%2000) / 2000.0
+				startAngle += phase * 2 * math.Pi
+				p.AnimationFrameRate(runningSpinnerPausedFPS)
+			} else {
+				phase := float64(p.Now().UnixMilli()%1000) / 1000.0
+				startAngle += phase * 2 * math.Pi
+				p.AnimationFrameRate(runningSpinnerActiveFPS)
+			}
 		}
 		const (
 			sweep = math.Pi * 1.45
-			steps = 16
+			steps = 12
 		)
 		var arc ui.Path
 		for i := 0; i <= steps; i++ {

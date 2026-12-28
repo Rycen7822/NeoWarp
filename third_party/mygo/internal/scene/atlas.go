@@ -77,10 +77,17 @@ func (a *Atlas) Changes(gen, version uint64) (rects []image.Rectangle, full bool
 		}
 	}
 	// Many small uploads cost more than one larger one.
-	if len(rects) > 32 {
+	if len(rects) > 4 {
 		return []image.Rectangle{union}, false
 	}
 	return rects, false
+}
+
+// UsedBands returns the populated vertical bands [0, bottom) for lasting
+// shelves and [top, H) for transient shelves so GPU uploaders can avoid
+// staging unused atlas rows.
+func (a *Atlas) UsedBands() (bottom, top int) {
+	return a.bottom, a.top
 }
 
 // Alloc reserves a lasting w×h rectangle, keeping a pixel of padding to its
@@ -210,20 +217,28 @@ func (a *Atlas) Repack(rects []image.Rectangle) ([]image.Point, bool) {
 		}
 		pos[i] = image.Pt(x, y)
 	}
-	saved := make([][]byte, len(rects))
+	total := 0
+	for _, r := range rects {
+		total += r.Dx() * r.Dy() * a.BPP
+	}
+	saved := make([]byte, total)
+	offsets := make([]int, len(rects))
+	off := 0
 	for i, r := range rects {
+		offsets[i] = off
 		row := r.Dx() * a.BPP
-		b := make([]byte, row*r.Dy())
 		for j := 0; j < r.Dy(); j++ {
-			copy(b[j*row:][:row], a.Pix[((r.Min.Y+j)*a.W+r.Min.X)*a.BPP:][:row])
+			copy(saved[off:off+row], a.Pix[((r.Min.Y+j)*a.W+r.Min.X)*a.BPP:][:row])
+			off += row
 		}
-		saved[i] = b
 	}
 	clear(a.Pix)
 	for i, r := range rects {
 		row := r.Dx() * a.BPP
+		srcOff := offsets[i]
 		for j := 0; j < r.Dy(); j++ {
-			copy(a.Pix[((pos[i].Y+j)*a.W+pos[i].X)*a.BPP:][:row], saved[i][j*row:][:row])
+			copy(a.Pix[((pos[i].Y+j)*a.W+pos[i].X)*a.BPP:][:row], saved[srcOff:srcOff+row])
+			srcOff += row
 		}
 	}
 	a.shelves, a.bottom = plan.shelves, plan.bottom

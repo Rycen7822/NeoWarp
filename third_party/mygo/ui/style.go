@@ -825,6 +825,20 @@ func (e *engine) sweepStyles() {
 					keep(uint32(l))
 				}
 			}
+			if x := e.ext[i]; x != nil {
+				if tn, ok := x.widget.(*textNode); ok {
+					for _, id := range tn.looks {
+						keep(id)
+					}
+				}
+				if cm, ok := x.content.(*contentMotion); ok && cm != nil {
+					if pr, ok := cm.morph.(*morphPairs); ok && pr != nil && pr.oldTN != nil {
+						for _, id := range pr.oldTN.looks {
+							keep(id)
+						}
+					}
+				}
+			}
 		}
 		if inspectorBuilt && e.insp != nil {
 			e.insp.keepStyles(keep)

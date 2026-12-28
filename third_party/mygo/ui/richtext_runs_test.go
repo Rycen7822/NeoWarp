@@ -46,10 +46,10 @@ func TestInlineStyles(t *testing.T) {
 	if got := len(tn.spans); got != 5 {
 		t.Fatalf("%d runs", got)
 	}
-	if st := tn.looks[1]; st.FontWeight != style.Bold {
+	if st := tn.look(1); st.FontWeight != style.Bold {
 		t.Errorf("bold run %+v", st)
 	}
-	if st := tn.looks[4]; !st.Italic || st.Font != "monospace" || st.Background != gray {
+	if st := tn.look(4); !st.Italic || st.Font != "monospace" || st.Background != gray {
 		t.Errorf("code run %+v", st)
 	}
 	// The paragraph's size applies to all of it, and each run has boxes

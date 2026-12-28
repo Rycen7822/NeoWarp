@@ -51,9 +51,17 @@ type wrapFont struct {
 // advance, and the pen before it, with the pen at the end.
 type shapedWhole struct {
 	font     *Font
+	fonts    []*Font
 	ids      []uint32
 	advances []float32
 	pens     []float64
+}
+
+func (w *shapedWhole) fontAt(i int) *Font {
+	if w.fonts != nil {
+		return w.fonts[i]
+	}
+	return w.font
 }
 
 // plainLatin reports whether text is ASCII or Latin-1 letters, without tabs and
@@ -65,6 +73,43 @@ func plainLatin(text []rune) bool {
 		}
 	}
 	return true
+}
+
+func isCJKIdeograph(r rune) bool {
+	return (r >= 0x4E00 && r <= 0x9FFF) || (r >= 0x3400 && r <= 0x4DBF) || (r >= 0x3040 && r <= 0x30FF)
+}
+
+func isCJKClosingPunct(r rune) bool {
+	switch r {
+	case '。', '，', '、', '；', '：', '！', '？', '）', '》', '】', '」', '』', '”', '’', '〉', '〕':
+		return true
+	}
+	return false
+}
+
+func isCJKOpeningPunct(r rune) bool {
+	switch r {
+	case '（', '《', '【', '「', '『', '“', '‘', '〈', '〔':
+		return true
+	}
+	return false
+}
+
+// plainLatinOrCJK reports whether text consists solely of plain Latin and
+// standard BMP CJK characters safe for whole-line wrapping, and whether it
+// contains any CJK runes.
+func plainLatinOrCJK(text []rune) (ok, hasCJK bool) {
+	for _, r := range text {
+		if r >= 0x20 && r <= 0x7E || r >= 0xC0 && r <= 0xFF {
+			continue
+		}
+		if isCJKIdeograph(r) || isCJKClosingPunct(r) || isCJKOpeningPunct(r) {
+			hasCJK = true
+			continue
+		}
+		return false, false
+	}
+	return true, hasCJK
 }
 
 // plainWord reports whether a line can only break before or after a word:

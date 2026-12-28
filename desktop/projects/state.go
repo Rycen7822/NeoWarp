@@ -113,11 +113,12 @@ type Actions struct {
 }
 
 type Props struct {
-	Tokens      kit.Tokens
-	State       *State
-	Actions     Actions
-	Title       string
-	Collapsible bool
+	Tokens       kit.Tokens
+	State        *State
+	Actions      Actions
+	Title        string
+	Collapsible  bool
+	WindowPaused *ui.Signal[bool]
 }
 
 type State struct {

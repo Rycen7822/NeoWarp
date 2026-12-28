@@ -92,8 +92,8 @@ func (tn *textNode) compose() {
 	tips, menus := false, false
 	// walk takes the runs and the elements inside p, the style of the
 	// RichTexts they are in (under) under theirs.
-	var walk func(p nodeID, under *cstyle)
-	walk = func(p nodeID, under *cstyle) {
+	var walk func(p nodeID, under uint32)
+	walk = func(p nodeID, under uint32) {
 		for c := e.n(p).first; c != 0; c = e.n(c).next {
 			n := e.n(c)
 			switch {
@@ -107,27 +107,30 @@ func (tn *textNode) compose() {
 				if x != nil && x.run != nil && x.run.off {
 					continue
 				}
-				st := *t.get(n.style)
-				if under != nil {
-					m := *under
-					t.merge(&m, &st)
-					st = m
+				stID := n.style
+				if under != 0 {
+					stID = t.merged(under, stID)
 				}
 				if x != nil && x.run != nil && x.run.nest {
-					walk(c, &st)
+					walk(c, stID)
 					continue
 				}
 				if x != nil && x.run != nil && x.run.spans {
 					for _, sp := range x.run.list {
 						spans = append(spans, sp)
 						runs = append(runs, c)
-						looks = append(looks, st)
-						t.decodeConst(&looks[len(looks)-1], sp.Style)
+						if stID == 0 {
+							looks = append(looks, t.attrID(sp.Style))
+						} else if spID := t.attrID(sp.Style); spID == 0 {
+							looks = append(looks, stID)
+						} else {
+							looks = append(looks, t.merged(stID, spID))
+						}
 						at += runeCount(sp.Text)
 					}
 				} else {
 					s := e.texts[c]
-					spans, runs, looks = append(spans, Span{Text: s}), append(runs, c), append(looks, st)
+					spans, runs, looks = append(spans, Span{Text: s}), append(runs, c), append(looks, stID)
 					at += runeCount(s)
 				}
 				if x != nil {
@@ -136,18 +139,15 @@ func (tn *textNode) compose() {
 				}
 			default:
 				// An element in the lines: one object.
-				spans, runs, looks = append(spans, Span{Text: "￼"}), append(runs, 0), append(looks, cstyle{})
+				spans, runs, looks = append(spans, Span{Text: "￼"}), append(runs, 0), append(looks, 0)
 				tn.slots = append(tn.slots, at)
 				at++
 			}
 		}
 	}
-	walk(tn.id, nil)
+	walk(tn.id, 0)
 	if len(spans) < cap(spans) {
 		clear(spans[len(spans):cap(spans)])
-	}
-	if len(looks) < cap(looks) {
-		clear(looks[len(looks):cap(looks)])
 	}
 	id := tn.id
 	if x := e.ext[id]; x != nil && x.content != nil {

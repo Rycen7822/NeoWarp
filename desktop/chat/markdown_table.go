@@ -28,8 +28,148 @@ type tableCellPiece struct {
 	mathObj  *markdown.InlineObject
 }
 
+type tableStyleCache struct {
+	grid           s.Attr
+	headerRow      s.Attr
+	bodyRow        s.Attr
+	bodyRowBorder  s.Attr
+	cols           []s.Attr
+	plainBody      [3]s.Attr
+	plainHeader    [3]s.Attr
+	richBody       [3]s.Attr
+	richHeader     [3]s.Attr
+	spanHeader     s.Attr
+	spanBold       s.Attr
+	spanCode       s.Attr
+	spanHeaderCode s.Attr
+	spanLink       s.Attr
+	spanHeaderLink s.Attr
+	markCol        s.Color
+}
+
+func alignSlot(align s.Alignment) int {
+	switch align {
+	case s.Center:
+		return 1
+	case s.End:
+		return 2
+	default:
+		return 0
+	}
+}
+
+func newTableStyleCache(
+	ct chatTokens,
+	opts *markdown.Options,
+	weights []float32,
+	needScrollX bool,
+) tableStyleCache {
+	markCol := ct.FindMatchBG
+	if opts != nil && opts.Theme != nil && opts.Theme.Mark.IsSet() {
+		markCol = opts.Theme.Mark
+	}
+	gridAttrs := []s.Attr{
+		s.Width(s.Fill),
+		s.Radius(ChatRadiusMD),
+		s.BorderWidth(ct.BorderWidth),
+		s.BorderColor(ct.HairlineSubtle),
+		s.Overflow(s.Clip),
+	}
+	if needScrollX {
+		gridAttrs = append(gridAttrs, s.MinWidth(s.Percent(100)))
+	}
+	cols := make([]s.Attr, len(weights))
+	minW := s.MinWidth(0)
+	if needScrollX {
+		minW = s.MinWidth(84)
+	}
+	for ci, w := range weights {
+		if ci > 0 {
+			cols[ci] = s.Of(
+				s.Grow(w), minW, s.Padding(6, 8),
+				s.BorderWidth(0, 0, 0, ct.BorderWidth),
+				s.BorderColor(ct.HairlineSubtle),
+			)
+		} else {
+			cols[ci] = s.Of(s.Grow(w), minW, s.Padding(6, 8))
+		}
+	}
+	sc := tableStyleCache{
+		grid:          s.Of(gridAttrs...),
+		headerRow:     s.Of(s.Width(s.Fill), s.Align(s.Stretch), s.Background(ct.CodeBG)),
+		bodyRow:       s.Of(s.Width(s.Fill), s.Align(s.Stretch)),
+		bodyRowBorder: s.Of(s.Width(s.Fill), s.Align(s.Stretch), s.BorderWidth(ct.BorderWidth, 0, 0, 0), s.BorderColor(ct.HairlineSubtle)),
+		cols:          cols,
+		spanHeader:    s.Of(s.FontWeight(s.Semibold), s.TextColor(ct.StrongInk)),
+		spanBold:      s.Of(s.FontWeight(s.Semibold), s.TextColor(ct.StrongInk)),
+		spanCode:      s.Of(ct.monoStyle(ct.CodeSize), s.Background(ct.InlineCodeBG), s.Radius(3)),
+		spanHeaderCode: s.Of(
+			s.FontWeight(s.Semibold), ct.monoStyle(ct.CodeSize),
+			s.Background(ct.InlineCodeBG), s.Radius(3), s.TextColor(ct.StrongInk),
+		),
+		spanLink:       s.Of(s.TextColor(ct.LinkInk)),
+		spanHeaderLink: s.Of(s.FontWeight(s.Semibold), s.TextColor(ct.LinkInk)),
+		markCol:        markCol,
+	}
+	aligns := [3]s.Alignment{s.Start, s.Center, s.End}
+	bodySans := ct.sansStyle(ct.UISize, s.Regular)
+	headSans := ct.sansStyle(ct.UISize, s.Semibold)
+	for i, al := range aligns {
+		sc.plainBody[i] = s.Of(bodySans, s.LineHeight(1.42), s.TextColor(ct.BodyInk), s.TextAlign(al), s.Width(s.Fill))
+		sc.plainHeader[i] = s.Of(headSans, s.LineHeight(1.42), s.TextColor(ct.StrongInk), s.TextAlign(al), s.Width(s.Fill))
+		if al == s.Start {
+			sc.richBody[i] = s.Of(bodySans, s.LineHeight(1.42), s.TextColor(ct.BodyInk), s.TextAlign(al), s.MaxWidth(s.Percent(100)), s.AlignSelf(al))
+			sc.richHeader[i] = s.Of(bodySans, s.LineHeight(1.42), s.TextColor(ct.StrongInk), s.TextAlign(al), s.MaxWidth(s.Percent(100)), s.AlignSelf(al))
+		} else {
+			sc.richBody[i] = s.Of(
+				bodySans, s.LineHeight(1.42), s.TextColor(ct.BodyInk), s.TextAlign(al),
+				s.MaxWidth(s.Percent(100)), s.AlignSelf(al), s.Width(s.Fill),
+			)
+			sc.richHeader[i] = s.Of(
+				bodySans, s.LineHeight(1.42), s.TextColor(ct.StrongInk), s.TextAlign(al),
+				s.MaxWidth(s.Percent(100)), s.AlignSelf(al), s.Width(s.Fill),
+			)
+		}
+	}
+	return sc
+}
+
+func plainTableCellText(in []parser.Inline) (string, bool) {
+	if len(in) == 0 {
+		return "", true
+	}
+	if len(in) == 1 && in[0].Kind == parser.Text {
+		return in[0].Text, true
+	}
+	total := 0
+	for k := 0; k < len(in); k = in[k].Next {
+		switch in[k].Kind {
+		case parser.Text:
+			total += len(in[k].Text)
+		case parser.SoftBreak, parser.LineBreak:
+			total++
+		default:
+			return "", false
+		}
+	}
+	var b strings.Builder
+	b.Grow(total)
+	for k := 0; k < len(in); k = in[k].Next {
+		switch in[k].Kind {
+		case parser.Text:
+			b.WriteString(in[k].Text)
+		case parser.SoftBreak:
+			b.WriteByte(' ')
+		case parser.LineBreak:
+			b.WriteByte('\n')
+		}
+	}
+	return b.String(), true
+}
+
 func buildTableCellPieces(
 	ct chatTokens,
+	tsc *tableStyleCache,
 	opts *markdown.Options,
 	d *parser.Document,
 	cellIdx int,
@@ -39,10 +179,7 @@ func buildTableCellPieces(
 	if len(in) == 0 {
 		return []tableCellPiece{{spans: []ui.Span{{Text: ""}}}}, false
 	}
-	markCol := ct.FindMatchBG
-	if opts != nil && opts.Theme != nil && opts.Theme.Mark.IsSet() {
-		markCol = opts.Theme.Mark
-	}
+	markCol := tsc.markCol
 	var pieces []tableCellPiece
 	hasRich := false
 	type spanCtx struct {
@@ -57,31 +194,53 @@ func buildTableCellPieces(
 		if text == "" {
 			return
 		}
-		attrs := make([]s.Attr, 0, 6)
-		if sc.bold || header {
-			attrs = append(attrs, s.FontWeight(s.Semibold))
-		}
-		if sc.italic {
-			attrs = append(attrs, s.Italic(true))
-		}
-		if sc.strike {
-			attrs = append(attrs, s.Strikethrough(true))
-		}
-		if sc.code {
-			attrs = append(attrs, ct.monoStyle(ct.CodeSize))
-			if !sc.mark {
-				attrs = append(attrs, s.Background(ct.InlineCodeBG), s.Radius(3))
+		var spanStyle s.Attr
+		bold := sc.bold || header
+		switch {
+		case !sc.italic && !sc.strike && !sc.mark && !sc.code && sc.linkDest == "":
+			if bold {
+				spanStyle = tsc.spanBold
 			}
+		case !sc.italic && !sc.strike && !sc.mark && sc.code && sc.linkDest == "":
+			if bold {
+				spanStyle = tsc.spanHeaderCode
+			} else {
+				spanStyle = tsc.spanCode
+			}
+		case !sc.italic && !sc.strike && !sc.mark && !sc.code && sc.linkDest != "":
+			if bold {
+				spanStyle = tsc.spanHeaderLink
+			} else {
+				spanStyle = tsc.spanLink
+			}
+		default:
+			attrs := make([]s.Attr, 0, 6)
+			if bold {
+				attrs = append(attrs, s.FontWeight(s.Semibold))
+			}
+			if sc.italic {
+				attrs = append(attrs, s.Italic(true))
+			}
+			if sc.strike {
+				attrs = append(attrs, s.Strikethrough(true))
+			}
+			if sc.code {
+				attrs = append(attrs, ct.monoStyle(ct.CodeSize))
+				if !sc.mark {
+					attrs = append(attrs, s.Background(ct.InlineCodeBG), s.Radius(3))
+				}
+			}
+			if sc.linkDest != "" {
+				attrs = append(attrs, s.TextColor(ct.LinkInk))
+			} else if bold {
+				attrs = append(attrs, s.TextColor(ct.StrongInk))
+			}
+			if sc.mark {
+				attrs = append(attrs, s.Background(markCol), s.Radius(2))
+			}
+			spanStyle = s.Of(attrs...)
 		}
-		if sc.linkDest != "" {
-			attrs = append(attrs, s.TextColor(ct.LinkInk))
-		} else if sc.bold || header {
-			attrs = append(attrs, s.TextColor(ct.StrongInk))
-		}
-		if sc.mark {
-			attrs = append(attrs, s.Background(markCol), s.Radius(2))
-		}
-		sp := ui.Span{Text: text, Style: s.Of(attrs...)}
+		sp := ui.Span{Text: text, Style: spanStyle}
 		if sc.linkDest != "" {
 			hasRich = true
 		}
@@ -211,23 +370,22 @@ func followTableCellLink(opts *markdown.Options, dest string) {
 
 func renderTableCellRich(
 	ct chatTokens,
+	tsc *tableStyleCache,
 	opts *markdown.Options,
 	d *parser.Document,
 	cellIdx int,
 	header bool,
-	align s.Alignment,
+	alignIdx int,
 ) {
-	ink := ct.BodyInk
-	if header {
-		ink = ct.StrongInk
+	if plain, ok := plainTableCellText(d.Inlines(cellIdx)); ok {
+		if header {
+			ui.Text(plain).Style(tsc.plainHeader[alignIdx])
+		} else {
+			ui.Text(plain).Style(tsc.plainBody[alignIdx])
+		}
+		return
 	}
-	pieces, hasRich := buildTableCellPieces(ct, opts, d, cellIdx, header)
-	textStyle := []s.Attr{
-		ct.sansStyle(ct.UISize, s.Regular),
-		s.LineHeight(1.42),
-		s.TextColor(ink),
-		s.TextAlign(align),
-	}
+	pieces, hasRich := buildTableCellPieces(ct, tsc, opts, d, cellIdx, header)
 	if !hasRich {
 		var spans []ui.Span
 		if len(pieces) > 0 {
@@ -235,12 +393,16 @@ func renderTableCellRich(
 		} else {
 			spans = []ui.Span{{Text: ""}}
 		}
-		ui.Spans(spans).Style(append(textStyle, s.Width(s.Fill))...)
+		if header {
+			ui.Spans(spans).Style(tsc.plainHeader[alignIdx])
+		} else {
+			ui.Spans(spans).Style(tsc.plainBody[alignIdx])
+		}
 		return
 	}
-	richStyle := append(textStyle, s.MaxWidth(s.Percent(100)), s.AlignSelf(align))
-	if align != s.Start {
-		richStyle = append(richStyle, s.Width(s.Fill))
+	richStyle := tsc.richBody[alignIdx]
+	if header {
+		richStyle = tsc.richHeader[alignIdx]
 	}
 	ui.RichText(func() {
 		for _, pc := range pieces {
@@ -272,7 +434,7 @@ func renderTableCellRich(
 				el.OnClick(func() { followTableCellLink(opts, dest) })
 			}
 		}
-	}).Style(richStyle...)
+	}).Style(richStyle)
 }
 
 func renderChatMarkdownTable(t kit.Tokens, opts *markdown.Options, d *parser.Document, i int) bool {
@@ -317,71 +479,46 @@ func renderChatMarkdownTable(t kit.Tokens, opts *markdown.Options, d *parser.Doc
 	}
 
 	needScrollX := cols > 5
+	tsc := newTableStyleCache(ct, opts, weights, needScrollX)
+	colAligns := make([]int, cols)
+	for ci := 0; ci < cols; ci++ {
+		al := s.Start
+		if ci < len(tb.Align) {
+			switch tb.Align[ci] {
+			case parser.AlignCenter:
+				al = s.Center
+			case parser.AlignRight:
+				al = s.End
+			}
+		}
+		colAligns[ci] = alignSlot(al)
+	}
 	renderGrid := func() {
-		gridAttrs := []s.Attr{
-			s.Width(s.Fill),
-			s.Radius(ChatRadiusMD),
-			s.BorderWidth(ct.BorderWidth),
-			s.BorderColor(ct.HairlineSubtle),
-			s.Overflow(s.Clip),
-		}
-		if needScrollX {
-			gridAttrs = append(gridAttrs, s.MinWidth(s.Percent(100)))
-		}
-		ui.Column().Role(ui.RoleTable).Style(gridAttrs...).Children(func() {
+		ui.Column().Role(ui.RoleTable).Style(tsc.grid).Children(func() {
 			for ri, tr := range rows {
-				rowAttrs := []s.Attr{
-					s.Width(s.Fill),
-					s.Align(s.Stretch),
-				}
+				rowStyle := tsc.bodyRow
 				if tr.header {
-					rowAttrs = append(rowAttrs, s.Background(ct.CodeBG))
+					rowStyle = tsc.headerRow
+				} else if ri > 0 {
+					rowStyle = tsc.bodyRowBorder
 				}
-				if ri > 0 {
-					rowAttrs = append(rowAttrs, s.BorderWidth(ct.BorderWidth, 0, 0, 0), s.BorderColor(ct.HairlineSubtle))
-				}
-				ui.Row().Role(ui.RoleRow).Style(rowAttrs...).Children(func() {
+				ui.Row().Role(ui.RoleRow).Style(rowStyle).Children(func() {
 					for ci := 0; ci < cols; ci++ {
 						role := ui.RoleCell
 						if tr.header {
 							role = ui.RoleColumnHeader
 						}
-						cellAttrs := []s.Attr{
-							s.Grow(weights[ci]),
-							s.MinWidth(0),
-							s.Padding(6, 8),
-						}
-						if needScrollX {
-							cellAttrs[1] = s.MinWidth(84)
-						}
-						if ci > 0 {
-							cellAttrs = append(cellAttrs, s.BorderWidth(0, 0, 0, ct.BorderWidth), s.BorderColor(ct.HairlineSubtle))
-						}
-						align := s.Start
-						if ci < len(tb.Align) {
-							switch tb.Align[ci] {
-							case parser.AlignCenter:
-								align = s.Center
-							case parser.AlignRight:
-								align = s.End
-							}
-						}
-						ui.Box().Role(role).Style(cellAttrs...).Children(func() {
+						alIdx := colAligns[ci]
+						ui.Box().Role(role).Style(tsc.cols[ci]).Children(func() {
 							if ci < len(tr.cells) {
-								renderTableCellRich(ct, opts, d, tr.cells[ci], tr.header, align)
+								renderTableCellRich(ct, &tsc, opts, d, tr.cells[ci], tr.header, alIdx)
 								return
 							}
-							ink := ct.BodyInk
 							if tr.header {
-								ink = ct.StrongInk
+								ui.Text("").Style(tsc.plainHeader[alIdx])
+							} else {
+								ui.Text("").Style(tsc.plainBody[alIdx])
 							}
-							ui.Spans([]ui.Span{{Text: ""}}).Style(
-								ct.sansStyle(ct.UISize, s.Regular),
-								s.LineHeight(1.42),
-								s.TextColor(ink),
-								s.TextAlign(align),
-								s.Width(s.Fill),
-							)
 						})
 					}
 				})

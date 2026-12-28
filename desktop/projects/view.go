@@ -494,7 +494,7 @@ func renderActivityRow(t kit.Tokens, state *State, row Row, props Props) {
 			}
 		}).
 		Children(func() {
-			renderAgentStatusGlyph(t, row)
+			renderAgentStatusGlyph(t, row, props.WindowPaused)
 			ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
 				RenderHarnessIcon(row.Agent, 15)
 			})
@@ -911,7 +911,7 @@ func renderWorktreeRow(t kit.Tokens, state *State, row Row, props Props) {
 				)
 			})
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
-				renderWorktreeStatusSlot(t, row)
+				renderWorktreeStatusSlot(t, row, props.WindowPaused)
 				ui.Text(row.Title).Style(s.Dynamic(func() s.Attr {
 					active := state.ActiveWorkspaceID.Get() == row.WorkspaceID && state.ActiveChatSessionID.Get() == ""
 					weight := s.Medium
@@ -988,7 +988,7 @@ func renderWorktreeRow(t kit.Tokens, state *State, row Row, props Props) {
 	})
 }
 
-func renderWorktreeStatusSlot(t kit.Tokens, row Row) {
+func renderWorktreeStatusSlot(t kit.Tokens, row Row, windowPaused *ui.Signal[bool]) {
 	p := t.Palette
 	ui.Row().Style(
 		s.Position(s.Relative),
@@ -999,7 +999,7 @@ func renderWorktreeStatusSlot(t kit.Tokens, row Row) {
 	).Children(func() {
 		switch row.Status {
 		case "running":
-			renderRunningSpinner(15, kit.AccentFill(p))
+			renderRunningSpinner(15, kit.AccentFill(p), windowPaused)
 		case "needs_approval":
 			ui.Box().Style(s.TextColor(kit.Color(p.StatusWarning))).Children(func() {
 				renderSidebarIcon(iconQuestion, 15)
@@ -1133,7 +1133,7 @@ func renderAgentRow(t kit.Tokens, state *State, row Row, props Props) {
 							kit.ProjectsActiveSlideIf(state.NavByPointer != nil && state.NavByPointer.Peek()),
 						)
 					})
-					renderAgentStatusGlyph(t, row)
+					renderAgentStatusGlyph(t, row, props.WindowPaused)
 					ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
 						RenderHarnessIcon(row.Agent, 15)
 					})
@@ -1168,7 +1168,7 @@ func renderAgentRow(t kit.Tokens, state *State, row Row, props Props) {
 	})
 }
 
-func renderAgentStatusGlyph(t kit.Tokens, row Row) {
+func renderAgentStatusGlyph(t kit.Tokens, row Row, windowPaused *ui.Signal[bool]) {
 	p := t.Palette
 	greenFg := theme.ForegroundColorWithMinimumContrast(p.StatusGreen, p.Surface1, theme.MinContrastNonText)
 	ui.Row().Style(
@@ -1181,7 +1181,7 @@ func renderAgentStatusGlyph(t kit.Tokens, row Row) {
 	).Children(func() {
 		switch row.Status {
 		case "running":
-			renderRunningSpinner(kit.IconSizeMicro, kit.AccentFill(p))
+			renderRunningSpinner(kit.IconSizeMicro, kit.AccentFill(p), windowPaused)
 		case "needs_approval":
 			ui.Box().Style(s.TextColor(kit.Color(p.StatusWarning))).Children(func() {
 				renderSidebarIcon(iconQuestion, kit.IconSizeMicro)

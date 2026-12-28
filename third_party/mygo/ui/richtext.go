@@ -165,9 +165,8 @@ type textNode struct {
 	// spans are the runs, ends where each ends, in runes, and enc their
 	// fonts as text.EncodeSpans writes them.
 	spans []Span
-	// looks are the runs' styles resolved: their attributes, or those of
-	// the run elements of a RichText.
-	looks    []cstyle
+	// looks are the runs' interned style ids in e.styles.
+	looks    []uint32
 	ends     []int
 	encSpans []text.Span
 	enc      string
@@ -257,17 +256,21 @@ func (tn *textNode) setSpans(s []Span) {
 	}
 }
 
+// look returns the resolved style of run k.
+func (tn *textNode) look(k int) *cstyle {
+	return tn.e.styles.get(tn.looks[k])
+}
+
 // apply makes s the runs of the text, runs the element of each, looks
-// their styles (nil for those of the spans' attributes), and reports
+// their interned style ids (nil for those of the spans' attributes), and reports
 // whether its text or its fonts changed, which drops its shape, its
 // selection and the run the pointer is on. It marks nothing.
-func (tn *textNode) apply(s []Span, runs []nodeID, looks []cstyle) bool {
+func (tn *textNode) apply(s []Span, runs []nodeID, looks []uint32) bool {
 	e := tn.e
 	if looks == nil {
 		looks = tn.looks[:0]
 		for i := range s {
-			looks = append(looks, cstyle{})
-			e.styles.decodeConst(&looks[i], s[i].Style)
+			looks = append(looks, e.styles.attrID(s[i].Style))
 		}
 	}
 	tn.spans, tn.runs, tn.looks = s, runs, looks
@@ -284,7 +287,7 @@ func (tn *textNode) apply(s []Span, runs []nodeID, looks []cstyle) bool {
 		sp := &s[i]
 		b.WriteString(sp.Text)
 		end := tn.ends[i]
-		st := &looks[i]
+		st := tn.look(i)
 		run := sp.run(st, end)
 		if k := len(rs) - 1; k >= 0 && sameFont(rs[k], run) {
 			// One run of a font, however many colors: spans that differ in
@@ -341,7 +344,7 @@ func (tn *textNode) runLooks() (shadows, strokes bool) {
 	for i := range tn.spans {
 		end += utf8.RuneCountInString(tn.spans[i].Text)
 		tn.ends = append(tn.ends, end)
-		st := &tn.looks[i]
+		st := tn.look(i)
 		shadows = shadows || st.TextShadow.color.A > 0
 		strokes = strokes || st.TextStroke.width > 0 && st.TextStroke.color.A > 0
 	}
@@ -392,7 +395,7 @@ func (tn *textNode) spanAt(i int) int {
 // spanStyle returns the look of run k: a link's, and its Hover's while
 // the pointer is on it.
 func (tn *textNode) spanStyle(k int) cstyle {
-	st := tn.looks[k]
+	st := *tn.look(k)
 	if tn.isLink(k) {
 		m := resolved(linkSpan.get())
 		tn.e.styles.merge(&m, &st)
@@ -816,7 +819,7 @@ func (tn *textNode) colors(ts *textStyle) []style.Color {
 		colors[k] = ts.color
 		if c := tn.spanStyle(k).TextColor; c.IsSet() {
 			colors[k] = c
-		} else if a, ok := runFade(&tn.looks[k]); ok {
+		} else if a, ok := runFade(tn.look(k)); ok {
 			// The text's color, faded with the run.
 			colors[k] = ts.color.Alpha(a)
 		}

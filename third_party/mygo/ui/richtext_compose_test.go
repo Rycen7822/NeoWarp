@@ -84,7 +84,7 @@ func TestRichTextFollows(t *testing.T) {
 	last := len(tn.spans) - 1
 	color.Set(style.RGB(0, 0, 255))
 	tt.Frame()
-	if c := tn.looks[last].TextColor; c != style.RGB(0, 0, 255) {
+	if c := tn.look(last).TextColor; c != style.RGB(0, 0, 255) {
 		t.Errorf("the run's color is %v after its style changed", c)
 	}
 }
@@ -205,7 +205,7 @@ func TestRichTextSpans(t *testing.T) {
 		t.Fatalf("texts %q, want %q", shownTexts(tt), want)
 	}
 	tn := tt.e.textNode(tt.find("para"))
-	if st := tn.looks[1]; st.Font != "monospace" || st.TextColor != style.RGB(255, 0, 0) {
+	if st := tn.look(1); st.Font != "monospace" || st.TextColor != style.RGB(255, 0, 0) {
 		t.Errorf("the token's style is %+v", st)
 	}
 	tokens.Set([]Span{{Text: "var"}})
@@ -258,7 +258,7 @@ func TestRichTextNested(t *testing.T) {
 	tn := tt.e.textNode(tt.find("para"))
 	for k, sp := range tn.spans {
 		in := sp.Text != "a " && sp.Text != " d"
-		look := tn.looks[k]
+		look := tn.look(k)
 		if (look.TextColor == red) != in {
 			t.Errorf("run %q colored %v", sp.Text, look.TextColor)
 		}
