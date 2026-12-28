@@ -3419,13 +3419,13 @@ func TestResolveSessionMCPServersExternalEdgeGatewayPrecedence(t *testing.T) {
 		if err := cli.Call(ctx, rpcv1.MethodDaemonSetEdgeGateway, rpcv1.DaemonSetEdgeGatewayParams{
 			EdgeGatewayConfig: rpcv1.EdgeGatewayConfig{
 				Enabled:  true,
-				MCPURL:   "http://127.0.0.1:49222/ade/mcp",
+				MCPURL:   "http://127.0.0.1:19222/ade/mcp",
 				MCPToken: "edge-stable-tok",
 			},
 		}, &setRes); err != nil {
 			t.Fatalf("daemon.set_edge_gateway: %v", err)
 		}
-		if !setRes.OK || !setRes.Enabled || setRes.MCPURL != "http://127.0.0.1:49222/ade/mcp" || !setRes.HasMCPToken {
+		if !setRes.OK || !setRes.Enabled || setRes.MCPURL != "http://127.0.0.1:19222/ade/mcp" || !setRes.HasMCPToken {
 			t.Fatalf("unexpected set_edge_gateway result: %+v", setRes)
 		}
 
@@ -3433,7 +3433,7 @@ func TestResolveSessionMCPServersExternalEdgeGatewayPrecedence(t *testing.T) {
 		if err := cli.Call(ctx, rpcv1.MethodDaemonStatus, nil, &st); err != nil {
 			t.Fatalf("daemon.status: %v", err)
 		}
-		if !st.EdgeGatewayEnabled || st.EdgeMCPURL != "http://127.0.0.1:49222/ade/mcp" {
+		if !st.EdgeGatewayEnabled || st.EdgeMCPURL != "http://127.0.0.1:19222/ade/mcp" {
 			t.Fatalf("unexpected daemon.status edge fields: %+v", st)
 		}
 
@@ -3450,7 +3450,7 @@ func TestResolveSessionMCPServersExternalEdgeGatewayPrecedence(t *testing.T) {
 				t.Fatalf("send %s: %v", sid, err)
 			}
 			specs := getCaptured(sid)
-			if len(specs) != 1 || specs[0].URL != "http://127.0.0.1:49222/ade/mcp" ||
+			if len(specs) != 1 || specs[0].URL != "http://127.0.0.1:19222/ade/mcp" ||
 				specs[0].Headers["Authorization"] != "Bearer edge-stable-tok" {
 				t.Fatalf("provider %s did not receive external edge MCP spec: %+v", provider, specs)
 			}
@@ -3475,14 +3475,18 @@ func TestResolveSessionMCPServersExternalEdgeGatewayPrecedence(t *testing.T) {
 			t.Fatalf("send fallback-codex: %v", err)
 		}
 		fbSpecs := getCaptured("fallback-codex")
-		if len(fbSpecs) != 1 || !strings.HasSuffix(fbSpecs[0].URL, "/ade/mcp") ||
-			fbSpecs[0].URL == "http://127.0.0.1:49222/ade/mcp" {
-			t.Fatalf("expected fallback to embedded BotToolRelay after clear, got %+v", fbSpecs)
+		if d.botsSvc == nil || d.botsSvc.Relay() == nil {
+			t.Fatal("expected embedded BotToolRelay instantiated on fallback")
+		}
+		wantRelayURL := strings.TrimRight(d.botsSvc.Relay().Origin(), "/") + "/ade/mcp"
+		if len(fbSpecs) != 1 || fbSpecs[0].URL != wantRelayURL ||
+			fbSpecs[0].Headers["Authorization"] == "Bearer edge-stable-tok" {
+			t.Fatalf("expected fallback to embedded BotToolRelay (%q) after clear, got %+v", wantRelayURL, fbSpecs)
 		}
 	})
 
 	t.Run("env_var_edge_mcp_url_precedence", func(t *testing.T) {
-		t.Setenv("NEOWARP_EDGE_MCP_URL", "http://127.0.0.1:49333")
+		t.Setenv("NEOWARP_EDGE_MCP_URL", "http://127.0.0.1:19333")
 		t.Setenv("NEOWARP_EDGE_MCP_TOKEN", "env-edge-tok")
 
 		d, ctx, getCaptured := newCapturingDaemon(t, t.TempDir())
@@ -3505,7 +3509,7 @@ func TestResolveSessionMCPServersExternalEdgeGatewayPrecedence(t *testing.T) {
 			t.Fatalf("send env-edge-sess: %v", err)
 		}
 		specs := getCaptured("env-edge-sess")
-		if len(specs) != 1 || specs[0].URL != "http://127.0.0.1:49333/ade/mcp" ||
+		if len(specs) != 1 || specs[0].URL != "http://127.0.0.1:19333/ade/mcp" ||
 			specs[0].Headers["Authorization"] != "Bearer env-edge-tok" {
 			t.Fatalf("env edge MCP config not applied: %+v", specs)
 		}
@@ -3538,7 +3542,7 @@ func TestResolveSessionMCPServersExternalEdgeGatewayPrecedence(t *testing.T) {
 			mintedMu.Unlock()
 			return map[string]any{
 				"token":   "minted-" + p.SessionID,
-				"mcp_url": "http://127.0.0.1:49444/ade/mcp",
+				"mcp_url": "http://127.0.0.1:19444/ade/mcp",
 			}, nil
 		})
 		edgeSrv.Register("edge.mcp.revoke_session", func(_ context.Context, _ json.RawMessage) (any, error) {
@@ -3584,7 +3588,7 @@ func TestResolveSessionMCPServersExternalEdgeGatewayPrecedence(t *testing.T) {
 			t.Fatalf("send lease-edge-1: %v", err)
 		}
 		specs := getCaptured("lease-edge-1")
-		if len(specs) != 1 || specs[0].URL != "http://127.0.0.1:49444/ade/mcp" ||
+		if len(specs) != 1 || specs[0].URL != "http://127.0.0.1:19444/ade/mcp" ||
 			specs[0].Headers["Authorization"] != "Bearer minted-lease-edge-1" {
 			t.Fatalf("live edge lease did not mint expected MCP spec: %+v", specs)
 		}
@@ -3611,9 +3615,13 @@ func TestResolveSessionMCPServersExternalEdgeGatewayPrecedence(t *testing.T) {
 			t.Fatalf("send lease-edge-fallback: %v", err)
 		}
 		fbSpecs := getCaptured("lease-edge-fallback")
-		if len(fbSpecs) != 1 || !strings.HasSuffix(fbSpecs[0].URL, "/ade/mcp") ||
-			fbSpecs[0].URL == "http://127.0.0.1:49444/ade/mcp" {
-			t.Fatalf("expected fallback to embedded BotToolRelay after edge exit, got %+v", fbSpecs)
+		if d.botsSvc == nil || d.botsSvc.Relay() == nil {
+			t.Fatal("expected embedded BotToolRelay instantiated on fallback")
+		}
+		wantRelayURL := strings.TrimRight(d.botsSvc.Relay().Origin(), "/") + "/ade/mcp"
+		if len(fbSpecs) != 1 || fbSpecs[0].URL != wantRelayURL ||
+			fbSpecs[0].Headers["Authorization"] == "Bearer minted-lease-edge-fallback" {
+			t.Fatalf("expected fallback to embedded BotToolRelay (%q) after edge exit, got %+v", wantRelayURL, fbSpecs)
 		}
 	})
 }

@@ -247,6 +247,7 @@ type Shell struct {
 	wakeConnect         atomic.Bool
 	configWatchMu       sync.Mutex
 	configWatchCancel   context.CancelFunc
+	configWatchReady    chan struct{}
 	configWatchDone     chan struct{}
 	configWatchPeriod   time.Duration
 	configWatchDebounce time.Duration

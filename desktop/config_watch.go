@@ -178,10 +178,12 @@ func (sh *Shell) startConfigWatcher() {
 		parent = context.Background()
 	}
 	wctx, cancel := context.WithCancel(parent)
+	ready := make(chan struct{})
 	done := make(chan struct{})
 	period := sh.configWatchPeriod
 	debounce := sh.configWatchDebounce
 	sh.configWatchCancel = cancel
+	sh.configWatchReady = ready
 	sh.configWatchDone = done
 	sh.configWatchMu.Unlock()
 
@@ -194,8 +196,25 @@ func (sh *Shell) startConfigWatcher() {
 
 	go func() {
 		defer close(done)
-		sh.runConfigWatchLoop(wctx, settingsPath, period, debounce)
+		sh.runConfigWatchLoop(wctx, settingsPath, period, debounce, ready)
 	}()
+}
+
+func (sh *Shell) waitConfigWatcherReady() {
+	if sh == nil {
+		return
+	}
+	sh.configWatchMu.Lock()
+	ready := sh.configWatchReady
+	done := sh.configWatchDone
+	sh.configWatchMu.Unlock()
+	if ready == nil {
+		return
+	}
+	select {
+	case <-ready:
+	case <-done:
+	}
 }
 
 func (sh *Shell) waitConfigWatcher() {
@@ -206,6 +225,7 @@ func (sh *Shell) waitConfigWatcher() {
 	cancel := sh.configWatchCancel
 	done := sh.configWatchDone
 	sh.configWatchCancel = nil
+	sh.configWatchReady = nil
 	sh.configWatchDone = nil
 	sh.configWatchMu.Unlock()
 	if cancel != nil {
@@ -216,7 +236,20 @@ func (sh *Shell) waitConfigWatcher() {
 	}
 }
 
-func (sh *Shell) runConfigWatchLoop(ctx context.Context, settingsPath string, period, debounce time.Duration) {
+func (sh *Shell) runConfigWatchLoop(
+	ctx context.Context,
+	settingsPath string,
+	period, debounce time.Duration,
+	ready chan struct{},
+) {
+	readyClosed := false
+	markReady := func() {
+		if ready != nil && !readyClosed {
+			readyClosed = true
+			close(ready)
+		}
+	}
+	defer markReady()
 	var settingsState watchedFileState
 	if settingsPath != "" {
 		settingsState.path = settingsPath
@@ -266,6 +299,7 @@ func (sh *Shell) runConfigWatchLoop(ctx context.Context, settingsPath string, pe
 	themesHash := dirTreeFingerprint(themesDir)
 	bootstrapHash := dirTreeFingerprint(bootstrapDir)
 	daemonPluginsHash := dirTreeFingerprint(daemonPluginDirs...)
+	markReady()
 
 	ticker := time.NewTicker(period)
 	defer ticker.Stop()

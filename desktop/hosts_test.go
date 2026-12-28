@@ -7930,6 +7930,12 @@ func TestTitlebarGitDiffBadgeUpdatesWithoutOpeningDiffSidebar(t *testing.T) {
 
 	sh.postWindowPausedUI(true)
 	tt.Frame()
+	waitUntilFrame(tt, 2*time.Second, func() bool {
+		sh.wb.gitRefreshMu.Lock()
+		inFlight := sh.wb.gitRefreshInFlight
+		sh.wb.gitRefreshMu.Unlock()
+		return !inFlight
+	})
 	pausedStats, _ := gitSvc.counts()
 	time.Sleep(90 * time.Millisecond)
 	tt.Frame()

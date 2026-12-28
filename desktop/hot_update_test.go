@@ -1631,6 +1631,7 @@ func TestLiveKeymapDispatchAndDiskConfigThemeHotReload(t *testing.T) {
 	sh.configWatchDebounce = 20 * time.Millisecond
 	sh.configWatchMu.Unlock()
 	sh.startConfigWatcher()
+	sh.waitConfigWatcherReady()
 
 	tt := ui.NewTester(sh.View, 1280, 720)
 	tt.Frame()
@@ -1802,6 +1803,7 @@ func TestDeclarativePluginDirectoryHotReloadWatcher(t *testing.T) {
 	sh.configWatchDebounce = 20 * time.Millisecond
 	sh.configWatchMu.Unlock()
 	sh.startConfigWatcher()
+	sh.waitConfigWatcherReady()
 
 	tt := ui.NewTester(sh.View, 1280, 720)
 	tt.Frame()
