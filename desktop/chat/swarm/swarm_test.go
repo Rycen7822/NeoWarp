@@ -359,7 +359,10 @@ func TestBoardAutoFollowPausesOnScrollUpAndShowMoreDoesNotYank(t *testing.T) {
 	if st.BoardFollow.Peek() {
 		t.Fatalf("expected scrolling up to pause BoardFollow (y=%.1f maxY=%.1f)", st.BoardScroll.Y(), st.BoardScroll.MaxY())
 	}
-	scrolledUpY := st.BoardScroll.Y()
+	anchorBefore, okAnchor := tt.Find("#10 · 18:10")
+	if !okAnchor {
+		t.Fatalf("expected visible post #10 meta while scrolled up, texts=%v", tt.Texts())
+	}
 
 	snap.Revision++
 	snap.Posts = append(snap.Posts, swarmcore.Post{
@@ -372,8 +375,9 @@ func TestBoardAutoFollowPausesOnScrollUpAndShowMoreDoesNotYank(t *testing.T) {
 	st.ApplySnapshot(snap)
 	tt.Frame()
 	tt.Frame()
-	if gotY := st.BoardScroll.Y(); gotY > scrolledUpY+1 || gotY < scrolledUpY-1 {
-		t.Fatalf("new post yanked scrolled-up board: got y=%.1f, want ~%.1f", gotY, scrolledUpY)
+	anchorAfter, okAnchorAfter := tt.Find("#10 · 18:10")
+	if !okAnchorAfter || math.Abs(float64(anchorAfter.Y-anchorBefore.Y)) > 1 {
+		t.Fatalf("new post yanked scrolled-up board: before=%+v after=%+v (ok=%v)", anchorBefore, anchorAfter, okAnchorAfter)
 	}
 	if st.BoardFollow.Peek() {
 		t.Fatal("expected BoardFollow to remain paused while scrolled up")
@@ -385,7 +389,10 @@ func TestBoardAutoFollowPausesOnScrollUpAndShowMoreDoesNotYank(t *testing.T) {
 		t.Fatalf("expected scrolling back to bottom to resume BoardFollow (y=%.1f maxY=%.1f)", st.BoardScroll.Y(), st.BoardScroll.MaxY())
 	}
 
-	yBeforeExpand := st.BoardScroll.Y()
+	post11Before, okP11 := tt.Find("#11 · 18:11")
+	if !okP11 {
+		t.Fatalf("expected post #11 meta visible before expand, texts=%v", tt.Texts())
+	}
 	if err := tt.Click("Toggle post #11"); err != nil {
 		t.Fatalf("click Toggle post #11: %v", err)
 	}
@@ -396,8 +403,9 @@ func TestBoardAutoFollowPausesOnScrollUpAndShowMoreDoesNotYank(t *testing.T) {
 	if !tt.HasText("EXPANDED_TAIL_MARKER") {
 		t.Fatal("expected expanded post tail text to render")
 	}
-	if gotY := st.BoardScroll.Y(); gotY > yBeforeExpand+1 || gotY < yBeforeExpand-1 {
-		t.Fatalf("expanding Show more yanked scroll: got y=%.1f, want ~%.1f (maxY=%.1f)", gotY, yBeforeExpand, st.BoardScroll.MaxY())
+	post11After, okP11After := tt.Find("#11 · 18:11")
+	if !okP11After || math.Abs(float64(post11After.Y-post11Before.Y)) > 1 {
+		t.Fatalf("expanding Show more yanked scroll: before=%+v after=%+v (ok=%v)", post11Before, post11After, okP11After)
 	}
 
 	if got := tt.Untracked(); len(got) > 0 {

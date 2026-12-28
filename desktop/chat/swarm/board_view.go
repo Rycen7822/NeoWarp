@@ -2,7 +2,7 @@ package swarm
 
 import (
 	"fmt"
-	"math"
+	"slices"
 	"strings"
 
 	swarmcore "github.com/Rycen7822/NeoWarp/core/chat/swarm"
@@ -17,101 +17,183 @@ import (
 
 const boardPostPreviewRunes = 420
 
+type boardListEntry struct {
+	key          string
+	isNewDivider bool
+	post         swarmcore.Post
+	group        swarmcore.MemberGroup
+}
+
+func boardListEntriesEqual(a, b []boardListEntry) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].key != b[i].key ||
+			a[i].isNewDivider != b[i].isNewDivider ||
+			a[i].group != b[i].group ||
+			a[i].post.Seq != b[i].post.Seq ||
+			a[i].post.Agent != b[i].post.Agent ||
+			a[i].post.Text != b[i].post.Text ||
+			a[i].post.Time != b[i].post.Time ||
+			a[i].post.HasAllMention != b[i].post.HasAllMention ||
+			!slices.Equal(a[i].post.Recipients, b[i].post.Recipients) {
+			return false
+		}
+	}
+	return true
+}
+
 func renderBoardTab(t kit.Tokens, st *PanelState, actions Actions) {
 	p := t.Palette
 	sep := max(float32(1), float32(t.Ruler.PanelSeparatorWidth))
 	mdOpts := buildSwarmMarkdownOptions(t, actions)
+
+	entriesMemo := ui.NewMemoFunc(func() []boardListEntry {
+		snap := st.Snapshot.Get()
+		query := st.BoardQuery.Get()
+		actor := st.BoardFilterActor.Get()
+		briefOnly := st.BoardBriefOnly.Get()
+		posts := filterBoardPosts(snap.Posts, query, actor, briefOnly)
+		if len(posts) == 0 {
+			return nil
+		}
+		memberGroups := make(map[string]swarmcore.MemberGroup, len(snap.Members))
+		for _, m := range snap.Members {
+			memberGroups[m.Name] = m.Group
+		}
+		lastRead := coordinatorLastReadSeq(snap)
+		newShown := false
+		out := make([]boardListEntry, 0, len(posts)+1)
+		for _, post := range posts {
+			if !newShown && lastRead > 0 && lastRead < snap.TotalPosts && post.Seq > lastRead {
+				newShown = true
+				out = append(out, boardListEntry{
+					key:          "new-divider",
+					isNewDivider: true,
+				})
+			}
+			out = append(out, boardListEntry{
+				key:   fmt.Sprintf("post:%d", post.Seq),
+				post:  post,
+				group: memberGroups[post.Agent],
+			})
+		}
+		return out
+	}, boardListEntriesEqual)
+	isEmpty := ui.NewMemo(func() bool {
+		return len(entriesMemo.Get()) == 0
+	})
+
+	var boardList *ui.ListElement[boardListEntry, string]
+	onFollowToggle := func() {
+		next := !st.BoardFollow.Peek()
+		st.BoardFollow.Set(next)
+		if boardList != nil {
+			if next {
+				boardList.FollowEnd()
+				boardList.ScrollToEnd()
+			} else {
+				boardList.HoldPlace()
+			}
+		}
+	}
 
 	ui.Column().Style(
 		s.Width(s.Fill),
 		s.Height(s.Fill),
 		s.MinHeight(0),
 	).Children(func() {
-		renderBoardToolbar(t, st, sep)
-		bindBoardAutoScroll(st)
+		renderBoardToolbar(t, st, sep, onFollowToggle)
 
-		scroll := ui.Column().TrackScroll(st.BoardScroll).Style(
-			s.Width(s.Fill),
-			s.Grow(1),
-			s.MinHeight(0),
-			s.Overflow(s.Scroll),
-			s.Padding(8, 12, 14, 12),
-			s.Gap(12),
-		)
-		lastCount := -1
-		lastSeq := -1
-		scroll.Children(func() {
-			ui.Dynamic(func() {
-				snap := st.Snapshot.Get()
-				query := st.BoardQuery.Get()
-				actor := st.BoardFilterActor.Get()
-				briefOnly := st.BoardBriefOnly.Get()
-				posts := filterBoardPosts(snap.Posts, query, actor, briefOnly)
-
-				if len(posts) == 0 {
-					lastCount = 0
-					lastSeq = 0
-					ui.Box().Style(s.Width(s.Fill), s.Padding(24, 12), s.Align(s.Center)).Children(func() {
-						ui.Text(t.T(i18n.KeyChatSwarmNoPosts)).Style(
-							kit.ApplyUIFont(t.UIFont),
-							s.FontSize(kit.CompactFontSize(t.UIFont)),
-							s.TextColor(kit.Color(p.TextSub)),
-						)
-					})
+		ui.Show(isEmpty, func() {
+			ui.Box().Style(s.Width(s.Fill), s.Grow(1), s.Padding(24, 12), s.Align(s.Center)).Children(func() {
+				ui.Text(t.T(i18n.KeyChatSwarmNoPosts)).Style(
+					kit.ApplyUIFont(t.UIFont),
+					s.FontSize(kit.CompactFontSize(t.UIFont)),
+					s.TextColor(kit.Color(p.TextSub)),
+				)
+			})
+		}, func() {
+			list := ui.List(entriesMemo, func(e boardListEntry) string {
+				return e.key
+			}, func(e boardListEntry, _ ui.ListRow) {
+				if e.isNewDivider {
+					renderBoardNewDivider(t)
 					return
 				}
-
-				memberGroups := make(map[string]swarmcore.MemberGroup, len(snap.Members))
-				for _, m := range snap.Members {
-					memberGroups[m.Name] = m.Group
-				}
-				lastRead := coordinatorLastReadSeq(snap)
-				newShown := false
-
-				for _, post := range posts {
-					if !newShown && lastRead > 0 && lastRead < snap.TotalPosts && post.Seq > lastRead {
-						newShown = true
-						renderBoardNewDivider(t)
+				renderBoardPostRow(t, st, e.post, e.group, mdOpts, actions, func() {
+					if boardList != nil {
+						boardList.HoldPlace()
 					}
-					renderBoardPostRow(t, st, post, memberGroups[post.Agent], mdOpts, actions)
-				}
-				curCount := len(posts)
-				curSeq := posts[curCount-1].Seq
-				changed := lastCount < 0 || curCount != lastCount || curSeq != lastSeq
-				lastCount = curCount
-				lastSeq = curSeq
-				if changed && st.BoardFollow.Peek() {
-					st.BoardScroll.ScrollTo(0, math.MaxFloat32)
+				})
+			}).
+				EstimatedRowHeight(84).
+				Overscan(4).
+				Style(
+					s.Width(s.Fill),
+					s.Grow(1),
+					s.MinHeight(0),
+					s.Padding(8, 12, 14, 12),
+					s.Gap(12),
+				)
+			list.TrackScroll(st.BoardScroll)
+			if st.BoardFollow != nil && st.BoardFollow.Peek() {
+				list.FollowEnd()
+			} else {
+				list.HoldPlace()
+			}
+			boardList = list
+			ui.OnCleanup(func() {
+				if boardList == list {
+					boardList = nil
 				}
 			})
+			bindBoardAutoScroll(st, list)
 		})
 	})
 }
 
-func bindBoardAutoScroll(st *PanelState) {
+func bindBoardAutoScroll(st *PanelState, list *ui.ListElement[boardListEntry, string]) {
 	if st == nil || st.BoardScroll == nil || st.BoardFollow == nil {
 		return
 	}
 	scroll := st.BoardScroll
 	prevY := ui.Untrack(scroll.Y)
-	ui.Watch(func() [2]float32 {
-		return [2]float32{scroll.Y(), scroll.MaxY()}
-	}, func(cur, _ [2]float32) {
-		y, maxY := cur[0], cur[1]
+	type scrollSnap struct {
+		y     float32
+		maxY  float32
+		atEnd bool
+	}
+	ui.Watch(func() scrollSnap {
+		return scrollSnap{
+			y:     scroll.Y(),
+			maxY:  scroll.MaxY(),
+			atEnd: list != nil && list.AtEnd(),
+		}
+	}, func(cur, _ scrollSnap) {
+		y, maxY := cur.y, cur.maxY
 		if maxY > 0 {
 			if y < prevY-1 && maxY-y > 1 {
 				if st.BoardFollow.Peek() {
 					st.BoardFollow.Set(false)
+					if list != nil {
+						list.HoldPlace()
+					}
 				}
-			} else if !st.BoardFollow.Peek() && ((y > prevY+1 && maxY-y <= 16) || (y > prevY && maxY-y <= 1)) {
+			} else if !st.BoardFollow.Peek() &&
+				(cur.atEnd || (y > prevY+1 && maxY-y <= 16) || (y > prevY && maxY-y <= 1)) {
 				st.BoardFollow.Set(true)
+				if list != nil {
+					list.FollowEnd()
+				}
 			}
 		}
 		prevY = y
 	})
 }
 
-func renderBoardToolbar(t kit.Tokens, st *PanelState, sep float32) {
+func renderBoardToolbar(t kit.Tokens, st *PanelState, sep float32, onFollowToggle func()) {
 	p := t.Palette
 	ui.Row().Style(
 		s.Width(s.Fill),
@@ -225,10 +307,8 @@ func renderBoardToolbar(t kit.Tokens, st *PanelState, sep float32) {
 			}),
 		)
 		followBtn.OnClick(func() {
-			next := !st.BoardFollow.Peek()
-			st.BoardFollow.Set(next)
-			if next && st.BoardScroll != nil {
-				st.BoardScroll.ScrollTo(0, math.MaxFloat32)
+			if onFollowToggle != nil {
+				onFollowToggle()
 			}
 		})
 		followBtn.Children(func() {
@@ -303,6 +383,7 @@ func renderBoardPostRow(
 	group swarmcore.MemberGroup,
 	mdOpts *markdown.Options,
 	actions Actions,
+	beforeToggle func(),
 ) {
 	p := t.Palette
 	ui.Row().Style(s.Width(s.Fill), s.Align(s.Start), s.Gap(10)).Children(func() {
@@ -380,7 +461,12 @@ func renderBoardPostRow(
 						s.Padding(1, 0),
 						s.Cursor(s.CursorPointer),
 					)
-					toggle.OnClick(func() { st.TogglePostExpanded(postSeq) })
+					toggle.OnClick(func() {
+						if beforeToggle != nil {
+							beforeToggle()
+						}
+						st.TogglePostExpanded(postSeq)
+					})
 					toggle.Children(func() {
 						lbl := t.T(i18n.KeyChatSwarmShowMore)
 						if expanded {

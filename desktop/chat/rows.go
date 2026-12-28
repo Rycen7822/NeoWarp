@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+	"weak"
 
 	"github.com/Rycen7822/NeoWarp/desktop/declarative"
 	"github.com/Rycen7822/NeoWarp/desktop/icons"
@@ -22,6 +23,7 @@ import (
 
 const (
 	turnDiffRollupVisibleCap = 5
+	workRunVisibleStepCap    = 30
 	streamRevealFallbackMS   = 300 * time.Millisecond
 )
 
@@ -178,6 +180,35 @@ func buildUserMarkdownOptions(
 	state *SessionState,
 	actions ChatActions,
 ) *markdown.Options {
+	var baseWP weak.Pointer[markdown.Options]
+	var key userOptsCacheKey
+	cacheable := state != nil && base != nil
+	if cacheable {
+		baseWP = weak.Make(base)
+		key = userOptsCacheKey{
+			isLight:        ct.IsLight,
+			bodyInk:        ct.BodyInk,
+			strongInk:      ct.StrongInk,
+			mutedInk:       ct.MutedInk,
+			linkInk:        ct.LinkInk,
+			inlineCodeBG:   ct.InlineCodeBG,
+			codeBG:         ct.CodeBG,
+			hairlineSubtle: ct.HairlineSubtle,
+			hairlineStrong: ct.HairlineStrong,
+			findBG:         ct.FindMatchBG,
+			fontScale:      ct.FontScale,
+			uiFont:         ct.UIFontFamily,
+			monoFont:       ct.MonoFontFamily,
+		}
+		state.mdCacheMu.Lock()
+		if state.userMdBase == baseWP {
+			if cached := state.userMdOpts[key]; cached != nil {
+				state.mdCacheMu.Unlock()
+				return cached
+			}
+		}
+		state.mdCacheMu.Unlock()
+	}
 	out := cloneMarkdownOptions(base)
 	if out == nil || out.Theme == nil {
 		built, _ := BuildChatMarkdownOptions(t, ct.FontScale, actions, nil)
@@ -213,7 +244,59 @@ func buildUserMarkdownOptions(
 	} else if st := lookupMarkdownLightboxState(base); st != nil {
 		BindChatMarkdownLightbox(out, st)
 	}
+	if cacheable {
+		state.mdCacheMu.Lock()
+		if state.userMdBase != baseWP {
+			clear(state.userMdOpts)
+			state.userMdBase = baseWP
+		}
+		if state.userMdOpts == nil {
+			state.userMdOpts = make(map[userOptsCacheKey]*markdown.Options, 4)
+		} else if len(state.userMdOpts) >= 8 {
+			clear(state.userMdOpts)
+		}
+		state.userMdOpts[key] = out
+		state.mdCacheMu.Unlock()
+	}
 	return out
+}
+
+func buildReasoningMarkdownOptionsForSession(
+	t kit.Tokens,
+	ct chatTokens,
+	state *SessionState,
+	actions ChatActions,
+) *markdown.Options {
+	if state == nil {
+		return buildReasoningMarkdownOptions(t, ct, actions)
+	}
+	key := reasoningOptsCacheKey{
+		isLight:   ct.IsLight,
+		canvas:    ct.CanvasBG,
+		mutedInk:  ct.MutedInk,
+		hintInk:   ct.HintInk,
+		findBG:    ct.FindMatchBG,
+		fontScale: ct.FontScale,
+		uiFont:    ct.UIFontFamily,
+		monoFont:  ct.MonoFontFamily,
+	}
+	state.mdCacheMu.Lock()
+	if cached := state.reasoningMdOpts[key]; cached != nil {
+		state.mdCacheMu.Unlock()
+		return cached
+	}
+	state.mdCacheMu.Unlock()
+
+	built := buildReasoningMarkdownOptions(t, ct, actions)
+	state.mdCacheMu.Lock()
+	if state.reasoningMdOpts == nil {
+		state.reasoningMdOpts = make(map[reasoningOptsCacheKey]*markdown.Options, 4)
+	} else if len(state.reasoningMdOpts) >= 8 {
+		clear(state.reasoningMdOpts)
+	}
+	state.reasoningMdOpts[key] = built
+	state.mdCacheMu.Unlock()
+	return built
 }
 
 func buildReasoningMarkdownOptions(t kit.Tokens, ct chatTokens, actions ChatActions) *markdown.Options {
@@ -525,6 +608,9 @@ func renderUserMessageRow(
 	root.OnHover(func(in bool) { hovered.Set(in) })
 	root.Children(func() {
 		ui.Dynamic(func() {
+			if row.attachRev != nil {
+				_ = row.attachRev.Get()
+			}
 			ct := resolveChatTokens(t, state.FontScale.Get())
 			txt := row.Text.Get()
 			findQ := activeFindQuery(state)
@@ -1163,7 +1249,7 @@ func renderStreamingReasoningRow(
 				).Children(func() {
 					ui.Dynamic(func() {
 						rct := resolveChatTokens(t, state.FontScale.Get())
-						mdOpts := buildReasoningMarkdownOptions(t, rct, actions)
+						mdOpts := buildReasoningMarkdownOptionsForSession(t, rct, state, actions)
 						findQ := activeFindQuery(state)
 						if findQ != "" {
 							mdText := func() string {
@@ -1686,6 +1772,16 @@ func renderCrossRowWorkRun(
 	runMemo *ui.Memo[*WorkRunGroup],
 ) {
 	runKey := "workrun:" + anchorRowID
+	blocksMemo := ui.NewMemoFunc(func() []ToolBlock {
+		r := runMemo.Get()
+		if r == nil {
+			return nil
+		}
+		if len(r.Blocks) > 0 {
+			return r.Blocks
+		}
+		return collectWorkRunSummaryBlocks(r.Rows, true)
+	}, slices.Equal)
 	autoExpandLive := ui.NewMemo(func() bool {
 		r := runMemo.Get()
 		if r == nil || r.HasFollowingReply || !r.IsLatestTurn {
@@ -1697,7 +1793,7 @@ func renderCrossRowWorkRun(
 		if state.Busy.Get() {
 			return true
 		}
-		_, _, live, _ := toolRunStats(r.Blocks)
+		_, _, live, _ := toolRunStats(blocksMemo.Get())
 		return live
 	})
 	initOpen := state.ExpandedToolRuns.PeekHas(runKey)
@@ -1722,11 +1818,10 @@ func renderCrossRowWorkRun(
 	baseCT := resolveChatTokens(t, state.FontScale.Peek())
 
 	headerMemo := ui.NewMemo(func() stepGroupHeaderSpec {
-		r := runMemo.Get()
-		if r == nil {
+		if runMemo.Get() == nil {
 			return stepGroupHeaderSpec{}
 		}
-		return resolveStepGroupHeader(t, r.Blocks, autoExpandLive.Get())
+		return resolveStepGroupHeader(t, blocksMemo.Get(), autoExpandLive.Get())
 	})
 	var startAt time.Time
 	if grp := runMemo.Peek(); grp != nil {
@@ -1738,7 +1833,7 @@ func renderCrossRowWorkRun(
 		func() bool { return headerMemo.Peek().live },
 		func() int64 {
 			if r := runMemo.Get(); r != nil {
-				return workRunHistoricalDurationMs(r.Rows, r.Blocks)
+				return workRunHistoricalDurationMs(r.Rows, blocksMemo.Get())
 			}
 			return 0
 		},
@@ -1746,13 +1841,13 @@ func renderCrossRowWorkRun(
 	)
 	co := ui.CollapsibleBase(open)
 	co.Trigger.Label(func() string {
-		if r := runMemo.Get(); r != nil {
-			return "Work run " + SummarizeToolRun(r.Blocks)
+		if runMemo.Get() != nil {
+			return "Work run " + SummarizeToolRun(blocksMemo.Get())
 		}
 		return "Work run"
 	}).Tooltip(func() string {
-		if r := runMemo.Get(); r != nil {
-			return t.Plural(len(r.Blocks), i18n.KeyChatStepCountSingular, i18n.KeyChatStepCountPlural)
+		if runMemo.Get() != nil {
+			return t.Plural(len(blocksMemo.Get()), i18n.KeyChatStepCountSingular, i18n.KeyChatStepCountPlural)
 		}
 		return ""
 	}).Style(
@@ -1782,19 +1877,69 @@ func renderCrossRowWorkRun(
 			func() bool { return autoFollowLive.Peek() },
 			func() string {
 				if r := runMemo.Get(); r != nil {
-					return fmt.Sprintf("%d:%d", len(r.Rows), len(r.Blocks))
+					return fmt.Sprintf("%d:%d", len(r.Rows), len(blocksMemo.Get()))
 				}
 				return ""
 			},
 		)
+		showAllSteps := state.DisclosureOpenSignal(runKey+":all-steps", false)
+		if state != nil && state.Find != nil {
+			ui.WatchFunc(func() FindResult {
+				return state.Find.Result.Get()
+			}, func(res, _ FindResult) {
+				if showAllSteps.Peek() || res.Total == 0 || res.ActiveIndex < 0 || res.ActiveIndex >= len(res.Matches) {
+					return
+				}
+				targetID := res.Matches[res.ActiveIndex].MessageID
+				r := runMemo.Peek()
+				if r == nil || len(r.Rows) <= workRunVisibleStepCap {
+					return
+				}
+				cutoff := len(r.Rows) - workRunVisibleStepCap
+				for i := 0; i < cutoff; i++ {
+					if r.Rows[i] != nil && r.Rows[i].ID == targetID {
+						showAllSteps.Set(true)
+						return
+					}
+				}
+			}, func(a, b FindResult) bool {
+				return a.Query == b.Query && a.ActiveIndex == b.ActiveIndex && a.Total == b.Total
+			})
+		}
+		hiddenStepCount := ui.NewMemo(func() int {
+			r := runMemo.Get()
+			if r == nil || showAllSteps.Get() || len(r.Rows) <= workRunVisibleStepCap {
+				return 0
+			}
+			return len(r.Rows) - workRunVisibleStepCap
+		})
 		ui.Column().TrackScroll(workScroll).ScrollbarStyle(workRunScrollbarStyle()).Style(
 			workRunScrollColumnAttrs(baseCT, bounded, state)...,
 		).Children(func() {
+			ui.Show(func() bool { return hiddenStepCount.Get() > 0 }, func() {
+				ui.Dynamic(func() {
+					n := hiddenStepCount.Get()
+					if n <= 0 {
+						return
+					}
+					ct := resolveChatTokens(t, state.FontScale.Get())
+					lbl := ct.Tokens.T(i18n.KeyChatShowMore) + " (" +
+						ct.Tokens.Plural(n, i18n.KeyChatStepCountSingular, i18n.KeyChatStepCountPlural) + ")"
+					renderGhostTextButton(ct, lbl, fmt.Sprintf("Show %d earlier steps", n), func() {
+						state.HoldPlace()
+						showAllSteps.Set(true)
+					}, s.AlignSelf(s.Start))
+				})
+			})
 			memberRows := ui.NewMemoFunc(func() []*MessageRow {
-				if r := runMemo.Get(); r != nil {
-					return r.Rows
+				r := runMemo.Get()
+				if r == nil {
+					return nil
 				}
-				return nil
+				if !showAllSteps.Get() && len(r.Rows) > workRunVisibleStepCap {
+					return r.Rows[len(r.Rows)-workRunVisibleStepCap:]
+				}
+				return r.Rows
 			}, slices.Equal)
 			ui.For(memberRows, func(m *MessageRow) string {
 				if m == nil {
@@ -1969,16 +2114,43 @@ func renderGroupedToolRun(
 				return ""
 			},
 		)
+		showAllSteps := state.DisclosureOpenSignal(runKey+":all-steps", false)
+		hiddenBlkCount := ui.NewMemo(func() int {
+			seg := segMemo.Get()
+			if seg == nil || showAllSteps.Get() || len(seg.Blocks) <= workRunVisibleStepCap {
+				return 0
+			}
+			return len(seg.Blocks) - workRunVisibleStepCap
+		})
 		ui.Column().TrackScroll(toolScroll).ScrollbarStyle(workRunScrollbarStyle()).Style(
 			workRunScrollColumnAttrs(baseCT, bounded, state)...,
 		).Children(func() {
+			ui.Show(func() bool { return hiddenBlkCount.Get() > 0 }, func() {
+				ui.Dynamic(func() {
+					n := hiddenBlkCount.Get()
+					if n <= 0 {
+						return
+					}
+					ct := resolveChatTokens(t, state.FontScale.Get())
+					lbl := ct.Tokens.T(i18n.KeyChatShowMore) + " (" +
+						ct.Tokens.Plural(n, i18n.KeyChatStepCountSingular, i18n.KeyChatStepCountPlural) + ")"
+					renderGhostTextButton(ct, lbl, fmt.Sprintf("Show %d earlier steps", n), func() {
+						state.HoldPlace()
+						showAllSteps.Set(true)
+					}, s.AlignSelf(s.Start))
+				})
+			})
 			blkIDs := ui.NewMemoFunc(func() []string {
 				seg := segMemo.Get()
 				if seg == nil {
 					return nil
 				}
-				ids := make([]string, len(seg.Blocks))
-				for i, blk := range seg.Blocks {
+				blocks := seg.Blocks
+				if !showAllSteps.Get() && len(blocks) > workRunVisibleStepCap {
+					blocks = blocks[len(blocks)-workRunVisibleStepCap:]
+				}
+				ids := make([]string, len(blocks))
+				for i, blk := range blocks {
 					ids[i] = blk.ID
 				}
 				return ids
@@ -2239,7 +2411,7 @@ func renderReasoningBlock(
 					isDone := func() bool { return !isLive() }
 					ui.Dynamic(func() {
 						ct := resolveChatTokens(t, state.FontScale.Get())
-						mdOpts := buildReasoningMarkdownOptions(t, ct, actions)
+						mdOpts := buildReasoningMarkdownOptionsForSession(t, ct, state, actions)
 						findQ := activeFindQuery(state)
 						if findQ != "" {
 							mdText := func() string {
@@ -3415,7 +3587,6 @@ func renderSingleToolBlock(
 func renderViewedImageThumb(ct chatTokens, state *SessionState, imgPath string) {
 	title := baseName(imgPath)
 	bmpSig := ui.NewSignal[*ui.Bitmap](nil)
-	rawSig := ui.NewSignalFunc[[]byte](nil, nil)
 	c := ui.Current()
 	alive := true
 	ui.OnCleanup(func() { alive = false })
@@ -3423,17 +3594,21 @@ func renderViewedImageThumb(ct chatTokens, state *SessionState, imgPath string) 
 	if c != nil && !strings.Contains(imgPath, "://") {
 		p := imgPath
 		go func() {
+			info, statErr := os.Stat(p)
+			if statErr != nil || info.IsDir() || info.Size() <= 0 || info.Size() > maxLightboxOriginalBytes {
+				return
+			}
 			raw, err := os.ReadFile(p)
 			if err != nil || len(raw) == 0 {
 				return
 			}
-			bmp, decErr := ui.DecodeBitmap(raw)
+			bmp, decErr := ui.DecodeBitmapScaled(raw, AttachmentThumbMaxSidePX)
 			if decErr != nil || bmp == nil {
 				return
 			}
+			bmp.ReleasePixels()
 			c.Post(func() {
 				if alive {
-					rawSig.Set(raw)
 					bmpSig.Set(bmp)
 				}
 			})
@@ -3467,10 +3642,9 @@ func renderViewedImageThumb(ct chatTokens, state *SessionState, imgPath string) 
 				Title:    title,
 				Path:     imgPath,
 				Source:   src,
-				RawPNG:   rawSig.Peek(),
 				NaturalW: natW,
 				NaturalH: natH,
-				fullRes:  src != nil,
+				fullRes:  false,
 			})
 		})
 		thumb.Children(func() {

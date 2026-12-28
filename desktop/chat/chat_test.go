@@ -2929,3 +2929,167 @@ func TestUserMessageAttachmentLightboxLoadsOriginalResolution(t *testing.T) {
 	tt.Frame()
 	assertReactiveClean(t, tt)
 }
+
+func TestChatUIPerfInvariantsFoldToolsUsageThumbAndStepCap(t *testing.T) {
+	t.Run("tools-and-context-usage-value-equality-and-fold-memo-stability", func(t *testing.T) {
+		st := NewSessionState("s-perf-sig", "Perf")
+		r1 := NewMessageRow("r1", "t1", RoleReasoning, "Thinking", true)
+		r2 := NewMessageRow("r2", "t1", RoleTool, "", false)
+		r2.SetTools([]ToolBlock{{ID: "b1", Kind: "tool", Name: "read_file", Path: "a.go", Status: ToolStatusDone}})
+		st.AppendRow(r1)
+		st.AppendRow(r2)
+
+		var toolWakes, usageWakes, foldRuns int
+		tt := ui.NewTester(func() {
+			ui.WatchFunc(func() []ToolBlock { return r2.Tools.Get() }, func(_, _ []ToolBlock) {
+				toolWakes++
+			}, nil)
+			ui.WatchFunc(func() *ContextUsage { return st.ContextUsage.Get() }, func(_, _ *ContextUsage) {
+				usageWakes++
+			}, nil)
+			foldMemo := ui.NewMemoFunc(func() TurnFoldResult {
+				foldRuns++
+				return computeTurnFoldReactive(st.Rows.Get(), setToMap(st.SettledTurns), setToMap(st.ExpandedTurns), true)
+			}, turnFoldResultEqual)
+			ui.Text(func() string { return fmt.Sprintf("%d", len(foldMemo.Get().WorkRuns.RunsByAnchor)) })
+		}, 320, 120)
+		defer tt.Close()
+		tt.Frame()
+
+		baseToolWakes := toolWakes
+		baseFoldRuns := foldRuns
+		for i := 0; i < 8; i++ {
+			r1.AppendText(" token")
+			dup := NewMessageRow("r2", "t1", RoleTool, "", false)
+			dup.SetTools([]ToolBlock{{ID: "b1", Kind: "tool", Name: "read_file", Path: "a.go", Status: ToolStatusDone}})
+			st.AppendRow(dup)
+			tt.Frame()
+		}
+		if toolWakes != baseToolWakes {
+			t.Fatalf("unchanged Tools woke subscribers %d times, want 0", toolWakes-baseToolWakes)
+		}
+		if foldRuns != baseFoldRuns {
+			t.Fatalf("streaming reasoning tokens recomputed foldMemo %d times, want 0", foldRuns-baseFoldRuns)
+		}
+
+		st.ContextUsage.Set(&ContextUsage{UsedTokens: 1000, WindowTokens: 10000, Percentage: 10})
+		tt.Frame()
+		baseUsageWakes := usageWakes
+		st.ContextUsage.Set(&ContextUsage{UsedTokens: 1000, WindowTokens: 10000, Percentage: 10})
+		tt.Frame()
+		if usageWakes != baseUsageWakes {
+			t.Fatalf("identical ContextUsage woke subscribers %d times, want 0", usageWakes-baseUsageWakes)
+		}
+		assertReactiveClean(t, tt)
+	})
+
+	t.Run("viewed-image-thumb-decodes-scaled-and-opens-fullres-lightbox", func(t *testing.T) {
+		dir := t.TempDir()
+		raw := encodeSolidTestPNG(t, 640, 320, color.RGBA{R: 50, G: 140, B: 210, A: 255})
+		imgPath := filepath.Join(dir, "viewed-shot.png")
+		if err := os.WriteFile(imgPath, raw, 0o600); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+		st := NewSessionState("s-viewed-img", "Viewed Image")
+		row := NewMessageRow("t-img", "t1", RoleTool, "", false)
+		row.SetTools([]ToolBlock{{
+			ID:          "view-1",
+			Kind:        "tool",
+			Name:        "view_file",
+			Path:        imgPath,
+			ViewedImage: imgPath,
+			Status:      ToolStatusDone,
+		}})
+		st.AppendRow(row)
+
+		tt := ui.NewTester(func() {
+			ChatView(ChatViewProps{Tokens: testChatTokens(), State: st})
+		}, 900, 640)
+		defer tt.Close()
+		tt.Frame()
+
+		if err := tt.Click("Preview viewed-shot.png"); err != nil {
+			t.Fatalf("click viewed image thumb: %v", err)
+		}
+		deadline := time.Now().Add(2 * time.Second)
+		upgraded := false
+		for time.Now().Before(deadline) {
+			tt.Frame()
+			if cur := st.Lightbox.Peek(); cur != nil && cur.fullRes {
+				if bmp, ok := cur.Source.(*ui.Bitmap); ok && bmp != nil {
+					w, h := bmp.Size()
+					if w == 640 && h == 320 {
+						upgraded = true
+						break
+					}
+				}
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		if !upgraded {
+			t.Fatalf("viewed image lightbox did not upgrade to full-res 640x320: cur=%+v", st.Lightbox.Peek())
+		}
+		st.CloseLightbox()
+		tt.Frame()
+		assertReactiveClean(t, tt)
+	})
+
+	t.Run("huge-workrun-caps-initial-rendered-steps-and-expands-on-click", func(t *testing.T) {
+		st := NewSessionState("s-huge-run", "Huge Run")
+		for i := 0; i < 36; i++ {
+			r := NewMessageRow(fmt.Sprintf("step-%02d", i), "t1", RoleTool, "", false)
+			r.SetTools([]ToolBlock{{
+				ID:      fmt.Sprintf("blk-%02d", i),
+				Kind:    "tool",
+				Name:    "read_file",
+				Path:    fmt.Sprintf("file_%02d.go", i),
+				Summary: fmt.Sprintf("file_%02d.go", i),
+				Status:  ToolStatusDone,
+			}})
+			st.AppendRow(r)
+		}
+		st.ExpandedToolRuns.Add("workrun:step-00")
+
+		tt := ui.NewTester(func() {
+			ChatView(ChatViewProps{Tokens: testChatTokens(), State: st})
+		}, 820, 720)
+		defer tt.Close()
+		tt.Frame()
+
+		if tt.HasText("file_00.go") {
+			t.Fatal("expected earliest step capped before clicking Show more")
+		}
+		if !tt.HasText("file_35.go") {
+			t.Fatalf("expected latest step rendered, texts=%v", tt.Texts())
+		}
+		if err := tt.Click("Show 6 earlier steps"); err != nil {
+			t.Fatalf("click show earlier steps: %v (texts=%v)", err, tt.Texts())
+		}
+		tt.Frame()
+		if !tt.HasText("file_00.go") {
+			t.Fatal("expected earliest step rendered after clicking Show earlier steps")
+		}
+		assertReactiveClean(t, tt)
+	})
+
+	t.Run("set-attachments-refreshes-user-row-with-unchanged-text", func(t *testing.T) {
+		st := NewSessionState("s-att-rev", "Attachment Refresh")
+		uRow := NewMessageRow("u-att", "t1", RoleUser, "same message body", false)
+		st.AppendRow(uRow)
+
+		tt := ui.NewTester(func() {
+			ChatView(ChatViewProps{Tokens: testChatTokens(), State: st})
+		}, 820, 420)
+		defer tt.Close()
+		tt.Frame()
+		if tt.HasText("echoed-spec.pdf") {
+			t.Fatalf("unexpected attachment before SetAttachments: %v", tt.Texts())
+		}
+		uRow.SetAttachments([]Attachment{{ID: "att-1", Name: "echoed-spec.pdf", Path: "/tmp/echoed-spec.pdf", SizeBytes: 2048}})
+		tt.Frame()
+		if !tt.HasText("echoed-spec.pdf") {
+			t.Fatalf("expected attachment rendered after SetAttachments with unchanged text, texts=%v", tt.Texts())
+		}
+		assertReactiveClean(t, tt)
+	})
+}

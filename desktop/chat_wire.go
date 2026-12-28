@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Rycen7822/NeoWarp/core/chat/journal"
@@ -1050,8 +1051,13 @@ func buildTurnSummaryFromRows(
 	fallbackAdded, fallbackRemoved int,
 	payloadFiles []string,
 ) *chatui.TurnSummary {
+	type filePatchAcc struct {
+		summary     chatui.DiffFileSummary
+		parts       []string
+		seenPatches map[string]struct{}
+	}
 	fileOrder := make([]string, 0, len(payloadFiles))
-	fileMap := make(map[string]*chatui.DiffFileSummary)
+	fileMap := make(map[string]*filePatchAcc)
 	for _, r := range rows {
 		if r == nil || r.TurnID != turnID {
 			continue
@@ -1063,17 +1069,26 @@ func buildTurnSummaryFromRows(
 			}
 			ent, ok := fileMap[fp]
 			if !ok {
-				ent = &chatui.DiffFileSummary{Path: fp}
+				ent = &filePatchAcc{summary: chatui.DiffFileSummary{Path: fp}}
 				fileMap[fp] = ent
 				fileOrder = append(fileOrder, fp)
 			}
-			ent.Additions += tb.Additions
-			ent.Deletions += tb.Deletions
+			ent.summary.Additions += tb.Additions
+			ent.summary.Deletions += tb.Deletions
 			if tb.DiffPatch != "" {
-				if ent.Patch == "" {
-					ent.Patch = tb.DiffPatch
+				if len(ent.parts) == 0 {
+					ent.parts = append(ent.parts, tb.DiffPatch)
+				} else if len(ent.parts) == 1 && ent.parts[0] == tb.DiffPatch {
+					continue
 				} else {
-					ent.Patch += "\n" + tb.DiffPatch
+					if ent.seenPatches == nil {
+						ent.seenPatches = map[string]struct{}{ent.parts[0]: {}}
+					}
+					if _, dup := ent.seenPatches[tb.DiffPatch]; dup {
+						continue
+					}
+					ent.seenPatches[tb.DiffPatch] = struct{}{}
+					ent.parts = append(ent.parts, tb.DiffPatch)
 				}
 			}
 		}
@@ -1084,7 +1099,7 @@ func buildTurnSummaryFromRows(
 			continue
 		}
 		if _, exists := fileMap[fp]; !exists {
-			fileMap[fp] = &chatui.DiffFileSummary{Path: fp}
+			fileMap[fp] = &filePatchAcc{summary: chatui.DiffFileSummary{Path: fp}}
 			fileOrder = append(fileOrder, fp)
 		}
 	}
@@ -1092,9 +1107,17 @@ func buildTurnSummaryFromRows(
 	totalAdd, totalDel := 0, 0
 	for _, fp := range fileOrder {
 		ent := fileMap[fp]
-		files = append(files, *ent)
-		totalAdd += ent.Additions
-		totalDel += ent.Deletions
+		switch len(ent.parts) {
+		case 1:
+			ent.summary.Patch = ent.parts[0]
+		default:
+			if len(ent.parts) > 1 {
+				ent.summary.Patch = strings.Join(ent.parts, "\n")
+			}
+		}
+		files = append(files, ent.summary)
+		totalAdd += ent.summary.Additions
+		totalDel += ent.summary.Deletions
 	}
 	if totalAdd == 0 && fallbackAdded > 0 {
 		totalAdd = fallbackAdded
@@ -1533,6 +1556,125 @@ func mergeExistingToolBlocks(existing, incoming []chatui.ToolBlock) []chatui.Too
 	return merged
 }
 
+func updateExistingChatRowFromWire(
+	sess *chatui.SessionState,
+	existing *chatui.MessageRow,
+	it journal.WireItem,
+) {
+	createdAt, completedAt, durMs, meta := parseWireMetaAndTiming(it)
+	streaming := it.LifecycleState == "running"
+
+	if it.Kind == journal.ItemKindToolCall || it.Role == "tool" {
+		if blk, inv, ok := buildWireToolBlockWithSubagent(it); ok {
+			if it.Kind == journal.ItemKindToolCall && inv != nil {
+				syncSubagentFromInvocation(sess, *inv)
+			}
+			if blk.DurationMs <= 0 && durMs > 0 {
+				blk.DurationMs = durMs
+			}
+			if durMs > 0 {
+				existing.DurationMs = durMs
+			}
+			if !createdAt.IsZero() {
+				existing.CreatedAt = createdAt
+			}
+			if !completedAt.IsZero() {
+				existing.CompletedAt = completedAt
+			}
+			if streaming {
+				sess.MarkPatchFenceLive(existing.ID)
+			}
+			incTools := []chatui.ToolBlock{blk}
+			if prevTools := existing.Tools.Peek(); len(prevTools) > 0 {
+				incTools = mergeExistingToolBlocks(prevTools, incTools)
+			}
+			existing.SetTools(incTools)
+			existing.Done.Set(!streaming)
+			existing.Streaming.Set(streaming)
+			reconcileSubagentKillRow(sess, existing)
+			if !streaming {
+				existing.MarkDone()
+			}
+			return
+		}
+	}
+
+	body := it.Text
+	if body == "" && strings.TrimSpace(it.PayloadJSON) != "" {
+		body = extractJSONTextField(it.PayloadJSON)
+	}
+	if it.Kind == journal.ItemKindToolCall && it.OutputHead != "" {
+		if body != "" {
+			body += "\n" + it.OutputHead
+		} else {
+			body = it.OutputHead
+		}
+	}
+
+	role := chatRoleFromWire(it.Kind, it.Role)
+	if it.Kind == journal.ItemKindStatus || role == chatui.RoleSystem {
+		noticeKind, noticeBody, noticeDetail, noticeMeta := mapWireStatusPresentation(it, body)
+		if noticeKind == "notice" {
+			if msg := strings.TrimSpace(firstNonEmptyString(noticeBody, noticeDetail)); msg != "" {
+				sess.PushTrayNotice("", msg)
+			}
+			return
+		}
+		if noticeKind != "" {
+			existing.NoticeKind = noticeKind
+			existing.NoticeDetail = noticeDetail
+			existing.NoticeMeta = noticeMeta
+			body = noticeBody
+		} else if noticeDetail != "" {
+			existing.NoticeDetail = noticeDetail
+		}
+	}
+	if it.LifecycleState == "failed" && (it.Kind == journal.ItemKindStatus || role == chatui.RoleSystem) {
+		existing.ReportsFailure = true
+	}
+	if durMs > 0 {
+		existing.DurationMs = durMs
+	}
+	if !createdAt.IsZero() {
+		existing.CreatedAt = createdAt
+	}
+	if !completedAt.IsZero() {
+		existing.CompletedAt = completedAt
+	}
+	if len(meta.Attachments) > 0 {
+		mapped := mapWireAttachments(meta.Attachments, false)
+		for i := range mapped {
+			if mapped[i].Thumb != nil {
+				continue
+			}
+			for _, prev := range existing.Attachments {
+				if prev.Thumb != nil &&
+					((mapped[i].ID != "" && prev.ID == mapped[i].ID) ||
+						(mapped[i].Path != "" && prev.Path == mapped[i].Path) ||
+						(mapped[i].Name != "" && prev.Name == mapped[i].Name)) {
+					mapped[i].Thumb = prev.Thumb
+					break
+				}
+			}
+		}
+		existing.SetAttachments(mapped)
+	}
+	if meta.Reply != nil {
+		copied := *meta.Reply
+		existing.Reply = &copied
+	}
+	if streaming {
+		sess.MarkPatchFenceLive(existing.ID)
+	}
+	existing.SetText(body)
+	existing.Done.Set(!streaming)
+	existing.Streaming.Set(streaming)
+	reconcileSubagentKillRow(sess, existing)
+	if !streaming {
+		existing.MarkDone()
+	}
+}
+
 func applyWireItemToChatSession(sess *chatui.SessionState, it journal.WireItem) {
 	if sess == nil {
 		return
@@ -1569,6 +1711,12 @@ func applyWireItemToChatSession(sess *chatui.SessionState, it journal.WireItem) 
 		}
 		return
 	}
+	if it.ItemID != "" {
+		if existing := sess.Row(it.ItemID); existing != nil {
+			updateExistingChatRowFromWire(sess, existing, it)
+			return
+		}
+	}
 	row, inv, ok := mapWireItemToChatRowWithSubagent(it, false)
 	if inv != nil {
 		syncSubagentFromInvocation(sess, *inv)
@@ -1581,22 +1729,6 @@ func applyWireItemToChatSession(sess *chatui.SessionState, it journal.WireItem) 
 			sess.PushTrayNotice("", msg)
 		}
 		return
-	}
-	if existing := sess.Row(row.ID); existing != nil {
-		if row.DurationMs > 0 {
-			existing.DurationMs = row.DurationMs
-		}
-		if created := parseWireTimestamp(it.CreatedAt); !created.IsZero() {
-			existing.CreatedAt = created
-		}
-		if !row.CompletedAt.IsZero() {
-			existing.CompletedAt = row.CompletedAt
-		}
-		if incTools := row.Tools.Peek(); len(incTools) > 0 {
-			if prevTools := existing.Tools.Peek(); len(prevTools) > 0 {
-				row.SetTools(mergeExistingToolBlocks(prevTools, incTools))
-			}
-		}
 	}
 	applied := sess.AppendRow(row)
 	if applied != nil {
@@ -1833,11 +1965,8 @@ func (h *ADEHost) resubscribeSessionListAsync(client *ipc.Client, ids []string) 
 			h.mu.Lock()
 			delete(h.chatDecoders, id)
 			h.mu.Unlock()
-			var subRes chatSubscribeResponse
-			if err := client.Call(ctx, rpcv1.MethodChatSubscribe, map[string]any{
-				"session_id":            id,
-				"include_live_snapshot": true,
-			}, &subRes); err == nil && subRes.LiveSnapshot != nil && sess != nil && h.chatLiveEventGen(sess) == startGen {
+			subRes, err := callChatSubscribeRPC(ctx, client, id, true, true)
+			if err == nil && subRes.LiveSnapshot != nil && sess != nil && h.chatLiveEventGen(sess) == startGen {
 				h.applyWireEventToChatSession(sess, *subRes.LiveSnapshot)
 			}
 		}
@@ -1886,11 +2015,7 @@ func (h *ADEHost) resyncChatSessionFromHistoryAtGen(
 		delete(h.chatDecoders, sessID)
 		h.mu.Unlock()
 
-		subRes = chatSubscribeResponse{}
-		_ = client.Call(ctx, rpcv1.MethodChatSubscribe, map[string]any{
-			"session_id":            sessID,
-			"include_live_snapshot": true,
-		}, &subRes)
+		subRes, _ = callChatSubscribeRPC(ctx, client, sessID, true, true)
 		afterSubGen = h.chatLiveEventGen(sess)
 
 		page = chatHistoryPage{}
@@ -2331,17 +2456,89 @@ func (h *ADEHost) notifyWireEventSideEffects(sess *chatui.SessionState, promptEv
 	}
 }
 
+type chatDrainState struct {
+	prepMu      sync.Mutex
+	mu          sync.Mutex
+	prepared    []preparedWireEvent
+	drainPosted bool
+}
+
+var (
+	chatDrainMu sync.Mutex
+	chatDrains  = make(map[*chatui.SessionState]*chatDrainState)
+)
+
+func chatDrainStateFor(sess *chatui.SessionState) *chatDrainState {
+	chatDrainMu.Lock()
+	defer chatDrainMu.Unlock()
+	st := chatDrains[sess]
+	if st == nil {
+		st = &chatDrainState{}
+		chatDrains[sess] = st
+	}
+	return st
+}
+
+func deleteChatDrainState(sess *chatui.SessionState) {
+	if sess == nil {
+		return
+	}
+	chatDrainMu.Lock()
+	st := chatDrains[sess]
+	delete(chatDrains, sess)
+	chatDrainMu.Unlock()
+	if st != nil {
+		st.mu.Lock()
+		st.prepared = nil
+		st.drainPosted = false
+		st.mu.Unlock()
+	}
+}
+
+func clearChatDrainStates() {
+	chatDrainMu.Lock()
+	old := chatDrains
+	chatDrains = make(map[*chatui.SessionState]*chatDrainState)
+	chatDrainMu.Unlock()
+	for _, st := range old {
+		if st != nil {
+			st.mu.Lock()
+			st.prepared = nil
+			st.drainPosted = false
+			st.mu.Unlock()
+		}
+	}
+}
+
 func (h *ADEHost) scheduleChatEventDrain(
 	sessID string,
 	sess *chatui.SessionState,
-	enqueued []journal.WireEvent,
+	_ []journal.WireEvent,
 ) {
 	if sess == nil || pendingChatUI.isClosed(sess) {
 		return
 	}
+	st := chatDrainStateFor(sess)
+	st.prepMu.Lock()
+	h.mu.Lock()
+	if h.chatSessions[sessID] != sess {
+		h.mu.Unlock()
+		st.prepMu.Unlock()
+		return
+	}
+	rawBatch := h.chatPendingEvents[sessID]
+	if len(rawBatch) == 0 {
+		h.mu.Unlock()
+		st.prepMu.Unlock()
+		return
+	}
+	delete(h.chatPendingEvents, sessID)
+	h.mu.Unlock()
+
 	promptEvent := false
 	lifecycleChanged := false
-	for _, ev := range enqueued {
+	preparedBatch := make([]preparedWireEvent, 0, len(rawBatch))
+	for _, ev := range rawBatch {
 		p := h.prepareWireEvent(ev)
 		h.recordChatLiveWireFields(sess, p)
 		if p.promptEvent {
@@ -2350,45 +2547,66 @@ func (h *ADEHost) scheduleChatEventDrain(
 		if p.lifecycleChanged {
 			lifecycleChanged = true
 		}
+		preparedBatch = append(preparedBatch, p)
 	}
-	h.applyChatSessionUpdate(sess, func() {
-		h.mu.Lock()
-		if h.chatSessions[sessID] != sess {
-			h.mu.Unlock()
-			return
-		}
-		batch := h.chatPendingEvents[sessID]
-		if len(batch) == 0 {
-			h.mu.Unlock()
-			return
-		}
-		delete(h.chatPendingEvents, sessID)
-		h.mu.Unlock()
-		needQueueSync := false
-		worktreeDirty := false
-		latestCommandsJSON := ""
-		for _, ev := range batch {
-			if strings.TrimSpace(ev.CommandsJSON) != "" {
-				latestCommandsJSON = ev.CommandsJSON
+	st.mu.Lock()
+	st.prepared = append(st.prepared, preparedBatch...)
+	shouldPost := !st.drainPosted
+	if shouldPost {
+		st.drainPosted = true
+	}
+	st.mu.Unlock()
+	st.prepMu.Unlock()
+
+	if shouldPost {
+		h.applyChatSessionUpdate(sess, func() {
+			needQueueSync := false
+			worktreeDirty := false
+			latestCommandsJSON := ""
+			for {
+				st.mu.Lock()
+				batch := st.prepared
+				st.prepared = nil
+				if len(batch) == 0 {
+					st.drainPosted = false
+					st.mu.Unlock()
+					break
+				}
+				st.mu.Unlock()
+
+				h.mu.Lock()
+				stillActive := h.chatSessions[sessID] == sess
+				h.mu.Unlock()
+				if !stillActive || pendingChatUI.isClosed(sess) {
+					st.mu.Lock()
+					st.prepared = nil
+					st.drainPosted = false
+					st.mu.Unlock()
+					return
+				}
+				for _, p := range batch {
+					if strings.TrimSpace(p.ev.CommandsJSON) != "" {
+						latestCommandsJSON = p.ev.CommandsJSON
+					}
+					if p.worktreeDirty {
+						worktreeDirty = true
+					}
+					if applyPreparedWireEventUI(sess, p) {
+						needQueueSync = true
+					}
+				}
 			}
-			p := h.prepareWireEvent(ev)
-			if p.worktreeDirty {
-				worktreeDirty = true
+			if latestCommandsJSON != "" {
+				h.notifyChatCommandsUI(sess, latestCommandsJSON)
 			}
-			if applyPreparedWireEventUI(sess, p) {
-				needQueueSync = true
+			if worktreeDirty {
+				h.notifyChatFileChangeUI(sess)
 			}
-		}
-		if latestCommandsJSON != "" {
-			h.notifyChatCommandsUI(sess, latestCommandsJSON)
-		}
-		if worktreeDirty {
-			h.notifyChatFileChangeUI(sess)
-		}
-		if needQueueSync {
-			h.syncChatQueueAndPauseAsync(sess)
-		}
-	})
+			if needQueueSync {
+				h.syncChatQueueAndPauseAsync(sess)
+			}
+		})
+	}
 	h.notifyWireEventSideEffects(sess, promptEvent, lifecycleChanged)
 }
 

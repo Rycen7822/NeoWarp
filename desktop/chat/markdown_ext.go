@@ -1191,11 +1191,26 @@ func ToggleMarkdownTaskLine(src string, line int, checked bool) string {
 }
 
 func buildChatTaskHandler(opts *markdown.Options, actions ChatActions) func(line int, checked bool) {
+	return buildChatTaskHandlerFor(opts, actions, "", 0)
+}
+
+func buildChatTaskHandlerFor(
+	opts *markdown.Options,
+	actions ChatActions,
+	overrideRowID string,
+	overrideBaseLine int,
+) func(line int, checked bool) {
 	return func(line int, checked bool) {
-		baseLine := lookupMarkdownBaseLine(opts)
+		baseLine := overrideBaseLine
+		if baseLine < 1 {
+			baseLine = lookupMarkdownBaseLine(opts)
+		}
 		fullLine := baseLine - 1 + line
 		st := lookupMarkdownLightboxState(opts)
-		rowID := lookupMarkdownRowID(opts)
+		rowID := overrideRowID
+		if rowID == "" {
+			rowID = lookupMarkdownRowID(opts)
+		}
 		if st != nil && rowID != "" {
 			if row := st.Row(rowID); row != nil && row.Text != nil {
 				cur := row.Text.Peek()
@@ -1211,6 +1226,73 @@ func buildChatTaskHandler(opts *markdown.Options, actions ChatActions) func(line
 			st.OnTaskToggle(rowID, fullLine, checked)
 		}
 	}
+}
+
+func shallowRowMarkdownOptions(
+	t kit.Tokens,
+	base *markdown.Options,
+	actions ChatActions,
+	rowID string,
+	baseLine int,
+) *markdown.Options {
+	if base == nil || (rowID == "" && baseLine <= 1) {
+		return base
+	}
+	if baseLine < 1 {
+		baseLine = 1
+	}
+	return &markdown.Options{
+		Theme:              base.Theme,
+		Extensions:         base.Extensions,
+		PreserveLineBreaks: base.PreserveLineBreaks,
+		OnLink:             base.OnLink,
+		LinkMenu:           base.LinkMenu,
+		Preview:            base.Preview,
+		LinkIcon:           base.LinkIcon,
+		LinkColor:          base.LinkColor,
+		OnTask:             buildChatTaskHandlerFor(base, actions, rowID, baseLine),
+		Resolve:            base.Resolve,
+		CodeLink:           base.CodeLink,
+		Anchor:             base.Anchor,
+		AnchorBlock:        base.AnchorBlock,
+		LoadImage:          base.LoadImage,
+		CodeBlock: func(b *markdown.CodeBlockView) {
+			renderChatCodeBlockFor(t, base, b, actions, false, rowID, baseLine)
+		},
+		Code:           base.Code,
+		WrapCode:       base.WrapCode,
+		Math:           base.Math,
+		InlineMath:     base.InlineMath,
+		HTML:           base.HTML,
+		Block:          base.Block,
+		Reveal:         base.Reveal,
+		ShareSelection: base.ShareSelection,
+	}
+}
+
+func textNeedsPerRowMarkdownHooks(raw string) bool {
+	if raw == "" {
+		return false
+	}
+	return strings.Contains(raw, "```") ||
+		strings.Contains(raw, "~~~") ||
+		strings.Contains(raw, "[ ]") ||
+		strings.Contains(raw, "[x]") ||
+		strings.Contains(raw, "[X]") ||
+		strings.Contains(raw, "[!")
+}
+
+func hasOversizeMarkdownBlock(raw string, maxBytes int) bool {
+	if len(raw) <= maxBytes {
+		return false
+	}
+	segs := declarative.DowngradeOversizeMarkdown(raw, maxBytes)
+	for _, seg := range segs {
+		if seg.Kind == declarative.SegmentPlainDowngraded {
+			return true
+		}
+	}
+	return false
 }
 
 func cloneMarkdownOptionsForSlice(
@@ -2088,6 +2170,19 @@ func renderStaticMarkdownOnly(
 	raw, findQ string,
 	baseLine int,
 ) {
+	renderStaticMarkdownOnlyFor(t, scale, opts, actions, "", raw, findQ, baseLine, false)
+}
+
+func renderStaticMarkdownOnlyFor(
+	t kit.Tokens,
+	scale int,
+	opts *markdown.Options,
+	actions ChatActions,
+	rowID string,
+	raw, findQ string,
+	baseLine int,
+	activeFind bool,
+) {
 	if raw == "" {
 		return
 	}
@@ -2105,8 +2200,27 @@ func renderStaticMarkdownOnly(
 				txt = injectFindMarks(txt, findQ)
 			}
 			segOpts := opts
-			if segOpts != nil && lookupMarkdownBaseLine(segOpts) != curLine {
-				segOpts = cloneMarkdownOptionsForSlice(t, segOpts, actions, scale, curLine)
+			if segOpts != nil {
+				needSliceMeta := findQ != "" ||
+					strings.Contains(txt, "[!") ||
+					strings.Contains(txt, "````carousel") ||
+					strings.Contains(txt, "```carousel")
+				if needSliceMeta {
+					segOpts = cloneMarkdownOptionsForSlice(t, opts, actions, scale, curLine)
+					if rowID != "" {
+						bindMarkdownRowID(segOpts, rowID)
+					}
+					if findQ != "" && segOpts.Theme != nil {
+						ct := resolveChatTokens(t, scale)
+						if activeFind {
+							segOpts.Theme.Mark = ct.FindMatchBG.Alpha(0.75)
+						} else {
+							segOpts.Theme.Mark = ct.FindMatchBG
+						}
+					}
+				} else if curLine > 1 || (rowID != "" && textNeedsPerRowMarkdownHooks(txt)) {
+					segOpts = shallowRowMarkdownOptions(t, opts, actions, rowID, curLine)
+				}
 			}
 			markdown.View(txt, segOpts).Style(s.Width(s.Fill))
 		}
@@ -2131,6 +2245,10 @@ func renderStaticMessageSegments(
 	updateMarkdownScale(t, opts, scale)
 	st := scaledChatTokens(t, scale)
 	lib := chatOpenUILib()
+	rowID := ""
+	if row != nil {
+		rowID = row.ID
+	}
 	ouiIdx := 0
 	for _, bseg := range SplitOpenUISegments(raw) {
 		if bseg.Kind == BodySegmentOpenUI {
@@ -2148,21 +2266,8 @@ func renderStaticMessageSegments(
 		segBaseLine := max(bseg.StartLine, 1)
 		ui.Dynamic(func() {
 			findQ := activeFindQuery(state)
-			activeOpts := opts
-			if activeOpts != nil && activeOpts.Theme != nil {
-				ct := resolveChatTokens(t, scale)
-				if findQ != "" {
-					activeOpts = cloneMarkdownOptionsForSlice(t, opts, actions, scale, segBaseLine)
-					if isActiveFindRow(state, row.ID) {
-						activeOpts.Theme.Mark = ct.FindMatchBG.Alpha(0.75)
-					} else {
-						activeOpts.Theme.Mark = ct.FindMatchBG
-					}
-				} else if segBaseLine > 1 {
-					activeOpts = cloneMarkdownOptionsForSlice(t, opts, actions, scale, segBaseLine)
-				}
-			}
-			renderStaticMarkdownOnly(t, scale, activeOpts, actions, segText, findQ, segBaseLine)
+			activeFind := findQ != "" && isActiveFindRow(state, rowID)
+			renderStaticMarkdownOnlyFor(t, scale, opts, actions, rowID, segText, findQ, segBaseLine, activeFind)
 		})
 	}
 }
@@ -2471,37 +2576,30 @@ func renderMessageContentScaled(
 		scaleSig = state.FontScale
 		onBeforeToggle = state.HoldPlace
 	}
-	rowOpts := opts
-	if opts != nil && (state != nil || row.ID != "") {
-		scale := DefaultFontScale
-		if scaleSig != nil {
-			scale = scaleSig.Peek()
+	if opts != nil && state != nil {
+		BindChatMarkdownLightbox(opts, state)
+	}
+	var cachedRowOpts *markdown.Options
+	resolveRowOpts := func(raw string, streaming bool) *markdown.Options {
+		if opts == nil || row.ID == "" {
+			return opts
 		}
-		if state != nil {
-			BindChatMarkdownLightbox(opts, state)
+		if !streaming && !textNeedsPerRowMarkdownHooks(raw) {
+			return opts
 		}
-		rowOpts = cloneMarkdownOptions(opts)
-		registerChatMarkdownMeta(rowOpts, scale)
-		if state != nil {
-			BindChatMarkdownLightbox(rowOpts, state)
-		} else if st := lookupMarkdownLightboxState(opts); st != nil {
-			BindChatMarkdownLightbox(rowOpts, st)
+		if cachedRowOpts == nil {
+			if strings.Contains(raw, "[!") || strings.Contains(raw, "````carousel") || strings.Contains(raw, "```carousel") {
+				scale := DefaultFontScale
+				if scaleSig != nil {
+					scale = scaleSig.Peek()
+				}
+				cachedRowOpts = cloneMarkdownOptionsForSlice(t, opts, actions, scale, 1)
+				bindMarkdownRowID(cachedRowOpts, row.ID)
+			} else {
+				cachedRowOpts = shallowRowMarkdownOptions(t, opts, actions, row.ID, 1)
+			}
 		}
-		bindMarkdownRowID(rowOpts, row.ID)
-		cache, loader := lookupMarkdownImageLoader(opts)
-		bindMarkdownImageLoader(rowOpts, cache, loader)
-		rowOpts.CodeBlock = func(b *markdown.CodeBlockView) {
-			renderChatCodeBlock(t, rowOpts, b, actions, false)
-		}
-		rowOpts.Code = buildChatCodeFenceHandlers(t, rowOpts, actions)
-		rowOpts.Math = func(tex string) {
-			renderChatMathBlock(t, rowOpts, tex, false)
-		}
-		rowOpts.InlineMath = func(tex string, size float32) (markdown.InlineObject, bool) {
-			return renderChatInlineMath(t, rowOpts, tex, size, false)
-		}
-		rowOpts.OnTask = buildChatTaskHandler(rowOpts, actions)
-		rowOpts.Block = buildChatBlockHandler(t, rowOpts, actions, cache, loader)
+		return cachedRowOpts
 	}
 	type swarmHintSplit struct {
 		text    string
@@ -2518,9 +2616,35 @@ func renderMessageContentScaled(
 		return hintSplit.Get().showCTA
 	})
 
+	hadStream := row.Streaming.Peek()
+	useStaticView := ui.NewMemo(func() bool {
+		if row.Streaming.Get() {
+			hadStream = true
+			return false
+		}
+		if !hadStream {
+			return true
+		}
+		if activeFindQuery(state) != "" {
+			return true
+		}
+		txt := cleanedText.Get()
+		if enableOpenUI && containsOpenUIFence(txt) {
+			return true
+		}
+		if hasOversizeMarkdownBlock(txt, DefaultOversizeParagraphBytes) {
+			return true
+		}
+		if strings.Contains(txt, "[!") || strings.Contains(txt, "carousel") {
+			return true
+		}
+		return false
+	})
+
 	if !enableOpenUI {
-		ui.Show(row.Streaming, func() {
-			renderScaledMarkdownStream(t, scaleSig, rowOpts, cleanedText, row.Done)
+		ui.Show(func() bool { return !useStaticView.Get() }, func() {
+			streamOpts := resolveRowOpts(cleanedText.Peek(), true)
+			renderScaledMarkdownStream(t, scaleSig, streamOpts, cleanedText, row.Done)
 		}, func() {
 			ui.Dynamic(func() {
 				txt := cleanedText.Get()
@@ -2532,17 +2656,8 @@ func renderMessageContentScaled(
 					scale = scaleSig.Get()
 				}
 				findQ := activeFindQuery(state)
-				activeOpts := rowOpts
-				if findQ != "" && activeOpts != nil && activeOpts.Theme != nil {
-					ct := resolveChatTokens(t, scale)
-					activeOpts = cloneMarkdownOptionsForSlice(t, rowOpts, actions, scale, 1)
-					if isActiveFindRow(state, row.ID) {
-						activeOpts.Theme.Mark = ct.FindMatchBG.Alpha(0.75)
-					} else {
-						activeOpts.Theme.Mark = ct.FindMatchBG
-					}
-				}
-				renderStaticMarkdownOnly(t, scale, activeOpts, actions, txt, findQ, 1)
+				activeFind := findQ != "" && isActiveFindRow(state, row.ID)
+				renderStaticMarkdownOnlyFor(t, scale, opts, actions, row.ID, txt, findQ, 1, activeFind)
 			})
 		})
 		ui.Show(showSwarmCTA, func() {
@@ -2595,11 +2710,13 @@ func renderMessageContentScaled(
 		return row.Streaming.Get() && containsOpenUIFence(row.Text.Get())
 	})
 
-	ui.Show(row.Streaming, func() {
+	ui.Show(func() bool { return !useStaticView.Get() }, func() {
 		ui.Show(hasStreamingOpenUI, func() {
-			renderStreamingOpenUISegments(t, state, scaleSig, rowOpts, actions, row, onOpenUI, onBeforeToggle)
+			streamOpts := resolveRowOpts(row.Text.Peek(), true)
+			renderStreamingOpenUISegments(t, state, scaleSig, streamOpts, actions, row, onOpenUI, onBeforeToggle)
 		}, func() {
-			renderScaledMarkdownStream(t, scaleSig, rowOpts, cleanedText, row.Done)
+			streamOpts := resolveRowOpts(cleanedText.Peek(), true)
+			renderScaledMarkdownStream(t, scaleSig, streamOpts, cleanedText, row.Done)
 		})
 	}, func() {
 		ui.Dynamic(func() {
@@ -2612,7 +2729,7 @@ func renderMessageContentScaled(
 				scale = scaleSig.Get()
 			}
 			updateMarkdownScale(t, opts, scale)
-			renderStaticMessageSegments(t, state, scale, rowOpts, actions, row, txt, onOpenUI, onBeforeToggle)
+			renderStaticMessageSegments(t, state, scale, opts, actions, row, txt, onOpenUI, onBeforeToggle)
 		})
 	})
 

@@ -313,6 +313,8 @@ func (h *ADEHost) deleteChatSyncMeta(sess *chatui.SessionState) {
 	h.chatSyncMu.Lock()
 	delete(h.chatSync, sess)
 	h.chatSyncMu.Unlock()
+	deleteChatDrainState(sess)
+	clearChatSubscribeForSession(sess.SessionID)
 }
 
 func (h *ADEHost) clearChatSyncMeta() {
@@ -322,6 +324,8 @@ func (h *ADEHost) clearChatSyncMeta() {
 	h.chatSyncMu.Lock()
 	h.chatSync = nil
 	h.chatSyncMu.Unlock()
+	clearChatDrainStates()
+	clearAllChatSubscribes()
 }
 
 func (sh *Shell) chatSyncADE() *ADEHost {
@@ -645,6 +649,164 @@ type chatSubscribeResponse struct {
 	LiveSnapshot *journal.WireEvent `json:"live_snapshot,omitempty"`
 }
 
+type chatSubscribeKey struct {
+	client    *ipc.Client
+	sessionID string
+}
+
+type chatSubscribeFlight struct {
+	done chan struct{}
+	res  chatSubscribeResponse
+	err  error
+}
+
+var (
+	chatSubMu       sync.Mutex
+	chatSubscribed  = make(map[chatSubscribeKey]struct{})
+	chatSubInFlight = make(map[chatSubscribeKey]*chatSubscribeFlight)
+)
+
+func clearChatSubscribeForSession(sessID string) {
+	clean := strings.TrimSpace(sessID)
+	if clean == "" {
+		return
+	}
+	chatSubMu.Lock()
+	for k := range chatSubscribed {
+		if k.sessionID == clean || k.client == nil || k.client.Closed() {
+			delete(chatSubscribed, k)
+		}
+	}
+	chatSubMu.Unlock()
+}
+
+func clearAllChatSubscribes() {
+	chatSubMu.Lock()
+	clear(chatSubscribed)
+	chatSubMu.Unlock()
+}
+
+func callChatSubscribeRPC(
+	ctx context.Context,
+	client *ipc.Client,
+	sessID string,
+	includeLiveSnapshot bool,
+	force bool,
+) (chatSubscribeResponse, error) {
+	cleanID := strings.TrimSpace(sessID)
+	if client == nil || cleanID == "" {
+		return chatSubscribeResponse{}, nil
+	}
+	key := chatSubscribeKey{client: client, sessionID: cleanID}
+	chatSubMu.Lock()
+	if len(chatSubscribed) > 128 {
+		for k := range chatSubscribed {
+			if k.client == nil || k.client.Closed() {
+				delete(chatSubscribed, k)
+			}
+		}
+	}
+	if !force && !includeLiveSnapshot {
+		if _, ok := chatSubscribed[key]; ok && !client.Closed() {
+			chatSubMu.Unlock()
+			return chatSubscribeResponse{}, nil
+		}
+	}
+	if !force && includeLiveSnapshot {
+		if fl := chatSubInFlight[key]; fl != nil {
+			chatSubMu.Unlock()
+			select {
+			case <-fl.done:
+				return fl.res, fl.err
+			case <-ctx.Done():
+				return chatSubscribeResponse{}, ctx.Err()
+			}
+		}
+		fl := &chatSubscribeFlight{done: make(chan struct{})}
+		chatSubInFlight[key] = fl
+		chatSubMu.Unlock()
+
+		var res chatSubscribeResponse
+		var err error
+		func() {
+			defer func() {
+				chatSubMu.Lock()
+				fl.res, fl.err = res, err
+				delete(chatSubInFlight, key)
+				if err == nil && !client.Closed() {
+					chatSubscribed[key] = struct{}{}
+				}
+				close(fl.done)
+				chatSubMu.Unlock()
+			}()
+			err = client.Call(ctx, rpcv1.MethodChatSubscribe, map[string]any{
+				"session_id":            cleanID,
+				"include_live_snapshot": true,
+			}, &res)
+		}()
+		return res, err
+	}
+	chatSubMu.Unlock()
+
+	params := map[string]any{"session_id": cleanID}
+	if includeLiveSnapshot {
+		params["include_live_snapshot"] = true
+	}
+	var res chatSubscribeResponse
+	err := client.Call(ctx, rpcv1.MethodChatSubscribe, params, &res)
+	if err == nil && !client.Closed() {
+		chatSubMu.Lock()
+		chatSubscribed[key] = struct{}{}
+		chatSubMu.Unlock()
+	}
+	return res, err
+}
+
+func (sh *Shell) decodeRowAttachmentThumbsAsync(sess *chatui.SessionState, rows []*chatui.MessageRow) {
+	if sh == nil || sess == nil || len(rows) == 0 || pendingChatUI.isClosed(sess) {
+		return
+	}
+	type thumbJob struct {
+		row   *chatui.MessageRow
+		attID string
+		path  string
+	}
+	var jobs []thumbJob
+	for _, r := range rows {
+		if r == nil || len(r.Attachments) == 0 {
+			continue
+		}
+		for _, att := range r.Attachments {
+			if att.Thumb != nil || att.Path == "" || !strings.HasPrefix(att.MimeType, "image/") {
+				continue
+			}
+			jobs = append(jobs, thumbJob{row: r, attID: att.ID, path: att.Path})
+		}
+	}
+	if len(jobs) == 0 {
+		return
+	}
+	go func() {
+		for _, job := range jobs {
+			if sh.closed.Load() || pendingChatUI.isClosed(sess) {
+				return
+			}
+			bmp := decodeImageAttachmentThumb(job.path)
+			if bmp == nil {
+				continue
+			}
+			j := job
+			sh.postChatUI(sess, func() {
+				target := sess.Row(j.row.ID)
+				if target == nil {
+					target = j.row
+				}
+				target.UpdateAttachmentThumb(j.attID, j.path, bmp)
+			})
+		}
+	}()
+}
+
 func (sh *Shell) subscribeChatSessionAsync(sess *chatui.SessionState) {
 	if sess == nil || sh.wb == nil || sh.wb.ade == nil {
 		return
@@ -657,11 +819,8 @@ func (sh *Shell) subscribeChatSessionAsync(sess *chatui.SessionState) {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		startLiveGen := sh.wb.ade.chatLiveEventGen(sess)
-		var subRes chatSubscribeResponse
-		if err := client.Call(ctx, rpcv1.MethodChatSubscribe, map[string]any{
-			"session_id":            sess.SessionID,
-			"include_live_snapshot": true,
-		}, &subRes); err == nil && subRes.LiveSnapshot != nil && sh.wb.ade.chatLiveEventGen(sess) == startLiveGen {
+		subRes, err := callChatSubscribeRPC(ctx, client, sess.SessionID, true, false)
+		if err == nil && subRes.LiveSnapshot != nil && sh.wb.ade.chatLiveEventGen(sess) == startLiveGen {
 			sh.wb.ade.applyWireEventToChatSession(sess, *subRes.LiveSnapshot)
 		}
 	}()
@@ -695,63 +854,91 @@ func (sh *Shell) hydrateChatHistoryForBotAsync(sess *chatui.SessionState, botID 
 	waitChatForkSync(ctx, sess.SessionID)
 	startLiveGen, startLiveFields, startOpts := sh.snapshotChatSyncMetaWithFields(sess)
 	startQueueSeq := sh.chatQueueSeq(sess)
-	var subRes chatSubscribeResponse
-	_ = client.Call(ctx, rpcv1.MethodChatSubscribe, map[string]any{
-		"session_id":            sess.SessionID,
-		"include_live_snapshot": true,
-	}, &subRes)
+	subRes, _ := callChatSubscribeRPC(ctx, client, sess.SessionID, true, false)
 
-	var botRec *rpcv1.BotRecord
+	var (
+		wg            sync.WaitGroup
+		botRec        *rpcv1.BotRecord
+		snap          wireSessionSnapshot
+		hasSnap       bool
+		page          chatHistoryPage
+		hasPage       bool
+		batch         mappedHistoryBatch
+		promptPending *chatui.PromptRequest
+		queueItems    []chatui.QueuedMessage
+		queueRev      string
+		hasQueue      bool
+	)
+
 	cleanBotID := strings.TrimSpace(botID)
 	if cleanBotID == "" {
 		cleanBotID = sh.cachedBotIDForSession(sess.SessionID)
 	}
 	if cleanBotID != "" {
-		var rec rpcv1.BotRecord
-		if err := client.Call(ctx, rpcv1.MethodBotGet, rpcv1.BotIDParams{BotID: cleanBotID}, &rec); err == nil && rec.ID != "" {
-			sh.cacheBotRecord(rec)
-			botRec = &rec
-			if b := botTabWorkspaceBinding(rec); b.EnvID != "" || b.WorkspaceDir != "" {
-				sh.setChatSessionBinding(sess.SessionID, b)
-				syncedRec := rec
-				sh.postUI(func() { sh.syncBotChatTabBindings(syncedRec) })
+		wg.Add(1)
+		go func(id string) {
+			defer wg.Done()
+			var rec rpcv1.BotRecord
+			if err := client.Call(ctx, rpcv1.MethodBotGet, rpcv1.BotIDParams{BotID: id}, &rec); err == nil && rec.ID != "" {
+				sh.cacheBotRecord(rec)
+				botRec = &rec
+				if b := botTabWorkspaceBinding(rec); b.EnvID != "" || b.WorkspaceDir != "" {
+					sh.setChatSessionBinding(sess.SessionID, b)
+					syncedRec := rec
+					sh.postUI(func() { sh.syncBotChatTabBindings(syncedRec) })
+				}
 			}
+		}(cleanBotID)
+	}
+
+	wg.Add(4)
+	go func() {
+		defer wg.Done()
+		hasSnap = client.Call(ctx, rpcv1.MethodChatSessionGet, map[string]any{"session_id": sess.SessionID}, &snap) == nil
+	}()
+	go func() {
+		defer wg.Done()
+		hasPage = client.Call(ctx, rpcv1.MethodChatHistoryPage, map[string]any{
+			"session_id": sess.SessionID,
+			"limit":      defaultChatHistoryPageLimit,
+		}, &page) == nil
+		if hasPage && (len(page.Items) > 0 || page.LatestTurn != nil) {
+			batch = mapHistoryPageToBatch(page, false)
 		}
-	}
-
-	var snap wireSessionSnapshot
-	hasSnap := client.Call(ctx, rpcv1.MethodChatSessionGet, map[string]any{"session_id": sess.SessionID}, &snap) == nil
-
-	var page chatHistoryPage
-	hasPage := client.Call(ctx, rpcv1.MethodChatHistoryPage, map[string]any{
-		"session_id": sess.SessionID,
-		"limit":      defaultChatHistoryPageLimit,
-	}, &page) == nil
-
-	var batch mappedHistoryBatch
-	if hasPage && (len(page.Items) > 0 || page.LatestTurn != nil) {
-		batch = mapHistoryPageToBatch(page, true)
-	}
-
-	var pendingPrompt = batch.pendingPrompt
-	var promptRes struct {
-		Prompts []wirePendingPrompt `json:"prompts"`
-	}
-	if client.Call(ctx, rpcv1.MethodChatPromptList, map[string]any{"session_id": sess.SessionID}, &promptRes) == nil {
-		for _, wp := range promptRes.Prompts {
-			if strings.EqualFold(strings.TrimSpace(wp.Status), "pending") || strings.TrimSpace(wp.Status) == "" {
-				raw, _ := json.Marshal(wp)
-				if req, _ := parseWirePromptRequest(journal.WireItem{
-					ItemID:         wp.PromptID,
-					Kind:           journal.ItemKindApproval,
-					LifecycleState: "pending",
-					PayloadJSON:    string(raw),
-				}); req != nil {
-					pendingPrompt = req
-					break
+	}()
+	go func() {
+		defer wg.Done()
+		var promptRes struct {
+			Prompts []wirePendingPrompt `json:"prompts"`
+		}
+		if client.Call(ctx, rpcv1.MethodChatPromptList, map[string]any{"session_id": sess.SessionID}, &promptRes) == nil {
+			for _, wp := range promptRes.Prompts {
+				if strings.EqualFold(strings.TrimSpace(wp.Status), "pending") || strings.TrimSpace(wp.Status) == "" {
+					raw, _ := json.Marshal(wp)
+					if req, _ := parseWirePromptRequest(journal.WireItem{
+						ItemID:         wp.PromptID,
+						Kind:           journal.ItemKindApproval,
+						LifecycleState: "pending",
+						PayloadJSON:    string(raw),
+					}); req != nil {
+						promptPending = req
+						break
+					}
 				}
 			}
 		}
+	}()
+	go func() {
+		defer wg.Done()
+		if sh.chatQueueSeq(sess) == startQueueSeq {
+			queueItems, queueRev, hasQueue = fetchChatQueueList(ctx, client, sess.SessionID)
+		}
+	}()
+	wg.Wait()
+
+	pendingPrompt := batch.pendingPrompt
+	if promptPending != nil {
+		pendingPrompt = promptPending
 	}
 
 	cursor := ""
@@ -762,13 +949,6 @@ func (sh *Shell) hydrateChatHistoryForBotAsync(sess *chatui.SessionState, botID 
 		sh.cacheChatHistoryCursor(sess, page.HasMoreBefore, cursor)
 	}
 	sh.wb.ade.discardEarlyChatBuffer(sess.SessionID)
-
-	var queueItems []chatui.QueuedMessage
-	var queueRev string
-	hasQueue := false
-	if sh.chatQueueSeq(sess) == startQueueSeq {
-		queueItems, queueRev, hasQueue = fetchChatQueueList(ctx, client, sess.SessionID)
-	}
 
 	sh.postChatUI(sess, func() {
 		curLiveGen, curLiveFields, curOpts := sh.snapshotChatSyncMetaWithFields(sess)
@@ -922,6 +1102,9 @@ func (sh *Shell) hydrateChatHistoryForBotAsync(sess *chatui.SessionState, botID 
 			}
 		}
 	})
+	if hasPage && len(batch.rows) > 0 {
+		sh.decodeRowAttachmentThumbsAsync(sess, batch.rows)
+	}
 }
 
 func (sh *Shell) loadOlderChatHistoryAsync(sess *chatui.SessionState, cursor string, limit int) {
@@ -959,7 +1142,7 @@ func (sh *Shell) loadOlderChatHistoryAsync(sess *chatui.SessionState, cursor str
 			clearLoading()
 			return
 		}
-		batch := mapHistoryPageToBatch(page, true)
+		batch := mapHistoryPageToBatch(page, false)
 		nextCursor := ""
 		if page.BeforeSequence > 0 {
 			nextCursor = fmt.Sprintf("%d", page.BeforeSequence)
@@ -973,6 +1156,9 @@ func (sh *Shell) loadOlderChatHistoryAsync(sess *chatui.SessionState, cursor str
 			reconcileHistoryTurnSummaries(sess, batch.settledMeta)
 			applyHistorySubagentsToSession(sess, batch)
 		})
+		if len(batch.rows) > 0 {
+			sh.decodeRowAttachmentThumbsAsync(sess, batch.rows)
+		}
 	}()
 }
 
@@ -1523,12 +1709,17 @@ func (sh *Shell) dispatchChatPayloadAsync(
 		sh.failChatSendWithRestore(sess, msgID, optimisticAppended, payload, sh.T(i18n.KeyShellCreateChatSessionFailed)+err.Error())
 		return
 	}
-	_ = client.Call(ctx, rpcv1.MethodChatSubscribe, map[string]any{"session_id": sess.SessionID}, nil)
+	_, _ = callChatSubscribeRPC(ctx, client, sess.SessionID, false, false)
 	if binding.WorkspaceID != "" {
 		sh.scheduleProjectsCatalogRefresh()
 	}
 	sh.maybeAutoTitleBotSession(ctx, client, autoTitle, strings.TrimSpace(payload.Text))
 
+	type tempSwap struct {
+		oldPath string
+		newPath string
+	}
+	var uploadedTemps []tempSwap
 	var uploaded []rpcv1.ChatAttachmentRef
 	if len(payload.Attachments) > 0 {
 		uploaded = make([]rpcv1.ChatAttachmentRef, 0, len(payload.Attachments))
@@ -1561,6 +1752,9 @@ func (sh *Shell) dispatchChatPayloadAsync(
 			}
 			if strings.TrimSpace(ref.Name) == "" {
 				ref.Name = att.Name
+			}
+			if sh.isTempAttachmentPath(att.Path) && ref.Path != "" && ref.Path != att.Path {
+				uploadedTemps = append(uploadedTemps, tempSwap{oldPath: att.Path, newPath: ref.Path})
 			}
 			uploaded = append(uploaded, ref)
 		}
@@ -1598,6 +1792,21 @@ func (sh *Shell) dispatchChatPayloadAsync(
 	if err := client.Call(ctx, method, sendParams, &sendRes); err != nil {
 		sh.failChatSendWithRestore(sess, msgID, optimisticAppended, payload, sh.T(i18n.KeyShellSendFailed)+err.Error())
 		return
+	}
+	if len(uploadedTemps) > 0 {
+		if optimisticAppended {
+			swaps := uploadedTemps
+			sh.postChatUI(sess, func() {
+				if row := sess.Row(msgID); row != nil {
+					for _, sw := range swaps {
+						row.UpdateAttachmentPath(sw.oldPath, sw.newPath)
+					}
+				}
+			})
+		}
+		for _, sw := range uploadedTemps {
+			sh.cleanupTempAttachmentPath(sw.oldPath)
+		}
 	}
 	if sendRes.Admission.Outcome == "queued" {
 		turnRunning := sendRes.TurnRunning

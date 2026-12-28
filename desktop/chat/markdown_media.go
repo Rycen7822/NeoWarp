@@ -23,10 +23,23 @@ import (
 
 const (
 	DefaultImageLRUCapacity          = 64
-	DefaultImageLRUBytes     int64   = 64 << 20
+	DefaultImageLRUBytes     int64   = 28 << 20
 	maxOversizedImageEntries         = 2
+	maxOversizedTotalBytes   int64   = 32 << 20
 	markdownImageMaxHeightPX float32 = 384
 )
+
+var (
+	sharedChatImageLRUOnce sync.Once
+	sharedChatImageLRU     *ImageLRU
+)
+
+func SharedChatImageLRU() *ImageLRU {
+	sharedChatImageLRUOnce.Do(func() {
+		sharedChatImageLRU = NewImageLRU(nil, DefaultImageLRUCapacity)
+	})
+	return sharedChatImageLRU
+}
 
 type imageLRUEntry struct {
 	url   string
@@ -45,6 +58,7 @@ type ImageLRU struct {
 	entries        map[string]*list.Element
 	oversized      *list.List
 	oversizedByURL map[string]*list.Element
+	oversizedBytes int64
 	subs           map[string]map[int]func(ui.ImageSource)
 	nextSub        int
 	loading        map[string]bool
@@ -281,14 +295,18 @@ func (c *ImageLRU) Put(url string, src ui.ImageSource) []string {
 		}
 		if elem, ok := c.oversizedByURL[url]; ok {
 			ent := elem.Value.(*imageLRUEntry)
+			c.oversizedBytes -= ent.bytes
 			ent.src = src
 			ent.bytes = sz
+			c.oversizedBytes += sz
 			c.oversized.MoveToFront(elem)
 		} else {
 			elem := c.oversized.PushFront(&imageLRUEntry{url: url, src: src, bytes: sz})
 			c.oversizedByURL[url] = elem
+			c.oversizedBytes += sz
 		}
-		for c.oversized.Len() > maxOversizedImageEntries {
+		for c.oversized.Len() > maxOversizedImageEntries ||
+			(c.oversized.Len() > 1 && c.oversizedBytes > maxOversizedTotalBytes) {
 			back := c.oversized.Back()
 			if back == nil {
 				break
@@ -296,6 +314,7 @@ func (c *ImageLRU) Put(url string, src ui.ImageSource) []string {
 			ent := back.Value.(*imageLRUEntry)
 			c.oversized.Remove(back)
 			delete(c.oversizedByURL, ent.url)
+			c.oversizedBytes -= ent.bytes
 			evicted = append(evicted, ent.url)
 		}
 		liveOpts := c.liveOptionsLocked()
@@ -321,6 +340,8 @@ func (c *ImageLRU) Put(url string, src ui.ImageSource) []string {
 		return evicted
 	}
 	if elem, ok := c.oversizedByURL[url]; ok {
+		ent := elem.Value.(*imageLRUEntry)
+		c.oversizedBytes -= ent.bytes
 		c.oversized.Remove(elem)
 		delete(c.oversizedByURL, url)
 	}
@@ -399,6 +420,7 @@ func (c *ImageLRU) Clear() {
 	clear(c.loading)
 	clear(c.subs)
 	c.totalBytes = 0
+	c.oversizedBytes = 0
 	liveOpts := c.liveOptionsLocked()
 	c.mu.Unlock()
 
@@ -413,7 +435,7 @@ func (c *ImageLRU) Clear() {
 type chatMarkdownMeta struct {
 	scale     int
 	baseLine  int
-	state     *SessionState
+	state     weak.Pointer[SessionState]
 	rowID     string
 	cache     weak.Pointer[ImageLRU]
 	loadImage func(url string) (ui.ImageSource, error)
@@ -541,7 +563,7 @@ func BindChatMarkdownLightbox(opts *markdown.Options, state *SessionState) {
 	var cache *ImageLRU
 	var loader func(url string) (ui.ImageSource, error)
 	updateChatMarkdownMeta(opts, func(meta *chatMarkdownMeta) {
-		meta.state = state
+		meta.state = weak.Make(state)
 		cache = meta.cache.Value()
 		loader = meta.loadImage
 	})
@@ -599,7 +621,7 @@ func bindMarkdownImageLoader(opts *markdown.Options, cache *ImageLRU, loadImage 
 			meta.cache = weak.Pointer[ImageLRU]{}
 		}
 		meta.loadImage = loadImage
-		state = meta.state
+		state = meta.state.Value()
 	})
 	if state != nil {
 		registerSessionImageLoader(state, cache, loadImage)
@@ -617,7 +639,7 @@ func lookupMarkdownLightboxState(opts *markdown.Options) *SessionState {
 	if meta == nil {
 		return nil
 	}
-	return meta.state
+	return meta.state.Value()
 }
 
 func currentMarkdownScale(opts *markdown.Options, fallback int) int {

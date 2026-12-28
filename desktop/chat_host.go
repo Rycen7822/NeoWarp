@@ -239,6 +239,7 @@ func (sh *Shell) CloseChatTab(tabID string) bool {
 	}
 	sh.releaseChatSessionIfUnused(removed.SessionID)
 	sh.deleteChatSessionBinding(removed.SessionID)
+	sh.deleteSlashIndexForSession(removed.SessionID)
 	sh.scheduleMemoryReclaim()
 	if sh.ensureBlankTabIfEmpty() {
 		return true
@@ -649,6 +650,8 @@ func (sh *Shell) openConfiguredChatSessionWithOptions(sessID, title string, opts
 		sess.PlanMode.Set(false)
 	}
 	sh.bindChatSessionCallbacks(sess)
+	sh.sweepStaleAttachmentTempFilesAsync()
+	sh.prewarmLocalSkillsAsync(sess)
 	if !opts.SkipProbe && sh.wb.ade.DaemonConnected() && sh.chatModelsNeedFetch(sess, sess.AgentID.Peek()) {
 		sh.fetchChatModelsAsync(sess, sess.AgentID.Peek(), false, false)
 	}
@@ -663,6 +666,9 @@ func (sh *Shell) bindChatSessionCallbacks(sess *chatui.SessionState) {
 		if clean := strings.TrimSpace(path); clean != "" {
 			_ = sh.OpenBotFilePreview(clean, true)
 		}
+	}
+	sess.OnRemoveAttachment = func(att chatui.Attachment) {
+		sh.cleanupTempAttachmentPath(att.Path)
 	}
 	sess.OnCopyImage = func(img chatui.LightboxImage) {
 		sh.copyLightboxImageAsync(sess, img)
@@ -1535,6 +1541,8 @@ func (sh *Shell) releaseChatSessionIfUnused(sessID string) {
 	}
 	sh.releaseChatSwarm(sessID)
 	sh.deleteCanvasGens(sessID)
+	sh.deleteSlashIndexForSession(sessID)
+	clearChatSubscribeForSession(sessID)
 	if client := sh.wb.ade.DaemonClientForSession(sessID); client != nil && !client.Closed() {
 		go func(id string, cli *ipc.Client) {
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -2055,18 +2063,23 @@ func (sh *Shell) botIDForSession(sess *chatui.SessionState) string {
 }
 
 const (
-	workspaceFileIndexTTL      = 15 * time.Second
-	workspaceFileIndexMaxFiles = 5000
-	workspaceFileIndexMaxDepth = 16
-	maxThumbDecodeBytes        = 20 << 20
+	workspaceFileIndexTTL        = 15 * time.Second
+	workspaceFileIndexMaxFiles   = 5000
+	workspaceFileIndexMaxDepth   = 16
+	workspaceFileIndexMaxEntries = 8
+	maxThumbDecodeBytes          = 20 << 20
+	localSkillCacheTTL           = 30 * time.Second
+	localSkillCacheMaxEntries    = 32
+	staleAttachmentTmpMaxAge     = time.Hour
 )
 
 type fileIndexEntry struct {
-	items     []chatui.PickerItem
-	updatedAt time.Time
-	scanning  bool
-	done      chan struct{}
-	waiters   []*chatui.SessionState
+	items      []chatui.PickerItem
+	updatedAt  time.Time
+	lastAccess time.Time
+	scanning   bool
+	done       chan struct{}
+	waiters    []*chatui.SessionState
 }
 
 type workspaceFileIndex struct {
@@ -2136,6 +2149,7 @@ func scanWorkspaceFilesFullDepth(root string) []chatui.PickerItem {
 		}
 		return strings.Compare(a.Label, b.Label)
 	})
+	chatui.PreparePickerItems(items)
 	return items
 }
 
@@ -2172,13 +2186,17 @@ func (sh *Shell) queryCachedWorkspaceFiles(sess *chatui.SessionState, wsRoot str
 	}
 	ent, ok := idx.entries[cleanRoot]
 	if ok && len(ent.items) > 0 && now.Sub(ent.updatedAt) < workspaceFileIndexTTL {
+		ent.lastAccess = now
 		items := ent.items
 		idx.mu.Unlock()
 		return items
 	}
 	if !ok {
-		ent = &fileIndexEntry{}
+		ent = &fileIndexEntry{lastAccess: now}
 		idx.entries[cleanRoot] = ent
+		idx.evictLRULocked(cleanRoot)
+	} else {
+		ent.lastAccess = now
 	}
 	staleItems := ent.items
 	needStart := !ent.scanning
@@ -2238,6 +2256,33 @@ func (sh *Shell) queryCachedWorkspaceFiles(sess *chatui.SessionState, wsRoot str
 		return items
 	case <-timer.C:
 		return nil
+	}
+}
+
+func (idx *workspaceFileIndex) evictLRULocked(keepKey string) {
+	for len(idx.entries) > workspaceFileIndexMaxEntries {
+		oldestKey := ""
+		var oldestAt time.Time
+		for k, e := range idx.entries {
+			if k == keepKey || (e != nil && e.scanning) {
+				continue
+			}
+			ts := time.Time{}
+			if e != nil {
+				ts = e.lastAccess
+				if ts.IsZero() {
+					ts = e.updatedAt
+				}
+			}
+			if oldestKey == "" || ts.Before(oldestAt) {
+				oldestKey = k
+				oldestAt = ts
+			}
+		}
+		if oldestKey == "" {
+			break
+		}
+		delete(idx.entries, oldestKey)
 	}
 }
 
@@ -2429,9 +2474,225 @@ type slashWireCommand struct {
 	ArgumentHint string `json:"argument_hint,omitempty"`
 }
 
+type discoveredLocalSkill struct {
+	name string
+	desc string
+}
+
+type localSkillEntry struct {
+	skills     []discoveredLocalSkill
+	updatedAt  time.Time
+	lastAccess time.Time
+	scanning   bool
+	done       chan struct{}
+	waiters    []*chatui.SessionState
+}
+
 type slashCommandIndex struct {
-	mu      sync.Mutex
-	entries map[string]*slashCommandEntry
+	mu          sync.Mutex
+	entries     map[string]*slashCommandEntry
+	localSkills map[string]*localSkillEntry
+}
+
+func (sh *Shell) deleteSlashIndexForSession(sessID string) {
+	cleanID := strings.TrimSpace(sessID)
+	if sh == nil || cleanID == "" {
+		return
+	}
+	suffix := "\x00" + cleanID
+	idx := &sh.slashIndex
+	idx.mu.Lock()
+	for k := range idx.entries {
+		if strings.HasSuffix(k, suffix) {
+			delete(idx.entries, k)
+		}
+	}
+	idx.mu.Unlock()
+}
+
+func scanLocalSkillsDisk(
+	canonAgent, wslDistro, wsRoot string,
+	isBot, fromAgent bool,
+) []discoveredLocalSkill {
+	scanRoot := strings.TrimSpace(wsRoot)
+	if wslDistro != "" && scanRoot != "" {
+		if unc, err := mapWSLPathToUNC(wslDistro, scanRoot); err == nil {
+			scanRoot = unc
+		} else {
+			scanRoot = ""
+		}
+	}
+	var skillDirs []string
+	if scanRoot != "" {
+		skillDirs = append(skillDirs,
+			filepath.Join(scanRoot, ".agents", "skills"),
+			filepath.Join(scanRoot, "skills"),
+		)
+		if isBot {
+			skillDirs = append(skillDirs, filepath.Join(scanRoot, "skills", ".system"))
+		}
+	}
+	if wslDistro == "" && !fromAgent {
+		homeDir, _ := os.UserHomeDir()
+		if strings.TrimSpace(homeDir) != "" {
+			skillDirs = append(skillDirs, filepath.Join(homeDir, ".agents", "skills"))
+		}
+		skillDirs = append(skillDirs, agentLocalSkillDirs(canonAgent, scanRoot, homeDir)...)
+	}
+	var out []discoveredLocalSkill
+	seen := make(map[string]bool, 32)
+	for _, skillsDir := range skillDirs {
+		entries, err := os.ReadDir(skillsDir)
+		if err != nil {
+			continue
+		}
+		for _, ent := range entries {
+			if !ent.IsDir() {
+				continue
+			}
+			dirName := strings.TrimSpace(ent.Name())
+			if dirName == "" || strings.HasPrefix(dirName, ".") {
+				continue
+			}
+			skillMD := filepath.Join(skillsDir, dirName, "SKILL.md")
+			if _, err := os.Stat(skillMD); err != nil {
+				continue
+			}
+			fmName, desc, disableSlash := parseSkillFrontmatter(skillMD)
+			if disableSlash {
+				continue
+			}
+			skillName := strings.TrimPrefix(strings.TrimSpace(fmName), "/")
+			if skillName == "" {
+				skillName = dirName
+			}
+			skKey := strings.ToLower(skillName)
+			if seen[skKey] {
+				continue
+			}
+			seen[skKey] = true
+			out = append(out, discoveredLocalSkill{name: skillName, desc: desc})
+		}
+	}
+	return out
+}
+
+func (sh *Shell) queryCachedLocalSkills(
+	sess *chatui.SessionState,
+	canonAgent, wslDistro, wsRoot string,
+	isBot, fromAgent bool,
+) []discoveredLocalSkill {
+	geminiDir := ""
+	if wslDistro == "" && !fromAgent && canonAgent == "antigravity" {
+		geminiDir = strings.TrimSpace(os.Getenv("GEMINI_DIR"))
+	}
+	key := fmt.Sprintf("%s\x00%s\x00%s\x00%t\x00%t\x00%s",
+		canonAgent, strings.TrimSpace(wslDistro), strings.TrimSpace(wsRoot), isBot, fromAgent, geminiDir)
+	now := time.Now()
+	idx := &sh.slashIndex
+	idx.mu.Lock()
+	if idx.localSkills == nil {
+		idx.localSkills = make(map[string]*localSkillEntry)
+	}
+	ent, ok := idx.localSkills[key]
+	if ok && !ent.updatedAt.IsZero() && now.Sub(ent.updatedAt) < localSkillCacheTTL {
+		ent.lastAccess = now
+		skills := ent.skills
+		idx.mu.Unlock()
+		return skills
+	}
+	if !ok {
+		ent = &localSkillEntry{lastAccess: now}
+		idx.localSkills[key] = ent
+		for len(idx.localSkills) > localSkillCacheMaxEntries {
+			oldestKey := ""
+			var oldestAt time.Time
+			for k, e := range idx.localSkills {
+				if k == key || (e != nil && e.scanning) {
+					continue
+				}
+				ts := e.lastAccess
+				if oldestKey == "" || ts.Before(oldestAt) {
+					oldestKey = k
+					oldestAt = ts
+				}
+			}
+			if oldestKey == "" {
+				break
+			}
+			delete(idx.localSkills, oldestKey)
+		}
+	} else {
+		ent.lastAccess = now
+	}
+	stale := ent.skills
+	hasStale := !ent.updatedAt.IsZero()
+	needStart := !ent.scanning
+	var waitCh chan struct{}
+	if needStart {
+		ent.scanning = true
+		ent.done = make(chan struct{})
+		waitCh = ent.done
+	} else {
+		waitCh = ent.done
+	}
+	if sess != nil && sess.Picker != nil && !slices.Contains(ent.waiters, sess) {
+		ent.waiters = append(ent.waiters, sess)
+	}
+	idx.mu.Unlock()
+
+	if needStart {
+		go func(doneCh chan struct{}) {
+			scanned := scanLocalSkillsDisk(canonAgent, wslDistro, wsRoot, isBot, fromAgent)
+			idx.mu.Lock()
+			ent.skills = scanned
+			ent.updatedAt = time.Now()
+			ent.scanning = false
+			waiters := ent.waiters
+			ent.waiters = nil
+			close(doneCh)
+			idx.mu.Unlock()
+			for _, w := range waiters {
+				if w == nil || w.Picker == nil {
+					continue
+				}
+				target := w
+				sh.postChatUI(target, func() {
+					sh.refreshOpenSlashPicker(target, sh.chatSessionWorkspaceDir(target))
+				})
+			}
+		}(waitCh)
+	}
+	if hasStale {
+		return stale
+	}
+	if sess != nil && sess.HasMountedContext() {
+		return nil
+	}
+	timer := time.NewTimer(2 * time.Second)
+	defer timer.Stop()
+	select {
+	case <-waitCh:
+		idx.mu.Lock()
+		skills := ent.skills
+		idx.mu.Unlock()
+		return skills
+	case <-timer.C:
+		return nil
+	}
+}
+
+func (sh *Shell) prewarmLocalSkillsAsync(sess *chatui.SessionState) {
+	if sh == nil || sess == nil {
+		return
+	}
+	canonAgent := canonicalSlashAgentID(sh.effectiveChatAgent(sess))
+	wsRoot := sh.chatSessionWorkspaceDir(sess)
+	wslDistro := sh.chatSessionWSLDistro(sess)
+	isBot := sess.IsBotSession || isBotChatSessionID(sess.SessionID)
+	go func() {
+		_ = sh.queryCachedLocalSkills(nil, canonAgent, wslDistro, wsRoot, isBot, false)
+	}()
 }
 
 const (
@@ -2773,79 +3034,33 @@ func (sh *Shell) buildSlashPickerItems(sess *chatui.SessionState, wsRoot string)
 		})
 	}
 
-	scanRoot := strings.TrimSpace(wsRoot)
-	if wslDistro != "" && scanRoot != "" {
-		if unc, err := mapWSLPathToUNC(wslDistro, scanRoot); err == nil {
-			scanRoot = unc
-		} else {
-			scanRoot = ""
-		}
-	}
-	var skillDirs []string
-	if scanRoot != "" {
-		skillDirs = append(skillDirs,
-			filepath.Join(scanRoot, ".agents", "skills"),
-			filepath.Join(scanRoot, "skills"),
-		)
-		if sess != nil && (sess.IsBotSession || isBotChatSessionID(sess.SessionID)) {
-			skillDirs = append(skillDirs, filepath.Join(scanRoot, "skills", ".system"))
-		}
-	}
-	if wslDistro == "" && !fromAgent {
-		homeDir, _ := os.UserHomeDir()
-		if strings.TrimSpace(homeDir) != "" {
-			skillDirs = append(skillDirs, filepath.Join(homeDir, ".agents", "skills"))
-		}
-		skillDirs = append(skillDirs, agentLocalSkillDirs(canonicalSlashAgentID(agentID), scanRoot, homeDir)...)
-	}
+	isBot := sess != nil && (sess.IsBotSession || isBotChatSessionID(sess.SessionID))
 	skillPrefix := "/"
 	if agentID == "pi" {
 		skillPrefix = "/skill:"
 	}
-	for _, skillsDir := range skillDirs {
-		entries, err := os.ReadDir(skillsDir)
-		if err != nil {
+	localSkills := sh.queryCachedLocalSkills(sess, canonicalSlashAgentID(agentID), wslDistro, wsRoot, isBot, fromAgent)
+	for _, sk := range localSkills {
+		skKey := strings.ToLower(sk.name)
+		label := skillPrefix + sk.name
+		if seenSkillNames[skKey] || seenLabels[strings.ToLower(label)] {
 			continue
 		}
-		for _, ent := range entries {
-			if !ent.IsDir() {
-				continue
-			}
-			dirName := strings.TrimSpace(ent.Name())
-			if dirName == "" || strings.HasPrefix(dirName, ".") {
-				continue
-			}
-			skillMD := filepath.Join(skillsDir, dirName, "SKILL.md")
-			if _, err := os.Stat(skillMD); err != nil {
-				continue
-			}
-			fmName, desc, disableSlash := parseSkillFrontmatter(skillMD)
-			if disableSlash {
-				continue
-			}
-			skillName := strings.TrimPrefix(strings.TrimSpace(fmName), "/")
-			if skillName == "" {
-				skillName = dirName
-			}
-			skKey := strings.ToLower(skillName)
-			label := skillPrefix + skillName
-			if seenSkillNames[skKey] || seenLabels[strings.ToLower(label)] {
-				continue
-			}
-			seenSkillNames[skKey] = true
-			seenLabels[strings.ToLower(label)] = true
-			if desc == "" {
-				desc = sh.T(i18n.KeyShellWorkspaceSkill)
-			}
-			items = append(items, chatui.PickerItem{
-				ID:         "skill-" + skillName,
-				Kind:       "skill",
-				Label:      label,
-				Detail:     desc,
-				InsertText: label,
-			})
+		seenSkillNames[skKey] = true
+		seenLabels[strings.ToLower(label)] = true
+		desc := sk.desc
+		if desc == "" {
+			desc = sh.T(i18n.KeyShellWorkspaceSkill)
 		}
+		items = append(items, chatui.PickerItem{
+			ID:         "skill-" + sk.name,
+			Kind:       "skill",
+			Label:      label,
+			Detail:     desc,
+			InsertText: label,
+		})
 	}
+	chatui.PreparePickerItems(items)
 	return items
 }
 
@@ -2936,10 +3151,80 @@ func (sh *Shell) chatAttachmentsTempDir() string {
 	return filepath.Join(os.TempDir(), "neowarp-attachments")
 }
 
+var (
+	sweptAttachmentTmpMu   sync.Mutex
+	sweptAttachmentTmpDirs = make(map[string]bool)
+)
+
+func (sh *Shell) isTempAttachmentPath(path string) bool {
+	clean := strings.TrimSpace(path)
+	if clean == "" {
+		return false
+	}
+	tmpDir := filepath.Clean(sh.chatAttachmentsTempDir())
+	absTmp, err1 := filepath.Abs(tmpDir)
+	absPath, err2 := filepath.Abs(clean)
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	rel, err := filepath.Rel(absTmp, absPath)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return false
+	}
+	return !strings.ContainsRune(rel, filepath.Separator)
+}
+
+func (sh *Shell) cleanupTempAttachmentPath(path string) {
+	if !sh.isTempAttachmentPath(path) {
+		return
+	}
+	info, err := os.Lstat(path)
+	if err != nil || info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return
+	}
+	_ = os.Remove(path)
+}
+
+func (sh *Shell) sweepStaleAttachmentTempFilesAsync() {
+	if sh == nil {
+		return
+	}
+	dir := filepath.Clean(sh.chatAttachmentsTempDir())
+	sweptAttachmentTmpMu.Lock()
+	if sweptAttachmentTmpDirs[dir] {
+		sweptAttachmentTmpMu.Unlock()
+		return
+	}
+	sweptAttachmentTmpDirs[dir] = true
+	sweptAttachmentTmpMu.Unlock()
+	go sweepStaleAttachmentTempDir(dir, staleAttachmentTmpMaxAge)
+}
+
+func sweepStaleAttachmentTempDir(dir string, maxAge time.Duration) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	cutoff := time.Now().Add(-maxAge)
+	for _, ent := range entries {
+		if ent.IsDir() || ent.Type()&os.ModeSymlink != 0 {
+			continue
+		}
+		info, infoErr := ent.Info()
+		if infoErr != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		if info.ModTime().Before(cutoff) {
+			_ = os.Remove(filepath.Join(dir, ent.Name()))
+		}
+	}
+}
+
 func (sh *Shell) attachChatImageBytes(sess *chatui.SessionState, name, mime string, raw []byte) {
 	if sess == nil || len(raw) == 0 {
 		return
 	}
+	sh.sweepStaleAttachmentTempFilesAsync()
 	cleanName := baseNameOrFallback(name, fmt.Sprintf("pasted-%d.png", time.Now().UnixNano()))
 	if filepath.Ext(cleanName) == "" {
 		cleanName += ".png"
@@ -3378,7 +3663,7 @@ func (sh *Shell) forkChatSessionDaemonAsync(
 		if !forkCreated {
 			return
 		}
-		_ = client.Call(ctx, rpcv1.MethodChatSubscribe, map[string]any{"session_id": dst.SessionID}, nil)
+		_, _ = callChatSubscribeRPC(ctx, client, dst.SessionID, false, false)
 		updateParams := map[string]any{
 			"session_id":      dst.SessionID,
 			"model":           model,

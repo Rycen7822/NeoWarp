@@ -38,10 +38,15 @@ func RenderTranscript(props TranscriptProps) ui.Element {
 	ct := resolveChatTokens(t, state.FontScale.Peek())
 	mdOpts := props.MarkdownOpts
 	if mdOpts == nil {
-		var localImgCache *ImageLRU
-		mdOpts, localImgCache = BuildChatMarkdownOptions(t, state.FontScale.Peek(), props.Actions, nil)
+		mdOpts, _ = buildChatMarkdownOptionsWithLoader(
+			t,
+			state.FontScale.Peek(),
+			props.Actions,
+			SharedChatImageLRU(),
+			nil,
+		)
 		ui.OnCleanup(func() {
-			localImgCache.Clear()
+			unregisterChatMarkdownMeta(mdOpts)
 		})
 	}
 
@@ -521,7 +526,7 @@ func deriveActivityLine(t kit.Tokens, state *SessionState) string {
 			}
 			return dispVerb + "\u2026"
 		}
-		if r.Streaming.Get() && strings.TrimSpace(r.Text.Get()) != "" {
+		if r.Streaming.Get() && rowHasTextReactive(r, true) {
 			hasStreamedRow = true
 		} else if r.Role == RoleReasoning || r.Role == RoleTool {
 			hasStreamedRow = true
@@ -747,10 +752,10 @@ func renderActivitySpinner(size float32, color, trackColor s.Color) {
 		if !p.ReduceMotion() {
 			phase := float64(p.Now().UnixMilli()%900) / 900.0
 			startAngle += phase * 2 * math.Pi
-			p.AnimationFrameRate(30)
+			p.AnimationFrameRate(15)
 		}
 		sweep := math.Pi * 0.75
-		const steps = 16
+		const steps = 12
 		var arc ui.Path
 		for i := 0; i <= steps; i++ {
 			a := startAngle + sweep*float64(i)/float64(steps)

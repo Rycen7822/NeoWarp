@@ -136,8 +136,25 @@ func TestImageLRUByteCapAndMarkdownMetaWeakCleanup(t *testing.T) {
 	for i := 0; i < 40; i++ {
 		_ = buildReasoningMarkdownOptions(tok, ct, nil)
 	}
-	for i := 0; i < 4; i++ {
+	func() {
+		for i := 0; i < 20; i++ {
+			base, _ := BuildChatMarkdownOptions(tok, DefaultFontScale, nil, nil)
+			_ = buildUserMarkdownOptions(tok, ct, base, nil, nil)
+		}
+		st := NewSessionState("s-meta-gc", "Meta GC")
+		for i := 0; i < 20; i++ {
+			base, _ := BuildChatMarkdownOptions(tok, DefaultFontScale, nil, nil)
+			BindChatMarkdownLightbox(base, st)
+			_ = buildUserMarkdownOptions(tok, ct, base, st, nil)
+		}
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
 		runtime.GC()
+		if metaLen() <= before+2 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 	if after := metaLen(); after > before+2 {
 		t.Fatalf("chatMarkdownMetas leaked entries: before=%d after=%d", before, after)

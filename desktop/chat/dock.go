@@ -3406,64 +3406,83 @@ func renderContextUsageRing(t kit.Tokens, c *ui.Context, state *SessionState, is
 	}
 	ui.OnCleanup(clearTimer)
 
-	ui.Dynamic(func() {
-		usage := state.ContextUsage.Get()
-		usedTokens := 0
-		windowTokens := 0
-		var rawPct float32
-		var usageCritical bool
-		var categories []ContextUsageCategory
-		if usage != nil {
-			usedTokens = usage.UsedTokens
-			windowTokens = usage.WindowTokens
-			rawPct = usage.Percentage
-			usageCritical = usage.Critical
-			categories = usage.Categories
+	type contextRingViewSpec struct {
+		windowTokens int
+		usedTokens   int
+		pct          float32
+		critical     bool
+		unknownReset bool
+		compact      bool
+		fontScale    int
+	}
+	resolveWindowTokens := func(usage *ContextUsage) int {
+		if usage != nil && usage.WindowTokens > 0 {
+			return usage.WindowTokens
 		}
-		if windowTokens <= 0 {
-			activeModelID := strings.TrimSpace(state.ModelID.Get())
-			if activeModelID != "" {
-				for _, mc := range state.Models.Get() {
-					if mc.ModelID == activeModelID && mc.ContextWindow > 0 {
-						windowTokens = mc.ContextWindow
-						break
-					}
+		activeModelID := strings.TrimSpace(state.ModelID.Get())
+		if activeModelID != "" {
+			for _, mc := range state.Models.Get() {
+				if mc.ModelID == activeModelID && mc.ContextWindow > 0 {
+					return mc.ContextWindow
 				}
 			}
 		}
+		return 0
+	}
+	ringSpecMemo := ui.NewMemo(func() contextRingViewSpec {
+		usage := state.ContextUsage.Get()
+		windowTokens := resolveWindowTokens(usage)
 		if windowTokens <= 0 {
-			return
+			return contextRingViewSpec{}
 		}
-		ct := dockChatTokensGet(t, state)
+		usedTokens := 0
+		var rawPct float32
+		var usageCritical bool
+		var unknownReset bool
+		if usage != nil {
+			usedTokens = usage.UsedTokens
+			rawPct = usage.Percentage
+			usageCritical = usage.Critical
+			unknownReset = usage.ContextReset && usedTokens <= 0
+		}
 		if usedTokens > 0 && windowTokens > 0 {
 			rawPct = float32(usedTokens) * 100 / float32(windowTokens)
 		}
 		pct := min(max(rawPct, 0), 100)
+		roundedPct := float32(math.Round(float64(pct)))
 		critical := pct >= 85 || (usageCritical && (usedTokens <= 0 || windowTokens <= 0))
-		ringColor := ct.MutedInk
-		instrBarColor := ct.StrongInk.Alpha(0.82)
-		convBarColor := ct.MutedInk.Alpha(0.75)
-		freeDotColor := ct.MutedInk.Alpha(0.65)
-		textColor := ct.MutedInk
-		pctTextColor := ct.StrongInk
-		if critical {
-			ringColor = ct.ErrorInk
-			instrBarColor = ct.ErrorInk
-			convBarColor = ct.ErrorInk.Alpha(0.55)
-			textColor = ct.ErrorInk
-			pctTextColor = ct.ErrorInk
-		}
-		trackColor := ct.HairlineDefault
-		unknownReset := usage != nil && usage.ContextReset && usedTokens <= 0
-		instrTokens, convTokens, freeTokens := resolveContextBreakdown(state, usage, usedTokens, windowTokens)
-		var instrPct, convPct float32
-		if windowTokens > 0 {
-			instrPct = min(max(float32(instrTokens)*100/float32(windowTokens), 0), 100)
-			convPct = min(max(float32(convTokens)*100/float32(windowTokens), 0), max(100-instrPct, 0))
-		}
 		compact := isCompact != nil && isCompact.Get()
+		return contextRingViewSpec{
+			windowTokens: windowTokens,
+			usedTokens:   usedTokens,
+			pct:          roundedPct,
+			critical:     critical,
+			unknownReset: unknownReset,
+			compact:      compact,
+			fontScale:    state.FontScale.Get(),
+		}
+	})
+	hasWindow := ui.NewMemo(func() bool {
+		return ringSpecMemo.Get().windowTokens > 0
+	})
 
-		ringStyles := []s.Attr{
+	ui.Show(hasWindow, func() {
+		baseCT := resolveChatTokens(t, state.FontScale.Peek())
+		ringLabel := func() string {
+			sp := ringSpecMemo.Get()
+			if sp.unknownReset {
+				return t.T(i18n.KeyChatContextCompacted)
+			}
+			return fmt.Sprintf("Context usage %.0f%%", sp.pct)
+		}
+		ringText := func() string {
+			sp := ringSpecMemo.Get()
+			if sp.unknownReset {
+				return "—"
+			}
+			return fmt.Sprintf("%.0f%%", sp.pct)
+		}
+		ring := ui.Row().Role(ui.RoleButton).Label(ringLabel).KeepFocus().Style(
 			s.Height(28),
 			s.MinWidth(28),
 			s.Align(s.Center),
@@ -3471,23 +3490,17 @@ func renderContextUsageRing(t kit.Tokens, c *ui.Context, state *SessionState, is
 			s.Radius(ComposerInnerRadius),
 			s.NoShrink(true),
 			s.Cursor(s.CursorPointer),
-			s.Hover(s.Background(ct.HoverBG)),
+			s.Hover(s.Background(baseCT.HoverBG)),
 			s.Pressed(s.Scale(0.95)),
 			kit.ButtonPressMotion(),
-			ct.focusRingAttr(),
-		}
-		if compact {
-			ringStyles = append(ringStyles, s.Width(28))
-		} else {
-			ringStyles = append(ringStyles, s.Padding(0, 6), s.Gap(4))
-		}
-		ringLabel := fmt.Sprintf("Context usage %.0f%%", pct)
-		ringText := fmt.Sprintf("%.0f%%", pct)
-		if unknownReset {
-			ringLabel = t.T(i18n.KeyChatContextCompacted)
-			ringText = "—"
-		}
-		ring := ui.Row().Role(ui.RoleButton).Label(ringLabel).KeepFocus().Style(ringStyles...)
+			baseCT.focusRingAttr(),
+			s.Dynamic(func() s.Attr {
+				if ringSpecMemo.Get().compact {
+					return s.Width(28)
+				}
+				return s.Of(s.Padding(0, 6), s.Gap(4))
+			}),
+		)
 		ring.OnHover(func(in bool) {
 			ringHovered = in
 			if in {
@@ -3502,32 +3515,48 @@ func renderContextUsageRing(t kit.Tokens, c *ui.Context, state *SessionState, is
 		})
 		ring.Children(func() {
 			glyph := ui.Box().Style(s.Size(18), s.NoShrink(true))
+			ui.Watch(ringSpecMemo.Get, func(_, _ contextRingViewSpec) {
+				glyph.Repaint()
+			})
 			glyph.Draw(func(painter *ui.Painter, rect ui.Rect) {
+				sp := ringSpecMemo.Peek()
+				ct := resolveChatTokens(t, sp.fontScale)
+				ringColor := ct.MutedInk
+				if sp.critical {
+					ringColor = ct.ErrorInk
+				}
 				cx := rect.X + rect.W/2
 				cy := rect.Y + rect.H/2
 				rad := min(min(rect.W, rect.H)/2-2, 7)
 				var track ui.Path
 				track.Circle(cx, cy, rad)
-				painter.StrokePath(&track, 1.75, trackColor)
-				if pct > 0 {
-					arc := buildRingArcPath(cx, cy, rad, pct/100.0)
+				painter.StrokePath(&track, 1.75, ct.HairlineDefault)
+				if sp.pct > 0 {
+					arc := buildRingArcPath(cx, cy, rad, sp.pct/100.0)
 					painter.StrokePath(arc, 1.75, ringColor)
 				}
 			})
-			if !compact {
+			ui.Show(func() bool { return !ringSpecMemo.Get().compact }, func() {
 				ui.Text(ringText).Style(
-					ct.tabularSansStyle(ct.CaptionSize, s.Medium),
-					s.TextColor(textColor),
+					s.Dynamic(func() s.Attr {
+						sp := ringSpecMemo.Get()
+						ct := resolveChatTokens(t, sp.fontScale)
+						col := ct.MutedInk
+						if sp.critical {
+							col = ct.ErrorInk
+						}
+						return s.Of(ct.tabularSansStyle(ct.CaptionSize, s.Medium), s.TextColor(col))
+					}),
 					s.NoWrap(true),
 				)
-			}
+			})
 		})
 
 		ui.OnCleanup(func() { ringHovered = false })
 		ui.PopoverBase(ring, open, func(panel ui.Element) {
 			ui.OnCleanup(func() { panelHovered = false })
 			panel.KeepFocus().Style(
-				append(ct.popoverCardMotionStyle(304, 304, ui.SideTop, s.End), s.Padding(14, 16), s.Gap(10))...,
+				append(baseCT.popoverCardMotionStyle(304, 304, ui.SideTop, s.End), s.Padding(14, 16), s.Gap(10))...,
 			)
 			panel.OnHover(func(in bool) {
 				panelHovered = in
@@ -3538,183 +3567,223 @@ func renderContextUsageRing(t kit.Tokens, c *ui.Context, state *SessionState, is
 				}
 			})
 
-			ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-				ui.Text(t.T(i18n.KeyChatContextWindow)).Style(
-					ct.sansStyle(ct.CaptionSize, s.Medium),
-					s.TextColor(ct.MutedInk),
-				)
-				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
-					headerLeft := t.Tf(i18n.KeyChatContextUsedPct, pct)
-					usedTokText := formatTokenCount(usedTokens)
-					if unknownReset {
-						headerLeft = t.T(i18n.KeyChatContextCompacted)
-						usedTokText = "—"
-					}
-					ui.Text(headerLeft).Style(
-						ct.tabularSansStyle(ct.UISize+1, s.Semibold),
-						s.TextColor(pctTextColor),
-					)
-					summary := t.Tf(i18n.KeyChatContextOfTokens, usedTokText, formatTokenCount(windowTokens))
-					ui.Text(summary).Style(ct.tabularSansStyle(ct.CaptionSize, s.Regular), s.TextColor(ct.MutedInk))
-				})
-			})
-
-			ui.Row().Style(
-				s.Width(s.Fill),
-				s.Height(6),
-				s.Radius(3),
-				s.Background(ct.HairlineDefault),
-				s.Overflow(s.Clip),
-			).Children(func() {
-				if instrPct > 0 {
-					ui.Box().Style(
-						s.Width(s.Percent(instrPct)),
-						s.Height(6),
-						s.Background(instrBarColor),
-					)
+			ui.Dynamic(func() {
+				usage := state.ContextUsage.Get()
+				windowTokens := resolveWindowTokens(usage)
+				if windowTokens <= 0 {
+					return
 				}
-				if convPct > 0 {
-					ui.Box().Style(
-						s.Width(s.Percent(convPct)),
-						s.Height(6),
-						s.Background(convBarColor),
-					)
+				usedTokens := 0
+				var rawPct float32
+				var usageCritical bool
+				var categories []ContextUsageCategory
+				if usage != nil {
+					usedTokens = usage.UsedTokens
+					rawPct = usage.Percentage
+					usageCritical = usage.Critical
+					categories = usage.Categories
 				}
-			})
+				ct := dockChatTokensGet(t, state)
+				if usedTokens > 0 && windowTokens > 0 {
+					rawPct = float32(usedTokens) * 100 / float32(windowTokens)
+				}
+				pct := min(max(rawPct, 0), 100)
+				critical := pct >= 85 || (usageCritical && (usedTokens <= 0 || windowTokens <= 0))
+				instrBarColor := ct.StrongInk.Alpha(0.82)
+				convBarColor := ct.MutedInk.Alpha(0.75)
+				freeDotColor := ct.MutedInk.Alpha(0.65)
+				pctTextColor := ct.StrongInk
+				if critical {
+					instrBarColor = ct.ErrorInk
+					convBarColor = ct.ErrorInk.Alpha(0.55)
+					pctTextColor = ct.ErrorInk
+				}
+				unknownReset := usage != nil && usage.ContextReset && usedTokens <= 0
+				instrTokens, convTokens, freeTokens := resolveContextBreakdown(state, usage, usedTokens, windowTokens)
+				var instrPct, convPct float32
+				if windowTokens > 0 {
+					instrPct = min(max(float32(instrTokens)*100/float32(windowTokens), 0), 100)
+					convPct = min(max(float32(convTokens)*100/float32(windowTokens), 0), max(100-instrPct, 0))
+				}
 
-			renderLegendRow := func(dotColor s.Color, hollow bool, label, value string) {
-				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-					dotStyles := []s.Attr{s.Size(7), s.Radius(3.5), s.NoShrink(true)}
-					if hollow {
-						dotStyles = append(dotStyles, s.BorderWidth(1.2), s.BorderColor(dotColor))
-					} else {
-						dotStyles = append(dotStyles, s.Background(dotColor))
-					}
-					ui.Box().Style(dotStyles...)
-					ui.Text(label).Style(
-						ct.sansStyle(ct.CaptionSize, s.Regular),
-						s.TextColor(ct.StrongInk),
-						s.Grow(1),
-						s.MinWidth(0),
+				ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+					ui.Text(t.T(i18n.KeyChatContextWindow)).Style(
+						ct.sansStyle(ct.CaptionSize, s.Medium),
+						s.TextColor(ct.MutedInk),
 					)
-					ui.Text(value).Style(
-						ct.tabularSansStyle(ct.CaptionSize, s.Medium),
-						s.TextColor(ct.StrongInk),
-					)
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+						headerLeft := t.Tf(i18n.KeyChatContextUsedPct, pct)
+						usedTokText := formatTokenCount(usedTokens)
+						if unknownReset {
+							headerLeft = t.T(i18n.KeyChatContextCompacted)
+							usedTokText = "—"
+						}
+						ui.Text(headerLeft).Style(
+							ct.tabularSansStyle(ct.UISize+1, s.Semibold),
+							s.TextColor(pctTextColor),
+						)
+						summary := t.Tf(i18n.KeyChatContextOfTokens, usedTokText, formatTokenCount(windowTokens))
+						ui.Text(summary).Style(ct.tabularSansStyle(ct.CaptionSize, s.Regular), s.TextColor(ct.MutedInk))
+					})
 				})
-			}
 
-			instrValue := formatTokenCount(instrTokens)
-			convValue := formatTokenCount(convTokens)
-			freeValue := formatTokenCount(freeTokens)
-			if unknownReset {
-				instrValue = "—"
-				convValue = "—"
-				freeValue = "—"
-			} else {
-				if usedTokens > 0 && instrTokens <= 0 {
+				ui.Row().Style(
+					s.Width(s.Fill),
+					s.Height(6),
+					s.Radius(3),
+					s.Background(ct.HairlineDefault),
+					s.Overflow(s.Clip),
+				).Children(func() {
+					if instrPct > 0 {
+						ui.Box().Style(
+							s.Width(s.Percent(instrPct)),
+							s.Height(6),
+							s.Background(instrBarColor),
+						)
+					}
+					if convPct > 0 {
+						ui.Box().Style(
+							s.Width(s.Percent(convPct)),
+							s.Height(6),
+							s.Background(convBarColor),
+						)
+					}
+				})
+
+				renderLegendRow := func(dotColor s.Color, hollow bool, label, value string) {
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+						dotStyles := []s.Attr{s.Size(7), s.Radius(3.5), s.NoShrink(true)}
+						if hollow {
+							dotStyles = append(dotStyles, s.BorderWidth(1.2), s.BorderColor(dotColor))
+						} else {
+							dotStyles = append(dotStyles, s.Background(dotColor))
+						}
+						ui.Box().Style(dotStyles...)
+						ui.Text(label).Style(
+							ct.sansStyle(ct.CaptionSize, s.Regular),
+							s.TextColor(ct.StrongInk),
+							s.Grow(1),
+							s.MinWidth(0),
+						)
+						ui.Text(value).Style(
+							ct.tabularSansStyle(ct.CaptionSize, s.Medium),
+							s.TextColor(ct.StrongInk),
+						)
+					})
+				}
+
+				instrValue := formatTokenCount(instrTokens)
+				convValue := formatTokenCount(convTokens)
+				freeValue := formatTokenCount(freeTokens)
+				if unknownReset {
 					instrValue = "—"
-				}
-				if usage != nil && usage.ContextReset && convTokens <= 0 && instrTokens > 0 {
 					convValue = "—"
+					freeValue = "—"
+				} else {
+					if usedTokens > 0 && instrTokens <= 0 {
+						instrValue = "—"
+					}
+					if usage != nil && usage.ContextReset && convTokens <= 0 && instrTokens > 0 {
+						convValue = "—"
+					}
 				}
-			}
-			ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-				renderLegendRow(instrBarColor, false, t.T(i18n.KeyChatContextInstructionsTools), instrValue)
-				renderLegendRow(convBarColor, false, t.T(i18n.KeyChatContextConversation), convValue)
-				renderLegendRow(freeDotColor, true, t.T(i18n.KeyChatContextFree), freeValue)
+				ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+					renderLegendRow(instrBarColor, false, t.T(i18n.KeyChatContextInstructionsTools), instrValue)
+					renderLegendRow(convBarColor, false, t.T(i18n.KeyChatContextConversation), convValue)
+					renderLegendRow(freeDotColor, true, t.T(i18n.KeyChatContextFree), freeValue)
+				})
+
+				type metricRow struct {
+					label string
+					value string
+				}
+				var metrics []metricRow
+				if usage != nil {
+					if speedStr := formatOutputSpeed(usage.OutputTokensPerSec, usage.OutputSpeedKind); speedStr != "" {
+						metrics = append(metrics, metricRow{
+							label: t.T(i18n.KeyChatContextOutputSpeed),
+							value: speedStr,
+						})
+					}
+					if usage.HasCacheHitPct {
+						if hitStr := formatCacheHitRate(usage.CacheHitPct); hitStr != "" {
+							metrics = append(metrics, metricRow{
+								label: t.T(i18n.KeyChatContextCacheHitRate),
+								value: hitStr,
+							})
+						}
+					}
+					if usage.InputTokens > 0 || usage.CacheReadTokens > 0 || usage.CacheWriteTokens > 0 || usage.OutputTokens > 0 {
+						metrics = append(metrics, metricRow{
+							label: t.T(i18n.KeyChatContextInputTokens),
+							value: formatTokenCount(usage.InputTokens),
+						})
+						if usage.CacheWriteTokens > 0 {
+							metrics = append(metrics, metricRow{
+								label: t.T(i18n.KeyChatContextCacheWrite),
+								value: formatTokenCount(usage.CacheWriteTokens),
+							})
+						}
+						metrics = append(metrics,
+							metricRow{
+								label: t.T(i18n.KeyChatContextCachedInput),
+								value: formatTokenCount(usage.CacheReadTokens),
+							},
+							metricRow{
+								label: t.T(i18n.KeyChatContextOutputTokens),
+								value: formatTokenCount(usage.OutputTokens),
+							},
+						)
+					}
+				}
+				if len(metrics) > 0 {
+					ui.Column().Style(
+						s.Width(s.Fill),
+						s.BorderWidth(ct.BorderWidth, 0, 0, 0),
+						s.BorderColor(ct.HairlineSubtle),
+						s.Padding(8, 0, 0, 0),
+						s.Gap(5),
+					).Children(func() {
+						for _, m := range metrics {
+							ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+								ui.Text(m.label).Style(
+									ct.sansStyle(ct.CaptionSize, s.Regular),
+									s.TextColor(ct.MutedInk),
+									s.Grow(1),
+									s.MinWidth(0),
+								)
+								ui.Text(m.value).Style(
+									ct.tabularSansStyle(ct.CaptionSize, s.Medium),
+									s.TextColor(ct.StrongInk),
+								)
+							})
+						}
+					})
+				}
+
+				var extraCats []ContextUsageCategory
+				for _, cat := range categories {
+					if cat.Name != "" {
+						extraCats = append(extraCats, cat)
+					}
+				}
+				if len(extraCats) > 0 {
+					ui.Column().Style(
+						s.Width(s.Fill),
+						s.BorderWidth(ct.BorderWidth, 0, 0, 0),
+						s.BorderColor(ct.HairlineSubtle),
+						s.Padding(8, 0, 0, 0),
+						s.Gap(4),
+					).Children(func() {
+						for _, cat := range extraCats {
+							ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+								ui.Text(cat.Name).Style(ct.sansStyle(ct.CaptionSize, s.Regular), s.TextColor(ct.MutedInk), s.Grow(1))
+								ui.Text(formatTokenCount(cat.Tokens)).Style(ct.tabularSansStyle(ct.CaptionSize, s.Regular), s.TextColor(ct.MutedInk))
+							})
+						}
+					})
+				}
 			})
-
-			type metricRow struct {
-				label string
-				value string
-			}
-			var metrics []metricRow
-			if usage != nil {
-				if speedStr := formatOutputSpeed(usage.OutputTokensPerSec, usage.OutputSpeedKind); speedStr != "" {
-					metrics = append(metrics, metricRow{
-						label: t.T(i18n.KeyChatContextOutputSpeed),
-						value: speedStr,
-					})
-				}
-				if usage.HasCacheHitPct {
-					if hitStr := formatCacheHitRate(usage.CacheHitPct); hitStr != "" {
-						metrics = append(metrics, metricRow{
-							label: t.T(i18n.KeyChatContextCacheHitRate),
-							value: hitStr,
-						})
-					}
-				}
-				if usage.InputTokens > 0 || usage.CacheReadTokens > 0 || usage.CacheWriteTokens > 0 || usage.OutputTokens > 0 {
-					metrics = append(metrics, metricRow{
-						label: t.T(i18n.KeyChatContextInputTokens),
-						value: formatTokenCount(usage.InputTokens),
-					})
-					if usage.CacheWriteTokens > 0 {
-						metrics = append(metrics, metricRow{
-							label: t.T(i18n.KeyChatContextCacheWrite),
-							value: formatTokenCount(usage.CacheWriteTokens),
-						})
-					}
-					metrics = append(metrics,
-						metricRow{
-							label: t.T(i18n.KeyChatContextCachedInput),
-							value: formatTokenCount(usage.CacheReadTokens),
-						},
-						metricRow{
-							label: t.T(i18n.KeyChatContextOutputTokens),
-							value: formatTokenCount(usage.OutputTokens),
-						},
-					)
-				}
-			}
-			if len(metrics) > 0 {
-				ui.Column().Style(
-					s.Width(s.Fill),
-					s.BorderWidth(ct.BorderWidth, 0, 0, 0),
-					s.BorderColor(ct.HairlineSubtle),
-					s.Padding(8, 0, 0, 0),
-					s.Gap(5),
-				).Children(func() {
-					for _, m := range metrics {
-						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-							ui.Text(m.label).Style(
-								ct.sansStyle(ct.CaptionSize, s.Regular),
-								s.TextColor(ct.MutedInk),
-								s.Grow(1),
-								s.MinWidth(0),
-							)
-							ui.Text(m.value).Style(
-								ct.tabularSansStyle(ct.CaptionSize, s.Medium),
-								s.TextColor(ct.StrongInk),
-							)
-						})
-					}
-				})
-			}
-
-			var extraCats []ContextUsageCategory
-			for _, cat := range categories {
-				if cat.Name != "" {
-					extraCats = append(extraCats, cat)
-				}
-			}
-			if len(extraCats) > 0 {
-				ui.Column().Style(
-					s.Width(s.Fill),
-					s.BorderWidth(ct.BorderWidth, 0, 0, 0),
-					s.BorderColor(ct.HairlineSubtle),
-					s.Padding(8, 0, 0, 0),
-					s.Gap(4),
-				).Children(func() {
-					for _, cat := range extraCats {
-						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-							ui.Text(cat.Name).Style(ct.sansStyle(ct.CaptionSize, s.Regular), s.TextColor(ct.MutedInk), s.Grow(1))
-							ui.Text(formatTokenCount(cat.Tokens)).Style(ct.tabularSansStyle(ct.CaptionSize, s.Regular), s.TextColor(ct.MutedInk))
-						})
-					}
-				})
-			}
 		}, ui.Placement{Side: ui.SideTop, Align: s.End, Offset: 6})
 	})
 }

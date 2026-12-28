@@ -549,14 +549,188 @@ func rowOpenUIValue(r *MessageRow, reactive bool) string {
 	return r.OpenUISource.Peek()
 }
 
+func hasNonWhitespace(s string) bool {
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		if b >= utf8.RuneSelf {
+			return strings.TrimSpace(s[i:]) != ""
+		}
+		if b != ' ' && b != '\t' && b != '\n' && b != '\r' && b != '\v' && b != '\f' {
+			return true
+		}
+	}
+	return false
+}
+
+type rowToolPresence uint8
+
+const (
+	rowToolsNone rowToolPresence = iota
+	rowToolsAllFoldable
+	rowToolsHasUnfoldable
+)
+
+func classifyRowToolPresence(tools []ToolBlock) rowToolPresence {
+	if len(tools) == 0 {
+		return rowToolsNone
+	}
+	for _, blk := range tools {
+		if !IsToolBlockFoldable(blk) {
+			return rowToolsHasUnfoldable
+		}
+	}
+	return rowToolsAllFoldable
+}
+
+func rowHasTextReactive(r *MessageRow, reactive bool) bool {
+	if r == nil || r.Text == nil {
+		return false
+	}
+	if !reactive {
+		return hasNonWhitespace(r.Text.Peek())
+	}
+	return ui.NewMemo(func() bool {
+		return hasNonWhitespace(r.Text.Get())
+	}).Get()
+}
+
+func rowHasOpenUIReactive(r *MessageRow, reactive bool) bool {
+	if r == nil || r.OpenUISource == nil {
+		return false
+	}
+	if !reactive {
+		return hasNonWhitespace(r.OpenUISource.Peek())
+	}
+	return ui.NewMemo(func() bool {
+		return hasNonWhitespace(r.OpenUISource.Get())
+	}).Get()
+}
+
+func rowToolPresenceReactive(r *MessageRow, reactive bool) rowToolPresence {
+	if r == nil || r.Tools == nil {
+		return rowToolsNone
+	}
+	if !reactive {
+		return classifyRowToolPresence(r.Tools.Peek())
+	}
+	return ui.NewMemo(func() rowToolPresence {
+		return classifyRowToolPresence(r.Tools.Get())
+	}).Get()
+}
+
+type rowFoldSnap struct {
+	hasTextDone   bool
+	hasText       bool
+	hasOpenUIDone bool
+	hasOpenUI     bool
+	toolPresDone  bool
+	toolPres      rowToolPresence
+	streamingDone bool
+	streaming     bool
+}
+
+type rowFoldCache struct {
+	reactive bool
+	snaps    map[*MessageRow]*rowFoldSnap
+}
+
+func newRowFoldCache(reactive bool, n int) *rowFoldCache {
+	return &rowFoldCache{
+		reactive: reactive,
+		snaps:    make(map[*MessageRow]*rowFoldSnap, n),
+	}
+}
+
+func (c *rowFoldCache) entry(r *MessageRow) *rowFoldSnap {
+	if c == nil || r == nil {
+		return nil
+	}
+	s := c.snaps[r]
+	if s == nil {
+		s = &rowFoldSnap{}
+		c.snaps[r] = s
+	}
+	return s
+}
+
+func (c *rowFoldCache) hasText(r *MessageRow) bool {
+	if r == nil {
+		return false
+	}
+	if c == nil {
+		return rowHasTextReactive(r, false)
+	}
+	s := c.entry(r)
+	if !s.hasTextDone {
+		s.hasText = rowHasTextReactive(r, c.reactive)
+		s.hasTextDone = true
+	}
+	return s.hasText
+}
+
+func (c *rowFoldCache) hasOpenUI(r *MessageRow) bool {
+	if r == nil {
+		return false
+	}
+	if c == nil {
+		return rowHasOpenUIReactive(r, false)
+	}
+	s := c.entry(r)
+	if !s.hasOpenUIDone {
+		s.hasOpenUI = rowHasOpenUIReactive(r, c.reactive)
+		s.hasOpenUIDone = true
+	}
+	return s.hasOpenUI
+}
+
+func (c *rowFoldCache) toolPresence(r *MessageRow) rowToolPresence {
+	if r == nil {
+		return rowToolsNone
+	}
+	if c == nil {
+		return rowToolPresenceReactive(r, false)
+	}
+	s := c.entry(r)
+	if !s.toolPresDone {
+		s.toolPres = rowToolPresenceReactive(r, c.reactive)
+		s.toolPresDone = true
+	}
+	return s.toolPres
+}
+
+func (c *rowFoldCache) streaming(r *MessageRow) bool {
+	if r == nil {
+		return false
+	}
+	if c == nil {
+		return rowStreamingValue(r, false)
+	}
+	s := c.entry(r)
+	if !s.streamingDone {
+		s.streaming = rowStreamingValue(r, c.reactive)
+		s.streamingDone = true
+	}
+	return s.streaming
+}
+
+func (c *rowFoldCache) hasVisibleBody(r *MessageRow) bool {
+	if r == nil {
+		return false
+	}
+	if c.hasText(r) || c.hasOpenUI(r) || len(r.Attachments) > 0 {
+		return true
+	}
+	return r.DeclarativeHost != nil && r.DeclarativeViewID != ""
+}
+
 func hasVisibleAssistantBody(r *MessageRow, reactive bool) bool {
 	if r == nil {
 		return false
 	}
-	if strings.TrimSpace(rowTextValue(r, reactive)) != "" {
+	if rowHasTextReactive(r, reactive) {
 		return true
 	}
-	if strings.TrimSpace(rowOpenUIValue(r, reactive)) != "" {
+	if rowHasOpenUIReactive(r, reactive) {
 		return true
 	}
 	if len(r.Attachments) > 0 {
@@ -576,7 +750,7 @@ func isActivityRowReactive(row *MessageRow, reactive bool) bool {
 	if row.Role == RoleTool || row.Role == RoleReasoning {
 		return true
 	}
-	return row.Role == RoleAssistant && !hasVisibleAssistantBody(row, reactive) && len(rowToolsValue(row, reactive)) > 0
+	return row.Role == RoleAssistant && !hasVisibleAssistantBody(row, reactive) && rowToolPresenceReactive(row, reactive) != rowToolsNone
 }
 
 func computeRowTopMargin(rows []*MessageRow, row *MessageRow) float32 {
@@ -634,39 +808,28 @@ type WorkRunResult struct {
 	RunByRowID   map[string]string
 }
 
-func isFoldableCrossRowWork(r *MessageRow, reactive bool) bool {
+func isFoldableCrossRowWorkCached(r *MessageRow, cache *rowFoldCache) bool {
 	if r == nil || r.NoticeKind != "" || r.OutlivesTurn || r.ExplainsTurn ||
 		r.ReportsFailure || r.HasReceipt || r.Receipt != nil || r.TurnSummary != nil {
 		return false
 	}
 	switch r.Role {
 	case RoleReasoning:
-		return rowStreamingValue(r, reactive) || strings.TrimSpace(rowTextValue(r, reactive)) != ""
+		return cache.streaming(r) || cache.hasText(r)
 	case RoleTool:
-		tools := rowToolsValue(r, reactive)
-		if len(tools) == 0 {
-			return strings.TrimSpace(rowTextValue(r, reactive)) != ""
+		switch cache.toolPresence(r) {
+		case rowToolsNone:
+			return cache.hasText(r)
+		case rowToolsAllFoldable:
+			return true
+		default:
+			return false
 		}
-		for _, blk := range tools {
-			if !IsToolBlockFoldable(blk) {
-				return false
-			}
-		}
-		return true
 	case RoleAssistant:
-		if hasVisibleAssistantBody(r, reactive) {
+		if cache.hasVisibleBody(r) {
 			return false
 		}
-		tools := rowToolsValue(r, reactive)
-		if len(tools) == 0 {
-			return false
-		}
-		for _, blk := range tools {
-			if !IsToolBlockFoldable(blk) {
-				return false
-			}
-		}
-		return true
+		return cache.toolPresence(r) == rowToolsAllFoldable
 	default:
 		return false
 	}
@@ -706,6 +869,46 @@ func collectWorkRowBlocks(r *MessageRow, reactive bool) []ToolBlock {
 	return nil
 }
 
+func collectWorkRunSummaryBlocks(rows []*MessageRow, reactive bool) []ToolBlock {
+	if len(rows) == 0 {
+		return nil
+	}
+	blocks := make([]ToolBlock, 0, len(rows))
+	for _, r := range rows {
+		if r == nil {
+			continue
+		}
+		if r.Role == RoleReasoning {
+			st := ToolStatusDone
+			if rowStreamingValue(r, reactive) {
+				st = ToolStatusRunning
+			}
+			blocks = append(blocks, ToolBlock{
+				ID:         r.ID + "-reasoning",
+				Kind:       "thinking",
+				Name:       "thinking",
+				Status:     st,
+				DurationMs: r.DurationMs,
+			})
+			continue
+		}
+		tools := rowToolsValue(r, reactive)
+		if len(tools) > 0 {
+			blocks = append(blocks, tools...)
+			continue
+		}
+		if rowHasTextReactive(r, reactive) {
+			blocks = append(blocks, ToolBlock{
+				ID:     r.ID + "-tool",
+				Kind:   "tool",
+				Name:   "tool",
+				Status: ToolStatusDone,
+			})
+		}
+	}
+	return blocks
+}
+
 func isWorkRunClosingRow(r *MessageRow, reactive bool) bool {
 	if r == nil {
 		return false
@@ -720,11 +923,33 @@ func isWorkRunClosingRow(r *MessageRow, reactive bool) bool {
 	return false
 }
 
+func isWorkRunClosingRowCached(r *MessageRow, cache *rowFoldCache) bool {
+	if r == nil {
+		return false
+	}
+	if r.Role == RoleAssistant && cache.hasVisibleBody(r) {
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(r.NoticeKind)) {
+	case "compaction", "cleared", "forked":
+		return true
+	}
+	return false
+}
+
 // ComputeCrossRowWorkRuns collapses consecutive foldable reasoning/tool rows in a turn.
 func ComputeCrossRowWorkRuns(
 	rows []*MessageRow,
 	foldedByTurn map[string]bool,
 	reactive bool,
+) WorkRunResult {
+	return computeCrossRowWorkRunsCached(rows, foldedByTurn, newRowFoldCache(reactive, len(rows)))
+}
+
+func computeCrossRowWorkRunsCached(
+	rows []*MessageRow,
+	foldedByTurn map[string]bool,
+	cache *rowFoldCache,
 ) WorkRunResult {
 	out := WorkRunResult{
 		HiddenRowIDs: make(map[string]bool),
@@ -742,13 +967,18 @@ func ComputeCrossRowWorkRuns(
 		if len(runRows) >= 2 {
 			anchor := runRows[0]
 			runKey := "workrun:" + anchor.ID
-			blocks := make([]ToolBlock, 0, len(runRows))
+			var blocks []ToolBlock
+			if !cache.reactive {
+				blocks = make([]ToolBlock, 0, len(runRows))
+			}
 			for i, rr := range runRows {
 				out.RunByRowID[rr.ID] = runKey
 				if i > 0 {
 					out.HiddenRowIDs[rr.ID] = true
 				}
-				blocks = append(blocks, collectWorkRowBlocks(rr, reactive)...)
+				if !cache.reactive {
+					blocks = append(blocks, collectWorkRowBlocks(rr, false)...)
+				}
 			}
 			hasReply := false
 			isLatestTurn := true
@@ -765,7 +995,7 @@ func ComputeCrossRowWorkRuns(
 					isLatestTurn = false
 					break
 				}
-				if isWorkRunClosingRow(nxt, reactive) {
+				if isWorkRunClosingRowCached(nxt, cache) {
 					hasReply = true
 				}
 			}
@@ -788,7 +1018,7 @@ func ComputeCrossRowWorkRuns(
 		if r == nil || foldedByTurn[r.ID] {
 			continue
 		}
-		if !isFoldableCrossRowWork(r, reactive) {
+		if !isFoldableCrossRowWorkCached(r, cache) {
 			flush()
 			continue
 		}
@@ -835,18 +1065,19 @@ func computeTurnFoldReactive(
 	expanded map[string]bool,
 	reactive bool,
 ) TurnFoldResult {
+	cache := newRowFoldCache(reactive, len(rows))
 	res := TurnFoldResult{
 		FoldedRowIDs:    make(map[string]bool),
 		AnchorsByRow:    make(map[string]TurnFoldInfo),
-		ActionHolderIDs: computeTurnActionHolders(rows, reactive),
+		ActionHolderIDs: computeTurnActionHoldersCached(rows, cache),
 	}
 	if len(rows) == 0 {
-		res.WorkRuns = ComputeCrossRowWorkRuns(nil, nil, reactive)
+		res.WorkRuns = computeCrossRowWorkRunsCached(nil, nil, cache)
 		return res
 	}
 
 	if len(settled) > 0 {
-		answers := turnAnswerRows(rows, reactive)
+		answers := turnAnswerRowsCached(rows, cache)
 		hiddenByTurn := make(map[string]int)
 		summaryByTurn := make(map[string]*TurnSummary)
 
@@ -906,18 +1137,18 @@ func computeTurnFoldReactive(
 		}
 	}
 
-	res.WorkRuns = ComputeCrossRowWorkRuns(rows, res.FoldedRowIDs, reactive)
+	res.WorkRuns = computeCrossRowWorkRunsCached(rows, res.FoldedRowIDs, cache)
 	return res
 }
 
-func computeTurnActionHolders(rows []*MessageRow, reactive bool) map[string]bool {
+func computeTurnActionHoldersCached(rows []*MessageRow, cache *rowFoldCache) map[string]bool {
 	holders := make(map[string]bool)
 	latestByTurn := make(map[string]string)
 	for _, r := range rows {
 		if r == nil || r.Role != RoleAssistant || r.ReportsFailure || r.NoticeKind != "" {
 			continue
 		}
-		if !hasVisibleAssistantBody(r, reactive) {
+		if !cache.hasVisibleBody(r) {
 			continue
 		}
 		if r.TurnID == "" {
@@ -932,7 +1163,7 @@ func computeTurnActionHolders(rows []*MessageRow, reactive bool) map[string]bool
 	return holders
 }
 
-func turnAnswerRows(rows []*MessageRow, reactive bool) map[int]bool {
+func turnAnswerRowsCached(rows []*MessageRow, cache *rowFoldCache) map[int]bool {
 	answers := make(map[int]bool)
 	latest := make(map[string]int)
 	for i, r := range rows {
@@ -945,7 +1176,7 @@ func turnAnswerRows(rows []*MessageRow, reactive bool) map[int]bool {
 				delete(latest, r.TurnID)
 			}
 		}
-		if r.Role == RoleAssistant && !r.OutlivesTurn && !r.ExplainsTurn && hasVisibleAssistantBody(r, reactive) {
+		if r.Role == RoleAssistant && !r.OutlivesTurn && !r.ExplainsTurn && cache.hasVisibleBody(r) {
 			latest[r.TurnID] = i
 		}
 		if r.ReportsFailure {
@@ -1000,7 +1231,7 @@ func isTranscriptRowHidden(row *MessageRow, fold TurnFoldResult, reactive bool) 
 		return true
 	}
 	if row.Role == RoleReasoning && rowStreamingValue(row, reactive) &&
-		strings.TrimSpace(rowTextValue(row, reactive)) == "" && len(rowToolsValue(row, reactive)) == 0 {
+		!rowHasTextReactive(row, reactive) && rowToolPresenceReactive(row, reactive) == rowToolsNone {
 		return true
 	}
 	return false

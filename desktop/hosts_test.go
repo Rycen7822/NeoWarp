@@ -1259,13 +1259,16 @@ func TestChatHostParitySendQueueSteerOptionsAttachmentsPickerAndShortcuts(t *tes
 	}
 	sess.AgentID.Set("agy")
 	sess.PlanMode.Set(false)
-	slashItems := actions.QueryPicker(chatui.PickerSlash, "")
-	foundSkillDesc := false
-	for _, it := range slashItems {
-		if it.Label == "/custom-skill" && it.Detail == "Run custom checks" {
-			foundSkillDesc = true
+	var slashItems []chatui.PickerItem
+	foundSkillDesc := waitUntilFrame(tt, 2*time.Second, func() bool {
+		slashItems = actions.QueryPicker(chatui.PickerSlash, "")
+		for _, it := range slashItems {
+			if it.Label == "/custom-skill" && it.Detail == "Run custom checks" {
+				return true
+			}
 		}
-	}
+		return false
+	})
 	if !foundSkillDesc {
 		t.Fatalf("expected /custom-skill with frontmatter description, got %+v", slashItems)
 	}
@@ -3219,7 +3222,7 @@ func TestChatWiringC3_OpenChatSessionEarlyOrderAndQueueSyncLiveGen(t *testing.T)
 		postMu    sync.Mutex
 		uiQueue   []func()
 		e1Posted  = make(chan struct{})
-		e2Posted  = make(chan struct{})
+		e3Ready   = make(chan struct{})
 		postCount int
 	)
 
@@ -3244,9 +3247,7 @@ func TestChatWiringC3_OpenChatSessionEarlyOrderAndQueueSyncLiveGen(t *testing.T)
 			postMu.Unlock()
 			if n == 1 {
 				close(e1Posted)
-				<-e2Posted
-			} else if n == 2 {
-				close(e2Posted)
+				<-e3Ready
 			}
 			return true
 		},
@@ -3323,12 +3324,29 @@ func TestChatWiringC3_OpenChatSessionEarlyOrderAndQueueSyncLiveGen(t *testing.T)
 				}},
 			},
 		})
+		waitDeadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(waitDeadline) {
+			if s := ade.ChatSession(sessID); s != nil {
+				ds := chatDrainStateFor(s)
+				ds.mu.Lock()
+				n := len(ds.prepared)
+				ds.mu.Unlock()
+				if n >= 3 {
+					break
+				}
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		close(e3Ready)
 	}()
 
 	st := ade.OpenChatSession(sessID, "FIFO")
 	postMu.Lock()
 	fns := append([]func(){}, uiQueue...)
 	postMu.Unlock()
+	if len(fns) != 1 {
+		t.Fatalf("expected coalesced single postUI drain closure, got %d", len(fns))
+	}
 	for _, fn := range fns {
 		fn()
 	}
@@ -8312,5 +8330,81 @@ func TestFailedTurnPreservesAssistantAndReasoningRowsWhileRenderingStatusError(t
 	}
 	if !statusRow.ReportsFailure {
 		t.Fatal("failed status row must set ReportsFailure=true so error card renders")
+	}
+}
+
+func TestChatHostPerfTempCleanupSlashPruneFileLRUAndPatchDedup(t *testing.T) {
+	dataDir := t.TempDir()
+	sh, err := NewShell(ShellConfig{DataDir: dataDir, TerminalDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	tmpDir := sh.chatAttachmentsTempDir()
+	if err := os.MkdirAll(tmpDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll tmpDir: %v", err)
+	}
+	staleFile := filepath.Join(tmpDir, "stale.png")
+	freshFile := filepath.Join(tmpDir, "fresh.png")
+	if err := os.WriteFile(staleFile, []byte("old"), 0o600); err != nil {
+		t.Fatalf("write stale: %v", err)
+	}
+	if err := os.WriteFile(freshFile, []byte("new"), 0o600); err != nil {
+		t.Fatalf("write fresh: %v", err)
+	}
+	oldTime := time.Now().Add(-2 * time.Hour)
+	_ = os.Chtimes(staleFile, oldTime, oldTime)
+	sweepStaleAttachmentTempDir(tmpDir, time.Hour)
+	if _, err := os.Stat(staleFile); !os.IsNotExist(err) {
+		t.Fatalf("expected stale attachment tmp file removed, err=%v", err)
+	}
+	if _, err := os.Stat(freshFile); err != nil {
+		t.Fatalf("expected fresh attachment tmp file preserved, err=%v", err)
+	}
+	sh.cleanupTempAttachmentPath(freshFile)
+	if _, err := os.Stat(freshFile); !os.IsNotExist(err) {
+		t.Fatalf("cleanupTempAttachmentPath did not remove temp file, err=%v", err)
+	}
+
+	outsideFile := filepath.Join(dataDir, "outside.png")
+	if err := os.WriteFile(outsideFile, []byte("keep"), 0o600); err != nil {
+		t.Fatalf("write outside: %v", err)
+	}
+	sh.cleanupTempAttachmentPath(outsideFile)
+	if _, err := os.Stat(outsideFile); err != nil {
+		t.Fatalf("cleanupTempAttachmentPath must never delete files outside attachments-tmp: %v", err)
+	}
+
+	sess := chatui.NewSessionState("s-slash-prune", "Prune")
+	sh.applyLiveSlashCommands(sess, `[{"name":"goal","description":"Run goal"}]`)
+	sh.deleteSlashIndexForSession(sess.SessionID)
+	sh.slashIndex.mu.Lock()
+	for k := range sh.slashIndex.entries {
+		if strings.HasSuffix(k, "\x00"+sess.SessionID) {
+			sh.slashIndex.mu.Unlock()
+			t.Fatalf("session slashIndex entry was not deleted: %q", k)
+		}
+	}
+	sh.slashIndex.mu.Unlock()
+
+	r1 := chatui.NewMessageRow("t1-a", "turn-1", chatui.RoleTool, "", false)
+	r1.SetTools([]chatui.ToolBlock{{ID: "b1", Path: "a.go", DiffPatch: "@@ -1 +1 @@\n-old\n+new", Additions: 1, Deletions: 1}})
+	r2 := chatui.NewMessageRow("t1-b", "turn-1", chatui.RoleTool, "", false)
+	r2.SetTools([]chatui.ToolBlock{{ID: "b2", Path: "a.go", DiffPatch: "@@ -1 +1 @@\n-old\n+new", Additions: 1, Deletions: 1}})
+	sum := buildTurnSummaryFromRows([]*chatui.MessageRow{r1, r2}, "turn-1", 500, 0, 0, nil)
+	if len(sum.Files) != 1 || sum.Files[0].Patch != "@@ -1 +1 @@\n-old\n+new" {
+		t.Fatalf("duplicate diff patch was not deduplicated: %+v", sum.Files)
+	}
+
+	updateRow := chatui.NewMessageRow("m-inplace", "t1", chatui.RoleAssistant, "Hel", true)
+	sess.AppendRow(updateRow)
+	applyWireItemToChatSession(sess, journal.WireItem{
+		ItemID: "m-inplace", TurnItemID: "t1", Kind: journal.ItemKindMessage,
+		Role: "assistant", LifecycleState: "running", Text: "Hello world",
+	})
+	if sess.Row("m-inplace") != updateRow || updateRow.Text.Peek() != "Hello world" || !updateRow.Streaming.Peek() {
+		t.Fatalf("in-place wire delta did not preserve MessageRow pointer/text: ptr=%p text=%q",
+			sess.Row("m-inplace"), updateRow.Text.Peek())
 	}
 }

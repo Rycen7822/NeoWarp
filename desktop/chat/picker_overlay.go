@@ -33,6 +33,28 @@ type PickerItem struct {
 	ArgumentHint string
 	Detail       string
 	InsertText   string
+
+	lowerReady  bool
+	labelLower  string
+	detailLower string
+	hintLower   string
+}
+
+// PreparePickerItems precomputes lowercased search fields to avoid per-keystroke allocations.
+func PreparePickerItems(items []PickerItem) {
+	for i := range items {
+		items[i].labelLower = strings.ToLower(items[i].Label)
+		items[i].detailLower = strings.ToLower(items[i].Detail)
+		items[i].hintLower = strings.ToLower(items[i].ArgumentHint)
+		items[i].lowerReady = true
+	}
+}
+
+func (it PickerItem) searchLower() (lbl, det, hint string) {
+	if it.lowerReady {
+		return it.labelLower, it.detailLower, it.hintLower
+	}
+	return strings.ToLower(it.Label), strings.ToLower(it.Detail), strings.ToLower(it.ArgumentHint)
 }
 
 type PickerState struct {
@@ -123,17 +145,21 @@ func FilterPickerItems(mode PickerMode, query string, candidates []PickerItem) [
 		return filterSlashPickerItems(query, candidates, MaxSlashPickerResults)
 	}
 	q := strings.ToLower(strings.TrimSpace(query))
+	if q == "" {
+		if len(candidates) > limit {
+			return append([]PickerItem(nil), candidates[:limit]...)
+		}
+		return append([]PickerItem(nil), candidates...)
+	}
 	var prefixHits, subHits []PickerItem
 	for _, it := range candidates {
-		lbl := strings.ToLower(it.Label)
-		det := strings.ToLower(it.Detail)
-		if q == "" {
-			prefixHits = append(prefixHits, it)
-			continue
-		}
+		lbl, det, _ := it.searchLower()
 		if strings.HasPrefix(lbl, q) || strings.HasPrefix(strings.TrimPrefix(lbl, "/"), q) {
 			prefixHits = append(prefixHits, it)
-		} else if strings.Contains(lbl, q) || strings.Contains(det, q) {
+			if len(prefixHits) >= limit {
+				return prefixHits[:limit]
+			}
+		} else if len(prefixHits)+len(subHits) < limit && (strings.Contains(lbl, q) || strings.Contains(det, q)) {
 			subHits = append(subHits, it)
 		}
 	}
@@ -167,11 +193,9 @@ func filterSlashPickerItems(query string, candidates []PickerItem, limit int) []
 			b.prefix = append(b.prefix, it)
 			continue
 		}
-		lbl := strings.ToLower(it.Label)
+		lbl, det, hint := it.searchLower()
 		lblNoSlash := strings.TrimPrefix(lbl, "/")
 		lblShort := strings.TrimPrefix(lblNoSlash, "skill:")
-		det := strings.ToLower(it.Detail)
-		hint := strings.ToLower(it.ArgumentHint)
 		if strings.HasPrefix(lbl, q) || strings.HasPrefix(lblNoSlash, qNoSlash) ||
 			(qShort != "" && strings.HasPrefix(lblShort, qShort)) {
 			b.prefix = append(b.prefix, it)
@@ -292,6 +316,16 @@ func handlePickerKey(
 	}
 }
 
+type pickerDisplayEntry struct {
+	key       string
+	isHeading bool
+	group     string
+	topSpace  bool
+	mode      PickerMode
+	itemIdx   int
+	item      PickerItem
+}
+
 func RenderPickerOverlay(
 	t kit.Tokens,
 	composerBox ui.Element,
@@ -302,20 +336,50 @@ func RenderPickerOverlay(
 	if picker == nil {
 		return
 	}
-	resolveCT := func() chatTokens {
-		scale := DefaultFontScale
-		if fontScale != nil {
-			scale = fontScale.Get()
-		}
-		return resolveChatTokens(t, scale)
-	}
 	sel := ui.NewSelector[int](picker.SelectedIndex)
 
 	ui.Show(picker.Open, func() {
-		ctPeek := resolveChatTokens(t, DefaultFontScale)
+		scaleVal := DefaultFontScale
 		if fontScale != nil {
-			ctPeek = resolveChatTokens(t, ui.Untrack(fontScale.Get))
+			scaleVal = ui.Untrack(fontScale.Get)
 		}
+		ctPeek := resolveChatTokens(t, scaleVal)
+		entriesMemo := ui.NewMemoFunc(func() []pickerDisplayEntry {
+			mode := picker.Mode.Get()
+			items := picker.Items.Get()
+			if len(items) == 0 {
+				return nil
+			}
+			out := make([]pickerDisplayEntry, 0, len(items)+4)
+			lastGroup := ""
+			for i, it := range items {
+				if mode == PickerSlash {
+					grp := pickerSlashGroup(it.Kind)
+					if grp != lastGroup {
+						lastGroup = grp
+						out = append(out, pickerDisplayEntry{
+							key:       "hdr:" + grp,
+							isHeading: true,
+							group:     grp,
+							topSpace:  i > 0,
+							mode:      mode,
+							itemIdx:   -1,
+						})
+					}
+				}
+				out = append(out, pickerDisplayEntry{
+					key:     fmt.Sprintf("%d:%d:%s:%s", mode, i, it.ID, it.Label),
+					mode:    mode,
+					itemIdx: i,
+					item:    it,
+				})
+			}
+			return out
+		}, slices.Equal)
+		isEmpty := ui.NewMemo(func() bool {
+			return len(entriesMemo.Get()) == 0
+		})
+
 		ui.AttachTo(composerBox, ui.Placement{
 			Side:       ui.SideTop,
 			Align:      s.Start,
@@ -325,43 +389,60 @@ func RenderPickerOverlay(
 			panel.Role(ui.RoleListBox).Label("Composer suggestions").KeepFocus().
 				OnPressOutside(func() { picker.Close() }).
 				Style(append(ctPeek.popoverCardStyle(0, 0), s.Padding(4))...)
-			ui.Column().Style(
-				s.Width(s.Fill),
-				s.MaxHeight(288),
-				s.Overflow(s.Scroll),
-				s.Gap(1),
-			).Children(func() {
+			ui.Show(isEmpty, func() {
 				ui.Dynamic(func() {
-					ct := resolveCT()
-					mode := picker.Mode.Get()
-					items := picker.Items.Get()
-					if len(items) == 0 {
-						emptyMsg := t.T(i18n.KeyChatNoResults)
-						if mode == PickerAt {
-							emptyMsg = t.T(i18n.KeyChatNoMatchingFiles)
+					sc := DefaultFontScale
+					if fontScale != nil {
+						sc = fontScale.Get()
+					}
+					ct := resolveChatTokens(t, sc)
+					emptyMsg := t.T(i18n.KeyChatNoResults)
+					if picker.Mode.Get() == PickerAt {
+						emptyMsg = t.T(i18n.KeyChatNoMatchingFiles)
+					}
+					ui.Text(emptyMsg).Style(
+						ct.sansStyle(ct.CaptionSize, s.Regular),
+						s.TextColor(ct.MutedInk),
+						s.Padding(8, 10),
+					)
+				})
+			}, func() {
+				ui.Dynamic(func() {
+					sc := DefaultFontScale
+					if fontScale != nil {
+						sc = fontScale.Get()
+					}
+					ct := resolveChatTokens(t, sc)
+					var list *ui.ListElement[pickerDisplayEntry, string]
+					list = ui.List(entriesMemo, func(e pickerDisplayEntry) string {
+						return e.key
+					}, func(e pickerDisplayEntry, _ ui.ListRow) {
+						if e.isHeading {
+							renderPickerGroupHeading(ct, e.group, e.topSpace)
+							return
 						}
-						ui.Text(emptyMsg).Style(
-							ct.sansStyle(ct.CaptionSize, s.Regular),
-							s.TextColor(ct.MutedInk),
-							s.Padding(8, 10),
+						if e.mode == PickerSlash {
+							renderSlashPickerRow(ct, sel, e.itemIdx, e.item, picker, onAccept)
+							return
+						}
+						renderAtPickerRow(ct, sel, e.itemIdx, e.item, picker, onAccept)
+					}).
+						EstimatedRowHeight(36).
+						Overscan(4).
+						Style(
+							s.Width(s.Fill),
+							s.MaxHeight(288),
+							s.Gap(1),
 						)
-						return
-					}
-					lastGroup := ""
-					for i, it := range items {
-						idx := i
-						item := it
-						if mode == PickerSlash {
-							grp := pickerSlashGroup(item.Kind)
-							if grp != lastGroup {
-								lastGroup = grp
-								renderPickerGroupHeading(ct, grp, idx > 0)
+					ui.Watch(picker.SelectedIndex.Get, func(selIdx, _ int) {
+						entries := entriesMemo.Peek()
+						for i, e := range entries {
+							if !e.isHeading && e.itemIdx == selIdx {
+								list.ScrollTo(i, 0)
+								return
 							}
-							renderSlashPickerRow(ct, sel, idx, item, picker, onAccept)
-							continue
 						}
-						renderAtPickerRow(ct, sel, idx, item, picker, onAccept)
-					}
+					})
 				})
 			})
 		})
@@ -431,11 +512,6 @@ func pickerOptionRow(
 	row := ui.Row().Role(ui.RoleOption).Label(item.Label).KeepFocus().Style(
 		pickerRowAttrs(ct, sel, idx, extra...)...,
 	)
-	ui.Watch(func() bool { return sel.Is(idx) }, func(selected, _ bool) {
-		if selected {
-			row.ScrollIntoView(ui.ScrollIntoViewOptions{NearestContainer: true})
-		}
-	})
 	row.OnClick(func() {
 		picker.ClearDismissed()
 		if onAccept != nil {
@@ -631,6 +707,7 @@ func ScanWorkspacePickerItems(root string) []PickerItem {
 		}
 		return strings.Compare(a.Label, b.Label)
 	})
+	PreparePickerItems(items)
 	return items
 }
 

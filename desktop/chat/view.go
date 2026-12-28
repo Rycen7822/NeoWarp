@@ -38,11 +38,15 @@ func ChatView(props ChatViewProps) ui.Element {
 	unbind := state.BindContext(ui.Current())
 	ui.OnCleanup(unbind)
 
+	var sharedCache *ImageLRU
+	if props.LoadImage == nil {
+		sharedCache = SharedChatImageLRU()
+	}
 	mdOpts, imgCache := buildChatMarkdownOptionsWithLoader(
 		t,
 		state.FontScale.Peek(),
 		props.Actions,
-		nil,
+		sharedCache,
 		props.LoadImage,
 	)
 	BindChatMarkdownLightbox(mdOpts, state)
@@ -50,7 +54,11 @@ func ChatView(props ChatViewProps) ui.Element {
 		updateMarkdownScale(t, mdOpts, scale)
 	})
 	ui.OnCleanup(func() {
-		imgCache.Clear()
+		if sharedCache == nil {
+			imgCache.Clear()
+		} else {
+			unregisterChatMarkdownMeta(mdOpts)
+		}
 	})
 
 	dragOver := ui.NewSignal(false)

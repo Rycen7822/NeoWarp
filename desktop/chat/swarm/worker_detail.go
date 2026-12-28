@@ -13,6 +13,35 @@ import (
 	"github.com/egoist/mygo/ui/markdown"
 )
 
+type workerStepEntry struct {
+	key  string
+	item swarmcore.WorkerStepItem
+}
+
+func workerStepEntriesEqual(a, b []workerStepEntry) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].key != b[i].key ||
+			a[i].item.StepIndex != b[i].item.StepIndex ||
+			a[i].item.Kind != b[i].item.Kind ||
+			a[i].item.Text != b[i].item.Text ||
+			a[i].item.Thinking != b[i].item.Thinking ||
+			a[i].item.ToolName != b[i].item.ToolName ||
+			a[i].item.ToolInput != b[i].item.ToolInput ||
+			a[i].item.ToolOutput != b[i].item.ToolOutput ||
+			a[i].item.IsError != b[i].item.IsError {
+			return false
+		}
+		ae, be := a[i].item.ExitCode, b[i].item.ExitCode
+		if (ae == nil) != (be == nil) || (ae != nil && *ae != *be) {
+			return false
+		}
+	}
+	return true
+}
+
 func renderWorkerDetailView(t kit.Tokens, st *PanelState, workerName string, actions Actions) {
 	p := t.Palette
 	sep := max(float32(1), float32(t.Ruler.PanelSeparatorWidth))
@@ -106,46 +135,81 @@ func renderWorkerDetailView(t kit.Tokens, st *PanelState, workerName string, act
 			refreshBtn.Children(func() { icons.Render(icons.Refresh, 13) })
 		})
 
-		scroll := ui.Column().TrackScroll(st.WorkerScroll).Style(
-			s.Width(s.Fill),
-			s.Grow(1),
-			s.MinHeight(0),
-			s.Overflow(s.Scroll),
-			s.Padding(10, 12, 16, 12),
-			s.Gap(8),
-		)
-		scroll.Children(func() {
-			ui.Dynamic(func() {
-				if st.WorkerLoading.Get() {
-					ui.Text(t.T(i18n.KeyChatSwarmLoadingTranscript)).Style(
-						kit.ApplyUIFont(t.UIFont),
-						s.FontSize(kit.CompactFontSize(t.UIFont)),
-						s.TextColor(kit.Color(p.TextSub)),
-					)
-					return
+		statusMemo := ui.NewMemo(func() string {
+			if st.WorkerLoading.Get() {
+				return "loading"
+			}
+			if st.WorkerError != nil && strings.TrimSpace(st.WorkerError.Get()) != "" {
+				return "error"
+			}
+			if len(st.WorkerTranscript.Get().Items) == 0 {
+				return "empty"
+			}
+			return "items"
+		})
+		itemsMemo := ui.NewMemoFunc(func() []workerStepEntry {
+			page := st.WorkerTranscript.Get()
+			if len(page.Items) == 0 {
+				return nil
+			}
+			out := make([]workerStepEntry, len(page.Items))
+			for i, item := range page.Items {
+				out[i] = workerStepEntry{
+					key:  fmt.Sprintf("%s:%d:%d:%s", page.WorkerID, i, item.StepIndex, item.Kind),
+					item: item,
 				}
-				if st.WorkerError != nil {
-					if errMsg := strings.TrimSpace(st.WorkerError.Get()); errMsg != "" {
-						ui.Text(errMsg).Style(
+			}
+			return out
+		}, workerStepEntriesEqual)
+
+		ui.Show(func() bool { return statusMemo.Get() == "items" }, func() {
+			list := ui.List(itemsMemo, func(e workerStepEntry) string {
+				return e.key
+			}, func(e workerStepEntry, _ ui.ListRow) {
+				renderWorkerStepCard(t, e.item, mdOpts, sep)
+			}).
+				EstimatedRowHeight(72).
+				Overscan(4).
+				Style(
+					s.Width(s.Fill),
+					s.Grow(1),
+					s.MinHeight(0),
+					s.Padding(10, 12, 16, 12),
+					s.Gap(8),
+				)
+			list.TrackScroll(st.WorkerScroll)
+		}, func() {
+			ui.Column().Style(
+				s.Width(s.Fill),
+				s.Grow(1),
+				s.MinHeight(0),
+				s.Padding(10, 12, 16, 12),
+			).Children(func() {
+				ui.Dynamic(func() {
+					if st.WorkerLoading.Get() {
+						ui.Text(t.T(i18n.KeyChatSwarmLoadingTranscript)).Style(
 							kit.ApplyUIFont(t.UIFont),
 							s.FontSize(kit.CompactFontSize(t.UIFont)),
-							s.TextColor(kit.Color(p.StatusError.Solid())),
+							s.TextColor(kit.Color(p.TextSub)),
 						)
 						return
 					}
-				}
-				page := st.WorkerTranscript.Get()
-				if len(page.Items) == 0 {
+					if st.WorkerError != nil {
+						if errMsg := strings.TrimSpace(st.WorkerError.Get()); errMsg != "" {
+							ui.Text(errMsg).Style(
+								kit.ApplyUIFont(t.UIFont),
+								s.FontSize(kit.CompactFontSize(t.UIFont)),
+								s.TextColor(kit.Color(p.StatusError.Solid())),
+							)
+							return
+						}
+					}
 					ui.Text(t.T(i18n.KeyChatSwarmEmptyTranscript)).Style(
 						kit.ApplyUIFont(t.UIFont),
 						s.FontSize(kit.CompactFontSize(t.UIFont)),
 						s.TextColor(kit.Color(p.TextSub)),
 					)
-					return
-				}
-				for _, item := range page.Items {
-					renderWorkerStepCard(t, item, mdOpts, sep)
-				}
+				})
 			})
 		})
 	})

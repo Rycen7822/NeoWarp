@@ -603,14 +603,27 @@ func renderChatCodeBlock(
 	actions ChatActions,
 	plain bool,
 ) {
+	renderChatCodeBlockFor(t, opts, b, actions, plain, lookupMarkdownRowID(opts), lookupMarkdownBaseLine(opts))
+}
+
+func renderChatCodeBlockFor(
+	t kit.Tokens,
+	opts *markdown.Options,
+	b *markdown.CodeBlockView,
+	actions ChatActions,
+	plain bool,
+	rowID string,
+	baseLine int,
+) {
 	ct := resolveChatTokens(t, currentMarkdownScale(opts, DefaultFontScale))
 	var wrapped *ui.Signal[bool]
-	if st := lookupMarkdownLightboxState(opts); st != nil {
-		if rowID := lookupMarkdownRowID(opts); rowID != "" {
-			absLine := lookupMarkdownBaseLine(opts) - 1 + b.SourceLine()
-			key := rowID + ":code:" + strconv.Itoa(absLine) + ":" + b.Language
-			wrapped = st.CodeWrapSignal(key)
+	if st := lookupMarkdownLightboxState(opts); st != nil && rowID != "" {
+		if baseLine < 1 {
+			baseLine = 1
 		}
+		absLine := baseLine - 1 + b.SourceLine()
+		key := rowID + ":code:" + strconv.Itoa(absLine) + ":" + b.Language
+		wrapped = st.CodeWrapSignal(key)
 	}
 	if wrapped == nil {
 		wrapped = ui.NewSignal(false)

@@ -13,13 +13,43 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"weak"
 
 	bothome "github.com/Rycen7822/NeoWarp/core/bots/home"
 	"github.com/Rycen7822/NeoWarp/desktop/chat/openui"
 	"github.com/Rycen7822/NeoWarp/desktop/declarative"
 	"github.com/Rycen7822/NeoWarp/desktop/kit"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/markdown"
 )
+
+type reasoningOptsCacheKey struct {
+	isLight   bool
+	canvas    s.Color
+	mutedInk  s.Color
+	hintInk   s.Color
+	findBG    s.Color
+	fontScale int
+	uiFont    string
+	monoFont  string
+}
+
+type userOptsCacheKey struct {
+	isLight        bool
+	bodyInk        s.Color
+	strongInk      s.Color
+	mutedInk       s.Color
+	linkInk        s.Color
+	inlineCodeBG   s.Color
+	codeBG         s.Color
+	hairlineSubtle s.Color
+	hairlineStrong s.Color
+	findBG         s.Color
+	fontScale      int
+	uiFont         string
+	monoFont       string
+}
 
 type PermissionMode string
 
@@ -282,6 +312,7 @@ type MessageRow struct {
 	Metadata       *ui.Signal[string]
 	OpenUISource   *ui.Signal[string]
 	turnSummaryRev *ui.Signal[uint64]
+	attachRev      *ui.Signal[uint64]
 
 	textMu   sync.Mutex
 	openuiMu sync.Mutex
@@ -297,12 +328,13 @@ func NewMessageRow(id, turnID string, role Role, text string, streaming bool) *M
 		Text:           ui.NewSignal(text),
 		Done:           ui.NewSignal(!streaming),
 		Streaming:      ui.NewSignal(streaming),
-		Tools:          ui.NewSignalFunc[[]ToolBlock](nil, nil),
+		Tools:          ui.NewSignalFunc[[]ToolBlock](nil, slices.Equal),
 		UserExpanded:   ui.NewSignal(false),
 		DiffOpen:       ui.NewSignal(false),
 		Metadata:       ui.NewSignal(""),
 		OpenUISource:   ui.NewSignal(""),
 		turnSummaryRev: ui.NewSignal(uint64(0)),
+		attachRev:      ui.NewSignal(uint64(0)),
 	}
 }
 
@@ -311,6 +343,66 @@ func (r *MessageRow) bumpTurnSummary() {
 		return
 	}
 	r.turnSummaryRev.Set(r.turnSummaryRev.Peek() + 1)
+}
+
+func (r *MessageRow) bumpAttachments() {
+	if r == nil || r.attachRev == nil {
+		return
+	}
+	r.attachRev.Set(r.attachRev.Peek() + 1)
+}
+
+func (r *MessageRow) SetText(text string) {
+	if r == nil || r.Text == nil {
+		return
+	}
+	r.textMu.Lock()
+	r.Text.Set(text)
+	r.textMu.Unlock()
+}
+
+func (r *MessageRow) SetAttachments(atts []Attachment) {
+	if r == nil {
+		return
+	}
+	r.Attachments = slices.Clone(atts)
+	r.bumpAttachments()
+}
+
+func (r *MessageRow) UpdateAttachmentThumb(attID, path string, thumb *ui.Bitmap) bool {
+	if r == nil || thumb == nil || len(r.Attachments) == 0 {
+		return false
+	}
+	updated := false
+	for i := range r.Attachments {
+		if (attID != "" && r.Attachments[i].ID == attID) || (path != "" && r.Attachments[i].Path == path) {
+			if r.Attachments[i].Thumb == nil {
+				r.Attachments[i].Thumb = thumb
+				updated = true
+			}
+		}
+	}
+	if updated {
+		r.bumpAttachments()
+	}
+	return updated
+}
+
+func (r *MessageRow) UpdateAttachmentPath(oldPath, newPath string) bool {
+	if r == nil || oldPath == "" || newPath == "" || oldPath == newPath || len(r.Attachments) == 0 {
+		return false
+	}
+	updated := false
+	for i := range r.Attachments {
+		if r.Attachments[i].Path == oldPath {
+			r.Attachments[i].Path = newPath
+			updated = true
+		}
+	}
+	if updated {
+		r.bumpAttachments()
+	}
+	return updated
 }
 
 func (r *MessageRow) openuiRuntime(slot int, toolHandler openui.ToolHandlerCtx) *openui.Runtime {
@@ -377,6 +469,9 @@ func (r *MessageRow) MarkDone() {
 
 func (r *MessageRow) SetTools(blocks []ToolBlock) {
 	if r == nil {
+		return
+	}
+	if slices.Equal(r.Tools.Peek(), blocks) {
 		return
 	}
 	r.Tools.Set(slices.Clone(blocks))
@@ -1031,6 +1126,7 @@ type SessionState struct {
 	OnDownloadImage         func(img LightboxImage)
 	OnCopyImage             func(img LightboxImage)
 	OnOpenImageFile         func(path string)
+	OnRemoveAttachment      func(att Attachment)
 	OnFollowUp              func(prompt string)
 	OnTaskToggle            func(rowID string, line int, checked bool)
 	OnSubmitSecret          func(key, value, scope string)
@@ -1088,6 +1184,10 @@ type SessionState struct {
 	reasoningScroll         map[string]*reasoningScrollEntry
 	codeWrapMu              sync.Mutex
 	codeWrap                map[string]*ui.Signal[bool]
+	mdCacheMu               sync.Mutex
+	reasoningMdOpts         map[reasoningOptsCacheKey]*markdown.Options
+	userMdBase              weak.Pointer[markdown.Options]
+	userMdOpts              map[userOptsCacheKey]*markdown.Options
 	promptMu                sync.Mutex
 	promptCard              *PromptCardState
 	pendingPromptDraft      *PromptDraftSnapshot
@@ -1145,7 +1245,7 @@ func NewSessionState(sessionID, title string) *SessionState {
 		PlanSteps:               ui.NewSignalFunc[[]PlanStep](nil, nil),
 		ThreadGoal:              ui.NewSignal(""),
 		ActivePrompt:            ui.NewSignal[*PromptRequest](nil),
-		ContextUsage:            ui.NewSignal[*ContextUsage](nil),
+		ContextUsage:            ui.NewSignalFunc[*ContextUsage](nil, contextUsageEqual),
 		UsageLimit:              ui.NewSignal(UsageLimitNotice{}),
 		RecoveryBanner:          ui.NewSignalFunc(RecoveryBannerState{}, nil),
 		Workers:                 ui.NewSignalFunc[[]WorkerEntry](nil, nil),
@@ -1241,6 +1341,11 @@ func (s *SessionState) BindContext(c *ui.Context) func() {
 	if s == nil {
 		return func() {}
 	}
+	s.mdCacheMu.Lock()
+	clear(s.reasoningMdOpts)
+	clear(s.userMdOpts)
+	s.userMdBase = weak.Pointer[markdown.Options]{}
+	s.mdCacheMu.Unlock()
 	s.unmountedMu.Lock()
 	unbind := s.uiCtx.Bind(c)
 	s.unmountedMu.Unlock()
@@ -1785,10 +1890,15 @@ func (s *SessionState) AppendRow(row *MessageRow) *MessageRow {
 			existing.textMu.Unlock()
 			existing.Done.Set(row.Done.Peek())
 			existing.Streaming.Set(isStreaming)
-			existing.Tools.Set(row.Tools.Peek())
+			if newTools := row.Tools.Peek(); !slices.Equal(existing.Tools.Peek(), newTools) {
+				existing.Tools.Set(newTools)
+			}
 			existing.Metadata.Set(row.Metadata.Peek())
 			if existing.OpenUISource != nil && row.OpenUISource != nil {
 				existing.OpenUISource.Set(row.OpenUISource.Peek())
+			}
+			if len(row.Attachments) > 0 {
+				existing.bumpAttachments()
 			}
 			if row == existing || row.TurnSummary != nil || prevTurnSummary != nil {
 				existing.bumpTurnSummary()
@@ -2280,15 +2390,60 @@ func (s *SessionState) RemoveAttachment(id string) {
 	if s == nil {
 		return
 	}
+	var removed []Attachment
 	s.runSerialized(func() {
-		next := slices.DeleteFunc(slices.Clone(s.Attachments.Peek()), func(a Attachment) bool {
-			return a.ID == id
-		})
+		cur := s.Attachments.Peek()
+		next := make([]Attachment, 0, len(cur))
+		for _, a := range cur {
+			if a.ID == id {
+				removed = append(removed, a)
+				continue
+			}
+			next = append(next, a)
+		}
 		s.Attachments.Set(next)
 		if lb := s.Lightbox.Peek(); lb != nil && lb.AttachmentID != "" && lb.AttachmentID == id {
 			s.CloseLightbox()
 		}
 	})
+	if cb := s.OnRemoveAttachment; cb != nil {
+		for _, att := range removed {
+			cb(att)
+		}
+	}
+}
+
+func (s *SessionState) MarkPatchFenceLive(rowID string) {
+	if s == nil || !s.EnableOpenUI || rowID == "" {
+		return
+	}
+	s.markPatchFenceLive(rowID, true)
+}
+
+func contextUsageEqual(a, b *ContextUsage) bool {
+	if a == b {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return a.UsedTokens == b.UsedTokens &&
+		a.WindowTokens == b.WindowTokens &&
+		a.InstructionsTokens == b.InstructionsTokens &&
+		a.ConversationTokens == b.ConversationTokens &&
+		a.InputTokens == b.InputTokens &&
+		a.CacheReadTokens == b.CacheReadTokens &&
+		a.CacheWriteTokens == b.CacheWriteTokens &&
+		a.OutputTokens == b.OutputTokens &&
+		a.CacheHitPct == b.CacheHitPct &&
+		a.HasCacheHitPct == b.HasCacheHitPct &&
+		a.OutputTokensPerSec == b.OutputTokensPerSec &&
+		a.OutputSpeedKind == b.OutputSpeedKind &&
+		a.Percentage == b.Percentage &&
+		a.AutoCompactThreshold == b.AutoCompactThreshold &&
+		a.Critical == b.Critical &&
+		a.ContextReset == b.ContextReset &&
+		slices.Equal(a.Categories, b.Categories)
 }
 
 func (s *SessionState) ClearAttachments() {
