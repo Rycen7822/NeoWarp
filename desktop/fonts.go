@@ -26,6 +26,14 @@ func WarmBundledFonts() {
 	})
 }
 
+func usesBundledHackFont(st config.Settings) bool {
+	term := strings.TrimSpace(st.TerminalFont.Family)
+	if term == "" || strings.EqualFold(term, config.DefaultTerminalFontFamily) {
+		return true
+	}
+	return strings.EqualFold(strings.TrimSpace(st.UIFont.Family), config.DefaultTerminalFontFamily)
+}
+
 // RegisterBundledFonts registers the bundled Hack monospace faces with MyGo once.
 func RegisterBundledFonts() error {
 	bundledFontsOnce.Do(func() {

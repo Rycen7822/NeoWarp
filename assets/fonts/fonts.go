@@ -6,13 +6,13 @@ import _ "embed"
 
 var (
 	//go:embed hack/Hack-Regular.ttf
-	HackRegular []byte
+	hackRegular string
 	//go:embed hack/Hack-Bold.ttf
-	HackBold []byte
+	hackBold string
 	//go:embed hack/Hack-Italic.ttf
-	HackItalic []byte
+	hackItalic string
 	//go:embed hack/Hack-BoldItalic.ttf
-	HackBoldItalic []byte
+	hackBoldItalic string
 )
 
 type Face struct {
@@ -22,9 +22,9 @@ type Face struct {
 
 func HackFaces() []Face {
 	return []Face{
-		{Family: "Hack", Data: HackRegular},
-		{Family: "Hack", Data: HackBold},
-		{Family: "Hack", Data: HackItalic},
-		{Family: "Hack", Data: HackBoldItalic},
+		{Family: "Hack", Data: []byte(hackRegular)},
+		{Family: "Hack", Data: []byte(hackBold)},
+		{Family: "Hack", Data: []byte(hackItalic)},
+		{Family: "Hack", Data: []byte(hackBoldItalic)},
 	}
 }

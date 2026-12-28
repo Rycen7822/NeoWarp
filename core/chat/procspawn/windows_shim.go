@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"sync"
 
 	"github.com/Rycen7822/NeoWarp/platform/procutil"
 )
@@ -32,36 +33,48 @@ var (
 )
 
 var (
-	reUnsafeShimPath = regexp.MustCompile(`[%^&|<>":\r\n]`)
-	reCmdActiveChars = regexp.MustCompile(`[^!-~]|[&|<>^%!(),;=]`)
-	reNpmProgShim    = regexp.MustCompile(
-		`(?i)^@echo off\nGOTO start\n:find_dp0\nSET dp0=%~dp0\nEXIT /b\n:start\nSETLOCAL\nCALL :find_dp0\n` +
-			`IF EXIST "(?:%~dp0|%dp0%)\\?node\.exe" \(\n` +
-			`SET "_prog=(?:%~dp0|%dp0%)\\?node\.exe"\n` +
-			`\) ELSE \(\n` +
-			`SET "_prog=node"\n` +
-			`(?:SET PATHEXT=%PATHEXT:;\.JS;=;%\n)?` +
-			`\)\n` +
-			`endLocal & goto #_undefined_# 2>NUL \|\| title %COMSPEC% & ` +
-			`(?:set PATHEXT=%PATHEXT:;\.JS;=;% & )?"%_prog%" +"(?:%~dp0|%dp0%)\\?([^"\r\n]+)" +%\*$`,
-	)
-	reBranchedNodeShim = regexp.MustCompile(
-		`(?i)^(?:@SETLOCAL\n)?` +
-			`(?:@IF NOT DEFINED NODE_PATH \(\n@SET "NODE_PATH=([^"\r\n]*)"\n\) ELSE \(\n@SET "NODE_PATH=([^"\r\n]*)"\n\)\n)?` +
-			`@?IF EXIST "(?:%~dp0|%dp0%)\\?node\.exe" \(\n` +
-			`"(?:%~dp0|%dp0%)\\?node\.exe" +"(?:%~dp0|%dp0%)\\?([^"\r\n]+)" +%\*\n` +
-			`\) ELSE \(\n` +
-			`(?:@?SETLOCAL\n)?@?SET PATHEXT=%PATHEXT:;\.JS;=;%\n` +
-			`node +"(?:%~dp0|%dp0%)\\?([^"\r\n]+)" +%\*\n\)$`,
-	)
-	reNpmDirectShim = regexp.MustCompile(
-		`(?i)^@echo off\n(?:GOTO start\n:find_dp0\nSET dp0=%~dp0\nEXIT /b\n:start\nSETLOCAL\nCALL :find_dp0\n)?` +
-			`"(?:%~dp0|%dp0%)\\?([^"\r\n]+)" +%\*$`,
-	)
-	rePnpmDirectShim = regexp.MustCompile(
-		`(?i)^(?:@SETLOCAL\n)?@?"(?:%~dp0|%dp0%)\\?([^"\r\n]+)" +%\*$`,
-	)
+	cmdShimRegexOnce   sync.Once
+	reUnsafeShimPath   *regexp.Regexp
+	reCmdActiveChars   *regexp.Regexp
+	reNpmProgShim      *regexp.Regexp
+	reBranchedNodeShim *regexp.Regexp
+	reNpmDirectShim    *regexp.Regexp
+	rePnpmDirectShim   *regexp.Regexp
 )
+
+func ensureCmdShimRegexes() {
+	cmdShimRegexOnce.Do(func() {
+		reUnsafeShimPath = regexp.MustCompile(`[%^&|<>":\r\n]`)
+		reCmdActiveChars = regexp.MustCompile(`[^!-~]|[&|<>^%!(),;=]`)
+		reNpmProgShim = regexp.MustCompile(
+			`(?i)^@echo off\nGOTO start\n:find_dp0\nSET dp0=%~dp0\nEXIT /b\n:start\nSETLOCAL\nCALL :find_dp0\n` +
+				`IF EXIST "(?:%~dp0|%dp0%)\\?node\.exe" \(\n` +
+				`SET "_prog=(?:%~dp0|%dp0%)\\?node\.exe"\n` +
+				`\) ELSE \(\n` +
+				`SET "_prog=node"\n` +
+				`(?:SET PATHEXT=%PATHEXT:;\.JS;=;%\n)?` +
+				`\)\n` +
+				`endLocal & goto #_undefined_# 2>NUL \|\| title %COMSPEC% & ` +
+				`(?:set PATHEXT=%PATHEXT:;\.JS;=;% & )?"%_prog%" +"(?:%~dp0|%dp0%)\\?([^"\r\n]+)" +%\*$`,
+		)
+		reBranchedNodeShim = regexp.MustCompile(
+			`(?i)^(?:@SETLOCAL\n)?` +
+				`(?:@IF NOT DEFINED NODE_PATH \(\n@SET "NODE_PATH=([^"\r\n]*)"\n\) ELSE \(\n@SET "NODE_PATH=([^"\r\n]*)"\n\)\n)?` +
+				`@?IF EXIST "(?:%~dp0|%dp0%)\\?node\.exe" \(\n` +
+				`"(?:%~dp0|%dp0%)\\?node\.exe" +"(?:%~dp0|%dp0%)\\?([^"\r\n]+)" +%\*\n` +
+				`\) ELSE \(\n` +
+				`(?:@?SETLOCAL\n)?@?SET PATHEXT=%PATHEXT:;\.JS;=;%\n` +
+				`node +"(?:%~dp0|%dp0%)\\?([^"\r\n]+)" +%\*\n\)$`,
+		)
+		reNpmDirectShim = regexp.MustCompile(
+			`(?i)^@echo off\n(?:GOTO start\n:find_dp0\nSET dp0=%~dp0\nEXIT /b\n:start\nSETLOCAL\nCALL :find_dp0\n)?` +
+				`"(?:%~dp0|%dp0%)\\?([^"\r\n]+)" +%\*$`,
+		)
+		rePnpmDirectShim = regexp.MustCompile(
+			`(?i)^(?:@SETLOCAL\n)?@?"(?:%~dp0|%dp0%)\\?([^"\r\n]+)" +%\*$`,
+		)
+	})
+}
 
 type ParsedCmdShim struct {
 	Kind           string
@@ -103,6 +116,7 @@ type ResolvedLaunch struct {
 // ParseWindowsCmdShim parses recognized npm/pnpm .cmd shim bodies into either
 // a direct native executable or a node.exe + script launch.
 func ParseWindowsCmdShim(contents string) (*ParsedCmdShim, bool) {
+	ensureCmdShimRegexes()
 	canonical := canonicalizeCmdShim(contents)
 
 	if m := reNpmProgShim.FindStringSubmatch(canonical); len(m) == 2 {
@@ -150,6 +164,7 @@ func canonicalizeCmdShim(contents string) string {
 }
 
 func isPlainWinRelativePath(p string) bool {
+	ensureCmdShimRegexes()
 	return p != "" && !reUnsafeShimPath.MatchString(p) && !isWindowsAbsolutePath(p)
 }
 
@@ -362,6 +377,7 @@ func QuoteWindowsArgumentLikeLibuv(value string) string {
 // QuoteWindowsCmdArgument quotes an argument for cmd.exe /d /v:off /s /c using
 // doubled quotes ("") and percent breaking ("^%") without caret-escaping.
 func QuoteWindowsCmdArgument(value string) string {
+	ensureCmdShimRegexes()
 	quotes := strings.Count(value, `"`)
 	if quotes > 0 && quotes%2 == 0 && !reCmdActiveChars.MatchString(value) {
 		return QuoteWindowsArgumentLikeLibuv(value)

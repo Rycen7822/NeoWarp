@@ -220,8 +220,8 @@ func TestCacheSizeShrinkMemoryAndIndexedQueryPlans(t *testing.T) {
 	if err := r.QueryRowContext(ctx, "PRAGMA cache_size;").Scan(&readerCache); err != nil {
 		t.Fatalf("reader cache_size: %v", err)
 	}
-	if writerCache != -4096 || readerCache != -2048 {
-		t.Fatalf("cache_size writer=%d reader=%d, want -4096/-2048", writerCache, readerCache)
+	if writerCache != -1024 || readerCache != -512 {
+		t.Fatalf("cache_size writer=%d reader=%d, want -1024/-512", writerCache, readerCache)
 	}
 
 	if err := st.ShrinkMemory(ctx); err != nil {

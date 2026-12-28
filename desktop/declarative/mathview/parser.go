@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode"
 	"unicode/utf8"
 )
@@ -189,51 +190,65 @@ type envSpec struct {
 	array   bool
 }
 
-var envSpecs = map[string]envSpec{
-	"matrix":      {left: DelimNone, right: DelimNone, align: 'c'},
-	"pmatrix":     {left: DelimLParen, right: DelimRParen, align: 'c'},
-	"bmatrix":     {left: DelimLBracket, right: DelimRBracket, align: 'c'},
-	"Bmatrix":     {left: DelimLBrace, right: DelimRBrace, align: 'c'},
-	"vmatrix":     {left: DelimPipe, right: DelimPipe, align: 'c'},
-	"Vmatrix":     {left: DelimDoublePipe, right: DelimDoublePipe, align: 'c'},
-	"smallmatrix": {left: DelimNone, right: DelimNone, align: 'c', compact: true},
-	"cases":       {left: DelimLBrace, right: DelimEmpty, align: 'l'},
-	"dcases":      {left: DelimLBrace, right: DelimEmpty, align: 'l', display: true},
-	"aligned":     {left: DelimNone, right: DelimNone, altRL: true, display: true},
-	"align":       {left: DelimNone, right: DelimNone, altRL: true, display: true},
-	"align*":      {left: DelimNone, right: DelimNone, altRL: true, display: true},
-	"split":       {left: DelimNone, right: DelimNone, altRL: true, display: true},
-	"flalign":     {left: DelimNone, right: DelimNone, altRL: true, display: true},
-	"flalign*":    {left: DelimNone, right: DelimNone, altRL: true, display: true},
-	"gather":      {left: DelimNone, right: DelimNone, align: 'c', display: true},
-	"gather*":     {left: DelimNone, right: DelimNone, align: 'c', display: true},
-	"gathered":    {left: DelimNone, right: DelimNone, align: 'c', display: true},
-	"multline":    {left: DelimNone, right: DelimNone, align: 'c', display: true},
-	"multline*":   {left: DelimNone, right: DelimNone, align: 'c', display: true},
-	"array":       {left: DelimNone, right: DelimNone, align: 'c', array: true},
+var (
+	parserTablesOnce sync.Once
+	envSpecs         map[string]envSpec
+	manualDelimScale map[string]float32
+)
+
+func ensureParserTables() {
+	parserTablesOnce.Do(initParserTables)
 }
 
-var manualDelimScale = map[string]float32{
-	"big":   1.25,
-	"bigl":  1.25,
-	"bigr":  1.25,
-	"bigm":  1.25,
-	"Big":   1.75,
-	"Bigl":  1.75,
-	"Bigr":  1.75,
-	"Bigm":  1.75,
-	"bigg":  2.25,
-	"biggl": 2.25,
-	"biggr": 2.25,
-	"biggm": 2.25,
-	"Bigg":  2.85,
-	"Biggl": 2.85,
-	"Biggr": 2.85,
-	"Biggm": 2.85,
+func initParserTables() {
+	envSpecs = map[string]envSpec{
+		"matrix":      {left: DelimNone, right: DelimNone, align: 'c'},
+		"pmatrix":     {left: DelimLParen, right: DelimRParen, align: 'c'},
+		"bmatrix":     {left: DelimLBracket, right: DelimRBracket, align: 'c'},
+		"Bmatrix":     {left: DelimLBrace, right: DelimRBrace, align: 'c'},
+		"vmatrix":     {left: DelimPipe, right: DelimPipe, align: 'c'},
+		"Vmatrix":     {left: DelimDoublePipe, right: DelimDoublePipe, align: 'c'},
+		"smallmatrix": {left: DelimNone, right: DelimNone, align: 'c', compact: true},
+		"cases":       {left: DelimLBrace, right: DelimEmpty, align: 'l'},
+		"dcases":      {left: DelimLBrace, right: DelimEmpty, align: 'l', display: true},
+		"aligned":     {left: DelimNone, right: DelimNone, altRL: true, display: true},
+		"align":       {left: DelimNone, right: DelimNone, altRL: true, display: true},
+		"align*":      {left: DelimNone, right: DelimNone, altRL: true, display: true},
+		"split":       {left: DelimNone, right: DelimNone, altRL: true, display: true},
+		"flalign":     {left: DelimNone, right: DelimNone, altRL: true, display: true},
+		"flalign*":    {left: DelimNone, right: DelimNone, altRL: true, display: true},
+		"gather":      {left: DelimNone, right: DelimNone, align: 'c', display: true},
+		"gather*":     {left: DelimNone, right: DelimNone, align: 'c', display: true},
+		"gathered":    {left: DelimNone, right: DelimNone, align: 'c', display: true},
+		"multline":    {left: DelimNone, right: DelimNone, align: 'c', display: true},
+		"multline*":   {left: DelimNone, right: DelimNone, align: 'c', display: true},
+		"array":       {left: DelimNone, right: DelimNone, align: 'c', array: true},
+	}
+
+	manualDelimScale = map[string]float32{
+		"big":   1.25,
+		"bigl":  1.25,
+		"bigr":  1.25,
+		"bigm":  1.25,
+		"Big":   1.75,
+		"Bigl":  1.75,
+		"Bigr":  1.75,
+		"Bigm":  1.75,
+		"bigg":  2.25,
+		"biggl": 2.25,
+		"biggr": 2.25,
+		"biggm": 2.25,
+		"Bigg":  2.85,
+		"Biggl": 2.85,
+		"Biggr": 2.85,
+		"Biggm": 2.85,
+	}
 }
 
 // Parse parses LaTeX math into an AST, enforcing MaxTeXBytes and MaxNestingDepth without panicking.
 func Parse(tex string) (Node, error) {
+	ensureSymbolTables()
+	ensureParserTables()
 	if len(tex) > MaxTeXBytes {
 		return nil, &ParseError{
 			Code:    ErrCodeInputTooLarge,

@@ -151,6 +151,9 @@ func (sh *Shell) mutateFontTokens(fn func(st *config.Settings, cur kit.Tokens)) 
 	tokensCopy := sh.tokens
 	settingsCopy := sh.settings
 	sh.mu.Unlock()
+	if usesBundledHackFont(settingsCopy) {
+		_ = RegisterBundledFonts()
+	}
 	if sh.workspace != nil {
 		sh.workspace.SetTerminalFont(kit.ToTerminalFont(tokensCopy.TerminalFont))
 		sh.workspace.SetUIFont(tokensCopy.UIFont)

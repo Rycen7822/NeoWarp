@@ -21,7 +21,9 @@ import (
 )
 
 func (sh *Shell) View() {
-	_ = RegisterBundledFonts()
+	if usesBundledHackFont(sh.Settings()) {
+		_ = RegisterBundledFonts()
+	}
 	c := ui.Current()
 	c.SetTooltipStyle(kit.TooltipMotion())
 	ui.OnCleanup(sh.uiCtx.Bind(c))

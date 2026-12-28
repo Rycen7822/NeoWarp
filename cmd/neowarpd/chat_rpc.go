@@ -120,6 +120,7 @@ func (d *Daemon) withChatService(ctx context.Context, fn func(*chat.Service) (an
 	if err != nil {
 		return nil, mapChatError(err)
 	}
+	d.scheduleDBShrink(10 * time.Second)
 	return res, nil
 }
 
@@ -258,13 +259,9 @@ func (d *Daemon) handleChatHistoryPage(ctx context.Context, raw json.RawMessage)
 	if err != nil {
 		return nil, err
 	}
-	res, err := d.withChatService(ctx, func(svc *chat.Service) (any, error) {
+	return d.withChatService(ctx, func(svc *chat.Service) (any, error) {
 		return svc.HistoryPage(ctx, params)
 	})
-	if err == nil {
-		d.scheduleDBShrink(10 * time.Second)
-	}
-	return res, err
 }
 
 func (d *Daemon) handleChatSessionGet(ctx context.Context, raw json.RawMessage) (any, error) {

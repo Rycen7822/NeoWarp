@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/Rycen7822/NeoWarp/core/chat"
 	"github.com/Rycen7822/NeoWarp/core/projects"
@@ -48,6 +49,7 @@ func (d *Daemon) withProjectsService(
 	if err != nil {
 		return nil, mapProjectsError(err)
 	}
+	d.scheduleDBShrink(10 * time.Second)
 	return res, nil
 }
 

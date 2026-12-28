@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime"
 	"runtime/debug"
 
 	"github.com/Rycen7822/NeoWarp/desktop"
@@ -21,6 +22,9 @@ func main() {
 }
 
 func applyDefaultDesktopMemLimit() {
+	if _, set := os.LookupEnv("GOMAXPROCS"); !set {
+		runtime.GOMAXPROCS(min(runtime.NumCPU(), 4))
+	}
 	if _, set := os.LookupEnv("GOGC"); !set {
 		debug.SetGCPercent(50)
 	}

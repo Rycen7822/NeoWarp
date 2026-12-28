@@ -5,6 +5,7 @@ import (
 	"math"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"unicode/utf8"
 
 	"github.com/Rycen7822/NeoWarp/desktop/kit"
@@ -248,14 +249,32 @@ func (c *layoutLRU) clear() {
 	clear(c.entries)
 }
 
-var defaultLayoutCache = newLayoutLRU(DefaultCacheCapacity)
+var (
+	defaultLayoutCacheOnce sync.Once
+	defaultLayoutCachePtr  atomic.Pointer[layoutLRU]
+)
+
+func getDefaultLayoutCache() *layoutLRU {
+	if c := defaultLayoutCachePtr.Load(); c != nil {
+		return c
+	}
+	defaultLayoutCacheOnce.Do(func() {
+		defaultLayoutCachePtr.Store(newLayoutLRU(DefaultCacheCapacity))
+	})
+	return defaultLayoutCachePtr.Load()
+}
 
 func CacheLen() int {
-	return defaultLayoutCache.len()
+	if c := defaultLayoutCachePtr.Load(); c != nil {
+		return c.len()
+	}
+	return 0
 }
 
 func ClearCache() {
-	defaultLayoutCache.clear()
+	if c := defaultLayoutCachePtr.Load(); c != nil {
+		c.clear()
+	}
 }
 
 // Layout parses and lays out tex using a bounded 512-entry LRU keyed by (tex, fontSize, display, fonts).
@@ -273,7 +292,8 @@ func Layout(tex string, fontSize float32, display bool, tokens kit.Tokens) (*Lay
 		uiFont:   resolved.UIFont.Family,
 		monoFont: resolved.TerminalFont.Family,
 	}
-	if cached, ok := defaultLayoutCache.get(key); ok {
+	cache := getDefaultLayoutCache()
+	if cached, ok := cache.get(key); ok {
 		return cached, nil
 	}
 
@@ -299,7 +319,7 @@ func Layout(tex string, fontSize float32, display bool, tokens kit.Tokens) (*Lay
 		Depth:  max(b.depth, 0),
 		ops:    b.ops,
 	}
-	defaultLayoutCache.put(key, out)
+	cache.put(key, out)
 	return out, nil
 }
 
@@ -1288,6 +1308,7 @@ func layoutEnv(env *EnvNode, ctx layoutCtx) box {
 		}
 	}
 
+	ensureParserTables()
 	altRL := envSpecs[env.Name].altRL
 	colX := make([]float32, numCols)
 	colGapAfter := make([]float32, numCols)

@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -559,6 +560,7 @@ func (d *Daemon) scheduleDBShrink(delay time.Duration) {
 		sctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		_ = d.db.ShrinkMemory(sctx)
 		cancel()
+		debug.FreeOSMemory()
 	})
 	d.idleMu.Unlock()
 }

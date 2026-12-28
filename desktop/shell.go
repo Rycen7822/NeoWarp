@@ -318,7 +318,6 @@ func DefaultTerminalOptions(
 }
 
 func NewShell(cfg ShellConfig) (*Shell, error) {
-	WarmBundledFonts()
 	cfg.DataDir = absIfSet(cfg.DataDir)
 	cfg.BootstrapDir = absIfSet(cfg.BootstrapDir)
 	cfg.TerminalDir = absIfSet(cfg.TerminalDir)
@@ -340,6 +339,9 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 	}
 	savedLayout := settings.Layout
 	hasSavedLayout := len(savedLayout.Tabs) > 0
+	if usesBundledHackFont(settings) {
+		WarmBundledFonts()
+	}
 
 	km, err := config.NewKeymap(settings.Keybindings)
 	if err != nil {
@@ -2189,7 +2191,6 @@ func Run(cfg ShellConfig) error {
 	if err := EnsureZeroWebView(); err != nil {
 		return err
 	}
-	WarmBundledFonts()
 
 	dataDir := resolveDataDir(cfg.DataDir)
 	cfg.DataDir = dataDir
@@ -2246,7 +2247,9 @@ func Run(cfg ShellConfig) error {
 	}
 
 	mygo.App.WhenReady(func() {
-		_ = RegisterBundledFonts()
+		if usesBundledHackFont(sh.Settings()) {
+			_ = RegisterBundledFonts()
+		}
 		win := mygo.NewWindow(winOpts)
 		sh.AttachWindow(win)
 		if sh.incomingSwap != nil {

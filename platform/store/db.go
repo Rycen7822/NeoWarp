@@ -392,10 +392,10 @@ func buildSQLiteURI(absPath string, readOnly bool, busyTimeoutMs int) string {
 	if readOnly {
 		q.Set("mode", "ro")
 		q.Add("_pragma", "query_only(ON)")
-		q.Add("_pragma", "cache_size(-2048)")
+		q.Add("_pragma", "cache_size(-512)")
 	} else {
 		q.Add("_pragma", "synchronous(NORMAL)")
-		q.Add("_pragma", "cache_size(-4096)")
+		q.Add("_pragma", "cache_size(-1024)")
 	}
 	if busyTimeoutMs > 0 {
 		q.Add("_pragma", fmt.Sprintf("busy_timeout(%d)", busyTimeoutMs))
