@@ -1950,6 +1950,12 @@ func (sh *Shell) chatActionsFor(sess *chatui.SessionState, coverPaneID string) c
 			if sess == nil || strings.TrimSpace(workerID) == "" {
 				return false
 			}
+			for _, w := range sess.Workers.Peek() {
+				if w.ID == workerID && w.Transcript != nil {
+					w.Transcript.ScrollToEnd()
+					break
+				}
+			}
 			if sess.SelectedSidebarSubagent != nil {
 				sess.SelectedSidebarSubagent.Set(workerID)
 			}

@@ -2,11 +2,14 @@ package desktop
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"time"
 
+	"github.com/Rycen7822/NeoWarp/core/chat/journal"
 	swarmcore "github.com/Rycen7822/NeoWarp/core/chat/swarm"
 	"github.com/Rycen7822/NeoWarp/core/chat/termback"
 	wspath "github.com/Rycen7822/NeoWarp/core/workspace/path"
@@ -486,7 +489,42 @@ func (sh *Shell) fetchSwarmWorkerTranscript(sessionID, memberName string, showLo
 	}()
 }
 
-func (sh *Shell) buildSwarmPanelActions(fetchWorker func(string)) swarmui.Actions {
+func buildSwarmWorkerToolBlock(item swarmcore.WorkerStepItem, st chatui.ToolStatus) (chatui.ToolBlock, bool) {
+	lifecycle := "completed"
+	switch st {
+	case chatui.ToolStatusRunning:
+		lifecycle = "running"
+	case chatui.ToolStatusFailed:
+		lifecycle = "failed"
+	case chatui.ToolStatusInterrupted:
+		lifecycle = "interrupted"
+	}
+	wire := journal.WireItem{
+		ItemID:         firstNonEmptyString(item.CallID, fmt.Sprintf("sw-tool-%d", item.StepIndex)),
+		Kind:           journal.ItemKindToolCall,
+		Role:           "tool",
+		LifecycleState: lifecycle,
+		ToolName:       item.ToolName,
+		OutputHead:     item.ToolOutput,
+		ExitCode:       item.ExitCode,
+		IsError:        item.IsError,
+	}
+	if raw := strings.TrimSpace(item.ToolInput); raw != "" && json.Valid([]byte(raw)) {
+		wire.RawInput = json.RawMessage(raw)
+	}
+	blk, ok := buildWireToolBlock(wire)
+	if !ok {
+		return chatui.ToolBlock{}, false
+	}
+	blk.Status = st
+	return blk, true
+}
+
+func (sh *Shell) buildSwarmPanelActions(
+	fetchWorker func(string),
+	hostSess *chatui.SessionState,
+	chatActs chatui.ChatActions,
+) swarmui.Actions {
 	return swarmui.Actions{
 		OnSelectWorker:  fetchWorker,
 		OnRefreshWorker: fetchWorker,
@@ -502,21 +540,28 @@ func (sh *Shell) buildSwarmPanelActions(fetchWorker func(string)) swarmui.Action
 				}
 			}
 		},
+		ChatActions:      chatActs,
+		ToolBlockBuilder: buildSwarmWorkerToolBlock,
+		HostSession:      hostSess,
 	}
 }
 
-func (sh *Shell) swarmPanelActions(sessionID string) swarmui.Actions {
+func (sh *Shell) swarmPanelActions(sessionID string, hostSess *chatui.SessionState) swarmui.Actions {
 	sid := strings.TrimSpace(sessionID)
+	var chatActs chatui.ChatActions
+	if hostSess != nil {
+		chatActs = sh.chatActionsFor(hostSess, "")
+	}
 	return sh.buildSwarmPanelActions(func(memberName string) {
 		sh.fetchSwarmWorkerTranscriptAsync(sid, memberName)
-	})
+	}, hostSess, chatActs)
 }
 
 func (sh *Shell) paneSwarmPanelActions(paneID string) swarmui.Actions {
 	pid := strings.TrimSpace(paneID)
 	return sh.buildSwarmPanelActions(func(memberName string) {
 		sh.fetchPaneSwarmWorkerTranscriptAsync(pid, memberName)
-	})
+	}, nil, nil)
 }
 
 func (sh *Shell) activeSwarmContext() (sess *chatui.SessionState, paneID string) {

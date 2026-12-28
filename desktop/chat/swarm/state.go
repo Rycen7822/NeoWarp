@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	swarmcore "github.com/Rycen7822/NeoWarp/core/chat/swarm"
+	chatui "github.com/Rycen7822/NeoWarp/desktop/chat"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -72,9 +73,11 @@ type PanelState struct {
 	BoardScroll    *ui.ScrollState
 	MembersScroll  *ui.ScrollState
 	WorkerScroll   *ui.ScrollState
+	WorkerSession  *chatui.SessionState
 }
 
 func NewPanelState(sessionID string) *PanelState {
+	workerSess := chatui.NewSessionState("swarm:"+strings.TrimSpace(sessionID), "Swarm")
 	return &PanelState{
 		SessionID:         sessionID,
 		Snapshot:          ui.NewSignalFunc(swarmcore.Snapshot{}, sameSnapshotSummaryAndRev),
@@ -105,7 +108,8 @@ func NewPanelState(sessionID string) *PanelState {
 		OverviewScroll:    ui.NewScrollState(),
 		BoardScroll:       ui.NewScrollState(),
 		MembersScroll:     ui.NewScrollState(),
-		WorkerScroll:      ui.NewScrollState(),
+		WorkerScroll:      workerSess.Scroll,
+		WorkerSession:     workerSess,
 	}
 }
 
@@ -214,6 +218,21 @@ func (st *PanelState) HasTranscriptFor(memberName string) bool {
 	return len(page.Items) > 0 || strings.TrimSpace(page.WorkerID) != ""
 }
 
+func (st *PanelState) ensureWorkerSession() *chatui.SessionState {
+	if st == nil {
+		return nil
+	}
+	if st.WorkerSession == nil {
+		st.WorkerSession = chatui.NewSessionState("swarm:"+strings.TrimSpace(st.SessionID), "Swarm")
+		if st.WorkerScroll != nil {
+			st.WorkerSession.Scroll = st.WorkerScroll
+		} else {
+			st.WorkerScroll = st.WorkerSession.Scroll
+		}
+	}
+	return st.WorkerSession
+}
+
 func (st *PanelState) OpenWorker(memberName string) {
 	if st == nil {
 		return
@@ -230,6 +249,7 @@ func (st *PanelState) OpenWorker(memberName string) {
 	if !sameWorker && prev == "" {
 		sameWorker = strings.EqualFold(st.lastWorker, clean) || st.MatchesWorkerTranscript(clean)
 	}
+	ws := st.ensureWorkerSession()
 	if !sameWorker {
 		if st.WorkerTranscript != nil {
 			st.WorkerTranscript.Set(swarmcore.WorkerTranscriptPage{})
@@ -237,9 +257,13 @@ func (st *PanelState) OpenWorker(memberName string) {
 		if st.WorkerError != nil {
 			st.WorkerError.Set("")
 		}
-		if st.WorkerScroll != nil {
-			st.WorkerScroll.ScrollTo(0, 0)
+		if ws != nil {
+			ws.Clear()
+			ws.SettledTurns.Clear()
 		}
+	}
+	if ws != nil && !strings.EqualFold(prev, clean) {
+		ws.ScrollToEnd()
 	}
 	st.lastWorker = clean
 	st.SelectedWorker.Set(clean)
@@ -454,6 +478,9 @@ func (st *PanelState) ImportSnapshot(snap PanelSnapshot) {
 		st.MembersScroll.ScrollTo(0, snap.MembersScrollY)
 	}
 	if st.WorkerScroll != nil && snap.WorkerScrollY > 0 {
+		if st.WorkerSession != nil && st.WorkerSession.FollowingEnd != nil {
+			st.WorkerSession.FollowingEnd.Set(false)
+		}
 		st.WorkerScroll.ScrollTo(0, snap.WorkerScrollY)
 	}
 }

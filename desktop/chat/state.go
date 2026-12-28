@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -1739,7 +1740,11 @@ func (s *SessionState) ScrollToEnd() {
 	if s.FollowingEnd != nil && !s.FollowingEnd.Peek() {
 		s.FollowingEnd.Set(true)
 	}
+	if s.Scroll != nil {
+		s.Scroll.ScrollTo(0, math.MaxFloat32)
+	}
 	if list := s.listRef.Load(); list != nil {
+		list.FollowEnd()
 		list.ScrollToEnd()
 	}
 }
@@ -2521,6 +2526,9 @@ func (s *SessionState) OpenSubagent(workerID string) {
 	}
 	if s.SubagentSwitcherOpen != nil && s.SubagentSwitcherOpen.Peek() {
 		s.SubagentSwitcherOpen.Set(false)
+	}
+	if w, ok := findWorkerByID(s.Workers.Peek(), workerID); ok && w.Transcript != nil {
+		w.Transcript.ScrollToEnd()
 	}
 	s.ActiveSubagentID.Set(workerID)
 }

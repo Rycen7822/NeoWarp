@@ -3329,6 +3329,74 @@ func TestWorkerDockRosterResetOnDrainAndNarrowBounds(t *testing.T) {
 	})
 }
 
+func TestSubagentPanelReopenScrollsToBottom(t *testing.T) {
+	parent := NewSessionState("s-sub-reopen", "Parent")
+	sub := NewSessionState("sub-1", "Researcher")
+	for i := 1; i <= 18; i++ {
+		sub.AppendRow(NewMessageRow(
+			fmt.Sprintf("sub-m-%d", i),
+			fmt.Sprintf("t-%d", i),
+			RoleAssistant,
+			fmt.Sprintf("Subagent detailed finding paragraph %d with enough text to overflow the sidebar.", i),
+			false,
+		))
+	}
+	sub.AppendRow(NewMessageRow("sub-last", "t-last", RoleAssistant, "SUBAGENT_TAIL_MARKER", false))
+	parent.Workers.Set([]WorkerEntry{{
+		ID:         "w-sub-1",
+		Name:       "Researcher",
+		Status:     "done",
+		Summary:    "Completed audit",
+		Transcript: sub,
+	}})
+
+	tt := ui.NewTester(func() {
+		RenderSubagentPanel(SubagentPanelProps{
+			Tokens: testChatTokens(),
+			State:  parent,
+		})
+	}, 420, 360)
+	defer tt.Close()
+	tt.Frame()
+
+	if err := tt.Click("Inspect subagent Researcher"); err != nil {
+		t.Fatalf("open subagent: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+	maxY := sub.Scroll.MaxY()
+	if maxY <= 80 {
+		t.Fatalf("expected scrollable subagent transcript, got maxY=%.1f", maxY)
+	}
+	if y := sub.Scroll.Y(); y < maxY-2 {
+		t.Fatalf("expected initial subagent open at bottom: y=%.1f maxY=%.1f", y, maxY)
+	}
+
+	tt.Scroll(ui.Point{X: 200, Y: 200}, 0, -300)
+	tt.Frame()
+	tt.Frame()
+	if sub.FollowingEnd.Peek() {
+		t.Fatalf("expected scrolling up to pause subagent FollowingEnd")
+	}
+
+	if err := tt.Click("Back to subagents"); err != nil {
+		t.Fatalf("back to subagents: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Inspect subagent Researcher"); err != nil {
+		t.Fatalf("reopen subagent: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+	if y := sub.Scroll.Y(); y < sub.Scroll.MaxY()-2 {
+		t.Fatalf("expected reopened subagent to sync back to bottom: y=%.1f maxY=%.1f", y, sub.Scroll.MaxY())
+	}
+	if !tt.HasText("SUBAGENT_TAIL_MARKER") {
+		t.Fatalf("expected tail marker visible after reopen, texts=%v", tt.Texts())
+	}
+	assertReactiveClean(t, tt)
+}
+
 func TestMessageRailAltDownFocusAndHoverNoFocusSteal(t *testing.T) {
 	t.Run("alt-down-focuses-filter-and-escape-dismisses", func(t *testing.T) {
 		state := NewSessionState("s-rail-alt-focus", "Rail Alt")

@@ -571,3 +571,45 @@ func TestWatcherAdaptiveIdleBackoffAndCustomInterval(t *testing.T) {
 		t.Fatalf("custom PollInterval must stay fast at 25ms, got %v", got)
 	}
 }
+
+func TestReadWorkerTranscriptPreservesCallIDAndToolCallPairAtLimitBoundary(t *testing.T) {
+	appDataRoot := t.TempDir()
+	convID := "conv-limit-pair"
+	logsDir := filepath.Join(appDataRoot, "brain", convID, ".system_generated", "logs")
+	if err := os.MkdirAll(logsDir, 0o755); err != nil {
+		t.Fatalf("mkdir logs: %v", err)
+	}
+	lines := []string{
+		`{"step_index":0,"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE","content":"content=Brief"}`,
+		`{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE",` +
+			`"tool_calls":[{"name":"read_file","args":{"Path":"a.go"}},` +
+			`{"name":"run_command","args":{"CommandLine":"go test"}}]}`,
+		`{"step_index":2,"source":"MODEL","type":"GENERIC","status":"DONE","content":"file a contents"}`,
+		`{"step_index":3,"source":"MODEL","type":"GENERIC","status":"DONE","exit_code":0,"content":"ok"}`,
+		`{"step_index":4,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","content":"All done"}`,
+	}
+	transcriptPath := filepath.Join(logsDir, "transcript.jsonl")
+	if err := os.WriteFile(transcriptPath, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+		t.Fatalf("write transcript: %v", err)
+	}
+
+	page, err := ReadWorkerTranscript(appDataRoot, convID, -1, 2)
+	if err != nil {
+		t.Fatalf("ReadWorkerTranscript: %v", err)
+	}
+	if !page.HasMore {
+		t.Fatalf("expected HasMore=true when slicing tail")
+	}
+	if len(page.Items) < 5 {
+		t.Fatalf("expected limit cut on tool_result to back up and keep paired tool_calls, got %+v", page.Items)
+	}
+	if page.Items[0].Kind != "tool_call" || page.Items[0].ToolName != "read_file" || page.Items[0].CallID != "1:0" {
+		t.Fatalf("expected backed-up first item to be paired tool_call with CallID=1:0, got %+v", page.Items[0])
+	}
+	if page.Items[1].Kind != "tool_call" || page.Items[1].ToolName != "run_command" || page.Items[1].CallID != "1:1" {
+		t.Fatalf("expected second item to be paired tool_call with CallID=1:1, got %+v", page.Items[1])
+	}
+	if page.Items[2].Kind != "tool_result" || page.Items[3].Kind != "tool_result" || page.Items[4].Kind != "message" {
+		t.Fatalf("unexpected tail items: %+v", page.Items)
+	}
+}

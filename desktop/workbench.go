@@ -2479,7 +2479,7 @@ func (sh *Shell) renderSubagentSidebarPane(tokens kit.Tokens) {
 					swarmui.RenderPanel(swarmui.PanelProps{
 						Tokens:  tokens,
 						State:   target.swarmState,
-						Actions: sh.swarmPanelActions(target.sessionID),
+						Actions: sh.swarmPanelActions(target.sessionID, target.chatSess),
 					})
 					return struct{}{}
 				}

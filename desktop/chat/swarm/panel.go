@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	swarmcore "github.com/Rycen7822/NeoWarp/core/chat/swarm"
+	chatui "github.com/Rycen7822/NeoWarp/desktop/chat"
 	"github.com/Rycen7822/NeoWarp/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/platform/i18n"
@@ -13,10 +14,13 @@ import (
 )
 
 type Actions struct {
-	OnSelectWorker  func(memberName string)
-	OnRefreshWorker func(memberName string)
-	OnExportSVG     func(svgContent string)
-	OnOpenURL       func(url string)
+	OnSelectWorker   func(memberName string)
+	OnRefreshWorker  func(memberName string)
+	OnExportSVG      func(svgContent string)
+	OnOpenURL        func(url string)
+	ChatActions      chatui.ChatActions
+	ToolBlockBuilder ToolBlockBuilder
+	HostSession      *chatui.SessionState
 }
 
 type PanelProps struct {

@@ -1084,18 +1084,23 @@ func RenderSubagentPanel(props SubagentPanelProps) ui.Element {
 			return len(state.Workers.Get()) > 0
 		})
 
+		selectWorker := func(wid string) {
+			if wid != "" {
+				if w, ok := findWorkerByID(state.Workers.Peek(), wid); ok && w.Transcript != nil {
+					w.Transcript.ScrollToEnd()
+				}
+			}
+			selectedID.Set(wid)
+		}
+
 		ui.Show(hasWorkers, func() {
 			ui.Dynamic(func() {
 				mk := mountKey.Get()
 				if mk.id == "" {
-					renderSubagentPanelList(t, state, actions, func(wid string) {
-						selectedID.Set(wid)
-					})
+					renderSubagentPanelList(t, state, actions, selectWorker)
 					return
 				}
-				renderSubagentPanelDetail(t, state, actions, mk, func(nextID string) {
-					selectedID.Set(nextID)
-				})
+				renderSubagentPanelDetail(t, state, actions, mk, selectWorker)
 			})
 		}, func() {
 			renderSubagentPanelEmpty(t, t.T(i18n.KeyChatSubagentPanelEmptyDesc))

@@ -189,6 +189,7 @@ type WorkerStepItem struct {
 	StepIndex   int    `json:"step_index"`
 	Kind        string `json:"kind"`
 	Role        string `json:"role"`
+	CallID      string `json:"call_id,omitempty"`
 	TimestampMs int64  `json:"timestamp_ms,omitempty"`
 	Model       string `json:"model,omitempty"`
 	Thinking    string `json:"thinking,omitempty"`

@@ -565,3 +565,157 @@ func TestGraphElapsedDurationTicksLiveAndFreezesWhenEnded(t *testing.T) {
 		t.Errorf("owned reactive writes: %v", got)
 	}
 }
+
+func TestWorkerDetailOpensAtBottomFoldsLikeMainChatAndPausesOnScrollUp(t *testing.T) {
+	st := NewPanelState("sess-worker-chat-parity")
+	st.ApplySnapshot(sampleSwarmSnapshot())
+
+	exitZero := 0
+	exitOne := 1
+	items := []swarmcore.WorkerStepItem{
+		{StepIndex: 0, Kind: "assignment", Role: "system", Text: "Verify performance commits and run all tests."},
+	}
+	for i := 1; i <= 8; i++ {
+		base := i * 10
+		ec := &exitZero
+		if i%2 == 1 {
+			ec = &exitOne
+		}
+		items = append(items,
+			swarmcore.WorkerStepItem{
+				StepIndex: base,
+				Kind:      "thinking",
+				Role:      "reasoning",
+				Thinking:  fmt.Sprintf("Inspecting package batch %d carefully before running checks.", i),
+			},
+			swarmcore.WorkerStepItem{
+				StepIndex: base,
+				Kind:      "tool_call",
+				Role:      "assistant",
+				CallID:    fmt.Sprintf("%d:0", base),
+				ToolName:  "read_file",
+				ToolInput: fmt.Sprintf(`{"Path":"D:/dev/NeoWarp/file_%d.go","StartLine":10,"EndLine":45}`, i),
+			},
+			swarmcore.WorkerStepItem{
+				StepIndex: base,
+				Kind:      "tool_call",
+				Role:      "assistant",
+				CallID:    fmt.Sprintf("%d:1", base),
+				ToolName:  "run_command",
+				ToolInput: fmt.Sprintf(`{"CommandLine":"go test ./pkg%d/..."}`, i),
+			},
+			swarmcore.WorkerStepItem{
+				StepIndex:  base + 1,
+				Kind:       "tool_result",
+				Role:       "tool",
+				CallID:     fmt.Sprintf("%d", base+1),
+				ToolOutput: fmt.Sprintf("package pkg%d contents", i),
+			},
+			swarmcore.WorkerStepItem{
+				StepIndex:  base + 2,
+				Kind:       "tool_result",
+				Role:       "tool",
+				CallID:     fmt.Sprintf("%d", base+2),
+				ToolOutput: fmt.Sprintf("Command exited with code %d", i%2),
+				ExitCode:   ec,
+				IsError:    i%2 == 1,
+			},
+			swarmcore.WorkerStepItem{
+				StepIndex: base + 3,
+				Kind:      "message",
+				Role:      "assistant",
+				Text:      fmt.Sprintf("### Batch %d Summary\n\nVerified slice %d with full checks and zero regressions.", i, i),
+			},
+		)
+	}
+	items = append(items, swarmcore.WorkerStepItem{
+		StepIndex: 999,
+		Kind:      "message",
+		Role:      "assistant",
+		Text:      "FINAL_BOTTOM_WORKER_MARKER",
+	})
+
+	page := swarmcore.WorkerTranscriptPage{
+		WorkerID:   "c-2",
+		WorkerName: "merge-shepherd",
+		Model:      "gemini-4-neon-high",
+		Items:      items,
+	}
+
+	tt := ui.NewTester(func() {
+		RenderPanel(PanelProps{
+			Tokens: kit.ResolveTokensOrDefault(kit.Tokens{}),
+			State:  st,
+		})
+	}, 420, 360)
+	defer tt.Close()
+
+	st.OpenWorker("merge-shepherd")
+	st.WorkerTranscript.Set(page)
+	tt.Frame()
+	tt.Frame()
+
+	if gotRows := len(st.WorkerSession.Rows.Peek()); gotRows != 34 {
+		t.Fatalf("expected 34 paired main-chat rows, got %d", gotRows)
+	}
+	if !tt.HasText("FINAL_BOTTOM_WORKER_MARKER") {
+		t.Fatalf("expected bottom assistant message visible on open, texts=%v", tt.Texts())
+	}
+	maxY := st.WorkerScroll.MaxY()
+	if maxY <= 80 {
+		t.Fatalf("expected scrollable worker transcript, got maxY=%.1f", maxY)
+	}
+	if y := st.WorkerScroll.Y(); y < maxY-2 {
+		t.Fatalf("expected worker detail to open scrolled to bottom: y=%.1f maxY=%.1f", y, maxY)
+	}
+	if !st.WorkerSession.FollowingEnd.Peek() {
+		t.Fatal("expected WorkerSession.FollowingEnd true on open")
+	}
+
+	tt.Scroll(ui.Point{X: 200, Y: 200}, 0, -240)
+	tt.Frame()
+	tt.Frame()
+	if st.WorkerSession.FollowingEnd.Peek() {
+		t.Fatalf("expected scrolling up to pause worker FollowingEnd (y=%.1f maxY=%.1f)",
+			st.WorkerScroll.Y(), st.WorkerScroll.MaxY())
+	}
+	yScrolledUp := st.WorkerScroll.Y()
+
+	updated := page
+	updated.Items = append(append([]swarmcore.WorkerStepItem(nil), page.Items...), swarmcore.WorkerStepItem{
+		StepIndex: 1000,
+		Kind:      "message",
+		Role:      "assistant",
+		Text:      "LATE_LIVE_WORKER_MESSAGE",
+	})
+	st.WorkerTranscript.Set(updated)
+	tt.Frame()
+	tt.Frame()
+	if st.WorkerSession.FollowingEnd.Peek() {
+		t.Fatal("expected FollowingEnd to stay paused while scrolled up on live update")
+	}
+	if st.WorkerScroll.Y() > yScrolledUp+40 {
+		t.Fatalf("expected scrolled-up worker transcript not to yank to bottom: before=%.1f after=%.1f maxY=%.1f",
+			yScrolledUp, st.WorkerScroll.Y(), st.WorkerScroll.MaxY())
+	}
+
+	st.CloseWorker()
+	tt.Frame()
+	st.OpenWorker("merge-shepherd")
+	tt.Frame()
+	tt.Frame()
+	reopenMaxY := st.WorkerScroll.MaxY()
+	if y := st.WorkerScroll.Y(); y < reopenMaxY-2 {
+		t.Fatalf("expected reopening worker detail to sync back to bottom: y=%.1f maxY=%.1f", y, reopenMaxY)
+	}
+	if !tt.HasText("LATE_LIVE_WORKER_MESSAGE") {
+		t.Fatalf("expected latest worker message visible after reopen, texts=%v", tt.Texts())
+	}
+
+	if got := tt.Untracked(); len(got) > 0 {
+		t.Errorf("untracked reactive reads: %v", got)
+	}
+	if got := tt.OwnedWrites(); len(got) > 0 {
+		t.Errorf("owned reactive writes: %v", got)
+	}
+}

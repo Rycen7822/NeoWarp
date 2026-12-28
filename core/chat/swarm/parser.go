@@ -916,6 +916,7 @@ func ReadWorkerTranscript(appDataRoot, workerConvID string, afterStep, limit int
 				}
 			case sessions.ChatBlockToolCall:
 				item.Kind = "tool_call"
+				item.CallID = blk.CallID
 				item.ToolName = blk.Name
 				if blk.Input != nil {
 					if b, merr := json.Marshal(blk.Input); merr == nil {
@@ -924,6 +925,7 @@ func ReadWorkerTranscript(appDataRoot, workerConvID string, afterStep, limit int
 				}
 			case sessions.ChatBlockToolResult:
 				item.Kind = "tool_result"
+				item.CallID = blk.CallID
 				item.ToolOutput = blk.Output
 				item.IsError = blk.IsError
 				item.ExitCode = hdr.ExitCode
@@ -945,7 +947,17 @@ func ReadWorkerTranscript(appDataRoot, workerConvID string, afterStep, limit int
 	}
 	if len(filtered) > limit {
 		page.HasMore = true
-		filtered = filtered[len(filtered)-limit:]
+		start := len(filtered) - limit
+		minStart := max(0, start-32)
+		for start > minStart && filtered[start].Kind == "tool_result" {
+			start--
+		}
+		for start > minStart && filtered[start].Kind == "tool_call" &&
+			filtered[start-1].Kind == "tool_call" &&
+			filtered[start-1].StepIndex == filtered[start].StepIndex {
+			start--
+		}
+		filtered = filtered[start:]
 	}
 	page.Items = filtered
 	return page, nil
