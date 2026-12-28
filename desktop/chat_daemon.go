@@ -1109,6 +1109,7 @@ func (sh *Shell) hydrateChatHistoryForBotAsync(sess *chatui.SessionState, botID 
 				sh.wb.ade.notifyChatCommandsUI(sess, subRes.LiveSnapshot.CommandsJSON)
 			}
 		}
+		sh.syncReviewToolChangesForSession(sess, false)
 		if hasQueue && sh.chatQueueSeq(sess) == startQueueSeq {
 			sess.Queue.Set(queueItems)
 			if sess.QueueRevision != nil {
@@ -1686,6 +1687,7 @@ func (sh *Shell) sendChatPayloadWithLocal(sess *chatui.SessionState, payload cha
 		sess.AppendRow(userRow)
 		optimisticAppended = true
 		sh.resetChatComposerForSend(sess)
+		sh.syncReviewToolChangesForSession(sess, false)
 	}
 
 	go sh.dispatchChatPayloadAsync(sess, msgID, optimisticAppended, dispatchedText, payload, provider, title, wsRoot, autoTitle)

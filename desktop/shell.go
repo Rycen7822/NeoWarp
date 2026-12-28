@@ -1517,6 +1517,7 @@ func (sh *Shell) SetInspector(pane InspectorPane) {
 		if root := sh.wb.reviewState.RepoRoot(); root != "" {
 			sh.runGitRefresh(root, "", true)
 		}
+		sh.syncReviewToolChanges(false)
 	}
 	sh.syncGitReviewAutoRefresh()
 }
@@ -1936,6 +1937,7 @@ func (sh *Shell) bumpActiveTab() {
 	if sh.activeTabRev != nil {
 		sh.activeTabRev.Set(sh.activeTabRev.Peek() + 1)
 	}
+	sh.syncReviewToolChanges(false)
 }
 
 func (sh *Shell) bumpChrome() {

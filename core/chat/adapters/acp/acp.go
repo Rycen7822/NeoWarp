@@ -1879,6 +1879,12 @@ func (s *Session) handleToolUpdate(u acpUpdatePayload, parsed acpParsedContent) 
 	if diffPatch == "" {
 		diffPath, diffPatch, added, removed = buildDiffFromToolInputMap(toolName, filePath, inputMap)
 	}
+	if diffPatch == "" && len(rawOut) > 0 && !isErr {
+		outPath, outPatch, outAdd, outRem := adapters.ExtractToolOutputDiff(filePath, rawOut)
+		if outPatch != "" {
+			diffPath, diffPatch, added, removed = outPath, outPatch, outAdd, outRem
+		}
+	}
 	if filePath == "" && diffPath != "" {
 		filePath = diffPath
 	}

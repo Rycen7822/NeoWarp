@@ -540,6 +540,7 @@ func (c *paneTermBackController) syncAssembledRows(
 		c.sess.Busy.Set(false)
 		c.sess.ActivityLine.Set("")
 		c.sess.ScrollToEnd()
+		c.sh.syncReviewToolChangesForSession(c.sess, false)
 	})
 }
 
@@ -570,15 +571,21 @@ func chatRowsFromTermBack(msgs []sessions.ChatMessage, agentLabel string) []*cha
 					hasFailure = true
 				}
 				path := ""
+				diffPatch := ""
+				added, removed := 0, 0
 				if blk.EditPatch != nil {
 					path = blk.EditPatch.FilePath
+					diffPatch, added, removed = formatTermBackEditPatch(blk.EditPatch)
 				}
 				tools = append(tools, chatui.ToolBlock{
-					ID:     blk.CallID,
-					Kind:   "tool-result",
-					Path:   path,
-					Output: blk.Output,
-					Status: st,
+					ID:        blk.CallID,
+					Kind:      "tool-result",
+					Path:      path,
+					Output:    blk.Output,
+					Status:    st,
+					DiffPatch: diffPatch,
+					Additions: added,
+					Deletions: removed,
 				})
 			case sessions.ChatBlockImageRef:
 				ref := firstNonEmptyString(blk.Path, blk.URL, blk.Alt)
@@ -624,6 +631,26 @@ func chatRoleFromTranscript(role sessions.ChatRole) chatui.Role {
 	default:
 		return chatui.RoleAssistant
 	}
+}
+
+func formatTermBackEditPatch(ep *sessions.ChatEditPatch) (patch string, added, removed int) {
+	if ep == nil || len(ep.Hunks) == 0 {
+		return "", 0, 0
+	}
+	var b strings.Builder
+	for _, h := range ep.Hunks {
+		fmt.Fprintf(&b, "@@ -%d,%d +%d,%d @@\n", h.OldStart, h.OldLines, h.NewStart, h.NewLines)
+		for _, line := range h.Lines {
+			if strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++") {
+				added++
+			} else if strings.HasPrefix(line, "-") && !strings.HasPrefix(line, "---") {
+				removed++
+			}
+			b.WriteString(line)
+			b.WriteByte('\n')
+		}
+	}
+	return b.String(), added, removed
 }
 
 func formatToolInputSummary(input any) string {

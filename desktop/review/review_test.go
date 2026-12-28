@@ -1103,3 +1103,48 @@ func TestReleaseDiffBuffersPreservesSummaryAndAllowsReload(t *testing.T) {
 		t.Fatalf("WorktreeCards after reload = %d, want 1", len(st.WorktreeCards()))
 	}
 }
+
+func TestToolChangesReuseDiffStateAndReleaseWithSummary(t *testing.T) {
+	st := NewPanelState("/workspace/repo", campbellTokens(), git.DefaultSizeLimits())
+	st.SetViewMode(ViewToolClaimedEdits)
+
+	first := []domain.ToolChange{
+		{Path: ".work/note.md", Diff: "-a\n+b\n", Additions: 1, Deletions: 1},
+		{Path: "AGENTS.md", Diff: "-x\n+y\n", Additions: 1, Deletions: 1},
+	}
+	st.SetToolChanges(first)
+	cards1 := st.ToolCards()
+	if len(cards1) != 2 || st.ToolSummaryCount() != 2 {
+		t.Fatalf("initial tool cards=%d summary=%d, want 2/2", len(cards1), st.ToolSummaryCount())
+	}
+	ds0 := st.CardDiffState(ViewToolClaimedEdits, cards1[0].ID)
+	revAfterFirst := st.revision.Peek()
+
+	st.SetToolChanges(first)
+	if st.revision.Peek() != revAfterFirst {
+		t.Fatal("identical SetToolChanges must be a zero-bump no-op")
+	}
+
+	st.ToggleCard(cards1[0].ID)
+	updated := append(append([]domain.ToolChange(nil), first...), domain.ToolChange{
+		Path: "scratch.txt", Diff: "+hello\n", Additions: 1,
+	})
+	st.SetToolChanges(updated)
+	cards2 := st.ToolCards()
+	if len(cards2) != 3 || st.CardDiffState(ViewToolClaimedEdits, cards2[0].ID) != ds0 {
+		t.Fatal("unchanged tool file must reuse existing DiffState")
+	}
+	if cards2[0].Expanded != !cards1[0].Expanded {
+		t.Fatal("reused tool card must preserve user toggle state")
+	}
+
+	st.ReleaseDiffBuffers()
+	if len(st.ToolCards()) != 0 || st.ToolSummaryCount() != 3 {
+		t.Fatalf("after ReleaseDiffBuffers: cards=%d summary=%d, want 0/3", len(st.ToolCards()), st.ToolSummaryCount())
+	}
+
+	st.SetToolSummaryCount(5)
+	if len(st.ToolCards()) != 0 || st.ToolSummaryCount() != 5 {
+		t.Fatalf("SetToolSummaryCount(5): cards=%d summary=%d, want 0/5", len(st.ToolCards()), st.ToolSummaryCount())
+	}
+}

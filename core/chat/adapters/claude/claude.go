@@ -1462,6 +1462,9 @@ func (s *Session) handleStreamEvent(raw json.RawMessage, parentID string) {
 			s.mu.Unlock()
 
 			rawIn := nonEmptyClaudeJSON(ev.ContentBlock.Input)
+			fp, diffPatch, added, removed := adapters.ExtractToolInputDiff(
+				ev.ContentBlock.Name, extractClaudeFilePath(rawIn), rawIn,
+			)
 			s.emit(adapters.SessionEvent{
 				Kind:            adapters.EventToolStart,
 				SessionID:       s.SessionID(),
@@ -1470,7 +1473,10 @@ func (s *Session) handleStreamEvent(raw json.RawMessage, parentID string) {
 				ProducerAgentID: parentID,
 				ToolName:        ev.ContentBlock.Name,
 				RawInput:        rawIn,
-				FilePath:        extractClaudeFilePath(rawIn),
+				FilePath:        fp,
+				DiffPatch:       diffPatch,
+				Added:           added,
+				Removed:         removed,
 			})
 		}
 	case "content_block_delta":
@@ -1542,6 +1548,9 @@ func (s *Session) handleStreamEvent(raw json.RawMessage, parentID string) {
 			rawStr := strings.TrimSpace(blk.inputJSON.String())
 			if json.Valid([]byte(rawStr)) {
 				rawIn := json.RawMessage(rawStr)
+				fp, diffPatch, added, removed := adapters.ExtractToolInputDiff(
+					blk.name, extractClaudeFilePath(rawIn), rawIn,
+				)
 				s.emit(adapters.SessionEvent{
 					Kind:            adapters.EventToolUpdate,
 					SessionID:       s.SessionID(),
@@ -1550,7 +1559,10 @@ func (s *Session) handleStreamEvent(raw json.RawMessage, parentID string) {
 					ProducerAgentID: parentID,
 					ToolName:        blk.name,
 					RawInput:        rawIn,
-					FilePath:        extractClaudeFilePath(rawIn),
+					FilePath:        fp,
+					DiffPatch:       diffPatch,
+					Added:           added,
+					Removed:         removed,
 				})
 				if !isSub {
 					s.mu.Lock()
@@ -1671,6 +1683,9 @@ func (s *Session) handleAssistantMessage(raw json.RawMessage, parentID string) {
 				}
 				kind = adapters.EventToolUpdate
 			}
+			fp, diffPatch, added, removed := adapters.ExtractToolInputDiff(
+				blk.Name, extractClaudeFilePath(rawIn), rawIn,
+			)
 			s.emit(adapters.SessionEvent{
 				Kind:            kind,
 				SessionID:       s.SessionID(),
@@ -1679,7 +1694,10 @@ func (s *Session) handleAssistantMessage(raw json.RawMessage, parentID string) {
 				ProducerAgentID: parentID,
 				ToolName:        blk.Name,
 				RawInput:        rawIn,
-				FilePath:        extractClaudeFilePath(rawIn),
+				FilePath:        fp,
+				DiffPatch:       diffPatch,
+				Added:           added,
+				Removed:         removed,
 			})
 			if !isSub {
 				s.mu.Lock()
@@ -1903,6 +1921,11 @@ func (s *Session) handleUserMessage(raw, toolUseResult json.RawMessage, parentID
 				rawOut = b
 			}
 		}
+		var fp, diffPatch string
+		var added, removed int
+		if !blk.IsError {
+			fp, diffPatch, added, removed = adapters.ExtractToolOutputDiff("", rawOut)
+		}
 		s.emit(adapters.SessionEvent{
 			Kind:            adapters.EventToolEnd,
 			SessionID:       s.SessionID(),
@@ -1913,6 +1936,10 @@ func (s *Session) handleUserMessage(raw, toolUseResult json.RawMessage, parentID
 			Delta:           text,
 			RawOutput:       rawOut,
 			IsError:         blk.IsError,
+			FilePath:        fp,
+			DiffPatch:       diffPatch,
+			Added:           added,
+			Removed:         removed,
 		})
 		if parentID == "" {
 			s.mu.Lock()

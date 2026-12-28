@@ -510,6 +510,7 @@ func (st *sseRunState) flushToolArgs(tcID string) {
 	}
 	st.toolArgsEmitted[tcID] = true
 	rawIn := marshalToolArguments(tc.Arguments)
+	fp, diffPatch, added, removed := adapters.ExtractToolInputDiff(tc.Name, extractArgFilePath(rawIn), rawIn)
 	st.emit(adapters.SessionEvent{
 		Kind:            adapters.EventToolUpdate,
 		SessionID:       st.threadID,
@@ -518,7 +519,10 @@ func (st *sseRunState) flushToolArgs(tcID string) {
 		ProducerAgentID: st.toolProducer[tcID],
 		ToolName:        tc.Name,
 		RawInput:        rawIn,
-		FilePath:        extractArgFilePath(rawIn),
+		FilePath:        fp,
+		DiffPatch:       diffPatch,
+		Added:           added,
+		Removed:         removed,
 	})
 }
 
@@ -636,6 +640,7 @@ func (st *sseRunState) applyEvent(ev map[string]any) error {
 			if effProd != "" {
 				st.toolProducer[tcID] = effProd
 			}
+			fp, diffPatch, added, removed := adapters.ExtractToolOutputDiff("", rawOut)
 			st.emit(adapters.SessionEvent{
 				Kind:            adapters.EventToolEnd,
 				SessionID:       st.threadID,
@@ -644,6 +649,10 @@ func (st *sseRunState) applyEvent(ev map[string]any) error {
 				ProducerAgentID: effProd,
 				ToolName:        name,
 				RawOutput:       rawOut,
+				FilePath:        fp,
+				DiffPatch:       diffPatch,
+				Added:           added,
+				Removed:         removed,
 			})
 			if effProd == "" {
 				st.serverToolResults = append(st.serverToolResults, Message{
@@ -901,6 +910,11 @@ func (s *Session) resolvePendingToolCalls(ctx context.Context, runID string, pen
 		}
 
 		rawOut, _ := json.Marshal(resultText)
+		var fp, diffPatch string
+		var added, removed int
+		if !isErr {
+			fp, diffPatch, added, removed = adapters.ExtractToolOutputDiff("", rawOut)
+		}
 		s.emit(adapters.SessionEvent{
 			Kind:      adapters.EventToolEnd,
 			SessionID: threadID,
@@ -909,6 +923,10 @@ func (s *Session) resolvePendingToolCalls(ctx context.Context, runID string, pen
 			ToolName:  tc.Name,
 			RawOutput: rawOut,
 			IsError:   isErr,
+			FilePath:  fp,
+			DiffPatch: diffPatch,
+			Added:     added,
+			Removed:   removed,
 		})
 		s.appendMessage(Message{
 			ID:         "tool-" + randomID(),

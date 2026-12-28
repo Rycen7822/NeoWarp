@@ -111,6 +111,8 @@ type toolStore struct {
 	sessionLabel string
 	limited      bool
 	cards        []*reviewCard
+	lastChanges  []domain.ToolChange
+	summaryCount int
 	nextSeq      int
 	errMsg       string
 }
@@ -690,18 +692,113 @@ func (st *PanelState) LoadWorktree(ctx context.Context, svc workspace.GitService
 
 // SetToolChanges replaces ToolClaimedEdits cards in original sequential operation order.
 func (st *PanelState) SetToolChanges(changes []domain.ToolChange) {
-	st.toolEdits.cards = nil
-	st.toolEdits.nextSeq = 0
+	if st.toolEdits.errMsg == "" && len(st.toolEdits.cards) == len(changes) &&
+		toolChangesEqual(st.toolEdits.lastChanges, changes) {
+		st.toolEdits.summaryCount = len(changes)
+		return
+	}
+
+	type reusableEntry struct {
+		card *reviewCard
+		ch   domain.ToolChange
+	}
+	prevByPath := make(map[string][]reusableEntry, len(st.toolEdits.cards))
+	for i, c := range st.toolEdits.cards {
+		var prevCh domain.ToolChange
+		if i < len(st.toolEdits.lastChanges) {
+			prevCh = st.toolEdits.lastChanges[i]
+		}
+		prevByPath[c.path] = append(prevByPath[c.path], reusableEntry{card: c, ch: prevCh})
+	}
+
+	nextCards := make([]*reviewCard, 0, len(changes))
 	st.toolEdits.errMsg = ""
+	st.toolEdits.nextSeq = 0
 	for _, ch := range changes {
-		st.appendToolCardLocked(ch)
+		seq := st.toolEdits.nextSeq
+		st.toolEdits.nextSeq++
+		id := fmt.Sprintf("tool:%d:%s", seq, ch.Path)
+
+		var reused *reviewCard
+		var prevExpanded bool
+		var hadUserToggle bool
+		if queue := prevByPath[ch.Path]; len(queue) > 0 {
+			for idx, ent := range queue {
+				if ent.ch == ch {
+					reused = ent.card
+					prevByPath[ch.Path] = append(queue[:idx], queue[idx+1:]...)
+					break
+				}
+			}
+			if reused == nil {
+				ent := queue[0]
+				prevByPath[ch.Path] = queue[1:]
+				if ent.card.userToggled {
+					prevExpanded = ent.card.expanded.Peek()
+					hadUserToggle = true
+				}
+			}
+		}
+
+		if reused != nil {
+			reused.id = id
+			nextCards = append(nextCards, reused)
+			continue
+		}
+
+		card := st.buildToolCard(id, ch)
+		if hadUserToggle {
+			card.userToggled = true
+			card.expanded.Set(prevExpanded)
+		}
+		nextCards = append(nextCards, card)
+	}
+
+	st.toolEdits.cards = nextCards
+	st.toolEdits.lastChanges = append([]domain.ToolChange(nil), changes...)
+	st.toolEdits.summaryCount = len(changes)
+	st.bump()
+}
+
+func (st *PanelState) SetToolSummaryCount(count int) {
+	if count < 0 {
+		count = 0
+	}
+	if len(st.toolEdits.cards) == 0 && st.toolEdits.summaryCount == count {
+		return
+	}
+	st.toolEdits.summaryCount = count
+	if len(st.toolEdits.cards) > 0 {
+		st.toolEdits.cards = nil
+		st.toolEdits.lastChanges = nil
 	}
 	st.bump()
+}
+
+func (st *PanelState) ToolSummaryCount() int {
+	if len(st.toolEdits.cards) > 0 {
+		return len(st.toolEdits.cards)
+	}
+	return st.toolEdits.summaryCount
+}
+
+func toolChangesEqual(a, b []domain.ToolChange) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func (st *PanelState) AppendToolChange(change domain.ToolChange) {
 	st.toolEdits.errMsg = ""
 	st.appendToolCardLocked(change)
+	st.toolEdits.lastChanges = append(st.toolEdits.lastChanges, change)
+	st.toolEdits.summaryCount = len(st.toolEdits.cards)
 	st.bump()
 }
 
@@ -709,7 +806,10 @@ func (st *PanelState) appendToolCardLocked(ch domain.ToolChange) {
 	seq := st.toolEdits.nextSeq
 	st.toolEdits.nextSeq++
 	id := fmt.Sprintf("tool:%d:%s", seq, ch.Path)
+	st.toolEdits.cards = append(st.toolEdits.cards, st.buildToolCard(id, ch))
+}
 
+func (st *PanelState) buildToolCard(id string, ch domain.ToolChange) *reviewCard {
 	synthetic := workspace.FileDiff{
 		Path:      ch.Path,
 		Patch:     ch.Diff,
@@ -732,7 +832,7 @@ func (st *PanelState) appendToolCardLocked(ch domain.ToolChange) {
 	}
 
 	autoCollapse := dec.AutoCollapse || st.collapseAll
-	st.toolEdits.cards = append(st.toolEdits.cards, &reviewCard{
+	return &reviewCard{
 		id:            id,
 		path:          ch.Path,
 		additions:     ch.Additions,
@@ -744,10 +844,13 @@ func (st *PanelState) appendToolCardLocked(ch domain.ToolChange) {
 		notice:        notice,
 		expanded:      ui.NewSignal(!autoCollapse),
 		diffState:     ds,
-	})
+	}
 }
 
 func (st *PanelState) SetToolSessionInfo(label string, limited bool) {
+	if st.toolEdits.sessionLabel == label && st.toolEdits.limited == limited {
+		return
+	}
 	st.toolEdits.sessionLabel = label
 	st.toolEdits.limited = limited
 	st.bump()
@@ -786,27 +889,38 @@ func (st *PanelState) WorktreeCards() []CardItem {
 	return snapshotCards(st.worktree.cards)
 }
 
-// ReleaseDiffBuffers releases heavy worktree diff cards and raw patches while keeping summary badge counts.
+// ReleaseDiffBuffers releases heavy diff cards and raw patches while keeping summary badge counts.
 func (st *PanelState) ReleaseDiffBuffers() {
 	if st == nil {
 		return
 	}
-	if len(st.worktree.cards) == 0 && len(st.worktree.lastDiffs) == 0 {
-		return
-	}
-	if len(st.worktree.cards) > 0 && !st.worktree.hasStats {
-		filesCount, added, deleted := totalsForCards(st.worktree.cards)
-		st.worktree.stats = git.WorktreeDiffStats{
-			Files:     filesCount,
-			Additions: added,
-			Deletions: deleted,
+	changed := false
+	if len(st.worktree.cards) > 0 || len(st.worktree.lastDiffs) > 0 {
+		if len(st.worktree.cards) > 0 && !st.worktree.hasStats {
+			filesCount, added, deleted := totalsForCards(st.worktree.cards)
+			st.worktree.stats = git.WorktreeDiffStats{
+				Files:     filesCount,
+				Additions: added,
+				Deletions: deleted,
+			}
+			st.worktree.hasStats = true
 		}
-		st.worktree.hasStats = true
+		st.worktree.cards = nil
+		st.worktree.lastDiffs = nil
+		st.worktree.lastStatusOnly = true
+		changed = true
 	}
-	st.worktree.cards = nil
-	st.worktree.lastDiffs = nil
-	st.worktree.lastStatusOnly = true
-	st.bump()
+	if len(st.toolEdits.cards) > 0 || len(st.toolEdits.lastChanges) > 0 {
+		if len(st.toolEdits.cards) > 0 {
+			st.toolEdits.summaryCount = len(st.toolEdits.cards)
+		}
+		st.toolEdits.cards = nil
+		st.toolEdits.lastChanges = nil
+		changed = true
+	}
+	if changed {
+		st.bump()
+	}
 }
 
 func (st *PanelState) WorktreeSummary() (filesCount, added, deleted int) {

@@ -37,6 +37,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/desktop/preview"
 	"github.com/Rycen7822/NeoWarp/desktop/projects"
+	"github.com/Rycen7822/NeoWarp/desktop/review"
 	settingsui "github.com/Rycen7822/NeoWarp/desktop/settings"
 	"github.com/Rycen7822/NeoWarp/platform/config"
 	"github.com/Rycen7822/NeoWarp/platform/i18n"
@@ -8802,5 +8803,128 @@ func TestShellCtrlCommaPeriodStepsActiveChatEffortWithoutBreakingSettings(t *tes
 	tt.Frame()
 	if !sh.SettingsActive() {
 		t.Fatal("shell Ctrl+, outside chat tab must still open settings")
+	}
+}
+
+func TestReviewToolChangesTrackCurrentTurnOnlyAndResetOnNewPrompt(t *testing.T) {
+	wsDir := filepath.ToSlash(t.TempDir())
+	sh, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		TerminalDir: wsDir,
+		ConnFactory: pipeConnFactory,
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	sh.ReviewState().SetRepoRoot(wsDir)
+	tabID := sh.OpenChatTab("Tool Diff Session")
+	sess := sh.ChatSessionForTab(tabID)
+	if tabID == "" || sess == nil {
+		t.Fatal("OpenChatTab returned empty tab/session")
+	}
+
+	user1 := chatui.NewMessageRow("u1", "t1", chatui.RoleUser, "edit untracked notes", false)
+	asst1 := chatui.NewMessageRow("a1", "t1", chatui.RoleAssistant, "updated files", false)
+	asst1.SetTools([]chatui.ToolBlock{
+		{
+			ID:        "tc-1",
+			Name:      "edit_file",
+			Path:      wsDir + "/.work/note.md",
+			Status:    chatui.ToolStatusDone,
+			DiffPatch: "@@ -1 +1 @@\n-old1\n+new1\n",
+			Additions: 1,
+			Deletions: 1,
+		},
+		{
+			ID:        "tc-2",
+			Name:      "edit_file",
+			Path:      wsDir + "/.work/note.md",
+			Status:    chatui.ToolStatusDone,
+			DiffPatch: "@@ -1 +1 @@\n-new1\n+new2\n",
+			Additions: 1,
+			Deletions: 1,
+		},
+		{
+			ID:        "tc-3",
+			Name:      "apply_patch",
+			Status:    chatui.ToolStatusDone,
+			DiffPatch: "*** Begin Patch\n*** Update File: AGENTS.md\n@@\n-a\n+b\n*** Add File: scratch/extra.txt\n+hi\n*** End Patch",
+		},
+		{
+			ID:        "tc-err",
+			Name:      "write_file",
+			Path:      wsDir + "/failed.txt",
+			Status:    chatui.ToolStatusFailed,
+			DiffPatch: "+should not appear\n",
+			Additions: 1,
+		},
+	})
+	sess.AppendRow(user1)
+	sess.AppendRow(asst1)
+
+	sh.syncReviewToolChanges(false)
+	if len(sh.ReviewState().ToolCards()) != 0 {
+		t.Fatalf("lazy sync while review hidden must not build DiffState cards, got %d", len(sh.ReviewState().ToolCards()))
+	}
+	if got := sh.ReviewState().ToolSummaryCount(); got != 3 {
+		t.Fatalf("lazy ToolSummaryCount = %d, want 3 (.work/note.md, AGENTS.md, scratch/extra.txt)", got)
+	}
+
+	sh.OpenRightSidebar(RightDiff)
+	sh.ReviewState().SetViewMode(review.ViewToolClaimedEdits)
+	sh.syncReviewToolChanges(true)
+
+	cards := sh.ReviewState().ToolCards()
+	if len(cards) != 3 {
+		t.Fatalf("ToolCards len = %d, want 3: %+v", len(cards), cards)
+	}
+	if cards[0].Path != ".work/note.md" || cards[0].Additions != 2 || cards[0].Deletions != 2 {
+		t.Fatalf("cards[0] = %+v, want .work/note.md (+2/-2)", cards[0])
+	}
+	if cards[1].Path != "AGENTS.md" || cards[2].Path != "scratch/extra.txt" {
+		t.Fatalf("multi-file apply_patch cards = %q, %q", cards[1].Path, cards[2].Path)
+	}
+	ds := sh.ReviewState().CardDiffState(review.ViewToolClaimedEdits, cards[0].ID)
+	if ds == nil || len(ds.Hunks()) != 2 {
+		t.Fatalf("sequential edits to .work/note.md should preserve 2 non-cancelling hunks, got %v", ds)
+	}
+
+	user2 := chatui.NewMessageRow("u2", "t2", chatui.RoleUser, "next prompt", false)
+	sess.AppendRow(user2)
+	sh.syncReviewToolChangesForSession(sess, false)
+	if got := sh.ReviewState().ToolCards(); len(got) != 0 {
+		t.Fatalf("new user prompt must immediately clear prior turn tool edits, got %+v", got)
+	}
+
+	asst2 := chatui.NewMessageRow("a2", "t2", chatui.RoleAssistant, "turn 2 edit", false)
+	asst2.SetTools([]chatui.ToolBlock{{
+		ID:        "tc-4",
+		Name:      "Write",
+		Path:      wsDir + "/.work/turn2.md",
+		Status:    chatui.ToolStatusDone,
+		DiffPatch: "--- /dev/null\n+++ b/.work/turn2.md\n@@ -0,0 +1,1 @@\n+turn2\n",
+		Additions: 1,
+	}})
+	sess.AppendRow(asst2)
+	sh.syncReviewToolChangesForSession(sess, false)
+	cards2 := sh.ReviewState().ToolCards()
+	if len(cards2) != 1 || cards2[0].Path != ".work/turn2.md" {
+		t.Fatalf("turn 2 ToolCards = %+v, want only [.work/turn2.md]", cards2)
+	}
+
+	tab2ID := sh.OpenChatTab("Empty Session")
+	sess2 := sh.ChatSessionForTab(tab2ID)
+	if tab2ID == "" || sess2 == nil {
+		t.Fatal("second OpenChatTab failed")
+	}
+	if got := sh.ReviewState().ToolCards(); len(got) != 0 {
+		t.Fatalf("switching to clean chat tab must clear active ToolCards, got %+v", got)
+	}
+	sh.ActivateChatTab(tabID)
+	cardsBack := sh.ReviewState().ToolCards()
+	if len(cardsBack) != 1 || cardsBack[0].Path != ".work/turn2.md" {
+		t.Fatalf("switching back to first chat tab must restore its current-turn ToolCards, got %+v", cardsBack)
 	}
 }

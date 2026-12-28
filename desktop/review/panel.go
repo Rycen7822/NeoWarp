@@ -336,7 +336,7 @@ func renderScopeSelector(state *PanelState, props PanelProps, scopeOpen *ui.Sign
 			)
 
 			toolBadge := ""
-			if n := len(state.toolEdits.cards); n > 0 {
+			if n := state.ToolSummaryCount(); n > 0 {
 				toolBadge = fmt.Sprintf("%d", n)
 			}
 			renderScopeOption(
@@ -349,6 +349,9 @@ func renderScopeSelector(state *PanelState, props PanelProps, scopeOpen *ui.Sign
 				func() {
 					scopeOpen.Set(false)
 					state.SetViewMode(ViewToolClaimedEdits)
+					if props.OnRefresh != nil {
+						props.OnRefresh(ViewToolClaimedEdits)
+					}
 				},
 			)
 

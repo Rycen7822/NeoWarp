@@ -1450,6 +1450,26 @@ func buildCodexToolEvent(
 			}
 		}
 		ev.FilePath = firstCodexString(item, "file_path", "path")
+		if len(ev.RawInput) > 0 {
+			if fp, dp, add, rem := adapters.ExtractToolInputDiff(ev.ToolName, ev.FilePath, ev.RawInput); dp != "" {
+				if ev.FilePath == "" {
+					ev.FilePath = fp
+				}
+				ev.DiffPatch = dp
+				ev.Added = add
+				ev.Removed = rem
+			}
+		}
+		if ev.DiffPatch == "" && len(ev.RawOutput) > 0 && !isErr {
+			if fp, dp, add, rem := adapters.ExtractToolOutputDiff(ev.FilePath, ev.RawOutput); dp != "" {
+				if ev.FilePath == "" {
+					ev.FilePath = fp
+				}
+				ev.DiffPatch = dp
+				ev.Added = add
+				ev.Removed = rem
+			}
+		}
 	}
 	ev.IsError = isErr
 	return ev
@@ -1514,15 +1534,20 @@ func extractCodexFileChanges(item map[string]any) (filePath, diffPatch string, a
 	filePath = firstCodexString(item, "file_path", "path")
 	var diffs []string
 	if changes, ok := item["changes"].([]any); ok {
+		multi := len(changes) > 1
 		for _, raw := range changes {
 			cm, ok := raw.(map[string]any)
 			if !ok {
 				continue
 			}
-			if filePath == "" {
-				filePath = firstCodexString(cm, "path", "file_path")
+			cp := firstCodexString(cm, "path", "file_path")
+			if filePath == "" && cp != "" {
+				filePath = cp
 			}
 			if d := firstCodexString(cm, "diff", "patch"); d != "" {
+				if multi && cp != "" && !strings.HasPrefix(d, "diff --git ") && !strings.HasPrefix(d, "--- ") {
+					d = "--- a/" + cp + "\n+++ b/" + cp + "\n" + d
+				}
 				diffs = append(diffs, d)
 			}
 		}
@@ -1533,16 +1558,7 @@ func extractCodexFileChanges(item map[string]any) (filePath, diffPatch string, a
 		}
 	}
 	diffPatch = strings.Join(diffs, "\n")
-	for _, line := range strings.Split(strings.ReplaceAll(diffPatch, "\r\n", "\n"), "\n") {
-		if strings.HasPrefix(line, "+++") || strings.HasPrefix(line, "---") {
-			continue
-		}
-		if strings.HasPrefix(line, "+") {
-			added++
-		} else if strings.HasPrefix(line, "-") {
-			removed++
-		}
-	}
+	added, removed = adapters.CountPatchDiffLines(diffPatch)
 	return filePath, diffPatch, added, removed
 }
 

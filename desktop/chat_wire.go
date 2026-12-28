@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Rycen7822/NeoWarp/core/chat/adapters"
 	"github.com/Rycen7822/NeoWarp/core/chat/journal"
 	chatui "github.com/Rycen7822/NeoWarp/desktop/chat"
 	"github.com/Rycen7822/NeoWarp/platform/i18n"
@@ -640,6 +641,28 @@ func buildWireToolBlockWithSubagent(it journal.WireItem) (chatui.ToolBlock, *sub
 					added = dAdd
 					removed = dRem
 				}
+			}
+			if diffPatch == "" {
+				if outPath, outPatch, outAdd, outRem := adapters.ExtractToolOutputDiffMap(filePath, outMap); outPatch != "" {
+					if filePath == "" && outPath != "" {
+						filePath = normalizeChatFilePath(outPath)
+					}
+					diffPatch = outPatch
+					if added == 0 && removed == 0 {
+						added, removed = outAdd, outRem
+					}
+				}
+			}
+		}
+	}
+	if diffPatch == "" && inMap != nil {
+		if inPath, inPatch, inAdd, inRem := adapters.ExtractToolInputDiffMap(name, filePath, inMap); inPatch != "" {
+			if filePath == "" && inPath != "" {
+				filePath = normalizeChatFilePath(inPath)
+			}
+			diffPatch = inPatch
+			if added == 0 && removed == 0 {
+				added, removed = inAdd, inRem
 			}
 		}
 	}
@@ -2576,6 +2599,7 @@ type preparedWireEvent struct {
 	ev               journal.WireEvent
 	lifecycleChanged bool
 	worktreeDirty    bool
+	toolChangesDirty bool
 	promptEvent      bool
 	turnEvent        bool
 	drainedUserIDs   []string
@@ -2605,6 +2629,7 @@ func (h *ADEHost) prepareWireEvent(ev journal.WireEvent) preparedWireEvent {
 		ev:               ev,
 		lifecycleChanged: !ev.TurnRunning,
 		worktreeDirty:    !ev.TurnRunning,
+		toolChangesDirty: !ev.TurnRunning,
 	}
 	for i, it := range ev.Items {
 		if it.Kind == journal.ItemKindToolCall || it.Role == "tool" {
@@ -2615,6 +2640,10 @@ func (h *ADEHost) prepareWireEvent(ev journal.WireEvent) preparedWireEvent {
 						p.tools = make(map[int]preparedToolItem, 2)
 					}
 					p.tools[i] = preparedToolItem{blk: blk, inv: inv, ok: true}
+					if blk.DiffPatch != "" || blk.Additions > 0 || blk.Deletions > 0 ||
+						blk.Status == chatui.ToolStatusFailed || blk.Status == chatui.ToolStatusInterrupted {
+						p.toolChangesDirty = true
+					}
 				}
 			}
 		}
@@ -2626,14 +2655,22 @@ func (h *ADEHost) prepareWireEvent(ev journal.WireEvent) preparedWireEvent {
 			p.turnEvent = true
 			if it.LifecycleState != "running" {
 				p.worktreeDirty = true
+				p.toolChangesDirty = true
 			}
 		} else if it.Kind == journal.ItemKindToolCall && it.LifecycleState != "running" {
 			if isMutatingWireTool(it.ToolName) || it.DiffPatch != "" || it.Added > 0 || it.Removed > 0 {
 				p.worktreeDirty = true
+				p.toolChangesDirty = true
 			}
 		}
-		if it.Kind == journal.ItemKindMessage && it.Role == "user" && strings.TrimSpace(it.ItemID) != "" {
-			p.drainedUserIDs = append(p.drainedUserIDs, strings.TrimSpace(it.ItemID))
+		if it.Kind == journal.ItemKindMessage && it.Role == "user" {
+			p.toolChangesDirty = true
+			if strings.TrimSpace(it.ItemID) != "" {
+				p.drainedUserIDs = append(p.drainedUserIDs, strings.TrimSpace(it.ItemID))
+			}
+		}
+		if it.Kind == journal.ItemKindStatus {
+			p.toolChangesDirty = true
 		}
 		if reason, usageLimit := parseWireTurnPauseReason(it); reason != "" {
 			p.pauseReason = reason
@@ -2745,6 +2782,18 @@ func (h *ADEHost) notifyChatFileChangeUI(sess *chatui.SessionState) {
 	h.mu.Unlock()
 	if fileHook != nil {
 		fileHook(sess.SessionID)
+	}
+}
+
+func (h *ADEHost) notifyChatToolChangesUI(sess *chatui.SessionState) {
+	if sess == nil {
+		return
+	}
+	h.mu.Lock()
+	hook := h.onChatToolChanges
+	h.mu.Unlock()
+	if hook != nil {
+		hook(sess)
 	}
 }
 
@@ -2910,6 +2959,7 @@ func (h *ADEHost) scheduleChatEventDrain(
 		h.applyChatSessionUpdate(sess, func() {
 			needQueueSync := false
 			worktreeDirty := false
+			toolChangesDirty := false
 			latestCommandsJSON := ""
 			for {
 				st.mu.Lock()
@@ -2939,6 +2989,9 @@ func (h *ADEHost) scheduleChatEventDrain(
 					if p.worktreeDirty {
 						worktreeDirty = true
 					}
+					if p.toolChangesDirty {
+						toolChangesDirty = true
+					}
 					if applyPreparedWireEventUI(sess, p) {
 						needQueueSync = true
 					}
@@ -2946,6 +2999,9 @@ func (h *ADEHost) scheduleChatEventDrain(
 			}
 			if latestCommandsJSON != "" {
 				h.notifyChatCommandsUI(sess, latestCommandsJSON)
+			}
+			if toolChangesDirty {
+				h.notifyChatToolChangesUI(sess)
 			}
 			if worktreeDirty {
 				h.notifyChatFileChangeUI(sess)
@@ -2971,6 +3027,9 @@ func (h *ADEHost) applyWireEventToChatSession(sess *chatui.SessionState, ev jour
 		}
 		if strings.TrimSpace(ev.CommandsJSON) != "" {
 			h.notifyChatCommandsUI(sess, ev.CommandsJSON)
+		}
+		if p.toolChangesDirty {
+			h.notifyChatToolChangesUI(sess)
 		}
 		if p.worktreeDirty {
 			h.notifyChatFileChangeUI(sess)

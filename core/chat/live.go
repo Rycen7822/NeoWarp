@@ -3111,6 +3111,27 @@ func (s *Service) handleLiveToolEvent(ctx context.Context, sessionID string, tur
 			ts.lifecycle = "failed"
 		} else {
 			ts.lifecycle = "completed"
+			if ts.diffPatch == "" {
+				if fp, dp, add, rem := adapters.ExtractToolOutputDiff(ts.filePath, ts.rawOutput); dp != "" {
+					if ts.filePath == "" {
+						ts.filePath = fp
+					}
+					ts.diffPatch = dp
+					ts.hasDiff = true
+					if add > 0 || rem > 0 {
+						ts.added, ts.removed = add, rem
+					}
+				} else if fp, dp, add, rem := adapters.ExtractToolInputDiff(ts.toolName, ts.filePath, ts.rawInput); dp != "" {
+					if ts.filePath == "" {
+						ts.filePath = fp
+					}
+					ts.diffPatch = dp
+					ts.hasDiff = true
+					if add > 0 || rem > 0 {
+						ts.added, ts.removed = add, rem
+					}
+				}
+			}
 		}
 	}
 	outText := ts.output.String()

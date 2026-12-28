@@ -136,6 +136,7 @@ type ADEHost struct {
 	onChatLifecycle     func(sessionID string)
 	onChatCommands      func(sess *chatui.SessionState, commandsJSON string)
 	onChatFileChange    func(sessionID string)
+	onChatToolChanges   func(sess *chatui.SessionState)
 	projectsActive      bool
 	boardsActive        bool
 	botsMod             *botsui.Module
@@ -546,6 +547,12 @@ func (h *ADEHost) SetChatCommandsHook(fn func(sess *chatui.SessionState, command
 func (h *ADEHost) SetChatFileChangeHook(fn func(sessionID string)) {
 	h.mu.Lock()
 	h.onChatFileChange = fn
+	h.mu.Unlock()
+}
+
+func (h *ADEHost) SetChatToolChangesHook(fn func(sess *chatui.SessionState)) {
+	h.mu.Lock()
+	h.onChatToolChanges = fn
 	h.mu.Unlock()
 }
 

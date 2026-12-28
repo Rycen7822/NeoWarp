@@ -108,11 +108,12 @@ type workbench struct {
 	gitPollVisible         bool
 	gitPollHostKind        workspace.HostKind
 
-	filesModel    *files.TreeModel
-	projectsState *projects.State
-	toolbeltState *toolbelt.State
-	previewState  *preview.PanelState
-	reviewState   *review.PanelState
+	filesModel           *files.TreeModel
+	projectsState        *projects.State
+	toolbeltState        *toolbelt.State
+	previewState         *preview.PanelState
+	reviewState          *review.PanelState
+	reviewToolSourceChat bool
 
 	onExternalOpen func(preview.ResolvedLink) error
 	onCopyText     func(string) error
@@ -255,6 +256,9 @@ func (sh *Shell) initWorkbench(ctx context.Context) error {
 		sh.postUI(func() {
 			sh.scheduleGitReviewRefresh(100 * time.Millisecond)
 		})
+	})
+	adeHost.SetChatToolChangesHook(func(sess *chatui.SessionState) {
+		sh.syncReviewToolChangesForSession(sess, false)
 	})
 	adeHost.SetFeedEventHook(sh.updateFeedState)
 	adeHost.SetSwarmEventHook(sh.handleSwarmEvent)
@@ -1748,7 +1752,14 @@ func (sh *Shell) renderReviewPane(embedded bool) {
 		Label:    sh.tr.T(i18n.KeyGitReviewTitle),
 		Embedded: embedded,
 		OnRefresh: func(mode review.ViewMode) {
-			if mode == review.ViewWorktreeTruth && sh.wb != nil && sh.wb.reviewState != nil {
+			if sh.wb == nil || sh.wb.reviewState == nil {
+				return
+			}
+			if mode == review.ViewToolClaimedEdits {
+				sh.syncReviewToolChanges(true)
+				return
+			}
+			if mode == review.ViewWorktreeTruth {
 				if root := strings.TrimSpace(sh.wb.reviewState.RepoRoot()); root != "" {
 					sh.runGitRefresh(root, "", true)
 				} else {
@@ -1761,7 +1772,8 @@ func (sh *Shell) renderReviewPane(embedded bool) {
 		},
 		OnOpenFile: func(relPath string) {
 			host, _ := sh.activeReviewGitService()
-			_ = sh.OpenPreviewPathForHost(context.Background(), relPath, sh.wb.reviewState.EffectiveRepoRoot(), host, nil, true)
+			baseRoot := sh.activeChatWorkspaceRootForReview(nil)
+			_ = sh.OpenPreviewPathForHost(context.Background(), relPath, baseRoot, host, nil, true)
 		},
 		OnClose: func() {
 			if embedded {
@@ -1886,6 +1898,7 @@ func (sh *Shell) activateRightPaneEffects(pane RightPane) {
 			if root := sh.wb.reviewState.RepoRoot(); root != "" {
 				sh.runGitRefresh(root, "", true)
 			}
+			sh.syncReviewToolChanges(sh.wb.reviewState.ViewMode() == review.ViewToolClaimedEdits)
 		}
 	case RightBoard:
 		sh.livestreamSuspended.Store(false)
