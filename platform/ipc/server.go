@@ -128,7 +128,6 @@ type Server struct {
 	conns   map[*Conn]struct{}
 	topics  map[string]map[*Conn]struct{}
 	desktop *desktopBinding
-	wg      sync.WaitGroup
 }
 
 type desktopBinding struct {
@@ -259,19 +258,20 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 		<-watchDone
 	}()
 
+	var wg sync.WaitGroup
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
 			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
-				s.wg.Wait()
+				wg.Wait()
 				return nil
 			}
-			s.wg.Wait()
+			wg.Wait()
 			return err
 		}
-		s.wg.Add(1)
+		wg.Add(1)
 		go func(c net.Conn) {
-			defer s.wg.Done()
+			defer wg.Done()
 			_ = s.ServeConn(ctx, c)
 		}(conn)
 	}

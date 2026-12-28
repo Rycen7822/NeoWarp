@@ -2021,3 +2021,87 @@ func TestResolveExecutableVersionAndHostLeaseIdentity(t *testing.T) {
 		t.Fatalf("legacy lease without exe_path/started_at_unix should stay valid, got %+v", legacyLeases)
 	}
 }
+
+func TestServerConcurrentDualListenerServeNoWaitGroupReuse(t *testing.T) {
+	dir := t.TempDir()
+	ep1, err := NamedEndpoint(dir, "dual-1")
+	if err != nil {
+		t.Fatalf("NamedEndpoint 1: %v", err)
+	}
+	ep2, err := NamedEndpoint(dir, "dual-2")
+	if err != nil {
+		t.Fatalf("NamedEndpoint 2: %v", err)
+	}
+	ln1, err := Listen(ep1)
+	if err != nil {
+		t.Fatalf("Listen 1: %v", err)
+	}
+	ln2, err := Listen(ep2)
+	if err != nil {
+		_ = ln1.Close()
+		t.Fatalf("Listen 2: %v", err)
+	}
+
+	srv := NewServer(ServerConfig{ServerName: "dual-test"})
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	defer cancel1()
+	defer cancel2()
+
+	done1 := make(chan error, 1)
+	done2 := make(chan error, 1)
+	go func() { done1 <- srv.Serve(ctx1, ln1) }()
+	go func() { done2 <- srv.Serve(ctx2, ln2) }()
+
+	c1, err := Dial(ctx1, ep1, ClientConfig{})
+	if err != nil {
+		t.Fatalf("Dial 1: %v", err)
+	}
+	c2, err := Dial(ctx2, ep2, ClientConfig{})
+	if err != nil {
+		_ = c1.Close()
+		t.Fatalf("Dial 2: %v", err)
+	}
+	defer func() { _ = c2.Close() }()
+
+	if err := c1.Call(ctx1, rpcv1.MethodPing, nil, nil); err != nil {
+		t.Fatalf("Ping 1: %v", err)
+	}
+	if err := c2.Call(ctx2, rpcv1.MethodPing, nil, nil); err != nil {
+		t.Fatalf("Ping 2: %v", err)
+	}
+
+	cancel1()
+	_ = c1.Close()
+	for i := 0; i < 8; i++ {
+		extra, derr := Dial(ctx2, ep2, ClientConfig{})
+		if derr != nil {
+			t.Fatalf("Dial 2 during ln1 close (#%d): %v", i, derr)
+		}
+		if perr := extra.Call(ctx2, rpcv1.MethodPing, nil, nil); perr != nil {
+			_ = extra.Close()
+			t.Fatalf("Ping 2 extra (#%d): %v", i, perr)
+		}
+		_ = extra.Close()
+	}
+
+	select {
+	case err := <-done1:
+		if err != nil {
+			t.Fatalf("Serve 1 exited with error: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Serve 1 blocked on ln2 connections instead of exiting independently")
+	}
+
+	cancel2()
+	_ = c2.Close()
+	select {
+	case err := <-done2:
+		if err != nil {
+			t.Fatalf("Serve 2 exited with error: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Serve 2 did not exit after cancel")
+	}
+}
