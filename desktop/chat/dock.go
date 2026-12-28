@@ -2166,7 +2166,7 @@ func renderComposerToolbar(
 				}).Style(
 				s.Align(s.Center),
 				s.Height(30),
-				s.Gap(6),
+				s.Gap(5),
 				s.Padding(0, 8),
 				s.Radius(ComposerInnerRadius),
 				s.Background(s.Transparent),
@@ -2188,9 +2188,18 @@ func renderComposerToolbar(
 				openModelPicker(state, actions)
 			})
 			modelBtn.Children(func() {
-				ui.Box().Style(s.TextColor(ct.MutedInk), s.NoShrink(true)).Children(func() {
-					ui.Dynamic(func() {
-						icons.Render(agentIconName(effectiveAgentID(state.AgentID.Get())), 15)
+				ui.Dynamic(func() {
+					dynCT := dockChatTokensGet(t, state)
+					iconSize := min(max(dynCT.UISize, 13), 18)
+					ui.Box().Style(
+						s.Size(iconSize),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.Margin(1, 0, 0, 0),
+						s.TextColor(dynCT.MutedInk),
+						s.NoShrink(true),
+					).Children(func() {
+						icons.Render(agentIconName(effectiveAgentID(state.AgentID.Get())), iconSize)
 					})
 				})
 				ui.Spans(func() []ui.Span {
@@ -2224,9 +2233,24 @@ func renderComposerToolbar(
 						}
 					}
 					return spans
-				}).Style(s.SingleLine(true), s.MinWidth(0), s.Shrink(1))
-				ui.Box().Style(s.TextColor(ct.MutedInk), s.NoShrink(true)).Children(func() {
-					icons.Render(icons.ChevronDown, 14)
+				}).Style(
+					s.Dynamic(func() s.Attr {
+						dynCT := dockChatTokensGet(t, state)
+						return dynCT.sansStyle(dynCT.UISize, s.Regular)
+					}),
+					s.SingleLine(true),
+					s.MinWidth(0),
+					s.Shrink(1),
+				)
+				ui.Box().Style(
+					s.Size(13),
+					s.Align(s.Center),
+					s.Justify(s.Center),
+					s.Margin(1.5, 0, 0, 0),
+					s.TextColor(ct.MutedInk),
+					s.NoShrink(true),
+				).Children(func() {
+					icons.Render(icons.ChevronDown, 13)
 				})
 			})
 			ui.PopoverBase(modelBtn, modelOpen, func(panel ui.Element) {

@@ -390,9 +390,9 @@ var canonicalSVGs = map[string]string{
 
 	ProviderPi: linearSVG(
 		`<path fill="currentColor" stroke="none" d="` +
-			`M1 1H11.7692V7.9999H8.17942V11.4999H4.58982V15H1V1Z` +
-			`M4.58982 4.50005V7.9999H8.17942V4.50005H4.58982Z"/>` +
-			`<path fill="currentColor" stroke="none" d="M11.7692 7.46154H15V15H11.7692V7.46154Z"/>`,
+			`M2 2H11.2308V8H8.1538V11H5.0769V14H2V2Z` +
+			`M5.0769 5V8H8.1538V5H5.0769Z"/>` +
+			`<path fill="currentColor" stroke="none" d="M11.2308 7.5385H14V14H11.2308V7.5385Z"/>`,
 	),
 
 	ProviderHermes: linearSVG(
@@ -401,7 +401,7 @@ var canonicalSVGs = map[string]string{
 	),
 
 	ProviderAntigravity: linearSVG(
-		`<path fill="currentColor" stroke="none" d="` +
+		`<path fill="currentColor" stroke="none" transform="translate(0 0.35)" d="` +
 			`M8 1.71C6.7 1.71 5.72 2.88 5.35 3.9C4.65 5.86 4.09 7.7 3.65 9.44` +
 			`C2.99 12.02 1.2 13.63 1.2 13.8C1.2 14.1 1.49 14.28 1.63 14.28` +
 			`C2.58 14.28 3.97 12.76 4.51 11.8C5.56 9.89 6.4 8.44 8 8.44` +

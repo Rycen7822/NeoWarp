@@ -871,7 +871,14 @@ func renderBotHomePill(t kit.Tokens, state *SessionState, containerWidth ui.Read
 		pill.Children(func() {
 			ui.Dynamic(func() {
 				curAgent := effectiveAgentID(state.AgentID.Get())
-				ui.Box().Style(s.TextColor(ct.MutedInk), s.NoShrink(true)).Children(func() {
+				ui.Box().Style(
+					s.Size(13),
+					s.Align(s.Center),
+					s.Justify(s.Center),
+					s.Margin(1, 0, 0, 0),
+					s.TextColor(ct.MutedInk),
+					s.NoShrink(true),
+				).Children(func() {
 					icons.Render(agentIconName(curAgent), 13)
 				})
 			})

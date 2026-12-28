@@ -6313,3 +6313,83 @@ func TestWorkRunRemainsBoundedAfterCloseReopenAndExpandAllSteps(t *testing.T) {
 		assertReactiveClean(t, tt)
 	})
 }
+
+func TestModelSelectorProviderIconsAlignWithModelLabel(t *testing.T) {
+	toks := testChatTokens()
+	toks.Locale = config.LocaleZhCN
+	uiTheme := theme.ToUIThemeWithRuler(toks.Palette, toks.Ruler)
+	kit.ApplyUIFontTheme(uiTheme, toks.UIFont)
+
+	cases := []struct {
+		agent string
+		model string
+	}{
+		{"agy", "Gemini Neon"},
+		{"codex", "GPT-5.4"},
+		{"pi", "Claude Sonnet"},
+		{"claude", "Claude Opus"},
+		{"opencode", "OpenCode"},
+		{"agui", "AG-UI Agent"},
+	}
+
+	absDelta := func(v int) int {
+		if v < 0 {
+			return -v
+		}
+		return v
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.agent, func(t *testing.T) {
+			st := NewSessionState("s-align-"+tc.agent, "Align")
+			st.AgentID.Set(tc.agent)
+			st.ModelID.Set("m-" + tc.agent)
+			st.ModelLabel.Set(tc.model)
+
+			tt := ui.NewTester(func() {
+				ui.Themed(uiTheme).Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+					ChatView(ChatViewProps{Tokens: toks, State: st})
+				})
+			}, 760, 260)
+			defer tt.Close()
+			tt.Frame()
+
+			rect, ok := tt.Find("Model selector")
+			if !ok {
+				t.Fatal("Model selector button not found")
+			}
+			img := tt.Image()
+			bg := img.RGBAAt(int(rect.X)+1, int(rect.Y)+1)
+			measureY := func(x0, x1 int) (int, int) {
+				minY, maxY := int(rect.Y+rect.H), int(rect.Y)
+				for x := x0; x <= x1; x++ {
+					for y := int(rect.Y); y < int(rect.Y+rect.H); y++ {
+						c := img.RGBAAt(x, y)
+						d := absDelta(int(c.R)-int(bg.R)) + absDelta(int(c.G)-int(bg.G)) + absDelta(int(c.B)-int(bg.B))
+						if d > 35 {
+							minY = min(minY, y)
+							maxY = max(maxY, y)
+						}
+					}
+				}
+				return minY, maxY
+			}
+			iy0, iy1 := measureY(int(rect.X)+7, int(rect.X)+22)
+			ty0, ty1 := measureY(int(rect.X)+25, int(rect.X)+35)
+			if iy1 < iy0 || ty1 < ty0 {
+				t.Fatalf("missing rendered ink for %s: icon=[%d..%d] cap=[%d..%d]", tc.agent, iy0, iy1, ty0, ty1)
+			}
+			iconH := iy1 - iy0 + 1
+			if iconH < 10 || iconH > 14 {
+				t.Fatalf("%s provider icon ink height = %d, want optically balanced in [10, 14]", tc.agent, iconH)
+			}
+			iconCY := float64(iy0+iy1) / 2.0
+			capCY := float64(ty0+ty1) / 2.0
+			if iconCY-capCY > 0.5 || capCY-iconCY > 0.5 {
+				t.Fatalf("%s icon center %.2f misaligned with cap-height center %.2f (icon=[%d..%d] cap=[%d..%d])",
+					tc.agent, iconCY, capCY, iy0, iy1, ty0, ty1)
+			}
+			assertReactiveClean(t, tt)
+		})
+	}
+}
