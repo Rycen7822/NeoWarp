@@ -3,6 +3,7 @@ package review
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/Rycen7822/NeoWarp/core/domain"
@@ -28,6 +29,19 @@ const (
 	CompareHead      ComparisonMode = "head"
 	CompareMergeBase ComparisonMode = "merge_base"
 )
+
+type BranchTargetKind uint8
+
+const (
+	BranchTargetLocal BranchTargetKind = iota
+	BranchTargetDefault
+	BranchTargetUpstream
+)
+
+type BranchTarget struct {
+	Ref  string
+	Kind BranchTargetKind
+}
 
 type CardItem struct {
 	ID            string
@@ -82,6 +96,8 @@ type worktreeStore struct {
 	status         workspace.RepoStatus
 	resolvedRoot   string
 	baseRef        string
+	branches       []string
+	defaultBranch  string
 	cards          []*reviewCard
 	stats          git.WorktreeDiffStats
 	hasStats       bool
@@ -156,6 +172,9 @@ func (st *PanelState) SetRepoRoot(root string) {
 	st.repoRoot = clean
 	st.worktree.status = workspace.RepoStatus{}
 	st.worktree.resolvedRoot = ""
+	st.worktree.baseRef = ""
+	st.worktree.branches = nil
+	st.worktree.defaultBranch = ""
 	st.worktree.cards = nil
 	st.worktree.stats = git.WorktreeDiffStats{}
 	st.worktree.hasStats = false
@@ -163,19 +182,25 @@ func (st *PanelState) SetRepoRoot(root string) {
 	st.worktree.lastDiffs = nil
 	st.worktree.hasApplied = false
 	st.worktree.lastStatusOnly = false
+	st.compMode.Set(CompareHead)
 	st.bump()
 }
 
 // WorktreeSnapshot carries an off-UI-thread Git fetch result for ApplyWorktreeSnapshot.
 type WorktreeSnapshot struct {
-	RepoRoot     string
-	ResolvedRoot string
-	Status       workspace.RepoStatus
-	Diffs        []workspace.FileDiff
-	Stats        git.WorktreeDiffStats
-	HasStats     bool
-	StatusOnly   bool
-	Err          error
+	RepoRoot      string
+	ResolvedRoot  string
+	CompMode      ComparisonMode
+	BaseRef       string
+	Status        workspace.RepoStatus
+	Diffs         []workspace.FileDiff
+	Stats         git.WorktreeDiffStats
+	HasStats      bool
+	Branches      []string
+	DefaultBranch string
+	HasBranches   bool
+	StatusOnly    bool
+	Err           error
 }
 
 func resolveEffectiveRepoRoot(ctx context.Context, repoRoot string, svc workspace.GitService) string {
@@ -208,7 +233,12 @@ func FetchWorktreeSummary(
 	baseRef string,
 	svc workspace.GitService,
 ) WorktreeSnapshot {
-	snap := WorktreeSnapshot{RepoRoot: strings.TrimSpace(repoRoot), StatusOnly: true}
+	snap := WorktreeSnapshot{
+		RepoRoot:   strings.TrimSpace(repoRoot),
+		CompMode:   comp,
+		BaseRef:    strings.TrimSpace(baseRef),
+		StatusOnly: true,
+	}
 	if svc == nil {
 		snap.Err = fmt.Errorf("review: nil GitService")
 		return snap
@@ -282,7 +312,11 @@ func FetchWorktreeSnapshot(
 	baseRef string,
 	svc workspace.GitService,
 ) WorktreeSnapshot {
-	snap := WorktreeSnapshot{RepoRoot: strings.TrimSpace(repoRoot)}
+	snap := WorktreeSnapshot{
+		RepoRoot: strings.TrimSpace(repoRoot),
+		CompMode: comp,
+		BaseRef:  strings.TrimSpace(baseRef),
+	}
 	if svc == nil {
 		snap.Err = fmt.Errorf("review: nil GitService")
 		return snap
@@ -302,6 +336,13 @@ func FetchWorktreeSnapshot(
 	}
 	snap.Status = status
 	snap.ResolvedRoot = resolveEffectiveRepoRoot(ctx, snap.RepoRoot, svc)
+	if lister, ok := svc.(git.BranchLister); ok {
+		if bl, brErr := lister.ListBranches(ctx, snap.RepoRoot); brErr == nil {
+			snap.Branches = bl.Branches
+			snap.DefaultBranch = bl.DefaultBranch
+			snap.HasBranches = true
+		}
+	}
 	if comp == CompareHead && len(status.Entries) == 0 {
 		return snap
 	}
@@ -330,6 +371,8 @@ func fetchWorktreeDiffs(
 func (st *PanelState) clearWorktreeOnError(err error, statusOnly bool) {
 	st.worktree.status = workspace.RepoStatus{}
 	st.worktree.resolvedRoot = ""
+	st.worktree.branches = nil
+	st.worktree.defaultBranch = ""
 	st.worktree.cards = nil
 	st.worktree.stats = git.WorktreeDiffStats{}
 	st.worktree.hasStats = false
@@ -344,6 +387,14 @@ func (st *PanelState) ApplyWorktreeSnapshot(snap WorktreeSnapshot) bool {
 	if strings.TrimSpace(snap.RepoRoot) != strings.TrimSpace(st.repoRoot) {
 		return false
 	}
+	if snap.CompMode != "" {
+		if snap.CompMode != st.compMode.Peek() {
+			return false
+		}
+		if snap.CompMode == CompareMergeBase && strings.TrimSpace(snap.BaseRef) != strings.TrimSpace(st.worktree.baseRef) {
+			return false
+		}
+	}
 	if snap.Err != nil {
 		errText := snap.Err.Error()
 		if st.worktree.hasApplied && st.worktree.errMsg == errText && len(st.worktree.cards) == 0 && !st.worktree.hasStats {
@@ -355,6 +406,8 @@ func (st *PanelState) ApplyWorktreeSnapshot(snap WorktreeSnapshot) bool {
 	resolved := strings.TrimSpace(snap.ResolvedRoot)
 	sameStatus := st.worktree.hasApplied && st.worktree.errMsg == "" &&
 		st.worktree.resolvedRoot == resolved && repoStatusEqual(st.worktree.status, snap.Status)
+	branchesChanged := snap.HasBranches &&
+		(!slices.Equal(st.worktree.branches, snap.Branches) || st.worktree.defaultBranch != strings.TrimSpace(snap.DefaultBranch))
 	if snap.StatusOnly {
 		entriesChanged := !statusEntriesEqual(st.worktree.status.Entries, snap.Status.Entries)
 		statsChanged := snap.HasStats && (!st.worktree.hasStats || st.worktree.stats != snap.Stats)
@@ -363,11 +416,15 @@ func (st *PanelState) ApplyWorktreeSnapshot(snap WorktreeSnapshot) bool {
 			snap.Stats.Files == 0 && snap.Stats.Additions == 0 && snap.Stats.Deletions == 0
 		clearCards := cleanNoStats || cleanWithStats || entriesChanged || statsChanged
 		staleCards := clearCards && (len(st.worktree.cards) > 0 || len(st.worktree.lastDiffs) > 0)
-		if sameStatus && !statsChanged && !staleCards {
+		if sameStatus && !statsChanged && !staleCards && !branchesChanged {
 			return false
 		}
 		st.worktree.status = snap.Status
 		st.worktree.resolvedRoot = resolved
+		if snap.HasBranches {
+			st.worktree.branches = append([]string(nil), snap.Branches...)
+			st.worktree.defaultBranch = strings.TrimSpace(snap.DefaultBranch)
+		}
 		st.worktree.errMsg = ""
 		st.worktree.hasApplied = true
 		st.worktree.lastStatusOnly = true
@@ -381,17 +438,23 @@ func (st *PanelState) ApplyWorktreeSnapshot(snap WorktreeSnapshot) bool {
 		if clearCards {
 			st.worktree.cards = nil
 			st.worktree.lastDiffs = nil
-			if staleCards {
+			if staleCards || branchesChanged {
 				st.bump()
 			}
+		} else if branchesChanged {
+			st.bump()
 		}
 		return true
 	}
-	if sameStatus && !st.worktree.lastStatusOnly && fileDiffsEqual(st.worktree.lastDiffs, snap.Diffs) {
+	if sameStatus && !st.worktree.lastStatusOnly && fileDiffsEqual(st.worktree.lastDiffs, snap.Diffs) && !branchesChanged {
 		return false
 	}
 	st.worktree.status = snap.Status
 	st.worktree.resolvedRoot = resolved
+	if snap.HasBranches {
+		st.worktree.branches = append([]string(nil), snap.Branches...)
+		st.worktree.defaultBranch = strings.TrimSpace(snap.DefaultBranch)
+	}
 	st.worktree.lastDiffs = append([]workspace.FileDiff(nil), snap.Diffs...)
 	st.worktree.hasApplied = true
 	st.worktree.lastStatusOnly = false
@@ -490,6 +553,36 @@ func (st *PanelState) SetRepoStatus(status workspace.RepoStatus) {
 	st.bump()
 }
 
+func (st *PanelState) SetBranches(branches []string, defaultBranch string) {
+	st.worktree.branches = append([]string(nil), branches...)
+	st.worktree.defaultBranch = strings.TrimSpace(defaultBranch)
+	st.bump()
+}
+
+func (st *PanelState) BranchDiffTargets() []BranchTarget {
+	current := strings.TrimSpace(st.worktree.status.Branch)
+	seen := make(map[string]struct{}, len(st.worktree.branches)+3)
+	out := make([]BranchTarget, 0, len(st.worktree.branches)+3)
+	add := func(ref string, kind BranchTargetKind) {
+		ref = strings.TrimSpace(ref)
+		if ref == "" || ref == current {
+			return
+		}
+		if _, dup := seen[ref]; dup {
+			return
+		}
+		seen[ref] = struct{}{}
+		out = append(out, BranchTarget{Ref: ref, Kind: kind})
+	}
+	add(st.worktree.defaultBranch, BranchTargetDefault)
+	add(st.worktree.status.Upstream, BranchTargetUpstream)
+	add(st.worktree.baseRef, BranchTargetLocal)
+	for _, b := range st.worktree.branches {
+		add(b, BranchTargetLocal)
+	}
+	return out
+}
+
 // SetWorktreeDiffs replaces worktree cards, applying auto-collapse while preserving user toggles.
 func (st *PanelState) SetWorktreeDiffs(diffs []workspace.FileDiff) {
 	prev := make(map[string]*reviewCard, len(st.worktree.cards))
@@ -575,6 +668,12 @@ func (st *PanelState) LoadWorktree(ctx context.Context, svc workspace.GitService
 		return err
 	}
 	resolved := resolveEffectiveRepoRoot(ctx, st.repoRoot, svc)
+	if lister, ok := svc.(git.BranchLister); ok {
+		if bl, brErr := lister.ListBranches(ctx, st.repoRoot); brErr == nil {
+			st.worktree.branches = append([]string(nil), bl.Branches...)
+			st.worktree.defaultBranch = strings.TrimSpace(bl.DefaultBranch)
+		}
+	}
 	diffs, err := fetchWorktreeDiffs(ctx, svc, st.repoRoot, st.compMode.Peek(), st.worktree.baseRef)
 	if err != nil {
 		st.clearWorktreeOnError(err, false)

@@ -218,8 +218,11 @@ func TestDualViewStrictIndependence(t *testing.T) {
 		t.Fatalf("WorktreeTruth rendered wrong files: texts=%v", tt.Texts())
 	}
 
+	if err := tt.Click("Review scope selector"); err != nil {
+		t.Fatalf("open scope selector: %v", err)
+	}
 	if err := tt.Click("Tool Claimed Edits"); err != nil {
-		t.Fatalf("click Tool Claimed Edits tab: %v", err)
+		t.Fatalf("click Tool Claimed Edits option: %v", err)
 	}
 	if st.ViewMode() != ViewToolClaimedEdits {
 		t.Fatalf("ViewMode = %q, want %q", st.ViewMode(), ViewToolClaimedEdits)
@@ -228,8 +231,11 @@ func TestDualViewStrictIndependence(t *testing.T) {
 		t.Fatalf("ToolClaimedEdits rendered wrong files: texts=%v", tt.Texts())
 	}
 
+	if err := tt.Click("Review scope selector"); err != nil {
+		t.Fatalf("reopen scope selector: %v", err)
+	}
 	if err := tt.Click("Worktree Truth"); err != nil {
-		t.Fatalf("click Worktree Truth tab: %v", err)
+		t.Fatalf("click Worktree Truth option: %v", err)
 	}
 	if !tt.HasText("git_only.go") || tt.HasText("tool_only.ts") {
 		t.Fatalf("switching back to WorktreeTruth lost isolation: texts=%v", tt.Texts())
@@ -457,8 +463,15 @@ func TestPanelRenderEndToEndWithRealGitRepoAndEditorDiffView(t *testing.T) {
 	if !ok || hdrRect.H != 42 {
 		t.Fatalf("Git Review Header rect = %+v (ok=%v), want height 42", hdrRect, ok)
 	}
-	if !tt.HasText("main \u00b7 3") {
-		t.Fatalf("header missing branch summary 'main · 3'; texts=%v", tt.Texts())
+	toolbarRect, ok := tt.Find("Git Review Toolbar")
+	if !ok {
+		t.Fatal("Git Review Toolbar not found")
+	}
+	if toolbarRect.Y < hdrRect.Y-0.5 || toolbarRect.Y+toolbarRect.H > hdrRect.Y+hdrRect.H+0.5 {
+		t.Fatalf("Git Review Toolbar should live inside single-row Header: toolbar=%+v header=%+v", toolbarRect, hdrRect)
+	}
+	if !tt.HasText("Uncommitted changes") {
+		t.Fatalf("header missing Uncommitted changes selector text; texts=%v", tt.Texts())
 	}
 
 	listRect, ok := tt.Find("Review card list")
@@ -547,17 +560,119 @@ func TestPanelRenderEndToEndWithRealGitRepoAndEditorDiffView(t *testing.T) {
 	st.SetComparisonMode(CompareMergeBase, "main")
 	st.SetToolChanges([]domain.ToolChange{{Path: "omitted.go", Truncated: true}})
 	tt.Frame()
-	if err := tt.Click("Compare HEAD"); err != nil {
-		t.Fatalf("click Compare HEAD: %v", err)
+	if err := tt.Click("Review scope selector"); err != nil {
+		t.Fatalf("open scope selector for HEAD switch: %v", err)
+	}
+	if err := tt.Click("Worktree Truth"); err != nil {
+		t.Fatalf("click Worktree Truth option: %v", err)
 	}
 	if st.ComparisonMode() != CompareHead {
 		t.Fatalf("ComparisonMode = %q, want head", st.ComparisonMode())
 	}
+	if len(refreshedModes) != 2 || refreshedModes[1] != ViewWorktreeTruth {
+		t.Fatalf("expected immediate refresh on scope switch, got refreshedModes=%v", refreshedModes)
+	}
+	if err := tt.Click("Review scope selector"); err != nil {
+		t.Fatalf("open scope selector for Tool Edits: %v", err)
+	}
 	if err := tt.Click("Tool Claimed Edits"); err != nil {
-		t.Fatalf("click Tool Claimed Edits: %v", err)
+		t.Fatalf("click Tool Claimed Edits option: %v", err)
 	}
 	if !strings.Contains(st.ToolSessionLabel(), "Some tool changes or diff lines were omitted") {
 		t.Fatalf("ToolSessionLabel = %q, expected omitted warning", st.ToolSessionLabel())
+	}
+
+	assertReactiveClean(t, tt)
+}
+
+func TestScopeDropdownBranchDiffAndTargetOrdering(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	for _, args := range [][]string{
+		{"init", "-b", "main"},
+		{"config", "user.email", "test@neowarp.dev"},
+		{"config", "user.name", "NeoWarp Test"},
+		{"config", "commit.gpgsign", "false"},
+		{"config", "core.autocrlf", "false"},
+	} {
+		runGitForReviewTest(t, root, args...)
+	}
+
+	writeFile := func(rel, content string) {
+		abs := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		if err := os.WriteFile(abs, []byte(content), 0o644); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+	}
+
+	writeFile("base.go", "package demo\nconst v = 1\n")
+	runGitForReviewTest(t, root, "add", ".")
+	runGitForReviewTest(t, root, "commit", "-m", "init")
+
+	runGitForReviewTest(t, root, "checkout", "-b", "feature/branch-diff")
+	writeFile("branch_only.go", "package demo\nconst feat = true\n")
+	runGitForReviewTest(t, root, "add", ".")
+	runGitForReviewTest(t, root, "commit", "-m", "feature commit")
+
+	svc := git.NewLocalService()
+	st := NewPanelState(root, campbellTokens(), git.DefaultSizeLimits())
+	snap := FetchWorktreeSnapshot(ctx, root, CompareHead, "", svc)
+	if !snap.HasBranches || !st.ApplyWorktreeSnapshot(snap) {
+		t.Fatalf("expected initial snapshot with branches to apply: %+v", snap)
+	}
+	if len(st.WorktreeCards()) != 0 {
+		t.Fatalf("expected clean working tree on feature branch, got %d cards", len(st.WorktreeCards()))
+	}
+
+	targets := st.BranchDiffTargets()
+	if len(targets) == 0 || targets[0].Ref != "main" || targets[0].Kind != BranchTargetDefault {
+		t.Fatalf("BranchDiffTargets = %+v, want main (default) first", targets)
+	}
+
+	tt := ui.NewTester(func() {
+		Panel(PanelProps{
+			State:    st,
+			Embedded: true,
+			OnRefresh: func(mode ViewMode) {
+				if mode != ViewWorktreeTruth {
+					return
+				}
+				next := FetchWorktreeSnapshot(ctx, root, st.ComparisonMode(), st.BaseRef(), svc)
+				st.ApplyWorktreeSnapshot(next)
+			},
+		})
+	}, 420, 560)
+	tt.Frame()
+
+	if err := tt.Click("Review scope selector"); err != nil {
+		t.Fatalf("open scope selector: %v", err)
+	}
+	if err := tt.Click("Compare branch main"); err != nil {
+		t.Fatalf("click Compare branch main: %v", err)
+	}
+	if st.ComparisonMode() != CompareMergeBase || st.BaseRef() != "main" {
+		t.Fatalf("comparison = (%q, %q), want (merge_base, main)", st.ComparisonMode(), st.BaseRef())
+	}
+	if !tt.HasText("Branch \u00b7 main") {
+		t.Fatalf("expected trigger label 'Branch · main'; texts=%v", tt.Texts())
+	}
+	if !tt.HasText("branch_only.go") {
+		t.Fatalf("expected branch diff to show committed branch_only.go; texts=%v", tt.Texts())
+	}
+
+	staleHead := FetchWorktreeSnapshot(ctx, root, CompareHead, "", svc)
+	if st.ApplyWorktreeSnapshot(staleHead) {
+		t.Fatal("stale CompareHead snapshot must be rejected while in CompareMergeBase")
+	}
+
+	st.SetRepoStatus(workspace.RepoStatus{Branch: "main", Upstream: "origin/main"})
+	st.SetBranches([]string{"main", "dev"}, "main")
+	mainTargets := st.BranchDiffTargets()
+	if len(mainTargets) != 2 || mainTargets[0].Ref != "origin/main" || mainTargets[0].Kind != BranchTargetUpstream || mainTargets[1].Ref != "dev" {
+		t.Fatalf("on-main BranchDiffTargets = %+v, want [origin/main(upstream), dev(local)]", mainTargets)
 	}
 
 	assertReactiveClean(t, tt)

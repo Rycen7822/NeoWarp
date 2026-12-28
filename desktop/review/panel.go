@@ -15,10 +15,7 @@ import (
 	"github.com/egoist/mygo/ui/editor"
 )
 
-const (
-	expandedCardMaxHeightPX float32 = 1000
-	defaultRepoPathMaxRunes         = 44
-)
+const expandedCardMaxHeightPX float32 = 1000
 
 type PanelProps struct {
 	State        *PanelState
@@ -63,8 +60,7 @@ func Panel(props PanelProps) ui.Element {
 	}))
 
 	root.Children(func() {
-		renderTopHeader(state, props)
-		renderModeToolbar(state, props)
+		renderReviewHeader(state, props)
 		renderStatusBanner(state)
 		renderCardList(state, props)
 	})
@@ -72,136 +68,74 @@ func Panel(props PanelProps) ui.Element {
 	return root
 }
 
-func renderTopHeader(state *PanelState, props PanelProps) {
-	ui.Dynamic(func() {
+func scopeTriggerLabel(state *PanelState, t kit.Tokens, mode ViewMode, comp ComparisonMode) string {
+	if mode == ViewToolClaimedEdits {
+		return t.T(i18n.KeyReviewToolEdits)
+	}
+	if comp == CompareMergeBase && state.worktree.baseRef != "" {
+		return t.Tf(i18n.KeyReviewBranchDiffRef, state.worktree.baseRef)
+	}
+	return t.T(i18n.KeyReviewUncommittedChanges)
+}
+
+func scopeTriggerTooltip(state *PanelState, t kit.Tokens) string {
+	repoName := filepath.Base(strings.TrimRight(strings.TrimSpace(state.repoRoot), `/\`))
+	if repoName == "" || repoName == "." || repoName == string(filepath.Separator) {
+		repoName = strings.TrimSpace(state.repoRoot)
+	}
+	branch := strings.TrimSpace(state.worktree.status.Branch)
+	hint := t.T(i18n.KeyReviewSwitchDiffScope)
+	if repoName == "" {
+		return hint
+	}
+	if branch != "" && !strings.EqualFold(branch, repoName) {
+		return fmt.Sprintf("%s (%s) · %s", repoName, branch, hint)
+	}
+	return fmt.Sprintf("%s · %s", repoName, hint)
+}
+
+func renderReviewHeader(state *PanelState, props PanelProps) {
+	scopeOpen := ui.NewSignal(false).OwnedWrite()
+
+	header := ui.Row().Role(ui.RoleBanner).Label("Git Review Header").Style(s.Dynamic(func() s.Attr {
 		_ = state.revision.Get()
-		mode := state.viewMode.Get()
 		t := state.tokens
 		p := t.Palette
-
-		count, addTotal, delTotal := totalsForCards(state.cardsForMode(mode))
-		repoName := filepath.Base(strings.TrimRight(strings.TrimSpace(state.repoRoot), `/\`))
-		if repoName == "" || repoName == "." || repoName == string(filepath.Separator) {
-			repoName = kit.ElidePathStart(state.repoRoot, defaultRepoPathMaxRunes)
-		}
-		summaryMeta := formatHeaderSummary(state, mode, count, repoName)
-
 		headerH := kit.HeaderHeight(t.Ruler)
-		headerPad := s.Padding(0, 12, 0, 14)
+		headerPad := s.Padding(0, 10, 0, 12)
 		headerBG := kit.Color(p.Surface1)
 		if props.Embedded {
-			headerH = 32
-			headerPad = s.Padding(0, 12)
+			headerH = 38
+			headerPad = s.Padding(0, 8, 0, 10)
 			headerBG = kit.Color(p.Raw.Background)
 		}
-
-		ui.Row().Role(ui.RoleBanner).Label("Git Review Header").Style(
+		return s.Of(
 			s.Width(s.Fill),
 			s.Height(headerH),
 			s.NoShrink(true),
 			s.Align(s.Center),
-			s.Gap(8),
+			s.Gap(6),
 			headerPad,
 			s.Background(headerBG),
 			s.BorderWidth(0, 0, float32(t.Ruler.PanelSeparatorWidth), 0),
 			s.BorderColor(kit.Color(p.Outline)),
-		).Children(func() {
-			ui.Row().Tooltip(state.repoRoot).Style(
-				s.Grow(1),
-				s.MinWidth(0),
-				s.Align(s.Center),
-				s.Overflow(s.ClipX),
-			).Children(func() {
-				ui.Text(repoName).Style(
-					kit.ApplyUIFont(t.UIFont),
-					s.FontSize(kit.CompactFontSize(t.UIFont)),
-					s.FontWeight(s.Medium),
-					s.TextColor(kit.Color(p.TextMain)),
-					s.SingleLine(true),
-					s.Grow(1),
-					s.MinWidth(0),
-				)
-			})
-			if summaryMeta != "" {
-				metaProbe := strings.ReplaceAll(summaryMeta, "\u00b7", ".")
-				kit.TabularText(
-					summaryMeta,
-					kit.MonoMicroAttrs(t, metaProbe),
-					s.TextColor(kit.Color(p.TextSub)),
-				)
-			}
-			renderCompactDiffStats(t, p.Surface1, addTotal, delTotal)
-			if !props.Embedded && props.OnClose != nil {
-				kit.CloseButton(t, "Close Git Review", kit.IconButtonStandard, props.OnClose)
-			}
-		})
-	})
-}
-
-func formatHeaderSummary(state *PanelState, mode ViewMode, count int, repoName string) string {
-	if mode == ViewToolClaimedEdits {
-		return state.tokens.Tf(i18n.KeyReviewToolEditsD, count)
-	}
-	branch := state.worktree.status.Branch
-	if branch == "" || strings.EqualFold(branch, repoName) {
-		return fmt.Sprintf("%d", count)
-	}
-	return fmt.Sprintf("%s \u00b7 %d", branch, count)
-}
-
-func renderModeToolbar(state *PanelState, props PanelProps) {
-	ui.Row().Role(ui.RoleToolbar).Label("Git Review Toolbar").Style(s.Dynamic(func() s.Attr {
-		_ = state.revision.Get()
-		t := state.tokens
-		return s.Of(
-			s.Width(s.Fill),
-			s.Align(s.Center),
-			s.Wrap(true),
-			s.Gap(6),
-			s.Padding(8, 12),
-			s.BorderWidth(0, 0, float32(t.Ruler.PanelSeparatorWidth), 0),
-			s.BorderColor(kit.Color(t.Palette.Outline)),
-			s.NoShrink(true),
 		)
-	})).Children(func() {
-		ui.Dynamic(func() {
-			_ = state.revision.Get()
-			mode := state.viewMode.Get()
-			t := state.tokens
-			kit.SegmentedControl(kit.SegmentedProps{
-				Tokens:   t,
-				Label:    "Review view modes",
-				Selected: string(mode),
-				Compact:  true,
-				Options: []kit.SegmentedOption{
-					{ID: string(ViewWorktreeTruth), Label: t.T(i18n.KeyReviewChanges), A11y: "Worktree Truth", Icon: icons.Swap},
-					{ID: string(ViewToolClaimedEdits), Label: t.T(i18n.KeyReviewToolEdits), A11y: "Tool Claimed Edits"},
-				},
-				OnSelect: func(id string) { state.SetViewMode(ViewMode(id)) },
-			})
-		})
+	}))
+
+	header.Children(func() {
+		renderScopeSelector(state, props, scopeOpen)
 
 		ui.Dynamic(func() {
 			_ = state.revision.Get()
 			mode := state.viewMode.Get()
-			comp := state.compMode.Get()
-			if mode != ViewWorktreeTruth || state.worktree.baseRef == "" {
-				return
-			}
 			t := state.tokens
-			baseRef := state.worktree.baseRef
-			ui.Row().Style(
-				s.Align(s.Center),
-				s.Gap(4),
-				s.NoShrink(true),
-			).Children(func() {
-				renderCompChip(t, "Compare HEAD", t.T(i18n.KeyReviewCompareHead), "HEAD", comp == CompareHead, func() {
-					state.SetComparisonMode(CompareHead, baseRef)
-				})
-				renderCompChip(t, "Compare Merge Base", t.T(i18n.KeyReviewCompareMergeBase), t.T(i18n.KeyReviewVs)+baseRef, comp == CompareMergeBase, func() {
-					state.SetComparisonMode(CompareMergeBase, baseRef)
-				})
-			})
+			p := t.Palette
+			bg := p.Surface1
+			if props.Embedded {
+				bg = p.Raw.Background
+			}
+			_, addTotal, delTotal := totalsForCards(state.cardsForMode(mode))
+			renderCompactDiffStats(t, bg, addTotal, delTotal)
 		})
 
 		ui.Spacer()
@@ -223,9 +157,9 @@ func renderModeToolbar(state *PanelState, props PanelProps) {
 				foldIcon = icons.CollapseAll
 			}
 
-			ui.Row().Style(
+			ui.Row().Role(ui.RoleToolbar).Label("Git Review Toolbar").Style(
 				s.Align(s.Center),
-				s.Gap(4),
+				s.Gap(2),
 				s.NoShrink(true),
 			).Children(func() {
 				renderToolbarIconButton(t, "Refresh changes", t.T(i18n.KeyReviewRefreshChanges), icons.Refresh, false, func() {
@@ -239,51 +173,333 @@ func renderModeToolbar(state *PanelState, props PanelProps) {
 				renderToolbarIconButton(t, "Toggle collapse all", t.T(i18n.KeyReviewToggleCollapseAll), foldIcon, false, func() {
 					state.ToggleAllActive()
 				})
+				if !props.Embedded && props.OnClose != nil {
+					kit.CloseButton(t, "Close Git Review", kit.IconButtonStandard, props.OnClose)
+				}
 			})
 		})
 	})
 }
 
-func renderCompChip(t kit.Tokens, ariaLabel, tooltip, text string, active bool, onClick func()) {
-	r := t.Ruler
-	p := t.Palette
-	bg := s.Transparent
-	border := s.Transparent
-	fg := p.TextSub
-	weight := s.Regular
-	if active {
-		bg = kit.Color(p.Surface2)
-		border = kit.Color(p.Outline)
-		fg = p.TextMain
-		weight = s.Medium
-	}
-	chip := ui.Row().
+func renderScopeSelector(state *PanelState, props PanelProps, scopeOpen *ui.Signal[bool]) {
+	trigger := ui.Row().
 		Focusable().
 		Role(ui.RoleButton).
+		Label("Review scope selector").
+		Style(s.Dynamic(func() s.Attr {
+			_ = state.revision.Get()
+			t := state.tokens
+			p := t.Palette
+			sep := float32(t.Ruler.PanelSeparatorWidth)
+			bg := kit.Color(p.Surface1)
+			if !props.Embedded {
+				bg = kit.Color(p.Raw.Background)
+			}
+			border := s.Transparent
+			if p.Raw.IsLight {
+				border = kit.Color(p.Outline)
+			}
+			if scopeOpen.Get() {
+				border = kit.AccentFill(p)
+			}
+			return s.Of(
+				s.Height(28),
+				s.MinWidth(0),
+				s.MaxWidth(210),
+				s.Shrink(1),
+				s.Align(s.Center),
+				s.Gap(6),
+				s.Padding(0, 8, 0, 10),
+				s.Radius(kit.RadiusMD),
+				s.Background(bg),
+				s.BorderWidth(sep),
+				s.BorderColor(border),
+				s.Cursor(s.CursorPointer),
+				s.Hover(s.Background(kit.Color(p.Surface2))),
+				s.Pressed(s.Background(kit.Color(p.Surface3))),
+				kit.FocusRing(t),
+			)
+		})).
+		OnClick(func() {
+			scopeOpen.Set(!scopeOpen.Peek())
+		}).
+		OnKey(func(ev ui.KeyEvent) bool {
+			if ev.Mods != 0 {
+				return false
+			}
+			if scopeOpen.Peek() {
+				if ev.Key == ui.KeyEscape {
+					scopeOpen.Set(false)
+					return true
+				}
+				return false
+			}
+			switch ev.Key {
+			case ui.KeyDown, ui.KeyEnter, ui.KeySpace:
+				scopeOpen.Set(true)
+				return true
+			default:
+				return false
+			}
+		})
+
+	trigger.Children(func() {
+		ui.Dynamic(func() {
+			_ = state.revision.Get()
+			mode := state.viewMode.Get()
+			comp := state.compMode.Get()
+			t := state.tokens
+			p := t.Palette
+			labelText := scopeTriggerLabel(state, t, mode, comp)
+			ui.Row().Tooltip(scopeTriggerTooltip(state, t)).Style(
+				s.Align(s.Center),
+				s.Gap(6),
+				s.MinWidth(0),
+				s.Shrink(1),
+				s.Overflow(s.ClipX),
+			).Children(func() {
+				ui.Text(labelText).Style(
+					kit.ApplyUIFont(t.UIFont),
+					s.FontSize(kit.CompactFontSize(t.UIFont)),
+					s.FontWeight(s.Medium),
+					s.TextColor(kit.Color(p.TextMain)),
+					s.SingleLine(true),
+					s.MinWidth(0),
+					s.Shrink(1),
+				)
+				ui.Box().Style(
+					s.TextColor(kit.Color(p.TextHint)),
+					s.NoShrink(true),
+					kit.ChevronMotion(),
+					s.Dynamic(func() s.Attr {
+						if scopeOpen.Get() {
+							return s.Rotate(180)
+						}
+						return s.Rotate(0)
+					}),
+				).Children(func() {
+					icons.Render(icons.ChevronDown, kit.IconSizeMicro)
+				})
+			})
+		})
+	})
+
+	placement := ui.Placement{
+		Side:   ui.SideBottom,
+		Align:  s.Start,
+		Offset: 4,
+	}
+	ui.PopoverBase(trigger, scopeOpen, func(panel ui.Element) {
+		panel.Role(ui.RoleMenu).Label("Review scope options").Style(s.Dynamic(func() s.Attr {
+			_ = state.revision.Get()
+			t := state.tokens
+			p := t.Palette
+			return s.Of(
+				s.MinWidth(224),
+				s.MaxWidth(300),
+				s.Padding(6),
+				s.Gap(2),
+				s.Radius(kit.RadiusLG),
+				s.Background(kit.ElevatedSurface(p)),
+				s.BorderWidth(float32(t.Ruler.PanelSeparatorWidth)),
+				s.BorderColor(kit.PopoverBorder(p)),
+				kit.PopoverShadow(p),
+				s.ZIndex(60),
+				kit.PopoverMotion(ui.SideBottom, s.Start),
+			)
+		}))
+
+		ui.Dynamic(func() {
+			_ = state.revision.Get()
+			mode := state.viewMode.Get()
+			comp := state.compMode.Get()
+			t := state.tokens
+			p := t.Palette
+			sep := float32(t.Ruler.PanelSeparatorWidth)
+
+			branchBadge := strings.TrimSpace(state.worktree.status.Branch)
+			renderScopeOption(
+				t,
+				"Worktree Truth",
+				t.T(i18n.KeyReviewUncommittedChanges),
+				branchBadge,
+				icons.GitDiff,
+				mode == ViewWorktreeTruth && comp == CompareHead,
+				func() {
+					scopeOpen.Set(false)
+					state.SetViewMode(ViewWorktreeTruth)
+					state.SetComparisonMode(CompareHead, state.BaseRef())
+					if props.OnRefresh != nil {
+						props.OnRefresh(ViewWorktreeTruth)
+					}
+				},
+			)
+
+			toolBadge := ""
+			if n := len(state.toolEdits.cards); n > 0 {
+				toolBadge = fmt.Sprintf("%d", n)
+			}
+			renderScopeOption(
+				t,
+				"Tool Claimed Edits",
+				t.T(i18n.KeyReviewToolEdits),
+				toolBadge,
+				icons.Wrench,
+				mode == ViewToolClaimedEdits,
+				func() {
+					scopeOpen.Set(false)
+					state.SetViewMode(ViewToolClaimedEdits)
+				},
+			)
+
+			ui.Box().Style(
+				s.Width(s.Fill),
+				s.Height(sep),
+				s.Margin(4, 2),
+				s.Background(kit.Color(p.Outline)),
+				s.NoShrink(true),
+			)
+
+			sectionTitle := t.T(i18n.KeyReviewBranchDiff)
+			ui.Row().Style(
+				s.Width(s.Fill),
+				s.Padding(3, 8, 2, 8),
+				s.Align(s.Center),
+				s.NoShrink(true),
+			).Children(func() {
+				ui.Text(sectionTitle).Style(
+					kit.MonoMicroAttrs(t, sectionTitle),
+					s.TextColor(kit.Color(p.TextHint)),
+					s.SingleLine(true),
+				)
+			})
+
+			targets := state.BranchDiffTargets()
+			if len(targets) == 0 {
+				ui.Row().Style(
+					s.Width(s.Fill),
+					s.Padding(6, 8),
+					s.NoShrink(true),
+				).Children(func() {
+					ui.Text(t.T(i18n.KeyReviewNoOtherBranches)).Style(
+						kit.ApplyUIFont(t.UIFont),
+						s.FontSize(kit.CompactFontSize(t.UIFont)),
+						s.TextColor(kit.Color(p.TextHint)),
+						s.SingleLine(true),
+					)
+				})
+				return
+			}
+
+			ui.Column().Style(
+				s.Width(s.Fill),
+				s.MaxHeight(220),
+				s.Gap(2),
+				s.Overflow(s.Scroll),
+			).Children(func() {
+				for _, target := range targets {
+					ref := target.Ref
+					badge := ""
+					switch target.Kind {
+					case BranchTargetDefault:
+						badge = t.T(i18n.KeyReviewBranchDefaultBadge)
+					case BranchTargetUpstream:
+						badge = t.T(i18n.KeyReviewBranchUpstreamBadge)
+					}
+					selected := mode == ViewWorktreeTruth && comp == CompareMergeBase && state.BaseRef() == ref
+					renderScopeOption(
+						t,
+						"Compare branch "+ref,
+						ref,
+						badge,
+						icons.GitFork,
+						selected,
+						func() {
+							scopeOpen.Set(false)
+							state.SetViewMode(ViewWorktreeTruth)
+							state.SetComparisonMode(CompareMergeBase, ref)
+							if props.OnRefresh != nil {
+								props.OnRefresh(ViewWorktreeTruth)
+							}
+						},
+					)
+				}
+			})
+		})
+	}, placement)
+}
+
+func renderScopeOption(
+	t kit.Tokens,
+	ariaLabel, title, badge, iconName string,
+	selected bool,
+	onClick func(),
+) {
+	p := t.Palette
+	bg := s.Transparent
+	fg := p.TextMain
+	iconColor := p.TextSub
+	weight := s.Regular
+	if selected {
+		bg = kit.Color(p.Surface2)
+		iconColor = p.TextMain
+		weight = s.Medium
+	}
+	item := ui.Row().
+		Focusable().
+		Role(ui.RoleMenuItem).
 		Label(ariaLabel).
-		Tooltip(tooltip).
 		Style(
-			s.Height(kit.ControlHeightCompact),
-			s.Padding(0, 10),
+			s.Width(s.Fill),
+			s.MinHeight(30),
+			s.Padding(4, 8),
 			s.Align(s.Center),
-			s.Justify(s.Center),
+			s.Gap(8),
 			s.Radius(kit.RadiusSM),
 			s.Background(bg),
-			s.BorderWidth(float32(r.PanelSeparatorWidth)),
-			s.BorderColor(border),
 			s.Cursor(s.CursorPointer),
-			s.Hover(s.Background(kit.Color(p.TextMain).Alpha(0.06)), s.TextColor(kit.Color(p.TextMain))),
+			s.Hover(s.Background(kit.Color(p.Surface2))),
+			s.Pressed(s.Background(kit.Color(p.Surface3))),
 			s.NoShrink(true),
-			kit.FocusRingShadow(t),
+			kit.FocusRing(t),
 		).
 		OnClick(onClick)
-	chip.Children(func() {
-		ui.Text(text).Style(
-			kit.MonoMicroAttrs(t, text),
+	item.Children(func() {
+		ui.Box().Style(
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			s.TextColor(kit.Color(iconColor)),
+			s.NoShrink(true),
+		).Children(func() {
+			icons.Render(iconName, 14)
+		})
+		ui.Text(title).Style(
+			kit.ApplyUIFont(t.UIFont),
+			s.FontSize(kit.CompactFontSize(t.UIFont)),
 			s.FontWeight(weight),
 			s.TextColor(kit.Color(fg)),
-			s.NoWrap(true),
+			s.SingleLine(true),
+			s.Grow(1),
+			s.MinWidth(0),
 		)
+		if badge != "" {
+			ui.Text(badge).Style(
+				kit.MonoMicroAttrs(t, badge),
+				s.TextColor(kit.Color(p.TextHint)),
+				s.SingleLine(true),
+				s.NoShrink(true),
+			)
+		}
+		if selected {
+			ui.Box().Style(
+				s.Align(s.Center),
+				s.Justify(s.Center),
+				s.TextColor(kit.Color(p.TextMain)),
+				s.NoShrink(true),
+			).Children(func() {
+				icons.Render(icons.Check, 14)
+			})
+		}
 	})
 }
 

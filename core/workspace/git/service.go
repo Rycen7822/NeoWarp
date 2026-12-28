@@ -46,6 +46,10 @@ type DiffStatsProvider interface {
 	DiffMergeBaseStats(ctx context.Context, root, base string, status workspace.RepoStatus) (WorktreeDiffStats, error)
 }
 
+type BranchLister interface {
+	ListBranches(ctx context.Context, root string) (BranchList, error)
+}
+
 // Service implements workspace.GitService for local repositories (argv exec)
 // and WSL / remote repositories (delegated via RunnerExecutor).
 type Service struct {
@@ -61,6 +65,7 @@ var (
 	_ workspace.GitService = (*Service)(nil)
 	_ RepoRootResolver     = (*Service)(nil)
 	_ DiffStatsProvider    = (*Service)(nil)
+	_ BranchLister         = (*Service)(nil)
 )
 
 func NewLocalService() *Service {

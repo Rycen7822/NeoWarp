@@ -123,6 +123,10 @@ const (
 	KeyPreviewUnableToPreviewFile                         Key = "preview.unable_to_preview_file"
 	KeyPreviewZoomIn                                      Key = "preview.zoom_in"
 	KeyPreviewZoomOut                                     Key = "preview.zoom_out"
+	KeyReviewBranchDefaultBadge                           Key = "review.branch_default_badge"
+	KeyReviewBranchDiff                                   Key = "review.branch_diff"
+	KeyReviewBranchDiffRef                                Key = "review.branch_diff_ref"
+	KeyReviewBranchUpstreamBadge                          Key = "review.branch_upstream_badge"
 	KeyReviewCapturedToolChangesPartialCoverage           Key = "review.captured_tool_changes_partial_coverage"
 	KeyReviewChanges                                      Key = "review.changes"
 	KeyReviewCompareHead                                  Key = "review.compare_head"
@@ -130,6 +134,7 @@ const (
 	KeyReviewCopyRelativePath                             Key = "review.copy_relative_path"
 	KeyReviewExpandDUnmodifiedLines                       Key = "review.expand_d_unmodified_lines"
 	KeyReviewNoChangesAgainstS                            Key = "review.no_changes_against_s"
+	KeyReviewNoOtherBranches                              Key = "review.no_other_branches"
 	KeyReviewNoTextualDiffToDisplay                       Key = "review.no_textual_diff_to_display"
 	KeyReviewNoToolDiffCapturedScript                     Key = "review.no_tool_diff_captured_script"
 	KeyReviewNoToolEditsCaptured                          Key = "review.no_tool_edits_captured"
@@ -138,6 +143,7 @@ const (
 	KeyReviewRenamedFromSWithNo                           Key = "review.renamed_from_s_with_no"
 	KeyReviewSomeToolChangesOrDiff                        Key = "review.some_tool_changes_or_diff"
 	KeyReviewSomeToolChangesOrDiff2                       Key = "review.some_tool_changes_or_diff_2"
+	KeyReviewSwitchDiffScope                              Key = "review.switch_diff_scope"
 	KeyReviewToggleCollapseAll                            Key = "review.toggle_collapse_all"
 	KeyReviewToggleDiff                                   Key = "review.toggle_diff"
 	KeyReviewToolEdits                                    Key = "review.tool_edits"
@@ -145,6 +151,7 @@ const (
 	KeyReviewUnableToLoadChanges                          Key = "review.unable_to_load_changes"
 	KeyReviewUnableToReadRepositoryChanges                Key = "review.unable_to_read_repository_changes"
 	KeyReviewUnableToReadToolChanges                      Key = "review.unable_to_read_tool_changes"
+	KeyReviewUncommittedChanges                           Key = "review.uncommitted_changes"
 	KeyReviewVs                                           Key = "review.vs"
 	KeyReviewWorkingTreeClean                             Key = "review.working_tree_clean"
 	KeyToolbeltComposeMultilinePromptCtrlEnter            Key = "toolbelt.compose_multiline_prompt_ctrl_enter"
@@ -354,6 +361,10 @@ func init() {
 		KeyPreviewUnableToPreviewFile:               {en: "Unable to preview file", zh: "无法预览文件"},
 		KeyPreviewZoomIn:                            {en: "Zoom in", zh: "放大"},
 		KeyPreviewZoomOut:                           {en: "Zoom out", zh: "缩小"},
+		KeyReviewBranchDefaultBadge:                 {en: "default", zh: "默认"},
+		KeyReviewBranchDiff:                         {en: "Branch diff", zh: "分支 Diff"},
+		KeyReviewBranchDiffRef:                      {en: "Branch · %s", zh: "分支 · %s"},
+		KeyReviewBranchUpstreamBadge:                {en: "upstream", zh: "上游"},
 		KeyReviewCapturedToolChangesPartialCoverage: {en: "Captured tool changes · partial coverage", zh: "已捕获工具修改 · 部分覆盖"},
 		KeyReviewChanges:                            {en: "Changes", zh: "变更"},
 		KeyReviewCompareHead:                        {en: "Compare HEAD", zh: "对比 HEAD"},
@@ -361,6 +372,7 @@ func init() {
 		KeyReviewCopyRelativePath:                   {en: "Copy relative path", zh: "复制相对路径"},
 		KeyReviewExpandDUnmodifiedLines:             {en: "Expand %d unmodified lines", zh: "展开 %d 行未修改代码"},
 		KeyReviewNoChangesAgainstS:                  {en: "No changes against %s", zh: "与 %s 相比无变更"},
+		KeyReviewNoOtherBranches:                    {en: "No other branches available", zh: "暂无其他可对比分支"},
 		KeyReviewNoTextualDiffToDisplay:             {en: "No textual diff to display", zh: "无可显示的文本差异"},
 		KeyReviewNoToolDiffCapturedScript: {
 			en: "No tool diff captured; script and external edits may be absent",
@@ -372,6 +384,7 @@ func init() {
 		KeyReviewRenamedFromSWithNo:                {en: "Renamed from %s with no content changes", zh: "重命名自 %s，内容无变更"},
 		KeyReviewSomeToolChangesOrDiff:             {en: " · Some tool changes or diff lines were omitted", zh: " · 部分工具修改或差异行已省略"},
 		KeyReviewSomeToolChangesOrDiff2:            {en: "Some tool changes or diff lines were omitted", zh: "部分工具修改或差异行已省略"},
+		KeyReviewSwitchDiffScope:                   {en: "Switch diff scope", zh: "切换变更范围"},
 		KeyReviewToggleCollapseAll:                 {en: "Toggle collapse all", zh: "全部折叠或展开"},
 		KeyReviewToggleDiff:                        {en: "Toggle diff", zh: "折叠或展开 Diff"},
 		KeyReviewToolEdits:                         {en: "Tool Edits", zh: "工具修改"},
@@ -379,6 +392,7 @@ func init() {
 		KeyReviewUnableToLoadChanges:               {en: "Unable to load changes", zh: "无法加载变更"},
 		KeyReviewUnableToReadRepositoryChanges:     {en: "Unable to read repository changes: ", zh: "无法读取仓库变更："},
 		KeyReviewUnableToReadToolChanges:           {en: "Unable to read tool changes: ", zh: "无法读取工具修改："},
+		KeyReviewUncommittedChanges:                {en: "Uncommitted changes", zh: "未提交的更改"},
 		KeyReviewVs:                                {en: "vs ", zh: "对比 "},
 		KeyReviewWorkingTreeClean:                  {en: "Working tree clean", zh: "工作区无变更"},
 		KeyToolbeltComposeMultilinePromptCtrlEnter: {en: "Compose multiline prompt... (Ctrl+Enter to send)", zh: "编写多行提示词... (Ctrl+Enter 发送)"},
